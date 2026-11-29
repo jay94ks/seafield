@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -22,7 +23,7 @@ func (c Client) PlanImageBuildJob(ctx context.Context, target sfcp.Peer, session
 	if tenant == "" || !q.Valid() {
 		return control.ImageBuildJobPlan{}, sfcp.ErrAdmission
 	}
-	plan, err := call(ctx, c, target, session, ImageBuildJobPlanMethod, ImageBuildJobPlanQuery{Tenant: tenant, Query: q})
+	plan, err := call(ctx, c, target, session, api.ImageBuildJobPlanMethod, api.ImageBuildJobPlanQuery{Tenant: tenant, Query: q})
 	if err != nil {
 		return control.ImageBuildJobPlan{}, err
 	}
@@ -52,7 +53,7 @@ func (c Client) BuildContextContent(ctx context.Context, target sfcp.Peer, sessi
 			return control.ImageBuildContentPage{}, sfcp.ErrAdmission
 		}
 	}
-	page, err := call(ctx, c, target, session, BuildContextContentMethod, BuildContextContentQuery{Tenant: tenant, Query: q, After: after})
+	page, err := call(ctx, c, target, session, api.BuildContextContentMethod, api.BuildContextContentQuery{Tenant: tenant, Query: q, After: after})
 	if err != nil {
 		return control.ImageBuildContentPage{}, err
 	}
@@ -76,7 +77,7 @@ func (c Client) CheckBuildContext(ctx context.Context, target sfcp.Peer, session
 	if tenant == "" || !q.Valid() {
 		return control.ImageBuildSourceResult{}, sfcp.ErrAdmission
 	}
-	out, err := call(ctx, c, target, session, CheckBuildContextMethod, CheckBuildContextQuery{Tenant: tenant, Query: q})
+	out, err := call(ctx, c, target, session, api.CheckBuildContextMethod, api.CheckBuildContextQuery{Tenant: tenant, Query: q})
 	if err != nil {
 		return control.ImageBuildSourceResult{}, err
 	}
@@ -117,7 +118,7 @@ func (c Client) transferBuildZIP(ctx context.Context, target sfcp.Peer, session 
 	if scope.Validate() != nil || scope.Cluster != c.Cluster || scope.Creator != session.User || !q.Valid() || q.Kind == "part" && len(q.Data) != scope.PartLength(q.Index) {
 		return control.ImageBuildIOResult{}, sfcp.ErrAdmission
 	}
-	out, err := call(ctx, c, target, session, BuildZIPTransferMethod, BuildZIPTransferQuery{Tenant: scope.Tenant, Request: q})
+	out, err := call(ctx, c, target, session, api.BuildZIPTransferMethod, api.BuildZIPTransferQuery{Tenant: scope.Tenant, Request: q})
 	if err != nil {
 		return control.ImageBuildIOResult{}, err
 	}
@@ -134,7 +135,7 @@ func (c Client) ImageBuilds(ctx context.Context, target sfcp.Peer, session acces
 	if _, _, err := registryclient.CatalogueCursor(after); err != nil {
 		return control.ImageBuildPage{}, err
 	}
-	page, err := call(ctx, c, target, session, ImageBuildsMethod, ImageBuildsQuery{Tenant: tenant, Query: q, After: after})
+	page, err := call(ctx, c, target, session, api.ImageBuildsMethod, api.ImageBuildsQuery{Tenant: tenant, Query: q, After: after})
 	if err != nil {
 		return control.ImageBuildPage{}, err
 	}

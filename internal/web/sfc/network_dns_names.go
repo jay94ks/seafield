@@ -5,6 +5,7 @@ package sfc
 import (
 	"context"
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/network/services"
@@ -21,7 +22,7 @@ type NetworkDNSName = control.NetworkDNSName
 func (c *realConn) NetworkDNSNames(ctx context.Context, tenant, network string) (NetworkDNSNames, error) {
 	const m = "network-dns-names"
 	return realCall(ctx, c, m, func(u userauth.Client, s access.Session) (NetworkDNSNames, error) {
-		return u.NetworkDNSNames(ctx, c.peer, s, userauth.NetworkDNSNamesQuery{Tenant: tenant, Network: network})
+		return u.NetworkDNSNames(ctx, c.peer, s, api.NetworkDNSNamesQuery{Tenant: tenant, Network: network})
 	})
 }
 

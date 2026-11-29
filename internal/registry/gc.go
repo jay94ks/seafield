@@ -335,6 +335,24 @@ func (b *Blobs) finishGC(ctx context.Context, r GCReceipt) (GCReceipt, error) {
 		}
 		path, _ := blobPath(blob.Digest)
 		info, err := b.root.Lstat(path)
+		if _, shared := b.sharedSet[blob.Digest]; shared && !blob.Dropped {
+			// A merged blob loses this registry's reference, not its bytes;
+			// the shared store discards it after its grace.
+			if !os.IsNotExist(err) || b.shared == nil {
+				return GCReceipt{}, ErrStorage
+			}
+			if err = b.shared.release(ctx, b.scope, blob.Digest); err != nil {
+				return GCReceipt{}, err
+			}
+			r.Blobs[i].Dropped = true
+			r.ReclaimedBytes += blob.Size
+			raw, _ := json.Marshal(r)
+			if err = b.db.Write(map[string][]byte{key: raw, sharedPrefix + blob.Digest: nil}); err != nil {
+				return GCReceipt{}, ErrStorage
+			}
+			delete(b.sharedSet, blob.Digest)
+			continue
+		}
 		if blob.Dropped {
 			if !os.IsNotExist(err) {
 				return GCReceipt{}, ErrStorage

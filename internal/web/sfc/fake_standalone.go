@@ -16,6 +16,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/containerops"
+	"github.com/jay94ks/seafield/internal/deployment"
 )
 
 // REQ-29 (mock) standalone containers in the fake.
@@ -427,6 +428,7 @@ func (w *world) standaloneVisible(user string, e *standaloneEntry) bool {
 func (w *world) standaloneRow(e *standaloneEntry, now int64) StandaloneView {
 	v := e.view
 	v.Document = append([]byte(nil), v.Document...)
+	v.WorkloadRevision = v.Revision // the fake keeps one revision per container
 	if v.ExitCode != nil {
 		c := *v.ExitCode
 		v.ExitCode = &c
@@ -436,6 +438,9 @@ func (w *world) standaloneRow(e *standaloneEntry, now int64) StandaloneView {
 		v.RemainingSeconds = max(0, v.ExpiresAt-now)
 	}
 	v.Scope = e.scope
+	if a := w.apps[v.Tenant+"/"+e.scope]; a != nil && a.progressive {
+		v.CD = a.cdView()
+	}
 	return v
 }
 
@@ -551,6 +556,11 @@ func (c *fakeConn) applyStandalone(op UserOperation, actor string, next uint64) 
 		v := &e.view
 		v.Lifetime, v.Mode, v.Image, v.Node, v.RestartPolicy = s.Lifetime, s.Mode, s.Image, s.Node, s.Restart
 		v.Document, v.Revision = doc, next
+		if u := w.uploads[b.Tenant+"/"+b.Upload]; u != nil {
+			if ids, ok := standaloneRouteNote(u.document()); ok {
+				w.setStandaloneRoutes(tenant+"/"+s.Name, ids)
+			}
+		}
 		v.ExpiresAt, v.GraceSeconds = 0, 0
 		if s.Lifetime == LifetimeTemp {
 			v.ExpiresAt, v.GraceSeconds = min(now+int64(s.TTL/time.Second), v.CreatedAt+int64(standaloneMaxLifetime/time.Second)), int(s.Grace/time.Second)
@@ -787,4 +797,24 @@ func (w *world) seedStandalones(f Fixture) {
 		}
 		w.standalones[fs.Tenant+"/"+s.Name] = e
 	}
+}
+
+// KeepStandaloneCD gives the kept standalone tenant/name a CD record (the
+// progressive app sfcd keeps under its scope, devel/design/progressive-app.md)
+// following repository's branch with the given sync mode, and a candidate
+// commit. The CD actions then take its scope as the App.
+func (f *Fake) KeepStandaloneCD(tenant, name, repository, branch, mode, candidate string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.w
+	e := w.standalones[tenant+"/"+name]
+	if e == nil || e.view.Lifetime != LifetimeFixed {
+		panic("KeepStandaloneCD: no kept standalone " + tenant + "/" + name)
+	}
+	p := deployment.DeliveryDeclaration{}
+	p.Source.Repository, p.Source.Ref, p.Sync.Mode = repository, "refs/heads/"+branch, mode
+	a := &fakeApp{view: AppView{Tenant: tenant, App: e.scope, Revision: 1}, progressive: true, ops: map[string]*AppOperation{}}
+	a.view.CD = &AppCD{Revision: 1, Policy: &p, PolicyRevision: 1, Repository: repository, Branch: branch, Mode: mode, Candidate: candidate}
+	a.cd = &cdState{docs: map[string]string{}, rejected: map[string]bool{}, head: candidate}
+	w.apps[tenant+"/"+e.scope] = a
 }

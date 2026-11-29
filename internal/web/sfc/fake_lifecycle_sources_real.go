@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -18,9 +19,9 @@ import (
 )
 
 // REQ-39/40 in sfcd's real shape (docs/reference/lifecycle-sources.md):
-// `lifecycle-source-stage` / `lifecycle-module-stage` (descriptor + the
-// caller's original nonzero CheckerUpload; the bytes are the kind4 body),
-// `lifecycle-source-recover` / `lifecycle-module-recover` (same fields, no
+// `lifecycle-source-stage` (descriptor + the caller's original nonzero
+// CheckerUpload; the bytes are the kind4 body), `lifecycle-source-recover`
+// (same fields, no
 // body, explicit original Node) and `lifecycle-source` pages
 // {Name, Revision, Offset}. All need ManageServices on the tenant.
 //
@@ -30,9 +31,6 @@ import (
 //   - The type check is checkSourceText (syntax, package checker, one Check
 //     with the SDK shape, imports); problems are Diagnostics (≤ 32, ≤ 1024
 //     bytes, no Source).
-//   - Module ZIPs are not inspected; ExpandedBytes is 0. A source with a
-//     module lock needs every pin staged first on the same node and Upload
-//     (else CodeMissing), as sfcd does.
 //   - One Upload is bound to one descriptor: reusing it with other bytes is
 //     CodeInvalid; resending the same bytes gives the same fact.
 
@@ -48,11 +46,6 @@ type lcUpload struct {
 	tenant  string
 	content [32]byte
 	source  *checker.SourceFact
-	modules map[string]checker.ModuleFact // pin key
-}
-
-func lcPinKey(p checker.ModulePin) string {
-	return p.Path + "@" + p.Version + "/" + hex.EncodeToString(p.Digest[:])
 }
 
 func (w *world) lcUpload(node string, upload [32]byte) *lcUpload {
@@ -63,7 +56,7 @@ func (w *world) lcUpload(node string, upload [32]byte) *lcUpload {
 }
 
 // lcStageCheck: the common request checks; returns the provider node.
-func (c *fakeConn) lcStageCheck(ctx context.Context, m, node string, d checker.SourceDescriptor, pin *checker.ModulePin, upload [32]byte, recover bool) (string, error) {
+func (c *fakeConn) lcStageCheck(ctx context.Context, m, node string, d checker.SourceDescriptor, upload [32]byte, recover bool) (string, error) {
 	user, err := c.lockSession(ctx, m)
 	if err != nil {
 		return "", err
@@ -76,9 +69,6 @@ func (c *fakeConn) lcStageCheck(ctx context.Context, m, node string, d checker.S
 	if d.Validate() != nil || upload == ([32]byte{}) || recover && node == "" {
 		return bad(CodeInvalid, "request")
 	}
-	if pin != nil && !slices.Contains(d.Modules, *pin) {
-		return bad(CodeInvalid, "module is not in the lock")
-	}
 	if _, ok := w.tenants[d.Tenant]; !ok || !w.canManage(user, d.Tenant) {
 		return bad(CodeDenied, "")
 	}
@@ -86,10 +76,8 @@ func (c *fakeConn) lcStageCheck(ctx context.Context, m, node string, d checker.S
 	if !recover && (!ok || !p.Enabled) {
 		return bad(CodeDenied, "lifecycle policy disabled")
 	}
-	for _, mp := range d.Modules {
-		if !recover && !slices.Contains(p.Resolver.Modules, mp) {
-			return bad(CodeInvalid, "module "+mp.Path+"@"+mp.Version+" is not allowed by the policy")
-		}
+	if !recover && d.Length > p.SourceBytes {
+		return bad(CodeInvalid, "source is larger than the policy allows")
 	}
 	if node == "" {
 		for _, mb := range w.members {
@@ -132,30 +120,30 @@ func (w *world) lcRecordUpload(node string, upload [32]byte, d checker.SourceDes
 	if u := w.lcUpload(node, upload); u != nil {
 		return u
 	}
-	u := &lcUpload{tenant: d.Tenant, content: d.ContentDigest(), modules: map[string]checker.ModuleFact{}}
+	u := &lcUpload{tenant: d.Tenant, content: d.ContentDigest()}
 	w.lcUploads[node+"/"+hex.EncodeToString(upload[:])] = u
 	return u
 }
 
 // LifecycleSourceStage: `lifecycle-source-stage` with the source bytes.
-func (c *fakeConn) LifecycleSourceStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, data []byte) (userauth.LifecycleStageResult, error) {
+func (c *fakeConn) LifecycleSourceStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, data []byte) (api.LifecycleStageResult, error) {
 	const m = "lifecycle-source-stage"
-	node, err := c.lcStageCheck(ctx, m, node, d, nil, upload, false)
+	node, err := c.lcStageCheck(ctx, m, node, d, upload, false)
 	if err != nil {
-		return userauth.LifecycleStageResult{}, err
+		return api.LifecycleStageResult{}, err
 	}
 	defer c.unlock()
 	w := c.f.w
 	if uint64(len(data)) != d.Length || sha256.Sum256(data) != d.Digest || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return userauth.LifecycleStageResult{}, fail(m, CodeInvalid, "source bytes do not match the descriptor")
+		return api.LifecycleStageResult{}, fail(m, CodeInvalid, "source bytes do not match the descriptor")
 	}
-	out := userauth.LifecycleStageResult{Node: node, Owner: pub32(FixtureKey(node)), Descriptor: d.Clone(), Upload: upload}
+	out := api.LifecycleStageResult{Node: node, Owner: pub32(FixtureKey(node)), Descriptor: d.Clone(), Upload: upload}
 	if diags := w.lcNextDiags; len(diags) > 0 {
 		w.lcNextDiags = nil
 		out.Diagnostics = diags
 		return out, nil
 	}
-	if diags := lcDiagnostics(checkSourceText(data, len(d.Modules) > 0)); len(diags) > 0 {
+	if diags := lcDiagnostics(checkSourceText(data)); len(diags) > 0 {
 		out.Diagnostics = diags
 		return out, nil
 	}
@@ -164,15 +152,9 @@ func (c *fakeConn) LifecycleSourceStage(ctx context.Context, node string, d chec
 		out.Source = &f
 		return out, nil
 	}
-	u := w.lcUpload(node, upload)
-	for _, pin := range d.Modules {
-		if u == nil || u.modules[lcPinKey(pin)].Schema == 0 {
-			return userauth.LifecycleStageResult{}, fail(m, CodeMissing, "module "+pin.Path+" not staged")
-		}
-	}
 	key := FixtureKey(node)
 	up := upload
-	f := checker.SourceFact{Upload: &up, Schema: 1, Cluster: w.cluster, Owner: pub32(key), Tenant: d.Tenant, Digest: d.Digest, Length: d.Length, SDK: d.SDK, Modules: slices.Clone(d.Modules)}
+	f := checker.SourceFact{Upload: &up, Schema: 1, Cluster: w.cluster, Owner: pub32(key), Tenant: d.Tenant, Digest: d.Digest, Length: d.Length, SDK: d.SDK}
 	f.Signature = ed25519.Sign(key, checker.SourceFactBytes(f))
 	w.lcRecordUpload(node, upload, d).source = &f
 	w.lcStagedText(data)
@@ -181,60 +163,20 @@ func (c *fakeConn) LifecycleSourceStage(ctx context.Context, node string, d chec
 	return out, nil
 }
 
-// LifecycleModuleStage: `lifecycle-module-stage` with one pinned ZIP.
-func (c *fakeConn) LifecycleModuleStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, module checker.ModuleArchive) (userauth.LifecycleStageResult, error) {
-	const m = "lifecycle-module-stage"
-	node, err := c.lcStageCheck(ctx, m, node, d, &module.Pin, upload, false)
-	if err != nil {
-		return userauth.LifecycleStageResult{}, err
-	}
-	defer c.unlock()
-	w := c.f.w
-	if uint64(len(module.ZIP)) != module.Pin.Length || sha256.Sum256(module.ZIP) != module.Pin.Digest || module.Pin.Length > checker.MaxModuleBytes {
-		return userauth.LifecycleStageResult{}, fail(m, CodeInvalid, "module bytes do not match the pin")
-	}
-	u := w.lcRecordUpload(node, upload, d)
-	f, ok := u.modules[lcPinKey(module.Pin)]
-	if !ok {
-		key := FixtureKey(node)
-		f = checker.ModuleFact{Schema: 1, Cluster: w.cluster, Owner: pub32(key), Tenant: d.Tenant, Module: module.Pin}
-		f.Signature = ed25519.Sign(key, checker.ModuleFactBytes(f))
-		u.modules[lcPinKey(module.Pin)] = f
-	}
-	f = f.Clone()
-	return userauth.LifecycleStageResult{Node: node, Owner: f.Owner, Descriptor: d.Clone(), Upload: upload, Module: &f}, nil
-}
-
 // LifecycleSourceRecover: `lifecycle-source-recover`, the original fact only.
-func (c *fakeConn) LifecycleSourceRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte) (userauth.LifecycleStageResult, error) {
+func (c *fakeConn) LifecycleSourceRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte) (api.LifecycleStageResult, error) {
 	const m = "lifecycle-source-recover"
-	node, err := c.lcStageCheck(ctx, m, node, d, nil, upload, true)
+	node, err := c.lcStageCheck(ctx, m, node, d, upload, true)
 	if err != nil {
-		return userauth.LifecycleStageResult{}, err
+		return api.LifecycleStageResult{}, err
 	}
 	defer c.unlock()
 	u := c.f.w.lcUpload(node, upload)
 	if u == nil || u.source == nil {
-		return userauth.LifecycleStageResult{}, fail(m, CodeMissing, "")
+		return api.LifecycleStageResult{}, fail(m, CodeMissing, "")
 	}
 	f := *u.source
-	return userauth.LifecycleStageResult{Node: node, Owner: f.Owner, Descriptor: d.Clone(), Upload: upload, Source: &f}, nil
-}
-
-// LifecycleModuleRecover: `lifecycle-module-recover`, the original fact only.
-func (c *fakeConn) LifecycleModuleRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, pin checker.ModulePin) (userauth.LifecycleStageResult, error) {
-	const m = "lifecycle-module-recover"
-	node, err := c.lcStageCheck(ctx, m, node, d, &pin, upload, true)
-	if err != nil {
-		return userauth.LifecycleStageResult{}, err
-	}
-	defer c.unlock()
-	u := c.f.w.lcUpload(node, upload)
-	if u == nil || u.modules[lcPinKey(pin)].Schema == 0 {
-		return userauth.LifecycleStageResult{}, fail(m, CodeMissing, "")
-	}
-	f := u.modules[lcPinKey(pin)].Clone()
-	return userauth.LifecycleStageResult{Node: node, Owner: f.Owner, Descriptor: d.Clone(), Upload: upload, Module: &f}, nil
+	return api.LifecycleStageResult{Node: node, Owner: f.Owner, Descriptor: d.Clone(), Upload: upload, Source: &f}, nil
 }
 
 // LifecycleSourcePage: `lifecycle-source` one ≤ 24 KiB page of an exact

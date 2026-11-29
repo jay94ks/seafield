@@ -26,6 +26,8 @@ type RegistryReport struct {
 	Observation                                          *RegistryObservation        `json:",omitempty"`
 	Gone                                                 *volumes.Gone               `json:",omitempty"`
 	Budget                                               *tenancy.ReservationClosure `json:",omitempty"`
+	IngressProblem                                       *RegistryIngressProblem     `json:",omitempty"`
+	StartProblem                                         *RegistryStartProblem       `json:",omitempty"`
 	Signature                                            []byte
 }
 
@@ -57,7 +59,18 @@ func (p Policy) registryReport(s state.State, c state.Command) (RegistryReport, 
 	if err != nil || !d.MemberKey(r.Reporter) {
 		return r, access.ErrDenied
 	}
+	if r.IngressProblem != nil && r.Action != "ingress-problem" && r.Action != "ingress-ok" || r.StartProblem != nil && r.Action != "start-problem" {
+		return r, ErrCatalog
+	}
 	switch r.Action {
+	case "ingress-problem", "ingress-ok":
+		if r.IngressProblem == nil || r.Observation != nil || r.Gone != nil || r.Budget != nil || !r.IngressProblem.valid(r.At) || (r.IngressProblem.Code == "") != (r.Action == "ingress-ok") {
+			return r, ErrCatalog
+		}
+	case "start-problem":
+		if r.StartProblem == nil || r.Observation != nil || r.Gone != nil || r.Budget != nil || !r.StartProblem.valid(r.At) {
+			return r, ErrCatalog
+		}
 	case "reserve", "drain":
 		if r.Observation != nil || r.Gone != nil || r.Budget != nil {
 			return r, ErrCatalog
@@ -94,6 +107,9 @@ func (p Policy) registryStartAllowed(s state.State, c access.Catalog, entry Regi
 	}
 	if _, err := p.workNodeOwner(s, entry.Spec.Node); err != nil {
 		return err
+	}
+	if entry.Spec.Tenant == "" {
+		return c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, "", access.ManageCluster, "")
 	}
 	for _, action := range []access.Action{access.ManageRegistry, access.ManageVolumes} {
 		if c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, entry.Spec.Tenant, action, entry.Spec.Node) != nil {
@@ -141,6 +157,8 @@ type RegistryWorkEntry struct {
 	Deleted              bool
 	Active               *RegistryRunRef     `json:",omitempty"`
 	Closed               *RegistryClosureRef `json:",omitempty"`
+	// StartProblem is the active run's reported start problem.
+	StartProblem *RegistryStartProblem `json:",omitempty"`
 }
 
 func (run RegistryRun) Reference() RegistryRunRef {
@@ -158,6 +176,7 @@ func registryWorkEntry(entry RegistryEntry) RegistryWorkEntry {
 	if entry.Active != nil {
 		run := entry.Active.Reference()
 		view.Active = &run
+		view.StartProblem = entry.Active.StartProblem
 	}
 	if entry.Closed != nil {
 		view.Closed = &RegistryClosureRef{Run: entry.Closed.Run.Reference(), Gone: entry.Closed.Gone, Budget: entry.Closed.Budget}
@@ -283,6 +302,14 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 	if !exists {
 		return nil, state.Invalid
 	}
+	if r.IngressProblem != nil {
+		next, code := p.reduceRegistryIngressReport(s, entry, r)
+		if code != state.Applied {
+			return nil, code
+		}
+		book.entries[next.Spec.Key()] = next
+		return p.registryCheckpoint(s, book)
+	}
 	users, err := p.Catalog(s)
 	if err != nil {
 		return nil, state.Invalid
@@ -336,6 +363,14 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 			return nil, state.ConditionFailed
 		}
 		switch r.Action {
+		case "start-problem":
+			if run.Draining || run.Ready != nil {
+				return nil, state.ConditionFailed
+			}
+			if old := run.StartProblem; old != nil && (old.Code == r.StartProblem.Code || old.At > r.StartProblem.At) {
+				return nil, state.ConditionFailed
+			}
+			run.StartProblem = r.StartProblem
 		case "serving":
 			if run.Draining || run.SpecRevision != entry.Revision || run.Spec != entry.Spec || p.registryStartAllowed(s, users, entry) != nil {
 				return nil, state.Forbidden
@@ -348,6 +383,7 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 				return nil, state.ConditionFailed
 			}
 			run.Ready = r.Observation
+			run.StartProblem = nil
 		case "drain":
 			if held, err := p.RegistryMaintenancePending(s, entry.Spec.Tenant, entry.Spec.ID); err != nil || held {
 				return nil, state.ConditionFailed
@@ -388,7 +424,7 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 	if code != state.Applied {
 		return nil, code
 	}
-	if r.Action != "serving" {
+	if r.Action != "serving" && r.Action != "start-problem" {
 		merge := func(values map[string][]byte, c state.Code) bool {
 			if c != state.Applied {
 				code = c

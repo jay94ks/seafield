@@ -29,10 +29,10 @@ func (r *Runtime) volumeUsagePermit(ctx context.Context, ready volumes.NativeRea
 }
 
 func (r *Runtime) observeVolumeUsage(ctx context.Context, ready volumes.NativeReady) (volumes.Usage, error) {
-	if ready.Verify() != nil || ready.Owner.Key != r.Identity.Public || !r.volumeUsageMu.TryLock() {
+	if ready.Verify() != nil || ready.Owner.Key != r.Identity.Public || !r.volume.usageMu.TryLock() {
 		return volumes.Usage{}, sfcp.ErrAdmission
 	}
-	defer r.volumeUsageMu.Unlock()
+	defer r.volume.usageMu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)

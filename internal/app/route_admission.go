@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -107,7 +107,7 @@ func (r *Runtime) admitRoutePacket(ctx context.Context, reference [32]byte, pack
 		if err != nil {
 			// Existing admission is bounded to five seconds. No packet or receipt
 			// bytes are retained; this exposes the first failed protocol stage.
-			log.Printf("route admission failed: reference=%x stage=%s elapsed_ms=%d cause=%v phases=%v", reference, stage, time.Since(started).Milliseconds(), err, phases)
+			logsub.Warnf(logsub.Network, "route admission failed: reference=%x stage=%s elapsed_ms=%d cause=%v phases=%v", reference, stage, time.Since(started).Milliseconds(), err, phases)
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, routeFlowPermitDuration)

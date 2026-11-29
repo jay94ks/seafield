@@ -147,6 +147,23 @@ func (n Networks) VisibleNetworks(c access.Catalog, actor string) []Network {
 	slices.SortFunc(out, func(a, b Network) int { return strings.Compare(key(a.Tenant, a.ID), key(b.Tenant, b.ID)) })
 	return out
 }
+
+// TenantPrefixes are the address pools of every workspace network (not the
+// system network), sorted, without repeats.
+func (n Networks) TenantPrefixes() []netip.Prefix {
+	var out []netip.Prefix
+	for _, v := range n.networks {
+		if v.System {
+			continue
+		}
+		for _, pool := range v.Pools {
+			out = append(out, pool.Prefix)
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
+	return slices.Compact(out)
+}
+
 func (n Networks) clone() (Networks, error) {
 	if n.cluster == ([32]byte{}) || n.networks == nil || n.routes == nil || n.changes == nil || n.bridges == nil || n.revision == ^uint64(0) {
 		return n, ErrPolicy

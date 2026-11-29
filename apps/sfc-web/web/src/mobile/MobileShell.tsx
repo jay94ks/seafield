@@ -3,6 +3,7 @@
 // 휴대폰 틀 (캔버스 UI-M0): 위쪽 막대 52px + 아래 탭 5개. 본문은 한 단이고, 데이터·권한·주소는 데스크톱과 같다.
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { toV1 } from '../lib/scopePaths';
 import { api } from '../api/client';
 import { useAuth, useSession } from '../auth/session';
 import { ago, until } from '../lib/format';
@@ -121,7 +122,7 @@ export function MobileShell({ unread, pending, onFind }: { unread: number; pendi
   const body = useRef<HTMLDivElement>(null);
   const { pull, busy } = usePullToRefresh(body);
   const [sheet, setSheet] = useState<'ws' | 'me' | 'menu' | 'relogin'>();
-  const path = loc.pathname;
+  const path = toV1(loc.pathname);
   const root = top?.root ?? isTabRoot(path);
   const wide = isWideOnly(path);
   const tab = tabOf(path);
@@ -166,7 +167,7 @@ export function MobileShell({ unread, pending, onFind }: { unread: number; pendi
                     ⌕
                   </button>
                 )}
-                <button type="button" className="ws" onClick={() => setSheet('ws')} aria-label="작업 공간 고르기">
+                <button type="button" className="ws" onClick={() => setSheet('ws')} aria-label="테넌트 고르기">
                   {tenant || '없음'} ▾
                 </button>
                 <button type="button" className="av" onClick={() => setSheet('me')} aria-label="계정">
@@ -279,9 +280,9 @@ function WorkspaceSheet({ onClose }: { onClose: () => void }) {
   const session = useSession();
   const { tenant, setTenant } = useAuth();
   return (
-    <Sheet title="작업 공간" onClose={onClose} closeText>
+    <Sheet title="테넌트" onClose={onClose} closeText>
       <div className="m-rads">
-        {session.tenants.length === 0 && <span className="muted">들어갈 수 있는 작업 공간이 없습니다.</span>}
+        {session.tenants.length === 0 && <span className="muted">들어갈 수 있는 테넌트가 없습니다.</span>}
         {session.tenants.map((t) => (
           <button
             key={t.id}
@@ -301,7 +302,7 @@ function WorkspaceSheet({ onClose }: { onClose: () => void }) {
           </button>
         ))}
       </div>
-      <div className="bn info">고르면 바로 바뀌고 시트가 닫힙니다. 알림·장애 대응·작업 기록도 고른 작업 공간만 보입니다.</div>
+      <div className="bn info">고르면 바로 바뀌고 시트가 닫힙니다. 알림·장애 대응·작업 기록도 고른 테넌트만 보입니다.</div>
     </Sheet>
   );
 }

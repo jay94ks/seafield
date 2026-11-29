@@ -19,7 +19,7 @@ import (
 
 // MCP tools in the coordinator (W2.3a): a tool marked coordinator on a
 // server the person may use (system administrators, or a member of one of
-// the server's workspaces that the tool allows) appears as
+// the server's tenants that the tool allows) appears as
 // mcp_{server}__{tool}. Read tools run at once; change and notify tools
 // become proposal cards, and approving one calls the tool. Answers go to
 // the model only and are never stored.
@@ -227,7 +227,7 @@ func fillMCPProposal(p *store.AIProposal, m *store.MCPServer, t *store.MCPTool, 
 	case t.Auto != nil && t.Auto.Revert.Irreversible:
 		p.Revert, p.Irreversible, p.ConfirmName = "되돌릴 수 없음", true, t.Name
 	default:
-		p.Revert = "서버가 되돌리는 방법을 알려 주지 않음"
+		p.Revert = "MCP 서버가 되돌리는 방법을 알려 주지 않음"
 	}
 	p.BasisHash = aiBasisHash(shown, p.Method, p.Path, body)
 }

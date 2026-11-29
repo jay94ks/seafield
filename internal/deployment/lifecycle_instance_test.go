@@ -25,7 +25,7 @@ func restartingExecutionContext(t *testing.T, appChecks ...LifecycleCheck) (*exe
 	t.Helper()
 	x := runFixture(t)
 	ctx := contextFor(t, x.f)
-	policy := checker.TenantPolicy{Tenant: "tenant", Enabled: true, Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, NanoCPU: 100000000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}}, Resolver: checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20}}
+	policy := checker.TenantPolicy{Tenant: "tenant", Enabled: true, Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}}, SourceBytes: checker.MaxScriptBytes}
 	book, err := checker.NewCatalog(x.f.cluster)
 	if err != nil {
 		t.Fatal(err)

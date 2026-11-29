@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"strings"
 	"time"
@@ -445,8 +446,8 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "change only if the account is still at this `revision`")
 			fs.StringVar(&name, "name", string(method), "`name` of the credential on the account")
-			fs.StringVar(&profile, "profile", "", "credential provider `profile`: builtin (the cluster's own store) or the external Vault installed on the server (default: that Vault if installed, else builtin)")
-			fs.StringVar(&node, "node", "", "`server` that stores it; for builtin a voter (default: the one you are connected to)")
+			fs.StringVar(&profile, "profile", "", "credential provider `profile`: builtin (the cluster's own store) or the external Vault installed on the node (default: that Vault if installed, else builtin)")
+			fs.StringVar(&node, "node", "", "`node` that stores it; for builtin a voter (default: the one you are connected to)")
 			if method == access.Token {
 				fs.StringVar(&out, "out", "", "write the token to this new `file` (mode 0600)")
 				fs.StringVar(&expires, "expires", "24h", "how long the token logs in: `1h`, 24h or 7d")
@@ -499,7 +500,7 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 				}
 			}
 			if !found {
-				return fmt.Errorf("server %s is not in this context", node)
+				return fmt.Errorf("node %s is not in this context", node)
 			}
 		}
 		if profile == "" {
@@ -603,14 +604,14 @@ func issueInitial(c *cli.Context, g *globals, s *session, opID, summary string, 
 	}
 	owner, ok := peerByKey(s.Client.Peers, intent.Request.Owner)
 	if !ok {
-		return nil, errors.New("the server holding the credential provider is no longer in this context")
+		return nil, errors.New("the node holding the credential provider is no longer in this context")
 	}
 	var token []byte
 	fact := intent.Fact
 	if fact == nil {
 		ctx, cancel := g.Deadline(c)
 		defer cancel()
-		var reply userauth.Reply
+		var reply api.InitialCredentialReply
 		switch {
 		case intent.Dispatched:
 			reply, err = s.Client.ObserveInitialCredential(ctx, owner, s.Stored.Session, intent.Request)
@@ -622,16 +623,12 @@ func issueInitial(c *cli.Context, g *globals, s *session, opID, summary string, 
 			}
 			reply, err = s.Client.StageInitialCredential(ctx, owner, s.Stored.Session, intent.Request, password)
 		}
-		token = reply.InitialCredentialToken
+		token = reply.Token
 		if err != nil {
 			clear(token)
 			return nil, errOutcomeUnknown{id: opID, err: err}
 		}
-		if reply.InitialCredentialFact == nil {
-			clear(token)
-			return nil, errOutcomeUnknown{id: opID, err: errors.New("the provider did not confirm")}
-		}
-		fact = reply.InitialCredentialFact
+		fact = &reply.Fact
 		if err = userauth.RecordInitialFact(s.Home, s.Client, s.Stored.Session, opID, *fact); err != nil {
 			clear(token)
 			return nil, err

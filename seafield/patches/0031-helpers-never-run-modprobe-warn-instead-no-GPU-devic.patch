@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 17:53:06 +0000
+Subject: [PATCH 31/32] helpers: never run modprobe (warn instead), no GPU
+ device drivers, refuse userns-remap, rootless and storage drivers other than
+ overlay2
+
+
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index 8e68ed3..0ce9916 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -303,7 +303,8 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 		cdiCache = daemon.RegisterCDIDriver(cli.Config.CDISpecDirs...)
+ 	}
+ 
+-	daemon.RegisterGPUDeviceDrivers(cdiCache)
++	// Seafield: no GPU device drivers in 0.1.0 (they run the nvidia and
++	// amd helper programs); a --gpus request fails with no device driver.
+ 
+ 	var apiServer apiserver.Server
+ 	authz, err := initMiddlewares(ctx, &apiServer, cli.Config, pluginStore)
+diff --git a/daemon/config/config_linux.go b/daemon/config/config_linux.go
+index 89e29e1..0b631d0 100644
+--- a/daemon/config/config_linux.go
++++ b/daemon/config/config_linux.go
+@@ -234,6 +234,9 @@ func validatePlatformConfig(conf *Config) error {
+ 	if err := verifySeafieldFirewall(conf); err != nil {
+ 		return err
+ 	}
++	if err := verifySeafieldHelpers(conf); err != nil {
++		return err
++	}
+ 	if err := verifyUserlandProxyConfig(conf); err != nil {
+ 		return err
+ 	}
+@@ -317,6 +320,24 @@ func verifySeafieldFirewall(conf *Config) error {
+ 	return nil
+ }
+ 
++// verifySeafieldHelpers refuses the settings whose code paths run helper
++// programs Seafield does not ship (usermod and friends for userns-remap,
++// fuse-overlayfs and zfs storage, slirp4netns or vpnkit for rootless).
++func verifySeafieldHelpers(conf *Config) error {
++	if conf.RemappedRoot != "" {
++		return errors.New("userns-remap: not supported by Seafield; leave it unset")
++	}
++	if conf.Rootless {
++		return errors.New("rootless: not supported by Seafield; the engine runs as root under sfcd")
++	}
++	switch conf.GraphDriver {
++	case "", "overlay2", "overlayfs":
++	default:
++		return errors.Errorf("storage-driver %q: not supported by Seafield; only overlay2 (or unset)", conf.GraphDriver)
++	}
++	return nil
++}
++
+ func validateFirewallBackend(val string) error {
+ 	switch val {
+ 	case "", "iptables", "nftables":
+diff --git a/daemon/libnetwork/internal/modprobe/modprobe_linux.go b/daemon/libnetwork/internal/modprobe/modprobe_linux.go
+index 14c677d..4b7c298 100644
+--- a/daemon/libnetwork/internal/modprobe/modprobe_linux.go
++++ b/daemon/libnetwork/internal/modprobe/modprobe_linux.go
+@@ -6,8 +6,6 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
+-	"os/exec"
+-	"strings"
+ 
+ 	"github.com/containerd/log"
+ 	"golang.org/x/sys/unix"
+@@ -32,8 +30,12 @@ func LoadModules(ctx context.Context, isLoaded func() error, modNames ...string)
+ 		return nil
+ 	}
+ 
++	// Seafield: the engine never runs the modprobe program. The ioctl
++	// loader asks the kernel directly; when that is not enough the node
++	// needs the modules loaded at boot (the install package does it).
+ 	if err := tryLoad(ctx, isLoaded, modNames, ioctlLoader{}); err != nil {
+-		return tryLoad(ctx, isLoaded, modNames, modprobeLoader{})
++		log.G(ctx).WithFields(log.Fields{"modules": modNames, "error": err}).Warn("seafield: kernel modules are not loaded and the engine does not run modprobe; load them at boot")
++		return err
+ 	}
+ 	return nil
+ }
+@@ -95,16 +97,3 @@ func (il ioctlLoader) load(modName string) error {
+ 	_ = unix.IoctlIfreq(sd, unix.SIOCGIFINDEX, ifreq)
+ 	return nil
+ }
+-
+-// modprobeLoader attempts to load a kernel module using modprobe.
+-type modprobeLoader struct{}
+-
+-func (ml modprobeLoader) name() string { return "modprobe" }
+-
+-func (ml modprobeLoader) load(modName string) error {
+-	out, err := exec.Command("modprobe", "-va", modName).CombinedOutput()
+-	if err != nil {
+-		return fmt.Errorf("modprobe %s failed with message: %q, error: %w", modName, strings.TrimSpace(string(out)), err)
+-	}
+-	return nil
+-}

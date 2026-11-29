@@ -249,6 +249,35 @@ func TestIsolateRestoreRequiresOriginalSignedClosure(t *testing.T) {
 	}
 }
 
+func TestRestoreCancelsUnfinishedIsolation(t *testing.T) {
+	s := begin(t, topology(t), "node-b", "isolate-b", Isolate)
+	stale := receipt(t, s, "node-b")
+	n, _ := s.Node("node-b")
+	for _, action := range []Action{Isolate, Remove} {
+		if _, err := s.Begin("node-b", "other-"+string(action), action, n.Revision, s.Epoch()); err == nil {
+			t.Fatalf("%s replaced a pending isolation", action)
+		}
+	}
+	s = begin(t, s, "node-b", "restore-b", Restore)
+	s = roundtrip(t, s)
+	n, _ = s.Node("node-b")
+	if n.Phase != Restoring || n.Pending == nil || n.Pending.ID != "restore-b" || s.AdmitWork("node-b") {
+		t.Fatal(n)
+	}
+	if _, err := s.Observe(stale); err == nil {
+		t.Fatal("cancelled isolation closed")
+	}
+	s = observe(t, s, receipt(t, s, "node-b"))
+	s = roundtrip(t, s)
+	if !s.AdmitWork("node-b") {
+		t.Fatal("restore not admitted")
+	}
+	n, _ = s.Node("node-b")
+	if _, err := s.Begin("node-b", "restore-again", Restore, n.Revision, s.Epoch()); err == nil {
+		t.Fatal("restored an active node")
+	}
+}
+
 func TestRemovalWaitsForClosureAndSDKConfiguration(t *testing.T) {
 	s := begin(t, topology(t), "node-c", "remove-c", Remove)
 	configuration := s.Configuration()

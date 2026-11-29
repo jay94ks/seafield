@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"path/filepath"
 	"reflect"
@@ -93,8 +94,8 @@ func TestRealManagedMemberDirectoryApprovalAndUnknownSameDB(t *testing.T) {
 	}
 	client := clientFor()
 	enrolled, err := client.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-admin", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, Enabled: true, PublicKey: admin.Public}}}}, admin.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
-		t.Fatal("enrollment", enrolled.Code, err)
+	if err != nil || enrolled.Result.Code != state.Applied {
+		t.Fatal("enrollment", enrolled.Result.Code, err)
 	}
 	session, err := client.Login(ctx, peer, "admin", admin.Private)
 	if err != nil {
@@ -137,7 +138,7 @@ func TestRealManagedMemberDirectoryApprovalAndUnknownSameDB(t *testing.T) {
 		_ = json.Unmarshal(raw, &out)
 		return out
 	}
-	submit := func(id string, ch control.Change) userauth.Reply {
+	submit := func(id string, ch control.Change) api.OperationReply {
 		t.Helper()
 		op, err := client.Prepare(ctx, peer, session, id, ch)
 		if err != nil {
@@ -207,7 +208,7 @@ func TestRealManagedMemberDirectoryApprovalAndUnknownSameDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = limited.Query(ctx, peer, limitedSession, "members", ""); err == nil {
+	if _, err = limited.MemberPage(ctx, peer, limitedSession, ""); err == nil {
 		t.Fatal("ordinary account read member authority")
 	}
 	attack := op

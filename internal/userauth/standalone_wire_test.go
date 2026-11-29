@@ -3,67 +3,51 @@
 package userauth
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/servicecall"
-	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
 func TestRQ9SelectorsPreserveOtherAuthenticatedFeatureBoundaries(t *testing.T) {
 	call := servicecall.Request{App: "shop", Service: "api", Port: 8080, Path: "/", Method: "POST"}
-	input := ServiceCallInput{Digest: sha256.Sum256(nil)}
+	input := api.ServiceCallInput{Digest: sha256.Sum256(nil)}
 	probe := deployment.GitProbeRequest{App: "shop", Repository: "https://git.example/repo.git", Branch: "main", Path: "app.yaml"}
 	queries := []Request{
-		{Method: "standalone-list", Tenant: "tenant", Standalone: &control.StandaloneQuery{}, After: "previous"},
-		{Method: "standalone-get", Tenant: "tenant", Standalone: &control.StandaloneQuery{Name: "debug"}},
+		typedRequest(t, api.StandaloneListMethod, api.StandaloneListQuery{Tenant: "tenant", After: "previous"}),
+		typedRequest(t, api.StandaloneGetMethod, api.StandaloneGetQuery{Tenant: "tenant", Name: "debug"}),
 	}
 	foreign := []func(*Request){
 		func(r *Request) { r.Params = json.RawMessage("{}") },
 		func(r *Request) { r.Params = callRequest(call, input).Params },
 		func(r *Request) { r.Params = probeRequest(probe).Params },
-		func(r *Request) { r.Node = "node-a" },
 	}
 	for _, q := range queries {
 		t.Run(q.Method, func(t *testing.T) {
-			if !q.validMethodFields() || !q.validQuerySelectors() {
+			if !q.validShape() || !q.validQuerySelectors() {
 				t.Fatal("valid RQ9 request rejected")
 			}
 			for i, change := range foreign {
 				bad := q
 				change(&bad)
-				if bad.validMethodFields() || bad.validQuerySelectors() {
+				if bad.validShape() {
 					t.Fatal("mixed feature selector accepted", i)
 				}
 			}
 		})
 	}
-	for _, method := range []string{"whoami", "tenant-storage", "ingresses", "service-call", "cd-probe"} {
+	// tenant-storage shares the {Tenant, After} page shape, so only the method
+	// name tells them apart; these methods take another shape.
+	for _, method := range []string{"whoami", "ingresses", "service-call", "cd-probe"} {
 		// A selector cannot turn another method into a standalone/file query.
 		for _, q := range queries {
 			q.Method = method
-			if q.validMethodFields() || q.validQuerySelectors() {
+			if q.validShape() {
 				t.Fatal("RQ9 selector crossed method", method)
 			}
-		}
-	}
-}
-
-func TestRQ9QueryMethodsPreservePreviousSDKAdmission(t *testing.T) {
-	_, client, session, _ := journalFixture(t)
-	for _, q := range []Request{
-		{Method: "standalone-list", Tenant: "tenant", Standalone: &control.StandaloneQuery{}},
-		{Method: "standalone-get", Tenant: "tenant", Standalone: &control.StandaloneQuery{Name: "debug"}},
-	} {
-		// No transport is installed. Every supported method must reach the same
-		// transport admission boundary instead of the unsupported-query branch.
-		if _, err := client.query(context.Background(), client.Peers[0], session, q); !errors.Is(err, sfcp.ErrAdmission) {
-			t.Fatal("SDK query not connected", q.Method, err)
 		}
 	}
 }

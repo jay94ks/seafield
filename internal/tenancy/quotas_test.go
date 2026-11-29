@@ -221,8 +221,12 @@ func TestQuotaRestoreRejectsMissingOwnerOverspendAndNoncanonicalData(t *testing.
 		_ = json.Unmarshal(raw, &view)
 		change(&view)
 		bad, _ := json.Marshal(view)
-		if _, err = DecodeQuotas(bad); err == nil {
-			t.Fatal("invalid restored quota accepted")
+		// A missing node-wide limit decodes (the server's default limit
+		// comes from the membership) but fails the full Encode check.
+		if restored, err := DecodeQuotas(bad); err == nil {
+			if _, err = restored.Encode(); err == nil {
+				t.Fatal("invalid restored quota accepted")
+			}
 		}
 	}
 	if _, err = DecodeQuotas(append(bytes.Clone(raw), ' ')); err == nil {
@@ -267,5 +271,54 @@ func TestIngressQuotasRequireExplicitGlobalAndTenantCeilings(t *testing.T) {
 		if _, err := q.Set(f.c, "admin", q.limits[quotaKey("first", "node-a")].Revision, bad, f.n); err == nil {
 			t.Fatal("ingress quota bypass")
 		}
+	}
+}
+
+// A reservation on a server that has only its default node-wide limit (no
+// administrator limit) is written with that default limit, which comes from
+// the membership. The record must still decode before the servers are known,
+// and the full check runs once they are (lab 2026-11-28: jay4's first
+// registry reserve wrote a record that no longer decoded, so every reserve
+// was refused).
+func TestReservationOnDefaultLimitDecodes(t *testing.T) {
+	f := newFixture(t)
+	q, err := NewQuotas(f.n.Cluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := public(f.a)
+	q = q.WithServerDefaults(map[string][32]byte{"node-a": owner})
+	q, err = q.Set(f.c, "admin", 0, NodeLimit{Tenant: "first", Node: "node-a", Owner: owner, Capacity: workload.Resources{CPU: 4, Memory: 40}, Networks: 1}, f.n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := request("first", "server", owner, 1, 10)
+	r.Key = "workload/registry/first/reg/server"
+	q, err = q.ReserveRegistry(f.c, "admin", q.Revision(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := q.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := DecodeQuotas(raw)
+	if err != nil {
+		t.Fatal("record on a default limit does not decode:", err)
+	}
+	if _, err = stored.WithServerDefaults(map[string][32]byte{"node-a": owner}).Encode(); err != nil {
+		t.Fatal(err)
+	}
+	// the full check still refuses the reservation without its server
+	if _, err = stored.Encode(); err == nil {
+		t.Fatal("reservation without any node-wide limit encoded")
+	}
+	if _, err = stored.WithServerDefaults(map[string][32]byte{"node-a": public(f.b)}).Encode(); err == nil {
+		t.Fatal("reservation under another server key encoded")
+	}
+	// a tenant limit is still required at decode
+	bad := bytes.Replace(raw, []byte(`"Tenant":"first","Node":"node-a","Owner"`), []byte(`"Tenant":"other","Node":"node-a","Owner"`), 1)
+	if _, err = DecodeQuotas(bad); err == nil {
+		t.Fatal("decoded a reservation without its tenant limit")
 	}
 }

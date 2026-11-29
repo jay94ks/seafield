@@ -17,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/loginlog"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -25,7 +26,6 @@ import (
 	"github.com/jay94ks/seafield/internal/workload"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
-	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -61,10 +61,11 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 	r.eventError = openErr
 	r.logins, _ = loginlog.Open(r.reports, c.Node.ID)
 	r.mu.Unlock()
-	if r.checkerSourceBudget == nil {
-		r.checkerSourceBudget = &checker.SourceCacheBudget{}
+	r.openUpstreamDNSLog(c.Node.ID)
+	if r.checkers.sourceBudget == nil {
+		r.checkers.sourceBudget = &checker.SourceCacheBudget{}
 	}
-	r.checkerSources, err = checker.OpenSourcesInCacheBudget(r.reports, r.controlPolicy.Cluster, r.Identity.Private, r.checkerSourceBudget)
+	r.checkers.sources, err = checker.OpenSourcesInCacheBudget(r.reports, r.controlPolicy.Cluster, r.Identity.Private, r.checkers.sourceBudget)
 	if err != nil {
 		return err
 	}
@@ -141,11 +142,11 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = r.openSharedVolumes(c.Node.StateDir); err != nil {
 			return err
 		}
-		r.backupArtifacts, err = openBackupArtifacts(filepath.Join(c.Node.StateDir, "workload", "backups"), r.controlPolicy.Cluster, r.Identity.Public, runtimeBackupBackend{r}, runtimeMoveBackend{r})
+		r.volume.backups, err = openBackupArtifacts(filepath.Join(c.Node.StateDir, "workload", "backups"), r.controlPolicy.Cluster, r.Identity.Public, runtimeBackupBackend{r}, runtimeMoveBackend{r})
 		if err != nil {
 			return err
 		}
-		r.volumeRestores, err = reconcile.OpenJournal(filepath.Join(c.Node.StateDir, "workload", "restores.db"))
+		r.volume.restores, err = reconcile.OpenJournal(filepath.Join(c.Node.StateDir, "workload", "restores.db"))
 		if err != nil {
 			return err
 		}
@@ -168,6 +169,13 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = r.workload.AttachSecretSockets(filepath.Join(r.nativeRoot, filepath.FromSlash(bootstrap.InputMemoryDir), "sfev")); err != nil {
 			return err
 		}
+		if err = r.workload.AttachSecretSocketValues(r.secretSocketLogValues); err != nil {
+			return err
+		}
+		// node.yaml containers.root is the last word on root mode here.
+		if err = r.workload.AttachRootPolicy(r.rootPolicy.RootAllowed); err != nil {
+			return err
+		}
 		if r.remoteMounts != nil {
 			if err = r.workload.AttachRemoteVolumes(r.remoteMounts); err != nil {
 				return err
@@ -175,11 +183,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		}
 	}
 	if r.workload != nil {
-		r.imageBuildNative, err = imagebuild.OpenNativeJobs(r.reports, r.docker, r.imageBuildAuthority)
-		if err != nil {
-			return err
-		}
-		r.checkerCompiler, err = checker.OpenCompilerOwner(r.reports, filepath.Join(c.Node.StateDir, "workload", "lifecycle"), r.controlPolicy.Cluster, r.Identity.Private, r.docker, r.compilerAuthority, r.collectCompilerArtifacts)
+		r.imageBuild.native, err = imagebuild.OpenNativeJobs(r.reports, r.docker, r.imageBuildAuthority)
 		if err != nil {
 			return err
 		}
@@ -223,6 +227,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 			return err
 		}
 		r.ingress.SetCertificateSource(r.ingressCertificates)
+		r.ingress.SetBackendCertificateSource(r.ingressBackendCertificates)
 		r.ingress.SetEventSink(r.ingressEvent)
 	}
 	if !r.historicalOwner {
@@ -259,17 +264,13 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 	return r.startModuleLoops(c, peers)
 }
 func (r *Runtime) startModuleLoops(c config.Node, peers map[sfcp.Identity]sfcp.Peer) error {
-	if r.imageBuildNative != nil {
+	if r.imageBuild.native != nil {
 		r.wg.Add(1)
 		go func() { defer r.wg.Done(); r.imageBuildLoop() }()
 	}
-	if r.checkerCompiler != nil {
-		r.wg.Add(1)
-		go func() { defer r.wg.Done(); r.compilerLoop() }()
-	}
 	r.wg.Add(1)
 	go func() { defer r.wg.Done(); r.moduleLoop() }()
-	if r.backupArtifacts != nil {
+	if r.volume.backups != nil {
 		r.wg.Add(1)
 		go func() { defer r.wg.Done(); r.volumeBackupLoop() }()
 	}
@@ -297,7 +298,7 @@ func (r *Runtime) moduleLoop() {
 		changed := r.Engine().Changes()
 		view, err := r.Engine().Read(r.ctx, false)
 		reconciled := false
-		if err == nil && (first || retry || view.State.Index() != last || r.tenantRetirementPending(view.State) || r.tunnel != nil || r.ingress != nil || len(r.registryRecords) != 0 || r.network != nil || r.checkerSources != nil && !time.Now().Before(r.checkerCacheNext)) {
+		if err == nil && (first || retry || view.State.Index() != last || r.tenantRetirementPending(view.State) || r.tunnel != nil || r.ingress != nil || len(r.registry.records) != 0 || r.network != nil || r.checkers.sources != nil && !time.Now().Before(r.checkers.cacheNext)) {
 			err = r.reconcileModules(view)
 			reconciled = true
 			last = view.State.Index()
@@ -341,7 +342,7 @@ const stillFailingEvery = 10 * time.Minute
 func (p *passProblem) observe(err error, now time.Time) {
 	switch {
 	case err == nil && p.text != "":
-		log.Printf("reconciliation recovered after %s", now.Sub(p.since).Round(time.Second))
+		logsub.Infof(logsub.Engine, "reconciliation recovered after %s", now.Sub(p.since).Round(time.Second))
 		*p = passProblem{}
 	case err == nil:
 	case err.Error() != p.text:
@@ -349,14 +350,14 @@ func (p *passProblem) observe(err error, now time.Time) {
 		if len(text) > 2048 {
 			text = text[:2048] + "..."
 		}
-		log.Printf("reconciliation failed, retrying: %s", text)
+		logsub.Warnf(logsub.Engine, "reconciliation failed, retrying: %s", text)
 		*p = passProblem{text: err.Error(), since: now, logged: now}
 	case now.Sub(p.logged) >= stillFailingEvery:
 		text := p.text
 		if len(text) > 2048 {
 			text = text[:2048] + "..."
 		}
-		log.Printf("reconciliation still failing since %s (%s): %s", p.since.UTC().Format(time.RFC3339), now.Sub(p.since).Round(time.Second), text)
+		logsub.Warnf(logsub.Engine, "reconciliation still failing since %s (%s): %s", p.since.UTC().Format(time.RFC3339), now.Sub(p.since).Round(time.Second), text)
 		p.logged = now
 	}
 }
@@ -413,8 +414,9 @@ func (r *Runtime) reconcileModules(view cluster.View) error {
 		{"image-build-drafts", func() error { return r.reconcileImageBuildDraftFiles(r.ctx, view) }},
 		{"node-disks", func() error { return r.reconcileNodeDisks(r.ctx) }},
 		{"node-firewall", func() error { return r.reconcileNodeFirewall(r.ctx, view) }},
+		{"dns-upstream-log", func() error { return r.reconcileUpstreamDNSLog(view) }},
+		{"root-containers", func() error { return r.reconcileRootContainers(r.ctx, view) }},
 		{"node-storage", func() error { return r.reconcileNodeStorage(r.ctx, view) }},
-		{"compiler-closures", func() error { return r.reconcileCompilerClosures(r.ctx, view) }},
 		{"managed", func() error { return r.reconcileManaged(view) }},
 		{"system-network", func() error { return r.reconcileSystemNetwork(r.ctx, view) }},
 		{"bridge-closures", func() error { return r.reconcileBridgeClosures(r.ctx, view) }},
@@ -422,6 +424,7 @@ func (r *Runtime) reconcileModules(view cluster.View) error {
 		{"cluster-apps", func() error { return r.reconcileClusterApps(r.ctx, view) }},
 		{"cluster-app-ingress", func() error { return r.reconcileClusterAppIngress(r.ctx, view) }},
 		{"registries", func() error { return r.reconcileRegistries(r.ctx, view) }},
+		{"registry-ingress", func() error { return r.reconcileRegistryIngress(r.ctx, view) }},
 		{"external-registry-readers", func() error { return r.reconcileExternalRegistryReaders(r.ctx, view) }},
 		{"checker-cache", r.collectCheckerCache},
 	} {
@@ -433,7 +436,9 @@ func (r *Runtime) reconcileModules(view cluster.View) error {
 	stage.enter("node-lifecycle")
 	lifecycleFailed := passStep("node-lifecycle", r.reconcileNodeLifecycle(ctx, view))
 	stage.enter("tenant-retirements")
-	return errors.Join(certificateFailed, failed, lifecycleFailed, passStep("tenant-retirements", r.reconcileTenantRetirements(ctx, view)))
+	// The lifecycle step goes first: the joined text is cut when logged, and a
+	// stuck isolation must not hide behind other steps' errors.
+	return errors.Join(lifecycleFailed, certificateFailed, failed, passStep("tenant-retirements", r.reconcileTenantRetirements(ctx, view)))
 }
 
 // passStep names the reconciliation step a failure came from, so the daemon
@@ -515,12 +520,12 @@ func newPassWatch() *passWatch {
 				name, since := w.name, w.since
 				w.mu.Unlock()
 				if elapsed := time.Since(since); elapsed >= time.Minute {
-					log.Printf("reconciliation pass still in stage %s after %s", name, elapsed.Round(time.Second))
+					logsub.Infof(logsub.Engine, "reconciliation pass still in stage %s after %s", name, elapsed.Round(time.Second))
 					if elapsed >= 3*time.Minute && !dumped {
 						// Stacks name code locations only, never values.
 						dumped = true
 						buf := make([]byte, 1<<20)
-						log.Printf("reconciliation pass stuck in stage %s; goroutines:\n%s", name, buf[:runtime.Stack(buf, true)])
+						logsub.Warnf(logsub.Engine, "reconciliation pass stuck in stage %s; goroutines:\n%s", name, buf[:runtime.Stack(buf, true)])
 					}
 				}
 			}

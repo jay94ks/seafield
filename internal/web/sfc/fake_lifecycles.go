@@ -3,20 +3,13 @@
 package sfc
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/scanner"
-	"go/token"
 	"gopkg.in/yaml.v3"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -28,7 +21,7 @@ import (
 // set-lifecycle-policy appends a policy version (Revision 0 in the payload,
 // Expected = current policy revision, Validate); put-lifecycle-script adds
 // an active source version to a record (Expected = record revision, 0 for a
-// new name; the policy must allow the source and its module lock);
+// new name; the policy must allow the source);
 // retire-lifecycle-script makes a version inactive and
 // delete-lifecycle-script deletes an inactive, unused one. Every record
 // change raises the record revision by one; a new version's revision is
@@ -44,7 +37,6 @@ type FixtureLifecycleScript struct {
 
 type FixtureLifecycleVersion struct {
 	Source          string
-	Modules         []checker.ModulePin
 	Active, Deleted bool
 	UsedBy          []LifecycleUse // accepted app bindings / build jobs pinning it
 }
@@ -62,61 +54,20 @@ type lcScript struct {
 	versions     []lcVersion
 }
 
-const fixtureCheckSource = `package checker
-
-import (
-	"archive/zip"
-	"bytes"
-	"context"
-
-	lifecycle "github.com/jay94ks/seafield/lifecycle/v1"
-)
-
-func Check(ctx context.Context, in lifecycle.Request, probe lifecycle.Probe) (lifecycle.Result, error) {
-	r, err := probe.Healthz(ctx, lifecycle.HTTPProbe{Service: "web", Path: "/healthz"})
-	if err != nil {
-		return lifecycle.Result{Schema: 1, Status: lifecycle.Unknown, Reason: "probe-error"}, err
-	}
-	if r.Status != 200 {
-		return lifecycle.Result{Schema: 1, Status: lifecycle.Fail, Reason: "not-ready"}, nil
-	}
-	return lifecycle.Result{Schema: 1, Status: lifecycle.Pass, Reason: "ready"}, nil
+const fixtureCheckSource = `export default async function check(req, probe) {
+  const r = await probe.healthz({ service: "web", path: "/healthz", expect: [200] });
+  if (!r.match) {
+    return { status: "fail", reason: "not-ready" };
+  }
+  return { status: "pass", reason: "ready" };
 }
 `
 
-// FixtureModuleZIP is a small module ZIP (go.mod plus one package file in
-// the module-cache layout); FixtureModulePin, the module the fixture policy
-// allows, pins exactly these bytes, so tests can stage it with
-// LifecycleModuleStage.
-var FixtureModuleZIP = fixtureModuleZIP()
-
-var FixtureModulePin = checker.ModulePin{Path: "golang.org/x/text", Version: "v0.21.0", Digest: sha256.Sum256(FixtureModuleZIP), Length: uint64(len(FixtureModuleZIP))}
-
-func fixtureModuleZIP() []byte {
-	var buf bytes.Buffer
-	z := zip.NewWriter(&buf)
-	for _, f := range []struct{ name, body string }{
-		{"golang.org/x/text@v0.21.0/go.mod", "module golang.org/x/text\n\ngo 1.21\n"},
-		{"golang.org/x/text@v0.21.0/cases/cases.go", "package cases\n\n// Fold is a fixture stand-in.\nfunc Fold(s string) string { return s }\n"},
-	} {
-		w, err := z.CreateHeader(&zip.FileHeader{Name: f.name, Method: zip.Deflate})
-		if err != nil {
-			panic(err)
-		}
-		_, _ = w.Write([]byte(f.body))
-	}
-	if err := z.Close(); err != nil {
-		panic(err)
-	}
-	return buf.Bytes()
-}
-
-// FixtureLifecyclePolicy is an enabled, interpreted-only policy.
+// FixtureLifecyclePolicy is an enabled policy.
 func FixtureLifecyclePolicy(tenant string) checker.TenantPolicy {
-	return checker.TenantPolicy{Tenant: tenant, Revision: 1, Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 4, TimeoutMS: 5000, NanoCPU: 500_000_000, MemoryBytes: 64 << 20, MaxPIDs: 32,
+	return checker.TenantPolicy{Tenant: tenant, Revision: 1, Enabled: true, SourceBytes: 256 << 10,
+		Execution: checker.ExecutionPolicy{MaxConcurrent: 4, TimeoutMS: 5000, MemoryBytes: 64 << 20,
 			OutputBytes: 64 << 10, ProbeBytes: 64 << 10, Capabilities: []string{"connect", "healthz"}},
-		Resolver: checker.ResolverPolicy{Modules: []checker.ModulePin{FixtureModulePin}, SourceCacheBytes: 16 << 20},
 	}
 }
 
@@ -128,13 +79,13 @@ func fixtureLifecycleScripts() []FixtureLifecycleScript {
 }
 
 // stageSource is what a provider node signs after storing the bytes.
-func (w *world) stageSource(tenant, node string, text []byte, modules []checker.ModulePin) (checker.SourceFact, bool) {
+func (w *world) stageSource(tenant, node string, text []byte) (checker.SourceFact, bool) {
 	key := FixtureKey(node)
 	if !slices.ContainsFunc(w.members, func(m FixtureMember) bool { return m.ID == node }) {
 		return checker.SourceFact{}, false
 	}
 	f := checker.SourceFact{Schema: 1, Cluster: w.cluster, Owner: pub32(key), Tenant: tenant,
-		Digest: sha256.Sum256(text), Length: uint64(len(text)), SDK: contract.Schema, Modules: slices.Clone(modules)}
+		Digest: sha256.Sum256(text), Length: uint64(len(text)), SDK: contract.Schema}
 	f.Signature = ed25519.Sign(key, checker.SourceFactBytes(f))
 	return f, f.Verify() == nil
 }
@@ -149,7 +100,7 @@ func (w *world) loadLifecycles(f Fixture) {
 	for _, s := range f.LifecycleScripts {
 		r := &lcScript{tenant: s.Tenant, name: s.Name}
 		for i, v := range s.Versions {
-			fact, ok := w.stageSource(s.Tenant, s.Node, []byte(v.Source), v.Modules)
+			fact, ok := w.stageSource(s.Tenant, s.Node, []byte(v.Source))
 			if !ok {
 				panic("fixture lifecycle source " + s.Name)
 			}
@@ -319,11 +270,6 @@ func (c *fakeConn) applyLifecycle(op UserOperation, actor string) error {
 		if q.Validate() != nil {
 			return errors.New("policy")
 		}
-		for _, n := range q.Build.Nodes {
-			if !slices.ContainsFunc(w.members, func(m FixtureMember) bool { return m.ID == n }) {
-				return errForbidden
-			}
-		}
 		w.lcPolicies[q.Tenant] = append(w.lcPolicies[q.Tenant], q.Clone())
 		return nil
 	case ActionPutLifecycleScript:
@@ -388,50 +334,19 @@ func (w *world) lcStagedText(text []byte) {
 	w.lcStaged[sha256.Sum256(text)] = string(text)
 }
 
-// checkSourceText is the fake's stand-in for the provider's resolve/type
-// check: syntax, package name, one Check(ctx, Request, Probe) (Result,
-// error), and imports limited to the standard library and the SDK unless
-// modules are locked.
-func checkSourceText(src []byte, modules bool) []checker.SourceDiagnostic {
+// checkSourceText is the fake's stand-in for the provider's JavaScript
+// check (no QuickJS here): one default export and no imports. sfcd also
+// checks the syntax without running the script.
+func checkSourceText(src []byte) []checker.SourceDiagnostic {
 	var out []checker.SourceDiagnostic
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "checker.go", src, parser.AllErrors|parser.SkipObjectResolution)
-	if list, ok := err.(scanner.ErrorList); ok {
-		for _, e := range list {
-			out = append(out, checker.SourceDiagnostic{Line: e.Pos.Line, Column: e.Pos.Column, Message: e.Msg})
-		}
-	} else if err != nil {
-		out = append(out, checker.SourceDiagnostic{Message: err.Error()})
-	}
-	if file == nil || len(out) > 0 {
-		return out
-	}
-	at := func(p token.Pos, msg string) {
-		pos := fset.Position(p)
-		out = append(out, checker.SourceDiagnostic{Line: pos.Line, Column: pos.Column, Message: msg})
-	}
-	if file.Name.Name != "checker" {
-		at(file.Name.Pos(), "package must be checker")
-	}
-	for _, spec := range file.Imports {
-		path, _ := strconv.Unquote(spec.Path.Value)
-		if path != "github.com/jay94ks/seafield/lifecycle/v1" && strings.Contains(strings.SplitN(path, "/", 2)[0], ".") && !modules {
-			at(spec.Pos(), "import "+strconv.Quote(path)+" needs a module in the lock")
+	text := string(src)
+	for i, line := range strings.Split(text, "\n") {
+		if t := strings.TrimSpace(line); strings.HasPrefix(t, "import ") || strings.HasPrefix(t, "import{") || strings.Contains(t, "import(") {
+			out = append(out, checker.SourceDiagnostic{Line: i + 1, Column: strings.Index(line, "import") + 1, Message: "imports are not supported yet"})
 		}
 	}
-	checks := 0
-	for _, d := range file.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Name.Name != "Check" {
-			continue
-		}
-		checks++
-		if fn.Type.Params.NumFields() != 3 || fn.Type.Results.NumFields() != 2 {
-			at(fn.Pos(), "Check must be func(context.Context, lifecycle.Request, lifecycle.Probe) (lifecycle.Result, error)")
-		}
-	}
-	if checks != 1 {
-		at(file.Package, "the source must declare exactly one func Check")
+	if !strings.Contains(text, "export default") {
+		out = append(out, checker.SourceDiagnostic{Line: 1, Column: 1, Message: "the script must have a default export (the check function)"})
 	}
 	return out
 }

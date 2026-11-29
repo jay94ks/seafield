@@ -2,7 +2,7 @@
 
 /**
  * 단독 컨테이너 정의(REQ-29, 캔버스 UI-3F 미리보기와 같은 모양).
- * app.yaml 서비스 하나의 칸 + name·lifetime·restart(고정)·ttl·grace(임시)·mode. 작업 공간은 주소에서 온다.
+ * app.yaml 서비스 하나의 칸 + name·lifetime·restart(고정)·ttl·grace(임시)·mode. 테넌트는 주소에서 온다.
  *
  *   name: report-cron
  *   lifetime: fixed          # temp | fixed
@@ -10,12 +10,13 @@
  *   mode: entrypoint         # entrypoint | shell
  *   image: registry.local/shop/report:2.1
  *   command: [/app/report, --every, 1h]
- *   networks: [shop-back]
+ *   networks: {shop-back: {}}   # 늘 매핑(노드 EXPLICIT_ATTACHMENTS_REQUIRED)
  *   x-sfc: { node: node-b, ingress: [{ node, host, prefix, port, gateway }] }   # route 목록(yaml-formats.md 3.1)
  */
 import YAML from 'yaml';
 import { parsePort, portText } from './ports';
 import { splitArgs } from '../components/TerminalPane';
+import { tr } from '../i18n';
 
 export type Lifetime = 'temp' | 'fixed';
 export type RestartPolicy = 'no' | 'on-failure' | 'always';
@@ -29,11 +30,11 @@ export interface SaNet {
 export interface SaPort {
   port: string;
   proto: 'tcp' | 'udp';
-  /** 서버 포트로 바로 공개. 끄면 ports에 쓰지 않는다(망 안에서만, 외부 접속 경로 고르기용) */
+  /** 노드 포트로 바로 공개. 끄면 ports에 쓰지 않는다(망 안에서만, 인그레스 경로 고르기용) */
   expose: boolean;
   /** 받을 주소. 비우면 Docker 기본값 */
   host: string;
-  /** 서버 포트(범위 가능). 비우면 서버가 고름 */
+  /** 노드 포트(범위 가능). 비우면 노드가 고름 */
   publish: string;
 }
 /** ports 한 줄 글(공개하는 것만) */
@@ -49,7 +50,7 @@ export interface SaSecret {
   mode: string;
 }
 export interface SaRoute {
-  /** 이 경로를 여는 서버 */
+  /** 이 경로를 여는 노드 */
   node: string;
   host: string;
   path: string;
@@ -68,7 +69,7 @@ export interface StandaloneForm {
   /** 쉘이면 실행 뒤 바로 터미널 */
   openTerminal: boolean;
   image: string;
-  /** '' = 서버가 고름 */
+  /** '' = 노드가 고름 */
   node: string;
   command: string;
   env: { key: string; value: string }[];
@@ -93,20 +94,20 @@ export interface StandaloneForm {
 }
 
 export const TTL_CHOICES: [string, string][] = [
-  ['30m', '30분'],
-  ['1h', '1시간'],
-  ['4h', '4시간'],
-  ['8h', '8시간'],
-  ['24h', '24시간'],
+  ['30m', tr('30분')],
+  ['1h', tr('1시간')],
+  ['4h', tr('4시간')],
+  ['8h', tr('8시간')],
+  ['24h', tr('24시간')],
 ];
 export const GRACE_CHOICES: [string, string][] = [
-  ['0s', '끊기면 바로'],
-  ['5m', '끊긴 뒤 5분'],
-  ['10m', '끊긴 뒤 10분'],
-  ['30m', '끊긴 뒤 30분'],
-  ['1h', '끊긴 뒤 1시간'],
+  ['0s', tr('끊기면 바로')],
+  ['5m', tr('끊긴 뒤 5분')],
+  ['10m', tr('끊긴 뒤 10분')],
+  ['30m', tr('끊긴 뒤 30분')],
+  ['1h', tr('끊긴 뒤 1시간')],
 ];
-export const RESTART_LABEL: Record<RestartPolicy, string> = { 'on-failure': '실패하면 다시 (on-failure)', always: '항상 (always)', no: '안 함 (no)' };
+export const RESTART_LABEL: Record<RestartPolicy, string> = { 'on-failure': tr('실패하면 다시 (on-failure)'), always: tr('항상 (always)'), no: tr('안 함 (no)') };
 export const TTL_MAX_SEC = 24 * 3600;
 
 export const emptyStandalone = (): StandaloneForm => ({
@@ -164,26 +165,27 @@ export function parseDur(s: string): number | undefined {
 }
 /** 초 → "48분", "1시간 5분" */
 export function fmtDur(sec: number): string {
-  if (sec < 60) return `${Math.max(0, Math.round(sec))}초`;
+  if (sec < 60) return tr('{p0}초', { p0: Math.max(0, Math.round(sec)) });
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  return h && m ? `${h}시간 ${m}분` : h ? `${h}시간` : `${m}분`;
+  return h && m ? tr('{h}시간 {m}분', { h, m }) : h ? tr('{h}시간', { h }) : tr('{m}분', { m });
 }
 /** 메모리 표기 "256 MiB" → compose "256M" */
-const memToCompose = (s: string) => s.trim().replace(/\s*(Mi?B?|M)$/i, 'M').replace(/\s*(Gi?B?|G)$/i, 'G');
+/** 단위 없는 숫자는 MiB로 읽는다(sfcd는 단위 없는 값을 바이트로 읽어 16MiB 아래로 거절한다) */
+const memToCompose = (s: string) => s.trim().replace(/^(\d+)$/, '$1M').replace(/\s*(Mi?B?|M)$/i, 'M').replace(/\s*(Gi?B?|G)$/i, 'G');
 const memFromCompose = (s: string) => s.replace(/^(\d+(?:\.\d+)?)M$/i, '$1 MiB').replace(/^(\d+(?:\.\d+)?)G$/i, '$1 GiB');
 
 /** 폼 칸 검사. 빈 배열이면 통과 */
 export function checkStandalone(f: StandaloneForm): string[] {
   const out: string[] = [];
-  if (f.name && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(f.name)) out.push('이름은 소문자·숫자·-로 63자까지입니다.');
-  if (!f.name && f.lifetime === 'fixed') out.push('고정 컨테이너는 이름이 있어야 합니다.');
-  if (!f.image) out.push('이미지를 골라 주세요.');
+  if (f.name && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(f.name)) out.push(tr('이름은 소문자·숫자·-로 63자까지입니다.'));
+  if (!f.name && f.lifetime === 'fixed') out.push(tr('고정 컨테이너는 이름이 있어야 합니다.'));
+  if (!f.image) out.push(tr('이미지를 골라 주세요.'));
   if (f.lifetime === 'temp') {
     const ttl = parseDur(f.ttl);
-    if (ttl === undefined || ttl < 60 || ttl > TTL_MAX_SEC) out.push('임시 수명은 1분~24시간입니다.');
+    if (ttl === undefined || ttl < 60 || ttl > TTL_MAX_SEC) out.push(tr('임시 수명은 1분~24시간입니다.'));
   }
-  for (const v of f.volumes) if (!v.target.startsWith('/')) out.push(`데이터 저장소 ${v.name}의 마운트 경로는 /로 시작해야 합니다.`);
+  for (const v of f.volumes) if (!v.target.startsWith('/')) out.push(tr('데이터 저장소 {name}의 마운트 경로는 /로 시작해야 합니다.', { name: v.name }));
   return out;
 }
 
@@ -205,8 +207,9 @@ export function standaloneToObject(f: StandaloneForm): Record<string, unknown> {
   if (env.length) doc.environment = Object.fromEntries(env.map((e) => [e.key, e.value]));
   if (f.workdir) doc.working_dir = f.workdir;
   if (f.user) doc.user = f.user;
-  if (f.networks.length) doc.networks = f.networks.some((n) => n.alias) ? Object.fromEntries(f.networks.map((n) => [n.name, n.alias ? { aliases: [n.alias] } : {}])) : f.networks.map((n) => n.name);
-  // ports에 적은 포트는 모두 서버에 공개된다(비운 서버 포트는 Docker가 고름). 망 안에서만 쓸 포트는 쓰지 않는다.
+  // 노드는 networks를 매핑으로만 받는다(EXPLICIT_ATTACHMENTS_REQUIRED). 별칭이 없어도 {망: {}}로 쓴다.
+  if (f.networks.length) doc.networks = Object.fromEntries(f.networks.map((n) => [n.name, n.alias ? { aliases: [n.alias] } : {}]));
+  // ports에 적은 포트는 모두 노드에 공개된다(비운 노드 포트는 Docker가 고름). 망 안에서만 쓸 포트는 쓰지 않는다.
   const exposed = f.ports.filter((p) => p.expose);
   if (exposed.length) doc.ports = exposed.map(saPortText);
   if (f.secrets.length) doc.secrets = f.secrets.map((s) => ({ source: s.name, ...(s.target ? { target: s.target } : {}), ...(s.mode ? { mode: s.mode } : {}) }));
@@ -214,7 +217,9 @@ export function standaloneToObject(f: StandaloneForm): Record<string, unknown> {
   if (f.health === 'cmd' && f.healthCmd.trim()) doc.healthcheck = { test: ['CMD', ...splitArgs(f.healthCmd)], interval: f.healthInterval || undefined };
   if (f.health === 'http' && f.healthUrl.trim()) doc.healthcheck = { test: ['CMD-SHELL', `wget -q -O /dev/null ${f.healthUrl.trim()} || exit 1`], interval: f.healthInterval || undefined };
   if (f.logDriver) doc.logging = { driver: f.logDriver, options: { ...(f.logMaxSize ? { 'max-size': f.logMaxSize } : {}), ...(f.logMaxFile ? { 'max-file': f.logMaxFile } : {}) } };
-  if (f.cpus || f.memory) doc.deploy = { resources: { limits: { ...(f.cpus ? { cpus: f.cpus } : {}), ...(f.memory ? { memory: memToCompose(f.memory) } : {}) } } };
+  // sfcd는 deploy 절을 받지 않는다(UNSUPPORTED_FIELD). CPU·메모리 상한은 서비스 칸 cpus·mem_limit이다. 비우면 무제한(테넌트·노드 한도까지).
+  if (f.cpus) doc.cpus = f.cpus;
+  if (f.memory) doc.mem_limit = memToCompose(f.memory);
   const xm: Record<string, unknown> = {};
   if (f.node) xm.node = f.node;
   const routes = f.routes.filter((r) => r.host);
@@ -243,7 +248,7 @@ export function standaloneToYaml(f: StandaloneForm, original?: string): string {
   for (const k of Object.keys(old)) if (!(k in obj) || obj[k] === undefined) doc.delete(k);
   for (const [k, v] of Object.entries(obj)) {
     if (v === undefined || (k in old && same(old[k], v))) continue;
-    const node = doc.createNode(v, { flow: scalarList(v) });
+    const node = doc.createNode(v, { flow: scalarList(v) || k === 'networks' });
     doc.set(k, node);
   }
   return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
@@ -251,7 +256,7 @@ export function standaloneToYaml(f: StandaloneForm, original?: string): string {
 
 /** route 목록 항목 → 폼 행 (gateway 기본 external) */
 const routeOf = (r: Record<string, unknown>): SaRoute => ({ node: String(r.node ?? ''), host: String(r.host ?? ''), path: String(r.prefix ?? '/'), port: r.port ? String(r.port) : '', gateway: r.gateway === 'local' ? 'local' : 'external' });
-const FORM_KEYS = new Set(['name', 'lifetime', 'restart', 'ttl', 'grace', 'mode', 'image', 'command', 'environment', 'working_dir', 'user', 'networks', 'ports', 'secrets', 'volumes', 'healthcheck', 'logging', 'deploy', 'x-sfc', 'tty', 'stdin_open']);
+const FORM_KEYS = new Set(['name', 'lifetime', 'restart', 'ttl', 'grace', 'mode', 'image', 'command', 'environment', 'working_dir', 'user', 'networks', 'ports', 'secrets', 'volumes', 'healthcheck', 'logging', 'cpus', 'mem_limit', 'deploy', 'x-sfc', 'tty', 'stdin_open']);
 
 /** 원문 → 폼. 문법이 틀리면 error(줄 번호). 폼에 없는 칸 이름은 lost. */
 export function standaloneFromYaml(text: string): { form: StandaloneForm; lost: string[] } | { error: string; line?: number } {
@@ -262,7 +267,7 @@ export function standaloneFromYaml(text: string): { form: StandaloneForm; lost: 
     const linePos = (e as { linePos?: { line: number }[] }).linePos;
     return { error: (e as Error).message.split('\n')[0], line: linePos?.[0]?.line };
   }
-  if (typeof d !== 'object' || Array.isArray(d)) return { error: '정의가 객체가 아닙니다.' };
+  if (typeof d !== 'object' || Array.isArray(d)) return { error: tr('정의가 객체가 아닙니다.') };
   const f = emptyStandalone();
   f.name = typeof d.name === 'string' ? d.name : '';
   f.lifetime = d.lifetime === 'temp' ? 'temp' : 'fixed';
@@ -310,10 +315,12 @@ export function standaloneFromYaml(text: string): { form: StandaloneForm; lost: 
     f.logMaxSize = String(d.logging.options?.['max-size'] ?? '');
     f.logMaxFile = String(d.logging.options?.['max-file'] ?? '');
   }
-  f.cpus = String(d.deploy?.resources?.limits?.cpus ?? '');
-  f.memory = d.deploy?.resources?.limits?.memory ? memFromCompose(String(d.deploy.resources.limits.memory)) : '';
+  // 예전 초안의 deploy.resources.limits도 읽어 cpus·mem_limit으로 옮긴다
+  f.cpus = String(d.cpus ?? d.deploy?.resources?.limits?.cpus ?? '');
+  const mem = d.mem_limit ?? d.deploy?.resources?.limits?.memory;
+  f.memory = mem ? memFromCompose(String(mem)) : '';
   f.routes = (Array.isArray(d['x-sfc']?.ingress) ? d['x-sfc'].ingress : []).map(routeOf);
-  // 망 안에서만 쓰는 포트는 ports에 없으므로 외부 접속 경로가 가리키는 포트로 되살린다
+  // 망 안에서만 쓰는 포트는 ports에 없으므로 인그레스 경로가 가리키는 포트로 되살린다
   for (const r of f.routes) if (r.port && !f.ports.some((p) => p.port === r.port && p.proto === 'tcp')) f.ports.push({ port: r.port, proto: 'tcp', expose: false, host: '', publish: '' });
   const lost = Object.keys(d).filter((k) => !FORM_KEYS.has(k));
   if (d.deploy && Object.keys(d.deploy).some((k) => k !== 'resources')) lost.push('deploy');
@@ -327,7 +334,7 @@ export interface ImportedFrom {
   service: string;
   items: (keyof ImportParts)[];
 }
-export const IMPORT_ITEM_LABEL: Record<keyof ImportParts, string> = { imageCmd: '이미지·명령', netEnv: '망·환경 변수', volumes: '데이터 저장소', secrets: '비밀값', ingress: '외부 접속' };
+export const IMPORT_ITEM_LABEL: Record<keyof ImportParts, string> = { imageCmd: tr('이미지·명령'), netEnv: tr('망·환경 변수'), volumes: tr('데이터 저장소'), secrets: tr('비밀값'), ingress: tr('인그레스') };
 export interface ImportParts {
   imageCmd: boolean;
   netEnv: boolean;
@@ -337,7 +344,7 @@ export interface ImportParts {
 }
 /**
  * 앱 원문의 서비스 하나를 폼에 채운다(복사만, 앱과 연결 없음).
- * 데이터 저장소는 읽기 전용으로, 외부 접속·포트는 고를 때만(앱과 겹치면 충돌).
+ * 데이터 저장소는 읽기 전용으로, 인그레스·포트는 고를 때만(앱과 겹치면 충돌).
  */
 export function importAppService(base: StandaloneForm, appYaml: string, app: string, service: string, parts: ImportParts): StandaloneForm {
   const doc = (YAML.parse(appYaml) ?? {}) as Record<string, any>;
@@ -356,4 +363,76 @@ export function importAppService(base: StandaloneForm, appYaml: string, app: str
   }
   Object.assign(next, { health: s.health, healthCmd: s.healthCmd, healthUrl: s.healthUrl, healthInterval: s.healthInterval, logDriver: s.logDriver, logMaxSize: s.logMaxSize, logMaxFile: s.logMaxFile, cpus: s.cpus, memory: s.memory });
   return next;
+}
+
+/** 서버 고르기 후보(대시보드 서버 줄에서 쓰는 칸만) */
+export interface SaNodeChoice {
+  id: string;
+  admitsWork?: boolean;
+  cordoned?: boolean;
+  stale?: boolean;
+  cpuPercent?: number;
+  memory?: { used: number; total: number };
+  root?: { allowed: boolean; granted: boolean };
+}
+
+/** root 모드: 사용자 칸이 root 또는 0:0 (devel/design/root-containers.md) */
+export const standaloneRoot = (f: Pick<StandaloneForm, 'user'>) => f.user === 'root' || f.user === '0:0';
+
+/** root 컨테이너를 쓸 수 있는 노드: node.yaml 허용과 관리자 허가가 둘 다 있는 노드 */
+export function rootNodes(nodes: readonly SaNodeChoice[]): Set<string> {
+  return new Set(nodes.filter((n) => n.root?.allowed && n.root.granted).map((n) => n.id));
+}
+
+/** 고른 노드에서 root 컨테이너를 못 쓰는 이유(undefined = 쓸 수 있음) */
+export function rootBlocked(n?: SaNodeChoice): string | undefined {
+  if (!n) return undefined;
+  const why: string[] = [];
+  if (!n.root?.allowed) why.push(tr('node.yaml containers.root에 이 테넌트가 없음'));
+  if (!n.root?.granted) why.push(tr('관리자 허가 없음'));
+  return why.length ? why.join(', ') : undefined;
+}
+
+/** 두 노드 집합의 교집합. 한쪽이 undefined면 다른 쪽 */
+export function intersectNodes(a?: ReadonlySet<string>, b?: ReadonlySet<string>): Set<string> | undefined {
+  if (!a) return b ? new Set(b) : undefined;
+  if (!b) return new Set(a);
+  return new Set([...a].filter((x) => b.has(x)));
+}
+
+export const standaloneNodeEligible = (n: SaNodeChoice) => n.admitsWork !== false && !n.cordoned && !n.stale;
+
+/**
+ * '서버가 고름': 작업을 받는 서버 가운데 가장 여유 있는 서버(CPU·메모리 사용률 중 큰 쪽이 가장 낮은 서버, 같으면 이름순).
+ * sfcd는 단독 컨테이너를 스스로 배치하지 않아(PLACEMENT_REQUIRED) 화면이 골라 x-sfc.node로 보낸다.
+ * allowed를 주면 그 서버 가운데에서만 고른다(고른 망을 모두 붙일 수 있는 서버). 고를 서버가 없으면 ''.
+ */
+export function pickStandaloneNode(nodes: readonly SaNodeChoice[], allowed?: ReadonlySet<string>): string {
+  const load = (n: SaNodeChoice) => Math.max(n.cpuPercent ?? 0, n.memory && n.memory.total > 0 ? (n.memory.used / n.memory.total) * 100 : 0);
+  const ok = nodes.filter((n) => standaloneNodeEligible(n) && (!allowed || allowed.has(n.id)));
+  ok.sort((a, b) => load(a) - load(b) || a.id.localeCompare(b.id));
+  return ok[0]?.id ?? '';
+}
+
+/** 망 고르기 후보(작업 공간 망 목록에서 쓰는 칸만) */
+export interface SaNetChoice {
+  name: string;
+  nodes: string[];
+  members?: { node: string; draining: boolean }[];
+}
+
+/** 이 망을 실제로 붙일 수 있는 서버: 빠지는 중이 아닌 멤버 서버(멤버를 모르는 이전 데몬은 nodes) */
+export function networkNodes(n: SaNetChoice): Set<string> {
+  return new Set(n.members?.length ? n.members.filter((m) => !m.draining).map((m) => m.node) : n.nodes);
+}
+
+/** 고른 망을 모두 붙일 수 있는 서버(망을 안 골랐으면 undefined = 제한 없음). 모르는 망 이름은 붙일 곳이 없다. */
+export function attachableNodes(picked: readonly string[], nets: readonly SaNetChoice[]): Set<string> | undefined {
+  let out: Set<string> | undefined;
+  for (const name of picked) {
+    const n = nets.find((x) => x.name === name);
+    const here = n ? networkNodes(n) : new Set<string>();
+    out = out ? new Set([...out].filter((x) => here.has(x))) : here;
+  }
+  return out;
 }

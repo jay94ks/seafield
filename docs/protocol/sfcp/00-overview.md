@@ -32,6 +32,6 @@ QUIC (TLS 1.3, ALPN sfcp) ─┐                     ┌─ Unix TLS (/run/sfcdp
 | [01-frame.md](01-frame.md) | frame header, TLV, kind의 공통 뜻 |
 | [02-purposes.md](02-purposes.md) | purpose 지도(코드 표와 시험으로 대조) |
 | [03-shapes.md](03-shapes.md) | 대화 모양: unary, sensitive, bulk, duplex, report, datagram |
-| [04-sessions.md](04-sessions.md) | mesh, 연결 재사용, inbound_only, 연락·끊김 판단 |
+| [04-sessions.md](04-sessions.md) | mesh, 연결 재사용, dial: false, 연락·끊김 판단 |
 | [05-reports.md](05-reports.md) | 노드 사이 보고와 Topic 채널 |
 | [rules/](../sfcp.md#기능별-규칙) | 기능별 메시지 규칙 |

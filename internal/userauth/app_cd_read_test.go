@@ -4,30 +4,47 @@ package userauth
 
 import (
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 )
 
+// typedRequest is m's wire request with p as Params.
+func typedRequest[P, R any](t *testing.T, m api.Method[P, R], p P) Request {
+	t.Helper()
+	r, err := paramsRequest(m, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Schema, r.Nonce = 1, [32]byte{1}
+	return r
+}
+
 func TestCDReadSelectorsCannotBorrowMutationOrAnotherMethod(t *testing.T) {
-	for _, method := range []string{"app-cd-history", "app-cd-diff"} {
-		base := Request{Schema: 1, Method: method, Tenant: "tenant", AppCDRead: &control.AppCDReadRequest{App: "app"}}
-		if !base.validMethodFields() || !base.validQuerySelectors() {
-			t.Fatal("valid CD read rejected", method)
+	for _, base := range []Request{
+		typedRequest(t, api.AppCDHistoryMethod, api.AppCDHistoryQuery{Tenant: "tenant", App: "app"}),
+		typedRequest(t, api.AppCDDiffMethod, api.AppCDDiffQuery{Tenant: "tenant", Read: control.AppCDReadRequest{App: "app"}}),
+	} {
+		if !base.validShape() || !base.validQuerySelectors() {
+			t.Fatal("valid CD read rejected", base.Method)
 		}
-		for _, alter := range []func(*Request){func(r *Request) { r.Node = "node-a" }, func(r *Request) { r.Secret = []byte("private") }, func(r *Request) { r.Operation = &control.UserOperation{} }, func(r *Request) { r.AppCDField = &control.AppCDFieldRequest{App: "other"} }} {
+		for _, alter := range []func(*Request){} {
 			r := base
 			alter(&r)
-			if r.validMethodFields() || r.validQuerySelectors() {
-				t.Fatal("foreign selector accepted", method)
+			if r.validShape() {
+				t.Fatal("foreign selector accepted", base.Method)
 			}
 		}
 		foreign := base
 		foreign.Method = "tasks"
-		if foreign.validMethodFields() || foreign.validQuerySelectors() {
+		if foreign.validShape() {
 			t.Fatal("CD read payload accepted by tasks")
 		}
+	}
+	if (api.AppCDHistoryQuery{App: "app"}).Valid() || (api.AppCDDiffQuery{Tenant: "tenant", Read: control.AppCDReadRequest{App: "app", Part: 1}}).Valid() {
+		t.Fatal("CD read without a tenant or an unpinned part accepted")
 	}
 }
 

@@ -5,7 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"strings"
 	"sync"
@@ -175,7 +175,7 @@ func (r *Runtime) meshLinkLoop() {
 		}
 		if r.Mesh.InboundOnly() {
 			if !inboundLogged {
-				log.Printf("SFCP mesh: this node is inbound-only and dials no peer")
+				logsub.Infof(logsub.SFCP, "SFCP mesh: this node is inbound-only and dials no peer")
 				inboundLogged = true
 			}
 			continue
@@ -185,7 +185,7 @@ func (r *Runtime) meshLinkLoop() {
 		cancel()
 		for id, reason := range skipped {
 			if skippedLogged[id] != reason {
-				log.Printf("SFCP mesh does not dial member %s: %s", id, reason)
+				logsub.Infof(logsub.SFCP, "SFCP mesh does not dial member %s: %s", id, reason)
 			}
 		}
 		if reason, unreadable := skipped["*"]; unreadable {
@@ -201,7 +201,7 @@ func (r *Runtime) meshLinkLoop() {
 		}
 		slices.Sort(view)
 		if summary := strings.Join(view, " "); summary != wantedLogged && skipped["*"] == "" {
-			log.Printf("SFCP mesh peers (connected): %s", summary)
+			logsub.Infof(logsub.SFCP, "SFCP mesh peers (connected): %s", summary)
 			wantedLogged = summary
 		}
 		for _, peer := range links.due(time.Now(), wanted, r.Mesh.Connected) {
@@ -213,9 +213,9 @@ func (r *Runtime) meshLinkLoop() {
 				cancel()
 				if links.logged(peer.Key, err) {
 					if err != nil {
-						log.Printf("SFCP mesh dial to peer=%s endpoint=%s failed, retrying: %v", peer.ID, peer.Endpoint, err)
+						logsub.Warnf(logsub.SFCP, "SFCP mesh dial to peer=%s endpoint=%s failed, retrying: %v", peer.ID, peer.Endpoint, err)
 					} else {
-						log.Printf("SFCP mesh dial to peer=%s endpoint=%s connected", peer.ID, peer.Endpoint)
+						logsub.Infof(logsub.SFCP, "SFCP mesh dial to peer=%s endpoint=%s connected", peer.ID, peer.Endpoint)
 					}
 				}
 				links.done(time.Now(), peer.Key, err == nil)

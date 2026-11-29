@@ -3,6 +3,7 @@
 package control
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 
@@ -123,6 +124,12 @@ func (r ImageResolveResult) ValidQuery(q ImageResolveQuery) bool {
 		}
 		t.Code = r.Code
 	}
+	if r.Code == "SOURCE_DISABLED" {
+		if r.Kind != "external" && r.Kind != "managed" {
+			return false
+		}
+		t.Code = r.Code
+	}
 	return r.Valid(ImageResolveRead{Query: q, Target: t})
 }
 
@@ -191,15 +198,30 @@ func (p Policy) imageResolveTarget(s state.State, c access.Catalog, at int64, te
 	if err != nil {
 		return ImageResolveTarget{}, err
 	}
-	for _, entry := range managed.Entries() {
-		if entry.Spec.Authority != authority && (entry.Active == nil || entry.Active.Spec.Authority != authority) {
+	// A live registry on the authority wins over a deleted one that had it;
+	// an authority only a deleted registry had stays managed and unavailable
+	// (its data is retained), never an anonymous network read.
+	entries := managed.Entries()
+	slices.SortStableFunc(entries, func(a, b RegistryEntry) int {
+		return cmp.Compare(boolRank(!registryHoldsAuthority(a, authority)), boolRank(!registryHoldsAuthority(b, authority)))
+	})
+	for _, entry := range entries {
+		if !registryHoldsAuthority(entry, authority) && entry.Spec.Authority != authority {
 			continue
 		}
-		if entry.Spec.Tenant != tenant {
+		// A cluster built-in registry serves every workspace that did not
+		// turn it off; another workspace's registry serves none.
+		if entry.Spec.Tenant != tenant && entry.Spec.Tenant != "" {
 			return ImageResolveTarget{}, access.ErrDenied
 		}
 		target.Kind, target.Source = "managed", entry.Spec.ID
-		if entry.Deleted || !entry.Spec.Enabled || entry.Active == nil || entry.Active.Draining || entry.Active.Ready == nil || entry.Spec != entry.Active.Spec {
+		off, err := p.clusterRegistryOff(s, tenant, entry.Spec)
+		if err != nil {
+			return ImageResolveTarget{}, err
+		}
+		if off {
+			target.Code = "SOURCE_DISABLED"
+		} else if entry.Deleted || !entry.Spec.Enabled || entry.Active == nil || entry.Active.Draining || entry.Active.Ready == nil || entry.Spec != entry.Active.Spec {
 			target.Code = "UNAVAILABLE"
 		} else {
 			run := entry.Active.Reference()
@@ -220,7 +242,9 @@ func (p Policy) imageResolveTarget(s state.State, c access.Catalog, at int64, te
 		}
 		if definition != nil {
 			target.Kind, target.Source = "external", definition.Spec.ID
-			if definition.Deleted || !definition.Spec.Enabled {
+			if definition.Disabled {
+				target.Code = "SOURCE_DISABLED"
+			} else if definition.Deleted || !definition.Spec.Enabled {
 				target.Code = "SOURCE_REVOKED"
 			} else {
 				entries, err := p.ExternalRegistries(s)
@@ -281,4 +305,11 @@ func (p Policy) CurrentImageResolve(s state.State, read ImageResolveRead, at int
 		return ImageResolveRead{}, access.ErrDenied
 	}
 	return current, nil
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

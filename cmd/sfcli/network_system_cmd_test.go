@@ -16,7 +16,7 @@ func TestNetworkSystemCommands(t *testing.T) {
 	if v.Range != "10.254.0.0/16" || v.Servers != "10.254.240.0/20" || len(v.Users) != 0 || len(v.Members) != 0 {
 		t.Fatalf("%+v", v)
 	}
-	if out := f.run(0, "network", "system", "show"); !strings.Contains(out, "Range: 10.254.0.0/16") || !strings.Contains(out, "Server addresses: 10.254.240.0/20") || !strings.Contains(out, "Used by: (none)") {
+	if out := f.run(0, "network", "system", "show"); !strings.Contains(out, "Range: 10.254.0.0/16") || !strings.Contains(out, "Node addresses: 10.254.240.0/20") || !strings.Contains(out, "Used by: (none)") {
 		t.Fatal(out)
 	}
 	// the range is fixed

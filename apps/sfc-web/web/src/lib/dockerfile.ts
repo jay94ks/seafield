@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Dockerfile을 화면과 목업에서 가볍게 읽는다(FROM 이미지, COPY·ADD 원본). 빌더의 진짜 해석은 서버가 한다.
+// Dockerfile을 화면과 목업에서 가볍게 읽는다(FROM 이미지, COPY·ADD 원본). 빌더의 진짜 해석은 노드가 한다.
 export interface DockerfileParse {
   /** 앞 단계 이름이 아닌 FROM 이미지와 그 줄 번호(1부터) */
   from: { image: string; line: number }[];

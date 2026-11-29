@@ -3,10 +3,9 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
-	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/vps"
 )
 
@@ -34,12 +32,13 @@ shown only here, never with the VPS servers the cluster creates.`,
 		Sub: []*cli.Command{{
 			Name:  "account",
 			Short: "Owned-VPS provider accounts",
-			Sub:   []*cli.Command{vpsOwnedAccountListCommand(g), vpsOwnedAccountAddCommand(g, false), vpsOwnedAccountAddCommand(g, true), vpsOwnedAccountRemoveCommand(g)},
+			Long:  "Accounts are connected with 'sfcli provider account add NAME --vendor hostinger --features vps-owned'.",
+			Sub:   []*cli.Command{vpsOwnedAccountListCommand(g)},
 		}, vpsOwnedListCommand(g), vpsOwnedStatusCommand(g), vpsOwnedAttachCommand(g), vpsOwnedSetCommand(g), vpsOwnedDetachCommand(g)},
 	}
 }
 
-func ownedVPS(c *cli.Context, g *globals, s *session) (userauth.OwnedVPSReply, error) {
+func ownedVPS(c *cli.Context, g *globals, s *session) (api.OwnedVPSReply, error) {
 	ctx, cancel := g.Deadline(c)
 	defer cancel()
 	return s.Client.QueryOwnedVPS(ctx, s.Target, s.Stored.Session, false)
@@ -78,125 +77,6 @@ func vpsOwnedAccountListCommand(g *globals) *cli.Command {
 				}
 				return t
 			})
-		}),
-	}
-}
-
-// readOwnedToken reads the provider API token from --token-file, from
-// standard input when it is not a terminal, or from a hidden prompt.
-func readOwnedToken(c *cli.Context, file string) ([]byte, error) {
-	var raw []byte
-	var err error
-	switch {
-	case file != "":
-		raw, err = readSecretFile(file, 257)
-	case !stdinTerminal(c):
-		raw, err = readLimited(c.In, 257)
-	default:
-		raw, err = promptHidden(c, "API token: ")
-	}
-	if err != nil {
-		return nil, err
-	}
-	v := bytes.TrimRight(raw, "\r\n")
-	if len(v) == 0 || len(v) > 256 || bytes.ContainsAny(v, "\r\n\x00") {
-		clear(raw)
-		return nil, errors.New("the API token must be one line of 1 to 256 bytes")
-	}
-	return v, nil
-}
-
-func vpsOwnedAccountAddCommand(g *globals, rotate bool) *cli.Command {
-	var id cli.IDFlag
-	var vendor, tokenFile string
-	name, short := "add", "Connect an owned-VPS provider account"
-	if rotate {
-		name, short = "rotate-key", "Replace an owned-VPS account's API token"
-	}
-	return &cli.Command{
-		Name:  name,
-		Args:  "NAME",
-		Short: short,
-		Flags: func(fs *flag.FlagSet) {
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.StringVar(&tokenFile, "token-file", "", "read the API token from `FILE` (default: standard input or a prompt)")
-			if !rotate {
-				fs.StringVar(&vendor, "vendor", "hostinger", "provider (`hostinger`)")
-			}
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			if len(args) != 1 || !vps.ValidAccountName(args[0]) {
-				return cli.Usagef("%s needs one account name (1-32 lower-case letters, digits and hyphens)", name)
-			}
-			account := args[0]
-			if _, ok := vps.LookupOwned(vendor); !rotate && !ok {
-				return cli.Usagef("unknown owned-VPS vendor %q (one of %v)", vendor, ownedVendors())
-			}
-			r, err := ownedVPS(c, g, s)
-			if err != nil {
-				return err
-			}
-			i := slices.IndexFunc(r.Page.Accounts, func(a control.VPSPublicAccount) bool { return a.Name == account })
-			if !rotate && i >= 0 {
-				return fmt.Errorf("account %s already exists; use 'sfcli vps owned account rotate-key'", account)
-			}
-			if rotate {
-				if i < 0 {
-					return fmt.Errorf("owned-VPS account %s does not exist", account)
-				}
-				vendor = r.Page.Accounts[i].Vendor
-			}
-			token, err := readOwnedToken(c, tokenFile)
-			if err != nil {
-				return err
-			}
-			defer clear(token)
-			op := id.Get()
-			ctx, cancel := g.Deadline(c)
-			sealed, err := s.Client.SealVPSCredential(ctx, s.Target, s.Stored.Session, userauth.VPSCredentialInput{Request: op, Account: account, AccessKey: token})
-			cancel()
-			if err != nil {
-				return fmt.Errorf("the server could not seal the token (connect to a voter server as a system administrator): %w", err)
-			}
-			impact := fmt.Sprintf("Connect %s account %s. The cluster can then read its VPS servers and attach them; it never buys, renews or deletes them.", vendor, account)
-			if rotate {
-				impact = fmt.Sprintf("Replace the API token of account %s. The account also gets a new SSH key for later SSH installs.", account)
-			}
-			return g.sendAndPrint(c, s, impact, change{ID: op, Summary: "vps owned account " + name + " " + account, Action: "put-vps-account", Expected: r.AccountRootRevision,
-				Payload: control.VPSAccountPut{Name: account, Vendor: vendor, Credential: &sealed}})
-		}),
-	}
-}
-
-func vpsOwnedAccountRemoveCommand(g *globals) *cli.Command {
-	var id cli.IDFlag
-	var revision cli.RevisionFlag
-	return &cli.Command{
-		Name:  "remove",
-		Args:  "NAME",
-		Short: "Disconnect an owned-VPS provider account",
-		Flags: func(fs *flag.FlagSet) {
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.Var(&revision, "if-revision", "only if the account list is still at this `revision`")
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			if len(args) != 1 || !vps.ValidAccountName(args[0]) {
-				return cli.Usagef("remove needs one account name")
-			}
-			r, err := ownedVPS(c, g, s)
-			if err != nil {
-				return err
-			}
-			if !slices.ContainsFunc(r.Page.Accounts, func(a control.VPSPublicAccount) bool { return a.Name == args[0] }) {
-				return fmt.Errorf("owned-VPS account %s does not exist", args[0])
-			}
-			if slices.ContainsFunc(r.Page.Servers, func(v control.OwnedVPS) bool { return v.Account == args[0] }) {
-				return fmt.Errorf("account %s still has attached servers; detach them first with 'sfcli vps owned detach'", args[0])
-			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return r.AccountRootRevision, nil })
-			impact := fmt.Sprintf("Disconnect account %s and forget its sealed token. Its VPS servers stay at the provider.", args[0])
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps owned account remove " + args[0], Action: "remove-vps-account", Expected: expected,
-				Payload: control.VPSAccountSelection{Name: args[0]}})
 		}),
 	}
 }

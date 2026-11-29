@@ -197,7 +197,10 @@ func validReservation(r Reservation) bool {
 	if (p[1] == "imagebuild" || p[1] == "imagebuild-cache-prune") && (len(p) != 5 || p[4] != "builder" || r.ManagedRegistry) {
 		return false
 	}
-	return (!r.ManagedRegistry || p[1] == "registry" && p[4] == "server") && p[2] == r.Tenant && validID(p[2]) && validID(p[3]) && validID(p[4]) && validID(r.Node) && r.Owner != ([32]byte{}) && r.Generation > 0 && r.Revision >= r.Generation && r.Need.CPU > 0 && r.Need.Memory > 0
+	// A cluster built-in registry has no tenant: "@cluster" in its key, and
+	// it counts only against the node's own (cluster) limit.
+	cluster := r.Tenant == "" && r.ManagedRegistry && p[1] == "registry" && p[2] == "@cluster"
+	return (!r.ManagedRegistry || p[1] == "registry" && p[4] == "server") && (cluster || p[2] == r.Tenant && validID(p[2])) && validID(p[3]) && validID(p[4]) && validID(r.Node) && r.Owner != ([32]byte{}) && r.Generation > 0 && r.Revision >= r.Generation && (r.Need.CPU > 0 || r.Need.Memory > 0)
 }
 func (q Quotas) clone() (Quotas, error) {
 	if q.cluster == ([32]byte{}) || q.limits == nil || q.reservations == nil || q.revision == ^uint64(0) {
@@ -333,7 +336,13 @@ func (q Quotas) ReserveRegistry(c access.Catalog, actor string, expected uint64,
 	return q.reserve(c, actor, expected, r, access.ManageRegistry, "workload/registry/", true)
 }
 func (q Quotas) reserve(c access.Catalog, actor string, expected uint64, r Reservation, action access.Action, prefix string, managedRegistry bool) (Quotas, error) {
-	if c.Authorize(actor, r.Tenant, action, r.Node) != nil {
+	if r.Tenant == "" {
+		// Only a cluster built-in registry reserves without a tenant, for
+		// the system administrator.
+		if !managedRegistry || !c.SystemAllowed(actor) {
+			return q, access.ErrDenied
+		}
+	} else if c.Authorize(actor, r.Tenant, action, r.Node) != nil {
 		return q, access.ErrDenied
 	}
 	if expected != q.revision {
@@ -454,7 +463,14 @@ type quotaSnapshot struct {
 	OwnerRotations []OwnerRotation `json:",omitempty"`
 }
 
-func (q Quotas) Encode() ([]byte, error) {
+func (q Quotas) Encode() ([]byte, error) { return q.encode(true) }
+
+// encode checks every reservation against its node-wide and tenant limits.
+// A server's default node-wide limit comes from the membership
+// (WithServerDefaults), which a just-decoded record does not have yet. With
+// complete false, a missing node-wide limit is left to the caller's Encode
+// after WithServerDefaults; every other check still runs.
+func (q Quotas) encode(complete bool) ([]byte, error) {
 	if !q.validateOwnerRotations() || q.cluster == ([32]byte{}) || q.limits == nil || q.reservations == nil || len(q.limits) > 8192 || len(q.reservations) > 16384 {
 		return nil, ErrPolicy
 	}
@@ -467,7 +483,12 @@ func (q Quotas) Encode() ([]byte, error) {
 			key := quotaKey(scope, v.Node)
 			limit, ok := q.Limit(scope, v.Node)
 			sum := totals[key]
-			if !ok || !q.SameOwner(v.Node, limit.Owner, v.Owner) || v.Need.CPU > ^uint64(0)-sum.CPU || v.Need.Memory > ^uint64(0)-sum.Memory {
+			if v.Need.CPU > ^uint64(0)-sum.CPU || v.Need.Memory > ^uint64(0)-sum.Memory {
+				return nil, ErrPolicy
+			}
+			if !ok && scope == "" && !complete {
+				// Checked by Encode once the servers are known.
+			} else if !ok || !q.SameOwner(v.Node, limit.Owner, v.Owner) {
 				return nil, ErrPolicy
 			}
 			sum.CPU += v.Need.CPU
@@ -518,7 +539,7 @@ func DecodeQuotas(raw []byte) (Quotas, error) {
 		}
 		q.reservations[v.Key] = v
 	}
-	expected, err := q.Encode()
+	expected, err := q.encode(false)
 	if err != nil || !bytes.Equal(raw, expected) {
 		return q, ErrPolicy
 	}

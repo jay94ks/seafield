@@ -181,7 +181,7 @@ func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build con
 	if _, err := sh.Run(ctx, install, binary); err != nil {
 		return "", fmt.Errorf("install sfcd: %w", err)
 	}
-	out, err := sh.Run(ctx, "set -e; umask 077; if [ -d /etc/sfc/identity ]; then sfcd identity show /etc/sfc/identity; else sfcd identity create /etc/sfc/identity; fi", nil)
+	out, err := sh.Run(ctx, "set -e; umask 077; if [ -d /var/lib/sfc/identity ]; then sfcd identity show /var/lib/sfc/identity; else sfcd identity create /var/lib/sfc/identity; fi", nil)
 	if err != nil {
 		return "", fmt.Errorf("identity: %w", err)
 	}
@@ -192,11 +192,11 @@ func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build con
 	return key, nil
 }
 
-// vpsNodeYAML is the node.yaml of a VPS server: inbound only, listening on
-// its public endpoint. The enrollment script in docs/reference/vps-enroll.md
+// vpsNodeYAML is the node.yaml of a VPS server: inbound only (dial: false),
+// listening on its public endpoint; its identity is /var/lib/sfc/identity. The enrollment script in docs/reference/vps-enroll.md
 // writes the same file.
 func vpsNodeYAML(name, endpoint string) string {
-	return "version: 1\nnode:\n  id: " + name + "\n  state_dir: /var/lib/sfc\n  identity_dir: /etc/sfc/identity\n  listen: \"" + endpoint + "\"\n  inbound_only: true\n"
+	return "version: 1\nid: " + name + "\ndata: /var/lib/sfc\nlisten: \"" + endpoint + "\"\ndial: false\n"
 }
 
 const vpsServiceUnit = `[Unit]

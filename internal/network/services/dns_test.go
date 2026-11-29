@@ -691,7 +691,7 @@ func TestDNSCacheBoundedEvictionAndUncertainClocks(t *testing.T) {
 		t.Fatal("uncertain clock served cached TTL", e)
 	}
 	for _, now := range []Clock{{Boot: [32]byte{9}, Wall: 203, Mono: 203, Certain: true}, {Boot: d.f.boot, Wall: 199, Mono: 203, Certain: true}} {
-		if _, hit := d.m.cached(h.view, dns.Question{Name: "three.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, 77, now); hit {
+		if _, hit := d.m.cached(h.view, dns.Question{Name: "three.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, d.cfg.Upstreams, 77, now); hit {
 			t.Fatal("reboot/backward wall extended cache")
 		}
 	}

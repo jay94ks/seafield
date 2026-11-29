@@ -187,7 +187,7 @@ func (s *Server) writeVolumeFileError(w http.ResponseWriter, ws *webSession, err
 // POST /t/{t}/volumes/{name}/file-grants {opId, prefix, user} →
 // volume-file-grant; DELETE the same → volume-file-revoke. prefix ends with
 // "/"; user is the account's user ID (an automation account), who must be
-// a member of the workspace (sfcd refuses otherwise). Expected is the
+// a member of the tenant (sfcd refuses otherwise). Expected is the
 // access catalog revision of the tenant members read (Page.Collection =
 // TenantMembersRevision; Page.Revision is the tenant's own).
 func (s *Server) handleVolumeFileGrant(w http.ResponseWriter, r *http.Request, ws *webSession) {

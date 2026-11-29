@@ -5,6 +5,7 @@ package userauth
 import (
 	"crypto/ed25519"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 	"time"
 
@@ -67,7 +68,7 @@ func TestRegistryQueriesActualWire(t *testing.T) {
 	if _, err = f.client.ImageCacheStatus(f.ctx, f.peers[0], f.session, "missing-original"); !errors.As(err, &refused) || refused.Code != "denied" {
 		t.Fatal("image cache status without cluster administration", err)
 	}
-	if _, err = f.client.RegistryCredential(f.ctx, f.peers[0], f.session, RegistryCredentialQuery{Tenant: "tenant", ID: "missing", Actions: []string{"pull"}}); !errors.As(err, &refused) || refused.Code != "denied" {
+	if _, err = f.client.RegistryCredential(f.ctx, f.peers[0], f.session, api.RegistryCredentialQuery{Tenant: "tenant", ID: "missing", Actions: []string{"pull"}}); !errors.As(err, &refused) || refused.Code != "denied" {
 		t.Fatal("credential for a missing registry", err)
 	}
 }

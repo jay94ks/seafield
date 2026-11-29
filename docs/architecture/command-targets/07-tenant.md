@@ -10,7 +10,7 @@
 
 `registry start/stop`의 기다림은 원 tenant registry를 조회하며 unavailable/not-leader의 일시적 quorum 실패만 기존 wait 기한 안에서 재관측한다. 다른 인증/권한·전송·입력 오류를 숨기거나 로그인/생성/재제출로 대체하지 않는다.
 
-`app diff`의 서버측 선언 거부는 `invalid`와 안전한 planner 심볼 코드(`InputCode`)를 함께 표시할 수 있다. `VOLUME_NOT_MOVABLE` 같은 배치 거부와 다른 입력 오류를 구분하며 원문/개인 경로/Secret은 표시하지 않는다. 이 진단은 원 작업 수락·권한이나 자동 재제출을 의미하지 않는다.
+`app diff`의 노드측 선언 거부는 `invalid`와 안전한 planner 심볼 코드(`InputCode`)를 함께 표시할 수 있다. `VOLUME_NOT_MOVABLE` 같은 배치 거부와 다른 입력 오류를 구분하며 원문/개인 경로/Secret은 표시하지 않는다. 이 진단은 원 작업 수락·권한이나 자동 재제출을 의미하지 않는다.
 
 관리 원 결과 조회의 현재 전송/quorum 오류는 `status: unknown`·exit4·원 intent를 유지하며 안전한 `error_code`로 구분한다. 오류 원문/자격/명령 payload를 노출하지 않고 과거 저장 Result를 현재 승인으로 대체하지 않는다. 원 result 재조회와 apply/resume 재제출은 별개다.
 

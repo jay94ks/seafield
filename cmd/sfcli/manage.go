@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"os"
 	"strings"
@@ -37,7 +38,7 @@ func managementHelp(out io.Writer) {
 	fmt.Fprintln(out, "sfcli --tenant TENANT manage app-revisions --app NAME [--deployment ID] [--after CURSOR]")
 	fmt.Fprintln(out, "Node storage metadata: add-node-storage, set-node-storage-policy, set-node-archive-default, drain-node-storage, remove-node-storage (system administrator; node storage provides typed convenience commands).")
 	fmt.Fprintln(out, "Lifecycle metadata: set-lifecycle-policy, put-lifecycle-script, retire-lifecycle-script, delete-lifecycle-script (tenant manage-services; signed staged artifact metadata only, no raw source/Secret in change files).")
-	fmt.Fprintln(out, "Registry metadata: put-registry, start-registry, stop-registry, delete-registry (explicit tenant/ID and record CAS; put/start require manage-registry and manage-volumes on the selected node). Stop/delete retain Volume data; a desired definition does not mean a live TLS server.")
+	fmt.Fprintln(out, "Registry metadata: put-registry, start-registry, stop-registry, delete-registry (explicit tenant/ID and record CAS; put/start require manage-registry and manage-volumes on the selected node). Stop/delete retain Volume data; a desired definition does not mean a live TLS node.")
 	fmt.Fprintln(out, "External registry metadata: put-external-registry, delete-external-registry (tenant manage-registry; Vault key references only, immutable authority/repository and record CAS). registry external-list/external-show read public references. App registry Secret use requires the original Group approval/Binding. External CA/credential is scoped to the OCI client, not daemon-wide trust. RQ6 native acceptance is pending; unavailable credentials never fall back to anonymous.")
 	fmt.Fprintln(out, `Change file: {"schema":1,"action":"create-tenant","expected":0,"payload":{"ID":"example"}}`)
 	fmt.Fprintln(out, "Actions: put-user, issue-initial-credential (owner fact only), add-credential, disable-credential, set-node-cli-policy, create-tenant, set-nodes, set-membership, set-trust, revoke-session, invite-node, promote-node, set-node-quota, reserve-task, drain-reservation, release-reservation, create-tun-network, drain-network, leave-tun-network, create-volume, acquire-volume, release-volume, begin-volume-backup, cancel-volume-backup, delete-volume-backup, begin-volume-restore, cancel-volume-restore, begin-app-upload, put-app-part, abort-app-upload, begin-app, down-app, rotate-app-history, rotate-ledger")
@@ -174,7 +175,7 @@ func runManagementRecord(ctx context.Context, method string, fresh bool, client 
 	if err := checkManagementTenant(selectedTenant, op.Change); err != nil {
 		return failure(diagnostic, err, 2)
 	}
-	var reply userauth.Reply
+	var reply api.OperationReply
 	var err error
 	if method == "resume" {
 		reply, err = client.Resume(ctx, target, session, op)

@@ -9,6 +9,7 @@ import type { OpView } from '../api/types';
 import { Dialog } from './Dialog';
 import { Badge, OpBadge } from './ui';
 import { MutationError } from './OpPanel';
+import { tr } from '../i18n';
 
 /** 차례로 보내는 변경 하나. send는 단계마다 고정된 opId로 다시 보낼 수 있어야 한다. */
 export type Step = { key: string; label: string; send: (opId: string) => Promise<{ op: DOp }>; op?: OpView; error?: unknown };
@@ -49,34 +50,32 @@ export function StepsDialog({ title, steps: initial, intro, action, renderError,
       footer={
         finished ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
-          </button>
+            {tr('닫기')}</button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
-            </button>
+              {tr('취소')}</button>
             <button type="button" className="btn primary" disabled={busy} onClick={() => void run()}>
-              {steps.some((s) => s.op || s.error) ? '남은 변경 다시 보내기' : (action ?? `적용 (${steps.length}건)`)}
+              {steps.some((s) => s.op || s.error) ? tr('남은 변경 다시 보내기') : (action ?? tr('적용 ({length}건)', { length: steps.length }))}
             </button>
           </>
         )
       }
     >
       {intro}
-      <span className="small muted">위에서부터 차례로 보내고, 하나가 적용되지 않으면 멈춥니다.</span>
+      <span className="small muted">{tr('위에서부터 차례로 보내고, 하나가 적용되지 않으면 멈춥니다.')}</span>
       <div className="col" style={{ gap: 8 }}>
         {steps.map((s) => (
           <div key={s.key} className="col" style={{ gap: 4 }}>
             <span className="row" style={{ gap: 8 }}>
-              {s.op ? <OpBadge state={s.op.state} /> : <Badge tone="un">대기</Badge>}
+              {s.op ? <OpBadge state={s.op.state} /> : <Badge tone="un">{tr('대기')}</Badge>}
               <span>{s.label}</span>
             </span>
             {s.error !== undefined && (renderError?.(s.error) ?? <MutationError error={s.error} />)}
             {s.op && s.op.state !== 'applied' && (
               <span className="small muted">
-                {s.op.state === 'failed' && s.op.resultCode === 1 ? (casText ?? '그 사이 다른 사람이 바꿨습니다. 창을 닫고 새로 읽은 뒤 다시 검토하세요. ') : ''}
-                <Link to={`/system/ops?focus=${encodeURIComponent(s.op.id)}`}>작업 기록에서 보기</Link>
+                {s.op.state === 'failed' && s.op.resultCode === 1 ? (casText ?? tr('그 사이 다른 사람이 바꿨습니다. 창을 닫고 새로 읽은 뒤 다시 검토하세요. ')) : ''}
+                <Link to={`/system/ops?focus=${encodeURIComponent(s.op.id)}`}>{tr('작업 기록에서 보기')}</Link>
               </span>
             )}
           </div>

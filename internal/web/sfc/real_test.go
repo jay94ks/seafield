@@ -108,8 +108,8 @@ func (n *realNode) enroll(t *testing.T, ctx context.Context, user access.User) {
 	defer mesh.Close()
 	c := userauth.Client{Mesh: mesh, Self: self, Cluster: n.Config.Cluster, Peers: []sfcp.Peer{peer}}
 	reply, err := c.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-" + user.ID, User: user}, n.Admin.Private)
-	if err != nil || reply.Result == nil || reply.Result.Code != state.Applied {
-		t.Fatal("enroll", reply.Code, err)
+	if err != nil || reply.Result.Code != state.Applied {
+		t.Fatal("enroll", reply.Result.Code, err)
 	}
 }
 

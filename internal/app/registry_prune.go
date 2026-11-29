@@ -177,13 +177,13 @@ func (r *Runtime) runRegistryPrune(ctx context.Context, work control.RegistryMai
 	if change.Prune == nil {
 		return
 	}
-	r.registryPruneMu.Lock()
+	r.registry.pruneMu.Lock()
 	preview, err := r.loadRegistryPrunePreview(change)
 	if err == nil && local.Prune == nil {
 		local.Prune = &registryPruneProgress{Preview: registryPrunePreviewKey(change.Prune.Fact.Target, change.Prune.Fact.Preview)}
 		err = r.saveRegistryMaintenance(local)
 	}
-	r.registryPruneMu.Unlock()
+	r.registry.pruneMu.Unlock()
 	if err != nil {
 		if errors.Is(err, storage.ErrMissing) && local.Prune == nil && !local.Sent {
 			local.Result = &control.RegistryMaintenanceResult{Code: "PREVIEW_UNAVAILABLE", At: uint64(time.Now().UnixMilli()), Prune: &control.RegistryPruneSummary{}}

@@ -67,7 +67,7 @@ func grantBytes(g Grant, domain string) []byte {
 	return append([]byte(domain+"\x00"), raw...)
 }
 func (g Grant) valid() bool {
-	if g.Schema != 1 || g.Cluster == ([32]byte{}) || g.Issuer == ([32]byte{}) || !scopeName(g.Tenant) || !scopeName(g.Registry) || g.Authority == "" || g.Nonce == ([16]byte{}) || g.IssuedAt <= 0 || g.ExpiresAt <= g.IssuedAt || g.ExpiresAt-g.IssuedAt > MaxGrantSeconds || len(g.Actions) == 0 || len(g.Actions) > 3 || !slices.IsSorted(g.Actions) {
+	if g.Schema != 1 || g.Cluster == ([32]byte{}) || g.Issuer == ([32]byte{}) || !ownerName(g.Tenant) || !scopeName(g.Registry) || g.Authority == "" || g.Nonce == ([16]byte{}) || g.IssuedAt <= 0 || g.ExpiresAt <= g.IssuedAt || g.ExpiresAt-g.IssuedAt > MaxGrantSeconds || len(g.Actions) == 0 || len(g.Actions) > 3 || !slices.IsSorted(g.Actions) {
 		return false
 	}
 	if _, err := access.CanonicalTrust([]access.TrustRule{{Registry: g.Authority, Repository: "**"}}); err != nil {

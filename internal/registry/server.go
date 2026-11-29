@@ -181,6 +181,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer s.requests.Done()
 	defer func() { <-s.active }()
+	if r.URL.Path == HealthPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.RawQuery == "" {
+		// Ingress probes the owner by address: no Host match, no token,
+		// and nothing about the registry in the answer.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if r.Host != s.spec.Authority || r.URL.User != nil || r.URL.IsAbs() && (r.URL.Scheme != "https" || r.URL.Host != s.spec.Authority) || len(r.URL.RawQuery) > 4096 || r.URL.RawPath != "" {
 		registryError(w, 403, "DENIED")
 		return

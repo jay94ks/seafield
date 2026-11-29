@@ -6,7 +6,7 @@ Automatic=true 컨텍스트의 성공 관측은 같은 sfcd에서 원 commit/tre
 
 Snapshot은 JobSpec에서 Number만 0으로 한 JSON에 `sfc-imagebuild-automatic-git-intent-1\0` 도메인을 붙인 SHA-256이다. 다음 version 번호는 FSM이 할당하므로 앞선 명시 수동 게시로 번호가 바뀌어도 원 archive·context/policy·목적 registry·태그 규칙·플랫폼·StartedAt은 변하지 않는다. 실제 수락된 job은 할당된 Number까지 포함한 기존 JobSpec.Digest를 사용한다. 두 지문을 native job/Secret 조회에서 서로 바꾸어 쓰지 않는다.
 
-서버는 원 사용자 승인의 현재 계정/credential·put/publish/begin operation ceiling·ManageRegistry와 node/root 허가, 현재 context/policy/관측 commit/tree·archive 길이/지문/owner 서명을 검사한다. 로그인 세션 만료를 새 node 로그인으로 대체하지 않는다. 수동과 같은 JobPlan 검사를 사용하고 기존 closed archive·immutable version·다음 번호·queued job과 build Secret 사용 참조를 한 FSM 변경으로 확정한다. 누락된 provider/key·Group 승인·예산 검사 실패는 이 변경 전체를 거부한다. 원 사용자 승인 시각과 새 Secret 승인의 유효성 검사 시각을 구분해, 새 승인/ReadSet은 실제 자동 수락 At로 확인한다.
+노드는 원 사용자 승인의 현재 계정/credential·put/publish/begin operation ceiling·ManageRegistry와 node/root 허가, 현재 context/policy/관측 commit/tree·archive 길이/지문/owner 서명을 검사한다. 로그인 세션 만료를 새 node 로그인으로 대체하지 않는다. 수동과 같은 JobPlan 검사를 사용하고 기존 closed archive·immutable version·다음 번호·queued job과 build Secret 사용 참조를 한 FSM 변경으로 확정한다. 누락된 provider/key·Group 승인·예산 검사 실패는 이 변경 전체를 거부한다. 원 사용자 승인 시각과 새 Secret 승인의 유효성 검사 시각을 구분해, 새 승인/ReadSet은 실제 자동 수락 At로 확인한다.
 
 보호된 Secret Group의 승인이 필요하면 기존 Vault 승인 API의 Origin에 원 put-build-context operation을 전달한다. 현재 성공 관측·원 정의·policy revision으로 해당 auto job의 정확한 image-build purpose/consumer 사용 대상을 유도한다. 다른 commit·앱·registry-source의 승인을 빌리지 않는다. 계정/권한을 확인한 사용자만 승인할 수 있고 노드 보고는 Group 비밀번호 승인으로 인정하지 않는다.
 

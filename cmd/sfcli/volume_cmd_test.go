@@ -303,13 +303,15 @@ func TestVolumeHelpEveryCommand(t *testing.T) {
 	walk([]string{"volume"}, newRoot(&globals{}).Find("volume"))
 }
 
-// Once a server has volume budgets, create needs --size, and a --size needs
-// both the tenant and the cluster budget. The CLI says so before sending
+// Once a server has volume budgets, create and register need --size, and a
+// --size needs both the tenant and the cluster budget. The CLI says so before sending
 // instead of the server's bare "revision differs".
 func TestVolumeCreateFollowsVolumeBudgets(t *testing.T) {
 	n := newCLINode(t, "shop")
 	base := []string{"volume", "create", "shop/a", "--tenant", "shop", "--node", "node", "--uid", "10001", "--gid", "10001", "-y", "--no-wait"}
 	sized := append(append([]string{}, base...), "--size", "256MiB")
+	register := []string{"volume", "register", "kept", "--tenant", "shop", "--node", "node", "--storage", "default", "--root-generation", "1", "--path", "/srv/kept", "-y"}
+	registerSized := append(append([]string{}, register...), "--size", "256MiB")
 	expectRefusal := func(args []string, want string) {
 		t.Helper()
 		var out, diagnostic bytes.Buffer
@@ -318,9 +320,12 @@ func TestVolumeCreateFollowsVolumeBudgets(t *testing.T) {
 		}
 	}
 	expectRefusal(append(sized, "--id", "c1"), "tenant shop has no volume budget on node")
+	expectRefusal(append(registerSized, "--id", "r1"), "tenant shop has no volume budget on node")
 	n.run(0, "volume", "backup", "limits", "set", "--tenant", "shop", "--node", "node", "--max-size", "1GiB", "--max-backups", "4", "--volume-size", "2GiB", "--volumes", "4", "-y", "--id", "budget-tenant")
 	expectRefusal(append(sized, "--id", "c2"), "no cluster volume budget")
 	expectRefusal(append(base, "--id", "c3"), "needs --size")
+	expectRefusal(append(registerSized, "--id", "r2"), "no cluster volume budget")
+	expectRefusal(append(register, "--id", "r3"), "needs --size")
 	n.run(0, "volume", "backup", "limits", "set", "--all", "--node", "node", "--max-size", "1GiB", "--max-backups", "4", "--volume-size", "4GiB", "--volumes", "8", "-y", "--id", "budget-cluster")
 	n.run(0, append(sized, "--id", "c4")...)
 	if op := n.op("c4"); op.State == cli.Failed {

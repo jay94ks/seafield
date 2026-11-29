@@ -19,7 +19,7 @@ import (
 func clusterFirewallCommandTree(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "firewall",
-		Short: "Show or change the cluster firewall every managed server applies (system administrator)",
+		Short: "Show or change the cluster firewall every managed node applies (system administrator)",
 		Sub: []*cli.Command{
 			clusterFirewallShowCommand(g),
 			clusterFirewallRuleCommand(g, "allow"),
@@ -42,7 +42,7 @@ func clusterFirewallChange(c *cli.Context, g *globals, s *session, id cli.IDFlag
 	if _, err := g.send(c, s, change{Summary: "firewall " + summary, ID: opID, Action: control.ClusterFirewallAction, Expected: revision, Payload: d}); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Out, "cluster firewall changed: revision %d -> %d (%s); every managed server applies it at its next check\n", revision, revision+1, opID)
+	fmt.Fprintf(c.Out, "cluster firewall changed: revision %d -> %d (%s); every managed node applies it at its next check\n", revision, revision+1, opID)
 	return nil
 }
 
@@ -61,7 +61,7 @@ func clusterFirewallShowCommand(g *globals) *cli.Command {
 			f := v.Firewall
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
 				rows := cli.Rows{Header: []string{"kind", "id", "rule", "note"}}
-				rows.Add("policy", "-", firewallPolicyText(f.Policy), fmt.Sprintf("revision %d, %d/%d rules; a server may set its own", f.Revision, len(f.Rules), v.MaxRules))
+				rows.Add("policy", "-", firewallPolicyText(f.Policy), fmt.Sprintf("revision %d, %d/%d rules; a node may set its own", f.Revision, len(f.Rules), v.MaxRules))
 				clusterFirewallRows(&rows, f.Rules, "")
 				return rows
 			})
@@ -95,7 +95,7 @@ func firewallPolicyText(p string) string {
 	case firewall.PolicyInherit:
 		return "inherit (follows the cluster)"
 	}
-	return "return (unmatched traffic goes on to the server's own INPUT rules)"
+	return "return (unmatched traffic goes on to the node's own INPUT rules)"
 }
 
 func clusterFirewallRuleCommand(g *globals, action string) *cli.Command {
@@ -103,9 +103,9 @@ func clusterFirewallRuleCommand(g *globals, action string) *cli.Command {
 	var from listFlag
 	var comment string
 	var required bool
-	short := "Let traffic in on every managed server"
+	short := "Let traffic in on every managed node"
 	if action == "deny" {
-		short = "Drop traffic on every managed server"
+		short = "Drop traffic on every managed node"
 	}
 	return &cli.Command{
 		Name:  action,
@@ -115,7 +115,7 @@ func clusterFirewallRuleCommand(g *globals, action string) *cli.Command {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&from, "from", "source `prefix` such as 192.168.1.0/24; repeat for more (default: anywhere)")
 			fs.StringVar(&comment, "comment", "", "a short note")
-			fs.BoolVar(&required, "required", false, "checked before every server's own rules, so no server can override it")
+			fs.BoolVar(&required, "required", false, "checked before every node's own rules, so no node can override it")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 1 {
@@ -150,7 +150,7 @@ func clusterFirewallUpdateCommand(g *globals) *cli.Command {
 			fs.StringVar(&match, "match", "", "tcp/PORT, udp/PORT, a range, icmp or any")
 			fs.Var(&from, "from", "source `prefix`; replaces the rule's sources; repeat for more")
 			fs.BoolVar(&anywhere, "from-anywhere", false, "match every source")
-			fs.BoolVar(&required, "required", false, "whether servers may override the rule (false: they may)")
+			fs.BoolVar(&required, "required", false, "whether nodes may override the rule (false: they may)")
 			fs.StringVar(&comment, "comment", "", "a short note (empty with --comment '' clears it)")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
@@ -227,7 +227,7 @@ func clusterFirewallPolicyCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "policy",
 		Args:  "return|drop",
-		Short: "Set the default for traffic no rule matches; servers that inherit follow it",
+		Short: "Set the default for traffic no rule matches; nodes that inherit follow it",
 		Flags: func(fs *flag.FlagSet) { fs.Var(&id, "id", "operation `ID` (default: a new one)") },
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 1 || args[0] != firewall.PolicyReturn && args[0] != firewall.PolicyDrop {
@@ -242,8 +242,8 @@ func clusterFirewallPolicyCommand(g *globals) *cli.Command {
 				return nil
 			}
 			if args[0] == firewall.PolicyDrop {
-				fmt.Fprintln(c.Err, "Every managed server that inherits the policy will drop traffic no rule takes; only the locked rules (SFCP, keep_open such as SSH, ingress) and allow rules stay open.")
-				if err := g.Prompter(c).Confirm("Drop everything else on those servers?"); err != nil {
+				fmt.Fprintln(c.Err, "Every managed node that inherits the policy will drop traffic no rule takes; only the locked rules (SFCP, firewall.open such as SSH, ingress) and allow rules stay open.")
+				if err := g.Prompter(c).Confirm("Drop everything else on those nodes?"); err != nil {
 					return err
 				}
 			}

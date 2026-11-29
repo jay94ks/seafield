@@ -3,6 +3,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -47,9 +48,9 @@ func TestDNSClusterDomains(t *testing.T) {
 	}
 
 	// register and connect in one call
-	_, out := f.do("POST", "/api/v1/dns/providers", map[string]any{"vendor": "fake", "name": "main", "token": "fake-token-1234"})
-	id := out["provider"].(map[string]any)["id"].(string)
-	_, out = f.do("GET", "/api/v1/dns/providers/"+id+"/domains", nil)
+	connectDNSAccount(t, f, "hsdns", "fake-token-1234")
+	id := "hsdns"
+	_, out := f.do("GET", "/api/v1/dns/providers/"+id+"/domains", nil)
 	for _, it := range out["items"].([]any) {
 		if m := it.(map[string]any); m["name"] == "example.com" && (m["registered"] != false || m["connected"] != false) {
 			t.Fatalf("import row: %v", m)
@@ -58,25 +59,30 @@ func TestDNSClusterDomains(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/dns/domains", map[string]any{"domain": "example.com", "provider": id}); code != 201 {
 		t.Fatalf("register with provider: %d %v", code, out)
 	}
-	if p, _ := domainRows(t, f)["example.com"]["provider"].(map[string]any); p == nil || p["id"] != id || p["vendor"] != "fake" {
+	if p, _ := domainRows(t, f)["example.com"]["provider"].(map[string]any); p == nil || p["id"] != id || p["vendor"] != "hostinger" {
 		t.Fatalf("provider row: %v", p)
 	}
 	if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 {
 		t.Fatal("records with provider")
 	}
+	// the connected domain is a use sfcd keeps: the account stays
+	_, out = f.do("GET", "/api/v1/dns/providers", nil)
+	if s := mustString(out); !strings.Contains(s, `"ref":"dns/example.com"`) {
+		t.Fatalf("use mark: %s", s)
+	}
+	if code, out := f.do("DELETE", "/api/v1/system/providers/"+id, map[string]any{"opId": newOpID()}); code != 409 || errCode(out) != "in-use" {
+		t.Fatalf("account in use removed: %d %v", code, out)
+	}
 
-	// deleting the provider keeps the domain registered
-	if code, _ := f.do("DELETE", "/api/v1/dns/providers/"+id, nil); code != 204 {
-		t.Fatal("delete provider in use")
-	}
-	if r := domainRows(t, f)["example.com"]; r == nil || r["provider"] != nil {
-		t.Fatalf("after provider delete: %v", r)
-	}
-	_, out = f.do("POST", "/api/v1/dns/providers", map[string]any{"vendor": "fake", "name": "again", "token": "fake-token-5678"})
-	id = out["provider"].(map[string]any)["id"].(string)
-	if code, out := f.do("PUT", "/api/v1/dns/domains/example.com/provider", map[string]any{"provider": id}); code != 200 || out["domain"].(map[string]any)["provider"] == nil {
+	// moving the domain to another account frees the first one
+	connectDNSAccount(t, f, "again", "fake-token-5678")
+	if code, out := f.do("PUT", "/api/v1/dns/domains/example.com/provider", map[string]any{"provider": "again"}); code != 200 || out["domain"].(map[string]any)["provider"] == nil {
 		t.Fatalf("attach: %d %v", code, out)
 	}
+	if code, out := f.do("DELETE", "/api/v1/system/providers/"+id, map[string]any{"opId": newOpID()}); opState(t, code, out) != "applied" {
+		t.Fatalf("free account not removed: %d %v", code, out)
+	}
+	id = "again"
 	if code, out := f.do("PUT", "/api/v1/dns/domains/example.org/provider", map[string]any{"provider": id}); code != 404 {
 		t.Fatalf("attach to an unregistered domain: %d %v", code, out)
 	}

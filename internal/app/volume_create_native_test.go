@@ -131,7 +131,7 @@ func verifyVolumeCreateBoundary(t *testing.T, ctx context.Context, a *Runtime, o
 			case <-ctx.Done():
 				if *owner != nil {
 					(*owner).mu.RLock()
-					t.Log("creation controller", (*owner).volumeBackupError)
+					t.Log("creation controller", (*owner).volume.backupError)
 					(*owner).mu.RUnlock()
 				}
 				t.Fatal(label, ctx.Err())
@@ -241,7 +241,7 @@ func verifyVolumeCreateBoundary(t *testing.T, ctx context.Context, a *Runtime, o
 		start()
 		missing := func(phase string) bool {
 			(*owner).mu.RLock()
-			e := (*owner).volumeBackupError
+			e := (*owner).volume.backupError
 			(*owner).mu.RUnlock()
 			return errors.Is(e, storage.ErrMissing) && strings.Contains(e.Error(), phase)
 		}

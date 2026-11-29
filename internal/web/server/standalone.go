@@ -21,30 +21,38 @@ import (
 // standaloneView is the browser shape of one standalone container. Times
 // are sfcd's Unix seconds.
 type standaloneView struct {
-	Name           string                 `json:"name"`
-	Tenant         string                 `json:"tenant"`
-	Lifetime       string                 `json:"lifetime"`
-	Mode           string                 `json:"mode"`
-	Image          string                 `json:"image"`
-	Node           string                 `json:"node"`
-	State          string                 `json:"state"`
-	ExitCode       *int                   `json:"exitCode,omitempty"`
-	Restarts       int                    `json:"restarts"`
-	RestartPolicy  string                 `json:"restartPolicy,omitempty"`
-	ExpiresAt      int64                  `json:"expiresAt,omitempty"`
-	GraceSeconds   int                    `json:"graceSeconds,omitempty"`
-	DisconnectedAt int64                  `json:"disconnectedAt,omitempty"`
-	Connections    int                    `json:"connections"`
-	Owner          string                 `json:"owner"`
-	OwnerName      string                 `json:"ownerName,omitempty"`
-	Revision       uint64                 `json:"revision"`
-	Generation     uint64                 `json:"generation"`
-	YAML           string                 `json:"yaml"`
-	CreatedAt      int64                  `json:"createdAt"`
-	EndedAt        int64                  `json:"endedAt,omitempty"`
-	ObservedAt     int64                  `json:"observedAt"`
-	ImportedFrom   *importedFromView      `json:"importedFrom,omitempty"`
-	Selection      sfc.ContainerSelection `json:"-"`
+	Name           string `json:"name"`
+	Tenant         string `json:"tenant"`
+	Lifetime       string `json:"lifetime"`
+	Mode           string `json:"mode"`
+	Image          string `json:"image"`
+	Node           string `json:"node"`
+	State          string `json:"state"`
+	ExitCode       *int   `json:"exitCode,omitempty"`
+	Restarts       int    `json:"restarts"`
+	RestartPolicy  string `json:"restartPolicy,omitempty"`
+	ExpiresAt      int64  `json:"expiresAt,omitempty"`
+	GraceSeconds   int    `json:"graceSeconds,omitempty"`
+	DisconnectedAt int64  `json:"disconnectedAt,omitempty"`
+	Connections    int    `json:"connections"`
+	Owner          string `json:"owner"`
+	OwnerName      string `json:"ownerName,omitempty"`
+	Revision       uint64 `json:"revision"`
+	// WorkloadRevision: expected of PATCH .../ingress.
+	WorkloadRevision uint64 `json:"workloadRevision"`
+	// CD: a kept standalone's automatic deployment (the apps[].cd shape),
+	// handled under /t/{t}/standalone/{name}/cd.
+	CD *sfc.AppCD `json:"cd,omitempty"`
+	// Routes: the definition's x-sfc.ingress routes, each with its id
+	// (route-N by place when the document names none).
+	Routes       []standaloneRouteView  `json:"routes"`
+	Generation   uint64                 `json:"generation"`
+	YAML         string                 `json:"yaml"`
+	CreatedAt    int64                  `json:"createdAt"`
+	EndedAt      int64                  `json:"endedAt,omitempty"`
+	ObservedAt   int64                  `json:"observedAt"`
+	ImportedFrom *importedFromView      `json:"importedFrom,omitempty"`
+	Selection    sfc.ContainerSelection `json:"-"`
 }
 
 // ownerNames maps user IDs to usernames for display. It asks sfcd for the
@@ -140,6 +148,7 @@ func viewStandalone(v sfc.StandaloneView, names map[string]string) standaloneVie
 	return standaloneView{Name: v.Name, Tenant: v.Tenant, Lifetime: v.Lifetime, Mode: v.Mode, Image: v.Image, Node: v.Node, State: v.State,
 		ExitCode: v.ExitCode, Restarts: v.Restarts, RestartPolicy: v.RestartPolicy, ExpiresAt: v.ExpiresAt, GraceSeconds: v.GraceSeconds,
 		DisconnectedAt: v.DisconnectedAt, Connections: v.Connections, Owner: v.Owner, OwnerName: names[v.Owner], Revision: v.Revision,
+		WorkloadRevision: v.WorkloadRevision, CD: v.CD, Routes: standaloneRoutes(v.Document),
 		Generation: v.Generation, YAML: string(v.Document), CreatedAt: v.CreatedAt, EndedAt: v.EndedAt, ObservedAt: v.ObservedAt, Selection: v.Selection}
 }
 

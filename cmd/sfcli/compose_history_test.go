@@ -57,7 +57,7 @@ func verifyComposeHistoryCLI(t *testing.T, ctx context.Context, root string, cal
 		t.Fatal("missing signed original")
 	}
 	original, err := c.AppOperation(ctx, peer, session, "tenant", control.AppOperationRequest{App: "app", ID: "rollout"})
-	if err != nil || original.AppOperation == nil || !original.AppOperation.Found {
+	if err != nil || !original.Operation.Found {
 		t.Fatal("original query", err)
 	}
 	q := control.AppHistorySelection{Tenant: "tenant", App: "app"}
@@ -80,7 +80,7 @@ func verifyComposeHistoryCLI(t *testing.T, ctx context.Context, root string, cal
 	check := func() {
 		t.Helper()
 		out, err := c.AppOperation(ctx, peer, session, "tenant", control.AppOperationRequest{App: "app", ID: "rollout"})
-		if err != nil || out.AppOperation == nil || !out.AppOperation.Found || out.AppOperation.Current || !reflect.DeepEqual(out.AppOperation.Operation, original.AppOperation.Operation) {
+		if err != nil || !out.Operation.Found || out.Operation.Current || !reflect.DeepEqual(out.Operation.Operation, original.Operation.Operation) {
 			t.Fatal("lost/changed original result", err)
 		}
 	}

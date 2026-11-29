@@ -36,7 +36,7 @@ func (p checkerObservation) validateExecutions() error {
 }
 
 // Called under ServiceProbe's exec mutex while the polling owner holds
-// checkerRunMu. Publish to the caller only after the same row saves.
+// checkers.runMu. Publish to the caller only after the same row saves.
 func (r *Runtime) saveCheckerExec(p *checkerObservation, next workload.ProbeExecReceipt) error {
 	if p == nil || p.Checkpoint.Active == nil || p.Checkpoint.Active.Phase != checker.Dispatched || next.Validate(p.Checkpoint.Active.Request) != nil {
 		return checker.ErrContract

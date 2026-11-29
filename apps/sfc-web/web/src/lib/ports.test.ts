@@ -62,7 +62,7 @@ describe('parsePort', () => {
     expect(parsePort('80/sctp')).toBeUndefined();
   });
   it('미리 보기 글', () => {
-    expect(publishText(parsePort('8080')!)).toBe('서버가 고름');
+    expect(publishText(parsePort('8080')!)).toBe('노드가 고름');
     expect(publishText(parsePort('127.0.0.1:18080:9000')!)).toBe('127.0.0.1:18080');
   });
 });

@@ -1,0 +1,77 @@
+# 홈 대시보드 요약
+
+v2 캔버스(Jay 승인 2026-11-29 12:07 KST) 보드 HomeDashboard가 한 번에 읽는 요약이다. 예전 `GET /dashboard`(노드 카드와 한 테넌트의 앱 첫 쪽)는 그대로 두고, 새 끝점을 쓴다. 코드는 [home.go](../../../internal/web/server/home.go)에 있다.
+
+모든 숫자는 로그인한 사용자 권한 안에서 센다. 웹은 권한을 판정하지 않는다. sfcd가 그 사용자에게 허락하지 않은 읽기(`denied`)는 그 칸이 `null`이고 `errors[]`에 남지 않는다. 그 밖의 이유로 한 칸을 읽다 실패해도 응답 전체는 실패하지 않고, 그 칸만 `null`과 `errors[]`의 한 줄(`{section, code, message}`, 예: `cluster.ingress`, `tenants.shop`)이 된다. sfcd 세션이 끝났을 때만 응답 전체가 `401`이다.
+
+## `GET /home` → `{cluster, tenants, alarms, errors, asOf}`
+
+```json
+{"cluster":{
+   "admin":true,
+   "nodes":{"state":"problem","ready":3,"total":4,"warnings":1,"firstReason":{"node":"vps1","reason":"MODULE_PASS_FAILED"}},
+   "consensus":{"state":"ok","responding":3,"voters":3,"leader":"jay2","appliedAt":1795857000},
+   "resources":{"cpuPercent":23.5,"memUsed":12884901888,"memTotal":34359738368,"nodes":4},
+   "ingress":{"state":"ok","gatewaysReady":2,"gateways":2,"rps":12.4,"errorRate":0.01,"blocks":0},
+   "certificates":{"nearest":{"name":"shop.example.com","daysLeft":12},"expiringSoon":1},
+   "vps":{"state":"ok","top":{"name":"vps1","percent":41.2}}},
+ "tenants":[{"id":"shop","role":"manager","state":"problem","problems":1,"apps":3,"containers":7,
+   "usage":{"cpu":{"used":1.5,"limit":4},"memory":{"used":1073741824,"limit":null},"data":{"used":0,"limit":null}},
+   "lastChange":{"what":"api","version":12,"kind":"deploy","status":"succeeded","at":1795856000,"by":"alice"}}],
+ "alarms":{"items":[{"id":"…","level":"warning","scope":{"kind":"tenant","tenant":"shop"},"mine":true,"state":"new","title":"…","link":"/t/shop/apps/api","at":1795856500}],
+   "more":4,"mine":2,"counts":{"all":14,"mine":2,"danger":1,"warning":5,"info":8}},
+ "errors":[],
+ "asOf":"2026-11-29T03:40:00Z"}
+```
+
+### `cluster`
+
+`admin`은 그 사용자가 클러스터 관리자(ManageCluster)인지다. 관리자가 아니면 `nodes`, `consensus`, `vps`에는 `state`(`ok`/`problem`)만 있고 나머지 칸은 없다. 이때 노드 상태는 사용자가 속한 테넌트들이 쓸 수 있는 노드만으로 판정한다.
+
+| 칸 | 뜻 |
+|---|---|
+| `nodes` | `ready`/`total`: sfcd 상태가 `ready`인 노드와 전체. `warnings`: 그 밖의 상태(`unready`, `degraded`, `unknown`)인 노드 수. `firstReason`: 그중 이름순 첫 노드와 sfcd 이유 코드(없으면 상태) |
+| `consensus` | `responding`/`voters`: 응답한 voter와 전체. `leader`, `appliedAt`(마지막 관찰 시각, Unix 초). 응답한 voter가 정족수보다 적거나 관찰이 60초보다 오래됐으면 `problem`. sfcd가 합의 상태 읽기를 허락하지 않으면 칸이 `null`이다 |
+| `resources` | 보이는 노드들의 CPU 평균 사용률(%), 메모리 사용·전체 합(바이트), 센 노드 수. 관리자가 아니면 쓸 수 있는 노드만 센다 |
+| `ingress` | `gatewaysReady`/`gateways`(노드별 외부·내부 게이트웨이, 모든 리스너가 준비되고 오류가 없으면 준비), 최근 창의 요청/s 합, 오류율(5xx ÷ 전체, 0~1), 지금 걸린 차단 수. 볼 수 있는 인그레스만 센다. 준비되지 않은 게이트웨이가 있으면 `problem` |
+| `certificates` | 볼 수 있고 꺼지지 않은 인증서 중 아직 끝나지 않은 것의 가장 가까운 만료(첫 호스트 이름, 남은 날)와 30일 안에 끝나는 수. 없으면 `nearest`가 없다 |
+| `vps` | 관리자만 `top`(이번 달 무료 트래픽 대비 사용 비율이 가장 높은 VPS의 이름과 %)을 받는다. 어느 VPS든 100%를 넘었거나 월 상한 금액에 닿았으면 `problem` |
+
+### `tenants[]`
+
+내가 구성원인 테넌트만 나온다. 시스템 관리자도 구성원인 곳만 나온다. 이름순이다.
+
+| 칸 | 뜻 |
+|---|---|
+| `role` | 그 테넌트에서의 내 역할(sfcd 값) |
+| `state`, `problems` | 문제(앱 health가 healthy가 아님, 실행되어야 할 앱 작업이 running이 아님) 수와, 하나라도 있으면 `problem`. 카드를 읽다 실패하면 `id`, `role`, `state:"problem"`만 있고 `usage`는 `null`이다 |
+| `apps`, `containers` | 앱 수, 컨테이너 수(앱 작업과 단독 컨테이너) |
+| `usage` | `cpu`(코어), `memory`(바이트), `data`(바이트) 각각 `{used, limit}`. `used`는 예약된 자원의 합, `limit`는 노드별 한도를 더한 값이다. 노드별 한도가 하나도 없으면 `limit:null`(무제한). `data.used`는 Volume 용량의 합이고 `data.limit`는 아직 늘 `null`이다 |
+| `lastChange` | 가장 최근에 끝난 앱 배포 하나: `what`(앱), `version`(앱 revision), `kind`(`deploy`), `status`(sfcd 작업 상태), `failed`, `at`, `by`(제출한 사용자 이름, 모르면 ID). sfcd 앱 목록의 마지막 작업 요약에서 고른다. 없으면 생략 |
+
+### `alarms`
+
+🔔 알림 목록(`GET /notifications`)과 같은 기록이다. 읽지 않은 것과 최근 24시간 것만, 최신순으로 최대 10개를 준다. `more`는 그 조건에 맞지만 잘린 수다.
+
+| 칸 | 뜻 |
+|---|---|
+| `level` | `danger`(위험), `warning`(주의), `info`(알림). 알림의 severity를 옮긴 것이다 |
+| `scope` | `{kind:"cluster"}` 또는 `{kind:"tenant", tenant}` |
+| `mine` | 내 승인이나 응답이 필요한 알림(알림의 `action`) |
+| `state` | `new`(읽지 않음) 또는 `read` |
+| `title`, `link`, `at` | 사용자 언어로 만든 제목, 화면 경로, 만든 시각(Unix 초) |
+| `counts` | 같은 조건(읽지 않음 + 24시간)에서 `all`, `mine`, 수준별 수 |
+
+알림은 사용자마다 따로 저장된다. 그래서 "확인함·누가"(다른 사람이 확인한 것을 함께 보기)는 아직 없다. 필요하면 공유 확인 기록을 따로 만들어야 한다.
+
+## 실시간 반영
+
+새 live 종류는 없다. 화면은 [`GET /live`](56-live.md)에서 아래 ref 중 하나가 오면 이 요약을 다시 읽는다. 여러 개가 한꺼번에 오면 2초에 한 번으로 묶는다. 권한은 live가 이미 거르므로, 받은 ref는 모두 그 사용자 숫자에 영향을 줄 수 있다.
+
+- `node`, `node-observation`(노드·자원·합의 관찰): `cluster.nodes`, `consensus`, `resources`, 테넌트 문제 수
+- `app`, `tenant`, `engine.container`: 테넌트 카드
+- `ingress`: `cluster.ingress`
+- `certificate`: `cluster.certificates`
+- `vps`: `cluster.vps`
+- `notification`: `alarms`
+- `resync`: 전부

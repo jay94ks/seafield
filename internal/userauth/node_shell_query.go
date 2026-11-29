@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -13,20 +14,8 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// NodeShellSessionsQuery selects one page of server shell sessions: those
-// after the session ID After, narrowed by State ("open" or "closed") and Node.
-type NodeShellSessionsQuery struct {
-	After string `json:",omitempty"`
-	State string `json:",omitempty"`
-	Node  string `json:",omitempty"`
-}
-
-func (q NodeShellSessionsQuery) Valid() bool {
-	return len(q.After) <= 256 && (control.NodeShellSessionsQuery{State: q.State, Node: q.Node}).Valid()
-}
-
 func (c Client) NodeShellPolicy(ctx context.Context, peer sfcp.Peer, session access.Session) (control.NodeShellPolicyView, error) {
-	p, err := call(ctx, c, peer, session, NodeShellPolicyMethod, NoParams{})
+	p, err := call(ctx, c, peer, session, api.NodeShellPolicyMethod, api.NoParams{})
 	if err == nil && (p.Account != access.NodeShellAccount || p.MaxSessions < 1 || p.MaxSessions > 16 || p.IdleSeconds < 60 || p.IdleSeconds > 86400) {
 		return control.NodeShellPolicyView{}, sfcp.ErrFrame
 	}
@@ -41,11 +30,11 @@ func (c Client) NodeShellSessions(ctx context.Context, peer sfcp.Peer, session a
 	if len(filters) == 1 {
 		q = filters[0]
 	}
-	query := NodeShellSessionsQuery{After: after, State: q.State, Node: q.Node}
+	query := api.NodeShellSessionsQuery{After: after, State: q.State, Node: q.Node}
 	if !query.Valid() {
 		return control.NodeShellSessionsPage{}, access.ErrInvalid
 	}
-	page, err := call(ctx, c, peer, session, NodeShellSessionsMethod, query)
+	page, err := call(ctx, c, peer, session, api.NodeShellSessionsMethod, query)
 	if err == nil && !validNodeShellSessionsPage(page, q, after) {
 		return control.NodeShellSessionsPage{}, sfcp.ErrFrame
 	}
@@ -72,14 +61,14 @@ func validNodeShellSessionsPage(page control.NodeShellSessionsPage, q control.No
 // Both are authorized by their control.Policy reader. Each carries its book's
 // RootRevision, the CAS root a node-shell change starts from.
 var (
-	NodeShellPolicyMethod = define(Method[NoParams, control.NodeShellPolicyView]{Name: "node-shell-policy"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ NoParams) (control.NodeShellPolicyView, string) {
+	_ = define(api.NodeShellPolicyMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (control.NodeShellPolicyView, string) {
 		p, err := s.Policy.NodeShellPolicy(view.State, session, time.Now().Unix())
 		if err != nil {
 			return control.NodeShellPolicyView{}, "denied"
 		}
 		return p, "ok"
 	})
-	NodeShellSessionsMethod = define(Method[NodeShellSessionsQuery, control.NodeShellSessionsPage]{Name: "node-shell-sessions"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q NodeShellSessionsQuery) (control.NodeShellSessionsPage, string) {
+	_ = define(api.NodeShellSessionsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeShellSessionsQuery) (control.NodeShellSessionsPage, string) {
 		page, err := s.Policy.NodeShellSessions(view.State, session, time.Now().Unix(), q.After, control.NodeShellSessionsQuery{State: q.State, Node: q.Node})
 		if err != nil {
 			return control.NodeShellSessionsPage{}, "denied"

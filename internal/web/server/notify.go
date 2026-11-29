@@ -28,9 +28,10 @@ const (
 	NotifyMCPToolsChanged  = "mcp-tools-changed"   // an MCP server's tool catalog changed
 	NotifyVPSDNS           = "vps-dns"             // DNS taken out for a stopped VPS server, or not put back
 	NotifyVPSSubscription  = "vps-subscription"    // an owned VPS subscription ends soon
+	NotifyProviderToken    = "provider-token"      // a provider account's token expires soon
 )
 
-var notifyKinds = []string{NotifyOpFailed, NotifyOpUnknown, NotifyDeployDone, NotifyMoveStarted, NotifyCertificate, NotifyWebBackup, NotifyIncidentApproval, NotifyWebhookOff, NotifyMCPToolsChanged, NotifyVPSDNS, NotifyVPSSubscription}
+var notifyKinds = []string{NotifyOpFailed, NotifyOpUnknown, NotifyDeployDone, NotifyMoveStarted, NotifyCertificate, NotifyWebBackup, NotifyIncidentApproval, NotifyWebhookOff, NotifyMCPToolsChanged, NotifyVPSDNS, NotifyVPSSubscription, NotifyProviderToken}
 
 // notice is a notification's text as codes (texts.go): title, then the
 // body sentences in order.
@@ -62,7 +63,7 @@ func renderNotice(lang string, n *store.Notification) {
 }
 
 // notify stores n for its user unless the user muted its kind or
-// workspace.
+// tenant.
 func (s *Server) notify(n *store.Notification) {
 	p, err := s.opt.Store.GetNotifyPrefs(n.User)
 	if err == nil && (slices.Contains(p.MutedKinds, n.Kind) || (n.Tenant != "" && slices.Contains(p.MutedTenants, n.Tenant))) {
@@ -188,7 +189,7 @@ func (s *Server) handlePutNotifyPrefs(w http.ResponseWriter, r *http.Request, ws
 		}
 	}
 	if len(req.Prefs.MutedTenants) > 1000 {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "too many workspaces")
+		writeError(w, http.StatusUnprocessableEntity, "invalid", "too many tenants")
 		return
 	}
 	if err := s.opt.Store.PutNotifyPrefs(ws.user.ID, &req.Prefs); err != nil {

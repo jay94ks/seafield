@@ -240,6 +240,17 @@ type AppRevisionsPage struct {
 }
 
 func (p Policy) appSourceEntry(s state.State, session access.Session, at int64, tenant string, q AppSourceSelection) (appEntry, error) {
+	return p.appSourceEntryFor(s, session, at, tenant, q, false)
+}
+
+// appCDSourceEntry is appSourceEntry for the CD reads (history, diff): a
+// fixed progressive app runs CD, so its scope is read like an app's (the CD
+// actions take it the same way, progressiveCDAction).
+func (p Policy) appCDSourceEntry(s state.State, session access.Session, at int64, tenant, app string) (appEntry, error) {
+	return p.appSourceEntryFor(s, session, at, tenant, AppSourceSelection{App: app}, true)
+}
+
+func (p Policy) appSourceEntryFor(s state.State, session access.Session, at int64, tenant string, q AppSourceSelection, cd bool) (appEntry, error) {
 	current, err := p.Current(s)
 	if err != nil || !lifecycle.ValidID(tenant) {
 		return appEntry{}, access.ErrDenied
@@ -259,7 +270,7 @@ func (p Policy) appSourceEntry(s state.State, session access.Session, at int64, 
 		if !ok {
 			return appEntry{}, access.ErrDenied
 		}
-	} else if a.IsStandalone(tenant, scope) {
+	} else if a.IsStandalone(tenant, scope) && !(cd && a.fixedProgressive(tenant, scope)) {
 		return appEntry{}, access.ErrDenied
 	}
 	entry, found := a.entries[appKey(tenant, scope)]

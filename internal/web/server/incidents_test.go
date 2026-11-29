@@ -219,7 +219,7 @@ func TestIncidentWatcherRules(t *testing.T) {
 		t.Fatalf("app incident for a member: %v", row)
 	}
 	if findIncident(t, f, "node-unreachable") != nil {
-		t.Fatal("cluster incident shown to a workspace member")
+		t.Fatal("cluster incident shown to a tenant member")
 	}
 	id := row["id"].(string)
 	code, det := f.do("GET", "/api/v1/incidents/"+id, nil)

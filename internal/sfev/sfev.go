@@ -31,6 +31,9 @@ const (
 	// VerifyTimeout bounds identifying one connection and reading its HTTP/2
 	// connection preface.
 	VerifyTimeout = 2 * time.Second
+	// IdleTimeout ends a connection with no open stream (no watch and no
+	// request in flight) after this long, freeing the slot.
+	IdleTimeout = 60 * time.Second
 	// ContainerDir is where the socket's directory is mounted in the container.
 	ContainerDir = "/run/sfc"
 	// SocketName is the socket's file name.

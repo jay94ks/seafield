@@ -154,8 +154,8 @@ func sourceStreamFixture(t *testing.T) (Client, sfcp.Peer, access.Session, *sour
 		t.Fatal(err)
 	}
 	backend := &sourceTestBackend{store: store, users: users, cluster: cluster, issuer: node.Public, policy: checker.TenantPolicy{Tenant: "tenant", Revision: 1, Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 1000, NanoCPU: 100_000_000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
-		Resolver:  checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20}}}
+		Execution:   checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 1000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
+		SourceBytes: checker.MaxScriptBytes}}
 	svc := Service{Mesh: server, Self: node, Policy: control.Policy{Cluster: cluster}, CheckerSources: backend}
 	if err := server.OnManagement(sfcp.User, func(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame) error {
 		// This fixture verifies the source protocol/store with a modeled current
@@ -287,7 +287,7 @@ func TestCheckerActualSourceRejectsWrongOffsetHeaderAndTrailingBytes(t *testing.
 			}
 			defer stream.CancelRead(0)
 			defer stream.Close()
-			request, _ := withUpload(c, mode).checkerRequest("checker-source-stage", d, nil)
+			request, _ := withUpload(c, mode).checkerRequest("checker-source-stage", d)
 			body, _ := requestBody(request)
 			envelope := Envelope{Body: body, Session: &session, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(session, conn.PeerChallenge(), body))}
 			raw, _ := json.Marshal(envelope)

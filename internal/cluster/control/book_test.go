@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -17,15 +18,22 @@ import (
 func TestBookActionsKeepCommandKeys(t *testing.T) {
 	want := map[string]string{
 		"set-node-shell-policy": NodeShellKey, "set-node-shell-node": NodeShellKey, "set-node-shell-grant": NodeShellKey, "open-node-shell": NodeShellKey, "close-node-shell": NodeShellKey,
-		"put-vps-account": VPSKey, "remove-vps-account": VPSKey, "create-vps-node": VPSKey, "delete-vps-node": VPSKey, "stop-vps-node": VPSKey, "start-vps-node": VPSKey, "set-vps-node-cap": VPSKey,
+		SetVPSAccountAction: VPSKey, "create-vps-node": VPSKey, "delete-vps-node": VPSKey, "stop-vps-node": VPSKey, "start-vps-node": VPSKey, "set-vps-node-cap": VPSKey,
 		"prune-node-images": ImageCacheKey,
 		"reconnect-tunnel":  TunnelReconnectKey,
 		"raft-compact":      CompactKey,
 		"cluster-backup":    ClusterBackupKey,
 		"set-volume-remote": VolumeSharesKey,
 		// Books added after the move (no old switch row).
-		"set-cluster-firewall": ClusterFirewallKey,
-		AttachOwnedVPSAction:   OwnedVPSKey, DetachOwnedVPSAction: OwnedVPSKey, SetOwnedVPSAction: OwnedVPSKey,
+		"set-cluster-firewall":      ClusterFirewallKey,
+		DiagnosticsReadAction:       DiagnosticsReadKey,
+		RootGrantAction:             RootGrantsKey,
+		EgressAction:                EgressKey,
+		DNSUpstreamsAction:          DNSUpstreamsKey,
+		TenantRegistrySourcesAction: TenantRegistrySourcesKey,
+		AttachOwnedVPSAction:        OwnedVPSKey, DetachOwnedVPSAction: OwnedVPSKey, SetOwnedVPSAction: OwnedVPSKey,
+		IngressTreeChangeAction: IngressTreeKey, IngressSlotControlAction: IngressTreeKey, IngressACMEAction: IngressTreeKey,
+		PutProviderAccountAction: ProviderAccountsKey, RemoveProviderAccountAction: ProviderAccountsKey, MarkProviderUseAction: ProviderAccountsKey, UnmarkProviderUseAction: ProviderAccountsKey,
 	}
 	for action, key := range want {
 		if got := CommandKey(action); got != key {
@@ -34,7 +42,9 @@ func TestBookActionsKeepCommandKeys(t *testing.T) {
 	}
 	moved := 0
 	for _, b := range books {
-		moved += len(b.Actions)
+		if !slices.Contains(s3Books, b.Key) { // S3 rows: TestCommandKeyMatchesLegacySwitch
+			moved += len(b.Actions)
+		}
 	}
 	if moved != len(want) {
 		t.Fatalf("books declare %d actions, the old switch had %d for these roots", moved, len(want))

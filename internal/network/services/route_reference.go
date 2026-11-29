@@ -177,7 +177,7 @@ func referenceNeed(c ReferenceConsumer) ReferenceNeed {
 func (a Authority) ObserveRouteRetired(n tenancy.Networks, closed ReferenceClose, p tenancy.RouteClosure, now int64) (Authority, tenancy.Networks, error) {
 	c, known := a.references.Consumers[closed.Consumer]
 	if known && c.RouteClosed != nil {
-		if n.Cluster() != a.cluster || now <= 0 || closed.At > now || c.Closed == nil || !sameRouteRetirementProofs(*c.Closed, *c.RouteClosed, closed, p) {
+		if n.Cluster() != a.cluster || now <= 0 || !access.NotAhead(closed.At, now) || c.Closed == nil || !sameRouteRetirementProofs(*c.Closed, *c.RouteClosed, closed, p) {
 			return a, n, ErrLease
 		}
 		return a, n, nil

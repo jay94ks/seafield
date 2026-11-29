@@ -16,7 +16,7 @@ node.yaml `cluster_apps`에서 켠 cluster app마다 sfcd가 관리 소켓을 �
 
 | 항목 | 값 |
 |---|---|
-| 경로 | `state_dir/cluster-apps/<이름>/run/sfcdp.sock`. 이 `run` 디렉터리만 컨테이너의 `/run/sfc`에 들어간다 |
+| 경로 | `<data>/cluster-apps/<이름>/run/sfcdp.sock`. 이 `run` 디렉터리만 컨테이너의 `/run/sfc`에 들어간다 |
 | 디렉터리 | sfcd가 만든다. `cluster-apps/`와 `cluster-apps/<이름>/`은 0700, `run/`은 0755(컨테이너 사용자가 들어갈 수 있게) |
 | 소켓 파일 | 0600, 소유자는 cluster app의 UID(`cluster_apps.web.uid`, 기본 10001, root는 쓰지 않는다) |
 | 인증 | 호스트 소켓과 같다. 같은 TLS, 같은 사용자 로그인, 같은 purpose만 받는다. UID는 자격이 아니다 |

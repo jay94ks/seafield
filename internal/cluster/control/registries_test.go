@@ -213,7 +213,7 @@ func TestRegistryEndpointCASAndSpecificationOwnershipCannotBeReplaced(t *testing
 	other.ID = "second"
 	other.Volume.Registry = "second"
 	f.apply("manager", "create-volume", 0, volumeFact(t, other.Volume, "node-a", f.node), state.Applied)
-	f.apply("manager", "put-registry", 0, RegistryPut{other}, state.ConditionFailed)
+	f.apply("manager", "put-registry", 0, RegistryPut{other}, state.RegistryAuthorityInUse)
 	other.Address = "0.0.0.0:5444"
 	other.Authority = "registry.example.test:5444"
 	f.apply("manager", "put-registry", 0, RegistryPut{other}, state.Applied)
@@ -334,5 +334,34 @@ func TestRegistryRunOwnerReadsOnlyItsAuthorityCertificate(t *testing.T) {
 func TestRegistryHostIsCanonical(t *testing.T) {
 	if RegistryHost("[2001:DB8:0:0::5]:5443") != "2001:db8::5" || RegistryHost("Registry.Example:5443") != "registry.example" || RegistryHost("10.0.0.5") != "10.0.0.5" {
 		t.Fatal("registry host not canonical")
+	}
+}
+
+// A registry on a server that has only its default node-wide limit (the lab
+// default, Jay 2026-11-27) reserves, and the record it writes still reads
+// (lab 2026-11-28: vt/vtreg on jay4 stayed "starting", every reserve refused).
+func TestRegistryReservesOnADefaultNodeLimit(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	for name, session := range f.sessions {
+		session.Scopes[0].Actions = append(session.Scopes[0].Actions, access.ManageRegistry)
+		session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
+		f.sessions[name] = session
+	}
+	f.apply("admin", "set-node-quota", 0, tenancy.NodeLimit{Tenant: "tenant", Node: "node-a", Owner: [32]byte(f.node.Public().(ed25519.PublicKey)), Capacity: workload.Resources{CPU: 100, Memory: 1 << 30}, MaxConsumers: 8}, state.Applied)
+	scope := volumes.Scope{Cluster: f.p.Cluster, Tenant: "tenant", ID: "data", Generation: 1, Registry: "private"}
+	f.apply("manager", "create-volume", 0, volumeFact(t, scope, "node-a", f.node), state.Applied)
+	spec := registry.Specification{Schema: 1, Tenant: "tenant", ID: "private", Node: "node-a", Address: "0.0.0.0:5443", Authority: "registry.example.test:5443", Volume: scope, Enabled: true, Metadata: registry.MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20}, Blobs: registry.BlobLimits{BlobBytes: 1 << 20, TotalBytes: 8 << 20, Records: 64}, Budget: workload.Resources{CPU: 2, Memory: 16 << 20}, MaxRequests: 4, MaxHeaderBytes: 8192, RequestTimeoutMS: 30000, TokenSeconds: 60}
+	f.apply("manager", "put-registry", 0, RegistryPut{spec}, state.Applied)
+	entry := registryEntry(t, f, spec)
+	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "reserve", SpecRevision: entry.Revision, Generation: 1}, state.Applied)
+	resources, err := f.p.Resources(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit, _ := resources.Quotas.Limit("", "node-a"); !limit.Default {
+		t.Fatal("not on the default node-wide limit")
+	}
+	if used, _ := resources.Quotas.Usage("", "node-a"); used != spec.Budget {
+		t.Fatal("registry not in the node budget", used)
 	}
 }

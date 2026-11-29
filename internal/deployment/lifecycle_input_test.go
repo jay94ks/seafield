@@ -19,15 +19,13 @@ import (
 func lifecycleInputDocument() string {
 	raw := strings.Replace(appInputDocument(), "x-sfc: {}", `x-sfc:
   lifecycle:
-    optimizer: {compile: true}
     scripts:
       inline:
         source: |
-          package checker
-          const literal = "$UNEXPANDED"
+          const literal = "$UNEXPANDED";
+          export default async function check() { return { status: "pass" }; }
       registered:
         ref: {name: ready-file, revision: 7}
-        compile: false
     templates:
       image: {builtin: docker_health}
     checks:
@@ -43,7 +41,7 @@ func lifecycleInputDocument() string {
 }
 
 func TestServiceLifecycleActionsUseProductPolicy(t *testing.T) {
-	raw := strings.Replace(lifecycleInputDocument(), "phase: liveness, script: inline", "phase: liveness, script: inline, actions: {on_alive: keep, on_dead: restart}", 1)
+	raw := strings.Replace(lifecycleInputDocument(), "phase: liveness, script: inline", "phase: liveness, script: inline, actions: {alive: keep, dead: restart}", 1)
 	c, err := ParseApp([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -53,9 +51,9 @@ func TestServiceLifecycleActionsUseProductPolicy(t *testing.T) {
 		t.Fatal("app policy not mapped to product core", p, err)
 	}
 	for _, bad := range []string{
-		strings.Replace(raw, "on_dead: restart", "on_dead: remove-volume", 1),
-		strings.Replace(raw, "on_alive: keep", "on_alive: null", 1),
-		strings.Replace(raw, "on_alive: keep", "unknown_action: keep", 1),
+		strings.Replace(raw, "dead: restart", "dead: remove-volume", 1),
+		strings.Replace(raw, "alive: keep", "alive: null", 1),
+		strings.Replace(raw, "alive: keep", "unknown_action: keep", 1),
 		strings.Replace(raw, "phase: liveness, script: inline", "phase: readiness, script: inline", 1),
 	} {
 		if _, err = ParseApp([]byte(bad)); err == nil {
@@ -71,7 +69,7 @@ func TestAppLifecycleUsesProductProgramWithoutCatalogFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, present, err := c.LifecycleProgram()
-	if err != nil || !present || !p.Compile || len(p.Checks) != 1 || len(p.Services["web"]) != 4 || !strings.Contains(p.Scripts["inline"].Source, "$UNEXPANDED") {
+	if err != nil || !present || len(p.Checks) != 1 || len(p.Services["web"]) != 4 || !strings.Contains(p.Scripts["inline"].Source, "$UNEXPANDED") {
 		t.Fatal("declaration projection or literal source changed", err)
 	}
 	before, err := c.Canonical()
@@ -80,11 +78,10 @@ func TestAppLifecycleUsesProductProgramWithoutCatalogFacts(t *testing.T) {
 	}
 	named := []checker.NamedSource{{Tenant: "tenant", Ref: checker.NamedReference{Name: "ready-file", Revision: 7}, Digest: strings.Repeat("a", 64), SDK: 1, Active: true}}
 	r, err := checker.ResolveProgram("tenant", p, named, lifecycleTiming(), 3000)
-	if err != nil || r.Scripts["registered"].Compile || !r.Scripts["inline"].Compile || r.Services["web"][2].Timing.TimeoutMS != 1000 || r.Services["web"][3].Builtin.File.Mode == nil || *r.Services["web"][3].Builtin.File.Mode != 256 {
+	if err != nil || r.Services["web"][2].Timing.TimeoutMS != 1000 || r.Services["web"][3].Builtin.File.Mode == nil || *r.Services["web"][3].Builtin.File.Mode != 256 {
 		t.Fatal("core selection/timing/typed parameters", err)
 	}
 	// Mutation of every pointer/raw byte boundary must leave input unchanged.
-	*p.Scripts["registered"].Compile = true
 	p.Scripts["registered"].Ref.Revision++
 	*p.Services["web"][2].Retries = 99
 	p.Services["web"][1].Template.Parameters[0] = '['
@@ -129,14 +126,18 @@ func TestAppLifecycleUsesProductProgramWithoutCatalogFacts(t *testing.T) {
 func TestAppLifecycleRejectsAmbiguousMalformedOrUnboundedDeclaration(t *testing.T) {
 	raw := lifecycleInputDocument()
 	for label, mutate := range map[string]func(string) string{
-		"null extension":    func(s string) string { return strings.Replace(s, "optimizer: {compile: true}", "optimizer: null", 1) },
-		"unknown optimizer": func(s string) string { return strings.Replace(s, "compile: true", "compile: true, keep_warm: true", 1) },
+		"removed optimizer": func(s string) string {
+			return strings.Replace(s, "    scripts:\n", "    optimizer: {compile: true}\n    scripts:\n", 1)
+		},
+		"removed compile": func(s string) string {
+			return strings.Replace(s, "revision: 7}", "revision: 7}\n        compile: false", 1)
+		},
 		"source and ref": func(s string) string {
-			return strings.Replace(s, "compile: false", "compile: false\n        source: package checker", 1)
+			return strings.Replace(s, "revision: 7}", "revision: 7}\n        source: 'export default 1'", 1)
 		},
 		"zero revision": func(s string) string { return strings.Replace(s, "revision: 7", "revision: 0", 1) },
 		"unknown script field": func(s string) string {
-			return strings.Replace(s, "compile: false", "compile: false\n        file: /unapproved.go", 1)
+			return strings.Replace(s, "revision: 7}", "revision: 7}\n        file: /unapproved.js", 1)
 		},
 		"unknown check":      func(s string) string { return strings.Replace(s, "use: image", "use: image, keep_ready: true", 1) },
 		"unknown parameter":  func(s string) string { return strings.Replace(s, "mode: 256", "mode: 256, ignored: true", 1) },
@@ -229,13 +230,12 @@ func TestAppLifecyclePlanningUsesCurrentPolicyAndExactNamedMetadata(t *testing.T
 		t.Fatal(err)
 	}
 	c.Sfc.Tenant = "tenant" // the server sets the tenant from the request scope
-	c.Sfc.Lifecycle.Optimizer.Compile = false
 	script := c.Sfc.Lifecycle.Scripts["registered"]
 	script.Ref.Revision = 1
 	c.Sfc.Lifecycle.Scripts["registered"] = script
 	policy := checker.TenantPolicy{Tenant: "tenant", Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, NanoCPU: 100000000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
-		Resolver:  checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20}}
+		Execution:   checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
+		SourceBytes: checker.MaxScriptBytes}
 	book, err := checker.NewCatalog(f.cluster)
 	if err != nil {
 		t.Fatal(err)
@@ -252,14 +252,9 @@ func TestAppLifecyclePlanningUsesCurrentPolicyAndExactNamedMetadata(t *testing.T
 		t.Fatal(err)
 	}
 	r, err := c.ResolveLifecycle(book)
-	if err != nil || r.Scripts["registered"].Ref.Revision != 1 || r.Scripts["registered"].Compile || r.Services["web"][0].Timing.IntervalMS != 10000 {
+	if err != nil || r.Scripts["registered"].Ref.Revision != 1 || r.Services["web"][0].Timing.IntervalMS != 10000 {
 		t.Fatal("current metadata resolution", err)
 	}
-	c.Sfc.Lifecycle.Optimizer.Compile = true
-	if _, err := c.ResolveLifecycle(book); err == nil || !strings.Contains(err.Error(), "LIFECYCLE_BUILDER_REQUIRED") {
-		t.Fatal("compile=true invented a builder", err)
-	}
-	c.Sfc.Lifecycle.Optimizer.Compile = false
 	short := policy
 	short.Execution.TimeoutMS = 500
 	shortBook, err := book.SetPolicy(f.c, "alice", 1, short)

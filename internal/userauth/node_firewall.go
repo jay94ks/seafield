@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -15,7 +16,7 @@ import (
 // NodeFirewallMethod reads or changes one server's own firewall chain. A
 // system administrator only; it never goes through Raft
 // (devel/proposals/node-firewall.md).
-var NodeFirewallMethod = define(Method[control.NodeFirewallOp, control.NodeFirewallResult]{Name: "node-firewall"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, op control.NodeFirewallOp) (control.NodeFirewallResult, string) {
+var _ = define(api.NodeFirewallMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, op control.NodeFirewallOp) (control.NodeFirewallResult, string) {
 	read, err := s.Policy.ReadNodeFirewall(view.State, session, time.Now().Unix(), op)
 	if err != nil {
 		return control.NodeFirewallResult{}, "denied"
@@ -32,7 +33,7 @@ var NodeFirewallMethod = define(Method[control.NodeFirewallOp, control.NodeFirew
 
 // NodeFirewall sends one firewall request through target.
 func (c Client) NodeFirewall(ctx context.Context, target sfcp.Peer, session access.Session, op control.NodeFirewallOp) (control.NodeFirewallResult, error) {
-	r, err := call(ctx, c, target, session, NodeFirewallMethod, op)
+	r, err := call(ctx, c, target, session, api.NodeFirewallMethod, op)
 	if err == nil && (!r.Valid() || r.Node != op.Node || r.Action != op.Action) {
 		return control.NodeFirewallResult{}, sfcp.ErrFrame
 	}

@@ -75,7 +75,7 @@ function detailRows(it: TrashItem): [string, string][] {
             : it.kind === 'cluster-app-route'
               ? [['클러스터 앱', s('app')]]
               : [];
-  return [...(it.tenant ? [['작업 공간', it.tenant] as [string, string]] : []), ...rows.filter((r): r is [string, string] => r[1] !== undefined)];
+  return [...(it.tenant ? [['테넌트', it.tenant] as [string, string]] : []), ...rows.filter((r): r is [string, string] => r[1] !== undefined)];
 }
 
 export function OpsTrashPage() {
@@ -149,7 +149,7 @@ export function OpsTrashPage() {
           )}
         </Load>
         <div className="small muted" style={{ padding: '10px 14px' }}>
-          지운 것은 웹 앱이 {list.data?.retentionDays ?? 7}일 동안 보관합니다(<Link to="/system/web">웹 앱 설정 › 기록 보관 기간</Link>). 되살리기는 같은 정의를 다시 만들고, 망 도메인 이름·클러스터 앱 경로는 변경으로 보냅니다. 서명 비밀·토큰·OAuth 로그인은 남기지 않으므로 되살린 뒤 새로 넣습니다. 데이터 저장소의 데이터, 망·작업 공간·서버는 되살리지 않습니다.
+          지운 것은 웹 앱이 {list.data?.retentionDays ?? 7}일 동안 보관합니다(<Link to="/system/web">웹 앱 설정 › 기록 보관 기간</Link>). 되살리기는 같은 정의를 다시 만들고, 망 도메인 이름·클러스터 앱 경로는 변경으로 보냅니다. 서명 비밀·토큰·OAuth 로그인은 남기지 않으므로 되살린 뒤 새로 넣습니다. 데이터 저장소의 데이터, 망·테넌트·노드는 되살리지 않습니다.
         </div>
       </Card>
     </>

@@ -43,7 +43,7 @@ type SecretWrite struct {
 // SecretWriteReply is sfcd's SecretInput reply as is: Code ok/unknown/denied
 // and, once the receiver ran or settled the write, its signed public
 // observation (VaultObservation).
-type SecretWriteReply = userauth.Reply
+type SecretWriteReply = userauth.SecretReply
 
 // VaultWriter is the part of Conn for provider writes.
 type VaultWriter interface {

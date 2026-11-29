@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"time"
 
@@ -32,30 +33,30 @@ import (
 // local key. Login performs all steps with a local key.
 
 // KeyLoginChallenge returns a verified Ticket and the peer that issued it.
-func (c Client) KeyLoginChallenge(ctx context.Context, target sfcp.Peer, username string, userKey [32]byte) (Ticket, sfcp.Peer, error) {
+func (c Client) KeyLoginChallenge(ctx context.Context, target sfcp.Peer, username string, userKey [32]byte) (api.Ticket, sfcp.Peer, error) {
 	if c.Self == nil || userKey == ([32]byte{}) {
-		return Ticket{}, target, sfcp.ErrAdmission
+		return api.Ticket{}, target, sfcp.ErrAdmission
 	}
-	hello, err := sessionlessRequest(ChallengeMethod, ChallengeQuery{Username: username, UserKey: userKey})
+	hello, err := sessionlessRequest(api.ChallengeMethod, api.ChallengeQuery{Username: username, UserKey: userKey})
 	if err != nil {
-		return Ticket{}, target, err
+		return api.Ticket{}, target, err
 	}
 	reply, selected, err := c.loginChallenge(ctx, target, hello)
-	ticket, ok := replyData[Ticket](reply)
+	ticket, ok := replyData[api.Ticket](reply)
 	if err != nil || !ok {
 		if err == nil {
 			err = sfcp.ErrFrame
 		}
-		return Ticket{}, selected, fmt.Errorf("login challenge request: %w", err)
+		return api.Ticket{}, selected, fmt.Errorf("login challenge request: %w", err)
 	}
 	if !c.loginIssuer(ticket.Issuer, selected, reply) || ticket.Cluster != c.Cluster || ticket.SessionKey != c.Self.Public || ticket.UserKey != userKey || ticket.Username != username || !ed25519.Verify(ed25519.PublicKey(ticket.Issuer[:]), ticketBytes(ticket), ticket.Signature) {
-		return Ticket{}, selected, fmt.Errorf("login challenge ticket binding/signature: %w", sfcp.ErrAdmission)
+		return api.Ticket{}, selected, fmt.Errorf("login challenge ticket binding/signature: %w", sfcp.ErrAdmission)
 	}
 	return ticket, selected, nil
 }
 
 // KeyLoginProof is the unsigned proof the user key signs for ticket.
-func (c Client) KeyLoginProof(ticket Ticket) access.KeyProof {
+func (c Client) KeyLoginProof(ticket api.Ticket) access.KeyProof {
 	var session [32]byte
 	if c.Self != nil {
 		session = c.Self.Public
@@ -66,7 +67,7 @@ func (c Client) KeyLoginProof(ticket Ticket) access.KeyProof {
 // KeyLogin sends a signed proof for ticket to selected, the peer
 // KeyLoginChallenge returned. The proof must be exactly KeyLoginProof(ticket)
 // signed by ticket.UserKey; anything else is refused before sending.
-func (c Client) KeyLogin(ctx context.Context, selected sfcp.Peer, ticket Ticket, proof access.KeyProof) (access.Session, error) {
+func (c Client) KeyLogin(ctx context.Context, selected sfcp.Peer, ticket api.Ticket, proof access.KeyProof) (access.Session, error) {
 	if c.Self == nil || ticket.SessionKey != c.Self.Public {
 		return access.Session{}, fmt.Errorf("login ticket binding: %w", sfcp.ErrAdmission)
 	}
@@ -76,7 +77,7 @@ func (c Client) KeyLogin(ctx context.Context, selected sfcp.Peer, ticket Ticket,
 		return access.Session{}, fmt.Errorf("login proof binding/signature: %w", sfcp.ErrAdmission)
 	}
 	want.Signature = signature
-	login, err := sessionlessRequest(LoginMethod, KeyLoginQuery{Ticket: ticket, Proof: want, LoginClient: LoginClientFrom(ctx)})
+	login, err := sessionlessRequest(api.LoginMethod, api.KeyLoginQuery{Ticket: ticket, Proof: want, LoginClient: LoginClientFrom(ctx)})
 	if err != nil {
 		return access.Session{}, err
 	}
@@ -165,14 +166,14 @@ func (s Service) keyLogin(c access.Catalog, binding userBinding, r Request, enve
 		return reply
 	}
 	now := time.Now().Unix()
-	if q, ok := paramsOf(r, ChallengeMethod); ok {
+	if q, ok := paramsOf(r, api.ChallengeMethod); ok {
 		u, ok := c.Username(q.Username)
 		if !ok || !u.Enabled {
 			return reply
 		}
 		for _, credential := range u.Credentials {
 			if credential.Enabled && credential.Method == access.PrivateKey && credential.PublicKey == q.UserKey {
-				t := Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: credential.ID, AccountRevision: u.Revision, SessionKey: binding.key, UserKey: q.UserKey, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now, Deadline: now + 300}
+				t := api.Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: credential.ID, AccountRevision: u.Revision, SessionKey: binding.key, UserKey: q.UserKey, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now, Deadline: now + 300}
 				if _, err := rand.Read(t.Nonce[:]); err != nil {
 					return reply
 				}
@@ -182,7 +183,7 @@ func (s Service) keyLogin(c access.Catalog, binding userBinding, r Request, enve
 		}
 		return reply
 	}
-	q, ok := paramsOf(r, LoginMethod)
+	q, ok := paramsOf(r, api.LoginMethod)
 	if !ok {
 		return reply
 	}

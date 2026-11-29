@@ -31,7 +31,7 @@ type Incident struct {
 	Tenant string `json:"tenant,omitempty"`
 	App    string `json:"app,omitempty"`
 	Node   string `json:"node,omitempty"`
-	// Network is the workspace network of a tunnel signal.
+	// Network is the tenant network of a tunnel signal.
 	Network string `json:"network,omitempty"`
 	// Key groups signals of the same target into one open incident.
 	Key        string           `json:"key"`
@@ -258,7 +258,7 @@ type IncidentPolicy struct {
 // IncidentApprovers says who approves and how long a request waits.
 type IncidentApprovers struct {
 	// To: system-admins or system-and-tenant-admins (app incidents also
-	// ask that app's workspace managers). Label is made by the server.
+	// ask that app's tenant managers). Label is made by the server.
 	To    string `json:"to"`
 	Label string `json:"label"`
 	// Admins is the system administrator count Label was made with (nil:
@@ -268,7 +268,7 @@ type IncidentApprovers struct {
 	Banner          bool `json:"banner"`
 }
 
-// AppIncidentPolicy is one app's policy (workspace managers).
+// AppIncidentPolicy is one app's policy (tenant managers).
 type AppIncidentPolicy struct {
 	Tenant      string           `json:"tenant"`
 	App         string           `json:"app"`
@@ -392,7 +392,7 @@ func (s *Store) ListAppIncidentPolicies() ([]*AppIncidentPolicy, error) {
 // IncidentWatcher is the watcher's place in sfcd's event stream and the
 // recent signals its rules count.
 type IncidentWatcher struct {
-	Cursors map[string]string `json:"cursors,omitempty"` // "" = all workspaces (system admin), else per workspace
+	Cursors map[string]string `json:"cursors,omitempty"` // "" = all tenants (system admin), else per tenant
 	Recent  []IncidentSignal  `json:"recent,omitempty"`
 	// Since is when each cursor scope started reading without a break
 	// (cleared when the cursor expires, the watcher stops or login fails).

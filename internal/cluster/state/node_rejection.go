@@ -31,6 +31,16 @@ const (
 	BridgePeerClosed
 	NetworkChanging
 	BridgeAttached
+	// IngressLimitExceeded: a route limit the operator wrote is above the
+	// tenant's ingress limit on that node (registry ingress mapping).
+	IngressLimitExceeded
+	// RegistryAuthorityInUse and RegistryPortInUse: another registry
+	// already serves that authority, or that node port.
+	RegistryAuthorityInUse
+	RegistryPortInUse
+	// VolumeInUse: a Volume an app, registry or other consumer still holds
+	// cannot be deleted or unregistered.
+	VolumeInUse
 )
 
 func RejectionReason(code Code) string {
@@ -73,10 +83,18 @@ func RejectionReason(code Code) string {
 		return "network-changing"
 	case BridgeAttached:
 		return "bridge-attached"
+	case IngressLimitExceeded:
+		return "INGRESS_LIMIT_EXCEEDED"
+	case RegistryAuthorityInUse:
+		return "REGISTRY_AUTHORITY_IN_USE"
+	case RegistryPortInUse:
+		return "REGISTRY_PORT_IN_USE"
+	case VolumeInUse:
+		return "VOLUME_IN_USE"
 	}
 	return ""
 }
-func ValidResultCode(code Code) bool { return code <= BridgeAttached }
+func ValidResultCode(code Code) bool { return code <= VolumeInUse }
 func (r Result) ValidReason() bool {
 	return ValidResultCode(r.Code) && r.Reason == RejectionReason(r.Code)
 }

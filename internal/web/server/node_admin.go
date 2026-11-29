@@ -19,7 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/workload"
 )
 
-// Server storage roots (UI-14) and workspace server limits (UI-16). Every
+// Server storage roots (UI-14) and tenant server limits (UI-16). Every
 // change here is a system-administrator action of sfcd; the daemon only
 // builds the payload and, for limits, carries over the fields the screen
 // does not edit. sfcd decides.
@@ -36,7 +36,7 @@ func storageTenants(ts []string) ([]string, error) {
 	out := []string{}
 	for _, t := range ts {
 		if !storageIDRE.MatchString(t) {
-			return nil, invalid("tenants: workspace ids")
+			return nil, invalid("tenants: tenant ids")
 		}
 		out = append(out, t)
 	}
@@ -300,7 +300,7 @@ type storageRow struct {
 	ID      string   `json:"id"`
 	Path    string   `json:"path"`
 	Tenants []string `json:"tenants"`
-	// AllTenants: every workspace may use it (tenants is then empty).
+	// AllTenants: every tenant may use it (tenants is then empty).
 	AllTenants bool `json:"allTenants"`
 	// CapacityBytes: most bytes its fixed volumes may reserve; 0 = no limit.
 	CapacityBytes uint64 `json:"capacityBytes"`
@@ -507,7 +507,7 @@ func (s *Server) handleTenantRetire(action string) func(http.ResponseWriter, *ht
 					return "", nil, 0, "", err
 				}
 				if retirementOperation(st) == "" {
-					return "", nil, 0, "", &httpErr{http.StatusConflict, "not-retiring", "the workspace is not being retired"}
+					return "", nil, 0, "", &httpErr{http.StatusConflict, "not-retiring", "the tenant is not being retired"}
 				}
 				sel.Operation = retirementOperation(st)
 			}

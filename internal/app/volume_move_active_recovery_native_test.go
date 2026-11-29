@@ -26,10 +26,10 @@ import (
 // The original Remove remains Unknown while the target can accept new writes.
 func armMoveActiveCleanupSyncFailure(t *testing.T, ctx context.Context, target *Runtime, job control.VolumeMove, p control.Policy, read func() cluster.View, wait func(string, func() bool), reopen func() *Runtime) func() *Runtime {
 	t.Helper()
-	if reopen == nil || target.backupArtifacts == nil {
+	if reopen == nil || target.volume.backups == nil {
 		t.Fatal("original target store and same-DB Runtime reopen required")
 	}
-	store := target.backupArtifacts
+	store := target.volume.backups
 	var failures atomic.Uint64
 	injected := errors.New("owned receive cleanup directory sync failed after target activation")
 	store.mu.Lock()
@@ -114,7 +114,7 @@ func armMoveActiveCleanupSyncFailure(t *testing.T, ctx context.Context, target *
 			if current.NativeID != before.NativeID {
 				t.Fatal("active recovery substituted a new native Task")
 			}
-			row, err := target.backupArtifacts.journal.Read(moveReceiveKey(intent))
+			row, err := target.volume.backups.journal.Read(moveReceiveKey(intent))
 			if err != nil || row.State.LastID != 2 {
 				t.Fatal("active recovery lost or replaced the original Remove", err)
 			}

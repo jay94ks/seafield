@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -17,7 +18,7 @@ func (c Client) NodeForceRemovePlan(ctx context.Context, peer sfcp.Peer, session
 	if !q.Valid() {
 		return control.NodeForcePlan{}, access.ErrInvalid
 	}
-	plan, err := call(ctx, c, peer, session, NodeForceRemovePlanMethod, q)
+	plan, err := call(ctx, c, peer, session, api.NodeForceRemovePlanMethod, q)
 	if err != nil {
 		return control.NodeForcePlan{}, err
 	}
@@ -27,7 +28,7 @@ func (c Client) NodeForceRemovePlan(ctx context.Context, peer sfcp.Peer, session
 	return plan, nil
 }
 
-var NodeForceRemovePlanMethod = define(Method[control.NodeForceQuery, control.NodeForcePlan]{Name: "node-force-remove-plan"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.NodeForceQuery) (control.NodeForcePlan, string) {
+var _ = define(api.NodeForceRemovePlanMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.NodeForceQuery) (control.NodeForcePlan, string) {
 	if !s.manageCluster(view, session) {
 		return control.NodeForcePlan{}, "denied"
 	}

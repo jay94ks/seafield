@@ -4,35 +4,18 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// RegistryMaintenancePlanQuery asks for the change one maintenance action
-// (other than prune) would submit.
-type RegistryMaintenancePlanQuery struct {
-	Tenant string
-	Query  control.RegistryMaintenanceQuery
-}
-
-func (q RegistryMaintenancePlanQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid(true) && q.Query.Action != control.RegistryPruneAction
-}
-
-// RegistryMaintenanceStatusQuery reads one maintenance operation.
-type RegistryMaintenanceStatusQuery struct{ Tenant, Operation string }
-
-func (q RegistryMaintenanceStatusQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && (control.RegistryMaintenanceQuery{Operation: q.Operation}).Valid(false)
-}
-
 var (
-	RegistryMaintenancePlanMethod = define(Method[RegistryMaintenancePlanQuery, control.RegistryMaintenancePlan]{Name: "registry-maintenance-plan"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q RegistryMaintenancePlanQuery) (control.RegistryMaintenancePlan, string) {
+	_ = define(api.RegistryMaintenancePlanMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.RegistryMaintenancePlanQuery) (control.RegistryMaintenancePlan, string) {
 		if !s.mayAny(view, session, q.Tenant, access.ManageRegistry) {
 			return control.RegistryMaintenancePlan{}, "denied"
 		}
@@ -42,7 +25,7 @@ var (
 		}
 		return plan, "ok"
 	})
-	RegistryMaintenanceStatusMethod = define(Method[RegistryMaintenanceStatusQuery, control.RegistryMaintenanceStatus]{Name: "registry-maintenance-status"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q RegistryMaintenanceStatusQuery) (control.RegistryMaintenanceStatus, string) {
+	_ = define(api.RegistryMaintenanceStatusMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.RegistryMaintenanceStatusQuery) (control.RegistryMaintenanceStatus, string) {
 		if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
 			return control.RegistryMaintenanceStatus{}, "denied"
 		}
@@ -55,7 +38,7 @@ var (
 )
 
 func (c Client) PlanRegistryMaintenance(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.RegistryMaintenanceQuery) (control.RegistryMaintenancePlan, error) {
-	p, err := call(ctx, c, peer, session, RegistryMaintenancePlanMethod, RegistryMaintenancePlanQuery{Tenant: tenant, Query: q})
+	p, err := call(ctx, c, peer, session, api.RegistryMaintenancePlanMethod, api.RegistryMaintenancePlanQuery{Tenant: tenant, Query: q})
 	if err != nil {
 		return control.RegistryMaintenancePlan{}, err
 	}
@@ -71,7 +54,7 @@ func (c Client) PlanRegistryMaintenance(ctx context.Context, peer sfcp.Peer, ses
 }
 
 func (c Client) RegistryMaintenanceStatus(ctx context.Context, peer sfcp.Peer, session access.Session, tenant, operation string) (control.RegistryMaintenanceStatus, error) {
-	s, err := call(ctx, c, peer, session, RegistryMaintenanceStatusMethod, RegistryMaintenanceStatusQuery{Tenant: tenant, Operation: operation})
+	s, err := call(ctx, c, peer, session, api.RegistryMaintenanceStatusMethod, api.RegistryMaintenanceStatusQuery{Tenant: tenant, Operation: operation})
 	if err == nil && !c.validMaintenanceStatus(tenant, operation, s) {
 		return control.RegistryMaintenanceStatus{}, sfcp.ErrFrame
 	}

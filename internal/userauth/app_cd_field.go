@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -17,12 +18,12 @@ func (c Client) AppDeliveryRegistration(ctx context.Context, target sfcp.Peer, s
 	if !selection.Valid() {
 		return control.AppCDApprovalRegistration{}, sfcp.ErrAdmission
 	}
-	reply, err := c.query(ctx, target, session, Request{Method: "app-cd-registration", Tenant: tenant, AppCDApproval: &control.AppCDApprovalRequest{App: app, Selection: selection}})
+	registration, err := call(ctx, c, target, session, api.AppCDRegistrationMethod, api.AppCDRegistrationQuery{Tenant: tenant, Approval: control.AppCDApprovalRequest{App: app, Selection: selection}})
 	if err != nil {
 		return control.AppCDApprovalRegistration{}, err
 	}
-	v := reply.AppCDRegistration
-	if v == nil || !v.Selection.Equal(selection) || len(v.Realms) > 2 {
+	v := &registration
+	if !v.Selection.Equal(selection) || len(v.Realms) > 2 {
 		return control.AppCDApprovalRegistration{}, sfcp.ErrAdmission
 	}
 	u := &v.Origin
@@ -42,12 +43,12 @@ func (c Client) AppDeliveryField(ctx context.Context, target sfcp.Peer, session 
 	if q.Part != 0 || q.Digest != ([32]byte{}) {
 		return control.AppCDField{}, sfcp.ErrAdmission
 	}
-	reply, err := c.query(ctx, target, session, Request{Method: "app-cd-field", Tenant: tenant, AppCDField: &q})
+	field, err := call(ctx, c, target, session, api.AppCDFieldMethod, api.AppCDFieldQuery{Tenant: tenant, Field: q})
 	if err != nil {
 		return control.AppCDField{}, err
 	}
-	v := reply.AppCDField
-	if v == nil || v.Schema != 1 || v.Tenant != tenant || v.App != q.App || !slices.Equal(v.Path, q.Path) || v.Revision == 0 || len(v.Refs) > 128 || v.Override != nil && (v.Override.Revision == 0 || v.Override.Actor == "" || len(v.Override.Anchors) == 0 || len(v.Override.Anchors) > 128) {
+	v := &field
+	if v.Schema != 1 || v.Tenant != tenant || v.App != q.App || !slices.Equal(v.Path, q.Path) || v.Revision == 0 || len(v.Refs) > 128 || v.Override != nil && (v.Override.Revision == 0 || v.Override.Actor == "" || len(v.Override.Anchors) == 0 || len(v.Override.Anchors) > 128) {
 		return control.AppCDField{}, sfcp.ErrAdmission
 	}
 	if v.Values != nil && v.ValuesPart != nil {
@@ -60,12 +61,12 @@ func (c Client) AppDeliveryField(ctx context.Context, target sfcp.Peer, session 
 			}
 			next := q
 			next.Part, next.Digest = part, digest
-			response, err := c.query(ctx, target, session, Request{Method: "app-cd-field", Tenant: tenant, AppCDField: &next})
+			response, err := call(ctx, c, target, session, api.AppCDFieldMethod, api.AppCDFieldQuery{Tenant: tenant, Field: next})
 			if err != nil {
 				return nil, err
 			}
-			field := response.AppCDField
-			if field == nil || field.Target != v.Target || !slices.Equal(field.Path, q.Path) || field.Values != nil {
+			field := &response
+			if field.Target != v.Target || !slices.Equal(field.Path, q.Path) || field.Values != nil {
 				return nil, sfcp.ErrFrame
 			}
 			return field.ValuesPart, nil

@@ -6,7 +6,7 @@
 
 명령 사용법은 [sfcli node shell](../cli/node.md#셸)에 있다. 이 명령군은 cluster/node 범위이며 기본 tenant가 대상 노드를 바꾸지 않는다. `USER`는 Seafield Cluster 계정의 `User` ID이고, OS 계정은 항상 `sfc-shell`이다.
 
-세 정책 변경(클러스터 기본값, 서버별 설정, grant)은 모두 `node shell policy`의 **공유 Policy.Revision**을 CAS로 쓴다. CLI가 보내기 직전에 읽고, 스크립트는 `--if-revision`으로 고정한다. `RootRevision`은 준비/세션 보고도 갱신하는 저장 checkpoint revision이므로 정책 revision과 구분한다. 그래서 shell 사용자 명령은 읽은 뒤 노드 보고가 root를 옮겨도 그대로 적용된다(root가 지금보다 크면 거부). 정책 변경은 정책 revision으로, open은 지금 준비 상태로 확인한다. shell open/close는 내부 Expected=0을 사용한다. 끊긴 변경은 `sfcli op show|resume ID`로 이어 간다.
+세 정책 변경(클러스터 기본값, 노드별 설정, grant)은 모두 `node shell policy`의 **공유 Policy.Revision**을 CAS로 쓴다. CLI가 보내기 직전에 읽고, 스크립트는 `--if-revision`으로 고정한다. `RootRevision`은 준비/세션 보고도 갱신하는 저장 checkpoint revision이므로 정책 revision과 구분한다. 그래서 shell 사용자 명령은 읽은 뒤 노드 보고가 root를 옮겨도 그대로 적용된다(root가 지금보다 크면 거부). 정책 변경은 정책 revision으로, open은 지금 준비 상태로 확인한다. shell open/close는 내부 Expected=0을 사용한다. 끊긴 변경은 `sfcli op show|resume ID`로 이어 간다.
 
 새 클러스터의 기본 정책은 `Enabled=false`, `MaxSessions=4`, `IdleSeconds=1800`, `Account=sfc-shell`이다. 노드의 기본 설정은 `Shell=inherit`, `Sudo=false`다. `inherit`은 전역 기본값을 따르고 `on`/`off`는 노드에서 이를 덮어쓴다. 전역 `Enabled=false`도 명시 `on` 노드의 사용을 해제하지 않으므로, 그 노드를 닫으려면 `node shell policy NODE --shell off`를 사용한다.
 
@@ -36,12 +36,12 @@ sfcli --user alice node shell sessions
 
 ## 노드의 로컬 준비
 
-기존 `sshd`가 `127.0.0.1:22`에서 동작하고 Ed25519 host key의 공개 파일 `/etc/ssh/ssh_host_ed25519_key.pub`를 root 소유로 제공해야 한다. 운영자가 필요한 `sshd`, `useradd`, 선택 sudo용 `sudo`/`visudo`를 설치·관리한다. Sfc는 패키지 설치·sshd 시작·전역 sshd 설정 변경을 수행하지 않는다. 아래 경로/주소는 기본값이며, node.yaml의 `node_shell`로 바꿀 수 있다. 비운 항목은 기본값을 쓴다. `ssh_endpoint`는 loopback IP와 포트만, 나머지는 정리된 절대 경로만 받으며 home 아래에 원 `node.state_dir`이 있으면 안 된다. 어기면 준비되지 않은 상태(`Ready=false`)로 남는다.
+기존 `sshd`가 `127.0.0.1:22`에서 동작하고 Ed25519 host key의 공개 파일 `/etc/ssh/ssh_host_ed25519_key.pub`를 root 소유로 제공해야 한다. 운영자가 필요한 `sshd`, `useradd`, 선택 sudo용 `sudo`/`visudo`를 설치·관리한다. Sfc는 패키지 설치·sshd 시작·전역 sshd 설정 변경을 수행하지 않는다. 아래 경로/주소는 기본값이며, node.yaml의 `shell`로 바꿀 수 있다. 비운 항목은 기본값을 쓴다. `ssh`는 loopback IP와 포트만, 나머지는 정리된 절대 경로만 받으며 home 아래에 node.yaml `data`가 있으면 안 된다. 어기면 준비되지 않은 상태(`Ready=false`)로 남는다.
 
 ```yaml
-node_shell:
-  ssh_endpoint: 127.0.0.1:22                            # 노드의 sshd (loopback)
-  host_public_key: /etc/ssh/ssh_host_ed25519_key.pub    # root 소유 host 공개키
+shell:
+  ssh: 127.0.0.1:22                                     # 노드의 sshd (loopback)
+  hostkey: /etc/ssh/ssh_host_ed25519_key.pub            # root 소유 host 공개키
   home: /var/lib/sfc-shell                             # sfc-shell 계정 home
   sudoers_dir: /etc/sudoers.d                           # Sudo=true 규칙을 두는 곳
 ```
@@ -50,7 +50,7 @@ node_shell:
 |---|---|
 | OS `sfc-shell` | UID/GID가 0이 아닌 전용 시스템 계정, `/bin/sh`, comment `Seafield Cluster node shell`. 여러 Seafield Cluster 사용자는 이 OS 계정을 공유하며 `SFC_USER`에 원 사용자 이름을 전달한다 |
 | `/var/lib/sfc-shell` | 준비 코드가 관리하는 계정 home. 기존의 임의 동명 계정을 자동 채택하지 않는다 |
-| `<원 node.state_dir>/node-shell/account.json` | root 전용 0600의 계정 UID/GID·home 소유 기록. 설치 신원 교체에도 원 경로를 사용한다 |
+| `<data>/node-shell/account.json` | root 전용 0600의 계정 UID/GID·home 소유 기록. 설치 신원 교체에도 원 경로를 사용한다 |
 | 같은 디렉터리의 `ssh-key.bin` | root 전용 0600 Ed25519 seed. Seafield Cluster 사용자 wallet 키/노드 TLS 키와 별도이며 사용자 응답이나 Raft에 넣지 않는다 |
 | `/var/lib/sfc-shell/.ssh/authorized_keys` | 그 키만 loopback에서 허용. agent/port/X11 forwarding과 user rc를 제한하며 예상 bytes가 다른 기존 파일은 덮어쓰지 않는다 |
 | `/etc/ssh/ssh_host_ed25519_key.pub` | root 소유 공개키와 실제 loopback SSH host key를 정확히 대조한다. 접속 실패 때 무검증 host key나 다른 주소로 fallback하지 않는다 |

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 	"time"
@@ -22,70 +23,36 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-type RaftNodeStatus struct {
-	LastManualCompact                                             *RaftCompactNode `json:",omitempty"`
-	Node, Role                                                    string
-	Term                                                          uint64
-	MatchIndex, AppliedIndex, SnapshotIndex, LogBytes, LogEntries *uint64 `json:",omitempty"`
-	LastContact, ObservedAt                                       uint64
-	Lag                                                           *uint64 `json:",omitempty"`
-	Stale                                                         bool
-	// Waiting: the server did not answer this query in time; its row may
-	// be old or empty ("대기 중", node-observation-topics.md 6-1).
-	Waiting bool `json:",omitempty"`
-	// Version is the server's build version from its latest report (this
-	// server's own for its row), "" when unknown (upgrades.md 3-5).
-	Version string `json:",omitempty"`
-	// Features are the feature names the server last reported (its own row:
-	// this build's), empty for the major's baseline.
-	Features []string `json:",omitempty"`
+// RaftStatusMethod answers from the server it reaches, without going to the
+// leader: it reports that server's own view of consensus.
+var _ = defineLocal(define(api.RaftStatusMethod, true,
+	func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.RaftStatusQuery) (api.RaftStatus, string) {
+		return s.raftStatus(ctx, view, session, q.After)
+	}))
+
+func (c Client) RaftStatus(ctx context.Context, peer sfcp.Peer, session access.Session) (api.RaftStatus, error) {
+	return c.RaftStatusPage(ctx, peer, session, "")
 }
 
-type RaftStatus struct {
-	LastManualCompact                                   *control.CompactSummary `json:",omitempty"`
-	ObservationStorageError                             string                  `json:",omitempty"`
-	NodesNext                                           string
-	NodesRootRevision                                   uint64
-	Leader, ObservedBy                                  string
-	Term, CommitIndex, AppliedIndex, ConfigurationIndex uint64
-	Voters, Quorum, RespondingVoters                    int
-	ObservedAt, ContactMaxAge                           uint64
-	Stale, LocalLastAppliedAuthorization                bool
-	Local                                               observability.Consensus
-	Nodes                                               []RaftNodeStatus
-	Elections                                           []cluster.ElectionObservation
-	ElectionEventsDropped                               uint64
-	Ledger                                              control.Storage
-	// Writes counts the Raft entries this server appended as leader in the
-	// current term, by kind (R14). Empty on a follower. WritesSince is when
-	// the counts started, Unix milliseconds.
-	Writes      []cluster.WriteCount `json:",omitempty"`
-	WritesSince uint64               `json:",omitempty"`
-}
-
-func (c Client) RaftStatus(ctx context.Context, peer sfcp.Peer, session access.Session) (Reply, error) {
-	return c.query(ctx, peer, session, Request{Method: "raft-status"})
-}
-
-func (s Service) raftStatusReply(ctx context.Context, view cluster.View, session access.Session, after string) Reply {
+func (s Service) raftStatus(ctx context.Context, view cluster.View, session access.Session, after string) (api.RaftStatus, string) {
 	p, err := s.Policy.Current(view.State)
 	if err != nil {
-		return Reply{Schema: 1, Code: "unavailable"}
+		return api.RaftStatus{}, "unavailable"
 	}
 	catalog, err := p.Catalog(view.State)
 	if err != nil || catalog.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), time.Now().Unix(), "", access.ManageCluster, "") != nil {
-		return Reply{Schema: 1, Code: "denied"}
+		return api.RaftStatus{}, "denied"
 	}
 	directory, err := p.Members(view.State)
 	if err != nil {
-		return Reply{Schema: 1, Code: "unavailable"}
+		return api.RaftStatus{}, "unavailable"
 	}
 	local, err := s.Engine.ConsensusObservation(ctx)
 	if err != nil {
-		return Reply{Schema: 1, Code: "unavailable"}
+		return api.RaftStatus{}, "unavailable"
 	}
 	now := uint64(time.Now().UnixMilli())
-	status := RaftStatus{Leader: local.Leader, ObservedBy: s.Engine.ObservedNodeID(), Term: local.Term, CommitIndex: local.CommitIndex, AppliedIndex: local.AppliedIndex, ObservedAt: now, ContactMaxAge: s.Engine.ContactObservationMaxAge(), Stale: true, LocalLastAppliedAuthorization: true, Local: local, Nodes: []RaftNodeStatus{}}
+	status := api.RaftStatus{Leader: local.Leader, ObservedBy: s.Engine.ObservedNodeID(), Term: local.Term, CommitIndex: local.CommitIndex, AppliedIndex: local.AppliedIndex, ObservedAt: now, ContactMaxAge: s.Engine.ContactObservationMaxAge(), Stale: true, LocalLastAppliedAuthorization: true, Local: local, Nodes: []api.RaftNodeStatus{}}
 	if writes, since := s.Engine.WriteCounts(); len(writes) != 0 {
 		status.Writes, status.WritesSince = writes, uint64(since.UnixMilli())
 	}
@@ -112,7 +79,7 @@ func (s Service) raftStatusReply(ctx context.Context, view cluster.View, session
 	if s.NodeObservations != nil {
 		reports, waiting, err = s.NodeObservations(ctx, view)
 		if err != nil {
-			return Reply{Schema: 1, Code: "unavailable"}
+			return api.RaftStatus{}, "unavailable"
 		}
 	}
 	remote := map[string]observability.Report{}
@@ -138,7 +105,7 @@ func (s Service) raftStatusReply(ctx context.Context, view cluster.View, session
 		}
 	}
 	for _, entry := range directory.Entries {
-		row := RaftNodeStatus{Node: entry.Peer.ID, Role: "pending", Stale: true, Waiting: slices.Contains(waiting, entry.Peer.ID)}
+		row := api.RaftNodeStatus{Node: entry.Peer.ID, Role: "pending", Stale: true, Waiting: slices.Contains(waiting, entry.Peer.ID)}
 		server, installed := servers[row.Node]
 		if installed {
 			if server.Suffrage == raft.Voter {
@@ -237,9 +204,9 @@ func (s Service) raftStatusReply(ctx context.Context, view cluster.View, session
 	status.ObservationStorageError = s.Engine.ObservationStorageError()
 	status.Ledger, err = p.Storage(view.State)
 	if err != nil {
-		return Reply{Schema: 1, Code: "unavailable"}
+		return api.RaftStatus{}, "unavailable"
 	}
-	slices.SortFunc(status.Nodes, func(a, b RaftNodeStatus) int { return strings.Compare(a.Node, b.Node) })
+	slices.SortFunc(status.Nodes, func(a, b api.RaftNodeStatus) int { return strings.Compare(a.Node, b.Node) })
 	basisRaw, _ := json.Marshal(struct {
 		Term, Configuration, Catalog, Members uint64
 		User                                  string
@@ -250,15 +217,15 @@ func (s Service) raftStatusReply(ctx context.Context, view cluster.View, session
 	if after != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(after)
 		if err != nil || len(raw) != 37 || raw[0] != 1 || base64.RawURLEncoding.EncodeToString(raw) != after {
-			return Reply{Schema: 1, Code: "denied"}
+			return api.RaftStatus{}, "denied"
 		}
 		if [32]byte(raw[1:33]) != basis {
-			return Reply{Schema: 1, Code: "conflict"}
+			return api.RaftStatus{}, "conflict"
 		}
 		offset = binary.LittleEndian.Uint32(raw[33:])
 	}
 	if uint64(offset) > uint64(len(status.Nodes)) {
-		return Reply{Schema: 1, Code: "denied"}
+		return api.RaftStatus{}, "denied"
 	}
 	end := min(int(offset)+32, len(status.Nodes))
 	if end < len(status.Nodes) {
@@ -267,17 +234,17 @@ func (s Service) raftStatusReply(ctx context.Context, view cluster.View, session
 	}
 	status.Nodes = status.Nodes[int(offset):end]
 	if jobs, err := p.Compactions(view.State); err == nil {
-		status.LastManualCompact = jobs.Latest()
+		status.LastManualCompact = control.LatestCompaction(jobs)
 		for i := range status.Nodes {
 			status.Nodes[i].LastManualCompact = lastNodeCompaction(jobs, status.Nodes[i].Node)
 		}
 	} else {
-		return Reply{Schema: 1, Code: "unavailable"}
+		return api.RaftStatus{}, "unavailable"
 	}
 	status.NodesRootRevision = view.State.Object(control.MembersKey).Revision
-	return Reply{Schema: 1, Code: "ok", RaftStatus: &status}
+	return status, "ok"
 }
 
-func (c Client) RaftStatusPage(ctx context.Context, peer sfcp.Peer, session access.Session, after string) (Reply, error) {
-	return c.query(ctx, peer, session, Request{Method: "raft-status", After: after})
+func (c Client) RaftStatusPage(ctx context.Context, peer sfcp.Peer, session access.Session, after string) (api.RaftStatus, error) {
+	return call(ctx, c, peer, session, api.RaftStatusMethod, api.RaftStatusQuery{After: after})
 }

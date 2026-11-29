@@ -103,8 +103,12 @@ fi
 
 %preun -n sfcd
 if [ "$1" -eq 0 ] && [ -d /run/systemd/system ]; then
-	echo "sfcd: stopping sfcd and sfed; this server's containers stop with sfed." >&2
-	systemctl stop sfcd.service sfed.service || :
+	# sfed keeps containers across its restarts (live-restore); engine-stop
+	# stops them, then sfed, and kills and unmounts what is left.
+	echo "sfcd: stopping sfcd, this server's containers and sfed." >&2
+	systemctl stop sfcd.service || :
+	if [ -f /etc/sfc/node.yaml ]; then /usr/lib/sfc/bin/sfcd --config /etc/sfc/node.yaml engine-stop || :; fi
+	systemctl stop sfed.service || :
 	systemctl disable sfcd.service sfed.service >/dev/null 2>&1 || :
 fi
 

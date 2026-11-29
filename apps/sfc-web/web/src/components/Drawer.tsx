@@ -2,6 +2,7 @@
 
 import { useEffect, type ReactNode } from 'react';
 import { usePhone } from '../lib/viewport';
+import { tr } from '../i18n';
 
 export function Drawer({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
   const phone = usePhone();
@@ -13,9 +14,9 @@ export function Drawer({ title, onClose, children }: { title: ReactNode; onClose
   // 휴대폰에서는 전체 화면 하위 화면 (‹ 뒤로) (UI-M1)
   if (phone)
     return (
-      <aside className="m-sub" role="complementary" aria-label="상세">
+      <aside className="m-sub" role="complementary" aria-label={tr('상세')}>
         <header className="m-top">
-          <button type="button" className="ic" aria-label="뒤로" onClick={onClose}>
+          <button type="button" className="ic" aria-label={tr('뒤로')} onClick={onClose}>
             ‹
           </button>
           <span className="tt">{title}</span>
@@ -24,10 +25,10 @@ export function Drawer({ title, onClose, children }: { title: ReactNode; onClose
       </aside>
     );
   return (
-    <aside className="drawer" role="complementary" aria-label="상세">
+    <aside className="drawer" role="complementary" aria-label={tr('상세')}>
       <header>
         <b style={{ fontSize: 15 }}>{title}</b>
-        <button type="button" className="x" aria-label="닫기" onClick={onClose}>
+        <button type="button" className="x" aria-label={tr('닫기')} onClick={onClose}>
           ×
         </button>
       </header>

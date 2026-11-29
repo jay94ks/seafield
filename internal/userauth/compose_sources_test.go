@@ -81,7 +81,7 @@ func TestComposeSourceChildUsesOriginalParentAndNeverNamedRegistration(t *testin
 		t.Fatal(err)
 	}
 	fact := checker.SourceFact{Upload: c.WithCheckerUpload(child).checkerUpload, Schema: 1, Cluster: c.Cluster, Owner: issuer.Public, Tenant: child.Tenant,
-		SDK: child.Descriptor.SDK, Digest: child.Descriptor.Digest, Length: child.Descriptor.Length, Modules: child.Descriptor.Modules}
+		SDK: child.Descriptor.SDK, Digest: child.Descriptor.Digest, Length: child.Descriptor.Length}
 	fact.Signature = ed25519.Sign(issuer.Private, checker.SourceFactBytes(fact))
 	before = child
 	child.Fact = &fact

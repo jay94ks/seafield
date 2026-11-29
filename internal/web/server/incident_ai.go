@@ -54,7 +54,7 @@ type incidentVerdict struct {
 type incidentFact = store.AIPreviewRow
 
 // judgeIncident runs diagnosis then assessment when AI is set up for both
-// roles and the incident's workspace may go to AI. It reorders
+// roles and the incident's tenant may go to AI. It reorders
 // in.Candidates and sets in.Impact and in.Assessment.
 func (s *Server) judgeIncident(ctx context.Context, ws *webSession, in *store.Incident, cluster *store.IncidentPolicy, recent []store.IncidentSignal, gd incidentGuides) incidentVerdict {
 	if len(in.Candidates) == 0 {

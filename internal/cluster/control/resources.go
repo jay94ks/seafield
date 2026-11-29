@@ -67,7 +67,8 @@ func (p Policy) Resources(s state.State) (Resources, error) {
 	// has (Jay 2026-11-27): its default limit follows from the membership,
 	// so nothing is written for it.
 	q = q.WithServerDefaults(serverOwners(members, n, q))
-	if q.ValidateNetworks(n) != nil {
+	// The decode left a reservation on a server's default limit unchecked.
+	if _, err := q.Encode(); err != nil || q.ValidateNetworks(n) != nil {
 		return Resources{}, ErrCatalog
 	}
 	// Every TUN member's tunnel address is its server's fixed address.
@@ -98,6 +99,9 @@ func (p Policy) Resources(s state.State) (Resources, error) {
 		// A base checkpoint entry would be a second authority for that slot.
 		if strings.HasPrefix(reservation.Key, "workload/imagebuild/") || strings.HasPrefix(reservation.Key, "workload/imagebuild-cache-prune/") {
 			return Resources{}, ErrCatalog
+		}
+		if reservation.Tenant == "" && reservation.ManagedRegistry {
+			continue // a cluster built-in registry (validReservation checks its key)
 		}
 		tenant, ok := c.Tenant(reservation.Tenant)
 		if !ok || tenant.Phase == access.TenantDeleted {
@@ -475,7 +479,20 @@ func (p Policy) authorizeResource(s state.State, c access.Catalog, op UserOperat
 }
 
 // resourcesBook is the ResourcesKey book (books.go).
-var resourcesBook = Book{Key: ResourcesKey, Reduce: byKind(map[state.CommandKind]reducer{state.ModuleReport: reduceResourceReport, state.Module: Policy.reduceResources})}
+var resourcesBook = Book{
+	Key: ResourcesKey,
+	Actions: []string{
+		"set-node-quota", "reserve-task", "drain-reservation", "release-reservation",
+		"create-tun-network", "join-tun-network", "leave-tun-network", "set-network-toggle",
+		"configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change",
+		"commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route",
+		"withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge",
+		"drain-network",
+	},
+	Authorize:   Policy.authorizeResource,
+	AdmitReport: Policy.admitResourcesReport,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.ModuleReport: reduceResourceReport, state.Module: Policy.reduceResources}),
+}
 
 // reduceResourceReport takes a node's resource report: a closed Bridge, a
 // workspace network leave or a system network report. A report from anyone
@@ -497,4 +514,18 @@ func (p Policy) reduceNodeResourceReport(s state.State, cmd state.Command) (map[
 		return p.reduceNetworkLeaveReport(s, cmd)
 	}
 	return p.reduceSystemNetworkReport(s, cmd)
+}
+
+// admitResourcesReport admits a node report on ResourcesKey before it is proposed.
+func (p Policy) admitResourcesReport(s state.State, cmd state.Command) error {
+	if reportKind(cmd.Value) == bridgeClosedKind {
+		_, err := p.bridgeClosedReport(s, cmd)
+		return err
+	}
+	if reportKind(cmd.Value) == networkLeaveKind {
+		_, err := p.networkLeaveReport(s, cmd)
+		return err
+	}
+	_, err := p.systemNetworkReport(s, cmd)
+	return err
 }

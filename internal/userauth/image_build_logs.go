@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -19,7 +20,7 @@ func (c Client) ImageBuildLogs(ctx context.Context, target sfcp.Peer, session ac
 	if err != nil {
 		return control.ImageBuildLogPage{}, sfcp.ErrAdmission
 	}
-	page, err := call(ctx, c, target, session, ImageBuildLogsMethod, ImageBuildLogsQuery{Tenant: tenant, Query: q, After: after})
+	page, err := call(ctx, c, target, session, api.ImageBuildLogsMethod, api.ImageBuildLogsQuery{Tenant: tenant, Query: q, After: after})
 	if err != nil {
 		return control.ImageBuildLogPage{}, err
 	}

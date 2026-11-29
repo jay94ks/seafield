@@ -149,8 +149,8 @@ func containerDetail(s ContainerSpec, id engine.Identity, got container.InspectR
 	drift(h.Privileged, "privileged")
 	drift(h.Memory != s.Memory, "memory")
 	drift(h.NanoCPUs != s.NanoCPU, "cpus")
-	drift(len(h.CapAdd) != 0 || !slices.Equal(h.CapDrop, []string{"ALL"}), "capabilities")
-	drift(len(h.SecurityOpt) != 1 || h.SecurityOpt[0] != "no-new-privileges" && h.SecurityOpt[0] != "no-new-privileges:true", "security_options")
+	drift(len(h.CapAdd) != 0 || !sameCaps(h.CapDrop, s.capDrop()), "capabilities")
+	drift(!s.privilegesMatch(&container.HostConfig{SecurityOpt: h.SecurityOpt, CapDrop: s.capDrop()}), "security_options")
 	if s.Process != nil {
 		drift(got.Image != s.Process.ImageID || c.Image != s.Process.ImageID, "image")
 		drift(!slices.Equal(c.Cmd, s.Process.Command), "command")

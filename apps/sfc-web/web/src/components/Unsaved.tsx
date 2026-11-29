@@ -11,6 +11,7 @@ import { clearDraft, loadDraft, saveDraft } from '../lib/drafts';
 import { fmtTime } from '../lib/format';
 import { Dialog } from './Dialog';
 import { Badge } from './ui';
+import { tr } from '../i18n';
 
 export interface DraftRecord<T> {
   value: T;
@@ -71,19 +72,18 @@ export function useUnsaved<T>(o: UnsavedOptions<T>): { guard: ReactNode; badge: 
       markTitle();
     };
   }, [o.dirty]);
-  const unit = o.unit ?? '칸';
+  const unit = o.unit ?? tr('칸');
   const clear = () => o.draft && clearDraft(me, o.draft.kind, o.draft.scope);
   const guard =
     blocker.state === 'blocked' ? (
       <Dialog
-        title="저장하지 않은 변경이 있습니다"
+        title={tr('저장하지 않은 변경이 있습니다')}
         width={560}
         onClose={() => blocker.reset()}
         footer={
           <>
             <button type="button" className="btn" onClick={() => blocker.reset()} autoFocus>
-              머무르기
-            </button>
+              {tr('머무르기')}</button>
             {o.draft && (
               <button type="button"
                 className="btn"
@@ -93,8 +93,7 @@ export function useUnsaved<T>(o: UnsavedOptions<T>): { guard: ReactNode; badge: 
                   blocker.proceed();
                 }}
               >
-                나가기 (초안 남김)
-              </button>
+                {tr('나가기 (초안 남김)')}</button>
             )}
             <button type="button"
               className="btn danger"
@@ -103,39 +102,34 @@ export function useUnsaved<T>(o: UnsavedOptions<T>): { guard: ReactNode; badge: 
                 blocker.proceed();
               }}
             >
-              버리고 나가기
-            </button>
+              {tr('버리고 나가기')}</button>
           </>
         }
       >
         <p className="small">
-          {o.what}에서 {o.count ? `바꾼 ${unit} ${o.count}개${o.detail ? `(${o.detail})` : ''}가` : '바꾼 내용이'} 아직 저장되지 않았습니다.
-        </p>
-        <p className="small muted">{o.draft ? '나가도 이 브라우저에 초안으로 남아, 다시 열면 이어서 할 수 있습니다.' : (o.noDraft ?? '이 폼에는 비밀 값이 있어 초안을 남기지 않습니다. 나가면 입력이 사라집니다.')}</p>
+          {o.count ? tr('{what}에서 바꾼 {unit} {count}개{p2}가 아직 저장되지 않았습니다.', { what: o.what, unit, count: o.count, p2: o.detail ? ` (${o.detail})` : '' }) : tr('{what}에서 바꾼 내용이 아직 저장되지 않았습니다.', { what: o.what })}</p>
+        <p className="small muted">{o.draft ? tr('나가도 이 브라우저에 초안으로 남아, 다시 열면 이어서 할 수 있습니다.') : (o.noDraft ?? tr('이 폼에는 비밀 값이 있어 초안을 남기지 않습니다. 나가면 입력이 사라집니다.'))}</p>
       </Dialog>
     ) : null;
-  const badge = o.dirty ? <Badge tone="wa">저장 안 됨{o.count ? ` · ${unit} ${o.count}개` : ''}</Badge> : null;
+  const badge = o.dirty ? <Badge tone="wa">{tr('저장 안 됨')}{o.count ? tr(' · {unit} {count}개', { unit, count: o.count }) : ''}</Badge> : null;
   return { guard, badge, clear };
 }
 
 /** 다시 열었을 때 초안 띠. 초안 뒤에 대상이 바뀌었으면(rev) 알린다 */
-export function DraftBand<T>({ draft, what, rev, unit = '칸', onResume, onDiscard }: { draft: DraftRecord<T>; what: string; rev?: number; unit?: string; onResume: () => void; onDiscard: () => void }) {
+export function DraftBand<T>({ draft, what, rev, unit = tr('칸'), onResume, onDiscard }: { draft: DraftRecord<T>; what: string; rev?: number; unit?: string; onResume: () => void; onDiscard: () => void }) {
   const moved = draft.rev !== undefined && rev !== undefined && draft.rev !== rev;
   return (
     <div className="note wa small" role="status">
-      지난번에 저장하지 않은 입력이 있습니다 · {fmtTime(draft.at)}
-      {draft.count ? ` · ${unit} ${draft.count}개` : ''}.{' '}
+      {tr('지난번에 저장하지 않은 입력이 있습니다 ·')}{' '}{fmtTime(draft.at)}
+      {draft.count ? tr(' · {unit} {count}개', { unit, count: draft.count }) : ''}.{' '}
       <button type="button" className="linkish" onClick={onResume}>
-        이어서 하기
-      </button>{' '}
+        {tr('이어서 하기')}</button>{' '}
       ·{' '}
       <button type="button" className="linkish" onClick={onDiscard}>
-        버리기
-      </button>
+        {tr('버리기')}</button>
       {moved && (
         <div style={{ marginTop: 4 }}>
-          초안을 만든 뒤 {what}이 바뀌었습니다(rev {draft.rev} → {rev}). 이어서 하면 지금 값 위에 내 변경을 다시 얹어 변경 검토에서 차이를 보여 줍니다.
-        </div>
+          {tr('초안을 만든 뒤 {what}이 바뀌었습니다(rev {from} → {to}). 이어서 하면 지금 값 위에 내 변경을 다시 얹어 변경 검토에서 차이를 보여 줍니다.', { what, from: draft.rev ?? '—', to: rev ?? '—' })}</div>
       )}
     </div>
   );

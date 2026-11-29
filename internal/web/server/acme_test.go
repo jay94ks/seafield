@@ -24,14 +24,12 @@ import (
 func acmeFixture(t *testing.T) (*fixture, *dns.FakeWorld, *acme.FakeCA, *sfc.Fake) {
 	f, fake := newFakeFixture(t)
 	world := dns.NewFakeWorld()
-	dreg := &dns.Registry{}
-	dreg.Register(dns.FakeVendor(world))
 	box, _ := seal.Open(t.TempDir(), bytes.Repeat([]byte{3}, seal.KeySize))
-	f.srv.opt.DNS, f.srv.opt.Seal = dreg, box
+	f.srv.opt.DNS, f.srv.opt.Seal = fakeDNSRegistry(world), box
 	ca := acme.NewFakeCA()
 	ca.Lookup = f.srv.TXTLookup
 	reg := &acme.Registry{}
-	reg.Register(ca)
+	reg.Register(stagingCA{ca})
 	f.srv.opt.ACME = reg
 	f.srv.opt.Resolver = &zoneResolver{f: f}
 	f.srv.opt.ACMEPropagation = time.Second
@@ -78,16 +76,24 @@ func journalCount(fake *sfc.Fake, action string) int {
 	return n
 }
 
+// newAccount connects the ACME provider account "le" (the fake CA as
+// letsencrypt-staging); the CA learns it on the first order.
 func newAccount(t *testing.T, f *fixture) string {
 	t.Helper()
-	if code, _ := f.do("POST", "/api/v1/acme/accounts", map[string]any{"ca": "fake"}); code != 422 {
+	if code, _ := f.do("POST", "/api/v1/system/providers", map[string]any{"opId": newOpID(), "name": "le", "vendor": "letsencrypt-staging", "features": []string{"acme"}}); code != 422 {
 		t.Fatal("account without accepting the terms")
 	}
-	code, out := f.do("POST", "/api/v1/acme/accounts", map[string]any{"ca": "fake", "email": "ops@example.com", "agreeTos": true})
-	if code != 201 {
-		t.Fatalf("account: %d %v", code, out)
+	connectProvider(t, f, map[string]any{"name": "le", "vendor": "letsencrypt-staging", "features": []string{"acme"}, "email": "ops@example.com", "agreeTos": true})
+	// registered at the CA now, the URL written back by the automation
+	// account, so the tests' orders send only their own ops
+	if a, _, _, err := f.srv.acmeOpen(context.Background(), "le", nil); err != nil || a.URL == "" {
+		t.Fatalf("register: %+v %v", a, err)
 	}
-	return out["account"].(map[string]any)["id"].(string)
+	_, out := f.do("GET", "/api/v1/system/providers?feature=acme", nil)
+	if !strings.Contains(mustString(out), "fake://acme/acct/") {
+		t.Fatalf("account URL not recorded: %v", out)
+	}
+	return "le"
 }
 
 func waitCert(t *testing.T, f *fixture, name string) map[string]any {
@@ -186,8 +192,15 @@ func TestACMEIssueThroughDNS01(t *testing.T) {
 	if rs := ca.RevokeReasons(); len(rs) != 1 || rs[0] != "superseded" {
 		t.Fatalf("reason sent: %v", rs)
 	}
-	if code, _ := f.do("DELETE", "/api/v1/acme/accounts/"+acct, nil); code != 409 {
-		t.Fatal("account in use deleted")
+	if code, out := f.do("DELETE", "/api/v1/system/providers/"+acct, map[string]any{"opId": newOpID()}); code != 409 || errCode(out) != "in-use" {
+		t.Fatalf("account in use deleted: %d %v", code, out)
+	}
+	// the definition gone, nothing names the account any more
+	if code, _ := f.do("DELETE", "/api/v1/acme/certs/shop", nil); code != 204 {
+		t.Fatal("delete definition")
+	}
+	if code, out := f.do("DELETE", "/api/v1/system/providers/"+acct, map[string]any{"opId": newOpID()}); opState(t, code, out) != "applied" {
+		t.Fatalf("account removed: %d %v", code, out)
 	}
 }
 
@@ -284,6 +297,7 @@ func TestACMECAABlocksAndRenewal(t *testing.T) {
 
 	// renewal from the tick has no session to sign with: no order
 	// runs, nothing counts as a failure, and the owner is told once
+	f.store.PutAutomation(nil)
 	c, _ := f.store.GetACMECert("shop")
 	c.NextRenew = time.Now().Add(-time.Hour)
 	f.store.PutACMECert(c)

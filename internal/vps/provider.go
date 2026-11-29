@@ -338,6 +338,11 @@ type Subscription struct {
 type Credential struct {
 	AccessKey, SecretKey string
 	SSHSeed              string
+	// AccountKey is an ACME account's private key (hex PKCS#8 DER), made
+	// by the sealing voter; "" for other providers. An ACME account's
+	// AccessKey and SecretKey are its EAB key ID and HMAC key, both ""
+	// without EAB (devel/design/provider-accounts.md §2).
+	AccountKey string
 }
 
 func (Credential) String() string   { return "[redacted vps credential]" }
@@ -350,6 +355,13 @@ func (c Credential) Valid() bool {
 		if seed, err := hex.DecodeString(c.SSHSeed); err != nil || len(seed) != ed25519.SeedSize || hex.EncodeToString(seed) != c.SSHSeed {
 			return false
 		}
+	}
+	if c.AccountKey != "" {
+		if der, err := hex.DecodeString(c.AccountKey); err != nil || len(der) == 0 || len(der) > 512 || hex.EncodeToString(der) != c.AccountKey {
+			return false
+		}
+		// EAB is a key ID and an HMAC key together, or neither.
+		return (c.AccessKey == "") == (c.SecretKey == "") && len(c.AccessKey) <= 256 && len(c.SecretKey) <= 256
 	}
 	// SecretKey is empty for vendors that use one bearer token
 	// (Vendor.TokenOnly); the adapter of a signing vendor checks it.

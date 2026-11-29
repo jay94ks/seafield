@@ -105,7 +105,7 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	defer mesh.Close()
 	user := userauth.Client{Mesh: mesh, Self: proof, Cluster: clusterID, Peers: []sfcp.Peer{peer}}
 	enrolled, err := user.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-vault", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}, admin.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := user.Login(ctx, peer, "admin", admin.Private)
@@ -482,10 +482,10 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = bob.Query(ctx, peer, bobSession, "vault", "tenant"); e == nil {
+	if _, e = bob.QueryVault(ctx, peer, bobSession, "tenant", ""); e == nil {
 		t.Fatal("cross-tenant metadata disclosed")
 	}
-	if _, e = bob.Query(ctx, peer, bobSession, "vault", ""); e == nil {
+	if _, e = bob.QueryVault(ctx, peer, bobSession, "", ""); e == nil {
 		t.Fatal("tenant manager read cluster realm")
 	}
 	if _, e = bob.WriteVault(ctx, peer, bobSession, userauth.SecretRequest{Realm: "tenant", ID: rpcRequest.ID, Mode: "recover"}); e == nil || puts.Load() != 3 {
@@ -738,15 +738,15 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	document := []byte("name: app\nservices:\n web:\n  image: docker.io/library/php@sha256:" + strings.Repeat("a", 64) + "\n  cpus: 0.1\n  mem_limit: 16m\n  volumes: [data:/data]\n  secrets: [password]\n  networks: {app: {ipv4_address: 10.88.0.10}}\n  x-sfc: {node: node-a, secrets: {from: [data]}}\nnetworks:\n app: {external: true, name: existing}\nvolumes:\n data:\n  external: true\n  x-sfc: {node: node-a}\nsecrets:\n password:\n  x-sfc: {key: key}\n")
 	document = bytes.Replace(document, []byte("secrets: [password]"), []byte(fmt.Sprintf("secrets: [{source: password, target: /run/secrets/password, uid: '%d', gid: '%d', mode: '0400'}]", os.Geteuid(), os.Getegid())), 1)
 	planned, e := user.PlanApp(ctx, peer, session, "other", control.AppPlanRequest{Document: document})
-	if e != nil || planned.AppPlan == nil {
+	if e != nil || planned.Length == 0 {
 		t.Fatal("app binding plan", e)
 	}
-	blueprint, e := deployment.DecodeBlueprint(planned.AppPlan.Data)
+	blueprint, e := deployment.DecodeBlueprint(planned.Data)
 	if e != nil {
 		t.Fatal(e)
 	}
-	apply("bind-upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "other", App: "app", Deployment: "app", ID: "artifact", Length: planned.AppPlan.Length, Digest: planned.AppPlan.Digest}, state.Applied)
-	apply("bind-part", "put-app-part", 1, control.AppUploadPart{Tenant: "other", ID: "artifact", Data: planned.AppPlan.Data}, state.Applied)
+	apply("bind-upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "other", App: "app", Deployment: "app", ID: "artifact", Length: planned.Length, Digest: planned.Digest}, state.Applied)
+	apply("bind-part", "put-app-part", 1, control.AppUploadPart{Tenant: "other", ID: "artifact", Data: planned.Data}, state.Applied)
 	apply("bind-begin", "begin-app", 0, control.AppBegin{Tenant: "other", App: "app", Deployment: "app", Upload: "artifact", Operation: "rollout"}, state.Applied)
 	appState := func() (control.Apps, deployment.Execution, control.AppView) {
 		t.Helper()

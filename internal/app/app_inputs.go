@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"math"
 	"path/filepath"
 	"time"
@@ -68,7 +68,7 @@ func (r *Runtime) appProjectionStore() (*deployment.ProjectionStore, error) {
 	// Values live only on a tmpfs; the journal and scope receipts stay on disk.
 	memory := filepath.Join(r.nativeRoot, filepath.FromSlash(bootstrap.InputMemoryDir))
 	if err := mountInputMemory(memory); err != nil {
-		log.Printf("app inputs: %v", err)
+		logsub.Warnf(logsub.Engine, "app inputs: %v", err)
 		return nil, deployment.ErrInputs
 	}
 	store, err := deployment.OpenProjectionsWithValues(filepath.Join(r.nativeRoot, "workload", "inputs"), memory, r.controlPolicy.Cluster, r.Identity.Public, maxAppInputBytes, gate)

@@ -34,7 +34,6 @@ type Check struct {
 }
 
 type Program struct {
-	Compile   bool
 	Scripts   map[string]Script
 	Templates map[string]Template
 	Checks    []Check
@@ -282,7 +281,7 @@ func resolveScriptParameters(raw json.RawMessage) (map[string]string, error) {
 // contracts. It prepares no native resource. The planner must still validate
 // the merged dependency DAG, current policy and source/artifact readiness.
 func ResolveProgram(tenant string, p Program, named []NamedSource, defaults Timing, maxTimeoutMS int64) (ResolvedProgram, error) {
-	selected, err := ResolveScripts(tenant, p.Compile, p.Scripts, named)
+	selected, err := ResolveScripts(tenant, p.Scripts, named)
 	if err != nil {
 		return ResolvedProgram{}, err
 	}

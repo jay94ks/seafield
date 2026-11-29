@@ -21,8 +21,8 @@ import (
 func nodeStorageCommandTree(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "storage",
-		Short: "Manage the storage directories of servers",
-		Long: `A storage directory is an existing directory on a server that volumes
+		Short: "Manage the storage directories of nodes",
+		Long: `A storage directory is an existing directory on a node that volumes
 and registries may be placed in. sfcli never formats, mounts, creates or
 deletes the directory itself.`,
 		Sub: []*cli.Command{
@@ -213,7 +213,7 @@ func nodeStorageSpaceCommand(g *globals) *cli.Command {
 		Name:  "space",
 		Args:  "[NODE]",
 		Short: "Show free space per filesystem (system administrator)",
-		Long:  "Asks each server for the space of its storage directories now and adds them up per filesystem. It is an observation, not a reservation.",
+		Long:  "Asks each node for the space of its storage directories now and adds them up per filesystem. It is an observation, not a reservation.",
 		Run: func(c *cli.Context, args []string) error {
 			node := ""
 			if len(args) > 0 {
@@ -309,7 +309,7 @@ func nodeStorageAddCommand(g *globals) *cli.Command {
 		Args:  "NODE NAME",
 		Short: "Register an existing directory as storage (system administrator)",
 		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&path, "path", "", "existing absolute `directory` on the server")
+			fs.StringVar(&path, "path", "", "existing absolute `directory` on the node")
 			fs.StringVar(&tenants, "tenants", "", "tenants that may use it, comma separated (default none)")
 			fs.BoolVar(&allTenants, "all-tenants", false, "let every tenant use it (instead of --tenants)")
 			fs.StringVar(&capacity, "capacity", "unlimited", "most bytes its fixed volumes may reserve, or unlimited")
@@ -425,9 +425,9 @@ func nodeStorageArchiveDefaultCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "archive-default",
 		Args:  "NODE NAME",
-		Short: "Make a storage directory the server's default Volume archive location (system administrator)",
+		Short: "Make a storage directory the node's default Volume archive location (system administrator)",
 		Long: `Archived Volumes of a taken-down app go to this directory unless the
-archive names another one. A server has at most one default; making a new
+archive names another one. A node has at most one default; making a new
 one replaces the old. --clear stops NAME being the default. Without a
 default, an archive stays in the directory the Volume is in. A draining
 directory cannot be the default, and draining one clears it.`,

@@ -9,11 +9,11 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
-	"log"
 	"net/netip"
 	"path/filepath"
 	"reflect"
@@ -73,6 +73,55 @@ type ContainerSpec struct {
 // tag; the container was made from this server's last copy of it.
 var ImageSources = []string{"registry-unreachable", "registry-missing"}
 
+// Root: the container runs in root mode (Process.Root).
+func (s ContainerSpec) Root() bool { return s.Process != nil && s.Process.Root }
+
+// capDrop and securityOpt are what the engine gets: everything dropped and
+// no-new-privileges, or in root mode RootCapDrop and nothing.
+func (s ContainerSpec) capDrop() []string {
+	if s.Root() {
+		return slices.Clone(RootCapDrop)
+	}
+	return []string{"ALL"}
+}
+func (s ContainerSpec) securityOpt() []string {
+	if s.Root() {
+		return nil
+	}
+	return []string{"no-new-privileges"}
+}
+
+// privilegesMatch: the native container has exactly the spec's
+// capabilities and security options.
+func (s ContainerSpec) privilegesMatch(h *container.HostConfig) bool {
+	if len(h.CapAdd) != 0 || !sameCaps(h.CapDrop, s.capDrop()) {
+		return false
+	}
+	if s.Root() {
+		return len(h.SecurityOpt) == 0
+	}
+	return len(h.SecurityOpt) == 1 && (h.SecurityOpt[0] == "no-new-privileges" || h.SecurityOpt[0] == "no-new-privileges:true")
+}
+
+// sameCaps compares capability lists the way the engine stores them: it
+// keeps "ALL" but writes every named capability as CAP_<NAME> (MKNOD is
+// inspected as CAP_MKNOD), in any order.
+func sameCaps(got, want []string) bool {
+	norm := func(list []string) []string {
+		out := make([]string, len(list))
+		for i, c := range list {
+			c = strings.ToUpper(c)
+			if c != "ALL" && !strings.HasPrefix(c, "CAP_") {
+				c = "CAP_" + c
+			}
+			out[i] = c
+		}
+		slices.Sort(out)
+		return out
+	}
+	return slices.Equal(norm(got), norm(want))
+}
+
 // RunImage is the reference the container is made from: ImageDigest when
 // Image names a tag, else Image itself.
 func (s ContainerSpec) RunImage() string {
@@ -106,7 +155,7 @@ func validRunImage(image, digest string) bool {
 
 func DecodeContainer(value string) (ContainerSpec, error) {
 	s, err := schema.Decode[ContainerSpec]([]byte(value))
-	if err != nil || s.Schema != 1 || s.Node == "" || s.Bridge == "" || s.BridgeGeneration == 0 || s.Memory < 16<<20 || s.NanoCPU <= 0 || s.Process == nil && len(s.Command) == 0 || len(s.Command) > 128 || len(s.Env) > 128 || !s.Lifecycle.Valid() {
+	if err != nil || s.Schema != 1 || s.Node == "" || s.Bridge == "" || s.BridgeGeneration == 0 || s.Memory != 0 && s.Memory < 16<<20 || s.Memory < 0 || s.NanoCPU < 0 || s.Process == nil && len(s.Command) == 0 || len(s.Command) > 128 || len(s.Env) > 128 || !s.Lifecycle.Valid() {
 		return s, ErrPlacement
 	}
 	if s.Process != nil && (s.Command != nil || s.Env != nil || s.Process.Validate() != nil) {
@@ -175,6 +224,10 @@ type DockerDriver struct {
 	Sockets        *SecretSockets // nil: tasks with a secret socket are refused
 	Authority      TaskAuthority
 	ImageAuthority TaskImageAuthority
+	// RootAllowed is this server's node.yaml containers.root. nil: no root
+	// mode here. It is checked before every Create and Start of a
+	// root-mode Task, whatever the cluster sent.
+	RootAllowed func(tenant string) bool
 	// These belong to one Manager.Step invocation; never shared across actors.
 	startCheckpoint *reconcile.EffectCheckpoint
 	saveStart       func([]byte) error
@@ -219,6 +272,32 @@ func (d *DockerDriver) parameters(key string, op reconcile.Operation) (Container
 	id, err := d.Engine.Identity("container", key, TaskIdentityResource(op.Target))
 	return s, id, err
 }
+
+// rootGate refuses a root-mode Task this server's node.yaml does not
+// allow for its tenant (devel/design/root-containers.md, absolute rule).
+func (d *DockerDriver) rootGate(key string, s ContainerSpec) error {
+	if !s.Root() {
+		return nil
+	}
+	if d.RootAllowed == nil || !d.RootAllowed(TaskTenant(key)) {
+		return ErrRootNotAllowed
+	}
+	return nil
+}
+
+// TaskTenant is the tenant of a Task key (workload/task/<tenant>/…), or "".
+func TaskTenant(key string) string {
+	rest, ok := strings.CutPrefix(key, "workload/task/")
+	if !ok {
+		return ""
+	}
+	tenant, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	return tenant
+}
+
 func containerConsumer(id engine.Identity) string { return "workload/" + id.Name }
 
 func (d *DockerDriver) attachmentOwners(s ContainerSpec) bool {
@@ -305,7 +384,7 @@ func (d *DockerDriver) options(ctx context.Context, s ContainerSpec, id engine.I
 	}
 	config.ExposedPorts = exposed
 	config.Tty, config.OpenStdin = s.TTY, s.StdinOpen
-	host := &container.HostConfig{Mounts: mounts, Tmpfs: tmpfsMounts(s.Tmpfs), NetworkMode: container.NetworkMode(l.NetworkID), ReadonlyRootfs: !s.Writable, RestartPolicy: container.RestartPolicy{Name: "no"}, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, Resources: container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU}}
+	host := &container.HostConfig{Mounts: mounts, Tmpfs: tmpfsMounts(s.Tmpfs), NetworkMode: container.NetworkMode(l.NetworkID), ReadonlyRootfs: !s.Writable, RestartPolicy: container.RestartPolicy{Name: "no"}, CapDrop: s.capDrop(), SecurityOpt: s.securityOpt(), Resources: container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU}}
 	host.PortBindings = published
 	if s.Logging != nil {
 		if err := s.Logging.Validate(); err != nil {
@@ -337,7 +416,7 @@ func (d *DockerDriver) matchContainer(ctx context.Context, got container.Inspect
 		if err != nil {
 			return false
 		}
-		if got.Config == nil || got.HostConfig == nil || got.Image != image || got.Config.User != s.Process.User || got.Config.WorkingDir != s.Process.WorkingDir || !slices.Equal(got.Config.Entrypoint, s.Process.Entrypoint) || !slices.Equal(got.Config.Cmd, command) || !slices.Equal(got.Config.Env, env) || !reflect.DeepEqual(got.Config.Healthcheck, s.Process.Healthcheck) || got.Config.StopSignal != s.Process.StopSignal || len(got.HostConfig.CapAdd) != 0 || len(got.HostConfig.CapDrop) != 1 || got.HostConfig.CapDrop[0] != "ALL" || len(got.HostConfig.SecurityOpt) != 1 || got.HostConfig.SecurityOpt[0] != "no-new-privileges" && got.HostConfig.SecurityOpt[0] != "no-new-privileges:true" {
+		if got.Config == nil || got.HostConfig == nil || got.Image != image || got.Config.User != s.Process.User || got.Config.WorkingDir != s.Process.WorkingDir || !slices.Equal(got.Config.Entrypoint, s.Process.Entrypoint) || !slices.Equal(got.Config.Cmd, command) || !slices.Equal(got.Config.Env, env) || !reflect.DeepEqual(got.Config.Healthcheck, s.Process.Healthcheck) || got.Config.StopSignal != s.Process.StopSignal || !s.privilegesMatch(got.HostConfig) {
 			return false
 		}
 	} else if got.Config != nil && (!reflect.DeepEqual(got.Config.Cmd, command) || !reflect.DeepEqual(got.Config.Env, env)) {
@@ -398,6 +477,9 @@ func (d *DockerDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 		return reconcile.EffectUnknown, reconcile.ErrOperation
 	}
 	if cerrdefs.IsNotFound(err) {
+		if rootErr := d.rootGate(key, s); rootErr != nil {
+			return d.beforeCreateFailed(ctx, s, id, key, op, rootErr)
+		}
 		options, optionErr := d.options(ctx, s, id, key, op.Target.Generation)
 		if optionErr != nil {
 			// Execute alone knows create has not been called. Recover must not
@@ -630,6 +712,11 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 	if !got.Container.State.Running && !exited && !engine.ContainerStartable(got.Container.State) {
 		return reconcile.EffectUnknown, reconcile.ErrPending
 	}
+	if !got.Container.State.Running && !exited {
+		if err = d.rootGate(key, s); err != nil {
+			return reconcile.EffectUnknown, err
+		}
+	}
 	if !got.Container.State.Running && !exited && d.Authority != nil {
 		if err = d.Authority(ctx, key, op); err != nil {
 			return reconcile.EffectUnknown, err
@@ -777,6 +864,16 @@ func (m *Manager) AttachSecretSockets(root string) error {
 
 // AttachRemoteVolumes is Runtime assembly, before the module loop runs any
 // Step: the runner journal of remote shared Volumes (remote.Mounts).
+// AttachRootPolicy is Runtime assembly, before the module loop runs any
+// Step: this server's node.yaml containers.root.
+func (m *Manager) AttachRootPolicy(allowed func(tenant string) bool) error {
+	if allowed == nil || m.driver.RootAllowed != nil {
+		return ErrPlacement
+	}
+	m.driver.RootAllowed = allowed
+	return nil
+}
+
 func (m *Manager) AttachRemoteVolumes(r RemoteVolumes) error {
 	if r == nil || m.driver.Remote != nil {
 		return ErrPlacement
@@ -921,7 +1018,7 @@ func (m *Manager) NativeIdentity(ctx context.Context, key string) (string, bool,
 	started := time.Now()
 	status, err := m.status(ctx, key, false)
 	if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-		log.Printf("native identity slow: elapsed=%s failed=%t", elapsed, err != nil)
+		logsub.Warnf(logsub.Engine, "native identity slow: elapsed=%s failed=%t", elapsed, err != nil)
 	}
 	return status.NativeID, status.Running, err
 }
@@ -969,7 +1066,7 @@ func (m *Manager) statusRecord(ctx context.Context, key string, r reconcile.Reco
 	if !probe && inspectVolumes && inspectRoutes {
 		defer func() {
 			if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-				log.Printf("native identity stages: elapsed=%s network=%s container=%s inputs=%s routes=%s volumes=%s stage=%s", elapsed, networkTime, containerTime, inputTime, routeTime, volumeTime, stage)
+				logsub.Infof(logsub.Engine, "native identity stages: elapsed=%s network=%s container=%s inputs=%s routes=%s volumes=%s stage=%s", elapsed, networkTime, containerTime, inputTime, routeTime, volumeTime, stage)
 			}
 		}()
 	}

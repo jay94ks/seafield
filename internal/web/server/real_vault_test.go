@@ -22,7 +22,7 @@ import (
 )
 
 // The web's Vault screens on sfcd with a real HashiCorp Vault behind the
-// workspace realm: the cluster Vault's init and objects, a workspace
+// tenant realm: the cluster Vault's init and objects, a tenant
 // value write and Group password, the object policy (ACL, move, revoke,
 // retire, approval age) and who may see them.
 func TestRealServerVault(t *testing.T) {
@@ -59,7 +59,7 @@ func TestRealServerVault(t *testing.T) {
 		return nil
 	}
 
-	// A workspace manager is not a system administrator.
+	// A tenant manager is not a system administrator.
 	if code, out := keyLogin(f, "alice", alice.Private); code != 200 {
 		t.Fatalf("alice login: %d %v", code, out)
 	}
@@ -107,7 +107,7 @@ func TestRealServerVault(t *testing.T) {
 		t.Fatalf("cluster usages without id: %d %v", code, out)
 	}
 
-	// The workspace Vault: an administrator initializes it, its manager
+	// The tenant Vault: an administrator initializes it, its manager
 	// keeps the objects.
 	c.Change(0, "shop-vault", "vault-init", 0, control.VaultRealm{Realm: "shop", Root: "shop"})
 	realVaultProfiles(t, c, "shop")
@@ -195,7 +195,7 @@ func TestRealServerVault(t *testing.T) {
 	_, out = f.do("GET", base, nil)
 	for _, it := range out["items"].([]any) {
 		if it.(map[string]any)["realm"] != "shop" {
-			t.Fatalf("cluster row in workspace list: %v", it)
+			t.Fatalf("cluster row in tenant list: %v", it)
 		}
 	}
 	o := op()

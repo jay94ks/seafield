@@ -249,10 +249,10 @@ func DecodeBlueprint(raw []byte) (Blueprint, error) {
 	if json.Unmarshal(raw, &d) != nil || d.Schema != 1 || d.Cluster == ([32]byte{}) || !identifier(d.Actor) || !identifier(d.Tenant) || !identifier(d.App) || !identifier(d.Deployment) || d.Input.Name != d.App || d.Input.Sfc.Tenant != d.Tenant || d.Input.Sfc.Deployment != d.Deployment || d.Input.validate() != nil || len(d.Steps) == 0 && !d.Input.allowEmpty() || len(d.Steps) > 1024 {
 		return Blueprint{}, ErrInputs
 	}
-	if d.Input.Standalone != (d.InputKind == "standalone") {
+	if d.Input.Standalone != (d.InputKind == ProgressiveInputKind) {
 		return Blueprint{}, ErrInputs
 	}
-	if d.InputKind != "" && d.InputKind != "app" && d.InputKind != "standalone" || (d.InputKind == "app" || d.InputKind == "standalone") && d.Input.validateApp(d.InputKind == "standalone") != nil {
+	if d.InputKind != "" && d.InputKind != "app" && d.InputKind != ProgressiveInputKind || (d.InputKind == "app" || d.InputKind == ProgressiveInputKind) && d.Input.validateApp(d.InputKind == ProgressiveInputKind) != nil {
 		return Blueprint{}, ErrInputs
 	}
 	if d.DefaultNode != "" && (!identifier(d.DefaultNode) || d.InputKind != "app" || d.Input.Sfc.Delivery == nil || !d.Input.Sfc.Delivery.Enabled) {

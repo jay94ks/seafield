@@ -23,11 +23,11 @@ func nodeSetEndpointCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "set-endpoint",
 		Args:  "NODE HOST:PORT",
-		Short: "Change the address of a server that has joined (system administrator)",
-		Long: `Records a joined server's new address after its IP or port changed, and
-has the leader install it as the server's Raft address. Its vote, key and
-containers stay. On the server, set node.yaml 'listen' to the same address
-and run 'sfcd set-listen' with sfcd stopped, then start sfcd. For a server
+		Short: "Change the address of a node that has joined (system administrator)",
+		Long: `Records a joined node's new address after its IP or port changed, and
+has the leader install it as the node's Raft address. Its vote, key and
+containers stay. On the node, set node.yaml 'listen' to the same address
+and run 'sfcd set-listen' with sfcd stopped, then start sfcd. For a node
 that was added but never joined, use 'sfcli node add NODE --replace'.`,
 		Flags: func(fs *flag.FlagSet) { f.register(fs, true, false) },
 		Run: func(c *cli.Context, args []string) error {
@@ -58,13 +58,13 @@ that was added but never joined, use 'sfcli node add NODE --replace'.`,
 				return fmt.Errorf("no node %s", node)
 			}
 			if e.Phase == membership.Invited {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("server %s has not joined yet; register it again with 'sfcli node add %s --replace --endpoint %s ...'", node, node, endpoint)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s has not joined yet; register it again with 'sfcli node add %s --replace --endpoint %s ...'", node, node, endpoint)}
 			}
 			if !membership.FullMember(e) {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("server %s is %s; wait until it has joined", node, e.Phase)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s is %s; wait until it has joined", node, e.Phase)}
 			}
 			if e.Job.Pending != nil {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("server %s has a membership change in progress (%s); try again when it ends", node, e.Phase)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s has a membership change in progress (%s); try again when it ends", node, e.Phase)}
 			}
 			if e.Peer.Endpoint == endpoint {
 				fmt.Fprintf(c.Err, "%s is already at %s\n", node, endpoint)

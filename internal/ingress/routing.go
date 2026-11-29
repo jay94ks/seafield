@@ -20,6 +20,11 @@ type Route struct {
 	ID, Host, Prefix, Service string
 	Gateway                   string   `json:",omitempty"`
 	Balance                   *Balance `json:",omitempty"`
+	// Limits are the route's own request budgets (RouteLimits).
+	Limits *RouteLimits `json:",omitempty"`
+	// BlobLimits, on a registry route only, are the budgets of blob
+	// transfers (RegistryBlobPath); its other requests use Limits.
+	BlobLimits *RouteLimits `json:",omitempty"`
 }
 
 func host(s string) (string, bool) {

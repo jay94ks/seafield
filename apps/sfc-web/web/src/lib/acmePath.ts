@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 인증서 자동화 경로 검사 (canvas v176 YamlDeployIx): app.yaml의 외부 접속 경로가 /.well-known/acme-challenge/이거나
-// 그 아래이면 경고만 한다. 외부 접속이 이 경로를 언제나 웹 앱의 HTTP 확인 응답기로 보내므로 그 경로 규칙은 무시된다.
+// 인증서 자동화 경로 검사 (canvas v176 YamlDeployIx): app.yaml의 인그레스 경로가 /.well-known/acme-challenge/이거나
+// 그 아래이면 경고만 한다. 인그레스가 이 경로를 언제나 웹 앱의 HTTP 확인 응답기로 보내므로 그 경로 규칙은 무시된다.
 // 배포는 막지 않는다. 줄 번호를 보이려고 YAML을 해석하지 않고 줄 단위로 찾는다.
 
 export interface AcmePathHit {

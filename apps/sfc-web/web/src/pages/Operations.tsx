@@ -288,7 +288,7 @@ function MOpDetail({ op, onChange }: { op: OpView; onChange: (o: OpView) => void
           <dd>{opTitle(op)}</dd>
           {op.tenant && (
             <>
-              <dt>작업 공간</dt>
+              <dt>테넌트</dt>
               <dd>{op.tenant}</dd>
             </>
           )}

@@ -87,8 +87,10 @@ func (a Authority) networkQuiescent(n tenancy.Network) bool {
 // NetworkReferencesSettled is a read-only preflight over the SAME Book and
 // reference predicate used by Fence/Commit/Retire. It proves neither native
 // absence nor current authority, and cannot authorize reuse by itself.
+// The system network has no workspace (Tenant ""): without System here its
+// members could drain but never leave (jay3 after isolation, 2026-11-28).
 func (a Authority) NetworkReferencesSettled(n tenancy.Network) bool {
-	return n.Tenant != "" && n.ID != "" && n.Generation != 0 && n.Owner != ([32]byte{}) && a.networkQuiescent(n)
+	return (n.Tenant != "" || n.System) && n.ID != "" && n.Generation != 0 && n.Owner != ([32]byte{}) && a.networkQuiescent(n)
 }
 func (a Authority) FenceNetworkChange(c access.Catalog, n tenancy.Networks, actor, tenant, id string, generation, expected uint64, p tenancy.NetworkClosure) (Authority, tenancy.Networks, error) {
 	v, ok := n.Network(tenant, id)

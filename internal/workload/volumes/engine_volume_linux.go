@@ -49,20 +49,18 @@ func (s *Activations) EngineMount(ctx context.Context, volume, containerID strin
 	if e == nil {
 		return EngineMount{}, nil, ErrEngineNotOwner
 	}
-	// Copy the binding and release the entry before filesystem I/O. If the
+	// Read the last durable bindings without e.mu: the Start that asked the
+	// engine for this mount holds e.mu until ContainerStart returns. If the
 	// consumer retires meanwhile, the journal check in the source opener
 	// fails and the answer is not-ready, never a stale directory.
-	e.mu.Lock()
 	var found *activationBinding
 	dup := false
-	for i := range e.disk.Bindings {
-		b := e.disk.Bindings[i]
+	for _, b := range e.servedBindings() {
 		if b.NativeID == containerID && !b.Closed && b.Lease.Pin.Token != 0 {
 			dup = dup || found != nil
 			found = &b
 		}
 	}
-	e.mu.Unlock()
 	if dup || found == nil || !found.Ref.Scope.TenantManaged() || found.Ref.Consumer.Owner.Native != volume {
 		return EngineMount{}, nil, ErrEngineNotOwner
 	}

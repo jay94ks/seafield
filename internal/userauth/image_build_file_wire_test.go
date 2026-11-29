@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,14 +58,14 @@ func TestBuildFileActualUnixAndQUICUsesBoundedOriginalSnapshot(t *testing.T) {
 								return sfcp.ErrFrame
 							}
 							if kind == "retained" {
-								var params BuildContextContentQuery
-								if !typedParams(request, BuildContextContentMethod.Name, &params) || params.Tenant != "tenant" || params.Query != q {
+								var params api.BuildContextContentQuery
+								if !typedParams(request, api.BuildContextContentMethod.Name, &params) || params.Tenant != "tenant" || params.Query != q {
 									return sfcp.ErrFrame
 								}
 							} else {
-								var params BuildDraftQuery
+								var params api.BuildDraftQuery
 								d := &params.Request
-								if !typedParams(request, BuildDraftMethod.Name, &params) || params.Tenant != "tenant" || d.Kind != "file" || d.Scope == nil || *d.Scope != scope || d.Path != dq.Path || d.Revision != dq.Revision || d.Digest == nil || *d.Digest != digest || d.RequiresProof() {
+								if !typedParams(request, api.BuildDraftMethod.Name, &params) || params.Tenant != "tenant" || d.Kind != "file" || d.Scope == nil || *d.Scope != scope || d.Path != dq.Path || d.Revision != dq.Revision || d.Digest == nil || *d.Digest != digest || d.RequiresProof() {
 									return sfcp.ErrFrame
 								}
 							}

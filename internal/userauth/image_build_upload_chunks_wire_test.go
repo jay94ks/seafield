@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+	"github.com/quic-go/quic-go"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,7 +27,6 @@ import (
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
-	"github.com/quic-go/quic-go"
 )
 
 func uploadWireSession(t *testing.T, client Client, initial access.Session, issuer *identity.Identity) access.Session {
@@ -201,8 +202,8 @@ func TestBuildZIPUpload32KiBActualUserAndMemberManagementWire(t *testing.T) {
 							return err
 						}
 						request, err := schema.Decode[Request](envelope.Body)
-						var params BuildZIPTransferQuery
-						if err != nil || !typedParams(request, BuildZIPTransferMethod.Name, &params) || params.Tenant != scope.Tenant || params.Request.Authorize(scope, session, time.Now().Unix()) != nil {
+						var params api.BuildZIPTransferQuery
+						if err != nil || !typedParams(request, api.BuildZIPTransferMethod.Name, &params) || params.Tenant != scope.Tenant || params.Request.Authorize(scope, session, time.Now().Unix()) != nil {
 							return sfcp.ErrFrame
 						}
 						transfer := params.Request

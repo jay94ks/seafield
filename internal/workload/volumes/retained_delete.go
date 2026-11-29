@@ -11,7 +11,7 @@ import (
 // BeginRetainedDelete names a completed move's immutable physical source.
 // Its pending deletion retains the physical hold, current writer and fence.
 func (s State) BeginRetainedDelete(c access.Catalog, actor, id string, expected uint64) (State, error) {
-	if c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, "") != nil {
+	if authorizeScope(c, actor, s.d.Scope, "") != nil {
 		return s, access.ErrDenied
 	}
 	i := s.moveIndex(id)

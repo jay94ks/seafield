@@ -6,7 +6,7 @@ manifest·config/history·layer blob은 [ImageContent 명세](../image-content.m
 
 요청 Body는 `{Schema:1,Tenant,Query:{Ref,Kind,Digest},ExpiresAt,Nonce}`다. Ref는 정규 `authority/repository@sha256:...`, Kind는 manifest/config/layer이고 Digest는 manifest에서 빈 문자열, config/layer에서는 해당 manifest가 가리키는 정확한 digest다. 임의 URL·mutable tag·별도 blob 경로를 받지 않는다. ExpiresAt은 Unix 초이며 원 Session 만료 이내, 현재부터 최대900초다. Nonce와32바이트 digest/key는 JSON 정수 배열이다. Envelope의 Body/Signature는 byte slice의 base64 문자열이다.
 
-kind2의 TLV1은 `{Schema:1,Code,Info?}`, TLV2는 원 요청 Envelope digest다. ready와 최종 ok에는 `Info:{Schema:1,Ref,Kind,Digest,MediaType,Bytes}`가 있고 두 Info는 같아야 한다. 거부 코드는 denied/unavailable/unsupported/invalid/target-changed이며 Info가 없다. ready 뒤 kind4는 offset0부터 연속된 최대24KiB 원 바이트다. 전체 Bytes·SHA-256, 최종 ok, 서버 EOF가 모두 맞아야 성공이다. 잘린/변조/과다 본문·거부/취소·EOF만 도착한 결과는 성공으로 저장하지 않는다. 원문 본문을 일반 관리 JSON·오류/로그에 넣지 않는다.
+kind2의 TLV1은 `{Schema:1,Code,Info?}`, TLV2는 원 요청 Envelope digest다. ready와 최종 ok에는 `Info:{Schema:1,Ref,Kind,Digest,MediaType,Bytes}`가 있고 두 Info는 같아야 한다. 거부 코드는 denied/unavailable/unsupported/invalid/target-changed이며 Info가 없다. ready 뒤 kind4는 offset0부터 연속된 최대24KiB 원 바이트다. 전체 Bytes·SHA-256, 최종 ok, 노드 EOF가 모두 맞아야 성공이다. 잘린/변조/과다 본문·거부/취소·EOF만 도착한 결과는 성공으로 저장하지 않는다. 원문 본문을 일반 관리 JSON·오류/로그에 넣지 않는다.
 
 header 파싱은 기존30초, 권한/계획은5초, 인증 뒤 I/O 유휴는60초·전체는 signed ExpiresAt/caller context로 제한한다. 동시에 노드당2개 handler다. 같은 연결의 일반 RPC보다 길게 읽기 위해 전용 local 연결을 사용하고 종료 후 연결을 재사용 cache에 남기지 않는다. 새 블록을 시작할 때 최대8MiB 또는1초 간격과 마지막 결과 전에 현재 quorum/사용자/원 source·run을 검사한다. 이 읽기는 새 pull/push credential이나 관리 operation을 발급하지 않는다. 상세 EOF·descriptor·소비자 commit 계약은 링크한 명세를 따른다.
 

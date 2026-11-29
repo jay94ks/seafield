@@ -13,7 +13,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -59,16 +58,9 @@ func (r *Runtime) publishImageBuildOwner(ctx context.Context, work control.Image
 	report.Schema, report.Cluster, report.Owner = 1, r.controlPolicy.Cluster, r.Identity.Public
 	report.Tenant, report.Upload = work.Upload.Scope.Tenant, work.Upload.Scope.Upload
 	report.Expected, report.RootRevision, report.Epoch = work.Upload.Revision, work.RootRevision, work.Epoch
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.ImageBuildOwnerReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "image-build-owner-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return imagebuild.ErrConflict
-	}
-	return nil
+	report.Signature = r.sign(control.ImageBuildOwnerReportBytes(report))
+	_, err := r.report(ctx, "image-build-owner-report", report, imagebuild.ErrConflict)
+	return err
 }
 func (r *Runtime) reclaimImageBuild(ctx context.Context, u control.ImageBuildUploadRecord) error {
 	r.life.RLock()
@@ -76,8 +68,8 @@ func (r *Runtime) reclaimImageBuild(ctx context.Context, u control.ImageBuildUpl
 	if r.closed || r.ctx.Err() != nil || r.nodeRoots == nil || r.reports == nil {
 		return sfcp.ErrAdmission
 	}
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	work, err := r.imageBuildArtifactWork(ctx, u)
 	if err != nil {
 		return err
@@ -85,11 +77,11 @@ func (r *Runtime) reclaimImageBuild(ctx context.Context, u control.ImageBuildUpl
 	if !work.Reclaim || !work.Upload.Closed || work.Upload.Reclaimed != nil {
 		return imagebuild.ErrUsed
 	}
-	if r.imageBuildTree != nil && r.imageBuildTree.scope == u.Scope.Hash() {
-		if err := r.imageBuildTree.Close(); err != nil {
+	if r.imageBuild.tree != nil && r.imageBuild.tree.scope == u.Scope.Hash() {
+		if err := r.imageBuild.tree.Close(); err != nil {
 			return err
 		}
-		r.imageBuildTree = nil
+		r.imageBuild.tree = nil
 	}
 	var local imageBuildReclaimLocal
 	raw, err := r.reports.GetBounded(imageBuildReclaimKey(u.Scope), 16<<10)

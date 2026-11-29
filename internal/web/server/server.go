@@ -92,6 +92,7 @@ type Server struct {
 	vpsDNS        vpsDNSState
 	acmeResponder acmeResponderState
 	acmeHTTP      acmeHTTPState
+	providerKeys  providerKeyCache // provider_keys.go
 	live          liveState
 	mcpOAuth      mcpOAuthState
 	images        imageCache // registry catalog pages (memory only)

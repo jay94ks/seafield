@@ -46,7 +46,7 @@ source.git.checkout/exec.cachemount/regular/other`의 안전한 요약이다.
   Spec digest·module epoch·다음 offset에 고정된다. 관측이 바뀌면 `conflict`로 처음부터
   다시 조회한다. 실패 관측만 갱신된 경우 이전 항목 페이지는 계속 읽을 수 있다.
 
-이 경로는 마지막 관측 조회다. 서버/컨텍스트 요약 inventory는 아래 조회를 사용한다. idle daemon의 명시 재관측,
+이 경로는 마지막 관측 조회다. 노드/컨텍스트 요약 inventory는 아래 조회를 사용한다. idle daemon의 명시 재관측,
 선택 삭제·idle 주기 정리는 후속 연결 대상이다. 빌드 종료 시 자동 정리는 아래 계약을 따른다. 관측 조회를 실제 cache 회수나
 원 job 재실행의 성공으로 취급하지 않는다.
 

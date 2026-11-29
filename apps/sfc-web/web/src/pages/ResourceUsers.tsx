@@ -34,7 +34,7 @@ export function ResourceUsersDialog({ tenant, kind, name, app, onClose }: { tena
                   <thead>
                     <tr>
                       <th>앱 / 서비스</th>
-                      <th>서버</th>
+                      <th>노드</th>
                       {kind === 'volume' && <th>쓰기</th>}
                       <th>상태</th>
                     </tr>

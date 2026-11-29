@@ -152,7 +152,7 @@ func nodeShellRuntimeNativeAssertions(t *testing.T, ctx context.Context) {
 	endpoint := packet.LocalAddr().String()
 	_ = packet.Close()
 	nodeConfig := filepath.Join(root, "node.yaml")
-	configText := fmt.Sprintf("version: 1\nnode:\n id: node-a\n listen: '%s'\n state_dir: %s/state\n identity_dir: %s/node-key\n management_socket: %s/sfcdp.sock\nmodules:\n network: {enabled: false}\n workload: {enabled: false}\n ingress: {enabled: false}\n", endpoint, root, root, root)
+	configText := fmt.Sprintf("version: 1\nid: node-a\nlisten: '%s'\ndata: %s/state\nsocket: %s/sfcdp.sock\n", endpoint, root, root)
 	if err = os.WriteFile(nodeConfig, []byte(configText), 0600); err != nil {
 		t.Fatal(err)
 	}

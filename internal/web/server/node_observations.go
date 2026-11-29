@@ -93,6 +93,10 @@ type bundleMemberView struct {
 	WWN    string `json:"wwn,omitempty"`
 	Size   uint64 `json:"size,omitempty"`
 	State  string `json:"state"`
+	// fuse grow: bytes not taken from the partition yet, and whether the
+	// partition has less free than that.
+	Pending  uint64 `json:"pending,omitempty"`
+	SpaceLow bool   `json:"spaceLow,omitempty"`
 }
 
 type blockDiskView struct {
@@ -164,7 +168,7 @@ func newDevicesView(d *sfc.NodeDevicesView) *devicesView {
 	for _, b := range d.Bundles {
 		row := bundleView{Name: b.Name, Backend: b.Backend, Mode: b.Mode, Size: b.Size, Device: b.Device, State: b.State, SyncPercent: b.SyncPercent, Members: []bundleMemberView{}}
 		for _, m := range b.Members {
-			row.Members = append(row.Members, bundleMemberView{Disk: m.Disk, Part: m.Part, Serial: m.Serial, WWN: m.WWN, Size: m.Size, State: m.State})
+			row.Members = append(row.Members, bundleMemberView{Disk: m.Disk, Part: m.Part, Serial: m.Serial, WWN: m.WWN, Size: m.Size, State: m.State, Pending: m.Pending, SpaceLow: m.SpaceLow})
 		}
 		v.Bundles = append(v.Bundles, row)
 	}
@@ -305,6 +309,10 @@ type summaryView struct {
 	FailedSteps  []string `json:"failedSteps,omitempty"`
 	FailingSince int64    `json:"failingSince,omitempty"`
 	WaitingPeers []string `json:"waitingPeers,omitempty"`
+	// failureCauses (cluster admins only): what each failed step failed
+	// on, e.g. {step: "managed", code: "INVALID_IMAGE", tenant: "vt",
+	// app: "vt-bk-pull", task: "..."}; node for a server it waits on.
+	FailureCauses []failureCauseView `json:"failureCauses,omitempty"`
 	// admitsWork: false for a server that takes no work; it can still be
 	// ready.
 	AdmitsWork bool     `json:"admitsWork"`
@@ -327,6 +335,30 @@ type summaryView struct {
 	// Build: whether image builds can run here; reason is ENGINE_BUILD_OFF,
 	// WORKLOAD_OFF or UNKNOWN (no fresh report) when they cannot.
 	Build buildView `json:"build"`
+	// ForwardBlocks (cluster-wide admin view only): other firewalls' tables
+	// on the server that can stop container and TUN traffic. A warning;
+	// sfcd does not change them.
+	ForwardBlocks []forwardBlockView `json:"forwardBlocks,omitempty"`
+	// rootTenants (cluster admins only): the node's node.yaml
+	// containers.root, ["*"] for every tenant. root: for the tenant asked
+	// about, allowed by node.yaml and granted by an administrator; a
+	// root container runs only where both are true.
+	RootTenants []string  `json:"rootTenants,omitempty"`
+	Root        *rootView `json:"root,omitempty"`
+}
+
+type rootView struct {
+	Allowed bool `json:"allowed"`
+	Granted bool `json:"granted"`
+}
+
+// forwardBlockView is one such table: code FORWARD_POLICY_DROP,
+// FORWARD_RULE_DROP or DOCKER_LEFTOVER; family ip, ip6 or inet.
+type forwardBlockView struct {
+	Code   string `json:"code"`
+	Family string `json:"family"`
+	Table  string `json:"table"`
+	Chain  string `json:"chain"`
 }
 
 type buildView struct {
@@ -362,6 +394,16 @@ type clusterAppPort struct {
 	Protocol string `json:"protocol"`
 }
 
+// failureCauseView is one observability.Cause for the web.
+type failureCauseView struct {
+	Step   string `json:"step"`
+	Code   string `json:"code,omitempty"`
+	Tenant string `json:"tenant,omitempty"`
+	App    string `json:"app,omitempty"`
+	Task   string `json:"task,omitempty"`
+	Node   string `json:"node,omitempty"`
+}
+
 func newSummaryView(n sfc.NodeSummaryView) summaryView {
 	v := summaryView{Node: n.Node, Status: n.State, State: n.State, Ready: n.Ready, Stale: n.Stale, Waiting: n.Waiting, ObservedAt: int64(n.ObservedAt / 1000),
 		ObserveLimitSeconds: n.ObserveLimitSeconds, CordonedBy: n.CordonedBy, CordonedAt: n.CordonedAt, Scheduling: n.Scheduling, Build: buildView{Enabled: n.Build.Enabled, Reason: n.Build.Reason}}
@@ -369,6 +411,12 @@ func newSummaryView(n sfc.NodeSummaryView) summaryView {
 		v.Status = "degraded"
 	}
 	v.Reason, v.FailedSteps, v.FailingSince, v.AdmitsWork, v.WaitingPeers = n.Reason, n.FailedSteps, int64(n.FailingSince/1000), n.AdmitsWork, n.WaitingPeers
+	for _, c := range n.FailureCauses {
+		v.FailureCauses = append(v.FailureCauses, failureCauseView{Step: c.Step, Code: c.Code, Tenant: c.Tenant, App: c.App, Task: c.Task, Node: c.Node})
+	}
+	if n.Root != nil {
+		v.Root = &rootView{Allowed: n.Root.Allowed, Granted: n.Root.Granted}
+	}
 	if u := n.Usage; u != nil {
 		v.MemUsed = u.MemoryUsed
 		if u.Containers != nil {
@@ -389,6 +437,10 @@ func newSummaryView(n sfc.NodeSummaryView) summaryView {
 				}
 				v.ClusterApps = append(v.ClusterApps, row)
 			}
+			for _, x := range h.ForwardBlocks {
+				v.ForwardBlocks = append(v.ForwardBlocks, forwardBlockView{Code: x.Code, Family: x.Family, Table: x.Table, Chain: x.Chain})
+			}
+			v.RootTenants = append([]string(nil), h.RootTenants...)
 			v.MemUsed, v.MemTotal = h.MemoryUsed, h.MemoryTotal
 			if h.CPUUsed != nil && h.CPUCapacity > 0 {
 				p := float64(*h.CPUUsed) * 100 / float64(h.CPUCapacity)

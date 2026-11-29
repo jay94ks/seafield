@@ -5,6 +5,7 @@ import { api, apiUrl, enc, q } from './client';
 import type * as D from './dto';
 import type * as V from './types';
 import type { DnsRecord } from '../lib/dnsRecords';
+import { tr } from '../i18n';
 
 /** sfcd Unix 초 → ISO. 0·없음은 undefined */
 export const unix = (s?: number): string | undefined => (s ? new Date(s * 1000).toISOString() : undefined);
@@ -17,22 +18,24 @@ export function toSession(s: D.DSession): V.SessionView {
   return { user: s.user, tenants: arr(s.tenants), expiresAt: s.expiresAt, method: s.method === 'private-key' ? 'key' : s.method, rootRevision: s.rootRevision ?? 0 };
 }
 
-// ── 서버 ──
-const PHASE_FROM_STATUS: Record<string, V.NodePhase> = { ready: 'ready', degraded: 'problem', unready: 'problem', unreachable: 'unknown', isolated: 'isolated', pending: 'joining', joining: 'joining', removed: 'removing', removing: 'removing' };
-/** 표에 없는 서버 단계(draining 등)는 ready 칸이 있으면 그걸로, 없으면 모름 */
+// ── 노드 ──
+const PHASE_FROM_STATUS: Record<string, V.NodePhase> = { ready: 'ready', degraded: 'problem', unready: 'problem', unreachable: 'unknown', isolating: 'isolating', isolated: 'isolated', restoring: 'restoring', pending: 'joining', joining: 'joining', removed: 'removing', removing: 'removing' };
+/** 표에 없는 노드 단계(draining 등)는 ready 칸이 있으면 그걸로, 없으면 모름 */
 const summaryPhase = (s: D.DNodeSummary): V.NodePhase => PHASE_FROM_STATUS[s.status?.toLowerCase()] ?? (s.ready === undefined ? 'unknown' : s.ready ? 'ready' : 'problem');
-const PHASE_FROM_MEMBER: Record<D.DMember['phase'], V.NodePhase> = { active: 'ready', isolated: 'isolated', pending: 'joining', removed: 'removing' };
+const PHASE_FROM_MEMBER: Record<D.DMember['phase'], V.NodePhase> = { active: 'ready', isolating: 'isolating', isolated: 'isolated', restoring: 'restoring', pending: 'joining', removing: 'removing', removed: 'removing', retiring: 'removing', retired: 'removing' };
+/** 가입 정보의 이 단계들은 관측(오류·작업 안 받음 등)보다 먼저 보인다 */
+const MEMBER_FIRST = new Set<V.NodePhase>(['joining', 'removing', 'isolating', 'isolated', 'restoring']);
 
 /** 가입 대기·제거 중·격리는 그 단계가 더 알려 주므로 그대로, 나머지만 늦으면 대기 중 */
 const waitingPhase = (s: D.DNodeSummary): V.NodePhase => {
   const p = summaryPhase(s);
-  return s.waiting && p !== 'joining' && p !== 'removing' && p !== 'isolated' ? 'waiting' : p;
+  return s.waiting && p !== 'joining' && p !== 'removing' && p !== 'isolated' && p !== 'isolating' && p !== 'restoring' ? 'waiting' : p;
 };
 
 export function fromSummary(s: D.DNodeSummary): V.NodeView {
   return {
     id: s.node,
-    // 늦은 서버는 사실 그대로 '대기 중'(Jay 2026-11-28, R18). 다른 값은 그 전에 저장된 것
+    // 늦은 노드는 사실 그대로 '대기 중'(Jay 2026-11-28, R18). 다른 값은 그 전에 저장된 것
     phase: waitingPhase(s),
     voter: !!s.role && s.role !== 'non-voter' && s.role !== 'pending',
     leader: s.role === 'leader',
@@ -51,59 +54,103 @@ export function fromSummary(s: D.DNodeSummary): V.NodeView {
     observedAt: unix(s.observedAt),
     observeLimitSeconds: s.observeLimitSeconds,
     build: s.build,
+    root: s.root,
+    rootTenants: s.rootTenants,
     admitsWork: s.admitsWork,
+    forwardBlocks: s.forwardBlocks,
+    failureCauses: causesOf(s.failureCauses),
   };
 }
 
 const BUILD_OFF: Record<string, string> = {
-  ENGINE_BUILD_OFF: '이 서버의 엔진이 빌드를 끔(node.yaml)',
-  WORKLOAD_OFF: '이 서버는 작업 모듈이 꺼져 있음',
-  UNKNOWN: '서버의 최근 보고가 없어 빌드할 수 있는지 모름',
+  ENGINE_BUILD_OFF: tr('이 노드의 엔진이 빌드를 끔(node.yaml)'),
+  WORKLOAD_OFF: tr('이 노드는 작업 모듈이 꺼져 있음'),
+  UNKNOWN: tr('노드의 최근 보고가 없어 빌드할 수 있는지 모름'),
 };
-/** 빌드 서버로 고를 수 없는 이유. UNKNOWN은 서버가 정하므로 막지 않고 알리기만 한다(undefined = 막지 않음) */
+/** 빌드 노드로 고를 수 없는 이유. UNKNOWN은 노드가 정하므로 막지 않고 알리기만 한다(undefined = 막지 않음) */
 export function buildBlocked(n?: { build?: { enabled: boolean; reason?: string } }): string | undefined {
   if (!n?.build || n.build.enabled || n.build.reason === 'UNKNOWN') return undefined;
-  return BUILD_OFF[n.build.reason ?? ''] ?? `빌드할 수 없음(${n.build.reason ?? '이유 모름'})`;
+  return BUILD_OFF[n.build.reason ?? ''] ?? tr('빌드할 수 없음({p0})', { p0: n.build.reason ?? tr('이유 모름') });
 }
 /** 빌드 시작이 build-disabled(409)로 거절됐을 때 (#693) */
-export const BUILD_OFF_TEXT = '이 서버는 지금 빌드를 하지 않아요 (서버 상세의 빌드 항목 이유 참고).';
+export const BUILD_OFF_TEXT = tr('이 노드는 지금 빌드를 하지 않아요 (노드 상세의 빌드 항목 이유 참고).');
 
-/** 서버 상세에 보일 빌드 상태 글 */
+/** 노드 상세에 보일 빌드 상태 글 */
 export function buildText(n?: { build?: { enabled: boolean; reason?: string } }): string | undefined {
   if (!n?.build) return undefined;
-  return n.build.enabled ? '빌드함' : BUILD_OFF[n.build.reason ?? ''] ?? `빌드하지 않음(${n.build.reason ?? '이유 모름'})`;
+  return n.build.enabled ? tr('빌드함') : BUILD_OFF[n.build.reason ?? ''] ?? tr('빌드하지 않음({p0})', { p0: n.build.reason ?? tr('이유 모름') });
 }
 
 /** 오류 사유. sfcd는 아직 사유 코드를 주지 않아(unready) 가입 정보로 알 수 있는 것만 가른다 */
 const STEP_KO: Record<string, string> = {
-  certificates: '인증서',
-  'ingress-blocks': '외부 접속 차단',
-  'route-gates': '외부 접속 경로',
-  'node-storage': '저장 경로',
-  managed: '공유 자원',
-  'system-network': '시스템 망',
-  'cluster-apps': '클러스터 앱',
-  registries: '이미지 저장소',
-  'node-lifecycle': '상태 검사',
-  'tenant-retirements': '작업 공간 폐기',
-  'event-log': '사건 기록',
+  certificates: tr('인증서'),
+  'ingress-blocks': tr('인그레스 차단'),
+  'route-gates': tr('인그레스 경로'),
+  'node-storage': tr('저장 경로'),
+  managed: tr('공유 자원'),
+  'system-network': tr('시스템 망'),
+  'cluster-apps': tr('클러스터 앱'),
+  registries: tr('이미지 저장소'),
+  'node-lifecycle': tr('상태 검사'),
+  'tenant-retirements': tr('테넌트 폐기'),
+  'event-log': tr('사건 기록'),
 };
 export const stepText = (s: string) => (STEP_KO[s] ? `${STEP_KO[s]}(${s})` : s);
-const LOG_HINT = '자세한 오류는 그 서버 sfcd 로그의 "reconciliation failed" 줄에 있습니다';
+const LOG_HINT = tr('자세한 오류는 그 노드 sfcd 로그의 "reconciliation failed" 줄에 있습니다');
+/** 맞추기 실패 원인의 하위 코드(#1038): 저장소 오류 코드 · netpolicy 코드 · PEER_UNREACHABLE. 모르는 코드는 그대로 */
+const CAUSE_CODE: Record<string, string> = {
+  INVALID_IMAGE: tr('이미지 잘못됨'),
+  NOT_FOUND: tr('이미지 없음'),
+  UNAUTHORIZED: tr('저장소 로그인 실패'),
+  DENIED: tr('저장소 접근 거부'),
+  INVALID_CREDENTIAL: tr('저장소 자격 증명 잘못됨'),
+  AUTH_SCOPE: tr('저장소 권한 범위 부족'),
+  RATE_LIMITED: tr('저장소 요청 한도 초과'),
+  TIMEOUT: tr('시간 초과'),
+  UNAVAILABLE: tr('저장소 응답 없음'),
+  PLATFORM_MISMATCH: tr('노드 아키텍처용 이미지 없음'),
+  PLAIN_HTTP: tr('암호화하지 않은 저장소'),
+  INVALID_CA: tr('저장소 인증서 잘못됨'),
+  IMAGE_BUDGET: tr('이미지 크기 한도 초과'),
+  METADATA_BUDGET: tr('이미지 정보 한도 초과'),
+  UNSUPPORTED: tr('지원하지 않는 이미지 형식'),
+  INVALID_ENTRY: tr('항목 형식 잘못됨'),
+  ENTRY_DENIED: tr('금지된 항목'),
+  PRIVATE_ENTRY: tr('사설 주소는 쓸 수 없음'),
+  RESERVED_ENTRY: tr('예약 주소는 쓸 수 없음'),
+  ENTRY_LIMIT: tr('항목 수 한도 초과'),
+  PEER_UNREACHABLE: tr('연결 대기'),
+};
+/** 대상·하위 코드가 없는 원인({step}만)은 실패 단계 글과 같아 뺀다 */
+const causesOf = (cs?: D.DFailureCause[]) => {
+  const out = (cs ?? []).filter((c) => c.code || c.app || c.tenant || c.node || c.task);
+  return out.length ? out : undefined;
+};
+/** "vt/vt-bk-pull · 이미지 잘못됨", "jay3 연결 대기" */
+export function causeText(c: D.DFailureCause): string {
+  const code = c.code ? (CAUSE_CODE[c.code] ?? c.code) : '';
+  if (c.node && (!c.code || c.code === 'PEER_UNREACHABLE') && !c.app) return `${c.node} ${CAUSE_CODE.PEER_UNREACHABLE}`;
+  const target = c.tenant && c.app ? `${c.tenant}/${c.app}` : (c.app ?? c.tenant ?? c.node ?? stepText(c.step));
+  const task = c.task ? ` (${c.task})` : '';
+  return code ? `${target}${task} · ${code}` : `${target}${task}`;
+}
+/** 원인이 가리키는 화면: 앱 상세, 아니면 기다리는 노드 */
+export const causeLink = (c: D.DFailureCause) => (c.tenant && c.app ? appPath(c.tenant, c.app) : c.node ? `/servers/${encodeURIComponent(c.node)}` : undefined);
+
 /** 오류 사유(#845 뒤 sfcd reason 코드). 코드가 없는 이전 웹 서버면 가입 정보로 알 수 있는 것만 */
 export function problemReason(n: { admitsWork?: boolean; reason?: string; failedSteps?: string[] }): string {
   switch (n.reason) {
     case 'MODULE_PASS_FAILED': {
       const steps = (n.failedSteps ?? []).map(stepText);
-      return `${steps.length ? `${steps.join(' · ')} 맞추기가 실패하고 있습니다` : '이 서버의 sfcd가 맡은 일을 맞추지 못하고 있습니다'}. ${LOG_HINT}`;
+      return `${steps.length ? tr('{p0} 맞추기가 실패하고 있습니다', { p0: steps.join(' · ') }) : tr('이 노드의 sfcd가 맡은 일을 맞추지 못하고 있습니다')}. ${LOG_HINT}`;
     }
     case 'HOST_READ_FAILED':
-      return '서버의 CPU·메모리를 읽지 못하고 있습니다';
+      return tr('노드의 CPU·메모리를 읽지 못하고 있습니다');
     case 'UNKNOWN':
-      return '사유를 보내지 않는 이전 버전 서버입니다. 서버를 업그레이드하면 사유가 보입니다';
+      return tr('사유를 보내지 않는 이전 버전 노드입니다. 노드를 업그레이드하면 사유가 보입니다');
   }
-  if (n.admitsWork === false) return '작업을 받지 않는 서버라 준비됨으로 세지 않습니다';
-  return `이 서버의 sfcd가 맡은 일(네트워크·외부 접속·저장소 등)을 맞추지 못하고 있습니다. ${LOG_HINT}`;
+  if (n.admitsWork === false) return tr('작업을 받지 않는 노드라 준비됨으로 세지 않습니다');
+  return tr('이 노드의 sfcd가 맡은 일(네트워크·인그레스·저장소 등)을 맞추지 못하고 있습니다. {LOG_HINT}', { LOG_HINT });
 }
 
 /** members(가입 정보) + node-summary(관측)를 합친다. 관측이 없으면 가입 정보만. */
@@ -133,8 +180,8 @@ export function mergeNodes(members: D.DMember[], summaries: D.DNodeSummary[]): V
       revision: m.revision,
       pendingOperation: m.pendingOperation,
       join: m.join,
-      // 가입 대기·제거 중은 가입 정보가 우선
-      phase: memberPhase === 'joining' || memberPhase === 'removing' || memberPhase === 'isolated' ? memberPhase : (base?.phase ?? memberPhase),
+      // 가입 대기·격리·복귀·제거 중은 가입 정보가 우선(격리 중에는 작업을 받지 않아 관측은 오류로 온다)
+      phase: MEMBER_FIRST.has(memberPhase) ? memberPhase : (base?.phase ?? memberPhase),
     };
   });
   for (const s of summaries) if (!members.some((m) => m.id === s.node)) out.push(fromSummary(s));
@@ -147,7 +194,7 @@ export function mergeNodes(members: D.DMember[], summaries: D.DNodeSummary[]): V
   return out;
 }
 
-/** tenant를 주면 그 작업 공간 보기(관리자가 아닐 때). 가입 정보(/nodes)는 시스템 관리자만이라 그때는 요약 행만 쓴다 */
+/** tenant를 주면 그 테넌트 보기(관리자가 아닐 때). 가입 정보(/nodes)는 시스템 관리자만이라 그때는 요약 행만 쓴다 */
 export async function nodesOverview(signal?: AbortSignal, tenant?: string): Promise<V.NodesOverview> {
   if (tenant) {
     const sums = await pagedRows<D.DNodeSummary>(`/nodes/summary${tenantQ(tenant)}`, signal);
@@ -157,12 +204,12 @@ export async function nodesOverview(signal?: AbortSignal, tenant?: string): Prom
   return { nodes: mergeNodes(arr(m.items), s), voters: m.voters, quorum: m.quorum, revision: m.revision, asOf: m.asOf };
 }
 
-/** 새 배치 제외·되돌리기, 서버 이미지 캐시 정리 */
-/** 서버 제거 (remove-node, #128). operation·epoch는 데몬 기본값을 쓴다 */
+/** 새 배치 제외·되돌리기, 노드 이미지 캐시 정리 */
+/** 노드 제거 (remove-node, #128). operation·epoch는 데몬 기본값을 쓴다 */
 export const nodeRemovePath = (node: string) => `/nodes/${enc(node)}/remove`;
 /** 격리·복귀 (#133). 본문은 {opId}면 되고 이미 그 상태면 409 unchanged */
 export const nodeIsolatePath = (node: string, act: 'isolate' | 'restore') => `/nodes/${enc(node)}/${act}`;
-/** 서버 제거 미리 보기 (REQ-52, 데몬 #335) */
+/** 노드 제거 미리 보기 (REQ-52, 데몬 #335) */
 export type NodeRemovePlan = {
   node: string;
   epoch: number;
@@ -200,7 +247,7 @@ export const invitationPath = (node: string) => `/nodes/${enc(node)}/invitation`
 export async function node(id: string, signal?: AbortSignal): Promise<V.NodeView> {
   const o = await nodesOverview(signal);
   const n = o.nodes.find((x) => x.id === id);
-  if (!n) throw Object.assign(new Error('서버를 찾지 못했습니다.'), { name: 'NotFound' });
+  if (!n) throw Object.assign(new Error(tr('노드를 찾지 못했습니다.')), { name: 'NotFound' });
   return n;
 }
 
@@ -233,10 +280,10 @@ const toRoot = (r: D.DStorageRoot): V.StorageRoot => ({ node: r.node, name: r.id
 export const nodeStorage = async (id: string, signal?: AbortSignal) =>
   page(await api.get<D.ListPage<D.DStorageRoot>>(`/nodes/${enc(id)}/storage`, signal), toRoot);
 
-/** 클러스터 전체 저장 경로(node-storage, 시스템 관리자만. 작업 공간 관리자는 REQ-30 전까지 못 읽음) */
+/** 클러스터 전체 저장 경로(node-storage, 시스템 관리자만. 테넌트 관리자는 REQ-30 전까지 못 읽음) */
 export const storageRoots = async (signal?: AbortSignal) =>
   page(await api.get<D.ListPage<D.DStorageRoot>>(`/storage`, signal), toRoot);
-/** REQ-30·58: 이 작업 공간이 쓸 수 있는 저장 경로(관리 권한, 보기만이면 403). 한 쪽 8개라 끝까지 읽는다 */
+/** REQ-30·58: 이 테넌트가 쓸 수 있는 저장 경로(관리 권한, 보기만이면 403). 한 쪽 8개라 끝까지 읽는다 */
 export const tenantStorage = async (t: string, signal?: AbortSignal) => {
   const p = await allPages<D.DTenantStorageRoot>(`/t/${enc(t)}/storage`, signal);
   return {
@@ -246,7 +293,7 @@ export const tenantStorage = async (t: string, signal?: AbortSignal) => {
 };
 /** 새로 고를 수 있는 경로: 허용됐고 꺼내는 중이 아님 */
 export const usableRoot = (r: V.StorageRoot) => !r.draining && r.allowed !== false;
-const DISK_PURPOSE: Record<string, string> = { system: '시스템', 'container-runtime': '컨테이너 이미지·실행', 'storage-root': 'Seafield Cluster 저장 경로' };
+const DISK_PURPOSE: Record<string, string> = { system: tr('시스템'), 'container-runtime': tr('컨테이너 이미지·실행'), 'storage-root': tr('Seafield Cluster 저장 경로') };
 /** next를 따라 끝까지 읽는다(최대 20쪽). 예전 데몬처럼 배열이면 그대로 */
 async function pagedRows<T>(path: string, signal?: AbortSignal): Promise<T[]> {
   const out: T[] = [];
@@ -263,7 +310,7 @@ async function pagedRows<T>(path: string, signal?: AbortSignal): Promise<T[]> {
   return out;
 }
 const tenantQ = (tenant?: string) => (tenant ? `?${new URLSearchParams({ tenant })}` : '');
-/** 서버 장치 목록 (#689): 시스템 관리자가 tenant 없이 서버 하나를 물을 때 첫 페이지의 devices. 옛 데몬은 없음(undefined) */
+/** 노드 장치 목록 (#689): 시스템 관리자가 tenant 없이 노드 하나를 물을 때 첫 페이지의 devices. 옛 데몬은 없음(undefined) */
 export async function nodeDevices(id: string, signal?: AbortSignal): Promise<D.DNodeDevices | undefined> {
   const r = await api.get<(D.ListPage<D.DNodeDisk> & { devices?: D.DNodeDevices }) | D.DNodeDisk[]>(`/nodes/${enc(id)}/disks`, signal);
   if (Array.isArray(r) || !r.devices) return undefined;
@@ -308,7 +355,7 @@ export const diskBundleAction = (node: string, name: string, action: 'unbundle' 
 /** 디스크 작업 (#689 3단계): 시스템 관리자만. 같은 opId를 다시 보내면 처음 결과를 돌려준다 */
 export const diskAction = (node: string, disk: string, action: DiskAction, body: { opId: string; part: string; serial?: string; wwn?: string; size?: number; tableId?: string; uuid?: string; mountPath?: string; label?: string; format?: boolean; subPath?: string }) =>
   api.post<D.DDiskOp>(`/nodes/${enc(node)}/disks/${enc(disk)}/${action}`, body);
-/** 서버 방화벽 (node-firewall, 시스템 관리자). 응답은 늘 200이고 실패는 code로 온다 */
+/** 노드 방화벽 (node-firewall, 시스템 관리자). 응답은 늘 200이고 실패는 code로 온다 */
 export const nodeFirewall = (node: string, signal?: AbortSignal) => api.get<D.DFirewallResult>(`/nodes/${enc(node)}/firewall`, signal);
 /** 읽은 revision과 바꿀 것만(delta) 보낸다. 같은 opId를 다시 보내면 처음 결과 */
 export const nodeFirewallChange = (node: string, body: { opId: string; revision: number } & D.DFirewallDelta) => api.post<D.DFirewallResult>(`/nodes/${enc(node)}/firewall`, body);
@@ -316,7 +363,7 @@ export const nodeFirewallChange = (node: string, body: { opId: string; revision:
 export const nodeFirewallLog = (node: string, before?: number, signal?: AbortSignal) => api.get<D.DFirewallResult>(`/nodes/${enc(node)}/firewall/log${q({ before })}`, signal);
 /** 오래 걸리는 포맷(running)의 상태. 없으면 404 */
 export const diskOperation = (node: string, opId: string, signal?: AbortSignal) => api.get<D.DDiskOp>(`/nodes/${enc(node)}/disk-operations/${enc(opId)}`, signal);
-/** tenant를 빼면 클러스터 전체(시스템 관리자만, 아니면 403). 관리자가 아니면 그 작업 공간의 볼륨 관리 권한으로 허용 저장 경로 디스크만 */
+/** tenant를 빼면 클러스터 전체(시스템 관리자만, 아니면 403). 관리자가 아니면 그 테넌트의 볼륨 관리 권한으로 허용 저장 경로 디스크만 */
 export async function nodeDisks(id: string, signal?: AbortSignal, tenant?: string): Promise<V.DiskView[]> {
   const rows = await pagedRows<D.DNodeDisk>(`/nodes/${enc(id)}/disks${tenantQ(tenant)}`, signal);
   return rows.map((d) => {
@@ -362,7 +409,7 @@ export async function raft(signal?: AbortSignal): Promise<V.RaftView> {
     snapshotIndex: r.lastSnapshotIndex,
     snapshotAt: unix(r.lastSnapshotAt),
     members: servers.map((s) => ({ node: s.node, voter: s.suffrage === 'voter', role: s.role, match: s.matchIndex, applied: s.appliedIndex, lag: s.lag, logBytes: s.logBytes, logEntries: s.logEntries, lastContactAt: unix(s.lastContactAt), stale: s.stale || undefined })),
-    events: arr(r.elections).map((e) => ({ at: unix(e.at) ?? '', text: `임기 ${e.term} 리더 ${e.leader}${e.reason ? ` · ${e.reason}` : ''}` })),
+    events: arr(r.elections).map((e) => ({ at: unix(e.at) ?? '', text: tr('임기 {term} 리더 {leader}{p2}', { term: e.term, leader: e.leader, p2: e.reason ? ` · ${e.reason}` : '' }) })),
   };
 }
 
@@ -382,31 +429,31 @@ export async function mesh(signal?: AbortSignal, tenant?: string): Promise<V.Mes
 
 // ── 앱 ──
 const IMAGE_FAILURE: Record<string, string> = {
-  IMAGE_UNREACHABLE: '이미지 저장소에 닿지 못함',
-  IMAGE_NOT_FOUND: '이미지 없음',
-  IMAGE_UNTRUSTED: '신뢰 출처가 아닌 이미지',
-  IMAGE_DENIED: '이미지 받기 권한 없음',
-  IMAGE_SOURCE_REVOKED: '이미지 출처 신뢰가 풀림',
-  IMAGE_INVALID: '이미지 참조가 맞지 않음',
+  IMAGE_UNREACHABLE: tr('이미지 저장소에 닿지 못함'),
+  IMAGE_NOT_FOUND: tr('이미지 없음'),
+  IMAGE_UNTRUSTED: tr('신뢰 출처가 아닌 이미지'),
+  IMAGE_DENIED: tr('이미지 받기 권한 없음'),
+  IMAGE_SOURCE_REVOKED: tr('이미지 출처 신뢰가 풀림'),
+  IMAGE_INVALID: tr('이미지 참조가 맞지 않음'),
 };
-/** 앱 상태 사유 한 줄(화면 설계 표시 기준): '대상 사유 · 서버'. 모르는 코드는 원인 대상만 보인다 */
+/** 앱 상태 사유 한 줄(화면 설계 표시 기준): '대상 사유 · 노드'. 모르는 코드는 원인 대상만 보인다 */
 export function healthReasonText(r?: D.DHealthReason): string | undefined {
   if (!r?.code) return undefined;
   const who = r.name ?? '';
   const p = who ? `${who} ` : '';
   const text: Record<string, string> = {
-    REPLICAS_PARTIAL: `${p}일부 복제본만 동작`,
-    INGRESS_NOT_READY: `외부 접속 ${who ? `${who} ` : ''}받을 컨테이너 일부 준비 안 됨`,
-    TASK_FAILED: `${p}시작 실패${r.failure ? ` · ${IMAGE_FAILURE[r.failure] ?? '시작할 수 없음'}` : ''}`,
-    TASK_EXITED: `${p}종료 코드 ${r.exit ?? '?'}`,
-    NOT_RUNNING: `${p}실행 안 됨`,
-    TASK_UNHEALTHY: `${p}상태 검사 실패`,
-    TASK_NOT_COMPLETED: `${p}아직 끝나지 않음`,
-    STEP_PENDING: `${p}적용 대기`,
-    STEP_REJECTED: `${p}적용 거절됨`,
-    NOT_OBSERVED: `${p}서버 보고 없음`,
-    APP_CHECK_FAILED: '앱 상태 검사 실패',
-    APP_CHECK_PENDING: '앱 상태 검사 대기',
+    REPLICAS_PARTIAL: tr('{p}일부 복제본만 동작', { p }),
+    INGRESS_NOT_READY: tr('인그레스 {p0}받을 컨테이너 일부 준비 안 됨', { p0: who ? `${who} ` : '' }),
+    TASK_FAILED: tr('{p}시작 실패{p1}', { p, p1: r.failure ? ` · ${IMAGE_FAILURE[r.failure] ?? tr('시작할 수 없음')}` : '' }),
+    TASK_EXITED: tr('{p}종료 코드 {p1}', { p, p1: r.exit ?? '?' }),
+    NOT_RUNNING: tr('{p}실행 안 됨', { p }),
+    TASK_UNHEALTHY: tr('{p}상태 검사 실패', { p }),
+    TASK_NOT_COMPLETED: tr('{p}아직 끝나지 않음', { p }),
+    STEP_PENDING: tr('{p}적용 대기', { p }),
+    STEP_REJECTED: tr('{p}적용 거절됨', { p }),
+    NOT_OBSERVED: tr('{p}노드 보고 없음', { p }),
+    APP_CHECK_FAILED: tr('앱 상태 검사 실패'),
+    APP_CHECK_PENDING: tr('앱 상태 검사 대기'),
   };
   const base = text[r.code] ?? (who || undefined);
   if (!base) return undefined;
@@ -437,11 +484,17 @@ export async function dashboard(tenant: string | undefined, signal?: AbortSignal
   const nodes = arr(d.nodes).map(fromSummary);
   const apps = arr(d.apps).map(toApp).filter((a) => !a.retiring);
   const attention: V.AttentionItem[] = [
-    ...apps.filter((a) => a.health === 'degraded' || a.health === 'unhealthy').map((a) => ({ kind: 'problem' as const, text: `${a.tenant}/${a.app} · ${a.health === 'unhealthy' ? '오류' : '일부 오류'}${a.reason ? ` · ${a.reason}` : ''}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
-    ...nodes.filter((n) => n.disk && n.disk.used / n.disk.total >= 0.8).map((n) => ({ kind: 'disk' as const, text: `${n.id} 디스크 ${Math.round((n.disk!.used / n.disk!.total) * 100)}% 사용`, at: n.observedAt ?? d.asOf, link: `/servers/${n.id}` })),
-    ...nodes.filter((n) => n.phase === 'unknown' || n.phase === 'problem').map((n) => ({ kind: 'problem' as const, text: `${n.id} ${n.phase === 'unknown' ? '연락 안 됨' : '오류'}`, at: n.observedAt ?? d.asOf, link: `/servers/${n.id}` })),
-    ...unknownOps.map((o) => ({ kind: 'unknown-op' as const, text: `작업 ${o.id.slice(0, 8)} · ${o.action}${o.target ? ` · ${o.target}` : ''}`, at: o.submittedAt, link: `/system/ops?focus=${o.id}` })),
-    ...apps.filter((a) => a.health === 'progressing').map((a) => ({ kind: 'progress' as const, text: `${a.app} · ${a.lastOp?.status ?? '진행 중'}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
+    ...apps.filter((a) => a.health === 'degraded' || a.health === 'unhealthy').map((a) => ({ kind: 'problem' as const, text: `${a.tenant}/${a.app} · ${a.health === 'unhealthy' ? tr('오류') : tr('일부 오류')}${a.reason ? ` · ${a.reason}` : ''}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
+    ...nodes.filter((n) => n.disk && n.disk.used / n.disk.total >= 0.8).map((n) => ({ kind: 'disk' as const, text: tr('{id} 디스크 {p1}% 사용', { id: n.id, p1: Math.round((n.disk!.used / n.disk!.total) * 100) }), at: n.observedAt ?? d.asOf, link: `/servers/${n.id}` })),
+    ...nodes
+      .filter((n) => n.phase === 'unknown' || n.phase === 'problem')
+      .map((n) => {
+        const c = n.phase === 'problem' ? n.failureCauses?.[0] : undefined;
+        const more = (n.failureCauses?.length ?? 0) > 1 ? tr(' 외 {p0}건', { p0: n.failureCauses!.length - 1 }) : '';
+        return { kind: 'problem' as const, text: `${n.id} ${n.phase === 'unknown' ? tr('연락 안 됨') : tr('오류')}${c ? ` · ${causeText(c)}${more}` : ''}`, at: n.observedAt ?? d.asOf, link: (c && causeLink(c)) || `/servers/${n.id}` };
+      }),
+    ...unknownOps.map((o) => ({ kind: 'unknown-op' as const, text: tr('작업 {p0} · {action}{p2}', { p0: o.id.slice(0, 8), action: o.action, p2: o.target ? ` · ${o.target}` : '' }), at: o.submittedAt, link: `/system/ops?focus=${o.id}` })),
+    ...apps.filter((a) => a.health === 'progressing').map((a) => ({ kind: 'progress' as const, text: `${a.app} · ${a.lastOp?.status ?? tr('진행 중')}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
   ];
   return { scope: tenant ? 'tenant' : 'cluster', nodes, apps, attention, asOf: d.asOf };
 }
@@ -454,7 +507,7 @@ export const apps = async (tenant: string, signal?: AbortSignal) => {
 export async function app(tenant: string, name: string, signal?: AbortSignal): Promise<V.AppView> {
   const p = await apps(tenant, signal);
   const a = p.items.find((x) => x.app === name);
-  if (!a) throw Object.assign(new Error('이 앱이 없거나 볼 권한이 없습니다.'), { name: 'NotFound' });
+  if (!a) throw Object.assign(new Error(tr('이 앱이 없거나 볼 권한이 없습니다.')), { name: 'NotFound' });
   return a;
 }
 export const appTasks = async (tenant: string, name: string, signal?: AbortSignal) => page(await api.get<D.ListPage<D.DTask>>(`/t/${enc(tenant)}/apps/${enc(name)}/tasks`, signal), toTask);
@@ -504,12 +557,12 @@ export const uploads = async (tenant: string, signal?: AbortSignal) =>
     return { id: u.id, app: u.app, deployment: u.deployment, parts, missing: arr(u.missing) };
   });
 
-// ── 저장 경로(UI-14) · 작업 공간 서버 한도(UI-16) ──
+// ── 저장 경로(UI-14) · 테넌트 노드 한도(UI-16) ──
 // 데몬이 sfcd payload(add/set-node-storage-policy/drain/remove-node-storage, set-node-quota)를 만든다.
 export const storagePath = (node: string, id?: string) => `/nodes/${enc(node)}/storage${id ? `/${enc(id)}` : ''}`;
 export const limitPath = (t: string, node: string) => `/t/${enc(t)}/limits/${enc(node)}`;
 
-// ── 작업 공간 · 사용자 ──
+// ── 테넌트 · 사용자 ──
 export async function tenantList(signal?: AbortSignal): Promise<V.TenantAccess[]> {
   const r = await api.get<D.ListPage<D.DTenantView> | D.DTenantView[]>('/tenants', signal);
   return Array.isArray(r) ? r : arr(r.items);
@@ -540,11 +593,11 @@ export async function bridges(t: string, signal?: AbortSignal): Promise<{ items:
   }
   return { items: out, revision };
 }
-/** 다른 작업 공간이 브릿지를 받도록 연 망(bridge-inbound, 바뀌는 중 아님). 만들기 창의 잇는 망 고르기 (#728) */
+/** 다른 테넌트가 브릿지를 받도록 연 망(bridge-inbound, 바뀌는 중 아님). 만들기 창의 잇는 망 고르기 (#728) */
 export const bridgeEndpoints = async (t: string, peer: string, signal?: AbortSignal) =>
   arr((await api.get<{ tenant: string; items: { tenant: string; network: string }[] | null }>(`/t/${enc(t)}/bridge-endpoints?tenant=${enc(peer)}`, signal)).items);
 export const bridgePath = (t: string, b?: { owner: string; name: string }) => `/t/${enc(t)}/bridges${b ? `/${enc(b.owner)}/${enc(b.name)}` : ''}`;
-/** 서버 전체 한도를 정하지 않은 서버는 sfcd가 "모든 자원"(#607)을 아주 큰 값으로 보낸다. 그 값은 한도가 없다는 뜻이라 뺀다 */
+/** 노드 전체 한도를 정하지 않은 노드는 sfcd가 "모든 자원"(#607)을 아주 큰 값으로 보낸다. 그 값은 한도가 없다는 뜻이라 뺀다 */
 const UNLIMITED_CPUS = 1e6;
 const UNLIMITED_BYTES = 2 ** 50;
 export const tenantLimits = async (t: string, signal?: AbortSignal) =>
@@ -576,10 +629,10 @@ export async function myCredentials(signal?: AbortSignal): Promise<V.OwnCredenti
 }
 
 // ── 공유 자원 ──
-/** TUN 망의 서버 쌍 연결 */
+/** TUN 망의 노드 쌍 연결 */
 export const networkTunnels = async (t: string, name: string, signal?: AbortSignal) => arr((await api.get<{ items: D.DTunnelLink[] | null }>(`/t/${enc(t)}/networks/${enc(name)}/tunnels`, signal)).items);
 export const tunnelReconnectPath = (t: string, name: string) => `/t/${enc(t)}/networks/${enc(name)}/tunnels/reconnect`;
-/** 서버 화면용: 같은 동작(POST {opId}) */
+/** 노드 화면용: 같은 동작(POST {opId}) */
 export const nodeTunnelReconnectPath = (node: string, peer: string) => `/nodes/${enc(node)}/tunnels/${enc(peer)}/reconnect`;
 /** 다시 연결 진행. operation = 'op-' + opId */
 export const tunnelReconnect = (opId: string, signal?: AbortSignal) => api.get<D.DTunnelReconnect>(`/tunnel-reconnects/${enc(`op-${opId}`)}`, signal);
@@ -607,7 +660,7 @@ export const routes = async (t: string, signal?: AbortSignal) => {
   return { items: arr(r.items).map((x) => ({ ...x, ports: arr(x.ports), approvals: arr(x.approvals) })), networksRevision: r.networksRevision };
 };
 export const routePath = (t: string, r?: { sourceTenant: string; id: string }) => `/t/${enc(t)}/routes${r ? `/${enc(r.sourceTenant)}/${enc(r.id)}` : ''}`;
-/** 다른 작업 공간이 연결 받는 쪽으로 연 망. 받는 쪽 망 고르기에 쓴다 */
+/** 다른 테넌트가 연결 받는 쪽으로 연 망. 받는 쪽 망 고르기에 쓴다 */
 export const routeEndpoints = async (t: string, dest: string, signal?: AbortSignal) =>
   arr((await api.get<{ items: { tenant: string; network: string; node: string; pool: string }[] | null }>(`/t/${enc(t)}/route-endpoints?tenant=${enc(dest)}`, signal)).items);
 /** 데이터 저장소 하나의 끝점. 같은 이름이 여러 앱에 있으면 app을 함께 준다(409 ambiguous) */
@@ -619,12 +672,12 @@ export const volumeDetail = async (t: string, name: string, app: string | undefi
 };
 /** 내린 앱 저장소 보관(#920). 보관 하나의 끝점 */
 export const volumeArchivePath = (t: string, name: string, id: string) => `${volumePath(t, name)}/archives/${enc(id)}`;
-/** 옮기기 계획(UI-64). node를 주면 데몬이 지금 앱 정의에 새 서버를 적는다 */
+/** 옮기기 계획(UI-64). node를 주면 데몬이 지금 앱 정의에 새 노드를 적는다 */
 export const volumeMovePlan = async (t: string, name: string, body: { app?: string; node: string }) => {
   const p = await api.post<D.DVolumeMovePlan>(`${volumePath(t, name)}/move-plan`, body);
   return { ...p, services: arr(p.services) };
 };
-/** 보관함 하나: 작업 공간 보관함(/t/{t}/vault) 또는 클러스터 보관함(/vault, 시스템 관리자, 웹 계약 대기). root는 최상위 묶음 ID */
+/** 보관함 하나: 테넌트 보관함(/t/{t}/vault) 또는 클러스터 보관함(/vault, 시스템 관리자, 웹 계약 대기). root는 최상위 묶음 ID */
 export interface VaultScope {
   base: string;
   root: string;
@@ -703,8 +756,17 @@ export const registries = async (t: string, signal?: AbortSignal) =>
     observedAt: r.observedAt,
     limits: r.limits,
     maintenance: r.maintenance,
+    ingress: r.ingress ?? undefined,
+    ingressRevision: r.ingressRevision,
+    ingressDefaults: r.ingressDefaults,
+    ingressProblem: r.ingressProblem,
   }));
 export const registryPath = (t: string, id: string) => `/t/${enc(t)}/registries/${enc(id)}`;
+/** UI-80I 카드의 실시간 부분(route·오류·테넌트 한도·게이트웨이) */
+export const registryIngress = async (t: string, id: string, signal?: AbortSignal): Promise<D.DRegistryIngressLive> => {
+  const r = await api.get<D.DRegistryIngressLive>(`${registryPath(t, id)}/ingress`, signal);
+  return { ...r, errors: r.errors ?? [], route: r.route ? { ...r.route, listeners: r.route.listeners ?? [] } : null, limits: r.limits ?? null };
+};
 export const imageTrustPath = (t: string) => `/t/${enc(t)}/image-trust`;
 export const imageTrust = async (t: string, signal?: AbortSignal) => {
   const r = await api.get<D.DImageTrust>(imageTrustPath(t), signal);
@@ -769,7 +831,7 @@ export const appCd = async (t: string, app: string, signal?: AbortSignal) => {
   return { ...r.cd, overridePaths: arr(r.cd.overridePaths).map((p) => arr(p)) };
 };
 const pathQ = (path: string[]) => path.map((x) => `path=${encodeURIComponent(x)}`).join('&');
-/** 연결하기 전 Git 읽기 확인. 서버가 한 번 읽고 아무것도 바꾸지 않는다. */
+/** 연결하기 전 Git 읽기 확인. 노드가 한 번 읽고 아무것도 바꾸지 않는다. */
 export interface CdProbe {
   commit: string;
   size: number;
@@ -882,9 +944,14 @@ export const toStandalone = (t: string, x: D.DStandalone): V.StandaloneView => (
   observedAt: unix(x.observedAt),
   importedFrom: x.importedFrom && { ...x.importedFrom, at: unix(x.importedFrom.at) },
 });
-/** all: 다른 사람의 임시 컨테이너까지(작업 공간 관리자·시스템 관리자) */
+/** all: 다른 사람의 임시 컨테이너까지(테넌트 관리자·시스템 관리자) */
 export const standaloneList = async (t: string, all: boolean, signal?: AbortSignal) =>
   page(await api.get<D.ListPage<D.DStandalone>>(`/t/${enc(t)}/standalone${q({ all: all ? 1 : undefined })}`, signal), (x) => toStandalone(t, x));
+/** 테넌트의 모든 컨테이너: 단독 먼저, 그다음 볼 수 있는 앱의 작업 (web-api 35). all은 standaloneList와 같은 뜻 */
+export const containersAll = async (t: string, all: boolean, signal?: AbortSignal) => {
+  const r = await api.get<{ items?: D.DContainerRow[] | null; truncated?: boolean; asOf?: string }>(`/t/${enc(t)}/containers${q({ all: all ? 1 : undefined })}`, signal);
+  return { items: arr(r.items).map((x) => ({ ...x, routes: x.routes ?? 0, restarts: x.restarts ?? 0 })), truncated: !!r.truncated, asOf: r.asOf };
+};
 export const standaloneGet = async (t: string, name: string, signal?: AbortSignal) => toStandalone(t, (await api.get<{ item: D.DStandalone }>(`/t/${enc(t)}/standalone/${enc(name)}`, signal)).item);
 export async function standalonePlan(t: string, yaml: string): Promise<V.StandalonePlanView> {
   // 데몬 계약은 { yaml }만 받는다(모르는 필드는 400 bad-request). 줄 차이는 changes의 before/after로 만든다.
@@ -1077,7 +1144,7 @@ export const externalRegistryUsers = async (t: string, id: string, after?: strin
   const p = await api.get<{ items: D.DExternalRegistryUse[] | null; next?: string }>(`${externalRegistryPath(t, id)}/users${q({ after: after || undefined })}`, signal);
   return { items: arr(p.items), next: p.next || undefined };
 };
-/** 연결된 서버가 대신 로그인해 본다. 연결된 서버가 없으면 409 not-bound */
+/** 연결된 노드가 대신 로그인해 본다. 연결된 노드가 없으면 409 not-bound */
 export const testExternalRegistry = async (t: string, id: string, image?: string) => {
   const r = await api.post<D.DLoginTest>(`${externalRegistryPath(t, id)}/test`, image ? { image } : {});
   return { ...r, at: unixMs(r.at) ?? Date.now() };
@@ -1204,9 +1271,9 @@ export interface LogsSelection {
   service?: string;
   key?: string;
 }
-/** 모든 멤버 서버에 바로 보내는 요청(opId·op 없음). 다시 보내도 같은 요청이다 */
+/** 모든 멤버 노드에 바로 보내는 요청(opId·op 없음). 다시 보내도 같은 요청이다 */
 export const clearLogs = (tenant: string, s: LogsSelection) => api.post<D.DLogsClear>(`/t/${enc(tenant)}/logs/clear`, s);
-/** 서버별 보관소가 지닌 로그 목록(지워진 컨테이너 포함, 줄 내용 없음) */
+/** 노드별 보관소가 지닌 로그 목록(지워진 컨테이너 포함, 줄 내용 없음) */
 export const storedLogs = (tenant: string, s: LogsSelection & { node?: string }, signal?: AbortSignal) => api.get<D.DStoredLogs>(`/t/${enc(tenant)}/logs/stored${q({ ...s })}`, signal);
 
 // ── 이미지 올리기·레이어 보기·태그 추가 (UI-88·89) ──
@@ -1234,7 +1301,7 @@ export const autoBackup = async (signal?: AbortSignal): Promise<AutoBackupView> 
 /** 폴더 위임(file-grants)은 user ID를 받는다. 계정 이름으로 찾는다 */
 export const userIdOf = async (username: string) => {
   const u = (await users()).items.find((x) => x.username === username);
-  if (!u) throw new Error(`자동 작업 계정 ${username}을 사용자 목록에서 찾지 못했습니다.`);
+  if (!u) throw new Error(tr('자동 작업 계정 {username}을 사용자 목록에서 찾지 못했습니다.', { username }));
   return u.id;
 };
 export const putAutoBackup = (b: { enabled: boolean; at: string; keep: number; tenant: string; volume: string }) => api.put<D.DAutoBackup>('/system/auto-backup', b);
@@ -1263,7 +1330,7 @@ export const accountScope = async (u: string, signal?: AbortSignal): Promise<Acc
   const r = await api.get<AccountScope>(`/users/${enc(u)}/scope`, signal);
   return { ...r, actions: arr(r.actions) };
 };
-/** 같은 동작 목록인지(서버는 정렬해 돌려주므로 순서는 보지 않는다) */
+/** 같은 동작 목록인지(노드는 정렬해 돌려주므로 순서는 보지 않는다) */
 export const sameActions = (a: string[], b: string[]) => [...a].sort().join(',') === [...b].sort().join(',');
 export const accountScopePath = (u: string) => `/users/${enc(u)}/scope`;
 /** PATCH …/scope 본문: 읽은 범위 cur에서 actions·keyOnly로 가는 변경분. 목록 전체는 보내지 않는다.
@@ -1309,14 +1376,14 @@ export function withAutomationKey(u: D.DUserRecord, publicKey: string) {
   return { id, payload: { User: u.id, Credential: { ID: id, Method: 'private-key', PublicKey: hexBytes(publicKey) } } };
 }
 
-// ── 서버 고급 동작. 계획을 읽고 그 plan을 그대로 보낸다(바뀌면 409 plan-changed) ──
+// ── 노드 고급 동작. 계획을 읽고 그 plan을 그대로 보낸다(바뀌면 409 plan-changed) ──
 // operation은 처음엔 비워 두고, 계획이 돌려준 operation을 다시 읽을 때와 보낼 때 그대로 쓴다.
 const opQ = (operation?: string) => (operation ? `?${new URLSearchParams({ operation })}` : '');
 export const nodeDrainPlan = async (node: string, signal?: AbortSignal, operation?: string) => {
   const r = await api.get<D.DNodeDrainPlan>(`/nodes/${enc(node)}/drain-plan${opQ(operation)}`, signal);
   return { ...r, tasks: arr(r.tasks), blockers: arr(r.blockers), jobs: arr(r.jobs) };
 };
-/** operation을 빼면 이 웹에서 그 서버에 보낸 마지막 비우기(없으면 404, 데몬 #338) */
+/** operation을 빼면 이 웹에서 그 노드에 보낸 마지막 비우기(없으면 404, 데몬 #338) */
 export const nodeDrainStatus = async (node: string, operation?: string, signal?: AbortSignal) => {
   const r = await api.get<D.DNodeDrainStatus>(`/nodes/${enc(node)}/drain-status${opQ(operation)}`, signal);
   return { ...r, jobs: arr(r.jobs) };
@@ -1363,11 +1430,11 @@ export interface RaftCompactView {
   retain: number;
   /** minimal에서 남기는 건수 */
   minimal: number;
-  /** 서버마다 스냅샷 뒤 로그 건수 */
+  /** 노드마다 스냅샷 뒤 로그 건수 */
   entries: Record<string, number>;
   last?: RaftCompactRun;
 }
-/** 기능 집합(그룹 › 집합 › 버전)·서버별 알린 기능·클러스터 교집합 (UI-17) */
+/** 기능 집합(그룹 › 집합 › 버전)·노드별 알린 기능·클러스터 교집합 (UI-17) */
 export const clusterFeatures = (signal?: AbortSignal) => api.get<D.DClusterFeatures>('/cluster/features', signal);
 export const raftCompact = (signal?: AbortSignal) => api.get<RaftCompactView>('/raft/compact', signal);
 /** 압축 미리보기 (데몬 #387). 수락 때 sfcd가 다시 검사한다 */
@@ -1412,7 +1479,7 @@ export const opActions = async (signal?: AbortSignal) => arr((await api.get<{ it
 export const opActionBase = (action: string, payload: unknown) => api.post<D.DOpBase>(`/ops/actions/${enc(action)}/base`, { payload });
 export const opGet = async (id: string, signal?: AbortSignal) => toOp((await api.get<{ op: D.DOp }>(`/ops/${enc(id)}`, signal)).op);
 
-/** 망 관리 DNS가 답하는 이름과 서버별 반영 상태 (docs/reference/web-api/50-network-dns-names.md) */
+/** 망 관리 DNS가 답하는 이름과 노드별 반영 상태 (docs/reference/web-api/50-network-dns-names.md) */
 export interface NetworkDnsNames {
   managed: boolean;
   enabled: boolean;
@@ -1428,5 +1495,5 @@ export const dnsRecordsPath = (t: string, name: string) => `/t/${enc(t)}/network
 export const networkDnsNames = (t: string, name: string, signal?: AbortSignal) =>
   api.get<NetworkDnsNames>(`/t/${enc(t)}/networks/${enc(name)}/dns/names`, signal).then((r) => ({ ...r, names: arr(r.names), records: arr(r.records), servers: arr(r.servers).map((x) => ({ ...x, resolvers: arr(x.resolvers) })) }));
 
-/** 작업 공간 하나 (GET /tenants/{t}): 실시간 반영이 바뀐 작업 공간만 다시 읽을 때 */
+/** 테넌트 하나 (GET /tenants/{t}): 실시간 반영이 바뀐 테넌트만 다시 읽을 때 */
 export const tenantOne = (t: string, signal?: AbortSignal) => api.get<V.TenantAccess>(`/tenants/${enc(t)}`, signal);

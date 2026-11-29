@@ -196,4 +196,15 @@ func (p Policy) builtinInitialRecord(s state.State, r credentials.InitialRequest
 }
 
 // credentialsBook is the CredentialsKey book (books.go).
-var credentialsBook = Book{Key: CredentialsKey, Reduce: Policy.reduceCredentialStore}
+var credentialsBook = Book{
+	Key:         CredentialsKey,
+	AdmitReport: Policy.admitCredentialsReport,
+	ReportOnly:  true,
+	Reduce:      Policy.reduceCredentialStore,
+}
+
+// admitCredentialsReport admits a node report on CredentialsKey before it is proposed.
+func (p Policy) admitCredentialsReport(s state.State, cmd state.Command) error {
+	_, err := p.credentialStoreReport(s, cmd)
+	return err
+}

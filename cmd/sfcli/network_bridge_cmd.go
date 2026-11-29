@@ -130,7 +130,7 @@ func networkBridgeCreateCommand(g *globals) *cli.Command {
 		Args:  "NAME --network NET --to [TENANT/]NET",
 		Short: "Bridge one of your networks to another network",
 		Long: `Create a virtual bridge named NAME between your network --network and
---to: every member server of one reaches every member server of the other.
+--to: every member node of one reaches every member node of the other.
 Two networks of your tenant are linked at once. Another tenant's network
 must take bridges (its bridge-inbound option), and its manager approves
 with 'sfcli network bridge approve'. Two networks whose addresses overlap
@@ -270,7 +270,7 @@ func networkBridgeSelectCommand(g *globals, verb, short string) *cli.Command {
 			}
 			impact := fmt.Sprintf("Bridge %s/%s: %s <-> %s, %s.", owner, name, found.A, found.B, found.State)
 			if verb == "close" {
-				impact += " Its servers stop reaching each other."
+				impact += " Its nodes stop reaching each other."
 			}
 			summary := fmt.Sprintf("network bridge %s %s/%s", verb, owner, name)
 			q := control.BridgeSelection{Tenant: tenant, Owner: owner, ID: name}

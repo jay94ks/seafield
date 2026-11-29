@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -15,7 +16,7 @@ import (
 
 // EventsMethod reads one page of the event log. A tenant's events need
 // Read in it; the cluster-wide log (no tenant) needs ManageCluster.
-var EventsMethod = define(Method[eventlog.Query, eventlog.Page]{Name: "events"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q eventlog.Query) (eventlog.Page, string) {
+var _ = define(api.EventsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q eventlog.Query) (eventlog.Page, string) {
 	c, issuer, ok := s.accountCatalog(view, session)
 	action := access.Read
 	if q.Tenant == "" {
@@ -45,7 +46,7 @@ func (s Service) eventQuery(ctx context.Context, view cluster.View, session acce
 }
 
 func (c Client) EventsPage(ctx context.Context, peer sfcp.Peer, session access.Session, q eventlog.Query) (eventlog.Page, error) {
-	p, err := call(ctx, c, peer, session, EventsMethod, q)
+	p, err := call(ctx, c, peer, session, api.EventsMethod, q)
 	if err != nil {
 		return eventlog.Page{}, err
 	}

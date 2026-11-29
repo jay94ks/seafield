@@ -30,12 +30,12 @@ export function startSteps(v: Pick<DashboardView, 'nodes' | 'apps'>, f: Facts): 
   const ready = v.nodes.filter((n) => n.phase === 'ready');
   const voters = v.nodes.filter((n) => n.voter).length;
   return [
-    { done: ready.length > 0, title: `서버 ${v.nodes.length}대 · 투표 서버 ${voters}`, sub: ready.length ? '클러스터가 준비됐습니다' : '준비된 서버가 아직 없습니다', to: '/servers', action: '서버' },
+    { done: ready.length > 0, title: `노드 ${v.nodes.length}대 · 투표 노드 ${voters}`, sub: ready.length ? '클러스터가 준비됐습니다' : '준비된 노드가 아직 없습니다', to: '/servers', action: '노드' },
     { done: !!f.key, title: '관리자 키 등록', sub: f.key ?? '이 브라우저에 키를 만들어 내 계정에 등록', to: '/account', action: '키 만들기' },
-    { done: (f.tenants ?? 0) > 0, title: '작업 공간 만들기', sub: '앱·망·데이터 저장소를 묶는 단위', to: '/system/tenants?new=1', action: '만들기' },
+    { done: (f.tenants ?? 0) > 0, title: '테넌트 만들기', sub: '앱·망·데이터 저장소를 묶는 단위', to: '/system/tenants?new=1', action: '만들기' },
     { done: (f.networks ?? 0) > 0, title: '망 만들기', sub: '앱이 서로를 이름으로 찾는 망', to: '/shared/networks', action: '망' },
     { done: v.apps.length > 0, title: '첫 앱 배포', sub: 'app.yaml 올리기 또는 폼', to: '/deploy/new', action: '배포' },
-    { done: (f.hosts ?? 0) > 0, title: '외부 접속 열기', sub: '도메인 연결 · 인증서 · 경로', to: '/shared/ingress', action: '외부 접속' },
+    { done: (f.hosts ?? 0) > 0, title: '인그레스 열기', sub: '도메인 연결 · 인증서 · 경로', to: '/shared/ingress', action: '인그레스' },
   ];
 }
 
@@ -114,7 +114,7 @@ export function StartCard({ v }: { v: DashboardView }) {
           </div>
         ))}
       </div>
-      <span className="small muted">시스템 관리자에게만 보이고, 끝나거나 숨기면 대시보드에서 사라집니다(내 계정 › 화면 설정에서 다시 켬). 사용자 초대는 작업 공간을 만든 뒤 권합니다.</span>
+      <span className="small muted">시스템 관리자에게만 보이고, 끝나거나 숨기면 대시보드에서 사라집니다(내 계정 › 화면 설정에서 다시 켬). 사용자 초대는 테넌트를 만든 뒤 권합니다.</span>
     </section>
   );
 }

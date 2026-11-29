@@ -150,7 +150,7 @@ func verifyReverseMoveTarget(t *testing.T, ctx context.Context, originalSource, 
 		t.Fatal("reverse recovery lost original manifest")
 	}
 	reverseReceive.Manifest = *completedMove.Manifest
-	receiveRow, err := originalSource.backupArtifacts.journal.Read(moveReceiveKey(reverseReceive))
+	receiveRow, err := originalSource.volume.backups.journal.Read(moveReceiveKey(reverseReceive))
 	if err != nil || receiveRow.State.Pending != nil || receiveRow.State.LastID != 2 || receiveRow.State.Applied.Present || receiveRow.State.Desired.Present || len(receiveRow.Consumers) != 0 {
 		t.Fatal("reverse recovery replaced original receive Apply/Remove", err)
 	}
@@ -216,7 +216,7 @@ func verifyReverseMoveTarget(t *testing.T, ctx context.Context, originalSource, 
 			_, move, ok := v.Move(selected)
 			if i == 1 && ok && move.SourceDeletion != nil && move.SourceDeletion.Gone == nil {
 				firstTarget.mu.RLock()
-				cause := firstTarget.volumeBackupError
+				cause := firstTarget.volume.backupError
 				firstTarget.mu.RUnlock()
 				if cause != nil && cause.Error() != lastDeleteError {
 					lastDeleteError = cause.Error()

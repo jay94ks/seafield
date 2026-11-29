@@ -6,9 +6,13 @@ import (
 	"crypto/ed25519"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
@@ -261,4 +265,75 @@ func TestClusterAppRunsOnOneServerInTheCluster(t *testing.T) {
 	systemReport(t, f, f.node, "node-a", "use", false, networks().Revision(), nil, state.Applied)
 	runReport(t, f, b, "node-b", networks().Revision(), state.Applied)
 	routesTo("node-b")
+}
+
+// A member that stops taking work (isolation) drains itself while another
+// server still uses the network: nothing else would close it, and its
+// isolation waits for that closure (jay3, 2026-11-28).
+func TestIsolatingMemberDrainsTheUsedSystemNetwork(t *testing.T) {
+	f, b, _ := managedDNSProjectionFixture(t)
+	networks := func() tenancy.Networks {
+		r, err := f.p.Resources(f.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Networks
+	}
+	systemReport(t, f, f.node, "node-a", "use", true, networks().Revision(), nil, state.Applied)
+	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.Applied)
+	member := func(node string) tenancy.Network {
+		for _, m := range networks().SystemMembers() {
+			if m.Node == node {
+				return m
+			}
+		}
+		t.Fatal("no member", node)
+		return tenancy.Network{}
+	}
+	// The installed configuration is injected as the committed members
+	// checkpoint; the isolation itself goes through the admin request.
+	isolate := func(node, operation string) {
+		t.Helper()
+		d, err := f.p.Members(f.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Runtime == nil {
+			c := lifecycle.Configuration{Index: 20}
+			for _, e := range d.Entries {
+				if membership.FullMember(e) {
+					key, _ := identity.ParseKey(e.CurrentPeer().Key)
+					c.Members = append(c.Members, lifecycle.Member{ID: e.Peer.ID, Key: key, Voter: e.Peer.Voter})
+				}
+			}
+			slices.SortFunc(c.Members, func(a, b lifecycle.Member) int { return strings.Compare(a.ID, b.ID) })
+			if d, err = d.InstallConfiguration(c); err != nil {
+				t.Fatal("install", err)
+			}
+			writes, code := f.p.memberCheckpoint(f.s, d)
+			if code != state.Applied {
+				t.Fatal(code)
+			}
+			var result state.Result
+			if f.s, result, err = state.ApplyReduced(f.s, f.s.Index()+1, state.Command{Kind: state.Module, Actor: "anchor", Epoch: f.s.ModuleEpoch(), RequestID: "install-" + operation, Key: MembersKey, Expected: f.s.Object(MembersKey).Revision, Value: "fixture"}, nil, func(state.State, state.Command) (map[string][]byte, state.Code) { return writes, state.Applied }); err != nil || result.Code != state.Applied {
+				t.Fatal(result, err)
+			}
+		}
+		d, _ = f.p.Members(f.s)
+		topology, _ := d.Topology()
+		n, _ := topology.Node(node)
+		f.apply(operation, "isolate-node", n.Revision, NodeLifecycleChange{ID: node, Operation: operation, Epoch: topology.Epoch()}, state.Applied)
+		if _, err = f.p.workNodeOwner(f.s, node); err == nil {
+			t.Fatal("isolating node still takes work")
+		}
+	}
+	// (A work server keeps it while node-a uses it: the test above. The
+	// same refused report would replay its receipt, so it is not sent here.)
+	// the server that uses it does not drain it
+	systemReport(t, f, f.node, "node-a", "drain", false, member("node-a").Revision, nil, state.ConditionFailed)
+	isolate("node-b", "isolate-member")
+	systemReport(t, f, b, "node-b", "drain", false, member("node-b").Revision, nil, state.Applied)
+	if !member("node-b").Draining || member("node-a").Draining {
+		t.Fatal("drained the wrong member")
+	}
 }

@@ -71,7 +71,7 @@ func TestBuiltinSecretWriteOnSingleVoter(t *testing.T) {
 	defer mesh.Close()
 	user := userauth.Client{Mesh: mesh, Self: proof, Cluster: clusterID, Peers: []sfcp.Peer{peer}}
 	enrolled, err := user.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-builtin", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}, admin.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := user.Login(ctx, peer, "admin", admin.Private)

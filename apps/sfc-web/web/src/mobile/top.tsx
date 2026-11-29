@@ -9,10 +9,10 @@ export interface MobileTop {
   sub?: ReactNode;
   /** 왼쪽: 기본은 하위 화면이면 ‹ 뒤로 */
   left?: ReactNode;
-  /** 오른쪽: 기본은 탭 첫 화면이면 작업 공간·계정, 하위 화면이면 ⋯(menu가 있을 때) */
+  /** 오른쪽: 기본은 탭 첫 화면이면 테넌트·계정, 하위 화면이면 ⋯(menu가 있을 때) */
   right?: ReactNode;
   menu?: ActionItem[];
-  /** 아래 탭 첫 화면처럼 작업 공간·계정을 보인다 */
+  /** 아래 탭 첫 화면처럼 테넌트·계정을 보인다 */
   root?: boolean;
   /** 위쪽 막대에 붙는 가로 탭 */
   tabs?: ReactNode;
@@ -59,18 +59,18 @@ const TITLES: [RegExp, string][] = [
   [/^\/more\/shared/, '공유 자원'],
   [/^\/account/, '내 계정'],
   [/^\/servers\/consensus/, '합의'],
-  [/^\/servers/, '서버'],
+  [/^\/servers/, '노드'],
   [/^\/deploy\/new/, '새 앱 배포'],
   [/^\/deploy\/archived/, '보관된 앱'],
   [/^\/deploy/, '배포된 앱'],
   [/^\/standalone/, '단독 컨테이너'],
   [/^\/images/, '이미지 관리'],
   [/^\/shared\/networks/, '망 · 연결'],
-  [/^\/shared\/ingress/, '외부 접속'],
+  [/^\/shared\/ingress/, '인그레스'],
   [/^\/shared\/volumes/, '데이터 저장소'],
   [/^\/shared\/vault/, '비밀값 보관함'],
   [/^\/shared\/lifecycle/, '상태 검사'],
-  [/^\/system\/tenants/, '작업 공간'],
+  [/^\/system\/tenants/, '테넌트'],
   [/^\/system\/domains/, '외부 도메인'],
   [/^\/system\/users/, '사용자'],
   [/^\/system\/ops/, '작업 기록'],
@@ -96,7 +96,7 @@ export function parentOf(path: string): string {
 
 /**
  * 휴대폰에서 보기만 하는 화면 (UI-M1 ④, 계획 문서 '보기만 + 넓은 화면에서 열기').
- * 편집기·마법사·설정·공유 자원·이미지·단독 컨테이너·사용자·작업 공간이다.
+ * 편집기·마법사·설정·공유 자원·이미지·단독 컨테이너·사용자·테넌트다.
  */
 const WIDE_ONLY: RegExp[] = [
   /^\/deploy\/new/,

@@ -252,7 +252,7 @@ func (c *fakeConn) RegistryMaintenanceStatus(ctx context.Context, tenant, operat
 
 // maintenanceSummary: registry list's Maintenance.
 func (w *world) maintenanceSummary(tenant, id string) *control.RegistryMaintenanceSummary {
-	return (control.RegistryMaintenanceJobs{Records: w.maint().jobs}).Summary(tenant, id)
+	return control.RegistryMaintenanceSummaryOf(control.RegistryMaintenanceJobs{Records: w.maint().jobs}, tenant, id)
 }
 
 // --- registry-catalog ---

@@ -2,7 +2,7 @@
 
 // 비밀번호 묶음 승인 (UI-72, 데몬 #64·#66·#67, 캔버스 Vault '묶음 승인' 카드 · VaultIx '승인 · 승인 회수').
 // 비밀번호는 입력 칸에만 있다가 보낼 때 꺼내고 바로 비운다. 어디에도 저장하지 않는다.
-// 승인 서버로 한 번 지나가는 일은 웹 서버가 한다(SecretInput approve). 권한·비밀번호 판단은 sfcd 몫이다.
+// 승인 노드로 한 번 지나가는 일은 웹 서버가 한다(SecretInput approve). 권한·비밀번호 판단은 sfcd 몫이다.
 import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, api, enc } from '../api/client';
 import { apps as fetchApps, buildApprovePath, cdApprovals, externalBindApprovePath, cdApprovalsPath, deployApprovePath, grantedApprovals, pendingApprovals, toOp } from '../api/endpoints';
@@ -20,10 +20,10 @@ export const ageText = (s?: number) => (!s ? '제한 없음' : s % DAY === 0 ? `
 
 const ERR: Record<string, string> = {
   'approval-denied': '비밀번호가 맞지 않거나 이 묶음을 승인할 권한이 없습니다.',
-  'approval-unknown': '승인 서버의 답을 받지 못했습니다. 비밀번호를 다시 넣어 보내 주세요.',
+  'approval-unknown': '승인 노드의 답을 받지 못했습니다. 비밀번호를 다시 넣어 보내 주세요.',
   'not-required': '이 묶음은 더 이상 승인을 기다리지 않습니다.',
   'already-approved': '이미 승인되었습니다.',
-  'no-approver': '지금 이 묶음을 승인할 서버가 없습니다. 잠시 뒤 다시 해 주세요.',
+  'no-approver': '지금 이 묶음을 승인할 노드가 없습니다. 잠시 뒤 다시 해 주세요.',
 };
 function ApprovalErr({ e }: { e: unknown }) {
   if (e === undefined) return null;
@@ -86,7 +86,7 @@ const groupName = (a: GroupApproval, tenant: string) => (a.realm && a.realm !== 
  */
 export function ApprovalPrompt({ tenant, op, onOp, kind = 'deploy', source = '' }: { tenant: string; op: OpView; onOp: (op: OpView) => void; kind?: 'deploy' | 'build' | 'registry-bind' | 'standalone'; source?: string }) {
   // 단독 컨테이너 up도 배포 승인 끝점을 쓴다(승인 목록의 kind = standalone)
-  const what = kind === 'build' ? '빌드' : kind === 'registry-bind' ? '서버 연결' : kind === 'standalone' ? '실행' : '배포';
+  const what = kind === 'build' ? '빌드' : kind === 'registry-bind' ? '노드 연결' : kind === 'standalone' ? '실행' : '배포';
   const path = (t: string, id: string) => (kind === 'build' ? buildApprovePath(t, id) : kind === 'registry-bind' ? externalBindApprovePath(t, source, id) : deployApprovePath(t, id));
   if (op.errorCode !== 'approval-required' || !op.approvals?.length) return null;
   const reload = async () => {
@@ -97,7 +97,7 @@ export function ApprovalPrompt({ tenant, op, onOp, kind = 'deploy', source = '' 
     <div className="note wa col" style={{ gap: 12 }}>
       <b>비밀번호 승인이 필요합니다</b>
       <span className="small">
-        이 {what}{kind === 'registry-bind' || kind === 'standalone' ? '은' : '는'} 비밀번호로 보호된 묶음을 씁니다. 묶음마다 비밀번호를 넣어 승인하면 이어서 {kind === 'registry-bind' ? '연결' : what}합니다. 비밀번호는 승인 서버로 한 번 지나가고 어디에도 남지 않습니다.
+        이 {what}{kind === 'registry-bind' || kind === 'standalone' ? '은' : '는'} 비밀번호로 보호된 묶음을 씁니다. 묶음마다 비밀번호를 넣어 승인하면 이어서 {kind === 'registry-bind' ? '연결' : what}합니다. 비밀번호는 승인 노드로 한 번 지나가고 어디에도 남지 않습니다.
       </span>
       {op.approvals.map((a) =>
         a.state === 'approved' ? (
@@ -146,7 +146,7 @@ export function ApprovalCard({ tenant, items, canDeploy, onApproved }: { tenant:
   const pend = usePoll((s) => pendingApprovals(tenant, s), [tenant]);
   const cd = usePoll((s) => cdWaits(tenant, s), [tenant]);
   const age = (group: string) => ageText(items.find((v) => v.kind === 'group' && v.id === group)?.maxApprovalAge);
-  const off = canDeploy ? undefined : '이 작업 공간의 배포 권한이 필요합니다';
+  const off = canDeploy ? undefined : '이 테넌트의 배포 권한이 필요합니다';
   const refresh = () => {
     void pend.refresh();
     void cd.refresh();
@@ -175,7 +175,7 @@ export function ApprovalCard({ tenant, items, canDeploy, onApproved }: { tenant:
                   const path = a.kind === 'build' ? buildApprovePath(tenant, a.opId) : a.kind === 'registry-bind' ? externalBindApprovePath(tenant, a.source ?? '', a.opId) : deployApprovePath(tenant, a.opId);
                   const r = await api.post<{ op: DOp }>(path, { realm: a.realm, group: a.group, password });
                   const op = toOp(r.op);
-                  const what = a.kind === 'build' ? `${a.context} 빌드` : a.kind === 'registry-bind' ? `${a.source} 서버 연결` : a.kind === 'standalone' ? `${a.standalone} 실행` : `${a.app} 배포`;
+                  const what = a.kind === 'build' ? `${a.context} 빌드` : a.kind === 'registry-bind' ? `${a.source} 노드 연결` : a.kind === 'standalone' ? `${a.standalone} 실행` : `${a.app} 배포`;
                   if (op.state === 'failed' && op.errorCode === 'approval-rejected') return done(`승인이 늦어 ${what}이 거절됐습니다. 다시 시작해 주세요.`);
                   done(
                     op.state === 'applied'
@@ -196,7 +196,7 @@ export function ApprovalCard({ tenant, items, canDeploy, onApproved }: { tenant:
                   </>
                 ) : a.kind === 'registry-bind' ? (
                   <>
-                    외부 저장소 <b>{a.source}</b>를 서버 {a.node}에 연결하려면 로그인 정보가 든 묶음 <b>{groupName(a, tenant)}</b> 승인이 필요합니다.
+                    외부 저장소 <b>{a.source}</b>를 노드 {a.node}에 연결하려면 로그인 정보가 든 묶음 <b>{groupName(a, tenant)}</b> 승인이 필요합니다.
                   </>
                 ) : a.kind === 'standalone' ? (
                   <>
@@ -267,7 +267,7 @@ export function GrantedCard({ tenant, reload }: { tenant: string; reload: number
                     {g.standalone ? `${g.standalone} (단독 컨테이너)` : (g.app ?? g.purpose ?? '—')}
                     {g.deployment ? <span className="muted"> ({g.deployment})</span> : null}
                     {g.services.length > 0 && <span className="small muted"> · {g.services.join(', ')}</span>}
-                    {g.nodes.length > 0 && <div className="small muted">서버 {g.nodes.join(', ')}</div>}
+                    {g.nodes.length > 0 && <div className="small muted">노드 {g.nodes.join(', ')}</div>}
                   </td>
                   <td>
                     <span className="small">{fmtTime(g.approvedAt)}</span>

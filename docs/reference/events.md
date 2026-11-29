@@ -78,7 +78,7 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 | `event-source-gap` | Docker stream 중단·신원/보존 누락, committed outbox/snapshot 누락, SDK 관측 유실 등. 완전한 이력 대신 명시 누락 처리 |
 | `cert-expiring`, `cert-expired`, `ingress-certificate-missing` | 현재 host/route 인증서의 만료 임박·만료·공급 실패. 개인키 없이 지문/host 범위와 필요한 잔여 초를 관측 |
 | `cluster-firewall-changed` | [클러스터 방화벽](node-firewall.md#클러스터-방화벽) 변경(scope `cluster`). Actor·Operation·revision 전후·Reason에 변경 요약, OperatorReason에 변경 사유 |
-| `node-firewall-changed`, `node-firewall-failed` | 대상 서버가 적용한(또는 적용하지 못한) [방화벽](node-firewall.md) 변경. Actor·Operation·revision 전후(FromVersion/ToVersion)·Reason에 변경 요약 |
+| `node-firewall-changed`, `node-firewall-failed` | 대상 노드가 적용한(또는 적용하지 못한) [방화벽](node-firewall.md) 변경. Actor·Operation·revision 전후(FromVersion/ToVersion)·Reason에 변경 요약 |
 | `ingress-blocked`, `ingress-unblocked` | 원 사용자 block/extend/unblock의 확정 전이. 실제 owner 설치 완료와 구분 |
 | `ingress-backends-empty`, `ingress-backends-restored`, `ingress-listener-down`, `ingress-listener-up`, `ingress-source-rejected-spike` | 실제 backend health/listener 수명 및 source gate의 유한 계수. [Ingress 종류·scope·기준](ingress-management.md#이벤트) |
 

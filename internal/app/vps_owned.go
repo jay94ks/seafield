@@ -4,9 +4,8 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"net/netip"
 	"time"
 
@@ -53,7 +52,7 @@ func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Tim
 	if err != nil {
 		return err
 	}
-	accounts, err := r.controlPolicy.VPS(v.State)
+	accounts, err := r.controlPolicy.VPSAccounts(v.State)
 	if err != nil {
 		return err
 	}
@@ -77,7 +76,7 @@ func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Tim
 		if server.PublicIP == "" {
 			report, err := r.checkOwnedVPS(ctx, account, members, server)
 			if err != nil {
-				log.Printf("owned-vps: check of %s failed: %s", server.Name, vpsLogCause(err))
+				logsub.Warnf(logsub.Members, "owned-vps: check of %s failed: %s", server.Name, vpsLogCause(err))
 				continue
 			}
 			return r.reportOwnedVPS(ctx, v.State, report)
@@ -102,12 +101,12 @@ func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Tim
 		if !entered {
 			// The account key must be on the VM before the first SSH.
 			if err := r.attachOwnedSSHKey(ctx, account, server); err != nil {
-				log.Printf("owned-vps: ssh key for %s failed: %s", server.Name, vpsLogCause(err))
+				logsub.Warnf(logsub.Members, "owned-vps: ssh key for %s failed: %s", server.Name, vpsLogCause(err))
 				return nil
 			}
 		}
 		if err := r.vpsSSHStep(ctx, v, account, t, entered, hostKeys); err != nil {
-			log.Printf("owned-vps: ssh install of %s failed: %v", server.Name, err)
+			logsub.Warnf(logsub.Members, "owned-vps: ssh install of %s failed: %v", server.Name, err)
 		}
 		return nil
 	}
@@ -193,17 +192,11 @@ func (r *Runtime) reportOwnedVPS(ctx context.Context, s state.State, report cont
 	now := time.Now().Unix()
 	report.Schema, report.Cluster, report.Reporter = 1, r.controlPolicy.Cluster, r.commandIdentity().Public
 	report.RootRevision, report.Epoch, report.At = s.Object(control.OwnedVPSKey).Revision, s.ModuleEpoch(), uint64(now)
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.OwnedVPSReportBytes(report))
+	report.Signature = r.sign(control.OwnedVPSReportBytes(report))
 	raw, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
-	reply, err := r.appCall(ctx, "owned-vps-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return access.ErrConflict
-	}
-	return nil
+	_, err = r.reportRaw(ctx, "owned-vps-report", raw, access.ErrConflict)
+	return err
 }

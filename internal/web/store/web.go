@@ -462,13 +462,18 @@ func (s *Store) PutAutoBackup(v *AutoBackup) error {
 // file. sfcd decides what the account may do (put-user keys,
 // set-account-scope, memberships).
 type Automation struct {
-	Username    string           `json:"username"`
-	UserID      string           `json:"userId,omitempty"` // from the last successful login
-	PublicKey   string           `json:"publicKey"`        // hex, 32 bytes
-	CreatedByID string           `json:"createdById"`
-	CreatedBy   string           `json:"createdBy"`
-	CreatedAt   time.Time        `json:"createdAt"`
-	LastCheck   *AutomationCheck `json:"lastCheck,omitempty"`
+	Username  string `json:"username"`
+	UserID    string `json:"userId,omitempty"` // from the last successful login
+	PublicKey string `json:"publicKey"`        // hex, 32 bytes
+	// BorrowPublicKey is the account's second key, registered with an
+	// explicit action list holding only borrow-provider-key: the web
+	// borrows DNS and ACME keys with it (devel/design/provider-accounts.md
+	// §4). Its private half is the sealed file automation-borrow-key.
+	BorrowPublicKey string           `json:"borrowPublicKey,omitempty"`
+	CreatedByID     string           `json:"createdById"`
+	CreatedBy       string           `json:"createdBy"`
+	CreatedAt       time.Time        `json:"createdAt"`
+	LastCheck       *AutomationCheck `json:"lastCheck,omitempty"`
 }
 
 // AutomationCheck is the last login of the automation account.
@@ -505,4 +510,48 @@ func (s *Store) PutAutomation(v *Automation) error {
 		}
 		return putJSON(tx.Bucket(bucketSettings), keyAutomation, v)
 	})
+}
+
+// ClusterName is the cluster's display name, a web-only label (sfcd never
+// sees it). Revision counts the changes; an empty name shows the cluster
+// ID instead.
+type ClusterName struct {
+	DisplayName string    `json:"displayName,omitempty"`
+	Revision    uint64    `json:"revision"`
+	UpdatedBy   string    `json:"updatedBy,omitempty"`
+	UpdatedAt   time.Time `json:"updatedAt,omitzero"`
+}
+
+var keyClusterName = []byte("cluster-name")
+
+// GetClusterName returns the stored display name (zero when never set).
+func (s *Store) GetClusterName() (ClusterName, error) {
+	var out ClusterName
+	err := s.db.View(func(tx *bolt.Tx) error {
+		err := getJSON(tx.Bucket(bucketSettings), keyClusterName, &out)
+		if err == ErrNotFound {
+			return nil
+		}
+		return err
+	})
+	return out, err
+}
+
+// PutClusterName sets the display name when the stored revision is
+// expected (ErrConflict otherwise) and returns the stored row.
+func (s *Store) PutClusterName(name string, expected uint64, by string, at time.Time) (out ClusterName, err error) {
+	defer func() { s.changed(err, Change{Kind: "cluster-name", Everyone: true}) }()
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		var cur ClusterName
+		if err := getJSON(b, keyClusterName, &cur); err != nil && err != ErrNotFound {
+			return err
+		}
+		if cur.Revision != expected {
+			return ErrConflict
+		}
+		out = ClusterName{DisplayName: name, Revision: cur.Revision + 1, UpdatedBy: by, UpdatedAt: at}
+		return putJSON(b, keyClusterName, out)
+	})
+	return out, err
 }

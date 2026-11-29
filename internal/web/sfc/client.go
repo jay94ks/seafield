@@ -4,6 +4,7 @@ package sfc
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 
 	"github.com/jay94ks/seafield/internal/certstore"
@@ -11,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/servicecall"
+	"github.com/jay94ks/seafield/internal/upstreamlog"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/vps"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
@@ -148,14 +150,14 @@ type Conn interface {
 	Volumes(ctx context.Context, tenant, after string) (Page[VolumeView], error)
 	// VolumeBackups: `volume-backups` in sfcd's shape (control.VolumeBackupView
 	// rows). The screen rows are built by internal/web/server.
-	VolumeBackups(ctx context.Context, tenant, after string) (userauth.VolumeBackupsPage, error)
+	VolumeBackups(ctx context.Context, tenant, after string) (api.VolumeBackupsPage, error)
 	// VolumeRestores: `volume-restores` (control.VolumeRestoreView rows).
-	VolumeRestores(ctx context.Context, tenant, after string) (userauth.VolumeRestoresPage, error)
+	VolumeRestores(ctx context.Context, tenant, after string) (api.VolumeRestoresPage, error)
 	// VolumeArchives: `volume-archives` — archive rows and the public
 	// recipient keys new packages are sealed to (userauth.VolumeArchivesPage).
-	VolumeArchives(ctx context.Context, tenant, after string) (userauth.VolumeArchivesPage, error)
+	VolumeArchives(ctx context.Context, tenant, after string) (api.VolumeArchivesPage, error)
 	// VolumeBackupSource: `volume-backup-source` for an app volume (TM Volumes).
-	VolumeBackupSource(ctx context.Context, tenant string, q control.VolumeSelector) (userauth.VolumeBackupSourceReply, error)
+	VolumeBackupSource(ctx context.Context, tenant string, q control.VolumeSelector) (api.VolumeBackupSourceReply, error)
 	// Vault: one sfcd `vault` page (control.VaultView rows — an Object or a
 	// Write — in ID order; Revision = RootRevision, Collection =
 	// TreeRevision, ApprovalRevision). The screen rows (paths, the root's
@@ -163,27 +165,24 @@ type Conn interface {
 	Vault(ctx context.Context, tenant, after string) (Page[control.VaultView], error)
 	VaultWriter
 	VaultApprover
-	Lifecycles(ctx context.Context, tenant, after string) (userauth.LifecyclesPage, error)
+	Lifecycles(ctx context.Context, tenant, after string) (api.LifecyclesPage, error)
 	// REQ-39/40 in the real shape (docs/reference/lifecycle-sources.md,
 	// ManageServices): the original nonzero upload ID is the caller's and
 	// is kept across retries; node "" lets sfcd pick (keep the reply Node
-	// for later ZIPs, the root and recover). Stage the lock's module ZIPs
-	// first, then the source. Diagnostics (no fact) or one Source/Module
+	// for the root and recover). Diagnostics (no fact) or one Source
 	// fact; Source goes into put-lifecycle-script as is. Recover returns
 	// only the original fact. LifecycleSourcePage is one page; the package
 	// function ReadLifecycleSource(ctx, c, …) reads all pages and checks them.
-	LifecycleSourceStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, source []byte) (userauth.LifecycleStageResult, error)
-	LifecycleModuleStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, module checker.ModuleArchive) (userauth.LifecycleStageResult, error)
-	LifecycleSourceRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte) (userauth.LifecycleStageResult, error)
-	LifecycleModuleRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, pin checker.ModulePin) (userauth.LifecycleStageResult, error)
+	LifecycleSourceStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, source []byte) (api.LifecycleStageResult, error)
+	LifecycleSourceRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte) (api.LifecycleStageResult, error)
 	LifecycleSourcePage(ctx context.Context, tenant string, q control.LifecycleSourceQuery) (checker.SourcePage, error)
-	Registries(ctx context.Context, tenant, after string) (userauth.RegistriesPage, error)
+	Registries(ctx context.Context, tenant, after string) (api.RegistriesPage, error)
 	// RegistryCredential: `registry-credential` (pull needs Deploy or
 	// ManageRegistry, push ManageRegistry on the registry's node): a
 	// login for an enabled, running registry. The real adapter checks the
 	// grant (issuer, audience, scope, session) as `sfcli registry
 	// credential` does.
-	RegistryCredential(ctx context.Context, tenant string, q RegistryCredentialRequest) (userauth.RegistryCredential, error)
+	RegistryCredential(ctx context.Context, tenant string, q RegistryCredentialRequest) (api.RegistryCredential, error)
 
 	// --- apps ---
 
@@ -303,6 +302,30 @@ type Conn interface {
 	// cluster firewall every managed server applies under its own; changes
 	// are the signed action set-cluster-firewall (revision + delta).
 	ClusterFirewall(ctx context.Context) (control.ClusterFirewallView, error)
+	// DNSUpstreams: `dns-upstreams`. One upstream DNS level (the cluster,
+	// a tenant, or an app of a tenant) with what it inherits and the
+	// effective list; Editable is sfcd's answer. Changes are the signed
+	// action configure-dns-upstreams (revision + delta).
+	DNSUpstreams(ctx context.Context, q control.DNSUpstreamsQuery) (control.DNSUpstreamsView, error)
+	// DNSUpstreamStatus: `dns-upstream-status`. What each node's containers
+	// last saw from their upstream DNS servers (node memory, not Raft).
+	// Tenant "" is the cluster view (every tenant and the cluster apps).
+	DNSUpstreamStatus(ctx context.Context, q api.DNSUpstreamStatusQuery) (api.DNSUpstreamStatusReply, error)
+	// DNSUpstreamFailures: `dns-upstream-failures`. A newest-first page of
+	// the nodes' upstream DNS failure records with counts per kind.
+	DNSUpstreamFailures(ctx context.Context, q api.DNSUpstreamFailuresQuery) (upstreamlog.Page, error)
+	// Egress: `egress`. The cluster's or one tenant's outbound connection
+	// lists with what it inherits and the joined result; Editable is
+	// sfcd's answer. Changes are the signed action configure-egress
+	// (revision + delta).
+	Egress(ctx context.Context, q control.EgressQuery) (control.EgressView, error)
+	// RootGrants: `root-grants`. Which tenants may run root containers on
+	// which node: all for a system administrator, else the session's own
+	// tenants (devel/design/root-containers.md).
+	RootGrants(ctx context.Context) (control.RootGrantView, error)
+	// DNSDenyImpact: `dns-deny-impact`. How many tenants and apps a new
+	// deny entry would take an upstream from, for whoever may change it.
+	DNSDenyImpact(ctx context.Context, q control.DNSDenyImpactQuery) (control.DNSDenyImpactReply, error)
 	// ProbeCD: REQ-56 `cd-probe` (docs/reference/service-diagnostics.md),
 	// read a Git source once before connecting CD (the app's Deploy). A
 	// failed read is GitProbeResult.Code (with Node only).
@@ -332,7 +355,7 @@ type Conn interface {
 	// (`registry-login-test`, ManageRegistry) needs a bound, not draining
 	// reader. RegistryPulls: `external-registry-pulls`. ImageUsages:
 	// `image-usages`, with ExternalSource = the source's users.
-	ExternalRegistryPage(ctx context.Context, tenant, after string) (userauth.ExternalRegistriesPage, error)
+	ExternalRegistryPage(ctx context.Context, tenant, after string) (api.ExternalRegistriesPage, error)
 	PlanExternalRegistryBind(ctx context.Context, tenant string, q control.ExternalRegistryBindQuery) (control.ExternalRegistryBindPlan, error)
 	ProbeExternalRegistry(ctx context.Context, tenant string, q control.ExternalRegistryProbeQuery) (control.ExternalRegistryProbeResult, error)
 	RegistryPulls(ctx context.Context, tenant, after string) (control.RegistryPullPage, error)
@@ -486,17 +509,27 @@ type Conn interface {
 	// unavailable when the vendor cannot be read or the server is not a
 	// voter.
 	QueryVPSOffer(ctx context.Context, q control.VPSOfferQuery) (control.VPSOffer, error)
-	// SealVPSCredential: a provider key pair → the sealed credential for
-	// put-vps-account (Request = that operation's ID). The keys are not
-	// kept; the server must be a voter. Sealing changes nothing, so a lost
-	// reply is asked again.
-	SealVPSCredential(ctx context.Context, in userauth.VPSCredentialInput) (vps.SealedCredential, error)
+	// QueryProviderAccounts: the external provider accounts, only those
+	// with feature on when it is not "" (DNS, VPS and ACME pick from it).
+	QueryProviderAccounts(ctx context.Context, feature string) (api.ProviderAccountsReply, error)
+	// SealProviderCredential: a provider key → the sealed credential for
+	// put-provider-account (Request = that operation's ID). The keys are
+	// not kept; the server must be a voter. Sealing changes nothing, so a
+	// lost reply is asked again.
+	SealProviderCredential(ctx context.Context, in userauth.ProviderCredentialInput) (vps.SealedCredential, error)
+	// BorrowProviderKey: a DNS or ACME key of an account, opened by the
+	// voter answering. The session's credential must list
+	// borrow-provider-key by name (the web automation account's borrow
+	// key); otherwise denied. The caller keeps it in memory only, at most
+	// until ExpiresAt, and drops it once the accounts' revision moves past
+	// Revision.
+	BorrowProviderKey(ctx context.Context, q userauth.ProviderKeyRequest) (userauth.ProviderKey, error)
 	// QueryOwnedVPS: the owned VPS servers and only the Owned-vendor
 	// accounts (devel/design/vps-hostinger.md); QueryVPS shows only
 	// managed ones.
 	// With status, also the leader's vendor readings (unavailable when the
 	// leader cannot be reached).
-	QueryOwnedVPS(ctx context.Context, status bool) (userauth.OwnedVPSReply, error)
+	QueryOwnedVPS(ctx context.Context, status bool) (api.OwnedVPSReply, error)
 	// QueryOwnedVPSInstances lists an Owned-vendor account's VMs as the
 	// leader reads them from the vendor now (attach picker); unavailable
 	// when the leader or the vendor cannot be read.
@@ -550,6 +583,8 @@ const (
 	ActionStartRegistry  = "start-registry"
 	ActionStopRegistry   = "stop-registry"
 	ActionDeleteRegistry = "delete-registry"
+	// control.RegistryIngressSet; Expected is the entry's IngressRevision.
+	ActionSetRegistryIngress = control.SetRegistryIngressAction
 
 	// CD (control.AppCDChange / AppOverrideChange).
 	ActionSyncApp         = "sync-app"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 외부 접속 › 도메인·경로별 (UI-5E, 캔버스 v213 IngressRoutes · IngressRoutesIx): 매핑을 호스트로 묶어 보이고 여기서 더하고 고치고 뺀다.
-// 작업 공간 앱의 매핑은 그 앱의 app.yaml x-sfc.ingress.routes에 저장되므로 앱 배포(/t/{t}/apps/deploy)로 바꾼다.
+// 인그레스 › 도메인·경로별 (UI-5E, 캔버스 v213 IngressRoutes · IngressRoutesIx): 매핑을 호스트로 묶어 보이고 여기서 더하고 고치고 뺀다.
+// 테넌트 앱의 매핑은 그 앱의 app.yaml x-sfc.ingress.routes에 저장되므로 앱 배포(/t/{t}/apps/deploy)로 바꾼다.
 // 클러스터 앱(sfc-web) 매핑은 클러스터 앱 경로 설정(/cluster-apps/web/routes, 시스템 관리자만)에 저장한다.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -25,14 +25,14 @@ import { clusterAppRoutesLive, domainListLive } from '../lib/liveTopics';
 
 type GwFilter = 'all' | Gateway;
 type StateFilter = 'all' | 'blocked' | 'problem' | 'nocert';
-const NEED_DEPLOY = '이 작업 공간의 앱 배포 권한이 있어야 매핑을 바꿀 수 있습니다';
-const NEED_NET = '이 작업 공간에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다';
+const NEED_DEPLOY = '이 테넌트의 앱 배포 권한이 있어야 매핑을 바꿀 수 있습니다';
+const NEED_NET = '이 테넌트에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다';
 const ACME = '/.well-known/acme-challenge/';
 const n = (x: number) => x.toLocaleString('ko-KR');
 const pfx = (p?: string) => p || '/';
 const lc = (s: string) => s.toLowerCase();
 
-/** 표의 한 줄: 앱 정의의 경로 하나(서버·게이트웨이별 매핑을 모은 것) 또는 클러스터 앱 경로 하나 */
+/** 표의 한 줄: 앱 정의의 경로 하나(노드·게이트웨이별 매핑을 모은 것) 또는 클러스터 앱 경로 하나 */
 export interface Mapping {
   key: string;
   host: string;
@@ -47,11 +47,11 @@ export interface Mapping {
   nodes: string[];
   flats: Flat[];
 }
-/** route 하나의 게이트웨이(external | local). 여러 서버에서 둘 다 보이면 외부망 */
+/** route 하나의 게이트웨이(external | local). 여러 노드에서 둘 다 보이면 외부망 */
 export const gwOf = (g: Gateway[]): RouteGateway => (g.includes('external') ? 'external' : 'local');
 const gwList = (g: RouteGateway): Gateway[] => [g];
 
-/** 서버·게이트웨이마다 따로 오는 매핑을 앱 정의의 경로 하나로 모으고, 클러스터 앱 경로를 붙인다 */
+/** 노드·게이트웨이마다 따로 오는 매핑을 앱 정의의 경로 하나로 모으고, 클러스터 앱 경로를 붙인다 */
 export function buildMappings(v: IngressView, cluster?: ClusterAppRoutes): Mapping[] {
   const by = new Map<string, Mapping>();
   for (const f of flatten(v)) {
@@ -156,9 +156,9 @@ export function RoutesTab({ v, gw, find, blocks, cluster, onDialog, onBlock }: {
         button="⋯"
         items={[
           { label: '고치기…', onSelect: () => onDialog({ kind: 'edit', m }), disabledReason: auto ?? may },
-          m.cluster ? { label: '클러스터 앱에서 보기', hint: 'web', onSelect: () => nav('/servers/cluster-apps') } : { label: '앱 정의에서 보기', hint: `${m.app} › 외부 접속`, onSelect: () => nav(`${appPath(m.tenant!, m.app!)}/edit`) },
-          { label: '컨테이너까지 흐름 보기', onSelect: () => nav(`/shared/ingress/${m.tenant}/${m.app}`), disabledReason: m.cluster ? '클러스터 앱은 서버 › 클러스터 앱에서 봅니다' : undefined },
-          { label: '⛔ 긴급 차단…', danger: true, onSelect: () => f && onBlock({ kind: 'route', tenant: m.tenant!, app: m.app!, node: f.i.node, host: f.r.host, prefix: f.r.prefix, gateway: f.r.gateway }), disabledReason: m.cluster ? '클러스터 앱 경로는 여기서 막지 않습니다' : !f ? '아직 서버에 반영되지 않았습니다' : canNet ? undefined : NEED_NET },
+          m.cluster ? { label: '클러스터 앱에서 보기', hint: 'web', onSelect: () => nav('/servers/cluster-apps') } : { label: '앱 정의에서 보기', hint: `${m.app} › 인그레스`, onSelect: () => nav(`${appPath(m.tenant!, m.app!)}/edit`) },
+          { label: '컨테이너까지 흐름 보기', onSelect: () => nav(`/shared/ingress/${m.tenant}/${m.app}`), disabledReason: m.cluster ? '클러스터 앱은 노드 › 클러스터 앱에서 봅니다' : undefined },
+          { label: '⛔ 긴급 차단…', danger: true, onSelect: () => f && onBlock({ kind: 'route', tenant: m.tenant!, app: m.app!, node: f.i.node, host: f.r.host, prefix: f.r.prefix, gateway: f.r.gateway }), disabledReason: m.cluster ? '클러스터 앱 경로는 여기서 막지 않습니다' : !f ? '아직 노드에 반영되지 않았습니다' : canNet ? undefined : NEED_NET },
           { label: '매핑 빼기…', danger: true, onSelect: () => onDialog({ kind: 'remove', m }), disabledReason: auto ?? may },
         ]}
       />
@@ -204,7 +204,7 @@ export function RoutesTab({ v, gw, find, blocks, cluster, onDialog, onBlock }: {
           <div className="gr th" style={{ gridTemplateColumns: cols }}>
             <span>경로 (접두사)</span>
             <span>게이트웨이</span>
-            <span>대상 (작업 공간 › 앱 › 서비스 :포트)</span>
+            <span>대상 (테넌트 › 앱 › 서비스 :포트)</span>
             <span>인증서</span>
             <span>어디에 저장</span>
             <span>요청 · 5xx</span>
@@ -299,7 +299,7 @@ interface Change {
 const diffOf = (c: Change): DiffLine[] => (c.after !== undefined ? lineDiff(c.before, c.after) : []);
 const editErr = (e: unknown) => (e instanceof RouteEditError ? e.message : e instanceof Error ? e.message : String(e));
 
-/** 대상 앱의 원문(작업 공간 앱) 또는 클러스터 앱 경로 파일을 읽는다 */
+/** 대상 앱의 원문(테넌트 앱) 또는 클러스터 앱 경로 파일을 읽는다 */
 function useSource(t?: { tenant: string; app: string } | 'cluster') {
   const [s, setS] = useState<{ key: string; yaml?: string; revision?: number; error?: unknown }>();
   const key = !t ? '' : t === 'cluster' ? 'cluster' : `${t.tenant}/${t.app}`;
@@ -333,7 +333,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
   const [host, setHost] = useState(orig?.host ?? (d.kind === 'add' ? (d.host ?? '') : ''));
   const [prefix, setPrefix] = useState(orig?.prefix ?? '/');
   const [gw, setGw] = useState<RouteGateway>(orig ? gwOf(orig.gateways) : 'external');
-  // route를 여는 서버: 외부 접속 모듈이 켜져 있고 고른 게이트웨이가 있는 서버
+  // route를 여는 노드: 인그레스 모듈이 켜져 있고 고른 게이트웨이가 있는 노드
   const gwNodes = v.nodes.filter((x) => x.module && !!x[gw]).map((x) => x.node);
   const [node, setNode] = useState(orig?.nodes[0] ?? '');
   useEffect(() => {
@@ -345,7 +345,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
   const [appKey, setAppKey] = useState(orig && !orig.cluster ? `${orig.tenant}/${orig.app}` : '');
   const [service, setService] = useState(orig?.service ?? '');
   const [port, setPort] = useState(orig?.servicePort ? String(orig.servicePort) : '');
-  // 처음 열 때 앱 하나를 미리 고른다(지금 작업 공간 먼저)
+  // 처음 열 때 앱 하나를 미리 고른다(지금 테넌트 먼저)
   useEffect(() => {
     if (!appKey && list?.length) {
       const h = d.kind === 'add' && d.host ? lc(d.host) : '';
@@ -360,7 +360,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
   const moved = !!orig && (dest === 'cluster' ? !orig.cluster : orig.cluster || `${orig.tenant}/${orig.app}` !== appKey);
   const origSrc = useSource(moved ? origTarget : undefined);
   const svcs = useMemo(() => (src?.yaml && dest === 'app' ? servicePorts(src.yaml) : []), [src?.yaml, dest]);
-  // 한 앱의 경로는 모두 같은 서버: 고른 앱에 이미 경로가 있으면 그 서버로 맞춘다(고치는 경로 하나뿐이면 자유)
+  // 한 앱의 경로는 모두 같은 노드: 고른 앱에 이미 경로가 있으면 그 노드로 맞춘다(고치는 경로 하나뿐이면 자유)
   const fixedNode = useMemo(() => {
     if (!src?.yaml) return undefined;
     try {
@@ -384,7 +384,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
 
   const tenantExternal = dest === 'cluster' || !target || target === 'cluster' ? true : (v.tenants.find((t) => t.tenant === target.tenant)?.external ?? true);
   const spec: RouteSpec = dest === 'cluster' ? { node, host: host.trim().toLowerCase(), prefix: prefix.trim(), gateway: gw } : { node, host: host.trim().toLowerCase(), prefix: prefix.trim(), gateway: gw, service, port: Number(port) || undefined };
-  const problems = [...(!node ? ['이 경로를 열 서버를 고르세요.'] : []), ...(host.trim() ? routeProblems(spec) : []), ...(dest === 'app' && !service ? ['서비스를 고르세요.'] : []), ...(dest === 'app' && !spec.port ? ['포트를 고르거나 적으세요.'] : []), ...(spec.prefix.startsWith(ACME) ? [`${ACME} 경로는 인증서 자동화가 씁니다.`] : []), ...(!tenantExternal && gw !== 'local' ? ['이 작업 공간은 외부망 노출이 허용되지 않았습니다.'] : [])];
+  const problems = [...(!node ? ['이 경로를 열 노드를 고르세요.'] : []), ...(host.trim() ? routeProblems(spec) : []), ...(dest === 'app' && !service ? ['서비스를 고르세요.'] : []), ...(dest === 'app' && !spec.port ? ['포트를 고르거나 적으세요.'] : []), ...(spec.prefix.startsWith(ACME) ? [`${ACME} 경로는 인증서 자동화가 씁니다.`] : []), ...(!tenantExternal && gw !== 'local' ? ['이 테넌트는 외부망 노출이 허용되지 않았습니다.'] : [])];
   const self = orig;
   const taken = host.trim() ? clash(all, spec.host, spec.prefix, gw, self) : undefined;
   const before = host.trim() && !taken ? fallbackOf(all, spec.host, spec.prefix, gw, self) : undefined;
@@ -393,7 +393,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
   const changes: Change[] = useMemo(() => {
     if (!src || !host.trim() || problems.length || taken) return [];
     const mk = (base: Omit<Change, 'before' | 'after' | 'error'>, yaml: string | undefined, f: (t: string) => string): Change => {
-      if (yaml === undefined) return { ...base, before: '', error: base.cluster ? '클러스터 앱 경로가 아직 정해지지 않았습니다. 첫 설정(서버·수신 주소)은 CLI(sfcli deploy -f)로 정합니다.' : '앱 정의를 읽지 못했습니다.' };
+      if (yaml === undefined) return { ...base, before: '', error: base.cluster ? '클러스터 앱 경로가 아직 정해지지 않았습니다. 첫 설정(노드·수신 주소)은 CLI(sfcli deploy -f)로 정합니다.' : '앱 정의를 읽지 못했습니다.' };
       try {
         return { ...base, before: yaml, after: f(yaml) };
       } catch (e) {
@@ -458,7 +458,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
           <input className="mono" value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="/" disabled={sent} />
         </Field>
       </div>
-      <Field label="게이트웨이" group hint={tenantExternal ? undefined : '작업 공간에 외부망 허용이 없어 외부망은 고를 수 없습니다.'}>
+      <Field label="게이트웨이" group hint={tenantExternal ? undefined : '테넌트에 외부망 허용이 없어 외부망은 고를 수 없습니다.'}>
         <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
           {(
             [
@@ -466,7 +466,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
               ['local', '로컬망', '사내망 주소만'],
             ] as [RouteGateway, string, string][]
           ).map(([k, l, h]) => (
-            <label key={k} className="row" style={{ gap: 6 }} title={!tenantExternal && k !== 'local' ? '작업 공간에 외부망 허용이 없습니다' : undefined}>
+            <label key={k} className="row" style={{ gap: 6 }} title={!tenantExternal && k !== 'local' ? '테넌트에 외부망 허용이 없습니다' : undefined}>
               <input type="radio" name="map-gw" checked={gw === k} disabled={sent || (!tenantExternal && k !== 'local')} onChange={() => setGw(k)} />
               <span>
                 {l} {h && <span className="small muted">{h}</span>}
@@ -475,8 +475,8 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
           ))}
         </div>
       </Field>
-      <Field label="여는 서버" hint={fixedNode ? `한 앱의 경로는 모두 같은 서버에서 엽니다 · 이 앱은 ${fixedNode}` : gwNodes.length ? `이 서버의 ${GW_NAME[gw]} 게이트웨이가 받습니다` : `${GW_NAME[gw]} 게이트웨이가 있는 서버가 없습니다. 서버 › 게이트웨이에서 먼저 켜세요`}>
-        <select value={node} onChange={(e) => setNode(e.target.value)} disabled={sent || !!fixedNode} title={fixedNode ? `이 앱의 다른 경로가 ${fixedNode}에서 열려 같은 서버로 정해집니다` : undefined}>
+      <Field label="여는 노드" hint={fixedNode ? `한 앱의 경로는 모두 같은 노드에서 엽니다 · 이 앱은 ${fixedNode}` : gwNodes.length ? `이 노드의 ${GW_NAME[gw]} 게이트웨이가 받습니다` : `${GW_NAME[gw]} 게이트웨이가 있는 노드가 없습니다. 노드 › 게이트웨이에서 먼저 켜세요`}>
+        <select value={node} onChange={(e) => setNode(e.target.value)} disabled={sent || !!fixedNode} title={fixedNode ? `이 앱의 다른 경로가 ${fixedNode}에서 열려 같은 노드로 정해집니다` : undefined}>
           {!node && <option value="">고르세요</option>}
           {[...new Set([...gwNodes, ...(node ? [node] : [])])].map((x) => (
             <option key={x} value={x}>
@@ -491,7 +491,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
           <label className="row" style={{ gap: 6 }}>
             <input type="radio" name="map-dest" checked={dest === 'app'} disabled={sent} onChange={() => setDest('app')} />
             <span>
-              작업 공간의 앱 서비스 <span className="small muted">앱 정의에 저장</span>
+              테넌트의 앱 서비스 <span className="small muted">앱 정의에 저장</span>
             </span>
           </label>
           <label className="row" style={{ gap: 6 }} title={admin ? undefined : '시스템 관리자만 고를 수 있습니다'}>
@@ -508,7 +508,7 @@ export function MappingDialog({ d, v, cluster, onClose, onDone, onShow }: { d: E
         </Field>
       ) : (
         <div className="fields2">
-          <Field label="작업 공간 · 앱">
+          <Field label="테넌트 · 앱">
             <select value={appKey} onChange={(e) => setAppKey(e.target.value)} disabled={sent || !list}>
               {!list && <option value="">불러오는 중…</option>}
               {list && !list.length && <option value="">배포 권한이 있는 앱이 없습니다</option>}
@@ -625,7 +625,7 @@ export function RemoveMappingDialog({ m, v, cluster, onClose, onDone }: { m: Map
           {m.host}
           {m.prefix}
         </span>{' '}
-        → {targetPlain(m)} 매핑을 뺍니다. {m.cluster ? '클러스터 앱 경로 설정에서 지우고 바로 반영합니다.' : `${m.app} 앱 정의의 외부 접속 경로에서 지우고 배포합니다.`}
+        → {targetPlain(m)} 매핑을 뺍니다. {m.cluster ? '클러스터 앱 경로 설정에서 지우고 바로 반영합니다.' : `${m.app} 앱 정의의 인그레스 경로에서 지우고 배포합니다.`}
       </span>
       {src?.error !== undefined && <ErrorBand error={src.error} what="원문을 읽지 못했습니다" />}
       {!src && <span className="small muted">원문을 읽는 중…</span>}

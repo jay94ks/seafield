@@ -307,7 +307,11 @@ func (t Topology) Begin(node, id string, action Action, expected, epoch uint64) 
 }
 func (t Topology) begin(node, id string, action Action, expected, epoch uint64) (Topology, error) {
 	v, exists := t.nodes[node]
-	if epoch != t.epoch || epoch == 0 || !exists || !validID(id) || v.Revision != expected || v.Pending != nil || len(t.operations) >= 4096 {
+	// A restore may replace an isolation that has not closed yet: isolating
+	// waits for the owner's activity to reach zero, and nothing else could
+	// end that wait. Nothing was closed, so going back is safe.
+	cancelIsolation := exists && action == Restore && v.Phase == Isolating && v.Pending != nil && v.Pending.Action == Isolate
+	if epoch != t.epoch || epoch == 0 || !exists || !validID(id) || v.Revision != expected || v.Pending != nil && !cancelIsolation || len(t.operations) >= 4096 {
 		return t, ErrLifecycle
 	}
 	if _, used := t.operations[id]; used {
@@ -320,7 +324,7 @@ func (t Topology) begin(node, id string, action Action, expected, epoch uint64) 
 		}
 		v.Phase = Isolating
 	case Restore:
-		if v.Phase != Isolated {
+		if v.Phase != Isolated && !cancelIsolation {
 			return t, ErrLifecycle
 		}
 		v.Phase = Restoring

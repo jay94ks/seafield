@@ -18,5 +18,5 @@ Unix 관리 listener의 업무 목적은 **User=8**, **SecretInput=10**, **Conta
 | NodeShell / 1 요청, 2 응답 | tag1 Envelope/NodeShellReply JSON, tag2 원 요청 Envelope digest32 | 128KiB |
 | NodeShell / 5 record | tag1 NodeShellRecord JSON, tag2 NodeShellRequest Body의 SHA-256 | 128KiB |
 
-User kind4는 해당 업로드/큰 계획 입력 handler가 정의한 순서와 EOF 안에서만 사용한다. 모든 일반 조회/관리 요청이 여러 frame을 받는다는 뜻은 아니다. 서버는 handler 뒤의 추가 입력을 검사하고 정상 EOF 외의 여분 바이트를 거부한다.
+User kind4는 해당 업로드/큰 계획 입력 handler가 정의한 순서와 EOF 안에서만 사용한다. 모든 일반 조회/관리 요청이 여러 frame을 받는다는 뜻은 아니다. 노드는 handler 뒤의 추가 입력을 검사하고 정상 EOF 외의 여분 바이트를 거부한다.
 

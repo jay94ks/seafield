@@ -79,14 +79,14 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 	defer mesh.Close()
 	client := userauth.Client{Mesh: mesh, Self: ephemeral, Cluster: clusterID, Peers: []sfcp.Peer{peer}}
 	enroll, err := client.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-source", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}, admin.Private)
-	if err != nil || enroll.Result == nil || enroll.Result.Code != state.Applied {
+	if err != nil || enroll.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := client.Login(ctx, peer, "admin", admin.Private)
 	if err != nil {
 		t.Fatal(err)
 	}
-	targetKey, err := identity.Create(filepath.Join(root, "target-key"))
+	targetKey, err := identity.Create(filepath.Join(root, "target-state", config.IdentityDirName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 	if err = os.WriteFile(invFile, invitation, 0600); err != nil {
 		t.Fatal(err)
 	}
-	nodeText := fmt.Sprintf("version: 1\nnode:\n  id: target\n  state_dir: target-state\n  identity_dir: target-key\n  listen: '%s'\nmodules:\n  network: {enabled: false}\n  workload: {enabled: false}\n  ingress: {enabled: false}\n", target.Endpoint)
+	nodeText := fmt.Sprintf("version: 1\nid: target\ndata: target-state\nlisten: '%s'\n", target.Endpoint)
 	if err = os.WriteFile(nodeFile, []byte(nodeText), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -130,8 +130,9 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 		return out.String()
 	}
 	invoke(fmt.Sprintf("%064x", 999), 2)
-	if _, err = os.Stat(cfg.Node.StateDir); !os.IsNotExist(err) {
-		t.Fatal("bad pin changed target root", err)
+	// The state root holds only the identity created before join.
+	if entries, err := os.ReadDir(cfg.Node.StateDir); err != nil || len(entries) != 1 || entries[0].Name() != config.IdentityDirName {
+		t.Fatal("bad pin changed target root", entries, err)
 	}
 	// User-purpose credentials must not start another node's join operation.
 	if _, err = app.CallMembership(ctx, mesh, peer, app.MemberRequest{Method: "join", Node: target.ID, JoinID: inv.JoinID}); err == nil {
@@ -181,7 +182,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 	}
 	// A second real target loses the first install-ACK reply AFTER the shared
 	// FSM confirms it. Its local durable ACK must survive explicit CLI resume.
-	lostKey, err := identity.Create(filepath.Join(root, "lost-key"))
+	lostKey, err := identity.Create(filepath.Join(root, "lost-state", config.IdentityDirName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 	if err = os.WriteFile(invFile, invitation, 0600); err != nil {
 		t.Fatal(err)
 	}
-	lostText := strings.NewReplacer("id: target", "id: lost-target", "target-state", "lost-state", "target-key", "lost-key", target.Endpoint, lost.Endpoint).Replace(nodeText)
+	lostText := strings.NewReplacer("id: target", "id: lost-target", "target-state", "lost-state", target.Endpoint, lost.Endpoint).Replace(nodeText)
 	if err = os.WriteFile(nodeFile, []byte(lostText), 0600); err != nil {
 		t.Fatal(err)
 	}

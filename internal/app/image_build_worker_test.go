@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -57,5 +58,28 @@ func TestBuildFailureClassificationRetainsSafeOriginalCodes(t *testing.T) {
 		if result.Code != test.code || result.Image != "" || result.Bytes != 0 {
 			t.Fatal(result)
 		}
+	}
+}
+
+func TestImageBuildWaitSaysWhy(t *testing.T) {
+	var work control.ImageBuildJobWork
+	work.Run.Phase, work.Blocked = "queued", "WAITING_FOR_SLOT"
+	var spec imagebuild.JobSpec
+	spec.Policy.Concurrency = 1
+	err := imageBuildWait(work, spec)
+	if !imageBuildOnlyPending(err) || !strings.Contains(err.Error(), "waits in phase queued: the tenant already runs its 1 concurrent builds") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestImageBuildReasonDropsCredentials(t *testing.T) {
+	err := fmt.Errorf("%w: GET https://bob:hunter2@git.example/repo.git?token=abc failed\nretry", imagebuild.ErrSourceFetch)
+	r := imageBuildFailure(err, false)
+	if r.Code != "SOURCE_FETCH" || strings.Contains(r.Reason, "hunter2") || strings.Contains(r.Reason, "token") || strings.Contains(r.Reason, "\n") || !strings.Contains(r.Reason, "https://git.example/repo.git failed retry") {
+		t.Fatalf("got %+v", r)
+	}
+	long := imageBuildReason(errors.New(strings.Repeat("가", 400)))
+	if len(long) > imagebuild.MaxResultReason || !(imagebuild.JobResult{Code: "BUILD_FAILED", Reason: long}).Valid(imagebuild.JobSpec{}) {
+		t.Fatalf("long reason %d bytes not valid", len(long))
 	}
 }

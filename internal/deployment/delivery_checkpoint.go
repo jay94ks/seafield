@@ -26,6 +26,13 @@ func (d Delivery) validCandidate(c deliveryCandidate) bool {
 	if _, err = DecodeBlueprint(raw); err != nil {
 		return false
 	}
+	if c.Plan.InputKind == ProgressiveInputKind {
+		// A progressive app's plan is its standalone definition compiled
+		// with its name and mode; the document check above already binds
+		// the exact bytes, so only the definition itself is checked here.
+		_, err = ParseStandalone(c.Artifact.Body)
+		return err == nil && b.d.Document != nil && len(c.Overrides) == 0 && c.LocalServices == nil && b.CheckStandaloneInput() == nil
+	}
 	input, err := artifactComposeKind(c.Artifact, c.Plan.InputKind)
 	if err != nil {
 		return false

@@ -208,9 +208,9 @@ func (f *managedRegistryNative) verifyImageBuildFilePagesNative(t *testing.T, ct
 		change("rq57-delete-"+id, "delete-build-context", context.Revision, control.ImageBuildSelection{Tenant: "tenant", ID: id})
 	}
 	registryNativeWait(t, ctx, "RQ57 retained reader retirement", func() bool {
-		r.imageBuildMu.Lock()
-		defer r.imageBuildMu.Unlock()
-		return r.imageBuildTree == nil || r.imageBuildTree.scope == ([32]byte{}) || r.imageBuildTree.file == nil
+		r.imageBuild.mu.Lock()
+		defer r.imageBuild.mu.Unlock()
+		return r.imageBuild.tree == nil || r.imageBuild.tree.scope == ([32]byte{}) || r.imageBuild.tree.file == nil
 	})
 	f.public["BuildContextFilePages"] = map[string]any{"Version": versionText, "File": entry, "DraftOldRevision": before.Revision, "DraftNewRevision": after.Revision, "EOFVerified": true}
 	f.save()

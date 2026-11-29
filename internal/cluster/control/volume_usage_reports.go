@@ -3,6 +3,7 @@
 package control
 
 import (
+	"github.com/jay94ks/seafield/internal/access"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -80,7 +81,7 @@ func AttachVolumeUsage(rows []VolumeView, reports []observability.Report, now ui
 			continue
 		}
 		row := &rows[i]
-		if report.Node != row.Owner.Node || u.Binding != row.NativeBinding || !observability.Fresh(report.At, now) || u.ScannedAt > now || now-u.ScannedAt > observability.VolumeUsageMaxAge || u.ScannedAt <= row.UsageObservedAt {
+		if report.Node != row.Owner.Node || u.Binding != row.NativeBinding || !observability.Fresh(report.At, now) || !access.FreshMillis(u.ScannedAt, now, observability.VolumeUsageMaxAge) || u.ScannedAt <= row.UsageObservedAt {
 			continue
 		}
 		bytes := u.AllocatedBytes

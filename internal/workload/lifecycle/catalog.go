@@ -48,7 +48,6 @@ type catalogRecord struct {
 	Scripts      map[string]ScriptRecord
 	Policies     map[string][]TenantPolicy
 	Uses         map[string]Use
-	Builds       map[string]BuildJob `json:",omitempty"`
 }
 
 type Catalog struct{ d catalogRecord }
@@ -104,10 +103,6 @@ func (c Catalog) clone() Catalog {
 	d.Uses = maps.Clone(d.Uses)
 	for k, u := range d.Uses {
 		d.Uses[k] = ownUse(u)
-	}
-	d.Builds = maps.Clone(d.Builds)
-	for k, j := range d.Builds {
-		d.Builds[k] = j.Clone()
 	}
 	return Catalog{d}
 }
@@ -251,14 +246,6 @@ func (c Catalog) SetPolicy(users access.Catalog, actor string, expected uint64, 
 	if policy.Validate() != nil {
 		return c, ErrContract
 	}
-	for _, node := range policy.Build.Nodes {
-		if users.Authorize(actor, policy.Tenant, access.ManageServices, node) != nil {
-			return c, access.ErrDenied
-		}
-		if _, err := users.CheckImageRef(actor, policy.Tenant, node, policy.Build.Image); err != nil {
-			return c, err
-		}
-	}
 	n, err := c.advance()
 	if err != nil {
 		return c, err
@@ -271,7 +258,7 @@ func (c Catalog) SetPolicy(users access.Catalog, actor string, expected uint64, 
 }
 
 func validUse(u Use) bool {
-	return name(u.Tenant) && name(u.ID) && name(u.Principal) && name(u.Node) && u.Owner != ([32]byte{}) && u.Parent != ([32]byte{}) && (u.Kind == "app-binding" || u.Kind == "build-job") && u.Selection().Validate() == nil
+	return name(u.Tenant) && name(u.ID) && name(u.Principal) && name(u.Node) && u.Owner != ([32]byte{}) && u.Parent != ([32]byte{}) && u.Kind == "app-binding" && u.Selection().Validate() == nil
 }
 
 func sameUse(a, b Use) bool {
@@ -301,9 +288,6 @@ func (c Catalog) AdmissionPolicy(tenant string, revision uint64) (TenantPolicy, 
 // Reserve is called only inside the accepted app/build FSM transition after
 // authenticating its grant. Caller strings are not permission receipts.
 func (c Catalog) Reserve(u Use) (Catalog, error) {
-	if u.Kind == "build-job" {
-		return c, ErrReference
-	}
 	return c.reserve(u)
 }
 func (c Catalog) reserve(u Use) (Catalog, error) {
@@ -311,9 +295,6 @@ func (c Catalog) reserve(u Use) (Catalog, error) {
 		return c, ErrContract
 	}
 	key := catalogKey(u.Tenant, u.ID)
-	if _, used := c.d.Builds[key]; used {
-		return c, ErrPending
-	}
 	if old, ok := c.d.Uses[key]; ok {
 		if sameUse(old, u) {
 			return c, nil
@@ -321,16 +302,13 @@ func (c Catalog) reserve(u Use) (Catalog, error) {
 		return c, ErrPending
 	}
 	p, ok := c.AdmissionPolicy(u.Tenant, u.PolicyRevision)
-	if !ok || u.Kind == "build-job" && len(p.Build.Nodes) == 0 || len(c.d.Uses) >= maxCatalogUses {
+	if !ok || len(c.d.Uses) >= maxCatalogUses {
 		return c, ErrReference
 	}
 	for _, f := range u.Sources {
 		if f.Cluster != c.d.Cluster || f.Tenant != u.Tenant || !p.AllowsSource(f) {
 			return c, ErrReference
 		}
-	}
-	if u.Kind == "build-job" && !slices.Contains(p.Build.Nodes, u.Node) {
-		return c, ErrReference
 	}
 	for _, ref := range u.Scripts {
 		v, ok := c.version(u.Tenant, ref)
@@ -360,14 +338,6 @@ func (c Catalog) reserve(u Use) (Catalog, error) {
 // Release is a terminal accepted-use transition, not cancellation inference.
 // Current source policy/retirement may forbid new uses without blocking this.
 func (c Catalog) Release(u Use) (Catalog, error) {
-	if u.Kind == "build-job" {
-		return c, ErrPending
-	}
-	for _, j := range c.d.Builds {
-		if j.Phase != "closed" && j.Intent.Tenant == u.Tenant && j.Intent.AppUse == u.Digest() {
-			return c, ErrPending
-		}
-	}
 	return c.release(u)
 }
 func (c Catalog) release(u Use) (Catalog, error) {
@@ -436,10 +406,7 @@ func (c Catalog) Validate() error {
 			}
 		}
 	}
-	if err := c.validatePublications(); err != nil {
-		return err
-	}
-	return c.validateBuildJobs()
+	return c.validatePublications()
 }
 
 func (c Catalog) Encode() ([]byte, error) {

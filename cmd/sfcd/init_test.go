@@ -34,7 +34,7 @@ func TestManagedInitCLIEmptyRootAndOriginalResume(t *testing.T) {
 	address := probe.LocalAddr().String()
 	_ = probe.Close()
 	path, profile := filepath.Join(root, "node.yaml"), filepath.Join(root, "client.yaml")
-	text := fmt.Sprintf("version: 1\nnode:\n  id: node-a\n  state_dir: state\n  identity_dir: keys/node\n  listen: '%s'\nmodules:\n  network: {enabled: false}\n  workload: {enabled: false}\n  ingress: {enabled: false}\n", address)
+	text := fmt.Sprintf("version: 1\nid: node-a\ndata: state\nlisten: '%s'\n", address)
 	if err = os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestManagedInitHelpAndStrictConfiguration(t *testing.T) {
 	}
 	root := t.TempDir()
 	path := filepath.Join(root, "node.yaml")
-	base := "version: 1\nnode:\n  id: node-a\n  state_dir: state\n  identity_dir: key\n  listen: '127.0.0.1:17443'\nmodules:\n  network: {enabled: false}\n  workload: {enabled: false}\n  ingress: {enabled: false}\n"
+	base := "version: 1\nid: node-a\ndata: state\nlisten: '127.0.0.1:17443'\n"
 	for _, endpoint := range []string{"127.0.0.1:017443", "[::ffff:127.0.0.1]:17443", "LOCALHOST:17443", "localhost.:17443", strings.Repeat("a", 321) + ":17443"} {
 		text := strings.Replace(base, "127.0.0.1:17443", endpoint, 1)
 		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
@@ -202,12 +202,12 @@ func TestManagedInitHelpAndStrictConfiguration(t *testing.T) {
 			t.Fatal("noncanonical managed endpoint accepted", endpoint)
 		}
 		c := config.Node{Version: 1, Common: config.Common{}}
-		c.Node.ID, c.Node.Listen, c.Node.StateDir, c.Node.IdentityDir = "node-a", endpoint, filepath.Join(root, "state"), filepath.Join(root, "key")
+		c.Node.ID, c.Node.Listen, c.Node.StateDir, c.Node.IdentityDir = "node-a", endpoint, filepath.Join(root, "state"), filepath.Join(root, "state", config.IdentityDirName)
 		if _, err := bootstrap.PrepareInit(c, [32]byte{1}, "invalid-endpoint"); err == nil {
 			t.Fatal("direct constructor opened noncanonical root")
 		}
 	}
-	for _, text := range []string{strings.Replace(base, "id: node-a", "id: node-a\n  managed: true", 1), strings.Replace(base, "node:", "common: {user_catalog: true}\nnode:", 1), strings.Replace(base, "id: node-a", "id: node-a\n  bootstrap: true", 1), strings.Replace(base, "id: node-a", "id: invalid.id", 1), strings.Replace(base, "127.0.0.1:17443", "0.0.0.0:17443", 1)} {
+	for _, text := range []string{base + "managed: true\n", base + "common: {user_catalog: true}\n", base + "bootstrap: true\n", strings.Replace(base, "id: node-a", "id: invalid.id", 1), strings.Replace(base, "127.0.0.1:17443", "0.0.0.0:17443", 1)} {
 		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}

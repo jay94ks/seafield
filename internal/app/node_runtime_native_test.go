@@ -141,11 +141,17 @@ func verifyRuntimeNodeLifecycle(t *testing.T, ctx context.Context, controls []*R
 	if err != nil || len(actual.Configuration.Servers) != 3 {
 		t.Fatal("isolation changed actual Raft configuration", err)
 	}
-	// Isolation closes the user Work ingress while the same member remains a
-	// consensus leader. An Active ingress can attest and relay the same signed
+	// Isolation closes the user Work ingress but keeps the vote. A leader
+	// that takes no work hands leadership to an Active voter (Jay
+	// 2026-11-28); an Active ingress still attests and relays the same signed
 	// operation without changing its ID, session, target, CAS or authority.
-	if leader != isolatedControl {
-		t.Fatal("isolated control ceased being the actual consensus leader")
+	wait("isolated leader hands leadership to an Active voter", func() bool {
+		leader, _, ok := current()
+		return ok && leader != isolatedControl && !isolatedControl.Engine().IsLeader()
+	})
+	leader, _, _ = current()
+	if !d.WorkKey(leader.Identity.Public) {
+		t.Fatal("leadership went to a server that takes no work")
 	}
 	activePeer := selectPeer(controls[0])
 	isolatedPeer := selectPeer(isolatedControl)
@@ -166,7 +172,7 @@ func verifyRuntimeNodeLifecycle(t *testing.T, ctx context.Context, controls []*R
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeRelay, err := isolatedControl.Engine().Read(ctx, true)
+	beforeRelay, err := leader.Engine().Read(ctx, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,9 +181,9 @@ func verifyRuntimeNodeLifecycle(t *testing.T, ctx context.Context, controls []*R
 	}
 	relayed, err := user.Operation(ctx, activePeer, op, false)
 	if err != nil || !relayed.Found || relayed.Result == nil || relayed.Result.Code != state.Applied {
-		t.Fatal("active ingress could not relay original to isolated consensus leader", relayed, err)
+		t.Fatal("active ingress could not relay original to the consensus leader", relayed, err)
 	}
-	afterRelay, err := isolatedControl.Engine().Read(ctx, true)
+	afterRelay, err := leader.Engine().Read(ctx, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,10 +191,11 @@ func verifyRuntimeNodeLifecycle(t *testing.T, ctx context.Context, controls []*R
 	if _, found := catalog.Tenant("node-ingress-probe"); err != nil || !found {
 		t.Fatal("active relay did not reach the original control FSM", err)
 	}
-	_, err = user.Login(ctx, isolatedPeer, "admin", admin)
-	denied = nil
-	if !errors.As(err, &denied) || denied.Code != "not-session-issuer" {
-		t.Fatal("isolated issuer must refuse even administrator login", err)
+	// The isolated server issues no session; like any member that cannot,
+	// it relays a private-key login to the (now Active) leader.
+	relayedLogin, err := user.Login(ctx, isolatedPeer, "admin", admin)
+	if err != nil || relayedLogin.Issuer == isolatedControl.Identity.Public || relayedLogin.Issuer != leader.Identity.Public {
+		t.Fatal("isolated server issued a session instead of relaying to the Active leader", err)
 	}
 	recoverySession, err := user.Login(ctx, activePeer, "admin", admin)
 	if err != nil || recoverySession.User != session.User || recoverySession.Issuer != controls[0].Identity.Public || recoverySession.Approval == nil {
@@ -265,7 +272,7 @@ func verifyRuntimeNodeLifecycle(t *testing.T, ctx context.Context, controls []*R
 		t.Fatal("stop actual second voter", err)
 	}
 	probe, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	_, err = user.Query(probe, selectPeer(successor), fresh, "members", "")
+	_, err = user.MemberPage(probe, selectPeer(successor), fresh, "")
 	cancel()
 	if err == nil {
 		t.Fatal("N2 quorum read succeeded with only one surviving voter")

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/web/sfc"
+	"github.com/jay94ks/seafield/internal/web/store"
 )
 
 // CD history, field values and candidate changes (UI-40 이력 표·변경점,
@@ -21,13 +22,22 @@ import (
 // succeeded / failed / abandoned / blocked (reason = cd.blocked).
 // checks?: {pre-sync?, post-sync?} — the webhook checks of that candidate.
 func (s *Server) handleCDHistory(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	sub := cdSubjectOf(r)
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (listPage, error) {
-		p, err := c.AppDeliveryHistory(ctx, r.PathValue("t"), r.PathValue("app"), r.URL.Query().Get("after"))
+		app, err := sub.scope(ctx, c)
 		if err != nil {
 			return listPage{}, err
 		}
-		// Each row carries the webhook checks of its candidate (web data).
-		kept, _ := s.opt.Store.CDCheckHistory(r.PathValue("t"), r.PathValue("app"))
+		p, err := c.AppDeliveryHistory(ctx, sub.tenant, app, r.URL.Query().Get("after"))
+		if err != nil {
+			return listPage{}, err
+		}
+		// Each row carries the webhook checks of its candidate (web data,
+		// apps only).
+		var kept map[string]map[string]*store.CDCheck
+		if !sub.standalone {
+			kept, _ = s.opt.Store.CDCheckHistory(sub.tenant, sub.name)
+		}
 		items := make([]cdHistoryItem, 0, len(p.Items))
 		for _, row := range p.Items {
 			it := cdHistoryItem{CDHistoryRow: row}
@@ -72,22 +82,42 @@ func (s *Server) handleCDValues(w http.ResponseWriter, r *http.Request, ws *webS
 // count}: what the candidate changes against the running commit; count
 // equals cd.changeCount.
 func (s *Server) handleCDChanges(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (sfc.CDChanges, error) {
-		v, err := c.AppDeliveryChanges(ctx, r.PathValue("t"), r.PathValue("app"))
-		if v.Services == nil {
-			v.Services = []sfc.CDServiceChange{}
+	sub := cdSubjectOf(r)
+	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (cdChangesView, error) {
+		app, err := sub.scope(ctx, c)
+		if err != nil {
+			return cdChangesView{}, err
 		}
-		for i := range v.Services {
-			if v.Services[i].Fields == nil {
-				v.Services[i].Fields = []sfc.CDFieldChange{}
-			}
+		v, err := c.AppDeliveryChanges(ctx, sub.tenant, app)
+		if sub.standalone {
+			// the scope is internal: the reply names the standalone
+			v.App = ""
+			return cdChangesView{CDChanges: fillChanges(v), Standalone: sub.name}, err
 		}
-		if v.Added == nil {
-			v.Added = []string{}
-		}
-		if v.Removed == nil {
-			v.Removed = []string{}
-		}
-		return v, err
+		return cdChangesView{CDChanges: fillChanges(v)}, err
 	})
+}
+
+// cdChangesView: a standalone's reply has standalone in place of app.
+type cdChangesView struct {
+	sfc.CDChanges
+	Standalone string `json:",omitempty"`
+}
+
+func fillChanges(v sfc.CDChanges) sfc.CDChanges {
+	if v.Services == nil {
+		v.Services = []sfc.CDServiceChange{}
+	}
+	for i := range v.Services {
+		if v.Services[i].Fields == nil {
+			v.Services[i].Fields = []sfc.CDFieldChange{}
+		}
+	}
+	if v.Added == nil {
+		v.Added = []string{}
+	}
+	if v.Removed == nil {
+		v.Removed = []string{}
+	}
+	return v
 }

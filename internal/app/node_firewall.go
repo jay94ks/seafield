@@ -9,11 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"net"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/firewall"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -77,7 +79,7 @@ func (r *Runtime) openNodeFirewall(ctx context.Context, stateRoot, node, listen 
 	if !f.Managed {
 		// Not ours to control: only take out a chain an earlier start made.
 		if err := firewall.Remove(ctx, fw.host); err != nil {
-			log.Printf("node firewall: not managed; could not remove an old %s chain: %v", firewall.Chain, err)
+			logsub.Warnf(logsub.Firewall, "node firewall: not managed; could not remove an old %s chain: %v", firewall.Chain, err)
 		}
 		return nil
 	}
@@ -183,9 +185,9 @@ func (f *nodeFirewallRuntime) setApplyErr(e string) {
 	if e != f.warned {
 		f.warned = e
 		if e == "" {
-			log.Printf("node firewall: %s holds the saved rules", firewall.Chain)
+			logsub.Infof(logsub.Firewall, "node firewall: %s holds the saved rules", firewall.Chain)
 		} else {
-			log.Printf("node firewall: could not apply the saved rules: %s", e)
+			logsub.Warnf(logsub.Firewall, "node firewall: could not apply the saved rules: %s", e)
 		}
 	}
 }
@@ -204,7 +206,7 @@ func (r *Runtime) reconcileNodeFirewall(ctx context.Context, v cluster.View) err
 		return err
 	}
 	if c, err := r.controlPolicy.ClusterFirewall(v.State); err != nil {
-		log.Printf("node firewall: could not read the cluster firewall; keeping revision %d: %v", f.cluster.Revision, err)
+		logsub.Warnf(logsub.Firewall, "node firewall: could not read the cluster firewall; keeping revision %d: %v", f.cluster.Revision, err)
 	} else if c.Revision > f.cluster.Revision {
 		raw, _ := json.Marshal(c)
 		if err := f.db.Write(map[string][]byte{"cluster": raw}); err != nil {
@@ -293,6 +295,11 @@ func (f *nodeFirewallRuntime) serve(ctx context.Context, read control.NodeFirewa
 			base.Code, base.Error = "not-managed", "node.yaml firewall.managed is off on "+op.Node
 		}
 		base.View = &control.NodeFirewallView{Schema: 1, Node: op.Node}
+		if op.Action == "show" {
+			if blocks, err := firewall.Blocks(ctx); err == nil && len(blocks) > 0 {
+				base.View.ForwardBlocks = blocks
+			}
+		}
 		return base
 	}
 	f.mu.Lock()
@@ -354,7 +361,7 @@ func (f *nodeFirewallRuntime) serve(ctx context.Context, read control.NodeFirewa
 	if err := f.db.Write(writes); err != nil {
 		// Applied but not saved: the kernel holds next until reconcile puts
 		// the saved rules back; a retry with the same ID applies it again.
-		log.Printf("node firewall: applied revision %d but could not save it: %v", next.Revision, err)
+		logsub.Warnf(logsub.Firewall, "node firewall: applied revision %d but could not save it: %v", next.Revision, err)
 		base.Change, base.Code, base.Error = nil, "apply-failed", "could not save the rules: "+bounded(err.Error())
 		f.ensure(ctx, previous)
 		base.View = f.view(ctx, s)
@@ -411,6 +418,9 @@ func (f *nodeFirewallRuntime) view(ctx context.Context, s firewall.State) *contr
 		v.ApplyError = bounded(err.Error())
 	}
 	v.Operator, v.OperatorFormat, v.OperatorTruncated = lines, "nft", truncated
+	if blocks, err := firewall.Blocks(ctx); err == nil && len(blocks) > 0 {
+		v.ForwardBlocks = blocks
+	}
 	for _, family := range firewall.Families {
 		in, err := firewall.Installed(ctx, f.host, family, firewall.Lines(family, ls, l))
 		applied = applied && err == nil && in
@@ -466,7 +476,7 @@ func (r *Runtime) recordNodeFirewallEvent(result control.NodeFirewallResult, use
 	}
 	e := eventlog.Event{Kind: kind, Scope: "node", At: now, Target: eventlog.Target{Node: result.Node}, Detail: d}
 	if _, err := r.events.Append("node-firewall/"+operation+"/"+strconv.FormatUint(now, 10), e, now); err != nil {
-		log.Printf("node firewall event: error=%v", err)
+		logsub.Warnf(logsub.Firewall, "node firewall event: error=%v", err)
 	}
 }
 
@@ -491,4 +501,47 @@ func (r *Runtime) nodeReadNodeFirewall(ctx context.Context, method, key string, 
 		return nil, sfcp.ErrAdmission
 	}
 	return json.Marshal(read)
+}
+
+// forwardBlockWatch reads other firewalls' tables that can stop forwarded
+// packets for each host report (at start and with every report after) and
+// logs when the set changes. It only warns: those tables are not sfcd's.
+type forwardBlockWatch struct {
+	mu     sync.Mutex
+	last   string
+	blocks func(context.Context) ([]firewall.Block, error)
+}
+
+func (w *forwardBlockWatch) read(ctx context.Context) []observability.ForwardBlock {
+	readBlocks := firewall.Blocks
+	if w.blocks != nil {
+		readBlocks = w.blocks
+	}
+	blocks, err := readBlocks(ctx)
+	if err != nil {
+		// Legacy servers and kernels without nf_tables: nothing to read.
+		blocks = nil
+	}
+	out := []observability.ForwardBlock{}
+	texts := []string{}
+	for _, b := range blocks {
+		out = append(out, observability.ForwardBlock{Code: b.Code, Family: b.Family, Table: b.Table, Chain: b.Chain})
+		texts = append(texts, b.Code+" "+b.Family+" "+b.Table+" "+b.Chain)
+	}
+	text := strings.Join(texts, ", ")
+	w.mu.Lock()
+	changed := text != w.last
+	w.last = text
+	w.mu.Unlock()
+	if changed {
+		if text == "" {
+			logsub.Infof(logsub.Firewall, "forward path: no other firewall blocks forwarded packets")
+		} else {
+			logsub.Infof(logsub.Firewall, "forward path: another firewall can block container and TUN traffic (sfcd does not change it; see docs/reference/node-firewall.md): %s", text)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

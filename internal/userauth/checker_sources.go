@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strconv"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -27,12 +28,10 @@ type SourceArtifacts interface {
 	BeginPublication(context.Context, access.Session, checker.SourceDescriptor, [32]byte, bool) (func(), error)
 	StagePublication(context.Context, access.Session, checker.SourceDescriptor, [32]byte, []byte) (checker.SourceFact, error)
 	RecoverPublication(context.Context, access.Session, checker.SourceDescriptor, [32]byte) (checker.SourceFact, error)
-	StagePublicationModule(context.Context, access.Session, checker.SourceDescriptor, [32]byte, checker.ModuleArchive) (checker.ModuleFact, error)
-	RecoverPublicationModule(context.Context, access.Session, checker.SourceDescriptor, [32]byte, checker.ModulePin) (checker.ModuleFact, error)
 	ValidatePublication(context.Context, access.Session, checker.SourceDescriptor, [32]byte, []byte) (*checker.SourceFact, []checker.SourceDiagnostic, error)
 }
 
-// WithCheckerUpload scopes only source/module transfers to the immutable CLI
+// WithCheckerUpload scopes only source transfers to the immutable CLI
 // intent signature. It neither changes the login nor creates a new operation.
 func (c Client) WithCheckerUpload(i CheckerScriptIntent) Client {
 	id := checkerUploadID(i)
@@ -46,7 +45,6 @@ func (s Service) streamCheckerSource(ctx context.Context, conn *sfcp.Session, st
 	if frame.Kind != 1 || envelope.Relay != nil || envelope.Session == nil || envelope.Session.Key != binding.key || access.VerifyRequest(*envelope.Session, binding.challenge, envelope.Body, envelope.Signature) != nil || !ok || !request.checkerArtifactRequest() {
 		return denied("denied")
 	}
-	module := moduleMethod(request.Method)
 	d := q.Source.Clone()
 	recover := recoverMethod(request.Method)
 	if s.CheckerSources == nil {
@@ -70,48 +68,25 @@ func (s Service) streamCheckerSource(ctx context.Context, conn *sfcp.Session, st
 		if err := denied("continue"); err != nil {
 			return err
 		}
-		length, digest, limit := d.Length, d.Digest, checker.MaxScriptBytes
-		if module {
-			length, digest, limit = q.Module.Length, q.Module.Digest, checker.MaxModuleBytes
-		}
-		data, err = readUserInput(conn, stream, frame.Request, header, int(length), digest, limit)
+		data, err = readUserInput(conn, stream, frame.Request, header, int(d.Length), d.Digest, checker.MaxScriptBytes)
 		if err != nil {
 			return err
 		}
 		defer clear(data)
 	}
-	var reply Reply
-	if module {
-		pin := *q.Module
-		var fact checker.ModuleFact
-		if recover {
-			fact, err = s.CheckerSources.RecoverPublicationModule(ctx, *envelope.Session, d, upload, pin)
-		} else {
-			fact, err = s.CheckerSources.StagePublicationModule(ctx, *envelope.Session, d, upload, checker.ModuleArchive{Pin: pin, ZIP: data})
-		}
-		if err != nil {
-			return denied(checkerArtifactFailure(err))
-		}
-		if fact.Verify() != nil || fact.Cluster != s.Policy.Cluster || fact.Owner != s.Self.Public || fact.Tenant != d.Tenant || fact.Module != pin {
-			return denied("invalid")
-		}
-		reply = dataReply("ok", fact)
+	var fact checker.SourceFact
+	if recover {
+		fact, err = s.CheckerSources.RecoverPublication(ctx, *envelope.Session, d, upload)
 	} else {
-		var fact checker.SourceFact
-		if recover {
-			fact, err = s.CheckerSources.RecoverPublication(ctx, *envelope.Session, d, upload)
-		} else {
-			fact, err = s.CheckerSources.StagePublication(ctx, *envelope.Session, d, upload, data)
-		}
-		if err != nil {
-			return denied(checkerArtifactFailure(err))
-		}
-		if fact.Verify() != nil || fact.Cluster != s.Policy.Cluster || fact.Owner != s.Self.Public || fact.Tenant != d.Tenant || fact.ContentDigest() != d.ContentDigest() {
-			return denied("invalid")
-		}
-		reply = dataReply("ok", fact)
+		fact, err = s.CheckerSources.StagePublication(ctx, *envelope.Session, d, upload, data)
 	}
-	return s.respond(stream, frame, header, reply)
+	if err != nil {
+		return denied(checkerArtifactFailure(err))
+	}
+	if fact.Verify() != nil || fact.Cluster != s.Policy.Cluster || fact.Owner != s.Self.Public || fact.Tenant != d.Tenant || fact.ContentDigest() != d.ContentDigest() {
+		return denied("invalid")
+	}
+	return s.respond(stream, frame, header, dataReply("ok", fact))
 }
 
 func checkerArtifactFailure(err error) string {
@@ -141,12 +116,12 @@ func (c Client) sourceReply(target sfcp.Peer, d checker.SourceDescriptor, reply 
 }
 
 // checkerRequest is a checker-* request for d under this client's upload ID.
-func (c Client) checkerRequest(method string, d checker.SourceDescriptor, pin *checker.ModulePin) (Request, error) {
+func (c Client) checkerRequest(method string, d checker.SourceDescriptor) (Request, error) {
 	if c.checkerUpload == nil {
 		return Request{}, sfcp.ErrAdmission
 	}
-	q := CheckerStageQuery{Tenant: d.Tenant, Source: d.Clone(), Module: pin, Upload: *c.checkerUpload}
-	if !q.validFor(method) {
+	q := api.CheckerStageQuery{Tenant: d.Tenant, Source: d.Clone(), Upload: *c.checkerUpload}
+	if !q.ValidFor(method) {
 		return Request{}, sfcp.ErrAdmission
 	}
 	return stageRequest(method, q)
@@ -158,7 +133,7 @@ func (c Client) StageCheckerSource(ctx context.Context, target sfcp.Peer, sessio
 	if c.Verify(session) != nil || d.Validate() != nil || uint64(len(data)) != d.Length || sha256.Sum256(data) != d.Digest {
 		return checker.SourceFact{}, sfcp.ErrAdmission
 	}
-	request, err := c.checkerRequest(CheckerSourceStageMethod.Name, d, nil)
+	request, err := c.checkerRequest(api.CheckerSourceStageMethod.Name, d)
 	if err != nil {
 		return checker.SourceFact{}, err
 	}
@@ -280,7 +255,7 @@ func (c Client) RecoverCheckerSource(ctx context.Context, target sfcp.Peer, sess
 	if c.Verify(session) != nil || d.Validate() != nil {
 		return checker.SourceFact{}, sfcp.ErrAdmission
 	}
-	request, err := c.checkerRequest(CheckerSourceRecoverMethod.Name, d, nil)
+	request, err := c.checkerRequest(api.CheckerSourceRecoverMethod.Name, d)
 	if err != nil {
 		return checker.SourceFact{}, err
 	}

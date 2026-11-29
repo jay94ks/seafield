@@ -56,7 +56,7 @@ until curl -fsS -o /usr/local/bin/sfcd.new -D /tmp/sfcd.h "$BASE/sfcd?name=$NAME
 want=$(sed -n 's/^[Xx]-[Ss]fc-[Ss]ha256: *\([0-9a-f]*\).*/\1/p' /tmp/sfcd.h)
 echo "$want  /usr/local/bin/sfcd.new" | sha256sum -c -
 chmod 755 /usr/local/bin/sfcd.new && mv /usr/local/bin/sfcd.new /usr/local/bin/sfcd
-KEY=$(sfcd identity show /etc/sfc/identity 2>/dev/null || sfcd identity create /etc/sfc/identity)
+KEY=$(sfcd identity show /var/lib/sfc/identity 2>/dev/null || sfcd identity create /var/lib/sfc/identity)
 while :; do
   code=$(curl -sS -o /etc/sfc/invitation.json -D /tmp/enroll.h -w '%%{http_code}' \
     -H 'Content-Type: application/json' -d "{\"name\":\"$NAME\",\"key\":\"$KEY\"}" "$BASE/enroll")
@@ -67,12 +67,10 @@ done
 h() { sed -n "s/^$1: *\([^[:space:]]*\).*/\1/Ip" /tmp/enroll.h; }
 cat > /etc/sfc/node.yaml <<YAML
 version: 1
-node:
-  id: $NAME
-  state_dir: /var/lib/sfc
-  identity_dir: /etc/sfc/identity
-  listen: "$(h X-Sfc-Endpoint)"
-  inbound_only: true
+id: $NAME
+data: /var/lib/sfc
+listen: "$(h X-Sfc-Endpoint)"
+dial: false
 YAML
 sfcd --config /etc/sfc/node.yaml join --cluster "$(h X-Sfc-Cluster)" \
   --source-public-key "$(h X-Sfc-Source-Public-Key)" --invitation /etc/sfc/invitation.json

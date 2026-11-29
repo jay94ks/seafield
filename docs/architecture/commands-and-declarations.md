@@ -15,7 +15,7 @@ Seafield Cluster 입력은 **명시적으로 요청하는 관리·운영 작업*
 | Secret | Group/Secret metadata·정책 CRUD는 tenant 관리 변경. 원문/비밀번호 입력·검증·승인/회수는 보호된 명시 작업 | 기존 공급자/고정 revision·Secret/Group 참조·순서 병합·projection |
 | Volume | backup/restore·이관·취소/복구·retained 데이터의 명시 삭제 | 생성/기존 객체 참조·용량·단일 writer·retain·backup/이관 허용 정책·목표 배치 |
 | registry·CD | tenant registry·trust/자격·CD 관리 정책·수동 sync·pause/resume·source/override 승인 | 앱에 허가된 Git 출처·동기화/drift/prune 정책. tenant registry/trust를 생성하지 않음 |
-| lifecycle·스크립트 | tenant named script/CAS·실행/resolver 정책·compiler 허용 node·build job/compiled cache 관리 | 앱/서비스 내장 검사와 inline/named script 매핑·phase/일정·optimizer/compile. lifecycle 계약에 따라 내장 검사는 직접 실행하고 사용자 검사는 Yaegi/선택 compiled CLI로 실행 |
+| lifecycle·스크립트 | tenant named script/CAS·실행 정책·source cache 관리 | 앱/서비스 내장 검사와 inline/named script 매핑·phase/일정. lifecycle 계약에 따라 내장 검사는 직접 실행하고 사용자 검사는 JavaScript(QuickJS/WebAssembly)로 실행 |
 
 app.yaml은 앱 운영에 필요한 **목표 구성과 참조/정책**을 한 곳에 담는다. tenant 설정 변경은 app 파일과 합치거나 자동 실행하지 않는다. 원문 Secret·비밀번호·개인키·설치 자격·실제 데이터·승인 서명·작업 ID/진행 증거는 보호 입력/저장 또는 엔진 journal에 둔다. Group의 보호 정책 변경은 비밀번호 설치/사용 승인 완료가 아니다. 서비스의 `command`는 컨테이너 시작 argv다. 관리 명령은 임의 원격 shell/host 명령 실행을 뜻하지 않는다.
 
@@ -25,7 +25,7 @@ app.yaml은 앱 운영에 필요한 **목표 구성과 참조/정책**을 한 �
 
 `config/plan/diff`는 선언을 검사·비교하고, `up` 또는 승인된 CD sync가 정확한 artifact/plan·현재 권한/CAS를 원 operation에 묶어 제출한다. daemon의 기존 Inventory/Execution이 실제 모듈을 진행한다. 명시 작업은 현재 대상·revision/generation·원 요청 ID·정책/승인에 결합한다. 작업 요청을 JSON 파일로 전달해도 Compose 선언이 되지 않는다. CLI와 CD는 별도 배포 실행기를 갖지 않는다.
 
-MySQL을 node-b에서 node-a로 옮길 때 목표 파일에는 새 배치와 Secret/망/Volume 정책을 작성한다. diff의 `MoveRequired`는 이관 필요성을 알리고 일반 up은 이를 우회하지 않는다. 운영자는 고정 목표 artifact와 현재 source owner를 결합한 **별도 이관 작업**을 명시적으로 승인·제출한다. 같은 daemon 코어가 준비→source 종료/fence→전송/검증→owner CAS/Arm→목표 앱 실행을 진행한다. 파일 재적용/Git polling만으로 backup/restore/이관·데이터 삭제를 반복 실행하지 않는다. 명시 `volume move`(`--dry-run --save-plan`, `--plan`)와 `op show/resume`은 [CLI 계약](../cli/volume.md#다른-서버로-옮기기)을 따르고 SQL/DNS·전체 이관 정산은 E4 직접 근거를 따른다.
+MySQL을 node-b에서 node-a로 옮길 때 목표 파일에는 새 배치와 Secret/망/Volume 정책을 작성한다. diff의 `MoveRequired`는 이관 필요성을 알리고 일반 up은 이를 우회하지 않는다. 운영자는 고정 목표 artifact와 현재 source owner를 결합한 **별도 이관 작업**을 명시적으로 승인·제출한다. 같은 daemon 코어가 준비→source 종료/fence→전송/검증→owner CAS/Arm→목표 앱 실행을 진행한다. 파일 재적용/Git polling만으로 backup/restore/이관·데이터 삭제를 반복 실행하지 않는다. 명시 `volume move`(`--dry-run --save-plan`, `--plan`)와 `op show/resume`은 [CLI 계약](../cli/volume.md#다른-노드로-옮기기)을 따르고 SQL/DNS·전체 이관 정산은 E4 직접 근거를 따른다.
 
 앱 소유 설정은 파일 변경→같은 앱 실행 경로로 갱신한다. 명령으로 긴급 변경할 때는 CD override 계약의 현재 owner/base CAS·field claim·원 결과를 기록한다. CD 활성 여부와 관계없이 미등록 직접 덮어쓰기는 거부한다. override를 diff/status에 표시하고 해당 field의 CD 자동 복원을 막는다. 원 파일/Git은 보존하며 운영자가 파일에 반영하거나 명시 release한 뒤 재계획한다. Unknown·consumer/writer 정산은 override로 해제하지 않는다. override와 controller는 같은 원 앱 실행기와 retirement 경로를 사용한다.
 
@@ -43,7 +43,7 @@ CLI 선행 명세는 Linux user의 wallet/pubs·다중 cluster/tenant 프로필�
 
 `app show`의 `Retirement.Pending`은 다음 미종결 내부 명령 한 개의 실제 retirement ID·자원 Key·Phase·원 Request·Command 지문과 미소비 재전송 허가 여부를 제공한다. 명령 본문과 자격은 노출하지 않는다. 이 관측이 없거나 원 결과가 없다는 사실만으로 미실행을 판정하지 않는다.
 
-`sfcli app resend`(action `resume-app-step`)는 같은 방식을 배포 단계에 쓴다. 현재 배포의 정확한 단계 명령이 RecoveryRequired이고 결과가 없을 때 한 번의 재전송을 허가하며, 서버는 허가된 단계만 같은 명령으로 다시 보낸다. 원장이 같은 RequestID를 한 번만 적용하므로 먼저 도착했던 명령은 결과만 거둔다.
+`sfcli app resend`(action `resume-app-step`)는 같은 방식을 배포 단계에 쓴다. 현재 배포의 정확한 단계 명령이 RecoveryRequired이고 결과가 없을 때 한 번의 재전송을 허가하며, 노드는 허가된 단계만 같은 명령으로 다시 보낸다. 원장이 같은 RequestID를 한 번만 적용하므로 먼저 도착했던 명령은 결과만 거둔다.
 
 관리 명령 `manage apply`의 `resume-app-retirement`는 Tenant/App/Retirement/Key/Phase/Command와 현재 Inventory revision(Expected)을 고정한다. 현재 로그인/tenant Deploy cleanup 권한·원 종료 권한·root CAS/quorum을 확인하고, 정확한 원 명령이 RecoveryRequired이며 원 ledger epoch가 보존되고 결과가 없을 때만 한 번의 재전송을 허가한다. 허가는 기존 Inventory에 남으며 원 pending ID/Command/Unknown을 초기화하지 않는다. 같은 관리 요청의 재개는 같은 결과를 반환하고 소진된 허가를 새로 만들지 않는다. 다음 시도에는 사용자의 새 명시 관리 요청이 필요하다.
 

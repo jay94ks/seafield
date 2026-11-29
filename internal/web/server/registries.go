@@ -57,24 +57,38 @@ type registryRow struct {
 	registryView
 	Status string         `json:"status"`
 	Limits registryLimits `json:"limits"`
+	// IngressDefaults are the ingress card's starting limits: an empty
+	// field of PUT …/ingress takes these (control.DefaultRegistryIngress).
+	IngressDefaults registryIngressLimits `json:"ingressDefaults"`
+}
+
+type registriesPage struct {
+	listPage
+	SourcesRevision uint64 `json:"sourcesRevision"`
 }
 
 // GET /t/{t}/registries?after= → {items:[{tenant, id, name, endpoint,
 // revision, generation, active, repositories, node, address, certificate,
-// volume, enabled, deleted, draining, observedAt, status, limits}], next,
-// revision, asOf}.
+// volume, enabled, deleted, draining, observedAt, status, limits, ingress?,
+// ingressRevision, ingressDefaults, cluster?, disabled?}], next, revision,
+// sourcesRevision, asOf}. A tenant page lists the cluster built-in
+// registries first (cluster: true, read-only there; disabled when the
+// tenant turned them off with PATCH registry-sources "builtin/<ID>").
+// GET /cluster/registries is the cluster page (system administrator):
+// only the cluster rows, sourcesRevision 0.
 func (s *Server) handleRegistries(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (listPage, error) {
+	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (registriesPage, error) {
 		p, err := c.Registries(ctx, r.PathValue("t"), r.URL.Query().Get("after"))
 		if err != nil {
-			return listPage{}, err
+			return registriesPage{}, err
 		}
 		rows := []registryRow{}
 		for _, r := range p.Items {
 			v := registryViewOf(r)
-			rows = append(rows, registryRow{v, v.status(), limitsOf(v.Spec)})
+			d := control.DefaultRegistryIngress(v.Spec, "", "")
+			rows = append(rows, registryRow{v, v.status(), limitsOf(v.Spec), registryIngressLimits{Limits: d.Limits, BlobLimits: d.BlobLimits}})
 		}
-		return s.page(rows, p.Next, p.RootRevision), nil
+		return registriesPage{s.page(rows, p.Next, p.RootRevision), p.SourcesRevision}, nil
 	})
 }
 
@@ -86,7 +100,8 @@ func findRegistry(ctx context.Context, c sfc.Conn, tenant, id string) (*registry
 			return nil, err
 		}
 		for i := range p.Items {
-			if p.Items[i].Spec.ID == id {
+			// A tenant page also holds the cluster rows (Tenant "").
+			if p.Items[i].Spec.Tenant == tenant && p.Items[i].Spec.ID == id {
 				v := registryViewOf(p.Items[i])
 				return &v, nil
 			}
@@ -101,7 +116,7 @@ func findRegistry(ctx context.Context, c sfc.Conn, tenant, id string) (*registry
 // PUT /t/{t}/registries/{id} {opId, node?, authority?, address?,
 // certificate?, volume?, enabled?, limits?, expected?} → put-registry.
 // A new ID needs authority, certificate and volume (a retained fixed
-// Volume of the workspace; node defaults to its server, address to
+// Volume of the tenant; node defaults to its server, address to
 // 0.0.0.0:<authority port>, limits to defaults). An edit keeps every field
 // it does not send and may not change the volume.
 func (s *Server) handlePutRegistry(w http.ResponseWriter, r *http.Request, ws *webSession) {
@@ -134,6 +149,24 @@ func (s *Server) handlePutRegistry(w http.ResponseWriter, r *http.Request, ws *w
 			if req.Volume != "" && req.Volume != spec.Volume.ID {
 				return "", nil, 0, "", invalid("volume: a registry keeps its Volume")
 			}
+		case tenant == "":
+			// A cluster registry's data is its own cluster Volume, made
+			// first with POST /cluster/registries/{id}/volume.
+			if req.Authority == "" {
+				return "", nil, 0, "", invalid("a new registry needs authority")
+			}
+			v, err := clusterRegistryVolume(ctx, c, id)
+			if err != nil {
+				return "", nil, 0, "", err
+			}
+			if v == nil {
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "no-volume", "make the registry's Volume first"}
+			}
+			if v.Phase != "Ready" {
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "volume-not-ready", "the registry's Volume is " + v.Phase + "; wait until it is Ready"}
+			}
+			spec = registry.Specification{Schema: 1, ID: id, Node: v.Node, Volume: v.Scope, Enabled: true}
+			defaultRegistryLimits(v.CapacityBytes).apply(&spec)
 		default:
 			if req.Authority == "" || req.Volume == "" {
 				return "", nil, 0, "", invalid("a new registry needs authority and volume")
@@ -164,7 +197,7 @@ func (s *Server) handlePutRegistry(w http.ResponseWriter, r *http.Request, ws *w
 			spec.Address = "0.0.0.0:" + authorityPort(spec.Authority)
 		}
 		if spec.Validate(spec.Volume.Cluster) != nil {
-			return "", nil, 0, "", invalid("the registry definition is not valid: authority host[:port] matching the address port, address IP:port, certificate name, limits in range")
+			return "", nil, 0, "", invalid("the registry definition is not valid: authority host[:port], address IP:port, certificate name, limits in range")
 		}
 		return sfc.ActionPutRegistry, control.RegistryPut{Spec: spec}, expectedOr(req.Expected, rev), "registry/" + id, nil
 	})

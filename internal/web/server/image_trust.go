@@ -23,8 +23,8 @@ type trustRuleView struct {
 	Index      int    `json:"index"`
 	Registry   string `json:"registry"`
 	Repository string `json:"repository"`
-	// Origin: default (Docker Hub, a new workspace's rule) / builtin (a
-	// built-in registry of this workspace) / direct (added by hand).
+	// Origin: default (Docker Hub, a new tenant's rule) / builtin (a
+	// built-in registry of this tenant) / direct (added by hand).
 	Origin string `json:"origin"`
 	// Pull: how images are fetched from this source: registry-credential
 	// (built-in) / anonymous (no external login yet, REQ-17).
@@ -52,7 +52,8 @@ func registryAuthorities(ctx context.Context, c sfc.Conn, tenant string) (map[st
 			return nil, err
 		}
 		for _, r := range p.Items {
-			if !r.Deleted {
+			// A cluster built-in registry the tenant turned off does not count.
+			if !r.Deleted && !r.Disabled {
 				out[r.Spec.Authority] = true
 			}
 		}

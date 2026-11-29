@@ -74,7 +74,7 @@ End.Code는 0–255다. `Reason=closed|policy`에는 비어 있지 않은 유효
 {"Schema":1,"Sequence":2,"Kind":"half-close"}
 ```
 
-서버 종료 record의 예시는 `{"Schema":1,"Sequence":7,"Kind":"end","End":{"Code":0,"Reason":"closed","ClosedBy":{"User":"admin","Username":"operator"}}}`다. 이는 일반 `Kind=end`와 달리 종료 코드/이유를 포함한다. end 뒤 record, sequence 재전송/누락/overflow, 방향 위장, 중복 half-close나 그 뒤 stdin을 거부한다. `half-close`는 transport record의 length=0 EOF나 전체 TLS 연결 종료가 아니다.
+노드 종료 record의 예시는 `{"Schema":1,"Sequence":7,"Kind":"end","End":{"Code":0,"Reason":"closed","ClosedBy":{"User":"admin","Username":"operator"}}}`다. 이는 일반 `Kind=end`와 달리 종료 코드/이유를 포함한다. end 뒤 record, sequence 재전송/누락/overflow, 방향 위장, 중복 half-close나 그 뒤 stdin을 거부한다. `half-close`는 transport record의 length=0 EOF나 전체 TLS 연결 종료가 아니다.
 
 설정/stream 수립은 최대 10초, 인증된 채널 read-idle은 60초, write는 5초이며 원 session 만료를 적용한다. CLI는 10초 ping을 보내고 실제 stdin/stdout bytes만 제품 idle clock을 갱신한다. purpose19 동시 handler는 Transport당 64개다. Unix도 전용 연결을 반환/닫기 전까지 동일 stream을 소유한다. 정상 end 없는 EOF·부분 frame·context 종료는 정상 exit가 아니며 원 unknown/receipt를 유지한다. 자동 재접속·새 SSH 실행은 하지 않는다.
 

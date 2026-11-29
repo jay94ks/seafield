@@ -23,8 +23,8 @@ import (
 )
 
 // Runs within the existing installed-identity native fixture and its rollback.
-// It adds real SFCP/editor/SourceStore reads, not another process or compiler.
-func prepareIdentityLifecycleReadback(t *testing.T, ctx context.Context, user *userauth.Client, peer *sfcp.Peer, session *access.Session, node string, compiled ...bool) func() {
+// It adds real SFCP/editor/SourceStore reads, not another process.
+func prepareIdentityLifecycleReadback(t *testing.T, ctx context.Context, user *userauth.Client, peer *sfcp.Peer, session *access.Session, node string) func() {
 	t.Helper()
 	change := func(id, action string, expected uint64, payload any) {
 		t.Helper()
@@ -45,23 +45,12 @@ func prepareIdentityLifecycleReadback(t *testing.T, ctx context.Context, user *u
 			t.Fatal("identity lifecycle change", id, result.Code, err)
 		}
 	}
-	policy := checker.TenantPolicy{Tenant: "tenant", Enabled: true, Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, NanoCPU: 100000000, MemoryBytes: 64 << 20, MaxPIDs: 32, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}}, Resolver: checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20}}
-	compile := len(compiled) != 0 && compiled[0]
-	if !compile {
-		change("identity-source-policy", "set-lifecycle-policy", 0, policy)
-	} // Compiled mode retains the initial actual compiler policy and trust.
-	text := []byte(`package checker
-import (
- "context"
- lifecycle "github.com/jay94ks/seafield/lifecycle/v1"
-)
-func Check(ctx context.Context,in lifecycle.Request,probe lifecycle.Probe)(lifecycle.Result,error){
- return lifecycle.Result{Schema:1,Status:"pass",Reason:"retained-source"},nil
+	policy := checker.TenantPolicy{Tenant: "tenant", Enabled: true, Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, MemoryBytes: 64 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}}, SourceBytes: checker.MaxScriptBytes}
+	change("identity-source-policy", "set-lifecycle-policy", 0, policy)
+	text := []byte(`export default async function check(req, probe) {
+  return { status: "pass", reason: "retained-source" };
 }
 `)
-	if compile {
-		text = []byte(managedCheckerEndpointSource)
-	}
 	d, err := (checker.Script{Source: string(text)}).Descriptor("tenant")
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +100,7 @@ func Check(ctx context.Context,in lifecycle.Request,probe lifecycle.Probe)(lifec
 // The replacement Task explicitly references the original registered version.
 // It must fetch/consume those bytes through the existing artifact core under
 // its new current owner, rather than rewriting the SourceFact or old cache.
-func attachIdentityLifecycleReadback(t *testing.T, path string, compiled ...bool) {
+func attachIdentityLifecycleReadback(t *testing.T, path string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -121,11 +110,7 @@ func attachIdentityLifecycleReadback(t *testing.T, path string, compiled ...bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	compile := len(compiled) != 0 && compiled[0]
 	script := checker.Script{Ref: &checker.NamedReference{Name: "identity-original", Revision: 1}}
-	if compile {
-		script.Compile = &compile
-	}
 	input.Sfc.Lifecycle = &deployment.LifecycleDeclaration{Scripts: map[string]checker.Script{"identity-original": script}}
 	service := input.Services["web"]
 	service.Sfc.Lifecycle = &deployment.ServiceLifecycle{Checks: []deployment.LifecycleCheck{{ID: "identity-retained-source", Phase: contract.Readiness, Interval: "1s", Timeout: "3s", LifecycleTemplate: deployment.LifecycleTemplate{Script: "identity-original"}}}}

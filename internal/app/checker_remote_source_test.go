@@ -76,7 +76,7 @@ func TestCheckerRemoteSourcePendingCannotFinishAndReceiptsSurviveDBReopen(t *tes
 			_ = db.Close()
 		}
 	}()
-	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkerObservationSizes: map[string]int{}}
+	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkers: checkerState{observationSizes: map[string]int{}}}
 	if err = r.saveCheckerObservation(p); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestCheckerRemoteSourceActualRecoveryWireKeepsParentUntilProviderClosure(t 
 			_ = db.Close()
 		}
 	}()
-	r := &Runtime{Identity: source, ctx: ctx, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkerObservationSizes: map[string]int{}}
+	r := &Runtime{Identity: source, ctx: ctx, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkers: checkerState{observationSizes: map[string]int{}}}
 	if err = r.saveCheckerObservation(p); err != nil {
 		t.Fatal(err)
 	}

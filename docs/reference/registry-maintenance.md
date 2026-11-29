@@ -102,9 +102,9 @@ sfcli --tenant payments image delete company team/app@sha256:<digest> --external
 
 기존 source reader의 실제 SecretFetch/승인·tenant CA·정확한 authority를 사용한다. 외부 서버에는 SDK의 `push,pull,delete` 범위로 인증하며 원 자격을 사용자에게 반환하지 않는다. SDK 기본 retry를 끄고 동일 target의 DELETE 전송을 한 번으로 제한한다. 실제 전송 직전에 현재 사용자 동작 허가·source specificity/read-set·공통 이미지 참조를 재검사하고 원 Sent fact를 동기 저장한다. 전체 호출은 최대60초이며 그 전에 만료되는 호출 context도 따른다.
 
-- 원 DELETE의 HTTP 200/202는 OK, 같은 원 요청의 404 응답은 ALREADY_ABSENT다. 401/403은 DENIED, 405/501은 UNSUPPORTED다. 서버 body·헤더·원 credential은 결과에 넣지 않는다.
-- generic OCI DELETE에는 mutable tag와 expected digest를 원자적으로 비교하는 계약이 없다. 외부 tag-only 삭제는 UNSUPPORTED다. 태그 요청을 digest 삭제로 바꾸어 다른 태그까지 제거하지 않는다. 외부 digest 삭제의 alias/retention 동작은 해당 서버의 OCI 정책을 따른다.
-- DELETE 전송 뒤 응답 유실·timeout·모호한 서버 오류는 unknown이다. 이후 GET/HEAD의 404, source 재등록, 새 작업 ID로 원 성공을 만들어내지 않는다. 확인된 원 HTTP 응답을 저장했다면 권한 회수 뒤에도 그 원 결과만 보고한다. 저장된 결과 없이 Sent만 남은 원 작업은 다시 전송하지 않으며 자동 정산되지 않는다.
+- 원 DELETE의 HTTP 200/202는 OK, 같은 원 요청의 404 응답은 ALREADY_ABSENT다. 401/403은 DENIED, 405/501은 UNSUPPORTED다. 노드 body·헤더·원 credential은 결과에 넣지 않는다.
+- generic OCI DELETE에는 mutable tag와 expected digest를 원자적으로 비교하는 계약이 없다. 외부 tag-only 삭제는 UNSUPPORTED다. 태그 요청을 digest 삭제로 바꾸어 다른 태그까지 제거하지 않는다. 외부 digest 삭제의 alias/retention 동작은 해당 노드의 OCI 정책을 따른다.
+- DELETE 전송 뒤 응답 유실·timeout·모호한 노드 오류는 unknown이다. 이후 GET/HEAD의 404, source 재등록, 새 작업 ID로 원 성공을 만들어내지 않는다. 확인된 원 HTTP 응답을 저장했다면 권한 회수 뒤에도 그 원 결과만 보고한다. 저장된 결과 없이 Sent만 남은 원 작업은 다시 전송하지 않으며 자동 정산되지 않는다.
 - unknown의 이미지 fence는 source 이름·tenant를 바꾸어 우회할 수 없다. 외부 publisher의 작업은 Sfc가 잠그지 못하므로 동일 digest가 나중에 재게시될 가능성을 포함해 재전송을 금지한다.
 - 자격 reader의 수명과 원격 이미지 효과는 구분한다. 실제 로컬 Secret/HTTP I/O가 join되면 source reader는 원 서명 closure로 사용 참조를 반환할 수 있고 Closed에 원 증거를 보존한다. 이 반환이 remote unknown을 정산하지 않으며 pending 이미지 target·원 job·node/원장 보존은 계속 유지한다. 같은 source의 다른 이미지를 위한 자격 회전을 원격 결과 유실 때문에 영구 봉쇄하지 않는다.
 
@@ -132,7 +132,7 @@ sfcli op show prune-45
 | ProtectedDigests | 보관한 앱 등 소비자가 넘기는 정렬된 SHA-256 digest, 최대256개. 모든 별칭 보호 |
 | GC | 내장 registry에서 항목 처리 뒤 같은 원 부모 ID로 registry 전체 GC. 외부 registry는 false만 허용 |
 
-현재 Task·수락 앱·CD 후보/직전 버전·빌드 참조는 서버가 같은 공통 사용처 코어에서 추가한다. 사용처가 생긴 항목은 실제 효과 직전에 다시 거부하며 나머지 원 항목은 이어간다. 게시 시각이 없을 때는 기간 또는 최근 보존 조건에 `UPLOAD_TIME_UNKNOWN`으로 남긴다. 기간·최근 조건이 없는 명시 전체 정리는 시각 부재만으로 제외하지 않는다. 다른 index/subject가 보존하는 manifest도 보호한다.
+현재 Task·수락 앱·CD 후보/직전 버전·빌드 참조는 노드가 같은 공통 사용처 코어에서 추가한다. 사용처가 생긴 항목은 실제 효과 직전에 다시 거부하며 나머지 원 항목은 이어간다. 게시 시각이 없을 때는 기간 또는 최근 보존 조건에 `UPLOAD_TIME_UNKNOWN`으로 남긴다. 기간·최근 조건이 없는 명시 전체 정리는 시각 부재만으로 제외하지 않는다. 다른 index/subject가 보존하는 manifest도 보호한다.
 
 일부 태그만 선택하면 태그만 제거하고, 모든 태그가 선택되면 해당 digest와 그때의 전체 태그 집합을 고정한다. 내장 registry는 실제 transaction 직전에 별칭 지문을 비교하여 새 별칭을 삭제 범위에 넣지 않는다. parent manifest는 child보다 먼저 처리한다. 목록은 최대16384행, graph edge는 최대16384개이며 원 preview 본문은 최대8MiB다.
 

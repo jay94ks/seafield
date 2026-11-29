@@ -8,7 +8,7 @@ import "github.com/jay94ks/seafield/internal/cliprofile"
 // path or a server certificate/private key.
 type ServiceCA struct {
 	Tenant string `yaml:"tenant"`
-	CAFile string `yaml:"ca_file"`
+	CAFile string `yaml:"ca"`
 }
 
 func (p ServiceCA) valid() bool { return cliprofile.ValidKeyName(p.Tenant) && p.CAFile != "" }

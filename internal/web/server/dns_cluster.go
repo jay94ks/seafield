@@ -23,7 +23,7 @@ import (
 
 // The external domain list is the cluster domain list (sfcd `domain list`,
 // docs/reference/certificate-store.md). The web app adds only its own part
-// to a domain: the DNS provider connection, default TTL and workspace
+// to a domain: the DNS provider connection, default TTL and tenant
 // assignments (store.DNSDomain). A registered domain without a connection
 // has provider null; its records cannot be read or changed here, and its
 // certificates are issued by HTTP-01 only. Registering and removing a
@@ -119,7 +119,7 @@ func (s *Server) providerView(id string) *domainProviderView {
 	}
 	v := &domainProviderView{ID: id, Name: id}
 	if p, err := s.opt.Store.GetDNSProvider(id); err == nil {
-		v.Vendor, v.Name = p.Vendor, p.Name
+		v.Vendor = p.Vendor
 	}
 	return v
 }
@@ -157,7 +157,7 @@ func (s *Server) domainRow(cd *clusterDomains, name string, conn *store.DNSDomai
 
 // GET /dns/domains → {items, cluster: true}. System administrators see the
 // cluster list joined with the web connections. Other users see only the
-// connected domains with an assignment to one of their workspaces (and only
+// connected domains with an assignment to one of their tenants (and only
 // those assignments); they cannot read the store.
 func (s *Server) handleDNSDomains(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	a, ok := s.dnsAccess(w, r, ws)
@@ -262,7 +262,7 @@ func (s *Server) domainChange(ctx context.Context, c sfc.Conn, ws *webSession, a
 // checkProviderZone checks that provider p serves domain's zone and returns
 // the provider's minimum TTL. It writes the error itself.
 func (s *Server) checkProviderZone(w http.ResponseWriter, r *http.Request, p *store.DNSProvider, domain string) (minTTL int, ok bool) {
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-read")
 	if !ok {
 		return 0, false
 	}
@@ -321,8 +321,8 @@ func (s *Server) handleDNSAddDomain(w http.ResponseWriter, r *http.Request, ws *
 	}
 	var p *store.DNSProvider
 	if req.Provider != "" {
-		if p, err = s.opt.Store.GetDNSProvider(req.Provider); err != nil {
-			writeError(w, http.StatusNotFound, "missing", "no such provider connection")
+		if p, err = s.dnsRow(req.Provider); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
 		if req.DefaultTTL == 0 {
@@ -344,10 +344,15 @@ func (s *Server) handleDNSAddDomain(w http.ResponseWriter, r *http.Request, ws *
 		if before, err = readClusterDomains(ctx, c, false); err != nil {
 			return err
 		}
-		if before.has(name) {
-			if p == nil {
-				return &httpErr{http.StatusConflict, "exists", "this domain is already registered"}
+		if before.has(name) && p == nil {
+			return &httpErr{http.StatusConflict, "exists", "this domain is already registered"}
+		}
+		if p != nil {
+			if err := s.providerUse(ctx, c, ws, true, dnsUse(p.ID, name)); err != nil {
+				return err
 			}
+		}
+		if before.has(name) {
 			after = before
 			return nil
 		}
@@ -398,13 +403,18 @@ func (s *Server) handleDNSDeleteDomain(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	name := strings.ToLower(r.PathValue("domain"))
-	_, connErr := s.opt.Store.GetDNSDomain(name)
+	conn, connErr := s.opt.Store.GetDNSDomain(name)
 	ctx, cancel := s.callCtx(r)
 	defer cancel()
 	var before, after *clusterDomains
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) (err error) {
 		if before, err = readClusterDomains(ctx, c, false); err != nil {
 			return err
+		}
+		if connErr == nil {
+			if err := s.providerUse(ctx, c, ws, false, dnsUse(conn.Provider, name)); err != nil {
+				return err
+			}
 		}
 		if !before.has(name) {
 			if connErr != nil {
@@ -455,9 +465,9 @@ func (s *Server) handleDNSPutDomainProvider(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	name := strings.ToLower(r.PathValue("domain"))
-	p, err := s.opt.Store.GetDNSProvider(req.Provider)
+	p, err := s.dnsRow(req.Provider)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "missing", "no such provider connection")
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	ctx, cancel := s.callCtx(r)
@@ -479,6 +489,16 @@ func (s *Server) handleDNSPutDomainProvider(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	conn, err := s.opt.Store.GetDNSDomain(name)
+	old := ""
+	if err == nil {
+		old = conn.Provider
+	}
+	if err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		return s.providerUse(ctx, c, ws, true, dnsUse(p.ID, name))
+	}); err != nil {
+		s.writeBackendError(w, ws, err)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		conn = &store.DNSDomain{Domain: name, Provider: p.ID, DefaultTTL: max(3600, minTTL), Assignments: []store.DNSAssignment{}, AddedBy: ws.user.Username, AddedAt: s.now()}
@@ -497,6 +517,13 @@ func (s *Server) handleDNSPutDomainProvider(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	if old != "" && old != p.ID {
+		if err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+			return s.providerUse(ctx, c, ws, false, dnsUse(old, name))
+		}); err != nil {
+			s.log.Warn("dns: unmark the old provider account", "domain", name, "account", old, "err", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"domain": s.domainRow(cd, name, conn)})
 }
 
@@ -507,6 +534,22 @@ func (s *Server) handleDNSDeleteDomainProvider(w http.ResponseWriter, r *http.Re
 		return
 	}
 	name := strings.ToLower(r.PathValue("domain"))
+	conn, err := s.opt.Store.GetDNSDomain(name)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "missing", "no DNS provider is attached to this domain")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	ctx, cancel := s.callCtx(r)
+	defer cancel()
+	if err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		return s.providerUse(ctx, c, ws, false, dnsUse(conn.Provider, name))
+	}); err != nil {
+		s.writeBackendError(w, ws, err)
+		return
+	}
 	if err := s.opt.Store.DeleteDNSDomain(name); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "missing", "no DNS provider is attached to this domain")
 		return
@@ -515,8 +558,6 @@ func (s *Server) handleDNSDeleteDomainProvider(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.audit(ws, "", "dns", "delete-domain", name, nil, nil)
-	ctx, cancel := s.callCtx(r)
-	defer cancel()
 	var cd *clusterDomains
 	_ = ws.do(ctx, func(ctx context.Context, c sfc.Conn) (err error) {
 		cd, err = readClusterDomains(ctx, c, true)

@@ -6,7 +6,7 @@
 다시 확인하고 기록을 동기 저장한다. 기존 고정 OCI SDK로 이미지 또는 다중 플랫폼 index를
 전송하며 별도 registry 프로토콜·키 저장소·Docker import를 만들지 않는다.
 
-태그 PUT의 응답 유실·서버 오류·202 Accepted·다른 digest를 가리키는 응답 header는
+태그 PUT의 응답 유실·노드 오류·202 Accepted·다른 digest를 가리키는 응답 header는
 성공으로 확정하지 않는다. 원 SDK 호출은 자동 재전송하지 않고 그 태그의 게시를 불명으로
 보존한다. 원 인증 경계에서 조회한 태그가 원 digest·media type·manifest 크기와 일치해야
 잃어버린 결과를 정산할 수 있다. 조회 실패·부재·다른 이미지로의 변경은 미실행 증거가
@@ -20,7 +20,7 @@
 실제 owner가 확인해야 한다.
 
 게시 I/O가 원 lazy output FD를 사용하는 동안 Close는 종료를 기다린다. 원 output reader와
-게시 호출이 끝나고 publication 결과도 정산돼야 작업 공간과 cache 점유를 반환한다.
+게시 호출이 끝나고 publication 결과도 정산돼야 테넌트와 cache 점유를 반환한다.
 불명 publication은 정리 요청만으로 성공/실패로 바꾸거나 참조를 반환할 수 없다.
 이 내부 native 경계와 연속 Runtime worker·공유 closure/Secret usage 반환의 연결은 구분한다.
 
@@ -39,7 +39,7 @@ namespace에 고정하며 새 push·임의 이미지/본문/Secret 읽기를 허
 같은 원 registry의 미종결 running/unknown 빌드가 남으면 listener를 닫고 원 Store·Volume
 pin을 정산용으로 보존한다. 실제 process shutdown은 Store/FD를 닫되 원 pin/DB 기록은
 유지한다. 재시작 정산은 이미 기록된 lease/consumer와 원 DB를 확인해서 같은 Store만
-열며 새 pin·빈 DB·서버를 만들지 않는다. 원 lease/DB가 없거나 namespace가 다르면
+열며 새 pin·빈 DB·노드를 만들지 않는다. 원 lease/DB가 없거나 namespace가 다르면
 불명을 유지한다. 공유 registry closed도 모든 원 빌드 종결 전에는 거부한다.
 
 정산용 read는 registry 상태를 바꾸지 않는다. 원 결과를 확인한 NativeJobs와 Runtime 게시

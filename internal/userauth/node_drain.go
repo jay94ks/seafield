@@ -9,20 +9,15 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 )
-
-// NodeDrainStatusQuery selects a drain's status; Operation may be empty for
-// the node's latest original drain.
-type NodeDrainStatusQuery control.NodeDrainQuery
-
-func (q NodeDrainStatusQuery) Valid() bool { return control.NodeDrainQuery(q).ValidStatus() }
 
 func (c Client) NodeDrainPlan(ctx context.Context, peer sfcp.Peer, session access.Session, q control.NodeDrainQuery) (control.NodeDrainPlan, error) {
 	if !q.Valid() {
 		return control.NodeDrainPlan{}, access.ErrInvalid
 	}
-	plan, err := call(ctx, c, peer, session, NodeDrainPlanMethod, q)
+	plan, err := call(ctx, c, peer, session, api.NodeDrainPlanMethod, q)
 	if err != nil {
 		return control.NodeDrainPlan{}, err
 	}
@@ -36,7 +31,7 @@ func (c Client) NodeDrainStatus(ctx context.Context, peer sfcp.Peer, session acc
 	if !q.ValidStatus() {
 		return control.NodeDrainStatus{}, access.ErrInvalid
 	}
-	status, err := call(ctx, c, peer, session, NodeDrainStatusMethod, NodeDrainStatusQuery(q))
+	status, err := call(ctx, c, peer, session, api.NodeDrainStatusMethod, api.NodeDrainStatusQuery(q))
 	if err != nil {
 		return control.NodeDrainStatus{}, err
 	}
@@ -47,7 +42,7 @@ func (c Client) NodeDrainStatus(ctx context.Context, peer sfcp.Peer, session acc
 }
 
 var (
-	NodeDrainPlanMethod = define(Method[control.NodeDrainQuery, control.NodeDrainPlan]{Name: "node-drain-plan"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.NodeDrainQuery) (control.NodeDrainPlan, string) {
+	_ = define(api.NodeDrainPlanMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.NodeDrainQuery) (control.NodeDrainPlan, string) {
 		if !s.manageCluster(view, session) {
 			return control.NodeDrainPlan{}, "denied"
 		}
@@ -63,7 +58,7 @@ var (
 		}
 		return plan, "ok"
 	})
-	NodeDrainStatusMethod = define(Method[NodeDrainStatusQuery, control.NodeDrainStatus]{Name: "node-drain-status"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q NodeDrainStatusQuery) (control.NodeDrainStatus, string) {
+	_ = define(api.NodeDrainStatusMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeDrainStatusQuery) (control.NodeDrainStatus, string) {
 		if !s.manageCluster(view, session) {
 			return control.NodeDrainStatus{}, "denied"
 		}

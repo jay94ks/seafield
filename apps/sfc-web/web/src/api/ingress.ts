@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 외부 접속 (UI-5A~5C). 매핑 조회·요청 지표·긴급 차단은 sfcd 몫이다(REQ-22, 계약 docs/reference/web-api.md '외부 접속').
+// 인그레스 (UI-5A~5C). 매핑 조회·요청 지표·긴급 차단은 sfcd 몫이다(REQ-22, 계약 docs/reference/web-api.md '인그레스').
 // 게이트웨이·분배·비우기·기록은 sfcd 관리 overlay(REQ-62~65, docs/reference/ingress-management.md 'Gateway·분배·drain 변경과 공개 이력').
 // 각 record의 revision을 expected로 보낸다(처음 0). 앱·컨테이너 세대는 바꾸지 않는다.
 // 화면이 바라는 모양: /mnt/project-files/w2/ingress-web-needs.md
@@ -41,9 +41,9 @@ export interface GatewaySetting {
 export interface GatewayConfiguration {
   /** cluster 설정이 있으면 파일보다 우선 */
   source: 'file' | 'cluster';
-  /** 이 서버 gateway record revision (클러스터 설정 없으면 0) */
+  /** 이 노드 gateway record revision (클러스터 설정 없으면 0) */
   revision: number;
-  /** 서버가 실제 적용한 revision. 목표보다 작으면 적용 대기 또는 bind 실패 */
+  /** 노드가 실제 적용한 revision. 목표보다 작으면 적용 대기 또는 bind 실패 */
   appliedRevision: number;
   error?: string;
   external?: GatewaySetting;
@@ -52,11 +52,12 @@ export interface GatewayConfiguration {
 export interface IngressNode {
   node: string;
   configuration?: GatewayConfiguration;
+  /** 데몬 값은 on|off|unknown, ingress()가 참·거짓으로 바꾼다 */
   module: boolean;
   isolated?: boolean;
   external?: GatewayConf;
   local?: GatewayConf;
-  /** 이 서버 합계 (일반 사용자는 자기 작업 공간 몫만) */
+  /** 이 노드 합계 (일반 사용자는 자기 테넌트 몫만) */
   connections: number;
   connectionLimit: number;
   rps: number;
@@ -138,7 +139,7 @@ export interface IngressRoute {
   balanceRevision?: number;
 }
 export interface IngressInstance {
-  /** 서버별 매핑 키 */
+  /** 노드별 매핑 키 */
   key?: string;
   tenant: string;
   app: string;
@@ -155,7 +156,7 @@ export interface IngressInstance {
   lastMapping?: boolean;
   error?: string;
   observedAt?: string;
-  /** sfcd가 아직 그 서버의 실행 상태를 보지 못함: 수치·인증서·백엔드 상태가 없다 */
+  /** sfcd가 아직 그 노드의 실행 상태를 보지 못함: 수치·인증서·백엔드 상태가 없다 */
   observed?: false;
   routes: IngressRoute[];
 }
@@ -163,7 +164,7 @@ export interface TenantIngress {
   tenant: string;
   external: boolean;
   hosts: string[];
-  /** 작업 공간 × 서버 사용량 */
+  /** 테넌트 × 노드 사용량 */
   usage: { node: string; instances: [number, number]; rules: [number, number]; requests: [number, number]; connections: [number, number]; bufferMiB: [number, number] }[];
 }
 export interface IngressView {
@@ -177,7 +178,7 @@ export type BlockKind = 'route' | 'host' | 'task' | 'app' | 'source' | 'node' | 
 export interface BlockScope {
   kind: BlockKind;
   tenant?: string;
-  /** 서버별 매핑 키(읽을 때만) */
+  /** 노드별 매핑 키(읽을 때만) */
   key?: string;
   route?: string;
   app?: string;
@@ -190,7 +191,7 @@ export interface BlockScope {
 }
 export interface IngressBlock {
   id: string;
-  /** lifting: 해제했지만 아직 모든 서버가 해제를 적용하지 않음 */
+  /** lifting: 해제했지만 아직 모든 노드가 해제를 적용하지 않음 */
   state: 'active' | 'lifting';
   scope: BlockScope;
   response: '503' | '403' | 'drop';
@@ -239,7 +240,13 @@ export interface RouteDetail {
   balanceHistory: IngressEvent[];
 }
 
-export const ingress = (p: { node?: string; tenant?: string } = {}, signal?: AbortSignal) => api.get<IngressView>(`/ingress${q(p)}`, signal);
+/**
+ * 데몬은 노드의 인그레스 모듈을 문자열 on|off|unknown으로 준다(web-api 42). 화면은 참·거짓으로 다루므로 여기서 바꾼다.
+ * 'off'를 그대로 두면 참으로 읽혀 꺼진 노드가 켜진 것처럼 보인다. unknown(sfcd가 알려 주지 않음)은 게이트웨이가 보이면 켜진 것으로 본다.
+ */
+export const moduleOn = (m: unknown, n: { external?: unknown; local?: unknown }) => m === true || m === 'on' || (m === 'unknown' && !!(n.external || n.local));
+export const ingress = (p: { node?: string; tenant?: string } = {}, signal?: AbortSignal) =>
+  api.get<IngressView>(`/ingress${q(p)}`, signal).then((v) => ({ ...v, nodes: (v.nodes ?? []).map((n) => ({ ...n, module: moduleOn(n.module, n) })) }));
 // sfcd는 응답을 503·403(숫자)이나 "drop"으로 준다. 화면은 문자열로 다룬다.
 export const ingressBlocks = (signal?: AbortSignal) =>
   api.get<{ items: IngressBlock[] }>('/ingress/blocks', signal).then((r) => ({ items: (r.items ?? []).map((b) => ({ ...b, state: b.state ?? 'active', response: String(b.response) as IngressBlock['response'], nodes: b.nodes ?? [] })) }));
@@ -270,7 +277,7 @@ export const ingressHistory = (signal?: AbortSignal, p: { tenant?: string; app?:
   api.get<{ items: IngressEvent[]; next?: string }>(`/ingress/history${q(p)}`, signal).then((r) => ({ items: r.items ?? [], next: r.next || undefined }));
 // 게이트웨이·분배 방식·비우기는 그 사람의 작업(op)이다(#174). 화면은 useMutation으로 보낸다.
 export const gatewayPath = (node: string) => `/nodes/${encodeURIComponent(node)}/gateways`;
-/** 서버에 실제로 있는 주소(web-api 55). 응답마다 그 서버가 읽은 값이고, 닿지 못하면 [] */
+/** 노드에 실제로 있는 주소(web-api 55). 응답마다 그 노드가 읽은 값이고, 닿지 못하면 [] */
 export interface LocalAddress {
   iface: string;
   address: string;
@@ -279,7 +286,7 @@ export interface LocalAddress {
 }
 export const nodeLocalAddresses = (node: string, signal?: AbortSignal) =>
   api.get<{ localAddresses?: LocalAddress[] | null }>(gatewayPath(node), signal).then((r) => r.localAddresses ?? []);
-/** 게이트웨이 주소로 먼저 제안하지 않을 주소: sfc 서버 IP(10.254.240.0/20)와 Docker·sfc 브리지·터널 */
+/** 게이트웨이 주소로 먼저 제안하지 않을 주소: sfc 노드 IP(10.254.240.0/20)와 Docker·sfc 브리지·터널 */
 export const internalAddress = (a: LocalAddress) => /^10\.254\.(2[4-5]\d)\./.test(a.address) || /^(docker|br-|veth|mt|sfc)/.test(a.iface);
 /** 비어 있는 주소 칸에 넣을 제안: 외부망은 첫 공인 주소, 로컬망은 내부용이 아닌 첫 사설 주소 */
 export function suggestGatewayAddresses(list: LocalAddress[]): { external?: string; local?: string } {
@@ -290,7 +297,7 @@ export function suggestGatewayAddresses(list: LocalAddress[]): { external?: stri
 }
 export const balancePath = (tenant: string, app: string) => `/t/${encodeURIComponent(tenant)}/apps/${encodeURIComponent(app)}/ingress/balance`;
 export const drainPath = (tenant: string, app: string) => `/t/${encodeURIComponent(tenant)}/apps/${encodeURIComponent(app)}/ingress/drain`;
-/** 앱이 여러 서버에 있으면 node로 고른다(빼면 첫 매핑). */
+/** 앱이 여러 노드에 있으면 node로 고른다(빼면 첫 매핑). */
 export const ingressApp = (tenant: string, app: string, signal?: AbortSignal, node?: string) => api.get<RouteDetail>(`/t/${encodeURIComponent(tenant)}/apps/${encodeURIComponent(app)}/ingress${q({ node })}`, signal);
 
 /** 수신 주소(listener) 목록: 주소 · HTTP/3 · 오류 */
@@ -301,7 +308,7 @@ export const GW_NAME: Record<Gateway, string> = { external: '외부망', local: 
 export const GW_SHORT: Record<Gateway, string> = { external: '외부', local: '로컬' };
 export const RESP_NAME: Record<IngressBlock['response'], string> = { '503': '503 점검', '403': '403 거부', drop: '연결 끊기' };
 export const BALANCE_NAME: Record<Balance['method'], string> = { 'round-robin': '순환 (라운드 로빈)', 'least-request': '요청 적은 곳 먼저', hash: '같은 사용자 → 같은 컨테이너', random: '무작위 (가중치)' };
-export const BLOCK_KIND_NAME: Record<BlockKind, string> = { route: '경로', host: '도메인', task: '컨테이너', app: '앱', source: '출발지', node: '서버', tenant: '작업 공간', gateway: '게이트웨이' };
+export const BLOCK_KIND_NAME: Record<BlockKind, string> = { route: '경로', host: '도메인', task: '컨테이너', app: '앱', source: '출발지', node: '노드', tenant: '테넌트', gateway: '게이트웨이' };
 /** 0.0.0.0/0, ::/0 같은 모든 출발지 */
 export const allSources = (s: string) => /^(0\.0\.0\.0\/0|::\/0)$/.test(s.trim());
 export const CIDR_RE = /^(\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?|[0-9a-f:]+(\/\d{1,3})?)$/i;
@@ -318,9 +325,9 @@ export function scopeText(s: BlockScope): string {
     case 'source':
       return `출발지 ${(s.sources ?? []).join(', ')}${s.app ? ` → ${s.app}` : ''}`;
     case 'node':
-      return `서버 ${s.node}${s.gateway && s.gateway !== 'all' ? ` ${GW_NAME[s.gateway]}` : ''}`;
+      return `노드 ${s.node}${s.gateway && s.gateway !== 'all' ? ` ${GW_NAME[s.gateway]}` : ''}`;
     case 'tenant':
-      return `작업 공간 ${s.tenant}`;
+      return `테넌트 ${s.tenant}`;
     case 'gateway':
       return `${s.gateway && s.gateway !== 'all' ? GW_NAME[s.gateway] : '모든'} 게이트웨이`;
   }
@@ -332,16 +339,16 @@ export const inDomain = (host: string, domain: string) => {
   const d = domain.toLowerCase();
   return h === d || h.endsWith(`.${d}`);
 };
-/** 도메인 → 외부망으로 그 도메인 호스트를 받는 서버와 앱 수 (외부 도메인 화면의 '연결된 서버') */
+/** 도메인 → 외부망으로 그 도메인 호스트를 받는 노드와 앱 수 (외부 도메인 화면의 '연결된 노드') */
 export function domainServers(v: IngressView, domain: string): { nodes: IngressNode[]; apps: number } {
   const ins = v.instances.filter((i) => i.routes.some((r) => r.gateway === 'external' && inDomain(r.host, domain)));
   const names = new Set(ins.map((i) => i.node));
   return { nodes: v.nodes.filter((n) => names.has(n.node)), apps: new Set(ins.map((i) => `${i.tenant}/${i.app}`)).size };
 }
-/** 서버 → 그 서버 외부망이 받는 호스트가 속한 도메인 */
+/** 노드 → 그 노드 외부망이 받는 호스트가 속한 도메인 */
 export const nodeDomains = (v: IngressView, node: string, domains: string[]) => domains.filter((d) => v.instances.some((i) => i.node === node && i.routes.some((r) => r.gateway === 'external' && inDomain(r.host, d))));
-/** 외부 접속이 켜진 서버의 상태 글 */
-export const nodeIngressState = (n: IngressNode): ['ok' | 'wa' | 'er' | 'un', string] => (n.isolated ? ['wa', '격리됨 · DNS에서 뺌'] : !n.module ? ['un', '외부 접속 꺼짐'] : n.external?.state === 'error' ? ['er', '오류'] : n.external?.state === 'listening' ? ['ok', '수신 중'] : ['un', '외부망 꺼짐']);
+/** 인그레스가 켜진 노드의 상태 글 */
+export const nodeIngressState = (n: IngressNode): ['ok' | 'wa' | 'er' | 'un', string] => (n.isolated ? ['wa', '격리됨 · DNS에서 뺌'] : !n.module ? ['un', '인그레스 꺼짐'] : n.external?.state === 'error' ? ['er', '오류'] : n.external?.state === 'listening' ? ['ok', '수신 중'] : ['un', '외부망 꺼짐']);
 /** 404·405면 데몬에 아직 없는 조회 */
 export const ingressMissing = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 405);
 
@@ -365,7 +372,7 @@ export interface ClusterAppRoutes {
   /** 다음 변경의 expected. 0 = 한 번도 정하지 않음 */
   revision: number;
   removed: boolean;
-  /** 모든 route를 여는 서버(#910: route 파일의 route는 모두 같은 node) */
+  /** 모든 route를 여는 노드(#910: route 파일의 route는 모두 같은 node) */
   node?: string;
   routes: { id?: string; host: string; prefix?: string; gateway: 'local' | 'external' }[];
   /** 고쳐서 다시 보낼 route 파일 원문. 한 번도 정하지 않았으면 없다 */

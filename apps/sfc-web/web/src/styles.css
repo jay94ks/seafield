@@ -362,6 +362,7 @@ button.tnode { cursor: pointer; }
 
 /* ── 로그인 ─────────────────────────────── */
 .login-wrap { min-height: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 32px; padding: 48px 24px; }
+.login-lang { flex: 1 0 100%; display: flex; justify-content: center; margin-top: -16px; }
 .login-card { flex: 0 1 420px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 32px; display: flex; flex-direction: column; gap: 20px; }
 .login-card .segmented { display: flex; }
 .login-card .segmented button { flex: 1 1 0; height: 40px; }
@@ -957,3 +958,94 @@ button.chip[disabled] { opacity: .5; cursor: not-allowed; }
 .health-reason > .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 /* 배포 미리보기 바뀌는 항목(Z9): 이유 문장이 길어 둘째 칸을 접는다 */
 .tbl.plan-changes td:last-child { white-space: normal; max-width: none; }
+
+/* 외부 이름 확인 서버 단계 목록 (UI-52U, 캔버스 v294 NetworkUpstreams) */
+.ulist { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.ulist.ro { background: var(--surface-2); /* 전역 .ro(읽기 전용 꼬리표) 모양을 지운다 */ padding: 0; border: 1px solid var(--line); border-radius: 8px; font-size: inherit; font-weight: inherit; color: inherit; line-height: inherit; white-space: normal; }
+.ulist > .uh { padding: 7px 10px; background: var(--bg); font-size: 12px; font-weight: 600; color: var(--text-2); }
+.ulist > .ur { display: grid; gap: 8px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--line-2); font-size: 13px; min-width: 0; }
+.ulist > .ur.own { grid-template-columns: 18px 22px minmax(0, 1fr) 60px 24px; }
+.ulist > .ur.own.plain { grid-template-columns: 18px minmax(0, 1fr) 44px 18px; }
+.ulist > .ur:first-child { border-top: 0; }
+.ulist > .ur.eff { grid-template-columns: 22px minmax(0, 1fr) auto; padding: 6px 10px; }
+.ulist > .ur.inh { grid-template-columns: 22px minmax(0, 1fr) auto auto; }
+.ulist > .ur.drag-over { box-shadow: inset 0 2px 0 var(--accent); }
+.ulist > .ur.foot { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ulist .grip { cursor: grab; color: var(--muted); user-select: none; }
+.ulist .gone { text-decoration: line-through; color: var(--muted); }
+.ustage { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, 1fr); gap: 20px; align-items: start; }
+.ustage > * { min-width: 0; }
+@media (max-width: 1023px) { .ustage { grid-template-columns: minmax(0, 1fr); } }
+.chip.deny { border-color: var(--er-line); background: var(--er-soft); color: var(--er); }
+.ulist.deny { border-color: var(--er-line); }
+.ulist.deny > .uh { background: var(--er-soft); color: var(--er); }
+.ulist > .ur.eg { grid-template-columns: minmax(0, 1fr) auto auto 22px; }
+.egrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 1023px) { .egrid { grid-template-columns: minmax(0, 1fr); } }
+.uflow { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; }
+
+/* ── v2 공통 틀: 위쪽 막대 · 범위 전환 (캔버스 v2 Shell) ── */
+.tb { height: 56px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: var(--top); color: var(--top-text); flex-wrap: nowrap; font-size: 13px; flex: none; position: sticky; top: 0; z-index: 50; }
+.tb .grow { flex: 1 1 auto; min-width: 8px; }
+.tb-brand { display: flex; align-items: center; gap: 8px; font-size: 15px; white-space: nowrap; color: var(--top-text); text-decoration: none; }
+.tb-brand b { font-weight: 700; }
+.tb-div { width: 1px; height: 24px; background: var(--top-line); margin: 0 4px; flex: none; }
+.tb-btn { height: 32px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #2e333b; border-radius: 6px; background: var(--top-2); color: var(--top-text); font: inherit; font-size: 13px; white-space: nowrap; flex: none; position: relative; cursor: pointer; text-decoration: none; }
+.tb-btn:hover { border-color: #4a515c; }
+.tb-btn svg { color: #aeb4be; flex: none; }
+.tb-btn.on { background: #2f3540; border-color: #5b6370; }
+.tb-label { cursor: default; }
+.tb-label:hover { border-color: #2e333b; }
+.tb-scope b { font-weight: 600; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.k { font-size: 11px; padding: 1px 7px; border-radius: 999px; font-weight: 600; flex: none; }
+.k.c { background: #3b2a0e; color: #f2c79a; }
+.k.t { background: #0e2a4f; color: #8ab4f8; }
+.k.c.lt { background: #fff1e0; color: #8a3300; }
+.k.t.lt { background: #dcebff; color: #0b4fa8; }
+.tb-search { width: 240px; color: #8a919c; justify-content: flex-start; }
+.tb-search .kbd2 { margin-left: auto; font-family: 'JetBrains Mono', monospace; font-size: 11px; border: 1px solid var(--top-line); border-radius: 4px; padding: 0 5px; color: #aeb4be; }
+.tb-icon { width: 32px; padding: 0; justify-content: center; }
+.tb-icon .dot { position: absolute; top: -5px; right: -6px; background: #d1242f; color: #fff; border-radius: 999px; font-size: 10px; line-height: 15px; min-width: 15px; text-align: center; padding: 0 3px; font-weight: 600; box-sizing: border-box; }
+.tb-user { padding: 0 8px 0 4px; }
+.tb-user .av { width: 24px; height: 24px; border-radius: 12px; background: #3a4a63; color: #fff; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; position: relative; }
+.tb-user .av i { position: absolute; right: -1px; bottom: -1px; width: 8px; height: 8px; border-radius: 4px; border: 2px solid var(--top-2); }
+.tb .menu-wrap { flex: none; }
+.tb .scope-menu { left: 0; right: auto; min-width: 300px; color: var(--text); }
+.tb .account-menu { min-width: 220px; color: var(--text); }
+.tb .account-menu .info { padding: 4px 10px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tb .account-menu .info .meta { color: var(--muted); }
+.nav .grp { padding: 14px 12px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--faint); }
+@media (max-width: 1100px) {
+  .tb-search { width: 32px; padding: 0; justify-content: center; }
+  .tb .tb-text { display: none; }
+  .tb-coord { width: 32px; padding: 0; justify-content: center; }
+}
+@media (max-width: 900px) {
+  .tb .tb-name { display: none; }
+}
+.tb .account-menu { min-width: 280px; }
+.tb .account-menu .who { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; }
+.tb .account-menu .who b { font-size: 14px; }
+.tb .account-menu .who span { font-size: 11px; color: var(--faint); }
+.tb .account-menu .info { padding: 7px 10px; font-size: 13px; color: var(--text); }
+.tb .account-menu .info .tag-r { margin-left: auto; font-size: 11px; color: var(--faint); padding-left: 16px; }
+.tb .account-menu .row-item { justify-content: space-between; flex-wrap: nowrap; }
+.tb .account-menu button.pick.danger { color: var(--er); }
+.linkish { all: unset; cursor: pointer; color: var(--accent); }
+.linkish:hover { text-decoration: underline; }
+.seg-mini { display: inline-flex; gap: 2px; font-size: 11px; }
+.seg-mini button { all: unset; cursor: pointer; padding: 2px 6px; border-radius: 4px; color: var(--faint); }
+.seg-mini button:hover { background: var(--bg); color: var(--text); }
+.seg-mini button.on { color: var(--accent-2); font-weight: 600; background: var(--hover); }
+.menu .linkish { padding: 0; display: inline; border-radius: 0; font-size: inherit; color: var(--accent); }
+.menu .seg-mini button { padding: 2px 6px; display: inline-block; border-radius: 4px; font-size: 11px; }
+.tb .account-menu .info .tag-r { white-space: nowrap; }
+/* v2 "바꾸는 곳" 상자 (캔버스 v2 Shell) */
+.else { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px dashed var(--input); border-radius: 8px; background: var(--bg); font-size: 13px; flex-wrap: wrap; }
+.else a { white-space: nowrap; }
+
+/* 컨테이너 › 모든 컨테이너 보기: 소속 칸 */
+.own { font-size: 12px; background: var(--chip); border-radius: 4px; padding: 1px 6px; white-space: nowrap; color: var(--text-2); text-decoration: none; }
+.own.temp { background: var(--wa-soft); color: var(--wa); }
+.own.app { background: var(--accent-bg); color: var(--accent-2); }
+a.own.app:hover { text-decoration: underline; }

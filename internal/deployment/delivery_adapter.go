@@ -159,7 +159,7 @@ func NewAcceptedDelivery(b Blueprint, i Inventory, catalog access.Catalog) (Deli
 func newDelivery(b Blueprint, i Inventory, catalog access.Catalog, principal string, p DeliveryDeclaration) (Delivery, error) {
 	e, active := i.Execution()
 	policy := &p
-	if b.CheckAppInput() != nil || !i.scope(b) || !active || e.Blueprint().Digest() != b.Digest() || !policy.Enabled || catalog.Authorize(principal, b.d.Tenant, access.ManageCD, "") != nil {
+	if b.CheckAppInput() != nil && b.CheckStandaloneInput() != nil || !i.scope(b) || !active || e.Blueprint().Digest() != b.Digest() || !policy.Enabled || catalog.Authorize(principal, b.d.Tenant, access.ManageCD, "") != nil {
 		return Delivery{}, ErrInputs
 	}
 	raw, err := marshalApp(b.d.Input)

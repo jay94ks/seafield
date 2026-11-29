@@ -13,7 +13,7 @@
    - `200`: 본문이 서명된 초대 파일 그대로다. 헤더 `X-Sfc-Cluster`, `X-Sfc-Source-Public-Key`, `X-Sfc-Node`, `X-Sfc-Endpoint`를 함께 준다.
    - `409`: 이 이름에 다른 키가 먼저 가입했다. 처음 보낸 키만 인정한다.
 6. 초대를 받은 ingress 서버는 연결 주소를 증명하는 `vps-enroll` 멤버 보고만 보낸다. 서버를 초대하는 권한은 시스템 관리자가 서명한 `create-vps-node`다. 리더(투표 서버)가 초대에 서명해 서버 기록에 남긴다. 초대는 비밀이 아니다. 그 키의 개인키 없이는 가입할 수 없다.
-7. 스크립트가 node.yaml을 쓰고 `sfcd join`, 그 뒤 `sfcd run`을 한다. 새 서버는 투표권 없이 들어오고 `inbound_only: true`다.
+7. 스크립트가 node.yaml을 쓰고 `sfcd join`, 그 뒤 `sfcd run`을 한다. 새 서버는 투표권 없이 들어오고 `dial: false`다(신원은 `/var/lib/sfc/identity`).
 
 ## 사용자 스크립트 예시
 
@@ -31,7 +31,7 @@ until curl -fsS -o /usr/local/bin/sfcd.new -D /tmp/sfcd.h "$BASE/sfcd?name=$NAME
 want=$(sed -n 's/^[Xx]-[Ss]fc-[Ss]ha256: *\([0-9a-f]*\).*/\1/p' /tmp/sfcd.h)
 echo "$want  /usr/local/bin/sfcd.new" | sha256sum -c -
 chmod 755 /usr/local/bin/sfcd.new && mv /usr/local/bin/sfcd.new /usr/local/bin/sfcd
-KEY=$(sfcd identity create /etc/sfc/identity)
+KEY=$(sfcd identity create /var/lib/sfc/identity)
 while :; do
   code=$(curl -sS -o /etc/sfc/invitation.json -D /tmp/enroll.h -w '%{http_code}' \
     -H 'Content-Type: application/json' -d "{\"name\":\"$NAME\",\"key\":\"$KEY\"}" "$BASE/enroll")
@@ -42,12 +42,10 @@ done
 h() { sed -n "s/^$1: *\([^[:space:]]*\).*/\1/Ip" /tmp/enroll.h; }
 cat > /etc/sfc/node.yaml <<YAML
 version: 1
-node:
-  id: $NAME
-  state_dir: /var/lib/sfc
-  identity_dir: /etc/sfc/identity
-  listen: "$(h X-Sfc-Endpoint)"
-  inbound_only: true
+id: $NAME
+data: /var/lib/sfc
+listen: "$(h X-Sfc-Endpoint)"
+dial: false
 YAML
 sfcd --config /etc/sfc/node.yaml join --cluster "$(h X-Sfc-Cluster)" \
   --source-public-key "$(h X-Sfc-Source-Public-Key)" --invitation /etc/sfc/invitation.json
@@ -84,7 +82,7 @@ curl -fsS "https://CLUSTER_HOST/.well-known/sfc/node/install.sh?name=NAME" | sh
 
 외부 접속 경로가 없는 클러스터용이다. 사용자 스크립트를 쓰지 않고, 리더가 계정 SSH 키로 들어가 같은 일을 한다.
 
-1. 계정마다 SSH 키가 있다. `vps account add`와 `rotate-key`를 할 때 봉인하는 투표 서버가 새로 만들고, 개인키는 공급자 키와 함께 봉인된다. 공개키는 `sfcli vps account ssh-key NAME`으로 보고, 공급자 콘솔에 등록한 뒤 `sfcli vps account set NAME --ssh-key-id ID`로 그 ID를 알려 준다. `rotate-key`를 하면 SSH 키도 바뀌므로 다시 등록한다.
+1. 계정마다 SSH 키가 있다. `provider account add`와 `rotate-key`를 할 때 봉인하는 투표 서버가 새로 만들고, 개인키는 공급자 키와 함께 봉인된다. 공개키는 `sfcli vps account ssh-key NAME`으로 보고, 공급자 콘솔에 등록한 뒤 `sfcli vps account set NAME --ssh-key-id ID`로 그 ID를 알려 준다. `rotate-key`를 하면 SSH 키도 바뀌므로 다시 등록한다.
 2. `sfcli vps create`에 `--script`가 없으면 CLI가 계정 SSH 키를 서버 키 목록에 넣는다. 등록하지 않았으면 만들기가 거절된다.
 3. 서버가 `installing`이 되면 리더(투표 서버)가 `root@공인IP:22`로 접속해 다음을 한다.
    - 자기 sfcd를 올리고 SHA-256을 확인한다.

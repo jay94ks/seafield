@@ -21,17 +21,17 @@ func verifyContainerDetailDrift(t *testing.T, ctx context.Context, r *Runtime, u
 	t.Helper()
 	query := containerops.Query{Schema: 1, Kind: "inspect", Selection: containerops.Selection{App: "app", Service: "web"}, MaxBytes: containerops.MaxOutput, HistoryLimit: 1}
 	reply, err := user.ObserveContainer(ctx, peer, session, "tenant", query)
-	if err != nil || reply.Container == nil || reply.Container.Detail == nil {
+	if err != nil || reply.Container.Detail == nil {
 		t.Fatal("initial real detail", err)
 	}
 	paged := query
 	paged.MaxBytes = 128
 	fragment, err := user.ObserveContainer(ctx, peer, session, "tenant", paged)
-	if err != nil || fragment.Container == nil || fragment.Container.DetailPart == nil || fragment.Container.NextCursor == "" {
+	if err != nil || fragment.Container.DetailPart == nil || fragment.Container.NextCursor == "" {
 		t.Fatal("actual User/owner detail framing unavailable", err)
 	}
 	collected, err := user.InspectContainer(ctx, peer, session, "tenant", paged)
-	if err != nil || collected.Container == nil || collected.Container.Detail == nil || collected.Container.DetailPart != nil || collected.Container.Detail.Name != reply.Container.Detail.Name {
+	if err != nil || collected.Container.Detail == nil || collected.Container.DetailPart != nil || collected.Container.Detail.Name != reply.Container.Detail.Name {
 		t.Fatal("actual snapshot client did not collect complete detail", err)
 	}
 	target := reply.Container.Target
@@ -58,7 +58,7 @@ func verifyContainerDetailDrift(t *testing.T, ctx context.Context, r *Runtime, u
 		t.Fatal("owned native drift injection", err)
 	}
 	reply, err = user.ObserveContainer(ctx, peer, session, "tenant", query)
-	if err != nil || reply.Container == nil || reply.Container.Detail == nil {
+	if err != nil || reply.Container.Detail == nil {
 		t.Fatal("detail rejected inequality it must display", err)
 	}
 	detail := reply.Container.Detail

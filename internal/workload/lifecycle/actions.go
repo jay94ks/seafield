@@ -17,8 +17,8 @@ const (
 )
 
 type ActionPolicy struct {
-	OnAlive ContainerAction `yaml:"on_alive,omitempty" json:"on_alive,omitempty"`
-	OnDead  ContainerAction `yaml:"on_dead,omitempty" json:"on_dead,omitempty"`
+	OnAlive ContainerAction `yaml:"alive,omitempty" json:"on_alive,omitempty"`
+	OnDead  ContainerAction `yaml:"dead,omitempty" json:"on_dead,omitempty"`
 }
 
 func (p ActionPolicy) Validate() error {

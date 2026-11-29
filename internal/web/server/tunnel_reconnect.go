@@ -87,11 +87,11 @@ func (s *Server) handleReconnectTunnel(w http.ResponseWriter, r *http.Request, w
 	}
 	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 		if req.From == "" || req.To == "" || req.From == req.To {
-			return "", nil, 0, "", invalid("from, to: two different servers")
+			return "", nil, 0, "", invalid("from, to: two different nodes")
 		}
 		plan, err := c.PlanTunnelReconnect(ctx, req.From, req.To)
 		if isSfcCode(err, sfc.CodeConflict) {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-down", "the link is not down (or a server is not an active member); only a down link is reconnected"}
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-down", "the link is not down (or a node is not an active member); only a down link is reconnected"}
 		}
 		if err != nil {
 			return "", nil, 0, "", err

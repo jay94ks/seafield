@@ -301,11 +301,11 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
   const [params] = useSearchParams();
   const isNew = !cur;
   const polQ = usePoll((s) => buildPolicy(tenant, s), [tenant], 0);
-  // 빌드하지 않는 서버(#693)는 새 컨텍스트의 빌드 서버로 고르지 못한다
+  // 빌드하지 않는 노드(#693)는 새 컨텍스트의 빌드 노드로 고르지 못한다
   const nodesQ = usePoll((s) => nodesOverview(s, tenant).then((o) => new Map(o.nodes.map((n) => [n.id, n]))), [tenant], 0);
   const [f, setF] = useState<Form>(() => (cur ? fromCtx(cur) : blank(tenant, (['upload', 'git', 'draft'].includes(params.get('kind') ?? '') ? params.get('kind') : 'draft') as BuildKind, '')));
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
-  // 새 컨텍스트의 빌드 서버: 정책의 첫 서버
+  // 새 컨텍스트의 빌드 노드: 정책의 첫 노드
   useEffect(() => {
     if (!cur && !f.node && polQ.data?.nodes[0]) set({ node: polQ.data.nodes[0].node, platforms: f.platforms.filter((x) => polQ.data!.platforms.includes(x)).length ? f.platforms : polQ.data.platforms.slice(0, 1) });
   }, [polQ.data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -389,9 +389,9 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
   if (!f.repository.startsWith(`${tenant}/`) || f.repository.trim().length <= tenant.length + 1) problems.push(`결과 이미지는 ${tenant}/이름 이어야 합니다`);
   if (!f.tags.length) problems.push('태그를 하나 이상 정하세요');
   if (f.kind !== 'git' && f.tags.some((t) => t.includes('{commit}'))) problems.push('{commit}은 Git 컨텍스트만 씁니다');
-  if (pol && !pol.exists) problems.push('빌드 설정이 없습니다. 먼저 빌드 설정에서 빌드 서버를 정하세요');
-  if (!f.node) problems.push('빌드 서버를 고르세요');
-  if (isNew && f.node && buildBlocked(nodesQ.data?.get(f.node))) problems.push(`${f.node}: ${buildBlocked(nodesQ.data?.get(f.node))}. 다른 빌드 서버를 고르세요`);
+  if (pol && !pol.exists) problems.push('빌드 설정이 없습니다. 먼저 빌드 설정에서 빌드 노드를 정하세요');
+  if (!f.node) problems.push('빌드 노드를 고르세요');
+  if (isNew && f.node && buildBlocked(nodesQ.data?.get(f.node))) problems.push(`${f.node}: ${buildBlocked(nodesQ.data?.get(f.node))}. 다른 빌드 노드를 고르세요`);
   if (!okPath(dockerPath)) problems.push('Dockerfile 경로가 올바르지 않습니다');
   if (f.kind === 'git' && (!f.git.repository.trim() || !f.git.ref.trim())) problems.push('Git 저장소 주소와 브랜치를 적으세요');
   if (f.args.some((a) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.name))) problems.push('빌드 인자 이름을 확인하세요');
@@ -420,7 +420,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
             try {
               return await chunkedZip({ tenant, ctx: ctxId, file: zip, opId, stop: () => zipStop.current, onProgress: setProg });
             } catch (e) {
-              // 취소: 멈춘 뒤 서버 업로드를 버리고 저장 진행을 닫는다
+              // 취소: 멈춘 뒤 노드 업로드를 버리고 저장 진행을 닫는다
               if (e instanceof ZipPaused && zipCancel.current) {
                 zipCancel.current = false;
                 await abortZip(tenant, ctxId).catch(() => undefined);
@@ -544,7 +544,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
     setFiles(next);
     if (errs.length) toast(errs[0]);
   };
-  /** zip은 브라우저에서 풀어 파일로 넣는다. 서버에는 풀린 파일만 간다. */
+  /** zip은 브라우저에서 풀어 파일로 넣는다. 노드에는 풀린 파일만 간다. */
   const addZip = async (zip: File) => {
     if (zip.size > ZIP_MAX) return toast(`${zip.name} (${fmtBytes(zip.size)})는 너무 큽니다. 웹에서는 zip ${fmtBytes(ZIP_MAX)}까지 풉니다`);
     try {
@@ -840,11 +840,11 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                         <i style={{ width: `${pctOf(prog)}%` }} />
                       </div>
                       <span className="small">
-                        {pctOf(prog)}% · {mb(prog.sent)} / {mb(prog.total)} MB{prog.phase === 'finish' ? ' · 서버가 확인하는 중' : ''}
+                        {pctOf(prog)}% · {mb(prog.sent)} / {mb(prog.total)} MB{prog.phase === 'finish' ? ' · 노드가 확인하는 중' : ''}
                       </span>
                     </>
                   )}
-                  <span className="small muted">4 MiB 조각으로 올립니다. 끊기거나 창을 닫아도 같은 파일을 다시 고르면 이어 올립니다. 다 올리면 서버가 풀어 파일 목록을 채웁니다.</span>
+                  <span className="small muted">4 MiB 조각으로 올립니다. 끊기거나 창을 닫아도 같은 파일을 다시 고르면 이어 올립니다. 다 올리면 노드가 풀어 파일 목록을 채웁니다.</span>
                   <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
                     <button type="button" className="btn sm" disabled={prog.phase !== 'send'} onClick={() => (zipStop.current = true)}>
                       멈춤
@@ -887,7 +887,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                 </span>
               )}
               <span className="small muted">
-                zip 안에 Dockerfile이 없으면 서버가 올리기를 거부합니다. 경로 밖으로 나가는 항목(../)·링크·장치 파일은 거부합니다. 500 MiB가 넘는 컨텍스트는 CLI로 올리세요.
+                zip 안에 Dockerfile이 없으면 클러스터가 올리기를 거부합니다. 경로 밖으로 나가는 항목(../)·링크·장치 파일은 거부합니다. 500 MiB가 넘는 컨텍스트는 CLI로 올리세요.
               </span>
             </Card>
           )}
@@ -901,7 +901,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                   <Field label="브랜치 · 태그 · 커밋">
                     <input className="mono" value={f.git.ref} onChange={(e) => set({ git: { ...f.git, ref: e.target.value } })} />
                   </Field>
-                  <Field label="접속 정보" hint="서버에 설치된 프로필 이름. 비우면 공개 저장소">
+                  <Field label="접속 정보" hint="노드에 설치된 프로필 이름. 비우면 공개 저장소">
                     <input className="mono" placeholder="없음 (공개)" value={f.git.credentialProfile} onChange={(e) => set({ git: { ...f.git, credentialProfile: e.target.value } })} />
                   </Field>
                   <Field label="컨텍스트 폴더">
@@ -940,7 +940,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                 {verify && 'error' in verify && <MutationError error={verify.error} />}
               </div>
               <span className="small muted">
-                Dockerfile은 Git이 기준이라 여기서는 읽기 전용으로 보여 줍니다. 받기는 빌드 서버가 하며, 접속 정보는 자동 배포와 같은 서버 설치 프로필(credential_profile)만 고를 수 있습니다.
+                Dockerfile은 Git이 기준이라 여기서는 읽기 전용으로 보여 줍니다. 받기는 빌드 노드가 하며, 접속 정보는 자동 배포와 같은 노드 설치 프로필(credential_profile)만 고를 수 있습니다.
               </span>
             </Card>
           )}
@@ -959,7 +959,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                 }
               />
             </Field>
-            <Field label="빌드 서버 (저장 위치)" hint="빌드 설정에 허용한 서버 중 하나 · 저장 뒤에는 바꿀 수 없음(복제해서 옮김)">
+            <Field label="빌드 노드 (저장 위치)" hint="빌드 설정에 허용한 노드 중 하나 · 저장 뒤에는 바꿀 수 없음(복제해서 옮김)">
               <select value={f.node} disabled={!isNew} onChange={(e) => set({ node: e.target.value })}>
                 {!f.node && <option value="">{pol && !pol.exists ? '빌드 설정이 없습니다' : '고르세요'}</option>}
                 {cur && (!pol || !pol.nodes.some((n) => n.node === cur.node)) && (
@@ -1034,7 +1034,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                 <span className="small muted">멈췄습니다. ‘이어 올리기’를 누르면 빠진 조각만 보냅니다.</span>
               ) : conflict ? null : s.run.error instanceof ApiError && s.run.error.code === 'upload-refused' ? (
                 <span className="small" style={{ color: 'var(--er)' }}>
-                  서버가 zip 받기를 거절했습니다(빌드 설정·저장 경로가 바뀌었거나 빌드 입력 예산을 넘음). 빌드 설정을 확인한 뒤 다시 저장하세요.
+                  노드가 zip 받기를 거절했습니다(빌드 설정·저장 경로가 바뀌었거나 빌드 입력 예산을 넘음). 빌드 설정을 확인한 뒤 다시 저장하세요.
                 </span>
               ) : s.run.error instanceof ApiError && s.run.error.code === 'part-refused' ? (
                 <span className="small" style={{ color: 'var(--er)' }}>
@@ -1087,7 +1087,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                 <button type="button"
                   className="btn primary"
                   disabled={locked || problems.length > 0 || (!dirty && !cur?.version) || !pol?.nodes.length}
-                  title={pol && !pol.nodes.length ? '빌드 설정에 빌드 서버가 없습니다' : undefined}
+                  title={pol && !pol.nodes.length ? '빌드 설정에 빌드 노드가 없습니다' : undefined}
                   onClick={() => save('build')}
                 >
                   저장하고 빌드
@@ -1365,7 +1365,7 @@ function MoveDialog({ file, folders, copyLines, taken, onClose, onMove }: { file
         <input className="mono" value={newName} onChange={(e) => setNewName(e.target.value.trim())} />
       </Field>
       {copyLines.length > 0 && <div className="note wa small">{copyLines[0]}번 줄 COPY의 경로와 맞지 않게 됩니다. Dockerfile도 고쳐야 합니다.</div>}
-      <span className="small muted">저장할 때 서버에 옮기기로 보냅니다.</span>
+      <span className="small muted">저장할 때 노드에 옮기기로 보냅니다.</span>
     </Dialog>
   );
 }

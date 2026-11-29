@@ -1,0 +1,454 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 17:48:18 +0000
+Subject: [PATCH 30/32] root: refuse UID 0, CapAdd, privileged and missing
+ no-new-privileges unless seafield-root-containers; exec too
+
+
+diff --git a/daemon/command/config.go b/daemon/command/config.go
+index 31797c4..a4fa98a 100644
+--- a/daemon/command/config.go
++++ b/daemon/command/config.go
+@@ -19,6 +19,7 @@ func installCommonConfigFlags(conf *config.Config, flags *pflag.FlagSet) {
+ 		insecureRegistries = opts.NewNamedListOptsRef("insecure-registries", &conf.InsecureRegistries, registry.ValidateIndexName)
+ 	)
+ 	flags.Var(registryMirrors, "registry-mirror", "Preferred Docker registry mirror")
++	flags.BoolVar(&conf.SeafieldRootContainers, "seafield-root-containers", false, "Seafield: allow containers that may run as UID 0 or without no-new-privileges (from node.yaml containers.root)")
+ 	flags.Var(insecureRegistries, "insecure-registry", "Enable insecure registry communication")
+ 
+ 	flags.Var(opts.NewNamedListOptsRef("storage-opts", &conf.GraphOptions, nil), "storage-opt", "Storage driver options")
+diff --git a/daemon/config/config.go b/daemon/config/config.go
+index fc71b1c..951750c 100644
+--- a/daemon/config/config.go
++++ b/daemon/config/config.go
+@@ -201,6 +201,11 @@ type ContainerDefaults struct {
+ // It includes json tags to deserialize configuration from a file
+ // using the same names that the flags in the command line use.
+ type CommonConfig struct {
++	// SeafieldRootContainers allows containers that may run as UID 0 or
++	// without no-new-privileges (sfcd writes it from node.yaml
++	// containers.root; seafield/rootguard). Reloadable.
++	SeafieldRootContainers bool `json:"seafield-root-containers,omitempty"`
++
+ 	AuthorizationPlugins []string `json:"authorization-plugins,omitempty"` // AuthorizationPlugins holds list of authorization plugins
+ 	AutoRestart          bool     `json:"-"`
+ 	DisableBridge        bool     `json:"-"`
+diff --git a/daemon/create.go b/daemon/create.go
+index 69ee518..c5a2c56 100644
+--- a/daemon/create.go
++++ b/daemon/create.go
+@@ -203,6 +203,9 @@ func (daemon *Daemon) create(ctx context.Context, daemonCfg *config.Config, opts
+ 	if err := daemon.mergeAndVerifyConfig(opts.params.Config, img); err != nil {
+ 		return nil, errdefs.InvalidParameter(err)
+ 	}
++	if err := seafieldRootGuard(daemonCfg, nil, opts.params.Config, opts.params.HostConfig); err != nil {
++		return nil, err
++	}
+ 
+ 	if err := daemon.mergeAndVerifyLogConfig(&opts.params.HostConfig.LogConfig); err != nil {
+ 		return nil, errdefs.InvalidParameter(err)
+diff --git a/daemon/exec.go b/daemon/exec.go
+index bbb210b..706c5e0 100644
+--- a/daemon/exec.go
++++ b/daemon/exec.go
+@@ -116,6 +116,10 @@ func (daemon *Daemon) ContainerExecCreate(name string, options *containertypes.E
+ 		}
+ 	}
+ 
++	if err := seafieldExecGuard(&daemon.config().Config, cntr, options.User, options.Privileged); err != nil {
++		return "", err
++	}
++
+ 	keys := []byte{}
+ 	if options.DetachKeys != "" {
+ 		keys, err = term.ToBytes(options.DetachKeys)
+diff --git a/daemon/reload.go b/daemon/reload.go
+index efbfb39..bbe3195 100644
+--- a/daemon/reload.go
++++ b/daemon/reload.go
+@@ -119,6 +119,7 @@ func (daemon *Daemon) Reload(conf *config.Config) error {
+ 		// TODO(thaJeztah): most of these are defined as method, but don't use the daemon receiver; consider making them regular functions.
+ 		daemon.reloadPlatform,
+ 		daemon.reloadDebug,
++		daemon.reloadSeafieldRootContainers,
+ 		daemon.reloadMaxConcurrentDownloadsAndUploads,
+ 		daemon.reloadMaxDownloadAttempts,
+ 		daemon.reloadShutdownTimeout,
+@@ -152,6 +153,14 @@ func marshalAttributeSlice(v []string) string {
+ 	return string(b)
+ }
+ 
++// reloadSeafieldRootContainers takes seafield-root-containers as the file has
++// it now: a removed key means false.
++func (daemon *Daemon) reloadSeafieldRootContainers(_ *reloadTxn, newCfg *configStore, conf *config.Config, attributes map[string]string) error {
++	newCfg.SeafieldRootContainers = conf.SeafieldRootContainers
++	attributes["seafield-root-containers"] = strconv.FormatBool(newCfg.SeafieldRootContainers)
++	return nil
++}
++
+ // reloadDebug updates configuration with Debug option
+ // and updates the passed attributes
+ func (daemon *Daemon) reloadDebug(_ *reloadTxn, newCfg *configStore, conf *config.Config, attributes map[string]string) error {
+diff --git a/daemon/seafield/rootguard/rootguard.go b/daemon/seafield/rootguard/rootguard.go
+new file mode 100644
+index 0000000..e5fd9b6
+--- /dev/null
++++ b/daemon/seafield/rootguard/rootguard.go
+@@ -0,0 +1,196 @@
++// Package rootguard is the engine's last wall for root containers (Seafield,
++// devel/design/root-containers.md in the cluster): unless daemon.json
++// seafield-root-containers is true (sfcd writes it from node.yaml
++// containers.root), the engine refuses to create or start a container that
++// may run as UID 0 or without no-new-privileges. Even when it is true, such
++// a container must drop ALL capabilities or both MKNOD and NET_RAW. CapAdd
++// is never accepted. sfcd checks tenants and apps; this only catches what
++// reached the engine without (or past) sfcd.
++package rootguard
++
++import (
++	"fmt"
++	"strconv"
++	"strings"
++
++	"github.com/containerd/errdefs"
++)
++
++// Key is the daemon.json key.
++const Key = "seafield-root-containers"
++
++// Spec is what the guard looks at.
++type Spec struct {
++	// User is the merged user (container config, else the image's).
++	User                string
++	CapAdd              []string
++	CapDrop             []string
++	SecurityOpt         []string
++	NoNewPrivsByDefault bool // daemon.json no-new-privileges
++	Privileged          bool
++	Labels              map[string]string
++	// ResolveUID maps a named user to its UID in the container's rootfs.
++	// It is nil on create, when the rootfs is not mounted: a named user
++	// with no-new-privileges then passes, and start checks it again.
++	ResolveUID func(user string) (uint32, error)
++}
++
++// Check returns an invalid-argument error when s is refused.
++func Check(allowRoot bool, s Spec) error {
++	if len(s.CapAdd) > 0 {
++		return refuse("cap_add is not allowed (%s)", strings.Join(s.CapAdd, ","))
++	}
++	if s.Privileged {
++		return refuse("privileged containers are not allowed")
++	}
++	root := MayBeRoot(s.User)
++	nnp := noNewPrivileges(s.SecurityOpt, s.NoNewPrivsByDefault)
++	if isNamed(s.User) {
++		if s.ResolveUID == nil {
++			if nnp {
++				return nil
++			}
++		} else if uid, err := s.ResolveUID(s.User); err == nil {
++			root = uid == 0
++		}
++	}
++	if !root && nnp || !root && nativeBuild(s) {
++		return nil
++	}
++	why := "runs as UID 0"
++	if !root {
++		why = "runs without no-new-privileges"
++	} else if isNamed(s.User) {
++		why = fmt.Sprintf("runs as user %q, which is UID 0 or not in the image's /etc/passwd", s.User)
++	}
++	if !allowRoot {
++		return refuse("the container %s; this node's node.yaml containers.root does not allow root containers", why)
++	}
++	if !dropsRootCaps(s.CapDrop) {
++		return refuse("the container %s; a root container must drop ALL or both MKNOD and NET_RAW", why)
++	}
++	return nil
++}
++
++// buildKeys are the org.sfc.key prefixes of sfcd's native image build
++// containers (internal/imagebuild): rootless BuildKit needs newuidmap, a
++// setuid helper, so they run without no-new-privileges.
++var buildKeys = []string{"image-build/", "image-build-cache-prune/"}
++
++// nativeBuild reports whether s is one of sfcd's image build containers:
++// the build labels, a numeric non-zero user, and no security option but
++// seccomp and AppArmor unconfined.
++func nativeBuild(s Spec) bool {
++	if s.Labels["org.sfc.kind"] != "container" || s.Labels["org.sfc.owner"] == "" || !isNumericUID(s.User) {
++		return false
++	}
++	key, ok := "", false
++	for _, p := range buildKeys {
++		if strings.HasPrefix(s.Labels["org.sfc.key"], p) {
++			key, ok = s.Labels["org.sfc.key"], true
++		}
++	}
++	if !ok || key == "" {
++		return false
++	}
++	for _, o := range s.SecurityOpt {
++		if o != "seccomp=unconfined" && o != "apparmor=unconfined" {
++			return false
++		}
++	}
++	return true
++}
++
++// Exec is what CheckExec looks at.
++type Exec struct {
++	// UID is the exec's effective UID (its --user, else the container's
++	// user, resolved in the container).
++	UID        uint32
++	Privileged bool
++	// ContainerCapDrop is the container's CapDrop.
++	ContainerCapDrop []string
++}
++
++// CheckExec refuses a privileged exec always, and a UID 0 exec unless root
++// containers are allowed and the container drops ALL or MKNOD and NET_RAW.
++func CheckExec(allowRoot bool, e Exec) error {
++	if e.Privileged {
++		return refuse("privileged exec is not allowed")
++	}
++	if e.UID != 0 {
++		return nil
++	}
++	if !allowRoot {
++		return refuse("the exec runs as UID 0; this node's node.yaml containers.root does not allow root containers")
++	}
++	if !dropsRootCaps(e.ContainerCapDrop) {
++		return refuse("the exec runs as UID 0 in a container that does not drop ALL or both MKNOD and NET_RAW")
++	}
++	return nil
++}
++
++func refuse(format string, args ...any) error {
++	return errdefs.ErrInvalidArgument.WithMessage("seafield: " + fmt.Sprintf(format, args...))
++}
++
++// MayBeRoot reports whether user may run as UID 0: empty, root, 0, or a
++// name the engine cannot resolve without the image's /etc/passwd.
++func MayBeRoot(user string) bool {
++	u, _, _ := strings.Cut(user, ":")
++	if u == "" || isRootName(u) {
++		return true
++	}
++	n, err := strconv.ParseUint(u, 10, 32)
++	if err != nil {
++		return true
++	}
++	return n == 0
++}
++
++func isRootName(u string) bool {
++	u, _, _ = strings.Cut(u, ":")
++	return u == "root"
++}
++
++// isNamed reports a user given by name other than root ("nobody",
++// "app:app"), which only the container's passwd file can map to a UID.
++func isNamed(user string) bool {
++	u, _, _ := strings.Cut(user, ":")
++	return u != "" && !isRootName(u) && !isNumericUID(u)
++}
++
++func isNumericUID(user string) bool {
++	u, _, _ := strings.Cut(user, ":")
++	_, err := strconv.ParseUint(u, 10, 32)
++	return err == nil
++}
++
++func noNewPrivileges(opts []string, byDefault bool) bool {
++	v := byDefault
++	for _, o := range opts {
++		k, val, hasVal := strings.Cut(o, "=")
++		if !hasVal {
++			k, val, hasVal = strings.Cut(o, ":")
++		}
++		if k != "no-new-privileges" {
++			continue
++		}
++		if !hasVal {
++			v = true
++			continue
++		}
++		if b, err := strconv.ParseBool(val); err == nil {
++			v = b
++		}
++	}
++	return v
++}
++
++func dropsRootCaps(drop []string) bool {
++	seen := map[string]bool{}
++	for _, c := range drop {
++		c = strings.TrimPrefix(strings.ToUpper(c), "CAP_")
++		seen[c] = true
++	}
++	return seen["ALL"] || seen["MKNOD"] && seen["NET_RAW"]
++}
+diff --git a/daemon/seafield/rootguard/rootguard_test.go b/daemon/seafield/rootguard/rootguard_test.go
+new file mode 100644
+index 0000000..b12dfb5
+--- /dev/null
++++ b/daemon/seafield/rootguard/rootguard_test.go
+@@ -0,0 +1,76 @@
++package rootguard
++
++import (
++	"errors"
++	"testing"
++
++	"github.com/containerd/errdefs"
++)
++
++func TestCheck(t *testing.T) {
++	nnp := []string{"no-new-privileges"}
++	rootMode := Spec{User: "0:0", CapDrop: []string{"MKNOD", "NET_RAW"}}
++	build := Spec{User: "1000:1000", SecurityOpt: []string{"seccomp=unconfined", "apparmor=unconfined"}, Labels: map[string]string{"org.sfc.kind": "container", "org.sfc.owner": "o", "org.sfc.key": "image-build/t/x"}}
++	for _, c := range []struct {
++		name  string
++		allow bool
++		s     Spec
++		ok    bool
++	}{
++		{"plain non-root", false, Spec{User: "10001:10001", SecurityOpt: nnp}, true},
++		{"daemon-wide nnp", false, Spec{User: "10001", NoNewPrivsByDefault: true}, true},
++		{"nnp=true", false, Spec{User: "10001", SecurityOpt: []string{"no-new-privileges=true"}}, true},
++		{"nnp:false overrides", false, Spec{User: "10001", NoNewPrivsByDefault: true, SecurityOpt: []string{"no-new-privileges:false"}}, false},
++		{"empty user is root", false, Spec{User: "", SecurityOpt: nnp}, false},
++		{"root name", false, Spec{User: "root", SecurityOpt: nnp}, false},
++		{"uid 0", false, Spec{User: "0:1000", SecurityOpt: nnp}, false},
++		{"named user on create", false, Spec{User: "nginx", SecurityOpt: nnp}, true},
++		{"named user on create, no nnp", false, Spec{User: "nginx"}, false},
++		{"named user resolves", false, Spec{User: "nginx:nginx", SecurityOpt: nnp, ResolveUID: uidOf(101, nil)}, true},
++		{"named user is uid 0", false, Spec{User: "toor", SecurityOpt: nnp, ResolveUID: uidOf(0, nil)}, false},
++		{"named user unknown", false, Spec{User: "ghost", SecurityOpt: nnp, ResolveUID: uidOf(0, errors.New("no such user"))}, false},
++		{"named uid 0, root mode", true, Spec{User: "toor", CapDrop: []string{"ALL"}, ResolveUID: uidOf(0, nil)}, true},
++		{"no nnp", false, Spec{User: "10001"}, false},
++		{"cap_add", true, Spec{User: "10001", SecurityOpt: nnp, CapAdd: []string{"NET_ADMIN"}}, false},
++		{"root mode, not allowed", false, rootMode, false},
++		{"root mode, allowed", true, rootMode, true},
++		{"root mode, CAP_ prefix lower", true, Spec{User: "0", CapDrop: []string{"cap_mknod", "CAP_NET_RAW"}}, true},
++		{"root mode, drop ALL", true, Spec{User: "", CapDrop: []string{"ALL"}}, true},
++		{"root mode, one cap kept", true, Spec{User: "0", CapDrop: []string{"MKNOD"}}, false},
++		{"root mode, cap_add", true, Spec{User: "0", CapDrop: []string{"ALL"}, CapAdd: []string{"CHOWN"}}, false},
++		{"privileged", true, Spec{User: "0", CapDrop: []string{"ALL"}, Privileged: true}, false},
++		{"native build", false, build, true},
++		{"build label, uid 0", false, Spec{User: "0:0", SecurityOpt: build.SecurityOpt, Labels: build.Labels}, false},
++		{"build label, other key", false, Spec{User: "1000:1000", SecurityOpt: build.SecurityOpt, Labels: map[string]string{"org.sfc.kind": "container", "org.sfc.owner": "o", "org.sfc.key": "workload/task/t/a/s"}}, false},
++		{"build label, extra opt", false, Spec{User: "1000:1000", SecurityOpt: append([]string{"label=disable"}, build.SecurityOpt...), Labels: build.Labels}, false},
++		{"build label, no owner", false, Spec{User: "1000:1000", SecurityOpt: build.SecurityOpt, Labels: map[string]string{"org.sfc.kind": "container", "org.sfc.key": "image-build/t/x"}}, false},
++	} {
++		err := Check(c.allow, c.s)
++		if (err == nil) != c.ok || err != nil && !errdefs.IsInvalidArgument(err) {
++			t.Errorf("%s: %v", c.name, err)
++		}
++	}
++}
++
++func TestCheckExec(t *testing.T) {
++	for _, c := range []struct {
++		allow bool
++		e     Exec
++		ok    bool
++	}{
++		{false, Exec{UID: 1000}, true},
++		{false, Exec{UID: 0}, false},
++		{false, Exec{UID: 1000, Privileged: true}, false},
++		{true, Exec{UID: 0, Privileged: true, ContainerCapDrop: []string{"ALL"}}, false},
++		{true, Exec{UID: 0, ContainerCapDrop: []string{"MKNOD", "NET_RAW"}}, true},
++		{true, Exec{UID: 0}, false},
++	} {
++		if err := CheckExec(c.allow, c.e); (err == nil) != c.ok {
++			t.Errorf("%+v: %v", c, err)
++		}
++	}
++}
++
++func uidOf(uid uint32, err error) func(string) (uint32, error) {
++	return func(string) (uint32, error) { return uid, err }
++}
+diff --git a/daemon/seafield_root.go b/daemon/seafield_root.go
+new file mode 100644
+index 0000000..8f36524
+--- /dev/null
++++ b/daemon/seafield_root.go
+@@ -0,0 +1,58 @@
++package daemon
++
++import (
++	containertypes "github.com/moby/moby/api/types/container"
++	"github.com/moby/moby/v2/daemon/config"
++	"github.com/moby/moby/v2/daemon/container"
++	"github.com/moby/moby/v2/daemon/seafield/rootguard"
++	"github.com/moby/moby/v2/errdefs"
++)
++
++// seafieldRootGuard refuses a container that may run as root unless
++// daemon.json seafield-root-containers allows it (seafield/rootguard). It
++// runs on create (after the image's config is merged, ctr nil) and on every
++// start once the rootfs is mounted (restore and restart included), where a
++// named user is looked up in the container's /etc/passwd.
++func seafieldRootGuard(cfg *config.Config, ctr *container.Container, c *containertypes.Config, hc *containertypes.HostConfig) error {
++	if c == nil || hc == nil {
++		return nil
++	}
++	var resolve func(string) (uint32, error)
++	if ctr != nil {
++		resolve = func(user string) (uint32, error) {
++			u, err := getUser(ctr, user)
++			return u.UID, err
++		}
++	}
++	return rootguard.Check(cfg.SeafieldRootContainers, rootguard.Spec{
++		User:                c.User,
++		CapAdd:              hc.CapAdd,
++		CapDrop:             hc.CapDrop,
++		SecurityOpt:         hc.SecurityOpt,
++		NoNewPrivsByDefault: cfg.NoNewPrivileges,
++		Privileged:          hc.Privileged,
++		Labels:              c.Labels,
++		ResolveUID:          resolve,
++	})
++}
++
++// seafieldExecGuard refuses a privileged exec, and a UID 0 exec unless the
++// node allows root containers and the container drops the root caps.
++func seafieldExecGuard(cfg *config.Config, ctr *container.Container, user string, privileged bool) error {
++	if user == "" && ctr.Config != nil {
++		user = ctr.Config.User
++	}
++	uid := uint32(0)
++	if user != "" {
++		u, err := getUser(ctr, user)
++		if err != nil {
++			return errdefs.InvalidParameter(err)
++		}
++		uid = u.UID
++	}
++	var drop []string
++	if ctr.HostConfig != nil {
++		drop = ctr.HostConfig.CapDrop
++	}
++	return rootguard.CheckExec(cfg.SeafieldRootContainers, rootguard.Exec{UID: uid, Privileged: privileged, ContainerCapDrop: drop})
++}
+diff --git a/daemon/start.go b/daemon/start.go
+index 6b85f4c..9242d7a 100644
+--- a/daemon/start.go
++++ b/daemon/start.go
+@@ -137,6 +137,10 @@ func (daemon *Daemon) containerStart(ctx context.Context, daemonCfg *configStore
+ 		return err
+ 	}
+ 
++	if err := seafieldRootGuard(&daemonCfg.Config, container, container.Config, container.HostConfig); err != nil {
++		return err
++	}
++
+ 	newSandbox, err := daemon.initializeNetworking(ctx, &daemonCfg.Config, container)
+ 	if err != nil {
+ 		return err

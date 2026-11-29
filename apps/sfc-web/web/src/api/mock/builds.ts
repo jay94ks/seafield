@@ -13,7 +13,7 @@ interface Ctx {
   on: (method: string, pattern: string, h: (m: string[], body: Record<string, unknown>, query: URLSearchParams) => RawResponse) => void;
   ok: (json: unknown, status?: number) => RawResponse;
   err: (status: number, code: string, message?: string) => RawResponse;
-  /** 세션·작업 공간 읽기 권한을 확인하고 사용자를 돌려준다 */
+  /** 세션·테넌트 읽기 권한을 확인하고 사용자를 돌려준다 */
   reader: (t: string) => { id: string; username: string };
   canWrite: (t: string) => boolean;
   submit: (body: Record<string, unknown>, action: string, apply: () => Applied) => RawResponse;
@@ -21,7 +21,7 @@ interface Ctx {
   trust: (t: string) => { registry: string; repository: string }[];
   builtinHost: (t: string) => string;
   pushImage: (t: string, repository: string, tag: string, digest: string, bytes: number) => void;
-  /** 이 작업 공간에 허용된 저장 경로 */
+  /** 이 테넌트에 허용된 저장 경로 */
   roots: (t: string) => { node: string; id: string; generation: number; path: string }[];
   revision: () => number;
   /** 빌드 비밀값 묶음 승인(#226): 승인이 필요하면 기다리는 op를 돌려주고, 아니면 go()를 부른다 */
@@ -166,7 +166,7 @@ interface Scope {
   /** undefined면 아직 관측 없음 */
   entries?: D.DBuildCacheEntry[];
   observedAt?: number;
-  /** 서버가 응답하지 않음 */
+  /** 노드가 응답하지 않음 */
   down?: boolean;
   /** 마지막 관측이 자동 정리 */
   byCleanup?: boolean;
@@ -335,7 +335,7 @@ function seed() {
     done(187, 'legacy-cron', 2, t - 39 * D1, 81),
   );
 
-  // 캐시: 서버·컨텍스트마다 한 범위
+  // 캐시: 노드·컨텍스트마다 한 범위
   const kinds = ['regular', 'exec.cachemount', 'regular', 'regular', 'regular', 'source.git.checkout', 'source.local'];
   const fill = (scope: string, count: number, total: number, firsts: [string, string, number, number, number, boolean?, boolean?][], ago: number): D.DBuildCacheEntry[] => {
     const out: D.DBuildCacheEntry[] = firsts.map(([id, kind, bytes, agoS, uses, inUse, shared]) => ({
@@ -911,7 +911,7 @@ export function registerBuilds(c: Ctx) {
     const want = Number(body.version ?? 0);
     const ver = want ? verFiles(x, want) : x.versions[0];
     if (!ver) return err(409, 'no-version', want ? `version ${want} is not kept` : 'the context has no version yet');
-    // 그 서버가 빌드를 하지 않는다고 알렸으면 op 없이 거절한다 (#693)
+    // 그 노드가 빌드를 하지 않는다고 알렸으면 op 없이 거절한다 (#693)
     if (summaries.find((n) => n.node === x.row.node)?.build?.enabled === false) return err(409, 'build-disabled', `${x.row.node} does not build images now`);
     const id = String(body.build || `build-${body.opId}`);
     return c.buildGate(t, x.row.id, id, x.row.secrets ?? [], body, () => submit({ ...body, tenant: t, target: `build/${id}` }, 'begin-image-build', () => {

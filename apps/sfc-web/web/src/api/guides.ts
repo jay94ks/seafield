@@ -22,7 +22,7 @@ export const emptyFields = (): GuideFields => ({ prefer: [], avoid: { actions: [
 export interface GuideChoices {
   actions: { id: string; label: string; blockedBy?: 'cluster' | 'tenant' }[];
   services?: string[];
-  /** summary: "도구 N개 (읽기 a · 바꾸기 b)" · 잠시 끈 서버는 state off */
+  /** summary: "도구 N개 (읽기 a · 바꾸기 b)" · 잠시 끈 노드는 state off */
   mcpServers?: { name: string; summary?: string; state: 'ok' | 'error' | 'unchecked' | 'off' }[];
 }
 export interface Guide {

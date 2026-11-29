@@ -13,7 +13,7 @@ func TestServerVersionRequestIsFiniteAndSessionlessMetadata(t *testing.T) {
 	if _, typed, ok := r.typedMethod(); !typed || !ok {
 		t.Fatal("public exact shape refused")
 	}
-	for _, change := range []func(*Request){func(q *Request) { q.Tenant = "private" }, func(q *Request) { q.After = "cursor" }, func(q *Request) { q.Node = "node-a" }} {
+	for _, change := range []func(*Request){} {
 		bad := r
 		change(&bad)
 		if _, _, ok := bad.typedMethod(); ok {

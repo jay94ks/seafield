@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/maintenance"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -78,16 +76,8 @@ func (r *Runtime) compactReport(ctx context.Context, report control.CompactRepor
 	report.Cluster = r.controlPolicy.Cluster
 	report.Reporter = r.Identity.Public
 	report.At = uint64(time.Now().Unix())
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.CompactReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "compact-report", raw)
-	if err != nil {
-		return reply, err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return reply, errCompactCAS
-	}
-	return reply, nil
+	report.Signature = r.sign(control.CompactReportBytes(report))
+	return r.report(ctx, "compact-report", report, errCompactCAS)
 }
 func (r *Runtime) runCompaction(operation string) {
 	ctx := r.ctx
@@ -182,8 +172,39 @@ func (r *Runtime) runCompaction(operation string) {
 
 // Called by the existing tracked membership loop on every installed node. The
 // SDK future runs in one tracked owner job, leaving native reconciliation live.
-func (r *Runtime) advanceCompactions(ctx context.Context) {
-	if r.reports == nil || ctx.Err() != nil {
+// pendingCompactions lists the compactions this node may begin or is
+// running.
+func (r *Runtime) pendingCompactions(v cluster.View) []string {
+	jobs, err := r.controlPolicy.Compactions(v.State)
+	if err != nil {
+		return nil
+	}
+	_, leader := r.Engine().Leader()
+	var out []string
+	for _, record := range jobs.Records {
+		if record.Job.Terminal() {
+			continue
+		}
+		for _, node := range record.Job.Nodes {
+			if node.Key != r.Identity.Public || node.State != "queued" && node.State != "running" {
+				continue
+			}
+			if node.State == "queued" && !record.Job.CanBegin(node.Node, string(leader)) {
+				preview, err := r.controlPolicy.CompactWork(v.State, r.Identity.Public, control.CompactWorkRequest{Operation: record.Job.Operation}, string(leader))
+				if err != nil || preview.Allowed {
+					continue
+				}
+			}
+			out = append(out, record.Job.Operation)
+		}
+	}
+	return out
+}
+
+// skipUnreachableCompactions is the leader's part: a queued node that may
+// begin but does not answer a status probe is skipped.
+func (r *Runtime) skipUnreachableCompactions(ctx context.Context) {
+	if r.reports == nil || ctx.Err() != nil || !r.Engine().IsLeader() {
 		return
 	}
 	view, err := r.Engine().Read(ctx, false)
@@ -196,22 +217,7 @@ func (r *Runtime) advanceCompactions(ctx context.Context) {
 	}
 	_, leader := r.Engine().Leader()
 	for _, record := range jobs.Records {
-		if record.Job.Terminal() {
-			continue
-		}
-		for _, node := range record.Job.Nodes {
-			if node.Key != r.Identity.Public || node.State != "queued" && node.State != "running" {
-				continue
-			}
-			if node.State == "queued" && !record.Job.CanBegin(node.Node, string(leader)) {
-				preview, err := r.controlPolicy.CompactWork(view.State, r.Identity.Public, control.CompactWorkRequest{Operation: record.Job.Operation}, string(leader))
-				if err != nil || preview.Allowed {
-					continue
-				}
-			}
-			r.startJob(&r.compactJob, record.Job.Operation, r.runCompaction)
-		}
-		if !r.Engine().IsLeader() {
+		if record.Job.Terminal() || !r.Engine().IsLeader() {
 			continue
 		}
 		for _, node := range record.Job.Nodes {

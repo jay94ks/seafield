@@ -116,32 +116,11 @@ func (r RegistryMaintenanceRecord) Pending() bool {
 	return r.State == "queued" || r.State == "running" || r.State == "unknown"
 }
 
-type RegistryMaintenanceJobs struct {
-	Schema   uint8
-	Cluster  [32]byte
-	Revision uint64
-	Records  []RegistryMaintenanceRecord
-}
+// RegistryMaintenanceJobs is the RegistryMaintenanceKey node job book.
+type RegistryMaintenanceJobs = NodeJobs[RegistryMaintenanceRecord]
 
-func (j RegistryMaintenanceJobs) Record(id string) (RegistryMaintenanceRecord, bool) {
-	for _, row := range j.Records {
-		if row.Change.Operation == id {
-			raw, _ := json.Marshal(row)
-			var own RegistryMaintenanceRecord
-			_ = json.Unmarshal(raw, &own)
-			return own, true
-		}
-	}
-	return RegistryMaintenanceRecord{}, false
-}
-func (j RegistryMaintenanceJobs) Quiescent() bool {
-	for _, row := range j.Records {
-		if row.Pending() {
-			return false
-		}
-	}
-	return true
-}
+func (r RegistryMaintenanceRecord) jobID() string   { return r.Change.Operation }
+func (r RegistryMaintenanceRecord) jobActive() bool { return r.Pending() }
 
 // Summary is derived from the same signed owner results, not from elapsed
 // time, free-space deltas or a second observation database. Record order is
@@ -153,7 +132,8 @@ type RegistryMaintenanceSummary struct {
 	ReclaimedBytes                 int64
 }
 
-func (j RegistryMaintenanceJobs) Summary(tenant, id string) *RegistryMaintenanceSummary {
+// RegistryMaintenanceSummaryOf summarizes the jobs of one registry.
+func RegistryMaintenanceSummaryOf(j RegistryMaintenanceJobs, tenant, id string) *RegistryMaintenanceSummary {
 	var out *RegistryMaintenanceSummary
 	for _, row := range j.Records {
 		if row.Change.Tenant != tenant || row.Change.RegistryID() != id || row.Change.External != nil {
@@ -178,13 +158,9 @@ func (j RegistryMaintenanceJobs) Summary(tenant, id string) *RegistryMaintenance
 }
 
 func (p Policy) RegistryMaintenanceJobs(s state.State) (RegistryMaintenanceJobs, error) {
-	out := RegistryMaintenanceJobs{Schema: 1, Cluster: p.Cluster}
-	raw, rev, err := readCheckpoint(s, RegistryMaintenanceKey, p.Cluster, p.TrustRoot)
-	if err != nil || raw == nil {
+	out, err := readNodeJobs[RegistryMaintenanceRecord](p, s, RegistryMaintenanceKey)
+	if err != nil {
 		return out, err
-	}
-	if canonical(raw, &out) != nil || out.Schema != 1 || out.Cluster != p.Cluster || out.Revision != rev || len(out.Records) > 128 {
-		return out, ErrCatalog
 	}
 	ids := map[string]bool{}
 	pending := map[string]bool{}
@@ -339,15 +315,7 @@ func (p Policy) PlanRegistryMaintenance(s state.State, session access.Session, a
 	return RegistryMaintenancePlan{Schema: 1, Cluster: p.Cluster, Tenant: tenant, Action: q.Action, Expected: expected, RootRevision: s.Object(RegistryMaintenanceKey).Revision, Epoch: s.ModuleEpoch(), Change: change, InUse: inUse}, nil
 }
 func (p Policy) registryMaintenanceCheckpoint(s state.State, j RegistryMaintenanceJobs) (map[string][]byte, state.Code) {
-	if j.Revision == ^uint64(0) {
-		return nil, state.ConditionFailed
-	}
-	j.Revision++
-	raw, err := json.Marshal(j)
-	if err != nil || len(raw) > 4<<20 {
-		return nil, state.ConditionFailed
-	}
-	return writeCheckpoint(s, RegistryMaintenanceKey, p.Cluster, p.TrustRoot, j.Revision, raw)
+	return j.checkpoint(p, s, RegistryMaintenanceKey, state.ConditionFailed)
 }
 func (p Policy) reduceRegistryMaintenance(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	if cmd.Kind == state.ModuleReport {
@@ -386,13 +354,9 @@ func (p Policy) reduceRegistryMaintenance(s state.State, cmd state.Command) (map
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if len(jobs.Records) >= 128 {
-		return nil, state.ConditionFailed
+	if code := jobs.Begin(RegistryMaintenanceRecord{Origin: op, Change: q, State: "queued", Revision: 1, At: uint64(op.At)}, nil, nil); code != state.Applied {
+		return nil, code
 	}
-	if _, exists := jobs.Record(q.Operation); exists {
-		return nil, state.ConditionFailed
-	}
-	jobs.Records = append(jobs.Records, RegistryMaintenanceRecord{Origin: op, Change: q, State: "queued", Revision: 1, At: uint64(op.At)})
 	return p.registryMaintenanceCheckpoint(s, jobs)
 }
 
@@ -471,4 +435,18 @@ func (p Policy) registryMaintenancePending(s state.State, tenant, id string, ext
 }
 
 // registryMaintenanceBook is the RegistryMaintenanceKey book (books.go).
-var registryMaintenanceBook = Book{Key: RegistryMaintenanceKey, Reduce: Policy.reduceRegistryMaintenance}
+var registryMaintenanceBook = Book{
+	Key: RegistryMaintenanceKey,
+	Actions: []string{
+		"delete-registry-image", "gc-registry", RegistryPruneAction,
+	},
+	Authorize:   catalogScope(Policy.authorizeRegistryMaintenance),
+	AdmitReport: Policy.admitRegistryMaintenanceReport,
+	Reduce:      Policy.reduceRegistryMaintenance,
+}
+
+// admitRegistryMaintenanceReport admits a node report on RegistryMaintenanceKey before it is proposed.
+func (p Policy) admitRegistryMaintenanceReport(s state.State, cmd state.Command) error {
+	_, err := p.registryMaintenanceReport(s, cmd)
+	return err
+}

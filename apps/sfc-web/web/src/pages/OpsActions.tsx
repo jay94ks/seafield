@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 관리 변경 (UI-A1) › 변경 만들기 · 보낼 변경 묶음. 계약: docs/reference/web-api/46-management-change.md
-// 동작 목록과 입력 칸은 서버가 준다(GET /ops/actions). 화면 이름·전용 화면 길은 opActionText.ts.
+// 동작 목록과 입력 칸은 클러스터가 준다(GET /ops/actions). 화면 이름·전용 화면 길은 opActionText.ts.
 // 기준 버전은 base 방식대로 채우고, 보내기는 POST /ops(사유는 X-SFC-Reason, 한 묶음은 같은 batch).
 // 비밀 값은 여기서 넣지 않는다(offer: no). 묶음은 이 화면 상태에만 있고 어디에도 저장하지 않는다.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -19,8 +19,8 @@ export type OpAction = Omit<DOpAction, 'fields'> & { fields: DOpField[] };
 
 export const CATEGORY: Record<string, string> = {
   users: '사용자 · 로그인 키',
-  tenants: '작업 공간',
-  nodes: '서버',
+  tenants: '테넌트',
+  nodes: '노드',
   networks: '망',
   reservations: '실행 예약',
   storage: '데이터 저장소',
@@ -29,9 +29,9 @@ export const CATEGORY: Record<string, string> = {
   builds: '이미지 빌드',
   vault: '비밀값',
   checks: '상태 검사',
-  ingress: '외부 접속',
+  ingress: '인그레스',
   certificates: '인증서',
-  shell: '서버 셸',
+  shell: '노드 셸',
   other: '그 밖',
 };
 const CATEGORY_ORDER = Object.keys(CATEGORY);
@@ -370,7 +370,7 @@ export function ChangeBuilder({ actions, editing, onAdd }: { actions: OpAction[]
                 {now.op && <OpPanel op={now.op} onChange={(o) => setNow({ op: o })} />}
               </>
             )}
-            <span className="small muted">입력 칸은 동작마다 서버가 정한 형식대로 나옵니다. 비밀 값은 여기서 넣지 않습니다(비밀값 보관함에서).</span>
+            <span className="small muted">입력 칸은 동작마다 노드가 정한 형식대로 나옵니다. 비밀 값은 여기서 넣지 않습니다(비밀값 보관함에서).</span>
           </>
         )}
       </div>

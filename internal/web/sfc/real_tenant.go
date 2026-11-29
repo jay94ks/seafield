@@ -5,6 +5,7 @@ package sfc
 import (
 	"context"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -24,7 +25,7 @@ import (
 // --- volumes and files ---
 
 func (c *realConn) Volumes(ctx context.Context, tenant, after string) (Page[VolumeView], error) {
-	reply, err := realCall(ctx, c, "volumes", func(u userauth.Client, s access.Session) (userauth.VolumesPage, error) {
+	reply, err := realCall(ctx, c, "volumes", func(u userauth.Client, s access.Session) (api.VolumesPage, error) {
 		return u.VolumePage(ctx, c.peer, s, tenant, after)
 	})
 	if err != nil {
@@ -84,27 +85,15 @@ func (c *realConn) PlanVaultWrite(ctx context.Context, tenant string, q control.
 
 // --- lifecycle (state check) sources ---
 
-func (c *realConn) LifecycleSourceStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, source []byte) (userauth.LifecycleStageResult, error) {
-	return realCall(ctx, c, "lifecycle-source-stage", func(u userauth.Client, s access.Session) (userauth.LifecycleStageResult, error) {
+func (c *realConn) LifecycleSourceStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, source []byte) (api.LifecycleStageResult, error) {
+	return realCall(ctx, c, "lifecycle-source-stage", func(u userauth.Client, s access.Session) (api.LifecycleStageResult, error) {
 		return u.StageLifecycleSource(ctx, c.peer, s, node, d, upload, source)
 	})
 }
 
-func (c *realConn) LifecycleModuleStage(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, module checker.ModuleArchive) (userauth.LifecycleStageResult, error) {
-	return realCall(ctx, c, "lifecycle-module-stage", func(u userauth.Client, s access.Session) (userauth.LifecycleStageResult, error) {
-		return u.StageLifecycleModule(ctx, c.peer, s, node, d, upload, module)
-	})
-}
-
-func (c *realConn) LifecycleSourceRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte) (userauth.LifecycleStageResult, error) {
-	return realCall(ctx, c, "lifecycle-source-recover", func(u userauth.Client, s access.Session) (userauth.LifecycleStageResult, error) {
+func (c *realConn) LifecycleSourceRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte) (api.LifecycleStageResult, error) {
+	return realCall(ctx, c, "lifecycle-source-recover", func(u userauth.Client, s access.Session) (api.LifecycleStageResult, error) {
 		return u.RecoverLifecycleSource(ctx, c.peer, s, node, d, upload)
-	})
-}
-
-func (c *realConn) LifecycleModuleRecover(ctx context.Context, node string, d checker.SourceDescriptor, upload [32]byte, pin checker.ModulePin) (userauth.LifecycleStageResult, error) {
-	return realCall(ctx, c, "lifecycle-module-recover", func(u userauth.Client, s access.Session) (userauth.LifecycleStageResult, error) {
-		return u.RecoverLifecycleModule(ctx, c.peer, s, node, d, upload, pin)
 	})
 }
 
@@ -162,31 +151,16 @@ func (c *realConn) CallService(ctx context.Context, tenant string, q servicecall
 }
 
 func (c *realConn) TaskRestartPlan(ctx context.Context, tenant string, q control.TaskRestartQuery) (control.TaskRestartPlan, error) {
-	const m = "task-restart-plan"
-	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.Reply, error) {
-		return u.QueryTaskRestart(ctx, c.peer, s, tenant, true, q)
+	reply, err := realCall(ctx, c, "task-restart-plan", func(u userauth.Client, s access.Session) (api.TaskRestartPlanReply, error) {
+		return u.PlanTaskRestart(ctx, c.peer, s, tenant, q)
 	})
-	if err != nil {
-		return control.TaskRestartPlan{}, err
-	}
-	if reply.TaskRestartPlan == nil {
-		return control.TaskRestartPlan{}, missingReply(m)
-	}
-	return *reply.TaskRestartPlan, nil
+	return reply.Plan, err
 }
 
 func (c *realConn) TaskRestartStatus(ctx context.Context, tenant string, q control.TaskRestartQuery) (control.TaskRestartStatus, error) {
-	const m = "task-restart-status"
-	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.Reply, error) {
-		return u.QueryTaskRestart(ctx, c.peer, s, tenant, false, q)
+	return realCall(ctx, c, "task-restart-status", func(u userauth.Client, s access.Session) (control.TaskRestartStatus, error) {
+		return u.TaskRestartStatus(ctx, c.peer, s, tenant, q)
 	})
-	if err != nil {
-		return control.TaskRestartStatus{}, err
-	}
-	if reply.TaskRestartStatus == nil {
-		return control.TaskRestartStatus{}, missingReply(m)
-	}
-	return *reply.TaskRestartStatus, nil
 }
 
 // --- external registries and registry images ---

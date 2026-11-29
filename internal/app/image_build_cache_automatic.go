@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -44,7 +42,7 @@ func (r *Runtime) submitImageBuildCacheAutomatic(ctx context.Context, candidate 
 	if !found {
 		return imagebuild.ErrStorage
 	}
-	summary, err := r.imageBuildNative.ReadCacheSummary(source.Run.Spec)
+	summary, err := r.imageBuild.native.ReadCacheSummary(source.Run.Spec)
 	if err != nil {
 		return err
 	}
@@ -56,19 +54,13 @@ func (r *Runtime) submitImageBuildCacheAutomatic(ctx context.Context, candidate 
 		return nil
 	}
 	report := *row.Automatic
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.ImageBuildCacheAutomaticBytes(report))
+	report.Signature = r.sign(control.ImageBuildCacheAutomaticBytes(report))
 	raw, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
-	reply, err := r.appCall(ctx, "image-build-cache-automatic-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return imagebuild.ErrConflict
-	}
-	return nil
+	_, err = r.reportRaw(ctx, "image-build-cache-automatic-report", raw, imagebuild.ErrConflict)
+	return err
 }
 
 func imageBuildCacheAutomaticCandidate(book control.ImageBuildCatalog, owner [32]byte, next map[[32]byte]time.Time, now time.Time) (imagebuild.JobSpec, [32]byte) {

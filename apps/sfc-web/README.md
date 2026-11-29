@@ -19,7 +19,7 @@ Seafield Cluster 웹 관리 UI를 서빙하고 화면 API(`/api/v1`)를 제공�
 |---|---|---|---|
 | `-listen` | `SFC_WEB_LISTEN` | `:8080` | HTTP 주소 |
 | `-tls-cert`, `-tls-key` | `SFC_WEB_TLS_CERT`, `SFC_WEB_TLS_KEY` | 없음 | 직접 HTTPS로 받을 때 |
-| `-socket` | `SFC_WEB_SOCKET` | `/run/sfc/sfcdp.sock` | sfcd가 이 클러스터 앱에 따로 여는 관리 소켓(호스트의 `state_dir/cluster-apps/web/run/`이 `/run/sfc`에 들어온다) |
+| `-socket` | `SFC_WEB_SOCKET` | `/run/sfc/sfcdp.sock` | sfcd가 이 클러스터 앱에 따로 여는 관리 소켓(호스트의 `<data>/cluster-apps/web/run/`이 `/run/sfc`에 들어온다) |
 | `-cluster` | `SFC_WEB_CLUSTER` |  | 소켓 뒤 sfcd의 클러스터 ID(hex 64자). 꼭 필요 |
 | `-node` | `SFC_WEB_NODE` |  | 그 노드의 ID. 꼭 필요 |
 | `-node-key` | `SFC_WEB_NODE_KEY` |  | 그 노드의 신원 키(hex 64자). CLI context처럼 설치 출력에서 받아 고정한다. 꼭 필요 |

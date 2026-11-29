@@ -122,3 +122,16 @@ func TestDeltaSummary(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestForwardBlockWatch(t *testing.T) {
+	blocks := []firewall.Block{{Code: firewall.BlockForwardPolicy, Family: "ip", Table: "filter", Chain: "FORWARD"}}
+	w := forwardBlockWatch{blocks: func(context.Context) ([]firewall.Block, error) { return blocks, nil }}
+	got := w.read(context.Background())
+	if len(got) != 1 || got[0].Code != "FORWARD_POLICY_DROP" || got[0].Chain != "FORWARD" || w.last == "" {
+		t.Fatal(got, w.last)
+	}
+	w.blocks = func(context.Context) ([]firewall.Block, error) { return nil, firewall.ErrLegacy }
+	if got := w.read(context.Background()); got != nil || w.last != "" {
+		t.Fatal("an unreadable ruleset reports nothing", got)
+	}
+}

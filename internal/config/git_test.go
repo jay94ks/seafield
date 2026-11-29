@@ -26,22 +26,16 @@ func TestNodeGitProfilesResolveOnlyInstalledRelativePaths(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "node.yaml")
 	raw := []byte(`version: 1
-node:
-  id: local
-  state_dir: state
-  identity_dir: keys
-  listen: 127.0.0.1:7443
-modules:
-  network: {enabled: false}
-  workload: {enabled: false}
-  ingress: {enabled: false}
-git_credentials:
+id: local
+data: state
+listen: 127.0.0.1:7443
+git:
   - tenant: default
     profile: git-read
     repository: https://git.sfc.test/team/app.git
     username: reader
     password_file: private/token
-    ca_file: installed/ca.pem
+    ca: installed/ca.pem
 `)
 	if err := os.WriteFile(file, raw, 0600); err != nil {
 		t.Fatal(err)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 이미지 관리 › 빌드 › 빌드 캐시 (UI-87, 캔버스 ImageBuildCache · ImageBuildCacheIx v140).
-// 계약: docs/reference/web-api.md '이미지 빌드' 캐시 절. 캐시는 서버·컨텍스트마다 따로(범위 하나 = cache hex).
+// 계약: docs/reference/web-api.md '이미지 빌드' 캐시 절. 캐시는 노드·컨텍스트마다 따로(범위 하나 = cache hex).
 // 크기는 빌드 도구가 알려 준 '보고된 크기'이고 정리 목표는 강제 상한이 아니다. 무엇을 지울지는 sfcd가 정하고(쓰는 항목은 남김),
 // 수락은 끝이 아니라 진행은 cleaning에서 본다.
 import { useEffect, useMemo, useState } from 'react';
@@ -144,7 +144,7 @@ export function BuildCacheTab() {
   const askEntries = (s: BuildCacheScope, es: BuildCacheEntry[]) =>
     setPrune({
       title: es.length === 1 ? '이 항목을 비울까요?' : `고른 ${es.length}개를 비울까요?`,
-      text: `${scopeLabel(s)}의 항목 ${es.length}개 · 보고된 크기 ${fmtBytes(es.reduce((n, e) => n + e.bytes, 0))}. 관측 뒤에 다시 쓰이기 시작한 항목은 서버가 남깁니다.`,
+      text: `${scopeLabel(s)}의 항목 ${es.length}개 · 보고된 크기 ${fmtBytes(es.reduce((n, e) => n + e.bytes, 0))}. 관측 뒤에 다시 쓰이기 시작한 항목은 노드가 남깁니다.`,
       scopes: [{ s, filter: { mode: 'entries', ids: es.map((e) => e.id) } }],
       action: '비우기',
       done: `항목 ${es.length}개 정리를 맡겼습니다.`,
@@ -153,26 +153,26 @@ export function BuildCacheTab() {
   return (
     <>
       <HelpBox terms="빌드 캐시 (build cache) · 이미지 단계 (layer) · 캐시 마운트 (cache mount) · 자동 정리 (prune policy)">
-        <b>이 화면은</b> 빌드 서버가 다음 빌드를 빠르게 하려고 남겨 둔 <b>빌드 캐시</b>를 보고 비웁니다. 캐시를 지워도 이미지 결과는 같고, 다음 빌드가 처음부터 다시 받고 실행하느라 느려질 뿐입니다.
+        <b>이 화면은</b> 빌드 노드가 다음 빌드를 빠르게 하려고 남겨 둔 <b>빌드 캐시</b>를 보고 비웁니다. 캐시를 지워도 이미지 결과는 같고, 다음 빌드가 처음부터 다시 받고 실행하느라 느려질 뿐입니다.
         저장소에 올린 이미지는 지워지지 않습니다.
       </HelpBox>
       <Load q={cacheQ} what="빌드 캐시를 불러오지 못했습니다" rows={2}>
         {(k) =>
           !k.caches.length ? (
             <Card>
-              <Empty title="빌드 캐시가 없습니다">빌드 설정에서 빌드 서버를 정하고 한 번 빌드하면 캐시가 여기 보입니다.</Empty>
+              <Empty title="빌드 캐시가 없습니다">빌드 설정에서 빌드 노드를 정하고 한 번 빌드하면 캐시가 여기 보입니다.</Empty>
             </Card>
           ) : (
             <div className="main-side">
               <div className="col" style={{ gap: 14, minWidth: 0 }}>
                 <Card
-                  title="서버·컨텍스트별 캐시"
+                  title="노드·컨텍스트별 캐시"
                   actions={
                     <>
                       <Menu
-                        label="서버 고르기"
+                        label="노드 고르기"
                         items={nodes.map((n) => ({ label: n.node, hint: n.node === cur ? '고름' : `${n.scopes}곳`, onSelect: () => (setNode(n.node), setSel(undefined)) }))}
-                        button={`서버: ${cur} ▾`}
+                        button={`노드: ${cur} ▾`}
                       />{' '}
                       <button type="button" className="btn sm" disabled={!!no || !curScope} title={no ?? (curScope ? undefined : '관측된 캐시가 없습니다')} onClick={() => curScope && void askUnused(curScope)}>
                         {IDLE}일 넘게 안 쓴 것 비우기…
@@ -190,7 +190,7 @@ export function BuildCacheTab() {
                       <span title={REPORTED} className="small">
                         보고된 크기 ⓘ
                       </span>{' '}
-                      · 항목 {nodeRow?.entries ?? 0}개 · 정리 목표는 서버·컨텍스트마다 {fmtBytes(k.cacheBytes)}
+                      · 항목 {nodeRow?.entries ?? 0}개 · 정리 목표는 노드·컨텍스트마다 {fmtBytes(k.cacheBytes)}
                     </span>
                     <span className="small muted">
                       보고된 크기는 빌드 도구가 알려 준 캐시 항목 크기의 합입니다. 디스크에서 실제로 차지하는 양이나 비웠을 때 늘어나는 여유 공간과 다를 수 있습니다. 정리 목표는 강제 상한이 아니라, 넘으면
@@ -210,7 +210,7 @@ export function BuildCacheTab() {
                   <table className="tbl">
                     <thead>
                       <tr>
-                        <th>서버</th>
+                        <th>노드</th>
                         <th>컨텍스트</th>
                         <th>보고된 크기</th>
                         <th>항목</th>
@@ -231,7 +231,7 @@ export function BuildCacheTab() {
                               <td className="mono">{s.node}</td>
                               <td>{ctxName}</td>
                               <td colSpan={3} className="small muted">
-                                {!u ? '관측 없음 — 아직 성공한 관측이 없음' : '서버 응답 없음 — 합계에 넣지 않음'}
+                                {!u ? '관측 없음 — 아직 성공한 관측이 없음' : '노드 응답 없음 — 합계에 넣지 않음'}
                               </td>
                               <td className="muted">—</td>
                               <td />
@@ -271,7 +271,7 @@ export function BuildCacheTab() {
                     </tbody>
                   </table>
                   <div className="small muted" style={{ padding: '10px 14px' }}>
-                    캐시는 서버와 컨텍스트마다 따로라, 한 컨텍스트를 비워도 다른 컨텍스트 캐시는 그대로입니다. '관측 없음'은 0이 아니라 아직 잰 적이 없다는 뜻이고, 서버가 응답하지 않는 줄은 합계에 넣지
+                    캐시는 노드와 컨텍스트마다 따로라, 한 컨텍스트를 비워도 다른 컨텍스트 캐시는 그대로입니다. '관측 없음'은 0이 아니라 아직 잰 적이 없다는 뜻이고, 노드가 응답하지 않는 줄은 합계에 넣지
                     않습니다. 디스크 여유는 빌드 저장 경로가 있는 디스크의 관측값이며, 데이터 저장소 관리 권한이 있을 때만 보입니다. 강제 상한이 없으므로 여유가 15% 아래면 주황, 5% 아래면 빨강으로 알립니다.
                   </div>
                 </Card>
@@ -421,7 +421,7 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
         {(p) =>
           !p.available ? (
             <div className="small muted" style={{ padding: '10px 14px' }}>
-              서버가 응답하지 않아 항목을 볼 수 없습니다{p.lastAttemptCode ? ` (${p.lastAttemptCode})` : ''}.
+              노드가 응답하지 않아 항목을 볼 수 없습니다{p.lastAttemptCode ? ` (${p.lastAttemptCode})` : ''}.
             </div>
           ) : (
             <>
@@ -492,7 +492,7 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
         }
       </Load>
       <div className="small muted" style={{ padding: '0 14px 12px' }}>
-        빌드 도구는 항목 내용(명령 · 주소)을 남기지 않아 종류와 ID로만 보입니다. '관측 때 사용 중'은 마지막 관측 당시 값이라 지금과 다를 수 있고, 비울 때 서버가 다시 확인해 쓰는 중인 항목은 남깁니다. 한 번에{' '}
+        빌드 도구는 항목 내용(명령 · 주소)을 남기지 않아 종류와 ID로만 보입니다. '관측 때 사용 중'은 마지막 관측 당시 값이라 지금과 다를 수 있고, 비울 때 노드가 다시 확인해 쓰는 중인 항목은 남깁니다. 한 번에{' '}
         {MAX_PICK}개까지 고를 수 있습니다.
       </div>
     </Card>

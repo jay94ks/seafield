@@ -4,27 +4,20 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
-
-// ImageResolveQuery resolves one image reference for the tenant.
-type ImageResolveQuery struct {
-	Tenant string
-	Query  control.ImageResolveQuery
-}
-
-func (q ImageResolveQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && q.Query.Valid() }
 
 // ImageResolveMethod needs the tenant's Read or ManageRegistry; the source
 // read can take a while, so the tenant's authority is checked again on a
 // fresh view after it.
-var ImageResolveMethod = define(Method[ImageResolveQuery, control.ImageResolveResult]{Name: "image-resolve"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q ImageResolveQuery) (control.ImageResolveResult, string) {
+var _ = define(api.ImageResolveMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageResolveQuery) (control.ImageResolveResult, string) {
 	if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
 		return control.ImageResolveResult{}, "denied"
 	}
@@ -51,7 +44,7 @@ var ImageResolveMethod = define(Method[ImageResolveQuery, control.ImageResolveRe
 })
 
 func (c Client) ResolveImage(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.ImageResolveQuery) (control.ImageResolveResult, error) {
-	r, err := call(ctx, c, peer, session, ImageResolveMethod, ImageResolveQuery{Tenant: tenant, Query: q})
+	r, err := call(ctx, c, peer, session, api.ImageResolveMethod, api.ImageResolveQuery{Tenant: tenant, Query: q})
 	if err != nil {
 		return control.ImageResolveResult{}, err
 	}

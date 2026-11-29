@@ -7,8 +7,8 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
-	"log"
 	"net"
 	"os"
 	"syscall"
@@ -131,6 +131,6 @@ func (t *Transport) serverFailure(network, stage string, peer Identity, frame Fr
 	if errors.As(err, &step) {
 		stage += "/path-" + step.step
 	}
-	log.Printf("SFCP server failure: transport=%s stage=%s cause=%s peer=%s purpose=%d kind=%d request=%d",
+	logsub.Warnf(logsub.SFCP, "SFCP server failure: transport=%s stage=%s cause=%s peer=%s purpose=%d kind=%d request=%d",
 		network, stage, serverFailureCause(err), key, frame.Purpose, frame.Kind, frame.Request)
 }

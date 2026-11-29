@@ -21,7 +21,7 @@ Session issuer 서명은 `Approval`을 제외한다. `SessionApproval.Session`�
 
 `node-remove-plan`·`node-demote-plan`·`node-force-remove-plan`도 같은 User record/frame·EOF·session 검증과 latest quorum 경계를 사용한다. 입력/응답과 원 `Result.Reason`의 보존 규칙은 [노드 운영 SFCP 계약](../../protocol/sfcp.md)을 따른다. force 계획은 원 operation을 지정하고 별도 인증된 노드 간 Management status probe를 수행하므로 Unix 접속 자체나 이전 node-summary timestamp를 미응답 증거로 사용하지 않는다. 실제 force 변경은 원 signed UserOperation/CAS에 probe를 고정하며 논리 retired와 owner native closure를 구분한다.
 
-`node-drain-plan`의 `Params:{Node,Operation}`·`node-drain-status`의 `Params:{Node,Operation}`(비우기 기록이 없으면 `missing`)과 `node-diagnostics`의 `Params:{Node}`, `node-logs`의 `Params:control.NodeLogsQuery`도([typed method](10-user.md#typed-method)) 같은 User session/record·유한 응답/EOF 경계를 사용한다. drain/rotate-identity 변경은 기존 signed UserOperation/journal/CAS에 고정하며 Unix UID로 관리 권한을 대체하지 않는다. status에서만 Operation을 빈 값으로 보내면 그 노드의 진행 중 원 drain을 우선하고, 없으면 가장 최근 것을 조회한다. 여러 후보는 Directory에 확정된 등록 순서의 최근 것을 선택하며 응답 `Data.Operation`은 실제 원 ID다. 명시 ID는 그 작업만 읽고, 기록이 없으면 `missing`이다(권한이 없으면 denied). 시스템 관리자 권한은 그대로이며 plan/변경의 원 ID 필수 조건을 완화하거나 새 drain을 만들지 않는다. 진단은 owner가 별도 authenticated Management permit의 quorum index까지 로컬 durable prefix를 기다리고 session/target/epoch/현재 권한을 재검사한 뒤 압축64KiB·확장128KiB tar.gz allowlist를 반환한다. `ReadAtLeast` 뒤 Local 표시는 이 barrier의 정상 결과다. 진단에 원문 설정/환경·Secret/키·자유 형식 로그/오류를 넣지 않으며 CLI는 기존 파일을 덮어쓰지 않고0600으로 저장한다. 신원 전환은 원 Unix listener/연결 join 뒤 동일 설치 socket을 새 TLS runtime으로 다시 연다. 과거 node key·session issuer를 현재 인증 fallback으로 쓰지 않는다.
+`node-drain-plan`의 `Params:{Node,Operation}`·`node-drain-status`의 `Params:{Node,Operation}`(비우기 기록이 없으면 `missing`)과 `node-diagnostics`의 `Params:{Node}`, `node-logs`의 `Params:control.NodeLogsQuery`, `node-sfcd-logs`의 `Params:control.NodeSfcdLogsQuery`도([typed method](10-user.md#typed-method)) 같은 User session/record·유한 응답/EOF 경계를 사용한다. drain/rotate-identity 변경은 기존 signed UserOperation/journal/CAS에 고정하며 Unix UID로 관리 권한을 대체하지 않는다. status에서만 Operation을 빈 값으로 보내면 그 노드의 진행 중 원 drain을 우선하고, 없으면 가장 최근 것을 조회한다. 여러 후보는 Directory에 확정된 등록 순서의 최근 것을 선택하며 응답 `Data.Operation`은 실제 원 ID다. 명시 ID는 그 작업만 읽고, 기록이 없으면 `missing`이다(권한이 없으면 denied). 시스템 관리자 권한은 그대로이며 plan/변경의 원 ID 필수 조건을 완화하거나 새 drain을 만들지 않는다. 진단은 owner가 별도 authenticated Management permit의 quorum index까지 로컬 durable prefix를 기다리고 session/target/epoch/현재 권한을 재검사한 뒤 압축64KiB·확장128KiB tar.gz allowlist를 반환한다. `ReadAtLeast` 뒤 Local 표시는 이 barrier의 정상 결과다. 진단에 원문 설정/환경·Secret/키·자유 형식 로그/오류를 넣지 않으며 CLI는 기존 파일을 덮어쓰지 않고0600으로 저장한다. 신원 전환은 원 Unix listener/연결 join 뒤 동일 설치 socket을 새 TLS runtime으로 다시 연다. 과거 node key·session issuer를 현재 인증 fallback으로 쓰지 않는다.
 
 managed cluster의 새 login issuer는 현재 설치된 활성 control voter다. non-voter의 개인 키 login은 leader로 relay해 leader가 발급한다. password/token login과 격리 issuer의 login은 `not-session-issuer`로 거부하며 활성 control의 기존 pin으로 명시 접속한다. 활성 follower는 비밀번호/토큰을 relay하지 않고, node Management의 `status` 최신 barrier와 로컬 복제 prefix를 결합하여 직접 인증한다. 이 node 간 status에는 사용자 자격을 넣지 않는다. 클러스터 공통 `disable_node_cli_operation`은 기본 false다. true인 현재 요청은 같은 계정의 등록 사용자 키 승인과 system-admin/대상 tenant-manager 권한을 요구한다. Directory의 등록 node key는 승인 키로 거부한다. 인증 직후 grant 발급과 현재 관리 요청을 구분하므로 password/token login 자체는 유지한다. 원 accepted grant/result·내부 owner 정산은 보존한다.
 
@@ -36,7 +36,7 @@ managed cluster의 새 login issuer는 현재 설치된 활성 control voter다.
 | `Change` | `{Schema:uint8,Action:string,Principal:string,Expected:uint64,Payload:json.RawMessage}` |
 | `Signature` | bytes: 원 session key로 `sfc-user-operation-1\x00` + Signature=nil인 operation JSON 서명 |
 
-CAS 경계(upload·app-down·app-field·standalone 관리 의도)는 따로 표시하는 필드가 없다. 서버가 `Change`(Action과 payload의 Target)에서 정한다.
+CAS 경계(upload·app-down·app-field·standalone 관리 의도)는 따로 표시하는 필드가 없다. 노드가 `Change`(Action과 payload의 Target)에서 정한다.
 
 새 submit의 At는 미래일 수 없고 현재보다300초 넘게 오래된 입력은 거부한다. result/resume에는 **처음 서명한 operation**을 보낸다. 현재 Envelope.Session으로 다시 인증하더라도 원 Session/At/ID/서명을 바꾸지 않는다. Change.Payload는 Action별 typed JSON이며 [operation.go](../../../internal/cluster/control/operation.go)의 원 명령 변환/검증을 따른다.
 
@@ -44,7 +44,7 @@ standalone-up/pin/remove/stop/start/restart/extend의 관리 의도 CAS는 paylo
 
 ### CD 로컬 서비스 편집 메시지
 
-별도 Method 없이 기존 User `submit/result/resume`의 signed Operation을 쓴다. Action은 `put-app-local-services` 또는 `clear-app-local-services`다. Payload는 `{Tenant:string,App:string,Upload:string,Registration:[32]byte,Digest:[32]byte,Revision:uint64,Services:[]string,Target?:[32]byte}`다. Registration은 원 CD 등록 digest, Revision은 정확한 이전 local revision이다. put의 Upload는 같은 사용자·tenant/app/deployment 소유의 완료 app-upload이며 Digest는 전체 YAML 바이트, Services는 정렬된 고유 새 서비스 이름이다. 서버가 실제 내용과 다시 대조한다. clear는 Upload 빈 문자열·Digest 영·Services 비어 있음을 요구한다.
+별도 Method 없이 기존 User `submit/result/resume`의 signed Operation을 쓴다. Action은 `put-app-local-services` 또는 `clear-app-local-services`다. Payload는 `{Tenant:string,App:string,Upload:string,Registration:[32]byte,Digest:[32]byte,Revision:uint64,Services:[]string,Target?:[32]byte}`다. Registration은 원 CD 등록 digest, Revision은 정확한 이전 local revision이다. put의 Upload는 같은 사용자·tenant/app/deployment 소유의 완료 app-upload이며 Digest는 전체 YAML 바이트, Services는 정렬된 고유 새 서비스 이름이다. 노드가 실제 내용과 다시 대조한다. clear는 Upload 빈 문자열·Digest 영·Services 비어 있음을 요구한다.
 
 Expected는 CD revision이다. nonzero Target은 앱 조회의 `CD.LocalTarget`으로 기존 ModuleAppCAS를 선택하며, Target 생략은 원 Apps root/CD revision의 strict CAS를 유지한다. local revision은 두 모드 모두 정확해야 한다. 새 schema/RPC·노드 권한은 추가하지 않는다. 현재 Deploy와 자원별 권한·원 등록 grant를 검사하며 성공은 미래 후보 편집이다. 원 실행/Secret 공급·종료는 별도 sync 계약이다. [세부 동작·CLI·재개](../cd-inspection.md#별도-로컬-서비스-추가분)를 따른다.
 
@@ -62,7 +62,7 @@ node 간 Management의 raw `submit/get/plan`은 활성 정책에서 거부한다
 | AppCDField | `{App:string,Path:string[]}` |
 | AppCDApproval | `{App:string,Selection:AppApprovalSelection}` |
 | AppApprovalSelection | `{Operation?:string,Candidate?:digest32}`: 정확히 하나의 원 operation 또는 candidate 선택 |
-| AppInput | `{Length:int,Digest:digest32}`: 뒤따르는 전체 입력 길이/hash |
+| AppPlanStreamQuery.Input | `{Length:int,Digest:digest32}`: 뒤따르는 전체 입력 길이/hash |
 | AppPlan | `{SourceEnvelope?:bool,PrepareSources?:bool,SourceProvider?:key32,Move?:AppMovePlanRequest,Document:bytes,Project:string,Deployment:string,Node:string,Part:int,Digest:digest32,External?:map[string]map[string]NetworkBinding,Diff?:bool,CheckerSources?:map[string]SourceFact}` |
 | AppPlan 응답 part | `{Digest:digest32,Length:int,Part:int,Data:bytes}`; Part는0부터, Data 연결 뒤 전체 길이/SHA256 확인 |
 | 이관 AppMovePlan 원문 | `{Schema:1,Expected:uint64,Epoch:uint64,Begin:VolumeMoveBegin,Artifact:Blueprint,StoragePreflight?:MoveStoragePreflight}`; 기존 app-plan-stream으로 조립하는 JSON |
@@ -75,5 +75,5 @@ node 간 Management의 raw `submit/get/plan`은 활성 정책에서 거부한다
 
 복합 계획/관측 응답은 [앱 계획](../../../internal/cluster/control/app_plan.go), [Vault 승인](../../../internal/cluster/control/vault_approval.go), [Vault 쓰기](../../../internal/cluster/control/vault_write_plan.go), [checker artifact](../../../internal/workload/lifecycle/artifact.go)의 공개 metadata 타입을 그대로 직렬화한다. 이는 Secret 원문을 반환하는 API가 아니다.
 
-이관 계획의 StoragePreflight는 target node의 기존 서명 디스크 측정을 공개 숫자로 투영한 값이다. 현재 tenant의 ManageVolumes/Deploy와 installed key를 확인하고 오래됨/누락을 구분한다. 측정은 자원 예약·native 준비/실행 승인이나 transfer staging 공간 보장이 아니며, 실제 대상 준비에서 공간을 재확인한다. StoragePreflight가 없는 기존 저장 계획과 원 signed Begin/Artifact는 유지한다. [상세 CLI 계약](../../cli/volume.md#다른-서버로-옮기기)을 따른다.
+이관 계획의 StoragePreflight는 target node의 기존 서명 디스크 측정을 공개 숫자로 투영한 값이다. 현재 tenant의 ManageVolumes/Deploy와 installed key를 확인하고 오래됨/누락을 구분한다. 측정은 자원 예약·native 준비/실행 승인이나 transfer staging 공간 보장이 아니며, 실제 대상 준비에서 공간을 재확인한다. StoragePreflight가 없는 기존 저장 계획과 원 signed Begin/Artifact는 유지한다. [상세 CLI 계약](../../cli/volume.md#다른-노드로-옮기기)을 따른다.
 

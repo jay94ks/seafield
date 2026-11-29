@@ -1,6 +1,6 @@
 # app.yaml과 tenant 설정 입력 명세
 
-관리 DNS 정책/앱 이름 등록의 세부 계약은 관리 망 DNS를 따른다. 서버 정책은 명시 `configure-network-dns` 관리 변경, 추가 서비스 이름은 앱 attachment의 `aliases`다. 기본 이름은 `<service>.<app>`이고 주소는 원 Task/주소 예약 세대에서 파생한다. 현재 소비 capability가 연결되지 않은 aliases 계획은 거부하며 단순 설정 저장을 실제 DNS 준비로 취급하지 않는다.
+관리 DNS 정책/앱 이름 등록의 세부 계약은 관리 망 DNS를 따른다. 노드 정책은 명시 `configure-network-dns` 관리 변경, 추가 서비스 이름은 앱 attachment의 `aliases`다. 기본 이름은 `<service>.<app>`이고 주소는 원 Task/주소 예약 세대에서 파생한다. 현재 소비 capability가 연결되지 않은 aliases 계획은 거부하며 단순 설정 저장을 실제 DNS 준비로 취급하지 않는다.
 
 명령별 적용대상·권한·로컬 등록/원격 변경·원 결과/재개의 구분은 [명령어 적용대상표](command-targets.md)를 따른다.
 
@@ -8,9 +8,9 @@
 
 이 문서는 입력 의미의 기준이며 자원별 정의 주체·소유권·종료 경계는 [클러스터/앱 자원표](resource-ownership.md)를 따른다. 관리 입력은 아래 명시한 typed 관리 action만 사용한다. 관리 망 member 재구성/전체 폐기·CIDR/IPAM·DNS 정책은 관리 경로, Git source의 앱 후보와 sync는 앱 CD 경로를 사용한다. 실제 native 준비/종료는 각 owner의 결과로 확인한다.
 
-app.yaml artifact의 전송 준비는 실행 수락과 구분한다. upload 요청(서버가 Change로 upload CAS를 정한다)은 사용자/tenant별 upload의 생성0·조각/폐기 revision을 비교하며 다른 앱 관측으로 바뀐 전체 Apps root를 요구하지 않는다. 현재 권한/예산과 원 digest·ID·결과는 유지한다. 앱 수락·이관·자원 변경과 과거 strict 원 요청에는 기존 CAS를 적용하며 파일 재전송으로 원 실패/불명을 새 요청으로 대체하지 않는다.
+app.yaml artifact의 전송 준비는 실행 수락과 구분한다. upload 요청(노드가 Change로 upload CAS를 정한다)은 사용자/tenant별 upload의 생성0·조각/폐기 revision을 비교하며 다른 앱 관측으로 바뀐 전체 Apps root를 요구하지 않는다. 현재 권한/예산과 원 digest·ID·결과는 유지한다. 앱 수락·이관·자원 변경과 과거 strict 원 요청에는 기존 CAS를 적용하며 파일 재전송으로 원 실패/불명을 새 요청으로 대체하지 않는다.
 
-앱 종료도 선언 파일 재적용과 구분한다. 새 app down은 현재 수락 Origin의 DownTarget을 Target으로 서명해(down CAS 경계는 서버가 Change로 정한다) 동일 선언을 종료한다. 자동 관측으로 바뀐 root/Inventory revision은 원 read point로 보존하되 새 배포/이관 Origin·다른 종료·미래 좌표·현재 cleanup 권한 부재는 거부한다. 기존 Retire/실제 종료·참조 반환 코어를 사용하며 수락을 Gone으로 표시하지 않는다. 과거 Target 없는 원 요청은 strict CAS·bytes/서명/결과를 유지하고 자동 대체하지 않는다.
+앱 종료도 선언 파일 재적용과 구분한다. 새 app down은 현재 수락 Origin의 DownTarget을 Target으로 서명해(down CAS 경계는 노드가 Change로 정한다) 동일 선언을 종료한다. 자동 관측으로 바뀐 root/Inventory revision은 원 read point로 보존하되 새 배포/이관 Origin·다른 종료·미래 좌표·현재 cleanup 권한 부재는 거부한다. 기존 Retire/실제 종료·참조 반환 코어를 사용하며 수락을 Gone으로 표시하지 않는다. 과거 Target 없는 원 요청은 strict CAS·bytes/서명/결과를 유지하고 자동 대체하지 않는다.
 
 서비스별 `stop_grace_period`/`stop_signal`은 lifecycle 종료 정책을 따른다. 문자열 grace는 유한0–24시간·초 단위 올림/기본10초이며 signal은 명시 override 또는 원 이미지/SIGTERM 상속이다. 정책은 Task/Process/recipe에 고정해 일반 종료·retirement·Volume 정산에서 함께 사용한다. 원 Stop 전송 표식을 내구 보존하고 timeout 뒤 재전송/강제 삭제로 덮지 않는다. 실제 종료·Volume writer fence는 엔진이 원 native ID로 확인한다.
 
@@ -28,7 +28,7 @@ Compose 스타일의 `name/services/networks/volumes/secrets` 구조를 사용�
 | Volume 정의/기존 Volume 참조·mount·retain/단일 writer·보호 정책 | 앱이 생성할 자원과 빌려 쓸 자원의 소유권을 구분. backup/restore/이관·기존 데이터 삭제는 명시 작업 |
 | 기존 Secret/Group의 순서 있는 선택·고정 공급 참조·파일/환경 변수 projection | [공급 계약](../reference/secret-delivery.md). Group/Secret 생성·ACL/비밀번호·값 입력/교체와 분리. 기존 보호 Group별 승인과 현재 권한을 요구 |
 | 앱 Ingress·서비스 DNS 등록 요청·앱 CD 정책 | 허가된 network/zone/노드 예산 안에서 앱 endpoint를 게시. tenant DNS/IPAM 정책·registry/trust·route를 관리하지 않음 |
-| 앱/서비스 lifecycle·inline Go script·named script 참조·optimizer/compile | lifecycle 계약. builtin은 직접 구현하며 script는 Yaegi/compiled CLI로 실행. tenant named registry·compiler spawn·의존/캐시 정책을 앱으로 변경하지 않음. 선언 parser는 제품 Program 코어로 shape/scope·기존 DAG를 검사한다. 고정 계획/source selection·Task projection과 실제 staging/runner 준비를 구분하며 담당 노드의 live capability가 없으면 배포를 명시 거부 |
+| 앱/서비스 lifecycle·inline JavaScript script·named script 참조 | lifecycle 계약. builtin은 직접 구현하며 script는 QuickJS(WebAssembly)로 실행. tenant named registry·실행/캐시 정책을 앱으로 변경하지 않음. 선언 parser는 제품 Program 코어로 shape/scope·기존 DAG를 검사한다. 고정 계획/source selection·Task projection과 실제 staging/runner 준비를 구분하며 담당 노드의 live capability가 없으면 배포를 명시 거부 |
 
 network 이름은 단순 표시 문자열이 아니라 현재 tenant의 관리 객체 참조다. SFCP 기반 TUN 망 자체도 이름 있는 클러스터 관리 자원으로 먼저 정의하며, 참여 노드·CIDR/pool·TUN/Bridge·경로와 운영 상한은 관리 영역이 소유한다. 앱은 그 이름으로 연결하고 사용 참조만 소유한다. 계획 시 서비스별 node에 해당하는 pool/owner·source revision/generation을 고정하고 수락/사용 시 재검사한다. 같은 논리 망이 여러 노드의 CIDR을 포함해도 이름을 해석해 정확한 node-local 권위를 선택한다. 없는 이름을 암묵 생성하거나 다른 tenant/동명 객체로 대체하지 않는다.
 
@@ -36,7 +36,7 @@ network 이름은 단순 표시 문자열이 아니라 현재 tenant의 관리 �
 
 새 입력은 `x-sfc.nodes/vault/routing/registries`와 network의 `driver/x-sfc`를 빈 값/null인 경우에도 거부한다. network는 기존 이름의 참조이며 `external: false`를 허용하지 않는다. `external`을 생략해도 참조로 정규화한다. CLI `config/plan`과 daemon의 새 계획·수락, CD의 새 파일/Git 후보는 같은 app 입력 계약을 사용한다. 새 `up --plan`도 앱 계약의 artifact만 수락한다.
 
-schema1의 새 artifact에는 `InputKind: app`을 명시한다. 표시만으로 권한을 부여하지 않으며 현재 재컴파일로 선언과 그래프의 일치를 확인한다. 기존 표시 없는 artifact는 과거 수락 작업의 원 조회/재개·Raft 재생·checkpoint 복구에 보존한다. 과거 artifact를 새로운 앱 제출로 수락하거나 원 작업을 새 ID로 바꾸지 않는다.
+schema1의 새 artifact에는 `InputKind: app`을 명시한다. 단독 컨테이너 뒤의 프로그레시브 앱(앱의 경량 버전)은 `InputKind: progressive`이고, 이 값과 `Progressive` 표시는 클러스터만 정한다(app.yaml에 적으면 거절, 설계). 표시만으로 권한을 부여하지 않으며 현재 재컴파일로 선언과 그래프의 일치를 확인한다. 기존 표시 없는 artifact는 과거 수락 작업의 원 조회/재개·Raft 재생·checkpoint 복구에 보존한다. 과거 artifact를 새로운 앱 제출로 수락하거나 원 작업을 새 ID로 바꾸지 않는다.
 
 자동 이름 해석은 tenant catalog에서 서비스 배치 노드의 정확한 member를 선택한다. 관리 TUN 계약의 논리 이름 하나가 여러 node-local pool/owner에 연결되며, 앱 참조는 원 Bridge/TUN source의 revision/generation·해시와 group 구성을 고정한다. 기존 단일-owner network도 정확한 이름/노드/source로 읽는다. 후보가 없거나 중복·drain·변경 중이면 오류이며 native 이름만으로 채택하지 않는다. catalog/앱 metadata 수락은 native 준비 성공이 아니고 실제 borrow/현재 read-back과 별도로 판정한다.
 
@@ -84,7 +84,7 @@ Volume이 없는 서비스의 `x-sfc.node`를 바꾼 app.yaml은 기존 plan/upl
 
 서비스와 Volume의 배치 노드가 다르거나 기존 managed Volume의 owner를 일반 up으로 바꾸려 하면 `VOLUME_MOVE_REQUIRED`다. node-fixed Volume의 원 노드 변경은 `VOLUME_NOT_MOVABLE`이며, 서비스/Volume 선언 자체의 노드 불일치라면 앞선 배치 검사에서 `VOLUME_MOVE_REQUIRED`가 먼저 나올 수 있다. 복제본 2개 이상의 writer는 `REPLICA_SINGLE_WRITER_FORBIDDEN`, node-fixed 참조는 `REPLICA_FIXED_VOLUME_FORBIDDEN`으로 거부한다.
 
-데이터 이관은 [volume move](../cli/volume.md#다른-서버로-옮기기)의 기존 서버 조율을 사용한다. 목표 app.yaml 전체와 원 Volume/operation/plan·기한을 고정하고, 대상 망·입력/Secret 승인·공간 준비를 먼저 확인한다. 이어 source 앱의 cold retirement와 writer fence→복사/검증→owner CAS/Arm→목표 앱의 같은 데이터 활성화→전송 참조 정산을 수행한다. source 앱 전체의 종료 영향을 계획에서 확인해야 하며 별도 CLI 상주 제어 루프는 필요 없다. 원 데이터는 보존하고 명시 삭제 전까지 새 writer와 혼동하지 않는다.
+데이터 이관은 [volume move](../cli/volume.md#다른-노드로-옮기기)의 기존 노드 조율을 사용한다. 목표 app.yaml 전체와 원 Volume/operation/plan·기한을 고정하고, 대상 망·입력/Secret 승인·공간 준비를 먼저 확인한다. 이어 source 앱의 cold retirement와 writer fence→복사/검증→owner CAS/Arm→목표 앱의 같은 데이터 활성화→전송 참조 정산을 수행한다. source 앱 전체의 종료 영향을 계획에서 확인해야 하며 별도 CLI 상주 제어 루프는 필요 없다. 원 데이터는 보존하고 명시 삭제 전까지 새 writer와 혼동하지 않는다.
 
 owner 확정 전의 취소는 양쪽 원 작업/reader·native 종료 사실을 정산한 뒤 현재 배치 권한으로 원 노드에 새 앱 operation을 명시 제출해 원 Volume과 데이터로 재시작한다. 원 Task 세대·fence·consumer를 되살리지 않는다. owner 확정 후의 복귀는 별도 명시 역방향 이관이며, 대상에서 새로 쓴 데이터를 버리는 자동 source 재시작으로 처리하지 않는다. 계획의 권한·quota·이름 기반 망·선언 용량 검사와 StoragePreflight 측정은 실제 target 준비/종료 증명을 대신하지 않는다.
 
@@ -94,7 +94,7 @@ Task 범위 lifecycle 검사는 모든 replica에 적용한다. 기존 app 범�
 
 ## tenant 설정: 그룹 명령과 자원 파일
 
-tenant가 클러스터를 쓰는 데 필요한 설정(망·DNS, route, 구성원, 허용 서버, 한도 등)은 app.yaml에 넣지 않고 그룹 명령으로 바꾼다. 복잡한 자원 하나는 파일 하나(`network.yaml` 등), 단순한 자원은 옵션이다. 같은 파일을 다시 적용해도 결과가 같다. 명령과 파일 형식은 [sfc 명령](../cli/README.md)과 CLI 명령과 파일 형식을 따른다. 아직 그룹 명령으로 옮기지 않은 action은 `manage apply`의 typed 변경 하나로 보낸다. 옛 partial `cluster.yaml`과 `manage cluster`는 없다.
+tenant가 클러스터를 쓰는 데 필요한 설정(망·DNS, route, 구성원, 허용 노드, 한도 등)은 app.yaml에 넣지 않고 그룹 명령으로 바꾼다. 복잡한 자원 하나는 파일 하나(`network.yaml` 등), 단순한 자원은 옵션이다. 같은 파일을 다시 적용해도 결과가 같다. 명령과 파일 형식은 [sfc 명령](../cli/README.md)과 CLI 명령과 파일 형식을 따른다. 아직 그룹 명령으로 옮기지 않은 action은 `manage apply`의 typed 변경 하나로 보낸다. 옛 partial `cluster.yaml`과 `manage cluster`는 없다.
 
 - 파일에 없는 객체를 지우지 않는다. 삭제는 정확한 대상에 대한 명시 명령과 수명 정산을 요구한다.
 - 현재 인증 user/session·tenant·CAS·quorum을 같은 관리 코어가 검사한다. tenant 명령으로 system admin 권한·node 가입/투표 권한을 얻지 않는다.
@@ -112,15 +112,26 @@ app.yaml과 tenant 설정은 include·자동 merge 관계가 아니다. tenant �
 
 목표 입력은 서비스의 `logging: {driver: local, options: {max-size: "10m", max-file: "3", compress: "true"}}`다. `local/json-file`과 문자열 회전 옵션만 다루며 앱 소유 field로 계획/Task/spec digest·Docker 생성/관측에 연결한다. 생략은 Engine 기본 상속이고 클러스터·호스트의 기본 driver를 변경하는 선언이 아니다. 설정 변경은 컨테이너 교체가 필요하며 명시 로그 정리는 별도 재생성 동의/원 작업/Volume 보존 경계를 따른다. 이 절은 RV4의 전체 실제 검증 전 목표 계약이며 로그 삭제 완료나 외부 로그 backend 지원을 뜻하지 않는다.
 
-지워진 컨테이너의 로그를 sfcd 로그 보관소에 둘 기간은 `x-sfc.logs.keep`으로 정한다. 앱 최상위에 두면 그 앱의 모든 컨테이너에, 서비스에 두면 그 서비스의 컨테이너에 적용되고, 단독 컨테이너도 같은 키를 쓴다. 값은 node.yaml `logs.keep`과 같다(`7d`·`168h` 같은 기간 또는 `forever`). 서비스, 앱, node.yaml 순으로 범위가 좁은 설정이 이긴다. 컨테이너를 바꾸지 않으며, 각 서버가 앱의 현재 문서를 읽어 적용한다. 앱 기록이 없어지면 node.yaml 값을 쓴다. 서버 전체 상한(`logs.limit`)은 node.yaml에만 있고, 넘으면 이 기간과 상관없이 가장 오래전에 지워진 컨테이너의 로그부터 지운다.
+지워진 컨테이너의 로그를 sfcd 로그 보관소에 둘 기간은 `x-sfc.logs.keep`으로 정한다. 앱 최상위에 두면 그 앱의 모든 컨테이너에, 서비스에 두면 그 서비스의 컨테이너에 적용되고, 단독 컨테이너도 같은 키를 쓴다. 값은 node.yaml `logs.keep`과 같다(`7d`·`168h` 같은 기간 또는 `forever`). 서비스, 앱, node.yaml 순으로 범위가 좁은 설정이 이긴다. 컨테이너를 바꾸지 않으며, 각 노드가 앱의 현재 문서를 읽어 적용한다. 앱 기록이 없어지면 node.yaml 값을 쓴다. 노드 전체 상한(`logs.limit`)은 node.yaml에만 있고, 넘으면 이 기간과 상관없이 가장 오래전에 지워진 컨테이너의 로그부터 지운다.
 
 노드의 캐시 정리는 별도 시스템 관리 operation이며 app.yaml/cluster.yaml 자원으로 선언하지 않는다. 수락된 명시 이미지 삭제가 pending이면 같은 노드의 해당 원 image ID/별칭을 새 app/CD 또는 컴파일 배치가 참조하는 수락은 일시 충돌한다. 기존 수락된 실행·미제거 claim·native 사용은 정리 계획에서 먼저 보호하며 이미지 제거를 앱 새 버전이나 데이터 삭제로 바꾸지 않는다. [노드 이미지 캐시](../reference/node-image-cache.md)를 따른다.
 
 다중 배치의 `app diff`/CD diff는 원 Inventory의 종료 closure로 계산한 `Replacement.Waves`를 보여 준다. 각 항목은 한 노드의 Task 목록과 원 Key/Generation/Revision으로 고정한 종료 대상이다. 앞 노드의 종료가 뒤 노드의 Task까지 전파되는 경우 이를 순차 교체로 표시하지 않고 `ROLLING_DEPENDENCY_CONFLICT`를 반환한다. 진행 중인 원 전송/작업은 `ORIGINAL_OPERATION_PENDING`으로 구분한다. 계획은 현재 권한/원 claim을 읽은 결과이며 실제 종료·다음 노드 시작 허가가 아니다. 실제 실행에서는 원 종료와 새 세대 health를 확인한다.
 
+## 외부 이름 확인 서버와 바깥 연결 — 입력만, 적용 전
+
+`x-sfc.dns: {upstreams, deny}`와 `x-sfc.egress`는 앱 최상위에만 둔다(단독 컨테이너 포함). 키 모양과 규칙은 사용자 yaml 형식을 따른다.
+
+- `upstreams`는 클러스터 → 테넌트 목록 뒤에 더할 주소 또는 주소:포트(기본 포트 53)이며 최대 4개, 순서대로 쓴다. `deny`는 주소·주소:포트·대역이며 최대 32개다.
+- `egress`는 IPv4 주소 하나, 도메인, 맨 앞 한 칸 와일드카드(`*.example.com`)의 목록이다. 도메인은 소문자로 바꾸고 끝의 점을 뗀다.
+- 사설·예약 대역, 이름으로 쓴 upstream, egress의 대역·`host:port`·IPv6는 `INVALID_FIELD`로 거절하고, 자세한 내용(`PRIVATE_ENTRY`, `RESERVED_ENTRY`, `INVALID_ENTRY`, `ENTRY_LIMIT`)을 경로 뒤에 적는다.
+- 빈 블록과 빈 목록은 키가 없는 것과 같다. 서비스 수준의 두 키는 `INVALID_FIELD`다.
+
+`egress`의 주소 항목은 그 앱 Task가 도는 서버의 바깥 연결 표(`sfc_egress`)에 들어간다. 앱은 클러스터·작업 공간·앱 세 허용 목록 중 하나에 들고 어느 금지 목록에도 걸리지 않는 대상에만 나간다. 앱 목록은 주소 하나와 도메인만 받고 범위(`0.0.0.0/0` 포함)는 받지 않는다. 범위는 클러스터·작업 공간 목록에만 있고, 작업 공간 목록의 넓은 대역(`0.0.0.0/0` 등)은 공개 주소 부분만 열며, 사설 대역은 클러스터 목록이 연 것만 열린다. 도메인 항목은 그 서버의 sfcd가 풀어 둔 주소를 그 레코드의 TTL 동안만 연다(10초보다 짧으면 10초, 1시간보다 길면 1시간). 주소는 두 가지 때에 들어온다. 하나는 앱이 망 DNS로 그 도메인을 물었을 때이고, sfcd가 답을 보내기 전에 주소를 커널 집합에 넣고 답의 TTL을 커널이 쥔 시간보다 길지 않게 낮춘다. 다른 하나는 와일드카드가 아닌 도메인을 sfcd가 직접 다시 물을 때이고, 레코드가 끝나기 조금 전에 묻는다. 묻는 곳은 그 앱의 upstream 목록(클러스터·작업 공간·앱)이고, 목록이 비면 묻지 않고 풀기 실패로 본다. 실패한 도메인은 주소가 없는 것으로 보고 1초에서 60초까지 점점 늦춰 다시 묻는다. 작업 공간·앱 단계 도메인이 사설 주소로 풀리면 그 주소는 열지 않는다. 금지 목록에 대역이나 도메인이 새로 들어오면 그 대상으로 이미 열린 연결도 끊는다. 캐시는 서버 메모리에만 있고, 커널 집합 항목은 sfcd가 멈춰도 제 시간이 지나면 빠진다. x-sfc.dns의 실제 적용은 공통 계약을 따라 이어서 들어간다.
+
 ## 단독 컨테이너 입력
 
-단독 컨테이너는 app.yaml 서비스 하나의 스키마를 재사용하며 `depends_on`·서비스 간 참조·복제·CD만 제외한다. tenant 소유 owner kind와 생성/고정 수명 정책은 서비스 정의 밖 typed metadata다. shell 모드는 기본 `/bin/sh`와 TTY/stdin을 사용하고 entrypoint 모드는 이미지 기본값을 보존한다. 망·Volume·Secret·Ingress·logging·자원·서버·이미지 신뢰는 기존 서비스와 같은 검증/소비 경계다. pin 공개 이름 변경은 내부 scope나 기존 서비스 DNS 별칭을 재작성하지 않는다. 자세한 계약은 [단독 컨테이너](../reference/standalone.md)를 따른다.
+단독 컨테이너는 app.yaml 서비스 하나의 스키마를 재사용하며 `depends_on`·서비스 간 참조·복제·CD만 제외한다. tenant 소유 owner kind와 생성/고정 수명 정책은 서비스 정의 밖 typed metadata다. shell 모드는 기본 `/bin/sh`와 TTY/stdin을 사용하고 entrypoint 모드는 이미지 기본값을 보존한다. 망·Volume·Secret·Ingress·logging·자원·노드·이미지 신뢰는 기존 서비스와 같은 검증/소비 경계다. pin 공개 이름 변경은 내부 scope나 기존 서비스 DNS 별칭을 재작성하지 않는다. 자세한 계약은 [단독 컨테이너](../reference/standalone.md)를 따른다.
 
 ### 서비스 주소의 생략과 노드 이관
 

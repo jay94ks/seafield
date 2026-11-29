@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -180,7 +181,11 @@ func (p Policy) reduceSystemNetworkReport(s state.State, cmd state.Command) (map
 		}
 	case "drain":
 		m, found := member()
-		if !found || len(p.SystemNetworkUsers(s, res.Networks)) != 0 {
+		// Unused, or the reporter itself no longer takes work (isolating,
+		// removing) and does not use it: isolation waits for this closure.
+		users := p.SystemNetworkUsers(s, res.Networks)
+		_, workErr := p.workNodeOwner(s, r.Node)
+		if !found || len(users) != 0 && (workErr == nil || slices.Contains(users, r.Node)) {
 			return nil, state.ConditionFailed
 		}
 		res.Networks, err = res.Networks.DrainSystem(r.Node, r.Expected)

@@ -3,7 +3,6 @@
 package control
 
 import (
-	"encoding/json"
 	"github.com/jay94ks/seafield/internal/eventlog"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -22,41 +21,17 @@ type ImageCacheRecord struct {
 	Revision, At uint64
 	Parts        []imagecache.Part
 }
-type ImageCacheJobs struct {
-	Schema   uint8
-	Cluster  [32]byte
-	Revision uint64
-	Records  []ImageCacheRecord
-}
 
-func (j ImageCacheJobs) Record(id string) (ImageCacheRecord, bool) {
-	for _, r := range j.Records {
-		if r.Operation == id {
-			raw, _ := json.Marshal(r)
-			var own ImageCacheRecord
-			_ = json.Unmarshal(raw, &own)
-			return own, true
-		}
-	}
-	return ImageCacheRecord{}, false
-}
-func (j ImageCacheJobs) Quiescent() bool {
-	for _, r := range j.Records {
-		if r.State == "queued" || r.State == "running" {
-			return false
-		}
-	}
-	return true
-}
+// ImageCacheJobs is the ImageCacheKey node job book.
+type ImageCacheJobs = NodeJobs[ImageCacheRecord]
+
+func (r ImageCacheRecord) jobID() string   { return r.Operation }
+func (r ImageCacheRecord) jobActive() bool { return r.State == "queued" || r.State == "running" }
 
 func (p Policy) ImageCacheJobs(s state.State) (ImageCacheJobs, error) {
-	out := ImageCacheJobs{Schema: 1, Cluster: p.Cluster}
-	raw, revision, err := readCheckpoint(s, ImageCacheKey, p.Cluster, p.TrustRoot)
-	if err != nil || raw == nil {
+	out, err := readNodeJobs[ImageCacheRecord](p, s, ImageCacheKey)
+	if err != nil {
 		return out, err
-	}
-	if canonical(raw, &out) != nil || out.Schema != 1 || out.Cluster != p.Cluster || out.Revision != revision || len(out.Records) > 128 {
-		return out, ErrCatalog
 	}
 	seen := map[string]bool{}
 	for _, r := range out.Records {
@@ -124,15 +99,7 @@ func imageCacheFresh(observed uint64, at int64) bool {
 	return observed > 0 && observed <= now && now-observed <= 30_000
 }
 func (p Policy) imageCacheCheckpoint(s state.State, j ImageCacheJobs) (map[string][]byte, state.Code) {
-	if j.Revision == ^uint64(0) {
-		return nil, state.ConditionFailed
-	}
-	j.Revision++
-	raw, err := json.Marshal(j)
-	if err != nil || len(raw) > 4<<20 {
-		return nil, state.ConditionFailed
-	}
-	return writeCheckpoint(s, ImageCacheKey, p.Cluster, p.TrustRoot, j.Revision, raw)
+	return j.checkpoint(p, s, ImageCacheKey, state.ConditionFailed)
 }
 func (p Policy) reduceImageCache(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	if cmd.Kind == state.ModuleReport {
@@ -171,24 +138,12 @@ func (p Policy) reduceImageCache(s state.State, cmd state.Command) (map[string][
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if len(jobs.Records) >= 128 {
-		return nil, state.ConditionFailed
-	}
-	for _, row := range jobs.Records {
-		if row.Operation == change.Operation || row.Plan.Owner == plan.Owner && (row.State == "queued" || row.State == "running") {
-			return nil, state.ConditionFailed
-		}
-	}
-	jobs.Records = append(jobs.Records, ImageCacheRecord{Origin: op, Operation: change.Operation, Plan: plan, State: "queued", Revision: 1, At: uint64(op.At)})
-	raw, budgetErr := json.Marshal(jobs)
-	reserved := 0
-	for _, row := range jobs.Records {
-		if row.State == "queued" || row.State == "running" {
-			reserved += (len(row.Plan.Images) - len(row.Parts)) * (4 << 10)
-		}
-	}
-	if budgetErr != nil || len(raw)+reserved > 4<<20 {
-		return nil, state.ConditionFailed
+	// One active prune per owner; each image left reserves its result.
+	next := ImageCacheRecord{Origin: op, Operation: change.Operation, Plan: plan, State: "queued", Revision: 1, At: uint64(op.At)}
+	busy := func(row ImageCacheRecord) bool { return row.Plan.Owner == plan.Owner }
+	reserve := func(row ImageCacheRecord) int { return (len(row.Plan.Images) - len(row.Parts)) * (4 << 10) }
+	if code := jobs.Begin(next, busy, reserve); code != state.Applied {
+		return nil, code
 	}
 	return p.imageCacheCheckpoint(s, jobs)
 }
@@ -203,7 +158,7 @@ var imageCacheBook = Book{
 		_, err := p.imageCacheReport(s, cmd)
 		return err
 	},
-	Events: imageCacheEvents,
+	Events: rootEvents(imageCacheEvents),
 }
 
 func imageCacheEvents(p Policy, before, after state.State, emit eventEmitter) error {

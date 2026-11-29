@@ -4,6 +4,7 @@ package control
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/certstore"
@@ -57,6 +58,9 @@ func TestTenantRouteHostsFollowDomainOwners(t *testing.T) {
 	}
 	if err := f.p.admitTenantIngressHosts(f.s, "tenant", d("www.example.com"), nil); err != nil {
 		t.Fatal("cluster-level host waits, the deploy goes on", err)
+	}
+	if hosts, err := f.p.waitingIngressHosts(f.s, "tenant", []deployment.IngressDeclaration{d("www.example.com"), d("shop.example.com"), d("www.example.com"), d("a.example.com")}); err != nil || !slices.Equal(hosts, []string{"a.example.com", "www.example.com"}) {
+		t.Fatal("diff waiting hosts", hosts, err)
 	}
 	var many []ingressRouteUse
 	for i := range certstore.MaxTenantHostRequests {

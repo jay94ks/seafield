@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 › VPS 관리 (UI-12B). 계약: docs/reference/web-api/54-vps.md. 시스템 관리자만.
+// 노드 › VPS 관리 (UI-12B). 계약: docs/reference/web-api/54-vps.md. 시스템 관리자만.
 // 모든 변경은 opId를 붙인 보통 작업이다. 금액은 원(VAT 포함), 시각은 Unix 초.
 // 공급자 키(Access/Secret)는 보낼 때만 쓰고 화면 상태·초안·주소 어디에도 남기지 않는다.
 import { api } from './client';
@@ -86,7 +86,7 @@ export interface VpsServerStatus {
   /** 공급자가 트래픽을 세는 방식. 빠지면 모름(iwinv) */
   trafficCounting?: 'tx' | 'rx+tx' | string;
   judgeable: boolean;
-  /** 1분 조기 감시의 마지막 판정. 꺼진 서버·창 하나가 모이기 전에는 없다 (#701) */
+  /** 1분 조기 감시의 마지막 판정. 꺼진 노드·창 하나가 모이기 전에는 없다 (#701) */
   guard?: VpsGuardStatus;
   over?: boolean;
   capBlocked?: boolean;
@@ -178,9 +178,11 @@ export const clearVpsDnsHold = (name: string, domain: string) => api.del<void>(`
 
 // 변경 경로(useMutation.run/sendOp으로 보낸다)
 export const VPS = {
-  accounts: '/system/vps/accounts',
+  /** 계정 연결·키 교체·지우기는 외부 공급자 경로(60-providers.md). 단가·감시·SSH 키 ID만 account로 고친다 */
+  accounts: '/system/providers',
   account: (a: string) => `/system/vps/accounts/${enc(a)}`,
-  rotate: (a: string) => `/system/vps/accounts/${enc(a)}/rotate-key`,
+  provider: (a: string) => `/system/providers/${enc(a)}`,
+  rotate: (a: string) => `/system/providers/${enc(a)}/rotate-key`,
   servers: '/system/vps/servers',
   server: (n: string) => `/system/vps/servers/${enc(n)}`,
   stop: (n: string) => `/system/vps/servers/${enc(n)}/stop`,
@@ -201,7 +203,7 @@ export const VPS_PHASE: Record<string, [tone: 'ok' | 'pr' | 'wa' | 'er' | 'un', 
 };
 export const vpsBusy = (p: string) => ['creating', 'installing', 'starting', 'stopping', 'deleting'].includes(p);
 export const VPS_ERROR: Record<string, string> = {
-  unavailable: '공급자에 닿지 못했습니다. 웹이 붙은 서버가 투표 서버가 아니거나 공급자가 키를 거부했습니다.',
+  unavailable: '공급자에 닿지 못했습니다. 웹이 붙은 노드가 투표 노드가 아니거나 공급자가 키를 거부했습니다.',
   exists: '같은 이름이 이미 있습니다.',
   unchanged: '바뀌는 것이 없습니다.',
   'in-use': '이 계정으로 만든 VPS 서버가 남아 있습니다. 먼저 지우세요.',
@@ -216,7 +218,7 @@ export const flavorText = (f: VpsOffer['flavors'][number]) => `${f.vcpu} vCPU ·
 /** 412 GB · 1.9 TB */
 export const gbText = (gb: number | undefined) => (gb === undefined ? '—' : gb >= 1000 ? `${Math.round(gb / 100) / 10} TB` : `${Math.round(gb)} GB`);
 export const mbText = (mb: number | undefined) => (mb === undefined ? '—' : mb >= 1000 ? `${Math.round(mb / 100) / 10} GB` : `${Math.round(mb)} MB`);
-/** 대기 사유: 상한으로 중지된 서버를 지금 상한으로 켤 수 있는가(새 달이거나 상한이 예상보다 높을 때) */
+/** 대기 사유: 상한으로 중지된 노드를 지금 상한으로 켤 수 있는가(새 달이거나 상한이 예상보다 높을 때) */
 export function canResumeCapped(s: VpsServer, now = new Date()): boolean {
   if (s.phase !== 'capped' || !s.capStop) return true;
   const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -225,7 +227,7 @@ export function canResumeCapped(s: VpsServer, now = new Date()): boolean {
 
 /** 세는 방식: TX만 · RX+TX · 세는 방식 모름 (공급자마다 정해진 값, #698) */
 export const countingText = (c: string | undefined) => (c === 'tx' ? 'TX만' : c === 'rx+tx' ? 'RX+TX' : '세는 방식 모름');
-/** 공급자마다 정해진 세는 방식(서버 값이 아직 없을 때). iwinv는 나가는 것만 (Jay 확인, 캔버스 v250) */
+/** 공급자마다 정해진 세는 방식(노드 값이 아직 없을 때). iwinv는 나가는 것만 (Jay 확인, 캔버스 v250) */
 export const vendorCounting = (vendor: string | undefined) => (vendor === 'iwinv' ? 'tx' : undefined);
 /** 판정 기준: '일간 20 GB' · '월간 2 TB' · '제공량 모름' */
 export const periodText = (gb: number | undefined, period: string | undefined) =>

@@ -22,8 +22,8 @@ import (
 // instance is which server (devel/design/vps-hostinger.md). It is a book of
 // its own, apart from the managed VPSKey servers, because the two serve
 // different purposes and are never shown together (Jay 2026-11-28 14:04
-// KST). The accounts stay in VPSKey; each action here checks that the
-// account's vendor is Owned.
+// KST). The accounts are in ProviderAccountsKey; attach checks that the
+// account has the vps-owned feature.
 const OwnedVPSKey = "control/owned-vps"
 
 // Owned VPS actions. attach and detach are the operator's own requests;
@@ -320,12 +320,17 @@ func (p Policy) attachOwnedVPS(s state.State, c OwnedVPSCatalog, op UserOperatio
 	if !v.valid() {
 		return nil, state.Invalid
 	}
-	accounts, err := p.VPS(s)
+	managed, err := p.VPS(s)
 	if err != nil {
 		return nil, state.Invalid
 	}
-	account, ok := accounts.Account(q.Account)
-	if !ok || !ownedVendor(account.Vendor) || len(c.Servers) >= maxOwnedVPSServers {
+	providers, err := p.ProviderAccounts(s)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	account, ok := vpsAccountList(providers, managed).Account(q.Account)
+	provider, _ := providers.Account(q.Account)
+	if !ok || !ownedVendor(account.Vendor) || !provider.Has(ProviderVPSOwned) || len(c.Servers) >= maxOwnedVPSServers {
 		return nil, state.ConditionFailed
 	}
 	// An SSH install puts the account key on the VPS, so the account must
@@ -335,7 +340,7 @@ func (p Policy) attachOwnedVPS(s state.State, c OwnedVPSCatalog, op UserOperatio
 	}
 	if slices.ContainsFunc(c.Servers, func(x OwnedVPS) bool {
 		return x.Name == q.Name || x.Account == q.Account && x.InstanceID == q.InstanceID
-	}) || slices.ContainsFunc(accounts.Servers, func(x VPSServer) bool { return x.Name == q.Name }) {
+	}) || slices.ContainsFunc(managed.Servers, func(x VPSServer) bool { return x.Name == q.Name }) {
 		return nil, state.ConditionFailed
 	}
 	members, err := p.Members(s)
@@ -410,7 +415,7 @@ func (p Policy) OwnedVPSPage(s state.State, session access.Session, at int64, q 
 	if p.VPSAllowed(s, session, at, "owned-vps") != nil {
 		return OwnedVPSPage{}, access.ErrDenied
 	}
-	accounts, err := p.VPS(s)
+	accounts, err := p.VPSAccounts(s)
 	if err != nil {
 		return OwnedVPSPage{}, err
 	}

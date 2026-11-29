@@ -28,6 +28,9 @@ type PublishOutcome struct {
 	Digest             string
 	At                 uint64
 	Started, Attempted bool
+	// Detail is the local cause of a failed upload for a log line or a
+	// scrubbed build result reason; it is never sent anywhere as is.
+	Detail string `json:"-"`
 }
 
 func (o PublishOutcome) Valid() bool {
@@ -165,6 +168,12 @@ func (a *Access) PublishImage(ctx context.Context, target string, image v1.Image
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 	out.Started, out.Attempted, out.At = gate.started, gate.attempted, uint64(time.Now().UnixMilli())
+	if err != nil {
+		out.Detail = err.Error()
+	}
+	if gate.status != 0 && gate.status != http.StatusOK && gate.status != http.StatusCreated {
+		out.Detail = fmt.Sprintf("manifest PUT answered HTTP %d: %s", gate.status, out.Detail)
+	}
 	switch gate.status {
 	case http.StatusOK, http.StatusCreated:
 		if err == nil && (gate.responseDigest == "" || gate.responseDigest == out.Digest) {

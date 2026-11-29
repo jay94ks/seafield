@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"path/filepath"
 	"sync"
@@ -99,8 +100,8 @@ func newManagedMembers(t *testing.T, ctx context.Context, root string, admin *id
 	t.Cleanup(func() { _ = m.client.Mesh.Close(); clear(self.Private) })
 	entry := m.Peer(0)
 	enrolled, err := m.client.Enroll(ctx, entry, control.Enrollment{Schema: 1, RequestID: "enroll-admin", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}, admin.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
-		t.Fatal("enroll", enrolled.Code, err)
+	if err != nil || enrolled.Result.Code != state.Applied {
+		t.Fatal("enroll", enrolled.Result.Code, err)
 	}
 	if m.session, err = m.client.Login(ctx, entry, "admin", admin.Private); err != nil {
 		t.Fatal("admin login", err)
@@ -203,7 +204,7 @@ func (m *managedVoters) Change(i int, id, action string, expected uint64, payloa
 		}
 		// Resubmitting the same signed operation is idempotent, so a transient
 		// unavailable reply under load is retried with the original request.
-		var reply userauth.Reply
+		var reply api.OperationReply
 		m.wait("change "+action, func() bool {
 			reply, err = m.client.Operation(m.ctx, m.Peer(i), op, false)
 			return err == nil && reply.Result != nil

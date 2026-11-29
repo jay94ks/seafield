@@ -33,7 +33,7 @@ import (
 
 // Webhooks (W2.3b, UI-BB). External webhooks are sent by sfc-web to a
 // public https address; internal ones go to an app service inside a
-// workspace network through sfcd's service-call. Secrets and
+// tenant network through sfcd's service-call. Secrets and
 // header tokens are sealed; the store keeps only their last 4 characters.
 
 const (
@@ -133,7 +133,7 @@ func (s *Server) webhookClient(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-// webhookAccess: system administrators all; a workspace's managers its
+// webhookAccess: system administrators all; a tenant's managers its
 // webhooks and links; its members read its links.
 func (a incidentAccess) webhook(tenant string, manage bool) bool {
 	if a.admin {
@@ -180,7 +180,7 @@ func (s *Server) checkWebhook(w *store.Webhook) string {
 	case !webhookNameRE.MatchString(w.Name):
 		return "name: lowercase letters, digits and -, starting with a letter, up to 31"
 	case w.Tenant != "" && !safeParamRE.MatchString(w.Tenant):
-		return "tenant: not a workspace name"
+		return "tenant: not a tenant name"
 	case w.Role != "notify" && w.Role != "decide":
 		return "role: notify or decide"
 	case w.Format != "sfc" && w.Format != "slack" && w.Format != "teams" && w.Format != "pagerduty":
@@ -199,9 +199,9 @@ func (s *Server) checkWebhook(w *store.Webhook) string {
 		t := w.Target
 		switch {
 		case w.Tenant == "":
-			return "tenant: an internal webhook belongs to the workspace of its app"
+			return "tenant: an internal webhook belongs to the tenant of its app"
 		case t == nil || !safeParamRE.MatchString(t.App) || !safeParamRE.MatchString(t.Service):
-			return "target: app and service of the workspace"
+			return "target: app and service of the tenant"
 		case t.Port < 1 || t.Port > 65535:
 			return "target.port: 1..65535"
 		case t.Path == "" || t.Path[0] != '/' || len(t.Path) > 512 || strings.ContainsAny(t.Path, " \r\n#"):
@@ -398,7 +398,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request, ws 
 		return
 	}
 	if !acc.webhook(h.Tenant, true) {
-		writeError(w, http.StatusForbidden, "denied", "cluster webhooks need a system administrator; workspace webhooks its managers")
+		writeError(w, http.StatusForbidden, "denied", "cluster webhooks need a system administrator; tenant webhooks its managers")
 		return
 	}
 	if h.Sign == "token" && (req.Token == nil || !validToken(*req.Token)) {
@@ -468,7 +468,7 @@ func (s *Server) sealWebhookSecrets(h *store.Webhook, token *string, out map[str
 }
 
 // PUT /webhooks/{name} {revision, url?, target?, format?, sign?, token?,
-// enabled?}. Kind, role and workspace stay.
+// enabled?}. Kind, role and tenant stay.
 func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req webhookReq
 	if !readJSON(w, r, &req) {
@@ -480,7 +480,7 @@ func (s *Server) handlePutWebhook(w http.ResponseWriter, r *http.Request, ws *we
 	}
 	if req.Kind != "" && req.Kind != cur.Kind || req.Role != "" && req.Role != cur.Role || req.Tenant != "" && req.Tenant != cur.Tenant ||
 		req.Name != "" && req.Name != cur.Name {
-		writeError(w, http.StatusUnprocessableEntity, "immutable", "name, workspace, kind and role cannot change; make a new webhook")
+		writeError(w, http.StatusUnprocessableEntity, "immutable", "name, tenant, kind and role cannot change; make a new webhook")
 		return
 	}
 	next := *cur

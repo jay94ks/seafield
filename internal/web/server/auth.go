@@ -314,6 +314,14 @@ type sessionView struct {
 	// RootRevision is the root CAS revision at this read. /ops fills a zero
 	// rootRevision with the current value itself.
 	RootRevision uint64 `json:"rootRevision"`
+	// Cluster: the cluster ID (hex) and the web's display name for it.
+	Cluster sessionCluster `json:"cluster"`
+}
+
+type sessionCluster struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName,omitempty"`
+	Revision    uint64 `json:"revision"`
 }
 
 func (s *Server) writeSessionView(w http.ResponseWriter, r *http.Request, ws *webSession) {
@@ -333,7 +341,13 @@ func (s *Server) writeSessionView(w http.ResponseWriter, r *http.Request, ws *we
 		s.writeBackendError(w, ws, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, camel{sessionView{User: who.User, Tenants: tenants, ExpiresAt: rfc3339(ws.expiresAt), Method: ws.method, RootRevision: who.RootRevision}})
+	name, err := s.opt.Store.GetClusterName()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	cluster := sessionCluster{ID: hex.EncodeToString(who.Session.Cluster[:]), DisplayName: name.DisplayName, Revision: name.Revision}
+	writeJSON(w, http.StatusOK, camel{sessionView{User: who.User, Tenants: tenants, ExpiresAt: rfc3339(ws.expiresAt), Method: ws.method, RootRevision: who.RootRevision, Cluster: cluster}})
 }
 
 // GET /api/v1/auth/session

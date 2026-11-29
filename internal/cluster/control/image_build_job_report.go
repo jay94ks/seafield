@@ -24,6 +24,9 @@ type ImageBuildJobWork struct {
 	Allowed                    bool
 	RootRevision, Epoch, Index uint64
 	Blocked                    string `json:",omitempty"`
+	// RegistryProblem, with Blocked REGISTRY_UNAVAILABLE, is why the target
+	// registry is not serving: its start problem code, or REGISTRY_STOPPED.
+	RegistryProblem string `json:",omitempty"`
 }
 
 func (p Policy) ImageBuildJobWork(s state.State, caller [32]byte, q ImageBuildJobWorkQuery) (ImageBuildJobWork, error) {
@@ -95,8 +98,17 @@ func (p Policy) ImageBuildJobWork(s state.State, caller [32]byte, q ImageBuildJo
 		return ImageBuildJobWork{}, err
 	}
 	registry, ok := registries.Entry(q.Tenant, spec.Policy.Registry)
+	registryProblem := ""
 	if !ok || registry.Deleted || !registry.Spec.Enabled || registry.Generation != spec.RegistryGeneration || registry.Spec.Digest() != spec.RegistrySpec || registry.Active == nil || registry.Active.Draining || registry.Active.Spec.Digest() != spec.RegistrySpec {
 		allowed = false
+		if ok && !registry.Deleted && registry.Spec.Digest() == spec.RegistrySpec && (registry.Active == nil || registry.Active.Draining) {
+			registryProblem = "REGISTRY_STOPPED"
+		}
+	} else if registry.Active.Ready == nil && registry.Active.StartProblem != nil {
+		// The owner said it cannot start this run: fail now, not at the
+		// build's time limit (lab 2026-11-29).
+		allowed = false
+		registryProblem = registry.Active.StartProblem.Code
 	}
 	for _, tag := range mustJobTags(spec) {
 		if p.registryMaintenanceImageAvailable(s, tag) != nil {
@@ -137,13 +149,19 @@ func (p Policy) ImageBuildJobWork(s state.State, caller [32]byte, q ImageBuildJo
 			blocked = "CLOSED"
 		case r.Run.Cancel:
 			blocked = "CANCELLED"
+		case registryProblem != "":
+			blocked = "REGISTRY_UNAVAILABLE"
 		case uint64(q.At) >= spec.CreatedAt+spec.Policy.Seconds:
 			blocked = "TIMEOUT"
 		case uint64(q.At) < spec.CreatedAt:
 			blocked = "NOT_READY"
 		}
 	}
-	return ImageBuildJobWork{Schema: 1, Run: r.Run, Allowed: allowed, RootRevision: s.Object(ImageBuildKey).Revision, Epoch: s.ModuleEpoch(), Index: s.Index(), Blocked: blocked}, nil
+	work := ImageBuildJobWork{Schema: 1, Run: r.Run, Allowed: allowed, RootRevision: s.Object(ImageBuildKey).Revision, Epoch: s.ModuleEpoch(), Index: s.Index(), Blocked: blocked}
+	if blocked == "REGISTRY_UNAVAILABLE" {
+		work.RegistryProblem = registryProblem
+	}
+	return work, nil
 }
 
 // frozen is the begin report's pinned images, builder included.

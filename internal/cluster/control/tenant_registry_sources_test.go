@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package control
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/imagesource"
+)
+
+func TestTenantTurnsAClusterRegistryOffAndBackOn(t *testing.T) {
+	f, _ := registryFixture(t)
+	mirror := imagesource.Source{ID: "mirror", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
+	f.apply("admin", "put-external-registry", 0, ExternalRegistryPut{mirror}, state.Applied)
+	image, err := access.PinImage("ghcr.io/team/app@sha256:" + strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := TenantRegistrySourcesChange{Tenant: "tenant", Disable: []string{"external/mirror"}}
+
+	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant", Disable: []string{"external/none"}}, state.ConditionFailed)  // no such cluster registry
+	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant", Enable: []string{"external/mirror"}}, state.ConditionFailed) // not off
+	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant", Disable: []string{"mirror"}}, state.Invalid)
+	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant", Disable: []string{"external/mirror"}, Enable: []string{"external/mirror"}}, state.Invalid)
+	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant"}, state.Invalid)
+	f.apply("manager", TenantRegistrySourcesAction, 0, off, state.Applied)
+	f.apply("manager", TenantRegistrySourcesAction, 0, off, state.ConditionFailed) // stale revision
+
+	record, err := f.p.TenantRegistrySources(f.s, "tenant")
+	if err != nil || record.Revision != 1 || !record.Off("external/mirror") {
+		t.Fatal(record, err)
+	}
+	// Off: chosen and refused, never an anonymous fallback.
+	if selected, err := f.p.ExternalRegistryForImage(f.s, "tenant", image); err == nil || selected != nil {
+		t.Fatal("an off cluster registry was used", selected, err)
+	}
+	if selected, err := f.p.ExternalRegistryForImage(f.s, "other", image); err != nil || selected == nil || selected.ID != "mirror" {
+		t.Fatal("another workspace lost the cluster registry", selected, err)
+	}
+	rows, _, err := f.p.ExternalRegistryPage(f.s, f.sessions["manager"], 2, "tenant", "")
+	if err != nil || len(rows) != 1 || !rows[0].Disabled {
+		t.Fatal("workspace page does not show the registry off", rows, err)
+	}
+	if rows, _, err = f.p.ExternalRegistryPage(f.s, f.sessions["admin"], 2, "", ""); err != nil || len(rows) != 1 || rows[0].Disabled {
+		t.Fatal("the cluster page shows a workspace's switch", rows, err)
+	}
+
+	f.apply("manager", TenantRegistrySourcesAction, 1, TenantRegistrySourcesChange{Tenant: "tenant", Enable: []string{"external/mirror"}}, state.Applied)
+	if record, err = f.p.TenantRegistrySources(f.s, "tenant"); err != nil || record.Revision != 0 || len(record.Disabled) != 0 {
+		t.Fatal("back on did not drop the record", record, err)
+	}
+	if selected, err := f.p.ExternalRegistryForImage(f.s, "tenant", image); err != nil || selected == nil || selected.ID != "mirror" {
+		t.Fatal("back on did not restore the registry", selected, err)
+	}
+}

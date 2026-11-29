@@ -12,7 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// Feature sets (canvas 서버 › 합의 상태 '기능 집합' card): this major's
+// Feature sets (canvas 노드 › 합의 상태 '기능 집합' card): this major's
 // feature table grouped by group and set, each server's reported features
 // and the cluster's set. No sfcd method of its own: servers report
 // Host.Features (written names such as network-transit-v1) in the admin

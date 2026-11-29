@@ -18,9 +18,11 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// SealInfo separates VPS provider keys from every other key derived from
-// the cluster master key (devel/design/vps-nodes.md §2).
-const SealInfo = "sfc/vps-provider/v1"
+// SealInfo separates external provider keys from every other key derived
+// from the cluster master key (devel/design/vps-nodes.md §2,
+// devel/design/provider-accounts.md §2). One account's key serves every
+// feature it has (DNS, VPS, ACME).
+const SealInfo = "sfc/provider/v1"
 
 var ErrSeal = errors.New("vps: sealed credential refused")
 
@@ -81,8 +83,10 @@ func (s SealedCredential) Validate() error {
 }
 
 type plainCredential struct {
-	A, S string
-	K    string `json:",omitempty"`
+	A string `json:",omitempty"`
+	S string `json:",omitempty"`
+	K string `json:",omitempty"`
+	P string `json:",omitempty"`
 }
 
 // Seal encrypts c for account with key (from DeriveKey) and signs it.
@@ -98,7 +102,7 @@ func Seal(cluster [32]byte, account, request string, c Credential, key []byte, s
 	if err != nil {
 		return SealedCredential{}, ErrSeal
 	}
-	plain, err := json.Marshal(plainCredential{A: c.AccessKey, S: c.SecretKey, K: c.SSHSeed})
+	plain, err := json.Marshal(plainCredential{A: c.AccessKey, S: c.SecretKey, K: c.SSHSeed, P: c.AccountKey})
 	if err != nil {
 		return SealedCredential{}, ErrSeal
 	}
@@ -152,7 +156,7 @@ func Open(s SealedCredential, key []byte) (Credential, error) {
 	if json.Unmarshal(plain, &p) != nil {
 		return Credential{}, ErrSeal
 	}
-	c := Credential{AccessKey: p.A, SecretKey: p.S, SSHSeed: p.K}
+	c := Credential{AccessKey: p.A, SecretKey: p.S, SSHSeed: p.K, AccountKey: p.P}
 	if !c.Valid() {
 		return Credential{}, ErrSeal
 	}

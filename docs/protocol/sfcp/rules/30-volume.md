@@ -19,5 +19,5 @@ server-version은 같은 transport의 sessionless finite User 요청이며 Schem
 
 ### Compose ports의 원 Task 입력
 
-앱/standalone의 `ports:`는 기존 app artifact와 Goal/Task recipe의 선택 `Ports`로 전달한다. 각 typed 항목은 `Target`, `Published`, `HostIP`, `Protocol`, `Mode`, `Name`, `AppProtocol`이며 생략한 목록은 JSON/서명 바이트에 추가하지 않는다. 자체 schema·Purpose·User frame 번호는1을 유지한다. parser/계획/수락의 같은 정규화·고정 포트 충돌 검사를 거치며 서버 노드의 Docker PortBindings를 사용한다. 동적/범위의 실제 선택값은 Raft가 예측하지 않고 원 owner의 exact native inspect로 확인한다. source·generation/native identity와 원 result/resume을 보존하며 별도 비인증 L4 RPC/전달 프록시를 만들지 않는다. 이 연결은 [입력 계약](../../../architecture/app-and-cluster-spec.md#서비스의-호스트-포트-직접-공개)을 따른다.
+앱/standalone의 `ports:`는 기존 app artifact와 Goal/Task recipe의 선택 `Ports`로 전달한다. 각 typed 항목은 `Target`, `Published`, `HostIP`, `Protocol`, `Mode`, `Name`, `AppProtocol`이며 생략한 목록은 JSON/서명 바이트에 추가하지 않는다. 자체 schema·Purpose·User frame 번호는1을 유지한다. parser/계획/수락의 같은 정규화·고정 포트 충돌 검사를 거치며 노드의 Docker PortBindings를 사용한다. 동적/범위의 실제 선택값은 Raft가 예측하지 않고 원 owner의 exact native inspect로 확인한다. source·generation/native identity와 원 result/resume을 보존하며 별도 비인증 L4 RPC/전달 프록시를 만들지 않는다. 이 연결은 [입력 계약](../../../architecture/app-and-cluster-spec.md#서비스의-호스트-포트-직접-공개)을 따른다.
 

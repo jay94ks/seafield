@@ -17,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -127,6 +128,9 @@ func (g *globals) fileChange(c *cli.Context, s *session, tenant, summary, id str
 		epoch, err = moduleEpoch(ctx, s)
 	}
 	cancel()
+	if inUse(err) {
+		return control.UserOperation{}, false, fmt.Errorf("volume %s is in use: files can be changed only while no service uses the volume (reading works any time); 'sfcli volume show' lists its consumers", q.Volume)
+	}
 	if err != nil {
 		return control.UserOperation{}, false, err
 	}
@@ -138,6 +142,13 @@ func (g *globals) fileChange(c *cli.Context, s *session, tenant, summary, id str
 		return control.UserOperation{}, false, err
 	}
 	return record.Operation, true, nil
+}
+
+// inUse reports the plan's VOLUME_IN_USE refusal (control.ErrVolumeFileInUse).
+func inUse(err error) bool {
+	var ue *userauth.Error
+	var input *deployment.InputError
+	return errors.As(err, &ue) && ue.Code == "conflict" && errors.As(err, &input) && input.Code == "VOLUME_IN_USE"
 }
 
 func jsonUnmarshalVolumeFile(op control.UserOperation, q *control.VolumeFileChange) error {
@@ -195,6 +206,12 @@ func volumeFilesLsCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			// The volume root is "" ("/" and "./" name it too); a leading
+			// "/" is relative to the volume as well.
+			if dir == "./" {
+				dir = ""
+			}
+			dir = strings.TrimPrefix(dir, "/")
 			if dir != "" && !strings.HasSuffix(dir, "/") {
 				dir += "/"
 			}

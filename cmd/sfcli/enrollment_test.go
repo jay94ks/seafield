@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"os"
 	"path/filepath"
@@ -121,7 +122,8 @@ func TestRealManagedEnrollmentCLIAndSameRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	intent := control.Enrollment{Schema: 1, RequestID: "enroll-one", User: access.User{ID: "admin-one", Username: "operator", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}
-	body, _ := json.Marshal(userauth.Request{Schema: 1, Method: "enroll-admin", UserKey: admin.Public, Enrollment: &intent, Nonce: [32]byte{1}})
+	params, _ := json.Marshal(api.EnrollQuery{UserKey: admin.Public, Enrollment: intent})
+	body, _ := json.Marshal(userauth.Request{Schema: 1, Method: "enroll-admin", Params: params, Nonce: [32]byte{1}})
 	for i := 0; i < 3; i++ {
 		key, challenge, signer := eph.Public, conn.PeerChallenge(), admin.Private
 		if i == 0 {
@@ -233,45 +235,18 @@ func TestRealManagedEnrollmentCLIAndSameRoot(t *testing.T) {
 	if whoErr != nil || who.Root(control.CatalogKey) != queryView.State.Object(control.CatalogKey).Revision || who.Root(control.AppsKey) != queryView.State.Object(control.AppsKey).Revision {
 		t.Fatal("actual whoami roots", whoErr, who.Roots)
 	}
-	if page, err := client.Resources(ctx, peer, stored.Session, userauth.ResourcesQuery{Tenant: "tenant-one"}); err != nil || page.RootRevision != queryView.State.Object(control.ResourcesKey).Revision || page.Items == nil {
+	if page, err := client.Resources(ctx, peer, stored.Session, api.ResourcesQuery{Tenant: "tenant-one"}); err != nil || page.RootRevision != queryView.State.Object(control.ResourcesKey).Revision || page.Items == nil {
 		t.Fatal("actual resources page", page, err)
 	}
 	if page, e := client.RegistryPage(ctx, peer, stored.Session, "tenant-one", ""); e != nil || page.RootRevision != queryView.State.Object(control.RegistriesKey).Revision || len(page.Items) != 0 || page.Next != "" {
 		t.Fatal("actual typed registries page", e)
 	}
-	for _, method := range []string{"apps", "app-uploads"} {
-		tenantID := "tenant-one"
-		reply, queryErr := client.Query(ctx, peer, stored.Session, method, tenantID)
-		if queryErr != nil || reply.Code != "ok" || reply.RootRevision != queryView.State.Object(control.CatalogKey).Revision {
-			t.Fatal("actual query adapter", method, reply.Code, queryErr)
-		}
-		raw, marshalErr := json.Marshal(reply)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
-		}
-		var fields map[string]json.RawMessage
-		if err = json.Unmarshal(raw, &fields); err != nil {
-			t.Fatal(err)
-		}
-		rootField, rootKey := "", ""
-		switch method {
-		case "apps", "app-uploads":
-			rootField, rootKey = "AppsRootRevision", control.AppsKey
-		}
-		if rootKey != "" {
-			var revision uint64
-			if value, exists := fields[rootField]; exists {
-				if err = json.Unmarshal(value, &revision); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if revision != queryView.State.Object(rootKey).Revision {
-				t.Fatal("query root changed", method, revision)
-			}
-		}
-		if strings.Contains(string(raw), "\"Volumes\":null") {
-			t.Fatal("empty pages lost omitempty")
-		}
+	appsRoot, catalogRoot := queryView.State.Object(control.AppsKey).Revision, queryView.State.Object(control.CatalogKey).Revision
+	if page, e := client.AppPage(ctx, peer, stored.Session, "tenant-one", ""); e != nil || page.RootRevision != appsRoot || page.CatalogRevision != catalogRoot {
+		t.Fatal("actual apps page", page, e)
+	}
+	if page, e := client.AppUploadPage(ctx, peer, stored.Session, "tenant-one", ""); e != nil || page.RootRevision != appsRoot || page.CatalogRevision != catalogRoot {
+		t.Fatal("actual app uploads page", page, e)
 	}
 	volumesRoot := queryView.State.Object(control.VolumesKey).Revision
 	if page, e := client.VolumePage(ctx, peer, stored.Session, "tenant-one", ""); e != nil || page.RootRevision != volumesRoot || page.Items == nil {
@@ -289,13 +264,13 @@ func TestRealManagedEnrollmentCLIAndSameRoot(t *testing.T) {
 	if page, e := client.QueryVault(ctx, peer, stored.Session, "tenant-one", ""); e != nil || page.RootRevision != queryView.State.Object(control.VaultKey).Revision || page.Items == nil {
 		t.Fatal("actual vault page", e)
 	}
-	if page, e := client.Lifecycles(ctx, peer, stored.Session, userauth.LifecyclesQuery{Tenant: "tenant-one"}); e != nil || page.RootRevision != queryView.State.Object(control.LifecycleKey).Revision || len(page.Items) != 0 {
+	if page, e := client.Lifecycles(ctx, peer, stored.Session, api.LifecyclesQuery{Tenant: "tenant-one"}); e != nil || page.RootRevision != queryView.State.Object(control.LifecycleKey).Revision || len(page.Items) != 0 {
 		t.Fatal("actual lifecycles", page, e)
 	}
-	if _, e := client.RegistryPage(ctx, peer, stored.Session, "", ""); e == nil {
-		t.Fatal("missing tenant accepted")
+	if _, e := client.RegistryPage(ctx, peer, stored.Session, "../tenant-one", ""); e == nil {
+		t.Fatal("malformed tenant accepted")
 	}
-	if _, e := client.Resources(ctx, peer, stored.Session, userauth.ResourcesQuery{Tenant: "tenant-one", After: strings.Repeat("a", 513)}); e == nil {
+	if _, e := client.Resources(ctx, peer, stored.Session, api.ResourcesQuery{Tenant: "tenant-one", After: strings.Repeat("a", 513)}); e == nil {
 		t.Fatal("oversized cursor accepted")
 	}
 	if err = runtime.Engine().Snapshot(ctx); err != nil {

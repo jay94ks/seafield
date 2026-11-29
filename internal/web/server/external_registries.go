@@ -53,38 +53,49 @@ type externalRegistryView struct {
 	CA         *imagesource.CertificateAuthority `json:"ca,omitempty"`
 	Revision   uint64                            `json:"revision"`
 	Deleted    bool                              `json:"deleted"`
-	Reader     *registryReaderView               `json:"reader,omitempty"`
-	Pulls      []registryPullView                `json:"pulls"`
+	// Cluster: a cluster-owned source this tenant may use (read-only
+	// here); Disabled: this tenant turned it off (PATCH registry-sources).
+	Cluster  bool                `json:"cluster"`
+	Disabled bool                `json:"disabled"`
+	Reader   *registryReaderView `json:"reader,omitempty"`
+	Pulls    []registryPullView  `json:"pulls"`
 }
 
 // externalSources reads every page of `external-registries`, again from
 // the start when the root revision moves between pages.
 func externalSources(ctx context.Context, c sfc.Conn, tenant string) ([]control.ExternalRegistryView, uint64, error) {
+	rows, root, _, err := externalSourcesWith(ctx, c, tenant)
+	return rows, root, err
+}
+
+// externalSourcesWith is externalSources with the tenant's cluster source
+// switch revision (the Expected of set-tenant-registry-sources).
+func externalSourcesWith(ctx context.Context, c sfc.Conn, tenant string) ([]control.ExternalRegistryView, uint64, uint64, error) {
 	for range 3 {
 		var out []control.ExternalRegistryView
-		var root uint64
+		var root, sources uint64
 		after, moved := "", false
 		for range maxExternalPages {
 			p, err := c.ExternalRegistryPage(ctx, tenant, after)
 			if err != nil {
-				return nil, 0, err
+				return nil, 0, 0, err
 			}
 			if root != 0 && p.RootRevision != root {
 				moved = true
 				break
 			}
-			root = p.RootRevision
+			root, sources = p.RootRevision, max(sources, p.SourcesRevision)
 			out = append(out, p.Items...)
 			if p.Next == "" {
-				return out, root, nil
+				return out, root, sources, nil
 			}
 			after = p.Next
 		}
 		if !moved {
-			return nil, 0, &httpErr{http.StatusBadGateway, "too-many", "external-registries: too many pages"}
+			return nil, 0, 0, &httpErr{http.StatusBadGateway, "too-many", "external-registries: too many pages"}
 		}
 	}
-	return nil, 0, &httpErr{http.StatusConflict, "changed", "the sources kept changing; read again"}
+	return nil, 0, 0, &httpErr{http.StatusConflict, "changed", "the sources kept changing; read again"}
 }
 
 func findExternalSource(ctx context.Context, c sfc.Conn, tenant, id string) (*control.ExternalRegistryView, error) {
@@ -130,7 +141,7 @@ func registryPulls(ctx context.Context, c sfc.Conn, tenant string) ([]control.Re
 func viewExternalSource(x control.ExternalRegistryView, pulls []control.RegistryPullView) externalRegistryView {
 	s := x.Spec
 	v := externalRegistryView{ID: s.ID, Authority: s.Authority, Repository: s.Repository, Enabled: s.Enabled, Auth: s.Auth,
-		Credential: s.Credential, CA: s.CA, Revision: x.Revision, Deleted: x.Deleted, Pulls: []registryPullView{}}
+		Credential: s.Credential, CA: s.CA, Revision: x.Revision, Deleted: x.Deleted, Cluster: s.Cluster(), Disabled: x.Disabled, Pulls: []registryPullView{}}
 	if r := x.Reader; r != nil {
 		v.Reader = &registryReaderView{r.Node, hex.EncodeToString(r.Owner[:]), r.Generation, r.Draining}
 	}
@@ -147,26 +158,123 @@ func lowerCode(code string) string {
 	return strings.ReplaceAll(strings.ToLower(code), "_", "-")
 }
 
-// GET /t/{t}/external-registries → {items, revision, asOf}: every source
-// (deleted ones whose reader still drains too) with its reader and the
-// latest real pull per server.
+type externalRegistriesPage struct {
+	listPage
+	SourcesRevision uint64 `json:"sourcesRevision"`
+}
+
+// GET /t/{t}/external-registries → {items, revision, sourcesRevision,
+// asOf}: every source (deleted ones whose reader still drains too) with its
+// reader and the latest real pull per server; the cluster sources the
+// tenant may use come first (cluster: true, disabled when it turned them
+// off). sourcesRevision is the expected of PATCH registry-sources.
 func (s *Server) handleExternalRegistries(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	tenant := r.PathValue("t")
-	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (listPage, error) {
-		rows, root, err := externalSources(ctx, c, tenant)
+	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (externalRegistriesPage, error) {
+		rows, root, sources, err := externalSourcesWith(ctx, c, tenant)
 		if err != nil {
-			return listPage{}, err
+			return externalRegistriesPage{}, err
 		}
 		pulls, err := registryPulls(ctx, c, tenant)
 		if err != nil {
-			return listPage{}, err
+			return externalRegistriesPage{}, err
 		}
 		items := make([]externalRegistryView, 0, len(rows))
 		for _, x := range rows {
 			items = append(items, viewExternalSource(x, pulls))
 		}
-		return s.page(items, "", root), nil
+		return externalRegistriesPage{s.page(items, "", root), sources}, nil
 	})
+}
+
+// PATCH /t/{t}/registry-sources {opId, disable?:[ref], enable?:[ref],
+// expected?} → set-tenant-registry-sources {Tenant, Disable, Enable}: the
+// tenant turns cluster registries off or back on, only the changed ones
+// (delta). A ref is "external/<id>" (a cluster external registry; a bare
+// ID means this too) or "builtin/<id>" (a cluster built-in registry, the
+// cluster rows of GET registries). Expected defaults to the current
+// sourcesRevision. An image from a source it turned off fails to resolve
+// (SOURCE_DISABLED) and a new task fails with IMAGE_SOURCE_DISABLED;
+// running containers keep running.
+func (s *Server) handlePatchRegistrySources(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	var req struct {
+		OpID     string   `json:"opId"`
+		Disable  []string `json:"disable,omitempty"`
+		Enable   []string `json:"enable,omitempty"`
+		Expected uint64   `json:"expected,omitempty"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	tenant := r.PathValue("t")
+	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
+		if len(req.Disable)+len(req.Enable) == 0 || len(req.Disable)+len(req.Enable) > 256 {
+			return "", nil, 0, "", invalid("disable, enable: 1 to 256 cluster source IDs in all")
+		}
+		rows, _, sources, err := externalSourcesWith(ctx, c, tenant)
+		if err != nil {
+			return "", nil, 0, "", err
+		}
+		cluster := map[string]bool{}
+		for _, x := range rows {
+			if x.Spec.Cluster() && !x.Deleted {
+				cluster[control.ClusterSourceExternal+x.Spec.ID] = true
+			}
+		}
+		if slices.ContainsFunc(append(slices.Clone(req.Disable), req.Enable...), func(ref string) bool { return strings.HasPrefix(ref, control.ClusterSourceBuiltin) }) {
+			builtin, err := clusterRegistryIDs(ctx, c, tenant)
+			if err != nil {
+				return "", nil, 0, "", err
+			}
+			for _, id := range builtin {
+				cluster[control.ClusterSourceBuiltin+id] = true
+			}
+		}
+		seen := map[string]bool{}
+		change := control.TenantRegistrySourcesChange{Tenant: tenant}
+		for _, list := range []struct {
+			refs []string
+			out  *[]string
+		}{{req.Disable, &change.Disable}, {req.Enable, &change.Enable}} {
+			for _, ref := range list.refs {
+				if !strings.HasPrefix(ref, control.ClusterSourceBuiltin) && !strings.HasPrefix(ref, control.ClusterSourceExternal) {
+					ref = control.ClusterSourceExternal + ref
+				}
+				if seen[ref] {
+					return "", nil, 0, "", invalid("each source once: " + ref)
+				}
+				seen[ref] = true
+				if !cluster[ref] {
+					return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such cluster source: " + ref}
+				}
+				*list.out = append(*list.out, ref)
+			}
+		}
+		return control.TenantRegistrySourcesAction, change, expectedOr(req.Expected, sources), "registry-sources/" + tenant, nil
+	})
+}
+
+// clusterRegistryIDs: the cluster built-in registries a tenant page lists
+// (not deleted), read through every page.
+func clusterRegistryIDs(ctx context.Context, c sfc.Conn, tenant string) ([]string, error) {
+	var out []string
+	after := ""
+	for range maxExternalPages {
+		p, err := c.Registries(ctx, tenant, after)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range p.Items {
+			if r.Spec.Tenant == "" && !r.Deleted {
+				out = append(out, r.Spec.ID)
+			}
+		}
+		if p.Next == "" {
+			return out, nil
+		}
+		after = p.Next
+	}
+	return nil, &httpErr{http.StatusBadGateway, "too-many", "registries: too many pages"}
 }
 
 type imageUsageView struct {
@@ -227,7 +335,7 @@ func (s *Server) handleTestExternalRegistry(w http.ResponseWriter, r *http.Reque
 		res, err := c.ProbeExternalRegistry(ctx, r.PathValue("t"), control.ExternalRegistryProbeQuery{ID: r.PathValue("id"), Image: req.Image})
 		var me *sfc.Error
 		if errors.As(err, &me) && me.Code == sfc.CodeConflict {
-			return registryProbeView{}, &httpErr{http.StatusConflict, "not-bound", "bind the source to a server first"}
+			return registryProbeView{}, &httpErr{http.StatusConflict, "not-bound", "bind the source to a node first"}
 		}
 		if err != nil {
 			return registryProbeView{}, err
@@ -264,7 +372,7 @@ func (s *Server) handlePutExternalRegistry(w http.ResponseWriter, r *http.Reques
 			spec.Repository = "**"
 		}
 		if err := spec.Validate(); err != nil {
-			return "", nil, 0, "", invalid("the source: id, authority, repository (path, prefix/** or **), auth none/password/token with credential only for password/token, vault references in this workspace")
+			return "", nil, 0, "", invalid("the source: id, authority, repository (path, prefix/** or **), auth none/password/token with credential only for password/token, vault references in this tenant")
 		}
 		cur, err := findExternalSource(ctx, c, tenant, id)
 		if err != nil {
@@ -399,7 +507,7 @@ func (s *Server) handleBindExternalRegistry(w http.ResponseWriter, r *http.Reque
 	s.sharedCreateHold(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 		q := control.ExternalRegistryBindQuery{ID: id, Node: req.Node}
 		if !q.Valid() {
-			return "", nil, 0, "", invalid("node: a server name")
+			return "", nil, 0, "", invalid("node: a node name")
 		}
 		plan, err := c.PlanExternalRegistryBind(ctx, tenant, q)
 		var me *sfc.Error

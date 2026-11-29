@@ -31,6 +31,8 @@ type BackendSpec struct {
 	Port                uint16
 	Weight, Capacity    int
 	HealthPath          string
+	// TLS, when set, makes ingress connect over TLS (see BackendTLS).
+	TLS *BackendTLS `json:",omitempty"`
 }
 type Service struct {
 	ID       string
@@ -110,7 +112,7 @@ func DecodeSpec(value string) (Spec, error) {
 			if s.DynamicBackends && b.Revision < b.Generation || !s.DynamicBackends && (b.Revision != 0 || b.Draining || b.Suspended) {
 				return s, ErrRoute
 			}
-			if b.ID == "" || len(b.ID) > 128 || backendIDs[b.ID] && !successor(s, generations[b.ID], b) || b.Task == "" || b.Network == "" || b.Generation == 0 || !b.Address.IsValid() || b.Address.Is4In6() || b.Address.Zone() != "" || b.Address.IsUnspecified() || b.Address.IsMulticast() || b.Port == 0 || b.Weight < 1 || b.Weight > 1024 || b.Capacity < 1 || b.Capacity > s.MaxRequests || !validPath(b.HealthPath) {
+			if b.ID == "" || len(b.ID) > 128 || backendIDs[b.ID] && !successor(s, generations[b.ID], b) || b.Task == "" || b.Network == "" || b.Generation == 0 || !b.Address.IsValid() || b.Address.Is4In6() || b.Address.Zone() != "" || b.Address.IsUnspecified() || b.Address.IsMulticast() || b.Port == 0 || b.Weight < 1 || b.Weight > 1024 || b.Capacity < 1 || b.Capacity > s.MaxRequests || !validPath(b.HealthPath) || b.TLS != nil && !validBackendServer(b.TLS.ServerName) {
 				return s, ErrRoute
 			}
 			backendIDs[b.ID] = true
@@ -122,7 +124,7 @@ func DecodeSpec(value string) (Spec, error) {
 		return s, ErrRoute
 	}
 	for _, r := range s.Routes {
-		if !services[r.Service] || r.Gateway != "" && r.Gateway != "local" && r.Gateway != "external" && r.Gateway != "both" || r.Balance != nil && r.Balance.Validate() != nil {
+		if !services[r.Service] || r.Gateway != "" && r.Gateway != "local" && r.Gateway != "external" && r.Gateway != "both" || r.Balance != nil && r.Balance.Validate() != nil || r.Limits != nil && r.Limits.Validate(s.MaxRequests) != nil || r.BlobLimits != nil && (r.Limits == nil || r.BlobLimits.Validate(s.MaxRequests) != nil) {
 			return s, ErrRoute
 		}
 	}

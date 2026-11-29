@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -105,8 +105,8 @@ func (r *Runtime) advanceTaskRestarts(ctx context.Context, apps control.Apps) er
 	if r.workload == nil || r.reports == nil {
 		return nil
 	}
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	for _, row := range apps.TaskRestarts(r.Identity.Public) {
 		// A pre-existing checker call/control settles before explicit user control;
 		// new checker runs are held while this accepted request is pending.
@@ -184,7 +184,7 @@ func (r *Runtime) advanceTaskRestarts(ctx context.Context, apps control.Apps) er
 			}
 			if saved.Control == nil || *saved.Control != receipt.Control {
 				report := control.TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Tenant: q.Tenant, App: q.App, Operation: q.Operation, Expected: saved.Revision, RootRevision: current.State.Object(control.AppsKey).Revision, Epoch: current.State.ModuleEpoch(), At: uint64(time.Now().Unix()), Control: receipt.Control}
-				report.Signature = ed25519.Sign(r.commandIdentity().Private, control.TaskRestartReportBytes(report))
+				report.Signature = r.sign(control.TaskRestartReportBytes(report))
 				raw, _ := json.Marshal(report)
 				reply, err := r.appCall(ctx, "task-restart-report", raw)
 				if err != nil {
@@ -194,6 +194,11 @@ func (r *Runtime) advanceTaskRestarts(ctx context.Context, apps control.Apps) er
 					return reconcile.ErrPending
 				}
 			}
+		}
+		if runErr != nil && receipt.Control.Phase == checker.ControlCanceled {
+			// A canceled restart may leave the container stopped (its Start
+			// was refused): say why, once, instead of ending silently.
+			logsub.Warnf(logsub.Engine, "task restart %s canceled: %v", row.Plan.Container.Instance, runErr)
 		}
 		if runErr != nil && !receipt.Control.Terminal() && !errors.Is(runErr, reconcile.ErrPending) {
 			return runErr

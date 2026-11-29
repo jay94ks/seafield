@@ -5,7 +5,7 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"syscall"
 	"time"
 )
@@ -23,7 +23,7 @@ func listenWhenAddressReady(ctx context.Context, address string, listen func(str
 		err := listen(address)
 		if !errors.Is(err, syscall.EADDRNOTAVAIL) {
 			if err == nil && !since.IsZero() {
-				log.Printf("listen %s: address is up after %s", address, time.Since(since).Round(time.Second))
+				logsub.Infof(logsub.SFCP, "listen %s: address is up after %s", address, time.Since(since).Round(time.Second))
 			}
 			return err
 		}
@@ -33,7 +33,7 @@ func listenWhenAddressReady(ctx context.Context, address string, listen func(str
 		}
 		if logged.IsZero() || now.Sub(logged) >= time.Minute {
 			logged = now
-			log.Printf("listen %s: the address is not on this server yet; waiting for it (%v)", address, err)
+			logsub.Warnf(logsub.SFCP, "listen %s: the address is not on this server yet; waiting for it (%v)", address, err)
 		}
 		select {
 		case <-ctx.Done():

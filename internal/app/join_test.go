@@ -52,7 +52,7 @@ func TestRealRuntimeNodeIsolationRestoreLeaderRemovalAndQuorum(t *testing.T) {
 	testRealManagedJoin(t, false, "node-runtime")
 }
 
-// A public node that never dials (node.inbound_only), like an ingress
+// A public node that never dials (node.yaml dial: false), like an ingress
 // gateway in front of servers behind NAT, still joins: the source member
 // connects to the invited endpoint and the join requests use that session.
 func TestRealInboundOnlyNodeJoinsOverTheSourceConnection(t *testing.T) {
@@ -66,7 +66,7 @@ func TestRealJoinThroughFollowerSource(t *testing.T) {
 }
 
 // After the leader changes, the new leader keeps replicating to a node that
-// never dials (node.inbound_only), such as a public ingress gateway.
+// never dials (node.yaml dial: false), such as a public ingress gateway.
 func TestRealInboundOnlyNodeFollowsANewLeader(t *testing.T) {
 	// Reports must keep reaching the leader's node table across the changes.
 	interval := observationInterval
@@ -185,7 +185,7 @@ func testRealManagedJoin(t *testing.T, streamPlan bool, scenario ...string) {
 	}
 	defer client.Mesh.Close()
 	enrolled, err := client.Enroll(ctx, source, control.Enrollment{Schema: 1, RequestID: "first-admin", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}, admin.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := client.Login(ctx, source, "admin", admin.Private)

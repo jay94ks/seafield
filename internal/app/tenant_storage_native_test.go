@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -21,7 +22,6 @@ import (
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/nodestorage"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // The existing RQ6 CLI/Runtime/Raft fixture owns the wallet, registered ext4
@@ -31,8 +31,8 @@ func (f *managedRegistryNative) verifyTenantStorageNative(t *testing.T, ctx cont
 	if err := ctx.Err(); err != nil {
 		t.Fatal(err)
 	}
-	var admin userauth.Reply
-	if err := json.Unmarshal(f.cli(nil, "whoami"), &admin); err != nil || admin.User == nil || !admin.User.SystemAdmin {
+	var admin api.WhoamiReply
+	if err := json.Unmarshal(f.cli(nil, "whoami"), &admin); err != nil || !admin.User.SystemAdmin {
 		t.Fatal("original admin wallet selection missing", err)
 	}
 	const username = "rq6-storage-manager"
@@ -50,8 +50,8 @@ func (f *managedRegistryNative) verifyTenantStorageNative(t *testing.T, ctx cont
 	login := func() {
 		t.Helper()
 		f.cli(nil, "--user", username, "login", "--method", "private-key", "--key-file", filepath.Join(keyDir, "key.pem"))
-		var who userauth.Reply
-		if err := json.Unmarshal(f.cli(nil, "--user", username, "whoami"), &who); err != nil || who.User == nil || who.User.ID != username || who.User.SystemAdmin {
+		var who api.WhoamiReply
+		if err := json.Unmarshal(f.cli(nil, "--user", username, "whoami"), &who); err != nil || who.User.ID != username || who.User.SystemAdmin {
 			t.Fatal("ordinary tenant manager login missing", err)
 		}
 	}
@@ -248,8 +248,8 @@ func (f *managedRegistryNative) verifyTenantStorageNative(t *testing.T, ctx cont
 	}
 	f.cli(nil, "--user", username, "logout")
 	loggedIn = false
-	var final userauth.Reply
-	if err := json.Unmarshal(f.cli(nil, "whoami"), &final); err != nil || final.User == nil || !reflect.DeepEqual(final.User, admin.User) {
+	var final api.WhoamiReply
+	if err := json.Unmarshal(f.cli(nil, "whoami"), &final); err != nil || !reflect.DeepEqual(final.User, admin.User) {
 		t.Fatal("manager logout changed original admin wallet selection", err)
 	}
 	f.public["TenantStorageManagerReference"], f.public["TenantStorageManagerPolicyCAS"] = selected, saved.Revision

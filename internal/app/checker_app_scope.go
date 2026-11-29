@@ -23,7 +23,7 @@ func (r *Runtime) loadAppScopeCheck(def checker.Definition, task deployment.Obje
 	var machine checker.Machine
 	changed := false
 	if errors.Is(err, storage.ErrMissing) {
-		if _, known := r.checkerObservationSizes[key]; known {
+		if _, known := r.checkers.observationSizes[key]; known {
 			return appCheckerState{}, checker.ErrContract
 		}
 		machine, err = checker.New(def, time.Now().UnixMilli())
@@ -129,8 +129,8 @@ func (r *Runtime) observeAppScopeChecks(ctx context.Context, view cluster.View, 
 	if coordinator, required := execution.AppCheckTask(); required && coordinator != task.Key {
 		return nil, nil
 	}
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	if err = r.recoverCheckerObservationsLocked(ctx); err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func (r *Runtime) observeAppScopeChecks(ctx context.Context, view cluster.View, 
 		if err != nil {
 			return nil, err
 		}
-		r.checkerRecovered = false
+		r.checkers.recovered = false
 		s.point.Executions = nil
 		s.point.RemoteCalls = nil
 		s.point.Checkpoint = planned.Checkpoint()

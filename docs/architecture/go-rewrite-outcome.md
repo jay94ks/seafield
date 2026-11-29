@@ -30,7 +30,7 @@ Go 재작성 R0–R5의 **29/29개 항목**은 R5 완료 근거로 마감했다.
 | 내장 DNS | miekg/dns | CIDR/IPAM 통제 및 이름 서비스. DHCP 서버는 구현 범위에서 제외 |
 | 내장 CD | go-git + 기존 앱 계획/실행 코어 | 고정 Git 입력과 원 operation을 연결. Sfc에 필요한 동작만 자체 정의 |
 | tenant registry | go-containerregistry + 고정 저장 수정 | sfcd가 직접 OCI registry 서비스. 별도 registry 컨테이너 없음 |
-| lifecycle 사용자 검사 | Yaegi·선택 compiled Go CLI | 접속 기반 생존 검사·결과별 부가 동작. 실제 컨테이너 제어는 daemon의 Docker SDK 경계 |
+| lifecycle 사용자 검사 | JavaScript(QuickJS/WebAssembly, 2026-11 Yaegi·compiled Go를 대체) | 접속 기반 생존 검사·결과별 부가 동작. 실제 컨테이너 제어는 daemon의 Docker SDK 경계 |
 
 HashiCorp Raft 대신 etcd Raft를 쓰는 안, Pebble 또는 RocksDB/CGO를 쓰는 안, 별도 TCP Raft listener를 여는 안은 현재 구성에 포함되지 않는다. 일반 SFCP의 네트워크 전송은 QUIC/UDP이며 TCP listener를 제공한다는 의미가 아니다.
 
@@ -64,7 +64,7 @@ CLI/관리 API → 현재 인증·권한·원 요청/서명·CAS
 | 망·Ingress | 전역 CIDR 유일성·Docker IPAM·SFCP TUN·DNS·양측 승인 cross-tenant route·HTTP/1.1/2/3 | [네트워크](../mechanisms/networking.md) |
 | Secret·Volume | 계층 Group/Secret·순서 기반 키 병합·서명 승인·보호 값 입력·이관/backup/restore·node-fixed Volume·추가 저장 root | [Secret/Volume](../mechanisms/secrets-and-volumes.md), [자원표](resource-ownership.md) |
 | CD·registry | 원 Git/앱 실행·target CAS·명시 strict CAS·장애 재개·tenant registry와 신뢰 출처 정책 | [delivery](../mechanisms/delivery.md) |
-| lifecycle | 내장 Docker 호환 검사·사용자 Yaegi/compiled 검사·job 기반 compiler·tenant source/compiled cache 정산 | [앱/lifecycle](../mechanisms/workloads.md) |
+| lifecycle | 내장 Docker 호환 검사·사용자 JavaScript 검사·tenant source cache 정산 | [앱/lifecycle](../mechanisms/workloads.md) |
 
 PHP/MySQL은 범용 엔진의 샘플 app.yaml이다. 제품이 해당 이미지·이름·포트·SQL 로직에 최적화되었다는 의미가 아니다.
 

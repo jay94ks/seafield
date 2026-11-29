@@ -89,13 +89,13 @@ func TestCrossTenantRoutes(t *testing.T) {
 		}
 	}
 
-	// another workspace's open route endpoints
+	// another tenant's open route endpoints
 	code, out = f.do("GET", "/api/v1/t/shop/route-endpoints?tenant=payments", nil)
 	if code != 200 || len(out["items"].([]any)) == 0 || out["items"].([]any)[0].(map[string]any)["network"] != "payments-net" {
 		t.Fatalf("route endpoints: %d %v", code, out)
 	}
 	if code, out := f.do("GET", "/api/v1/t/shop/route-endpoints?tenant=nobody", nil); code != 404 {
-		t.Fatalf("no such workspace: %d %v", code, out)
+		t.Fatalf("no such tenant: %d %v", code, out)
 	}
 
 	// both sides approve as the system administrator → active; withdraw → revoking

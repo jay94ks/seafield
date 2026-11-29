@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -12,55 +13,53 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// RegistriesPage is one page of a tenant's managed registries. A reader that
-// joins pages, or that combines them with maintenance summaries, needs the
-// same RootRevision, Revision and MaintenanceRootRevision on every page.
-type RegistriesPage struct {
-	RootRevision, Revision, MaintenanceRootRevision uint64
-	Items                                           []control.RegistryView `json:",omitempty"`
-	Next                                            string                 `json:",omitempty"`
-}
-
-// ExternalRegistriesPage is one page of a tenant's external sources; joined
-// pages need the same RootRevision.
-type ExternalRegistriesPage struct {
-	RootRevision uint64
-	Items        []control.ExternalRegistryView `json:",omitempty"`
-	Next         string                         `json:",omitempty"`
-}
-
 var (
-	RegistriesMethod = define(Method[TenantPageQuery, RegistriesPage]{Name: "registries"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q TenantPageQuery) (RegistriesPage, string) {
+	_ = define(api.RegistriesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.RegistryPageQuery) (api.RegistriesPage, string) {
 		book, err := s.Policy.Registries(view.State)
 		if err != nil {
-			return RegistriesPage{}, "unavailable"
+			return api.RegistriesPage{}, "unavailable"
 		}
-		if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
-			return RegistriesPage{}, "denied"
+		// RegistryPage itself requires the system administrator for "".
+		if q.Tenant != "" && !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
+			return api.RegistriesPage{}, "denied"
 		}
-		out := RegistriesPage{RootRevision: view.State.Object(control.RegistriesKey).Revision, Revision: book.Revision, MaintenanceRootRevision: view.State.Object(control.RegistryMaintenanceKey).Revision}
+		out := api.RegistriesPage{RootRevision: view.State.Object(control.RegistriesKey).Revision, Revision: book.Revision, MaintenanceRootRevision: view.State.Object(control.RegistryMaintenanceKey).Revision}
 		if out.Items, out.Next, err = s.Policy.RegistryPage(view.State, session, time.Now().Unix(), q.Tenant, q.After); err != nil {
-			return RegistriesPage{}, "denied"
+			return api.RegistriesPage{}, "denied"
+		}
+		if q.Tenant != "" {
+			record, err := s.Policy.TenantRegistrySources(view.State, q.Tenant)
+			if err != nil {
+				return api.RegistriesPage{}, "unavailable"
+			}
+			out.SourcesRevision = record.Revision
 		}
 		return out, "ok"
 	})
-	ExternalRegistriesMethod = define(Method[TenantPageQuery, ExternalRegistriesPage]{Name: "external-registries"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q TenantPageQuery) (ExternalRegistriesPage, string) {
+	_ = define(api.ExternalRegistriesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (api.ExternalRegistriesPage, string) {
 		if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
-			return ExternalRegistriesPage{}, "denied"
+			return api.ExternalRegistriesPage{}, "denied"
 		}
-		out := ExternalRegistriesPage{RootRevision: view.State.Object(control.ExternalRegistriesKey).Revision}
+		out := api.ExternalRegistriesPage{RootRevision: view.State.Object(control.ExternalRegistriesKey).Revision}
 		var err error
 		if out.Items, out.Next, err = s.Policy.ExternalRegistryPage(view.State, session, time.Now().Unix(), q.Tenant, q.After); err != nil {
-			return ExternalRegistriesPage{}, "denied"
+			return api.ExternalRegistriesPage{}, "denied"
+		}
+		if q.Tenant != "" {
+			record, err := s.Policy.TenantRegistrySources(view.State, q.Tenant)
+			if err != nil {
+				return api.ExternalRegistriesPage{}, "unavailable"
+			}
+			out.SourcesRevision = record.Revision
 		}
 		return out, "ok"
 	})
 )
 
-func (c Client) RegistryPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (RegistriesPage, error) {
-	return call(ctx, c, target, session, RegistriesMethod, TenantPageQuery{Tenant: tenant, After: after})
+func (c Client) RegistryPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (api.RegistriesPage, error) {
+	return call(ctx, c, target, session, api.RegistriesMethod, api.RegistryPageQuery{Tenant: tenant, After: after})
 }
 
-func (c Client) ExternalRegistryPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (ExternalRegistriesPage, error) {
-	return call(ctx, c, target, session, ExternalRegistriesMethod, TenantPageQuery{Tenant: tenant, After: after})
+func (c Client) ExternalRegistryPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (api.ExternalRegistriesPage, error) {
+	return call(ctx, c, target, session, api.ExternalRegistriesMethod, api.TenantPageQuery{Tenant: tenant, After: after})
 }

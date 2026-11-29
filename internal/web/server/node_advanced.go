@@ -75,7 +75,7 @@ func planOperation(r *http.Request, prefix string) (string, error) {
 func memberOr404(ctx context.Context, c sfc.Conn, node string) (*memberView, error) {
 	m, err := findMember(ctx, c, node)
 	if err == nil && m == nil {
-		err = &httpErr{http.StatusNotFound, "not-found", "no such server"}
+		err = &httpErr{http.StatusNotFound, "not-found", "no such node"}
 	}
 	return m, err
 }
@@ -362,7 +362,7 @@ func (s *Server) handleForceRemoveNode(w http.ResponseWriter, r *http.Request, w
 			return "", nil, 0, "", err
 		}
 		if p.Probe == nil {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-forceable", "sfcd gave no removal probe for this server"}
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-forceable", "sfcd gave no removal probe for this node"}
 		}
 		return sfc.ActionForceRemoveNode, control.NodeForceChange{ID: node, Operation: op, Epoch: p.Epoch, Probe: *p.Probe}, p.Expected, "node/" + node, nil
 	})

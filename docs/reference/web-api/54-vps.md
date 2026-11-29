@@ -67,16 +67,15 @@
 
 | 요청 | 본문 | sfcd |
 |---|---|---|
-| `POST /system/vps/accounts` | `{opId, name, vendor:"iwinv", accessKey, secretKey, trafficPrice}` | 투표 서버가 키를 봉인한 뒤 `put-vps-account` |
-| `POST /system/vps/accounts/{account}/rotate-key` | `{opId, accessKey, secretKey, expected?}` | 새 키로 봉인한 뒤 `put-vps-account`. 계정 SSH 키도 새로 생겨 `sshKeyID`가 지워진다 |
-| `PATCH /system/vps/accounts/{account}` | `{opId, trafficPrice?, sshKeyId?, guardWindowMin?, guardAverageMin?, guardPattern?, expected?}` | `put-vps-account`(키 없이). 빠진 칸은 지금 값, `sshKeyId:""`는 지움. 감시 분 0은 기본값(창 1–60, 평균은 창의 2배 이상–1440) |
-| `DELETE /system/vps/accounts/{account}` | `{opId, expected?}` | `remove-vps-account`. 그 계정의 VPS 서버가 남아 있으면 409 `in-use` |
+계정 연결, 키 바꾸기, 연결 끊기는 외부 공급자 계정에서 한다(설계). 여기서는 계정의 VPS 설정만 바꾼다.
+
+| 요청 | 본문 | sfcd |
+|---|---|---|
+| `PATCH /system/vps/accounts/{account}` | `{opId, trafficPrice?, sshKeyId?, guardWindowMin?, guardAverageMin?, guardPattern?, expected?}` | `set-vps-account`. 빠진 칸은 지금 값, `sshKeyId:""`는 지움. 감시 분 0은 기본값(창 1–60, 평균은 창의 2배 이상–1440) |
 
 - `trafficPrice`는 기본 제공량을 넘은 트래픽의 GB당 원이다(공급자 API가 알려 주지 않는다).
-- 키는 웹 데몬에 남지 않는다. 작업 원본에는 봉인된 결과만 들어가고, 같은 `opId`를 다시 보낼 때 비교하는 digest에도 키를 넣지 않는다.
-- 봉인은 웹이 붙은 서버가 투표 서버일 때만 된다. 아니면 `unavailable`이다.
-- 이미 있는 이름으로 추가하면 409 `exists`, 바뀌는 것이 없으면 409 `unchanged`다.
-- 새 키를 저장하기 전에 확인하는 길은 없다. 저장한 뒤 `offer`로 확인한다.
+- 바뀌는 것이 없으면 409 `unchanged`다.
+- 계정 키를 바꾸면 새 SSH 키가 생겨 `sshKeyId`는 쓰이지 않게 된다(다시 등록한다).
 
 ## VPS 서버
 
@@ -143,15 +142,13 @@
 - `installSteps`: 서버 이름 → 설치 단계 1–4. 1 VPS 읽는 중, 2 확인됨(공인 IP·빌드 기록), 3 초대 발급(서버가 가입할 수 있음), 4 가입함(`running`). 0은 `failed`이고 이유는 `failure`다. `failure`: `EXPIRED`(구독이 끝나 VM이 사라짐), `INSTANCE_NOT_FOUND`, `NOT_RUNNING`, `NO_PUBLIC_IP`, `IP_MISMATCH`, `TIMEOUT`(30분 안에 가입하지 않음).
 - `status`: 리더가 공급자에서 읽은 값. `{leader, servers: [{name, updatedAt, usedMB, monthMB, reachAt, plan?, zone?, image?, instanceStatus?, subscriptionStatus?, expiresAt?, autoRenew?, currency?, renewalCost?, failure?, failureAt?}]}`. 대역폭(`usedMB`·`monthMB`·`reachAt`)은 보류와 상관없이 늘 있다. `instanceStatus`는 `pending`·`active`·`working`·`off`·`error`이고, 기록이 `running`인데 `off`면 공급자 쪽에서 멈춘 것이다. `renewalCost`는 `currency`의 최소 단위(USD면 센트)다. 리더를 읽지 못하면 `status`는 `null`이고 `statusError`에 코드가 있다.
 - 직접 설치 명령은 `installSteps`가 2나 3일 때 언제든 다시 보여 줄 수 있다. 초대는 기록에 남아 있어 따로 다시 받을 필요가 없다. 명령: `curl -fsS "https://CLUSTER_HOST/.well-known/sfc/node/install.sh?name=NAME" | sh`([설치](../vps-enroll.md)).
+- `enrollHosts`: `CLUSTER_HOST`로 쓸 수 있는 주소. 클러스터 앱 route 중 외부 게이트웨이(`external`·`both`)에 열린 정확한 host다(와일드카드 빼고, 정렬). 설치 경로는 ingress가 HTTPS로 받는 모든 host에서 앱 route보다 먼저 답한다. ingress 화면을 읽지 못하거나 그런 route가 없으면 빈 목록이고, 화면은 주소를 직접 받는다.
 
 ### 계정
 
 | 요청 | 동작 |
 |---|---|
-| `POST /system/owned-vps/accounts` `{opId, name, vendor, token}` | 투표 서버가 API 토큰을 봉인한 뒤 `put-vps-account`. 웹은 토큰을 보관하지 않는다. `vendor`는 `hostinger`(관리형 공급자는 422) |
-| `POST /system/owned-vps/accounts/{account}/rotate-key` `{opId, token, expected?}` | 토큰 교체(새 SSH 키도 받는다) |
 | `GET /system/owned-vps/accounts/{account}/instances` | 붙이기 목록: 리더가 지금 공급자에서 읽은 그 계정의 VM `{instances: [{id, plan, zone, publicIP, image, status, expiresAt?, attached?}]}`. `attached`는 그 VM을 쓰는 보유 VPS 이름(비어 있으면 붙일 수 있음). 공급자에서 바꾸는 것은 없다. 없는 계정은 404, 리더나 공급자를 읽지 못하면 503 |
-| `DELETE /system/owned-vps/accounts/{account}` `{opId, expected?}` | 붙은 서버가 있으면 409 `in-use` |
 
 ### 서버
 

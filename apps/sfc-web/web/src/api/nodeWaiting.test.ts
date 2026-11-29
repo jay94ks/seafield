@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import type { DMember, DNodeSummary } from './dto';
-import { fromSummary, mergeNodes } from './endpoints';
+import { causeLink, causeText, fromSummary, mergeNodes } from './endpoints';
 
-describe('늦은 서버 대기 중 (R18 waiting)', () => {
+describe('늦은 노드 대기 중 (R18 waiting)', () => {
   const s: DNodeSummary = { node: 'n1', status: 'ready', ready: true, containers: 3, observedAt: 1, cpuPercent: 10, waiting: true };
   it('waiting이면 단계는 대기 중, 나머지는 저장된 값 그대로', () => {
     const v = fromSummary(s);
@@ -16,14 +16,20 @@ describe('늦은 서버 대기 중 (R18 waiting)', () => {
     expect(fromSummary({ ...s, status: 'pending' }).phase).toBe('joining');
     expect(fromSummary({ ...s, status: 'isolated' }).phase).toBe('isolated');
   });
+  it('격리·복귀 중은 관측이 오류여도 그 단계(검수 4차)', () => {
+    const bad: DNodeSummary = { node: 'n1', status: 'degraded', ready: false, containers: 0, observedAt: 1 };
+    expect(mergeNodes([{ id: 'n1', phase: 'isolating', voter: true, admitsWork: false } as DMember], [bad])[0].phase).toBe('isolating');
+    expect(mergeNodes([{ id: 'n1', phase: 'restoring', voter: true } as DMember], [bad])[0].phase).toBe('restoring');
+    expect(fromSummary({ ...s, status: 'isolating' }).phase).toBe('isolating');
+  });
   it('가입 정보와 합쳐도 대기 중', () => {
     const m = { id: 'n1', phase: 'active', voter: true } as DMember;
     expect(mergeNodes([m], [s])[0].phase).toBe('waiting');
   });
 });
 
-describe('서버 오류 사유', () => {
-  it('작업을 받지 않는 서버와 맞추기 실패를 가른다', () => {
+describe('노드 오류 사유', () => {
+  it('작업을 받지 않는 노드와 맞추기 실패를 가른다', () => {
     const s: DNodeSummary = { node: 'n2', status: 'degraded', ready: false, containers: 0, observedAt: 1 };
     const work = mergeNodes([{ id: 'n2', phase: 'active', voter: true, admitsWork: true } as DMember], [s])[0];
     expect(work.phase).toBe('problem');
@@ -46,9 +52,21 @@ describe('sfcd 오류 사유 코드', () => {
     expect(mergeNodes([m], [{ ...s, reason: 'HOST_READ_FAILED' }])[0].phaseReason).toContain('CPU·메모리');
     expect(mergeNodes([m], [{ ...s, reason: 'UNKNOWN' }])[0].phaseReason).toContain('이전 버전');
   });
-  it('작업 안 받는 서버는 ready면 오류 아님', () => {
+  it('작업 안 받는 노드는 ready면 오류 아님', () => {
     const n = mergeNodes([{ ...m, admitsWork: false }], [{ ...s, status: 'ready', admitsWork: false }])[0];
     expect(n.phase).toBe('ready');
     expect(n.admitsWork).toBe(false);
+  });
+});
+
+describe('맞추기 실패 원인(#1038)', () => {
+  const s: DNodeSummary = { node: 'jay4', status: 'degraded', ready: false, containers: 0, observedAt: 1, reason: 'MODULE_PASS_FAILED', failedSteps: ['managed'] };
+  const m = { id: 'jay4', phase: 'active', voter: true, admitsWork: true } as DMember;
+  it('앱·노드 원인은 한 줄 글과 링크로, 단계만 있는 원인은 뺀다', () => {
+    const n = mergeNodes([m], [{ ...s, failureCauses: [{ step: 'managed', code: 'INVALID_IMAGE', tenant: 'vt', app: 'vt-bk-pull', task: 'web-1' }, { step: 'managed', code: 'PEER_UNREACHABLE', node: 'vps1' }, { step: 'event-log' }, { step: 'managed', code: 'NEW_CODE', tenant: 'vt', app: 'x' }] }])[0];
+    expect(n.failureCauses?.map(causeText)).toEqual(['vt/vt-bk-pull (web-1) · 이미지 잘못됨', 'vps1 연결 대기', 'vt/x · NEW_CODE']);
+    expect(causeLink(n.failureCauses![0])).toBe('/deploy/apps/vt/vt-bk-pull');
+    expect(causeLink(n.failureCauses![1])).toBe('/servers/vps1');
+    expect(mergeNodes([m], [{ ...s, failureCauses: [{ step: 'managed' }] }])[0].failureCauses).toBeUndefined();
   });
 });

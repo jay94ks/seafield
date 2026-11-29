@@ -1,4 +1,4 @@
-## 노드 작업 공간과 출력의 수명
+## 노드 테넌트와 출력의 수명
 
 새 native job은 Create 전에 SDK 모드를 journal에 고정한다. 같은 digest 고정 rootless
 이미지의 rootlesskit/buildkitd가 원 절대 deadline 안에서만 동작하며 daemon socket은 원
@@ -18,7 +18,7 @@ Sent인데 원 결과가 없으면 같은 daemon의 확실한 종료로 로컬 �
 출력은 SDK의 긍정 결과와 실제 daemon 종료/Wait/Remove가 모두 있어야 읽을 수 있다.
 성공 뒤 daemon Stop은 사용자 Cancel과 구분하며 SIGTERM 종료 코드가 SDK 결과를 지우지
 않는다. 원 image directory inode·FD와 모든 SDK/Secret/auth/status/log I/O를 보유하고,
-실제 join 뒤에만 원 작업 공간·root를 반환한다. 이 optional record는 SDK 모드가 아닌
+실제 join 뒤에만 원 테넌트·root를 반환한다. 이 optional record는 SDK 모드가 아닌
 기존 journal과 closure witness의 JSON/지문을 변경하지 않는다.
 
 SDK 단계 시작·완료/실패/캐시 상태와 vertex별 stdout/stderr를 같은 가린 log store에 쓴다.
@@ -36,7 +36,7 @@ matcher의 공개 이름 필드와 본문 스트림을 구분하고 취소/중�
 cache는 tenant/context/root/builder별로 원 job 하나가 배타 보유한다. 취소 요청만으로
 반환하지 않으며 실제 원 container의 종료·제거 또는 확실한 미전송과 출력 reader의 종료를
 확인한다. 작업 디렉터리 삭제 intent를 먼저 저장하고 unlink·부모 디렉터리 fsync 후
-같은 DB transaction에서 작업 공간 정산과 cache 점유 반환을 확정한다. 삭제 뒤 DB 기록
+같은 DB transaction에서 테넌트 정산과 cache 점유 반환을 확정한다. 삭제 뒤 DB 기록
 실패는 원 intent로 재개한다. 삭제 intent 이전의 유실은 정리 성공으로 취급하지 않는다.
 job 정리는 재사용할 cache 내용까지 삭제하지 않으며 준비 단계의 다른 job이 점유를
 빼앗거나 해제할 수 없다.

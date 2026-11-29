@@ -66,7 +66,7 @@ func clusterAppRouteChanges(app string, current control.ClusterAppRouteView, nex
 		return append(out, deployment.Change{Key: name, Action: "create", Reason: "routes served by the ingress on " + next.Node})
 	}
 	if current.Ingress.Node != next.Node {
-		out = append(out, deployment.Change{Key: name, Action: "update", Reason: "ingress server " + current.Ingress.Node + " -> " + next.Node})
+		out = append(out, deployment.Change{Key: name, Action: "update", Reason: "ingress node " + current.Ingress.Node + " -> " + next.Node})
 	}
 	if !jsonEqual(current.Ingress.Listeners, next.Listeners) || !jsonEqual(current.Ingress.Runtime, next.Runtime) {
 		out = append(out, deployment.Change{Key: name + " listeners", Action: "update", Reason: "listeners or limits changed"})

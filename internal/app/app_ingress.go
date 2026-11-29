@@ -35,7 +35,7 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 		}
 	}
 	for _, key := range r.ingress.Keys() {
-		if !clusterAppIngressKey(key) {
+		if !ingressOwnedElsewhere(key) {
 			keys[key] = true
 		}
 	}
@@ -147,7 +147,9 @@ func ingressReplicaFacts(goal deployment.GoalCommand, execution deployment.Execu
 }
 
 func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.BackendSpec) (string, uint64, bool, error) {
-	if strings.HasPrefix(b.Task, deployment.ClusterAppPrefix) {
+	if strings.HasPrefix(b.Task, deployment.ClusterAppPrefix) || strings.HasPrefix(b.Task, registryIngressTask) {
+		// A remote registry owner is reached over sfc-system like a
+		// cluster app on another server.
 		return d.clusterAppDependency(ctx, b)
 	}
 	v, err := d.r.Engine().Read(ctx, false)

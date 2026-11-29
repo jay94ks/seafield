@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -116,6 +116,25 @@ func OpenOwner(path string, c *engine.Client, bridges Bridges) (*Owner, error) {
 	return &Owner{journal: j, driver: &driver{engine: c, bridges: bridges}}, nil
 }
 
+// SetDNS makes f run after a container is created and before every start
+// of it, with the app and the container ID. An error stops the start; the
+// next pass tries again (sfcd's f fails only when its context ends). Call
+// it before the first Set.
+func (o *Owner) SetDNS(f func(ctx context.Context, app, container string) error) {
+	o.driver.dns = f
+}
+
+// Running is the ID of app's container while the Engine runs it, the one
+// with this owner's cluster app label.
+func (o *Owner) Running(ctx context.Context, app string) (string, bool) {
+	got, err := o.driver.engine.API.ContainerInspect(ctx, ContainerName(app), client.ContainerInspectOptions{})
+	c := got.Container
+	if err != nil || c.Config == nil || c.State == nil || !c.State.Running || c.Config.Labels["org.sfc.cluster-app"] != app || c.ID == "" {
+		return "", false
+	}
+	return c.ID, true
+}
+
 // Close closes the journal. It leaves containers as they are; Shutdown
 // removes them first.
 func (o *Owner) Close() error { return o.journal.Close() }
@@ -133,8 +152,10 @@ func (o *Owner) Apps() []string {
 }
 
 // Set records what app should be (nil: no container) and moves the
-// container one journal step toward it. A step that waits (the Bridge is not
-// ready, an Engine call failed) returns its error; the next call goes on.
+// container toward it. A replacement removes the old container and creates
+// and starts the new one in the same call, and only after the new image is
+// on the Engine. A step that waits (the Bridge is not ready, an Engine call
+// failed) returns its error; the next call goes on.
 func (o *Owner) Set(ctx context.Context, app string, spec *ContainerSpec) error {
 	if _, known := Lookup(app); !known || spec != nil && (spec.App != app || spec.validate() != nil) {
 		return ErrContainer
@@ -163,6 +184,16 @@ func (o *Owner) Set(ctx context.Context, app string, spec *ContainerSpec) error 
 		}
 	}
 	if missing || want != current {
+		if spec != nil && r.State.Applied.Present {
+			// A replacement removes the old container before it creates the
+			// new one (one name, one address). Everything the new one needs
+			// is ready first (Z10): the caller pulled and checked the image
+			// and wrote its files; the image must still be there, or the old
+			// container keeps running.
+			if err = o.driver.imageReady(ctx, spec.Image); err != nil {
+				return err
+			}
+		}
 		if err = o.journal.Desired(key, want, 1); err != nil {
 			return err
 		}
@@ -220,12 +251,16 @@ func (o *Owner) revive(ctx context.Context, app string, now time.Time) error {
 	if !o.revives.due(app, now) {
 		return nil
 	}
+	if err = o.driver.beforeStart(ctx, app, got.Container.ID); err != nil {
+		o.revives.failed(app, now)
+		return err
+	}
 	if _, err = o.driver.engine.API.ContainerStart(ctx, got.Container.ID, client.ContainerStartOptions{}); err != nil {
 		o.revives.failed(app, now)
 		return fmt.Errorf("cluster app %s: start after %s: %w", app, reason, err)
 	}
 	n := o.revives.record(app, reason, now)
-	log.Printf("cluster app %s: container stopped (%s), started again (restart %d)", app, reason, n)
+	logsub.Infof(logsub.Web, "cluster app %s: container stopped (%s), started again (restart %d)", app, reason, n)
 	return nil
 }
 
@@ -373,6 +408,21 @@ var stopPolicy = engine.StopPolicy{GraceSeconds: engine.DefaultStopGrace, Signal
 type driver struct {
 	engine  *engine.Client
 	bridges Bridges
+	// dns, when set, gives the container its embedded DNS upstreams
+	// (engine purpose 39) before each start (SetDNS).
+	dns func(ctx context.Context, app, container string) error
+}
+
+// beforeStart sets the container's DNS upstreams, so its first lookup
+// already uses the cluster's list (devel/design/upstream-dns-levels.md).
+func (d *driver) beforeStart(ctx context.Context, app, container string) error {
+	if d.dns == nil {
+		return nil
+	}
+	if err := d.dns(ctx, app, container); err != nil {
+		return fmt.Errorf("cluster app %s: dns upstreams: %w", app, err)
+	}
+	return nil
 }
 
 func (d *driver) parameters(key string, target reconcile.Resource) (ContainerSpec, engine.Identity, error) {
@@ -412,14 +462,7 @@ func (d *driver) Execute(ctx context.Context, key string, op reconcile.Operation
 	}
 	// Nothing below has reached the Engine until ContainerCreate: a failure
 	// before it is positive evidence that this Apply did not happen.
-	image, err := d.engine.API.ImageInspect(ctx, s.Image)
-	switch {
-	case cerrdefs.IsNotFound(err):
-		err = errors.Join(ErrImageNotFound, err) // docker rmi; the caller loads it again
-	case err == nil && image.ID != s.Image:
-		err = ErrImageNotFound
-	}
-	if err == nil {
+	if err = d.imageReady(ctx, s.Image); err == nil {
 		err = d.create(ctx, s, id)
 		if err == nil || !errors.Is(err, errNotCreated) {
 			return d.Recover(ctx, key, op)
@@ -429,6 +472,19 @@ func (d *driver) Execute(ctx context.Context, key string, op reconcile.Operation
 		return reconcile.EffectUnknown, errors.Join(err, returnErr)
 	}
 	return reconcile.EffectNotApplied, err
+}
+
+// imageReady: the Engine holds exactly image (an image ID). A lost image
+// (docker rmi) is ErrImageNotFound; the caller loads it again.
+func (d *driver) imageReady(ctx context.Context, image string) error {
+	got, err := d.engine.API.ImageInspect(ctx, image)
+	switch {
+	case cerrdefs.IsNotFound(err):
+		return errors.Join(ErrImageNotFound, err)
+	case err == nil && got.ID != image:
+		return ErrImageNotFound
+	}
+	return err
 }
 
 // errNotCreated wraps a failure before ContainerCreate was sent.
@@ -493,6 +549,9 @@ func (d *driver) Recover(ctx context.Context, key string, op reconcile.Operation
 		return reconcile.EffectUnknown, ErrContainer
 	}
 	if st := got.Container.State; !st.Running && !st.Restarting {
+		if err = d.beforeStart(ctx, s.App, got.Container.ID); err != nil {
+			return reconcile.EffectUnknown, err
+		}
 		if _, err = d.engine.API.ContainerStart(ctx, got.Container.ID, client.ContainerStartOptions{}); err != nil {
 			return reconcile.EffectUnknown, err
 		}

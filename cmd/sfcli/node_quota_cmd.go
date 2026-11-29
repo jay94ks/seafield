@@ -16,7 +16,7 @@ import (
 func nodeQuotaCommandTree(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "quota",
-		Short: "Show or set what all tenants together may use on a server (system administrator)",
+		Short: "Show or set what all tenants together may use on a node (system administrator)",
 		Sub:   []*cli.Command{nodeQuotaShowCommand(g), nodeQuotaSetCommand(g)},
 	}
 }
@@ -36,7 +36,7 @@ func nodeQuotaShowCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "show",
 		Args:  "NODE",
-		Short: "Show a server's node-wide limit",
+		Short: "Show a node's node-wide limit",
 		Run: func(c *cli.Context, args []string) error {
 			node, err := nodeArg(args, "quota show")
 			if err != nil {
@@ -53,7 +53,7 @@ func nodeQuotaShowCommand(g *globals) *cli.Command {
 			}
 			v, ok := limits[node]
 			if !ok {
-				return fmt.Errorf("server %s has no node-wide limit; set one with: sfcli node quota set %s --cpu N --memory SIZE", node, node)
+				return fmt.Errorf("node %s has no node-wide limit; set one with: sfcli node quota set %s --cpu N --memory SIZE", node, node)
 			}
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows { return nodeLimitRows(v) })
 		},
@@ -81,7 +81,7 @@ func nodeLimitRows(v tenancy.NodeLimit) cli.Rows {
 	r.Add("ingress buffer", cli.Size(v.IngressBufferBytes))
 	r.Add("revision", v.Revision)
 	if v.Default {
-		r.Add("set by", "server default (no administrator limit)")
+		r.Add("set by", "node default (no administrator limit)")
 	}
 	return r
 }
@@ -96,14 +96,14 @@ func nodeQuotaSetCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "set",
 		Args:  "NODE --cpu N --memory SIZE [--swap SIZE] [limits]",
-		Short: "Set a server's node-wide limit (system administrator)",
+		Short: "Set a node's node-wide limit (system administrator)",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "change only if the limit is still at this `revision` (0: new)")
 			fs.Float64Var(&cpu, "cpu", 0, "CPU cores (decimals allowed)")
 			fs.Var(&memory, "memory", "memory (RAM) `size`, such as 16GiB")
 			fs.Var(&swap, "swap", "swap `size` workloads may use on top of --memory (default 0)")
-			fs.Uint64Var(&networks, "networks", 0, "managed networks on the server")
+			fs.Uint64Var(&networks, "networks", 0, "managed networks on the node")
 			fs.IntVar(&consumers, "consumers", 0, "containers that may join a managed network or DNS")
 			fs.IntVar(&packets, "packet-queue", 0, "packets queued per TUN network (0 with --packet-queue-bytes 0: none)")
 			fs.Var(&packetBytes, "packet-queue-bytes", "`size` queued per TUN network")

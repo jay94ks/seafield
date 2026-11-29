@@ -64,7 +64,7 @@ func TestInputPayloadsMatchInputChange(t *testing.T) {
 	}
 }
 
-var constants = map[string]string{"ImageBuildCachePruneAction": ImageBuildCachePruneAction, "RegistryPruneAction": RegistryPruneAction}
+var constants = map[string]string{"ImageBuildCachePruneAction": ImageBuildCachePruneAction, "RegistryPruneAction": RegistryPruneAction, "DNSUpstreamsAction": DNSUpstreamsAction}
 
 // The described fields are the JSON keys the payload type has.
 func TestInputActionsDescribePayloads(t *testing.T) {

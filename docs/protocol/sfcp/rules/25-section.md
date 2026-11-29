@@ -1,12 +1,12 @@
 ## 컨테이너 운영 조회 메시지
 
-User kind1의 `container-observe`는 현재 사용자 Read session·Tenant·Container Query로 논리 app/service/instance의 로그·top·stats를 요청한다. kind2는 Container Result와 현재 검증 index를 반환한다. schema/purpose/kind를 새 번호로 올리지 않으며 미지원 서버의 unsupported/필드 거부를 성공으로 바꾸지 않는다. 기존 session/challenge 서명·digest·유한 RPC/EOF를 유지한다.
+User kind1의 `container-observe`는 현재 사용자 Read session·Tenant·Container Query로 논리 app/service/instance의 로그·top·stats를 요청한다. kind2는 Container Result와 현재 검증 index를 반환한다. schema/purpose/kind를 새 번호로 올리지 않으며 미지원 노드의 unsupported/필드 거부를 성공으로 바꾸지 않는다. 기존 session/challenge 서명·digest·유한 RPC/EOF를 유지한다.
 
 node 간 owner 조회는 기존 member Management의 `container-observe`, 최신 quorum 확인은 `container-read-permit`이다. 전자는 원 native owner에서만 로컬 읽기를 실행하며 후자는 현재 사용자 권한/Task/Binding·owner와 source index를 검증한다. 사용자 요청과 node 내부 호출의 같은 이름이 서로의 입장 권한을 대체하지 않는다. 전체 메시지/출력 필드는 [컨테이너 운영 API](../../../reference/container-operations.md)를 따른다.
 
 ### 로그 지우기
 
-로그는 각 서버의 sfcd 로그 보관소에서 지운다(User `logs-clear`, [컨테이너 운영 API](../../../reference/container-operations.md)). Raft 명령이 아니며 컨테이너를 다시 만들지 않는다. 옛 재생성 경로(`app-log-clear-plan/status`, `clear-app-logs`, app-progress `recreate-continue`)는 없앴다.
+로그는 각 노드의 sfcd 로그 보관소에서 지운다(User `logs-clear`, [컨테이너 운영 API](../../../reference/container-operations.md)). Raft 명령이 아니며 컨테이너를 다시 만들지 않는다. 옛 재생성 경로(`app-log-clear-plan/status`, `clear-app-logs`, app-progress `recreate-continue`)는 없앴다.
 
 ### ContainerSession — purpose15
 
@@ -15,7 +15,7 @@ purpose15는 컨테이너 interactive exec·logs follow·top/stats watch용 sche
 | kind | 송신 주체 | TLV1 | TLV2 |
 |---|---|---|---|
 | 1 | 현재 사용자 | Envelope JSON. Body에 ContainerSessionRequest | SHA-256(Envelope JSON),32바이트 |
-| 2 | 서버 | ContainerSessionReply JSON | 요청의 Envelope digest |
+| 2 | 노드 | ContainerSessionReply JSON | 요청의 Envelope digest |
 | 3 | 설치 member relay | 원 사용자 proof·destination/challenge에 결합한 Relay Envelope | 해당 Envelope digest |
 | 5 | 사용자/owner | SessionRecord JSON | 원 서명된 SessionIntent.Digest,32바이트 |
 
@@ -62,7 +62,7 @@ User `tunnel-reconnect-plan`/`tunnel-reconnect-status`는 typed method로 `Param
 
 User typed method image-cache-plan/image-cache-status는 `Params:{Query:{Node,Images?,After}}` 또는 `Params:{Operation}`을 받고 계획 또는 상태를 `Data`로 반환한다. 원 실행은 기존 사용자 서명 prune-node-images action·현재 시스템 관리자/credential·root/epoch와 원 result를 사용한다. 노드 native-plan은 owner 로컬 조회, plan-permit/work는 현재 quorum 허가, report는 이미지별 원 진행이다. 해당 설치 owner 외에 native 접근을 부여하지 않으며 비인증 Docker/RPC 경로를 만들지 않는다. 필드/단위·서명 domain·불명 정산·예산은 [캐시 API](../../../reference/node-image-cache.md)를 따른다. schema/frame 번호는1이다.
 
-User kind1의 `app-cd-toggle-plan`은 Tenant와 CDToggle `{App,Action}`만 추가로 받는 인증된 조회다. CDTogglePlan의 현재 revision/root/epoch·Paused/WouldPause·ActiveOperation은 실행 예약이 아니다. Unix와 네트워크는 같은 [CD 조치 계약](../../../reference/cd-candidate-decisions.md#일시정지재개와-이전-버전)을 사용한다.
+User kind1의 `app-cd-toggle-plan`은 typed `Params:{Tenant,Toggle:{App,Action}}`만 받는 인증된 조회다. CDTogglePlan의 현재 revision/root/epoch·Paused/WouldPause·ActiveOperation은 실행 예약이 아니다. Unix와 네트워크는 같은 [CD 조치 계약](../../../reference/cd-candidate-decisions.md#일시정지재개와-이전-버전)을 사용한다.
 
 User kind1의 `initial-credential-stage`/`initial-credential-observe`/`initial-credential-profile`은 owner에 직접 연결하는 보호 사용자 요청이다. 기존 연결 challenge·Session·현재 ManageCluster·credential action 제한을 검사하고 member relay/redirect는 금지한다. 공개 owner fact만 정상 `submit/result/resume`의 issue-initial-credential action·Catalog CAS로 적용한다. token 원문은 첫 private stage 응답에만 있으며 소비자는 계정 Applied 확인 후 한 번 표시하고 지운다. [메시지·원 기록](../../../reference/initial-credentials.md)을 따른다.
 

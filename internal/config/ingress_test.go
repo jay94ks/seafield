@@ -12,7 +12,7 @@ import (
 func TestRealBoundaryIngressLocalConfig(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "node.yaml")
-	text := "version: 1\nnode:\n  id: a\n  state_dir: state\n  identity_dir: keys\n  listen: '127.0.0.1:40001'\nmodules:\n  network: {enabled: true}\n  workload: {enabled: false}\n  ingress: {enabled: true}\n"
+	text := "version: 1\nid: a\ndata: state\nlisten: '127.0.0.1:40001'\ningress: {enabled: true}\n"
 	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -21,10 +21,10 @@ func TestRealBoundaryIngressLocalConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	var local IngressLocal
-	if err = c.Modules["ingress"].Decode(&local); err != nil || !local.Enabled {
+	if err = c.Modules["ingress"].Decode(&local); err != nil || !local.Enabled || !c.Modules["network"].Enabled || c.Modules["workload"].Enabled {
 		t.Fatal(local, err)
 	}
-	for _, name := range []string{"state", "keys"} {
+	for _, name := range []string{"state"} {
 		if _, err = os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
 			t.Fatal("config check opened runtime resource", name, err)
 		}
@@ -36,11 +36,11 @@ func TestRealBoundaryIngressLocalConfig(t *testing.T) {
 	if _, err = LoadNode(path); err == nil {
 		t.Fatal("local certificate files accepted; certificates come from the cluster store")
 	}
-	bad := strings.Replace(text, "network: {enabled: true", "network: {enabled: false", 1)
-	if err = os.WriteFile(path, []byte(bad), 0600); err != nil {
+	old := strings.Replace(text, "ingress: {enabled: true}", "ingress: {enabled: true, gateways: {local: {enabled: true, allowed_sources: [10.0.0.0/8]}}}", 1)
+	if err = os.WriteFile(path, []byte(old), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = LoadNode(path); err == nil {
-		t.Fatal("ingress accepted without network")
+		t.Fatal("old gateways allowed_sources accepted; it is sources")
 	}
 }

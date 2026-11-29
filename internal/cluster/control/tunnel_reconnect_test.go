@@ -139,7 +139,7 @@ func TestTunnelReconnectRevocationCancelsOnlyUnsentAndPlanRequiresFreshAuthentic
 	if _, err := f.p.PlanTunnelReconnect(f.s, clipped, 2, q, []observability.Report{plan.Observation}); err == nil {
 		t.Fatal("tenant read gained repair")
 	}
-	if _, err := f.p.PlanTunnelReconnect(f.s, f.session, 200, q, []observability.Report{plan.Observation}); err == nil {
+	if _, err := f.p.PlanTunnelReconnect(f.s, f.session, 200+access.MaxClockSkewSeconds, q, []observability.Report{plan.Observation}); err == nil {
 		t.Fatal("stale down planned")
 	}
 	forged := plan.Observation
@@ -148,7 +148,7 @@ func TestTunnelReconnectRevocationCancelsOnlyUnsentAndPlanRequiresFreshAuthentic
 	if _, err := f.p.PlanTunnelReconnect(f.s, f.session, 2, q, []observability.Report{forged}); err == nil {
 		t.Fatal("forged down planned")
 	}
-	if !tunnelObservationFresh(2500, 2) || tunnelObservationFresh(3000, 2) {
+	if !tunnelObservationFresh(2500, 2) || tunnelObservationFresh(3000+access.MaxClockSkewSeconds*1000, 2) {
 		t.Fatal("mixed ms/sec freshness boundary")
 	}
 	managedDNSChange(t, f, "revoke-original", "reconnect-tunnel", 0, TunnelChange{Operation: "revoked-link", Plan: plan}, state.Applied)

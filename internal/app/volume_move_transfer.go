@@ -20,7 +20,7 @@ type moveTransferSelection struct {
 }
 
 func (r *Runtime) serveVolumeTransfers() error {
-	artifacts := r.backupArtifacts
+	artifacts := r.volume.backups
 	if artifacts == nil {
 		return nil
 	}
@@ -46,10 +46,10 @@ func (r *Runtime) serveVolumeTransfers() error {
 			return sfcp.VolumeSource{}, sfcp.ErrAdmission
 		}
 		owner, local := r.nativeOwner(job.Binding.Source.Key)
-		if !local || owner.backupArtifacts == nil {
+		if !local || owner.volume.backups == nil {
 			return sfcp.VolumeSource{}, sfcp.ErrAdmission
 		}
-		sourceArtifacts := owner.backupArtifacts
+		sourceArtifacts := owner.volume.backups
 		permit, err := owner.volumeMovePermit(ctx, job, "read")
 		if err != nil || permit.Reader == nil || permit.Move.Phase != volumes.Copying || permit.Move.Manifest == nil || permit.Move.Manifest.Artifact != q.Artifact || permit.Move.Manifest.Bytes != q.Bytes {
 			return sfcp.VolumeSource{}, sfcp.ErrAdmission

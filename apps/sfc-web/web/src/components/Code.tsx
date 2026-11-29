@@ -5,6 +5,7 @@ import YAML from 'yaml';
 import type { DiffLine } from '../api/types';
 import { compactDiff } from '../lib/diff';
 import { Badge } from './ui';
+import { tr } from '../i18n';
 
 export function CodeView({ text, lineNumbers = true }: { text: string; lineNumbers?: boolean }) {
   const lines = text.replace(/\n$/, '').split('\n');
@@ -23,9 +24,9 @@ export function CodeView({ text, lineNumbers = true }: { text: string; lineNumbe
 
 export function DiffView({ lines, compact = true }: { lines: DiffLine[]; compact?: boolean }) {
   const shown = compact ? compactDiff(lines) : lines;
-  if (!lines.some((l) => l.op !== ' ')) return <div className="note un small">바뀐 줄이 없습니다.</div>;
+  if (!lines.some((l) => l.op !== ' ')) return <div className="note un small">{tr('바뀐 줄이 없습니다.')}</div>;
   return (
-    <pre className="code diff" tabIndex={0} aria-label="변경 미리보기">
+    <pre className="code diff" tabIndex={0} aria-label={tr('변경 미리보기')}>
       {shown.map((l, i) => (
         <span key={i} className={l.op === '+' ? 'add' : l.op === '-' ? 'del' : l.op === '…' ? 'gap' : 'same'}>
           {l.op === '…' ? `  … ${l.text}` : `${l.op} ${l.text}`}
@@ -36,7 +37,7 @@ export function DiffView({ lines, compact = true }: { lines: DiffLine[]; compact
 }
 
 export function yamlCheck(text: string): { ok: true } | { ok: false; line?: number; message: string } {
-  if (!text.trim()) return { ok: false, message: '내용이 비어 있습니다.' };
+  if (!text.trim()) return { ok: false, message: tr('내용이 비어 있습니다.') };
   try {
     const doc = YAML.parseDocument(text);
     if (doc.errors.length) {
@@ -49,7 +50,7 @@ export function yamlCheck(text: string): { ok: true } | { ok: false; line?: numb
   }
 }
 
-/** app.yaml·partial cluster.yaml 편집. 문법만 즉시 확인하고, 계약 검사는 서버 plan이 한다. */
+/** app.yaml·partial cluster.yaml 편집. 문법만 즉시 확인하고, 계약 검사는 노드 plan이 한다. */
 export function YamlEditor({ value, onChange, name = 'app.yaml', readOnly = false }: { value: string; onChange?: (v: string) => void; name?: string; readOnly?: boolean }) {
   const check = useMemo(() => yamlCheck(value), [value]);
   const file = useRef<HTMLInputElement>(null);
@@ -58,12 +59,11 @@ export function YamlEditor({ value, onChange, name = 'app.yaml', readOnly = fals
       <div className="ed-head">
         <code>{name}</code>
         <span className="row">
-          {check.ok ? <Badge tone="ok">문법 OK</Badge> : <Badge tone="er">문법 오류</Badge>}
+          {check.ok ? <Badge tone="ok">{tr('문법 OK')}</Badge> : <Badge tone="er">{tr('문법 오류')}</Badge>}
           {!readOnly && (
             <>
               <button type="button" className="btn sm" onClick={() => file.current?.click()}>
-                파일 열기
-              </button>
+                {tr('파일 열기')}</button>
               <input
                 ref={file}
                 type="file"
@@ -99,7 +99,7 @@ export function YamlEditor({ value, onChange, name = 'app.yaml', readOnly = fals
       />
       {!check.ok && (
         <div className="ed-foot note wa" style={{ borderRadius: 0 }}>
-          {check.line ? `${check.line}번째 줄: ` : ''}
+          {check.line ? tr('{line}번째 줄: ', { line: check.line }) : ''}
           {check.message}
         </div>
       )}

@@ -3,6 +3,7 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"context"
@@ -49,23 +50,17 @@ func (c Client) WriteCertificate(ctx context.Context, target sfcp.Peer, session 
 	return *v, nil
 }
 func (c Client) QueryCertificates(ctx context.Context, target sfcp.Peer, session access.Session, q control.CertificateQuery) (control.CertificatePage, error) {
-	r, err := call(ctx, c, target, session, CertificatesMethod, q)
+	r, err := call(ctx, c, target, session, api.CertificatesMethod, q)
 	return r.Page, err
 }
 
-// CertificatesReply is the reply of the certificates method.
-type CertificatesReply struct {
-	Page         control.CertificatePage
-	RootRevision uint64
-}
-
-var CertificatesMethod = define(Method[control.CertificateQuery, CertificatesReply]{Name: "certificates"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q control.CertificateQuery) (CertificatesReply, string) {
+var _ = define(api.CertificatesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q control.CertificateQuery) (api.CertificatesReply, string) {
 	if len(q.After) > 512 {
-		return CertificatesReply{}, "denied"
+		return api.CertificatesReply{}, "denied"
 	}
 	page, err := s.Policy.CertificatePage(view.State, session, time.Now().Unix(), q)
 	if err != nil {
-		return CertificatesReply{}, "denied"
+		return api.CertificatesReply{}, "denied"
 	}
-	return CertificatesReply{Page: page, RootRevision: view.State.Object(control.CertificatesKey).Revision}, "ok"
+	return api.CertificatesReply{Page: page, RootRevision: view.State.Object(control.CertificatesKey).Revision}, "ok"
 })

@@ -76,6 +76,7 @@ type Manager struct {
 	certLoadMu              sync.Mutex
 	certificateSource       CertificateSource
 	certificateCache        map[string]certificateState
+	backendTrust            backendTrust
 	gatewayMu               sync.Mutex
 	gateways                map[string]*sharedGateway
 	hostPolicies            map[string]HostPolicy

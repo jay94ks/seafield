@@ -28,7 +28,7 @@ func TestShutdownAttemptIsNotRepeatedAfterPreparedRecoveryOrDBReopen(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkerObservationSizes: map[string]int{}}
+	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkers: checkerState{observationSizes: map[string]int{}}}
 	point, m, needed, err := r.loadShutdownCheck(d, point.Task, point.Program)
 	if err != nil || !needed {
 		t.Fatal(point, needed, err)

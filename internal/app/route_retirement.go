@@ -95,7 +95,7 @@ func (r *Runtime) newRouteRetirement(projection control.ResourceProjection, work
 	if record.NeverDispatched {
 		report.Dispatch = services.RouteDispatch{}
 	}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.RouteRetirementReportBytes(report))
+	report.Signature = r.sign(control.RouteRetirementReportBytes(report))
 	return &report, nil
 }
 
@@ -159,7 +159,7 @@ func (r *Runtime) rebaseRouteRetirementReport(work control.RouteWork, record *ro
 	}
 	report.Reporter = r.commandIdentity().Public
 	report.Epoch, report.RootRevision, report.ResourcesRevision = work.Epoch, work.AppsRevision, work.ResourcesRevision
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.RouteRetirementReportBytes(report))
+	report.Signature = r.sign(control.RouteRetirementReportBytes(report))
 	candidate := *record
 	candidate.Retirement, candidate.RetirementRejected = &report, false
 	if err := r.saveRouteOwner(candidate, work.Reference); err != nil {

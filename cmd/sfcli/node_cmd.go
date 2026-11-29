@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"strings"
 	"time"
@@ -15,14 +16,13 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // nodeCommand is `sfcli node`: the servers of the cluster.
 func nodeCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "node",
-		Short: "List and run the servers of the cluster",
+		Short: "List and run the nodes of the cluster",
 		Sub: []*cli.Command{
 			nodeListCommand(g),
 			nodeShowCommand(g),
@@ -48,6 +48,7 @@ func nodeCommand(g *globals) *cli.Command {
 			nodeImagesCommand(g),
 			nodeStorageCommandTree(g),
 			nodeQuotaCommandTree(g),
+			nodeRootCommandTree(g),
 		},
 	}
 }
@@ -98,7 +99,7 @@ func (d nodeDirectory) view(node string) (membership.NodeView, bool) {
 func readNodes(ctx context.Context, s *session) (nodeDirectory, error) {
 	var d nodeDirectory
 	after := ""
-	var first *userauth.MembersReply
+	var first *api.MembersReply
 	for {
 		reply, err := s.Client.MemberPage(ctx, s.Target, s.Stored.Session, after)
 		if err != nil {
@@ -156,12 +157,12 @@ func nodeListCommand(g *globals) *cli.Command {
 	var all bool
 	return &cli.Command{
 		Name:  "list",
-		Short: "List servers",
-		Long: `Lists the servers the current tenant may use. With --all, or when no
-tenant is set, a system administrator sees every server with its membership
+		Short: "List nodes",
+		Long: `Lists the nodes the current tenant may use. With --all, or when no
+tenant is set, a system administrator sees every node with its membership
 and lifecycle state.`,
 		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&all, "all", false, "every server in the cluster (system administrator); the default when no tenant is set")
+			fs.BoolVar(&all, "all", false, "every node in the cluster (system administrator); the default when no tenant is set")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 0 {
@@ -187,6 +188,11 @@ and lifecycle state.`,
 				nodes, err := nodeSummaries(ctx, s, tenant, "")
 				if err != nil {
 					return err
+				}
+				for _, n := range nodes {
+					if n.Admin != nil && n.Admin.Host != nil && len(n.Admin.Host.ForwardBlocks) > 0 {
+						fmt.Fprintf(c.Err, "warning: %s: another firewall can block container and TUN traffic (sfcli node firewall show %s)\n", n.Node, n.Node)
+					}
 				}
 				return cli.Print(c.Out, g.output.Format(), nodes, func() cli.Rows {
 					t := cli.Rows{Header: []string{"node", "state", "ready", "scheduling", "stale", "build"}}
@@ -235,7 +241,7 @@ func nodeSummaries(ctx context.Context, s *session, tenant, node string) ([]cont
 	out := []control.NodeSummaryView{}
 	after := ""
 	for pages := 0; pages < 256; pages++ {
-		page, err := s.Client.NodeSummary(ctx, s.Target, s.Stored.Session, userauth.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
+		page, err := s.Client.NodeSummary(ctx, s.Target, s.Stored.Session, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
 		if err != nil {
 			return nil, err
 		}
@@ -260,7 +266,7 @@ func nodeShowCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "show",
 		Args:  "NODE",
-		Short: "Show one server (system administrator)",
+		Short: "Show one node (system administrator)",
 		Run: func(c *cli.Context, args []string) error {
 			node, err := nodeArg(args, "show")
 			if err != nil {
@@ -299,10 +305,10 @@ func nodeDiagnosticsCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "diagnostics",
 		Args:  "NODE",
-		Short: "Save a diagnostics bundle (tar.gz, no secrets) of a server",
+		Short: "Save a diagnostics bundle (tar.gz, no secrets) of a node",
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "out", "", "write the bundle to this new `file` (default NODE-diagnostics.tar.gz)")
-			fs.DurationVar(&cpuProfile, "cpu-profile", 0, "also record a CPU profile of the server's sfcd for this `duration` (up to 20s; adds it to the request deadline)")
+			fs.DurationVar(&cpuProfile, "cpu-profile", 0, "also record a CPU profile of the node's sfcd for this `duration` (up to 20s; adds it to the request deadline)")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			node, err := nodeArg(args, "diagnostics")
@@ -349,10 +355,10 @@ func nodeDisksCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "disks",
 		Args:  "[NODE]",
-		Short: "Show the disks of servers",
-		Long:  "Shows the disks of the servers the tenant may use, with --all every disk (system administrator).",
+		Short: "Show the disks of nodes",
+		Long:  "Shows the disks of the nodes the tenant may use, with --all every disk (system administrator).",
 		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&all, "all", false, "every server, not only the tenant's (system administrator)")
+			fs.BoolVar(&all, "all", false, "every node, not only the tenant's (system administrator)")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			node := ""
@@ -381,7 +387,7 @@ func nodeDisksCommand(g *globals) *cli.Command {
 				if pages == 256 {
 					return errors.New("too many disk pages")
 				}
-				page, err := s.Client.NodeDisks(ctx, s.Target, s.Stored.Session, userauth.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
+				page, err := s.Client.NodeDisks(ctx, s.Target, s.Stored.Session, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
 				if err != nil {
 					return err
 				}
@@ -412,7 +418,7 @@ func nodeTenantsCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "tenants",
 		Args:  "NODE",
-		Short: "Show how much of a server each tenant uses (system administrator)",
+		Short: "Show how much of a node each tenant uses (system administrator)",
 		Run: func(c *cli.Context, args []string) error {
 			node, err := nodeArg(args, "tenants")
 			if err != nil {
@@ -431,7 +437,7 @@ func nodeTenantsCommand(g *globals) *cli.Command {
 				if pages == 256 {
 					return errors.New("too many usage pages")
 				}
-				page, err := s.Client.NodeTenantUsage(ctx, s.Target, s.Stored.Session, userauth.NodeTenantUsageQuery{Node: node, After: after})
+				page, err := s.Client.NodeTenantUsage(ctx, s.Target, s.Stored.Session, api.NodeTenantUsageQuery{Node: node, After: after})
 				if err != nil {
 					return err
 				}

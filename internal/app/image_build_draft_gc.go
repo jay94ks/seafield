@@ -29,8 +29,8 @@ func (r *Runtime) reconcileImageBuildDraftFiles(ctx context.Context, view cluste
 	if r.closed || r.ctx.Err() != nil || r.nodeRoots == nil || r.reports == nil {
 		return sfcp.ErrAdmission
 	}
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	view, err = r.currentView(ctx)
 	if err != nil || view.Local {
 		return errors.Join(sfcp.ErrAdmission, err)
@@ -44,7 +44,7 @@ func (r *Runtime) reconcileImageBuildDraftFiles(ctx context.Context, view cluste
 		return err
 	}
 	start := slices.IndexFunc(b.Contexts, func(c control.ImageBuildContextRecord) bool {
-		return c.Spec.Tenant+"/"+c.Spec.ID > r.imageBuildDraftAfter
+		return c.Spec.Tenant+"/"+c.Spec.ID > r.imageBuild.draftAfter
 	})
 	if start < 0 {
 		start = 0
@@ -53,7 +53,7 @@ func (r *Runtime) reconcileImageBuildDraftFiles(ctx context.Context, view cluste
 	var failed error
 	for offset := 0; offset < len(b.Contexts) && visited < 4; offset++ {
 		c := b.Contexts[(start+offset)%len(b.Contexts)]
-		r.imageBuildDraftAfter = c.Spec.Tenant + "/" + c.Spec.ID
+		r.imageBuild.draftAfter = c.Spec.Tenant + "/" + c.Spec.ID
 		if !ownedDraft(c) {
 			continue
 		}

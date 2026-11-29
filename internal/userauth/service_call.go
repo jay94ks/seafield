@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -16,38 +17,16 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-type ServiceCallInput struct {
-	Length int
-	Digest [32]byte
-}
-
-func (i ServiceCallInput) Valid() bool {
-	return i.Length >= 0 && i.Length <= servicecall.MaxBody && i.Digest != ([32]byte{})
-}
-
-// ServiceCallQuery is the header of one service call: the call without its
-// body, and the body's length and digest. The body follows as input frames
-// after "continue"; the reply's Data is the servicecall.Result.
-type ServiceCallQuery struct {
-	Tenant string
-	Call   servicecall.Request
-	Input  ServiceCallInput
-}
-
-func (q ServiceCallQuery) Valid() bool {
-	return q.Tenant != "" && q.Call.Valid() && q.Call.Body == nil && q.Input.Valid()
-}
-
-var ServiceCallMethod = defineRoute(Method[ServiceCallQuery, servicecall.Result]{Name: "service-call"}, false)
+var _ = defineRoute(api.ServiceCallMethod, false)
 
 // serviceCall is the request's decoded header when it is a typed service-call.
-func (r Request) serviceCall() (ServiceCallQuery, bool) {
+func (r Request) serviceCall() (api.ServiceCallQuery, bool) {
 	rule, typed, ok := r.typedMethod()
-	if !typed || !ok || r.Method != ServiceCallMethod.Name {
-		return ServiceCallQuery{}, false
+	if !typed || !ok || r.Method != api.ServiceCallMethod.Name {
+		return api.ServiceCallQuery{}, false
 	}
 	p, _ := rule.decode(r.Params)
-	q, is := p.(ServiceCallQuery)
+	q, is := p.(api.ServiceCallQuery)
 	return q, is
 }
 
@@ -71,11 +50,11 @@ func (c Client) CallService(ctx context.Context, peer sfcp.Peer, session access.
 	}
 	body := q.Body
 	q.Body = nil
-	params, err := json.Marshal(ServiceCallQuery{Tenant: tenant, Call: q, Input: ServiceCallInput{len(body), sha256.Sum256(body)}})
+	params, err := json.Marshal(api.ServiceCallQuery{Tenant: tenant, Call: q, Input: api.ServiceCallInput{Length: len(body), Digest: sha256.Sum256(body)}})
 	if err != nil {
 		return servicecall.Result{}, err
 	}
-	raw, err := requestBody(Request{Method: ServiceCallMethod.Name, Params: params})
+	raw, err := requestBody(Request{Method: api.ServiceCallMethod.Name, Params: params})
 	if err != nil {
 		return servicecall.Result{}, err
 	}

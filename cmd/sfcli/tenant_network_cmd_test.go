@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -20,7 +21,6 @@ import (
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/tenancy"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 const testNetwork = `version: 1
@@ -380,7 +380,7 @@ func TestTenantAndUserCommands(t *testing.T) {
 		t.Fatalf("%+v", rows)
 	}
 
-	var tenants []userauth.TenantView
+	var tenants []api.TenantView
 	f.json(&tenants, "tenant", "list")
 	var view tenantView
 	f.json(&view, "tenant", "show", "shop")

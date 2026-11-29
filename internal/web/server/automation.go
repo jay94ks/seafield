@@ -29,6 +29,10 @@ import (
 
 const (
 	automationKey = "automation-key"
+	// automationBorrowKey is the seed of the account's borrow key, which
+	// sfcd knows as a credential whose action list is only
+	// borrow-provider-key (provider_keys.go).
+	automationBorrowKey = "automation-borrow-key"
 	// ErrAutomationMissing is the run error when no automation account is
 	// set up.
 	ErrAutomationMissing = "automation-account-missing"
@@ -40,15 +44,20 @@ const (
 var usernameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 type automationView struct {
-	Configured  bool                   `json:"configured"`
-	SealReady   bool                   `json:"sealReady"`
-	Username    string                 `json:"username,omitempty"`
-	UserID      string                 `json:"userId,omitempty"`
-	PublicKey   string                 `json:"publicKey,omitempty"`
-	Fingerprint string                 `json:"fingerprint,omitempty"`
-	CreatedBy   string                 `json:"createdBy,omitempty"`
-	CreatedAt   string                 `json:"createdAt,omitempty"`
-	LastCheck   *store.AutomationCheck `json:"lastCheck,omitempty"`
+	Configured  bool   `json:"configured"`
+	SealReady   bool   `json:"sealReady"`
+	Username    string `json:"username,omitempty"`
+	UserID      string `json:"userId,omitempty"`
+	PublicKey   string `json:"publicKey,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// BorrowPublicKey is registered as a second credential with
+	// BorrowOperations as its action list (add-credential Operations).
+	BorrowPublicKey   string                 `json:"borrowPublicKey,omitempty"`
+	BorrowFingerprint string                 `json:"borrowFingerprint,omitempty"`
+	BorrowOperations  []string               `json:"borrowOperations,omitempty"`
+	CreatedBy         string                 `json:"createdBy,omitempty"`
+	CreatedAt         string                 `json:"createdAt,omitempty"`
+	LastCheck         *store.AutomationCheck `json:"lastCheck,omitempty"`
 }
 
 func keyFingerprint(pubHex string) string {
@@ -73,6 +82,9 @@ func (s *Server) automationView() automationView {
 		v.UserID = a.UserID
 		v.Configured, v.Username, v.PublicKey, v.Fingerprint = true, a.Username, a.PublicKey, keyFingerprint(a.PublicKey)
 		v.CreatedBy, v.CreatedAt, v.LastCheck = a.CreatedBy, rfc3339(a.CreatedAt), a.LastCheck
+		if a.BorrowPublicKey != "" {
+			v.BorrowPublicKey, v.BorrowFingerprint, v.BorrowOperations = a.BorrowPublicKey, keyFingerprint(a.BorrowPublicKey), borrowOperations()
+		}
 	}
 	return v
 }
@@ -86,10 +98,14 @@ func (s *Server) handleGetAutomation(w http.ResponseWriter, r *http.Request, ws 
 }
 
 // PUT /system/automation {username, rotate?} (system admin): name the
-// account and make its key pair. A new key is made the first time, when the
-// name changes, or with rotate; otherwise the key stays. The answer carries
-// the public key to register on the account with put-user. A replaced key
-// stays registered in sfcd until the administrator removes it.
+// account and make its two key pairs. New keys are made the first time,
+// when the name changes, or with rotate; otherwise the keys stay. The
+// answer carries the public keys to register on the account: publicKey as
+// an ordinary credential (put-user, add-credential), borrowPublicKey as a
+// credential whose action list is borrowOperations (add-credential
+// Operations ["borrow-provider-key"]) so the web can borrow DNS and ACME
+// keys (devel/design/provider-accounts.md §4). A replaced key stays
+// registered in sfcd until the administrator removes it.
 func (s *Server) handlePutAutomation(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
 		Username string `json:"username"`
@@ -110,26 +126,36 @@ func (s *Server) handlePutAutomation(w http.ResponseWriter, r *http.Request, ws 
 		return
 	}
 	before := s.automationRow()
+	keep := false
 	if before != nil && before.Username == req.Username && !req.Rotate {
-		if _, err := s.opt.Seal.Get(automationKey); err == nil {
+		_, err := s.opt.Seal.Get(automationKey)
+		keep = err == nil
+	}
+	if keep && before.BorrowPublicKey != "" {
+		if _, err := s.opt.Seal.Get(automationBorrowKey); err == nil {
 			writeJSON(w, http.StatusOK, s.automationView())
 			return
 		}
 	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	a := &store.Automation{Username: req.Username, CreatedByID: ws.user.ID, CreatedBy: ws.user.Username, CreatedAt: s.now()}
+	if keep {
+		// an older row without the borrow key: only that key is made
+		a = before
+	} else {
+		pub, err := s.sealNewKey(automationKey)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not make and seal the key")
+			return
+		}
+		a.PublicKey = hex.EncodeToString(pub)
+	}
+	borrow, err := s.sealNewKey(automationBorrowKey)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "key generation failed")
+		writeError(w, http.StatusInternalServerError, "internal", "could not make and seal the borrow key")
 		return
 	}
-	seed := priv.Seed()
-	err = s.opt.Seal.Put(automationKey, seed)
-	clear(seed)
-	clear(priv)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not seal the key")
-		return
-	}
-	a := &store.Automation{Username: req.Username, PublicKey: hex.EncodeToString(pub), CreatedByID: ws.user.ID, CreatedBy: ws.user.Username, CreatedAt: s.now()}
+	a.BorrowPublicKey = hex.EncodeToString(borrow)
+	s.providerKeys.drop()
 	if err := s.opt.Store.PutAutomation(a); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -138,7 +164,7 @@ func (s *Server) handlePutAutomation(w http.ResponseWriter, r *http.Request, ws 
 	if before != nil {
 		prev = map[string]any{"username": before.Username, "fingerprint": keyFingerprint(before.PublicKey)}
 	}
-	s.audit(ws, "", "automation", "key", req.Username, prev, map[string]any{"username": a.Username, "fingerprint": keyFingerprint(a.PublicKey)})
+	s.audit(ws, "", "automation", "key", req.Username, prev, map[string]any{"username": a.Username, "fingerprint": keyFingerprint(a.PublicKey), "borrowFingerprint": keyFingerprint(a.BorrowPublicKey)})
 	writeJSON(w, http.StatusOK, s.automationView())
 }
 
@@ -154,10 +180,13 @@ func (s *Server) handleDeleteAutomation(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := s.opt.Seal.Delete(automationKey); err != nil && !errors.Is(err, seal.ErrNotFound) {
-		writeError(w, http.StatusInternalServerError, "internal", "could not remove the sealed key")
-		return
+	for _, k := range []string{automationKey, automationBorrowKey} {
+		if err := s.opt.Seal.Delete(k); err != nil && !errors.Is(err, seal.ErrNotFound) {
+			writeError(w, http.StatusInternalServerError, "internal", "could not remove the sealed key")
+			return
+		}
 	}
+	s.providerKeys.drop()
 	if err := s.opt.Store.PutAutomation(nil); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -239,7 +268,27 @@ func (s *Server) automationLoginOnce(ctx context.Context) (*webSession, error) {
 	if a == nil {
 		return nil, errAutomationMissing
 	}
-	seed, err := s.opt.Seal.Get(automationKey)
+	return s.keyLogin(ctx, a.Username, automationKey, a.PublicKey, "automation")
+}
+
+// sealNewKey makes an Ed25519 key pair, seals its seed as name and returns
+// the public half.
+func (s *Server) sealNewKey(name string) (ed25519.PublicKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	seed := priv.Seed()
+	err = s.opt.Seal.Put(name, seed)
+	clear(seed)
+	clear(priv)
+	return pub, err
+}
+
+// keyLogin logs in as username with the sealed seed sealName, whose public
+// half must be pubHex.
+func (s *Server) keyLogin(ctx context.Context, username, sealName, pubHex, method string) (*webSession, error) {
+	seed, err := s.opt.Seal.Get(sealName)
 	if errors.Is(err, seal.ErrNotFound) {
 		return nil, errAutomationMissing
 	}
@@ -254,14 +303,14 @@ func (s *Server) automationLoginOnce(ctx context.Context) (*webSession, error) {
 	defer clear(priv)
 	var pub [32]byte
 	copy(pub[:], priv.Public().(ed25519.PublicKey))
-	if hex.EncodeToString(pub[:]) != a.PublicKey {
+	if hex.EncodeToString(pub[:]) != pubHex {
 		return nil, errors.New("automation key does not match the recorded public key")
 	}
 	conn, err := s.opt.Client.Dial(ctx)
 	if err != nil {
 		return nil, err
 	}
-	t, err := conn.Challenge(ctx, a.Username, pub)
+	t, err := conn.Challenge(ctx, username, pub)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -282,5 +331,5 @@ func (s *Server) automationLoginOnce(ctx context.Context) (*webSession, error) {
 	if u.ID == "" {
 		u.ID = sess.User
 	}
-	return &webSession{method: "automation", user: u, expiresAt: time.Unix(sess.ExpiresAt, 0), conn: conn}, nil
+	return &webSession{method: method, user: u, expiresAt: time.Unix(sess.ExpiresAt, 0), conn: conn}, nil
 }

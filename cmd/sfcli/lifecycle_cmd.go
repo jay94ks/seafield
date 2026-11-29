@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cli"
@@ -18,15 +19,15 @@ import (
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
-// sfcli lifecycle: a tenant's named lifecycle scripts (Go checks that app
-// containers run) and the tenant policy for building and running them.
+// sfcli lifecycle: a tenant's named lifecycle scripts (JavaScript checks
+// that app containers run) and the tenant policy for running them.
 // Usage: docs/cli/lifecycle.md.
 
 func lifecycleCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "lifecycle",
 		Short: "Manage lifecycle scripts and their tenant policy",
-		Long: `Lifecycle scripts are Go programs an app's services refer to by name
+		Long: `Lifecycle scripts are JavaScript modules an app's services refer to by name
 (x-sfc lifecycle in app.yaml). Each 'script put' stores a new revision;
 apps keep the revision they were deployed with.`,
 		Sub: []*cli.Command{
@@ -59,7 +60,7 @@ func lifecycleCatalog(c *cli.Context, g *globals, s *session, tenant string) ([]
 	var root, revision uint64
 	for range 8192 {
 		ctx, cancel := g.Deadline(c)
-		reply, err := s.Client.Lifecycles(ctx, s.Target, s.Stored.Session, userauth.LifecyclesQuery{Tenant: tenant, After: after})
+		reply, err := s.Client.Lifecycles(ctx, s.Target, s.Stored.Session, api.LifecyclesQuery{Tenant: tenant, After: after})
 		cancel()
 		if err != nil {
 			return nil, 0, err
@@ -130,9 +131,9 @@ func lifecycleScriptListCommand(g *globals) *cli.Command {
 			}
 			scripts := lifecycleScripts(rows, "")
 			return cli.Print(c.Out, g.output.Format(), scripts, func() cli.Rows {
-				t := cli.Rows{Header: []string{"name", "revision", "state", "size", "modules", "digest"}}
+				t := cli.Rows{Header: []string{"name", "revision", "state", "size", "digest"}}
 				for _, r := range scripts {
-					t.Add(r.Name, r.SourceRevision, scriptState(r), r.Source.Length, len(r.Source.Modules), hex.EncodeToString(r.Source.Digest[:6]))
+					t.Add(r.Name, r.SourceRevision, scriptState(r), r.Source.Length, hex.EncodeToString(r.Source.Digest[:6]))
 				}
 				return t
 			})
@@ -173,7 +174,7 @@ func lifecycleScriptShowCommand(g *globals) *cli.Command {
 		Short: "Show a script revision",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Uint64Var(&revision, "revision", 0, "this `revision` (default: the newest active one)")
-			fs.BoolVar(&source, "source", false, "print the Go source")
+			fs.BoolVar(&source, "source", false, "print the JavaScript source")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			name, err := scriptNameArg(args, "show")
@@ -209,77 +210,26 @@ func lifecycleScriptShowCommand(g *globals) *cli.Command {
 				return cli.Print(c.Out, g.output.Format(), r, nil)
 			}
 			fmt.Fprintf(c.Out, "Name:     %s\nRevision: %d\nState:    %s\nSize:     %d bytes\nDigest:   %s\n", r.Name, r.SourceRevision, scriptState(r), r.Source.Length, hex.EncodeToString(r.Source.Digest[:]))
-			for _, m := range r.Source.Modules {
-				fmt.Fprintf(c.Out, "Module:   %s %s\n", m.Path, m.Version)
-			}
 			return nil
 		}),
 	}
 }
 
-// moduleLock is one entry of modules.yaml, the exact modules a script may
-// import: path, version, sha256 of the module ZIP and its size in bytes.
-type moduleLock struct {
-	Path    string `yaml:"path"`
-	Version string `yaml:"version"`
-	SHA256  string `yaml:"sha256"`
-	Size    uint64 `yaml:"size"`
-}
-
-func readModuleLock(c *cli.Context, path string) ([]checker.ModulePin, error) {
-	var locks []moduleLock
-	if err := decodeYAMLFile(c, path, 24<<10, &locks); err != nil {
-		return nil, err
-	}
-	pins := []checker.ModulePin{}
-	for _, l := range locks {
-		raw, err := hex.DecodeString(l.SHA256)
-		if err != nil || len(raw) != 32 {
-			return nil, fmt.Errorf("%s: module %s needs sha256 as 64 hex characters", path, l.Path)
-		}
-		p := checker.ModulePin{Path: l.Path, Version: l.Version, Length: l.Size}
-		copy(p.Digest[:], raw)
-		pins = append(pins, p)
-	}
-	return pins, nil
-}
-
-// moduleFiles is the repeated --module PATH=FILE.zip option.
-type moduleFiles map[string]string
-
-func (m moduleFiles) String() string { return "" }
-func (m moduleFiles) Set(v string) error {
-	path, file, ok := strings.Cut(v, "=")
-	if !ok || path == "" || file == "" {
-		return errors.New("use --module PATH=FILE.zip")
-	}
-	if _, dup := m[path]; dup {
-		return fmt.Errorf("module %s given twice", path)
-	}
-	m[path] = file
-	return nil
-}
-
 func lifecycleScriptPutCommand(g *globals) *cli.Command {
-	var file, lock string
-	modules := moduleFiles{}
+	var file string
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	return &cli.Command{
 		Name:  "put",
 		Args:  "NAME",
 		Short: "Upload a new revision of a script",
-		Long: `Uploads FILE.go as the next revision of script NAME. A server checks and
-compiles it first; errors are printed with line and column. Modules the
-script imports are listed in modules.yaml:
-  - {path: example.com/lib, version: v1.2.0, sha256: <64 hex>, size: 12345}
-and their ZIPs given with --module PATH=FILE.zip (once per server cache;
-a module already stored is not sent again). If the command is cut off, run
-it again with the same --id, or 'sfcli op resume ID'.`,
+		Long: `Uploads FILE.js as the next revision of script NAME. A server checks its
+JavaScript syntax first without running it; errors are printed with line and
+column. The script is one ES module whose default export is the check
+function; imports are not accepted yet. If the command is cut off, run it
+again with the same --id, or 'sfcli op resume ID'.`,
 		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&file, "f", "", "the script's Go source `file`")
-			fs.StringVar(&lock, "modules", "", "modules.yaml `file` listing the modules it imports")
-			fs.Var(modules, "module", "`PATH=FILE.zip` of a listed module (repeat)")
+			fs.StringVar(&file, "f", "", "the script's JavaScript `file`")
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "only if the script record is still at this `revision`")
 		},
@@ -289,7 +239,7 @@ it again with the same --id, or 'sfcli op resume ID'.`,
 				return err
 			}
 			if file == "" {
-				return cli.Usagef("put needs -f FILE.go")
+				return cli.Usagef("put needs -f FILE.js")
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
@@ -304,13 +254,8 @@ it again with the same --id, or 'sfcli op resume ID'.`,
 				}
 				defer clear(data)
 				d := checker.SourceDescriptor{Tenant: tenant, Digest: sha256.Sum256(data), Length: uint64(len(data)), SDK: 1}
-				if lock != "" {
-					if d.Modules, err = readModuleLock(c, lock); err != nil {
-						return err
-					}
-				}
 				if d.Validate() != nil {
-					return errors.New("the script or its module list is not valid (size, module count or versions)")
+					return errors.New("the script is not valid (empty or too large)")
 				}
 				rows, _, err := lifecycleCatalog(c, g, s, tenant)
 				if err != nil {
@@ -333,7 +278,7 @@ it again with the same --id, or 'sfcli op resume ID'.`,
 			} else if intent.Name != name || intent.Tenant != tenant {
 				return fmt.Errorf("--id %s uploads script %s/%s, not %s/%s", opID, intent.Tenant, intent.Name, tenant, name)
 			}
-			result, err := lifecyclePut(c, g, s, intent, modules)
+			result, err := lifecyclePut(c, g, s, intent)
 			if err != nil {
 				return err
 			}
@@ -343,10 +288,9 @@ it again with the same --id, or 'sfcli op resume ID'.`,
 }
 
 // lifecyclePut continues a script upload from its saved intent: the source
-// is stored and checked on its provider, the name is registered, then the
-// given module ZIPs are stored. Each step that already finished is not sent
+// is stored and checked on its provider, then the name is registered. Each step that already finished is not sent
 // again; a step whose outcome is unknown is asked for first.
-func lifecyclePut(c *cli.Context, g *globals, s *session, intent userauth.CheckerScriptIntent, modules moduleFiles) (*state.Result, error) {
+func lifecyclePut(c *cli.Context, g *globals, s *session, intent userauth.CheckerScriptIntent) (*state.Result, error) {
 	ctx, cancel := g.Deadline(c)
 	next, status, err := advanceCheckerSource(ctx, s.Client, s.Stored.Session, s.Home, intent, true, true)
 	cancel()
@@ -355,64 +299,11 @@ func lifecyclePut(c *cli.Context, g *globals, s *session, intent userauth.Checke
 	}
 	intent = next
 	result, err := g.send(c, s, change{Kind: "lifecycle-script", Summary: "lifecycle script put " + intent.Name, ID: intent.ID, Action: "put-lifecycle-script", Expected: intent.Expected, Payload: control.LifecycleScriptPut{Tenant: intent.Tenant, Name: intent.Name, Source: *intent.Fact}})
-	if err != nil {
-		return result, err
-	}
-	for path, file := range modules {
-		if err := lifecycleModule(c, g, s, &intent, path, file); err != nil {
-			return result, fmt.Errorf("the script is registered, but module %s was not stored: %w; run the same command with --id %s to retry", path, err, intent.ID)
-		}
-	}
-	return result, nil
-}
-
-// lifecycleModule stores one module ZIP on the script's provider unless the
-// provider already has it.
-func lifecycleModule(c *cli.Context, g *globals, s *session, intent *userauth.CheckerScriptIntent, path, file string) error {
-	pin, ok := userauth.CheckerModulePin(*intent, path)
-	if !ok {
-		return fmt.Errorf("%s is not in the script's modules.yaml", path)
-	}
-	progress := intent.ModuleProgress[pin.Path]
-	if progress.Fact != nil {
-		return nil
-	}
-	provider, err := userauth.CheckerProviderPeer(s.Client, intent.Provider)
-	if err != nil {
-		return err
-	}
-	client := s.Client.WithCheckerUpload(*intent)
-	ctx, cancel := g.Deadline(c)
-	defer cancel()
-	fact, err := client.RecoverCheckerModule(ctx, provider, s.Stored.Session, intent.Descriptor, pin)
-	if err != nil {
-		if !positiveSourceMissing(err) {
-			return err
-		}
-		data, err := readInputFile(c, file, checker.MaxModuleBytes)
-		if err != nil {
-			return err
-		}
-		defer clear(data)
-		if uint64(len(data)) != pin.Length || sha256.Sum256(data) != pin.Digest {
-			return fmt.Errorf("%s does not match the size and sha256 in modules.yaml", file)
-		}
-		progress.Sequence++
-		if *intent, err = userauth.ReplaceCheckerModule(s.Home, s.Client, s.Stored.Session, *intent, pin.Path, progress); err != nil {
-			return err
-		}
-		if fact, err = client.StageCheckerModule(ctx, provider, s.Stored.Session, intent.Descriptor, checker.ModuleArchive{Pin: pin, ZIP: data}); err != nil {
-			return err
-		}
-	}
-	progress.Fact = &fact
-	*intent, err = userauth.ReplaceCheckerModule(s.Home, s.Client, s.Stored.Session, *intent, pin.Path, progress)
-	return err
+	return result, err
 }
 
 // lifecycleScriptHandler settles a script upload: resume continues the
-// source and registration steps (modules need their files: run the put
-// again with the same --id).
+// source and registration steps.
 func lifecycleScriptHandler(g *globals) cli.Handler {
 	registered := changeHandler(g, nil, false)
 	return cli.Handler{
@@ -432,7 +323,7 @@ func lifecycleScriptHandler(g *globals) cli.Handler {
 			if err != nil {
 				return "", "", err
 			}
-			result, err := lifecyclePut(c, g, s, intent, nil)
+			result, err := lifecyclePut(c, g, s, intent)
 			if result == nil {
 				return "", "", err
 			}
@@ -564,19 +455,18 @@ func lifecyclePolicySetCommand(g *globals) *cli.Command {
 }
 
 func lifecycleCheckCommand(g *globals) *cli.Command {
-	var lock, node string
+	var node string
 	return &cli.Command{
 		Name:  "check",
-		Args:  "FILE.go",
-		Short: "Check that a script compiles, without uploading it as a revision",
-		Long:  "A server checks and type-checks FILE.go with the tenant's policy and prints errors with line and column. Nothing is registered.",
+		Args:  "FILE.js",
+		Short: "Check a script's syntax, without uploading it as a revision",
+		Long:  "A server checks FILE.js with the tenant's policy, without running it, and prints errors with line and column. Nothing is registered.",
 		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&lock, "modules", "", "modules.yaml `file` listing the modules it imports")
 			fs.StringVar(&node, "node", "", "check on this `node` (default: the one you are connected to)")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 1 {
-				return cli.Usagef("check needs one Go file")
+				return cli.Usagef("check needs one JavaScript file")
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
@@ -588,13 +478,8 @@ func lifecycleCheckCommand(g *globals) *cli.Command {
 			}
 			defer clear(data)
 			d := checker.SourceDescriptor{Tenant: tenant, Digest: sha256.Sum256(data), Length: uint64(len(data)), SDK: 1}
-			if lock != "" {
-				if d.Modules, err = readModuleLock(c, lock); err != nil {
-					return err
-				}
-			}
 			if d.Validate() != nil {
-				return errors.New("the script or its module list is not valid (size, module count or versions)")
+				return errors.New("the script is not valid (empty or too large)")
 			}
 			var upload [32]byte
 			if _, err := rand.Read(upload[:]); err != nil {

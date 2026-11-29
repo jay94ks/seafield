@@ -5,11 +5,11 @@ package sfc
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -56,8 +56,8 @@ func (w *world) fillVolumeSources() {
 }
 
 // volumeRows: one sfcd page of the volumes book (8 a page, Key order).
-func volumeRows[T any](w *world, items []T, key func(T) string, tenant func(T) string, want, after string) userauth.VolumeRows[T] {
-	out := userauth.VolumeRows[T]{Items: []T{}, Revision: w.root, RootRevision: w.root, ModuleEpoch: max(w.ledgerEpoch, 1)}
+func volumeRows[T any](w *world, items []T, key func(T) string, tenant func(T) string, want, after string) api.VolumeRows[T] {
+	out := api.VolumeRows[T]{Items: []T{}, Revision: w.root, RootRevision: w.root, ModuleEpoch: max(w.ledgerEpoch, 1)}
 	sorted := slices.Clone(items)
 	slices.SortFunc(sorted, func(a, b T) int { return strings.Compare(key(a), key(b)) })
 	for _, it := range sorted {
@@ -73,46 +73,46 @@ func volumeRows[T any](w *world, items []T, key func(T) string, tenant func(T) s
 	return out
 }
 
-func (c *fakeConn) VolumeBackups(ctx context.Context, tenant, after string) (userauth.VolumeBackupsPage, error) {
+func (c *fakeConn) VolumeBackups(ctx context.Context, tenant, after string) (api.VolumeBackupsPage, error) {
 	if err := c.tenantRead(ctx, "volume-backups", tenant, after); err != nil {
-		return userauth.VolumeBackupsPage{}, err
+		return api.VolumeBackupsPage{}, err
 	}
 	defer c.unlock()
 	return volumeRows(c.f.w, c.f.w.backups, func(b control.VolumeBackupView) string { return b.Key },
 		func(b control.VolumeBackupView) string { return b.Scope.Tenant }, tenant, after), nil
 }
 
-func (c *fakeConn) VolumeRestores(ctx context.Context, tenant, after string) (userauth.VolumeRestoresPage, error) {
+func (c *fakeConn) VolumeRestores(ctx context.Context, tenant, after string) (api.VolumeRestoresPage, error) {
 	if err := c.tenantRead(ctx, "volume-restores", tenant, after); err != nil {
-		return userauth.VolumeRestoresPage{}, err
+		return api.VolumeRestoresPage{}, err
 	}
 	defer c.unlock()
 	return volumeRows(c.f.w, c.f.w.restores, func(r control.VolumeRestoreView) string { return r.Key },
 		func(r control.VolumeRestoreView) string { return r.Target.Tenant }, tenant, after), nil
 }
 
-func (c *fakeConn) VolumeBackupSource(ctx context.Context, tenant string, q control.VolumeSelector) (userauth.VolumeBackupSourceReply, error) {
+func (c *fakeConn) VolumeBackupSource(ctx context.Context, tenant string, q control.VolumeSelector) (api.VolumeBackupSourceReply, error) {
 	const m = "volume-backup-source"
 	user, err := c.lockSession(ctx, m)
 	if err != nil {
-		return userauth.VolumeBackupSourceReply{}, err
+		return api.VolumeBackupSourceReply{}, err
 	}
 	defer c.unlock()
 	w := c.f.w
 	if !w.canManage(user, tenant) {
-		return userauth.VolumeBackupSourceReply{}, fail(m, CodeDenied, "")
+		return api.VolumeBackupSourceReply{}, fail(m, CodeDenied, "")
 	}
 	if !q.Valid() {
-		return userauth.VolumeBackupSourceReply{}, fail(m, CodeInvalid, "app and volume")
+		return api.VolumeBackupSourceReply{}, fail(m, CodeInvalid, "app and volume")
 	}
 	for _, v := range w.volumes {
 		if v.Tenant == tenant && v.App == q.App && v.Name == q.ID {
-			return userauth.VolumeBackupSourceReply{VolumeRevision: v.Revision, ModuleEpoch: max(w.ledgerEpoch, 1), RootRevision: w.root, Index: w.root,
+			return api.VolumeBackupSourceReply{VolumeRevision: v.Revision, ModuleEpoch: max(w.ledgerEpoch, 1), RootRevision: w.root, Index: w.root,
 				Source: control.VolumeBackupSource{Schema: 1, Scope: v.Scope, Node: v.Node, Owner: fakeNodeKey(v.Node), NativeBinding: v.NativeBinding,
 					Compatibility: fakeDigest("compat", v.Key)}}, nil
 		}
 	}
-	return userauth.VolumeBackupSourceReply{}, fail(m, CodeMissing, "")
+	return api.VolumeBackupSourceReply{}, fail(m, CodeMissing, "")
 }
 
 func (w *world) volumeByScope(s volumes.Scope) int {

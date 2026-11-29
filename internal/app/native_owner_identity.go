@@ -58,7 +58,7 @@ func (r *Runtime) openHistoricalOwners(effective, original config.Node, record b
 		}
 		owner := &Runtime{parentRuntime: r, Identity: ownerIdentity, controlIdentity: r.Identity, historicalOwner: true, Mesh: r.Mesh, engine: r.Engine(), policy: r.policy, controlPolicy: r.controlPolicy, owner: desired.Owner(r.controlPolicy.Cluster, key), networkEnabled: r.networkEnabled, installation: r.installation, credentials: r.credentials, gitFetcher: r.gitFetcher, gitCredentials: r.gitCredentials, vaultBackends: r.vaultBackends, builtinValues: r.builtinValues, vaultApprovalBudget: r.vaultApprovalBudget}
 		owner.ctx, owner.cancel = context.WithCancel(r.ctx)
-		owner.checkerSourceBudget = r.checkerSourceBudget
+		owner.checkers.sourceBudget = r.checkers.sourceBudget
 		c := effective
 		c.Node.IdentityDir = path
 		c.Node.StateDir = bootstrap.NativeOwnerPath(original, record, key)

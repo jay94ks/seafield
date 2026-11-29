@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -72,7 +73,7 @@ func TestServiceCallActualUserWireBoundsDigestEOFAndProbe(t *testing.T) {
 							return e
 						}
 						q, e := schema.Decode[Request](envelope.Body)
-						if e != nil || !q.validMethodFields() || !q.validQuerySelectors() {
+						if e != nil || !q.validShape() || !q.validQuerySelectors() {
 							return sfcp.ErrFrame
 						}
 						if _, e = binding.binding(conn, frame.Kind, envelope); e != nil {
@@ -81,7 +82,7 @@ func TestServiceCallActualUserWireBoundsDigestEOFAndProbe(t *testing.T) {
 						digest := sha256.Sum256(frame.Fields[0].Value)
 						if mode == "probe" || mode == "probe-redirect" {
 							probeRequests.Add(1)
-							if _, ok := paramsOf(q, CDProbeMethod); !ok {
+							if _, ok := paramsOf(q, api.CDProbeMethod); !ok {
 								return sfcp.ErrFrame
 							}
 							if e = streamEOF(stream); e != nil {
@@ -158,7 +159,7 @@ func TestServiceCallActualUserWireBoundsDigestEOFAndProbe(t *testing.T) {
 					if mode == "corrupt" || mode == "short" || mode == "extra" {
 						body := q.Body
 						q.Body = nil
-						input := ServiceCallInput{Length: len(body), Digest: sha256.Sum256(body)}
+						input := api.ServiceCallInput{Length: len(body), Digest: sha256.Sum256(body)}
 						switch mode {
 						case "corrupt":
 							input.Digest[0] ^= 1
@@ -208,16 +209,16 @@ func TestServiceCallActualUserWireBoundsDigestEOFAndProbe(t *testing.T) {
 func TestServiceCallRelayBindsExactTaskAndReadShapes(t *testing.T) {
 	_, c, session, node := journalFixture(t)
 	q := servicecall.Request{App: "shop", Service: "api", Port: 8080, Path: "/", Method: "POST"}
-	input := ServiceCallInput{Digest: sha256.Sum256(nil)}
+	input := api.ServiceCallInput{Digest: sha256.Sum256(nil)}
 	request := callRequest(q, input)
 	request.Schema = 1
-	if !request.validMethodFields() || !request.validQuerySelectors() {
+	if !request.validShape() || !request.validQuerySelectors() {
 		t.Fatal("valid request")
 	}
-	for _, change := range []func(*Request){func(r *Request) { r.After = "cursor" }, func(r *Request) { r.Node = "node" }, func(r *Request) { r.Tenant = "tenant" }, func(r *Request) { r.Method = "catalog" }} {
+	for _, change := range []func(*Request){func(r *Request) { r.Method = "catalog" }} {
 		bad := request
 		change(&bad)
-		if bad.validMethodFields() && bad.validQuerySelectors() {
+		if bad.validShape() && bad.validQuerySelectors() {
 			t.Fatal("cross-method selector accepted")
 		}
 	}
@@ -243,7 +244,7 @@ func TestServiceCallRelayBindsExactTaskAndReadShapes(t *testing.T) {
 // other feature after merging the RQ7 and RQ8 authenticated request shapes.
 func TestServiceCallAndRQ7ReadSelectorsRemainDisjoint(t *testing.T) {
 	call := servicecall.Request{App: "shop", Service: "api", Port: 8080, Path: "/", Method: "POST"}
-	input := ServiceCallInput{Digest: sha256.Sum256(nil)}
+	input := api.ServiceCallInput{Digest: sha256.Sum256(nil)}
 	probe := deployment.GitProbeRequest{App: "shop", Repository: "https://git.example/repo.git", Branch: "main", Path: "app.yaml"}
 	requests := []Request{
 		callRequest(call, input),
@@ -251,14 +252,13 @@ func TestServiceCallAndRQ7ReadSelectorsRemainDisjoint(t *testing.T) {
 	}
 	for _, original := range requests {
 		t.Run(original.Method, func(t *testing.T) {
-			if !original.validMethodFields() || !original.validQuerySelectors() {
+			if !original.validShape() || !original.validQuerySelectors() {
 				t.Fatal("valid merged feature rejected")
 			}
 			changes := []func(*Request){
 				func(r *Request) { r.Params = callRequest(call, input).Params },
 				func(r *Request) { r.Params = probeRequest(probe).Params },
 				func(r *Request) { r.Params = json.RawMessage("{}") },
-				func(r *Request) { r.Tenant = "tenant" },
 			}
 			for i, change := range changes {
 				if i == 0 && original.Method == "service-call" || i == 1 && original.Method == "cd-probe" {
@@ -266,7 +266,7 @@ func TestServiceCallAndRQ7ReadSelectorsRemainDisjoint(t *testing.T) {
 				}
 				bad := original
 				change(&bad)
-				if bad.validMethodFields() || bad.validQuerySelectors() {
+				if bad.validShape() || bad.validQuerySelectors() {
 					t.Fatal("mixed feature bypassed request gate", i)
 				}
 			}
@@ -277,24 +277,21 @@ func TestServiceCallAndRQ7ReadSelectorsRemainDisjoint(t *testing.T) {
 func TestRQ8QueryAdmissionPreservesRQ7ReadMethods(t *testing.T) {
 	_, client, session, _ := journalFixture(t)
 	// No transport is installed. The typed probe must reach the existing
-	// transport admission boundary; the generic query no longer carries it.
+	// transport admission boundary.
 	probe := deployment.GitProbeRequest{App: "shop", Repository: "https://git.example/repo.git", Branch: "main", Path: "app.yaml"}
 	if _, err := client.ProbeCD(context.Background(), client.Peers[0], session, "tenant", probe); !errors.Is(err, sfcp.ErrAdmission) {
 		t.Fatal("probe did not reach transport admission", err)
-	}
-	if _, err := client.query(context.Background(), client.Peers[0], session, probeRequest(probe)); err == nil || errors.Is(err, sfcp.ErrAdmission) {
-		t.Fatal("generic query still carries cd-probe", err)
 	}
 }
 
 // probeRequest is a typed cd-probe request for tenant "tenant".
 func probeRequest(q deployment.GitProbeRequest) Request {
-	params, _ := json.Marshal(CDProbeQuery{Tenant: "tenant", Probe: q})
-	return Request{Method: CDProbeMethod.Name, Params: params}
+	params, _ := json.Marshal(api.CDProbeQuery{Tenant: "tenant", Probe: q})
+	return Request{Method: api.CDProbeMethod.Name, Params: params}
 }
 
 // callRequest is a typed service-call request for tenant "tenant".
-func callRequest(q servicecall.Request, input ServiceCallInput) Request {
-	params, _ := json.Marshal(ServiceCallQuery{Tenant: "tenant", Call: q, Input: input})
-	return Request{Method: ServiceCallMethod.Name, Params: params}
+func callRequest(q servicecall.Request, input api.ServiceCallInput) Request {
+	params, _ := json.Marshal(api.ServiceCallQuery{Tenant: "tenant", Call: q, Input: input})
+	return Request{Method: api.ServiceCallMethod.Name, Params: params}
 }

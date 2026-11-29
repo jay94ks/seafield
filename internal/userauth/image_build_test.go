@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"encoding/base64"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strings"
 	"testing"
 
@@ -15,11 +16,11 @@ func TestBuildContentQuerySelectorsAndCursorRejectCrossMethodInput(t *testing.T)
 	q := imagebuild.ContentQuery{Version: [32]byte{1}, Part: "tree"}
 	root := [32]byte{2}
 	cursor := base64.RawURLEncoding.EncodeToString(append(append([]byte{1}, root[:]...), []byte("0000000008")...))
-	r := BuildContextContentQuery{Tenant: "tenant", Query: q, After: cursor}
+	r := api.BuildContextContentQuery{Tenant: "tenant", Query: q, After: cursor}
 	if !r.Valid() {
 		t.Fatal("valid content cursor rejected")
 	}
-	for _, bad := range []BuildContextContentQuery{{Query: q, After: cursor}, {Tenant: "tenant", Query: q, After: strings.Repeat("a", 513)}, {Tenant: "tenant", After: cursor}} {
+	for _, bad := range []api.BuildContextContentQuery{{Query: q, After: cursor}, {Tenant: "tenant", Query: q, After: strings.Repeat("a", 513)}, {Tenant: "tenant", After: cursor}} {
 		if bad.Valid() {
 			t.Fatal("invalid content selector accepted", bad)
 		}
@@ -29,11 +30,11 @@ func TestBuildContentQuerySelectorsAndCursorRejectCrossMethodInput(t *testing.T)
 		`{"Tenant":"tenant","Query":{"Part":"tree"},"Secret":"c2VjcmV0"}`,
 		`{"Tenant":"tenant","Query":{"Part":"tree"},"ImageBuild":{"Part":"contexts"}}`,
 	} {
-		if strict([]byte(raw), &BuildContextContentQuery{}) == nil {
+		if strict([]byte(raw), &api.BuildContextContentQuery{}) == nil {
 			t.Fatal("foreign content field accepted", raw)
 		}
 	}
-	metadata := ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "contexts"}, After: cursor}
+	metadata := api.ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "contexts"}, After: cursor}
 	if !metadata.Valid() {
 		t.Fatal("metadata next page rejected")
 	}
@@ -62,11 +63,11 @@ func TestBuildContentClientRejectsMissingTrailingAndForeignPageEvidence(t *testi
 }
 
 func TestImageBuildRequestShapeKeepsUnrelatedSelectorsOut(t *testing.T) {
-	base := ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "contexts"}}
+	base := api.ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "contexts"}}
 	if !base.Valid() {
 		t.Fatal("valid metadata request rejected")
 	}
-	if (ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "missing"}}).Valid() {
+	if (api.ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "missing"}}).Valid() {
 		t.Fatal("missing upload selector")
 	}
 	for _, raw := range []string{
@@ -74,7 +75,7 @@ func TestImageBuildRequestShapeKeepsUnrelatedSelectorsOut(t *testing.T) {
 		`{"Tenant":"tenant","Query":{"Part":"contexts"},"Node":"other"}`,
 		`{"Tenant":"tenant","Query":{"Part":"contexts"},"Operation":{}}`,
 	} {
-		if strict([]byte(raw), &ImageBuildsQuery{}) == nil {
+		if strict([]byte(raw), &api.ImageBuildsQuery{}) == nil {
 			t.Fatal("foreign metadata field accepted", raw)
 		}
 	}
@@ -82,23 +83,23 @@ func TestImageBuildRequestShapeKeepsUnrelatedSelectorsOut(t *testing.T) {
 
 func TestImageBuildJobPlanAndHistorySelectorsStaySeparate(t *testing.T) {
 	q := control.ImageBuildJobQuery{ID: "build-one", Context: "source", Version: [32]byte{1}}
-	r := ImageBuildJobPlanQuery{Tenant: "tenant", Query: q}
+	r := api.ImageBuildJobPlanQuery{Tenant: "tenant", Query: q}
 	if !r.Valid() {
 		t.Fatal("valid job plan rejected")
 	}
-	if (ImageBuildJobPlanQuery{Query: q}).Valid() || (ImageBuildJobPlanQuery{Tenant: "tenant"}).Valid() {
+	if (api.ImageBuildJobPlanQuery{Query: q}).Valid() || (api.ImageBuildJobPlanQuery{Tenant: "tenant"}).Valid() {
 		t.Fatal("job plan without tenant or job accepted")
 	}
 	for _, raw := range []string{
 		`{"Tenant":"tenant","Query":{"ID":"build-one","Context":"source"},"After":"cursor"}`,
 		`{"Tenant":"tenant","Query":{"ID":"build-one","Context":"source"},"Secret":"cGFzc3dvcmQ="}`,
 	} {
-		if strict([]byte(raw), &ImageBuildJobPlanQuery{}) == nil {
+		if strict([]byte(raw), &api.ImageBuildJobPlanQuery{}) == nil {
 			t.Fatal("foreign job plan field accepted", raw)
 		}
 	}
 	for _, q := range []control.ImageBuildQuery{{Part: "jobs"}, {Part: "jobs", ID: "source"}, {Part: "jobs", Job: "build-one"}} {
-		if !(ImageBuildsQuery{Tenant: "tenant", Query: q}).Valid() {
+		if !(api.ImageBuildsQuery{Tenant: "tenant", Query: q}).Valid() {
 			t.Fatal(q)
 		}
 	}
@@ -108,7 +109,7 @@ func TestImageBuildJobPlanAndHistorySelectorsStaySeparate(t *testing.T) {
 }
 
 func TestBuildSourceReadOnlyRequestCannotSelectAnotherRepository(t *testing.T) {
-	if !(CheckBuildContextQuery{Tenant: "tenant", Query: control.ImageBuildSourceQuery{ID: "source"}}).Valid() {
+	if !(api.CheckBuildContextQuery{Tenant: "tenant", Query: control.ImageBuildSourceQuery{ID: "source"}}).Valid() {
 		t.Fatal("registered source request rejected")
 	}
 	for _, raw := range []string{
@@ -116,14 +117,14 @@ func TestBuildSourceReadOnlyRequestCannotSelectAnotherRepository(t *testing.T) {
 		`{"Tenant":"tenant","Query":{"ID":"source"},"ImageBuild":{"Part":"contexts"}}`,
 		`{"Tenant":"tenant","Query":{"ID":"source","Repository":"https://other.example/repo.git"}}`,
 	} {
-		if strict([]byte(raw), &CheckBuildContextQuery{}) == nil {
+		if strict([]byte(raw), &api.CheckBuildContextQuery{}) == nil {
 			t.Fatal("source query accepted foreign input", raw)
 		}
 	}
 }
 
 func TestBuildTransferShapeCannotSmuggleManagementOrRawSealInput(t *testing.T) {
-	r := BuildZIPTransferQuery{Tenant: "tenant", Request: imagebuild.Transfer{Upload: "original", Kind: "seal", Expected: 1}}
+	r := api.BuildZIPTransferQuery{Tenant: "tenant", Request: imagebuild.Transfer{Upload: "original", Kind: "seal", Expected: 1}}
 	if !r.Valid() {
 		t.Fatal("valid seal rejected")
 	}
@@ -132,7 +133,7 @@ func TestBuildTransferShapeCannotSmuggleManagementOrRawSealInput(t *testing.T) {
 	if other.Valid() {
 		t.Fatal("seal raw bytes accepted")
 	}
-	if strict([]byte(`{"Tenant":"tenant","Request":{"Upload":"original","Kind":"seal","Expected":1},"Operation":{}}`), &BuildZIPTransferQuery{}) == nil {
+	if strict([]byte(`{"Tenant":"tenant","Request":{"Upload":"original","Kind":"seal","Expected":1},"Operation":{}}`), &api.BuildZIPTransferQuery{}) == nil {
 		t.Fatal("operation on transfer boundary")
 	}
 }

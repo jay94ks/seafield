@@ -22,6 +22,10 @@ var ErrProcess = errors.New("invalid or unsupported image execution configuratio
 // non-zero numeric UID:GID, and the image's USER is empty (root) or a name.
 var ErrProcessUser = fmt.Errorf("%w: the image runs as root or a named user; set the service's user: to a non-zero UID:GID", ErrProcess)
 
+// ErrProcessVolume is the ErrProcess of an image VOLUME the service does not
+// mount: Seafield never creates anonymous storage for one.
+var ErrProcessVolume = fmt.Errorf("%w: the image declares a VOLUME the service does not mount", ErrProcess)
+
 // Process is the frozen effective configuration of an immutable image. It is
 // shared metadata, never a place for fetched Secret values or host paths.
 type Process struct {
@@ -29,6 +33,33 @@ type Process struct {
 	Command, Entrypoint, Env     []string
 	User, WorkingDir, StopSignal string
 	Healthcheck                  *container.HealthConfig `json:",omitempty"`
+	// Root: root mode (devel/design/root-containers.md). User is then
+	// exactly RootUser and the container keeps the engine's default
+	// capabilities less RootCapDrop, without no-new-privileges.
+	Root bool `json:",omitempty"`
+}
+
+// RootUser is the only user of a root-mode process.
+const RootUser = "0:0"
+
+// RootCapDrop is what root mode drops from the engine's default
+// capability set: raw sockets and device nodes. Sorted.
+var RootCapDrop = []string{"MKNOD", "NET_RAW"}
+
+// ErrRootNotAllowed: this server's node.yaml does not let the Task's
+// tenant run root-mode containers. Nothing the cluster sends changes it.
+var ErrRootNotAllowed = errors.New("root-not-allowed-on-server: this server's node.yaml containers.root does not allow root containers for this tenant")
+
+// ErrRootNotGranted: no system administrator granted root mode to the
+// Task's tenant on this server, or the grant was revoked.
+var ErrRootNotGranted = errors.New("root-grant-revoked: root containers are not granted to this tenant on this server")
+
+// processUser: a non-zero numeric UID:GID, or exactly RootUser in root mode.
+func processUser(user string, root bool) bool {
+	if root {
+		return user == RootUser
+	}
+	return numericUser(user)
 }
 
 type ProcessOverrides struct {
@@ -36,6 +67,7 @@ type ProcessOverrides struct {
 	Command, Entrypoint *[]string
 	Environment         map[string]string
 	User                string
+	Root                bool
 	StopSignal          string
 	Healthcheck         *container.HealthConfig
 	MountTargets        []string
@@ -138,7 +170,7 @@ func (p Process) Validate() error {
 	if _, err := engine.NormalizeStopSignal(p.StopSignal); err != nil {
 		return ErrProcess
 	}
-	if len(p.ImageID) != 71 || !strings.HasPrefix(p.ImageID, "sha256:") || !numericUser(p.User) || !validArguments(p.Command) || !validArguments(p.Entrypoint) || len(p.Command)+len(p.Entrypoint) == 0 || len(p.Entrypoint) > 0 && p.Entrypoint[0] == "" || len(p.Entrypoint) == 0 && p.Command[0] == "" || len(p.StopSignal) > 64 || strings.ContainsAny(p.StopSignal, "\x00\r\n") || ValidateHealthcheck(p.Healthcheck) != nil || p.Healthcheck != nil && len(p.Healthcheck.Test) == 0 {
+	if len(p.ImageID) != 71 || !strings.HasPrefix(p.ImageID, "sha256:") || !processUser(p.User, p.Root) || !validArguments(p.Command) || !validArguments(p.Entrypoint) || len(p.Command)+len(p.Entrypoint) == 0 || len(p.Entrypoint) > 0 && p.Entrypoint[0] == "" || len(p.Entrypoint) == 0 && p.Command[0] == "" || len(p.StopSignal) > 64 || strings.ContainsAny(p.StopSignal, "\x00\r\n") || ValidateHealthcheck(p.Healthcheck) != nil || p.Healthcheck != nil && len(p.Healthcheck.Test) == 0 {
 		return ErrProcess
 	}
 	for _, c := range p.ImageID[7:] {
@@ -157,8 +189,14 @@ func (p Process) Validate() error {
 // be connected before an image's VOLUME can be admitted; never create anonymous
 // storage as a side effect of merely inspecting an image.
 func ResolveProcess(id string, image *container.Config, overrides ProcessOverrides) (Process, error) {
-	if image == nil || CheckImageMounts(image.Volumes, overrides.MountTargets) != nil || image.ArgsEscaped {
-		return Process{}, ErrProcess
+	if image == nil {
+		return Process{}, fmt.Errorf("%w: the image has no configuration", ErrProcess)
+	}
+	if err := CheckImageMounts(image.Volumes, overrides.MountTargets); err != nil {
+		return Process{}, err
+	}
+	if image.ArgsEscaped {
+		return Process{}, fmt.Errorf("%w: the image is built for Windows (ArgsEscaped)", ErrProcess)
 	}
 	p := Process{ImageID: id, Command: slices.Clone(image.Cmd), Entrypoint: slices.Clone(image.Entrypoint), User: image.User, WorkingDir: image.WorkingDir, StopSignal: image.StopSignal, Healthcheck: cloneHealth(image.Healthcheck)}
 	if overrides.Entrypoint != nil {
@@ -174,6 +212,7 @@ func ResolveProcess(id string, image *container.Config, overrides ProcessOverrid
 	if overrides.User != "" {
 		p.User = overrides.User
 	}
+	p.Root = overrides.Root
 	if overrides.StopSignal != "" {
 		var err error
 		p.StopSignal, err = engine.NormalizeStopSignal(overrides.StopSignal)
@@ -223,11 +262,14 @@ func ResolveProcess(id string, image *container.Config, overrides ProcessOverrid
 	for _, k := range keys {
 		p.Env = append(p.Env, k+"="+values[k])
 	}
-	if !numericUser(p.User) {
+	if !processUser(p.User, p.Root) {
 		return Process{}, ErrProcessUser
 	}
 	if err = p.Validate(); err != nil {
-		return Process{}, err
+		if len(p.Command)+len(p.Entrypoint) == 0 {
+			return Process{}, fmt.Errorf("%w: neither the image nor the service gives a command", ErrProcess)
+		}
+		return Process{}, fmt.Errorf("%w: entrypoint, command, working directory, stop signal, healthcheck or environment is out of bounds", err)
 	}
 	return p, nil
 }

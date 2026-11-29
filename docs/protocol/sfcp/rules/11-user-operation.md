@@ -10,6 +10,6 @@ kind3 relay는 현재 Member만 허용하고 UserAuth만 가진 임시 key는 �
 resume은 명시 사용자 승인에만 사용한다. 현재 같은 user session/연결/추가 scope를 검사하고 정확한 원 retained receipt가 있으면 반환한다. 부재이면 원 command만 A1에 전달하며 원 credential/issuer/권한·CAS/서명을 그대로 재검사한다. 최초 submit의300초 수락 창과 달리 현재 재승인 session을 요구하고 원 signed At의 원 grant 수명은 유지한다. 다른 actor/ID/CAS로 바꾸거나 원 효과를 자동 재제출하지 않는다.
 
 
-User enroll-admin은 Session 없이 Enrollment(schema1,원 RequestID,명시 User)와 UserKey=등록 anchor를 담는다. Envelope.Signature는 sfc-admin-enrollment-1 domain·cluster·현재 TLS key·server challenge·정규 body의 Ed25519 proof다. 서버는 지정 anchor·private-key credential·최초 admin 후보/초기 CAS를 검사하고 A1 actor=anchor의 원 module 명령을 동일 FSM에 확정한다. anchor 소비 뒤에는 같은 retained command만 조회하며 일반 node/legacy 권한을 만들지 않는다. member relay로 새 bootstrap proof를 발급하지 않는다. 실제4경계는 잘못된 서명/challenge/TLS key·중복/소비·같은 DB/원 receipt를 확인했다.
+User enroll-admin은 Session 없는 typed method다. `Params`는 `{UserKey=등록 anchor, Enrollment(schema1,원 RequestID,명시 User)}`이고 성공 `Data`는 `{Result, RootRevision?}`이다. Envelope.Signature는 sfc-admin-enrollment-1 domain·cluster·현재 TLS key·server challenge·정규 body의 Ed25519 proof다. 노드는 지정 anchor·private-key credential·최초 admin 후보/초기 CAS를 검사하고 A1 actor=anchor의 원 module 명령을 동일 FSM에 확정한다. anchor 소비 뒤에는 같은 retained command만 조회하며 일반 node/legacy 권한을 만들지 않는다. member relay로 새 bootstrap proof를 발급하지 않는다. 실제4경계는 잘못된 서명/challenge/TLS key·중복/소비·같은 DB/원 receipt를 확인했다.
 
 

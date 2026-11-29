@@ -37,7 +37,7 @@ func cachePruneNativeOutcomeCode(row imagebuild.NativeCachePruneRecord) string {
 func (r *Runtime) closeImageBuildCachePrune(s imagebuild.NativeCachePruneSpec) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	native := r.imageBuildNative
+	native := r.imageBuild.native
 	if err := native.StopCachePrune(ctx, s, nil, true); err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func (r *Runtime) finishImageBuildCachePrune(ctx context.Context, s imagebuild.N
 	if ctx.Err() != nil || r.ctx.Err() != nil {
 		return errors.Join(ctx.Err(), r.ctx.Err())
 	}
-	row, err := r.imageBuildNative.CachePruneRecord(s)
+	row, err := r.imageBuild.native.CachePruneRecord(s)
 	if err != nil || row.Completion == nil {
 		return errors.Join(imagebuild.ErrStorage, err)
 	}
@@ -85,10 +85,10 @@ func (r *Runtime) finishImageBuildCachePrune(ctx context.Context, s imagebuild.N
 	return r.publishImageBuildCachePrune(ctx, work, control.ImageBuildCachePruneReport{Action: "complete", Native: &c.Native, Code: c.Result.Code, ClosedAt: c.At, RemovedCount: c.Result.RemovedCount, ReportedBytes: c.Result.ReportedBytes})
 }
 func (r *Runtime) failImageBuildCachePrune(ctx context.Context, s imagebuild.NativeCachePruneSpec, code string, cause error) error {
-	if row, err := r.imageBuildNative.CachePruneRecord(s); err == nil && row.SDKSucceeded() {
+	if row, err := r.imageBuild.native.CachePruneRecord(s); err == nil && row.SDKSucceeded() {
 		code = cachePruneNativeOutcomeCode(row)
 	}
-	if err := r.imageBuildNative.RecordCachePruneOutcome(s, code); err != nil {
+	if err := r.imageBuild.native.RecordCachePruneOutcome(s, code); err != nil {
 		return errors.Join(cause, err)
 	}
 	if err := r.finishImageBuildCachePrune(ctx, s); err != nil {
@@ -115,7 +115,7 @@ func (r *Runtime) markImageBuildCachePruneUnknown(ctx context.Context, s imagebu
 }
 
 func (r *Runtime) consumeImageBuildCachePrune(ctx context.Context, s imagebuild.NativeCachePruneSpec) (failure error) {
-	native := r.imageBuildNative
+	native := r.imageBuild.native
 	row, recordErr := native.CachePruneRecord(s)
 	if recordErr != nil && !errors.Is(recordErr, imagebuild.ErrNativeMissing) {
 		return recordErr
@@ -239,7 +239,7 @@ func (r *Runtime) consumeImageBuildCachePrune(ctx context.Context, s imagebuild.
 // settle all known maintenance only after the scheduler's workers have joined,
 // while the native DB/RootManager are still alive. No shared success is minted.
 func (r *Runtime) shutdownImageBuildCachePrunes() error {
-	rows, err := r.imageBuildNative.CachePruneRecords()
+	rows, err := r.imageBuild.native.CachePruneRecords()
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func (r *Runtime) shutdownImageBuildCachePrunes() error {
 		}
 		if row.Outcome == nil {
 			code := cachePruneNativeOutcomeCode(row)
-			if err := r.imageBuildNative.RecordCachePruneOutcome(row.Spec, code); err != nil {
+			if err := r.imageBuild.native.RecordCachePruneOutcome(row.Spec, code); err != nil {
 				failure = errors.Join(failure, err)
 				continue
 			}

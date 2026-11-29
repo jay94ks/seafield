@@ -16,7 +16,7 @@
 
 ## 컨테이너 앱 소스 배치
 
-컴파일러와 컨테이너 앱의 소스·이미지 정의·entrypoint·빌드 자료는 [apps/<컨테이너 이름>/](../../apps/README.md)에 둔다. `apps/lifecycle-compiler/`, `apps/php/`, `apps/mysql/`, `apps/dockerbackend/`를 사용한다. 시험 orchestration은 `tests/`, app.yaml/cluster.yaml 배포 예시는 `docs/examples/`에서 관리한다. node의 실제 tenant/job workspace·Volume·cache 경로와 저장소 소스 배치는 서로 다른 경계다.
+컨테이너 앱의 소스·이미지 정의·entrypoint·빌드 자료는 [apps/<컨테이너 이름>/](../../apps/README.md)에 둔다. `apps/php/`, `apps/mysql/`, `apps/dockerbackend/`를 사용한다. 시험 orchestration은 `tests/`, app.yaml/cluster.yaml 배포 예시는 `docs/examples/`에서 관리한다. node의 실제 tenant/job workspace·Volume·cache 경로와 저장소 소스 배치는 서로 다른 경계다.
 
 ## 기능 모듈 네 개
 
@@ -99,7 +99,7 @@ Task의 native Bridge/관리 망 참조를 읽는 경계는 `deployment.ResolveT
 
 ## CIDR/IPAM·내장 DNS
 
-CIDR/IPAM·DNS 계약은 network 모듈이 클러스터 전역 CIDR·tenant/node 소유권과 주소/참조를 통제하고, 실제 컨테이너 주소는 Docker IPAM/SDK로 설정하도록 한다. DNS는 담당 sfcd 내부에서 제공하며 별도 서버 컨테이너/daemon을 만들지 않는다. 공유 설정/주소 예약·owner CAS는 cluster, 실제 socket/query/TTL·native pin 정산은 network owner가 담당한다. 질의/cache는 로컬이고 질의마다 Raft를 쓰지 않는다. route는 양측 승인·방향/port·원 flow/native 참조를 검증하며 실제 packet provenance와 peer boot를 별도로 확인한다. CIDR/gateway/owner·DNS/운영 한도는 실행 중 명시 관리 CAS와 원 정산/새 generation으로 전환한다. DHCP 서버·UDP67·외부 client·DHCP lease/guard/전용 RPC는 범위에서 제외한다.
+CIDR/IPAM·DNS 계약은 network 모듈이 클러스터 전역 CIDR·tenant/node 소유권과 주소/참조를 통제하고, 실제 컨테이너 주소는 Docker IPAM/SDK로 설정하도록 한다. DNS는 담당 sfcd 내부에서 제공하며 별도 노드 컨테이너/daemon을 만들지 않는다. 공유 설정/주소 예약·owner CAS는 cluster, 실제 socket/query/TTL·native pin 정산은 network owner가 담당한다. 질의/cache는 로컬이고 질의마다 Raft를 쓰지 않는다. route는 양측 승인·방향/port·원 flow/native 참조를 검증하며 실제 packet provenance와 peer boot를 별도로 확인한다. CIDR/gateway/owner·DNS/운영 한도는 실행 중 명시 관리 CAS와 원 정산/새 generation으로 전환한다. DHCP 서버·UDP67·외부 client·DHCP lease/guard/전용 RPC는 범위에서 제외한다.
 
 
 <a id="후속-secret-group과-승인"></a>
@@ -122,7 +122,7 @@ Secret Group 계약은 cluster→tenant root→다단 Group→Secret의 접근 �
 
 tenant·사용자 계약은 네 기능 모듈에 tenant-qualified 자원·권한·예산을 적용한다. cluster가 user/membership/system admin·전역 CIDR 예약·양측 route 승인·tenant별 image trust를 확정하고, password/private-key/token 사용자 인증은 node Member/Raft/Tunnel admission과 분리한다. 한 user는 여러 tenant의 역할을 가지며 system admin은 membership 없이 모든 tenant를 관리한다. 일반 사용자 API와 native endpoint/Ingress/flow 모두 tenant 경계를 검사한다. tenant별 daemon/Raft나 임의 Docker socket 접근을 제공하지 않는다.
 
-Secret은 cluster→tenant root→다단 Group→Secret으로 격리한다. private registry는 `sfcd`가 직접 서비스하는 tenant별 OCI HTTP endpoint다. 서버 owner가 원 retained Volume writer와 TLS/인가·요청/upload 수명을 관리하고, workload의 기존 Volume/종료 정산을 재사용한다. 별도 registry 컨테이너나 bootstrap 이미지를 요구하지 않는다. tenant별 신뢰 registry/repository는 생성 시 Docker Hub만으로 초기화하고 cache/create/CD까지 적용한다. 생성한 registry의 자동 신뢰는 없다. 전체 FSM을 가진 신뢰 node의 복제와 tenant 사용자에게 허가한 조회를 구분한다.
+Secret은 cluster→tenant root→다단 Group→Secret으로 격리한다. private registry는 `sfcd`가 직접 서비스하는 tenant별 OCI HTTP endpoint다. 노드 owner가 원 retained Volume writer와 TLS/인가·요청/upload 수명을 관리하고, workload의 기존 Volume/종료 정산을 재사용한다. 별도 registry 컨테이너나 bootstrap 이미지를 요구하지 않는다. tenant별 신뢰 registry/repository는 생성 시 Docker Hub만으로 초기화하고 cache/create/CD까지 적용한다. 생성한 registry의 자동 신뢰는 없다. 전체 FSM을 가진 신뢰 node의 복제와 tenant 사용자에게 허가한 조회를 구분한다.
 
 외부 registry의 참조 선택은 순수 `imagesource` 코어, 실제 OCI 읽기는 `registryclient`, 로컬 이미지 사용/적재는 기존 `engine`이 맡는다. registryclient는 별도 daemon/DB/cache가 아닌 호출별 I/O 경계이며 현재 권한은 control·원 Secret Binding에서 판정한다. tenant CA·자격을 해당 클라이언트에만 적용하고 검증한 원 platform manifest/config·압축 layer graph를 태그 없는 OCI+Docker tar stream으로 기존 Docker SDK에 적재한다. 원 manifest와 config만 정확한 native ID로 조회하며 legacy store의 config ID 또는 containerd store의 manifest ID를 기존 Process에 고정한다. 앱 Goal/Process·원 Task/사용 참조는 기존 workload가 소유한다. [외부 registry](../reference/external-registries.md)의 현재 연결·수락 범위를 따른다.
 
@@ -142,7 +142,7 @@ bootstrap 계약은 독립 init/대상 cluster join을 명시 선택하고 자�
 
 ## 컨테이너 lifecycle과 스크립트 실행
 
-lifecycle 계약의 scheduler/내장 Docker 검사·Yaegi/compiled runner는 workload 기능 모듈 안에 둔다. cluster는 tenant named script/리비전·실행/resolver/빌드 정책·공유 artifact ref와 원 operation을 관리하며, deployment는 app/service mapping과 같은 Inventory/Execution을 사용한다. 스크립트는 접속 검사와 결과별 부가 동작을 커스텀하고, 담당 sfcd는 검사 결과·앱 목표/정책에 따라 Docker SDK로 시작/종료/재시작을 결정한다. compiler는 내구 job이 있을 때만 기동해 유한 batch 뒤 종료/Wait·정리한다. source/compiled cache·run journal은 각 node owner가 운영하고 원 upload/job/사용 참조를 정산한 뒤 회수한다. 별도 합의/배포 실행기·상시 compiler worker·외부 Yaegi daemon을 두지 않는다.
+lifecycle 계약의 scheduler/내장 Docker 검사·JavaScript runner는 workload 기능 모듈 안에 둔다. cluster는 tenant named script/리비전·실행 정책·공유 artifact ref와 원 operation을 관리하며, deployment는 app/service mapping과 같은 Inventory/Execution을 사용한다. 스크립트는 접속 검사와 결과별 부가 동작을 커스텀하고, 담당 sfcd는 검사 결과·앱 목표/정책에 따라 Docker SDK로 시작/종료/재시작을 결정한다. source cache·run journal은 각 node owner가 운영하고 원 upload/사용 참조를 정산한 뒤 회수한다. 별도 합의/배포 실행기·외부 실행 daemon을 두지 않는다.
 
 ## 제품 계약과 샘플 앱
 

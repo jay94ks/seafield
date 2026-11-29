@@ -380,7 +380,7 @@ func (r *Runtime) prepareRouteOwner(ctx context.Context, ref services.ReferenceC
 			return false, nil
 		}
 		report := control.RouteDispatchReport{Schema: 1, Kind: "route-dispatch", Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Epoch: work.Epoch, RootRevision: work.AppsRevision, Dispatch: record.Dispatch}
-		report.Signature = ed25519.Sign(r.commandIdentity().Private, control.RouteDispatchReportBytes(report))
+		report.Signature = r.sign(control.RouteDispatchReportBytes(report))
 		record.Report = &report
 		// Core, private nonce and exact signed report become durable together,
 		// before the first submission or a later positively rejected CAS retry.

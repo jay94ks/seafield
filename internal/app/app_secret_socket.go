@@ -8,7 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
+	"maps"
+	"os"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -27,12 +30,55 @@ import (
 // sfev.Endpoint in its socket directory, anchored on the container's init
 // process. Values are read only when the app asks (or a watch is open and
 // the approved read-set changed), through the same quorum permit and holder
-// reads as file inputs, filtered to the binding's socket grants. Nothing is
-// kept after the one response.
+// reads as file inputs, filtered to the binding's socket grants. Only the
+// values a container was given stay, in memory, for masking its logs
+// (socketHistory).
 type secretSockets struct {
 	mu      sync.Mutex
 	open    map[string]*secretSocket // workload task key
 	running bool                     // secretSocketLoop started
+	// served is, per task key, every value this sfcd gave the task's
+	// container over its socket (see socketHistory).
+	served map[string]*socketHistory
+}
+
+// socketHistory is what one container was given over its socket, kept in
+// memory only so its logs stay masked: the app may print any value it ever
+// held, also after a renewal or while the next one waits for a redeploy.
+// It outlives a closed or reopened endpoint (a restart keeps the container
+// and its logs) and is dropped when the task's container is replaced or
+// the task leaves this server. Never written anywhere.
+type socketHistory struct {
+	native string
+	// first is the lowest socket generation recorded; complete when it is 1
+	// (a binding's first). After an sfcd restart that followed a renewal,
+	// earlier values are unknown and the logs are refused.
+	first  uint64
+	values map[string]string // label -> value
+}
+
+func (h *socketHistory) add(generation uint64, values map[string]string) {
+	if h.first == 0 || generation < h.first {
+		h.first = generation
+	}
+	held := map[string]bool{}
+	for _, v := range h.values {
+		held[v] = true
+	}
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		v := values[k]
+		if held[v] {
+			continue
+		}
+		label := k
+		for n := 2; ; n++ {
+			if _, used := h.values[label]; !used {
+				break
+			}
+			label = fmt.Sprintf("%s #%d", k, n)
+		}
+		h.values[label], held[v] = v, true
+	}
 }
 
 type secretSocket struct {
@@ -48,6 +94,31 @@ type secretSocket struct {
 	// a different one means a watch should read again.
 	readSet [32]byte
 	denied  bool
+	// generation is the binding's socket generation request names.
+	generation uint64
+	// anchorDoubt: the pidfd said ended while the engine said running
+	// (logged once).
+	anchorDoubt bool
+}
+
+// errSocketHistory: the container was given values this sfcd never saw
+// (it restarted after a renewal), so its logs cannot be masked.
+var errSocketHistory = errors.New("secret socket values given before this sfcd started are unknown; logs return once the container is replaced")
+
+// recordServed adds values given to task key's container native at socket
+// generation to its history, starting over for a new container.
+func (r *Runtime) recordServed(key, native string, generation uint64, values map[string]string) {
+	r.secretSockets.mu.Lock()
+	defer r.secretSockets.mu.Unlock()
+	if r.secretSockets.served == nil {
+		r.secretSockets.served = map[string]*socketHistory{}
+	}
+	h := r.secretSockets.served[key]
+	if h == nil || h.native != native {
+		h = &socketHistory{native: native, values: map[string]string{}}
+		r.secretSockets.served[key] = h
+	}
+	h.add(generation, values)
 }
 
 // errSocketPending: the binding no longer matches a committed secret
@@ -57,7 +128,7 @@ var errSocketPending = errors.New("secret socket renewal pending")
 // syncSecretSocket opens, keeps or replaces task key's endpoint after a
 // Step. Failures are logged and retried by the next pass; the container
 // itself does not depend on its socket.
-func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request control.AppBindingRequest) {
+func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request control.AppBindingRequest, generation uint64) {
 	if r.workload == nil {
 		return
 	}
@@ -65,7 +136,7 @@ func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request cont
 	if err != nil || !ok {
 		r.closeSecretSocket(key, "container not running")
 		if err != nil {
-			log.Printf("secret socket %s: %v", key, err)
+			logsub.Warnf(logsub.Vault, "secret socket %s: %v", key, err)
 		}
 		return
 	}
@@ -77,7 +148,7 @@ func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request cont
 			// Same container, renewed approval: the open watch reads the
 			// new values and sends what changed.
 			r.secretSockets.mu.Lock()
-			current.request = request
+			current.request, current.generation = request, generation
 			r.secretSockets.mu.Unlock()
 			current.endpoint.Publish(sfev.Event{Kind: sfev.Changed})
 		}
@@ -86,17 +157,17 @@ func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request cont
 	r.closeSecretSocket(key, "container replaced")
 	process, err := peercred.Open(anchor.PID)
 	if err != nil {
-		log.Printf("secret socket %s: pin init process: %v", key, err)
+		logsub.Warnf(logsub.Vault, "secret socket %s: pin init process: %v", key, err)
 		return
 	}
 	// The PID is this container's only if the engine still names it now.
 	again, ok, err := r.workload.SecretSocketAnchor(ctx, key)
 	if err != nil || !ok || again != anchor || peercred.Alive(process.FD) != nil {
 		_ = process.Close()
-		log.Printf("secret socket %s: container changed while pinning it", key)
+		logsub.Infof(logsub.Vault, "secret socket %s: container changed while pinning it", key)
 		return
 	}
-	s := &secretSocket{anchor: process, native: anchor.NativeID, pid: anchor.PID, request: request}
+	s := &secretSocket{anchor: process, native: anchor.NativeID, pid: anchor.PID, request: request, generation: generation}
 	endpoint, err := sfev.Open(sfev.Config{
 		Name:   anchor.Name,
 		Dir:    anchor.Dir,
@@ -105,14 +176,18 @@ func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request cont
 		GID:    process.GID,
 		Fetch: func(ctx context.Context) (sfev.Snapshot, error) {
 			r.secretSockets.mu.Lock()
-			current := s.request
+			current, generation := s.request, s.generation
 			r.secretSockets.mu.Unlock()
-			return r.secretSocketValues(ctx, current)
+			snap, err := r.secretSocketValues(ctx, current)
+			if err == nil {
+				r.recordServed(key, s.native, generation, snap.Values)
+			}
+			return snap, err
 		},
 	})
 	if err != nil {
 		_ = process.Close()
-		log.Printf("secret socket %s: open: %v", key, err)
+		logsub.Warnf(logsub.Vault, "secret socket %s: open: %v", key, err)
 		return
 	}
 	s.endpoint = endpoint
@@ -143,23 +218,53 @@ func (r *Runtime) closeSecretSocket(key, reason string) {
 	}
 	_ = s.endpoint.Close()
 	_ = s.anchor.Close()
-	log.Printf("secret socket %s closed: %s", key, reason)
+	logsub.Infof(logsub.Vault, "secret socket %s closed: %s", key, reason)
+}
+
+// secretSocketTasks names the tasks this server may still run: its live
+// claims and the task steps of executions in progress, whatever their stage.
+// A same-container update (aliases, an sfev-only secret change) has no
+// Applied result for a while; its socket must stay open meanwhile.
+func secretSocketTasks(apps control.Apps, owner [32]byte) map[string]bool {
+	keep := map[string]bool{}
+	for _, app := range apps.Records() {
+		if inventory, exists := apps.Inventory(app.Tenant, app.App); exists {
+			for _, claim := range inventory.Claims() {
+				if claim.Step.Kind == "task" && claim.Step.Owner == owner && !claim.Removed {
+					keep[claim.Step.Key] = true
+				}
+			}
+		}
+		e, ok := apps.Execution(app.Tenant, app.App)
+		if !ok || e.Status() == "Closed" {
+			continue
+		}
+		for _, step := range e.Steps() {
+			if step.Kind == "task" && step.Owner == owner {
+				keep[step.Key] = true
+			}
+			if stage, _ := e.Stage(step.Key); stage.Held() && stage.Previous.Step.Kind == "task" && stage.Previous.Step.Owner == owner {
+				keep[stage.Previous.Step.Key] = true
+			}
+		}
+	}
+	return keep
 }
 
 // retainSecretSockets closes the endpoints of tasks this server no longer
-// runs (retired, replaced or moved away).
-func (r *Runtime) retainSecretSockets(works []appWorkload) {
-	keep := map[string]bool{}
-	for _, w := range works {
-		if w.step.Kind == "task" {
-			keep[w.step.Key] = true
-		}
-	}
+// runs. A stopped container's endpoint closes when its task is next synced
+// or closed (closeTaskInputs).
+func (r *Runtime) retainSecretSockets(keep map[string]bool) {
 	r.secretSockets.mu.Lock()
 	var gone []string
 	for key := range r.secretSockets.open {
 		if !keep[key] {
 			gone = append(gone, key)
+		}
+	}
+	for key := range r.secretSockets.served {
+		if !keep[key] {
+			delete(r.secretSockets.served, key)
 		}
 	}
 	r.secretSockets.mu.Unlock()
@@ -214,7 +319,18 @@ func (r *Runtime) secretSocketLoop() {
 		}
 		r.secretSockets.mu.Unlock()
 		for key, s := range open {
-			if peercred.Alive(s.anchor.FD) != nil {
+			if err := peercred.Alive(s.anchor.FD); err != nil {
+				// Ask the engine before closing: a lab redeploy closed a
+				// running container's socket here once. Keep it while the
+				// engine still names the same running process, and say so.
+				if again, ok, aerr := r.workload.SecretSocketAnchor(r.ctx, key); aerr == nil && ok && again.NativeID == s.native && again.PID == s.pid {
+					if !s.anchorDoubt {
+						s.anchorDoubt = true
+						_, statErr := os.Stat(fmt.Sprintf("/proc/%d", s.pid))
+						logsub.Warnf(logsub.Vault, "secret socket %s: init process %d reads as ended (%v, /proc: %v) but the engine still runs it; socket kept", key, s.pid, err, statErr)
+					}
+					continue
+				}
 				r.closeSecretSocket(key, "container stopped")
 				continue
 			}
@@ -236,7 +352,10 @@ func (r *Runtime) localSocketReadSet(s state.State, request control.AppBindingRe
 	request.At = time.Now().Unix()
 	permit, err := r.controlPolicy.AppBindingPermit(s, r.commandIdentity().Public, request)
 	if err == nil {
-		return permit.SocketReadSet, permit.SocketReadSet == ([32]byte{})
+		if permit.SocketReadSet == ([32]byte{}) {
+			return [32]byte{}, !r.controlPolicy.AppSocketRevisionChanged(s, request)
+		}
+		return permit.SocketReadSet, false
 	}
 	if r.controlPolicy.AppBindingRevisionChanged(s, request) {
 		return [32]byte{}, false
@@ -253,12 +372,15 @@ func (r *Runtime) secretSocketValues(ctx context.Context, request control.AppBin
 	if err != nil {
 		return sfev.Snapshot{}, r.secretSocketRefusal(ctx, request, err)
 	}
-	if permit.SocketReadSet == ([32]byte{}) {
-		return sfev.Snapshot{}, sfev.ErrDenied
-	}
 	v, err := r.Engine().Read(ctx, false)
 	if err != nil {
 		return sfev.Snapshot{}, err
+	}
+	if permit.SocketReadSet == ([32]byte{}) {
+		if r.controlPolicy.AppSocketRevisionChanged(v.State, request) {
+			return sfev.Snapshot{}, errSocketPending
+		}
+		return sfev.Snapshot{}, sfev.ErrDenied
 	}
 	reads, err := r.controlPolicy.AppSocketReads(v.State, r.commandIdentity().Public, request, permit)
 	if err != nil {
@@ -331,7 +453,7 @@ func (r *Runtime) secretSocketRefusal(ctx context.Context, request control.AppBi
 	if err != nil {
 		return errors.Join(cause, err)
 	}
-	if r.controlPolicy.AppBindingRevisionChanged(v.State, request) {
+	if r.controlPolicy.AppBindingRevisionChanged(v.State, request) || r.controlPolicy.AppSocketRevisionChanged(v.State, request) {
 		return errSocketPending
 	}
 	if _, err := r.controlPolicy.AppBindingPermit(v.State, r.commandIdentity().Public, request); errors.Is(err, access.ErrDenied) {
@@ -352,4 +474,82 @@ func clearFetched(values []secrets.Fetched) {
 			clear(data)
 		}
 	}
+}
+
+// secretSocketLogValues are task key's current sfev values, for masking its
+// logs: the open endpoint's binding, else the task's current one.
+func (r *Runtime) secretSocketLogValues(ctx context.Context, key string) (map[string][]byte, error) {
+	r.secretSockets.mu.Lock()
+	var request control.AppBindingRequest
+	generation := uint64(0)
+	if s := r.secretSockets.open[key]; s != nil {
+		request, generation = s.request, s.generation
+	}
+	h := r.secretSockets.served[key]
+	var served map[string]string
+	if h != nil {
+		served = maps.Clone(h.values)
+	}
+	r.secretSockets.mu.Unlock()
+	if h != nil && h.first > 1 {
+		return nil, errSocketHistory
+	}
+	if request.Task.Key == "" {
+		v, err := r.Engine().Read(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		apps, err := r.controlPolicy.ReadApps(v.State)
+		if err != nil {
+			return nil, err
+		}
+		for _, app := range apps.Records() {
+			e, ok := apps.Execution(app.Tenant, app.App)
+			if !ok {
+				continue
+			}
+			stage, ok := e.Stage(key)
+			if !ok || stage.Result == nil {
+				continue
+			}
+			ref := deployment.ObjectRef{Key: key, Generation: stage.Result.Generation, Revision: stage.Result.Revision}
+			if b, ok := apps.Binding(ref); ok {
+				request = control.AppBindingRequest{Task: ref, Digest: b.Digest()}
+				if socket := b.Needs().Socket; socket != nil {
+					generation = socket.Generation
+				}
+			}
+		}
+		if request.Task.Key == "" {
+			return nil, deployment.ErrInputs
+		}
+	}
+	// Renewed before this sfcd served it: what the container was given
+	// earlier is unknown, so its logs cannot be masked.
+	if h == nil && generation > 1 {
+		return nil, errSocketHistory
+	}
+	snap, err := r.secretSocketValues(ctx, request)
+	return socketLogValues(served, snap.Values, err)
+}
+
+// socketLogValues are the values to mask in a socket task's logs: what the
+// app was last given (it still holds them) and what it would read now. While
+// a renewal is pending only the former exist; with neither, logs are refused.
+func socketLogValues(served, current map[string]string, currentErr error) (map[string][]byte, error) {
+	if currentErr != nil && (len(served) == 0 || !errors.Is(currentErr, errSocketPending)) {
+		return nil, currentErr
+	}
+	h := socketHistory{values: maps.Clone(served)}
+	if h.values == nil {
+		h.values = map[string]string{}
+	}
+	if currentErr == nil {
+		h.add(1, current)
+	}
+	out := make(map[string][]byte, len(h.values))
+	for k, v := range h.values {
+		out[k] = []byte(v)
+	}
+	return out, nil
 }

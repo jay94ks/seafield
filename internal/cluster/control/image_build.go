@@ -694,4 +694,38 @@ func buildJSONEqual(a, b any) bool {
 }
 
 // imageBuildBook is the ImageBuildKey book (books.go).
-var imageBuildBook = Book{Key: ImageBuildKey, Reduce: Policy.reduceImageBuilds}
+var imageBuildBook = Book{
+	Key: ImageBuildKey,
+	Actions: []string{
+		ImageBuildCachePruneAction, "begin-image-build", "cancel-image-build", "delete-image-build-job",
+		"delete-build-version", "set-image-build-policy", "delete-image-build-policy",
+		"put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part",
+		"abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git",
+	},
+	Authorize:   catalogScope(Policy.authorizeImageBuild),
+	OwnScope:    true,
+	AdmitReport: Policy.admitImageBuildReport,
+	ReportOnly:  true,
+	Reduce:      Policy.reduceImageBuilds,
+}
+
+// admitImageBuildReport admits a node report on ImageBuildKey before it is proposed.
+func (p Policy) admitImageBuildReport(s state.State, cmd state.Command) error {
+	if _, _, err := p.imageBuildCacheAutomaticReport(s, cmd); err == nil {
+		return nil
+	}
+	if _, _, err := p.imageBuildAutomaticGitReport(s, cmd); err == nil {
+		return nil
+	}
+	if _, _, err := p.imageBuildGitObservationReport(s, cmd); err == nil {
+		return nil
+	}
+	if _, _, err := p.imageBuildCachePruneReport(s, cmd); err == nil {
+		return nil
+	}
+	if _, _, err := p.imageBuildJobReport(s, cmd); err == nil {
+		return nil
+	}
+	_, _, err := p.imageBuildOwnerReport(s, cmd)
+	return err
+}

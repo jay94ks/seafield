@@ -55,6 +55,7 @@ otherwise, at most 24h from creation) or after nobody has been attached for
 			standaloneExecCommand(g),
 			standaloneAttachCommand(g),
 			standaloneClearLogsCommand(g),
+			standaloneCDCommand(g),
 		},
 	}
 }
@@ -120,7 +121,7 @@ scripts. Running it again with the same --id continues the same start
 ('sfcli op resume ID' does the same).`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "f", "", "app.yaml `FILE` with one service")
-			fs.StringVar(&node, "node", "", "run on this `server`")
+			fs.StringVar(&node, "node", "", "run on this `node`")
 			fs.StringVar(&lifetime, "lifetime", "", "temp (default) or fixed")
 			fs.StringVar(&mode, "mode", "", "entrypoint (default) or shell (an interactive shell for attach)")
 			fs.DurationVar(&ttl, "ttl", 0, "temp: remove after this `long` (default 1h, at most 24h)")
@@ -257,7 +258,7 @@ func standaloneRunState(ctx context.Context, g *globals, s *session, op cli.Op) 
 	if err != nil {
 		return "", "", err
 	}
-	view := reply.AppOperation
+	view := &reply.Operation
 	if view == nil || !view.Found || view.Operation == nil {
 		return cli.Sending, "the server has not started it; 'sfcli op resume' continues it", nil
 	}
@@ -314,12 +315,12 @@ func standalonePage(ctx context.Context, s *session, tenant, name string) ([]con
 		if err != nil {
 			return nil, 0, err
 		}
-		all = append(all, reply.Standalones...)
+		all = append(all, reply.Items...)
 		epoch = reply.ModuleEpoch
-		if name != "" || reply.StandaloneNext == "" || reply.StandaloneNext == after {
+		if name != "" || reply.Next == "" || reply.Next == after {
 			return all, epoch, nil
 		}
-		after = reply.StandaloneNext
+		after = reply.Next
 	}
 }
 
@@ -348,9 +349,22 @@ func standaloneStatus(v control.StandaloneView) string {
 	if v.Metadata.Cleanup != nil {
 		return "removing"
 	}
+	// A removed standalone keeps its record (and any retained fixed volume)
+	// until the same name is run again; say so instead of "stopped".
+	if r := v.Workload.Retirement; r != nil && v.Workload.Replacement == nil {
+		if r.Status == "Retired" {
+			return "removed"
+		}
+		return "removing"
+	}
 	status := strings.ToLower(v.Workload.Operation.Status)
 	if v.Metadata.Desired != "" && v.Metadata.Desired != "running" {
 		return v.Metadata.Desired
+	}
+	// The deploy can have succeeded long ago while its container has since
+	// exited (an engine stop kills a restart: no container for good).
+	if len(v.Tasks) > 0 && (v.Tasks[0].Observed == "exited" || v.Tasks[0].Observed == "missing") {
+		return v.Tasks[0].Observed
 	}
 	if status == "" {
 		return v.Metadata.Desired
@@ -479,12 +493,12 @@ func standaloneControlCommand(g *globals, verb, short string) *cli.Command {
 			}
 			q := control.TaskRestartQuery{Action: "standalone-" + verb, Selection: containerops.Selection{Standalone: name, Instance: instance}}
 			ctx, cancel := g.Deadline(c)
-			reply, err := s.Client.QueryTaskRestart(ctx, s.Target, s.Stored.Session, tenant, true, q)
+			reply, err := s.Client.PlanTaskRestart(ctx, s.Target, s.Stored.Session, tenant, q)
 			cancel()
 			if err != nil {
 				return err
 			}
-			p := reply.TaskRestartPlan
+			p := reply.Plan
 			if dryRun {
 				return cli.Print(c.Out, g.output.Format(), p, nil)
 			}
@@ -522,14 +536,11 @@ func standaloneControlHandler(g *globals) cli.Handler {
 		}
 		ctx, cancel := g.Deadline(c)
 		defer cancel()
-		reply, err := s.Client.QueryTaskRestart(ctx, s.Target, s.Stored.Session, tenant, false, control.TaskRestartQuery{Operation: op.ID, Selection: containerops.Selection{Standalone: words[2]}})
+		status, err := s.Client.TaskRestartStatus(ctx, s.Target, s.Stored.Session, tenant, control.TaskRestartQuery{Operation: op.ID, Selection: containerops.Selection{Standalone: words[2]}})
 		if err != nil {
 			return "", "", err
 		}
-		if reply.TaskRestartStatus == nil {
-			return st, detail, nil
-		}
-		st, detail = restartState("Accepted", reply.TaskRestartStatus.Status)
+		st, detail = restartState("Accepted", status.Status)
 		return st, detail, nil
 	}
 	return cli.Handler{

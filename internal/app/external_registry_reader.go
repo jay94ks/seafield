@@ -96,7 +96,7 @@ func (r *Runtime) reconcileExternalRegistryReaders(ctx context.Context, view clu
 			gone.Signature = ed25519.Sign(r.Identity.Private, secrets.UseGoneBytes(gone))
 			proof.Secrets = append(proof.Secrets, gone)
 		}
-		proof.Signature = ed25519.Sign(r.commandIdentity().Private, control.ExternalRegistryReaderClosedBytes(proof))
+		proof.Signature = r.sign(control.ExternalRegistryReaderClosedBytes(proof))
 		body, _ := json.Marshal(proof)
 		if _, err := r.appCall(ctx, "external-registry-closed", body); err != nil {
 			return err

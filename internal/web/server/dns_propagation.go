@@ -43,7 +43,7 @@ func (s *Server) handleDNSPropagation(w http.ResponseWriter, r *http.Request, ws
 		writeError(w, http.StatusConflict, "not-supported", "this DNS provider has no propagation check")
 		return
 	}
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-read")
 	if !ok {
 		return
 	}

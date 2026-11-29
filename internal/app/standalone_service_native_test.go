@@ -238,20 +238,20 @@ func prepareStandaloneServiceNative(t *testing.T, ctx context.Context, r *Runtim
 		}
 		_ = out
 		view, ve := user.AppOperation(ctx, peer, session, "tenant", control.AppOperationRequest{Standalone: name, ID: operation})
-		if ve != nil || view.AppOperation == nil {
+		if ve != nil {
 			t.Fatal("standalone run has no accepted operation", ve)
 		}
-		raw, _ := json.Marshal(view.AppOperation)
+		raw, _ := json.Marshal(view.Operation)
 		return raw
 	}
 	up("service-create", file)
 	page := func() control.StandaloneView {
 		t.Helper()
 		v, e := user.StandalonePage(ctx, peer, session, "tenant", name, "")
-		if e != nil || len(v.Standalones) != 1 {
+		if e != nil || len(v.Items) != 1 {
 			t.Fatal("standalone service current User page", e)
 		}
-		return v.Standalones[0]
+		return v.Items[0]
 	}
 	selection := containerops.Selection{Standalone: name}
 	scope := deployment.StandaloneScopeName("tenant", name)
@@ -409,7 +409,7 @@ func prepareStandaloneServiceNative(t *testing.T, ctx context.Context, r *Runtim
 			t.Fatal("rejected rival changed the original retained fixed writer", err)
 		}
 		rivalPage, err := user.StandalonePage(ctx, peer, session, "tenant", competitor.Name, "")
-		if err != nil || len(rivalPage.Standalones) != 0 {
+		if err != nil || len(rivalPage.Items) != 0 {
 			t.Fatal("read-only rejected rival created a standalone owner", err)
 		}
 		if running() != first {
@@ -536,7 +536,7 @@ func prepareStandaloneServiceNative(t *testing.T, ctx context.Context, r *Runtim
 			t.Fatal(err)
 		}
 		query := containerops.Query{Schema: 1, Selection: selection, Kind: "stats", MaxBytes: 16384}
-		if reply, e := user.ObserveContainer(ctx, peer, viewer, "tenant", query); e != nil || reply.Container == nil || reply.Container.Target.NativeID != first.NativeID {
+		if reply, e := user.ObserveContainer(ctx, peer, viewer, "tenant", query); e != nil || reply.ViewIndex == 0 || reply.Container.Target.NativeID != first.NativeID {
 			t.Fatal("standalone viewer success control", e)
 		}
 		if _, e := user.ResolveContainerSession(ctx, peer, viewer, "tenant", selection, containerops.SessionSpec{Kind: "exec", Exec: &containerops.ExecSpec{Argv: []string{"/backend", "--exec-args-fixture"}}}); e == nil {
@@ -653,10 +653,10 @@ func prepareStandaloneServiceNative(t *testing.T, ctx context.Context, r *Runtim
 	}
 	call(0, nil, "standalone", "run", name, "-f", updatedFile, "--mode", "entrypoint", "--lifetime", "fixed", "--restart", "no", "--id", "service-update")
 	replayReply, replayErr := user.AppOperation(ctx, peer, session, "tenant", control.AppOperationRequest{Standalone: name, ID: "service-update"})
-	if replayErr != nil || replayReply.AppOperation == nil {
+	if replayErr != nil {
 		t.Fatal("same standalone update ID has no accepted operation", replayErr)
 	}
-	updateReplay := *replayReply.AppOperation
+	updateReplay := replayReply.Operation
 	if !updateReplay.Found || updateReplay.ID != updateAccepted.ID || updateReplay.Tenant != updateAccepted.Tenant || updateReplay.App != updateAccepted.App || updateReplay.Deployment != updateAccepted.Deployment || updateReplay.Operation == nil || updateReplay.Operation.Plan != updateAccepted.Operation.Plan || updateReplay.Operation.Submitter != updateAccepted.Operation.Submitter || updateReplay.Operation.Epoch != updateAccepted.Operation.Epoch {
 		t.Fatal("same standalone update ID changed its original accepted operation")
 	}

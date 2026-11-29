@@ -48,6 +48,9 @@ var hostingerCaps = Capabilities{RecordTypes: []string{"A", "AAAA", "CNAME", "TX
 func HostingerVendor() Vendor {
 	info := ProviderInfo{ID: "hostinger", Name: "Hostinger", TokenURL: "https://hpanel.hostinger.com/profile/api", Ready: true}
 	return Vendor{Info: info, Capabilities: hostingerCaps, New: func(token string, env Env) Provider {
+		// a pasted token can carry a line break, which net/http refuses in a
+		// header before anything is sent (it would read as "unreachable")
+		token = strings.TrimSpace(token)
 		base := strings.TrimRight(env.BaseURL, "/")
 		if base == "" {
 			base = HostingerBaseURL
@@ -60,6 +63,10 @@ func HostingerVendor() Vendor {
 }
 
 type hostinger struct {
+	// rl is the allowance the API reported on its last answer, if it sends
+	// rate limit headers (read under rlMu).
+	rlMu  sync.Mutex
+	rl    *hostingerRate
 	info  ProviderInfo
 	token string
 	base  string
@@ -159,6 +166,7 @@ func (h *hostinger) call(ctx context.Context, op, method, path string, in, out a
 		if err != nil {
 			return &Error{Kind: Unavailable, Detail: "hostinger: " + err.Error()}
 		}
+		h.noteRate(resp.Header)
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusTooManyRequests {
@@ -240,11 +248,63 @@ func (h *hostinger) Check(ctx context.Context) (Account, error) {
 	if err != nil {
 		return Account{}, err
 	}
-	rem := -1
-	if t := h.lim.Tokens(); t >= 0 {
-		rem = int(t)
+	rem, reset := h.allowance(time.Now())
+	return Account{Name: "Hostinger", Scope: "the token owner's domains", Domains: len(ds), Remaining: rem, ResetAt: reset}, nil
+}
+
+type hostingerRate struct {
+	remaining int
+	reset     time.Time
+}
+
+// noteRate keeps the allowance from rate limit headers when the API sends
+// them: RateLimit-Remaining/-Reset (IETF draft) or X-RateLimit-*. Reset is
+// seconds from now, or a Unix time when it is larger than a day.
+func (h *hostinger) noteRate(hd http.Header) {
+	get := func(names ...string) string {
+		for _, n := range names {
+			if v := strings.TrimSpace(hd.Get(n)); v != "" {
+				return v
+			}
+		}
+		return ""
 	}
-	return Account{Name: "Hostinger", Scope: "the token owner's domains", Domains: len(ds), Remaining: rem}, nil
+	rem, err := strconv.Atoi(get("RateLimit-Remaining", "X-RateLimit-Remaining"))
+	if err != nil || rem < 0 {
+		return
+	}
+	r := &hostingerRate{remaining: rem}
+	if n, err := strconv.ParseInt(get("RateLimit-Reset", "X-RateLimit-Reset"), 10, 64); err == nil && n >= 0 {
+		if n > 86400 {
+			r.reset = time.Unix(n, 0)
+		} else {
+			r.reset = time.Now().Add(time.Duration(n) * time.Second)
+		}
+	}
+	h.rlMu.Lock()
+	h.rl = r
+	h.rlMu.Unlock()
+}
+
+// allowance: what the API last reported, or else this web app's own
+// limiter (a little under the documented 90 a minute): tokens left now and
+// when the bucket is full again.
+func (h *hostinger) allowance(now time.Time) (int, time.Time) {
+	h.rlMu.Lock()
+	r := h.rl
+	h.rlMu.Unlock()
+	if r != nil {
+		return r.remaining, r.reset
+	}
+	t := h.lim.TokensAt(now)
+	if t < 0 {
+		t = 0
+	}
+	missing := float64(h.lim.Burst()) - t
+	if missing <= 0 {
+		return int(t), time.Time{}
+	}
+	return int(t), now.Add(time.Duration(missing / float64(h.lim.Limit()) * float64(time.Second)))
 }
 
 var hostingerNS = regexp.MustCompile(`(?i)(^|\.)(dns-parking\.com|hostinger\.[a-z.]+)\.?$`)

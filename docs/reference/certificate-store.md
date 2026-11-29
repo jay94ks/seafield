@@ -1,6 +1,6 @@
 # 클러스터 인증서 보관함
 
-보관함은 외부 HTTP/HTTPS 게이트웨이와 HTTP/3의 인증서를 공급하는 클러스터 자원이다. ACME 발급·DNS 검증·갱신 예약은 웹 앱이 담당한다. 내장 registry도 authority 호스트로 이 보관함의 인증서를 쓴다. 서버 로컬 인증서 파일 설정은 없다. 내부 서비스 mTLS나 임의 TCP/UDP TLS 종료를 위한 보관함은 아니다.
+보관함은 외부 HTTP/HTTPS 게이트웨이와 HTTP/3의 인증서를 공급하는 클러스터 자원이다. ACME 발급·DNS 검증·갱신 예약은 웹 앱이 담당한다. 내장 registry도 authority 호스트로 이 보관함의 인증서를 쓴다. 노드 로컬 인증서 파일 설정은 없다. 내부 서비스 mTLS나 임의 TCP/UDP TLS 종료를 위한 보관함은 아니다.
 
 ## 관리와 보호 입력
 
@@ -10,11 +10,11 @@
 
 체인과 비공개 키는 각각 최대 8KiB의 PEM이다. 입력 시 체인이 leaf부터 서명으로 이어지는지, 실제 키/leaf 일치, 호스트 이름(DNS·IP SAN, 없으면 CN), 키 형식(ECDSA P-256·P-384, RSA 2048비트 이상), NotBefore/NotAfter를 검사한다. 비공개 키는 명령행 문자열이나 app.yaml/cluster.yaml에 넣지 않는다.
 
-CLI는 작업 ID·보호 입력을 받을 서버를 공개 intent로 먼저 저장하고, 전송 직전에 dispatched를 내구화한다. 전송 뒤 오류나 응답 유실이 있으면 같은 `--id`로 다시 실행한다. 그때는 키를 다시 보내지 않고 원 서버에 보관된 같은 봉인 receipt만 조회한 뒤, 이미 서명한 관리 작업을 이어 보낸다. 원 서버가 공급하지 못하면 오류로 남는다. receipt의 `UploadedAt`부터 120초 안에 게시해야 하며, 원 서버는 600초 안에 게시되지 않은 준비 기록을 지운다.
+CLI는 작업 ID·보호 입력을 받을 노드를 공개 intent로 먼저 저장하고, 전송 직전에 dispatched를 내구화한다. 전송 뒤 오류나 응답 유실이 있으면 같은 `--id`로 다시 실행한다. 그때는 키를 다시 보내지 않고 원 노드에 보관된 같은 봉인 receipt만 조회한 뒤, 이미 서명한 관리 작업을 이어 보낸다. 원 노드가 공급하지 못하면 오류로 남는다. receipt의 `UploadedAt`부터 120초 안에 게시해야 하며, 원 노드는 600초 안에 게시되지 않은 준비 기록을 지운다.
 
 ## 도메인 목록
 
-보관함은 클러스터에 등록한 도메인 목록(최대 128개)도 가진다. 이름은 소문자 A-label이며 와일드카드·한 단어·공개 접미사는 받지 않는다. IP 주소는 정규형으로 받아 그 주소 하나만 덮는다. 도메인마다 주인 작업 공간 `Tenant`가 있거나(작업 공간 도메인) 비어 있다(클러스터 수준 도메인, 작업 공간 단위 도메인). 시스템 관리자가 [sfcli domain](../cli/domain.md)으로 `add-domain`/`assign-domain`/`remove-domain`을 보내며, 모두 보관함 전체 revision으로 CAS한다. 목록은 `certificates` 첫 페이지의 `Domains`로 읽고(주인 작업 공간이 지워진 도메인의 주인 이름은 `DeletedOwners`에 함께 오며 그 도메인은 클러스터 수준으로 다룬다. 겹침 검사는 기록된 옛 주인으로 하므로 주인을 다시 정하기 전에는 그 아래에 다른 주인의 도메인을 둘 수 없다), 작업 공간 사용자는 `tenant-domains`(`{Tenant}` → `{Revision, Domains, RootRevision}`, 그 작업 공간의 read·deploy·routes 중 하나)로 자기 도메인만 읽는다. 클러스터 수준 도메인 아래 작업 공간 route host의 승인·거절 결정 `Grants`(`HostGrant{Tenant, Host, State approved|denied, DecidedBy, DecidedAt}`, 최대 1024)도 같은 보관함에 두며 `approve-ingress-host`/`deny-ingress-host`/`revoke-ingress-host`(`HostDecision{Tenant, Host}`, 보관함 revision CAS, 시스템 관리자)로 바꾼다. 대기 요청은 기록하지 않고 앱 route에서 계산하며 `ingress-host-requests`(`{Tenant?}` → `{Revision, Requests, RootRevision}`)로 읽는다. 작업 공간 사용자는 `tenant-certificates`(`{Tenant}` → `{Revision, Certificates []TenantCertificate{ID, Hosts, Algorithm, Issuer, NotBefore, NotAfter, State, Links}, RootRevision}`)로 자기 도메인·승인 host에 연결된 인증서만, 그 연결과 이름만 읽는다. 올리기·ACME·키는 시스템 관리자만 다룬다. 같은 보관함에 ACME HTTP-01 응답기 주소(`ACMEResponder{Address, SetBy, SetAt}`, `set-acme-responder`, [sfcli domain acme-responder](../cli/domain.md#acme-http-01-응답기))도 두며 첫 페이지에 함께 온다. remove는 인증서 링크가 있어도 거절하지 않는다. 인증서는 이 목록 안의 호스트에만 연결된다(설계).
+보관함은 클러스터에 등록한 도메인 목록(최대 128개)도 가진다. 이름은 소문자 A-label이며 와일드카드·한 단어·공개 접미사는 받지 않는다. IP 주소는 정규형으로 받아 그 주소 하나만 덮는다. 도메인마다 주인 테넌트 `Tenant`가 있거나(테넌트 도메인) 비어 있다(클러스터 수준 도메인, 테넌트 단위 도메인). 시스템 관리자가 [sfcli domain](../cli/domain.md)으로 `add-domain`/`assign-domain`/`remove-domain`을 보내며, 모두 보관함 전체 revision으로 CAS한다. 목록은 `certificates` 첫 페이지의 `Domains`로 읽고(주인 테넌트가 지워진 도메인의 주인 이름은 `DeletedOwners`에 함께 오며 그 도메인은 클러스터 수준으로 다룬다. 겹침 검사는 기록된 옛 주인으로 하므로 주인을 다시 정하기 전에는 그 아래에 다른 주인의 도메인을 둘 수 없다), 테넌트 사용자는 `tenant-domains`(`{Tenant}` → `{Revision, Domains, RootRevision}`, 그 테넌트의 read·deploy·routes 중 하나)로 자기 도메인만 읽는다. 클러스터 수준 도메인 아래 테넌트 route host의 승인·거절 결정 `Grants`(`HostGrant{Tenant, Host, State approved|denied, DecidedBy, DecidedAt}`, 최대 1024)도 같은 보관함에 두며 `approve-ingress-host`/`deny-ingress-host`/`revoke-ingress-host`(`HostDecision{Tenant, Host}`, 보관함 revision CAS, 시스템 관리자)로 바꾼다. 대기 요청은 기록하지 않고 앱 route에서 계산하며 `ingress-host-requests`(`{Tenant?}` → `{Revision, Requests, RootRevision}`)로 읽는다. 테넌트 사용자는 `tenant-certificates`(`{Tenant}` → `{Revision, Certificates []TenantCertificate{ID, Hosts, Algorithm, Issuer, NotBefore, NotAfter, State, Links}, RootRevision}`)로 자기 도메인·승인 host에 연결된 인증서만, 그 연결과 이름만 읽는다. 올리기·ACME·키는 시스템 관리자만 다룬다. 같은 보관함에 ACME HTTP-01 응답기 주소(`ACMEResponder{Address, SetBy, SetAt}`, `set-acme-responder`, [sfcli domain acme-responder](../cli/domain.md#acme-http-01-응답기))도 두며 첫 페이지에 함께 온다. remove는 인증서 링크가 있어도 거절하지 않는다. 인증서는 이 목록 안의 호스트에만 연결된다(설계).
 
 ## 공개 정보
 
@@ -26,7 +26,7 @@ Raft의 공개 게시 receipt는 `Schema(2), Cluster, Metadata, Chain, SealedKey
 
 ## 마스터 키와 봉인
 
-클러스터 인증서 마스터 키(32바이트)는 cluster init 때 첫 voter가 만든다. 마스터 키는 현재 voter의 로컬 native 저장소에만 있고, 각 voter의 설치 identity seed로 봉인한다. Raft에는 넣지 않는다. 승격이 커밋된 voter는 다른 현재 voter에게 전용 SFCP `CertificateMaterial`로 받는다. 주는 쪽과 받는 쪽은 그 시점의 커밋된 멤버 목록에서 서로 voter인지 확인한다. 강등이 끝나 voter가 아닌 노드와 제거된 노드는 마스터 키를 지운다. 승격·강등이 진행 중이거나 멤버 목록을 읽지 못하면 지우지 않는다. 수동으로 공통 키 파일을 모든 서버에 복사하는 운영 전제는 없다.
+클러스터 인증서 마스터 키(32바이트)는 cluster init 때 첫 voter가 만든다. 마스터 키는 현재 voter의 로컬 native 저장소에만 있고, 각 voter의 설치 identity seed로 봉인한다. Raft에는 넣지 않는다. 승격이 커밋된 voter는 다른 현재 voter에게 전용 SFCP `CertificateMaterial`로 받는다. 주는 쪽과 받는 쪽은 그 시점의 커밋된 멤버 목록에서 서로 voter인지 확인한다. 강등이 끝나 voter가 아닌 노드와 제거된 노드는 마스터 키를 지운다. 승격·강등이 진행 중이거나 멤버 목록을 읽지 못하면 지우지 않는다. 수동으로 공통 키 파일을 모든 노드에 복사하는 운영 전제는 없다.
 
 인증서마다 키를 유도한다: `K = HKDF-SHA256(마스터 키, salt = 인증서 ID, info = "sfc/certificate/v1")`. 비공개 키 PEM은 `K`로 AES-256-GCM 암호화하고, AAD는 클러스터 ID와 인증서 ID다. 암호문(`SealedKey`, nonce가 앞에 붙음)은 Raft의 인증서 목록에 공개 체인과 함께 있으므로, 올린 노드가 사라져도 인증서를 쓸 수 있다. receipt의 `KeyID`는 `K`의 SHA-256이다.
 

@@ -289,7 +289,7 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		return true, c.applyRealIngress(op, actor)
 	case ActionSetNodeGateways, ActionSetIngressBalance, ActionDrainIngress, ActionUndrainIngress, ActionPutClusterAppRoute, ActionRemoveClusterAppRoute:
 		return true, c.applyIngressOperation(op, actor)
-	case ActionPutRegistry, ActionStartRegistry, ActionStopRegistry, ActionDeleteRegistry:
+	case ActionPutRegistry, ActionStartRegistry, ActionStopRegistry, ActionDeleteRegistry, ActionSetRegistryIngress:
 		return true, c.applyRegistry(op, actor)
 	case ActionPutVolumeFile, ActionGetVolumeFile, ActionListVolumeFiles, ActionDeleteVolumeFile:
 		return true, c.applyRealVolumeFile(op, actor, next)
@@ -312,8 +312,10 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		return true, c.applyRaftCompact(op, actor)
 	case ActionSetClusterFirewall:
 		return true, c.applyClusterFirewall(op, actor)
-	case ActionPutVPSAccount, ActionRemoveVPSAccount, ActionCreateVPSNode, ActionStopVPSNode, ActionStartVPSNode, ActionDeleteVPSNode, ActionSetVPSNodeCap:
+	case ActionSetVPSAccount, ActionCreateVPSNode, ActionStopVPSNode, ActionStartVPSNode, ActionDeleteVPSNode, ActionSetVPSNodeCap:
 		return true, c.applyVPS(op, actor)
+	case ActionPutProviderAccount, ActionRemoveProviderAccount, ActionMarkProviderUse, ActionUnmarkProviderUse:
+		return true, c.applyProviders(op, actor)
 	case ActionAttachOwnedVPS, ActionDetachOwnedVPS, ActionSetOwnedVPS:
 		return true, c.applyOwnedVPS(op, actor)
 	case ActionBeginBuildZipUpload, ActionPutBuildZipPart, ActionUploadBuildZip, ActionAbortBuildZipUpload:

@@ -178,8 +178,11 @@ type BundleRecord struct {
 	Schema              uint8
 	Name, Backend, Mode string
 	// fuse: the bundle ID in every chunk header (hex) and the allocation.
-	ID              string `json:",omitempty"`
-	Allocation      string `json:",omitempty"`
+	ID         string `json:",omitempty"`
+	Allocation string `json:",omitempty"`
+	// Retired: chunk directories of replaced fuse members, removed once
+	// the server runs the recorded layout.
+	Retired         []string `json:",omitempty"`
 	Members         []BundleMemberRecord
 	Operation, User string
 	At              int64
@@ -202,10 +205,13 @@ type BundleMemberRecord struct {
 	Bytes uint64 `json:",omitempty"`
 	Copy  uint8  `json:",omitempty"`
 	Dir   string `json:",omitempty"`
+	// Filling: a replaced-in mirror member not yet copied in full; its
+	// fill marks are written again before each server start.
+	Filling bool `json:",omitempty"`
 }
 
 func (r BundleRecord) Valid() bool {
-	ok := r.Schema == 1 && observability.ValidBundleName(r.Name) && slices.Contains(observability.BundleBackends, r.Backend) && slices.Contains(observability.BundleModes, r.Mode) && len(r.Members) >= 2 && len(r.Members) <= 32 && r.Operation != "" && r.At > 0
+	ok := r.Schema == 1 && len(r.Retired) <= 32 && observability.ValidBundleName(r.Name) && slices.Contains(observability.BundleBackends, r.Backend) && slices.Contains(observability.BundleModes, r.Mode) && len(r.Members) >= 2 && len(r.Members) <= 32 && r.Operation != "" && r.At > 0
 	for _, m := range r.Members {
 		ok = ok && m.Disk != "" && len(m.Disk) <= 64 && len(m.Serial) <= 128 && len(m.WWN) <= 128 && len(m.PVUUID) <= 64 && len(m.Part) <= 64 && len(m.UUID) <= 64 && len(m.Dir) <= 4096 && m.Copy <= 8
 		ok = ok && (r.Backend == "lvm") == (m.UUID == "") && (r.Backend == "lvm" || m.Dir != "" && m.Bytes > 0)

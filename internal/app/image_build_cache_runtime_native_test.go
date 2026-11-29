@@ -32,7 +32,7 @@ func (f *managedRegistryNative) verifyImageBuildCacheRuntimeNative(t *testing.T,
 	t.Helper()
 	f.public["ImageBuildScope"] = "cache-runtime"
 	f.save()
-	if r.imageBuildNative == nil || r.nodeRoots == nil {
+	if r.imageBuild.native == nil || r.nodeRoots == nil {
 		t.Fatal("existing native build/root owners required")
 	}
 	// Give each sequential subtest the existing CLI runner with its own failure
@@ -141,7 +141,7 @@ func (f *managedRegistryNative) verifyImageBuildCacheRuntimeNative(t *testing.T,
 	}
 	retained := func(t *testing.T) {
 		t.Helper()
-		hold, exists, err := r.imageBuildNative.RootHold(seed.Run.Spec, imagebuild.CacheRoot)
+		hold, exists, err := r.imageBuild.native.RootHold(seed.Run.Spec, imagebuild.CacheRoot)
 		if err != nil || !exists || hold != cacheHold || hold.Returning || hold.Returned {
 			t.Fatal("cleanup released/replaced original cache root lease", err)
 		}
@@ -160,7 +160,7 @@ func (f *managedRegistryNative) verifyImageBuildCacheRuntimeNative(t *testing.T,
 		if err != nil {
 			t.Fatal(err)
 		}
-		native, err := r.imageBuildNative.CachePruneRecord(spec)
+		native, err := r.imageBuild.native.CachePruneRecord(spec)
 		if err != nil || row.Pending() || row.State != "succeeded" || len(row.Reports) < 2 || row.Reports[0].Action != "begin" || !native.Claimed || !native.Closed || !native.SDKSucceeded() || native.Completion == nil || !native.Completion.Valid(spec) || native.Completion.Result.Code != "OK" || native.Daemon == nil || !native.Daemon.Effects.StartSent || !native.Daemon.Effects.Waited || !native.Daemon.Effects.Removed || native.Observation == nil || native.Observation.Code != "OK" {
 			t.Fatal("original cleanup did not close actual SDK/daemon/FD/cache ownership", row.State, err)
 		}
@@ -225,8 +225,8 @@ func (f *managedRegistryNative) verifyImageBuildCacheRuntimeNative(t *testing.T,
 					if err != nil {
 						t.Fatal(err)
 					}
-					if native, err := r.imageBuildNative.CachePruneRecord(spec); err == nil && native.Claimed && !native.Closed {
-						summary, err := r.imageBuildNative.ReadCacheSummary(seed.Run.Spec)
+					if native, err := r.imageBuild.native.CachePruneRecord(spec); err == nil && native.Claimed && !native.Closed {
+						summary, err := r.imageBuild.native.ReadCacheSummary(seed.Run.Spec)
 						if err != nil || !summary.Allocated {
 							t.Fatal("actual maintenance worker lost original cache allocation", err)
 						}
@@ -268,7 +268,7 @@ func (f *managedRegistryNative) verifyImageBuildCacheRuntimeNative(t *testing.T,
 		f.cli(nil, "registry", "build", base.ID, hex.EncodeToString(version[:]), "--tenant", "tenant", "--job", jobID, "--request-id", "rq6-cache-submit", "--no-input")
 		seed = f.waitImageBuildNative(t, ctx, r, p, read, jobID, "OK")
 		cache = imagebuild.CacheIdentity(seed.Run.Spec)
-		native, err := r.imageBuildNative.Record(seed.Run.Spec)
+		native, err := r.imageBuild.native.Record(seed.Run.Spec)
 		if err != nil || native.Solve == nil || native.Solve.Code != "OK" || !native.Solve.Returned || !native.Waited || !native.Removed || native.Workspace == nil || !native.Workspace.Closed || native.Root == nil || !native.Root.Returned || native.Completion == nil || native.Completion.Result != seed.Run.Closure.Result {
 			t.Fatal("seed solve/daemon/workspace/job-root did not close", err)
 		}
@@ -276,11 +276,11 @@ func (f *managedRegistryNative) verifyImageBuildCacheRuntimeNative(t *testing.T,
 			t.Fatal("seed builder survived completion", err)
 		}
 		var exists bool
-		cacheHold, exists, err = r.imageBuildNative.RootHold(seed.Run.Spec, imagebuild.CacheRoot)
+		cacheHold, exists, err = r.imageBuild.native.RootHold(seed.Run.Spec, imagebuild.CacheRoot)
 		if err != nil || !exists || cacheHold.Lease.Token == 0 || cacheHold.Returned || cacheHold.Returning {
 			t.Fatal("seed completion discarded reusable cache lease", err)
 		}
-		consumer, err := r.imageBuildNative.RootConsumer(seed.Run.Spec, imagebuild.CacheRoot)
+		consumer, err := r.imageBuild.native.RootConsumer(seed.Run.Spec, imagebuild.CacheRoot)
 		if err != nil {
 			t.Fatal(err)
 		}

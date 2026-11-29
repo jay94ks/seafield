@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -17,6 +18,30 @@ import (
 func imageBuildWorkGrant(work control.ImageBuildJobWork) imagebuild.NativeGrant {
 	return imagebuild.NativeGrant{Run: work.Run, Allowed: work.Allowed, Index: work.Index, Epoch: work.Epoch}
 }
+
+// imageBuildWait is reconcile.ErrPending for a build that may not run yet,
+// saying why, so a job left in queued has a reason in this server's log.
+func imageBuildWait(work control.ImageBuildJobWork, spec imagebuild.JobSpec) error {
+	reason := work.Blocked
+	switch work.Blocked {
+	case "WAITING_FOR_CACHE":
+		reason = "a cache prune of the same build cache runs first"
+	case "WAITING_FOR_SLOT":
+		reason = fmt.Sprintf("the tenant already runs its %d concurrent builds", spec.Policy.Concurrency)
+	case "WAITING_FOR_BUDGET":
+		reason = fmt.Sprintf("the node-wide or tenant quota on %s has no room for the build's CPU and memory (or the tenant has no quota there)", spec.Scope.Root.Node)
+	case "NOT_READY":
+		reason = fmt.Sprintf("the job was created at %s, ahead of this server's clock %s; check the clocks", time.Unix(int64(spec.CreatedAt), 0).UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
+	case "":
+		reason = "not allowed yet"
+	}
+	return imageBuildWaitf(work, reason)
+}
+
+func imageBuildWaitf(work control.ImageBuildJobWork, reason string) error {
+	return fmt.Errorf("waits in phase %s: %s: %w", work.Run.Phase, reason, reconcile.ErrPending)
+}
+
 func imageBuildBlockedCode(work control.ImageBuildJobWork) string {
 	if work.Run.Cancel {
 		return "CANCELLED"
@@ -24,10 +49,20 @@ func imageBuildBlockedCode(work control.ImageBuildJobWork) string {
 	switch work.Blocked {
 	case "WAITING_FOR_CACHE", "WAITING_FOR_SLOT", "WAITING_FOR_BUDGET", "NOT_READY":
 		return ""
-	case "TIMEOUT":
-		return "TIMEOUT"
+	case "TIMEOUT", "REGISTRY_UNAVAILABLE":
+		return work.Blocked
 	}
 	return "PERMISSION_REVOKED"
+}
+
+// imageBuildBlockedResult is the result of a build its work no longer
+// allows; a registry that is not serving names why.
+func imageBuildBlockedResult(work control.ImageBuildJobWork, code string) imagebuild.JobResult {
+	result := imagebuild.JobResult{Code: code}
+	if code == "REGISTRY_UNAVAILABLE" {
+		result.Reason = work.RegistryProblem
+	}
+	return result
 }
 
 func (r *Runtime) stageImageBuildContext(ctx context.Context, spec imagebuild.JobSpec) (failure error) {
@@ -36,8 +71,8 @@ func (r *Runtime) stageImageBuildContext(ctx context.Context, spec imagebuild.Jo
 	if r.closed || r.nodeRoots == nil || r.reports == nil {
 		return sfcp.ErrAdmission
 	}
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	work, err := r.imageBuildJobWork(ctx, spec)
 	if err != nil || !work.Allowed {
 		return sfcp.ErrAdmission
@@ -63,7 +98,7 @@ func (r *Runtime) stageImageBuildContext(ctx context.Context, spec imagebuild.Jo
 	if !ok {
 		return imagebuild.ErrStorage
 	}
-	return r.imageBuildNative.StageContext(ctx, spec, at)
+	return r.imageBuild.native.StageContext(ctx, spec, at)
 }
 
 func (r *Runtime) markImageBuildUncertain(ctx context.Context, spec imagebuild.JobSpec) error {
@@ -86,7 +121,7 @@ func (r *Runtime) markImageBuildUncertain(ctx context.Context, spec imagebuild.J
 func (r *Runtime) closeImageBuildNative(spec imagebuild.JobSpec) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	native := r.imageBuildNative
+	native := r.imageBuild.native
 	if err := native.ObserveExit(ctx, spec, true); err != nil {
 		return err
 	}
@@ -113,7 +148,7 @@ func (r *Runtime) closeImageBuildNative(spec imagebuild.JobSpec) error {
 }
 
 func (r *Runtime) finishImageBuild(ctx context.Context, spec imagebuild.JobSpec, result imagebuild.JobResult) error {
-	if err := r.imageBuildNative.RecordOutcome(spec, result); err != nil {
+	if err := r.imageBuild.native.RecordOutcome(spec, result); err != nil {
 		return err
 	}
 	if err := r.closeImageBuildNative(spec); err != nil {
@@ -122,7 +157,7 @@ func (r *Runtime) finishImageBuild(ctx context.Context, spec imagebuild.JobSpec,
 	if ctx.Err() != nil || r.ctx.Err() != nil {
 		return errors.Join(ctx.Err(), r.ctx.Err())
 	}
-	return r.completeImageBuild(ctx, r.imageBuildNative, spec, result)
+	return r.completeImageBuild(ctx, r.imageBuild.native, spec, result)
 }
 
 func imageBuildFailure(err error, deadline bool) imagebuild.JobResult {
@@ -137,11 +172,19 @@ func imageBuildFailure(err error, deadline bool) imagebuild.JobResult {
 	case errors.Is(err, imagebuild.ErrStorage) || errors.Is(err, imagebuild.ErrDigest):
 		code = "STORAGE_UNAVAILABLE"
 	}
-	return imagebuild.JobResult{Code: code}
+	return imagebuild.JobResult{Code: code, Reason: imageBuildReason(err)}
+}
+
+// imageBuildReason is err as a JobResult.Reason (imagebuild.ResultReason).
+func imageBuildReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	return imagebuild.ResultReason(err.Error())
 }
 
 func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobSpec) (failure error) {
-	native := r.imageBuildNative
+	native := r.imageBuild.native
 	var logs *imageBuildLogSession
 	defer func() {
 		if logs != nil {
@@ -166,7 +209,7 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 	if !work.Allowed && !work.Run.Terminal() {
 		code := imageBuildBlockedCode(work)
 		if code == "" {
-			return reconcile.ErrPending
+			return imageBuildWait(work, spec)
 		}
 		if err := native.AcceptForCleanup(imageBuildWorkGrant(work)); err != nil {
 			return err
@@ -179,7 +222,7 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 			if record.Outcome != nil {
 				return r.finishImageBuild(ctx, spec, *record.Outcome)
 			}
-			return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: code})
+			return r.finishImageBuild(ctx, spec, imageBuildBlockedResult(work, code))
 		}
 	}
 	if err := native.Accept(imageBuildWorkGrant(work)); err != nil {
@@ -208,7 +251,7 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 		}
 		if err := r.prepareImageBuildWorkspace(jobctx, native, spec); err != nil {
 			if errors.Is(err, imagebuild.ErrUsed) {
-				return reconcile.ErrPending
+				return imageBuildWaitf(work, "its workspace is still used by another build")
 			}
 			return r.finishImageBuild(ctx, spec, imageBuildFailure(err, jobctx.Err() != nil))
 		}
@@ -218,7 +261,7 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 		}
 		if work.Run.Phase == "queued" {
 			if !work.Allowed {
-				return reconcile.ErrPending
+				return imageBuildWait(work, spec)
 			}
 			view, err := r.currentView(jobctx)
 			if err != nil || view.Local {
@@ -291,7 +334,7 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 		case <-logs.stream.Done():
 			_ = logs.Wait()
 			logs = nil
-			return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: "STORAGE_UNAVAILABLE"})
+			return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: "STORAGE_UNAVAILABLE", Reason: "the build log store closed before the build started"})
 		default:
 		}
 		if err := native.Start(jobctx, spec); err != nil {
@@ -321,9 +364,9 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 			}
 			code := imageBuildBlockedCode(work)
 			if code == "" {
-				return reconcile.ErrPending
+				return imageBuildWait(work, spec)
 			}
-			return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: code})
+			return r.finishImageBuild(ctx, spec, imageBuildBlockedResult(work, code))
 		}
 		if !record.Removed {
 			err = native.ObserveExit(jobctx, spec, false)
@@ -360,7 +403,7 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 				return r.finishImageBuild(ctx, spec, result)
 			}
 			if logErr != nil && !errors.Is(logErr, context.Canceled) {
-				return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: "STORAGE_UNAVAILABLE"})
+				return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: "STORAGE_UNAVAILABLE", Reason: imageBuildReason(fmt.Errorf("saving the build log: %w", logErr))})
 			}
 			result, err := r.publishImageBuildOutput(jobctx, spec, native)
 			if err == nil {
@@ -379,7 +422,7 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 			if err := logs.Flush(); err != nil {
 				_ = logs.Close()
 				logs = nil
-				return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: "STORAGE_UNAVAILABLE"})
+				return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: "STORAGE_UNAVAILABLE", Reason: imageBuildReason(fmt.Errorf("saving the build log: %w", err))})
 			}
 		}
 		select {

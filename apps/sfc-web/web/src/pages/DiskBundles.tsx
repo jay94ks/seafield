@@ -2,7 +2,7 @@
 
 // 디스크 묶음 (UI-1F, 캔버스 v273–v278 NodeDisks pool1 상자, NodeDisksIx 묶기·교체·묶음 풀기, #811 계약).
 // LVM은 미사용 디스크를 지우고 묶어 ext4로 포맷·마운트한다. FUSE(#819)는 마운트된 파티션에 조각 파일을 두고 묶는다(포맷 안 함, 교체 없음).
-// 묶음 작업도 디스크 작업처럼 그 서버의 sfcd가 하고 Raft를 거치지 않는다. 같은 opId를 다시 보내면 처음 결과다.
+// 묶음 작업도 디스크 작업처럼 그 노드의 sfcd가 하고 Raft를 거치지 않는다. 같은 opId를 다시 보내면 처음 결과다.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiError, newOpId } from '../api/client';
 import type { DBlockDisk, DBlockPart, DDiskBundle, DDiskOp, DNodeDevices } from '../api/dto';
@@ -132,7 +132,7 @@ export function BundleBox({ b, d, roots, table, onMakeRoot, onUnbundle, onReplac
           {names(lost)}를 찾지 못해 {b.name}를 마운트하지 않았습니다. 그 위 저장 경로는 ‘준비 안 됨’입니다. {BACKEND[b.backend] ?? b.backend} 이어 붙이기는 구성원이 모두 있어야 쓸 수 있습니다. 디스크를 다시 연결하면 sfcd가 저절로 마운트합니다.
         </div>
       )}
-      {b.state !== 'missing' && <span className="small muted">Seafield Cluster가 묶고 마운트함 · 서버를 켤 때 sfcd가 묶음을 다시 맞추고 이 자리에 마운트합니다</span>}
+      {b.state !== 'missing' && <span className="small muted">Seafield Cluster가 묶고 마운트함 · 노드를 켤 때 sfcd가 묶음을 다시 맞추고 이 자리에 마운트합니다</span>}
     </div>
   );
 }
@@ -178,7 +178,7 @@ function useBundleRunner(node: string) {
 }
 
 const BUNDLE_CODE: Record<string, string> = {
-  'not-supported': '이 서버의 sfcd가 아직 이 구현 수단을 지원하지 않습니다',
+  'not-supported': '이 노드의 sfcd가 아직 이 구현 수단을 지원하지 않습니다',
   'not-mirror': '미러 묶음만 구성원을 교체할 수 있습니다',
   'too-small': '새 디스크가 묶음보다 작습니다',
   busy: '지금 재동기화 중입니다. 재동기화가 끝난 뒤 다시 하세요',
@@ -582,7 +582,7 @@ export function BundleDialog({ node, dev, initialBackend = 'lvm', onClose, onCha
               { label: '마운트', state: step(op, ['mount'], []), detail: <span className="mono">{op?.mountPath ?? mountPath}</span> },
             ]}
           />
-          <span className="small muted">창을 닫아도 서버에서 계속됩니다. 결과는 작업 기록과 이 탭에 보입니다.</span>
+          <span className="small muted">창을 닫아도 노드에서 계속됩니다. 결과는 작업 기록과 이 탭에 보입니다.</span>
         </>
       )}
       <BundleFail fail={r.fail} onReload={onReload} explain={explain} />

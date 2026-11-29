@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useRef, useState } from 'react';
-import { Link, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useV1Path } from '../layout/Scope';
 import { api, ApiError, enc } from '../api/client';
 import { apps, limitPath, networks, nodesOverview, tenantLimits, tenantList, tenantMembers, tenantRetirement, users, volumes } from '../api/endpoints';
 import { eulReul } from '../lib/josa';
@@ -28,7 +29,7 @@ function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: 
   const valid = /^[a-z0-9][a-z0-9-]{0,62}$/.test(id);
   return (
     <Dialog
-      title="새 작업 공간"
+      title="새 테넌트"
       width={420}
       onClose={onClose}
       footer={
@@ -48,11 +49,11 @@ function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: 
         )
       }
     >
-      <Field label="작업 공간 ID" hint="소문자·숫자·-. 만든 뒤 바꿀 수 없습니다." error={id && !valid ? '형식이 맞지 않습니다' : undefined}>
+      <Field label="테넌트 ID" hint="소문자·숫자·-. 만든 뒤 바꿀 수 없습니다." error={id && !valid ? '형식이 맞지 않습니다' : undefined}>
         <input value={id} onChange={(e) => setId(e.target.value.trim())} readOnly={!!m.op} />
       </Field>
-      <p className="small muted">만든 뒤 구성원·허용 서버를 따로 설정합니다.</p>
-      {casFailed(m.op) && <div className="note wa small">같은 ID의 작업 공간이 이미 있습니다.</div>}
+      <p className="small muted">만든 뒤 구성원·허용 노드를 따로 설정합니다.</p>
+      {casFailed(m.op) && <div className="note wa small">같은 ID의 테넌트가 이미 있습니다.</div>}
       <MutationError error={m.error} />
       {m.op && <OpPanel op={m.op} onChange={m.setOp} />}
     </Dialog>
@@ -63,25 +64,25 @@ export function TenantsPage() {
   return usePhone() ? <MTenants /> : <DesktopTenants />;
 }
 
-/** 휴대폰 작업 공간 (UI-M11 ④ 모양) */
+/** 휴대폰 테넌트 (UI-M11 ④ 모양) */
 function MTenants() {
   const session = useSession();
   const { tenant } = useAuth();
   const list = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const navigate = useNavigate();
-  useReadOnlyTop('작업 공간', session.user.systemAdmin ? '시스템 관리자' : '내 작업 공간', '만들기·구성원·허용 서버·종료는 넓은 화면에서');
+  useReadOnlyTop('테넌트', session.user.systemAdmin ? '시스템 관리자' : '내 테넌트', '만들기·구성원·허용 노드·종료는 넓은 화면에서');
   return (
-    <Load q={list} what="작업 공간을 불러오지 못했습니다">
+    <Load q={list} what="테넌트를 불러오지 못했습니다">
       {(items) => (
         <>
           <MTiles
             items={[
-              { label: '작업 공간', value: items.length, sub: `관리 ${items.filter((t) => t.role === 'manager').length} · 읽기 ${items.filter((t) => t.role !== 'manager').length}` },
+              { label: '테넌트', value: items.length, sub: `관리 ${items.filter((t) => t.role === 'manager').length} · 읽기 ${items.filter((t) => t.role !== 'manager').length}` },
               { label: '지금 고른 곳', value: tenant || '—', sub: '위쪽 막대에서 바꿈' },
             ]}
           />
           <MCards
-            empty="작업 공간이 없습니다."
+            empty="테넌트가 없습니다."
             items={items.map((t) => ({
               key: t.id,
               title: t.id,
@@ -108,19 +109,19 @@ function DesktopTenants() {
   return (
     <>
       <PageHeader
-        title="작업 공간"
+        title="테넌트"
         ids="UI-20 · UI-22"
         actions={
           <>
             <Refresh q={list} poll={false} />
             <button type="button" className="btn primary" disabled={!admin} title={admin ? undefined : '시스템 관리자 권한이 필요합니다'} onClick={() => setCreating(true)}>
-              작업 공간 만들기
+              테넌트 만들기
             </button>
           </>
         }
       />
-      <HelpBox terms="작업 공간 (tenant) · 구성원 (membership) · 허용 서버 (tenant nodes) · 작업 공간 종료 (tenant retirement)">
-        <b>이 화면은</b> 팀이나 서비스별로 앱·자원·권한을 나누는 단위인 작업 공간을 만들고 구성원과 허용 서버를 정합니다.
+      <HelpBox terms="테넌트 (tenant) · 구성원 (membership) · 허용 노드 (tenant nodes) · 테넌트 종료 (tenant retirement)">
+        <b>이 화면은</b> 팀이나 서비스별로 앱·자원·권한을 나누는 단위인 테넌트를 만들고 구성원과 허용 노드를 정합니다.
       </HelpBox>
       <Load q={list}>
         {(items) => (
@@ -128,9 +129,9 @@ function DesktopTenants() {
             rows={items}
             rowKey={(t) => t.id}
             onRowClick={(t) => navigate(`/system/tenants/${t.id}`)}
-            emptyTitle="작업 공간이 없습니다"
+            emptyTitle="테넌트가 없습니다"
             columns={[
-              { key: 'id', header: '작업 공간', value: (t) => t.id, render: (t) => <Link to={`/system/tenants/${t.id}`}>{t.id}</Link> },
+              { key: 'id', header: '테넌트', value: (t) => t.id, render: (t) => <Link to={`/system/tenants/${t.id}`}>{t.id}</Link> },
               { key: 'role', header: '내 권한', value: (t) => t.role, render: (t) => (t.role === 'manager' ? '관리' : '읽기') },
               { key: 'rev', header: '버전', value: (t) => t.revision, render: (t) => t.revision },
             ]}
@@ -146,7 +147,7 @@ function DesktopTenants() {
 interface TenantInfo {
   id: string;
   revision?: number;
-  /** 그 사람이 읽을 수 있는 허용 서버(select-tenant). 시스템 관리자는 전부 */
+  /** 그 사람이 읽을 수 있는 허용 노드(select-tenant). 시스템 관리자는 전부 */
   allowedNodes?: string[] | null;
 }
 
@@ -154,28 +155,29 @@ export function TenantDetailPage() {
   return usePhone() ? <MTenantDetail /> : <DesktopTenantDetail />;
 }
 
-/** 휴대폰 작업 공간 상세 (UI-M1 보기만 상세): 구성원 · 허용 서버·사용 한도 */
+/** 휴대폰 테넌트 상세 (UI-M1 보기만 상세): 구성원 · 허용 노드·사용 한도 */
 function MTenantDetail() {
-  const { id = '' } = useParams();
+  const p = useParams();
+  const id = p.id ?? p.tenant ?? '';
   const session = useSession();
   const admin = session.user.systemAdmin;
   const list = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const retire = usePoll((s) => (admin ? tenantRetirement(id, s) : Promise.resolve(undefined)), [id, admin], DEFAULT_POLL_MS, tenantRetireLive(id));
   const members = usePoll((s) => tenantMembers(id, s), [id]);
   const limits = usePoll((s) => tenantLimits(id, s), [id]);
-  const path = useLocation().pathname.replace(/\/$/, '');
+  const path = useV1Path().replace(/\/$/, '');
   const nodesTab = path.endsWith('/nodes');
   const base = `/system/tenants/${id}`;
-  useReadOnlyTop(id, nodesTab ? '허용 서버·사용 한도' : '구성원 · 권한', '구성원·허용 서버·한도 바꾸기와 종료는 넓은 화면에서', [id, nodesTab]);
+  useReadOnlyTop(id, nodesTab ? '허용 노드·사용 한도' : '구성원 · 권한', '구성원·허용 노드·한도 바꾸기와 종료는 넓은 화면에서', [id, nodesTab]);
   const row = list.data?.find((t) => t.id === id);
   const r = retire.data;
   return (
     <>
       <Tabs
-        label="작업 공간 탭"
+        label="테넌트 탭"
         items={[
           { to: base, label: '구성원 · 권한' },
-          { to: `${base}/nodes`, label: '허용 서버·사용 한도' },
+          { to: `${base}/nodes`, label: '허용 노드·사용 한도' },
         ]}
       />
       <MDetail
@@ -191,9 +193,9 @@ function MTenantDetail() {
         <Load q={limits} what="사용 한도를 불러오지 못했습니다">
           {(ls) => (
             <>
-              <MSec>허용 서버 {ls.length}</MSec>
+              <MSec>허용 노드 {ls.length}</MSec>
               <MCards
-                empty="허용 서버가 없습니다."
+                empty="허용 노드가 없습니다."
                 items={ls.map((l) => ({
                   key: l.node,
                   title: l.node,
@@ -228,7 +230,8 @@ function MTenantDetail() {
 }
 
 function DesktopTenantDetail() {
-  const { id = '' } = useParams();
+  const p = useParams();
+  const id = p.id ?? p.tenant ?? '';
   const session = useSession();
   const admin = session.user.systemAdmin;
   const info = usePoll(
@@ -239,7 +242,7 @@ function DesktopTenantDetail() {
     },
     [id],
   );
-  // 종료를 마친 작업 공간은 sfcd가 403·404로 답한다. 그때는 지워진 것으로 본다
+  // 종료를 마친 테넌트는 sfcd가 403·404로 답한다. 그때는 지워진 것으로 본다
   const retire = usePoll((s) => (admin ? tenantRetirement(id, s).catch(goneRetirement) : Promise.resolve(undefined)), [id, admin], DEFAULT_POLL_MS, tenantRetireLive(id));
   const [dlg, setDlg] = useState<'begin' | 'finish'>();
   // 이 화면에서 보낸 종료 시작·마치기가 적용됐는데 아직 종료 상태를 다시 읽지 못한 동안에도 맞게 보인다
@@ -258,7 +261,7 @@ function DesktopTenantDetail() {
       <PageHeader
         crumbs={
           <>
-            <Link to="/system/tenants">작업 공간</Link> / {id}
+            <Link to="/system/tenants">테넌트</Link> / {id}
           </>
         }
         title={id}
@@ -268,7 +271,7 @@ function DesktopTenantDetail() {
             <Refresh q={info} poll={false} />
             {admin && !gone && !retiring && (
               <button type="button" className="btn danger" disabled={!r} onClick={() => setDlg('begin')}>
-                작업 공간 종료…
+                테넌트 종료…
               </button>
             )}
           </>
@@ -276,20 +279,20 @@ function DesktopTenantDetail() {
       />
       {!gone && (
         <Tabs
-          label="작업 공간 탭"
+          label="테넌트 탭"
           items={[
             { to: base, label: '구성원 · 권한' },
-            { to: `${base}/nodes`, label: '허용 서버·사용 한도' },
+            { to: `${base}/nodes`, label: '허용 노드·사용 한도' },
           ]}
         />
       )}
       {gone && (
         <div className="note">
-          <Badge tone="un">삭제됨</Badge> 종료를 마쳐 지운 작업 공간입니다. 구성원과 허용 서버도 함께 지워졌습니다. 앱 정의는 <Link to="/deploy/archived">보관된 앱</Link>에 남아 있습니다.
+          <Badge tone="un">삭제됨</Badge> 종료를 마쳐 지운 테넌트입니다. 구성원과 허용 노드도 함께 지워졌습니다. 앱 정의는 <Link to="/deploy/archived">보관된 앱</Link>에 남아 있습니다.
         </div>
       )}
       {retiring && r?.retiring && (
-        <Card title={`작업 공간 종료 진행 · ${id}`} actions={<Refresh q={retire} />}>
+        <Card title={`테넌트 종료 진행 · ${id}`} actions={<Refresh q={retire} />}>
           <div className="table-wrap">
             <table className="tbl">
               <thead>
@@ -310,14 +313,14 @@ function DesktopTenantDetail() {
               </tbody>
             </table>
           </div>
-          <span className="small muted">{r.remaining.length > 0 ? `남은 목록: ${r.remaining.join(' · ')}` : r.ready ? '남은 것 없음 · 모든 서버가 정리를 마쳤습니다.' : '서버들의 정리 보고를 기다립니다.'}</span>
+          <span className="small muted">{r.remaining.length > 0 ? `남은 목록: ${r.remaining.join(' · ')}` : r.ready ? '남은 것 없음 · 모든 노드가 정리를 마쳤습니다.' : '노드들의 정리 보고를 기다립니다.'}</span>
           {r.operation && (
             <span className="small muted">
               작업 <span className="mono">{r.operation}</span>
             </span>
           )}
           <div className="row" style={{ justifyContent: 'flex-end' }}>
-            <button type="button" className="btn danger sm" disabled={!r.ready} title={r.ready ? undefined : '모든 서버가 정리를 마치고 남은 것이 없어야 마칠 수 있습니다'} onClick={() => setDlg('finish')}>
+            <button type="button" className="btn danger sm" disabled={!r.ready} title={r.ready ? undefined : '모든 노드가 정리를 마치고 남은 것이 없어야 마칠 수 있습니다'} onClick={() => setDlg('finish')}>
               종료 마치기…
             </button>
           </div>
@@ -325,7 +328,7 @@ function DesktopTenantDetail() {
       )}
       {dlg && r && <RetireDialog kind={dlg} tenant={id} status={r} fallbackRevision={info.data?.revision} onClose={() => setDlg(undefined)} onDone={() => done(dlg)} />}
       {!gone && (
-        <Load q={info} what="작업 공간을 불러오지 못했습니다">
+        <Load q={info} what="테넌트를 불러오지 못했습니다">
           {(d) => (
             <Routes>
               <Route index element={<Members tenant={id} revision={d.revision} canManage={admin || d.role === 'manager'} onDone={info.refresh} />} />
@@ -338,7 +341,7 @@ function DesktopTenantDetail() {
   );
 }
 
-/** 종료 상태 읽기가 403·404면 작업 공간이 지워진 것이다 */
+/** 종료 상태 읽기가 403·404면 테넌트가 지워진 것이다 */
 function goneRetirement(e: unknown): TenantRetirement {
   if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return { retiring: false, targetCount: 0, ownerCount: 0, closedOwners: 0, remainingCount: 0, remaining: [], phase: 'deleted', ready: false };
   throw e;
@@ -392,7 +395,7 @@ function RetireDialog({ kind, tenant, status, fallbackRevision, onClose, onDone 
         )
       }
     >
-      <p>{kind === 'begin' ? `새 입장을 막고 ${cnt(c?.a, '앱')}를 내리고, ${cnt(c?.nw, '망')}·${cnt(c?.v, '데이터 저장소')}의 소유권을 정산합니다. 앱 정의는 보관된 앱에 남습니다. 끝까지 몇 분~몇 시간 걸립니다. 모든 서버가 정리를 마치면 상세 위 카드의 ‘종료 마치기’로 끝냅니다.` : '모든 서버가 정리를 마쳤습니다. 작업 공간을 지우고 종료를 끝냅니다. 되돌릴 수 없습니다.'}</p>
+      <p>{kind === 'begin' ? `새 입장을 막고 ${cnt(c?.a, '앱')}를 내리고, ${cnt(c?.nw, '망')}·${cnt(c?.v, '데이터 저장소')}의 소유권을 정산합니다. 앱 정의는 보관된 앱에 남습니다. 끝까지 몇 분~몇 시간 걸립니다. 모든 노드가 정리를 마치면 상세 위 카드의 ‘종료 마치기’로 끝냅니다.` : '모든 노드가 정리를 마쳤습니다. 테넌트를 지우고 종료를 끝냅니다. 되돌릴 수 없습니다.'}</p>
       <Field
         label={
           <>
@@ -402,7 +405,7 @@ function RetireDialog({ kind, tenant, status, fallbackRevision, onClose, onDone 
       >
         <input className="mono" value={confirm} onChange={(e) => setConfirm(e.target.value)} disabled={!!m.op} />
       </Field>
-      {casFailed(m.op) && <div className="note wa small">{kind === 'begin' ? '그 사이 작업 공간이 바뀌었거나 이미 종료 중입니다. 닫고 다시 확인하세요.' : '그 사이 종료 상태가 바뀌었거나 아직 마칠 수 없습니다. 닫고 다시 확인하세요.'}</div>}
+      {casFailed(m.op) && <div className="note wa small">{kind === 'begin' ? '그 사이 테넌트가 바뀌었거나 이미 종료 중입니다. 닫고 다시 확인하세요.' : '그 사이 종료 상태가 바뀌었거나 아직 마칠 수 없습니다. 닫고 다시 확인하세요.'}</div>}
       <MutationError error={m.error} />
       {m.op && <OpPanel op={m.op} onChange={(o: OpView) => (m.setOp(o), o.state === 'applied' && onDone())} />}
     </Dialog>
@@ -453,11 +456,11 @@ function Members({ tenant, revision, canManage, onDone }: { tenant: string; revi
             />
           )}
         </Load>
-        <span className="small muted">작업 공간 버전 {revision}{eulReul(String(revision))} 기대값으로 보냅니다.</span>
+        <span className="small muted">테넌트 버전 {revision}{eulReul(String(revision))} 기대값으로 보냅니다.</span>
       </Card>
       <Card className="aside" title="구성원 추가 · 바꾸기">
         {!canManage ? (
-          <Empty kind="scope" title="이 작업 공간의 관리자만 구성원을 바꿉니다" />
+          <Empty kind="scope" title="이 테넌트의 관리자만 구성원을 바꿉니다" />
         ) : (
           <>
             <Field label="사용자" hint={admin ? undefined : '사용자 ID를 넣습니다(목록은 시스템 관리자만 봅니다)'}>
@@ -486,7 +489,7 @@ function Members({ tenant, revision, canManage, onDone }: { tenant: string; revi
             </button>
           </>
         )}
-        {casFailed(m.op) && <div className="note wa small">그사이 작업 공간이 바뀌었습니다. 새로 읽은 뒤 다시 해 주세요.</div>}
+        {casFailed(m.op) && <div className="note wa small">그사이 테넌트가 바뀌었습니다. 새로 읽은 뒤 다시 해 주세요.</div>}
         <MutationError error={m.error} />
         {m.op && !removing && (
           <>
@@ -520,7 +523,7 @@ function Members({ tenant, revision, canManage, onDone }: { tenant: string; revi
           }
         >
           <p className="small">
-            <b>{removing.username}</b>은(는) 이 작업 공간({tenant})을 더 이상 보지 못합니다. 계정은 그대로입니다.
+            <b>{removing.username}</b>은(는) 이 테넌트({tenant})을 더 이상 보지 못합니다. 계정은 그대로입니다.
           </p>
           <MutationError error={m.error} />
           {m.op && <OpPanel op={m.op} onChange={m.setOp} />}
@@ -542,7 +545,7 @@ interface LimitEdit {
 
 function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: string; revision: number; allowed?: string[]; readOnly?: boolean; onDone: () => void }) {
   const { session } = useAuth();
-  // 종료한 작업 공간은 읽기만 한다(편집 칸·변경 검토 감춤).
+  // 종료한 테넌트는 읽기만 한다(편집 칸·변경 검토 감춤).
   const admin = !!session?.user.systemAdmin && !readOnly;
   const limits = usePoll((s) => tenantLimits(tenant, s), [tenant]);
   const cluster = usePoll((s) => (admin ? nodesOverview(s) : Promise.resolve(undefined)), [admin]);
@@ -552,7 +555,7 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
   const nodes = admin ? (cluster.data?.nodes.map((n) => n.id) ?? []) : [...new Set([...(allowed ?? []), ...(limits.data ?? []).map((l) => l.node)])];
   const base = (n: string): LimitEdit => {
     const l = lim(n);
-    // 허용 목록을 모르면 한도는 모든 서버에서 고칠 수 있게 둔다. 허용 체크는 바꿀 수 없다.
+    // 허용 목록을 모르면 한도는 모든 노드에서 고칠 수 있게 둔다. 허용 체크는 바꿀 수 없다.
     return { on: allowed === undefined ? true : allowed.includes(n), cpus: l ? cores(l.cpus) : '', mem: l ? gib(l.memoryBytes) : '' };
   };
   const cur = (n: string) => edit[n] ?? base(n);
@@ -565,8 +568,8 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
     const g = Number(e.mem);
     if (!e.cpus && !e.mem && !l) return undefined;
     if (!(c > 0) || !(g > 0)) return 'CPU와 메모리를 0보다 크게 넣으세요';
-    if (l?.nodeCpus !== undefined && c > l.nodeCpus) return `서버 전체 한도 ${cores(l.nodeCpus)}코어를 넘습니다`;
-    if (l?.nodeMemoryBytes !== undefined && g * GiB > l.nodeMemoryBytes) return `서버 전체 한도 ${fmtBytes(l.nodeMemoryBytes)}를 넘습니다`;
+    if (l?.nodeCpus !== undefined && c > l.nodeCpus) return `노드 전체 한도 ${cores(l.nodeCpus)}코어를 넘습니다`;
+    if (l?.nodeMemoryBytes !== undefined && g * GiB > l.nodeMemoryBytes) return `노드 전체 한도 ${fmtBytes(l.nodeMemoryBytes)}를 넘습니다`;
     return undefined;
   };
   const nextAllowed = nodes.filter((n) => cur(n).on);
@@ -583,7 +586,7 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
       ? [
           {
             key: 'nodes',
-            label: `허용 서버: ${(allowed ?? []).join(', ') || '없음'} → ${nextAllowed.join(', ') || '없음'}`,
+            label: `허용 노드: ${(allowed ?? []).join(', ') || '없음'} → ${nextAllowed.join(', ') || '없음'}`,
             send: (opId: string) => api.post<{ op: DOp }>('/ops', { opId, action: 'set-nodes', principal: session?.user.id ?? '', expected: revision, payload: { Tenant: tenant, Add: nextAllowed.filter((n) => !(allowed ?? []).includes(n)), Remove: (allowed ?? []).filter((n) => !nextAllowed.includes(n)) }, rootRevision: 0, tenant, target: tenant }),
           },
         ]
@@ -600,18 +603,18 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
   ];
   return (
     <div className="grid-2">
-      <Card title="허용 서버·사용 한도" actions={<Refresh q={limits} poll={false} />}>
-        {allowed === undefined && <div className="note">서버 기능 대기 · 허용 서버 목록은 sfcd가 아직 알려 주지 않아 허용 칸을 보여 주거나 바꿀 수 없습니다. 사용 한도는 바꿀 수 있습니다.</div>}
+      <Card title="허용 노드·사용 한도" actions={<Refresh q={limits} poll={false} />}>
+        {allowed === undefined && <div className="note">서버 기능 대기 · 허용 노드 목록은 sfcd가 아직 알려 주지 않아 허용 칸을 보여 주거나 바꿀 수 없습니다. 사용 한도는 바꿀 수 있습니다.</div>}
         <Load q={limits}>
           {() =>
             nodes.length === 0 ? (
-              <span className="small muted">허용한 서버가 없습니다.</span>
+              <span className="small muted">허용한 노드가 없습니다.</span>
             ) : (
               <div className="table-wrap">
                 <table className="tbl">
                   <thead>
                     <tr>
-                      <th>서버</th>
+                      <th>노드</th>
                       <th>허용</th>
                       <th>CPU 상한</th>
                       <th>메모리 상한</th>
@@ -626,7 +629,7 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
                       return (
                         <tr key={n}>
                           <td>{n}</td>
-                          <td>{allowed === undefined ? <span className="muted" title="서버가 아직 알려 주지 않습니다">모름</span> : admin ? <input type="checkbox" aria-label={`${n} 허용`} checked={e.on} onChange={(x) => set(n, { on: x.target.checked })} /> : e.on ? '허용' : '—'}</td>
+                          <td>{allowed === undefined ? <span className="muted" title="노드가 아직 알려 주지 않습니다">모름</span> : admin ? <input type="checkbox" aria-label={`${n} 허용`} checked={e.on} onChange={(x) => set(n, { on: x.target.checked })} /> : e.on ? '허용' : '—'}</td>
                           {admin && e.on ? (
                             <>
                               <td>
@@ -665,7 +668,7 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
       </Card>
       {review && (
         <StepsDialog
-          title="허용 서버·사용 한도 변경"
+          title="허용 노드·사용 한도 변경"
           steps={steps()}
           renderError={overNode}
           onClose={() => setReview(false)}
@@ -680,12 +683,12 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
   );
 }
 
-/** 422 limit-over-node: 서버 전체 한도(max)를 넘거나, 서버 전체 한도가 아직 없음(max 0, 0). */
+/** 422 limit-over-node: 노드 전체 한도(max)를 넘거나, 노드 전체 한도가 아직 없음(max 0, 0). */
 function overNode(e: unknown) {
   if (!(e instanceof ApiError) || e.code !== 'limit-over-node') return undefined;
   const max = (e.body?.raw as { error?: { max?: { cpus?: number; memoryBytes?: number } } } | undefined)?.error?.max;
   const none = !max?.cpus && !max?.memoryBytes;
-  return <div className="note er">{none ? '이 서버에는 서버 전체 한도가 아직 없어 작업 공간 한도를 정할 수 없습니다. 먼저 서버 전체 한도를 정하세요(CLI).' : `서버 전체 한도(CPU ${cores(max!.cpus ?? 0)}코어 · ${fmtBytes(max!.memoryBytes)})를 넘습니다. 값을 줄여 다시 검토하세요.`}</div>;
+  return <div className="note er">{none ? '이 노드에는 노드 전체 한도가 아직 없어 테넌트 한도를 정할 수 없습니다. 먼저 노드 전체 한도를 정하세요(CLI).' : `노드 전체 한도(CPU ${cores(max!.cpus ?? 0)}코어 · ${fmtBytes(max!.memoryBytes)})를 넘습니다. 값을 줄여 다시 검토하세요.`}</div>;
 }
 
 /** 검토한 변경을 차례로 보낸다. 작업 ID는 단계마다 한 번 만들고, 다시 보내도 같은 ID를 쓴다. */

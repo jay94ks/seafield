@@ -14,9 +14,9 @@ import (
 // Raft: each carries its request in Params and its answer in Data, and none
 // of them can be reached as a session's typed query.
 func TestLoginMethodsActualWire(t *testing.T) {
-	for _, name := range []string{"server-version", "challenge", "login", "credential-challenge", "credential-login"} {
-		if rule, typed := methodRules[name]; !typed || !rule.sessionless {
-			t.Fatal("not a sessionless typed method", name)
+	for _, name := range []string{"server-version", "challenge", "login", "credential-challenge", "credential-login", "enroll-admin", "initial-credential-profile", "initial-credential-stage", "initial-credential-observe"} {
+		if rule, typed := methodRules[name]; !typed || !rule.ownPath {
+			t.Fatal("not an own-path typed method", name)
 		}
 	}
 	f := newVolumeFileWireFixture(t)

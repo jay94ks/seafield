@@ -33,23 +33,23 @@ func (c *realConn) ApproveVault(ctx context.Context, tenant string, approver con
 	return reply.Code, nil
 }
 
-func (c *realConn) secretInput(ctx context.Context, receiver config.Peer, q userauth.SecretRequest) (userauth.Reply, error) {
+func (c *realConn) secretInput(ctx context.Context, receiver config.Peer, q userauth.SecretRequest) (userauth.SecretReply, error) {
 	const m = "secret-input"
 	key, err := identity.ParseKey(receiver.Key)
 	if err != nil || receiver.ID == "" {
-		return userauth.Reply{}, fail(m, CodeInvalid, "receiver")
+		return userauth.SecretReply{}, fail(m, CodeInvalid, "receiver")
 	}
-	return realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+	return realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.SecretReply, error) {
 		if sfcp.Identity(key) == c.peer.Key {
 			return replyCode(u.WriteVault(ctx, c.peer, s, q))
 		}
 		if receiver.Endpoint == "" {
-			return userauth.Reply{}, fail(m, CodeInvalid, "receiver has no endpoint")
+			return userauth.SecretReply{}, fail(m, CodeInvalid, "receiver has no endpoint")
 		}
 		peer := sfcp.Peer{ID: receiver.ID, Endpoint: receiver.Endpoint, Policy: sfcp.Policy{Key: sfcp.Identity(key), Respond: true}}
 		mesh, err := sfcp.NewTransport(u.Self, u.Cluster, func(k sfcp.Identity) (sfcp.Peer, bool) { return peer, k == peer.Key })
 		if err != nil {
-			return userauth.Reply{}, err
+			return userauth.SecretReply{}, err
 		}
 		defer mesh.Close()
 		u.Mesh, u.Peers = mesh, []sfcp.Peer{peer}
@@ -61,7 +61,7 @@ func (c *realConn) secretInput(ctx context.Context, receiver config.Peer, q user
 // not accepted or the write was refused; unknown) as the reply's code, as
 // the Conn contract has it. Anything else (a failed exchange, an expired
 // session, not-leader, invalid) stays an error for realError.
-func replyCode(reply userauth.Reply, err error) (userauth.Reply, error) {
+func replyCode(reply userauth.SecretReply, err error) (userauth.SecretReply, error) {
 	var e *userauth.Error
 	if errors.As(err, &e) && (e.Code == "denied" || e.Code == "unknown") {
 		reply.Code = e.Code

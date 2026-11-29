@@ -5,6 +5,7 @@ package imagebuild
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -143,6 +144,10 @@ func (n *NativeJobs) PublishOutput(ctx context.Context, spec JobSpec, built *Bui
 			return JobResult{}, ErrStorage
 		}
 		original.Code, original.At = out.Code, out.At
+		if out.Code != "OK" && out.Detail != "" {
+			original.Reason = ResultReason(out.Detail)
+			logsub.Infof(logsub.Build, "image build %s/%s: pushing %s: %s: %s", spec.Tenant, spec.ID, tag.Target, out.Code, original.Reason)
+		}
 		// An intent commit may have succeeded even though the DB returned an
 		// error to before(). Keep that recorded Sent conservative, never clear
 		// it using the SDK's lack of a locally acknowledged dispatch.

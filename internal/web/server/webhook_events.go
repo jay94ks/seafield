@@ -62,7 +62,7 @@ func (s *Server) emitIncidentID(id, event string) {
 }
 
 // decideLink is the most specific decide link for an incident (app, then
-// workspace, then cluster) with its webhook ("" link when none, or why it
+// tenant, then cluster) with its webhook ("" link when none, or why it
 // cannot be used).
 func (s *Server) decideLink(scope, tenant, app string) (*store.WebhookLink, *store.Webhook, string) {
 	var best *store.WebhookLink
@@ -96,7 +96,7 @@ func (s *Server) decideLink(scope, tenant, app string) (*store.WebhookLink, *sto
 	return best, h, ""
 }
 
-// aiSkip says why AI does not judge incidents of a workspace ("" = it does).
+// aiSkip says why AI does not judge incidents of a tenant ("" = it does).
 func (s *Server) aiSkip(tenant string) string {
 	cfg := s.aiConfig()
 	if tenant != "" && newAIExcluder(cfg.Data.ExcludeTenants).has(tenant) {

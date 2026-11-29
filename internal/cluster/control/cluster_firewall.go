@@ -103,7 +103,7 @@ var clusterFirewallBook = Book{
 	Actions:   []string{ClusterFirewallAction},
 	Reduce:    Policy.reduceClusterFirewall,
 	Authorize: authorizeSystemCluster,
-	Events:    clusterFirewallEvents,
+	Events:    rootEvents(clusterFirewallEvents),
 }
 
 func clusterFirewallEvents(p Policy, before, after state.State, emit eventEmitter) error {

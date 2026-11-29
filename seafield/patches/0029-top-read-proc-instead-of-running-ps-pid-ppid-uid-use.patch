@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 17:48:18 +0000
+Subject: [PATCH 29/32] top: read /proc instead of running ps (pid ppid uid
+ user gid comm args stat rss vsz nlwp)
+
+
+diff --git a/daemon/seafield/proctop/proctop.go b/daemon/seafield/proctop/proctop.go
+new file mode 100644
+index 0000000..5aa6118
+--- /dev/null
++++ b/daemon/seafield/proctop/proctop.go
+@@ -0,0 +1,162 @@
++// Package proctop answers container top from /proc instead of running the
++// host's ps executable (Seafield: the engine runs no external programs it
++// does not ship). It knows "-ef" (and no arguments) and "-o"/"-eo" with a
++// fixed set of fields; anything else is refused.
++package proctop
++
++import (
++	"fmt"
++	"os"
++	"os/user"
++	"path/filepath"
++	"strconv"
++	"strings"
++
++	"github.com/containerd/errdefs"
++)
++
++// Fields "-o" takes, in ps's spelling, and their titles.
++var Fields = map[string]string{
++	"pid": "PID", "ppid": "PPID", "uid": "UID", "user": "USER", "gid": "GID",
++	"comm": "COMMAND", "args": "COMMAND", "cmd": "CMD", "command": "COMMAND",
++	"stat": "STAT", "rss": "RSS", "vsz": "VSZ", "nlwp": "NLWP",
++}
++
++// Top returns titles and one row per process of pids, read from root/proc
++// ("/" in production).
++func Top(root string, pids []uint32, args string) ([]string, [][]string, error) {
++	fields, err := parseArgs(args)
++	if err != nil {
++		return nil, nil, err
++	}
++	titles := make([]string, len(fields))
++	for i, f := range fields {
++		titles[i] = Fields[f]
++	}
++	rows := make([][]string, 0, len(pids))
++	for _, pid := range pids {
++		p, err := read(filepath.Join(root, "proc", strconv.FormatUint(uint64(pid), 10)))
++		if err != nil {
++			continue // ended meanwhile
++		}
++		row := make([]string, len(fields))
++		for i, f := range fields {
++			row[i] = p.field(f)
++		}
++		rows = append(rows, row)
++	}
++	return titles, rows, nil
++}
++
++func parseArgs(args string) ([]string, error) {
++	w := strings.Fields(args)
++	switch {
++	case len(w) == 0 || len(w) == 1 && w[0] == "-ef":
++		return []string{"uid", "pid", "ppid", "cmd"}, nil
++	case len(w) == 2 && (w[0] == "-o" || w[0] == "-eo"):
++	default:
++		return nil, refuse(args)
++	}
++	var out []string
++	for _, f := range strings.Split(w[1], ",") {
++		if _, ok := Fields[f]; !ok {
++			return nil, refuse(args)
++		}
++		out = append(out, f)
++	}
++	return out, nil
++}
++
++func refuse(args string) error {
++	return errdefs.ErrInvalidArgument.WithMessage(fmt.Sprintf("seafield: top takes -ef or -eo with fields pid,ppid,uid,user,gid,comm,args,cmd,stat,rss,vsz,nlwp (got %q)", args))
++}
++
++type proc struct {
++	pid, ppid, comm, state string
++	uid, gid               string
++	args                   string
++	rssKB, vszKB, threads  string
++}
++
++func read(dir string) (proc, error) {
++	var p proc
++	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
++	if err != nil {
++		return p, err
++	}
++	// pid (comm) state ppid ...; comm may hold spaces and parentheses.
++	s := string(stat)
++	open, end := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
++	if open < 0 || end < open {
++		return p, fmt.Errorf("bad stat")
++	}
++	p.pid, p.comm = strings.TrimSpace(s[:open]), s[open+1:end]
++	rest := strings.Fields(s[end+1:])
++	if len(rest) > 1 {
++		p.state, p.ppid = rest[0], rest[1]
++	}
++	status, _ := os.ReadFile(filepath.Join(dir, "status"))
++	for _, line := range strings.Split(string(status), "\n") {
++		k, v, ok := strings.Cut(line, ":")
++		if !ok {
++			continue
++		}
++		f := strings.Fields(v)
++		if len(f) == 0 {
++			continue
++		}
++		switch k {
++		case "Uid":
++			p.uid = f[0]
++		case "Gid":
++			p.gid = f[0]
++		case "VmRSS":
++			p.rssKB = f[0]
++		case "VmSize":
++			p.vszKB = f[0]
++		case "Threads":
++			p.threads = f[0]
++		}
++	}
++	cmdline, _ := os.ReadFile(filepath.Join(dir, "cmdline"))
++	p.args = strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
++	if p.args == "" {
++		p.args = "[" + p.comm + "]"
++	}
++	return p, nil
++}
++
++func (p proc) field(f string) string {
++	v := ""
++	switch f {
++	case "pid":
++		v = p.pid
++	case "ppid":
++		v = p.ppid
++	case "uid":
++		v = p.uid
++	case "gid":
++		v = p.gid
++	case "user":
++		v = p.uid
++		if u, err := user.LookupId(p.uid); err == nil {
++			v = u.Username
++		}
++	case "comm":
++		v = p.comm
++	case "args", "cmd", "command":
++		v = p.args
++	case "stat":
++		v = p.state
++	case "rss":
++		v = p.rssKB
++	case "vsz":
++		v = p.vszKB
++	case "nlwp":
++		v = p.threads
++	}
++	if v == "" {
++		v = "-"
++	}
++	return v
++}
+diff --git a/daemon/seafield/proctop/proctop_test.go b/daemon/seafield/proctop/proctop_test.go
+new file mode 100644
+index 0000000..90c0f42
+--- /dev/null
++++ b/daemon/seafield/proctop/proctop_test.go
+@@ -0,0 +1,27 @@
++package proctop
++
++import (
++	"os"
++	"strconv"
++	"strings"
++	"testing"
++)
++
++func TestTopSelf(t *testing.T) {
++	pid := uint32(os.Getpid())
++	titles, rows, err := Top("/", []uint32{pid, 1 << 30}, "-eo pid,user,args")
++	if err != nil || strings.Join(titles, " ") != "PID USER COMMAND" || len(rows) != 1 {
++		t.Fatal(titles, rows, err)
++	}
++	if rows[0][0] != strconv.Itoa(int(pid)) || !strings.Contains(rows[0][2], "proctop") {
++		t.Fatal(rows)
++	}
++	if titles, _, err := Top("/", nil, ""); err != nil || strings.Join(titles, " ") != "UID PID PPID CMD" {
++		t.Fatal(titles, err)
++	}
++	for _, bad := range []string{"aux", "-eo pid,etime", "-ef --forest", "-o"} {
++		if _, _, err := Top("/", nil, bad); err == nil {
++			t.Fatal(bad)
++		}
++	}
++}
+diff --git a/daemon/top_unix.go b/daemon/top_unix.go
+index 8fcb48b..80a65f3 100644
+--- a/daemon/top_unix.go
++++ b/daemon/top_unix.go
+@@ -3,10 +3,8 @@
+ package daemon
+ 
+ import (
+-	"bytes"
+ 	"context"
+ 	"fmt"
+-	"os/exec"
+ 	"strconv"
+ 	"strings"
+ 
+@@ -14,7 +12,7 @@
+ 	"github.com/moby/moby/api/types/events"
+ 	"github.com/moby/moby/v2/daemon/internal/lazyregexp"
+ 	libcontainerdtypes "github.com/moby/moby/v2/daemon/internal/libcontainerd/types"
+-	"github.com/moby/moby/v2/errdefs"
++	"github.com/moby/moby/v2/daemon/seafield/proctop"
+ 	"github.com/pkg/errors"
+ )
+ 
+@@ -177,28 +175,12 @@ func (daemon *Daemon) ContainerTop(name string, psArgs string) (*container.TopRe
+ 		procs[i] = p.Pid
+ 	}
+ 
+-	args := strings.Split(psArgs, " ")
+-	pids := psPidsArg(procs)
+-	output, err := exec.Command("ps", append(args, pids)...).Output()
+-	if err != nil {
+-		// some ps options (such as f) can't be used together with q,
+-		// so retry without it
+-		output, err = exec.Command("ps", args...).Output()
+-		if err != nil {
+-			if ee, ok := err.(*exec.ExitError); ok {
+-				// first line of stderr shows why ps failed
+-				line := bytes.SplitN(ee.Stderr, []byte{'\n'}, 2)
+-				if len(line) > 0 && len(line[0]) > 0 {
+-					err = errors.New(string(line[0]))
+-				}
+-			}
+-			return nil, errdefs.System(errors.Wrap(err, "ps"))
+-		}
+-	}
+-	procList, err := parsePSOutput(output, procs)
++	// Seafield: read /proc instead of running the host's ps.
++	titles, rows, err := proctop.Top("/", procs, psArgs)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	procList := &container.TopResponse{Titles: titles, Processes: rows}
+ 	daemon.LogContainerEvent(ctr, events.ActionTop)
+ 	return procList, nil
+ }

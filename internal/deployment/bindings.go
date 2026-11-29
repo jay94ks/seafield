@@ -41,7 +41,7 @@ func (b Bindings) Revision() uint64  { return b.revision }
 func (b Bindings) Cluster() [32]byte { return b.cluster }
 func (b Bindings) Owns(v Binding) bool {
 	original, ok := b.live[bindingKey(v.d.Needs)]
-	return ok && b.cluster == v.d.Cluster && original.Digest() == v.Digest()
+	return ok && b.cluster == v.d.Cluster && sameRecord(original, v)
 }
 func (b Bindings) Live() []Binding {
 	keys := make([]string, 0, len(b.live))
@@ -82,7 +82,7 @@ func (b Bindings) Reserve(expected uint64, c access.Catalog, trees map[string]se
 	added := 0
 	for _, n := range needs {
 		if old, ok := b.live[bindingKey(n)]; ok {
-			if !sameNeeds(old.d.Needs, n) || old.Check(b, c, trees, a, v, now) != nil {
+			if !SameRenewedNeeds(n, old.d.Needs) || old.Check(b, c, trees, a, v, now) != nil {
 				return Reservation{}, ErrInputs
 			}
 		} else {
@@ -109,7 +109,7 @@ func (b Bindings) Reserve(expected uint64, c access.Catalog, trees map[string]se
 	for _, bound := range r.Bindings {
 		k := bindingKey(bound.d.Needs)
 		if old, ok := n.live[k]; ok {
-			if old.Digest() != bound.Digest() {
+			if !sameRecord(old, bound) {
 				return Reservation{}, ErrInputs
 			}
 			continue
@@ -131,6 +131,99 @@ func sameNeeds(a, b Needs) bool {
 	aa, _ := json.Marshal(a)
 	bb, _ := json.Marshal(b)
 	return bytes.Equal(aa, bb)
+}
+
+// SameRenewedNeeds is whether bound (a binding's Needs, possibly renewed)
+// is planned's Needs: equal except that a socket renewal counts its own
+// generation (planning always says 1).
+func SameRenewedNeeds(planned, bound Needs) bool {
+	if planned.Socket != nil && bound.Socket != nil && planned.Socket.Generation == 1 {
+		s := *planned.Socket
+		s.Generation = bound.Socket.Generation
+		planned.Socket = &s
+	}
+	return sameNeeds(planned, bound)
+}
+
+// RenewSocket replaces bound's socket grants with ones of the next socket
+// generation for the same task generation: the file grants and Volume pins
+// stay as they are, and the old socket grants are kept as retiring until
+// SettleSocket (or the task's closure) releases them. Only one renewal is
+// outstanding at a time.
+func (b Bindings) RenewSocket(expected uint64, bound Binding, c access.Catalog, trees map[string]secrets.Tree, a secrets.Approvals, now int64) (Reservation, error) {
+	if expected != b.revision {
+		return Reservation{}, access.ErrConflict
+	}
+	if !b.Owns(bound) || bound.d.Needs.Socket == nil || len(bound.d.SocketGrants) == 0 || len(bound.d.RetiringSocketGrants) != 0 || now < 0 || a.Cluster() != b.cluster {
+		return Reservation{}, ErrInputs
+	}
+	d := ownBinding(bound.d)
+	socket := *d.Needs.Socket
+	socket.Generation++
+	d.Needs.Socket = &socket
+	group := socketInputNeeds(d.Needs)
+	if _, err := Required(b.cluster, c, trees, []Needs{d.Needs}); err != nil {
+		return Reservation{}, err
+	}
+	q := Reservation{Approvals: a}
+	uses := realmUses(group)
+	d.RetiringSocketGrants, d.SocketGrants = d.SocketGrants, nil
+	for _, realm := range realms(group) {
+		var grant secrets.Grant
+		var err error
+		q.Approvals, grant, err = q.Approvals.Acquire(c, trees[realm], uses[realm], group.Consumer, group.Generation, q.Approvals.Revision(), now)
+		if err != nil {
+			return Reservation{}, err
+		}
+		d.SocketGrants = append(d.SocketGrants, grant)
+	}
+	renewed := Binding{d}
+	if !validBinding(renewed) {
+		return Reservation{}, ErrInputs
+	}
+	n, err := b.clone()
+	if err != nil {
+		return Reservation{}, err
+	}
+	n.live[bindingKey(d.Needs)] = renewed
+	if _, err = n.Encode(); err != nil {
+		return Reservation{}, err
+	}
+	q.Inventory, q.Bindings = n, []Binding{renewed}
+	return q, nil
+}
+
+// SettleSocket releases bound's retiring socket grants with the node's
+// signed proofs that it no longer serves them, one per grant in order.
+func (b Bindings) SettleSocket(expected uint64, bound Binding, a secrets.Approvals, proofs []secrets.UseGone) (Reservation, error) {
+	if expected != b.revision {
+		return Reservation{}, access.ErrConflict
+	}
+	if !b.Owns(bound) || len(bound.d.RetiringSocketGrants) == 0 || len(proofs) != len(bound.d.RetiringSocketGrants) || a.Cluster() != b.cluster {
+		return Reservation{}, ErrInputs
+	}
+	q := Reservation{Approvals: a}
+	for i, g := range bound.d.RetiringSocketGrants {
+		p := proofs[i]
+		u := g.Use
+		if p.Cluster != b.cluster || p.Realm != g.Realm || p.Purpose != u.Purpose || p.Tenant != u.Tenant || p.App != u.App || p.Deployment != u.Deployment || p.Consumer != g.Consumer || p.Generation != g.Generation || p.NodeKey != u.NodeKey || p.Selection != g.Selection || p.Lifetime != g.Lifetime {
+			return Reservation{}, ErrInputs
+		}
+		var err error
+		if q.Approvals, err = q.Approvals.ReleaseUse(p); err != nil {
+			return Reservation{}, err
+		}
+	}
+	d := ownBinding(bound.d)
+	d.RetiringSocketGrants = nil
+	settled := Binding{d}
+	n, err := b.clone()
+	if err != nil {
+		return Reservation{}, err
+	}
+	n.live[bindingKey(d.Needs)] = settled
+	q.Inventory, q.Bindings = n, []Binding{settled}
+	return q, nil
 }
 
 // Release permits original closure after user/approval/node revocation. It

@@ -14,7 +14,7 @@ func TestTunnelReconnectQueriesAreStrict(t *testing.T) {
 		{Schema: 1, Method: "tunnel-reconnect-plan", Params: json.RawMessage(`{"Node":"a","Peer":"b"}`)},
 		{Schema: 1, Method: "tunnel-reconnect-status", Params: json.RawMessage(`{"Operation":"repair-42"}`)},
 	} {
-		if !r.validMethodFields() {
+		if !r.validShape() {
 			t.Fatal("valid reconnect query refused", r.Method)
 		}
 	}
@@ -22,12 +22,10 @@ func TestTunnelReconnectQueriesAreStrict(t *testing.T) {
 		"same server":     {Schema: 1, Method: "tunnel-reconnect-plan", Params: json.RawMessage(`{"Node":"a","Peer":"a"}`)},
 		"plan operation":  {Schema: 1, Method: "tunnel-reconnect-plan", Params: json.RawMessage(`{"Node":"a","Peer":"b","Operation":"x"}`)},
 		"status node":     {Schema: 1, Method: "tunnel-reconnect-status", Params: json.RawMessage(`{"Operation":"repair-42","Node":"a"}`)},
-		"tenant field":    {Schema: 1, Method: "tunnel-reconnect-plan", Tenant: "team", Params: json.RawMessage(`{"Node":"a","Peer":"b"}`)},
-		"cursor field":    {Schema: 1, Method: "tunnel-reconnect-status", After: "cursor", Params: json.RawMessage(`{"Operation":"repair-42"}`)},
 		"missing params":  {Schema: 1, Method: "tunnel-reconnect-status"},
 		"empty operation": {Schema: 1, Method: "tunnel-reconnect-status", Params: json.RawMessage(`{"Operation":""}`)},
 	} {
-		if r.validMethodFields() {
+		if r.validShape() {
 			t.Fatal(name, "accepted")
 		}
 	}

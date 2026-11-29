@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"github.com/jay94ks/seafield/internal/eventlog"
 	"slices"
 	"strings"
 
@@ -36,6 +38,9 @@ type RegistryRun struct {
 	Budget                   tenancy.Reservation
 	Draining                 bool
 	Ready                    *RegistryObservation `json:",omitempty"`
+	// StartProblem is why the owner could not start this run yet; serving
+	// clears it.
+	StartProblem *RegistryStartProblem `json:",omitempty"`
 }
 type RegistryClosure struct {
 	Run    RegistryRun
@@ -48,8 +53,15 @@ type RegistryEntry struct {
 	DataOwner                   [32]byte
 	Initial, Definition, Origin UserOperation
 	Deleted                     bool
-	Active                      *RegistryRun     `json:",omitempty"`
-	Closed                      *RegistryClosure `json:",omitempty"`
+	// Ingress maps the registry on a node's gateway (set-registry-ingress).
+	// IngressRevision counts its changes apart from Revision, which
+	// restarts the registry.
+	Ingress         *RegistryIngress `json:",omitempty"`
+	IngressRevision uint64           `json:",omitempty"`
+	// IngressProblem is why the mapped node could not open the route.
+	IngressProblem *RegistryIngressProblem `json:",omitempty"`
+	Active         *RegistryRun            `json:",omitempty"`
+	Closed         *RegistryClosure        `json:",omitempty"`
 }
 type Registries struct {
 	Revision uint64
@@ -129,7 +141,7 @@ func (p Policy) Registries(s state.State) (Registries, error) {
 		if !exists || !members.ResourceKeyForNode(historical.Peer.ID, entry.DataOwner) {
 			return result, ErrCatalog
 		}
-		if _, ok := users.Tenant(entry.Spec.Tenant); !ok {
+		if _, ok := users.Tenant(entry.Spec.Tenant); !ok && entry.Spec.Tenant != "" {
 			return result, ErrCatalog
 		}
 		if entry.Deleted && (entry.Spec.Enabled || entry.Active != nil) {
@@ -206,6 +218,23 @@ func (p Policy) registryDefinition(spec registry.Specification, revision uint64,
 	return origin.Change.Action == "start-registry" && canonical(origin.Change.Payload, &start) == nil && start.Tenant == spec.Tenant && start.ID == spec.ID
 }
 
+var (
+	errRegistryAuthorityInUse = errors.New("another registry serves that authority")
+	errRegistryPortInUse      = errors.New("another registry uses that node port")
+)
+
+// registryEndpointCode is the result for a registry endpoint conflict: a
+// deleted registry's still-running run keeps its endpoints until it closes.
+func registryEndpointCode(err error) state.Code {
+	switch {
+	case errors.Is(err, errRegistryAuthorityInUse):
+		return state.RegistryAuthorityInUse
+	case errors.Is(err, errRegistryPortInUse):
+		return state.RegistryPortInUse
+	}
+	return state.ConditionFailed
+}
+
 func registryEndpoints(book Registries) error {
 	ports := map[string]string{}
 	authorities := map[string]string{}
@@ -221,21 +250,24 @@ func registryEndpoints(book Registries) error {
 			// A dedicated TCP port per node avoids wildcard/dual-stack overlap.
 			port := spec.Address[strings.LastIndex(spec.Address, ":")+1:]
 			slot := spec.Node + "/" + port
-			if old, ok := ports[slot]; ok && old != key {
-				return ErrCatalog
-			}
-			ports[slot] = key
 			if old, ok := authorities[spec.Authority]; ok && old != key {
-				return ErrCatalog
+				return errRegistryAuthorityInUse
 			}
 			authorities[spec.Authority] = key
+			if old, ok := ports[slot]; ok && old != key {
+				return errRegistryPortInUse
+			}
+			ports[slot] = key
 		}
 	}
 	return nil
 }
 func (p Policy) registryCheckpoint(s state.State, book Registries) (map[string][]byte, state.Code) {
-	if book.Revision == ^uint64(0) || registryEndpoints(book) != nil {
+	if book.Revision == ^uint64(0) {
 		return nil, state.ConditionFailed
+	}
+	if err := registryEndpoints(book); err != nil {
+		return nil, registryEndpointCode(err)
 	}
 	external, err := p.ExternalRegistries(s)
 	if err != nil {
@@ -329,6 +361,17 @@ func (p Policy) authorizeRegistryChange(c access.Catalog, session access.Session
 	var selection RegistrySelection
 	node := ""
 	cleanup := change.Action == "stop-registry" || change.Action == "delete-registry"
+	if change.Action == SetRegistryIngressAction {
+		var q RegistryIngressSet
+		if canonical(change.Payload, &q) != nil || !validRegistryOwner(q.Tenant) || q.ID == "" || q.Ingress != nil && !q.Ingress.valid() {
+			return access.ErrInvalid
+		}
+		// Clearing a mapping only stops traffic, like stop-registry.
+		if q.Ingress == nil {
+			return p.authorizeRegistryOwner(c, session, at, q.Tenant, access.ManageRegistry, "", true)
+		}
+		return p.authorizeRegistryOwner(c, session, at, q.Tenant, access.ManageRegistry, q.Ingress.Node, false)
+	}
 	if change.Action == "put-registry" {
 		var q RegistryPut
 		if canonical(change.Payload, &q) != nil || q.Spec.Validate(p.Cluster) != nil {
@@ -337,17 +380,34 @@ func (p Policy) authorizeRegistryChange(c access.Catalog, session access.Session
 		selection = RegistrySelection{q.Spec.Tenant, q.Spec.ID}
 		node = q.Spec.Node
 	} else {
-		if canonical(change.Payload, &selection) != nil || selection.Tenant == "" || selection.ID == "" {
+		if canonical(change.Payload, &selection) != nil || !validRegistryOwner(selection.Tenant) || selection.ID == "" {
 			return access.ErrInvalid
 		}
 	}
 	if cleanup {
-		return c.AuthorizeSessionCleanup(session, p.Cluster, p.Issuer(session.Issuer), at, selection.Tenant, access.ManageRegistry)
+		return p.authorizeRegistryOwner(c, session, at, selection.Tenant, access.ManageRegistry, "", true)
 	}
-	if err := c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, selection.Tenant, access.ManageRegistry, node); err != nil {
+	if err := p.authorizeRegistryOwner(c, session, at, selection.Tenant, access.ManageRegistry, node, false); err != nil {
 		return err
 	}
-	return c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, selection.Tenant, access.ManageVolumes, node)
+	return p.authorizeRegistryOwner(c, session, at, selection.Tenant, access.ManageVolumes, node, false)
+}
+
+// validRegistryOwner is a workspace ID, or "" for a cluster built-in
+// registry (devel/design/cluster-images.md 1d).
+func validRegistryOwner(tenant string) bool { return tenant == "" || validID(tenant) }
+
+// authorizeRegistryOwner is action on a registry's owner: the workspace's
+// action (cleanup contract when cleanup), or ManageCluster for a cluster
+// built-in registry, which no workspace may change.
+func (p Policy) authorizeRegistryOwner(c access.Catalog, session access.Session, at int64, tenant string, action access.Action, node string, cleanup bool) error {
+	if tenant == "" {
+		return c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, "", access.ManageCluster, "")
+	}
+	if cleanup {
+		return c.AuthorizeSessionCleanup(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, action)
+	}
+	return c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, action, node)
 }
 
 func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
@@ -375,7 +435,13 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 	}
 	var spec registry.Specification
 	var selection RegistrySelection
-	if op.Change.Action == "put-registry" {
+	var ingressSet RegistryIngressSet
+	if op.Change.Action == SetRegistryIngressAction {
+		if canonical(op.Change.Payload, &ingressSet) != nil {
+			return nil, state.Invalid
+		}
+		selection = RegistrySelection{ingressSet.Tenant, ingressSet.ID}
+	} else if op.Change.Action == "put-registry" {
 		var q RegistryPut
 		if canonical(op.Change.Payload, &q) != nil {
 			return nil, state.Invalid
@@ -392,6 +458,17 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 		return nil, state.ConditionFailed
 	}
 	entry, exists := book.entries[key]
+	if op.Change.Action == SetRegistryIngressAction {
+		if !exists {
+			return nil, state.ConditionFailed
+		}
+		next, code := p.reduceRegistryIngress(s, entry, ingressSet, op.Change.Expected)
+		if code != state.Applied {
+			return nil, code
+		}
+		book.entries[key] = next
+		return p.registryCheckpoint(s, book)
+	}
 	if op.Change.Action == "put-registry" && !exists {
 		if op.Change.Expected != 0 || len(book.entries) >= maxRegistries {
 			return nil, state.ConditionFailed
@@ -423,6 +500,7 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 				return nil, state.ConditionFailed
 			}
 			entry.Deleted = true
+			entry.Ingress, entry.IngressProblem = nil, nil
 		default:
 			return nil, state.Invalid
 		}
@@ -459,7 +537,14 @@ type RegistryView struct {
 	Deleted, Draining    bool
 	Active               bool                        `json:",omitempty"`
 	Observation          *RegistryObservation        `json:",omitempty"`
+	Ingress              *RegistryIngress            `json:",omitempty"`
+	IngressRevision      uint64                      `json:",omitempty"`
+	IngressProblem       *RegistryIngressProblem     `json:",omitempty"`
+	StartProblem         *RegistryStartProblem       `json:",omitempty"`
 	Maintenance          *RegistryMaintenanceSummary `json:",omitempty"`
+	// Disabled: on a workspace page, a cluster built-in registry that
+	// workspace turned off (set-tenant-registry-sources "builtin/<id>").
+	Disabled bool `json:",omitempty"`
 }
 
 func (p Policy) RegistryPage(s state.State, session access.Session, now int64, tenant, after string) ([]RegistryView, string, error) {
@@ -471,7 +556,11 @@ func (p Policy) RegistryPage(s state.State, session access.Session, now int64, t
 	if err != nil {
 		return nil, "", err
 	}
-	if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, tenant, access.Read, "") != nil && c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, tenant, access.ManageRegistry, "") != nil {
+	if tenant == "" {
+		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, "", access.ManageCluster, "") != nil {
+			return nil, "", access.ErrDenied
+		}
+	} else if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, tenant, access.Read, "") != nil && c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, tenant, access.ManageRegistry, "") != nil {
 		return nil, "", access.ErrDenied
 	}
 	book, err := p.Registries(s)
@@ -482,20 +571,120 @@ func (p Policy) RegistryPage(s state.State, session access.Session, now int64, t
 	if err != nil {
 		return nil, "", err
 	}
+	off := TenantRegistrySources{}
+	if tenant != "" {
+		if off, err = p.TenantRegistrySources(s, tenant); err != nil {
+			return nil, "", err
+		}
+	}
 	var rows []RegistryView
 	for _, entry := range book.Entries() {
-		if entry.Spec.Tenant != tenant || entry.Spec.Key() <= after {
+		// A workspace page also lists the cluster built-in registries (they
+		// sort first, "/" + ID), read-only there; a deleted one is left out.
+		cluster := tenant != "" && entry.Spec.Tenant == "" && !entry.Deleted
+		if entry.Spec.Tenant != tenant && !cluster || entry.Spec.Key() <= after {
 			continue
 		}
 		if len(rows) == 8 {
 			return rows, rows[len(rows)-1].Spec.Key(), nil
 		}
 		view := registryPublicView(entry)
-		view.Maintenance = jobs.Summary(tenant, entry.Spec.ID)
+		view.Maintenance = RegistryMaintenanceSummaryOf(jobs, entry.Spec.Tenant, entry.Spec.ID)
+		view.Disabled = cluster && off.Off(ClusterSourceBuiltin+entry.Spec.ID)
 		rows = append(rows, view)
 	}
 	return rows, "", nil
 }
 
 // registriesBook is the RegistriesKey book (books.go).
-var registriesBook = Book{Key: RegistriesKey, Reduce: byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceRegistries, state.ModuleReport: Policy.reduceRegistries})}
+var registriesBook = Book{
+	Key: RegistriesKey,
+	Actions: []string{
+		"put-registry", "start-registry", "stop-registry", "delete-registry", "set-registry-ingress",
+	},
+	Authorize:   catalogScope(Policy.authorizeRegistry),
+	AdmitReport: Policy.admitRegistriesReport,
+	Events:      registriesEvents,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceRegistries, state.ModuleReport: Policy.reduceRegistries}),
+}
+
+// admitRegistriesReport admits a node report on RegistriesKey before it is proposed.
+func (p Policy) admitRegistriesReport(s state.State, cmd state.Command) error {
+	_, err := p.registryReport(s, cmd)
+	return err
+}
+
+// registriesEvents emits registry-stopped when a ready registry stopped.
+func registriesEvents(p Policy, e EventInput, emit eventEmitter) error {
+	if !e.rootChanged() {
+		return nil
+	}
+	old, err := p.Registries(e.Before)
+	if err != nil {
+		return err
+	}
+	next, err := p.Registries(e.After)
+	if err != nil {
+		return err
+	}
+	keys := []string{}
+	for key := range next.entries {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		n := next.entries[key]
+		o := old.entries[key]
+		was := o.Active != nil && o.Active.Ready != nil
+		stopped := n.Active == nil && o.Active != nil || n.Active != nil && n.Active.Ready == nil
+		if was && stopped {
+			d := e.Base
+			d.Resource = n.Spec.ID
+			d.State = "stopped"
+			emit("registry-stopped", "tenant", eventlog.Target{Tenant: n.Spec.Tenant, Node: n.Spec.Node}, d)
+		}
+	}
+	return nil
+}
+
+// ClusterRegistryAllowed is a person's action on a cluster built-in registry
+// (devel/design/cluster-images.md 1d): the system administrator may do
+// everything; pushing still needs the registry-push action. Nobody else
+// pushes or lists. A workspace's deployer may log in and pull, as from that
+// workspace's own registry; whether a workspace turned the registry off is
+// enforced where its Tasks and deploys use it (RegistryImagePermit).
+func (p Policy) ClusterRegistryAllowed(c access.Catalog, session access.Session, action string, now int64) error {
+	admin := c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, "", access.ManageCluster, "") == nil
+	switch action {
+	case "login", "pull":
+		if admin {
+			return nil
+		}
+		for _, t := range c.Tenants() {
+			if t.Phase == access.TenantActive && c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, t.ID, access.Deploy, "") == nil {
+				return nil
+			}
+		}
+	case "push":
+		if admin && c.OperationAllowed(session, "registry-push") == nil {
+			return nil
+		}
+	case "catalog":
+		if admin {
+			return nil
+		}
+	}
+	return access.ErrDenied
+}
+
+// registryHoldsAuthority is whether entry serves or will serve authority. A
+// deleted registry keeps it only while its last run still runs, as in
+// registryEndpoints, so a new registry on a deleted one's authority is the
+// one selected (lab 2026-11-29: builds and pulls kept choosing the deleted
+// registry and were refused).
+func registryHoldsAuthority(entry RegistryEntry, authority string) bool {
+	if entry.Active != nil && entry.Active.Spec.Authority == authority {
+		return true
+	}
+	return !entry.Deleted && entry.Spec.Authority == authority
+}

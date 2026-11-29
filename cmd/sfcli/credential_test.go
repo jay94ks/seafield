@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -91,7 +92,7 @@ func TestRealPasswordTokenCLIProtectedBackendAndRevocationRace(t *testing.T) {
 	address := probe.LocalAddr().String()
 	_ = probe.Close()
 	nodePath := filepath.Join(root, "node.yaml")
-	nodeYAML := fmt.Sprintf("version: 1\nnode: {id: local, state_dir: state, identity_dir: node-key, listen: '%s'}\nmodules:\n  network: {enabled: false}\n  workload: {enabled: false}\n  ingress: {enabled: false}\ncredentials: {profile: system, address: '%s', mount: kv, ca_file: ca.pem, token_file: vault.token}\n", address, server.URL)
+	nodeYAML := fmt.Sprintf("version: 1\nid: local\ndata: state\nlisten: '%s'\nlogin: {profile: system, address: '%s', mount: kv, ca: ca.pem, token_file: vault.token}\n", address, server.URL)
 	if err = os.WriteFile(nodePath, []byte(nodeYAML), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestRealPasswordTokenCLIProtectedBackendAndRevocationRace(t *testing.T) {
 	}
 	admin := makeClient()
 	enrolled, err := admin.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	adminSession, err := admin.Login(ctx, peer, "admin", adminKey.Private)
@@ -246,8 +247,8 @@ func TestRealPasswordTokenCLIProtectedBackendAndRevocationRace(t *testing.T) {
 		}
 		return raw
 	}
-	hello := send(userauth.Request{Method: "credential-challenge", Params: params(userauth.CredentialChallengeQuery{Username: "alice.login", AuthMethod: access.Password})}, [32]byte{}, false)
-	var ticket userauth.Ticket
+	hello := send(userauth.Request{Method: "credential-challenge", Params: params(api.CredentialChallengeQuery{Username: "alice.login", AuthMethod: access.Password})}, [32]byte{}, false)
+	var ticket api.Ticket
 	if hello.Code != "ok" || json.Unmarshal(hello.Data, &ticket) != nil {
 		t.Fatal("credential ticket", hello.Code)
 	}
@@ -255,13 +256,13 @@ func TestRealPasswordTokenCLIProtectedBackendAndRevocationRace(t *testing.T) {
 		challenge [32]byte
 		prove     bool
 	}{{[32]byte{}, false}, {[32]byte{99}, true}} {
-		if rejected := send(userauth.Request{Method: "credential-login", Params: params(userauth.CredentialLoginQuery{Ticket: ticket, Secret: password})}, attempt.challenge, attempt.prove); rejected.Code != "denied" {
+		if rejected := send(userauth.Request{Method: "credential-login", Params: params(api.CredentialLoginQuery{Ticket: ticket, Secret: password})}, attempt.challenge, attempt.prove); rejected.Code != "denied" {
 			t.Fatal("unbound credential proof accepted", rejected.Code)
 		}
 	}
 	forged := ticket
 	forged.User = "admin"
-	if rejected := send(userauth.Request{Method: "credential-login", Params: params(userauth.CredentialLoginQuery{Ticket: forged, Secret: password})}, conn.PeerChallenge(), true); rejected.Code != "denied" {
+	if rejected := send(userauth.Request{Method: "credential-login", Params: params(api.CredentialLoginQuery{Ticket: forged, Secret: password})}, conn.PeerChallenge(), true); rejected.Code != "denied" {
 		t.Fatal("forged ticket accepted")
 	}
 	mu.Lock()

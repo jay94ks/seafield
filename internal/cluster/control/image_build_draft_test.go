@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/access"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -42,7 +43,7 @@ func TestDraftWorkUsesCurrentContextPolicyRootAndUserProof(t *testing.T) {
 	}
 	for _, mutate := range []func(*ImageBuildDraftCall){
 		func(c *ImageBuildDraftCall) { c.Tenant = "other" },
-		func(c *ImageBuildDraftCall) { c.At = 100 },
+		func(c *ImageBuildDraftCall) { c.At = 100 + access.MaxClockSkewSeconds },
 		func(c *ImageBuildDraftCall) {
 			p := *c.Request.Proof
 			p.Signature = ed25519.Sign(f.node, imagebuild.DraftProofBytes(p))

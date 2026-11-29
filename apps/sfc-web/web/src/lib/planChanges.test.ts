@@ -12,7 +12,7 @@ describe('배포 미리보기 적용 방식 (Z9)', () => {
     expect(applyWay({ action: 'Frobnicate', key: 'x' })).toBe('other');
   });
   it('끊김 까닭은 코드로 문장을 만들고, 모르는 코드는 그대로', () => {
-    expect(interruptionText('HOST_PORT')).toContain('서버 포트');
+    expect(interruptionText('HOST_PORT')).toContain('노드 포트');
     expect(interruptionText('NEW_CODE')).toBe('NEW_CODE');
   });
   it('요약은 그대로인 항목을 빼고 정한 순서로 센다', () => {

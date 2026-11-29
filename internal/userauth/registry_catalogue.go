@@ -5,31 +5,19 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
-	"github.com/jay94ks/seafield/internal/registryclient"
+
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// RegistryCatalogQuery selects one page of a registry's repositories or tags.
-type RegistryCatalogQuery struct {
-	Tenant string
-	Query  control.RegistryCatalogueQuery
-	After  string `json:",omitempty"`
-}
-
-func (q RegistryCatalogQuery) Valid() bool {
-	_, _, err := registryclient.CatalogueCursor(q.After)
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid() && err == nil
-}
-
 // RegistryCatalogMethod reads the registry itself, then checks the session's
 // authority again on a fresh view before it answers.
-var RegistryCatalogMethod = define(Method[RegistryCatalogQuery, control.RegistryCatalogueResult]{Name: "registry-catalog"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q RegistryCatalogQuery) (control.RegistryCatalogueResult, string) {
+var _ = define(api.RegistryCatalogMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.RegistryCatalogQuery) (control.RegistryCatalogueResult, string) {
 	var zero control.RegistryCatalogueResult
 	if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
 		return zero, "denied"
@@ -63,7 +51,7 @@ var RegistryCatalogMethod = define(Method[RegistryCatalogQuery, control.Registry
 })
 
 func (c Client) RegistryCatalogue(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.RegistryCatalogueQuery, after string) (control.RegistryCatalogueResult, error) {
-	result, err := call(ctx, c, peer, session, RegistryCatalogMethod, RegistryCatalogQuery{Tenant: tenant, Query: q, After: after})
+	result, err := call(ctx, c, peer, session, api.RegistryCatalogMethod, api.RegistryCatalogQuery{Tenant: tenant, Query: q, After: after})
 	if err == nil && !result.ValidQuery(q, after) {
 		return control.RegistryCatalogueResult{}, sfcp.ErrFrame
 	}

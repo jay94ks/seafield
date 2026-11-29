@@ -115,7 +115,7 @@ func (r *Runtime) approveVault(ctx context.Context, session access.Session, q us
 		approval := secrets.Approval{Schema: 1, Issuer: r.Identity.Public, Payload: secrets.ApprovalPayload{ApprovedAt: at, Fact: "secret-group-use-approved", Target: target}}
 		approval.Signature = ed25519.Sign(r.Identity.Private, secrets.ApprovalBytes(approval))
 		report := control.VaultApprovalReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Session: session, Approval: approval, At: at, Epoch: permit.Epoch, RootRevision: permit.RootRevision, Capacity: permit.Capacity, RequestID: key, Origin: q.Origin, Selection: q.Selection}
-		report.Signature = ed25519.Sign(r.commandIdentity().Private, control.VaultApprovalReportBytes(report))
+		report.Signature = r.sign(control.VaultApprovalReportBytes(report))
 		command, err := report.Command()
 		if err != nil {
 			return secrets.Approval{}, err

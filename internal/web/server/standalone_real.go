@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -85,8 +86,82 @@ func splitStandalone(flat []byte) (control.StandaloneDefinition, []byte, error) 
 		{Kind: yaml.ScalarNode, Value: "services"},
 		{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Value: def.Name}, svc}},
 	}}
+	doc.Content = append(doc.Content, standaloneBindings(svc)...)
 	out, err := yaml.Marshal(doc)
 	return def, out, err
+}
+
+// standaloneBindings declares, as external, every network, named volume
+// and secret the one service uses. A standalone definition has no top-level
+// sections (it is one app.yaml service), but sfcd's compose rules bind each
+// service reference to a top-level entry (NETWORK_BINDING_REQUIRED,
+// VOLUME_BINDING_REQUIRED, SECRET_BINDING_REQUIRED); an external entry
+// resolves to the tenant's existing resource of that name, as app.yaml's
+// `{external: true}` does. Shapes sfcd refuses anyway (a networks list, a
+// bind mount) add nothing here and keep sfcd's own error.
+func standaloneBindings(svc *yaml.Node) []*yaml.Node {
+	field := func(n *yaml.Node, key string) *yaml.Node {
+		if n == nil || n.Kind != yaml.MappingNode {
+			return nil
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == key {
+				return n.Content[i+1]
+			}
+		}
+		return nil
+	}
+	names := map[string][]string{}
+	add := func(section, name string) {
+		if name != "" && !slices.Contains(names[section], name) {
+			names[section] = append(names[section], name)
+		}
+	}
+	if nets := field(svc, "networks"); nets != nil && nets.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(nets.Content); i += 2 {
+			add("networks", nets.Content[i].Value)
+		}
+	}
+	for _, section := range []string{"volumes", "secrets"} {
+		list := field(svc, section)
+		if list == nil || list.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, entry := range list.Content {
+			switch entry.Kind {
+			case yaml.ScalarNode:
+				src := entry.Value
+				if section == "volumes" {
+					src, _, _ = strings.Cut(src, ":")
+					if strings.HasPrefix(src, "/") || strings.HasPrefix(src, ".") || strings.HasPrefix(src, "~") {
+						continue
+					}
+				}
+				add(section, src)
+			case yaml.MappingNode:
+				if t := field(entry, "type"); section == "volumes" && t != nil && t.Value != "volume" {
+					continue
+				}
+				if src := field(entry, "source"); src != nil {
+					add(section, src.Value)
+				}
+			}
+		}
+	}
+	var out []*yaml.Node
+	for _, section := range []string{"networks", "volumes", "secrets"} {
+		if len(names[section]) == 0 {
+			continue
+		}
+		m := &yaml.Node{Kind: yaml.MappingNode}
+		for _, name := range names[section] {
+			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: name}, &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Value: "external"}, {Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"},
+			}})
+		}
+		out = append(out, &yaml.Node{Kind: yaml.ScalarNode, Value: section}, m)
+	}
+	return out
 }
 
 func seconds(s string) (int64, error) {
@@ -114,7 +189,7 @@ func standaloneAppPlan(ctx context.Context, c sfc.Conn, tenant string, flat []by
 			return def, p, &httpErr{http.StatusConflict, code, "the standalone container limit is reached (" + me.InputCode + ")"}
 		}
 		if me.InputCode == "HOST_PORT_CONFLICT" {
-			return def, p, &httpErr{http.StatusConflict, "host-port-conflict", "another container on that server already publishes the same host port"}
+			return def, p, &httpErr{http.StatusConflict, "host-port-conflict", "another container on that node already publishes the same host port"}
 		}
 	}
 	if err != nil {

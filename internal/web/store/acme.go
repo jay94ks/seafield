@@ -10,27 +10,16 @@ import (
 )
 
 // Certificate automation rows (devel/design/web-acme-plan.md). The ACME
-// account key is in a sealed file; certificate private keys go only to the
+// account is a provider account in sfcd (devel/design/provider-accounts.md)
+// whose key the web borrows; certificate private keys go only to the
 // cluster certificate store and never here. The public chain is
 // public and kept for download and revocation.
-
-// ACMEAccount is an account at a certificate authority.
-type ACMEAccount struct {
-	ID        string    `json:"id"`
-	CA        string    `json:"ca"`
-	Email     string    `json:"email,omitempty"`
-	URL       string    `json:"url"`
-	EAB       bool      `json:"eab"`
-	AgreedAt  time.Time `json:"agreedAt"`
-	CreatedBy string    `json:"createdBy"`
-	CreatedAt time.Time `json:"createdAt"`
-}
 
 // ACMECert is a certificate definition and its current public state.
 type ACMECert struct {
 	Name        string    `json:"name"` // the definition's own name (the store has no names)
 	Names       []string  `json:"names"`
-	Account     string    `json:"account"`
+	Account     string    `json:"account"` // the provider account (acme feature)
 	KeyTypes    []string  `json:"keyTypes"`
 	AutoRenew   bool      `json:"autoRenew"`
 	Fingerprint string    `json:"fingerprint,omitempty"`
@@ -93,62 +82,6 @@ func putRow(s *Store, b []byte, k []byte, v any) error {
 
 func getRow(s *Store, b []byte, k []byte, v any) error {
 	return s.db.View(func(tx *bolt.Tx) error { return getJSON(tx.Bucket(b), k, v) })
-}
-
-// PutACMEAccount stores an account.
-func (s *Store) PutACMEAccount(a *ACMEAccount) error {
-	err := putRow(s, bucketACMEAcct, []byte(a.ID), a)
-	s.changed(err, Change{Kind: "acme-account", ID: a.ID})
-	return err
-}
-
-// GetACMEAccount loads an account.
-func (s *Store) GetACMEAccount(id string) (*ACMEAccount, error) {
-	var a ACMEAccount
-	if err := getRow(s, bucketACMEAcct, []byte(id), &a); err != nil {
-		return nil, err
-	}
-	return &a, nil
-}
-
-// ListACMEAccounts lists accounts.
-func (s *Store) ListACMEAccounts() ([]*ACMEAccount, error) {
-	var out []*ACMEAccount
-	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketACMEAcct).ForEach(func(_, v []byte) error {
-			var a ACMEAccount
-			if err := jsonUnmarshal(v, &a); err != nil {
-				return err
-			}
-			out = append(out, &a)
-			return nil
-		})
-	})
-	return out, err
-}
-
-// DeleteACMEAccount removes an account; ErrConflict while a certificate
-// uses it.
-func (s *Store) DeleteACMEAccount(id string) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
-		if tx.Bucket(bucketACMEAcct).Get([]byte(id)) == nil {
-			return ErrNotFound
-		}
-		used := false
-		_ = tx.Bucket(bucketACMECerts).ForEach(func(_, v []byte) error {
-			var c ACMECert
-			if jsonUnmarshal(v, &c) == nil && c.Account == id {
-				used = true
-			}
-			return nil
-		})
-		if used {
-			return ErrConflict
-		}
-		return tx.Bucket(bucketACMEAcct).Delete([]byte(id))
-	})
-	s.changed(err, Change{Kind: "acme-account", ID: id, Deleted: true})
-	return err
 }
 
 type acmeCertRow struct {

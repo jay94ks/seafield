@@ -22,10 +22,10 @@ FD는3 이상인 pipe/socket 또는 현재 Linux user 소유의 private regular 
 
 | Kind | 방향 | 필수 TLV | body 한도 |
 |---|---|---|---|
-| 1 | 사용자 → 서버 | 1=Envelope JSON, 2=SHA-256(Envelope JSON),32바이트 | 128KiB |
-| 2 | 서버 → 호출자 | 1=ImageContentReply JSON, 2=원 요청 Envelope digest | 128KiB |
+| 1 | 사용자 → 노드 | 1=Envelope JSON, 2=SHA-256(Envelope JSON),32바이트 | 128KiB |
+| 2 | 노드 → 호출자 | 1=ImageContentReply JSON, 2=원 요청 Envelope digest | 128KiB |
 | 3 | 설치 member → 원 owner | 1=원 사용자 proof를 보존한 Relay Envelope, 2=해당 Envelope digest | 128KiB |
-| 4 | 서버 → 호출자 | 1=offset u64 LE, 2=최대24KiB 원 바이트, 3=원 요청 Envelope digest | 24KiB+64바이트 |
+| 4 | 노드 → 호출자 | 1=offset u64 LE, 2=최대24KiB 원 바이트, 3=원 요청 Envelope digest | 24KiB+64바이트 |
 | 5 | 설치 builder member → 원 source owner, QUIC | 1=수락 빌드 본문 읽기 Envelope, 2=해당 Envelope digest | 128KiB |
 
 Envelope는 기존 `{Body,Session,Signature,Relay?}`다. Body/Signature byte slice는 JSON base64,32바이트 배열은 JSON 정수 배열이다. Body를 풀면 다음 형식이다.
@@ -43,11 +43,11 @@ ImageContentRequest {
 - Ref는 정규 `authority/repository@sha256:<64 hex>`다. Kind는 manifest/config/layer다.
 - manifest의 Digest는 빈 문자열이다. config/layer의 Digest는 Ref의 manifest가 직접 가리키는 SHA-256 descriptor다. config/manifest는 최대1MiB, layer는 최대10GiB이며 이미지 descriptor의 전체 용량 제한도 유지한다.
 - ExpiresAt은 Unix 초이며 현재부터 최대900초, 원 Session 만료 이내다. 새 Nonce를 사용자 request proof에 포함한다.
-- body 뒤 클라이언트 쓰기 EOF를 보내고 서버 응답을 읽는다. 응답 예산을 얻기 위해 별도 사용자 operation이나 journal을 만들지 않는다.
+- body 뒤 클라이언트 쓰기 EOF를 보내고 노드 응답을 읽는다. 응답 예산을 얻기 위해 별도 사용자 operation이나 journal을 만들지 않는다.
 
 응답은 `{Schema:1,Code,Info?}`다. ready와 최종 ok에는 `{Schema:1,Ref,Kind,Digest,MediaType,Bytes}`의 Info가 있고 두 Info가 같아야 한다. denied/unavailable/unsupported/invalid/target-changed에는 Info가 없다. 원격 오류 body·Authorization·자격·CA 원문을 응답에 넣지 않는다.
 
-ready 뒤 data offset은0부터 정확히 이어져야 하며 선언 Bytes를 넘기지 않는다. 서버와 client 모두 전체 본문의 길이·SHA-256을 확인한다. **전체 길이/지문, 최종 ok, 서버 EOF가 모두 맞아야 성공**이다. 일부 원문은 그 전에 전달되므로 파일·layer 목록 cache를 성공으로 공개하는 시점은 호출자가 최종 성공 뒤로 둔다. 단절·부족/추가 바이트·지문 불일치·마지막 권한 회수는 성공이 아니다. SDK `ReadImageContent`도 같은 계약이며 자동 재접속/재시도/이어 받기를 하지 않는다.
+ready 뒤 data offset은0부터 정확히 이어져야 하며 선언 Bytes를 넘기지 않는다. 노드와 client 모두 전체 본문의 길이·SHA-256을 확인한다. **전체 길이/지문, 최종 ok, 노드 EOF가 모두 맞아야 성공**이다. 일부 원문은 그 전에 전달되므로 파일·layer 목록 cache를 성공으로 공개하는 시점은 호출자가 최종 성공 뒤로 둔다. 단절·부족/추가 바이트·지문 불일치·마지막 권한 회수는 성공이 아니다. SDK `ReadImageContent`도 같은 계약이며 자동 재접속/재시도/이어 받기를 하지 않는다.
 
 ## 수락된 빌드의 FROM 본문
 
@@ -77,7 +77,7 @@ ImageBuildBaseRead {
 }
 ```
 
-Target는 [현재 이미지 선택 타입](../../internal/cluster/control/image_resolve.go)의 Normalized/Kind/Source/Code·Owner/Trust와 optional Managed/External·ExternalReadSet이다. 서버는 전달된 Target를 권한으로 신뢰하지 않고 원 state에서 재계산해 비교한다. Builder는 실제 연결 member key와 같아야 하며 Target.Owner는 수신 owner여야 한다. queued·begin 없는 job·취소/철회된 job은 본문을 새로 읽지 못한다. 거부가 진행 중 원 source/Volume 참조를 반환하지는 않는다.
+Target는 [현재 이미지 선택 타입](../../internal/cluster/control/image_resolve.go)의 Normalized/Kind/Source/Code·Owner/Trust와 optional Managed/External·ExternalReadSet이다. 노드는 전달된 Target를 권한으로 신뢰하지 않고 원 state에서 재계산해 비교한다. Builder는 실제 연결 member key와 같아야 하며 Target.Owner는 수신 owner여야 한다. queued·begin 없는 job·취소/철회된 job은 본문을 새로 읽지 못한다. 거부가 진행 중 원 source/Volume 참조를 반환하지는 않는다.
 
 Root는 원 signed begin의 immutable FROM과 같아야 한다. Path는 root index에서 선택한 child digest들을 순서대로 담으며 최대8단계다. root와 같은 repository만 사용한다. 각 부모 descriptor의 digest/media/길이를 검증한 뒤에만 다음 child를 읽고, 선택한 manifest에 직접 속하는 config/layer만 연다. 임의 URL·foreign/embedded descriptor·중복 순환·다른 repository나 관계없는 blob은 거부한다. manifest/config1MiB·layer10GiB 및 기존 이미지 용량 경계를 유지한다.
 

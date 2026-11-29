@@ -14,7 +14,7 @@ export interface LiveRef {
   tenant?: string;
   name: string;
   deleted?: boolean;
-  /** 서버 보고(kind node-observation): 관측 종류와 그 관측이 속한 앱 */
+  /** 노드 보고(kind node-observation): 관측 종류와 그 관측이 속한 앱 */
   source?: string;
   app?: string;
   /** 엔진 사건(kind engine.container·engine.node): 컨테이너 ID와, 쉼표로 이은 다시 읽을 까닭 */

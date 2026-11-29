@@ -18,7 +18,7 @@ type GitCredential struct {
 	Repository   string `yaml:"repository"`
 	Username     string `yaml:"username"`
 	PasswordFile string `yaml:"password_file"`
-	CAFile       string `yaml:"ca_file,omitempty"`
+	CAFile       string `yaml:"ca,omitempty"`
 }
 
 func (p GitCredential) Validate() error {

@@ -172,10 +172,10 @@ func (f *managedRegistryNative) verifyImageBuildNative(t *testing.T, ctx context
 		if err = json.Unmarshal(f.cli(nil, "registry", "build-job", jobID, "--tenant", "tenant"), &status); err != nil || len(status.Jobs) != 1 || status.Jobs[0].ID != jobID || status.Jobs[0].Result == nil || *status.Jobs[0].Result != job.Run.Closure.Result || status.Jobs[0].Phase != "succeeded" {
 			t.Fatal("actual CLI build result differs from original committed closure", err)
 		}
-		if r.imageBuildNative == nil {
+		if r.imageBuild.native == nil {
 			t.Fatal("actual native builder missing")
 		}
-		native, err := r.imageBuildNative.Record(job.Run.Spec)
+		native, err := r.imageBuild.native.Record(job.Run.Spec)
 		if err != nil || native.Solve == nil || !native.Solve.Returned || native.Solve.Code != "OK" || !native.Waited || !native.Removed || native.Workspace == nil || !native.Workspace.Closed || native.Root == nil || !native.Root.Returned || native.Completion == nil || native.Completion.Result != job.Run.Closure.Result {
 			t.Fatal("actual solve/daemon/workspace/root closure incomplete", err)
 		}
@@ -301,7 +301,7 @@ func (f *managedRegistryNative) waitImageBuildNative(t *testing.T, ctx context.C
 		var ok bool
 		result, ok = book.Job("tenant", id)
 		r.mu.Lock()
-		diagnostic := fmt.Sprint(r.imageBuildError)
+		diagnostic := fmt.Sprint(r.imageBuild.err)
 		r.mu.Unlock()
 		// Observe the original runtime, without opening its CLI wallet or
 		// submitting replacement work. Report changes rather than silently

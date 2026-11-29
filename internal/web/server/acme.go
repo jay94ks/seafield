@@ -5,9 +5,10 @@ package server
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -21,9 +22,11 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/certstore"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/web/acme"
 	"github.com/jay94ks/seafield/internal/web/dns"
 	"github.com/jay94ks/seafield/internal/web/provlog"
+	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
 )
 
@@ -32,8 +35,6 @@ import (
 // cluster certificate store as a put-certificate signed by the
 // session of the user who started the order (acmestore.go), and the key is
 // then dropped. The web app keeps only public data.
-
-func acmeSecretName(id string) string { return "acme-" + id }
 
 var certNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
@@ -65,38 +66,115 @@ func pemChain(s string) [][]byte {
 	}
 }
 
-func (s *Server) acmeOpen(acctID string) (*store.ACMEAccount, acme.CA, crypto.Signer, error) {
-	a, err := s.opt.Store.GetACMEAccount(acctID)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("account %s: %w", acctID, err)
-	}
-	ca, err := s.opt.ACME.Get(a.CA)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	raw, err := s.opt.Seal.Get(acmeSecretName(a.ID))
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("account key: %w", err)
-	}
-	var sec struct {
-		Key string `json:"key"`
-	}
-	if err := json.Unmarshal(raw, &sec); err != nil {
-		return nil, nil, nil, err
-	}
-	k, err := acme.ParseKeyPEM([]byte(sec.Key))
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return a, ca, k, nil
+// acmeAccount is the ACME provider account an order runs with.
+type acmeAccount struct {
+	Name, URL string
 }
 
-// dnsFor finds the connected domain that holds fqdn and returns it with its
-// provider and fqdn's name relative to it.
-func (s *Server) dnsFor(fqdn string) (*store.DNSDomain, dns.Provider, string, error) {
+// acmeOpen borrows the account key of provider account name and opens its
+// CA (the account's vendor). An account the CA does not know yet (a new
+// or replaced key) is registered now with its e-mail and EAB, and the URL
+// is written back with put-provider-account signed by signer (nil: the
+// web automation account).
+func (s *Server) acmeOpen(ctx context.Context, name string, signer *webSession) (acmeAccount, acme.CA, crypto.Signer, error) {
+	pub, k, err := s.providerKey(ctx, name, control.ProviderACME, "")
+	if err != nil {
+		return acmeAccount{}, nil, nil, fmt.Errorf("account %s: %w", name, err)
+	}
+	defer k.Clear()
+	ca, err := s.opt.ACME.Get(pub.Vendor)
+	if err != nil {
+		return acmeAccount{}, nil, nil, err
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(k.AccountKey)
+	if err != nil {
+		return acmeAccount{}, nil, nil, fmt.Errorf("account %s key: %w", name, err)
+	}
+	key, ok := parsed.(crypto.Signer)
+	if !ok {
+		return acmeAccount{}, nil, nil, fmt.Errorf("account %s key: not a signing key", name)
+	}
+	out := acmeAccount{Name: name}
+	if pub.ACME != nil {
+		out.URL = pub.ACME.AccountURL
+	}
+	if out.URL != "" {
+		return out, ca, key, nil
+	}
+	var eab *acme.EAB
+	if len(k.AccessKey) > 0 {
+		hmac, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(string(k.SecretKey), "="))
+		if err != nil {
+			return acmeAccount{}, nil, nil, fmt.Errorf("account %s: the EAB HMAC key is not base64url", name)
+		}
+		eab = &acme.EAB{KeyID: string(k.AccessKey), HMAC: hmac}
+	} else if ca.Info().NeedsEAB {
+		return acmeAccount{}, nil, nil, fmt.Errorf("account %s: %s needs an external account binding; replace the key with its key ID and HMAC", name, ca.Info().Name)
+	}
+	email := ""
+	if pub.ACME != nil {
+		email = pub.ACME.Email
+	}
+	if out.URL, err = ca.Register(ctx, key, email, eab); err != nil {
+		return acmeAccount{}, nil, nil, fmt.Errorf("register at %s: %w", ca.Info().Name, err)
+	}
+	if err := s.acmePutURL(ctx, signer, name, out.URL); err != nil {
+		// the order still runs; the next one registers again (the CA
+		// answers the same account for the same key)
+		s.log.Warn("acme: account URL not recorded", "account", name, "err", err)
+	}
+	return out, ca, key, nil
+}
+
+// acmePutURL records url as the CA account URL of provider account name.
+func (s *Server) acmePutURL(ctx context.Context, signer *webSession, name, url string) error {
+	if signer == nil {
+		as, err := s.automationLogin(ctx, "acme-register")
+		if err != nil {
+			return err
+		}
+		defer as.conn.Close()
+		signer = as
+	}
+	return signer.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		reply, err := c.QueryProviderAccounts(ctx, control.ProviderACME)
+		if err != nil {
+			return err
+		}
+		a, ok := providerAccountOf(reply.Page, name)
+		if !ok || a.ACME == nil {
+			return errProviderMissing
+		}
+		if a.ACME.AccountURL == url {
+			return nil
+		}
+		info := *a.ACME
+		info.AccountURL = url
+		put := control.ProviderAccountPut{Name: a.Name, Vendor: a.Vendor, Features: a.Features, TokenExpires: a.TokenExpires, ACME: &info}
+		raw, _ := json.Marshal(put)
+		ch := sfc.Change{Schema: 1, Action: sfc.ActionPutProviderAccount, Principal: signer.user.ID, Expected: reply.RootRevision, Payload: raw}
+		who, err := c.Whoami(ctx)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(append([]byte(sfc.ActionPutProviderAccount+"\x00"), raw...))
+		o := &store.Op{ID: newOpID(), User: signer.user.ID, Username: signer.user.Username, Action: sfc.ActionPutProviderAccount, Target: "provider-account/" + name, Digest: hex.EncodeToString(sum[:])}
+		if _, err := s.sendStored(ctx, c, o, ch, who.RootFor(sfc.ActionPutProviderAccount)); err != nil {
+			return err
+		}
+		if o.State != store.OpApplied {
+			return fmt.Errorf("put-provider-account %s: %s %s", o.ID, o.State, o.ErrorCode)
+		}
+		return nil
+	})
+}
+
+// dnsDomainFor finds the connected domain that holds fqdn and returns it
+// with fqdn's name relative to it.
+func (s *Server) dnsDomainFor(fqdn string) (*store.DNSDomain, string, error) {
 	ds, err := s.opt.Store.ListDNSDomains()
 	if err != nil {
-		return nil, nil, "", err
+		return nil, "", err
 	}
 	var best *store.DNSDomain
 	for _, d := range ds {
@@ -105,23 +183,29 @@ func (s *Server) dnsFor(fqdn string) (*store.DNSDomain, dns.Provider, string, er
 		}
 	}
 	if best == nil {
-		return nil, nil, "", fmt.Errorf("%s is not under a connected external domain", fqdn)
-	}
-	p, err := s.opt.Store.GetDNSProvider(best.Provider)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	tok, err := s.opt.Seal.Get(dnsSecretName(p.ID))
-	if err != nil {
-		return nil, nil, "", fmt.Errorf("DNS token: %w", err)
-	}
-	prov, err := s.opt.DNS.Open(p.Vendor, p.ID, string(tok))
-	if err != nil {
-		return nil, nil, "", err
+		return nil, "", fmt.Errorf("%s is not under a connected external domain", fqdn)
 	}
 	rel := "@"
 	if fqdn != best.Domain {
 		rel = strings.TrimSuffix(fqdn, "."+best.Domain)
+	}
+	return best, rel, nil
+}
+
+// dnsFor is dnsDomainFor with the domain's provider opened (a borrowed
+// token).
+func (s *Server) dnsFor(ctx context.Context, fqdn string) (*store.DNSDomain, dns.Provider, string, error) {
+	best, rel, err := s.dnsDomainFor(fqdn)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	p, err := s.dnsRow(best.Provider)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	prov, err := s.openDNS(ctx, p, "dns-change")
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("DNS provider %s: %w", p.ID, err)
 	}
 	return best, prov, rel, nil
 }
@@ -129,7 +213,7 @@ func (s *Server) dnsFor(fqdn string) (*store.DNSDomain, dns.Provider, string, er
 // TXTLookup reads TXT values at fqdn through the DNS provider of its
 // domain. The fake CA validates with it; the propagation check uses it too.
 func (s *Server) TXTLookup(ctx context.Context, fqdn string) ([]string, error) {
-	d, prov, rel, err := s.dnsFor(fqdn)
+	d, prov, rel, err := s.dnsFor(ctx, fqdn)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +305,7 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 	} else {
 		domains, domErr = s.orderDomains(ctx, ws)
 	}
-	acct, ca, key, err := s.acmeOpen(c.Account)
+	acct, ca, key, err := s.acmeOpen(ctx, c.Account, ws)
 	if err != nil {
 		fail("preflight", "account", err)
 		return
@@ -266,7 +350,7 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 		if m != acme.DNS01 || byTXT[fq] != nil {
 			continue
 		}
-		d, prov, rel, err := s.dnsFor(fq)
+		d, prov, rel, err := s.dnsFor(ctx, fq)
 		if err != nil {
 			fail("preflight", "no-domain", err)
 			return
@@ -588,99 +672,37 @@ func (s *Server) handleACMECAs(w http.ResponseWriter, r *http.Request, ws *webSe
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
-func (s *Server) handleACMEAccounts(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	if !s.requireAdmin(w, r, ws) {
-		return
+// acmeUses marks the web's use of ACME provider account (and keeps the
+// other marks right) before a definition or the automatic issuance names
+// it; an account that is not an ACME provider account is 422.
+func (s *Server) acmeUses(w http.ResponseWriter, r *http.Request, ws *webSession, account string) bool {
+	if account == "" {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", "account: an ACME provider account")
+		return false
 	}
-	as, err := s.opt.Store.ListACMEAccounts()
+	ctx, cancel := s.callCtx(r)
+	defer cancel()
+	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error { return s.syncACMEUses(ctx, c, ws, account) })
+	var he *httpErr
+	if errors.As(err, &he) && he.code == "provider-missing" {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", "account: no ACME provider account "+account+" (설정 › 외부 공급자)")
+		return false
+	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		s.writeBackendError(w, ws, err)
+		return false
 	}
-	if as == nil {
-		as = []*store.ACMEAccount{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": as})
+	return true
 }
 
-// POST /acme/accounts {ca, email?, agreeTos, eab?:{keyId, hmac(base64)}}
-func (s *Server) handleACMEAddAccount(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		CA       string    `json:"ca"`
-		Email    string    `json:"email"`
-		AgreeTOS bool      `json:"agreeTos"`
-		EAB      *acme.EAB `json:"eab"`
+// acmeUsesAfter drops the marks of ACME accounts nothing names any more
+// (after a definition is removed or the automatic issuance changed).
+func (s *Server) acmeUsesAfter(r *http.Request, ws *webSession) {
+	ctx, cancel := s.callCtx(r)
+	defer cancel()
+	if err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error { return s.syncACMEUses(ctx, c, ws, "") }); err != nil {
+		s.log.Warn("acme: provider account marks", "err", err)
 	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	if !s.requireAdmin(w, r, ws) {
-		return
-	}
-	if !req.AgreeTOS {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "the CA terms must be accepted")
-		return
-	}
-	ca, err := s.opt.ACME.Get(req.CA)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
-		return
-	}
-	if ca.Info().NeedsEAB && (req.EAB == nil || req.EAB.KeyID == "" || len(req.EAB.HMAC) == 0) {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "this CA needs an external account binding (key ID and HMAC)")
-		return
-	}
-	if !s.opt.Seal.Ready() {
-		writeError(w, http.StatusServiceUnavailable, "seal-unavailable", "sealed storage is not available; account keys cannot be kept")
-		return
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	ctx, cancel := s.dnsCtx(r)
-	url, err := ca.Register(ctx, key, req.Email, req.EAB)
-	cancel()
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "ca-register", err.Error())
-		return
-	}
-	a := &store.ACMEAccount{ID: newProviderID(), CA: req.CA, Email: req.Email, URL: url, EAB: req.EAB != nil, AgreedAt: s.now(), CreatedBy: ws.user.Username, CreatedAt: s.now()}
-	kp, _ := acme.KeyPEM(key)
-	sec, _ := json.Marshal(map[string]any{"key": string(kp), "eab": req.EAB})
-	if err := s.opt.Seal.Put(acmeSecretName(a.ID), sec); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	if err := s.opt.Store.PutACMEAccount(a); err != nil {
-		_ = s.opt.Seal.Delete(acmeSecretName(a.ID))
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	s.audit(ws, "", "acme", "add-account", a.ID, nil, map[string]any{"ca": a.CA, "email": a.Email, "key": "set", "eab": a.EAB})
-	writeJSON(w, http.StatusCreated, map[string]any{"account": a})
-}
-
-func (s *Server) handleACMEDeleteAccount(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	if !s.requireAdmin(w, r, ws) {
-		return
-	}
-	id := r.PathValue("id")
-	switch err := s.opt.Store.DeleteACMEAccount(id); {
-	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "missing", "no such account")
-		return
-	case errors.Is(err, store.ErrConflict):
-		writeError(w, http.StatusConflict, "in-use", "certificates use this account")
-		return
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	_ = s.opt.Seal.Delete(acmeSecretName(id))
-	s.audit(ws, "", "acme", "delete-account", id, nil, nil)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 type certView struct {
@@ -776,8 +798,7 @@ func (s *Server) handleACMEAddCert(w http.ResponseWriter, r *http.Request, ws *w
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 		return
 	}
-	if _, err := s.opt.Store.GetACMEAccount(req.Account); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "no such account")
+	if !s.acmeUses(w, r, ws, req.Account) {
 		return
 	}
 	for _, n := range req.Names {
@@ -905,6 +926,7 @@ func (s *Server) handleACMEDeleteCert(w http.ResponseWriter, r *http.Request, ws
 		return
 	}
 	s.audit(ws, "", "acme", "delete-certificate", name, nil, nil)
+	s.acmeUsesAfter(r, ws)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -995,14 +1017,14 @@ func (s *Server) handleACMERevoke(w http.ResponseWriter, r *http.Request, ws *we
 		writeError(w, http.StatusConflict, "not-issued", "nothing to revoke")
 		return
 	}
-	acct, ca, key, err := s.acmeOpen(c.Account)
+	ctx, cancel := s.dnsCtx(r)
+	defer cancel()
+	acct, ca, key, err := s.acmeOpen(ctx, c.Account, ws)
 	if err != nil {
 		writeError(w, http.StatusConflict, "account", err.Error())
 		return
 	}
-	ctx, cancel := s.dnsCtx(r)
 	err = ca.Revoke(ctx, key, acct.URL, chain[0], req.Reason)
-	cancel()
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "ca-revoke", err.Error())
 		return

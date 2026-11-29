@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -32,159 +33,180 @@ func nodeJournalActivity(keys []string, read func(string) (reconcile.Record, err
 // The caller serializes the module pass and holds the existing input/approval/
 // provider lifetime barriers while taking and publishing a zero observation.
 func (r *Runtime) nodeLocalActivity(ctx context.Context) (lifecycle.Activity, error) {
-	var activity lifecycle.Activity
+	activity, _, err := r.nodeLocalActivitySources(ctx)
+	return activity, err
+}
+
+// nodeLocalActivitySources is nodeLocalActivity plus the names of the owners
+// that still hold work, so a waiting isolation can say what it waits for.
+func (r *Runtime) nodeLocalActivitySources(ctx context.Context) (activity lifecycle.Activity, sources []string, failed error) {
+	note := func(name string, before lifecycle.Activity) {
+		if activity != before {
+			sources = append(sources, name)
+		}
+	}
 	if !r.historicalOwner {
+		before := activity
 		for _, owner := range r.nativeOwners {
 			next, err := owner.retainedOwnerActivity(ctx)
 			if err != nil {
-				return activity, err
+				return activity, sources, err
 			}
 			activity, err = activity.Add(next)
 			if err != nil {
-				return activity, err
+				return activity, sources, err
 			}
 		}
+		note("native-owners", before)
 	}
-	add := func(next lifecycle.Activity, err error) error {
-		if err != nil {
-			return err
+	add := func(name string) func(lifecycle.Activity, error) error {
+		return func(next lifecycle.Activity, err error) error {
+			if err != nil {
+				return err
+			}
+			before := activity
+			var mergeErr error
+			activity, mergeErr = activity.Add(next)
+			note(name, before)
+			return mergeErr
 		}
-		var mergeErr error
-		activity, mergeErr = activity.Add(next)
-		return mergeErr
 	}
 	if r.network != nil {
-		if err := add(nodeJournalActivity(r.network.Keys(), r.network.View, false)); err != nil {
-			return activity, err
+		if err := add("network-journal")(nodeJournalActivity(r.network.Keys(), r.network.View, false)); err != nil {
+			return activity, sources, err
 		}
 	}
 	if r.workload != nil {
-		if err := add(nodeJournalActivity(r.workload.Keys(), r.workload.View, false)); err != nil {
-			return activity, err
+		if err := add("workload-journal")(nodeJournalActivity(r.workload.Keys(), r.workload.View, false)); err != nil {
+			return activity, sources, err
 		}
 	}
 	if r.nativeVolumes != nil {
-		if err := add(nodeJournalActivity(r.nativeVolumes.Keys(), r.nativeVolumes.View, true)); err != nil {
-			return activity, err
+		if err := add("volume-journal")(nodeJournalActivity(r.nativeVolumes.Keys(), r.nativeVolumes.View, true)); err != nil {
+			return activity, sources, err
 		}
 	}
 	if r.reports != nil {
 		rows, err := r.reports.ScanBounded("volume/file/", 256, 32<<20)
 		if err != nil {
-			return activity, err
+			return activity, sources, err
 		}
 		for _, raw := range rows {
 			row, err := schema.Decode[volumeFileOwner](raw)
 			if err != nil || row.Schema != 1 {
-				return activity, errors.New("invalid original Volume file journal")
+				return activity, sources, errors.New("invalid original Volume file journal")
 			}
 			switch row.Phase {
 			case "intent", "pinned", "applying", "completed":
 				activity.Resources++
 			case "returned":
 			default:
-				return activity, errors.New("unknown original Volume file phase")
+				return activity, sources, errors.New("unknown original Volume file phase")
 			}
 		}
 	}
-	if r.volumeRestores != nil {
-		if err := add(nodeJournalActivity(r.volumeRestores.Keys(), r.volumeRestores.Read, true)); err != nil {
-			return activity, err
+	if r.volume.restores != nil {
+		if err := add("volume-restores")(nodeJournalActivity(r.volume.restores.Keys(), r.volume.restores.Read, true)); err != nil {
+			return activity, sources, err
 		}
 	}
 	if r.vaultApprovals != nil {
-		if err := add(nodeJournalActivity(r.vaultApprovals.Keys(), r.vaultApprovals.Read, true)); err != nil {
-			return activity, err
+		if err := add("vault-approvals")(nodeJournalActivity(r.vaultApprovals.Keys(), r.vaultApprovals.Read, true)); err != nil {
+			return activity, sources, err
 		}
 	}
-	if r.backupArtifacts != nil {
-		if !r.backupArtifacts.mu.TryLock() {
+	if r.volume.backups != nil {
+		if !r.volume.backups.mu.TryLock() {
 			activity.Leases++
 		} else {
-			if r.backupArtifacts.closed {
-				r.backupArtifacts.mu.Unlock()
-				return activity, errors.New("backup artifact owner is closed")
+			if r.volume.backups.closed {
+				r.volume.backups.mu.Unlock()
+				return activity, sources, errors.New("backup artifact owner is closed")
 			}
-			err := add(nodeJournalActivity(r.backupArtifacts.journal.Keys(), r.backupArtifacts.journal.Read, true))
-			r.backupArtifacts.mu.Unlock()
+			err := add("backup-artifacts")(nodeJournalActivity(r.volume.backups.journal.Keys(), r.volume.backups.journal.Read, true))
+			r.volume.backups.mu.Unlock()
 			if err != nil {
-				return activity, err
+				return activity, sources, err
 			}
 		}
 	}
 	if r.activations != nil {
-		if err := add(r.activations.Activity()); err != nil {
-			return activity, err
+		if err := add("activations")(r.activations.Activity()); err != nil {
+			return activity, sources, err
 		}
 	}
 	if r.projections != nil {
-		if err := add(r.projections.Activity()); err != nil {
-			return activity, err
+		if err := add("projections")(r.projections.Activity()); err != nil {
+			return activity, sources, err
 		}
 	}
-	if r.checkerSources != nil {
-		if err := add(r.checkerSources.Activity()); err != nil {
-			return activity, err
-		}
-	}
-	if r.checkerCompiler != nil {
-		if err := add(r.checkerCompiler.Activity()); err != nil {
-			return activity, err
+	if r.checkers.sources != nil {
+		if err := add("checker-sources")(r.checkers.sources.Activity()); err != nil {
+			return activity, sources, err
 		}
 	}
 	if owner := r.dnsOwner(); owner != nil {
-		if err := add(owner.Activity()); err != nil {
-			return activity, err
+		if err := add("dns")(owner.Activity()); err != nil {
+			return activity, sources, err
 		}
 	}
 	if r.ingress != nil {
-		if err := add(r.ingress.Activity()); err != nil {
-			return activity, err
+		if err := add("ingress")(r.ingress.Activity()); err != nil {
+			return activity, sources, err
 		}
 	}
 	if r.tunnel != nil {
-		if err := add(nodeJournalActivity(r.tunnel.manager.Keys(), r.tunnel.manager.View, false)); err != nil {
-			return activity, err
+		if err := add("tunnel-journal")(nodeJournalActivity(r.tunnel.manager.Keys(), r.tunnel.manager.View, false)); err != nil {
+			return activity, sources, err
 		}
-		if err := add(r.tunnel.activity()); err != nil {
-			return activity, err
+		if err := add("tunnel-io")(r.tunnel.activity()); err != nil {
+			return activity, sources, err
 		}
 	}
 	if active := r.deliverySourceActive.Load(); active < 0 {
-		return activity, errors.New("invalid active Git source count")
+		return activity, sources, errors.New("invalid active Git source count")
 	} else if active > 0 {
 		activity.CDJobs++
+		sources = append(sources, "git-sources")
 	}
-	if !r.registryMu.TryLock() {
+	before := activity
+	if !r.registry.mu.TryLock() {
 		activity.Resources++
 	} else {
-		if r.registryFailed.Load() {
-			r.registryMu.Unlock()
-			return activity, errors.New("registry owner requires recovery")
+		if r.registry.failed.Load() {
+			r.registry.mu.Unlock()
+			return activity, sources, errors.New("registry owner requires recovery")
 		}
-		activity.Resources += uint32(len(r.registrySessions))
-		for _, row := range r.registryRecords {
+		activity.Resources += uint32(len(r.registry.sessions))
+		for _, row := range r.registry.records {
 			if row.Run != nil && (row.Phase != "closed" || !row.IOClosed || !row.PinReturned) {
 				activity.Writers++
 			}
 		}
-		r.registryMu.Unlock()
+		r.registry.mu.Unlock()
 	}
+	note("registry", before)
 	// These read-only SDK inventories also catch owner-labelled native objects
 	// not represented by a terminal local journal. Error is unknown, not empty.
 	if r.docker != nil {
 		filters := client.Filters{}.Add("label", "org.sfc.owner="+r.docker.Owner)
 		containers, err := r.docker.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
 		if err != nil {
-			return activity, err
+			return activity, sources, err
 		}
 		networks, err := r.docker.API.NetworkList(ctx, client.NetworkListOptions{Filters: filters})
 		if err != nil {
-			return activity, err
+			return activity, sources, err
 		}
 		activity.Resources += uint32(len(containers.Items) + len(networks.Items))
+		if len(containers.Items) != 0 {
+			sources = append(sources, fmt.Sprintf("engine-containers(%d)", len(containers.Items)))
+		}
+		if len(networks.Items) != 0 {
+			sources = append(sources, fmt.Sprintf("engine-networks(%d)", len(networks.Items)))
+		}
 	}
-	return activity, nil
+	return activity, sources, nil
 }
 
 func (t *tunnelRuntime) activity() (lifecycle.Activity, error) {

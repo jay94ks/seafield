@@ -21,6 +21,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cliprofile"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -136,7 +137,7 @@ func parseNetworkFile(raw []byte) (networkSpec, error) {
 		return bad("gateway can only be nat")
 	}
 	if len(f.Members) == 0 || len(f.Members) > 32 {
-		return bad("members: 1 to 32 servers")
+		return bad("members: 1 to 32 nodes")
 	}
 	mtu := f.MTU
 	if mtu == 0 {
@@ -155,7 +156,7 @@ func parseNetworkFile(raw []byte) (networkSpec, error) {
 			return bad("toggles: %q is not one of %v", name, tenancy.NetworkToggles())
 		}
 		if !tenancy.ToggleAllowed(t, on, len(f.Members)) {
-			return bad("toggles.%s: %v is not allowed with %d servers", name, on, len(f.Members))
+			return bad("toggles.%s: %v is not allowed with %d nodes", name, on, len(f.Members))
 		}
 		spec.Toggles[t] = on
 	}
@@ -167,7 +168,7 @@ func parseNetworkFile(raw []byte) (networkSpec, error) {
 	for _, node := range nodes {
 		m := f.Members[node]
 		if !cliprofile.ValidKeyName(node) {
-			return bad("members: %q is not a server name", node)
+			return bad("members: %q is not a node name", node)
 		}
 		prefix, err := netip.ParsePrefix(m.Subnet)
 		if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.Bits() > 29 {
@@ -206,13 +207,10 @@ func parseNetworkFile(raw []byte) (networkSpec, error) {
 		if f.DNS.TTL != 0 && (f.DNS.TTL < time.Second || f.DNS.TTL > time.Hour || f.DNS.TTL%time.Second != 0) {
 			return bad("dns.ttl: whole seconds from 1s to 1h")
 		}
-		if len(f.DNS.Upstreams) > 4 {
-			return bad("dns.upstreams: at most 4")
-		}
-		for _, u := range f.DNS.Upstreams {
-			if _, err := upstream(u); err != nil {
-				return bad("dns.upstreams: %q is not an address such as 1.1.1.1 or 1.1.1.1:53", u)
-			}
+		// A list is this network's own (it replaces the tenant's and the
+		// cluster's upstream DNS setting); none follows them.
+		if _, err := netpolicy.DNS.Normalize(netpolicy.Network, f.DNS.Upstreams, nil); err != nil {
+			return bad("dns.upstreams: %v (at most 4 public addresses such as 1.1.1.1 or 1.1.1.1:53)", err)
 		}
 	}
 	return spec, nil
@@ -438,6 +436,10 @@ func wantDNS(cur *control.DNSPolicyView, d *dnsFile) (services.ManagedDNSPolicy,
 		ap, _ := upstream(u)
 		p.Upstreams = append(p.Upstreams, ap)
 	}
+	p.UpstreamMode = services.UpstreamsFollow
+	if len(p.Upstreams) > 0 {
+		p.UpstreamMode = services.UpstreamsOwn
+	}
 	changed := cur == nil || old.Enabled != p.Enabled || old.Zone != p.Zone || old.Reverse != p.Reverse || old.TTL != p.TTL || old.NegativeTTL != p.NegativeTTL || !slices.Equal(old.Upstreams, p.Upstreams)
 	return p, changed
 }
@@ -483,7 +485,7 @@ func nextNetworkStep(v *netState, want *networkSpec) (netStep, error) {
 		for _, t := range tenancy.NetworkToggles() {
 			on := slices.Contains(v.toggles(), t)
 			if _, named := want.Toggles[t]; !named && !tenancy.ToggleAllowed(t, on, len(want.Members)) {
-				return netStep{}, fmt.Errorf("%s has %s %v, which does not allow %d servers; set toggles.%s in the file", v.Name, t, on, len(want.Members), t)
+				return netStep{}, fmt.Errorf("%s has %s %v, which does not allow %d nodes; set toggles.%s in the file", v.Name, t, on, len(want.Members), t)
 			}
 		}
 		if step, ok := toggleStep(v, want); ok {
@@ -574,7 +576,7 @@ func nextNetworkStep(v *netState, want *networkSpec) (netStep, error) {
 	target := tenancy.TUNDefinition{Tenant: v.Tenant, Name: v.Name, Members: []tenancy.TUNNode{}}
 	label := "remove the network"
 	if want != nil {
-		target, label = want.definition(v.Tenant, pools, v.toggles()), "apply the new servers"
+		target, label = want.definition(v.Tenant, pools, v.toggles()), "apply the new nodes"
 	}
 	return netStep{Label: label, Key: key, Action: "reconfigure-tun-network", Expected: v.Networks,
 		Payload: control.NetworkReconfigure{Target: target, Members: versions}}, nil
@@ -692,7 +694,7 @@ func readClosure(c *cli.Context, g *globals, s *session, m *netMember) (*tenancy
 		case r.Closure.State == "closed" && r.Closure.Closure != nil:
 			return r.Closure.Closure, "", nil
 		case r.Closure.State == "unreachable":
-			return nil, "server " + m.Source.Node + " does not answer", nil
+			return nil, "node " + m.Source.Node + " does not answer", nil
 		case r.Closure.PendingEndpoints != nil && *r.Closure.PendingEndpoints > 0:
 			return nil, fmt.Sprintf("%d containers on %s still use it", *r.Closure.PendingEndpoints, m.Source.Node), nil
 		}
@@ -747,7 +749,7 @@ func applyNetwork(c *cli.Context, g *globals, s *session, opID, tenant, name str
 			}
 			select {
 			case <-c.Ctx.Done():
-				fmt.Fprintf(c.Err, "Stopped waiting. The servers finish this on their own; follow it with: sfcli op show %s\n", opID)
+				fmt.Fprintf(c.Err, "Stopped waiting. The nodes finish this on their own; follow it with: sfcli op show %s\n", opID)
 				return cli.Accepted, detail, cli.ExitError{Code: exitUnknown}
 			case <-time.After(3 * time.Second):
 			}
@@ -849,7 +851,7 @@ func networkListCommand(g *globals) *cli.Command {
 				views = append(views, v.view())
 			}
 			return cli.Print(c.Out, g.output.Format(), views, func() cli.Rows {
-				r := cli.Rows{Header: []string{"tenant", "name", "servers", "dns", "state"}}
+				r := cli.Rows{Header: []string{"tenant", "name", "nodes", "dns", "state"}}
 				for _, v := range views {
 					var nodes []string
 					for _, m := range v.Members {
@@ -955,7 +957,7 @@ func networkShowCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "show",
 		Args:  "NETWORK",
-		Short: "Show a network's servers, addresses, DNS and any change in progress",
+		Short: "Show a network's nodes, addresses, DNS and any change in progress",
 		Run: guard(func(c *cli.Context, args []string) error {
 			name, err := networkName(args)
 			if err != nil {
@@ -1055,7 +1057,7 @@ func networkUpdateCommand(g *globals) *cli.Command {
 		Args:  "-f network.yaml",
 		Short: "Change a network to match network.yaml",
 		Long: `Change a network to match the file. A DNS change applies at once.
-Changing addresses or servers takes the network out of use: each server
+Changing addresses or nodes takes the network out of use: each node
 stops new use of it, waits until no container uses it any more, and then
 the new network is applied. Stop the apps on the network first; the command
 waits for them and says what it is waiting for. With --no-wait, or when
@@ -1109,7 +1111,7 @@ interrupted, continue with 'sfcli op resume ID'.`,
 					return nil
 				}
 			} else {
-				fmt.Fprintf(c.Err, "Network %s will change servers or addresses. Its containers must stop using it first; new use stops now.\n", spec.Name)
+				fmt.Fprintf(c.Err, "Network %s will change nodes or addresses. Its containers must stop using it first; new use stops now.\n", spec.Name)
 				if err = g.Prompter(c).Confirm("Change network " + spec.Name + "?"); err != nil {
 					return err
 				}
@@ -1152,7 +1154,7 @@ func networkDeleteCommand(g *globals) *cli.Command {
 		Args:  "NETWORK",
 		Short: "Delete a network once no container uses it",
 		Long: `Delete a network. DNS is turned off first, then new use stops on every
-server; each server leaves on its own once no container uses the network
+node; each node leaves on its own once no container uses the network
 there, and the last one removes it. Stop the apps on it first. Once new use
 has stopped everywhere the delete finishes on the cluster even if this
 command stops; with --no-wait, or when interrupted earlier, continue with
@@ -1182,7 +1184,7 @@ command stops; with --no-wait, or when interrupted earlier, continue with
 			if v == nil {
 				return fmt.Errorf("no network %s in %s", name, tenant)
 			}
-			fmt.Fprintf(c.Err, "Network %s on %d servers will stop accepting new use and be removed once no container uses it.\n", name, len(v.Members))
+			fmt.Fprintf(c.Err, "Network %s on %d nodes will stop accepting new use and be removed once no container uses it.\n", name, len(v.Members))
 			if err = g.Prompter(c).Confirm("Delete network " + name + "?"); err != nil {
 				return err
 			}
@@ -1338,7 +1340,7 @@ func mtuWarning(spec networkSpec) string {
 	}
 	mtu := spec.Members[0].Pools[0].MTU
 	if need := sfcp.TUNUnderlayMTU(mtu); need > 1500 {
-		return fmt.Sprintf("Note: mtu %d needs a server network MTU of at least %d on every server; on a 1500 network the servers cannot connect (use %d or leave mtu out).", mtu, need, 1500-(need-mtu))
+		return fmt.Sprintf("Note: mtu %d needs a node network MTU of at least %d on every node; on a 1500 network the nodes cannot connect (use %d or leave mtu out).", mtu, need, 1500-(need-mtu))
 	}
 	return ""
 }
@@ -1358,7 +1360,7 @@ func systemRangeConflict(rows []control.ResourceEntry, spec networkSpec) error {
 			}
 			for _, p := range prefixes {
 				if p.Overlaps(r) {
-					return fmt.Errorf("server %s: %s overlaps the system network range %s; pick another range", m.Node, p, r)
+					return fmt.Errorf("node %s: %s overlaps the system network range %s; pick another range", m.Node, p, r)
 				}
 			}
 		}

@@ -30,7 +30,7 @@ func (r *Runtime) imageBuildAuthority(ctx context.Context, spec imagebuild.JobSp
 // Both native modes settle the same original publication. Revocation can
 // close only an untouched suffix; unknown sent roots remain read-only recovery.
 func (r *Runtime) resumeImageBuildPublication(ctx context.Context, spec imagebuild.JobSpec, work control.ImageBuildJobWork) error {
-	native := r.imageBuildNative
+	native := r.imageBuild.native
 	result, cause := r.publishImageBuildOutput(ctx, spec, native)
 	if cause == nil {
 		return r.finishImageBuild(ctx, spec, result)
@@ -39,8 +39,8 @@ func (r *Runtime) resumeImageBuildPublication(ctx context.Context, spec imagebui
 		code := "DENIED"
 		if work.Run.Cancel {
 			code = "CANCELLED"
-		} else if work.Blocked == "TIMEOUT" {
-			code = "TIMEOUT"
+		} else if work.Blocked == "TIMEOUT" || work.Blocked == "REGISTRY_UNAVAILABLE" {
+			code = work.Blocked
 		}
 		if result, cause = native.CloseUnsentPublication(spec, code); cause == nil {
 			if work.Run.Cancel && result.Code != "OK" {

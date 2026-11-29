@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 20:43:40 +0000
+Subject: [PATCH 32/32] volumes: keep sfc volumes the engine asks about before
+ sfcd answers
+
+
+diff --git a/daemon/seafield/volumedrv/driver.go b/daemon/seafield/volumedrv/driver.go
+index 0e3fc90..4ae7be7 100644
+--- a/daemon/seafield/volumedrv/driver.go
++++ b/daemon/seafield/volumedrv/driver.go
+@@ -11,8 +11,10 @@
+ 	"crypto/rand"
+ 	"encoding/hex"
+ 	"errors"
++	"net"
+ 	"time"
+ 
++	cerrdefs "github.com/containerd/errdefs"
+ 	"github.com/moby/moby/v2/daemon/seafield/sfcd"
+ 	"github.com/moby/moby/v2/daemon/volume"
+ 	"github.com/moby/moby/v2/daemon/volume/mounts"
+@@ -119,10 +121,27 @@ func (d *Driver) Create(name string, opts map[string]string) (volume.Volume, err
+ 	return d.vol(a.Name, nil), nil
+ }
+ 
++// unanswered marks a Get that sfcd could not answer (no session yet,
++// not-ready, another refusal) as a net.Error. The volume store treats any
++// other Get error as "the driver has no such volume" and deletes the
++// volume's record; at engine boot, before the sfcd session is up, that
++// dropped every sfc volume (lab 2026-11-28). With a net.Error the store
++// keeps the record and reports the error instead.
++type unanswered struct{ error }
++
++func (e unanswered) Unwrap() error { return e.error }
++func (unanswered) Timeout() bool   { return true }
++func (unanswered) Temporary() bool { return true }
++
++var _ net.Error = unanswered{}
++
+ func (d *Driver) Get(name string) (volume.Volume, error) {
+ 	var a getA
+ 	if err := call(d.c, "get", &nameQ{Request: sfcd.Request{OpID: opID("get")}, Name: name}, &a); err != nil {
+-		return nil, err
++		if cerrdefs.IsNotFound(err) {
++			return nil, err
++		}
++		return nil, unanswered{err}
+ 	}
+ 	return d.vol(a.Name, map[string]any{"status": a.Status}), nil
+ }
+diff --git a/daemon/seafield/volumedrv/driver_test.go b/daemon/seafield/volumedrv/driver_test.go
+new file mode 100644
+index 0000000..b276bdd
+--- /dev/null
++++ b/daemon/seafield/volumedrv/driver_test.go
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package volumedrv
++
++import (
++	"errors"
++	"net"
++	"testing"
++
++	cerrdefs "github.com/containerd/errdefs"
++	"github.com/moby/moby/v2/daemon/seafield/sfcd"
++)
++
++// The volume store keeps a volume's record only when Get fails with a
++// net.Error; a refusal other than not-found must look like one, and
++// not-found must not.
++func TestGetErrorsTheStoreKeeps(t *testing.T) {
++	for _, code := range []string{sfcd.NotReady, sfcd.NotOwner, sfcd.Invalid} {
++		err := error(unanswered{mapErr(&sfcd.Error{Code: code})})
++		var n net.Error
++		if !errors.As(err, &n) || !n.Timeout() {
++			t.Fatal(code, "is not a net.Error")
++		}
++		if code == sfcd.NotReady && !cerrdefs.IsUnavailable(err) {
++			t.Fatal("not-ready lost its class")
++		}
++	}
++	var n net.Error
++	if errors.As(mapErr(&sfcd.Error{Code: sfcd.NotFound}), &n) {
++		t.Fatal("not-found looks like a net.Error")
++	}
++}

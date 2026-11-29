@@ -228,38 +228,6 @@ func TestCheckerCacheGCFailureAndKnownMissingHoldNeverAuthorizeDeletion(t *testi
 		t.Fatal("corruption was masked by collection", err)
 	}
 }
-func TestCheckerCacheGCSharedModuleAndPartialUploadRemainProtected(t *testing.T) {
-	store, _, _, _ := cacheRetentionFixture(t)
-	ctx := context.Background()
-	archive := moduleArchive(t, "example.invalid/safe", map[string][]byte{"safe.go": []byte("package safe\n")})
-	data := []byte("package checker\n")
-	policy, d, _ := resolverInput(data, []ModuleArchive{archive}, "example.invalid/safe")
-	if _, err := store.StageModule(ctx, d, archive, policy); err != nil {
-		t.Fatal(err)
-	}
-	fact, err := store.Stage(ctx, d, data, policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := cacheRetentionCatalog(t, policy, fact, true)
-	partial := d.Clone()
-	partial.Digest[0]++
-	id := [32]byte{76}
-	if err := store.BeginUpload(ctx, partial, id); err != nil {
-		t.Fatal(err)
-	}
-	got := collectRetention(t, store, dead)
-	if got.Sources != 1 || got.Modules != 0 {
-		t.Fatal("shared module lost before partial upload publishes", got)
-	}
-	if _, _, err := store.ModuleArtifact(ctx, d.Tenant, archive.Pin); err != nil {
-		t.Fatal(err)
-	}
-	// No invented timeout or abort: the unresolved upload keeps its modules.
-	if collectRetention(t, store, dead).Modules != 0 {
-		t.Fatal("unresolved module protection expired")
-	}
-}
 func TestCheckerCacheGCFastPublishedAndReleasedInlineUseSurvivesSnapshot(t *testing.T) {
 	store, _, _, _ := cacheRetentionFixture(t)
 	ctx := context.Background()

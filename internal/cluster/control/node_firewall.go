@@ -99,8 +99,11 @@ type NodeFirewallView struct {
 	Operator          []string          `json:",omitempty"`
 	OperatorFormat    string            `json:",omitempty"`
 	OperatorTruncated bool              `json:",omitempty"`
-	Applied           bool              `json:",omitempty"`
-	ApplyError        string            `json:",omitempty"`
+	// ForwardBlocks are other firewalls' tables that can stop forwarded
+	// packets (firewall.Blocks): a warning only, sfcd never changes them.
+	ForwardBlocks []firewall.Block `json:",omitempty"`
+	Applied       bool             `json:",omitempty"`
+	ApplyError    string           `json:",omitempty"`
 }
 
 // NodeFirewallChange is one applied change, kept on the server (the newest
@@ -148,5 +151,5 @@ func (r NodeFirewallResult) Valid() bool {
 	for _, c := range NodeFirewallCodes {
 		codeOK = codeOK || r.Code == c
 	}
-	return r.Schema == 1 && lifecycle.ValidID(r.Node) && (r.Action == "show" || r.Action == "change" || r.Action == "log") && codeOK && len(r.Error) <= 512 && len(r.Log) <= 100 && (r.View == nil || r.View.Node == r.Node)
+	return r.Schema == 1 && lifecycle.ValidID(r.Node) && (r.Action == "show" || r.Action == "change" || r.Action == "log") && codeOK && len(r.Error) <= 512 && len(r.Log) <= 100 && (r.View == nil || r.View.Node == r.Node && len(r.View.ForwardBlocks) <= firewall.MaxBlocks)
 }

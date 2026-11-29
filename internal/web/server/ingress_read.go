@@ -24,7 +24,7 @@ const (
 )
 
 // errIngressMoved: the selection changed between pages.
-var errIngressMoved = errors.New("the external access state changed while reading; read again")
+var errIngressMoved = errors.New("the ingress state changed while reading; read again")
 
 type ingressView struct {
 	Root     uint64
@@ -184,7 +184,7 @@ func ingressMetrics(ctx context.Context, c sfc.Conn, key, tenant, part string) (
 		}
 		if len(p.Mappings) != 1 || p.Mappings[0].Key != key {
 			if out == nil {
-				return nil, &httpErr{404, "not-found", "no such external access instance"}
+				return nil, &httpErr{404, "not-found", "no such ingress instance"}
 			}
 			return nil, errIngressMoved
 		}
@@ -240,4 +240,46 @@ func ingressPaged(ctx context.Context, c sfc.Conn, q control.IngressQuery) (cont
 	}
 	out.Next = ""
 	return out, nil
+}
+
+// withGatewayNodes adds, to a cluster-wide read (no Node, no Tenant), every
+// joined server that has no visible mapping. sfcd's Nodes only holds the
+// servers of the selected mappings, so a server whose gateway serves only
+// cluster app routes, or nothing yet, would be missing from "the servers
+// with ingress" (domain page, linked servers). Each is read with
+// its own node query, which answers the node's gateways even without a
+// mapping. A server that cannot be read is listed with Enabled unknown.
+// It answers the isolated servers too (member phase), for the screens that
+// take them out of DNS.
+func withGatewayNodes(ctx context.Context, c sfc.Conn, v *ingressView) (map[string]bool, error) {
+	isolated := map[string]bool{}
+	var missing []string
+	err := eachMember(ctx, c, func(m memberView, _ sfc.MembersPage) bool {
+		switch m.Phase {
+		case sfc.NodePhasePending, sfc.NodePhaseRemoved:
+			return true
+		case sfc.NodePhaseIsolated:
+			isolated[m.ID] = true
+		}
+		if v.node(m.ID) == nil {
+			missing = append(missing, m.ID)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range missing {
+		sum := control.IngressNodeSummary{Node: id}
+		if p, err := ingressRead(ctx, c, control.IngressQuery{Node: id}); err == nil {
+			if n := p.node(id); n != nil {
+				sum = *n
+			}
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		v.nodeAt[id] = len(v.Nodes)
+		v.Nodes = append(v.Nodes, sum)
+	}
+	return isolated, nil
 }

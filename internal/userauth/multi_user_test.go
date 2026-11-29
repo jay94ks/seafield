@@ -9,7 +9,9 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -261,7 +263,7 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 			defer writes.Unlock()
 			raw, _ := json.Marshal(control.TrustChange{Tenant: name, Add: []access.TrustRule{{Registry: "docker.io", Repository: "library/php"}}})
 			op, err := caller.Prepare(ctx, target, s, "trust-"+name, control.Change{Schema: 1, Action: "set-trust", Principal: name, Expected: listed.Tenants[0].Revision, Payload: raw})
-			var r Reply
+			var r api.OperationReply
 			if err == nil {
 				r, err = caller.Operation(ctx, target, op, false)
 			}
@@ -278,6 +280,33 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 	}
 	if t.Failed() {
 		return
+	}
+	// The signing computer's clock may be a few seconds ahead of the
+	// leader's: a submit signed within access.MaxClockSkewSeconds ahead is
+	// accepted, one further ahead is still refused before anything is
+	// submitted.
+	for _, ahead := range []int64{access.MaxClockSkewSeconds + 30, access.MaxClockSkewSeconds / 2} {
+		caller, s := clients["alice"], sessions["alice"]
+		listed, err := caller.Tenants(ctx, target, s)
+		if err != nil || len(listed.Tenants) != 1 {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(control.TrustChange{Tenant: "alice", Add: []access.TrustRule{{Registry: "docker.io", Repository: fmt.Sprintf("library/skew-%d", ahead)}}})
+		op, err := caller.Prepare(ctx, target, s, fmt.Sprintf("skew-%d", ahead), control.Change{Schema: 1, Action: "set-trust", Principal: "alice", Expected: listed.Tenants[0].Revision, Payload: raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		op.At = time.Now().Unix() + ahead
+		op.Signature = ed25519.Sign(caller.Self.Private, control.OperationBytes(op))
+		r, err := caller.Operation(ctx, target, op, false)
+		var remote *Error
+		if ahead > access.MaxClockSkewSeconds {
+			if !errors.As(err, &remote) || remote.Code != "denied" {
+				t.Fatalf("submit signed %ds ahead: %+v %v", ahead, r, err)
+			}
+		} else if err != nil || r.Result == nil || r.Result.Code != state.Applied {
+			t.Fatalf("submit signed %ds ahead: %+v %v", ahead, r, err)
+		}
 	}
 	c = clients["alice"]
 	session := sessions["alice"]
@@ -317,7 +346,7 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 	if _, err = remote.MyCredentials(ctx, peer, session); err != nil {
 		t.Fatal("original session on fresh network connection", err)
 	}
-	mutate := func(s access.Session, id, action string, expected uint64, payload any) Reply {
+	mutate := func(s access.Session, id, action string, expected uint64, payload any) api.OperationReply {
 		t.Helper()
 		raw, _ := json.Marshal(payload)
 		op, err := c.Prepare(ctx, target, s, id, control.Change{Schema: 1, Action: action, Principal: s.User, Expected: expected, Payload: raw})

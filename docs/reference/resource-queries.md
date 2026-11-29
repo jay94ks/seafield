@@ -35,7 +35,7 @@
 
 `User`는 `{Kind,Tenant,App,Deployment,Service,Standalone,Node,Task,Consumer,Generation,Revision,Desired,Observed,Live,Writable?,ContainerPresent?,EndpointPresent?}`다. App 서비스와 명시 standalone owner를 구분한다. 수락된 Task·원 Binding과 아직 반환하지 않은 참조를 사용하므로 내리는 중인 앱을 먼저 숨겨 정리 가능으로 보이지 않는다. 실제 미관측 상태는 unknown 또는 필드 생략이다. `EndpointPresent`는 정확한 담당 노드의 Docker inspect에서 NetworkID와 EndpointID를 확인한 신선한 TaskFact만 사용한다. 컨테이너 running만으로 추정하지 않으며 과거 형식·만료된 관측에는 값을 만들지 않는다. Volume 사용처는 삭제 차단에 쓰는 원 State.Consumers를 그대로 순회하며, 앱 외 backup/move reader 등은 volume-operation으로 구분한다. Writable은 원 consumer 값이다.
 
-`BackupLimit`는 `{Tenant,Node,Revision,Bytes,Count,StagingBytes,StagingCount,UsedBytes,UsedCount,UsedStagingBytes,UsedStagingCount,GlobalPresent,GlobalOriginal,Original?}`다. `GlobalOriginal`은 같은 서버의 전역 한도 행에 원본 볼륨 예산(`Original`)이 있는지만 알린다. 예산이 생긴 서버에서 `--size`가 있는 볼륨 생성은 tenant와 전역 예산이 모두 있어야 하므로 CLI가 보내기 전에 이를 확인한다. `Original:{Bytes,Count}`는 그 행의 선택 이관 원본 예산이다. 없는 행은 필드를 생략한다. 현재 한도를 수정할 때 공개 행의 Revision을 Expected로 쓰고 Original이 있으면 그대로 보존한다. Used 값은 실제 디스크 측정치가 아니라 동일한 backup/restore/move 예산 검사에서 사용하는 원 archive/staging 예약량이다. tenant 응답에는 해당 tenant 한도·사용량과 전역 한도의 존재 여부만 있고 전역 수치는 없다.
+`BackupLimit`는 `{Tenant,Node,Revision,Bytes,Count,StagingBytes,StagingCount,UsedBytes,UsedCount,UsedStagingBytes,UsedStagingCount,GlobalPresent,GlobalOriginal,Original?}`다. `GlobalOriginal`은 같은 노드의 전역 한도 행에 원본 볼륨 예산(`Original`)이 있는지만 알린다. 예산이 생긴 노드에서 `--size`가 있는 볼륨 생성은 tenant와 전역 예산이 모두 있어야 하므로 CLI가 보내기 전에 이를 확인한다. `Original:{Bytes,Count}`는 그 행의 선택 이관 원본 예산이다. 없는 행은 필드를 생략한다. 현재 한도를 수정할 때 공개 행의 Revision을 Expected로 쓰고 Original이 있으면 그대로 보존한다. Used 값은 실제 디스크 측정치가 아니라 동일한 backup/restore/move 예산 검사에서 사용하는 원 archive/staging 예약량이다. tenant 응답에는 해당 tenant 한도·사용량과 전역 한도의 존재 여부만 있고 전역 수치는 없다.
 
 `RouteEndpoint`는 `{Tenant,Network,Node,Pool}`만 제공한다. Network는 `propose-route`가 받는 논리 망 이름이다. 현재 공개 발견 정책은 명시적으로 이름을 붙인 활성 SFCP TUN 망의 멤버다. draining·변경 후보·원 legacy private Bridge는 제외한다. 받는 tenant의 Read를 요구하지 않으며 내부 멤버 ID·CIDR·주소·소유 키·generation은 반환하지 않는다. 제안 시 기존 propose-route가 원 카탈로그에서 다시 고정한다.
 
@@ -63,9 +63,9 @@
 
 `tunnel-down`/`tunnel-up`은 현재 논리 TUN 망의 실제 노드 쌍마다 Tenant/Network/Node/PairID를 가진 tenant 범위 이벤트다. 한 transport가 여러 망을 운반하면 각 망에 별도 사건을 기록한다. 다른 tenant 이벤트는 기존 현재 권한 필터를 통과하지 못한다.
 
-## 로그인 전 서버 판 조회
+## 로그인 전 노드 판 조회
 
-`server-version`은 `{Schema:1,Method:"server-version",Nonce:32바이트,Params:{}}`의 sessionless typed User 요청이다. envelope에 Session/Signature/Relay를 넣지 않는다. 응답 `Data:{Version,Protocol:1,Commit?,BuildTime?,Features?,ClusterFeatures?}`은 접속한 sfcd 자신이다. `Features`는 그 sfcd 빌드가 아는 기능 이름(`network-transit-v1` 꼴, 오름차순), `ClusterFeatures`는 그 sfcd가 지금 보는 모든 서버와의 교집합이고, major의 기본 기능만 쓰면 둘 다 없다. `Version`은 `major.minor.build`(릴리스) 또는 `major.minor.0-dev`(개발 빌드)다. TLS 키 pin 검증과 frame digest/EOF는 유지하며 leader로 전달하거나 quorum/login/wallet을 요구하지 않는다. `sfcli version`은 로컬 CLI 판이고 `sfcli server-version`은 원격 sfcd 판이다.
+`server-version`은 `{Schema:1,Method:"server-version",Nonce:32바이트,Params:{}}`의 sessionless typed User 요청이다. envelope에 Session/Signature/Relay를 넣지 않는다. 응답 `Data:{Version,Protocol:1,Commit?,BuildTime?,Features?,ClusterFeatures?}`은 접속한 sfcd 자신이다. `Features`는 그 sfcd 빌드가 아는 기능 이름(`network-transit-v1` 꼴, 오름차순), `ClusterFeatures`는 그 sfcd가 지금 보는 모든 노드와의 교집합이고, major의 기본 기능만 쓰면 둘 다 없다. `Version`은 `major.minor.build`(릴리스) 또는 `major.minor.0-dev`(개발 빌드)다. TLS 키 pin 검증과 frame digest/EOF는 유지하며 leader로 전달하거나 quorum/login/wallet을 요구하지 않는다. `sfcli version`은 로컬 CLI 판이고 `sfcli server-version`은 원격 sfcd 판이다.
 
 ```sh
 sfcli --cluster production server-version

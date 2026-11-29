@@ -2,7 +2,7 @@
 
 최근 종료/재시작 `History`는 [내구 이벤트](events.md)와 같은 공개 ID·원 native/세대·종료 코드를 사용한다. `HistoryIncomplete:true`는 source 수집 누락 또는 이력 조회 실패를 뜻하며, 빈 이력을 정상/완전한 관측으로 취급하지 않는다.
 
-`container-observe`의 `Container.Kind="inspect"`는 현재 tenant `Read` 권한으로 원 Task의 실제 Docker 설정을 조회한다. CLI는 다음과 같다.
+`container-observe`의 `Query.Kind="inspect"`는 현재 tenant `Read` 권한으로 원 Task의 실제 Docker 설정을 조회한다. CLI는 다음과 같다.
 
 ```sh
 sfcli --tenant team-a app inspect shop web
@@ -50,7 +50,7 @@ native Inspect 전체·labels·로그 파일 경로·호스트 bind source·prov
 
 서비스 lifecycle은 기존 private 관측 레코드에 checker별 최근20개 완료 run을 보존한다. 반복 제어 receipt 저장은 같은 RunID를 중복 추가하지 않는다. 새 Task 세대로 바뀌어도 같은 논리 Task의 보관된 결과에는 원 세대/native를 유지한다. raw Result.Reason·스크립트/probe 출력 대신 `check passed/failed/result unavailable` 요약을 사용한다. Docker health는 Engine이 현재 보관한 최근 결과를 반환하며 보관되지 않은 과거 결과를 만들지 않는다. 앱 전체를 평가하는 checker를 개별 컨테이너의 검사 성공으로 복제하지 않는다.
 
-통계의 시간 이력은 서버가 별도 보관하지 않는다. 기존 `stats --watch`로 client가 표본을 수집하는 방식을 사용한다. 이 문서의 검사 결과 보관과 CPU/메모리 시간 표본을 혼동하지 않는다.
+통계의 시간 이력은 노드가 별도 보관하지 않는다. 기존 `stats --watch`로 client가 표본을 수집하는 방식을 사용한다. 이 문서의 검사 결과 보관과 CPU/메모리 시간 표본을 혼동하지 않는다.
 
 ## 대형 상세 분할과 수집
 

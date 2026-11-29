@@ -91,7 +91,7 @@ func TestACMEAutoIssue(t *testing.T) {
 		t.Fatalf("issued again: %d", ca.Issued())
 	}
 
-	// a name outside the workspace's assignment waits
+	// a name outside the tenant's assignment waits
 	scan("blog.example.com", "grafana.internal")
 	if _, out = f.do("GET", "/api/v1/acme/auto", nil); !strings.Contains(mustString(out["waiting"]), `"reason":"not-assigned"`) || ca.Issued() != 1 {
 		t.Fatalf("not-assigned: %v", out)

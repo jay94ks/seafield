@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+	"github.com/quic-go/quic-go"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,7 +23,6 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
-	"github.com/quic-go/quic-go"
 )
 
 func TestRealComposeLargeDocumentStreamAndRejectedInputs(t *testing.T) {
@@ -103,7 +104,7 @@ func verifyComposeStreamCLI(t *testing.T, ctx context.Context, root string, call
 	input := appComposeDocument(1)
 	for _, mode := range []string{"offset", "request", "header", "digest", "truncated", "trailing", "oversize"} {
 		t.Run(mode, func(t *testing.T) {
-			meta := userauth.AppPlanInput{Length: len(input), Digest: sha256.Sum256(input)}
+			meta := api.AppPlanInput{Length: len(input), Digest: sha256.Sum256(input)}
 			if mode == "oversize" {
 				meta.Length = deployment.ArtifactMaxBytes + 1
 			}
@@ -111,7 +112,9 @@ func verifyComposeStreamCLI(t *testing.T, ctx context.Context, root string, call
 			defer stream.CancelRead(0)
 			defer stream.Close()
 			if mode == "oversize" {
-				if ready.Code != "invalid" {
+				// A typed header that fails its own Valid is refused at the
+				// shape check, before any stream path.
+				if ready.Code != "denied" {
 					t.Fatal(ready.Code)
 				}
 				return
@@ -153,7 +156,7 @@ func verifyComposeStreamCLI(t *testing.T, ctx context.Context, root string, call
 		t.Fatal("invalid input mutated Raft or shared uploads")
 	}
 	// Authorization is checked again after receiving EOF, not frozen at ready.
-	stream, id, digest, ready := openComposePlanStream(t, ctx, *c, peer, session, userauth.AppPlanInput{Length: len(input), Digest: sha256.Sum256(input)})
+	stream, id, digest, ready := openComposePlanStream(t, ctx, *c, peer, session, api.AppPlanInput{Length: len(input), Digest: sha256.Sum256(input)})
 	defer stream.CancelRead(0)
 	defer stream.Close()
 	if ready.Code != "continue" {
@@ -204,14 +207,15 @@ func verifyComposeStreamCLI(t *testing.T, ctx context.Context, root string, call
 	t.Log("actual CLI/SFCP/auth/Raft/bbolt: exact 2MiB YAML -> original-source-preserving >64KiB plan/private output and diff; encoded plan budget/oversize source/Read/invalid offset/request/header/digest/truncation/trailing reject without shared candidate; post-transfer node revocation denied; restored current policy -> same compose up core with explicit finite CLI batch deadline; native disabled")
 }
 
-func openComposePlanStream(t *testing.T, ctx context.Context, c userauth.Client, target sfcp.Peer, session access.Session, meta userauth.AppPlanInput) (*quic.Stream, uint64, [32]byte, userauth.Reply) {
+func openComposePlanStream(t *testing.T, ctx context.Context, c userauth.Client, target sfcp.Peer, session access.Session, meta api.AppPlanInput) (*quic.Stream, uint64, [32]byte, userauth.Reply) {
 	t.Helper()
 	conn, err := c.Mesh.Dial(ctx, target)
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := c.Mesh.NextRequest()
-	body, _ := json.Marshal(userauth.Request{Schema: 1, Method: "app-plan-stream", Tenant: "tenant", AppPlan: &control.AppPlanRequest{}, AppInput: &meta, Nonce: sha256.Sum256([]byte(fmt.Sprint(id)))})
+	params, _ := json.Marshal(api.AppPlanStreamQuery{Tenant: "tenant", Input: meta})
+	body, _ := json.Marshal(userauth.Request{Schema: 1, Method: "app-plan-stream", Params: params, Nonce: sha256.Sum256([]byte(fmt.Sprint(id)))})
 	envelope, _ := json.Marshal(userauth.Envelope{Body: body, Session: &session, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(session, conn.PeerChallenge(), body))})
 	digest := sha256.Sum256(envelope)
 	stream, err := conn.Open(ctx)

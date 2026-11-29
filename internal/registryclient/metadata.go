@@ -4,6 +4,7 @@ package registryclient
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -70,7 +71,7 @@ func (a *Access) manifest(ctx context.Context, raw string) (Resolution, []byte, 
 	}
 	ref, err := name.ParseReference(normalized, name.StrictValidation)
 	if err != nil {
-		return Resolution{}, nil, &Error{Code: "INVALID_IMAGE"}
+		return Resolution{}, nil, &Error{Code: "INVALID_IMAGE", Detail: fmt.Sprintf("reference %s: %v", normalized, err)}
 	}
 	descriptor, err := remote.Get(ref, a.options(ctx, v1.Platform{})...)
 	if err != nil {
@@ -84,7 +85,7 @@ func (a *Access) manifest(ctx context.Context, raw string) (Resolution, []byte, 
 		return Resolution{}, nil, err
 	}
 	if result.Digest != descriptor.Digest.String() || result.ManifestBytes != descriptor.Size {
-		return Resolution{}, nil, &Error{Code: "INVALID_IMAGE"}
+		return Resolution{}, nil, &Error{Code: "INVALID_IMAGE", Detail: fmt.Sprintf("the registry said %s (%d bytes) but sent %s (%d bytes)", descriptor.Digest, descriptor.Size, result.Digest, result.ManifestBytes)}
 	}
 	return result, descriptor.Manifest, nil
 }

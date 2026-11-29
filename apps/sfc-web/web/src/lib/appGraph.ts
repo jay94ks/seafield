@@ -3,7 +3,7 @@
 /**
  * app.yaml ⇄ 그래프 모델 (UI-39). app.yaml이 원본이고 그래프는 같은 원문을 고치는 다른 보기다.
  * graphToYaml은 원문 문서를 고쳐 쓴다: 그래프가 모르는 필드·주석·바인드 마운트는 그대로 둔다.
- * 망·데이터 저장소·비밀값은 작업 공간에 있는 것을 이름으로만 참조한다(external: true).
+ * 망·데이터 저장소·비밀값은 테넌트에 있는 것을 이름으로만 참조한다(external: true).
  */
 import { portText } from './ports';
 import YAML, { isMap, type Document, type YAMLMap } from 'yaml';
@@ -35,10 +35,10 @@ export interface EdgeProps {
   /** 비밀값 공급 방식 */
   mode?: 'file' | 'file+env';
   envName?: string;
-  /** 외부 접속 경로 */
+  /** 인그레스 경로 */
   path?: string;
   port?: string;
-  /** route를 여는 서버 */
+  /** route를 여는 노드 */
   node?: string;
   gateway?: 'local' | 'external';
 }
@@ -307,7 +307,7 @@ export function graphToYaml(g: AppGraph, original: string): string {
     setOrDelete(doc, [top], names.length ? Object.fromEntries(names.map((nm) => [nm, old[nm] ?? { external: true }])) : undefined);
   }
 
-  // 외부 접속 경로
+  // 인그레스 경로
   const routes = g.edges
     .filter((e) => e.kind === 'route')
     .map((e) => {
@@ -351,7 +351,7 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
       if (!n.service?.image) out.push({ node: n.id, level: 'error', text: `${n.name}: 이미지가 없습니다.` });
     }
     const pool = choices && (n.kind === 'network' ? choices.networks : n.kind === 'volume' ? choices.volumes : n.kind === 'secret' ? choices.secrets : undefined);
-    if (pool && pool.length && !pool.includes(n.name)) out.push({ node: n.id, level: 'warning', text: `작업 공간에 '${n.name}'이 없습니다. 먼저 공유 자원에서 만들어야 합니다.` });
+    if (pool && pool.length && !pool.includes(n.name)) out.push({ node: n.id, level: 'warning', text: `테넌트에 '${n.name}'이 없습니다. 먼저 공유 자원에서 만들어야 합니다.` });
     if (n.kind !== 'service' && n.kind !== 'ingress' && !g.edges.some((e) => e.to === n.id)) out.push({ node: n.id, level: 'warning', text: `${n.name}: 아무 서비스도 쓰지 않습니다.` });
   }
   for (const e of g.edges) {
@@ -362,9 +362,9 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
     if (e.kind === 'volume' && !e.props.readOnly && (from.service?.replicas ?? 1) > 1) out.push({ edge: e.id, node: from.id, level: 'warning', text: `${from.name}: 복제본이 ${from.service?.replicas}개인데 ${to.name}을 쓰기로 붙였습니다. 단일 쓰기 저장소면 배치가 막힙니다.` });
     if (e.kind === 'secret' && e.props.mode === 'file+env' && !e.props.envName) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name} → ${to.name}: 경로 변수 이름이 없습니다.` });
     if (e.kind === 'depends' && e.from === e.to) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}: 자기 자신을 기다릴 수 없습니다.` });
-    if (e.kind === 'route' && !e.props.node) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}${e.props.path ?? ''}: 이 경로를 열 서버를 고르세요.` });
-    // 한 앱의 route는 모두 같은 서버(#910 INGRESS_NODE_MIXED): 첫 route의 서버와 다르면 막는다
-    if (e.kind === 'route' && e.props.node && firstNode && e.props.node !== firstNode) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}${e.props.path ?? ''}: 한 앱의 경로는 모두 같은 서버에서 엽니다(다른 경로는 ${firstNode}).` });
+    if (e.kind === 'route' && !e.props.node) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}${e.props.path ?? ''}: 이 경로를 열 노드를 고르세요.` });
+    // 한 앱의 route는 모두 같은 노드(#910 INGRESS_NODE_MIXED): 첫 route의 노드와 다르면 막는다
+    if (e.kind === 'route' && e.props.node && firstNode && e.props.node !== firstNode) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}${e.props.path ?? ''}: 한 앱의 경로는 모두 같은 노드에서 엽니다(다른 경로는 ${firstNode}).` });
     if (e.kind === 'route' && e.props.port && to.service && !to.service.ports.some((p) => p.split(':').pop()?.split('/')[0] === e.props.port)) {
       out.push({ edge: e.id, node: to.id, level: 'warning', text: `${from.name}${e.props.path ?? ''} → ${to.name}:${e.props.port}: 서비스가 이 포트를 열지 않았습니다.` });
     }
@@ -394,7 +394,7 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
   return out;
 }
 
-/** 배치 좌표가 없을 때: 외부 접속 → 서비스(시작 순서 깊이별) → 망 → 저장소 → 비밀값, 열마다 위에서 아래로 */
+/** 배치 좌표가 없을 때: 인그레스 → 서비스(시작 순서 깊이별) → 망 → 저장소 → 비밀값, 열마다 위에서 아래로 */
 export function autoLayout(g: AppGraph): Record<string, { x: number; y: number }> {
   const depth = new Map<string, number>();
   const deps = (id: string) => g.edges.filter((e) => e.kind === 'depends' && e.from === id).map((e) => e.to);

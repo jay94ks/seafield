@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"net"
 	"net/http"
@@ -236,7 +237,7 @@ networks:
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(reply.Apps) == 1 && reply.Apps[0].Health == "Healthy" && reply.Apps[0].Operation.Status == "Succeeded" {
+		if len(reply.Items) == 1 && reply.Items[0].Health == "Healthy" && reply.Items[0].Operation.Status == "Succeeded" {
 			break
 		}
 		select {
@@ -289,18 +290,22 @@ networks:
 		if scope == "tenant" {
 			foreign = "second"
 		}
-		for _, method := range []string{"apps", "volumes", "vault"} {
-			if _, err := m.user.Query(ctx, peer, m.session, method, foreign); err == nil {
+		for method, read := range map[string]func() error{
+			"apps":    func() error { _, err := m.user.AppPage(ctx, peer, m.session, foreign, ""); return err },
+			"volumes": func() error { _, err := m.user.VolumePage(ctx, peer, m.session, foreign, ""); return err },
+			"vault":   func() error { _, err := m.user.QueryVault(ctx, peer, m.session, foreign, ""); return err },
+		} {
+			if read() == nil {
 				t.Fatal("foreign tenant API allowed", scope, method)
 			}
 		}
-		if _, err := m.user.Resources(ctx, peer, m.session, userauth.ResourcesQuery{Tenant: foreign}); err == nil {
+		if _, err := m.user.Resources(ctx, peer, m.session, api.ResourcesQuery{Tenant: foreign}); err == nil {
 			t.Fatal("foreign tenant resources allowed", scope)
 		}
 		if _, err := m.user.AppOperation(ctx, peer, m.session, foreign, control.AppOperationRequest{App: "app", ID: "rollout"}); err == nil {
 			t.Fatal("foreign original operation exposed")
 		}
-		page, err := m.user.Resources(ctx, peer, m.session, userauth.ResourcesQuery{Tenant: scope})
+		page, err := m.user.Resources(ctx, peer, m.session, api.ResourcesQuery{Tenant: scope})
 		if err != nil || page.Index == 0 {
 			t.Fatal("current projected resource view", err)
 		}
@@ -320,7 +325,7 @@ networks:
 			t.Fatal("actual app resources omitted", scope, networks, tasks)
 		}
 		apps, err := m.user.AppPage(ctx, peer, m.session, scope, "")
-		if err != nil || len(apps.Apps) != 1 || apps.Apps[0].Tenant != scope || apps.Apps[0].Health != "Healthy" {
+		if err != nil || len(apps.Items) != 1 || apps.Items[0].Tenant != scope || apps.Items[0].Health != "Healthy" {
 			t.Fatal("own app observations", err)
 		}
 		app := "app"

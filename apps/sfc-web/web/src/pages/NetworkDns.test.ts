@@ -7,7 +7,7 @@ import { dnsState, groupNames } from './NetworkDns';
 const net = (members: NetworkView['members']): NetworkView => ({ key: 'k', name: 'n', kind: 'tun', cidr: '10.0.0.0/24', nodes: [], revision: 1, dns: { zone: 'z', enabled: true, revision: 4 }, members, toggles: [] }) as unknown as NetworkView;
 
 describe('망 도메인 이름', () => {
-  it('서버별 반영 상태로 센다', () => {
+  it('노드별 반영 상태로 센다', () => {
     const m = (node: string, ready: boolean | undefined, state = 'ready') => ({ node, cidr: '10.0.0.0/25', draining: false, resolver: '10.0.0.1', dns: { state, ready, resolvers: ['10.0.0.1:53'] } });
     expect(dnsState(net([m('a', true), m('b', true)])).text).toBe('반영됨');
     expect(dnsState(net([m('a', true), m('b', false, 'not-ready')])).text).toBe('반영 중 1/2');

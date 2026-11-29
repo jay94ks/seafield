@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -14,25 +15,17 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// TaskQuery selects one page of tasks.
-type TaskQuery struct {
-	control.TaskSelection
-	After string `json:",omitempty"`
-}
-
-func (q TaskQuery) Valid() bool { return q.TaskSelection.Valid() && len(q.After) <= 512 }
-
 func (c Client) TasksPage(ctx context.Context, peer sfcp.Peer, session access.Session, q control.TaskSelection, after string) (control.TasksPage, error) {
-	query := TaskQuery{TaskSelection: q, After: after}
+	query := api.TaskQuery{TaskSelection: q, After: after}
 	if !query.Valid() {
 		return control.TasksPage{}, access.ErrInvalid
 	}
-	return call(ctx, c, peer, session, TasksMethod, query)
+	return call(ctx, c, peer, session, api.TasksMethod, query)
 }
 
 // TasksMethod pages accepted tasks and their signed observations; the policy
 // reader authorizes Read on each tenant and server it shows.
-var TasksMethod = define(Method[TaskQuery, control.TasksPage]{Name: "tasks"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q TaskQuery) (control.TasksPage, string) {
+var _ = define(api.TasksMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.TaskQuery) (control.TasksPage, string) {
 	var reports []observability.Report
 	if s.NodeObservations != nil {
 		var err error

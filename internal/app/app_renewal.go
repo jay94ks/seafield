@@ -147,7 +147,7 @@ func (r *Runtime) admitObservationRenewal(input []byte, v cluster.View) (json.Ra
 		return nil, sfcp.ErrAdmission
 	}
 	now := uint64(time.Now().Unix())
-	if !access.Recent(report.At, now, control.AppObservationMaxAge) {
+	if !access.Fresh(report.At, now, control.AppObservationMaxAge) {
 		return nil, sfcp.ErrAdmission
 	}
 	base, err := r.controlPolicy.CheckObservationRenewal(v.State, report, now)

@@ -18,7 +18,7 @@ import (
 )
 
 // Storage roots on a server through the web on sfcd: add, refusals,
-// policy, drain and remove, the workspace view and who may change them.
+// policy, drain and remove, the tenant view and who may change them.
 func TestRealServerNodeStorage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -97,7 +97,7 @@ func TestRealServerNodeStorage(t *testing.T) {
 		t.Fatalf("after policy: %v", row)
 	}
 
-	// the workspace view: the allowed root without its path
+	// the tenant view: the allowed root without its path
 	alice, err := identity.Ephemeral()
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestRealServerNodeStorage(t *testing.T) {
 	if code, out := f.do("GET", "/api/v1/t/payments/storage", nil); code != 403 {
 		t.Fatalf("payments viewer: %d %v", code, out)
 	}
-	// a workspace manager is refused by sfcd
+	// a tenant manager is refused by sfcd
 	if code, out := f.do("POST", "/api/v1/nodes/node-0/storage", map[string]any{"opId": op(), "id": "mine", "path": filepath.Join(dir, "mine")}); code == 200 && opState(t, code, out) == "applied" {
 		t.Fatalf("manager add: %d %v", code, out)
 	}
@@ -156,7 +156,7 @@ func TestRealServerNodeStorage(t *testing.T) {
 	}
 }
 
-// A workspace's per-server limit through the web on sfcd.
+// A tenant's per-server limit through the web on sfcd.
 func TestRealServerTenantNodeLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -199,7 +199,7 @@ func TestRealServerTenantNodeLimit(t *testing.T) {
 		t.Fatalf("unknown node: %d %v", code, out)
 	}
 
-	// a workspace manager sees the row without the node-wide ceiling and
+	// a tenant manager sees the row without the node-wide ceiling and
 	// cannot change it
 	alice, err := identity.Ephemeral()
 	if err != nil {

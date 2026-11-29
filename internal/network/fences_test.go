@@ -4,6 +4,7 @@ package network
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/access"
 	"net/netip"
 	"testing"
 )
@@ -44,7 +45,7 @@ func TestListenerGenerationAcrossRestartAndDirectionalMTU(t *testing.T) {
 	if err := AdmitMTU(1400, 9, 3, 100, 10, a, b); err != nil {
 		t.Fatal(err)
 	}
-	for _, mutate := range []func(*MTUObservation){func(v *MTUObservation) { v.PathMTU = 1499 }, func(v *MTUObservation) { v.At = 89 }, func(v *MTUObservation) { v.At = 101 }, func(v *MTUObservation) { v.Source = 8 }, func(v *MTUObservation) { v.Generation = 2 }, func(v *MTUObservation) { v.From = "foreign" }} {
+	for _, mutate := range []func(*MTUObservation){func(v *MTUObservation) { v.PathMTU = 1499 }, func(v *MTUObservation) { v.At = 89 }, func(v *MTUObservation) { v.At = 100 + access.MaxClockSkewSeconds*1000 + 1 }, func(v *MTUObservation) { v.Source = 8 }, func(v *MTUObservation) { v.Generation = 2 }, func(v *MTUObservation) { v.From = "foreign" }} {
 		bad := b
 		mutate(&bad)
 		if AdmitMTU(1400, 9, 3, 100, 10, a, bad) == nil {

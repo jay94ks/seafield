@@ -6,7 +6,8 @@
 // 삭제·GC·정리 op의 applied는 수락일 뿐이고, 실제 진행은 registry-maintenance/web-<opId>로 본다.
 // 태그 추가·레이어 보기(UI-89)·업로드(UI-88)는 ImageTools(웹 데몬이 내장 저장소 API를 직접 씀).
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useV1Path } from '../layout/Scope';
 import { ApiError, api, newOpId } from '../api/client';
 import {
   externalRegistries,
@@ -42,7 +43,7 @@ import { LayersDialog, TagDialog } from './ImageTools';
 import { MCards, MTiles } from '../mobile/ReadOnly';
 
 export { usedText, usesOf };
-const NEED = '이 작업 공간의 관리 권한이 필요합니다';
+const NEED = '이 테넌트의 관리 권한이 필요합니다';
 
 // ── 목록 캐시: 머리글 버튼과 표가 같이 쓴다 ─────────────────
 interface Group {
@@ -54,7 +55,7 @@ interface Group {
 }
 interface Catalog {
   q: Loaded<Group[]>;
-  /** 읽는 서버가 없어 목록을 못 읽는 외부 저장소(필터에 흐리게) */
+  /** 읽는 노드가 없어 목록을 못 읽는 외부 저장소(필터에 흐리게) */
   unread: string[];
   /** 다시 읽는다. refresh면 데몬 캐시를 건너뛰고(목록 새로 받기·이 웹의 변경 뒤) announce면 바뀐 수를 알린다 */
   reload: (refresh: boolean, announce?: boolean) => void;
@@ -75,7 +76,7 @@ const extView = (id: string, authority: string): RegistryView => ({ id, name: id
 
 export function ImageCatalog({ children }: { children: ReactNode }) {
   const { tenant } = useTenantRole();
-  const on = useLocation().pathname.replace(/\/$/, '') === '/images';
+  const on = useV1Path().replace(/\/$/, '') === '/images';
   const refreshNext = useRef(false);
   const before = useRef<Group[]>();
   const [refreshing, setRefreshing] = useState(false);
@@ -87,7 +88,7 @@ export function ImageCatalog({ children }: { children: ReactNode }) {
       const refresh = refreshNext.current;
       refreshNext.current = false;
       const [regs, exts] = await Promise.all([registries(tenant, s), externalRegistries(tenant, s).catch(() => ({ items: [] }))]);
-      // 외부 저장소는 읽는 서버가 연결된 켜진 정의만 목록을 읽을 수 있다
+      // 외부 저장소는 읽는 노드가 연결된 켜진 정의만 목록을 읽을 수 있다
       setUnread(exts.items.filter((r) => !r.deleted && (!r.enabled || !r.reader || r.reader.draining)).map((r) => r.authority));
       const list: Omit<Group, 'page' | 'error'>[] = [
         ...regs.items.filter((r) => !r.deleted).map((reg) => ({ reg, external: false })),
@@ -498,7 +499,7 @@ export function ImageListTab() {
   return (
     <>
       <HelpBox terms="이미지 (repository) · 태그 (tag) · 다이제스트 (digest) · 목록 캐시 (catalog cache) · 저장소 정리 (garbage collection)">
-        <b>이 화면은</b> 이 작업 공간이 쓰는 모든 저장소(내장 · 외부)의 이미지를 한곳에 모아 보여 줍니다. 저장소에 매번 묻지 않도록 목록을 웹 앱에 캐시해 두고 10분마다, 그리고 '목록 새로 받기'를 누를
+        <b>이 화면은</b> 이 테넌트가 쓰는 모든 저장소(내장 · 외부)의 이미지를 한곳에 모아 보여 줍니다. 저장소에 매번 묻지 않도록 목록을 웹 앱에 캐시해 두고 10분마다, 그리고 '목록 새로 받기'를 누를
         때 갱신합니다. 관리 권한이 있는 저장소의 이미지만 고르고 지울 수 있고, 앱이 쓰고 있는 이미지는 지울 수 없습니다.
       </HelpBox>
       {q.data && groups.length > 0 && (
@@ -554,11 +555,11 @@ export function ImageListTab() {
                           </label>
                         ))}
                         {unread.map((a) => (
-                          <label key={a} className="row pop-item muted" title="외부 저장소 탭에서 읽을 서버를 연결하면 나옵니다">
+                          <label key={a} className="row pop-item muted" title="외부 저장소 탭에서 읽을 노드를 연결하면 나옵니다">
                             <input type="checkbox" disabled />
                             <span className="grow">{a} (외부)</span>
                             <span className="small" style={{ whiteSpace: 'nowrap' }}>
-                              읽는 서버 없음
+                              읽는 노드 없음
                             </span>
                           </label>
                         ))}
@@ -767,7 +768,7 @@ export function ImageListTab() {
                 </div>
                 <span className="small muted">
                   회색 칸은 고를 수 없는 이미지입니다: 🔒 관리 권한이 없는 저장소(보기만), 또는 앱이 쓰는 중. 쓰는 앱은 사용처 조회로 채우고, 실행 중인 앱, 자동 배포 후보, 보관된 앱(되살리기용
-                  app.yaml)까지 셉니다. 같은 이미지 이름은 저장소 안에서 묶여 보이고, 태그 없는 다이제스트도 따로 한 줄입니다. 외부 저장소는 읽는 서버가 연결된 것만 나오고, 레이어 보기·태그 추가가
+                  app.yaml)까지 셉니다. 같은 이미지 이름은 저장소 안에서 묶여 보이고, 태그 없는 다이제스트도 따로 한 줄입니다. 외부 저장소는 읽는 노드가 연결된 것만 나오고, 레이어 보기·태그 추가가
                   없으며, 삭제는 이미지(다이제스트)째로만 됩니다.
                 </span>
               </div>
@@ -804,7 +805,7 @@ export function ImageListTab() {
 
 const CODE_TEXT: Record<string, string> = { unauthorized: '로그인 실패', denied: '권한 없음', 'not-found': '저장소 없음', unsupported: '목록 조회를 지원하지 않음', unavailable: '닿지 않음' };
 const failText = (e: unknown, code?: string) =>
-  code ? (CODE_TEXT[code] ?? code) : e instanceof ApiError ? (e.status === 403 ? '권한 없음' : e.status === 404 ? '목록 조회 없음' : e.status === 409 ? '읽는 서버 없음' : `${e.status}`) : '연결 실패';
+  code ? (CODE_TEXT[code] ?? code) : e instanceof ApiError ? (e.status === 403 ? '권한 없음' : e.status === 404 ? '목록 조회 없음' : e.status === 409 ? '읽는 노드 없음' : `${e.status}`) : '연결 실패';
 
 function GroupRows({ head, children }: { head: ReactNode; children: ReactNode }) {
   return (
@@ -1071,7 +1072,7 @@ function DeleteDialog({ tenant, rows, onClose, onDone }: { tenant: string; rows:
           ]}
         />
         <div className="note wa small">
-          보내기 전에 서버가 쓰는 곳을 다시 확인하고, 쓰는 중이면 보내지 않습니다. 그 사이 태그가 다른 이미지로 옮겨 갔으면 지우지 않습니다. 내린 앱(되살리기용)이 쓰는 이미지는 이 화면이 먼저 뺍니다.
+          보내기 전에 노드가 쓰는 곳을 다시 확인하고, 쓰는 중이면 보내지 않습니다. 그 사이 태그가 다른 이미지로 옮겨 갔으면 지우지 않습니다. 내린 앱(되살리기용)이 쓰는 이미지는 이 화면이 먼저 뺍니다.
         </div>
         <span className="small muted">
           상태: 차례 기다림 · 진행 중 · 끝남 · 이미 없음 · 쓰는 중이라 건너뜀 · 저장소가 다른 작업 중. 창을 닫아도 진행은 계속되고 <Link to="/system/ops">작업 기록</Link>에서 이어 봅니다.
@@ -1377,7 +1378,7 @@ function PruneDialog({ tenant, groups, onClose, onDone }: { tenant: string; grou
           <b>항상 남기는 것</b>
           <span className="muted">
             쓰는 이미지(실행 중인 앱 · 자동 배포 후보 · 되돌리기용 앞 버전 · 단독 컨테이너) · 내린 앱의 app.yaml이 가리키는 이미지 · 다른 이미지가 참조하는 이미지 · 제외 패턴에 맞는 태그. 실행
-            직전에 쓰이기 시작한 이미지는 서버가 건너뜁니다.
+            직전에 쓰이기 시작한 이미지는 노드가 건너뜁니다.
           </span>
         </div>
         {m.op?.state === 'applied' ? (

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"strings"
 
@@ -44,7 +45,7 @@ func installedTopology(installed cluster.InstalledConfiguration, directory membe
 // reconcileNodeLifecycle runs at the end of the existing native module pass on
 // EVERY owner, not only the leader. It reports actual original closure or fresh
 // readiness; normal app down/move/network drain perform the resource effects.
-func (r *Runtime) reconcileNodeLifecycle(ctx context.Context, local cluster.View) error {
+func (r *Runtime) reconcileNodeLifecycle(ctx context.Context, local cluster.View) (result error) {
 	if r.installation == nil || r.historicalOwner {
 		return nil
 	}
@@ -56,7 +57,12 @@ func (r *Runtime) reconcileNodeLifecycle(ctx context.Context, local cluster.View
 	if err != nil {
 		return err
 	}
-	node, found := topology.Node(r.installation.record.Root.Self.ID)
+	selfID := r.installation.record.Root.Self.ID
+	// A failed hand-off is reported but never holds the owner's own proof.
+	if handoff := r.handOffIdleLeadership(ctx, directory, topology, selfID); handoff != nil {
+		defer func() { result = errors.Join(result, handoff) }()
+	}
+	node, found := topology.Node(selfID)
 	if !found || node.Pending == nil || node.Closure != nil && node.Closure.ConfigurationIndex == topology.Configuration().Index {
 		return nil
 	}
@@ -91,7 +97,12 @@ func (r *Runtime) reconcileNodeLifecycle(ctx context.Context, local cluster.View
 	if err != nil || work.Schema != 1 || work.Cluster != r.controlPolicy.Cluster || work.Owner != r.Identity.Public || work.Node.Member.ID != node.Member.ID || work.Node.Member.Key != r.Identity.Public || work.Node.Pending == nil || *work.Node.Pending != *node.Pending || work.Index == 0 || work.Index != reply.CommandIndex || work.RootRevision == 0 {
 		return membership.ErrMember
 	}
-	if !work.Activity.Empty() {
+	// Isolation and removal close only an idle owner. A restore proves fresh
+	// readiness and may also cancel an isolation that never closed, so it
+	// does not wait for the owner's activity to drain.
+	restore := work.Node.Pending.Action == lifecycle.Restore
+	if !restore && !work.Activity.Empty() {
+		r.noteLifecycleWait(work.Node.Pending.ID, "shared", work.Activity, nil)
 		return nil
 	}
 	view, err := r.Engine().ReadAtLeast(ctx, work.Index)
@@ -102,9 +113,15 @@ func (r *Runtime) reconcileNodeLifecycle(ctx context.Context, local cluster.View
 	if err != nil || directory.Revision != work.DirectoryRevision || view.State.Object(control.MembersKey).Revision != work.RootRevision || view.State.ModuleEpoch() != work.Epoch {
 		return membership.ErrMember
 	}
-	activity, err := r.nodeLocalActivity(ctx)
-	if err != nil || !activity.Empty() {
-		return err
+	if !restore {
+		activity, sources, err := r.nodeLocalActivitySources(ctx)
+		if err != nil {
+			return err
+		}
+		if !activity.Empty() {
+			r.noteLifecycleWait(work.Node.Pending.ID, "local", activity, sources)
+			return nil
+		}
 	}
 	installed, err := r.Engine().InstalledConfiguration(ctx, false)
 	if err != nil {
@@ -293,4 +310,43 @@ func (r *Runtime) advanceNodeRemoval(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: %v", cluster.ErrUnknown, nativeErr)
 	}
 	return nil
+}
+
+// handOffIdleLeadership: a leader that takes no work (isolating, isolated,
+// restoring, removing) gives leadership to an installed voter that does,
+// when there is one. Isolation keeps the vote, so such a server can still
+// win an election (jay3 after a restart, 2026-11-28); a server set aside for
+// maintenance should not lead consensus. With no such voter it keeps leading.
+func (r *Runtime) handOffIdleLeadership(ctx context.Context, d membership.Directory, topology lifecycle.Topology, self string) error {
+	if !r.Engine().IsLeader() || topology.AdmitWork(self) {
+		return nil
+	}
+	var failed error
+	for _, peer := range leadershipSuccessors(topology, self, func(id string) (string, bool) {
+		entry, found := d.Entry(id)
+		return entry.Peer.Endpoint, found
+	}) {
+		err := r.Engine().TransferLeadership(ctx, peer[0], peer[1])
+		if err == nil {
+			logsub.Infof(logsub.Members, "node %s takes no work: leadership handed to %s", self, peer[0])
+			return nil
+		}
+		failed = errors.Join(failed, fmt.Errorf("leadership to %s: %w", peer[0], err))
+	}
+	return failed
+}
+
+// leadershipSuccessors are the installed voters other than self that take
+// work, as {id, endpoint}, in configuration order.
+func leadershipSuccessors(topology lifecycle.Topology, self string, endpoint func(string) (string, bool)) [][2]string {
+	var out [][2]string
+	for _, member := range topology.Configuration().Members {
+		if member.ID == self || !member.Voter || !topology.AdmitWork(member.ID) {
+			continue
+		}
+		if address, found := endpoint(member.ID); found {
+			out = append(out, [2]string{member.ID, address})
+		}
+	}
+	return out
 }

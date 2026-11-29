@@ -3,7 +3,9 @@
 package deployment
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -288,5 +290,112 @@ func TestTaskRecipeAsksForTheSecretSocket(t *testing.T) {
 	_, plain, material := taskMaterialFixtureWith(t, nil)
 	if _, spec, err = plain.taskRecipe("db", material, material.Bridge.Owner); err != nil || spec.SecretSocket {
 		t.Fatalf("plain recipe: socket=%t err=%v", spec.SecretSocket, err)
+	}
+}
+
+// A socket source updated after the binding was made: RenewSocket takes the
+// next socket generation's grants and keeps the old ones retiring, the file
+// grants and pins stay, and the binding still answers its plan. SettleSocket
+// releases the retiring grants with the node's proofs; if those never come
+// (node gone, restart), the task's closure releases them with the rest.
+func TestSocketRenewalKeepsFilesAndRetiresOldGrants(t *testing.T) {
+	for _, settle := range []bool{true, false} {
+		f := makeFixture(t)
+		n := f.web()
+		n.Socket = &SocketNeeds{Sources: []Source{{Realm: "tenant", Object: "overrides"}}, Generation: 1}
+		f.approveAll(n)
+		b := f.reserve(n).Bindings[0]
+		if _, err := f.bindings.RenewSocket(f.bindings.Revision(), b, f.c, f.trees, f.a, 110); err != nil {
+			t.Fatal("renewal of a current grant must be possible too:", err)
+		}
+		// Update the socket source.
+		tree := f.trees["tenant"]
+		o, _ := tree.Object("overrides")
+		ref := o.Reference
+		ref.Revision++
+		tree, err := tree.PublishReference(f.c, "admin", "overrides", o.Revision, ref)
+		f.tree("tenant", tree, err)
+		if _, err := f.a.ReadSet(f.c, f.trees["tenant"], b.SocketGrants()[0], 110); !errors.Is(err, secrets.ErrRevisionChanged) {
+			t.Fatalf("socket grant after update = %v", err)
+		}
+		r, err := f.bindings.RenewSocket(f.bindings.Revision(), b, f.c, f.trees, f.a, 110)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renewed := r.Bindings[0]
+		if renewed.Needs().Socket.Generation != 2 || len(renewed.RetiringSocketGrants()) != 1 || renewed.RetiringSocketGrants()[0].Generation != 1 || renewed.SocketGrants()[0].Generation != 2 {
+			t.Fatalf("renewed = %+v", renewed.d)
+		}
+		if !slices.EqualFunc(renewed.ProjectionGrants(), b.ProjectionGrants(), func(a, b secrets.Grant) bool { return a.Selection == b.Selection && a.Consumer == b.Consumer }) || len(renewed.Pins()) != len(b.Pins()) {
+			t.Fatal("renewal changed the file grants or pins")
+		}
+		if _, err := r.Approvals.ReadSet(f.c, f.trees["tenant"], renewed.SocketGrants()[0], 110); err != nil {
+			t.Fatal("new socket grant not readable:", err)
+		}
+		if !SameRenewedNeeds(n, renewed.Needs()) || SameRenewedNeeds(f.db(), renewed.Needs()) {
+			t.Fatal("renewed needs no longer match the plan")
+		}
+		raw, err := renewed.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, err := DecodeBinding(raw); err != nil || back.Digest() != renewed.Digest() {
+			t.Fatal("renewed binding codec", err)
+		}
+		// The binding keeps its identity (projections, sources and permits
+		// name it by digest) but the pre-renewal record is no longer owned.
+		if renewed.Digest() != b.Digest() || renewed.projectionView().Digest() != b.Digest() || len(renewed.projectionView().Grants()) != len(b.ProjectionGrants())+len(b.RegistryGrants()) {
+			t.Fatal("renewal changed the binding identity or its projection view")
+		}
+		f.a, f.bindings = r.Approvals, r.Inventory
+		if f.bindings.Owns(b) || !f.bindings.Owns(renewed) {
+			t.Fatal("ownership did not follow the renewed record")
+		}
+		// A second renewal waits for the first to settle.
+		if _, err := f.bindings.RenewSocket(f.bindings.Revision(), renewed, f.c, f.trees, f.a, 110); err == nil {
+			t.Fatal("second renewal while one is retiring")
+		}
+		if settle {
+			proofs := f.closure(Binding{bindingRecord{Schema: 1, Cluster: f.cluster, Needs: renewed.d.Needs, Grants: renewed.d.RetiringSocketGrants}}).Secrets
+			s, err := f.bindings.SettleSocket(f.bindings.Revision(), renewed, f.a, proofs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.Bindings[0].RetiringSocketGrants()) != 0 || len(s.Bindings[0].SocketGrants()) != 1 {
+				t.Fatal("settle left retiring grants")
+			}
+			if _, err := s.Approvals.ReadSet(f.c, f.trees["tenant"], renewed.RetiringSocketGrants()[0], 110); err == nil {
+				t.Fatal("retired grant still readable")
+			}
+			f.a, f.bindings, renewed = s.Approvals, s.Inventory, s.Bindings[0]
+		}
+		out, err := f.bindings.Release(f.bindings.Revision(), renewed, f.a, f.v, f.closure(renewed))
+		if err != nil {
+			t.Fatal("closure", settle, err)
+		}
+		for _, g := range renewed.Grants() {
+			if _, err := out.Approvals.ReadSet(f.c, f.trees[g.Realm], g, 110); err == nil {
+				t.Fatalf("grant %s/%d still held after closure (settled=%t)", g.Consumer, g.Generation, settle)
+			}
+		}
+	}
+}
+
+// A binding record of the shape stored before renewals existed decodes with
+// the same bytes and digest: the new field is omitted when empty, so stored
+// bindings need no re-initialization.
+func TestOldBindingRecordsDecodeUnchanged(t *testing.T) {
+	f := makeFixture(t)
+	n := f.web()
+	n.Socket = &SocketNeeds{Sources: []Source{{Realm: "tenant", Object: "overrides"}}, Generation: 1}
+	f.approveAll(n)
+	b := f.reserve(n).Bindings[0]
+	raw, err := b.Encode()
+	if err != nil || bytes.Contains(raw, []byte("RetiringSocketGrants")) {
+		t.Fatalf("new field written when empty: %v", err)
+	}
+	back, err := DecodeBinding(raw)
+	if err != nil || back.Digest() != b.Digest() {
+		t.Fatal(err)
 	}
 }

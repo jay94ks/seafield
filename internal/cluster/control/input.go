@@ -99,6 +99,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[RegistryPut](d.Payload)
 	case "start-registry", "stop-registry", "delete-registry":
 		payload, err = normalizedPayload[RegistrySelection](d.Payload)
+	case "set-registry-ingress":
+		payload, err = normalizedPayload[RegistryIngressSet](d.Payload)
 	case "set-lifecycle-policy":
 		payload, err = normalizedPayload[checker.TenantPolicy](d.Payload)
 	case "put-lifecycle-script":
@@ -175,6 +177,16 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[imagecache.Change](d.Payload)
 	case "set-cluster-firewall":
 		payload, err = normalizedPayload[firewall.Delta](d.Payload)
+	case "set-diagnostics-read":
+		payload, err = normalizedPayload[DiagnosticsReadDelta](d.Payload)
+	case "set-root-grant":
+		payload, err = normalizedPayload[RootGrantDelta](d.Payload)
+	case "configure-egress":
+		payload, err = normalizedPayload[EgressChange](d.Payload)
+	case "set-tenant-registry-sources":
+		payload, err = normalizedPayload[TenantRegistrySourcesChange](d.Payload)
+	case DNSUpstreamsAction:
+		payload, err = normalizedPayload[DNSUpstreamsChange](d.Payload)
 	case "reconnect-tunnel":
 		payload, err = normalizedPayload[TunnelChange](d.Payload)
 	case "raft-compact":

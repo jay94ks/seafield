@@ -17,7 +17,7 @@ BuildKit 실행·Vault secret 공급·내장 registry push·단계 로그·cache
 | owner 실행·정산 경계 | [image-build-jobs/04-owner.md](image-build-jobs/04-owner.md) |
 | FROM 본문의 owner 소비 | [image-build-jobs/05-from-owner.md](image-build-jobs/05-from-owner.md) |
 | 빌드 TLS 신뢰 자료 | [image-build-jobs/06-tls.md](image-build-jobs/06-tls.md) |
-| 노드 작업 공간과 출력의 수명 | [image-build-jobs/07-section.md](image-build-jobs/07-section.md) |
+| 노드 테넌트와 출력의 수명 | [image-build-jobs/07-section.md](image-build-jobs/07-section.md) |
 | 빌드 로그 페이지 | [image-build-jobs/08-section.md](image-build-jobs/08-section.md) |
 | 결과 registry 게시와 응답 유실 | [image-build-jobs/09-registry.md](image-build-jobs/09-registry.md) |
 | 빌드 캐시 관측 페이지 | [image-build-jobs/10-section.md](image-build-jobs/10-section.md) |

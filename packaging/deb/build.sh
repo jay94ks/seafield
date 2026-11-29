@@ -62,12 +62,19 @@ COPY
 		echo "Description: $desc"
 		sed 's/^/ /; s/^ $/ ./' "$here/$p.description"
 	} >"$root/DEBIAN/control"
+	# needrestart must not restart sfed or sfcd (stops every container);
+	# a conffile, so an operator's own edit survives upgrades.
+	if [ "$p" = sfcd ]; then
+		install -D -m 0644 "$here/sfcd.needrestart.conf" "$root/etc/needrestart/conf.d/sfc.conf"
+		echo /etc/needrestart/conf.d/sfc.conf >"$root/DEBIAN/conffiles"
+		chmod 0644 "$root/DEBIAN/conffiles"
+	fi
 	if [ -d "$here/$p" ]; then
 		for s in "$here/$p"/*; do
 			install -m 0755 "$s" "$root/DEBIAN/$(basename "$s")"
 		done
 	fi
-	(cd "$root" && find . -path ./DEBIAN -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum | sed 's|  \./|  |') >"$root/DEBIAN/md5sums"
+	(cd "$root" && find . \( -path ./DEBIAN -o -path ./etc \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum | sed 's|  \./|  |') >"$root/DEBIAN/md5sums"
 	chmod 0644 "$root/DEBIAN/control" "$root/DEBIAN/md5sums"
 	deb=$outdir/${p}_${version}_${arch}.deb
 	dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" >/dev/null

@@ -4,14 +4,12 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -134,7 +132,7 @@ func (r *Runtime) submitImageBuildAutomaticGit(ctx context.Context, tenant, id s
 		return imagebuild.ErrConflict
 	}
 	report := control.ImageBuildAutomaticGitReport{Schema: 1, Kind: "automatic-git", Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Definition: local.Definition, Tenant: tenant, Context: id, RootRevision: jobPlan.RootRevision, Epoch: jobPlan.Epoch, At: uint64(time.Now().Unix()), StartedAt: local.StartedAt, Saved: *saved.Saved, Snapshot: snapshot}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.ImageBuildAutomaticGitReportBytes(report))
+	report.Signature = r.sign(control.ImageBuildAutomaticGitReportBytes(report))
 	if local.Snapshot == nil {
 		// An unapproved Group is not a submitted build. Check the same pure
 		// reducer before fixing the first start time; no files, usage or shared
@@ -148,12 +146,6 @@ func (r *Runtime) submitImageBuildAutomaticGit(ctx context.Context, tenant, id s
 		}
 	}
 	raw, _ = json.Marshal(report)
-	reply, err := r.appCall(ctx, "image-build-automatic-git-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return imagebuild.ErrConflict
-	}
-	return nil
+	_, err = r.reportRaw(ctx, "image-build-automatic-git-report", raw, imagebuild.ErrConflict)
+	return err
 }

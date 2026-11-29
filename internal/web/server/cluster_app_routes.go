@@ -14,7 +14,7 @@ import (
 )
 
 // A cluster app's ingress routes (the web UI's own, sfcd's
-// control.ClusterAppRouteRecord) are a cluster setting with no workspace,
+// control.ClusterAppRouteRecord) are a cluster setting with no tenant,
 // so they are not rows of /ingress. The screen reads and edits them here, as
 // the same route file `sfcli app deploy -f` takes (system administrators;
 // sfcd refuses everyone else).

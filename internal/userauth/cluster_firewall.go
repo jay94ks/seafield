@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -16,7 +17,7 @@ import (
 // policy and the shared rules every managed server applies under its own.
 // A system administrator only. Changes are the management change
 // set-cluster-firewall.
-var ClusterFirewallMethod = define(Method[control.ClusterFirewallQuery, control.ClusterFirewallView]{Name: "cluster-firewall"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ control.ClusterFirewallQuery) (control.ClusterFirewallView, string) {
+var _ = define(api.ClusterFirewallMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ control.ClusterFirewallQuery) (control.ClusterFirewallView, string) {
 	v, err := s.Policy.ReadClusterFirewall(view.State, session, time.Now().Unix())
 	if err != nil {
 		return control.ClusterFirewallView{}, "denied"
@@ -26,7 +27,7 @@ var ClusterFirewallMethod = define(Method[control.ClusterFirewallQuery, control.
 
 // ClusterFirewall reads the cluster firewall through target.
 func (c Client) ClusterFirewall(ctx context.Context, target sfcp.Peer, session access.Session) (control.ClusterFirewallView, error) {
-	r, err := call(ctx, c, target, session, ClusterFirewallMethod, control.ClusterFirewallQuery{})
+	r, err := call(ctx, c, target, session, api.ClusterFirewallMethod, control.ClusterFirewallQuery{})
 	if err == nil && !r.Valid() {
 		return control.ClusterFirewallView{}, sfcp.ErrFrame
 	}

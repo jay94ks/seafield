@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -117,7 +118,7 @@ func verifyManualCompactUserNative(t *testing.T, ctx context.Context, source, se
 	waitJob := func(operation string) control.CompactStatusPage {
 		t.Helper()
 		for {
-			page, err := client.CompactStatus(ctx, peer, session, userauth.CompactStatusQuery{Operation: operation})
+			page, err := client.CompactStatus(ctx, peer, session, api.CompactStatusQuery{Operation: operation})
 			if err == nil && page.Summary.Complete {
 				return page
 			}
@@ -165,10 +166,10 @@ func verifyManualCompactUserNative(t *testing.T, ctx context.Context, source, se
 		t.Fatal("original compact replay created another job", err)
 	}
 	status, err := client.RaftStatus(ctx, peer, session)
-	if err != nil || status.RaftStatus == nil || status.RaftStatus.LastManualCompact == nil || status.RaftStatus.LastManualCompact.Operation != job.Summary.Operation {
+	if err != nil || status.LastManualCompact == nil || status.LastManualCompact.Operation != job.Summary.Operation {
 		t.Fatal("last manual compact diagnostics", err)
 	}
-	for _, node := range status.RaftStatus.Nodes {
+	for _, node := range status.Nodes {
 		if node.LastManualCompact == nil || node.LastManualCompact.State != "done" {
 			t.Fatal("per-node last original result missing", node.Node)
 		}

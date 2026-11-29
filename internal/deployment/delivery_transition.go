@@ -118,7 +118,7 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 		if d.Rejected() {
 			return d, inputError("CD_CANDIDATE_REJECTED", "candidate")
 		}
-		if err := (Blueprint{candidate.Plan}).CheckAppInput(); err != nil {
+		if err := checkDeliveryInput(Blueprint{candidate.Plan}); err != nil {
 			return d, err
 		}
 		if !d.scope(c, ctx) || d.d.Paused || candidate.PolicyRevision != d.d.PolicyRevision || candidate.OverrideRevision != d.d.OverrideRevision || candidate.LocalRevision != d.d.LocalRevision || candidate.InventoryRevision != a.Revision() || (Blueprint{candidate.Plan}).ValidateCurrent(c, ctx) != nil {

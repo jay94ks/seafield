@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,12 @@ import (
 )
 
 var ErrStorage = errors.New("registry storage unavailable or inconsistent")
+
+// ErrForeignData is a registry root whose DB was made for another registry,
+// workspace, server or cluster: data kept from before a re-initialization,
+// or a Volume registered over another registry's directory. It is still an
+// ErrStorage; sfcd reports it as REGISTRY_DATA_FOREIGN.
+var ErrForeignData = fmt.Errorf("%w: the data belongs to another registry or cluster", ErrStorage)
 
 // ErrOffset is a read offset outside the stored item.
 var ErrOffset = errors.New("registry read offset is outside the item")
@@ -42,7 +49,7 @@ type MetadataLimits struct {
 }
 
 func (s Scope) valid() bool {
-	return s.Schema == 1 && s.Cluster != ([32]byte{}) && s.Node != ([32]byte{}) && scopeName(s.Tenant) && scopeName(s.Registry)
+	return s.Schema == 1 && s.Cluster != ([32]byte{}) && s.Node != ([32]byte{}) && ownerName(s.Tenant) && scopeName(s.Registry)
 }
 func (l MetadataLimits) valid() bool {
 	return l.ManifestBytes > 0 && l.ManifestBytes <= 8<<20 && l.Records > 0 && l.Records <= 16384 && l.TotalBytes >= l.ManifestBytes && l.TotalBytes <= 256<<20
@@ -62,6 +69,10 @@ type Metadata struct {
 var _ oci.ManifestStore = (*Metadata)(nil)
 
 const manifestPrefix = "registry/manifest/"
+
+// ownerName is a registry's owner: a workspace ID, or "" for a cluster
+// built-in registry.
+func ownerName(s string) bool { return s == "" || scopeName(s) }
 
 func scopeName(s string) bool {
 	if s == "" || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
@@ -94,8 +105,10 @@ func OpenMetadata(db *storage.DB, owner Scope, limits MetadataLimits) (*Metadata
 		}
 	} else if err != nil {
 		return nil, ErrStorage
-	} else if got, e := schema.Decode[Scope](raw); e != nil || got != owner {
+	} else if got, e := schema.Decode[Scope](raw); e != nil {
 		return nil, ErrStorage
+	} else if got != owner {
+		return nil, ErrForeignData
 	}
 	if _, err := m.inventory(); err != nil {
 		return nil, err

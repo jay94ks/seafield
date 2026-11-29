@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -23,7 +24,7 @@ func TestKeyLoginRefusesForeignProofBeforeSending(t *testing.T) {
 	issuer, user, other := mustKey(t), mustKey(t), mustKey(t)
 	c := Client{Self: self, Cluster: [32]byte{7}}
 	peer := sfcp.Peer{ID: "node", Policy: sfcp.Policy{Key: sfcp.Identity(issuer.Public().(ed25519.PublicKey))}}
-	ticket := Ticket{Schema: 1, Cluster: c.Cluster, User: "u1", Username: "alice", Credential: "key", AccountRevision: 1, SessionKey: self.Public, UserKey: [32]byte(user.Public().(ed25519.PublicKey)), Challenge: [32]byte{9}, Issuer: [32]byte(peer.Key), Deadline: 300}
+	ticket := api.Ticket{Schema: 1, Cluster: c.Cluster, User: "u1", Username: "alice", Credential: "key", AccountRevision: 1, SessionKey: self.Public, UserKey: [32]byte(user.Public().(ed25519.PublicKey)), Challenge: [32]byte{9}, Issuer: [32]byte(peer.Key), Deadline: 300}
 	sign := func(p access.KeyProof, k ed25519.PrivateKey) access.KeyProof {
 		p.Signature = ed25519.Sign(k, access.KeyProofBytes(p))
 		return p

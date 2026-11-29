@@ -191,7 +191,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		return reply
 	}
 	enrolled, e := client.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-app-execution", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}, admin.Private)
-	if e != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if e != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("actual enroll", e)
 	}
 	session, e := client.Login(ctx, peer, "admin", admin.Private)
@@ -322,10 +322,10 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		}
 	}
 	reply, e := client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: document})
-	if e != nil || reply.AppPlan == nil || reply.AppPlan.Length != len(reply.AppPlan.Data) {
+	if e != nil || reply.Length == 0 || reply.Length != len(reply.Data) {
 		t.Fatal("small actual plan", e)
 	}
-	plan, e := deployment.DecodeBlueprint(reply.AppPlan.Data)
+	plan, e := deployment.DecodeBlueprint(reply.Data)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -336,8 +336,8 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 	if len(plan.Steps()) != wantSteps {
 		t.Fatal("fixture graph", len(plan.Steps()))
 	}
-	userOp("upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "app", Deployment: "app", ID: "artifact", Length: reply.AppPlan.Length, Digest: sha256.Sum256(reply.AppPlan.Data)})
-	userOp("part", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "artifact", Data: reply.AppPlan.Data})
+	userOp("upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "app", Deployment: "app", ID: "artifact", Length: reply.Length, Digest: sha256.Sum256(reply.Data)})
+	userOp("part", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "artifact", Data: reply.Data})
 	userOp("begin", "begin-app", 0, control.AppBegin{Tenant: "tenant", App: "app", Deployment: "app", Upload: "artifact", Operation: "rollout"})
 	if reportMode == "managed-pass-progress" {
 		// Actual authenticated N1/Raft/DB boundary, without Docker/kernel
@@ -358,11 +358,11 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 			t.Fatal(err)
 		}
 		planned, err := client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: body})
-		if err != nil || planned.AppPlan == nil {
+		if err != nil || planned.Length == 0 {
 			t.Fatal("second real app plan", err)
 		}
-		userOp("upload-second", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "second", Deployment: "second", ID: "second-artifact", Length: planned.AppPlan.Length, Digest: sha256.Sum256(planned.AppPlan.Data)})
-		userOp("part-second", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "second-artifact", Data: planned.AppPlan.Data})
+		userOp("upload-second", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "second", Deployment: "second", ID: "second-artifact", Length: planned.Length, Digest: sha256.Sum256(planned.Data)})
+		userOp("part-second", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "second-artifact", Data: planned.Data})
 		userOp("begin-second", "begin-app", 0, control.AppBegin{Tenant: "tenant", App: "second", Deployment: "second", Upload: "second-artifact", Operation: "second-rollout"})
 		var installation managedInstallation
 		installation.record.Root.Self.ID = peer.ID
@@ -551,11 +551,11 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 	// actual ordered Goal commit, not acceptance, decides the winner.
 	rivalDocument := bytes.Replace(document, []byte("name: app"), []byte("name: rival"), 1)
 	rivalPlan, e := client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: rivalDocument})
-	if e != nil || rivalPlan.AppPlan == nil {
+	if e != nil || rivalPlan.Length == 0 {
 		t.Fatal("concurrent candidate plan", e)
 	}
-	userOp("rival-upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "rival", Deployment: "rival", ID: "rival-artifact", Length: rivalPlan.AppPlan.Length, Digest: rivalPlan.AppPlan.Digest})
-	userOp("rival-part", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "rival-artifact", Data: rivalPlan.AppPlan.Data})
+	userOp("rival-upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "rival", Deployment: "rival", ID: "rival-artifact", Length: rivalPlan.Length, Digest: rivalPlan.Digest})
+	userOp("rival-part", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "rival-artifact", Data: rivalPlan.Data})
 	userOp("rival-begin", "begin-app", 0, control.AppBegin{Tenant: "tenant", App: "rival", Deployment: "rival", Upload: "rival-artifact", Operation: "rollout"})
 	bridge, task := "", ""
 	for _, step := range plan.Steps() {
@@ -652,7 +652,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		t.Fatal("original proposal replay changed result")
 	}
 
-	rivalBlueprint, err := deployment.DecodeBlueprint(rivalPlan.AppPlan.Data)
+	rivalBlueprint, err := deployment.DecodeBlueprint(rivalPlan.Data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -825,7 +825,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 
 	// An unchanged own source can plan again without charging its budget twice.
 	samePlan, err := client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: document})
-	if err != nil || samePlan.AppPlan == nil {
+	if err != nil || samePlan.Length == 0 {
 		t.Fatal("same original reservation credit", err)
 	}
 	// Native data is retained through node grant revocation, including addresses.

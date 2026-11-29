@@ -4,16 +4,15 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagecache"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -85,12 +84,8 @@ func (r *Runtime) cacheWork(ctx context.Context, operation string) (control.Imag
 }
 func (r *Runtime) cacheReport(ctx context.Context, work control.ImageCacheWork, action string, part *imagecache.Part) error {
 	report := control.ImageCacheReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Operation: work.Operation, Action: action, Expected: work.Revision, RootRevision: work.RootRevision, Epoch: work.Epoch, At: uint64(time.Now().Unix()), Part: part}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.ImageCacheReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "image-cache-report", raw)
-	if err == nil && (reply.Committed == nil || reply.Committed.Result.Code != state.Applied) {
-		return errTunnelProgress
-	}
+	report.Signature = r.sign(control.ImageCacheReportBytes(report))
+	_, err := r.report(ctx, "image-cache-report", report, errTunnelProgress)
 	return err
 }
 func (r *Runtime) runImageCache(operation string) {
@@ -112,7 +107,7 @@ func (r *Runtime) runImageCache(operation string) {
 	}
 	receipt, err := r.loadCacheReceipt(work)
 	if err != nil {
-		log.Printf("image cache original receipt unavailable: operation=%s cause=%v", operation, err)
+		logsub.Warnf(logsub.Registry, "image cache original receipt unavailable: operation=%s cause=%v", operation, err)
 		return
 	}
 	for work.State == "running" && len(work.Parts) < len(work.Plan.Images) {
@@ -185,23 +180,18 @@ func (r *Runtime) runImageCache(operation string) {
 		}
 	}
 }
-func (r *Runtime) advanceImageCache(ctx context.Context) {
-	if r.reports == nil || ctx.Err() != nil {
-		return
-	}
-	v, err := r.Engine().Read(ctx, false)
-	if err != nil {
-		return
-	}
+
+// pendingImageCache lists this node's queued or running prunes.
+func (r *Runtime) pendingImageCache(v cluster.View) []string {
 	jobs, err := r.controlPolicy.ImageCacheJobs(v.State)
 	if err != nil {
-		return
+		return nil
 	}
+	var out []string
 	for _, row := range jobs.Records {
-		if row.Plan.Owner != r.Identity.Public || row.State != "queued" && row.State != "running" {
-			continue
+		if row.Plan.Owner == r.Identity.Public && (row.State == "queued" || row.State == "running") {
+			out = append(out, row.Operation)
 		}
-		r.startJob(&r.imageCacheJob, row.Operation, r.runImageCache)
-		return
 	}
+	return out
 }

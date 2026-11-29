@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -40,6 +41,33 @@ func ingressNetwork(i IngressDeclaration, s ComposeService) (string, error) {
 // ResolveIngress binds the immutable original listener demand to the exact
 // committed Task and native network sources. It performs no health/native IO.
 func ResolveIngress(cluster [32]byte, key string, o state.Object, objects map[string]state.Object) (ingress.Spec, error) {
+	return resolveIngress(cluster, key, o, objects, nil)
+}
+
+// ResolveIngressSurge is ResolveIngress for a listener of an app whose
+// rollout is e: a followed Task in a surge window (Execution.SurgeWindow)
+// is served by its new generation and also keeps its original generation as
+// a draining backend of the same ID, so the listener drains the original
+// (IngressDrained) before the wave stops it.
+func ResolveIngressSurge(cluster [32]byte, key string, o state.Object, objects map[string]state.Object, e Execution) (ingress.Spec, error) {
+	return resolveIngress(cluster, key, o, objects, e.surgeOriginal)
+}
+
+// surgeOriginal is the original generation of a Task in a surge window, as
+// the object it was committed as.
+func (e Execution) surgeOriginal(key string) (state.Object, bool) {
+	ref, ok := e.SurgeWindow(key)
+	if !ok {
+		return state.Object{}, false
+	}
+	previous := e.d.Stages[e.index(key)].Previous
+	if previous.Command.Key != key || previous.Result.Generation != ref.Generation || previous.Result.Revision != ref.Revision {
+		return state.Object{}, false
+	}
+	return state.Object{Present: true, Value: previous.Command.Value, Generation: ref.Generation, Revision: ref.Revision}, true
+}
+
+func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[string]state.Object, surge func(string) (state.Object, bool)) (ingress.Spec, error) {
 	g, err := DecodeGoalResources(cluster, key, o)
 	if err != nil || g.Goal.Kind != "ingress" || key != ResourceKey("ingress", g.Goal.Tenant, g.Goal.App, "http") {
 		return ingress.Spec{}, ErrInputs
@@ -158,6 +186,25 @@ func ResolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 				backend.ID = route.ID + "/" + backend.ID
 			}
 			backends = append(backends, backend)
+			if surge == nil || !slices.Contains(goal.Follow, taskKey) {
+				continue
+			}
+			original, ok := surge(taskKey)
+			if !ok || original.Generation >= refs[taskKey].Generation {
+				continue
+			}
+			// The original is resolved as it was committed, against the
+			// same networks (a surge keeps the Task's server and owner). It
+			// checks nothing into the expected set: the current generation
+			// already did.
+			held := maps.Clone(refs)
+			held[taskKey] = original
+			old, e := resolveIngressBackend(cluster, goal, declaration, taskKey, held, objects, map[string]bool{})
+			if e != nil {
+				return ingress.Spec{}, e
+			}
+			old.ID, old.Draining = backend.ID, true
+			backends = append(backends, old)
 		}
 		s.Services = append(s.Services, ingress.Service{ID: serviceID, Backends: backends})
 		s.Routes = append(s.Routes, ingress.Route{ID: route.ID, Host: route.Host, Prefix: route.Prefix, Service: serviceID, Gateway: route.Gateway, Balance: route.Balance})

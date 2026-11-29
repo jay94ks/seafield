@@ -4,7 +4,7 @@ package app
 
 import (
 	"context"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -78,10 +78,10 @@ func (r *Runtime) pruneLogs() {
 	}
 	removed, err := r.logs.Prune(time.Now(), keepFor, limit)
 	if err != nil {
-		log.Printf("logs: prune: %v", err)
+		logsub.Warnf(logsub.Engine, "logs: prune: %v", err)
 	}
 	if len(removed) > 0 {
-		log.Printf("logs: removed the stored logs of %d gone containers", len(removed))
+		logsub.Infof(logsub.Engine, "logs: removed the stored logs of %d gone containers", len(removed))
 	}
 }
 

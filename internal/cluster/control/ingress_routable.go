@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package control
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/jay94ks/seafield/internal/buildinfo"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
+)
+
+// Routable kinds and X10 (devel/design/ingress-mappable-slots.md, Routable
+// Kind와 X10; devel/design/upgrades.md 3-2):
+//
+//   - The writer (sfcli, sfc-web) resolves an untagged kind to its latest
+//     with the cluster's feature intersection before signing
+//     (ResolveIngressRoutables), so the record carries Resolved and no node
+//     resolves latest by itself.
+//   - sfcd writes the features the change uses into its Raft entry
+//     (Policy.CommandFeatures → state.Command.Features); the leader refuses
+//     to submit it while a member lacks them (cluster.ErrFeatureUnavailable),
+//     an old build halts on it, and control/features-used then blocks old
+//     joins, backups and rollback.
+//   - The FSM refuses a change whose entry does not name what it uses
+//     (reduceIngressTree), and a stored tree whose kinds this build lacks is
+//     refused when read, which is the startup re-check (checkStoredRoutables).
+//   - When the intersection widens, the leader moves untagged records to the
+//     new latest (IngressRoutableAdvances, action ingress-routable-advance).
+//
+// The 0.1.0 kinds are the baseline: they use no feature, so today every
+// change has an empty feature set and nothing advances.
+
+// IngressRoutableAdvanceAction is the leader's command moving untagged
+// Routables to a newer latest.
+const IngressRoutableAdvanceAction = "ingress-routable-advance"
+
+// ErrRoutableFeature means a Routable kind has no feature in this build's
+// table: this build cannot write or run it.
+var ErrRoutableFeature = errors.New("ingress routable kind is not in this build's feature table")
+
+// RoutableFeature is the feature an entry writing exact kind k uses; ok is
+// false for a baseline kind, which uses none.
+func RoutableFeature(k tree.Kind) (f buildinfo.Feature, ok bool, err error) {
+	if !k.Exact() {
+		return buildinfo.Feature{}, false, fmt.Errorf("%w: %s has no tag", ErrRoutableFeature, k)
+	}
+	if tree.Baseline(k) {
+		return buildinfo.Feature{}, false, nil
+	}
+	f, parsed := buildinfo.ParseFeature(k.Feature())
+	if !parsed || f.Group != buildinfo.GroupIngress || !f.Stable() || !f.Known() {
+		return buildinfo.Feature{}, false, fmt.Errorf("%w: %s", ErrRoutableFeature, k)
+	}
+	return f, true, nil
+}
+
+// LatestRoutable is the latest of k's family: the highest tag that is
+// baseline or that cluster (the intersection every member announces:
+// Engine.ClusterFeatures, server-version ClusterFeatures) has. It reads
+// the feature names, not this process's Routable registry, so sfcli
+// resolves the same as sfcd.
+func LatestRoutable(k tree.Kind, cluster buildinfo.Features) (tree.Kind, bool) {
+	var best uint16
+	for t := uint16(1); t != 0 && tree.Baseline(k.With(t)); t++ {
+		best = t
+	}
+	set := "ingress-" + k.Module + "-" + k.Name
+	for _, f := range cluster.List() {
+		if f.Group == buildinfo.GroupIngress && f.Stable() && buildinfo.SetName(f.Group, f.Set) == set && f.Version > best {
+			best = f.Version
+		}
+	}
+	return k.With(best), best != 0
+}
+
+// ResolveIngressRoutables fills Resolved of every routable-set op of v: an
+// exact kind resolves to itself, an untagged one to LatestRoutable. A
+// Resolved the writer already set is checked, not replaced.
+func ResolveIngressRoutables(v *IngressTreeChange, cluster buildinfo.Features) error {
+	for i, op := range v.Ops {
+		if op.Op != tree.OpRoutableSet {
+			continue
+		}
+		var rv tree.RoutableValue
+		if err := json.Unmarshal(op.Value, &rv); err != nil {
+			return err
+		}
+		if rv.Routable == nil {
+			continue
+		}
+		k, ok := tree.ParseKind(rv.Routable.Kind)
+		if !ok {
+			return fmt.Errorf("%w: kind %q", ErrRoutableFeature, rv.Routable.Kind)
+		}
+		want := k
+		if !k.Exact() {
+			if want, ok = LatestRoutable(k, cluster); !ok {
+				return fmt.Errorf("%w: no tag of %s is usable", ErrRoutableFeature, k.Family())
+			}
+		}
+		if rv.Routable.Resolved != "" {
+			if rv.Routable.Resolved != want.String() {
+				return fmt.Errorf("%w: %s resolved to %s, latest is %s", ErrRoutableFeature, k, rv.Routable.Resolved, want)
+			}
+			continue
+		}
+		rv.Routable.Resolved = want.String()
+		raw, err := json.Marshal(rv)
+		if err != nil {
+			return err
+		}
+		v.Ops[i].Value = raw
+	}
+	return nil
+}
+
+// IngressChangeFeatures is what change v uses: the feature of every
+// non-baseline Resolved kind it writes.
+func IngressChangeFeatures(v IngressTreeChange) (buildinfo.Features, error) {
+	var list []buildinfo.Feature
+	for _, op := range v.Ops {
+		if op.Op != tree.OpRoutableSet {
+			continue
+		}
+		var rv tree.RoutableValue
+		if err := json.Unmarshal(op.Value, &rv); err != nil {
+			return buildinfo.Features{}, err
+		}
+		if rv.Routable == nil {
+			continue
+		}
+		r, ok := tree.ParseKind(rv.Routable.Resolved)
+		if !ok {
+			return buildinfo.Features{}, fmt.Errorf("%w: resolved %q", ErrRoutableFeature, rv.Routable.Resolved)
+		}
+		f, uses, err := RoutableFeature(r)
+		if err != nil {
+			return buildinfo.Features{}, err
+		}
+		if uses {
+			list = append(list, f)
+		}
+	}
+	out, ok := buildinfo.NewFeatures(dedupe(list)...)
+	if !ok {
+		return buildinfo.Features{}, fmt.Errorf("%w: too many kinds in one change", ErrRoutableFeature)
+	}
+	return out, nil
+}
+
+func dedupe(list []buildinfo.Feature) []buildinfo.Feature {
+	var out []buildinfo.Feature
+	seen := map[buildinfo.Feature]bool{}
+	for _, f := range list {
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// CommandFeatures is the X10 features signed operation op uses; sfcd writes
+// them into the operation's Raft entry (state.Command.Features) before
+// submitting it. Most operations use none.
+func (p Policy) CommandFeatures(op UserOperation) (buildinfo.Features, error) {
+	if op.Change.Action != IngressTreeChangeAction {
+		return buildinfo.Features{}, nil
+	}
+	var v IngressTreeChange
+	if err := canonical(op.Change.Payload, &v); err != nil {
+		return buildinfo.Features{}, err
+	}
+	return IngressChangeFeatures(v)
+}
+
+// checkStoredRoutables refuses a stored tree with a Routable this build
+// cannot run: Resolved must be an exact kind of the written family (the
+// written tag itself when one was written), and a non-baseline one must be
+// a feature this build has.
+func checkStoredRoutables(t tree.Tree) error {
+	for _, p := range t.Points {
+		if p.Routable == nil {
+			continue
+		}
+		k, kok := tree.ParseKind(p.Routable.Kind)
+		r, rok := tree.ParseKind(p.Routable.Resolved)
+		if !kok || !rok || !r.Exact() || r.Family() != k.Family() || k.Exact() && r != k {
+			return fmt.Errorf("%w: %s kind %q resolved %q", ErrRoutableFeature, p.Address, p.Routable.Kind, p.Routable.Resolved)
+		}
+		f, uses, err := RoutableFeature(r)
+		if err != nil {
+			return err
+		}
+		if uses && !buildinfo.Own.Has(f) {
+			return fmt.Errorf("%w: %s uses %s, which this build does not have", ErrRoutableFeature, p.Address, f)
+		}
+	}
+	return nil
+}
+
+// IngressRoutableAdvance moves one untagged Routable record to a newer
+// latest.
+type IngressRoutableAdvance struct {
+	Point    string
+	From, To string
+}
+
+// IngressRoutableAdvances lists the untagged records whose latest under
+// cluster is newer than their Resolved, in point order. The sender still
+// Compiles each with the new kind (exact false) and leaves out the ones
+// that cannot follow it, reporting ‘latest로 못 옮김’ instead.
+func IngressRoutableAdvances(t tree.Tree, cluster buildinfo.Features) []IngressRoutableAdvance {
+	var out []IngressRoutableAdvance
+	for _, id := range sortedPointIDs(t) {
+		p := t.Points[id]
+		if p.Routable == nil {
+			continue
+		}
+		k, kok := tree.ParseKind(p.Routable.Kind)
+		r, rok := tree.ParseKind(p.Routable.Resolved)
+		if !kok || !rok || k.Exact() {
+			continue
+		}
+		if next, ok := LatestRoutable(k, cluster); ok && next.Tag > r.Tag {
+			out = append(out, IngressRoutableAdvance{Point: id, From: r.String(), To: next.String()})
+		}
+	}
+	return out
+}
+
+func sortedPointIDs(t tree.Tree) []string {
+	return slices.Sorted(maps.Keys(t.Points))
+}

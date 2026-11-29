@@ -5,7 +5,7 @@ package remote
 import (
 	"context"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"os"
 	"path/filepath"
 	"sync"
@@ -94,7 +94,7 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 			serve.OnInit = nodes.setSession
 			if fdstore.Available() {
 				if err := fdstore.Store(devName(name), dev.FD()); err != nil {
-					log.Printf("shared volume %s: mount not kept across restarts: %v", name, err)
+					logsub.Warnf(logsub.Volume, "shared volume %s: mount not kept across restarts: %v", name, err)
 				}
 			}
 		}
@@ -154,7 +154,7 @@ func inheritedMount(name string) (inherited, error) {
 		if len(devs) > 0 || nodes != nil {
 			// Half a hand-off cannot resume; drop it from the store.
 			_ = fdstore.Remove(devName(name))
-			log.Printf("shared volume %s: stored mount not resumable: %v", name, err)
+			logsub.Warnf(logsub.Volume, "shared volume %s: stored mount not resumable: %v", name, err)
 		}
 		return inherited{}, nil
 	}

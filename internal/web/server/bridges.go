@@ -188,7 +188,7 @@ func (s *Server) handleBridgeSelect(action string) func(http.ResponseWriter, *ht
 				}
 				if action == sfc.ActionApproveVirtualBridge {
 					if b.Phase != string(tenancy.BridgePending) || b.B.Tenant != tenant {
-						return "", nil, 0, "", &httpErr{http.StatusConflict, "already-approved", "this workspace has nothing to approve on the bridge"}
+						return "", nil, 0, "", &httpErr{http.StatusConflict, "already-approved", "this tenant has nothing to approve on the bridge"}
 					}
 				}
 				return action, control.BridgeSelection{Tenant: tenant, Owner: owner, ID: name}, expectedOr(req.Expected, b.Revision), "bridge/" + name, nil
@@ -199,14 +199,14 @@ func (s *Server) handleBridgeSelect(action string) func(http.ResponseWriter, *ht
 }
 
 // GET /t/{t}/bridge-endpoints?tenant= → {tenant, items:[{tenant, network}]}:
-// another workspace's networks that take bridges (bridge-inbound on and no
+// another tenant's networks that take bridges (bridge-inbound on and no
 // member changing), for the create dialog's B side. sfcd lets any session
 // that manages networks somewhere read it.
 func (s *Server) handleBridgeEndpoints(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	other := r.URL.Query().Get("tenant")
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (map[string]any, error) {
 		if other == "" || other == r.PathValue("t") {
-			return nil, invalid("tenant: another workspace")
+			return nil, invalid("tenant: another tenant")
 		}
 		_, rows, err := publicReadAll(ctx, c, "bridge-endpoints", other, control.PublicReadQuery{})
 		if err != nil {

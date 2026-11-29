@@ -38,8 +38,8 @@ func (r *Runtime) checkerRestartEvidence(stage deployment.StageRecord, started i
 	if r.reports == nil || stage.Result == nil {
 		return nil, deployment.ErrInputs
 	}
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
 	if err != nil {
 		return nil, err

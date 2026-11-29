@@ -64,6 +64,8 @@ type Engine struct {
 	// left. hostNetNS is the node's network namespace for the bridges.
 	host      bool
 	hostNetNS string
+	// debug is the engine's own log level and log ring (purpose 40).
+	debug debugState
 	// NCPU and MemTotal are what /info reports.
 	NCPU     int
 	MemTotal int64

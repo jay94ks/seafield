@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 방화벽 규칙 검사와 글 (UI-1G, #740 internal/firewall/rules.go와 같은 규칙).
-// 화면은 보내기 전에 같은 오류를 미리 보여 줄 뿐이고, 판정은 서버가 한다.
+// 노드 방화벽 규칙 검사와 글 (UI-1G, #740 internal/firewall/rules.go와 같은 규칙).
+// 화면은 보내기 전에 같은 오류를 미리 보여 줄 뿐이고, 판정은 노드가 한다.
 import type { DFirewallRule } from '../api/dto';
 
 export const MAX_SOURCES = 32;

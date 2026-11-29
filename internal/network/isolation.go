@@ -219,6 +219,38 @@ func IsolationExists(owner string) (bool, error) {
 	return false, nil
 }
 
+// RemoveForeignIsolation deletes the inet sfc_i_ tables that belong to
+// another owner: what a cluster this server was in before (a re-initialized
+// cluster or a new node key) left behind. Only sfcd writes sfc_ tables and a
+// server runs one sfcd, so such a table has no owner left to remove it, and
+// its forward and input chains would keep dropping traffic of bridges that
+// no longer exist under the old names. It returns the names removed.
+func RemoveForeignIsolation(owner string) ([]string, error) {
+	if _, err := NormalizeIsolation(IsolationSpec{Schema: 1, Owner: owner}); err != nil {
+		return nil, err
+	}
+	c := &nftables.Conn{}
+	tables, err := c.ListTablesOfFamily(nftables.TableFamilyINet)
+	if err != nil {
+		return nil, err
+	}
+	mine := isolationTable(owner)
+	var removed []string
+	for _, table := range tables {
+		if strings.HasPrefix(table.Name, "sfc_i_") && table.Name != mine {
+			c.DelTable(table)
+			removed = append(removed, table.Name)
+		}
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err = c.Flush(); err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
 func isolationRules(s IsolationSpec) tunnelFirewall {
 	table := &nftables.Table{Name: isolationTable(s.Owner), Family: nftables.TableFamilyINet}
 	f := tunnelFirewall{table: table, rules: map[string][]*nftables.Rule{}}

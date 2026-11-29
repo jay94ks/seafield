@@ -4,13 +4,11 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -65,23 +63,17 @@ func (r *Runtime) publishImageBuildCachePrune(ctx context.Context, work control.
 	report.Tenant, report.ID = grant.Spec.Source.Tenant, grant.Spec.ID
 	report.Expected, report.RootRevision, report.Epoch = work.Record.Revision, work.RootRevision, work.Epoch
 	report.At = uint64(time.Now().Unix())
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.ImageBuildCachePruneReportBytes(report))
+	report.Signature = r.sign(control.ImageBuildCachePruneReportBytes(report))
 	raw, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
-	reply, err := r.appCall(ctx, "image-build-cache-prune-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return imagebuild.ErrConflict
-	}
-	return nil
+	_, err = r.reportRaw(ctx, "image-build-cache-prune-report", raw, imagebuild.ErrConflict)
+	return err
 }
 
 func (r *Runtime) claimImageBuildCachePruneRoot(work control.ImageBuildCachePruneWork) (failure error) {
-	if r.imageBuildNative == nil || r.nodeRoots == nil {
+	if r.imageBuild.native == nil || r.nodeRoots == nil {
 		return imagebuild.ErrStorage
 	}
 	grant, err := work.NativeGrant()
@@ -89,11 +81,11 @@ func (r *Runtime) claimImageBuildCachePruneRoot(work control.ImageBuildCachePrun
 		return err
 	}
 	s := grant.Spec
-	hold, err := r.imageBuildNative.CachePruneRootHold(s)
+	hold, err := r.imageBuild.native.CachePruneRootHold(s)
 	if err != nil {
 		return err
 	}
-	consumer, err := r.imageBuildNative.RootConsumer(s.Source, imagebuild.CacheRoot)
+	consumer, err := r.imageBuild.native.RootConsumer(s.Source, imagebuild.CacheRoot)
 	if err != nil {
 		return err
 	}
@@ -109,5 +101,5 @@ func (r *Runtime) claimImageBuildCachePruneRoot(work control.ImageBuildCachePrun
 	if err != nil || pin.Directory == nil {
 		return imagebuild.ErrStorage
 	}
-	return r.imageBuildNative.ClaimCachePrune(grant, pin.Directory.FD())
+	return r.imageBuild.native.ClaimCachePrune(grant, pin.Directory.FD())
 }

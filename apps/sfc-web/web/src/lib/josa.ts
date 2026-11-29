@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+import { currentLang } from '../i18n';
+
+// 영어 화면에서는 조사를 붙이지 않는다(빈 글자).
+const en = () => currentLang() === 'en';
 
 /**
  * 이름 뒤 을/를. 한글은 받침으로, 영문·숫자는 읽는 소리의 끝으로 고른다(shop-net을, uploads를).
  */
 export function eulReul(name: string): string {
+  if (en()) return '';
   const c = name.trim().slice(-1);
   if (!c) return '을(를)';
   const code = c.charCodeAt(0);
@@ -19,24 +24,28 @@ export function eulReul(name: string): string {
 
 /** 이름 뒤 이/가. 을/를과 같은 받침 규칙. */
 export function iGa(name: string): string {
+  if (en()) return '';
   const r = eulReul(name);
   return r === '을' ? '이' : r === '를' ? '가' : '이(가)';
 }
 
 /** 이름 뒤 은/는. 을/를과 같은 받침 규칙. */
 export function eunNeun(name: string): string {
+  if (en()) return '';
   const r = eulReul(name);
   return r === '을' ? '은' : r === '를' ? '는' : '은(는)';
 }
 
 /** 이름 뒤 과/와. 을/를과 같은 받침 규칙. */
 export function gwaWa(name: string): string {
+  if (en()) return '';
   const r = eulReul(name);
   return r === '을' ? '과' : r === '를' ? '와' : '과(와)';
 }
 
 /** 이름 뒤 으로/로. 받침이 없거나 ㄹ 받침이면 로(1·7·8로, 9로, 3으로). */
 export function euro(name: string): string {
+  if (en()) return '';
   const c = name.trim().slice(-1);
   const code = c.charCodeAt(0);
   if (code >= 0xac00 && code <= 0xd7a3) {

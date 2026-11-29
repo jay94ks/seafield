@@ -19,13 +19,13 @@ tenant manager가 Volume·빌드 정책에 사용할 노드 저장 root를 선�
 5. 실행 중 앱의 로그·프로세스·리소스 조회와 interactive 실행은 [컨테이너 운영](reference/container-operations.md)을 따른다.
 6. 노드·tenant·앱으로 Task를 찾는 조회는 [Task 관측](reference/task-observability.md)을 따른다.
 7. 배포 원문을 조회해 수정하거나 이전 입력을 찾으려면 [app.yaml 원문·버전](reference/app-source.md)을 읽는다.
-8. 서버 자원·Mesh 연결·합의 상태를 조회하려면 [노드 관측](reference/node-observations.md)을 읽는다.
-9. 컨테이너에 비밀값을 파일/환경 변수로 공급하려면 [Secret 공급](reference/secret-delivery.md)을 읽는다.
+8. 노드 자원·Mesh 연결·합의 상태를 조회하려면 [노드 관측](reference/node-observations.md)을 읽는다.
+9. 컨테이너에 비밀값을 파일/환경 변수로 공급하려면 [Secret 공급](reference/secret-delivery.md)을 읽는다. 실행 중에 값을 받아 가려면 [Secret 소켓](reference/secret-socket.md)을 읽는다.
 10. 원 Task만 재시작하거나 노드의 새 배치를 제어하려면 [운영 조치](reference/task-actions.md)를 읽는다.
 11. 배포 전 입력 검사를 연결하려면 [CD 후보 승인·반려](reference/cd-candidate-decisions.md)를 읽는다.
 12. 합의 snapshot·로그를 수동 회수하려면 [Raft 유지보수](reference/raft-maintenance.md)를 읽는다.
 13. 내장 이미지 저장소를 정지/시작하려면 [Registry 조치](reference/registry-actions.md)를 읽는다.
-14. 끊긴 서버 간 연결을 복구하려면 [Tunnel reconnect](reference/tunnel-reconnect.md)를 읽는다.
+14. 끊긴 노드 간 연결을 복구하려면 [Tunnel reconnect](reference/tunnel-reconnect.md)를 읽는다.
 15. 미사용 컨테이너 이미지를 회수하려면 [노드 캐시 정리](reference/node-image-cache.md)를 읽는다.
 16. 짧은 재시작·실패·CD 전이를 이어 읽으려면 [관측 이벤트](reference/events.md)를 읽는다.
 17. 외부 저장소의 자격 참조를 관리하려면 [외부 registry 정의](reference/external-registries.md)를 읽는다. 실제 private pull 연결 범위도 함께 확인한다.

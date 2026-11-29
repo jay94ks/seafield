@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/engineops"
 	"github.com/jay94ks/seafield/internal/nodestorage"
@@ -123,8 +124,10 @@ func TestEngineMountAnswersTheHeldDirectory(t *testing.T) {
 		return activationBinding{Ref: r, NativeID: container, Lease: NativeLease{Key: "k", Consumer: "activation/" + id, Owner: owner, Scope: scope, Pin: reconcile.Lease{Generation: 1, Token: token}}}
 	}
 	put := func(bs ...activationBinding) {
+		e := &activationEntry{store: s, scope: scope, owner: owner}
+		e.setDisk(activationRecord{Schema: 1, Scope: scope, Owner: owner, Bindings: bs}, Gate{})
 		s.mu.Lock()
-		s.entries[owner.Native] = &activationEntry{store: s, scope: scope, owner: owner, disk: activationRecord{Schema: 1, Scope: scope, Owner: owner, Bindings: bs}}
+		s.entries[owner.Native] = e
 		s.mu.Unlock()
 	}
 	var st unix.Stat_t
@@ -159,6 +162,30 @@ func TestEngineMountAnswersTheHeldDirectory(t *testing.T) {
 		if got, _, _ := s.EngineVolumeList(context.Background(), VolumeListQ{}); len(got.Volumes) != 1 || got.Volumes[0] != owner.Native {
 			t.Fatal("list op", got)
 		}
+	}
+	// A Start holds the entry lock through ContainerStart, and the engine
+	// asks for the mount inside that call (lab jay4 2026-11-28: the start
+	// waited 30s and was cancelled). Mount must answer anyway.
+	held := s.entries[owner.Native]
+	held.mu.Lock()
+	answered := make(chan error, 1)
+	go func() {
+		_, h, e := s.EngineMount(context.Background(), owner.Native, container)
+		if h != nil {
+			_ = h.Close()
+		}
+		answered <- e
+	}()
+	select {
+	case e := <-answered:
+		held.mu.Unlock()
+		if e != nil {
+			t.Fatal("mount during a start", e)
+		}
+	case <-time.After(5 * time.Second):
+		held.mu.Unlock()
+		<-answered
+		t.Fatal("mount waited for the start that asked for it")
 	}
 	calls := len(asked)
 	put(binding("c1", true, 7), binding("c2", true, 8))

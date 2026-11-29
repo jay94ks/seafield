@@ -17,10 +17,11 @@ import { LEVEL_TONE, decisionText, shortWhen } from './Incidents';
 import { usePhone } from '../lib/viewport';
 import { Drawer } from '../components/Drawer';
 import { incidentsLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
 
-const NEED = '이 작업 공간의 관리자 권한이 필요합니다';
+const NEED = tr('이 테넌트의 관리자 권한이 필요합니다');
 const QUIET_RE = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
-const quietText = (q: string) => `매일 ${q.replace('-', '–')}`;
+const quietText = (q: string) => tr('매일 {p0}', { p0: q.replace('-', '–') });
 
 export function AppIncidentTab({ a }: { a: AppView }) {
   const session = useSession();
@@ -28,13 +29,12 @@ export function AppIncidentTab({ a }: { a: AppView }) {
   const q = usePoll((s) => appIncident(a.tenant, a.app, s), [a.tenant, a.app]);
   const base = `/deploy/apps/${encodeURIComponent(a.tenant)}/${encodeURIComponent(a.app)}`;
   const phone = usePhone();
-  if (phone) return <Load q={q} what="장애 대응 설정을 불러오지 못했습니다">{(c) => <MAppIncident a={a} c={c} />}</Load>;
+  if (phone) return <Load q={q} what={tr('장애 대응 설정을 불러오지 못했습니다')}>{(c) => <MAppIncident a={a} c={c} />}</Load>;
   return (
     <>
-      <HelpBox terms="임시 조치 (mitigation) · 규칙 하한 (rule floor) · 데이터 이전 (migration, 새 버전이 데이터 형식을 바꾸는 배포)">
-        <b>이 탭은</b> 이 앱에 장애가 났을 때 자동으로 할 일을 정합니다. 클러스터 정책이 허용한 범위 안에서만 켤 수 있고, 영향이 낮은 조치만 자동으로 실행합니다. 나머지는 승인 요청을 보냅니다. 클러스터 전체 정책과 모든 사건은 <Link to="/incidents/policy">장애 대응</Link> 메뉴에서 봅니다.
-      </HelpBox>
-      <Load q={q} rows={6} what="장애 대응 설정을 불러오지 못했습니다">
+      <HelpBox terms={tr('임시 조치 (mitigation) · 규칙 하한 (rule floor) · 데이터 이전 (migration, 새 버전이 데이터 형식을 바꾸는 배포)')}>
+        <b>{tr('이 탭은')}</b> {' '}{tr('이 앱에 장애가 났을 때 자동으로 할 일을 정합니다. 클러스터 정책이 허용한 범위 안에서만 켤 수 있고, 영향이 낮은 조치만 자동으로 실행합니다. 나머지는 승인 요청을 보냅니다. 클러스터 전체 정책과 모든 사건은')}{' '}<Link to="/incidents/policy">{tr('장애 대응')}</Link> {' '}{tr('메뉴에서 봅니다.')}</HelpBox>
+      <Load q={q} rows={6} what={tr('장애 대응 설정을 불러오지 못했습니다')}>
         {(c) => <Body key={c.revision} a={a} c={c} canWrite={canWrite} onSaved={q.refresh} base={base} />}
       </Load>
     </>
@@ -50,7 +50,7 @@ function changes(c: AppIncidentConf, d: Draft): [string, string, string][] {
   const cd = (x: CdRollback) => `${x.enabled ? 'on' : 'off'}, ${x.windowMinutes}m${x.alwaysApprove ? ', always-approve' : ''}`;
   if (c.level !== d.level) out.push(['level', c.level, d.level]);
   if (c.ratePerHour !== d.ratePerHour) out.push(['rate', `${c.ratePerHour}/h`, `${d.ratePerHour}/h`]);
-  if (c.quiet.join(',') !== d.quiet.join(',')) out.push(['quiet', c.quiet.join(', ') || '없음', d.quiet.join(', ') || '없음']);
+  if (c.quiet.join(',') !== d.quiet.join(',')) out.push(['quiet', c.quiet.join(', ') || tr('없음'), d.quiet.join(', ') || tr('없음')]);
   if (cd(c.cdRollback) !== cd(d.cdRollback)) out.push(['cd-rollback', cd(c.cdRollback), cd(d.cdRollback)]);
   for (const k of new Set([...Object.keys(c.actions), ...Object.keys(d.actions)])) if (!!c.actions[k] !== !!d.actions[k]) out.push([`auto.${k}`, String(!!c.actions[k]), String(!!d.actions[k])]);
   return out;
@@ -76,13 +76,13 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
     try {
       await putAppIncident(a.tenant, a.app, { ...d, revision: c.revision });
       setReview(false);
-      toast(`✓ ${a.app} 장애 대응 설정을 저장했습니다.`);
+      toast(tr('✓ {app} 장애 대응 설정을 저장했습니다.', { app: a.app }));
       onSaved();
     } catch (e) {
       setError(e);
       if (e instanceof ApiError && (e.code === 'stale' || e.code === 'revision-changed')) {
         setReview(false);
-        toast('그사이 다른 사람이 바꿔 새로 읽었습니다. 다시 확인해 주세요.');
+        toast(tr('그사이 다른 사람이 바꿔 새로 읽었습니다. 다시 확인해 주세요.'));
         onSaved();
       }
     } finally {
@@ -100,24 +100,23 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
       <div className="grid-2">
         <section className="card">
           <div className="row between">
-            <h2>이 앱의 장애 자동 대응</h2>
-            <span className="muted small">작업 공간 관리자</span>
+            <h2>{tr('이 앱의 장애 자동 대응')}</h2>
+            <span className="muted small">{tr('테넌트 관리자')}</span>
           </div>
           <span title={title} style={{ width: 'fit-content' }}>
             <fieldset disabled={!canWrite} style={{ border: 0, padding: 0, margin: 0 }}>
-              <Segmented label="이 앱의 장애 자동 대응" value={d.level} options={(['off', 'suggest', 'auto-low'] as Level[]).map((l) => [l, LEVEL_NAME[l]])} onChange={(level) => setD((o) => ({ ...o, level }))} />
+              <Segmented label={tr('이 앱의 장애 자동 대응')} value={d.level} options={(['off', 'suggest', 'auto-low'] as Level[]).map((l) => [l, LEVEL_NAME[l]])} onChange={(level) => setD((o) => ({ ...o, level }))} />
             </fieldset>
           </span>
           <div className="kv2" style={{ gridTemplateColumns: '150px minmax(0,1fr)', fontSize: 12 }}>
-            <span className="muted">클러스터 정책</span>
+            <span className="muted">{tr('클러스터 정책')}</span>
             <span>
-              <Badge tone={LEVEL_TONE[cluster]}>{LEVEL_NAME[cluster]}</Badge> {capped ? (cluster === 'off' ? '지금은 이 앱도 아무것도 하지 않습니다' : '지금은 이 앱도 승인 요청만 만듭니다') : '이 앱 설정대로 동작합니다'}
+              <Badge tone={LEVEL_TONE[cluster]}>{LEVEL_NAME[cluster]}</Badge> {capped ? (cluster === 'off' ? tr('지금은 이 앱도 아무것도 하지 않습니다') : tr('지금은 이 앱도 승인 요청만 만듭니다')) : tr('이 앱 설정대로 동작합니다')}
             </span>
-            <span className="muted">횟수 한도</span>
+            <span className="muted">{tr('횟수 한도')}</span>
             <span className="row" style={{ gap: 4 }}>
-              시간당 <input type="number" min={1} max={10} value={rate} disabled={!canWrite} aria-label="횟수 한도 (시간당)" aria-invalid={rateBad} onChange={(e) => setRate(e.target.value)} style={{ width: 64, height: 28 }} />회 (넘으면 승인 요청)
-            </span>
-            <span className="muted">자동 실행 막는 시간</span>
+              {tr('시간당')}{' '}<input type="number" min={1} max={10} value={rate} disabled={!canWrite} aria-label={tr('횟수 한도 (시간당)')} aria-invalid={rateBad} onChange={(e) => setRate(e.target.value)} style={{ width: 64, height: 28 }} />{tr('회 (넘으면 승인 요청)')}</span>
+            <span className="muted">{tr('자동 실행 막는 시간')}</span>
             <span className="col" style={{ gap: 6 }}>
               <span>
                 {d.quiet.length ? (
@@ -125,26 +124,25 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
                     <span key={x} className="pillc" style={{ marginRight: 6 }}>
                       {quietText(x)}{' '}
                       {canWrite && (
-                        <button type="button" className="textbtn plain" aria-label={`${x} 빼기`} onClick={() => setD((o) => ({ ...o, quiet: o.quiet.filter((y) => y !== x) }))}>
+                        <button type="button" className="textbtn plain" aria-label={tr('{x} 빼기', { x })} onClick={() => setD((o) => ({ ...o, quiet: o.quiet.filter((y) => y !== x) }))}>
                           ✕
                         </button>
                       )}
                     </span>
                   ))
                 ) : (
-                  '없음'
+                  tr('없음')
                 )}
                 {canWrite && addQuiet === undefined && (
                   <>
                     {' · '}
                     <button type="button" className="textbtn" style={{ color: 'var(--accent)' }} onClick={() => setAddQuiet('')}>
-                      추가
-                    </button>
+                      {tr('추가')}</button>
                   </>
                 )}
               </span>
               {addQuiet !== undefined && (
-                <Field label="막는 시간" hint="백업 시간 등. 이 시간에는 모든 조치를 승인 요청으로 바꿉니다." error={addQuiet && !QUIET_RE.test(addQuiet) ? '02:00-03:00 꼴로 적어 주세요' : undefined}>
+                <Field label={tr('막는 시간')} hint={tr('백업 시간 등. 이 시간에는 모든 조치를 승인 요청으로 바꿉니다.')} error={addQuiet && !QUIET_RE.test(addQuiet) ? tr('02:00-03:00 꼴로 적어 주세요') : undefined}>
                   <span className="row" style={{ gap: 6 }}>
                     <input autoFocus placeholder="02:00-03:00" value={addQuiet} onChange={(e) => setAddQuiet(e.target.value.trim())} style={{ width: 140 }} />
                     <button type="button"
@@ -155,96 +153,88 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
                         setAddQuiet(undefined);
                       }}
                     >
-                      넣기
-                    </button>
+                      {tr('넣기')}</button>
                     <button type="button" className="btn sm" onClick={() => setAddQuiet(undefined)}>
-                      취소
-                    </button>
+                      {tr('취소')}</button>
                   </span>
                 </Field>
               )}
             </span>
-            <span className="muted">승인 요청 받는 사람</span>
+            <span className="muted">{tr('승인 요청 받는 사람')}</span>
             <span>{c.approvers ?? '—'}</span>
-            <span className="muted">판단 방식</span>
+            <span className="muted">{tr('판단 방식')}</span>
             <span>
-              {!c.decide ? '클러스터 기본' : typeof c.decide === 'string' ? c.decide : decideChain(c.decide)}
+              {!c.decide ? tr('클러스터 기본') : typeof c.decide === 'string' ? c.decide : decideChain(c.decide)}
               {c.decideNow && <span className="muted"> · {decideNowText(c.decideNow, c.decideSkip)}</span>}
             </span>
           </div>
           <div className="row" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn primary" disabled={!canWrite || !diff.length || rateBad} title={title} onClick={() => (setError(undefined), setReview(true))}>
-              변경 저장
-            </button>
+              {tr('변경 저장')}</button>
           </div>
         </section>
         <section className="card">
           <div className="row between">
-            <h2>자동 배포 후 되돌리기</h2>
-            {cd.enabled ? <Badge tone={cd.alwaysApprove ? 'wa' : 'ok'}>{cd.alwaysApprove ? '항상 승인' : '자동 허용'} · {cd.windowMinutes}분</Badge> : <Badge tone="un">끔</Badge>}
+            <h2>{tr('자동 배포 후 되돌리기')}</h2>
+            {cd.enabled ? <Badge tone={cd.alwaysApprove ? 'wa' : 'ok'}>{cd.alwaysApprove ? tr('항상 승인') : tr('자동 허용')} · {cd.windowMinutes}{tr('분')}</Badge> : <Badge tone="un">{tr('끔')}</Badge>}
           </div>
           <label className="check" title={title}>
             <input type="checkbox" checked={cd.enabled} disabled={!canWrite} onChange={(e) => setCd({ enabled: e.target.checked })} />
-            자동 배포가 올린 새 버전이 바로 장애를 내면 직전 버전으로 자동 되돌리기
-          </label>
+            {tr('자동 배포가 올린 새 버전이 바로 장애를 내면 직전 버전으로 자동 되돌리기')}</label>
           <div className="row" style={{ gap: 16, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-            <Field label="허용 시간 (배포 완료 후)">
+            <Field label={tr('허용 시간 (배포 완료 후)')}>
               <select value={cd.windowMinutes} disabled={!canWrite || !cd.enabled} onChange={(e) => setCd({ windowMinutes: Number(e.target.value) })} style={{ width: 140 }}>
                 {[10, 15, 30, 60].map((m) => (
                   <option key={m} value={m}>
-                    {m}분
-                  </option>
+                    {m}{tr('분')}</option>
                 ))}
               </select>
             </Field>
             <label className="check" style={{ paddingBottom: 8 }}>
-              <input type="checkbox" checked={cd.alwaysApprove} disabled={!canWrite} onChange={(e) => setCd({ alwaysApprove: e.target.checked })} />이 앱은 항상 승인
-            </label>
+              <input type="checkbox" checked={cd.alwaysApprove} disabled={!canWrite} onChange={(e) => setCd({ alwaysApprove: e.target.checked })} />{tr('이 앱은 항상 승인')}</label>
           </div>
           <div className="conds">
-            <b>모두 참일 때만 자동</b>
-            <span>✓ 자동 배포가 올린 버전 · 허용 시간 안 · 바로 직전 버전으로만</span>
-            <span>✓ 차이가 이미지 태그·환경 변수·복제본 수·자원 한도·상태 검사 설정뿐</span>
-            <span>✓ '데이터 이전 있음' 표시 없음 · 데이터 저장소·망·비밀값·lifecycle 변경 없음</span>
-            <span>✓ 장애 신호가 배포 전에는 없었음 · 24시간 안에 자동 되돌림 없음</span>
-            <span className="muted">되돌리면 자동 배포도 함께 멈춥니다. 다시 켜는 것은 사람이 합니다.</span>
+            <b>{tr('모두 참일 때만 자동')}</b>
+            <span>{tr('✓ 자동 배포가 올린 버전 · 허용 시간 안 · 바로 직전 버전으로만')}</span>
+            <span>{tr('✓ 차이가 이미지 태그·환경 변수·복제본 수·자원 한도·상태 검사 설정뿐')}</span>
+            <span>{tr('✓ \'데이터 이전 있음\' 표시 없음 · 데이터 저장소·망·비밀값·lifecycle 변경 없음')}</span>
+            <span>{tr('✓ 장애 신호가 배포 전에는 없었음 · 24시간 안에 자동 되돌림 없음')}</span>
+            <span className="muted">{tr('되돌리면 자동 배포도 함께 멈춥니다. 다시 켜는 것은 사람이 합니다.')}</span>
           </div>
         </section>
       </div>
       <section className="card">
         <div className="row between">
-          <h2>행동 지침 (AI에게 넘김)</h2>
+          <h2>{tr('행동 지침 (AI에게 넘김)')}</h2>
           <Link to={`/incidents/guide?scope=app&app=${encodeURIComponent(a.app)}`} className="small">
-            편집 ›
-          </Link>
+            {tr('편집 ›')}</Link>
         </div>
         <div className="kv2" style={{ gridTemplateColumns: '150px minmax(0,1fr)', fontSize: 12 }}>
-          <span className="muted">이 앱 지침</span>
-          {c.guides ? <span>{c.guides.app ? `v${c.guides.app.version} · ${c.guides.app.summary}` : '없음'}</span> : <span className="muted">웹 기능 준비 중</span>}
-          <span className="muted">함께 들어가는 지침</span>
+          <span className="muted">{tr('이 앱 지침')}</span>
+          {c.guides ? <span>{c.guides.app ? `v${c.guides.app.version} · ${c.guides.app.summary}` : tr('없음')}</span> : <span className="muted">{tr('웹 기능 준비 중')}</span>}
+          <span className="muted">{tr('함께 들어가는 지침')}</span>
           {c.guides ? (
             <span>
-              {[c.guides.cluster && `클러스터 v${c.guides.cluster.version}`, c.guides.tenant && `작업 공간 ${a.tenant} v${c.guides.tenant.version}`].filter(Boolean).join(' · ') || '없음'}
+              {[c.guides.cluster && tr('클러스터 v{version}', { version: c.guides.cluster.version }), c.guides.tenant && tr('테넌트 {tenant} v{version}', { tenant: a.tenant, version: c.guides.tenant.version })].filter(Boolean).join(' · ') || tr('없음')}
             </span>
           ) : (
-            <span className="muted">웹 기능 준비 중</span>
+            <span className="muted">{tr('웹 기능 준비 중')}</span>
           )}
-          <span className="muted">넘길 곳</span>
-          <span>장애 진단 · 코디네이터 (영향 평가에는 '제안하지 말 것'·'중요도'만)</span>
-          <span className="muted">바깥 도구 (MCP)</span>
+          <span className="muted">{tr('넘길 곳')}</span>
+          <span>{tr('장애 진단 · 코디네이터 (영향 평가에는 \'제안하지 말 것\'·\'중요도\'만)')}</span>
+          <span className="muted">{tr('바깥 도구 (MCP)')}</span>
           <span>
-            <Link to="/system/ai/mcp">MCP 연동</Link>에서 정합니다
-          </span>
+            <Link to="/system/ai/mcp">{tr('MCP 연동')}</Link>{tr('에서 정합니다')}</span>
         </div>
       </section>
       <section className="card">
-        <h2>이 앱에서 쓸 임시 조치</h2>
-        <span className="muted small">클러스터가 허용한 조치만 보입니다. '보통'은 이 앱에서도 자동으로 바꿀 수 없습니다.</span>
+        <h2>{tr('이 앱에서 쓸 임시 조치')}</h2>
+        <span className="muted small">{tr('클러스터가 허용한 조치만 보입니다. \'보통\'은 이 앱에서도 자동으로 바꿀 수 없습니다.')}</span>
         <div className="gtbl">
           <div className="gr th aacts">
-            <span>임시 조치</span>
-            <span>규칙 하한</span>
-            <span>이 앱에서</span>
+            <span>{tr('임시 조치')}</span>
+            <span>{tr('규칙 하한')}</span>
+            <span>{tr('이 앱에서')}</span>
           </div>
           {c.available.map((x) => (
             <div key={x.id} className="gr aacts">
@@ -253,11 +243,10 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
               {x.auto === 'allow' ? (
                 <label className="check" title={title}>
                   <input type="checkbox" checked={!!d.actions[x.id]} disabled={!canWrite} onChange={(e) => setD((o) => ({ ...o, actions: { ...o.actions, [x.id]: e.target.checked } }))} />
-                  자동 실행 허용
-                  {x.id === 'cd-rollback' && <span className="muted small"> · 위 되돌리기 조건을 모두 채울 때만</span>}
+                  {tr('자동 실행 허용')}{x.id === 'cd-rollback' && <span className="muted small"> {' '}{tr('· 위 되돌리기 조건을 모두 채울 때만')}</span>}
                 </label>
               ) : (
-                <span className="muted small">{x.auto === 'approval' ? '승인 요청만' : '사람만'}</span>
+                <span className="muted small">{x.auto === 'approval' ? tr('승인 요청만') : tr('사람만')}</span>
               )}
             </div>
           ))}
@@ -267,16 +256,15 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
       <Recent a={a} />
       {review && (
         <Dialog
-          title={`${a.app} 장애 대응 변경`}
+          title={tr('{app} 장애 대응 변경', { app: a.app })}
           width={560}
           onClose={() => setReview(false)}
           footer={
             <>
               <button type="button" className="btn" onClick={() => setReview(false)}>
-                취소
-              </button>
+                {tr('취소')}</button>
               <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>
-                {busy ? '저장 중…' : '저장'}
+                {busy ? tr('저장 중…') : tr('저장')}
               </button>
             </>
           }
@@ -289,7 +277,7 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
               </span>
             ))}
           </pre>
-          {error !== undefined && <ErrorBand error={error} what="저장하지 못했습니다" />}
+          {error !== undefined && <ErrorBand error={error} what={tr('저장하지 못했습니다')} />}
         </Dialog>
       )}
     </>
@@ -310,7 +298,7 @@ function Versions({ a, canWrite, base }: { a: AppView; canWrite: boolean; base: 
       setAsk(undefined);
       q.refresh();
     } catch (e) {
-      if (!migration) toast(`표시를 풀지 못했습니다: ${errorText(e).message}`);
+      if (!migration) toast(tr('표시를 풀지 못했습니다: {message}', { message: errorText(e).message }));
       setError(e);
     } finally {
       setBusy(false);
@@ -319,32 +307,31 @@ function Versions({ a, canWrite, base }: { a: AppView; canWrite: boolean; base: 
   return (
     <section className="card">
       <div className="row between">
-        <h2>버전별 데이터 이전 표시</h2>
+        <h2>{tr('버전별 데이터 이전 표시')}</h2>
         <Link to={`${base}/revisions`} className="small">
-          버전 기록 전체
-        </Link>
+          {tr('버전 기록 전체')}</Link>
       </div>
-      <span className="muted small">데이터 형식을 바꾼 버전에 표시하면, 그 버전에서 이전 버전으로의 자동 되돌리기는 하지 않습니다. 데이터 저장소·망·비밀값 변경은 자동으로 표시됩니다.</span>
-      <Load q={q} rows={3} what="버전을 불러오지 못했습니다">
+      <span className="muted small">{tr('데이터 형식을 바꾼 버전에 표시하면, 그 버전에서 이전 버전으로의 자동 되돌리기는 하지 않습니다. 데이터 저장소·망·비밀값 변경은 자동으로 표시됩니다.')}</span>
+      <Load q={q} rows={3} what={tr('버전을 불러오지 못했습니다')}>
         {(d) => (
           <div className="gtbl">
             <div className="gr th vers">
-              <span>버전</span>
-              <span>바뀐 것</span>
-              <span>올린 주체</span>
-              <span>완료</span>
-              <span>데이터 이전 있음</span>
+              <span>{tr('버전')}</span>
+              <span>{tr('바뀐 것')}</span>
+              <span>{tr('올린 주체')}</span>
+              <span>{tr('완료')}</span>
+              <span>{tr('데이터 이전 있음')}</span>
             </div>
-            {!d.items.length && <div className="gr muted">아직 버전이 없습니다.</div>}
+            {!d.items.length && <div className="gr muted">{tr('아직 버전이 없습니다.')}</div>}
             {d.items.map((v, i) => (
               <div key={v.version} className="gr vers">
                 <span className="mono">v{v.version}</span>
                 <span className="el">{v.summary}</span>
                 <span>{v.by}</span>
                 <span className="muted">{shortWhen(v.at)}</span>
-                <label className="check" title={v.auto ? `${v.auto}이라 자동으로 표시됐습니다` : canWrite ? undefined : NEED}>
+                <label className="check" title={v.auto ? tr('{auto}이라 자동으로 표시됐습니다', { auto: v.auto }) : canWrite ? undefined : NEED}>
                   <input type="checkbox" checked={v.migration} disabled={!canWrite || !!v.auto || busy} onChange={(e) => (e.target.checked ? (setError(undefined), setAsk(v)) : void set(v, false))} />
-                  <span className="muted small">{v.auto ? `${v.auto} · 자동 대상 아님` : i === 0 && v.cd && !v.migration ? '조건 충족 시 자동 되돌리기 대상' : ''}</span>
+                  <span className="muted small">{v.auto ? tr('{auto} · 자동 대상 아님', { auto: v.auto }) : i === 0 && v.cd && !v.migration ? tr('조건 충족 시 자동 되돌리기 대상') : ''}</span>
                 </label>
               </div>
             ))}
@@ -354,23 +341,20 @@ function Versions({ a, canWrite, base }: { a: AppView; canWrite: boolean; base: 
       {ask && (
         <Dialog
           width={420}
-          title={`v${ask.version}에 데이터 이전 표시를 할까요?`}
+          title={tr('v{version}에 데이터 이전 표시를 할까요?', { version: ask.version })}
           onClose={() => setAsk(undefined)}
           footer={
             <>
               <button type="button" className="btn" onClick={() => setAsk(undefined)}>
-                취소
-              </button>
+                {tr('취소')}</button>
               <button type="button" className="btn primary" disabled={busy} onClick={() => void set(ask, true)}>
-                표시
-              </button>
+                {tr('표시')}</button>
             </>
           }
         >
           <p style={{ margin: 0 }}>
-            v{ask.version}에서 v{ask.version - 1}로의 자동 되돌리기가 막히고, 되돌리기는 승인 요청으로 바뀝니다.
-          </p>
-          {error !== undefined && <ErrorBand error={error} what="표시하지 못했습니다" />}
+            v{ask.version}{tr('에서 v')}{ask.version - 1}{tr('로의 자동 되돌리기가 막히고, 되돌리기는 승인 요청으로 바뀝니다.')}</p>
+          {error !== undefined && <ErrorBand error={error} what={tr('표시하지 못했습니다')} />}
         </Dialog>
       )}
     </section>
@@ -382,23 +366,22 @@ function Recent({ a }: { a: AppView }) {
   return (
     <section className="card">
       <div className="row between">
-        <h2>이 앱의 최근 사건</h2>
+        <h2>{tr('이 앱의 최근 사건')}</h2>
         <Link to="/incidents" className="small">
-          모든 사건
-        </Link>
+          {tr('모든 사건')}</Link>
       </div>
-      <Load q={q} rows={2} what="사건을 불러오지 못했습니다">
+      <Load q={q} rows={2} what={tr('사건을 불러오지 못했습니다')}>
         {(d) => (
           <div className="gtbl">
             <div className="gr th ainc">
-              <span>사건</span>
-              <span>신호</span>
-              <span>임시 조치</span>
-              <span>영향</span>
-              <span>결정</span>
-              <span>시각</span>
+              <span>{tr('사건')}</span>
+              <span>{tr('신호')}</span>
+              <span>{tr('임시 조치')}</span>
+              <span>{tr('영향')}</span>
+              <span>{tr('결정')}</span>
+              <span>{tr('시각')}</span>
             </div>
-            {!d.items.length && <div className="gr muted">이 앱에서 감지한 사건이 없습니다.</div>}
+            {!d.items.length && <div className="gr muted">{tr('이 앱에서 감지한 사건이 없습니다.')}</div>}
             {d.items.map((r) => (
               <div key={r.id} className="gr ainc">
                 <Link to={`/incidents/${encodeURIComponent(r.id)}`} className="mono">
@@ -418,7 +401,7 @@ function Recent({ a }: { a: AppView }) {
   );
 }
 
-/** 휴대폰 앱 장애 대응 탭 (UI-M9 ④): 보기만. 바꾸기는 넓은 화면에서 (작업 공간 관리자) */
+/** 휴대폰 앱 장애 대응 탭 (UI-M9 ④): 보기만. 바꾸기는 넓은 화면에서 (테넌트 관리자) */
 function MAppIncident({ a, c }: { a: AppView; c: AppIncidentConf }) {
   const [view, setView] = useState<'actions' | 'versions'>();
   const marks = usePoll((s) => (view === 'versions' ? appVersionMarks(a.tenant, a.app, s) : Promise.resolve(undefined)), [a.tenant, a.app, view]);
@@ -426,15 +409,15 @@ function MAppIncident({ a, c }: { a: AppView; c: AppIncidentConf }) {
   const capped = rank[c.clusterLevel] < rank[c.level];
   const cd = c.cdRollback;
   const guide = c.guides?.app;
-  const here = (x: MitigationAction) => (x.auto === 'allow' ? (c.actions[x.id] ? '자동 실행 허용' : '승인 요청 (자동 허용 안 함)') : x.auto === 'approval' ? '승인 요청만' : '사람만');
+  const here = (x: MitigationAction) => (x.auto === 'allow' ? (c.actions[x.id] ? tr('자동 실행 허용') : tr('승인 요청 (자동 허용 안 함)')) : x.auto === 'approval' ? tr('승인 요청만') : tr('사람만'));
   return (
     <>
       <div className="mc">
         <div className="hd">
-          <b>이 앱의 장애 자동 대응</b>
-          <span className="ro">보기만</span>
+          <b>{tr('이 앱의 장애 자동 대응')}</b>
+          <span className="ro">{tr('보기만')}</span>
         </div>
-        <div className="mseg ro-seg" role="radiogroup" aria-label="이 앱의 장애 자동 대응" aria-readonly>
+        <div className="mseg ro-seg" role="radiogroup" aria-label={tr('이 앱의 장애 자동 대응')} aria-readonly>
           {(['off', 'suggest', 'auto-low'] as Level[]).map((l) => (
             <span key={l} role="radio" aria-checked={c.level === l} className={c.level === l ? 'on' : ''}>
               {LEVEL_NAME[l]}
@@ -443,84 +426,83 @@ function MAppIncident({ a, c }: { a: AppView; c: AppIncidentConf }) {
         </div>
         {capped && (
           <div className="bn info" style={{ fontSize: 12 }}>
-            클러스터 정책이 ‘{LEVEL_NAME[c.clusterLevel]}’{c.clusterLevel === 'off' ? '이라 지금은 이 앱도 아무것도 하지 않습니다' : '이라 지금은 이 앱도 승인 요청만 만듭니다'}
+            {tr('클러스터 정책이 ‘')}{LEVEL_NAME[c.clusterLevel]}’{c.clusterLevel === 'off' ? tr('이라 지금은 이 앱도 아무것도 하지 않습니다') : tr('이라 지금은 이 앱도 승인 요청만 만듭니다')}
           </div>
         )}
         <dl className="mkv">
-          <dt>횟수 한도</dt>
-          <dd>시간당 {c.ratePerHour}회</dd>
+          <dt>{tr('횟수 한도')}</dt>
+          <dd>{tr('시간당')}{' '}{c.ratePerHour}{tr('회')}</dd>
           {c.quiet.length > 0 && (
             <>
-              <dt>막는 시간</dt>
+              <dt>{tr('막는 시간')}</dt>
               <dd>{c.quiet.map(quietText).join(', ')}</dd>
             </>
           )}
-          <dt>승인 받는 사람</dt>
+          <dt>{tr('승인 받는 사람')}</dt>
           <dd>{c.approvers ?? '—'}</dd>
-          <dt>판단 방식</dt>
-          <dd>{!c.decide ? '클러스터 기본' : typeof c.decide === 'string' ? c.decide : decideChain(c.decide)}</dd>
+          <dt>{tr('판단 방식')}</dt>
+          <dd>{!c.decide ? tr('클러스터 기본') : typeof c.decide === 'string' ? c.decide : decideChain(c.decide)}</dd>
         </dl>
       </div>
       <div className="mc">
         <div className="hd">
-          <b>자동 배포 후 되돌리기</b>
-          {cd.enabled ? <Badge tone={cd.alwaysApprove ? 'wa' : 'ok'}>{cd.alwaysApprove ? '항상 승인' : '자동 허용'} · {cd.windowMinutes}분</Badge> : <Badge tone="un">끔</Badge>}
+          <b>{tr('자동 배포 후 되돌리기')}</b>
+          {cd.enabled ? <Badge tone={cd.alwaysApprove ? 'wa' : 'ok'}>{cd.alwaysApprove ? tr('항상 승인') : tr('자동 허용')} · {cd.windowMinutes}{tr('분')}</Badge> : <Badge tone="un">{tr('끔')}</Badge>}
         </div>
-        <div className="ln">자동 배포가 올린 새 버전이 바로 장애를 내면 직전 버전으로 자동 되돌리기 · 되돌리면 자동 배포도 멈춤</div>
+        <div className="ln">{tr('자동 배포가 올린 새 버전이 바로 장애를 내면 직전 버전으로 자동 되돌리기 · 되돌리면 자동 배포도 멈춤')}</div>
       </div>
       <div className="li">
         <Link to={`/incidents/guide?scope=app&app=${encodeURIComponent(a.app)}`}>
-          행동 지침<span className="r">{guide ? `v${guide.version} ›` : c.guides ? '없음 ›' : '›'}</span>
+          {tr('행동 지침')}<span className="r">{guide ? `v${guide.version} ›` : c.guides ? tr('없음 ›') : '›'}</span>
         </Link>
         <button type="button" onClick={() => setView('actions')}>
-          쓸 임시 조치<span className="r">{c.available.length}개 ›</span>
+          {tr('쓸 임시 조치')}<span className="r">{c.available.length}{tr('개 ›')}</span>
         </button>
         <button type="button" onClick={() => setView('versions')}>
-          버전별 데이터 이전 표시<span className="r">›</span>
+          {tr('버전별 데이터 이전 표시')}<span className="r">›</span>
         </button>
       </div>
       <span className="muted small" style={{ textAlign: 'center' }}>
-        바꾸기는 넓은 화면에서 (작업 공간 관리자)
-      </span>
+        {tr('바꾸기는 넓은 화면에서 (테넌트 관리자)')}</span>
       {view === 'actions' && (
-        <Drawer title="쓸 임시 조치" onClose={() => setView(undefined)}>
-          <span className="muted small">클러스터가 허용한 조치만 보입니다. ‘보통’은 이 앱에서도 자동으로 바꿀 수 없습니다.</span>
+        <Drawer title={tr('쓸 임시 조치')} onClose={() => setView(undefined)}>
+          <span className="muted small">{tr('클러스터가 허용한 조치만 보입니다. ‘보통’은 이 앱에서도 자동으로 바꿀 수 없습니다.')}</span>
           {c.available.map((x) => (
             <div key={x.id} className="mc">
               <div className="hd">
                 <b>{x.label.replace(/ \(조건 모두 충족 시\)$/, '')}</b>
               </div>
               <div className="ln">
-                규칙 하한 <Badge tone={IMPACT_TONE[x.floor]}>{IMPACT_NAME[x.floor]}</Badge>
+                {tr('규칙 하한')}{' '}<Badge tone={IMPACT_TONE[x.floor]}>{IMPACT_NAME[x.floor]}</Badge>
               </div>
-              <div className="ln muted">이 앱에서: {here(x)}</div>
+              <div className="ln muted">{tr('이 앱에서:')}{' '}{here(x)}</div>
             </div>
           ))}
-          {!c.available.length && <span className="muted small">클러스터가 허용한 앱 임시 조치가 없습니다.</span>}
+          {!c.available.length && <span className="muted small">{tr('클러스터가 허용한 앱 임시 조치가 없습니다.')}</span>}
         </Drawer>
       )}
       {view === 'versions' && (
-        <Drawer title="버전별 데이터 이전 표시" onClose={() => setView(undefined)}>
-          <span className="muted small">데이터 형식을 바꾼 버전에서 이전 버전으로는 자동으로 되돌리지 않습니다.</span>
-          <Load q={marks} what="버전을 불러오지 못했습니다">
+        <Drawer title={tr('버전별 데이터 이전 표시')} onClose={() => setView(undefined)}>
+          <span className="muted small">{tr('데이터 형식을 바꾼 버전에서 이전 버전으로는 자동으로 되돌리지 않습니다.')}</span>
+          <Load q={marks} what={tr('버전을 불러오지 못했습니다')}>
             {(d) =>
               d?.items.length ? (
                 <>
                   {d.items.map((v) => (
                     <div key={v.version} className="mc">
                       <div className="hd">
-                        <b>버전 {v.version}</b>
-                        {v.migration ? <Badge tone="wa">데이터 이전 있음{v.auto ? ' · 자동' : ''}</Badge> : <Badge tone="un">없음</Badge>}
+                        <b>{tr('버전')}{' '}{v.version}</b>
+                        {v.migration ? <Badge tone="wa">{tr('데이터 이전 있음')}{v.auto ? tr(' · 자동') : ''}</Badge> : <Badge tone="un">{tr('없음')}</Badge>}
                       </div>
                       <div className="ln">{v.summary}</div>
                       <div className="ln muted" style={{ fontSize: 12 }}>
-                        {shortWhen(v.at)} · {v.cd ? '⟳ 자동 배포' : v.by}
+                        {shortWhen(v.at)} · {v.cd ? tr('⟳ 자동 배포') : v.by}
                       </div>
                     </div>
                   ))}
                 </>
               ) : (
-                <span className="muted small">표시할 버전이 없습니다.</span>
+                <span className="muted small">{tr('표시할 버전이 없습니다.')}</span>
               )
             }
           </Load>

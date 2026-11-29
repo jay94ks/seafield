@@ -63,7 +63,7 @@ func standaloneLogsFixture(t *testing.T, lifetime, raw string) (*backupCoreFixtu
 
 func TestLogKeepsServiceOverAppFromCurrentDocument(t *testing.T) {
 	doc := func(app, service string) string {
-		return fmt.Sprintf("services:\n  debug:\n    image: docker.io/library/php@sha256:%s\n    cpus: '0.1'\n    mem_limit: 16m\n    networks: {lan: {ipv4_address: 10.80.1.40, aliases: [debug]}}\n    dns: [10.80.1.1]\n    x-sfc: {node: node-a%s}\nnetworks:\n  lan: {external: true, name: services}\n%s", string(bytes.Repeat([]byte{'a'}, 64)), service, app)
+		return fmt.Sprintf("services:\n  debug:\n    image: docker.io/library/php@sha256:%s\n    cpus: '0.1'\n    mem_limit: 16m\n    networks: {lan: {ipv4_address: 10.80.1.40, aliases: [debug]}}\n    x-sfc: {node: node-a%s}\nnetworks:\n  lan: {external: true, name: services}\n%s", string(bytes.Repeat([]byte{'a'}, 64)), service, app)
 	}
 	for _, c := range []struct{ app, service, want string }{
 		{"", "", ""},

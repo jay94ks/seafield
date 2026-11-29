@@ -120,7 +120,7 @@ export function OpsChangesPage() {
               emptyTitle="보낸 요청이 없습니다"
               columns={[
                 { key: 'id', header: '요청', value: (r) => r.id, render: (r) => <code title={r.id}>{shortId(r.id)}</code>, m: 'title' },
-                { key: 't', header: '작업 공간', value: (r) => r.tenant ?? '', render: (r) => r.tenant ?? '—' },
+                { key: 't', header: '테넌트', value: (r) => r.tenant ?? '', render: (r) => r.tenant ?? '—' },
                 { key: 'n', header: '변경', value: (r) => r.ops.length, render: (r) => `${r.ops.length}개` },
                 { key: 'at', header: '제출', value: (r) => r.submittedAt, render: (r) => fmtTime(r.submittedAt) },
                 {
@@ -143,7 +143,7 @@ export function OpsChangesPage() {
         <Card title={`${shortId(cur.id)} · 변경별 결과`}>
           <span className="small muted">
             요청 <span className="mono">{cur.id}</span>
-            {cur.tenant ? ` · 작업 공간 ${cur.tenant}` : ''} · 변경 {cur.ops.length}개
+            {cur.tenant ? ` · 테넌트 ${cur.tenant}` : ''} · 변경 {cur.ops.length}개
           </span>
           <div style={{ overflowX: 'auto' }}>
             <table className="tbl">

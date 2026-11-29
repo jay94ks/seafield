@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -78,12 +76,8 @@ func (r *Runtime) registryMaintenanceWork(ctx context.Context, id string, images
 }
 func (r *Runtime) registryMaintenanceReport(ctx context.Context, work control.RegistryMaintenanceWork, action string, result *control.RegistryMaintenanceResult) error {
 	report := control.RegistryMaintenanceReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Operation: work.Operation, Action: action, Expected: work.Revision, RootRevision: work.RootRevision, Epoch: work.Epoch, At: uint64(time.Now().Unix()), Result: result}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.RegistryMaintenanceReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "registry-maintenance-report", raw)
-	if err == nil && (reply.Committed == nil || reply.Committed.Result.Code != state.Applied) {
-		return errTunnelProgress
-	}
+	report.Signature = r.sign(control.RegistryMaintenanceReportBytes(report))
+	_, err := r.report(ctx, "registry-maintenance-report", report, errTunnelProgress)
 	return err
 }
 func sameMaintenanceRun(a, b control.RegistryRunRef) bool {
@@ -96,10 +90,10 @@ func sameMaintenanceRun(a, b control.RegistryRunRef) bool {
 	return string(x) == string(y)
 }
 func (r *Runtime) maintenanceStore(run control.RegistryRunRef) (*registry.Store, error) {
-	r.registryMu.Lock()
-	defer r.registryMu.Unlock()
-	row, ok := r.registryRecords[run.Spec.Key()]
-	live := r.registrySessions[run.Spec.Key()]
+	r.registry.mu.Lock()
+	defer r.registry.mu.Unlock()
+	row, ok := r.registry.records[run.Spec.Key()]
+	live := r.registry.sessions[run.Spec.Key()]
 	if !ok || row.Run == nil || !sameMaintenanceRun(*row.Run, run) || row.IOClosed || row.PinReturned {
 		return nil, registry.ErrUnavailable
 	}
@@ -136,7 +130,7 @@ func (r *Runtime) maintenanceStore(run control.RegistryRunRef) (*registry.Store,
 	}
 	if live == nil {
 		live = &registrySession{}
-		r.registrySessions[run.Spec.Key()] = live
+		r.registry.sessions[run.Spec.Key()] = live
 	}
 	if live.directory != nil {
 		_ = live.directory.Close()
@@ -147,9 +141,9 @@ func (r *Runtime) maintenanceStore(run control.RegistryRunRef) (*registry.Store,
 }
 
 func (r *Runtime) reopenMaintenanceStore(ctx context.Context, run control.RegistryRunRef) {
-	r.registryMu.Lock()
-	defer r.registryMu.Unlock()
-	row, ok := r.registryRecords[run.Spec.Key()]
+	r.registry.mu.Lock()
+	defer r.registry.mu.Unlock()
+	row, ok := r.registry.records[run.Spec.Key()]
 	if !ok || row.Run == nil || !sameMaintenanceRun(*row.Run, run) || row.IOClosed {
 		return
 	}
@@ -174,7 +168,7 @@ func (r *Runtime) finishRegistryMaintenance(ctx context.Context, work control.Re
 
 func (r *Runtime) runRegistryMaintenance(id string) {
 	defer r.wg.Done()
-	defer func() { r.mu.Lock(); r.registryMaintenanceBusy = false; r.mu.Unlock() }()
+	defer func() { r.mu.Lock(); r.registry.maintenanceBusy = false; r.mu.Unlock() }()
 	ctx := r.ctx
 	work, err := r.registryMaintenanceWork(ctx, id, nil)
 	if err != nil {
@@ -353,15 +347,15 @@ func (r *Runtime) advanceRegistryMaintenance(ctx context.Context) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.registryMaintenanceBusy {
+	if r.registry.maintenanceBusy {
 		return
 	}
 	for n := 0; n < len(jobs.Records); n++ {
-		index := (r.registryMaintenanceCursor + n) % len(jobs.Records)
+		index := (r.registry.maintenanceCursor + n) % len(jobs.Records)
 		row := jobs.Records[index]
 		if row.Change.OwnerKey() == r.Identity.Public && row.Pending() && row.State != "unknown" {
-			r.registryMaintenanceCursor = (index + 1) % len(jobs.Records)
-			r.registryMaintenanceBusy = true
+			r.registry.maintenanceCursor = (index + 1) % len(jobs.Records)
+			r.registry.maintenanceBusy = true
 			r.wg.Add(1)
 			go r.runRegistryMaintenance(row.Change.Operation)
 			return

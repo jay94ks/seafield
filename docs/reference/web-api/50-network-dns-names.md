@@ -1,6 +1,6 @@
 # 네트워크 DNS 이름
 
-네트워크 화면의 "DNS 이름" 탭이다. 이 네트워크의 관리 DNS가 답하는 이름과, 서버마다 지금 정책이 반영됐는지를 보여 준다. 작업 공간을 읽을 수 있는 사용자면 볼 수 있다. 코드는 [network_dns_names.go](../../../internal/web/server/network_dns_names.go)에 있다.
+네트워크 화면의 "DNS 이름" 탭이다. 이 네트워크의 관리 DNS가 답하는 이름과, 노드마다 지금 정책이 반영됐는지를 보여 준다. 테넌트를 읽을 수 있는 사용자면 볼 수 있다. 코드는 [network_dns_names.go](../../../internal/web/server/network_dns_names.go)에 있다.
 
 이름은 sfcd가 정한다. 관리 DNS 정책(`POST /t/{t}/networks/{name}/dns`)이 켜진 네트워크에서, 그 네트워크에 붙은 앱 서비스마다 이름이 생긴다.
 - 기본 이름: `<서비스>.<앱>.<zone>`
@@ -30,14 +30,14 @@
 | `names[].family`, `address` | 이름이 돌려주는 예약 주소와 그 종류(`ipv4`·`ipv6`, 주소로 정함). 예약을 찾지 못하면 둘 다 빈 문자열 |
 | `records[]` | 직접 더한 레코드. `type`·`value`는 아래 표, `ttl`은 레코드에 정한 TTL(없으면 망의 TTL) |
 | `records[].served` | 지금 답하는지. 같은 이름을 앱 서비스가 가지면 `false`이고, 그동안은 앱 서비스의 주소로 답한다 |
-| `servers[]` | 네트워크 멤버 서버마다 DNS 반영 상태. [자원](../web-api.md)의 네트워크 행과 같은 값이다 |
-| `servers[].state` | sfcd가 그 서버에서 읽은 상태: `ready`, `not-ready`, `unreachable`, `unknown` |
-| `servers[].ready` | 지금 정책 revision을 그 서버가 반영했는지. 아직 모르면 없다 |
-| `servers[].resolvers` | 그 서버의 DNS가 실제로 듣는 주소 |
+| `servers[]` | 네트워크 멤버 노드마다 DNS 반영 상태. [자원](../web-api.md)의 네트워크 행과 같은 값이다 |
+| `servers[].state` | sfcd가 그 노드에서 읽은 상태: `ready`, `not-ready`, `unreachable`, `unknown` |
+| `servers[].ready` | 지금 정책 revision을 그 노드가 반영했는지. 아직 모르면 없다 |
+| `servers[].resolvers` | 그 노드의 DNS가 실제로 듣는 주소 |
 
-이름 목록은 클러스터에 확정된 작업과 주소 예약으로 만든다. 각 서버의 DNS가 그 이름을 실제로 답하는지는 `servers[].ready`로 본다. 없는 네트워크는 `404`다.
+이름 목록은 클러스터에 확정된 작업과 주소 예약으로 만든다. 각 노드의 DNS가 그 이름을 실제로 답하는지는 `servers[].ready`로 본다. 없는 네트워크는 `404`다.
 
-`/resources`의 네트워크 멤버 행에도 이제 서버마다 `dns`(state·ready·resolvers)가 붙는다.
+`/resources`의 네트워크 멤버 행에도 이제 노드마다 `dns`(state·ready·resolvers)가 붙는다.
 
 ## `PATCH /t/{t}/networks/{name}/dns/records`
 

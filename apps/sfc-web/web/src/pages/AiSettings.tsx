@@ -721,7 +721,7 @@ function DataCard({ draft, setDraft }: { draft: Draft; setDraft: (d: Draft) => v
         비밀값 보관함 값은 보내지 않음 (끌 수 없음)
       </label>
       <dl className="kv2" style={{ gridTemplateColumns: '200px minmax(0, 1fr)' }}>
-        <dt>외부 AI로 보내지 않는 작업 공간</dt>
+        <dt>외부 AI로 보내지 않는 테넌트</dt>
         <dd>
           {data ? (
             <>
@@ -785,7 +785,7 @@ function ExcludeDialog({ value, onClose, onSave }: { value: string[]; onClose: (
   const [sel, setSel] = useState(new Set(value));
   return (
     <Dialog
-      title="외부 AI 제외 작업 공간"
+      title="외부 AI 제외 테넌트"
       width={420}
       onClose={onClose}
       footer={
@@ -820,7 +820,7 @@ function ExcludeDialog({ value, onClose, onSave }: { value: string[]; onClose: (
           </div>
         )}
       </Load>
-      <span className="muted small">제외한 작업 공간의 화면에서는 코디네이터가 맥락을 받지 않고 장애 진단도 하지 않습니다. 아래 ‘변경 저장’을 눌러야 반영됩니다.</span>
+      <span className="muted small">제외한 테넌트의 화면에서는 코디네이터가 맥락을 받지 않고 장애 진단도 하지 않습니다. 아래 ‘변경 저장’을 눌러야 반영됩니다.</span>
     </Dialog>
   );
 }

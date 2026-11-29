@@ -95,7 +95,7 @@ func verifyAutomaticRestoreBoundary(t *testing.T, ctx context.Context, a *Runtim
 			case <-ctx.Done():
 				if *owner != nil {
 					(*owner).mu.RLock()
-					e := (*owner).volumeBackupError
+					e := (*owner).volume.backupError
 					(*owner).mu.RUnlock()
 					t.Log("restore controller error", e)
 				}
@@ -148,7 +148,7 @@ func verifyAutomaticRestoreBoundary(t *testing.T, ctx context.Context, a *Runtim
 	if _, ok := registry().Native("tenant", "app", "restored"); ok {
 		t.Fatal("staging visible before completion")
 	}
-	artifact, e := (*owner).backupArtifacts.journal.Read(restoreArtifactKey(original.Binding))
+	artifact, e := (*owner).volume.backups.journal.Read(restoreArtifactKey(original.Binding))
 	if e != nil || artifact.Consumers[restoreArtifactConsumer(original.Binding)].Token == 0 {
 		t.Fatal("source artifact A3 reference absent before interruption", e)
 	}
@@ -188,7 +188,7 @@ func verifyAutomaticRestoreBoundary(t *testing.T, ctx context.Context, a *Runtim
 	if completed.Report == nil || completed.Report.Target == nil || completed.Report.Target.Owner.Native != targets[0].Name || completed.Binding.Digest() != original.Binding.Digest() {
 		t.Fatal("changed original restored target/binding")
 	}
-	local, e := (*owner).volumeRestores.Read(restoreJobKey(original.Binding))
+	local, e := (*owner).volume.restores.Read(restoreJobKey(original.Binding))
 	if e != nil || local.State.Pending != nil || local.State.LastID != 1 || !local.State.Applied.Present {
 		t.Fatal("recovery allocated a new copy operation", e)
 	}
@@ -205,7 +205,7 @@ func verifyAutomaticRestoreBoundary(t *testing.T, ctx context.Context, a *Runtim
 	if stat.Uid != source.Spec.UID || stat.Gid != source.Spec.GID {
 		t.Fatal("actual restored UID/GID")
 	}
-	artifact, e = (*owner).backupArtifacts.journal.Read(restoreArtifactKey(original.Binding))
+	artifact, e = (*owner).volume.backups.journal.Read(restoreArtifactKey(original.Binding))
 	if e != nil || len(artifact.Consumers) != 0 {
 		t.Fatal("original artifact reference not returned", e)
 	}
@@ -244,7 +244,7 @@ func verifyAutomaticRestoreBoundary(t *testing.T, ctx context.Context, a *Runtim
 	if _, ok := registry().Native("tenant", "app", "cancelled"); ok {
 		t.Fatal("cancelled target published")
 	}
-	row, e := (*owner).volumeRestores.Read(restoreJobKey(cancelled.Binding))
+	row, e := (*owner).volume.restores.Read(restoreJobKey(cancelled.Binding))
 	if e != nil || row.State.Pending != nil || row.State.LastID != 1 || row.State.Applied.Present {
 		t.Fatal("cancel reset/replaced original A2", e)
 	}
@@ -265,7 +265,7 @@ func verifyAutomaticRestoreBoundary(t *testing.T, ctx context.Context, a *Runtim
 		b, ok := registry().Backup(source.Spec.Scope, backup.Binding.ID)
 		return ok && b.Phase == "Deleted"
 	})
-	artifact, e = (*owner).backupArtifacts.journal.Read(restoreArtifactKey(original.Binding))
+	artifact, e = (*owner).volume.backups.journal.Read(restoreArtifactKey(original.Binding))
 	if e != nil || len(artifact.Consumers) != 0 {
 		t.Fatal("terminal restores retained local artifact references", e)
 	}

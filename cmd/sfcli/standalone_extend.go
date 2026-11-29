@@ -30,10 +30,10 @@ func runStandaloneExtend(ctx context.Context, o standaloneOptions, tenant string
 	if err != nil {
 		return userFailure(diagnostic, err)
 	}
-	if len(reply.Standalones) != 1 || reply.Standalones[0].Target == ([32]byte{}) {
+	if len(reply.Items) != 1 || reply.Items[0].Target == ([32]byte{}) {
 		return failure(diagnostic, errors.New("standalone management target unavailable"), 3)
 	}
-	v := reply.Standalones[0]
+	v := reply.Items[0]
 	if v.Metadata.Lifetime != "temp" || v.Metadata.Cleanup != nil || v.Metadata.Desired != "running" {
 		return failure(diagnostic, errors.New("only an active temporary standalone can be extended"), 3)
 	}

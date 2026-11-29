@@ -4,6 +4,8 @@ package workload
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -38,6 +40,41 @@ func (m *Manager) logRedactionValues(ctx context.Context, target containerops.Ta
 		}
 		total += len(value)
 		values = append(values, containerops.RedactionValue{Reference: file.Reference, Value: value})
+	}
+	if spec.SecretSocket {
+		// What the container reads over sfev.sock is masked too; without
+		// those values the logs are refused, never shown unmasked.
+		socket, err := m.socketRedactionValues(ctx, target.Instance, containerops.MaxRedactionBytes-total)
+		if err != nil {
+			destroyLogValues(values)
+			return nil, err
+		}
+		values = append(values, socket...)
+	}
+	return values, nil
+}
+
+// socketRedactionValues are task key's current sfev values, at most budget
+// bytes in all, in key order. Any failure is ErrRedaction.
+func (m *Manager) socketRedactionValues(ctx context.Context, key string, budget int) ([]containerops.RedactionValue, error) {
+	if m.driver.Sockets == nil || m.driver.Sockets.Values == nil {
+		return nil, containerops.ErrRedaction
+	}
+	socket, err := m.driver.Sockets.Values(ctx, key)
+	if err != nil {
+		return nil, containerops.ErrRedaction
+	}
+	values := make([]containerops.RedactionValue, 0, len(socket))
+	for _, name := range slices.Sorted(maps.Keys(socket)) {
+		value := socket[name]
+		if len(value) > budget {
+			for _, v := range socket {
+				clear(v)
+			}
+			return nil, containerops.ErrRedaction
+		}
+		budget -= len(value)
+		values = append(values, containerops.RedactionValue{Reference: "sfev/" + name, Value: value})
 	}
 	return values, nil
 }

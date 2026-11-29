@@ -222,7 +222,7 @@ func rootReference(ctx context.Context, c sfc.Conn, tenant string, cur *control.
 		}
 		after = p.Next
 	}
-	return nodestorage.Reference{}, bad("no storage root " + id + " for this workspace")
+	return nodestorage.Reference{}, bad("no storage root " + id + " for this tenant")
 }
 
 // PUT /t/{t}/build-policy {opId, policy:{nodes:[{node, root}], concurrency,
@@ -268,7 +268,7 @@ func (s *Server) handleSetImageBuildPolicy(w http.ResponseWriter, r *http.Reques
 			Platforms: in.Platforms, Cleanup: imagebuild.CleanupPolicy{HighWaterPercent: in.Cleanup.HighWaterPercent, UnusedDays: in.Cleanup.UnusedDays}}
 		for _, n := range in.Nodes {
 			if !safeParamRE.MatchString(n.Node) {
-				return "", nil, 0, "", invalid("nodes: server names")
+				return "", nil, 0, "", invalid("nodes: node names")
 			}
 			ref, err := rootReference(ctx, c, tenant, cur, n.Node, n.Root)
 			if err != nil {
@@ -281,7 +281,7 @@ func (s *Server) handleSetImageBuildPolicy(w http.ResponseWriter, r *http.Reques
 			return "", nil, 0, "", err
 		}
 		if sp.Validate(sess.Cluster) != nil {
-			return "", nil, 0, "", invalid("policy: at least one server; concurrency 1..32, seconds 1..86400, cpuMillis 1..256000, sizes above 0, cleanup highWaterPercent 1..100 and unusedDays above 0, a registry and platforms")
+			return "", nil, 0, "", invalid("policy: at least one node; concurrency 1..32, seconds 1..86400, cpuMillis 1..256000, sizes above 0, cleanup highWaterPercent 1..100 and unusedDays above 0, a registry and platforms")
 		}
 		var rev uint64
 		if cur != nil {

@@ -5,6 +5,7 @@ package control
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"github.com/jay94ks/seafield/internal/eventlog"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -72,47 +73,12 @@ func CommandKey(action string) string {
 	if b, ok := actionBook(action); ok {
 		return b.Key
 	}
-	switch action {
-	case "put-certificate", "delete-certificate", "disable-certificate", "add-domain", "assign-domain", "remove-domain", "approve-ingress-host", "deny-ingress-host", "revoke-ingress-host", "set-acme-responder":
-		return CertificatesKey
-	case "set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress", "ingress-block", "ingress-unblock", "ingress-block-extend", "put-cluster-app-route", "remove-cluster-app-route":
-		return IngressManagementKey
-	case ImageBuildCachePruneAction:
-		return ImageBuildKey
-	case "begin-image-build", "cancel-image-build", "delete-image-build-job":
-		return ImageBuildKey
-	case "delete-build-version":
-		return ImageBuildKey
-	case "set-image-build-policy", "delete-image-build-policy", "put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git":
-		return ImageBuildKey
-	case "delete-registry-image", "gc-registry", RegistryPruneAction:
-		return RegistryMaintenanceKey
-	case "put-external-registry", "delete-external-registry", "bind-external-registry", "unbind-external-registry":
-		return ExternalRegistriesKey
-	case "override-app", "release-app-override":
-		return AppsKey
-	case "put-registry", "start-registry", "stop-registry", "delete-registry":
-		return RegistriesKey
-	case "set-lifecycle-policy", "put-lifecycle-script", "retire-lifecycle-script", "delete-lifecycle-script":
-		return LifecycleKey
-	case "add-node-storage", "set-node-storage-policy", "set-node-archive-default", "drain-node-storage", "remove-node-storage":
-		return NodeStorageKey
-	case "vault-init", "vault-create", "vault-acl", "vault-reorder", "vault-move", "vault-approval-age", "vault-registry-shared", "vault-set-profile", "vault-prepare-write", "vault-dispatch-write", "vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-rotate-writes", "vault-revoke", "vault-retire", "vault-set-issuer", "vault-commit-approval", "vault-revoke-approval":
-		return VaultKey
-	case "standalone-extend", "standalone-stop", "standalone-start", "standalone-restart", "standalone-up", "standalone-pin", "standalone-remove", "put-app-local-services", "clear-app-local-services", "cd-approve", "cd-reject", "grant-cd-approver", "revoke-cd-approver", "restart-task", "begin-app-upload", "put-app-part", "abort-app-upload", "begin-app", "down-app", "resume-app-retirement", "resume-app-step", "rotate-app-history", "sync-app", "recover-app", "replan-app", "configure-app-cd", "pause-app-cd", "resume-app-cd", "abandon-app-sync":
-		return AppsKey
-	case "volume-file-put", "volume-file-list", "volume-file-get", "volume-file-delete", "begin-volume-move", "cancel-volume-move", "commit-volume-move", "begin-volume-create", "register-fixed-volume", "cancel-volume-create", "unregister-fixed-volume", "delete-volume", "delete-retained-volume", "create-volume", "acquire-volume", "release-volume", "set-volume-capacity", "set-volume-backup-limit", "begin-volume-backup", "cancel-volume-backup", "delete-volume-backup", "begin-volume-restore", "cancel-volume-restore", "archive-volume", "cancel-volume-archive", "unarchive-volume", "discard-volume-archive", "set-volume-archive-admin-key":
-		return VolumesKey
-	case "rotate-ledger":
+	if action == "rotate-ledger" {
 		return StorageKey
-	case "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
-		return MembersKey
-	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", "join-tun-network", "leave-tun-network", "set-network-toggle", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
-		return ResourcesKey
-	default:
-		return CatalogKey
 	}
+	return CatalogKey
 }
+
 func (p Policy) Members(s state.State) (membership.Directory, error) {
 	key, err := identity.ParseKey(p.Genesis.Key)
 	if err != nil || key != p.TrustRoot {
@@ -369,4 +335,38 @@ func (p Policy) memberCheckpoint(s state.State, d membership.Directory) (map[str
 }
 
 // membersBook is the MembersKey book (books.go).
-var membersBook = Book{Key: MembersKey, Reduce: byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceMembers})}
+var membersBook = Book{
+	Key: MembersKey,
+	Actions: []string{
+		"rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node",
+		"invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node",
+		"isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation",
+		"rotate-node-operations",
+	},
+	AdmitReport: Policy.admitMembersReport,
+	Events:      membersEvents,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceMembers}),
+}
+
+// admitMembersReport admits a node report on MembersKey before it is proposed.
+func (p Policy) admitMembersReport(s state.State, cmd state.Command) error {
+	_, err := p.memberReport(s, cmd)
+	return err
+}
+
+// membersEvents emits node-cordoned/uncordoned for a cordon change.
+func membersEvents(p Policy, e EventInput, emit eventEmitter) error {
+	if e.Origin == nil || e.Action != "cordon-node" && e.Action != "uncordon-node" {
+		return nil
+	}
+	target, err := cordonTarget(e.Action, e.Origin.Change.Payload)
+	if err != nil {
+		return ErrCatalog
+	}
+	kind := "node-cordoned"
+	if e.Action == "uncordon-node" {
+		kind = "node-uncordoned"
+	}
+	emit(kind, "node", eventlog.Target{Node: target.ID}, e.Base)
+	return nil
+}

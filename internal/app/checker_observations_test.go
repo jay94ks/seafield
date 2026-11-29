@@ -99,7 +99,7 @@ func TestCheckerRecoveryKeepsOriginalRunAndReturnsOnlyItsReadConsumers(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkerObservationSizes: map[string]int{}}
+			r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkers: checkerState{observationSizes: map[string]int{}}}
 			if err = r.saveCheckerObservation(point); err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +116,7 @@ func TestCheckerRecoveryKeepsOriginalRunAndReturnsOnlyItsReadConsumers(t *testin
 				t.Fatal(err)
 			}
 			defer r.workload.Close()
-			r.checkerObservationSizes = nil
+			r.checkers.observationSizes = nil
 			if err = r.recoverCheckerObservations(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -138,7 +138,7 @@ func TestCheckerRecoveryKeepsOriginalRunAndReturnsOnlyItsReadConsumers(t *testin
 			if err != nil || len(record.Consumers) != 1 || record.Consumers["unrelated-read"] != unrelated || driver.calls != 1 {
 				t.Fatal("recovery changed unrelated pin/native state", record.Consumers, err, driver.calls)
 			}
-			r.checkerRecovered = false
+			r.checkers.recovered = false
 			if err = r.recoverCheckerObservations(ctx); err != nil {
 				t.Fatal("settled recovery failed", err)
 			}
@@ -338,7 +338,7 @@ func TestCheckerDiagnosticSurvivesDeadlineNormalizationAndDBReopen(t *testing.T)
 	r.Identity = &identity.Identity{Public: owner}
 	r.controlPolicy = control.Policy{Cluster: cluster}
 	r.reports = db
-	r.checkerObservationSizes = map[string]int{}
+	r.checkers.observationSizes = map[string]int{}
 	if err = r.saveCheckerObservation(point); err != nil {
 		t.Fatal(err)
 	}

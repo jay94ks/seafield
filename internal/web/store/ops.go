@@ -357,3 +357,27 @@ func (s *Store) PruneOps(cutoff time.Time) (int, error) {
 	})
 	return n, err
 }
+
+// ListTenantOps returns every user's top-level ops in tenant that match,
+// newest first. It walks all ops (they are pruned by the retention), for
+// the history of one app or standalone container.
+func (s *Store) ListTenantOps(tenant string, match func(*Op) bool) ([]*Op, error) {
+	var out []*Op
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketOps).ForEach(func(_, v []byte) error {
+			var o Op
+			if err := jsonUnmarshal(v, &o); err != nil {
+				return err
+			}
+			if o.Tenant == tenant && o.Parent == "" && match(&o) {
+				out = append(out, &o)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	sortOpsNewest(out)
+	return out, nil
+}

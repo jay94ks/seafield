@@ -140,7 +140,7 @@ func (p Policy) AdmitAppPatch(s state.State, cmd state.Command, keys []string) b
 		return true
 	}
 	r, err := p.appProgress(s, cmd)
-	if err != nil || r.Action != "bind-inputs" && r.Action != "release-inputs" && r.Action != "volume-ready" {
+	if err != nil || r.Action != "bind-inputs" && r.Action != "release-inputs" && r.Action != "settle-socket" && r.Action != "volume-ready" {
 		return false
 	}
 	for _, key := range keys {
@@ -204,6 +204,47 @@ func bindingClaim(entry appEntry, ref deployment.ObjectRef) (deployment.Claim, b
 	return deployment.Claim{}, false
 }
 
+// carryingClaim is the claim of an in-place (same generation) update of
+// ref's Task that the active execution collected but whose bind-inputs has
+// not yet carried the binding to the new position. Between that collect and
+// bind-inputs the source still names the older revision, which is no longer
+// a claim; carriedBinding then moves it, or a new binding replaces it.
+func carryingClaim(entry appEntry, ref deployment.ObjectRef) (deployment.Claim, bool) {
+	e, ok := entry.Inventory.Execution()
+	if !ok {
+		return deployment.Claim{}, false
+	}
+	stage, ok := e.Stage(ref.Key)
+	if !ok || stage.Result == nil {
+		return deployment.Claim{}, false
+	}
+	for _, claim := range entry.Inventory.Claims() {
+		if claim.Step.Key == ref.Key && !claim.Removed && claim.Result == *stage.Result && claim.Result.Code == state.Applied && claim.Result.Generation == ref.Generation && claim.Result.Revision > ref.Revision {
+			return claim, true
+		}
+	}
+	return deployment.Claim{}, false
+}
+
+// carryingSource reports whether a source of entry's app still waits for
+// bind-inputs to carry it to its Task's in-place updated position.
+func (a Apps) carryingSource(entry appEntry) bool {
+	scope := entry.Inventory.Scope()
+	for _, source := range a.sources {
+		b, ok := a.binding(source.Digest)
+		if !ok || b.Needs().Use.Tenant != scope.Tenant || b.Needs().Use.App != scope.App {
+			continue
+		}
+		if _, found := bindingClaim(entry, source.Task); found {
+			continue
+		}
+		if _, carried := carryingClaim(entry, source.Task); carried {
+			return true
+		}
+	}
+	return false
+}
+
 // Structural ownership checks deliberately do not consult current activation
 // permission: revocation must not make old references or snapshots disappear.
 func (p Policy) validateAppBindingSources(a Apps) error {
@@ -229,7 +270,14 @@ func (p Policy) validateAppBindingSources(a Apps) error {
 		}
 		entry, exists := a.entries[appKey(n.Use.Tenant, n.Use.App)]
 		claim, found := bindingClaim(entry, source.Task)
-		if !exists || !found || claim.Step.Kind != "task" || claim.Step.Owner != n.Use.NodeKey || claim.Step.Node != n.Use.Node || state.Digest(claim.Command) != source.Command || claim.Command.Actor != origin.Submitter || claim.Command.Epoch != origin.Epoch {
+		carried := false
+		if !found {
+			claim, carried = carryingClaim(entry, source.Task)
+		}
+		if !exists || !found && !carried || claim.Step.Kind != "task" || claim.Step.Owner != n.Use.NodeKey || claim.Step.Node != n.Use.Node {
+			return ErrCatalog
+		}
+		if !carried && (state.Digest(claim.Command) != source.Command || claim.Command.Actor != origin.Submitter || claim.Command.Epoch != origin.Epoch) {
 			return ErrCatalog
 		}
 		var taskGoal deployment.GoalCommand
@@ -420,55 +468,92 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 		if err != nil || capacity < 1 {
 			return nil, state.Forbidden
 		}
-		if at := carriedBinding(a, source, n); at >= 0 {
-			// A same-generation update of the Task (aliases) keeps its
-			// container and so its binding: the binding follows the new
-			// object position instead of reserving a second one.
-			source.Digest = a.sources[at].Digest
+		at := carriedBinding(a, source, n)
+		if at >= 0 {
+			old, _ := a.binding(a.sources[at].Digest)
+			if !staleSocketGrants(c, vault, old, int64(r.At)) {
+				// A same-generation update of the Task (aliases) keeps its
+				// container and so its binding: the binding follows the new
+				// object position instead of reserving a second one.
+				source.Digest = a.sources[at].Digest
+				a.sources = slices.Clone(a.sources)
+				a.sources[at] = source
+				return p.appsCheckpoint(s, a)
+			}
+			// An sfev-only secret change (TaskSecretSocketRuntimeUpdate)
+			// keeps the container and renews its socket approval in place:
+			// the next socket generation's grants, the old ones retiring
+			// until the node settles them. One renewal at a time; the node
+			// asks again once the previous one settled.
+			if len(old.RetiringSocketGrants()) != 0 || n.Lifecycle != nil {
+				return nil, state.ConditionFailed
+			}
+			result, err = a.bindings.RenewSocket(a.bindings.Revision(), old, c, vault.Trees, vault.Approvals, int64(r.At))
+			if err != nil {
+				return nil, state.ConditionFailed
+			}
+			bound = result.Bindings[0]
+			source.Digest = bound.Digest()
 			a.sources = slices.Clone(a.sources)
 			a.sources[at] = source
-			return p.appsCheckpoint(s, a)
 		}
-		if _, exists := a.Binding(source.Task); !exists {
-			global, tenant := 0, 0
-			resources, _ := p.Resources(s)
-			g, _ := resources.Quotas.Limit("", n.Use.Node)
-			q, _ := resources.Quotas.Limit(n.Use.Tenant, n.Use.Node)
-			for _, old := range a.bindings.Live() {
-				if old.Needs().Use.Node == n.Use.Node {
-					global++
-					if old.Needs().Use.Tenant == n.Use.Tenant {
-						tenant++
+		if at < 0 {
+			if _, exists := a.Binding(source.Task); !exists {
+				global, tenant := 0, 0
+				resources, _ := p.Resources(s)
+				g, _ := resources.Quotas.Limit("", n.Use.Node)
+				q, _ := resources.Quotas.Limit(n.Use.Tenant, n.Use.Node)
+				for _, old := range a.bindings.Live() {
+					if old.Needs().Use.Node == n.Use.Node {
+						global++
+						if old.Needs().Use.Tenant == n.Use.Tenant {
+							tenant++
+						}
 					}
 				}
+				if global >= g.MaxConsumers || tenant >= q.MaxConsumers {
+					return nil, state.ConditionFailed
+				}
 			}
-			if global >= g.MaxConsumers || tenant >= q.MaxConsumers {
+			shares, err := p.VolumeShares(s)
+			if err != nil {
+				return nil, state.Invalid
+			}
+			result, err = a.bindings.Reserve(a.bindings.Revision(), c, vault.Trees, vault.Approvals, volumeStates(registry), []deployment.Needs{n}, int64(r.At), shares.mode)
+			if err != nil {
 				return nil, state.ConditionFailed
 			}
-		}
-		shares, err := p.VolumeShares(s)
-		if err != nil {
-			return nil, state.Invalid
-		}
-		result, err = a.bindings.Reserve(a.bindings.Revision(), c, vault.Trees, vault.Approvals, volumeStates(registry), []deployment.Needs{n}, int64(r.At), shares.mode)
-		if err != nil {
-			return nil, state.ConditionFailed
-		}
-		bound = result.Bindings[0]
-		checkers, err = p.reserveCheckerBinding(s, checkers, bound)
-		if err != nil {
-			return nil, state.ConditionFailed
-		}
-		for _, pin := range bound.Pins() {
-			old := registry.entries[pin.Key]
-			if len(result.Volumes[pin.Key].Consumers()) > len(old.State.Consumers()) && len(result.Volumes[pin.Key].Consumers()) > capacity {
+			bound = result.Bindings[0]
+			checkers, err = p.reserveCheckerBinding(s, checkers, bound)
+			if err != nil {
 				return nil, state.ConditionFailed
 			}
+			for _, pin := range bound.Pins() {
+				old := registry.entries[pin.Key]
+				if len(result.Volumes[pin.Key].Consumers()) > len(old.State.Consumers()) && len(result.Volumes[pin.Key].Consumers()) > capacity {
+					return nil, state.ConditionFailed
+				}
+			}
+			if _, exists := a.Binding(source.Task); !exists {
+				source.Digest = bound.Digest()
+				a.sources = append(slices.Clone(a.sources), source)
+				slices.SortFunc(a.sources, func(a, b AppBindingSource) int { return strings.Compare(a.Task.Key, b.Task.Key) })
+			}
 		}
-		if _, exists := a.Binding(source.Task); !exists {
-			source.Digest = bound.Digest()
-			a.sources = append(slices.Clone(a.sources), source)
-			slices.SortFunc(a.sources, func(a, b AppBindingSource) int { return strings.Compare(a.Task.Key, b.Task.Key) })
+	} else if r.Action == "settle-socket" {
+		// The node no longer serves a renewal's retiring socket grants:
+		// release them with its signed proofs. The binding keeps its
+		// digest, so its source stays as it is.
+		var found bool
+		bound, found = a.binding(r.Release.Digest)
+		if !found || bound.Needs().Use.Tenant != r.Tenant || bound.Needs().Use.App != r.App || bound.Needs().Use.NodeKey != r.Reporter || !slices.ContainsFunc(a.sources, func(source AppBindingSource) bool {
+			return source.Digest == r.Release.Digest && source.Task.Key == r.Key
+		}) {
+			return nil, state.ConditionFailed
+		}
+		result, err = a.bindings.SettleSocket(a.bindings.Revision(), bound, vault.Approvals, r.Release.Proof.Secrets)
+		if err != nil {
+			return nil, state.ConditionFailed
 		}
 	} else {
 		var found bool
@@ -548,6 +633,18 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 	return writes, state.Applied
 }
 
+// staleSocketGrants is whether b reads sfev sources whose revision moved
+// past its socket grants: the binding can be carried but its socket would
+// answer 503 until renewed.
+func staleSocketGrants(c access.Catalog, v Vault, b deployment.Binding, now int64) bool {
+	for _, g := range b.SocketGrants() {
+		if _, err := v.Approvals.ReadSet(c, v.Trees[g.Realm], g, now); errors.Is(err, secrets.ErrRevisionChanged) {
+			return true
+		}
+	}
+	return false
+}
+
 // carriedBinding is the index of the source whose binding a same-generation
 // update of source's Task keeps: same Task generation at an older revision,
 // the same inputs, and exactly the needs n. -1 when there is none.
@@ -562,9 +659,7 @@ func carriedBinding(a Apps, source AppBindingSource, n deployment.Needs) int {
 	if !ok {
 		return -1
 	}
-	left, lerr := json.Marshal(b.Needs())
-	right, rerr := json.Marshal(n)
-	if lerr != nil || rerr != nil || !bytes.Equal(left, right) {
+	if !deployment.SameRenewedNeeds(n, b.Needs()) {
 		return -1
 	}
 	return at
@@ -808,14 +903,44 @@ func (p Policy) appBindingPermitFromApps(s state.State, caller [32]byte, request
 	readBytes, _ := json.Marshal(reads)
 	permit := AppBindingPermit{Task: source.Task, Inputs: source.Inputs, Binding: raw, MaxConsumers: capacity, ReadSet: sha256.Sum256(readBytes), CommandIndex: s.Index()}
 	if grants := b.SocketGrants(); len(grants) > 0 {
-		socket, err := p.bindingGrantReads(s, vault, c, grants, request.At)
-		if err != nil {
-			return AppBindingPermit{}, err
+		// The socket approval stands apart from the file inputs: a socket
+		// source updated (renewal pending) or a socket approval withdrawn
+		// leaves the files permitted and only the socket unreadable
+		// (zero SocketReadSet; AppSocketRevisionChanged tells which).
+		if socket, err := p.bindingGrantReads(s, vault, c, grants, request.At); err == nil {
+			socketBytes, _ := json.Marshal(socket)
+			permit.SocketReadSet = sha256.Sum256(append([]byte("sfc-secret-socket-reads-1\x00"), socketBytes...))
 		}
-		socketBytes, _ := json.Marshal(socket)
-		permit.SocketReadSet = sha256.Sum256(append([]byte("sfc-secret-socket-reads-1\x00"), socketBytes...))
 	}
 	return permit, nil
+}
+
+// AppSocketRevisionChanged is true when request's socket grants are
+// unreadable only because a socket source was updated after they were
+// made: the socket waits for its renewal instead of being revoked.
+func (p Policy) AppSocketRevisionChanged(s state.State, request AppBindingRequest) bool {
+	a, err := p.readOnlyApps(s)
+	if err != nil {
+		return false
+	}
+	b, ok := a.Binding(request.Task)
+	if !ok || b.Digest() != request.Digest {
+		return false
+	}
+	v, err := p.Vault(s)
+	if err != nil {
+		return false
+	}
+	c, err := p.Catalog(s)
+	if err != nil {
+		return false
+	}
+	for _, g := range b.SocketGrants() {
+		if _, err := v.Approvals.ReadSet(c, v.Trees[g.Realm], g, request.At); errors.Is(err, secrets.ErrRevisionChanged) {
+			return true
+		}
+	}
+	return false
 }
 
 // AppSocketReads is AppInputReads for the binding's sfev.sock grants: the

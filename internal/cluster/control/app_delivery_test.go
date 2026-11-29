@@ -35,6 +35,9 @@ func deliveryControlFixture(t *testing.T) *backupCoreFixture {
 		if !ctx.Features["git-cd"] {
 			t.Fatal("product planning omitted its connected Git/CD input contract")
 		}
+		if !ctx.Features["secret-socket"] {
+			t.Fatal("product planning omitted sfev.sock (renewal is in place since #998)")
+		}
 	})
 	a, err := f.p.Apps(f.s)
 	if err != nil {

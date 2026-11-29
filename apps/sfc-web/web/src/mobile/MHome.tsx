@@ -88,7 +88,7 @@ export function MHome() {
         const joining = v.nodes.filter((n) => n.phase === 'joining');
         const leader = v.nodes.find((n) => n.leader);
         const voters = v.nodes.filter((n) => n.voter);
-        // 작업 공간 보기는 역할을 받지 못한다(데몬 #373)
+        // 테넌트 보기는 역할을 받지 못한다(데몬 #373)
         const roleKnown = v.nodes.some((n) => !n.roleUnknown);
         const containers = v.nodes.reduce((a, n) => a + (n.containers ?? 0), 0);
         const count = (h: string) => v.apps.filter((a) => a.health === h).length;
@@ -104,7 +104,7 @@ export function MHome() {
             {!offline && <div className="muted small">● 실시간 연결됨 · 마지막 보고 {ago(d.asOf?.toISOString())}</div>}
             <div className="mtiles">
               <div className="mtile">
-                <small>서버</small>
+                <small>노드</small>
                 <b>
                   {ready} / {v.nodes.length}
                 </b>
@@ -173,7 +173,7 @@ export function MHome() {
             {admin ? (
               <>
                 <div className="m-sec">
-                  <span>서버 현황</span>
+                  <span>노드 현황</span>
                   <button type="button" onClick={() => setSortSheet(true)}>
                     정렬: {sort === 'problem' ? '오류 많은 순' : sort === 'name' ? '이름' : '사용률 높은 순'} ▾
                   </button>
@@ -185,7 +185,7 @@ export function MHome() {
             ) : (
               <>
                 <div className="m-sec">
-                  <span>작업 공간 {tenant}의 앱</span>
+                  <span>테넌트 {tenant}의 앱</span>
                   <Link to="/deploy">배포된 앱 ›</Link>
                 </div>
                 {v.apps.length === 0 ? <span className="muted small">아직 배포된 앱이 없습니다.</span> : v.apps.map((a) => <AppCard key={`${a.tenant}/${a.app}`} a={a} />)}
@@ -193,7 +193,7 @@ export function MHome() {
             )}
             {sortSheet && (
               <ActionSheet
-                title="서버 정렬"
+                title="노드 정렬"
                 onClose={() => setSortSheet(false)}
                 items={[
                   { label: '오류 많은 순', onSelect: () => setSort('problem') },

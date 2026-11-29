@@ -328,10 +328,10 @@ func bindBlocker(ctx context.Context, s *session, tenant, name, node string) err
 	if d, err := readNodes(ctx, s); err == nil {
 		v, ok := d.view(node)
 		if !ok {
-			return fmt.Errorf("no server %s in the cluster", node)
+			return fmt.Errorf("no node %s in the cluster", node)
 		}
 		if !v.AdmitsWork {
-			return fmt.Errorf("server %s does not take work now (phase %s); see 'sfcli node show %s'", node, v.Node.Phase, node)
+			return fmt.Errorf("node %s does not take work now (phase %s); see 'sfcli node show %s'", node, v.Node.Phase, node)
 		}
 	}
 	return nil
@@ -345,15 +345,15 @@ func externalBindCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "bind",
 		Args:  "NAME --node NODE",
-		Short: "Start the source's reader on a server",
+		Short: "Start the source's reader on a node",
 		Long: `Starts the reader that pulls through this source on --node. A source has
-one reader; unbind it before moving it to another server. If the source uses
+one reader; unbind it before moving it to another node. If the source uses
 protected Vault secrets, their Group passwords are asked for on the terminal,
 or read from --group-password-fd in scripts.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `id` (default: a new one)")
 			fs.Var(&rev, "if-revision", "only if the source is still at this `revision`")
-			fs.StringVar(&node, "node", "", "server that runs the reader (required)")
+			fs.StringVar(&node, "node", "", "node that runs the reader (required)")
 			fs.Var(&passwords, "group-password-fd", "for scripts: read the password of `REALM/GROUP=FD` (cluster: /GROUP) from that open file descriptor (repeat)")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
@@ -363,7 +363,7 @@ or read from --group-password-fd in scripts.`,
 			}
 			q := control.ExternalRegistryBindQuery{ID: name, Node: node}
 			if !q.Valid() {
-				return cli.Usagef("--node must name a server")
+				return cli.Usagef("--node must name a node")
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
@@ -376,7 +376,7 @@ or read from --group-password-fd in scripts.`,
 			}
 			plan, err := s.Client.PlanExternalRegistryBind(ctx, s.Target, s.Stored.Session, tenant, q)
 			if err != nil {
-				return fmt.Errorf("%w: binding %s to %s needs Deploy and ManageRegistry on that server in tenant %s, and the tenant must allow the server", err, name, node, tenant)
+				return fmt.Errorf("%w: binding %s to %s needs Deploy and ManageRegistry on that node in tenant %s, and the tenant must allow the node", err, name, node, tenant)
 			}
 			expected, err := rev.Resolve(func() (uint64, error) { return plan.Expected, nil })
 			if err != nil {
@@ -512,7 +512,7 @@ func probeHint(code string) string {
 	case "PLAIN_HTTP":
 		return "The source answers in plain HTTP. Sources are read over HTTPS only; serve it with TLS, and for a private CA add the certificate with --ca."
 	case "PLATFORM_MISMATCH":
-		return "The image config names another platform, or none (os/architecture empty, as 'crane append' leaves it), than the reader's server."
+		return "The image config names another platform, or none (os/architecture empty, as 'crane append' leaves it), than the reader's node."
 	case "UNSUPPORTED":
 		return "The registry or the manifest media type is not supported (Docker v2 schema 2 and OCI images and indexes are)."
 	case "INVALID_CA":
@@ -522,7 +522,7 @@ func probeHint(code string) string {
 	case "RATE_LIMITED":
 		return "The registry refused more reads for now (HTTP 429). Docker Hub limits anonymous pulls per address; add a credential with --auth password, or wait."
 	case "UNAVAILABLE", "TIMEOUT":
-		return "The reader's server could not reach the registry."
+		return "The reader's node could not reach the registry."
 	}
 	return ""
 }

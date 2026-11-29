@@ -4,9 +4,8 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"time"
 
@@ -63,25 +62,25 @@ func (r *Runtime) vpsLoop() {
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Minute)
 		if err := r.vpsStep(ctx, sshTried, hostKeys); err != nil {
-			log.Printf("vps: %s", vpsLogCause(err))
+			logsub.Warnf(logsub.Members, "vps: %s", vpsLogCause(err))
 		}
 		if err := r.ownedVPSStep(ctx, sshTried, hostKeys); err != nil {
-			log.Printf("owned-vps: step failed: %s", vpsLogCause(err))
+			logsub.Warnf(logsub.Members, "owned-vps: step failed: %s", vpsLogCause(err))
 		}
 		if local, err := r.Engine().Read(ctx, false); err == nil && ownedRunningAny(r.controlPolicy, local.State) && r.vpsWatcher.owned.due(time.Now()) {
 			if err := r.ownedWatchRound(ctx, r.vpsWatcher.owned, time.Now()); err != nil {
-				log.Printf("owned-vps: watch failed: %s", vpsLogCause(err))
+				logsub.Warnf(logsub.Members, "owned-vps: watch failed: %s", vpsLogCause(err))
 			}
 		}
 		// The cost watch needs the provider only while a server runs.
 		if local, err := r.Engine().Read(ctx, false); err == nil && vpsRunningAny(r.controlPolicy, local.State) && r.vpsWatcher.due(time.Now()) {
 			if err := r.vpsWatchRound(ctx, r.vpsWatcher, time.Now()); err != nil {
-				log.Printf("vps: watch: %s", vpsLogCause(err))
+				logsub.Warnf(logsub.Members, "vps: watch: %s", vpsLogCause(err))
 			}
 		}
 		if local, err := r.Engine().Read(ctx, false); err == nil && vpsRunningAny(r.controlPolicy, local.State) && r.vpsWatcher.guardDue(time.Now()) {
 			if err := r.vpsGuardRound(ctx, r.vpsWatcher, time.Now()); err != nil {
-				log.Printf("vps: guard: %s", vpsLogCause(err))
+				logsub.Warnf(logsub.Members, "vps: guard: %s", vpsLogCause(err))
 			}
 		}
 		cancel()
@@ -103,6 +102,10 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, ho
 	if err != nil {
 		return err
 	}
+	vpsAccounts, err := r.controlPolicy.VPSAccounts(v.State)
+	if err != nil {
+		return err
+	}
 	members, err := r.controlPolicy.Members(v.State)
 	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
 		return err
@@ -121,9 +124,9 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, ho
 			entry, entered := members.Entry(server.Name)
 			if vpsSSHPending(server, entry, entered) && time.Now().After(sshTried[server.Name]) {
 				sshTried[server.Name] = time.Now().Add(vpsSSHRetry)
-				account, _ := catalog.Account(server.Account)
+				account, _ := vpsAccounts.Account(server.Account)
 				if err := r.vpsSSHStep(ctx, v, account, managedTarget(server), entered, hostKeys); err != nil {
-					log.Printf("vps: ssh install of %s: %v", server.Name, err)
+					logsub.Warnf(logsub.Members, "vps: ssh install of %s: %v", server.Name, err)
 				}
 				return nil
 			}
@@ -135,7 +138,7 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, ho
 		if server.Phase == control.VPSStopping && time.Now().Unix() < server.StopAfter {
 			continue // the DNS wait is not over
 		}
-		account, ok := catalog.Account(server.Account)
+		account, ok := vpsAccounts.Account(server.Account)
 		if !ok {
 			continue
 		}
@@ -227,19 +230,13 @@ func (r *Runtime) reportVPS(ctx context.Context, s state.State, server string, o
 	}
 	report := control.VPSReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Server: server, Action: o.Action,
 		InstanceID: o.InstanceID, PublicIP: o.PublicIP, Failure: o.Failure, Build: o.Build, Invitation: o.Invitation, Cap: o.Cap, RootRevision: s.Object(control.VPSKey).Revision, Epoch: s.ModuleEpoch(), At: uint64(now)}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.VPSReportBytes(report))
+	report.Signature = r.sign(control.VPSReportBytes(report))
 	raw, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
-	reply, err := r.appCall(ctx, "vps-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return access.ErrConflict
-	}
-	return nil
+	_, err = r.reportRaw(ctx, "vps-report", raw, access.ErrConflict)
+	return err
 }
 
 // vpsOutcome is what one creating tick found. An empty Action means "look
@@ -318,7 +315,7 @@ func powerVPS(ctx context.Context, p vps.ManagedProvider, server control.VPSServ
 	}
 	i := slices.IndexFunc(instances, func(in vps.Instance) bool { return in.ID == server.InstanceID })
 	if i < 0 {
-		log.Printf("vps: %s: instance %s is not at the provider; delete the server with 'sfcli vps delete'", server.Name, server.InstanceID)
+		logsub.Infof(logsub.Members, "vps: %s: instance %s is not at the provider; delete the server with 'sfcli vps delete'", server.Name, server.InstanceID)
 		return vpsOutcome{}, false
 	}
 	stopping := server.Phase == control.VPSStopping

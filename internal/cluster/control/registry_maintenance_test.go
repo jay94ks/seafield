@@ -192,8 +192,8 @@ func TestMaintenanceSummaryUsesCompletedOriginalGCNotWallClockOrRefusal(t *testi
 	jobs.Records = append(jobs.Records, row)
 	row.Change.Operation, row.State, row.Result = "pending", "running", nil
 	jobs.Records = append(jobs.Records, row)
-	got := jobs.Summary("tenant", "private")
-	if got == nil || got.LastGCOperation != "second" || got.LastGCAt != 8000 || got.ReclaimedBytes != 9 || got.PendingOperation != "pending" || got.PendingState != "running" || jobs.Summary("other", "private") != nil {
+	got := RegistryMaintenanceSummaryOf(jobs, "tenant", "private")
+	if got == nil || got.LastGCOperation != "second" || got.LastGCAt != 8000 || got.ReclaimedBytes != 9 || got.PendingOperation != "pending" || got.PendingState != "running" || RegistryMaintenanceSummaryOf(jobs, "other", "private") != nil {
 		t.Fatal("GC summary lost completion order/tenant boundary", got)
 	}
 }

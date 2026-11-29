@@ -36,7 +36,7 @@ func TestCheckerAuthorityDiagnosticDistinguishesUnavailableFromDenied(t *testing
 		if code != tc.want || !validCheckerAuthorityError(code) {
 			t.Fatalf("diagnostic code=%q want=%q", code, tc.want)
 		}
-		d := checkerRunDiagnostic{Phase: "compiled-run", Cause: "error", AuthorityCause: "error", AuthorityError: code}
+		d := checkerRunDiagnostic{Phase: "script-run", Cause: "error", AuthorityCause: "error", AuthorityError: code}
 		raw, err := json.Marshal(d)
 		var restored checkerRunDiagnostic
 		if err != nil || strings.Contains(string(raw), "private-provider-secret") || json.Unmarshal(raw, &restored) != nil || restored != d || !restored.valid() {
@@ -47,7 +47,7 @@ func TestCheckerAuthorityDiagnosticDistinguishesUnavailableFromDenied(t *testing
 
 func TestCheckerAuthorityDiagnosticReadsExistingRecordsAndRejectsRawErrors(t *testing.T) {
 	var old checkerRunDiagnostic
-	if json.Unmarshal([]byte(`{"Phase":"yaegi-run","Cause":"error","AuthorityCause":"error","AuthorityCalls":2}`), &old) != nil || old.AuthorityError != "" || !old.valid() {
+	if json.Unmarshal([]byte(`{"Phase":"script-run","Cause":"error","AuthorityCause":"error","AuthorityCalls":2}`), &old) != nil || old.AuthorityError != "" || !old.valid() {
 		t.Fatal("pre-existing observation requires unchanged decoding")
 	}
 	old.AuthorityError = "arbitrary provider error with private input"

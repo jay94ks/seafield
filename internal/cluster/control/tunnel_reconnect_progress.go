@@ -95,33 +95,30 @@ func (p Policy) reduceTunnelReport(s state.State, cmd state.Command) (map[string
 	if err != nil {
 		return nil, state.Invalid
 	}
-	for i, row := range jobs.Records {
-		if row.Operation != r.Operation {
-			continue
-		}
+	code := jobs.Step(r.Operation, func(row *TunnelRecord) state.Code {
 		if row.Revision != r.Expected || row.Revision == ^uint64(0) {
-			return nil, state.ConditionFailed
+			return state.ConditionFailed
 		}
 		switch r.Action {
 		case "begin":
 			if row.State != "queued" {
-				return nil, state.ConditionFailed
+				return state.ConditionFailed
 			}
 			if p.currentTunnel(s, row.Plan) != nil || p.tunnelAuthorized(s, row.Origin.Session, row.Origin.At, true) != nil {
-				return nil, state.Forbidden
+				return state.Forbidden
 			}
 			row.State = "running"
 		case "cancel":
 			if row.State != "queued" {
-				return nil, state.ConditionFailed
+				return state.ConditionFailed
 			}
 			if p.tunnelAuthorized(s, row.Origin.Session, row.Origin.At, true) == nil && p.currentTunnel(s, row.Plan) == nil {
-				return nil, state.ConditionFailed
+				return state.ConditionFailed
 			}
 			row.State, row.Result = "failed", r.Result
 		case "finish":
 			if row.State != "running" {
-				return nil, state.ConditionFailed
+				return state.ConditionFailed
 			}
 			row.State, row.Result = "done", r.Result
 			if r.Result.State == "failed" {
@@ -130,10 +127,12 @@ func (p Policy) reduceTunnelReport(s state.State, cmd state.Command) (map[string
 		}
 		row.Revision++
 		row.At = max(row.At, r.At)
-		jobs.Records[i] = row
-		return p.tunnelCheckpoint(s, jobs)
+		return state.Applied
+	})
+	if code != state.Applied {
+		return nil, code
 	}
-	return nil, state.ConditionFailed
+	return p.tunnelCheckpoint(s, jobs)
 }
 
 type TunnelWorkRequest struct{ Operation string }

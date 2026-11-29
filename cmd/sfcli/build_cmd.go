@@ -113,11 +113,17 @@ func buildJobState(j control.ImageBuildJobView) (cli.State, string) {
 	if j.Cancel && !slices.Contains([]string{"succeeded", "failed", "cancelled"}, j.Phase) {
 		line += " (cancelling)"
 	}
+	if j.Waiting != "" {
+		line += ": " + buildWaiting(j)
+	}
 	if j.Result != nil {
 		if j.Result.Code == "OK" {
 			line += ": " + j.Result.Image
 		} else {
 			line += ": " + j.Result.Code
+			if j.Result.Reason != "" {
+				line += " (" + j.Result.Reason + ")"
+			}
 			if j.Result.Code == "BUILD_FAILED" {
 				line += "; the failed step and its output are in 'sfcli build logs " + j.ID + "'"
 			}
@@ -130,6 +136,25 @@ func buildJobState(j control.ImageBuildJobView) (cli.State, string) {
 		return cli.Failed, line
 	}
 	return cli.Accepted, line
+}
+
+// buildWaiting says why a queued build has not started.
+func buildWaiting(j control.ImageBuildJobView) string {
+	switch j.Waiting {
+	case "WAITING_FOR_BUDGET":
+		return "waiting for quota; the node-wide or tenant quota on " + j.Node + " has no room for the build's CPU and memory, or the tenant has no quota there"
+	case "WAITING_FOR_SLOT":
+		return "waiting for a slot; the tenant already runs as many builds as its build policy allows"
+	case "WAITING_FOR_CACHE":
+		return "waiting for a cache prune of the same build cache"
+	case "NOT_READY":
+		return "waiting; the build was created ahead of the build node's clock"
+	case "TIMEOUT":
+		return "its time limit has passed; it will fail with TIMEOUT"
+	case "CANCELLED":
+		return "cancelling"
+	}
+	return "cannot start (" + j.Waiting + "); the submitter's permission, the builder image, the registry or a source is no longer allowed, and it will fail"
 }
 
 func jobRows(jobs []control.ImageBuildJobView) func() cli.Rows {
@@ -349,7 +374,7 @@ scripts.`,
 			job := id.Get()
 			plan, err := s.Client.PlanImageBuildJob(ctx, s.Target, s.Stored.Session, tenant, control.ImageBuildJobQuery{ID: job, Context: args[0], Version: v.ID})
 			if remote := (*userauth.Error)(nil); errors.As(err, &remote) && remote.Code == "build-disabled" {
-				return fmt.Errorf("the context's server does not build (its engine has builds off, or its workload module is off); 'sfcli node list' shows each server's build column: %w", err)
+				return fmt.Errorf("the context's node does not build (its engine has builds off, or its workload module is off); 'sfcli node list' shows each node's build column: %w", err)
 			}
 			if err != nil {
 				return err
@@ -513,7 +538,7 @@ func buildJobChangeCommand(g *globals, verb, action, short string) *cli.Command 
 func buildCacheCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "cache",
-		Short: "Build cache on the build servers",
+		Short: "Build cache on the build nodes",
 		Sub: []*cli.Command{
 			buildCacheListCommand(g),
 			buildCacheShowCommand(g),
@@ -555,8 +580,8 @@ func buildCacheListCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "list",
 		Args:  "[CONTEXT]",
-		Short: "List build caches per server and context",
-		Flags: func(fs *flag.FlagSet) { fs.StringVar(&node, "node", "", "only this server") },
+		Short: "List build caches per node and context",
+		Flags: func(fs *flag.FlagSet) { fs.StringVar(&node, "node", "", "only this node") },
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			cx := ""
 			if len(args) == 1 {
@@ -591,7 +616,7 @@ func buildCacheShowCommand(g *globals) *cli.Command {
 		Name:  "show",
 		Args:  "CACHE --node NODE",
 		Short: "Show the entries of one build cache",
-		Flags: func(fs *flag.FlagSet) { fs.StringVar(&node, "node", "", "server of the cache (required)") },
+		Flags: func(fs *flag.FlagSet) { fs.StringVar(&node, "node", "", "node of the cache (required)") },
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 1 || node == "" {
 				return cli.Usagef("needs CACHE and --node")
@@ -711,7 +736,7 @@ one --cache. --unused-days keeps entries used more recently; --entry clears
 only the named entries of one --cache.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `id` (default: a new one; several caches get -1, -2, ...)")
-			fs.StringVar(&node, "node", "", "only caches on this server")
+			fs.StringVar(&node, "node", "", "only caches on this node")
 			fs.StringVar(&cacheID, "cache", "", "only this cache (needs --node)")
 			fs.UintVar(&unusedDays, "unused-days", 0, "only entries unused for this many days")
 			fs.Var(&entries, "entry", "only this entry `ID` of --cache (repeatable)")
@@ -855,16 +880,28 @@ func parseDays(text string) (uint32, bool) {
 }
 
 func currentPolicy(ctx context.Context, s *session, tenant string) (*control.ImageBuildPolicyView, error) {
+	cur, _, err := policyRecord(ctx, s, tenant)
+	return cur, err
+}
+
+// policyRecord returns the tenant's live policy (nil when it has none) and
+// the revision of its record. A deleted policy keeps its record, and sfcd
+// compares a new set against that revision, so a set after a delete must
+// send it rather than 0.
+func policyRecord(ctx context.Context, s *session, tenant string) (*control.ImageBuildPolicyView, uint64, error) {
 	p, err := buildPart(ctx, s, tenant, control.ImageBuildQuery{Part: "policy"})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for i := range p.Policies {
-		if p.Policies[i].Spec.Tenant == tenant && !p.Policies[i].Deleted {
-			return &p.Policies[i], nil
+		if p.Policies[i].Spec.Tenant == tenant {
+			if p.Policies[i].Deleted {
+				return nil, p.Policies[i].Revision, nil
+			}
+			return &p.Policies[i], p.Policies[i].Revision, nil
 		}
 	}
-	return nil, nil
+	return nil, 0, nil
 }
 
 func policyFileOf(p imagebuild.Policy) buildPolicyFile {
@@ -943,7 +980,7 @@ func buildPolicySetCommand(g *globals) *cli.Command {
 		Long: `Sets the tenant's build policy. The file (see docs/cli/build.md):
 
   version: 1
-  nodes: {node-a: data}       # server: storage root
+  nodes: {node-a: data}       # node: storage root
   concurrency: 2
   timeout: 30m
   cpus: 2
@@ -990,9 +1027,12 @@ func buildPolicySetCommand(g *globals) *cli.Command {
 			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
-			cur, err := currentPolicy(ctx, s, tenant)
+			cur, recordRevision, err := policyRecord(ctx, s, tenant)
 			if err != nil {
 				return err
+			}
+			if err = checkPolicyRegistry(ctx, s, tenant, f.Registry); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
 			}
 			spec := imagebuild.Policy{Schema: 1, Tenant: tenant, Concurrency: f.Concurrency, Seconds: uint64(timeout / time.Second), CPUMillis: uint64(f.CPUs * 1000),
 				MemoryBytes: memory, WorkspaceBytes: workspace, CacheBytes: cache, Registry: f.Registry, Platforms: f.Platforms,
@@ -1017,13 +1057,10 @@ func buildPolicySetCommand(g *globals) *cli.Command {
 				spec.BuilderImage = normalized
 			}
 			if spec.Validate(s.Client.Cluster) != nil {
-				return cli.Usagef("%s: invalid policy: at least one server, concurrency 1..32, timeout up to 24h, cpus and sizes above 0, a registry, platforms and a builder", file)
+				return cli.Usagef("%s: invalid policy: at least one node, concurrency 1..32, timeout up to 24h, cpus and sizes above 0, a registry, platforms and a builder", file)
 			}
 			expected, err := rev.Resolve(func() (uint64, error) {
-				if cur == nil {
-					return 0, nil
-				}
-				return cur.Revision, nil
+				return recordRevision, nil
 			})
 			if err != nil {
 				return err
@@ -1042,6 +1079,23 @@ func buildPolicySetCommand(g *globals) *cli.Command {
 			return nil
 		}),
 	}
+}
+
+// checkPolicyRegistry says before sending what sfcd would only refuse as a
+// changed record: builds push to a registry the tenant runs, so the policy's
+// registry must be one of the tenant's own (not deleted, not external). When
+// the registries cannot be read, sfcd decides.
+func checkPolicyRegistry(ctx context.Context, s *session, tenant, name string) error {
+	rows, err := readRegistryRows(ctx, s, tenant)
+	if err != nil {
+		return nil
+	}
+	for _, row := range rows {
+		if row.Spec.ID == name && !row.Deleted {
+			return nil
+		}
+	}
+	return fmt.Errorf("tenant %s has no registry %q; builds push to a registry the tenant runs (see 'sfcli registry list'), not an external one", tenant, name)
 }
 
 func mapKeys(m map[string]string) func(func(string) bool) {
@@ -1080,5 +1134,5 @@ func storageRoot(ctx context.Context, s *session, tenant string, cur *control.Im
 		}
 		after = p.Next
 	}
-	return nodestorage.Reference{}, fmt.Errorf("server %s has no storage root %q this tenant may use (see 'sfcli node storage')", node, id)
+	return nodestorage.Reference{}, fmt.Errorf("node %s has no storage root %q this tenant may use (see 'sfcli node storage')", node, id)
 }

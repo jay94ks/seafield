@@ -11,6 +11,7 @@ import { fmtTime } from '../lib/format';
 import { OpBadge } from './ui';
 import { ACTION_TITLE } from '../pages/opActionText';
 import { ErrorBand } from './states';
+import { tr } from '../i18n';
 
 /** POST /ops 한 건의 내용. payload 키는 sfcd Go 필드 이름(PascalCase). */
 export interface Change {
@@ -24,33 +25,33 @@ export interface Change {
 }
 
 const ERROR_TEXT: Record<string, string> = {
-  denied: '권한이 없어 sfcd가 실행 전에 거부했습니다.',
-  invalid: '요청 내용이 잘못돼 sfcd가 실행 전에 거부했습니다.',
-  unsupported: '이 sfcd가 아직 지원하지 않는 작업입니다.',
-  expired: '요청 유효 시간이 지났습니다.',
-  'ledger-full': '기록 공간이 부족합니다.',
-  'not-session-issuer': '이 세션을 발급한 서버가 아니라 거부됐습니다. 다시 로그인해 주세요.',
-  unknown: '응답이 유실됐습니다.',
-  'not-leader': '보낸 서버가 리더가 아니었습니다.',
-  unavailable: '합의를 확보하지 못했습니다.',
-  closed: 'sfcd 연결이 닫혔습니다.',
-  disconnected: 'sfcd 연결이 끊겼습니다.',
-  'step-unknown': '단계 하나의 결과를 모릅니다. 그 단계의 결과를 먼저 조회한 뒤 같은 작업으로 이어 갑니다.',
-  'limit-user-temp': '내 임시 단독 컨테이너 수가 상한에 닿았습니다.',
-  'limit-tenant': '작업 공간 단독 컨테이너 수가 상한에 닿았습니다.',
-  'limit-node': '이 서버의 단독 컨테이너 수가 상한(서버당 64개, 모든 작업 공간 합)에 닿았습니다. 다른 서버를 고르세요.',
-  'needs-input': '값을 보내기 직전에 멈췄습니다. 같은 작업으로 값을 다시 보내면 이어 갑니다.',
-  'input-unknown': '값이 받는 서버에 닿았는지 모릅니다. 같은 작업으로 결과만 확인합니다(값은 다시 보내지 않음).',
-  'write-not-applied': '값이 받는 서버에 닿지 않았습니다. 새 작업으로 다시 넣어야 합니다.',
-  'write-changed': '그사이 다른 쓰기가 있었습니다. 새로 읽은 뒤 다시 넣어 주세요.',
-  'observation-mismatch': '받는 서버의 관측이 계획과 다릅니다. 적용하지 않았습니다.',
-  'no-receiver': '값을 받을 서버가 없습니다.',
-  'approval-required': '비밀번호로 보호된 묶음의 승인을 기다립니다. 묶음마다 비밀번호를 넣어 승인하면 이어서 진행합니다.',
-  'bridge-exists': '같은 두 망 사이에 가상 브릿지가 이미 있습니다. 같은 두 망은 하나만 이을 수 있습니다.',
-  'peer-closed': '상대 망이 없거나, 다른 작업 공간의 브릿지를 받지 않거나, 바뀌는 중입니다. 상대 관리자에게 확인해 주세요.',
-  'network-changing': '망이 바뀌는 중이라 지금은 할 수 없습니다. 변경이 끝난 뒤 다시 해 주세요.',
-  'bridge-attached': '이 망에 가상 브릿지가 남아 있어 지우거나 마지막 서버를 뺄 수 없습니다. 먼저 브릿지를 끊으세요.',
-  'approval-rejected': '승인이 늦어 앞서 한 승인의 유효 시간이 지났고, sfcd가 작업을 거절했습니다. 새로 시작해 주세요.',
+  denied: tr('권한이 없어 sfcd가 실행 전에 거부했습니다.'),
+  invalid: tr('요청 내용이 잘못돼 sfcd가 실행 전에 거부했습니다.'),
+  unsupported: tr('이 sfcd가 아직 지원하지 않는 작업입니다.'),
+  expired: tr('요청 유효 시간이 지났습니다.'),
+  'ledger-full': tr('기록 공간이 부족합니다.'),
+  'not-session-issuer': tr('이 세션을 발급한 노드가 아니라 거부됐습니다. 다시 로그인해 주세요.'),
+  unknown: tr('응답이 유실됐습니다.'),
+  'not-leader': tr('보낸 노드가 리더가 아니었습니다.'),
+  unavailable: tr('합의를 확보하지 못했습니다.'),
+  closed: tr('sfcd 연결이 닫혔습니다.'),
+  disconnected: tr('sfcd 연결이 끊겼습니다.'),
+  'step-unknown': tr('단계 하나의 결과를 모릅니다. 그 단계의 결과를 먼저 조회한 뒤 같은 작업으로 이어 갑니다.'),
+  'limit-user-temp': tr('내 임시 단독 컨테이너 수가 상한에 닿았습니다.'),
+  'limit-tenant': tr('테넌트 단독 컨테이너 수가 상한에 닿았습니다.'),
+  'limit-node': tr('이 노드의 단독 컨테이너 수가 상한(노드당 64개, 모든 테넌트 합)에 닿았습니다. 다른 노드를 고르세요.'),
+  'needs-input': tr('값을 보내기 직전에 멈췄습니다. 같은 작업으로 값을 다시 보내면 이어 갑니다.'),
+  'input-unknown': tr('값이 받는 노드에 닿았는지 모릅니다. 같은 작업으로 결과만 확인합니다(값은 다시 보내지 않음).'),
+  'write-not-applied': tr('값이 받는 노드에 닿지 않았습니다. 새 작업으로 다시 넣어야 합니다.'),
+  'write-changed': tr('그사이 다른 쓰기가 있었습니다. 새로 읽은 뒤 다시 넣어 주세요.'),
+  'observation-mismatch': tr('받는 노드의 관측이 계획과 다릅니다. 적용하지 않았습니다.'),
+  'no-receiver': tr('값을 받을 노드가 없습니다.'),
+  'approval-required': tr('비밀번호로 보호된 묶음의 승인을 기다립니다. 묶음마다 비밀번호를 넣어 승인하면 이어서 진행합니다.'),
+  'bridge-exists': tr('같은 두 망 사이에 가상 브릿지가 이미 있습니다. 같은 두 망은 하나만 이을 수 있습니다.'),
+  'peer-closed': tr('상대 망이 없거나, 다른 테넌트의 브릿지를 받지 않거나, 바뀌는 중입니다. 상대 관리자에게 확인해 주세요.'),
+  'network-changing': tr('망이 바뀌는 중이라 지금은 할 수 없습니다. 변경이 끝난 뒤 다시 해 주세요.'),
+  'bridge-attached': tr('이 망에 가상 브릿지가 남아 있어 지우거나 마지막 노드를 뺄 수 없습니다. 먼저 브릿지를 끊으세요.'),
+  'approval-rejected': tr('승인이 늦어 앞서 한 승인의 유효 시간이 지났고, sfcd가 작업을 거절했습니다. 새로 시작해 주세요.'),
 };
 
 /**
@@ -194,25 +195,24 @@ export function OpPanel({ op, onChange, onContinue }: { op: OpView; onChange?: (
           <span className="muted">{op.target}</span>
         </span>
         <Link to={`/system/ops?focus=${encodeURIComponent(op.id)}`} className="small">
-          작업 기록에서 보기
-        </Link>
+          {tr('작업 기록에서 보기')}</Link>
       </div>
       <div className="small muted">
-        작업 ID <code>{op.id}</code> · 제출 {fmtTime(op.submittedAt)}
-        {op.resultCode !== undefined && ` · 결과 ${op.resultCode} (${ResultCodeName[op.resultCode] ?? '?'})`}
-        {op.index ? ` · 위치 ${op.index}` : ''}
-        {op.steps ? ` · 단계 ${op.state === 'applied' ? op.steps : stepNo}/${op.steps} 완료` : ''}
+        {tr('작업 ID')}{' '}<code>{op.id}</code> {' '}{tr('· 제출')}{' '}{fmtTime(op.submittedAt)}
+        {op.resultCode !== undefined && tr(' · 결과 {resultCode} ({p1})', { resultCode: op.resultCode, p1: ResultCodeName[op.resultCode] ?? '?' })}
+        {op.index ? tr(' · 위치 {index}', { index: op.index }) : ''}
+        {op.steps ? tr(' · 단계 {p0}/{steps} 완료', { p0: op.state === 'applied' ? op.steps : stepNo, steps: op.steps }) : ''}
       </div>
       {op.errorCode && op.state !== 'applied' && !op.errorCode.startsWith('result-') && <div className="small">{ERROR_TEXT[op.errorCode] ?? op.errorCode}</div>}
       {op.state === 'unknown' && !isJob && (
         <>
-          <div className="note un small">결과를 모릅니다. 같은 원 작업으로 결과를 다시 묻거나 명시적으로 재개하세요. 새 ID로 다시 제출하지 않습니다.</div>
+          <div className="note un small">{tr('결과를 모릅니다. 같은 원 작업으로 결과를 다시 묻거나 명시적으로 재개하세요. 새 ID로 다시 제출하지 않습니다.')}</div>
           <div className="row">
             <button type="button" className="btn sm" disabled={!!busy} onClick={() => ask('result')}>
-              {busy === 'result' ? '묻는 중…' : '결과 조회'}
+              {busy === 'result' ? tr('묻는 중…') : tr('결과 조회')}
             </button>
             <button type="button" className="btn sm" disabled={!!busy} onClick={() => ask('resume')}>
-              {busy === 'resume' ? '재개 중…' : '재개'}
+              {busy === 'resume' ? tr('재개 중…') : tr('재개')}
             </button>
           </div>
         </>
@@ -220,30 +220,29 @@ export function OpPanel({ op, onChange, onContinue }: { op: OpView; onChange?: (
       {op.state === 'unknown' && isJob && op.errorCode !== 'input-unknown' && (
         <>
           <div className="note un small">
-            {stepNo + 1}번째 단계(<code>{stepId}</code>)의 결과를 모릅니다. 먼저 그 단계의 결과를 조회해 정산한 뒤, 같은 작업으로 다시 보내면 다음 단계부터 이어 갑니다.
-          </div>
+            {tr('{n}번째 단계(', { n: stepNo + 1 })}<code>{stepId}</code>{tr(')의 결과를 모릅니다. 먼저 그 단계의 결과를 조회해 정산한 뒤, 같은 작업으로 다시 보내면 다음 단계부터 이어 갑니다.')}</div>
           {stepOp && (
             <div className="row small">
-              <OpBadge state={stepOp.state} /> {stepOp.action} · {stepOp.state === 'unknown' ? '아직 원 결과를 찾지 못했습니다(미실행 증거 아님). 잠시 뒤 다시 물어보세요.' : '정산됐습니다.'}
+              <OpBadge state={stepOp.state} /> {stepOp.action} · {stepOp.state === 'unknown' ? tr('아직 원 결과를 찾지 못했습니다(미실행 증거 아님). 잠시 뒤 다시 물어보세요.') : tr('정산됐습니다.')}
             </div>
           )}
           <div className="row">
             <button type="button" className="btn sm" disabled={!!busy || !stepId} onClick={settleStep}>
-              {busy === 'step' ? '묻는 중…' : `${stepNo + 1}번째 단계 결과 조회`}
+              {busy === 'step' ? tr('묻는 중…') : tr('{p0}번째 단계 결과 조회', { p0: stepNo + 1 })}
             </button>
             <button
               type="button"
               className="btn sm primary"
               disabled={!!busy || !onContinue || !stepOp || stepOp.state === 'unknown'}
-              title={!onContinue ? '이 화면에서는 이어 갈 수 없습니다. 배포 화면에서 같은 원문으로 이어 가세요.' : !stepOp ? '먼저 단계 결과를 조회해 주세요.' : undefined}
+              title={!onContinue ? tr('이 화면에서는 이어 갈 수 없습니다. 배포 화면에서 같은 원문으로 이어 가세요.') : !stepOp ? tr('먼저 단계 결과를 조회해 주세요.') : undefined}
               onClick={cont}
             >
-              {busy === 'continue' ? '이어 가는 중…' : '같은 작업으로 이어 가기'}
+              {busy === 'continue' ? tr('이어 가는 중…') : tr('같은 작업으로 이어 가기')}
             </button>
           </div>
         </>
       )}
-      {error ? <ErrorBand error={error} what="작업 상태를 묻지 못했습니다" /> : null}
+      {error ? <ErrorBand error={error} what={tr('작업 상태를 묻지 못했습니다')} /> : null}
     </div>
   );
 }
@@ -251,7 +250,7 @@ export function OpPanel({ op, onChange, onContinue }: { op: OpView; onChange?: (
 /** 변경 실패 오류를 사람이 읽을 문장으로 */
 export function MutationError({ error }: { error: unknown }) {
   if (!error) return null;
-  const what = error instanceof ApiError && error.code === 'op-conflict' ? '같은 작업 ID로 다른 내용이 이미 제출됐습니다. 창을 닫고 다시 시작해 주세요.' : '변경을 보내지 못했습니다';
+  const what = error instanceof ApiError && error.code === 'op-conflict' ? tr('같은 작업 ID로 다른 내용이 이미 제출됐습니다. 창을 닫고 다시 시작해 주세요.') : tr('변경을 보내지 못했습니다');
   return <ErrorBand error={error} what={what} />;
 }
 

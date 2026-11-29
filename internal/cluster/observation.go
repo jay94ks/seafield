@@ -7,8 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -56,7 +56,7 @@ func (e *Engine) observeRaft() error {
 		}
 	} else if !errors.Is(err, storage.ErrMissing) {
 		e.observations.storageError = "history-read-failed"
-		log.Printf("raft diagnostic history read failed: node=%s cause=%v", e.id, err)
+		logsub.Warnf(logsub.Raft, "raft diagnostic history read failed: node=%s cause=%v", e.id, err)
 	}
 	ch := make(chan raft.Observation, 64)
 	o := raft.NewObserver(ch, false, func(o *raft.Observation) bool {
@@ -99,7 +99,7 @@ func (e *Engine) observeRaft() error {
 				raw, _ := json.Marshal(next)
 				if err := e.db.Write(map[string][]byte{"observations/raft-events": raw}); err != nil {
 					e.observations.storageError = "history-write-failed"
-					log.Printf("raft diagnostic history write failed: node=%s cause=%v", e.id, err)
+					logsub.Warnf(logsub.Raft, "raft diagnostic history write failed: node=%s cause=%v", e.id, err)
 				}
 				e.observations.events = next
 				e.observations.mu.Unlock()

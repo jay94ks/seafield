@@ -12,8 +12,8 @@ import (
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
-// LifecycleKey stores tenant source/policy metadata and accepted app/build pins.
-// Source bytes, binaries and individual probe runs are not shared Raft objects.
+// LifecycleKey stores tenant source/policy metadata and accepted app pins.
+// Source bytes and individual probe runs are not shared Raft objects.
 const LifecycleKey = "control/checker-lifecycle"
 
 type LifecycleScriptPut struct {
@@ -161,23 +161,12 @@ func (p Policy) authorizeLifecycle(users access.Catalog, op UserOperation) error
 		if canonical(op.Change.Payload, &q) != nil || q.Tenant == "" {
 			return access.ErrInvalid
 		}
-		if err := users.AuthorizeSession(op.Session, p.Cluster, issuer, op.At, q.Tenant, access.ManageServices, ""); err != nil {
-			return err
-		}
-		for _, node := range q.Build.Nodes {
-			if err := users.AuthorizeSession(op.Session, p.Cluster, issuer, op.At, q.Tenant, access.ManageServices, node); err != nil {
-				return err
-			}
-		}
-		return nil
+		return users.AuthorizeSession(op.Session, p.Cluster, issuer, op.At, q.Tenant, access.ManageServices, "")
 	}
 	return access.ErrInvalid
 }
 
 func (p Policy) reduceLifecycle(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
-	if strings.HasPrefix(cmd.Actor, "node/") {
-		return p.reduceCheckerBuild(s, cmd)
-	}
 	if cmd.Kind != state.Module || cmd.Key != LifecycleKey || !strings.HasPrefix(cmd.Actor, "user/") {
 		return nil, state.Forbidden
 	}
@@ -202,11 +191,6 @@ func (p Policy) reduceLifecycle(s state.State, cmd state.Command) (map[string][]
 		var q checker.TenantPolicy
 		if canonical(op.Change.Payload, &q) != nil {
 			return nil, state.Invalid
-		}
-		for _, node := range q.Build.Nodes {
-			if _, err := p.nodeOwner(s, node); err != nil {
-				return nil, state.Forbidden
-			}
 		}
 		book, err = book.SetPolicy(users, op.Session.User, op.Change.Expected, q)
 	case "put-lifecycle-script":
@@ -286,4 +270,12 @@ func (p Policy) LifecyclePage(s state.State, session access.Session, now int64, 
 }
 
 // lifecycleBook is the LifecycleKey book (books.go).
-var lifecycleBook = Book{Key: LifecycleKey, Reduce: Policy.reduceLifecycle}
+var lifecycleBook = Book{
+	Key: LifecycleKey,
+	Actions: []string{
+		"set-lifecycle-policy", "put-lifecycle-script", "retire-lifecycle-script",
+		"delete-lifecycle-script",
+	},
+	Authorize: catalogScope(Policy.authorizeLifecycle),
+	Reduce:    Policy.reduceLifecycle,
+}

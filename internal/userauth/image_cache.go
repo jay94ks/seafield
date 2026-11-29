@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"time"
 
@@ -15,18 +16,6 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// ImageCachePlanQuery selects a server's cached images to plan a prune.
-type ImageCachePlanQuery struct{ Query imagecache.Query }
-
-func (q ImageCachePlanQuery) Valid() bool { return q.Query.Valid(true) }
-
-// ImageCacheStatusQuery names one recorded image prune.
-type ImageCacheStatusQuery struct{ Operation string }
-
-func (q ImageCacheStatusQuery) Valid() bool {
-	return imagecache.Query{Operation: q.Operation}.Valid(false)
-}
-
 // mayManageCluster says whether session administers the cluster now.
 func (s Service) mayManageCluster(view cluster.View, session access.Session) bool {
 	c, err := s.Policy.Catalog(view.State)
@@ -37,7 +26,7 @@ var (
 	// ImageCachePlanMethod asks the server for its cached images and plans
 	// their removal (system administrator). The plan is checked again on a
 	// fresh view so no image in use counts fewer references than committed.
-	ImageCachePlanMethod = define(Method[ImageCachePlanQuery, imagecache.Plan]{Name: "image-cache-plan"}, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q ImageCachePlanQuery) (imagecache.Plan, string) {
+	_ = define(api.ImageCachePlanMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageCachePlanQuery) (imagecache.Plan, string) {
 		if !s.mayManageCluster(view, session) {
 			return imagecache.Plan{}, "denied"
 		}
@@ -79,7 +68,7 @@ var (
 		return plan, "ok"
 	})
 	// ImageCacheStatusMethod reads one image prune (system administrator).
-	ImageCacheStatusMethod = define(Method[ImageCacheStatusQuery, control.ImageCacheStatus]{Name: "image-cache-status"}, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q ImageCacheStatusQuery) (control.ImageCacheStatus, string) {
+	_ = define(api.ImageCacheStatusMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.ImageCacheStatusQuery) (control.ImageCacheStatus, string) {
 		if !s.mayManageCluster(view, session) {
 			return control.ImageCacheStatus{}, "denied"
 		}
@@ -108,7 +97,7 @@ func sharedReferencesHeld(images []imagecache.Image, shared []uint64) bool {
 }
 
 func (c Client) PlanImageCache(ctx context.Context, peer sfcp.Peer, session access.Session, q imagecache.Query) (imagecache.Plan, error) {
-	p, err := call(ctx, c, peer, session, ImageCachePlanMethod, ImageCachePlanQuery{Query: q})
+	p, err := call(ctx, c, peer, session, api.ImageCachePlanMethod, api.ImageCachePlanQuery{Query: q})
 	if err != nil {
 		return imagecache.Plan{}, err
 	}
@@ -126,7 +115,7 @@ func (c Client) PlanImageCache(ctx context.Context, peer sfcp.Peer, session acce
 }
 
 func (c Client) ImageCacheStatus(ctx context.Context, peer sfcp.Peer, session access.Session, operation string) (control.ImageCacheStatus, error) {
-	r, err := call(ctx, c, peer, session, ImageCacheStatusMethod, ImageCacheStatusQuery{Operation: operation})
+	r, err := call(ctx, c, peer, session, api.ImageCacheStatusMethod, api.ImageCacheStatusQuery{Operation: operation})
 	if err != nil {
 		return control.ImageCacheStatus{}, err
 	}

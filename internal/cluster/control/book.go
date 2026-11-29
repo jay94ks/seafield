@@ -4,6 +4,7 @@ package control
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -42,8 +43,73 @@ type Book struct {
 	ReportOnly  bool
 
 	// Events projects the event log rows a committed command on this book
-	// produced. It runs only when the book's root object changed.
-	Events func(p Policy, before, after state.State, emit eventEmitter) error
+	// produced. It runs for every applied user operation or node report on
+	// the book; a hook that only diffs the book checks e.rootChanged (or is
+	// wrapped in rootEvents).
+	Events func(p Policy, e EventInput, emit eventEmitter) error
+
+	// TenantGone drops this book's records of tenants the new catalog c no
+	// longer holds, inside the same catalog command (checkpoint): a book
+	// with per-tenant records (DNS upstreams, egress lists, contract in
+	// devel/proposals/netpolicy-common.md section 4) declares it instead of
+	// the catalog knowing its keys. It returns only the writes it needs
+	// (a nil value deletes a key); nil for a book with nothing to drop.
+	TenantGone func(p Policy, s state.State, c access.Catalog) (map[string][]byte, state.Code)
+}
+
+// tenantGoneWrites runs every book's TenantGone for catalog c.
+// A book may write only its own keys.
+func tenantGoneWrites(p Policy, s state.State, c access.Catalog, list []*Book) (map[string][]byte, state.Code) {
+	var out map[string][]byte
+	for _, b := range list {
+		if b.TenantGone == nil {
+			continue
+		}
+		writes, code := b.TenantGone(p, s, c)
+		if code != state.Applied {
+			return nil, code
+		}
+		for k, v := range writes {
+			if k != b.Key && !strings.HasPrefix(k, b.Key+"/") {
+				return nil, state.Invalid
+			}
+			if out == nil {
+				out = map[string][]byte{}
+			}
+			out[k] = v
+		}
+	}
+	return out, state.Applied
+}
+
+// EventInput is what ProjectEvents knows about one applied command.
+type EventInput struct {
+	Before, After state.State
+	Command       state.Command
+	// Origin is the signed user operation (nil for a node report).
+	Origin *UserOperation
+	// At (seconds), Action, Tenant and App are the command's header: the
+	// user operation's time and action, or the node report's own fields.
+	At                  uint64
+	Action, Tenant, App string
+	// Base carries the operation id and the user's reason into each event.
+	Base eventlog.Detail
+}
+
+// rootChanged reports whether the command changed its book's root object.
+func (e EventInput) rootChanged() bool {
+	return e.Before.Object(e.Command.Key) != e.After.Object(e.Command.Key)
+}
+
+// rootEvents adapts a hook that only diffs the book before and after, so it
+// runs only when the book's root object changed.
+func rootEvents(f func(p Policy, before, after state.State, emit eventEmitter) error) func(Policy, EventInput, eventEmitter) error {
+	return func(p Policy, e EventInput, emit eventEmitter) error {
+		if !e.rootChanged() {
+			return nil
+		}
+		return f(p, e.Before, e.After, emit)
+	}
 }
 
 // eventEmitter appends one projected event (see ProjectEvents).
@@ -53,6 +119,8 @@ var (
 	bookByKey    map[string]*Book
 	bookByAction map[string]*Book
 	bookRoots    []string
+	// tenantGoneBooks are the books with a TenantGone hook, in books order.
+	tenantGoneBooks []*Book
 )
 
 func init() {
@@ -68,8 +136,12 @@ func indexBooks(list []Book) error {
 	byKey := map[string]*Book{}
 	byAction := map[string]*Book{}
 	roots := make([]string, 0, len(list))
+	var gone []*Book
 	for i := range list {
 		b := &list[i]
+		if b.TenantGone != nil {
+			gone = append(gone, b)
+		}
 		if !strings.HasPrefix(b.Key, "control/") || b.Reduce == nil {
 			return fmt.Errorf("control book %q: key or reducer missing", b.Key)
 		}
@@ -96,7 +168,7 @@ func indexBooks(list []Book) error {
 		byKey[b.Key] = b
 		roots = append(roots, b.Key)
 	}
-	bookByKey, bookByAction, bookRoots = byKey, byAction, roots
+	bookByKey, bookByAction, bookRoots, tenantGoneBooks = byKey, byAction, roots, gone
 	return nil
 }
 
@@ -115,4 +187,27 @@ func actionBook(action string) (*Book, bool) {
 // authorizeCluster is the Authorize of an action any cluster manager may run.
 func authorizeCluster(p Policy, _ state.State, c access.Catalog, op UserOperation) error {
 	return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
+}
+
+// catalogScope adapts an Authorize that reads only the catalog.
+func catalogScope(f func(Policy, access.Catalog, UserOperation) error) func(Policy, state.State, access.Catalog, UserOperation) error {
+	return func(p Policy, _ state.State, c access.Catalog, op UserOperation) error { return f(p, c, op) }
+}
+
+// BookActions lists every action a control book owns, sorted: the names
+// CommandKey routes to a book root rather than defaulting to the catalog.
+func BookActions() []string {
+	out := make([]string, 0, len(bookByAction))
+	for action := range bookByAction {
+		out = append(out, action)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// BookAction reports whether a control book owns action (Book.Actions):
+// the one source of action names that request routing checks against.
+func BookAction(action string) bool {
+	_, ok := actionBook(action)
+	return ok
 }

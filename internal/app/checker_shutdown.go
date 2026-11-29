@@ -18,8 +18,8 @@ import (
 	contract "github.com/jay94ks/seafield/lifecycle/v1"
 )
 
-func (r *Runtime) checkerShutdownView(ctx context.Context, b deployment.Binding, task deployment.ObjectRef, program checker.TaskProgram, stop checker.ShutdownScope, compiled *checker.CompiledFact) (cluster.View, error) {
-	q := control.CheckerShutdownRequest{Schema: 1, Task: task, Binding: b.Digest(), Stop: stop, At: time.Now().Unix(), Compiled: compiled}
+func (r *Runtime) checkerShutdownView(ctx context.Context, b deployment.Binding, task deployment.ObjectRef, program checker.TaskProgram, stop checker.ShutdownScope) (cluster.View, error) {
+	q := control.CheckerShutdownRequest{Schema: 1, Task: task, Binding: b.Digest(), Stop: stop, At: time.Now().Unix()}
 	raw, _ := json.Marshal(q)
 	reply, err := r.appCall(ctx, "checker-shutdown-permit", raw)
 	if err != nil {
@@ -50,13 +50,13 @@ func (r *Runtime) checkerShutdownView(ctx context.Context, b deployment.Binding,
 func (r *Runtime) loadShutdownCheck(def checker.Definition, task deployment.ObjectRef, program [32]byte) (checkerObservation, checker.Machine, bool, error) {
 	var point checkerObservation
 	var machine checker.Machine
-	if r.reports == nil || r.checkerObservationSizes == nil || def.Validate() != nil || def.Stop == nil || def.Request.Phase != contract.Shutdown {
+	if r.reports == nil || r.checkers.observationSizes == nil || def.Validate() != nil || def.Stop == nil || def.Request.Phase != contract.Shutdown {
 		return point, machine, false, checker.ErrContract
 	}
 	key := checkerObservationKey(def)
 	raw, err := r.reports.GetBounded(key, maxCheckerObservationBytes)
 	if errors.Is(err, storage.ErrMissing) {
-		if _, known := r.checkerObservationSizes[key]; known {
+		if _, known := r.checkers.observationSizes[key]; known {
 			return point, machine, false, checker.ErrContract
 		}
 		machine, err = checker.New(def, time.Now().UnixMilli())
@@ -160,8 +160,8 @@ func (r *Runtime) reconcileTaskShutdown(ctx context.Context, v cluster.View, app
 	if len(checks) == 0 {
 		return false, nil
 	}
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	if err := r.recoverCheckerObservationsLocked(ctx); err != nil {
 		return false, err
 	}
@@ -235,7 +235,7 @@ func (r *Runtime) reconcileTaskShutdown(ctx context.Context, v cluster.View, app
 		if err = r.saveCheckerObservation(point); err != nil {
 			return false, err
 		}
-		r.checkerRecovered = false
+		r.checkers.recovered = false
 		result, closed, runErr := contract.Result{Schema: 1, Status: contract.Unknown, Reason: "shutdown-unavailable"}, true, error(nil)
 		if unavailable {
 			result.Reason = "shutdown-target-unavailable"

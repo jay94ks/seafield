@@ -24,12 +24,18 @@ type hostingerAPI struct {
 	bodies   map[string]string
 	fail429  int
 	snapshot string
+	// rateHeaders: answer with X-RateLimit-Remaining/-Reset
+	rateHeaders bool
 }
 
 func (a *hostingerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.calls = append(a.calls, r.Method+" "+r.URL.Path)
+	if a.rateHeaders {
+		w.Header().Set("X-RateLimit-Remaining", "87")
+		w.Header().Set("X-RateLimit-Reset", "42")
+	}
 	b, _ := io.ReadAll(r.Body)
 	if a.bodies == nil {
 		a.bodies = map[string]string{}
@@ -236,5 +242,22 @@ func TestHostingerErrors(t *testing.T) {
 	}
 	if err := sn.RestoreSnapshot(t.Context(), "example.com", "../x"); KindOf(err) != Invalid {
 		t.Fatalf("bad id: %v", err)
+	}
+}
+
+// Check reports the allowance and when it is full again: the API's own
+// rate limit headers when it sends them, else this app's limiter.
+func TestHostingerCheckReportsAllowanceAndReset(t *testing.T) {
+	api, p, _ := hostingerFixture(t, "good-token")
+	acct, err := p.Check(t.Context())
+	if err != nil || acct.Remaining < 0 || acct.Remaining > 10 || acct.ResetAt.IsZero() || time.Until(acct.ResetAt) > time.Minute {
+		t.Fatalf("own limiter: %+v %v", acct, err)
+	}
+	api.mu.Lock()
+	api.rateHeaders = true
+	api.mu.Unlock()
+	acct, err = p.Check(t.Context())
+	if d := time.Until(acct.ResetAt); err != nil || acct.Remaining != 87 || d < 35*time.Second || d > 43*time.Second {
+		t.Fatalf("API headers: %+v %v", acct, err)
 	}
 }

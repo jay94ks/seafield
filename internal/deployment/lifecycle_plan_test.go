@@ -23,13 +23,12 @@ func lifecyclePlanFixture(t *testing.T) (*fixture, Compose, PlanningContext, Blu
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Sfc.Lifecycle.Optimizer.Compile = false
 	named := c.Sfc.Lifecycle.Scripts["registered"]
 	named.Ref.Revision = 1
 	c.Sfc.Lifecycle.Scripts["registered"] = named
 	policy := checker.TenantPolicy{Tenant: "tenant", Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, NanoCPU: 100000000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
-		Resolver:  checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20}}
+		Execution:   checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
+		SourceBytes: checker.MaxScriptBytes}
 	book, err := checker.NewCatalog(f.cluster)
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +61,8 @@ func lifecyclePlanFixture(t *testing.T) (*fixture, Compose, PlanningContext, Blu
 func TestCheckerAcceptedPlanSurvivesPositiveRetirementAndEquivalentPolicyRestore(t *testing.T) {
 	f := newDeliveryFixture(t, "automatic")
 	policy := checker.TenantPolicy{Tenant: "tenant", Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, NanoCPU: 100000000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
-		Resolver:  checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20}}
+		Execution:   checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
+		SourceBytes: checker.MaxScriptBytes}
 	book, err := checker.NewCatalog(f.f.cluster)
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +230,7 @@ func TestCheckerFrozenPlanRejectsChangedSourceProviderAndTaskProjection(t *testi
 	raw, _ := b.Encode()
 	for label, mutate := range map[string]func(*Blueprint){
 		"normalized phase":       func(b *Blueprint) { b.d.Checkers.Program.Services["web"][0].Phase = "shutdown" },
-		"raw declaration":        func(b *Blueprint) { b.d.Input.Sfc.Lifecycle.Optimizer.Compile = true },
+		"raw declaration":        func(b *Blueprint) { b.d.Input.Sfc.Lifecycle.Checks[0].ID = "changed" },
 		"policy":                 func(b *Blueprint) { b.d.Checkers.Policy.Revision++ },
 		"extra source":           func(b *Blueprint) { b.d.Checkers.Sources["extra"] = b.d.Checkers.Sources["inline"] },
 		"missing frozen program": func(b *Blueprint) { b.d.Checkers = nil },

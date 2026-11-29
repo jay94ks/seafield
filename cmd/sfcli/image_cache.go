@@ -22,7 +22,7 @@ func nodeImagesCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "images",
 		Args:  "NODE",
-		Short: "List the container images cached on a server (system administrator)",
+		Short: "List the container images cached on a node (system administrator)",
 		Long:  "Lists the images on NODE with the containers and deployments that still use them.",
 		Run: func(c *cli.Context, args []string) error {
 			node, err := nodeArg(args, "images")
@@ -68,7 +68,7 @@ func nodeImagesDeleteCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "delete",
 		Args:  "NODE ID...",
-		Short: "Delete unused cached images from a server (system administrator)",
+		Short: "Delete unused cached images from a node (system administrator)",
 		Long:  "Deletes 1 to 8 images by their full sha256 ID. An image any container or deployment still uses is refused.",
 		Flags: func(fs *flag.FlagSet) { f.register(fs, true, true) },
 		Run: func(c *cli.Context, args []string) error {

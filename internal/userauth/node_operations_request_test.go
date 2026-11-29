@@ -21,23 +21,22 @@ func TestNodeOperationsRejectForeignSelectorsBeforeDispatch(t *testing.T) {
 		"node-demote-plan":       `{"Node":"node-a"}`,
 		"node-diagnostics":       `{"Node":"node-a"}`,
 		"node-logs":              `{"Node":"node-a","App":"web","Stdout":true,"Stderr":true}`,
+		"node-sfcd-logs":         `{"Node":"node-a","Level":"debug"}`,
 	}
 	for method, params := range requests {
 		t.Run(method, func(t *testing.T) {
 			request := Request{Schema: 1, Method: method, Params: json.RawMessage(params)}
-			if !request.validMethodFields() {
+			if !request.validShape() {
 				t.Fatal("valid node selector rejected")
 			}
 			for _, mutate := range []func(*Request){
-				func(r *Request) { r.Tenant = "foreign" },
-				func(r *Request) { r.After = "foreign" },
 				func(r *Request) { r.Method = "whoami" },
 				func(r *Request) { r.Params = json.RawMessage(`{"Node":"node-a","Tenant":"foreign"}`) },
 				func(r *Request) { r.Params = json.RawMessage(`{"Node":"../node"}`) },
 			} {
 				bad := request
 				mutate(&bad)
-				if bad.validMethodFields() {
+				if bad.validShape() {
 					t.Fatal("foreign selector accepted", bad.Method)
 				}
 			}

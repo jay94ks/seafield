@@ -31,13 +31,31 @@ type Scope struct {
 	Tenant, App, ID string
 	Generation      uint64
 	Registry        string `json:",omitempty"`
+	// Images names the server whose cluster image store this is
+	// (@cluster/@images/<server>/<id>). It is set only on a cluster-owned
+	// scope without App or Registry.
+	Images string `json:",omitempty"`
 }
 
 // An empty app/registry selects the pre-registered tenant node-fixed namespace.
 // Registry data uses a distinct management namespace, never a synthetic app.
-func (s Scope) TenantManaged() bool   { return s.App == "" && s.Registry == "" }
+// An empty tenant marks a cluster-owned Volume (cluster images,
+// devel/design/cluster-images.md). It is either a cluster registry's data,
+// keyed @cluster/@registry/<registry>/<id>, which needs the system
+// administrator (ManageCluster sessions), or one server's cluster image
+// store, keyed @cluster/@images/<server>/<id>, which only that server's node
+// reports create, grow and remove. Neither ever moves.
+func (s Scope) TenantManaged() bool   { return s.App == "" && s.Registry == "" && s.Images == "" }
 func (s Scope) RegistryManaged() bool { return s.Registry != "" }
+func (s Scope) ClusterOwned() bool    { return s.Tenant == "" }
+func (s Scope) ClusterImages() bool   { return s.Tenant == "" && s.Images != "" }
 func (s Scope) Key() string {
+	if s.ClusterImages() {
+		return "@cluster/@images/" + s.Images + "/" + s.ID
+	}
+	if s.ClusterOwned() {
+		return "@cluster/@registry/" + s.Registry + "/" + s.ID
+	}
 	if s.RegistryManaged() {
 		return s.Tenant + "/@registry/" + s.Registry + "/" + s.ID
 	}
@@ -166,8 +184,39 @@ func native(s string) bool {
 	return s != "." && s != ".."
 }
 func validScope(s Scope) bool {
+	if s.Cluster == ([32]byte{}) || !identifier(s.ID) || s.Generation == 0 {
+		return false
+	}
+	if s.Images != "" {
+		return s.Tenant == "" && s.App == "" && s.Registry == "" && identifier(s.Images)
+	}
 	namespace := s.Registry == "" && (s.App == "" || identifier(s.App)) || s.App == "" && identifier(s.Registry)
-	return s.Cluster != ([32]byte{}) && identifier(s.Tenant) && namespace && identifier(s.ID) && s.Generation > 0
+	tenant := identifier(s.Tenant) || s.Tenant == "" && s.App == "" && s.Registry != ""
+	return tenant && namespace
+}
+
+// authorizeScope is the actor check of every volume change: the tenant's
+// ManageVolumes on node, or the system administrator for a cluster-owned
+// Volume.
+func authorizeScope(c access.Catalog, actor string, s Scope, node string) error {
+	if s.ClusterImages() {
+		// No person acts on a server's image store; node reports do.
+		return access.ErrDenied
+	}
+	if s.ClusterOwned() {
+		if !c.SystemAllowed(actor) {
+			return access.ErrDenied
+		}
+		return nil
+	}
+	return c.Authorize(actor, s.Tenant, access.ManageVolumes, node)
+}
+
+func authorizeScopeCleanup(c access.Catalog, actor string, s Scope) error {
+	if s.ClusterOwned() {
+		return authorizeScope(c, actor, s, "")
+	}
+	return c.AuthorizeCleanup(actor, s.Tenant, access.ManageVolumes)
 }
 func validOwner(o Owner) bool    { return identifier(o.Node) && o.Key != ([32]byte{}) && native(o.Native) }
 func sameNative(a, b Owner) bool { return a.Node == b.Node && a.Native == b.Native }
@@ -197,7 +246,7 @@ func NewFixed(c access.Catalog, actor string, scope Scope, owner Owner, readers 
 }
 
 func newState(c access.Catalog, actor string, scope Scope, owner Owner, readers int, fixed bool) (State, error) {
-	if c.Authorize(actor, scope.Tenant, access.ManageVolumes, owner.Node) != nil {
+	if authorizeScope(c, actor, scope, owner.Node) != nil {
 		return State{}, access.ErrDenied
 	}
 	if !validScope(scope) || !validOwner(owner) || readers < 1 || readers > maxRecords {
@@ -345,7 +394,7 @@ func (s State) Acquire(c access.Catalog, actor string, expected uint64, id strin
 }
 
 func (s State) acquire(c access.Catalog, actor string, expected uint64, id string, taskGeneration uint64, writable, allowed bool) (State, Consumer, error) {
-	if c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, s.d.Owner.Node) != nil {
+	if authorizeScope(c, actor, s.d.Scope, s.d.Owner.Node) != nil {
 		return s, Consumer{}, access.ErrDenied
 	}
 	return s.acquireAuthorized(expected, id, taskGeneration, writable, allowed)
@@ -360,7 +409,7 @@ func (s State) AcquireShared(c access.Catalog, actor string, expected uint64, id
 	if mode != ShareSingleWriter && mode != ShareShared || runner.Node == "" || runner.Key == ([32]byte{}) {
 		return s, Consumer{}, ErrVolume
 	}
-	if c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, s.d.Owner.Node) != nil || c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, runner.Node) != nil {
+	if authorizeScope(c, actor, s.d.Scope, s.d.Owner.Node) != nil || authorizeScope(c, actor, s.d.Scope, runner.Node) != nil {
 		return s, Consumer{}, access.ErrDenied
 	}
 	r := Consumer{}

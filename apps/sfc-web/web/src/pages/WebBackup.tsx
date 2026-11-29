@@ -97,7 +97,7 @@ export function WebDataCard({ info, onChanged }: { info: Info; onChanged: () => 
             <span className="muted">{ab.error ? '설정을 읽지 못했습니다' : '읽는 중…'}</span>
           ) : a.enabled && a.volume ? (
             <>
-              매일 {a.at} · 작업 공간 {a.tenant}의 데이터 저장소 <span className="mono">{a.volume}</span> 폴더 <span className="mono">{a.prefix}</span> · {a.keep}개 보관
+              매일 {a.at} · 테넌트 {a.tenant}의 데이터 저장소 <span className="mono">{a.volume}</span> 폴더 <span className="mono">{a.prefix}</span> · {a.keep}개 보관
             </>
           ) : (
             <span className="muted">꺼짐{a.volume ? ` · 마지막 설정: ${a.tenant}/${a.volume}` : ' · 데이터 저장소를 아직 고르지 않았습니다'}</span>
@@ -220,7 +220,7 @@ const failText = (e: string) =>
     : /no space|quota|capacity/i.test(e)
     ? `데이터 저장소의 공간이 부족합니다. 보관 개수를 줄이거나 저장소 한도를 늘리세요. (${e})`
     : /grant|denied|forbidden/i.test(e)
-      ? `자동 작업 계정이 이 폴더에 쓸 수 없습니다. 계정이 그 작업 공간의 구성원인지 확인하고 '자동 백업 바꾸기…'에서 다시 위임하세요. (${e})`
+      ? `자동 작업 계정이 이 폴더에 쓸 수 없습니다. 계정이 그 테넌트의 구성원인지 확인하고 '자동 백업 바꾸기…'에서 다시 위임하세요. (${e})`
       : e;
 
 // ── 자동 백업 바꾸기 · 끄기 ──
@@ -251,7 +251,7 @@ function AutoBackupDialog({ cur, onClose, onSaved }: { cur: DAutoBackup; onClose
   const sameTarget = cur.tenant === tenant && cur.volume === volume;
   const needGrant = on && !!cur.account && !(sameTarget && cur.granted);
   const k = Number(keep);
-  const problem = !/^([01]\d|2[0-3]):[0-5]\d$/.test(at) ? '시각을 HH:MM으로' : !Number.isInteger(k) || k < 1 || k > 365 ? '보관 개수는 1~365' : !tenant || !volume ? '작업 공간과 데이터 저장소를 고르세요' : undefined;
+  const problem = !/^([01]\d|2[0-3]):[0-5]\d$/.test(at) ? '시각을 HH:MM으로' : !Number.isInteger(k) || k < 1 || k > 365 ? '보관 개수는 1~365' : !tenant || !volume ? '테넌트와 데이터 저장소를 고르세요' : undefined;
 
   const save = async (enabled: boolean, opts: { revoke?: boolean } = {}) => {
     setBusy(true);
@@ -350,7 +350,7 @@ function AutoBackupDialog({ cur, onClose, onSaved }: { cur: DAutoBackup; onClose
         </Field>
       </div>
       <div className="row2">
-        <Field label="작업 공간">
+        <Field label="테넌트">
           <select value={tenant} onChange={(e) => setTenant(e.target.value)} disabled={!on}>
             {!(tenants.data ?? []).some((t) => t.id === tenant) && tenant && <option value={tenant}>{tenant}</option>}
             {(tenants.data ?? []).map((t) => (
@@ -360,7 +360,7 @@ function AutoBackupDialog({ cur, onClose, onSaved }: { cur: DAutoBackup; onClose
             ))}
           </select>
         </Field>
-        <Field label="데이터 저장소" hint="고정 데이터 저장소만" error={vols.data && !fixed.length ? '이 작업 공간에 앱에 딸리지 않은 고정 데이터 저장소가 없습니다' : undefined}>
+        <Field label="데이터 저장소" hint="고정 데이터 저장소만" error={vols.data && !fixed.length ? '이 테넌트에 앱에 딸리지 않은 고정 데이터 저장소가 없습니다' : undefined}>
           <select value={volume} onChange={(e) => setVolume(e.target.value)} disabled={!on || !fixed.length}>
             {fixed.map((v) => (
               <option key={v.name} value={v.name}>
@@ -385,11 +385,11 @@ function AutoBackupDialog({ cur, onClose, onSaved }: { cur: DAutoBackup; onClose
         ) : (
           '자동 작업 계정(아직 지원하지 않음)이'
         )}{' '}
-        이 데이터 저장소의 <span className="mono">{PREFIX}</span> 아래에서만 목록·쓰기·지우기를 합니다. 다른 폴더와 다른 저장소는 서버가 거절합니다. 위임은 그 작업 공간의 관리자만 할 수 있어 저장하면 서명을 한 번 더 받습니다. 자동 작업 계정은 그 작업 공간의 구성원(보기 이상)이어야 위임을 받을 수 있고, 구성원이 아니면 서버가 거절합니다. 백업 파일은 봉인 키로 암호화해 저장소를 읽는 사람도 내용을 볼 수 없고, 비밀번호·키·봉인 값은 들어 있지 않습니다.{!cur.account && ' 자동 작업 계정이 생기기 전에는 예정 시각에 쓰지 못하고 알림으로 알려 드립니다. 그때는 지금 백업을 눌러 주세요.'}
+        이 데이터 저장소의 <span className="mono">{PREFIX}</span> 아래에서만 목록·쓰기·지우기를 합니다. 다른 폴더와 다른 저장소는 클러스터가 거절합니다. 위임은 그 테넌트의 관리자만 할 수 있어 저장하면 서명을 한 번 더 받습니다. 자동 작업 계정은 그 테넌트의 구성원(보기 이상)이어야 위임을 받을 수 있고, 구성원이 아니면 클러스터가 거절합니다. 백업 파일은 봉인 키로 암호화해 저장소를 읽는 사람도 내용을 볼 수 없고, 비밀번호·키·봉인 값은 들어 있지 않습니다.{!cur.account && ' 자동 작업 계정이 생기기 전에는 예정 시각에 쓰지 못하고 알림으로 알려 드립니다. 그때는 지금 백업을 눌러 주세요.'}
       </div>
       {notManager && (
         <div className="note wa small">
-          작업 공간 {tenant}의 관리자가 아니라 위임할 수 없습니다. 일정은 저장했고 자동 백업은 꺼져 있습니다. {tenant} 관리자에게 이 화면에서 ‘위임하고 저장’을 눌러 달라고 하세요.
+          테넌트 {tenant}의 관리자가 아니라 위임할 수 없습니다. 일정은 저장했고 자동 백업은 꺼져 있습니다. {tenant} 관리자에게 이 화면에서 ‘위임하고 저장’을 눌러 달라고 하세요.
         </div>
       )}
       {error !== undefined && <ErrorBand error={error} what="저장하지 못했습니다" />}
@@ -398,7 +398,7 @@ function AutoBackupDialog({ cur, onClose, onSaved }: { cur: DAutoBackup; onClose
       {m.op?.action === 'volume-file-grant' && (m.op.state === 'failed' || m.op.state === 'rejected') && /forbidden|denied/i.test(m.op.errorCode ?? '') && (
         <div className="note wa small">
           자동 작업 계정 <span className="mono">{cur.account?.username}</span>
-          {iGa(cur.account?.username ?? '')} 작업 공간 {tenant}의 구성원이 아니어서 위임을 받지 못했습니다. 작업 공간 › 구성원에서 그 계정을 보기 이상으로 넣은 뒤 다시 저장하세요.
+          {iGa(cur.account?.username ?? '')} 테넌트 {tenant}의 구성원이 아니어서 위임을 받지 못했습니다. 테넌트 › 구성원에서 그 계정을 보기 이상으로 넣은 뒤 다시 저장하세요.
         </div>
       )}
     </Dialog>
@@ -430,7 +430,7 @@ function BackupListDialog({ cfg, onClose, onRestore }: { cfg: DAutoBackup; onClo
         }
       >
         {list.error ? (
-          <ErrorBand error={list.error} what={list.error instanceof ApiError && list.error.status === 403 ? `작업 공간 ${cfg.tenant}의 데이터 저장소를 읽을 권한이 없습니다` : '백업 목록을 읽지 못했습니다'} />
+          <ErrorBand error={list.error} what={list.error instanceof ApiError && list.error.status === 403 ? `테넌트 ${cfg.tenant}의 데이터 저장소를 읽을 권한이 없습니다` : '백업 목록을 읽지 못했습니다'} />
         ) : !list.data ? (
           <span className="muted small">목록을 읽는 중…</span>
         ) : !files.length ? (
@@ -612,7 +612,7 @@ function RestoreDialog({ cfg, initial, schema, onClose, onDone }: { cfg?: DAutoB
         ) : (
           <input ref={fileRef} type="file" aria-label="백업 파일" onChange={(e) => setUpload(e.target.files?.[0])} />
         )}
-        <span className="muted small">{src === 'file' ? '최대 512 MiB · ' : ''}지금 웹 데이터 형식 schema {schema}. 형식이 맞지 않는 파일은 서버가 거절합니다.</span>
+        <span className="muted small">{src === 'file' ? '최대 512 MiB · ' : ''}지금 웹 데이터 형식 schema {schema}. 형식이 맞지 않는 파일은 클러스터가 거절합니다.</span>
       </Field>
       <div className="note wa small">
         지금 웹 데이터를 이 백업으로 바꿉니다. 그 뒤에 생긴 대화·기록·설정은 사라집니다. 웹 앱이 다음에 시작할 때 이 백업으로 바뀝니다. 지금 데이터는 <span className="mono">web.db.before-restore-…</span> 파일로 남고, 다시 시작하기 전까지는 대기를 취소할 수 있습니다. 자동 백업은 웹 봉인 키로 암호화돼 있어, 다른 설치에서 만든 백업이면 SFC_WEB_SEAL_KEY를 그 설치와 같은 값으로 넣어야 합니다. 봉인 파일과 클러스터는 건드리지 않습니다.

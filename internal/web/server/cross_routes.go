@@ -153,7 +153,7 @@ func endpointOn(tenant string, n *sfc.Network, node string) (control.RouteEndpoi
 	} else if len(n.Members) == 1 {
 		m = &n.Members[0]
 	} else {
-		return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "node-required", "this network is on several servers; give node"}
+		return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "node-required", "this network is on several nodes; give node"}
 	}
 	if len(m.Source.Pools) == 0 {
 		return control.RouteEndpoint{}, &httpErr{http.StatusConflict, "no-pool", "this network member has no address pool"}
@@ -209,7 +209,7 @@ func (s *Server) handleRoutePropose(w http.ResponseWriter, r *http.Request, ws *
 			return "", nil, 0, "", invalid("source.network, destination.tenant and destination.network")
 		}
 		if d.Tenant == tenant {
-			return "", nil, 0, "", invalid("destination.tenant: another workspace (a route joins two workspaces)")
+			return "", nil, 0, "", invalid("destination.tenant: another tenant (a route joins two tenants)")
 		}
 		srcNet, rev, err := findNetwork(ctx, c, tenant, req.Source.Network)
 		if err != nil {
@@ -225,14 +225,14 @@ func (s *Server) handleRoutePropose(w http.ResponseWriter, r *http.Request, ws *
 		case err == nil:
 			if dst, err = endpointOn(d.Tenant, dstNet, d.Node); err != nil {
 				if he, ok := err.(*httpErr); ok && he.code == "node-required" {
-					err = &httpErr{http.StatusUnprocessableEntity, "destination-node-required", "the destination network is on several servers; give destination.node"}
+					err = &httpErr{http.StatusUnprocessableEntity, "destination-node-required", "the destination network is on several nodes; give destination.node"}
 				}
 				return "", nil, 0, "", err
 			}
 		case !unreadable(err):
 			return "", nil, 0, "", err
 		default:
-			// the other workspace is not readable here: its open endpoints
+			// the other tenant is not readable here: its open endpoints
 			// (route-endpoints, REQ-38) name the node and pool
 			if dst, err = openEndpoint(ctx, c, d.Tenant, d.Network, d.Node, d.Pool); err != nil {
 				return "", nil, 0, "", err
@@ -278,7 +278,7 @@ func (s *Server) handleRouteSelect(action string) func(http.ResponseWriter, *htt
 				if action == sfc.ActionApproveRoute {
 					for _, a := range x.Approvals {
 						if a.Tenant == tenant {
-							return "", nil, 0, "", &httpErr{http.StatusConflict, "already-approved", "this workspace already approved the route"}
+							return "", nil, 0, "", &httpErr{http.StatusConflict, "already-approved", "this tenant already approved the route"}
 						}
 					}
 				}
@@ -314,20 +314,20 @@ func openEndpoint(ctx context.Context, c sfc.Conn, tenant, network, node, pool s
 	case len(found) == 1:
 		return found[0], nil
 	case len(found) == 0:
-		return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "destination-not-open", "the destination workspace does not offer this network for routes"}
+		return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "destination-not-open", "the destination tenant does not offer this network for routes"}
 	case node == "":
-		return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "destination-node-required", "the destination network is on several servers; give destination.node"}
+		return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "destination-node-required", "the destination network is on several nodes; give destination.node"}
 	}
-	return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "destination-pool-required", "the destination server has several pools; give destination.pool"}
+	return control.RouteEndpoint{}, &httpErr{http.StatusUnprocessableEntity, "destination-pool-required", "the destination node has several pools; give destination.pool"}
 }
 
 // GET /t/{t}/route-endpoints?tenant= → {tenant, items:[{tenant, network,
-// node, pool}]}: what another workspace offers as route destinations.
+// node, pool}]}: what another tenant offers as route destinations.
 func (s *Server) handleRouteEndpoints(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	other := r.URL.Query().Get("tenant")
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (map[string]any, error) {
 		if other == "" || other == r.PathValue("t") {
-			return nil, invalid("tenant: another workspace")
+			return nil, invalid("tenant: another tenant")
 		}
 		endpoints, err := readRouteEndpoints(ctx, c, other)
 		if err != nil {

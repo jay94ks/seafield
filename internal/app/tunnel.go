@@ -213,6 +213,16 @@ func (t *tunnelInstance) stopPlane() error {
 	return err
 }
 
+// drainOnly: every one of owner's sources in this network is draining.
+func drainOnly(tunnels map[string]network.TunnelSpec, owner string) bool {
+	for _, spec := range tunnels {
+		if spec.Owner == owner && !spec.Lifecycle.Released() && !spec.Lifecycle.Drain {
+			return false
+		}
+	}
+	return true
+}
+
 // retainedPlan keeps the peers whose original owner is still a member under
 // the same wire key: the ones that left lose admission at once.
 func retainedPlan(plan network.PacketPlan, owners, wires map[string][32]byte) network.PacketPlan {
@@ -235,7 +245,12 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 	r := t.r
 	wire, wireErr := r.localTunnelWireKey(v)
 	if wireErr != nil {
-		return errors.Join(fmt.Errorf("this server's work key: %w", wireErr), t.stopPlane())
+		// Without a work key (isolating, removing) this server opens no
+		// path, but it still retires its own drained sources: leaving a
+		// network is what lets the isolation close (jay3, 2026-11-28).
+		if err := t.stopPlane(); err != nil || !drainOnly(g.Topology.Tunnels, r.owner) {
+			return errors.Join(fmt.Errorf("this server's work key: %w", wireErr), err)
+		}
 	}
 	// An owner without a current work key (a member being retired, or a
 	// drained one) loses admission and only its own peer waits; it never

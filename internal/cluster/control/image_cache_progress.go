@@ -88,23 +88,20 @@ func (p Policy) reduceImageCacheReport(s state.State, cmd state.Command) (map[st
 	if err != nil {
 		return nil, state.Invalid
 	}
-	for i, row := range jobs.Records {
-		if row.Operation != r.Operation {
-			continue
-		}
+	code := jobs.Step(r.Operation, func(row *ImageCacheRecord) state.Code {
 		if row.Revision != r.Expected || row.Revision == ^uint64(0) {
-			return nil, state.ConditionFailed
+			return state.ConditionFailed
 		}
 		if r.Action == "begin" {
 			if row.State != "queued" {
-				return nil, state.ConditionFailed
+				return state.ConditionFailed
 			}
 			// Beginning metadata alone performs no deletion. Revoked owners may
 			// begin only to report explicit per-image unsent failures.
 			row.State = "running"
 		} else {
 			if row.State != "running" {
-				return nil, state.ConditionFailed
+				return state.ConditionFailed
 			}
 			row.Parts = append(row.Parts, *r.Part)
 			if len(row.Parts) == len(row.Plan.Images) {
@@ -119,10 +116,12 @@ func (p Policy) reduceImageCacheReport(s state.State, cmd state.Command) (map[st
 		}
 		row.Revision++
 		row.At = max(row.At, r.At)
-		jobs.Records[i] = row
-		return p.imageCacheCheckpoint(s, jobs)
+		return state.Applied
+	})
+	if code != state.Applied {
+		return nil, code
 	}
-	return nil, state.ConditionFailed
+	return p.imageCacheCheckpoint(s, jobs)
 }
 
 type ImageCacheWorkRequest struct{ Operation string }

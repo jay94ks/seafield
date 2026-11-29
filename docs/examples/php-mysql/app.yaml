@@ -3,7 +3,7 @@
 # 컨테이너 앱 소스는 apps/php/, apps/mysql/에서 관리한다.
 # 범용 Seafield Cluster 엔진의 샘플 앱이다. PHP/MySQL의 이름·포트·데이터 경로·검사 조건을 제품 코어에 고정하지 않는다.
 # app.yaml 명세의 PHP + MySQL 두 노드 설계 예시(schema=1).
-# lifecycle/Yaegi/선택 컴파일의 별도 앱 예시는 lifecycle.example.app.yaml을 참고한다.
+# lifecycle(JavaScript 검사)의 별도 앱 예시는 lifecycle.example.app.yaml을 참고한다.
 # 고정 digest/profile/승인된 node와 이름 있는 tenant network·Secret Group을 먼저 준비한다.
 # 실제 이미지/노드 값과 별도 cluster.yaml 관리 망 준비가 필요하다. CD를 켜려면 Git source·접속 자격과 앱 CD 정책을 먼저 준비한다.
 # cluster.yaml은 별도 partial 관리 입력이며 이 앱에 include/자동 merge하지 않는다.
@@ -62,8 +62,6 @@ services:
       node: node-a
       ready: {http: /readyz, port: 8080}
       secrets: {from: [tenant-defaults, group/common, web-runtime-overrides]}
-    dns:
-    - 10.240.10.1
     dns_search:
     - php-mysql.sfc.test
   db:
@@ -121,8 +119,6 @@ services:
     x-sfc:
       node: node-b
       secrets: {from: [tenant-defaults, group/common, group/db-admin]}
-    dns:
-    - 10.240.20.1
     dns_search:
     - php-mysql.sfc.test
 networks:

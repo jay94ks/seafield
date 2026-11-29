@@ -37,7 +37,7 @@ func managedDNSTaskCoreFixture(t *testing.T) *backupCoreFixture {
 
 func managedDNSTaskCoreBegin(t *testing.T, f *backupCoreFixture, app, address, alias string, configure ...func(*deployment.Compose, *deployment.PlanningContext)) string {
 	t.Helper()
-	raw := fmt.Sprintf("name: %s\nservices:\n  web:\n    image: docker.io/library/php@sha256:%s\n    cpus: '0.1'\n    mem_limit: 16m\n    networks: {lan: {ipv4_address: %s, aliases: [%s]}}\n    dns: [10.80.1.1]\n    x-sfc: {node: node-a}\nnetworks:\n  lan: {external: true, name: services}\n", app, string(bytes.Repeat([]byte{'a'}, 64)), address, alias)
+	raw := fmt.Sprintf("name: %s\nservices:\n  web:\n    image: docker.io/library/php@sha256:%s\n    cpus: '0.1'\n    mem_limit: 16m\n    networks: {lan: {ipv4_address: %s, aliases: [%s]}}\n    x-sfc: {node: node-a}\nnetworks:\n  lan: {external: true, name: services}\n", app, string(bytes.Repeat([]byte{'a'}, 64)), address, alias)
 	input, err := deployment.ParseApp([]byte(raw))
 	if err != nil {
 		t.Fatal(err)

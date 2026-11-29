@@ -212,21 +212,21 @@ func verifyVolumeFilesUserNative(t *testing.T, ctx context.Context, owner **Runt
 			t.Log("original file receipt remains unresolved; retaining its exact recovery root", e)
 		}
 	})
-	r.volumeSourceMu.Lock()
+	r.volume.sourceMu.Lock()
 	pin, err := r.nativeVolumes.Pin(ctx, volumes.NativeKey(job.Native.Spec), volumes.DataConsumerID(job.Consumer), job.Native.Generation)
 	if err != nil {
-		r.volumeSourceMu.Unlock()
+		r.volume.sourceMu.Unlock()
 		t.Fatal(err)
 	}
 	dataRoot, err := r.nativeVolumes.OpenConsumerData(ctx, job.Native, job.Consumer, pin)
 	if err != nil {
-		r.volumeSourceMu.Unlock()
+		r.volume.sourceMu.Unlock()
 		t.Fatal(err)
 	}
 	local := volumeFileOwner{Schema: 1, ID: job.ID, Scope: job.Request.Scope, Native: volumes.NativeBindingDigest(job.Native), Consumer: job.Consumer, Phase: "applying", Pin: &pin}
 	if err = r.saveVolumeFile(local); err != nil {
 		dataRoot.Close()
-		r.volumeSourceMu.Unlock()
+		r.volume.sourceMu.Unlock()
 		t.Fatal(err)
 	}
 	_, err = volumes.PutFileWithPublication(ctx, dataRoot, job.Request.Path, job.ID, bytes.NewReader(body), job.Request.Size, job.Request.Digest, false, func(receipt volumes.FilePublication) error {
@@ -237,7 +237,7 @@ func verifyVolumeFilesUserNative(t *testing.T, ctx context.Context, owner **Runt
 		return r.saveVolumeFile(local)
 	})
 	closeErr := dataRoot.Close()
-	r.volumeSourceMu.Unlock()
+	r.volume.sourceMu.Unlock()
 	if err != nil || closeErr != nil {
 		t.Fatal("actual original staged inode publication", err, closeErr)
 	}

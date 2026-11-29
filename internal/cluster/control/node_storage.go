@@ -11,6 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/nodestorage"
+	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
 // NodeStorageKey is physical storage policy, separate from StorageKey's
@@ -245,13 +246,18 @@ func (p Policy) validateFixedVolumes(roots nodestorage.Catalog, v Volumes) error
 	var registered []registeredVolume
 	var selections []nodestorage.FixedSelection
 	for _, entry := range v.entries {
-		if !entry.State.Fixed() {
+		images := entry.State.Scope().ClusterImages()
+		if !entry.State.Fixed() && !images {
 			if entry.Native.Fixed != nil {
 				return ErrCatalog
 			}
 			continue
 		}
-		if entry.Native.Fixed == nil || entry.Native.Spec.Kind != "node-fixed" {
+		kind := "node-fixed"
+		if images {
+			kind = volumes.ClusterImagesKind
+		}
+		if entry.Native.Fixed == nil || entry.Native.Spec.Kind != kind {
 			return ErrCatalog
 		}
 		if entry.State.Deleted() {
@@ -404,4 +410,19 @@ func (p Policy) reduceNodeStorage(s state.State, cmd state.Command) (map[string]
 }
 
 // nodeStorageBook is the NodeStorageKey book (books.go).
-var nodeStorageBook = Book{Key: NodeStorageKey, Reduce: byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceNodeStorage, state.ModuleReport: Policy.reduceNodeStorage})}
+var nodeStorageBook = Book{
+	Key: NodeStorageKey,
+	Actions: []string{
+		"add-node-storage", "set-node-storage-policy", "set-node-archive-default", "drain-node-storage",
+		"remove-node-storage",
+	},
+	Authorize:   catalogScope(Policy.authorizeNodeStorage),
+	AdmitReport: Policy.admitNodeStorageReport,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceNodeStorage, state.ModuleReport: Policy.reduceNodeStorage}),
+}
+
+// admitNodeStorageReport admits a node report on NodeStorageKey before it is proposed.
+func (p Policy) admitNodeStorageReport(s state.State, cmd state.Command) error {
+	_, _, err := p.nodeStorageReport(s, cmd)
+	return err
+}

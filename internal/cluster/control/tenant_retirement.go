@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -397,11 +398,6 @@ func (p Policy) tenantInventory(s state.State, tenant string, freeze bool) ([]ac
 			}
 		}
 	}
-	for _, job := range scripts.BuildJobs() {
-		if job.Intent.Tenant == tenant && job.Phase != "closed" {
-			add("script-build", job.Intent.ID, job.Intent.Node, job.Intent.Owner, job.Revision, false)
-		}
-	}
 	vault, err := p.Vault(s)
 	if err != nil {
 		return nil, err
@@ -632,4 +628,84 @@ func (p Policy) tenantRetirementEvidence(s state.State, t access.Tenant) error {
 		return ErrCatalog
 	}
 	return nil
+}
+
+// ExplainTenantRetirements names the first retiring or deleted tenant that
+// fails validateTenantRetirements on s, and why, or "" when s passes. Local
+// diagnostics only; same verdict.
+func (p Policy) ExplainTenantRetirements(s state.State) string {
+	users, err := p.Catalog(s)
+	if err != nil {
+		return "catalog: " + err.Error()
+	}
+	for _, tenant := range users.Tenants() {
+		if tenant.Phase == access.TenantActive {
+			continue
+		}
+		head := "tenant " + tenant.ID + " phase " + string(tenant.Phase)
+		if tenant.Retirement == nil {
+			return head + ": no retirement record"
+		}
+		if err := p.tenantRetirementEvidence(s, tenant); err != nil {
+			r := tenant.Retirement
+			raw, revision, readErr := readCheckpoint(s, tenantRetirementEvidenceKey(tenant.ID, r.Operation), p.Cluster, p.TrustRoot)
+			var evidence tenantRetirementEvidence
+			decodeErr := canonical(raw, &evidence)
+			return fmt.Sprintf("%s: evidence %s: read %v revision %d decode %v schema %d started %d/%d inventory match %v", head, r.Operation, readErr, revision, decodeErr, evidence.Schema, evidence.StartedRevision, r.StartedRevision, r.MatchesInventory(tenant.ID, evidence.Targets))
+		}
+		if tenant.Phase != access.TenantDeleted {
+			continue
+		}
+		remaining, err := p.tenantInventory(s, tenant.ID, false)
+		if err != nil {
+			return head + ": inventory: " + err.Error() + " (" + p.explainInventoryReads(s) + ")"
+		}
+		if len(remaining) != 0 {
+			first := remaining[0]
+			return fmt.Sprintf("%s: %d resources remain, first %s %s on %s", head, len(remaining), first.Kind, first.Key, first.Node)
+		}
+	}
+	return ""
+}
+
+// explainInventoryReads names each read tenantInventory makes that fails on
+// s. Local diagnostics only.
+func (p Policy) explainInventoryReads(s state.State) string {
+	var out []string
+	note := func(name string, err error) {
+		if err != nil {
+			out = append(out, name+": "+err.Error())
+		}
+	}
+	_, err := p.ImageBuilds(s)
+	note("image-builds", err)
+	_, err = p.RegistryMaintenanceJobs(s)
+	note("registry-maintenance", err)
+	_, err = p.Members(s)
+	note("members", err)
+	_, err = p.Apps(s)
+	note("apps", err)
+	resources, err := p.Resources(s)
+	note("resources", err)
+	_, err = p.ProjectResources(s)
+	note("resource-projection", err)
+	_, err = p.ManagedDNS(s)
+	note("dns", err)
+	volumes, err := p.Volumes(s)
+	note("volumes", err)
+	registries, err := p.Registries(s)
+	note("registries", err)
+	if err == nil {
+		note("registry-refs", p.validateRegistryRefs(registries, volumes, resources))
+	}
+	_, err = p.ExternalRegistries(s)
+	note("external-registries", err)
+	_, err = p.Lifecycles(s)
+	note("lifecycles", err)
+	_, err = p.Vault(s)
+	note("vault", err)
+	if len(out) == 0 {
+		return "every read passes; the refusal is inside the inventory walk"
+	}
+	return strings.Join(out, "; ")
 }

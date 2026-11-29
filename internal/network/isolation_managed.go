@@ -76,7 +76,8 @@ func isolationReply() []expr.Any {
 }
 
 // This is reached only AFTER the original route exceptions and foreign CIDR
-// drops. It grants neither internet egress nor arbitrary established traffic.
+// drops. It grants no internet egress (except a packet with the egress mark,
+// see SetEgress) and no arbitrary established traffic.
 func isolationManagedTraffic(s IsolationSpec, bridge IsolationBridge, outgoing bool, iface isolationInterfaceMatch, address isolationAddressMatch) [][]expr.Any {
 	var rules [][]expr.Any
 	if outgoing {
@@ -118,9 +119,20 @@ func isolationManagedTraffic(s IsolationSpec, bridge IsolationBridge, outgoing b
 			}
 		}
 	}
+	if outgoing {
+		// A container's own connection its egress allow list lets out:
+		// sfc_egress marks it (exact source, listed destination) before
+		// this chain and masquerades it after. Another workspace's range
+		// was already dropped above, mark or not.
+		rules = append(rules, append(egressMarked(), &expr.Verdict{Kind: expr.VerdictReturn}))
+	}
 	rules = append(rules, isolationReply(), []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}})
 	return rules
 }
+
+// SystemIsolationTenant is the system network's tenant name in an
+// IsolationSpec (tenancy.SystemScope; network cannot import tenancy).
+const SystemIsolationTenant = "sfc:system"
 
 // These run only in INPUT, where the kernel already selected a local address.
 // No prefix-only return in FORWARD can route same-tenant traffic via an

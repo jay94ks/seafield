@@ -38,6 +38,9 @@ var ErrSecretSocket = errors.New("secret socket directory unavailable")
 // SecretSockets owns the per-container socket directories under Root.
 type SecretSockets struct {
 	Root string
+	// Values reads the current sfev values of task key for log redaction
+	// (the values a container reads over its socket are not on disk).
+	Values func(ctx context.Context, key string) (map[string][]byte, error)
 }
 
 // Dir is the host directory of container name. With create it makes Root and
@@ -87,6 +90,16 @@ func plainDir(path string, create bool) error {
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return ErrSecretSocket
 	}
+	return nil
+}
+
+// AttachSecretSocketValues is Runtime assembly: how log redaction reads a
+// socket task's current values.
+func (m *Manager) AttachSecretSocketValues(values func(ctx context.Context, key string) (map[string][]byte, error)) error {
+	if m.driver.Sockets == nil || m.driver.Sockets.Values != nil || values == nil {
+		return ErrPlacement
+	}
+	m.driver.Sockets.Values = values
 	return nil
 }
 

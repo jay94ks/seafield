@@ -38,7 +38,7 @@ func (f *managedRegistryNative) verifyImageBuildCancelNative(t *testing.T, ctx c
 	const submitID = "rq6-cancel-submit"
 	const cancelID = "rq6-cancel-original"
 	const marker = "owned-build-cancel-ready"
-	if r.imageBuildNative == nil || r.nodeRoots == nil {
+	if r.imageBuild.native == nil || r.nodeRoots == nil {
 		t.Fatal("existing native build/root owners required")
 	}
 	book := func() control.ImageBuildCatalog {
@@ -75,7 +75,7 @@ func (f *managedRegistryNative) verifyImageBuildCancelNative(t *testing.T, ctx c
 		if row.Run.Phase != "running" {
 			return false
 		}
-		native, err := r.imageBuildNative.Record(row.Run.Spec)
+		native, err := r.imageBuild.native.Record(row.Run.Spec)
 		if err != nil || native.Solve == nil || !native.Solve.Sent {
 			return false
 		}
@@ -108,7 +108,7 @@ func (f *managedRegistryNative) verifyImageBuildCancelNative(t *testing.T, ctx c
 	if begin.Action != "begin" || begin.Expected != 1 || !begin.Valid(original.Run.Spec) {
 		t.Fatal("original normalized begin lost its signed inputs/sources")
 	}
-	consumer, err := r.imageBuildNative.RootConsumer(original.Run.Spec, imagebuild.JobRoot)
+	consumer, err := r.imageBuild.native.RootConsumer(original.Run.Spec, imagebuild.JobRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func (f *managedRegistryNative) verifyImageBuildCancelNative(t *testing.T, ctx c
 		t.Fatal("original actual CLI cancel was not accepted", err)
 	}
 	closed := f.waitImageBuildNative(t, ctx, r, p, read, jobID, "CANCELLED")
-	native, err := r.imageBuildNative.Record(closed.Run.Spec)
+	native, err := r.imageBuild.native.Record(closed.Run.Spec)
 	if err != nil || closed.Run.Phase != "cancelled" || !closed.Run.Cancel || closed.CancelledBy == nil || closed.CancelledBy.RequestID != cancelID || closed.CancelledBy.VerifyOriginal(p.Cluster) != nil || closed.CancelledBy.Change.Expected != original.Run.Revision || !reflect.DeepEqual(closed.Origin, original.Origin) || closed.Run.Spec.Digest() != original.Run.Spec.Digest() || !closed.Run.Closure.Valid(original.Run.Spec) || closed.Run.Closure.Result.Image != "" || closed.Run.Closure.Result.Bytes != 0 {
 		t.Fatal("original cancel did not close the same accepted job", err)
 	}
@@ -196,7 +196,7 @@ func (f *managedRegistryNative) verifyImageBuildCancelNative(t *testing.T, ctx c
 		t.Fatal("actual same-ID job query lost the original cancel result", err)
 	}
 	unchanged, found := book().Job("tenant", jobID)
-	after, err := r.imageBuildNative.Record(original.Run.Spec)
+	after, err := r.imageBuild.native.Record(original.Run.Spec)
 	if !found || !reflect.DeepEqual(unchanged, closed) || err != nil || !reflect.DeepEqual(after, native) {
 		t.Fatal("same-ID CLI recovery changed the original job or native effects", err)
 	}

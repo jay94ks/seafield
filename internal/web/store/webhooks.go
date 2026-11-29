@@ -45,14 +45,14 @@ type Webhook struct {
 	Revision       uint64         `json:"revision"`
 }
 
-// WebhookTarget is an app service inside a workspace network.
+// WebhookTarget is an app service inside a tenant network.
 type WebhookTarget struct {
 	App     string `json:"app"`
 	Service string `json:"service"`
 	Port    int    `json:"port"`
 	Path    string `json:"path"`
 	Scheme  string `json:"scheme"` // http, https
-	// InsecureSkipVerify (https): accept a certificate the workspace CA
+	// InsecureSkipVerify (https): accept a certificate the tenant CA
 	// bundle does not trust.
 	InsecureSkipVerify bool `json:"insecureSkipVerify,omitempty"`
 }

@@ -67,10 +67,10 @@ func volumeMoveCommand(g *globals) *cli.Command {
 		Name:  "move",
 		Sub:   []*cli.Command{volumeMoveCancelCommand(g, &f)},
 		Args:  "APP/VOLUME -f app.yaml | --plan FILE",
-		Short: "Move an app volume to another server",
-		Long: `Stops the app, copies the volume to the server that app.yaml now names for
+		Short: "Move an app volume to another node",
+		Long: `Stops the app, copies the volume to the node that app.yaml now names for
 it, and deploys the app from app.yaml. The old copy stays on the source
-server until 'sfcli volume delete APP/VOLUME --retained MOVE'.
+node until 'sfcli volume delete APP/VOLUME --retained MOVE'.
 
 Review first with --dry-run --save-plan FILE, then run exactly that plan
 with --plan FILE.
@@ -80,7 +80,7 @@ command asks for each group password on the terminal; scripts give
 --group-password-fd REALM/GROUP=FD instead.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, false, true)
-			fs.StringVar(&file, "f", "", "app.yaml with the volume on its new server")
+			fs.StringVar(&file, "f", "", "app.yaml with the volume on its new node")
 			fs.Var(&maxSize, "max-size", "space to reserve for the copy, such as 10GiB")
 			fs.UintVar(&maxEntries, "max-entries", 100000, "most files and directories to copy (1..100000)")
 			fs.DurationVar(&transfer, "transfer-timeout", 15*time.Minute, "longest time the copy may take (1s..24h)")
@@ -193,9 +193,9 @@ func volumeMoveCancelCommand(g *globals, f *changeFlags) *cli.Command {
 		Name:  "cancel",
 		Args:  "APP/VOLUME",
 		Short: "Stop a move that has not finished",
-		Long: `Stops the volume's current move before the new server takes over. Both
-servers remove what the move prepared and the volume stays on its source
-server. A move whose plan expired before the copy started cannot continue;
+		Long: `Stops the volume's current move before the new node takes over. Both
+nodes remove what the move prepared and the volume stays on its source
+node. A move whose plan expired before the copy started cannot continue;
 cancel it and plan the move again.`,
 		Run: func(c *cli.Context, args []string) error {
 			ref, err := volumeArg(args, 1, "cancel needs one volume name APP/VOLUME", true)
@@ -266,7 +266,7 @@ func (g *globals) runVolumeMove(c *cli.Context, s *session, intent userauth.Comp
 	if err != nil {
 		return err
 	}
-	if !exact.AppOperation.Found || exact.AppOperation.Current {
+	if !exact.Operation.Found || exact.Operation.Current {
 		o := composeOptions{method: "up", operation: onceString{value: intent.ID, set: true}, noInput: g.noInput, passwordFDs: passwords}
 		if resume {
 			o.method = "resume"
@@ -339,9 +339,9 @@ func volumeLimitHint(err error) error {
 	}
 	switch input.Code {
 	case "TARGET_VOLUME_LIMIT_MISSING":
-		return fmt.Errorf("%w; the target server has no volume space set for this tenant and the cluster: set both with 'sfcli volume backup limits --node NODE set --volume-size SIZE --volumes N' and again with --all", err)
+		return fmt.Errorf("%w; the target node has no volume space set for this tenant and the cluster: set both with 'sfcli volume backup limits --node NODE set --volume-size SIZE --volumes N' and again with --all", err)
 	case "TARGET_VOLUME_LIMIT_FULL":
-		return fmt.Errorf("%w; the volume space on the target server is used up: raise it with 'sfcli volume backup limits --node NODE set --volume-size SIZE --volumes N' (and --all for the cluster limit)", err)
+		return fmt.Errorf("%w; the volume space on the target node is used up: raise it with 'sfcli volume backup limits --node NODE set --volume-size SIZE --volumes N' (and --all for the cluster limit)", err)
 	case "TARGET_STAGING_LIMIT_CLUSTER", "TARGET_STAGING_LIMIT_TENANT", "SOURCE_BACKUP_LIMIT_CLUSTER", "SOURCE_BACKUP_LIMIT_TENANT":
 		server, kind, scope := "target", "--staging-size SIZE --staging-backups N", "the tenant limit"
 		if strings.HasPrefix(input.Code, "SOURCE_") {
@@ -350,7 +350,7 @@ func volumeLimitHint(err error) error {
 		if strings.HasSuffix(input.Code, "_CLUSTER") {
 			scope = "the cluster limit (--all)"
 		}
-		return fmt.Errorf("%w; the copy needs room in %s on the %s server: set it with 'sfcli volume backup limits --node NODE set %s'", err, scope, server, kind)
+		return fmt.Errorf("%w; the copy needs room in %s on the %s node: set it with 'sfcli volume backup limits --node NODE set %s'", err, scope, server, kind)
 	}
 	return err
 }

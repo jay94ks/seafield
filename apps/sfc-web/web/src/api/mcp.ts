@@ -84,9 +84,9 @@ export const USE_NOTE: Record<ToolIncident, string> = {
 /** kind incident일 때 value: 사건의 어느 칸으로 채울지 (데몬 #162) */
 export const INCIDENT_FIELDS: [string, string, string][] = [
   ['id', '사건 ID', 'inc-0412'],
-  ['tenant', '작업 공간', 'shop'],
+  ['tenant', '테넌트', 'shop'],
   ['app', '앱', 'php-shop'],
-  ['node', '서버', 'node-b'],
+  ['node', '노드', 'node-b'],
   ['target', '대상', 'php-shop-worker-1'],
   ['signal', '신호', '재시작 반복'],
   ['title', '제목', '…'],

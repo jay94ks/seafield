@@ -152,7 +152,9 @@ func (p Policy) CompactStatusPage(s state.State, session access.Session, at int6
 	}
 	return out, nil
 }
-func (c Compactions) Latest() *CompactSummary {
+
+// LatestCompaction summarizes the newest compaction record (nil if none).
+func LatestCompaction(c Compactions) *CompactSummary {
 	if len(c.Records) == 0 {
 		return nil
 	}

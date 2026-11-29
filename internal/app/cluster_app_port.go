@@ -4,8 +4,8 @@ package app
 
 import (
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
-	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -55,7 +55,7 @@ func (p *clusterAppPort) serve(ln net.Listener, target string) {
 		c, err := ln.Accept()
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
-				log.Printf("cluster app port: accept stopped")
+				logsub.Infof(logsub.Web, "cluster app port: accept stopped")
 			}
 			return
 		}

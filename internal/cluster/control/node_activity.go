@@ -221,11 +221,6 @@ func (p Policy) NodeActivity(s state.State, owner [32]byte) (lifecycle.Activity,
 			activity.CDJobs++
 		}
 	}
-	for _, job := range scripts.BuildJobs() {
-		if matches(job.Intent.Owner) && job.Phase != "closed" {
-			activity.CDJobs++
-		}
-	}
 	vault, err := p.Vault(s)
 	if err != nil {
 		return activity, err

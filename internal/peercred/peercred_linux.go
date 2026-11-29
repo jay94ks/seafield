@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -37,6 +39,10 @@ func Alive(pidfd int) error {
 		return errors.Join(ErrIdentity, err)
 	}
 	if n != 0 || fds[0].Revents != 0 {
+		if fds[0].Revents&unix.POLLNVAL != 0 {
+			// Not an ended process: the descriptor itself is gone.
+			return fmt.Errorf("%w: pidfd %d is not open", ErrIdentity, pidfd)
+		}
 		return ErrIdentity
 	}
 	return nil
@@ -198,10 +204,37 @@ func SameContainer(p, anchor Process) error {
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(group, anchorGroup) || ns != anchorNS {
+	if !sameOrChildCgroup(group, anchorGroup) || ns != anchorNS {
 		return ErrIdentity
 	}
 	return errors.Join(Alive(p.FD), Alive(anchor.FD))
+}
+
+// sameOrChildCgroup: the peer's cgroup is the anchor's, or (cgroup v2) one
+// below it. The engine runs each exec in its own child cgroup of the
+// container's (sfe-exec-<id>, so a timed-out exec's whole tree can be
+// killed); such a process is still the container's.
+func sameOrChildCgroup(peer, anchor []byte) bool {
+	if bytes.Equal(peer, anchor) {
+		return true
+	}
+	p, pok := unifiedCgroup(peer)
+	a, aok := unifiedCgroup(anchor)
+	return pok && aok && a != "/" && strings.HasPrefix(p, strings.TrimSuffix(a, "/")+"/")
+}
+
+// unifiedCgroup is the path of a cgroup v2-only /proc/<pid>/cgroup file
+// ("0::/path"); ok is false for any other shape.
+func unifiedCgroup(data []byte) (string, bool) {
+	line, rest, _ := bytes.Cut(data, []byte("\n"))
+	if len(bytes.TrimSpace(rest)) != 0 || !bytes.HasPrefix(line, []byte("0::/")) {
+		return "", false
+	}
+	path := string(line[len("0::"):])
+	if strings.Contains(path, "/../") || strings.HasSuffix(path, "/..") {
+		return "", false
+	}
+	return path, true
 }
 
 const maxCgroupFile = 64 << 10

@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -110,14 +108,10 @@ func (r *Runtime) observeImageBuildGit(ctx context.Context, tenant, id string) e
 		return r.submitImageBuildAutomaticGit(parent, tenant, id)
 	}
 	report := control.ImageBuildGitObservationReport{Schema: 1, Kind: "git-observation", Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Definition: fresh.Definition, Tenant: tenant, Expected: fresh.Expected, RootRevision: fresh.RootRevision, Epoch: fresh.Read.Epoch, At: uint64(time.Now().Unix()), Result: result}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.ImageBuildGitObservationReportBytes(report))
+	report.Signature = r.sign(control.ImageBuildGitObservationReportBytes(report))
 	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "image-build-git-observation-report", raw)
-	if err != nil {
+	if _, err := r.reportRaw(ctx, "image-build-git-observation-report", raw, imagebuild.ErrConflict); err != nil {
 		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return imagebuild.ErrConflict
 	}
 	cancel()
 	return r.submitImageBuildAutomaticGit(parent, tenant, id)

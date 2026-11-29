@@ -1,6 +1,6 @@
 # 노드·디스크·Mesh·Raft 관측
 
-이 조회는 관리 변경과 실행 권한을 부여하지 않는다. 현재 Read 권한·tenant의 허용 node·노드 서명·마지막 관측을 서버가 검사한다.
+이 조회는 관리 변경과 실행 권한을 부여하지 않는다. 현재 Read 권한·tenant의 허용 node·노드 서명·마지막 관측을 노드가 검사한다.
 
 ## 메시지와 범위
 
@@ -18,18 +18,18 @@ node-summary·디스크·Mesh·tenant 사용량은8행씩 반환한다. 관측·
 
 관측의 `ObservedAt`, `ObservationMaxAge`, 연결 시각은 **Unix 밀리초**다. 현재 관측 신선도 한도는120,000ms다. 사용자 Session·관리 operation의 Unix초와 구분한다.
 
-## 관측이 서버 사이를 오가는 길
+## 관측이 노드 사이를 오가는 길
 
-서버는 자기 관측을 SFCP Topic 채널(purpose 26)의 `obs/<서버>/<T-obs-src>[/…]`에 발행하고, 읽을 일이 있는 서버만 구독한다.
+노드는 자기 관측을 SFCP Topic 채널(purpose 26)의 `obs/<노드>/<T-obs-src>[/…]`에 발행하고, 읽을 일이 있는 노드만 구독한다.
 
-- 위 조회를 받은 서버는 모든 정식 구성원의 `obs/#`를 구독하고, 각 서버가 지금 값을 다시 발행해 맞춰질 때까지 최대 2초 기다린다. 세션이 없는 서버는 기다리지 않는다. 구독은 마지막 조회 뒤 150초 동안 남아, 이어지는 조회는 기다리지 않는다.
-- report 이벤트를 보는 사용자 watch(웹 화면, AI 기능)가 열려 있는 동안 그 서버는 `obs/#`를 push로 늘 구독한다.
+- 위 조회를 받은 노드는 모든 정식 구성원의 `obs/#`를 구독하고, 각 노드가 지금 값을 다시 발행해 맞춰질 때까지 최대 2초 기다린다. 세션이 없는 노드는 기다리지 않는다. 구독은 마지막 조회 뒤 150초 동안 남아, 이어지는 조회는 기다리지 않는다.
+- report 이벤트를 보는 사용자 watch(웹 화면, AI 기능)가 열려 있는 동안 그 노드는 `obs/#`를 push로 늘 구독한다.
 - 발행은 내용이 바뀌었거나 같은 값을 60초 동안 보내지 않았을 때만 한다. 메시지 TTL은 150초다.
-- 측정은 이 서버의 관측을 읽는 곳이 있으면 30초(±10%)마다, 없으면 5분마다 한다. 읽는 곳이 새로 생기면 바로 한 번 잰다.
+- 측정은 이 노드의 관측을 읽는 곳이 있으면 30초(±10%)마다, 없으면 5분마다 한다. 읽는 곳이 새로 생기면 바로 한 번 잰다.
 
 ## 노드 현황
 
-Nodes의 각 행은 `{Node,State,Ready,Stale,Waiting?,ObservedAt,ObservationMaxAge,Usage?,Admin?}`다. `Waiting`은 그 서버가 이번 조회의 기다림(최대 2초) 안에 답하지 않았다는 뜻이고, 행은 그 전에 저장된 값이다(화면은 "대기 중"). `raft-status`의 Nodes 행에도 같은 `Waiting`이 있다. 상태는 unknown/pending/ready/unready 또는 현재 격리·복원·제거 단계다. `AdmitsWork`는 그 서버가 작업(앱·빌드)을 받는지다. 작업을 받지 않는 서버도 보고가 신선하고 맞추기가 성공하면 State는 ready이고, Ready만 false다. State가 unready면 `Reason?`이 고정 코드로 이유를 준다: `MODULE_PASS_FAILED`(맞추기 단계나 그 단계가 쓰는 사건 기록이 실패), `HOST_READ_FAILED`(호스트 CPU·메모리를 못 읽음), `UNKNOWN`(그 서버가 이유를 보내지 않는 이전 버전). 클러스터 관리자에게는 `FailedSteps?`(실패한 맞추기 단계 이름, 예 `node-storage`, `registries`, `event-log`)와 `FailingSince?`(실패가 이어진 시작 시각, Unix ms)도 준다. 오류 원문은 비밀이 섞일 수 있어 응답에 넣지 않고 그 서버의 sfcd 로그에만 남는다. 보고가 없거나 오래되면 Ready를 만들지 않는다. Ready와 `CanAcceptChanges`는 특정 앱의 배치·자원 예약·실행 허가가 아니다. `CanAcceptChanges`는 이번 조회가 fresh quorum 경로를 통과했는지를 나타내는 거친 상태다.
+Nodes의 각 행은 `{Node,State,Ready,Stale,Waiting?,ObservedAt,ObservationMaxAge,Usage?,Admin?}`다. `Waiting`은 그 노드가 이번 조회의 기다림(최대 2초) 안에 답하지 않았다는 뜻이고, 행은 그 전에 저장된 값이다(화면은 "대기 중"). `raft-status`의 Nodes 행에도 같은 `Waiting`이 있다. 상태는 unknown/pending/ready/unready 또는 현재 격리·복원·제거 단계다. `AdmitsWork`는 그 노드가 작업(앱·빌드)을 받는지다. 작업을 받지 않는 노드도 보고가 신선하고 맞추기가 성공하면 State는 ready이고, Ready만 false다. State가 unready면 `Reason?`이 고정 코드로 이유를 준다: `MODULE_PASS_FAILED`(맞추기 단계나 그 단계가 쓰는 사건 기록이 실패), `HOST_READ_FAILED`(호스트 CPU·메모리를 못 읽음), `UNKNOWN`(그 노드가 이유를 보내지 않는 이전 버전). 클러스터 관리자에게는 `FailedSteps?`(실패한 맞추기 단계 이름, 예 `node-storage`, `registries`, `event-log`)와 `FailingSince?`(실패가 이어진 시작 시각, Unix ms)도 준다. 오류 원문은 비밀이 섞일 수 있어 응답에 넣지 않고 그 노드의 sfcd 로그에만 남는다. 보고가 없거나 오래되면 Ready를 만들지 않는다. Ready와 `CanAcceptChanges`는 특정 앱의 배치·자원 예약·실행 허가가 아니다. `CanAcceptChanges`는 이번 조회가 fresh quorum 경로를 통과했는지를 나타내는 거친 상태다.
 
 tenant 행은 자기 `Usage`만 포함한다. `{Tenant,Node,CPUUsed?,MemoryUsed?,Containers?,Problems?,ReservedCPU,ReservedMemory,QuotaCPU,QuotaMemory,QuotaRevision,ObservedAt,Stale,Complete}`를 반환한다. CPUUsed는 nanocores, 메모리는 바이트다. 예약량·한도는 현재 공유 정책에서 읽고 실제 사용량과 구분한다. Container/Problems는 앱 Task의 실제 owner 검사를 거친 수치다. 일부를 검사하지 못하면 Complete=false이며 확실한 전체 수량/사용량으로 표시하지 않는다.
 
@@ -74,11 +74,11 @@ raft-status는 **연결한 노드에서 처리**하고 리더로 자동 전달�
 
 응답에는 Leader,Term,CommitIndex,AppliedIndex,ConfigurationIndex,Voters,Quorum,RespondingVoters,ObservedBy,ObservedAt,ContactMaxAge,Stale,Local,Nodes,NodesNext,NodesRootRevision,Elections,ElectionEventsDropped,ObservationStorageError?,Ledger,Writes?,WritesSince?가 있다. configuration은 이미 내구 적용한 FSM 구성이다. 리더는 같은 term에서 최근 SDK heartbeat 한도 안에 받은 실제 ACK만 응답한 voter로 센다. follower는 같은 한도 안에 leader 연락을 받았을 때 자신과 그 leader만 센다(다른 follower는 세지 않는다). 그때 leader 행의 Role은 `leader`, 자신과 leader 행의 LastContact는 그 연락 시각이다. 과반을 확인하지 못하거나 follower에게 최근 leader 연락이 없으면 Stale=true다.
 
-Nodes는32행씩이며 각 행은 `{Node,Role,Term,MatchIndex?,AppliedIndex?,SnapshotIndex?,LogBytes?,LogEntries?,LastContact,ObservedAt,Lag?,Stale,Version?,Features?}`다. Version은 그 서버의 마지막 보고에 실린 빌드 버전(`major.minor.build`, 응답한 서버 자신은 자기 버전)이고 모르면 없다. Features는 그 보고에 실린 기능 이름(major의 기본 기능만 쓰면 없음)이다. 리더는 성공한 AppendEntries의 정확한 prefix와 성공한 Snapshot ACK로 MatchIndex를 관측한다. follower의 LastLog를 일치한 prefix로 취급하지 않는다. AppliedIndex는 내구 FSM 위치에, 그 뒤로 상태를 바꾸지 않는 확정 항목(read barrier, leader no-op)을 더한 위치다. 다음 command·configuration 항목은 FSM이 내구 게시한 뒤에야 넘는다. 그래서 상태 변경이 없는 동안에도 CommitIndex를 따라간다. 다른 서버의 AppliedIndex는 그 서버가 보고한 값이다. follower는 자기 위치·역할과 leader 힌트를 중심으로 반환한다. cursor는 term/configuration·현재 catalog/membership·signed scope에 고정하고 변경 시 conflict다. ACK 카운터는 페이지마다 관측 시각을 가진다.
+Nodes는32행씩이며 각 행은 `{Node,Role,Term,MatchIndex?,AppliedIndex?,SnapshotIndex?,LogBytes?,LogEntries?,LastContact,ObservedAt,Lag?,Stale,Version?,Features?}`다. Version은 그 노드의 마지막 보고에 실린 빌드 버전(`major.minor.build`, 응답한 노드 자신은 자기 버전)이고 모르면 없다. Features는 그 보고에 실린 기능 이름(major의 기본 기능만 쓰면 없음)이다. 리더는 성공한 AppendEntries의 정확한 prefix와 성공한 Snapshot ACK로 MatchIndex를 관측한다. follower의 LastLog를 일치한 prefix로 취급하지 않는다. AppliedIndex는 내구 FSM 위치에, 그 뒤로 상태를 바꾸지 않는 확정 항목(read barrier, leader no-op)을 더한 위치다. 다음 command·configuration 항목은 FSM이 내구 게시한 뒤에야 넘는다. 그래서 상태 변경이 없는 동안에도 CommitIndex를 따라간다. 다른 노드의 AppliedIndex는 그 노드가 보고한 값이다. follower는 자기 위치·역할과 leader 힌트를 중심으로 반환한다. cursor는 term/configuration·현재 catalog/membership·signed scope에 고정하고 변경 시 conflict다. ACK 카운터는 페이지마다 관측 시각을 가진다.
 
 Local에는 SDK 역할·term·commit/last index, 내구 FSM 위치, snapshot index/bytes/time·주기·TrailingLogs, log first/last/count/bytes와 각 known flag가 있다. 재시작 직후 내구 applied 위치와 SDK의 live commit/last 위치가 아직 일치하는 prefix를 이루지 않으면 새 합의 표본은 사용 불가로 남긴다. live commit을 내구 applied 값으로 보정하지 않으며, host·disk 등 독립적인 정상 표본은 계속 게시한다. LogBytes는 Raft Bolt DB 파일 크기이며 stable metadata·할당 공간을 포함한다. 정확한 command payload 합계로 표시하지 않는다. snapshot 시각은 실제 파일 snapshot ID의 밀리초 시각이다.
 
-Elections는 SDK의 role/leader 알림을 관측한 최근32건이다. `{Term,Leader,Role,StartedAt,ElectedAt,ObservedAt,Reason}`의 시각은 **알림 관측 시각**이고 전 클러스터의 원자적 선거 증명이 아니다. 비차단 observer의 누락 수와 관측 이력 저장 오류를 별도 표시한다. Ledger에는 epoch과 보존된 마지막 회전 시각·주체·원 request ID가 있다. Writes는 응답한 노드가 리더일 때만 있다. 그 term에 리더가 Raft 로그에 붙인 항목 수를 `{Kind,Count}`로 센 값으로, 많은 순서다. Kind는 명령 종류·상태 키의 고정 앞부분·기호 action(예: `report control/apps observe`, `change control/vault/… put-secret`, 첫 최신 읽기의 `read-barrier`)이다. 받아들여지지 않은 명령(거절·CAS 불일치)도 로그 항목이라 끝에 ` rejected`를 붙여 따로 센다. 작업 공간·앱·서버 이름이 든 키 뒷부분과 내용은 담지 않는다. 128종을 넘으면 `other`로 모은다. 리더 메모리 값이라 Raft에 저장하지 않고, 새 term에서 다시 센다. WritesSince는 센 시작 시각(Unix ms)이다. 과거 저장 형식에 없던 회전 metadata는 복원했다고 표시하지 않는다.
+Elections는 SDK의 role/leader 알림을 관측한 최근32건이다. `{Term,Leader,Role,StartedAt,ElectedAt,ObservedAt,Reason}`의 시각은 **알림 관측 시각**이고 전 클러스터의 원자적 선거 증명이 아니다. 비차단 observer의 누락 수와 관측 이력 저장 오류를 별도 표시한다. Ledger에는 epoch과 보존된 마지막 회전 시각·주체·원 request ID가 있다. Writes는 응답한 노드가 리더일 때만 있다. 그 term에 리더가 Raft 로그에 붙인 항목 수를 `{Kind,Count}`로 센 값으로, 많은 순서다. Kind는 명령 종류·상태 키의 고정 앞부분·기호 action(예: `report control/apps observe`, `change control/vault/… put-secret`, 첫 최신 읽기의 `read-barrier`)이다. 받아들여지지 않은 명령(거절·CAS 불일치)도 로그 항목이라 끝에 ` rejected`를 붙여 따로 센다. 테넌트·앱·노드 이름이 든 키 뒷부분과 내용은 담지 않는다. 128종을 넘으면 `other`로 모은다. 리더 메모리 값이라 Raft에 저장하지 않고, 새 term에서 다시 센다. WritesSince는 센 시작 시각(Unix ms)이다. 과거 저장 형식에 없던 회전 metadata는 복원했다고 표시하지 않는다.
 
 ## CLI
 
@@ -96,4 +96,4 @@ CLI가 페이지를 이어 읽는다. 시스템 전체 조회는 `--all`을 명�
 
 노드 측 원 관측은 Observation purpose kind1/2로 전달한다. signed `node-observation` record 하나는 host/disk/tenant usage/link/local consensus 중 하나만 담고 최대60KiB다. 현재 멤버의 TLS 신원과 record key/node를 대조해 observations.db에 저장한 뒤 ACK한다. 이 ACK는 로컬 관측 저장을 의미하며 관리 상태의 Raft 확정이나 실행 grant가 아니다.
 
-host 표본의 `Features`는 그 서버 빌드의 기능 이름 목록이다(major별 기능 표, `internal/buildinfo/features.go`). 기본값(0.1.0)이면 비어 있다. 관리자 서버 요약(`node-summary`의 `Admin.Host.Features`)으로 읽는다. 클러스터 교집합은 모든 서버의 목록을 겹친 것이고, 오래된(Stale) 서버는 마지막 보고의 목록으로, 보고가 한 번도 없는 서버는 빈 목록으로 센다. sfcd 안의 `Transport.ClusterFeatures`와 같은 규칙이다.
+host 표본의 `Features`는 그 노드 빌드의 기능 이름 목록이다(major별 기능 표, `internal/buildinfo/features.go`). 기본값(0.1.0)이면 비어 있다. 관리자 노드 요약(`node-summary`의 `Admin.Host.Features`)으로 읽는다. 클러스터 교집합은 모든 노드의 목록을 겹친 것이고, 오래된(Stale) 노드는 마지막 보고의 목록으로, 보고가 한 번도 없는 노드는 빈 목록으로 센다. sfcd 안의 `Transport.ClusterFeatures`와 같은 규칙이다.

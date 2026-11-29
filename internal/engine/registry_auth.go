@@ -28,11 +28,20 @@ func (RegistryAuth) MarshalJSON() ([]byte, error) { return nil, ErrOwnership }
 
 // NewRegistryAuth reads a cluster registry with a signed Task or build login.
 // The registry's own token exchange checks it; trust is the system's.
-func NewRegistryAuth(authority, username string, password []byte) (RegistryAuth, error) {
+//
+// address, when set, is the registry server's IP:port the cluster knows;
+// connections go there instead of looking the authority up in DNS.
+func NewRegistryAuth(authority, address, username string, password []byte) (RegistryAuth, error) {
 	if authority == "" || strings.ContainsAny(authority, "/@?#\\ \t\r\n") || username == "" || len(password) == 0 {
 		return RegistryAuth{}, ErrOwnership
 	}
-	a, err := registryclient.New(authority, []byte(username), password, nil)
+	var a *registryclient.Access
+	var err error
+	if address != "" {
+		a, err = registryclient.NewAt(authority, address, []byte(username), password, nil)
+	} else {
+		a, err = registryclient.New(authority, []byte(username), password, nil)
+	}
 	if err != nil {
 		return RegistryAuth{}, ErrOwnership
 	}

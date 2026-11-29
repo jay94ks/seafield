@@ -105,8 +105,17 @@ func (p Policy) Volumes(s state.State) (Volumes, error) {
 			return v, ErrCatalog
 		}
 		last = key
-		_, ok := c.Tenant(core.Scope().Tenant)
-		if !ok {
+		if scope := core.Scope(); scope.ClusterImages() {
+			// A server's image store sits on its default root and never moves.
+			if row.Native.Fixed == nil || row.Native.Spec.Kind != volumes.ClusterImagesKind || core.Fixed() || len(core.Moves()) != 0 || len(core.Consumers()) != 0 {
+				return v, ErrCatalog
+			}
+		} else if scope.ClusterOwned() {
+			// Cluster-owned Volumes never move and hold no fixed root.
+			if row.Native.Fixed != nil || len(core.Moves()) != 0 {
+				return v, ErrCatalog
+			}
+		} else if _, ok := c.Tenant(scope.Tenant); !ok {
 			return v, ErrCatalog
 		}
 		consumers := core.Consumers()
@@ -381,6 +390,14 @@ func (p Policy) authorizeVolume(c access.Catalog, op UserOperation) error {
 	if scope.Cluster != p.Cluster {
 		return access.ErrDenied
 	}
+	if scope.ClusterImages() {
+		// A server's image store changes only by that server's node reports.
+		return access.ErrDenied
+	}
+	if scope.ClusterOwned() {
+		// A cluster-owned Volume (cluster registry) belongs to no tenant.
+		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
+	}
 	if cleanup {
 		return c.AuthorizeSessionCleanup(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, scope.Tenant, access.ManageVolumes)
 	}
@@ -402,6 +419,9 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		}
 		if volumeCreateReportValue([]byte(cmd.Value)) {
 			return p.reduceVolumeCreateReport(s, cmd)
+		}
+		if volumeImagesReportValue([]byte(cmd.Value)) {
+			return p.reduceVolumeImagesReport(s, cmd)
 		}
 		if volumeDeleteReportValue([]byte(cmd.Value)) {
 			return p.reduceVolumeDeleteReport(s, cmd)
@@ -661,6 +681,9 @@ func (v Volumes) Page(c access.Catalog, actor, tenant, after string) ([]VolumeVi
 		view := VolumeView{Key: key, Scope: e.State.Scope(), Owner: owner, Revision: e.State.Revision(), OwnerRevision: revision, Consumers: len(e.State.Consumers()), CapacityBytes: e.CapacityBytes, NativeBinding: VolumeNativeDigest(e.Native), Retain: e.State.RetainsData(), Phase: phase}
 		if e.Native.Fixed != nil {
 			view.Kind, view.Storage, view.RootGeneration = "node-fixed", e.Native.Fixed.Root.Root.ID, e.Native.Fixed.Root.Root.Generation
+			if e.Native.Spec.Kind == volumes.ClusterImagesKind {
+				view.Kind = volumes.ClusterImagesKind
+			}
 		}
 		view.RetainedSources = len(e.State.Retained())
 		for _, m := range e.State.Moves() {
@@ -729,4 +752,61 @@ func (v Volumes) Page(c access.Catalog, actor, tenant, after string) ([]VolumeVi
 }
 
 // volumesBook is the VolumesKey book (books.go).
-var volumesBook = Book{Key: VolumesKey, Reduce: byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceVolumes, state.ModuleReport: Policy.reduceVolumes})}
+var volumesBook = Book{
+	Key: VolumesKey,
+	Actions: []string{
+		"volume-file-put", "volume-file-list", "volume-file-get", "volume-file-delete",
+		"begin-volume-move", "cancel-volume-move", "commit-volume-move", "begin-volume-create",
+		"register-fixed-volume", "cancel-volume-create", "unregister-fixed-volume", "delete-volume",
+		"delete-retained-volume", "create-volume", "acquire-volume", "release-volume",
+		"set-volume-capacity", "set-volume-backup-limit", "begin-volume-backup", "cancel-volume-backup",
+		"delete-volume-backup", "begin-volume-restore", "cancel-volume-restore", "archive-volume",
+		"cancel-volume-archive", "unarchive-volume", "discard-volume-archive",
+		"set-volume-archive-admin-key",
+	},
+	Authorize:   catalogScope(Policy.authorizeVolume),
+	AdmitReport: Policy.admitVolumesReport,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceVolumes, state.ModuleReport: Policy.reduceVolumes}),
+}
+
+// admitVolumesReport admits a node report on VolumesKey before it is proposed.
+func (p Policy) admitVolumesReport(s state.State, cmd state.Command) error {
+	if volumeFileReportValue([]byte(cmd.Value)) {
+		_, err := p.volumeFileReport(s, cmd)
+		return err
+	}
+	if volumeMoveReportValue([]byte(cmd.Value)) {
+		_, err := p.volumeMoveReport(s, cmd)
+		return err
+	}
+	if volumeCreateReportValue([]byte(cmd.Value)) {
+		_, err := p.volumeCreateReport(s, cmd)
+		return err
+	}
+	if volumeImagesReportValue([]byte(cmd.Value)) {
+		_, err := p.volumeImagesReport(s, cmd)
+		return err
+	}
+	if volumeDeleteReportValue([]byte(cmd.Value)) {
+		_, err := p.volumeDeleteReport(s, cmd)
+		return err
+	}
+	if volumeRemoteFenceReportValue([]byte(cmd.Value)) {
+		_, err := p.volumeRemoteFenceReport(s, cmd)
+		return err
+	}
+	if restoreReportValue([]byte(cmd.Value)) {
+		_, err := p.restoreReport(s, cmd)
+		return err
+	}
+	if volumeArchiveReportValue([]byte(cmd.Value)) {
+		_, err := p.archiveReport(s, cmd)
+		return err
+	}
+	if volumeArchiveKeyReportValue([]byte(cmd.Value)) {
+		_, err := p.archiveKeyReport(s, cmd)
+		return err
+	}
+	_, err := p.backupReport(s, cmd)
+	return err
+}

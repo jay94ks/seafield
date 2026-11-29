@@ -65,6 +65,10 @@ check_files() {
 		grep -q '^containerd ' "$prefix/share/doc/sfcd/THIRD_PARTY_NOTICES" || fail "engine notices"
 	fi
 	[ "$(stat -c %U "$lib/bin/sfcd")" = root ] || fail "owner"
+	if [ "$kind" = deb ]; then
+		grep -qF 'qr(^sfed\.service$)} = 0' /etc/needrestart/conf.d/sfc.conf || fail "needrestart sfed exclusion"
+		grep -qx /etc/needrestart/conf.d/sfc.conf /var/lib/dpkg/info/sfcd.conffiles || fail "needrestart file is not a conffile"
+	fi
 }
 
 kept() {
@@ -105,6 +109,7 @@ deb)
 	dpkg -P sfc-web-image sfcd sfcli >/tmp/out 2>&1 || { cat /tmp/out; fail "dpkg -P"; }
 	grep -q "kept /etc/sfc, /var/lib/sfc" /tmp/out || fail "no kept-state message on purge"
 	kept purge
+	[ ! -e /etc/needrestart/conf.d/sfc.conf ] || fail "needrestart file left after purge"
 	[ -z "$(dpkg-query -W -f '${Package}\n' 'sfc*' 2>/dev/null | grep -E '^(sfcli|sfcd|sfc-web-image)$' || true)" ] || fail "still known to dpkg"
 	;;
 rpm)

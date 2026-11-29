@@ -123,7 +123,7 @@ func initialTokenScopes() []access.Scope {
 // they may only ObserveInitial, not regenerate/retry a password or token.
 func (b *Backend) PrepareInitial(ctx context.Context, r InitialRequest, password []byte, source string, now time.Time) (InitialIssued, error) {
 	store, ok := b.store(r.Profile)
-	if !ok || !r.Valid() || r.At > now.Unix() || now.Unix()-r.At > 300 || source == "" ||
+	if !ok || !r.Valid() || !access.Recent(r.At, now.Unix(), 300) || source == "" ||
 		r.Method == access.Password && (len(password) == 0 || len(password) > 1024) || r.Method == access.Token && len(password) != 0 {
 		return InitialIssued{}, ErrDenied
 	}

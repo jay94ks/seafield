@@ -36,9 +36,9 @@ func TestPassProblemLogsChangeRepeatAndRecovery(t *testing.T) {
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != 3 ||
-		!strings.HasPrefix(lines[0], "reconciliation failed, retrying: managed: ") ||
-		!strings.HasPrefix(lines[1], "reconciliation still failing since 2026-11-27T00:00:00Z (10m0s): managed: ") ||
-		lines[2] != "reconciliation recovered after 20m0s" {
+		!strings.HasPrefix(lines[0], "WARN reconciliation failed, retrying: managed: ") ||
+		!strings.HasPrefix(lines[1], "WARN reconciliation still failing since 2026-11-27T00:00:00Z (10m0s): managed: ") ||
+		lines[2] != "INFO reconciliation recovered after 20m0s sub=engine" {
 		t.Fatalf("log lines:\n%s", out.String())
 	}
 }

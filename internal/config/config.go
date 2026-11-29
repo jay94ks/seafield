@@ -69,16 +69,6 @@ func (m Module) Decode(target any) error {
 	return d.Decode(target)
 }
 
-// has reports whether the module body sets key.
-func (m Module) has(key string) bool {
-	for i := 0; i+1 < len(m.Body.Content); i += 2 {
-		if m.Body.Content[i].Value == key {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *Module) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
 		return errors.New("module must be a mapping")
@@ -103,30 +93,41 @@ func (m *Module) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// Node is a server's node.yaml after LoadNode. The file itself has the flat
+// shape of nodeFile (devel/design/yaml-formats.md 3.2); LoadNode and
+// MarshalYAML translate between the two, so code keeps these fields.
 type Node struct {
-	Version int    `yaml:"version"`
-	Common  Common `yaml:"-"`
+	Version int
+	Common  Common
 	Node    struct {
-		ID               string `yaml:"id"`
-		StateDir         string `yaml:"state_dir"`
-		IdentityDir      string `yaml:"identity_dir"`
-		Listen           string `yaml:"listen"`
-		ManagementSocket string `yaml:"management_socket,omitempty"`
+		ID string
+		// StateDir is node.yaml data; IdentityDir is always data/identity.
+		StateDir    string
+		IdentityDir string
+		Listen      string
+		// ManagementSocket is node.yaml socket.
+		ManagementSocket string
 		// InboundOnly: this node never dials other nodes; it uses the
 		// sessions they open to it (a public node in front of servers
-		// behind NAT, such as an ingress gateway).
-		InboundOnly bool `yaml:"inbound_only,omitempty"`
-	} `yaml:"node"`
-	Modules        map[string]Module  `yaml:"modules"`
-	Credentials    *CredentialBackend `yaml:"credentials,omitempty" json:",omitempty"`
-	Vaults         []VaultBackend     `yaml:"vaults,omitempty" json:",omitempty"`
-	ServiceCAs     []ServiceCA        `yaml:"service_cas,omitempty" json:",omitempty"`
-	GitCredentials []GitCredential    `yaml:"git_credentials,omitempty" json:",omitempty"`
-	ClusterApps    ClusterApps        `yaml:"cluster_apps,omitempty" json:",omitempty"`
-	NodeShell      NodeShell          `yaml:"node_shell,omitempty" json:",omitempty"`
-	Engine         Engine             `yaml:"engine,omitempty" json:",omitempty"`
-	Firewall       NodeFirewall       `yaml:"firewall,omitempty" json:",omitempty"`
-	Logs           Logs               `yaml:"logs,omitempty" json:",omitempty"`
+		// behind NAT, such as an ingress gateway). node.yaml dial: false.
+		InboundOnly bool
+	}
+	// Modules is derived from node.yaml containers, ingress and
+	// cluster_apps.web: network, workload and ingress, always all three.
+	Modules map[string]Module
+	// Containers is node.yaml containers; Modules["workload"] follows
+	// its Enabled. Containers.Root is this server's root-mode limit.
+	Containers     NodeContainers     `json:",omitempty"`
+	Credentials    *CredentialBackend `json:",omitempty"`
+	Vaults         []VaultBackend     `json:",omitempty"`
+	ServiceCAs     []ServiceCA        `json:",omitempty"`
+	GitCredentials []GitCredential    `json:",omitempty"`
+	ClusterApps    ClusterApps        `json:",omitempty"`
+	NodeShell      NodeShell          `json:",omitempty"`
+	Engine         Engine             `json:",omitempty"`
+	Firewall       NodeFirewall       `json:",omitempty"`
+	Logs           Logs               `json:",omitempty"`
+	Diagnostics    Diagnostics        `json:",omitempty"`
 
 	// EngineAPI and EngineSocket are not node.yaml settings: a server's
 	// engine always serves its API at DefaultEngineAPI and dials sfcd at
@@ -158,27 +159,27 @@ func (c Node) EngineEndpoint() string {
 // that stay open whatever rules are set remotely; nil keeps tcp/22, an
 // explicit empty list keeps none.
 type NodeFirewall struct {
-	Managed  bool      `yaml:"managed,omitempty" json:",omitempty"`
-	KeepOpen *[]string `yaml:"keep_open,omitempty" json:",omitempty"`
+	Managed  bool      `yaml:"enabled,omitempty" json:",omitempty"`
+	KeepOpen *[]string `yaml:"open,omitempty" json:",omitempty"`
 }
 
-// DefaultKeepOpen is what keep_open holds when node.yaml leaves it out.
+// DefaultKeepOpen is what firewall.open holds when node.yaml leaves it out.
 var DefaultKeepOpen = []string{"tcp/22"}
 
-// KeepOpenPorts reads keep_open into protocol and port pairs.
+// KeepOpenPorts reads firewall.open into protocol and port pairs.
 func (f NodeFirewall) KeepOpenPorts() ([]KeepOpenPort, error) {
 	list := DefaultKeepOpen
 	if f.KeepOpen != nil {
 		list = *f.KeepOpen
 	}
 	if len(list) > 32 {
-		return nil, errors.New("firewall.keep_open holds at most 32 entries")
+		return nil, errors.New("firewall.open holds at most 32 entries")
 	}
 	out := []KeepOpenPort{}
 	for _, e := range list {
 		k, ok := parseKeepOpen(e)
 		if !ok {
-			return nil, fmt.Errorf("firewall.keep_open entry %q must be tcp/PORT or udp/PORT, optionally followed by \"from PREFIX[,PREFIX]\" (at most 32 prefixes)", e)
+			return nil, fmt.Errorf("firewall.open entry %q must be tcp/PORT or udp/PORT, optionally followed by \"from PREFIX[,PREFIX]\" (at most 32 prefixes)", e)
 		}
 		out = append(out, k)
 	}
@@ -212,20 +213,20 @@ func parseKeepOpen(e string) (KeepOpenPort, bool) {
 	return k, true
 }
 
-// KeepOpenPort is one keep_open entry. From empty: open from anywhere.
+// KeepOpenPort is one firewall.open entry. From empty: open from anywhere.
 type KeepOpenPort struct {
 	Proto string
 	Port  uint16
 	From  []string
 }
 
-// NodeShell is node.yaml node_shell: where the node's own SSH server and
+// NodeShell is node.yaml shell: where the node's own SSH server and
 // the sfc-shell account live (docs/reference/node-shell.md). Empty fields
 // keep the defaults: 127.0.0.1:22, /etc/ssh/ssh_host_ed25519_key.pub,
 // /var/lib/sfc-shell and /etc/sudoers.d.
 type NodeShell struct {
-	SSHEndpoint   string `yaml:"ssh_endpoint,omitempty" json:",omitempty"`
-	HostPublicKey string `yaml:"host_public_key,omitempty" json:",omitempty"`
+	SSHEndpoint   string `yaml:"ssh,omitempty" json:",omitempty"`
+	HostPublicKey string `yaml:"hostkey,omitempty" json:",omitempty"`
 	Home          string `yaml:"home,omitempty" json:",omitempty"`
 	SudoersDir    string `yaml:"sudoers_dir,omitempty" json:",omitempty"`
 }
@@ -241,7 +242,7 @@ type ClusterAppWeb struct {
 	Enabled bool `yaml:"enabled"`
 	// SealKeyFile holds sfc-web's seal key; without it sfc-web runs with
 	// AI, DNS, certificate automation and notifications off.
-	SealKeyFile string `yaml:"seal_key_file,omitempty" json:",omitempty"`
+	SealKeyFile string `yaml:"seal,omitempty" json:",omitempty"`
 	// UID is the non-root UID the container runs as; it owns the cluster app's
 	// management socket and data directory. Empty (or 0: root is never used)
 	// is clusterapp.DefaultUID.
@@ -272,8 +273,8 @@ type VaultBackend struct {
 	Mount     string `yaml:"mount"`
 	Prefix    string `yaml:"prefix"`
 	Namespace string `yaml:"namespace,omitempty"`
-	CAFile    string `yaml:"ca_file"`
-	TokenFile string `yaml:"token_file"`
+	CAFile    string `yaml:"ca,omitempty"`
+	TokenFile string `yaml:"token_file,omitempty"`
 	Values    bool   `yaml:"values"`
 	Verifiers bool   `yaml:"verifiers"`
 }
@@ -285,7 +286,7 @@ type CredentialBackend struct {
 	Address   string `yaml:"address"`
 	Mount     string `yaml:"mount"`
 	Namespace string `yaml:"namespace,omitempty"`
-	CAFile    string `yaml:"ca_file"`
+	CAFile    string `yaml:"ca"`
 	TokenFile string `yaml:"token_file"`
 }
 
@@ -451,18 +452,22 @@ func validatePeerSet(peers []Peer, management bool) error {
 	return nil
 }
 func LoadNode(path string) (Node, error) {
-	var c Node
-	if err := decode(path, &c); err != nil {
+	var f nodeFile
+	if err := decode(path, &f); err != nil {
+		return Node{}, err
+	}
+	c, err := f.node()
+	if err != nil {
 		return c, err
 	}
 	if c.Version != 1 {
 		return c, errors.New("configuration version must be 1")
 	}
-	if c.Node.StateDir == "" || c.Node.IdentityDir == "" || c.Node.Listen == "" {
-		return c, errors.New("node needs state_dir, identity_dir and listen")
+	if c.Node.StateDir == "" || c.Node.Listen == "" {
+		return c, errors.New("node.yaml needs id, data and listen")
 	}
 	if p := c.Node.ManagementSocket; p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || len(p) > 107 || strings.ContainsAny(p, "\x00\r\n\t\\?#%")) {
-		return c, errors.New("management_socket must be a clean absolute Unix socket path")
+		return c, errors.New("socket must be a clean absolute Unix socket path")
 	}
 	if c.Node.ID == "" || len(c.Node.ID) > 63 {
 		return c, errors.New("node requires an ID of at most 63 characters")
@@ -474,32 +479,6 @@ func LoadNode(path string) (Node, error) {
 	}
 	if err := ValidateCanonicalEndpoint(c.Node.Listen); err != nil {
 		return c, err
-	}
-	if len(c.Modules) != 3 {
-		return c, errors.New("modules must select network, workload and ingress")
-	}
-	for _, name := range []string{"network", "workload", "ingress"} {
-		if _, ok := c.Modules[name]; !ok {
-			return c, fmt.Errorf("missing module %s", name)
-		}
-	}
-	if m := c.Modules["network"]; m.Enabled {
-		if m.has("docker_socket") {
-			return c, errors.New("modules.network.docker_socket was removed: sfcd uses the Seafield engine at " + DefaultEngineAPI + "; delete the line from node.yaml")
-		}
-		var n NetworkLocal
-		if err := m.Decode(&n); err != nil {
-			return c, err
-		}
-	}
-	if m := c.Modules["workload"]; m.Enabled {
-		var w WorkloadLocal
-		if err := m.Decode(&w); err != nil {
-			return c, err
-		}
-		if !c.Modules["network"].Enabled {
-			return c, errors.New("workload requires network module")
-		}
 	}
 	c.Node.StateDir = pathFrom(path, c.Node.StateDir)
 	c.Node.IdentityDir = pathFrom(path, c.Node.IdentityDir)
@@ -534,10 +513,10 @@ func LoadNode(path string) (Node, error) {
 	if c.Credentials != nil {
 		p := c.Credentials
 		if p.Profile == "builtin" {
-			return c, errors.New("credentials: profile builtin is the cluster's own store; name the external Vault differently")
+			return c, errors.New("login: profile builtin is the cluster's own store; name the external Vault differently")
 		}
 		if p.Profile == "" || !strings.HasPrefix(p.Address, "https://") || p.Mount == "" || p.CAFile == "" || p.TokenFile == "" {
-			return c, errors.New("credentials requires user_catalog and explicit profile/HTTPS address/mount/CA/token-file")
+			return c, errors.New("login requires profile, an HTTPS address, mount, ca and token_file")
 		}
 		p.CAFile = pathFrom(path, p.CAFile)
 		p.TokenFile = pathFrom(path, p.TokenFile)
@@ -566,9 +545,6 @@ func LoadNode(path string) (Node, error) {
 		p.CAFile, p.TokenFile = pathFrom(path, p.CAFile), pathFrom(path, p.TokenFile)
 	}
 	if w := c.ClusterApps.Web; w != nil {
-		if w.Enabled && !c.Modules["network"].Enabled {
-			return c, errors.New("cluster app web requires network")
-		}
 		if w.SealKeyFile != "" {
 			w.SealKeyFile = pathFrom(path, w.SealKeyFile)
 		}
@@ -579,13 +555,19 @@ func LoadNode(path string) (Node, error) {
 			return c, errors.New("cluster app web uid must be a non-root UID")
 		}
 		if _, listen, _ := net.SplitHostPort(c.Node.Listen); w.Port != 0 && strconv.Itoa(int(w.Port)) == listen {
-			return c, errors.New("cluster app web port must differ from node.listen")
+			return c, errors.New("cluster_apps.web.port must differ from the listen port")
 		}
 	}
 	if err := c.Engine.Validate(); err != nil {
 		return c, err
 	}
 	if err := c.Logs.Validate(); err != nil {
+		return c, err
+	}
+	if err := c.Diagnostics.Validate(); err != nil {
+		return c, err
+	}
+	if err := c.Containers.Validate(); err != nil {
 		return c, err
 	}
 	if _, err := c.Firewall.KeepOpenPorts(); err != nil {
@@ -596,11 +578,8 @@ func LoadNode(path string) (Node, error) {
 		if err := m.Decode(&v); err != nil {
 			return c, err
 		}
-		if !c.Modules["network"].Enabled {
-			return c, errors.New("ingress requires network")
-		}
 		if v.Gateways.Validate() != nil {
-			return c, errors.New("invalid ingress gateway configuration")
+			return c, errors.New("invalid ingress.gateways")
 		}
 	}
 	return c, nil

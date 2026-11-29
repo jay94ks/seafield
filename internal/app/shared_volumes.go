@@ -9,7 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -129,7 +129,7 @@ func (r *Runtime) sweepSharedVolumes() {
 			return false
 		})
 		if err := r.fenceGoneRunners(v); err != nil {
-			log.Printf("shared volume: fence of a removed server's mount: %v", err)
+			logsub.Warnf(logsub.Volume, "shared volume: fence of a removed server's mount: %v", err)
 		}
 		r.remoteMounts.ForgetGone(func(s remote.Spec) bool {
 			return !slices.Contains(consumers(s.Scope), s.Consumer)

@@ -258,7 +258,9 @@ func (a Inventory) retirementSelection(keys []string, down bool) (map[string]boo
 			}
 			if selected[claim.Step.Key] && claim.Step.Kind == "task" {
 				for _, d := range claim.Step.Activation {
-					if !selected[d.Key] {
+					// An input a failed deploy never applied has no claim and
+					// nothing to retire.
+					if j := a.claim(d.Key); !selected[d.Key] && j >= 0 && !a.d.Claims[j].Removed {
 						selected[d.Key] = true
 						changed = true
 					}

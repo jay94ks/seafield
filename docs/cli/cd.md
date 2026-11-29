@@ -1,8 +1,10 @@
 # sfcli cd: Git 브랜치에서 앱 배포하기
 
-앱 하나에 CD 정책을 두면 서버가 Git 브랜치를 주기적으로 확인한다. 새 커밋은 후보(candidate)가 되고, `sync: manual`이면 사람이 승인해야, `sync: auto`이면 바로 배포된다. 정책은 app.yaml의 `x-sfc.cd`에만 둔다(아래). 따로 정책을 넣는 명령은 없다.
+앱 하나에 CD 정책을 두면 노드가 Git 브랜치를 주기적으로 확인한다. 새 커밋은 후보(candidate)가 되고, `sync: manual`이면 사람이 승인해야, `sync: auto`이면 바로 배포된다. 정책은 app.yaml의 `x-sfc.cd`에만 둔다(아래). 따로 정책을 넣는 명령은 없다.
 
-모든 명령은 작업 공간이 필요하다(`--tenant` 또는 context의 작업 공간).
+모든 명령은 테넌트가 필요하다(`--tenant` 또는 context의 테넌트).
+
+영구(fixed) 단독 컨테이너의 CD는 같은 명령을 `sfcli standalone cd`로 쓴다([standalone](standalone.md#cd)).
 
 | 명령 | 하는 일 |
 |---|---|
@@ -11,7 +13,7 @@
 | `sfcli cd approve APP [CANDIDATE]` | 후보를 승인한다. CANDIDATE를 주면 본 후보와 같을 때만 승인한다 |
 | `sfcli cd approve APP [CANDIDATE] --secrets [--operation ID]` | 배포가 기다리는 Secret Group 승인을 준다. 비밀번호는 터미널에서 묻는다. 스크립트는 `--group-password-fd REALM/GROUP=FD`로 열린 파일 서술자에서 읽게 한다 |
 | `sfcli cd reject APP [CANDIDATE]` | 후보를 거절한다 |
-| `sfcli cd approver-add APP USER` · `approver-remove APP USER` | 이 앱 후보의 승인·거절만 할 수 있는 사람을 더하거나 뺀다(USER는 작업 공간 구성원의 username). 승인자는 작업 공간을 읽을 수 있어야 하고, sync·pause·다른 앱은 할 수 없다. 더하고 빼는 것은 ManageCD가 있는 사람만 한다 |
+| `sfcli cd approver-add APP USER` · `approver-remove APP USER` | 이 앱 후보의 승인·거절만 할 수 있는 사람을 더하거나 뺀다(USER는 테넌트 구성원의 username). 승인자는 테넌트를 읽을 수 있어야 하고, sync·pause·다른 앱은 할 수 없다. 더하고 빼는 것은 ManageCD가 있는 사람만 한다 |
 | `sfcli cd pause APP` · `resume APP` | 브랜치 확인과 자동 배포를 멈추거나 다시 시작한다 |
 | `sfcli cd abandon APP` | 끝날 수 없는 배포를 포기한다 |
 | `sfcli cd replan APP` | CD 밖에서 앱이 바뀌었을 때(볼륨 이동 취소 등) 지금 후보를 다시 계획한다. 배포하지는 않는다 |
@@ -35,7 +37,7 @@ x-sfc:
     repository: https://git.example/team/shop.git
     branch: main
     path: app.yaml          # 저장소 안의 app.yaml 경로
-    credential: git-readonly  # 선택. 비공개 저장소를 읽을 서버 자격 이름
+    credential: git-readonly  # 선택. 비공개 저장소를 읽을 노드 자격 이름
     poll: 1m                # 선택. 1s~24h, 초 단위. 기본 1m
     sync: manual            # manual(기본) | auto
     drift: report           # report(기본): Git 밖에서 바뀐 것을 보여 줌 | reconcile: 되돌림

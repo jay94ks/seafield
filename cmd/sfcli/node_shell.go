@@ -22,9 +22,9 @@ func nodeShellCommandTree(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "shell",
 		Args:  "NODE",
-		Short: "Open a shell on a server, or manage who may",
-		Long: `Opens an interactive shell on NODE as the server's shell account. The
-session is recorded on the server; losing the connection closes it and
+		Short: "Open a shell on a node, or manage who may",
+		Long: `Opens an interactive shell on NODE as the node's shell account. The
+session is recorded on the node; losing the connection closes it and
 never opens another one.`,
 		Run: func(c *cli.Context, args []string) error {
 			node, err := nodeArg(args, "shell")
@@ -88,14 +88,14 @@ func nodeShellPolicyCommand(g *globals) *cli.Command {
 		Name:  "policy",
 		Args:  "[NODE]",
 		Short: "Show or change the shell policy (system administrator)",
-		Long: `Without options, shows the cluster shell policy, each server's setting
+		Long: `Without options, shows the cluster shell policy, each node's setting
 and the grants. --enable/--disable, --max-sessions and --idle change the
 cluster default. With NODE, --shell on|off|inherit (and --sudo) set that
-server.`,
+node.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&enable, "enable", false, "allow shells by default")
 			fs.BoolVar(&disable, "disable", false, "refuse shells by default")
-			fs.IntVar(&maxSessions, "max-sessions", 0, "sessions per user per server (1..16)")
+			fs.IntVar(&maxSessions, "max-sessions", 0, "sessions per user per node (1..16)")
 			fs.DurationVar(&idle, "idle", 0, "close a shell after this long without input (1m..24h)")
 			fs.StringVar(&shell, "shell", "", "with NODE: on, off or inherit")
 			fs.BoolVar(&sudo, "sudo", false, "with NODE and --shell on: allow sudo")
@@ -153,7 +153,7 @@ server.`,
 					Expected: f.expect(p.Revision), Payload: q}, false)
 			}
 			if g.output.Format() == cli.Table {
-				fmt.Fprintf(c.Out, "Shells: %s by default, %d per user per server, idle %s, account %s\n\n",
+				fmt.Fprintf(c.Out, "Shells: %s by default, %d per user per node, idle %s, account %s\n\n",
 					map[bool]string{true: "allowed", false: "refused"}[p.Enabled], p.MaxSessions, time.Duration(p.IdleSeconds)*time.Second, p.Account)
 			}
 			return cli.Print(c.Out, g.output.Format(), p, func() cli.Rows {
@@ -173,8 +173,8 @@ func nodeShellGrantCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "grant",
 		Args:  "USER [NODE...]",
-		Short: "Set the servers a user may open shells on (system administrator)",
-		Long:  "Replaces the user's grant with exactly the listed servers. --revoke removes the grant.",
+		Short: "Set the nodes a user may open shells on (system administrator)",
+		Long:  "Replaces the user's grant with exactly the listed nodes. --revoke removes the grant.",
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&revoke, "revoke", false, "remove the user's grant")
 			f.register(fs, false, false)
@@ -185,7 +185,7 @@ func nodeShellGrantCommand(g *globals) *cli.Command {
 			}
 			user, nodes := args[0], args[1:]
 			if revoke == (len(nodes) > 0) {
-				return cli.Usagef("give the servers, or --revoke without servers")
+				return cli.Usagef("give the nodes, or --revoke without nodes")
 			}
 			seen := map[string]bool{}
 			for _, n := range nodes {
@@ -195,7 +195,7 @@ func nodeShellGrantCommand(g *globals) *cli.Command {
 				seen[n] = true
 			}
 			if len(nodes) > 256 {
-				return cli.Usagef("at most 256 servers")
+				return cli.Usagef("at most 256 nodes")
 			}
 			s, err := g.open(c)
 			if err != nil {

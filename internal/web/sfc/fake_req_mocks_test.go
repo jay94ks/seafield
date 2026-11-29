@@ -3,12 +3,12 @@
 package sfc
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 func TestTenantStorageAndAllowedNodes(t *testing.T) {
@@ -155,8 +155,8 @@ func TestTenantStoragePageReal(t *testing.T) {
 	}
 }
 
-func raftCompactNodes(st RaftStatus) map[string]userauth.RaftCompactNode {
-	out := map[string]userauth.RaftCompactNode{}
+func raftCompactNodes(st RaftStatus) map[string]api.RaftCompactNode {
+	out := map[string]api.RaftCompactNode{}
 	for _, n := range st.Nodes {
 		if n.LastManualCompact != nil {
 			out[n.Node] = *n.LastManualCompact

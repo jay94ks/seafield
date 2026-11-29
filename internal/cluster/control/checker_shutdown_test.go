@@ -71,7 +71,6 @@ func TestShutdownPermitIsLimitedToOriginalRetirementAndCannotActivate(t *testing
 		"binding":   func(q *CheckerShutdownRequest) { q.Binding[0]++ },
 		"operation": func(q *CheckerShutdownRequest) { q.Stop.Operation = "other-stop" },
 		"revision":  func(q *CheckerShutdownRequest) { q.Stop.Revision++ },
-		"compiled":  func(q *CheckerShutdownRequest) { q.Compiled = &checker.CompiledFact{Schema: 1} },
 	} {
 		changed := q
 		mutate(&changed)

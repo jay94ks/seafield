@@ -4,6 +4,8 @@ package workload
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"path"
 	"strconv"
 	"strings"
@@ -38,8 +40,13 @@ func ValidateTmpfs(values []Tmpfs, memory int64, otherTargets []string) error {
 	if len(values) == 0 {
 		return nil
 	}
-	if len(values) > 64 || memory <= 0 {
+	if len(values) > 64 || memory < 0 {
 		return ErrTmpfs
+	}
+	if memory == 0 {
+		// a container without a memory limit: tmpfs sizes are not capped
+		// by it
+		memory = math.MaxInt64
 	}
 	var total int64
 	for i, v := range values {
@@ -66,7 +73,7 @@ func ValidateTmpfs(values []Tmpfs, memory int64, otherTargets []string) error {
 func CheckImageMounts(volumes map[string]struct{}, targets []string) error {
 	for target := range volumes {
 		if !MountTarget(target) {
-			return ErrProcess
+			return fmt.Errorf("%w: the image VOLUME %q is not a mount path Seafield supports", ErrProcess, target)
 		}
 		found := false
 		for _, approved := range targets {
@@ -76,7 +83,7 @@ func CheckImageMounts(volumes map[string]struct{}, targets []string) error {
 			}
 		}
 		if !found {
-			return ErrProcess
+			return fmt.Errorf("%w: %s; mount a volume or tmpfs there", ErrProcessVolume, target)
 		}
 	}
 	return nil

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package lifecycle is the schema-1 checker SDK shared by interpreted and
-// compiled scripts. It carries no cluster credentials or host-native handles.
+// Package lifecycle is the schema-1 checker contract sfcd uses between a
+// JavaScript check and its probes. Script authors use lifecycle.d.ts, its
+// JavaScript shape. It carries no cluster credentials or host-native handles.
 package lifecycle
 
 import "context"

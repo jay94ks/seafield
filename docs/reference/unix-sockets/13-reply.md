@@ -1,19 +1,15 @@
 ## Reply와 오류 포맷
 
-공통 필드는 `Schema:uint8=1`, `Code:string`, `RootRevision:uint64`다. 그 외 필드는 값이 있을 때만 직렬화한다. 서버 응답에는 처리 node를 식별하는 Node가 추가된다.
+Reply는 아래 필드만 가진다. 값이 없는 필드는 직렬화하지 않는다. method마다 다른 응답은 모두 `Data` 안에 있다(R09).
 
 | 필드 | 타입·의미 |
 |---|---|
-| `Node`, `RelayedBy`, `Leader`, `InputCode`, `Tenant` | string: 처리/전달 node, leader 힌트, 계획 입력 오류 분류, 선택 tenant |
-| `Data` | JSON: [typed method](10-user.md#typed-method)의 응답. 그 method의 응답 타입 하나만 담는다 |
-| `Ticket`, `Session` | 위 인증 객체 |
-| `User`, `Tenants` | `{ID,Username,Revision,SystemAdmin}`, `{ID,Revision,Role}[]`; Role=`manager`/`viewer` |
-| `Result`, `Found` | `{Code:uint8,Index:uint64,Revision:uint64,Generation:uint64}`, bool 원 결과 존재 여부 |
-| `*RootRevision`, `*Revision`, `*Index`, `ModuleEpoch`, `NodeOperationEpoch` | uint64: 위 method별 명시 root/자원/관측 기준 |
-| `NodeVoters`, `NodeQuorum` | int: 실제 적용된 투표 구성 |
-| `Members`, `NodeLifecycle`, `Resources`, `Apps`, `Uploads` | 해당 method 표의 typed 객체 배열 |
-| `*Next` | string: 다음 페이지 cursor |
-| `Invitation`, `TenantRetirement`, `LegacyTarget`, `LegacyRetirement`, `AppOperation`, `AppCDField`, `AppCDRegistration`, `AppPlan`, `VaultObservation`, `VaultApproval` | method별 공개 결과 객체. 정확한 타입/필드 순서는 [Reply 선언](../../../internal/userauth/service.go) 참조 |
+| `Schema`, `Code` | uint8=1, string: 아래 표의 결과 코드 |
+| `Data` | JSON: method의 응답 타입 하나([typed method](10-user.md#typed-method)). SecretInput은 [SecretReply](12-secretinput.md) |
+| `InputCode` | string: 실패 응답의 기호 입력 오류(대문자·숫자·`_`, 64바이트 이하) |
+| `Node`, `RelayedBy` | string: 처리한 노드, 전달한 노드 |
+| `Leader` | string: `not-leader` 응답이 가리키는 leader 힌트 |
+| `SessionIssuer` | `{ID,Key,Endpoint}`: 전달된 로그인의 세션을 발급한 노드 |
 
 | Reply.Code | 의미·후속 동작 |
 |---|---|
@@ -29,24 +25,24 @@
 | `expired` | 원 요청 보존 window 만료. 과거 미실행의 증거 아님 |
 | `ledger-full` | 내구 요청 기록 예산 거부. 기존 원 결과를 임의 삭제하지 않음 |
 
-`Result.Code`는 문자열이 아니라 **숫자 enum**이다: `0=Applied`, `1=ConditionFailed`, `2=Invalid`, `3=RequestConflict`, `4=Forbidden`, `5=Expired`, `6=LedgerFull`. 예를 들어 Reply.Code=`ok`여도 Result.Code=1이면 CAS 변경은 적용되지 않았다. client의 `transport` 오류는 로컬 오류 분류이며 서버 Reply.Code가 아니다. 잘린 frame·digest 불일치·비정규 JSON·허용하지 않는 purpose 등은 Reply 없이 stream/연결 오류로 끝날 수 있다.
+`Result.Code`는 문자열이 아니라 **숫자 enum**이다: `0=Applied`, `1=ConditionFailed`, `2=Invalid`, `3=RequestConflict`, `4=Forbidden`, `5=Expired`, `6=LedgerFull`. 예를 들어 Reply.Code=`ok`여도 Result.Code=1이면 CAS 변경은 적용되지 않았다. client의 `transport` 오류는 로컬 오류 분류이며 노드 Reply.Code가 아니다. 잘린 frame·digest 불일치·비정규 JSON·허용하지 않는 purpose 등은 Reply 없이 stream/연결 오류로 끝날 수 있다.
 
 구조 예시(정상 원 결과와 거부 응답):
 
 ```json
-{"Schema":1,"Code":"ok","Node":"<node-key>","RootRevision":7,"Result":{"Code":0,"Index":42,"Revision":7,"Generation":1},"Found":true}
+{"Data":{"Found":true,"Result":{"Code":0,"Index":42,"Revision":7,"Generation":1},"RootRevision":7},"Schema":1,"Code":"ok","Node":"<node-key>"}
 ```
 
 ```json
-{"Schema":1,"Code":"denied","Node":"<node-key>","RootRevision":0}
+{"Schema":1,"Code":"denied","Node":"<node-key>"}
 ```
 
 ### 실제 요청 JSON 구조 예시
 
-아래는 인증 자료를 붙이기 전 `whoami`의 **내부 Request**다. 영 UserKey도 포함하며 예시 Nonce는 실제 호출마다 새 난수로 바꾼다.
+아래는 인증 자료를 붙이기 전 `whoami`의 **내부 Request**다. 예시 Nonce는 실제 호출마다 새 난수로 바꾼다.
 
 ```json
-{"Params":{},"Schema":1,"Method":"whoami","UserKey":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"Nonce":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+{"Params":{},"Schema":1,"Method":"whoami","Nonce":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
 ```
 
 이 바이트를 base64로 인코딩해 Envelope.Body에 넣고 Session/Signature를 붙인 다음, Envelope 전체를 두 TLV로 포장한다. SecretInput execute의 내부 JSON은 다음 형태다. 예시 값 `demo`의 base64=`ZGVtbw==`이며 실제 Secret을 문서/로그에 출력하지 않는다.

@@ -22,7 +22,7 @@ type Permit struct {
 // cached shared DB. The adapter must complete its linearizable barrier and
 // authenticate the response over SFCP. The pure core cannot prove that I/O.
 func (s State) PermitStart(c access.Catalog, actor string, r StartRequest) (Permit, error) {
-	if c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, s.d.Owner.Node) != nil {
+	if authorizeScope(c, actor, s.d.Scope, s.d.Owner.Node) != nil {
 		return Permit{}, access.ErrDenied
 	}
 	if r.Scope != s.d.Scope || r.Boot == ([32]byte{}) || r.Challenge == ([32]byte{}) || r.Sequence == 0 || s.CheckActivation(r.Consumer) != nil {

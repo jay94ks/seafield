@@ -28,7 +28,7 @@ func networkSystemCommand(g *globals) *cli.Command {
 // address in every network) comes from.
 type systemNetworkView struct {
 	Range   string              `json:"range"`
-	Servers string              `json:"servers"`
+	Servers string              `json:"nodes"`
 	Users   []string            `json:"users"`
 	Members []networkMemberView `json:"members"`
 }
@@ -66,12 +66,12 @@ func readSystemNetwork(c *cli.Context, g *globals, s *session) (systemNetworkVie
 func networkSystemShowCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "show",
-		Short: "Show the system network: its range, the servers using it and its members",
-		Long: `Show the system network sfc-system. sfcd makes it when a server
-turns on a cluster app (node.yaml cluster_apps), joins every work server to it, and
-removes it once no server uses it. Users are the servers that run cluster apps.
-Its range is fixed: each server's own address (its tunnel address in every
-network) comes from the server addresses block, and the pools from before it.
+		Short: "Show the system network: its range, the nodes using it and its members",
+		Long: `Show the system network sfc-system. sfcd makes it when a node
+turns on a cluster app (node.yaml cluster_apps), joins every work node to it, and
+removes it once no node uses it. Users are the nodes that run cluster apps.
+Its range is fixed: each node's own address (its tunnel address in every
+network) comes from the node addresses block, and the pools from before it.
 Reading it needs the system administrator.`,
 		Run: guard(func(c *cli.Context, args []string) error {
 			if len(args) != 0 {
@@ -91,7 +91,7 @@ Reading it needs the system administrator.`,
 				if len(v.Users) != 0 {
 					users = strings.Join(v.Users, ",")
 				}
-				fmt.Fprintf(c.Out, "Range: %s\nServer addresses: %s\nUsed by: %s\n\n", v.Range, v.Servers, users)
+				fmt.Fprintf(c.Out, "Range: %s\nNode addresses: %s\nUsed by: %s\n\n", v.Range, v.Servers, users)
 				r := cli.Rows{Header: []string{"node", "subnet", "tunnel", "state"}}
 				for _, m := range v.Members {
 					state := "configured"

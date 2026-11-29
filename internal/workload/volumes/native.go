@@ -52,6 +52,9 @@ func (s NativeSpec) Validate() error {
 		}
 		return nil
 	}
+	if s.Kind == ClusterImagesKind {
+		return validClusterImagesSpec(s)
+	}
 	_, err = decodeNative(string(raw))
 	return err
 }
@@ -59,6 +62,9 @@ func (s NativeSpec) Validate() error {
 func NativeKey(s NativeSpec) string {
 	if s.Kind == "node-fixed" {
 		return FixedNativeKey(s.Scope)
+	}
+	if s.Kind == ClusterImagesKind {
+		return ClusterImagesNativeKey(s.Scope)
 	}
 	return "volume/" + s.Scope.Key() + "/" + s.Materialization
 }

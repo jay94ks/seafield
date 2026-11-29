@@ -2,21 +2,18 @@
 
 클러스터가 VPS 공급자 API로 VPS 서버를 만들고 관리하려면 공급자 계정을 먼저 연결한다. 지금 공급자는 iwinv 하나다. 모두 시스템 관리자 명령이다. 설계: VPS 서버.
 
+계정 연결, 키 바꾸기, 연결 끊기는 [`sfcli provider account`](provider.md)에서 한다(`--features vps-managed`). 여기서는 계정의 VPS 설정만 바꾼다.
+
 | 명령 | 하는 일 |
 |---|---|
 | `vps account list` | 연결한 계정, 액세스 키 끝 네 글자, 트래픽 단가 |
-| `vps account add NAME --access-key KEY [--vendor iwinv] [--traffic-price KRW] [--secret-key-file FILE]` | 계정 연결 |
-| `vps account rotate-key NAME --access-key KEY [--secret-key-file FILE]` | 키 쌍 바꾸기 |
 | `vps account set NAME [--traffic-price KRW] [--ssh-key-id ID] [--guard-window MIN] [--guard-average MIN] [--guard-pattern on\|off]` | 트래픽 단가, 공급자에 등록한 계정 SSH 키 ID, 트래픽 조기 감시 설정 바꾸기 |
 | `vps account ssh-key NAME` | 공급자에 등록할 계정 SSH 공개키 |
-| `vps account remove NAME` | 연결 끊기 |
 
 - `NAME`은 1~32자의 소문자·숫자·가운데 하이픈이다.
-- 시크릿 키는 `--secret-key-file`, 터미널이 아닌 표준 입력, 숨긴 입력 순서로 읽는다. 명령줄 인자로는 받지 않는다.
-- 시크릿 키는 접속한 서버가 봉인한다. 봉인은 클러스터 마스터 키를 가진 투표 서버만 할 수 있으니, 투표 서버에 접속한 context로 실행한다. 봉인된 키만 클러스터에 저장되고 다시 보여 주지 않는다.
 - `--traffic-price`는 기본 제공량을 넘는 트래픽의 GB당 가격(원)이다. 공급자 API가 이 값을 알려 주지 않아서 직접 넣는다. 0이면 트래픽 요금을 세지 않는다. 공급자가 요금표를 공개한 경우(iwinv) 그 요금표를 쓰고 이 값은 쓰지 않는다.
 - 트래픽 조기 감시: 각 VPS 서버가 1분마다 자기 송신량을 재 리더에 알리고, 리더는 앞으로 21분 동안 보낼 양을 예측해 상한에 닿기 15분 전에 상한 처리(`CapAction`)를 한다. `--guard-window`는 증가세를 재는 창(분, 기본 5), `--guard-average`는 함께 보는 누적 평균 기간(분, 기본 60, 창의 2배 이상), `--guard-pattern`은 지난 한 달의 같은 시각대 패턴을 쓸지(기본 on, 기록이 7일 미만이면 켜 두어도 쓰지 않는다). 0은 기본값이다.
-- 변경은 계정 목록 전체 revision으로 CAS를 건다. `set`과 `remove`는 `--if-revision`을 받는다. 결과를 모르면 `sfcli op show ID`, `sfcli op resume ID`로 같은 원본을 이어 보낸다.
+- `set`은 VPS 책의 revision으로 CAS를 건다(`--if-revision`). 계정을 바꾸면(`provider account rotate-key`) 새 SSH 키가 생기므로 등록한 SSH 키 ID는 더 이상 쓰이지 않는다. 다시 등록하고 `set --ssh-key-id`로 알려 준다. 결과를 모르면 `sfcli op show ID`, `sfcli op resume ID`로 같은 원본을 이어 보낸다.
 
 ## VPS 서버
 
@@ -56,10 +53,7 @@
 
 | 명령 | 하는 일 |
 |---|---|
-| `vps owned account list` | 보유 VPS 공급자 계정 |
-| `vps owned account add NAME [--vendor hostinger] [--token-file FILE]` | API 토큰 하나로 계정 연결(접속한 투표 서버가 봉인) |
-| `vps owned account rotate-key NAME [--token-file FILE]` | 토큰 교체 |
-| `vps owned account remove NAME [--if-revision R]` | 계정 연결 끊기(붙은 서버가 있으면 거절) |
+| `vps owned account list` | 보유 VPS 공급자 계정(연결은 `sfcli provider account add NAME --vendor hostinger --features vps-owned`) |
 | `vps owned list` | 붙인 보유 VPS |
 | `vps owned attach NAME --account A --instance ID [--ssh \| --existing NAME] [--voter] [--port P] [--near-limit exclude\|low-weight]` | VPS를 서버 NAME으로 붙이기 |
 | `vps owned set NAME [--near-limit exclude\|low-weight] [--restore] [--if-revision R]` | 월 대역폭이 다 되기 전 동작 바꾸기, `--restore`는 지금의 보류를 바로 끝냄(그달에는 다시 보류하지 않음) |

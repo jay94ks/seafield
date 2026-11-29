@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,8 +61,8 @@ func TestGitSaveActualUserWireKeepsUserProofAndRejectsChangedOwnerEvidence(t *te
 							return err
 						}
 						request, err := schema.Decode[Request](envelope.Body)
-						var q SaveBuildGitQuery
-						if err != nil || !typedParams(request, SaveBuildGitMethod.Name, &q) || q.Tenant != "tenant" || q.Request.Plan != plan || q.Request.Result != readResult || q.Request.Authorize(session, time.Now().Unix()) != nil {
+						var q api.SaveBuildGitQuery
+						if err != nil || !typedParams(request, api.SaveBuildGitMethod.Name, &q) || q.Tenant != "tenant" || q.Request.Plan != plan || q.Request.Result != readResult || q.Request.Authorize(session, time.Now().Unix()) != nil {
 							return sfcp.ErrFrame
 						}
 						if _, err := binding.binding(conn, frame.Kind, envelope); err != nil {
@@ -155,11 +156,11 @@ func TestGitSaveUserRequestCannotCarryForeignSelectors(t *testing.T) {
 	_, c, s, node := journalFixture(t)
 	now := uint64(time.Now().Unix())
 	q := imagebuild.GitSaveRequest{Plan: imagebuild.GitSavePlan{Schema: 1, Tenant: "tenant", Context: "source", ID: "save", Creator: s.User, Root: nodestorage.Reference{Cluster: c.Cluster, Node: "node", Key: node.Public, ID: "data", Generation: 1, Path: "/srv/sfc"}, ContextRevision: 1, PolicyRevision: 1, Dockerfile: "Dockerfile", ExpandedLimit: 1 << 20, Commit: strings.Repeat("a", 40), Tree: [32]byte{7}, CreatedAt: now, ExpiresAt: now + 600}}
-	r := SaveBuildGitQuery{Tenant: "tenant", Request: q}
+	r := api.SaveBuildGitQuery{Tenant: "tenant", Request: q}
 	if !r.Valid() {
 		t.Fatal("valid fixed source request rejected")
 	}
-	if (SaveBuildGitQuery{Request: q}).Valid() || (SaveBuildGitQuery{Tenant: "tenant"}).Valid() {
+	if (api.SaveBuildGitQuery{Request: q}).Valid() || (api.SaveBuildGitQuery{Tenant: "tenant"}).Valid() {
 		t.Fatal("source request without tenant or plan accepted")
 	}
 	raw, err := json.Marshal(r)
@@ -168,7 +169,7 @@ func TestGitSaveUserRequestCannotCarryForeignSelectors(t *testing.T) {
 	}
 	for _, field := range []string{`"After":"cursor"`, `"ImageBuild":{"Part":"contexts"}`, `"Secret":"cHJpdmF0ZQ=="`} {
 		bad := strings.TrimSuffix(string(raw), "}") + "," + field + "}"
-		if strict([]byte(bad), &SaveBuildGitQuery{}) == nil {
+		if strict([]byte(bad), &api.SaveBuildGitQuery{}) == nil {
 			t.Fatal("mixed source selector accepted", field)
 		}
 	}

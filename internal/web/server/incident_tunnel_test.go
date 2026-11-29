@@ -10,7 +10,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/store"
 )
 
-// the tunnel-down event names its workspace, network, the server
+// the tunnel-down event names its tenant, network, the server
 // that saw the link down (Node) and the pair (Target = PairID).
 func TestReconnectActionFromEvent(t *testing.T) {
 	s := &Server{}

@@ -3,17 +3,20 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -48,10 +51,10 @@ type registrySession struct {
 
 func registryRecordKey(tenant, id string) string { return registryOwnerPrefix + tenant + "/" + id }
 func registryNativeConsumer(row registryOwnerRecord) string {
-	return "registry/" + row.Spec.Tenant + "/" + row.Spec.ID + "/" + strconv.FormatUint(row.Generation, 10)
+	return "registry/" + cmp.Or(row.Spec.Tenant, registry.ClusterOwner) + "/" + row.Spec.ID + "/" + strconv.FormatUint(row.Generation, 10)
 }
 func (r *Runtime) saveRegistry(row registryOwnerRecord) error {
-	if r.registryFailed.Load() {
+	if r.registry.failed.Load() {
 		return registry.ErrUnavailable
 	}
 	raw, err := json.Marshal(row)
@@ -59,17 +62,17 @@ func (r *Runtime) saveRegistry(row registryOwnerRecord) error {
 		return registry.ErrStorage
 	}
 	if err = r.reports.Write(map[string][]byte{registryRecordKey(row.Spec.Tenant, row.Spec.ID): raw}); err != nil {
-		r.registryFailed.Store(true)
+		r.registry.failed.Store(true)
 		return err
 	}
-	r.registryRecords[row.Spec.Key()] = row
+	r.registry.records[row.Spec.Key()] = row
 	return nil
 }
 
 func (r *Runtime) openRegistryOwners() error {
-	r.registryRecords = map[string]registryOwnerRecord{}
-	r.registrySessions = map[string]*registrySession{}
-	if _, err := rand.Read(r.registryBoot[:]); err != nil {
+	r.registry.records = map[string]registryOwnerRecord{}
+	r.registry.sessions = map[string]*registrySession{}
+	if _, err := rand.Read(r.registry.boot[:]); err != nil {
 		return err
 	}
 	rows, err := r.reports.ScanBounded(registryOwnerPrefix, 128, 16<<20)
@@ -98,7 +101,7 @@ func (r *Runtime) openRegistryOwners() error {
 		if row.PinReturned && !row.IOClosed || row.IOClosed && row.Phase != "closing" && row.Phase != "closed" || row.Phase == "closed" && (!row.IOClosed || !row.PinReturned) {
 			return registry.ErrStorage
 		}
-		r.registryRecords[row.Spec.Key()] = row
+		r.registry.records[row.Spec.Key()] = row
 	}
 	return nil
 }
@@ -107,18 +110,39 @@ func (r *Runtime) registryWork(ctx context.Context, tenant, id string) (control.
 	raw, _ := json.Marshal(control.RegistryWorkRequest{RegistrySelection: control.RegistrySelection{Tenant: tenant, ID: id}, At: time.Now().Unix()})
 	reply, err := r.appCall(ctx, "registry-work", raw)
 	if err != nil || reply.Local {
-		log.Printf("registry %s/%s: registry-work not answered by the leader (local=%v): %v", tenant, id, reply.Local, err)
+		logsub.Warnf(logsub.Registry, "registry %s/%s: registry-work not answered by the leader (local=%v): %v", tenant, id, reply.Local, err)
 		return control.RegistryWork{}, registry.ErrUnavailable
 	}
 	work, err := schema.Decode[control.RegistryWork](reply.Data)
 	if err != nil || work.Entry.Spec.Tenant != tenant || work.Entry.Spec.ID != id || work.Index == 0 || work.Epoch == 0 {
-		log.Printf("registry %s/%s: registry-work reply invalid: %v", tenant, id, err)
+		logsub.Warnf(logsub.Registry, "registry %s/%s: registry-work reply invalid: %v", tenant, id, err)
 		return control.RegistryWork{}, registry.ErrUnavailable
 	}
 	return work, nil
 }
 
 func (r *Runtime) reportRegistry(ctx context.Context, work control.RegistryWork, action string, observe *control.RegistryObservation, gone *volumes.Gone, budget *tenancy.ReservationClosure) error {
+	return r.reportRegistryRun(ctx, work, action, observe, gone, budget, nil)
+}
+
+// reportRegistryStartProblem says once why the active run did not start, so
+// the registry's page and the builds waiting on it see a reason instead of
+// "starting" (lab 2026-11-29: a Volume holding the old cluster's registry).
+func (r *Runtime) reportRegistryStartProblem(ctx context.Context, work control.RegistryWork, cause error) error {
+	code := control.RegistryStartFailed
+	switch {
+	case errors.Is(cause, registry.ErrForeignData):
+		code = control.RegistryDataForeign
+	case errors.Is(cause, registry.ErrStorage):
+		code = control.RegistryDataDamaged
+	}
+	if old := work.Entry.StartProblem; old != nil && old.Code == code {
+		return nil
+	}
+	return r.reportRegistryRun(ctx, work, "start-problem", nil, nil, nil, &control.RegistryStartProblem{Code: code})
+}
+
+func (r *Runtime) reportRegistryRun(ctx context.Context, work control.RegistryWork, action string, observe *control.RegistryObservation, gone *volumes.Gone, budget *tenancy.ReservationClosure, start *control.RegistryStartProblem) error {
 	generation, revision := work.Entry.Generation+1, work.Entry.Revision
 	if active := work.Entry.Active; active != nil {
 		generation, revision = active.Generation, active.SpecRevision
@@ -127,7 +151,12 @@ func (r *Runtime) reportRegistry(ctx context.Context, work control.RegistryWork,
 	if report.Observation != nil {
 		report.Observation.At = report.At
 	}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.RegistryReportBytes(report))
+	if start != nil {
+		problem := *start
+		problem.At = report.At
+		report.StartProblem = &problem
+	}
+	report.Signature = r.sign(control.RegistryReportBytes(report))
 	raw, _ := json.Marshal(report)
 	reply, err := r.appCall(ctx, "registry-report", raw)
 	if err != nil {
@@ -138,7 +167,26 @@ func (r *Runtime) reportRegistry(ctx context.Context, work control.RegistryWork,
 		if reply.Committed != nil {
 			code = fmt.Sprint(reply.Committed.Result.Code)
 		}
-		log.Printf("registry %s/%s: %s report refused: %s", work.Entry.Spec.Tenant, work.Entry.Spec.ID, action, code)
+		why := ""
+		if reply.Committed != nil {
+			if cmd, e := report.Command(); e == nil {
+				if v, e := r.Engine().Read(ctx, false); e == nil {
+					why = r.explainModuleCommand(v.State, cmd)
+					requests, roots, known := v.State.ReportLedger(cmd.Actor, cmd.Key)
+					why += fmt.Sprintf(" (ledger requests %d/%d, report roots %d/16, %s known %v)", requests, state.LedgerLimit, roots, cmd.Key, known)
+					if retire := r.controlPolicy.ExplainTenantRetirements(v.State); retire != "" {
+						why += "; committed state already fails tenant retirements: " + retire
+					} else {
+						why += "; committed state passes tenant retirements"
+						state.ExplainModule(v.State, cmd, func(_, after state.State, _ state.Command) error {
+							why += "; after reserve: " + r.controlPolicy.ExplainTenantRetirements(after)
+							return nil
+						}, r.controlPolicy.Reduce, r.controlPolicy.AdmitAppPatch)
+					}
+				}
+			}
+		}
+		logsub.Warnf(logsub.Registry, "registry %s/%s: %s report refused: %s %s", work.Entry.Spec.Tenant, work.Entry.Spec.ID, action, code, why)
 		return registry.ErrUnavailable
 	}
 	return nil
@@ -154,14 +202,14 @@ func logRegistryBlocked(key, reason string) {
 	}
 	registryBlocked.Store(key, reason)
 	if reason != "" {
-		log.Printf("registry %s: not started: %s", key, reason)
+		logsub.Infof(logsub.Registry, "registry %s: not started: %s", key, reason)
 	}
 }
 
 // Quiescing joins live I/O but retains the local/shared writer for the SAME run.
 // Authority loss or a daemon restart does not create a fresh run/upload ID.
 func (r *Runtime) quiesceRegistry(ctx context.Context, row registryOwnerRecord) (registryOwnerRecord, error) {
-	if live := r.registrySessions[row.Spec.Key()]; live != nil {
+	if live := r.registry.sessions[row.Spec.Key()]; live != nil {
 		if live.server != nil {
 			if err := live.server.Close(ctx); err != nil {
 				return row, err
@@ -180,7 +228,7 @@ func (r *Runtime) quiesceRegistry(ctx context.Context, row registryOwnerRecord) 
 			}
 			live.directory = nil
 		}
-		delete(r.registrySessions, row.Spec.Key())
+		delete(r.registry.sessions, row.Spec.Key())
 	}
 	if row.Phase != "closing" && row.Phase != "closed" {
 		row.Phase = "quiesced"
@@ -211,7 +259,7 @@ func (r *Runtime) registryPin(ctx context.Context, row registryOwnerRecord) (reg
 		var borrowed volumes.NativeLease
 		borrowed, err = r.nativeVolumes.Pin(ctx, key, consumer, row.Native.Generation)
 		if err != nil && borrowed.Pin.Token == 0 {
-			r.registryFailed.Store(true)
+			r.registry.failed.Store(true)
 			return row, err
 		}
 		// Borrow may have committed before its subsequent native inspection
@@ -252,10 +300,10 @@ func (r *Runtime) openRegistryStore(ctx context.Context, row registryOwnerRecord
 	if err != nil {
 		return row, err
 	}
-	live := r.registrySessions[row.Spec.Key()]
+	live := r.registry.sessions[row.Spec.Key()]
 	if live == nil {
 		live = &registrySession{}
-		r.registrySessions[row.Spec.Key()] = live
+		r.registry.sessions[row.Spec.Key()] = live
 	}
 	if live.directory == nil {
 		live.directory, err = r.nativeVolumes.OpenDataDirectory(ctx, *row.Pin)
@@ -315,7 +363,7 @@ func (r *Runtime) startRegistry(ctx context.Context, row registryOwnerRecord) (r
 	if err != nil {
 		return row, err
 	}
-	live := r.registrySessions[row.Spec.Key()]
+	live := r.registry.sessions[row.Spec.Key()]
 	if live.server == nil {
 		if _, _, err = r.registryCurrent(ctx, *row.Run); err != nil {
 			return row, err
@@ -352,7 +400,7 @@ func (r *Runtime) closeRegistryRun(ctx context.Context, work control.RegistryWor
 	if builds {
 		// New HTTP work is stopped immediately, while the original accepted
 		// build can still settle its already sent root through the owner read.
-		if live := r.registrySessions[row.Spec.Key()]; live != nil && live.server != nil {
+		if live := r.registry.sessions[row.Spec.Key()]; live != nil && live.server != nil {
 			if err := live.server.Close(ctx); err != nil {
 				return err
 			}
@@ -380,7 +428,7 @@ func (r *Runtime) closeRegistryRun(ctx context.Context, work control.RegistryWor
 			return err
 		}
 		if held {
-			if live := r.registrySessions[row.Spec.Key()]; live != nil && live.server != nil {
+			if live := r.registry.sessions[row.Spec.Key()]; live != nil && live.server != nil {
 				if err = live.server.Close(ctx); err != nil {
 					return err
 				}
@@ -417,7 +465,7 @@ func (r *Runtime) closeRegistryRun(ctx context.Context, work control.RegistryWor
 		}
 		if row.Pin != nil {
 			if err = r.nativeVolumes.Return(*row.Pin); err != nil {
-				r.registryFailed.Store(true)
+				r.registry.failed.Store(true)
 				return err
 			}
 		}
@@ -439,12 +487,12 @@ func (r *Runtime) closeRegistryRun(ctx context.Context, work control.RegistryWor
 }
 
 func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error {
-	r.registryMu.Lock()
-	defer r.registryMu.Unlock()
-	if r.registryRecords == nil {
+	r.registry.mu.Lock()
+	defer r.registry.mu.Unlock()
+	if r.registry.records == nil {
 		return nil
 	}
-	if r.registryFailed.Load() {
+	if r.registry.failed.Load() {
 		return registry.ErrStorage
 	}
 	book, err := r.controlPolicy.Registries(v.State)
@@ -454,7 +502,7 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 	var failed error
 	for _, entry := range book.Entries() {
 		key := entry.Spec.Key()
-		row, local := r.registryRecords[key]
+		row, local := r.registry.records[key]
 		if entry.Spec.Node != r.installation.record.Root.Self.ID && (entry.Active == nil || entry.Active.Owner != r.Identity.Public) && !local {
 			continue
 		}
@@ -487,7 +535,7 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 				continue
 			}
 			if r.nativeVolumes == nil || work.Native == nil {
-				log.Printf("registry %s: cannot reserve: workload volumes on this server %v, leader volume record %v", key, r.nativeVolumes != nil, work.Native != nil)
+				logsub.Warnf(logsub.Registry, "registry %s: cannot reserve: workload volumes on this server %v, leader volume record %v", key, r.nativeVolumes != nil, work.Native != nil)
 				failed = errors.Join(failed, registry.ErrUnavailable)
 				continue
 			}
@@ -516,7 +564,7 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 			continue
 		}
 		if r.nativeVolumes == nil {
-			log.Printf("registry %s: this server has no workload volumes", key)
+			logsub.Infof(logsub.Registry, "registry %s: this server has no workload volumes", key)
 			failed = errors.Join(failed, registry.ErrUnavailable)
 			continue
 		}
@@ -539,7 +587,7 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 			}
 			continue
 		}
-		live := r.registrySessions[key]
+		live := r.registry.sessions[key]
 		if live != nil && live.server != nil && live.server.Error() != nil {
 			_, err = r.quiesceRegistry(ctx, row)
 			failed = errors.Join(failed, err)
@@ -549,10 +597,13 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 			row, err = r.startRegistry(ctx, row)
 			if err != nil {
 				failed = errors.Join(failed, fmt.Errorf("registry %s: %w", key, err))
+				if work.Entry.Active.Ready == nil {
+					failed = errors.Join(failed, r.reportRegistryStartProblem(ctx, work, err))
+				}
 				continue
 			}
 		}
-		live = r.registrySessions[key]
+		live = r.registry.sessions[key]
 		// A renewed store certificate replaces the served pair; a host left
 		// without one (removed domain, disabled certificate) stops the run.
 		if next, changed, err := r.registryCertificate(ctx, row, live.server.Certificate()); errors.Is(err, ingress.ErrCertificateWithdrawn) {
@@ -567,8 +618,8 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 			}
 		}
 		ready := work.Entry.Active.Ready
-		if ready == nil || ready.Boot != r.registryBoot || ready.Certificate != live.server.Certificate() {
-			if err = r.reportRegistry(ctx, work, "serving", &control.RegistryObservation{Boot: r.registryBoot, Certificate: live.server.Certificate()}, nil, nil); err != nil {
+		if ready == nil || ready.Boot != r.registry.boot || ready.Certificate != live.server.Certificate() {
+			if err = r.reportRegistry(ctx, work, "serving", &control.RegistryObservation{Boot: r.registry.boot, Certificate: live.server.Certificate()}, nil, nil); err != nil {
 				failed = errors.Join(failed, err)
 			}
 		}
@@ -577,11 +628,11 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 }
 
 func (r *Runtime) closeRegistryOwners(ctx context.Context) error {
-	r.registryMu.Lock()
-	defer r.registryMu.Unlock()
+	r.registry.mu.Lock()
+	defer r.registry.mu.Unlock()
 	var result error
-	for key := range r.registrySessions {
-		row, ok := r.registryRecords[key]
+	for key := range r.registry.sessions {
+		row, ok := r.registry.records[key]
 		if !ok {
 			result = errors.Join(result, registry.ErrStorage)
 			continue
@@ -590,4 +641,23 @@ func (r *Runtime) closeRegistryOwners(ctx context.Context) error {
 		result = errors.Join(result, err)
 	}
 	return result
+}
+
+// registryOwner is the registry part of the Runtime (R18 S7): this node's
+// owned registry records and sessions, the prune preview stage and the
+// maintenance worker. Its zero value is ready.
+type registryOwner struct {
+	mu       sync.Mutex
+	failed   atomic.Bool
+	boot     [32]byte
+	records  map[string]registryOwnerRecord
+	sessions map[string]*registrySession
+
+	// pruneMu serializes prune preview staging with the owner worker.
+	pruneMu     sync.Mutex
+	pruneLoaded map[string]registryPrunePreviewRecord
+
+	// maintenanceBusy and maintenanceCursor are guarded by Runtime.mu.
+	maintenanceBusy   bool
+	maintenanceCursor int
 }

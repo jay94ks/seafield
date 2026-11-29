@@ -52,8 +52,7 @@ func (m *sourceCacheLock) TryLock() bool {
 }
 
 type sourceCacheUsage struct {
-	source, compiled, preparation                                          uint64
-	sourceEntries, compiledEntries, collections, diagnostics, preparations uint64
+	source, sourceEntries uint64
 }
 
 func cacheUsageAdd(total *uint64, n uint64) error {
@@ -85,11 +84,8 @@ func (m *SourceStore) cacheUsage(tenant string) (sourceCacheUsage, error) {
 			total *uint64
 			n     uint64
 		}{
-			{&out.source, store.bytes[tenant]}, {&out.compiled, store.compiledBytes[tenant]},
-			{&out.preparation, store.preparationBytes},
-			{&out.sourceEntries, uint64(len(store.entries)) + uint64(len(store.modules))},
-			{&out.compiledEntries, uint64(len(store.compiled))}, {&out.collections, uint64(len(store.collections))},
-			{&out.diagnostics, uint64(store.compiledDiagnostics)}, {&out.preparations, uint64(len(store.preparations))},
+			{&out.source, store.bytes[tenant]},
+			{&out.sourceEntries, uint64(len(store.entries))},
 		} {
 			if err := cacheUsageAdd(item.total, item.n); err != nil {
 				return sourceCacheUsage{}, err

@@ -21,7 +21,7 @@ Context.Platforms는 출력 대상이므로 정책에서 허용하면 출력과 
 Target과 내부 Result는 기존 [이미지 해결](../registry-images.md)의 source/신뢰·공개 manifest
 metadata 형식을 사용한다. 저장소 접근 성공이나 digest 해결은 실제 layer pull/BuildKit 성공이 아니다.
 
-work는 원 builder key·수락 job/Spec·현재 사용자 권한·기한/정책을 확인한다. At은 서버의
+work는 원 builder key·수락 job/Spec·현재 사용자 권한·기한/정책을 확인한다. At은 노드의
 현재 시각으로 대체한다. queued에서는 원 보존 Dockerfile의 sources를 해결하고,
 begin 후에는 원 Inputs에 고정한 Source/digest만
 재조회한다. owner 요청의 authenticated sender는 Builder와 같아야 하며 실제 registry/source
@@ -127,7 +127,7 @@ Image는 Inputs에 있는 canonical digest이며 Image 오름차순·중복 없�
 여러 stage/platform에서 사용해도 한 번만 기록한다. External과 Managed는 배타적이며
 외부 항목의 ReadSet은 원 reader/provider 선택을 고정한다. managed 항목의 Definition은
 원 registry spec digest다. 익명 source에는 보존할 reader가 없어 항목을 만들지 않는다.
-서버는 현재 동일 source 선택으로 목록 전체를 다시 계산하여 누락·추가·다른 세대를 거부한다.
+노드는 현재 동일 source 선택으로 목록 전체를 다시 계산하여 누락·추가·다른 세대를 거부한다.
 원 begin 서명으로 Inputs와 Sources를 검증하며 각 목록은 같은 job record에 한 번만 보관한다.
 빈 Sources는 생략하므로 기존 서명 JSON을 변경하지 않는다. begin 시 미래 terminal 보고도
 64KiB record에 들어갈 공간을 확인한다.

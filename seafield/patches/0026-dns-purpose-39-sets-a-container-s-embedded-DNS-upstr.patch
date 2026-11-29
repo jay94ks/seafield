@@ -1,0 +1,573 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 17:37:06 +0000
+Subject: [PATCH 26/32] dns: purpose 39 sets a container's embedded DNS
+ upstreams (mode default, servers, none; ip:port; up to 8)
+
+sfcd sends set-upstreams after creating a container and before starting
+it, and again whenever the list changes. The setting is kept in the
+container's config (SeafieldDNS) and applied to the running resolver at
+once; the resolver tries up to 8 servers (was 3) with their own ports. A
+container that was never set (or is set to default) uses the upstreams
+libnetwork derives from HostConfig.Dns or resolv.conf, as upstream does.
+
+diff --git a/daemon/builder/remotecontext/detect.go b/daemon/builder/remotecontext/detect.go
+index d5210d6..afb9b21 100644
+--- a/daemon/builder/remotecontext/detect.go
++++ b/daemon/builder/remotecontext/detect.go
+@@ -4,7 +4,6 @@
+ 	"bufio"
+ 	"context"
+ 	"fmt"
+-	"github.com/moby/moby/v2/daemon/seafield/nogit"
+ 	"io"
+ 	"os"
+ 	"path/filepath"
+@@ -16,6 +15,7 @@
+ 	"github.com/moby/buildkit/frontend/dockerfile/parser"
+ 	"github.com/moby/moby/v2/daemon/builder"
+ 	"github.com/moby/moby/v2/daemon/builder/remotecontext/urlutil"
++	"github.com/moby/moby/v2/daemon/seafield/nogit"
+ 	"github.com/moby/moby/v2/daemon/server/buildbackend"
+ 	"github.com/moby/moby/v2/errdefs"
+ 	"github.com/moby/patternmatcher"
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index 90b16b3..7e85b23 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -38,6 +38,7 @@
+ 	"github.com/moby/moby/v2/daemon/listeners"
+ 	dopts "github.com/moby/moby/v2/daemon/pkg/opts"
+ 	"github.com/moby/moby/v2/daemon/pkg/plugin"
++	"github.com/moby/moby/v2/daemon/seafield/dnsup"
+ 	"github.com/moby/moby/v2/daemon/seafield/eventfeed"
+ 	"github.com/moby/moby/v2/daemon/seafield/execsup"
+ 	"github.com/moby/moby/v2/daemon/seafield/imagesrc"
+@@ -361,6 +362,13 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 		}
+ 		return execsup.Exec{}, false
+ 	}))
++	sfcdClient.Handle(sfcd.DNS, dnsup.Serve(func(ctx context.Context, ref string, s dnsup.Setting) error {
++		d := upDaemon.Load()
++		if d == nil {
++			return errors.New("engine is starting")
++		}
++		return d.SeafieldSetUpstreams(ctx, ref, s)
++	}))
+ 	sfcdClient.OnConnect(func() {
+ 		if d := upDaemon.Load(); d != nil {
+ 			restartBlocked(sessionCtx, d)
+diff --git a/daemon/container/container.go b/daemon/container/container.go
+index 27a0553..38c23ba 100644
+--- a/daemon/container/container.go
++++ b/daemon/container/container.go
+@@ -34,6 +34,7 @@
+ 	"github.com/moby/moby/v2/daemon/logger/loggerutils/cache"
+ 	"github.com/moby/moby/v2/daemon/network"
+ 	"github.com/moby/moby/v2/daemon/pkg/oci"
++	"github.com/moby/moby/v2/daemon/seafield/dnsup"
+ 	"github.com/moby/moby/v2/daemon/volume"
+ 	volumemounts "github.com/moby/moby/v2/daemon/volume/mounts"
+ 	"github.com/moby/moby/v2/errdefs"
+@@ -90,9 +91,12 @@ type Container struct {
+ 	ImageID         image.ID `json:"Image"`
+ 	ImageManifest   *ocispec.Descriptor
+ 	NetworkSettings *network.Settings
+-	LogPath         string
+-	Name            string
+-	Driver          string
++	// SeafieldDNS is the embedded DNS upstream setting sfcd made (purpose
++	// 39); nil when it never did.
++	SeafieldDNS *dnsup.Setting `json:",omitempty"`
++	LogPath     string
++	Name        string
++	Driver      string
+ 
+ 	// Deprecated: use [ImagePlatform.OS] instead.
+ 	// TODO: Remove, see https://github.com/moby/moby/issues/48892
+diff --git a/daemon/container_operations.go b/daemon/container_operations.go
+index d1b378e..300ed31 100644
+--- a/daemon/container_operations.go
++++ b/daemon/container_operations.go
+@@ -57,6 +57,9 @@ func buildSandboxOptions(cfg *config.Config, ctr *container.Container) ([]libnet
+ 	}
+ 	sboxOptions = append(sboxOptions, platformOpts...)
+ 
++	if u := seafieldUpstreams(ctr.SeafieldDNS); u != nil {
++		sboxOptions = append(sboxOptions, libnetwork.OptionSeafieldUpstreams(u))
++	}
+ 	if len(ctr.HostConfig.DNS) > 0 {
+ 		sboxOptions = append(sboxOptions, libnetwork.OptionDNS(ctr.HostConfig.DNS))
+ 	} else if len(cfg.DNS) > 0 {
+diff --git a/daemon/internal/builder-next/builder.go b/daemon/internal/builder-next/builder.go
+index 888b02b..a6e12ea 100644
+--- a/daemon/internal/builder-next/builder.go
++++ b/daemon/internal/builder-next/builder.go
+@@ -3,8 +3,6 @@
+ import (
+ 	"context"
+ 	"fmt"
+-	"github.com/moby/moby/v2/daemon/builder/remotecontext/urlutil"
+-	"github.com/moby/moby/v2/daemon/seafield/nogit"
+ 	"io"
+ 	"maps"
+ 	"net"
+@@ -27,6 +25,7 @@
+ 	"github.com/moby/moby/api/types/container"
+ 	"github.com/moby/moby/api/types/network"
+ 	"github.com/moby/moby/v2/daemon/builder"
++	"github.com/moby/moby/v2/daemon/builder/remotecontext/urlutil"
+ 	"github.com/moby/moby/v2/daemon/config"
+ 	"github.com/moby/moby/v2/daemon/images"
+ 	"github.com/moby/moby/v2/daemon/internal/builder-next/exporter"
+@@ -37,6 +36,7 @@
+ 	"github.com/moby/moby/v2/daemon/internal/timestamp"
+ 	"github.com/moby/moby/v2/daemon/libnetwork"
+ 	"github.com/moby/moby/v2/daemon/pkg/opts"
++	"github.com/moby/moby/v2/daemon/seafield/nogit"
+ 	"github.com/moby/moby/v2/daemon/server/buildbackend"
+ 	"github.com/moby/moby/v2/errdefs"
+ 	"github.com/moby/sys/user"
+diff --git a/daemon/libnetwork/resolver.go b/daemon/libnetwork/resolver.go
+index a1163b9..1b27157 100644
+--- a/daemon/libnetwork/resolver.go
++++ b/daemon/libnetwork/resolver.go
+@@ -55,7 +55,7 @@ type DNSBackend interface {
+ 	ptrIPv4domain = ".in-addr.arpa."
+ 	ptrIPv6domain = ".ip6.arpa."
+ 	respTTL       = 600
+-	maxExtDNS     = 3 // max number of external servers to try
++	maxExtDNS     = 8 // max number of external servers to try (Seafield: 8, sfcd sends up to 8)
+ 	extIOTimeout  = 4 * time.Second
+ 	maxConcurrent = 1024
+ 	logInterval   = 2 * time.Second
+@@ -79,6 +79,7 @@ func (e extDNSEntry) String() string {
+ type Resolver struct {
+ 	backend       DNSBackend
+ 	extDNSList    [maxExtDNS]extDNSEntry // Ext servers to use when there's no entry in ipToExtDNS.
++	extMu         sync.RWMutex           // Seafield: extDNSList changes while the resolver runs (purpose 39)
+ 	ipToExtDNS    addrToExtDNSMap        // DNS query source IP -> ext servers.
+ 	server        *dns.Server
+ 	conn          *net.UDPConn
+@@ -224,7 +225,11 @@ func (r *Resolver) Stop() {
+ // when forwarding queries, unless SetExtServersForSrc has configured servers
+ // for the DNS client making the request.
+ func (r *Resolver) SetExtServers(extDNS []extDNSEntry) {
+-	copy(r.extDNSList[:], r.filterExtServers(extDNS))
++	list := [maxExtDNS]extDNSEntry{}
++	copy(list[:], r.filterExtServers(extDNS))
++	r.extMu.Lock()
++	r.extDNSList = list
++	r.extMu.Unlock()
+ }
+ 
+ // SetForwardingPolicy re-configures the embedded DNS resolver to either enable or disable forwarding DNS queries to
+@@ -585,7 +590,10 @@ func (r *Resolver) extDNS(remoteAddr netip.AddrPort) []extDNSEntry {
+ 	if res, ok := r.ipToExtDNS.get(remoteAddr.Addr()); ok {
+ 		return res[:]
+ 	}
+-	return r.extDNSList[:]
++	r.extMu.RLock()
++	list := r.extDNSList
++	r.extMu.RUnlock()
++	return list[:]
+ }
+ 
+ func (r *Resolver) exchange(ctx context.Context, proto string, extDNS extDNSEntry, query *dns.Msg) *dns.Msg {
+diff --git a/daemon/libnetwork/sandbox.go b/daemon/libnetwork/sandbox.go
+index 986a0ec..76507f9 100644
+--- a/daemon/libnetwork/sandbox.go
++++ b/daemon/libnetwork/sandbox.go
+@@ -45,6 +45,7 @@ type Sandbox struct {
+ 	controller      *Controller
+ 	resolver        *Resolver
+ 	resolverOnce    sync.Once
++	seafieldDNS     *SeafieldUpstreams // Seafield: purpose 39 override, nil = derived upstreams
+ 	dbIndex         uint64
+ 	dbExists        bool
+ 	isStub          bool
+diff --git a/daemon/libnetwork/sandbox_dns_unix.go b/daemon/libnetwork/sandbox_dns_unix.go
+index 19ae3eb..819bdc8 100644
+--- a/daemon/libnetwork/sandbox_dns_unix.go
++++ b/daemon/libnetwork/sandbox_dns_unix.go
+@@ -82,7 +82,7 @@ func (sb *Sandbox) startResolver(restore bool) {
+ 				return
+ 			}
+ 		}
+-		sb.resolver.SetExtServers(sb.extDNS)
++		sb.applySeafieldDNS(sb.resolver)
+ 
+ 		if err = sb.osSbox.InvokeFunc(sb.resolver.SetupFunc(0)); err != nil {
+ 			log.G(context.TODO()).Errorf("Resolver Setup function failed for container %s, %q", sb.ContainerID(), err)
+diff --git a/daemon/libnetwork/sandbox_seafield_dns.go b/daemon/libnetwork/sandbox_seafield_dns.go
+new file mode 100644
+index 0000000..f973dc9
+--- /dev/null
++++ b/daemon/libnetwork/sandbox_seafield_dns.go
+@@ -0,0 +1,53 @@
++package libnetwork
++
++import (
++	"net/netip"
++)
++
++// SeafieldUpstreams overrides the embedded DNS upstreams of one sandbox
++// (purpose 39 EngineDNS, set by sfcd). nil keeps the upstreams libnetwork
++// derives from resolv.conf and HostConfig.Dns. None forwards no outside
++// query (they answer SERVFAIL); otherwise Servers are used in order.
++type SeafieldUpstreams struct {
++	None    bool
++	Servers []netip.AddrPort
++}
++
++// OptionSeafieldUpstreams sets the override a new sandbox starts with.
++func OptionSeafieldUpstreams(u *SeafieldUpstreams) SandboxOption {
++	return func(sb *Sandbox) {
++		sb.seafieldDNS = u
++	}
++}
++
++// SetSeafieldUpstreams changes the override of a running sandbox at once.
++func (sb *Sandbox) SetSeafieldUpstreams(u *SeafieldUpstreams) {
++	sb.mu.Lock()
++	sb.seafieldDNS = u
++	r := sb.resolver
++	sb.mu.Unlock()
++	if r != nil {
++		sb.applySeafieldDNS(r)
++	}
++}
++
++// applySeafieldDNS sets r's upstreams from the override, or from extDNS.
++func (sb *Sandbox) applySeafieldDNS(r *Resolver) {
++	sb.mu.Lock()
++	u, ext := sb.seafieldDNS, sb.extDNS
++	sb.mu.Unlock()
++	switch {
++	case u == nil:
++		// Not set by sfcd (yet): the upstreams from HostConfig.Dns or
++		// resolv.conf, as upstream does.
++		r.SetExtServers(ext)
++	case u.None:
++		r.SetExtServers(nil)
++	default:
++		entries := make([]extDNSEntry, 0, len(u.Servers))
++		for _, s := range u.Servers {
++			entries = append(entries, extDNSEntry{IPStr: s.Addr().String(), port: s.Port()})
++		}
++		r.SetExtServers(entries)
++	}
++}
+diff --git a/daemon/libnetwork/sandbox_seafield_dns_test.go b/daemon/libnetwork/sandbox_seafield_dns_test.go
+new file mode 100644
+index 0000000..391c3c7
+--- /dev/null
++++ b/daemon/libnetwork/sandbox_seafield_dns_test.go
+@@ -0,0 +1,35 @@
++package libnetwork
++
++import (
++	"net/netip"
++	"testing"
++)
++
++func TestSeafieldUpstreams(t *testing.T) {
++	sb := &Sandbox{extDNS: []extDNSEntry{{IPStr: "192.168.1.1"}}}
++	r := NewResolver(resolverIPSandbox, true, sb)
++	sb.resolver = r
++	first := func() extDNSEntry { return r.extDNS(netip.AddrPort{})[0] }
++
++	sb.applySeafieldDNS(r)
++	if e := first(); e.IPStr != "192.168.1.1" {
++		t.Fatal("no override keeps the derived upstreams", e)
++	}
++	var servers []netip.AddrPort
++	for i := 0; i < maxExtDNS; i++ {
++		servers = append(servers, netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)}), 5353))
++	}
++	sb.SetSeafieldUpstreams(&SeafieldUpstreams{Servers: servers})
++	got := r.extDNS(netip.AddrPort{})
++	if got[0].IPStr != "10.0.0.1" || got[0].port != 5353 || got[maxExtDNS-1].IPStr != "10.0.0.8" {
++		t.Fatal("all eight servers in order, with their port", got)
++	}
++	sb.SetSeafieldUpstreams(&SeafieldUpstreams{None: true})
++	if e := first(); e.IPStr != "" {
++		t.Fatal("none clears every upstream", r.extDNS(netip.AddrPort{}))
++	}
++	sb.SetSeafieldUpstreams(nil)
++	if e := first(); e.IPStr != "192.168.1.1" {
++		t.Fatal(e)
++	}
++}
+diff --git a/daemon/seafield/dnsup/dnsup.go b/daemon/seafield/dnsup/dnsup.go
+new file mode 100644
+index 0000000..2404445
+--- /dev/null
++++ b/daemon/seafield/dnsup/dnsup.go
+@@ -0,0 +1,135 @@
++// Package dnsup serves purpose 39 EngineDNS: sfcd sets the embedded DNS
++// upstreams of one container. The setting is kept with the container
++// (config.v2.json) so it holds across engine restarts, and applied to the
++// container's running resolver at once. A container that was never set
++// (or is set to default) uses the upstreams libnetwork derives from
++// HostConfig.Dns or resolv.conf, as upstream does. The cluster's copy of the bodies
++// is internal/enginedns; both decode alike.
++package dnsup
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/netip"
++
++	"github.com/moby/moby/v2/daemon/seafield/sfcd"
++)
++
++// MaxServers matches the resolver's limit (libnetwork maxExtDNS).
++const MaxServers = 8
++
++// Modes.
++const (
++	Default = "default"
++	Servers = "servers"
++	None    = "none"
++)
++
++// Setting is one container's upstreams, kept in its config.
++type Setting struct {
++	Mode    string
++	Servers []string // canonical ip:port
++}
++
++// AddrPorts returns the servers of a "servers" setting.
++func (s Setting) AddrPorts() []netip.AddrPort {
++	out := make([]netip.AddrPort, 0, len(s.Servers))
++	for _, v := range s.Servers {
++		if ap, err := netip.ParseAddrPort(v); err == nil {
++			out = append(out, ap)
++		}
++	}
++	return out
++}
++
++// SetQ is op "set-upstreams".
++type SetQ struct {
++	sfcd.Request
++	Container string
++	Mode      string
++	Servers   []string
++}
++
++// SetA is its answer.
++type SetA struct {
++	sfcd.Reply
++	Mode    string
++	Servers []string
++}
++
++// Validate checks q and returns the setting in canonical form.
++func (q SetQ) Validate() (Setting, error) {
++	if q.Op != "set-upstreams" || q.Container == "" {
++		return Setting{}, errors.New("set-upstreams needs a container")
++	}
++	if q.Servers == nil {
++		return Setting{}, errors.New("servers must be [] rather than null")
++	}
++	switch q.Mode {
++	case Default, None:
++		if len(q.Servers) != 0 {
++			return Setting{}, fmt.Errorf("mode %s takes no servers", q.Mode)
++		}
++		return Setting{Mode: q.Mode, Servers: []string{}}, nil
++	case Servers:
++	default:
++		return Setting{}, fmt.Errorf("mode %q is not default, servers or none", q.Mode)
++	}
++	if len(q.Servers) == 0 || len(q.Servers) > MaxServers {
++		return Setting{}, fmt.Errorf("mode servers takes 1 to %d servers", MaxServers)
++	}
++	out := make([]string, 0, len(q.Servers))
++	for _, s := range q.Servers {
++		ap, err := ParseServer(s)
++		if err != nil {
++			return Setting{}, err
++		}
++		out = append(out, ap.String())
++	}
++	return Setting{Mode: Servers, Servers: out}, nil
++}
++
++// ParseServer reads "ip" or "ip:port" ("[ipv6]:port"), port 53 by default.
++func ParseServer(s string) (netip.AddrPort, error) {
++	if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" {
++		return netip.AddrPortFrom(a.Unmap(), 53), nil
++	}
++	ap, err := netip.ParseAddrPort(s)
++	if err != nil || ap.Addr().Zone() != "" || ap.Port() == 0 {
++		return netip.AddrPort{}, fmt.Errorf("server %q is not ip or ip:port", s)
++	}
++	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
++}
++
++// ErrNotFound is what Set returns for an unknown container.
++var ErrNotFound = errors.New("no such container")
++
++// Set stores s on the container ref names and applies it when it runs.
++type Set func(ctx context.Context, ref string, s Setting) error
++
++// Serve answers purpose 39.
++func Serve(set Set) sfcd.Handler {
++	return func(ctx context.Context, st *sfcd.Stream, req sfcd.Request, body []byte) error {
++		var q SetQ
++		dec := json.NewDecoder(bytes.NewReader(body))
++		dec.DisallowUnknownFields()
++		if dec.Decode(&q) != nil {
++			return st.Answer(&SetA{Reply: sfcd.Reply{OpID: req.OpID, Result: sfcd.NotApplied, Reason: sfcd.Invalid}, Servers: []string{}})
++		}
++		s, err := q.Validate()
++		if err != nil {
++			return st.Answer(&SetA{Reply: sfcd.Reply{OpID: req.OpID, Result: sfcd.NotApplied, Reason: sfcd.Invalid}, Servers: []string{}})
++		}
++		if err := set(ctx, q.Container, s); err != nil {
++			reason := sfcd.Refused
++			if errors.Is(err, ErrNotFound) {
++				reason = sfcd.NotFound
++			}
++			return st.Answer(&SetA{Reply: sfcd.Reply{OpID: req.OpID, Result: sfcd.NotApplied, Reason: reason}, Servers: []string{}})
++		}
++		return st.Answer(&SetA{Reply: sfcd.Reply{OpID: req.OpID, Result: sfcd.Applied}, Mode: s.Mode, Servers: s.Servers})
++	}
++}
+diff --git a/daemon/seafield/dnsup/dnsup_test.go b/daemon/seafield/dnsup/dnsup_test.go
+new file mode 100644
+index 0000000..c051f83
+--- /dev/null
++++ b/daemon/seafield/dnsup/dnsup_test.go
+@@ -0,0 +1,45 @@
++package dnsup
++
++import (
++	"fmt"
++	"testing"
++)
++
++func TestValidate(t *testing.T) {
++	ok := func(mode string, servers []string, want string) {
++		t.Helper()
++		s, err := SetQ{Container: "c", Mode: mode, Servers: servers, Request: req()}.Validate()
++		if err != nil || fmt.Sprint(s) != want {
++			t.Fatal(mode, servers, s, err)
++		}
++	}
++	ok(Servers, []string{"10.254.0.53", "::ffff:1.1.1.1", "[2606:4700:4700::1111]:5353", "9.9.9.9:853"}, "{servers [10.254.0.53:53 1.1.1.1:53 [2606:4700:4700::1111]:5353 9.9.9.9:853]}")
++	ok(None, []string{}, "{none []}")
++	ok(Default, []string{}, "{default []}")
++	for _, bad := range []SetQ{
++		{Container: "c", Mode: Servers, Servers: []string{"dns.example"}},
++		{Container: "c", Mode: Servers, Servers: []string{"1.1.1.1:0"}},
++		{Container: "c", Mode: Servers, Servers: []string{"fe80::1%eth0"}},
++		{Container: "c", Mode: Servers, Servers: []string{}},
++		{Container: "c", Mode: Servers, Servers: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}},
++		{Container: "c", Mode: None, Servers: []string{"1.1.1.1"}},
++		{Container: "c", Mode: Default, Servers: nil},
++		{Container: "c", Mode: "", Servers: []string{}},
++		{Container: "", Mode: None, Servers: []string{}},
++	} {
++		bad.Request = req()
++		if _, err := bad.Validate(); err == nil {
++			t.Fatal(bad)
++		}
++	}
++}
++
++func req() (r struct {
++	Schema uint8
++	Op     string
++	OpID   string
++	BootID string
++}) {
++	r.Op = "set-upstreams"
++	return
++}
+diff --git a/daemon/seafield/sfcd/client.go b/daemon/seafield/sfcd/client.go
+index 72c8c7b..de7bfad 100644
+--- a/daemon/seafield/sfcd/client.go
++++ b/daemon/seafield/sfcd/client.go
+@@ -40,6 +40,8 @@
+ 	Network  wire.Purpose = 36
+ 	Image    wire.Purpose = 37
+ 	Exec     wire.Purpose = 38
++	DNS      wire.Purpose = 39
++	Debug    wire.Purpose = 40
+ 	KindReq  uint8        = 1
+ 	KindResp uint8        = 2
+ 	KindData uint8        = 4
+@@ -68,7 +70,7 @@
+ 
+ // Rules is the engine's frame table; sfcd keeps the same one.
+ var Rules = wire.Rules(func(p wire.Purpose, kind uint8) (wire.Rule, bool) {
+-	if p < Events || p > Exec {
++	if p < Events || p > Debug {
+ 		return wire.Rule{}, false
+ 	}
+ 	switch {
+diff --git a/daemon/seafield_dns.go b/daemon/seafield_dns.go
+new file mode 100644
+index 0000000..ce4f1aa
+--- /dev/null
++++ b/daemon/seafield_dns.go
+@@ -0,0 +1,52 @@
++package daemon
++
++import (
++	"context"
++
++	"github.com/containerd/log"
++	"github.com/moby/moby/v2/daemon/libnetwork"
++	"github.com/moby/moby/v2/daemon/seafield/dnsup"
++)
++
++// seafieldUpstreams turns a container's purpose 39 setting into the
++// sandbox override (nil: the derived upstreams).
++func seafieldUpstreams(s *dnsup.Setting) *libnetwork.SeafieldUpstreams {
++	switch {
++	case s == nil, s.Mode == dnsup.Default:
++		return nil
++	case s.Mode == dnsup.None:
++		return &libnetwork.SeafieldUpstreams{None: true}
++	default:
++		return &libnetwork.SeafieldUpstreams{Servers: s.AddrPorts()}
++	}
++}
++
++// SeafieldSetUpstreams serves purpose 39: keep s with the container and
++// apply it to its running resolver.
++func (daemon *Daemon) SeafieldSetUpstreams(ctx context.Context, ref string, s dnsup.Setting) error {
++	ctr, err := daemon.GetContainer(ref)
++	if err != nil {
++		return dnsup.ErrNotFound
++	}
++	ctr.Lock()
++	ctr.SeafieldDNS = &s
++	sandboxID := ""
++	if ctr.NetworkSettings != nil {
++		sandboxID = ctr.NetworkSettings.SandboxID
++	}
++	err = ctr.CheckpointTo(context.WithoutCancel(ctx), daemon.containersReplica)
++	ctr.Unlock()
++	if err != nil {
++		return err
++	}
++	if sandboxID == "" || daemon.netController == nil {
++		return nil
++	}
++	sb, err := daemon.netController.SandboxByID(sandboxID)
++	if err != nil {
++		return nil // not running: applied when it starts
++	}
++	sb.SetSeafieldUpstreams(seafieldUpstreams(&s))
++	log.G(ctx).WithFields(log.Fields{"container": ctr.ID, "mode": s.Mode, "servers": s.Servers}).Debug("seafield: embedded DNS upstreams set")
++	return nil
++}

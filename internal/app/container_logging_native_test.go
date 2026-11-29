@@ -204,7 +204,7 @@ func verifyManagedContainerLogging(t *testing.T, ctx context.Context, runtime **
 	// The current native/driver is observable over the ordinary User path.
 	q := containerops.Query{Schema: 1, Selection: containerops.Selection{App: "app", Service: "web"}, Kind: "logs", Tail: 200, Stdout: true, Stderr: true, MaxBytes: 16384}
 	observed, err := user.ObserveContainer(ctx, peer, session, "tenant", q)
-	if err != nil || observed.Container == nil || observed.Container.Target.NativeID != next.id || observed.Container.LogDriver != next.driver {
+	if err != nil || observed.ViewIndex == 0 || observed.Container.Target.NativeID != next.id || observed.Container.LogDriver != next.driver {
 		t.Fatal("current user logging observation", err)
 	}
 	t.Logf("actual %s rotation; CDpolicy=%t", wantDriver, cd)

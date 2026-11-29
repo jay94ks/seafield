@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"time"
 
@@ -15,24 +16,13 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// A login's record is written only after its ticket's signature proves this
-// node issued it for that account, so a forged or foreign ticket cannot add
-// rows to someone's history. Unknown usernames never get that far.
-
-// LoginBudget is how many more password or token attempts the answering
-// server (the leader) admits for the caller's username now
-// (credentials.Budget). Each server counts its own attempts.
-type LoginBudget struct {
-	Left, Max int
-}
-
-func (s Service) ownTicket(t *Ticket) bool {
+func (s Service) ownTicket(t *api.Ticket) bool {
 	return t != nil && s.Self != nil && t.Schema == 1 && t.Cluster == s.Policy.Cluster && t.Issuer == s.Self.Public && t.User != "" && ed25519.Verify(ed25519.PublicKey(s.Self.Public[:]), ticketBytes(*t), t.Signature)
 }
 
 // recordLogin notes the outcome of a login whose ticket this node issued.
 // An "unavailable" (or other non-judgment) reply is not an attempt result.
-func (s Service) recordLogin(t *Ticket, hint *loginlog.Client, source string, reply Reply, reason string) {
+func (s Service) recordLogin(t *api.Ticket, hint *loginlog.Client, source string, reply Reply, reason string) {
 	if s.LoginRecorder == nil || !s.ownTicket(t) {
 		return
 	}
@@ -47,7 +37,7 @@ func (s Service) recordLogin(t *Ticket, hint *loginlog.Client, source string, re
 	switch {
 	case reply.Code == "ok" && ok:
 		r.OK, r.Session, r.ExpiresAt, r.AccountRevision = true, session.ID, session.ExpiresAt, session.AccountRevision
-	case reply.Code == "denied":
+	case reply.Code == cluster.ReplyDenied:
 		r.Reason = reason
 	default:
 		return
@@ -55,55 +45,37 @@ func (s Service) recordLogin(t *Ticket, hint *loginlog.Client, source string, re
 	s.LoginRecorder(r)
 }
 
-// LoginRecordsQuery is a page of the caller's own logins. It names no
-// user: it is always the session's own.
-type LoginRecordsQuery struct {
-	After string `json:",omitempty"`
-	Limit int
-}
-
-func (q LoginRecordsQuery) Valid() bool {
-	return loginlog.Query{User: "-", After: q.After, Limit: q.Limit}.Valid()
-}
-
-// LoginRecordsReply is one page and, when the answering server counts
-// attempts for the caller's username, its login budget.
-type LoginRecordsReply struct {
-	Page   loginlog.Page
-	Budget *LoginBudget `json:",omitempty"`
-}
-
 var (
-	LoginRecordsMethod = define(Method[LoginRecordsQuery, LoginRecordsReply]{Name: "login-records"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q LoginRecordsQuery) (LoginRecordsReply, string) {
+	_ = define(api.LoginRecordsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.LoginRecordsQuery) (api.LoginRecordsReply, string) {
 		if s.LoginRecords == nil {
-			return LoginRecordsReply{}, "unavailable"
+			return api.LoginRecordsReply{}, "unavailable"
 		}
 		page, err := s.LoginRecords(ctx, view, session, loginlog.Query{User: session.User, After: q.After, Limit: q.Limit})
 		if err != nil {
 			if errors.Is(err, loginlog.ErrInvalid) {
-				return LoginRecordsReply{}, "denied"
+				return api.LoginRecordsReply{}, "denied"
 			}
-			return LoginRecordsReply{}, "unavailable"
+			return api.LoginRecordsReply{}, "unavailable"
 		}
-		out := LoginRecordsReply{Page: page}
+		out := api.LoginRecordsReply{Page: page}
 		if s.Credentials != nil && s.Self != nil {
 			catalog, err := s.Policy.Catalog(view.State)
 			if u, ok := catalog.User(session.User); err == nil && ok {
 				left, max := s.Credentials.AttemptsLeft(u.Username, time.Now())
-				out.Budget = &LoginBudget{Left: left, Max: max}
+				out.Budget = &api.LoginBudget{Left: left, Max: max}
 			}
 		}
 		return out, "ok"
 	})
-	OwnSessionsMethod = define(Method[NoParams, loginlog.Page]{Name: "own-sessions"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, _ NoParams) (loginlog.Page, string) {
+	_ = define(api.OwnSessionsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (loginlog.Page, string) {
 		return s.ownSessions(ctx, view, session)
 	})
 )
 
 // LoginRecords reads the caller's own recent logins across the cluster,
 // newest first.
-func (c Client) LoginRecords(ctx context.Context, peer sfcp.Peer, session access.Session, after string, limit int) (loginlog.Page, *LoginBudget, error) {
-	r, err := call(ctx, c, peer, session, LoginRecordsMethod, LoginRecordsQuery{After: after, Limit: limit})
+func (c Client) LoginRecords(ctx context.Context, peer sfcp.Peer, session access.Session, after string, limit int) (loginlog.Page, *api.LoginBudget, error) {
+	r, err := call(ctx, c, peer, session, api.LoginRecordsMethod, api.LoginRecordsQuery{After: after, Limit: limit})
 	if err != nil {
 		return loginlog.Page{}, nil, err
 	}
@@ -181,7 +153,7 @@ func (s Service) ownSessions(ctx context.Context, view cluster.View, session acc
 // OwnSessions reads the caller's sessions that may still be open, newest
 // first (from login records; see Service.ownSessions).
 func (c Client) OwnSessions(ctx context.Context, peer sfcp.Peer, session access.Session) (loginlog.Page, error) {
-	p, err := call(ctx, c, peer, session, OwnSessionsMethod, NoParams{})
+	p, err := call(ctx, c, peer, session, api.OwnSessionsMethod, api.NoParams{})
 	if err != nil {
 		return loginlog.Page{}, err
 	}

@@ -38,6 +38,9 @@ func (l BlobLimits) valid() bool {
 type Blobs struct {
 	scope                    Scope
 	metadataLimits           MetadataLimits
+	path                     string
+	shared                   *SharedBlobs
+	sharedSet                map[string]int64 // digest → size of blobs kept in shared
 	mu                       sync.Mutex
 	root                     *os.Root
 	lock                     *storage.Lock
@@ -60,6 +63,7 @@ var (
 const (
 	uploadPrefix = "registry/upload/"
 	blobPrefix   = "registry/blob/"
+	sharedPrefix = "registry/shared/"
 )
 
 type uploadRecord struct {
@@ -85,7 +89,7 @@ func privateFile(info os.FileInfo, directory bool) bool {
 	return ok && st.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0077 == 0 && (directory && info.IsDir() || !directory && info.Mode().IsRegular())
 }
 
-func openBlobs(ctx context.Context, path string, metadata *Metadata, limits BlobLimits) (*Blobs, error) {
+func openBlobs(ctx context.Context, path string, metadata *Metadata, limits BlobLimits, shared *SharedBlobs) (*Blobs, error) {
 	if ctx == nil || ctx.Err() != nil || metadata == nil || !filepath.IsAbs(path) || filepath.Clean(path) != path || !limits.valid() {
 		return nil, ErrStorage
 	}
@@ -97,11 +101,14 @@ func openBlobs(ctx context.Context, path string, metadata *Metadata, limits Blob
 	owner, _ := json.Marshal(metadata.scope)
 	stored, err := metadata.db.GetBounded("registry/blob-root", 4096)
 	fresh := errors.Is(err, storage.ErrMissing)
-	if !fresh && (err != nil || string(stored) != string(owner)) {
+	if !fresh && err != nil {
 		return nil, ErrStorage
 	}
+	if !fresh && string(stored) != string(owner) {
+		return nil, ErrForeignData
+	}
 	if fresh {
-		for _, prefix := range []string{uploadPrefix, blobPrefix} {
+		for _, prefix := range []string{uploadPrefix, blobPrefix, sharedPrefix} {
 			rows, e := metadata.db.SizesBounded(prefix, 1, 4096)
 			if e != nil || len(rows) != 0 {
 				return nil, ErrStorage
@@ -123,7 +130,7 @@ func openBlobs(ctx context.Context, path string, metadata *Metadata, limits Blob
 	if err != nil {
 		return nil, ErrStorage
 	}
-	b := &Blobs{scope: metadata.scope, metadataLimits: metadata.limits, root: root, db: metadata.db, limits: limits, uploads: map[string]uploadRecord{}, blobs: map[string]blobRecord{}}
+	b := &Blobs{scope: metadata.scope, metadataLimits: metadata.limits, path: path, shared: shared, sharedSet: map[string]int64{}, root: root, db: metadata.db, limits: limits, uploads: map[string]uploadRecord{}, blobs: map[string]blobRecord{}}
 	ok := false
 	defer func() {
 		if !ok {
@@ -147,7 +154,7 @@ func openBlobs(ctx context.Context, path string, metadata *Metadata, limits Blob
 		}
 	}
 	if fresh {
-		for _, prefix := range []string{uploadPrefix, blobPrefix} {
+		for _, prefix := range []string{uploadPrefix, blobPrefix, sharedPrefix} {
 			rows, e := b.db.SizesBounded(prefix, 1, 4096)
 			if e != nil || len(rows) != 0 {
 				return nil, ErrStorage
@@ -295,6 +302,18 @@ func (b *Blobs) blob(repo string, h v1.Hash) (blobRecord, string, error) {
 	path, _ := blobPath(v.Digest)
 	return v, path, nil
 }
+
+// openBlob opens a record's bytes: the registry's own file, or the shared
+// store's when the digest was merged there.
+func (b *Blobs) openBlob(ctx context.Context, v blobRecord, path string) (*os.File, error) {
+	if _, shared := b.sharedSet[v.Digest]; shared {
+		if b.shared == nil {
+			return nil, ErrStorage
+		}
+		return b.shared.open(ctx, b.scope, v.Digest, v.Size)
+	}
+	return b.open(path, os.O_RDONLY)
+}
 func (b *Blobs) Stat(ctx context.Context, repo string, h v1.Hash) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -305,7 +324,7 @@ func (b *Blobs) Stat(ctx context.Context, repo string, h v1.Hash) (int64, error)
 	if err != nil {
 		return 0, err
 	}
-	f, err := b.open(path, os.O_RDONLY)
+	f, err := b.openBlob(ctx, v, path)
 	if err != nil {
 		return 0, err
 	}
@@ -369,7 +388,7 @@ func (b *Blobs) GetFrom(ctx context.Context, repo string, h v1.Hash, offset int6
 	if err != nil {
 		return nil, err
 	}
-	f, err := b.open(path, os.O_RDONLY)
+	f, err := b.openBlob(ctx, v, path)
 	if err != nil {
 		return nil, err
 	}

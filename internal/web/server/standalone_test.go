@@ -24,7 +24,7 @@ ttl: 1h
 grace: 10m
 mode: shell
 image: busybox:1.36
-networks: [shop-net]
+networks: {shop-net: {}}
 x-sfc: {node: node-b}
 `
 
@@ -253,7 +253,7 @@ func TestStandaloneUpGroupApproval(t *testing.T) {
 	f, fake := newFakeFixture(t)
 	fakeLogin(t, f, "alice")
 	fake.SetGroupPassword("shop", "shop-db", "open-sesame")
-	def := "name: sec-shell\nlifetime: fixed\nmode: shell\nimage: busybox:1.36\nnetworks: [shop-net]\nx-sfc:\n  node: node-b\n  secrets: {from: [group/shop-db]}\n"
+	def := "name: sec-shell\nlifetime: fixed\nmode: shell\nimage: busybox:1.36\nnetworks: {shop-net: {}}\nx-sfc:\n  node: node-b\n  secrets: {from: [group/shop-db]}\n"
 	op := "b1b2c3d4-0000-4000-8000-000000000031"
 	code, out := f.do("POST", "/api/v1/t/shop/standalone/up", map[string]any{"opId": op, "yaml": def})
 	o, _ := out["op"].(map[string]any)
@@ -272,7 +272,7 @@ func TestStandaloneHostPortConflict(t *testing.T) {
 	f, _ := newFakeFixture(t)
 	fakeLogin(t, f, "alice")
 	def := func(name string) string {
-		return "name: " + name + "\nlifetime: fixed\nimage: busybox:1.36\nnetworks: [shop-net]\nports: [\"18080:80\"]\nx-sfc: {node: node-b}\n"
+		return "name: " + name + "\nlifetime: fixed\nimage: busybox:1.36\nnetworks: {shop-net: {}}\nports: [\"18080:80\"]\nx-sfc: {node: node-b}\n"
 	}
 	if code, out := f.do("POST", "/api/v1/t/shop/standalone/up", map[string]any{"opId": "b1b2c3d4-0000-4000-8000-000000000041", "yaml": def("port-a")}); code != 200 || opState(t, code, out) != "applied" {
 		t.Fatalf("first: %d %v", code, out)

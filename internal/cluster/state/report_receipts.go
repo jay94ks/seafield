@@ -172,3 +172,20 @@ func collectReports(s *State, actor string) bool {
 func (s State) ReportLedgerFull(actor, key string) bool {
 	return s.requestCount(actor) >= LedgerLimit || !s.reportRootAvailable(actor, key)
 }
+
+// ReportLedger names actor's request ledger use for a refused report's log:
+// receipts held, report roots held, and whether key is already one of them.
+// Local diagnostics only.
+func (s State) ReportLedger(actor, key string) (requests, roots int, known bool) {
+	held := map[string]bool{}
+	for k := range s.reportFloors {
+		if k.Actor == actor {
+			held[k.Key] = true
+		}
+	}
+	s.actorReports(actor, func(_ requestKey, r reportReceipt) bool {
+		held[r.Key] = true
+		return true
+	})
+	return s.requestCount(actor), len(held), held[key]
+}

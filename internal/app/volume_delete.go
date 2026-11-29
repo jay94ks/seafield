@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -105,13 +104,6 @@ func (r *Runtime) publishVolumeDeleted(ctx context.Context, work control.VolumeD
 	proof := volumes.NativeRemoved{Schema: 1, Scope: work.Native.Spec.Scope, Owner: work.Native.Owner, Key: volumes.NativeKey(work.Native.Spec), Generation: work.Native.Generation, DeleteRevision: work.Revision, DataRetained: work.Native.Fixed != nil}
 	proof.Signature = ed25519.Sign(r.Identity.Private, volumes.NativeRemovedBytes(proof))
 	report := control.VolumeDeleteReport{Schema: 1, Operation: "delete", Epoch: view.State.ModuleEpoch(), RootRevision: view.State.Object(control.VolumesKey).Revision, At: time.Now().Unix(), Proof: proof, Retained: work.Retained}
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "volume-delete-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return volumes.ErrNativeVolume
-	}
-	return nil
+	_, err = r.report(ctx, "volume-delete-report", report, volumes.ErrNativeVolume)
+	return err
 }

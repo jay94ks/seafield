@@ -33,7 +33,7 @@ func runEngineConfig(args []string, file string, out, diagnostic io.Writer) int 
 		return fail(diagnostic, err, 2)
 	}
 	if *output == "-" {
-		b, err := engineconf.Render(c.Engine)
+		b, err := engineconf.Render(c.Engine, len(c.Containers.Root) > 0)
 		if err != nil {
 			return fail(diagnostic, err, 2)
 		}
@@ -43,7 +43,7 @@ func runEngineConfig(args []string, file string, out, diagnostic io.Writer) int 
 		}
 		return 0
 	}
-	changed, err := engineconf.Write(*output, c.Engine)
+	changed, err := engineconf.Write(*output, c.Engine, len(c.Containers.Root) > 0)
 	if err != nil {
 		return fail(diagnostic, err, 1)
 	}

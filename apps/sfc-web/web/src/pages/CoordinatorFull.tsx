@@ -141,7 +141,7 @@ function DesktopCoordinator() {
         <section className="card coord-main">
           <div className="row between">
             <h2>{cur?.title ?? '새 대화'}</h2>
-            <span className="muted small">{[session.user.username, cur?.tenant && `작업 공간 ${cur.tenant}`, cur?.model].filter(Boolean).join(' · ')}</span>
+            <span className="muted small">{[session.user.username, cur?.tenant && `테넌트 ${cur.tenant}`, cur?.model].filter(Boolean).join(' · ')}</span>
           </div>
           <ChatView id={conv} onConv={(id) => (setConv(id), q.refresh())} variant="full" />
         </section>

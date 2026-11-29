@@ -15,7 +15,7 @@ import { registriesLive } from '../lib/liveTopics';
 
 function useTop(tab: string, wide: string) {
   const { tenant } = useTenantRole();
-  useReadOnlyTop('이미지 관리', tenant ? `${tab} · 작업 공간 ${tenant}` : tab, wide, [tenant, tab]);
+  useReadOnlyTop('이미지 관리', tenant ? `${tab} · 테넌트 ${tenant}` : tab, wide, [tenant, tab]);
   return tenant;
 }
 
@@ -29,7 +29,7 @@ export function MRegistryTab() {
         return (
           <>
             <MSec>내장 저장소 {rows.length}</MSec>
-            {rows.length === 0 && <span className="muted small">이 작업 공간에 내장 저장소가 없습니다.</span>}
+            {rows.length === 0 && <span className="muted small">이 테넌트에 내장 저장소가 없습니다.</span>}
             {rows.map((r) => {
               const st = r.status ? STATUS[r.status] : r.active ? (['사용 중', 'ok'] as const) : (['꺼짐', 'un'] as const);
               return (
@@ -39,7 +39,7 @@ export function MRegistryTab() {
                   badge={[st[1], st[0]]}
                   rows={[
                     ['접속 주소', <span key="e" className="mono">{r.endpoint}</span>],
-                    ['서버', r.node ?? '—'],
+                    ['노드', r.node ?? '—'],
                     ['목표', r.enabled === undefined ? '—' : r.enabled ? '켜짐' : '꺼짐'],
                     ['저장소', `${r.repositories}개`],
                     r.volume && ['데이터 저장소', r.volume],
@@ -76,7 +76,7 @@ export function MExternalTab() {
               lines: [
                 <span key="p" className="mono">{r.repository}</span>,
                 r.auth !== 'none' && r.credential ? `로그인 정보 · 보관함 ${r.credential.id}` : undefined,
-                r.reader ? `읽는 서버 ${r.reader.node}${r.reader.draining ? ' · 연결 해제 중' : ''}` : '읽을 서버 없음',
+                r.reader ? `읽는 노드 ${r.reader.node}${r.reader.draining ? ' · 연결 해제 중' : ''}` : '읽을 노드 없음',
                 last ? `마지막 받기 ${last.code === 'ok' ? '성공' : last.code} · ${last.node} · ${fmtTime(new Date(last.completedAt).toISOString())}` : undefined,
               ],
               meta: `버전 ${r.revision}`,
@@ -105,7 +105,7 @@ export function MBuildsTab() {
             <MTiles
               items={[
                 { label: '빌드 컨텍스트', value: p.items.length, sub: failed ? `마지막 빌드 실패 ${failed}` : '실패 없음', warn: failed > 0 },
-                { label: '빌드 캐시', value: used !== undefined ? fmtBytes(used) : '—', sub: limit ? `정리 목표 ${fmtBytes(limit)} (서버·컨텍스트마다)` : undefined },
+                { label: '빌드 캐시', value: used !== undefined ? fmtBytes(used) : '—', sub: limit ? `정리 목표 ${fmtBytes(limit)} (노드·컨텍스트마다)` : undefined },
               ]}
             />
             {polQ.data && <MDetail title="빌드 설정" rows={[['설정', polQ.data.exists ? policyText(polQ.data, used) : '빌드 설정이 없습니다']]} />}
@@ -155,7 +155,7 @@ export function MTrustTab() {
           )}
           <MSec>신뢰 출처 {v.rules.length}</MSec>
           <MCards
-            empty="신뢰 출처가 없습니다. 이 작업 공간은 어떤 이미지도 받을 수 없습니다."
+            empty="신뢰 출처가 없습니다. 이 테넌트는 어떤 이미지도 받을 수 없습니다."
             items={v.rules.map((r) => ({
               key: `${r.registry}/${r.repository}`,
               title: <span className="mono">{r.registry}</span>,

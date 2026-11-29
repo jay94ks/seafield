@@ -17,7 +17,7 @@ export function portText(p: unknown): string {
   return `${published ? `${hostPart}${published}:` : hostPart ? `${hostPart}:` : ''}${target}${proto ? `/${proto}` : ''}`;
 }
 
-/** 짧은 글 한 줄을 나눈다. 받을 주소·서버 포트가 없으면 ''. 못 읽으면 undefined */
+/** 짧은 글 한 줄을 나눈다. 받을 주소·노드 포트가 없으면 ''. 못 읽으면 undefined */
 export interface PortParts {
   host: string;
   published: string;
@@ -47,8 +47,8 @@ export function parsePort(text: string): PortParts | undefined {
   if (!range.test(target) || (published && !range.test(published)) || (proto !== 'tcp' && proto !== 'udp')) return undefined;
   return { host, published, target, proto };
 }
-/** 미리 보기 '서버에 공개' 칸 글 */
+/** 미리 보기 '노드에 공개' 칸 글 */
 export function publishText(p: PortParts): string {
   const host = p.host ? (p.host.includes(':') ? `[${p.host}]` : p.host) : '';
-  return p.published ? `${host ? `${host}:` : ''}${p.published}` : `${host ? `${host} · ` : ''}서버가 고름`;
+  return p.published ? `${host ? `${host}:` : ''}${p.published}` : `${host ? `${host} · ` : ''}노드가 고름`;
 }

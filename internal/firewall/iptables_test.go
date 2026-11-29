@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -158,6 +159,18 @@ func TestRealNetfilterInOwnNamespace(t *testing.T) {
 		run("nft", "add table inet ops")
 		run("nft", "add chain inet ops in { type filter hook input priority -10; policy accept; }")
 		run("nft", "add rule inet ops in iifname \"eth9\" tcp dport 25 ct state new counter drop")
+	}
+	// Docker's leftovers and a forward drop are reported, not changed.
+	run("iptables", "-P", "FORWARD", "DROP")
+	run("iptables", "-N", "DOCKER-USER")
+	run("iptables", "-A", "FORWARD", "-j", "DOCKER-USER")
+	run("ip6tables", "-A", "FORWARD", "-j", "DROP")
+	blocks, err := Blocks(ctx)
+	if want := []Block{{BlockDocker, "ip", "filter", "DOCKER-USER"}, {BlockForwardPolicy, "ip", "filter", "FORWARD"}, {BlockForwardRule, "ip6", "filter", "FORWARD"}}; err != nil || !reflect.DeepEqual(blocks, want) {
+		t.Fatal(err, blocks)
+	}
+	if got := run("iptables", "-S", "FORWARD"); got != "-P FORWARD DROP\n-A FORWARD -j DOCKER-USER\n" {
+		t.Fatal(got)
 	}
 	op, _, err := Operator(ctx, Real)
 	joined := strings.Join(op, "\n")

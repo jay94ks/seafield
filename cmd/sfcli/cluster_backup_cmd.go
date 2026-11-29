@@ -133,7 +133,7 @@ this computer: the voter seals the master key to a one-time key made for this
 backup, and this command encrypts the whole file.
 
 The request is recorded as a cluster-backup operation (who and when). If the
-server you are connected to is not a voter, it passes the request to the
+node you are connected to is not a voter, it passes the request to the
 leader. Run it from cron or a systemd timer with SFC_NONINTERACTIVE=1,
 SFC_WALLET_PASSWORD_FILE and --backup-key-file.
 

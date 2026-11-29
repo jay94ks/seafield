@@ -138,6 +138,7 @@ var TopicObservationSource = map[string]string{
 	"task":          "tsk",
 	"registry-pull": "rpl",
 	"rxtx":          "rxtx",
+	"dns-upstream":  "dns",
 }
 
 // TopicObservationDisk is T-obs-dsk.

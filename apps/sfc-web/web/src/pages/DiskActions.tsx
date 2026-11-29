@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 상세 › 디스크 탭의 창 (UI-1F, 캔버스 NodeDisksIx, #689 3단계 계약).
-// 포맷·마운트·마운트 풀기·기록 지우기는 이 서버의 sfcd가 실행하고 Raft를 거치지 않는다.
+// 노드 상세 › 디스크 탭의 창 (UI-1F, 캔버스 NodeDisksIx, #689 3단계 계약).
+// 포맷·마운트·마운트 풀기·기록 지우기는 이 노드의 sfcd가 실행하고 Raft를 거치지 않는다.
 // 같은 opId를 다시 보내면 처음 결과를 돌려주므로, 답을 못 받은 요청만 같은 opId로 다시 보낸다.
 // 저장 경로 등록만 기존 POST /nodes/{node}/storage(합의)다.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -17,19 +17,19 @@ import { fmtBytes } from '../lib/format';
 import { BundleDialog, ReplaceDialog, UnbundleDialog } from './DiskBundles';
 import { diskNameError, MOUNT_BASE, mountPathError, rootIdFor, rootsUnder, shortUuid, type DiskDlg } from './NodeDisks';
 
-/** 서버가 거절한 이유 (NodeDiskCodes) */
+/** 클러스터가 거절한 이유 (NodeDiskCodes) */
 export const DISK_CODE: Record<string, string> = {
-  'system-disk': '시스템 디스크입니다. 서버에 직접 접속해 수작업으로 하세요',
+  'system-disk': '시스템 디스크입니다. 노드에 직접 접속해 수작업으로 하세요',
   busy: '마운트돼 있거나 스왑·LVM·RAID·암호화 장치가 쓰고 있습니다',
   'storage-root': '그 위에 저장 경로가 있습니다. 저장 경로 탭에서 먼저 비우고 빼 주세요',
   changed: '화면을 본 뒤 디스크가 바뀌었습니다',
   'not-found': '그 디스크나 파티션이 지금 없습니다',
   'not-ext4': 'ext4만 마운트할 수 있습니다',
   'mount-path': '마운트 위치를 쓸 수 없습니다(다른 마운트 안이거나 비어 있지 않은 디렉터리)',
-  'not-managed': 'Seafield Cluster가 마운트한 것이 아닙니다. 서버에서 직접 푸세요',
+  'not-managed': 'Seafield Cluster가 마운트한 것이 아닙니다. 노드에서 직접 푸세요',
   'in-use': '열린 파일이 있어 풀지 못했습니다',
   'operation-conflict': '같은 작업 ID가 다른 요청에 쓰였습니다. 다시 해 주세요',
-  tool: 'mkfs.ext4가 실패했거나 서버에 없습니다',
+  tool: 'mkfs.ext4가 실패했거나 노드에 없습니다',
   io: '장치를 읽거나 쓰지 못했습니다',
   interrupted: 'sfcd가 작업 중에 멈췄습니다',
 };
@@ -70,7 +70,7 @@ export function useDiskRunner(node: string, disk: string) {
           o = await diskOperation(node, opId);
           onOp(o);
         } catch (e) {
-          // 연결이 끊기거나 서버가 다시 켜지는 중이면 같은 작업 ID로 계속 묻는다
+          // 연결이 끊기거나 노드가 다시 켜지는 중이면 같은 작업 ID로 계속 묻는다
           if (e instanceof ApiError && e.status < 500 && e.status !== 404) throw e;
         }
       }
@@ -142,7 +142,7 @@ export const elapsed = (from?: number) => (from ? `진행 중 · ${Math.max(0, M
 
 function RootCheck({ on, set, disabled, id }: { on: boolean; set: (v: boolean) => void; disabled: boolean; id: string }) {
   return (
-    <Field label="저장 경로" group hint={on ? `ID ${id || '—'} · 모든 작업 공간 · 용량 한도 없음 (등록은 클러스터 합의로 남습니다)` : '나중에 ‘여기에 저장 경로 만들기…’로 만들 수 있습니다'}>
+    <Field label="저장 경로" group hint={on ? `ID ${id || '—'} · 모든 테넌트 · 용량 한도 없음 (등록은 클러스터 합의로 남습니다)` : '나중에 ‘여기에 저장 경로 만들기…’로 만들 수 있습니다'}>
       <label className="check">
         <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} /> 이 자리를 저장 경로로 등록
       </label>
@@ -201,7 +201,7 @@ function FormatDialog({ node, disk, reformat, dev, roots, onClose, onChanged, on
   const [seen] = useState(dev.observedAt);
   const f = useFlow(node, disk.name, onChanged);
   const mountPath = pathTouched ? path : name ? `${MOUNT_BASE}/${name}` : '';
-  const nameErr = name && !f.started ? diskNameError(name) ?? (root && roots.some((r) => r.name === name) ? '이 서버에 같은 저장 경로 ID가 있습니다' : undefined) : undefined;
+  const nameErr = name && !f.started ? diskNameError(name) ?? (root && roots.some((r) => r.name === name) ? '이 노드에 같은 저장 경로 ID가 있습니다' : undefined) : undefined;
   const pathErr = mountPath && f.mnt?.state !== 'done' ? mountPathError(mountPath, dev) : undefined;
   const formatted = f.fmt?.state === 'done';
   const ready = !!name && !nameErr && !!mountPath && !pathErr && typed === disk.name && !f.busy;
@@ -277,7 +277,7 @@ function FormatDialog({ node, disk, reformat, dev, roots, onClose, onChanged, on
           </>
         )}
         <span className="muted">본 시각</span>
-        <span>{new Date(seen * 1000).toLocaleTimeString('en-GB')} · 이 사이 디스크가 바뀌면 서버가 거절합니다</span>
+        <span>{new Date(seen * 1000).toLocaleTimeString('en-GB')} · 이 사이 디스크가 바뀌면 클러스터가 거절합니다</span>
       </div>
       <Field label="이름" error={nameErr} hint="마운트 위치와 저장 경로 이름에 씁니다 (파일시스템 label)">
         <input className="mono" value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="fast1" disabled={f.started} autoComplete="off" />
@@ -285,7 +285,7 @@ function FormatDialog({ node, disk, reformat, dev, roots, onClose, onChanged, on
       <Field label="마운트 위치" error={pathErr} hint={`기본은 ${MOUNT_BASE}/<이름>. 다른 절대 경로도 됩니다(시스템 경로·다른 마운트 안은 안 됨)`}>
         <input className="mono" value={mountPath} onChange={(e) => (setPath(e.target.value.trim()), setPathTouched(true))} placeholder={`${MOUNT_BASE}/fast1`} disabled={f.busy || f.mnt?.state === 'done'} />
       </Field>
-      <div className="note small">GPT 파티션 표를 새로 만들고 파티션 하나를 ext4로 포맷합니다. fstab은 바꾸지 않고, 서버를 켤 때 sfcd가 이 자리에 다시 마운트합니다.</div>
+      <div className="note small">GPT 파티션 표를 새로 만들고 파티션 하나를 ext4로 포맷합니다. fstab은 바꾸지 않고, 노드를 켤 때 sfcd가 이 자리에 다시 마운트합니다.</div>
       <RootCheck on={root} set={setRoot} disabled={f.busy || f.rootState === 'done'} id={name} />
       {!f.started && (
         <Field label="확인을 위해 디스크 이름을 입력하세요" hint={reformat ? '모델·serial이 맞는지 한 번 더 보세요' : undefined}>
@@ -316,7 +316,7 @@ function MountDialog({ node, disk, part, dev, roots, onClose, onChanged, onReloa
   const f = useFlow(node, disk.name, onChanged);
   const id = rootIdFor(path, part.name);
   const pathErr = f.mnt?.state !== 'done' ? mountPathError(path, dev) : undefined;
-  const idErr = root && !f.m.op && roots.some((r) => r.name === id) ? `이 서버에 같은 저장 경로 ID(${id})가 있습니다. 마운트 위치 끝 이름을 바꿔 주세요` : undefined;
+  const idErr = root && !f.m.op && roots.some((r) => r.name === id) ? `이 노드에 같은 저장 경로 ID(${id})가 있습니다. 마운트 위치 끝 이름을 바꿔 주세요` : undefined;
   const done = f.finished({ format: false, root });
   return (
     <Dialog
@@ -356,7 +356,7 @@ function MountDialog({ node, disk, part, dev, roots, onClose, onChanged, onReloa
         <input className="mono" value={path} onChange={(e) => setPath(e.target.value.trim())} disabled={f.busy || f.mnt?.state === 'done'} />
       </Field>
       <RootCheck on={root} set={setRoot} disabled={f.busy || f.rootState === 'done'} id={id} />
-      <div className="note small">ext4만 마운트할 수 있습니다. 데이터는 그대로 둡니다. fstab은 바꾸지 않고, 서버를 켤 때 sfcd가 이 자리에 다시 마운트합니다.</div>
+      <div className="note small">ext4만 마운트할 수 있습니다. 데이터는 그대로 둡니다. fstab은 바꾸지 않고, 노드를 켤 때 sfcd가 이 자리에 다시 마운트합니다.</div>
       {f.started && (
         <Steps
           rows={[
@@ -434,7 +434,7 @@ function BlockedDialog({ dlg, roots, onClose }: { dlg: Extract<DiskDlg, { kind: 
       <>
         엔진 저장 위치 <span className="mono">{m}</span>
       </>,
-      '서버에 직접 접속해 옮기기',
+      '노드에 직접 접속해 옮기기',
     ]),
     ...dlg.fuse.map((b): [ReactNode, ReactNode] => [
       <>
@@ -448,7 +448,7 @@ function BlockedDialog({ dlg, roots, onClose }: { dlg: Extract<DiskDlg, { kind: 
             <>
               운영자가 직접 마운트함 (fstab) <span className="mono">{dlg.path}</span>
             </>,
-            'Seafield Cluster가 마운트한 것만 풀 수 있습니다. 서버에 직접 접속해 푸세요',
+            'Seafield Cluster가 마운트한 것만 풀 수 있습니다. 노드에 직접 접속해 푸세요',
           ] as [ReactNode, ReactNode],
         ]
       : []),
@@ -507,7 +507,7 @@ export function DiskActionDialog({ node, dlg, dev, roots, onClose, onChanged }: 
             <span className="muted">그 위</span>
             <span>저장 경로·엔진 저장 위치 없음</span>
           </div>
-          <div className="note small">풀면 sfcd의 로컬 마운트 기록도 지워 서버를 켤 때 다시 마운트하지 않습니다. 디스크의 데이터는 그대로 남습니다.</div>
+          <div className="note small">풀면 sfcd의 로컬 마운트 기록도 지워 노드를 켤 때 다시 마운트하지 않습니다. 디스크의 데이터는 그대로 남습니다.</div>
         </OneShot>
       );
     case 'forget':

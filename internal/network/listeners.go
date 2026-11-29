@@ -2,6 +2,8 @@
 
 package network
 
+import "github.com/jay94ks/seafield/internal/access"
+
 // Ports retains generation floors after release. The lower-level slice helpers
 // only detect simultaneous bind conflicts; this registry also fences old calls.
 type Ports struct {
@@ -104,7 +106,7 @@ func AdmitMTU(tun int, source, generation, now, maxAge uint64, a, b MTUObservati
 		return ErrPolicy
 	}
 	for _, v := range []MTUObservation{a, b} {
-		if v.Source != source || v.Generation != generation || v.At > now || now-v.At > maxAge {
+		if v.Source != source || v.Generation != generation || !access.FreshMillis(v.At, now, maxAge) {
 			return ErrPolicy
 		}
 		budget, err := PacketBudget(tun, v.PathMTU, v.Overhead)

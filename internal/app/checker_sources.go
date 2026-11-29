@@ -47,11 +47,11 @@ func (b checkerSourceBackend) publicationOwner(ctx context.Context, d checker.So
 	var found *Runtime
 	for _, owner := range b.runtime.physicalOwners() {
 		owner.life.RLock()
-		if owner.closed || owner.ctx.Err() != nil || owner.checkerSources == nil {
+		if owner.closed || owner.ctx.Err() != nil || owner.checkers.sources == nil {
 			owner.life.RUnlock()
 			return nil, sfcp.ErrAdmission
 		}
-		release, err := owner.checkerSources.HoldUpload(ctx, d, id, true)
+		release, err := owner.checkers.sources.HoldUpload(ctx, d, id, true)
 		owner.life.RUnlock()
 		if err != nil {
 			if errors.Is(err, storage.ErrMissing) && !errors.Is(err, checker.ErrSourceStore) {
@@ -92,15 +92,15 @@ func (b checkerSourceBackend) BeginPublication(ctx context.Context, session acce
 	}
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
+	if r.closed || r.ctx.Err() != nil || r.checkers.sources == nil {
 		return nil, sfcp.ErrAdmission
 	}
 	if !recover {
-		if err = r.checkerSources.BeginUpload(ctx, d, id); err != nil {
+		if err = r.checkers.sources.BeginUpload(ctx, d, id); err != nil {
 			return nil, err
 		}
 	}
-	return r.checkerSources.HoldUpload(ctx, d, id, recover)
+	return r.checkers.sources.HoldUpload(ctx, d, id, recover)
 }
 func (b checkerSourceBackend) StagePublication(ctx context.Context, session access.Session, d checker.SourceDescriptor, id [32]byte, data []byte) (checker.SourceFact, error) {
 	policy, err := b.permit(ctx, session, d, false)
@@ -110,13 +110,13 @@ func (b checkerSourceBackend) StagePublication(ctx context.Context, session acce
 	r := b.runtime
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
+	if r.closed || r.ctx.Err() != nil || r.checkers.sources == nil {
 		return checker.SourceFact{}, sfcp.ErrAdmission
 	}
-	if _, err = r.checkerSources.Stage(ctx, d, data, policy); err != nil {
+	if _, err = r.checkers.sources.Stage(ctx, d, data, policy); err != nil {
 		return checker.SourceFact{}, err
 	}
-	return r.checkerSources.UploadedFact(ctx, d, id, false)
+	return r.checkers.sources.UploadedFact(ctx, d, id, false)
 }
 func (b checkerSourceBackend) RecoverPublication(ctx context.Context, session access.Session, d checker.SourceDescriptor, id [32]byte) (checker.SourceFact, error) {
 	if _, err := b.permit(ctx, session, d, true); err != nil {
@@ -128,36 +128,8 @@ func (b checkerSourceBackend) RecoverPublication(ctx context.Context, session ac
 	}
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
+	if r.closed || r.ctx.Err() != nil || r.checkers.sources == nil {
 		return checker.SourceFact{}, sfcp.ErrAdmission
 	}
-	return r.checkerSources.UploadedFact(ctx, d, id, true)
-}
-func (b checkerSourceBackend) RecoverPublicationModule(ctx context.Context, session access.Session, d checker.SourceDescriptor, id [32]byte, pin checker.ModulePin) (checker.ModuleFact, error) {
-	if _, err := b.permit(ctx, session, d, true); err != nil {
-		return checker.ModuleFact{}, err
-	}
-	r, err := b.publicationOwner(ctx, d, id)
-	if err != nil {
-		return checker.ModuleFact{}, err
-	}
-	r.life.RLock()
-	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
-		return checker.ModuleFact{}, sfcp.ErrAdmission
-	}
-	return r.checkerSources.RecoverModule(ctx, d.Tenant, pin)
-}
-func (b checkerSourceBackend) StagePublicationModule(ctx context.Context, session access.Session, d checker.SourceDescriptor, id [32]byte, a checker.ModuleArchive) (checker.ModuleFact, error) {
-	policy, err := b.permit(ctx, session, d, false)
-	if err != nil {
-		return checker.ModuleFact{}, err
-	}
-	r := b.runtime
-	r.life.RLock()
-	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
-		return checker.ModuleFact{}, sfcp.ErrAdmission
-	}
-	return r.checkerSources.StageModule(ctx, d, a, policy)
+	return r.checkers.sources.UploadedFact(ctx, d, id, true)
 }

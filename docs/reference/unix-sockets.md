@@ -122,7 +122,7 @@ Sfc의 로컬 관리 끝점은 **`unix:///run/sfcdp.sock`**이다. `sfcd`가 생
 | 메시지 교환 순서 | [unix-sockets/14-section.md](unix-sockets/14-section.md) |
 | 사용자 인증·관리 권한·원 결과 | [unix-sockets/15-section.md](unix-sockets/15-section.md) |
 | 예산과 종료 | [unix-sockets/16-section.md](unix-sockets/16-section.md) |
-| 서버 실패 진단 로그 | [unix-sockets/17-section.md](unix-sockets/17-section.md) |
+| 노드 실패 진단 로그 | [unix-sockets/17-section.md](unix-sockets/17-section.md) |
 | 구현 위치 | [unix-sockets/18-section.md](unix-sockets/18-section.md) |
 | 컨테이너 운영 조회 | [unix-sockets/19-section.md](unix-sockets/19-section.md) |
 | 노드 shell purpose19 | [unix-sockets/20-shell-purpose19.md](unix-sockets/20-shell-purpose19.md) |

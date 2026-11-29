@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -58,7 +59,7 @@ func verifyMoveOwnerCommitUnobservedReply(t *testing.T, ctx context.Context, roo
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := userauth.Request{Schema: 1, Method: "submit", Operation: &op}
+	request := userauth.Request{Schema: 1, Method: api.SubmitMethod.Name, Params: operationParams(op)}
 	if _, err = rand.Read(request.Nonce[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func verifyMoveOwnerCommitUnobservedReply(t *testing.T, ctx context.Context, roo
 			t.Fatal("owner result recovery rebound original intent", err)
 		}
 		for _, resultOnly := range []bool{true, false} {
-			var reply userauth.Reply
+			var reply api.OperationReply
 			if resultOnly {
 				reply, err = client.Result(ctx, authority, current, op)
 			} else {

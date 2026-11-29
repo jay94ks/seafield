@@ -56,6 +56,9 @@ type NodeSummaryView struct {
 	Reason       string   `json:",omitempty"`
 	FailedSteps  []string `json:",omitempty"`
 	FailingSince uint64   `json:",omitempty"`
+	// FailureCauses (cluster-admin only) say what the failed steps failed
+	// on: tenant/app/task or server and a short code.
+	FailureCauses []observability.Cause `json:",omitempty"`
 	// WaitingPeers are the servers this one's failed work waits for
 	// because they cannot be reached (Reason PEER_WAIT when that is all).
 	// Server names are not secret: anyone who sees the row sees them.
@@ -66,6 +69,14 @@ type NodeSummaryView struct {
 	// Build says whether image builds can run on this server. Reason is
 	// one of observability.BuildReasons, or UNKNOWN without a fresh report.
 	Build NodeBuildView
+	// Root says, for the tenant asked about, whether this server lets it
+	// run root-mode containers: Allowed by its node.yaml (a fresh report
+	// only) and Granted by a system administrator. Both are needed.
+	Root *NodeRootView `json:",omitempty"`
+}
+
+type NodeRootView struct {
+	Allowed, Granted bool
 }
 
 type NodeBuildView struct {
@@ -326,6 +337,10 @@ func (p Policy) NodeSummary(s state.State, session access.Session, at int64, ten
 	}
 	selected := allowedNodeReports(a, reports)
 	now := uint64(at)*1000 + 999
+	roots, err := p.RootGrants(s)
+	if err != nil {
+		return NodeSummaryPage{}, err
+	}
 	rows := []NodeSummaryView{}
 	for _, entry := range a.members.Entries {
 		id := entry.Peer.ID
@@ -348,6 +363,12 @@ func (p Policy) NodeSummary(s state.State, session access.Session, at int64, ten
 		row.AdmitsWork = work
 		host, known := selected[id]["host"]
 		row.Build = nodeBuild(host, known, now)
+		if tenant != "" {
+			row.Root = &NodeRootView{Granted: roots.Allows(id, tenant)}
+			if known && host.Host != nil && observability.Fresh(host.At, now) {
+				row.Root.Allowed = slices.Contains(host.Host.RootTenants, "*") || slices.Contains(host.Host.RootTenants, tenant)
+			}
+		}
 		if known && host.Host != nil {
 			row.ObservedAt, row.Stale = host.At, !observability.Fresh(host.At, now)
 			healthy := !row.Stale && host.Host.ModuleReady
@@ -363,6 +384,7 @@ func (p Policy) NodeSummary(s state.State, session access.Session, at int64, ten
 						row.WaitingPeers = append([]string(nil), u.Peers...)
 						if a.admin {
 							row.FailedSteps, row.FailingSince = append([]string(nil), u.Steps...), u.Since
+							row.FailureCauses = append([]observability.Cause(nil), u.Causes...)
 						}
 					}
 				}

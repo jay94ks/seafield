@@ -159,8 +159,7 @@ func (p Policy) validateCreations(s state.State, c access.Catalog, v Volumes) er
 		if key != creationKey(j.Spec.Scope) || j.Spec.Validate() != nil || j.Spec.Scope.Cluster != p.Cluster || j.Origin.VerifyOriginal(p.Cluster) != nil || j.Origin.Change.Action != "begin-volume-create" || j.Origin.Change.Expected != 0 || canonical(j.Origin.Change.Payload, &q) != nil || q.QuotaMode != "observe" || createSpec(q, j.Origin, j.Spec.NodeKey) != j.Spec || j.Capacity < 1 || j.Capacity > 256 {
 			return ErrCatalog
 		}
-		_, exists := c.Tenant(j.Spec.Scope.Tenant)
-		if !exists {
+		if _, exists := c.Tenant(j.Spec.Scope.Tenant); !exists && !j.Spec.Scope.ClusterOwned() {
 			return ErrCatalog
 		}
 		if prepared := j.Preparation; prepared != nil {
@@ -272,7 +271,12 @@ func (p Policy) VolumeCreatePermit(s state.State, caller [32]byte, scope volumes
 			return VolumeCreateWork{}, access.ErrDenied
 		}
 		c, err := p.Catalog(s)
-		if err != nil || !p.acceptedIssuer(s, j.Origin.Session.Issuer) || c.AuthorizeAccepted(j.Origin.Session, p.Cluster, j.Origin.At, scope.Tenant, access.ManageVolumes, j.Spec.Node) != nil {
+		action, node := access.ManageVolumes, j.Spec.Node
+		if scope.ClusterOwned() {
+			// The same authority authorizeVolume took for the request.
+			action, node = access.ManageCluster, ""
+		}
+		if err != nil || !p.acceptedIssuer(s, j.Origin.Session.Issuer) || c.AuthorizeAccepted(j.Origin.Session, p.Cluster, j.Origin.At, scope.Tenant, action, node) != nil {
 			return VolumeCreateWork{}, access.ErrDenied
 		}
 		currentCapacity, err := p.createCapacity(s, j.Spec)

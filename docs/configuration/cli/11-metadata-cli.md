@@ -1,8 +1,8 @@
 ## 서명된 metadata 관리 CLI
 
-작업 공간의 한도·망·route 조회는 `sfcli tenant resources`다([sfcli tenant](../../cli/tenant.md)).
+테넌트의 한도·망·route 조회는 `sfcli tenant resources`다([sfcli tenant](../../cli/tenant.md)).
 
-로그인한 `auth: user` profile에서 기존 관리 API를 사용한다. 작업 공간·사용자·망·route는 각 그룹 명령을 쓰고, 아직 옮기지 않은 action만 이 명령으로 보낸다. 실제 명령 목록은 `sfcli manage --help`를 따른다. 앱 배포·Secret 원문 공급·Volume 운영은 아래 각 명령 경로에서 처리한다. manage metadata 수락만으로 그 효과를 완료한 것으로 보지 않는다.
+로그인한 `auth: user` profile에서 기존 관리 API를 사용한다. 테넌트·사용자·망·route는 각 그룹 명령을 쓰고, 아직 옮기지 않은 action만 이 명령으로 보낸다. 실제 명령 목록은 `sfcli manage --help`를 따른다. 앱 배포·Secret 원문 공급·Volume 운영은 아래 각 명령 경로에서 처리한다. manage metadata 수락만으로 그 효과를 완료한 것으로 보지 않는다.
 
 ```sh
 build/sfc --config CLIENT.yaml manage apply --request-id tenant-example --change tenant.json

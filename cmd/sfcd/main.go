@@ -55,7 +55,7 @@ func run(args []string, out, diagnostic io.Writer) int {
 	f.BoolVar(&version, "version", false, "print version")
 	f.BoolVar(&check, "check-config", false, "validate without opening node runtime resources")
 	f.Usage = func() {
-		fmt.Fprintln(diagnostic, "sfcd --config NODE.yaml run|check|engine-config [--output FILE|-]|init [options]|join [options]|recover [options]|restore [options]|set-listen|upgrade-dry-run [--scratch DIR]|identity create|show DIR|diskfs serve SPEC|diskfs check CHUNK|adopt --plan FILE (offline source preparation)")
+		fmt.Fprintln(diagnostic, "sfcd --config NODE.yaml run|check|engine-config [--output FILE|-]|engine-stop [--timeout 30s]|init [options]|join [options]|recover [options]|restore [options]|set-listen|upgrade-dry-run [--scratch DIR]|identity create|show DIR|diskfs serve SPEC|diskfs check CHUNK|adopt --plan FILE (offline source preparation)")
 		f.PrintDefaults()
 	}
 	if err := f.Parse(args); err != nil {
@@ -149,6 +149,12 @@ func run(args []string, out, diagnostic io.Writer) int {
 		}
 		return runUpgradeDryRun(args[1:], file.value, out, diagnostic)
 	}
+	if len(args) > 0 && args[0] == "engine-stop" {
+		if check {
+			return fail(diagnostic, errors.New("engine-stop cannot be combined with check-config"), 2)
+		}
+		return runEngineStop(args[1:], file.value, engineAPI, out, diagnostic)
+	}
 	if len(args) > 0 && args[0] == "engine-config" {
 		if check {
 			return fail(diagnostic, errors.New("engine-config cannot be combined with check-config"), 2)
@@ -185,12 +191,18 @@ func run(args []string, out, diagnostic io.Writer) int {
 		fmt.Fprintln(out, "valid node configuration, version=1")
 		return 0
 	}
+	logs := openLog(c, diagnostic)
+	defer func() { closeLog(logs, c) }()
 	runtime, err := app.Open(c)
 	if err != nil {
 		return fail(diagnostic, err, 1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// SIGHUP (systemctl reload sfcd) applies node.yaml diagnostics only.
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
 
 	// A restored daemon can need its original peers to replay the durable
 	// checkpoint. Recovering is a live state, not an init-command deadline:
@@ -226,6 +238,9 @@ func run(args []string, out, diagnostic io.Writer) int {
 	}
 	for {
 		select {
+		case <-reload:
+			c = reloadDiagnostics(logs, file.value, c)
+			continue
 		case <-runtime.IdentityRestart():
 			if err = runtime.Close(); err != nil {
 				return fail(diagnostic, err, 1)

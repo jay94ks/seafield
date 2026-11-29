@@ -320,6 +320,10 @@ func (r *Runtime) vpsWatchRound(ctx context.Context, w *vpsWatch, now time.Time)
 	if err != nil {
 		return err
 	}
+	vpsAccounts, err := r.controlPolicy.VPSAccounts(v.State)
+	if err != nil {
+		return err
+	}
 	members, err := r.controlPolicy.Members(v.State)
 	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
 		return err
@@ -336,7 +340,7 @@ func (r *Runtime) vpsWatchRound(ctx context.Context, w *vpsWatch, now time.Time)
 		shown[server.Name] = true
 		on := server.Phase == control.VPSRunning
 		running[server.Name] = on
-		account, ok := catalog.Account(server.Account)
+		account, ok := vpsAccounts.Account(server.Account)
 		if !ok {
 			continue
 		}

@@ -95,7 +95,7 @@ func resourceEntries(rows []control.ResourceEntry) []sfc.ResourceEntry {
 				MaxIngressListeners: l.MaxIngressListeners, MaxIngressRequests: l.MaxIngressRequests,
 				MaxIngressConnections: l.MaxIngressConnections, IngressBufferBytes: l.IngressBufferBytes}})
 		case e.Network != nil && e.Network.System:
-			// sfcd keeps the system network itself; it is no workspace's
+			// sfcd keeps the system network itself; it is no tenant's
 		case e.Network != nil:
 			src := *e.Network
 			name, kind := src.ID, "bridge"

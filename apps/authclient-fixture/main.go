@@ -63,8 +63,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	r, err := c.Query(ctx, input.Voter, s, "whoami", "")
-	if err != nil || r.User == nil || r.User.Username != input.Username {
+	r, err := c.Whoami(ctx, input.Voter, s)
+	if err != nil || r.User.Username != input.Username {
 		return errors.New("user query")
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"User": r.User.ID, "LocalCode": "relayed", "Issuer": s.Issuer, "Voter": input.Voter.ID})

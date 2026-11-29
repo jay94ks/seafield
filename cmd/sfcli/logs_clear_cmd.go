@@ -23,8 +23,8 @@ func appClearLogsCommand(g *globals) *cli.Command {
 		Name:  "clear-logs",
 		Args:  "APP [SERVICE]",
 		Short: "Clear the stored logs of an app or one of its services",
-		Long: `Clears the logs every server keeps for APP (or only SERVICE). The containers keep running.
-Cleared logs cannot be restored. A server that is not reachable keeps its logs; run the command again later for it.`,
+		Long: `Clears the logs every node keeps for APP (or only SERVICE). The containers keep running.
+Cleared logs cannot be restored. A node that is not reachable keeps its logs; run the command again later for it.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&instance, "instance", "", "only this `TASK` of the service")
 		},
@@ -55,8 +55,8 @@ func standaloneClearLogsCommand(g *globals) *cli.Command {
 		Name:  "clear-logs",
 		Args:  "NAME",
 		Short: "Clear a standalone's stored logs",
-		Long: `Clears the logs every server keeps for the standalone. The container keeps running.
-Cleared logs cannot be restored. A server that is not reachable keeps its logs; run the command again later for it.`,
+		Long: `Clears the logs every node keeps for the standalone. The container keeps running.
+Cleared logs cannot be restored. A node that is not reachable keeps its logs; run the command again later for it.`,
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			name, err := standaloneName(args, "clear-logs", 0)
 			if err != nil {
@@ -78,7 +78,7 @@ func clearLogs(c *cli.Context, g *globals, s *session, sel containerops.Selectio
 	if !q.Valid() {
 		return cli.Usagef("not a valid app, service, task or standalone name")
 	}
-	fmt.Fprintf(c.Err, "This clears the stored logs of %s on every server. The containers keep running; cleared logs cannot be restored.\n", what)
+	fmt.Fprintf(c.Err, "This clears the stored logs of %s on every node. The containers keep running; cleared logs cannot be restored.\n", what)
 	if err := g.Prompter(c).Confirm("Go ahead?"); err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func clearLogs(c *cli.Context, g *globals, s *session, sel containerops.Selectio
 		}
 	}
 	if err := cli.Print(c.Out, g.output.Format(), reply, func() cli.Rows {
-		t := cli.Rows{Header: []string{"server", "result", "logs", "removed"}}
+		t := cli.Rows{Header: []string{"node", "result", "logs", "removed"}}
 		for _, n := range reply.Nodes {
 			t.Add(n.Node, n.Code, strconv.Itoa(n.Containers), strconv.Itoa(n.Removed))
 		}
@@ -104,7 +104,7 @@ func clearLogs(c *cli.Context, g *globals, s *session, sel containerops.Selectio
 		return err
 	}
 	if cleared < len(reply.Nodes) {
-		fmt.Fprintf(c.Err, "%d of %d servers cleared; run the same command again for the rest.\n", cleared, len(reply.Nodes))
+		fmt.Fprintf(c.Err, "%d of %d nodes cleared; run the same command again for the rest.\n", cleared, len(reply.Nodes))
 		return cli.ExitError{Code: 1}
 	}
 	return nil

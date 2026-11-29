@@ -80,6 +80,12 @@ func TestSurgeStartsNewBeforeStoppingOriginal(t *testing.T) {
 	if !ok || previous.Generation != stage.Previous.Result.Generation {
 		t.Fatal("surge window closed while both run")
 	}
+	if o, ok := x.e.surgeOriginal(first); !ok || !o.Present || o.Generation != previous.Generation || o.Revision != previous.Revision || o.Value != stage.Previous.Command.Value {
+		t.Fatal("surge original object", o, ok)
+	}
+	if _, ok := x.e.surgeOriginal(second); ok {
+		t.Fatal("surge original outside the wave")
+	}
 	if old, held := x.e.HeldExecutionAt(first, previous.Generation); !held || old.d.Operation != "original" {
 		t.Fatal("original recipe lost during surge")
 	}

@@ -12,7 +12,7 @@ func TestTaskQuerySelectorsCannotContaminateOtherMethods(t *testing.T) {
 		return Request{Schema: 1, Method: "tasks", Params: json.RawMessage(params)}
 	}
 	for _, q := range []Request{tasks(`{"Node":"","Tenant":"","App":""}`), tasks(`{"Node":"node-a","Tenant":"tenant","App":"app","After":"cursor"}`), tasks(`{"Node":"","Tenant":"tenant","App":"","Standalone":"job"}`)} {
-		if !q.validMethodFields() {
+		if !q.validShape() {
 			t.Fatal("valid task selectors rejected", string(q.Params))
 		}
 	}
@@ -22,10 +22,8 @@ func TestTaskQuerySelectorsCannotContaminateOtherMethods(t *testing.T) {
 		tasks(`{"Node":"","Tenant":"","App":"app","Standalone":"job"}`),
 		tasks(`{"Node":"","Tenant":"","App":"","TargetUser":"other"}`),
 		tasks(`{}`),
-		{Schema: 1, Method: "tasks", After: "other", Params: json.RawMessage(`{"Node":"","Tenant":"","App":""}`)},
-		{Method: "tasks", Node: "node-a"},
 	} {
-		if q.validMethodFields() {
+		if q.validShape() {
 			t.Fatal("foreign task selectors accepted", string(q.Params))
 		}
 	}

@@ -17,6 +17,7 @@ import {
   inRange,
   keyOf,
   nameProblem,
+  redirectChanges,
   parseRecordLine,
   planDns,
   putDnsDomain,
@@ -85,6 +86,8 @@ function DesktopDomainDetail() {
   const revertOf = revert && JSON.stringify(staged) === revert.key ? revert.of : undefined;
   // 클러스터 밖 레코드 잠금. 이 화면(도메인 상세)을 떠나면 다시 잠긴다.
   const [unlocked, setUnlocked] = useState(false);
+  // '이 이름을 클러스터로 돌리기'로 담은 A·AAAA(이름|형식). 적용하면 Seafield 레코드가 되어 연결한 노드를 따라간다.
+  const [adopt, setAdopt] = useState<string[]>([]);
   const [search] = useSearchParams();
   const [check, setCheck] = useState<DnsKey | 'pick' | undefined>(search.get('check') ? 'pick' : undefined);
   const nav = useNavigate();
@@ -136,8 +139,8 @@ function DesktopDomainDetail() {
         label="도메인 탭"
         items={[
           { to: `${base}/records`, label: `레코드${z ? ` (${z.items.length})` : ''}` },
-          { to: `${base}/servers`, label: '연결된 서버' },
-          { to: `${base}/assign`, label: `작업 공간 배정${d?.assignments ? ` (${d.assignments.length})` : ''}` },
+          { to: `${base}/servers`, label: '연결된 노드' },
+          { to: `${base}/assign`, label: `테넌트 배정${d?.assignments ? ` (${d.assignments.length})` : ''}` },
           ...(admin ? [{ to: `${base}/snapshots`, label: '되돌리기 지점' }] : []),
           { to: `${base}/history`, label: '바꾼 기록' },
         ]}
@@ -150,7 +153,7 @@ function DesktopDomainDetail() {
             </Empty>
           ) : (
             <Routes>
-              {/* 주소 끝이 '.com' 같은 확장자로 끝나면 정적 서버가 파일로 보고 404를 내므로 탭 이름을 늘 붙인다. */}
+              {/* 주소 끝이 '.com' 같은 확장자로 끝나면 정적 노드가 파일로 보고 404를 내므로 탭 이름을 늘 붙인다. */}
               <Route index element={<Navigate replace to={`${base}/records${search.toString() ? `?${search}` : ''}`} />} />
               <Route
                 path="records"
@@ -167,12 +170,14 @@ function DesktopDomainDetail() {
                     staged={staged}
                     setStaged={setStaged}
                     revertOf={revertOf}
+                    adopt={adopt}
                     unlocked={unlocked}
                     setUnlocked={setUnlocked}
                     onCheck={(k) => setCheck(k)}
                     onApplied={() => {
                       void zq.refresh();
                       void hq.refresh();
+                      setAdopt([]);
                     }}
                   />
                   )
@@ -184,8 +189,22 @@ function DesktopDomainDetail() {
                   <ServersTab
                     domain={dd}
                     admin={admin}
+                    zone={z}
+                    onRedirect={(ch, keys) => {
+                      // 관리자가 확인 창에서 클러스터 밖 레코드를 고치기로 했으므로 잠금도 푼다.
+                      setStaged((s) => {
+                        const n = { ...s };
+                        for (const u of ch.upsert) n[keyOf(u)] = u;
+                        for (const k of ch.delete) n[keyOf(k)] = null;
+                        return n;
+                      });
+                      setAdopt((a) => [...new Set([...a, ...keys])]);
+                      setUnlocked(true);
+                      nav(`${base}/records`);
+                      toast('클러스터로 돌릴 내용을 바꿀 내용에 담았습니다. 검토하고 적용하세요');
+                    }}
                     onStaged={(ch) => {
-                      // 서버는 바꿀 내용을 저장하지 않는다. 받은 changes를 이 화면의 바꿀 내용에 담고, 레코드 탭에서 plan·apply한다.
+                      // 노드는 바꿀 내용을 저장하지 않는다. 받은 changes를 이 화면의 바꿀 내용에 담고, 레코드 탭에서 plan·apply한다.
                       setStaged((s) => {
                         const n = { ...s };
                         for (const u of ch.upsert) n[keyOf(u)] = u;
@@ -236,6 +255,7 @@ function RecordsTab({
   staged,
   setStaged,
   revertOf,
+  adopt,
   unlocked,
   setUnlocked,
   onCheck,
@@ -247,6 +267,7 @@ function RecordsTab({
   staged: Staged;
   setStaged: (s: Staged | ((s: Staged) => Staged)) => void;
   revertOf?: string;
+  adopt: string[];
   unlocked: boolean;
   setUnlocked: (v: boolean) => void;
   onCheck: (k: DnsKey) => void;
@@ -360,7 +381,7 @@ function RecordsTab({
                             <td>
                               <span className="mg">Seafield · {o.app ?? '배정 규칙'}</span>
                             </td>
-                            <td className="muted">{o.tenant ? `작업 공간 ${o.tenant}` : '—'}</td>
+                            <td className="muted">{o.tenant ? `테넌트 ${o.tenant}` : '—'}</td>
                             <td className="muted">
                               {fmtTime(o.at)} · {o.by}
                             </td>
@@ -426,7 +447,7 @@ function RecordsTab({
                               </>
                             )}
                           </td>
-                          <td className="muted">{r.managed?.tenant ? `작업 공간 ${r.managed.tenant}` : tenantOf(r.name) ? `작업 공간 ${tenantOf(r.name)}` : purpose(r)}</td>
+                          <td className="muted">{r.managed?.tenant ? `테넌트 ${r.managed.tenant}` : tenantOf(r.name) ? `테넌트 ${tenantOf(r.name)}` : purpose(r)}</td>
                           <td>
                             {s === null ? (
                               <span className="row" style={{ gap: 6 }}>
@@ -459,7 +480,7 @@ function RecordsTab({
                           <td className="mono el">{setText(a)}</td>
                           <td>{a.ttl || domain.defaultTtl}</td>
                           <td>{tenantOf(a.name) ? <span className="mg">Seafield Cluster</span> : <span className="ext">클러스터 밖</span>}</td>
-                          <td className="muted">{tenantOf(a.name) ? `작업 공간 ${tenantOf(a.name)}` : ''}</td>
+                          <td className="muted">{tenantOf(a.name) ? `테넌트 ${tenantOf(a.name)}` : ''}</td>
                           <td>
                             <span className="row" style={{ gap: 6 }}>
                               <Badge tone="ok">추가</Badge>
@@ -494,6 +515,7 @@ function RecordsTab({
           zone={z}
           staged={staged}
           revertOf={revertOf}
+          adopt={adopt}
           unlocked={unlocked}
           onDiscard={() => setDlg({ kind: 'discard' })}
           onUnlock={admin ? () => setDlg({ kind: 'unlock' }) : undefined}
@@ -508,9 +530,9 @@ function RecordsTab({
         <Card title="이 도메인의 설정" actions={admin && <button type="button" className="btn sm" onClick={() => setDlg({ kind: 'ttl' })}>설정 바꾸기</button>}>
           <KV
             items={[
-              ['연결된 서버', <LinkedServersText key="s" domain={domain.domain} />],
+              ['연결된 노드', <LinkedServersText key="s" domain={domain.domain} />],
               ['기본 TTL', `${domain.defaultTtl}초 · 새로 만드는 레코드에 씀`],
-              ['작업 공간 배정', domain.assignments?.length ? domain.assignments.map((a) => `${a.tenant} (${a.names.length})`).join(', ') : '없음 · 시스템 관리자만'],
+              ['테넌트 배정', domain.assignments?.length ? domain.assignments.map((a) => `${a.tenant} (${a.names.length})`).join(', ') : '없음 · 시스템 관리자만'],
               ['연결한 사람', domain.addedBy ? `${domain.addedBy} · ${fmtTime(domain.addedAt)}` : '—'],
             ]}
           />
@@ -672,10 +694,10 @@ function RecordDialog({ domain, zone, admin, onClose, onAdd }: { domain: DnsDoma
       {exists?.outside ? (
         <div className="note wa">클러스터 밖 레코드입니다. 적용하려면 잠금을 풀어야 합니다.</div>
       ) : (
-        admin && n && !nameBad && !exists && !tenant && <div className="note un">어느 작업 공간에도 배정되지 않은 이름이라 클러스터 밖 레코드로 만듭니다. 적용하려면 잠금을 풀어야 합니다.</div>
+        admin && n && !nameBad && !exists && !tenant && <div className="note un">어느 테넌트에도 배정되지 않은 이름이라 클러스터 밖 레코드로 만듭니다. 적용하려면 잠금을 풀어야 합니다.</div>
       )}
-      <KV items={[['배정 작업 공간', tenant ?? (admin ? '없음 · 시스템 관리자' : '—')]]} />
-      <span className="small muted">어디로 가리키나: 연결된 서버의 공개 주소를 따라가게 하려면 '연결된 서버' 탭에서 서버를 연결하세요. 여기 값은 직접 입력한 고정 값입니다.</span>
+      <KV items={[['배정 테넌트', tenant ?? (admin ? '없음 · 시스템 관리자' : '—')]]} />
+      <span className="small muted">어디로 가리키나: 연결된 노드의 공개 주소를 따라가게 하려면 '연결된 노드' 탭에서 노드를 연결하세요. 여기 값은 직접 입력한 고정 값입니다.</span>
     </Dialog>
   );
 }
@@ -690,6 +712,7 @@ function StagedCard({
   zone,
   staged,
   revertOf,
+  adopt,
   unlocked,
   onDiscard,
   onClear,
@@ -701,6 +724,7 @@ function StagedCard({
   zone?: DnsZoneView;
   staged: Staged;
   revertOf?: string;
+  adopt: string[];
   unlocked: boolean;
   onUnlock?: () => void;
   onDiscard: () => void;
@@ -722,16 +746,19 @@ function StagedCard({
         r.delete.push({ name, type });
       }
     }
+    // 클러스터로 돌리기로 담은 것 중 아직 A·AAAA를 쓰는 묶음만 Seafield 관리로 넘긴다(데몬은 outside와 함께만 받는다).
+    const ad = adopt.filter((k) => staged[k] && (staged[k]!.type === 'A' || staged[k]!.type === 'AAAA'));
+    if (ad.length) r.adopt = ad.map((k) => ({ name: k.split('|')[0], type: k.split('|')[1] }));
     return r;
-  }, [staged]);
-  // Seafield가 만들지 않았고 어느 작업 공간에도 배정되지 않은 이름(데몬이 outside:true를 요구한다)
+  }, [staged, adopt]);
+  // Seafield가 만들지 않았고 어느 테넌트에도 배정되지 않은 이름(데몬이 outside:true를 요구한다)
   const all = (domain.assignments ?? []).flatMap((a) => a.names);
   const outsideKeys = Object.keys(staged).filter((k) => {
     const cur = zone?.items.find((x) => keyOf(x) === k);
     return cur ? cur.outside : !inRange(k.split('|')[0], all);
   });
   const needUnlock = outsideKeys.length > 0 && !unlocked;
-  const outside = outsideKeys.length > 0 ? true : undefined;
+  const outside = outsideKeys.length > 0 || req.adopt ? true : undefined;
   const n = req.upsert.length + req.delete.length;
   const key = JSON.stringify(req) + (zone?.readAt ?? '');
 
@@ -820,6 +847,7 @@ function StagedCard({
             <div className="note ok">✓ {zone?.capabilities.validate ? '공급자 미리 검사 통과 (validate)' : '계획 완료 · 이 공급자는 미리 검사를 하지 않습니다'}</div>
           )}
           {plan?.changes.some((c) => c.outside) && <div className="note wa">클러스터 밖 레코드가 들어 있습니다. 적용해도 Seafield 레코드로 표시하지 않습니다.</div>}
+          {req.adopt && <div className="note">{req.adopt.map((k) => `${k.name} ${k.type}`).join(', ')}{eulReul(req.adopt[req.adopt.length - 1].type)} 클러스터로 돌립니다. 적용하면 Seafield 레코드가 되어 연결한 노드를 따라 바뀝니다.</div>}
           <span className="small muted">{zone?.capabilities.snapshots ? '적용 직전 상태는 공급자 되돌리기 지점으로 남습니다. ' : ''}바꾼 기록에서 하나씩 되돌릴 수도 있습니다.</span>
           <div className="row" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn primary" disabled={needUnlock || !plan || plan.problems.length > 0 || applying?.phase === 'send'} onClick={() => void apply()}>
@@ -974,18 +1002,30 @@ function SettingsDialog({ domain, onClose, onSaved }: { domain: DnsDomain; onClo
       <Field label="기본 TTL (초)" hint="새로 만드는 Seafield 레코드에 씀" error={bad}>
         <input value={ttl} onChange={(e) => setTtl(e.target.value)} />
       </Field>
-      <span className="small muted">배포가 끝나면 앱 외부 접속 호스트의 A·AAAA는 '연결된 서버' 탭의 공개 주소로 만들어집니다.</span>
+      <span className="small muted">배포가 끝나면 앱 인그레스 호스트의 A·AAAA는 '연결된 노드' 탭의 공개 주소로 만들어집니다.</span>
     </Dialog>
   );
 }
 
-// ── 연결된 서버 탭 ──
+// ── 연결된 노드 탭 ──
 
 type DnsChanges = NonNullable<DnsServersView['changes']>;
-function ServersTab({ domain, admin, onStaged }: { domain: DnsDomain; admin: boolean; onStaged: (ch: DnsChanges) => void }) {
+function ServersTab({
+  domain,
+  admin,
+  zone,
+  onStaged,
+  onRedirect,
+}: {
+  domain: DnsDomain;
+  admin: boolean;
+  zone?: DnsZoneView;
+  onStaged: (ch: DnsChanges) => void;
+  onRedirect: (ch: DnsChanges, adopt: string[]) => void;
+}) {
   const toast = useToast();
   const q = usePoll((s) => dnsServers(domain.domain, s), [domain.domain], 0, domainLive(domain.domain));
-  const [dlg, setDlg] = useState<{ kind: 'link'; node?: string } | { kind: 'edit'; x: DnsServerLink } | { kind: 'unlink'; x: DnsServerLink }>();
+  const [dlg, setDlg] = useState<{ kind: 'link'; node?: string } | { kind: 'edit'; x: DnsServerLink } | { kind: 'unlink'; x: DnsServerLink } | { kind: 'redirect' }>();
   const [checking, setChecking] = useState(false);
   const linked = (q.data?.items ?? []).filter((x) => x.linked);
   const check = async () => {
@@ -993,7 +1033,7 @@ function ServersTab({ domain, admin, onStaged }: { domain: DnsDomain; admin: boo
     try {
       const r = await checkDnsServers(domain.domain);
       const bad = r.items.filter((x) => !x.ok);
-      toast(bad.length ? `닿지 않는 서버: ${bad.map((x) => x.node).join(', ')}` : `연결된 서버 ${r.items.length}대 모두 바깥에서 닿습니다.`);
+      toast(bad.length ? `닿지 않는 노드: ${bad.map((x) => x.node).join(', ')}` : `연결된 노드 ${r.items.length}대 모두 바깥에서 닿습니다.`);
       void q.refresh();
     } catch (e) {
       toast(`반영 확인 실패: ${e instanceof ApiError ? e.message : String(e)}`);
@@ -1002,47 +1042,56 @@ function ServersTab({ domain, admin, onStaged }: { domain: DnsDomain; admin: boo
     }
   };
   const cols = { gridTemplateColumns: '0.7fr 0.8fr 1.6fr 1fr 1.2fr 0.9fr 60px' };
-  const NEED_ADMIN = '시스템 관리자만 서버를 연결합니다';
+  const NEED_ADMIN = '시스템 관리자만 노드를 연결합니다';
   return (
     <Card
-      title={q.data ? `연결된 서버 (${linked.length})` : '연결된 서버'}
+      title={q.data ? `연결된 노드 (${linked.length})` : '연결된 노드'}
       actions={
         <span className="row" style={{ gap: 8 }}>
           <button type="button" className="btn" disabled={checking || !linked.length} onClick={() => void check()}>
             반영 확인
           </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!admin || !zone || !linked.some((x) => x.state === 'in-dns' && x.addresses.length)}
+            title={!admin ? '시스템 관리자만 클러스터 밖 레코드를 넘겨받습니다' : !zone ? '레코드를 아직 읽지 못했습니다' : undefined}
+            onClick={() => setDlg({ kind: 'redirect' })}
+          >
+            이름을 클러스터로 돌리기…
+          </button>
           <button type="button" className="btn primary" disabled={!admin || !q.data?.items.some((x) => !x.linked)} title={admin ? undefined : NEED_ADMIN} onClick={() => setDlg({ kind: 'link' })}>
-            ＋ 서버 연결
+            ＋ 노드 연결
           </button>
         </span>
       }
     >
-      <span className="small muted">이 도메인의 Seafield 레코드(A·AAAA)는 아래 서버들의 공개 주소를 가리킵니다. 서버를 연결하거나 빼면 Seafield 레코드 전체의 바꿀 내용이 만들어지고, 검토 후 적용합니다.</span>
+      <span className="small muted">이 도메인의 Seafield 레코드(A·AAAA)는 아래 노드들의 공개 주소를 가리킵니다. 노드를 연결하거나 빼면 Seafield 레코드 전체의 바꿀 내용이 만들어지고, 검토 후 적용합니다.</span>
       {q.error !== undefined && ingressMissing(q.error) ? (
         <Empty kind="scope" title="웹 기능 준비 중">
-          연결된 서버 목록과 연결·빼기는 웹 데몬에 이 기능이 들어오면 켭니다. 그때까지는 레코드 탭에서 A·AAAA를 직접 고칠 수 있습니다.
+          연결된 노드 목록과 연결·빼기는 웹 데몬에 이 기능이 들어오면 켭니다. 그때까지는 레코드 탭에서 A·AAAA를 직접 고칠 수 있습니다.
         </Empty>
       ) : (
-      <Load q={q} rows={3} what="연결된 서버를 읽지 못했습니다">
+      <Load q={q} rows={3} what="연결된 노드를 읽지 못했습니다">
         {(d) => (
           <>
           {admin && !!d.staged && d.changes && (
             <div className="note wa row between">
-              <span>Seafield 레코드 {d.staged}개가 연결된 서버 주소와 다릅니다(서버가 빠졌거나 주소가 바뀜).</span>
+              <span>Seafield 레코드 {d.staged}개가 연결된 노드 주소와 다릅니다(노드가 빠졌거나 주소가 바뀜).</span>
               <button type="button" className="btn sm" onClick={() => onStaged(d.changes!)}>
                 바꿀 내용에 담기
               </button>
             </div>
           )}
-          {d.partial && <span className="small muted">연결한 서버만 보입니다. 서버 주소·격리 상태와 연결·끊기는 시스템 관리자만 봅니다.</span>}
+          {d.partial && <span className="small muted">연결한 노드만 보입니다. 노드 주소·격리 상태와 연결·끊기는 시스템 관리자만 봅니다.</span>}
           <div className="table-wrap">
             <div className="gtbl" style={{ minWidth: 860 }}>
               <div className="gr th" style={cols}>
-                <span>서버</span>
-                <span>외부 접속 수신</span>
+                <span>노드</span>
+                <span>인그레스 수신</span>
                 <span>공개 주소</span>
                 <span>바깥에서 닿는지</span>
-                <span>서버에 문제가 생기면</span>
+                <span>노드에 문제가 생기면</span>
                 <span>상태</span>
                 <span />
               </div>
@@ -1051,8 +1100,8 @@ function ServersTab({ domain, admin, onStaged }: { domain: DnsDomain; admin: boo
                   {x.linked ? <b>{x.node}</b> : <span>{x.node}</span>}
                   <span className="mono">{x.listen.map((p) => `:${p}`).join(', ')}</span>
                   <span>
-                    <span className="mono">{x.addresses.length ? x.addresses.join(' · ') : d.partial ? '서버 주소 (관리자만 봄)' : '—'}</span>
-                    {x.linked && <span className="small muted" style={{ display: 'block' }}>{x.addressSource === 'manual' ? '직접 입력 (NAT 뒤)' : '서버 주소 그대로'}</span>}
+                    <span className="mono">{x.addresses.length ? x.addresses.join(' · ') : d.partial ? '노드 주소 (관리자만 봄)' : '—'}</span>
+                    {x.linked && <span className="small muted" style={{ display: 'block' }}>{x.addressSource === 'manual' ? '직접 입력 (NAT 뒤)' : '노드 주소 그대로'}</span>}
                   </span>
                   <span>{!x.linked ? <span className="muted">—</span> : x.reach ? <Badge tone={x.reach.ok ? 'ok' : 'er'} title={x.reach.error}>{`${x.reach.ok ? '닿음' : '안 닿음'} · ${ago(x.reach.at)}`}</Badge> : <span className="muted">아직 확인 안 함</span>}</span>
                   <span>{!x.linked ? '—' : x.autoRemove ? 'DNS에서 자동으로 빼기' : '알림만'}</span>
@@ -1062,7 +1111,7 @@ function ServersTab({ domain, admin, onStaged }: { domain: DnsDomain; admin: boo
                       <Menu
                         items={[
                           { label: '설정…', onSelect: () => setDlg({ kind: 'edit', x }), disabledReason: admin ? undefined : NEED_ADMIN },
-                          { label: '연결 끊기…', danger: true, onSelect: () => setDlg({ kind: 'unlink', x }), disabledReason: admin ? (linked.length <= 1 ? '마지막 서버는 끊을 수 없습니다' : undefined) : NEED_ADMIN },
+                          { label: '연결 끊기…', danger: true, onSelect: () => setDlg({ kind: 'unlink', x }), disabledReason: admin ? (linked.length <= 1 ? '마지막 노드는 끊을 수 없습니다' : undefined) : NEED_ADMIN },
                         ]}
                       />
                     ) : (
@@ -1079,8 +1128,20 @@ function ServersTab({ domain, admin, onStaged }: { domain: DnsDomain; admin: boo
         )}
       </Load>
       )}
-      <span className="small muted">외부 접속이 켜진 서버만 고를 수 있습니다. '바깥에서 닿는지'는 웹 UI가 공개 해석기 경로로 그 주소의 :443에 접속해 이 클러스터의 외부 접속이 응답하는지 봅니다. 서버가 격리·중지되거나 외부 접속이 5분 넘게 멈추면 레코드에서 그 주소를 빼고(마지막 한 대는 빼지 않음), 돌아오면 다시 넣습니다. 끄면 알림만 합니다.</span>
-      {q.data && dlg && dlg.kind !== 'unlink' && (
+      <span className="small muted">인그레스가 켜진 노드만 고를 수 있습니다. '바깥에서 닿는지'는 웹 UI가 공개 해석기 경로로 그 주소의 :443에 접속해 이 클러스터의 인그레스가 응답하는지 봅니다. 노드가 격리·중지되거나 인그레스가 5분 넘게 멈추면 레코드에서 그 주소를 빼고(마지막 한 대는 빼지 않음), 돌아오면 다시 넣습니다. 끄면 알림만 합니다.</span>
+      {q.data && zone && dlg?.kind === 'redirect' && (
+        <RedirectDialog
+          domain={domain.domain}
+          zone={zone}
+          servers={linked}
+          onClose={() => setDlg(undefined)}
+          onDone={(ch, keys) => {
+            setDlg(undefined);
+            onRedirect(ch, keys);
+          }}
+        />
+      )}
+      {q.data && dlg && dlg.kind !== 'unlink' && dlg.kind !== 'redirect' && (
         <LinkServerDialog
           domain={domain.domain}
           items={q.data.items}
@@ -1095,6 +1156,78 @@ function ServersTab({ domain, admin, onStaged }: { domain: DnsDomain; admin: boo
         <ConfirmUnlink domain={domain.domain} x={dlg.x} revision={q.data.revision} onClose={() => setDlg(undefined)} onDone={(r) => (void q.refresh(), r.changes && onStaged(r.changes))} />
       )}
     </Card>
+  );
+}
+
+/**
+ * 도메인을 산 뒤 공급자에 이미 있던 이름(@, www 등)을 클러스터로 돌린다.
+ * 그 이름의 A·AAAA를 연결한 노드 공개 주소로 바꾸거나 더하고, 함께 있을 수 없는 CNAME은 지운다.
+ * 적용하면 그 A·AAAA는 Seafield 레코드가 되어(adopt) 노드를 연결하거나 뺄 때 따라 바뀐다. MX·TXT 등은 건드리지 않는다.
+ */
+function RedirectDialog({ domain, zone, servers, onClose, onDone }: { domain: string; zone: DnsZoneView; servers: DnsServerLink[]; onClose: () => void; onDone: (ch: DnsChanges, adopt: string[]) => void }) {
+  const names = [...new Set(zone.items.filter((r) => r.type === 'A' || r.type === 'AAAA' || r.type === 'CNAME').map((r) => r.name))];
+  const [name, setName] = useState(names.includes('@') || !names.length ? '@' : names[0]);
+  const [mode, setMode] = useState<'replace' | 'add'>('replace');
+  const addrs = [...new Set(servers.filter((x) => x.state === 'in-dns').flatMap((x) => x.addresses))];
+  const n = name.trim();
+  const bad = nameProblem(n);
+  const build = () => redirectChanges(zone.items, n, mode, addrs);
+  const { ch } = bad ? { ch: undefined } : build();
+  const lines = ch ? [...ch.upsert.map((u) => `${u.type} ${u.records.map((r) => r.content).join(', ')}`), ...ch.delete.map((k) => `${k.type} 지우기`)] : [];
+  return (
+    <Dialog
+      title="이름을 클러스터로 돌리기"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            취소
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!!bad || !ch?.upsert.length}
+            onClick={() => {
+              const r = build();
+              onDone(r.ch, r.keys);
+            }}
+          >
+            바꿀 내용에 담기
+          </button>
+        </>
+      }
+    >
+      <span className="small muted">공급자에 이미 있던 이름의 A·AAAA를 연결한 노드 공개 주소({addrs.join(', ')})로 돌립니다. 적용하면 이 A·AAAA는 Seafield 레코드가 되어 노드를 연결하거나 뺄 때 함께 바뀝니다. MX·TXT 같은 다른 레코드는 그대로 둡니다.</span>
+      <Field label="이름" hint={`@는 ${domain} 자체입니다. 이 도메인에 있는 이름: ${names.join(', ') || '없음'}`} error={n ? bad : undefined}>
+        <input className="input mono" list="redirect-names" value={name} onChange={(e) => setName(e.target.value)} />
+        <datalist id="redirect-names">
+          {names.map((x) => (
+            <option key={x} value={x} />
+          ))}
+        </datalist>
+      </Field>
+      <Field label="지금 있는 주소" group>
+        <Segmented
+          label="지금 있는 주소"
+          value={mode}
+          onChange={setMode}
+          options={[
+            ['replace', '노드 주소로 바꾸기'],
+            ['add', '그대로 두고 노드 주소 더하기'],
+          ]}
+        />
+      </Field>
+      {ch && (
+        <pre className="dnsdiff">
+          {lines.map((l, i) => (
+            <span key={i} className={l.endsWith('지우기') ? 'r' : 'a'}>
+              {`${n} ${l}`}
+            </span>
+          ))}
+        </pre>
+      )}
+      <span className="small muted">담은 뒤 레코드 탭에서 미리 검사 → 확인 → 적용을 거칩니다. 클러스터 밖 레코드라 잠금이 함께 풀립니다.</span>
+    </Dialog>
   );
 }
 
@@ -1127,7 +1260,7 @@ function LinkServerDialog({ domain, items, revision, edit, node, onClose, onDone
   };
   return (
     <Dialog
-      title={edit ? `${edit.node} 연결 설정` : '＋ 서버 연결'}
+      title={edit ? `${edit.node} 연결 설정` : '＋ 노드 연결'}
       onClose={onClose}
       footer={
         <>
@@ -1156,7 +1289,7 @@ function LinkServerDialog({ domain, items, revision, edit, node, onClose, onDone
       }
     >
       {!edit && (
-        <Field label="서버" hint="외부 접속이 켜진 서버 중 아직 연결하지 않은 것">
+        <Field label="노드" hint="인그레스가 켜진 노드 중 아직 연결하지 않은 것">
           <select value={pick} onChange={(e) => (setPick(e.target.value), setReach(undefined))}>
             {free.map((i) => (
               <option key={i.node} value={i.node}>
@@ -1170,7 +1303,7 @@ function LinkServerDialog({ domain, items, revision, edit, node, onClose, onDone
       <Field label="공개 주소">
         <div style={{ display: 'grid', gap: 6 }}>
           <label className="check">
-            <input type="radio" name="addr-src" checked={src === 'node'} onChange={() => setSrc('node')} /> 서버 주소 그대로 <span className="mono small muted">{x?.addressSource === 'node' || !x?.linked ? x?.addresses.join(', ') : ''}</span>
+            <input type="radio" name="addr-src" checked={src === 'node'} onChange={() => setSrc('node')} /> 노드 주소 그대로 <span className="mono small muted">{x?.addressSource === 'node' || !x?.linked ? x?.addresses.join(', ') : ''}</span>
           </label>
           <label className="check">
             <input type="radio" name="addr-src" checked={src === 'manual'} onChange={() => setSrc('manual')} /> 직접 입력 (NAT 뒤)
@@ -1179,7 +1312,7 @@ function LinkServerDialog({ domain, items, revision, edit, node, onClose, onDone
           {bad && <span className="small" style={{ color: 'var(--er)' }}>IPv4·IPv6 주소, 여러 개는 쉼표</span>}
         </div>
       </Field>
-      <Field label="서버에 문제가 생기면">
+      <Field label="노드에 문제가 생기면">
         <select value={auto ? 'auto' : 'notify'} onChange={(e) => setAuto(e.target.value === 'auto')}>
           <option value="auto">DNS에서 자동으로 빼기 (돌아오면 다시 넣음)</option>
           <option value="notify">알림만</option>
@@ -1235,7 +1368,7 @@ function ConfirmUnlink({ domain, x, revision, onClose, onDone }: { domain: strin
   );
 }
 
-// ── 작업 공간 배정 탭 ──
+// ── 테넌트 배정 탭 ──
 
 function AssignTab({ domain, admin, onChanged, onShow }: { domain: DnsDomain; admin: boolean; onChanged: () => void; onShow: () => void }) {
   const [dlg, setDlg] = useState<{ kind: 'edit'; a?: DnsAssignment } | { kind: 'drop'; a: DnsAssignment }>();
@@ -1257,7 +1390,7 @@ function AssignTab({ domain, admin, onChanged, onShow }: { domain: DnsDomain; ad
   };
   return (
     <div className="grid-2">
-      <Card title="작업 공간 배정" actions={admin && <button type="button" className="btn primary sm" onClick={() => setDlg({ kind: 'edit' })}>＋ 배정</button>}>
+      <Card title="테넌트 배정" actions={admin && <button type="button" className="btn primary sm" onClick={() => setDlg({ kind: 'edit' })}>＋ 배정</button>}>
         {error !== undefined && !dlg && <ErrorBand error={error} what="배정을 바꾸지 못했습니다" />}
         {as.length === 0 ? (
           <Empty title="배정이 없습니다">배정이 없으면 시스템 관리자만 이 도메인의 레코드를 다룹니다.</Empty>
@@ -1266,7 +1399,7 @@ function AssignTab({ domain, admin, onChanged, onShow }: { domain: DnsDomain; ad
             <table className="tbl">
               <thead>
                 <tr>
-                  <th>작업 공간</th>
+                  <th>테넌트</th>
                   <th>쓸 수 있는 이름</th>
                   <th>할 수 있는 일</th>
                   {admin && <th />}
@@ -1299,15 +1432,15 @@ function AssignTab({ domain, admin, onChanged, onShow }: { domain: DnsDomain; ad
             </table>
           </div>
         )}
-        <span className="small muted">작업 공간 사용자는 그 작업 공간의 관리자일 때 배정받은 이름 안에서만 레코드를 다룹니다. 배정 밖 레코드는 보이지 않습니다. 웹 UI가 범위를 검사한 뒤 클러스터 공용 토큰으로 대신 보내고, 바꾼 기록에 실제 요청자를 남깁니다.</span>
+        <span className="small muted">테넌트 사용자는 그 테넌트의 관리자일 때 배정받은 이름 안에서만 레코드를 다룹니다. 배정 밖 레코드는 보이지 않습니다. 웹 UI가 범위를 검사한 뒤 클러스터 공용 토큰으로 대신 보내고, 바꾼 기록에 실제 요청자를 남깁니다.</span>
       </Card>
-      <Card title="앱 외부 접속에서 쓰는 모습">
-        <span className="small muted">배포 › 폼·그래프의 외부 접속 호스트 이름 고르기에 배정받은 범위(예: .{domain.domain})가 나오고, 배포 변경점 아래에 웹 UI가 덧붙이는 DNS 변경이 따로 보입니다. 이 연동은 외부 접속 조회와 함께 붙입니다.</span>
+      <Card title="앱 인그레스에서 쓰는 모습">
+        <span className="small muted">배포 › 폼·그래프의 인그레스 호스트 이름 고르기에 배정받은 범위(예: .{domain.domain})가 나오고, 배포 변경점 아래에 웹 UI가 덧붙이는 DNS 변경이 따로 보입니다. 이 연동은 인그레스 조회와 함께 붙입니다.</span>
       </Card>
       {dlg?.kind === 'edit' && <AssignDialog domain={domain} current={dlg.a} busy={busy} error={error} onClose={() => (setDlg(undefined), setError(undefined))} onSave={(a) => void save(dlg.a ? as.map((x) => (x.tenant === dlg.a!.tenant ? a : x)) : [...as, a])} />}
       {dlg?.kind === 'drop' && (
         <ConfirmDialog title={`${dlg.a.tenant} 배정을 해제할까요?`} target={dlg.a.tenant} actionLabel="배정 해제" busy={busy} onClose={() => setDlg(undefined)} onConfirm={() => void save(as.filter((x) => x.tenant !== dlg.a.tenant))}>
-          <p>작업 공간 {dlg.a.tenant}은(는) 이 도메인의 레코드를 더 보거나 바꾸지 못합니다. 이미 있는 레코드는 그대로 남습니다.</p>
+          <p>테넌트 {dlg.a.tenant}은(는) 이 도메인의 레코드를 더 보거나 바꾸지 못합니다. 이미 있는 레코드는 그대로 남습니다.</p>
         </ConfirmDialog>
       )}
     </div>
@@ -1330,7 +1463,7 @@ function AssignDialog({ domain, current, busy, error, onClose, onSave }: { domai
   const taken = new Set(others.map((o) => o.tenant));
   return (
     <Dialog
-      title={current ? `${current.tenant} 배정 편집` : '작업 공간에 이름 배정'}
+      title={current ? `${current.tenant} 배정 편집` : '테넌트에 이름 배정'}
       onClose={onClose}
       footer={
         <>
@@ -1344,7 +1477,7 @@ function AssignDialog({ domain, current, busy, error, onClose, onSave }: { domai
       }
     >
       {error !== undefined && <ErrorBand error={error} what="배정을 저장하지 못했습니다" />}
-      <Field label="작업 공간">
+      <Field label="테넌트">
         <select value={tenant} disabled={!!current} onChange={(e) => setTenant(e.target.value)}>
           <option value="">고르세요</option>
           {(tq.data ?? []).map((t) => (
@@ -1358,7 +1491,7 @@ function AssignDialog({ domain, current, busy, error, onClose, onSave }: { domai
       <Field label="쓸 수 있는 이름 (줄마다 하나)" hint={`예: shop.${domain.domain} · *.shop.${domain.domain}`} error={nameBad}>
         <textarea className="mono" rows={3} value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
-      {overlap.length > 0 ? <div className="note er">다른 작업 공간에 배정된 이름과 겹칩니다: {overlap.join(', ')}</div> : names.length > 0 && <div className="note ok">지금 겹침 없음.</div>}
+      {overlap.length > 0 ? <div className="note er">다른 테넌트에 배정된 이름과 겹칩니다: {overlap.join(', ')}</div> : names.length > 0 && <div className="note ok">지금 겹침 없음.</div>}
     </Dialog>
   );
 }
@@ -1495,7 +1628,7 @@ function HistoryTab({ domain, hq, admin, onRevert }: { domain: DnsDomain; hq: Re
                       <td onClick={(e) => e.stopPropagation()}>
                         <span className="row" style={{ gap: 6 }}>
                           {h.result !== 'failed' && (
-                            <button type="button" className="btn sm" disabled={!canRevert(h)} title={canRevert(h) ? undefined : '그 작업 공간의 관리자만 되돌립니다'} onClick={() => void revert(h)}>
+                            <button type="button" className="btn sm" disabled={!canRevert(h)} title={canRevert(h) ? undefined : '그 테넌트의 관리자만 되돌립니다'} onClick={() => void revert(h)}>
                               되돌리기
                             </button>
                           )}
@@ -1519,7 +1652,7 @@ function HistoryTab({ domain, hq, admin, onRevert }: { domain: DnsDomain; hq: Re
           <KV
             items={[
               ['결과', open.result === 'applied' ? '적용됨' : open.result === 'failed' ? `실패 · ${open.error ?? ''}` : '결과 모름'],
-              ['작업 공간', open.tenant ?? '— (시스템 관리자)'],
+              ['테넌트', open.tenant ?? '— (시스템 관리자)'],
               ['되돌리기 지점', open.snapshot ?? '—'],
               ['작업 ID', <code key="id">{open.id}</code>],
             ]}
@@ -1640,7 +1773,7 @@ function PropagationDrawer({ domain, zone, initial, onClose }: { domain: string;
   );
 }
 
-// 설정 카드의 '연결된 서버' 한 줄: 연결된 서버 이름과 공개 주소를 줄여 보여 준다.
+// 설정 카드의 '연결된 노드' 한 줄: 연결된 노드 이름과 공개 주소를 줄여 보여 준다.
 function LinkedServersText({ domain }: { domain: string }) {
   const sq = usePoll((signal) => dnsServers(domain, signal), [domain], 0, domainLive(domain));
   if (sq.error !== undefined) return <span className="muted">{ingressMissing(sq.error) ? '웹 기능 준비 중' : '읽지 못함'}</span>;

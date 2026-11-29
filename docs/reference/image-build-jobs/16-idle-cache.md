@@ -20,7 +20,7 @@ Definition은 현재 `set-image-build-policy` 원 UserOperation의 OperationByte
 값이다. Signature는 Signature를 nil로 직렬화한 JSON 앞에
 `sfc-imagebuild-cache-automatic-1`과 NUL을 붙인 bytes의 Ed25519 서명이다. Command는
 ImageBuildKey의 ModuleReport·`node/<owner hex>` Actor·RootRevision Expected와 기존
-ReportRequestID를 쓴다. 새 제안은 서버 현재 시각의 최대30초 전까지 받고, 이미 수락한
+ReportRequestID를 쓴다. 새 제안은 노드 현재 시각의 최대30초 전까지 받고, 이미 수락한
 같은 보고의 결과 조회는 원 명령으로 처리한다. 시간 값은 Unix 초, `[32]`는 JSON 정수 배열이다.
 
 Raft 수락은 원 정책의 사용자 서명·accepted 승인과 현재 계정/credential·operation ceiling·

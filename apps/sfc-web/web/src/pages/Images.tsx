@@ -2,7 +2,8 @@
 
 import { useTenantRole } from '../auth/session';
 import { Badge, PageHeader } from '../components/ui';
-import { Routes, Route, useLocation } from 'react-router-dom';
+import { Routes, Route } from 'react-router-dom';
+import { useV1Path } from '../layout/Scope';
 import { ImageCatalog, ImageListActions, ImageListTab, MImageList, useImageCount } from './ImageList';
 import { usePhone } from '../lib/viewport';
 import { useReadOnlyTop } from '../mobile/ReadOnly';
@@ -17,14 +18,14 @@ import { MBuildsTab, MExternalTab, MRegistryTab, MTrustTab } from './MImageTabs'
 
 /** 휴대폰 이미지 목록 머리 (UI-M11 ③) */
 function MImagesTop({ tenant }: { tenant?: string }) {
-  useReadOnlyTop('이미지 관리', tenant ? `작업 공간 ${tenant} 전용` : undefined, '올리기·태그·지우기·빌드는 넓은 화면에서', [tenant]);
+  useReadOnlyTop('이미지 관리', tenant ? `테넌트 ${tenant} 전용` : undefined, '올리기·태그·지우기·빌드는 넓은 화면에서', [tenant]);
   return null;
 }
 
 export function ImagesPage() {
   const { tenant } = useTenantRole();
   const phone = usePhone();
-  const path = useLocation().pathname.replace(/\/$/, '');
+  const path = useV1Path().replace(/\/$/, '');
   const list = path === '/images';
   const upload = path === '/images/upload';
   const external = path === '/images/external';
@@ -38,7 +39,7 @@ export function ImagesPage() {
         actions={
           tenant && !phone ? (
             <>
-              <Badge tone="un">작업 공간 {tenant} 전용</Badge>
+              <Badge tone="un">테넌트 {tenant} 전용</Badge>
               {list && <ImageListActions />}
               {external && <ExternalRegisterButton />}
               {path === '/images/builds' && <BuildNewMenu />}
@@ -68,7 +69,7 @@ export function ImagesPage() {
 }
 
 function ImageTabs() {
-  const path = useLocation().pathname.replace(/\/$/, '');
+  const path = useV1Path().replace(/\/$/, '');
   const n = useImageCount();
   return (
     <Tabs

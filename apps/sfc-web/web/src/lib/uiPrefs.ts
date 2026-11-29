@@ -3,6 +3,7 @@
 // 화면 설정 (내 계정 › 화면 설정, 캔버스 v215): 계정별로 웹 앱 데이터(GET/PUT /prefs)에 저장해 다른 브라우저에서도 같다.
 // /prefs는 계정별 JSON 하나라, 다른 키를 지우지 않게 읽은 값에 덮어 쓴다(revision 없음, 마지막에 쓴 값이 이김).
 import { api } from '../api/client';
+import { applyAccountLang, type LangChoice } from '../i18n';
 
 export interface UiPrefs {
   /** IANA 시간대. 비면 브라우저 시간대 */
@@ -14,11 +15,13 @@ export interface UiPrefs {
   density?: 'normal' | 'compact';
   /** 대시보드 시작하기 카드를 숨김(캔버스 v224 StartSearch) */
   hideStart?: boolean;
+  /** 내 계정의 기본 언어(웹 데몬이 읽는 유일한 키). ''는 정하지 않음 */
+  language?: LangChoice;
 }
 
-export const DEFAULT_PREFS: Required<Omit<UiPrefs, 'timeZone'>> & { timeZone: string } = { timeZone: '', theme: 'system', pollSeconds: 30, density: 'normal', hideStart: false };
+export const DEFAULT_PREFS: Required<Omit<UiPrefs, 'timeZone'>> & { timeZone: string } = { timeZone: '', theme: 'system', pollSeconds: 30, density: 'normal', hideStart: false, language: '' };
 export const POLL_SECONDS = [30, 60, 300, 0];
-export const pollText = (s: number) => (s === 0 ? '멈춤' : s < 60 ? `${s}초` : `${s / 60}분`);
+export const pollText = (s: number) => (s === 0 ? tr('멈춤') : s < 60 ? tr('{s}초', { s }) : tr('{p0}분', { p0: s / 60 }));
 
 let current: UiPrefs = {};
 /** 지금 적용된 시간대(없으면 undefined = 브라우저 시간대) */
@@ -28,43 +31,9 @@ export const prefTimeZone = () => current.timeZone || undefined;
 export const prefHideStart = () => current.hideStart === true;
 export const prefPollMs = () => (current.pollSeconds === undefined ? undefined : current.pollSeconds * 1000);
 
-type Theme = NonNullable<UiPrefs['theme']>;
-// 다음에 열 때 로그인 화면부터 깜박이지 않게 고른 밝기만 이 브라우저에 기억한다(비밀 아님)
-const THEME_KEY = 'sfc.theme';
-let themeMq: MediaQueryList | undefined;
-const followSystem = () => {
-  document.documentElement.dataset.theme = themeMq?.matches ? 'dark' : 'light';
-};
-/** 화면 테마를 적용한다. 'system'이면 운영 체제 설정이 바뀔 때도 따라간다 */
-export function applyTheme(t: Theme | undefined) {
-  try {
-    const want: Theme = t === 'light' || t === 'dark' ? t : 'system';
-    themeMq?.removeEventListener('change', followSystem);
-    themeMq = undefined;
-    if (want === 'system') {
-      themeMq = window.matchMedia?.('(prefers-color-scheme: dark)');
-      themeMq?.addEventListener('change', followSystem);
-      followSystem();
-    } else document.documentElement.dataset.theme = want;
-    try {
-      localStorage.setItem(THEME_KEY, want);
-    } catch {
-      // 저장소를 막은 브라우저
-    }
-  } catch {
-    // 문서 없이 도는 테스트
-  }
-}
-/** 앱을 열 때: 이 브라우저가 기억한 밝기(없으면 시스템 따름) */
-export function applyStoredTheme() {
-  let t: string | null = null;
-  try {
-    t = localStorage.getItem(THEME_KEY);
-  } catch {
-    t = null;
-  }
-  applyTheme(t === 'light' || t === 'dark' ? t : 'system');
-}
+import { applyTheme } from './theme';
+import { tr } from '../i18n';
+export { applyTheme, applyStoredTheme } from './theme';
 
 /** 받은 값을 화면에 적용한다: 시간대·기본 갱신 주기는 다음 그리기부터, 표 줄 간격·밝기는 바로 */
 export function applyPrefs(p: UiPrefs) {
@@ -75,6 +44,7 @@ export function applyPrefs(p: UiPrefs) {
     // 문서 없이 도는 테스트
   }
   applyTheme(p.theme);
+  applyAccountLang(p.language ?? '');
 }
 
 type Stored = { prefs?: Record<string, unknown> | null };
@@ -94,19 +64,21 @@ const pick = (raw: Record<string, unknown>): UiPrefs => ({
   pollSeconds: typeof raw.pollSeconds === 'number' && POLL_SECONDS.includes(raw.pollSeconds) ? raw.pollSeconds : undefined,
   density: raw.density === 'compact' || raw.density === 'normal' ? raw.density : undefined,
   hideStart: typeof raw.hideStart === 'boolean' ? raw.hideStart : undefined,
+  language: raw.language === 'ko' || raw.language === 'en' || raw.language === '' ? raw.language : undefined,
 });
 
 export async function loadPrefs(signal?: AbortSignal): Promise<UiPrefs> {
-  const r = await api.get<Stored>('/prefs', signal);
-  return pick(r.prefs ?? {});
+  const r = await api.get<Stored | null>('/prefs', signal);
+  return pick(r?.prefs ?? {});
 }
 
 /** 다른 키는 그대로 두고 화면 설정만 바꿔 저장한다 */
 export async function savePrefs(p: UiPrefs): Promise<UiPrefs> {
-  const r = await api.get<Stored>('/prefs');
-  const next = { ...(r.prefs ?? {}), ...p };
-  const w = await api.put<Stored>('/prefs', { prefs: next });
-  return pick(w.prefs ?? next);
+  const r = await api.get<Stored | null>('/prefs');
+  const next = { ...(r?.prefs ?? {}), ...p };
+  // 웹 데몬은 PUT /prefs에 204(본문 없음)로 답하니, 답에 값이 없으면 보낸 값을 쓴다
+  const w = await api.put<Stored | null>('/prefs', { prefs: next });
+  return pick(w?.prefs ?? next);
 }
 
 /** 이 브라우저가 아는 시간대 목록(없으면 자주 쓰는 몇 개) */

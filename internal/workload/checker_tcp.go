@@ -6,8 +6,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
-	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -25,7 +25,7 @@ func (m *Manager) ReadProbeTCP(ctx context.Context, lease ReadProbeLease, q cont
 	var stages [4]time.Duration
 	defer func() {
 		if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-			log.Printf("checker TCP read slow: elapsed=%s cumulative_authority_before=%s cumulative_native_before=%s cumulative_socket=%s cumulative_native_after=%s phase=%s", elapsed, stages[0], stages[1], stages[2], stages[3], phase)
+			logsub.Infof(logsub.Engine, "checker TCP read slow: elapsed=%s cumulative_authority_before=%s cumulative_native_before=%s cumulative_socket=%s cumulative_native_after=%s phase=%s", elapsed, stages[0], stages[1], stages[2], stages[3], phase)
 		}
 	}()
 	if ctx == nil || authorize == nil {
@@ -77,7 +77,7 @@ func probeTCP(ctx context.Context, ip netip.Addr, q contract.TCPProbe) (result c
 	var dialTime, writeTime, readTime time.Duration
 	defer func() {
 		if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-			log.Printf("checker TCP socket slow: elapsed=%s dial=%s write=%s read=%s phase=%s failed=%t", elapsed, dialTime, writeTime, readTime, phase, err != nil)
+			logsub.Warnf(logsub.Engine, "checker TCP socket slow: elapsed=%s dial=%s write=%s read=%s phase=%s failed=%t", elapsed, dialTime, writeTime, readTime, phase, err != nil)
 		}
 	}()
 	if ctx == nil || !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.Zone() != "" || q.Port == 0 || q.ReadBytes < 0 || q.ReadBytes > 1<<20 || len(q.Request) > (1<<20)-q.ReadBytes {

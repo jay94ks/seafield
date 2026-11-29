@@ -65,6 +65,12 @@ type DNSResult struct {
 // The native adapter derives the origin allocation from actual interface/TUN
 // provenance; it never accepts this receipt from unauthenticated packet fields.
 func (m DNSManager) Answer(c access.Catalog, n tenancy.Networks, a Authority, h DNSQuery, raw []byte, now Clock, unavailable ...[]DNSAddressReference) (DNSResult, error) {
+	return m.AnswerFor(c, n, a, h, raw, now, nil, unavailable...)
+}
+
+// AnswerFor is Answer with the upstream list chosen per asking app
+// (lookup); nil uses the view's configured list.
+func (m DNSManager) AnswerFor(c access.Catalog, n tenancy.Networks, a Authority, h DNSQuery, raw []byte, now Clock, lookup DNSUpstreamLookup, unavailable ...[]DNSAddressReference) (DNSResult, error) {
 	if len(unavailable) > 1 {
 		return DNSResult{}, ErrProtocol
 	}
@@ -92,7 +98,8 @@ func (m DNSManager) Answer(c access.Catalog, n tenancy.Networks, a Authority, h 
 	q := request.Question[0]
 	response := new(dns.Msg)
 	response.SetReply(request)
-	response.RecursionAvailable = len(p.Config.Upstreams) > 0
+	upstreams := forwardUpstreams(p, lookup, h.origin.Allocation.Endpoint)
+	response.RecursionAvailable = len(upstreams) > 0
 	zone := ""
 	for _, z := range []string{p.Config.ClientZone, p.Config.Zone, p.ReverseZone} {
 		if z != "" && dns.IsSubDomain(z, q.Name) && (zone == "" || len(z) > len(zone)) {
@@ -100,18 +107,18 @@ func (m DNSManager) Answer(c access.Catalog, n tenancy.Networks, a Authority, h 
 		}
 	}
 	if zone == "" {
-		if m.privateName(q.Name) || len(p.Config.Upstreams) == 0 || !request.RecursionDesired {
+		if m.privateName(q.Name) || len(upstreams) == 0 || !request.RecursionDesired {
 			response.Rcode = dns.RcodeRefused
 			return dnsResponse(p, response), nil
 		}
-		if cached, hit := m.cached(h.view, q, request.Id, now); hit {
+		if cached, hit := m.cached(h.view, q, upstreams, request.Id, now); hit {
 			return DNSResult{Response: cached}, nil
 		}
 		wire, e := request.Pack()
 		if e != nil {
 			return DNSResult{}, ErrProtocol
 		}
-		return DNSResult{Forward: &DNSForward{handle: h, question: q, clientID: request.Id, wire: wire, upstreams: slices.Clone(p.Config.Upstreams), maxBytes: p.Config.MaxResponseBytes}}, nil
+		return DNSResult{Forward: &DNSForward{handle: h, question: q, clientID: request.Id, wire: wire, upstreams: upstreams, maxBytes: p.Config.MaxResponseBytes}}, nil
 	}
 	response.Authoritative = true
 	exists := q.Name == zone
@@ -307,7 +314,7 @@ func (e DNSExchange) Request() (*dns.Msg, error) {
 }
 func (m DNSManager) FinishForward(c access.Catalog, n tenancy.Networks, a Authority, e DNSExchange, peer netip.AddrPort, raw []byte, now Clock) (*dns.Msg, error) {
 	v, ok := m.query(e.plan.handle)
-	if !ok || !m.referenceActive(a, v.Projection) || m.addressBlocked(a, e.plan.handle.origin.Allocation) || !queryLive(e.plan.handle, v.Projection, now) || peer != e.peer || !slices.Contains(v.Projection.Config.Upstreams, peer) || !freshDNSProjection(c, n, a, v.Projection) || !originAllowed(a, v.Projection, e.plan.handle.origin.Allocation, now) || m.privateName(e.plan.question.Name) || len(raw) > e.plan.maxBytes {
+	if !ok || !m.referenceActive(a, v.Projection) || m.addressBlocked(a, e.plan.handle.origin.Allocation) || !queryLive(e.plan.handle, v.Projection, now) || peer != e.peer || !slices.Contains(e.plan.upstreams, peer) || !freshDNSProjection(c, n, a, v.Projection) || !originAllowed(a, v.Projection, e.plan.handle.origin.Allocation, now) || m.privateName(e.plan.question.Name) || len(raw) > e.plan.maxBytes {
 		return nil, ErrProtocol
 	}
 	r := new(dns.Msg)

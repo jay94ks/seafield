@@ -9,64 +9,15 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 
-	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
-
-// AppPlanInput describes read-only bytes on this one authenticated stream.
-// It is not an upload ID, a durable candidate, or a deployment operation.
-type AppPlanInput struct {
-	Length int
-	Digest [32]byte
-}
-
-func (m AppPlanInput) valid() bool {
-	return m.validSources(false)
-}
-
-func (m AppPlanInput) validSources(envelope bool) bool {
-	limit := deployment.ArtifactMaxBytes
-	if envelope {
-		limit = appSourceInputMaxBytes
-	}
-	return m.Length > 0 && m.Length <= limit && m.Digest != ([32]byte{})
-}
-
-// StreamAppPlan transfers a complete input and one frozen result. No candidate
-// is published until all ordered frames, the digest, and stream EOF validate.
-func (c Client) StreamAppPlan(ctx context.Context, target sfcp.Peer, session access.Session, tenant string, q control.AppPlanRequest) ([]byte, error) {
-	if c.Verify(session) != nil || q.SourceEnvelope || q.Part != 0 || len(q.Document) == 0 || len(q.Document) > deployment.ArtifactMaxBytes {
-		return nil, sfcp.ErrAdmission
-	}
-	document := q.Document
-	if len(q.CheckerSources) != 0 {
-		if q.PrepareSources || q.Move != nil {
-			return nil, sfcp.ErrAdmission
-		}
-		var err error
-		document, err = encodeAppSourceInput(document, q.CheckerSources, c.Cluster, tenant)
-		if err != nil {
-			return nil, err
-		}
-		defer clear(document)
-		q.CheckerSources, q.SourceEnvelope = nil, true
-	}
-	q.Document = nil
-	body, err := requestBody(Request{Method: "app-plan-stream", Tenant: tenant, AppPlan: &q, AppInput: &AppPlanInput{len(document), sha256.Sum256(document)}})
-	if err != nil {
-		return nil, err
-	}
-	raw, _, err := c.planExchange(ctx, target, document, 1, func(conn *sfcp.Session) (Envelope, error) {
-		return Envelope{Body: body, Session: &session, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(session, conn.PeerChallenge(), body))}, nil
-	})
-	return raw, err
-}
 
 func (c Client) planExchange(ctx context.Context, target sfcp.Peer, document []byte, kind uint8, makeEnvelope func(*sfcp.Session) (Envelope, error)) ([]byte, Reply, error) {
 	if c.Mesh == nil || c.Self == nil || c.Self.Public != [32]byte(c.Mesh.LocalKey()) {
@@ -112,7 +63,7 @@ func (c Client) planExchange(ctx context.Context, target sfcp.Peer, document []b
 	if ready.Code != "continue" {
 		return nil, ready, &Error{Code: ready.Code, Phase: sfcp.Completed}
 	}
-	if ready.AppPlan != nil {
+	if len(ready.Data) != 0 {
 		return nil, ready, sfcp.ErrFrame
 	}
 	if err = writeUserInput(stream, id, digest, document); err != nil {
@@ -133,8 +84,8 @@ func (c Client) planExchange(ctx context.Context, target sfcp.Peer, document []b
 		if reply.Code != "ok" {
 			return nil, reply, &Error{Code: reply.Code, Phase: sfcp.Completed, Cause: appPlanInputCause(reply)}
 		}
-		part := reply.AppPlan
-		if part == nil || part.Part != index || part.Length < 1 || part.Length > deployment.ArtifactMaxBytes || part.Digest == ([32]byte{}) || len(part.Data) != min(deployment.ArtifactPartBytes, part.Length-len(artifact)) {
+		var part control.AppPlanPart
+		if len(reply.Data) == 0 || lenient(reply.Data, &part) != nil || part.Part != index || part.Length < 1 || part.Length > deployment.ArtifactMaxBytes || part.Digest == ([32]byte{}) || len(part.Data) != min(deployment.ArtifactPartBytes, part.Length-len(artifact)) {
 			return nil, reply, sfcp.ErrFrame
 		}
 		if index == 0 {
@@ -176,9 +127,9 @@ func streamEOF(r io.Reader) error {
 
 func readUserInput(conn *sfcp.Session, stream sfcp.Stream, id uint64, header [32]byte, length int, expected [32]byte, limit int) ([]byte, error) {
 	// Each authenticated consumer supplies its own smaller bound: app 4 MiB,
-	// root source 256 KiB, module ZIP 64 MiB. Do not impose the app limit on
+	// script source 256 KiB. Do not impose the app limit on
 	// another consumer or enlarge the app's admission because it shares frames.
-	if length < 1 || length > limit || limit < 1 || limit > max(deployment.ArtifactMaxBytes, checker.MaxModuleBytes) || expected == ([32]byte{}) {
+	if length < 1 || length > limit || limit < 1 || limit > max(deployment.ArtifactMaxBytes, checker.MaxScriptBytes) || expected == ([32]byte{}) {
 		return nil, sfcp.ErrBudget
 	}
 	document := make([]byte, length)
@@ -207,7 +158,7 @@ func (s Service) planStreamView(ctx context.Context, binding userBinding, reques
 		return s, view, Reply{Schema: 1, Code: "unavailable"}
 	}
 	c, err := s.Policy.Catalog(view.State)
-	if err != nil || request.Operation != nil || request.Enrollment != nil {
+	if err != nil {
 		return s, view, Reply{Schema: 1, Code: "denied"}
 	}
 	if !s.nodeRequestAllowed(view.State, c, request, envelope) {
@@ -223,7 +174,8 @@ func (s Service) planStreamView(ctx context.Context, binding userBinding, reques
 }
 
 func (s Service) streamAppPlan(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame, digest [32]byte, envelope Envelope, request Request, binding userBinding) error {
-	if envelope.Session == nil || !request.AppInput.validSources(request.AppPlan.SourceEnvelope) || request.AppPlan.Document != nil || request.AppPlan.Part != 0 || request.AppPlan.SourceEnvelope && (len(request.AppPlan.CheckerSources) != 0 || request.AppPlan.PrepareSources || request.AppPlan.Move != nil) {
+	q, ok := paramsOf(request, api.AppPlanStreamMethod)
+	if envelope.Session == nil || !ok {
 		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
 	}
 	current, _, admission := s.planStreamView(ctx, binding, request, envelope, s.Engine.IsLeader())
@@ -237,10 +189,10 @@ func (s Service) streamAppPlan(ctx context.Context, conn *sfcp.Session, stream s
 		return err
 	}
 	limit := deployment.ArtifactMaxBytes
-	if request.AppPlan.SourceEnvelope {
+	if q.Plan.SourceEnvelope {
 		limit = appSourceInputMaxBytes
 	}
-	document, err := readUserInput(conn, stream, frame.Request, digest, request.AppInput.Length, request.AppInput.Digest, limit)
+	document, err := readUserInput(conn, stream, frame.Request, digest, q.Input.Length, q.Input.Digest, limit)
 	if err != nil {
 		return err
 	}
@@ -257,17 +209,17 @@ func (s Service) streamAppPlan(ctx context.Context, conn *sfcp.Session, stream s
 		if allowed.Code != "ok" {
 			return s.respond(stream, frame, digest, allowed)
 		}
-		if request.AppPlan.SourceEnvelope {
-			decoded, facts, err := decodeAppSourceInput(document, current.Policy.Cluster, request.Tenant)
+		if q.Plan.SourceEnvelope {
+			decoded, facts, err := decodeAppSourceInput(document, current.Policy.Cluster, q.Tenant)
 			if err != nil {
 				return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
 			}
 			defer clear(decoded)
-			request.AppPlan.Document, request.AppPlan.CheckerSources, request.AppPlan.SourceEnvelope = decoded, facts, false
+			q.Plan.Document, q.Plan.CheckerSources, q.Plan.SourceEnvelope = decoded, facts, false
 		} else {
-			request.AppPlan.Document = document
+			q.Plan.Document = document
 		}
-		artifact, err = current.appPlanArtifact(ctx, view, *envelope.Session, request.Tenant, *request.AppPlan)
+		artifact, err = current.appPlanArtifact(ctx, view, *envelope.Session, q.Tenant, q.Plan)
 		reply = Reply{Schema: 1, Code: "ok"}
 	}
 	if err != nil {
@@ -281,8 +233,12 @@ func (s Service) streamAppPlan(ctx context.Context, conn *sfcp.Session, stream s
 	}
 	planDigest := sha256.Sum256(artifact)
 	for index, offset := 0, 0; offset < len(artifact); index, offset = index+1, offset+deployment.ArtifactPartBytes {
-		reply.AppPlan = &control.AppPlanPart{Digest: planDigest, Length: len(artifact), Part: index, Data: artifact[offset:min(len(artifact), offset+deployment.ArtifactPartBytes)]}
-		if err := s.respond(stream, frame, digest, reply); err != nil {
+		part := dataReply("ok", control.AppPlanPart{Digest: planDigest, Length: len(artifact), Part: index, Data: artifact[offset:min(len(artifact), offset+deployment.ArtifactPartBytes)]})
+		part.RelayedBy = reply.RelayedBy
+		if reply.Node != "" {
+			part.Node = reply.Node
+		}
+		if err := s.respond(stream, frame, digest, part); err != nil {
 			return err
 		}
 	}

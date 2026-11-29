@@ -133,12 +133,9 @@ func mergeLocalServices(input Compose, local *LocalServicesDocument, scope AppSc
 	}
 	if declaration := addition.Sfc.Lifecycle; declaration != nil {
 		if merged.Sfc.Lifecycle == nil {
-			merged.Sfc.Lifecycle = &LifecycleDeclaration{Optimizer: declaration.Optimizer}
+			merged.Sfc.Lifecycle = &LifecycleDeclaration{}
 		}
 		l := merged.Sfc.Lifecycle
-		if declaration.Optimizer != nil && !bytes.Equal(goal(declaration.Optimizer), goal(l.Optimizer)) {
-			return Compose{}, inputError("CD_LOCAL_OPTIMIZER_CONFLICT", "lifecycle")
-		}
 		l.Scripts, err = mergeLocalAliases(l.Scripts, declaration.Scripts)
 		if err == nil {
 			l.Templates, err = mergeLocalAliases(l.Templates, declaration.Templates)

@@ -100,19 +100,6 @@ func (p Policy) imageCacheBlueprintAvailable(s state.State, plan deployment.Blue
 		if err = p.imageCacheAvailable(s, step.Node, ref); err != nil {
 			return err
 		}
-		if program := service.LifecycleProgram; program != nil {
-			compiled := false
-			for _, script := range program.Scripts {
-				compiled = compiled || script.Compile
-			}
-			if compiled {
-				for _, node := range program.Policy.Build.Nodes {
-					if err := p.imageCacheAvailable(s, node, program.Policy.Build.Image); err != nil {
-						return err
-					}
-				}
-			}
-		}
 	}
 	return nil
 }

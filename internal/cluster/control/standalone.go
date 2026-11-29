@@ -100,7 +100,7 @@ func validStandaloneMetadata(m *StandaloneMetadata, scope deployment.AppScope) b
 	if m == nil {
 		return true
 	}
-	if m.Connections < 0 || m.Connections > 64 || m.ConnectionAt < 0 || m.DisconnectedAt < 0 || (m.Desired != "running" && m.Desired != "stopped") || !lifecycle.ValidID(m.Name) || m.Scope != scope.App || !strings.HasPrefix(m.Scope, "standalone-") || !lifecycle.ValidID(m.Creator) || !lifecycle.ValidID(m.Node) || m.Revision == 0 || m.CreatedAt <= 0 {
+	if m.Connections < 0 || m.Connections > 64 || m.ConnectionAt < 0 || m.DisconnectedAt < 0 || (m.Desired != "running" && m.Desired != "stopped") || !lifecycle.ValidID(m.Name) || m.Scope != scope.App || !strings.HasPrefix(m.Scope, "progressive-") || !lifecycle.ValidID(m.Creator) || !lifecycle.ValidID(m.Node) || m.Revision == 0 || m.CreatedAt <= 0 {
 		return false
 	}
 	if m.LastChange != nil {

@@ -52,6 +52,9 @@ const (
 )
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+func strList(desc string) map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
+}
 func boolean(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
@@ -62,7 +65,7 @@ func integer(desc string) map[string]any {
 // Arguments several tools share.
 var (
 	afterQ  = map[string]any{"after": str("page cursor from the previous page's next")}
-	tenantQ = map[string]any{"tenant": str("workspace (tenant) ID to narrow to")}
+	tenantQ = map[string]any{"tenant": str("tenant ID to narrow to")}
 	sel     = map[string]any{"service": str("service name"), "instance": str("instance (replica) name")}
 )
 
@@ -94,9 +97,9 @@ type aiArgInfo struct {
 }
 
 var aiArgInfos = map[string]aiArgInfo{
-	"t":        {"작업 공간", "workspace (tenant) ID"},
+	"t":        {"테넌트", "tenant ID"},
 	"app":      {"앱", "app name"},
-	"node":     {"서버", "server (node) name"},
+	"node":     {"노드", "node name"},
 	"name":     {"이름", "resource name"},
 	"id":       {"ID", "ID"},
 	"service":  {"서비스", ""},
@@ -104,6 +107,8 @@ var aiArgInfos = map[string]aiArgInfo{
 	"plan":     {"계획", ""},
 	"reason":   {"사유", ""},
 	"target":   {"대상", ""},
+	"disable":  {"끌 저장소", ""},
+	"enable":   {"켤 저장소", ""},
 }
 
 // schema is the tool's JSON Schema (fixed bytes: maps marshal sorted).
@@ -276,7 +281,7 @@ const (
 	aiMasked       = "«가림»"
 	aiArgMax       = 200
 	aiResultMax    = 16 << 10
-	aiExcludedText = "이 작업 공간의 데이터는 외부 AI로 보내지 않게 설정되어 있어요."
+	aiExcludedText = "이 테넌트의 데이터는 외부 AI로 보내지 않게 설정되어 있어요."
 )
 
 // maskArgs is the record and display form of a call's arguments.
@@ -345,8 +350,8 @@ func maskResult(raw []byte, maskEnv bool, ex *aiExcluder) string {
 		}
 		return x
 	}
-	// A single object of an excluded workspace (one incident, one op) goes
-	// whole, like a read of that workspace.
+	// A single object of an excluded tenant (one incident, one op) goes
+	// whole, like a read of that tenant.
 	if m, ok := v.(map[string]any); ok && ex != nil && ex.rowExcluded(m) {
 		return aiExcludedText
 	}
@@ -370,7 +375,7 @@ func capText(s string) string {
 	return s[:cut] + "\n…(잘림: 결과가 길어 앞부분만 보냈어요. 범위를 좁혀 다시 읽으세요.)"
 }
 
-// aiExcluder keeps the workspaces in data.excludeTenants away from the
+// aiExcluder keeps the tenants in data.excludeTenants away from the
 // vendors: rows that name one are dropped from read results, and the name
 // is replaced anywhere else (results, the question, the turn context).
 type aiExcluder struct {
@@ -378,7 +383,7 @@ type aiExcluder struct {
 	re    *regexp.Regexp
 }
 
-const aiExcludedName = "«제외된 작업 공간»"
+const aiExcludedName = "«제외된 테넌트»"
 
 func newAIExcluder(names []string) *aiExcluder {
 	e := &aiExcluder{names: map[string]bool{}}
@@ -399,7 +404,7 @@ func newAIExcluder(names []string) *aiExcluder {
 
 func (e *aiExcluder) has(name string) bool { return e != nil && e.names[name] }
 
-// mentions: s names an excluded workspace somewhere.
+// mentions: s names an excluded tenant somewhere.
 func (e *aiExcluder) mentions(s string) bool {
 	return e != nil && e.re != nil && e.re.MatchString(s)
 }
@@ -416,7 +421,7 @@ func (e *aiExcluder) text(s string) string {
 }
 
 // drop removes list rows (objects) whose own string fields name an
-// excluded workspace.
+// excluded tenant.
 func (e *aiExcluder) drop(v any) any {
 	if e == nil || len(e.names) == 0 {
 		return v
@@ -440,7 +445,7 @@ func (e *aiExcluder) drop(v any) any {
 }
 
 // rowExcluded: one of the row's own string fields is an excluded
-// workspace (its tenant field, or the ID of a workspace row).
+// tenant (its tenant field, or the ID of a tenant row).
 func (e *aiExcluder) rowExcluded(m map[string]any) bool {
 	for _, x := range m {
 		if s, ok := x.(string); ok && e.names[s] {

@@ -18,6 +18,7 @@ import (
 const (
 	FailureProcessUser    = "PROCESS_USER"
 	FailureProcessInvalid = "PROCESS_INVALID"
+	FailureProcessVolume  = "PROCESS_VOLUME"
 	// FailureImage*: the deploy could not resolve the Task's image tag and
 	// the server has no copy it may use instead (execution_images.go).
 	FailureImageUnreachable = "IMAGE_UNREACHABLE"
@@ -25,7 +26,13 @@ const (
 	FailureImageUntrusted   = "IMAGE_UNTRUSTED"
 	FailureImageDenied      = "IMAGE_DENIED"
 	FailureImageRevoked     = "IMAGE_SOURCE_REVOKED"
-	FailureImageInvalid     = "IMAGE_INVALID"
+	// FailureImageDisabled: the workspace turned the cluster registry off.
+	FailureImageDisabled = "IMAGE_SOURCE_DISABLED"
+	FailureImageInvalid  = "IMAGE_INVALID"
+	// FailureRoot*: a root-mode Task on a server whose node.yaml does not
+	// allow its tenant, or with no grant (devel/design/root-containers.md).
+	FailureRootNotAllowed = "ROOT_NOT_ALLOWED"
+	FailureRootNotGranted = "ROOT_NOT_GRANTED"
 )
 
 // ImageFailure is the Task failure code for an unresolved tag.
@@ -41,6 +48,8 @@ func ImageFailure(code string) string {
 		return FailureImageDenied
 	case "SOURCE_REVOKED":
 		return FailureImageRevoked
+	case "SOURCE_DISABLED":
+		return FailureImageDisabled
 	}
 	return FailureImageInvalid
 }
@@ -52,6 +61,12 @@ func PreparationFailure(err error) string {
 	switch {
 	case errors.Is(err, workload.ErrProcessUser):
 		return FailureProcessUser
+	case errors.Is(err, workload.ErrProcessVolume):
+		return FailureProcessVolume
+	case errors.Is(err, workload.ErrRootNotAllowed):
+		return FailureRootNotAllowed
+	case errors.Is(err, workload.ErrRootNotGranted):
+		return FailureRootNotGranted
 	case errors.Is(err, workload.ErrProcess):
 		return FailureProcessInvalid
 	}
@@ -62,8 +77,14 @@ func failureText(code string) string {
 	switch code {
 	case FailureProcessUser:
 		return "the image runs as root or a named user; set the service's user: to a non-zero UID:GID"
+	case FailureProcessVolume:
+		return "the image declares a VOLUME the service does not mount; mount a volume or tmpfs at that path (the server log names it)"
 	case FailureProcessInvalid:
-		return "the image's execution configuration is invalid or unsupported"
+		return "the image's execution configuration is invalid or unsupported (the server log says which part)"
+	case FailureRootNotAllowed:
+		return "this node's node.yaml containers.root does not allow root containers for the tenant"
+	case FailureRootNotGranted:
+		return "root containers are not granted to the tenant on this node"
 	case FailureImageUnreachable:
 		return "the image registry could not be reached and this server has no copy of the tag"
 	case FailureImageNotFound:
@@ -74,6 +95,8 @@ func failureText(code string) string {
 		return "the registry refused to give the image"
 	case FailureImageRevoked:
 		return "the image's registry source was removed or turned off"
+	case FailureImageDisabled:
+		return "the workspace turned off the cluster registry that serves this image"
 	case FailureImageInvalid:
 		return "the image reference or manifest is invalid or unsupported"
 	}
@@ -126,4 +149,33 @@ func (e Execution) Failures(limit int) []string {
 		out = append(out, fmt.Sprintf("%s on %s cannot start: %s", step.Key, step.Node, failureText(s.Observation.Failure)))
 	}
 	return out
+}
+
+// settledFailure reports a Failed execution that nothing is still sending
+// or holding: no submission without its result, no explicit resend, no
+// original kept for a replacement. A new deploy of the same app may replace
+// it ("fix it and deploy again"); what its applied steps created stays in
+// the Inventory claims, so the new plan is diffed against it as after any
+// finished deploy. A Failed execution with a send still open keeps
+// ORIGINAL_OPERATION_PENDING until it settles or the app is taken down.
+func (e Execution) settledFailure() bool {
+	if e.Status() != "Failed" || e.d.Replacement != nil {
+		return false
+	}
+	for _, s := range e.d.Stages {
+		if s.Journal.Pending != nil || s.Replay != nil || s.Previous != nil || s.Command != nil && !s.Noop && s.Result == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// replacedStatus is the history status of an execution a new deploy
+// replaces. A settled Failed one is kept as Closed with Failed set, the
+// shape history already has for a failed deploy that ended.
+func replacedStatus(e Execution) string {
+	if e.settledFailure() {
+		return "Closed"
+	}
+	return e.Status()
 }

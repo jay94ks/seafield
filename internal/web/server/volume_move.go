@@ -140,7 +140,7 @@ func planMove(ctx context.Context, c sfc.Conn, tenant, name, id string, q *moveR
 		out.doc = []byte(q.YAML)
 	} else {
 		if q.Node == "" {
-			return out, invalid("node (the new server) or yaml is required")
+			return out, invalid("node (the new node) or yaml is required")
 		}
 		src, err := c.AppSource(ctx, tenant, v.App, 0)
 		if err != nil {

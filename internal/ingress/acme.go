@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
 
 // ACMEChallengePath is the certificate automation path (devel/design
@@ -64,6 +66,8 @@ func (m *Manager) SetACMEResponder(address string, covers func(host string) bool
 		f.covers = func(string) bool { return false }
 	}
 	m.acme.Store(f)
+	// the ingress tree's acme/challenge:v1 places use the same address
+	tree.SetACMEResponder(f.responder)
 	return nil
 }
 

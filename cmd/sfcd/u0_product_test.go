@@ -54,7 +54,7 @@ func TestU0DaemonProductUnixStartupShutdownAndForeignPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket, file := filepath.Join(root, "management.sock"), filepath.Join(root, "node.yaml")
-	text := fmt.Sprintf("version: 1\nnode:\n  id: node\n  listen: '%s'\n  state_dir: state\n  identity_dir: keys\n  management_socket: '%s'\nmodules:\n  network: {enabled: false}\n  workload: {enabled: false}\n  ingress: {enabled: false}\n", address, socket)
+	text := fmt.Sprintf("version: 1\nid: node\nlisten: '%s'\ndata: state\nsocket: '%s'\n", address, socket)
 	if err := os.WriteFile(file, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}

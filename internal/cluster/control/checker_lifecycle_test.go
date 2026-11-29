@@ -27,8 +27,8 @@ func newCheckerFixture(t *testing.T) *nodeStorageFixture {
 
 func checkerPolicy() checker.TenantPolicy {
 	return checker.TenantPolicy{Tenant: "tenant", Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 2, TimeoutMS: 5000, NanoCPU: 100_000_000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
-		Resolver:  checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20}}
+		Execution:   checker.ExecutionPolicy{MaxConcurrent: 2, TimeoutMS: 5000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
+		SourceBytes: checker.MaxScriptBytes}
 }
 
 func checkerFact(f *nodeStorageFixture, private ed25519.PrivateKey, source string) checker.SourceFact {
@@ -152,11 +152,6 @@ func TestCheckerLifecycleCurrentAuthorityProviderAndBuilderAdmission(t *testing.
 	put.Source.Tenant = "other"
 	put.Source.Signature = ed25519.Sign(f.node, checker.SourceFactBytes(put.Source))
 	f.apply("manager", "put-lifecycle-script", 0, put, state.Forbidden)
-	policy.Build = checker.BuildPolicy{Nodes: []string{"missing"}, Targets: []string{"linux/amd64"}, Image: "docker.io/library/golang@sha256:" + strings.Repeat("a", 64), Toolchain: "go1.27.3", MaxJobs: 1, NanoCPU: 100_000_000, MemoryBytes: 128 << 20, WorkspaceBytes: 1 << 20, ArtifactBytes: 1 << 20, TimeoutMS: 10000}
-	policy.CompiledCacheBytes = 1 << 20
-	f.apply("manager", "set-lifecycle-policy", 1, policy, state.Forbidden)
-	policy.Build.Nodes = []string{"node-a"}
-	f.apply("manager", "set-lifecycle-policy", 1, policy, state.Applied)
 }
 
 func TestCheckerLifecyclePagedMetadataAndTypedInputSeparation(t *testing.T) {
@@ -228,9 +223,5 @@ func TestCheckerAppPlanningPublishesImplementedLifecycleContract(t *testing.T) {
 	planning, err := f.p.AppPlanning(f.s, "admin", "tenant")
 	if err != nil || !planning.Features["lifecycle"] || planning.Checkers.Cluster() != f.p.Cluster {
 		t.Fatal("actual planning entrypoint does not expose implemented contract", err)
-	}
-	// Capability is a parser/adapter contract, never a claim of native readiness.
-	if len(planning.Checkers.BuildJobs()) != 0 {
-		t.Fatal("advertisement started a compiler job")
 	}
 }

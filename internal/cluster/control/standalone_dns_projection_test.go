@@ -33,7 +33,6 @@ func standaloneDNSProjectionFixture(t *testing.T, aliases string, dns bool) (*ba
 		raw = bytes.Replace(raw, []byte("aliases: [debug]"), []byte("aliases: ["+aliases+"]"), 1)
 	}
 	if !dns {
-		raw = bytes.Replace(raw, []byte("    dns: [10.80.1.1]\n"), nil, 1)
 		sources, _ := f.p.ManagedDNS(f.s)
 		definition := sources[services.ManagedDNSKey("tenant", "services")].Definition
 		definition.Policy.Enabled = false

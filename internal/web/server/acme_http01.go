@@ -69,7 +69,7 @@ func (a *acmeHTTPState) get(host, token string) (string, bool) {
 // a connected external domain, else HTTP-01 when the responder is on
 // (never for a wildcard).
 func (s *Server) acmeMethod(name string) (string, error) {
-	_, _, _, err := s.dnsFor(acme.ChallengeName(name))
+	_, _, err := s.dnsDomainFor(acme.ChallengeName(name))
 	if err == nil {
 		return acme.DNS01, nil
 	}

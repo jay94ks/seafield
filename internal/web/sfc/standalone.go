@@ -145,11 +145,14 @@ type StandaloneView struct {
 	Connections    int
 	Owner          string // user ID that created it
 	Revision       uint64
-	Generation     uint64
-	Document       []byte // definition source YAML
-	CreatedAt      int64  // Unix seconds, as all times here
-	EndedAt        int64  `json:",omitempty"`
-	ObservedAt     int64
+	// WorkloadRevision: the container's inventory revision (sfcd
+	// Workload.Revision), the Expected of an ingress-only plan.
+	WorkloadRevision uint64
+	Generation       uint64
+	Document         []byte // definition source YAML
+	CreatedAt        int64  // Unix seconds, as all times here
+	EndedAt          int64  `json:",omitempty"`
+	ObservedAt       int64
 	// Selection opens logs/top/stats/exec exactly like an app Task.
 	Selection ContainerSelection
 	// Target: sfcd's management target (digest32), signed into
@@ -163,18 +166,22 @@ type StandaloneView struct {
 	// RemainingSeconds: temp only, until the current expiry (sfcd's
 	// StandaloneView.RemainingSeconds).
 	RemainingSeconds int64 `json:",omitempty"`
+	// CD: a kept standalone's CD (sfcd Workload.CD, the progressive app's
+	// on Scope); nil without one. The CD actions take Scope as the App.
+	CD *AppCD `json:",omitempty"`
 }
 
 // StandaloneViewOf flattens sfcd's standalone-list/-get row
 // (control.StandaloneView) into the web's row. document is the stored
 // definition read through app-source (nil when not read). State comes from
 // the first Task's Observed; with no Task it is "pending" while Desired is
-// running and "exited" once stopped, and "removed" when cleanup has started.
+// running and "exited" once stopped, and "removed" when cleanup has started
+// or a remove has finished.
 // sfcd has no EndedAt; the row keeps 0.
 func StandaloneViewOf(tenant string, v control.StandaloneView, document []byte) StandaloneView {
 	m := v.Metadata
 	out := StandaloneView{Name: m.Name, Tenant: tenant, Lifetime: m.Lifetime, Mode: m.Mode, Node: m.Node, Connections: m.Connections,
-		Owner: m.Creator, Revision: m.Revision, CreatedAt: m.CreatedAt, Selection: ContainerSelection{Standalone: m.Name}, Target: v.Target,
+		Owner: m.Creator, Revision: m.Revision, WorkloadRevision: v.Workload.Revision, CreatedAt: m.CreatedAt, Selection: ContainerSelection{Standalone: m.Name}, Target: v.Target,
 		Scope: m.Scope, Document: document, State: "pending"}
 	if m.Lifetime == LifetimeTemp {
 		out.ExpiresAt, out.GraceSeconds, out.DisconnectedAt, out.RemainingSeconds = m.ExpiresAt, int(m.GraceSeconds), m.DisconnectedAt, v.RemainingSeconds
@@ -198,8 +205,13 @@ func StandaloneViewOf(tenant string, v control.StandaloneView, document []byte) 
 			out.ExitCode = &c
 		}
 	}
-	if m.Cleanup != nil {
+	// A removed standalone (cleanup, or a user remove that sfcd keeps listed
+	// until the name runs again) is removed, not exited.
+	if r := v.Workload.Retirement; m.Cleanup != nil || r != nil && r.Status == "Retired" && v.Workload.Replacement == nil {
 		out.State = "removed"
+	}
+	if v.Workload.CD != nil {
+		out.CD = appCD(*v.Workload.CD)
 	}
 	return out
 }

@@ -7,7 +7,8 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"github.com/jay94ks/seafield/internal/cluster"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+
 	"time"
 	"unicode/utf8"
 
@@ -17,69 +18,34 @@ import (
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
-type LifecycleStageResult struct {
-	Node        string
-	Owner       [32]byte
-	Descriptor  checker.SourceDescriptor
-	Upload      [32]byte
-	Source      *checker.SourceFact        `json:",omitempty"`
-	Module      *checker.ModuleFact        `json:",omitempty"`
-	Diagnostics []checker.SourceDiagnostic `json:",omitempty"`
-}
-
-func (r LifecycleStageResult) MetadataValid() bool {
-	return safeID(r.Node) && r.Owner != ([32]byte{}) && r.Descriptor.Validate() == nil && r.Upload != ([32]byte{})
-}
-func (r LifecycleStageResult) Valid(module bool) bool {
-	if !safeID(r.Node) || r.Owner == ([32]byte{}) || r.Descriptor.Validate() != nil || r.Upload == ([32]byte{}) || len(r.Diagnostics) > checker.MaxSourceDiagnostics {
-		return false
-	}
-	for _, d := range r.Diagnostics {
-		if !d.Valid() {
-			return false
-		}
-	}
-	if len(r.Diagnostics) > 0 {
-		return !module && r.Source == nil && r.Module == nil
-	}
-	if module {
-		return r.Source == nil && r.Module != nil && r.Module.Verify() == nil && r.Module.Owner == r.Owner && r.Module.Tenant == r.Descriptor.Tenant
-	}
-	return r.Module == nil && r.Source != nil && r.Source.Verify() == nil && r.Source.Owner == r.Owner && r.Source.Tenant == r.Descriptor.Tenant && r.Source.ContentDigest() == r.Descriptor.ContentDigest() && r.Source.Upload != nil && *r.Source.Upload == r.Upload
-}
-
 func (r Request) lifecycleEditorRequest() bool {
-	return r.Method == "lifecycle-source-stage" || r.Method == "lifecycle-module-stage" || r.Method == "lifecycle-source-recover" || r.Method == "lifecycle-module-recover"
+	return r.Method == api.LifecycleSourceStageMethod.Name || r.Method == api.LifecycleSourceRecoverMethod.Name
 }
 
 // stageResult decodes a lifecycle editor reply's Data.
-func stageResult(reply Reply) (LifecycleStageResult, bool) {
-	var r LifecycleStageResult
+func stageResult(reply Reply) (api.LifecycleStageResult, bool) {
+	var r api.LifecycleStageResult
 	return r, len(reply.Data) != 0 && lenient(reply.Data, &r) == nil
 }
 
-func (c Client) stageLifecycle(ctx context.Context, peer sfcp.Peer, session access.Session, node, method string, d checker.SourceDescriptor, pin *checker.ModulePin, upload [32]byte, data []byte) (LifecycleStageResult, error) {
-	q := CheckerStageQuery{Tenant: d.Tenant, Node: node, Source: d, Module: pin, Upload: upload}
-	if c.Verify(session) != nil || !q.validFor(method) || c.Self == nil || session.Key != c.Self.Public {
-		return LifecycleStageResult{}, sfcp.ErrAdmission
+func (c Client) stageLifecycle(ctx context.Context, peer sfcp.Peer, session access.Session, node, method string, d checker.SourceDescriptor, upload [32]byte, data []byte) (api.LifecycleStageResult, error) {
+	q := api.CheckerStageQuery{Tenant: d.Tenant, Node: node, Source: d, Upload: upload}
+	if c.Verify(session) != nil || !q.ValidFor(method) || c.Self == nil || session.Key != c.Self.Public {
+		return api.LifecycleStageResult{}, sfcp.ErrAdmission
 	}
 	request, err := stageRequest(method, q)
 	if err != nil {
-		return LifecycleStageResult{}, err
+		return api.LifecycleStageResult{}, err
 	}
 	recover := recoverMethod(method)
-	length, digest := d.Length, d.Digest
-	if pin != nil {
-		length, digest = pin.Length, pin.Digest
-	}
-	if !recover && (uint64(len(data)) != length || sha256.Sum256(data) != digest) {
-		return LifecycleStageResult{}, sfcp.ErrAdmission
+	if !recover && (uint64(len(data)) != d.Length || sha256.Sum256(data) != d.Digest) {
+		return api.LifecycleStageResult{}, sfcp.ErrAdmission
 	}
 	var reply Reply
 	if recover {
 		body, e := requestBody(request)
 		if e != nil {
-			return LifecycleStageResult{}, e
+			return api.LifecycleStageResult{}, e
 		}
 		reply, _, err = c.exchange(ctx, peer, func(conn *sfcp.Session) (Envelope, error) {
 			return Envelope{Body: body, Session: &session, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(session, conn.PeerChallenge(), body))}, nil
@@ -91,25 +57,19 @@ func (c Client) stageLifecycle(ctx context.Context, peer sfcp.Peer, session acce
 		if meta, ok := stageResult(reply); ok && meta.MetadataValid() && meta.Upload == upload && meta.Descriptor.Tenant == d.Tenant && meta.Descriptor.ContentDigest() == d.ContentDigest() && (node == "" || meta.Node == node) {
 			return meta, err
 		}
-		return LifecycleStageResult{}, err
+		return api.LifecycleStageResult{}, err
 	}
 	result, ok := stageResult(reply)
-	if !ok || !result.Valid(pin != nil) || result.Descriptor.ContentDigest() != d.ContentDigest() || result.Descriptor.Tenant != d.Tenant || result.Upload != upload || node != "" && result.Node != node || result.Source != nil && result.Source.Cluster != c.Cluster || result.Module != nil && (result.Module.Cluster != c.Cluster || result.Module.Module != *pin) {
-		return LifecycleStageResult{}, sfcp.ErrFrame
+	if !ok || !result.Valid() || result.Descriptor.ContentDigest() != d.ContentDigest() || result.Descriptor.Tenant != d.Tenant || result.Upload != upload || node != "" && result.Node != node || result.Source != nil && result.Source.Cluster != c.Cluster {
+		return api.LifecycleStageResult{}, sfcp.ErrFrame
 	}
 	return result, nil
 }
-func (c Client) StageLifecycleSource(ctx context.Context, peer sfcp.Peer, session access.Session, node string, d checker.SourceDescriptor, upload [32]byte, data []byte) (LifecycleStageResult, error) {
-	return c.stageLifecycle(ctx, peer, session, node, LifecycleSourceStageMethod.Name, d, nil, upload, data)
+func (c Client) StageLifecycleSource(ctx context.Context, peer sfcp.Peer, session access.Session, node string, d checker.SourceDescriptor, upload [32]byte, data []byte) (api.LifecycleStageResult, error) {
+	return c.stageLifecycle(ctx, peer, session, node, api.LifecycleSourceStageMethod.Name, d, upload, data)
 }
-func (c Client) StageLifecycleModule(ctx context.Context, peer sfcp.Peer, session access.Session, node string, d checker.SourceDescriptor, upload [32]byte, module checker.ModuleArchive) (LifecycleStageResult, error) {
-	return c.stageLifecycle(ctx, peer, session, node, LifecycleModuleStageMethod.Name, d, &module.Pin, upload, module.ZIP)
-}
-func (c Client) RecoverLifecycleSource(ctx context.Context, peer sfcp.Peer, session access.Session, node string, d checker.SourceDescriptor, upload [32]byte) (LifecycleStageResult, error) {
-	return c.stageLifecycle(ctx, peer, session, node, LifecycleSourceRecoverMethod.Name, d, nil, upload, nil)
-}
-func (c Client) RecoverLifecycleModule(ctx context.Context, peer sfcp.Peer, session access.Session, node string, d checker.SourceDescriptor, upload [32]byte, pin checker.ModulePin) (LifecycleStageResult, error) {
-	return c.stageLifecycle(ctx, peer, session, node, LifecycleModuleRecoverMethod.Name, d, &pin, upload, nil)
+func (c Client) RecoverLifecycleSource(ctx context.Context, peer sfcp.Peer, session access.Session, node string, d checker.SourceDescriptor, upload [32]byte) (api.LifecycleStageResult, error) {
+	return c.stageLifecycle(ctx, peer, session, node, api.LifecycleSourceRecoverMethod.Name, d, upload, nil)
 }
 
 func (s Service) streamLifecycleSource(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame, header [32]byte, envelope Envelope, request Request, binding userBinding) error {
@@ -126,7 +86,6 @@ func (s Service) streamLifecycleSource(ctx context.Context, conn *sfcp.Session, 
 		return respond(Reply{Schema: 1, Code: "denied"})
 	}
 	recover := recoverMethod(request.Method)
-	module := moduleMethod(request.Method)
 	current, view, allowed := s.planStreamView(ctx, binding, request, envelope, s.Engine.IsLeader())
 	if allowed.Code != "ok" {
 		return respond(allowed)
@@ -149,7 +108,7 @@ func (s Service) streamLifecycleSource(ctx context.Context, conn *sfcp.Session, 
 		}
 		defer finish()
 	}
-	metadata := LifecycleStageResult{Node: selected.Node, Owner: selected.Owner, Descriptor: q.Source.Clone(), Upload: q.Upload}
+	metadata := api.LifecycleStageResult{Node: selected.Node, Owner: selected.Owner, Descriptor: q.Source.Clone(), Upload: q.Upload}
 	if !recover {
 		if err = respond(dataReply("continue", metadata)); err != nil {
 			return err
@@ -161,11 +120,7 @@ func (s Service) streamLifecycleSource(ctx context.Context, conn *sfcp.Session, 
 			return err
 		}
 	} else {
-		length, digest, limit := q.Source.Length, q.Source.Digest, checker.MaxScriptBytes
-		if module {
-			length, digest, limit = q.Module.Length, q.Module.Digest, checker.MaxModuleBytes
-		}
-		data, err = readUserInput(conn, stream, frame.Request, header, int(length), digest, limit)
+		data, err = readUserInput(conn, stream, frame.Request, header, int(q.Source.Length), q.Source.Digest, checker.MaxScriptBytes)
 		if err != nil {
 			return err
 		}
@@ -196,16 +151,8 @@ func (s Service) streamLifecycleSource(ctx context.Context, conn *sfcp.Session, 
 		reply.RelayedBy = s.Self.Actor()
 		return respond(reply)
 	}
-	result := LifecycleStageResult{Node: selected.Node, Owner: selected.Owner, Descriptor: q.Source.Clone(), Upload: q.Upload}
-	if module {
-		var fact checker.ModuleFact
-		if recover {
-			fact, err = publication.RecoverPublicationModule(ctx, *envelope.Session, q.Source, q.Upload, *q.Module)
-		} else {
-			fact, err = publication.StagePublicationModule(ctx, *envelope.Session, q.Source, q.Upload, checker.ModuleArchive{Pin: *q.Module, ZIP: data})
-		}
-		result.Module = &fact
-	} else if recover {
+	result := api.LifecycleStageResult{Node: selected.Node, Owner: selected.Owner, Descriptor: q.Source.Clone(), Upload: q.Upload}
+	if recover {
 		var fact checker.SourceFact
 		fact, err = publication.RecoverPublication(ctx, *envelope.Session, q.Source, q.Upload)
 		result.Source = &fact
@@ -219,31 +166,20 @@ func (s Service) streamLifecycleSource(ctx context.Context, conn *sfcp.Session, 
 		if result.Source != nil {
 			result.Owner = result.Source.Owner
 		}
-		if result.Module != nil {
-			result.Owner = result.Module.Owner
-		}
 		currentOwner, cause := current.resourceOwner(view.State, selected.Node, result.Owner)
 		if cause != nil || currentOwner != selected.Owner {
 			return respond(Reply{Schema: 1, Code: "denied"})
 		}
 	}
-	if !result.Valid(module) {
+	if !result.Valid() {
 		return sfcp.ErrFrame
 	}
 	return respond(dataReply("ok", result))
 }
 
-// LifecycleSourceQuery reads one page of a lifecycle script's source.
-type LifecycleSourceQuery struct {
-	Tenant string
-	Source control.LifecycleSourceQuery
-}
-
-func (q LifecycleSourceQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && q.Source.Valid() }
-
 // LifecycleSourceMethod needs ManageServices in the tenant (cleanup sessions
 // too) and the lifecycle-source operation.
-var LifecycleSourceMethod = define(Method[LifecycleSourceQuery, checker.SourcePage]{Name: "lifecycle-source"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q LifecycleSourceQuery) (checker.SourcePage, string) {
+var _ = define(api.LifecycleSourceMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.LifecycleSourceQuery) (checker.SourcePage, string) {
 	c, err := s.Policy.Catalog(view.State)
 	now := time.Now().Unix()
 	if err != nil || c.AuthorizeSessionCleanup(session, s.Policy.Cluster, s.Policy.Issuer(session.Issuer), now, q.Tenant, access.ManageServices) != nil || c.OperationAllowed(session, "lifecycle-source") != nil {
@@ -264,7 +200,7 @@ var LifecycleSourceMethod = define(Method[LifecycleSourceQuery, checker.SourcePa
 })
 
 func (c Client) LifecycleSourcePage(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.LifecycleSourceQuery) (checker.SourcePage, error) {
-	page, err := call(ctx, c, peer, session, LifecycleSourceMethod, LifecycleSourceQuery{Tenant: tenant, Source: q})
+	page, err := call(ctx, c, peer, session, api.LifecycleSourceMethod, api.LifecycleSourceQuery{Tenant: tenant, Source: q})
 	if err != nil {
 		return checker.SourcePage{}, err
 	}

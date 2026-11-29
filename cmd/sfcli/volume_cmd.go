@@ -30,7 +30,7 @@ func volumeCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "volume",
 		Short: "Volumes: list, create, back up, restore, move, archive and copy files",
-		Long: `Volumes hold app data on one server. An app volume is named APP/VOLUME;
+		Long: `Volumes hold app data on one node. An app volume is named APP/VOLUME;
 a volume registered on an existing node directory belongs to the tenant
 and is named VOLUME.`,
 		Sub: []*cli.Command{
@@ -275,7 +275,7 @@ func volumeUsageCommand(g *globals) *cli.Command {
 		Name:  "usage",
 		Args:  "APP/VOLUME",
 		Short: "Measure how much space a volume uses now",
-		Long:  "Asks the server that holds the volume to measure it. The result is a measurement, not a quota.",
+		Long:  "Asks the node that holds the volume to measure it. The result is a measurement, not a quota.",
 		Run: func(c *cli.Context, args []string) error {
 			ref, err := volumeArg(args, 1, "usage needs one volume name", true)
 			if err != nil {
@@ -606,13 +606,13 @@ func volumeCreateCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "create",
 		Args:  "APP/VOLUME",
-		Short: "Create an empty volume on a server",
-		Long: `Creates an empty volume for an app on one server. Data files belong to
+		Short: "Create an empty volume on a node",
+		Long: `Creates an empty volume for an app on one node. Data files belong to
 --uid and --gid, which must not be root. --size reserves space in the
 tenant's budget; it is not a filesystem quota.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, true, true)
-			fs.StringVar(&f.node, "node", "", "`server` that holds the data")
+			fs.StringVar(&f.node, "node", "", "`node` that holds the data")
 			fs.UintVar(&f.uid, "uid", 0, "owner user ID of the data (not 0)")
 			fs.UintVar(&f.gid, "gid", 0, "owner group ID of the data (not 0)")
 			fs.StringVar(&f.mode, "mode", "0750", "permission `bits` of the data directory")
@@ -703,7 +703,7 @@ func volumeDeleteCommand(g *globals) *cli.Command {
 		Short: "Delete an app volume and its data",
 		Long: `Deletes the volume and its data. A volume that is still being created is
 cancelled instead. With --retained MOVE only the old copy that a finished
-move left on the source server is deleted; the volume stays.`,
+move left on the source node is deleted; the volume stays.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, true, true)
 			fs.StringVar(&retained, "retained", "", "delete only the old source copy left by this `move`")
@@ -732,7 +732,7 @@ move left on the source server is deleted; the volume stays.`,
 			switch {
 			case retained != "":
 				action, payload = "delete-retained-volume", control.VolumeMoveSelection{Scope: v.Scope, ID: retained}
-				impact = fmt.Sprintf("Delete the old copy of %s left on the source server by move %s. The volume itself stays.", ref, retained)
+				impact = fmt.Sprintf("Delete the old copy of %s left on the source node by move %s. The volume itself stays.", ref, retained)
 			case creationPendingPhase(v.Phase):
 				action, expected = "cancel-volume-create", v.CreateRevision
 				impact = fmt.Sprintf("Cancel creating volume %s on %s.", ref, v.Owner.Node)
@@ -756,14 +756,14 @@ func volumeRegisterCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "register",
 		Args:  "VOLUME",
-		Short: "Register an existing directory on a server as a tenant volume",
-		Long: `Registers an existing directory under a storage root of a server (see
+		Short: "Register an existing directory on a node as a tenant volume",
+		Long: `Registers an existing directory under a storage root of a node (see
 'sfcli node storage') as a volume of the tenant. The files stay where they
 are; unregister keeps them too.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, true, true)
-			fs.StringVar(&node, "node", "", "`server` with the directory")
-			fs.StringVar(&storage, "storage", "", "storage `root` ID on that server")
+			fs.StringVar(&node, "node", "", "`node` with the directory")
+			fs.StringVar(&storage, "storage", "", "storage `root` ID on that node")
 			fs.Uint64Var(&rootGeneration, "root-generation", 0, "generation `number` of that storage root registration (default: its current one)")
 			fs.StringVar(&path, "path", "", "existing `directory` under the storage root")
 			fs.Uint64Var(&generation, "generation", 1, "volume generation `number`")
@@ -796,12 +796,18 @@ are; unregister keeps them too.`,
 					return err
 				}
 			}
+			ctx, cancel := g.Deadline(c)
+			err = checkCreateBudget(ctx, s, tenant, node, uint64(size))
+			cancel()
+			if err != nil {
+				return err
+			}
 			q := control.VolumeFixedRegister{Scope: volumes.Scope{Cluster: s.Client.Cluster, Tenant: tenant, ID: ref.ID, Generation: generation}, Node: node, Storage: storage, Path: path, RootGeneration: rootGeneration, CapacityBytes: uint64(size), QuotaMode: "observe"}
 			ok, err := g.confirm(c, &f, fmt.Sprintf("Register %s on %s (storage %s) as volume %s of tenant %s.", path, node, storage, ref, tenant))
 			if !ok || err != nil {
 				return err
 			}
-			ctx, cancel := g.Deadline(c)
+			ctx, cancel = g.Deadline(c)
 			epoch, err := moduleEpoch(ctx, s)
 			cancel()
 			if err != nil {
@@ -860,7 +866,7 @@ func volumeUnregisterCommand(g *globals) *cli.Command {
 			}
 			action, expected := "unregister-fixed-volume", v.Revision
 			var payload any = v.Scope
-			impact := fmt.Sprintf("Unregister volume %s on %s. The directory and its files stay on the server.", ref, v.Owner.Node)
+			impact := fmt.Sprintf("Unregister volume %s on %s. The directory and its files stay on the node.", ref, v.Owner.Node)
 			if creationPendingPhase(v.Phase) {
 				action, expected = "cancel-volume-create", v.CreateRevision
 				impact = fmt.Sprintf("Cancel registering volume %s.", ref)

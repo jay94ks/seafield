@@ -6,11 +6,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/deployment"
 )
 
@@ -46,7 +48,7 @@ func TestTypedNodeQueriesActualWire(t *testing.T) {
 		t.Fatal("compact plan", err)
 	}
 	var refused *Error
-	if _, err := f.client.CompactStatus(f.ctx, f.peers[0], f.session, CompactStatusQuery{Operation: "missing-original"}); !errors.As(err, &refused) || refused.Code == "ok" {
+	if _, err := f.client.CompactStatus(f.ctx, f.peers[0], f.session, api.CompactStatusQuery{Operation: "missing-original"}); !errors.As(err, &refused) || refused.Code == "ok" {
 		t.Fatal("missing compaction original", err)
 	}
 	if _, err := f.client.NodeDrainStatus(f.ctx, f.peers[0], f.session, control.NodeDrainQuery{Node: node}); !errors.As(err, &refused) || refused.Code != "missing" {
@@ -116,20 +118,20 @@ func TestTypedNetworkQueriesActualWire(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if page, err := f.client.Resources(f.ctx, f.peers[0], f.session, ResourcesQuery{}); err != nil || page.Index == 0 || len(page.Items) == 0 {
+	if page, err := f.client.Resources(f.ctx, f.peers[0], f.session, api.ResourcesQuery{}); err != nil || page.Index == 0 || len(page.Items) == 0 {
 		t.Fatal("resources", page, err)
 	}
 	if page, err := f.client.PublicRead(f.ctx, f.peers[0], f.session, "route-endpoints", "tenant", control.PublicReadQuery{}, ""); err != nil || page.Method != "route-endpoints" || page.Tenant != "tenant" {
 		t.Fatal("route-endpoints", page, err)
 	}
-	if _, err := f.client.NetworkDNSNames(f.ctx, f.peers[0], f.session, NetworkDNSNamesQuery{Tenant: "tenant", Network: "missing"}); err != nil {
+	if _, err := f.client.NetworkDNSNames(f.ctx, f.peers[0], f.session, api.NetworkDNSNamesQuery{Tenant: "tenant", Network: "missing"}); err != nil {
 		t.Fatal("dns names", err)
 	}
 	reader := f.session
 	reader.Scopes = []access.Scope{{Tenant: "other", Actions: []access.Action{access.Read}}}
 	reader.Signature = ed25519.Sign(f.nodes[0].Private, access.SessionBytes(reader))
 	var refused *Error
-	if _, err := f.client.Resources(f.ctx, f.peers[0], reader, ResourcesQuery{Tenant: "tenant"}); !errors.As(err, &refused) || refused.Code != "denied" {
+	if _, err := f.client.Resources(f.ctx, f.peers[0], reader, api.ResourcesQuery{Tenant: "tenant"}); !errors.As(err, &refused) || refused.Code != "denied" {
 		t.Fatal("resources of a tenant the session cannot read", err)
 	}
 	if _, err := f.client.PublicRead(f.ctx, f.peers[0], f.session, "network-users", "tenant", control.PublicReadQuery{Node: "node-a"}, ""); err == nil {
@@ -190,12 +192,12 @@ func TestTypedLifecycleQueriesActualWire(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	page, err := f.client.Lifecycles(f.ctx, f.peers[0], f.session, LifecyclesQuery{Tenant: "tenant"})
+	page, err := f.client.Lifecycles(f.ctx, f.peers[0], f.session, api.LifecyclesQuery{Tenant: "tenant"})
 	if err != nil || len(page.Items) != 0 || page.Next != "" {
 		t.Fatal("lifecycles", page, err)
 	}
 	var refused *Error
-	if _, err := f.client.Lifecycles(f.ctx, f.peers[0], f.session, LifecyclesQuery{Tenant: "other"}); !errors.As(err, &refused) || refused.Code != "denied" {
+	if _, err := f.client.Lifecycles(f.ctx, f.peers[0], f.session, api.LifecyclesQuery{Tenant: "other"}); !errors.As(err, &refused) || refused.Code != "denied" {
 		t.Fatal("other tenant's lifecycles", err)
 	}
 	if _, err := f.client.LifecycleSource(f.ctx, f.peers[0], f.session, "other", "ready", 1); !errors.As(err, &refused) || refused.Code != "denied" {
@@ -237,3 +239,121 @@ func TestTypedCDProbeActualWire(t *testing.T) {
 		t.Fatal("other tenant's probe", err, calls)
 	}
 }
+
+// R09 5a over the actual wire: the apps reads take Params and return Data;
+// another tenant is denied; a plan without Deploy is refused before
+// planning, and a streamed plan header is refused for another tenant.
+func TestTypedAppQueriesActualWire(t *testing.T) {
+	f := newVolumeFileWireFixture(t)
+	f.session.Scopes = []access.Scope{{Tenant: "tenant", Actions: []access.Action{access.Read}}}
+	f.session.Signature = ed25519.Sign(f.nodes[0].Private, access.SessionBytes(f.session))
+	if err := f.service.Serve(); err != nil {
+		t.Fatal(err)
+	}
+	for !f.engines[0].IsLeader() {
+		_ = f.engines[1].TransferLeadership(f.ctx, f.peers[0].ID, f.peers[0].Endpoint)
+		if f.ctx.Err() != nil {
+			t.Fatal(f.ctx.Err())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	page, err := f.client.AppPage(f.ctx, f.peers[0], f.session, "tenant", "")
+	if err != nil || len(page.Items) != 0 || page.Next != "" || page.CatalogRevision == 0 {
+		t.Fatal("apps", page, err)
+	}
+	uploads, err := f.client.AppUploadPage(f.ctx, f.peers[0], f.session, "tenant", "")
+	if err != nil || len(uploads.Items) != 0 || uploads.RootRevision != page.RootRevision {
+		t.Fatal("app uploads", uploads, err)
+	}
+	op, err := f.client.AppOperation(f.ctx, f.peers[0], f.session, "tenant", control.AppOperationRequest{App: "app", ID: "rollout"})
+	if err != nil || op.Operation.Found || op.Operation.Tenant != "tenant" || op.RootRevision != page.RootRevision {
+		t.Fatal("app operation", op, err)
+	}
+	var refused *Error
+	if _, err := f.client.AppPage(f.ctx, f.peers[0], f.session, "other", ""); !errors.As(err, &refused) || refused.Code != "denied" {
+		t.Fatal("other tenant's apps", err)
+	}
+	if _, err := f.client.PlanApp(f.ctx, f.peers[0], f.session, "tenant", control.AppPlanRequest{Document: []byte("services: {}\n")}); !errors.As(err, &refused) || refused.Code != "denied" {
+		t.Fatal("plan without Deploy", err)
+	}
+	if _, err := f.client.StreamAppPlan(f.ctx, f.peers[0], f.session, "tenant", control.AppPlanRequest{Document: []byte("services: {}\n")}); !errors.As(err, &refused) || refused.Code != "denied" {
+		t.Fatal("streamed plan without Deploy", err)
+	}
+}
+
+// R09 5b over the actual wire: the standalone and app source reads take
+// Params and return Data; another tenant is denied; a standalone plan
+// without Deploy is refused before planning.
+func TestTypedAppSourceAndStandaloneQueriesActualWire(t *testing.T) {
+	f := newVolumeFileWireFixture(t)
+	f.session.Scopes = []access.Scope{{Tenant: "tenant", Actions: []access.Action{access.Read}}}
+	f.session.Signature = ed25519.Sign(f.nodes[0].Private, access.SessionBytes(f.session))
+	if err := f.service.Serve(); err != nil {
+		t.Fatal(err)
+	}
+	for !f.engines[0].IsLeader() {
+		_ = f.engines[1].TransferLeadership(f.ctx, f.peers[0].ID, f.peers[0].Endpoint)
+		if f.ctx.Err() != nil {
+			t.Fatal(f.ctx.Err())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	page, err := f.client.StandalonePage(f.ctx, f.peers[0], f.session, "tenant", "", "")
+	if err != nil || len(page.Items) != 0 || page.ModuleEpoch == 0 {
+		t.Fatal("standalone list", page, err)
+	}
+	var refused *Error
+	if _, err := f.client.StandalonePage(f.ctx, f.peers[0], f.session, "other", "", ""); !errors.As(err, &refused) || refused.Code != "denied" {
+		t.Fatal("other tenant's standalones", err)
+	}
+	if _, err := f.client.AppRevisions(f.ctx, f.peers[0], f.session, "other", control.AppSourceSelection{App: "app"}, ""); !errors.As(err, &refused) || refused.Code != "denied" {
+		t.Fatal("other tenant's app revisions", err)
+	}
+	if _, err := f.client.AppDeliveryHistory(f.ctx, f.peers[0], f.session, "other", "app", ""); !errors.As(err, &refused) || refused.Code != "denied" {
+		t.Fatal("other tenant's CD history", err)
+	}
+	def := control.StandaloneDefinition{}
+	if _, err := f.client.StandalonePlan(f.ctx, f.peers[0], f.session, "tenant", control.AppPlanRequest{Standalone: &def, Document: []byte("image: x\n")}); !errors.As(err, &refused) || refused.Code != "denied" {
+		t.Fatal("standalone plan without Deploy", err)
+	}
+}
+
+func TestTypedTaskAndContainerQueriesActualWire(t *testing.T) {
+	f := newVolumeFileWireFixture(t)
+	f.session.Scopes = []access.Scope{{Tenant: "tenant", Actions: []access.Action{access.Read}}}
+	f.session.Signature = ed25519.Sign(f.nodes[0].Private, access.SessionBytes(f.session))
+	if err := f.service.Serve(); err != nil {
+		t.Fatal(err)
+	}
+	for !f.engines[0].IsLeader() {
+		_ = f.engines[1].TransferLeadership(f.ctx, f.peers[0].ID, f.peers[0].Endpoint)
+		if f.ctx.Err() != nil {
+			t.Fatal(f.ctx.Err())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var refused *Error
+	plan := control.TaskRestartQuery{Selection: containerops.Selection{App: "app", Service: "web"}}
+	status := control.TaskRestartQuery{Selection: containerops.Selection{App: "app"}, Operation: "restart-1"}
+	observe := containerops.Query{Schema: 1, Selection: containerops.Selection{App: "app", Service: "web"}, Kind: "top", MaxBytes: 16384}
+	for name, err := range map[string]error{
+		"plan":    second(f.client.PlanTaskRestart(f.ctx, f.peers[0], f.session, "other", plan)),
+		"status":  second(f.client.TaskRestartStatus(f.ctx, f.peers[0], f.session, "other", status)),
+		"observe": second(f.client.ObserveContainer(f.ctx, f.peers[0], f.session, "other", observe)),
+	} {
+		if !errors.As(err, &refused) || refused.Code != "denied" {
+			t.Fatal("other tenant's "+name, err)
+		}
+	}
+	// The tenant's own reads reach the typed run: no such task or operation.
+	for name, err := range map[string]error{
+		"plan":   second(f.client.PlanTaskRestart(f.ctx, f.peers[0], f.session, "tenant", plan)),
+		"status": second(f.client.TaskRestartStatus(f.ctx, f.peers[0], f.session, "tenant", status)),
+	} {
+		if !errors.As(err, &refused) || refused.Code == "denied" {
+			t.Fatal("own tenant "+name, err)
+		}
+	}
+}
+
+func second[T any](_ T, err error) error { return err }

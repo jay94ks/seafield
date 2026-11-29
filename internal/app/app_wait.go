@@ -4,7 +4,7 @@ package app
 
 import (
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"strings"
 	"time"
 
@@ -23,7 +23,7 @@ func (r *Runtime) noteAppWait(app control.AppView, revision uint64, key, reason 
 	if reason == "" {
 		if seen {
 			delete(r.appWaits, id)
-			log.Printf("app step %s (op %s, rev %d): moving", id, app.Operation.ID, revision)
+			logsub.Infof(logsub.Engine, "app step %s (op %s, rev %d): moving", id, app.Operation.ID, revision)
 		}
 		return
 	}
@@ -37,7 +37,7 @@ func (r *Runtime) noteAppWait(app control.AppView, revision uint64, key, reason 
 		clear(r.appWaits)
 	}
 	r.appWaits[id] = reason
-	log.Printf("app step %s (op %s, rev %d) waiting: %s", id, app.Operation.ID, revision, reason)
+	logsub.Infof(logsub.Engine, "app step %s (op %s, rev %d) waiting: %s", id, app.Operation.ID, revision, reason)
 }
 
 func (r *Runtime) appDependencyWait(e deployment.Execution, key string) string {

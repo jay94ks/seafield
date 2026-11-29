@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 셸 (UI-1A, REQ-67, 캔버스 NodeShell · NodeShellIx v154)
+// 노드 셸 (UI-1A, REQ-67, 캔버스 NodeShell · NodeShellIx v154)
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Terminal } from '@xterm/xterm';
@@ -39,6 +39,7 @@ import { DEFAULT_POLL_MS, usePoll, type Loaded } from '../lib/usePoll';
 import { ago, fmtBytes } from '../lib/format';
 import { eulReul, eunNeun, iGa } from '../lib/josa';
 import { nodeShellSessionsLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
 
 // ── 공통 ──
 
@@ -49,49 +50,48 @@ export function useShellPolicy(poll = DEFAULT_POLL_MS) {
   return { q, forbidden };
 }
 
-export const idleText = (sec: number) => (sec % 86400 === 0 ? `${sec / 86400}일` : sec % 3600 === 0 ? `${sec / 3600}시간` : sec >= 60 ? `${Math.round(sec / 60)}분` : `${sec}초`);
+export const idleText = (sec: number) => (sec % 86400 === 0 ? tr('{p0}일', { p0: sec / 86400 }) : sec % 3600 === 0 ? tr('{p0}시간', { p0: sec / 3600 }) : sec >= 60 ? tr('{p0}분', { p0: Math.round(sec / 60) }) : tr('{sec}초', { sec }));
 
 /** 연 지 얼마나 됐는지: 18분째, 1시간 4분째 */
 export function elapsed(iso: string, now = Date.now()): string {
   const m = Math.max(0, Math.floor((now - Date.parse(iso)) / 60000));
-  if (m < 1) return '방금 열림';
-  if (m < 60) return `${m}분째`;
+  if (m < 1) return tr('방금 열림');
+  if (m < 60) return tr('{m}분째', { m });
   const h = Math.floor(m / 60);
-  return `${h}시간${m % 60 ? ` ${m % 60}분` : ''}째`;
+  return tr('{h}시간{p1}째', { h, p1: m % 60 ? tr(' {p0}분', { p0: m % 60 }) : '' });
 }
 
-/** 서버 셸 상태 꼬리표(서버 상세 머리) */
+/** 노드 셸 상태 꼬리표(노드 상세 머리) */
 export function ShellBadges({ node }: { node: string }) {
   const { q } = useShellPolicy();
   const n = q.data?.nodes.find((x) => x.node === node);
   if (!n) return null;
-  const how = n.shell === 'inherit' ? '클러스터 정책' : '이 서버 설정';
+  const how = n.shell === 'inherit' ? tr('클러스터 정책') : tr('이 노드 설정');
   return (
     <>
-      <Badge tone={n.enabled ? 'ok' : 'un'}>{`셸 ${n.enabled ? '켜짐' : '꺼짐'} · ${how}`}</Badge>
-      {n.sudo && <Badge tone="wa">sudo 허용</Badge>}
+      <Badge tone={n.enabled ? 'ok' : 'un'}>{tr('셸 {p0} · {how}', { p0: n.enabled ? tr('켜짐') : tr('꺼짐'), how })}</Badge>
+      {n.sudo && <Badge tone="wa">{tr('sudo 허용')}</Badge>}
     </>
   );
 }
 
-/** 셸을 열 수 없는 이유(서버 목록 ⋯ 메뉴·셸 탭) */
+/** 셸을 열 수 없는 이유(노드 목록 ⋯ 메뉴·셸 탭) */
 export function shellBlocked(node: string, p: NodeShellPolicy | undefined, forbidden: boolean): string | undefined {
-  if (forbidden) return '이 서버의 셸 권한이 없습니다';
-  if (!p) return '셸 설정을 읽는 중입니다';
+  if (forbidden) return tr('이 노드의 셸 권한이 없습니다');
+  if (!p) return tr('셸 설정을 읽는 중입니다');
   const n = p.nodes.find((x) => x.node === node);
-  if (!n) return '이 서버의 셸 권한이 없습니다';
-  if (!n.enabled) return `${node}${eunNeun(node)} 셸이 꺼져 있습니다`;
-  if (!n.ready) return `${node}의 전용 계정이 준비되지 않았습니다`;
+  if (!n) return tr('이 노드의 셸 권한이 없습니다');
+  if (!n.enabled) return tr('{node}{p1} 셸이 꺼져 있습니다', { node, p1: eunNeun(node) });
+  if (!n.ready) return tr('{node}의 전용 계정이 준비되지 않았습니다', { node });
   return undefined;
 }
 
 function disabledBand(n: NodeShellNode) {
-  const why = n.shell === 'off' ? '서버 설정 ‘이 서버만 끄기’' : '클러스터 정책 꺼짐';
+  const why = n.shell === 'off' ? tr('노드 설정 ‘이 노드만 끄기’') : tr('클러스터 정책 꺼짐');
   return (
     <div className="bn warn">
       {n.node}
-      {eunNeun(n.node)} 셸이 꺼져 있습니다({why}). 시스템 관리자가 켜야 열 수 있습니다.
-    </div>
+      {eunNeun(n.node)} {' '}{tr('셸이 꺼져 있습니다({a}). 시스템 관리자가 켜야 열 수 있습니다.', { a: why })}</div>
   );
 }
 
@@ -246,7 +246,7 @@ interface Tab {
 
 const FONT_SIZES = [12, 13, 14, 16];
 
-/** 서버 상세 › 셸 탭 */
+/** 노드 상세 › 셸 탭 */
 export function NodeShellTab({ node }: { node: string }) {
   const session = useSession();
   const me = session.user.id;
@@ -266,7 +266,7 @@ export function NodeShellTab({ node }: { node: string }) {
   const patch = useCallback((key: number, f: (t: Tab) => Partial<Tab>) => setTabs((ts) => ts.map((t) => (t.key === key ? { ...t, ...f(t) } : t))), []);
   const open = useCallback(() => {
     const key = ++seq.current;
-    setTabs((ts) => [...ts, { key, name: `세션 ${key}`, opId: newOpId(), phase: 'opening', stats: { rx: 0, tx: 0 } }]);
+    setTabs((ts) => [...ts, { key, name: tr('세션 {key}', { key }), opId: newOpId(), phase: 'opening', stats: { rx: 0, tx: 0 } }]);
     setActive(key);
   }, []);
   const reopen = (key: number) => patch(key, () => ({ opId: newOpId(), phase: 'opening', ended: undefined, byMe: false, session: undefined, stats: { rx: 0, tx: 0 } }));
@@ -284,7 +284,7 @@ export function NodeShellTab({ node }: { node: string }) {
     terms.current.get(key)?.close();
   };
 
-  // 서버 목록의 '셸 열기'에서 왔으면 바로 하나 연다.
+  // 노드 목록의 '셸 열기'에서 왔으면 바로 하나 연다.
   const ready = !!n && n.enabled && n.ready;
   useEffect(() => {
     if (params.get('new') !== '1' || !ready) return;
@@ -300,53 +300,48 @@ export function NodeShellTab({ node }: { node: string }) {
 
   return (
     <div className="col" style={{ gap: 20 }}>
-      <HelpBox terms="셸 (SSH shell) · 세션 (session) · 전용 계정 (sfc-shell) · sudo 허용 (root 전환)">
-        <b>이 화면은</b> 이 서버에 SSH로 들어가는 터미널입니다. Seafield가 권한을 확인한 뒤 이 서버의 Seafield Cluster 전용 계정(<span className="mono">{q.data?.account ?? 'sfc-shell'}</span>, root 아님)으로 로그인해 줍니다. OS 비밀번호나 키는 넣지 않습니다. root가 필요하면 sudo를 쓰는데, 서버 설정에서 허용한 서버만 됩니다. 입력한 내용과 화면은 기록하지 않고, 누가·언제·얼마나 주고받았는지만 작업 기록에 남습니다.
-      </HelpBox>
+      <HelpBox terms={tr('셸 (SSH shell) · 세션 (session) · 전용 계정 (sfc-shell) · sudo 허용 (root 전환)')}>
+        <b>{tr('이 화면은')}</b> {' '}{tr('이 노드에 SSH로 들어가는 터미널입니다. Seafield가 권한을 확인한 뒤 이 노드의 Seafield Cluster 전용 계정(')}<span className="mono">{q.data?.account ?? 'sfc-shell'}</span>{tr(', root 아님)으로 로그인해 줍니다. OS 비밀번호나 키는 넣지 않습니다. root가 필요하면 sudo를 쓰는데, 노드 설정에서 허용한 노드만 됩니다. 입력한 내용과 화면은 기록하지 않고, 누가·언제·얼마나 주고받았는지만 작업 기록에 남습니다.')}</HelpBox>
       {forbidden || (q.data && !n) ? (
         <div className="bn err">
-          {node} 셸을 열 권한이 없습니다. 시스템 관리자에게 서버 셸 권한을 요청하세요. <code className="small">forbidden</code>
+          {node} {' '}{tr('셸을 열 권한이 없습니다. 시스템 관리자에게 노드 셸 권한을 요청하세요.')}{' '}<code className="small">forbidden</code>
         </div>
       ) : q.error !== undefined && !q.data ? (
-        <ErrorBand error={q.error} what="서버 셸 설정을 읽지 못했습니다" onRetry={q.refresh} />
+        <ErrorBand error={q.error} what={tr('노드 셸 설정을 읽지 못했습니다')} onRetry={q.refresh} />
       ) : n && !n.enabled ? (
         disabledBand(n)
       ) : null}
       <section ref={card} className="card shell-card" style={{ gap: 10 }}>
         <div className="row between" style={{ gap: 8 }}>
-          <h2>SSH 세션</h2>
+          <h2>{tr('SSH 세션')}</h2>
           <span className="row" style={{ gap: 8 }}>
             <button type="button" className="btn" disabled={!!blocked} title={blocked} onClick={open}>
-              ＋ 새 세션
-            </button>
-            <Menu label="글꼴 크기" className="btn" button="글꼴 ▾" items={FONT_SIZES.map((s) => ({ label: `${s}px${s === font ? ' ✓' : ''}`, onSelect: () => setFont(s) }))} />
+              {tr('＋ 새 세션')}</button>
+            <Menu label={tr('글꼴 크기')} className="btn" button={tr('글꼴 ▾')} items={FONT_SIZES.map((s) => ({ label: `${s}px${s === font ? ' ✓' : ''}`, onSelect: () => setFont(s) }))} />
             <button type="button" className="btn" disabled={!tabs.length} onClick={fullscreen}>
-              ⛶ 전체 화면
-            </button>
+              {tr('⛶ 전체 화면')}</button>
             <button type="button" className="btn danger" disabled={cur?.phase !== 'open'} onClick={() => cur && disconnect(cur.key)}>
-              연결 끊기
-            </button>
+              {tr('연결 끊기')}</button>
           </span>
         </div>
         {!tabs.length ? (
           <div className="shell-empty">
-            <span>{blocked ? blocked + '.' : '열린 세션이 없습니다. ‘＋ 새 세션’을 누르면 이 서버의 전용 계정으로 로그인합니다.'}</span>
+            <span>{blocked ? blocked + '.' : tr('열린 세션이 없습니다. ‘＋ 새 세션’을 누르면 이 노드의 전용 계정으로 로그인합니다.')}</span>
             {!blocked && (
               <button type="button" className="btn primary" onClick={open}>
-                ＋ 새 세션
-              </button>
+                {tr('＋ 새 세션')}</button>
             )}
           </div>
         ) : (
           <div>
-            <div className="shell-tabs" role="tablist" aria-label="셸 세션">
+            <div className="shell-tabs" role="tablist" aria-label={tr('셸 세션')}>
               {tabs.map((t) => (
                 <span key={t.key} role="tab" aria-selected={t.key === active} className={t.key === active ? 'on' : ''} onClick={() => setActive(t.key)}>
                   {renaming === t.key ? (
                     <input
                       autoFocus
                       defaultValue={t.name}
-                      aria-label="세션 이름"
+                      aria-label={tr('세션 이름')}
                       onClick={(e) => e.stopPropagation()}
                       onBlur={(e) => (patch(t.key, () => ({ name: e.target.value.trim() || t.name })), setRenaming(undefined))}
                       onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()}
@@ -355,30 +350,30 @@ export function NodeShellTab({ node }: { node: string }) {
                     <span>
                       {t.name} · {t.session?.account ?? q.data?.account ?? 'sfc-shell'}
                       {t.phase === 'opening' && ' …'}
-                      {t.phase === 'ended' && ' (닫힘)'}
+                      {t.phase === 'ended' && tr(' (닫힘)')}
                     </span>
                   )}
                   <span className="shell-tab-more" onClick={(e) => e.stopPropagation()}>
                     <Menu
-                      label={`${t.name} 메뉴`}
+                      label={tr('{name} 메뉴', { name: t.name })}
                       className="shell-tab-btn"
                       align="left"
                       items={[
-                        { label: '이름 바꾸기', onSelect: () => setRenaming(t.key) },
-                        { label: '같은 서버에 새 세션', onSelect: open, disabledReason: blocked },
-                        { label: '화면 지우기', onSelect: () => terms.current.get(t.key)?.clear() },
-                        { label: '화면 내용 복사', onSelect: () => void terms.current.get(t.key)?.copy() },
+                        { label: tr('이름 바꾸기'), onSelect: () => setRenaming(t.key) },
+                        { label: tr('같은 노드에 새 세션'), onSelect: open, disabledReason: blocked },
+                        { label: tr('화면 지우기'), onSelect: () => terms.current.get(t.key)?.clear() },
+                        { label: tr('화면 내용 복사'), onSelect: () => void terms.current.get(t.key)?.copy() },
                         { sep: true, label: '' },
-                        { label: '연결 끊기', onSelect: () => disconnect(t.key), disabledReason: t.phase === 'open' ? undefined : '열린 세션이 아닙니다' },
+                        { label: tr('연결 끊기'), onSelect: () => disconnect(t.key), disabledReason: t.phase === 'open' ? undefined : tr('열린 세션이 아닙니다') },
                       ]}
                     />
                   </span>
-                  <button type="button" className="shell-tab-btn" aria-label={`${t.name} 닫기`} onClick={(e) => (e.stopPropagation(), closeTab(t.key))}>
+                  <button type="button" className="shell-tab-btn" aria-label={tr('{name} 닫기', { name: t.name })} onClick={(e) => (e.stopPropagation(), closeTab(t.key))}>
                     ✕
                   </button>
                 </span>
               ))}
-              <button type="button" className="shell-tab-btn add" aria-label="새 세션" disabled={!!blocked} title={blocked} onClick={open}>
+              <button type="button" className="shell-tab-btn add" aria-label={tr('새 세션')} disabled={!!blocked} title={blocked} onClick={open}>
                 ＋
               </button>
             </div>
@@ -416,8 +411,7 @@ function EndBand({ tab, node, idle, max, onReopen }: { tab: Tab; node: string; i
     <>
       {' '}
       <button type="button" className="linkish" onClick={onReopen}>
-        다시 열기
-      </button>
+        {tr('다시 열기')}</button>
     </>
   );
   const band = (tone: 'info' | 'warn' | 'err', body: ReactNode, code?: string) => (
@@ -435,26 +429,26 @@ function EndBand({ tab, node, idle, max, onReopen }: { tab: Tab; node: string; i
   if (e.kind === 'refused') {
     switch (e.why) {
       case 'forbidden':
-        return band('err', `${node} 셸을 열 권한이 없습니다. 시스템 관리자에게 서버 셸 권한을 요청하세요.`, 'forbidden');
+        return band('err', tr('{node} 셸을 열 권한이 없습니다. 시스템 관리자에게 노드 셸 권한을 요청하세요.', { node }), 'forbidden');
       case 'node-shell-disabled':
-        return band('warn', `${node}${eunNeun(node)} 셸이 꺼져 있습니다. 시스템 관리자가 켜야 열 수 있습니다.`, 'node-shell-disabled');
+        return band('warn', tr('{node}{p1} 셸이 꺼져 있습니다. 시스템 관리자가 켜야 열 수 있습니다.', { node, p1: eunNeun(node) }), 'node-shell-disabled');
       case 'node-shell-not-ready':
-        return band('err', `${node}의 전용 계정이 준비되지 않았습니다${e.notReady ? `: ${e.notReady}` : '.'}`, 'node-shell-not-ready');
+        return band('err', tr('{node}의 전용 계정이 준비되지 않았습니다{p1}', { node, p1: e.notReady ? `: ${e.notReady}` : '.' }), 'node-shell-not-ready');
       case 'limit':
-        return band('warn', `${node}에서 내 세션이 이미 ${e.max ?? max ?? '최대'}개입니다. 하나를 닫고 다시 여세요.`, 'limit');
+        return band('warn', tr('{node}에서 내 세션이 이미 {p1}개입니다. 하나를 닫고 다시 여세요.', { node, p1: e.max ?? max ?? tr('최대') }), 'limit');
       case 'node-unreachable':
       case undefined:
-        return band('err', `${node}${iGa(node)} 응답하지 않습니다.`, 'node-unreachable');
+        return band('err', tr('{node}{p1} 응답하지 않습니다.', { node, p1: iGa(node) }), 'node-unreachable');
       default:
-        return band('err', `${node} 셸을 열지 못했습니다${e.notReady ? `: ${e.notReady}` : '.'}`, e.why);
+        return band('err', tr('{node} 셸을 열지 못했습니다{p1}', { node, p1: e.notReady ? `: ${e.notReady}` : '.' }), e.why);
     }
   }
-  if (e.kind === 'error') return band('err', `연결이 끊겼습니다(${e.code === 'node-unreachable' || e.code === 'disconnected' ? `${node} 응답 없음` : e.code}). 세션은 서버에서 닫혔습니다.`);
-  if (e.reason === 'idle') return band('info', `${idle ? idleText(idle) : '한동안'} 동안 쓰지 않아 세션 ${id}${eulReul(id)} 닫았습니다.`);
+  if (e.kind === 'error') return band('err', tr('연결이 끊겼습니다({p0}). 세션은 노드에서 닫혔습니다.', { p0: e.code === 'node-unreachable' || e.code === 'disconnected' ? tr('{node} 응답 없음', { node }) : e.code }));
+  if (e.reason === 'idle') return band('info', tr('{p0} 동안 쓰지 않아 세션 {id}{p2} 닫았습니다.', { p0: idle ? idleText(idle) : tr('한동안'), id, p2: eulReul(id) }));
   // 정책·권한이 바뀌어 sfcd가 닫음 (데몬 #325)
-  if (e.reason === 'policy') return band('warn', `셸 정책이나 권한이 바뀌어 세션 ${id}${eulReul(id)} 닫았습니다.`);
-  if (e.reason === 'closed') return tab.byMe ? band('info', `세션 ${id}${eulReul(id)} 닫았습니다.`) : band('warn', `시스템 관리자${e.by ? ` ${e.by}${iGa(e.by)}` : '가'} 세션 ${id}${eulReul(id)} 닫았습니다.`);
-  return band('info', `세션 ${id}${iGa(id)} 끝났습니다(종료 코드 ${e.code}).`);
+  if (e.reason === 'policy') return band('warn', tr('셸 정책이나 권한이 바뀌어 세션 {id}{p1} 닫았습니다.', { id, p1: eulReul(id) }));
+  if (e.reason === 'closed') return tab.byMe ? band('info', tr('세션 {id}{p1} 닫았습니다.', { id, p1: eulReul(id) })) : band('warn', tr('시스템 관리자{p0} 세션 {id}{p2} 닫았습니다.', { p0: e.by ? ` ${e.by}${iGa(e.by)}` : tr('가'), id, p2: eulReul(id) }));
+  return band('info', tr('세션 {id}{p1} 끝났습니다(종료 코드 {code}).', { id, p1: iGa(id), code: e.code }));
 }
 
 function StatusBar({ tab, idle, mine, max }: { tab: Tab; idle?: number; mine: number; max?: number }) {
@@ -467,27 +461,27 @@ function StatusBar({ tab, idle, mine, max }: { tab: Tab; idle?: number; mine: nu
   return (
     <div className="shell-bar">
       <span>
-        세션 <span className="mono">{s.sessionId}</span>
+        {tr('세션')}{' '}<span className="mono">{s.sessionId}</span>
       </span>
       <span>
-        계정 {s.account} · sudo {s.sudo ? '허용' : '막기'}
+        {tr('계정')}{' '}{s.account} · sudo {s.sudo ? tr('허용') : tr('막기')}
       </span>
       <span>{elapsed(s.openedAt)}</span>
       <span>
         ↓ {fmtBytes(tab.stats.rx)} · ↑ {fmtBytes(tab.stats.tx)}
       </span>
-      {idle !== undefined && <span>유휴 {idleText(idle)}이면 닫힘</span>}
+      {idle !== undefined && <span>{tr('유휴 {a}이면 닫힘', { a: idleText(idle) })}</span>}
       {max !== undefined && (
         <span>
-          이 서버의 내 세션 {mine} / {max}
+          {tr('이 노드의 내 세션')}{' '}{mine} / {max}
         </span>
       )}
-      <span style={{ marginLeft: 'auto' }}>복사 Ctrl+Shift+C · 붙여넣기 Ctrl+Shift+V</span>
+      <span style={{ marginLeft: 'auto' }}>{tr('복사 Ctrl+Shift+C · 붙여넣기 Ctrl+Shift+V')}</span>
     </div>
   );
 }
 
-// ── 이 서버의 셸 설정 (시스템 관리자) ──
+// ── 이 노드의 셸 설정 (시스템 관리자) ──
 
 function NodeSettingsCard({ node, policy, onDone }: { node: NodeShellNode; policy: NodeShellPolicy; onDone: () => void }) {
   const [shell, setShell] = useState<ShellMode>(node.shell);
@@ -499,7 +493,7 @@ function NodeSettingsCard({ node, policy, onDone }: { node: NodeShellNode; polic
     if (m.busy || (m.op && m.op.state !== 'applied')) return;
     setShell(node.shell);
     setSudo(node.sudo);
-    // 서버 값이 바뀌면 칸을 맞춘다
+    // 노드 값이 바뀌면 칸을 맞춘다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node.shell, node.sudo]);
   const same = shell === node.shell && sudo === node.sudo;
@@ -510,58 +504,57 @@ function NodeSettingsCard({ node, policy, onDone }: { node: NodeShellNode; polic
   const granted = new Set(policy.grants.filter((g) => g.nodes.includes(node.node)).map((g) => g.user));
   const count = people.data ? people.data.items.filter((u: UserRecord) => u.enabled && (u.systemAdmin || granted.has(u.id))).length : undefined;
   return (
-    <Card title={<h2>이 서버의 셸 설정</h2>} actions={<span className="muted small">시스템 관리자</span>}>
+    <Card title={<h2>{tr('이 노드의 셸 설정')}</h2>} actions={<span className="muted small">{tr('시스템 관리자')}</span>}>
       <div className="shell-kv">
-        <span className="muted">셸 열기</span>
+        <span className="muted">{tr('셸 열기')}</span>
         <span>
           <select value={shell} onChange={(e) => setShell(e.target.value as ShellMode)} disabled={m.busy}>
-            <option value="inherit">클러스터 정책 따르기 (지금 {policy.enabled ? '켜짐' : '꺼짐'})</option>
-            <option value="on">이 서버만 켜기</option>
-            <option value="off">이 서버만 끄기</option>
+            <option value="inherit">{tr('클러스터 정책 따르기 (지금')}{' '}{policy.enabled ? tr('켜짐') : tr('꺼짐')})</option>
+            <option value="on">{tr('이 노드만 켜기')}</option>
+            <option value="off">{tr('이 노드만 끄기')}</option>
           </select>
         </span>
-        <span className="muted">sudo로 root 전환</span>
+        <span className="muted">{tr('sudo로 root 전환')}</span>
         <span>
           <select value={sudo ? 'allow' : 'block'} onChange={(e) => setSudo(e.target.value === 'allow')} disabled={m.busy}>
-            <option value="allow">허용</option>
-            <option value="block">막기 (기본)</option>
+            <option value="allow">{tr('허용')}</option>
+            <option value="block">{tr('막기 (기본)')}</option>
           </select>
         </span>
-        <span className="muted">전용 계정</span>
+        <span className="muted">{tr('전용 계정')}</span>
         <span className="row" style={{ gap: 6 }}>
           <span className="mono">{policy.account}</span> ·{' '}
-          {node.ready ? <Badge tone="ok">준비됨</Badge> : <Badge tone="er" title={node.notReady}>준비 안 됨</Badge>}
+          {node.ready ? <Badge tone="ok">{tr('준비됨')}</Badge> : <Badge tone="er" title={node.notReady}>{tr('준비 안 됨')}</Badge>}
           {!node.ready && node.notReady && <span className="muted small">{notReadyText(node.notReady)}</span>}
         </span>
       </div>
-      <span className="muted small">전용 계정과 그 계정의 로그인 키는 이 서버의 sfcd가 만들고 관리합니다. sudo 설정을 바꾸면 새 세션부터 적용되고, 열린 세션은 그대로입니다. 클러스터 정책은 서버 › 서버 셸 설정에서 바꿉니다.</span>
-      {m.op?.state === 'failed' && m.op.resultCode === 1 && <div className="note wa small">그사이 셸 설정이 바뀌었습니다. 새로 읽은 값을 확인하고 다시 저장해 주세요.</div>}
+      <span className="muted small">{tr('전용 계정과 그 계정의 로그인 키는 이 노드의 sfcd가 만들고 관리합니다. sudo 설정을 바꾸면 새 세션부터 적용되고, 열린 세션은 그대로입니다. 클러스터 정책은 노드 › 노드 셸 설정에서 바꿉니다.')}</span>
+      {m.op?.state === 'failed' && m.op.resultCode === 1 && <div className="note wa small">{tr('그사이 셸 설정이 바뀌었습니다. 새로 읽은 값을 확인하고 다시 저장해 주세요.')}</div>}
       <MutationError error={m.error} />
       {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && onDone())} />}
       <div className="row" style={{ justifyContent: 'flex-end' }}>
         <button type="button" className="btn primary" disabled={same || m.busy} onClick={() => (sudo && !node.sudo ? setConfirm(true) : send())}>
-          {m.busy ? '보내는 중…' : '저장'}
+          {m.busy ? tr('보내는 중…') : tr('저장')}
         </button>
       </div>
       {confirm && (
-        <ConfirmDialog title={`${node.node}에서 sudo를 허용할까요?`} target={node.node} actionLabel="허용" onConfirm={send} onClose={() => setConfirm(false)}>
+        <ConfirmDialog title={tr('{node}에서 sudo를 허용할까요?', { node: node.node })} target={node.node} actionLabel={tr('허용')} onConfirm={send} onClose={() => setConfirm(false)}>
           <p style={{ margin: 0 }}>
-            {node.node}에서 셸을 여는 사람은 <span className="mono">sudo</span>로 root가 될 수 있습니다. 컨테이너·데이터·Seafield Cluster 설정까지 모두 바꿀 수 있으니, 이 서버의 셸 권한이 있는 사람{count !== undefined ? `(지금 ${count}명: 시스템 관리자와 이 서버의 셸 권한을 받은 사람)` : ''}을 먼저 확인하세요.
-          </p>
-          <div className="note wa small">새 세션부터 적용됩니다. 열린 세션은 그대로입니다.</div>
+            {node.node}{tr('에서 셸을 여는 사람은')}{' '}<span className="mono">sudo</span>{tr('로 root가 될 수 있습니다. 컨테이너·데이터·Seafield Cluster 설정까지 모두 바꿀 수 있으니, 이 노드의 셸 권한이 있는 사람{a}을 먼저 확인하세요.', { a: count !== undefined ? tr('(지금 {count}명: 시스템 관리자와 이 노드의 셸 권한을 받은 사람)', { count }) : '' })}</p>
+          <div className="note wa small">{tr('새 세션부터 적용됩니다. 열린 세션은 그대로입니다.')}</div>
         </ConfirmDialog>
       )}
     </Card>
   );
 }
 
-// ── 이 서버에 열린 세션 ──
+// ── 이 노드에 열린 세션 ──
 
 function OpenSessionsCard({ node, me, admin, q }: { node: string; me: string; admin: boolean; q: Loaded<NodeShellSession[]> }) {
   const [closing, setClosing] = useState<NodeShellSession>();
   return (
-    <Card title="이 서버에 열린 세션">
-      <Load q={q} rows={2} what="열린 세션을 읽지 못했습니다">
+    <Card title={tr('이 노드에 열린 세션')}>
+      <Load q={q} rows={2} what={tr('열린 세션을 읽지 못했습니다')}>
         {(all) => {
           const list = all.filter((s) => s.node === node);
           return list.length ? (
@@ -569,31 +562,30 @@ function OpenSessionsCard({ node, me, admin, q }: { node: string; me: string; ad
               <table className="tbl" style={{ fontSize: 12 }}>
                 <thead>
                   <tr>
-                    <th>누가</th>
-                    <th>세션</th>
-                    <th>상태</th>
-                    <th>언제부터</th>
-                    <th>주고받음</th>
-                    <th aria-label="닫기" />
+                    <th>{tr('누가')}</th>
+                    <th>{tr('세션')}</th>
+                    <th>{tr('상태')}</th>
+                    <th>{tr('언제부터')}</th>
+                    <th>{tr('주고받음')}</th>
+                    <th aria-label={tr('닫기')} />
                   </tr>
                 </thead>
                 <tbody>
                   {list.map((s) => (
                     <tr key={s.sessionId}>
-                      <td>{s.user === me ? `${s.username} (나)` : s.username}</td>
+                      <td>{s.user === me ? tr('{username} (나)', { username: s.username }) : s.username}</td>
                       <td className="mono">{s.sessionId}</td>
                       <td>
                         <Badge tone={s.state === 'opened' ? 'ok' : s.state === 'closing' ? 'wa' : 'un'}>{SESSION_STATE_KO[s.state]}</Badge>
                       </td>
                       <td>{elapsed(s.openedAt)}</td>
                       <td>
-                        {fmtBytes(s.bytesIn + s.bytesOut)} · 마지막 {ago(s.lastActivity)}
+                        {fmtBytes(s.bytesIn + s.bytesOut)} {' '}{tr('· 마지막')}{' '}{ago(s.lastActivity)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         {admin && s.user !== me && canCloseSession(s) && (
                           <button type="button" className="btn danger sm" onClick={() => setClosing(s)}>
-                            닫기…
-                          </button>
+                            {tr('닫기…')}</button>
                         )}
                       </td>
                     </tr>
@@ -602,11 +594,11 @@ function OpenSessionsCard({ node, me, admin, q }: { node: string; me: string; ad
               </table>
             </div>
           ) : (
-            <span className="muted small">이 서버에 열린 세션이 없습니다.</span>
+            <span className="muted small">{tr('이 노드에 열린 세션이 없습니다.')}</span>
           );
         }}
       </Load>
-      <span className="muted small">다른 사람의 세션을 닫는 것은 시스템 관리자만 할 수 있습니다. 열기·닫기는 작업 기록에 남습니다.</span>
+      <span className="muted small">{tr('다른 사람의 세션을 닫는 것은 시스템 관리자만 할 수 있습니다. 열기·닫기는 작업 기록에 남습니다.')}</span>
       {closing && <CloseSessionDialog s={closing} onClose={() => (setClosing(undefined), void q.refresh())} />}
     </Card>
   );
@@ -617,53 +609,50 @@ function CloseSessionDialog({ s, onClose }: { s: NodeShellSession; onClose: () =
   const done = m.op?.state === 'applied';
   return (
     <Dialog
-      title={`${s.username}의 세션 ${s.sessionId}${eulReul(s.sessionId)} 닫을까요?`}
+      title={tr('{username}의 세션 {sessionId}{p2} 닫을까요?', { username: s.username, sessionId: s.sessionId, p2: eulReul(s.sessionId) })}
       width={560}
       danger
       onClose={onClose}
       footer={
         done ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
-          </button>
+            {tr('닫기')}</button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
-            </button>
+              {tr('취소')}</button>
             <button type="button" className="btn danger solid" disabled={m.busy} onClick={() => void sendOp(m, nodeShellClosePath(s.sessionId), {})}>
-              {m.busy ? '보내는 중…' : '닫기'}
+              {m.busy ? tr('보내는 중…') : tr('닫기')}
             </button>
           </>
         )
       }
     >
       <p style={{ margin: 0 }}>
-        {s.node} · {elapsed(s.openedAt)} · 마지막 활동 {ago(s.lastActivity)}. 실행 중인 명령도 함께 끝납니다. {s.username}의 화면에 ‘시스템 관리자가 닫음’이 뜹니다.
-      </p>
-      {m.op?.state === 'failed' && <div className="note wa small">이미 끝난 세션입니다.</div>}
+        {s.node} · {elapsed(s.openedAt)} {' '}{tr('· 마지막 활동 {a}. 실행 중인 명령도 함께 끝납니다. {b}의 화면에 ‘시스템 관리자가 닫음’이 뜹니다.', { a: ago(s.lastActivity), b: s.username })}</p>
+      {m.op?.state === 'failed' && <div className="note wa small">{tr('이미 끝난 세션입니다.')}</div>}
       <MutationError error={m.error} />
       {m.op && <OpPanel op={m.op} onChange={m.setOp} />}
     </Dialog>
   );
 }
 
-// ── 서버 셸 설정 (서버 목록 위, 시스템 관리자) ──
+// ── 노드 셸 설정 (노드 목록 위, 시스템 관리자) ──
 
 const IDLE_CHOICES: [number, string][] = [
-  [300, '5분'],
-  [900, '15분'],
-  [1800, '30분'],
-  [3600, '1시간'],
-  [14400, '4시간'],
-  [28800, '8시간'],
-  [86400, '1일'],
+  [300, tr('5분')],
+  [900, tr('15분')],
+  [1800, tr('30분')],
+  [3600, tr('1시간')],
+  [14400, tr('4시간')],
+  [28800, tr('8시간')],
+  [86400, tr('1일')],
 ];
 
 export function ShellSettingsDialog({ onClose }: { onClose: () => void }) {
   const q = usePoll((s) => nodeShellPolicy(s), [], 0);
   return (
-    <Load q={q} what="서버 셸 설정을 읽지 못했습니다">
+    <Load q={q} what={tr('노드 셸 설정을 읽지 못했습니다')}>
       {(p) => <ShellSettingsForm p={p} onClose={onClose} />}
     </Load>
   );
@@ -677,28 +666,26 @@ function ShellSettingsForm({ p, onClose }: { p: NodeShellPolicy; onClose: () => 
   const sessions = usePoll((s) => nodeShellSessions(s), [], 0, nodeShellSessionsLive);
   const m = useMutation();
   const maxN = Number(max);
-  const bad = !Number.isInteger(maxN) || maxN < 1 || maxN > 16 ? '1에서 16 사이로 넣어 주세요' : undefined;
+  const bad = !Number.isInteger(maxN) || maxN < 1 || maxN > 16 ? tr('1에서 16 사이로 넣어 주세요') : undefined;
   const same = enabled === p.enabled && maxN === p.maxSessions && idle === p.idleSeconds;
   const done = m.op?.state === 'applied';
   const idleChoices = IDLE_CHOICES.some(([v]) => v === p.idleSeconds) ? IDLE_CHOICES : [...IDLE_CHOICES, [p.idleSeconds, idleText(p.idleSeconds)] as [number, string]].sort((a, b) => a[0] - b[0]);
   const effective = (n: NodeShellNode) => n.shell === 'on' || (n.shell === 'inherit' && enabled);
   return (
     <Dialog
-      title="서버 셸 설정"
+      title={tr('노드 셸 설정')}
       width={560}
       onClose={onClose}
       footer={
         done ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
-          </button>
+            {tr('닫기')}</button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
-            </button>
+              {tr('취소')}</button>
             <button type="button" className="btn primary" disabled={same || !!bad || m.busy} onClick={() => void sendOp(m, NODE_SHELL_PATH, { enabled, maxSessions: maxN, idleSeconds: idle, expected: p.revision }, 'PUT')}>
-              {m.busy ? '보내는 중…' : '저장'}
+              {m.busy ? tr('보내는 중…') : tr('저장')}
             </button>
           </>
         )
@@ -707,19 +694,18 @@ function ShellSettingsForm({ p, onClose }: { p: NodeShellPolicy; onClose: () => 
       <label className="check" style={{ alignItems: 'flex-start' }}>
         <input type="checkbox" checked={enabled} disabled={m.busy || done} onChange={(e) => setEnabled(e.target.checked)} style={{ marginTop: 3 }} />
         <span>
-          모든 서버에서 셸 열기 허용 (클러스터 정책)
-          <br />
-          <span className="small muted">서버별로 ‘켬/끔’을 정한 서버는 이 값을 따르지 않습니다.</span>
+          {tr('모든 노드에서 셸 열기 허용 (클러스터 정책)')}<br />
+          <span className="small muted">{tr('노드별로 ‘켬/끔’을 정한 노드는 이 값을 따르지 않습니다.')}</span>
         </span>
       </label>
       <div className="shell-two">
         <label className="field">
-          <span>한 사람의 서버당 세션</span>
+          <span>{tr('한 사람의 노드당 세션')}</span>
           <input type="number" min={1} max={16} value={max} disabled={m.busy || done} onChange={(e) => setMax(e.target.value)} />
           {bad && <span className="small" style={{ color: 'var(--er)' }}>{bad}</span>}
         </label>
         <label className="field">
-          <span>쓰지 않으면 닫기</span>
+          <span>{tr('쓰지 않으면 닫기')}</span>
           <select value={idle} disabled={m.busy || done} onChange={(e) => setIdle(Number(e.target.value))}>
             {idleChoices.map(([v, l]) => (
               <option key={v} value={v}>
@@ -733,11 +719,11 @@ function ShellSettingsForm({ p, onClose }: { p: NodeShellPolicy; onClose: () => 
         <table className="tbl" style={{ fontSize: 12 }}>
           <thead>
             <tr>
-              <th>서버</th>
-              <th>셸</th>
-              <th>실제</th>
+              <th>{tr('노드')}</th>
+              <th>{tr('셸')}</th>
+              <th>{tr('실제')}</th>
               <th>sudo</th>
-              <th>전용 계정</th>
+              <th>{tr('전용 계정')}</th>
             </tr>
           </thead>
           <tbody>
@@ -745,18 +731,18 @@ function ShellSettingsForm({ p, onClose }: { p: NodeShellPolicy; onClose: () => 
               <tr key={n.node}>
                 <td>{n.node}</td>
                 <td>{SHELL_MODE_KO[n.shell]}</td>
-                <td>{effective(n) ? <Badge tone="ok">켜짐</Badge> : <Badge tone="un">꺼짐</Badge>}</td>
-                <td>{n.sudo ? '허용' : '막기'}</td>
-                <td>{n.ready ? <Badge tone="ok">준비됨</Badge> : <Badge tone="er" title={notReadyText(n.notReady)}>준비 안 됨</Badge>}</td>
+                <td>{effective(n) ? <Badge tone="ok">{tr('켜짐')}</Badge> : <Badge tone="un">{tr('꺼짐')}</Badge>}</td>
+                <td>{n.sudo ? tr('허용') : tr('막기')}</td>
+                <td>{n.ready ? <Badge tone="ok">{tr('준비됨')}</Badge> : <Badge tone="er" title={notReadyText(n.notReady)}>{tr('준비 안 됨')}</Badge>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <span className="small muted">
-        서버별 셸·sudo 설정은 각 서버 상세의 셸 탭에서 바꿉니다. 지금 열린 세션 {sessions.data?.length ?? '…'}개 ·{' '}
+        {tr('노드별 셸·sudo 설정은 각 노드 상세의 셸 탭에서 바꿉니다. 지금 열린 세션 {a}개 ·', { a: sessions.data?.length ?? '…' })}{' '}
         <button type="button" className="linkish" onClick={() => setShowAll((x) => !x)}>
-          {showAll ? '접기' : '모두 보기'}
+          {showAll ? tr('접기') : tr('모두 보기')}
         </button>
       </span>
       {showAll && sessions.data && (
@@ -766,17 +752,17 @@ function ShellSettingsForm({ p, onClose }: { p: NodeShellPolicy; onClose: () => 
               {s.username} · {s.node} · <span className="mono">{s.sessionId}</span> · {elapsed(s.openedAt)}
             </li>
           ))}
-          {!sessions.data.length && <li className="muted">열린 세션이 없습니다.</li>}
+          {!sessions.data.length && <li className="muted">{tr('열린 세션이 없습니다.')}</li>}
         </ul>
       )}
-      {m.op?.state === 'failed' && m.op.resultCode === 1 && <div className="note wa small">그사이 셸 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.</div>}
+      {m.op?.state === 'failed' && m.op.resultCode === 1 && <div className="note wa small">{tr('그사이 셸 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.')}</div>}
       <MutationError error={m.error} />
       {m.op && <OpPanel op={m.op} onChange={m.setOp} />}
     </Dialog>
   );
 }
 
-// ── 사용자 상세 › 서버 셸 권한 ──
+// ── 사용자 상세 › 노드 셸 권한 ──
 
 export function UserShellSection({ u }: { u: UserRecord }) {
   const q = usePoll((s) => nodeShellPolicy(s), [], 0);
@@ -786,15 +772,14 @@ export function UserShellSection({ u }: { u: UserRecord }) {
     <>
       <hr className="sep" />
       <div className="row between">
-        <b>서버 셸</b>
+        <b>{tr('노드 셸')}</b>
         <button type="button" className="btn sm" disabled={!q.data} onClick={() => setEdit(true)}>
-          바꾸기…
-        </button>
+          {tr('바꾸기…')}</button>
       </div>
-      <Load q={q} rows={1} what="서버 셸 권한을 읽지 못했습니다">
+      <Load q={q} rows={1} what={tr('노드 셸 권한을 읽지 못했습니다')}>
         {(p) => <ShellNodeChecks p={p} checked={grant} />}
       </Load>
-      <span className="small muted">고른 서버에서만 셸을 열 수 있습니다. 시스템 관리자는 켜진 모든 서버에서 열 수 있습니다. 작업 공간 권한과는 따로입니다.</span>
+      <span className="small muted">{tr('고른 노드에서만 셸을 열 수 있습니다. 시스템 관리자는 켜진 모든 노드에서 열 수 있습니다. 테넌트 권한과는 따로입니다.')}</span>
       {edit && q.data && <GrantDialog u={u} p={q.data} cur={grant} onClose={() => (setEdit(false), void q.refresh())} />}
     </>
   );
@@ -808,8 +793,8 @@ function ShellNodeChecks({ p, checked, onToggle, disabled }: { p: NodeShellPolic
           <input type="checkbox" checked={checked.includes(n.node)} disabled={!onToggle || disabled} onChange={(e) => onToggle?.(n.node, e.target.checked)} />
           <span>
             {n.node}
-            {n.sudo && <span className="small muted"> sudo 허용 서버</span>}
-            {!n.enabled && <span className="small muted"> 셸 꺼짐</span>}
+            {n.sudo && <span className="small muted"> {' '}{tr('sudo 허용 노드')}</span>}
+            {!n.enabled && <span className="small muted"> {' '}{tr('셸 꺼짐')}</span>}
           </span>
         </label>
       ))}
@@ -824,36 +809,34 @@ function GrantDialog({ u, p, cur, onClose }: { u: UserRecord; p: NodeShellPolicy
   const same = [...sel].sort().join() === [...cur].sort().join();
   return (
     <Dialog
-      title={`${u.username} 서버 셸 권한`}
+      title={tr('{username} 노드 셸 권한', { username: u.username })}
       width={420}
       onClose={onClose}
       footer={
         done ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
-          </button>
+            {tr('닫기')}</button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
-            </button>
+              {tr('취소')}</button>
             <button type="button" className="btn primary" disabled={same || m.busy} onClick={() => void sendOp(m, nodeShellGrantPath(u.id), { nodes: [...sel].sort(), expected: p.revision }, 'PUT')}>
-              {m.busy ? '보내는 중…' : '저장'}
+              {m.busy ? tr('보내는 중…') : tr('저장')}
             </button>
           </>
         )
       }
     >
       <ShellNodeChecks p={p} checked={sel} disabled={m.busy || done} onToggle={(n, on) => setSel((s) => (on ? [...s, n] : s.filter((x) => x !== n)))} />
-      <span className="small muted">모두 끄면 서버 셸 권한을 회수합니다. 시스템 관리자만 바꿉니다.</span>
-      {m.op?.state === 'failed' && m.op.resultCode === 1 && <div className="note wa small">그사이 셸 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.</div>}
+      <span className="small muted">{tr('모두 끄면 노드 셸 권한을 회수합니다. 시스템 관리자만 바꿉니다.')}</span>
+      {m.op?.state === 'failed' && m.op.resultCode === 1 && <div className="note wa small">{tr('그사이 셸 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.')}</div>}
       <MutationError error={m.error} />
       {m.op && <OpPanel op={m.op} onChange={m.setOp} />}
     </Dialog>
   );
 }
 
-// ── 서버 셸 목록 (셸 권한만 받은 사람의 왼쪽 메뉴, 캔버스 NodeShellIx v156) ──
+// ── 노드 셸 목록 (셸 권한만 받은 사람의 왼쪽 메뉴, 캔버스 NodeShellIx v156) ──
 
 export function NodeShellListPage() {
   const me = useSession().user.id;
@@ -862,22 +845,22 @@ export function NodeShellListPage() {
   const navigate = useNavigate();
   return (
     <>
-      <PageHeader title="서버 셸" ids="UI-1A" />
-      <span className="small muted">셸을 열 수 있는 서버입니다. 시스템 관리자가 고른 서버만 보입니다.</span>
+      <PageHeader title={tr('노드')} ids="UI-1A" />
+      <span className="small muted">{tr('셸을 열 수 있는 노드입니다. 시스템 관리자가 고른 노드만 보입니다.')}</span>
       {forbidden ? (
-        <div className="bn err">서버 셸 권한이 없습니다. 시스템 관리자에게 서버 셸 권한을 요청하세요.</div>
+        <div className="bn err">{tr('노드 셸 권한이 없습니다. 시스템 관리자에게 노드 셸 권한을 요청하세요.')}</div>
       ) : (
-        <Load q={q} what="서버 셸 설정을 읽지 못했습니다">
+        <Load q={q} what={tr('노드 셸 설정을 읽지 못했습니다')}>
           {(p) => (
             <div className="table-wrap" style={{ marginTop: 12 }}>
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>서버</th>
-                    <th>셸</th>
+                    <th>{tr('노드')}</th>
+                    <th>{tr('셸')}</th>
                     <th>sudo</th>
-                    <th>내 세션</th>
-                    <th aria-label="셸 열기" />
+                    <th>{tr('내 세션')}</th>
+                    <th aria-label={tr('셸 열기')} />
                   </tr>
                 </thead>
                 <tbody>
@@ -887,13 +870,12 @@ export function NodeShellListPage() {
                     return (
                       <tr key={n.node}>
                         <td>{n.node}</td>
-                        <td>{n.enabled ? <Badge tone="ok">켜짐</Badge> : <Badge tone="un">꺼짐</Badge>}</td>
-                        <td>{n.sudo ? '허용' : '막기'}</td>
-                        <td>{mine ? `${mine}개 열림` : '—'}</td>
+                        <td>{n.enabled ? <Badge tone="ok">{tr('켜짐')}</Badge> : <Badge tone="un">{tr('꺼짐')}</Badge>}</td>
+                        <td>{n.sudo ? tr('허용') : tr('막기')}</td>
+                        <td>{mine ? tr('{mine}개 열림', { mine }) : '—'}</td>
                         <td style={{ textAlign: 'right' }}>
                           <button type="button" className={`btn sm${blocked ? '' : ' primary'}`} disabled={!!blocked} title={blocked} onClick={() => navigate(`/servers/${encodeURIComponent(n.node)}/shell?new=1`)}>
-                            셸 열기
-                          </button>
+                            {tr('셸 열기')}</button>
                         </td>
                       </tr>
                     );

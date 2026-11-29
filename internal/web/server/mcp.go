@@ -279,7 +279,7 @@ func checkMCPUsers(u *store.MCPUsers) string {
 	}
 	for _, t := range u.Tenants {
 		if !safeParamRE.MatchString(t) {
-			return "users.tenants: " + oneLine(t, 64) + " is not a workspace name"
+			return "users.tenants: " + oneLine(t, 64) + " is not a tenant name"
 		}
 	}
 	slices.Sort(u.Tenants)
@@ -484,7 +484,7 @@ func applyToolPatch(lang string, m *store.MCPServer, t *store.MCPTool, p mcpTool
 			}
 			t.AllTenants, t.Tenants = false, u.Tenants
 		} else {
-			return "invalid", `tenants: "all" or a list of workspaces`, nil
+			return "invalid", `tenants: "all" or a list of tenants`, nil
 		}
 	}
 	if p.Auto != nil {
@@ -590,7 +590,7 @@ func (s *Server) handlePutMCP(w http.ResponseWriter, r *http.Request, ws *webSes
 	}
 	if req.URL != nil && cur.Auth == "oauth" && (req.Auth == nil || req.Auth.Kind == "oauth") && *req.URL != cur.URL {
 		// The token was issued for the old address (resource) only.
-		writeError(w, http.StatusUnprocessableEntity, "login-required", "url: an OAuth server is moved by connecting it again")
+		writeError(w, http.StatusUnprocessableEntity, "login-required", "url: an OAuth node is moved by connecting it again")
 		return
 	}
 	if req.Users != nil {
@@ -817,7 +817,7 @@ func (s *Server) handleDeleteMCP(w http.ResponseWriter, r *http.Request, ws *web
 		return
 	}
 	if req.ConfirmName != m.Name {
-		writeError(w, http.StatusUnprocessableEntity, "confirm-name", "type the server's name to delete it")
+		writeError(w, http.StatusUnprocessableEntity, "confirm-name", "type the node's name to delete it")
 		return
 	}
 	used := s.mcpUsedBy(m.Name)

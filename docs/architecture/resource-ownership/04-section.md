@@ -86,7 +86,7 @@ Tunnel reconnect job은 시스템 관리 자원 `control/tunnel-reconnects`가 �
 
 이미지 본문 읽기의 원 registry Store/승인 외부 source reader가 실제 native/HTTP reader와 I/O hold를 소유한다. 호출 사용자에게 원 Vault 자격·새 registry grant를 넘기지 않으며 다른 manifest/repository blob을 임의로 읽지 않는다. 실제 Close 뒤 Store gate/reader hold를 반환한다. consumer의 cache commit은 전체 길이/지문과 최종 사용자 응답/EOF 성공 뒤이며, 일부 받은 바이트나 연결 EOF만으로 완료/사용 참조 반환을 주장하지 않는다. [경계](../../reference/image-content.md)를 따른다.
 
-유한 빌드 SDK session은 원 native job이 input/context·output/image FD와 source/Secret/auth/status I/O를 보유한다. Create 전에 optional SDK 모드를 고정하고 기존 daemonless journal을 변경하지 않는다. Sent solve는 재제출하지 않으며 SDK 긍정 결과와 원 daemon Stop/Wait/Remove 뒤에만 OCI 출력을 소비한다. 원 image inode와 모든 session/log callback join 전에는 작업 공간/cache/root를 반환하지 않는다. 이 private Unix socket은 별도 관리 자원·외부 listener가 아니며 [빌드 수명](../../reference/image-build-jobs/07-section.md)을 따른다.
+유한 빌드 SDK session은 원 native job이 input/context·output/image FD와 source/Secret/auth/status I/O를 보유한다. Create 전에 optional SDK 모드를 고정하고 기존 daemonless journal을 변경하지 않는다. Sent solve는 재제출하지 않으며 SDK 긍정 결과와 원 daemon Stop/Wait/Remove 뒤에만 OCI 출력을 소비한다. 원 image inode와 모든 session/log callback join 전에는 테넌트/cache/root를 반환하지 않는다. 이 private Unix socket은 별도 관리 자원·외부 listener가 아니며 [빌드 수명](../../reference/image-build-jobs/07-section.md)을 따른다.
 
 빌드 TLS 자료의 정의는 원 tenant registry source의 CA 참조 또는 내장 registry의 serving chain이다. 원 reader/provider 승인과 registry owner가 공개 인증서만 공급하고 builder는 원 frozen authority의 job-private read-only config를 소유한다. private key/password/Vault 원문과 host CA 저장소를 소유하지 않는다. native TLS/Trust optional 필드는 기존 journal을 변경하지 않으며 원 controls 전송 뒤 다른 trust로 대체하지 않는다. 같은 host의 서로 다른 root 집합은 union하지 않는다([형식·수명](../../reference/image-build-jobs/06-tls.md)).
 
@@ -227,7 +227,7 @@ summary는 해당 원 생산자를 검사한다. public ObservedKind/ObservedBy�
 지우거나 독립 Prune 결과·실제 종료를 판정하지 않는다.
 
 
-서버/컨텍스트 cache 일괄 계획은 사용자 CLI의 검토 입력이다. 공유 관리 자원은 각
+노드/컨텍스트 cache 일괄 계획은 사용자 CLI의 검토 입력이다. 공유 관리 자원은 각
 기존 단일 cache 정리이며 같은 batch prefix의 독립 원 journal을 사용한다. 계획은
 cache 소유권·사용자 권한을 부여하지 않고 app/CD 자원도 생성하지 않는다. 순차
 수락의 일부 결과를 전체 atomic 성공이나 모든 cache의 실제 종료로 표시하지 않는다.
@@ -243,10 +243,10 @@ native journal의 RPC/PolicySize가 소유한다. 원 JobSpec을 바꿔 새 빌�
 종료/원 cache 점유 반환을 서로 대신하지 않는다.
 
 신규 SDK FROM 본문의 정의/인증/TLS는 원 source owner, 원 signed begin의 참조는
-기존 job, BuildKit에 공급하는 임시 본문은 그 job의 원 native 작업 공간이 소유한다.
+기존 job, BuildKit에 공급하는 임시 본문은 그 job의 원 native 테넌트가 소유한다.
 OCI session store의 metadata/이름 없는 layer 파일은 solve 동안만 유지하며 독립
 관리 자원·영속 build cache가 아니다. 전체 본문 검증 뒤 SDK에 노출하고 원 세션
-취소/I/O join·FD Close 뒤 기존 작업 공간 수명으로 반환한다. source 자격이나 CA를
+취소/I/O join·FD Close 뒤 기존 테넌트 수명으로 반환한다. source 자격이나 CA를
 builder의 host별 자격으로 합치지 않으며 다른 source의 승인/캐시로 대체하지 않는다.
 
 

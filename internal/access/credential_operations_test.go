@@ -108,3 +108,28 @@ func TestRestrictedLastIndependentAdminCannotLockNodeCLIPolicy(t *testing.T) {
 		t.Fatal("an independent key able to restore account policy remains recoverable", err)
 	}
 }
+
+// borrow-provider-key style operations need the credential to list them:
+// an unrestricted credential or an approval key never stands in.
+func TestExplicitOperationNeedsTheCredentialToListIt(t *testing.T) {
+	c := enrolled(t)
+	bot := user("bot", true)
+	bot.Credentials[0].Operations = []string{"borrow-provider-key", "restart-task"}
+	c = put(t, c, "admin", bot)
+	u, _ := c.User("bot")
+	session := Session{User: "bot", Credential: "key", AccountRevision: u.Revision}
+	if c.ExplicitOperation(session, "borrow-provider-key") != nil || c.ExplicitOperation(session, "put-user") == nil {
+		t.Fatal("listed operation refused or unlisted one allowed")
+	}
+	session.Approval = &SessionApproval{PublicKey: u.Credentials[0].PublicKey}
+	if c.ExplicitOperation(session, "borrow-provider-key") == nil {
+		t.Fatal("an approval session borrowed")
+	}
+	open := user("open", true) // Operations nil: everything for OperationAllowed
+	c = put(t, c, "admin", open)
+	o, _ := c.User("open")
+	s := Session{User: "open", Credential: "key", AccountRevision: o.Revision}
+	if c.OperationAllowed(s, "borrow-provider-key") != nil || c.ExplicitOperation(s, "borrow-provider-key") == nil {
+		t.Fatal("an unrestricted credential borrowed")
+	}
+}

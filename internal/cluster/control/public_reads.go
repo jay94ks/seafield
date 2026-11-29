@@ -232,9 +232,6 @@ func (p Policy) PublicRead(s state.State, session access.Session, at int64, meth
 				}
 				row := PublicLifecycleUse{ID: use.ID, Kind: use.Kind, Node: use.Node, Revision: ref.Revision}
 				parentID := use.ID
-				if job, ok := book.BuildJob(tenant, use.ID); ok && use.Kind == "build-job" {
-					parentID = job.Intent.AppUseID
-				}
 				for _, binding := range apps.bindings.Live() {
 					need := binding.Needs()
 					if bound, ok := CheckerBindingUse(binding); ok && bound.ID == parentID {

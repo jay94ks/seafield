@@ -41,9 +41,9 @@ func prepareRemoteInputProvider(t *testing.T, ctx context.Context, root string, 
 	address := u.LocalAddr().String()
 	_ = u.Close()
 	path := filepath.Join(root, "provider-node.yaml")
-	doc := fmt.Sprintf("version: 1\nnode: {id: node-b, listen: %q, state_dir: %q, identity_dir: %q}\nmodules: {network: {enabled: false}, workload: {enabled: false}, ingress: {enabled: false}}\n", address, filepath.Join(root, "provider-state"), filepath.Join(root, "provider-key"))
+	doc := fmt.Sprintf("version: 1\nid: node-b\nlisten: %q\ndata: %q\ncontainers: {enabled: false}\n", address, filepath.Join(root, "provider-state"))
 	if native {
-		doc = strings.Replace(doc, "network: {enabled: false}, workload: {enabled: false}", "network: {enabled: true}, workload: {enabled: true}", 1)
+		doc = strings.Replace(doc, "containers: {enabled: false}", "containers: {enabled: true}", 1)
 		if dockerEndpoint != "" {
 			doc = strings.Replace(doc, "'unix:///var/run/docker.sock'", fmt.Sprintf("%q", dockerEndpoint), 1)
 		}

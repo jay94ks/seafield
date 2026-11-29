@@ -212,13 +212,20 @@ func TestLiveStoreChangeReachesItsUser(t *testing.T) {
 		t.Fatal("admin notification", f)
 	}
 	empty(alice)
+	// The cluster display name reaches every login.
+	s.storeChanged(store.Change{Kind: "cluster-name", Everyone: true})
+	for _, c := range []*liveSocket{alice, admin} {
+		if f := nextFrame(t, c); f.Refs[0].Kind != "cluster-name" {
+			t.Fatal("cluster-name", f)
+		}
+	}
 	// A cluster incident is for system administrators only.
 	s.storeChanged(store.Change{Kind: "incident", ID: "i1", Deleted: true})
 	if f := nextFrame(t, admin); f.Refs[0] != (liveRef{Kind: "incident", Name: "i1", Deleted: true}) {
 		t.Fatal("admin incident", f)
 	}
 	empty(alice)
-	// A DNS domain reaches the members of any workspace it names.
+	// A DNS domain reaches the members of any tenant it names.
 	for ws, w := range s.live.watches {
 		if ws.user.ID == "alice" {
 			w.roles, w.rolesAt = map[string]sfc.Role{"b": sfc.RoleManager}, time.Now()

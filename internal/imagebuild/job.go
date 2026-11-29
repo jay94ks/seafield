@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/distribution/reference"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -87,16 +90,48 @@ func (s JobSpec) Own() JobSpec {
 type JobResult struct {
 	Code, Image string
 	Bytes       int64
+	// Reason is the server's one-line cause of a failure (MaxResultReason
+	// bytes, no secrets): what a user reads after the code.
+	Reason string `json:",omitempty"`
+}
+
+// MaxResultReason bounds JobResult.Reason.
+const MaxResultReason = 512
+
+var (
+	resultURLUser  = regexp.MustCompile(`://[^/@\s]*@`)
+	resultURLQuery = regexp.MustCompile(`(://[^\s?]*)\?[^\s]*`)
+)
+
+// ResultReason makes text a JobResult.Reason: one line, URL user info and
+// query strings removed (they can carry credentials), cut to fit.
+func ResultReason(text string) string {
+	text = strings.Join(strings.Fields(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, text)), " ")
+	text = resultURLUser.ReplaceAllString(text, "://")
+	text = resultURLQuery.ReplaceAllString(text, "$1")
+	for len(text) > MaxResultReason || !utf8.ValidString(text) {
+		text = text[:min(len(text), MaxResultReason)-1]
+	}
+	return text
+}
+
+func validResultReason(reason string) bool {
+	return len(reason) <= MaxResultReason && utf8.ValidString(reason) && !strings.ContainsFunc(reason, unicode.IsControl)
 }
 
 func (r JobResult) Valid(s JobSpec) bool {
 	if r.Code == "OK" {
 		n, err := parseCanonical(r.Image)
-		return err == nil && n.Name() == s.OutputRepository() && n.Digest().Algorithm().String() == "sha256" && r.Bytes > 0 && r.Bytes <= MaxExpandedBytes
+		return err == nil && n.Name() == s.OutputRepository() && n.Digest().Algorithm().String() == "sha256" && r.Bytes > 0 && r.Bytes <= MaxExpandedBytes && r.Reason == ""
 	}
 	switch r.Code {
-	case "UNTRUSTED_BASE", "TIMEOUT", "SOURCE_FETCH", "BUILD_FAILED", "CANCELLED", "PERMISSION_REVOKED", "CONFLICT", "STORAGE_UNAVAILABLE":
-		return r.Image == "" && r.Bytes == 0
+	case "UNTRUSTED_BASE", "TIMEOUT", "SOURCE_FETCH", "BUILD_FAILED", "CANCELLED", "PERMISSION_REVOKED", "CONFLICT", "STORAGE_UNAVAILABLE", "REGISTRY_UNAVAILABLE":
+		return r.Image == "" && r.Bytes == 0 && validResultReason(r.Reason)
 	}
 	return false
 }

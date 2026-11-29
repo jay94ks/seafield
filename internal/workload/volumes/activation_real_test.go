@@ -91,7 +91,7 @@ func testRealWorkloadManagedVolumes(t *testing.T, syncFault bool) {
 	defer mesh.Close()
 	user := userauth.Client{Mesh: mesh, Self: self, Cluster: clusterID, Peers: []sfcp.Peer{peer}}
 	enrolled, err := user.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-activation", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := user.Login(ctx, peer, "admin", adminKey.Private)

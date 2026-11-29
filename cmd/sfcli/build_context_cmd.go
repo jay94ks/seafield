@@ -274,7 +274,7 @@ one (after asking). The file (see docs/cli/build.md):
 
   version: 1
   kind: upload               # upload, git or draft
-  node: node-a               # a server of the build policy
+  node: node-a               # a node of the build policy
   dockerfile: Dockerfile     # default Dockerfile
   args: {NODE_ENV: production}
   secrets: [{id: npm, source: npm-token, key: token}]   # cluster/NAME: a cluster Secret
@@ -334,7 +334,7 @@ one (after asking). The file (see docs/cli/build.md):
 				}
 			}
 			if !found {
-				return cli.Usagef("%s: node %q is not a server of the build policy", file, f.Node)
+				return cli.Usagef("%s: node %q is not a node of the build policy", file, f.Node)
 			}
 			for _, m := range f.Secrets {
 				realm, secret := buildSecretSource(tenant, m.Source)

@@ -10,19 +10,25 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 )
 
-// StandaloneScopeName is an internal workload identity, not the public name.
+// ProgressiveInputKind is the blueprint input kind of a progressive app: the
+// lightweight app a standalone container runs as. Users still see a
+// standalone container; only the cluster sets this kind, never app.yaml.
+const ProgressiveInputKind = "progressive"
+
+// StandaloneScopeName is the progressive app's internal scope, not the
+// public name.
 // The explicit owner kind on the control record separates this namespace from
 // apps; a colliding ordinary app must be rejected, never adopted.
 func StandaloneScopeName(tenant, name string) string {
 	if !identifier(tenant) || !identifier(name) {
 		return ""
 	}
-	d := sha256.Sum256([]byte("sfc-standalone-scope-1\x00" + tenant + "\x00" + name))
-	return "standalone-" + hex.EncodeToString(d[:24])
+	d := sha256.Sum256([]byte("sfc-progressive-scope-1\x00" + tenant + "\x00" + name))
+	return "progressive-" + hex.EncodeToString(d[:24])
 }
 
 func validateStandaloneInput(c Compose, name string) error {
-	if !identifier(name) || c.Name != "" && c.Name != name || len(c.Services) != 1 || c.Sfc.Delivery != nil {
+	if !identifier(name) || c.Name != "" && c.Name != name || len(c.Services) != 1 {
 		return inputError("STANDALONE_SINGLE_SERVICE_REQUIRED", "services")
 	}
 	for id, s := range c.Services {
@@ -62,7 +68,7 @@ func CompileStandaloneDocument(raw []byte, name string, policy access.Catalog, c
 	}
 	applyStandaloneMode(&c, mode)
 	c.Name = ctx.Project
-	b, err := compile(c, policy, ctx, nil, "standalone")
+	b, err := compile(c, policy, ctx, nil, ProgressiveInputKind)
 	if err != nil {
 		return Blueprint{}, err
 	}
@@ -81,7 +87,7 @@ func (b Blueprint) StandaloneName() string {
 }
 
 func (b Blueprint) CheckStandaloneInput() error {
-	if b.d.InputKind != "standalone" || b.StandaloneName() == "" {
+	if b.d.InputKind != ProgressiveInputKind || b.StandaloneName() == "" {
 		return ErrInputs
 	}
 	return b.d.Input.validateApp(true)

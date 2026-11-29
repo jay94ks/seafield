@@ -39,10 +39,21 @@ type daemon struct {
 	LogDriver     string          `json:"log-driver"`
 	LogOpts       logOpts         `json:"log-opts"`
 	Features      map[string]bool `json:"features"`
+	// RootContainers is written only when node.yaml containers.root
+	// lists a tenant; sfed reads a missing key as false and then refuses
+	// any container or exec that could run as UID 0.
+	RootContainers bool `json:"seafield-root-containers,omitempty"`
 }
 
+// engineKnowsRootKey: sfed knows seafield-root-containers since patch
+// 0030 (#1058). An older sfed refuses an unknown daemon.json key, so turn
+// this off again only if sfcd must run with such an engine.
+const engineKnowsRootKey = true
+
 // Render is the engine's daemon.json for e, checked as node.yaml is.
-func Render(e config.Engine) ([]byte, error) {
+// rootContainers is whether node.yaml allows root containers on this
+// server for any tenant (config.NodeContainers.Root non-empty).
+func Render(e config.Engine, rootContainers bool) ([]byte, error) {
 	if err := e.Validate(); err != nil {
 		return nil, err
 	}
@@ -50,25 +61,26 @@ func Render(e config.Engine) ([]byte, error) {
 	wait, _ := e.Logs.NotifyMaxWaitDuration()
 	size, _ := e.Logs.MaxSizeBytes()
 	d := daemon{
-		DataRoot:    "/var/lib/sfe",
-		ExecRoot:    "/run/sfe",
-		Pidfile:     "/run/sfe/sfed.pid",
-		Hosts:       []string{"unix:///run/sfe/sfed.sock"},
-		Bridge:      "none",
-		LiveRestore: true,
-		LogDriver:   "seafield-queue",
-		LogOpts:     logOpts{CacheDisabled: "true", NotifyQuiet: quiet.String(), NotifyMaxWait: wait.String(), MaxSize: strconv.FormatInt(size>>10, 10) + "k"},
-		Features:    map[string]bool{"buildkit": e.BuildEnabled()},
+		DataRoot:       "/var/lib/sfe",
+		ExecRoot:       "/run/sfe",
+		Pidfile:        "/run/sfe/sfed.pid",
+		Hosts:          []string{"unix:///run/sfe/sfed.sock"},
+		Bridge:         "none",
+		LiveRestore:    true,
+		LogDriver:      "seafield-queue",
+		LogOpts:        logOpts{CacheDisabled: "true", NotifyQuiet: quiet.String(), NotifyMaxWait: wait.String(), MaxSize: strconv.FormatInt(size>>10, 10) + "k"},
+		Features:       map[string]bool{"buildkit": e.BuildEnabled()},
+		RootContainers: rootContainers && engineKnowsRootKey,
 	}
 	b, err := json.MarshalIndent(d, "", "  ")
 	return append(b, '\n'), err
 }
 
-// Write puts Render(e) at path when it differs from what is there, in one
+// Write puts Render(e, rootContainers) at path when it differs from what is there, in one
 // rename, mode 0644. changed reports whether the engine must be restarted
 // for it to take effect.
-func Write(path string, e config.Engine) (changed bool, err error) {
-	b, err := Render(e)
+func Write(path string, e config.Engine, rootContainers bool) (changed bool, err error) {
+	b, err := Render(e, rootContainers)
 	if err != nil {
 		return false, err
 	}

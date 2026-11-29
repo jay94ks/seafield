@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,8 +141,10 @@ func TestE7ActualCLIInterruptAndKillPreserveOriginalWireOperation(t *testing.T) 
 	if err := server.OnManagement(sfcp.User, func(call context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame) error {
 		var envelope Envelope
 		var request Request
-		if len(frame.Fields) > 0 && json.Unmarshal(frame.Fields[0].Value, &envelope) == nil && json.Unmarshal(envelope.Body, &request) == nil && request.Method == "submit" && request.Operation != nil {
-			if gate := gates[request.Operation.RequestID]; gate != nil {
+		if len(frame.Fields) > 0 && json.Unmarshal(frame.Fields[0].Value, &envelope) == nil && json.Unmarshal(envelope.Body, &request) == nil && request.Method == "submit" {
+			var q api.OperationParams
+			_ = json.Unmarshal(request.Params, &q)
+			if gate := gates[q.Operation.RequestID]; gate != nil {
 				stream = &e7CLIBlockedReply{Stream: stream, gate: gate, ctx: call}
 			}
 		}

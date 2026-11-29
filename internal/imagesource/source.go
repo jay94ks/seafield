@@ -47,6 +47,10 @@ func (s Source) References() []Reference {
 type Definition struct {
 	Spec    Source
 	Deleted bool
+	// Disabled: a cluster-owned source the workspace turned off
+	// (control.TenantRegistrySourcesKey). It still wins its match, so the
+	// workspace never falls back to anonymous access for that authority.
+	Disabled bool `json:",omitempty"`
 }
 
 func Select(definitions []Definition, tenant string, image access.Image) (*Source, error) {
@@ -54,7 +58,7 @@ func Select(definitions []Definition, tenant string, image access.Image) (*Sourc
 	if err != nil || e == nil {
 		return nil, err
 	}
-	if e.Deleted || !e.Spec.Enabled {
+	if e.Deleted || e.Disabled || !e.Spec.Enabled {
 		return nil, ErrSource
 	}
 	spec := Own(e.Spec)

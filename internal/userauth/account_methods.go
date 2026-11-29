@@ -5,49 +5,15 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
-	"github.com/jay94ks/seafield/internal/cliprofile"
+
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
-
-// Users, tenant members and account records (R09 batch 4). The CAS root
-// an operation starts from is whoami's Roots, so these replies carry no
-// root revisions of other books.
-
-// PageQuery is a cursor; empty reads the first page.
-type PageQuery struct {
-	After string `json:",omitempty"`
-}
-
-func (q PageQuery) Valid() bool { return len(q.After) <= 512 }
-
-// UsersReply is one page of public account records. Revision is the
-// catalog's; a cursor from another revision is refused with "conflict".
-type UsersReply struct {
-	Users    []access.PublicUser
-	Next     string `json:",omitempty"`
-	Revision uint64
-}
-
-// TenantMembersReply is one page of a tenant's members, the servers in the
-// tenant, the tenant's revision and the catalog's (Revision).
-type TenantMembersReply struct {
-	Tenant         string
-	Members        []access.TenantMember
-	AllowedNodes   []string
-	Next           string `json:",omitempty"`
-	TenantRevision uint64
-	Revision       uint64
-}
-
-// UserCredentialsQuery names the account a system administrator reads.
-type UserCredentialsQuery struct{ Username string }
-
-func (q UserCredentialsQuery) Valid() bool { return cliprofile.ValidUsername(q.Username) }
 
 // accountCatalog is the catalog and the session's issuer policy, or false.
 func (s Service) accountCatalog(view cluster.View, session access.Session) (access.Catalog, access.Issuer, bool) {
@@ -75,30 +41,30 @@ func pageRefusal(err error) string {
 }
 
 var (
-	UsersMethod = define(Method[PageQuery, UsersReply]{Name: "users"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q PageQuery) (UsersReply, string) {
+	_ = define(api.UsersMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.PageQuery) (api.UsersReply, string) {
 		c, ok := s.systemAdmin(view, session)
 		if !ok {
-			return UsersReply{}, "denied"
+			return api.UsersReply{}, "denied"
 		}
 		users, next, err := c.UsersPage(session.User, q.After)
 		if err != nil {
-			return UsersReply{}, pageRefusal(err)
+			return api.UsersReply{}, pageRefusal(err)
 		}
-		return UsersReply{Users: users, Next: next, Revision: c.Revision()}, "ok"
+		return api.UsersReply{Users: users, Next: next, Revision: c.Revision()}, "ok"
 	})
-	TenantMembersMethod = define(Method[TenantPageQuery, TenantMembersReply]{Name: "tenant-members"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q TenantPageQuery) (TenantMembersReply, string) {
+	_ = define(api.TenantMembersMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (api.TenantMembersReply, string) {
 		c, issuer, ok := s.accountCatalog(view, session)
 		if !ok || c.AuthorizeSession(session, s.Policy.Cluster, issuer, time.Now().Unix(), q.Tenant, access.ManageMembers, "") != nil {
-			return TenantMembersReply{}, "denied"
+			return api.TenantMembersReply{}, "denied"
 		}
 		members, allowed, next, err := c.TenantMembersPage(session.User, q.Tenant, q.After)
 		if err != nil {
-			return TenantMembersReply{}, pageRefusal(err)
+			return api.TenantMembersReply{}, pageRefusal(err)
 		}
 		tenant, _ := c.Tenant(q.Tenant)
-		return TenantMembersReply{Tenant: q.Tenant, Members: members, AllowedNodes: allowed, Next: next, TenantRevision: tenant.Revision, Revision: c.Revision()}, "ok"
+		return api.TenantMembersReply{Tenant: q.Tenant, Members: members, AllowedNodes: allowed, Next: next, TenantRevision: tenant.Revision, Revision: c.Revision()}, "ok"
 	})
-	MyCredentialsMethod = define(Method[NoParams, access.PublicUser]{Name: "my-credentials"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ NoParams) (access.PublicUser, string) {
+	_ = define(api.MyCredentialsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (access.PublicUser, string) {
 		c, _, ok := s.accountCatalog(view, session)
 		if !ok {
 			return access.PublicUser{}, "denied"
@@ -109,7 +75,7 @@ var (
 		}
 		return access.PublicUserOf(u), "ok"
 	})
-	UserCredentialsMethod = define(Method[UserCredentialsQuery, access.User]{Name: "user-credentials"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q UserCredentialsQuery) (access.User, string) {
+	_ = define(api.UserCredentialsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.UserCredentialsQuery) (access.User, string) {
 		c, ok := s.systemAdmin(view, session)
 		if !ok {
 			return access.User{}, "denied"
@@ -120,14 +86,14 @@ var (
 		}
 		return u, "ok"
 	})
-	NodeCLIPolicyMethod = define(Method[NoParams, access.NodeCLIPolicy]{Name: "node-cli-policy"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ NoParams) (access.NodeCLIPolicy, string) {
+	_ = define(api.NodeCLIPolicyMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (access.NodeCLIPolicy, string) {
 		c, ok := s.systemAdmin(view, session)
 		if !ok {
 			return access.NodeCLIPolicy{}, "denied"
 		}
 		return c.NodeCLI(), "ok"
 	})
-	TenantRetirementMethod = define(Method[TenantPageQuery, control.TenantRetirementStatus]{Name: "tenant-retirement"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q TenantPageQuery) (control.TenantRetirementStatus, string) {
+	_ = define(api.TenantRetirementMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (control.TenantRetirementStatus, string) {
 		if _, ok := s.systemAdmin(view, session); !ok {
 			return control.TenantRetirementStatus{}, "denied"
 		}
@@ -140,22 +106,22 @@ var (
 )
 
 // Users reads one page of public account records (system administrator).
-func (c Client) Users(ctx context.Context, peer sfcp.Peer, session access.Session, after string) (UsersReply, error) {
-	return call(ctx, c, peer, session, UsersMethod, PageQuery{After: after})
+func (c Client) Users(ctx context.Context, peer sfcp.Peer, session access.Session, after string) (api.UsersReply, error) {
+	return call(ctx, c, peer, session, api.UsersMethod, api.PageQuery{After: after})
 }
 
 // TenantMembers reads one page of a tenant's members (ManageMembers).
-func (c Client) TenantMembers(ctx context.Context, peer sfcp.Peer, session access.Session, tenant, after string) (TenantMembersReply, error) {
-	r, err := call(ctx, c, peer, session, TenantMembersMethod, TenantPageQuery{Tenant: tenant, After: after})
+func (c Client) TenantMembers(ctx context.Context, peer sfcp.Peer, session access.Session, tenant, after string) (api.TenantMembersReply, error) {
+	r, err := call(ctx, c, peer, session, api.TenantMembersMethod, api.TenantPageQuery{Tenant: tenant, After: after})
 	if err == nil && r.Tenant != tenant {
-		return TenantMembersReply{}, sfcp.ErrFrame
+		return api.TenantMembersReply{}, sfcp.ErrFrame
 	}
 	return r, err
 }
 
 // MyCredentials reads the session's own public account record.
 func (c Client) MyCredentials(ctx context.Context, peer sfcp.Peer, session access.Session) (access.PublicUser, error) {
-	u, err := call(ctx, c, peer, session, MyCredentialsMethod, NoParams{})
+	u, err := call(ctx, c, peer, session, api.MyCredentialsMethod, api.NoParams{})
 	if err == nil && u.ID != session.User {
 		return access.PublicUser{}, sfcp.ErrFrame
 	}
@@ -165,7 +131,7 @@ func (c Client) MyCredentials(ctx context.Context, peer sfcp.Peer, session acces
 // UserCredentials reads a single owned public account record for a system
 // administrator. Username selects the target, not the current actor/session.
 func (c Client) UserCredentials(ctx context.Context, peer sfcp.Peer, session access.Session, username string) (access.User, error) {
-	u, err := call(ctx, c, peer, session, UserCredentialsMethod, UserCredentialsQuery{Username: username})
+	u, err := call(ctx, c, peer, session, api.UserCredentialsMethod, api.UserCredentialsQuery{Username: username})
 	if err == nil && u.Username != username {
 		return access.User{}, sfcp.ErrFrame
 	}
@@ -174,11 +140,11 @@ func (c Client) UserCredentials(ctx context.Context, peer sfcp.Peer, session acc
 
 // NodeCLIPolicy reads whether node-local CLI operation is blocked.
 func (c Client) NodeCLIPolicy(ctx context.Context, peer sfcp.Peer, session access.Session) (access.NodeCLIPolicy, error) {
-	return call(ctx, c, peer, session, NodeCLIPolicyMethod, NoParams{})
+	return call(ctx, c, peer, session, api.NodeCLIPolicyMethod, api.NoParams{})
 }
 
 // TenantRetirement is an authenticated system-admin observation, including
 // a Deleted tombstone. It never creates or resumes a deletion.
 func (c Client) TenantRetirement(ctx context.Context, peer sfcp.Peer, session access.Session, tenant, after string) (control.TenantRetirementStatus, error) {
-	return call(ctx, c, peer, session, TenantRetirementMethod, TenantPageQuery{Tenant: tenant, After: after})
+	return call(ctx, c, peer, session, api.TenantRetirementMethod, api.TenantPageQuery{Tenant: tenant, After: after})
 }

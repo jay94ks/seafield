@@ -23,7 +23,7 @@ func TestCheckerRecentUsesDurableOriginalRunAndNeverPrivateReason(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer db.Close()
-	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkerObservationSizes: map[string]int{}}
+	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkers: checkerState{observationSizes: map[string]int{}}}
 	if err = r.saveCheckerObservation(point); err != nil {
 		t.Fatal(err)
 	}

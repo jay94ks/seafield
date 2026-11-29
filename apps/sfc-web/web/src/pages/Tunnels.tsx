@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 망의 터널 연결 (RQ4, 데몬 #307). 끊긴 서버 쌍만 다시 연결한다.
+// 망의 터널 연결 (RQ4, 데몬 #307). 끊긴 노드 쌍만 다시 연결한다.
 // 실제로는 시스템 관리자만 되지만 판단은 sfcd가 한다: 웹은 미리 막지 않고 거절을 그대로 보여 준다.
 import { useEffect, useState } from 'react';
 import { ApiError, noEndpoint } from '../api/client';
@@ -15,8 +15,9 @@ import { Refresh } from '../components/Refresh';
 import { usePoll } from '../lib/usePoll';
 import { when } from './WebBackup';
 import { networkStateLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
 
-const STATE: Record<string, [string, Tone]> = { up: ['연결됨', 'ok'], degraded: ['불안정', 'wa'], down: ['끊김', 'er'], pending: ['연결 준비 중', 'un'] };
+const STATE: Record<string, [string, Tone]> = { up: [tr('연결됨'), 'ok'], degraded: [tr('불안정'), 'wa'], down: [tr('끊김'), 'er'], pending: [tr('연결 준비 중'), 'un'] };
 const stateBadge = (st: string) => {
   const [t, tone] = STATE[st] ?? [st, 'un' as Tone];
   return <Badge tone={tone}>{t}</Badge>;
@@ -27,24 +28,24 @@ export function TunnelsDialog({ tenant, name, onClose }: { tenant: string; name:
   const q = usePoll((s) => networkTunnels(tenant, name, s), [tenant, name], 10_000, networkStateLive(tenant));
   const wait = !!q.error && noEndpoint(q.error);
   return (
-    <Dialog title={`${name} 터널 연결`} width={720} onClose={onClose} footer={<button type="button" className="btn" onClick={onClose}>닫기</button>}>
+    <Dialog title={tr('{name} 터널 연결', { name })} width={720} onClose={onClose} footer={<button type="button" className="btn" onClick={onClose}>{tr('닫기')}</button>}>
       <div className="row between">
-        <span className="small muted">이 망의 서버 쌍마다 터널 상태입니다. ‘다시 연결’은 끊긴 쌍에만 있고, 누르면 그 줄 아래에 진행이 나옵니다. 시스템 관리자만 할 수 있지만 미리 막지 않고 거절을 보여 줍니다. 계속 끊기면 서버 › 서버 간 연결에서 원인을 봅니다.</span>
+        <span className="small muted">{tr('이 망의 노드 쌍마다 터널 상태입니다. ‘다시 연결’은 끊긴 쌍에만 있고, 누르면 그 줄 아래에 진행이 나옵니다. 시스템 관리자만 할 수 있지만 미리 막지 않고 거절을 보여 줍니다. 계속 끊기면 노드 › 노드 간 연결에서 원인을 봅니다.')}</span>
         <Refresh q={q} poll={false} />
       </div>
       {wait ? (
-        <div className="note small">터널 상태 보기 · 다시 연결: 서버 기능 대기</div>
+        <div className="note small">{tr('터널 상태 보기 · 다시 연결: 서버 기능 대기')}</div>
       ) : (
-        <Load q={q} what="터널 상태를 읽지 못했습니다">
+        <Load q={q} what={tr('터널 상태를 읽지 못했습니다')}>
           {(items) => (
             <div className="table-wrap">
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>서버 쌍</th>
-                    <th>상태</th>
-                    <th>그때부터</th>
-                    <th aria-label="동작" />
+                    <th>{tr('노드 쌍')}</th>
+                    <th>{tr('상태')}</th>
+                    <th>{tr('그때부터')}</th>
+                    <th aria-label={tr('동작')} />
                   </tr>
                 </thead>
                 <tbody>
@@ -54,8 +55,7 @@ export function TunnelsDialog({ tenant, name, onClose }: { tenant: string; name:
                   {!items.length && (
                     <tr>
                       <td colSpan={4} className="muted">
-                        서버가 하나뿐이라 터널이 없습니다.
-                      </td>
+                        {tr('노드가 하나뿐이라 터널이 없습니다.')}</td>
                     </tr>
                   )}
                 </tbody>
@@ -98,30 +98,30 @@ function useReconnect(opId: string | undefined, onEnd: () => void) {
   return { r, error };
 }
 
-const RESULT: Record<string, string> = { reconnected: '다시 연결했습니다', 'already-connected': '이미 연결돼 있었습니다', failed: '다시 연결하지 못했습니다' };
+const RESULT: Record<string, string> = { reconnected: tr('다시 연결했습니다'), 'already-connected': tr('이미 연결돼 있었습니다'), failed: tr('다시 연결하지 못했습니다') };
 const hms = (ms: number) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 function ReconnectStatus({ r, error }: { r?: DTunnelReconnect; error?: unknown }) {
-  if (!r) return error !== undefined ? <ErrorBand error={error} what="다시 연결 진행을 읽지 못했습니다" /> : <span className="small muted">접수됨 · 진행을 읽는 중…</span>;
-  if (r.state === 'queued') return <span className="small muted">접수됨 · {r.node}에서 차례를 기다리는 중</span>;
-  if (r.state === 'running') return <span className="small muted">{r.node}가 {r.peer}에 다시 연결하는 중…</span>;
+  if (!r) return error !== undefined ? <ErrorBand error={error} what={tr('다시 연결 진행을 읽지 못했습니다')} /> : <span className="small muted">{tr('접수됨 · 진행을 읽는 중…')}</span>;
+  if (r.state === 'queued') return <span className="small muted">{tr('접수됨 · {a}에서 차례를 기다리는 중', { a: r.node })}</span>;
+  if (r.state === 'running') return <span className="small muted">{r.node}{tr('가 {a}에 다시 연결하는 중…', { a: r.peer })}</span>;
   const ok = r.state === 'done' && r.result !== 'failed';
   if (!ok)
     return (
       <div className="note er small">
-        다시 연결하지 못했습니다{r.error ? `: ${r.error}` : ''} {r.code && <span className="mono">{r.code}</span>}
+        {tr('다시 연결하지 못했습니다')}{r.error ? `: ${r.error}` : ''} {r.code && <span className="mono">{r.code}</span>}
       </div>
     );
   return (
     <div className="note ok small">
-      {RESULT[r.result ?? ''] ?? '끝났습니다'}
-      {r.handshakeAt ? ` · 핸드셰이크 ${hms(r.handshakeAt)}` : ''}
-      {r.keptExisting ? ' · 기존 연결 유지' : ''}
+      {RESULT[r.result ?? ''] ?? tr('끝났습니다')}
+      {r.handshakeAt ? tr(' · 핸드셰이크 {p0}', { p0: hms(r.handshakeAt) }) : ''}
+      {r.keptExisting ? tr(' · 기존 연결 유지') : ''}
     </div>
   );
 }
 
 /**
- * 터널 다시 연결 동작(망 › 터널 연결 창과 서버 › 서버 간 연결 드로어가 같이 쓴다).
+ * 터널 다시 연결 동작(망 › 터널 연결 창과 노드 › 노드 간 연결 드로어가 같이 쓴다).
  * op applied는 접수일 뿐이라 /tunnel-reconnects/op-{opId}로 끝까지 읽는다. 권한은 sfcd 거절을 그대로 보인다.
  */
 export type ReconnectTry = { path: string; body: Record<string, unknown> };
@@ -158,15 +158,15 @@ export function useReconnectAction(tries: ReconnectTry[], onDone: () => void) {
     sent && (m.op || m.error !== undefined) ? (
       <>
         {notDown ? (
-          <div className="note small">끊긴 링크가 아니라 다시 연결하지 않았습니다.</div>
+          <div className="note small">{tr('끊긴 링크가 아니라 다시 연결하지 않았습니다.')}</div>
         ) : m.error instanceof ApiError && m.error.status === 404 ? (
-          <ErrorBand error={m.error} what="이 서버 쌍을 찾지 못했습니다" />
+          <ErrorBand error={m.error} what={tr('이 노드 쌍을 찾지 못했습니다')} />
         ) : (
           <MutationError error={m.error} />
         )}
         {refused ? (
           <div className="note er small">
-            시스템 관리자만 터널을 다시 연결할 수 있습니다 <span className="mono">{m.op?.errorCode ?? 'forbidden'}</span>
+            {tr('시스템 관리자만 터널을 다시 연결할 수 있습니다')}{' '}<span className="mono">{m.op?.errorCode ?? 'forbidden'}</span>
           </div>
         ) : (
           m.op && m.op.state !== 'applied' && <OpPanel op={m.op} onChange={(o: OpView) => m.setOp(o)} />
@@ -199,8 +199,7 @@ function TunnelRow({ tenant, name, l, onDone }: { tenant: string; name: string; 
         <td className="row" style={{ justifyContent: 'flex-end' }}>
           {down && (
             <button type="button" className="btn sm" disabled={act.working} onClick={act.send}>
-              다시 연결
-            </button>
+              {tr('다시 연결')}</button>
           )}
         </td>
       </tr>

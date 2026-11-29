@@ -107,7 +107,7 @@ func (s *Server) handlePruneNodeImages(w http.ResponseWriter, r *http.Request, w
 		if len(req.Plan) != 64 {
 			return "", nil, 0, "", invalid("plan: the plan as shown (64 hex)")
 		}
-		changed := &httpErr{http.StatusConflict, "plan-changed", "the server's unused images changed; read the plan again"}
+		changed := &httpErr{http.StatusConflict, "plan-changed", "the node's unused images changed; read the plan again"}
 		cur, ids, err := imagePruneSelection(ctx, c, node)
 		if err != nil {
 			return "", nil, 0, "", err

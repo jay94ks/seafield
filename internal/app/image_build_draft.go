@@ -85,8 +85,8 @@ func (r *Runtime) imageBuildDraftOwner(ctx context.Context, call control.ImageBu
 	if r.closed || r.ctx.Err() != nil || !call.Request.Result() && r.nodeRoots == nil || r.reports == nil {
 		return imagebuild.DraftResponse{}, sfcp.ErrAdmission
 	}
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	now, err := current()
 	if err != nil || now.Scope != work.Scope || now.Epoch != work.Epoch {
 		return imagebuild.DraftResponse{}, sfcp.ErrAdmission

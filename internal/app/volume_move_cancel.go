@@ -7,7 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"strings"
 	"time"
 
@@ -25,7 +25,7 @@ func (r *Runtime) cancelMoveSource(ctx context.Context, plan control.VolumeMoveP
 	job := plan.Job
 	stage := "managers"
 	defer func() { r.logMoveCancel(job, "source", stage, failure) }()
-	if r.activations == nil || r.backupArtifacts == nil || plan.Move.Phase != volumes.Cancelling || plan.Reader != nil {
+	if r.activations == nil || r.volume.backups == nil || plan.Move.Phase != volumes.Cancelling || plan.Reader != nil {
 		return sfcp.ErrAdmission
 	}
 	if plan.Move.SourceCleanup != nil {
@@ -39,7 +39,7 @@ func (r *Runtime) cancelMoveSource(ctx context.Context, plan control.VolumeMoveP
 		}
 		if unfenced {
 			stage = "unchanged-source-idle"
-			if err = r.backupArtifacts.moveSourceIdle(ctx, job); err != nil {
+			if err = r.volume.backups.moveSourceIdle(ctx, job); err != nil {
 				return err
 			}
 			stage = "unchanged-permit"
@@ -102,11 +102,11 @@ func (r *Runtime) cancelMoveSource(ctx context.Context, plan control.VolumeMoveP
 	}
 	stage = "fenced-source-idle"
 	if permit.Move.ReaderClosed != nil {
-		err = r.backupArtifacts.moveSourceClosed(ctx, moveArtifactIntent{Schema: 1, Job: job, Reader: permit.Move.ReaderClosed.Consumer})
+		err = r.volume.backups.moveSourceClosed(ctx, moveArtifactIntent{Schema: 1, Job: job, Reader: permit.Move.ReaderClosed.Consumer})
 	} else {
 		// cancel-source denies this branch if a shared reader was EVER
 		// acquired, including a legacy release with a missing signed receipt.
-		err = r.backupArtifacts.moveSourceIdle(ctx, job)
+		err = r.volume.backups.moveSourceIdle(ctx, job)
 	}
 	if err != nil {
 		return err
@@ -130,9 +130,9 @@ func (r *Runtime) cancelMoveSource(ctx context.Context, plan control.VolumeMoveP
 func (r *Runtime) cancelMoveTarget(ctx context.Context, job control.VolumeMove) (failure error) {
 	stage := "managers"
 	defer func() { r.logMoveCancel(job, "target", stage, failure) }()
-	r.volumeMoveTargetMu.Lock()
-	defer r.volumeMoveTargetMu.Unlock()
-	if r.nativeVolumes == nil || r.volumeRestores == nil || r.backupArtifacts == nil {
+	r.volume.moveTargetMu.Lock()
+	defer r.volume.moveTargetMu.Unlock()
+	if r.nativeVolumes == nil || r.volume.restores == nil || r.volume.backups == nil {
 		return sfcp.ErrAdmission
 	}
 	stage = "permit"
@@ -145,7 +145,7 @@ func (r *Runtime) cancelMoveTarget(ctx context.Context, job control.VolumeMove) 
 	if permit.Move.Manifest != nil {
 		b.Manifest = *permit.Move.Manifest
 	}
-	row, err := r.volumeRestores.Read(moveRestoreKey(b))
+	row, err := r.volume.restores.Read(moveRestoreKey(b))
 	if err != nil && !errors.Is(err, storage.ErrMissing) {
 		return err
 	}
@@ -156,7 +156,7 @@ func (r *Runtime) cancelMoveTarget(ctx context.Context, job control.VolumeMove) 
 		if err = r.stepMoveRestoreLocked(ctx, b, true); err != nil {
 			return err
 		}
-		row, err = r.volumeRestores.Read(moveRestoreKey(b))
+		row, err = r.volume.restores.Read(moveRestoreKey(b))
 		if err != nil || row.State.Pending != nil || row.State.Applied.Present || row.State.Desired.Present || len(row.Consumers) != 0 {
 			return errors.Join(reconcile.ErrPending, err)
 		}
@@ -171,9 +171,9 @@ func (r *Runtime) cancelMoveTarget(ctx context.Context, job control.VolumeMove) 
 	}
 	stage = "receiver-idle"
 	if permit.Move.Manifest != nil {
-		err = r.backupArtifacts.cancelReceivedMove(ctx, b, runtimeMoveReceiver{r})
+		err = r.volume.backups.cancelReceivedMove(ctx, b, runtimeMoveReceiver{r})
 	} else {
-		err = r.backupArtifacts.moveTargetIdle(ctx, job)
+		err = r.volume.backups.moveTargetIdle(ctx, job)
 	}
 	if err != nil {
 		return err
@@ -200,7 +200,7 @@ func (r *Runtime) logMoveCancel(job control.VolumeMove, side, stage string, err 
 	if err == nil && !strings.HasPrefix(stage, "app-quiescence-") {
 		// This pass did not wait: forget the last line, so the map stays
 		// bounded and a later stall on the same stage logs again.
-		r.moveCancelLog.Delete(key)
+		r.volume.moveCancelLog.Delete(key)
 		return
 	}
 	class := "waiting"
@@ -224,8 +224,8 @@ func (r *Runtime) logMoveCancel(job control.VolumeMove, side, stage string, err 
 	}
 	// A stuck cancel retries every pass; say it once per stage and class.
 	line := fmt.Sprintf("volume move cancel waiting: move=%q side=%s stage=%s class=%s", job.Binding.ID, side, stage, class)
-	if previous, ok := r.moveCancelLog.Swap(key, line); ok && previous == line {
+	if previous, ok := r.volume.moveCancelLog.Swap(key, line); ok && previous == line {
 		return
 	}
-	log.Print(line)
+	logsub.Infof(logsub.Volume, "%s", line)
 }

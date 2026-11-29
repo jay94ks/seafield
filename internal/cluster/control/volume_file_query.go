@@ -3,6 +3,8 @@
 package control
 
 import (
+	"fmt"
+
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -33,6 +35,13 @@ func (q VolumeFileQuery) Valid(status bool) bool {
 	}
 	return q.ID == "" && (q.App == "" || lifecycle.ValidID(q.App)) && lifecycle.ValidID(q.Volume) && VolumeFileChange{Scope: volumes.Scope{Generation: 1}, Path: q.Path, After: q.After, MaxBytes: q.MaxBytes, Size: q.Size, Digest: q.Digest, Overwrite: q.Overwrite}.Valid(q.Method)
 }
+
+// ErrVolumeFileInUse: a file write (put, delete) while another consumer
+// holds the volume. The
+// change itself would be refused with ConditionFailed, which reads like a
+// stale revision, so the plan says so first.
+var ErrVolumeFileInUse = fmt.Errorf("volume is in use by another consumer: %w", access.ErrConflict)
+
 func (p Policy) PlanVolumeFile(s state.State, session access.Session, at int64, tenant string, q VolumeFileQuery) (VolumeFilePlan, error) {
 	if !q.Valid(false) {
 		return VolumeFilePlan{}, access.ErrInvalid
@@ -56,6 +65,11 @@ func (p Policy) PlanVolumeFile(s state.State, session access.Session, at int64, 
 	}
 	if c.AuthorizeVolumeFile(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, q.App, q.Volume, q.Path, q.Method, e.Native.Owner.Node) != nil {
 		return VolumeFilePlan{}, access.ErrDenied
+	}
+	// The same rule as reduceVolumeFile (AcquireFile): a write needs the
+	// volume to itself; a read runs beside any consumer.
+	if (q.Method == "volume-file-put" || q.Method == "volume-file-delete") && len(e.State.Consumers()) > 0 {
+		return VolumeFilePlan{}, ErrVolumeFileInUse
 	}
 	change := VolumeFileChange{Scope: e.State.Scope(), Path: q.Path, After: q.After, MaxBytes: q.MaxBytes, Size: q.Size, Digest: q.Digest, Overwrite: q.Overwrite}
 	return VolumeFilePlan{Change: change, Revision: e.State.Revision(), Node: e.Native.Owner.Node}, nil

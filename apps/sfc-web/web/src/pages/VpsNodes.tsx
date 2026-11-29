@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 › VPS 관리 (UI-12B, 캔버스 v230 VpsNodes·VpsNodesIx). 계약: docs/reference/web-api/54-vps.md
+// 노드 › VPS 관리 (UI-12B, 캔버스 v230 VpsNodes·VpsNodesIx). 계약: docs/reference/web-api/54-vps.md
 // 판단은 모두 sfcd가 한다. 화면은 목록·리더의 10분 감시를 보여 주고, 변경은 opId를 붙인 작업으로 보낸다.
 // 공급자 키는 입력칸 상태에만 잠깐 두고 보낸 뒤 지운다. 초안·주소·저장소 어디에도 남기지 않는다.
 import { useEffect, useMemo, useState } from 'react';
@@ -57,7 +57,7 @@ import { SERVER_TABS } from './Servers';
 import { serversMeasured, vpsLive } from '../lib/liveTopics';
 
 const POLL_MS = 30_000;
-/** 단계 배지: 생성 1 · 설치 2 · 가입 3 · (투표 서버면) 승격 4 */
+/** 단계 배지: 생성 1 · 설치 2 · 가입 3 · (투표 노드면) 승격 4 */
 function vpsPhaseText(s: VpsServer): [tone: 'ok' | 'pr' | 'wa' | 'er' | 'un', text: string] {
   const total = s.voter ? 4 : 3;
   if (s.phase === 'creating') return ['pr', `생성 중 · 1/${total}`];
@@ -100,15 +100,15 @@ export function VpsNodesPage() {
   return (
     <>
       <PageHeader
-        title="서버"
+        title="노드"
         ids="UI-12B"
         actions={
 <Refresh q={q} />
         }
       />
-      <Tabs label="서버 탭" items={SERVER_TABS} />
-      <HelpBox terms="VPS 서버 (VPS node) · 공급자 (provider) · 존 (zone) · 타입 (VPS 사양) · 투표 서버 (voter) · 투표권 없음 (non-voter) · 상한 (월 요금 상한) · 상한으로 중지됨 (상한 초과 예상으로 자동 중지)">
-        <b>이 화면은</b> VPS 공급자(iwinv)에서 빌린 서버를 만들고, 멈추고, 지우는 곳입니다. 새 VPS 서버는 만들어지면 저절로 Seafield를 설치하고 클러스터에 가입합니다. 서버마다 월 요금 상한을 두고, 10분마다 트래픽을 읽어 월말 요금이 상한을 넘을 것으로 보이면 그 서버를 중지합니다. 시스템 관리자만 봅니다.
+      <Tabs label="노드 탭" items={SERVER_TABS} />
+      <HelpBox terms="VPS 서버 (VPS node) · 공급자 (provider) · 존 (zone) · 타입 (VPS 사양) · 투표 노드 (voter) · 투표권 없음 (non-voter) · 상한 (월 요금 상한) · 상한으로 중지됨 (상한 초과 예상으로 자동 중지)">
+        <b>이 화면은</b> VPS 공급자(iwinv)에서 빌린 노드를 만들고, 멈추고, 지우는 곳입니다. 새 VPS 서버는 만들어지면 저절로 Seafield를 설치하고 클러스터에 가입합니다. 노드마다 월 요금 상한을 두고, 10분마다 트래픽을 읽어 월말 요금이 상한을 넘을 것으로 보이면 그 노드를 중지합니다. 시스템 관리자만 봅니다.
       </HelpBox>
       <Load q={q} what="VPS 목록을 불러오지 못했습니다">{(v) => <Body v={v} members={members} onDlg={setDlg} onRefresh={q.refresh} />}</Load>
       {dlg?.kind === 'new' && q.data && <NewVpsDialog v={q.data} onClose={close} />}
@@ -132,7 +132,7 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
   const stat = new Map((v.status?.servers ?? []).map((x) => [x.name, x]));
   const flavor = (s: VpsServer) => offerOf(offers[s.account])?.flavors.find((f) => f.id === s.flavor);
   const zoneName = (s: VpsServer) => offerOf(offers[s.account])?.zones.find((z) => z.id === s.zone)?.name;
-  // 이번 달 지금까지: 실행 중은 감시 값, 상한으로 멈춘 서버는 멈출 때 값
+  // 이번 달 지금까지: 실행 중은 감시 값, 상한으로 멈춘 노드는 멈출 때 값
   const soFar = (s: VpsServer) => stat.get(s.name)?.soFarKRW ?? s.capStop?.soFarKRW;
   const running = v.servers.filter((s) => stat.has(s.name));
   const capped = v.servers.filter((s) => s.phase === 'capped');
@@ -151,9 +151,9 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
     const off = s.phase === 'stopped' || s.phase === 'capped';
     const why = busy ? '생성·설치·켜기·끄기·삭제 중에는 상한 변경만 됩니다' : undefined;
     return [
-      off ? { label: '재개', onSelect: () => onDlg({ kind: 'resume', s }) } : { label: '중지…', onSelect: () => onDlg({ kind: 'stop', s }), disabledReason: s.phase !== 'running' ? why ?? '실행 중인 서버만 끕니다' : undefined },
+      off ? { label: '재개', onSelect: () => onDlg({ kind: 'resume', s }) } : { label: '중지…', onSelect: () => onDlg({ kind: 'stop', s }), disabledReason: s.phase !== 'running' ? why ?? '실행 중인 노드만 끕니다' : undefined },
       { label: '상한 변경…', onSelect: () => onDlg({ kind: 'cap', s }) },
-      { label: '서버 상세 보기', onSelect: () => navigate(`/servers/${encodeURIComponent(s.name)}`), disabledReason: members.has(s.name) ? undefined : '아직 클러스터에 가입하지 않았습니다' },
+      { label: '노드 상세 보기', onSelect: () => navigate(`/servers/${encodeURIComponent(s.name)}`), disabledReason: members.has(s.name) ? undefined : '아직 클러스터에 가입하지 않았습니다' },
       { label: '삭제…', danger: true, onSelect: () => onDlg({ kind: 'delete', s }), disabledReason: s.phase === 'deleting' ? '이미 삭제 중입니다' : undefined },
     ];
   };
@@ -164,7 +164,7 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
       <div className="grid tiles">
         <Tile label="이번 달 지금까지" value={won(v.servers.reduce((n, s) => n + (soFar(s) ?? 0), 0))} sub={`VPS 서버 ${v.servers.length}대`} />
         <Tile label="월말 예상" value={v.status ? won(running.reduce((n, s) => n + (stat.get(s.name)!.judgeable ? stat.get(s.name)!.projectedKRW : stat.get(s.name)!.soFarKRW), 0)) : '—'} sub={`실행 중 ${running.length}대의 지금 속도로 계산`} />
-        <Tile label="상한 합계" value={won(v.servers.reduce((n, s) => n + s.capKRW, 0))} sub="서버별 상한의 합" />
+        <Tile label="상한 합계" value={won(v.servers.reduce((n, s) => n + s.capKRW, 0))} sub="노드별 상한의 합" />
         <Tile label="상한으로 중지" value={`${capped.length}대`} tone={capped.length ? 'er' : undefined} sub={capped.length ? `${capped[0].name}${capped[0].capStop ? ` · ${dayTime(fromUnix(capped[0].capStop.at))}` : ''}` : '없음'} />
       </div>
       <Card
@@ -215,7 +215,7 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
                       <td>
                         <b className="mono">{s.name}</b>
                         <span className="small muted" style={{ display: 'block' }}>
-                          VPS 서버 · {s.voter ? '투표 서버로 추가' : s.createdAt ? `${dayTime(fromUnix(s.createdAt))} 생성` : ''}
+                          VPS 서버 · {s.voter ? '투표 노드로 추가' : s.createdAt ? `${dayTime(fromUnix(s.createdAt))} 생성` : ''}
                           {s.createdBy ? ` · ${s.createdBy}` : ''}
                         </span>
                       </td>
@@ -253,7 +253,7 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
                           </span>
                         ))}
                       </td>
-                      <td>{s.voter ? <Badge tone="pr">투표 서버</Badge> : <span className="small muted">투표권 없음</span>}</td>
+                      <td>{s.voter ? <Badge tone="pr">투표 노드</Badge> : <span className="small muted">투표권 없음</span>}</td>
                       <td className="small">
                         <CostCell s={s} x={x} />
                       </td>
@@ -281,7 +281,7 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
           </div>
         )}
         <span className="small muted">
-          행 메뉴(⋯)에서 중지 · 재개 · 상한 변경 · 삭제를 합니다. 중지할 때는 먼저 이 서버로 가는 DNS 레코드(외부 도메인의 연결된 서버)를 임시로 뺍니다. 손으로 중지하면 새 배치 막기·비우기 뒤 끄고, 상한으로 중지하면 비우지 않고 기다린 뒤 끕니다. 한 시간치 표본이 모이기 전에는 예상으로 판정하지 않습니다. 끄면 합의 여유가 0이 되는 투표 서버는 끄지 않고 ‘끄지 못함’으로 보입니다. 중지한 서버도 디스크 요금은 나올 수 있습니다(공급자 정책).
+          행 메뉴(⋯)에서 중지 · 재개 · 상한 변경 · 삭제를 합니다. 중지할 때는 먼저 이 노드로 가는 DNS 레코드(외부 도메인의 연결된 노드)를 임시로 뺍니다. 손으로 중지하면 새 배치 막기·비우기 뒤 끄고, 상한으로 중지하면 비우지 않고 기다린 뒤 끕니다. 한 시간치 표본이 모이기 전에는 예상으로 판정하지 않습니다. 끄면 합의 여유가 0이 되는 투표 노드는 끄지 않고 ‘끄지 못함’으로 보입니다. 중지한 노드도 디스크 요금은 나올 수 있습니다(공급자 정책).
         </span>
       </Card>
       <TrafficBoard v={v} />
@@ -351,7 +351,7 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
             </table>
           </div>
         )}
-        <span className="small muted">Secret Key는 저장 뒤 다시 보이지 않습니다(쓰기 전용). 키는 투표 서버가 봉인해 sfcd에 둡니다. 키가 거부된 계정의 VPS 서버는 요금 조회와 상한 중지를 할 수 없으니 바로 교체하세요.</span>
+        <span className="small muted">Secret Key는 저장 뒤 다시 보이지 않습니다(쓰기 전용). 키는 투표 노드가 봉인해 sfcd에 둡니다. 키가 거부된 계정의 VPS 서버는 요금 조회와 상한 중지를 할 수 없으니 바로 교체하세요.</span>
       </Card>
     </>
   );
@@ -378,8 +378,8 @@ function CostCell({ s, x }: { s: VpsServer; x?: VpsServerStatus }) {
       {x && !x.judgeable && !off && <span className="muted" style={{ display: 'block' }}>1시간 모으는 중 · 그동안은 지금까지 요금이 상한을 넘을 때만 판정</span>}
       {x?.capBlocked ? (
         <span style={{ display: 'block' }}>
-          <Badge tone="er" title="월말 예상이 상한을 넘지만, 끄면 합의 여유가 0이 되어 끄지 않습니다. 상한을 올리거나 투표 서버를 하나 더 두세요.">
-            상한 넘음 · 투표 서버라 끄지 못함
+          <Badge tone="er" title="월말 예상이 상한을 넘지만, 끄면 합의 여유가 0이 되어 끄지 않습니다. 상한을 올리거나 투표 노드를 하나 더 두세요.">
+            상한 넘음 · 투표 노드라 끄지 못함
           </Badge>
         </span>
       ) : x?.over ? (
@@ -411,7 +411,7 @@ function TrafficCell({ x, off }: { x: VpsServerStatus; off?: boolean }) {
   );
 }
 
-/** 트래픽 현황판 (캔버스 v240·v249): 서버별 판정 기준, 지난 7일 막대(점선 = 일 제공량), 이번 달 / 제공량, 판정 */
+/** 트래픽 현황판 (캔버스 v240·v249): 노드별 판정 기준, 지난 7일 막대(점선 = 일 제공량), 이번 달 / 제공량, 판정 */
 function TrafficBoard({ v }: { v: VpsView }) {
   const rows = (v.status?.servers ?? []).map((x) => ({ x, s: v.servers.find((s) => s.name === x.name) }));
   const stamp = Math.max(0, ...rows.map((r) => r.x.updatedAt));
@@ -428,7 +428,7 @@ function TrafficBoard({ v }: { v: VpsView }) {
           <table className="tbl" style={{ minWidth: 820 }}>
             <thead>
               <tr>
-                <th>서버 · 판정 기준</th>
+                <th>노드 · 판정 기준</th>
                 <th>지난 7일 (점선 = 일 제공량)</th>
                 <th>이번 달 / 제공량</th>
                 <th>판정</th>
@@ -468,14 +468,14 @@ function TrafficBoard({ v }: { v: VpsView }) {
         </div>
       )}
       <span className="small muted">
-        꺼진 서버도 이번 달 요금이 드는 동안은 사용량을 보이지만 판정하지 않습니다. 일간 판정(iwinv): 제공량 = 이번 달 서비스 일수(이달 1일 또는 만든 날부터 오늘까지) × 하루 제공량, 월 최대까지. 월 최대는 iwinv API에 없어 일 한도 × 30으로 둡니다. 하루 제공량을 넘겨도 그날 바로 요금이 붙지 않고, 이번 달 누적이 제공량을 넘은 만큼 GB당 단가로 붙습니다. 월간 판정 공급자는 월 제공량 하나로 보고 점선을 긋지 않습니다. 월말 예상은 최근 1시간 속도로 계산합니다.
+        꺼진 노드도 이번 달 요금이 드는 동안은 사용량을 보이지만 판정하지 않습니다. 일간 판정(iwinv): 제공량 = 이번 달 서비스 일수(이달 1일 또는 만든 날부터 오늘까지) × 하루 제공량, 월 최대까지. 월 최대는 iwinv API에 없어 일 한도 × 30으로 둡니다. 하루 제공량을 넘겨도 그날 바로 요금이 붙지 않고, 이번 달 누적이 제공량을 넘은 만큼 GB당 단가로 붙습니다. 월간 판정 공급자는 월 제공량 하나로 보고 점선을 긋지 않습니다. 월말 예상은 최근 1시간 속도로 계산합니다.
       </span>
     </Card>
   );
 }
 
 const offPhase = (s: VpsServer) => s.phase === 'stopping' || s.phase === 'stopped' || s.phase === 'capped';
-/** 꺼진 서버의 현황판 판정: 넘은 양과 중지 사유만 */
+/** 꺼진 노드의 현황판 판정: 넘은 양과 중지 사유만 */
 function offVerdict(x: VpsServerStatus, s: VpsServer, month?: number): { tone?: 'wa' | 'er'; text: string } {
   const over = month !== undefined && x.usedGB > month ? `${gbText(x.usedGB - month)} 넘음 · ` : '';
   if (s.phase === 'capped') return { tone: 'er', text: `${over}상한으로 중지${s.capStop?.reason === 'traffic-soon' ? ' (15분 전 감시)' : ''}` };
@@ -502,7 +502,7 @@ function GuardBoard({ v }: { v: VpsView }) {
         <table className="tbl" style={{ minWidth: 900 }}>
           <thead>
             <tr>
-              <th>서버</th>
+              <th>노드</th>
               <th>지금 속도 ({win})</th>
               <th>{avg} 평균</th>
               <th>앞으로 21분 예상</th>
@@ -561,7 +561,7 @@ function GuardBoard({ v }: { v: VpsView }) {
         </table>
       </div>
       <span className="small muted">
-        1분마다 서버가 잰 송신량으로 앞으로 21분을 예측합니다. 지난 달 같은 시각대 기록이 7일 이상이면 패턴 예측도 씁니다. 21분 안에 상한에 닿으면 상한 동작을 시작합니다(끄는 데 약 6분). 창·평균 기간·패턴은 공급자 계정 설정에서 바꿉니다.
+        1분마다 노드가 잰 송신량으로 앞으로 21분을 예측합니다. 지난 달 같은 시각대 기록이 7일 이상이면 패턴 예측도 씁니다. 21분 안에 상한에 닿으면 상한 동작을 시작합니다(끄는 데 약 6분). 창·평균 기간·패턴은 공급자 계정 설정에서 바꿉니다.
       </span>
     </Card>
   );
@@ -613,7 +613,7 @@ function DailyBars({ x }: { x: VpsServerStatus }) {
   );
 }
 
-/** 요금 현황판: 서버별 막대(지금까지 · 월말 예상, 막대 끝 = 상한), 공급자 청구, 상한 중지 기록 */
+/** 요금 현황판: 노드별 막대(지금까지 · 월말 예상, 막대 끝 = 상한), 공급자 청구, 상한 중지 기록 */
 function CostBoard({ v }: { v: VpsView }) {
   const stat = new Map((v.status?.servers ?? []).map((x) => [x.name, x]));
   const stamp = v.status?.servers?.[0]?.updatedAt;
@@ -627,7 +627,7 @@ function CostBoard({ v }: { v: VpsView }) {
         <span className="small muted">리더의 요금 감시를 읽지 못했습니다{v.statusError ? ` (${v.statusError})` : ''}.</span>
       ) : (
         <>
-          <span className="small muted">지금까지 · 월말 예상 · 막대 끝 = 서버별 상한</span>
+          <span className="small muted">지금까지 · 월말 예상 · 막대 끝 = 노드별 상한</span>
           <div className="col" style={{ gap: 8 }}>
             {v.servers.map((s) => {
               const x = stat.get(s.name);
@@ -643,7 +643,7 @@ function CostBoard({ v }: { v: VpsView }) {
                   </span>
                   <span className="small">
                     {won(soFar)} / {x ? (x.judgeable ? won(x.projectedKRW) : '판정 전') : s.phase === 'capped' || s.phase === 'stopped' ? '중지' : '—'} / 상한 {won(s.capKRW)}
-                    {x?.capBlocked && <span className="er-text"> · 상한 넘음 · 끄지 못함 (투표 서버)</span>}
+                    {x?.capBlocked && <span className="er-text"> · 상한 넘음 · 끄지 못함 (투표 노드)</span>}
                   </span>
                 </div>
               );
@@ -658,7 +658,7 @@ function CostBoard({ v }: { v: VpsView }) {
                 sub={b.failure ? `읽기 실패 · ${b.failure}` : `우리 계산과 차이 ${won(Math.abs(b.oursKRW - b.billKRW))} · ${fmtTime(fromUnix(b.updatedAt))} 조회`}
               />
             ))}
-            <Tile label="기본 요금 (월 정액, 일할)" value={won(totalBase)} sub="실행 중 서버 합 · 공인 IP 1개씩 포함" />
+            <Tile label="기본 요금 (월 정액, 일할)" value={won(totalBase)} sub="실행 중 노드 합 · 공인 IP 1개씩 포함" />
             <Tile label="트래픽 초과 요금" value={won(totalTraffic)} sub={trafficSub(v)} />
           </div>
           <b className="small">상한으로 중지한 기록</b>
@@ -795,7 +795,7 @@ function NewVpsDialog({ v, onClose }: { v: VpsView; onClose: () => void }) {
         </Field>
       </div>
       {offer.error ? <ErrorBand error={offer.error} what="공급자 목록을 읽지 못했습니다" onRetry={offer.refresh} /> : !o && <span className="small muted">공급자 목록을 읽는 중…</span>}
-      <Field label="이름" hint="서버 이름으로도 씁니다" error={name && !nameOk ? '소문자·숫자·- 만, 다른 서버와 겹치지 않게' : undefined}>
+      <Field label="이름" hint="노드 이름으로도 씁니다" error={name && !nameOk ? '소문자·숫자·- 만, 다른 노드와 겹치지 않게' : undefined}>
         <input className="mono" value={name} placeholder="vps-seoul-4" onChange={(e) => setName(e.target.value.trim())} disabled={!!m.op} autoComplete="off" />
       </Field>
       {o && (
@@ -830,19 +830,19 @@ function NewVpsDialog({ v, onClose }: { v: VpsView; onClose: () => void }) {
           </table>
         </div>
       )}
-      <span className="small muted">트래픽 제공량은 타입 목록에 없으면 공급자 기본값을 “추정”으로 보이고, 만든 뒤 서버가 알려 준 값으로 바뀝니다. 하루치가 쌓여 이번 달 제공량이 되고(만든 날부터, 월 최대까지), 이번 달 사용량이 그보다 많은 만큼만 계정의 GB당 단가로 계산합니다.</span>
+      <span className="small muted">트래픽 제공량은 타입 목록에 없으면 공급자 기본값을 “추정”으로 보이고, 만든 뒤 클러스터가 알려 준 값으로 바뀝니다. 하루치가 쌓여 이번 달 제공량이 되고(만든 날부터, 월 최대까지), 이번 달 사용량이 그보다 많은 만큼만 계정의 GB당 단가로 계산합니다.</span>
       <Field label="월 요금 상한 (원)" hint="한 시간치 표본이 모인 뒤 월말 예상이 이 값을 넘으면 아래처럼 합니다" error={cap && !capOk(capN) ? '1 이상의 정수' : undefined}>
         <input inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} disabled={!!m.op} style={{ width: 160 }} />
       </Field>
       <CapAction value={act} onChange={setAct} disabled={!!m.op} />
       <label className="check">
-        <input type="checkbox" checked={voter} onChange={(e) => setVoter(e.target.checked)} disabled={!!m.op || !script} /> 투표 서버로 추가
+        <input type="checkbox" checked={voter} onChange={(e) => setVoter(e.target.checked)} disabled={!!m.op || !script} /> 투표 노드로 추가
       </label>
       <span className="small muted" style={{ marginLeft: 24 }}>
         {!script
-          ? '공급자에 설치 스크립트가 없어 리더가 SSH로 설치합니다. 이렇게 만든 서버는 투표 서버가 될 수 없습니다.'
+          ? '공급자에 설치 스크립트가 없어 리더가 SSH로 설치합니다. 이렇게 만든 노드는 투표 노드가 될 수 없습니다.'
           : voter
-            ? `투표 서버가 ${voters}대 → ${voters + 1}대(VPS 기준)가 됩니다. VPS 서버는 상한으로 중지될 수 있어, 중지되면 합의 여유가 줄어듭니다. 홀수를 권합니다.`
+            ? `투표 노드가 ${voters}대 → ${voters + 1}대(VPS 기준)가 됩니다. VPS 서버는 상한으로 중지될 수 있어, 중지되면 합의 여유가 줄어듭니다. 홀수를 권합니다.`
             : '기본은 꺼짐 · 투표권 없이 가입합니다'}
       </span>
       <div className="note small">
@@ -855,7 +855,7 @@ function NewVpsDialog({ v, onClose }: { v: VpsView; onClose: () => void }) {
   );
 }
 
-const OUTCOME: Record<string, [string, string]> = { withdraw: ['wa', '임시로 뺌'], 'keep-last': ['er', '남김 · 이 서버가 마지막'], manual: ['un', '직접 고치기 · 공급자를 읽지 못함'] };
+const OUTCOME: Record<string, [string, string]> = { withdraw: ['wa', '임시로 뺌'], 'keep-last': ['er', '남김 · 이 노드가 마지막'], manual: ['un', '직접 고치기 · 공급자를 읽지 못함'] };
 
 /** 중지: 새 배치 막기 → 비우기(끝날 때까지) → DNS 빼기·TTL 기다림·끄기(sfcd) */
 function StopDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; member: boolean; onClose: () => void }) {
@@ -882,14 +882,14 @@ function StopDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; membe
         setStep('drain');
         const fresh = await nodeDrainPlan(s.name);
         if (fresh.tasks.length) {
-          if (fresh.code || fresh.tasks.some((t) => !t.movable)) throw new Error('옮기지 못하는 컨테이너가 있습니다. 서버 상세에서 먼저 비우세요.');
+          if (fresh.code || fresh.tasks.some((t) => !t.movable)) throw new Error('옮기지 못하는 컨테이너가 있습니다. 노드 상세에서 먼저 비우세요.');
           const { api, newOpId } = await import('../api/client');
           await api.post(nodeActionPath(s.name, 'drain'), { opId: newOpId(), plan: fresh.plan, operation: fresh.operation });
           for (;;) {
             await new Promise((r) => setTimeout(r, 2000));
             const stt = await nodeDrainStatus(s.name, fresh.operation);
             if (!drainRunning(stt.state)) {
-              if (stt.blocked > 0 || /fail|partial/i.test(stt.state)) throw new Error(`비우기가 끝나지 않았습니다(${stt.moved}/${stt.total}). 서버 상세에서 확인하세요.`);
+              if (stt.blocked > 0 || /fail|partial/i.test(stt.state)) throw new Error(`비우기가 끝나지 않았습니다(${stt.moved}/${stt.total}). 노드 상세에서 확인하세요.`);
               break;
             }
           }
@@ -916,16 +916,16 @@ function StopDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; membe
       footer={<Footer m={m} label="중지" ok={!!p && !step} onSend={() => void go()} onClose={onClose} />}
     >
       <p style={{ margin: 0 }}>
-        {member ? `컨테이너${d ? ` ${d.tasks.length}개` : ''}를 다른 서버로 옮긴 뒤(비우기) ` : ''}iwinv에서 서버를 끕니다. 클러스터 구성원으로는 남아 ‘중지됨’으로 보이고, 재개하면 다시 가입합니다.
+        {member ? `컨테이너${d ? ` ${d.tasks.length}개` : ''}를 다른 노드로 옮긴 뒤(비우기) ` : ''}iwinv에서 노드를 끕니다. 클러스터 구성원으로는 남아 ‘중지됨’으로 보이고, 재개하면 다시 가입합니다.
       </p>
-      {s.voter && runningVoters <= 1 && <div className="note er small">투표 서버를 끄면 합의 여유가 줄어듭니다. 여유가 0이 되면 sfcd가 거절합니다. 먼저 투표권 없음으로 바꾸세요.</div>}
+      {s.voter && runningVoters <= 1 && <div className="note er small">투표 노드를 끄면 합의 여유가 줄어듭니다. 여유가 0이 되면 sfcd가 거절합니다. 먼저 투표권 없음으로 바꾸세요.</div>}
       <b className="small">연동된 도메인 · DNS 레코드</b>
       {plan.error ? (
         <ErrorBand error={plan.error} what="DNS 계획을 읽지 못했습니다" onRetry={plan.refresh} />
       ) : !p ? (
         <span className="small muted">읽는 중…</span>
       ) : !rows.length ? (
-        <span className="small muted">이 서버가 ‘연결된 서버’인 외부 도메인이 없습니다.</span>
+        <span className="small muted">이 노드가 ‘연결된 노드’인 외부 도메인이 없습니다.</span>
       ) : (
         <div className="table-wrap">
           <table className="tbl">
@@ -954,8 +954,8 @@ function StopDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; membe
         </div>
       )}
       {p && !p.dnsAuto && <div className="note wa small">웹 자동 작업 계정이 VPS 목록을 읽지 못해 DNS를 저절로 빼지 않습니다. 레코드는 직접 고치세요.</div>}
-      <span className="small muted">중지 동안만 빼는 임시 변경입니다. 도메인의 ‘연결된 서버’ 설정은 그대로 두고, 재개해 서버가 다시 ‘실행 중’이 되면 같은 레코드를 저절로 되돌립니다.</span>
-      {lastOnes.length > 0 && <div className="note wa small">{[...new Set(lastOnes.map((r) => r.domain))].join(', ')}은(는) 이 서버만 받고 있어 레코드를 남깁니다. 중지하면 그 이름은 접속되지 않습니다. 먼저 다른 서버를 그 도메인에 연결하세요.</div>}
+      <span className="small muted">중지 동안만 빼는 임시 변경입니다. 도메인의 ‘연결된 노드’ 설정은 그대로 두고, 재개해 노드가 다시 ‘실행 중’이 되면 같은 레코드를 저절로 되돌립니다.</span>
+      {lastOnes.length > 0 && <div className="note wa small">{[...new Set(lastOnes.map((r) => r.domain))].join(', ')}은(는) 이 노드만 받고 있어 레코드를 남깁니다. 중지하면 그 이름은 접속되지 않습니다. 먼저 다른 노드를 그 도메인에 연결하세요.</div>}
       <ol className="steps-v small" aria-label="순서">
         {order
           .filter(([k]) => member || k === 'stop')
@@ -969,7 +969,7 @@ function StopDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; membe
             );
           })}
       </ol>
-      {!member && <span className="small muted">아직 클러스터에 가입하지 않은 서버라 비우기 없이 끕니다.</span>}
+      {!member && <span className="small muted">아직 클러스터에 가입하지 않은 노드라 비우기 없이 끕니다.</span>}
       <span className="small muted">중지해도 디스크·공인 IP 요금은 공급자 정책에 따라 계속 나올 수 있습니다.</span>
       {stepErr && <div className="note er small">{stepErr}</div>}
       <OpErrors m={m} />
@@ -977,7 +977,7 @@ function StopDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; membe
   );
 }
 
-/** 재개: 켜기 → (가입한 서버면) 새 배치 다시 받기 */
+/** 재개: 켜기 → (가입한 노드면) 새 배치 다시 받기 */
 function ResumeDialog({ v, s, member, onClose, onCap }: { v: VpsView; s: VpsServer; member: boolean; onClose: () => void; onCap: () => void }) {
   const m = useMutation();
   const [uncordon, setUncordon] = useState<string>();
@@ -1006,12 +1006,12 @@ function ResumeDialog({ v, s, member, onClose, onCap }: { v: VpsView; s: VpsServ
         </div>
       ) : (
         <p style={{ margin: 0 }}>
-          서버가 켜지고 다시 가입하면 ‘실행 중’이 됩니다.{holds ? ` 그때 임시로 뺐던 DNS 레코드 ${holds}개를 되돌립니다.` : ''}
+          노드가 켜지고 다시 가입하면 ‘실행 중’이 됩니다.{holds ? ` 그때 임시로 뺐던 DNS 레코드 ${holds}개를 되돌립니다.` : ''}
           {member ? ' 켠 뒤 새 배치를 다시 받게 합니다.' : ''}
         </p>
       )}
-      {m.op?.state === 'applied' && <div className="note info small">{s.name} 재개 중 · 서버가 켜지고 다시 가입하면 ‘실행 중’이 됩니다.</div>}
-      {uncordon && uncordon !== 'ok' && <div className="note wa small">새 배치 다시 받기를 하지 못했습니다({uncordon}). 서버 상세에서 ‘새 배치 다시 받기’를 하세요.</div>}
+      {m.op?.state === 'applied' && <div className="note info small">{s.name} 재개 중 · 노드가 켜지고 다시 가입하면 ‘실행 중’이 됩니다.</div>}
+      {uncordon && uncordon !== 'ok' && <div className="note wa small">새 배치 다시 받기를 하지 못했습니다({uncordon}). 노드 상세에서 ‘새 배치 다시 받기’를 하세요.</div>}
       <OpErrors m={m} />
     </Dialog>
   );
@@ -1034,7 +1034,7 @@ function CapDialog({ v, s, onClose }: { v: VpsView; s: VpsServer; onClose: () =>
       </Field>
       <CapAction value={act} onChange={setAct} disabled={m.op?.state === 'applied'} />
       {s.phase === 'capped' && capOk(capN) && proj !== undefined && (capN > proj ? <div className="note ok small">새 상한이 월말 예상보다 높습니다. 저장하면 재개할 수 있습니다.</div> : <div className="note wa small">새 상한이 월말 예상 {won(proj)} 이하라 저장해도 이번 달에는 재개할 수 없습니다.</div>)}
-      <span className="small muted">상한은 서버마다 따로입니다. 10분마다 트래픽을 읽어 월말 예상이 상한을 넘으면 고른 대로 끄거나 알립니다.</span>
+      <span className="small muted">상한은 노드마다 따로입니다. 10분마다 트래픽을 읽어 월말 예상이 상한을 넘으면 고른 대로 끄거나 알립니다.</span>
       <OpErrors m={m} />
     </Dialog>
   );
@@ -1047,18 +1047,18 @@ function DeleteDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; mem
   const send = () => sendOp(m, VPS.server(s.name), { expected: v.revision }, 'DELETE');
   return (
     <Dialog title="VPS 서버 삭제" width={560} danger onClose={onClose} footer={<Footer m={m} label="영구 삭제" danger ok={typed === s.name && !member && !s.voter} onSend={() => void send()} onClose={onClose} />}>
-      <p style={{ margin: 0 }}>iwinv에서 서버와 디스크를 지우고 클러스터에서 제거합니다. 되돌릴 수 없습니다. 이 서버의 데이터 저장소 복제본과 로컬 파일도 사라집니다.</p>
+      <p style={{ margin: 0 }}>iwinv에서 노드와 디스크를 지우고 클러스터에서 제거합니다. 되돌릴 수 없습니다. 이 노드의 데이터 저장소 복제본과 로컬 파일도 사라집니다.</p>
       <KV
         items={[
           ['공인 IP', s.publicIP ? `${s.publicIP} 반납` : '—'],
           ['이번 달 요금', `${won(x?.soFarKRW ?? s.capStop?.soFarKRW)} · 이미 쓴 만큼은 청구`],
-          ['DNS', '이 서버를 ‘연결된 서버’로 둔 외부 도메인에서 빼고, 레코드는 되돌리지 않습니다(삭제만 영구 변경)'],
+          ['DNS', '이 노드를 ‘연결된 노드’로 둔 외부 도메인에서 빼고, 레코드는 되돌리지 않습니다(삭제만 영구 변경)'],
         ]}
       />
-      {s.voter && <div className="note er small">투표 서버는 바로 지울 수 없습니다. 서버 상세에서 투표권 없음으로 바꾼 뒤 지우세요.</div>}
+      {s.voter && <div className="note er small">투표 노드는 바로 지울 수 없습니다. 노드 상세에서 투표권 없음으로 바꾼 뒤 지우세요.</div>}
       {member && !s.voter && (
         <div className="note wa small">
-          클러스터에 들어온 서버라 먼저 비우고 클러스터에서 제거해야 합니다. <Link to={`/servers/${encodeURIComponent(s.name)}`}>서버 상세</Link>의 ‘비우기…’와 ‘클러스터에서 제거…’를 한 뒤 다시 여세요.
+          클러스터에 들어온 노드라 먼저 비우고 클러스터에서 제거해야 합니다. <Link to={`/servers/${encodeURIComponent(s.name)}`}>노드 상세</Link>의 ‘비우기…’와 ‘클러스터에서 제거…’를 한 뒤 다시 여세요.
         </div>
       )}
       <Field label={<>확인하려면 <b className="mono">{s.name}</b> 입력</>}>
@@ -1118,7 +1118,7 @@ function AccountDialog({ onClose }: { onClose: () => void }) {
   const nameOk = /^[a-z0-9][a-z0-9-]{0,31}$/.test(name);
   const ok = nameOk && !!ak && !!sk && Number.isFinite(priceN) && priceN >= 0;
   const send = async () => {
-    const op = await sendOp(m, VPS.accounts, { name, vendor: 'iwinv', accessKey: ak, secretKey: sk, trafficPrice: priceN });
+    const op = await sendOp(m, VPS.accounts, { name, vendor: 'iwinv', features: ['vps-managed'], accessKey: ak, secretKey: sk });
     if (op && op.state !== 'unknown') (setAk(''), setSk(''));
     if (op?.state === 'applied') await chk.run(name);
   };
@@ -1138,7 +1138,7 @@ function AccountDialog({ onClose }: { onClose: () => void }) {
       <Field label="트래픽 조기 감시 (15분 전)">
         <input readOnly value={`기본 · 측정 창 ${GUARD_DEFAULT.windowMin}분, 누적 평균 ${GUARD_DEFAULT.averageMin}분, 지난 달 패턴 씀 · 연결한 뒤 ⋯ › 단가 바꾸기에서 바꿉니다`} />
       </Field>
-      <span className="small muted">키는 투표 서버가 봉인해 sfcd에 둡니다. 저장하기 전에 키를 확인하는 길은 없어, 저장한 뒤 공급자 목록을 읽어 연결을 확인합니다.</span>
+      <span className="small muted">키는 투표 노드가 봉인해 sfcd에 둡니다. 저장하기 전에 키를 확인하는 길은 없어, 저장한 뒤 공급자 목록을 읽어 연결을 확인합니다.</span>
       {chk.view}
       <OpErrors m={m} />
     </Dialog>
@@ -1152,7 +1152,7 @@ function RotateDialog({ v, a, onClose }: { v: VpsView; a: VpsAccount; onClose: (
   const [sk, setSk] = useState('');
   const n = v.servers.filter((s) => s.account === a.name).length;
   const send = async () => {
-    const op = await sendOp(m, VPS.rotate(a.name), { accessKey: ak, secretKey: sk, expected: v.revision });
+    const op = await sendOp(m, VPS.rotate(a.name), { accessKey: ak, secretKey: sk });
     if (op && op.state !== 'unknown') (setAk(''), setSk(''));
     if (op?.state === 'applied') await chk.run(a.name);
   };
@@ -1197,7 +1197,7 @@ function PriceDialog({ v, a, onClose }: { v: VpsView; a: VpsAccount; onClose: ()
       )}
       <TrafficRules vendor={a.vendor} />
       <GuardFields win={win} avg={avg} pattern={pattern} setWin={setWin} setAvg={setAvg} setPattern={setPattern} error={gErr} disabled={m.op?.state === 'applied'} />
-      <Field label="공급자에 등록한 SSH 키 ID" hint="설치 스크립트 없이 만드는 서버에 씁니다. 비우면 지웁니다">
+      <Field label="공급자에 등록한 SSH 키 ID" hint="설치 스크립트 없이 만드는 노드에 씁니다. 비우면 지웁니다">
         <input className="mono" value={key} onChange={(e) => setKey(e.target.value.trim())} disabled={m.op?.state === 'applied'} autoComplete="off" />
       </Field>
       {a.sshPublic && (
@@ -1272,7 +1272,7 @@ function TrafficRules({ vendor }: { vendor: string }) {
         <input readOnly value={iw ? '공급자가 정함 · iwinv는 나가는 것만 (TX)' : '공급자가 정함'} style={{ width: 300 }} />
       </Field>
       <Field label="판정 기준">
-        <input readOnly value={iw ? `서버마다 공급자가 알려 줌 · iwinv는 일간 (하루 ${IWINV_DAY_GB} GB, 월 최대 ${IWINV_DAY_GB * 30} GB)` : '서버마다 공급자가 알려 줌'} />
+        <input readOnly value={iw ? `노드마다 공급자가 알려 줌 · iwinv는 일간 (하루 ${IWINV_DAY_GB} GB, 월 최대 ${IWINV_DAY_GB * 30} GB)` : '노드마다 공급자가 알려 줌'} />
       </Field>
     </>
   );
@@ -1281,7 +1281,7 @@ function TrafficRules({ vendor }: { vendor: string }) {
 /** iwinv 보통 제공량(카탈로그에 없을 때 sfcd가 estimated로 채우는 값과 같다) */
 const IWINV_DAY_GB = 20;
 
-/** 계정 줄의 트래픽 규칙: 서버가 알려 준 값 → 타입 목록의 값 → 공급자 보통 값 */
+/** 계정 줄의 트래픽 규칙: 클러스터가 알려 준 값 → 타입 목록의 값 → 공급자 보통 값 */
 function accountTrafficText(v: VpsView, a: VpsAccount, o?: VpsOffer): string {
   const names = new Set(v.servers.filter((s) => s.account === a.name).map((s) => s.name));
   const x = (v.status?.servers ?? []).find((s) => names.has(s.name) && s.includedGB !== undefined);
@@ -1295,7 +1295,7 @@ function accountTrafficText(v: VpsView, a: VpsAccount, o?: VpsOffer): string {
 function UnlinkDialog({ v, a, onClose }: { v: VpsView; a: VpsAccount; onClose: () => void }) {
   const m = useMutation();
   const n = v.servers.filter((s) => s.account === a.name).length;
-  const send = () => sendOp(m, VPS.account(a.name), { expected: v.revision }, 'DELETE');
+  const send = () => sendOp(m, VPS.provider(a.name), {}, 'DELETE');
   return (
     <Dialog title={`${a.name} 연결 해제`} width={560} danger onClose={onClose} footer={<Footer m={m} label="연결 해제" danger ok={!n} onSend={() => void send()} onClose={onClose} />}>
       {n ? (

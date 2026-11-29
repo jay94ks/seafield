@@ -39,10 +39,10 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 		if e != nil {
 			return userFailure(diagnostic, e)
 		}
-		if len(reply.Standalones) != 1 {
+		if len(reply.Items) != 1 {
 			return failure(diagnostic, containerops.ErrTarget, 3)
 		}
-		journalApp = reply.Standalones[0].Metadata.Scope
+		journalApp = reply.Items[0].Metadata.Scope
 	}
 	if o.method == "exec-status" || o.method == "exec" {
 		old, err := userauth.LoadContainerExec(home, c, stored.Session, tenant, journalApp, o.operation.value)
@@ -194,7 +194,13 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 		case "receipt":
 			receipt = record.Receipt
 		case "error":
-			return failure(diagnostic, errors.New("container session: "+record.Code+"; native process termination is not implied"), 4)
+			msg := "container session: " + record.Code + "; native process termination is not implied"
+			if record.Code == "target-changed" {
+				// The node no longer runs the container this session named:
+				// it exited, or a restart or redeploy replaced it.
+				msg += " (the container is not running or was replaced; check its state with ps or standalone show)"
+			}
+			return failure(diagnostic, errors.New(msg), 4)
 		case "end":
 			if spec.Kind == "exec" {
 				if receipt == nil || receipt.Phase != containerops.ExecFinished || receipt.ExitCode == nil {

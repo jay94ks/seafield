@@ -8,6 +8,8 @@ SFCP TUN 망은 관리 자원이다. tenant 관리 명령이 이름 있는 논�
 
 교차 tenant 경로는 승인된 source/destination 경계를 따른다. Seafield Cluster 소유 Docker 망은 SDK의 `nat-unprotected`와 Sfc의 기본 차단 책임을 결합한다. 다른 망이나 Docker daemon 전체의 방화벽 책임을 변경하지 않는다.
 
+관리 망의 컨테이너는 바깥(인터넷)으로 새 연결을 열 수 없다. 예외는 클러스터 앱(sfc-web 등)뿐이다. 클러스터 앱의 컨테이너 주소에서 공개 주소로 가는 연결은 프로토콜·포트와 상관없이 그 노드 주소로 masquerade되어 나간다. 사설·공유·loopback·link-local·multicast·예약 대역(클러스터 범위 포함)으로 가는 연결은 계속 막는다. 사용자가 적은 웹훅 주소로 LAN이나 다른 테넌트에 닿지 못하게 하기 위해서다.
+
 Ingress는 외부 HTTP/1.1·HTTP/2·HTTP/3 요청을 처리한다. 노드 제어·복제·터널 데이터는 SFCP 경계 안에 유지한다. 일반 TCP/UDP 포트 노출과 ACME/Certbot 자동화는 현재 MVP 이후의 확장이다.
 
 [자원표](../architecture/resource-ownership.md), [SFCP](../protocol/sfcp.md), [network.yaml](../cli/network.md)를 먼저 읽는다. 구체적인 내부 경계는 CIDR/IPAM/DNS·관리 TUN·커널 경계를 참조한다.

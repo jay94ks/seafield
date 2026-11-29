@@ -47,7 +47,7 @@ func VolumeMoveInputProofBytes(p VolumeMoveInputProof) []byte {
 }
 
 func (p VolumeMoveInputProof) Verify(j VolumeMove, readSet, consumer [32]byte, now int64) error {
-	if p.Schema != 1 || p.Selection != j.Selection() || p.Binding != j.Digest() || p.ReadSet != readSet || readSet == ([32]byte{}) || p.Consumer != consumer || consumer == ([32]byte{}) || p.At < 0 || p.At > now || now-p.At > 30 || !ed25519.Verify(consumer[:], VolumeMoveInputProofBytes(p), p.Signature) {
+	if p.Schema != 1 || p.Selection != j.Selection() || p.Binding != j.Digest() || p.ReadSet != readSet || readSet == ([32]byte{}) || p.Consumer != consumer || consumer == ([32]byte{}) || p.At < 0 || !access.Recent(p.At, now, 30) || !ed25519.Verify(consumer[:], VolumeMoveInputProofBytes(p), p.Signature) {
 		return access.ErrDenied
 	}
 	return nil

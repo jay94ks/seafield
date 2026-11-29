@@ -277,7 +277,7 @@ func verifyAutomaticBackupBoundary(t *testing.T, ctx context.Context, a *Runtime
 	if original.Completion == nil || original.Receipt == nil || original.Receipt.DataBytes == 0 || original.Binding.Origin.RequestID != "automatic-begin" {
 		t.Fatal("missing real original completion")
 	}
-	local, e := (*owner).backupArtifacts.journal.Read(backupArtifactKey(original.Binding))
+	local, e := (*owner).volume.backups.journal.Read(backupArtifactKey(original.Binding))
 	if e != nil || local.State.LastID != 1 || local.State.Pending != nil || !local.State.Applied.Present {
 		t.Fatal("daemon did not use original A2", e)
 	}
@@ -292,7 +292,7 @@ func verifyAutomaticBackupBoundary(t *testing.T, ctx context.Context, a *Runtime
 	if err != nil {
 		t.Fatal(err)
 	}
-	local, e = (*owner).backupArtifacts.journal.Read(backupArtifactKey(original.Binding))
+	local, e = (*owner).volume.backups.journal.Read(backupArtifactKey(original.Binding))
 	if e != nil || local.State.LastID != 1 || local.State.Pending != nil {
 		t.Fatal("same owner DB changed original artifact operation", e)
 	}
@@ -309,7 +309,7 @@ func verifyAutomaticBackupBoundary(t *testing.T, ctx context.Context, a *Runtime
 	cli("volume", "backup", "create", "app/data", "--name", "small", "--max-size", "1024", "--max-entries", "16", "--id", "small-begin", "--no-wait")
 	small := job("small")
 	wait("original bounded copy Unknown", func() bool {
-		row, e := (*owner).backupArtifacts.journal.Read(backupArtifactKey(small.Binding))
+		row, e := (*owner).volume.backups.journal.Read(backupArtifactKey(small.Binding))
 		return e == nil && row.State.Pending != nil && row.State.Pending.ID == 1 && row.State.Pending.Phase == reconcile.RecoveryRequired
 	})
 	if job("small").Phase != "Reserved" {
@@ -322,7 +322,7 @@ func verifyAutomaticBackupBoundary(t *testing.T, ctx context.Context, a *Runtime
 	if err != nil {
 		t.Fatal(err)
 	}
-	local, e = (*owner).backupArtifacts.journal.Read(backupArtifactKey(small.Binding))
+	local, e = (*owner).volume.backups.journal.Read(backupArtifactKey(small.Binding))
 	if e != nil || local.State.Pending == nil || local.State.Pending.ID != 1 || local.State.LastID != 1 {
 		t.Fatal("lost original copy Unknown", e)
 	}

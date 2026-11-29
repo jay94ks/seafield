@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/vps"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
@@ -162,101 +161,11 @@ func vpsServerOf(page control.VPSPage, name string) (control.VPSServer, error) {
 	return page.Servers[i], nil
 }
 
-func vpsKeys(accessKey, secretKey string) error {
-	if accessKey == "" || len(accessKey) > 256 || secretKey == "" || len(secretKey) > 256 {
-		return invalid("accessKey and secretKey: 1..256 characters each")
-	}
-	return nil
-}
-
-// POST /system/vps/accounts {opId, name, vendor, accessKey, secretKey,
-// trafficPrice} → the voter seals the key pair, then put-vps-account. The
-// keys are not stored by the web daemon (the op digest leaves them out).
-func (s *Server) handleVPSAccountAdd(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID         string `json:"opId"`
-		Name         string `json:"name"`
-		Vendor       string `json:"vendor"`
-		AccessKey    string `json:"accessKey"`
-		SecretKey    string `json:"secretKey"`
-		TrafficPrice int64  `json:"trafficPrice"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	body := struct {
-		Name, Vendor string
-		TrafficPrice int64
-	}{req.Name, req.Vendor, req.TrafficPrice}
-	s.sharedCreate(w, r, ws, req.OpID, body, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		if !vps.ValidAccountName(req.Name) {
-			return "", nil, 0, "", invalid("name: 1-32 lower-case letters, digits and hyphens")
-		}
-		// Owned-vendor accounts are added from the owned VPS screen.
-		if _, ok := vps.LookupManaged(req.Vendor); !ok {
-			return "", nil, 0, "", invalid("vendor: iwinv")
-		}
-		if req.TrafficPrice < 0 || req.TrafficPrice > control.MaxOverageKRWPerGB {
-			return "", nil, 0, "", invalid("trafficPrice: KRW per GB above the free allowance")
-		}
-		if err := vpsKeys(req.AccessKey, req.SecretKey); err != nil {
-			return "", nil, 0, "", err
-		}
-		page, err := c.QueryVPS(ctx)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		if _, ok := vpsAccountOf(page, req.Name); ok {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "the account already exists; replace its key instead"}
-		}
-		sealed, err := c.SealVPSCredential(ctx, userauth.VPSCredentialInput{Request: req.OpID, Account: req.Name, AccessKey: []byte(req.AccessKey), SecretKey: []byte(req.SecretKey)})
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		return sfc.ActionPutVPSAccount, control.VPSAccountPut{Name: req.Name, Vendor: req.Vendor, OverageKRWPerGB: req.TrafficPrice, Credential: &sealed}, page.Revision, "vps-account/" + req.Name, nil
-	})
-}
-
-// POST /system/vps/accounts/{account}/rotate-key {opId, accessKey,
-// secretKey, expected?} → a new sealed key pair (the account gets a new SSH
-// key to register again).
-func (s *Server) handleVPSAccountRotate(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID      string `json:"opId"`
-		AccessKey string `json:"accessKey"`
-		SecretKey string `json:"secretKey"`
-		Expected  uint64 `json:"expected,omitempty"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	name := r.PathValue("account")
-	body := struct{ Expected uint64 }{req.Expected}
-	s.sharedCreate(w, r, ws, req.OpID, body, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		if err := vpsKeys(req.AccessKey, req.SecretKey); err != nil {
-			return "", nil, 0, "", err
-		}
-		page, err := c.QueryVPS(ctx)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		old, ok := vpsAccountOf(page, name)
-		if !ok {
-			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such account"}
-		}
-		sealed, err := c.SealVPSCredential(ctx, userauth.VPSCredentialInput{Request: req.OpID, Account: name, AccessKey: []byte(req.AccessKey), SecretKey: []byte(req.SecretKey)})
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		return sfc.ActionPutVPSAccount, control.VPSAccountPut{Name: name, Vendor: old.Vendor, OverageKRWPerGB: old.OverageKRWPerGB, Credential: &sealed, Guard: old.Guard},
-			expectedOr(req.Expected, page.Revision), "vps-account/" + name, nil
-	})
-}
-
 // PATCH /system/vps/accounts/{account} {opId, trafficPrice?, sshKeyId?,
 // guardWindowMin?, guardAverageMin?, guardPattern?, expected?} →
-// put-vps-account without a credential (a missing field keeps its value;
-// sshKeyId "" forgets it; guard minutes 0 = default).
+// set-vps-account (a missing field keeps its value; sshKeyId "" forgets
+// it; guard minutes 0 = default). Accounts and their keys are managed in
+// the provider accounts (devel/design/provider-accounts.md).
 func (s *Server) handleVPSAccountSet(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
 		OpID         string  `json:"opId"`
@@ -289,7 +198,7 @@ func (s *Server) handleVPSAccountSet(w http.ResponseWriter, r *http.Request, ws 
 		if !ok {
 			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such account"}
 		}
-		q := control.VPSAccountPut{Name: name, Vendor: old.Vendor, OverageKRWPerGB: old.OverageKRWPerGB, SSHKeyID: old.SSHKeyID, Guard: old.Guard}
+		q := control.VPSAccountSet{Name: name, OverageKRWPerGB: old.OverageKRWPerGB, SSHKeyID: old.SSHKeyID, Guard: old.Guard}
 		if req.GuardWindow != nil {
 			q.Guard.WindowMin = *req.GuardWindow
 		}
@@ -311,33 +220,7 @@ func (s *Server) handleVPSAccountSet(w http.ResponseWriter, r *http.Request, ws 
 		if q.OverageKRWPerGB == old.OverageKRWPerGB && q.SSHKeyID == old.SSHKeyID && q.Guard == old.Guard {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the account already has these values"}
 		}
-		return sfc.ActionPutVPSAccount, q, expectedOr(req.Expected, page.Revision), "vps-account/" + name, nil
-	})
-}
-
-// DELETE /system/vps/accounts/{account} {opId, expected?} →
-// remove-vps-account (refused while a VPS server uses the account).
-func (s *Server) handleVPSAccountRemove(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID     string `json:"opId"`
-		Expected uint64 `json:"expected,omitempty"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	name := r.PathValue("account")
-	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		page, err := c.QueryVPS(ctx)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		if _, ok := vpsAccountOf(page, name); !ok {
-			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such account"}
-		}
-		if n := countVPS(page, name); n > 0 {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "in-use", "VPS servers of this account remain; delete them first"}
-		}
-		return sfc.ActionRemoveVPSAccount, control.VPSAccountSelection{Name: name}, expectedOr(req.Expected, page.Revision), "vps-account/" + name, nil
+		return sfc.ActionSetVPSAccount, q, expectedOr(req.Expected, page.Revision), "vps-account/" + name, nil
 	})
 }
 
@@ -474,7 +357,7 @@ func (s *Server) handleVPSServer(verb string) func(http.ResponseWriter, *http.Re
 				return "", nil, 0, "", invalid("capKRW: the monthly cap in KRW")
 			}
 			if q == (control.VPSServerCap{Name: name, CapKRW: v.CapKRW, CapAction: v.CapAction}) {
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the server already has this cap"}
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node already has this cap"}
 			}
 			return sfc.ActionSetVPSNodeCap, q, expected, target, nil
 		})

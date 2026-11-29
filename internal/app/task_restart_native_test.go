@@ -30,11 +30,11 @@ import (
 func verifyUserTaskRestartNative(t *testing.T, ctx context.Context, r *Runtime, root string, c userauth.Client, peer sfcp.Peer, session access.Session) {
 	t.Helper()
 	selection := containerops.Selection{App: "app", Service: "web"}
-	planned, err := c.QueryTaskRestart(ctx, peer, session, "tenant", true, control.TaskRestartQuery{Selection: selection})
-	if err != nil || planned.TaskRestartPlan == nil {
+	planned, err := c.PlanTaskRestart(ctx, peer, session, "tenant", control.TaskRestartQuery{Selection: selection})
+	if err != nil {
 		t.Fatal("real restart plan", err)
 	}
-	plan := *planned.TaskRestartPlan
+	plan := planned.Plan
 	before, err := r.docker.API.ContainerInspect(ctx, plan.Container.NativeID, client.ContainerInspectOptions{})
 	if err != nil || before.Container.State == nil {
 		t.Fatal("original native baseline", err)
@@ -92,12 +92,12 @@ func verifyUserTaskRestartNative(t *testing.T, ctx context.Context, r *Runtime, 
 	run(args)
 	var status *control.TaskRestartStatus
 	for {
-		reply, e := c.QueryTaskRestart(ctx, peer, session, "tenant", false, control.TaskRestartQuery{Selection: containerops.Selection{App: "app"}, Operation: "native-restart-web"})
+		got, e := c.TaskRestartStatus(ctx, peer, session, "tenant", control.TaskRestartQuery{Selection: containerops.Selection{App: "app"}, Operation: "native-restart-web"})
 		if e != nil {
 			t.Fatal("accepted original status", e)
 		}
-		status = reply.TaskRestartStatus
-		if status != nil && status.Control != nil && status.Control.Terminal() {
+		status = &got
+		if status.Control != nil && status.Control.Terminal() {
 			break
 		}
 		select {
@@ -208,21 +208,20 @@ func verifyRestrictedTaskRestartNative(t *testing.T, ctx context.Context, root s
 	if err != nil {
 		t.Fatal("actual automation key login", err)
 	}
-	planned, err := client.QueryTaskRestart(ctx, peer, actor, "tenant", true, control.TaskRestartQuery{Selection: selection})
-	if err != nil || planned.TaskRestartPlan == nil {
+	planned, err := client.PlanTaskRestart(ctx, peer, actor, "tenant", control.TaskRestartQuery{Selection: selection})
+	if err != nil {
 		t.Fatal("restricted restart plan", err)
 	}
-	plan := planned.TaskRestartPlan
+	plan := planned.Plan
 	change := control.TaskRestartChange{Tenant: "tenant", App: selection.App, Operation: "native-autofix-restart", Target: plan.Target}
 	change.Selection.Service, change.Selection.Instance = selection.Service, selection.Instance
 	original := send(client, actor, "native-autofix-restart", "restart-task", plan.InventoryRevision, change)
 	for {
-		reply, err := client.QueryTaskRestart(ctx, peer, actor, "tenant", false, control.TaskRestartQuery{Selection: containerops.Selection{App: selection.App}, Operation: "native-autofix-restart"})
+		status, err := client.TaskRestartStatus(ctx, peer, actor, "tenant", control.TaskRestartQuery{Selection: containerops.Selection{App: selection.App}, Operation: "native-autofix-restart"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		status := reply.TaskRestartStatus
-		if status != nil && status.Control != nil && status.Control.Terminal() {
+		if status.Control != nil && status.Control.Terminal() {
 			if status.Status != "completed" || status.Plan.Container.NativeID != plan.Container.NativeID || status.Reason == nil || status.Reason.Text != "autofix" || status.Reason.IncidentID != "native-task-incident" || status.Reason.ApprovedBy != "display-only" {
 				t.Fatal("automation action/result lost scope, identity or original labels")
 			}
@@ -238,14 +237,14 @@ func verifyRestrictedTaskRestartNative(t *testing.T, ctx context.Context, root s
 	if err != nil || replayed.OperationReason == nil || replayed.OperationReason.IncidentID != "native-task-incident" {
 		t.Fatal("original result omitted signed operation reason", err)
 	}
-	apps, err := client.Query(ctx, peer, actor, "apps", "tenant")
+	apps, err := client.AppPage(ctx, peer, actor, "tenant", "")
 	if err != nil {
 		t.Fatal("restricted account current app target", err)
 	}
 	var currentApp *control.AppView
-	for i := range apps.Apps {
-		if apps.Apps[i].App == selection.App {
-			currentApp = &apps.Apps[i]
+	for i := range apps.Items {
+		if apps.Items[i].App == selection.App {
+			currentApp = &apps.Items[i]
 			break
 		}
 	}

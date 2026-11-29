@@ -33,7 +33,7 @@ import (
 //   - keeps a short in-memory cache of catalogue pages (imageCacheTTL) so
 //     the tab does not walk the registry on every open; a cached page is
 //     served only after sfcd confirms the caller still reads the
-//     workspace;
+//     tenant;
 //   - adds what only the web knows: apps archived by '내리기' (web bbolt)
 //     still name images, so usage lists them and prune keeps their digests
 //     in ProtectedDigests.

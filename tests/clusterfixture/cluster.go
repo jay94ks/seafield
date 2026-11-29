@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"net"
 	"os"
@@ -284,13 +285,17 @@ func (c *Cluster) Peer(i int) sfcp.Peer {
 	return p
 }
 
+// AdminSession is the administrator's client and logged-in session, for reads a
+// test makes as that administrator.
+func (c *Cluster) AdminSession() (userauth.Client, access.Session) { return c.client, c.session }
+
 // Enroll adds a user with the bootstrap key, as a real installation's first
 // administrator does.
 func (c *Cluster) Enroll(user access.User) {
 	c.t.Helper()
 	reply, err := c.client.Enroll(c.ctx, c.Peer(0), control.Enrollment{Schema: 1, RequestID: "enroll-" + user.ID, User: user}, c.Admin.Private)
-	if err != nil || reply.Result == nil || reply.Result.Code != state.Applied {
-		c.t.Fatal("enroll", user.ID, reply.Code, err)
+	if err != nil || reply.Result.Code != state.Applied {
+		c.t.Fatal("enroll", user.ID, reply.Result.Code, err)
 	}
 }
 
@@ -316,7 +321,7 @@ func (c *Cluster) Change(i int, id, action string, expected uint64, payload any)
 		if err != nil {
 			c.t.Fatal("prepare", action, err)
 		}
-		var reply userauth.Reply
+		var reply api.OperationReply
 		c.Wait("change "+action, func() bool {
 			reply, err = c.client.Operation(c.ctx, c.Peer(i), op, false)
 			return err == nil && reply.Result != nil
@@ -325,7 +330,7 @@ func (c *Cluster) Change(i int, id, action string, expected uint64, payload any)
 			return
 		}
 		if reply.Result.Code != state.ConditionFailed || attempt == 4 {
-			c.t.Fatal("change", request, action, reply.Code, reply.Result)
+			c.t.Fatal("change", request, action, reply.Result)
 		}
 	}
 }

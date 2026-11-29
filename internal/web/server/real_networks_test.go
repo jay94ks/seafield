@@ -39,7 +39,7 @@ func realMembers(t *testing.T, c interface {
 	return alice, bob
 }
 
-// A workspace manager creates one-server and TUN networks and sets a TUN
+// A tenant manager creates one-server and TUN networks and sets a TUN
 // network's managed DNS through the web on real sfcd.
 func TestRealServerNetworks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -257,7 +257,7 @@ func TestRealServerNetworks(t *testing.T) {
 }
 
 // Creating volumes through the web: a managed volume for an app, a fixed
-// volume a workspace manager names without the storage root's generation
+// volume a tenant manager names without the storage root's generation
 // (it cannot read the roots), and the input the web refuses.
 func TestRealServerCreateVolume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

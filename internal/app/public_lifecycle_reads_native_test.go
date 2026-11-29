@@ -76,13 +76,6 @@ func verifyManagedLifecyclePublicReads(t *testing.T, ctx context.Context, root s
 		if !ok || !bound || parent.Digest() != uses[0].Digest() || row == nil || row.ID != parent.ID || row.Kind != "app-binding" || row.App != "app" || row.Service != "web" || row.Node != "node-a" || row.Revision != 1 || row.Standalone != "" {
 			t.Fatal("public checker use is not the actual original accepted Task Binding", row, ok, bound)
 		}
-		// No build-job row is claimed after Healthy: every original compiler
-		// job has closed, and its evidence remains independently retained.
-		for _, job := range book.BuildJobs() {
-			if job.Phase != "closed" || job.Closure == nil {
-				t.Fatal("checker read was taken before original compiler closure", job.Phase)
-			}
-		}
 	}
 	raw, err := json.Marshal(page.Rows)
 	if err != nil {

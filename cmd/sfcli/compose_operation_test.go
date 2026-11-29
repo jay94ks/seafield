@@ -133,10 +133,10 @@ func verifyComposeOperationCLI(t *testing.T, ctx context.Context, home, root str
 	query := func(current access.Session) control.AppOperationView {
 		t.Helper()
 		reply, err := c.AppOperation(ctx, source, current, "tenant", selection)
-		if err != nil || reply.AppOperation == nil {
+		if err != nil {
 			t.Fatal("exact query", err)
 		}
-		return *reply.AppOperation
+		return reply.Operation
 	}
 	original := query(session)
 	if !original.Found || original.Current || original.Operation.Status != "Retired" || original.Operation.Plan != intent.Digest || original.Operation.Epoch != intent.Epoch {
@@ -254,9 +254,6 @@ func verifyComposeOperationCLI(t *testing.T, ctx context.Context, home, root str
 	}
 	if _, err = c.AppOperation(ctx, source, readSession, "foreign", selection); err == nil {
 		t.Fatal("cross-tenant query allowed")
-	}
-	if _, err = c.Query(ctx, source, session, "app-operation", "tenant"); err == nil {
-		t.Fatal("missing typed selector accepted")
 	}
 	catalog, err := policy.Catalog(view())
 	if err != nil {

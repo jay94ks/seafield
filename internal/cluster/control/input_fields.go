@@ -26,7 +26,7 @@ var replacedFields = map[string][]string{
 	"put-external-registry": {"Spec"},
 	"vault-move":            {"Parent"}, "vault-approval-age": {"Seconds"}, "vault-registry-shared": {"Shared"},
 	"set-volume-capacity":     {"Bytes"},
-	"set-lifecycle-policy":    {"Enabled", "Build", "Execution", "Resolver", "CompiledCacheBytes"},
+	"set-lifecycle-policy":    {"Enabled", "SourceBytes", "Execution"},
 	"reconfigure-tun-network": {"Target"},
 }
 

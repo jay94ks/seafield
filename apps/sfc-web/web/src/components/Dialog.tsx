@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { usePhone } from '../lib/viewport';
 import { Sheet } from '../mobile/Sheet';
+import { tr } from '../i18n';
 
 export function Dialog({
   title,
@@ -65,7 +66,7 @@ function DesktopDialog({
       <div ref={ref} className={`dialog w${width}`} role="dialog" aria-modal="true" aria-labelledby={id}>
         <header className={danger ? 'danger' : ''}>
           <h2 id={id}>{title}</h2>
-          <button type="button" className="x" aria-label="닫기" onClick={onClose}>
+          <button type="button" className="x" aria-label={tr('닫기')} onClick={onClose}>
             ×
           </button>
         </header>
@@ -106,10 +107,9 @@ export function ConfirmDialog({
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
-            취소
-          </button>
+            {tr('취소')}</button>
           <button type="button" className="btn danger solid" disabled={typed !== target || busy || blocked} onClick={onConfirm}>
-            {busy ? '보내는 중…' : actionLabel}
+            {busy ? tr('보내는 중…') : actionLabel}
           </button>
         </>
       }
@@ -117,8 +117,7 @@ export function ConfirmDialog({
       {children}
       <label className="field">
         <span>
-          확인을 위해 <code>{target}</code>을(를) 그대로 입력하세요.
-        </span>
+          {tr('확인을 위해')}{' '}<code>{target}</code>{tr('을(를) 그대로 입력하세요.')}</span>
         <input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} />
       </label>
     </Dialog>

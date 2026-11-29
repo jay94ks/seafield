@@ -155,7 +155,7 @@ func TestPruneOptionalGCProtectsWholeRegistryEvenWithRepositoryFilter(t *testing
 	result := RegistryMaintenanceResult{Code: "OK", At: 10, Native: [32]byte{1}, ReclaimedBytes: 11, Prune: &RegistryPruneSummary{GCCode: "OK", GCAt: 9}}
 	maintenanceReportFixture(t, f, change.Operation, "complete", &result, state.Applied)
 	jobs, err := f.p.RegistryMaintenanceJobs(f.s)
-	summary := jobs.Summary(spec.Tenant, spec.ID)
+	summary := RegistryMaintenanceSummaryOf(jobs, spec.Tenant, spec.ID)
 	if err != nil || summary == nil || summary.LastGCOperation != change.Operation || summary.LastGCAt != 9 || summary.ReclaimedBytes != 11 {
 		t.Fatal("actual prune GC missing from summary", summary, err)
 	}

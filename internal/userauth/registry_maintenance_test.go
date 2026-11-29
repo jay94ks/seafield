@@ -3,6 +3,7 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strings"
 	"testing"
 
@@ -17,20 +18,20 @@ func TestRegistryMaintenanceQueriesStayInTheirShape(t *testing.T) {
 		{Action: "delete-registry-image", ID: "private", Repository: "team/app", Reference: "stable", Digest: digest},
 		{Action: "delete-registry-image", External: true, ID: "source", Repository: "team/app", Reference: digest, Digest: digest},
 	} {
-		if !(RegistryMaintenancePlanQuery{Tenant: "tenant", Query: q}).Valid() {
+		if !(api.RegistryMaintenancePlanQuery{Tenant: "tenant", Query: q}).Valid() {
 			t.Fatal("valid plan query rejected", q)
 		}
-		if (RegistryMaintenancePlanQuery{Query: q}).Valid() {
+		if (api.RegistryMaintenancePlanQuery{Query: q}).Valid() {
 			t.Fatal("plan query without a tenant accepted", q)
 		}
 	}
-	if (RegistryMaintenancePlanQuery{Tenant: "tenant", Query: control.RegistryMaintenanceQuery{Action: control.RegistryPruneAction, ID: "private"}}).Valid() {
+	if (api.RegistryMaintenancePlanQuery{Tenant: "tenant", Query: control.RegistryMaintenanceQuery{Action: control.RegistryPruneAction, ID: "private"}}).Valid() {
 		t.Fatal("prune planned through maintenance")
 	}
-	if !(RegistryMaintenanceStatusQuery{Tenant: "tenant", Operation: "original-42"}).Valid() || (RegistryMaintenanceStatusQuery{Tenant: "tenant"}).Valid() || (RegistryMaintenanceStatusQuery{Operation: "original-42"}).Valid() {
+	if !(api.RegistryMaintenanceStatusQuery{Tenant: "tenant", Operation: "original-42"}).Valid() || (api.RegistryMaintenanceStatusQuery{Tenant: "tenant"}).Valid() || (api.RegistryMaintenanceStatusQuery{Operation: "original-42"}).Valid() {
 		t.Fatal("status query shape")
 	}
-	if strict([]byte(`{"Tenant":"tenant","Operation":"original-42","After":"x"}`), &RegistryMaintenanceStatusQuery{}) == nil {
+	if strict([]byte(`{"Tenant":"tenant","Operation":"original-42","After":"x"}`), &api.RegistryMaintenanceStatusQuery{}) == nil {
 		t.Fatal("unknown field accepted")
 	}
 }

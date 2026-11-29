@@ -97,7 +97,7 @@ func (t TaskProgram) Validate(cluster [32]byte) error {
 	}
 	for alias, s := range t.Scripts {
 		fact, ok := t.Sources[alias]
-		if !name(alias) || !ok || !used[alias] || fact.Cluster != cluster || !t.Policy.AllowsSource(fact) || s.Source != "" || s.Compile && len(t.Policy.Build.Nodes) == 0 || s.Ref != nil && (!name(s.Ref.Name) || s.Ref.Revision == 0) {
+		if !name(alias) || !ok || !used[alias] || fact.Cluster != cluster || !t.Policy.AllowsSource(fact) || s.Source != "" || s.Ref != nil && (!name(s.Ref.Name) || s.Ref.Revision == 0) {
 			return ErrReference
 		}
 		content := fact.ContentDigest()
@@ -186,23 +186,4 @@ func validateResolvedChecks(scope string, checks []ResolvedCheck, services map[s
 		}
 	}
 	return nil
-}
-
-// Compiles reports whether the Task has a compile=true script.
-func (t TaskProgram) Compiles() bool {
-	for _, s := range t.Scripts {
-		if s.Compile {
-			return true
-		}
-	}
-	return false
-}
-
-// CompilerTag is the compiler image tag the Task's deploy must resolve: the
-// frozen policy's tag when the Task compiles, otherwise "".
-func (t TaskProgram) CompilerTag() string {
-	if !t.Compiles() {
-		return ""
-	}
-	return t.Policy.Build.CompilerTag()
 }

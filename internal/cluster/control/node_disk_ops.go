@@ -160,7 +160,16 @@ func (o NodeDiskOp) validBundle() bool {
 	case "unbundle":
 		return o.Backend == "" && o.Mode == "" && o.Allocation == "" && o.Members == nil && o.Old == nil && o.New == nil && o.MountPath == "" && o.Label == ""
 	case "replace-member":
-		return o.Backend == "" && o.Mode == "" && o.Allocation == "" && o.Members == nil && o.MountPath == "" && o.Label == "" && o.Old != nil && o.New != nil && o.Old.valid() && o.New.valid() && (o.Old.Serial != "" || o.Old.WWN != "") && (o.New.Serial != "" || o.New.WWN != "") && o.New.Size > 0 && o.Old.Part == "" && o.New.Part == ""
+		if o.Backend != "" || o.Mode != "" || o.Allocation != "" || o.Members != nil || o.MountPath != "" || o.Label != "" || o.Old == nil || o.New == nil || !o.Old.valid() || !o.New.valid() || o.Old.Bytes != 0 || o.New.Bytes != 0 || o.Old.Copy != 0 || o.New.Copy != 0 {
+			return false
+		}
+		if o.Old.Part != "" {
+			// fuse: partitions by filesystem UUID; the new one gives the
+			// old one's bytes.
+			return o.Old.UUID != "" && o.New.Part != "" && o.New.UUID != ""
+		}
+		// lvm: whole disks by identity.
+		return (o.Old.Serial != "" || o.Old.WWN != "") && (o.New.Serial != "" || o.New.WWN != "") && o.New.Size > 0 && o.New.Part == "" && o.Old.UUID == "" && o.New.UUID == ""
 	}
 	if !slices.Contains(observability.BundleBackends, o.Backend) || !slices.Contains(observability.BundleModes, o.Mode) || len(o.Members) < 2 || len(o.Members) > 32 || o.Old != nil || o.New != nil || o.MountPath != "" && !ValidDiskMountPath(o.MountPath) || !diskText(o.Label, 16) {
 		return false

@@ -70,14 +70,14 @@ func (c *realConn) IssueInvite(ctx context.Context, username string, seconds int
 		return InviteIssue{}, fail(m, CodeInvalid, "invitation")
 	}
 	reply, err := c.c.StageInitialCredential(ctx, c.peer, s, r, nil)
-	if err != nil || reply.InitialCredentialFact == nil || len(reply.InitialCredentialToken) == 0 {
-		clear(reply.InitialCredentialToken)
+	if err != nil || len(reply.Token) == 0 {
+		clear(reply.Token)
 		if err == nil {
 			err = fmt.Errorf("the credential provider did not confirm")
 		}
 		return InviteIssue{}, realError(m, err)
 	}
-	return InviteIssue{Fact: *reply.InitialCredentialFact, Expected: r.ExpectedUserRevision, ExpiresAt: r.ExpiresAt(), Token: reply.InitialCredentialToken}, nil
+	return InviteIssue{Fact: reply.Fact, Expected: r.ExpectedUserRevision, ExpiresAt: r.ExpiresAt(), Token: reply.Token}, nil
 }
 
 // InviteCredential is a new credential ID for an invitation that expires at

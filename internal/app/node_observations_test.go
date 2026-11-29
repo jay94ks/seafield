@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 	"time"
 
@@ -88,7 +89,7 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 	}
 	collect(a, bp)
 	collect(b, ap)
-	summary, e := client.NodeSummary(ctx, ap, session, userauth.NodeObservationQuery{})
+	summary, e := client.NodeSummary(ctx, ap, session, api.NodeObservationQuery{})
 	if e != nil || len(summary.Nodes) != 2 {
 		t.Fatal("admin two nodes", e, summary)
 	}
@@ -97,7 +98,7 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 			t.Fatalf("real node observation unavailable: %+v", node)
 		}
 	}
-	scoped, e := client.NodeSummary(ctx, ap, reader, userauth.NodeObservationQuery{Tenant: "first"})
+	scoped, e := client.NodeSummary(ctx, ap, reader, api.NodeObservationQuery{Tenant: "first"})
 	if e != nil || len(scoped.Nodes) != 1 || scoped.Nodes[0].Node != "node-a" || scoped.Nodes[0].Admin != nil {
 		t.Fatal("tenant node visibility", e, scoped)
 	}
@@ -107,10 +108,10 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 			t.Fatal("hidden node/tenant/address in tenant response", forbidden)
 		}
 	}
-	if _, e = client.NodeSummary(ctx, ap, reader, userauth.NodeObservationQuery{Tenant: "first", Node: "node-b"}); e == nil {
+	if _, e = client.NodeSummary(ctx, ap, reader, api.NodeObservationQuery{Tenant: "first", Node: "node-b"}); e == nil {
 		t.Fatal("explicit hidden node selector accepted")
 	}
-	disks, e := client.NodeDisks(ctx, ap, session, userauth.NodeObservationQuery{Node: "node-a"})
+	disks, e := client.NodeDisks(ctx, ap, session, api.NodeObservationQuery{Node: "node-a"})
 	if e != nil || len(disks.Disks) == 0 {
 		t.Fatal("actual system statfs", e)
 	}
@@ -119,16 +120,16 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 			t.Fatal("unknown/fake disk", disk)
 		}
 	}
-	mesh, e := client.MeshLinks(ctx, ap, session, userauth.NodeObservationQuery{})
+	mesh, e := client.MeshLinks(ctx, ap, session, api.NodeObservationQuery{})
 	if e != nil || len(mesh.Links) != 1 || mesh.Links[0].ID != observability.PairID("node-a", "node-b") || len(mesh.Links[0].Ends) != 2 {
 		t.Fatal("actual two-ended Mesh pair", e, mesh)
 	}
 	wait("actual leader replication match", func() bool {
 		reply, e := client.RaftStatus(ctx, ap, session)
-		if e != nil || reply.RaftStatus == nil || reply.RaftStatus.Stale || reply.RaftStatus.Voters != 2 || reply.RaftStatus.RespondingVoters != 2 {
+		if e != nil || reply.Stale || reply.Voters != 2 || reply.RespondingVoters != 2 {
 			return false
 		}
-		for _, node := range reply.RaftStatus.Nodes {
+		for _, node := range reply.Nodes {
 			if node.Node == "node-b" {
 				return node.MatchIndex != nil && *node.MatchIndex > 0
 			}
@@ -139,7 +140,7 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 		t.Fatal("actual snapshot", e)
 	}
 	status, e := client.RaftStatus(ctx, ap, session)
-	if e != nil || status.RaftStatus == nil || !status.RaftStatus.Local.SnapshotKnown || status.RaftStatus.Local.SnapshotIndex == 0 || status.RaftStatus.Local.SnapshotBytes == 0 {
+	if e != nil || !status.Local.SnapshotKnown || status.Local.SnapshotIndex == 0 || status.Local.SnapshotBytes == 0 {
 		t.Fatal("actual snapshot metrics", e)
 	}
 	if _, e = client.RaftStatus(ctx, ap, reader); e == nil {
@@ -154,17 +155,17 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 		call, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		reply, e := client.RaftStatus(call, ap, session)
-		return e == nil && reply.RaftStatus != nil && reply.RaftStatus.Stale && reply.RaftStatus.LocalLastAppliedAuthorization && reply.RaftStatus.ObservedBy == "node-a" && reply.RaftStatus.Voters == 2
+		return e == nil && reply.Stale && reply.LocalLastAppliedAuthorization && reply.ObservedBy == "node-a" && reply.Voters == 2
 	})
 	// The closed voter does not answer: its row says waiting ("대기 중").
 	wait("closed server shown as waiting", func() bool {
 		call, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		reply, e := client.RaftStatus(call, ap, session)
-		if e != nil || reply.RaftStatus == nil {
+		if e != nil {
 			return false
 		}
-		for _, node := range reply.RaftStatus.Nodes {
+		for _, node := range reply.Nodes {
 			if node.Node == "node-b" {
 				return node.Waiting
 			}

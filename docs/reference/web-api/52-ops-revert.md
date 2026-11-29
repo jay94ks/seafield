@@ -46,7 +46,7 @@
 |---|---|
 | `unsettled` | 결과 불명. 먼저 결과를 확인한다 |
 | `not-applied` | 실패했거나 거부된 작업. 바뀐 것이 없다 |
-| `irreversible` | 되돌릴 수 없다: 데이터·볼륨·백업 지우기, 원장·앱 기록 교체, 키·세션 회수, 비밀값 폐기, 이미지·캐시 정리, 로그 지우기, 서버 빼기 |
+| `irreversible` | 되돌릴 수 없다: 데이터·볼륨·백업 지우기, 원장·앱 기록 교체, 키·세션 회수, 비밀값 폐기, 이미지·캐시 정리, 로그 지우기, 노드 빼기 |
 | `unsupported` | 아직 이 화면이 되돌리지 못하는 동작(아래 표에 없는 것) |
 | `no-record` | 보낼 때의 대상 기록이 없다 |
 | `created` | 원 작업이 대상을 새로 만들었다. 그 화면에서 지운다 |
@@ -74,15 +74,15 @@
 |---|---|---|
 | `configure-network-dns` | 망 DNS 설정 | `Policy.Enabled`, `Reverse`, `Zone`, `ClientZone`, `TTL`, `NegativeTTL`, `Transports`, `Upstreams`, `MaxQueries`, `MaxCacheEntries`, `MaxResponseBytes`, `MaxConnections`, `RequestTimeoutMS`, `Policy.Records`(set). 직접 더한 레코드(`PATCH …/dns/records`)도 이 동작이다 |
 | `set-network-toggle` | 망 토글 하나 | `On` |
-| `set-node-quota` | 작업 공간의 서버 사용 한도 | `Capacity`, `Networks`, `MaxConsumers`, `PacketQueuePackets`, `PacketQueueBytes`, `MaxIngressInstances`, `MaxIngressListeners`, `MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`, `Swap` |
-| `set-membership` | 작업 공간 멤버십 | `Role`, `Enabled` |
-| `set-nodes` | 작업 공간이 쓰는 서버 | `Nodes`(set) |
+| `set-node-quota` | 테넌트의 노드 사용 한도 | `Capacity`, `Networks`, `MaxConsumers`, `PacketQueuePackets`, `PacketQueueBytes`, `MaxIngressInstances`, `MaxIngressListeners`, `MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`, `Swap` |
+| `set-membership` | 테넌트 멤버십 | `Role`, `Enabled` |
+| `set-nodes` | 테넌트가 쓰는 노드 | `Nodes`(set) |
 | `set-account-scope` | 계정의 동작 범위 | `Operations`(set, 비면 제한 없음), `KeyOnly`. 보내는 것은 지금 범위에서의 변경분이다: 원 작업이 더한 것은 `Remove`, 뺀 것은 `Add`, 되돌린 결과 제한이 없어지면 `Unlimited`, `KeyOnly`는 바뀔 때만 |
-| `set-node-cli-policy` | 서버 CLI 정책 | `disable_node_cli_operation` |
-| `set-node-shell-policy` | 서버 셸 정책 | `Enabled`, `MaxSessions`, `IdleSeconds` |
-| `set-node-shell-node` | 서버 하나의 셸 | `Shell`, `Sudo` |
-| `set-node-shell-grant` | 사용자의 셸 허용 서버 | `Nodes`(set) |
-| `put-cluster-app-route`, `remove-cluster-app-route` | 클러스터 앱 외부 접속 경로 | `Ingress`(경로 정의 전체). 되돌리면 그 전 정의를 다시 넣거나, 전에 없었으면 뺀다 |
+| `set-node-cli-policy` | 노드 CLI 정책 | `disable_node_cli_operation` |
+| `set-node-shell-policy` | 노드 셸 정책 | `Enabled`, `MaxSessions`, `IdleSeconds` |
+| `set-node-shell-node` | 노드 하나의 셸 | `Shell`, `Sudo` |
+| `set-node-shell-grant` | 사용자의 셸 허용 노드 | `Nodes`(set) |
+| `put-cluster-app-route`, `remove-cluster-app-route` | 클러스터 앱 인그레스 경로 | `Ingress`(경로 정의 전체). 되돌리면 그 전 정의를 다시 넣거나, 전에 없었으면 뺀다 |
 
 앱 배포는 `link: app-revisions`, 앱 내리기는 `link: archived-apps`로 이어 준다. 외부 도메인 레코드는 외부 도메인 화면의 되돌리기 지점을 쓴다(웹 작업 기록의 op가 아니다). 다른 동작은 아직 `unsupported`다.
 

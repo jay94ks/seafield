@@ -62,7 +62,7 @@ func (r *Runtime) imageBuildCacheOwner(ctx context.Context, read control.ImageBu
 	}
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.imageBuildNative == nil {
+	if r.closed || r.ctx.Err() != nil || r.imageBuild.native == nil {
 		return control.ImageBuildCachePage{}, sfcp.ErrAdmission
 	}
 	snapshot, offset, err := current.Offset()
@@ -71,9 +71,9 @@ func (r *Runtime) imageBuildCacheOwner(ctx context.Context, read control.ImageBu
 	}
 	var page imagebuild.CachePage
 	if current.Query.Cache != nil {
-		page, err = r.imageBuildNative.ReadCacheScope(current.Spec, offset, snapshot)
+		page, err = r.imageBuild.native.ReadCacheScope(current.Spec, offset, snapshot)
 	} else {
-		page, err = r.imageBuildNative.ReadCacheUsage(current.Spec, offset, snapshot)
+		page, err = r.imageBuild.native.ReadCacheUsage(current.Spec, offset, snapshot)
 	}
 	if errors.Is(err, imagebuild.ErrNativeMissing) && offset == 0 && snapshot == ([32]byte{}) {
 		// Explicitly unobserved, never a claim of zero actual usage.

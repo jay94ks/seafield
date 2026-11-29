@@ -19,7 +19,7 @@ const V: IngressView = {
 
 describe('도메인·경로별 매핑', () => {
   const all = buildMappings(V, { app: 'web', revision: 1, removed: false, node: 'node-a', routes: [{ host: 'sfc.example.com', gateway: 'local' }] });
-  it('서버·게이트웨이별 매핑을 앱 정의의 경로 하나로 모은다', () => {
+  it('노드·게이트웨이별 매핑을 앱 정의의 경로 하나로 모은다', () => {
     const root = all.find((m) => m.app === 'php-shop' && m.prefix === '/')!;
     expect(gwOf(root.gateways)).toBe('external');
     expect(root.gateways.sort()).toEqual(['external', 'local']);

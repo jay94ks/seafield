@@ -158,7 +158,11 @@ func (p Policy) RegistryImagePermit(s state.State, caller [32]byte, q RegistryIm
 		return out, nil
 	}
 	entry := *selected
-	if entry.Spec.Authority != image.Registry || entry.Spec.Tenant != needs.Use.Tenant || entry.Deleted || !entry.Spec.Enabled || entry.Active == nil || entry.Active.Draining || entry.Active.Ready == nil || entry.Active.Spec != entry.Spec || entry.Active.SpecRevision != entry.Revision {
+	off, err := p.clusterRegistryOff(s, needs.Use.Tenant, entry.Spec)
+	if err != nil {
+		return RegistryImagePermit{}, err
+	}
+	if entry.Spec.Authority != image.Registry || entry.Spec.Tenant != needs.Use.Tenant && entry.Spec.Tenant != "" || off || entry.Deleted || !entry.Spec.Enabled || entry.Active == nil || entry.Active.Draining || entry.Active.Ready == nil || entry.Active.Spec != entry.Spec || entry.Active.SpecRevision != entry.Revision {
 		return RegistryImagePermit{}, access.ErrDenied
 	}
 	work, err := p.RegistryWork(s, entry.Active.Owner, RegistryWorkRequest{RegistrySelection: RegistrySelection{Tenant: entry.Spec.Tenant, ID: entry.Spec.ID}, At: q.At})

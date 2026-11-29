@@ -92,7 +92,7 @@ func (r *Runtime) membershipRequest(ctx context.Context, session *sfcp.Session, 
 		// signed the invitation, so pass the request on; a relayed request
 		// is never relayed again.
 		if relayed {
-			reply.Code = "unavailable"
+			reply.Code = cluster.ReplyUnavailable
 		} else {
 			reply = r.relayMembership(ctx, requester, req)
 		}
@@ -100,7 +100,7 @@ func (r *Runtime) membershipRequest(ctx context.Context, session *sfcp.Session, 
 	}
 	view, d, err := r.members(ctx, true)
 	if err != nil {
-		reply.Code = "unavailable"
+		reply.Code = cluster.ReplyUnavailable
 	} else if entry, ok := d.Entry(req.Node); ok && entry.JoinID == req.JoinID && entry.Peer.Key == fmt.Sprintf("%x", requester) {
 		// Only this joining TLS key can request its own approved operation.
 		switch req.Method {
@@ -116,7 +116,7 @@ func (r *Runtime) membershipRequest(ctx context.Context, session *sfcp.Session, 
 				if err == nil {
 					reply.Code = "ok"
 				} else {
-					reply.Code = "unknown"
+					reply.Code = cluster.ReplyUnknown
 					reply.Message = err.Error()
 				}
 			}
@@ -129,7 +129,7 @@ func (r *Runtime) membershipRequest(ctx context.Context, session *sfcp.Session, 
 					if err == nil {
 						reply.Code = "ok"
 					} else {
-						reply.Code = "unknown"
+						reply.Code = cluster.ReplyUnknown
 						reply.Message = err.Error()
 					}
 				}
@@ -152,7 +152,7 @@ func (r *Runtime) membershipRequest(ctx context.Context, session *sfcp.Session, 
 					}
 				}
 			} else {
-				reply.Code = "unavailable"
+				reply.Code = cluster.ReplyUnavailable
 			}
 		}
 	}
@@ -286,7 +286,7 @@ func CallMembership(ctx context.Context, mesh *sfcp.Transport, target sfcp.Peer,
 	if response.Purpose != sfcp.Membership || response.Kind != 2 || response.Request != id || conn.Admit(response, sfcp.Membership, false) != nil || !bytes.Equal(response.Fields[1].Value, digest[:]) || memberDecode(response.Fields[0].Value, &reply) != nil || reply.Schema != 1 {
 		return MemberReply{}, sfcp.ErrFrame
 	}
-	if reply.Code == "unknown" {
+	if reply.Code == cluster.ReplyUnknown {
 		return reply, fmt.Errorf("%w: %s", cluster.ErrUnknown, reply.Message)
 	}
 	lifetime, _ = lifetime.Reply(fmt.Sprint(id), digest)

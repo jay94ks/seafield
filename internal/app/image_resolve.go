@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/distribution/reference"
@@ -65,6 +66,7 @@ func (r *Runtime) resolveImageOwner(ctx context.Context, read control.ImageResol
 	result := current.Target.Result("OK", &image)
 	if err != nil {
 		result = current.Target.Result(registryclient.Sanitize(err).Error(), nil)
+		logsub.Warnf(logsub.Registry, "image resolve %s for tenant %s: %s", current.Target.Normalized, read.Tenant, imageBuildReason(errors.New(registryclient.ErrorDetail(err))))
 	}
 	latest, cause := r.currentView(ctx)
 	if cause != nil {

@@ -1,4 +1,4 @@
-# Create this node's identity with sfcli identity create DIR, then obtain a
+# Create this node's identity with sfcli identity create work/join/identity, then obtain a
 # system-admin-approved invitation for this exact ID/key/listener.
 # sfcd --config configs/node.join.example.yaml join \
 #   --cluster CLUSTER_ID --source-public-key CONTROL_PUBLIC_KEY \
@@ -6,15 +6,9 @@
 # Keep the ORIGINAL invitation/DB/identity after interruption. Then operate via
 # sfcd --config configs/node.join.example.yaml run
 version: 1
-node:
-  id: joining
-  state_dir: ../work/join/state
-  identity_dir: ../work/join/identity
-  listen: "127.0.0.1:7444"
-modules:
-  network:
-    enabled: false
-  workload:
-    enabled: false
-  ingress:
-    enabled: false
+id: joining
+# The identity created before join lives in data/identity (work/join/identity).
+data: ../work/join
+listen: "127.0.0.1:7444"
+containers:
+  enabled: false

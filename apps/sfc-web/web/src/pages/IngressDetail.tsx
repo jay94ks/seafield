@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 공유 자원 › 외부 접속 › 앱 상세 (UI-5B, 캔버스 IngressDetail · IngressIx).
+// 공유 자원 › 인그레스 › 앱 상세 (UI-5B, 캔버스 IngressDetail · IngressIx).
 // 수신 주소·경로 규칙·컨테이너·분배 방식·경로별 웹훅·차단·오류 표본을 한 앱 단위로 본다. 관측과 적용은 sfcd 몫이고, 지금은 목업이다.
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -23,7 +23,7 @@ import { BlockDialog, ReleaseDialog, UnlinkDialog } from './Ingress';
 import { ingressLive, kindsLive } from '../lib/liveTopics';
 
 const n = (x: number) => x.toLocaleString('ko-KR');
-const NEED_NET = '이 작업 공간에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다. 작업 공간 관리자에게 요청하세요.';
+const NEED_NET = '이 테넌트에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다. 테넌트 관리자에게 요청하세요.';
 const since = (iso: string) => {
   const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
   return m < 60 ? `${m}분째` : fmtTime(iso);
@@ -39,7 +39,7 @@ export function IngressDetailPage() {
 
 function DesktopIngressDetail() {
   const { tenant = '', app = '' } = useParams();
-  // 앱이 여러 서버에 있으면 ?node=로 고른다(빼면 첫 매핑).
+  // 앱이 여러 노드에 있으면 ?node=로 고른다(빼면 첫 매핑).
   const [sp] = useSearchParams();
   const pickNode = sp.get('node') ?? undefined;
   const session = useSession();
@@ -56,7 +56,7 @@ function DesktopIngressDetail() {
     bq.refresh();
     vq.refresh();
   };
-  // 걸린 차단만(해제 중 제외). 서버 하나에 걸린 차단은 지금 보는 서버 것만.
+  // 걸린 차단만(해제 중 제외). 노드 하나에 걸린 차단은 지금 보는 노드 것만.
   const blocks = (bq.data?.items ?? []).filter((b) => b.state !== 'lifting' && (!b.scope.node || !dq.data || ['tenant', 'source', 'host'].includes(b.scope.kind) || b.scope.node === dq.data.instance.node)).filter((b) => (b.scope.tenant === tenant && (!b.scope.app || b.scope.app === app)) || (b.scope.kind === 'task' && dq.data?.instance.routes.some((r) => r.backends.some((x) => x.task === b.scope.task))));
   const ins = dq.data?.instance;
   const otherNodes = (vq.data?.instances ?? []).filter((i) => i.tenant === tenant && i.app === app && i.node !== ins?.node).map((i) => i.node);
@@ -65,7 +65,7 @@ function DesktopIngressDetail() {
       <PageHeader
         crumbs={
           <>
-            <Link to="/shared/ingress">외부 접속</Link> / {ins ? <Link to={`/shared/ingress?view=node&pick=${ins.node}`}>{ins.node}</Link> : '…'} / {app}
+            <Link to="/shared/ingress">인그레스</Link> / {ins ? <Link to={`/shared/ingress?view=node&pick=${ins.node}`}>{ins.node}</Link> : '…'} / {app}
           </>
         }
         title={app}
@@ -73,12 +73,12 @@ function DesktopIngressDetail() {
         after={
           ins && (
             <>
-              <Badge>작업 공간 {tenant}</Badge>
+              <Badge>테넌트 {tenant}</Badge>
               <Badge>{ins.node}</Badge>
               {ins.observed === false ? <Badge tone="un">관찰 전</Badge> : ins.draining ? <Badge tone="wa">{drainText(ins)}</Badge> : ins.ready ? <Badge tone="ok">준비됨 · 세대 {ins.generation}</Badge> : <Badge tone="er">{ins.error ?? '준비 안 됨'}</Badge>}
               {ins.routes.some((r) => r.blocked) && <Badge tone="er">경로 {ins.routes.filter((r) => r.blocked).length}개 차단 중</Badge>}
               {otherNodes.map((nd) => (
-                <Link key={nd} style={{ fontSize: 13 }} to={`/shared/ingress/${encodeURIComponent(tenant)}/${encodeURIComponent(app)}?node=${encodeURIComponent(nd)}`} title="같은 앱의 다른 서버">
+                <Link key={nd} style={{ fontSize: 13 }} to={`/shared/ingress/${encodeURIComponent(tenant)}/${encodeURIComponent(app)}?node=${encodeURIComponent(nd)}`} title="같은 앱의 다른 노드">
                   {nd} 보기
                 </Link>
               ))}
@@ -102,7 +102,7 @@ function DesktopIngressDetail() {
           </>
         }
       />
-      <Load q={dq} rows={8} what="이 앱의 외부 접속을 읽지 못했습니다">
+      <Load q={dq} rows={8} what="이 앱의 인그레스를 읽지 못했습니다">
         {(d) => (
           <>
             {d.instance.observed === false && <div className="note">sfcd가 아직 {d.instance.node}의 실행 상태를 보지 못했습니다. 요청 수·인증서·컨테이너 상태는 관찰된 뒤에 보입니다.</div>}
@@ -170,7 +170,7 @@ function ListenersCard({ d, v, tenant }: { d: RouteDetail; v?: IngressView; tena
       </div>
       <p className="small muted" style={{ margin: '10px 0 0' }}>
         이 앱의 규칙은 모두 {gws.map((g) => GW_NAME[g]).join('·')} 게이트웨이로 노출됩니다(app.yaml <span className="mono">gateway: {gws.join(', ')}</span>
-        {gws.includes('external') ? `, 작업 공간 ${tenant}에 외부망 ${v?.tenants.find((t) => t.tenant === tenant)?.external === false ? '허용 안 됨' : '허용됨'}` : ''}). 같은 {GW_NAME[gws[0] ?? 'external']} :{listeners[0]?.port ?? 443}을 다른 앱이 함께 쓸 수 있습니다. 이 앱을 차단·재배포해도 그 앱은 끊기지 않습니다. HTTP/HTTPS만 받습니다.
+        {gws.includes('external') ? `, 테넌트 ${tenant}에 외부망 ${v?.tenants.find((t) => t.tenant === tenant)?.external === false ? '허용 안 됨' : '허용됨'}` : ''}). 같은 {GW_NAME[gws[0] ?? 'external']} :{listeners[0]?.port ?? 443}을 다른 앱이 함께 쓸 수 있습니다. 이 앱을 차단·재배포해도 그 앱은 끊기지 않습니다. HTTP/HTTPS만 받습니다.
       </p>
       {ins.observed !== false && (
         <>
@@ -325,7 +325,7 @@ function BalanceCard({ d, r, tenant, app, canEdit, onDone }: { d: RouteDetail; r
           <button type="button" className="btn" onClick={() => setHist(true)}>
             분배 기록
           </button>
-          <button type="button" className="btn" disabled={!canEdit} title={canEdit ? undefined : '이 작업 공간의 배포 권한이 필요합니다'} onClick={() => setEdit(true)}>
+          <button type="button" className="btn" disabled={!canEdit} title={canEdit ? undefined : '이 테넌트의 배포 권한이 필요합니다'} onClick={() => setEdit(true)}>
             분배 방식 바꾸기…
           </button>
         </>
@@ -350,8 +350,8 @@ function BalanceCard({ d, r, tenant, app, canEdit, onDone }: { d: RouteDetail; r
           </div>
         </div>
         <div className="kv2" style={{ gridTemplateColumns: '110px minmax(0,1fr)', fontSize: 13, alignContent: 'start' }}>
-          <span className="muted">같은 서버 우선</span>
-          <span>{b.locality ? `켬 · 게이트웨이와 같은 서버(${d.instance.node})의 컨테이너가 꽉 차거나 상태 검사에 실패할 때만 다른 서버로` : '끔'}</span>
+          <span className="muted">같은 노드 우선</span>
+          <span>{b.locality ? `켬 · 게이트웨이와 같은 노드(${d.instance.node})의 컨테이너가 꽉 차거나 상태 검사에 실패할 때만 다른 노드로` : '끔'}</span>
           <span className="muted">천천히 늘리기</span>
           <span>{b.slowStartSeconds ? `새 컨테이너는 ${b.slowStartSeconds}초 동안 몫을 0 → 100%로 늘림` : '끔'}</span>
           <span className="muted">실패하면 다시</span>
@@ -384,7 +384,7 @@ function BalanceCard({ d, r, tenant, app, canEdit, onDone }: { d: RouteDetail; r
       {b.actual && <p className="small" style={{ margin: '6px 0 0' }}>지난 1분 실제 분배 · {b.actual}</p>}
       <div className="note info small" style={{ marginTop: 10 }}>
         {r.balanceRevision ? <>지금 관리 설정(r{r.balanceRevision})이 적용 중입니다. </> : <>지금은 앱 정의(app.yaml <span className="mono">routes[].balance</span>)의 선언 그대로입니다. </>}
-        여기서 바꾼 값은 app.yaml을 고치지 않고 클러스터의 관리 설정으로 위에 얹힙니다. 바꾸면 컨테이너는 그대로 두고 외부 접속 규칙만 다시 적용합니다(진행 중 요청은 끊지 않음). 엔진은 지금 가중치 순환만 지원합니다.
+        여기서 바꾼 값은 app.yaml을 고치지 않고 클러스터의 관리 설정으로 위에 얹힙니다. 바꾸면 컨테이너는 그대로 두고 인그레스 규칙만 다시 적용합니다(진행 중 요청은 끊지 않음). 엔진은 지금 가중치 순환만 지원합니다.
       </div>
       {edit && <BalanceDialog r={r} tenant={tenant} app={app} onClose={() => setEdit(false)} onDone={onDone} />}
       {hist && (
@@ -433,7 +433,7 @@ function BalanceDialog({ r, tenant, app, onClose, onDone }: { r: IngressRoute; t
   const applied = m.op?.state === 'applied';
   useEffect(() => {
     if (!applied) return;
-    toast('분배 방식을 저장했습니다. 외부 접속 규칙만 다시 적용합니다.');
+    toast('분배 방식을 저장했습니다. 인그레스 규칙만 다시 적용합니다.');
     onDone();
     onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -513,7 +513,7 @@ function BalanceDialog({ r, tenant, app, onClose, onDone }: { r: IngressRoute; t
       {badW && <div className="note er small">가중치는 0~100 정수입니다. 0이면 요청을 보내지 않습니다.</div>}
       <div style={{ display: 'grid', gap: 8, margin: '12px 0' }}>
         <label className="check">
-          <input type="checkbox" checked={locality} onChange={(e) => setLocality(e.target.checked)} /> 같은 서버 우선 <span className="small muted">꽉 차거나 실패할 때만 다른 서버</span>
+          <input type="checkbox" checked={locality} onChange={(e) => setLocality(e.target.checked)} /> 같은 노드 우선 <span className="small muted">꽉 차거나 실패할 때만 다른 노드</span>
         </label>
         <label className="check">
           천천히 늘리기 <input type="number" min={0} max={600} value={slow} onChange={(e) => setSlow(Number(e.target.value))} style={{ width: 70, height: 28 }} />초
@@ -534,7 +534,7 @@ function BalanceDialog({ r, tenant, app, onClose, onDone }: { r: IngressRoute; t
       <pre className="code small">
         {`routes:\n  - host: ${r.host}\n    service: ${r.service}\n${method !== b0.method || locality !== b0.locality || changedW.length ? `-   balance: {method: ${b0.method}}\n+   balance:\n+     method: ${method}${method === 'hash' ? `\n+     key: ${hashKey}` : ''}${locality ? '\n+     locality: same-node' : ''}${changedW.length ? `\n+     weights: {${changedW.map((x) => `${x.task}: ${weights[x.task]}`).join(', ')}}` : ''}` : `    balance: {method: ${method}}`}`}
       </pre>
-      <p className="small muted">저장하면 앱의 새 버전이 되고 외부 접속 규칙만 다시 적용됩니다. 컨테이너는 다시 만들지 않습니다.</p>
+      <p className="small muted">저장하면 앱의 새 버전이 되고 인그레스 규칙만 다시 적용됩니다. 컨테이너는 다시 만들지 않습니다.</p>
       {m.op?.state === 'failed' && m.op.resultCode === 1 ? (
         <div className="note wa small">그사이 이 경로의 분배 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.</div>
       ) : (
@@ -570,7 +570,7 @@ function RouteHooks({ d, tenant, app, canEdit }: { d: RouteDetail; tenant: strin
     <Card
       title="장애 시 웹훅 · 경로 규칙별"
       actions={
-        <button type="button" className="btn" disabled={!canEdit} title={canEdit ? undefined : '이 작업 공간의 관리자 권한이 필요합니다'} onClick={() => setAdd(true)}>
+        <button type="button" className="btn" disabled={!canEdit} title={canEdit ? undefined : '이 테넌트의 관리자 권한이 필요합니다'} onClick={() => setAdd(true)}>
           + 웹훅 연결
         </button>
       }
@@ -614,7 +614,7 @@ function RouteHooks({ d, tenant, app, canEdit }: { d: RouteDetail; tenant: strin
                           },
                         },
                         { label: '', sep: true },
-                        { label: '연결 끊기…', danger: true, onSelect: () => setDel(l), disabledReason: canEdit ? undefined : '이 작업 공간의 관리자 권한이 필요합니다' },
+                        { label: '연결 끊기…', danger: true, onSelect: () => setDel(l), disabledReason: canEdit ? undefined : '이 테넌트의 관리자 권한이 필요합니다' },
                       ]}
                     />
                   </div>
@@ -749,7 +749,7 @@ function RouteHookDialog({ d, tenant, app, hooks, onClose, onDone }: { d: RouteD
         </label>
       </div>
       {w?.kind === 'internal' && <div className="note wa small">클러스터 내부 웹훅은 이 경로와 같은 망 장애에 함께 막힐 수 있습니다. 외부 호출 웹훅도 하나 연결해 두세요.</div>}
-      <p className="small muted">목록에 없는 웹훅은 장애 대응 › 웹훅에서 먼저 등록합니다. 작업 공간 사용자는 자기 작업 공간이 등록한 웹훅과 시스템 관리자가 공개한 웹훅만 고를 수 있습니다.</p>
+      <p className="small muted">목록에 없는 웹훅은 장애 대응 › 웹훅에서 먼저 등록합니다. 테넌트 사용자는 자기 테넌트가 등록한 웹훅과 시스템 관리자가 공개한 웹훅만 고를 수 있습니다.</p>
       {error !== undefined && <ErrorBand error={error} what="연결하지 못했습니다" />}
     </Dialog>
   );
@@ -828,7 +828,7 @@ function ErrorsCard({ d, canNet, onBlockSource }: { d: RouteDetail; canNet: bool
         )}
       </div>
       <p className="small muted" style={{ margin: '8px 0 0' }}>
-        오류 응답만 최근 200개를 서버가 보관합니다(요청 본문·쿠키 없음, 출발지 IP 끝자리 가림).
+        오류 응답만 최근 200개를 노드가 보관합니다(요청 본문·쿠키 없음, 출발지 IP 끝자리 가림).
       </p>
       {pick && (
         <Drawer
@@ -874,11 +874,11 @@ function ErrorsCard({ d, canNet, onBlockSource }: { d: RouteDetail; canNet: bool
   );
 }
 
-/** 비우는 중 배지 글: 남은 기다림 시간과 마지막 서버 여부 */
+/** 비우는 중 배지 글: 남은 기다림 시간과 마지막 노드 여부 */
 function drainText(ins: IngressInstance) {
   const left = ins.drainDeadline ? Math.ceil((Date.parse(ins.drainDeadline) - Date.now()) / 1000) : undefined;
   const t = left === undefined ? '비우는 중' : left > 0 ? `비우는 중 · ${left >= 60 ? `${Math.ceil(left / 60)}분` : `${left}초`} 뒤 남은 요청 끊음` : '비움 · 남은 요청 끊음';
-  return ins.lastMapping ? `${t} · 마지막 서버` : t;
+  return ins.lastMapping ? `${t} · 마지막 노드` : t;
 }
 
 function DrainDialog({ tenant, app, ins, undo, onClose, onDone }: { tenant: string; app: string; ins: IngressInstance; undo: boolean; onClose: () => void; onDone: () => void }) {
@@ -899,7 +899,7 @@ function DrainDialog({ tenant, app, ins, undo, onClose, onDone }: { tenant: stri
   const body = { node: ins.node, revision: ins.drainRevision ?? 0, ...(undo ? {} : { drainSeconds: secs }) };
   return (
     <ConfirmDialog
-      title={undo ? `${app} 비우기를 풀까요?` : `${app} 외부 접속을 비울까요?`}
+      title={undo ? `${app} 비우기를 풀까요?` : `${app} 인그레스를 비울까요?`}
       target={app}
       actionLabel={undo ? '비우기 해제' : '비우기'}
       busy={m.busy || badSecs}
@@ -917,7 +917,7 @@ function DrainDialog({ tenant, app, ins, undo, onClose, onDone }: { tenant: stri
           <Field label="열린 요청을 기다릴 시간(초)" hint="기본 30초, 최대 3600초">
             <input className="input mono" type="number" min={1} max={3600} value={secs} onChange={(e) => setSecs(Number(e.target.value))} style={{ width: 120 }} />
           </Field>
-          {ins.lastMapping && <div className="note wa small">이 앱이 외부에 노출된 마지막 서버입니다. 비우면 외부에서 이 앱에 닿을 곳이 없어집니다(앱과 설정은 지우지 않음).</div>}
+          {ins.lastMapping && <div className="note wa small">이 앱이 외부에 노출된 마지막 노드입니다. 비우면 외부에서 이 앱에 닿을 곳이 없어집니다(앱과 설정은 지우지 않음).</div>}
         </>
       )}
       {stale && <div className="note wa small">그사이 이 앱의 비우기 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.</div>}

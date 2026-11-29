@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+)
+
+// NoParams is the request of a method that takes nothing; it is exactly {}.
+type NoParams struct{}
+
+// WhoamiReply is the signed-in account and the CAS window a new operation
+// starts from: the current module epoch and the root revision of each book.
+type WhoamiReply struct {
+	User        UserView
+	ModuleEpoch uint64
+	Roots       map[string]uint64
+}
+
+// Root is the root revision an operation on key's book compares against.
+// A book without its own root uses the catalog's.
+func (r WhoamiReply) Root(key string) uint64 {
+	if v, ok := r.Roots[key]; ok {
+		return v
+	}
+	return r.Roots[control.CatalogKey]
+}
+
+// TenantsReply lists the tenants the session may read.
+type TenantsReply struct {
+	User    UserView
+	Tenants []TenantView
+}
+
+// SelectTenantQuery names the tenant to work in.
+type SelectTenantQuery struct{ Tenant string }
+
+func (q SelectTenantQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) }
+
+// SelectTenantReply is the selected tenant's revision and the servers in it
+// the session may read.
+type SelectTenantReply struct {
+	User         UserView
+	Tenant       string
+	Revision     uint64
+	AllowedNodes []string
+}
+
+var WhoamiMethod = Method[NoParams, WhoamiReply]{Name: "whoami"}
+
+var TenantsMethod = Method[NoParams, TenantsReply]{Name: "tenants"}
+
+var SelectTenantMethod = Method[SelectTenantQuery, SelectTenantReply]{Name: "select-tenant"}

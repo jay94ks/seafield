@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"sync"
 
@@ -24,20 +24,29 @@ var errSystemNetworkRefused = errors.New("system network report refused")
 // (devel/design/cluster-apps.md 3.1), or "" when there is none: use when its
 // cluster_apps and the recorded use differ, join while the network is used and
 // this server is not a member, drain while it is unused, and leave once
-// drained and its native sources are gone. users are the servers using it
+// drained and its native sources are gone. A server that does not take work
+// and does not use the network itself drains too. users are the servers using it
 // that are still in the cluster (control.Policy.SystemNetworkUsers).
 func systemNetworkStep(networks tenancy.Networks, users []string, node string, want, work bool) (action string, member tenancy.Network) {
-	members := networks.SystemMembers()
+	return systemMemberStep(networks.SystemMembers(), networks.SystemPolicy().Users, users, node, want, work)
+}
+
+// systemMemberStep is systemNetworkStep over the members and the recorded
+// users (policy) it reads.
+func systemMemberStep(members []tenancy.Network, policy, users []string, node string, want, work bool) (action string, member tenancy.Network) {
 	i := slices.IndexFunc(members, func(m tenancy.Network) bool { return m.Node == node })
 	if i >= 0 {
 		member = members[i]
 	}
 	switch {
-	case want != slices.Contains(networks.SystemPolicy().Users, node) && (!want || work):
+	case want != slices.Contains(policy, node) && (!want || work):
 		return "use", member
 	case i >= 0 && member.Draining:
 		return "leave", member
-	case i >= 0 && len(users) == 0:
+	case i >= 0 && (len(users) == 0 || !work && !slices.Contains(users, node)):
+		// A server that stops taking work (isolating, removing) leaves the
+		// system network on its own: its membership is cluster-managed work
+		// no operator can move, and isolation waits for it to close.
 		return "drain", member
 	case i < 0 && len(users) != 0 && work && !slices.ContainsFunc(members, func(m tenancy.Network) bool { return m.Draining || m.PendingChange != 0 }):
 		return "join", member
@@ -175,9 +184,9 @@ func (p *systemNetworkProblem) setBlock(node, block string) {
 	case block == p.block:
 		return
 	case block == "":
-		log.Printf("system network: node %s is no longer blocked (was %s)", node, p.block)
+		logsub.Infof(logsub.Network, "system network: node %s is no longer blocked (was %s)", node, p.block)
 	default:
-		log.Printf("system network: node %s cannot join the system network: %s", node, block)
+		logsub.Warnf(logsub.Network, "system network: node %s cannot join the system network: %s", node, block)
 	}
 	p.block = block
 }
@@ -194,7 +203,7 @@ func (p *systemNetworkProblem) refused(report control.SystemNetworkReport) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.refusal == key {
-		log.Printf("system network: %s report for node %s refused again at revision %d (condition failed); retrying", report.Action, report.Node, report.Expected)
+		logsub.Warnf(logsub.Network, "system network: %s report for node %s refused again at revision %d (condition failed); retrying", report.Action, report.Node, report.Expected)
 	}
 	p.refusal = key
 }

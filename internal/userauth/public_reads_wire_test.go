@@ -9,6 +9,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"path/filepath"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestPublicReadActualUnixAndQUICRejectForeignMethodAndTenantRows(t *testing.
 						if err != nil || !typed || !ok || request.Method != method {
 							return sfcp.ErrAdmission
 						}
-						if p, _ := rule.decode(request.Params); p.(PublicReadParams) != (PublicReadParams{Tenant: "tenant", Query: query}) {
+						if p, _ := rule.decode(request.Params); p.(api.PublicReadParams) != (api.PublicReadParams{Tenant: "tenant", Query: query}) {
 							return sfcp.ErrAdmission
 						}
 						if _, err := binding.binding(conn, frame.Kind, envelope); err != nil {

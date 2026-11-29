@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -14,56 +15,58 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-func (s Service) containerObservation(ctx context.Context, view cluster.View, q Request, session access.Session) Reply {
-	denied := Reply{Schema: 1, Code: "denied"}
-	if s.ContainerObserver == nil || q.Container == nil {
-		return Reply{Schema: 1, Code: "unavailable"}
+// ContainerObserveMethod needs Read in the tenant.
+var _ = define(api.ContainerObserveMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ContainerObserveQuery) (api.ContainerObserveReply, string) {
+	if _, code := s.authorize(view, session, q.Tenant, access.Read, false); code != "ok" {
+		return api.ContainerObserveReply{}, code
 	}
-	target, err := s.Policy.ContainerTarget(view.State, session, time.Now().Unix(), q.Tenant, *q.Container)
+	if s.ContainerObserver == nil {
+		return api.ContainerObserveReply{}, "unavailable"
+	}
+	target, err := s.Policy.ContainerTarget(view.State, session, time.Now().Unix(), q.Tenant, q.Query)
 	if err != nil {
 		if errors.Is(err, containerops.ErrTarget) {
-			return Reply{Schema: 1, Code: "unavailable"}
+			return api.ContainerObserveReply{}, "unavailable"
 		}
-		return denied
+		return api.ContainerObserveReply{}, "denied"
 	}
-	read := control.ContainerRead{Session: session, Target: target, Query: *q.Container}
-	result, err := s.ContainerObserver(ctx, read)
-	if err != nil || result.Validate(*q.Container, target) != nil {
-		return Reply{Schema: 1, Code: "unavailable"}
+	result, err := s.ContainerObserver(ctx, control.ContainerRead{Session: session, Target: target, Query: q.Query})
+	if err != nil || result.Validate(q.Query, target) != nil {
+		return api.ContainerObserveReply{}, "unavailable"
 	}
 	latest, err := s.Engine.Read(ctx, true)
 	if err != nil || latest.Local {
-		return Reply{Schema: 1, Code: "unavailable"}
+		return api.ContainerObserveReply{}, "unavailable"
 	}
-	current, err := s.Policy.ContainerTarget(latest.State, session, time.Now().Unix(), q.Tenant, *q.Container)
-	if err != nil || !current.Matches(target) || result.Validate(*q.Container, current) != nil {
-		return denied
+	current, err := s.Policy.ContainerTarget(latest.State, session, time.Now().Unix(), q.Tenant, q.Query)
+	if err != nil || !current.Matches(target) || result.Validate(q.Query, current) != nil {
+		return api.ContainerObserveReply{}, "denied"
 	}
 	if result.LogCode != "" {
-		return Reply{Schema: 1, Code: "invalid", InputCode: result.LogCode}
+		return api.ContainerObserveReply{}, refuse("invalid", result.LogCode)
 	}
 	if result.DetailCode != "" {
-		return Reply{Schema: 1, Code: "invalid", InputCode: result.DetailCode}
+		return api.ContainerObserveReply{}, refuse("invalid", result.DetailCode)
 	}
-	return Reply{Schema: 1, Code: "ok", Tenant: q.Tenant, RootRevision: latest.State.Object(control.CatalogKey).Revision, Container: &result, ContainerViewIndex: latest.State.Index()}
-}
+	return api.ContainerObserveReply{Container: result, RootRevision: latest.State.Object(control.CatalogKey).Revision, ViewIndex: latest.State.Index()}, "ok"
+})
 
 // InspectContainer collects one immutable bounded snapshot; an interrupted or
 // inconsistent assembly never returns partial detail as a complete result.
-func (c Client) InspectContainer(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q containerops.Query) (Reply, error) {
+func (c Client) InspectContainer(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q containerops.Query) (api.ContainerObserveReply, error) {
 	assembly, err := containerops.NewDetailAssembly(q)
 	if err != nil {
-		return Reply{}, err
+		return api.ContainerObserveReply{}, err
 	}
 	defer assembly.Destroy()
-	var reply Reply
+	var reply api.ContainerObserveReply
 	for {
 		reply, err = c.ObserveContainer(ctx, peer, session, tenant, q)
 		if err != nil {
-			return Reply{}, err
+			return api.ContainerObserveReply{}, err
 		}
-		if reply.Container == nil || assembly.Accept(q, *reply.Container) != nil {
-			return Reply{}, sfcp.ErrFrame
+		if assembly.Accept(q, reply.Container) != nil {
+			return api.ContainerObserveReply{}, sfcp.ErrFrame
 		}
 		var more bool
 		q, more = assembly.Next()
@@ -73,22 +76,23 @@ func (c Client) InspectContainer(ctx context.Context, peer sfcp.Peer, session ac
 	}
 	result, err := assembly.Result()
 	if err != nil {
-		return Reply{}, sfcp.ErrFrame
+		return api.ContainerObserveReply{}, sfcp.ErrFrame
 	}
-	reply.Container = &result
+	reply.Container = result
 	return reply, nil
 }
 
-func (c Client) ObserveContainer(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q containerops.Query) (Reply, error) {
+func (c Client) ObserveContainer(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q containerops.Query) (api.ContainerObserveReply, error) {
 	if tenant == "" || q.Validate() != nil {
-		return Reply{}, sfcp.ErrAdmission
+		return api.ContainerObserveReply{}, sfcp.ErrAdmission
 	}
-	reply, err := c.query(ctx, peer, session, Request{Method: "container-observe", Tenant: tenant, Container: &q})
+	reply, err := call(ctx, c, peer, session, api.ContainerObserveMethod, api.ContainerObserveQuery{Tenant: tenant, Query: q})
 	if err != nil {
 		return reply, err
 	}
-	if reply.Container == nil || reply.ContainerViewIndex == 0 || reply.Container.Target.Cluster != c.Cluster || reply.Container.Target.Tenant != tenant || !q.Selection.Matches(reply.Container.Target) || reply.Container.Validate(q, reply.Container.Target) != nil {
-		return Reply{}, sfcp.ErrFrame
+	r := reply.Container
+	if reply.ViewIndex == 0 || r.Target.Cluster != c.Cluster || r.Target.Tenant != tenant || !q.Selection.Matches(r.Target) || r.Validate(q, r.Target) != nil {
+		return api.ContainerObserveReply{}, sfcp.ErrFrame
 	}
 	return reply, nil
 }

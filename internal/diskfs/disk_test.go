@@ -112,3 +112,120 @@ func TestMirrorDegradesAndResyncs(t *testing.T) {
 		t.Fatal("copy 2 after resync", err)
 	}
 }
+
+// A mirror member is swapped for a new partition while running: its new
+// chunks are filled from the other copy, then hold the data alone.
+func TestMirrorReplaceMember(t *testing.T) {
+	s := spec(t, "mirror", 2, 2*sfcimg.RegionSize)
+	if err := Create(s, true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	data := bytes.Repeat([]byte("replace!"), sfcimg.RegionSize/4) // 2 MiB
+	if _, err := d.WriteAt(data, sfcimg.RegionSize); err != nil {
+		t.Fatal(err)
+	}
+	next := s
+	next.Copies = [][]ChunkSpec{append([]ChunkSpec(nil), s.Copies[0]...), append([]ChunkSpec(nil), s.Copies[1]...)}
+	newDir := filepath.Join(t.TempDir(), ".sfc-disks", "pool")
+	next.Copies[1][1].Dir, next.Copies[1][1].Part = newDir, "sdd1"
+	if err := CreateSome(next, true, func(n int, c ChunkSpec) bool { return n == 1 && c.Dir == newDir }); err != nil {
+		t.Fatal(err)
+	}
+	bad := next
+	bad.Copies = [][]ChunkSpec{next.Copies[0], append([]ChunkSpec(nil), next.Copies[1]...)}
+	bad.Copies[1][1].File = "999.sfcimg"
+	if err := d.Replace(bad); err == nil {
+		t.Fatal("layout change accepted")
+	}
+	if err := d.Replace(next); err != nil {
+		t.Fatal(err)
+	}
+	if st := d.Status(); st.Copies[1].State != "syncing" {
+		t.Fatalf("after replace %+v", st)
+	}
+	// Reads still come from copy 1 for the new member's range.
+	got := make([]byte, len(data))
+	if _, err := d.ReadAt(got, sfcimg.RegionSize); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("read while syncing", err)
+	}
+	d.Resync(make(chan struct{}))
+	if st := d.Status(); st.State != "ok" {
+		t.Fatalf("after resync %+v", st)
+	}
+	// Copy 2 alone (old member of copy 2 untouched, new one filled).
+	only := Spec{Schema: 1, Bundle: "pool", ID: s.ID, Mode: "mirror", Copies: [][]ChunkSpec{next.Copies[1], next.Copies[1]}}
+	d2, err := Open(only)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d2.Close()
+	clear(got)
+	if _, err := d2.ReadAt(got, sfcimg.RegionSize); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("new member holds the data", err)
+	}
+}
+
+// MarkFill makes a layout with a new, empty member safe to open: the new
+// chunks read from the other copy until filled, even when the old layout
+// ran (and rewrote the sync marks) in between and the marks were written
+// again, as sfcd does for a Filling member before a start.
+func TestMarkFillBeforeOpen(t *testing.T) {
+	s := spec(t, "mirror", 2, 2*sfcimg.RegionSize)
+	if err := Create(s, true); err != nil {
+		t.Fatal(err)
+	}
+	next := s
+	next.Copies = [][]ChunkSpec{s.Copies[0], append([]ChunkSpec(nil), s.Copies[1]...)}
+	newDir := filepath.Join(t.TempDir(), ".sfc-disks", "pool")
+	next.Copies[1][1].Dir = newDir
+	if err := CreateSome(next, true, func(n int, c ChunkSpec) bool { return c.Dir == newDir }); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkFill(next, 1, newDir); err != nil {
+		t.Fatal(err)
+	}
+	// The old layout keeps running and writes into the new member's range.
+	old, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte("late"), sfcimg.RegionSize/4)
+	if _, err := old.WriteAt(data, 3*sfcimg.RegionSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.saveDirty(); err != nil { // as a running server does
+		t.Fatal(err)
+	}
+	old.Close()
+	if err := MarkFill(next, 1, newDir); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if st := d.Status(); st.Copies[1].State != "syncing" || st.Spec != SpecDigest(next) || SpecDigest(next) == SpecDigest(s) {
+		t.Fatalf("opened %+v", st)
+	}
+	got := make([]byte, len(data))
+	if _, err := d.ReadAt(got, 3*sfcimg.RegionSize); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("read while filling", err)
+	}
+	d.Resync(make(chan struct{}))
+	only := Spec{Schema: 1, Bundle: "pool", ID: s.ID, Mode: "mirror", Copies: [][]ChunkSpec{next.Copies[1], next.Copies[1]}}
+	d2, err := Open(only)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d2.Close()
+	clear(got)
+	if _, err := d2.ReadAt(got, 3*sfcimg.RegionSize); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("filled member", err)
+	}
+}

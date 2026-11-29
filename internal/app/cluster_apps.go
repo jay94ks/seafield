@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/clusterapp"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/network"
+	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
 
@@ -109,8 +110,17 @@ func (r *Runtime) openClusterApps(c config.Node) error {
 	if err != nil {
 		return err
 	}
+	owner.SetDNS(r.startClusterAppDNS)
 	r.clusterApps, r.clusterAppStateDir, r.clusterAppImages = owner, c.Node.StateDir, map[string]loadedClusterAppImage{}
-	r.clusterAppNAT = network.SetClusterApps
+	r.clusterAppNAT, r.egress = network.SetClusterApps, network.SetEgress
+	r.egressDomains = newEgressDomains(network.SetEgress)
+	r.egressDomains.failed = r.egressLookupFailed
+	r.clusterAppResolver = &clusterAppResolver{observe: r.egressDomains.Observe, exchange: services.ExchangeDNSUpstream}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		r.egressDomains.run(r.ctx)
+	}()
 	return nil
 }
 
@@ -120,7 +130,12 @@ func (r *Runtime) openClusterApps(c config.Node) error {
 // one another server runs gets no container. While the Bridge drains, the
 // container is removed so the Bridge can go.
 func (r *Runtime) reconcileClusterApps(ctx context.Context, v cluster.View) error {
+	// The list first: a container created in this pass starts with it.
+	dnsErr := r.reconcileClusterAppDNS(ctx, v)
 	target, err := r.reconcileWeb(ctx, v)
+	if dnsErr != nil {
+		err = errors.Join(err, fmt.Errorf("cluster app dns upstreams: %w", dnsErr))
+	}
 	// The web's cluster-wide address reaches its container only here, on
 	// the server that runs it; any other server keeps no forward.
 	var forwards []network.ClusterAppForward
@@ -132,6 +147,9 @@ func (r *Runtime) reconcileClusterApps(ctx context.Context, v cluster.View) erro
 			r.clusterAppProblems.set(clusterapp.Web, "failed", "address-unavailable")
 			err = errors.Join(err, fmt.Errorf("cluster app address: %w", errClusterAppAddress))
 		}
+	}
+	if eerr := r.setEgress(v, target.Addr()); eerr != nil {
+		err = errors.Join(err, fmt.Errorf("container egress: %w", eerr))
 	}
 	listen := ""
 	if web := r.installation.config.ClusterApps.Web; web != nil && web.Enabled && target.IsValid() {
@@ -363,9 +381,16 @@ func readSealKey(path string) ([]byte, error) {
 // shutdownClusterApps removes the cluster app containers when sfcd stops.
 func (r *Runtime) shutdownClusterApps() error {
 	r.webPort.close()
+	r.clusterAppResolver.close()
 	var nat error
 	if r.clusterAppNAT != nil {
 		nat = r.clusterAppNAT(nil)
+	}
+	if r.egressDomains != nil {
+		// No plans: later DNS answers open nothing, and the table goes.
+		nat = errors.Join(nat, r.egressDomains.setPlans(nil))
+	} else if r.egress != nil {
+		nat = errors.Join(nat, r.egress(nil))
 	}
 	if r.clusterApps == nil {
 		return nat

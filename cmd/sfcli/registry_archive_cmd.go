@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,6 @@ import (
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/registryarchive"
 	"github.com/jay94ks/seafield/internal/sfcp"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // sfcli registry export / import: a built-in registry's tagged images as one
@@ -50,7 +50,7 @@ func registryCredential(ctx context.Context, s *session, tenant, id, repository 
 	if err != nil {
 		return "", nil, 0, cli.Usagef("%q is not a valid repository", repository)
 	}
-	cred, err := s.Client.RegistryCredential(ctx, s.Target, s.Stored.Session, userauth.RegistryCredentialQuery{Tenant: tenant, ID: id, Repository: repo, Actions: actions})
+	cred, err := s.Client.RegistryCredential(ctx, s.Target, s.Stored.Session, api.RegistryCredentialQuery{Tenant: tenant, ID: id, Repository: repo, Actions: actions})
 	if err != nil {
 		clear(cred.Credential)
 		return "", nil, 0, err
@@ -62,7 +62,7 @@ func registryCredential(ctx context.Context, s *session, tenant, id, repository 
 	return cred.Authority, cred.Credential, cred.ExpiresAt, nil
 }
 
-func checkRegistryCredential(s *session, reply userauth.RegistryCredential, tenant, id, repo string, actions []string) error {
+func checkRegistryCredential(s *session, reply api.RegistryCredential, tenant, id, repo string, actions []string) error {
 	grant, err := registry.ParseLogin(string(reply.Credential), time.Now().Unix())
 	trusted := slices.ContainsFunc(s.Client.Peers, func(p sfcp.Peer) bool { return [32]byte(p.Key) == grant.Issuer })
 	if err != nil || !trusted || grant.Cluster != s.Client.Cluster || grant.Tenant != tenant || grant.Registry != id || grant.Repository != repo || !slices.Equal(grant.Actions, actions) || grant.Authority != reply.Authority || grant.Subject.Session == nil || !bytes.Equal(access.SessionBytes(*grant.Subject.Session), access.SessionBytes(s.Stored.Session)) {

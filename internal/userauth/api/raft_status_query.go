@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/observability"
+)
+
+type RaftNodeStatus struct {
+	LastManualCompact                                             *RaftCompactNode `json:",omitempty"`
+	Node, Role                                                    string
+	Term                                                          uint64
+	MatchIndex, AppliedIndex, SnapshotIndex, LogBytes, LogEntries *uint64 `json:",omitempty"`
+	LastContact, ObservedAt                                       uint64
+	Lag                                                           *uint64 `json:",omitempty"`
+	Stale                                                         bool
+	// Waiting: the server did not answer this query in time; its row may
+	// be old or empty ("대기 중", node-observation-topics.md 6-1).
+	Waiting bool `json:",omitempty"`
+	// Version is the server's build version from its latest report (this
+	// server's own for its row), "" when unknown (upgrades.md 3-5).
+	Version string `json:",omitempty"`
+	// Features are the feature names the server last reported (its own row:
+	// this build's), empty for the major's baseline.
+	Features []string `json:",omitempty"`
+}
+
+type RaftStatus struct {
+	LastManualCompact                                   *control.CompactSummary `json:",omitempty"`
+	ObservationStorageError                             string                  `json:",omitempty"`
+	NodesNext                                           string
+	NodesRootRevision                                   uint64
+	Leader, ObservedBy                                  string
+	Term, CommitIndex, AppliedIndex, ConfigurationIndex uint64
+	Voters, Quorum, RespondingVoters                    int
+	ObservedAt, ContactMaxAge                           uint64
+	Stale, LocalLastAppliedAuthorization                bool
+	Local                                               observability.Consensus
+	Nodes                                               []RaftNodeStatus
+	Elections                                           []cluster.ElectionObservation
+	ElectionEventsDropped                               uint64
+	Ledger                                              control.Storage
+	// Writes counts the Raft entries this server appended as leader in the
+	// current term, by kind (R14). Empty on a follower. WritesSince is when
+	// the counts started, Unix milliseconds.
+	Writes      []cluster.WriteCount `json:",omitempty"`
+	WritesSince uint64               `json:",omitempty"`
+}
+
+// RaftStatusQuery selects a page of the node rows; After is the previous
+// page's NodesNext.
+type RaftStatusQuery struct {
+	After string `json:",omitempty"`
+}
+
+func (q RaftStatusQuery) Valid() bool { return len(q.After) <= 512 }
+
+// RaftStatusMethod answers from the server it reaches, without going to the
+// leader: it reports that server's own view of consensus.
+var RaftStatusMethod = Method[RaftStatusQuery, RaftStatus]{Name: "raft-status"}

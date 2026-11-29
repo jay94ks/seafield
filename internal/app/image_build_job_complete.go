@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
@@ -83,7 +82,7 @@ func (r *Runtime) publishImageBuildJob(ctx context.Context, work control.ImageBu
 	// The report is a fresh quorum/CAS envelope around the immutable saved
 	// closure. Downtime does not change when native cleanup actually completed.
 	report.At = uint64(time.Now().Unix())
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.ImageBuildJobReportBytes(report))
+	report.Signature = r.sign(control.ImageBuildJobReportBytes(report))
 	if !report.Valid(spec) {
 		return imagebuild.ErrInvalid
 	}
@@ -91,12 +90,6 @@ func (r *Runtime) publishImageBuildJob(ctx context.Context, work control.ImageBu
 	if err != nil {
 		return err
 	}
-	reply, err := r.appCall(ctx, "image-build-job-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return imagebuild.ErrConflict
-	}
-	return nil
+	_, err = r.reportRaw(ctx, "image-build-job-report", raw, imagebuild.ErrConflict)
+	return err
 }

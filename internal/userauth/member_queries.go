@@ -6,56 +6,28 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// MembersQuery selects one page of the member directory: the entries after
-// the node ID After.
-type MembersQuery struct {
-	After string `json:",omitempty"`
-}
-
-func (q MembersQuery) Valid() bool { return q.After == "" || lifecycle.ValidID(q.After) }
-
-// MembersReply is one page of at most eight member entries, all read at the
-// same committed members root revision. A caller joining pages must reject a
-// changed RootRevision.
-type MembersReply struct {
-	RootRevision       uint64
-	RuntimeRevision    uint64 `json:",omitempty"`
-	OperationEpoch     uint64 `json:",omitempty"`
-	ConfigurationIndex uint64 `json:",omitempty"`
-	Voters             int    `json:",omitempty"`
-	Quorum             int    `json:",omitempty"`
-	Members            []membership.Entry
-	// Nodes are the runtime views of the page's members that have one.
-	Nodes []membership.NodeView `json:",omitempty"`
-	Next  string                `json:",omitempty"`
-}
-
-// NodeInvitationQuery names the registered server whose invitation to sign.
-type NodeInvitationQuery struct{ Node string }
-
-func (q NodeInvitationQuery) Valid() bool { return lifecycle.ValidID(q.Node) }
-
 // MemberPage returns at most eight entries with the same committed root CAS.
-func (c Client) MemberPage(ctx context.Context, target sfcp.Peer, session access.Session, after string) (MembersReply, error) {
-	r, err := call(ctx, c, target, session, MembersMethod, MembersQuery{After: after})
+func (c Client) MemberPage(ctx context.Context, target sfcp.Peer, session access.Session, after string) (api.MembersReply, error) {
+	r, err := call(ctx, c, target, session, api.MembersMethod, api.MembersQuery{After: after})
 	if err == nil && (len(r.Members) > 8 || r.Next != "" && (len(r.Members) != 8 || r.Next != r.Members[7].Peer.ID)) {
-		return MembersReply{}, sfcp.ErrFrame
+		return api.MembersReply{}, sfcp.ErrFrame
 	}
 	return r, err
 }
 
 func (c Client) NodeInvitation(ctx context.Context, target sfcp.Peer, session access.Session, node string) (membership.Invitation, error) {
-	inv, err := call(ctx, c, target, session, NodeInvitationMethod, NodeInvitationQuery{Node: node})
+	inv, err := call(ctx, c, target, session, api.NodeInvitationMethod, api.NodeInvitationQuery{Node: node})
 	if err != nil {
 		return membership.Invitation{}, err
 	}
@@ -99,15 +71,15 @@ func (c Client) memberEntry(ctx context.Context, target sfcp.Peer, session acces
 }
 
 var (
-	MembersMethod = define(Method[MembersQuery, MembersReply]{Name: "members"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q MembersQuery) (MembersReply, string) {
+	_ = define(api.MembersMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.MembersQuery) (api.MembersReply, string) {
 		if !s.manageCluster(view, session) {
-			return MembersReply{}, "denied"
+			return api.MembersReply{}, "denied"
 		}
 		d, err := s.Policy.Members(view.State)
 		if err != nil {
-			return MembersReply{}, "unavailable"
+			return api.MembersReply{}, "unavailable"
 		}
-		out := MembersReply{RootRevision: view.State.Object(control.MembersKey).Revision, Members: []membership.Entry{}}
+		out := api.MembersReply{RootRevision: view.State.Object(control.MembersKey).Revision, Members: []membership.Entry{}}
 		if topology, err := d.Topology(); err == nil {
 			configuration := topology.Configuration()
 			out.RuntimeRevision, out.OperationEpoch = topology.Revision(), topology.Epoch()
@@ -129,7 +101,7 @@ var (
 			if d.MemberKey(node.Node.Member.Key) {
 				activity, err := s.Policy.NodeActivity(view.State, node.Node.Member.Key)
 				if err != nil {
-					return MembersReply{}, "unavailable"
+					return api.MembersReply{}, "unavailable"
 				}
 				node.SharedActivity = &activity
 			}
@@ -139,7 +111,7 @@ var (
 	})
 	// NodeInvitationMethod signs, as this voter, the invitation of a server
 	// that is registered and has not finished joining.
-	NodeInvitationMethod = define(Method[NodeInvitationQuery, membership.Invitation]{Name: "node-invitation"}, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q NodeInvitationQuery) (membership.Invitation, string) {
+	_ = define(api.NodeInvitationMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeInvitationQuery) (membership.Invitation, string) {
 		if !s.manageCluster(view, session) {
 			return membership.Invitation{}, "denied"
 		}

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -98,7 +97,7 @@ func TestFiniteUserRPCConsumesEOFBeforeReplyOrEffects(t *testing.T) {
 			}
 			defer stream.CancelRead(1)
 			defer stream.CancelWrite(1)
-			body, _ := json.Marshal(Request{Schema: 1, Method: "whoami", Nonce: [32]byte{1}, AppOperation: &control.AppOperationRequest{App: "unused"}})
+			body, _ := json.Marshal(Request{Schema: 1, Method: "whoami", Nonce: [32]byte{1}, Params: json.RawMessage(`{"After":"unused"}`)})
 			raw, _ := json.Marshal(Envelope{Body: body})
 			digest := sha256.Sum256(raw)
 			frame := sfcp.Frame{Purpose: sfcp.User, Kind: 1, Request: uint64(i + 1), Fields: []sfcp.Field{{Tag: 1, Required: true, Value: raw}, {Tag: 2, Required: true, Value: digest[:]}}}

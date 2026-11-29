@@ -26,8 +26,12 @@ import { registerGuides } from './guides';
 import { registerMcp } from './mcp';
 import { cdGateOf, registerWebhooks } from './webhooks';
 import { addTrash, registerTrash, setTrashRetention } from './trash';
-import { registerIngress } from './ingress';
+import { mockIngressRoutes, registerIngress } from './ingress';
 import { registerVps } from './vps';
+import { registerOwnedVps } from './ownedVps';
+import { registerDnsUpstreams } from './dnsUpstreams';
+import { registerEgress } from './egress';
+import { checkUpstream, joinEntry, parseEntry } from '../dnsUpstreams';
 import { registerFirewall } from './firewall';
 
 // ── 실패 주입 ───────────────────────────────────────────
@@ -133,10 +137,10 @@ function requireSession(): { session: MockSession; user: User } {
 export const currentUser = () => loadSession()?.user ?? '';
 const roleIn = (u: User, t: string) => fx.memberships[t]?.[u.id];
 function requireTenant(u: User, t: string, write = false) {
-  if (!(t in fx.memberships)) throw new Halt(err(403, 'denied', '이 작업 공간이 없거나 볼 권한이 없습니다.'));
+  if (!(t in fx.memberships)) throw new Halt(err(403, 'denied', '이 테넌트가 없거나 볼 권한이 없습니다.'));
   const r = roleIn(u, t);
-  if (!r && !u.systemAdmin) throw new Halt(err(403, 'denied', '이 작업 공간이 없거나 볼 권한이 없습니다.'));
-  if (write && r !== 'manager' && !u.systemAdmin) throw new Halt(err(403, 'denied', '이 작업 공간의 관리자 권한이 필요합니다.'));
+  if (!r && !u.systemAdmin) throw new Halt(err(403, 'denied', '이 테넌트가 없거나 볼 권한이 없습니다.'));
+  if (write && r !== 'manager' && !u.systemAdmin) throw new Halt(err(403, 'denied', '이 테넌트의 관리자 권한이 필요합니다.'));
 }
 function requireAdmin(u: User) {
   if (!u.systemAdmin) throw new Halt(err(403, 'denied', '시스템 관리자 권한이 필요합니다.'));
@@ -273,10 +277,10 @@ function actionApply(user: User, action: string, expected: number, p: Payload): 
     case 'set-nodes':
       return () => {
         if (!user.systemAdmin) return FORBIDDEN;
-        // sfcd와 같이 작업 공간 revision을 expected로 지킨다(0은 옛 화면 호환으로 통과).
+        // sfcd와 같이 테넌트 revision을 expected로 지킨다(0은 옛 화면 호환으로 통과).
         if (expected && expected !== fx.tenantRev[s('Tenant')]) return CAS;
         {
-          // sfcd처럼 바뀐 서버만 받는다. 이미 있는 서버 Add·없는 서버 Remove는 CAS.
+          // sfcd처럼 바뀐 노드만 받는다. 이미 있는 노드 Add·없는 노드 Remove는 CAS.
           const add = (pick(p, 'Add') as string[] | undefined) ?? [];
           const remove = (pick(p, 'Remove') as string[] | undefined) ?? [];
           const cur = fx.tenantNodes[s('Tenant')] ?? [];
@@ -417,7 +421,8 @@ function actionApply(user: User, action: string, expected: number, p: Payload): 
 
 // ── 라우팅 ──────────────────────────────────────────────
 
-type Handler = (m: string[], body: Record<string, unknown>, query: URLSearchParams) => RawResponse | Promise<RawResponse>;
+// undefined를 돌려주면 다음 경로로 넘긴다(같은 경로를 여러 목업이 나눠 받을 때: /system/providers)
+type Handler = (m: string[], body: Record<string, unknown>, query: URLSearchParams) => RawResponse | undefined | Promise<RawResponse | undefined>;
 const routes: [string, RegExp, Handler][] = [];
 const on = (method: string, pattern: string, h: Handler) => routes.push([method, new RegExp('^' + pattern.replace(/:([a-z]+)/g, '([^/]+)') + '$'), h]);
 
@@ -572,7 +577,7 @@ const webRoutes = {
 const webRoutesView = () => {
   const d = YAML.parse(webRoutes.file) as { 'x-sfc'?: { ingress?: Record<string, unknown>[] } };
   const ing = d['x-sfc']?.ingress ?? [];
-  // #910: 모든 route가 같은 서버라 node는 위에 하나, 이름 없는 route는 route-N, listeners는 비어 있다
+  // #910: 모든 route가 같은 노드라 node는 위에 하나, 이름 없는 route는 route-N, listeners는 비어 있다
   return { app: 'web', revision: webRoutes.revision, removed: webRoutes.removed, node: ing[0]?.node, listeners: [], routes: ing.map((r, i) => ({ id: r.id ?? `route-${i + 1}`, host: r.host, prefix: r.prefix ?? '/', gateway: r.gateway ?? 'external' })), file: webRoutes.file };
 };
 on('GET', '/cluster-apps/:a/routes', (m) => {
@@ -612,11 +617,14 @@ on('PUT', '/prefs', (_m, body) => {
   const { user } = requireSession();
   const p = (body.prefs ?? {}) as Record<string, unknown>;
   if (JSON.stringify(p).length > 64 << 10) return invalid('prefs: at most 64 KiB');
+  // 데몬은 language만 읽는다: ""·ko·en 밖은 400
+  if (p.language !== undefined && p.language !== '' && p.language !== 'ko' && p.language !== 'en') return err(400, 'invalid', 'prefs.language: "", ko or en');
   prefsBy.set(user.username, p);
-  return ok({ prefs: p });
+  // 실제 웹 데몬(handlePutPrefs)처럼 본문 없이 204로 답한다
+  return ok(null, 204);
 });
 
-// 대시보드 · 서버
+// 대시보드 · 노드
 function nodesFor(u: User, tenant: string | null): string[] {
   if (u.systemAdmin && !tenant) return fx.members.map((m) => m.id);
   const ts = tenant ? [tenant] : visibleTenants(u);
@@ -678,7 +686,7 @@ const isolateRoute = (iso: boolean) => (m: string[], body: Record<string, unknow
 };
 on('POST', '/nodes/:n/isolate', isolateRoute(true));
 on('POST', '/nodes/:n/restore', isolateRoute(false));
-// 서버 제거 미리 보기
+// 노드 제거 미리 보기
 const removeBlockers = (n: D.DMember) => {
   const voters = fx.members.filter((x) => x.voter).length;
   const out: { code: string; detail?: string }[] = [];
@@ -717,7 +725,7 @@ on('GET', '/nodes/:n/remove-plan', (m) => {
   if (!n) return err(404, 'not-found', 'no such node');
   return ok(removePlan(n));
 });
-// 서버 고급 동작 (REQ-51, 데몬 #335). plan은 상태에서 만든 64 hex, operation은 계획이 정하고 웹이 그대로 돌려보낸다
+// 노드 고급 동작 (REQ-51, 데몬 #335). plan은 상태에서 만든 64 hex, operation은 계획이 정하고 웹이 그대로 돌려보낸다
 const hex64 = (key: string) => {
   let h = 0;
   for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
@@ -826,7 +834,7 @@ advanced('force-remove', (n, user, body) => {
     fx.members.splice(fx.members.indexOf(n), 1);
   });
 });
-// 서버 제거 (remove-node, #128). 거절 이유는 op 결과로 온다
+// 노드 제거 (remove-node, #128). 거절 이유는 op 결과로 온다
 on('POST', '/nodes/:n/remove', (m, body) => {
   const { user } = requireSession();
   requireAdmin(user);
@@ -896,7 +904,7 @@ on('GET', '/image-prunes/:op', (m) => {
   const { started: _s, ...out } = r;
   return ok({ ...out, parts, state: n === 0 ? 'queued' : n < ids.length ? 'running' : 'done' });
 });
-// 서버 추가(UI-13). 목업은 초대 파일을 받으면 가입(learner), 다시 읽을 때 설치 확인(ready)으로 넘긴다
+// 노드 추가(UI-13). 목업은 초대 파일을 받으면 가입(learner), 다시 읽을 때 설치 확인(ready)으로 넘긴다
 on('POST', '/nodes', (_m, body) => {
   const { user } = requireSession();
   requireAdmin(user);
@@ -941,7 +949,7 @@ on('POST', '/nodes/:n/promote', (m, body) => {
     Object.assign(n, { join: 'active', phase: 'active', voter: true, admitsWork: true, scheduling: { enabled: false, revision: 1 }, pendingOperation: undefined, joinRevision: (n.joinRevision ?? 0) + 1, revision: n.revision + 1 });
   });
 });
-/** 데몬 #373: 작업 공간 보기는 role·cpu·총량 없이 containers와 memUsed만 */
+/** 데몬 #373: 테넌트 보기는 role·cpu·총량 없이 containers와 memUsed만 */
 function tenantSummary(s: D.DNodeSummary, tenant: string | null): D.DNodeSummary {
   if (!tenant) return s;
   return { node: s.node, build: s.build, status: s.status, state: s.state, ready: s.ready, stale: s.stale, memUsed: s.memUsed, containers: s.containers, observedAt: s.observedAt, observeLimitSeconds: s.observeLimitSeconds };
@@ -989,7 +997,7 @@ on('POST', '/nodes/:id/storage', (m, body) => {
     if (fx.storageRoots.some((r) => r.node === node && (r.id === id || r.path === path))) return INVALID;
     const root: D.DStorageRoot = { node, id, path, tenants, generation: 1, revision: 1, draining: false, allTenants: all, capacityBytes: cap, attested: false };
     fx.storageRoots.push(root);
-    // 서버가 경로를 확인하는 데 몇 초 걸리는 것을 흉내 낸다.
+    // 노드가 경로를 확인하는 데 몇 초 걸리는 것을 흉내 낸다.
     setTimeout(() => (root.attested = true), 6000);
   });
 });
@@ -1006,7 +1014,7 @@ on('PATCH', '/nodes/:id/storage/:sid', (m, body) => {
   if (add.length === 0 && remove.length === 0 && cap === undefined && all === undefined) return invalid('nothing to change');
   return submit(user, { ...body, target: `${r.node}/${r.id}` }, 'set-node-storage-policy', () => {
     if (Number(body.expected) !== r.revision || r.draining) return CAS;
-    // sfcd nodestorage.ChangePolicy와 같은 규칙: 모든 작업 공간 중에는 목록을 고치지 못하고, 목록으로 돌아올 때는 addTenants로 새로 시작한다
+    // sfcd nodestorage.ChangePolicy와 같은 규칙: 모든 테넌트 중에는 목록을 고치지 못하고, 목록으로 돌아올 때는 addTenants로 새로 시작한다
     const wasAll = !!r.allTenants;
     const nowAll = all ?? wasAll;
     if (all !== undefined && all === wasAll) return CAS;
@@ -1052,7 +1060,7 @@ on('POST', '/ledger/rotate', (_m, body) => {
     ledgerState.revision++;
   });
 });
-// 작업 공간 서버 한도(UI-16). 데몬이 지금 한도의 나머지 필드를 지키며 set-node-quota payload를 만든다.
+// 테넌트 노드 한도(UI-16). 데몬이 지금 한도의 나머지 필드를 지키며 set-node-quota payload를 만든다.
 on('PUT', '/t/:t/limits/:node', (m, body) => {
   const { user } = requireSession();
   requireAdmin(user);
@@ -1075,7 +1083,7 @@ on('GET', '/nodes/:id/disks', (m, _b, q) => {
   const tenant = q.get('tenant');
   if (!tenant) {
     requireAdmin(user);
-    // #689: 서버 하나를 물으면 첫 페이지에 장치 목록, 행에 그 파일 시스템의 디스크
+    // #689: 노드 하나를 물으면 첫 페이지에 장치 목록, 행에 그 파일 시스템의 디스크
     const dev = fx.devices[m[0]];
     const where = (mount: string) => dev?.disks?.find((d) => (d.parts ?? []).some((p) => (p.mounts ?? []).includes(mount) || (p.holders ?? []).some((h) => (h.mounts ?? []).includes(mount))));
     const rows = fx.disks.filter((d) => d.node === m[0]).map((d) => {
@@ -1085,7 +1093,7 @@ on('GET', '/nodes/:id/disks', (m, _b, q) => {
     return ok({ ...page(rows), ...(dev ? { devices: devicesView(m[0], dev) } : {}) });
   }
   requireTenant(user, tenant);
-  // 작업 공간 보기: 시스템·런타임 경로와 장치 이름은 빼고 저장 경로만
+  // 테넌트 보기: 시스템·런타임 경로와 장치 이름은 빼고 저장 경로만
   return ok(page(fx.disks.filter((d) => d.node === m[0] && d.purpose === 'storage-root').map((d) => ({ ...d, device: '' }))));
 });
 // #689 3단계: 디스크 포맷·마운트·마운트 풀기·기록 지우기. 실패도 200 + state failed + code
@@ -1448,7 +1456,7 @@ on('GET', '/cluster/features', () => {
           {
             name: 'network-transit',
             versions: [
-              { name: 'network-transit-v1', version: 1, postfix: 'mainline', desc: '다른 서버를 거쳐 가는 연결 (SFCP purpose 25)' },
+              { name: 'network-transit-v1', version: 1, postfix: 'mainline', desc: '다른 노드를 거쳐 가는 연결 (SFCP purpose 25)' },
               { name: 'network-transit-v2-preview', version: 2, postfix: 'preview', desc: '거쳐 가는 연결 묶어 보내기 (시험)' },
             ],
             cluster: 1,
@@ -1456,7 +1464,7 @@ on('GET', '/cluster/features', () => {
           },
         ],
       },
-      { name: 'volume', sets: [{ name: 'volume-share', versions: [{ name: 'volume-share-v1', version: 1, postfix: 'mainline', desc: '여러 서버에서 쓰기 (VolumeFS)' }], cluster: 0, behind: ['node-c'] }] },
+      { name: 'volume', sets: [{ name: 'volume-share', versions: [{ name: 'volume-share-v1', version: 1, postfix: 'mainline', desc: '여러 노드에서 쓰기 (VolumeFS)' }], cluster: 0, behind: ['node-c'] }] },
     ],
     cluster: ['network-transit-v1'],
     nodes: [
@@ -1466,7 +1474,7 @@ on('GET', '/cluster/features', () => {
     ],
   });
 });
-// 합의 로그 수동 압축. 서버마다 1.5초씩 차례로 스냅샷을 찍는다고 흉내 낸다.
+// 합의 로그 수동 압축. 노드마다 1.5초씩 차례로 스냅샷을 찍는다고 흉내 낸다.
 let compactRun: { id: string; at: string; by: string; mode: 'keep' | 'minimal'; order: string[]; started: number; failed?: string; skipped: string[] } | undefined = {
   id: 'op-raft-compact-0019',
   at: new Date(Date.now() - 13 * 86400000).toISOString(),
@@ -1499,7 +1507,7 @@ on('GET', '/raft/compact', () => {
   requireAdmin(user);
   return ok(compactView());
 });
-/** 미리보기 digest (데몬 #391). 대상·방식·투표 서버 구성이 같으면 같다 */
+/** 미리보기 digest (데몬 #391). 대상·방식·투표 노드 구성이 같으면 같다 */
 const compactPlanDigest = (order: string[], mode: string) => {
   let h = 0;
   for (const c of `${order.join(',')}|${mode}|${(fx.raft.servers ?? []).filter((s) => s.suffrage === 'voter').map((s) => s.node).join(',')}`) h = (h * 31 + c.charCodeAt(0)) >>> 0;
@@ -1516,7 +1524,7 @@ on('GET', '/raft/compact/plan', (_m, _b, q) => {
   const all = (fx.raft.servers ?? []).filter((s) => s.suffrage === 'voter').map((s) => s.node);
   const asked = (q.get('nodes') ?? '').split(',').filter(Boolean);
   const nodes = (asked.length ? asked : all).filter((n) => all.includes(n));
-  if (!nodes.length) return invalid('nodes: 압축할 서버를 하나 이상 고르세요.');
+  if (!nodes.length) return invalid('nodes: 압축할 노드를 하나 이상 고르세요.');
   const mode = q.get('mode') === 'minimal' ? 'minimal' : 'keep';
   const serial = q.get('serial') !== 'false';
   return ok({ mode, retain: mode === 'minimal' ? 1000 : undefined, parallel: !serial, total: nodes.length, nodes: compactOrder(nodes, serial), plan: compactPlanDigest(compactOrder(nodes, serial), mode) });
@@ -1537,12 +1545,12 @@ on('POST', '/raft/compact', (_m, body) => {
   if (v.last?.state === 'running') return err(409, 'in-progress', '이미 압축 중입니다. 끝난 뒤 다시 하세요.');
   const all = (fx.raft.servers ?? []).filter((s) => s.suffrage === 'voter').map((s) => s.node);
   const nodes = (Array.isArray(body.nodes) && body.nodes.length ? (body.nodes as string[]) : all).filter((n) => all.includes(n));
-  if (!nodes.length) return invalid('압축할 서버를 하나 이상 고르세요.');
+  if (!nodes.length) return invalid('압축할 노드를 하나 이상 고르세요.');
   const mode = body.mode === 'minimal' ? 'minimal' : 'keep';
   const leader = fx.raft.leader;
   const order = body.serial === false ? nodes : [...nodes.filter((n) => n !== leader), ...nodes.filter((n) => n === leader)];
   if (!/^[0-9a-f]{64}$/.test(String(body.plan ?? ''))) return invalid('plan: the preview plan (64 hex)');
-  if (body.plan !== compactPlanDigest(order, mode)) return err(409, 'plan-changed', '읽는 사이 서버 구성이 바뀌었습니다.');
+  if (body.plan !== compactPlanDigest(order, mode)) return err(409, 'plan-changed', '읽는 사이 노드 구성이 바뀌었습니다.');
   return submit(user, { ...body, target: nodes.join(',') }, 'raft-compact', () => {
     compactRun = { id: String(body.opId), at: new Date().toISOString(), by: user.username, mode, order, started: Date.now(), skipped: [] };
   });
@@ -1555,12 +1563,12 @@ on('GET', '/mesh', (_m, _b, q) => {
     return ok(page(fx.mesh));
   }
   requireTenant(user, tenant);
-  // 작업 공간 보기: 허용 서버 사이 연결만, 양쪽 관측값(rtt·손실)은 없다
+  // 테넌트 보기: 허용 노드 사이 연결만, 양쪽 관측값(rtt·손실)은 없다
   const ns = new Set(nodesFor(user, tenant));
   return ok(page(fx.mesh.filter((l) => ns.has(l.nodeA) && ns.has(l.nodeB)).map(({ rttMillis: _r, lossPercent: _l, ...l }) => l)));
 });
 
-// 작업 공간 · 사용자
+// 테넌트 · 사용자
 on('GET', '/tenants', () => {
   const { user } = requireSession();
   return ok(page(visibleTenants(user).map((t): D.DTenantView => ({ id: t, revision: fx.tenantRev[t] ?? 1, role: roleIn(user, t) ?? 'manager' })), 22));
@@ -1585,7 +1593,7 @@ on('GET', '/tenants/:t/retirement', (m) => {
   const r: D.DTenantRetirement = fx.retiring[m[0]] ?? { tenant: m[0], retiring: false, index: 0, rootRevision: ROOT_REVISION, targetCount: 0, ownerCount: 0, closedOwners: 0, remainingCount: 0, remaining: [], operation: '', phase: 'active' };
   return ok({ ...r, revision: fx.tenantRev[m[0]], ready: r.retiring && r.closedOwners >= r.ownerCount && r.remainingCount === 0 });
 });
-// 작업 공간 종료(UI-22). 데몬이 opId로 Operation 식별자를 만들고, 마치기는 상태의 operation을 넣는다.
+// 테넌트 종료(UI-22). 데몬이 opId로 Operation 식별자를 만들고, 마치기는 상태의 operation을 넣는다.
 const retireTimers: Record<string, number> = {};
 on('POST', '/tenants/:t/retire', (m, body) => {
   const { user } = requireSession();
@@ -1599,7 +1607,7 @@ on('POST', '/tenants/:t/retire', (m, body) => {
     const left = ['app/web@node-a', 'network/shop-net@node-a', 'volume/shop-data@node-b'];
     const r: D.DTenantRetirement = { tenant: t, retiring: true, index: 5000, rootRevision: ROOT_REVISION, targetCount: 3, ownerCount: 2, closedOwners: 0, remainingCount: 3, remaining: left, operation: `retire-${String(body.opId)}`, revision: fx.tenantRev[t], phase: 'retiring' };
     fx.retiring[t] = r;
-    // 서버들이 정리 보고를 하나씩 올리는 흉내.
+    // 노드들이 정리 보고를 하나씩 올리는 흉내.
     let step = 0;
     window.clearInterval(retireTimers[t]);
     retireTimers[t] = window.setInterval(() => {
@@ -1816,7 +1824,7 @@ on('DELETE', '/system/automation', () => {
   return ok(null, 204);
 });
 
-// 작업 공간 자원
+// 테넌트 자원
 const byTenant = <T extends { tenant: string }>(xs: T[], t: string) => xs.filter((x) => x.tenant === t);
 const tenantGet = (path: string, rows: (t: string) => unknown[]) =>
   on('GET', `/t/:t/${path}`, (m) => {
@@ -1828,14 +1836,14 @@ tenantGet('resources', (t) => [
   ...byTenant(fx.resources, t).map((e) => (e.limit && NODE_LIMIT[e.limit.node] ? { ...e, limit: { ...e.limit, nodeCpus: NODE_LIMIT[e.limit.node].cpus, nodeMemoryBytes: NODE_LIMIT[e.limit.node].memoryBytes } } : e)),
   ...fx.bridges.filter((b) => b.a.tenant === t || b.b.tenant === t).map((b) => ({ key: `bridge/${b.owner}/${b.name}`, tenant: b.owner, bridge: { ...b, state: bridgeState(t, b) } })),
 ]);
-// 가상 브릿지 (UI-5D, #704): 이 작업 공간 기준 state
+// 가상 브릿지 (UI-5D, #704): 이 테넌트 기준 state
 function bridgeState(t: string, b: fx.MockBridge): D.DBridge['state'] {
   if (b.phase === 'open') return 'open';
   if (b.phase === 'closing') return 'closing';
   return b.approvals.some((a) => a.tenant === t) ? 'waiting-peer' : 'waiting-me';
 }
 const netRow = (t: string, n: string) => fx.resources.find((e) => e.tenant === t && e.network?.name === n)?.network;
-// 다른 작업 공간이 브릿지를 받도록 연 망 (#728). 어느 작업 공간이든 관리할 수 있으면 읽는다
+// 다른 테넌트가 브릿지를 받도록 연 망 (#728). 어느 테넌트든 관리할 수 있으면 읽는다
 on('GET', '/t/:t/bridge-endpoints', (m, _b, query) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
@@ -1898,7 +1906,7 @@ on('POST', '/t/:t/bridges/:owner/:name/:verb', (m, body) => {
       return { code: 0 };
     } else {
       b.phase = 'closing';
-      // 목업: 모든 서버가 정리를 보고한 것으로 보고 8초 뒤 사라진다
+      // 목업: 모든 노드가 정리를 보고한 것으로 보고 8초 뒤 사라진다
       setTimeout(() => fx.bridges.includes(b) && fx.bridges.splice(fx.bridges.indexOf(b), 1), 8000);
     }
     b.revision++;
@@ -1948,7 +1956,7 @@ const vaultUsing = (t: string, id: string) => {
     return ok({ ...page(vaultUsing(t, id).map(({ tenant: _t, ...u }) => u), 12), next: '' });
   }),
 );
-// REQ-30 가정: 이 작업 공간에 허용된 저장 경로(작업 공간 구성원 누구나). 데몬에는 아직 없다.
+// REQ-30 가정: 이 테넌트에 허용된 저장 경로(테넌트 구성원 누구나). 데몬에는 아직 없다.
 // REQ-30·58 (#222): 한 쪽 8개, 관리 권한 필요. maxVolumes·attested 없이 allowed와 root 전체 참조
 on('GET', '/t/:t/storage', (m, _b, query) => {
   const { user } = requireSession();
@@ -1979,7 +1987,7 @@ const NODE_LIMIT: Record<string, { cpus: number; memoryBytes: number }> = { 'nod
 const validName = (s: unknown) => typeof s === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s);
 const invalid = (msg: string) => err(422, 'invalid', msg);
 /** 시스템 망 대역(10.254.0.0/16)과 겹침: 실제 웹과 같은 422 system-range */
-/** 서버마다 고정된 서버 주소(10.254.240.0/20). sfcd가 터널 주소로 채운다(#584) */
+/** 노드마다 고정된 노드 주소(10.254.240.0/20). sfcd가 터널 주소로 채운다(#584) */
 const nodeAddr = (node: string) => fx.members.find((x) => x.id === node)?.systemAddress ?? `10.254.240.${Math.max(0, fx.members.findIndex((x) => x.id === node)) + 11}`;
 const systemRange = (field: 'cidr') => err(422, 'system-range', `${field}: 10.254.0.0/16 is the system network (sfc-system)`);
 const canWrite = (u: User, t: string) => u.systemAdmin || roleIn(u, t) === 'manager';
@@ -1987,7 +1995,7 @@ on('POST', '/t/:t/networks', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const t = m[0];
-  // bridge 망은 없다(#547). 서버 하나의 망도 멤버 하나인 tun 망이다
+  // bridge 망은 없다(#547). 노드 하나의 망도 멤버 하나인 tun 망이다
   if (body.kind !== 'tun') return invalid('kind: "tun" (a one-server network is a tun network with one member)');
   return createTun(user, t, body);
 });
@@ -2021,13 +2029,13 @@ function createTun(user: User, t: string, body: Record<string, unknown>): RawRes
   });
 }
 // 망 변경·폐기(UI-50·51). 멤버 행은 망 행에서 처음 한 번 만들고, 변경 상태를 그 위에 둔다.
-// 막기(fence)와 bridge 폐기는 서버 정리 보고(closure)로 한다. 목업: 비운 멤버의 남은 끝점은 그 서버의 쓰는 곳에서 만들고, 몇 초마다 하나씩 떠난다.
+// 막기(fence)와 bridge 폐기는 노드 정리 보고(closure)로 한다. 목업: 비운 멤버의 남은 끝점은 그 노드의 쓰는 곳에서 만들고, 몇 초마다 하나씩 떠난다.
 const netState: Record<string, D.DNetworkMember[]> = {};
 const closures: Record<string, D.DNetworkClosure> = {};
 function closureOf(t: string, net: string, mb: D.DNetworkMember): D.DNetworkClosure {
   const k = `${t}/${net}@${mb.node}`;
   if (!closures[k]) {
-    // 목업: 남은 컨테이너 수는 그 서버의 쓰는 곳에서 센다. 처음 몇 초는 sfcd가 아직 재지 않은 것(null)으로 보인다
+    // 목업: 남은 컨테이너 수는 그 노드의 쓰는 곳에서 센다. 처음 몇 초는 sfcd가 아직 재지 않은 것(null)으로 보인다
     const left = (fx.networkUsers[`${t}/${net}`] ?? []).filter((u) => u.node === mb.node).reduce((n, u) => n + (u.kind === 'standalone' ? 1 : (u.selection ?? []).length), 0);
     closures[k] = { node: mb.node, state: left ? 'pending' : 'closed', closed: left === 0, unreachable: false, nativeGone: left ? null : true, pendingEndpoints: left ? null : 0, pendingFlows: left ? null : 0, pendingPins: left ? null : 0 };
     let remain = left;
@@ -2258,7 +2266,7 @@ netStep('/retire', 'reconfigure-tun-network', (f, body) => {
     return { code: 0 };
   };
 });
-// 서버 하나 빼기(leave-tun-network). 비운 서버만, 쓰는 곳이 없어야 한다. 마지막 서버가 빠지면 망이 지워진다(DNS가 꺼져 있어야 함)
+// 노드 하나 빼기(leave-tun-network). 비운 노드만, 쓰는 곳이 없어야 한다. 마지막 노드가 빠지면 망이 지워진다(DNS가 꺼져 있어야 함)
 netStep('/members/leave', 'leave-tun-network', (f, body) => {
   const mb = memberOf(f, body.node);
   if (!mb) return err(422, 'invalid', 'node: not a member of this network');
@@ -2279,7 +2287,7 @@ netStep('/members/leave', 'leave-tun-network', (f, body) => {
     return { code: 0 };
   };
 });
-// 망 옵션 하나 켜기·끄기(set-network-toggle). local은 서버가 하나일 때만 켠다
+// 망 옵션 하나 켜기·끄기(set-network-toggle). local은 노드가 하나일 때만 켠다
 netStep('/toggles', 'set-network-toggle', (f, body) => {
   const name = String(body.toggle);
   if (name !== 'local' && name !== 'bridge-inbound') return invalid('toggle: one of [local bridge-inbound]');
@@ -2301,6 +2309,20 @@ on('POST', '/t/:t/networks/:n/dns', (m, body) => {
   if (!/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(zone)) return invalid('zone: a domain name such as shop.sfc.test');
   const net = fx.resources.find((e) => e.tenant === t && e.network?.name === n)?.network;
   if (net && net.kind !== 'tun') return invalid('network DNS is only for tun networks');
+  // #1053 망 단계: follow면 upstreams 비움, own이면 4개까지(사설·예약 대역은 netpolicy 코드)
+  const ups0 = Array.isArray(body.upstreams) ? body.upstreams.map(String) : [];
+  const mode = body.upstreamMode !== undefined ? String(body.upstreamMode) : ups0.length ? 'own' : 'follow';
+  if (mode !== 'follow' && mode !== 'own') return invalid('upstreamMode: follow or own');
+  if (mode === 'follow' && ups0.length) return invalid('upstreams: empty with upstreamMode follow');
+  if (ups0.length > 4) return err(422, 'ENTRY_LIMIT', 'upstream list over the limit');
+  for (const u of ups0) {
+    const code = checkUpstream(u, 'tenant');
+    if (code) return err(422, code, `${u}: refused`);
+  }
+  const upsCanon = ups0.map((u) => {
+    const p = parseEntry(u);
+    return p?.kind === 'addr' ? joinEntry(p.addr, p.port ?? 53) : u;
+  });
   return submit(user, { ...body, tenant: t, target: `${n}/dns` }, 'configure-network-dns', () => {
     if (!canWrite(user, t)) return FORBIDDEN;
     const e = fx.resources.find((x) => x.tenant === t && x.network?.name === n);
@@ -2312,7 +2334,8 @@ on('POST', '/t/:t/networks/:n/dns', (m, body) => {
       zone: `${zone}.`,
       enabled: body.enabled !== false,
       revision: (e.network.dns?.revision ?? 0) + 1,
-      upstreams: Array.isArray(body.upstreams) ? body.upstreams.map(String) : [],
+      upstreamMode: mode,
+      upstreams: upsCanon,
       ttl,
       negativeTtl: body.negativeTtl !== undefined ? Number(body.negativeTtl) : Math.min(5, ttl),
       reverse: !!body.reverse,
@@ -2576,7 +2599,7 @@ on('POST', '/t/:t/volumes', (m, body) => {
   }
   return invalid('kind: "managed" or "fixed"');
 });
-// 상태 검사 스크립트·정책 (UI-90/91, 데몬 #60 계약). 작업 공간 관리자만 읽는다
+// 상태 검사 스크립트·정책 (UI-90/91, 데몬 #60 계약). 테넌트 관리자만 읽는다
 const lcFind = (t: string, n: string) => fx.lifecycles.find((l) => l.tenant === t && l.name === n);
 const lcView = (l: fx.MockLifecycle): D.DLifecycle => {
   const live = l.versions.filter((v) => !v.deleted);
@@ -2585,7 +2608,7 @@ const lcView = (l: fx.MockLifecycle): D.DLifecycle => {
 const lcManager = (m: string[]) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
-  if (!canWrite(user, m[0])) throw new Halt(err(403, 'denied', '상태 검사 스크립트는 작업 공간 관리자만 봅니다.'));
+  if (!canWrite(user, m[0])) throw new Halt(err(403, 'denied', '상태 검사 스크립트는 테넌트 관리자만 봅니다.'));
   return user;
 };
 const lcPolicy = (t: string) => fx.lifecyclePolicies[t];
@@ -2623,8 +2646,8 @@ on('PUT', '/t/:t/lifecycles/:n', (m, body) => {
   const lockIn = (Array.isArray(body.lock) ? body.lock : []) as { path: string; version: string; zip?: string }[];
   const allowed = arrOf(p.resolver.modules);
   if (lockIn.some((x) => !allowed.some((a) => a.path === x.path && a.version === x.version))) return invalid('lock: only modules the policy allows');
-  // 데몬 #315: zip이 있는 모듈은 실행 서버에 먼저 올린다(목업: ZIP 머리 'PK'가 아니면 핀과 다름). 서버에 없는 모듈을 zip 없이 고르면 module-missing.
-  // 목업의 실행 서버는 이미 쓰인 버전의 모듈을 가진 것으로 본다
+  // 데몬 #315: zip이 있는 모듈은 실행 노드에 먼저 올린다(목업: ZIP 머리 'PK'가 아니면 핀과 다름). 노드에 없는 모듈을 zip 없이 고르면 module-missing.
+  // 목업의 실행 노드는 이미 쓰인 버전의 모듈을 가진 것으로 본다
   const provided = new Set([...lcProvided, ...byTenant(fx.lifecycles, t).flatMap((x) => x.versions.flatMap((v) => arrOf(v.modules).map((mm) => `${mm.path}@${mm.version}`)))]);
   for (const x of lockIn.filter((y) => y.zip)) {
     let head = '';
@@ -2703,7 +2726,7 @@ on('PUT', '/t/:t/lifecycle-policy', (m, body) => {
     return { code: 0 };
   });
 });
-// 작업 공간 간 연결 (UI-53). docs/reference/web-api/30-ui-53.md
+// 테넌트 간 연결 (UI-53). docs/reference/web-api/30-ui-53.md
 const routeView = (r: fx.MockRoute, t: string): D.DRoute => {
   const side = r.source.tenant === t ? 'source' : 'destination';
   const mine = r.approvals?.some((a) => a.tenant === t);
@@ -2716,7 +2739,7 @@ on('GET', '/t/:t/routes', (m) => {
   requireTenant(user, m[0]);
   return ok({ items: fx.routes.filter((r) => r.source.tenant === m[0] || r.destination.tenant === m[0]).map((r) => routeView(r, m[0])), next: '', networksRevision: networksRev });
 });
-// 받는 쪽으로 연 망. 목업: 그 작업 공간의 망 전부를 서버마다 main 묶음으로 연다
+// 받는 쪽으로 연 망. 목업: 그 테넌트의 망 전부를 노드마다 main 묶음으로 연다
 const openEndpoints = (dt: string) => fx.resources.filter((e) => e.tenant === dt && e.network).flatMap((e) => arrOf(e.network!.nodes).map((node) => ({ tenant: dt, network: e.network!.name, node, pool: 'main' })));
 on('GET', '/t/:t/route-endpoints', (m, _b, query) => {
   const { user } = requireSession();
@@ -2740,7 +2763,7 @@ on('POST', '/t/:t/routes', (m, body) => {
   const srcNodes = arrOf(net.nodes);
   const srcNode = (src as { node?: string }).node ?? (srcNodes.length === 1 ? srcNodes[0] : '');
   if (!srcNode) return err(422, 'node-required', 'the network spans several nodes; give source.node');
-  // 받는 쪽은 그 작업 공간이 연 끝점에서 고른다
+  // 받는 쪽은 그 테넌트가 연 끝점에서 고른다
   const cands = openEndpoints(String(dst.tenant)).filter((x) => x.network === dst.network && (!(dst as { node?: string }).node || x.node === (dst as { node?: string }).node));
   if (!cands.length) return err(422, 'destination-not-open', 'the destination network is not open for routes');
   if (new Set(cands.map((x) => x.node)).size > 1) return err(422, 'destination-node-required', 'the destination network spans several nodes; give destination.node');
@@ -2799,7 +2822,7 @@ on('GET', '/t/:t/volumes/:n', (m) => {
     archiveReady: fx.archiveKeys.cluster && fx.archiveKeys.admin,
   });
 });
-// 내린 앱 저장소 보관(#920). 목업은 서버 일을 시간으로 흉내 낸다: 묶기 6초 → 비우기 3초 → 보관됨, 되살리기 6초
+// 내린 앱 저장소 보관(#920). 목업은 노드 일을 시간으로 흉내 낸다: 묶기 6초 → 비우기 3초 → 보관됨, 되살리기 6초
 const archiveOf = (t: string, v: D.DVolume) => (v.archiveID ? fx.volumeArchives.find((a) => a.tenant === t && a.volume === v.name && a.id === v.archiveID) : undefined);
 const archiveStep = (a: D.DVolumeArchive, v: D.DVolume, phase: string, extra: Partial<D.DVolumeArchive> = {}) => {
   Object.assign(a, { phase, revision: a.revision + 1, ...extra });
@@ -2962,7 +2985,7 @@ on('DELETE', '/t/:t/volumes/:n', (m, body) => {
     return { code: 0 };
   });
 });
-// 데이터 저장소 옮기기 (UI-64, 데몬 #69). 목업은 서버 일을 시간으로 흉내 낸다: 접수 → 2초 전송 → 8초 확정 → 12초 끝(원본 보존)
+// 데이터 저장소 옮기기 (UI-64, 데몬 #69). 목업은 노드 일을 시간으로 흉내 낸다: 접수 → 2초 전송 → 8초 확정 → 12초 끝(원본 보존)
 const moveTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
 const moveCheck = (v: D.DVolume | undefined, body: Record<string, unknown>) => {
   if (!v) return err(404, 'not-found', 'no such volume');
@@ -3037,18 +3060,18 @@ on('DELETE', '/t/:t/volumes/:n/retained/:id', (m, body) => {
     return { code: 0 };
   });
 });
-// 백업 한도. 서버 전체 행은 시스템 관리자에게만 값이 간다. node-b에는 작업 공간 행이 없어 백업이 막힌다.
+// 백업 한도. 노드 전체 행은 시스템 관리자에게만 값이 간다. node-b에는 테넌트 행이 없어 백업이 막힌다.
 type Limit = Omit<D.DBackupLimit, 'used' | 'hidden'>;
 const limits: Limit[] = [
-  { node: 'node-a', scope: 'server', count: 30, bytes: 500 * 1024 ** 3, stagingCount: 2, stagingBytes: 100 * 1024 ** 3, revision: 1 },
-  { node: 'node-a', scope: 'workspace', count: 5, bytes: 200 * 1024 ** 3, stagingCount: 1, stagingBytes: 60 * 1024 ** 3, revision: 1 },
-  { node: 'node-b', scope: 'server', count: 30, bytes: 500 * 1024 ** 3, stagingCount: 2, stagingBytes: 100 * 1024 ** 3, revision: 1 },
+  { node: 'node-a', scope: 'node', count: 30, bytes: 500 * 1024 ** 3, stagingCount: 2, stagingBytes: 100 * 1024 ** 3, revision: 1 },
+  { node: 'node-a', scope: 'tenant', count: 5, bytes: 200 * 1024 ** 3, stagingCount: 1, stagingBytes: 60 * 1024 ** 3, revision: 1 },
+  { node: 'node-b', scope: 'node', count: 30, bytes: 500 * 1024 ** 3, stagingCount: 2, stagingBytes: 100 * 1024 ** 3, revision: 1 },
 ];
-const limitKey = (t: string, l: Pick<Limit, 'node' | 'scope'>) => (l.scope === 'server' ? l.node : `${t}@${l.node}`);
+const limitKey = (t: string, l: Pick<Limit, 'node' | 'scope'>) => (l.scope === 'node' ? l.node : `${t}@${l.node}`);
 const limitRows: Record<string, Limit> = {};
 for (const l of limits) for (const t of ['shop', 'internal']) limitRows[limitKey(t, l)] ??= { ...l };
 function limitUsed(t: string, l: Limit) {
-  const bs = fx.volumeBackups.filter((b) => b.node === l.node && (l.scope === 'server' || b.tenant === t) && b.phase !== 'Deleted' && b.phase !== 'Cancelled' && b.phase !== 'Failed');
+  const bs = fx.volumeBackups.filter((b) => b.node === l.node && (l.scope === 'node' || b.tenant === t) && b.phase !== 'Deleted' && b.phase !== 'Cancelled' && b.phase !== 'Failed');
   const staging = bs.filter((b) => b.phase === 'Reserved');
   return { count: bs.length, bytes: bs.reduce((a, b) => a + b.bytes, 0), stagingCount: staging.length, stagingBytes: staging.reduce((a, b) => a + b.bytes, 0) };
 }
@@ -3058,13 +3081,13 @@ on('GET', '/t/:t/backup-limits', (_m, _b, query) => {
   requireTenant(user, t);
   const node = query.get('node') ?? '';
   const rows = [limitRows[node], limitRows[`${t}@${node}`]].filter(Boolean) as Limit[];
-  return ok({ items: rows.map((l) => (l.scope === 'server' && !user.systemAdmin ? { node: l.node, scope: l.scope, hidden: true, count: 0, bytes: 0, stagingCount: 0, stagingBytes: 0, revision: 0, used: { count: 0, bytes: 0, stagingCount: 0, stagingBytes: 0 } } : { ...l, hidden: false, used: limitUsed(t, l) })) });
+  return ok({ items: rows.map((l) => (l.scope === 'node' && !user.systemAdmin ? { node: l.node, scope: l.scope, hidden: true, count: 0, bytes: 0, stagingCount: 0, stagingBytes: 0, revision: 0, used: { count: 0, bytes: 0, stagingCount: 0, stagingBytes: 0 } } : { ...l, hidden: false, used: limitUsed(t, l) })) });
 });
 on('PUT', '/t/:t/backup-limits/:node', (m, body) => {
   const { user } = requireSession();
   const [t, node] = m;
   requireTenant(user, t);
-  const scope = body.scope === 'server' ? 'server' : 'workspace';
+  const scope = body.scope === 'node' ? 'node' : 'tenant';
   const num = (k: string) => (typeof body[k] === 'number' && Number.isInteger(body[k]) && (body[k] as number) >= 0 ? (body[k] as number) : undefined);
   if (num('count') === undefined || num('bytes') === undefined) return invalid('count and bytes: non-negative integers');
   return submit(user, { ...body, tenant: t, target: `backup-limit/${node}` }, 'set-volume-backup-limit', () => {
@@ -3086,7 +3109,7 @@ on('GET', '/t/:t/volumes/:n/users', (m) => {
 });
 // 보관함 쓰기(값 넣기·묶음 비밀번호). 값·비밀번호는 목업에서도 어디에도 남기지 않는다(작업 기록에는 path만).
 // 같은 opId로 다시 보내면 멈춘 곳부터 잇는다. 첫 값이 'mock:needs-input' · 'mock:input-unknown' · 'mock:not-applied'면 그 상태를 흉내 낸다.
-// 보관함 경로의 작업 공간. 클러스터 보관함(/vault)은 시스템 관리자만. 목업 안에서는 tenant 'cluster'로 모은다(realm은 "")
+// 보관함 경로의 테넌트. 클러스터 보관함(/vault)은 시스템 관리자만. 목업 안에서는 tenant 'cluster'로 모은다(realm은 "")
 const vaultAuth = (m: RegExpMatchArray | string[]) => {
   const { user } = requireSession();
   if (m[0] === undefined) {
@@ -3155,7 +3178,7 @@ const vaultCreate: Handler = (m, body) => {
   } else if (body.kind === 'secret') {
     if (!keys.length || keys.length > 64) return invalid('keys: 1..64 names');
   } else return invalid('kind: "secret" or "group"');
-  // parent는 묶음 ID, 최상위는 작업 공간 이름(데몬 #58)
+  // parent는 묶음 ID, 최상위는 테넌트 이름(데몬 #58)
   if (!parent) return invalid('parent: a group ID or the workspace');
   const pg = parent === t ? undefined : fx.vault.find((v) => v.tenant === t && v.kind === 'group' && v.id === parent);
   const full = pg ? `${pg.path}/${id}` : id;
@@ -3244,7 +3267,71 @@ vaultPolicy('POST', 'retire', 'vault-retire', (o) => (o.status !== 'revoking' ? 
   if (kids || o.pendingWrite || vaultUsing(t, o.id ?? '').some((u) => u.live)) return INVALID;
   o.status = 'retired';
 });
-tenantGet('registries', (t) => byTenant(fx.registries, t).map((r) => ({ ...r, maintenance: maintSummary(t, r.id) })));
+tenantGet('registries', (t) =>
+  byTenant(fx.registries, t).map((r) => ({ ...r, maintenance: maintSummary(t, r.id), ingress: regIngress.get(`${t}/${r.id}`)?.m, ingressRevision: regIngress.get(`${t}/${r.id}`)?.rev ?? 0, ingressDefaults: ingressDefaults(r) })),
+);
+// 저장소 인그레스 맵핑(UI-80I, web-api 08-ui-80.md). 웹에서만 바꾸고 저장소를 다시 시작하지 않는다. expected는 ingressRevision
+type RouteL = { timeoutMS: number; idleMS: number; responseMS: number; bodyBytes: number; requests: number };
+const regIngress = new Map<string, { rev: number; m?: { node: string; gateway: string; limits: RouteL; blobLimits: RouteL } }>();
+const ingressDefaults = (r: D.DRegistry) => ({
+  limits: { timeoutMS: 30_000, idleMS: 60_000, responseMS: 10_000, bodyBytes: 8 << 20, requests: 64 },
+  blobLimits: { timeoutMS: 6 * 3_600_000, idleMS: 120_000, responseMS: 60_000, bodyBytes: Math.min(r.limits?.blobs.blobBytes || 64 * 2 ** 30, 64 * 2 ** 30), requests: 64 },
+});
+regIngress.set('shop/builtin', { rev: 3, m: { node: 'node-b', gateway: 'external', limits: ingressDefaults(fx.registries[0]).limits, blobLimits: ingressDefaults(fx.registries[0]).blobLimits } });
+const GATEWAYS = [
+  { node: 'node-a', external: { enabled: true, tlsPorts: [] as number[] }, local: { enabled: true, tlsPorts: [8443] } },
+  { node: 'node-b', external: { enabled: true, tlsPorts: [443, 5000] }, local: { enabled: false, tlsPorts: [] as number[] } },
+];
+on('GET', '/t/:t/registries/:id/ingress', (m) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  const r = regFind(m[0], m[1]);
+  if (!r || r.deleted) return err(404, 'not-found', 'no such registry');
+  const x = regIngress.get(`${m[0]}/${m[1]}`);
+  const route = x?.m && r.status === 'serving'
+    ? { node: x.m.node, ready: true, draining: false, generation: x.rev, listeners: [{ id: 'ext-443', address: '0.0.0.0:443', tls: true }], observedAt: new Date().toISOString(), connections: 3, requests: 41, failures: { 'upstream-dial-timeout': 1 }, windowSeconds: 60 }
+    : null;
+  const errors = route ? [{ at: new Date(Date.now() - 420_000).toISOString(), status: 502, method: 'GET', path: '/v2/shop/web/blobs/sha256:a1f3…', reason: 'upstream-dial-timeout', ms: 10_000, source: '203.0.113.7' }] : [];
+  return ok({ ingress: x?.m ?? null, ingressRevision: x?.rev ?? 0, route, errors, limits: x?.m ? { node: x.m.node, maxRequests: 256, bufferBytes: 16 << 20, routeRequests: 256 } : null, ...(user.systemAdmin ? { gateways: GATEWAYS } : {}) });
+});
+on('PUT', '/t/:t/registries/:id/ingress', (m, body) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  const [t, id] = m;
+  const r = regFind(t, id);
+  if (!r || r.deleted) return err(404, 'not-found', 'no such registry');
+  const gw = String(body.gateway ?? '');
+  if (!body.node || (gw !== 'external' && gw !== 'local')) return invalid('node and gateway (external or local) are needed');
+  const d = ingressDefaults(r);
+  const fill = (l: unknown, dd: RouteL): RouteL => Object.fromEntries(Object.entries(dd).map(([k, v]) => [k, Number((l as Record<string, unknown> | undefined)?.[k]) || v])) as RouteL;
+  const next = { node: String(body.node), gateway: gw, limits: fill(body.limits, d.limits), blobLimits: fill(body.blobLimits, d.blobLimits) };
+  for (const l of [next.limits, next.blobLimits])
+    if (l.timeoutMS > 86_400_000 || l.idleMS < 1000 || l.idleMS > 3_600_000 || l.responseMS > 600_000 || l.idleMS < l.responseMS || l.bodyBytes > 64 * 2 ** 30 || l.requests > 1024) return invalid('a limit is out of range');
+  const x = regIngress.get(`${t}/${id}`) ?? { rev: 0 };
+  if (x.m && JSON.stringify(x.m) === JSON.stringify(next)) return err(422, 'unchanged', 'the ingress mapping is already this');
+  const expected = Number(body.expected ?? 0) || x.rev;
+  return submit(user, { ...body, tenant: t, target: `registry/${id}` }, 'set-registry-ingress', () => {
+    if (!canWrite(user, t)) return FORBIDDEN;
+    if (expected !== x.rev) return CAS;
+    if (!GATEWAYS.some((g) => g.node === next.node)) return INVALID;
+    regIngress.set(`${t}/${id}`, { rev: x.rev + 1, m: next });
+  });
+});
+on('DELETE', '/t/:t/registries/:id/ingress', (m, body) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  const [t, id] = m;
+  const r = regFind(t, id);
+  if (!r || r.deleted) return err(404, 'not-found', 'no such registry');
+  const x = regIngress.get(`${t}/${id}`);
+  if (!x?.m) return err(409, 'no-ingress', 'this registry has no ingress mapping');
+  const expected = Number(body.expected ?? 0) || x.rev;
+  return submit(user, { ...body, tenant: t, target: `registry/${id}` }, 'set-registry-ingress', () => {
+    if (!canWrite(user, t)) return FORBIDDEN;
+    if (expected !== x.rev) return CAS;
+    regIngress.set(`${t}/${id}`, { rev: x.rev + 1 });
+  });
+});
 // 내장 저장소 정의(web-api.md '내장 저장소 (UI-80)'). 정의 검사·권한은 sfcd 몫이라 목업은 최소만 본다.
 const regFind = (t: string, id: string) => fx.registries.find((r) => r.tenant === t && r.id === id);
 on('PUT', '/t/:t/registries/:id', (m, body) => {
@@ -3253,7 +3340,7 @@ on('PUT', '/t/:t/registries/:id', (m, body) => {
   const [t, id] = m;
   const cur = regFind(t, id);
   if (cur?.deleted) return err(409, 'deleted', 'this registry ID was deleted; use another ID');
-  // 서버는 모르는 필드를 거절한다(인증서는 authority 호스트로 보관함에서 찾는다)
+  // 노드는 모르는 필드를 거절한다(인증서는 authority 호스트로 보관함에서 찾는다)
   if ('certificate' in body) return err(400, 'bad-request', 'json: unknown field "certificate"');
   if (cur && body.volume && body.volume !== cur.volume) return invalid('volume: a registry keeps its Volume');
   let vol: D.DVolume | undefined;
@@ -3303,7 +3390,7 @@ const catRow = (im: fx.MockRegistryImage, reference: string): D.DCatalogRow => (
 });
 /** 한 이미지의 목록 행: 태그마다 한 행, 내장 저장소는 digest 자체 행도 */
 const catRows = (im: fx.MockRegistryImage) => [...(im.tags ?? []).map((tg) => catRow(im, tg)), ...(im.external && im.tags?.length ? [] : [catRow(im, im.digest)])];
-/** 목록을 읽을 수 있는지: 내장은 지우지 않은 정의, 외부는 읽는 서버가 있는 켜진 정의 */
+/** 목록을 읽을 수 있는지: 내장은 지우지 않은 정의, 외부는 읽는 노드가 있는 켜진 정의 */
 function catSource(t: string, id: string, external: boolean): RawResponse | { authority: string } {
   if (external) {
     const x = fx.externalRegistries.find((r) => r.tenant === t && r.id === id);
@@ -3400,7 +3487,7 @@ on('PUT', '/t/:t/external-registries/:id', (m, body) => {
     if (!canWrite(user, t)) return FORBIDDEN;
     if (expected !== (cur?.revision ?? 0)) return CAS;
     const next = { authority, repository, enabled: body.enabled !== false, auth: auth as D.DExternalRegistry['auth'], credential: body.credential as D.DRegistrySecretRef | undefined, ca: body.ca as D.DRegistryCARef | undefined, deleted: false };
-    // 정의를 바꾸면 읽던 서버는 멈춘다. 다시 연결해야 한다
+    // 정의를 바꾸면 읽던 노드는 멈춘다. 다시 연결해야 한다
     if (cur) Object.assign(cur, next, { revision: cur.revision + 1, reader: undefined });
     else fx.externalRegistries.push({ tenant: t, id, ...next, revision: 1, pulls: [], test: 'ok', users: [] });
   });
@@ -3888,7 +3975,7 @@ function parseApp(tenant: string, text: string): ParsedApp | RawResponse {
   const name = typeof doc.name === 'string' ? doc.name : '';
   const xm = (doc['x-sfc'] ?? {}) as Record<string, unknown>;
   if (!name) return err(422, 'invalid', 'name이 없습니다.', { inputCode: 'name' });
-  // app.yaml 새 형식(CLI 재설계 4b): 작업 공간은 요청 범위, 배포 구성 ID는 서버가 앱 이름으로 정한다
+  // app.yaml 새 형식(CLI 재설계 4b): 테넌트는 요청 범위, 배포 구성 ID는 노드가 앱 이름으로 정한다
   for (const k of ['schema', 'tenant', 'deployment_id']) if (k in xm) return err(422, 'invalid', `x-sfc.${k}: 이제 쓰지 않습니다. 지우세요.`, { inputCode: k });
   const svc = (doc.services ?? {}) as Record<string, Record<string, unknown>>;
   const oldKeys = appYamlOldKeys(doc);
@@ -3903,13 +3990,13 @@ function parseApp(tenant: string, text: string): ParsedApp | RawResponse {
   for (const [key, have, label] of refs)
     for (const [n, v] of Object.entries((doc[key] ?? {}) as Record<string, Record<string, unknown> | null>)) {
       if (v?.external !== true) return err(422, 'invalid', `${label} ${n}: 공유 자원은 external: true인 이름 참조만 됩니다.`, { inputCode: key });
-      if (!have.has(n)) return err(422, 'invalid', `${label} ${n}이(가) 작업 공간 ${tenant}에 없습니다.`, { inputCode: key });
+      if (!have.has(n)) return err(422, 'invalid', `${label} ${n}이(가) 테넌트 ${tenant}에 없습니다.`, { inputCode: key });
     }
   const services = Object.entries(svc).map(([s, v]) => ({ name: s, image: String(v?.image ?? ''), node: String(((v?.['x-sfc'] ?? {}) as Record<string, unknown>).node ?? '') }));
   const allowed = fx.tenantNodes[tenant] ?? [];
   for (const s of services) {
     if (!s.image) return err(422, 'invalid', `서비스 ${s.name}에 image가 없습니다.`, { inputCode: 'image' });
-    if (s.node && !allowed.includes(s.node)) return err(422, 'invalid', `서비스 ${s.name}: 서버 ${s.node}은(는) 이 작업 공간에 허용되지 않았습니다.`, { inputCode: 'node' });
+    if (s.node && !allowed.includes(s.node)) return err(422, 'invalid', `서비스 ${s.name}: 노드 ${s.node}은(는) 이 테넌트에 허용되지 않았습니다.`, { inputCode: 'node' });
   }
   return { name, services, doc };
 }
@@ -4065,7 +4152,7 @@ on('POST', '/t/:t/apps/deploy', async (m, body) => {
   if ('status' in p) return p;
   const failure = takeFailure();
   if (failure === 'disconnected') return err(503, 'disconnected', 'sfcd 연결이 끊겼습니다(목업 주입).');
-  if (failure === 'denied') return err(403, 'denied', '이 작업 공간의 배포 권한이 없습니다(목업 주입).');
+  if (failure === 'denied') return err(403, 'denied', '이 테넌트의 배포 권한이 없습니다(목업 주입).');
   const parent = newOp(user, opId, 'deploy', m[0], p.name, fp);
   fingerprints.set(opId, fp);
   fx.ops.unshift(parent);
@@ -4081,7 +4168,7 @@ on('POST', '/t/:t/apps/deploy', async (m, body) => {
 function protectedUses(tenant: string, doc: Record<string, unknown>): D.DGroupApproval[] {
   const by = new Map<string, string[]>();
   for (const [svc, v] of Object.entries((doc.services ?? {}) as Record<string, Record<string, unknown> | null>)) {
-    // secrets.from: [X, group/Y, cluster/X, cluster/group/Y]. cluster/는 작업 공간 묶음이 아니다
+    // secrets.from: [X, group/Y, cluster/X, cluster/group/Y]. cluster/는 테넌트 묶음이 아니다
     const src = ((((v?.['x-sfc'] ?? {}) as Record<string, unknown>).secrets as Record<string, unknown> | undefined)?.from ?? []) as unknown[];
     for (const x of Array.isArray(src) ? src : []) {
       const m = /^group\/(.+)$/.exec(String(x));
@@ -4569,7 +4656,7 @@ on('GET', '/t/:t/vault/approvals/granted', (m, _b, query) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const app = query.get('app');
-  // 가짜와 같이: 작업 공간 관리자는 전부, 그 밖에는 자기 것만
+  // 가짜와 같이: 테넌트 관리자는 전부, 그 밖에는 자기 것만
   const rows = byTenant(fx.grantedApprovals, m[0]).filter((g) => (!app || g.app === app) && (canWrite(user, m[0]) || g.user === user.id));
   return ok({ items: rows.map((g) => ({ ...g })), next: '', total: rows.length, collection: fx.approvalCollection[m[0]] ?? 0 });
 });
@@ -4746,19 +4833,19 @@ function parseSa(tenant: string, text: string): ParsedSa | RawResponse {
   const allowed = fx.tenantNodes[tenant] ?? [];
   const xm = (doc['x-sfc'] ?? {}) as Record<string, unknown>;
   const node = String(xm.node ?? '') || allowed[0] || '';
-  if (!allowed.includes(node)) return err(422, 'invalid', `서버 ${node || '(없음)'}은(는) 이 작업 공간에 허용되지 않았습니다.`, { inputCode: 'node' });
+  if (!allowed.includes(node)) return err(422, 'invalid', `노드 ${node || '(없음)'}은(는) 이 테넌트에 허용되지 않았습니다.`, { inputCode: 'node' });
   const nets = Array.isArray(doc.networks) ? (doc.networks as string[]) : Object.keys((doc.networks ?? {}) as object);
   const haveNets = new Set(byTenant(fx.resources, tenant).flatMap((e) => (e.network ? [e.network.name] : [])));
-  for (const n of nets) if (!haveNets.has(n)) return err(422, 'invalid', `망 ${n}이(가) 작업 공간 ${tenant}에 없습니다.`, { inputCode: 'networks' });
+  for (const n of nets) if (!haveNets.has(n)) return err(422, 'invalid', `망 ${n}이(가) 테넌트 ${tenant}에 없습니다.`, { inputCode: 'networks' });
   const haveVols = new Set(byTenant(fx.volumes, tenant).map((v) => v.name));
   for (const v of (doc.volumes ?? []) as unknown[]) {
     const n = typeof v === 'string' ? v.split(':')[0] : '';
-    if (n && !n.startsWith('/') && !n.startsWith('.') && !haveVols.has(n)) return err(422, 'invalid', `데이터 저장소 ${n}이(가) 작업 공간 ${tenant}에 없습니다.`, { inputCode: 'volumes' });
+    if (n && !n.startsWith('/') && !n.startsWith('.') && !haveVols.has(n)) return err(422, 'invalid', `데이터 저장소 ${n}이(가) 테넌트 ${tenant}에 없습니다.`, { inputCode: 'volumes' });
   }
   const haveSecs = new Set(byTenant(fx.vault, tenant).map((v) => v.path));
   for (const x of (doc.secrets ?? []) as unknown[]) {
     const n = typeof x === 'string' ? x : String((x as { source?: string })?.source ?? '');
-    if (n && !haveSecs.has(n)) return err(422, 'invalid', `비밀값 ${n}이(가) 작업 공간 ${tenant}에 없습니다.`, { inputCode: 'secrets' });
+    if (n && !haveSecs.has(n)) return err(422, 'invalid', `비밀값 ${n}이(가) 테넌트 ${tenant}에 없습니다.`, { inputCode: 'secrets' });
   }
   return { name, lifetime, mode, image, node, ttl, grace, restart: restart as ParsedSa['restart'], doc };
 }
@@ -4783,7 +4870,7 @@ function saLimitErr(lim: ReturnType<typeof saLimits>, create: boolean, lifetime:
 function imageTrust(t: string, image: string): { registry?: D.DRegistry; trusted: boolean } {
   const host = image.includes('/') && /[.:]/.test(image.split('/')[0]) ? image.split('/')[0] : 'docker.io';
   const registry = byTenant(fx.registries, t).find((r) => r.endpoint === host);
-  // 신뢰는 작업 공간의 신뢰 출처 규칙(UI-82)으로 판단한다
+  // 신뢰는 테넌트의 신뢰 출처 규칙(UI-82)으로 판단한다
   const ref = image.includes('/') && /[.:]/.test(image.split('/')[0]) ? image : `docker.io/${image.includes('/') ? image : `library/${image}`}`;
   return { registry, trusted: (fx.imageTrust[t]?.rules ?? []).some((r) => matchRule(r, ref)) };
 }
@@ -4833,6 +4920,22 @@ on('GET', '/t/:t/standalone', (m, _b, query) => {
   const rows = fx.standalone.filter((x) => x.tenant === m[0] && (x.lifetime === 'fixed' || all || x.owner === user.id));
   return ok(page(rows.map(saPublic), 20));
 });
+on('GET', '/t/:t/containers', (m, _b, query) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  saSweep();
+  const all = query.get('all') === '1' && canManage(user, m[0]);
+  const routesOf = (app?: string, sa?: string) => mockIngressRoutes(m[0], app, sa);
+  const sa: D.DContainerRow[] = fx.standalone
+    .filter((x) => x.tenant === m[0] && x.state !== 'removed' && (x.lifetime === 'fixed' || all || x.owner === user.id))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((x) => ({ kind: x.lifetime === 'temp' ? 'standalone-temp' : 'standalone-fixed', name: x.name, expiresAt: x.expiresAt, image: x.image, node: x.node, state: x.state, restarts: x.restarts, routes: routesOf(undefined, x.name) }));
+  const apps: D.DContainerRow[] = fx.tasks
+    .filter((x) => x.tenant === m[0])
+    .sort((a, b) => a.app.localeCompare(b.app) || a.service.localeCompare(b.service) || a.instance.localeCompare(b.instance))
+    .map((x) => ({ kind: 'app', name: x.instance, app: x.app, service: x.service, image: x.image, node: x.node, state: x.observed, health: x.health, restarts: x.restarts, routes: routesOf(x.app) }));
+  return ok({ items: [...sa, ...apps], asOf: new Date().toISOString() });
+});
 on('GET', '/t/:t/standalone/:n', (m) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
@@ -4853,14 +4956,14 @@ on('POST', '/t/:t/standalone/plan', async (m, body) => {
   if ('status' in p) return p;
   const cur = saFind(m[0], p.name);
   const d = p.doc;
-  // 목업: node-a의 web-1이 127.0.0.1:18080을 쓴다. 같은 서버에 고정 18080을 적으면 계획이 거절한다
+  // 목업: node-a의 web-1이 127.0.0.1:18080을 쓴다. 같은 노드에 고정 18080을 적으면 계획이 거절한다
   if (p.node === 'node-a' && ((d.ports ?? []) as unknown[]).some((x) => /(^|:)18080:/.test(typeof x === 'string' ? x : `${(x as { published?: unknown }).published}:`))) return err(409, 'host-port-conflict', 'ports: 18080 is already published on node-a');
   const lim = saLimits(user, m[0], p.node);
   const limErr = saLimitErr(lim, !cur, p.lifetime);
   if (limErr) return limErr;
   type Imp = { kind: string; name: string; level: 'info' | 'warn' | 'block'; text: string };
   const impact: Imp[] = [];
-  if (!trustedImage(m[0], p.image)) impact.push({ kind: 'image', name: p.image, level: 'block', text: `이미지 ${p.image}는 작업 공간 신뢰 출처가 아닙니다 (image-untrusted).` });
+  if (!trustedImage(m[0], p.image)) impact.push({ kind: 'image', name: p.image, level: 'block', text: `이미지 ${p.image}는 테넌트 신뢰 출처가 아닙니다 (image-untrusted).` });
   const nets = Array.isArray(d.networks) ? (d.networks as string[]) : Object.keys((d.networks ?? {}) as object);
   for (const n of nets) impact.push({ kind: 'network', name: n, level: 'info', text: `망 ${n}에 별칭 ${p.name} 추가` });
   for (const v of (d.volumes ?? []) as unknown[]) {
@@ -4875,7 +4978,7 @@ on('POST', '/t/:t/standalone/plan', async (m, body) => {
   const routes = (Array.isArray(ingList) ? ingList : []) as { host?: string; prefix?: string }[];
   for (const r of routes) {
     const taken = byTenant(fx.resources, m[0]).find((e) => e.route && e.route.host === r.host && (e.route.path ?? '/') === (r.prefix ?? '/'));
-    impact.push(taken ? { kind: 'ingress', name: String(r.host), level: 'block', text: `호스트 ${r.host}${r.prefix ?? '/'}는 앱 ${taken.route!.app}이 이미 씁니다.` } : { kind: 'ingress', name: String(r.host), level: 'info', text: `외부 접속 ${r.host}${r.prefix ?? '/'} 추가` });
+    impact.push(taken ? { kind: 'ingress', name: String(r.host), level: 'block', text: `호스트 ${r.host}${r.prefix ?? '/'}는 앱 ${taken.route!.app}이 이미 씁니다.` } : { kind: 'ingress', name: String(r.host), level: 'info', text: `인그레스 ${r.host}${r.prefix ?? '/'} 추가` });
   }
   if (cur && cur.lifetime === 'fixed' && p.lifetime === 'temp') impact.push({ kind: 'lifetime', name: p.name, level: 'block', text: '고정을 임시로 바꿀 수는 없습니다.' });
   if (cur && cur.lifetime === 'temp' && cur.owner !== user.id) impact.push({ kind: 'owner', name: cur.ownerName ?? cur.owner, level: canManage(user, m[0]) ? 'warn' : 'block', text: `${cur.ownerName}의 임시 컨테이너입니다.` });
@@ -5302,7 +5405,7 @@ const grantRoute = (revoke: boolean) => (m: string[], body: Record<string, unkno
   if (!prefix.endsWith('/') || prefix.startsWith('/')) return err(422, 'invalid', 'prefix: a relative folder ending in /');
   return submit(user, { ...body, tenant: m[0], target: `volume/${m[1]}` }, revoke ? 'volume-file-revoke' : 'volume-file-grant', () => {
     if (!canWrite(user, m[0])) return FORBIDDEN;
-    // #270: 받는 계정은 그 작업 공간의 구성원(보기 이상)이어야 한다
+    // #270: 받는 계정은 그 테넌트의 구성원(보기 이상)이어야 한다
     if (!revoke && !fx.memberships[m[0]]?.[String(body.user)]) return { code: 4, errorCode: 'forbidden' };
     const k = `${m[0]}/${m[1]}/${prefix}${String(body.user)}`;
     if (revoke) grants.delete(k);
@@ -5360,6 +5463,23 @@ registerDns({ on, ok, err, user: () => requireSession().user, roleIn: (u, t) => 
 registerAcme({ on, ok, err, user: () => requireSession().user });
 registerNodeShell({ on, ok, err, user: () => requireSession().user, submit });
 registerVps({ on, ok, err, user: () => requireSession().user, submit });
+registerOwnedVps({ on, ok, err, user: () => requireSession().user, submit });
+registerDnsUpstreams({
+  on,
+  ok,
+  err,
+  user: () => requireSession().user,
+  submit,
+  tenant: (u, t) => (requireTenant(u as User, t), roleIn(u as User, t) === 'manager' || !!u.systemAdmin),
+});
+registerEgress({
+  on,
+  ok,
+  err,
+  user: () => requireSession().user,
+  submit,
+  tenant: (u, t) => (requireTenant(u as User, t), roleIn(u as User, t) === 'manager' || !!u.systemAdmin),
+});
 registerFirewall({ on, ok, err, user: () => requireSession().user });
 registerAi({
   on,
@@ -5512,6 +5632,7 @@ export async function mockFetch(method: string, rawPath: string, body: unknown, 
     try {
       reqHeaders = headers ?? {};
       const res = await h(match.slice(1).map(decodeURIComponent), (body ?? {}) as Record<string, unknown>, query);
+      if (res === undefined) continue;
       return structuredClone(res);
     } catch (e) {
       if (e instanceof Halt) return e.res;

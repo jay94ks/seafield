@@ -124,7 +124,7 @@ func verifyManagedDiagnosticsAuthority(t *testing.T, ctx context.Context, r *Run
 	change("rq8-operator-revoke", "set-membership", membership.Revision, access.Membership{Tenant: "tenant", User: operator.User, Role: access.Viewer, Enabled: true})
 	// Preserve the original still-issued Manager session. Current Viewer access
 	// keeps ordinary Read usable but withdraws both CallService and Deploy.
-	if _, err := user.Query(ctx, peer, operator, "apps", "tenant"); err != nil {
+	if _, err := user.AppPage(ctx, peer, operator, "tenant", ""); err != nil {
 		t.Fatal("membership downgrade unexpectedly invalidated ordinary Read", err)
 	}
 	denied("tenant", operator)

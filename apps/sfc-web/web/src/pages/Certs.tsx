@@ -191,7 +191,7 @@ function DesktopCertsPage() {
       />
       <Tabs label="외부 도메인 탭" items={DOMAIN_TABS(dq.data?.length, all.length)} />
       <HelpBox terms="인증서 ID (leaf 지문 SHA-256 앞 12자) · 링크 (호스트+알고리즘 → 인증서) · 연결됨 / 미연결 (등록된 도메인 아래 이름이 없음) / 파기 대기 (링크를 모두 새 인증서가 가져감) · DNS 확인 (DNS-01) · HTTP 확인 (HTTP-01) · 발급 정의 (웹이 자동 발급·갱신에 쓰는 설정)">
-        <b>이 탭은</b> 클러스터 인증서 보관함에 든 인증서를 보여 주고, 등록된 도메인 아래 이름의 인증서를 Let's Encrypt 같은 인증 기관에서 자동으로 받고 갱신합니다. 소유 확인은 DNS 공급자가 연결된 도메인이면 DNS 확인(와일드카드 가능), 아니면 HTTP 확인(외부 접속 :80)으로 합니다. 인증서는 이름 없이 올리고, 보관함이 인증서 안의 이름(SAN)을 읽어 호스트와 알고리즘마다 하나씩 <b>링크</b>합니다. 외부 접속은 접속한 호스트로 링크를 찾아 ECDSA를 먼저 씁니다.
+        <b>이 탭은</b> 클러스터 인증서 보관함에 든 인증서를 보여 주고, 등록된 도메인 아래 이름의 인증서를 Let's Encrypt 같은 인증 기관에서 자동으로 받고 갱신합니다. 소유 확인은 DNS 공급자가 연결된 도메인이면 DNS 확인(와일드카드 가능), 아니면 HTTP 확인(인그레스 :80)으로 합니다. 인증서는 이름 없이 올리고, 보관함이 인증서 안의 이름(SAN)을 읽어 호스트와 알고리즘마다 하나씩 <b>링크</b>합니다. 인그레스는 접속한 호스트로 링크를 찾아 ECDSA를 먼저 씁니다.
       </HelpBox>
       <Card
         title={`인증서 (${all.length})`}
@@ -315,7 +315,7 @@ function DesktopCertsPage() {
           }
         </Load>
         <span className="small muted">
-          지우기는 <b>미연결 · 파기 대기</b>에서만 됩니다. 연결됨 인증서는 서버가 지우기를 거절합니다. 만료된 인증서는 서버가 자동으로 지우고 목록에서 사라집니다(작업 기록에 남음). 같은 호스트에 ECDSA와 RSA를 함께 둘 수 있고, 외부 접속은 ECDSA를 먼저 씁니다.
+          지우기는 <b>미연결 · 파기 대기</b>에서만 됩니다. 연결됨 인증서는 노드가 지우기를 거절합니다. 만료된 인증서는 노드가 자동으로 지우고 목록에서 사라집니다(작업 기록에 남음). 같은 호스트에 ECDSA와 RSA를 함께 둘 수 있고, 인그레스는 ECDSA를 먼저 씁니다.
         </span>
         {failed.map((c) => {
           const left = daysLeft(c.notAfter);
@@ -380,7 +380,7 @@ function DesktopCertsPage() {
             items={[
               ['검사', '1시간마다 · 남은 기간이 1/3 이하가 되면 갱신'],
               ['실패 때', '1시간 → 6시간 → 하루 간격 재시도, 14·7·3일 남으면 장애 대응 사건'],
-              ['만료된 인증서', '서버가 만료 시각에 지웁니다(상태와 상관없이). 웹의 발급 정의는 남아 다시 발급할 수 있습니다.'],
+              ['만료된 인증서', '노드가 만료 시각에 지웁니다(상태와 상관없이). 웹의 발급 정의는 남아 다시 발급할 수 있습니다.'],
               ['키 알고리즘', '인증서마다 선호 순서에서 인증 기관이 받는 첫 번째'],
               ['실행 계정', '웹 자동 작업 계정 · 인증서 보관함 올리기(put-certificate)만 위임. 계정이 없으면 "직접 갱신 필요" 알림을 남깁니다'],
             ]}
@@ -529,7 +529,7 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
   const opId = useRef(randomUUID());
   const ca = cas.find((c) => c.id === accounts.find((a) => a.id === account)?.ca);
   const nameBad = !name ? '이름을 적으세요' : !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) ? '영문 소문자·숫자·-' : taken.includes(name) ? '같은 이름의 발급 정의가 있습니다' : undefined;
-  // 확인 방식은 이름마다 서버가 정한다: 공급자가 붙은 도메인 아래면 DNS 확인, 아니면 HTTP 확인, 와일드카드는 DNS 확인만
+  // 확인 방식은 이름마다 노드가 정한다: 공급자가 붙은 도메인 아래면 DNS 확인, 아니면 HTTP 확인, 와일드카드는 DNS 확인만
   const nameDomains = [...new Set(names.map((n) => domainFor(n, domains)).filter(Boolean))] as DnsDomain[];
   const methodOf = (n: string) => (domainFor(n, domains)?.provider ? 'dns-01' : n.startsWith('*.') ? null : 'http-01');
   const methods = names.map(methodOf);
@@ -545,7 +545,7 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
   };
   const typedBad = typed && !/^(\*\.)?([a-z0-9-]+\.)+[a-z0-9-]+$/i.test(typed.trim()) ? '도메인 이름 모양이 아닙니다' : typed && !domainFor(typed.trim(), domains) ? '등록된 도메인 아래 이름이 아닙니다' : undefined;
 
-  // ③ 사전 검사: 이름마다 외부 도메인, CAA, 키 형식. 서버도 preflight 단계에서 다시 본다.
+  // ③ 사전 검사: 이름마다 외부 도메인, CAA, 키 형식. 노드도 preflight 단계에서 다시 본다.
   useEffect(() => {
     if (step !== 3) return;
     let live = true;
@@ -557,7 +557,7 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
       out.push({ label: '외부 도메인 · DNS 공급자', ok: missing.length === 0, text: missing.length ? `등록된 도메인 아래가 아님: ${missing.join(', ')}` : ds.map((d) => `${d.domain} · ${d.provider ? `${d.provider.name} (레코드 쓰기 가능)` : '공급자 없음 · HTTP 확인'}`).join(', ') });
       for (const d of ds) {
         if (!d.provider) {
-          out.push({ label: `CAA · ${d.domain}`, ok: undefined, text: '공급자가 없어 읽지 않음 · 서버가 발급할 때 봅니다' });
+          out.push({ label: `CAA · ${d.domain}`, ok: undefined, text: '공급자가 없어 읽지 않음 · 노드가 발급할 때 봅니다' });
           continue;
         }
         try {
@@ -567,7 +567,7 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
           const okCaa = issues.length === 0 || issues.some((x) => ca && x.includes(ca.caa));
           out.push({ label: `CAA · ${d.domain}`, ok: okCaa, text: issues.length ? issues.join(', ') + (okCaa ? ' 있음' : ` · ${ca?.caa}이(가) 없어 발급이 막힙니다`) : '없음 · 어느 인증 기관이든 발급 가능' });
         } catch {
-          out.push({ label: `CAA · ${d.domain}`, ok: undefined, text: '공급자에서 읽지 못함 · 서버가 발급할 때 다시 봅니다' });
+          out.push({ label: `CAA · ${d.domain}`, ok: undefined, text: '공급자에서 읽지 못함 · 노드가 발급할 때 다시 봅니다' });
         }
       }
       const kt = keys.find((k) => ca?.keyTypes.includes(k));
@@ -580,7 +580,7 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
-  // ④ 발급 진행: 창을 닫아도 서버에서 계속되고, 여기서는 2초마다 단계를 읽는다.
+  // ④ 발급 진행: 창을 닫아도 노드에서 계속되고, 여기서는 2초마다 단계를 읽는다.
   useEffect(() => {
     if (step !== 4 || !order || order.state !== 'running') return;
     const t = setTimeout(() => {
@@ -745,14 +745,14 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
             </select>
           </Field>
           {keys.some(isRsa) && <RsaWarn />}
-          <Field label="확인 방식" group hint="이름마다 서버가 정합니다">
+          <Field label="확인 방식" group hint="이름마다 노드가 정합니다">
             <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <label className={`choice ${usesDns ? 'on' : ''}`}>
                 <input type="checkbox" disabled checked={usesDns} readOnly /> DNS 확인
                 {usesDns ? ` · ${[...new Set(nameDomains.filter((d) => d.provider).map((d) => d.provider!.name))].join(', ')}` : ''} <span className="muted small">(와일드카드 가능)</span>
               </label>
               <label className={`choice ${usesHttp ? 'on' : ''}`}>
-                <input type="checkbox" disabled checked={usesHttp} readOnly /> HTTP 확인 · 외부 접속 :80 <span className="muted small">(와일드카드 불가)</span>
+                <input type="checkbox" disabled checked={usesHttp} readOnly /> HTTP 확인 · 인그레스 :80 <span className="muted small">(와일드카드 불가)</span>
               </label>
             </span>
           </Field>
@@ -760,7 +760,7 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
           <label className="check">
             <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 자동 갱신 (유효 기간이 1/3 남으면)
           </label>
-          <KV items={[['쓸 외부 접속', <WillUse key="w" names={names} />]]} />
+          <KV items={[['쓸 인그레스', <WillUse key="w" names={names} />]]} />
         </>
       )}
       {step === 3 && (
@@ -836,7 +836,7 @@ function AutoIssueCard({ accounts, cas, domains, onUpload }: { accounts: AcmeAcc
         </span>
       }
     >
-      <span className="small muted">외부 접속의 :443 호스트 규칙 중 맞는 인증서가 없는 호스트를 1분마다 찾아 바로 발급합니다. 외부 접속은 호스트와 맞는 인증서를 스스로 골라 쓰므로 앱을 다시 배포하지 않습니다.</span>
+      <span className="small muted">인그레스의 :443 호스트 규칙 중 맞는 인증서가 없는 호스트를 1분마다 찾아 바로 발급합니다. 인그레스는 호스트와 맞는 인증서를 스스로 골라 쓰므로 앱을 다시 배포하지 않습니다.</span>
       {missing ? (
         <Empty kind="scope" title="웹 기능 준비 중">
           자동 발급 설정과 대기 목록은 웹 데몬에 이 기능이 들어오면 켭니다. 그때까지는 '＋ 인증서 발급'으로 직접 받으세요.
@@ -851,7 +851,7 @@ function AutoIssueCard({ accounts, cas, domains, onUpload }: { accounts: AcmeAcc
                   <span>자동 발급</span>
                   <span>방식</span>
                   <span>키 알고리즘 (선호 순)</span>
-                  <span>작업 공간 배정</span>
+                  <span>테넌트 배정</span>
                 </div>
                 {d.domains.map((x) => (
                   <div key={x.domain} className="gr" style={cols}>
@@ -887,7 +887,7 @@ function AutoIssueCard({ accounts, cas, domains, onUpload }: { accounts: AcmeAcc
                               />
                               <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                                 <Link className="btn sm" to="/system/domains">
-                                  {w.reason === 'not-assigned' ? '작업 공간에 도메인 배정' : w.reason === 'no-domain' || w.reason === 'not-registered' ? '도메인 등록' : w.reason === 'wildcard-needs-provider' ? '공급자 붙이기' : '외부 도메인'}
+                                  {w.reason === 'not-assigned' ? '테넌트에 도메인 배정' : w.reason === 'no-domain' || w.reason === 'not-registered' ? '도메인 등록' : w.reason === 'wildcard-needs-provider' ? '공급자 붙이기' : '외부 도메인'}
                                 </Link>
                                 <button type="button" className="btn sm" onClick={() => (close(), onUpload())}>
                                   직접 받은 인증서 올리기
@@ -1057,7 +1057,7 @@ function AutoSettingsDialog({ a, accounts, cas, regs, onClose, onDone }: { a: Ac
         <span>
           자동 발급 켜기 (새 도메인의 기본값)
           <br />
-          <span className="small muted">외부 접속 :443 호스트 규칙에 맞는 인증서가 없으면 바로 받습니다.</span>
+          <span className="small muted">인그레스 :443 호스트 규칙에 맞는 인증서가 없으면 바로 받습니다.</span>
         </span>
       </label>
       <div className="gtbl">
@@ -1115,7 +1115,7 @@ function AutoSettingsDialog({ a, accounts, cas, regs, onClose, onDone }: { a: Ac
         <span>
           RSA 인증서도 함께 받기 (두 벌) <Badge tone="wa">권장하지 않음</Badge>
           <br />
-          <span className="small muted">기본은 꺼짐. ECDSA를 못 쓰는 오래된 클라이언트에는 외부 접속이 RSA 인증서를 내보냅니다. 요청 수를 두 배로 씁니다.</span>
+          <span className="small muted">기본은 꺼짐. ECDSA를 못 쓰는 오래된 클라이언트에는 인그레스가 RSA 인증서를 내보냅니다. 요청 수를 두 배로 씁니다.</span>
         </span>
       </label>
       {dual && <RsaWarn />}
@@ -1128,7 +1128,7 @@ function AutoSettingsDialog({ a, accounts, cas, regs, onClose, onDone }: { a: Ac
           ))}
         </select>
       </Field>
-      <div className="note info small">와일드카드로 묶으면 *.example.com 하나로 여러 호스트를 덮어 요청 수를 아낍니다. 받은 인증서는 호스트 이름(점은 ‘-’, 와일드카드는 wild-도메인) 이름으로 보관함에 올라가고 외부 접속이 알아서 골라 씁니다.</div>
+      <div className="note info small">와일드카드로 묶으면 *.example.com 하나로 여러 호스트를 덮어 요청 수를 아낍니다. 받은 인증서는 호스트 이름(점은 ‘-’, 와일드카드는 wild-도메인) 이름으로 보관함에 올라가고 인그레스가 알아서 골라 씁니다.</div>
       {error !== undefined && <ErrorBand error={error} what="저장하지 못했습니다" />}
     </Dialog>
   );
@@ -1167,14 +1167,14 @@ function DomainKeysBody({ d, base, allowed, onSave }: { d: AcmeAutoDomain; base:
   );
 }
 
-/** 이 이름들을 쓰는 외부 접속 호스트 규칙. 외부 접속은 보관함에서 호스트와 맞는 인증서를 스스로 고른다. */
+/** 이 이름들을 쓰는 인그레스 호스트 규칙. 인그레스는 보관함에서 호스트와 맞는 인증서를 스스로 고른다. */
 function WillUse({ names }: { names: string[] }) {
   const q = usePoll((s) => ingress({}, s), [], 0, ingressLive());
-  if (q.error !== undefined) return <span className="muted">{ingressMissing(q.error) ? '서버 기능 대기' : '읽지 못함'} · 보관함에 올린 뒤 외부 접속이 이름으로 고릅니다</span>;
+  if (q.error !== undefined) return <span className="muted">{ingressMissing(q.error) ? '서버 기능 대기' : '읽지 못함'} · 보관함에 올린 뒤 인그레스가 이름으로 고릅니다</span>;
   if (!q.data) return <span className="muted">읽는 중…</span>;
   const hit = (h: string) => names.some((n) => (n.startsWith('*.') ? h.endsWith(n.slice(1)) && h.split('.').length === n.split('.').length : h === n));
   const uses = new Map<string, string>();
   for (const i of q.data.instances) for (const r of i.routes) if (r.port === 443 && hit(r.host)) uses.set(`${r.host}`, `${r.host} (${i.app})`);
-  if (!uses.size) return <span className="muted">지금 이 이름을 쓰는 :443 규칙이 없습니다 · 규칙이 생기면 외부 접속이 이름으로 고릅니다</span>;
+  if (!uses.size) return <span className="muted">지금 이 이름을 쓰는 :443 규칙이 없습니다 · 규칙이 생기면 인그레스가 이름으로 고릅니다</span>;
   return <span>{[...uses.values()].join(', ')} · 보관함에 올리면 재시작 없이 바꿔 씁니다</span>;
 }

@@ -128,7 +128,7 @@ function aad(username: string, publicKey: string) {
   return new TextEncoder().encode(`sfc-web-key-1\x00${username}\x00${publicKey}`);
 }
 
-/** 새 키 쌍을 만들고 암호화해 저장한다. 등록(서버 credential 추가)은 호출한 쪽이 따로 한다. */
+/** 새 키 쌍을 만들고 암호화해 저장한다. 등록(클러스터 credential 추가)은 호출한 쪽이 따로 한다. */
 export async function createKey(username: string, label: string, passphrase: string, iterations = PBKDF2_ITERATIONS): Promise<StoredKey> {
   if (passphrase.length < 8) throw new Error('암호 문구는 8자 이상이어야 합니다.');
   let publicKey: string;
@@ -153,7 +153,7 @@ export async function createKey(username: string, label: string, passphrase: str
 /**
  * 이미 가진 Ed25519 개인키(PKCS#8 PEM, `sfcli key import`가 받는 것과 같은 형식)를 이 브라우저로 가져온다.
  * 원문은 저장하지 않고 새 키처럼 암호 문구로 암호화해 둔다. 가져온 키는 이미 계정에 등록된 것으로 보고
- * registered로 둔다. 등록되지 않은 키면 로그인 때 서버가 거절한다.
+ * registered로 둔다. 등록되지 않은 키면 로그인 때 클러스터가 거절한다.
  */
 export async function importKey(username: string, label: string, pem: string, passphrase: string, iterations = PBKDF2_ITERATIONS): Promise<StoredKey> {
   if (!username.trim()) throw new Error('사용자 이름을 넣어 주세요.');

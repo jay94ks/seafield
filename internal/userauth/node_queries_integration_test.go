@@ -400,7 +400,7 @@ func verifyRQ15NodeQueries(t *testing.T, ctx context.Context, client Client, pee
 	if _, err := client.NodeShellSessions(ctx, peer, session, "", control.NodeShellSessionsQuery{State: "opened"}); err == nil {
 		t.Fatal("invalid SDK state filter accepted")
 	}
-	if _, err := client.query(ctx, peer, session, Request{Method: "node-shell-sessions", Params: json.RawMessage(`{"State":"opened"}`)}); err == nil {
+	if _, err := rawQuery(ctx, client, peer, session, Request{Method: "node-shell-sessions", Params: json.RawMessage(`{"State":"opened"}`)}); err == nil {
 		t.Fatal("invalid state filter bypassed the actual User handler")
 	}
 }

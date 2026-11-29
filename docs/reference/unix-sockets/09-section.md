@@ -25,7 +25,7 @@
 
 포장 순서는 `B = Marshal(Request 또는 SecretRequest)` → `E = Marshal(Envelope{Body:B,...})` → TLV1=`E`, TLV2=`SHA256(E)`다. Body는 base64 문자열이 아니라 B가 JSON 값 그대로 들어간다(B는 compact JSON이어야 하며, 받는 쪽은 그 바이트를 그대로 꺼내 서명을 확인한다). 응답 TLV2도 **원 E의 digest**이며 Reply의 digest가 아니다.
 
-세션 요청 Signature는 `Session.Key`에 해당하는 Ed25519 개인키로 다음 바이트를 서명한다. `challenge`는 현재 서버가 낸 연결 challenge다.
+세션 요청 Signature는 `Session.Key`에 해당하는 Ed25519 개인키로 다음 바이트를 서명한다. `challenge`는 현재 노드가 낸 연결 challenge다.
 
 ```text
 "sfc-user-request-1\x00" || Session.Cluster[32] ||
@@ -53,5 +53,5 @@ u64LE(len(B)) || B
 | `Container` | [컨테이너 조회 Query](../container-operations.md): app/service/instance·logs/top/stats·출력 옵션 |
 | `LegacySource` | `{Key:string,Revision:uint64,Generation:uint64}`: 정확한 기존 자원 참조 |
 
-method와 전용 객체의 쌍을 검사한다. 예를 들어 `app-operation`에는 AppOperation이 필수이며 다른 method에 이를 넣을 수 없다. 로그인 후 일반 요청에는 Username/Ticket/Proof를 넣지 않는다. operation 요청의 tenant는 바깥 Tenant가 아니라 원 Change.Payload 안에서 결정한다.
+method와 전용 객체의 쌍을 검사한다. typed method는 그 method의 Params 타입 하나만 받는다(모르는 필드 거부). 로그인 후 일반 요청에는 Username/Ticket/Proof를 넣지 않는다. operation 요청의 tenant는 바깥 Tenant가 아니라 원 Change.Payload 안에서 결정한다.
 

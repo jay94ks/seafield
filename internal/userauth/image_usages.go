@@ -4,34 +4,18 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// ImageUsagesQuery pages the tenant's workloads that use the selected
-// images.
-type ImageUsagesQuery struct {
-	Tenant string
-	Query  control.ImageUsageQuery
-	After  string `json:",omitempty"`
-}
-
-func (q ImageUsagesQuery) Valid() bool {
-	if q.After != "" {
-		if _, _, err := control.ImageUsagesCursor(q.After); err != nil {
-			return false
-		}
-	}
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid()
-}
-
 // ImageUsagesMethod needs the tenant's Read or ManageRegistry.
-var ImageUsagesMethod = define(Method[ImageUsagesQuery, control.ImageUsagesPage]{Name: "image-usages"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q ImageUsagesQuery) (control.ImageUsagesPage, string) {
+var _ = define(api.ImageUsagesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.ImageUsagesQuery) (control.ImageUsagesPage, string) {
 	if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
 		return control.ImageUsagesPage{}, "denied"
 	}
@@ -48,7 +32,7 @@ func (c Client) ImageUsages(ctx context.Context, peer sfcp.Peer, session access.
 	if err != nil || cursorErr != nil || tenant == "" {
 		return control.ImageUsagesPage{}, sfcp.ErrAdmission
 	}
-	page, err := call(ctx, c, peer, session, ImageUsagesMethod, ImageUsagesQuery{Tenant: tenant, Query: q, After: after})
+	page, err := call(ctx, c, peer, session, api.ImageUsagesMethod, api.ImageUsagesQuery{Tenant: tenant, Query: q, After: after})
 	if err != nil {
 		return control.ImageUsagesPage{}, err
 	}

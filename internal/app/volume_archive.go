@@ -16,7 +16,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/clusterbackup"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/nodestorage"
@@ -168,15 +167,8 @@ func (r *Runtime) reportArchiveKey(ctx context.Context, view cluster.View, regis
 	}
 	report := control.VolumeArchiveKeyReport{Operation: "archive-key", Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: r.Identity.Public, Epoch: view.State.ModuleEpoch(), RootRevision: view.State.Object(control.VolumesKey).Revision, Key: recipient.Public()}
 	report.Signature = ed25519.Sign(r.Identity.Private, control.VolumeArchiveKeyReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "volume-archive-key-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return reconcile.ErrPending
-	}
-	return nil
+	_, err = r.report(ctx, "volume-archive-key-report", report, reconcile.ErrPending)
+	return err
 }
 
 // authorizeArchive is a fresh quorum read that the archive is still exactly
@@ -605,13 +597,6 @@ func (r *Runtime) reportArchive(ctx context.Context, j control.VolumeArchive, ki
 		report.Closed = &closed
 	}
 	report.Signature = ed25519.Sign(r.Identity.Private, control.VolumeArchiveReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "volume-archive-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return reconcile.ErrPending
-	}
-	return nil
+	_, err = r.report(ctx, "volume-archive-report", report, reconcile.ErrPending)
+	return err
 }

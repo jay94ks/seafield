@@ -37,7 +37,7 @@ const tenantsText = (t: string[]) => (t.length ? t.join(', ') : '시스템 관�
 const errText = (e: unknown) => {
   if (e instanceof ApiError && e.code === 'mcp-connect') {
     const raw = String((e.body as { error?: string }).error ?? e.body.message ?? '');
-    return `✗ ${raw}${/401|403/.test(raw) ? ' · 토큰이 틀렸거나 권한이 없습니다' : ''}. 서버 응답 본문은 저장하지 않습니다.`;
+    return `✗ ${raw}${/401|403/.test(raw) ? ' · 토큰이 틀렸거나 권한이 없습니다' : ''}. 노드 응답 본문은 저장하지 않습니다.`;
   }
   return undefined;
 };
@@ -50,7 +50,7 @@ export function AiMcpPage() {
 function MMcp() {
   const q = usePoll((s) => mcpServers(s), [], 0, kindsLive('mcp-server'));
   const [open, setOpen] = useState<string>();
-  useReadOnlyTop('AI 설정', 'MCP 연동 · 시스템 관리자', '서버 연결·토큰·도구 규칙 바꾸기는 넓은 화면에서');
+  useReadOnlyTop('AI 설정', 'MCP 연동 · 시스템 관리자', '노드 연결·토큰·도구 규칙 바꾸기는 넓은 화면에서');
   const host = (u: string) => {
     try {
       return new URL(u).host;
@@ -177,7 +177,7 @@ function Body({ servers, onChange }: { servers: McpServer[]; onChange: () => voi
       <section className="card">
         <div className="row between wrap">
           <h2>연결한 MCP 서버 ({servers.length})</h2>
-          <span className="muted small">원격 HTTP(Streamable HTTP)만 · 컨테이너 안에서 프로그램을 실행하는 stdio 서버는 받지 않음 · 쓸 작업 공간을 비우면 시스템 관리자만 씀</span>
+          <span className="muted small">원격 HTTP(Streamable HTTP)만 · 컨테이너 안에서 프로그램을 실행하는 stdio 서버는 받지 않음 · 쓸 테넌트를 비우면 시스템 관리자만 씀</span>
         </div>
         {!servers.length ? (
           <div className="note un">아직 연결한 MCP 서버가 없습니다. ‘＋ MCP 서버 연결’로 시작하세요.</div>
@@ -189,7 +189,7 @@ function Body({ servers, onChange }: { servers: McpServer[]; onChange: () => voi
               <span>인증</span>
               <span>도구</span>
               <span>쓸 수 있는 곳</span>
-              <span>작업 공간</span>
+              <span>테넌트</span>
               <span>상태</span>
               <span />
             </div>
@@ -215,7 +215,7 @@ function Body({ servers, onChange }: { servers: McpServer[]; onChange: () => voi
                     { label: busy === x.name ? '시험 중…' : '다시 시험', onSelect: () => retest(x), disabledReason: busy === x.name ? '시험 중입니다' : undefined },
                     x.auth.kind === 'oauth'
                       ? { label: '다시 로그인', onSelect: () => setToken(x) }
-                      : { label: '토큰 바꾸기', onSelect: () => setToken(x), disabledReason: x.auth.kind === 'none' ? '인증 없이 연결한 서버입니다' : undefined },
+                      : { label: '토큰 바꾸기', onSelect: () => setToken(x), disabledReason: x.auth.kind === 'none' ? '인증 없이 연결한 노드입니다' : undefined },
                     { label: x.enabled === false ? '다시 켜기' : '잠시 끄기', onSelect: () => toggle(x), disabledReason: x.enabled === undefined ? '웹 기능 준비 중' : undefined },
                     { sep: true, label: '' },
                     { label: '연결 끊기…', danger: true, onSelect: () => setDel(x) },
@@ -232,7 +232,7 @@ function Body({ servers, onChange }: { servers: McpServer[]; onChange: () => voi
             return (
               <div key={x.name} className="note er row between" style={{ gap: 10 }}>
                 <span>
-                  ⚠ <b>{x.name} 연결 실패</b> · {ago(x.checkedAt)}부터 {x.error ?? '응답 없음'}. 코디네이터는 이 서버 도구를 "지금 못 씀"으로 받습니다. {diag ? '장애 진단도 이 서버 도구를 쓰지 못합니다.' : '장애 진단은 이 서버를 쓰지 않으므로 영향 없음.'}
+                  ⚠ <b>{x.name} 연결 실패</b> · {ago(x.checkedAt)}부터 {x.error ?? '응답 없음'}. 코디네이터는 이 노드 도구를 "지금 못 씀"으로 받습니다. {diag ? '장애 진단도 이 노드 도구를 쓰지 못합니다.' : '장애 진단은 이 노드를 쓰지 않으므로 영향 없음.'}
                 </span>
                 <button type="button" className="btn sm" disabled={busy === x.name} onClick={() => retest(x)}>
                   다시 시험
@@ -267,7 +267,7 @@ function Body({ servers, onChange }: { servers: McpServer[]; onChange: () => voi
             </div>
             <div className="rulebox">
               <b>캐시</b>
-              <span>· 연결한 서버 도구는 지연 불러오기(검색으로 찾을 때)라 앞부분이 바뀌지 않습니다. 서버를 추가·삭제하면 다음 대화부터 새 카탈로그 버전을 씁니다.</span>
+              <span>· 연결한 노드 도구는 지연 불러오기(검색으로 찾을 때)라 앞부분이 바뀌지 않습니다. 노드를 추가·삭제하면 다음 대화부터 새 카탈로그 버전을 씁니다.</span>
             </div>
           </section>
         </div>
@@ -301,7 +301,7 @@ function Tools({ s, onChange, onPick, picked, onRetest, onToken, busy }: { s: Mc
           <button type="button" className="btn sm" disabled={busy} onClick={onRetest}>
             도구 목록 다시 읽기
           </button>
-          <button type="button" className="btn sm" disabled={s.auth.kind === 'none'} title={s.auth.kind === 'none' ? '인증 없이 연결한 서버입니다' : undefined} onClick={onToken}>
+          <button type="button" className="btn sm" disabled={s.auth.kind === 'none'} title={s.auth.kind === 'none' ? '인증 없이 연결한 노드입니다' : undefined} onClick={onToken}>
             {s.auth.kind === 'oauth' ? '다시 로그인' : '토큰 바꾸기'}
           </button>
         </span>
@@ -310,7 +310,7 @@ function Tools({ s, onChange, onPick, picked, onRetest, onToken, busy }: { s: Mc
         <div className="gr th mtools">
           <span>도구 ({s.name})</span>
           <span>종류</span>
-          <span>설명 (서버가 준 것)</span>
+          <span>설명 (클러스터가 준 것)</span>
           <span>코디네이터</span>
           <span>장애 진단</span>
           <span>자동 대응에서</span>
@@ -381,19 +381,19 @@ function Tools({ s, onChange, onPick, picked, onRetest, onToken, busy }: { s: Mc
           <button type="button" className="textbtn" onClick={() => setAll((v) => !v)}>
             {all ? '줄이기' : `나머지 ${s.tools.length - 6}개`}
           </button>{' '}
-          · 도구 종류는 서버의 읽기 표시(readOnlyHint)를 기본으로 하되 관리자가 '바꾸기'로 올릴 수 있습니다(내릴 수는 없음). 도구 목록이 바뀌면 새 도구는 꺼진 채로 들어오고 관리자에게 알립니다.
+          · 도구 종류는 노드의 읽기 표시(readOnlyHint)를 기본으로 하되 관리자가 '바꾸기'로 올릴 수 있습니다(내릴 수는 없음). 도구 목록이 바뀌면 새 도구는 꺼진 채로 들어오고 관리자에게 알립니다.
         </span>
       )}
       <div className="kv2" style={{ gridTemplateColumns: '120px minmax(0,1fr)', fontSize: 12 }}>
         <span className="muted">보내는 데이터</span>
-        <span>도구 입력에 작업 공간 데이터가 들어가면 '외부 AI로 보내지 않음' 작업 공간은 막습니다. 가림 규칙(«가림: KEY»)을 입력에도 적용합니다.</span>
+        <span>도구 입력에 테넌트 데이터가 들어가면 '외부 AI로 보내지 않음' 테넌트는 막습니다. 가림 규칙(«가림: KEY»)을 입력에도 적용합니다.</span>
         <span className="muted">결과 크기</span>
         <span>호출당 20,000자까지 · 넘으면 잘라서 표시</span>
         <span className="muted">호출 한도</span>
         <span>대화당 20회 · 사건당 10회 · 시간 초과 15초</span>
         <span className="muted">쓰는 사용자</span>
         <span>
-          코디네이터: 로그인 사용자 (이 서버 쓸 권한: {[s.users.systemAdmins && '시스템 관리자', s.users.tenants.length ? `${s.users.tenants.join('·')} 관리자` : ''].filter(Boolean).join(' · ') || '없음'}) · 자동 대응: 자동 대응 계정
+          코디네이터: 로그인 사용자 (이 노드 쓸 권한: {[s.users.systemAdmins && '시스템 관리자', s.users.tenants.length ? `${s.users.tenants.join('·')} 관리자` : ''].filter(Boolean).join(' · ') || '없음'}) · 자동 대응: 자동 대응 계정
         </span>
       </div>
     </section>
@@ -422,7 +422,7 @@ function KindPop({ t, onPatch }: { t: McpTool; onPatch: (p: ToolPatch) => void }
               <option value="change">바꾸기 (승인 필요)</option>
             </select>
           </Field>
-          <span className="muted small">서버가 읽기로 표시한 도구도 바꾸기로 올릴 수 있습니다. 바꾸기를 읽기로 내릴 수는 없습니다.</span>
+          <span className="muted small">노드가 읽기로 표시한 도구도 바꾸기로 올릴 수 있습니다. 바꾸기를 읽기로 내릴 수는 없습니다.</span>
           <label className="check" style={{ alignItems: 'flex-start' }}>
             <input
               type="checkbox"
@@ -463,7 +463,7 @@ function AutoCard({ s, name, initialUse, onSaved }: { s: McpServer; name?: strin
     return (
       <section className="card">
         <h2>자동 대응에서 쓰는 방법</h2>
-        <span className="muted small">이 서버에는 고를 도구가 없습니다.</span>
+        <span className="muted small">이 노드에는 고를 도구가 없습니다.</span>
       </section>
     );
   const isAuto = use === 'propose-auto';
@@ -564,7 +564,7 @@ function AutoCard({ s, name, initialUse, onSaved }: { s: McpServer; name?: strin
             )}
             <span className="muted">쓸 범위</span>
             <span className="row" style={{ gap: 6 }}>
-              <input aria-label="쓸 작업 공간" value={tenants} placeholder="전체 · 쉼표로 작업 공간" onChange={(e) => setTenants(e.target.value)} style={{ height: 28, fontSize: 12, width: 200 }} />
+              <input aria-label="쓸 테넌트" value={tenants} placeholder="전체 · 쉼표로 테넌트" onChange={(e) => setTenants(e.target.value)} style={{ height: 28, fontSize: 12, width: 200 }} />
               {auto.signals?.length ? <span className="muted">신호: {auto.signals.join(', ')}</span> : null}
             </span>
             {isAuto && (
@@ -616,7 +616,7 @@ function InputsDialog({ t, value, onClose, onSave }: { t: McpTool; value: Record
         </>
       }
     >
-      {!t.args && <div className="note un small">웹 기능 준비 중 · 서버 도구 설명의 인자 목록을 아직 받지 못해 지금 정한 인자만 보입니다.</div>}
+      {!t.args && <div className="note un small">웹 기능 준비 중 · 노드 도구 설명의 인자 목록을 아직 받지 못해 지금 정한 인자만 보입니다.</div>}
       <div className="gtbl">
         <div className="gr th" style={{ gridTemplateColumns: '0.9fr 0.9fr 1.6fr' }}>
           <span>인자</span>
@@ -650,7 +650,7 @@ function InputsDialog({ t, value, onClose, onSave }: { t: McpTool; value: Record
           </div>
         ))}
       </div>
-      <div className="muted small">‘사건에서 채움’은 사건 ID · 작업 공간 · 앱 · 서버 · 대상 · 신호 · 제목 중에서 고릅니다. 정하지 않은 인자는 모델이 채울 수 없습니다. 서버 도구 설명(inputSchema)에 없는 인자는 고를 수 없습니다.</div>
+      <div className="muted small">‘사건에서 채움’은 사건 ID · 테넌트 · 앱 · 노드 · 대상 · 신호 · 제목 중에서 고릅니다. 정하지 않은 인자는 모델이 채울 수 없습니다. 노드 도구 설명(inputSchema)에 없는 인자는 고를 수 없습니다.</div>
     </Dialog>
   );
 }
@@ -838,7 +838,7 @@ function AddDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
       >
         {steps}
         <div className="note ok small">
-          연결됨{srv.info ? ` · 서버 ${srv.info.serverName}${srv.info.version ? ` ${srv.info.version}` : ''}` : ''} · 도구 {srv.tools.length}개 (읽기 {r} · 바꾸기 {srv.tools.length - r})
+          연결됨{srv.info ? ` · 노드 ${srv.info.serverName}${srv.info.version ? ` ${srv.info.version}` : ''}` : ''} · 도구 {srv.tools.length}개 (읽기 {r} · 바꾸기 {srv.tools.length - r})
         </div>
         <div className="gtbl">
           <div className="gr th" style={{ gridTemplateColumns: '1.4fr 0.6fr 0.8fr 0.8fr' }}>
@@ -861,14 +861,14 @@ function AddDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
             </div>
           ))}
         </div>
-        <Field label="작업 공간" hint="비우면 시스템 관리자만 · 쉼표로 나눕니다">
+        <Field label="테넌트" hint="비우면 시스템 관리자만 · 쉼표로 나눕니다">
           <input value={tenants} placeholder="시스템 관리자만" onChange={(e) => setTenants(e.target.value)} />
         </Field>
         <label className="check">
           <input type="checkbox" checked disabled />
           새로 생긴 도구는 꺼진 채로 받기
         </label>
-        <div className="muted small">연결 시험이 성공하면 서버는 이미 저장되고 도구는 모두 꺼진 채입니다. ‘나중에’를 누르면 창을 닫고 쓸 곳은 도구 표에서 정합니다.</div>
+        <div className="muted small">연결 시험이 성공하면 노드는 이미 저장되고 도구는 모두 꺼진 채입니다. ‘나중에’를 누르면 창을 닫고 쓸 곳은 도구 표에서 정합니다.</div>
         {error !== undefined && <ErrorBand error={error} what="저장하지 못했습니다" />}
       </Dialog>
     );
@@ -912,13 +912,13 @@ function AddDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
         <div className="note un small">OAuth 로그인: 웹 기능 준비 중 · 지금은 토큰(Authorization: Bearer)으로 연결해 주세요.</div>
       ) : kind === 'oauth' && login ? (
         <div className="note info small row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <span>그 서버의 로그인 창에서 허용하면 이 창이 알아서 다음 단계로 넘어갑니다. 로그인 대기 중…</span>
+          <span>그 노드의 로그인 창에서 허용하면 이 창이 알아서 다음 단계로 넘어갑니다. 로그인 대기 중…</span>
           <a className="btn sm" href={login.loginUrl} target="_blank" rel="noopener noreferrer">
             로그인 창 열기 ↗
           </a>
         </div>
       ) : (
-        <div className="note info small">OAuth 서버는 “로그인해서 연결”로 그 서버의 로그인 창을 띄우고, 받은 토큰을 sfc-web이 봉인 파일에 둡니다. 토큰 값은 브라우저에 오지 않습니다.</div>
+        <div className="note info small">OAuth 서버는 “로그인해서 연결”로 그 노드의 로그인 창을 띄우고, 받은 토큰을 sfc-web이 봉인 파일에 둡니다. 토큰 값은 브라우저에 오지 않습니다.</div>
       )}
       {fail ? <div className="note er small">{fail}</div> : error !== undefined && <ErrorBand error={error} what="연결하지 못했습니다" />}
     </Dialog>
@@ -998,7 +998,7 @@ function ReloginDialog({ s, onClose, onSaved }: { s: McpServer; onClose: () => v
       }
     >
       <div className="muted small">지금 토큰: {authText(s)}. 다시 로그인하는 동안에도 기존 토큰을 씁니다. 받은 새 토큰은 sfc-web 봉인 파일에 두고 브라우저에는 오지 않습니다.</div>
-      {login && <div className="note info small">그 서버의 로그인 창에서 허용하면 이 창이 알아서 닫힙니다. 로그인 대기 중…</div>}
+      {login && <div className="note info small">그 노드의 로그인 창에서 허용하면 이 창이 알아서 닫힙니다. 로그인 대기 중…</div>}
       {error !== undefined && <ErrorBand error={error} what="다시 로그인하지 못했습니다" />}
     </Dialog>
   );
@@ -1084,7 +1084,7 @@ function DeleteDialog({ s, onClose, onDone }: { s: McpServer; onClose: () => voi
     >
       <div>
         토큰을 봉인 파일에서 지웁니다.{' '}
-        {used === undefined ? '이 서버를 쓰는 행동 지침이 있으면 그 지침에서도 빠집니다.' : used.length ? `행동 지침 ${used.length}개(${used.map(usedText).join(', ')})가 ${s.name}을(를) 쓰고 있어 그 지침에서도 빠집니다.` : '이 서버를 쓰는 행동 지침은 없습니다.'}
+        {used === undefined ? '이 노드를 쓰는 행동 지침이 있으면 그 지침에서도 빠집니다.' : used.length ? `행동 지침 ${used.length}개(${used.map(usedText).join(', ')})가 ${s.name}을(를) 쓰고 있어 그 지침에서도 빠집니다.` : '이 노드를 쓰는 행동 지침은 없습니다.'}
       </div>
       <div className="small muted">보관 기간 동안 작업 기록 › 지운 것에서 되살릴 수 있습니다(지침 연결 포함). 토큰·OAuth 로그인은 다시 넣어야 합니다.</div>
       {error !== undefined && <ErrorBand error={error} what="연결을 끊지 못했습니다" />}

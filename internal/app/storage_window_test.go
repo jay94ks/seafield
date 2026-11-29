@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"path/filepath"
 	"reflect"
@@ -83,7 +84,7 @@ func TestRealManagedLedgerWindowPreservesResourcesPendingAndSameDB(t *testing.T)
 	}
 	admin, alice := clientFor(), clientFor()
 	enrolled, err := admin.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-window", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	adminSession, err := admin.Login(ctx, peer, "admin", adminKey.Private)
@@ -199,7 +200,7 @@ func TestRealManagedLedgerWindowPreservesResourcesPendingAndSameDB(t *testing.T)
 	index := view.State.Index()
 	for _, op := range []control.UserOperation{original, unsent, pendingLogout} {
 		for _, mode := range []string{"result", "resume", "submit"} {
-			var reply userauth.Reply
+			var reply api.OperationReply
 			var err error
 			switch mode {
 			case "result":

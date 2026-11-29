@@ -18,11 +18,11 @@ import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { matchRule } from '../lib/trust';
 
-const NEED = '이 작업 공간의 관리 권한이 필요합니다';
+const NEED = '이 테넌트의 관리 권한이 필요합니다';
 type Rule = { registry: string; repository: string };
 const key = (r: Rule) => `${r.registry}/${r.repository}`;
 
-export const ORIGIN: Record<string, string> = { default: '기본값 (새 작업 공간)', builtin: '내장 저장소', direct: '직접 추가', external: '외부 저장소 등록과 함께 추가' };
+export const ORIGIN: Record<string, string> = { default: '기본값 (새 테넌트)', builtin: '내장 저장소', direct: '직접 추가', external: '외부 저장소 등록과 함께 추가' };
 export const PULL: Record<string, string> = { 'registry-credential': '내장', anonymous: '익명 받기' };
 
 const useLabel = (u: TrustUse) => (u.app ? `${u.app}${u.service ? `/${u.service}` : ''}` : `단독 ${u.standalone}`);
@@ -36,7 +36,7 @@ export function TrustTab() {
   return (
     <>
       <HelpBox terms="신뢰 출처 (image trust) · 경로 (repository, ** = 그 저장소 전부)">
-        <b>이 화면은</b> 이 작업 공간의 앱과 빌드가 쓸 수 있는 이미지 출처를 정합니다. 여기 없는 저장소·경로의 이미지는 배포와 빌드(FROM)에서 모두 거부됩니다. 새 작업 공간은 Docker Hub만 들어 있습니다.
+        <b>이 화면은</b> 이 테넌트의 앱과 빌드가 쓸 수 있는 이미지 출처를 정합니다. 여기 없는 저장소·경로의 이미지는 배포와 빌드(FROM)에서 모두 거부됩니다. 새 테넌트는 Docker Hub만 들어 있습니다.
       </HelpBox>
       <Load q={q} what="신뢰 출처를 읽지 못했습니다">
         {(v) => (
@@ -97,7 +97,7 @@ export function TrustTab() {
                     {!v.rules.length && (
                       <tr>
                         <td colSpan={5} className="muted">
-                          신뢰 출처가 없습니다. 이 작업 공간은 어떤 이미지도 받을 수 없습니다.
+                          신뢰 출처가 없습니다. 이 테넌트는 어떤 이미지도 받을 수 없습니다.
                         </td>
                       </tr>
                     )}

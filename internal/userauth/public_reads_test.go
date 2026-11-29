@@ -3,11 +3,9 @@
 package userauth
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strings"
 	"testing"
 )
@@ -23,33 +21,33 @@ func TestPublicReadParamsAreExactPerMethod(t *testing.T) {
 	}
 	for method, query := range methods {
 		t.Run(method, func(t *testing.T) {
-			p := PublicReadParams{Tenant: "tenant", Query: query}
+			p := api.PublicReadParams{Tenant: "tenant", Query: query}
 			raw, _ := json.Marshal(p)
-			if _, ok := methodRules[method].decode(raw); !ok || !p.valid(method) {
+			if _, ok := methodRules[method].decode(raw); !ok || !p.ValidFor(method) {
 				t.Fatal("valid finite query rejected")
 			}
 			if _, ok := methodRules[method].decode(json.RawMessage(`{"Tenant":"tenant","Query":{"Name":"","App":"","Node":""},"Secret":"x"}`)); ok {
 				t.Fatal("unknown field decoded")
 			}
-			for _, mutate := range []func(*PublicReadParams){
-				func(p *PublicReadParams) { p.Query.Node = "Bad Node" },
-				func(p *PublicReadParams) { p.Tenant = "Bad Tenant" },
-				func(p *PublicReadParams) { p.After = strings.Repeat("a", 513) },
+			for _, mutate := range []func(*api.PublicReadParams){
+				func(p *api.PublicReadParams) { p.Query.Node = "Bad Node" },
+				func(p *api.PublicReadParams) { p.Tenant = "Bad Tenant" },
+				func(p *api.PublicReadParams) { p.After = strings.Repeat("a", 513) },
 			} {
 				bad := p
 				mutate(&bad)
-				if bad.valid(method) {
+				if bad.ValidFor(method) {
 					t.Fatal("foreign selector crossed read boundary", bad)
 				}
 			}
 			if method == "network-closure" {
-				if paged := (PublicReadParams{Tenant: "tenant", Query: query, After: "x"}); paged.valid(method) {
+				if paged := (api.PublicReadParams{Tenant: "tenant", Query: query, After: "x"}); paged.ValidFor(method) {
 					t.Fatal("network-closure took a cursor")
 				}
 			}
 		})
 	}
-	if (PublicReadParams{Tenant: "tenant"}).valid("whoami") {
+	if (api.PublicReadParams{Tenant: "tenant"}).ValidFor("whoami") {
 		t.Fatal("public read params accepted for another method")
 	}
 }
@@ -129,20 +127,5 @@ func TestFileGrantReplyUsesOriginalFolderGrantScope(t *testing.T) {
 	grant.App = ""
 	if err := verifyPublicReadPage([32]byte{1}, "volume-file-grants", "tenant", control.PublicReadQuery{}, makeReply(grant)); err != nil {
 		t.Fatal("tenant-managed Volume read selector rejected", err)
-	}
-}
-
-func TestRQ10SDKQueryMethodsKeepEarlierTypedConsumers(t *testing.T) {
-	_, client, session, _ := journalFixture(t)
-	requests := []Request{
-		{Method: "standalone-list", Tenant: "tenant", Standalone: &control.StandaloneQuery{}},
-		{Method: "standalone-get", Tenant: "tenant", Standalone: &control.StandaloneQuery{Name: "debug"}},
-	}
-	for _, r := range requests {
-		// Missing transport is intentional: supported SDK methods must reach the
-		// normal transport admission boundary rather than the unsupported branch.
-		if _, err := client.query(context.Background(), client.Peers[0], session, r); !errors.Is(err, sfcp.ErrAdmission) {
-			t.Fatal("typed query lost during integration", r.Method, err)
-		}
 	}
 }

@@ -27,7 +27,7 @@ type AIConversation struct {
 	User      string    `json:"user"`
 	Title     string    `json:"title"`
 	Model     string    `json:"model,omitempty"`  // display name of the answering model
-	Tenant    string    `json:"tenant,omitempty"` // workspace of the screen it started on
+	Tenant    string    `json:"tenant,omitempty"` // tenant of the screen it started on
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	// Fallback keeps the conversation on the fallback model once it

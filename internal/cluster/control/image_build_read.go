@@ -165,7 +165,14 @@ func (p Policy) ImageBuildPage(s state.State, session access.Session, at int64, 
 	case "jobs":
 		for _, r := range b.Jobs {
 			if r.Run.Spec.Tenant == tenant && (q.ID == "" || r.Run.Spec.Context.ID == q.ID) && (q.Job == "" || r.Run.Spec.ID == q.Job) {
-				rows = append(rows, row{r.Run.Spec.ID, imageBuildJobView(r)})
+				v := imageBuildJobView(r)
+				if r.Run.Phase == "queued" && !r.Deleted {
+					// Why the build server would not start it now; read only.
+					if work, err := p.ImageBuildJobWork(s, r.Run.Spec.Scope.Root.Key, ImageBuildJobWorkQuery{Tenant: tenant, ID: r.Run.Spec.ID, At: at}); err == nil {
+						v.Waiting = work.Blocked
+					}
+				}
+				rows = append(rows, row{r.Run.Spec.ID, v})
 			}
 		}
 	case "policy":

@@ -20,7 +20,7 @@ func TestRegistrySpecificationSeparatesListenAuthorityCertificateAndVolumeOwner(
 		"fake-app":                func(s *Specification) { s.Volume.App = "pretend" },
 		"foreign-registry":        func(s *Specification) { s.Volume.Registry = "other" },
 		"credential-in-authority": func(s *Specification) { s.Authority = "user@registry.example.test:5443" },
-		"wrong-port":              func(s *Specification) { s.Authority = "registry.example.test:5444" },
+		"port-zero":               func(s *Specification) { s.Authority = "registry.example.test:0" },
 		"authority-path":          func(s *Specification) { s.Authority = "registry.example.test:5443/tenant" },
 		"schema":                  func(s *Specification) { s.Schema = 2 },
 		"unbounded-requests":      func(s *Specification) { s.MaxRequests = 0 },
@@ -38,6 +38,11 @@ func TestRegistrySpecificationSeparatesListenAuthorityCertificateAndVolumeOwner(
 	fixed.Volume.Registry = ""
 	if err := fixed.Validate(cluster); err != nil {
 		t.Fatal("pre-registered fixed reference shape", err)
+	}
+	mapped := s
+	mapped.Authority = "registry.example.test" // ingress gateway's 443, owner listens on 5443
+	if err := mapped.Validate(cluster); err != nil {
+		t.Fatal("authority port different from the listen port", err)
 	}
 	changed := s
 	changed.Authority = "other.example.test:5443"

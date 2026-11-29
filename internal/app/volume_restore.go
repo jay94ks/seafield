@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -39,12 +38,12 @@ func (r *Runtime) restoreBinding(key string, resource reconcile.Resource) (contr
 	return b, nil
 }
 func (r *Runtime) validateRestoreJournal() error {
-	keys := r.volumeRestores.Keys()
+	keys := r.volume.restores.Keys()
 	if len(keys) > 256 {
 		return errBackupArtifact
 	}
 	for _, key := range keys {
-		row, err := r.volumeRestores.Read(key)
+		row, err := r.volume.restores.Read(key)
 		if err != nil {
 			return err
 		}
@@ -128,7 +127,7 @@ func (r *Runtime) verifyOriginalRestore(ctx context.Context, b control.VolumeRes
 	if err = r.nativeVolumes.VerifyRestoreCold(ctx, ready, b.Consumer, r.restoreAuthority(b), b.Receipt, restoreOptions(b)); err != nil {
 		return err
 	}
-	return r.backupArtifacts.returnRestoreArtifact(b)
+	return r.volume.backups.returnRestoreArtifact(b)
 }
 
 type volumeRestoreDriver struct{ r *Runtime }
@@ -150,7 +149,7 @@ func (d volumeRestoreDriver) Execute(ctx context.Context, key string, op reconci
 	if err = d.r.restorePermit(ctx, b, false); err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	err = d.r.backupArtifacts.withRestoreFile(ctx, b, func(file *os.File) error {
+	err = d.r.volume.backups.withRestoreFile(ctx, b, func(file *os.File) error {
 		if _, e := d.r.nativeVolumes.Desired(b.Target, 1, 1, 1); e != nil {
 			return e
 		}
@@ -244,7 +243,7 @@ func (r *Runtime) cancelOriginalRestore(ctx context.Context, b control.VolumeRes
 			}
 		}
 	}
-	if err = r.backupArtifacts.returnRestoreArtifact(b); err != nil {
+	if err = r.volume.backups.returnRestoreArtifact(b); err != nil {
 		return err
 	}
 	return r.restorePermit(ctx, b, true)
@@ -275,10 +274,10 @@ func (r *Runtime) stepVolumeRestore(ctx context.Context, job control.VolumeResto
 	raw, _ := json.Marshal(b)
 	d := reconcile.Desired{Revision: job.Revision, Resource: reconcile.Resource{Generation: 1, Spec: string(raw), Present: true}}
 	if cleanup {
-		if _, err := r.volumeRestores.Read(key); errors.Is(err, storage.ErrMissing) {
+		if _, err := r.volume.restores.Read(key); errors.Is(err, storage.ErrMissing) {
 			original := d
 			original.Revision = 1
-			if err = r.volumeRestores.Desired(key, original, 1); err != nil {
+			if err = r.volume.restores.Desired(key, original, 1); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -287,18 +286,18 @@ func (r *Runtime) stepVolumeRestore(ctx context.Context, job control.VolumeResto
 		d.Resource = reconcile.Resource{}
 		d.Retiring = 1
 	}
-	if err := r.volumeRestores.Desired(key, d, 1); err != nil {
+	if err := r.volume.restores.Desired(key, d, 1); err != nil {
 		return err
 	}
-	before, err := r.volumeRestores.Read(key)
+	before, err := r.volume.restores.Read(key)
 	if err != nil {
 		return err
 	}
 	alreadyApplied := before.State.Pending == nil && before.State.Applied.Present && before.State.Applied == d.Resource
-	if err := r.volumeRestores.Step(ctx, key, volumeRestoreDriver{r}); err != nil {
+	if err := r.volume.restores.Step(ctx, key, volumeRestoreDriver{r}); err != nil {
 		return err
 	}
-	row, err := r.volumeRestores.Read(key)
+	row, err := r.volume.restores.Read(key)
 	if err != nil || row.State.Pending != nil {
 		return errors.Join(reconcile.ErrPending, err)
 	}
@@ -344,13 +343,6 @@ func (r *Runtime) publishVolumeRestore(ctx context.Context, job control.VolumeRe
 		report.FilesSynced, report.CopyVerified = true, true
 	}
 	report.Signature = ed25519.Sign(r.Identity.Private, control.VolumeRestoreReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "volume-restore-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return errBackupArtifact
-	}
-	return nil
+	_, err = r.report(ctx, "volume-restore-report", report, errBackupArtifact)
+	return err
 }

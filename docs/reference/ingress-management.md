@@ -31,7 +31,7 @@ Runtime.Metrics는 메모리에 최근60초를 유지한다. instance/route/back
 
 ## Raft 차단
 
-CLI는 `sfcli ingress block ID --scope ...`, `extend ID --for`, `unblock ID`다([사용법](../cli/ingress.md#차단)). 서버 메시지의 Block 예시:
+CLI는 `sfcli ingress block ID --scope ...`, `extend ID --for`, `unblock ID`다([사용법](../cli/ingress.md#차단)). 노드 메시지의 Block 예시:
 
 
 ```json
@@ -52,17 +52,17 @@ blocks 조회는 원 Revision/Removed/Active/TargetMissing을 보여 준다. `--
 
 원 `ingress-unblock` 작업이 확정된 뒤 `ingresses` 한 페이지(또는 `ingress list/inspect`)의 **`BlockRevision`**을 목표로 읽는다. 이는 현재 차단 정책 book의 단조 revision이며 owner의 `Runtime.BlockRevision`과 같은 단위다. `RootRevision`은 저장된 관리 root의 CAS revision, `Blocks[].Revision`은 블록 하나의 CAS이므로 이 비교에 사용하지 않는다. 앱 관측·Task 변경·tenant 생성처럼 이 정책 book을 변경하지 않는 명령은 `BlockRevision`을 바꾸지 않는다.
 
-| 서버별 관측 | 판정 |
+| 노드별 관측 | 판정 |
 |---|---|
 | 현재 owner의 유효한 Runtime이 있고 `Runtime.BlockRevision >= BlockRevision` | 해당 페이지 목표까지 적용됨. 확정된 해제도 포함 |
 | 유효한 Runtime이 있고 `Runtime.BlockRevision < BlockRevision` | 적용 대기 |
 | Runtime 부재·노드 미응답·관측 오류/세대 불일치 | 관측 불가. 적용 여부를 단정하지 않음 |
 
-목표 ID 부재만으로 적용됨을 판정하지 않는다. 여러 서버는 각 매핑 owner의 현재 관측으로 따로 비교한다. 후속 차단 정책이 추가되면 새 페이지는 그 정책까지 포함한 새 목표를 반환한다. 관측의 선후와 원 해제 작업의 확정은 별개이며 이 조회는 재제출하지 않는다.
+목표 ID 부재만으로 적용됨을 판정하지 않는다. 여러 노드는 각 매핑 owner의 현재 관측으로 따로 비교한다. 후속 차단 정책이 추가되면 새 페이지는 그 정책까지 포함한 새 목표를 반환한다. 관측의 선후와 원 해제 작업의 확정은 별개이며 이 조회는 재제출하지 않는다.
 
 ## Tenant host 권한
 
-작업 공간이 쓸 수 있는 route host는 도메인 주인과 시스템 관리자의 승인으로 정해진다(작업 공간 단위 도메인, [sfcli domain](../cli/domain.md)). ingress 런타임은 작업 공간마다 그 작업 공간 도메인(이름과 그 아래 모든 이름)과 승인된 host 목록을 받고, 목록 밖 host의 route(승인 대기, 도메인을 잃은 route)는 열지 않는다. 같은 앱의 다른 route는 그대로 열린다. external·local 게이트웨이를 따로 허가하지 않는다. `*` route는 시스템 관리자만 쓴다. 예전 `sfcli ingress hosts`와 `set-ingress-host-policy`는 없어졌다.
+테넌트가 쓸 수 있는 route host는 도메인 주인과 시스템 관리자의 승인으로 정해진다(테넌트 단위 도메인, [sfcli domain](../cli/domain.md)). ingress 런타임은 테넌트마다 그 테넌트 도메인(이름과 그 아래 모든 이름)과 승인된 host 목록을 받고, 목록 밖 host의 route(승인 대기, 도메인을 잃은 route)는 열지 않는다. 같은 앱의 다른 route는 그대로 열린다. external·local 게이트웨이를 따로 허가하지 않는다. `*` route는 시스템 관리자만 쓴다. 예전 `sfcli ingress hosts`와 `set-ingress-host-policy`는 없어졌다.
 
 배포 때 판정과 이미 수락된 앱의 관계: 도메인을 빼거나 승인을 거두어도 이미 수락된 앱·원 native 참조는 지우지 않는다. 다음 배포가 다시 판정하고, 실제 gateway는 현재 목록으로 그 route를 닫는다. 인증서의 보호 입력과 연결 규칙은 [인증서 보관함](certificate-store.md)을 따른다.
 

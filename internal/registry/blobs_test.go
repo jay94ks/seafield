@@ -35,7 +35,7 @@ func newBlobFixture(t *testing.T, limits BlobLimits) *blobFixture {
 	t.Helper()
 	m, db, dbPath := metadataFixture(t, metadataScope("alpha"), MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20})
 	path := filepath.Join(t.TempDir(), "objects")
-	b, err := openBlobs(context.Background(), path, m, limits)
+	b, err := openBlobs(context.Background(), path, m, limits, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func (f *blobFixture) reopen(t *testing.T) {
 	if err := f.b.Close(); err != nil {
 		t.Fatal(err)
 	}
-	b, err := openBlobs(context.Background(), f.path, f.m, f.limits)
+	b, err := openBlobs(context.Background(), f.path, f.m, f.limits, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestRegistryBlobReaderMustCloseBeforeRootWriterCanReturn(t *testing.T) {
 	if _, err = f.b.Begin(ctx, "app"); err == nil {
 		t.Fatal("new upload admitted while draining")
 	}
-	if _, err = openBlobs(ctx, f.path, f.m, f.limits); err == nil {
+	if _, err = openBlobs(ctx, f.path, f.m, f.limits, nil); err == nil {
 		t.Fatal("second owner acquired open reader root")
 	}
 	if err = r.Close(); err != nil {

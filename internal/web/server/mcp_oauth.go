@@ -406,7 +406,7 @@ func (s *Server) mcpOAuthFinish(ctx context.Context, l *mcpOAuthLogin, sec mcpOA
 		var added, removed []string
 		_, err := s.opt.Store.UpdateMCPServer(l.name, 0, func(m *store.MCPServer) error {
 			if m.Auth != "oauth" || m.URL != l.url {
-				return errors.New("the server changed during the login")
+				return errors.New("the node changed during the login")
 			}
 			var changed bool
 			m.Tools, added, removed, changed = mergeTools(m.Tools, listed, false)
@@ -536,7 +536,7 @@ func (s *Server) handleMCPOAuthLogin(w http.ResponseWriter, r *http.Request, ws 
 		return
 	}
 	if m.Auth != "oauth" {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "this server does not use OAuth")
+		writeError(w, http.StatusUnprocessableEntity, "invalid", "this node does not use OAuth")
 		return
 	}
 	l, err := s.mcpOAuthStart(r.Context(), r, ws, m.Name, m.URL, m.Users, true)

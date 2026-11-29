@@ -14,7 +14,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -92,7 +91,7 @@ func (r *Runtime) volumeBackupLoop() {
 			err = r.reconcileVolumeWork(r.ctx, view)
 		}
 		r.mu.Lock()
-		r.volumeBackupError = err
+		r.volume.backupError = err
 		r.mu.Unlock()
 		// A pass can publish its own facts while the old subscription closes.
 		// Reuse the existing post-pass coalescing rule; neither that notice nor
@@ -119,7 +118,7 @@ func (r *Runtime) reconcileVolumeBackups(ctx context.Context, registry control.V
 		if job.Binding.Source.Owner.Key != r.Identity.Public || job.Phase != "Reserved" && job.Phase != "Cancelling" && job.Phase != "Deleting" {
 			continue
 		}
-		completion, err := r.backupArtifacts.Step(ctx, job)
+		completion, err := r.volume.backups.Step(ctx, job)
 		if err == nil {
 			err = r.publishVolumeBackup(ctx, job, completion)
 		}
@@ -167,13 +166,6 @@ func (r *Runtime) publishVolumeBackup(ctx context.Context, job control.VolumeBac
 		}
 	}
 	report.Signature = ed25519.Sign(r.Identity.Private, control.VolumeBackupReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "volume-backup-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return errBackupArtifact
-	}
-	return nil
+	_, err = r.report(ctx, "volume-backup-report", report, errBackupArtifact)
+	return err
 }

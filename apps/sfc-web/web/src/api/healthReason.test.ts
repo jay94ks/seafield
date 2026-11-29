@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { healthReasonText, toApp } from './endpoints';
 
 describe('앱 상태 사유 한 줄', () => {
-  it('코드별 쉬운 말과 서버', () => {
+  it('코드별 쉬운 말과 노드', () => {
     expect(healthReasonText({ code: 'TASK_EXITED', name: 'worker', node: 'node-b', exit: 1 })).toBe('worker 종료 코드 1 · node-b');
     expect(healthReasonText({ code: 'TASK_FAILED', name: 'api', failure: 'IMAGE_NOT_FOUND' })).toBe('api 시작 실패 · 이미지 없음');
     expect(healthReasonText({ code: 'APP_CHECK_FAILED' })).toBe('앱 상태 검사 실패');

@@ -600,7 +600,19 @@ func (p Policy) builtinHolders(s state.State, o secrets.WriteObservation) bool {
 }
 
 // vaultBook is the VaultKey book (books.go).
-var vaultBook = Book{Key: VaultKey, Reduce: byKind(map[state.CommandKind]reducer{state.ModuleReport: Policy.reduceVaultHolder, state.Module: reduceVaultModule})}
+var vaultBook = Book{
+	Key: VaultKey,
+	Actions: []string{
+		"vault-init", "vault-create", "vault-acl", "vault-reorder", "vault-move", "vault-approval-age",
+		"vault-registry-shared", "vault-set-profile", "vault-prepare-write", "vault-dispatch-write",
+		"vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-rotate-writes",
+		"vault-revoke", "vault-retire", "vault-set-issuer", "vault-commit-approval",
+		"vault-revoke-approval",
+	},
+	Authorize:   Policy.authorizeVault,
+	AdmitReport: Policy.admitVaultReport,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.ModuleReport: Policy.reduceVaultHolder, state.Module: reduceVaultModule}),
+}
 
 // reduceVaultModule sends a node's Module command (an approval) and a user's
 // (a vault change) to their reducers.
@@ -609,4 +621,14 @@ func reduceVaultModule(p Policy, s state.State, cmd state.Command) (map[string][
 		return p.reduceVaultApproval(s, cmd)
 	}
 	return p.reduceVault(s, cmd)
+}
+
+// admitVaultReport admits a node report on VaultKey before it is proposed.
+func (p Policy) admitVaultReport(s state.State, cmd state.Command) error {
+	if cmd.Kind == state.ModuleReport {
+		_, err := p.vaultHolderReport(s, cmd)
+		return err
+	}
+	_, err := p.vaultApprovalReport(s, cmd)
+	return err
 }

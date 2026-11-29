@@ -9,8 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
-	"log"
 	"math"
 	"math/rand"
 	"slices"
@@ -60,7 +60,7 @@ func (r *Runtime) storeNodeObservation(caller sfcp.Identity, raw []byte) error {
 	key, keyErr := identity.ParseKey(entry.CurrentPeer().Key)
 	now := uint64(time.Now().UnixMilli())
 	if !ok || keyErr != nil || key != report.Key || !d.MemberKey(report.Key) || report.Index > v.State.Index() || !observability.Fresh(report.At, now) {
-		log.Printf("node observation dropped: node=%s source=%s reason=admission member=%t index=%d local-index=%d at=%d now=%d", report.Node, report.Source(), ok && keyErr == nil && key == report.Key && d.MemberKey(report.Key), report.Index, v.State.Index(), report.At, now)
+		logsub.Infof(logsub.Members, "node observation dropped: node=%s source=%s reason=admission member=%t index=%d local-index=%d at=%d now=%d", report.Node, report.Source(), ok && keyErr == nil && key == report.Key && d.MemberKey(report.Key), report.Index, v.State.Index(), report.At, now)
 		return sfcp.ErrAdmission
 	}
 	r.reportMu.Lock()
@@ -84,7 +84,7 @@ func (r *Runtime) storeValidatedNodeObservation(report observability.Report, raw
 		}
 		newPull := previous.RegistryPull != nil && report.RegistryPull != nil && previous.RegistryPull.Sequence < report.RegistryPull.Sequence
 		stale := func(reason string) error {
-			log.Printf("node observation dropped: node=%s source=%s reason=%s at=%d stored-at=%d index=%d stored-index=%d", report.Node, report.Source(), reason, report.At, previous.At, report.Index, previous.Index)
+			logsub.Infof(logsub.Members, "node observation dropped: node=%s source=%s reason=%s at=%d stored-at=%d index=%d stored-index=%d", report.Node, report.Source(), reason, report.At, previous.At, report.Index, previous.Index)
 			return nil
 		}
 		if previous.Key == report.Key && !newPull && (previous.At >= report.At || report.RegistryPull == nil && previous.Index > report.Index) {
@@ -93,6 +93,9 @@ func (r *Runtime) storeValidatedNodeObservation(report observability.Report, raw
 		if previous.Key == report.Key && previous.RegistryPull != nil && report.RegistryPull != nil &&
 			(previous.RegistryPull.Sequence > report.RegistryPull.Sequence || previous.RegistryPull.Sequence == report.RegistryPull.Sequence && *previous.RegistryPull != *report.RegistryPull) {
 			return stale("older-registry-pull") // an old republished sample cannot replace a new pull
+		}
+		if previous.Key == report.Key && previous.DNSUpstream != nil && report.DNSUpstream != nil && previous.DNSUpstream.Sequence > report.DNSUpstream.Sequence {
+			return stale("older-dns-upstream") // a republished old notice cannot replace a newer one
 		}
 		if previous.Volume != nil && report.Volume != nil && previous.Volume.Binding == report.Volume.Binding && previous.Volume.ScannedAt > report.Volume.ScannedAt {
 			return stale("older-volume-scan") // an older scan cannot replace a newer one of the same volume
@@ -150,6 +153,8 @@ func (r *Runtime) publishNodeObservation(report observability.Report) {
 		e.Tenant = report.Usage.Tenant
 	case report.RegistryPull != nil:
 		e.Tenant = report.RegistryPull.Tenant
+	case report.DNSUpstream != nil:
+		e.Tenant = report.DNSUpstream.Tenant
 	}
 	r.bus.Publish(e)
 }
@@ -212,10 +217,10 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 		report.Signature = ed25519.Sign(r.Identity.Private, observability.SigningBytes(report))
 		if !report.Valid() {
 			if c := report.Consensus; c != nil {
-				log.Printf("node observation dropped: node=%s source=consensus reason=invalid role=%q leader=%q term=%d applied=%d commit=%d last=%d snapshot-at=%d at=%d log-first=%d log-last=%d", report.Node, c.Role, c.Leader, c.Term, c.AppliedIndex, c.CommitIndex, c.LastIndex, c.SnapshotAt, report.At, c.LogFirstIndex, c.LogLastIndex)
+				logsub.Warnf(logsub.Members, "node observation dropped: node=%s source=consensus reason=invalid role=%q leader=%q term=%d applied=%d commit=%d last=%d snapshot-at=%d at=%d log-first=%d log-last=%d", report.Node, c.Role, c.Leader, c.Term, c.AppliedIndex, c.CommitIndex, c.LastIndex, c.SnapshotAt, report.At, c.LogFirstIndex, c.LogLastIndex)
 				return nil
 			}
-			log.Printf("node observation dropped: node=%s source=%s reason=invalid", report.Node, report.Source())
+			logsub.Warnf(logsub.Members, "node observation dropped: node=%s source=%s reason=invalid", report.Node, report.Source())
 			return nil
 		}
 		raw, err := json.Marshal(report)
@@ -234,7 +239,7 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 	r.mu.RLock()
 	host.ModuleReady = r.moduleError == nil
 	if !host.ModuleReady {
-		host.Unready = &observability.Unready{Reason: "MODULE_PASS_FAILED", Steps: failedSteps(r.moduleError), Since: uint64(r.moduleErrorSince.UnixMilli())}
+		host.Unready = &observability.Unready{Reason: "MODULE_PASS_FAILED", Steps: failedSteps(r.moduleError), Causes: failureCauses(r.moduleError), Since: uint64(r.moduleErrorSince.UnixMilli())}
 		if len(host.Unready.Steps) > 32 {
 			host.Unready.Steps = host.Unready.Steps[:32]
 		}
@@ -252,6 +257,10 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 		host.TunnelWaits = r.tunnel.Waits()
 	}
 	host.Build = r.buildCapability()
+	if r.workload != nil {
+		host.RootTenants = slices.Clone(r.rootPolicy.Root)
+	}
+	host.ForwardBlocks = r.forwardBlocks.read(ctx)
 	if r.installation != nil {
 		host.ClusterApps = clusterAppReports(ctx, r.installation.config.ClusterApps.Enabled(), readClusterAppRelease, r.clusterAppLiveState)
 	}
@@ -289,7 +298,7 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 	// The block device inventory is one report; a busy or failed read
 	// keeps the last stored inventory, which goes stale on its own.
 	if devices, e := observability.InspectDevices(ctx); e != nil {
-		log.Printf("node observation dropped: node=%s source=devices reason=unavailable error=%v", base.Node, e)
+		logsub.Warnf(logsub.Members, "node observation dropped: node=%s source=devices reason=unavailable error=%v", base.Node, e)
 	} else {
 		devices.Recorded = r.recordedMounts(devices)
 		if r.nodeDisks != nil {
@@ -352,7 +361,7 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 		}
 	}
 	if consensus, e := r.Engine().ConsensusObservation(ctx); e != nil {
-		log.Printf("node observation dropped: node=%s source=consensus reason=unavailable error=%v", base.Node, e)
+		logsub.Warnf(logsub.Members, "node observation dropped: node=%s source=consensus reason=unavailable error=%v", base.Node, e)
 	} else {
 		if !entry.Peer.Voter && consensus.Role == "follower" {
 			consensus.Role = "non-voter"
@@ -385,6 +394,16 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 			sample := base
 			pull := *report.RegistryPull
 			sample.RegistryPull = &pull
+			if err := appendReport(sample); err != nil {
+				return out, err
+			}
+			continue
+		}
+		if report.Node == base.Node && report.DNSUpstream != nil {
+			// The notice itself is the change; a round only keeps it fresh.
+			sample := base
+			notice := *report.DNSUpstream
+			sample.DNSUpstream = &notice
 			if err := appendReport(sample); err != nil {
 				return out, err
 			}
@@ -508,9 +527,9 @@ func (r *Runtime) managedObservationLoop() {
 		if notReady := errors.Is(err, errObservationsNotReady); notReady != waiting {
 			waiting = notReady
 			if notReady {
-				log.Printf("node observations waiting: %v", err)
+				logsub.Warnf(logsub.Members, "node observations waiting: %v", err)
 			} else {
-				log.Printf("node observations resumed")
+				logsub.Infof(logsub.Members, "node observations resumed")
 			}
 		}
 
@@ -519,14 +538,14 @@ func (r *Runtime) managedObservationLoop() {
 		for _, b := range raw {
 			if writeErr := r.storeNodeObservation(sfcp.Identity(r.Identity.Public), b); writeErr != nil {
 				source, _, _ := observationDigest(b)
-				log.Printf("node observation dropped: source=%s reason=local-store error=%v", source, writeErr)
+				logsub.Warnf(logsub.Members, "node observation dropped: source=%s reason=local-store error=%v", source, writeErr)
 				err = errors.Join(err, writeErr)
 				continue
 			}
 		}
 		r.refreshObservationPeers(ctx)
 		if err != nil && !waiting {
-			log.Printf("node observation round incomplete: %v", err)
+			logsub.Warnf(logsub.Members, "node observation round incomplete: %v", err)
 		}
 		r.mu.Lock()
 		r.reportError = err
@@ -704,7 +723,7 @@ func (r *Runtime) collectTenantUsage(ctx context.Context, v cluster.View, node s
 // builds. Today's Docker engine always offers build containers, so only the
 // workload module decides; a Seafield engine also reports its build API.
 func (r *Runtime) buildCapability() *observability.Build {
-	if r.imageBuildNative == nil {
+	if r.imageBuild.native == nil {
 		return &observability.Build{Reason: "WORKLOAD_OFF"}
 	}
 	return &observability.Build{Enabled: true}

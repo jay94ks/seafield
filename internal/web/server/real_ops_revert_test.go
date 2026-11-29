@@ -72,11 +72,11 @@ func TestRealServerOpRevert(t *testing.T) {
 		t.Fatalf("created plan: %v", p)
 	}
 	// alice: TTL 10 → 30 and a new upstream; then the TTL again 30 → 60
-	mine := send("POST", dnsURL, map[string]any{"zone": "mesh.internal", "ttl": 30, "upstreams": []string{"10.0.0.53"}})
+	mine := send("POST", dnsURL, map[string]any{"zone": "mesh.internal", "ttl": 30, "upstreams": []string{"9.9.9.9"}})
 	if _, o := f.do("GET", "/api/v1/ops/"+mine, nil); o["op"].(map[string]any)["revert"] != "here" {
 		t.Fatalf("row hint: %v", o)
 	}
-	send("POST", dnsURL, map[string]any{"zone": "mesh.internal", "ttl": 60, "upstreams": []string{"10.0.0.53"}})
+	send("POST", dnsURL, map[string]any{"zone": "mesh.internal", "ttl": 60, "upstreams": []string{"9.9.9.9"}})
 
 	p := plan(mine)
 	if p["revert"] != "here" || p["action"] != "configure-network-dns" || p["expected"] != rev() || len(p["fields"].([]any)) != 2 {
@@ -86,7 +86,7 @@ func TestRealServerOpRevert(t *testing.T) {
 	if fmt.Sprint(ttl["before"], ttl["after"], ttl["now"], ttl["changedSince"]) != "10 30 60 true" {
 		t.Fatalf("ttl: %v", ttl)
 	}
-	if fmt.Sprint(up["before"], up["after"], up["now"], up["changedSince"]) != "[1.1.1.1:53] [10.0.0.53:53] [10.0.0.53:53] false" {
+	if fmt.Sprint(up["before"], up["after"], up["now"], up["changedSince"]) != "[1.1.1.1:53] [9.9.9.9:53] [9.9.9.9:53] false" {
 		t.Fatalf("upstreams: %v", up)
 	}
 	revURL := "/api/v1/ops/" + mine + "/revert"
@@ -157,7 +157,7 @@ func TestRealServerOpRevert(t *testing.T) {
 }
 
 // A change sent from the management change screen (POST /ops) is reverted
-// the same way: a membership's role, and a workspace's servers (a list).
+// the same way: a membership's role, and a tenant's servers (a list).
 func TestRealServerOpRevertManage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

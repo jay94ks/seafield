@@ -109,6 +109,17 @@ func (c *fakeConn) applySharedCreate(op UserOperation, actor string, next uint64
 			if q.Scope.Cluster != w.cluster {
 				return errors.New("cluster")
 			}
+			// A cluster-owned Volume (Tenant "") is a cluster registry's
+			// data, the system administrator's (sfcd #1145).
+			if q.Scope.Tenant == "" {
+				if q.Scope.Registry == "" || q.Scope.App != "" {
+					return errors.New("payload")
+				}
+				if !w.admin(actor) {
+					return errForbidden
+				}
+				row.Scope, row.NativeBinding = q.Scope, fakeDigest("native", "/"+q.Scope.ID)
+			}
 		} else {
 			var q control.VolumeFixedRegister
 			if decodePayload(ch.Payload, &q) != nil || q.Scope.ID == "" || !q.Scope.TenantManaged() {
@@ -125,7 +136,7 @@ func (c *fakeConn) applySharedCreate(op UserOperation, actor string, next uint64
 			}
 			row.Tenant, row.Name, row.Kind, row.Node, row.Storage, row.CapacityBytes = q.Scope.Tenant, q.Scope.ID, "fixed", q.Node, q.Storage, q.CapacityBytes
 		}
-		if !w.canManage(actor, row.Tenant) {
+		if row.Tenant != "" && !w.canManage(actor, row.Tenant) {
 			return errForbidden
 		}
 		row.Key = row.Tenant + "/" + row.Name
@@ -166,6 +177,10 @@ func (c *fakeConn) applySharedCreate(op UserOperation, actor string, next uint64
 // DNSView is the screen form of a managed DNS policy.
 func DNSView(p services.ManagedDNSPolicy, rev uint64) *NetworkDNS {
 	d := &NetworkDNS{Zone: p.Zone, Enabled: p.Enabled, Revision: rev, Upstreams: []string{}, TTL: p.TTL, NegativeTTL: p.NegativeTTL, Reverse: p.Reverse, Policy: p, Resolvers: []string{}, State: "unknown"}
+	d.UpstreamMode = "follow"
+	if p.UpstreamMode == services.UpstreamsOwn {
+		d.UpstreamMode = "own"
+	}
 	d.Policy.Upstreams = slices.Clone(p.Upstreams)
 	d.Policy.Transports = slices.Clone(p.Transports)
 	d.Policy.Records = slices.Clone(p.Records)

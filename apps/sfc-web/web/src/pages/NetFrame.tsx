@@ -14,8 +14,9 @@ import { NoTenant } from './Deploy';
 import { useRoutes, type RoutesQ } from './Routes';
 import { SHARED_TABS } from './Shared';
 import { networksLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
 
-export const NET_NEED = '작업 공간 관리자 권한 필요';
+export const NET_NEED = tr('테넌트 관리자 권한 필요');
 
 const emptyNets = (): Page<NetworkView> => ({ items: [], next: '', revision: 0, asOf: new Date().toISOString() });
 
@@ -34,10 +35,12 @@ const count = (n?: number) => (n === undefined ? '' : ` (${n})`);
 
 export function netTabs(nets?: number, routes?: number, brs?: number) {
   return [
-    { to: '/shared/networks', label: `망${count(nets)}` },
-    { to: '/shared/networks/dns', label: '도메인 이름' },
-    { to: '/shared/networks/bridges', label: `가상 브릿지${count(brs)}` },
-    { to: '/shared/networks/routes', label: `작업 공간 간 연결${count(routes)}` },
+    { to: '/shared/networks', label: tr('망{p0}', { p0: count(nets) }) },
+    { to: '/shared/networks/dns', label: tr('도메인 이름') },
+    { to: '/shared/networks/upstreams', label: tr('외부 이름 확인 서버') },
+    { to: '/shared/networks/egress', label: tr('바깥 연결') },
+    { to: '/shared/networks/bridges', label: tr('가상 브릿지{p0}', { p0: count(brs) }) },
+    { to: '/shared/networks/routes', label: tr('테넌트 간 연결{p0}', { p0: count(routes) }) },
   ];
 }
 
@@ -46,7 +49,7 @@ export function NetFrame({ ids, actions, help, q, nq, rq, bq, children }: { ids:
   return (
     <>
       <PageHeader
-        title="공유 자원"
+        title={tr('공유 자원')}
         ids={ids}
         actions={
           <>
@@ -55,8 +58,8 @@ export function NetFrame({ ids, actions, help, q, nq, rq, bq, children }: { ids:
           </>
         }
       />
-      <Tabs label="공유 자원 탭" items={SHARED_TABS} />
-      <Tabs label="망 탭" sub items={netTabs(nq.data?.items.length, rq.data?.items.length, bq?.data?.items.length)} />
+      <Tabs label={tr('공유 자원 탭')} items={SHARED_TABS} />
+      <Tabs label={tr('망 탭')} sub items={netTabs(nq.data?.items.length, rq.data?.items.length, bq?.data?.items.length)} />
       {help}
       {!tenant ? <NoTenant /> : children}
     </>

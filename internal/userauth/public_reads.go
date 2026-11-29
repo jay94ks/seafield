@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ import (
 
 // publicReadPage reads one page; a network-closure row also carries the
 // owner's live closure state, checked again against a fresh quorum view.
-func (s Service) publicReadPage(ctx context.Context, view cluster.View, session access.Session, method string, p PublicReadParams) (control.PublicReadPage, string) {
+func (s Service) publicReadPage(ctx context.Context, view cluster.View, session access.Session, method string, p api.PublicReadParams) (control.PublicReadPage, string) {
 	none := control.PublicReadPage{}
 	page, err := s.Policy.PublicRead(view.State, session, time.Now().Unix(), method, p.Tenant, p.Query, p.After)
 	if err != nil {

@@ -9,11 +9,11 @@
    - 시스템 관리자만 보낼 수 있다(`ManageCluster`). 계정이나 credential의 operation 제한에 `cluster-backup`이 있어야 한다.
    - 기록은 `control/cluster-backups`에 쌓인다. 최근 64개만 남고, 오래된 것부터 빠진다. 기록에는 누가, 언제, 어느 1회용 키로 요청했는지만 있다.
 3. CLI가 SFCP purpose **ClusterBackup=20** 스트림을 연다. 요청 body는 `ClusterBackupRequest{Schema:1, Operation, ExpiresAt, Nonce}`이고, 세션과 연결 서명이 함께 간다.
-4. 받은 서버는 quorum barrier(리더는 ReadIndex, follower는 리더의 status로 받은 floor까지 기다림)를 거친다. 그 view에서 다음을 확인한다.
+4. 받은 노드는 quorum barrier(리더는 ReadIndex, follower는 리더의 status로 받은 floor까지 기다림)를 거친다. 그 view에서 다음을 확인한다.
    - 같은 사용자의 기록이 있다.
    - 기록 뒤 15분(`ClusterBackupWindow`)이 지나지 않았다.
    - 세션이 지금도 백업 권한을 가진다.
-5. 서버가 voter이면 직접 만든다. voter가 아니면(non-voter, 공개 gateway 등) 요청을 relay(kind 3)로 리더에게 넘기고, 받은 frame을 그대로 돌려준다. relay하는 서버를 지나는 것은 봉인된 마스터 키와 공개 snapshot 바이트뿐이다.
+5. 노드가 voter이면 직접 만든다. voter가 아니면(non-voter, 공개 gateway 등) 요청을 relay(kind 3)로 리더에게 넘기고, 받은 frame을 그대로 돌려준다. relay하는 노드를 지나는 것은 봉인된 마스터 키와 공개 snapshot 바이트뿐이다.
 6. voter는 barrier floor 이상인 자기 FSM을 MDS1 snapshot으로 내보낸다. Raft snapshot과 같은 바이트이고, 로그를 줄이지는 않는다. 그다음 마스터 키를 기록의 `Recipient`로 봉인하고, manifest에 자기 신원 키로 서명해 보낸다.
 7. CLI가 마스터 키를 풀고 파일 전체를 백업 키로 암호화해 쓴다. 다 받은 뒤 파일 전체를 다시 확인(`verify`와 같다)하고, 그때서야 `--out` 이름으로 바꾼다.
 
@@ -21,10 +21,10 @@
 
 | kind | 방향 | 필드 |
 |---|---|---|
-| 1 | CLI → 서버 | tag1 Envelope JSON, tag2 SHA-256(tag1) |
+| 1 | CLI → 노드 | tag1 Envelope JSON, tag2 SHA-256(tag1) |
 | 3 | member relay → voter | kind1과 같다. `Envelope.Relay`에 relay 서명이 있다 |
-| 2 | 서버 → CLI | tag1 `ClusterBackupReply` JSON, tag2 요청 header digest |
-| 4 | 서버 → CLI | tag1 offset(u64 LE), tag2 snapshot 바이트(최대 24KiB), tag3 요청 header digest |
+| 2 | 노드 → CLI | tag1 `ClusterBackupReply` JSON, tag2 요청 header digest |
+| 4 | 노드 → CLI | tag1 offset(u64 LE), tag2 snapshot 바이트(최대 24KiB), tag3 요청 header digest |
 
 `ClusterBackupReply{Schema, Operation, Code, Manifest?, Signature?, Master?}`의 흐름은 다음과 같다.
 
@@ -60,7 +60,7 @@ Manifest {
   Members: [{ID, Key, Voter}], Voter, VoterKey,
   MasterCheck,                       // SHA-256("sfc-cluster-backup-master-1\0" || cluster || master)
   Admin, TrustRoot,                  // bootstrap 관리자 키, 저장 기록을 묶는 trust root
-  Genesis: {ID, Key, Endpoint, Voter} // 처음 서버. `sfcd restore`가 이 정책으로 새 서버를 세운다
+  Genesis: {ID, Key, Endpoint, Voter} // 처음 노드. `sfcd restore`가 이 정책으로 새 노드를 세운다
 }
 ```
 
@@ -96,7 +96,7 @@ chunk* = len:u32 | AES-256-GCM(chunk plaintext)
 
 ## 확인 (`verify`)
 
-`sfcli cluster backup verify`는 서버 없이 다음을 확인한다.
+`sfcli cluster backup verify`는 노드 없이 다음을 확인한다.
 
 1. 파일을 인증된 끝까지 푼다.
 2. manifest 서명을 확인한다.

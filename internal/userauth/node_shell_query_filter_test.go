@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -11,11 +12,11 @@ import (
 
 func TestRQ15ShellQueryFieldsAndFilteredReplyConsistency(t *testing.T) {
 	for _, state := range []string{"", "open", "closed"} {
-		if !(NodeShellSessionsQuery{State: state, Node: "node-b", After: "before"}).Valid() {
+		if !(api.NodeShellSessionsQuery{State: state, Node: "node-b", After: "before"}).Valid() {
 			t.Fatal("valid filtered query rejected", state)
 		}
 	}
-	for _, q := range []NodeShellSessionsQuery{{State: "opened"}, {State: "OPEN"}, {State: "open", Node: "bad node"}, {After: string(make([]byte, 257))}} {
+	for _, q := range []api.NodeShellSessionsQuery{{State: "opened"}, {State: "OPEN"}, {State: "open", Node: "bad node"}, {After: string(make([]byte, 257))}} {
 		if q.Valid() {
 			t.Fatal("invalid filtered query accepted", q.State, q.Node)
 		}
@@ -25,11 +26,10 @@ func TestRQ15ShellQueryFieldsAndFilteredReplyConsistency(t *testing.T) {
 	for _, r := range []Request{
 		{Schema: 1, Method: "node-shell-policy", Params: json.RawMessage(`{"State":"open"}`)},
 		{Schema: 1, Method: "node-shell-sessions", Params: json.RawMessage(`{"State":"open","Tenant":"foreign"}`)},
-		{Schema: 1, Method: "node-shell-sessions", Params: json.RawMessage(`{"State":"open"}`), Tenant: "foreign"},
 		{Schema: 1, Method: "members", Params: json.RawMessage(`{"After":"bad/cursor"}`)},
 		{Schema: 1, Method: "node-invitation", Params: json.RawMessage(`{"Node":"node-b","After":"x"}`)},
 	} {
-		if r.validMethodFields() {
+		if r.validShape() {
 			t.Fatal("foreign or invalid params accepted", r.Method, string(r.Params))
 		}
 	}
@@ -39,7 +39,7 @@ func TestRQ15ShellQueryFieldsAndFilteredReplyConsistency(t *testing.T) {
 		{Schema: 1, Method: "members", Params: json.RawMessage(`{}`)},
 		{Schema: 1, Method: "node-invitation", Params: json.RawMessage(`{"Node":"node-b"}`)},
 	} {
-		if !r.validMethodFields() {
+		if !r.validShape() {
 			t.Fatal("valid params rejected", r.Method, string(r.Params))
 		}
 	}

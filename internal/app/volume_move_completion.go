@@ -111,11 +111,11 @@ func (r *Runtime) finishMoveSource(ctx context.Context, job control.VolumeMove) 
 	if err != nil {
 		return err
 	}
-	if r.backupArtifacts == nil || r.activations == nil || permit.Move.ReaderClosed == nil {
+	if r.volume.backups == nil || r.activations == nil || permit.Move.ReaderClosed == nil {
 		return sfcp.ErrAdmission
 	}
 	intent := moveArtifactIntent{Schema: 1, Job: job, Reader: permit.Move.ReaderClosed.Consumer}
-	if err = r.backupArtifacts.moveSourceClosed(ctx, intent); err != nil {
+	if err = r.volume.backups.moveSourceClosed(ctx, intent); err != nil {
 		return err
 	}
 	cold, err := r.activations.ColdSource(ctx, job.Source)
@@ -186,13 +186,13 @@ func (activeMoveReceiver) Transfer(context.Context, moveReceiveIntent, uint64, [
 }
 
 func (r *Runtime) finishMoveTarget(ctx context.Context, job control.VolumeMove) error {
-	r.volumeMoveTargetMu.Lock()
-	defer r.volumeMoveTargetMu.Unlock()
+	r.volume.moveTargetMu.Lock()
+	defer r.volume.moveTargetMu.Unlock()
 	permit, err := r.volumeMovePermit(ctx, job, "cleanup-target")
 	if err != nil {
 		return err
 	}
-	if r.backupArtifacts == nil || r.volumeRestores == nil || r.nativeVolumes == nil || permit.Move.Manifest == nil || permit.Move.Preparation == nil {
+	if r.volume.backups == nil || r.volume.restores == nil || r.nativeVolumes == nil || permit.Move.Manifest == nil || permit.Move.Preparation == nil {
 		return sfcp.ErrAdmission
 	}
 	b := moveReceiveIntent{Schema: 1, Job: job, Manifest: *permit.Move.Manifest}
@@ -202,7 +202,7 @@ func (r *Runtime) finishMoveTarget(ctx context.Context, job control.VolumeMove) 
 	key := moveRestoreKey(b)
 	raw, _ := json.Marshal(b)
 	resource := reconcile.Resource{Present: true, Generation: 1, Spec: string(raw)}
-	row, err := r.volumeRestores.Read(key)
+	row, err := r.volume.restores.Read(key)
 	if err != nil {
 		return err
 	}
@@ -216,18 +216,18 @@ func (r *Runtime) finishMoveTarget(ctx context.Context, job control.VolumeMove) 
 		return reconcile.ErrPending
 	}
 	if row.State.Applied.Present || row.State.Pending != nil {
-		if err = r.volumeRestores.Desired(key, reconcile.Desired{Revision: 2, Retiring: 1}, 1); err != nil {
+		if err = r.volume.restores.Desired(key, reconcile.Desired{Revision: 2, Retiring: 1}, 1); err != nil {
 			return err
 		}
-		if err = r.volumeRestores.Step(ctx, key, moveRestoreReceiptDriver{r, b}); err != nil {
+		if err = r.volume.restores.Step(ctx, key, moveRestoreReceiptDriver{r, b}); err != nil {
 			return err
 		}
 	}
-	row, err = r.volumeRestores.Read(key)
+	row, err = r.volume.restores.Read(key)
 	if err != nil || row.State.Pending != nil || row.State.Applied.Present || row.State.Desired.Present || len(row.Consumers) != 0 {
 		return errors.Join(reconcile.ErrPending, err)
 	}
-	if err = r.backupArtifacts.finishReceivedMove(ctx, b, activeMoveReceiver{r}); err != nil {
+	if err = r.volume.backups.finishReceivedMove(ctx, b, activeMoveReceiver{r}); err != nil {
 		return err
 	}
 	latest, err := r.volumeMovePermit(ctx, job, "cleanup-target")

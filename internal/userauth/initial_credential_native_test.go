@@ -165,13 +165,13 @@ func TestInitialCredentialActualVaultManagedRaftAndUserLogin(t *testing.T) {
 	password := []byte("rq4-initial-password-never-recorded")
 	defer clear(password)
 	prepared, err := c.StageInitialCredential(ctx, peer, adminSession, r, password)
-	if err != nil || prepared.InitialCredentialFact == nil || len(prepared.InitialCredentialToken) != 0 {
+	if err != nil || len(prepared.Token) != 0 {
 		t.Fatal("actual private stage", err)
 	}
-	if err = RecordInitialFact(root, c, adminSession, "password-stage", *prepared.InitialCredentialFact); err != nil {
+	if err = RecordInitialFact(root, c, adminSession, "password-stage", prepared.Fact); err != nil {
 		t.Fatal(err)
 	}
-	passwordOperation := apply(adminSession, "issue-initial-credential", r.ExpectedUserRevision, *prepared.InitialCredentialFact)
+	passwordOperation := apply(adminSession, "issue-initial-credential", r.ExpectedUserRevision, prepared.Fact)
 	if bytes.Contains(control.OperationBytes(passwordOperation), password) {
 		t.Fatal("password entered Raft intent")
 	}
@@ -202,19 +202,19 @@ func TestInitialCredentialActualVaultManagedRaftAndUserLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared, err = c.StageInitialCredential(ctx, peer, adminSession, r, nil)
-	if err != nil || prepared.InitialCredentialFact == nil || len(prepared.InitialCredentialToken) != 43 {
+	if err != nil || len(prepared.Token) != 43 {
 		t.Fatal("actual token stage", err)
 	}
-	defer clear(prepared.InitialCredentialToken)
-	tokenOperation := apply(adminSession, "issue-initial-credential", r.ExpectedUserRevision, *prepared.InitialCredentialFact)
-	if bytes.Contains(control.OperationBytes(tokenOperation), prepared.InitialCredentialToken) {
+	defer clear(prepared.Token)
+	tokenOperation := apply(adminSession, "issue-initial-credential", r.ExpectedUserRevision, prepared.Fact)
+	if bytes.Contains(control.OperationBytes(tokenOperation), prepared.Token) {
 		t.Fatal("token entered Raft intent")
 	}
-	tokenSession, err := c.LoginCredential(ctx, peer, "token.user", access.Token, "first-token", prepared.InitialCredentialToken)
+	tokenSession, err := c.LoginCredential(ctx, peer, "token.user", access.Token, "first-token", prepared.Token)
 	if err != nil {
 		t.Fatal("actual first token login", err)
 	}
-	if _, err = c.LoginCredential(ctx, peer, "token.user", access.Token, "first-token", prepared.InitialCredentialToken); err == nil {
+	if _, err = c.LoginCredential(ctx, peer, "token.user", access.Token, "first-token", prepared.Token); err == nil {
 		t.Fatal("actual token reused")
 	}
 	if _, err = c.Whoami(ctx, peer, tokenSession); err != nil {
@@ -223,12 +223,12 @@ func TestInitialCredentialActualVaultManagedRaftAndUserLogin(t *testing.T) {
 	v.Stop()
 	v.Start()
 	v.UnsealOriginal()
-	if _, err = c.LoginCredential(ctx, peer, "token.user", access.Token, "first-token", prepared.InitialCredentialToken); err == nil {
+	if _, err = c.LoginCredential(ctx, peer, "token.user", access.Token, "first-token", prepared.Token); err == nil {
 		t.Fatal("token reused after actual Vault restart")
 	}
 	// The ledger's exact original is still a result, with no regenerated secret.
 	reply, err := c.Operation(ctx, peer, tokenOperation, true)
-	if err != nil || reply.Result == nil || reply.Result.Code != state.Applied || len(reply.InitialCredentialToken) != 0 {
+	if err != nil || reply.Result == nil || reply.Result.Code != state.Applied {
 		t.Fatal("original public result replay", err)
 	}
 	verifyInitialCredentialCLI(t, ctx, root, c, peer, adminSession, admin)

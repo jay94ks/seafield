@@ -28,7 +28,7 @@ export const keyBytes = (hexKey: string) => (hexKey.match(/../g) ?? []).map((x) 
  */
 export async function selfKeyPayload(k: StoredKey, passphrase: string, userId: string, fallbackRevision: number) {
   const own = await myCredentials();
-  if (!own.clusterId) throw new Error('서버가 클러스터 ID를 주지 않아 키 등록 증명을 만들 수 없습니다.');
+  if (!own.clusterId) throw new Error('노드가 클러스터 ID를 주지 않아 키 등록 증명을 만들 수 없습니다.');
   const revision = own.accountRevision ?? fallbackRevision;
   const unlocked = await unlockKey(k, passphrase);
   try {
@@ -234,7 +234,7 @@ export function AccountPage() {
 
 const METHOD_KO: Record<string, string> = { key: '개인키 로그인', password: '비밀번호 로그인', token: '토큰 로그인' };
 
-/** 휴대폰 내 계정 (UI-M11 ①): 계정 카드 · 작업 공간 · 로그인 키 · 알림 받는 방법 · 로그아웃 */
+/** 휴대폰 내 계정 (UI-M11 ①): 계정 카드 · 테넌트 · 로그인 키 · 알림 받는 방법 · 로그아웃 */
 function MAccountBody({
   creds,
   mine,
@@ -274,7 +274,7 @@ function MAccountBody({
         </dl>
       </div>
       <div className="m-sec">
-        <span>접근 가능한 작업 공간</span>
+        <span>접근 가능한 테넌트</span>
       </div>
       <div className="li">
         {session.tenants.map((t) => (
@@ -302,7 +302,7 @@ function MAccountBody({
               const current = !!here && session.method === 'key';
               const other = k.kind === 'key' && !here;
               const label = k.kind === 'key' ? here?.label ?? k.id : k.kind === 'password' ? 'password' : k.id;
-              const sub = k.kind !== 'key' ? '서버 검증값' : here ? `이 브라우저${current ? ' · 현재 세션' : ''}` : `다른 브라우저 · ${k.publicKey ? shortKey(k.publicKey) : '—'}`;
+              const sub = k.kind !== 'key' ? '클러스터 검증값' : here ? `이 브라우저${current ? ' · 현재 세션' : ''}` : `다른 브라우저 · ${k.publicKey ? shortKey(k.publicKey) : '—'}`;
               return (
                 <div key={k.id || `${k.kind}-${i}`}>
                   <span className="el">

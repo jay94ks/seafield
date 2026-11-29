@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"reflect"
 	"strings"
 	"time"
@@ -16,19 +17,17 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// Method names one user query and fixes its request and reply types. On the
-// wire its request is Request{Schema, Method, Nonce, Params} and its reply
-// Reply{Schema, Code, Data}; Params and Data hold exactly P and R.
-// See devel/refactor/09-request-reply-union.md.
-type Method[P, R any] struct{ Name string }
-
 // methodRule is what the server knows about a typed method.
 type methodRule struct {
 	// ingress lets a member that runs no workloads serve the method.
 	ingress bool
-	// sessionless: sent before a session exists (login_methods.go); serve
-	// answers it on its own path and never through typedQuery.
-	sessionless bool
+	// ownPath: sent before a session exists (login_methods.go) or served on
+	// the pinned owner connection (initial_credential.go); serve answers it
+	// on its own path and never through typedQuery.
+	ownPath bool
+	// local: the server that receives the request answers it from its own
+	// view and never sends it to the leader.
+	local bool
 	// admit, when set, lets a member that runs no workloads serve this
 	// request only when it reads true on the committed state. It sees the
 	// decoded P and no session; run still checks the user's authority.
@@ -44,7 +43,7 @@ type validator interface{ Valid() bool }
 
 // define registers a session query. run returns the reply and "ok", or a
 // zero reply and a refusal code; refuse adds a symbolic input code to it.
-func define[P, R any](m Method[P, R], ingress bool, run func(context.Context, Service, cluster.View, access.Session, P) (R, string)) Method[P, R] {
+func define[P, R any](m api.Method[P, R], ingress bool, run func(context.Context, Service, cluster.View, access.Session, P) (R, string)) api.Method[P, R] {
 	if _, exists := methodRules[m.Name]; exists {
 		panic("duplicate user method " + m.Name)
 	}
@@ -58,10 +57,23 @@ func define[P, R any](m Method[P, R], ingress bool, run func(context.Context, Se
 	return m
 }
 
+// defineLocal marks a defined method as answered by the receiving server
+// from its own view (methodRule.local).
+func defineLocal[P, R any](m api.Method[P, R]) api.Method[P, R] {
+	rule := methodRules[m.Name]
+	rule.local = true
+	methodRules[m.Name] = rule
+	return m
+}
+
+// localMethod says whether r is a method the receiving server answers
+// itself (methodRule.local).
+func (r Request) localMethod() bool { return methodRules[r.Method].local }
+
 // defineIngressIf registers a session query that a member running no
 // workloads serves only when admit reads true on its committed state, for
 // example to find an original before its recovery call.
-func defineIngressIf[P, R any](m Method[P, R], admit func(Service, state.State, P) bool, run func(context.Context, Service, cluster.View, access.Session, P) (R, string)) Method[P, R] {
+func defineIngressIf[P, R any](m api.Method[P, R], admit func(Service, state.State, P) bool, run func(context.Context, Service, cluster.View, access.Session, P) (R, string)) api.Method[P, R] {
 	define(m, false, run)
 	rule := methodRules[m.Name]
 	rule.admit = func(s Service, view state.State, p any) bool { return admit(s, view, p.(P)) }
@@ -71,12 +83,17 @@ func defineIngressIf[P, R any](m Method[P, R], admit func(Service, state.State, 
 
 // defineSessionless registers a method sent without a session. Only its
 // request shape is checked here; serve handles it.
-func defineSessionless[P, R any](m Method[P, R]) Method[P, R] {
+func defineSessionless[P, R any](m api.Method[P, R]) api.Method[P, R] { return defineOwnPath(m) }
+
+// defineOwnPath registers a method that serve answers on its own path, such
+// as a session request that must stay on the connection it was sent to.
+// Only its request shape is checked here.
+func defineOwnPath[P, R any](m api.Method[P, R]) api.Method[P, R] {
 	if _, exists := methodRules[m.Name]; exists {
 		panic("duplicate user method " + m.Name)
 	}
 	methodRules[m.Name] = methodRule{
-		sessionless: true,
+		ownPath: true,
 		decode: func(raw json.RawMessage) (any, bool) {
 			var p P
 			if strict(raw, &p) != nil {
@@ -122,7 +139,7 @@ func decoder[P any]() func(json.RawMessage) (any, bool) {
 // defineRoute registers a method with its own handler path (an upload,
 // stream or relay) instead of run: the server checks the request shape and
 // decodes P, and the handler answers R in Data. typedQuery refuses it.
-func defineRoute[P, R any](m Method[P, R], ingress bool) Method[P, R] {
+func defineRoute[P, R any](m api.Method[P, R], ingress bool) api.Method[P, R] {
 	if _, exists := methodRules[m.Name]; exists {
 		panic("duplicate user method " + m.Name)
 	}
@@ -130,6 +147,16 @@ func defineRoute[P, R any](m Method[P, R], ingress bool) Method[P, R] {
 		ingress: ingress,
 		decode:  decoder[P](),
 	}
+	return m
+}
+
+// defineRouteIf is defineRoute for a method that a member running no
+// workloads serves only when admit reads true on its committed state.
+func defineRouteIf[P, R any](m api.Method[P, R], admit func(Service, state.State, P) bool) api.Method[P, R] {
+	defineRoute(m, false)
+	rule := methodRules[m.Name]
+	rule.admit = func(s Service, view state.State, p any) bool { return admit(s, view, p.(P)) }
+	methodRules[m.Name] = rule
 	return m
 }
 
@@ -152,7 +179,7 @@ func (r Request) typedMethod() (methodRule, bool, bool) {
 func (s Service) typedQuery(ctx context.Context, view cluster.View, c access.Catalog, binding userBinding, r Request, envelope Envelope) Reply {
 	denied := Reply{Schema: 1, Code: "denied"}
 	rule, typed, ok := r.typedMethod()
-	if !typed || !ok || rule.run == nil || rule.sessionless || envelope.Session == nil {
+	if !typed || !ok || rule.run == nil || rule.ownPath || envelope.Session == nil {
 		return denied
 	}
 	session := *envelope.Session
@@ -173,41 +200,38 @@ func (s Service) typedQuery(ctx context.Context, view cluster.View, c access.Cat
 	return Reply{Schema: 1, Code: "ok", Data: data}
 }
 
-// Route says which server answered a query and which member relayed it.
-type Route struct{ Node, RelayedBy string }
-
 // call sends one typed query and decodes its reply strictly.
-func call[P, R any](ctx context.Context, c Client, target sfcp.Peer, session access.Session, m Method[P, R], p P) (R, error) {
+func call[P, R any](ctx context.Context, c Client, target sfcp.Peer, session access.Session, m api.Method[P, R], p P) (R, error) {
 	r, _, err := callRoute(ctx, c, target, session, m, p)
 	return r, err
 }
 
 // callRoute is call that also reports the route the reply took.
-func callRoute[P, R any](ctx context.Context, c Client, target sfcp.Peer, session access.Session, m Method[P, R], p P) (R, Route, error) {
+func callRoute[P, R any](ctx context.Context, c Client, target sfcp.Peer, session access.Session, m api.Method[P, R], p P) (R, api.Route, error) {
 	var zero R
 	if c.Verify(session) != nil {
-		return zero, Route{}, sfcp.ErrAdmission
+		return zero, api.Route{}, sfcp.ErrAdmission
 	}
 	if v, ok := any(p).(validator); ok && !v.Valid() {
-		return zero, Route{}, sfcp.ErrAdmission
+		return zero, api.Route{}, sfcp.ErrAdmission
 	}
 	params, err := json.Marshal(p)
 	if err != nil {
-		return zero, Route{}, err
+		return zero, api.Route{}, err
 	}
 	body, err := requestBody(Request{Method: m.Name, Params: params})
 	if err != nil {
-		return zero, Route{}, err
+		return zero, api.Route{}, err
 	}
 	reply, _, err := c.exchange(ctx, target, func(conn *sfcp.Session) (Envelope, error) {
 		return Envelope{Body: body, Session: &session, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(session, conn.PeerChallenge(), body))}, nil
 	}, true)
 	if err != nil {
-		return zero, Route{}, err
+		return zero, api.Route{}, err
 	}
 	var result R
 	if len(reply.Data) == 0 || lenient(reply.Data, &result) != nil {
-		return zero, Route{}, sfcp.ErrFrame
+		return zero, api.Route{}, sfcp.ErrFrame
 	}
-	return result, Route{Node: reply.Node, RelayedBy: reply.RelayedBy}, nil
+	return result, api.Route{Node: reply.Node, RelayedBy: reply.RelayedBy}, nil
 }

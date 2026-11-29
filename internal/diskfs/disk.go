@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package diskfs is the fuse disk bundle (devel/proposals/
-// devel/design/node-disk-bundles.md §2-5): sfcimg chunk files on existing
+// Package diskfs is the fuse disk bundle
+// (devel/design/node-disk-bundles.md §2-5): sfcimg chunk files on existing
 // partitions joined into one virtual disk, served as a single FUSE file
 // that sfcd attaches to a loop device and formats ext4. It runs in its own
 // process (sfcd diskfs serve), so an sfcd restart never drops the mount.
 package diskfs
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +88,8 @@ type Disk struct {
 	copies []*copyState
 	// status changes are pushed here (non-blocking).
 	changed chan struct{}
+	// kick wakes ResyncLoop after Replace (non-blocking).
+	kick chan struct{}
 }
 
 // Open opens every chunk. A linear bundle needs all of them; a mirror needs
@@ -94,7 +98,7 @@ func Open(spec Spec) (*Disk, error) {
 	if !spec.Valid() {
 		return nil, errors.New("diskfs: invalid spec")
 	}
-	d := &Disk{spec: spec, changed: make(chan struct{}, 1)}
+	d := &Disk{spec: spec, changed: make(chan struct{}, 1), kick: make(chan struct{}, 1)}
 	for _, chunks := range spec.Copies {
 		c := &copyState{ok: true, dirty: map[uint64]bool{}}
 		for _, cs := range chunks {
@@ -385,6 +389,117 @@ func (d *Disk) Sync() error {
 	return errors.Join(errs...)
 }
 
+// ResyncLoop runs Resync now and again after each Replace, until stop.
+func (d *Disk) ResyncLoop(stop <-chan struct{}) {
+	for {
+		d.Resync(stop)
+		select {
+		case <-stop:
+			return
+		case <-d.kick:
+		}
+	}
+}
+
+// Replace swaps mirror members: next is the same layout with some chunks
+// in other directories (a replaced member). Their new, empty chunk files
+// are opened and every region they hold is marked for the resync, so reads
+// keep coming from the other copies until it is done. A copy whose chunks
+// are all open again counts as healthy.
+func (d *Disk) Replace(next Spec) error {
+	if !next.Valid() || next.ID != d.spec.ID || next.Mode != "mirror" || d.spec.Mode != "mirror" || len(next.Copies) != len(d.spec.Copies) {
+		return errors.New("diskfs: the new spec does not fit this bundle")
+	}
+	for n := range next.Copies {
+		if len(next.Copies[n]) != len(d.spec.Copies[n]) {
+			return errors.New("diskfs: the new spec does not fit this bundle")
+		}
+		for i, cs := range next.Copies[n] {
+			old := d.spec.Copies[n][i]
+			if cs.Start != old.Start || cs.Length != old.Length || cs.File != old.File {
+				return errors.New("diskfs: a replaced member must keep its layout")
+			}
+		}
+	}
+	type swap struct {
+		n, i int
+		img  *sfcimg.Image
+	}
+	swaps := []swap{}
+	fail := func(err error) error {
+		for _, s := range swaps {
+			s.img.Close()
+		}
+		return err
+	}
+	for n := range next.Copies {
+		for i, cs := range next.Copies[n] {
+			if cs.Dir == d.spec.Copies[n][i].Dir {
+				continue
+			}
+			img, err := sfcimg.Open(filepath.Join(cs.Dir, cs.File))
+			if err == nil && (img.Header().Start != cs.Start || img.Header().Length != cs.Length || img.Header().Bundle != next.ID || int(img.Header().Copy) != n+1) {
+				img.Close()
+				err = fmt.Errorf("chunk %s does not belong here", cs.File)
+			}
+			if err != nil {
+				return fail(err)
+			}
+			swaps = append(swaps, swap{n, i, img})
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	healthy := 0
+	for n, c := range d.copies {
+		replaced := false
+		for _, s := range swaps {
+			replaced = replaced || s.n == n
+		}
+		if c.ok && !replaced {
+			healthy++
+		}
+	}
+	if healthy == 0 {
+		return fail(errors.New("diskfs: no other whole copy to fill the new member from"))
+	}
+	for _, s := range swaps {
+		c := d.copies[s.n]
+		ch := &c.chunks[s.i]
+		if ch.img != nil {
+			ch.img.Close()
+		}
+		ch.img, ch.spec = s.img, next.Copies[s.n][s.i]
+		for r := ch.spec.Start / sfcimg.RegionSize; r < (ch.spec.Start+ch.spec.Length+sfcimg.RegionSize-1)/sfcimg.RegionSize; r++ {
+			if r*sfcimg.RegionSize < d.size {
+				c.dirty[r] = true
+			}
+		}
+	}
+	for n, c := range d.copies {
+		replaced, whole := false, true
+		for _, s := range swaps {
+			replaced = replaced || s.n == n
+		}
+		for _, ch := range c.chunks {
+			whole = whole && ch.img != nil
+		}
+		if replaced && whole {
+			c.ok = true // a copy failed by I/O stays out unless replaced
+		}
+	}
+	d.spec = next
+	if err := d.saveDirty(); err != nil {
+		return err
+	}
+	d.notify()
+	select {
+	case d.kick <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
 // Resync copies the missed regions to each copy that is open again. It
 // runs until done or stop closes.
 func (d *Disk) Resync(stop <-chan struct{}) {
@@ -476,6 +591,13 @@ type Status struct {
 	State       string // ok | degraded | syncing
 	SyncPercent uint8
 	Copies      []CopyStatus
+	// Pid is the server process; Reloads counts SIGHUPs handled and
+	// ReloadError says why the last one was refused ("" when applied).
+	Pid int `json:",omitempty"`
+	// Spec is SpecDigest of the layout the server runs now.
+	Spec        string `json:",omitempty"`
+	Reloads     uint64 `json:",omitempty"`
+	ReloadError string `json:",omitempty"`
 }
 
 type CopyStatus struct {
@@ -487,7 +609,7 @@ type CopyStatus struct {
 func (d *Disk) Status() Status {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	s := Status{Bundle: d.spec.Bundle, Size: d.size, State: "ok"}
+	s := Status{Bundle: d.spec.Bundle, Size: d.size, State: "ok", Spec: SpecDigest(d.spec)}
 	regions := int((d.size + sfcimg.RegionSize - 1) / sfcimg.RegionSize)
 	total, left := 0, 0
 	for n, c := range d.copies {
@@ -517,4 +639,82 @@ func (d *Disk) Status() Status {
 		s.SyncPercent = uint8(100 - min(100, left*100/total))
 	}
 	return s
+}
+
+// SpecDigest names a layout, so sfcd can tell whether a running server
+// has the one its record says.
+func SpecDigest(s Spec) string {
+	raw, _ := json.Marshal(s)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
+// MarkFill records, in the sync marks the other copies keep, that every
+// region of copy n's chunks in dir has to be filled. sfcd calls it for a
+// new mirror member before the layout that holds it can be opened, so a
+// server opening that layout never reads the empty chunks; the marks a
+// server already has are kept.
+func MarkFill(s Spec, n int, dir string) error {
+	if !s.Valid() || n < 0 || n >= len(s.Copies) {
+		return errors.New("diskfs: invalid spec")
+	}
+	size := s.Copies[0][len(s.Copies[0])-1].Start + s.Copies[0][len(s.Copies[0])-1].Length
+	for _, chunks := range s.Copies {
+		last := chunks[len(chunks)-1]
+		size = min(size, last.Start+last.Length)
+	}
+	add := []uint64{}
+	for _, c := range s.Copies[n] {
+		if c.Dir != dir {
+			continue
+		}
+		for r := c.Start / sfcimg.RegionSize; r*sfcimg.RegionSize < min(c.Start+c.Length, size); r++ {
+			add = append(add, r)
+		}
+	}
+	dirs := []string{}
+	for k, chunks := range s.Copies {
+		if k == n {
+			continue
+		}
+		for _, c := range chunks {
+			dirs = append(dirs, c.Dir)
+		}
+	}
+	slices.Sort(dirs)
+	for _, dir := range slices.Compact(dirs) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		path := filepath.Join(dir, fmt.Sprintf("sync-%d", n+1))
+		f := dirtyFile{Copy: n + 1}
+		if raw, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(raw, &f)
+			f.Copy = n + 1
+		}
+		f.Regions = append(f.Regions, add...)
+		slices.Sort(f.Regions)
+		f.Regions = slices.Compact(f.Regions)
+		raw, _ := json.Marshal(f)
+		if err := writeSynced(path, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeSynced(path string, raw []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	f, err := os.Open(tmp)
+	if err == nil {
+		err = f.Sync()
+		f.Close()
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

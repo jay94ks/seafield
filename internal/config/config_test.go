@@ -51,17 +51,17 @@ func TestRealBoundaryConfigFilesAndSelection(t *testing.T) {
 	if path, err := ResolveClient("", explicit, home, system); err != nil || path != filepath.Join(explicit, "client.yaml") {
 		t.Fatal(path, err)
 	}
-	text := "version: 1\nnode:\n  id: n1\n  state_dir: state\n  identity_dir: keys\n  listen: '127.0.0.1:40001'\nmodules:\n  network: {enabled: false, ignored_when_disabled: invalid}\n  workload: {enabled: false}\n  ingress: {enabled: false}\n"
+	text := "version: 1\nid: n1\ndata: state\nlisten: '127.0.0.1:40001'\ncontainers: {enabled: false}\n"
 	path := filepath.Join(root, "node.yaml")
 	write(path, text)
 	c, err := LoadNode(path)
-	if err != nil || c.Node.StateDir != filepath.Join(root, "state") {
+	if err != nil || c.Node.StateDir != filepath.Join(root, "state") || c.Node.IdentityDir != filepath.Join(root, "state", "identity") || c.Modules["network"].Enabled || c.Node.InboundOnly {
 		t.Fatal(c, err)
 	}
 	if _, err = os.Stat(c.Node.StateDir); !os.IsNotExist(err) {
 		t.Fatal("loader opened runtime resources", err)
 	}
-	for _, bad := range []string{strings.Replace(text, "version: 1", "version: 1\nversion: 1", 1), strings.Replace(text, "enabled: false", "enabled: no", 1), text + "unknown: 1\n", text + "---\nversion: 1\n", strings.Replace(text, "enabled: false", "enabled: &flag false", 1) + "alias: *flag\n", strings.Replace(text, "40001", "0", -1)} {
+	for _, bad := range []string{strings.Replace(text, "version: 1", "version: 1\nversion: 1", 1), strings.Replace(text, "enabled: false", "enabled: 'false'", 1), text + "unknown: 1\n", text + "---\nversion: 1\n", strings.Replace(text, "enabled: false", "enabled: &flag false", 1) + "dial: *flag\n", text + "node: {id: n1}\n", text + "modules: {}\n", text + "identity: keys\n", strings.Replace(text, "40001", "0", -1)} {
 		write(path, bad)
 		if _, err := LoadNode(path); err == nil {
 			t.Fatal("invalid YAML/schema accepted", bad)
@@ -72,7 +72,7 @@ func TestRealBoundaryConfigFilesAndSelection(t *testing.T) {
 func TestRealBoundaryActiveModuleSelectionAndNoSideEffects(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "node.yaml")
-	text := "version: 1\nnode:\n  id: a\n  state_dir: state\n  identity_dir: keys\n  listen: '127.0.0.1:40001'\nmodules:\n  network: {enabled: true}\n  workload: {enabled: true}\n  ingress: {enabled: false}\n"
+	text := "version: 1\nid: a\ndata: state\nlisten: '127.0.0.1:40001'\ncontainers: {enabled: true}\ndial: false\n"
 	write := func(b string) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(b), 0600); err != nil {
@@ -84,16 +84,18 @@ func TestRealBoundaryActiveModuleSelectionAndNoSideEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var n NetworkLocal
-	if err = c.Modules["network"].Decode(&n); err != nil || !n.Enabled || c.EngineEndpoint() != DefaultEngineAPI {
-		t.Fatal("typed module body", n, err)
+	if !c.Modules["network"].Enabled || !c.Modules["workload"].Enabled || c.Modules["ingress"].Enabled || !c.Node.InboundOnly || c.EngineEndpoint() != DefaultEngineAPI {
+		t.Fatal("containers and dial", c.Modules, c.Node.InboundOnly)
 	}
 	for _, bad := range []string{
-		strings.Replace(text, "network: {enabled: true}", "network: {enabled: true, unknown_socket: x}", 1),
-		strings.Replace(text, "network: {enabled: true}", "network: {enabled: true, docker_socket: x}", 1),
-		strings.Replace(text, "network: {enabled: true", "network: {enabled: false", 1),
-		strings.Replace(text, "workload: {enabled: true}", "workload: {enabled: true, unknown: 1}", 1),
-		strings.Replace(text, "workload: {enabled: true}", "workload: {enabled: true, lifecycle_sandbox: {binary: /usr/bin/bwrap}}", 1),
+		text + "docker_socket: x\n",
+		strings.Replace(text, "containers: {enabled: true}", "containers: true", 1),
+		strings.Replace(text, "containers: {enabled: true}", "containers: {enabled: false, root: [build]}", 1),
+		strings.Replace(text, "containers: {enabled: true}", "containers: {enabled: true, root: ['*', build]}", 1),
+		strings.Replace(text, "containers: {enabled: true}", "containers: {enabled: true, root: [build, build]}", 1),
+		strings.Replace(text, "containers: {enabled: true}", "containers: {enabled: true, root: [Build]}", 1),
+		text + "workload: {enabled: true}\n",
+		text + "lifecycle_sandbox: {binary: /usr/bin/bwrap}\n",
 	} {
 		write(bad)
 		if _, err = LoadNode(path); err == nil {
@@ -107,10 +109,10 @@ func TestRealBoundaryActiveModuleSelectionAndNoSideEffects(t *testing.T) {
 	}
 }
 
-func TestClusterAppWebNeedsNetworkAndResolvesTheSealKeyFile(t *testing.T) {
+func TestClusterAppWebTurnsOnNetworkAndResolvesTheSealKeyFile(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "node.yaml")
-	base := "version: 1\nnode:\n  id: a\n  state_dir: state\n  identity_dir: keys\n  listen: '127.0.0.1:40001'\nmodules:\n  network: {enabled: %s}\n  workload: {enabled: false}\n  ingress: {enabled: false}\n"
+	base := "version: 1\nid: a\ndata: state\nlisten: '127.0.0.1:40001'\ncontainers: {enabled: %s}\n"
 	load := func(network, extra string) (Node, error) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(fmt.Sprintf(base, network)+extra), 0600); err != nil {
@@ -118,7 +120,7 @@ func TestClusterAppWebNeedsNetworkAndResolvesTheSealKeyFile(t *testing.T) {
 		}
 		return LoadNode(path)
 	}
-	c, err := load("true", "cluster_apps:\n  web: {enabled: true, seal_key_file: web-seal.key}\n")
+	c, err := load("true", "cluster_apps:\n  web: {enabled: true, seal: web-seal.key}\n")
 	if err != nil || c.ClusterApps.Web.SealKeyFile != filepath.Join(root, "web-seal.key") || len(c.ClusterApps.Enabled()) != 1 || c.ClusterApps.Enabled()[0] != "web" {
 		t.Fatal(c.ClusterApps, err)
 	}
@@ -137,8 +139,8 @@ func TestClusterAppWebNeedsNetworkAndResolvesTheSealKeyFile(t *testing.T) {
 	if _, err = load("true", "cluster_apps:\n  web: {enabled: true, port: 40001}\n"); err == nil {
 		t.Fatal("port taken by node.listen accepted")
 	}
-	if _, err = load("false", "cluster_apps:\n  web: {enabled: true}\n"); err == nil {
-		t.Fatal("web without network accepted")
+	if c, err = load("false", "cluster_apps:\n  web: {enabled: true}\n"); err != nil || !c.Modules["network"].Enabled || c.Modules["workload"].Enabled {
+		t.Fatal("web turns on network only", c.Modules, err)
 	}
 	if c, err = load("false", "cluster_apps:\n  web: {enabled: false}\n"); err != nil || c.ClusterApps.Enabled() != nil {
 		t.Fatal("disabled web", err)
@@ -159,26 +161,12 @@ func TestFirewallKeepOpen(t *testing.T) {
 	}
 	none := []string{}
 	if ports, err := (NodeFirewall{KeepOpen: &none}).KeepOpenPorts(); err != nil || len(ports) != 0 {
-		t.Fatal("explicit empty keep_open keeps nothing", ports, err)
+		t.Fatal("explicit empty firewall.open keeps nothing", ports, err)
 	}
 	for _, bad := range []string{"22", "sctp/22", "tcp/0", "tcp/022", "tcp/70000", "tcp/22 from", "tcp/22 from 192.168.1.1/24", "tcp/22 from 10.0.0.0/8,10.0.0.0/8", "tcp/22 from fe80::%eth0/64"} {
 		list := []string{bad}
 		if _, err := (NodeFirewall{KeepOpen: &list}).KeepOpenPorts(); err == nil {
 			t.Error(bad, "accepted")
 		}
-	}
-}
-
-// An old node.yaml that still names the Docker socket is refused with a
-// message that says what to do (R18 E2: the engine is always sfed).
-func TestNodeRefusesTheRemovedDockerSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "node.yaml")
-	body := "version: 1\nnode:\n  id: a\n  state_dir: state\n  identity_dir: keys\n  listen: '127.0.0.1:40001'\nmodules:\n  network: {enabled: true, docker_socket: unix:///var/run/docker.sock}\n  workload: {enabled: false}\n  ingress: {enabled: false}\n"
-	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := LoadNode(path)
-	if err == nil || !strings.Contains(err.Error(), "docker_socket was removed") || !strings.Contains(err.Error(), DefaultEngineAPI) {
-		t.Fatal(err)
 	}
 }

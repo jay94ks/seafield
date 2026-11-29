@@ -38,7 +38,7 @@ export function MorePage() {
       <div className="li">
         {admin && (
           <Link to="/servers">
-            <span className="ic">▦</span>서버<span className="r">›</span>
+            <span className="ic">▦</span>노드<span className="r">›</span>
           </Link>
         )}
         <Link to="/deploy">
@@ -65,10 +65,10 @@ export function MorePage() {
           </span>
         </Link>
         <Link to="/more/shared">
-          <span className="ic">⇄</span>공유 자원<span className="r">망 · 외부 접속 · 저장소 · 비밀값 · 상태 검사 ›</span>
+          <span className="ic">⇄</span>공유 자원<span className="r">망 · 인그레스 · 저장소 · 비밀값 · 상태 검사 ›</span>
         </Link>
         <Link to="/more/system">
-          <span className="ic">⚙</span>시스템<span className="r">{admin ? '작업 공간 · 사용자 · AI · 웹 앱 ›' : '작업 공간 ›'}</span>
+          <span className="ic">⚙</span>시스템<span className="r">{admin ? '테넌트 · 사용자 · AI · 웹 앱 ›' : '테넌트 ›'}</span>
         </Link>
       </div>
       <div className="li">

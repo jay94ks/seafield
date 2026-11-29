@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -101,7 +102,7 @@ func managementMutation(ctx context.Context, c userauth.Client, target sfcp.Peer
 		}
 		return record.Result, nil
 	}
-	var reply userauth.Reply
+	var reply api.OperationReply
 	if fresh {
 		if len(before) == 1 {
 			if err := before[0](record.Operation); err != nil {

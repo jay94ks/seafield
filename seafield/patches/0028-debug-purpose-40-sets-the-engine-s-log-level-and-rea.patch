@@ -1,0 +1,448 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 17:42:18 +0000
+Subject: [PATCH 28/32] debug: purpose 40 sets the engine's log level and reads
+ its own log ring
+
+sfcd sends log-level from node.yaml diagnostics.debug on its start and
+reload (Until empty: until the next change; otherwise within 24 hours,
+then back to daemon.json). The engine keeps its last 2000 lines (each at
+most 16KiB) in memory for op logs. Lines below the configured level go
+only to that ring, never to stderr or journald, so a raised level is seen
+only through sfcd.
+
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index 6d5f791..8e68ed3 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -39,6 +39,7 @@
+ 	"github.com/moby/moby/v2/daemon/listeners"
+ 	dopts "github.com/moby/moby/v2/daemon/pkg/opts"
+ 	"github.com/moby/moby/v2/daemon/pkg/plugin"
++	"github.com/moby/moby/v2/daemon/seafield/debuglog"
+ 	"github.com/moby/moby/v2/daemon/seafield/dnsevents"
+ 	"github.com/moby/moby/v2/daemon/seafield/dnsup"
+ 	"github.com/moby/moby/v2/daemon/seafield/eventfeed"
+@@ -331,6 +332,8 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 	}
+ 	volumedrv.Root = filepath.Join(cli.Config.ExecRoot, "volumes")
+ 	sfcdClient := sfcd.New(sfcd.Socket(), peer.Allowed())
++	seafieldDebug = debuglog.Install(logrus.StandardLogger(), sfcdClient.BootID())
++	sfcdClient.Handle(sfcd.Debug, seafieldDebug.Serve())
+ 	volumeservice.ExtraDrivers = append(volumeservice.ExtraDrivers, volumedrv.New(sfcdClient))
+ 	bridge.Wrappers = append(bridge.Wrappers, netdrv.Wrap(sfcdClient))
+ 	ctrd.Source = imagesrc.New(sfcdClient)
+@@ -654,6 +657,9 @@ func (cli *daemonCLI) reloadConfig() {
+ 			case cfg.Debug && !debugEnabled: // enable debug
+ 				debug.Enable()
+ 			}
++			if seafieldDebug != nil {
++				seafieldDebug.Configured(logrus.GetLevel())
++			}
+ 		}
+ 	}
+ 
+@@ -1166,6 +1172,9 @@ func systemContainerdRunning(honorXDG bool) (string, bool, error) {
+ 	return addr, err == nil, nil
+ }
+ 
++// seafieldDebug owns the engine's log output and ring (purpose 40).
++var seafieldDebug *debuglog.Controller
++
+ // configureDaemonLogs sets the logging level and formatting. It expects
+ // the passed configuration to already be validated, and ignores invalid options.
+ func configureDaemonLogs(ctx context.Context, conf config.DaemonLogConfig) error {
+diff --git a/daemon/seafield/debuglog/debuglog.go b/daemon/seafield/debuglog/debuglog.go
+new file mode 100644
+index 0000000..3d92627
+--- /dev/null
++++ b/daemon/seafield/debuglog/debuglog.go
+@@ -0,0 +1,292 @@
++// Package debuglog serves purpose 40 EngineDebug: sfcd raises the engine's
++// log level (from node.yaml diagnostics.debug, on its start and reload) and
++// reads the engine's own recent lines from an in-memory ring. Lines below
++// the configured level (daemon.json log-level / debug) go only to the ring,
++// never to stderr or journald, so a raised level is visible only through
++// sfcd. The cluster's copy of the bodies is internal/enginedebug.
++package debuglog
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/moby/moby/v2/daemon/seafield/sfcd"
++	"github.com/sirupsen/logrus"
++)
++
++const (
++	// RingLines is how many lines the ring keeps.
++	RingLines = 2000
++	// MaxLine caps one line's Msg.
++	MaxLine = 16 << 10
++	// MaxBytes caps one "logs" answer's lines, counted as JSON.
++	MaxBytes = 64 << 10
++	// MaxFor is the longest a timed level lasts.
++	MaxFor = 24 * time.Hour
++)
++
++// Levels sfcd may set, lowest first.
++var Levels = []string{"debug", "info", "warn", "error"}
++
++// Line is one engine log line.
++type Line struct {
++	Seq   uint64
++	Time  string
++	Level string
++	Msg   string
++}
++
++// Range is an inclusive run of seqs the ring dropped.
++type Range struct{ From, To uint64 }
++
++// Controller owns the logger's output and the ring.
++type Controller struct {
++	logger *logrus.Logger
++	out    io.Writer
++	boot   string
++
++	wmu sync.Mutex // serializes writes to out
++
++	mu         sync.Mutex
++	configured logrus.Level
++	raised     logrus.Level // 0 (panic) = not raised
++	until      time.Time
++	timer      *time.Timer
++	lines      []Line
++	seq        uint64
++}
++
++// Install takes over logger's output: every entry is written to its old
++// Out when it is at or above the configured level (the logger's level
++// now), and kept in the ring. boot names this engine start.
++func Install(logger *logrus.Logger, boot string) *Controller {
++	c := &Controller{logger: logger, out: logger.Out, boot: boot, configured: logger.GetLevel()}
++	logger.AddHook(c)
++	logger.SetOutput(io.Discard)
++	return c
++}
++
++// Configured updates the configured level (a daemon.json reload) from the
++// logger's level now.
++func (c *Controller) Configured(l logrus.Level) {
++	c.mu.Lock()
++	c.configured = l
++	c.applyLocked()
++	c.mu.Unlock()
++}
++
++// applyLocked sets the logger to the more verbose of configured and raised.
++func (c *Controller) applyLocked() {
++	l := c.configured
++	if c.raised > l {
++		l = c.raised
++	}
++	c.logger.SetLevel(l)
++}
++
++// Levels implements logrus.Hook.
++func (c *Controller) Levels() []logrus.Level { return logrus.AllLevels }
++
++// Fire implements logrus.Hook. logrus holds its lock while hooks run.
++func (c *Controller) Fire(e *logrus.Entry) error {
++	c.mu.Lock()
++	configured := c.configured
++	c.mu.Unlock()
++	if e.Level <= configured {
++		if b, err := c.logger.Formatter.Format(e); err == nil {
++			c.wmu.Lock()
++			_, _ = c.out.Write(b)
++			c.wmu.Unlock()
++		}
++	}
++	c.add(e)
++	return nil
++}
++
++func (c *Controller) add(e *logrus.Entry) {
++	var b strings.Builder
++	b.WriteString(e.Message)
++	keys := make([]string, 0, len(e.Data))
++	for k := range e.Data {
++		keys = append(keys, k)
++	}
++	sort.Strings(keys)
++	for _, k := range keys {
++		fmt.Fprintf(&b, " %s=%v", k, e.Data[k])
++	}
++	msg := b.String()
++	if len(msg) > MaxLine {
++		msg = msg[:MaxLine]
++	}
++	c.mu.Lock()
++	c.seq++
++	c.lines = append(c.lines, Line{Seq: c.seq, Time: e.Time.UTC().Format(time.RFC3339Nano), Level: levelName(e.Level), Msg: msg})
++	if len(c.lines) > RingLines {
++		c.lines = append(c.lines[:0:0], c.lines[len(c.lines)-RingLines:]...)
++	}
++	c.mu.Unlock()
++}
++
++func levelName(l logrus.Level) string {
++	if l == logrus.WarnLevel {
++		return "warn"
++	}
++	return l.String()
++}
++
++// SetLevelQ is op "log-level".
++type SetLevelQ struct {
++	sfcd.Request
++	Level string
++	Until string
++}
++
++// SetLevelA is its answer.
++type SetLevelA struct {
++	sfcd.Reply
++	Level      string
++	Configured string
++	Until      string
++}
++
++// LogsQ is op "logs".
++type LogsQ struct {
++	sfcd.Request
++	After    uint64
++	MaxBytes int
++}
++
++// LogsA is its answer.
++type LogsA struct {
++	sfcd.Reply
++	Boot        string
++	First, Last uint64
++	Gap         *Range
++	Lines       []Line
++}
++
++// SetLevel raises (or resets, level "") the level until until (zero: until
++// the next change).
++func (c *Controller) SetLevel(level string, until time.Time) SetLevelA {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.timer != nil {
++		c.timer.Stop()
++		c.timer = nil
++	}
++	c.raised, c.until = 0, time.Time{}
++	if level != "" {
++		l, _ := logrus.ParseLevel(level)
++		c.raised, c.until = l, until
++		if !until.IsZero() {
++			c.timer = time.AfterFunc(time.Until(until), func() { c.SetLevel("", time.Time{}) })
++		}
++	}
++	c.applyLocked()
++	a := SetLevelA{Level: levelName(c.logger.GetLevel()), Configured: levelName(c.configured)}
++	if !c.until.IsZero() {
++		a.Until = c.until.Format(time.RFC3339)
++	}
++	return a
++}
++
++// Logs returns the lines after after, up to maxBytes of their JSON.
++func (c *Controller) Logs(after uint64, maxBytes int) LogsA {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	a := LogsA{Boot: c.boot, Lines: []Line{}}
++	if len(c.lines) > 0 && after+1 < c.lines[0].Seq {
++		a.Gap = &Range{From: after + 1, To: c.lines[0].Seq - 1}
++	}
++	size := 0
++	for _, l := range c.lines {
++		if l.Seq <= after {
++			continue
++		}
++		raw, _ := json.Marshal(l)
++		if len(a.Lines) > 0 && size+len(raw) > maxBytes {
++			break
++		}
++		if len(a.Lines) == 0 {
++			a.First = l.Seq
++		}
++		a.Lines, a.Last, size = append(a.Lines, l), l.Seq, size+len(raw)
++	}
++	return a
++}
++
++func validLevel(l string) bool {
++	for _, v := range Levels {
++		if v == l {
++			return true
++		}
++	}
++	return false
++}
++
++// parseSet checks q against now.
++func parseSet(q SetLevelQ, now time.Time) (time.Time, error) {
++	if q.Level == "" {
++		if q.Until != "" {
++			return time.Time{}, errors.New("a reset takes no until")
++		}
++		return time.Time{}, nil
++	}
++	if !validLevel(q.Level) {
++		return time.Time{}, fmt.Errorf("level %q", q.Level)
++	}
++	if q.Until == "" {
++		return time.Time{}, nil
++	}
++	until, err := time.Parse(time.RFC3339, q.Until)
++	if err != nil {
++		return time.Time{}, err
++	}
++	if !until.After(now) || until.Sub(now) > MaxFor {
++		return time.Time{}, errors.New("until out of range")
++	}
++	return until.UTC(), nil
++}
++
++// Serve answers purpose 40.
++func (c *Controller) Serve() sfcd.Handler {
++	return func(_ context.Context, st *sfcd.Stream, req sfcd.Request, body []byte) error {
++		dec := json.NewDecoder(bytes.NewReader(body))
++		dec.DisallowUnknownFields()
++		switch req.Op {
++		case "log-level":
++			var q SetLevelQ
++			if dec.Decode(&q) != nil {
++				break
++			}
++			until, err := parseSet(q, time.Now())
++			if err != nil {
++				break
++			}
++			a := c.SetLevel(q.Level, until)
++			a.Reply = sfcd.Reply{OpID: req.OpID}
++			logrus.WithFields(logrus.Fields{"engine_level": a.Level, "until": a.Until}).Info("seafield: engine log level set by sfcd")
++			return st.Answer(&a)
++		case "logs":
++			var q LogsQ
++			if dec.Decode(&q) != nil || q.MaxBytes < 0 || q.MaxBytes > MaxBytes {
++				break
++			}
++			if q.MaxBytes == 0 {
++				q.MaxBytes = MaxBytes
++			}
++			a := c.Logs(q.After, q.MaxBytes)
++			a.Reply = sfcd.Reply{OpID: req.OpID}
++			return st.Answer(&a)
++		}
++		return st.Answer(&sfcd.Reply{OpID: req.OpID, Result: sfcd.NotApplied, Reason: sfcd.Invalid})
++	}
++}
+diff --git a/daemon/seafield/debuglog/debuglog_test.go b/daemon/seafield/debuglog/debuglog_test.go
+new file mode 100644
+index 0000000..53d7821
+--- /dev/null
++++ b/daemon/seafield/debuglog/debuglog_test.go
+@@ -0,0 +1,90 @@
++package debuglog
++
++import (
++	"bytes"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/sirupsen/logrus"
++)
++
++func TestRaisedLevelGoesOnlyToTheRing(t *testing.T) {
++	var out bytes.Buffer
++	l := logrus.New()
++	l.SetOutput(&out)
++	l.SetLevel(logrus.InfoLevel)
++	c := Install(l, "boot1")
++
++	l.Debug("hidden")
++	l.Info("first")
++	if a := c.Logs(0, MaxBytes); len(a.Lines) != 1 || a.Lines[0].Msg != "first" || a.Boot != "boot1" {
++		t.Fatal(a)
++	}
++	a := c.SetLevel("debug", time.Time{})
++	if a.Level != "debug" || a.Configured != "info" || a.Until != "" {
++		t.Fatal(a)
++	}
++	l.WithField("k", "v").Debug("shown in ring")
++	if strings.Contains(out.String(), "shown in ring") || !strings.Contains(out.String(), "first") {
++		t.Fatal("debug lines stay out of stderr/journald:", out.String())
++	}
++	if g := c.Logs(1, MaxBytes); len(g.Lines) != 1 || g.Lines[0].Msg != "shown in ring k=v" || g.Lines[0].Level != "debug" {
++		t.Fatal(g)
++	}
++	// Timed level ends by itself.
++	c.SetLevel("debug", time.Now().Add(50*time.Millisecond))
++	time.Sleep(150 * time.Millisecond)
++	if l.GetLevel() != logrus.InfoLevel {
++		t.Fatal(l.GetLevel())
++	}
++	// Reload to debug in daemon.json: debug lines go out again.
++	l.SetLevel(logrus.DebugLevel)
++	c.Configured(logrus.DebugLevel)
++	l.Debug("configured debug")
++	if !strings.Contains(out.String(), "configured debug") {
++		t.Fatal(out.String())
++	}
++	c.Configured(logrus.InfoLevel)
++	if a := c.SetLevel("", time.Time{}); a.Level != "info" {
++		t.Fatal(a)
++	}
++}
++
++func TestRingCapsAndGap(t *testing.T) {
++	l := logrus.New()
++	l.SetOutput(&bytes.Buffer{})
++	c := Install(l, "b")
++	l.Info(strings.Repeat("x", MaxLine+100))
++	if a := c.Logs(0, MaxBytes); len(a.Lines[0].Msg) != MaxLine {
++		t.Fatal(len(a.Lines[0].Msg))
++	}
++	for i := 0; i < RingLines+5; i++ {
++		l.Info("y")
++	}
++	a := c.Logs(0, MaxBytes)
++	if a.Gap == nil || a.Gap.From != 1 || a.First != a.Gap.To+1 {
++		t.Fatal(a.Gap, a.First)
++	}
++	if b := c.Logs(a.Last-1, 1); len(b.Lines) != 1 {
++		t.Fatal("at least one line even over MaxBytes", b)
++	}
++}
++
++func TestParseSet(t *testing.T) {
++	now := time.Now()
++	for _, bad := range []SetLevelQ{
++		{Level: "trace"},
++		{Level: "", Until: now.Add(time.Hour).Format(time.RFC3339)},
++		{Level: "debug", Until: now.Add(25 * time.Hour).Format(time.RFC3339)},
++		{Level: "debug", Until: now.Add(-time.Hour).Format(time.RFC3339)},
++		{Level: "debug", Until: "tomorrow"},
++	} {
++		if _, err := parseSet(bad, now); err == nil {
++			t.Fatal(bad)
++		}
++	}
++	if u, err := parseSet(SetLevelQ{Level: "warn"}, now); err != nil || !u.IsZero() {
++		t.Fatal(u, err)
++	}
++}

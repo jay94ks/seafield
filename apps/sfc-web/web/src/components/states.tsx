@@ -4,10 +4,11 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError } from '../api/client';
 import type { Loaded } from '../lib/usePoll';
 import { hhmmss } from '../lib/format';
+import { tr } from '../i18n';
 
 export function Skeleton({ rows = 4 }: { rows?: number }) {
   return (
-    <div className="skeleton" aria-busy="true" aria-label="불러오는 중">
+    <div className="skeleton" aria-busy="true" aria-label={tr('불러오는 중')}>
       {Array.from({ length: rows }, (_, i) => (
         <i key={i} style={{ width: `${90 - ((i * 13) % 30)}%` }} />
       ))}
@@ -27,57 +28,74 @@ export function Empty({ kind = 'first', title, children, action }: { kind?: 'fir
 }
 
 const CODE_TEXT: Record<string, string> = {
-  denied: '권한이 없거나 대상이 없습니다',
-  'key-login-disabled': '이 웹 앱은 개인 키 로그인을 꺼 두었습니다. 비밀번호나 토큰으로 로그인하세요',
-  invalid: '입력이 맞지 않습니다',
-  rejected: 'sfcd가 실행 전에 거절했습니다',
-  'invalid-certificate': 'sfcd가 체인이나 키를 받지 않았습니다',
-  unavailable: '지금은 클러스터가 응답할 수 없습니다(합의 없음 등)',
-  unknown: '결과를 확인하지 못했습니다',
-  expired: '요청 보존 시간이 지났습니다',
-  'not-leader': '리더가 아닌 서버가 받았습니다',
-  'ledger-full': '요청 기록 공간이 부족합니다',
-  'session-expired': '세션이 만료됐습니다',
-  'not-session-issuer': '이 서버는 로그인을 발급하지 않습니다(투표 서버가 아님)',
-  disconnected: 'sfcd 연결이 끊겼습니다',
-  'op-conflict': '같은 작업 ID에 다른 내용이 보내졌습니다',
-  'condition-failed': '그사이 버전이 바뀌었습니다',
-  csrf: '요청 확인 헤더가 없습니다',
-  'not-found': '찾지 못했습니다',
-  exists: '같은 이름의 파일이 이미 있습니다',
-  'limit-user-temp': '내 임시 단독 컨테이너 수가 상한(8개)에 닿았습니다',
-  'limit-tenant': '작업 공간 단독 컨테이너 수가 상한(32개)에 닿았습니다',
-  'limit-node': '이 서버의 단독 컨테이너 수가 상한(서버당 64개)에 닿았습니다. 다른 서버를 고르세요',
-  HOST_PORT_CONFLICT: '이 서버에서 이미 쓰는 서버 포트입니다. 다른 포트를 적거나 비워서 서버가 고르게 하세요',
-  'host-port-conflict': '이 서버에서 이미 쓰는 서버 포트입니다. 다른 포트를 적거나 비워서 서버가 고르게 하세요',
-  INVALID_PUBLISHED_PORTS: 'ports 값을 읽을 수 없습니다(컨테이너 포트·서버 포트·받을 주소·프로토콜 tcp/udp)',
-  'volume-file-unknown': '처리 결과를 확인하지 못했습니다. 다시 보내면 같은 작업으로 이어 갑니다',
-  'volume-file-mismatch': '받은 파일이 서버가 알려 준 길이·digest와 맞지 않습니다',
-  transport: '웹 서버에 연결하지 못했습니다',
-  'bad-request': '요청 모양이 맞지 않습니다',
-  'confirm-mismatch': '확인용 입력이 맞지 않습니다',
-  'ticket-expired': '로그인 확인 시간이 지났습니다. 처음부터 다시 해 주세요',
-  settled: '이미 결과가 확정된 작업입니다',
-  'system-range': '10.254.0.0/16은 시스템 망(sfc-system)이 쓰는 대역이라 쓸 수 없습니다',
-  'bad-payload': '입력한 칸이 이 동작의 형식과 맞지 않습니다. 없는 칸이 있거나, 통째로 바꾸는 칸이 빠졌습니다',
-  'system-range-overlap': '시스템 망(sfc-system) 대역과 겹쳐 sfcd가 거절했습니다. 시스템 망 대역이 바뀌었을 수 있으니 다른 CIDR을 고르세요',
-  'cursor-expired': '목록 위치가 만료됐습니다. 처음부터 다시 읽어 주세요',
-  missing: '찾지 못했습니다',
-  unsupported: '아직 지원하지 않는 기능입니다',
-  timeout: '응답 시간이 지났습니다',
-  'digest-mismatch': '미리보기 뒤 app.yaml이 바뀌었습니다. 다시 미리보기 해 주세요',
-  'upload-missing': '이어 올릴 업로드가 사라졌습니다. 새로 배포해 주세요',
-  job: '배포 묶음에는 결과 조회·재개가 없습니다',
-  'archive-keys': '클러스터 키와 관리자 키가 둘 다 있어야 보관할 수 있습니다',
-  'no-app': '앱에 딸린 데이터 저장소만 할 수 있습니다',
+  denied: tr('권한이 없거나 대상이 없습니다'),
+  'key-login-disabled': tr('이 웹 앱은 개인 키 로그인을 꺼 두었습니다. 비밀번호나 토큰으로 로그인하세요'),
+  invalid: tr('입력이 맞지 않습니다'),
+  rejected: tr('sfcd가 실행 전에 거절했습니다'),
+  'invalid-certificate': tr('sfcd가 체인이나 키를 받지 않았습니다'),
+  unavailable: tr('지금은 클러스터가 응답할 수 없습니다(합의 없음 등)'),
+  unknown: tr('결과를 확인하지 못했습니다'),
+  expired: tr('요청 보존 시간이 지났습니다'),
+  'not-leader': tr('리더가 아닌 노드가 받았습니다'),
+  'ledger-full': tr('요청 기록 공간이 부족합니다'),
+  'session-expired': tr('세션이 만료됐습니다'),
+  'not-session-issuer': tr('이 노드는 로그인을 발급하지 않습니다(투표 노드가 아님)'),
+  disconnected: tr('sfcd 연결이 끊겼습니다'),
+  'op-conflict': tr('같은 작업 ID에 다른 내용이 보내졌습니다'),
+  'condition-failed': tr('그사이 버전이 바뀌었습니다'),
+  csrf: tr('요청 확인 헤더가 없습니다'),
+  'not-found': tr('찾지 못했습니다'),
+  exists: tr('같은 이름의 파일이 이미 있습니다'),
+  'limit-user-temp': tr('내 임시 단독 컨테이너 수가 상한(8개)에 닿았습니다'),
+  'limit-tenant': tr('테넌트 단독 컨테이너 수가 상한(32개)에 닿았습니다'),
+  'limit-node': tr('이 노드의 단독 컨테이너 수가 상한(노드당 64개)에 닿았습니다. 다른 노드를 고르세요'),
+  HOST_PORT_CONFLICT: tr('이 노드에서 이미 쓰는 노드 포트입니다. 다른 포트를 적거나 비워서 노드가 고르게 하세요'),
+  'host-port-conflict': tr('이 노드에서 이미 쓰는 노드 포트입니다. 다른 포트를 적거나 비워서 노드가 고르게 하세요'),
+  INVALID_PUBLISHED_PORTS: tr('ports 값을 읽을 수 없습니다(컨테이너 포트·노드 포트·받을 주소·프로토콜 tcp/udp)'),
+  'volume-file-unknown': tr('처리 결과를 확인하지 못했습니다. 다시 보내면 같은 작업으로 이어 갑니다'),
+  'volume-file-mismatch': tr('받은 파일이 웹 서버가 알려 준 길이·digest와 맞지 않습니다'),
+  transport: tr('웹 서버에 연결하지 못했습니다'),
+  'bad-request': tr('요청 모양이 맞지 않습니다'),
+  'confirm-mismatch': tr('확인용 입력이 맞지 않습니다'),
+  'ticket-expired': tr('로그인 확인 시간이 지났습니다. 처음부터 다시 해 주세요'),
+  settled: tr('이미 결과가 확정된 작업입니다'),
+  'system-range': tr('10.254.0.0/16은 시스템 망(sfc-system)이 쓰는 대역이라 쓸 수 없습니다'),
+  'bad-payload': tr('입력한 칸이 이 동작의 형식과 맞지 않습니다. 없는 칸이 있거나, 통째로 바꾸는 칸이 빠졌습니다'),
+  'system-range-overlap': tr('시스템 망(sfc-system) 대역과 겹쳐 sfcd가 거절했습니다. 시스템 망 대역이 바뀌었을 수 있으니 다른 CIDR을 고르세요'),
+  'cursor-expired': tr('목록 위치가 만료됐습니다. 처음부터 다시 읽어 주세요'),
+  missing: tr('찾지 못했습니다'),
+  unsupported: tr('아직 지원하지 않는 기능입니다'),
+  timeout: tr('응답 시간이 지났습니다'),
+  'digest-mismatch': tr('미리보기 뒤 app.yaml이 바뀌었습니다. 다시 미리보기 해 주세요'),
+  'upload-missing': tr('이어 올릴 업로드가 사라졌습니다. 새로 배포해 주세요'),
+  job: tr('배포 묶음에는 결과 조회·재개가 없습니다'),
+  'archive-keys': tr('클러스터 키와 관리자 키가 둘 다 있어야 보관할 수 있습니다'),
+  'no-app': tr('앱에 딸린 데이터 저장소만 할 수 있습니다'),
+};
+
+/** code invalid에 sfcd가 붙인 inputCode(정의 검사 규칙) → 알아듣기 쉬운 문장 */
+const INPUT_CODE_TEXT: Record<string, string> = {
+  PLACEMENT_REQUIRED: tr('노드를 골라 주세요. 실행할 노드가 정해지지 않았습니다'),
+  EXPLICIT_ATTACHMENTS_REQUIRED: tr('networks는 목록이 아니라 {망 이름: {}} 꼴로 적어 주세요'),
+  NETWORK_BINDING_REQUIRED: tr('이 테넌트에 없는 망을 썼습니다. 망 이름을 확인해 주세요'),
+  VOLUME_BINDING_REQUIRED: tr('이 테넌트에 없는 데이터 저장소를 썼습니다. 이름을 확인해 주세요'),
+  SECRET_BINDING_REQUIRED: tr('이 테넌트에 없는 비밀 값을 썼습니다. 이름을 확인해 주세요'),
+  RESOURCE_BUDGET_REQUIRED: tr('CPU·메모리 상한을 정하지 못했습니다. 이 노드에서 테넌트가 쓸 수 있는 자원이 없는지 확인해 주세요'),
+  NODE_CAPACITY: tr('이 노드에 남은 CPU·메모리가 모자랍니다. 상한을 줄이거나 다른 노드를 골라 주세요'),
+  UNSUPPORTED_FIELD: tr('받지 않는 칸이 있습니다'),
+  ROOT_GRANT_REQUIRED: tr('이 노드에서 이 테넌트는 root 컨테이너를 쓸 수 없습니다. 관리자 허가가 필요합니다'),
+  NONROOT_USER_REQUIRED: tr('사용자 UID·GID 0은 root로 실행에서만 쓸 수 있습니다'),
 };
 
 export function errorText(e: unknown): { code: string; title: string; message: string } {
-  if (e instanceof ApiError) return { code: e.code, title: CODE_TEXT[e.code] ?? '요청을 처리하지 못했습니다', message: e.body.message ?? '' };
+  if (e instanceof ApiError) {
+    const input = e.code === 'invalid' && e.body.inputCode ? INPUT_CODE_TEXT[e.body.inputCode] : undefined;
+    return { code: e.code, title: input ?? CODE_TEXT[e.code] ?? tr('요청을 처리하지 못했습니다'), message: e.body.message ?? '' };
+  }
   const m = (e as Error)?.message ?? String(e);
   // 화면이 직접 '없음'을 알린 경우(예: 이 앱이 없거나 볼 권한이 없음)는 화면 오류가 아니라 사실 그대로 보인다.
   if ((e as Error)?.name === 'NotFound') return { code: 'not-found', title: m || CODE_TEXT['not-found'], message: '' };
-  return { code: 'client', title: '화면 오류', message: m };
+  return { code: 'client', title: tr('화면 오류'), message: m };
 }
 
 const HANGUL = /[\uac00-\ud7a3]/;
@@ -89,24 +107,23 @@ export function errorLine(e: unknown): string {
 }
 
 /** ㉚ 오류 띠: 무엇이·왜(코드)·기준 시각·다음 행동, 원문은 '자세히' */
-export function ErrorBand({ error, what = '불러오지 못했습니다', onRetry, at }: { error: unknown; what?: string; onRetry?: () => void; at?: Date }) {
+export function ErrorBand({ error, what = tr('불러오지 못했습니다'), onRetry, at }: { error: unknown; what?: string; onRetry?: () => void; at?: Date }) {
   const t = errorText(error);
-  const raw = `코드: ${t.code}\n${error instanceof ApiError ? JSON.stringify(error.body, null, 2) : t.message}`;
+  const raw = tr('코드: {code}\n{p1}', { code: t.code, p1: error instanceof ApiError ? JSON.stringify(error.body, null, 2) : t.message });
   return (
     <div className="errband" role="alert">
       <span className="title">{what}</span>
       <span>
         {errorLine(error)}
-        {at ? <span className="muted"> · {hhmmss(at)} 기준</span> : null}
+        {at ? <span className="muted"> · {tr('{time} 기준', { time: hhmmss(at) })}</span> : null}
       </span>
       <div className="row">
         {onRetry && (
           <button type="button" className="btn sm" onClick={onRetry}>
-            다시 시도
-          </button>
+            {tr('다시 시도')}</button>
         )}
         <details>
-          <summary className="small muted">자세히</summary>
+          <summary className="small muted">{tr('자세히')}</summary>
           <pre className="mono">{raw}</pre>
         </details>
       </div>
@@ -131,14 +148,14 @@ export function Load<T>({ q, children, what, rows }: { q: Loaded<T>; children: (
     return (
       <div className="col">
         <Skeleton rows={rows} />
-        {slow && <span className="small muted">응답을 10초 넘게 기다리고 있습니다(sfcd 조회).</span>}
+        {slow && <span className="small muted">{tr('응답을 10초 넘게 기다리고 있습니다(sfcd 조회).')}</span>}
       </div>
     );
   }
   return (
     <>
       {q.manual && <div className="progress-line" aria-hidden="true" />}
-      {q.error ? <ErrorBand error={q.error} what="다시 읽지 못해 이전 내용을 보여 줍니다" onRetry={q.refreshByUser} at={q.asOf} /> : null}
+      {q.error ? <ErrorBand error={q.error} what={tr('다시 읽지 못해 이전 내용을 보여 줍니다')} onRetry={q.refreshByUser} at={q.asOf} /> : null}
       {children(q.data)}
     </>
   );

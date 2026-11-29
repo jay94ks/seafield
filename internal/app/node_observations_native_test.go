@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -302,7 +303,7 @@ func verifyTwoNodeNativeObservations(t *testing.T, ctx context.Context, a, b *Ru
 		}
 	}
 
-	scoped, err := user.NodeSummary(ctx, ap, reader, userauth.NodeObservationQuery{Tenant: "first"})
+	scoped, err := user.NodeSummary(ctx, ap, reader, api.NodeObservationQuery{Tenant: "first"})
 	if err != nil || len(scoped.Nodes) != 1 || scoped.Nodes[0].Node != "node-a" || scoped.Nodes[0].Admin != nil || scoped.Nodes[0].Usage == nil || scoped.Nodes[0].Usage.Containers == nil || *scoped.Nodes[0].Usage.Containers != 1 {
 		t.Fatal("actual tenant native count/filter", err, scoped)
 	}
@@ -313,7 +314,7 @@ func verifyTwoNodeNativeObservations(t *testing.T, ctx context.Context, a, b *Ru
 		}
 	}
 	for _, node := range []string{"node-a", "node-b"} {
-		reply, e := user.NodeDisks(ctx, ap, session, userauth.NodeObservationQuery{Node: node})
+		reply, e := user.NodeDisks(ctx, ap, session, api.NodeObservationQuery{Node: node})
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -14,7 +14,7 @@ sfcli --tenant shop cd sync website --request-id sync-2 --operation rollout-2
 
 앱 조회의 `CD.LocalRevision`, `LocalTarget`, `LocalActor`, `LocalServices`가 편집 기준이다. 기본은 signed `Target`과 정확한 이전 local revision CAS이며 `--expected-revision N`은 기존 strict CD/root CAS를 선택한다. `--local-revision N`으로 이전 local revision도 명시 확인할 수 있다. 무관한 업로드/health 보고가 원 편집 의도를 바꾸지 않으며, 다른 local 편집·source/정책/실행 변경은 원 Target을 무효화한다.
 
-put은 기존 소유자별 app-upload를 사용한다. 서버가 완료된 원 바이트의 digest·서비스 이름·tenant/app/deployment를 다시 확인하고 후보와 작성자 서명을 함께 저장한 뒤 업로드를 소비한다. 업로드 중 끊기면 같은 `--file`·`--request-id`와 `--resume-original`로 원 조각 요청을 이어간다. 최종 편집 요청이 이미 journal에 있으면 `--file`을 생략하고 원 결과/요청만 조회·재개한다. 소비됐을 수 있는 업로드를 자동 재생성하지 않는다. clear도 원 서명 요청을 보존한다.
+put은 기존 소유자별 app-upload를 사용한다. 노드가 완료된 원 바이트의 digest·서비스 이름·tenant/app/deployment를 다시 확인하고 후보와 작성자 서명을 함께 저장한 뒤 업로드를 소비한다. 업로드 중 끊기면 같은 `--file`·`--request-id`와 `--resume-original`로 원 조각 요청을 이어간다. 최종 편집 요청이 이미 journal에 있으면 `--file`을 생략하고 원 결과/요청만 조회·재개한다. 소비됐을 수 있는 업로드를 자동 재생성하지 않는다. clear도 원 서명 요청을 보존한다.
 
 작성자는 현재 Deploy와 대상 노드/이미지·망·lifecycle·Volume/Secret 권한을 가져야 한다. 원 CD 등록 grant와 Group 승인 requester는 그대로이며 작성자의 권한을 대신하지 않는다. 새 효과와 Binding/Secret 공급에서 수락 당시의 별도 작성자 grant를 현재 권한으로 다시 검사한다. 후보 편집/clear 뒤에도 과거 실행의 grant는 고정 보존한다. 로컬 편집 자체에 ManageCD는 요구하지 않지만 실제 sync에는 기존 CD 권한·원 등록 grant·Group 승인이 필요하다.
 
@@ -86,6 +86,6 @@ Diff의 optional `Replacement`는 현재 원 claim과 후보의 노드별 교체
 | `Digest` | 전체 JSON의 SHA-256, 고정32 byte array |
 | `Data` | 최대24KiB의 JSON 조각, Go JSON byte slice의 base64 |
 
-모든 part는 같은 길이·digest·선택자여야 한다. source/현재 값이 달라져 원 digest와 맞지 않으면 conflict이며, 권한을 매 요청 재검사한다. 원 snapshot을 다른 후보로 이어 붙이거나 완전하지 않은 부분을 전체 값으로 출력하지 않는다. 별도 조회 서버·비인증 RPC·관리 변경은 만들지 않는다.
+모든 part는 같은 길이·digest·선택자여야 한다. source/현재 값이 달라져 원 digest와 맞지 않으면 conflict이며, 권한을 매 요청 재검사한다. 원 snapshot을 다른 후보로 이어 붙이거나 완전하지 않은 부분을 전체 값으로 출력하지 않는다. 별도 조회 노드·비인증 RPC·관리 변경은 만들지 않는다.
 
 다중 배치 서비스의 field 변경은 한 임의 Task를 선택하지 않고 해당 서비스의 모든 instance anchor에 고정한다(최대128). 각 anchor의 현재 Task/Binding과 대상 field 의도 CAS를 확인한다. 같은 노드의 여러 ordinal도 별도 anchor이며 현재 health 보고만으로 field target을 바꾸지 않는다.

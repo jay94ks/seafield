@@ -57,6 +57,9 @@ func (r NativeReady) Verify() error {
 		}
 		return nil
 	}
+	if r.Spec.Kind == ClusterImagesKind {
+		return r.verifyClusterImages()
+	}
 	if r.Fixed != nil {
 		return ErrNativeVolume
 	}

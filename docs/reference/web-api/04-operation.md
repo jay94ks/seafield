@@ -30,6 +30,8 @@
 |---|---|
 | `GET /ops?state=&limit=&children=1&batch=` | 내 작업 기록(최신순). state 생략 시 전체. `batch`를 주면 그 묶음만. 배포 묶음의 단계 행(`parent`가 있는 행)은 `children=1`일 때만 |
 | `GET /ops/{id}` | 하나 |
+| `GET /t/{t}/apps/{app}/ops?limit=&cursor=` | 앱 상세 '기록' 탭: 누가 하든 이 앱에 한 일(최신순) `{items, next?}`. 줄 `{id, source, action, state, submitter, submittedAt, target?, version?, result?:{code}}`. `source:"web"`은 모든 사용자가 웹으로 보낸 이 앱의 작업(대상 `<앱>`(배포), `app/<앱>`, `app/<앱>/…`, 묶음 단계 행 제외), `source:"sfcd"`는 웹 작업이 없는 sfcd 앱 revision(CLI·자동 배포, `action:"deploy"`, `state`는 sfcd 상태 소문자). 웹 배포가 만든 revision은 그 웹 줄의 `version`으로 붙는다. 서명 원본·입력값은 없다. sfcd에 앱 revision을 먼저 읽어 거절되면 그 오류(웹 기록도 없음). `limit` 1..200(기본 50), `cursor`는 앞 쪽의 `next`. 자동 배포 판단 기록은 `GET /t/{t}/apps/{app}/cd/history`. 다른 사람의 웹 작업은 `GET /ops/{id}`로 열리지 않는다. 실시간: 새 live 종류 없이 그 앱의 `app` ref나 내 `op` ref가 오면 다시 읽는다 |
+| `GET /t/{t}/standalone/{name}/ops?limit=&cursor=` | 단독 컨테이너 상세 '기록' 탭: 같은 모양. 대상 `<이름>`(`standalone-up`), `standalone/<이름>`인 웹 작업만이다(sfcd에 단독 컨테이너 revision 기록이 없다). sfcd에 그 컨테이너를 먼저 읽어 본다 |
 | `POST /ops/{id}/result` | 저장한 원 operation 그대로 `result`. 못 찾으면 `unknown` 유지(미실행 증거 아님) |
 | `POST /ops/{id}/resume` | 같은 원 operation을 현재 세션 권한으로 `resume`. 확정된 작업은 409 `settled`. 거부돼도 원 상태는 바뀌지 않는다 |
 | `GET /ops/{id}/reason` | 그 op의 서명 원본 안에 든 사유 `{found, reason?, incident?, approvedBy?}`. 웹이 저장한 원본에서 읽는다(sfcd에 따로 읽는 method 없음). 배포 같은 묶음 op는 409 `job` |

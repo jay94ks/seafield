@@ -181,11 +181,11 @@ func verifyManagedAppMoveQuiesce(t *testing.T, ctx context.Context, source, targ
 		if err != nil {
 			t.Fatal(err)
 		}
-		target.backupArtifacts, err = openBackupArtifacts(filepath.Join(root, "app-move-target-artifacts"), p.Cluster, target.Identity.Public, runtimeBackupBackend{target}, runtimeMoveBackend{target})
+		target.volume.backups, err = openBackupArtifacts(filepath.Join(root, "app-move-target-artifacts"), p.Cluster, target.Identity.Public, runtimeBackupBackend{target}, runtimeMoveBackend{target})
 		if err != nil {
 			t.Fatal(err)
 		}
-		target.volumeRestores, err = reconcile.OpenJournal(filepath.Join(root, "app-move-target-restores.db"))
+		target.volume.restores, err = reconcile.OpenJournal(filepath.Join(root, "app-move-target-restores.db"))
 		if err != nil {
 			t.Fatal(err)
 		}

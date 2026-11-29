@@ -1,6 +1,6 @@
 ## 유지 규칙
 
-앱/이관 단계가 거부되면 CLI는 로컬 원 operation에서 읽은 request/action·epoch·root_revision과 expected_revision을 결과와 함께 출력한다. 기본/과거 요청의 root_revision은 서명된 모듈 root CAS다. artifact upload의 begin/part/abort는 서버가 Change의 action으로 upload CAS를 정하며 CLI는 cas=upload를 출력한다. 이 모드에서 root_revision은 원 관측 지점이고 expected_revision은 정확한 upload의 생성0/현재 revision CAS다. 현재 권한/예산·digest·원 결과는 유지하고 앱 수락/이관/기타 관리 변경은 기존 CAS를 적용한다. 거부 결과의 Revision만으로 두 CAS를 같은 값으로 해석하지 않는다. 진단 출력이나 재로그인이 과거 원 요청을 새 모드로 전환/재서명/재제출하지 않는다.
+앱/이관 단계가 거부되면 CLI는 로컬 원 operation에서 읽은 request/action·epoch·root_revision과 expected_revision을 결과와 함께 출력한다. 기본/과거 요청의 root_revision은 서명된 모듈 root CAS다. artifact upload의 begin/part/abort는 노드가 Change의 action으로 upload CAS를 정하며 CLI는 cas=upload를 출력한다. 이 모드에서 root_revision은 원 관측 지점이고 expected_revision은 정확한 upload의 생성0/현재 revision CAS다. 현재 권한/예산·digest·원 결과는 유지하고 앱 수락/이관/기타 관리 변경은 기존 CAS를 적용한다. 거부 결과의 Revision만으로 두 CAS를 같은 값으로 해석하지 않는다. 진단 출력이나 재로그인이 과거 원 요청을 새 모드로 전환/재서명/재제출하지 않는다.
 
 명령/별칭·전역/하위 옵션·인증 주체·적용대상·입력/원 결과·자원 수명이 바뀌면 같은 작업에서 이 표, 자원표, 해당 명세/도움말/예시를 갱신한다. 구현 전 문법은 후속 계약으로 표시한다. 실제 handler/API와 소비 계약이 연결될 때 해당 경계를 검증하며 문서 이동 때문에 실행 시험을 반복하지 않는다. 완료 수치·실행 이력은 이 표에 누적하지 않는다.
 
@@ -21,7 +21,7 @@
 
 ### CD 앱의 Volume 이관과 이력 회수
 
-기존 `volume move`(계획은 `--dry-run --save-plan`)와 `op resume`, 서버의 commit/취소를 사용한다. CD 앱의 이동 계획에서 Deployment를 생략하면 원 Inventory scope를 사용하고 명시한 다른 값은 거부한다. CD 앱의 target artifact는 등록 principal·원 requester와 현재 source 정책에 고정하며 signed move의 CD anchor와 같이 검증한다. 다른 현재 관리자의 명시 이관이 원 등록을 덮지 않으며 현재 이관/원 등록 grant를 모두 요구한다. local private move intent는 실제 관리자의 namespace에 있고 Source actor와 구분한다. cd approve --operation MOVE_ID는 원 등록자의 Group 승인 경로다. 이관 중 새 CD 선택/정책/field 변경으로 원 target을 바꾸지 않는다. owner가 바뀌는 field override는 먼저 explicit release한다.
+기존 `volume move`(계획은 `--dry-run --save-plan`)와 `op resume`, 노드의 commit/취소를 사용한다. CD 앱의 이동 계획에서 Deployment를 생략하면 원 Inventory scope를 사용하고 명시한 다른 값은 거부한다. CD 앱의 target artifact는 등록 principal·원 requester와 현재 source 정책에 고정하며 signed move의 CD anchor와 같이 검증한다. 다른 현재 관리자의 명시 이관이 원 등록을 덮지 않으며 현재 이관/원 등록 grant를 모두 요구한다. local private move intent는 실제 관리자의 namespace에 있고 Source actor와 구분한다. cd approve --operation MOVE_ID는 원 등록자의 Group 승인 경로다. 이관 중 새 CD 선택/정책/field 변경으로 원 target을 바꾸지 않는다. owner가 바뀌는 field override는 먼저 explicit release한다.
 
 rotate-app-history는 기존 Inventory revision·Apps root CAS와 이미 커밋된 A1 epoch floor를 사용한다. CD는 현재 sync 선택의 결과와 원 등록 서명을 따로 보존하고 같은 Delivery.RotateWindow로 원 transition ID/floor·마지막 성공/실패를 정산한다. 모든 원 claim의 종료·Binding 반환·quiescent/down 조건이 필요하며 retained/Unknown을 expiry만으로 회수하지 않는다. CD 회수에는 현재 Deploy 및 ManageCD cleanup 권한이 필요하다. 비CD의 원 등록 결과/회수 계약은 유지한다.
 

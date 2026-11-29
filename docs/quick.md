@@ -4,7 +4,7 @@
 
 ## 준비
 
-- Linux 머신에 같은 버전의 패키지를 설치한다. 릴리스마다 deb·rpm·tar.gz가 있다([설치 패키지](../packaging/README.md)). 서버에는 `sfcli`와 `sfcd`(Seafield 엔진 포함)를, 웹 UI를 띄울 서버에는 `sfc-web-image`도 깐다. 관리용 PC에는 `sfcli`만 있으면 된다. 패키지는 서비스를 켜지 않는다. 소스 빌드는 [CLI·설정](configuration/cli.md)을 따른다.
+- Linux 머신에 같은 버전의 패키지를 설치한다. 릴리스마다 deb·rpm·tar.gz가 있다([설치 패키지](../packaging/README.md)). 노드에는 `sfcli`와 `sfcd`(Seafield 엔진 포함)를, 웹 UI를 띄울 노드에는 `sfc-web-image`도 깐다. 관리용 PC에는 `sfcli`만 있으면 된다. 패키지는 서비스를 켜지 않는다. 소스 빌드는 [CLI·설정](configuration/cli.md)을 따른다.
 
   ```sh
   sudo apt install ./sfcli_0.1.0_amd64.deb ./sfcd_0.1.0_amd64.deb      # Debian·Ubuntu
@@ -40,32 +40,27 @@ sfcli identity create /etc/sfc/admin-identity
 
 ```yaml
 version: 1
-node:
-  id: node-a
-  state_dir: /var/lib/sfc/state
-  identity_dir: /var/lib/sfc/identity
-  listen: "192.168.10.11:7443"
-  management_socket: /run/sfcdp.sock
-modules:
-  network:
-    enabled: false
-  workload:
-    enabled: false
-  ingress:
-    enabled: false
+id: node-a
+data: /var/lib/sfc                # 상태 디렉터리. 노드 신원은 /var/lib/sfc/identity
+listen: "192.168.10.11:7443"
+socket: /run/sfcdp.sock           # 기본값이면 생략
+containers:
+  enabled: false
 ```
 
-컨테이너를 실행할 서버는 `modules.network`와 `modules.workload`를 켠다. 컨테이너는 sfcd와 함께 설치되는 Seafield 엔진(sfed)이 실행하고, sfcd는 엔진을 항상 `/run/sfe/sfed.sock`에서 찾는다. node.yaml에 엔진 경로를 적는 설정은 없다. `sfcd check`와 `sfcd run`은 엔진에 닿지 못하면 이유를 말하고 멈춘다.
+`data`는 상태 디렉터리 자체다. 노드 신원은 `data/identity`, 기본 저장 경로는 형제 `<data>-storage`(여기서는 `/var/lib/sfc-storage`)다. 따로 정하는 신원 경로 키는 없다.
+
+컨테이너를 실행할 노드는 `containers.enabled: true`를 둔다(망과 컨테이너 기능이 함께 켜진다). 망 기능은 `ingress.enabled`나 `cluster_apps.web.enabled`만 켜도 켜진다. 컨테이너는 sfcd와 함께 설치되는 Seafield 엔진(sfed)이 실행하고, sfcd는 엔진을 항상 `/run/sfe/sfed.sock`에서 찾는다. node.yaml에 엔진 경로를 적는 설정은 없다. `sfcd check`와 `sfcd run`은 엔진에 닿지 못하면 이유를 말하고 멈춘다.
 
 ```yaml
-modules:
-  network:
-    enabled: true
-  workload:
-    enabled: true
+containers:
+  enabled: true
+  root: [build]                   # 이 노드에서 root 컨테이너를 쓸 수 있는 테넌트. "*"는 전부, 없으면 root 컨테이너 없음
 ```
 
-새 설치에는 정적 `common.peers`, `common.cluster`, `common.admin`, `node.bootstrap`을 추가하지 않는다. init이 클러스터 ID와 최초 노드 신원·설치를 생성한다. 설치 템플릿은 [node.managed.example.yaml](../configs/node.managed.example.yaml)을 참고한다.
+`containers`는 블록이다. 옛 `containers: true`는 받지 않는다. `root`에 없는 테넌트는 클러스터 관리자가 허가해도 이 노드에서 root 컨테이너를 띄울 수 없다(관리자 허가: `sfcli node root allow <노드> <테넌트>`).
+
+새 설치에는 정적 `common.peers`, `common.cluster`, `common.admin`, `bootstrap`을 추가하지 않는다. init이 클러스터 ID와 최초 노드 신원·설치를 생성한다. 설치 템플릿은 [node.managed.example.yaml](../configs/node.managed.example.yaml)을 참고한다.
 
 ### 1.2 빈 클러스터 초기화와 데몬 실행
 
@@ -129,19 +124,11 @@ sfcli identity create /var/lib/sfc/identity
 
 ```yaml
 version: 1
-node:
-  id: node-b
-  state_dir: /var/lib/sfc/state
-  identity_dir: /var/lib/sfc/identity
-  listen: "192.168.10.12:7443"
-  management_socket: /run/sfcdp.sock
-modules:
-  network:
-    enabled: false
-  workload:
-    enabled: false
-  ingress:
-    enabled: false
+id: node-b
+data: /var/lib/sfc
+listen: "192.168.10.12:7443"
+containers:
+  enabled: false
 ```
 
 출력된 **node-b의 공개키 HEX**를 관리자에게 전달한다. 개인키는 node-b에 그대로 둔다.
@@ -180,7 +167,7 @@ sfcli node promote node-b
 sfcli node list --all
 ```
 
-`node list --all`의 MEMBER가 `ready`인 서버를 승격한다. 승격 뒤 MEMBER `active`, VOTER `yes`이고 `node list --all -o json`의 `voters: 2`, `quorum: 2`를 확인한다.
+`node list --all`의 MEMBER가 `ready`인 노드를 승격한다. 승격 뒤 MEMBER `active`, VOTER `yes`이고 `node list --all -o json`의 `voters: 2`, `quorum: 2`를 확인한다.
 
 ### 2.4 node-c도 같은 순서로 추가
 
@@ -199,7 +186,7 @@ sfcli node list --all
 sfcli node list --all
 ```
 
-- 세 서버가 모두 active voter다.
+- 세 노드가 모두 active voter다.
 - 실제 `voters: 3`, `quorum: 2`다.
 - 각 노드의 DB·신원·설치 초대/원 ID를 보존하고 sfcd run을 유지한다.
 
@@ -248,7 +235,7 @@ sfcli node drain node-c
 sfcli node remove node-c
 ```
 
-`remove`는 남는 voter와 막는 이유를 보여 주고 확인을 받은 뒤 보낸다. revision과 작업 ID는 CLI가 정한다. 끝날 때까지 진행을 보여 주며, Ctrl-C로 나가도 제거는 서버에서 계속된다. active 또는 isolated 노드에서 제거를 시작할 수 있다. 미정산 자원이나 불명 효과가 있으면 그 상태가 보존된다.
+`remove`는 남는 voter와 막는 이유를 보여 주고 확인을 받은 뒤 보낸다. revision과 작업 ID는 CLI가 정한다. 끝날 때까지 진행을 보여 주며, Ctrl-C로 나가도 제거는 노드에서 계속된다. active 또는 isolated 노드에서 제거를 시작할 수 있다. 미정산 자원이나 불명 효과가 있으면 그 상태가 보존된다.
 
 ### 4.3 완료 확인과 대상 데몬 정지
 
@@ -352,7 +339,7 @@ sfcd --config /etc/sfc/node.yaml init \
 sfcd --config /etc/sfc/node.yaml run
 ```
 
-같은 노드의 신원·설치 DB·Raft/FSM을 열고 복구한 뒤 관리 listener와 활성 모듈을 운영한다. `started` 이벤트의 `node`, `listener`, `management_socket`으로 실제 접속 주소를 확인한다. 이 이벤트만으로 클러스터 quorum이나 앱 Healthy까지 판단하지 않는다.
+같은 노드의 신원·설치 DB·Raft/FSM을 열고 복구한 뒤 관리 listener와 활성 모듈을 운영한다. `started` 이벤트의 `node`, `listener`, `management_socket`(node.yaml `socket`)으로 실제 접속 주소를 확인한다. 이 이벤트만으로 클러스터 quorum이나 앱 Healthy까지 판단하지 않는다.
 
 포그라운드에서 실행되므로 별도 터미널이나 서비스 관리자로 유지한다. 종료는 Ctrl+C(SIGINT) 또는 SIGTERM을 사용하고 정리 완료를 기다린다. 같은 설치를 동시에 두 프로세스로 열지 않는다.
 
@@ -374,15 +361,14 @@ sfcd --config /etc/sfc/node.yaml join \
 
 초대의 대상 ID·공개키·endpoint가 새 노드와 같아야 한다. 성공 출력은 `status: Joined`, `join_id`, 실제 구성/적용 index와 voter 정보다. 처음에는 non-voter이며 join이 종료된 뒤 run으로 운영한다. timeout이면 원 초대·설치·키·DB를 보존한다.
 
-새 노드가 초대 Source의 endpoint로 접속할 수 없어도(예: 공인 VPS가 NAT 뒤 집 서버의 사설 주소를 받은 경우) 가입된다. 기존 멤버는 연결이 없는 멤버·가입 대상 노드의 등록 endpoint로 1초부터 최대 10초 간격으로 접속을 시도하고, 새 노드는 들어온 연결로 가입 요청을 보낸다. 이미 연결이 있는 노드로는 접속을 시도하지 않는다. 초대 Source가 그 사이 리더가 아니게 되었으면 Source가 가입 요청을 현재 리더로 넘기고, 넘기지 못하면 리더를 알려 주어 새 노드가 리더에게 다시 요청한다(1초부터 최대 8초 간격). 새 노드는 Source가 알려 준 현재 멤버들의 복제를 받아들인다.
+새 노드가 초대 Source의 endpoint로 접속할 수 없어도(예: 공인 VPS가 NAT 뒤 집 노드의 사설 주소를 받은 경우) 가입된다. 기존 멤버는 연결이 없는 멤버·가입 대상 노드의 등록 endpoint로 1초부터 최대 10초 간격으로 접속을 시도하고, 새 노드는 들어온 연결로 가입 요청을 보낸다. 이미 연결이 있는 노드로는 접속을 시도하지 않는다. 초대 Source가 그 사이 리더가 아니게 되었으면 Source가 가입 요청을 현재 리더로 넘기고, 넘기지 못하면 리더를 알려 주어 새 노드가 리더에게 다시 요청한다(1초부터 최대 8초 간격). 새 노드는 Source가 알려 준 현재 멤버들의 복제를 받아들인다.
 
-다른 노드들이 접속해 오기만 하고 이 노드에서는 다른 노드로 접속할 수 없거나 접속하지 않아야 하면(ingress gateway처럼 NAT 뒤 서버들 앞에 둔 공인 노드) node.yaml에 `inbound_only: true`를 둔다. 이 노드는 다른 노드로 QUIC 접속을 시도하지 않고, 다른 노드가 열어 둔 연결만 양방향으로 쓴다. 연결해 오지 않은 노드로 보낼 요청은 바로 실패한다. 관리 Unix 소켓에는 영향이 없다.
+다른 노드들이 접속해 오기만 하고 이 노드에서는 다른 노드로 접속할 수 없거나 접속하지 않아야 하면(ingress gateway처럼 NAT 뒤 노드들 앞에 둔 공인 노드) node.yaml에 `dial: false`를 둔다(기본 `true`). 이 노드는 다른 노드로 QUIC 접속을 시도하지 않고, 다른 노드가 열어 둔 연결만 양방향으로 쓴다. 연결해 오지 않은 노드로 보낼 요청은 바로 실패한다. 관리 Unix 소켓에는 영향이 없다.
 
 ```yaml
-node:
-  id: vps1
-  listen: "203.0.113.10:7443"
-  inbound_only: true
+id: vps1
+listen: "203.0.113.10:7443"
+dial: false
 ```
 
 ### 5.8 `context add` — CLI에 접속 클러스터 등록
@@ -413,13 +399,13 @@ sfcli whoami
 
 login 성공 자격은 wallet에 사용자별로 보관된다. 이후 명령에서 유효 후보가 여러 개면 `--user USER`를 명시한다. 최근 로그인 계정을 임의로 고르지 않는다. 옵션은 [key·login](cli/account.md)에 있다.
 
-### 5.11 `node` — 서버 조회와 운영
+### 5.11 `node` — 노드 조회와 운영
 
-서버 명령은 [sfcli node](cli/node.md)에 모았다. 작업 ID와 revision은 CLI가 정하고, 끊긴 작업은 [sfcli op](cli/op.md)로 이어 간다.
+노드 명령은 [sfcli node](cli/node.md)에 모았다. 작업 ID와 revision은 CLI가 정하고, 끊긴 작업은 [sfcli op](cli/op.md)로 이어 간다.
 
 ### 5.12 도움말과 결과 판독
 
-도움말은 설정·wallet·로그인·서버 없이 조회할 수 있다. 최상위 목록은 로컬 프로필·계정·원격 운영과 설치 신원 명령을 구분한다. 전역 옵션은 명령 앞에 둔다.
+도움말은 설정·wallet·로그인·노드 없이 조회할 수 있다. 최상위 목록은 로컬 프로필·계정·원격 운영과 설치 신원 명령을 구분한다. 전역 옵션은 명령 앞에 둔다.
 
 ```sh
 sfcli --help

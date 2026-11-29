@@ -61,15 +61,15 @@ const FIELD_NAME: Record<string, string> = {
   Networks: '망 수',
   MaxConsumers: '소비자 수',
   Role: '역할',
-  Nodes: '서버',
+  Nodes: '노드',
   Operations: '동작 범위',
   KeyOnly: '키로만 로그인',
-  disable_node_cli_operation: '서버 CLI 막기',
+  disable_node_cli_operation: '노드 CLI 막기',
   MaxSessions: '세션 상한',
   IdleSeconds: '유휴 끊김 (초)',
   Shell: '셸',
   Sudo: 'sudo',
-  Ingress: '외부 접속 경로',
+  Ingress: '인그레스 경로',
 };
 export const fieldName = (path: string) => FIELD_NAME[path.split('.').pop() ?? path] ?? path;
 

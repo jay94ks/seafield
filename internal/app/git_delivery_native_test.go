@@ -316,7 +316,7 @@ func verifyNativeGitDelivery(t *testing.T, ctx context.Context, owners *[2]*Runt
 	(*owners)[0] = nil
 	fourthCommit := source.Commit(nativeGitRevision(t, original, "4", &automatic))
 	probe, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	_, err = user.Query(probe, peers[1], session, "apps", "tenant")
+	_, err = user.AppPage(probe, peers[1], session, "tenant", "")
 	cancel()
 	if err == nil {
 		t.Fatal("CD latest quorum read succeeded with only one of two voters")

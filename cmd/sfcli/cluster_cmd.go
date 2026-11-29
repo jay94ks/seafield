@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 	"time"
@@ -16,7 +17,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/sfcp"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // clusterCommand is `sfcli cluster`: the running cluster as a whole. Local
@@ -41,12 +41,12 @@ func clusterStatusCommand(g *globals) *cli.Command {
 	var writes bool
 	return &cli.Command{
 		Name:  "status",
-		Short: "Show the leader, quorum and each server's replication state (system administrator)",
+		Short: "Show the leader, quorum and each node's replication state (system administrator)",
 		Long: `Shows the consensus state as last applied by the server you are connected
 to. It does not wait for a quorum read; check STALE before trusting a row.
 
 LAG is how many log entries the leader has not yet replicated to that
-server. APPLIED of another server comes from its last report; when that
+node. APPLIED of another node comes from its last report; when that
 report is older than a few seconds, its age is shown next to it, so APPLIED
 can trail while LAG is already 0.
 
@@ -147,29 +147,26 @@ counts writes, so the command asks the leader when the context knows it.`,
 
 // readRaftStatus reads every page of raft-status from target (the
 // connected server, or the leader when a follower answered).
-func readRaftStatus(ctx context.Context, s *session, target sfcp.Peer) (*userauth.RaftStatus, error) {
-	var status *userauth.RaftStatus
+func readRaftStatus(ctx context.Context, s *session, target sfcp.Peer) (*api.RaftStatus, error) {
+	var status *api.RaftStatus
 	after := ""
 	for pages := 0; ; pages++ {
 		if pages == 256 {
 			return nil, errors.New("too many status pages")
 		}
-		reply, err := s.Client.RaftStatusPage(ctx, target, s.Stored.Session, after)
+		page, err := s.Client.RaftStatusPage(ctx, target, s.Stored.Session, after)
 		if err != nil {
 			return nil, err
 		}
-		if reply.RaftStatus == nil {
-			return nil, errors.New("server sent no cluster status")
-		}
 		if status == nil {
-			status = reply.RaftStatus
+			status = &page
 		} else {
-			if reply.RaftStatus.NodesRootRevision != status.NodesRootRevision {
+			if page.NodesRootRevision != status.NodesRootRevision {
 				return nil, errors.New("the node list changed while it was read; try again")
 			}
-			status.Nodes = append(status.Nodes, reply.RaftStatus.Nodes...)
+			status.Nodes = append(status.Nodes, page.Nodes...)
 		}
-		if after = reply.RaftStatus.NodesNext; after == "" {
+		if after = page.NodesNext; after == "" {
 			status.NodesNext = ""
 			return status, nil
 		}
@@ -198,10 +195,10 @@ func clusterUpgradeCommand(g *globals) *cli.Command {
 		Short: "Follow a rolling upgrade",
 		Sub: []*cli.Command{{
 			Name:  "status",
-			Short: "Show each server's version and features, and what the cluster can use (system administrator)",
-			Long: `Shows the build version and feature names each server last reported, the
-features every server has (the only ones the cluster uses), and what each
-server lacks that another one has. Upgrade the servers that lack something
+			Short: "Show each node's version and features, and what the cluster can use (system administrator)",
+			Long: `Shows the build version and feature names each node last reported, the
+features every node has (the only ones the cluster uses), and what each
+node lacks that another one has. Upgrade the nodes that lack something
 to let the cluster use it (devel/design/upgrades.md 3-1).`,
 			Run: func(c *cli.Context, args []string) error {
 				if len(args) != 0 {
@@ -254,7 +251,7 @@ func dash(s string) string {
 	return s
 }
 
-func newUpgradeStatus(status *userauth.RaftStatus, version userauth.ServerVersion) upgradeStatus {
+func newUpgradeStatus(status *api.RaftStatus, version api.ServerVersion) upgradeStatus {
 	v := upgradeStatus{Server: status.ObservedBy, Version: version.Version, ClusterFeatures: version.ClusterFeatures, Nodes: []upgradeNode{}}
 	if v.ClusterFeatures == nil {
 		v.ClusterFeatures = []string{}
@@ -286,7 +283,7 @@ func newUpgradeStatus(status *userauth.RaftStatus, version userauth.ServerVersio
 
 // mixedVersions is "0.1.0 ×2, 0.1.1 ×2" when the servers that reported a
 // version run more than one, else "" (devel/design/upgrades.md 3-5).
-func mixedVersions(nodes []userauth.RaftNodeStatus) string {
+func mixedVersions(nodes []api.RaftNodeStatus) string {
 	count := map[string]int{}
 	var order []string
 	for _, n := range nodes {
@@ -314,10 +311,10 @@ func clusterMeshCommand(g *globals) *cli.Command {
 	var node string
 	return &cli.Command{
 		Name:  "mesh",
-		Short: "Show the links between servers",
-		Long:  "Shows the links between the servers the tenant may use, with --all every link (system administrator).",
+		Short: "Show the links between nodes",
+		Long:  "Shows the links between the nodes the tenant may use, with --all every link (system administrator).",
 		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&all, "all", false, "every link, not only the tenant's servers (system administrator)")
+			fs.BoolVar(&all, "all", false, "every link, not only the tenant's nodes (system administrator)")
 			fs.StringVar(&node, "node", "", "only links of this `node`")
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -346,7 +343,7 @@ func clusterMeshCommand(g *globals) *cli.Command {
 				if pages == 256 {
 					return errors.New("too many link pages")
 				}
-				page, err := s.Client.MeshLinks(ctx, s.Target, s.Stored.Session, userauth.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
+				page, err := s.Client.MeshLinks(ctx, s.Target, s.Stored.Session, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
 				if err != nil {
 					return err
 				}
@@ -376,7 +373,7 @@ func clusterReconnectCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "reconnect",
 		Args:  "NODE PEER",
-		Short: "Rebuild a broken link between two servers (system administrator)",
+		Short: "Rebuild a broken link between two nodes (system administrator)",
 		Long:  "Rebuilds the link from NODE to PEER when 'sfcli cluster mesh' shows it down. Working links are never touched.",
 		Flags: func(fs *flag.FlagSet) { f.register(fs, true, true) },
 		Run: func(c *cli.Context, args []string) error {
@@ -444,9 +441,9 @@ func clusterCompactCommand(g *globals) *cli.Command {
 	var retain uint64
 	return &cli.Command{
 		Name:  "compact",
-		Short: "Shrink the replicated log on servers (system administrator)",
+		Short: "Shrink the replicated log on nodes (system administrator)",
 		Long: `Takes a snapshot and trims the replicated log on the voters (or --nodes),
-one server at a time with the current leader last. --minimal keeps only
+one node at a time with the current leader last. --minimal keeps only
 --retain entries; it never raises the configured retention.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&nodes, "nodes", "", "only these `nodes`, comma separated (default: voters)")
@@ -502,7 +499,7 @@ func followCompact(ctx context.Context, s *session, op control.UserOperation) (c
 	if err != nil {
 		return "", "", err
 	}
-	page, err := s.Client.CompactStatus(ctx, s.Target, s.Stored.Session, userauth.CompactStatusQuery{Operation: operation})
+	page, err := s.Client.CompactStatus(ctx, s.Target, s.Stored.Session, api.CompactStatusQuery{Operation: operation})
 	if err != nil {
 		return "", "", err
 	}
@@ -522,9 +519,9 @@ func clusterCLIPolicyCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "cli-policy",
 		Args:  "[block|allow]",
-		Short: "Show or set whether servers' own keys may run management commands (system administrator)",
-		Long: `With 'block', management commands signed only by a server's key (sfcli run
-as root on the server) are refused, and every change needs a registered
+		Short: "Show or set whether nodes' own keys may run management commands (system administrator)",
+		Long: `With 'block', management commands signed only by a node's key (sfcli run
+as root on the node) are refused, and every change needs a registered
 user. 'allow' lifts that. Without an argument, shows the policy.`,
 		Flags: func(fs *flag.FlagSet) { f.register(fs, false, false) },
 		Run: func(c *cli.Context, args []string) error {
@@ -564,7 +561,7 @@ user. 'allow' lifts that. Without an argument, shows the policy.`,
 // last observation report, so an old one says how old it is: the lag column
 // is the leader's live replication lag and can already be 0 while that
 // report still shows an earlier applied index.
-func appliedText(n userauth.RaftNodeStatus, now uint64) string {
+func appliedText(n api.RaftNodeStatus, now uint64) string {
 	text := countText(n.AppliedIndex)
 	if text == "" || n.ObservedAt == 0 || n.ObservedAt >= now || now-n.ObservedAt < 5_000 {
 		return text

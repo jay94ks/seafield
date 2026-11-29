@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+	"gopkg.in/yaml.v3"
 	"io"
 	"io/fs"
 	"os"
@@ -16,8 +18,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -75,7 +75,7 @@ func prepareManagedComposeCLI(t *testing.T, ctx context.Context, root string, us
 		}
 		return output
 	}
-	var serverVersion userauth.ServerVersion
+	var serverVersion api.ServerVersion
 	if raw := call(0, "server-version"); json.Unmarshal(raw, &serverVersion) != nil || serverVersion.Version == "" || serverVersion.Protocol != 1 {
 		t.Fatal("real Runtime version before wallet/login", string(raw))
 	}

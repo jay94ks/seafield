@@ -91,7 +91,7 @@ func TestRealManagedVolumePermitQuorumCurrentPolicyAndSameDB(t *testing.T) {
 	}
 	admin := clientFor()
 	enrolled, err := admin.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-volume", User: access.User{ID: "admin", Username: "admin", SystemAdmin: true, Enabled: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	adminSession, err := admin.Login(ctx, peer, "admin", adminKey.Private)

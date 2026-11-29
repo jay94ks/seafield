@@ -6,33 +6,32 @@
 #   --client-config-out configs/local.user.yaml
 # Then run the SAME installation with sfcd --config FILE run.
 version: 1
-node:
-  id: local
-  state_dir: ../work/managed/state
-  identity_dir: ../work/managed/identity
-  listen: "127.0.0.1:7443"
-# network.enabled: true connects accepted app-owned Bridge steps to the local
-# Docker Engine. Commit positive global AND tenant NodeLimit.MaxConsumers first.
-# workload connects original Task/Volume/private-input ownership. ingress also
-# needs network, cluster store certificates and explicit global/tenant ingress budgets.
-# Enabling a module does not create tenant/app/network resources.
-# An enabled network uses this server's Seafield engine at /run/sfe/sfed.sock.
-modules:
-  network:
-    enabled: false
-  workload:
-    enabled: false
-  ingress:
-    enabled: false
+id: local
+# data is the state directory; the server identity is data/identity.
+data: ../work/managed
+listen: "127.0.0.1:7443"
+# containers.enabled turns on the network and workload modules (app Bridges,
+# Tasks, Volumes, private inputs) on this server's Seafield engine at
+# /run/sfe/sfed.sock. Commit positive global AND tenant NodeLimit.MaxConsumers
+# first. ingress.enabled (and cluster_apps.web.enabled) also turn the network
+# on; ingress needs cluster store certificates and explicit global/tenant
+# ingress budgets. Enabling them does not create tenant/app/network resources.
+# containers.root lists the tenants whose containers may run as root on this
+# server ("*" for all; devel/design/root-containers.md). Without it no root
+# container ever runs here, whatever the cluster grants.
+containers:
+  enabled: false
+ingress:
+  enabled: false
 
 # Optional external Vault for user password/token verifiers. Without it the
 # cluster's builtin store (profile "builtin", sealed in Raft) is used. The
 # profile name cannot be "builtin".
-# credentials:
+# login:
 #   profile: system
 #   address: https://vault.example.test:8200
 #   mount: kv
-#   ca_file: /etc/sfc/credential-vault-ca.pem
+#   ca: /etc/sfc/credential-vault-ca.pem
 #   token_file: /etc/sfc/credential-vault.token
 
 # Optional installed tenant value writer. Files contain the trusted CA and a
@@ -45,7 +44,7 @@ modules:
 #     address: https://vault.example.test:8200
 #     mount: kv
 #     prefix: values/demo
-#     ca_file: /etc/sfc/app-vault-ca.pem
+#     ca: /etc/sfc/app-vault-ca.pem
 #     token_file: /etc/sfc/app-vault-writer.token
 #     values: true
 #     verifiers: false

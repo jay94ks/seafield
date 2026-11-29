@@ -10,6 +10,7 @@ import { Dialog } from './Dialog';
 import { Badge, Field, Segmented } from './ui';
 import { Empty, Load } from './states';
 import { registriesLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
 
 /**
  * 고른 이미지를 원문에 쓸 이름으로: 저장소 주소/repo:tag. 태그를 digest로 바꿔 고정하지 않는다(Jay 2026-11-28:
@@ -22,13 +23,13 @@ export function imageRef(i: ImageView, endpoint: string | undefined): string {
 
 /** 형식 검사(브라우저에서 할 수 있는 것만): 저장소/경로[:태그][@sha256:64hex] */
 export function imageRefProblem(v: string): string | undefined {
-  if (!v) return '이미지 참조를 넣어 주세요.';
-  if (/\s/.test(v)) return '이미지 참조에 빈칸이 있습니다.';
-  if (!/^[a-z0-9][a-z0-9._\-/:]*[a-z0-9](:[\w][\w.-]{0,127})?(@sha256:[0-9a-f]{64})?$/.test(v)) return '저장소/이름:태그 또는 @sha256:… 형식이 아닙니다.';
+  if (!v) return tr('이미지 참조를 넣어 주세요.');
+  if (/\s/.test(v)) return tr('이미지 참조에 빈칸이 있습니다.');
+  if (!/^[a-z0-9][a-z0-9._\-/:]*[a-z0-9](:[\w][\w.-]{0,127})?(@sha256:[0-9a-f]{64})?$/.test(v)) return tr('저장소/이름:태그 또는 @sha256:… 형식이 아닙니다.');
   return undefined;
 }
 
-// 최근 사용: 이 브라우저에만(서버에 저장하지 않음). 저장이 막혀도 동작은 그대로.
+// 최근 사용: 이 브라우저에만(웹 서버에 저장하지 않음). 저장이 막혀도 동작은 그대로.
 const RECENT_KEY = 'sfc.recent-images';
 interface Recent {
   ref: string;
@@ -56,40 +57,40 @@ type Tab = 'list' | 'manual' | 'recent';
 
 /** 이미지 참조 확인 실패 코드(#237, sfcd image-resolve) */
 const RESOLVE_FAIL: Record<string, string> = {
-  'not-found': '이 태그나 digest를 찾지 못했습니다',
-  unauthorized: '저장소 로그인에 실패했습니다. 외부 저장소의 로그인 정보를 확인하세요',
-  denied: '로그인은 됐지만 이 이미지를 읽을 권한이 없습니다',
-  unavailable: '저장소에 닿지 않습니다',
-  unsupported: '지원하지 않는 이미지 형식입니다',
-  timeout: '저장소가 제때 답하지 않았습니다',
-  cancelled: '확인이 취소됐습니다. 다시 확인해 보세요',
-  'metadata-budget': '이미지 정보가 너무 커서 읽기를 멈췄습니다',
-  'image-budget': '이미지가 받을 수 있는 크기를 넘습니다',
-  'invalid-ca': '외부 저장소의 CA 인증서를 쓸 수 없습니다',
-  'invalid-credential': '외부 저장소의 로그인 정보(비밀값)를 쓸 수 없습니다',
-  'invalid-source': '외부 저장소 정의가 올바르지 않습니다',
+  'not-found': tr('이 태그나 digest를 찾지 못했습니다'),
+  unauthorized: tr('저장소 로그인에 실패했습니다. 외부 저장소의 로그인 정보를 확인하세요'),
+  denied: tr('로그인은 됐지만 이 이미지를 읽을 권한이 없습니다'),
+  unavailable: tr('저장소에 닿지 않습니다'),
+  unsupported: tr('지원하지 않는 이미지 형식입니다'),
+  timeout: tr('저장소가 제때 답하지 않았습니다'),
+  cancelled: tr('확인이 취소됐습니다. 다시 확인해 보세요'),
+  'metadata-budget': tr('이미지 정보가 너무 커서 읽기를 멈췄습니다'),
+  'image-budget': tr('이미지가 받을 수 있는 크기를 넘습니다'),
+  'invalid-ca': tr('외부 저장소의 CA 인증서를 쓸 수 없습니다'),
+  'invalid-credential': tr('외부 저장소의 로그인 정보(비밀값)를 쓸 수 없습니다'),
+  'invalid-source': tr('외부 저장소 정의가 올바르지 않습니다'),
 };
 function digestMiss(code?: string) {
-  if (code === 'untrusted') return '신뢰 규칙에 없어 저장소에 묻지 않았습니다';
-  if (code === 'source-revoked' || code === 'source-not-ready') return '저장소를 쓸 수 없어 묻지 않았습니다';
-  return (code && RESOLVE_FAIL[code]) ?? (code ? `읽지 못했습니다 (${code})` : '읽지 못했습니다');
+  if (code === 'untrusted') return tr('신뢰 규칙에 없어 저장소에 묻지 않았습니다');
+  if (code === 'source-revoked' || code === 'source-not-ready') return tr('저장소를 쓸 수 없어 묻지 않았습니다');
+  return (code && RESOLVE_FAIL[code]) ?? (code ? tr('읽지 못했습니다 ({code})', { code }) : tr('읽지 못했습니다'));
 }
 function findRow(r: ImageResolveView): ['ok' | 'er' | 'wa' | 'un', React.ReactNode] {
   const at = r.registry ? <code>{r.registry}</code> : null;
-  if (r.code === 'source-revoked') return ['er', <>맞는 외부 저장소 정의{r.source ? ` ${r.source}` : ''}가 지워졌거나 꺼져 있습니다</>];
-  if (r.code === 'source-not-ready') return ['wa', <>외부 저장소 {r.source ?? r.registry}를 읽을 서버가 없습니다. 외부 저장소 탭에서 서버를 연결하세요</>];
-  if (r.registryKind === 'builtin') return ['ok', <>내장 저장소{r.source ? ` ${r.source}` : ''} {at}</>];
-  if (r.registryKind === 'external') return ['ok', <>외부 저장소 {r.source ?? ''} {at}</>];
-  return ['ok', <>공개 저장소 {at} · 로그인 없이 받음</>];
+  if (r.code === 'source-revoked') return ['er', <>{tr('맞는 외부 저장소 정의{p0}가 지워졌거나 꺼져 있습니다', { p0: r.source ? ` ${r.source}` : '' })}</>];
+  if (r.code === 'source-not-ready') return ['wa', <>{tr('외부 저장소 {name}를 읽을 노드가 없습니다. 외부 저장소 탭에서 노드를 연결하세요', { name: r.source ?? r.registry ?? '' })}</>];
+  if (r.registryKind === 'builtin') return ['ok', <>{tr('내장 저장소')}{r.source ? ` ${r.source}` : ''} {at}</>];
+  if (r.registryKind === 'external') return ['ok', <>{tr('외부 저장소')}{' '}{r.source ?? ''} {at}</>];
+  return ['ok', <>{tr('공개 저장소')}{' '}{at} {' '}{tr('· 로그인 없이 받음')}</>];
 }
 function TrustMiss({ r }: { r: ImageResolveView }) {
   const rules = r.rules ?? [];
   return (
     <span className="col" style={{ gap: 4 }}>
-      <span>{r.reason ?? '신뢰 출처가 아님'}</span>
+      <span>{r.reason ?? tr('신뢰 출처가 아님')}</span>
       {rules.length > 0 && (
         <span>
-          이 작업 공간 규칙{' '}
+          {tr('이 테넌트 규칙')}{' '}
           {rules.map((x, i) => (
             <span key={i}>
               <code style={{ whiteSpace: 'nowrap' }}>
@@ -114,19 +115,19 @@ function ResolveSteps({ problem, r, waiting, failed }: { problem?: string; r?: I
       </span>
     </div>
   );
-  if (problem) return <div className="col small">{row('형식 확인', 'er', problem)}</div>;
+  if (problem) return <div className="col small">{row(tr('형식 확인'), 'er', problem)}</div>;
   return (
     <div className="col small" style={{ gap: 6 }}>
-      {row('형식 확인', 'ok', '맞음')}
+      {row(tr('형식 확인'), 'ok', tr('맞음'))}
       {failed ? (
-        row('저장소 찾기', 'un', failed)
+        row(tr('저장소 찾기'), 'un', failed)
       ) : waiting || !r ? (
-        row('저장소 찾기', 'pr', '확인 중')
+        row(tr('저장소 찾기'), 'pr', tr('확인 중'))
       ) : (
         <>
-          {row('저장소 찾기', ...findRow(r))}
-          {row('신뢰 정책', r.trusted !== false && r.code !== 'untrusted' ? 'ok' : 'er', r.trusted !== false && r.code !== 'untrusted' ? '신뢰 출처' : <TrustMiss r={r} />)}
-          {row('digest 확인', r.digest && !r.code ? 'ok' : r.code === 'untrusted' || r.code === 'source-revoked' || r.code === 'source-not-ready' ? 'un' : 'er', r.digest && !r.code ? <code>{middle(r.digest, 11, 4)}</code> : digestMiss(r.code))}
+          {row(tr('저장소 찾기'), ...findRow(r))}
+          {row(tr('신뢰 정책'), r.trusted !== false && r.code !== 'untrusted' ? 'ok' : 'er', r.trusted !== false && r.code !== 'untrusted' ? tr('신뢰 출처') : <TrustMiss r={r} />)}
+          {row(tr('digest 확인'), r.digest && !r.code ? 'ok' : r.code === 'untrusted' || r.code === 'source-revoked' || r.code === 'source-not-ready' ? 'un' : 'er', r.digest && !r.code ? <code>{middle(r.digest, 11, 4)}</code> : digestMiss(r.code))}
         </>
       )}
     </div>
@@ -168,10 +169,10 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
     } catch (e) {
       setResFail(
         e instanceof ApiError && e.code === 'invalid-ref'
-          ? '이미지 참조 형식이 맞지 않습니다. 저장소/이름:태그 또는 @sha256:… 형식으로 넣으세요'
+          ? tr('이미지 참조 형식이 맞지 않습니다. 저장소/이름:태그 또는 @sha256:… 형식으로 넣으세요')
           : e instanceof ApiError && (e.status === 404 || e.status === 501)
-            ? '서버 기능 대기: 실행 전 확인에서 검사합니다'
-            : '확인하지 못했습니다. 실행 전 확인에서 다시 검사합니다',
+            ? tr('서버 기능 대기: 실행 전 확인에서 검사합니다')
+            : tr('확인하지 못했습니다. 실행 전 확인에서 다시 검사합니다'),
       );
     } finally {
       setResolving(false);
@@ -193,51 +194,48 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
     onPick(result);
     onClose();
   };
-  const regName = (n: string) => (n === 'builtin' ? '내장' : `외부 ${n}`);
+  const regName = (n: string) => (n === 'builtin' ? tr('내장') : tr('외부 {n}', { n }));
 
   return (
     <Dialog
-      title="이미지 고르기"
+      title={tr('이미지 고르기')}
       onClose={onClose}
       width={720}
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
-            취소
-          </button>
+            {tr('취소')}</button>
           <button type="button" className="btn primary" disabled={!result} onClick={use}>
-            이 이미지 쓰기
-          </button>
+            {tr('이 이미지 쓰기')}</button>
         </>
       }
     >
       <div style={{ marginBottom: 12 }}>
         <Segmented
-          label="고르는 방법"
+          label={tr('고르는 방법')}
           value={tab}
           onChange={setTab}
           options={[
-            ['list', '목록에서 고르기'],
-            ['manual', '직접 입력'],
-            ['recent', '최근 사용'],
+            ['list', tr('목록에서 고르기')],
+            ['manual', tr('직접 입력')],
+            ['recent', tr('최근 사용')],
           ]}
         />
       </div>
       {tab === 'list' &&
         (!listReady ? (
-          <Empty kind="scope" title="서버 기능 대기">
-            이미지 목록은 sfcd 이미지 목록 조회가 들어오면 이미지 관리와 같은 캐시로 보여 줍니다. 지금은 직접 입력을 쓰세요.
-          </Empty>
+          <Empty kind="scope" title={tr('서버 기능 대기')}>
+            {tr('이미지 목록은 sfcd 이미지 목록 조회가 들어오면 이미지 관리와 같은 캐시로 보여 줍니다. 지금은 직접 입력을 쓰세요.')}</Empty>
         ) : (
           <div className="col" style={{ gap: 8 }}>
             <div className="row small">
-              <Field label="찾기">
-                <input type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="이미지 이름" style={{ width: 220 }} />
+              <Field label={tr('찾기')}>
+                <input type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder={tr('이미지 이름')} style={{ width: 220 }} />
               </Field>
-              <Field label="저장소">
+              <Field label={tr('저장소')}>
                 <select value={reg} onChange={(e) => setReg(e.target.value)}>
                   <option value="">
-                    전체 ({(regs.data?.items ?? []).map((r) => (r.name === 'builtin' ? '내장' : r.name)).join(' · ') || '…'})
+                    {tr('전체 (')}{(regs.data?.items ?? []).map((r) => (r.name === 'builtin' ? tr('내장') : r.name)).join(' · ') || '…'})
                   </option>
                   {(regs.data?.items ?? []).map((r) => (
                     <option key={r.id} value={r.name}>
@@ -251,16 +249,16 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
               {(p) => {
                 const rows = p.items.filter((i) => (!reg || i.registry === reg) && (!find || `${i.repo}:${i.tag}`.toLowerCase().includes(find.toLowerCase())));
                 return rows.length === 0 ? (
-                  <Empty kind={find || reg ? 'filtered' : 'first'} title={find || reg ? '찾는 이미지가 없습니다' : '이 작업 공간에 이미지가 없습니다'} />
+                  <Empty kind={find || reg ? 'filtered' : 'first'} title={find || reg ? tr('찾는 이미지가 없습니다') : tr('이 테넌트에 이미지가 없습니다')} />
                 ) : (
                   <div className="table-wrap">
                     <table className="tbl">
                       <thead>
                         <tr>
-                          <th>이미지 · 태그</th>
-                          <th>저장소</th>
-                          <th>올린 때</th>
-                          <th>신뢰</th>
+                          <th>{tr('이미지 · 태그')}</th>
+                          <th>{tr('저장소')}</th>
+                          <th>{tr('올린 때')}</th>
+                          <th>{tr('신뢰')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -271,7 +269,7 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
                             </td>
                             <td>{regName(i.registry)}</td>
                             <td>{ago(i.pushedAt)}</td>
-                            <td>{i.trusted === false ? <Badge tone="er">신뢰 안 함</Badge> : <Badge tone="ok">신뢰함</Badge>}</td>
+                            <td>{i.trusted === false ? <Badge tone="er">{tr('신뢰 안 함')}</Badge> : <Badge tone="ok">{tr('신뢰함')}</Badge>}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -281,17 +279,15 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
               }}
             </Load>
             <span className="small muted">
-              이미지 관리와 같은 목록(웹 캐시, {list.asOf ? `${hhmmss(list.asOf)} 기준` : '읽는 중'} ·{' '}
+              {tr('이미지 관리와 같은 목록(웹 캐시,')}{' '}{list.asOf ? tr('{p0} 기준', { p0: hhmmss(list.asOf) }) : tr('읽는 중')} ·{' '}
               <button type="button" className="btn ghost sm" onClick={() => list.refreshByUser()}>
-                ↻ 새로고침
-              </button>
-              )입니다. 신뢰하지 않는 이미지는 고를 수 있지만 실행 전 확인에서 막힙니다.
-            </span>
+                {tr('↻ 새로고침')}</button>
+              {tr(')입니다. 신뢰하지 않는 이미지는 고를 수 있지만 실행 전 확인에서 막힙니다.')}</span>
           </div>
         ))}
       {tab === 'manual' && (
         <div className="col" style={{ gap: 10 }}>
-          <Field group label="이미지 참조" hint="저장소/이름:태그 또는 @sha256:… 형식" error={manual && problem}>
+          <Field group label={tr('이미지 참조')} hint={tr('저장소/이름:태그 또는 @sha256:… 형식')} error={manual && problem}>
             <span className="row" style={{ flexWrap: 'nowrap' }}>
               <input
                 className="mono grow"
@@ -302,28 +298,26 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
                 placeholder="ghcr.io/acme/tools:1.4"
               />
               <button type="button" className="btn sm" disabled={!!problem} onClick={() => void check()}>
-                확인
-              </button>
+                {tr('확인')}</button>
             </span>
           </Field>
           {(checked || problem) && (
             <div className="card" style={{ padding: 12 }}>
-              <b className="small">확인 결과</b>
+              <b className="small">{tr('확인 결과')}</b>
               <ResolveSteps problem={manual ? problem : undefined} r={checked === manual ? res : undefined} waiting={resolving} failed={checked === manual ? resFail : undefined} />
             </div>
           )}
           {res && checked === manual && !!res.platforms?.length && (
             <span className="small muted">
-              여러 플랫폼 이미지: {res.platforms.map((p) => p.platform ?? '플랫폼 미상').join(', ')}. 서버가 자기 플랫폼을 고릅니다.
-            </span>
+              {tr('여러 플랫폼 이미지:')}{' '}{res.platforms.map((p) => p.platform ?? tr('플랫폼 미상')).join(', ')}{tr('. 노드가 자기 플랫폼을 고릅니다.')}</span>
           )}
-          {res && checked === manual && (res.trusted === false || res.code === 'untrusted') && <div className="note er small">신뢰 출처가 아니라 이대로는 실행할 수 없습니다. 신뢰 출처에 추가하거나 다른 이미지를 고르세요.</div>}
-          <span className="small muted">입력이 끝나면(포커스를 옮기거나 [확인]) 저장소에서 이미지가 있는지 확인합니다. 적은 참조는 그대로 넣습니다(태그를 digest로 바꾸지 않음). 목록에 없는 이미지도 쓸 수 있습니다.</span>
+          {res && checked === manual && (res.trusted === false || res.code === 'untrusted') && <div className="note er small">{tr('신뢰 출처가 아니라 이대로는 실행할 수 없습니다. 신뢰 출처에 추가하거나 다른 이미지를 고르세요.')}</div>}
+          <span className="small muted">{tr('입력이 끝나면(포커스를 옮기거나 [확인]) 저장소에서 이미지가 있는지 확인합니다. 적은 참조는 그대로 넣습니다(태그를 digest로 바꾸지 않음). 목록에 없는 이미지도 쓸 수 있습니다.')}</span>
         </div>
       )}
       {tab === 'recent' &&
         (recent.length === 0 ? (
-          <Empty title="최근에 고른 이미지가 없습니다">이 브라우저에서 고른 이미지가 여기에 남습니다.</Empty>
+          <Empty title={tr('최근에 고른 이미지가 없습니다')}>{tr('이 브라우저에서 고른 이미지가 여기에 남습니다.')}</Empty>
         ) : (
           <div className="col" style={{ gap: 6 }}>
             {recent.map((r) => (
@@ -336,7 +330,7 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
                 </span>
               </label>
             ))}
-            <span className="small muted">이 브라우저에서 내가 고른 이미지 10개. 서버에 저장하지 않습니다.</span>
+            <span className="small muted">{tr('이 브라우저에서 내가 고른 이미지 10개. 웹 서버에 저장하지 않습니다.')}</span>
           </div>
         ))}
     </Dialog>
@@ -350,12 +344,11 @@ export function ImageInput({ tenant, value, onChange, sub }: { tenant: string; v
   return (
     <span className="image-field">
       <span className="col grow" style={{ minWidth: 0, gap: 0 }}>
-        {value ? <b className="mono el">{value.replace(/@sha256:[0-9a-f]{64}$/, '')}</b> : <span className="muted">아직 고르지 않았습니다</span>}
-        {value && <span className="muted mono small el">{sub ?? (digest ? `digest로 적음 · ${middle(digest, 11, 4)}` : '태그 그대로 · 컨테이너를 만들 때 digest가 정해집니다')}</span>}
+        {value ? <b className="mono el">{value.replace(/@sha256:[0-9a-f]{64}$/, '')}</b> : <span className="muted">{tr('아직 고르지 않았습니다')}</span>}
+        {value && <span className="muted mono small el">{sub ?? (digest ? tr('digest로 적음 · {p0}', { p0: middle(digest, 11, 4) }) : tr('태그 그대로 · 컨테이너를 만들 때 digest가 정해집니다'))}</span>}
       </span>
       <button type="button" className="btn sm" onClick={() => setOpen(true)}>
-        이미지 고르기…
-      </button>
+        {tr('이미지 고르기…')}</button>
       {open && <ImagePickDialog tenant={tenant} current={value} onPick={onChange} onClose={() => setOpen(false)} />}
     </span>
   );

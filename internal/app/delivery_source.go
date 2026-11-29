@@ -4,12 +4,11 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -69,17 +68,17 @@ func (r *Runtime) deliveryProgress(ctx context.Context, permit control.AppDelive
 	progress.TargetCAS = true
 	progress.Target = permit.Target
 	progress.RootRevision, progress.Epoch, progress.At = permit.RootRevision, permit.Epoch, uint64(time.Now().Unix())
-	progress.Signature = ed25519.Sign(r.commandIdentity().Private, control.AppDeliveryProgressBytes(progress))
+	progress.Signature = r.sign(control.AppDeliveryProgressBytes(progress))
 	raw, _ := json.Marshal(progress)
 	reply, err := r.appCall(ctx, "app-delivery-progress", raw)
 	if err != nil {
-		log.Printf("delivery source report failed: tenant=%s app=%s action=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, progress.Action, checkerAuthorityErrorCode(err))
+		logsub.Warnf(logsub.CD, "delivery source report failed: tenant=%s app=%s action=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, progress.Action, checkerAuthorityErrorCode(err))
 		return err
 	}
 	if reply.Committed != nil && reply.Committed.Result.Code == state.ConditionFailed && reply.Committed.Result.Revision != permit.RootRevision {
 		// Positive rejection before the reducer: re-read the same ticket and
 		// upload progress. This is not an unknown app/native resubmission.
-		log.Printf("delivery source report CAS rejected: tenant=%s app=%s action=%s expected_root=%d observed_root=%d", permit.Scope.Tenant, permit.Scope.App, progress.Action, permit.RootRevision, reply.Committed.Result.Revision)
+		logsub.Warnf(logsub.CD, "delivery source report CAS rejected: tenant=%s app=%s action=%s expected_root=%d observed_root=%d", permit.Scope.Tenant, permit.Scope.App, progress.Action, permit.RootRevision, reply.Committed.Result.Revision)
 		return errDeliverySourceCAS
 	}
 	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
@@ -87,7 +86,7 @@ func (r *Runtime) deliveryProgress(ctx context.Context, permit control.AppDelive
 		if reply.Committed != nil {
 			code = reply.Committed.Result.Code
 		}
-		log.Printf("delivery source report not applied: tenant=%s app=%s action=%s code=%d", permit.Scope.Tenant, permit.Scope.App, progress.Action, code)
+		logsub.Warnf(logsub.CD, "delivery source report not applied: tenant=%s app=%s action=%s code=%d", permit.Scope.Tenant, permit.Scope.App, progress.Action, code)
 		return errors.New("delivery source progress not committed")
 	}
 	return nil
@@ -131,7 +130,7 @@ func (r *Runtime) receiveDeliverySource(ctx context.Context, permit control.AppD
 	// before isolation must not start fetch after a zero-activity observation.
 	current, err := r.deliveryPermit(ctx, permit.Scope.Tenant, permit.Scope.App, &ticket)
 	if err != nil {
-		log.Printf("delivery source pre-fetch permit failed: tenant=%s app=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, checkerAuthorityErrorCode(err))
+		logsub.Warnf(logsub.CD, "delivery source pre-fetch permit failed: tenant=%s app=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, checkerAuthorityErrorCode(err))
 		return err
 	}
 	permit = current
@@ -141,7 +140,7 @@ func (r *Runtime) receiveDeliverySource(ctx context.Context, permit control.AppD
 	}
 	input, err := r.fetchGitCommit(ctx, permit.Scope.Tenant, permit.Policy, ticket, pinned)
 	if err != nil {
-		log.Printf("delivery source fetch failed: tenant=%s app=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, checkerAuthorityErrorCode(err))
+		logsub.Warnf(logsub.CD, "delivery source fetch failed: tenant=%s app=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, checkerAuthorityErrorCode(err))
 		return errors.Join(err, r.deliverySourceFailure(ctx, permit.Scope.Tenant, permit.Scope.App, ticket, "fetch"))
 	}
 	commit, path, body := input.Content()
@@ -153,7 +152,7 @@ func (r *Runtime) receiveDeliverySource(ctx context.Context, permit control.AppD
 	for {
 		current, err := r.deliveryPermit(ctx, permit.Scope.Tenant, permit.Scope.App, &ticket)
 		if err != nil {
-			log.Printf("delivery source upload permit failed: tenant=%s app=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, checkerAuthorityErrorCode(err))
+			logsub.Warnf(logsub.CD, "delivery source upload permit failed: tenant=%s app=%s cause=%s", permit.Scope.Tenant, permit.Scope.App, checkerAuthorityErrorCode(err))
 			return err
 		}
 		if current.Input == nil {
@@ -255,7 +254,7 @@ func (r *Runtime) deliverySourceLoop() {
 			next[key] = time.Now().Add(time.Duration(policy.Poll) * time.Second)
 			permit, err := r.deliveryPermit(ctx, app.Tenant, app.App, nil)
 			if err != nil {
-				log.Printf("delivery source authority failed: tenant=%s app=%s uncertain=%t cause=%s", app.Tenant, app.App, deliveryReadAuthorityUncertain(err), checkerAuthorityErrorCode(err))
+				logsub.Warnf(logsub.CD, "delivery source authority failed: tenant=%s app=%s uncertain=%t cause=%s", app.Tenant, app.App, deliveryReadAuthorityUncertain(err), checkerAuthorityErrorCode(err))
 				_ = handleDeliveryReadAuthorityFailure(err, func() error {
 					if ticket, pending := d.FetchTicket(); pending {
 						return r.deliverySourceFailure(ctx, app.Tenant, app.App, ticket, "policy")
@@ -274,7 +273,7 @@ func (r *Runtime) deliverySourceLoop() {
 				}
 			}
 			if err := r.receiveDeliverySource(ctx, permit); err != nil {
-				log.Printf("delivery source receive failed: tenant=%s app=%s cause=%s", app.Tenant, app.App, checkerAuthorityErrorCode(err))
+				logsub.Warnf(logsub.CD, "delivery source receive failed: tenant=%s app=%s cause=%s", app.Tenant, app.App, checkerAuthorityErrorCode(err))
 			}
 			if ctx.Err() != nil {
 				break

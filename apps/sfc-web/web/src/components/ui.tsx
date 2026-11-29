@@ -6,6 +6,7 @@ import { useState, type ReactNode } from 'react';
 import type { Health, NodePhase, OpState } from '../api/types';
 import { middle, pct } from '../lib/format';
 import { API_MODE } from '../api/client';
+import { tr } from '../i18n';
 
 export type Tone = 'ok' | 'pr' | 'wa' | 'er' | 'un' | 'tag';
 
@@ -18,11 +19,11 @@ export function Badge({ tone = 'tag', children, title }: { tone?: Tone; children
 }
 
 export const HEALTH: Record<Health, [Tone, string]> = {
-  healthy: ['ok', '정상'],
-  progressing: ['pr', '진행 중'],
-  degraded: ['wa', '일부 오류'],
-  unhealthy: ['er', '오류'],
-  unknown: ['un', '확인 불가'],
+  healthy: ['ok', tr('정상')],
+  progressing: ['pr', tr('진행 중')],
+  degraded: ['wa', tr('일부 오류')],
+  unhealthy: ['er', tr('오류')],
+  unknown: ['un', tr('확인 불가')],
 };
 export function HealthBadge({ health, reason }: { health: Health; reason?: string }) {
   const [tone, label] = HEALTH[health] ?? HEALTH.unknown;
@@ -38,12 +39,12 @@ export function HealthBadge({ health, reason }: { health: Health; reason?: strin
 }
 
 const OPSTATE: Record<OpState, [Tone, string]> = {
-  applied: ['ok', '완료'],
-  failed: ['er', '적용 안 됨'],
-  rejected: ['er', '거부'],
-  unknown: ['un', '결과 불명'],
-  pending: ['pr', '진행 중'],
-  running: ['pr', '실행 중(터미널)'],
+  applied: ['ok', tr('완료')],
+  failed: ['er', tr('적용 안 됨')],
+  rejected: ['er', tr('거부')],
+  unknown: ['un', tr('결과 불명')],
+  pending: ['pr', tr('진행 중')],
+  running: ['pr', tr('실행 중(터미널)')],
 };
 export function OpBadge({ state }: { state: OpState }) {
   const [tone, label] = OPSTATE[state] ?? OPSTATE.unknown;
@@ -51,15 +52,17 @@ export function OpBadge({ state }: { state: OpState }) {
 }
 
 const PHASE: Record<NodePhase, [Tone, string]> = {
-  ready: ['ok', '준비됨'],
-  joining: ['un', '가입 대기'],
-  isolated: ['wa', '격리됨'],
-  removing: ['wa', '제거 중'],
-  problem: ['er', '오류'],
-  unknown: ['un', '확인 불가'],
-  waiting: ['un', '대기 중'],
+  ready: ['ok', tr('준비됨')],
+  joining: ['un', tr('가입 대기')],
+  isolating: ['pr', tr('격리 중')],
+  isolated: ['wa', tr('격리됨')],
+  restoring: ['pr', tr('복귀 중')],
+  removing: ['wa', tr('제거 중')],
+  problem: ['er', tr('오류')],
+  unknown: ['un', tr('확인 불가')],
+  waiting: ['un', tr('대기 중')],
 };
-export const WAITING_TITLE = '이번 조회에서 2초 안에 답하지 않았습니다. 다른 값은 그 전에 저장된 것입니다.';
+export const WAITING_TITLE = tr('이번 조회에서 2초 안에 답하지 않았습니다. 다른 값은 그 전에 저장된 것입니다.');
 export function PhaseBadge({ phase, reason }: { phase: NodePhase; reason?: string }) {
   const [tone, label] = PHASE[phase] ?? PHASE.unknown;
   return (
@@ -112,7 +115,7 @@ export function HelpBox({ children, terms }: { children: ReactNode; terms?: Reac
       <span>{children}</span>
       {terms && (
         <span className="terms">
-          <b>용어</b> {terms}
+          <b>{tr('용어')}</b> {terms}
         </span>
       )}
     </aside>
@@ -145,9 +148,9 @@ export function Tile({ label, value, sub, tone }: { label: string; value: ReactN
 
 /** 다른 VM이 가져간 CPU 몫(cpu steal) 보조 표시. 없거나 반올림해 0이면 없음 */
 export function cpuStealText(steal: number | undefined): string | undefined {
-  return steal !== undefined && Math.round(steal) > 0 ? `다른 VM 사용 ${Math.round(steal)}%` : undefined;
+  return steal !== undefined && Math.round(steal) > 0 ? tr('다른 VM 사용 {p0}%', { p0: Math.round(steal) }) : undefined;
 }
-export const CPU_STEAL_TIP = '공유 VPS에서 같은 호스트의 다른 VM이 가져간 CPU 몫입니다. 위 CPU 사용률에는 들어 있지 않습니다.';
+export const CPU_STEAL_TIP = tr('공유 VPS에서 같은 호스트의 다른 VM이 가져간 CPU 몫입니다. 위 CPU 사용률에는 들어 있지 않습니다.');
 
 export function UsageBar({ used, total, label, text, sub, subTitle }: { used?: number; total?: number; label: string; text: string; sub?: string; subTitle?: string }) {
   const p = pct(used, total);
@@ -180,8 +183,8 @@ export function OpId({ id }: { id: string }) {
       type="button"
       className="textbtn plain"
       style={{ fontFamily: 'var(--mono)', fontSize: 12 }}
-      title={copied ? '복사했습니다' : `${id} · 눌러서 복사`}
-      aria-label={`작업 ID ${id} 복사`}
+      title={copied ? tr('복사했습니다') : tr('{id} · 눌러서 복사', { id })}
+      aria-label={tr('작업 ID {id} 복사', { id })}
       onClick={(e) => {
         e.stopPropagation();
         void navigator.clipboard?.writeText(id).then(() => {
@@ -190,7 +193,7 @@ export function OpId({ id }: { id: string }) {
         });
       }}
     >
-      {copied ? '복사됨' : id.slice(0, 8)}
+      {copied ? tr('복사됨') : id.slice(0, 8)}
     </button>
   );
 }
@@ -203,8 +206,8 @@ export function Hash({ value, head = 8, tail = 6 }: { value: string; head?: numb
       <button
         type="button"
         className="btn ghost sm"
-        aria-label="복사"
-        title="복사"
+        aria-label={tr('복사')}
+        title={tr('복사')}
         onClick={() => {
           void navigator.clipboard?.writeText(value).then(() => {
             setCopied(true);
@@ -265,5 +268,5 @@ export function Segmented<T extends string>({ value, options, onChange, label, d
 
 /** 권한이 모자란 버튼은 숨기지 않고 흐리게 + 필요한 권한을 보인다. */
 export function Guard({ allowed, need, children }: { allowed: boolean; need: string; children: (disabled: boolean, title?: string) => ReactNode }) {
-  return <>{children(!allowed, allowed ? undefined : `${need} 권한이 필요합니다`)}</>;
+  return <>{children(!allowed, allowed ? undefined : tr('{need} 권한이 필요합니다', { need }))}</>;
 }

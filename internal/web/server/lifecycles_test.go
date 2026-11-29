@@ -3,26 +3,16 @@
 package server
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/web/sfc"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
-const testCheckSource = `package checker
-
-import (
-	"context"
-
-	lifecycle "github.com/jay94ks/seafield/lifecycle/v1"
-)
-
-func Check(ctx context.Context, in lifecycle.Request, probe lifecycle.Probe) (lifecycle.Result, error) {
-	return lifecycle.Result{Schema: 1, Status: lifecycle.Pass, Reason: "ok"}, nil
+const testCheckSource = `export default async function check(req, probe) {
+  return { status: "pass", reason: "ok" };
 }
 `
 
@@ -75,37 +65,24 @@ func TestLifecycleScripts(t *testing.T) {
 	refuse("GET", base+"http-ready?revision=9", nil, 404, "not-found")
 	refuse("GET", base+"nope", nil, 404, "not-found")
 
-	// a new script: compile errors come back with lines, then a clean put
-	bad := strings.Replace(testCheckSource, "return lifecycle.Result", "return lifecycle.Result{", 1)
+	// a new script: check errors come back with lines, then a clean put
+	bad := "// a check\nimport x from \"y\";\n" + testCheckSource
 	c, out := f.do("PUT", base+"tcp-up", map[string]any{"opId": op(), "source": bad})
 	diag, _ := out["error"].(map[string]any)["diagnostics"].([]any)
-	if c != 422 || errCode(out) != "compile-error" || len(diag) == 0 || diag[0].(map[string]any)["line"] != 10.0 {
+	if c != 422 || errCode(out) != "compile-error" || len(diag) == 0 || diag[0].(map[string]any)["line"] != 2.0 {
 		t.Fatalf("compile error: %d %v", c, out)
 	}
-	refuse("PUT", base+"tcp-up", map[string]any{"opId": op(), "source": testCheckSource, "lock": []map[string]any{{"path": "example.com/x", "version": "v1.0.0"}}}, 422, "invalid")
-	// a lock without its ZIP: the provider does not have the module
-	refuse("PUT", base+"tcp-up", map[string]any{"opId": op(), "source": testCheckSource, "lock": []map[string]any{{"path": "golang.org/x/text", "version": "v0.21.0"}}}, 422, "module-missing")
 	// diagnostics from the provider come back as 422 compile-error
 	fake.FailNextLifecycleStage([]checker.SourceDiagnostic{{Line: 3, Column: 2, Message: "undefined: x"}})
 	c, out = f.do("PUT", base+"tcp-up", map[string]any{"opId": op(), "source": testCheckSource})
 	if diag, _ := out["error"].(map[string]any)["diagnostics"].([]any); c != 422 || len(diag) != 1 || diag[0].(map[string]any)["message"] != "undefined: x" {
 		t.Fatalf("provider diagnostics: %d %v", c, out)
 	}
-	// a module whose ZIP the test has: the admin adds its pin to the policy
-	zip := []byte("PK\x03\x04 module")
-	pin := map[string]any{"path": "example.com/safe", "version": "v1.0.0", "digest": fmt.Sprintf("%x", sha256.Sum256(zip)), "length": len(zip)}
-	fakeLogin(t, f, "admin")
-	step("PUT", "/api/v1/t/shop/lifecycle-policy", map[string]any{"opId": op(), "resolver": map[string]any{"sourceCacheBytes": 16 << 20, "modules": []map[string]any{
-		{"path": sfc.FixtureModulePin.Path, "version": sfc.FixtureModulePin.Version, "digest": fmt.Sprintf("%x", sfc.FixtureModulePin.Digest), "length": sfc.FixtureModulePin.Length}, pin}}}, "applied")
-	fakeLogin(t, f, "alice")
-	if c, out := f.do("PUT", base+"tcp-up", map[string]any{"opId": op(), "source": testCheckSource, "lock": []map[string]any{{"path": "example.com/safe", "version": "v1.0.0", "zip": zip[1:]}}}); c != 422 {
-		t.Fatalf("wrong zip: %d %v", c, out)
-	}
 	o := op()
-	step("PUT", base+"tcp-up", map[string]any{"opId": o, "source": testCheckSource, "lock": []map[string]any{{"path": "example.com/safe", "version": "v1.0.0", "zip": zip}}}, "applied")
+	step("PUT", base+"tcp-up", map[string]any{"opId": o, "source": testCheckSource}, "applied")
 	var put control.LifecycleScriptPut
 	userPayload(t, f, "u-alice", o, &put)
-	if put.Name != "tcp-up" || put.Source.Verify() != nil || len(put.Source.Modules) != 1 {
+	if put.Name != "tcp-up" || put.Source.Verify() != nil {
 		t.Fatalf("put payload: %+v", put)
 	}
 	d = get(base + "tcp-up")
@@ -157,20 +134,18 @@ func TestLifecyclePolicy(t *testing.T) {
 		t.Fatalf("bad policy: %d %v", code, out)
 	}
 	o := op()
-	code, out = f.do("PUT", "/api/v1/t/payments/lifecycle-policy", map[string]any{"opId": o, "resolver": map[string]any{
-		"allowPackages": []string{"golang.org/x/text/language"}, "sourceCacheBytes": 32 << 20,
-		"modules": []map[string]any{{"path": sfc.FixtureModulePin.Path, "version": sfc.FixtureModulePin.Version, "digest": fmt.Sprintf("%x", sfc.FixtureModulePin.Digest), "length": sfc.FixtureModulePin.Length}}}})
+	code, out = f.do("PUT", "/api/v1/t/payments/lifecycle-policy", map[string]any{"opId": o, "sourceBytes": 128 << 10})
 	if opState(t, code, out) != "applied" {
 		t.Fatalf("set policy: %d %v", code, out)
 	}
 	var p checker.TenantPolicy
 	userPayload(t, f, "u-admin", o, &p)
-	if p.Revision != 0 || !p.Enabled || p.Execution.MaxConcurrent != 4 || len(p.Resolver.Modules) != 1 || p.Resolver.SourceCacheBytes != 32<<20 {
+	if p.Revision != 0 || !p.Enabled || p.Execution.MaxConcurrent != 4 || p.SourceBytes != 128<<10 || p.Execution.TimeoutMS != checker.DefaultTimeoutMS || p.Execution.MemoryBytes != checker.DefaultMemoryBytes {
 		t.Fatalf("policy payload: %+v", p)
 	}
 	code, out = f.do("GET", "/api/v1/t/payments/lifecycle-policy", nil)
 	pol := out["policy"].(map[string]any)
-	if code != 200 || out["configured"] != true || pol["revision"] != 1.0 || pol["resolver"].(map[string]any)["modules"].([]any)[0].(map[string]any)["digest"] != fmt.Sprintf("%x", sfc.FixtureModulePin.Digest) {
+	if code != 200 || out["configured"] != true || pol["revision"] != 1.0 || pol["sourceBytes"] != float64(128<<10) {
 		t.Fatalf("read back: %d %v", code, out)
 	}
 	// disable keeps the rest; Expected = policy revision
@@ -179,7 +154,7 @@ func TestLifecyclePolicy(t *testing.T) {
 	}
 	code, out = f.do("GET", "/api/v1/t/payments/lifecycle-policy", nil)
 	pol = out["policy"].(map[string]any)
-	if pol["enabled"] != false || pol["revision"] != 2.0 || pol["resolver"].(map[string]any)["sourceCacheBytes"] != float64(32<<20) {
+	if pol["enabled"] != false || pol["revision"] != 2.0 || pol["sourceBytes"] != float64(128<<10) {
 		t.Fatalf("disabled: %v", out)
 	}
 	if code, out := f.do("PUT", "/api/v1/t/payments/lifecycles/x", map[string]any{"opId": op(), "source": testCheckSource}); code != 409 || errCode(out) != "policy-disabled" {

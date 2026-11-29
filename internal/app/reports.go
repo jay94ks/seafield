@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/desired"
@@ -72,7 +73,7 @@ func (r *Runtime) storeReport(key sfcp.Identity, b []byte) error {
 	n := report.Node
 	o := nodeObjects(v)[owner]
 	now := uint64(time.Now().UnixMilli())
-	if !known || n.Generation != o.Generation || n.Revision < nodeFloor(v, g, owner) || n.Revision > v.State.Index() || n.ObservedAt > now || now-n.ObservedAt > reportAge || !maps.Equal(n.Labels, s.Labels) || n.Capacity.CPU > s.CPU || n.Capacity.Memory > s.Memory {
+	if !known || n.Generation != o.Generation || n.Revision < nodeFloor(v, g, owner) || n.Revision > v.State.Index() || !access.FreshMillis(n.ObservedAt, now, reportAge) || !maps.Equal(n.Labels, s.Labels) || n.Capacity.CPU > s.CPU || n.Capacity.Memory > s.Memory {
 		return workload.ErrPlacement
 	}
 	old, err := r.reports.Get("node/" + owner)

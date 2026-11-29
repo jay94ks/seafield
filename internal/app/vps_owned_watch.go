@@ -5,7 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"strings"
 	"sync"
@@ -131,7 +131,7 @@ func (r *Runtime) ownedWatchRound(ctx context.Context, w *ownedWatch, now time.T
 	if err != nil {
 		return err
 	}
-	accounts, err := r.controlPolicy.VPS(v.State)
+	accounts, err := r.controlPolicy.VPSAccounts(v.State)
 	if err != nil {
 		return err
 	}
@@ -151,7 +151,7 @@ func (r *Runtime) ownedWatchRound(ctx context.Context, w *ownedWatch, now time.T
 		}
 		report, err := r.ownedRead(ctx, w, account, server, now)
 		if err != nil {
-			log.Printf("owned-vps: read of %s failed: %s", server.Name, vpsLogCause(err))
+			logsub.Warnf(logsub.Members, "owned-vps: read of %s failed: %s", server.Name, vpsLogCause(err))
 			continue
 		}
 		if report.Action == "" {
@@ -234,7 +234,7 @@ func (r *Runtime) ownedRead(ctx context.Context, w *ownedWatch, account control.
 				st.ExpiresAt = sub.ExpiresAt.Unix()
 			}
 		} else if vps.KindOf(err) != vps.KindEmpty {
-			log.Printf("owned-vps: subscription of %s failed: %s", server.Name, vpsLogCause(err))
+			logsub.Warnf(logsub.Members, "owned-vps: subscription of %s failed: %s", server.Name, vpsLogCause(err))
 		}
 	}
 	var prevPtr *ownedReading

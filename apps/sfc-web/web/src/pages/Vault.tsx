@@ -28,7 +28,7 @@ import { ApprovalCard, GrantedCard, ageText } from './VaultApproval';
 
 const DAY = 86400;
 
-const NEED = '작업 공간 관리자 권한 필요';
+const NEED = '테넌트 관리자 권한 필요';
 const WAIT_USERS = '서버 기능 대기';
 
 /** 그 객체를 쓰는 곳. 끝점이 없는 데몬이면 wait */
@@ -167,7 +167,7 @@ function MVault() {
       {isAdmin && (
         <div className="mchips">
           <button type="button" className={`mchip${!cluster ? ' on' : ''}`} onClick={() => setWhich('tenant')}>
-            작업 공간 보관함
+            테넌트 보관함
           </button>
           <button type="button" className={`mchip${cluster ? ' on' : ''}`} onClick={() => setWhich('cluster')}>
             클러스터 보관함
@@ -217,13 +217,13 @@ function DesktopVault() {
   const role = useTenantRole();
   const { tenant, isAdmin } = role;
   // 클러스터 보관함은 시스템 관리자만 본다(sfcd --cluster, realm ""). 이전 데몬에서 끝점이 없으면 '서버 기능 대기'
-  // 작업 공간 · 클러스터 보관함은 2단 탭(?box=cluster)으로 나눈다
+  // 테넌트 · 클러스터 보관함은 2단 탭(?box=cluster)으로 나눈다
   const [sp] = useSearchParams();
   const cluster = isAdmin && sp.get('box') === 'cluster';
   const base: VaultScope | undefined = cluster ? CLUSTER_VAULT : tenant ? tenantVault(tenant) : undefined;
   const canDeploy = cluster ? isAdmin : role.canDeploy;
   const q = usePoll((s) => (base ? vaultList(base, s) : Promise.resolve(EMPTY())), [base?.base]);
-  // 최상위 묶음 ID: 응답의 root, 없으면 parent가 빈 행, 그것도 없으면 작업 공간 이름
+  // 최상위 묶음 ID: 응답의 root, 없으면 parent가 빈 행, 그것도 없으면 테넌트 이름
   const rootId = q.data?.root || q.data?.items.find((v) => v.parent === '')?.id || base?.root || '';
   const scope: VaultScope | undefined = base && { ...base, root: rootId };
   const uninit = cluster && q.data?.initialized === false;
@@ -261,14 +261,14 @@ function DesktopVault() {
           label="보관함 탭"
           sub
           items={[
-            { to: '/shared/vault', label: '작업 공간 보관함', current: !cluster },
+            { to: '/shared/vault', label: '테넌트 보관함', current: !cluster },
             { to: '/shared/vault?box=cluster', label: '클러스터 보관함', current: cluster },
           ]}
         />
       )}
       <HelpBox terms="비밀값 보관함 (Vault) · 비밀값 (Secret) · 묶음 (Group, 비밀번호로 사용을 승인받는 비밀값 모음) · 접근 권한 (ACL) · 무효화 (revoke)">
         <b>이 화면은</b> DB 비밀번호 같은 비밀값을 보관합니다. 값은 화면에 절대 나오지 않고, 이름과 쓰는 곳 같은 정보만 보입니다.
-        {cluster && <> 클러스터 보관함은 모든 작업 공간이 함께 쓰는 비밀값이고, 시스템 관리자만 다룹니다. 작업 공간이 쓰려면 최상위 묶음에 그 작업 공간 허용이 있어야 합니다.</>}
+        {cluster && <> 클러스터 보관함은 모든 테넌트가 함께 쓰는 비밀값이고, 시스템 관리자만 다룹니다. 테넌트가 쓰려면 최상위 묶음에 그 테넌트 허용이 있어야 합니다.</>}
       </HelpBox>
       {!scope ? (
         <NoTenant />
@@ -538,7 +538,7 @@ function NewValueCard({ scope, v, canDeploy, onDone }: { scope: VaultScope; v: S
           </Field>
         </div>
       ))}
-      <span className="small muted">값은 보호 입력으로 한 번만 서버를 지나며 저장·로그되지 않습니다.</span>
+      <span className="small muted">값은 보호 입력으로 한 번만 노드를 지나며 저장·로그되지 않습니다.</span>
       <ol className="small muted" style={{ margin: 0, paddingLeft: 18, lineHeight: '20px' }}>
         <li>쓰기 준비</li>
         <li>보호 입력 전송</li>
@@ -640,7 +640,7 @@ const aclRows = (v: SecretView): AclRow[] => [
 
 type AclLists = { users: string[]; services: string[]; denyUsers: string[]; denyServices: string[] };
 const aclKeys = ['users', 'services', 'denyUsers', 'denyServices'] as const;
-// 서버는 바뀐 이름만 받는다(R17): 원래 목록과 비교해 더할 것과 뺄 것을 나눈다.
+// 노드는 바뀐 이름만 받는다(R17): 원래 목록과 비교해 더할 것과 뺄 것을 나눈다.
 export const aclDelta = (cur: AclLists, next: AclLists) => {
   const add = {} as AclLists;
   const remove = {} as AclLists;
@@ -677,7 +677,7 @@ function AclDialog({ scope, v, onClose, onDone }: { scope: VaultScope; v: Secret
           <tbody>
             {!scope.cluster && (
               <tr>
-                <td>작업 공간 {scope.root} (배포)</td>
+                <td>테넌트 {scope.root} (배포)</td>
                 <td className="muted">고정</td>
                 <td className="muted">{rows.some((r) => !r.deny) ? '허용 목록에 든 것만' : '허용'}</td>
                 <td />
@@ -716,7 +716,7 @@ function AclDialog({ scope, v, onClose, onDone }: { scope: VaultScope; v: Secret
         </button>
       </span>
       {dup && <div className="note wa small">{dup.name.trim()}이(가) 두 번 들어 있습니다.</div>}
-      <span className="small muted">허용 목록이 비어 있으면 작업 공간 안에서 제한이 없습니다. 거부가 허용보다 앞서고, 위 묶음의 규칙도 모두 통과해야 합니다. 읽기와 쓰기를 따로 주지는 않습니다.</span>
+      <span className="small muted">허용 목록이 비어 있으면 테넌트 안에서 제한이 없습니다. 거부가 허용보다 앞서고, 위 묶음의 규칙도 모두 통과해야 합니다. 읽기와 쓰기를 따로 주지는 않습니다.</span>
     </PolicyDialog>
   );
 }
@@ -792,7 +792,7 @@ function RetireDialog({ scope, v, onClose, onDone }: { scope: VaultScope; v: Sec
           아직 쓰는 앱이 있어 폐기할 수 없습니다: {[...new Set(live.map(userName))].join(', ')}. 이 앱들을 내리거나 다른 비밀값으로 바꾼 뒤 다시 해 주세요.
         </div>
       ) : (
-        <span className="small muted">아래에 남은 항목, 진행 중인 쓰기, 아직 쓰는 앱이 있으면 서버가 거절합니다.</span>
+        <span className="small muted">아래에 남은 항목, 진행 중인 쓰기, 아직 쓰는 앱이 있으면 클러스터가 거절합니다.</span>
       )}
     </PolicyDialog>
   );
@@ -829,7 +829,7 @@ function UsagesDialog({ scope, v, onClose }: { scope: VaultScope; v: SecretView;
                 <thead>
                   <tr>
                     <th>앱 / 서비스</th>
-                    <th>서버</th>
+                    <th>노드</th>
                     <th>비밀값</th>
                     <th>상태</th>
                   </tr>
@@ -898,7 +898,7 @@ function InitDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
       }
     >
       <div className="col" style={{ gap: 12 }}>
-        <div>클러스터 범위의 최상위 보관함을 만듭니다. 한 번만 하면 됩니다. 작업 공간 보관함에는 영향이 없습니다.</div>
+        <div>클러스터 범위의 최상위 보관함을 만듭니다. 한 번만 하면 됩니다. 테넌트 보관함에는 영향이 없습니다.</div>
         {exists ? <div className="note small">이미 초기화되어 있습니다. 목록을 새로 읽었습니다.</div> : <VaultErr e={m.error} />}
         {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && onDone())} />}
       </div>

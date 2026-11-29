@@ -4,19 +4,22 @@ package userauth
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 )
 
-func TestNodeObservationSelectorsAndRaftStatusCannotAcquireWriteInputs(t *testing.T) {
-	for _, r := range []Request{{Method: "raft-status", After: "cursor"}} {
-		if !r.validMethodFields() || !r.validQuerySelectors() {
-			t.Fatal("valid observation selector", r.Method)
+func TestRaftStatusIsATypedLocalMethod(t *testing.T) {
+	r := Request{Schema: 1, Method: api.RaftStatusMethod.Name, Params: json.RawMessage(`{"After":"cursor"}`)}
+	if !r.validShape() || !r.localMethod() || !methodRules[r.Method].ingress {
+		t.Fatal("raft-status is not a typed local ingress method")
+	}
+	for _, params := range []string{`{"Tenant":"tenant"}`, `{"Node":"node-a"}`} {
+		if (Request{Schema: 1, Method: api.RaftStatusMethod.Name, Params: json.RawMessage(params)}).validShape() {
+			t.Fatal("foreign raft-status selector accepted", params)
 		}
 	}
-	for _, r := range []Request{{Method: "raft-status", Tenant: "tenant"}, {Method: "raft-status", Node: "node-a"}} {
-		if r.validMethodFields() && r.validQuerySelectors() {
-			t.Fatal("cross-method/private selector accepted", r.Method)
-		}
+	if (Request{Schema: 1, Method: "whoami", Params: json.RawMessage(`{}`)}).localMethod() {
+		t.Fatal("a leader method became local")
 	}
 }
 
@@ -30,7 +33,7 @@ func TestNodeObservationMethodsAreTyped(t *testing.T) {
 	}
 	for method, params := range valid {
 		r := Request{Schema: 1, Method: method, Params: json.RawMessage(params)}
-		if _, typed, ok := r.typedMethod(); !typed || !ok || !r.validMethodFields() {
+		if _, typed, ok := r.typedMethod(); !typed || !ok || !r.validShape() {
 			t.Fatal("valid observation request refused", method, params)
 		}
 	}
@@ -39,10 +42,8 @@ func TestNodeObservationMethodsAreTyped(t *testing.T) {
 		"usage with tenant":  {Schema: 1, Method: "node-tenant-usage", Params: json.RawMessage(`{"Tenant":"tenant","Node":"node-a"}`)},
 		"bad node":           {Schema: 1, Method: "node-summary", Params: json.RawMessage(`{"Node":"../node"}`)},
 		"foreign field":      {Schema: 1, Method: "node-disks", Params: json.RawMessage(`{"App":"app"}`)},
-		"old field":          {Schema: 1, Method: "mesh-links", After: "other", Params: json.RawMessage(`{}`)},
-		"old shape":          {Schema: 1, Method: "node-summary", Tenant: "tenant"},
 	} {
-		if r.validMethodFields() {
+		if r.validShape() {
 			t.Fatal(name, "accepted")
 		}
 	}

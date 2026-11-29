@@ -15,8 +15,8 @@ import (
 )
 
 type composeSourceWait struct {
-	operation, alias, request, module, status string
-	cause                                     error
+	operation, alias, request, status string
+	cause                             error
 }
 
 func (e *composeSourceWait) Error() string {
@@ -33,7 +33,7 @@ func composeSourceFailure(out, diagnostic io.Writer, err error) int {
 		return failure(diagnostic, err, 1)
 	}
 	if code := userOutput(out, diagnostic, map[string]any{"schema": 1, "operation": pending.operation, "status": pending.status,
-		"source_alias": pending.alias, "source_request": pending.request, "module": pending.module, "original_intent_preserved": true}); code != 0 {
+		"source_alias": pending.alias, "source_request": pending.request, "original_intent_preserved": true}); code != 0 {
 		return code
 	}
 	return failure(diagnostic, err, 4)
@@ -69,45 +69,22 @@ func metadataComposeSources(home string, c userauth.Client, stored userauth.Stor
 func advanceComposeSources(ctx context.Context, home string, c userauth.Client, stored userauth.Stored, parent userauth.ComposeSourcePreparation, proceed, retry bool) (map[string]checker.SourceFact, error) {
 	facts := map[string]checker.SourceFact{}
 	for _, alias := range parent.Aliases() {
-		wait := func(status, module string, err error) error {
-			return &composeSourceWait{operation: parent.ID, alias: alias, request: parent.SourceID(alias), module: module, status: status, cause: err}
+		wait := func(status string, err error) error {
+			return &composeSourceWait{operation: parent.ID, alias: alias, request: parent.SourceID(alias), status: status, cause: err}
 		}
 		child, err := userauth.LoadCheckerScript(home, c, stored.Session, parent.SourceID(alias))
 		if errors.Is(err, userauth.ErrOperationMissing) && proceed {
 			child, err = userauth.StageComposeCheckerSource(home, c, stored.Session, parent, alias)
 		}
 		if err != nil {
-			return nil, wait("source-prepared", "", err)
+			return nil, wait("source-prepared", err)
 		}
 		if !userauth.ComposeCheckerSourceMatches(parent, alias, child) {
-			return nil, wait("source-unknown", "", userauth.ErrPrivateState)
+			return nil, wait("source-unknown", userauth.ErrPrivateState)
 		}
 		child, status, err := advanceCheckerSource(ctx, c, stored.Session, home, child, proceed, retry)
 		if err != nil || child.Fact == nil {
-			return nil, wait(status, "", err)
-		}
-		for _, pin := range child.Descriptor.Modules {
-			progress := child.ModuleProgress[pin.Path]
-			if progress.Fact != nil {
-				continue
-			}
-			provider, err := userauth.CheckerProviderPeer(c, child.Provider)
-			if err != nil {
-				return nil, wait("module-unknown", pin.Path, err)
-			}
-			fact, err := c.WithCheckerUpload(child).RecoverCheckerModule(ctx, provider, stored.Session, child.Descriptor, pin)
-			if err != nil {
-				status := "module-unknown"
-				if progress.Sequence == 0 && positiveSourceMissing(err) {
-					status = "module-prepared"
-				}
-				return nil, wait(status, pin.Path, err)
-			}
-			progress.Fact = &fact
-			child, err = userauth.ReplaceCheckerModule(home, c, stored.Session, child, pin.Path, progress)
-			if err != nil {
-				return nil, wait("module-unknown", pin.Path, err)
-			}
+			return nil, wait(status, err)
 		}
 		facts[alias] = child.Fact.Clone()
 	}

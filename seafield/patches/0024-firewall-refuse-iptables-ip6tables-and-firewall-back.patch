@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 14:19:34 +0000
+Subject: [PATCH 24/32] firewall: refuse iptables, ip6tables and
+ firewall-backend; the engine never runs the iptables, ip6tables or nft
+ executables
+
+
+diff --git a/daemon/command/config_unix.go b/daemon/command/config_unix.go
+index 46b9cde..2b47a36 100644
+--- a/daemon/command/config_unix.go
++++ b/daemon/command/config_unix.go
+@@ -21,8 +21,8 @@ func installConfigFlags(conf *config.Config, flags *pflag.FlagSet) {
+ 	flags.StringVarP(&conf.GraphDriver, "storage-driver", "s", "", "Storage driver to use")
+ 	flags.BoolVar(&conf.EnableSelinuxSupport, "selinux-enabled", false, "Enable selinux support")
+ 	flags.Var(opts.NewNamedUlimitOpt("default-ulimits", &conf.Ulimits), "default-ulimit", "Default ulimits for containers")
+-	flags.BoolVar(&conf.BridgeConfig.EnableIPTables, "iptables", true, "Enable addition of iptables rules")
+-	flags.BoolVar(&conf.BridgeConfig.EnableIP6Tables, "ip6tables", true, "Enable addition of ip6tables rules")
++	flags.BoolVar(&conf.BridgeConfig.EnableIPTables, "iptables", false, "Enable addition of iptables rules (refused by Seafield)")
++	flags.BoolVar(&conf.BridgeConfig.EnableIP6Tables, "ip6tables", false, "Enable addition of ip6tables rules (refused by Seafield)")
+ 	flags.BoolVar(&conf.BridgeConfig.EnableIPForward, "ip-forward", true, "Enable IP forwarding in system configuration")
+ 	flags.BoolVar(&conf.BridgeConfig.DisableFilterForwardDrop, "ip-forward-no-drop", false, "Do not set the filter-FORWARD policy to DROP when enabling IP forwarding")
+ 	flags.BoolVar(&conf.BridgeConfig.EnableIPMasq, "ip-masq", true, "Enable IP masquerading for the default bridge network")
+diff --git a/daemon/config/config_linux.go b/daemon/config/config_linux.go
+index 3c6b36a..89e29e1 100644
+--- a/daemon/config/config_linux.go
++++ b/daemon/config/config_linux.go
+@@ -231,6 +231,9 @@ func lookupBinPath(binary string) (string, error) {
+ 
+ // validatePlatformConfig checks if any platform-specific configuration settings are invalid.
+ func validatePlatformConfig(conf *Config) error {
++	if err := verifySeafieldFirewall(conf); err != nil {
++		return err
++	}
+ 	if err := verifyUserlandProxyConfig(conf); err != nil {
+ 		return err
+ 	}
+@@ -297,6 +300,23 @@ func verifyDefaultIpcMode(mode string) error {
+ 	return nil
+ }
+ 
++// verifySeafieldFirewall refuses the settings that would make the engine run
++// the iptables, ip6tables or nft executables. Seafield ships without them:
++// sfcd programs the host firewall over netlink, and the engine's own rules
++// (the embedded DNS NAT) go over netlink too.
++func verifySeafieldFirewall(conf *Config) error {
++	if conf.BridgeConfig.EnableIPTables {
++		return errors.New("iptables: not supported by Seafield (sfcd programs the firewall over netlink); set it to false")
++	}
++	if conf.BridgeConfig.EnableIP6Tables {
++		return errors.New("ip6tables: not supported by Seafield (sfcd programs the firewall over netlink); set it to false")
++	}
++	if conf.FirewallBackend != "" {
++		return errors.New("firewall-backend: not supported by Seafield; leave it unset")
++	}
++	return nil
++}
++
+ func validateFirewallBackend(val string) error {
+ 	switch val {
+ 	case "", "iptables", "nftables":
+diff --git a/daemon/config/config_seafield_linux_test.go b/daemon/config/config_seafield_linux_test.go
+new file mode 100644
+index 0000000..20812b5
+--- /dev/null
++++ b/daemon/config/config_seafield_linux_test.go
+@@ -0,0 +1,23 @@
++package config
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestSeafieldRefusesExecutableFirewall(t *testing.T) {
++	for name, set := range map[string]func(*Config){
++		"iptables":         func(c *Config) { c.BridgeConfig.EnableIPTables = true },
++		"ip6tables":        func(c *Config) { c.BridgeConfig.EnableIP6Tables = true },
++		"firewall-backend": func(c *Config) { c.FirewallBackend = "nftables" },
++	} {
++		c := &Config{}
++		if err := verifySeafieldFirewall(c); err != nil {
++			t.Fatalf("defaults refused: %v", err)
++		}
++		set(c)
++		if err := verifySeafieldFirewall(c); err == nil || !strings.HasPrefix(err.Error(), name+":") {
++			t.Fatalf("%s: got %v", name, err)
++		}
++	}
++}

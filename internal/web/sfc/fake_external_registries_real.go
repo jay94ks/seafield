@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
 
@@ -22,7 +23,6 @@ import (
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/secrets"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // REQ-17 in sfcd's real shape (docs/reference/external-registries.md):
@@ -121,18 +121,18 @@ func (f *Fake) CloseExternalRegistryReaders() {
 	f.w.extReal().settle(1 << 62)
 }
 
-func (c *fakeConn) ExternalRegistryPage(ctx context.Context, tenant, after string) (userauth.ExternalRegistriesPage, error) {
+func (c *fakeConn) ExternalRegistryPage(ctx context.Context, tenant, after string) (api.ExternalRegistriesPage, error) {
 	const m = "external-registries"
 	if len(after) > 512 {
-		return userauth.ExternalRegistriesPage{}, fail(m, CodeInvalid, "after")
+		return api.ExternalRegistriesPage{}, fail(m, CodeInvalid, "after")
 	}
 	if err := c.appRead(ctx, m, tenant); err != nil {
-		return userauth.ExternalRegistriesPage{}, err
+		return api.ExternalRegistriesPage{}, err
 	}
 	defer c.unlock()
 	e := c.f.w.extReal()
 	e.settle(c.f.now().Unix())
-	out := userauth.ExternalRegistriesPage{RootRevision: e.root}
+	out := api.ExternalRegistriesPage{RootRevision: e.root}
 	for _, k := range sortedKeys(e.rows) {
 		x := e.rows[k]
 		if x.spec.Tenant != tenant || k <= after {

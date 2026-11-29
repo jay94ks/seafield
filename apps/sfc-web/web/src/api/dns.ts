@@ -34,6 +34,8 @@ export interface DnsProvider {
   lastError?: string;
   /** 지금 창에서 남은 요청 수. -1 = 모름 */
   remaining: number;
+  /** 요청 여유가 다시 가득 차는 시각 (없으면 모름·이미 가득) */
+  resetAt?: string;
   createdBy?: string;
   createdAt?: string;
 }
@@ -42,6 +44,7 @@ export interface DnsAccount {
   scope?: string;
   domains: number;
   remaining: number;
+  resetAt?: string;
   expiresAt?: string;
 }
 export interface DnsAssignment {
@@ -113,6 +116,8 @@ export interface DnsChangeReq {
   upsert: RRSet[];
   delete: DnsKey[];
   outside?: boolean;
+  /** 클러스터 밖 A·AAAA 중 Seafield 관리로 넘길 것(관리자, outside와 함께) */
+  adopt?: DnsKey[];
   tenant?: string;
   app?: string;
 }
@@ -308,17 +313,17 @@ export const DNS_ERROR: Record<string, string> = {
   'invalid-domain': '도메인 이름 형식이 아닙니다',
 };
 
-// ── 도메인에 연결한 서버 (web 몫, 캔버스 ExtDomainDetail '연결된 서버'). 외부 접속 수신·주소는 sfcd REQ-22 조회에서 온다 ──
+// ── 도메인에 연결한 노드 (web 몫, 캔버스 ExtDomainDetail '연결된 노드'). 인그레스 수신·주소는 sfcd REQ-22 조회에서 온다 ──
 export interface DnsServerLink {
   node: string;
   /** 외부망 게이트웨이가 받는 포트 */
   listen: number[];
   /** 레코드가 가리킬 공개 주소 (IPv4·IPv6) */
   addresses: string[];
-  /** node: 서버 외부망 주소 그대로 · manual: 직접 입력 (NAT 뒤) */
+  /** node: 노드 외부망 주소 그대로 · manual: 직접 입력 (NAT 뒤) */
   addressSource: 'node' | 'manual';
   linked: boolean;
-  /** 서버에 문제가 생기면 DNS에서 자동으로 빼기. 끄면 알림만 */
+  /** 노드에 문제가 생기면 DNS에서 자동으로 빼기. 끄면 알림만 */
   autoRemove: boolean;
   reach?: { ok: boolean; at: string; error?: string };
   state: 'in-dns' | 'removed' | 'not-linked';
@@ -326,18 +331,43 @@ export interface DnsServerLink {
   /** 외부망 게이트웨이가 sfcd에서 사라짐 */
   missing?: boolean;
 }
-/** GET·PUT 응답. changes는 Seafield Cluster A·AAAA를 연결된 서버 주소로 맞추는 바꿀 내용(서버는 저장하지 않음, plan·apply에 그대로 보냄) */
+/** GET·PUT 응답. changes는 Seafield Cluster A·AAAA를 연결된 노드 주소로 맞추는 바꿀 내용(웹 서버는 저장하지 않음, plan·apply에 그대로 보냄) */
 export interface DnsServersView {
   items: DnsServerLink[];
   revision: number;
   changes?: { upsert: RRSet[]; delete: DnsKey[] };
   staged?: number;
-  /** 관리자가 아니면 연결한 서버만, 저장된 그대로 */
+  /** 관리자가 아니면 연결한 노드만, 저장된 그대로 */
   partial?: boolean;
 }
 export const dnsServers = (domain: string, signal?: AbortSignal) => api.get<DnsServersView>(`/dns/domains/${enc(domain)}/servers`, signal);
 /** 연결·설정 바꾸기·끊기. 저장하면 Seafield 레코드 바꿀 내용이 만들어진다(레코드 탭에서 검토 후 적용) */
 export const putDnsServer = (domain: string, node: string, b: { linked: boolean; addressSource?: 'node' | 'manual'; addresses?: string[]; autoRemove?: boolean; revision: number }) =>
   api.put<DnsServersView>(`/dns/domains/${enc(domain)}/servers/${enc(node)}`, b);
-/** 바깥에서 :443이 닿는지 (공개 해석기 경로). node가 없으면 연결한 서버 전부 */
+/** 바깥에서 :443이 닿는지 (공개 해석기 경로). node가 없으면 연결한 노드 전부 */
 export const checkDnsServers = (domain: string, b: { node?: string; addresses?: string[] } = {}) => api.post<{ items: { node: string; ok: boolean; at: string; error?: string }[] }>(`/dns/domains/${enc(domain)}/servers/check`, b);
+
+/**
+ * '이름을 클러스터로 돌리기': name의 A·AAAA를 노드 공개 주소로 바꾸거나(replace) 지금 주소에 더하고(add),
+ * 함께 있을 수 없는 CNAME은 지운다. replace에서 노드에 없는 형식(예: IPv6 없음)의 옛 묶음은 지워 트래픽이 새지 않게 한다.
+ * keys는 Seafield 관리로 넘길(adopt) A·AAAA 묶음(이름|형식)이다.
+ */
+export function redirectChanges(items: RRSet[], name: string, mode: 'replace' | 'add', addrs: string[]): { ch: { upsert: RRSet[]; delete: DnsKey[] }; keys: string[] } {
+  const ch: { upsert: RRSet[]; delete: DnsKey[] } = { upsert: [], delete: [] };
+  const keys: string[] = [];
+  const at = (t: string) => items.find((r) => r.name === name && r.type === t);
+  for (const [t, want] of [
+    ['A', addrs.filter((a) => !a.includes(':'))],
+    ['AAAA', addrs.filter((a) => a.includes(':'))],
+  ] as const) {
+    const cur = at(t);
+    const keep = mode === 'add' && cur ? cur.records.map((r) => r.content) : [];
+    const all = [...new Set([...keep, ...want])];
+    if (all.length) {
+      ch.upsert.push({ name, type: t, ttl: cur?.ttl ?? 300, records: all.map((content) => ({ content })) });
+      keys.push(`${name}|${t}`);
+    } else if (cur && mode === 'replace') ch.delete.push({ name, type: t });
+  }
+  if (at('CNAME')) ch.delete.push({ name, type: 'CNAME' });
+  return { ch, keys };
+}

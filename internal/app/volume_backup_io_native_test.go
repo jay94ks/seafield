@@ -54,7 +54,7 @@ func (o *observedBackupIO) outcome(id string) (int, error) {
 	return o.calls[id], o.failures[id]
 }
 func observeBackupIO(r *Runtime) *observedBackupIO {
-	m := r.backupArtifacts
+	m := r.volume.backups
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	o := &observedBackupIO{backupArtifactBackend: m.backend, calls: map[string]int{}, failures: map[string]error{}}
@@ -115,7 +115,7 @@ func verifyBackupIOBoundary(t *testing.T, ctx context.Context, a *Runtime, owner
 	var failSync atomic.Bool
 	failSync.Store(true)
 	var syncFailures atomic.Int64
-	m := (*owner).backupArtifacts
+	m := (*owner).volume.backups
 	m.mu.Lock()
 	m.syncFile = func(f *os.File) error {
 		info, err := f.Stat()
@@ -177,7 +177,7 @@ func verifyBackupIOBoundary(t *testing.T, ctx context.Context, a *Runtime, owner
 	if err != nil {
 		t.Fatal(err)
 	}
-	row, err = (*owner).backupArtifacts.journal.Read(backupArtifactKey(held.Binding))
+	row, err = (*owner).volume.backups.journal.Read(backupArtifactKey(held.Binding))
 	if err != nil || row.State.LastID != 1 || row.State.Pending != nil {
 		t.Fatal("same DB original sync recovery", err)
 	}
@@ -186,7 +186,7 @@ func verifyBackupIOBoundary(t *testing.T, ctx context.Context, a *Runtime, owner
 	// Exercise the actual native free-space check without allocating/filling a
 	// filesystem. The finite reservation exceeds this owned filesystem's free
 	// space and remains below the product's explicit 1 TiB per-job bound.
-	directory, err := (*owner).backupArtifacts.root.Open(".")
+	directory, err := (*owner).volume.backups.root.Open(".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func verifyBackupIOBoundary(t *testing.T, ctx context.Context, a *Runtime, owner
 	cli("volume", "backup", "create", "app/data", "--name", "no-space", "--max-size", strconv.FormatUint(reservation, 10), "--max-entries", "16", "--id", "no-space-begin", "--no-wait")
 	wait("actual native ENOSPC", func() bool { _, err := counter.outcome("no-space"); return errors.Is(err, syscall.ENOSPC) })
 	pending := job("no-space")
-	local, err := (*owner).backupArtifacts.journal.Read(backupArtifactKey(pending.Binding))
+	local, err := (*owner).volume.backups.journal.Read(backupArtifactKey(pending.Binding))
 	if err != nil || pending.Phase != "Reserved" || pending.Receipt != nil || local.State.Pending == nil || local.State.LastID != 1 {
 		t.Fatal("ENOSPC lost original unknown/hold", err)
 	}
@@ -249,7 +249,7 @@ func verifyBackupIOBoundary(t *testing.T, ctx context.Context, a *Runtime, owner
 	if _, err = os.Stat(partial); !os.IsNotExist(err) {
 		t.Fatal("cancel retained partial archive", err)
 	}
-	local, err = (*owner).backupArtifacts.journal.Read(backupArtifactKey(pending.Binding))
+	local, err = (*owner).volume.backups.journal.Read(backupArtifactKey(pending.Binding))
 	if err != nil || local.State.Pending != nil || local.State.Applied.Present || local.State.LastID != 1 {
 		t.Fatal("cancel replaced original Apply1", err)
 	}

@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
 )
 
 // Server lifecycle through the web on three real sfcd nodes: identity
 // rotation, diagnostics, isolate/restore, drain, demote and remove, the
-// plans and refusals sfcd gives, and that a workspace manager may not.
+// plans and refusals sfcd gives, and that a tenant manager may not.
 func TestRealServerNodeLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -55,7 +56,12 @@ func TestRealServerNodeLifecycle(t *testing.T) {
 		return nil
 	}
 
-	// Diagnostics: a gzip download from node-1, relayed.
+	// Diagnostics: a gzip download from node-1, relayed. A system
+	// administrator needs a diagnostics-read grant too.
+	if code, _ := f.do("GET", "/api/v1/nodes/node-1/diagnostics", nil); code != 403 {
+		t.Fatalf("diagnostics without a grant: %d", code)
+	}
+	c.Change(0, "diag-admin", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{"node-1"}}}})
 	resp, err := f.hc.Get(f.http.URL + "/api/v1/nodes/node-1/diagnostics")
 	if err != nil {
 		t.Fatal(err)

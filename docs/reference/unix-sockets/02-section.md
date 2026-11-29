@@ -4,11 +4,10 @@
 
 등록·삭제는 새 socket을 만들지 않고 기존 사용자 서명 operation의 `put-external-registry`(`{Spec}`), `delete-external-registry`(`{Tenant,ID}`)로 실행한다. record/root CAS·원 결과/재개와 finite EOF 규칙을 유지한다. Unix 및 네트워크 SFCP는 같은 사용자 인증을 사용한다. 이 목록 메시지는 자격을 반환하지 않는다. source 승인과 로그인 시험은 아래 별도 User method를 사용한다.
 
-노드 설정의 `node`에 지정한다. 이 예시는 기존 node 설정에 합칠 조각이다.
+node.yaml의 `socket`에 지정한다. 이 예시는 기존 node.yaml에 합칠 조각이다.
 
 ```yaml
-node:
-  management_socket: /run/sfcdp.sock
+socket: /run/sfcdp.sock
 ```
 
 값을 생략하거나 listener에 빈 값을 전달하면 `/run/sfcdp.sock`을 사용한다. 지정 경로는 정규화된 절대 경로, `/` 이외, 최대107바이트여야 한다. `..` 등 정규화가 필요한 경로와 NUL·개행·탭·역슬래시·`?`·`#`·`%`는 거부한다. 추상 namespace 소켓이나 URI host/query/fragment를 받는 계약이 아니다.

@@ -173,14 +173,14 @@ func TestAICoordinatorClaude(t *testing.T) {
 		claudeMsg("tool_use",
 			`{"type":"server_tool_use","id":"srv1","name":"tool_search_tool_bm25","input":{"query":"servers"}}`,
 			`{"type":"tool_search_tool_result","tool_use_id":"srv1","content":{"type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":"nodes_list"},{"type":"tool_reference","tool_name":"node_cordon"}]}}`,
-			`{"type":"text","text":"서버 목록을 볼게요. "}`,
+			`{"type":"text","text":"노드 목록을 볼게요. "}`,
 			`{"type":"tool_use","id":"tu1","name":"nodes_list","input":{}}`),
 		claudeMsg("tool_use",
 			`{"type":"tool_use","id":"tu2","name":"node_cordon","input":{"node":"node-a","reason":"디스크 경보","api_token":"x"}}`,
 			`{"type":"tool_use","id":"tu3","name":"node_cordon","input":{"node":"node-a","reason":"디스크 경보"}}`),
 		claudeMsg("end_turn", `{"type":"text","text":"node-a에 새 배치를 막는 제안을 만들었어요."}`),
 	}
-	code, evs := f.sse("/api/v1/ai/conversations/"+id+"/messages", map[string]any{"text": "node-a 디스크가 가득 찼어", "context": map[string]any{"screen": "서버", "path": "/nodes/node-a", "selection": map[string]any{"incident": "inc-1"}}, "chips": []map[string]string{{"kind": "app", "tenant": "shop", "app": "php-shop"}}})
+	code, evs := f.sse("/api/v1/ai/conversations/"+id+"/messages", map[string]any{"text": "node-a 디스크가 가득 찼어", "context": map[string]any{"screen": "노드", "path": "/nodes/node-a", "selection": map[string]any{"incident": "inc-1"}}, "chips": []map[string]string{{"kind": "app", "tenant": "shop", "app": "php-shop"}}})
 	if code != 200 {
 		t.Fatalf("messages: %d %v", code, evs)
 	}
@@ -478,8 +478,8 @@ func TestAIMasking(t *testing.T) {
 	}
 }
 
-// Excluded workspaces reach the vendor nowhere: not by path, not by a
-// tenant query, not inside multi-workspace results, not in the question.
+// Excluded tenants reach the vendor nowhere: not by path, not by a
+// tenant query, not inside multi-tenant results, not in the question.
 func TestAICoordinatorExcludedTenant(t *testing.T) {
 	f, v := aiCoordinatorFixture(t, false)
 	_, cur := f.do("GET", "/api/v1/system/ai", nil)
@@ -488,7 +488,7 @@ func TestAICoordinatorExcludedTenant(t *testing.T) {
 	if code, out := f.do("PUT", "/api/v1/system/ai/settings", map[string]any{"revision": cur["revision"], "data": data, "limits": cur["limits"]}); code != 200 {
 		t.Fatalf("settings: %d %v", code, out)
 	}
-	// The workspace list does name it.
+	// The tenant list does name it.
 	if _, ts := f.do("GET", "/api/v1/tenants", nil); !strings.Contains(fmt.Sprint(ts), "payments") {
 		t.Fatalf("fixture: %v", ts)
 	}
@@ -502,7 +502,7 @@ func TestAICoordinatorExcludedTenant(t *testing.T) {
 			use("d", "dashboard_get", `{}`), use("e", "nodes_summary", `{"tenant":"payments"}`), use("g", "apps_list", `{"t":"payments"}`)),
 		claudeMsg("end_turn", `{"type":"text","text":"끝"}`),
 	}
-	code, evs := f.sse("/api/v1/ai/conversations/"+id+"/messages", map[string]any{"text": "payments 작업 공간 앱 상태 알려 줘",
+	code, evs := f.sse("/api/v1/ai/conversations/"+id+"/messages", map[string]any{"text": "payments 테넌트 앱 상태 알려 줘",
 		"context": map[string]any{"screen": "앱", "path": "/t/payments/apps/pay", "selection": "payments/pay"}})
 	if code != 200 || len(eventsNamed(evs, "done")) != 1 {
 		t.Fatalf("turn: %d %v", code, evs)
@@ -512,11 +512,11 @@ func TestAICoordinatorExcludedTenant(t *testing.T) {
 		raw = strings.NewReplacer(`"tenant":"payments"`, "", `"t":"payments"`, "").Replace(raw)
 		if strings.Contains(raw, "payments") {
 			at := strings.Index(raw, "payments")
-			t.Fatalf("request %d names the excluded workspace: …%s…", i, raw[max(0, at-200):min(len(raw), at+100)])
+			t.Fatalf("request %d names the excluded tenant: …%s…", i, raw[max(0, at-200):min(len(raw), at+100)])
 		}
 		// Nor what is inside it: the app from the chip, path and selection.
 		if strings.Contains(raw, "/pay") || strings.Contains(raw, `\"pay\"`) {
-			t.Fatalf("request %d names an app of the excluded workspace: %s", i, raw)
+			t.Fatalf("request %d names an app of the excluded tenant: %s", i, raw)
 		}
 	}
 	if !strings.Contains(v.raws[1], aiExcludedText) || !strings.Contains(v.raws[1], `\"id\":\"shop\"`) {

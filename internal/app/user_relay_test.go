@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"path/filepath"
 	"testing"
 	"time"
@@ -199,7 +200,7 @@ func TestRealUserRelayHandoffAndCurrentUserReceipt(t *testing.T) {
 			t.Fatal("implicit admin role missing", v.Role)
 		}
 	}
-	body, _ := json.Marshal(userauth.Request{Schema: 1, Method: "result", Operation: &op, Nonce: [32]byte{7}})
+	body, _ := json.Marshal(userauth.Request{Schema: 1, Method: api.ResultMethod.Name, Params: operationParams(op), Nonce: [32]byte{7}})
 	conn, err := other.Mesh.Dial(ctx, peerAt(leader))
 	if err != nil {
 		t.Fatal(err)
@@ -320,4 +321,10 @@ func TestRealUserRelayHandoffAndCurrentUserReceipt(t *testing.T) {
 	if _, err = newClient.Result(ctx, peerAt(leader), newSession, op); err == nil {
 		t.Fatal("disabled account recovered original receipt")
 	}
+}
+
+// operationParams is the typed Params of an operation method.
+func operationParams(op control.UserOperation) json.RawMessage {
+	raw, _ := json.Marshal(api.OperationParams{Operation: op})
+	return raw
 }

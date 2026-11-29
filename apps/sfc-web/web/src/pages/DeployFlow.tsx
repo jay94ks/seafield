@@ -14,13 +14,14 @@ import { ApprovalPrompt } from './VaultApproval';
 import { acmePathHits, hitRows } from '../lib/acmePath';
 import { sha256Hex } from '../lib/cryptoCompat';
 import { APPLY_WAY, applySummary, applyWay, interruptionText } from '../lib/planChanges';
+import { tr } from '../i18n';
 
 export type FlowStep = 1 | 2 | 3 | 4;
 
 export function Steps({ step }: { step: FlowStep }) {
-  const names = ['작성·검사', '변경 미리보기', '업로드·제출', '진행'];
+  const names = [tr('작성·검사'), tr('변경 미리보기'), tr('업로드·제출'), tr('진행')];
   return (
-    <ol className="steps" aria-label="배포 단계">
+    <ol className="steps" aria-label={tr('배포 단계')}>
       {names.map((n, i) => {
         const s = (i + 1) as FlowStep;
         return (
@@ -34,12 +35,25 @@ export function Steps({ step }: { step: FlowStep }) {
   );
 }
 
+/** user: root 또는 "0:0"인 서비스(root 모드, devel/design/root-containers.md) */
+export function rootServices(yaml: string): string[] {
+  try {
+    const services = (YAML.parse(yaml) as { services?: Record<string, { user?: unknown } | null> } | null)?.services ?? {};
+    return Object.entries(services)
+      .filter(([, s]) => s?.user === 'root' || s?.user === '0:0')
+      .map(([n]) => n)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
 /** 배포 본문의 digest: yaml 자체의 SHA-256 hex(계획 응답의 digest와 다르다). */
 export async function yamlDigest(text: string): Promise<string> {
   return sha256Hex(new TextEncoder().encode(text));
 }
 
-const CHANGE: Record<PlanReply['services'][number]['change'], [Tone, string]> = { add: ['ok', '추가'], update: ['wa', '변경'], remove: ['er', '제거'], keep: ['un', '유지'] };
+const CHANGE: Record<PlanReply['services'][number]['change'], [Tone, string]> = { add: ['ok', tr('추가')], update: ['wa', tr('변경')], remove: ['er', tr('제거')], keep: ['un', tr('유지')] };
 
 /**
  * app.yaml → 검사·변경 미리보기(plan) → 업로드·제출(deploy) → 진행.
@@ -80,7 +94,7 @@ export function DeployFlow({
   }, [stale]);
 
   const check = yamlCheck(yaml);
-  // app.yaml 새 형식: 작업 공간은 요청 범위, 배포 구성 ID는 서버가 정하므로 x-sfc.schema·tenant·deployment_id는 거절된다
+  // app.yaml 새 형식: 테넌트는 요청 범위, 배포 구성 ID는 노드가 정하므로 x-sfc.schema·tenant·deployment_id는 거절된다
   const dropped = useMemo(() => {
     try {
       const xm = (YAML.parse(yaml) as { 'x-sfc'?: Record<string, unknown> } | null)?.['x-sfc'];
@@ -93,8 +107,7 @@ export function DeployFlow({
   const acmeHits = useMemo(() => acmePathHits(yaml), [yaml]);
   const acmeWarn = acmeHits.length > 0 && (
     <div className="note wa small">
-      ⚠ {acmeHits.map(hitRows).join(', ')}: <code>/.well-known/acme-challenge/</code> 경로는 인증서 자동화가 쓰므로 무시됩니다. 이 경로의 요청은 언제나 웹 앱의 HTTP 확인 응답기로 갑니다. 배포는 그대로 진행합니다.
-    </div>
+      ⚠ {acmeHits.map(hitRows).join(', ')}: <code>/.well-known/acme-challenge/</code> {' '}{tr('경로는 인증서 자동화가 쓰므로 무시됩니다. 이 경로의 요청은 언제나 웹 앱의 HTTP 확인 응답기로 갑니다. 배포는 그대로 진행합니다.')}</div>
   );
   const runPlan = async () => {
     setPlanning(true);
@@ -118,24 +131,23 @@ export function DeployFlow({
   };
 
   return (
-    <Card title="변경 미리보기" actions={currentVersion !== undefined && <span className="small muted">실행 중 버전 {currentVersion}</span>}>
+    <Card title={tr('변경 미리보기')} actions={currentVersion !== undefined && <span className="small muted">{tr('실행 중 버전')}{' '}{currentVersion}</span>}>
       {!plan || stale ? (
         <>
-          <p className="small muted">{stale ? '내용이 바뀌었습니다. 다시 검사하세요.' : '검사를 누르면 서버가 계획을 계산해 무엇이 바뀌는지 보여 줍니다. 아직 아무것도 바뀌지 않습니다.'}</p>
+          <p className="small muted">{stale ? tr('내용이 바뀌었습니다. 다시 검사하세요.') : tr('검사를 누르면 노드가 계획을 계산해 무엇이 바뀌는지 보여 줍니다. 아직 아무것도 바뀌지 않습니다.')}</p>
           {tenantMismatch && (
             <div className="note er small">
-              app.yaml 맨 위 x-sfc의 {dropped.map((k, i) => (
+              {tr('app.yaml 맨 위 x-sfc의')}{' '}{dropped.map((k, i) => (
                 <span key={k}>
                   {i ? ', ' : ''}
                   <code>{k}</code>
                 </span>
               ))}
-              는 이제 쓰지 않아 거절됩니다. 지우고 다시 검사하세요. 작업 공간은 상단에서 고른 곳(<code>{tenant}</code>)으로, 배포 구성은 서버가 앱 이름으로 정합니다.
-            </div>
+              {tr('는 이제 쓰지 않아 거절됩니다. 지우고 다시 검사하세요. 테넌트는 상단에서 고른 곳(')}<code>{tenant}</code>{tr(')으로, 배포 구성은 노드가 앱 이름으로 정합니다.')}</div>
           )}
           {acmeWarn}
           <button type="button" className="btn primary" disabled={!check.ok || planning || tenantMismatch} onClick={() => void runPlan()}>
-            {planning ? '계산 중…' : '검사하고 변경 미리보기'}
+            {planning ? tr('계산 중…') : tr('검사하고 변경 미리보기')}
           </button>
         </>
       ) : (
@@ -143,22 +155,22 @@ export function DeployFlow({
           <div className="row small">
             <span>
               <b>{plan.app}</b>
-              {deployment ? ` · 배포 구성 ${deployment}` : ''}
+              {deployment ? tr(' · 배포 구성 {deployment}', { deployment }) : ''}
             </span>
-            <Badge tone="ok">추가 {plan.counts.add}</Badge>
-            <Badge tone="wa">변경 {plan.counts.change}</Badge>
-            {plan.counts.remove > 0 && <Badge tone="er">제거 {plan.counts.remove}</Badge>}
-            <Badge tone="un">유지 {plan.counts.keep}</Badge>
+            <Badge tone="ok">{tr('추가')}{' '}{plan.counts.add}</Badge>
+            <Badge tone="wa">{tr('변경')}{' '}{plan.counts.change}</Badge>
+            {plan.counts.remove > 0 && <Badge tone="er">{tr('제거')}{' '}{plan.counts.remove}</Badge>}
+            <Badge tone="un">{tr('유지')}{' '}{plan.counts.keep}</Badge>
           </div>
           {plan.services.length > 0 && (
             <div className="table-wrap">
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>서비스</th>
-                    <th>서버</th>
-                    <th>이미지</th>
-                    <th>변화</th>
+                    <th>{tr('서비스')}</th>
+                    <th>{tr('노드')}</th>
+                    <th>{tr('이미지')}</th>
+                    <th>{tr('변화')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -178,28 +190,29 @@ export function DeployFlow({
               </table>
             </div>
           )}
-          {plan.changes.length > 0 ? <PlanChanges plan={plan} /> : plan.diff.length > 0 ? <DiffView lines={plan.diff} /> : <span className="small muted">원문 차이를 받지 못했습니다.</span>}
+          {plan.changes.length > 0 ? <PlanChanges plan={plan} /> : plan.diff.length > 0 ? <DiffView lines={plan.diff} /> : <span className="small muted">{tr('원문 차이를 받지 못했습니다.')}</span>}
           {acmeWarn}
-          {gitWarning && <div className="note wa small">자동 배포(Git) 앱입니다. 여기서 바꾸면 Git과 달라집니다.</div>}
+          {gitWarning && <div className="note wa small">{tr('자동 배포(Git) 앱입니다. 여기서 바꾸면 Git과 달라집니다.')}</div>}
+          {rootServices(yaml).length > 0 && (
+            <div className="note wa small">
+              {tr('root 모드 앱 서비스: 권장하지 않음 (')}{rootServices(yaml).join(', ')}{tr('). 컨테이너 안 root는 노드의 root와 같은 UID라, 엔진이나 커널 취약점으로 빠져나가면 노드를 잃습니다. 붙은 데이터 저장소 파일의 소유자도 바꿀 수 있습니다. 노드의 node.yaml 허용과 관리자 허가가 있어야 뜹니다.')}</div>
+          )}
           {!m.op ? (
             <>
               <label className="check">
-                <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} /> 바뀌는 점을 확인했습니다
-              </label>
+                <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} /> {' '}{tr('바뀌는 점을 확인했습니다')}</label>
               <div className="small muted">
-                작업 ID <code>{m.opId}</code> · 같은 제출을 다시 누르면 같은 작업으로 이어 갑니다(새로 올리지 않음).
-              </div>
+                {tr('작업 ID')}{' '}<code>{m.opId}</code> {' '}{tr('· 같은 제출을 다시 누르면 같은 작업으로 이어 갑니다(새로 올리지 않음).')}</div>
               <div className="row between">
                 <button type="button" className="btn" onClick={() => (setPlan(undefined), setReviewed(false))}>
-                  이전
-                </button>
+                  {tr('이전')}</button>
                 <button type="button"
                   className="btn primary"
                   disabled={!reviewed || !canDeploy || m.busy}
-                  title={canDeploy ? undefined : '이 작업 공간의 배포 권한이 필요합니다'}
+                  title={canDeploy ? undefined : tr('이 테넌트의 배포 권한이 필요합니다')}
                   onClick={() => void deploy()}
                 >
-                  {m.busy ? '보내는 중…' : '업로드하고 제출'}
+                  {m.busy ? tr('보내는 중…') : tr('업로드하고 제출')}
                 </button>
               </div>
             </>
@@ -211,14 +224,13 @@ export function DeployFlow({
               <ApprovalPrompt tenant={tenant} op={m.op} onOp={m.setOp} />
               {m.op.state === 'applied' && (
                 <Link className="btn primary" to={appPath(tenant, plan.app)}>
-                  앱 개요로 →
-                </Link>
+                  {tr('앱 개요로 →')}</Link>
               )}
             </>
           )}
         </>
       )}
-      {planError ? <ErrorBand error={planError} what="검사하지 못했습니다" onRetry={() => void runPlan()} /> : null}
+      {planError ? <ErrorBand error={planError} what={tr('검사하지 못했습니다')} onRetry={() => void runPlan()} /> : null}
     </Card>
   );
 }
@@ -232,8 +244,8 @@ export function PlanChanges({ plan }: { plan: PlanReply }) {
   return (
     <div className="col" style={{ gap: 8 }}>
       <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
-        <b>바뀌는 항목</b>
-        {summary.length === 0 && <span className="muted">바뀌는 항목이 없습니다.</span>}
+        <b>{tr('바뀌는 항목')}</b>
+        {summary.length === 0 && <span className="muted">{tr('바뀌는 항목이 없습니다.')}</span>}
         {summary.map((s) => (
           <Badge key={s.way} tone={APPLY_WAY[s.way][0]}>
             {APPLY_WAY[s.way][1]} {s.count}
@@ -241,7 +253,7 @@ export function PlanChanges({ plan }: { plan: PlanReply }) {
         ))}
         {keep > 0 && (
           <button type="button" className="btn sm ghost" onClick={() => setShowKeep(!showKeep)}>
-            {showKeep ? '그대로인 항목 숨기기' : `그대로인 항목 ${keep}개 보기`}
+            {showKeep ? tr('그대로인 항목 숨기기') : tr('그대로인 항목 {keep}개 보기', { keep })}
           </button>
         )}
       </div>
@@ -250,8 +262,8 @@ export function PlanChanges({ plan }: { plan: PlanReply }) {
           <table className="tbl plan-changes">
             <thead>
               <tr>
-                <th>항목</th>
-                <th>적용 방식</th>
+                <th>{tr('항목')}</th>
+                <th>{tr('적용 방식')}</th>
               </tr>
             </thead>
             <tbody>
@@ -275,7 +287,7 @@ export function PlanChanges({ plan }: { plan: PlanReply }) {
           </table>
         </div>
       )}
-      {plan.changes.some((c) => c.interruption) && <div className="note wa small">끊김 있음 항목은 교체하는 동안 그 서비스가 잠시 멈춥니다. 데이터를 지키는 쪽이 무중단보다 먼저입니다.</div>}
+      {plan.changes.some((c) => c.interruption) && <div className="note wa small">{tr('끊김 있음 항목은 교체하는 동안 그 서비스가 잠시 멈춥니다. 데이터를 지키는 쪽이 무중단보다 먼저입니다.')}</div>}
     </div>
   );
 }

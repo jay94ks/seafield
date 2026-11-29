@@ -109,8 +109,8 @@ func (f *managedRegistryNative) verifyManagedImageQueriesNative(t *testing.T, ct
 	imageQueryWithdrawTrustNative(t, f.address, "rq6-managed-query-trust", p, read, change, func() {
 		// Every managed manifest read needs this existing owner lock. The
 		// untrusted result must complete without entering native metadata I/O.
-		r.registryMu.Lock()
-		defer r.registryMu.Unlock()
+		r.registry.mu.Lock()
+		defer r.registry.mu.Unlock()
 		result := imageQueryResolveNative(t, f, "tenant", tag, "managed", "private", "UNTRUSTED", "", publicBytes)
 		if result.Trust.Trusted {
 			t.Fatal("withdrawn managed trust remained authorized")

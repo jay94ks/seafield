@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 15:16:57 +0000
+Subject: [PATCH 25/32] build: the engine never fetches git; refuse git remote
+ contexts and Dockerfile ADD of a git URL
+
+Both paths ran the git executable on the host and went around sfcd's
+credential profiles and egress rules. A Git build context is fetched by
+sfcd (go-git) and reaches the engine as an archive. The refusal is an
+invalid-argument error that names the Git build context to use instead.
+Jay chose this on 2026-11-29 00:10 KST.
+
+diff --git a/daemon/builder/remotecontext/detect.go b/daemon/builder/remotecontext/detect.go
+index 8cc23b6..d5210d6 100644
+--- a/daemon/builder/remotecontext/detect.go
++++ b/daemon/builder/remotecontext/detect.go
+@@ -4,6 +4,7 @@
+ 	"bufio"
+ 	"context"
+ 	"fmt"
++	"github.com/moby/moby/v2/daemon/seafield/nogit"
+ 	"io"
+ 	"os"
+ 	"path/filepath"
+@@ -36,7 +37,7 @@ func Detect(config buildbackend.BuildConfig) (remote builder.Source, dockerfile
+ 	case remoteURL == ClientSessionRemote:
+ 		return nil, nil, errdefs.InvalidParameter(errors.New("experimental session with v1 builder is no longer supported, use builder version v2 (BuildKit) instead"))
+ 	case urlutil.IsGitURL(remoteURL):
+-		return newGitRemote(remoteURL, config.Options.Dockerfile)
++		return nil, nil, nogit.Refuse()
+ 	case urlutil.IsURL(remoteURL):
+ 		return newURLRemote(remoteURL, config.Options.Dockerfile, config.ProgressWriter.ProgressReaderFunc)
+ 	default:
+diff --git a/daemon/builder/remotecontext/seafield_nogit_test.go b/daemon/builder/remotecontext/seafield_nogit_test.go
+new file mode 100644
+index 0000000..e72a3c7
+--- /dev/null
++++ b/daemon/builder/remotecontext/seafield_nogit_test.go
+@@ -0,0 +1,18 @@
++package remotecontext
++
++import (
++	"testing"
++
++	"github.com/moby/moby/v2/daemon/seafield/nogit"
++	"github.com/moby/moby/v2/daemon/server/buildbackend"
++)
++
++// Seafield: a git remote context is refused before anything is fetched.
++func TestDetectRefusesGitRemote(t *testing.T) {
++	for _, remote := range []string{"https://github.com/moby/moby.git#main", "git@github.com:moby/moby.git", "git://github.com/moby/moby"} {
++		_, _, err := Detect(buildbackend.BuildConfig{Options: &buildbackend.BuildOptions{RemoteContext: remote}})
++		if !nogit.IsRefusal(err) {
++			t.Fatal(remote, err)
++		}
++	}
++}
+diff --git a/daemon/internal/builder-next/builder.go b/daemon/internal/builder-next/builder.go
+index 87b14cb..888b02b 100644
+--- a/daemon/internal/builder-next/builder.go
++++ b/daemon/internal/builder-next/builder.go
+@@ -3,6 +3,8 @@
+ import (
+ 	"context"
+ 	"fmt"
++	"github.com/moby/moby/v2/daemon/builder/remotecontext/urlutil"
++	"github.com/moby/moby/v2/daemon/seafield/nogit"
+ 	"io"
+ 	"maps"
+ 	"net"
+@@ -325,6 +327,9 @@ func (b *Builder) Build(ctx context.Context, opt buildbackend.BuildConfig) (*bui
+ 		frontendAttrs["filename"] = opt.Options.Dockerfile
+ 	}
+ 
++	if urlutil.IsGitURL(opt.Options.RemoteContext) {
++		return nil, nogit.Refuse()
++	}
+ 	if opt.Options.RemoteContext != "" {
+ 		if opt.Options.RemoteContext != "client-session" {
+ 			frontendAttrs["context"] = opt.Options.RemoteContext
+diff --git a/daemon/internal/builder-next/worker/worker.go b/daemon/internal/builder-next/worker/worker.go
+index 1bf0b49..03bf398 100644
+--- a/daemon/internal/builder-next/worker/worker.go
++++ b/daemon/internal/builder-next/worker/worker.go
+@@ -54,6 +54,7 @@
+ 	"github.com/moby/moby/v2/daemon/internal/layer"
+ 	"github.com/moby/moby/v2/daemon/internal/mod"
+ 	pkgprogress "github.com/moby/moby/v2/daemon/internal/progress"
++	"github.com/moby/moby/v2/daemon/seafield/nogit"
+ 	"github.com/opencontainers/go-digest"
+ 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/pkg/errors"
+@@ -121,15 +122,10 @@ func NewWorker(opt Opt) (*Worker, error) {
+ 	cm := opt.CacheManager
+ 	sm.Register(opt.ImageSource)
+ 
+-	gs, err := git.NewSource(git.Opt{
+-		CacheAccessor: cm,
+-		RegistryHosts: opt.RegistryHosts,
+-	})
+-	if err == nil {
+-		sm.Register(gs)
+-	} else {
+-		log.G(context.TODO()).Warnf("Could not register builder git source: %s", err)
+-	}
++	// Seafield: the engine never fetches git (Dockerfile ADD of a git URL,
++	// git remote contexts); sfcd fetches Git build contexts itself.
++	sm.Register(nogit.Source{})
++	var gs *git.Source
+ 
+ 	hs, err := http.NewSource(http.Opt{
+ 		CacheAccessor: cm,
+@@ -315,7 +311,7 @@ func (w *Worker) ResolveSourceMetadata(ctx context.Context, op *pb.SourceOp, opt
+ 		}, nil
+ 	case *git.GitIdentifier:
+ 		if w.GitSource == nil {
+-			return nil, errors.New("git source is not supported")
++			return nil, nogit.Refuse()
+ 		}
+ 		mdOpt := git.MetadataOpts{}
+ 		if opt.GitOpt != nil {
+diff --git a/daemon/seafield/nogit/nogit.go b/daemon/seafield/nogit/nogit.go
+new file mode 100644
+index 0000000..30d4a01
+--- /dev/null
++++ b/daemon/seafield/nogit/nogit.go
+@@ -0,0 +1,46 @@
++// Package nogit refuses every build path where the engine would fetch a
++// git repository itself: a build whose remote context is a git URL, and a
++// Dockerfile ADD of a git URL (the BuildKit git source). Both ran the git
++// executable on the host and went around sfcd's credential profiles and
++// egress rules. A Git build context is fetched by sfcd and reaches the
++// engine as an archive.
++package nogit
++
++import (
++	"context"
++	"errors"
++
++	"github.com/containerd/errdefs"
++	"github.com/moby/buildkit/session"
++	"github.com/moby/buildkit/solver"
++	"github.com/moby/buildkit/solver/pb"
++	"github.com/moby/buildkit/source"
++	srctypes "github.com/moby/buildkit/source/types"
++)
++
++// Message says what to use instead.
++const Message = "Seafield: the engine does not fetch git repositories (remote git build context or Dockerfile ADD of a git URL); use a Git build context, which sfcd fetches and sends as an archive"
++
++// Err is the refusal, an invalid-parameter error.
++var Err = errdefs.ErrInvalidArgument.WithMessage(Message)
++
++// Refuse returns Err.
++func Refuse() error { return Err }
++
++// Source takes the git scheme in BuildKit's source manager and refuses it.
++type Source struct{}
++
++var _ source.Source = Source{}
++
++func (Source) Schemes() []string { return []string{srctypes.GitScheme} }
++
++func (Source) Identifier(string, string, map[string]string, *pb.Platform) (source.Identifier, error) {
++	return nil, Err
++}
++
++func (Source) Resolve(context.Context, source.Identifier, *session.Manager, solver.Vertex) (source.SourceInstance, error) {
++	return nil, Err
++}
++
++// IsRefusal reports whether err is the refusal.
++func IsRefusal(err error) bool { return errors.Is(err, Err) }
+diff --git a/daemon/seafield/nogit/nogit_test.go b/daemon/seafield/nogit/nogit_test.go
+new file mode 100644
+index 0000000..04212fb
+--- /dev/null
++++ b/daemon/seafield/nogit/nogit_test.go
+@@ -0,0 +1,19 @@
++package nogit
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/containerd/errdefs"
++)
++
++func TestSourceRefusesGit(t *testing.T) {
++	s := Source{}
++	if got := s.Schemes(); len(got) != 1 || got[0] != "git" {
++		t.Fatal(got)
++	}
++	_, err := s.Identifier("git", "github.com/moby/moby.git#main", nil, nil)
++	if !IsRefusal(err) || !errdefs.IsInvalidArgument(err) || !strings.Contains(err.Error(), "Git build context") {
++		t.Fatal(err)
++	}
++}

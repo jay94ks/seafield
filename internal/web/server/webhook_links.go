@@ -27,7 +27,7 @@ var webhookEvents = map[string][]string{
 }
 
 // Ingress links (UI-5A/5B): a gateway link (system administrator) takes the
-// gateway events, an app or route link (workspace manager) the route ones.
+// gateway events, an app or route link (tenant manager) the route ones.
 var (
 	// recovered on a gateway link is the same as recover: true.
 	ingressGatewayEvents = []string{"down", "tls-rejects", "source-rejects", "error-rate", "blocked", "recovered", "certificate-expiring", "limit-90"}
@@ -80,7 +80,7 @@ func checkLink(l *store.WebhookLink, h *store.Webhook, openIncident *bool) strin
 	case sc.Route != "" && (sc.App == "" || !safeParamRE.MatchString(sc.Route)):
 		return "scope.route: a route of the app"
 	case h.Tenant != "" && h.Tenant != sc.Tenant:
-		return "webhook: a workspace webhook links inside its workspace only"
+		return "webhook: a tenant webhook links inside its tenant only"
 	}
 	for _, e := range l.Events {
 		if !slices.Contains(webhookEvents[l.Point], e) {
@@ -175,7 +175,7 @@ func checkIngressLink(l *store.WebhookLink, h *store.Webhook) string {
 	switch {
 	case sc.Gateway != "":
 		if sc.Tenant != "" || sc.Gateway != sfc.GatewayExternal && sc.Gateway != sfc.GatewayLocal {
-			return "scope.gateway: external or local, without a workspace"
+			return "scope.gateway: external or local, without a tenant"
 		}
 		allowed = ingressGatewayEvents
 	case sc.App == "":
@@ -341,7 +341,7 @@ func (s *Server) handlePutWebhookLink(w http.ResponseWriter, r *http.Request, ws
 		req.Point, req.Scope = cur.Point, cur.Scope
 	}
 	if !linkManage(acc, req.Scope) {
-		writeError(w, http.StatusForbidden, "denied", "cluster links need a system administrator; workspace links its managers")
+		writeError(w, http.StatusForbidden, "denied", "cluster links need a system administrator; tenant links its managers")
 		return
 	}
 	h, err := s.opt.Store.GetWebhook(req.Webhook)

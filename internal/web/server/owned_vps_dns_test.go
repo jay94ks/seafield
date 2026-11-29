@@ -20,8 +20,7 @@ import (
 func TestOwnedVPSTrafficHoldTakesItsAddressOutOfDNS(t *testing.T) {
 	f, fake := newFakeFixture(t)
 	world := dns.NewFakeWorld()
-	reg := &dns.Registry{}
-	reg.Register(dns.FakeVendor(world))
+	reg := fakeDNSRegistry(world)
 	box, _ := seal.Open(t.TempDir(), bytes.Repeat([]byte{3}, seal.KeySize))
 	f.srv.opt.DNS, f.srv.opt.Seal = reg, box
 	addExampleDomain(t, f)

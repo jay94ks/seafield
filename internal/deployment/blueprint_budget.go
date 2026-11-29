@@ -52,7 +52,7 @@ func validatePlanBudget(b Blueprint, ctx PlanningContext) error {
 			return err
 		}
 		n := ctx.Nodes[s.Node]
-		if need.CPU == 0 || need.Memory == 0 || n.Used.CPU > n.Capacity.CPU || n.Used.Memory > n.Capacity.Memory {
+		if n.Used.CPU > n.Capacity.CPU || n.Used.Memory > n.Capacity.Memory {
 			return inputError("RESOURCE_BUDGET_REQUIRED", s.Key)
 		}
 		if unchangedReservation(b, ctx, s, need, steps) || plannedCredit(b, ctx, s, need) {

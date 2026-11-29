@@ -132,7 +132,7 @@ func (r *Runtime) localStoredLogs(ctx context.Context, relay control.StoredLogsR
 	}
 	match, err := r.controlPolicy.LogsScope(view.State, relay.Session, time.Now().Unix(), q.LogsClear, access.Read, self)
 	if errors.Is(err, access.ErrDenied) {
-		out.Code = "denied"
+		out.Code = cluster.ReplyDenied
 		return out
 	}
 	if errors.Is(err, containerops.ErrTarget) {
@@ -175,7 +175,7 @@ func (r *Runtime) clearLocalLogs(ctx context.Context, relay control.LogsClearRel
 	}
 	match, err := r.controlPolicy.LogsScope(view.State, relay.Session, time.Now().Unix(), relay.Query, access.Deploy, self)
 	if errors.Is(err, access.ErrDenied) {
-		out.Code = "denied"
+		out.Code = cluster.ReplyDenied
 		return out
 	}
 	if errors.Is(err, containerops.ErrTarget) {

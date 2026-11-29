@@ -204,6 +204,9 @@ type ExternalRegistryView struct {
 	Spec     imagesource.Source
 	Revision uint64
 	Deleted  bool
+	// Disabled: on a workspace page, a cluster source that workspace turned
+	// off (set-tenant-registry-sources).
+	Disabled bool                        `json:",omitempty"`
 	Reader   *ExternalRegistryReaderView `json:",omitempty"`
 }
 type ExternalRegistryReaderView struct {
@@ -236,6 +239,12 @@ func (p Policy) ExternalRegistryPage(s state.State, session access.Session, at i
 	if err != nil {
 		return nil, "", err
 	}
+	off := TenantRegistrySources{}
+	if tenant != "" {
+		if off, err = p.TenantRegistrySources(s, tenant); err != nil {
+			return nil, "", err
+		}
+	}
 	var rows []ExternalRegistryView
 	for _, e := range entries {
 		// A workspace page also lists the cluster-owned sources it may use;
@@ -246,7 +255,7 @@ func (p Policy) ExternalRegistryPage(s state.State, session access.Session, at i
 		if len(rows) == 8 {
 			return rows, rows[len(rows)-1].Spec.Key(), nil
 		}
-		row := ExternalRegistryView{Spec: imagesource.Own(e.Spec), Revision: e.Revision, Deleted: e.Deleted}
+		row := ExternalRegistryView{Spec: imagesource.Own(e.Spec), Revision: e.Revision, Deleted: e.Deleted, Disabled: tenant != "" && e.Spec.Cluster() && off.Off(ClusterSourceExternal+e.Spec.ID)}
 		if r := e.Reader; r != nil {
 			row.Reader = &ExternalRegistryReaderView{r.Node, r.Owner, r.Generation, r.Draining}
 		}
@@ -401,16 +410,39 @@ func (p Policy) externalRegistryDefinitions(s state.State, tenant string) ([]ima
 	if err != nil {
 		return nil, err
 	}
+	off := TenantRegistrySources{}
+	if tenant != "" {
+		if off, err = p.TenantRegistrySources(s, tenant); err != nil {
+			return nil, err
+		}
+	}
 	var definitions []imagesource.Definition
 	for _, entry := range entries {
 		// Cluster-owned sources are candidates for every workspace; Lookup
-		// still prefers the workspace's own definitions.
+		// still prefers the workspace's own definitions. One the workspace
+		// turned off stays a match that Select refuses (SOURCE_DISABLED).
 		if entry.Spec.Tenant == tenant || entry.Spec.Cluster() {
-			definitions = append(definitions, imagesource.Definition{Spec: imagesource.Own(entry.Spec), Deleted: entry.Deleted})
+			disabled := tenant != "" && entry.Spec.Cluster() && off.Off(ClusterSourceExternal+entry.Spec.ID)
+			definitions = append(definitions, imagesource.Definition{Spec: imagesource.Own(entry.Spec), Deleted: entry.Deleted, Disabled: disabled})
 		}
 	}
 	return definitions, nil
 }
 
 // externalRegistriesBook is the ExternalRegistriesKey book (books.go).
-var externalRegistriesBook = Book{Key: ExternalRegistriesKey, Reduce: Policy.reduceExternalRegistries}
+var externalRegistriesBook = Book{
+	Key: ExternalRegistriesKey,
+	Actions: []string{
+		"put-external-registry", "delete-external-registry", "bind-external-registry",
+		"unbind-external-registry",
+	},
+	Authorize:   catalogScope(Policy.authorizeExternalRegistry),
+	AdmitReport: Policy.admitExternalRegistriesReport,
+	Reduce:      Policy.reduceExternalRegistries,
+}
+
+// admitExternalRegistriesReport admits a node report on ExternalRegistriesKey before it is proposed.
+func (p Policy) admitExternalRegistriesReport(s state.State, cmd state.Command) error {
+	_, err := p.externalRegistryCloseReport(s, cmd)
+	return err
+}

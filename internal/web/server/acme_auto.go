@@ -213,12 +213,7 @@ func (s *Server) handlePutACMEAuto(w http.ResponseWriter, r *http.Request, ws *w
 		bad("keyTypes: " + err.Error())
 		return
 	}
-	if req.Account != "" {
-		if _, err := s.opt.Store.GetACMEAccount(req.Account); err != nil {
-			bad("account: no such account")
-			return
-		}
-	} else if req.Enabled {
+	if req.Account == "" && req.Enabled {
 		bad("account: needed to turn automatic issuance on")
 		return
 	}
@@ -277,6 +272,9 @@ func (s *Server) handlePutACMEAuto(w http.ResponseWriter, r *http.Request, ws *w
 		}
 		domains[d.Domain] = &store.ACMEAutoDomain{Enabled: d.Enabled, Mode: d.Mode, KeyTypes: d.KeyTypes}
 	}
+	if req.Account != "" && !s.acmeUses(w, r, ws, req.Account) {
+		return
+	}
 	_, err = s.opt.Store.UpdateACMEAuto(req.Revision, func(a *store.ACMEAuto) error {
 		a.Enabled, a.Account, a.KeyTypes, a.DualRSA, a.NotifyAfterMinutes = req.Enabled, req.Account, req.KeyTypes, req.DualRSA, req.NotifyAfterMinutes
 		a.Domains, a.UpdatedBy, a.UpdatedAt = domains, ws.user.ID, s.now()
@@ -291,6 +289,7 @@ func (s *Server) handlePutACMEAuto(w http.ResponseWriter, r *http.Request, ws *w
 		return
 	}
 	s.audit(ws, "", "acme", "set-auto", "settings", nil, map[string]any{"enabled": req.Enabled, "account": req.Account, "domains": domains})
+	s.acmeUsesAfter(r, ws)
 	s.handleACMEAuto(w, r, ws)
 }
 
@@ -508,7 +507,7 @@ func (s *Server) acmeAutoScan(a *store.ACMEAuto, hosts []watchedHost, certs []ce
 		}
 		// a connected domain gives DNS-01; otherwise a registered one
 		// gives HTTP-01 through the web responder
-		dom, _, rel, derr := s.dnsFor(h.host)
+		dom, rel, derr := s.dnsDomainFor(h.host)
 		if derr != nil {
 			dom = nil
 		}
@@ -540,7 +539,7 @@ func (s *Server) acmeAutoScan(a *store.ACMEAuto, hosts []watchedHost, certs []ce
 			wait(h, "no-responder")
 			continue
 		}
-		// The workspace that serves the host must hold the name in the
+		// The tenant that serves the host must hold the name in the
 		// connected domain's assignments (the same rule as its DNS
 		// records). A domain without a provider has no assignments: the
 		// route itself is the claim sfcd accepted.

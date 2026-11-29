@@ -5,7 +5,8 @@
 // 빌드 비밀값은 보관함 마운트만 보인다(값은 웹 어디에도 없다).
 import { useRowLabel } from '../lib/imageUse';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { useV1Path } from '../layout/Scope';
 import { Tabs } from '../components/Tabs';
 import { api, ApiError, newOpId } from '../api/client';
 import {
@@ -52,7 +53,7 @@ import { BuildCacheTab } from './BuildCache';
 import { BuildEditPage } from './BuildEdit';
 import { registriesLive } from '../lib/liveTopics';
 
-export const NEED = '이 작업 공간의 관리 권한이 필요합니다';
+export const NEED = '이 테넌트의 관리 권한이 필요합니다';
 export const KIND: Record<BuildKind, [string, string]> = { git: ['⎇', 'Git'], upload: ['⇪', '업로드'], draft: ['✎', '직접 작성'] };
 export const agoMs = (ms?: number) => (ms ? ago(new Date(ms).toISOString()) : '—');
 export const dur = (a?: number, b?: number) => {
@@ -116,7 +117,7 @@ const argText = (c: BuildContext) =>
 export const cacheTotal = (k?: { nodes: { reportedBytes: number }[] }) => k?.nodes.reduce((n, x) => n + x.reportedBytes, 0);
 export const policyText = (p: BuildPolicy, cacheUsed?: number, queued?: number, registryName?: string) =>
   [
-    `빌드 서버 ${p.nodes.map((n) => `${n.node} (저장 경로 ${n.root.id})`).join(', ') || '없음'}`,
+    `빌드 노드 ${p.nodes.map((n) => `${n.node} (저장 경로 ${n.root.id})`).join(', ') || '없음'}`,
     `동시 ${p.concurrency}개${queued ? `(대기 ${queued})` : ''}`,
     `한 빌드 ${Math.round(p.seconds / 60)}분`,
     `CPU ${+(p.cpuMillis / 1000).toFixed(2)}`,
@@ -147,7 +148,7 @@ export function BuildNewMenu() {
 
 /** /images/builds/* */
 export function BuildsTab() {
-  const path = useLocation().pathname.replace(/\/$/, '');
+  const path = useV1Path().replace(/\/$/, '');
   const sub = path === '/images/builds' || path === '/images/builds/cache';
   return (
     <>
@@ -218,7 +219,7 @@ function ContextsView() {
   const hist = allBuilds.filter((b) => !histOnly || !cur || b.context === cur.id);
   const pol = polQ.data;
   const noPolicy = !!pol && (!pol.exists || !pol.nodes.length);
-  const blockReason = !canDeploy ? NEED : noPolicy ? '빌드 설정에 빌드 서버가 없습니다. 먼저 빌드 설정을 바꾸세요' : undefined;
+  const blockReason = !canDeploy ? NEED : noPolicy ? '빌드 설정에 빌드 노드가 없습니다. 먼저 빌드 설정을 바꾸세요' : undefined;
   const queued = allBuilds.filter((b) => b.phase === 'queued').length;
   const regName = regQ.data?.items.find((r) => r.id === pol?.registry)?.name;
 
@@ -250,14 +251,14 @@ function ContextsView() {
 
   return (
     <>
-      <HelpBox terms="빌드 컨텍스트 (build context) · 빌드 (build) · 저장소에 올림 (push) · 빌드 인자 (build-arg) · 빌드 비밀값 (build secret) · 빌드 서버 (builder node)">
+      <HelpBox terms="빌드 컨텍스트 (build context) · 빌드 (build) · 저장소에 올림 (push) · 빌드 인자 (build-arg) · 빌드 비밀값 (build secret) · 빌드 노드 (builder node)">
         <b>이 화면은</b> 이미지를 만드는 재료인 <b>빌드 컨텍스트</b>(Dockerfile과 함께 쓰는 파일)를 모아 두는 곳입니다. 업로드한 것, Git에서 가져온 것, 직접 작성한 것이 모두 아래 목록에 남고, 고르면
         파일과 Dockerfile을 볼 수 있습니다. <b>다시 빌드</b>를 누르면 그 컨텍스트로 이미지를 다시 만들어 내장 저장소에 올리는 데까지 한 번에 진행합니다.
       </HelpBox>
       <div className="inset row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <b className="small">빌드 설정</b>
         {pol ? (
-          <span className="small">{noPolicy ? <Badge tone="wa">빌드 설정이 없습니다 · 빌드하려면 빌드 서버와 저장 경로를 정하세요</Badge> : policyText(pol, cacheTotal(cacheQ.data), queued, regName)}</span>
+          <span className="small">{noPolicy ? <Badge tone="wa">빌드 설정이 없습니다 · 빌드하려면 빌드 노드와 저장 경로를 정하세요</Badge> : policyText(pol, cacheTotal(cacheQ.data), queued, regName)}</span>
         ) : (
           <span className="small muted">불러오는 중…</span>
         )}
@@ -445,7 +446,7 @@ function LastBuild({ b }: { b?: Build }) {
 
 export const gitBody = (c: BuildContext) =>
   c.git && { repository: c.git.repository, ref: c.git.ref, path: c.git.path || undefined, credentialProfile: c.git.credentialProfile || undefined, automatic: !!c.git.automatic };
-/** PUT 본문의 context: 행 그대로(이름 = ID, 서버는 저장 뒤 못 바꿈) */
+/** PUT 본문의 context: 행 그대로(이름 = ID, 노드는 저장 뒤 못 바꿈) */
 export const ctxBody = (c: BuildContext) => ({
   kind: c.kind,
   node: c.node,
@@ -486,7 +487,7 @@ function ContextDetail({ c, blockReason, onRebuild, onClone }: { c: BuildContext
           ['올릴 이미지', <code key="i">{tagText(c)}</code>],
           ['빌드 인자', argText(c)],
           ['빌드 비밀값', c.secrets.map((s) => `${s.id} (보관함)`).join(', ') || '없음'],
-          ['빌드 서버', `${c.node} · ${c.root}`],
+          ['빌드 노드', `${c.node} · ${c.root}`],
           ...(c.kind === 'git' ? [['자동 빌드', c.git?.automatic ? '새 커밋 때 (1분마다 확인)' : '끔'] as [string, string]] : []),
         ]}
       />
@@ -575,7 +576,7 @@ const GiB = 1 << 30;
 const PLATFORMS = ['linux/amd64', 'linux/arm64', 'linux/arm/v7'];
 const gib = (b: number, d: number) => String(+((b || d * GiB) / GiB).toFixed(1));
 const POLICY_ERR: Record<string, string> = {
-  'root-unknown': '고른 저장 경로를 이 작업 공간에서 쓸 수 없습니다. 목록을 새로 읽고 다시 고르세요.',
+  'root-unknown': '고른 저장 경로를 이 테넌트에서 쓸 수 없습니다. 목록을 새로 읽고 다시 고르세요.',
   'builder-digest': '빌더 이미지의 다이제스트를 찾지 못했습니다. 이름과 태그를 확인하거나 @sha256:… 로 적으세요.',
   invalid: '범위를 벗어난 값이 있습니다. 동시 빌드 1~16, 한 빌드 1분~24시간, 정리 % 1~100을 확인하세요.',
 };
@@ -585,7 +586,7 @@ export function PolicyDialog({ tenant, p, focusCache, onClose, onDone }: { tenan
   const m = useMutation();
   const rootsQ = usePoll((s) => tenantStorage(tenant, s), [tenant], 0);
   const regQ = usePoll((s) => registries(tenant, s), [tenant], 0, registriesLive(tenant));
-  // 빌드하지 않는 서버(#693 build.enabled=false)는 고르지 못하게 한다. 못 읽으면 막지 않는다
+  // 빌드하지 않는 노드(#693 build.enabled=false)는 고르지 못하게 한다. 못 읽으면 막지 않는다
   const nodesQ = usePoll((s) => nodesOverview(s, tenant).then((o) => new Map(o.nodes.map((n) => [n.id, n]))), [tenant], 0);
   const offWhy = (n: string) => buildBlocked(nodesQ.data?.get(n));
   const [f, setF] = useState(() => ({
@@ -613,10 +614,10 @@ export function PolicyDialog({ tenant, p, focusCache, onClose, onDone }: { tenan
   const kept = (n: string) => p.nodes.find((x) => x.node === n);
   const freeNodes = [...new Set(roots.map((r) => r.node))].filter((n) => !f.nodes.some((x) => x.node === n));
   const errs: string[] = [];
-  if (!f.nodes.length) errs.push('빌드 서버를 하나 이상 고르세요');
-  if (f.nodes.some((n) => !n.root)) errs.push('서버마다 저장 경로를 고르세요');
+  if (!f.nodes.length) errs.push('빌드 노드를 하나 이상 고르세요');
+  if (f.nodes.some((n) => !n.root)) errs.push('노드마다 저장 경로를 고르세요');
   const off = f.nodes.filter((n) => offWhy(n.node)).map((n) => n.node);
-  if (off.length) errs.push(`빌드하지 않는 서버를 빼세요: ${off.join(', ')}`);
+  if (off.length) errs.push(`빌드하지 않는 노드를 빼세요: ${off.join(', ')}`);
   if (!(Number(f.concurrency) >= 1 && Number(f.concurrency) <= 16)) errs.push('동시 빌드는 1~16');
   if (!(Number(f.minutes) >= 1 && Number(f.minutes) <= 1440)) errs.push('한 빌드 최대 시간은 1분~24시간');
   if (!(Number(f.cpus) > 0) || !(Number(f.mem) > 0) || !(Number(f.workspace) > 0) || !(Number(f.cache) > 0)) errs.push('CPU·메모리·빌드 입력 예산·캐시 정리 목표는 0보다 커야 합니다');
@@ -676,12 +677,12 @@ export function PolicyDialog({ tenant, p, focusCache, onClose, onDone }: { tenan
       }
     >
       <fieldset disabled={locked && !m.op?.state.match(/failed|rejected/) && !POLICY_ERR[errCode]} style={{ border: 0, padding: 0, margin: 0 }} className="col">
-        <b className="small">빌드 서버와 저장 경로</b>
+        <b className="small">빌드 노드와 저장 경로</b>
         <table className="tbl">
           <thead>
             <tr>
-              <th>서버</th>
-              <th>저장 경로 (서버마다 하나)</th>
+              <th>노드</th>
+              <th>저장 경로 (노드마다 하나)</th>
               <th aria-label="빼기" />
             </tr>
           </thead>
@@ -725,16 +726,16 @@ export function PolicyDialog({ tenant, p, focusCache, onClose, onDone }: { tenan
         </table>
         <div className="row small" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <Menu
-            label="서버 추가"
+            label="노드 추가"
             items={
               freeNodes.length
                 ? freeNodes.map((n) => ({ label: n, hint: byNode(n).map((r) => r.name).join(', '), disabledReason: offWhy(n), onSelect: () => set({ nodes: [...f.nodes, { node: n, root: byNode(n)[0]?.name ?? '' }] }) }))
-                : [{ label: rootsQ.error ? '저장 경로 목록을 읽지 못했습니다' : '더 고를 서버가 없습니다', disabledReason: '이 작업 공간에 허용된 저장 경로가 있는 서버만 고릅니다' }]
+                : [{ label: rootsQ.error ? '저장 경로 목록을 읽지 못했습니다' : '더 고를 노드가 없습니다', disabledReason: '이 테넌트에 허용된 저장 경로가 있는 노드만 고릅니다' }]
             }
             className="btn sm"
-            button="＋ 서버 추가"
+            button="＋ 노드 추가"
           />
-          <span className="muted">이 작업 공간에 허용된 저장 경로가 있고 빌드하는 서버만 고릅니다</span>
+          <span className="muted">이 테넌트에 허용된 저장 경로가 있고 빌드하는 노드만 고릅니다</span>
         </div>
         <div className="grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 10 }}>
           <Field label="동시 빌드">
@@ -911,7 +912,7 @@ function CancelDialog({ tenant, b, onClose, onDone }: { tenant: string; b: Build
         </>
       }
     >
-      <span>취소를 요청합니다. 서버가 빌드를 멈추고 정리를 확인하면 '취소됨'으로 바뀌고, 그때까지는 '취소 중'으로 보입니다. 이미 올리기가 끝났다면 성공으로 남을 수 있습니다. 캐시는 남습니다.</span>
+      <span>취소를 요청합니다. 노드가 빌드를 멈추고 정리를 확인하면 '취소됨'으로 바뀌고, 그때까지는 '취소 중'으로 보입니다. 이미 올리기가 끝났다면 성공으로 남을 수 있습니다. 캐시는 남습니다.</span>
       <MutationError error={m.error} />
       {m.op && <OpPanel op={m.op} onChange={m.setOp} />}
     </Dialog>
@@ -967,7 +968,7 @@ function CloneDialog({ tenant, c, taken, onClose, onDone }: { tenant: string; c:
         </label>
       </fieldset>
       <span className="small muted">
-        빌드 서버는 {c.node}({c.root}) 그대로입니다.{' '}
+        빌드 노드는 {c.node}({c.root}) 그대로입니다.{' '}
         {c.kind === 'git' ? '같은 저장소의 최신 커밋을 받아 시작합니다.' : c.kind === 'upload' ? '설정만 복사합니다. 새 컨텍스트에는 zip을 다시 올리세요.' : '설정만 복사합니다. 새 컨텍스트는 빈 초안으로 시작합니다.'}
       </span>
       <MutationError error={m.error} />
@@ -1075,7 +1076,7 @@ function DeleteFlow({ tenant, c, jobs, onClose, onChanged, onDone }: { tenant: s
           })}
         </tbody>
       </table>
-      <span className="small muted">진행 중인 빌드가 쓰는 버전은 빌드가 끝나야 정리할 수 있습니다. 버전을 지워도 디스크 공간은 서버가 정리를 마친 뒤에 돌아옵니다.</span>
+      <span className="small muted">진행 중인 빌드가 쓰는 버전은 빌드가 끝나야 정리할 수 있습니다. 버전을 지워도 디스크 공간은 노드가 정리를 마친 뒤에 돌아옵니다.</span>
     </Dialog>
   );
 }
@@ -1185,7 +1186,7 @@ function CleanAllDialog({ tenant, c, groups: initial, partial, onClose, onChange
                   <MutationError key={i.key} error={i.error} />
                 ) : i.op && i.op.state !== 'applied' ? (
                   <span key={i.key} className="small muted">
-                    {i.label}: {i.op.state === 'failed' ? '서버가 거절했습니다(아직 쓰이고 있거나 그 사이 바뀜). ' : ''}
+                    {i.label}: {i.op.state === 'failed' ? '클러스터가 거절했습니다(아직 쓰이고 있거나 그 사이 바뀜). ' : ''}
                     <Link to={`/system/ops?focus=${encodeURIComponent(i.op.id)}`}>작업 기록에서 보기</Link>
                   </span>
                 ) : null,
@@ -1463,7 +1464,7 @@ function LogDrawer({
       )}
       {unknown && (
         <>
-          <span>빌드 서버와 연결이 끊겨 이 빌드가 어떻게 끝났는지 확인하지 못했습니다. 서버가 원래 실행을 계속 확인하고, 확인되면 성공 · 실패 · 취소로 바뀝니다. 다시 시도하지 않습니다.</span>
+          <span>빌드 노드와 연결이 끊겨 이 빌드가 어떻게 끝났는지 확인하지 못했습니다. 노드가 원래 실행을 계속 확인하고, 확인되면 성공 · 실패 · 취소로 바뀝니다. 다시 시도하지 않습니다.</span>
           <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn" onClick={() => setShowUnknownLog((x) => !x)}>
               로그 보기

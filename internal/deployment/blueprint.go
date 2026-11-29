@@ -68,6 +68,10 @@ type PlanningNode struct {
 	Voter, Draining           bool
 	Capacity, Used            workload.Resources
 	DefaultCPU, DefaultMemory uint64
+	// RootGranted: a system administrator granted this tenant root-mode
+	// containers on the server (control/root-grants). The server's own
+	// node.yaml containers.root still has the last word.
+	RootGranted bool `json:",omitempty"`
 }
 type PlanningContext struct {
 	HostPorts                                       []HostPortUse // same committed accepted/held resources, not an allocator
@@ -225,14 +229,14 @@ func compile(c Compose, policy access.Catalog, ctx PlanningContext, move *Volume
 }
 
 func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *VolumeMovePlacement, inputKind string) (Blueprint, error) {
-	if c.Standalone != (inputKind == "standalone") {
+	if c.Standalone != (inputKind == ProgressiveInputKind) {
 		return Blueprint{}, ErrInputs
 	}
-	if inputKind != "" && inputKind != "app" && inputKind != "standalone" {
+	if inputKind != "" && inputKind != "app" && inputKind != ProgressiveInputKind {
 		return Blueprint{}, ErrInputs
 	}
-	if inputKind == "app" || inputKind == "standalone" {
-		if err := c.validateApp(inputKind == "standalone"); err != nil {
+	if inputKind == "app" || inputKind == ProgressiveInputKind {
+		if err := c.validateApp(inputKind == ProgressiveInputKind); err != nil {
 			return Blueprint{}, err
 		}
 	}
@@ -424,7 +428,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 				return Blueprint{}, e
 			}
 			binding, ok := ctx.ExternalNetworks[alias][owner]
-			if !ok && (inputKind == "app" || inputKind == "standalone") {
+			if !ok && (inputKind == "app" || inputKind == ProgressiveInputKind) {
 				binding, e = currentNetworkBinding(ctx, b.d.Tenant, owner, name)
 				if e != nil {
 					return Blueprint{}, e
@@ -639,6 +643,12 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 			if materializeErr != nil {
 				return Blueprint{}, materializeErr
 			}
+			if b.sfcResolver() {
+				// A service's dns: is its upstream additions (the DNS
+				// owner reads them from the input); the container asks
+				// the resolver sfcd picks below.
+				s.DNS = nil
+			}
 			n, e := node(s.Sfc.Node, access.Deploy)
 			if e != nil {
 				return Blueprint{}, e
@@ -646,24 +656,40 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 			if _, e = policy.CheckImageRef(ctx.Actor, b.d.Tenant, s.Sfc.Node, s.Image); e != nil {
 				return Blueprint{}, imageCheckError(policy, ctx.Actor, b.d.Tenant, s.Sfc.Node, e, "services."+logical+".image")
 			}
+			// No cpus / mem_limit: unlimited (Jay 2026-11-28). The goal keeps
+			// it empty, reserves nothing for it, and the Task recipe caps it
+			// by the server's node-wide limit only (PlanningNode.DefaultCPU
+			// / DefaultMemory).
 			cpu, _ := nanoCPU(s.CPUs)
 			memory, _ := byteSize(s.Memory)
-			if cpu == 0 {
-				cpu = n.DefaultCPU
-			}
+			tmpfsBudget := memory
 			if memory == 0 {
-				memory = n.DefaultMemory
+				tmpfsBudget = n.DefaultMemory // the cap an unlimited container gets (0 = none)
 			}
-			if _, err := s.TmpfsMounts(int64(memory)); err != nil {
+			if _, err := s.TmpfsMounts(int64(tmpfsBudget)); err != nil {
 				return Blueprint{}, inputError("INVALID_TMPFS", id)
 			}
-			if cpu == 0 || memory == 0 || n.Used.CPU > n.Capacity.CPU || n.Used.Memory > n.Capacity.Memory {
+			if n.Used.CPU > n.Capacity.CPU || n.Used.Memory > n.Capacity.Memory {
 				return Blueprint{}, inputError("RESOURCE_BUDGET_REQUIRED", id)
 			}
+			// An unlimited dimension needs room on the node for this tenant:
+			// a limit of 0 there means none may run, never "no cap" (the
+			// recipe reads a cap of 0 as none).
+			if cpu == 0 && n.Capacity.CPU <= n.Used.CPU || memory == 0 && n.Capacity.Memory <= n.Used.Memory {
+				return Blueprint{}, inputError("NODE_CAPACITY", id)
+			}
+			if s.RootMode() && !n.RootGranted {
+				return Blueprint{}, inputError("ROOT_GRANT_REQUIRED", id)
+			}
 
-			s.CPUs = new(big.Rat).SetFrac(new(big.Int).SetUint64(cpu), big.NewInt(1e9)).FloatString(9)
-			s.CPUs = strings.TrimRight(strings.TrimRight(s.CPUs, "0"), ".")
-			s.Memory = new(big.Int).SetUint64(memory).String()
+			s.CPUs, s.Memory = "", ""
+			if cpu != 0 {
+				s.CPUs = new(big.Rat).SetFrac(new(big.Int).SetUint64(cpu), big.NewInt(1e9)).FloatString(9)
+				s.CPUs = strings.TrimRight(strings.TrimRight(s.CPUs, "0"), ".")
+			}
+			if memory != 0 {
+				s.Memory = new(big.Int).SetUint64(memory).String()
+			}
 			s, e = replicaAddresses(b, ctx, instance, s, c.Networks, borrowed, addresses)
 			if e != nil {
 				return Blueprint{}, e
@@ -674,7 +700,14 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 				return Blueprint{}, e
 			}
 			if instance.Ordinal == 0 {
-				c.Services[logical] = singletonDeclaredAddresses(c.Services[logical], s)
+				declared := c.Services[logical]
+				planned := singletonDeclaredAddresses(declared, s)
+				// The resolver is sfcd's (dns: is refused); the logical
+				// input keeps the declaration, the Task goal carries it.
+				if b.sfcResolver() {
+					planned.DNS, planned.DNSSearch = declared.DNS, declared.DNSSearch
+				}
+				c.Services[logical] = planned
 			}
 			taskConfig, err := b.frozenTask(logical, s)
 			if err != nil {
@@ -1072,4 +1105,12 @@ func imageCheckError(policy access.Catalog, actor, tenant, node string, err erro
 		return inputError("IMAGE_NOT_TRUSTED", path)
 	}
 	return err
+}
+
+// sfcResolver: app and standalone inputs never name the container's
+// resolver; sfcd sets it from the managed network DNS and a service's dns:
+// becomes upstream additions. Older compose inputs keep their recorded
+// meaning (dns: is the resolver).
+func (b Blueprint) sfcResolver() bool {
+	return b.d.InputKind == "app" || b.d.InputKind == ProgressiveInputKind
 }

@@ -15,7 +15,7 @@ kind1은 현재 사용자 Envelope, kind3은 원 사용자 proof를 보존한 �
 | open | Tenant, 서명된 Intent. Selection 비움, Spec 없음 | 같은 target/spec·현재 session proof 검증 후 ready, 이어서 kind5. 원 ID가 있으면 receipt/end만 반환 |
 | status | Tenant, 원 exec Intent. Selection 비움, Spec 없음 | 현재 같은 계정의 Read/Deploy로 원 ExecID 상태 조회. 새 Create/Attach 없음 |
 
-kind2의 TLV1은 `ContainerSessionReply{Schema:uint8=1,Code:string,Supported:bool,Target?:Target,Status?:ExecStatus}`, TLV2는 요청 Envelope digest다. capabilities는 `ok/Supported=true`, resolve는 `ok/Target`, status는 `ok/Status`, open은 `ready/Target`을 반환한다. `denied/unavailable/target-changed/unsupported/conflict`는 Supported=false·Target/Status 없음이다. ready 이후의 오류는 kind5 error로 처리한다. 유한 요청은 클라이언트 쓰기 EOF와 서버 응답 EOF를 확인하며, open은 transport EOF를 기다리지 않는다. kind4는 허용하지 않는다.
+kind2의 TLV1은 `ContainerSessionReply{Schema:uint8=1,Code:string,Supported:bool,Target?:Target,Status?:ExecStatus}`, TLV2는 요청 Envelope digest다. capabilities는 `ok/Supported=true`, resolve는 `ok/Target`, status는 `ok/Status`, open은 `ready/Target`을 반환한다. `denied/unavailable/target-changed/unsupported/conflict`는 Supported=false·Target/Status 없음이다. ready 이후의 오류는 kind5 error로 처리한다. 유한 요청은 클라이언트 쓰기 EOF와 노드 응답 EOF를 확인하며, open은 transport EOF를 기다리지 않는다. kind4는 허용하지 않는다.
 
 | 구조 | 필드 |
 |---|---|
@@ -45,7 +45,7 @@ TLV1은 정규 `SessionRecord` JSON, TLV2는 Intent.Digest다. 바깥 Request와
 | owner→client | end | payload 없음. 스트림 정상 종료 |
 | owner→client | error | Code=denied/unavailable/target-changed/timeout/stream-error/conflict/unsupported. 스트림 오류 종료 |
 
-예를 들어 `{"Schema":1,"Sequence":1,"Kind":"stdin","Data":"aGVsbG8K"}`는 hello와 개행을 입력한다. 다음 `{"Schema":1,"Sequence":2,"Kind":"stdin-eof"}` 뒤에도 서버 출력은 계속 읽는다. 방향 위장·sequence gap/replay/overflow·payload 혼합·EOF 중복·end/error 이후 record는 거부한다.
+예를 들어 `{"Schema":1,"Sequence":1,"Kind":"stdin","Data":"aGVsbG8K"}`는 hello와 개행을 입력한다. 다음 `{"Schema":1,"Sequence":2,"Kind":"stdin-eof"}` 뒤에도 노드 출력은 계속 읽는다. 방향 위장·sequence gap/replay/overflow·payload 혼합·EOF 중복·end/error 이후 record는 거부한다.
 
 `ExecReceipt`는 Schema=1, Intent=digest32, ExecID=string, Phase=creating/created/start-sent/started/finished, StdinClosed/OutputEnded/Detached=bool, ExitCode?=int다. Create 전 marker→ID 저장→Start 전 marker→양성 시작→실제 exit의 단방향 전이이며 finished에만 알려진0–255 exit를 둔다. Start 응답을 잃고 Running=false/ExitCode=0만 관측하면 미실행과 구분되지 않으므로 성공으로 확정하지 않는다.
 
@@ -66,15 +66,15 @@ TLV1은 정규 `SessionRecord` JSON, TLV2는 Intent.Digest다. 바깥 Request와
 다중 배치에서 Diff의 `AppDiff`와 분할된 `app-cd-diff` 객체는 optional `Replacement`를 반환한다. `{Required:true,BlockedCode?,Blocker?,Waves:[{Node,Tasks:[exactTaskKey],Targets:[{Key,Revision,Generation}]}]}` 형식이다. 원 claim의 같은 종료 closure를 노드별로 계산하며 다른 노드의 Task까지 종료해야 하는 의존은 `ROLLING_DEPENDENCY_CONFLICT`와 원 Task key를 반환한다. 미정산 실행/전송은 `ORIGINAL_OPERATION_PENDING`이다. blocked일 때 Waves는 비어 있다. 이 값은 조회 시점의 영향 계획이며 종료·health·실행 승인·다음 파동 진행의 증거가 아니다. 조회된 계획을 순차 갱신 완료로 해석하지 않는다. 같은 part/digest·현재 사용자/tenant 권한을 적용한다.
 
 
-`container-observe`의 Container.Cursor는 logs 전용이다. Result.NextCursor로 같은 가림 완료 구간을 이어 읽고, 모든 query 옵션/현재 사용자/원 Task·native를 고정한다. owner의 LogCode는 User의 `Code=invalid, InputCode=CURSOR_EXPIRED|LOG_WINDOW_LIMIT|LOG_CURSOR_CAPACITY`로 전달한다. 상세 한도·10분 수명은 [로그 페이지](../container-operations.md#로그-페이지의-원-구간)를 따른다. follow 목적에 cursor를 섞지 않는다.
+`container-observe`의 Query.Cursor는 logs 전용이다. Result.NextCursor로 같은 가림 완료 구간을 이어 읽고, 모든 query 옵션/현재 사용자/원 Task·native를 고정한다. owner의 LogCode는 User의 `Code=invalid, InputCode=CURSOR_EXPIRED|LOG_WINDOW_LIMIT|LOG_CURSOR_CAPACITY`로 전달한다. 상세 한도·10분 수명은 [로그 페이지](../container-operations.md#로그-페이지의-원-구간)를 따른다. follow 목적에 cursor를 섞지 않는다.
 
-`container-observe`는 Container.Kind=inspect와 optional HistoryLimit(0=기본20, 1–100)로 [실제 설정](../container-detail.md)을 조회한다. Result.Detail 또는 DetailPart/NextCursor로 같은 상세를 조회하며 logs/top/stats payload와 섞지 않는다. 원 native ID/labels를 검사하되 목표와 실제 설정의 차이는 Drift로 표시하며 제어 증거로 승격하지 않는다. purpose15 stream의 inspect/watch는 지원하지 않는다.
+`container-observe`는 Query.Kind=inspect와 optional HistoryLimit(0=기본20, 1–100)로 [실제 설정](../container-detail.md)을 조회한다. Result.Detail 또는 DetailPart/NextCursor로 같은 상세를 조회하며 logs/top/stats payload와 섞지 않는다. 원 native ID/labels를 검사하되 목표와 실제 설정의 차이는 Drift로 표시하며 제어 증거로 승격하지 않는다. purpose15 stream의 inspect/watch는 지원하지 않는다.
 
 inspect의 DetailPart는 Snapshot/Offset/Length/Digest/Data를 반환하며 동일 사용자·query·원 Task/native·관측 metadata에 고정한다. 최대16MiB의 가림 완료 상세를 기존24KiB 이하 Data로 보내고 전체 canonical JSON/해시 검증 뒤 소비한다. wire frame 상한은 유지하며 상세 cache 한도/만료는 [상세 분할](../container-detail.md#대형-상세-분할과-수집)을 따른다.
 
 ### Task 재시작 메시지
 
-RQ4 연결 중인 User 메시지 `task-restart-plan`/`task-restart-status`와 서명 action `restart-task`의 요청·응답은 [Task 재시작 계약](../task-actions.md)에 정의한다. 관리 Unix 소켓에서도 같은 Tenant/TaskRestart와 TaskRestartPlan/TaskRestartStatus 필드 및 현재 사용자 권한을 사용한다. owner 간 `task-restart-permit`/`task-restart-report` Management 요청은 노드 간 경계이며 Unix 사용자 연결에 노드 보고 권한을 주지 않는다. purpose·frame/record 번호는 기존 1을 유지한다.
+RQ4 연결 중인 User 메시지 `task-restart-plan`/`task-restart-status`와 서명 action `restart-task`의 요청·응답은 [Task 재시작 계약](../task-actions.md)에 정의한다. 관리 Unix 소켓에서도 같은 typed `Params`와 `Data` 및 현재 사용자 권한을 사용한다. owner 간 `task-restart-permit`/`task-restart-report` Management 요청은 노드 간 경계이며 Unix 사용자 연결에 노드 보고 권한을 주지 않는다. purpose·frame/record 번호는 기존 1을 유지한다.
 
 User 서명 action `cordon-node`/`uncordon-node`는 `{ID}`를 받고(cordon-node는 선택 `Reason`도), `Change.Expected`로 node scheduling revision을 검사한다. 별도 Unix message kind를 만들지 않는다. 기존 `members` Reply의 `NodeLifecycle[].Scheduling={Enabled,Revision}`로 현재 상태를 읽으며, 원 변경의 결과/재개는 기존 operation API를 사용한다. [노드 scheduling 계약](../task-actions.md#노드의-새-배치-제외복원)을 참조한다.
 
@@ -108,5 +108,5 @@ User typed method image-cache-plan은 `Params:{Query:{Node,Images?,After,Operati
 
 실행은 기존 UserOperation의 prune-node-images, Expected=0, Payload `{Operation,Plan}`과 현재 root/epoch를 사용한다. owner의 image-cache-native-plan/plan-permit/work/report는 기존 네트워크 Management 경계이며 Unix 사용자에게 이 노드 권한을 주지 않는다. 전체 공개 메시지·서명·정산/예산은 [노드 캐시 API](../node-image-cache.md)에 정의하며 protocol/record/frame 번호는1이다.
 
-RQ4의 `app-cd-toggle-plan`은 현재 tenant ManageCD·credential 동작 제한으로 `{CDToggle:{App,Action}}`를 평가해 `CDTogglePlan`을 반환한다. 실행과 동일한 순수 전이/CAS·원 ActiveOperation 보존 조건을 사용한다. 필드와 예시는 [CD 조치](../cd-candidate-decisions.md#일시정지재개와-이전-버전)를 따른다.
+RQ4의 `app-cd-toggle-plan`은 현재 tenant ManageCD·credential 동작 제한으로 typed `Params:{Tenant,Toggle:{App,Action}}`를 평가해 `Data`=CDTogglePlan을 반환한다. 실행과 동일한 순수 전이/CAS·원 ActiveOperation 보존 조건을 사용한다. 필드와 예시는 [CD 조치](../cd-candidate-decisions.md#일시정지재개와-이전-버전)를 따른다.
 

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -14,7 +13,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
-	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -107,55 +105,30 @@ func TestLifecycleCommands(t *testing.T) {
 		t.Fatal("assign nodes", r)
 	}
 
-	var moduleZIP bytes.Buffer
-	w := zip.NewWriter(&moduleZIP)
-	f, err := w.CreateHeader(&zip.FileHeader{Name: "example.invalid/safe@v1.0.0/safe.go", Method: zip.Store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.Write([]byte("package safe\nconst Ready = true\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err = w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(moduleZIP.Bytes())
-	lock := fmt.Sprintf("- path: example.invalid/safe\n  version: v1.0.0\n  sha256: %s\n  size: %d\n", hex.EncodeToString(sum[:]), moduleZIP.Len())
-
 	policy := n.file("lifecycle-policy.yaml", `version: 1
 enabled: true
+source: 256KiB
 execution:
-  max_concurrent: 1
+  concurrency: 1
   timeout: 5s
-  cpu: 0.1
   memory: 32MiB
-  max_pids: 16
   output: 4KiB
   probe: 4KiB
   capabilities: [file]
-resolver:
-  allow_packages: [context, example.invalid/safe, github.com/jay94ks/seafield/lifecycle/v1]
-  modules:
-`+indent(lock, "    ")+`  source_cache: 1MiB
 `)
 	n.run(0, "lifecycle", "policy", "set", "-f", policy, "--id", "policy-1")
 	if op := n.opState("policy-1"); op.State != cli.Done {
 		t.Fatalf("policy op: %+v", op)
 	}
 	shown := n.run(0, "lifecycle", "policy", "show")
-	if !strings.Contains(shown, "version: 1") || !strings.Contains(shown, "example.invalid/safe") || !strings.Contains(shown, "memory: 32MiB") {
+	if !strings.Contains(shown, "version: 1") || !strings.Contains(shown, "source: 256KiB") || !strings.Contains(shown, "memory: 32MiB") {
 		t.Fatal("policy show:\n" + shown)
 	}
 	// What show prints can be set again unchanged.
 	n.run(0, "lifecycle", "policy", "set", "-f", n.file("again.yaml", shown))
 
-	source := n.file("ready.go", "package checker\n// first\n")
-	locks := n.file("modules.yaml", lock)
-	zipFile := filepath.Join(n.root, "safe.zip")
-	if err := os.WriteFile(zipFile, moduleZIP.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	put := []string{"lifecycle", "script", "put", "ready", "-f", source, "--modules", locks, "--module", "example.invalid/safe=" + zipFile, "--id", "put-1"}
+	source := n.file("ready.js", "// first\nexport default async function check(req, probe) {\n  return { status: \"pass\", reason: \"ready\" };\n}\n")
+	put := []string{"lifecycle", "script", "put", "ready", "-f", source, "--id", "put-1"}
 	n.run(0, put...)
 	if op := n.opState("put-1"); op.State != cli.Done || op.Kind != "lifecycle-script" {
 		t.Fatalf("put op: %+v", op)
@@ -168,9 +141,6 @@ resolver:
 	// The same ID continues the saved put; the files are not read again and
 	// nothing is proposed again.
 	if err := os.Remove(source); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(zipFile); err != nil {
 		t.Fatal(err)
 	}
 	n.run(0, put...)
@@ -192,17 +162,6 @@ resolver:
 	if out := n.run(0, "lifecycle", "script", "list"); !strings.Contains(out, "deleted") {
 		t.Fatal("deleted revision not shown as deleted:\n" + out)
 	}
-}
-
-func indent(text, prefix string) string {
-	lines := strings.SplitAfter(text, "\n")
-	var b strings.Builder
-	for _, l := range lines {
-		if l != "" {
-			b.WriteString(prefix + l)
-		}
-	}
-	return b.String()
 }
 
 func TestIngressBlockCommands(t *testing.T) {
@@ -331,9 +290,8 @@ func TestDomainCommands(t *testing.T) {
 }
 
 func TestLifecyclePolicyFileRoundTrip(t *testing.T) {
-	p := checker.TenantPolicy{Tenant: "shop", Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, NanoCPU: 100_000_000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}},
-		Resolver:  checker.ResolverPolicy{AllowPackages: []string{"context"}, SourceCacheBytes: 1 << 20, Modules: []checker.ModulePin{{Path: "example.invalid/safe", Version: "v1.0.0", Digest: [32]byte{1}, Length: 10}}}}
+	p := checker.TenantPolicy{Tenant: "shop", Enabled: true, SourceBytes: 256 << 10,
+		Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, MemoryBytes: 48 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}}}
 	var out bytes.Buffer
 	if err := writeLifecyclePolicy(&out, p); err != nil {
 		t.Fatal(err)
@@ -348,7 +306,7 @@ func TestLifecyclePolicyFileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, out.String())
 	}
-	if back.Execution.MemoryBytes != p.Execution.MemoryBytes || back.Execution.TimeoutMS != 5000 || back.Execution.NanoCPU != p.Execution.NanoCPU || back.Resolver.Modules[0] != p.Resolver.Modules[0] {
+	if back.Execution.MemoryBytes != p.Execution.MemoryBytes || back.Execution.TimeoutMS != 5000 || back.SourceBytes != p.SourceBytes {
 		t.Fatalf("round trip changed the policy: %+v", back)
 	}
 	f.Version = 2
@@ -358,5 +316,21 @@ func TestLifecyclePolicyFileRoundTrip(t *testing.T) {
 	f.Version, f.Execution.Timeout = 1, "soon"
 	if _, err = f.policy("shop"); err == nil || !strings.Contains(err.Error(), "execution.timeout") {
 		t.Fatal("bad time accepted", err)
+	}
+	// timeout and memory default to 30s and 32MiB; modules is reserved.
+	f.Execution.Timeout, f.Execution.Memory = "", ""
+	if back, err = f.policy("shop"); err != nil || back.Execution.TimeoutMS != checker.DefaultTimeoutMS || back.Execution.MemoryBytes != checker.DefaultMemoryBytes {
+		t.Fatal("defaults", back.Execution, err)
+	}
+	var modules lifecyclePolicyFile
+	if err = yaml.Unmarshal([]byte("version: 1\nenabled: true\nsource: 256KiB\nexecution: {concurrency: 1, output: 4KiB, probe: 4KiB, capabilities: [file]}\nmodules: []\n"), &modules); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = modules.policy("shop"); err == nil || !strings.Contains(err.Error(), "INVALID_FIELD") {
+		t.Fatal("reserved modules key accepted", err)
+	}
+	modules.Modules = reservedKey{}
+	if _, err = modules.policy("shop"); err != nil {
+		t.Fatal("small policy without modules", err)
 	}
 }

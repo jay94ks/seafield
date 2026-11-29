@@ -3,6 +3,7 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -30,8 +31,8 @@ func TestSelectTenantReturnsCurrentOwnedAllowedNodesAndTenantCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := Service{Policy: control.Policy{Cluster: client.Cluster, Issuers: [][32]byte{issuer.Public}}}
-	user := UserView{ID: session.User, Username: session.User, SystemAdmin: true}
-	read := func() SelectTenantReply {
+	user := api.UserView{ID: session.User, Username: session.User, SystemAdmin: true}
+	read := func() api.SelectTenantReply {
 		reply, code := service.selectTenantOf(c, user, session, time.Now().Unix(), "tenant")
 		if code != "ok" {
 			t.Fatal("select-tenant refused", code)

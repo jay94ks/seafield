@@ -3,6 +3,7 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strings"
 	"testing"
 
@@ -10,11 +11,11 @@ import (
 )
 
 func TestImageResolveRequestCannotCarryOtherScopeOrPrivateInput(t *testing.T) {
-	base := ImageResolveQuery{Tenant: "tenant", Query: control.ImageResolveQuery{Ref: "alpine:latest"}}
+	base := api.ImageResolveQuery{Tenant: "tenant", Query: control.ImageResolveQuery{Ref: "alpine:latest"}}
 	if !base.Valid() {
 		t.Fatal("typed image resolve rejected")
 	}
-	for _, bad := range []ImageResolveQuery{
+	for _, bad := range []api.ImageResolveQuery{
 		{Query: base.Query}, {Tenant: "tenant"},
 		{Tenant: "tenant", Query: control.ImageResolveQuery{Ref: strings.Repeat("a", 1025)}},
 	} {
@@ -26,7 +27,7 @@ func TestImageResolveRequestCannotCarryOtherScopeOrPrivateInput(t *testing.T) {
 		`{"Tenant":"tenant","Query":{"Ref":"alpine:latest"},"After":"cursor"}`,
 		`{"Tenant":"tenant","Query":{"Ref":"alpine:latest"},"Secret":"cHJpdmF0ZQ=="}`,
 	} {
-		if strict([]byte(raw), &ImageResolveQuery{}) == nil {
+		if strict([]byte(raw), &api.ImageResolveQuery{}) == nil {
 			t.Fatal("foreign image lookup field accepted", raw)
 		}
 	}

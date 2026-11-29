@@ -15,7 +15,7 @@ User purpose8의 typed method `image-builds`의 Params와 응답 `Data`는 [빌�
 | 끝점 | 소유/방향 | 프로토콜 | 역할 |
 |---|---|---|---|
 | `unix:///run/sfcdp.sock` | sfcd가 listen, sfc가 connect | TLS 1.3 이상 + SFCP + 아래 record Contract1 | 로컬 사용자 인증·조회·관리·보호 입력 |
-| `unix:///<사용자 지정 절대 경로>` | 해당 노드의 sfcd | 위 관리 끝점과 동일 | `node.management_socket`으로 지정한 로컬 관리 주소 |
+| `unix:///<사용자 지정 절대 경로>` | 해당 노드의 sfcd | 위 관리 끝점과 동일 | node.yaml `socket`으로 지정한 로컬 관리 주소 |
 | `unix:///var/run/docker.sock` | Docker Engine이 listen, Sfc의 Docker SDK가 connect | Docker Engine HTTP API | 컨테이너·망·Volume·exec 등 실제 Docker 효과 |
 
 Docker 소켓은 Sfc의 외부 의존 서비스다. Seafield Cluster 관리 클라이언트는 `/run/sfcdp.sock`의 TLS/SFCP를 구현하고, Docker SDK는 별도의 Docker API를 사용한다. Sfc의 node 간 Raft·Snapshot·터널 데이터는 QUIC의 SFCP 경계를 사용한다.

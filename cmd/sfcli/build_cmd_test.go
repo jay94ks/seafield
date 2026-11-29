@@ -85,6 +85,15 @@ func TestImageCommandsAgainstManagedNode(t *testing.T) {
 	if code, _, diag := run("build", "context", "create", "web", "-f", file); code != 1 || !strings.Contains(diag, "nodes") {
 		t.Fatalf("unknown field accepted: %d %q", code, diag)
 	}
+	// The policy's registry must be one the tenant runs; an external or
+	// missing one is named before anything is sent.
+	policy := filepath.Join(root, "build-policy.yaml")
+	if err = os.WriteFile(policy, []byte("version: 1\nnodes: {node: default}\nconcurrency: 1\ntimeout: 30m\ncpus: 1\nmemory: 1GiB\nworkspace: 1GiB\ncache: 1GiB\nregistry: shop-registry\nplatforms: [linux/amd64]\nbuilder: registry.example/moby/buildkit:v0.35\ncleanup: {threshold: 80%, unused: 14d}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, diag := run("-y", "build", "policy", "set", "-f", policy); code != 1 || !strings.Contains(diag, `tenant shop has no registry "shop-registry"`) {
+		t.Fatalf("policy set without the registry: %d %q", code, diag)
+	}
 	for _, args := range [][]string{
 		{"build", "run"},
 		{"build", "context", "cat", "web", "../x"},

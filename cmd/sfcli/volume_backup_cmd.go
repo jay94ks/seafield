@@ -20,7 +20,7 @@ func volumeBackupCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "backup",
 		Short: "Back up volumes and manage their backups",
-		Long: `A backup is a file copy of a volume, kept on the volume's server. It is
+		Long: `A backup is a file copy of a volume, kept on the volume's node. It is
 not a database dump: stop or quiesce the app first if its files must agree.`,
 		Sub: []*cli.Command{
 			volumeBackupCreateCommand(g),
@@ -94,7 +94,7 @@ func volumeBackupCreateCommand(g *globals) *cli.Command {
 		Name:  "create",
 		Args:  "APP/VOLUME",
 		Short: "Back up a volume",
-		Long: `Copies the volume's files into a backup on the same server. --max-size
+		Long: `Copies the volume's files into a backup on the same node. --max-size
 reserves space for the copy, including archive overhead; the backup fails
 if the files do not fit.`,
 		Flags: func(fs *flag.FlagSet) {
@@ -268,7 +268,7 @@ func volumeBackupLimitsCommand(g *globals) *cli.Command {
 		Short: "Show backup space limits and what is used",
 		Sub:   []*cli.Command{volumeBackupLimitsSetCommand(g, &node, &all)},
 		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&node, "node", "", "only this `server`")
+			fs.StringVar(&node, "node", "", "only this `node`")
 			fs.BoolVar(&all, "all", false, "cluster-wide limits (system administrator)")
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -318,7 +318,7 @@ func volumeRestoreCommand(g *globals) *cli.Command {
 		Name:  "restore",
 		Args:  "APP/VOLUME BACKUP --to APP/NEW-VOLUME",
 		Short: "Restore a backup into a new volume",
-		Long: `Copies a ready backup into a new, unused volume on the backup's server.
+		Long: `Copies a ready backup into a new, unused volume on the backup's node.
 The restored files are checked against the backup; databases inside still
 need their own recovery. Subcommands list, show and cancel restores.`,
 		Flags: func(fs *flag.FlagSet) {

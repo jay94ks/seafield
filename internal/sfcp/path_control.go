@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/access"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/schema"
@@ -58,12 +59,9 @@ func validSample(p PathSample, cluster [32]byte, from, to Identity, scope []byte
 	return sampleProblem(p, cluster, from, to, scope, mtu, request) == ""
 }
 
-// pathClockSkew is how far ahead of this server's clock a peer's sample may
-// be stamped. NTP-synced servers still differ by tens of milliseconds, which
-// is more than a LAN round trip, so a strict "not after now" refused every
-// sample from a server whose clock ran slightly ahead.
-const pathClockSkew = 2_000
-
+// A peer's sample may be stamped up to access.MaxClockSkewSeconds ahead of
+// or behind this server's clock: servers that are not exactly in sync must
+// not refuse each other's samples.
 // sampleProblem names the first check a path sample fails, as a fixed string
 // for the server failure log; "" means the sample is valid.
 func sampleProblem(p PathSample, cluster [32]byte, from, to Identity, scope []byte, mtu int, request [32]byte) string {
@@ -77,9 +75,9 @@ func sampleProblem(p PathSample, cluster [32]byte, from, to Identity, scope []by
 		return "mtu"
 	case p.At <= 0:
 		return "time"
-	case p.At > now+pathClockSkew:
+	case !access.NotAheadMillis(p.At, now):
 		return "future" // the sender's clock is ahead of this server's
-	case now-p.At > 30_000:
+	case !access.FreshMillis(p.At, now, 30_000):
 		return "old"
 	case p.Budget.Connection == [32]byte{} || p.Budget.Generation == 0 || p.Budget.ObservedAt.IsZero() || p.Budget.ObservedAt.UnixMilli() > p.At:
 		return "budget-time"

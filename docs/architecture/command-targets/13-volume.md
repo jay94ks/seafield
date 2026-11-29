@@ -7,7 +7,7 @@
 | `standalone extend NAME DURATION` / `standalone-extend` | 현재 tenant Deploy와 temp 생성자/관리자, 관리 Target·기대 revision CAS | 원 At+DURATION, 생성+86400 상한·증가만 허용, fixed/stop/cleanup/expired 거부; Task/native/Binding/grace 불변; 원 result/resume·숫자 한도/만료·이벤트 |
 | `standalone list/show/logs/top/stats/inspect` | 현재 tenant Read | 기존 Task 관측, 원문 revision/digest paging |
 | `standalone attach/exec` | 현재 tenant Deploy(+관측 Read), purpose15 | attach는 원 프로세스 재접속, exec는 기존 원 실행/status journal(같은 `--id` 재실행이 결과 조회) |
-| `standalone clear-logs` / `logs-clear` | 각 서버의 tenant Deploy, 확인(`-y`) | 서버마다 로그 보관소에서만 지움; 컨테이너 유지 |
+| `standalone clear-logs` / `logs-clear` | 각 노드의 tenant Deploy, 확인(`-y`) | 노드마다 로그 보관소에서만 지움; 컨테이너 유지 |
 | `volume files put/ls/get/rm`·`op show/resume` | 현재 tenant Volume manager 또는 지정 Volume/폴더 위임+Read | purpose18 유한 스트림, 원 operation·consumer/native pin; 본문 비기록 |
 | `volume files grant/revoke/grants` / `volume-file-grant/revoke` | 현재 tenant Volume manager | access Catalog CAS의 사용자별 폴더 위임. 전역 credential 변경 없음 |
 

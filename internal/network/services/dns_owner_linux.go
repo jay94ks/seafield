@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -32,7 +32,10 @@ import (
 // DNSOwnerPolicy must come from one committed control snapshot. Current is
 // called again for admission; a captured configuration is not lasting authority.
 type DNSOwnerPolicy struct {
-	Unavailable      []DNSAddressReference // current serving filter only; names/allocations remain reserved
+	Unavailable []DNSAddressReference // current serving filter only; names/allocations remain reserved
+	// Upstreams is the per-app upstream list (nil: the view's own list).
+	// Like Unavailable it is not part of the hashed projection.
+	Upstreams        DNSUpstreamLookup
 	Catalog          access.Catalog
 	Networks         tenancy.Networks
 	Authority        Authority
@@ -58,6 +61,12 @@ type DNSOwnerOptions struct {
 	// Permit checks the installed member/current quorum immediately before a
 	// new native effect. It is not inferred from a read-only policy snapshot.
 	Permit func(context.Context, DNSOwnerPolicy) error
+	// Answered, when set, sees each answer before it is sent to the
+	// client at source (an address its origin was proven for) and may
+	// lower its TTLs; sfcd's egress domain cache opens the addresses it
+	// gives here, so a container never holds an address its egress table
+	// does not.
+	Answered func(source netip.Addr, response *dns.Msg)
 }
 
 type dnsBridgeReceipt struct {
@@ -607,7 +616,7 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 	stage := "policy"
 	defer func() {
 		if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-			log.Printf("DNS query slow: elapsed=%s policy=%s origin=%s lock_wait=%s acquire=%s save=%s answer=%s stage=%s failed=%t", elapsed, policyTime, originTime, waitTime, acquireTime, saveTime, answerTime, stage, failure != nil)
+			logsub.Warnf(logsub.DNS, "DNS query slow: elapsed=%s policy=%s origin=%s lock_wait=%s acquire=%s save=%s answer=%s stage=%s failed=%t", elapsed, policyTime, originTime, waitTime, acquireTime, saveTime, answerTime, stage, failure != nil)
 		}
 		if failure != nil {
 			o.queryFailure(stage, failure)
@@ -663,14 +672,14 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 		return nil, nil, err
 	}
 	at = time.Now()
-	result, err := o.dns.Answer(p.Catalog, p.Networks, p.Authority, h.Query, raw, o.clock(), p.Unavailable)
+	result, err := o.dns.AnswerFor(p.Catalog, p.Networks, p.Authority, h.Query, raw, o.clock(), p.Upstreams, p.Unavailable)
 	answerTime = time.Since(at)
 	o.mu.Unlock()
 	finish := func() {
 		started := time.Now()
 		defer func() {
 			if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-				log.Printf("DNS query release slow: elapsed=%s", elapsed)
+				logsub.Infof(logsub.DNS, "DNS query release slow: elapsed=%s", elapsed)
 			}
 		}()
 		defer cancel()
@@ -705,6 +714,9 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 		response.SetReply(request)
 		response.Rcode = dns.RcodeServerFailure
 		result.Response = response
+	}
+	if err == nil && o.options.Answered != nil && result.Response != nil {
+		o.options.Answered(peer, result.Response)
 	}
 	stage = "encoding"
 	wire, err = EncodeDNSReply(raw, result.Response, tcp, p.Config.MaxResponseBytes)

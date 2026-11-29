@@ -4,12 +4,11 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -39,7 +38,7 @@ func (r *Runtime) memberReport(ctx context.Context, view cluster.View, report co
 	// A different payload/CAS can never reuse another signed report's A1 ID.
 	digest := sha256.Sum256(control.MemberReportBytes(report))
 	report.RequestID = fmt.Sprintf("member/%s/%s/%x", report.Node, report.Action, digest)
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.MemberReportBytes(report))
+	report.Signature = r.sign(control.MemberReportBytes(report))
 	cmd, err := report.Command()
 	if err != nil {
 		return err
@@ -222,10 +221,9 @@ func (r *Runtime) memberLoop() {
 		}
 		// These steps share one loop: a step that blocks holds back every
 		// later one (builtin vault upkeep included), so a slow step is logged.
-		timedMemberStep("image cache", func() { r.advanceImageCache(r.ctx) })
+		timedMemberStep("node jobs", func() { r.advanceNodeJobs(r.ctx) })
 		timedMemberStep("registry maintenance", func() { r.advanceRegistryMaintenance(r.ctx) })
-		timedMemberStep("tunnel reconnects", func() { r.advanceTunnelReconnects(r.ctx) })
-		timedMemberStep("compactions", func() { r.advanceCompactions(r.ctx) })
+		timedMemberStep("compaction skips", func() { r.skipUnreachableCompactions(r.ctx) })
 		masterCtx, masterCancel := context.WithTimeout(r.ctx, 10*time.Second)
 		r.advanceCertificateMaster(masterCtx)
 		masterCancel()
@@ -250,7 +248,7 @@ func (r *Runtime) memberLoop() {
 			for _, entry := range d.Entries {
 				if entry.Abort != nil && ctx.Err() == nil {
 					if err := r.advanceAbortJoin(ctx, entry.Peer.ID); err != nil {
-						log.Printf("membership: abort join of %s: %v", entry.Peer.ID, err)
+						logsub.Warnf(logsub.Members, "membership: abort join of %s: %v", entry.Peer.ID, err)
 					}
 				}
 			}
@@ -320,10 +318,10 @@ func timedMemberStep(name string, step func()) {
 	started := time.Now()
 	// A step that never returns is reported while it still runs.
 	slow := time.AfterFunc(memberStepSlow, func() {
-		log.Printf("member loop: %s still running after %s; later steps wait", name, memberStepSlow)
+		logsub.Infof(logsub.Members, "member loop: %s still running after %s; later steps wait", name, memberStepSlow)
 	})
 	step()
 	if !slow.Stop() {
-		log.Printf("member loop: %s took %s", name, time.Since(started).Round(time.Second))
+		logsub.Infof(logsub.Members, "member loop: %s took %s", name, time.Since(started).Round(time.Second))
 	}
 }

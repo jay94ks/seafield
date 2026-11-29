@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
-	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
 // A deploy resolves each tag its tasks name once, before any of those tasks is
@@ -26,7 +25,7 @@ type ImageResolution struct {
 
 // ImageResolutionCodes are the failure codes a resolution may carry
 // (ResolutionCode folds image resolve's codes into these).
-var ImageResolutionCodes = []string{"UNREACHABLE", "NOT_FOUND", "UNTRUSTED", "DENIED", "SOURCE_REVOKED", "INVALID_IMAGE"}
+var ImageResolutionCodes = []string{"UNREACHABLE", "NOT_FOUND", "UNTRUSTED", "DENIED", "SOURCE_REVOKED", "SOURCE_DISABLED", "INVALID_IMAGE"}
 
 // ResolutionCode folds an image resolve code (control.ImageResolveTarget or
 // the registry client) into ImageResolutionCodes; "" for one to retry later
@@ -37,7 +36,7 @@ func ResolutionCode(code string) string {
 		return ""
 	case "UNAVAILABLE", "SOURCE_NOT_READY", "TIMEOUT", "RATE_LIMITED", "PLAIN_HTTP", "INVALID_CA":
 		return "UNREACHABLE"
-	case "NOT_FOUND", "UNTRUSTED", "SOURCE_REVOKED":
+	case "NOT_FOUND", "UNTRUSTED", "SOURCE_REVOKED", "SOURCE_DISABLED":
 		return code
 	case "DENIED", "UNAUTHORIZED", "AUTH_SCOPE", "INVALID_CREDENTIAL", "AUTHORITY_MISMATCH":
 		return "DENIED"
@@ -94,28 +93,12 @@ func stepImage(s Step) (string, bool) {
 	return TagReference(service.Image)
 }
 
-// stepCompilerImage is the lifecycle compiler tag a task step's compile=true
-// scripts need; false for other steps and for a digest policy.
-func stepCompilerImage(s Step) (string, bool) {
-	if s.Kind != "task" {
-		return "", false
-	}
-	var service struct{ LifecycleProgram *checker.TaskProgram }
-	if json.Unmarshal(s.Goal, &service) != nil || service.LifecycleProgram == nil {
-		return "", false
-	}
-	return TagReference(service.LifecycleProgram.CompilerTag())
-}
-
-// TagImages lists the tags this deploy's tasks name, and the lifecycle
-// compiler tags their compile=true scripts need, sorted, without duplicates.
+// TagImages lists the tags this deploy's tasks name, sorted, without
+// duplicates.
 func (e Execution) TagImages() []string {
 	var out []string
 	for _, s := range e.d.Plan.Steps {
 		if ref, ok := stepImage(s); ok && !slices.Contains(out, ref) {
-			out = append(out, ref)
-		}
-		if ref, ok := stepCompilerImage(s); ok && !slices.Contains(out, ref) {
 			out = append(out, ref)
 		}
 	}
@@ -123,16 +106,13 @@ func (e Execution) TagImages() []string {
 	return out
 }
 
-// StepImageDigests lists the digests the deploy resolved step's tags (its
-// image and lifecycle compiler image) to; none before resolution or for a
-// tag the deploy could not resolve.
+// StepImageDigests lists the digest the deploy resolved the step's image tag
+// to; none before resolution or for a tag the deploy could not resolve.
 func (e Execution) StepImageDigests(s Step) []string {
 	var out []string
-	for _, pick := range []func(Step) (string, bool){stepImage, stepCompilerImage} {
-		if ref, ok := pick(s); ok {
-			if r, ok := e.Image(ref); ok && r.Digest != "" && !slices.Contains(out, r.Digest) {
-				out = append(out, r.Digest)
-			}
+	if ref, ok := stepImage(s); ok {
+		if r, ok := e.Image(ref); ok && r.Digest != "" {
+			out = append(out, r.Digest)
 		}
 	}
 	return out
@@ -178,12 +158,10 @@ func validImages(tags []string, images []ImageResolution) bool {
 	return true
 }
 
-// imagesReady holds back a task step until the deploy has resolved its tag
-// and its compiler tag.
+// imagesReady holds back a task step until the deploy has resolved its tag.
 func (e Execution) imagesReady(i int) bool {
 	_, image := stepImage(e.d.Plan.Steps[i])
-	_, compiler := stepCompilerImage(e.d.Plan.Steps[i])
-	return !image && !compiler || e.d.Images != nil
+	return !image || e.d.Images != nil
 }
 
 // repository is a normalized tag or digest reference without its tag or

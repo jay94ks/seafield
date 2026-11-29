@@ -4,6 +4,7 @@ package services
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"net/netip"
 	"slices"
 	"strings"
@@ -17,7 +18,21 @@ type dnsCacheKey struct {
 	View [32]byte
 	Name string
 	Type uint16
+	// Upstreams is the digest of the upstream list the answer came from:
+	// apps on one network may have different lists (upstream DNS levels),
+	// and one app's answer must not reach an app that denies its source.
+	Upstreams [32]byte
 }
+
+func upstreamsDigest(list []netip.AddrPort) [32]byte {
+	raw := []byte("sfc-dns-upstreams-1\x00")
+	for _, u := range list {
+		raw = append(raw, u.String()...)
+		raw = append(raw, 0)
+	}
+	return sha256.Sum256(raw)
+}
+
 type dnsCacheEntry struct {
 	Wire string
 	At   Clock
@@ -25,8 +40,8 @@ type dnsCacheEntry struct {
 }
 
 func (m DNSManager) CacheEntries() int { return len(m.cache) }
-func (m DNSManager) cached(view [32]byte, q dns.Question, id uint16, now Clock) (*dns.Msg, bool) {
-	entry, ok := m.cache[dnsCacheKey{view, q.Name, q.Qtype}]
+func (m DNSManager) cached(view [32]byte, q dns.Question, upstreams []netip.AddrPort, id uint16, now Clock) (*dns.Msg, bool) {
+	entry, ok := m.cache[dnsCacheKey{view, q.Name, q.Qtype, upstreamsDigest(upstreams)}]
 	if !ok {
 		return nil, false
 	}
@@ -115,7 +130,7 @@ func (m DNSManager) CompleteForward(c access.Catalog, n tenancy.Networks, a Auth
 	if err != nil || len(wire) > cfg.MaxResponseBytes {
 		return m, r, nil
 	}
-	key := dnsCacheKey{e.plan.handle.view, e.plan.question.Name, e.plan.question.Qtype}
+	key := dnsCacheKey{e.plan.handle.view, e.plan.question.Name, e.plan.question.Qtype, upstreamsDigest(e.plan.upstreams)}
 	q := m.clone()
 	q.cache[key] = dnsCacheEntry{string(wire), now, ttl}
 	// Per-view entry bounds and an owner-wide 4MiB/4096-entry ceiling. Retain

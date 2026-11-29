@@ -38,9 +38,6 @@ func TestCatalogQuerySelectorsCannotCrossScopes(t *testing.T) {
 			t.Fatal("foreign selector accepted", c)
 		}
 	}
-	if _, _, ok := (Request{Schema: 1, Method: "users", Tenant: "first", Params: []byte(`{}`)}).typedMethod(); ok {
-		t.Fatal("old selector field accepted beside Params")
-	}
 }
 
 // This fixture uses a real local Raft voter, bbolt FSM, authenticated TLS,

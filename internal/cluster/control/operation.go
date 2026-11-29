@@ -190,149 +190,6 @@ func (p Policy) AdmitModule(s state.State, command state.Command) bool {
 	if book, ok := bookFor(command.Key); ok && book.AdmitReport != nil && strings.HasPrefix(command.Actor, "node/") && (!book.ReportOnly || command.Kind == state.ModuleReport) {
 		return book.AdmitReport(p, s, command) == nil
 	}
-	if command.Key == CredentialsKey && command.Kind == state.ModuleReport && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.credentialStoreReport(s, command)
-		return err == nil
-	}
-	if command.Key == CertificatesKey && command.Kind == state.ModuleReport && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.certificateExpiry(s, command)
-		return err == nil
-	}
-	if command.Key == ImageBuildKey && command.Kind == state.ModuleReport && strings.HasPrefix(command.Actor, "node/") {
-		if _, _, err := p.imageBuildCacheAutomaticReport(s, command); err == nil {
-			return true
-		}
-		if _, _, err := p.imageBuildAutomaticGitReport(s, command); err == nil {
-			return true
-		}
-		if _, _, err := p.imageBuildGitObservationReport(s, command); err == nil {
-			return true
-		}
-		if _, _, err := p.imageBuildCachePruneReport(s, command); err == nil {
-			return true
-		}
-		if _, _, err := p.imageBuildJobReport(s, command); err == nil {
-			return true
-		}
-		_, _, err := p.imageBuildOwnerReport(s, command)
-		return err == nil
-	}
-	if command.Key == ExternalRegistriesKey && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.externalRegistryCloseReport(s, command)
-		return err == nil
-	}
-	if command.Key == CatalogKey && command.Kind == state.ModuleReport && strings.HasPrefix(command.Actor, "node/") {
-		var report TenantRetirementReport
-		if canonical([]byte(command.Value), &report) != nil {
-			return false
-		}
-		resolved, err := p.ResolveTenantRetirementReport(s, report.Proof.Owner, []byte(command.Value))
-		return err == nil && resolved == command
-	}
-	if command.Key == RegistryMaintenanceKey && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.registryMaintenanceReport(s, command)
-		return err == nil
-	}
-	if command.Key == ResourcesKey && strings.HasPrefix(command.Actor, "node/") && reportKind(command.Value) == bridgeClosedKind {
-		_, err := p.bridgeClosedReport(s, command)
-		return err == nil
-	}
-	if command.Key == ResourcesKey && strings.HasPrefix(command.Actor, "node/") && reportKind(command.Value) == networkLeaveKind {
-		_, err := p.networkLeaveReport(s, command)
-		return err == nil
-	}
-	if command.Key == ResourcesKey && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.systemNetworkReport(s, command)
-		return err == nil
-	}
-	if command.Key == RegistriesKey && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.registryReport(s, command)
-		return err == nil
-	}
-	if command.Key == LifecycleKey && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.checkerBuildReport(s, command)
-		return err == nil
-	}
-	if command.Key == NodeStorageKey && strings.HasPrefix(command.Actor, "node/") {
-		_, _, err := p.nodeStorageReport(s, command)
-		return err == nil
-	}
-	if command.Key == VolumesKey && strings.HasPrefix(command.Actor, "node/") {
-		if volumeFileReportValue([]byte(command.Value)) {
-			_, err := p.volumeFileReport(s, command)
-			return err == nil
-		}
-		if volumeMoveReportValue([]byte(command.Value)) {
-			_, err := p.volumeMoveReport(s, command)
-			return err == nil
-		}
-		if volumeCreateReportValue([]byte(command.Value)) {
-			_, err := p.volumeCreateReport(s, command)
-			return err == nil
-		}
-		if volumeDeleteReportValue([]byte(command.Value)) {
-			_, err := p.volumeDeleteReport(s, command)
-			return err == nil
-		}
-		if volumeRemoteFenceReportValue([]byte(command.Value)) {
-			_, err := p.volumeRemoteFenceReport(s, command)
-			return err == nil
-		}
-		if restoreReportValue([]byte(command.Value)) {
-			_, err := p.restoreReport(s, command)
-			return err == nil
-		}
-		if volumeArchiveReportValue([]byte(command.Value)) {
-			_, err := p.archiveReport(s, command)
-			return err == nil
-		}
-		if volumeArchiveKeyReportValue([]byte(command.Value)) {
-			_, err := p.archiveKeyReport(s, command)
-			return err == nil
-		}
-		_, err := p.backupReport(s, command)
-		return err == nil
-	}
-	if command.Key == VaultKey && command.Kind == state.ModuleReport && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.vaultHolderReport(s, command)
-		return err == nil
-	}
-	if command.Key == VaultKey && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.vaultApprovalReport(s, command)
-		return err == nil
-	}
-	if command.Key == AppsKey && strings.HasPrefix(command.Actor, "node/") {
-		if standalonePolicyValue([]byte(command.Value)) {
-			_, err := p.standalonePolicyReport(s, command)
-			return err == nil
-		}
-		if taskRestartReportValue([]byte(command.Value)) {
-			_, err := p.taskRestartReport(s, command)
-			return err == nil
-		}
-		if appDeliveryReportValue([]byte(command.Value)) {
-			_, err := p.appDeliveryProgress(s, command)
-			return err == nil
-		}
-		if routeRetirementReportValue([]byte(command.Value)) {
-			_, err := p.routeRetirementReport(s, command)
-			return err == nil
-		}
-		if routeDispatchReportValue([]byte(command.Value)) {
-			_, err := p.routeDispatchReport(s, command)
-			return err == nil
-		}
-		if networkDNSReportValue([]byte(command.Value)) {
-			_, err := p.networkDNSProgress(s, command)
-			return err == nil
-		}
-		_, err := p.appProgress(s, command)
-		return err == nil
-	}
-	if command.Key == MembersKey && strings.HasPrefix(command.Actor, "node/") {
-		_, err := p.memberReport(s, command)
-		return err == nil
-	}
 	c, err := p.Catalog(s)
 	if err != nil {
 		return false
@@ -360,20 +217,11 @@ func (p Policy) authorizeChange(s state.State, c access.Catalog, op UserOperatio
 	if booked && book.Authorize != nil && book.OwnScope {
 		return book.Authorize(p, s, c, op)
 	}
-	if CommandKey(op.Change.Action) == ImageBuildKey {
-		return p.authorizeImageBuild(c, op)
-	}
 	if !selfLogout(op) && c.OperationAllowed(op.Session, op.Change.Action) != nil {
 		return access.ErrDenied
 	}
 	if booked && book.Authorize != nil {
 		return book.Authorize(p, s, c, op)
-	}
-	if CommandKey(op.Change.Action) == CertificatesKey {
-		return p.authorizeCertificate(c, op)
-	}
-	if CommandKey(op.Change.Action) == IngressManagementKey {
-		return p.ingressBlockAuthorized(s, c, op)
 	}
 	if op.Change.Action == "set-node-cli-policy" {
 		independent, err := p.nodeKeyContext(s, c)
@@ -381,33 +229,6 @@ func (p Policy) authorizeChange(s state.State, c access.Catalog, op UserOperatio
 			return access.ErrDenied
 		}
 		return independent.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
-	}
-	if CommandKey(op.Change.Action) == RegistryMaintenanceKey {
-		return p.authorizeRegistryMaintenance(c, op)
-	}
-	if CommandKey(op.Change.Action) == ExternalRegistriesKey {
-		return p.authorizeExternalRegistry(c, op)
-	}
-	if CommandKey(op.Change.Action) == RegistriesKey {
-		return p.authorizeRegistry(c, op)
-	}
-	if CommandKey(op.Change.Action) == LifecycleKey {
-		return p.authorizeLifecycle(c, op)
-	}
-	if CommandKey(op.Change.Action) == NodeStorageKey {
-		return p.authorizeNodeStorage(c, op)
-	}
-	if CommandKey(op.Change.Action) == VaultKey {
-		return p.authorizeVault(s, c, op)
-	}
-	if CommandKey(op.Change.Action) == AppsKey {
-		return p.authorizeApp(c, op)
-	}
-	if CommandKey(op.Change.Action) == VolumesKey {
-		return p.authorizeVolume(c, op)
-	}
-	if CommandKey(op.Change.Action) == ResourcesKey {
-		return p.authorizeResource(s, c, op)
 	}
 	issuer := p.Issuer(op.Session.Issuer)
 	action, tenant := access.ManageCluster, ""

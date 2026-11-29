@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,8 +59,8 @@ func TestDraftResultActualUnixAndQUICKeepsOriginalProofAndRejectsRetargetedReply
 							return err
 						}
 						request, err := schema.Decode[Request](envelope.Body)
-						var params BuildDraftQuery
-						typed := err == nil && typedParams(request, BuildDraftMethod.Name, &params) && params.Tenant == scope.Tenant
+						var params api.BuildDraftQuery
+						typed := err == nil && typedParams(request, api.BuildDraftMethod.Name, &params) && params.Tenant == scope.Tenant
 						q := &params.Request
 						if !typed || q.Mutation() || q.Scope == nil || *q.Scope != scope || q.Authorize(scope, session, time.Now().Unix()) != nil {
 							return sfcp.ErrFrame

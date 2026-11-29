@@ -46,6 +46,8 @@ func TestStandaloneCommands(t *testing.T) {
 	n.run(3, "standalone", "show", "debug")
 	n.run(3, "standalone", "remove", "debug")
 	n.run(3, "standalone", "extend", "debug", "1h")
+	n.run(3, "standalone", "cd", "show", "debug")
+	n.run(2, "standalone", "cd", "override", "debug")
 	n.run(2, "standalone", "run", "debug")
 	n.run(2, "standalone", "run", "debug", "-f", "app.yaml", "--ttl", "1.5s")
 	n.run(2, "standalone", "run", "debug", "-f", "app.yaml", "--ttl", "25h")
@@ -77,5 +79,43 @@ func TestStandaloneCommands(t *testing.T) {
 	}
 	n.run(0, "standalone", "extend", "debug", "2h", "--id", "debug-extend")
 	n.run(0, "standalone", "extend", "debug", "2h", "--id", "debug-extend")
+	// CD is for kept standalones only (a temporary one has none).
+	n.run(1, "standalone", "cd", "show", "debug")
+	n.run(1, "standalone", "cd", "history", "debug")
 	n.run(0, "standalone", "remove", "debug", "--id", "debug-remove")
+}
+
+// A removed standalone stays listed until its name runs again; it shows as
+// removed (or removing while its retirement runs), not stopped.
+func TestStandaloneStatusShowsRemoved(t *testing.T) {
+	v := control.StandaloneView{Metadata: control.StandaloneMetadata{Desired: "stopped"}}
+	if got := standaloneStatus(v); got != "stopped" {
+		t.Fatal(got)
+	}
+	v.Workload.Retirement = &control.AppRetirementStatus{Status: "Retiring"}
+	if got := standaloneStatus(v); got != "removing" {
+		t.Fatal(got)
+	}
+	v.Workload.Retirement.Status = "Retired"
+	if got := standaloneStatus(v); got != "removed" {
+		t.Fatal(got)
+	}
+}
+
+// A running standalone whose container has exited shows the container state,
+// not the deploy's old "succeeded".
+func TestStandaloneStatusShowsExitedTask(t *testing.T) {
+	v := control.StandaloneView{Metadata: control.StandaloneMetadata{Desired: "running"}}
+	v.Workload.Operation.Status = "Succeeded"
+	if got := standaloneStatus(v); got != "succeeded" {
+		t.Fatal(got)
+	}
+	v.Tasks = []control.TaskView{{Observed: "running"}}
+	if got := standaloneStatus(v); got != "succeeded" {
+		t.Fatal(got)
+	}
+	v.Tasks[0].Observed = "exited"
+	if got := standaloneStatus(v); got != "exited" {
+		t.Fatal(got)
+	}
 }

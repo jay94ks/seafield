@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -257,5 +258,40 @@ func TestAppInputDeliveryUsesSameContractAndRestoresOriginalCheckpoint(t *testin
 	id, _ := restored.Candidate()
 	if _, err = restored.Approve(restored.Revision(), f.c, oldCtx, "alice", id); err == nil {
 		t.Fatal("legacy pending candidate received a new approval")
+	}
+}
+
+// A service's dns: (addresses only, as in Compose) is accepted and read as
+// that service's upstream additions; a private entry (an old gateway line)
+// drops alone.
+func TestServiceDNSIsUpstreamAdditions(t *testing.T) {
+	raw := strings.Replace(appInputDocument(), "    command: []\n", "    command: []\n    dns: [9.9.9.9, '10.240.10.1', '2620:fe::fe']\n", 1)
+	c, err := ParseApp([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := c.ServiceDNSUpstreams("web")
+	if len(rec.Allow) != 2 || rec.Allow[0] != "9.9.9.9:53" || rec.Allow[1] != "[2620:fe::fe]:53" || len(rec.Deny) != 0 {
+		t.Fatal(rec)
+	}
+	if got := c.ServiceDNSUpstreams("missing"); len(got.Allow) != 0 {
+		t.Fatal(got)
+	}
+}
+
+// yaml-formats.md 2.2: app.yaml never names a TUN address, the fixed
+// runtime_changes or an address_plan; networks.<name>.x-sfc is refused whole.
+func TestAppRefusesNetworkExtensionKeys(t *testing.T) {
+	for _, x := range []string{
+		"{tunnel_addresses: {node-a: 10.240.30.1/32}}",
+		"{runtime_changes: {authority: authenticated-sfcp-raft-cas}}",
+		"{pools: {node-a: {cidr: 10.240.10.0/24, gateway: 10.240.10.1, address_plan: {docker_ip_range: 10.240.10.0/25}}}}",
+	} {
+		raw := strings.Replace(appInputDocument(), "  app: {name: shared-lan}\n", "  app: {name: shared-lan, x-sfc: "+x+"}\n", 1)
+		_, err := ParseApp([]byte(raw))
+		var input *InputError
+		if !errors.As(err, &input) || input.Code != "INVALID_FIELD" {
+			t.Fatal(x, err)
+		}
 	}
 }

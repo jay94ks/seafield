@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -21,7 +22,7 @@ func (c Client) PlanVaultApprovals(ctx context.Context, target sfcp.Peer, sessio
 	var root uint64
 	length := 0
 	for {
-		part, err := call(ctx, c, target, session, VaultApprovalPlanMethod, VaultApprovalPlanQuery{Tenant: tenant, Plan: q})
+		part, err := call(ctx, c, target, session, api.VaultApprovalPlanMethod, api.VaultApprovalPlanQuery{Tenant: tenant, Plan: q})
 		if err != nil {
 			return control.VaultApprovalPlan{}, err
 		}

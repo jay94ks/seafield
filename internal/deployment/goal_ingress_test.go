@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/ingress"
 )
 
 func TestIngressGoalBindsOriginalTaskNetworkAndRemoteLifetime(t *testing.T) {
@@ -120,5 +121,55 @@ func TestMultipleIngressRoutesConsumeFixedSingletonAndFollowedReplicas(t *testin
 	changed[spec.Services[1].Backends[0].Task] = singleton
 	if _, err := ResolveIngress(f.cluster, key, objects[key], changed); err == nil {
 		t.Fatal("singleton silently followed an unaccepted revision")
+	}
+}
+
+// During a surge window the listener keeps the original generation of a
+// followed Task as a draining backend of the same ID next to the new one.
+func TestSurgeKeepsOriginalAsDrainingBackend(t *testing.T) {
+	f, c, ctx := replicaFixture(t)
+	c.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Prefix: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
+	b, err := CompileApp(c, f.c, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := frozenManagedGoals(t, b, ctx.Current)
+	key := ResourceKey("ingress", "tenant", "php-mysql", "http")
+	plain, err := ResolveIngress(f.cluster, key, objects[key], objects)
+	if err != nil || len(plain.Services) != 1 || len(plain.Services[0].Backends) != 2 {
+		t.Fatal(plain, err)
+	}
+	surged := plain.Services[0].Backends[0]
+	// The new generation is committed; the original was one generation older.
+	current := objects[surged.Task]
+	current.Generation, current.Revision = current.Revision+1, current.Revision+1
+	changed := maps.Clone(objects)
+	changed[surged.Task] = current
+	original := objects[surged.Task]
+	spec, err := resolveIngress(f.cluster, key, objects[key], changed, func(task string) (state.Object, bool) {
+		return original, task == surged.Task
+	})
+	if err != nil || len(spec.Services[0].Backends) != 3 {
+		t.Fatal("surge original not added", spec, err)
+	}
+	var fresh, old *ingress.BackendSpec
+	for at := range spec.Services[0].Backends {
+		b := &spec.Services[0].Backends[at]
+		if b.Task == surged.Task && b.Generation == current.Generation {
+			fresh = b
+		}
+		if b.Task == surged.Task && b.Generation == original.Generation {
+			old = b
+		}
+	}
+	if fresh == nil || old == nil || fresh.Draining || !old.Draining || old.ID != fresh.ID || old.Revision != original.Revision {
+		t.Fatal("surge generations", fresh, old)
+	}
+	// Without a window, or for an original not older, nothing is added.
+	if spec, err := resolveIngress(f.cluster, key, objects[key], changed, func(string) (state.Object, bool) { return state.Object{}, false }); err != nil || len(spec.Services[0].Backends) != 2 {
+		t.Fatal("backend added outside a surge window", err)
+	}
+	if spec, err := resolveIngress(f.cluster, key, objects[key], objects, func(task string) (state.Object, bool) { return original, task == surged.Task }); err != nil || len(spec.Services[0].Backends) != 2 {
+		t.Fatal("same generation added twice", err)
 	}
 }

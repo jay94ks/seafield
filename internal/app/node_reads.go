@@ -86,6 +86,7 @@ func init() {
 	defineNodeRead((*Runtime).nodeReadTaskRestartPermit, false, "task-restart-permit")
 	defineNodeRead((*Runtime).nodeReadIngressObserve, false, "ingress-observe")
 	defineNodeRead((*Runtime).nodeReadLoginRecordsObserve, false, "login-records-observe")
+	defineNodeRead((*Runtime).nodeReadDNSUpstreamObserve, false, "dns-upstream-observe")
 	defineNodeRead((*Runtime).nodeReadContainerReadPermit, false, "container-read-permit", "container-observe")
 	defineNodeRead((*Runtime).nodeReadNodeStoragePermit, false, "node-storage-permit")
 	defineNodeRead((*Runtime).nodeReadNodeStorageSpaceObserve, false, "node-storage-space-observe")
@@ -160,7 +161,7 @@ func (r *Runtime) nodeReadNodeDiagnosticsPermit(ctx context.Context, method, key
 		}
 		return json.Marshal(result)
 	}
-	read, err := r.controlPolicy.ReadNodeDiagnostics(v.State, q.Session, time.Now().Unix(), q.Node)
+	read, err := r.controlPolicy.ReadNodeDiagnostics(v.State, q.Session, time.Now().Unix(), q.Node, q.Purpose)
 	if err != nil || v.Local || read.Owner != caller {
 		return nil, sfcp.ErrAdmission
 	}

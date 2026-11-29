@@ -8,8 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
-	"log"
 	"net/netip"
 	"strings"
 	"time"
@@ -105,7 +105,7 @@ func (m *Manager) borrowReadProbe(ctx context.Context, key string, generation, r
 	var targetTime, pinTime time.Duration
 	defer func() {
 		if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-			log.Printf("checker read borrow slow: elapsed=%s cumulative_target=%s cumulative_pin=%s phase=%s", elapsed, targetTime, pinTime, phase)
+			logsub.Infof(logsub.Engine, "checker read borrow slow: elapsed=%s cumulative_target=%s cumulative_pin=%s phase=%s", elapsed, targetTime, pinTime, phase)
 		}
 	}()
 	if ctx == nil {

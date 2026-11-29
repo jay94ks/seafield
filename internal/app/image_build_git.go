@@ -83,8 +83,8 @@ func (r *Runtime) saveImageBuildGitOwnerWork(ctx context.Context, call control.I
 		return imagebuild.GitSaveResponse{}, sfcp.ErrAdmission
 	}
 	if call.Request.Result {
-		r.imageBuildMu.Lock()
-		defer r.imageBuildMu.Unlock()
+		r.imageBuild.mu.Lock()
+		defer r.imageBuild.mu.Unlock()
 		fresh, err := current()
 		if err != nil || fresh.Read.Epoch != work.Read.Epoch {
 			return imagebuild.GitSaveResponse{}, sfcp.ErrAdmission
@@ -146,8 +146,8 @@ func (r *Runtime) saveImageBuildGitOwnerWork(ctx context.Context, call control.I
 // Caller holds Runtime life. Both source kinds use the same owner gate and
 // original RootManager pin; fetching is outside this critical section.
 func (r *Runtime) writeImageBuildGit(ctx context.Context, call control.ImageBuildGitCall, current func() (control.ImageBuildGitWork, error), write func(io.Writer) (imagebuild.Tree, error)) (imagebuild.GitSaveResponse, bool, error) {
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	out := imagebuild.GitSaveResponse{Schema: 1, Plan: call.Request.Plan.Digest(), Code: "SOURCE_FETCH"}
 	work, err := current()
 	if err != nil {

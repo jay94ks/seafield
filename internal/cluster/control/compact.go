@@ -61,12 +61,12 @@ type CompactRecord struct {
 	Job               maintenance.CompactJob
 	AcceptedIndex, At uint64
 }
-type Compactions struct {
-	Schema   uint8
-	Cluster  [32]byte
-	Revision uint64
-	Records  []CompactRecord
-}
+
+// Compactions is the CompactKey node job book.
+type Compactions = NodeJobs[CompactRecord]
+
+func (r CompactRecord) jobID() string   { return r.Job.Operation }
+func (r CompactRecord) jobActive() bool { return !r.Job.Terminal() }
 
 func compactTarget(p CompactPlan) [32]byte {
 	p.Target = [32]byte{}
@@ -143,16 +143,9 @@ func (p Policy) PlanCompact(s state.State, session access.Session, at int64, q C
 	return plan, nil
 }
 func (p Policy) Compactions(s state.State) (Compactions, error) {
-	out := Compactions{Schema: 1, Cluster: p.Cluster}
-	raw, revision, err := readCheckpoint(s, CompactKey, p.Cluster, p.TrustRoot)
+	out, err := readNodeJobs[CompactRecord](p, s, CompactKey)
 	if err != nil {
 		return out, err
-	}
-	if raw == nil {
-		return out, nil
-	}
-	if canonical(raw, &out) != nil || out.Schema != 1 || out.Cluster != p.Cluster || out.Revision != revision || len(out.Records) > 128 {
-		return out, ErrCatalog
 	}
 	seen := map[string]bool{}
 	for _, r := range out.Records {
@@ -169,35 +162,8 @@ func (p Policy) Compactions(s state.State) (Compactions, error) {
 	}
 	return out, nil
 }
-func (c Compactions) Record(id string) (CompactRecord, bool) {
-	for _, r := range c.Records {
-		if r.Job.Operation == id {
-			raw, _ := json.Marshal(r)
-			var own CompactRecord
-			_ = json.Unmarshal(raw, &own)
-			return own, true
-		}
-	}
-	return CompactRecord{}, false
-}
-func (c Compactions) Quiescent() bool {
-	for _, r := range c.Records {
-		if !r.Job.Terminal() {
-			return false
-		}
-	}
-	return true
-}
 func (p Policy) compactCheckpoint(s state.State, c Compactions) (map[string][]byte, state.Code) {
-	if c.Revision == ^uint64(0) {
-		return nil, state.ConditionFailed
-	}
-	c.Revision++
-	raw, err := json.Marshal(c)
-	if err != nil || len(raw) > 4<<20 {
-		return nil, state.Invalid
-	}
-	return writeCheckpoint(s, CompactKey, p.Cluster, p.TrustRoot, c.Revision, raw)
+	return c.checkpoint(p, s, CompactKey, state.Invalid)
 }
 func (p Policy) reduceCompactions(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	if cmd.Kind == state.ModuleReport {
@@ -226,7 +192,7 @@ func (p Policy) reduceCompactions(s state.State, cmd state.Command) (map[string]
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if len(c.Records) >= 128 {
+	if c.Full() {
 		return nil, state.ConditionFailed
 	}
 	if _, exists := c.Record(q.Operation); exists {
@@ -284,7 +250,7 @@ var compactBook = Book{
 		_, err := p.compactReport(s, cmd)
 		return err
 	},
-	Events: compactEvents,
+	Events: rootEvents(compactEvents),
 }
 
 func compactEvents(p Policy, before, after state.State, emit eventEmitter) error {

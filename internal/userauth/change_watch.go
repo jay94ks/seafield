@@ -211,7 +211,7 @@ func changeWatchAllowed(c access.Catalog, session access.Session, cluster [32]by
 		// The registry list also shows registries to their tenant's
 		// ManageRegistry holders.
 		return ref.Tenant != "" && (c.AuthorizeSession(session, cluster, issuer, now, ref.Tenant, access.Read, "") == nil || c.AuthorizeSession(session, cluster, issuer, now, ref.Tenant, access.ManageRegistry, "") == nil)
-	case "node", "certificate", "domain", "acme-responder", "vps":
+	case "node", "certificate", "domain", "acme-responder", "vps", "provider-account":
 		return c.AuthorizeSession(session, cluster, issuer, now, "", access.ManageCluster, "") == nil
 	case "host-grant":
 		// A route host decision: system administrators, and the tenant's
@@ -373,7 +373,7 @@ func (s Service) handleChangeWatch(base context.Context, conn *sfcp.Session, str
 		return reply("denied")
 	}
 	s.Policy = policy
-	if !s.nodeRequestAllowed(mustLocalState(ctx, s), c, Request{Method: "change-watch"}, envelope) {
+	if !s.workIngressAllowed(mustLocalState(ctx, s), envelope) {
 		return reply("denied")
 	}
 	from := q.From

@@ -257,7 +257,7 @@ func (a Inventory) SupersededReservations() []tenancy.Reservation {
 			continue
 		}
 		need, err := stepNeed(Step{Kind: "task", Goal: g.Config})
-		if err != nil || need.CPU == 0 || need.Memory == 0 {
+		if err != nil || need == (workload.Resources{}) {
 			continue
 		}
 		out = append(out, tenancy.Reservation{Key: workload.ParkedKey(c.Step.Key, c.Result.Generation), Tenant: g.Tenant, Node: g.Node, Owner: g.Owner, Generation: c.Result.Generation, Revision: max(c.Result.Revision, c.Result.Generation), Need: need})

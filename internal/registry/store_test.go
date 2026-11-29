@@ -163,7 +163,7 @@ func TestRegistryBlobRecoveryRejectsLostReceiptMissingBytesAndOrphans(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := openBlobs(ctx, f.path, f.m, f.limits); err == nil {
+			if _, err := openBlobs(ctx, f.path, f.m, f.limits, nil); err == nil {
 				t.Fatal("known loss adopted or repaired", fault)
 			}
 			after, err := f.db.ScanBounded("registry/", 256, 1<<20)

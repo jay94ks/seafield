@@ -3,6 +3,7 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -10,10 +11,10 @@ import (
 
 func TestRegistryLoginProbeCannotCarryOtherFieldsOrCredentials(t *testing.T) {
 	q := control.ExternalRegistryProbeQuery{ID: "private", Image: "ghcr.io/team/app:stable"}
-	if !(ExternalRegistryProbeQuery{Tenant: "tenant", Query: q}).Valid() {
+	if !(api.ExternalRegistryProbeQuery{Tenant: "tenant", Query: q}).Valid() {
 		t.Fatal("source login query rejected")
 	}
-	if (ExternalRegistryProbeQuery{Query: q}).Valid() {
+	if (api.ExternalRegistryProbeQuery{Query: q}).Valid() {
 		t.Fatal("login query without a tenant accepted")
 	}
 	for _, raw := range []string{
@@ -21,7 +22,7 @@ func TestRegistryLoginProbeCannotCarryOtherFieldsOrCredentials(t *testing.T) {
 		`{"Tenant":"tenant","Query":{"ID":"private"},"Secret":"bm90IGFsbG93ZWQ="}`,
 		`{"Tenant":"tenant","Query":{"ID":"private","Node":"node-a"}}`,
 	} {
-		if strict([]byte(raw), &ExternalRegistryProbeQuery{}) == nil {
+		if strict([]byte(raw), &api.ExternalRegistryProbeQuery{}) == nil {
 			t.Fatal("foreign field accepted", raw)
 		}
 	}

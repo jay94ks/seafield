@@ -31,6 +31,13 @@ type AppPlanRequest struct {
 	// Force lets a new route share a host+prefix that another app of the
 	// tenant serves (`sfcli app deploy --force`); both apps then serve it.
 	Force bool `json:",omitempty"`
+	// Ingress plans the accepted standalone document of Standalone.Name with
+	// only its x-sfc.ingress routes changed, at inventory revision Expected;
+	// Document, Project, Deployment and Node stay empty (the stored ones are
+	// used). A plan that would change anything but the ingress is refused
+	// (INGRESS_DELTA_RECREATES), so the container is never recreated.
+	Ingress  *deployment.IngressRouteDelta `json:",omitempty"`
+	Expected uint64                        `json:",omitempty"`
 }
 type AppPlanPart struct {
 	Digest [32]byte
@@ -53,6 +60,10 @@ type AppDiff struct {
 	// under /.well-known/acme-challenge; certificate automation keeps that
 	// path for registered-domain hosts, so they are ignored there (warning).
 	IgnoredAutomationRoutes []string `json:",omitempty"`
+	// WaitingHosts: route hosts under cluster-level domains that are not yet
+	// approved for this tenant; they deploy but take no traffic until a
+	// system administrator approves them (sfcli domain requests).
+	WaitingHosts []string `json:",omitempty"`
 }
 
 func DecodeAppDiff(raw []byte) (AppDiff, error) {
@@ -91,12 +102,24 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 		return nil, err
 	}
 	p = current
-	if r.SourceEnvelope || r.Move != nil || len(r.Document) == 0 || len(r.Document) > deployment.ArtifactMaxBytes || r.Part < 0 {
+	if r.Ingress != nil {
+		if r.Standalone == nil || len(r.Document) != 0 || r.Project != "" || r.Deployment != "" || r.Node != "" || r.Expected == 0 || r.PrepareSources || r.SourceProvider != nil {
+			return nil, ErrCatalog
+		}
+	} else if r.Expected != 0 {
+		return nil, ErrCatalog
+	}
+	if r.SourceEnvelope || r.Move != nil || r.Ingress == nil && len(r.Document) == 0 || len(r.Document) > deployment.ArtifactMaxBytes || r.Part < 0 {
 		return nil, ErrCatalog
 	}
 	c, err := p.Catalog(s)
 	if err != nil || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.Deploy, "") != nil {
 		return nil, access.ErrDenied
+	}
+	if r.Ingress != nil {
+		if r, err = p.standaloneIngressPlanRequest(s, tenant, r); err != nil {
+			return nil, err
+		}
 	}
 	parse := deployment.ParseApp
 	if r.Standalone != nil {
@@ -202,8 +225,12 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 				node = step.Node
 			}
 		}
-		if _, e := r.Standalone.metadata(tenant, session.User, node, at); e != nil {
+		m, e := r.Standalone.metadata(tenant, session.User, node, at)
+		if e != nil {
 			return nil, e
+		}
+		if _, cd := plan.DeliveryPolicy(); cd && m.Lifetime != "fixed" {
+			return nil, &deployment.InputError{Code: "STANDALONE_CD_REQUIRES_FIXED", Path: "x-sfc.cd"}
 		}
 		apps, e := p.readOnlyApps(s)
 		if e != nil {
@@ -229,6 +256,11 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 			return nil, err
 		}
 		if err := admitAppVolumeConsumers(plan, session.Key, ctx.Volumes, apps); err != nil {
+			return nil, err
+		}
+	}
+	if r.Ingress != nil {
+		if err := p.standaloneIngressOnly(s, tenant, r.Expected, plan); err != nil {
 			return nil, err
 		}
 	}
@@ -260,7 +292,11 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 		if err != nil {
 			return nil, err
 		}
-		raw, err = json.Marshal(AppDiff{Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes()})
+		waiting, err := p.waitingIngressHosts(s, tenant, planIngressDeclarations(plan))
+		if err != nil {
+			return nil, err
+		}
+		raw, err = json.Marshal(AppDiff{Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes(), WaitingHosts: waiting})
 		if err != nil {
 			return nil, err
 		}

@@ -155,16 +155,16 @@ func runStandalone(ctx context.Context, args []string, c userauth.Client, peer s
 		if e != nil {
 			return userFailure(diagnostic, e)
 		}
-		if o.method == "get" && len(reply.Standalones) == 1 {
+		if o.method == "get" && len(reply.Items) == 1 {
 			body, _, x := c.ReadAppSource(ctx, peer, stored.Session, tenant, control.AppSourceSelection{Standalone: o.name.value})
 			if x != nil {
 				return userFailure(diagnostic, x)
 			}
-			if reply.Standalones[0].Definition != nil {
-				reply.Standalones[0].Definition.Body = body
+			if reply.Items[0].Definition != nil {
+				reply.Items[0].Definition.Body = body
 			}
 		}
-		return userOutput(out, diagnostic, map[string]any{"standalones": reply.Standalones, "next": reply.StandaloneNext, "revision": reply.AppsRootRevision})
+		return userOutput(out, diagnostic, map[string]any{"standalones": reply.Items, "next": reply.Next, "revision": reply.RootRevision})
 	}
 	if containerReadMethod(o.method) || o.method == "exec" || o.method == "exec-status" || o.method == "attach" {
 		co := composeOptions{method: o.method, container: o.container, standalone: &control.StandaloneDefinition{Name: o.name.value}, operation: o.operation}
@@ -195,15 +195,15 @@ func runStandalone(ctx context.Context, args []string, c userauth.Client, peer s
 		if e != nil {
 			return userFailure(diagnostic, e)
 		}
-		if len(reply.Standalones) != 1 {
+		if len(reply.Items) != 1 {
 			return failure(diagnostic, errors.New("standalone not found"), 3)
 		}
-		target := reply.Standalones[0].Target
+		target := reply.Items[0].Target
 		if target == ([32]byte{}) {
 			return failure(diagnostic, errors.New("standalone management target unavailable"), 3)
 		}
 		q := control.StandaloneChange{Target: &target, Tenant: tenant, Name: o.name.value, NewName: o.newName.value, Restart: o.restart.value, Operation: o.operation.value}
-		return standaloneMutation(ctx, c, peer, stored, home, "standalone/"+o.method+"/"+tenant+"/"+o.operation.value, "standalone-"+o.method, reply.Standalones[0].Metadata.Revision, max(reply.ModuleEpoch, 1), q, out, diagnostic)
+		return standaloneMutation(ctx, c, peer, stored, home, "standalone/"+o.method+"/"+tenant+"/"+o.operation.value, "standalone-"+o.method, reply.Items[0].Metadata.Revision, max(reply.ModuleEpoch, 1), q, out, diagnostic)
 	}
 	return runStandaloneControl(ctx, o, tenant, c, peer, stored, home, out, diagnostic)
 }
@@ -236,11 +236,11 @@ func runStandaloneControl(ctx context.Context, o standaloneOptions, tenant strin
 	if o.method == "control-status" {
 		q.Operation = o.operation.value
 		q.Selection.Instance = ""
-		r, e := c.QueryTaskRestart(ctx, peer, stored.Session, tenant, false, q)
+		st, e := c.TaskRestartStatus(ctx, peer, stored.Session, tenant, q)
 		if e != nil {
 			return userFailure(diagnostic, e)
 		}
-		return userOutput(out, diagnostic, r.TaskRestartStatus)
+		return userOutput(out, diagnostic, st)
 	}
 	q.Action = "standalone-" + o.method
 	id := "standalone/control/" + tenant + "/" + o.operation.value
@@ -255,18 +255,18 @@ func runStandaloneControl(ctx context.Context, o standaloneOptions, tenant strin
 			return failure(diagnostic, e, 2)
 		}
 	}
-	r, e := c.QueryTaskRestart(ctx, peer, stored.Session, tenant, true, q)
+	r, e := c.PlanTaskRestart(ctx, peer, stored.Session, tenant, q)
 	if e != nil {
 		return userFailure(diagnostic, e)
 	}
 	if o.preview {
-		return userOutput(out, diagnostic, r.TaskRestartPlan)
+		return userOutput(out, diagnostic, r.Plan)
 	}
-	p := r.TaskRestartPlan
+	p := r.Plan
 	change := control.TaskRestartChange{Tenant: tenant, Standalone: o.name.value, Operation: o.operation.value, Target: p.Target, ManagementTarget: p.ManagementTarget}
 	change.Selection.Service = p.Container.Service
 	change.Selection.Instance = p.Container.Instance
-	return standaloneMutation(ctx, c, peer, stored, home, id, q.Action, p.StandaloneRevision, max(r.ModuleEpoch, 1), change, out, diagnostic)
+	return standaloneMutation(ctx, c, peer, stored, home, id, q.Action, p.StandaloneRevision, r.ModuleEpoch, change, out, diagnostic)
 }
 func runStandaloneUp(ctx context.Context, o standaloneOptions, tenant string, c userauth.Client, peer sfcp.Peer, stored userauth.Stored, home string, out, diagnostic io.Writer) int {
 	id := o.operation.value
@@ -280,7 +280,7 @@ func runStandaloneUp(ctx context.Context, o standaloneOptions, tenant string, c 
 			if x != nil {
 				return userFailure(diagnostic, x)
 			}
-			return userOutput(out, diagnostic, r.AppOperation)
+			return userOutput(out, diagnostic, r.Operation)
 		}
 	} else if !errors.Is(e, userauth.ErrOperationMissing) && o.method != "plan" {
 		return failure(diagnostic, e, 2)
@@ -324,13 +324,13 @@ func runStandaloneUp(ctx context.Context, o standaloneOptions, tenant string, c 
 		}
 		expected := uint64(0)
 		target := control.AppCreateTarget(c.Cluster, tenant, plan.Scope().App, plan.Scope().Deployment)
-		if len(existing.Standalones) == 1 {
-			expected = existing.Standalones[0].Workload.Revision
-			target = existing.Standalones[0].Target
+		if len(existing.Items) == 1 {
+			expected = existing.Items[0].Workload.Revision
+			target = existing.Items[0].Target
 			if target == ([32]byte{}) || expected == 0 {
 				return failure(diagnostic, errors.New("current standalone management target unavailable"), 2)
 			}
-		} else if len(existing.Standalones) != 0 {
+		} else if len(existing.Items) != 0 {
 			return failure(diagnostic, userauth.ErrPrivateState, 2)
 		}
 		window, x := c.Whoami(ctx, peer, stored.Session)
@@ -388,5 +388,5 @@ func runStandaloneUp(ctx context.Context, o standaloneOptions, tenant string, c 
 	if x != nil {
 		return userFailure(diagnostic, x)
 	}
-	return userOutput(out, diagnostic, r.AppOperation)
+	return userOutput(out, diagnostic, r.Operation)
 }

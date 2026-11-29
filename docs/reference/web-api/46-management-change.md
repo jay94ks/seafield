@@ -34,21 +34,21 @@ sfcd가 받는 동작 전체를 이름순으로 돌려준다.
 
 요청 `{"payload":{...}}` → `{"expected":7,"found":true,"current":{...}}`
 
-지금까지 넣은 칸으로 대상을 찾아, 그 변경이 비교될 리비전(`expected`)과 대상의 지금 값(`current`, 그 대상을 읽는 조회 끝점의 모양)을 돌려준다. 웹이 기존 조회(사용자, 멤버십, 작업 공간, 서버 CLI·셸 정책, 실행 예약, 망, 서버 저장소)로 읽는다. 대상이 아직 없으면 `found:false`, `expected:0`이다.
+지금까지 넣은 칸으로 대상을 찾아, 그 변경이 비교될 리비전(`expected`)과 대상의 지금 값(`current`, 그 대상을 읽는 조회 끝점의 모양)을 돌려준다. 웹이 기존 조회(사용자, 멤버십, 테넌트, 노드 CLI·셸 정책, 실행 예약, 망, 노드 저장소)로 읽는다. 대상이 아직 없으면 `found:false`, `expected:0`이다.
 
 | 동작 | 찾는 칸 | `expected` |
 |---|---|---|
 | `put-user` | `ID` | 사용자 리비전 |
 | `set-account-scope`, `add-credential`, `disable-credential`, `revoke-session` | `User` | 사용자 리비전 |
 | `set-membership` | `Tenant`, `User` | 멤버십 리비전(관리자에게 저절로 주어진 멤버십은 없는 것으로 본다) |
-| `set-nodes`, `set-trust` | `Tenant` | 작업 공간 리비전 |
+| `set-nodes`, `set-trust` | `Tenant` | 테넌트 리비전 |
 | `set-node-cli-policy`, `set-node-shell-*` | (없음) | 정책 리비전 |
 | `set-node-quota` | `Tenant`, `Node` | 그 한도의 리비전 |
-| `create-tun-network`, `join-tun-network`, `set-network-toggle` | `Tenant`, `Name` | 그 작업 공간의 망 전체 리비전 |
+| `create-tun-network`, `join-tun-network`, `set-network-toggle` | `Tenant`, `Name` | 그 테넌트의 망 전체 리비전 |
 | `drain-network` | `Tenant`, `ID` | 그 망 구성원의 리비전 |
 | `configure-network-dns` | `Tenant`, `Network` | 그 망 DNS 설정의 리비전(아직 없으면 0) |
 | `set-node-storage-policy`, `drain-node-storage`, `remove-node-storage` | `Node`, `ID` | 저장소 리비전 |
-| `set-node-archive-default` | `Node`, `ID`, `Default`(true면 이 서버의 기본 보관 위치로, false면 뺌) | 저장소 리비전 |
+| `set-node-archive-default` | `Node`, `ID`, `Default`(true면 이 노드의 기본 보관 위치로, false면 뺌) | 저장소 리비전 |
 
 - `add-credential`은 시스템 관리자가 증명 없이 키를 더하는 경우다(본인 키 추가는 계정 화면이 증명을 서명한다).
 - 목록의 `base`가 `current`가 아닌 동작은 `422 unsupported`, 없는 동작은 `404 not-found`다.

@@ -309,7 +309,7 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		if _, found := v.State.LookupResult(cmd); !found {
 			report, decodeErr := schema.Decode[control.AppDeliveryProgress](input)
 			now := time.Now().Unix()
-			if decodeErr != nil || report.At > uint64(now) || uint64(now)-report.At > 30 {
+			if decodeErr != nil || !access.Fresh(report.At, uint64(now), 30) {
 				return cmd, sfcp.ErrAdmission
 			}
 		}
@@ -377,22 +377,22 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		}
 		return cmd, nil
 	}
-	if method == "checker-build-report" {
-		cmd, err := r.controlPolicy.ResolveCheckerBuildReport(v.State, key, input)
+	if method == "volume-file-report" {
+		return r.controlPolicy.ResolveVolumeFileReport(v.State, key, input)
+	}
+	if method == "volume-images-report" {
+		cmd, err := r.controlPolicy.ResolveVolumeImagesReport(v.State, key, input)
 		if err != nil {
 			return cmd, err
 		}
 		if _, found := v.State.LookupResult(cmd); !found {
-			report, err := schema.Decode[control.CheckerBuildReport](input)
+			report, err := schema.Decode[control.VolumeImagesReport](input)
 			now := time.Now().Unix()
-			if err != nil || !access.Recent(report.At, now, 30) {
+			if err != nil || !access.Recent(report.At, now, 300) {
 				return cmd, sfcp.ErrAdmission
 			}
 		}
 		return cmd, nil
-	}
-	if method == "volume-file-report" {
-		return r.controlPolicy.ResolveVolumeFileReport(v.State, key, input)
 	}
 	if method == "volume-create-report" {
 		cmd, err := r.controlPolicy.ResolveVolumeCreateReport(v.State, key, input)
@@ -616,7 +616,7 @@ func (r *Runtime) sendAppProgress(ctx context.Context, report control.AppProgres
 func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgress) (uint64, error) {
 	digest := sha256.Sum256(control.AppProgressBytes(report))
 	report.RequestID = fmt.Sprintf("app/%x", digest)
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.AppProgressBytes(report))
+	report.Signature = r.sign(control.AppProgressBytes(report))
 	if report.Action == "observe" && report.Observation != nil {
 		// An unchanged fact is renewed over SFCP, never written to Raft.
 		if renewed, err := r.renewAppObservation(ctx, report); renewed || err != nil {
@@ -678,6 +678,18 @@ func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgr
 // waiting for inputs must not prevent collecting the committed inputs result.
 // This path only queries the original command and reports its existing result.
 func (r *Runtime) collectAppResults(ctx context.Context, v cluster.View, apps control.Apps) (bool, error) {
+	changed, held, err := r.collectAppResultsHolding(ctx, v, apps)
+	return changed, errors.Join(err, held)
+}
+
+// collectAppResultsHolding returns a collect report that is held after a
+// rejection (reconcile.ErrPending) separately, and goes on to the next app:
+// one app's held report must not stop every other app's collection,
+// retirement and advancement on this node (lab 2026-11-29: a held
+// vt-sfev collect kept the leader from finishing a standalone's removal).
+func (r *Runtime) collectAppResultsHolding(ctx context.Context, v cluster.View, apps control.Apps) (bool, error, error) {
+	var held error
+apps:
 	for _, app := range apps.Records() {
 		e, ok := apps.Execution(app.Tenant, app.App)
 		if !ok || e.Status() == "Succeeded" || e.Status() == "Closed" {
@@ -697,22 +709,27 @@ func (r *Runtime) collectAppResults(ctx context.Context, v cluster.View, apps co
 			}
 			raw, err := state.EncodeCommand(*stage.Command)
 			if err != nil {
-				return false, err
+				return false, held, err
 			}
 			reply, err := r.appCall(ctx, "app-result", raw)
 			if err != nil {
-				return false, err
+				return false, held, err
 			}
 			result, err := schema.Decode[control.AppResult](reply.Data)
 			if err != nil {
-				return false, err
+				return false, held, err
 			}
 			if result.Found && result.Result != nil {
-				return true, r.appProgress(ctx, v, app, "collect", step.Key, nil)
+				err := r.appProgress(ctx, v, app, "collect", step.Key, nil)
+				if errors.Is(err, reconcile.ErrPending) {
+					held = errors.Join(held, err)
+					continue apps
+				}
+				return true, held, err
 			}
 		}
 	}
-	return false, nil
+	return false, held, nil
 }
 
 // advanceApps never resubmits a Dispatched/Unknown mutation. Only this call's
@@ -852,7 +869,7 @@ func (r *Runtime) reconcileManaged(v cluster.View) error {
 		apps, err := r.controlPolicy.ReadApps(current.State)
 		return current, apps, err
 	}
-	return reconcileManagedPass(r.ctx,
+	err := reconcileManagedPass(r.ctx,
 		func() (bool, error) { return r.reconcileManagedOwners(v) },
 		func() error {
 			current, apps, err := currentApps()
@@ -890,9 +907,14 @@ func (r *Runtime) reconcileManaged(v cluster.View) error {
 			}
 			return workloadErr
 		})
+	if r.ownerWaits != nil {
+		err = errors.Join(err, fmt.Errorf("app owner reconciliation: %w", r.ownerWaits))
+	}
+	return err
 }
 
 func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err error) {
+	r.ownerWaits = nil
 	if err := r.recoverCheckerObservations(r.ctx); err != nil {
 		return false, err
 	}
@@ -951,9 +973,13 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 		return err
 	}
 	var observedFloor uint64
-	if changed, err := r.collectAppResults(r.ctx, v, apps); changed || err != nil {
-		return false, err
+	changed, held, err := r.collectAppResultsHolding(r.ctx, v, apps)
+	if changed || err != nil {
+		return false, errors.Join(err, held)
 	}
+	// A held collect is reported once the whole managed pass ran
+	// (reconcileManaged), never as this owner pass's failure.
+	r.ownerWaits = held
 	if changed, err := r.advanceDeliveryController(r.ctx, v, apps); changed || err != nil {
 		return false, err
 	}
@@ -1101,7 +1127,13 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	}
 	if r.tunnel != nil {
 		if err = r.tunnel.ReconcileManaged(v); err != nil {
-			return false, fmt.Errorf("managed TUN sources: %w", err)
+			// A stopped server must not stop every other app: when every
+			// failure only waits for an unreachable peer, the pass goes on and
+			// reports the wait last (reconcileManaged).
+			if _, only := waitedPeers(err); !only {
+				return false, fmt.Errorf("managed TUN sources: %w", err)
+			}
+			r.ownerWaits = errors.Join(r.ownerWaits, fmt.Errorf("managed TUN sources: %w", err))
 		}
 		for _, app := range apps.Records() {
 			if inventory, ok := apps.Inventory(app.Tenant, app.App); ok {
@@ -1122,7 +1154,13 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 					continue
 				}
 				if err = r.tunnel.Ready(step.Key); err != nil {
-					return false, err
+					if !errors.Is(err, errTunnelPending) {
+						return false, err
+					}
+					// Not open yet (for example a path to a stopped server):
+					// observe it in a later pass, keep going for the others.
+					r.ownerWaits = errors.Join(r.ownerWaits, err)
+					continue
 				}
 				native, err := r.tunnel.manager.Inspect(r.ctx, step.Key)
 				if err != nil {
@@ -1202,11 +1240,11 @@ func (r *Runtime) advanceCurrentApps(ctx context.Context) error {
 
 func (r *Runtime) managedObservation(observation ModuleObservation) (json.RawMessage, error) {
 	r.mu.RLock()
-	if err := errors.Join(r.moduleError, r.compilerError, r.imageBuildError); err != nil {
+	if err := errors.Join(r.moduleError, r.imageBuild.err); err != nil {
 		observation.ModuleError = err.Error()
 	}
-	if r.volumeBackupError != nil {
-		observation.VolumeError = r.volumeBackupError.Error()
+	if r.volume.backupError != nil {
+		observation.VolumeError = r.volume.backupError.Error()
 	}
 	r.mu.RUnlock()
 	return json.Marshal(observation)

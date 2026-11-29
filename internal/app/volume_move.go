@@ -203,7 +203,7 @@ func (r *Runtime) reconcileVolumeMoveSources(ctx context.Context, v cluster.View
 					e = r.publishVolumeMoveSource(ctx, permit, "reader", nil)
 				} else {
 					var complete *moveArtifactCompletion
-					complete, e = r.backupArtifacts.StepMove(ctx, job, *permit.Reader, false)
+					complete, e = r.volume.backups.StepMove(ctx, job, *permit.Reader, false)
 					if e == nil {
 						permit, e = r.volumeMovePermit(ctx, job, "read")
 						if e == nil {
@@ -223,7 +223,7 @@ func (r *Runtime) reconcileVolumeMoveSources(ctx context.Context, v cluster.View
 		case volumes.Cancelling, volumes.Verified:
 			permit, e := r.volumeMovePermit(ctx, job, "cleanup")
 			if e == nil && permit.Reader != nil {
-				_, e = r.backupArtifacts.StepMove(ctx, job, *permit.Reader, true)
+				_, e = r.volume.backups.StepMove(ctx, job, *permit.Reader, true)
 				if e == nil {
 					permit, e = r.volumeMovePermit(ctx, job, "cleanup")
 					if e == nil && permit.Reader != nil {

@@ -18,7 +18,7 @@ func TestPathSampleToleratesSmallClockSkew(t *testing.T) {
 	if got := sampleProblem(sample(50*time.Millisecond), cluster, from, to, scope, 1400, [32]byte{}); got == "future" {
 		t.Fatal("a sample 50ms ahead was refused as future")
 	}
-	if got := sampleProblem(sample(5*time.Second), cluster, from, to, scope, 1400, [32]byte{}); got != "future" {
-		t.Fatalf("a sample 5s ahead gave %q, want future", got)
+	if got := sampleProblem(sample(3*time.Minute), cluster, from, to, scope, 1400, [32]byte{}); got != "future" {
+		t.Fatalf("a sample 3m ahead gave %q, want future", got)
 	}
 }

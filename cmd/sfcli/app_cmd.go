@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"maps"
 	"slices"
@@ -157,14 +158,15 @@ func appShowCommand(g *globals) *cli.Command {
 			if len(inv.Apps) != 1 {
 				return fmt.Errorf("no app named %s", args[0])
 			}
-			v := inv.Apps[0]
+			v := appShowView{AppView: inv.Apps[0]}
+			v.RouteHosts = g.appRouteHosts(c, s, v.Tenant, v.App)
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
 				t := cli.Rows{Header: []string{"field", "value"}}
 				t.Add("app", v.App)
 				t.Add("tenant", v.Tenant)
 				t.Add("deployment", v.Deployment)
 				t.Add("revision", v.Revision)
-				t.Add("status", appStatus(v))
+				t.Add("status", appStatus(v.AppView))
 				t.Add("health", strings.ToLower(v.Health))
 				t.Add("operation", v.Operation.ID)
 				if v.Operation.CompletedAt > 0 {
@@ -180,10 +182,61 @@ func appShowCommand(g *globals) *cli.Command {
 					}
 					t.Add("cd", cd)
 				}
+				for _, h := range v.RouteHosts {
+					t.Add("route host "+h.Host, routeHostText(h.State))
+				}
 				return t
 			})
 		}),
 	}
+}
+
+// appShowView is `app show`: the app and the state of its route hosts
+// that sit under cluster-level domains (devel/design/tenant-domains.md).
+// Hosts under the tenant's own domains are open and not listed.
+type appShowView struct {
+	control.AppView
+	RouteHosts []appRouteHost `json:"route_hosts,omitempty"`
+}
+
+type appRouteHost struct {
+	Host  string `json:"host"`
+	State string `json:"state"` // open (approved), pending or denied
+}
+
+// appRouteHosts reads the tenant's host requests and keeps the ones this
+// app's routes use. A failed read leaves the list out with a note.
+func (g *globals) appRouteHosts(c *cli.Context, s *session, tenant, app string) []appRouteHost {
+	ctx, cancel := g.Deadline(c)
+	defer cancel()
+	reply, err := s.Client.QueryHostRequests(ctx, s.Target, s.Stored.Session, tenant)
+	if err != nil {
+		fmt.Fprintln(c.Err, "note: could not read route host approvals:", err)
+		return nil
+	}
+	return routeHostsOf(reply.Requests, tenant, app)
+}
+
+func routeHostsOf(requests []control.HostRequest, tenant, app string) []appRouteHost {
+	var out []appRouteHost
+	for _, r := range requests {
+		if r.Tenant == tenant && slices.Contains(r.Apps, app) {
+			out = append(out, appRouteHost{Host: r.Host, State: r.State})
+		}
+	}
+	return out
+}
+
+func routeHostText(state string) string {
+	switch state {
+	case control.HostPending:
+		return "waiting for approval (closed until a system administrator approves)"
+	case control.HostDenied:
+		return "denied (closed)"
+	case control.HostOpen:
+		return "approved (open)"
+	}
+	return state
 }
 
 // appCheckCommand reads app.yaml without the server.
@@ -270,6 +323,7 @@ setting: diff compares it with the routes the cluster has now.`,
 				return err
 			}
 			warnAutomationRoutes(c, d.IgnoredAutomationRoutes)
+			noteWaitingHosts(c, d.WaitingHosts)
 			if save != "" {
 				if err := g.composeJSON(ctx, c, s, nil, append([]string{"plan", "--out", save}, fileArgs...)...); err != nil {
 					return err
@@ -277,9 +331,9 @@ setting: diff compares it with the routes the cluster has now.`,
 				fmt.Fprintf(c.Err, "Saved the plan to %s. Deploy it with 'sfcli app deploy --plan %s'.\n", save, save)
 			}
 			return cli.Print(c.Out, g.output.Format(), d, func() cli.Rows {
-				t := cli.Rows{Header: []string{"object", "change", "reason"}}
+				t := cli.Rows{Header: []string{"object", "change", "reason", "interruption"}}
 				for _, ch := range d.Changes {
-					t.Add(ch.Key, strings.ToLower(ch.Action), ch.Reason)
+					t.Add(ch.Key, strings.ToLower(ch.Action), ch.Reason, interruptionText(ch.Interruption))
 				}
 				return t
 			})
@@ -287,7 +341,27 @@ setting: diff compares it with the routes the cluster has now.`,
 	}
 }
 
-const forceRouteUsage = "share a route's host and path with another app of the workspace (both serve it); without a terminal, also turn CD off"
+// interruptionText says why replacing a Task stops its service for a
+// while (deployment.Change.Interruption). Empty: other replicas serve.
+func interruptionText(code string) string {
+	switch code {
+	case "":
+		return ""
+	case deployment.InterruptVolumeWriter:
+		return "stops: writable Volume (" + code + ")"
+	case deployment.InterruptHostPort:
+		return "stops: node port (" + code + ")"
+	case deployment.InterruptStaticAddress:
+		return "stops: fixed address (" + code + ")"
+	case deployment.InterruptVolumeMove:
+		return "stops: Volume moves to another node (" + code + ")"
+	case deployment.InterruptSingleInstance:
+		return "stops: no replica on another node (" + code + ")"
+	}
+	return "stops (" + code + ")"
+}
+
+const forceRouteUsage = "share a route's host and path with another app of the tenant (both serve it); without a terminal, also turn CD off"
 
 // cdNotice says, before the changes, what deploying the file does to an app
 // that follows Git (app diff and app deploy).
@@ -386,8 +460,8 @@ waits until every service is healthy. --plan PLAN deploys a plan saved by
 'app diff --save'. Groups that must approve are asked for their password on
 the terminal, or read from --group-password-fd in scripts. If the command
 stops part way, 'sfcli op resume ID' continues the same deployment.
-A route whose host and path another app of the workspace already serves on
-that server and gateway stops the plan (INGRESS_ROUTE_TAKEN); --force deploys
+A route whose host and path another app of the tenant already serves on
+that node and gateway stops the plan (INGRESS_ROUTE_TAKEN); --force deploys
 it and both apps then serve it. A saved plan takes --force on 'app diff'.
 A file named cluster-app/web sets the web UI's ingress routes (system
 administrators) and does not wait.`,
@@ -483,7 +557,7 @@ func appDownCommand(g *globals) *cli.Command {
 		Args:  "APP",
 		Short: "Take an app down: stop and remove its containers",
 		Long: `Volumes and secrets stay as their own settings say. The app's history is
-kept until the server rotates it. Waits until every container is removed.
+kept until the node rotates it. Waits until every container is removed.
 'app down cluster-app/web' removes the web UI's ingress routes.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
@@ -579,8 +653,16 @@ func appOpState(ctx context.Context, g *globals, s *session, op cli.Op) (cli.Sta
 	if err != nil {
 		return "", "", err
 	}
-	view := reply.AppOperation
+	view := &reply.Operation
 	if view == nil || !view.Found || view.Operation == nil {
+		if phase, result := composeRejectedPhase(s, intent); result != nil {
+			st, detail := changeState(*result, false)
+			detail = intent.Scope.App + " " + phase + " " + detail
+			if hint := deployBlockedHint(ctx, s, tenant, intent, phase, *result); hint != "" {
+				detail += "; " + hint
+			}
+			return st, detail, nil
+		}
 		return cli.Sending, "the server has not started it; 'sfcli op resume' continues it", nil
 	}
 	status := strings.ToLower(view.Operation.Status)
@@ -616,7 +698,7 @@ func plannedHint(ctx context.Context, s *session, tenant string) string {
 	var consumers, packets []string
 	after := ""
 	for {
-		reply, err := s.Client.Resources(ctx, s.Target, s.Stored.Session, userauth.ResourcesQuery{Tenant: tenant, After: after})
+		reply, err := s.Client.Resources(ctx, s.Target, s.Stored.Session, api.ResourcesQuery{Tenant: tenant, After: after})
 		if err != nil {
 			return ""
 		}
@@ -737,12 +819,12 @@ func appHistoryCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			rows := reply.AppRevisions
+			rows := reply.Versions
 			if rows == nil {
 				rows = []control.AppRevisionView{}
 			}
-			if reply.AppRevisionsNext != "" {
-				fmt.Fprintf(c.Err, "More versions: --after %s\n", reply.AppRevisionsNext)
+			if reply.Next != "" {
+				fmt.Fprintf(c.Err, "More versions: --after %s\n", reply.Next)
 			}
 			return cli.Print(c.Out, g.output.Format(), rows, func() cli.Rows {
 				t := cli.Rows{Header: []string{"revision", "status", "operation", "by", "source", "completed"}}
@@ -1149,6 +1231,15 @@ func warnAutomationRoutes(c *cli.Context, routes []string) {
 	}
 }
 
+// noteWaitingHosts: route hosts under a cluster-level domain that wait for
+// a system admin's approval (AppDiff.WaitingHosts). The deploy goes ahead;
+// those hosts get no traffic until approved.
+func noteWaitingHosts(c *cli.Context, hosts []string) {
+	for _, h := range hosts {
+		fmt.Fprintf(c.Err, "note: route host %s is under a cluster domain and gets no traffic until a system admin approves it (sfcli domain requests)\n", h)
+	}
+}
+
 // automationRoutes reads AutomationPathRoutes from FILE or a saved plan; a
 // file that does not parse is left for the server to report.
 func automationRoutes(file, plan string) []string {
@@ -1172,4 +1263,43 @@ func automationRoutes(file, plan string) []string {
 		return nil
 	}
 	return deployment.AutomationPathRoutes(*app.Sfc.Ingress)
+}
+
+// composeRejectedPhase is the first step of a deploy (upload, parts,
+// accept) whose saved server result is a final refusal. Such a deploy never
+// started, and resuming it only returns the same result again.
+func composeRejectedPhase(s *session, intent userauth.ComposeIntent) (string, *state.Result) {
+	names := []string{"upload"}
+	for i := range (intent.Length + deployment.ArtifactPartBytes - 1) / deployment.ArtifactPartBytes {
+		names = append(names, fmt.Sprintf("part-%03d", i))
+	}
+	for _, name := range append(names, "accept") {
+		record, err := userauth.LoadOperation(s.Home, s.Client, s.Stored.Session, "compose/"+intent.ID+"/"+name)
+		if err != nil || record.Result == nil {
+			continue
+		}
+		if r := *record.Result; r.Code != state.Applied && !retryable(r) {
+			return name, &r
+		}
+	}
+	return "", nil
+}
+
+// deployBlockedHint says why a deploy's accept was refused when the app
+// still has an earlier deployment that did not finish. A failed one whose
+// steps have all settled is replaced by a new deploy; one with steps still
+// in flight is waited for, or the person takes the app down.
+func deployBlockedHint(ctx context.Context, s *session, tenant string, intent userauth.ComposeIntent, phase string, r state.Result) string {
+	if phase != "accept" || r.Code != state.ConditionFailed {
+		return ""
+	}
+	current, found, err := composeInventory(ctx, s.Client, s.Target, s.Stored, tenant, intent.Scope.App)
+	if err != nil || !found || current.Operation.ID == "" || current.Operation.ID == intent.ID {
+		return ""
+	}
+	status := current.Operation.Status
+	if status == "Succeeded" || status == "Closed" {
+		return ""
+	}
+	return fmt.Sprintf("its earlier deployment %s is %s and still has steps in flight; wait for it to settle ('sfcli app status %s'), or run 'sfcli app down %s', then deploy again with a new ID", current.Operation.ID, strings.ToLower(status), intent.Scope.App, intent.Scope.App)
 }

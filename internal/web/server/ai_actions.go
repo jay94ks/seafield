@@ -19,16 +19,17 @@ type webAction struct {
 // webActions is keyed by the sfcd action, or, for an incident action made
 // of several calls, by that action's own ID.
 var webActions = map[string]webAction{
-	sfc.ActionCordonNode:        {Impact: impactLow, Reversible: true, Revert: "node_uncordon으로 다시 배치를 허용해요."},
-	sfc.ActionUncordonNode:      {Impact: impactLow, Reversible: true, Revert: "node_cordon으로 다시 막을 수 있어요."},
-	sfc.ActionPruneNodeImages:   {Impact: impactMedium, Revert: "지운 이미지는 되돌릴 수 없어요. 필요할 때 저장소에서 다시 받아요.", Confirm: "node"},
-	sfc.ActionDrainNode:         {Impact: impactHigh, Reversible: true, Revert: "옮긴 작업은 자동으로 돌아오지 않아요. 필요하면 다시 배치해요."},
-	sfc.ActionRestartTask:       {Impact: impactLow, Reversible: true, Revert: "다시 시작은 되돌릴 수 없지만 상태는 그대로예요."},
-	sfc.ActionSyncApp:           {Impact: impactMedium, Reversible: true, Revert: "이전 버전으로 되돌리기(recover)로 돌아가요."},
-	sfc.ActionPauseAppCD:        {Impact: impactLow, Reversible: true, Revert: "app_cd_resume으로 다시 켜요."},
-	sfc.ActionResumeAppCD:       {Impact: impactMedium, Reversible: true, Revert: "app_cd_pause로 다시 멈춰요."},
-	sfc.ActionBeginVolumeBackup: {Impact: impactLow, Reversible: true, Revert: "만든 백업은 지울 수 있어요."},
-	sfc.ActionReconnectTunnel:   {Impact: impactLow, Reversible: true},
+	"set-tenant-registry-sources": {Impact: impactMedium, Reversible: true, Revert: "registry_sources_set으로 다시 켜거나 꺼요. 꺼진 동안 그 저장소 이미지는 새로 배포하지 못해요."},
+	sfc.ActionCordonNode:          {Impact: impactLow, Reversible: true, Revert: "node_uncordon으로 다시 배치를 허용해요."},
+	sfc.ActionUncordonNode:        {Impact: impactLow, Reversible: true, Revert: "node_cordon으로 다시 막을 수 있어요."},
+	sfc.ActionPruneNodeImages:     {Impact: impactMedium, Revert: "지운 이미지는 되돌릴 수 없어요. 필요할 때 저장소에서 다시 받아요.", Confirm: "node"},
+	sfc.ActionDrainNode:           {Impact: impactHigh, Reversible: true, Revert: "옮긴 작업은 자동으로 돌아오지 않아요. 필요하면 다시 배치해요."},
+	sfc.ActionRestartTask:         {Impact: impactLow, Reversible: true, Revert: "다시 시작은 되돌릴 수 없지만 상태는 그대로예요."},
+	sfc.ActionSyncApp:             {Impact: impactMedium, Reversible: true, Revert: "이전 버전으로 되돌리기(recover)로 돌아가요."},
+	sfc.ActionPauseAppCD:          {Impact: impactLow, Reversible: true, Revert: "app_cd_resume으로 다시 켜요."},
+	sfc.ActionResumeAppCD:         {Impact: impactMedium, Reversible: true, Revert: "app_cd_pause로 다시 멈춰요."},
+	sfc.ActionBeginVolumeBackup:   {Impact: impactLow, Reversible: true, Revert: "만든 백업은 지울 수 있어요."},
+	sfc.ActionReconnectTunnel:     {Impact: impactLow, Reversible: true},
 
 	// incident actions of several calls
 	"cd-rollback":       {Impact: impactLow, Reversible: true},

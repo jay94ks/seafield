@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 14:02:39 +0000
+Subject: [PATCH 23/32] dns: embedded resolver programs its netns NAT over
+ netlink; no iptables or nft executable needed
+
+
+diff --git a/daemon/libnetwork/resolver_unix.go b/daemon/libnetwork/resolver_unix.go
+index 716fce3..44d95f6 100644
+--- a/daemon/libnetwork/resolver_unix.go
++++ b/daemon/libnetwork/resolver_unix.go
+@@ -6,9 +6,12 @@
+ 	"context"
+ 	"fmt"
+ 	"net"
++	"net/netip"
++	"strconv"
+ 
+ 	"github.com/moby/moby/v2/daemon/libnetwork/internal/nftables"
+ 	"github.com/moby/moby/v2/daemon/libnetwork/iptables"
++	"github.com/moby/moby/v2/daemon/seafield/dnsnat"
+ )
+ 
+ const (
+@@ -27,6 +30,21 @@ func (r *Resolver) setupNAT(ctx context.Context) error {
+ 	resolverIP, ipPort, _ := net.SplitHostPort(laddr)
+ 	_, tcpPort, _ := net.SplitHostPort(ltcpaddr)
+ 
++	// Seafield: program the rules over netlink; the engine ships without
++	// the iptables and nft executables.
++	if ip, err := netip.ParseAddr(resolverIP); err == nil && ip.Is4() {
++		udp, err1 := strconv.ParseUint(ipPort, 10, 16)
++		tcp, err2 := strconv.ParseUint(tcpPort, 10, 16)
++		if err1 != nil || err2 != nil {
++			return fmt.Errorf("resolver ports %q %q", ipPort, tcpPort)
++		}
++		var setupErr error
++		if err := r.backend.ExecFunc(func() { setupErr = dnsnat.Setup(ip, uint16(udp), uint16(tcp)) }); err != nil {
++			return err
++		}
++		return setupErr
++	}
++
+ 	if nftables.Enabled() {
+ 		return r.setupNftablesNAT(ctx, laddr, ltcpaddr, resolverIP, ipPort, tcpPort)
+ 	}
+diff --git a/daemon/seafield/dnsnat/dnsnat_linux.go b/daemon/seafield/dnsnat/dnsnat_linux.go
+new file mode 100644
+index 0000000..7ec47dd
+--- /dev/null
++++ b/daemon/seafield/dnsnat/dnsnat_linux.go
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: Apache-2.0
++
++// Package dnsnat programs the embedded DNS resolver's NAT rules in a
++// container's network namespace over netlink. Seafield ships without the
++// iptables and nft executables; the upstream resolver ran one of them and
++// left every container without name resolution when neither was installed.
++package dnsnat
++
++import (
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"net/netip"
++
++	"github.com/google/nftables"
++	"github.com/google/nftables/expr"
++	"golang.org/x/sys/unix"
++)
++
++// Table is the ip-family table that holds the resolver's two NAT chains.
++const Table = "docker-dns"
++
++const dnsPort = 53
++
++func port(p uint16) []byte { return binary.BigEndian.AppendUint16(nil, p) }
++
++// match ip daddr/saddr == ip, l4proto == proto, dport/sport == p.
++func match(addrOffset uint32, ip netip.Addr, proto byte, portOffset uint32, p uint16) []expr.Any {
++	return []expr.Any{
++		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: addrOffset, Len: 4},
++		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ip.AsSlice()},
++		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
++		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}},
++		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: portOffset, Len: 2},
++		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: port(p)},
++	}
++}
++
++// Setup replaces the table in the calling thread's network namespace:
++// queries to resolver:53 go to the resolver's own UDP and TCP ports, and
++// replies leave from port 53. The caller runs it inside the sandbox.
++func Setup(resolver netip.Addr, udpPort, tcpPort uint16) error {
++	if !resolver.Is4() || udpPort == 0 || tcpPort == 0 {
++		return errors.New("dnsnat: IPv4 resolver address and ports required")
++	}
++	c := &nftables.Conn{}
++	t := &nftables.Table{Family: nftables.TableFamilyIPv4, Name: Table}
++	// A restored sandbox may still hold the table from before.
++	if tables, err := c.ListTablesOfFamily(nftables.TableFamilyIPv4); err == nil {
++		for _, old := range tables {
++			if old.Name == Table {
++				c.DelTable(old)
++				if err := c.Flush(); err != nil {
++					return fmt.Errorf("dnsnat: remove old table: %w", err)
++				}
++			}
++		}
++	}
++	c.AddTable(t)
++	dnat := c.AddChain(&nftables.Chain{Name: "dns-dnat", Table: t, Type: nftables.ChainTypeNAT, Hooknum: nftables.ChainHookOutput, Priority: nftables.ChainPriorityNATDest})
++	snat := c.AddChain(&nftables.Chain{Name: "dns-snat", Table: t, Type: nftables.ChainTypeNAT, Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityNATSource})
++	for _, l4 := range []struct {
++		proto byte
++		port  uint16
++	}{{unix.IPPROTO_UDP, udpPort}, {unix.IPPROTO_TCP, tcpPort}} {
++		// ip daddr resolver <l4> dport 53 dnat to resolver:<port>
++		to := append(match(16, resolver, l4.proto, 2, dnsPort),
++			&expr.Immediate{Register: 1, Data: resolver.AsSlice()},
++			&expr.Immediate{Register: 2, Data: port(l4.port)},
++			&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1, RegProtoMin: 2, Specified: true},
++		)
++		c.AddRule(&nftables.Rule{Table: t, Chain: dnat, Exprs: to})
++		// ip saddr resolver <l4> sport <port> snat to resolver:53
++		from := append(match(12, resolver, l4.proto, 0, l4.port),
++			&expr.Immediate{Register: 1, Data: resolver.AsSlice()},
++			&expr.Immediate{Register: 2, Data: port(dnsPort)},
++			&expr.NAT{Type: expr.NATTypeSourceNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1, RegProtoMin: 2, Specified: true},
++		)
++		c.AddRule(&nftables.Rule{Table: t, Chain: snat, Exprs: from})
++	}
++	if err := c.Flush(); err != nil {
++		return fmt.Errorf("dnsnat: %w", err)
++	}
++	return nil
++}

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/eventlog"
 	"io"
 	"slices"
 	"strings"
@@ -58,7 +59,9 @@ func appDownTarget(origin UserOperation) [32]byte {
 }
 
 type appEntry struct {
-	Standalone        *StandaloneMetadata  `json:",omitempty"`
+	// Standalone is the progressive app marker and its lifetime metadata
+	// (stored as "Progressive"): the app record behind a standalone container.
+	Standalone        *StandaloneMetadata  `json:"Progressive,omitempty"`
 	Local             *AppLocalGrant       `json:",omitempty"`
 	LocalEdit         *UserOperation       `json:",omitempty"`
 	CDHistory         []AppCDHistoryRecord `json:",omitempty"`
@@ -76,7 +79,7 @@ type appEntry struct {
 	Sync, PendingSync *AppDeliverySync
 }
 type appRow struct {
-	Standalone    *StandaloneMetadata  `json:",omitempty"`
+	Standalone    *StandaloneMetadata  `json:"Progressive,omitempty"`
 	Local         *AppLocalGrant       `json:",omitempty"`
 	LocalEdit     *UserOperation       `json:",omitempty"`
 	CDHistory     []AppCDHistoryRecord `json:",omitempty"`
@@ -244,7 +247,7 @@ func (p Policy) decodeApps(s state.State, raw []byte, revision uint64) (Apps, er
 				return a, ErrCatalog
 			}
 		}
-		if !validStandaloneMetadata(entry.Standalone, scope) || !validStandaloneExtensionOrigin(entry) || entry.Standalone != nil && (entry.Delivery != nil || entry.Sync != nil || entry.Local != nil) || !validCDHistory(entry) || !validCDDecision(entry.CDDecision, scope) || !validAppVersions(entry) || p.validateAppEntryDown(entry) != nil || validateTaskRestarts(entry.TaskRestarts, scope) != nil {
+		if !validStandaloneMetadata(entry.Standalone, scope) || !validStandaloneExtensionOrigin(entry) || entry.Standalone != nil && (entry.Local != nil || (entry.Delivery != nil || entry.Sync != nil) && entry.Standalone.Lifetime != "fixed") || !validCDHistory(entry) || !validCDDecision(entry.CDDecision, scope) || !validAppVersions(entry) || p.validateAppEntryDown(entry) != nil || validateTaskRestarts(entry.TaskRestarts, scope) != nil {
 			return a, ErrCatalog
 		}
 		if validateAppDelivery(entry, disk.Uploads) != nil || validateAppLocal(entry) != nil {
@@ -567,7 +570,7 @@ func (p Policy) appPlanningFromApps(s state.State, actor, tenant string, apps Ap
 	}
 	// Advertise connected declaration/adapter inputs. Native readiness is
 	// established by the original execution and current owner observations.
-	ctx.Features = map[string]bool{"core": true, "inputs": true, "volumes": true, "fixed-volumes": true, "network-reference": true, "network-dns": true, "managed-dns": true, "lifecycle": true, "git-cd": true}
+	ctx.Features = map[string]bool{"core": true, "inputs": true, "volumes": true, "fixed-volumes": true, "network-reference": true, "network-dns": true, "managed-dns": true, "lifecycle": true, "git-cd": true, "secret-socket": true}
 	return ctx, nil
 }
 
@@ -616,7 +619,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 	if !strings.HasPrefix(change.Action, "standalone-") && change.Action != "begin-app-upload" {
 		var target struct{ Tenant, App string }
 		_ = json.Unmarshal(change.Payload, &target)
-		if a.IsStandalone(target.Tenant, target.App) {
+		if a.IsStandalone(target.Tenant, target.App) && !(progressiveCDAction(change.Action) && a.fixedProgressive(target.Tenant, target.App)) {
 			return nil, state.Forbidden
 		}
 	}
@@ -800,6 +803,9 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			}
 			m, err := v.Standalone.metadata(v.Tenant, change.Principal, node, op.At)
 			if err != nil {
+				return nil, state.Invalid
+			}
+			if _, cd := plan.DeliveryPolicy(); cd && m.Lifetime != "fixed" {
 				return nil, state.Invalid
 			}
 			if entry.Standalone != nil {
@@ -1058,7 +1064,22 @@ func (a Apps) Quiescent() bool {
 }
 
 // appsBook is the AppsKey book (books.go).
-var appsBook = Book{Key: AppsKey, Reduce: byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceApps, state.ModuleReport: Policy.reduceApps, state.ModuleUpload: Policy.reduceApps, state.ModuleAppDown: Policy.reduceApps})}
+var appsBook = Book{
+	Key: AppsKey,
+	Actions: []string{
+		"override-app", "release-app-override", "standalone-extend", "standalone-stop",
+		"standalone-start", "standalone-restart", "standalone-up", "standalone-pin", "standalone-remove",
+		"put-app-local-services", "clear-app-local-services", "cd-approve", "cd-reject",
+		"grant-cd-approver", "revoke-cd-approver", "restart-task", "begin-app-upload", "put-app-part",
+		"abort-app-upload", "begin-app", "down-app", "resume-app-retirement", "resume-app-step",
+		"rotate-app-history", "sync-app", "recover-app", "replan-app", "configure-app-cd",
+		"pause-app-cd", "resume-app-cd", "abandon-app-sync",
+	},
+	Authorize:   catalogScope(Policy.authorizeApp),
+	AdmitReport: Policy.admitAppsReport,
+	Events:      appsEvents,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.Module: Policy.reduceApps, state.ModuleReport: Policy.reduceApps, state.ModuleUpload: Policy.reduceApps, state.ModuleAppDown: Policy.reduceApps}),
+}
 
 // secretRevisions digests the current value references behind an app
 // service's inputs from these committed trees. No value is read.
@@ -1078,4 +1099,178 @@ func secretRevisions(trees map[string]secrets.Tree) func([]deployment.Source) st
 		}
 		return hex.EncodeToString(h.Sum(nil))
 	}
+}
+
+// admitAppsReport admits a node report on AppsKey before it is proposed.
+func (p Policy) admitAppsReport(s state.State, cmd state.Command) error {
+	if standalonePolicyValue([]byte(cmd.Value)) {
+		_, err := p.standalonePolicyReport(s, cmd)
+		return err
+	}
+	if taskRestartReportValue([]byte(cmd.Value)) {
+		_, err := p.taskRestartReport(s, cmd)
+		return err
+	}
+	if appDeliveryReportValue([]byte(cmd.Value)) {
+		_, err := p.appDeliveryProgress(s, cmd)
+		return err
+	}
+	if routeRetirementReportValue([]byte(cmd.Value)) {
+		_, err := p.routeRetirementReport(s, cmd)
+		return err
+	}
+	if routeDispatchReportValue([]byte(cmd.Value)) {
+		_, err := p.routeDispatchReport(s, cmd)
+		return err
+	}
+	if networkDNSReportValue([]byte(cmd.Value)) {
+		_, err := p.networkDNSProgress(s, cmd)
+		return err
+	}
+	_, err := p.appProgress(s, cmd)
+	return err
+}
+
+// appsEvents emits standalone, task restart and delivery/CD events for app entries that changed.
+func appsEvents(p Policy, e EventInput, emit eventEmitter) error {
+	if !e.rootChanged() {
+		return nil
+	}
+	old, err := p.readOnlyApps(e.Before)
+	if err != nil {
+		return err
+	}
+	next, err := p.readOnlyApps(e.After)
+	if err != nil {
+		return err
+	}
+	keys := []string{}
+	for key := range next.entries {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		n := next.entries[key]
+		o := old.entries[key]
+		if e.Origin != nil && e.Action == "standalone-extend" && n.Standalone != nil && n.Standalone.LastExtension != nil && n.Standalone.LastExtension.RequestID == e.Origin.RequestID {
+			scope := n.Inventory.Scope()
+			detail := e.Base
+			detail.Value = uint64(n.Standalone.ExpiresAt)
+			emit("standalone-extended", "app", eventlog.Target{Tenant: scope.Tenant, App: scope.App, Deployment: scope.Deployment, Node: n.Standalone.Node}, detail)
+		}
+		if e.Origin != nil && e.Action == "restart-task" {
+			for _, restart := range n.TaskRestarts {
+				if restart.Origin.RequestID != e.Origin.RequestID {
+					continue
+				}
+				t := restart.Plan.Container
+				d := e.Base
+				emit("task-restart-requested", "app", eventlog.Target{Tenant: t.Tenant, App: t.App, Service: t.Service, Task: t.Instance, Native: t.NativeID, Node: t.Node, Generation: t.Generation, Revision: t.Revision}, d)
+			}
+		}
+		if n.Delivery == nil {
+			continue
+		}
+		scope := n.Inventory.Scope()
+		if e.Tenant != "" && scope.Tenant != e.Tenant || e.App != "" && scope.App != e.App {
+			continue
+		}
+		// Unchanged app entries need neither repeated status work nor events.
+		if n.Delivery.Revision() == deliveryRevision(o.Delivery) && n.Inventory.Revision() == o.Inventory.Revision() {
+			continue
+		}
+		target := eventlog.Target{Tenant: scope.Tenant, App: scope.App, Deployment: scope.Deployment}
+		detail := e.Base
+		detail.FromVersion = o.LastVersion
+		selection, hasCandidate := n.Delivery.CandidateSelection()
+		if hasCandidate {
+			detail.CandidateID = hex.EncodeToString(selection.Candidate[:])
+			detail.Commit = selection.Commit
+		}
+		oldSelection, hadCandidate := deliveryCandidate(o.Delivery)
+		changedCandidate := hasCandidate && (!hadCandidate || selection.Candidate != oldSelection.Candidate)
+		if changedCandidate {
+			emit("cd-candidate-created", "app", target, detail)
+			users, userErr := p.Catalog(e.After)
+			if userErr != nil {
+				return userErr
+			}
+			if n.Delivery.Policy().Sync.Mode != "automatic" && !n.Delivery.Rejected() && !n.Delivery.ExplicitApprovalReady(users) {
+				emit("cd-approval-required", "app", target, detail)
+			}
+		}
+		if e.Origin != nil && (e.Action == "cd-approve" || e.Action == "cd-reject") && n.CDDecision != nil && n.CDDecision.Origin.RequestID == e.Origin.RequestID {
+			decision := detail
+			decision.CandidateID = hex.EncodeToString(n.CDDecision.Selection.Candidate[:])
+			decision.Commit = n.CDDecision.Selection.Commit
+			kind := "cd-approved"
+			if e.Action == "cd-reject" {
+				kind = "cd-rejected"
+			}
+			emit(kind, "app", target, decision)
+		}
+		if o.Delivery != nil && o.Delivery.Paused() != n.Delivery.Paused() {
+			kind := "cd-resumed"
+			if n.Delivery.Paused() {
+				kind = "cd-paused"
+			}
+			emit(kind, "app", target, detail)
+		}
+		newView := appView(n, scope)
+		oldView := AppView{}
+		if o.Delivery != nil {
+			oldView = appView(o, o.Inventory.Scope())
+		}
+		current, previous := newView.Operation, oldView.Operation
+		if running, ok := n.Delivery.Selection(); ok {
+			detail.CandidateID = hex.EncodeToString(running.Candidate[:])
+			detail.Commit = running.Commit
+		}
+		detail.Operation = current.ID
+		for _, version := range n.Versions {
+			if version.Operation == current.ID {
+				detail.ToVersion = version.Revision
+				detail.FromVersion = 0
+				for _, past := range n.Versions {
+					if past.Revision < version.Revision && past.Revision > detail.FromVersion {
+						detail.FromVersion = past.Revision
+					}
+				}
+				break
+			}
+		}
+		if current.ID != "" && current.ID != previous.ID {
+			emit("cd-sync-started", "app", target, detail)
+		}
+		if current.ID != "" && (current.ID != previous.ID || current.Status != previous.Status || current.Failed != previous.Failed) {
+			if current.Status == "Succeeded" {
+				emit("cd-sync-succeeded", "app", target, detail)
+				if priorAppInput(n, current.ID) {
+					emit("cd-rolled-back", "app", target, detail)
+				}
+			} else if current.Status == "Failed" || current.Failed {
+				d := detail
+				d.Code = "CD_EXECUTION_FAILED"
+				emit("cd-sync-failed", "app", target, d)
+			}
+		}
+		users, err := p.Catalog(e.After)
+		if err != nil {
+			return err
+		}
+		p.ObserveAppCD(e.After, next, users, &newView, e.At)
+		oldUsers, err := p.Catalog(e.Before)
+		if err != nil {
+			return err
+		}
+		if o.Delivery != nil {
+			p.ObserveAppCD(e.Before, old, oldUsers, &oldView, e.At)
+		}
+		if newView.CD != nil && newView.CD.Status != nil && newView.CD.Status.Sync == "OutOfSync" && (oldView.CD == nil || oldView.CD.Status == nil || oldView.CD.Status.Sync != "OutOfSync") {
+			d := detail
+			d.Code = "CD_DESIRED_DIFFERS"
+			emit("cd-drift-detected", "app", target, d)
+		}
+	}
+	return nil
 }

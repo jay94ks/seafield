@@ -12,9 +12,9 @@ import (
 // AppDocument binds original user bytes to the same effective plan. Overrides
 // are explicit CD field overlays, never fetched Secret values or permissions.
 type AppDocument struct {
-	StandaloneScope string                 `json:",omitempty"`
-	StandaloneMode  string                 `json:",omitempty"`
-	StandaloneName  string                 `json:",omitempty"`
+	StandaloneScope string                 `json:"ProgressiveScope,omitempty"`
+	StandaloneMode  string                 `json:"ProgressiveMode,omitempty"`
+	StandaloneName  string                 `json:"ProgressiveName,omitempty"`
 	LocalServices   *LocalServicesDocument `json:",omitempty"`
 	Body            []byte
 	DefaultNode     string             `json:",omitempty"`
@@ -125,7 +125,7 @@ func validBlueprintDocument(b Blueprint) bool {
 	if d == nil {
 		return true // immutable schema1 artifacts accepted before retention
 	}
-	if (b.d.InputKind != "app" || d.StandaloneName != "") && (b.d.InputKind != "standalone" || d.StandaloneName == "") || len(d.Body) == 0 || len(d.Body) > ArtifactMaxBytes || d.DefaultNode != "" && !identifier(d.DefaultNode) || !validOverrideSet(d.Overrides, ^uint64(0)) || checkOverrideOwners(b, d.Overrides) != nil {
+	if (b.d.InputKind != "app" || d.StandaloneName != "") && (b.d.InputKind != ProgressiveInputKind || d.StandaloneName == "") || len(d.Body) == 0 || len(d.Body) > ArtifactMaxBytes || d.DefaultNode != "" && !identifier(d.DefaultNode) || !validOverrideSet(d.Overrides, ^uint64(0)) || checkOverrideOwners(b, d.Overrides) != nil {
 		return false
 	}
 	input, err := d.EffectiveInput(b.Scope())
@@ -166,16 +166,12 @@ func matchesBlueprintInput(input Compose, b Blueprint, defaultNode *string) bool
 				source.Sfc.Node = *defaultNode
 			}
 		}
-		node, ok := b.d.Nodes[bound.Sfc.Node]
-		if !ok {
+		if _, ok := b.d.Nodes[bound.Sfc.Node]; !ok {
 			return false
 		}
 		cpu, err := nanoCPU(source.CPUs)
 		if err != nil {
 			return false
-		}
-		if cpu == 0 {
-			cpu = node.DefaultCPU
 		}
 		actualCPU, err := nanoCPU(bound.CPUs)
 		if err != nil || cpu != actualCPU {
@@ -185,15 +181,11 @@ func matchesBlueprintInput(input Compose, b Blueprint, defaultNode *string) bool
 		if err != nil {
 			return false
 		}
-		if memory == 0 {
-			memory = node.DefaultMemory
-		}
 		actualMemory, err := byteSize(bound.Memory)
 		if err != nil || memory != actualMemory {
 			return false
 		}
 		source.CPUs, source.Memory = bound.CPUs, bound.Memory
-		source = resolveServiceDNS(source, input.Networks)
 		input.Services[name] = source
 	}
 	for name, source := range input.Volumes {

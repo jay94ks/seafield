@@ -208,7 +208,7 @@ function diskProposals(conv: string, decided: boolean, by: string): AiProposal[]
     target: 'node-b',
     payload: { node: 'node-b', images: Array.from({ length: 12 }, (_, i) => `img-${i}`) },
     preview: [
-      { label: '대상', value: '서버 node-b' },
+      { label: '대상', value: '노드 node-b' },
       { label: '작업', value: 'node.images.prune' },
       { label: '지울 이미지', value: '12개 · 18.4 GiB' },
       { label: '실행 중 영향', value: '없음 (쓰는 이미지는 제외)' },
@@ -242,7 +242,7 @@ function diskProposals(conv: string, decided: boolean, by: string): AiProposal[]
     target: 'php-shop',
     payload: { app: 'php-shop', version: 16 },
     preview: [
-      { label: '대상', value: '앱 php-shop (작업 공간 shop)' },
+      { label: '대상', value: '앱 php-shop (테넌트 shop)' },
       { label: '작업', value: 'app.yaml 변경 → 새 버전 16 배포' },
       { label: '변경점', value: 'logging.max-size: 10g → 500m' },
       { label: '실행 중 영향', value: 'worker 컨테이너 1개 교체 (약 5초 멈춤)' },
@@ -261,7 +261,7 @@ function diskProposals(conv: string, decided: boolean, by: string): AiProposal[]
   return [a, b];
 }
 const DISK_TOOLS: AiTool[] = [
-  { name: 'tool_search', kind: 'find', summary: '서버 디스크 사용량, 이미지 캐시 정리, 컨테이너 로그 크기', args: { query: '디스크 정리' } },
+  { name: 'tool_search', kind: 'find', summary: '노드 디스크 사용량, 이미지 캐시 정리, 컨테이너 로그 크기', args: { query: '디스크 정리' } },
   { name: 'node.disk.usage', kind: 'read', summary: 'node-b 디스크 92% (184 / 200 GiB)', args: { node: 'node-b' } },
   { name: 'node.images.list', kind: 'read', summary: 'node-b 이미지 31개 중 안 쓰는 이미지 12개 (18.4 GiB)', args: { node: 'node-b', unused: 'true' } },
   { name: 'task.logs.size', kind: 'read', summary: 'php-shop-worker 로그 9.8 GiB', args: { tenant: 'shop', task: 'php-shop-worker', token: '«가림»' } },
@@ -326,9 +326,9 @@ function seed(owner: string) {
     first,
     { ...simple('php-shop 메모리 한도', day / 2, 'inc-0412 근본 조치로 worker 메모리를 늘리려면?', 'worker 메모리 한도를 256m에서 512m로 올리는 app.yaml 변경을 제안할 수 있습니다.'), chips: [{ kind: 'incident', id: 'inc-0412' }] },
     simple('php-shop 배포 실패 원인', day, 'php-shop 배포가 왜 실패했어?', '버전 15 배포에서 worker 상태 검사가 30초 안에 통과하지 못했습니다. 이미지 시작이 느려 보입니다.'),
-    simple('shop 작업 공간 사용 한도 늘리기', day * 3, 'shop 메모리 한도를 늘리려면?', '작업 공간 설정의 서버 한도에서 메모리를 바꿀 수 있습니다. 시스템 관리자 권한이 필요합니다.'),
+    simple('shop 테넌트 사용 한도 늘리기', day * 3, 'shop 메모리 한도를 늘리려면?', '테넌트 설정의 노드 한도에서 메모리를 바꿀 수 있습니다. 시스템 관리자 권한이 필요합니다.'),
     simple('mysql 백업 일정 확인', day * 4, 'mysql 백업은 언제 돌아?', 'mysql-data 저장소의 예약 백업은 매일 03:00입니다. 마지막 백업은 오늘 03:00에 끝났습니다.'),
-    simple('새 서버 node-c 추가 절차', day * 10, '서버를 하나 더 붙이려면?', '서버 화면의 ‘서버 추가’에서 가입 토큰을 만들고 새 서버에서 sfcli node join을 실행합니다.'),
+    simple('새 노드 node-c 추가 절차', day * 10, '노드를 하나 더 붙이려면?', '노드 화면의 ‘노드 추가’에서 가입 토큰을 만들고 새 노드에서 sfcli node join을 실행합니다.'),
   );
   for (let i = 0; i < 18; i++) convs.push(simple(`지난 대화 ${i + 1}`, day * (12 + i), '질문', '답'));
 }

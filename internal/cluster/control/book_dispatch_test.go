@@ -85,8 +85,29 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if command.Key == ClusterFirewallKey {
 		return p.reduceClusterFirewall(s, command)
 	}
+	if command.Key == EgressKey {
+		return p.reduceEgress(s, command)
+	}
+	if command.Key == DNSUpstreamsKey {
+		return p.reduceDNSUpstreams(s, command)
+	}
 	if command.Key == OwnedVPSKey {
 		return p.reduceOwnedVPS(s, command)
+	}
+	if command.Key == ProviderAccountsKey {
+		return p.reduceProviderAccounts(s, command)
+	}
+	if command.Key == DiagnosticsReadKey {
+		return p.reduceDiagnosticsRead(s, command)
+	}
+	if command.Key == RootGrantsKey {
+		return p.reduceRootGrant(s, command)
+	}
+	if command.Key == TenantRegistrySourcesKey {
+		return p.reduceTenantRegistrySources(s, command)
+	}
+	if command.Key == IngressTreeKey {
+		return p.reduceIngressTree(s, command)
 	}
 	if command.Kind != state.Module || command.Key != CatalogKey {
 		return nil, state.Invalid

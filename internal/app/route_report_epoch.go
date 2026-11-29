@@ -3,7 +3,6 @@
 package app
 
 import (
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 
@@ -49,7 +48,7 @@ func (r *Runtime) renewRouteReportEpoch(work control.RouteWork, record *routeOwn
 			next := *report
 			next.Reporter = r.commandIdentity().Public
 			next.Epoch, next.RootRevision = work.Epoch, work.AppsRevision
-			next.Signature = ed25519.Sign(r.commandIdentity().Private, control.RouteDispatchReportBytes(next))
+			next.Signature = r.sign(control.RouteDispatchReportBytes(next))
 			candidate.Report, changed = &next, true
 		}
 	}
@@ -64,7 +63,7 @@ func (r *Runtime) renewRouteReportEpoch(work control.RouteWork, record *routeOwn
 			next := *report
 			next.Reporter = r.commandIdentity().Public
 			next.Epoch, next.RootRevision, next.ResourcesRevision = work.Epoch, work.AppsRevision, work.ResourcesRevision
-			next.Signature = ed25519.Sign(r.commandIdentity().Private, control.RouteRetirementReportBytes(next))
+			next.Signature = r.sign(control.RouteRetirementReportBytes(next))
 			candidate.Retirement, candidate.RetirementRejected, changed = &next, false, true
 		}
 	}

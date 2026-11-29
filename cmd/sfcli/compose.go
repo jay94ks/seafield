@@ -314,10 +314,10 @@ func runComposeDefaults(ctx context.Context, args []string, client userauth.Clie
 			return userFailure(diagnostic, err)
 		}
 		status, code := "original-result", 0
-		if !reply.AppOperation.Found {
+		if !reply.Operation.Found {
 			status, code = "unknown", 4
 		}
-		if userOutput(out, diagnostic, map[string]any{"schema": 1, "status": status, "operation": reply.AppOperation, "root_revision": reply.AppsRootRevision}) != 0 {
+		if userOutput(out, diagnostic, map[string]any{"schema": 1, "status": status, "operation": reply.Operation, "root_revision": reply.RootRevision}) != 0 {
 			return 1
 		}
 		return code
@@ -331,11 +331,11 @@ func runComposeDefaults(ctx context.Context, args []string, client userauth.Clie
 			return userFailure(diagnostic, err)
 		}
 		if cursor == "" {
-			revision, catalogRevision = page.AppsRootRevision, page.RootRevision
-		} else if revision != page.AppsRootRevision || catalogRevision != page.RootRevision {
+			revision, catalogRevision = page.RootRevision, page.CatalogRevision
+		} else if revision != page.RootRevision || catalogRevision != page.CatalogRevision {
 			return failure(diagnostic, errors.New("app inventory or authority changed between pages"), 4)
 		}
-		for _, v := range page.Apps {
+		for _, v := range page.Items {
 			if v.Tenant != tenant {
 				return failure(diagnostic, errors.New("invalid app inventory scope"), 1)
 			}
@@ -343,13 +343,13 @@ func runComposeDefaults(ctx context.Context, args []string, client userauth.Clie
 				apps = append(apps, v)
 			}
 		}
-		if page.AppsNext == "" {
+		if page.Next == "" {
 			break
 		}
-		if page.AppsNext <= cursor {
+		if page.Next <= cursor {
 			return failure(diagnostic, errors.New("invalid app inventory cursor"), 1)
 		}
-		cursor = page.AppsNext
+		cursor = page.Next
 	}
 	if o.method == "status" && len(apps) == 0 {
 		return failure(diagnostic, errors.New("app not found"), 1)

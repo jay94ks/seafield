@@ -12,7 +12,7 @@ import (
 func TestInstalledFileSecretConfigIsExplicitAndReadOnly(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "node.yaml")
-	base := "version: 1\nnode: {id: node-a, listen: '127.0.0.1:40001', state_dir: state, identity_dir: keys}\nmodules: {network: {enabled: false}, workload: {enabled: false}, ingress: {enabled: false}}\n"
+	base := "version: 1\nid: node-a\nlisten: '127.0.0.1:40001'\ndata: state\n"
 	profile := "vaults:\n - {mode: local-file, realm: tenant, profile: files, root: installed, prefix: tenant, values: true}\n"
 	load := func(s string) (Node, error) {
 		t.Helper()

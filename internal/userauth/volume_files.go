@@ -73,8 +73,7 @@ func (s Service) volumeFileAt(view cluster.View, envelope Envelope, id string, e
 	if !ok {
 		return control.VolumeFileJob{}, sfcp.ErrAdmission
 	}
-	catalog, err := policy.Catalog(view.State)
-	if err != nil || !s.nodeRequestAllowed(view.State, catalog, Request{Method: "submit", Operation: &job.Origin}, envelope) {
+	if _, err = policy.Catalog(view.State); err != nil || !s.operationIngressAllowed(view.State, job.Origin, envelope) {
 		return control.VolumeFileJob{}, sfcp.ErrAdmission
 	}
 	// The relay supplies connection proof, never a replacement user/session.

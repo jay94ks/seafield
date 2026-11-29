@@ -17,7 +17,7 @@ import (
 )
 
 // GET /api/v1/dashboard?tenant=: server cards scoped to the caller's
-// permissions, plus the first apps page of the chosen workspace.
+// permissions, plus the first apps page of the chosen tenant.
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	tenant := r.URL.Query().Get("tenant")
 	type dashboard struct {
@@ -214,7 +214,7 @@ func (s *Server) handleDown(w http.ResponseWriter, r *http.Request, ws *webSessi
 	dec := json.NewDecoder(bytes.NewReader(req.Payload))
 	dec.DisallowUnknownFields()
 	if len(req.Payload) == 0 || dec.Decode(&down) != nil || down.Tenant != tenant || down.App != app {
-		writeError(w, http.StatusBadRequest, "target-mismatch", "payload must be a down-app for this workspace and app")
+		writeError(w, http.StatusBadRequest, "target-mismatch", "payload must be a down-app for this tenant and app")
 		return
 	}
 	// A repeated opId returns the stored op without archiving again.
@@ -288,8 +288,8 @@ func (s *Server) requireRole(w http.ResponseWriter, r *http.Request, ws *webSess
 		return false
 	}
 	if role == "" || (manager && role != sfc.RoleManager) {
-		// Same answer for "no such workspace" and "no permission".
-		writeError(w, http.StatusForbidden, "denied", "no access to this workspace")
+		// Same answer for "no such tenant" and "no permission".
+		writeError(w, http.StatusForbidden, "denied", "no access to this tenant")
 		return false
 	}
 	return true

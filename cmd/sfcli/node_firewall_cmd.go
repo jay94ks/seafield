@@ -22,7 +22,7 @@ import (
 func nodeFirewallCommandTree(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "firewall",
-		Short: "Show or change a server's inbound firewall (system administrator)",
+		Short: "Show or change a node's inbound firewall (system administrator)",
 		Sub: []*cli.Command{
 			nodeFirewallShowCommand(g),
 			nodeFirewallRuleCommand(g, "allow"),
@@ -103,7 +103,7 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "show",
 		Args:  "NODE",
-		Short: "Show a server's firewall rules, locked rules and the server's other input rules (nft expressions)",
+		Short: "Show a node's firewall rules, locked rules and the node's other input rules (nft expressions)",
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			node, err := nodeArg(args, "firewall show")
 			if err != nil {
@@ -119,6 +119,11 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 			v := r.View
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
 				rows := cli.Rows{Header: []string{"kind", "id", "rule", "note"}}
+				if v != nil {
+					for _, b := range v.ForwardBlocks {
+						rows.Add("warning", b.Code, b.Text(), "another firewall, sfcd does not change it")
+					}
+				}
 				if v == nil || !v.Managed {
 					rows.Add("-", "-", "not controlled", "node.yaml firewall.managed is off on "+node)
 					return rows
@@ -174,10 +179,10 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 					rows.Add("cluster", "-", "policy "+v.Cluster.Policy, fmt.Sprintf("cluster revision %d (sfcli firewall show)", v.Cluster.Revision))
 				}
 				for _, line := range v.Operator {
-					rows.Add("server", "-", line, "nft expression, read only")
+					rows.Add("node", "-", line, "nft expression, read only")
 				}
 				if v.OperatorTruncated {
-					rows.Add("server", "-", "…", "more input rules not shown")
+					rows.Add("node", "-", "…", "more input rules not shown")
 				}
 				return rows
 			})
@@ -353,7 +358,7 @@ func nodeFirewallPolicyCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "policy",
 		Args:  "NODE inherit|return|drop",
-		Short: "Set what happens to traffic no rule matches: follow the cluster (inherit), return to the server's own INPUT rules, or drop",
+		Short: "Set what happens to traffic no rule matches: follow the cluster (inherit), return to the node's own INPUT rules, or drop",
 		Flags: func(fs *flag.FlagSet) { fs.Var(&id, "id", "operation `ID` (default: a new one)") },
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 2 || args[1] != firewall.PolicyReturn && args[1] != firewall.PolicyDrop && args[1] != firewall.PolicyInherit {
@@ -382,7 +387,7 @@ func nodeFirewallPolicyCommand(g *globals) *cli.Command {
 					allows = allows || r.Action == "allow"
 				}
 				if !allows {
-					fmt.Fprintf(c.Err, "%s has no allow rule: with drop only the locked rules (SFCP, keep_open, ingress) stay open.\n", node)
+					fmt.Fprintf(c.Err, "%s has no allow rule: with drop only the locked rules (SFCP, firewall.open, ingress) stay open.\n", node)
 					if err := g.Prompter(c).Confirm("Drop everything else?"); err != nil {
 						return err
 					}
@@ -398,7 +403,7 @@ func nodeFirewallLogCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "log",
 		Args:  "NODE [--before REVISION]",
-		Short: "Show earlier firewall changes on a server, newest first",
+		Short: "Show earlier firewall changes on a node, newest first",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Uint64Var(&before, "before", 0, "only changes before this `revision`")
 		},

@@ -19,11 +19,12 @@ SDK의 content.Store는 임의 위치 ReaderAt을 요구한다. metadata는 stor
 노출한다. 같은 store의 반복 range/공유 layer는 재다운로드하지 않는다. 파일은 해당
 solve의 세션에만 속하며 별도 영속 cache·DB·listener를 만들지 않는다. O_TMPFILE
 미지원 시 원 디렉터리에서 배타 생성한 파일의 inode를 확인해 unlink/fsync한 뒤
-본문을 쓴다. 그 전 crash의 빈 잔여 파일은 기존 전체 작업 공간 정리 대상이다.
+본문을 쓴다. 그 전 crash의 빈 잔여 파일은 기존 전체 테넌트 정리 대상이다.
 
-원 Solve 종료 뒤 store의 I/O를 취소·join하고 모든 file을 닫은 다음 원 작업 공간을
+원 Solve 종료 뒤 store의 I/O를 취소·join하고 모든 file을 닫은 다음 원 테넌트를
 반환한다. source 읽기 실패와 로컬 파일 저장 실패를 SOURCE_FETCH와
 STORAGE_UNAVAILABLE로 구분한다. 기존 native 기록의 SourceContent 부재/false는
 원 token/daemon TLS 방식을 유지하며, Sent 이후 새 방식으로 재실행하지 않는다.
 자체 schema 번호는1이다.
 
+결과 `REGISTRY_UNAVAILABLE`은 결과를 올릴 registry가 시작하지 못했다고 주인 노드가 보고했거나(Reason은 `REGISTRY_DATA_FOREIGN`·`REGISTRY_DATA_DAMAGED`·`REGISTRY_START_FAILED`), registry가 정지됐다(`REGISTRY_STOPPED`)는 뜻이다. 빌드 시간 한도까지 기다리지 않는다. registry push 허가가 거절되면 `BUILD_FAILED`의 Reason이 어느 확인에서 막혔는지 말한다([registry 동작](../registry-actions.md)).

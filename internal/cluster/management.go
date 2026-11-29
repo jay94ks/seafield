@@ -66,6 +66,17 @@ type ObjectView struct {
 	Present              bool
 	Value                []byte
 }
+
+// Management reply codes (ManagementReply.Code, ManagementError.Code) that
+// callers branch on. The strings are wire values; never change them.
+const (
+	ReplyDenied      = "denied"
+	ReplyInvalid     = "invalid"
+	ReplyUnavailable = "unavailable"
+	ReplyUnknown     = "unknown"
+	ReplyNotLeader   = "not-leader"
+)
+
 type ManagementReply struct {
 	Schema                               uint8
 	Code, Message                        string
@@ -141,13 +152,13 @@ func (e *Engine) management(ctx context.Context, s *sfcp.Session, stream *quic.S
 	if approved && ((request.Method == "submit" && caller.Manage) || (request.Method != "submit" && caller.Read)) {
 		if (request.Latest || request.Method == "submit") && !e.IsLeader() {
 			if envelope.Forwarded {
-				reply.Code = "not-leader"
+				reply.Code = ReplyNotLeader
 				reply.Message = "leader changed; no second forwarding"
 			} else {
 				address, id := e.Leader()
 				target, ok := e.resolve(id, address)
 				if !ok || id == "" || string(id) == e.id {
-					reply.Code = "unavailable"
+					reply.Code = ReplyUnavailable
 					reply.Message = "no authenticated leader"
 				} else {
 					envelope.Forwarded = true
@@ -155,9 +166,9 @@ func (e *Engine) management(ctx context.Context, s *sfcp.Session, stream *quic.S
 					if callErr == nil {
 						reply = forward
 					} else {
-						reply.Code = "unknown"
+						reply.Code = ReplyUnknown
 						if phase == sfcp.NotSent {
-							reply.Code = "unavailable"
+							reply.Code = ReplyUnavailable
 						}
 						reply.Message = callErr.Error()
 					}
@@ -187,15 +198,15 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 		}
 		c, err := state.DecodeCommand(r.Command)
 		if err != nil || c.Actor != hex.EncodeToString(caller[:]) || !r.Latest {
-			reply.Code = "invalid"
+			reply.Code = ReplyInvalid
 			reply.Message = "invalid command/caller/consistency"
 			return reply
 		}
 		committed, err := e.Submit(ctx, c)
 		if err != nil {
-			reply.Code = "unavailable"
+			reply.Code = ReplyUnavailable
 			if errors.Is(err, ErrUnknown) {
-				reply.Code = "unknown"
+				reply.Code = ReplyUnknown
 			}
 			reply.Message = err.Error()
 			return reply
@@ -208,7 +219,7 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 	}
 	v, err := e.Read(ctx, r.Latest)
 	if err != nil {
-		reply.Code = "unavailable"
+		reply.Code = ReplyUnavailable
 		reply.Message = err.Error()
 		return reply
 	}
@@ -216,7 +227,7 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 	rights, _, _, known := v.State.Principal(actor)
 	current, approved := e.mesh.Peer(caller)
 	if !approved || !current.Read || !current.Member && (!known || rights == 0) {
-		reply.Code = "denied"
+		reply.Code = ReplyDenied
 		reply.Message = "read permission revoked"
 		return reply
 	}
@@ -231,20 +242,20 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 	switch m, known := nodeMethods[r.Method]; {
 	case known && m.kind == nodeReport:
 		if e.commandModule == nil || !r.Latest || v.Local || !current.Member || r.Key != "" || r.Command != nil {
-			reply.Code = "denied"
+			reply.Code = ReplyDenied
 			break
 		}
 		command, err := e.commandModule(r.Method, hex.EncodeToString(caller[:]), r.Input, v)
 		if err != nil {
-			reply.Code = "denied"
+			reply.Code = ReplyDenied
 			reply.Message = "current app command denied"
 			break
 		}
 		committed, err := e.Submit(ctx, command)
 		if err != nil {
-			reply.Code = "unavailable"
+			reply.Code = ReplyUnavailable
 			if errors.Is(err, ErrUnknown) {
-				reply.Code = "unknown"
+				reply.Code = ReplyUnknown
 			}
 			reply.Message = err.Error()
 			break
@@ -255,19 +266,19 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 		reply.CommandIndex = committed.Result.Index
 	case known && m.kind == nodeLeaderRead:
 		if e.readModule == nil || !r.Latest || v.Local || !current.Member || r.Key != "" || r.Command != nil {
-			reply.Code = "denied"
+			reply.Code = ReplyDenied
 			break
 		}
 		data, err := e.readModule(ctx, r.Method, hex.EncodeToString(caller[:]), r.Input, v)
 		if err != nil {
-			reply.Code = "denied"
+			reply.Code = ReplyDenied
 			reply.Message = m.fail
 		} else {
 			reply.Data = data
 		}
 	case known && m.kind == nodeOwnerRead:
 		if e.readModule == nil || r.Latest || !current.Member || r.Key != "" || r.Command != nil {
-			reply.Code = "denied"
+			reply.Code = ReplyDenied
 			break
 		}
 		data, err := e.readModule(ctx, r.Method, hex.EncodeToString(caller[:]), r.Input, v)
@@ -278,7 +289,7 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 		}
 	case known && m.kind == nodeVolumePermit:
 		if e.readModule == nil || !r.Latest || !current.Member || r.Key != "" || v.Local {
-			reply.Code = "denied"
+			reply.Code = ReplyDenied
 			reply.Message = "fresh member volume read required"
 			break
 		}
@@ -286,7 +297,7 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 		// Request.Key cannot select or impersonate the owner.
 		data, err := e.readModule(ctx, r.Method, hex.EncodeToString(caller[:]), r.Input, v)
 		if err != nil {
-			reply.Code = "denied"
+			reply.Code = ReplyDenied
 			reply.Message = m.fail
 		} else {
 			reply.Data = data
@@ -304,7 +315,7 @@ func (e *Engine) builtinManagement(ctx context.Context, caller sfcp.Identity, r 
 	case "status":
 	case "get":
 		if r.Key == "" || len(r.Key) > 512 {
-			reply.Code = "invalid"
+			reply.Code = ReplyInvalid
 			reply.Message = "invalid object key"
 			break
 		}
@@ -314,7 +325,7 @@ func (e *Engine) builtinManagement(ctx context.Context, caller sfcp.Identity, r 
 	case "result":
 		c, err := state.DecodeCommand(r.Command)
 		if err != nil || c.Actor != hex.EncodeToString(caller[:]) {
-			reply.Code = "invalid"
+			reply.Code = ReplyInvalid
 			reply.Message = "result query caller mismatch"
 			break
 		}
@@ -327,19 +338,19 @@ func (e *Engine) builtinManagement(ctx context.Context, caller sfcp.Identity, r 
 		}
 	case "observe", "plan":
 		if e.readModule == nil || r.Method == "plan" && !r.Latest || r.Method == "observe" && r.Latest {
-			reply.Code = "invalid"
+			reply.Code = ReplyInvalid
 			reply.Message = "module read unavailable or wrong consistency mode"
 			break
 		}
 		data, err := e.readModule(ctx, r.Method, r.Key, r.Input, v)
 		if err != nil {
-			reply.Code = "unavailable"
+			reply.Code = ReplyUnavailable
 			reply.Message = err.Error()
 		} else {
 			reply.Data = data
 		}
 	default:
-		reply.Code = "invalid"
+		reply.Code = ReplyInvalid
 		reply.Message = "unsupported management method"
 	}
 }
@@ -405,7 +416,7 @@ func exchange(ctx context.Context, mesh *sfcp.Transport, peer sfcp.Peer, envelop
 		}
 		return fail(err)
 	}
-	if reply.Code == "unknown" {
+	if reply.Code == ReplyUnknown {
 		return reply, request.Abandon().Phase(), nil
 	}
 	request, err = request.Reply(fmt.Sprint(id), digest)

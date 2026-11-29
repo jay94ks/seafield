@@ -111,8 +111,8 @@ func (r *Runtime) imageBuildTransferOwner(ctx context.Context, call control.Imag
 	if r.closed || r.nodeRoots == nil || r.reports == nil || r.ctx.Err() != nil {
 		return control.ImageBuildIOResult{}, sfcp.ErrAdmission
 	}
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return control.ImageBuildIOResult{}, err
 	}

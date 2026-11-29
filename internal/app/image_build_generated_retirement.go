@@ -18,10 +18,10 @@ func (r *Runtime) collectImageBuildGenerated(ctx context.Context, book control.I
 		return book.GeneratedArchiveGrant(r.controlPolicy.Cluster, r.Identity.Public, a, index, epoch)
 	}
 	key := context.Spec.Tenant + "/" + context.Spec.ID
-	if r.imageBuildGeneratedAfter == nil {
-		r.imageBuildGeneratedAfter = map[string]string{}
+	if r.imageBuild.generatedAfter == nil {
+		r.imageBuild.generatedAfter = map[string]string{}
 	}
-	artifacts, next, err := imagebuild.StoredGeneratedArtifacts(r.reports, context.Spec.Root, context.Spec.Tenant, context.Spec.ID, r.imageBuildGeneratedAfter[key], func(a imagebuild.GeneratedArtifact) (bool, error) {
+	artifacts, next, err := imagebuild.StoredGeneratedArtifacts(r.reports, context.Spec.Root, context.Spec.Tenant, context.Spec.ID, r.imageBuild.generatedAfter[key], func(a imagebuild.GeneratedArtifact) (bool, error) {
 		_, err := grantFor(a)
 		if errors.Is(err, imagebuild.ErrUsed) || errors.Is(err, reconcile.ErrPending) {
 			return false, nil
@@ -31,7 +31,7 @@ func (r *Runtime) collectImageBuildGenerated(ctx context.Context, book control.I
 	if err != nil {
 		return err
 	}
-	r.imageBuildGeneratedAfter[key] = next
+	r.imageBuild.generatedAfter[key] = next
 	var failed error
 	for _, a := range artifacts {
 		grant, err := grantFor(a)
@@ -93,11 +93,11 @@ func (r *Runtime) reclaimImageBuildGenerated(ctx context.Context, g imagebuild.G
 		if err != nil {
 			return errors.Join(err, opened.Directory.Close())
 		}
-		if r.imageBuildTree != nil && r.imageBuildTree.scope == a.Scope.Hash() {
-			if cause := r.imageBuildTree.Close(); cause != nil {
+		if r.imageBuild.tree != nil && r.imageBuild.tree.scope == a.Scope.Hash() {
+			if cause := r.imageBuild.tree.Close(); cause != nil {
 				return errors.Join(cause, spool.Close(), opened.Directory.Close())
 			}
-			r.imageBuildTree = nil
+			r.imageBuild.tree = nil
 		}
 		err = spool.ReclaimGenerated(ctx, g, lease)
 		err = errors.Join(err, spool.Close(), opened.Directory.Close())

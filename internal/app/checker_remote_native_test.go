@@ -24,11 +24,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestL1ManagedTwoOwnerRemoteChecksAndCompiledCache(t *testing.T) {
-	if (os.Getenv("SFC_LIFECYCLE_COMPILER_IMAGE") == "" && os.Getenv("SFC_LIFECYCLE_COMPILER_CACHE") == "") || os.Getenv("SFC_DOCKER_TEST_REMOTE_CIDR") == "" {
-		t.Skip("explicit compiler image and owned second CIDR baseline required")
+func TestL1ManagedTwoOwnerRemoteChecks(t *testing.T) {
+	if os.Getenv("SFC_DOCKER_TEST_REMOTE_CIDR") == "" {
+		t.Skip("owned second CIDR baseline required")
 	}
-	runManagedAppOwner(t, true, true, true, true, managedAppRemoteCompiledChecker, true, false, false, true)
+	runManagedAppOwner(t, true, true, true, true, managedAppRemoteChecker, true, false, false, true)
 }
 
 func checkerRemoteNativeCIDR(t *testing.T) netip.Prefix {
@@ -96,34 +96,44 @@ func prepareManagedRemoteCheckerApp(t *testing.T, document, management []byte, p
 	// their writer; the original owner fixture removes its retained test data.
 	input.Volumes["remote-data"] = volume
 	sum := sha256.Sum256([]byte("volume-original"))
-	script := fmt.Sprintf(`package checker
-import("context"; lifecycle "github.com/jay94ks/seafield/lifecycle/v1")
-func Check(ctx context.Context,in lifecycle.Request,p lifecycle.Probe)(lifecycle.Result,error){
- fail:=lifecycle.Result{Schema:1,Status:"fail",Reason:"remote-not-ready"}
- switch in.Parameters["kind"] {
- case "healthz":
- h,err:=p.Healthz(ctx,lifecycle.HTTPProbe{Service:"z-remote",Port:8080,Path:"/readyz",Method:"GET",ExpectedStatus:[]int{200},MaxBytes:4096});if err!=nil{return lifecycle.Result{},err};if !h.Match{return fail,nil}
- case "file":
- f,err:=p.File(ctx,lifecycle.FileProbe{Service:"z-remote",Path:"/data/marker",Kind:"regular",ContentDigest:"%x",MaxBytes:4096});if err!=nil{return lifecycle.Result{},err};if !f.Exists||!f.Match{return fail,nil}
- case "exec":
- e,err:=p.Exec(ctx,lifecycle.ExecProbe{Service:"z-remote",Argv:[]string{"/backend","--volume-probe"},MaxBytes:4096});if err!=nil{return lifecycle.Result{},err};if !e.Exited||e.ExitCode!=0{return fail,nil}
- case "connect":
- c,err:=p.Connect(ctx,lifecycle.TCPProbe{Service:"z-remote",Port:8080});if err!=nil{return lifecycle.Result{},err};if !c.Connected{return fail,nil}
- default:return lifecycle.Result{Schema:1,Status:"unknown",Reason:"invalid-probe-kind"},nil
- }
- return lifecycle.Result{Schema:1,Status:"pass",Reason:"remote-ready"},nil
-}`, sum)
-	for _, compiled := range []bool{false, true} {
-		alias := fmt.Sprintf("remote-%t", compiled)
-		selected := compiled
-		input.Sfc.Lifecycle.Scripts[alias] = checker.Script{Source: script + fmt.Sprintf("\n// compiled=%t\n", compiled), Compile: &selected}
-		for _, kind := range []string{"healthz", "file", "exec", "connect"} {
-			input.Sfc.Lifecycle.Checks = append(input.Sfc.Lifecycle.Checks, deployment.LifecycleCheck{ID: alias + "-" + kind, Phase: contract.Readiness, Interval: "45s", Timeout: "3s", LifecycleTemplate: deployment.LifecycleTemplate{Script: alias, Parameters: deployment.LifecycleParameters(fmt.Sprintf(`{"kind":%q}`, kind))}})
-		}
+	script := fmt.Sprintf(`export default async function check(req, p) {
+  const fail = { status: "fail", reason: "remote-not-ready" };
+  switch (req.parameters.kind) {
+  case "healthz": {
+    const h = await p.healthz({ service: "z-remote", port: 8080, path: "/readyz", method: "GET", expect: [200], maxBytes: 4096 });
+    if (!h.match) return fail;
+    break;
+  }
+  case "file": {
+    const f = await p.file({ service: "z-remote", path: "/data/marker", kind: "regular", digest: "%x", maxBytes: 4096 });
+    if (!f.exists || !f.match) return fail;
+    break;
+  }
+  case "exec": {
+    const e = await p.exec({ service: "z-remote", argv: ["/backend", "--volume-probe"], maxBytes: 4096 });
+    if (!e.exited || e.exitCode !== 0) return fail;
+    break;
+  }
+  case "connect": {
+    const c = await p.connect({ service: "z-remote", port: 8080 });
+    if (!c.connected) return fail;
+    break;
+  }
+  default:
+    return { status: "unknown", reason: "invalid-probe-kind" };
+  }
+  return { status: "pass", reason: "remote-ready" };
+}
+`, sum)
+	const alias = "remote"
+	input.Sfc.Lifecycle.Scripts[alias] = checker.Script{Source: script}
+	for _, kind := range []string{"healthz", "file", "exec", "connect"} {
+		input.Sfc.Lifecycle.Checks = append(input.Sfc.Lifecycle.Checks, deployment.LifecycleCheck{ID: alias + "-" + kind, Phase: contract.Readiness, Interval: "45s", Timeout: "3s", LifecycleTemplate: deployment.LifecycleTemplate{Script: alias, Parameters: deployment.LifecycleParameters(fmt.Sprintf(`{"kind":%q}`, kind))}})
 	}
-	// Eleven required checks share one coordinator worker. Each has the same
+	// The required checks share one coordinator worker. Each has the same
 	// original 3s execution bound, including one remote effect, not a forced
-	// four-effect batch. Cadence45s/freshness48s exceeds serial33s plus overhead.
+	// four-effect batch. Cadence45s/freshness48s exceeds the serial runs plus
+	// overhead.
 	for index := range input.Sfc.Lifecycle.Checks {
 		input.Sfc.Lifecycle.Checks[index].Interval = "45s"
 	}
@@ -157,11 +167,9 @@ func Check(ctx context.Context,in lifecycle.Request,p lifecycle.Probe)(lifecycle
 }
 
 func managedRemoteCheckerKind(name string) string {
-	for _, mode := range []string{"false", "true"} {
-		for _, kind := range []string{"healthz", "file", "exec", "connect"} {
-			if name == "remote-"+mode+"-"+kind {
-				return kind
-			}
+	for _, kind := range []string{"healthz", "file", "exec", "connect"} {
+		if name == "remote-"+kind {
+			return kind
 		}
 	}
 	return ""
@@ -170,8 +178,8 @@ func managedRemoteCheckerKind(name string) string {
 func verifyManagedRemoteCheckerResults(t *testing.T, ctx context.Context, source, provider *Runtime, wait func(string, func() bool)) {
 	t.Helper()
 	wait("original remote checkers have joined", func() bool {
-		source.checkerRunMu.Lock()
-		defer source.checkerRunMu.Unlock()
+		source.checkers.runMu.Lock()
+		defer source.checkers.runMu.Unlock()
 		rows, err := source.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
 		if err != nil {
 			t.Fatal(err)
@@ -191,11 +199,11 @@ func verifyManagedRemoteCheckerResults(t *testing.T, ctx context.Context, source
 			}
 			found++
 		}
-		return found == 8
+		return found == 4
 	})
 	t.Helper()
-	source.checkerRunMu.Lock()
-	defer source.checkerRunMu.Unlock()
+	source.checkers.runMu.Lock()
+	defer source.checkers.runMu.Unlock()
 	rows, err := source.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
 	if err != nil {
 		t.Fatal(err)
@@ -221,16 +229,16 @@ func verifyManagedRemoteCheckerResults(t *testing.T, ctx context.Context, source
 		expected[call.Header] = name
 		modes[name] = true
 	}
-	if len(modes) != 8 || len(expected) != 8 {
-		t.Fatal("Yaegi and compiled remote result both required")
+	if len(modes) != 4 || len(expected) != 4 {
+		t.Fatal("every remote probe kind needs its result")
 	}
-	provider.checkerRemoteMu.Lock()
-	defer provider.checkerRemoteMu.Unlock()
+	provider.checkers.remoteMu.Lock()
+	defer provider.checkers.remoteMu.Unlock()
 	rows, err = provider.reports.ScanBounded(checkerRemotePrefix, checkerRemoteSlots, checkerRemoteTotalBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) < 8 {
+	if len(rows) < 4 {
 		t.Fatal("provider did not persist actual native calls")
 	}
 	matched := map[[32]byte]bool{}
@@ -249,23 +257,7 @@ func verifyManagedRemoteCheckerResults(t *testing.T, ctx context.Context, source
 			matched[call.Header] = true
 		}
 	}
-	if len(matched) != 8 {
-		t.Fatal("both modes require each original typed provider closure", len(matched))
-	}
-	book, err := source.controlPolicy.Lifecycles(mustCheckerView(t, ctx, source).State)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, job := range book.BuildJobs() {
-		if job.Intent.Owner != provider.Identity.Public || job.Phase != "closed" {
-			t.Fatal("remote finite builder did not close")
-		}
-		for _, input := range job.Intent.Inputs {
-			fact, data, err := source.checkerSources.CompiledArtifact(ctx, job.Intent.Tenant, input.Recipe)
-			clear(data)
-			if err != nil || fact.Build.Builder != provider.Identity.Public || fact.Owner != source.Identity.Public {
-				t.Fatal("member transfer changed original builder", err)
-			}
-		}
+	if len(matched) != 4 {
+		t.Fatal("each probe kind needs its original typed provider closure", len(matched))
 	}
 }

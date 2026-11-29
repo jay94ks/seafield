@@ -211,6 +211,7 @@ func (m *ProjectionStore) scope(raw string) (Binding, error) {
 func (m *ProjectionStore) Publish(ctx context.Context, b Binding, stage Stage, revision uint64, capacity int) (workload.InputRef, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	b = b.projectionView()
 	ref := projectionReference(b)
 	if m.closed || !validBinding(b) || b.d.Cluster != m.cluster || b.d.Needs.Use.NodeKey != m.node || stage.Binding() != b.Digest() || m.gate(ctx, b) != nil {
 		return ref, ErrProjectionStore

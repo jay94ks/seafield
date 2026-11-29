@@ -25,7 +25,4 @@ func TestCheckerLifecycleMetadataQueryRequiresExplicitTenant(t *testing.T) {
 			t.Fatal(test.params, typed, ok)
 		}
 	}
-	if _, typed, ok := (Request{Method: "lifecycles", Tenant: "tenant", Params: json.RawMessage(`{"Tenant":"tenant"}`)}).typedMethod(); !typed || ok {
-		t.Fatal("legacy selector beside Params admitted")
-	}
 }

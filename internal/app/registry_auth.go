@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"time"
 
@@ -54,12 +54,12 @@ func (r *Runtime) registryCurrent(ctx context.Context, run control.RegistryRunRe
 	raw, _ := json.Marshal(request)
 	reply, err := r.appCall(ctx, "registry-work", raw)
 	if err != nil || reply.Local {
-		log.Printf("registry %s/%s: registry-work not answered by the leader: %v", run.Spec.Tenant, run.Spec.ID, err)
+		logsub.Warnf(logsub.Registry, "registry %s/%s: registry-work not answered by the leader: %v", run.Spec.Tenant, run.Spec.ID, err)
 		return state.State{}, control.Policy{}, registry.ErrUnavailable
 	}
 	work, err := schema.Decode[control.RegistryWork](reply.Data)
 	if err != nil || !registryWorkMatchesRun(work, run, r.Identity.Public) {
-		log.Printf("registry %s/%s: current registry work does not allow this run: %s", run.Spec.Tenant, run.Spec.ID, registryWorkMismatch(work, run, r.Identity.Public, err))
+		logsub.Warnf(logsub.Registry, "registry %s/%s: current registry work does not allow this run: %s", run.Spec.Tenant, run.Spec.ID, registryWorkMismatch(work, run, r.Identity.Public, err))
 		return state.State{}, control.Policy{}, registry.ErrUnavailable
 	}
 	view, err := r.Engine().ReadAtLeast(ctx, work.Index)
@@ -75,7 +75,7 @@ func (r *Runtime) registryCurrent(ctx context.Context, run control.RegistryRunRe
 	// at this at-least barrier; exact root equality is a mutation CAS contract.
 	current, err := p.RegistryWork(view.State, r.Identity.Public, request)
 	if err != nil || !registryWorkMatchesRun(current, run, r.Identity.Public) {
-		log.Printf("registry %s/%s: local registry work does not allow this run: %s", run.Spec.Tenant, run.Spec.ID, registryWorkMismatch(current, run, r.Identity.Public, err))
+		logsub.Warnf(logsub.Registry, "registry %s/%s: local registry work does not allow this run: %s", run.Spec.Tenant, run.Spec.ID, registryWorkMismatch(current, run, r.Identity.Public, err))
 		return state.State{}, control.Policy{}, registry.ErrUnavailable
 	}
 	return view.State, p, nil
@@ -95,6 +95,9 @@ func registrySubjectPermission(p control.Policy, c access.Catalog, subject regis
 		return registry.ErrUnauthorized
 	}
 	session := *subject.Session
+	if tenant == "" {
+		return clusterRegistrySubjectPermission(p, c, session, permission, now)
+	}
 	allowed := func(action access.Action, node string) bool {
 		return c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), now, tenant, action, node) == nil
 	}
@@ -113,6 +116,15 @@ func registrySubjectPermission(p control.Policy, c access.Catalog, subject regis
 		}
 	}
 	return registry.ErrForbidden
+}
+
+// clusterRegistrySubjectPermission is a person on a cluster built-in
+// registry; control.ClusterRegistryAllowed holds the rule.
+func clusterRegistrySubjectPermission(p control.Policy, c access.Catalog, session access.Session, permission registry.Permission, now int64) error {
+	if p.ClusterRegistryAllowed(c, session, permission.Action, now) != nil {
+		return registry.ErrForbidden
+	}
+	return nil
 }
 
 func registryGrantCurrent(p control.Policy, s state.State, run control.RegistryRunRef, g registry.Grant, permission registry.Permission, now int64) error {
@@ -157,7 +169,7 @@ func registryGrantCurrent(p control.Policy, s state.State, run control.RegistryR
 func (r *Runtime) registryAuthorization(run control.RegistryRunRef, store *registry.Store) registry.Authorization {
 	return registry.Authorization{
 		Check: func(ctx context.Context, token string, permission registry.Permission) error {
-			if r.registryFailed.Load() {
+			if r.registry.failed.Load() {
 				return registry.ErrUnavailable
 			}
 			now := time.Now().Unix()
@@ -181,7 +193,7 @@ func (r *Runtime) registryAuthorization(run control.RegistryRunRef, store *regis
 			return nil
 		},
 		Token: func(ctx context.Context, q registry.TokenRequest) (registry.TokenResponse, error) {
-			if r.registryFailed.Load() {
+			if r.registry.failed.Load() {
 				return registry.TokenResponse{}, registry.ErrUnavailable
 			}
 			now := time.Now().Unix()

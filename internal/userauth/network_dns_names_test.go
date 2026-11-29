@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 )
 
@@ -37,7 +38,7 @@ func TestResourcesParams(t *testing.T) {
 			t.Errorf("%s: decoded=%v", raw, got)
 		}
 	}
-	if (ResourcesQuery{After: string(make([]byte, 513))}).Valid() {
+	if (api.ResourcesQuery{After: string(make([]byte, 513))}).Valid() {
 		t.Fatal("oversized cursor accepted")
 	}
 }

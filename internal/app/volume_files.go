@@ -88,10 +88,10 @@ func (r *Runtime) runVolumeFile(ctx context.Context, session access.Session, job
 		}
 		return owner.runVolumeFile(ctx, session, job, channel)
 	}
-	if !r.volumeSourceMu.TryLock() {
+	if !r.volume.sourceMu.TryLock() {
 		return userauth.VolumeFileReply{}, sfcp.ErrBudget
 	}
-	defer r.volumeSourceMu.Unlock()
+	defer r.volume.sourceMu.Unlock()
 	r.inputLife.RLock()
 	defer r.inputLife.RUnlock()
 	if r.ctx.Err() != nil || r.nativeVolumes == nil || job.Native.Owner.Key != r.Identity.Public {
@@ -243,13 +243,13 @@ func (r *Runtime) runVolumeFile(ctx context.Context, session access.Session, job
 			var writeErr *volumes.FileWriteError
 			known := job.Method != "volume-file-put" || errors.As(e, &writeErr) && !writeErr.MayHavePublished
 			if known {
-				reply.Code = "unavailable"
+				reply.Code = cluster.ReplyUnavailable
 				if errors.Is(e, volumes.ErrFileConflict) {
 					reply.Code = "conflict"
 				} else if errors.Is(e, volumes.ErrFileLimit) {
 					reply.Code = "limit"
 				} else if errors.Is(e, volumes.ErrFilePath) {
-					reply.Code = "invalid"
+					reply.Code = cluster.ReplyInvalid
 				}
 				e = nil
 			}
@@ -309,7 +309,7 @@ func (r *Runtime) reportVolumeFile(ctx context.Context, job control.VolumeFileJo
 	gone := volumes.Gone{Scope: job.Request.Scope, Consumer: job.Consumer, Stopped: true, MountsGone: true}
 	gone.Signature = ed25519.Sign(r.Identity.Private, volumes.GoneBytes(gone))
 	report := control.VolumeFileReport{Schema: 1, Operation: "file", ID: job.ID, Code: reply.Code, Epoch: view.State.ModuleEpoch(), RootRevision: view.State.Object(control.VolumesKey).Revision, At: time.Now().Unix(), Result: reply.Result, Gone: gone}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.VolumeFileReportBytes(report))
+	report.Signature = r.sign(control.VolumeFileReportBytes(report))
 	raw, _ := json.Marshal(report)
 	out, err := r.appCall(ctx, "volume-file-report", raw)
 	if err != nil {
@@ -324,10 +324,10 @@ func (r *Runtime) reportVolumeFile(ctx context.Context, job control.VolumeFileJo
 // Only positively completed original I/O is auto-settled after a disconnect or
 // credential revocation. Applying/unknown writes retain their exact references.
 func (r *Runtime) advanceVolumeFiles(ctx context.Context, v cluster.View) error {
-	if r.reports == nil || r.nativeVolumes == nil || !r.volumeSourceMu.TryLock() {
+	if r.reports == nil || r.nativeVolumes == nil || !r.volume.sourceMu.TryLock() {
 		return nil
 	}
-	defer r.volumeSourceMu.Unlock()
+	defer r.volume.sourceMu.Unlock()
 	rows, err := r.reports.ScanBounded("volume/file/", 256, 32<<20)
 	if err != nil {
 		return err

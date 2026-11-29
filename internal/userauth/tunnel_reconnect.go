@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -12,20 +13,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
-
-// TunnelPlanQuery names one down server-to-server link to reconnect.
-type TunnelPlanQuery struct{ Node, Peer string }
-
-func (q TunnelPlanQuery) Valid() bool {
-	return control.TunnelQuery{Node: q.Node, Peer: q.Peer}.Valid(true)
-}
-
-// TunnelStatusQuery names one recorded reconnect operation.
-type TunnelStatusQuery struct{ Operation string }
-
-func (q TunnelStatusQuery) Valid() bool {
-	return control.TunnelQuery{Operation: q.Operation}.Valid(false)
-}
 
 func tunnelRefusal(err error) string {
 	switch {
@@ -40,7 +27,7 @@ func tunnelRefusal(err error) string {
 var (
 	// TunnelReconnectPlanMethod plans the reconnect of a link the servers'
 	// signed observations report down (system administrator).
-	TunnelReconnectPlanMethod = define(Method[TunnelPlanQuery, control.TunnelPlan]{Name: "tunnel-reconnect-plan"}, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q TunnelPlanQuery) (control.TunnelPlan, string) {
+	_ = define(api.TunnelReconnectPlanMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.TunnelPlanQuery) (control.TunnelPlan, string) {
 		if s.NodeObservations == nil {
 			return control.TunnelPlan{}, "unavailable"
 		}
@@ -55,7 +42,7 @@ var (
 		return plan, "ok"
 	})
 	// TunnelReconnectStatusMethod reads one reconnect operation.
-	TunnelReconnectStatusMethod = define(Method[TunnelStatusQuery, control.TunnelStatus]{Name: "tunnel-reconnect-status"}, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q TunnelStatusQuery) (control.TunnelStatus, string) {
+	_ = define(api.TunnelReconnectStatusMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TunnelStatusQuery) (control.TunnelStatus, string) {
 		status, err := s.Policy.TunnelStatus(view.State, session, time.Now().Unix(), control.TunnelQuery{Operation: q.Operation})
 		if err != nil {
 			return control.TunnelStatus{}, tunnelRefusal(err)
@@ -65,7 +52,7 @@ var (
 )
 
 func (c Client) TunnelReconnectPlan(ctx context.Context, peer sfcp.Peer, session access.Session, node, link string) (control.TunnelPlan, error) {
-	p, err := call(ctx, c, peer, session, TunnelReconnectPlanMethod, TunnelPlanQuery{Node: node, Peer: link})
+	p, err := call(ctx, c, peer, session, api.TunnelReconnectPlanMethod, api.TunnelPlanQuery{Node: node, Peer: link})
 	if err != nil {
 		return control.TunnelPlan{}, err
 	}
@@ -76,7 +63,7 @@ func (c Client) TunnelReconnectPlan(ctx context.Context, peer sfcp.Peer, session
 }
 
 func (c Client) TunnelReconnectStatus(ctx context.Context, peer sfcp.Peer, session access.Session, operation string) (control.TunnelStatus, error) {
-	r, err := call(ctx, c, peer, session, TunnelReconnectStatusMethod, TunnelStatusQuery{Operation: operation})
+	r, err := call(ctx, c, peer, session, api.TunnelReconnectStatusMethod, api.TunnelStatusQuery{Operation: operation})
 	if err != nil {
 		return control.TunnelStatus{}, err
 	}

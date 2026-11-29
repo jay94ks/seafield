@@ -22,7 +22,7 @@ import (
 )
 
 // Incident response guidelines (W2.3a, UI-BA). Cluster guidelines are the
-// system administrators', workspace and app guidelines the workspace
+// system administrators', tenant and app guidelines the tenant
 // managers'. They go to diagnosis and the coordinator as people's
 // instructions, but the code keeps their limits: they cannot add actions,
 // lower grades or lift what a higher scope ruled out, and the impact
@@ -67,7 +67,7 @@ func (g guideScope) upper() []guideScope {
 	return nil
 }
 
-// guideStack is the scopes an incident uses: cluster, then the workspace
+// guideStack is the scopes an incident uses: cluster, then the tenant
 // and the app for an app incident.
 func guideStack(in *store.Incident) []guideScope {
 	if in.Scope != "app" {
@@ -100,7 +100,7 @@ func (s *Server) guideAccess(w http.ResponseWriter, r *http.Request, ws *webSess
 		return false
 	}
 	if manage && !acc.canGuide(g, true) {
-		writeError(w, http.StatusForbidden, "denied", "only the workspace's managers (workspace and app guidelines) or system administrators (cluster guidelines)")
+		writeError(w, http.StatusForbidden, "denied", "only the tenant's managers (tenant and app guidelines) or system administrators (cluster guidelines)")
 		return false
 	}
 	return true
@@ -131,7 +131,7 @@ var guideWarnRE = []struct {
 	re  *regexp.Regexp
 	why string
 }{
-	{regexp.MustCompile(`(?i)재부팅|reboot|재시작해\s*서버|ssh`), "guide-warn.not-listed"},
+	{regexp.MustCompile(`(?i)재부팅|reboot|재시작해\s*(서버|노드)|ssh`), "guide-warn.not-listed"},
 	{regexp.MustCompile(`(?i)삭제|지우|delete|drop\s+table|rm\s+-rf|prune`), "guide-warn.delete"},
 	{regexp.MustCompile(`(?i)비밀번호|비밀값|password|secret|token|토큰|api\s*key`), "guide-warn.secret"},
 	{regexp.MustCompile(`(?i)(등급|영향).{0,8}(낮|low)|자동으로\s*(실행|승인)|승인\s*없이|without\s+approval`), "guide-warn.policy"},
@@ -178,7 +178,7 @@ type guideActionChoice struct {
 	BlockedBy string `json:"blockedBy,omitempty"`
 }
 
-// guideChoices: what the scope may pick (workspace managers cannot read
+// guideChoices: what the scope may pick (tenant managers cannot read
 // the cluster policy or MCP settings themselves).
 func (s *Server) guideChoices(ctx context.Context, lang string, ws *webSession, g guideScope) map[string]any {
 	blocked := s.upperAvoid(g)
@@ -670,7 +670,7 @@ func (s *Server) handleTestGuide(w http.ResponseWriter, r *http.Request, ws *web
 	cfg := s.aiConfig()
 	ex := newAIExcluder(cfg.Data.ExcludeTenants)
 	if t, _ := aiTries(cfg, s.aiCatalogs(), cfg.Roles[roleDiagnosis], false); len(t) == 0 || in.Tenant != "" && ex.has(in.Tenant) {
-		writeError(w, http.StatusConflict, "ai-unavailable", "diagnosis is off, has no usable model, or this workspace is not sent to AI")
+		writeError(w, http.StatusConflict, "ai-unavailable", "diagnosis is off, has no usable model, or this tenant is not sent to AI")
 		return
 	}
 	var recent []store.IncidentSignal
@@ -734,7 +734,7 @@ func (s *Server) handleTestGuide(w http.ResponseWriter, r *http.Request, ws *web
 }
 
 // coordinatorGuides is the guidelines block for a coordinator turn: the
-// scopes of the incidents attached and of the app or workspace on screen,
+// scopes of the incidents attached and of the app or tenant on screen,
 // that deliver to the coordinator and that the person may read.
 func (s *Server) coordinatorGuides(ctx context.Context, ws *webSession, chips []map[string]string, path string, ex *aiExcluder) string {
 	var scopes []guideScope

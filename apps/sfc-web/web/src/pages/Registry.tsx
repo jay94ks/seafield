@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 이미지 관리 › 내장 저장소 탭 (UI-80, 캔버스 Registry · RegistryIx).
-// 계약: docs/reference/web-api.md "내장 저장소 (UI-80)". 정의 검사·데이터 저장소 확인·서버 권한은 sfcd 몫이다.
-// 켜짐(enabled)과 서비스 중(status=serving)은 다르다: 서비스 중은 서버 보고이지 외부 TLS 접속 검사가 아니다.
+// 이미지 관리 › 내장 저장소 탭 (UI-80, 캔버스 Registry · RegistryIx). 인그레스 카드(UI-80I)는 RegistryIngress.tsx.
+// 계약: docs/reference/web-api.md "내장 저장소 (UI-80)". 정의 검사·데이터 저장소 확인·노드 권한은 sfcd 몫이다.
+// 켜짐(enabled)과 서비스 중(status=serving)은 다르다: 서비스 중은 노드 보고이지 외부 TLS 접속 검사가 아니다.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, noEndpoint } from '../api/client';
 import { dashboard, imageTrust, imageTrustPath, registries, registryPath, volumes as fetchVolumes } from '../api/endpoints';
@@ -21,8 +21,9 @@ import { fmtBytes, until } from '../lib/format';
 import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { registriesLive, volumesLive } from '../lib/liveTopics';
+import { RegistryIngressCard } from './RegistryIngress';
 
-const NEED = '이 작업 공간의 관리 권한이 필요합니다';
+const NEED = '이 테넌트의 관리 권한이 필요합니다';
 const GiB = 1 << 30;
 
 export const STATUS: Record<RegistryStatus, [string, Tone]> = {
@@ -65,7 +66,7 @@ export function RegistryTab() {
   return (
     <>
       <HelpBox terms="이미지 저장소 (Registry) · 접속 주소 (endpoint) · 받기/올리기 (pull/push)">
-        <b>이 화면은</b> 앱 이미지를 올려 두고 받아 가는 이 작업 공간({tenant})의 이미지 저장소를 관리합니다. 이미지 저장소는 작업 공간마다 따로 있어서, 위에서 작업 공간을 바꾸면 그 작업 공간의 저장소만 보입니다. 다른 작업 공간의 앱은 이 저장소의 이미지를 받을 수 없습니다.
+        <b>이 화면은</b> 앱 이미지를 올려 두고 받아 가는 이 테넌트({tenant})의 이미지 저장소를 관리합니다. 이미지 저장소는 테넌트마다 따로 있어서, 위에서 테넌트를 바꾸면 그 테넌트의 저장소만 보입니다. 다른 테넌트의 앱은 이 저장소의 이미지를 받을 수 없습니다.
       </HelpBox>
       <Card
         title="내장 저장소"
@@ -90,7 +91,7 @@ export function RegistryTab() {
                       <tr>
                         <th>ID</th>
                         <th>접속 주소</th>
-                        <th>서버</th>
+                        <th>노드</th>
                         <th>목표</th>
                         <th>관측</th>
                         <th aria-label="작업" />
@@ -137,18 +138,19 @@ export function RegistryTab() {
                       {!rows.length && (
                         <tr>
                           <td colSpan={6} className="muted">
-                            이 작업 공간에 내장 저장소가 없습니다.
+                            이 테넌트에 내장 저장소가 없습니다.
                           </td>
                         </tr>
                       )}
                     </tbody>
                   </table>
                 </div>
-                <span className="small muted">서비스 중은 서버 보고 관측이며 외부 TLS 접속 성공을 뜻하지 않습니다. 삭제는 정의만 지우고 데이터 저장소 데이터는 보존합니다.</span>
+                <span className="small muted">서비스 중은 노드 보고 관측이며 외부 TLS 접속 성공을 뜻하지 않습니다. 삭제는 정의만 지우고 데이터 저장소 데이터는 보존합니다.</span>
                 <div className="grid-2">
                   {cur && cur.limits && <SettingsCard key={cur.id} tenant={tenant} r={cur} canDeploy={canDeploy} onDone={refresh} />}
                   {cur && !cur.deleted && <CredentialCard key={`cred/${cur.id}`} tenant={tenant} r={cur} focus={cred === cur.id} />}
                 </div>
+                {cur && !cur.deleted && cur.ingressDefaults && <RegistryIngressCard key={`ingress/${cur.id}`} tenant={tenant} r={cur} canDeploy={canDeploy} onDone={refresh} />}
               </>
             );
           }}
@@ -233,7 +235,7 @@ function SettingsCard({ tenant, r, canDeploy, onDone }: { tenant: string; r: Reg
         <Field label="접속 주소" hint="TLS 이름 host[:포트]">
           <input className="mono" value={f.endpoint} onChange={set('endpoint')} disabled={off} spellCheck={false} />
         </Field>
-        <Field label="받는 주소" hint="서버에서 듣는 IP:포트" error={portBad ? '접속 주소의 포트와 같아야 합니다' : undefined}>
+        <Field label="받는 주소" hint="노드에서 듣는 IP:포트" error={portBad ? '접속 주소의 포트와 같아야 합니다' : undefined}>
           <input className="mono" value={f.address} onChange={set('address')} disabled={off} spellCheck={false} />
         </Field>
         <Field label="TLS 인증서" hint="접속 주소의 호스트로 인증서 보관함에서 찾습니다">
@@ -244,7 +246,7 @@ function SettingsCard({ tenant, r, canDeploy, onDone }: { tenant: string; r: Reg
             <option>{r.volume ?? '—'} (보존 고정)</option>
           </select>
         </Field>
-        <Field label="서버">
+        <Field label="노드">
           <select value={f.node} onChange={set('node')} disabled={off}>
             {!(nodes.data?.nodes ?? []).some((n) => n.id === f.node) && <option value={f.node}>{f.node || '—'}</option>}
             {(nodes.data?.nodes ?? []).map((n) => (
@@ -379,7 +381,7 @@ function ActDialog({ tenant, r, act, apps, onClose, onDone }: { tenant: string; 
           </div>
         )}
         {act === 'delete' && <div>저장소 정의만 지웁니다. 데이터 저장소 {r.volume ?? '—'}는 남고, 데이터 저장소 화면에서 따로 지울 수 있습니다. 지운 ID는 다시 쓸 수 없습니다.</div>}
-        {act === 'start' && <div>{r.node ?? '서버'}에서 저장소를 다시 켭니다. 서버가 보고하면 서비스 중으로 바뀝니다.</div>}
+        {act === 'start' && <div>{r.node ?? '노드'}에서 저장소를 다시 켭니다. 노드가 보고하면 서비스 중으로 바뀝니다.</div>}
         {need && (
           <Field
             label={
@@ -422,7 +424,7 @@ function CreateDialog({ tenant, taken: live, onClose, onDone }: { tenant: string
   const idBad = id !== '' && (!ID_RE.test(id) || taken.includes(id));
   const epBad = endpoint !== '' && !AUTH_RE.test(endpoint.trim());
   const ok = ID_RE.test(id) && !taken.includes(id) && AUTH_RE.test(endpoint.trim()) && !!vol;
-  // 내장 저장소는 작업 공간 전용이라 그 저장소 전부(**)를 믿는다(sfcd는 경로 ** 또는 정확한 경로만 받는다)
+  // 내장 저장소는 테넌트 전용이라 그 저장소 전부(**)를 믿는다(sfcd는 경로 ** 또는 정확한 경로만 받는다)
   const rule = { registry: endpoint.trim(), repository: '**' };
   const addTrust = async () => {
     setTrustErr(undefined);
@@ -479,7 +481,7 @@ function CreateDialog({ tenant, taken: live, onClose, onDone }: { tenant: string
         <Field label="접속 주소" hint="TLS 이름 host[:포트]. 받는 주소는 0.0.0.0:같은 포트로 정해집니다" error={epBad ? '소문자 host[:포트]' : undefined}>
           <input className="mono" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} disabled={finished} placeholder="registry-ci.sfc:5000" spellCheck={false} autoComplete="off" />
         </Field>
-        <Field label="저장 데이터 저장소" hint="이 작업 공간의 보존 고정 데이터 저장소. 저장소 서버는 기본으로 그 서버입니다">
+        <Field label="저장 데이터 저장소" hint="이 테넌트의 보존 고정 데이터 저장소. 저장소 노드는 기본으로 그 노드입니다">
           <select value={volume} onChange={(e) => (setVolume(e.target.value), setNode(''))} disabled={finished}>
             <option value="">고르세요</option>
             {candidates.map((v) => (
@@ -491,13 +493,13 @@ function CreateDialog({ tenant, taken: live, onClose, onDone }: { tenant: string
           </select>
         </Field>
         {vols.data && !candidates.length && <div className="note wa small">보존 고정 데이터 저장소가 없습니다. 데이터 저장소 화면에서 먼저 만드세요.</div>}
-        <Field label="서버">
+        <Field label="노드">
           <select value={node || vol?.node || ''} onChange={(e) => setNode(e.target.value)} disabled={finished || !vol}>
             {!vol && <option value="">데이터 저장소를 먼저 고르세요</option>}
             {(nodes.data?.nodes ?? []).map((n) => (
               <option key={n.id} value={n.id} disabled={n.phase !== 'ready'}>
                 {n.id}
-                {n.id === vol?.node ? ' (데이터 저장소 서버)' : ''}
+                {n.id === vol?.node ? ' (데이터 저장소 노드)' : ''}
               </option>
             ))}
           </select>

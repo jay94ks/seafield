@@ -2,16 +2,64 @@
 
 package app
 
-import "sync"
+import (
+	"context"
+	"sync"
+
+	"github.com/jay94ks/seafield/internal/cluster"
+)
 
 // nodeJob is one kind of node-side job (raft compaction, tunnel reconnect,
-// image cache prune): at most one run of a kind is in flight on this node,
-// and every run is tracked by the runtime's WaitGroup so Close waits for it.
-// The job's own code only decides what to run; this owns the busy flag and
-// the goroutine. See devel/refactor/18-sfcd-structure.md (S4).
+// image cache prune, deploy image resolution): at most one run of a kind is
+// in flight on this node, and every run is tracked by the runtime's
+// WaitGroup so Close waits for it. The job's own code only decides what to
+// run; this owns the busy flag and the goroutine. See
+// devel/refactor/18-sfcd-structure.md (S4).
 type nodeJob struct {
 	mu   sync.Mutex
 	busy bool
+}
+
+// nodeJobKind is a job kind the member loop starts from committed state.
+type nodeJobKind struct {
+	name string
+	job  *nodeJob
+	// pending lists the operations this node should run now, in order.
+	pending func(v cluster.View) []string
+	// run does one operation, its reports included.
+	run func(op string)
+}
+
+// nodeJobKinds are the kinds startJobs drives. They are built per call so a
+// Runtime literal (tests) needs no setup.
+func (r *Runtime) nodeJobKinds() []nodeJobKind {
+	return []nodeJobKind{
+		{name: "image cache", job: &r.imageCacheJob, pending: r.pendingImageCache, run: r.runImageCache},
+		{name: "tunnel reconnects", job: &r.tunnelJob, pending: r.pendingTunnelReconnects, run: r.runTunnelReconnect},
+		{name: "compactions", job: &r.compactJob, pending: r.pendingCompactions, run: r.runCompaction},
+	}
+}
+
+// startJobs starts, for each job kind that is not already running, the
+// first operation v says this node should run.
+func (r *Runtime) startJobs(v cluster.View) {
+	for _, kind := range r.nodeJobKinds() {
+		if ops := kind.pending(v); len(ops) > 0 {
+			r.startJob(kind.job, ops[0], kind.run)
+		}
+	}
+}
+
+// advanceNodeJobs reads committed state once and starts the pending jobs.
+func (r *Runtime) advanceNodeJobs(ctx context.Context) {
+	if r.reports == nil || ctx.Err() != nil {
+		return
+	}
+	v, err := r.Engine().Read(ctx, false)
+	if err != nil {
+		return
+	}
+	r.startJobs(v)
 }
 
 // startJob runs run(op) in the background unless a run of j is already in

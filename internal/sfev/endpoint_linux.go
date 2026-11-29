@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
 	"log"
 	"net"
@@ -59,6 +60,10 @@ type Endpoint struct {
 	closed bool
 	done   chan struct{}
 	wg     sync.WaitGroup
+
+	// wake ends anchorWatch on Close; watched is closed when it returned.
+	wake    [2]int
+	watched chan struct{}
 }
 
 // Open creates the socket in cfg.Dir (0600, owned by cfg.UID/GID) and starts
@@ -68,7 +73,7 @@ func Open(cfg Config) (*Endpoint, error) {
 		return nil, errors.New("sfev: incomplete endpoint config")
 	}
 	if cfg.Logf == nil {
-		cfg.Logf = log.Printf
+		cfg.Logf = func(format string, args ...any) { logsub.Infof(logsub.Vault, format, args...) }
 	}
 	info, err := os.Lstat(cfg.Dir)
 	if err != nil {
@@ -98,10 +103,36 @@ func Open(cfg Config) (*Endpoint, error) {
 		_ = anchor.Close()
 		return nil, err
 	}
-	e := &Endpoint{cfg: cfg, anchor: anchor, path: path, listener: listener, verifying: make(chan struct{}, MaxVerifying), done: make(chan struct{})}
+	e := &Endpoint{cfg: cfg, anchor: anchor, path: path, listener: listener, verifying: make(chan struct{}, MaxVerifying), done: make(chan struct{}), watched: make(chan struct{})}
+	if err = unix.Pipe2(e.wake[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+		_ = listener.Close()
+		_ = anchor.Close()
+		return nil, err
+	}
 	e.wg.Add(1)
 	go e.accept()
+	go e.anchorWatch()
 	return e, nil
+}
+
+// anchorWatch closes the endpoint as soon as the container's init process
+// ends (its pidfd turns readable), so a restarted container's processes
+// never attach to the endpoint of the container that was. Waiting is one
+// blocking poll, not a timer.
+func (e *Endpoint) anchorWatch() {
+	defer close(e.watched)
+	fds := []unix.PollFd{{Fd: int32(e.anchor.FD), Events: unix.POLLIN}, {Fd: int32(e.wake[0]), Events: unix.POLLIN}}
+	for {
+		_, err := unix.Poll(fds, -1)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err == nil && fds[1].Revents == 0 && fds[0].Revents&unix.POLLIN != 0 {
+			e.cfg.Logf("sfev %s: container process ended; closing the socket", e.cfg.Name)
+			go e.Close()
+		}
+		return
+	}
 }
 
 // Path is the socket's host path.
@@ -134,8 +165,10 @@ func (e *Endpoint) Close() error {
 	if s != nil {
 		s.notify(Event{Kind: closingEvent})
 	}
+	_, _ = unix.Write(e.wake[1], []byte{0})
+	<-e.watched
 	e.wg.Wait()
-	return errors.Join(err, e.anchor.Close())
+	return errors.Join(err, e.anchor.Close(), unix.Close(e.wake[0]), unix.Close(e.wake[1]))
 }
 
 // closingEvent is internal: Close's last word to a watch.
@@ -225,6 +258,9 @@ func (e *Endpoint) identify(conn *net.UnixConn) (peercred.Process, error) {
 }
 
 func (e *Endpoint) sameContainer(peer peercred.Process) error {
+	if err := peercred.Alive(e.anchor.FD); err != nil {
+		return fmt.Errorf("%w: the container this socket was opened for has ended", err)
+	}
 	return peercred.SameContainer(peer, e.anchor)
 }
 
@@ -236,8 +272,13 @@ const (
 	writeTimeout = 10 * time.Second
 )
 
+// idleTimeout closes (GOAWAY) a connection that holds the slot with no open
+// stream, so a forgotten connection does not keep the container's one slot.
+// An open /v1/watch stream is activity; PING frames are not.
+var idleTimeout = IdleTimeout
+
 func h2Server() *http2.Server {
-	return &http2.Server{MaxConcurrentStreams: maxStreams, WriteByteTimeout: writeTimeout, MaxReadFrameSize: 16 << 10}
+	return &http2.Server{MaxConcurrentStreams: maxStreams, WriteByteTimeout: writeTimeout, MaxReadFrameSize: 16 << 10, IdleTimeout: idleTimeout}
 }
 
 func h2Base(h http.Handler) *http.Server {

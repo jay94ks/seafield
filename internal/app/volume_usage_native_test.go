@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -161,11 +162,7 @@ func runRealVolumeOwnerBoundary(t *testing.T, withBackups, automatic, withRestor
 		}
 		address := p.LocalAddr().String()
 		_ = p.Close()
-		modules := "network: {enabled: false}\n workload: {enabled: false}\n ingress: {enabled: false}"
-		if endpoint != "" {
-			modules = fmt.Sprintf("network: {enabled: true}\n workload: {enabled: true}\n ingress: {enabled: false}")
-		}
-		raw := fmt.Sprintf("version: 1\nnode:\n id: %s\n listen: %q\n state_dir: %q\n identity_dir: %q\nmodules:\n %s\n", id, address, filepath.Join(root, id+"-state"), filepath.Join(root, id+"-key"), modules)
+		raw := fmt.Sprintf("version: 1\nid: %s\nlisten: %q\ndata: %q\ncontainers: {enabled: %t}\n", id, address, filepath.Join(root, id+"-state"), endpoint != "")
 		name := filepath.Join(root, id+".yaml")
 		if e = os.WriteFile(name, []byte(raw), 0600); e != nil {
 			t.Fatal(e)
@@ -217,7 +214,7 @@ func runRealVolumeOwnerBoundary(t *testing.T, withBackups, automatic, withRestor
 	}
 	admin := user()
 	enrolled, err := admin.Enroll(ctx, peerA, control.Enrollment{Schema: 1, RequestID: "enroll", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := admin.Login(ctx, peerA, "admin", adminKey.Private)
@@ -393,7 +390,7 @@ func runRealVolumeOwnerBoundary(t *testing.T, withBackups, automatic, withRestor
 		t.Fatal(err)
 	}
 	selector := control.VolumeSelector{App: "app", ID: "data"}
-	verify := func(reply userauth.VolumeUsageReply, e error) {
+	verify := func(reply api.VolumeUsageReply, e error) {
 		t.Helper()
 		if e != nil || !reply.Usage.Matches(ready) || reply.Usage.LogicalBytes != uint64(len(marker)) || reply.Index == 0 {
 			t.Fatal("remote native usage", reply.Usage, e)
@@ -414,7 +411,7 @@ func runRealVolumeOwnerBoundary(t *testing.T, withBackups, automatic, withRestor
 	metadataEntered, metadataRelease := gate.arm(ready.Owner.Native)
 	defer metadataRelease()
 	type usageAnswer struct {
-		reply userauth.VolumeUsageReply
+		reply api.VolumeUsageReply
 		err   error
 	}
 	metadataAnswer := make(chan usageAnswer, 1)

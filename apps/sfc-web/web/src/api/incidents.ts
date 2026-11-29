@@ -4,6 +4,7 @@
 // 데몬 계약 초안 전이라 화면이 기대하는 모양(/mnt/project-files/w2/incident-web-needs.md)으로 목업을 둔다.
 import { api, q } from './client';
 import type { DOp } from './dto';
+import { tr } from '../i18n';
 
 export type Level = 'off' | 'suggest' | 'auto-low';
 export type Impact = 'low' | 'medium' | 'high';
@@ -109,17 +110,17 @@ export interface DecideSkip {
   ai?: 'no-key' | 'role-off' | 'excluded';
   webhook?: 'none-linked' | 'disabled';
 }
-export const DECIDE_NAME: Record<Decider, string> = { ai: 'AI 진단', webhook: '웹훅 판단기', rules: '규칙만' };
-const SKIP_NAME: Record<string, string> = { 'no-key': 'AI 키 없음', 'role-off': '진단 역할 꺼짐', excluded: '이 작업 공간은 AI에서 뺌', 'none-linked': '연결된 판단 웹훅 없음', disabled: '판단 웹훅 꺼짐' };
+export const DECIDE_NAME: Record<Decider, string> = { ai: tr('AI 진단'), webhook: tr('웹훅 판단기'), rules: tr('규칙만') };
+const SKIP_NAME: Record<string, string> = { 'no-key': tr('AI 키 없음'), 'role-off': tr('진단 역할 꺼짐'), excluded: tr('이 테넌트는 AI에서 뺌'), 'none-linked': tr('연결된 판단 웹훅 없음'), disabled: tr('판단 웹훅 꺼짐') };
 /** 판단 순서 한 줄: AI 진단 → 안 되면 웹훅 판단기 → 규칙만 */
-export const decideChain = (d: Decider[]) => d.map((x, i) => (i === 0 ? DECIDE_NAME[x] : i === 1 ? ` → 안 되면 ${DECIDE_NAME[x]}` : ` → ${DECIDE_NAME[x]}`)).join('');
+export const decideChain = (d: Decider[]) => d.map((x, i) => (i === 0 ? DECIDE_NAME[x] : i === 1 ? tr(' → 안 되면 {p0}', { p0: DECIDE_NAME[x] }) : ` → ${DECIDE_NAME[x]}`)).join('');
 /** 지금 판단할 곳과 건너뛰는 이유 */
 export const decideNowText = (now?: Decider, skip?: DecideSkip) => {
   if (!now) return '';
-  const why = [skip?.ai && `AI: ${SKIP_NAME[skip.ai]}`, skip?.webhook && `웹훅: ${SKIP_NAME[skip.webhook]}`].filter(Boolean).join(' · ');
-  return `지금은 ${DECIDE_NAME[now]}${why ? ` (${why})` : ''}`;
+  const why = [skip?.ai && `AI: ${SKIP_NAME[skip.ai]}`, skip?.webhook && tr('웹훅: {p0}', { p0: SKIP_NAME[skip.webhook] })].filter(Boolean).join(' · ');
+  return tr('지금은 {p0}{p1}', { p0: DECIDE_NAME[now], p1: why ? ` (${why})` : '' });
 };
-/** 클러스터 사건의 승인 요청 받는 사람: 시스템 관리자 · 시스템 관리자와 그 앱의 작업 공간 관리자 */
+/** 클러스터 사건의 승인 요청 받는 사람: 시스템 관리자 · 시스템 관리자와 그 앱의 테넌트 관리자 */
 export type ApproverTo = 'system-admins' | 'system-and-tenant-admins';
 export interface Policy {
   level: Level;
@@ -151,7 +152,7 @@ export interface AppIncidentConf {
   decideSkip?: DecideSkip;
   cdRollback: CdRollback;
   actions: Record<string, boolean>;
-  /** 클러스터가 허용한 앱 임시 조치(읽기 전용). 작업 공간 관리자는 클러스터 정책을 못 읽어서 함께 준다 */
+  /** 클러스터가 허용한 앱 임시 조치(읽기 전용). 테넌트 관리자는 클러스터 정책을 못 읽어서 함께 준다 */
   available: MitigationAction[];
   /** 클러스터 수준(멈춤이면 off) */
   clusterLevel: Level;
@@ -174,7 +175,7 @@ export const incidents = (p: { scope?: string; decision?: string; q?: string; cu
 export const incident = (id: string, signal?: AbortSignal) => api.get<Incident>(`/incidents/${enc(id)}`, signal);
 export const incidentPath = (id: string) => `/incidents/${enc(id)}`;
 export type RejectReason = 'handled-by-person' | 'wrong-action' | 'not-now' | 'other';
-export const REJECT_NAME: Record<RejectReason, string> = { 'handled-by-person': '사람이 직접 처리함', 'wrong-action': '조치가 맞지 않음', 'not-now': '지금은 실행하면 안 됨', other: '기타' };
+export const REJECT_NAME: Record<RejectReason, string> = { 'handled-by-person': tr('사람이 직접 처리함'), 'wrong-action': tr('조치가 맞지 않음'), 'not-now': tr('지금은 실행하면 안 됨'), other: tr('기타') };
 export const rejectIncident = (id: string, reason: RejectReason, note?: string) => api.post<void>(`/incidents/${enc(id)}/reject`, { reason, ...(note ? { note } : {}) });
 export const deleteIncident = (id: string, confirmName: string) => api.del<void>(`/incidents/${enc(id)}`, { confirmName });
 export const approveIncidentPath = (id: string) => `/incidents/${enc(id)}/approve`;
@@ -190,6 +191,6 @@ export const putAppIncident = (t: string, a: string, b: Omit<AppIncidentConf, 'a
 export const appVersionMarks = (t: string, a: string, signal?: AbortSignal) => api.get<{ items: AppVersionMark[] }>(`/t/${enc(t)}/apps/${enc(a)}/incident/versions`, signal);
 export const putVersionMark = (t: string, a: string, v: number, migration: boolean) => api.put<AppVersionMark>(`/t/${enc(t)}/apps/${enc(a)}/incident/versions/${v}`, { migration });
 
-export const LEVEL_NAME: Record<Level, string> = { off: '끔', suggest: '제안만', 'auto-low': '낮은 영향 자동' };
-export const IMPACT_NAME: Record<Impact, string> = { low: '낮음', medium: '보통', high: '높음' };
+export const LEVEL_NAME: Record<Level, string> = { off: tr('끔'), suggest: tr('제안만'), 'auto-low': tr('낮은 영향 자동') };
+export const IMPACT_NAME: Record<Impact, string> = { low: tr('낮음'), medium: tr('보통'), high: tr('높음') };
 export const IMPACT_TONE: Record<Impact, 'ok' | 'wa' | 'er'> = { low: 'ok', medium: 'wa', high: 'er' };

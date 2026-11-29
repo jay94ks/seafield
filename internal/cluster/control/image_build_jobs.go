@@ -54,12 +54,23 @@ type ImageBuildJobView struct {
 	Cancel, Deleted                       bool
 	Result                                *imagebuild.JobResult `json:",omitempty"`
 	Automatic                             bool                  `json:",omitempty"`
+	// Waiting is why a queued build does not start yet, as the build
+	// server would see it at read time (WAITING_FOR_BUDGET, …); not stored.
+	Waiting string `json:",omitempty"`
+	// Builder is the builder image digest this build resolved at begin;
+	// BuilderLocal says it is this server's copy (registry unreachable or
+	// tag gone).
+	Builder      string `json:",omitempty"`
+	BuilderLocal string `json:",omitempty"`
 }
 
 func imageBuildJobView(r ImageBuildJobRecord) ImageBuildJobView {
 	s := r.Run.Spec
 	v := ImageBuildJobView{ID: s.ID, Context: s.Context.ID, Node: s.Scope.Root.Node, User: r.Origin.Session.User, Phase: r.Run.Phase, Version: s.Version, Number: s.Number, Revision: r.Run.Revision, CreatedAt: s.CreatedAt, Cancel: r.Run.Cancel, Deleted: r.Deleted}
 	v.Automatic = r.Automatic != nil
+	if r.Run.Builder != nil {
+		v.Builder, v.BuilderLocal = r.Run.Builder.Image, r.Run.BuilderLocal
+	}
 	if r.Run.Closure != nil {
 		result := r.Run.Closure.Result
 		v.Result = &result

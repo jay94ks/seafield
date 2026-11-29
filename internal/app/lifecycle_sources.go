@@ -26,10 +26,10 @@ func (b checkerSourceBackend) ValidatePublication(ctx context.Context, session a
 	r := b.runtime
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
+	if r.closed || r.ctx.Err() != nil || r.checkers.sources == nil {
 		return nil, nil, sfcp.ErrAdmission
 	}
-	diagnostics, err := r.checkerSources.ValidateSource(ctx, d, data, policy)
+	diagnostics, err := r.checkers.sources.ValidateSource(ctx, d, data, policy)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -40,10 +40,10 @@ func (b checkerSourceBackend) ValidatePublication(ctx context.Context, session a
 	if len(diagnostics) > 0 {
 		return nil, diagnostics, nil
 	}
-	if _, err = r.checkerSources.Stage(ctx, d, data, latest); err != nil {
+	if _, err = r.checkers.sources.Stage(ctx, d, data, latest); err != nil {
 		return nil, nil, err
 	}
-	fact, err := r.checkerSources.UploadedFact(ctx, d, id, false)
+	fact, err := r.checkers.sources.UploadedFact(ctx, d, id, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -87,11 +87,11 @@ func (r *Runtime) readLifecycleSourceOwner(ctx context.Context, caller [32]byte,
 		return checker.SourcePage{}, err
 	}
 	r.life.RLock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
+	if r.closed || r.ctx.Err() != nil || r.checkers.sources == nil {
 		r.life.RUnlock()
 		return checker.SourcePage{}, sfcp.ErrAdmission
 	}
-	fact, data, err := r.checkerSources.SourceArtifact(ctx, read.Source.Descriptor())
+	fact, data, err := r.checkers.sources.SourceArtifact(ctx, read.Source.Descriptor())
 	r.life.RUnlock()
 	if err != nil {
 		return checker.SourcePage{}, err

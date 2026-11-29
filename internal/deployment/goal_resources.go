@@ -111,8 +111,11 @@ func DecodeGoalResources(cluster [32]byte, key string, o state.Object) (GoalReso
 			need.CPU, err = nanoCPU(r.Resources.CPUs)
 			need.Memory = r.Resources.Memory
 		}
-		if err != nil || need.CPU == 0 || need.Memory == 0 {
+		if err != nil || g.Kind == "registry" && (need.CPU == 0 || need.Memory == 0) {
 			return out, ErrInputs
+		}
+		if need == (workload.Resources{}) {
+			return out, nil // an unlimited Task reserves nothing
 		}
 		out.Reservation = &tenancy.Reservation{Key: key, Tenant: g.Tenant, Node: g.Node, Owner: g.Owner, Generation: o.Generation, Revision: o.Revision, Need: need, Draining: draining}
 	}

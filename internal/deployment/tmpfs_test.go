@@ -3,6 +3,8 @@
 package deployment
 
 import (
+	"encoding/json"
+	"github.com/jay94ks/seafield/internal/workload"
 	"strings"
 	"testing"
 )
@@ -44,5 +46,34 @@ func TestComposeTmpfsExactOptionsAndResolvedBudget(t *testing.T) {
 	ctx.Nodes["node-a"] = node
 	if _, err = Compile(input, f.c, ctx); err == nil || !strings.Contains(err.Error(), "INVALID_TMPFS") {
 		t.Fatal("node-default budget was not applied", err)
+	}
+	// No node-wide cap: an unlimited container's tmpfs is not capped, and
+	// its goal keeps cpus / mem_limit empty (no container limit).
+	node.DefaultMemory, node.DefaultCPU = 0, 0
+	ctx.Nodes["node-a"] = node
+	web.CPUs = ""
+	input.Services["web"] = web
+	b, err := Compile(input, f.c, ctx)
+	if err != nil {
+		t.Fatal("unlimited container", err)
+	}
+	// A tenant with no room on the node (limit 0, or all used) cannot run
+	// an unlimited container there: 0 must not read as "no cap".
+	for _, room := range []workload.Resources{{CPU: 0, Memory: node.Capacity.Memory}, {CPU: node.Capacity.CPU, Memory: 0}} {
+		full := node
+		full.Capacity, full.Used = room, workload.Resources{}
+		ctx.Nodes["node-a"] = full
+		if _, err := Compile(input, f.c, ctx); err == nil || !strings.Contains(err.Error(), "NODE_CAPACITY") {
+			t.Fatalf("unlimited container with no room %+v: %v", room, err)
+		}
+	}
+	ctx.Nodes["node-a"] = node
+	for _, step := range b.d.Steps {
+		if step.Kind == "task" {
+			var g ComposeService
+			if json.Unmarshal(step.Goal, &g) != nil || len(g.Tmpfs) == 1 && (g.CPUs != "" || g.Memory != "") {
+				t.Fatalf("unlimited goal: %s", step.Goal)
+			}
+		}
 	}
 }

@@ -80,11 +80,11 @@ func (r *Runtime) imageBuildRegistryTrustOwner(ctx context.Context, original con
 		return registryclient.RegistryTrust{}, sfcp.ErrAdmission
 	}
 	trust, err := func() (registryclient.RegistryTrust, error) {
-		r.registryMu.Lock()
-		defer r.registryMu.Unlock()
+		r.registry.mu.Lock()
+		defer r.registry.mu.Unlock()
 		key := permit.Run.Spec.Key()
-		row, exists := r.registryRecords[key]
-		live := r.registrySessions[key]
+		row, exists := r.registry.records[key]
+		live := r.registry.sessions[key]
 		if !exists || row.Run == nil || row.Generation != permit.Run.Generation || row.Spec != permit.Run.Spec || row.IOClosed || row.Phase != "serving" || live == nil || live.server == nil {
 			return registryclient.RegistryTrust{}, sfcp.ErrAdmission
 		}

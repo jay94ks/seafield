@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/access"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -33,7 +34,7 @@ func TestMoveInputProofBindsOriginalJobConsumerReadSetAndFreshness(t *testing.T)
 			t.Fatal("foreign/stale signed fact accepted")
 		}
 	}
-	if p.Verify(j, p.ReadSet, p.Consumer, 41) == nil || p.Verify(j, p.ReadSet, p.Consumer, 9) == nil {
+	if p.Verify(j, p.ReadSet, p.Consumer, 10+30+access.MaxClockSkewSeconds+1) == nil || p.Verify(j, p.ReadSet, p.Consumer, 10-access.MaxClockSkewSeconds-1) == nil {
 		t.Fatal("stale/future fact accepted")
 	}
 	if _, err := f.p.VolumeMovePermit(f.s, j.Binding.Target.Key, VolumeMovePermitRequest{Selection: j.Selection(), Kind: "prepare-inputs"}, 2); err == nil {

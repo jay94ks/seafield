@@ -66,7 +66,7 @@ func (e Execution) validReplacement() bool {
 	if r != nil && r.Previous != nil {
 		old := Execution{*r.Previous}
 		previous, target := old.Scope(), e.Scope()
-		if old.d.Replacement != nil && old.d.Replacement.Previous != nil || old.d.CompletedAt == 0 || old.d.Paused || old.d.Stopping || old.d.Closed || old.d.Operation == e.d.Operation || previous.Cluster != target.Cluster || previous.Tenant != target.Tenant || previous.App != target.App || previous.Deployment != target.Deployment || old.validate() != nil {
+		if old.d.Replacement != nil && old.d.Replacement.Previous != nil || old.d.CompletedAt == 0 && !old.settledFailure() || old.d.Paused || old.d.Stopping || old.d.Closed || old.d.Operation == e.d.Operation || previous.Cluster != target.Cluster || previous.Tenant != target.Tenant || previous.App != target.App || previous.Deployment != target.Deployment || old.validate() != nil {
 			return false
 		}
 	} else if r != nil && r.Phase != "complete" {
@@ -302,7 +302,10 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 		return a, err
 	}
 	old, active := a.Execution()
-	if !active || old.d.CompletedAt == 0 || old.Status() != "Succeeded" {
+	// A settled Failed deploy is replaced like a finished one: what its
+	// applied steps run is in the claims, and its never-started Tasks have no
+	// native to hold.
+	if !active || (old.d.CompletedAt == 0 || old.Status() != "Succeeded") && !old.settledFailure() {
 		return a, inputError("ORIGINAL_OPERATION_PENDING", "replacement")
 	}
 	old, err = old.cloneAt(old.d.Revision)
@@ -335,7 +338,7 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 		return a, err
 	}
 	if old, active := n.Execution(); active {
-		n.d.History = append(n.d.History, summarize(old, old.Status()))
+		n.d.History = append(n.d.History, summarize(old, replacedStatus(old)))
 	}
 	n.d.Active = &e.d
 	if plan.Waves[0].Surge {

@@ -40,4 +40,15 @@ func TestNetworkClosurePreflightReusesTheSameAddressAndReferenceFence(t *testing
 	if a.NetworkReferencesSettled(empty) {
 		t.Fatal("preflight accepted an empty selection")
 	}
+	// A system network member has no workspace; a bare empty tenant is
+	// still no selection.
+	system := n
+	system.Tenant, system.ID = "", "sfc-system-node-a"
+	if a.NetworkReferencesSettled(system) {
+		t.Fatal("preflight accepted an empty workspace")
+	}
+	system.System = true
+	if !a.NetworkReferencesSettled(system) {
+		t.Fatal("a quiet system network member could never leave")
+	}
 }

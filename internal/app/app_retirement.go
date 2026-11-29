@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -80,6 +80,15 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			continue
 		}
 		allClosed := true
+		// wait logs, once per change, what an original target waits for, so a
+		// retirement that holds a name (RESOURCE_DRAINING) is never silent.
+		wait := func(key, format string, args ...any) {
+			reason := ""
+			if format != "" {
+				reason = fmt.Sprintf(format, args...)
+			}
+			r.noteAppWait(app, retirement.Revision, "retire/"+key, reason)
+		}
 		for _, target := range retirement.Targets {
 			if target.Closed {
 				if c := target.Original; c.Step.Kind == "task" {
@@ -92,20 +101,28 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						if c.Step.Owner == r.Identity.Public {
 							changed, err := r.retireNetworkAddresses(ctx, v, apps, app, retirement, c)
 							if errors.Is(err, reconcile.ErrPending) {
+								wait(c.Step.Key, "closed; its network addresses are not released yet")
 								continue
 							}
 							if changed || err != nil {
 								return changed, err
 							}
 						}
+						continue
 					}
 				}
+				// Closed with nothing left to release: clear its wait once.
+				wait(target.Original.Step.Key, "")
 				continue
 			}
 			allClosed = false
 			c := target.Original
 			metadata := c.Step.Kind == "delivery" && c.Step.Owner == ([32]byte{}) && r.Engine().IsLeader()
-			if !metadata && c.Step.Owner != r.Identity.Public || !i.CanRetire(c.Step.Key) {
+			if !metadata && c.Step.Owner != r.Identity.Public {
+				continue
+			}
+			if !i.CanRetire(c.Step.Key) {
+				wait(c.Step.Key, "another target must retire first")
 				continue
 			}
 			if target.Superseded {
@@ -130,6 +147,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 				}
 				volume, ok := registry.Volume(ready.Spec.Scope)
 				if !ok || len(volume.Consumers()) != 0 {
+					wait(c.Step.Key, "the retained volume still has consumers")
 					continue
 				}
 				if err = r.activations.RetainReady(ctx, volumes.NativeKey(ready.Spec), ready.Spec.Scope, ready.Owner); err != nil {
@@ -142,6 +160,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			if c.Step.Kind == "bridge" || c.Step.Kind == "network-ref" {
 				changed, err := r.retireNetworkAddresses(ctx, v, apps, app, retirement, c)
 				if errors.Is(err, reconcile.ErrPending) {
+					wait(c.Step.Key, "its network addresses wait for their Task and DNS consumers")
 					continue
 				}
 				if changed || err != nil {
@@ -188,6 +207,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						if waiting || err != nil {
 							return waiting, err
 						}
+						wait(c.Step.Key, "")
 					}
 					if err := r.retirementProgress(ctx, v, app, retirement, "retire-send", c.Step.Key, detail); err != nil {
 						return true, err
@@ -202,7 +222,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						// A later successful result query may clear moduleError while
 						// this exact original remains uncertain. Never log its body.
 						_, leader := r.Engine().Leader()
-						log.Printf("original app retirement dispatch failed: key=%s phase=%s request=%s leader=%s error=%v", c.Step.Key, phase, m.Command.RequestID, leader, err)
+						logsub.Warnf(logsub.Engine, "original app retirement dispatch failed: key=%s phase=%s request=%s leader=%s error=%v", c.Step.Key, phase, m.Command.RequestID, leader, err)
 						return true, err
 					}
 					if reply.Committed == nil {
@@ -228,9 +248,13 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 				if m.Journal.Pending.Phase == reconcile.Dispatched {
 					return true, r.retirementProgress(ctx, v, app, retirement, "retire-unknown", c.Step.Key, detail)
 				}
+				wait(c.Step.Key, "%s is %s with no result yet", phase, retirePhaseName(m.Journal.Pending.Phase))
 				break
 			}
 			if target.Drain == nil || target.Drain.Result == nil || target.Drain.Result.Code != state.Applied || target.Proof != nil {
+				if target.Drain == nil {
+					wait(c.Step.Key, "no drain prepared yet")
+				}
 				continue
 			}
 			goneDetail := control.AppRetirementProgress{}
@@ -359,9 +383,26 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			goneDetail.Gone = signature
 			return true, r.retirementProgress(ctx, v, app, retirement, "retire-gone", c.Step.Key, goneDetail)
 		}
+		if allClosed && !r.Engine().IsLeader() {
+			wait("", "all targets closed; the leader finishes the retirement")
+		}
 		if allClosed && r.Engine().IsLeader() {
 			return true, r.retirementProgress(ctx, v, app, retirement, "retire-finish", "", control.AppRetirementProgress{})
 		}
 	}
 	return false, nil
+}
+
+func retirePhaseName(p reconcile.Phase) string {
+	switch p {
+	case reconcile.Prepared:
+		return "prepared"
+	case reconcile.Dispatched:
+		return "dispatched"
+	case reconcile.RecoveryRequired:
+		return "waiting for recovery"
+	case reconcile.Retiring:
+		return "retiring"
+	}
+	return fmt.Sprintf("phase %d", p)
 }

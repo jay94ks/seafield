@@ -31,6 +31,9 @@ type ctr struct {
 	waiters []chan struct{}
 	// sandbox is the running container's namespace (Host).
 	sandbox *sandbox
+	// dnsMode and dnsServers are the embedded DNS upstreams (purpose 39).
+	dnsMode    string
+	dnsServers []string
 }
 
 // LogLine is one line of a container's output.

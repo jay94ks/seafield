@@ -88,7 +88,7 @@ func (r *Runtime) appRegistryImageAuth(ctx context.Context, task deployment.Obje
 	}
 	secret := credential.Bytes()
 	defer clear(secret)
-	return engine.NewRegistryAuth(spec.Authority, registry.TaskUsername, secret)
+	return engine.NewRegistryAuth(spec.Authority, r.managedRegistryAddress(ctx, spec), registry.TaskUsername, secret)
 }
 
 func (r *Runtime) appTaskImageAuthority(ctx context.Context, key string, op reconcile.Operation) (engine.RegistryAuth, error) {

@@ -48,7 +48,7 @@ describe('firewall rules (internal/firewall/rules.go와 같은 판정)', () => {
     expect(rows.map((r) => [r.label, r.open])).toEqual([
       ['이미 맺은 연결 · 관련 연결', '모두'],
       ['SFCP', 'udp/7443'],
-      ['외부 접속 입구', 'tcp/80 · tcp/443'],
+      ['인그레스 입구', 'tcp/80 · tcp/443'],
       ['future-lock', ''],
     ]);
   });

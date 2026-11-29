@@ -4,19 +4,21 @@
 
 | 그룹 | 문서 |
 |---|---|
-| `context` | [어디에, 누구로, 어느 작업 공간에](context.md) |
+| `context` | [어디에, 누구로, 어느 테넌트에](context.md) |
 | `key`, `login`, `logout`, `whoami`, `enroll`, `version` | [키와 로그인](account.md) |
 | `logs` | [컨테이너 로그 읽기](logs.md) |
 | `app` | [app.yaml로 앱 배포하고 돌보기](app.md) |
 | `op` | [보낸 작업 확인·재개](op.md) |
-| `node` | [서버](node.md) |
+| `node` | [노드](node.md) |
 | `cluster` | [돌아가는 클러스터](cluster.md) |
 | `firewall` | [클러스터 방화벽](cluster.md#방화벽) |
 | `events` | [진단 이벤트](events.md) |
-| `tenant` | [작업 공간](tenant.md) |
+| `diagnostics` | [진단 기록 읽기 권한](diagnostics.md) |
+| `tenant` | [테넌트](tenant.md) |
 | `user` | [사용자 계정](user.md) |
 | `network` | [망과 network.yaml](network.md) |
-| `route` | [작업 공간 사이 연결](route.md) |
+| `dns` | [바깥 이름 확인 서버 상태와 실패 기록](dns.md) |
+| `route` | [테넌트 사이 연결](route.md) |
 | `volume` | [볼륨](volume.md) |
 | `registry` | [내장 registry와 외부 이미지 출처](registry.md) |
 | `image` | [registry 안의 이미지](image.md) |
@@ -25,10 +27,11 @@
 | `cd` | [Git 브랜치에서 앱 배포하기](cd.md) |
 | `standalone` | [앱 밖의 단독 컨테이너](standalone.md) |
 | `lifecycle` | [lifecycle 스크립트와 정책](lifecycle.md) |
-| `ingress` | [앱의 외부 접속 보기와 제어](ingress.md) |
+| `ingress` | [앱의 인그레스 보기와 제어](ingress.md) |
 | `certificate` | [ingress TLS 인증서](certificate.md) |
 | `domain` | [클러스터에 등록한 도메인](domain.md) |
-| `vps` | [VPS 공급자 계정과 VPS 서버](vps.md) |
+| `provider` | [외부 공급자 계정(DNS·VPS·ACME)](provider.md) |
+| `vps` | [VPS 공급자 계정과 VPS 노드](vps.md) |
 
 ## 모든 명령에 공통
 

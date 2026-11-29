@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -34,7 +35,7 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 		return denied
 	}
 	now := time.Now()
-	if q, ok := paramsOf(r, CredentialChallengeMethod); ok {
+	if q, ok := paramsOf(r, api.CredentialChallengeMethod); ok {
 		if len(envelope.Signature) != 0 {
 			return denied
 		}
@@ -56,14 +57,14 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 			}
 			return Reply{Schema: 1, Code: "unavailable"}
 		}
-		t := Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: selected.ID, AccountRevision: u.Revision, SessionKey: binding.key, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now.Unix(), Deadline: now.Unix() + 300, AuthMethod: q.AuthMethod, VerifierRef: selected.VerifierRef}
+		t := api.Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: selected.ID, AccountRevision: u.Revision, SessionKey: binding.key, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now.Unix(), Deadline: now.Unix() + 300, AuthMethod: q.AuthMethod, VerifierRef: selected.VerifierRef}
 		if _, err = rand.Read(t.Nonce[:]); err != nil {
 			return denied
 		}
 		t.Signature = ed25519.Sign(s.Self.Private, ticketBytes(t))
 		return sessionlessReply(t)
 	}
-	q, ok := paramsOf(r, CredentialLoginMethod)
+	q, ok := paramsOf(r, api.CredentialLoginMethod)
 	defer clear(q.Secret)
 	if !ok || !ed25519.Verify(ed25519.PublicKey(binding.key[:]), credentialLoginBytes(s.Policy.Cluster, binding.key, binding.challenge, envelope.Body), envelope.Signature) {
 		return denied
@@ -149,35 +150,35 @@ func (c Client) LoginCredential(ctx context.Context, target sfcp.Peer, username 
 // is bound to selected's connection challenge and this client's session key;
 // send the secret with CredentialLogin to selected before the connection is
 // replaced (a new connection needs a new ticket).
-func (c Client) CredentialChallenge(ctx context.Context, target sfcp.Peer, username string, method access.Method, id string) (Ticket, sfcp.Peer, error) {
+func (c Client) CredentialChallenge(ctx context.Context, target sfcp.Peer, username string, method access.Method, id string) (api.Ticket, sfcp.Peer, error) {
 	if c.Self == nil || method != access.Password && method != access.Token {
-		return Ticket{}, target, sfcp.ErrAdmission
+		return api.Ticket{}, target, sfcp.ErrAdmission
 	}
-	body, err := sessionlessRequest(CredentialChallengeMethod, CredentialChallengeQuery{Username: username, AuthMethod: method, Credential: id})
+	body, err := sessionlessRequest(api.CredentialChallengeMethod, api.CredentialChallengeQuery{Username: username, AuthMethod: method, Credential: id})
 	if err != nil {
-		return Ticket{}, target, err
+		return api.Ticket{}, target, err
 	}
 	reply, selected, err := c.loginChallenge(ctx, target, body)
 	if err != nil {
-		return Ticket{}, selected, err
+		return api.Ticket{}, selected, err
 	}
-	t, ok := replyData[Ticket](reply)
+	t, ok := replyData[api.Ticket](reply)
 	if !ok {
-		return Ticket{}, selected, sfcp.ErrFrame
+		return api.Ticket{}, selected, sfcp.ErrFrame
 	}
 	if t.Issuer != [32]byte(selected.Key) || t.Cluster != c.Cluster || t.SessionKey != c.Self.Public || t.Username != username || t.AuthMethod != method || id != "" && t.Credential != id || t.UserKey != ([32]byte{}) || !ed25519.Verify(ed25519.PublicKey(t.Issuer[:]), ticketBytes(t), t.Signature) {
-		return Ticket{}, selected, sfcp.ErrAdmission
+		return api.Ticket{}, selected, sfcp.ErrAdmission
 	}
 	return t, selected, nil
 }
 
 // CredentialLogin sends secret for a CredentialChallenge ticket to the peer
 // that issued it. The secret is never retried or relayed.
-func (c Client) CredentialLogin(ctx context.Context, selected sfcp.Peer, t Ticket, secret []byte) (access.Session, error) {
+func (c Client) CredentialLogin(ctx context.Context, selected sfcp.Peer, t api.Ticket, secret []byte) (access.Session, error) {
 	if c.Self == nil || t.AuthMethod != access.Password && t.AuthMethod != access.Token || len(secret) == 0 || len(secret) > 1024 || t.Issuer != [32]byte(selected.Key) || t.SessionKey != c.Self.Public {
 		return access.Session{}, sfcp.ErrAdmission
 	}
-	body, err := sessionlessRequest(CredentialLoginMethod, CredentialLoginQuery{Ticket: t, Secret: secret, LoginClient: LoginClientFrom(ctx)})
+	body, err := sessionlessRequest(api.CredentialLoginMethod, api.CredentialLoginQuery{Ticket: t, Secret: secret, LoginClient: LoginClientFrom(ctx)})
 	if err != nil {
 		return access.Session{}, err
 	}

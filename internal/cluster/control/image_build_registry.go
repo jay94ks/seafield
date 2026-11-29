@@ -66,7 +66,7 @@ func (p Policy) ImageBuildRegistryPermit(s state.State, caller [32]byte, q Image
 	}
 	var selected *RegistryEntry
 	for _, entry := range book.Entries() {
-		if entry.Spec.Authority != authority && (entry.Active == nil || entry.Active.Spec.Authority != authority) {
+		if !registryHoldsAuthority(entry, authority) {
 			continue
 		}
 		if selected != nil || entry.Spec.Tenant != q.Tenant {

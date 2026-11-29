@@ -18,7 +18,7 @@ owner가 다르면 기존 인증 member Management `image-build-content-owner`�
 
 ### 임의 regular file의 페이지와 EOF 확인
 
-`Part:file`에는 canonical 상대 `Path`가 필수다. 첫 요청의 선택 `Offset:uint64`는 byte 위치이며 생략하면0이다. 후속 `After` cursor와0이 아닌 Offset을 함께 보내면 거부한다. 디렉터리·링크·장치·없는 항목·절대 경로·`../`는 반환하지 않는다. 파일의 Bytes/Executable/Digest는 원 inspected tree의 항목이며, 서버가 page마다 만든 새 파일 지문이 아니다. 응답의 `File.Total == File.Entry.Bytes`, `File.Offset`는 요청 위치, `File.Next`는 다음 byte 위치 또는 EOF의0이다. 빈 파일도 전체 길이0/빈 Data/Next0인 regular file로 구분한다. tree/Dockerfile의 기존 JSON·cursor와 필드 타입은 유지한다.
+`Part:file`에는 canonical 상대 `Path`가 필수다. 첫 요청의 선택 `Offset:uint64`는 byte 위치이며 생략하면0이다. 후속 `After` cursor와0이 아닌 Offset을 함께 보내면 거부한다. 디렉터리·링크·장치·없는 항목·절대 경로·`../`는 반환하지 않는다. 파일의 Bytes/Executable/Digest는 원 inspected tree의 항목이며, 노드가 page마다 만든 새 파일 지문이 아니다. 응답의 `File.Total == File.Entry.Bytes`, `File.Offset`는 요청 위치, `File.Next`는 다음 byte 위치 또는 EOF의0이다. 빈 파일도 전체 길이0/빈 Data/Next0인 regular file로 구분한다. tree/Dockerfile의 기존 JSON·cursor와 필드 타입은 유지한다.
 
 ```sh
 sfcli --tenant tenant-a build context cat source composer.json --version 3

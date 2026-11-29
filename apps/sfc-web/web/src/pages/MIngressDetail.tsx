@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 휴대폰 외부 접속 앱 상세 (UI-M1 '보기만 화면의 상세 · 하위 탭'): 수신 주소 · 경로 규칙 · 컨테이너 · 차단 · 오류 표본을 읽기만 한다.
+// 휴대폰 인그레스 앱 상세 (UI-M1 '보기만 화면의 상세 · 하위 탭'): 수신 주소 · 경로 규칙 · 컨테이너 · 차단 · 오류 표본을 읽기만 한다.
 import { useParams, useSearchParams } from 'react-router-dom';
 import { BALANCE_NAME, GW_NAME, RESP_NAME, hasRouteCert, ingressApp, routeCertError, routeCertText, ingressBlocks, retryText, scopeText } from '../api/ingress';
 import { Load } from '../components/states';
@@ -16,9 +16,9 @@ export function MIngressDetail() {
   const node = useSearchParams()[0].get('node') ?? undefined;
   const dq = usePoll((s) => ingressApp(tenant, app, s, node), [tenant, app, node], 30_000, ingressLive(tenant));
   const bq = usePoll((s) => ingressBlocks(s), [], 30_000, ingressLive(tenant));
-  useReadOnlyTop(app, `외부 접속 · 작업 공간 ${tenant}`, '차단·분배 방식·웹훅 바꾸기는 넓은 화면에서', [tenant, app]);
+  useReadOnlyTop(app, `인그레스 · 테넌트 ${tenant}`, '차단·분배 방식·웹훅 바꾸기는 넓은 화면에서', [tenant, app]);
   return (
-    <Load q={dq} what="외부 접속을 읽지 못했습니다">
+    <Load q={dq} what="인그레스를 읽지 못했습니다">
       {(d) => {
         const ins = d.instance;
         const tasks = new Set(ins.routes.flatMap((r) => r.backends.map((b) => b.task)));
@@ -43,7 +43,7 @@ export function MIngressDetail() {
               badge={ins.observed === false ? ['un', '관찰 전'] : ins.error ? ['er', '오류'] : ins.draining ? ['wa', '비우는 중'] : ins.ready ? ['ok', '받는 중'] : ['un', '준비 중']}
               tone={ins.error ? 'er' : undefined}
               rows={[
-                ['서버', ins.node],
+                ['노드', ins.node],
                 ['세대', <code key="g">{ins.generation}</code>],
                 ['응답 코드', m.codes],
                 m.concurrent && ['동시 요청', `${m.concurrent[0]} / ${m.concurrent[1]}`],

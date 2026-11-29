@@ -80,7 +80,7 @@ func TestCheckerRemoteMissingLookupSealsBeforeDelayedRunAndSurvivesReopen(t *tes
 		t.Fatal(err)
 	}
 	r.reports = db
-	r.checkerRemoteReady = false
+	r.checkers.remoteReady = false
 	// A delayed, previously authorized run reaches the SAME call after the
 	// lookup. No quorum/native client exists: dispatch must never be reached.
 	result, err = r.executeCheckerRemote(context.Background(), p, "run", []byte("invalid and never decoded"))
@@ -165,7 +165,7 @@ func TestCheckerRemoteExecReceiptForwardOnlyAndPrivateDBReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.reports = db
-	r.checkerRemoteReady = false
+	r.checkers.remoteReady = false
 	if err = r.checkerRemoteIndex(); err != nil {
 		t.Fatal(err)
 	}

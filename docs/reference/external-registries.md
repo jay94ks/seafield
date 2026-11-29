@@ -45,7 +45,27 @@ sfcli --tenant payments registry external list
 sfcli --tenant payments registry external show ghcr
 ```
 
-User typed method `external-registries`는 `Params:{Tenant,After?}`를 받는다. 응답 `Data`는 `{RootRevision,Items,Next}`이며 Items는 최대8개다. 행은 `{Spec,Revision,Deleted,Reader?}`이며 Reader는 `{Node,Owner,Generation,Draining}`만 담는다. 원 서명/Session·자격 값은 포함하지 않는다. 현재 tenant의 Read 또는 ManageRegistry 권한이 필요하다. 여러 페이지를 합칠 때 root revision이 달라지면 혼합하지 않고 처음부터 조회한다. CLI의 상세 조회도 같은 권한·페이지를 사용한다.
+User typed method `external-registries`는 `Params:{Tenant,After?}`를 받는다. 응답 `Data`는 `{RootRevision,Items,Next,SourcesRevision?}`이며 Items는 최대8개다. 행은 `{Spec,Revision,Deleted,Disabled?,Reader?}`이며 Reader는 `{Node,Owner,Generation,Draining}`만 담는다. 원 서명/Session·자격 값은 포함하지 않는다. 현재 tenant의 Read 또는 ManageRegistry 권한이 필요하다. 여러 페이지를 합칠 때 root revision이 달라지면 혼합하지 않고 처음부터 조회한다. CLI의 상세 조회도 같은 권한·페이지를 사용한다.
+
+## 작업 공간별 클러스터 저장소 끄기
+
+클러스터 관리자가 등록한 클러스터 외부 저장소(`Spec.Tenant`가 빈 값)는 모든 작업 공간에서 켜져 있다. 작업 공간의 저장소 관리자(ManageRegistry)는 자기 작업 공간에서만 끌 수 있다(설계 1c).
+
+```json
+{
+  "schema": 1,
+  "action": "set-tenant-registry-sources",
+  "expected": 0,
+  "payload": { "Tenant": "payments", "Disable": ["external/mirror"] }
+}
+```
+
+- 끄기는 `Disable`, 다시 켜기는 `Enable`에 클러스터 외부 저장소는 `external/<ID>`, 클러스터 내장 저장소는 `builtin/<ID>`를 적는다. 한 번에 여러 개를 보낼 수 있지만, 한 항목은 한 번만 적는다. 바뀌는 것만 보내고 목록 전체를 보내지 않는다.
+- `expected`는 그 작업 공간 기록의 revision이다. `external-registries` 응답의 `SourcesRevision`이고, 처음에는 0이다. 모두 다시 켜면 기록이 사라지고 revision은 0으로 돌아간다.
+- 거절: 없는 클러스터 저장소를 끄기, 이미 끈 것을 다시 끄기, 끄지 않은 것을 켜기, 다른 revision은 ConditionFailed다. 형식이 틀리면 Invalid다.
+- 꺼진 저장소도 그 주소의 선택에서는 그대로 이긴다. 그래서 그 작업 공간의 이미지 해석은 `SOURCE_DISABLED`가 되고, 새 배포와 다시 받기가 막힌다. 더 넓은 정의나 익명으로 대체하지 않는다. 이미 돌고 있는 컨테이너는 멈추지 않는다.
+- 작업 공간 페이지의 클러스터 행에는 `Disabled`가 붙는다(`registries` 응답의 클러스터 내장 행과 그 응답의 `SourcesRevision`도 같다). 클러스터 페이지(Tenant 빈 값)에는 붙지 않는다.
+- 변경은 이벤트 `tenant-registry-sources-changed`로 남는다. 작업 공간을 지우면 그 기록도 지운다.
 
 ## 승인·값 공급과 실제 연결 범위
 
@@ -59,7 +79,7 @@ User typed method `external-registries`는 `Params:{Tenant,After?}`를 받는다
 
 엔진(Seafield)은 registry에 직접 닿지 않는다. 고정된 ref가 엔진에 없으면 sfcd가 그 뿌리(`repository@sha256:…`, tag는 뗀다)로 pull ticket을 만든다. ticket은 이 요청별 클라이언트로 원 manifest/index와 그 아래 manifest를 읽어 graph를 적어 둔다. 그다음 sfcd가 엔진에 그 뿌리를 pull하라고 하고, 엔진이 묻는 manifest·blob(purpose 37)을 같은 클라이언트로 읽어 넘긴다. 엔진은 받은 모든 내용의 digest를 확인하고 실행 platform을 스스로 고른다. pull이 끝나면 ticket을 닫는다. 엔진에는 자격도 registry 주소도 가지 않는다. 끊긴 blob은 받은 만큼의 offset부터 다시 묻는다(지금 sfcd는 source에서 처음부터 읽고 그만큼을 버린다). 실제 Task는 엔진이 돌려준 native ID를 기존 Process recipe에 고정한다. `pull=false`는 새 pull을 하지 않는다. 관측 단계는 graph 읽기가 `resolve`, 엔진 pull이 `load`다.
 
-metadata/config는1MiB, layer 합은10GiB, layer 수는4096개로 제한한다. 적재 stream에는 tar framing을 위한 별도 여유 한도만 추가한다. 입력·원 context와 socket idle 예산을 유지하고 오류/취소 뒤 원 upstream/pipe writer를 정리한 후 반환한다. 공개 오류에는 제한된 코드만 남기며 서버 body·URL·auth challenge·자격을 포함하지 않는다. 이 제한과 코드 연결은 실제10GiB push 성공의 근거가 아니다.
+metadata/config는1MiB, layer 합은10GiB, layer 수는4096개로 제한한다. 적재 stream에는 tar framing을 위한 별도 여유 한도만 추가한다. 입력·원 context와 socket idle 예산을 유지하고 오류/취소 뒤 원 upstream/pipe writer를 정리한 후 반환한다. 공개 오류에는 제한된 코드만 남기며 노드 body·URL·auth challenge·자격을 포함하지 않는다. 이 제한과 코드 연결은 실제10GiB push 성공의 근거가 아니다.
 
 내장 registry의 Task 이미지도 같은 길로 받는다. sfcd가 Task에 서명한 로그인으로 그 registry authority를 직접 읽고(시스템 인증서 신뢰), 엔진에는 ticket으로만 넘긴다.
 
@@ -121,11 +141,11 @@ owner는 원 source 세대를 로컬에서 fence하고, 진행 중인 Secret fet
 {"Schema":1,"Method":"external-registry-pulls","Tenant":"payments","After":""}
 ```
 
-typed method `external-registry-pulls`(`Params:{Tenant,After?}`)의 응답 `Data`는 `{Schema,Tenant,Root,Index,Rows,Next}`다. `Root`는 기존 JSON 형식의 32바이트 배열이며 cursor는 서버가 반환한 불투명 문자열이다. 한 페이지는 최대 8행이다. `Rows`의 형식은 다음과 같다.
+typed method `external-registry-pulls`(`Params:{Tenant,After?}`)의 응답 `Data`는 `{Schema,Tenant,Root,Index,Rows,Next}`다. `Root`는 기존 JSON 형식의 32바이트 배열이며 cursor는 노드가 반환한 불투명 문자열이다. 한 페이지는 최대 8행이다. `Rows`의 형식은 다음과 같다.
 
 | 필드 | 의미 |
 |---|---|
-| Tenant, Authority, Source | 작업 공간·정확한 저장소 주소·실제 사용한 외부 source 이름 |
+| Tenant, Authority, Source | 테넌트·정확한 저장소 주소·실제 사용한 외부 source 이름 |
 | Node | 이미지를 받았던 노드 |
 | Stage | `resolve`: 받기에 필요한 원격 manifest/config 확인 실패, `load`: 실제 layer 다운로드·Docker 적재 단계 |
 | Code | 성공 `OK`, 인증 `UNAUTHORIZED`/`DENIED`, 연결 `UNAVAILABLE`, 취소/기한 `CANCELLED`/`TIMEOUT`, 이미지·예산·적재 실패 등 제한된 코드 |

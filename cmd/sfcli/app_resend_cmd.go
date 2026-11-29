@@ -48,7 +48,7 @@ With one unknown step STEP may be left out; 'sfcli app show APP' and 'sfcli op s
 			if err != nil {
 				return err
 			}
-			view := reply.AppOperation
+			view := &reply.Operation
 			if view == nil || !view.Found || !view.Current {
 				return fmt.Errorf("%s has no current deploy", app.App)
 			}

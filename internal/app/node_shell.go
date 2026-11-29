@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -178,7 +177,7 @@ func (r *Runtime) signNodeShellReport(view nodeShellOwnerSnapshot, report contro
 	report.PolicyRevision = view.Book.Policy.Revision
 	digest := sha256.Sum256(control.NodeShellReportBytes(report))
 	report.RequestID = fmt.Sprintf("node-shell/%x", digest)
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.NodeShellReportBytes(report))
+	report.Signature = r.sign(control.NodeShellReportBytes(report))
 	return report
 }
 

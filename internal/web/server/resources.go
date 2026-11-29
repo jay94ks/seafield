@@ -15,6 +15,7 @@ import (
 	"strconv"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/secrets"
@@ -183,7 +184,8 @@ func mockAction(action string) bool {
 		sfc.ActionIngressBlock, sfc.ActionIngressUnblock, sfc.ActionIngressBlockExtend,
 		sfc.ActionSetNodeGateways, sfc.ActionSetIngressBalance, sfc.ActionDrainIngress, sfc.ActionUndrainIngress,
 		sfc.ActionRaftCompact,
-		sfc.ActionPutVPSAccount, sfc.ActionRemoveVPSAccount, sfc.ActionCreateVPSNode, sfc.ActionStopVPSNode, sfc.ActionStartVPSNode, sfc.ActionDeleteVPSNode, sfc.ActionSetVPSNodeCap,
+		sfc.ActionPutProviderAccount, sfc.ActionRemoveProviderAccount, sfc.ActionMarkProviderUse, sfc.ActionUnmarkProviderUse,
+		sfc.ActionSetVPSAccount, sfc.ActionCreateVPSNode, sfc.ActionStopVPSNode, sfc.ActionStartVPSNode, sfc.ActionDeleteVPSNode, sfc.ActionSetVPSNodeCap,
 		sfc.ActionAttachOwnedVPS, sfc.ActionDetachOwnedVPS, sfc.ActionSetOwnedVPS,
 		sfc.ActionSetNodeShellPolicy, sfc.ActionSetNodeShellNode, sfc.ActionSetNodeShellGrant, sfc.ActionCloseNodeShell:
 		return true
@@ -193,7 +195,7 @@ func mockAction(action string) bool {
 
 func invalid(msg string) error { return &httpErr{http.StatusUnprocessableEntity, "invalid", msg} }
 
-// systemRange: a workspace network may not use the system network's range.
+// systemRange: a tenant network may not use the system network's range.
 // sfcd refuses it too (result reason system-range-overlap), also for a
 // range an administrator changed; this checks the default range.
 func systemRange(field string) error {
@@ -283,7 +285,7 @@ func (s *Server) handleCreateNetwork(w http.ResponseWriter, r *http.Request, ws 
 			for _, t := range tenancy.NetworkToggles() {
 				on := req.Toggles[string(t)]
 				if !tenancy.ToggleAllowed(t, on, len(d.Members)) {
-					return "", nil, 0, "", invalid(fmt.Sprintf("toggles.%s: %v is not allowed with %d servers", t, on, len(d.Members)))
+					return "", nil, 0, "", invalid(fmt.Sprintf("toggles.%s: %v is not allowed with %d nodes", t, on, len(d.Members)))
 				}
 				if on {
 					d.Toggles = append(d.Toggles, t)
@@ -314,7 +316,7 @@ func tunDefinition(tenant, name string, mtu int, members func(yield func(node, c
 	seen := map[string]bool{}
 	err := members(func(node, cidr, gateway string) error {
 		if !validName(node) || seen[node] {
-			return invalid("members[].node: distinct server names (lowercase letters, digits and '-')")
+			return invalid("members[].node: distinct node names (lowercase letters, digits and '-')")
 		}
 		seen[node] = true
 		pool, err := netPool(cidr, gateway, mtu)
@@ -345,14 +347,18 @@ func netipLast(p netip.Prefix) netip.Addr {
 	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
 }
 
-// POST /t/{t}/networks/{name}/dns {opId, zone, upstreams?, ttl?, negativeTtl?,
-// reverse?, enabled?, expected?}: configure-network-dns, a full policy
-// replacement. sfcd runs managed DNS only on tun networks. expected is the
+// POST /t/{t}/networks/{name}/dns {opId, zone, upstreamMode?, upstreams?,
+// ttl?, negativeTtl?, reverse?, enabled?, expected?}: configure-network-dns,
+// a full policy replacement. upstreamMode "follow" uses the tenant's (and
+// cluster's) upstream DNS setting, "own" replaces it with upstreams (at
+// most 4; the apps' own additions still come after and denies still win).
+// upstreams without upstreamMode picks own when not empty, else follow. sfcd runs managed DNS only on tun networks. expected is the
 // row's DNS.Revision (0 the first time). Limits are fixed web defaults.
 func (s *Server) handleNetworkDNS(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
 		OpID        string    `json:"opId"`
 		Zone        string    `json:"zone"`
+		Mode        string    `json:"upstreamMode,omitempty"`
 		Upstreams   *[]string `json:"upstreams,omitempty"`
 		TTL         *uint32   `json:"ttl,omitempty"`
 		NegativeTTL *uint32   `json:"negativeTtl,omitempty"`
@@ -409,22 +415,37 @@ func (s *Server) handleNetworkDNS(w http.ResponseWriter, r *http.Request, ws *we
 		if p.TTL == 0 || p.TTL > 3600 || p.NegativeTTL == 0 || p.NegativeTTL > p.TTL {
 			return "", nil, 0, "", invalid("ttl: 1..3600, negativeTtl: 1..ttl")
 		}
-		if req.Upstreams != nil {
-			if len(*req.Upstreams) > 4 {
-				return "", nil, 0, "", invalid("upstreams: at most 4")
+		mode := req.Mode
+		if mode == "" && req.Upstreams != nil {
+			mode = "follow"
+			if len(*req.Upstreams) > 0 {
+				mode = "own"
 			}
-			p.Upstreams = []netip.AddrPort{}
-			for _, u := range *req.Upstreams {
-				ap, err := netip.ParseAddrPort(u)
+		}
+		switch mode {
+		case "":
+		case "follow":
+			if req.Upstreams != nil && len(*req.Upstreams) > 0 {
+				return "", nil, 0, "", invalid("upstreams: a network that follows its tenant keeps no list of its own")
+			}
+			p.UpstreamMode, p.Upstreams = services.UpstreamsFollow, []netip.AddrPort{}
+		case "own":
+			if req.Upstreams != nil {
+				rec, err := netpolicy.DNS.Normalize(netpolicy.Network, *req.Upstreams, nil)
 				if err != nil {
-					a, aerr := netip.ParseAddr(u)
-					if aerr != nil {
-						return "", nil, 0, "", invalid("upstreams: addresses such as 1.1.1.1 or 1.1.1.1:53")
-					}
-					ap = netip.AddrPortFrom(a, 53)
+					return "", nil, 0, "", dnsChangeError(err)
 				}
-				p.Upstreams = append(p.Upstreams, ap)
+				p.Upstreams = []netip.AddrPort{}
+				for _, u := range rec.Allow {
+					p.Upstreams = append(p.Upstreams, netip.MustParseAddrPort(u))
+				}
 			}
+			p.UpstreamMode = services.UpstreamsOwn
+		default:
+			return "", nil, 0, "", invalid("upstreamMode: follow or own")
+		}
+		if p.Upstreams == nil {
+			p.Upstreams = []netip.AddrPort{}
 		}
 		d := services.ManagedDNSDefinition{Schema: 1, Tenant: tenant, Network: name, Policy: p}
 		return sfc.ActionConfigureNetworkDNS, d, req.Expected, name, nil
@@ -496,7 +517,7 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 			switch {
 			case err == nil && root != nil:
 				if root.Draining || !root.Definition.Allows(tenant) {
-					return "", nil, 0, "", invalid("storage root " + req.Storage + " on " + req.Node + " is not approved for this workspace")
+					return "", nil, 0, "", invalid("storage root " + req.Storage + " on " + req.Node + " is not approved for this tenant")
 				}
 				if gen != 0 && gen != root.Generation {
 					return "", nil, 0, "", invalid("rootGeneration does not match the storage root")
@@ -518,7 +539,7 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 	})
 }
 
-// POST /t/{t}/vault {opId, realm?(default the workspace), parent, id,
+// POST /t/{t}/vault {opId, realm?(default the tenant), parent, id,
 // kind:"secret"|"group", profile?, object?, keys?}: vault-create. Only the
 // metadata (name, place, keys); values and a Group password are written
 // separately (vault_write.go, SecretInput). Expected is the Vault tree revision.
@@ -542,7 +563,7 @@ func (s *Server) handleCreateVault(w http.ResponseWriter, r *http.Request, ws *w
 	}
 	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 		if req.Realm != tenant {
-			return "", nil, 0, "", invalid("realm must be this workspace")
+			return "", nil, 0, "", invalid("realm must be this tenant")
 		}
 		o := secrets.Object{ID: req.ID, Parent: req.Parent}
 		switch req.Kind {

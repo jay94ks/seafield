@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
-	"slices"
 
 	"github.com/jay94ks/seafield/internal/schema"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
@@ -18,14 +17,9 @@ import (
 // These are declaration DTOs, not accepted source facts or native commands.
 // Conversion below feeds the same Program used by the actual checker core.
 type LifecycleDeclaration struct {
-	Optimizer *LifecycleOptimizer          `yaml:"optimizer,omitempty" json:",omitempty"`
 	Scripts   map[string]checker.Script    `yaml:"scripts,omitempty" json:",omitempty"`
 	Templates map[string]LifecycleTemplate `yaml:"templates,omitempty" json:",omitempty"`
 	Checks    []LifecycleCheck             `yaml:"checks,omitempty" json:",omitempty"`
-}
-
-type LifecycleOptimizer struct {
-	Compile bool `yaml:"compile"`
 }
 
 type ServiceLifecycle struct {
@@ -159,19 +153,13 @@ func (c Compose) LifecycleProgram() (checker.Program, bool, error) {
 	p := checker.Program{Services: map[string][]checker.Check{}}
 	present := c.Sfc.Lifecycle != nil
 	if d := c.Sfc.Lifecycle; d != nil {
-		p.Compile = d.Optimizer != nil && d.Optimizer.Compile
 		if d.Scripts != nil {
 			p.Scripts = make(map[string]checker.Script, len(d.Scripts))
 		}
 		for alias, s := range d.Scripts {
-			s.Modules = slices.Clone(s.Modules)
 			if s.Ref != nil {
 				r := *s.Ref
 				s.Ref = &r
-			}
-			if s.Compile != nil {
-				v := *s.Compile
-				s.Compile = &v
 			}
 			p.Scripts[alias] = s
 		}
@@ -234,9 +222,6 @@ func (c Compose) ResolveLifecycle(catalog checker.Catalog) (checker.ResolvedProg
 		return checker.ResolvedProgram{}, err
 	}
 	for _, selected := range resolved.Scripts {
-		if selected.Compile && len(policy.Build.Nodes) == 0 {
-			return checker.ResolvedProgram{}, inputError("LIFECYCLE_BUILDER_REQUIRED", "x-sfc.lifecycle")
-		}
 		if selected.Ref != nil {
 			record, ok := catalog.Script(c.Sfc.Tenant, selected.Ref.Name)
 			allowed := false

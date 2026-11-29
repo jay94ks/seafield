@@ -51,12 +51,13 @@ type instance struct {
 	failed               error
 	addresses            map[string]string
 	returns              map[string]completedRequest
+	routeRequests        map[string]int // concurrent requests per route with Limits
 	servers              []*http.Server
 	quicServers          []*http3.Server
 	listeners            []io.Closer
 	workers, handlers    sync.WaitGroup
 	connections          atomic.Int64
-	transport            *http.Transport
+	transport            *backendTransports
 	buffer               *copyPool
 	proxyFailures        uint64
 	lastProxyFailure     string
@@ -198,7 +199,7 @@ func (i *instance) start() error {
 	i.ctx, i.cancel = context.WithCancel(i.manager.ctx)
 	i.closing = false
 	i.failed = nil
-	i.transport = &http.Transport{Proxy: nil, DialContext: i.dialBackend(s), DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: time.Duration(s.ResponseHeaderTimeoutMS) * time.Millisecond, MaxResponseHeaderBytes: int64(s.MaxHeaderBytes), ForceAttemptHTTP2: false}
+	i.transport = i.newBackendTransports(s)
 	i.buffer = &copyPool{}
 	fail := func(err error) error {
 		i.cancel()
@@ -352,6 +353,9 @@ func (i *instance) stop() error {
 	i.handlers.Wait()
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if i.transport != nil {
+		i.transport.close()
+	}
 	i.listeners = nil
 	i.servers = nil
 	i.quicServers = nil
@@ -361,7 +365,11 @@ func (i *instance) stop() error {
 }
 
 func backendURL(b BackendSpec) *url.URL {
-	return &url.URL{Scheme: "http", Host: net.JoinHostPort(b.Address.String(), strconv.Itoa(int(b.Port)))}
+	scheme := "http"
+	if b.TLS != nil {
+		scheme = "https"
+	}
+	return &url.URL{Scheme: scheme, Host: net.JoinHostPort(b.Address.String(), strconv.Itoa(int(b.Port)))}
 }
 func (i *instance) health() {
 	for {
@@ -386,7 +394,7 @@ func (i *instance) health() {
 				ctx, cancel := context.WithTimeout(i.ctx, time.Duration(s.DialTimeoutMS+s.ResponseHeaderTimeoutMS)*time.Millisecond)
 				u := backendURL(b)
 				u.Path = b.HealthPath
-				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+				req, _ := http.NewRequestWithContext(withBackendServer(ctx, b), http.MethodGet, u.String(), nil)
 				started := time.Now()
 				res, err := i.transport.RoundTrip(req)
 				ok := err == nil && res.StatusCode >= 200 && res.StatusCode < 400
@@ -573,9 +581,17 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request headers too large", http.StatusRequestHeaderFieldsTooLarge)
 		return
 	}
-	if r.ContentLength > s.MaxBodyBytes {
+	limits, counter := limitsFor(route, r.URL.Path)
+	budget := budgetFor(s, limits)
+	if r.ContentLength > budget.body {
 		i.mu.Unlock()
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if limits != nil && i.routeRequests[counter] >= budget.requests {
+		event.Failure = "route-requests-limit"
+		i.mu.Unlock()
+		http.Error(w, "ingress unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	candidate := i.copyRecord()
@@ -634,6 +650,10 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if i.routeRequests == nil {
+		i.routeRequests = map[string]int{}
+	}
+	i.routeRequests[counter]++
 	i.handlers.Add(1)
 	parent := i.ctx
 	transport := i.transport
@@ -643,6 +663,9 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		i.mu.Lock()
 		defer i.mu.Unlock()
+		if i.routeRequests[counter]--; i.routeRequests[counter] <= 0 {
+			delete(i.routeRequests, counter)
+		}
 		if pin.Backend == "" {
 			return
 		}
@@ -652,8 +675,14 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			i.failed = e
 		}
 	}()
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(s.RequestTimeoutMS)*time.Millisecond)
+	deadline, cancelDeadline := context.WithTimeout(r.Context(), budget.timeout)
+	defer cancelDeadline()
+	ctx, cancelCause := context.WithCancelCause(deadline)
+	cancel := func() { cancelCause(nil) }
 	defer cancel()
+	idle := newIdleWatch(budget.idle, cancelCause)
+	defer idle.stop()
+	observed.idle, body.idle = idle, idle
 	i.mu.Lock()
 	if i.flows == nil {
 		i.flows = map[uint64]activeFlow{}
@@ -669,14 +698,25 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { i.mu.Lock(); delete(i.flows, flowID); i.mu.Unlock() }()
 	stop := context.AfterFunc(parent, cancel)
 	defer stop()
-	r = r.WithContext(context.WithValue(ctx, upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}))
-	r.Body = http.MaxBytesReader(w, r.Body, s.MaxBodyBytes)
-	var proxyTransport http.RoundTripper = transport
+	r = r.WithContext(withBackendServer(context.WithValue(ctx, upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}), selected))
+	r.Body = http.MaxBytesReader(w, r.Body, budget.body)
+	var timed http.RoundTripper = transport
+	if budget.response < longestResponse(s) {
+		// A route shorter than the transport-wide bound waits only its own.
+		base := transport
+		timed = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			timer := time.AfterFunc(budget.response, func() { cancelCause(errResponseTimeout) })
+			response, err := base.RoundTrip(request)
+			timer.Stop()
+			return response, err
+		})
+	}
+	var proxyTransport http.RoundTripper = timed
 	if policy.Retry > 0 && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength == 0 {
 		excluded := selection.Exclude
 		proxyTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			for attempt := 0; ; attempt++ {
-				response, err := transport.RoundTrip(request)
+				response, err := timed.RoundTrip(request)
 				var operation *net.OpError
 				if err == nil || attempt >= policy.Retry || !errors.As(err, &operation) || operation.Op != "dial" || ctx.Err() != nil {
 					return response, err
@@ -713,7 +753,7 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					i.flows[flowID] = flow
 				}
 				i.mu.Unlock()
-				copy := request.Clone(context.WithValue(request.Context(), upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}))
+				copy := request.Clone(withBackendServer(context.WithValue(request.Context(), upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}), selected))
 				url := *request.URL
 				upstream := backendURL(selected)
 				url.Scheme, url.Host = upstream.Scheme, upstream.Host
@@ -740,7 +780,7 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		i.mu.Unlock()
 		code := http.StatusBadGateway
 		var max *http.MaxBytesError
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if cause := context.Cause(ctx); errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, errIdleTimeout) || errors.Is(cause, errResponseTimeout) {
 			code = http.StatusGatewayTimeout
 		} else if errors.As(err, &max) {
 			code = http.StatusRequestEntityTooLarge
@@ -795,13 +835,19 @@ func proxyFailureKind(ctx context.Context, err error) string {
 	var max *http.MaxBytesError
 	var timeout net.Error
 	var op *net.OpError
-	switch {
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errIdleTimeout):
+		return "request-idle"
+	case errors.Is(cause, errResponseTimeout):
+		return "upstream-timeout"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "request-deadline"
 	case errors.Is(ctx.Err(), context.Canceled):
 		return "request-canceled"
 	case errors.As(err, &max):
 		return "request-body-limit"
+	case errors.Is(err, errBackendCertificate):
+		return "backend-certificate"
 	case errors.As(err, &timeout) && timeout.Timeout():
 		if errors.As(err, &op) && op.Op == "dial" {
 			return "upstream-dial-timeout"

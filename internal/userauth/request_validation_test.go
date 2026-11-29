@@ -7,12 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
-	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -21,64 +21,34 @@ import (
 )
 
 func TestRequestValidationRequiredPayloadsCannotCrossMethods(t *testing.T) {
-	for _, tc := range []struct {
-		method string
-		set    func(*Request)
-	}{
-		{"container-observe", func(r *Request) {
-			r.Container = &containerops.Query{Schema: 1, Selection: containerops.Selection{App: "app", Service: "web"}, Kind: "top", MaxBytes: 16384}
-		}},
-		{"app-plan", func(r *Request) { r.AppPlan = &control.AppPlanRequest{} }},
-		{"app-plan-stream", func(r *Request) { r.AppPlan = &control.AppPlanRequest{}; r.AppInput = &AppPlanInput{} }},
-		{"app-operation", func(r *Request) { r.AppOperation = &control.AppOperationRequest{} }},
-		{"app-cd-registration", func(r *Request) { r.AppCDApproval = &control.AppCDApprovalRequest{} }},
-		{"app-cd-field", func(r *Request) {
-			r.AppCDField = &control.AppCDFieldRequest{App: "app", Path: []string{"services", "web", "image"}}
-		}},
-		{"app-cd-history", func(r *Request) { r.AppCDRead = &control.AppCDReadRequest{App: "app"} }},
-		{"app-cd-diff", func(r *Request) { r.AppCDRead = &control.AppCDReadRequest{App: "app"} }},
-	} {
-		t.Run(tc.method, func(t *testing.T) {
-			r := Request{Method: tc.method, Tenant: "tenant"}
-			if r.validMethodFields() {
-				t.Fatal("missing required payload accepted")
-			}
-			tc.set(&r)
-			if !r.validMethodFields() {
-				t.Fatal("valid method payload rejected")
-			}
-			r.Method = "whoami"
-			if r.validMethodFields() {
-				t.Fatal("foreign payload accepted by another method")
-			}
-		})
+	r := typedRequest(t, api.ContainerObserveMethod, api.ContainerObserveQuery{Tenant: "tenant", Query: containerops.Query{Schema: 1, Selection: containerops.Selection{App: "app", Service: "web"}, Kind: "top", MaxBytes: 16384}})
+	if !r.validShape() {
+		t.Fatal("valid method payload rejected")
 	}
-	for _, r := range []Request{
-		{Method: "app-plan-stream", AppPlan: &control.AppPlanRequest{}},
-		{Method: "app-plan-stream", AppInput: &AppPlanInput{}},
-		{Method: "app-operation", AppOperation: &control.AppOperationRequest{}, After: "cursor"},
-		{Method: "app-cd-registration", AppCDApproval: &control.AppCDApprovalRequest{}},
-		{Method: "app-cd-field", Tenant: "tenant", AppCDField: &control.AppCDFieldRequest{}, After: "cursor"},
-		{Method: "checker-source-stage", Tenant: "tenant"},
-	} {
-		if r.validMethodFields() {
-			t.Fatalf("invalid request shape accepted: %+v", r)
-		}
+	r.Method = "whoami"
+	if r.validShape() {
+		t.Fatal("foreign payload accepted by another method")
 	}
 	d := checker.SourceDescriptor{Tenant: "tenant", Digest: [32]byte{1}, Length: 1, SDK: 1}
 	for _, method := range []string{"checker-source-stage", "checker-source-recover"} {
-		r, _ := stageRequest(method, CheckerStageQuery{Tenant: "tenant", Source: d, Upload: [32]byte{1}})
-		if !r.validMethodFields() {
+		r, _ := stageRequest(method, api.CheckerStageQuery{Tenant: "tenant", Source: d, Upload: [32]byte{1}})
+		if !r.validShape() {
 			t.Fatal("nonzero original upload rejected")
 		}
-		zero, _ := stageRequest(method, CheckerStageQuery{Tenant: "tenant", Source: d})
-		if zero.validMethodFields() {
+		zero, _ := stageRequest(method, api.CheckerStageQuery{Tenant: "tenant", Source: d})
+		if zero.validShape() {
 			t.Fatal("zero upload accepted")
 		}
 	}
-	// This is shape validation, not the method dispatcher or current authorization.
-	if !(Request{Method: "unknown"}).validMethodFields() {
-		t.Fatal("shape check became a new dispatch policy")
+	// Every method is typed: a name without a rule is refused, and an old
+	// per-method field beside Params does not decode at all.
+	if (Request{Method: "unknown"}).validShape() {
+		t.Fatal("untyped method accepted")
+	}
+	for _, old := range []string{`"Tenant":"tenant"`, `"After":"cursor"`, `"Node":"node-a"`, `"Operation":{}`} {
+		if strict([]byte(`{"Schema":1,"Method":"users","Params":{},`+old+`}`), &Request{}) == nil {
+			t.Fatal("old request field decoded", old)
+		}
 	}
 }
 
@@ -89,27 +59,11 @@ func TestRequestValidationCredentialAndSelectorBoundaries(t *testing.T) {
 			t.Fatal("credential entry/relay contract changed", method)
 		}
 	}
-	if (Request{Method: "whoami", Secret: []byte{}}).validCredentialFields(Envelope{}, 1) {
-		t.Fatal("credential-only fields accepted on ordinary request")
-	}
 	if !(Request{Method: "login"}).validCredentialFields(Envelope{}, 1) {
 		t.Fatal("private-key login rejected")
 	}
-	for _, method := range []string{"apps", "app-uploads"} {
-		if !(Request{Method: method, After: "next"}).validQuerySelectors() {
-			t.Fatal("valid cursor rejected", method)
-		}
-		if (Request{Method: method, After: strings.Repeat("a", 513)}).validQuerySelectors() {
-			t.Fatal("unbounded cursor accepted", method)
-		}
-	}
-	for _, r := range []Request{
-		{Method: "whoami", After: "next"},
-		{Method: "whoami", Node: "node"},
-	} {
-		if r.validQuerySelectors() {
-			t.Fatal("invalid selector accepted", r.Method)
-		}
+	if !(api.RaftStatusQuery{After: "next"}).Valid() || (api.RaftStatusQuery{After: strings.Repeat("a", 513)}).Valid() {
+		t.Fatal("raft-status cursor bound changed")
 	}
 }
 
@@ -132,7 +86,7 @@ func TestRequestValidationRejectsBeforeBindingAndClearsCredentialEnvelope(t *tes
 		e       Envelope
 		private bool
 	}{
-		{r: Request{Method: "whoami", AppOperation: &control.AppOperationRequest{}}},
+		{r: Request{Method: "whoami", Params: []byte(`{"After":"foreign"}`)}},
 		{r: Request{Method: "credential-login", Params: []byte(`{"Ticket":{"AuthMethod":"password"},"Secret":"cHJpdmF0ZS1wYXNzd29yZA=="}`)}, e: Envelope{Session: &access.Session{}}, private: true},
 	} {
 		tc.r.Schema = 1

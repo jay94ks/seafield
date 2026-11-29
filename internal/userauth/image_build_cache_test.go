@@ -3,17 +3,18 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/imagebuild"
 )
 
 func TestBuildCacheRequestRejectsForeignAndMixedSelectors(t *testing.T) {
-	q := ImageBuildCacheQuery{Tenant: "tenant", Query: imagebuild.CacheQuery{Job: "original"}}
+	q := api.ImageBuildCacheQuery{Tenant: "tenant", Query: imagebuild.CacheQuery{Job: "original"}}
 	if !q.Valid() {
 		t.Fatal("cache read request rejected")
 	}
-	for _, edit := range []func(*ImageBuildCacheQuery){func(q *ImageBuildCacheQuery) { q.Tenant = "" }, func(q *ImageBuildCacheQuery) { q.Query = imagebuild.CacheQuery{Job: "../other"} }, func(q *ImageBuildCacheQuery) { q.After = "invalid" }} {
+	for _, edit := range []func(*api.ImageBuildCacheQuery){func(q *api.ImageBuildCacheQuery) { q.Tenant = "" }, func(q *api.ImageBuildCacheQuery) { q.Query = imagebuild.CacheQuery{Job: "../other"} }, func(q *api.ImageBuildCacheQuery) { q.After = "invalid" }} {
 		bad := q
 		edit(&bad)
 		if bad.Valid() {
@@ -24,7 +25,7 @@ func TestBuildCacheRequestRejectsForeignAndMixedSelectors(t *testing.T) {
 		`{"Tenant":"tenant","Query":{"Job":"original"},"Node":"other"}`,
 		`{"Tenant":"tenant","Query":{"Job":"original"},"Log":{"Job":"original","MaxBytes":1}}`,
 	} {
-		if strict([]byte(raw), &ImageBuildCacheQuery{}) == nil {
+		if strict([]byte(raw), &api.ImageBuildCacheQuery{}) == nil {
 			t.Fatal("foreign cache field accepted", raw)
 		}
 	}
@@ -32,7 +33,7 @@ func TestBuildCacheRequestRejectsForeignAndMixedSelectors(t *testing.T) {
 
 func TestBuildCacheScopeRequestRequiresExactlyOneSelectorAndExplicitNode(t *testing.T) {
 	cache := [32]byte{1}
-	r := ImageBuildCacheQuery{Tenant: "tenant", Query: imagebuild.CacheQuery{Cache: &cache, Node: "node-a"}}
+	r := api.ImageBuildCacheQuery{Tenant: "tenant", Query: imagebuild.CacheQuery{Cache: &cache, Node: "node-a"}}
 	if !r.Valid() {
 		t.Fatal("valid scope query rejected")
 	}

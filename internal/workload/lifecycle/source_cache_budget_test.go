@@ -32,72 +32,50 @@ func groupedSourceStore(t *testing.T, group *SourceCacheBudget, cluster [32]byte
 	return store, db, key
 }
 
+func lowSourceBudget(t *testing.T, n uint64) {
+	t.Helper()
+	old := tenantSourceBudget
+	tenantSourceBudget = n
+	t.Cleanup(func() { tenantSourceBudget = old })
+}
+
 func TestCheckerSourceCacheBudgetSumsOriginalOwnerNamespacesAndKeepsTenantIsolation(t *testing.T) {
-	for _, kind := range []string{"source-source", "module-source", "source-module"} {
-		t.Run(kind, func(t *testing.T) {
-			ctx := context.Background()
-			group := &SourceCacheBudget{}
-			old, _, _ := groupedSourceStore(t, group, [32]byte{1}, 31)
-			current, db, _ := groupedSourceStore(t, group, [32]byte{1}, 32)
-			policy := sourcePolicy()
-			policy.Resolver.SourceCacheBytes = MaxScriptBytes
-			root := bytes.Repeat([]byte("a"), 200<<10)
-			d := sourceDescriptor("tenant", root)
-			archive := moduleArchive(t, "example.invalid/safe", map[string][]byte{"safe.go": []byte("package safe\n"), "LICENSE": bytes.Repeat([]byte("x"), 120<<10)})
-			modulePolicy, moduleRoot, _ := resolverInput([]byte("package checker\n"), []ModuleArchive{archive}, "example.invalid/safe")
-			modulePolicy.Resolver.SourceCacheBytes = MaxScriptBytes
-			if kind == "module-source" {
-				original, err := old.StageModule(ctx, moduleRoot, archive, modulePolicy)
-				if err != nil {
-					t.Fatal(err)
-				}
-				remaining := policy.Resolver.SourceCacheBytes - old.bytes["tenant"]
-				other := bytes.Repeat([]byte("b"), int(remaining+1))
-				if _, err = current.Stage(ctx, sourceDescriptor("tenant", other), other, policy); err == nil {
-					t.Fatal("new key reset original ZIP/expanded/metadata budget")
-				}
-				recovered, err := old.RecoverModule(ctx, "tenant", archive.Pin)
-				if err != nil || !bytes.Equal(recovered.Signature, original.Signature) {
-					t.Fatal("original module fact changed", err)
-				}
-			} else {
-				original, err := old.Stage(ctx, d, root, policy)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if kind == "source-module" {
-					if _, err = current.StageModule(ctx, moduleRoot, archive, modulePolicy); err == nil {
-						t.Fatal("new key ignored historical source bytes")
-					}
-				} else {
-					// Exact same digest in another physical namespace still requires its
-					// own bytes/fact; a matching old digest cannot make that allocation free.
-					if _, err = current.Stage(ctx, d, root, policy); err == nil {
-						t.Fatal("physical copy in new owner namespace was uncharged")
-					}
-				}
-				again, err := old.Stage(ctx, d, root, policy)
-				if err != nil || !bytes.Equal(again.Signature, original.Signature) {
-					t.Fatal("idempotent original was reallocated", err)
-				}
-			}
-			if len(current.entries) != 0 || len(current.modules) != 0 {
-				t.Fatal("rejected quota partly published current cache")
-			}
-			if _, err := db.Get(sourceMetaPrefix + sourceObjectKey(d)); !errors.Is(err, storage.ErrMissing) {
-				t.Fatal("rejected source wrote metadata", err)
-			}
-			other := bytes.Repeat([]byte("z"), 32<<10)
-			otherDescriptor := sourceDescriptor("other", other)
-			otherPolicy := policy.Clone()
-			otherPolicy.Tenant = "other"
-			if _, err := current.Stage(ctx, otherDescriptor, other, otherPolicy); err != nil {
-				t.Fatal("unrelated tenant's byte allowance was consumed", err)
-			}
-			if current.bytes["tenant"] != 0 || current.bytes["other"] == 0 {
-				t.Fatal("global sum was stored in local tenant counters")
-			}
-		})
+	lowSourceBudget(t, MaxScriptBytes)
+	ctx := context.Background()
+	group := &SourceCacheBudget{}
+	old, _, _ := groupedSourceStore(t, group, [32]byte{1}, 31)
+	current, db, _ := groupedSourceStore(t, group, [32]byte{1}, 32)
+	policy := sourcePolicy()
+	root := bytes.Repeat([]byte("a"), 200<<10)
+	d := sourceDescriptor("tenant", root)
+	original, err := old.Stage(ctx, d, root, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exact same digest in another physical namespace still requires its
+	// own bytes/fact; a matching old digest cannot make that allocation free.
+	if _, err = current.Stage(ctx, d, root, policy); err == nil {
+		t.Fatal("physical copy in new owner namespace was uncharged")
+	}
+	again, err := old.Stage(ctx, d, root, policy)
+	if err != nil || !bytes.Equal(again.Signature, original.Signature) {
+		t.Fatal("idempotent original was reallocated", err)
+	}
+	if len(current.entries) != 0 {
+		t.Fatal("rejected quota partly published current cache")
+	}
+	if _, err := db.Get(sourceMetaPrefix + sourceObjectKey(d)); !errors.Is(err, storage.ErrMissing) {
+		t.Fatal("rejected source wrote metadata", err)
+	}
+	other := bytes.Repeat([]byte("z"), 32<<10)
+	otherDescriptor := sourceDescriptor("other", other)
+	otherPolicy := policy.Clone()
+	otherPolicy.Tenant = "other"
+	if _, err := current.Stage(ctx, otherDescriptor, other, otherPolicy); err != nil {
+		t.Fatal("unrelated tenant's byte allowance was consumed", err)
+	}
+	if current.bytes["tenant"] != 0 || current.bytes["other"] == 0 {
+		t.Fatal("global sum was stored in local tenant counters")
 	}
 }
 
@@ -138,10 +116,9 @@ func TestCheckerSourceCacheBudgetKeyChangeDoesNotResetEntryCapOrFreeClosedBytes(
 	old, oldDB, key := groupedSourceStore(t, group, [32]byte{1}, 33)
 	current, _, currentKey := groupedSourceStore(t, group, [32]byte{1}, 34)
 	first := persistedSourceRows(t, old, oldDB, key, maxSourceEntries-1)
-	archive := moduleArchive(t, "example.invalid/safe", map[string][]byte{"safe.go": []byte("package safe\n")})
-	policy, d, _ := resolverInput([]byte("package checker\n"), []ModuleArchive{archive}, "example.invalid/safe")
-	policy.Resolver.SourceCacheBytes = 64 << 20
-	module, err := current.StageModule(ctx, d, archive, policy)
+	policy := sourcePolicy()
+	last := []byte("package checker // last slot\n")
+	lastSlot, err := current.Stage(ctx, sourceDescriptor("tenant", last), last, policy)
 	if err != nil {
 		t.Fatal("last shared cache slot unavailable", err)
 	}
@@ -150,8 +127,8 @@ func TestCheckerSourceCacheBudgetKeyChangeDoesNotResetEntryCapOrFreeClosedBytes(
 	if _, err = current.Stage(ctx, descriptor, raw, policy); err == nil {
 		t.Fatal("new owner reset node source/module entry limit")
 	}
-	if hit, err := current.StageModule(ctx, d, archive, policy); err != nil || !bytes.Equal(hit.Signature, module.Signature) {
-		t.Fatal("full cache prevented exact module reuse", err)
+	if hit, err := current.Stage(ctx, sourceDescriptor("tenant", last), last, policy); err != nil || !bytes.Equal(hit.Signature, lastSlot.Signature) {
+		t.Fatal("full cache prevented exact source reuse", err)
 	}
 	original, err := old.Recover(ctx, first)
 	if err != nil || original.Owner != old.identity.Node {
@@ -195,8 +172,8 @@ func TestCheckerSourceCacheBudgetUncertainWriteBlocksFreshAllocationUntilOrigina
 			group := &SourceCacheBudget{}
 			old, db, key := groupedSourceStore(t, group, [32]byte{1}, 35)
 			current, _, _ := groupedSourceStore(t, group, [32]byte{1}, 36)
+			lowSourceBudget(t, MaxScriptBytes)
 			policy := sourcePolicy()
-			policy.Resolver.SourceCacheBytes = MaxScriptBytes
 			existing := []byte("package checker // current\n")
 			existingDescriptor := sourceDescriptor("tenant", existing)
 			currentFact, err := current.Stage(ctx, existingDescriptor, existing, policy)
@@ -290,7 +267,7 @@ func TestCheckerSourceCacheBudgetConcurrentAdmissionsShareAtomicQuota(t *testing
 	a, _, _ := groupedSourceStore(t, group, [32]byte{1}, 37)
 	b, _, _ := groupedSourceStore(t, group, [32]byte{1}, 38)
 	policy := sourcePolicy()
-	policy.Resolver.SourceCacheBytes = MaxScriptBytes
+	lowSourceBudget(t, MaxScriptBytes)
 	begin := make(chan struct{})
 	result := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -313,7 +290,7 @@ func TestCheckerSourceCacheBudgetConcurrentAdmissionsShareAtomicQuota(t *testing
 			accepted++
 		}
 	}
-	if accepted != 1 || a.bytes["tenant"]+b.bytes["tenant"] > policy.Resolver.SourceCacheBytes {
+	if accepted != 1 || a.bytes["tenant"]+b.bytes["tenant"] > tenantSourceBudget {
 		t.Fatal("concurrent original namespaces both spent the same capacity", accepted)
 	}
 }

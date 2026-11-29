@@ -170,3 +170,84 @@ func TestFuseLoopExt4(t *testing.T) {
 		t.Fatal("grow chunk", alloc, err)
 	}
 }
+
+// A running server takes a replaced mirror member on SIGHUP and fills it.
+func TestServeReloadReplacesMember(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	if _, err := os.Stat("/dev/fuse"); err != nil {
+		t.Skip("no /dev/fuse")
+	}
+	bundle := fmt.Sprintf("r%d", os.Getpid())
+	spec := diskfs.Spec{Schema: 1, Bundle: bundle, ID: [16]byte{5}, Mode: "mirror"}
+	for range 2 {
+		spec.Copies = append(spec.Copies, diskfs.Layout([]diskfs.Member{{Dir: filepath.Join(t.TempDir(), "b"), Bytes: 4 * sfcimg.RegionSize, Part: "sdb1"}}))
+	}
+	if err := diskfs.Create(spec, true); err != nil {
+		t.Fatal(err)
+	}
+	specPath := filepath.Join(t.TempDir(), "spec.json")
+	write := func(s diskfs.Spec) {
+		raw, _ := json.Marshal(s)
+		if err := os.WriteFile(specPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(spec)
+	exe, _ := os.Executable()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := diskfs.Start(ctx, bundle, specPath, exe); err != nil {
+		t.Skip("cannot serve here: ", err)
+	}
+	defer os.RemoveAll(filepath.Join(diskfs.RunDir, bundle))
+	defer diskfs.Stop(bundle)
+	f, err := os.OpenFile(diskfs.DiskFile(bundle), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte("hup!"), sfcimg.RegionSize/4)
+	if _, err := f.WriteAt(data, 2*sfcimg.RegionSize); err != nil {
+		t.Fatal(err)
+	}
+	f.Sync()
+	f.Close()
+	next := spec
+	next.Copies = [][]diskfs.ChunkSpec{spec.Copies[0], append([]diskfs.ChunkSpec(nil), spec.Copies[1]...)}
+	newDir := filepath.Join(t.TempDir(), "b")
+	next.Copies[1][0].Dir = newDir
+	if err := diskfs.CreateSome(next, true, func(n int, c diskfs.ChunkSpec) bool { return c.Dir == newDir }); err != nil {
+		t.Fatal(err)
+	}
+	write(next)
+	if err := diskfs.Reload(ctx, bundle); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if s, ok := diskfs.ReadStatus(bundle); ok && s.State == "ok" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if s, _ := diskfs.ReadStatus(bundle); s.State != "ok" || s.Reloads != 1 {
+		t.Fatalf("after reload %+v", s)
+	}
+	got := make([]byte, len(data))
+	img, err := sfcimg.Open(filepath.Join(newDir, next.Copies[1][0].File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer img.Close()
+	if _, err := img.ReadAt(got, 2*sfcimg.RegionSize); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("new member filled", err)
+	}
+	// A layout change is refused and reported.
+	bad := next
+	bad.Copies = [][]diskfs.ChunkSpec{next.Copies[0], {next.Copies[1][0]}}
+	bad.Copies[1][0].Length = sfcimg.RegionSize
+	write(bad)
+	if err := diskfs.Reload(ctx, bundle); err == nil {
+		t.Fatal("bad reload accepted")
+	}
+}

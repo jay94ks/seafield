@@ -20,7 +20,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/store"
 )
 
-// A domain's linked servers (canvas ExtDomainDetail "연결된 서버", web-own
+// A domain's linked servers (canvas ExtDomainDetail "연결된 노드", web-own
 // data): the servers whose public addresses the domain's Seafield Cluster A/AAAA
 // records point at. The servers, their external gateway and phase are read
 // from sfcd each time; the links (address source, manual addresses,
@@ -46,23 +46,23 @@ func (s *Server) dnsNodes(ctx context.Context, ws *webSession) (map[string]dnsNo
 		if err != nil {
 			return err
 		}
+		isolated, err := withGatewayNodes(ctx, c, iv)
+		if err != nil {
+			return err
+		}
 		for _, n := range iv.Nodes {
 			if n.Enabled != nil && !*n.Enabled {
 				continue
 			}
 			for _, g := range n.Gateways {
 				if g.Gateway == "external" {
-					out[n.Node] = externalNode(g)
+					x := externalNode(g)
+					x.isolated = isolated[n.Node]
+					out[n.Node] = x
 				}
 			}
 		}
-		return eachMember(ctx, c, func(m memberView, _ sfc.MembersPage) bool {
-			if n, ok := out[m.ID]; ok && m.Phase == sfc.NodePhaseIsolated {
-				n.isolated = true
-				out[m.ID] = n
-			}
-			return true
-		})
+		return nil
 	})
 	return out, err
 }
@@ -255,7 +255,7 @@ func (s *Server) dnsServersView(w http.ResponseWriter, r *http.Request, ws *webS
 		out["changes"], out["staged"] = map[string]any{"upsert": []dns.RRSet{}, "delete": []dns.Key{}}, 0
 		return out, true
 	}
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-read")
 	if !ok {
 		return nil, false
 	}
@@ -273,7 +273,7 @@ func (s *Server) dnsServersView(w http.ResponseWriter, r *http.Request, ws *webS
 }
 
 // dnsDomainReader: the caller may read the domain (an administrator or a
-// member of an assigned workspace).
+// member of an assigned tenant).
 func (s *Server) dnsDomainReader(w http.ResponseWriter, r *http.Request, ws *webSession) (*dnsAccess, *store.DNSDomain, *store.DNSProvider, bool) {
 	a, ok := s.dnsAccess(w, r, ws)
 	if !ok {
@@ -339,7 +339,7 @@ func (s *Server) handlePutDNSServer(w http.ResponseWriter, r *http.Request, ws *
 		return
 	}
 	if !a.admin {
-		writeError(w, http.StatusForbidden, "denied", "linking servers to a domain needs a system administrator")
+		writeError(w, http.StatusForbidden, "denied", "linking nodes to a domain needs a system administrator")
 		return
 	}
 	node := r.PathValue("node")
@@ -353,7 +353,7 @@ func (s *Server) handlePutDNSServer(w http.ResponseWriter, r *http.Request, ws *
 	n, known := nodes[node]
 	cur, _ := s.opt.Store.GetDNSServerLinks(d.Domain)
 	if !known && (req.Linked || cur.Rows[node] == nil) {
-		writeError(w, http.StatusNotFound, "not-found", "the server has no external gateway")
+		writeError(w, http.StatusNotFound, "not-found", "the node has no external gateway")
 		return
 	}
 	row := &store.DNSServerLink{AddressSource: "node", AutoRemove: req.AutoRemove == nil || *req.AutoRemove, By: ws.user.Username, At: s.now()}
@@ -365,7 +365,7 @@ func (s *Server) handlePutDNSServer(w http.ResponseWriter, r *http.Request, ws *
 				return
 			}
 			if len(n.addresses) == 0 {
-				writeError(w, http.StatusUnprocessableEntity, "invalid", "the server's external gateway has no address; give addresses (manual)")
+				writeError(w, http.StatusUnprocessableEntity, "invalid", "the node's external gateway has no address; give addresses (manual)")
 				return
 			}
 		case "manual":
@@ -420,7 +420,7 @@ func (s *Server) handlePutDNSServer(w http.ResponseWriter, r *http.Request, ws *
 	}
 }
 
-var errLastServer = errors.New("last server")
+var errLastServer = errors.New("last node")
 
 // POST /dns/domains/{domain}/servers/check {node?, addresses?} →
 // {items:[{node, ok, at, error?}]}: a TCP connection to :443 of each
@@ -470,7 +470,7 @@ func (s *Server) handleCheckDNSServers(w http.ResponseWriter, r *http.Request, w
 	case req.Node != "":
 		row := l.Rows[req.Node]
 		if row == nil {
-			writeError(w, http.StatusNotFound, "not-found", "the server is not linked")
+			writeError(w, http.StatusNotFound, "not-found", "the node is not linked")
 			return
 		}
 		targets[req.Node] = linkAddresses(row, nodes[req.Node])

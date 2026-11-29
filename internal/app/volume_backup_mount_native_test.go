@@ -103,17 +103,17 @@ func verifyBackupMountBoundary(t *testing.T, ctx context.Context, owner *Runtime
 	}
 	wait("actual stopped-container source guard", func() bool {
 		j := job()
-		row, err := owner.backupArtifacts.journal.Read(backupArtifactKey(j.Binding))
+		row, err := owner.volume.backups.journal.Read(backupArtifactKey(j.Binding))
 		return err == nil && row.State.Pending != nil && row.State.Pending.Phase == reconcile.RecoveryRequired
 	})
-	if _, err = owner.backupArtifacts.backend.Source(ctx, job().Binding); !errors.Is(err, volumes.ErrActivation) {
+	if _, err = owner.volume.backups.backend.Source(ctx, job().Binding); !errors.Is(err, volumes.ErrActivation) {
 		t.Fatal("stopped reference passed native source guard", err)
 	}
 	if calls, _ := counter.outcome("mounted-source"); calls != 0 {
 		t.Fatal("source was exported while referenced", calls)
 	}
 	cli("volume", "backup", "cancel", "app/data", "mounted-source", "--id", "mounted-source-cancel", "--no-wait")
-	if _, err = owner.backupArtifacts.Step(ctx, job()); err == nil {
+	if _, err = owner.volume.backups.Step(ctx, job()); err == nil {
 		t.Fatal("referenced source reader was falsely closed")
 	}
 	core, _ := view().Volume(source.Spec.Scope)
@@ -122,7 +122,7 @@ func verifyBackupMountBoundary(t *testing.T, ctx context.Context, owner *Runtime
 	}
 	cleanup()
 	wait("original cancel after stopped reference removed", func() bool { return job().Phase == "Cancelled" })
-	row, err := owner.backupArtifacts.journal.Read(backupArtifactKey(job().Binding))
+	row, err := owner.volume.backups.journal.Read(backupArtifactKey(job().Binding))
 	if err != nil || row.State.Pending != nil || row.State.Applied.Present || row.State.LastID != 1 || row.Checkpoint != nil {
 		t.Fatal("guard/cancel replaced original operation", err)
 	}

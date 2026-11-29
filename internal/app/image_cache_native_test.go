@@ -31,7 +31,7 @@ import (
 func verifyImageCacheUserNative(t *testing.T, ctx context.Context, r *Runtime, root string, c userauth.Client, peer sfcp.Peer, session access.Session) {
 	t.Helper()
 	original, err := c.ObserveContainer(ctx, peer, session, "tenant", containerops.Query{Schema: 1, Selection: containerops.Selection{App: "app", Service: "web"}, Kind: "inspect", MaxBytes: containerops.MaxOutput})
-	if err != nil || original.Container == nil || original.Container.Detail == nil {
+	if err != nil || original.ViewIndex == 0 || original.Container.Detail == nil {
 		t.Fatal("original Task image detail", err)
 	}
 	originalID := original.Container.Detail.ImageID

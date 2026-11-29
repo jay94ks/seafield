@@ -68,18 +68,18 @@ func nodeAddCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "add",
 		Args:  "NODE",
-		Short: "Register a new server so it can join (system administrator)",
-		Long: `Registers a server by name, address and public key. On the new server,
+		Short: "Register a new node so it can join (system administrator)",
+		Long: `Registers a node by name, address and public key. On the new node,
 'sfcd identity' prints the key. Then export the invitation with
 'sfcli node invite NODE' and run 'sfcd join --invitation FILE' there.
-The server joins as a non-voter; 'sfcli node promote' makes it a voter.
-A server that was added but never joined can be added again with
+The node joins as a non-voter; 'sfcli node promote' makes it a voter.
+A node that was added but never joined can be added again with
 --replace (for example with a new key), or forgotten with 'sfcli node
 remove NODE'.`,
 		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&endpoint, "endpoint", "", "`host:port` the cluster reaches the server at")
-			fs.StringVar(&key, "public-key", "", "the server's public `key` (64 hex characters)")
-			fs.BoolVar(&replace, "replace", false, "cancel the invitation of a server with this name that never joined, then register it again")
+			fs.StringVar(&endpoint, "endpoint", "", "`host:port` the cluster reaches the node at")
+			fs.StringVar(&key, "public-key", "", "the node's public `key` (64 hex characters)")
+			fs.BoolVar(&replace, "replace", false, "cancel the invitation of a node with this name that never joined, then register it again")
 			f.register(fs, false, false)
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -112,10 +112,10 @@ remove NODE'.`,
 			}
 			if old, found := nodes.entry(node); found {
 				if old.Phase == membership.Learner {
-					return cli.ExitError{Code: 3, Err: fmt.Errorf("server %s started joining (learner); run 'sfcli node remove %s' to give up that join, and add it again once 'sfcli node list' no longer shows it", node, node)}
+					return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s started joining (learner); run 'sfcli node remove %s' to give up that join, and add it again once 'sfcli node list' no longer shows it", node, node)}
 				}
 				if !replace {
-					return cli.ExitError{Code: 3, Err: fmt.Errorf("server %s is already registered (phase %s); to register it again with another key or endpoint before it joins, run 'sfcli node add %s --replace ...'", node, old.Phase, node)}
+					return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s is already registered (phase %s); to register it again with another key or endpoint before it joins, run 'sfcli node add %s --replace ...'", node, old.Phase, node)}
 				}
 				if err := cancelInvite(c, g, s, &changeFlags{}, id+"-cancel", old); err != nil {
 					return err
@@ -132,8 +132,8 @@ func nodeInviteCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "invite",
 		Args:  "NODE",
-		Short: "Print the signed invitation a registered server joins with",
-		Long:  "Prints the invitation for 'sfcd join --invitation FILE'. Register the server with 'sfcli node add' first.",
+		Short: "Print the signed invitation a registered node joins with",
+		Long:  "Prints the invitation for 'sfcd join --invitation FILE'. Register the node with 'sfcli node add' first.",
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "out", "", "write to this new `file` instead of standard output")
 		},
@@ -174,7 +174,7 @@ func nodeInviteCommand(g *globals) *cli.Command {
 
 func nodeVoteCommand(g *globals, verb string) *cli.Command {
 	var f changeFlags
-	short := "Make a joined server a voter (system administrator)"
+	short := "Make a joined node a voter (system administrator)"
 	if verb == "demote" {
 		short = "Make a voter a non-voter (system administrator)"
 	}
@@ -243,16 +243,16 @@ func blockers(c *cli.Context, list []control.NodeBlocker) error {
 
 func nodeCordonCommand(g *globals, verb string) *cli.Command {
 	var f changeFlags
-	short, use := "Stop placing new containers on a server (running ones stay)", "NODE [REASON]"
+	short, use := "Stop placing new containers on a node (running ones stay)", "NODE [REASON]"
 	if verb == "uncordon" {
-		short, use = "Allow new containers on a server again", "NODE"
+		short, use = "Allow new containers on a node again", "NODE"
 	}
 	return &cli.Command{
 		Name:  verb,
 		Args:  use,
 		Short: short,
 		Long: `cordon keeps running containers where they are and only stops new ones
-from being placed on the server. REASON is an optional one-line note (up to
+from being placed on the node. REASON is an optional one-line note (up to
 256 characters) shown by 'sfcli node list --all' and 'sfcli node show'.`,
 		Flags: func(fs *flag.FlagSet) { f.register(fs, false, false) },
 		Run: func(c *cli.Context, args []string) error {
@@ -303,9 +303,9 @@ func nodeDrainCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "drain",
 		Args:  "NODE",
-		Short: "Move the containers off a server (system administrator)",
-		Long: `Moves every movable container to other servers and waits until they
-run there. Cordon the server first so nothing new lands on it. Containers
+		Short: "Move the containers off a node (system administrator)",
+		Long: `Moves every movable container to other nodes and waits until they
+run there. Cordon the node first so nothing new lands on it. Containers
 that cannot move block the drain unless --leave-blocked.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&leaveBlocked, "leave-blocked", false, "move what can move and leave blocked containers")
@@ -353,7 +353,7 @@ that cannot move block the drain unless --leave-blocked.`,
 				return err
 			}
 			if f.revision.String() != "" && f.expect(plan.Expected) != plan.Expected {
-				return cli.ExitError{Code: 3, Err: errors.New("the server's scheduling revision changed; nothing was sent")}
+				return cli.ExitError{Code: 3, Err: errors.New("the node's scheduling revision changed; nothing was sent")}
 			}
 			return g.apply(c, s, change{Kind: "node-drain", Async: true, Summary: "node drain " + node, ID: id, Action: "drain-node", Expected: plan.Expected,
 				Payload: control.NodeDrainChange{At: plan.At, ID: node, Operation: operation, LeaveBlocked: leaveBlocked, AppsRoot: plan.AppsRoot, Plan: plan.Digest, Jobs: plan.Jobs}}, f.noWait)
@@ -385,9 +385,9 @@ func followDrain(ctx context.Context, s *session, op control.UserOperation) (cli
 
 func nodeLifecycleCommand(g *globals, verb string) *cli.Command {
 	var f changeFlags
-	short := "Take a server out of the cluster's work, keeping its data (system administrator)"
+	short := "Take a node out of the cluster's work, keeping its data (system administrator)"
 	if verb == "restore" {
-		short = "Bring an isolated server back (system administrator)"
+		short = "Bring an isolated node back (system administrator)"
 	}
 	return &cli.Command{
 		Name:  verb,
@@ -439,14 +439,14 @@ func nodeRemoveCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "remove",
 		Args:  "NODE",
-		Short: "Remove a server from the cluster (system administrator)",
-		Long: `Removes a drained server. The server must hold no containers, volumes
-or storage the cluster still needs. --force removes a server that is gone
+		Short: "Remove a node from the cluster (system administrator)",
+		Long: `Removes a drained node. The node must hold no containers, volumes
+or storage the cluster still needs. --force removes a node that is gone
 for good; what it held is kept as stranded records, not deleted.
-A server that was added but never joined is not removed but forgotten: its
+A node that was added but never joined is not removed but forgotten: its
 invitation is cancelled and its name, key and endpoint are free again.`,
 		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&force, "force", false, "remove a server that cannot be reached")
+			fs.BoolVar(&force, "force", false, "remove a node that cannot be reached")
 			f.register(fs, true, true)
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -474,7 +474,7 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 			}
 			entry, found := nodes.entry(node)
 			if !found {
-				return fmt.Errorf("server %s is not registered in this cluster ('sfcli node list' shows the servers)", node)
+				return fmt.Errorf("node %s is not registered in this cluster ('sfcli node list' shows the nodes)", node)
 			}
 			if entry.Phase == membership.Invited || entry.Phase == membership.Learner {
 				return cancelInvite(c, g, s, &f, id, entry)
@@ -488,7 +488,7 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 				}
 				plan = p.NodeRemovePlan
 				if p.Probe == nil && len(plan.Blockers) == 0 {
-					return cli.ExitError{Code: 3, Err: errors.New("the server is still reachable; remove it without --force")}
+					return cli.ExitError{Code: 3, Err: errors.New("the node is still reachable; remove it without --force")}
 				}
 				ch = change{Action: "force-remove-node"}
 				if p.Probe != nil {
@@ -512,7 +512,7 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 				return err
 			}
 			if f.revision.String() != "" && f.expect(plan.Expected) != plan.Expected {
-				return cli.ExitError{Code: 3, Err: errors.New("the server changed; nothing was sent")}
+				return cli.ExitError{Code: 3, Err: errors.New("the node changed; nothing was sent")}
 			}
 			ch.Kind, ch.Summary, ch.ID, ch.Expected, ch.Async = "node-lifecycle", "node remove "+node, id, plan.Expected, true
 			return g.apply(c, s, ch, f.noWait)
@@ -532,11 +532,11 @@ func cancelInvite(c *cli.Context, g *globals, s *session, f *changeFlags, id str
 		return cli.ExitError{Code: 3, Err: fmt.Errorf("the join of %s is already being given up; the leader removes it from Raft and then forgets it", node)}
 	case entry.Phase == membership.Learner && entry.Ack == nil:
 		action, prompt = "abort-node-join", "Give up the join of "+node+"?"
-		fmt.Fprintf(c.Err, "%s started joining but never finished (it is a Raft learner that did not confirm its install): the leader removes it from Raft, then the name %s, its key and endpoint can be used again. If the server is still running, stop its sfcd first\n", node, node)
+		fmt.Fprintf(c.Err, "%s started joining but never finished (it is a Raft learner that did not confirm its install): the leader removes it from Raft, then the name %s, its key and endpoint can be used again. If the node is still running, stop its sfcd first\n", node, node)
 	case errors.Is(err, membership.ErrJoinStarted):
 		return cli.ExitError{Code: 3, Err: fmt.Errorf("the join of %s was just sent to Raft and its result is being settled by the leader; run this again in a minute", node)}
 	default:
-		return cli.ExitError{Code: 3, Err: fmt.Errorf("server %s is %s, not a join that can be cancelled", node, entry.Phase)}
+		return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s is %s, not a join that can be cancelled", node, entry.Phase)}
 	}
 	if f.dryRun {
 		return cli.Print(c.Out, g.output.Format(), map[string]any{"node": node, "action": action, "expected": entry.Revision}, nil)
@@ -545,7 +545,7 @@ func cancelInvite(c *cli.Context, g *globals, s *session, f *changeFlags, id str
 		return err
 	}
 	if f.revision.String() != "" && f.expect(entry.Revision) != entry.Revision {
-		return cli.ExitError{Code: 3, Err: errors.New("the server changed; nothing was sent")}
+		return cli.ExitError{Code: 3, Err: errors.New("the node changed; nothing was sent")}
 	}
 	return g.apply(c, s, change{Summary: "node remove " + node + " (" + action + ")", ID: id, Action: action, Expected: entry.Revision, Payload: control.NodeSelection{ID: node}}, false)
 }
@@ -624,7 +624,7 @@ func nodeRotateKeyCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "rotate-key",
 		Args:  "NODE",
-		Short: "Give a server a new identity key (system administrator)",
+		Short: "Give a node a new identity key (system administrator)",
 		Flags: func(fs *flag.FlagSet) { f.register(fs, true, false) },
 		Run: func(c *cli.Context, args []string) error {
 			node, err := nodeArg(args, "rotate-key")

@@ -369,7 +369,7 @@ func validReferenceClose(cluster [32]byte, c ReferenceConsumer, p ReferenceClose
 }
 func (a Authority) ObserveReferenceClose(p ReferenceClose, now int64) (Authority, error) {
 	c, known := a.references.Consumers[p.Consumer]
-	if !known || now <= 0 || now > 1<<62 || p.At > now || !validReferenceClose(a.cluster, c, p) {
+	if !known || now <= 0 || now > 1<<62 || !access.NotAhead(p.At, now) || !validReferenceClose(a.cluster, c, p) {
 		return a, ErrLease
 	}
 	if p.Target == ([32]byte{}) {

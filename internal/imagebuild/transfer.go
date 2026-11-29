@@ -74,7 +74,7 @@ func (p PartProof) Authorize(scope UploadScope, session access.Session, now int6
 	if p.Record && (p.Session == nil || *p.Session != PartSessionDigest(session)) || !p.Record && p.Session != nil {
 		return ErrInvalid
 	}
-	if scope.Validate() != nil || now <= 0 || scope.Current(session.User, uint64(now)) != nil || session.Cluster != scope.Cluster || session.User != scope.Creator || p.Schema != 1 || p.Scope != scope.Hash() || p.Index >= scope.Parts() || p.Length != uint32(scope.PartLength(p.Index)) || p.Digest == ([32]byte{}) || p.Expected == 0 || p.Nonce == ([32]byte{}) || p.At <= 0 || p.At < session.IssuedAt || p.At > now || p.At > math.MaxInt64-120 || p.ExpiresAt <= now || p.ExpiresAt > p.At+120 || p.ExpiresAt > session.ExpiresAt || len(p.Signature) != ed25519.SignatureSize || !ed25519.Verify(session.Key[:], PartProofBytes(p), p.Signature) {
+	if scope.Validate() != nil || now <= 0 || scope.Current(session.User, uint64(now)) != nil || session.Cluster != scope.Cluster || session.User != scope.Creator || p.Schema != 1 || p.Scope != scope.Hash() || p.Index >= scope.Parts() || p.Length != uint32(scope.PartLength(p.Index)) || p.Digest == ([32]byte{}) || p.Expected == 0 || p.Nonce == ([32]byte{}) || p.At <= 0 || p.At+access.MaxClockSkewSeconds < session.IssuedAt || !access.NotAhead(p.At, now) || p.At > math.MaxInt64-120 || p.ExpiresAt <= now-access.MaxClockSkewSeconds || p.ExpiresAt > p.At+120 || p.ExpiresAt > session.ExpiresAt || len(p.Signature) != ed25519.SignatureSize || !ed25519.Verify(session.Key[:], PartProofBytes(p), p.Signature) {
 		return ErrInvalid
 	}
 	return nil

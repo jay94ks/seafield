@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -35,9 +36,26 @@ const (
 
 // Error deliberately retains no URL, response body, authentication challenge,
 // provider value or wrapped remote error. It is safe for public observations.
-type Error struct{ Code string }
+// Error is a fixed result Code. Detail is the local cause for this
+// server's log only; Sanitize and the wire carry just Code.
+type Error struct {
+	Code   string
+	Detail string `json:"-"`
+}
 
 func (e *Error) Error() string { return e.Code }
+
+// ErrorDetail is err's Code with its local Detail, for a log line.
+func ErrorDetail(err error) string {
+	var own *Error
+	if errors.As(err, &own) && own.Detail != "" {
+		return own.Code + ": " + own.Detail
+	}
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
 
 func Sanitize(err error) error {
 	if err == nil {
@@ -132,6 +150,28 @@ func (*Access) MarshalJSON() ([]byte, error) { return nil, &Error{Code: "PRIVATE
 // New copies only transient input. CA adds trust to this client's pool; it
 // never changes host trust, daemon configuration or another tenant's client.
 func New(authority string, username, password, ca []byte) (*Access, error) {
+	return newAccess(authority, "", username, password, ca)
+}
+
+// NewAt is New for a registry whose server the cluster already knows: every
+// connection to authority goes to address (IP:port) instead of a DNS lookup.
+// TLS still verifies the certificate against the authority's name.
+func NewAt(authority, address string, username, password, ca []byte) (*Access, error) {
+	if _, err := netip.ParseAddrPort(address); err != nil {
+		return nil, &Error{Code: "INVALID_SOURCE", Detail: "registry address " + address + " is not IP:port"}
+	}
+	return newAccess(authority, address, username, password, ca)
+}
+
+// authorityHostPort is authority as a dial target (port 443 by default).
+func authorityHostPort(authority string) string {
+	if _, _, err := net.SplitHostPort(authority); err == nil {
+		return authority
+	}
+	return net.JoinHostPort(strings.Trim(authority, "[]"), "443")
+}
+
+func newAccess(authority, fixed string, username, password, ca []byte) (*Access, error) {
 	if _, err := access.CanonicalTrust([]access.TrustRule{{Registry: authority, Repository: "**"}}); err != nil {
 		return nil, &Error{Code: "INVALID_SOURCE"}
 	}
@@ -154,8 +194,12 @@ func New(authority string, username, password, ca []byte) (*Access, error) {
 		}
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
-		c, err := dialer.DialContext(ctx, network, address)
+	target := authorityHostPort(authority)
+	dial := func(ctx context.Context, network, to string) (net.Conn, error) {
+		if fixed != "" && to == target {
+			to = fixed
+		}
+		c, err := dialer.DialContext(ctx, network, to)
 		if err != nil {
 			return nil, err
 		}

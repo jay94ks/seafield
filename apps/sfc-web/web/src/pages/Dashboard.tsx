@@ -22,13 +22,13 @@ export const ATTN: Record<AttentionItem['kind'], [Tone, string]> = {
   'unknown-op': ['un', '결과 불명'],
   progress: ['pr', '진행 중'],
   incident: ['er', '사건'],
-  'ingress-block': ['wa', '외부 접속 차단'],
+  'ingress-block': ['wa', '인그레스 차단'],
   cert: ['wa', '인증서'],
   webhook: ['un', '웹훅'],
 };
 
 export function NodeCard({ n, admin }: { n: NodeView; admin: boolean }) {
-  const role = n.leader ? '리더' : n.voter ? '투표 서버' : '투표권 없음';
+  const role = n.leader ? '리더' : n.voter ? '투표 노드' : '투표권 없음';
   return (
     <section className="card" style={{ padding: '16px 18px' }}>
       <div className="row between">
@@ -82,18 +82,18 @@ function DesktopDashboard() {
 
   return (
     <>
-      <PageHeader title="대시보드" ids={`UI-10 · ${admin ? '시스템 관리자 보기' : '작업 공간 보기'}`} actions={<Refresh q={d} />} />
-      <HelpBox terms="서버 (node) · 리더 (leader) · 투표 서버 (voter) · 투표권 없음 (non-voter) · 컨테이너 (Task)">
-        <b>이 화면은</b> 클러스터의 서버 현황을 한눈에 보여 줍니다. 보이는 범위는 로그인한 사용자의 권한을 따릅니다. 시스템 관리자는 모든 서버와 모든 작업 공간을, 일반 사용자는 자기 작업 공간에 허용된 서버와 그 작업 공간의 컨테이너만 봅니다.
+      <PageHeader title="대시보드" ids={`UI-10 · ${admin ? '시스템 관리자 보기' : '테넌트 보기'}`} actions={<Refresh q={d} />} />
+      <HelpBox terms="노드 (node) · 리더 (leader) · 투표 노드 (voter) · 투표권 없음 (non-voter) · 컨테이너 (Task)">
+        <b>이 화면은</b> 클러스터의 노드 현황을 한눈에 보여 줍니다. 보이는 범위는 로그인한 사용자의 권한을 따릅니다. 시스템 관리자는 모든 노드와 모든 테넌트를, 일반 사용자는 자기 테넌트에 허용된 노드와 그 테넌트의 컨테이너만 봅니다.
       </HelpBox>
       <div className="row card" style={{ padding: '10px 14px', flexDirection: 'row' }}>
         <b>보기 범위</b>
-        <Badge tone="ok">{d.data?.scope === 'cluster' ? '클러스터 전체' : `작업 공간 ${scopeTenant || tenant}`}</Badge>
-        <span className="muted small">{admin ? '시스템 관리자 권한' : '선택한 작업 공간의 허용 서버와 그 몫만'}</span>
+        <Badge tone="ok">{d.data?.scope === 'cluster' ? '클러스터 전체' : `테넌트 ${scopeTenant || tenant}`}</Badge>
+        <span className="muted small">{admin ? '시스템 관리자 권한' : '선택한 테넌트의 허용 노드와 그 몫만'}</span>
         <span className="grow" />
         {admin && (
           <label className="row small">
-            작업 공간 필터
+            테넌트 필터
             <select value={filter} onChange={(e) => setFilter(e.target.value)}>
               <option value="">전체</option>
               {session.tenants.map((t) => (
@@ -119,14 +119,14 @@ function DesktopDashboard() {
             <>
               {!scopeTenant && <StartCard v={v} />}
               <div className="grid tiles">
-                <Tile label="서버" value={`${ready} / ${v.nodes.length} 준비됨`} sub={joining.length ? `가입 대기 ${joining.length} (${joining.map((n) => n.id).join(', ')})` : notReady ? `준비 안 됨 ${notReady}` : '모두 준비됨'} />
-                <Tile label="컨테이너" value={`${containers}개`} sub="보이는 서버의 합" />
+                <Tile label="노드" value={`${ready} / ${v.nodes.length} 준비됨`} sub={joining.length ? `가입 대기 ${joining.length} (${joining.map((n) => n.id).join(', ')})` : notReady ? `준비 안 됨 ${notReady}` : '모두 준비됨'} />
+                <Tile label="컨테이너" value={`${containers}개`} sub="보이는 노드의 합" />
                 <Tile label="앱" value={v.apps.length} sub={`정상 ${count('healthy')} · 진행 중 ${count('progressing')} · 일부 오류 ${count('degraded')} · 오류 ${count('unhealthy')}${count('unknown') ? ` · 확인 불가 ${count('unknown')}` : ''}`} />
                 <Tile label="주의" value={`${v.attention.length}건`} tone={v.attention.length ? 'wa' : 'ok'} sub={v.attention.length ? '아래 목록 참고' : '지금 주의할 것 없음'} />
               </div>
               <section className="col">
                 <div className="row between">
-                  <h2 style={{ fontSize: 17 }}>서버 현황</h2>
+                  <h2 style={{ fontSize: 17 }}>노드 현황</h2>
                   <span className="row">
                     <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label="정렬">
                       <option value="name">정렬: 이름</option>
@@ -135,7 +135,7 @@ function DesktopDashboard() {
                     </select>
                     {admin && (
                       <Link className="btn" to="/servers">
-                        서버 관리
+                        노드 관리
                       </Link>
                     )}
                   </span>
@@ -193,7 +193,7 @@ function DesktopDashboard() {
                         <thead>
                           <tr>
                             <th>앱</th>
-                            <th>작업 공간</th>
+                            <th>테넌트</th>
                             <th>상태</th>
                             <th>버전</th>
                           </tr>

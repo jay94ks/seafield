@@ -108,6 +108,9 @@ func TestManagedIsolationDropsUnknownTrafficAndRequiresExactInterfaceBeforeReply
 					seenReply = true
 				} else if verdict.Kind == expr.VerdictReturn {
 					meta, ok := rule.Exprs[0].(*expr.Meta)
+					if ok && meta.Key == expr.MetaKeyMARK && direction == "out_" && len(rule.Exprs) == 3 && bytes.Equal(rule.Exprs[1].(*expr.Cmp).Data, egressMarkBytes()) {
+						continue // the egress mark: only sfc_egress sets it, for listed destinations
+					}
 					if !ok || meta.Key != expr.MetaKeyIIFNAME && meta.Key != expr.MetaKeyOIFNAME {
 						t.Fatal("prefix-only forwarding bypasses interface authority", direction)
 					}

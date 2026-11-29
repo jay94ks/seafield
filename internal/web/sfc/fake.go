@@ -469,6 +469,9 @@ type fakeApp struct {
 
 	cdOverrides []cdOverride // CD runtime overrides (fake_cd.go)
 	cd          *cdState     // REQ-46 Git documents and history (fake_cd_history.go)
+	// progressive: the app record behind a kept standalone with CD
+	// (keyed by its scope); the apps list hides it, as sfcd's does.
+	progressive bool
 }
 
 type upload struct {
@@ -587,11 +590,13 @@ type world struct {
 	compactJobs  map[string]*FixtureRaftCompaction // raft-compact jobs by Operation
 
 	standalones                       map[string]*standaloneEntry // tenant/name
+	standaloneRoutes                  map[string][]string         // tenant/name → ingress route IDs (ingress-only plans)
 	saMineMax, saTenantMax, saNodeMax int
 	saControls                        map[string]control.TaskRestartStatus // REQ-29 tenant/name/operation
 
 	creal        certRealState // REQ-21 catalogue (fake_certificates_real.go)
 	vps          vpsFakeState  // fake_vps.go
+	providers    fakeProviders // fake_providers.go
 	ingressCerts []ingressCertObs
 	ledger       map[string]ledgerEntry // user/requestID
 	journal      []JournalEntry

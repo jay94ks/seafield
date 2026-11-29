@@ -14,7 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// Adding a server (UI-13 '서버 추가', system administrator), as `sfcli node
+// Adding a server (UI-13 '노드 추가', system administrator), as `sfcli node
 // add`, `sfcli node invitation` and `sfcli node promote`. sfcd keeps the
 // membership directory, signs the invitation and decides; the web keeps
 // nothing (the invitation is fetched again on every download).
@@ -55,7 +55,7 @@ func (s *Server) handleInviteNode(w http.ResponseWriter, r *http.Request, ws *we
 			return "", nil, 0, "", err
 		}
 		if taken {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "a server with this ID, key, endpoint or join ID is already in the cluster"}
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "a node with this ID, key, endpoint or join ID is already in the cluster"}
 		}
 		return sfc.ActionInviteNode, sfc.NodeInvite{Peer: config.Peer{ID: req.ID, Key: req.PublicKey, Endpoint: req.Endpoint}, JoinID: req.JoinID}, 0, "node/" + req.ID, nil
 	})
@@ -79,7 +79,7 @@ func (s *Server) handleNodeInvitation(w http.ResponseWriter, r *http.Request, ws
 			return err
 		}
 		if inv.Target.ID != node {
-			return &httpErr{http.StatusBadGateway, "invitation-invalid", "the invitation is for another server"}
+			return &httpErr{http.StatusBadGateway, "invitation-invalid", "the invitation is for another node"}
 		}
 		raw, err = inv.Encode()
 		if err != nil {
@@ -116,7 +116,7 @@ func (s *Server) handleNodeInvitationSummary(w http.ResponseWriter, r *http.Requ
 			return nil, err
 		}
 		if inv.Target.ID != node {
-			return nil, &httpErr{http.StatusBadGateway, "invitation-invalid", "the invitation is for another server"}
+			return nil, &httpErr{http.StatusBadGateway, "invitation-invalid", "the invitation is for another node"}
 		}
 		if _, err := inv.Encode(); err != nil {
 			return nil, &httpErr{http.StatusBadGateway, "invitation-invalid", "the invitation signature does not verify"}
@@ -144,10 +144,10 @@ func (s *Server) handlePromoteNode(w http.ResponseWriter, r *http.Request, ws *w
 			return "", nil, 0, "", err
 		}
 		if m == nil {
-			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such server"}
+			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such node"}
 		}
 		if req.Expected == 0 && m.Join != sfc.JoinReady {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-ready", "the server has not finished joining (join: " + m.Join + ")"}
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-ready", "the node has not finished joining (join: " + m.Join + ")"}
 		}
 		return sfc.ActionPromoteNode, control.NodeSelection{ID: node}, expectedOr(req.Expected, m.JoinRevision), "node/" + node, nil
 	})

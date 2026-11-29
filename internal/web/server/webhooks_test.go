@@ -156,7 +156,7 @@ func TestWebhooksExternal(t *testing.T) {
 		t.Fatalf("deliveries: %v", ds)
 	}
 
-	// Workspace managers see neither cluster webhooks nor make them.
+	// Tenant managers see neither cluster webhooks nor make them.
 	fakeLogin(t, f, "alice")
 	if code, _ := f.do("GET", "/api/v1/webhooks/ops", nil); code != 404 {
 		t.Fatalf("alice reads cluster webhook: %d", code)
@@ -235,7 +235,7 @@ func TestWebhooksInternalAndLinks(t *testing.T) {
 	fakeLogin(t, f, "alice")
 	target := map[string]any{"app": "php-shop", "service": "web", "port": 8080, "path": "/decide"}
 	if code, _ := f.do("POST", "/api/v1/webhooks", map[string]any{"name": "bot", "kind": "internal", "target": target, "role": "decide"}); code != 422 {
-		t.Fatalf("internal without workspace: %d", code)
+		t.Fatalf("internal without tenant: %d", code)
 	}
 	// https inside the network: a plain port fails the handshake.
 	for port, want := range map[int]string{8443: "", 8080: sfc.ServiceCallTLS} {
@@ -270,7 +270,7 @@ func TestWebhooksInternalAndLinks(t *testing.T) {
 		t.Fatalf("notify webhook: %d %v", code, n)
 	}
 
-	// Links: inside the workspace, roles match the point.
+	// Links: inside the tenant, roles match the point.
 	for _, bad := range []map[string]any{
 		{"point": "incident", "scope": map[string]any{"tenant": "shop"}, "webhook": "shop-chat", "events": []string{}},
 		{"point": "incident", "scope": map[string]any{"tenant": "shop"}, "webhook": "shop-chat", "events": []string{"exploded"}},
@@ -303,7 +303,7 @@ func TestWebhooksInternalAndLinks(t *testing.T) {
 		t.Fatalf("links count: %v", hv)
 	}
 
-	// Viewers read the workspace's links but change nothing.
+	// Viewers read the tenant's links but change nothing.
 	bobLogin(t, f)
 	_, ls := f.do("GET", "/api/v1/webhook-links?tenant=shop", nil)
 	if len(ls["items"].([]any)) != 3 {

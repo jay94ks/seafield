@@ -157,3 +157,27 @@ func TestOpenPinsAProcessWithItsIDs(t *testing.T) {
 		t.Fatal("pid 0 accepted")
 	}
 }
+
+// An exec runs in its own child cgroup of the container's: it is still the
+// container's. A sibling, a parent or a path escaping upward is not.
+func TestChildCgroupIsTheSameContainer(t *testing.T) {
+	anchor := []byte("0::/system.slice/sfc-abc.scope\n")
+	for label, c := range map[string]struct {
+		peer string
+		ok   bool
+	}{
+		"same":      {"0::/system.slice/sfc-abc.scope\n", true},
+		"exec":      {"0::/system.slice/sfc-abc.scope/sfe-exec-1\n", true},
+		"sibling":   {"0::/system.slice/sfc-abcd.scope\n", false},
+		"parent":    {"0::/system.slice\n", false},
+		"escape":    {"0::/system.slice/sfc-abc.scope/../other\n", false},
+		"v1 shaped": {"1:name=x:/system.slice/sfc-abc.scope/y\n", false},
+	} {
+		if got := sameOrChildCgroup([]byte(c.peer), anchor); got != c.ok {
+			t.Fatal(label, got)
+		}
+	}
+	if sameOrChildCgroup([]byte("0::/a/b\n"), []byte("0::/\n")) {
+		t.Fatal("the root cgroup took every process in")
+	}
+}

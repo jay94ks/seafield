@@ -15,10 +15,10 @@ import (
 // Recovery can read a retained live Store with its listener stopped; it never
 // starts a server, reopens a closed DB or borrows a second Volume writer.
 func (r *Runtime) readRegistryManifest(ctx context.Context, run control.RegistryRunRef, repository, target string, serving bool) (oci.ManifestData, error) {
-	r.registryMu.Lock()
-	defer r.registryMu.Unlock()
-	row, ok := r.registryRecords[run.Spec.Key()]
-	live := r.registrySessions[run.Spec.Key()]
+	r.registry.mu.Lock()
+	defer r.registry.mu.Unlock()
+	row, ok := r.registry.records[run.Spec.Key()]
+	live := r.registry.sessions[run.Spec.Key()]
 	if !ok || row.Run == nil || !control.SameRegistryReadRun(*row.Run, run) || row.IOClosed || live == nil || live.store == nil || live.store.Metadata == nil || serving && (row.Phase != "serving" || live.server == nil) {
 		return oci.ManifestData{}, &registryclient.Error{Code: "UNAVAILABLE"}
 	}

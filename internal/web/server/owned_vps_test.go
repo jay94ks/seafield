@@ -3,10 +3,12 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
 func TestOwnedVPSScreenStaysApart(t *testing.T) {
@@ -21,22 +23,18 @@ func TestOwnedVPSScreenStaysApart(t *testing.T) {
 	if code != 200 || len(out["accounts"].([]any)) != 0 || len(out["servers"].([]any)) != 0 {
 		t.Fatalf("empty owned screen: %d %v", code, out)
 	}
-	accountRev := out["accountRevision"]
 
-	if code, _ := f.do("POST", "/api/v1/system/owned-vps/accounts", map[string]any{"opId": op(), "name": "home", "vendor": "iwinv", "token": "T-1"}); code != 422 {
-		t.Fatalf("managed vendor on the owned screen: %d", code)
+	if code, _ := f.do("POST", "/api/v1/system/providers", map[string]any{"opId": op(), "name": "home", "vendor": "hostinger", "features": []string{"vps-managed"}, "token": "T-1"}); code != 422 {
+		t.Fatalf("managed feature on an owned vendor: %d", code)
 	}
-	if code, _ := f.do("POST", "/api/v1/system/vps/accounts", map[string]any{"opId": op(), "name": "home", "vendor": "hostinger", "accessKey": "A", "secretKey": "S"}); code != 422 {
-		t.Fatalf("owned vendor on the managed screen: %d", code)
-	}
-	if code, out := f.do("POST", "/api/v1/system/owned-vps/accounts", map[string]any{"opId": op(), "name": "home", "vendor": "hostinger", "token": "TOKEN-9876"}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/system/providers", map[string]any{"opId": op(), "name": "home", "vendor": "hostinger", "features": []string{"vps-owned"}, "token": "TOKEN-9876"}); opState(t, code, out) != "applied" {
 		t.Fatalf("add owned account: %d %v", code, out)
 	}
 	_, out = f.do("GET", "/api/v1/system/owned-vps", nil)
-	if a := out["accounts"].([]any); len(a) != 1 || a[0].(map[string]any)["keyHint"] != "9876" || out["accountRevision"] == accountRev {
+	if a := out["accounts"].([]any); len(a) != 1 || a[0].(map[string]any)["keyHint"] != "9876" {
 		t.Fatalf("owned accounts: %v", out)
 	}
-	if _, managed := f.do("GET", "/api/v1/system/vps", nil); len(managed["accounts"].([]any)) != 1 {
+	if _, managed := f.do("GET", "/api/v1/system/vps", nil); len(managed["accounts"].([]any)) != 1 { // the fixture's managed "main"
 		t.Fatalf("owned account shown on the managed screen: %v", managed["accounts"])
 	}
 
@@ -54,7 +52,7 @@ func TestOwnedVPSScreenStaysApart(t *testing.T) {
 	if steps, _ := out["installSteps"].(map[string]any); steps["edge-1"] != float64(1) {
 		t.Fatalf("install steps: %v", out["installSteps"])
 	}
-	if code, _ := f.do("DELETE", "/api/v1/system/owned-vps/accounts/home", map[string]any{"opId": op()}); code != 409 {
+	if code, _ := f.do("DELETE", "/api/v1/system/providers/home", map[string]any{"opId": op()}); code != 409 {
 		t.Fatalf("remove account in use: %d", code)
 	}
 	if code, out := f.do("PATCH", "/api/v1/system/owned-vps/servers/edge-1", map[string]any{"opId": op(), "protect": "low-weight"}); opState(t, code, out) != "applied" {
@@ -63,7 +61,7 @@ func TestOwnedVPSScreenStaysApart(t *testing.T) {
 	if code, out := f.do("DELETE", "/api/v1/system/owned-vps/servers/edge-1", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
 		t.Fatalf("detach: %d %v", code, out)
 	}
-	if code, out := f.do("DELETE", "/api/v1/system/owned-vps/accounts/home", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+	if code, out := f.do("DELETE", "/api/v1/system/providers/home", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
 		t.Fatalf("remove account: %d %v", code, out)
 	}
 }
@@ -73,7 +71,7 @@ func TestOwnedVPSInstancePicker(t *testing.T) {
 	f, fake := newFakeFixture(t)
 	op := opSeq("ab16cdef")
 	fakeLogin(t, f, "admin")
-	if code, out := f.do("POST", "/api/v1/system/owned-vps/accounts", map[string]any{"opId": op(), "name": "home", "vendor": "hostinger", "token": "TOKEN-1234"}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/system/providers", map[string]any{"opId": op(), "name": "home", "vendor": "hostinger", "features": []string{"vps-owned"}, "token": "TOKEN-1234"}); opState(t, code, out) != "applied" {
 		t.Fatalf("add account: %d %v", code, out)
 	}
 	if code, _ := f.do("GET", "/api/v1/system/owned-vps/accounts/nope/instances", nil); code != 404 {
@@ -116,5 +114,38 @@ func TestOwnedInstallStep(t *testing.T) {
 		if got := ownedInstallStep(v); got != want {
 			t.Errorf("step %+v = %d, want %d", v, got, want)
 		}
+	}
+}
+
+// The screen offers the external hosts the cluster serves for the install
+// command; a local-only route is not one.
+func TestOwnedVPSEnrollHosts(t *testing.T) {
+	f, fake := newFakeFixture(t)
+	op := opSeq("ab17cdef")
+	fakeLogin(t, f, "admin")
+	_, out := f.do("GET", "/api/v1/system/owned-vps", nil)
+	if h, ok := out["enrollHosts"].([]any); !ok || len(h) != 0 {
+		t.Fatalf("no routes: %#v", out["enrollHosts"])
+	}
+	// A failed ingress read still gives an empty list, not null.
+	fake.FailNext("ingresses", sfc.CodeUnavailable)
+	code, out := f.do("GET", "/api/v1/system/owned-vps", nil)
+	if h, ok := out["enrollHosts"].([]any); code != 200 || !ok || len(h) != 0 {
+		t.Fatalf("ingress read failed: %d %#v", code, out["enrollHosts"])
+	}
+	if code, out := f.do("PUT", "/api/v1/cluster-apps/web/routes", map[string]any{"opId": op(), "file": webRouteFile}); opState(t, code, out) != "applied" {
+		t.Fatalf("put local: %d %v", code, out)
+	}
+	_, out = f.do("GET", "/api/v1/system/owned-vps", nil)
+	if h, _ := out["enrollHosts"].([]any); len(h) != 0 {
+		t.Fatalf("local route offered: %v", out["enrollHosts"])
+	}
+	file := strings.Replace(webRouteFile, "gateway: local", "gateway: external", 1)
+	if code, out := f.do("PUT", "/api/v1/cluster-apps/web/routes", map[string]any{"opId": op(), "expected": 1, "file": file}); opState(t, code, out) != "applied" {
+		t.Fatalf("put external: %d %v", code, out)
+	}
+	_, out = f.do("GET", "/api/v1/system/owned-vps", nil)
+	if h, _ := out["enrollHosts"].([]any); len(h) != 1 || h[0] != "sfc.example.com" {
+		t.Fatalf("external route: %v", out["enrollHosts"])
 	}
 }

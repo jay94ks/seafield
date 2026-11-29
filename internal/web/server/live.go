@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"slices"
@@ -252,12 +253,33 @@ func (w *liveWatch) broadcast(f liveFrame) {
 	}
 }
 
+// progressiveScope is a deployment.StandaloneScopeName: "progressive-"
+// and 48 lowercase hex digits.
+func progressiveScope(name string) bool {
+	h, ok := strings.CutPrefix(name, "progressive-")
+	if !ok || len(h) != 48 {
+		return false
+	}
+	_, err := hex.DecodeString(h)
+	return err == nil && strings.ToLower(h) == h
+}
+
 func liveRefs(b sfc.ChangeBatch) []liveRef {
 	out := make([]liveRef, 0, len(b.Refs))
 	for _, r := range b.Refs {
-		out = append(out, liveRef{Kind: r.Kind, Tenant: r.Tenant, Name: r.Name, Deleted: r.Deleted})
+		ref := liveRef{Kind: r.Kind, Tenant: r.Tenant, Name: r.Name, Deleted: r.Deleted}
+		// A standalone runs as a progressive app whose record name is an
+		// internal scope (a hash, not the standalone's name): the browser
+		// gets "a standalone of this tenant changed" and re-reads them.
+		if r.Kind == "app" && progressiveScope(r.Name) {
+			ref = liveRef{Kind: "standalone", Tenant: r.Tenant}
+		}
+		out = append(out, ref)
 	}
 	for _, e := range b.Events {
+		if progressiveScope(e.App) {
+			e.App = "" // a standalone's container: Container still names it
+		}
 		out = append(out, liveRef{Kind: e.Kind, Tenant: e.Tenant, Name: e.Node, Source: e.Source, App: e.App, Container: e.Container, Reasons: strings.Join(e.Reasons, ",")})
 	}
 	return out
@@ -479,7 +501,8 @@ func (s *Server) attachLive(ws *webSession, c *liveSocket, from uint64) (*liveWa
 }
 
 // storeChanged hands a committed web store write to the watches that may
-// see it: a user's own record (op, notification, AI conversation) to that
+// see it: a record for everyone (the cluster display name) to every login;
+// a user's own record (op, notification, AI conversation) to that
 // user's logins; any other to system administrators and, when it belongs
 // to a tenant (incident, webhook, guide), to logins with a role there.
 // It must not block the writer, so the tenant check runs apart; the browser reads the record again whatever order refs arrive in.
@@ -489,6 +512,8 @@ func (s *Server) storeChanged(c store.Change) {
 	var check []*liveWatch
 	for ws, w := range s.live.watches {
 		switch {
+		case c.Everyone:
+			w.local([]liveRef{ref})
 		case c.User != "":
 			// A user's own record (op, notification, AI conversation).
 			if ws.user.ID == c.User {

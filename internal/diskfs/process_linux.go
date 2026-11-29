@@ -3,6 +3,7 @@
 package diskfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -89,6 +90,37 @@ func Stop(bundle string) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return err
+}
+
+// Reload tells a running server that its spec file changed (a replaced
+// mirror member) and waits for it to apply it.
+func Reload(ctx context.Context, bundle string) error {
+	before, ok := ReadStatus(bundle)
+	if !ok || before.Pid <= 0 || !Running(bundle, 0) {
+		return errors.New("diskfs: the bundle's server is not running")
+	}
+	cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", before.Pid))
+	if !bytes.Contains(cmdline, []byte("diskfs\x00serve\x00")) {
+		return errors.New("diskfs: the recorded server process is gone")
+	}
+	if err := unix.Kill(before.Pid, unix.SIGHUP); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, ok := ReadStatus(bundle); ok && s.Reloads > before.Reloads {
+			if s.ReloadError != "" {
+				return errors.New("diskfs: " + s.ReloadError)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return errors.New("diskfs: the server did not apply the new spec")
 }
 
 func systemdRunning() bool {

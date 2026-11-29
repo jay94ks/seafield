@@ -124,7 +124,7 @@ func same(a, b any) bool {
 	return bytes.Equal(ab, bb)
 }
 func (s State) authorizeMove(c access.Catalog, actor string, m Move) error {
-	if c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, m.Binding.Source.Node) != nil || c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, m.Binding.Target.Node) != nil {
+	if authorizeScope(c, actor, s.d.Scope, m.Binding.Source.Node) != nil || authorizeScope(c, actor, s.d.Scope, m.Binding.Target.Node) != nil {
 		return access.ErrDenied
 	}
 	return nil
@@ -134,13 +134,14 @@ func (s State) authorizeMove(c access.Catalog, actor string, m Move) error {
 // credentials and native journals must be prepared before a side effect. The
 // full current node keys are resolved from committed admission by the adapter.
 func (s State) Prepare(c access.Catalog, actor string, expected, ownerRevision uint64, id string, target Owner, compatibility [32]byte, maxBytes uint64) (State, error) {
-	if s.d.Fixed {
-		if c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, s.d.Owner.Node) != nil {
+	if s.d.Fixed || s.d.Scope.ClusterOwned() {
+		// Fixed and cluster-owned Volumes stay on their server.
+		if authorizeScope(c, actor, s.d.Scope, s.d.Owner.Node) != nil {
 			return s, access.ErrDenied
 		}
 		return s, ErrNotMovable
 	}
-	if c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, s.d.Owner.Node) != nil || c.Authorize(actor, s.d.Scope.Tenant, access.ManageVolumes, target.Node) != nil {
+	if authorizeScope(c, actor, s.d.Scope, s.d.Owner.Node) != nil || authorizeScope(c, actor, s.d.Scope, target.Node) != nil {
 		return s, access.ErrDenied
 	}
 	if i := s.moveIndex(id); i >= 0 {
@@ -465,7 +466,7 @@ func (s State) Cancel(c access.Catalog, actor, id string, expected uint64) (Stat
 		return s, ErrVolume
 	}
 	m := s.d.Moves[i]
-	if e := c.AuthorizeCleanup(actor, s.d.Scope.Tenant, access.ManageVolumes); e != nil {
+	if e := authorizeScopeCleanup(c, actor, s.d.Scope); e != nil {
 		return s, e
 	}
 	if m.Phase == Cancelling || m.Phase == Cancelled {
@@ -527,7 +528,7 @@ func (s State) FinishCancel(c access.Catalog, actor, id string, expected, ownerR
 		return s, ErrVolume
 	}
 	m := s.d.Moves[i]
-	if e := c.AuthorizeCleanup(actor, s.d.Scope.Tenant, access.ManageVolumes); e != nil {
+	if e := authorizeScopeCleanup(c, actor, s.d.Scope); e != nil {
 		return s, e
 	}
 	if ownerRevision != m.Binding.SourceOwnerRevision {

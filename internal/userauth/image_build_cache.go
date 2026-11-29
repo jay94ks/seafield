@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -18,7 +19,7 @@ func (c Client) ImageBuildCacheUsage(ctx context.Context, target sfcp.Peer, sess
 	if _, _, _, _, err := control.ImageBuildCacheOffset(after); err != nil {
 		return control.ImageBuildCachePage{}, sfcp.ErrAdmission
 	}
-	page, err := call(ctx, c, target, session, ImageBuildCacheMethod, ImageBuildCacheQuery{Tenant: tenant, Query: q, After: after})
+	page, err := call(ctx, c, target, session, api.ImageBuildCacheMethod, api.ImageBuildCacheQuery{Tenant: tenant, Query: q, After: after})
 	if err != nil {
 		return control.ImageBuildCachePage{}, err
 	}

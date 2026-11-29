@@ -30,19 +30,35 @@ func controlVPSCredential(t *testing.T, f *nodeStorageFixture, account string, s
 	return &s
 }
 
-func TestVPSAccountsAreSystemAdminOnlyAndSealedByAVoter(t *testing.T) {
+// vpsAccount connects provider account name with its VPS feature and, like
+// the old put-vps-account did, writes the VPS book once (empty settings),
+// so a test's VPS revisions stay as they were.
+func (f *nodeStorageFixture) vpsAccount(name, vendor string, cred *vps.SealedCredential) {
+	f.t.Helper()
+	features := []string{ProviderVPSManaged}
+	if vendor == "hostinger" {
+		features = []string{ProviderVPSOwned}
+	}
+	c, _ := f.p.ProviderAccounts(f.s)
+	f.apply("admin", PutProviderAccountAction, c.Revision, ProviderAccountPut{Name: name, Vendor: vendor, Features: features, Credential: cred}, state.Applied)
+	v, _ := f.p.VPS(f.s)
+	f.apply("admin", SetVPSAccountAction, v.Revision, VPSAccountSet{Name: name}, state.Applied)
+}
+
+func (f *nodeStorageFixture) removeProviderAccount(name string, want state.Code) {
+	f.t.Helper()
+	c, _ := f.p.ProviderAccounts(f.s)
+	f.apply("admin", RemoveProviderAccountAction, c.Revision, ProviderAccountSelection{Name: name}, want)
+}
+
+func TestVPSAccountSettings(t *testing.T) {
 	f := newNodeStorageFixture(t)
-	f.apply("manager", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: controlVPSCredential(t, f, "main", f.node)}, state.Forbidden)
-	// A sealer that is not a voter is refused.
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: controlVPSCredential(t, f, "main", f.manager)}, state.Forbidden)
-	// A credential sealed for another write or account is refused.
-	other := controlVPSCredential(t, f, "other", f.node)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: other}, state.Invalid)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "nope", Credential: controlVPSCredential(t, f, "main", f.node)}, state.Invalid)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv"}, state.ConditionFailed)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv", OverageKRWPerGB: 50, Credential: controlVPSCredential(t, f, "main", f.node)}, state.Applied)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv", OverageKRWPerGB: 60}, state.ConditionFailed)
-	f.apply("admin", "put-vps-account", 1, VPSAccountPut{Name: "main", Vendor: "iwinv", OverageKRWPerGB: 60}, state.Applied)
+	f.apply("admin", SetVPSAccountAction, 0, VPSAccountSet{Name: "main", OverageKRWPerGB: 50}, state.ConditionFailed) // no account
+	f.vpsAccount("main", "iwinv", controlVPSCredential(t, f, "main", f.node))
+	f.apply("manager", SetVPSAccountAction, 1, VPSAccountSet{Name: "main", OverageKRWPerGB: 50}, state.Forbidden)
+	f.apply("admin", SetVPSAccountAction, 1, VPSAccountSet{Name: "main", OverageKRWPerGB: MaxOverageKRWPerGB + 1}, state.Invalid)
+	f.apply("admin", SetVPSAccountAction, 0, VPSAccountSet{Name: "main", OverageKRWPerGB: 60}, state.ConditionFailed)
+	f.apply("admin", SetVPSAccountAction, 1, VPSAccountSet{Name: "main", OverageKRWPerGB: 60}, state.Applied)
 
 	page, err := f.p.VPSPage(f.s, f.sessions["admin"], 3, VPSQuery{})
 	if err != nil || page.Revision != 2 || len(page.Accounts) != 1 || page.Accounts[0].OverageKRWPerGB != 60 || page.Accounts[0].KeyHint != "0001" || page.Accounts[0].AddedBy != "admin" {
@@ -55,16 +71,17 @@ func TestVPSAccountsAreSystemAdminOnlyAndSealedByAVoter(t *testing.T) {
 	if _, err := f.p.VPSPage(f.s, f.sessions["manager"], 3, VPSQuery{}); err == nil {
 		t.Fatal("manager read accounts")
 	}
-	c, _ := f.p.VPS(f.s)
-	a, _ := c.Account("main")
+	l, _ := f.p.VPSAccounts(f.s)
+	a, _ := l.Account("main")
 	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "main")
 	if cred, err := vps.Open(a.Credential, key); err != nil || cred.SecretKey != "SECRET" {
 		t.Fatal("stored credential does not open", err)
 	}
-	f.apply("admin", "remove-vps-account", 2, VPSAccountSelection{Name: "nope"}, state.ConditionFailed)
-	f.apply("admin", "remove-vps-account", 2, VPSAccountSelection{Name: "main"}, state.Applied)
-	if c, err := f.p.VPS(f.s); err != nil || len(c.Accounts) != 0 || c.Revision != 3 {
-		t.Fatal("account not removed", err)
+	// Removing the account drops its VPS settings on the next VPS write.
+	f.removeProviderAccount("main", state.Applied)
+	f.apply("admin", SetVPSAccountAction, 2, VPSAccountSet{Name: "main"}, state.ConditionFailed)
+	if l, _ := f.p.VPSAccounts(f.s); len(l.Accounts) != 0 {
+		t.Fatal("account not removed")
 	}
 }
 
@@ -85,41 +102,44 @@ func (f *nodeStorageFixture) vpsReport(r VPSReport, private ed25519.PrivateKey, 
 
 func TestVPSAccountSSHKey(t *testing.T) {
 	f := newNodeStorageFixture(t)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: controlVPSCredential(t, f, "main", f.node)}, state.Applied)
+	f.vpsAccount("main", "iwinv", controlVPSCredential(t, f, "main", f.node))
 	// The test credential has no SSH key: nothing to register.
-	f.apply("admin", "put-vps-account", 1, VPSAccountPut{Name: "main", Vendor: "iwinv", SSHKeyID: "K9"}, state.Invalid)
+	f.apply("admin", SetVPSAccountAction, 1, VPSAccountSet{Name: "main", SSHKeyID: "K9"}, state.Invalid)
 	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "main")
 	sealed, err := vps.Seal(f.p.Cluster, "main", fmt.Sprintf("user-%d", f.next+1), vps.Credential{AccessKey: "AK-0002", SecretKey: "S", SSHSeed: strings.Repeat("cd", 32)}, key, f.node)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.apply("admin", "put-vps-account", 1, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: &sealed}, state.Applied)
-	f.apply("admin", "put-vps-account", 2, VPSAccountPut{Name: "main", Vendor: "iwinv", SSHKeyID: "K9"}, state.Applied)
+	f.apply("admin", PutProviderAccountAction, 1, ProviderAccountPut{Name: "main", Vendor: "iwinv", Features: []string{ProviderVPSManaged}, Credential: &sealed}, state.Applied)
+	f.apply("admin", SetVPSAccountAction, 1, VPSAccountSet{Name: "main", SSHKeyID: "K9"}, state.Applied)
 	page, _ := f.p.VPSPage(f.s, f.sessions["admin"], 3, VPSQuery{})
 	if a := page.Accounts[0]; a.SSHKeyID != "K9" || !strings.HasPrefix(a.SSHPublic, "ssh-ed25519 ") {
 		t.Fatalf("account = %+v", a)
 	}
 	create := VPSServerCreate{Name: "edge-1", Account: "main", Zone: "Z", Image: "I", Flavor: "F", SSHKeys: []string{"K1"}, CapKRW: 1, Port: 8010}
-	f.apply("admin", "create-vps-node", 3, create, state.ConditionFailed)
+	f.apply("admin", "create-vps-node", 2, create, state.ConditionFailed)
 	create.SSHKeys = []string{"K1", "K9"}
 	voter := create
 	voter.Voter = true
-	f.apply("admin", "create-vps-node", 3, voter, state.Invalid) // SSH servers never vote
-	f.apply("admin", "create-vps-node", 3, create, state.Applied)
-	// A new key pair brings a new SSH key and forgets the registration.
-	again := controlVPSCredential(t, f, "main", f.node)
-	f.apply("admin", "put-vps-account", 4, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: again, SSHKeyID: "K9"}, state.Invalid)
-	f.apply("admin", "put-vps-account", 4, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: controlVPSCredential(t, f, "main", f.node)}, state.Applied)
-	if c, _ := f.p.VPS(f.s); c.Accounts[0].SSHKeyID != "" {
+	f.apply("admin", "create-vps-node", 2, voter, state.Invalid) // SSH servers never vote
+	f.apply("admin", "create-vps-node", 2, create, state.Applied)
+	// A new key brings a new SSH key: the registration stops counting
+	// without a VPS write.
+	f.apply("admin", PutProviderAccountAction, 2, ProviderAccountPut{Name: "main", Vendor: "iwinv", Features: []string{ProviderVPSManaged}, Credential: controlVPSCredential(t, f, "main", f.node)}, state.Applied)
+	if l, _ := f.p.VPSAccounts(f.s); l.Accounts[0].SSHKeyID != "" {
 		t.Fatal("rotation kept the old ssh key id")
 	}
+	// The VPS feature cannot be turned off, nor the account removed, while
+	// a server uses it.
+	f.apply("admin", PutProviderAccountAction, 3, ProviderAccountPut{Name: "main", Vendor: "iwinv", Features: []string{}}, state.Invalid)
+	f.removeProviderAccount("main", state.ConditionFailed)
 }
 
 func TestVPSServerCreateAndLeaderReport(t *testing.T) {
 	f := newNodeStorageFixture(t)
 	create := VPSServerCreate{Name: "edge-1", Account: "main", Zone: "KR1-Z01", Image: "PIMAGE-u", Flavor: "F1", Script: "S1", SSHKeys: []string{"K1", "K2"}, CapKRW: 30000, Port: 8010}
 	f.apply("admin", "create-vps-node", 0, create, state.ConditionFailed) // no account yet
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: controlVPSCredential(t, f, "main", f.node)}, state.Applied)
+	f.vpsAccount("main", "iwinv", controlVPSCredential(t, f, "main", f.node))
 	f.apply("manager", "create-vps-node", 1, create, state.Forbidden)
 	bad := create
 	bad.SSHKeys = []string{"K2", "K1"}
@@ -133,7 +153,7 @@ func TestVPSServerCreateAndLeaderReport(t *testing.T) {
 	f.apply("admin", "create-vps-node", 1, taken, state.ConditionFailed)
 	f.apply("admin", "create-vps-node", 1, create, state.Applied)
 	f.apply("admin", "create-vps-node", 2, create, state.ConditionFailed)
-	f.apply("admin", "remove-vps-account", 2, VPSAccountSelection{Name: "main"}, state.ConditionFailed)
+	f.removeProviderAccount("main", state.ConditionFailed)
 
 	c, _ := f.p.VPS(f.s)
 	v, ok := c.Server("edge-1")
@@ -219,7 +239,7 @@ func TestVPSServerCreateAndLeaderReport(t *testing.T) {
 	if _, ok := c.Server("edge-1"); ok {
 		t.Fatal("record not removed")
 	}
-	f.apply("admin", "remove-vps-account", c.Revision, VPSAccountSelection{Name: "main"}, state.Applied)
+	f.removeProviderAccount("main", state.Applied)
 }
 
 // vpsJoinAndRemove moves the invited edge-1 to a full member (running),

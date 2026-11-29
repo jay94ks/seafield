@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -51,9 +50,8 @@ func (row ImageReference) Valid() bool {
 	if err != nil || ref != row.Image {
 		return false
 	}
-	kind := strings.TrimPrefix(row.Kind, "lifecycle-compiler/")
-	switch kind {
-	case "image-build-cache-prune", "image-build-builder", "image-build-base", "image-build-output", "image-build-result", "task-shared", "legacy-task", "app-claim", "app-execution", "app-held", "app-retiring", "app-previous", "cd-candidate", "cd-running", "cd-last-success", "cd-last-failure", "cd-transition", "lifecycle-build":
+	switch row.Kind {
+	case "image-build-cache-prune", "image-build-builder", "image-build-base", "image-build-output", "image-build-result", "task-shared", "legacy-task", "app-claim", "app-execution", "app-held", "app-retiring", "app-previous", "cd-candidate", "cd-running", "cd-last-success", "cd-last-failure", "cd-transition":
 		return true
 	}
 	return false
@@ -89,23 +87,6 @@ func (p Policy) ImageReferences(s state.State, tenant, node string) ([]ImageRefe
 		base.Image = service.Image
 		if err := add(base); err != nil {
 			return err
-		}
-		if program := service.LifecycleProgram; program != nil {
-			compiled := false
-			for _, script := range program.Scripts {
-				compiled = compiled || script.Compile
-			}
-			if compiled {
-				for _, buildNode := range program.Policy.Build.Nodes {
-					ref := base
-					ref.Node = buildNode
-					ref.Image = program.Policy.Build.Image
-					ref.Kind = "lifecycle-compiler/" + base.Kind
-					if err := add(ref); err != nil {
-						return err
-					}
-				}
-			}
 		}
 		return nil
 	}
@@ -235,19 +216,6 @@ func (p Policy) ImageReferences(s state.State, tenant, node string) ([]ImageRefe
 					}
 				}
 			}
-		}
-	}
-	checkers, err := p.Lifecycles(s)
-	if err != nil {
-		return nil, err
-	}
-	for _, job := range checkers.BuildJobs() {
-		if job.Closure != nil || tenant != "" && job.Intent.Tenant != tenant || node != "" && job.Intent.Node != node {
-			continue
-		}
-		// The job's own resolved compiler digest, not the policy's tag.
-		if err = add(ImageReference{Tenant: job.Intent.Tenant, Node: job.Intent.Node, Task: "compiler/" + job.Intent.Tenant + "/" + job.Intent.ID, Kind: "lifecycle-build", Operation: job.Intent.ID, Image: job.Intent.Image}); err != nil {
-			return nil, err
 		}
 	}
 	builds, err := p.ImageBuilds(s)

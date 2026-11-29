@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * 브라우저에서 zip을 풀어 파일 목록으로 바꾼다. 서버로는 풀린 파일만 간다.
+ * 브라우저에서 zip을 풀어 파일 목록으로 바꾼다. 웹 서버로는 풀린 파일만 간다.
  * 저장(0)·deflate(8)만 받고, zip64·암호·링크·장치 항목은 거절하거나 뺀다.
  */
 export interface UnzipEntry {

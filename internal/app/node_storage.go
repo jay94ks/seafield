@@ -4,18 +4,16 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -98,16 +96,9 @@ func (r *Runtime) publishNodeStorage(ctx context.Context, work control.NodeStora
 	report.Schema, report.Cluster, report.Reporter = 1, r.controlPolicy.Cluster, r.commandIdentity().Public
 	report.Epoch, report.RootRevision, report.Expected = work.Epoch, work.RootRevision, work.Root.Revision
 	report.Index = work.Index
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.NodeStorageReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "node-storage-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return nodestorage.ErrStorage
-	}
-	return nil
+	report.Signature = r.sign(control.NodeStorageReportBytes(report))
+	_, err := r.report(ctx, "node-storage-report", report, nodestorage.ErrStorage)
+	return err
 }
 
 // defaultStoragePath is the default storage root of a node whose state lives
@@ -142,7 +133,7 @@ func (r *Runtime) registerDefaultStorage(ctx context.Context, roots nodestorage.
 	h, err := nodestorage.OpenDirectory(r.defaultStorage)
 	if err != nil {
 		if errors.Is(err, nodestorage.ErrUnsupported) {
-			log.Printf("default storage %s not registered: %v", r.defaultStorage, err)
+			logsub.Warnf(logsub.Volume, "default storage %s not registered: %v", r.defaultStorage, err)
 			r.defaultStorageDone = true
 			return nil
 		}

@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	quic "github.com/quic-go/quic-go"
-	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -56,7 +56,7 @@ type Transport struct {
 	// engine is the local engine socket (engine.go).
 	engine engineState
 	// inboundOnly keeps this node from dialing other nodes over QUIC; it
-	// only uses sessions they open (node.yaml node.inbound_only).
+	// only uses sessions they open (node.yaml dial: false).
 	inboundOnly bool
 	// starting holds server failures while the node is starting (startup.go).
 	starting           startupRefusals
@@ -681,7 +681,7 @@ func (t *Transport) sessionEnded(s *Session, cause error) {
 	// Only cluster members matter to Raft; CLI and other client sessions end
 	// all the time.
 	if f != nil && last && !closed && (s.peer.Member || s.peer.Replicate) && peerWentAway(cause) {
-		log.Printf("SFCP peer lost: peer=%s cause=%v", s.peer.ID, cause)
+		logsub.Warnf(logsub.SFCP, "SFCP peer lost: peer=%s cause=%v", s.peer.ID, cause)
 		t.wg.Add(1)
 		go func() { defer t.wg.Done(); f(s.peer) }()
 	}
@@ -761,7 +761,7 @@ func (s *Session) Admit(f Frame, purpose Purpose, datagram bool) error {
 		started = time.Now()
 		defer func() {
 			if elapsed := time.Since(started); elapsed >= 100*time.Millisecond {
-				log.Printf("raft stream admission slow: peer=%s request=%d elapsed=%s lookup=%s admitted=%t", s.peer.ID, f.Request, elapsed, lookupTime, admitted)
+				logsub.Infof(logsub.SFCP, "raft stream admission slow: peer=%s request=%d elapsed=%s lookup=%s admitted=%t", s.peer.ID, f.Request, elapsed, lookupTime, admitted)
 			}
 		}()
 	}

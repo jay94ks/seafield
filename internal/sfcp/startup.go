@@ -4,7 +4,7 @@ package sfcp
 
 import (
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +40,7 @@ func (t *Transport) SetStarting(on bool) {
 		stop = func() { t.SetStarting(false) }
 	}
 	if summary := t.starting.set(on, stop); summary != "" {
-		log.Printf("SFCP refused peer requests while this node was starting (peers retry): %s", summary)
+		logsub.Warnf(logsub.SFCP, "SFCP refused peer requests while this node was starting (peers retry): %s", summary)
 	}
 }
 

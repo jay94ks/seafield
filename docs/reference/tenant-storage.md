@@ -30,6 +30,6 @@ Reply의 `Data`에는 다음 공개 필드가 있다.
 
 각 행은 `Node,ID,Generation,Revision,Draining,Allowed,Root`를 가진다. `Root`는 `nodestorage.Reference{Cluster,Node,Key,ID,Generation,Path}` 전체이며, Cluster·Key는 기존 Go `[32]byte`의 JSON 숫자 배열이다. 해당 tenant가 허용된 root의 실제 경로와 node 공개키는 반환한다. 다른 tenant의 목록/ACL·root·경로, node filesystem attestation·설치 개인키는 반환하지 않는다.
 
-서버는 root의 Tenants ACL, tenant의 현재 AllowedNodes, 현재 설치 멤버/공개키와 사용자의 현재 role·credential scope를 같은 상태에서 검사한다. 다른 tenant 전용 root나 현재 tenant에 배정되지 않은 node는 목록에 나오지 않는다. `Allowed:true`는 조회 시 tenant ACL에 포함됐다는 의미다. Draining 행도 상태 확인을 위해 반환할 수 있으며 새 실행 허가를 뜻하지 않는다.
+노드는 root의 Tenants ACL, tenant의 현재 AllowedNodes, 현재 설치 멤버/공개키와 사용자의 현재 role·credential scope를 같은 상태에서 검사한다. 다른 tenant 전용 root나 현재 tenant에 배정되지 않은 node는 목록에 나오지 않는다. `Allowed:true`는 조회 시 tenant ACL에 포함됐다는 의미다. Draining 행도 상태 확인을 위해 반환할 수 있으며 새 실행 허가를 뜻하지 않는다.
 
-빌드 정책을 작성할 때 선택한 행의 `Root`를 그대로 `set-image-build-policy`의 `Spec.Nodes[].Root`로 사용한다. `{Node,ID}`만으로 서버가 임의 경로·최신 generation을 채우는 축약 입력은 추가하지 않는다. 실제 변경은 기존 사용자 signed operation·정확한 CAS·현재 ManageRegistry 권한·`CanBuild`·원 root generation/path/key·등록 attestation·work member fence를 다시 검사한다. 조회 이후 root의 tenant ACL이나 node 배정이 회수되거나 Draining이 되면 원 참조를 새 정책에 저장할 수 없다. 다른 경로/키로 고친 참조도 거부한다. root 조회 성공을 빌드 시작·저장 공간 예약·향후 성공으로 표시하지 않는다.
+빌드 정책을 작성할 때 선택한 행의 `Root`를 그대로 `set-image-build-policy`의 `Spec.Nodes[].Root`로 사용한다. `{Node,ID}`만으로 노드가 임의 경로·최신 generation을 채우는 축약 입력은 추가하지 않는다. 실제 변경은 기존 사용자 signed operation·정확한 CAS·현재 ManageRegistry 권한·`CanBuild`·원 root generation/path/key·등록 attestation·work member fence를 다시 검사한다. 조회 이후 root의 tenant ACL이나 node 배정이 회수되거나 Draining이 되면 원 참조를 새 정책에 저장할 수 없다. 다른 경로/키로 고친 참조도 거부한다. root 조회 성공을 빌드 시작·저장 공간 예약·향후 성공으로 표시하지 않는다.

@@ -126,7 +126,7 @@ func TestCompletedRestartEvidenceSurvivesLocalBindingReplacementAndDBReopen(t *t
 		t.Fatal(err)
 	}
 	node := &identity.Identity{Public: owner, Private: key}
-	r := &Runtime{Identity: node, engine: openEmptyTestEngine(t, node, cluster), ctx: context.Background(), controlPolicy: control.Policy{Cluster: cluster, TrustRoot: owner}, reports: db, checkerObservationSizes: map[string]int{}}
+	r := &Runtime{Identity: node, engine: openEmptyTestEngine(t, node, cluster), ctx: context.Background(), controlPolicy: control.Policy{Cluster: cluster, TrustRoot: owner}, reports: db, checkers: checkerState{observationSizes: map[string]int{}}}
 	if err = r.saveCheckerObservation(point); err != nil {
 		t.Fatal(err)
 	}

@@ -4,12 +4,17 @@ package control
 
 // books is the one list of Raft books that dispatch through the Book
 // registry (book.go). A new book is one file declaring its Book value plus
-// one line here. Every book reduces through its Book; actions, admission and
-// events of the books added in S2 still use the older per-key branches in
-// CommandKey, AdmitModule, authorizeChange and ProjectEvents (R18 S3).
+// one line here. Every book's actions, authorization, node report admission,
+// reduction and events go through its Book (R18 S3); the catalog keeps the
+// unbooked actions (CommandKey's default) and its own checks.
 var books = []Book{
 	nodeShellBook,
+	dnsUpstreamsBook,
 	clusterFirewallBook,
+	diagnosticsReadBook,
+	rootGrantsBook,
+	egressBook,
+	providerAccountsBook,
 	vpsBook,
 	ownedVPSBook,
 	volumeSharesBook,
@@ -20,9 +25,11 @@ var books = []Book{
 	certificatesBook,
 	credentialsBook,
 	ingressManagementBook,
+	ingressTreeBook,
 	imageBuildBook,
 	registryMaintenanceBook,
 	externalRegistriesBook,
+	tenantRegistrySourcesBook,
 	registriesBook,
 	lifecycleBook,
 	nodeStorageBook,
@@ -32,4 +39,16 @@ var books = []Book{
 	resourcesBook,
 	membersBook,
 	catalogBook,
+}
+
+// UserBookKeys are the keys of the books that take user actions: a user
+// change signs the book's root revision, so whoami must report each.
+func UserBookKeys() []string {
+	var out []string
+	for _, b := range books {
+		if len(b.Actions) != 0 {
+			out = append(out, b.Key)
+		}
+	}
+	return out
 }

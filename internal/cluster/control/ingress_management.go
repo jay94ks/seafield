@@ -5,6 +5,7 @@ package control
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/eventlog"
 	"math"
 	"slices"
 	"sort"
@@ -748,4 +749,41 @@ func ingressBlockTargetMissing(b ingress.Block, projection ResourceProjection) b
 }
 
 // ingressManagementBook is the IngressManagementKey book (books.go).
-var ingressManagementBook = Book{Key: IngressManagementKey, Reduce: Policy.reduceIngressManagement}
+var ingressManagementBook = Book{
+	Key: IngressManagementKey,
+	Actions: []string{
+		"set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress", "ingress-block",
+		"ingress-unblock", "ingress-block-extend", "put-cluster-app-route", "remove-cluster-app-route",
+	},
+	Authorize: Policy.ingressBlockAuthorized,
+	Events:    ingressManagementEvents,
+	Reduce:    Policy.reduceIngressManagement,
+}
+
+// ingressManagementEvents emits ingress-blocked/unblocked for the block records this user operation wrote.
+func ingressManagementEvents(p Policy, e EventInput, emit eventEmitter) error {
+	if e.Origin == nil || e.Action != "ingress-block" && e.Action != "ingress-unblock" && e.Action != "ingress-block-extend" {
+		return nil
+	}
+	book, err := p.IngressManagement(e.After)
+	if err != nil {
+		return err
+	}
+	for _, record := range book.Blocks {
+		if record.Last.RequestID == e.Origin.RequestID {
+			kind := "ingress-blocked"
+			if record.Removed {
+				kind = "ingress-unblocked"
+			}
+			scope := "app"
+			if record.Block.App == "" {
+				scope = "tenant"
+			}
+			if record.Block.Tenant == "" {
+				scope = "cluster"
+			}
+			emit(kind, scope, eventlog.Target{Tenant: record.Block.Tenant, App: record.Block.App, Node: record.Block.Node, Gateway: record.Block.Gateway, RouteID: record.Block.Route, Host: record.Block.Host, Prefix: record.Block.Prefix}, e.Base)
+		}
+	}
+	return nil
+}

@@ -14,7 +14,7 @@ func TestTenantRetirement(t *testing.T) {
 	fakeLogin(t, f, "admin")
 	const opT, opB, opB2, opF0, opF = "d1b2c3d4-0000-4000-8000-000000000001", "d1b2c3d4-0000-4000-8000-000000000002",
 		"d1b2c3d4-0000-4000-8000-000000000003", "d1b2c3d4-0000-4000-8000-000000000004", "d1b2c3d4-0000-4000-8000-000000000005"
-	// an empty workspace to retire
+	// an empty tenant to retire
 	code, out := f.do("POST", "/api/v1/ops", map[string]any{"opId": opT, "action": sfc.ActionCreateTenant, "principal": "u-admin", "expected": 0,
 		"payload": map[string]any{"ID": "old"}})
 	if opState(t, code, out) != "applied" {
@@ -65,7 +65,7 @@ func TestTenantRetirement(t *testing.T) {
 		t.Fatalf("deleted: %v", st)
 	}
 
-	// a workspace with apps and volumes is not ready
+	// a tenant with apps and volumes is not ready
 	shop := status("shop")
 	opS := "d1b2c3d4-0000-4000-8000-000000000006"
 	if code, out := f.do("POST", "/api/v1/tenants/shop/retire", map[string]any{"opId": opS, "expected": shop["revision"]}); opState(t, code, out) != "applied" {

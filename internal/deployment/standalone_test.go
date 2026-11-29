@@ -4,6 +4,7 @@ package deployment
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -99,5 +100,29 @@ func TestStandaloneRejectsAppOrReplicaCoupling(t *testing.T) {
 		if _, err = CompileStandaloneDocument(raw, "debug", f.c, ctx); err == nil {
 			t.Fatal("coupled app accepted as standalone")
 		}
+	}
+}
+
+// The progressive marker is internal: only the cluster sets it on the record
+// behind a standalone container. An app.yaml that names it is refused
+// (INVALID_FIELD under x-sfc, UNSUPPORTED_FIELD at the top level).
+func TestProgressiveMarkerIsNotAcceptedFromAppYAML(t *testing.T) {
+	base := "name: app\nservices:\n  web:\n    image: docker.io/library/php@sha256:" + strings.Repeat("a", 64) + "\n"
+	for _, doc := range []string{
+		base + "x-sfc:\n  progressive: true\n",
+		base + "progressive: true\n",
+		base + "Progressive: true\n",
+		strings.Replace(base, "    image:", "    x-sfc:\n      progressive: true\n    image:", 1),
+	} {
+		c, err := ParseApp([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), "_FIELD") {
+			t.Fatalf("progressive marker accepted from app.yaml (%v):\n%s", err, doc)
+		}
+		if c.Standalone {
+			t.Fatal("app.yaml set the progressive marker")
+		}
+	}
+	if c, err := ParseApp([]byte(base)); err != nil || c.Standalone {
+		t.Fatal("plain app", err)
 	}
 }

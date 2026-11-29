@@ -27,6 +27,8 @@ Seafield가 판단이 필요한 일을 sfcd에게 바로 묻는 경로다. 엔�
 | 36 EngineNetwork | sfcd | create/created/join/leave/delete |
 | 37 EngineImage | sfcd | manifest, blob(offset부터 조각). 다른 서버에 있으면 sfcd가 mesh에서 ImageContent로 가져온다 |
 | 38 EngineExec | sfed | exec의 프로세스 묶음 전체 끝내기(cgroup.kill). [더한 것](additions.md#exec-프로세스-묶음-감독) |
+| 39 EngineDNS | sfed | 컨테이너 embedded DNS upstream 바꾸기. 패치 0026·0027(작업 목록 E1·E2) |
+| 40 EngineDebug | sfed | 로그 수준을 정한 시간 동안 바꾸기, 엔진 자체 로그 링 읽기. 패치 0028(E-D3·E-D4) |
 
 ### 프레임과 본문 (SFCP 스레드와 확정, 2026-11-27)
 
@@ -75,6 +77,12 @@ sfcd가 부르는 것(엔진이 답함):
 | 33 | `bulk` | `Container string; After uint64; MaxBytes int` | `Count int; First, Last uint64; Gap *{From, To uint64}; Live bool; Size int` + kind 4 조각, FIN |
 | 34 | `ack` | `Container string; Upto uint64` | 없음 |
 | 38 | `kill` | `ExecID string` | `Tree string` (`ended`) |
+| 39 | `set-upstreams` | `Container, Mode string; Servers []string` (Mode ∈ default·servers·none. servers면 1–8개 `ip` 또는 `ip:port`(`[ipv6]:port`), 포트 기본 53. default·none이면 `[]`. none은 바깥 이름을 풀지 않음) | `Mode string; Servers []string` (`ip:port` 정규형). 컨테이너 설정과 함께 저장해 엔진 재시작 뒤에도 유지 |
+| 40 | `log-level` | `Level, Until string` (Level ∈ debug·info·warn·error. Until `""`면 다음 변경까지, 있으면 RFC 3339·24시간 안. Level `""`면 지금 설정값으로) | `Level, Configured, Until string` |
+| 40 | `logs` | `After uint64; MaxBytes int` (0이면 64KiB, 줄 JSON 크기로 셈) | `Boot string; First, Last uint64; Gap *{From, To uint64}; Lines []{Seq uint64; Time, Level, Msg string}` |
+
+- 40 `log-level`은 sfcd가 시작·reload 때 node.yaml `diagnostics.debug`의 `engine`을 보고 보낸다. 원격으로 debug를 켜는 명령은 없다(Jay 2026-11-29 00:03–00:06 KST).
+- 본문 구조체: `internal/enginedns`, `internal/enginedebug`. DNS 결과는 32 피드의 컨테이너 사건 `seafield.dns`(attrs `upstream`, `result` ∈ ok·nxdomain·servfail·refused·timeout·error, `rtt_ms`, `count`)이고 `enginedns.Parse`로 읽는다. 질의 이름은 싣지 않는다.
 
 - 상대가 없거나 답하지 않으면 그 요청을 쓰는 동작(볼륨 마운트, 네트워크 참여, 이미지 받기)은 실패로 끝난다. 엔진이 대신 판단하지 않는다.
 - 맡은 곳: 공개 wire 패키지(`pkg/sfcp/wire`), 로컬 엔진 모드, fd 싣기, purpose 표는 SFCP 스레드. sfed 쪽 코드와 각 purpose 처리, 엔진 사본이 같은지 보는 스크립트는 이 PR.

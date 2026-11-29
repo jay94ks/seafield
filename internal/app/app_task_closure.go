@@ -98,18 +98,15 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 			return deployment.Observation{}, deployment.Closure{}, err
 		}
 	}
-	if source.Inputs.Key == "" && len(b.SocketGrants()) != 0 {
-		// An sfev.sock-only task has no projection store scope: its socket
-		// grants close here, once the container is gone (checked above).
-		if b.Needs().Use.NodeKey != r.Identity.Public || len(b.Grants()) != len(b.SocketGrants()) {
+	if socket := append(b.SocketGrants(), b.RetiringSocketGrants()...); len(socket) != 0 {
+		// The sfev socket grants (current and still retiring) close here,
+		// once the container is gone (checked above): the projection store
+		// keeps only the file side of the binding and proves only that.
+		if b.Needs().Use.NodeKey != r.Identity.Public || len(proof.Secrets)+len(socket) != len(b.Grants()) {
 			return deployment.Observation{}, deployment.Closure{}, deployment.ErrInputs
 		}
-		for _, g := range b.SocketGrants() {
-			u := g.Use
-			gone := secrets.UseGone{Purpose: u.Purpose, Cluster: r.controlPolicy.Cluster, Realm: g.Realm, Tenant: u.Tenant, App: u.App, Deployment: u.Deployment, Consumer: g.Consumer, Generation: g.Generation, NodeKey: r.Identity.Public, Selection: g.Selection, Lifetime: g.Lifetime, Stopped: true, MountsGone: true}
-			gone.Signature = ed25519.Sign(r.Identity.Private, secrets.UseGoneBytes(gone))
-			proof.Secrets = append(proof.Secrets, gone)
-		}
+		r.closeSecretSocket(source.Task.Key, "task closed")
+		proof.Secrets = append(proof.Secrets, r.socketUseGone(socket)...)
 	}
 	for _, pin := range b.Pins() {
 		if pin.Consumer.Remote() {
@@ -138,4 +135,17 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 		proof.Volumes = append(proof.Volumes, gone)
 	}
 	return stopped, proof, nil
+}
+
+// socketUseGone signs this node's proofs that it no longer serves grants
+// over sfev.sock.
+func (r *Runtime) socketUseGone(grants []secrets.Grant) []secrets.UseGone {
+	out := make([]secrets.UseGone, 0, len(grants))
+	for _, g := range grants {
+		u := g.Use
+		gone := secrets.UseGone{Purpose: u.Purpose, Cluster: r.controlPolicy.Cluster, Realm: g.Realm, Tenant: u.Tenant, App: u.App, Deployment: u.Deployment, Consumer: g.Consumer, Generation: g.Generation, NodeKey: r.Identity.Public, Selection: g.Selection, Lifetime: g.Lifetime, Stopped: true, MountsGone: true}
+		gone.Signature = ed25519.Sign(r.Identity.Private, secrets.UseGoneBytes(gone))
+		out = append(out, gone)
+	}
+	return out
 }

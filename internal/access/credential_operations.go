@@ -153,3 +153,24 @@ func nilIfNone(s []string) []string {
 	}
 	return s
 }
+
+// ExplicitOperation is OperationAllowed for an operation an unrestricted
+// credential does not get: the session's own credential must list it by
+// name, and an approval key cannot stand in for it. borrow-provider-key
+// uses it, so only an account set up for it (the web's automation
+// credential) can take a provider key out (devel/design/provider-accounts.md §4).
+func (c Catalog) ExplicitOperation(session Session, operation string) error {
+	if session.Approval != nil || c.OperationAllowed(session, operation) != nil {
+		return ErrDenied
+	}
+	user := c.users[session.User]
+	for _, credential := range user.Credentials {
+		if credential.ID == session.Credential && credential.Enabled {
+			if credential.Operations != nil && slices.Contains(credential.Operations, operation) {
+				return nil
+			}
+			return ErrDenied
+		}
+	}
+	return ErrDenied
+}

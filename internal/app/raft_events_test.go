@@ -31,7 +31,7 @@ func verifyRaftEventIdentity(t *testing.T, ctx context.Context, r *Runtime, c us
 			for _, row := range observations {
 				if row.Term == event.Target.Term && row.ObservedAt == event.At && row.Role == "candidate" {
 					status, err := c.RaftStatus(ctx, peer, admin)
-					if err != nil || status.RaftStatus == nil || status.RaftStatus.ObservedBy != event.Target.Node {
+					if err != nil || status.ObservedBy != event.Target.Node {
 						t.Fatal("event/raft-status observer identity mismatch", err)
 					}
 					t.Log("actual SDK observer and User event keep same node, term and observation time", event.Target.Node, event.Target.Term, event.At)

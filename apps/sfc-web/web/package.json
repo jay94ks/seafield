@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:real": "vite --mode real",
-    "build": "tsc --noEmit -p . && vite build && node scripts/check-dist.mjs",
+    "build": "tsc --noEmit -p . && node scripts/check-i18n.mjs && vite build && node scripts/check-dist.mjs",
     "build:mock": "tsc --noEmit -p . && vite build --mode mock",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",

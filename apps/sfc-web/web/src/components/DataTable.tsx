@@ -5,6 +5,7 @@ import type { Page } from '../api/types';
 import { Empty } from './states';
 import { hhmmss } from '../lib/format';
 import { usePhone } from '../lib/viewport';
+import { tr } from '../i18n';
 
 export interface Column<T> {
   key: string;
@@ -20,7 +21,7 @@ export interface Column<T> {
 
 /**
  * ⑳~㉒ 리스팅 틀: 도구 막대(찾기·정렬·새로고침) → 선택 시 일괄 작업 막대 → 표 → 바닥 줄.
- * 서버 페이지는 cursor + 같은 기준 버전으로 이어 받는다(숫자 페이지·무한 스크롤 없음).
+ * 노드 페이지는 cursor + 같은 기준 버전으로 이어 받는다(숫자 페이지·무한 스크롤 없음).
  */
 export function DataTable<T>({
   rows,
@@ -30,9 +31,9 @@ export function DataTable<T>({
   selectedKey,
   toolbar,
   bulk,
-  emptyTitle = '아직 항목이 없습니다',
+  emptyTitle = tr('아직 항목이 없습니다'),
   emptyAction,
-  searchPlaceholder = '찾기',
+  searchPlaceholder = tr('찾기'),
   pageInfo,
   onMore,
   pageSize: initialPageSize = 50,
@@ -94,18 +95,17 @@ export function DataTable<T>({
       </div>
       {bulk && selected.length > 0 && (
         <div className="bulkbar">
-          <b>{selected.length}개 선택</b>
+          <b>{selected.length}{tr('개 선택')}</b>
           {bulk(selected, () => setSel(new Set()))}
           <span className="grow" />
           <button type="button" className="btn sm ghost" onClick={() => setSel(new Set())}>
-            선택 해제
-          </button>
+            {tr('선택 해제')}</button>
         </div>
       )}
       {rows.length === 0 ? (
         <Empty kind="first" title={emptyTitle} action={emptyAction} />
       ) : filtered.length === 0 ? (
-        <Empty kind="filtered" title="조건에 맞는 항목이 없습니다" action={<button type="button" className="btn sm" onClick={() => setQuery('')}>찾기 지우기</button>} />
+        <Empty kind="filtered" title={tr('조건에 맞는 항목이 없습니다')} action={<button type="button" className="btn sm" onClick={() => setQuery('')}>{tr('찾기 지우기')}</button>} />
       ) : phone ? (
         <div className="m-col" style={{ gap: 8 }}>
           {shown.map((r) => {
@@ -139,7 +139,7 @@ export function DataTable<T>({
                   <th style={{ width: 36 }}>
                     <input
                       type="checkbox"
-                      aria-label="이 페이지 모두 선택"
+                      aria-label={tr('이 페이지 모두 선택')}
                       checked={shown.length > 0 && shown.every((r) => sel.has(rowKey(r)))}
                       onChange={(e) => {
                         const n = new Set(sel);
@@ -171,7 +171,7 @@ export function DataTable<T>({
                       <td onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
-                          aria-label={`${k} 선택`}
+                          aria-label={tr('{k} 선택', { k })}
                           checked={sel.has(k)}
                           onChange={(e) => {
                             const n = new Set(sel);
@@ -200,14 +200,12 @@ export function DataTable<T>({
       {rows.length > 0 && (
         <div className="list-foot">
           <span>
-            {filtered.length ? `${cur * pageSize + 1}–${Math.min(filtered.length, (cur + 1) * pageSize)}` : 0} / {filtered.length}개
-            {pageInfo && ` · 기준 버전 ${pageInfo.revision} · ${hhmmss(pageInfo.asOf)} 기준`}
-            {pageInfo?.next && ' · 서버에 더 있음'}
+            {filtered.length ? `${cur * pageSize + 1}–${Math.min(filtered.length, (cur + 1) * pageSize)}` : 0} / {filtered.length}{tr('개')}{pageInfo && tr(' · 기준 버전 {revision} · {p1} 기준', { revision: pageInfo.revision, p1: hhmmss(pageInfo.asOf) })}
+            {pageInfo?.next && tr(' · 노드에 더 있음')}
           </span>
           <span className="row">
             <label className="row" style={{ gap: 4 }}>
-              한 페이지
-              <select value={pageSize} onChange={(e) => (setPageSize(Number(e.target.value)), setPageIdx(0))} style={{ height: 28, fontSize: 12 }}>
+              {tr('한 페이지')}<select value={pageSize} onChange={(e) => (setPageSize(Number(e.target.value)), setPageIdx(0))} style={{ height: 28, fontSize: 12 }}>
                 {[25, 50, 100].map((n) => (
                   <option key={n} value={n}>
                     {n}
@@ -216,19 +214,16 @@ export function DataTable<T>({
               </select>
             </label>
             <button type="button" className="btn sm" disabled={cur === 0} onClick={() => setPageIdx(0)}>
-              처음
-            </button>
+              {tr('처음')}</button>
             <button type="button" className="btn sm" disabled={cur === 0} onClick={() => setPageIdx(cur - 1)}>
-              이전
-            </button>
+              {tr('이전')}</button>
             <button
               type="button"
               className="btn sm"
               disabled={cur >= pages - 1 && !(pageInfo?.next && onMore)}
               onClick={() => (cur < pages - 1 ? setPageIdx(cur + 1) : onMore?.())}
             >
-              다음
-            </button>
+              {tr('다음')}</button>
           </span>
         </div>
       )}

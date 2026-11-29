@@ -5,8 +5,8 @@ package remote
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
-	"log"
 	"os"
 	"sort"
 	"strconv"
@@ -72,7 +72,7 @@ func (l *nodeLog) store() {
 		return
 	}
 	if err := fdstore.Store(logName(l.base, l.gen), l.fd); err != nil {
-		log.Printf("shared volume %s: node log not kept across restarts: %v", l.base, err)
+		logsub.Warnf(logsub.Volume, "shared volume %s: node log not kept across restarts: %v", l.base, err)
 		return
 	}
 	l.stored = true
@@ -125,7 +125,7 @@ func (l *nodeLog) appendRecord(b []byte) {
 	}
 	if _, err := unix.Pwrite(l.fd, b, l.off); err != nil {
 		l.failed = true
-		log.Printf("shared volume %s: node log stopped (resume after restart lost): %v", l.base, err)
+		logsub.Warnf(logsub.Volume, "shared volume %s: node log stopped (resume after restart lost): %v", l.base, err)
 		return
 	}
 	l.off += int64(len(b))

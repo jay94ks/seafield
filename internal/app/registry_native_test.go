@@ -18,6 +18,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"math/big"
 	"net"
@@ -422,7 +423,7 @@ func (f *managedRegistryNative) prepare(t *testing.T, ctx context.Context, owner
 		*owner = nil
 
 		var pins []volumes.NativeLease
-		for _, row := range r.registryRecords {
+		for _, row := range r.registry.records {
 			if row.Pin != nil && !row.PinReturned {
 				pins = append(pins, *row.Pin)
 			}
@@ -706,7 +707,7 @@ func (f *managedRegistryNative) finish(t *testing.T, ctx context.Context, owner 
 			t.Fatal(e)
 		}
 		entry, ok := book.Entry("tenant", "private")
-		return ok && entry.Active != nil && entry.Active.Generation == f.original.Generation+1 && entry.Active.Ready != nil && entry.Active.Ready.Boot == r.registryBoot
+		return ok && entry.Active != nil && entry.Active.Generation == f.original.Generation+1 && entry.Active.Ready != nil && entry.Active.Ready.Boot == r.registry.boot
 	})
 	book, err = p.Registries(read().State)
 	if err != nil {
@@ -848,11 +849,11 @@ func (f *managedRegistryNative) verifyRevokedUser(t *testing.T, ctx context.Cont
 	if _, err = user.SelectTenant(ctx, peer, session, "registry-other"); err != nil {
 		t.Fatal("foreign tenant reader fixture isn't authenticated", err)
 	}
-	if reply, e := user.RegistryCredential(ctx, peer, session, userauth.RegistryCredentialQuery{Tenant: "registry-other", ID: "private", Repository: "fixture", Actions: []string{"pull"}}); e == nil {
+	if reply, e := user.RegistryCredential(ctx, peer, session, api.RegistryCredentialQuery{Tenant: "registry-other", ID: "private", Repository: "fixture", Actions: []string{"pull"}}); e == nil {
 		clear(reply.Credential)
 		t.Fatal("foreign tenant acquired private registry credential")
 	}
-	credential, err := user.RegistryCredential(ctx, peer, session, userauth.RegistryCredentialQuery{Tenant: "tenant", ID: "private", Repository: "fixture", Actions: []string{"pull"}})
+	credential, err := user.RegistryCredential(ctx, peer, session, api.RegistryCredentialQuery{Tenant: "tenant", ID: "private", Repository: "fixture", Actions: []string{"pull"}})
 	if err != nil {
 		t.Fatal("current registry reader credential", err)
 	}
@@ -1017,7 +1018,7 @@ func (f *managedRegistryNative) checkRecovered(t *testing.T, ctx context.Context
 			t.Fatal(e)
 		}
 		entry, ok := book.Entry("tenant", "private")
-		return ok && entry.Active != nil && entry.Active.Ready != nil && entry.Active.Ready.Boot == r.registryBoot
+		return ok && entry.Active != nil && entry.Active.Ready != nil && entry.Active.Ready.Boot == r.registry.boot
 	})
 	book, err := p.Registries(read().State)
 	if err != nil {

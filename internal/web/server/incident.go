@@ -188,10 +188,10 @@ func (s *Server) handleCordon(action string) func(http.ResponseWriter, *http.Req
 				return "", nil, 0, "", err
 			}
 			if m == nil {
-				return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such server"}
+				return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such node"}
 			}
 			if req.Expected == 0 && m.Cordoned == (action == sfc.ActionCordonNode) {
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the server is already in that state"}
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node is already in that state"}
 			}
 			var payload any = sfc.NodeCordon{ID: node, Reason: req.Reason}
 			if action == sfc.ActionUncordonNode {

@@ -45,7 +45,7 @@ export interface AcmeCert {
   createdBy?: string;
   createdAt?: string;
   running: boolean;
-  /** 읽기 전용: 이름마다 서버가 정한 확인 방식. null이면 그 이름은 받을 수 없다(이유는 대기 이유) */
+  /** 읽기 전용: 이름마다 노드가 정한 확인 방식. null이면 그 이름은 받을 수 없다(이유는 대기 이유) */
   methods?: Record<string, 'dns-01' | 'http-01' | null>;
   /** 자동 발급이 만든 인증서: 감지한 호스트와 시각 */
   autoIssued?: { host: string; detectedAt: string };
@@ -107,7 +107,7 @@ export async function quickIssueAcmeCert(name: string) {
   }
 }
 /** 공개 체인 PEM 주소(비공개 키 없음). 브라우저가 바로 내려받는다. */
-// ── 자동 발급(웹 몫): 외부 접속 :443 호스트 규칙 중 맞는 인증서가 없는 호스트를 찾아 받는다 ──
+// ── 자동 발급(웹 몫): 인그레스 :443 호스트 규칙 중 맞는 인증서가 없는 호스트를 찾아 받는다 ──
 export interface AcmeAutoDomain {
   domain: string;
   enabled: boolean;
@@ -119,7 +119,7 @@ export interface AcmeAutoDomain {
 }
 export interface AcmeAutoWaiting {
   host: string;
-  /** no-domain: 외부 도메인에 없는 이름, auto-off: 그 도메인 자동 발급 꺼짐, caa-blocked, rate-limit, not-assigned: 쓰는 작업 공간에 그 이름이 도메인 배정에 없음 */
+  /** no-domain: 외부 도메인에 없는 이름, auto-off: 그 도메인 자동 발급 꺼짐, caa-blocked, rate-limit, not-assigned: 쓰는 테넌트에 그 이름이 도메인 배정에 없음 */
   reason: string;
   tenant?: string;
   app?: string;
@@ -147,7 +147,7 @@ export const AUTO_REASON: Record<string, string> = {
   'not-registered': '등록된 도메인 아래 이름이 아니라 받을 수 없습니다',
   'no-responder': 'HTTP 확인 응답기가 없습니다 (공급자 없는 도메인인데 응답기가 설정 안 됨)',
   'wildcard-needs-provider': '와일드카드는 DNS 공급자가 있어야 합니다',
-  'not-assigned': '이 호스트를 쓰는 작업 공간에 그 이름이 배정되지 않았습니다',
+  'not-assigned': '이 호스트를 쓰는 테넌트에 그 이름이 배정되지 않았습니다',
   'auto-off': '이 도메인은 자동 발급이 꺼져 있습니다',
   'caa-blocked': 'CAA 레코드가 이 인증 기관을 막습니다',
   'rate-limit': '인증 기관 요청 수 한도에 닿았습니다',

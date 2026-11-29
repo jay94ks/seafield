@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/access"
 	"math"
 	"net/netip"
 	"slices"
@@ -51,6 +52,60 @@ type Host struct {
 	// Build says whether this server runs image builds. Absent means an
 	// older daemon that did not say.
 	Build *Build `json:",omitempty"`
+	// ForwardBlocks are other firewalls' tables on this server that can stop
+	// forwarded packets (containers, TUN networks), such as a forward policy
+	// drop Docker left behind. sfcd only warns (devel/design/node-firewall.md).
+	ForwardBlocks []ForwardBlock `json:",omitempty"`
+	// RootTenants is this server's node.yaml containers.root: the tenants
+	// it lets run root-mode containers, or ["*"] for all. Empty: none.
+	RootTenants []string `json:",omitempty"`
+}
+
+// validRootTenants: at most 256 tenant names, or "*" alone.
+func validRootTenants(v []string) bool {
+	if len(v) > 256 || slices.Contains(v, "*") && len(v) != 1 {
+		return false
+	}
+	for _, t := range v {
+		if t == "*" {
+			continue
+		}
+		if t == "" || len(t) > 63 || t[0] < 'a' || t[0] > 'z' {
+			return false
+		}
+		for _, c := range t {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ForwardBlock is one such table. Code is one of ForwardBlockCodes; Family
+// is ip, ip6 or inet; Table and Chain are kernel names.
+type ForwardBlock struct {
+	Code, Family, Table, Chain string
+}
+
+// ForwardBlockCodes: FORWARD_POLICY_DROP (a forward-hook chain's policy is
+// drop), FORWARD_RULE_DROP (it drops every packet with a rule that matches
+// nothing), DOCKER_LEFTOVER (chains named DOCKER*).
+var ForwardBlockCodes = []string{"FORWARD_POLICY_DROP", "FORWARD_RULE_DROP", "DOCKER_LEFTOVER"}
+
+func (b ForwardBlock) valid() bool {
+	name := func(s string) bool {
+		if s == "" || len(s) > 64 {
+			return false
+		}
+		for _, c := range s {
+			if c <= ' ' || c > '~' {
+				return false
+			}
+		}
+		return true
+	}
+	return slices.Contains(ForwardBlockCodes, b.Code) && (b.Family == "ip" || b.Family == "ip6" || b.Family == "inet") && name(b.Table) && name(b.Chain)
 }
 
 // Unready is why a server is not ready. Reason is one of UnreadyReasons;
@@ -64,6 +119,55 @@ type Unready struct {
 	// Peers are the servers the failed steps wait for: no session to them
 	// could be opened (sfcp.PeerUnreachableError).
 	Peers []string `json:",omitempty"`
+	// Causes say what a failed step failed on: the tenant, app and task (or
+	// the server) and a short code, so a reader sees "vt/vt-bk-pull ·
+	// INVALID_IMAGE" without the server's log. Names and codes only; the
+	// error text stays in the log. At most MaxCauses.
+	Causes []Cause `json:",omitempty"`
+}
+
+// Cause is one failure inside a failed step. Empty fields are unknown.
+type Cause struct {
+	Step   string
+	Code   string `json:",omitempty"`
+	Tenant string `json:",omitempty"`
+	App    string `json:",omitempty"`
+	Task   string `json:",omitempty"`
+	Node   string `json:",omitempty"`
+}
+
+// MaxCauses bounds Unready.Causes.
+const MaxCauses = 16
+
+// Valid reports whether c may be sent in a report.
+func (c Cause) Valid() bool { return c.valid() }
+
+// ValidCode reports whether s is a code Cause.Code accepts.
+func ValidCode(s string) bool { return validCode(s) }
+
+func (c Cause) valid() bool {
+	if !validStep(c.Step) || c.Code != "" && !validCode(c.Code) || c.Node != "" && !validPeer(c.Node) {
+		return false
+	}
+	for _, v := range []string{c.Tenant, c.App, c.Task} {
+		if len(v) > 128 || strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return false
+		}
+	}
+	return true
+}
+
+// validCode: an upper-case symbolic code (INVALID_IMAGE).
+func validCode(s string) bool {
+	if s == "" || len(s) > 48 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // UnreadyReasons: a reconciliation pass (or the event log it writes)
@@ -82,6 +186,14 @@ func (u Unready) valid() bool {
 	}
 	for _, step := range u.Steps {
 		if !validStep(step) {
+			return false
+		}
+	}
+	if len(u.Causes) > MaxCauses {
+		return false
+	}
+	for _, c := range u.Causes {
+		if !c.valid() {
 			return false
 		}
 	}
@@ -224,6 +336,20 @@ func registryAuthority(raw string) bool {
 	return err == nil && authority == raw
 }
 
+// DNSUpstream says a node's upstream DNS status for one tenant (Tenant ""
+// for the cluster apps) changed: a reader reads the node's status and
+// failures again (userauth dns-upstream-status, dns-upstream-failures). It
+// carries no status itself. Sequence orders the changes of one node;
+// ChangedAt is when the last one happened.
+type DNSUpstream struct {
+	Tenant              string `json:",omitempty"`
+	Sequence, ChangedAt uint64
+}
+
+func (d DNSUpstream) valid(at uint64) bool {
+	return (d.Tenant == "" || lifecycle.ValidID(d.Tenant)) && d.Sequence > 0 && d.ChangedAt > 0 && d.ChangedAt <= at
+}
+
 // VolumeUsage is the owner's last bounded scan of one converged volume
 // (volumes.Usage without host facts). Binding is the volume's native
 // binding digest (control.VolumeNativeDigest), so a reader matches the exact
@@ -284,6 +410,7 @@ type Report struct {
 	Consensus    *Consensus    `json:",omitempty"`
 	Task         *Task         `json:",omitempty"`
 	RegistryPull *RegistryPull `json:",omitempty"`
+	DNSUpstream  *DNSUpstream  `json:",omitempty"`
 	Volume       *VolumeUsage  `json:",omitempty"`
 	Devices      *Devices      `json:",omitempty"`
 	Signature    []byte
@@ -309,6 +436,12 @@ func (r Report) Valid() bool {
 	if v := r.Volume; v != nil {
 		count++
 		if !v.valid(r.At) {
+			return false
+		}
+	}
+	if d := r.DNSUpstream; d != nil {
+		count++
+		if !d.valid(r.At) {
 			return false
 		}
 	}
@@ -339,6 +472,14 @@ func (r Report) Valid() bool {
 		}
 		if len(h.TunnelWaits) > 32 || h.Build != nil && !h.Build.valid() || h.Unready != nil && (h.ModuleReady || !h.Unready.valid()) {
 			return false
+		}
+		if len(h.ForwardBlocks) > 16 || !validRootTenants(h.RootTenants) {
+			return false
+		}
+		for _, b := range h.ForwardBlocks {
+			if !b.valid() {
+				return false
+			}
 		}
 		for _, w := range h.TunnelWaits {
 			if !lifecycle.ValidID(w.Tenant) || !lifecycle.ValidID(w.Network) || w.Reason == "" || len(w.Reason) > 256 || strings.ContainsAny(w.Reason, "\x00\r\n") {
@@ -415,6 +556,11 @@ func (r Report) Source() string {
 	case r.RegistryPull != nil:
 		digest := sha256.Sum256([]byte(r.RegistryPull.Authority))
 		return "registry-pull/" + r.RegistryPull.Tenant + "/" + hex.EncodeToString(digest[:])
+	case r.DNSUpstream != nil:
+		if r.DNSUpstream.Tenant == "" {
+			return "dns-upstream"
+		}
+		return "dns-upstream/" + r.DNSUpstream.Tenant
 	case r.Task != nil:
 		return "task/" + r.Task.Key
 	case r.Volume != nil:
@@ -447,7 +593,7 @@ func FilesystemID(node, filesystem string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func Fresh(at, now uint64) bool { return at != 0 && at <= now && now-at <= MaxAge }
+func Fresh(at, now uint64) bool { return at != 0 && access.FreshMillis(at, now, MaxAge) }
 
 // validFeatureNames: at most 64 distinct lowercase written names
 // (group-set-vN[-postfix], buildinfo), each 1-64 bytes of a-z, 0-9 and '-'.

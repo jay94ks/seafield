@@ -16,7 +16,7 @@ import (
 )
 
 // Incident response policies (W2.3, UI-B5 and UI-B8). The cluster policy
-// is the system administrators'; an app's policy is its workspace
+// is the system administrators'; an app's policy is its tenant
 // managers'. Both are web data: sfcd still judges every action they lead
 // to. Permissions are asked of sfcd on each request.
 
@@ -79,12 +79,12 @@ var incidentActions = []incidentActionDef{
 	{"pause-cd", "app", "자동 배포 일시 정지", sfc.ActionPauseAppCD, buildPauseCD},
 	{"cd-rollback", "app", "자동 배포 직후 되돌리기", "cd-rollback", buildRollbackAction},
 	{"rollback-previous", "app", "직전 버전으로 되돌리기", "rollback-previous", buildRollbackAction},
-	{"move-service", "app", "다른 서버로 재배치", "move-service", nil},
-	{"cordon-node", "cluster", "문제 서버를 새 배치 대상에서 잠시 제외", sfc.ActionCordonNode, buildCordonNode},
-	{"reconnect-tunnel", "cluster", "서버 간 망(터널) 다시 연결", sfc.ActionReconnectTunnel, buildReconnectTunnel},
+	{"move-service", "app", "다른 노드로 재배치", "move-service", nil},
+	{"cordon-node", "cluster", "문제 노드를 새 배치 대상에서 잠시 제외", sfc.ActionCordonNode, buildCordonNode},
+	{"reconnect-tunnel", "cluster", "노드 간 망(터널) 다시 연결", sfc.ActionReconnectTunnel, buildReconnectTunnel},
 	{"restart-registry", "cluster", "이미지 저장소 다시 시작", "restart-registry", nil},
-	{"prune-images", "cluster", "서버 이미지 캐시 정리", sfc.ActionPruneNodeImages, buildPruneImages},
-	{"drain-node", "cluster", "서버 비우기", sfc.ActionDrainNode, nil},
+	{"prune-images", "cluster", "노드 이미지 캐시 정리", sfc.ActionPruneNodeImages, buildPruneImages},
+	{"drain-node", "cluster", "노드 비우기", sfc.ActionDrainNode, nil},
 }
 
 func incidentActionByID(id string) *incidentActionDef {
@@ -493,7 +493,7 @@ func (s *Server) appPolicyView(lang string, p *store.AppIncidentPolicy, cluster 
 	return out
 }
 
-// GET /t/{t}/apps/{app}/incident (workspace members).
+// GET /t/{t}/apps/{app}/incident (tenant members).
 func (s *Server) handleGetAppIncident(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	tenant, app := r.PathValue("t"), r.PathValue("app")
 	if !s.requireRole(w, r, ws, tenant, false) {
@@ -518,7 +518,7 @@ func (s *Server) handleGetAppIncident(w http.ResponseWriter, r *http.Request, ws
 }
 
 // PUT /t/{t}/apps/{app}/incident {revision, level, ratePerHour, quiet,
-// cdRollback, actions} (workspace managers).
+// cdRollback, actions} (tenant managers).
 func (s *Server) handlePutAppIncident(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
 		Revision    uint64                 `json:"revision"`
@@ -627,7 +627,7 @@ type incidentVersionView struct {
 	Auto string `json:"auto,omitempty"`
 }
 
-// GET /t/{t}/apps/{app}/incident/versions (workspace members): the app's
+// GET /t/{t}/apps/{app}/incident/versions (tenant members): the app's
 // versions from sfcd with the web's "data migration" marks.
 func (s *Server) handleAppIncidentVersions(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	tenant, app := r.PathValue("t"), r.PathValue("app")
@@ -684,7 +684,7 @@ func versionView(v sfc.AppRevision, p *store.AppIncidentPolicy) incidentVersionV
 	return out
 }
 
-// PUT /t/{t}/apps/{app}/incident/versions/{v} {migration} (workspace
+// PUT /t/{t}/apps/{app}/incident/versions/{v} {migration} (tenant
 // managers): mark a version as carrying a data migration, which keeps it
 // out of rolling back on its own.
 func (s *Server) handlePutAppIncidentVersion(w http.ResponseWriter, r *http.Request, ws *webSession) {

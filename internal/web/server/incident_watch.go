@@ -75,9 +75,9 @@ var incidentRules = map[string]incidentRule{
 	"task-restarted":    {"task-restarted", "app", 3, 10 * time.Minute, "10분 안에 3번 재시작", "컨테이너 재시작 반복", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
 	"probe-failed":      {"probe-failed", "app", 5, 10 * time.Minute, "10분 안에 상태 검사 5번 실패", "상태 검사 연속 실패", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
 	"task-exited":       {"task-exited", "app", 2, 10 * time.Minute, "10분 안에 2번 종료", "컨테이너 시작 직후 종료", []string{"cd-rollback", "pause-cd", "restart-task", "rollback-previous"}},
-	"node-unreachable":  {"node-unreachable", "cluster", 1, incidentRecentKeep, "서버 연결 끊김", "서버 연결 끊김", []string{"cordon-node"}},
-	"node-resource-low": {"node-resource-low", "cluster", 1, incidentRecentKeep, "서버 자원 부족", "서버 자원 부족", []string{"prune-images"}},
-	"tunnel-down":       {"tunnel-down", "cluster", 1, incidentRecentKeep, "서버 간 망 끊김", "서버 간 망 끊김", []string{"reconnect-tunnel"}},
+	"node-unreachable":  {"node-unreachable", "cluster", 1, incidentRecentKeep, "노드 연결 끊김", "노드 연결 끊김", []string{"cordon-node"}},
+	"node-resource-low": {"node-resource-low", "cluster", 1, incidentRecentKeep, "노드 자원 부족", "노드 자원 부족", []string{"prune-images"}},
+	"tunnel-down":       {"tunnel-down", "cluster", 1, incidentRecentKeep, "노드 간 망 끊김", "노드 간 망 끊김", []string{"reconnect-tunnel"}},
 	// Raised by a failed post-sync webhook check, not by a sfcd event.
 	"cd-post-check-failed": {"cd-post-check-failed", "app", 1, incidentRecentKeep, "배포 후 확인 실패", "배포 후 확인 실패", []string{"rollback-previous"}},
 }
@@ -209,6 +209,7 @@ func (s *Server) watchOnce(ctx context.Context) {
 	s.acmeResponderSync(ctx, ws)
 	s.vpsDNSPoll(ctx, ws)
 	s.ownedWarnPoll(ctx, ws)
+	s.providerWarnPoll(ctx, ws)
 	if incidentsOff {
 		save("stopped", "")
 		return
@@ -216,7 +217,7 @@ func (s *Server) watchOnce(ctx context.Context) {
 	save("running", "")
 }
 
-// freshEvent: at is after the unbroken reading of its workspace (or of
+// freshEvent: at is after the unbroken reading of its tenant (or of
 // all) began, as recorded before this round.
 func freshEvent(since map[string]time.Time, tenant string, at time.Time) bool {
 	t, ok := since[""]
@@ -256,7 +257,7 @@ func (s *Server) dropWatchSession() {
 }
 
 // readIncidentEvents reads the events after the stored cursors: all of
-// them when the account is a system administrator, else each workspace it
+// them when the account is a system administrator, else each tenant it
 // can read.
 func (s *Server) readIncidentEvents(ctx context.Context, ws *webSession, st *store.IncidentWatcher) ([]webEvent, error) {
 	if st.Cursors == nil {
@@ -501,7 +502,7 @@ func (s *Server) decideIncident(ctx context.Context, ws *webSession, in *store.I
 	s.notifyIncident(ctx, ws, in)
 }
 
-// notifyIncident tells the people who can approve: the workspace's
+// notifyIncident tells the people who can approve: the tenant's
 // managers for an app incident, the system administrators for a cluster
 // one (as sfcd lists them to the automation account).
 func (s *Server) notifyIncident(ctx context.Context, ws *webSession, in *store.Incident) {
@@ -514,7 +515,7 @@ func (s *Server) notifyIncident(ctx context.Context, ws *webSession, in *store.I
 	cp, _ := s.clusterPolicy()
 	tenantToo := cp == nil || cp.Approvers.To != approversSystem
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
-		// system administrators always; the app's workspace managers too
+		// system administrators always; the app's tenant managers too
 		// unless the policy asks system administrators only
 		after := ""
 		for i := 0; i < incidentMaxPages; i++ {

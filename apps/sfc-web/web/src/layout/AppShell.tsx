@@ -1,66 +1,68 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { applyPrefs, loadPrefs } from '../lib/uiPrefs';
-import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { API_MODE } from '../api/client';
 import { notifications, notifyPrefs } from '../api/endpoints';
 import { useAuth, useSession } from '../auth/session';
-import { until } from '../lib/format';
 import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { ReloginDialog } from '../pages/Login';
 import { MockBar } from './MockBar';
-import { CoordinatorPanel, CoordinatorProvider, useCoordinator } from '../components/Coordinator';
+import { CoordinatorPanel, CoordinatorProvider } from '../components/Coordinator';
 import { incidents } from '../api/incidents';
 import { nodeShellPolicy } from '../api/nodeShell';
 import { useViewport } from '../lib/viewport';
 import { MobileShell } from '../mobile/MobileShell';
 import { MobileTopProvider } from '../mobile/top';
 import { GlobalSearch, useSearchHotkey } from '../components/GlobalSearch';
-import { LiveBand, LiveIndicator } from '../components/LiveIndicator';
+import { LiveBand } from '../components/LiveIndicator';
+import { ScopeNav, TopBar } from './TopBar';
+import { ShellOnlyContext } from './Scope';
 import { startLive } from '../lib/live';
 import { incidentsLive, nodeShellLive, notificationsLive } from '../lib/liveTopics';
-import { BrandMark } from '../components/BrandMark';
+import { tr } from '../i18n';
 
 interface NavItem {
   to: string;
   label: string;
   admin?: boolean;
-  /** 서버 셸 권한만 받은 사람(시스템 관리자 아님)에게만 */
+  /** 노드 셸 권한만 받은 사람(시스템 관리자 아님)에게만 */
   shellOnly?: boolean;
   later?: string;
 }
+/** v1 메뉴. 휴대폰 틀(v1 그대로)과 찾기가 쓴다. 넓은 화면의 v2 메뉴는 TopBar.tsx의 ScopeNav */
 export const NAV: { sect?: string; items: NavItem[] }[] = [
   {
     items: [
-      { to: '/', label: '대시보드' },
-      { to: '/servers', label: '서버', admin: true },
-      { to: '/deploy', label: '배포' },
-      { to: '/node-shell', label: '서버 셸', shellOnly: true },
-      { to: '/standalone', label: '단독 컨테이너' },
-      { to: '/images', label: '이미지 관리' },
-      { to: '/incidents', label: '장애 대응' },
+      { to: '/', label: tr('대시보드') },
+      { to: '/servers', label: tr('노드'), admin: true },
+      { to: '/deploy', label: tr('배포') },
+      { to: '/node-shell', label: tr('노드 셸'), shellOnly: true },
+      { to: '/standalone', label: tr('단독 컨테이너') },
+      { to: '/images', label: tr('이미지 관리') },
+      { to: '/incidents', label: tr('장애 대응') },
     ],
   },
   {
-    sect: '공유 자원',
+    sect: tr('공유 자원'),
     items: [
-      { to: '/shared/networks', label: '망 · 연결' },
-      { to: '/shared/ingress', label: '외부 접속' },
-      { to: '/shared/volumes', label: '데이터 저장소' },
-      { to: '/shared/vault', label: '비밀값 보관함' },
-      { to: '/shared/lifecycle', label: '상태 검사' },
+      { to: '/shared/networks', label: tr('망 · 연결') },
+      { to: '/shared/ingress', label: tr('인그레스') },
+      { to: '/shared/volumes', label: tr('데이터 저장소') },
+      { to: '/shared/vault', label: tr('비밀값 보관함') },
+      { to: '/shared/lifecycle', label: tr('상태 검사') },
     ],
   },
   {
-    sect: '시스템',
+    sect: tr('시스템'),
     items: [
-      { to: '/system/tenants', label: '작업 공간' },
-      { to: '/system/domains', label: '외부 도메인', admin: true },
-      { to: '/system/users', label: '사용자', admin: true },
-      { to: '/system/ops', label: '작업 기록' },
-      { to: '/system/ai', label: 'AI 설정', admin: true },
-      { to: '/system/web', label: '웹 앱 설정', admin: true },
+      { to: '/system/tenants', label: tr('테넌트') },
+      { to: '/system/domains', label: tr('외부 도메인'), admin: true },
+      { to: '/system/users', label: tr('사용자'), admin: true },
+      { to: '/system/ops', label: tr('작업 기록') },
+      { to: '/system/ai', label: tr('AI 설정'), admin: true },
+      { to: '/system/web', label: tr('웹 앱 설정'), admin: true },
     ],
   },
 ];
@@ -95,26 +97,26 @@ export function AppShell() {
   return (
     <CoordinatorProvider>
       <MobileTopProvider>
-        <Shell />
+        <ShellOnlyProvider>
+          <Shell />
+        </ShellOnlyProvider>
       </MobileTopProvider>
     </CoordinatorProvider>
   );
 }
 
-function CoordChip() {
-  const { open, setOpen } = useCoordinator();
-  const loc = useLocation();
-  const full = loc.pathname.startsWith('/coordinator');
-  return (
-    <button type="button" className={`chip${open && !full ? ' on' : ''}`} aria-pressed={open && !full} onClick={() => setOpen(full ? true : !open)}>
-      ✦ 코디네이터
-    </button>
-  );
+
+/** 노드 셸 권한만 받은 사람인지 (허용 노드가 0개면, 또는 403이면 아님). 클러스터 범위를 노드(셸)만으로 연다 */
+function ShellOnlyProvider({ children }: { children: ReactNode }) {
+  const session = useSession();
+  const admin = session.user.systemAdmin;
+  const shellGrant = usePoll((s) => (admin ? Promise.resolve(0) : nodeShellPolicy(s).then((p) => p.nodes.length).catch(() => 0)), [admin, session.user.username], 0, nodeShellLive);
+  return <ShellOnlyContext.Provider value={admin ? false : shellGrant.data === undefined ? undefined : shellGrant.data > 0}>{children}</ShellOnlyContext.Provider>;
 }
 
 function Shell() {
   const session = useSession();
-  const { tenant, setTenant, expired, disconnected, clearDisconnected } = useAuth();
+  const { expired, disconnected, clearDisconnected } = useAuth();
   const navigate = useNavigate();
   useNow(30_000);
   // 내 화면 설정(시간대·자동 갱신 주기·표 줄 간격)을 로그인한 계정 것으로 맞춘다
@@ -129,12 +131,10 @@ function Shell() {
   const notes = usePoll((s) => notifications(s, true, 20), [session.user.username], DEFAULT_POLL_MS, notificationsLive);
   const unread = notes.data?.unread ?? 0;
   useBrowserNotify(notes.data?.items);
-  const admin = session.user.systemAdmin;
   const vp = useViewport();
   const [finding, setFinding] = useState(false);
   useSearchHotkey(setFinding);
-  // 서버 셸 권한만 받은 사람에게 '서버 셸' 메뉴. 허용 서버가 0개면(또는 403) 없다
-  const shellGrant = usePoll((s) => (admin ? Promise.resolve(0) : nodeShellPolicy(s).then((p) => p.nodes.length).catch(() => 0)), [admin, session.user.username], 0, nodeShellLive);
+  // 노드 셸 권한만 받은 사람에게 '노드 셸' 메뉴. 허용 노드가 0개면(또는 403) 없다
   // 아래 탭 '장애 대응' 숫자: 승인 대기 사건 수 (휴대폰 틀에서만 읽는다)
   const inc = usePoll((s) => (vp === 'phone' ? incidents({ limit: 1 }, s).catch(() => undefined) : Promise.resolve(undefined)), [vp, session.user.username], DEFAULT_POLL_MS, incidentsLive);
 
@@ -150,66 +150,17 @@ function Shell() {
 
   return (
     <div className="shell">
-      <header className="top">
-        <Link to="/" className="brand">
-          <BrandMark size={24} onDark />
-          Seafield Cluster
-        </Link>
-        <span className="cluster">클러스터</span>
-        <label>
-          작업 공간
-          <select value={tenant} onChange={(e) => setTenant(e.target.value)} aria-label="작업 공간 선택">
-            {session.tenants.length === 0 && <option value="">없음</option>}
-            {session.tenants.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.id}
-                {t.role === 'viewer' ? ' (읽기)' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" className="find" onClick={() => setFinding(true)} aria-keyshortcuts="Control+K Meta+K">
-          <span aria-hidden>⌕</span> 찾기 <span className="kbd">Ctrl K</span>
-        </button>
-        <span className="grow" />
-        <Link to="/notifications" className="chip" title={`알림 ${unread}건`} aria-label={`알림, 읽지 않음 ${unread}건`}>
-          🔔{unread > 0 && <span className="count">{unread}</span>}
-        </Link>
-        <CoordChip />
-        <LiveIndicator />
-        <span className="meta" title={new Date(session.expiresAt).toLocaleString('ko-KR')}>
-          세션 만료 {until(session.expiresAt)}
-        </span>
-        <Link to="/account" className="user">
-          {session.user.username}
-        </Link>
-      </header>
+      <TopBar unread={unread} onFind={() => setFinding(true)} />
       {API_MODE === 'mock' && <MockBar />}
       {disconnected && (
         <div className="banner-global" role="alert">
-          <b>sfcd 연결이 끊겼습니다.</b> 변경은 잠시 막아 둡니다. 보이는 내용은 마지막으로 읽은 값입니다. 다시 이어지면 이 띠는 저절로 사라지고 화면을 다시 읽습니다.
-          <button type="button" className="btn sm" onClick={clearDisconnected}>
-            다시 확인
-          </button>
+          <b>{tr('sfcd 연결이 끊겼습니다.')}</b> {' '}{tr('변경은 잠시 막아 둡니다. 보이는 내용은 마지막으로 읽은 값입니다. 다시 이어지면 이 띠는 저절로 사라지고 화면을 다시 읽습니다.')}<button type="button" className="btn sm" onClick={clearDisconnected}>
+            {tr('다시 확인')}</button>
         </div>
       )}
       <LiveBand />
       <div className="body">
-        <nav className="nav" aria-label="주 메뉴">
-          {NAV.map((g, i) => (
-            <div key={i} style={{ display: 'contents' }}>
-              {g.sect && <span className="sect">{g.sect}</span>}
-              {g.items
-                .filter((it) => (!it.admin || admin) && (!it.shellOnly || (!admin && !!shellGrant.data)))
-                .map((it) => (
-                  <NavLink key={it.to} to={it.to} end={it.to === '/'} className={({ isActive }) => (isActive ? 'active' : '')}>
-                    {it.label}
-                    {it.later && <span className="later">{it.later}</span>}
-                  </NavLink>
-                ))}
-            </div>
-          ))}
-        </nav>
+        <ScopeNav />
         <main className="main" id="main">
           <div className="page">
             <Outlet />

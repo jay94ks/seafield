@@ -40,13 +40,13 @@ func TestComposeSourceOptionsKeepPlanReadOnlyAndResumeExplicit(t *testing.T) {
 	}
 }
 
-// Called inside the actual Runtime/DB/User-SFCP fixture after its module ZIP
-// was cached. This exercises source staging and current authenticated recovery,
-// not live app planning/acceptance, Yaegi, a compiler or a native lifecycle run.
-func testActualComposeSourcePreparation(t *testing.T, ctx context.Context, home string, c userauth.Client, peer sfcp.Peer, stored userauth.Stored, pin checker.ModulePin, invoke func(int, ...string) string) {
+// Called inside the actual Runtime/DB/User-SFCP fixture. This exercises
+// source staging and current authenticated recovery, not live app
+// planning/acceptance or a lifecycle run.
+func testActualComposeSourcePreparation(t *testing.T, ctx context.Context, home string, c userauth.Client, peer sfcp.Peer, stored userauth.Stored, invoke func(int, ...string) string) {
 	t.Helper()
 	doc := deployment.Compose{Name: "inline-source-demo", Sfc: deployment.AppExtension{Schema: 1, Tenant: "tenant", Deployment: "inline-source-demo",
-		Lifecycle: &deployment.LifecycleDeclaration{Scripts: map[string]checker.Script{"inline": {Source: "package checker\n// compose source original\n", Modules: []checker.ModulePin{pin}}}}},
+		Lifecycle: &deployment.LifecycleDeclaration{Scripts: map[string]checker.Script{"inline": {Source: "export default async function check() { return { status: \"pass\" }; }\n// compose source original\n"}}}},
 		Services: map[string]deployment.ComposeService{"web": {Image: "docker.io/library/php@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			Sfc: deployment.ServiceExtension{Lifecycle: &deployment.ServiceLifecycle{Checks: []deployment.LifecycleCheck{{ID: "custom", Phase: "readiness", LifecycleTemplate: deployment.LifecycleTemplate{Script: "inline"}}}}}}}}
 	raw, err := yaml.Marshal(doc)
@@ -59,11 +59,11 @@ func testActualComposeSourcePreparation(t *testing.T, ctx context.Context, home 
 	}
 	facts, err := advanceComposeSources(ctx, home, c, stored, parent, true, false)
 	if err != nil || len(facts) != 1 || facts["inline"].Verify() != nil {
-		t.Fatal("actual source staging/module cache recovery", err)
+		t.Fatal("actual source staging/recovery", err)
 	}
 	child, err := userauth.LoadCheckerScript(home, c, stored.Session, parent.SourceID("inline"))
-	if err != nil || child.Sequence != 1 || child.Fact == nil || child.ModuleProgress[pin.Path].Fact == nil || child.ModuleProgress[pin.Path].Sequence != 0 {
-		t.Fatal("source/retained module fact progress", err)
+	if err != nil || child.Sequence != 1 || child.Fact == nil {
+		t.Fatal("source fact progress", err)
 	}
 	readOnly, err := metadataComposeSources(home, c, stored, parent)
 	if err != nil || readOnly["inline"].ContentDigest() != facts["inline"].ContentDigest() {

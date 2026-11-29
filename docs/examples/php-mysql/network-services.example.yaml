@@ -6,20 +6,6 @@ schema: 1
 tenant: tenant-demo
 network: app
 execution: builtin-sfcd-network
-runtime_changes:
-  authority: authenticated-sfcp-raft-cas
-  daemon_restart: false
-  strategy: staged
-  existing_address_references: preserve
-  disruptive_changes: explicit-transition-plan
-  status_fields:
-    - desired_revision
-    - applied_revision
-    - observed_revision
-    - operation_id
-    - phase
-    - pending_reason
-
 dns:
   zone: php-mysql.sfc.test.
   reverse: true # IPv4 /24 또는 IPv6 nibble 경계의 소유 pool만 허용.
@@ -46,7 +32,7 @@ cidrs:
     mtu: 1280
     dns_listen: "10.240.10.1:53"
     address_plan:
-      docker_ip_range: 10.240.10.0/25
+      range: 10.240.10.0/25
       static_first: 10.240.10.2
       static_last: 10.240.10.127
   app-b-v4:
@@ -58,7 +44,7 @@ cidrs:
     mtu: 1280
     dns_listen: "10.240.20.1:53"
     address_plan:
-      docker_ip_range: 10.240.20.0/25
+      range: 10.240.20.0/25
       static_first: 10.240.20.2
       static_last: 10.240.20.127
 workload_dns:

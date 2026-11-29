@@ -100,8 +100,8 @@ func TestBuildPartMalformedBodyReturnsBeforeHeldNativeGate(t *testing.T) {
 				call.Request.Record = true
 			}
 			owner := Runtime{ctx: context.Background()}
-			owner.imageBuildMu.Lock()
-			defer owner.imageBuildMu.Unlock()
+			owner.imageBuild.mu.Lock()
+			defer owner.imageBuild.mu.Unlock()
 			done := make(chan error, 1)
 			go func() { _, err := owner.imageBuildTransferOwner(context.Background(), call); done <- err }()
 			select {

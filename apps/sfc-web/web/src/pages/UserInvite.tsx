@@ -160,7 +160,7 @@ export function InviteDialog({ u, mode, onClose, onDone }: { u: UserRecord; mode
           )}
           <ExpirySelect value={expiry} onChange={setExpiry} disabled={c.busy || !!c.op} />
           <span className="small muted">
-            {u.username}이(가) 링크를 열어 자기 브라우저에서 키를 만들어 등록합니다. 개인키는 {u.username}의 브라우저 밖으로 나가지 않습니다. 서버에는 링크 코드의 해시만 남습니다.
+            {u.username}이(가) 링크를 열어 자기 브라우저에서 키를 만들어 등록합니다. 개인키는 {u.username}의 브라우저 밖으로 나가지 않습니다. 노드에는 링크 코드의 해시만 남습니다.
           </span>
         </>
       )}

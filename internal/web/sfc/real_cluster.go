@@ -4,27 +4,18 @@ package sfc
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/upstreamlog"
 	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // Account and cluster reads of the real adapter (W1.2 step 2): each is the
 // same userauth.Client read the CLI makes, returned in the product types.
-
-// read runs one query with the current session.
-func (c *realConn) read(ctx context.Context, r userauth.Request) (userauth.Reply, error) {
-	s, done, err := c.open(ctx, r.Method, true)
-	if err != nil {
-		return userauth.Reply{}, err
-	}
-	defer done()
-	reply, err := c.c.QueryRequest(ctx, c.peer, s, r)
-	return reply, realError(r.Method, err)
-}
 
 // call runs a typed userauth read with the current session.
 func realCall[T any](ctx context.Context, c *realConn, m string, f func(userauth.Client, access.Session) (T, error)) (T, error) {
@@ -86,7 +77,7 @@ func (c *realConn) TenantRetirement(ctx context.Context, tenant, after string) (
 // --- cluster / nodes ---
 
 func (c *realConn) Members(ctx context.Context, after string) (MembersPage, error) {
-	reply, err := realCall(ctx, c, "members", func(u userauth.Client, s access.Session) (userauth.MembersReply, error) {
+	reply, err := realCall(ctx, c, "members", func(u userauth.Client, s access.Session) (api.MembersReply, error) {
 		return u.MemberPage(ctx, c.peer, s, after)
 	})
 	if err != nil {
@@ -105,24 +96,24 @@ func (c *realConn) NodeInvitation(ctx context.Context, node string) (membership.
 
 func (c *realConn) NodeSummary(ctx context.Context, tenant, node, after string) (NodeSummaryPage, error) {
 	return realCall(ctx, c, "node-summary", func(u userauth.Client, s access.Session) (NodeSummaryPage, error) {
-		return u.NodeSummary(ctx, c.peer, s, userauth.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
+		return u.NodeSummary(ctx, c.peer, s, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
 	})
 }
 
 func (c *realConn) NodeDisks(ctx context.Context, tenant, node, after string) (NodeDisksPage, error) {
 	return realCall(ctx, c, "node-disks", func(u userauth.Client, s access.Session) (NodeDisksPage, error) {
-		return u.NodeDisks(ctx, c.peer, s, userauth.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
+		return u.NodeDisks(ctx, c.peer, s, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
 	})
 }
 
 func (c *realConn) MeshLinks(ctx context.Context, tenant, node, after string) (MeshLinksPage, error) {
 	return realCall(ctx, c, "mesh-links", func(u userauth.Client, s access.Session) (MeshLinksPage, error) {
-		return u.MeshLinks(ctx, c.peer, s, userauth.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
+		return u.MeshLinks(ctx, c.peer, s, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
 	})
 }
 
 func (c *realConn) NodeStorage(ctx context.Context, node, after string) (Page[StorageRoot], error) {
-	reply, err := realCall(ctx, c, "node-storage", func(u userauth.Client, s access.Session) (userauth.NodeStoragePage, error) {
+	reply, err := realCall(ctx, c, "node-storage", func(u userauth.Client, s access.Session) (api.NodeStoragePage, error) {
 		return u.NodeStoragePage(ctx, c.peer, s, node, after)
 	})
 	if err != nil {
@@ -133,7 +124,7 @@ func (c *realConn) NodeStorage(ctx context.Context, node, after string) (Page[St
 
 func (c *realConn) NodeStorageSpace(ctx context.Context, node, id string) (StorageSpace, error) {
 	const m = "node-storage-space"
-	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.NodeStorageSpaceReply, error) {
+	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (api.NodeStorageSpaceReply, error) {
 		return u.NodeStorageSpace(ctx, c.peer, s, control.NodeStorageSelection{Node: node, ID: id})
 	})
 	if err != nil {
@@ -155,23 +146,20 @@ func (c *realConn) RaftStatus(ctx context.Context) (RaftStatus, error) {
 	var status *RaftStatus
 	after := ""
 	for pages := 0; pages < 256; pages++ {
-		reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+		page, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (api.RaftStatus, error) {
 			return u.RaftStatusPage(ctx, c.peer, s, after)
 		})
 		if err != nil {
 			return RaftStatus{}, err
 		}
-		if reply.RaftStatus == nil {
-			return RaftStatus{}, missingReply(m)
-		}
 		if status == nil {
-			status = reply.RaftStatus
-		} else if reply.RaftStatus.NodesRootRevision != status.NodesRootRevision {
+			status = &page
+		} else if page.NodesRootRevision != status.NodesRootRevision {
 			return RaftStatus{}, fail(m, CodeConflict, "the node list changed while it was read")
 		} else {
-			status.Nodes = append(status.Nodes, reply.RaftStatus.Nodes...)
+			status.Nodes = append(status.Nodes, page.Nodes...)
 		}
-		if after = reply.RaftStatus.NodesNext; after == "" {
+		if after = page.NodesNext; after == "" {
 			status.NodesNext = ""
 			return *status, nil
 		}
@@ -273,6 +261,30 @@ func (c *realConn) ClusterFirewall(ctx context.Context) (control.ClusterFirewall
 	})
 }
 
+func (c *realConn) DNSUpstreams(ctx context.Context, q control.DNSUpstreamsQuery) (control.DNSUpstreamsView, error) {
+	return realCall(ctx, c, "dns-upstreams", func(u userauth.Client, s access.Session) (control.DNSUpstreamsView, error) {
+		return u.DNSUpstreams(ctx, c.peer, s, q)
+	})
+}
+
+func (c *realConn) DNSDenyImpact(ctx context.Context, q control.DNSDenyImpactQuery) (control.DNSDenyImpactReply, error) {
+	return realCall(ctx, c, "dns-deny-impact", func(u userauth.Client, s access.Session) (control.DNSDenyImpactReply, error) {
+		return u.DNSDenyImpact(ctx, c.peer, s, q)
+	})
+}
+
+func (c *realConn) DNSUpstreamStatus(ctx context.Context, q api.DNSUpstreamStatusQuery) (api.DNSUpstreamStatusReply, error) {
+	return realCall(ctx, c, "dns-upstream-status", func(u userauth.Client, s access.Session) (api.DNSUpstreamStatusReply, error) {
+		return u.DNSUpstreamStatus(ctx, c.peer, s, q)
+	})
+}
+
+func (c *realConn) DNSUpstreamFailures(ctx context.Context, q api.DNSUpstreamFailuresQuery) (upstreamlog.Page, error) {
+	return realCall(ctx, c, "dns-upstream-failures", func(u userauth.Client, s access.Session) (upstreamlog.Page, error) {
+		return u.DNSUpstreamFailures(ctx, c.peer, s, q)
+	})
+}
+
 // --- maintenance plans ---
 
 func (c *realConn) PlanTunnelReconnect(ctx context.Context, node, peer string) (control.TunnelPlan, error) {
@@ -289,13 +301,13 @@ func (c *realConn) TunnelReconnectStatus(ctx context.Context, operation string) 
 
 func (c *realConn) RaftCompactPlan(ctx context.Context, sel CompactSelection, after string) (CompactPlanPage, error) {
 	return realCall(ctx, c, "raft-compact-plan", func(u userauth.Client, s access.Session) (CompactPlanPage, error) {
-		return u.CompactPlanPage(ctx, c.peer, s, userauth.CompactPlanQuery{Selection: sel, After: after})
+		return u.CompactPlanPage(ctx, c.peer, s, api.CompactPlanQuery{Selection: sel, After: after})
 	})
 }
 
 func (c *realConn) RaftCompactStatus(ctx context.Context, operation, after string) (CompactStatusPage, error) {
 	return realCall(ctx, c, "raft-compact-status", func(u userauth.Client, s access.Session) (CompactStatusPage, error) {
-		return u.CompactStatus(ctx, c.peer, s, userauth.CompactStatusQuery{Operation: operation, After: after})
+		return u.CompactStatus(ctx, c.peer, s, api.CompactStatusQuery{Operation: operation, After: after})
 	})
 }
 

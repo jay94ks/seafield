@@ -119,11 +119,11 @@ func (f *managedRegistryNative) verifyImageBuildTransferGateNative(t *testing.T,
 	// Freeze the original authorized ingress view while the native gate is
 	// held. Authority is withdrawn before release; even a call routed from that
 	// valid old view must consume a fresh owner permit after this queued gate.
-	r.imageBuildMu.Lock()
+	r.imageBuild.mu.Lock()
 	locked, lifeHeld := true, false
 	defer func() {
 		if locked {
-			r.imageBuildMu.Unlock()
+			r.imageBuild.mu.Unlock()
 		}
 		if lifeHeld {
 			r.life.RUnlock()
@@ -142,7 +142,7 @@ func (f *managedRegistryNative) verifyImageBuildTransferGateNative(t *testing.T,
 	}()
 	<-started
 	setRole(access.Viewer)
-	r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Unlock()
 	locked = false
 	select {
 	case out := <-queued:
@@ -170,7 +170,7 @@ func (f *managedRegistryNative) verifyImageBuildTransferGateNative(t *testing.T,
 	// explicit boundary assertions, not a claim about such an injected pause.
 	r.life.RLock()
 	lifeHeld = true
-	r.imageBuildMu.Lock()
+	r.imageBuild.mu.Lock()
 	locked = true
 	pin, err := r.retainBuildRoot(ctx, original.Scope.Root, work.Root, consumer)
 	if err != nil || pin.Directory == nil {
@@ -214,7 +214,7 @@ func (f *managedRegistryNative) verifyImageBuildTransferGateNative(t *testing.T,
 		t.Fatal(err)
 	}
 	directory = nil
-	r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Unlock()
 	locked = false
 	r.life.RUnlock()
 	lifeHeld = false

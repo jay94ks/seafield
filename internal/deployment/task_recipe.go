@@ -44,7 +44,7 @@ func (b Blueprint) taskRecipe(service string, m TaskMaterial, owner string) (Com
 		return s, workload.ContainerSpec{}, ErrInputs
 	}
 	want, err := b.Inputs(service, bound.d.Needs.Consumer, bound.d.Needs.Generation, bound.d.Needs.Use.RequesterKey)
-	if err != nil || !sameNeeds(want, bound.d.Needs) {
+	if err != nil || !SameRenewedNeeds(want, bound.d.Needs) {
 		return s, workload.ContainerSpec{}, ErrInputs
 	}
 	s, err = b.frozenTask(logical, s)
@@ -63,22 +63,24 @@ func (b Blueprint) taskRecipe(service string, m TaskMaterial, owner string) (Com
 	case len(m.Volumes) != len(bound.d.Pins):
 		return s, workload.ContainerSpec{}, inputError("TASK_MATERIAL_MISMATCH", fmt.Sprintf("%s.volumes (ready=%d, pinned=%d)", service, len(m.Volumes), len(bound.d.Pins)))
 	}
+	// An empty limit is unlimited: capped only by the server's node-wide
+	// limit (DefaultCPU / DefaultMemory, 0 = none).
 	n := b.d.Nodes[s.Sfc.Node]
-	if s.Memory == "" {
-		s.Memory = strconv.FormatUint(n.DefaultMemory, 10)
-	}
 	memory, err := byteSize(s.Memory)
-	if err != nil || memory < 16<<20 || memory > math.MaxInt64 {
+	if s.Memory == "" {
+		memory = n.DefaultMemory
+	}
+	if err != nil || memory != 0 && memory < 16<<20 || memory > math.MaxInt64 {
 		return s, workload.ContainerSpec{}, workload.ErrProcess
 	}
 	cpu, err := nanoCPU(s.CPUs)
 	if s.CPUs == "" {
 		cpu = n.DefaultCPU
 	}
-	if err != nil || cpu == 0 || cpu > math.MaxInt64 {
+	if err != nil || cpu > math.MaxInt64 {
 		return s, workload.ContainerSpec{}, workload.ErrProcess
 	}
-	result := workload.ContainerSpec{ResourceKeys: lifecycle.OwnIdentityTransitions(n.ResourceKeys), Writable: s.Standalone && s.ReadOnly != nil && !*s.ReadOnly, TTY: s.TTY, StdinOpen: s.StdinOpen, Schema: 1, Node: owner, Image: s.Image, Memory: int64(memory), NanoCPU: int64(cpu), Bridge: m.Network.Key, BridgeGeneration: m.Network.Generation}
+	result := workload.ContainerSpec{ResourceKeys: lifecycle.OwnIdentityTransitions(n.ResourceKeys), Writable: (s.Standalone || s.RootMode()) && s.ReadOnly != nil && !*s.ReadOnly, TTY: s.TTY, StdinOpen: s.StdinOpen, Schema: 1, Node: owner, Image: s.Image, Memory: int64(memory), NanoCPU: int64(cpu), Bridge: m.Network.Key, BridgeGeneration: m.Network.Generation}
 	result.SecretSocket = want.Socket != nil
 	result.Logging = s.Logging.Clone()
 	result.Ports = slices.Clone(s.Ports)

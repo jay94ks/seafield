@@ -140,6 +140,18 @@ func (e *Engine) serveSFCD(ctx context.Context, st *enginemux.Stream) {
 			engineops.Reply
 			Tree string `json:",omitempty"`
 		}{engineops.Reply{OpID: q.OpID, Result: engineops.Applied}, "ended"})
+	case sfcp.EngineDNS, sfcp.EngineDebug:
+		var a any
+		if f.Purpose == sfcp.EngineDNS {
+			a = e.dnsOp(body)
+		} else {
+			a = e.debugOp(req.Op, body)
+		}
+		if a == nil {
+			e.refuse(st, f.Purpose, req.OpID)
+			return
+		}
+		e.answer(st, f.Purpose, a)
 	default:
 		e.refuse(st, f.Purpose, req.OpID)
 	}

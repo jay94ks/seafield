@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -331,5 +332,83 @@ func TestCloseSendsClosing(t *testing.T) {
 	}
 	if _, err := os.Stat(e.Path()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket left behind: %v", err)
+	}
+}
+
+// A connection that only made single requests and then sat idle gives the
+// slot back; one with an open watch keeps it.
+func TestIdleConnectionGivesTheSlotBack(t *testing.T) {
+	old := idleTimeout
+	idleTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { idleTimeout = old })
+	e, _ := open(t, nil)
+	watcher := dial(t, e)
+	w := watch(t, watcher)
+	if ev := next(t, w); ev.Type != "snapshot" {
+		t.Fatalf("first event = %+v", ev)
+	}
+	time.Sleep(3 * idleTimeout)
+	if _, err := dial(t, e).Secrets(ctx(t)); !errors.Is(err, client.ErrBusy) {
+		t.Fatalf("watching connection lost the slot: %v", err)
+	}
+	_ = w.Close()
+	_ = watcher.Close()
+	idle := dial(t, e)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := idle.Secrets(ctx(t)); err == nil {
+			break
+		}
+		_ = idle.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("slot never freed after the watch closed")
+		}
+		time.Sleep(50 * time.Millisecond)
+		idle = dial(t, e)
+	}
+	time.Sleep(3 * idleTimeout)
+	if _, err := dial(t, e).Secrets(ctx(t)); err != nil {
+		t.Fatalf("idle connection kept the slot: %v", err)
+	}
+}
+
+// When the container's init process ends (a restart), the endpoint closes
+// by itself: an open watch hears closing and the socket goes away, so the
+// restarted container's processes reach only the endpoint opened for it.
+func TestEndpointClosesWhenItsContainerEnds(t *testing.T) {
+	skipWithoutPeerPidfd(t)
+	child := exec.Command("sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Skipf("no sleep: %v", err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	fd, err := unix.PidfdOpen(child.Process.Pid, 0)
+	if err != nil {
+		t.Skipf("pidfd: %v", err)
+	}
+	anchor := peercred.Process{PID: child.Process.Pid, FD: fd}
+	defer anchor.Close()
+	v := &values{snap: Snapshot{Revision: "r1", Values: map[string]string{"k": "v"}}}
+	e, err := Open(Config{Name: "test", Dir: t.TempDir(), Anchor: anchor, UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Fetch: v.fetch, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	w := watch(t, dial(t, e))
+	next(t, w)
+	_ = child.Process.Kill()
+	_ = child.Wait()
+	if ev := next(t, w); ev.Type != "closing" {
+		t.Fatalf("container end = %+v", ev)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(e.Path()); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("socket of an ended container left open")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

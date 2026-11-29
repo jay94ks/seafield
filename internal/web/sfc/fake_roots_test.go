@@ -26,30 +26,14 @@ func TestRootKeysCoverActions(t *testing.T) {
 		}
 	}
 	fs := token.NewFileSet()
-	members, err := parser.ParseFile(fs, filepath.Join("..", "..", "cluster", "control", "members.go"), nil, 0)
-	if err != nil {
-		t.Fatal(err)
+	actions := control.BookActions()
+	if len(actions) == 0 {
+		t.Fatal("no control book actions found")
 	}
-	cases := 0
-	for _, d := range members.Decls {
-		if fn, ok := d.(*ast.FuncDecl); ok && fn.Name.Name == "CommandKey" {
-			ast.Inspect(fn, func(n ast.Node) bool {
-				if cc, ok := n.(*ast.CaseClause); ok {
-					for _, e := range cc.List {
-						if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-							action, _ := strconv.Unquote(lit.Value)
-							check("CommandKey", action)
-							cases++
-						}
-					}
-				}
-				return true
-			})
-		}
+	for _, action := range actions {
+		check("CommandKey", action)
 	}
-	if cases == 0 {
-		t.Fatal("no CommandKey cases found")
-	}
+	check("CommandKey", "rotate-ledger")
 	for _, k := range []string{control.ImageBuildCachePruneAction, control.RegistryPruneAction} {
 		check("CommandKey", k)
 	}

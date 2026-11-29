@@ -91,10 +91,10 @@ func mustOwned(p control.Policy, v cluster.View, holds func([32]byte) bool) []co
 // walk gives no sample (the row stays unknown), never zero.
 func (r *Runtime) scanOwnedVolume(ctx context.Context, o control.OwnedVolume) (observability.VolumeUsage, error) {
 	owner, ok := r.nativeOwner(o.Ready.Owner.Key)
-	if !ok || !owner.volumeUsageMu.TryLock() {
+	if !ok || !owner.volume.usageMu.TryLock() {
 		return observability.VolumeUsage{}, volumes.ErrVolumeUsage
 	}
-	defer owner.volumeUsageMu.Unlock()
+	defer owner.volume.usageMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, volumeUsageScanTime)
 	defer cancel()
 	owner.life.RLock()

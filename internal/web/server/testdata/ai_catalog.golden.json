@@ -10,7 +10,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -36,7 +36,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -58,7 +58,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -80,7 +80,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -102,7 +102,81 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "app_dns_upstreams",
+    "description": "The upstream DNS list one app uses: its x-sfc.dns, what it inherits and what denies removed.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "app name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "app_egress",
+    "description": "The outbound connection list one app uses: its x-sfc.egress, what it inherits and what denies removed.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "app name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "app_history",
+    "description": "What anyone did to one app, newest first: web operations of every user (deploy, restart, sync, fixes) and sfcd's app revisions (CLI or automatic deploys), with who, when and the result.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "app name",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "next from the previous page",
+          "type": "string"
+        },
+        "limit": {
+          "description": "rows, 1..200 (default 50)",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -128,7 +202,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -142,7 +216,7 @@
   },
   {
     "name": "app_relocation_check",
-    "description": "Whether an app's tasks can move to other servers.",
+    "description": "Whether an app's tasks can move to other nodes.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -151,7 +225,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -177,7 +251,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -199,7 +273,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         },
         "version": {
@@ -216,7 +290,7 @@
   },
   {
     "name": "app_stored_logs",
-    "description": "What each server's log store keeps for an app (or one service): container, task key, lines, size; includes containers that are gone.",
+    "description": "What each node's log store keeps for an app (or one service): container, task key, lines, size; includes containers that are gone.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -229,7 +303,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -255,7 +329,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -268,7 +342,7 @@
   },
   {
     "name": "apps_list",
-    "description": "Apps in a workspace with deployment state and health.",
+    "description": "Apps in a tenant with deployment state and health.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -277,7 +351,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -289,12 +363,12 @@
   },
   {
     "name": "builds_list",
-    "description": "Image builds of a workspace.",
+    "description": "Image builds of a tenant.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -305,8 +379,45 @@
     }
   },
   {
+    "name": "cluster_app_egress",
+    "description": "A cluster app's (web) outbound connection list: its own addresses and domains, the cluster denies that apply, and automatic when it has none (every public address open).",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "app name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "cluster_dns_upstreams",
+    "description": "The cluster's upstream DNS list (the node's own resolver is the entry `server`) and deny entries, with the effective list.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "cluster_egress",
+    "description": "The cluster's outbound connection allow and deny entries for apps, with the effective allow list.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "name": "cluster_firewall",
-    "description": "The cluster firewall every managed server applies under its own: default policy and shared rules (required ones no server can override).",
+    "description": "The cluster firewall every managed node applies under its own: default policy and shared rules (required ones no node can override).",
     "schema": {
       "additionalProperties": false,
       "properties": {},
@@ -316,7 +427,7 @@
   },
   {
     "name": "cluster_mesh",
-    "description": "Server-to-server network (mesh) links and their state.",
+    "description": "Node-to-node network (mesh) links and their state.",
     "schema": {
       "additionalProperties": false,
       "properties": {},
@@ -335,12 +446,109 @@
     }
   },
   {
+    "name": "cluster_registries_list",
+    "description": "The cluster built-in image registries (system administrator): status, node, endpoint, limits. Tenants see them first on registries_list (cluster true, disabled when turned off).",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "containers_list",
+    "description": "Every container of a tenant in one list: standalone ones (fixed, temp with expiry) and app tasks, with image, node, state, restarts and ingress route count. all=1 adds other users' temp containers.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "description": "1 to include other users' temp standalone containers",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "dashboard_get",
-    "description": "Cluster dashboard summary: servers, apps, alerts.",
+    "description": "Cluster dashboard summary: nodes, apps, alerts.",
     "core": true,
     "schema": {
       "additionalProperties": false,
       "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "dns_upstream_failures",
+    "description": "Upstream DNS failure records the nodes keep (time, upstream, asking tenant and app, kind; never the queried name), newest first, with counts per kind.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "description": "page cursor (next)",
+          "type": "string"
+        },
+        "app": {
+          "description": "app name (needs tenant)",
+          "type": "string"
+        },
+        "kind": {
+          "description": "timeout, refused, servfail or network",
+          "type": "string"
+        },
+        "limit": {
+          "description": "at most this many (default 50, up to 100)",
+          "type": "integer"
+        },
+        "node": {
+          "description": "node name",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 time",
+          "type": "string"
+        },
+        "tenant": {
+          "description": "tenant ID",
+          "type": "string"
+        },
+        "until": {
+          "description": "RFC 3339 time",
+          "type": "string"
+        },
+        "upstream": {
+          "description": "upstream address:port",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "dns_upstream_status",
+    "description": "What each node's containers last saw from their upstream DNS servers: last answer and failure, failures since the last answer, latest answer time. Without tenant: every tenant and the cluster apps (cluster readers).",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "description": "node name to narrow to",
+          "type": "string"
+        },
+        "tenant": {
+          "description": "tenant ID to narrow to",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     }
@@ -360,10 +568,37 @@
           "type": "string"
         },
         "tenant": {
-          "description": "workspace ID to narrow to",
+          "description": "tenant ID to narrow to",
           "type": "string"
         }
       },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "external_registries_list",
+    "description": "External image registry logins a tenant may use: its own and the cluster's (cluster true, disabled when the tenant turned it off), each with its reader node and latest pulls.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "home_summary",
+    "description": "Home dashboard summary for the logged-in user: cluster tiles (nodes, consensus, resources, ingress, certificates, VPS), the tenants they belong to (problems, apps, containers, usage, last deploy) and unread or recent alarms.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
       "required": [],
       "type": "object"
     }
@@ -404,7 +639,7 @@
           "type": "string"
         },
         "tenant": {
-          "description": "workspace",
+          "description": "tenant",
           "type": "string"
         }
       },
@@ -414,7 +649,7 @@
   },
   {
     "name": "lifecycles_list",
-    "description": "Lifecycle scripts of a workspace.",
+    "description": "Lifecycle scripts of a tenant.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -423,7 +658,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -435,7 +670,7 @@
   },
   {
     "name": "networks_list",
-    "description": "Networks of a workspace.",
+    "description": "Networks of a tenant.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -444,7 +679,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -456,12 +691,12 @@
   },
   {
     "name": "node_cordon",
-    "description": "Stop new placements on a server (running tasks stay). Creates a proposal the person approves; nothing changes before that.",
+    "description": "Stop new placements on a node (running tasks stay). Creates a proposal the person approves; nothing changes before that.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         },
         "reason": {
@@ -477,12 +712,12 @@
   },
   {
     "name": "node_disks",
-    "description": "Disks of one server (size, used, mount).",
+    "description": "Disks of one node (size, used, mount).",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -494,12 +729,12 @@
   },
   {
     "name": "node_drain_plan",
-    "description": "Plan moving every task off a server: what moves where and what is blocked. Draining is high impact: a person does it on the server screen, never through a proposal.",
+    "description": "Plan moving every task off a node: what moves where and what is blocked. Draining is high impact: a person does it on the node screen, never through a proposal.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -511,12 +746,12 @@
   },
   {
     "name": "node_firewall",
-    "description": "One server's inbound firewall: whether sfcd controls it, policy, locked and operator rules.",
+    "description": "One node's inbound firewall: whether sfcd controls it, policy, locked and operator rules.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -528,7 +763,7 @@
   },
   {
     "name": "node_firewall_log",
-    "description": "Earlier firewall changes of one server, newest first.",
+    "description": "Earlier firewall changes of one node, newest first.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -537,7 +772,7 @@
           "type": "string"
         },
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -549,12 +784,12 @@
   },
   {
     "name": "node_image_prune",
-    "description": "Remove a server's unused images (from node_image_prune_plan). Creates a proposal the person approves; nothing changes before that.",
+    "description": "Remove a node's unused images (from node_image_prune_plan). Creates a proposal the person approves; nothing changes before that.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         },
         "plan": {
@@ -571,12 +806,12 @@
   },
   {
     "name": "node_image_prune_plan",
-    "description": "Plan which unused images on a server can be removed and the space freed. Its plan value goes to node_image_prune.",
+    "description": "Plan which unused images on a node can be removed and the space freed. Its plan value goes to node_image_prune.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -588,12 +823,12 @@
   },
   {
     "name": "node_remove_plan",
-    "description": "What removing a server from the cluster would need and block.",
+    "description": "What removing a node from the cluster would need and block.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -605,7 +840,7 @@
   },
   {
     "name": "node_storage",
-    "description": "Storage roots of one server and their space.",
+    "description": "Storage roots of one node and their space.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -614,7 +849,7 @@
           "type": "string"
         },
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -626,7 +861,7 @@
   },
   {
     "name": "node_tasks",
-    "description": "Containers (tasks) running on one server.",
+    "description": "Containers (tasks) running on one node.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -635,11 +870,11 @@
           "type": "string"
         },
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         },
         "tenant": {
-          "description": "workspace ID to narrow to",
+          "description": "tenant ID to narrow to",
           "type": "string"
         }
       },
@@ -651,12 +886,12 @@
   },
   {
     "name": "node_uncordon",
-    "description": "Allow new placements on a cordoned server again. Creates a proposal the person approves; nothing changes before that.",
+    "description": "Allow new placements on a cordoned node again. Creates a proposal the person approves; nothing changes before that.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "node": {
-          "description": "server (node) name",
+          "description": "node name",
           "type": "string"
         }
       },
@@ -668,7 +903,7 @@
   },
   {
     "name": "nodes_list",
-    "description": "List cluster servers (nodes) with role, state, cordon and revision.",
+    "description": "List cluster nodes with role, state, cordon and revision.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -683,12 +918,12 @@
   },
   {
     "name": "nodes_summary",
-    "description": "Per-server CPU, memory and disk usage summary.",
+    "description": "Per-node CPU, memory and disk usage summary.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "tenant": {
-          "description": "workspace (tenant) ID to narrow to",
+          "description": "tenant ID to narrow to",
           "type": "string"
         }
       },
@@ -727,12 +962,65 @@
   },
   {
     "name": "registries_list",
-    "description": "Image registries of a workspace.",
+    "description": "Image registries of a tenant.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "registry_ingress",
+    "description": "A registry's ingress mapping as it runs: the route on the mapped node (ready, error, listeners, failures), its recent failed requests, the tenant's ingress limits there, and the reason the node gave if the route could not open.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "ID",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "registry_sources_set",
+    "description": "Turn cluster registries off or back on for a tenant (only the changed ones): \"external/\u003cid\u003e\" (or a bare ID) for external_registries_list rows with cluster true, \"builtin/\u003cid\u003e\" for registries_list rows with cluster true. An image from a source turned off no longer resolves; running containers keep running. Creates a proposal the person approves; nothing changes before that.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "disable": {
+          "description": "cluster sources to turn off",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enable": {
+          "description": "cluster sources to turn back on",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "t": {
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -744,7 +1032,7 @@
   },
   {
     "name": "resources_list",
-    "description": "Shared resources of a workspace (networks, volumes, vault, registries…).",
+    "description": "Shared resources of a tenant (networks, volumes, vault, registries…).",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -753,7 +1041,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -764,17 +1052,215 @@
     }
   },
   {
+    "name": "root_grants",
+    "description": "Which tenants may run root containers on which node (an administrator's grants; each node's node.yaml must allow them too).",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "name": "routes_list",
-    "description": "External access routes of a workspace.",
+    "description": "ingress routes of a tenant.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
       "required": [
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_cd",
+    "description": "Automatic deployment (CD) state of a kept standalone container: candidate, pause, last sync.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_cd_approvers",
+    "description": "Who may approve or reject a kept standalone container's CD candidates.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_cd_changes",
+    "description": "What a kept standalone container's CD candidate changes against the running commit.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_cd_history",
+    "description": "Automatic deployment history of a kept standalone container.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "description": "page cursor from the previous page's next",
+          "type": "string"
+        },
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_cd_pause",
+    "description": "Pause a kept standalone container's automatic deployment. Creates a proposal the person approves; nothing changes before that.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_cd_resume",
+    "description": "Resume a kept standalone container's paused automatic deployment. Creates a proposal the person approves; nothing changes before that.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_cd_sync",
+    "description": "Deploy a kept standalone container's automatic deployment candidate now. Creates a proposal the person approves; nothing changes before that.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "standalone_history",
+    "description": "What anyone did to one standalone container through the web, newest first, with who, when and the result.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "next from the previous page",
+          "type": "string"
+        },
+        "limit": {
+          "description": "rows, 1..200 (default 50)",
+          "type": "string"
+        },
+        "name": {
+          "description": "resource name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
         "t"
       ],
       "type": "object"
@@ -782,12 +1268,12 @@
   },
   {
     "name": "standalone_list",
-    "description": "Single containers (standalone) of a workspace.",
+    "description": "Single containers (standalone) of a tenant.",
     "schema": {
       "additionalProperties": false,
       "properties": {
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -816,7 +1302,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -847,7 +1333,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -878,7 +1364,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -910,7 +1396,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -924,7 +1410,7 @@
   },
   {
     "name": "tasks_list",
-    "description": "All containers (tasks) of a workspace.",
+    "description": "All containers (tasks) of a tenant.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -933,7 +1419,41 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "tenant_dns_upstreams",
+    "description": "One tenant's upstream DNS additions and deny entries, what it inherits from the cluster and the effective list.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "tenant_egress",
+    "description": "One tenant's outbound connection allow and deny entries, what it inherits from the cluster and the effective allow list.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "t": {
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -945,7 +1465,7 @@
   },
   {
     "name": "tenants_list",
-    "description": "List the workspaces (tenants) the person can see.",
+    "description": "List the tenants (tenants) the person can see.",
     "core": true,
     "schema": {
       "additionalProperties": false,
@@ -956,7 +1476,7 @@
   },
   {
     "name": "vault_list",
-    "description": "Secret vault entries of a workspace: paths, key names and access. Never values.",
+    "description": "Secret vault entries of a tenant: paths, key names and access. Never values.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -965,7 +1485,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -990,7 +1510,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -1003,7 +1523,7 @@
   },
   {
     "name": "volume_backups_list",
-    "description": "Backups of a workspace's data stores.",
+    "description": "Backups of a tenant's data stores.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -1012,7 +1532,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -1033,7 +1553,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },
@@ -1046,7 +1566,7 @@
   },
   {
     "name": "volumes_list",
-    "description": "Data stores (volumes) of a workspace with size and placement.",
+    "description": "Data stores (volumes) of a tenant with size and placement.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -1055,7 +1575,7 @@
           "type": "string"
         },
         "t": {
-          "description": "workspace (tenant) ID",
+          "description": "tenant ID",
           "type": "string"
         }
       },

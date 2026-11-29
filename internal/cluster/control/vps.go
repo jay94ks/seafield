@@ -21,17 +21,16 @@ import (
 	"github.com/jay94ks/seafield/internal/vps"
 )
 
-// VPSKey holds the cluster's VPS provider accounts (devel/design/
-// vps-nodes.md). Only the sealed credential is stored; the plain key pair
-// is never in Raft.
+// VPSKey holds the cluster's VPS servers and the VPS settings of provider
+// accounts (devel/design/vps-nodes.md). The accounts and their sealed keys
+// are in ProviderAccountsKey (devel/design/provider-accounts.md §2).
 const VPSKey = "control/vps"
-
-const maxVPSAccounts = 32
 
 // MaxOverageKRWPerGB bounds the user-entered traffic price.
 const MaxOverageKRWPerGB = 1_000_000
 
-// VPSAccount is one provider account.
+// VPSAccount is a provider account with a VPS feature joined with its VPS
+// settings (VPSAccounts). It is a read view, never stored.
 type VPSAccount struct {
 	Name            string
 	Vendor          string
@@ -94,25 +93,90 @@ type VPSCatalog struct {
 	Schema   uint8
 	Cluster  [32]byte
 	Revision uint64
-	Accounts []VPSAccount
-	Servers  []VPSServer `json:",omitempty"`
+	// Settings are the VPS settings of provider accounts, by name. A
+	// setting whose account is gone is dropped on the next write.
+	Settings []VPSAccountSettings `json:",omitempty"`
+	Servers  []VPSServer          `json:",omitempty"`
 }
 
-// VPSAccountPut is put-vps-account's payload. A new account needs
-// Credential; an existing one keeps its credential when Credential is nil.
-type VPSAccountPut struct {
+// VPSAccountSettings is what the VPS book keeps about a provider account.
+type VPSAccountSettings struct {
 	Name            string
-	Vendor          string
-	OverageKRWPerGB int64
-	Credential      *vps.SealedCredential `json:",omitempty"`
-	// SSHKeyID is replaced on every put without a credential ("" clears).
-	SSHKeyID string `json:",omitempty"`
-	// Guard is replaced on every put, like OverageKRWPerGB.
-	Guard VPSGuard `json:",omitzero"`
+	OverageKRWPerGB int64 `json:",omitempty"`
+	// SSHKeyID is the vendor's ID of SSHPublic, the account SSH key it was
+	// registered for. A new key (rotate-key) has another SSHPublic, so the
+	// ID stops counting without a write here.
+	SSHKeyID  string   `json:",omitempty"`
+	SSHPublic string   `json:",omitempty"`
+	Guard     VPSGuard `json:",omitzero"`
 }
 
-// VPSAccountSelection is remove-vps-account's payload.
-type VPSAccountSelection struct{ Name string }
+// SetVPSAccountAction changes an account's VPS settings.
+const SetVPSAccountAction = "set-vps-account"
+
+// VPSAccountSet is set-vps-account's payload; every field is replaced
+// ("" clears SSHKeyID).
+type VPSAccountSet struct {
+	Name            string
+	OverageKRWPerGB int64    `json:",omitempty"`
+	SSHKeyID        string   `json:",omitempty"`
+	Guard           VPSGuard `json:",omitzero"`
+}
+
+// VPSAccountList is the provider accounts with a VPS feature, each joined
+// with its VPS settings. Revision is the provider accounts' revision.
+type VPSAccountList struct {
+	Revision uint64
+	Accounts []VPSAccount
+}
+
+// Account returns the VPS account named name.
+func (l VPSAccountList) Account(name string) (VPSAccount, bool) {
+	i := slices.IndexFunc(l.Accounts, func(a VPSAccount) bool { return a.Name == name })
+	if i < 0 {
+		return VPSAccount{}, false
+	}
+	return l.Accounts[i], true
+}
+
+// Setting returns the settings of account name (zero when none).
+func (c VPSCatalog) Setting(name string) VPSAccountSettings {
+	i := slices.IndexFunc(c.Settings, func(x VPSAccountSettings) bool { return x.Name == name })
+	if i < 0 {
+		return VPSAccountSettings{Name: name}
+	}
+	return c.Settings[i]
+}
+
+// VPSAccounts joins the provider accounts that have a VPS feature with
+// their VPS settings.
+func (p Policy) VPSAccounts(s state.State) (VPSAccountList, error) {
+	accounts, err := p.ProviderAccounts(s)
+	if err != nil {
+		return VPSAccountList{}, err
+	}
+	c, err := p.VPS(s)
+	if err != nil {
+		return VPSAccountList{}, err
+	}
+	return vpsAccountList(accounts, c), nil
+}
+
+func vpsAccountList(accounts ProviderAccountsCatalog, c VPSCatalog) VPSAccountList {
+	out := VPSAccountList{Revision: accounts.Revision, Accounts: []VPSAccount{}}
+	for _, a := range accounts.Accounts {
+		if !a.Has(ProviderVPSManaged) && !a.Has(ProviderVPSOwned) {
+			continue
+		}
+		set := c.Setting(a.Name)
+		v := VPSAccount{Name: a.Name, Vendor: a.Vendor, OverageKRWPerGB: set.OverageKRWPerGB, Credential: a.Credential, Guard: set.Guard, AddedBy: a.AddedBy, AddedAt: a.AddedAt, UpdatedBy: a.UpdatedBy, UpdatedAt: a.UpdatedAt}
+		if set.SSHKeyID != "" && set.SSHPublic == a.Credential.SSHPublic {
+			v.SSHKeyID = set.SSHKeyID
+		}
+		out.Accounts = append(out.Accounts, v)
+	}
+	return out
+}
 
 // VPSServerSelection is delete-vps-node's payload.
 type VPSServerSelection struct{ Name string }
@@ -322,14 +386,13 @@ type VPSPage struct {
 func validVPSUser(u string) bool { return u != "" && len(u) <= 128 }
 
 func (c VPSCatalog) validate(cluster [32]byte) error {
-	if c.Schema != 1 || c.Cluster != cluster || c.Revision == 0 || len(c.Accounts) > maxVPSAccounts {
+	if c.Schema != 1 || c.Cluster != cluster || c.Revision == 0 || len(c.Settings) > MaxProviderAccounts {
 		return ErrCatalog
 	}
 	last := ""
-	for _, a := range c.Accounts {
-		if !vps.ValidAccountName(a.Name) || a.Name <= last || !knownVendor(a.Vendor) || a.OverageKRWPerGB < 0 || a.OverageKRWPerGB > MaxOverageKRWPerGB || !a.Guard.valid() ||
-			a.Credential.Validate() != nil || a.Credential.Cluster != cluster || a.Credential.Account != a.Name ||
-			!validVPSUser(a.AddedBy) || !validVPSUser(a.UpdatedBy) || a.AddedAt <= 0 || a.UpdatedAt < a.AddedAt {
+	for _, a := range c.Settings {
+		if !vps.ValidAccountName(a.Name) || a.Name <= last || a.OverageKRWPerGB < 0 || a.OverageKRWPerGB > MaxOverageKRWPerGB || !a.Guard.valid() ||
+			(a.SSHKeyID == "") != (a.SSHPublic == "") || a.SSHKeyID != "" && !vpsVendorID.MatchString(a.SSHKeyID) || len(a.SSHPublic) > 256 || strings.ContainsAny(a.SSHPublic, "\r\n") {
 			return ErrCatalog
 		}
 		last = a.Name
@@ -339,20 +402,14 @@ func (c VPSCatalog) validate(cluster [32]byte) error {
 	}
 	last = ""
 	for _, v := range c.Servers {
+		// The server's account is in another book: create-vps-node checks
+		// it, and remove-provider-account refuses while servers use it.
 		if !v.valid() || v.Name <= last {
-			return ErrCatalog
-		}
-		if _, ok := c.Account(v.Account); !ok {
 			return ErrCatalog
 		}
 		last = v.Name
 	}
 	return nil
-}
-
-func knownVendor(id string) bool {
-	_, ok := vps.Lookup(id)
-	return ok
 }
 
 func managedVendor(id string) bool {
@@ -376,15 +433,6 @@ func (p Policy) VPS(s state.State) (VPSCatalog, error) {
 	return c, nil
 }
 
-// Account returns the account named name.
-func (c VPSCatalog) Account(name string) (VPSAccount, bool) {
-	i := slices.IndexFunc(c.Accounts, func(a VPSAccount) bool { return a.Name == name })
-	if i < 0 {
-		return VPSAccount{}, false
-	}
-	return c.Accounts[i], true
-}
-
 // VPSAllowed: VPS accounts are system administration.
 func (p Policy) VPSAllowed(s state.State, session access.Session, at int64, action string) error {
 	return p.CertificateAllowed(s, session, at, action)
@@ -398,10 +446,14 @@ func (p Policy) VPSPage(s state.State, session access.Session, at int64, _ VPSQu
 	if err != nil {
 		return VPSPage{}, err
 	}
+	accounts, err := p.ProviderAccounts(s)
+	if err != nil {
+		return VPSPage{}, err
+	}
 	out := VPSPage{Revision: c.Revision, Accounts: []VPSPublicAccount{}}
 	// Owned-vendor accounts belong to OwnedVPSPage only (never shown with
 	// managed ones, Jay 2026-11-28 14:04 KST).
-	for _, a := range c.Accounts {
+	for _, a := range vpsAccountList(accounts, c).Accounts {
 		if managedVendor(a.Vendor) {
 			out.Accounts = append(out.Accounts, a.Public())
 		}
@@ -437,70 +489,37 @@ func (p Policy) reduceVPS(s state.State, cmd state.Command) (map[string][]byte, 
 		return nil, state.ConditionFailed
 	}
 	switch op.Change.Action {
-	case "put-vps-account":
-		var q VPSAccountPut
-		if canonical(op.Change.Payload, &q) != nil || !vps.ValidAccountName(q.Name) || !knownVendor(q.Vendor) || q.OverageKRWPerGB < 0 || q.OverageKRWPerGB > MaxOverageKRWPerGB || !q.Guard.valid() {
+	case SetVPSAccountAction:
+		var q VPSAccountSet
+		if canonical(op.Change.Payload, &q) != nil || !vps.ValidAccountName(q.Name) || q.OverageKRWPerGB < 0 || q.OverageKRWPerGB > MaxOverageKRWPerGB || !q.Guard.valid() ||
+			q.SSHKeyID != "" && !vpsVendorID.MatchString(q.SSHKeyID) {
 			return nil, state.Invalid
 		}
-		// An Owned vendor bills a fixed subscription with no overage, and its
-		// traffic is protected per server, not by the account guard.
-		if ownedVendor(q.Vendor) && (q.OverageKRWPerGB != 0 || q.Guard != (VPSGuard{}) || q.SSHKeyID != "") {
-			return nil, state.Invalid
-		}
-		old, exists := c.Account(q.Name)
-		if exists && old.Vendor != q.Vendor {
-			return nil, state.ConditionFailed
-		}
-		a := old
-		if !exists {
-			if q.Credential == nil || len(c.Accounts) >= maxVPSAccounts {
-				return nil, state.ConditionFailed
-			}
-			a = VPSAccount{Name: q.Name, Vendor: q.Vendor, AddedBy: op.Session.User, AddedAt: op.At}
-		}
-		if q.Credential != nil {
-			cred := *q.Credential
-			if cred.Validate() != nil || cred.Cluster != p.Cluster || cred.Account != q.Name || cred.Request != op.RequestID {
-				return nil, state.Invalid
-			}
-			// Only a current voter can derive the key, so only one may seal.
-			members, err := p.Members(s)
-			if err != nil || !members.VoterKey(cred.Sealer) {
-				return nil, state.Forbidden
-			}
-			if q.SSHKeyID != "" {
-				return nil, state.Invalid // a new SSH key is not registered yet
-			}
-			a.Credential, a.SSHKeyID = cred, ""
-		} else {
-			if q.SSHKeyID != "" && (!vpsVendorID.MatchString(q.SSHKeyID) || a.Credential.SSHPublic == "") {
-				return nil, state.Invalid
-			}
-			a.SSHKeyID = q.SSHKeyID
-		}
-		a.OverageKRWPerGB, a.Guard, a.UpdatedBy, a.UpdatedAt = q.OverageKRWPerGB, q.Guard, op.Session.User, op.At
-		if a.UpdatedAt < a.AddedAt {
-			return nil, state.Invalid
-		}
-		c.Accounts = slices.DeleteFunc(c.Accounts, func(x VPSAccount) bool { return x.Name == q.Name })
-		c.Accounts = append(c.Accounts, a)
-		slices.SortFunc(c.Accounts, func(x, y VPSAccount) int { return strings.Compare(x.Name, y.Name) })
-	case "remove-vps-account":
-		var q VPSAccountSelection
-		if canonical(op.Change.Payload, &q) != nil || !vps.ValidAccountName(q.Name) {
-			return nil, state.Invalid
-		}
-		if _, exists := c.Account(q.Name); !exists || slices.ContainsFunc(c.Servers, func(v VPSServer) bool { return v.Account == q.Name }) {
-			return nil, state.ConditionFailed
-		}
-		owned, err := p.OwnedVPS(s)
+		accounts, err := p.ProviderAccounts(s)
 		if err != nil {
 			return nil, state.Invalid
 		}
-		if slices.ContainsFunc(owned.Servers, func(v OwnedVPS) bool { return v.Account == q.Name }) {
+		a, ok := vpsAccountList(accounts, c).Account(q.Name)
+		if !ok {
 			return nil, state.ConditionFailed
 		}
-		c.Accounts = slices.DeleteFunc(c.Accounts, func(x VPSAccount) bool { return x.Name == q.Name })
+		// An Owned vendor bills a fixed subscription with no overage, and its
+		// traffic is protected per server, not by the account guard.
+		if ownedVendor(a.Vendor) && (q.OverageKRWPerGB != 0 || q.Guard != (VPSGuard{}) || q.SSHKeyID != "") {
+			return nil, state.Invalid
+		}
+		if q.SSHKeyID != "" && a.Credential.SSHPublic == "" {
+			return nil, state.Invalid
+		}
+		set := VPSAccountSettings{Name: q.Name, OverageKRWPerGB: q.OverageKRWPerGB, SSHKeyID: q.SSHKeyID, Guard: q.Guard}
+		if q.SSHKeyID != "" {
+			set.SSHPublic = a.Credential.SSHPublic
+		}
+		c.Settings = slices.DeleteFunc(c.Settings, func(x VPSAccountSettings) bool { return x.Name == q.Name })
+		if set != (VPSAccountSettings{Name: q.Name}) {
+			c.Settings = append(c.Settings, set)
+			slices.SortFunc(c.Settings, func(x, y VPSAccountSettings) int { return strings.Compare(x.Name, y.Name) })
+		}
 	case "delete-vps-node":
 		var q VPSServerSelection
 		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) {
@@ -572,11 +591,16 @@ func (p Policy) reduceVPS(s state.State, cmd state.Command) (map[string][]byte, 
 		if err != nil {
 			return nil, state.Invalid
 		}
-		account, ok := c.Account(q.Account)
+		accounts, err := p.ProviderAccounts(s)
+		if err != nil {
+			return nil, state.Invalid
+		}
+		account, ok := vpsAccountList(accounts, c).Account(q.Account)
+		provider, _ := accounts.Account(q.Account)
 		// Only a Managed vendor's account may create servers here; an
 		// Owned vendor's instances are attached, never bought (Jay
 		// 2026-11-28 14:02 KST).
-		if !ok || len(c.Servers) >= maxVPSServers || !managedVendor(account.Vendor) {
+		if !ok || len(c.Servers) >= maxVPSServers || !managedVendor(account.Vendor) || !provider.Has(ProviderVPSManaged) {
 			return nil, state.ConditionFailed
 		}
 		if owned, err := p.OwnedVPS(s); err != nil {
@@ -1078,6 +1102,15 @@ func (p Policy) reduceVPSReport(s state.State, cmd state.Command) (map[string][]
 }
 
 func (p Policy) writeVPS(s state.State, c VPSCatalog) (map[string][]byte, state.Code) {
+	// Drop the settings of accounts that are gone or lost their VPS feature.
+	accounts, err := p.ProviderAccounts(s)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	c.Settings = slices.DeleteFunc(c.Settings, func(x VPSAccountSettings) bool {
+		a, ok := accounts.Account(x.Name)
+		return !ok || !a.Has(ProviderVPSManaged) && !a.Has(ProviderVPSOwned)
+	})
 	c.Revision++
 	if c.validate(p.Cluster) != nil {
 		return nil, state.Invalid
@@ -1092,7 +1125,7 @@ func (p Policy) writeVPS(s state.State, c VPSCatalog) (map[string][]byte, state.
 // vpsBook is the VPSKey Raft book (see book.go).
 var vpsBook = Book{
 	Key:     VPSKey,
-	Actions: []string{"put-vps-account", "remove-vps-account", "create-vps-node", "delete-vps-node", "stop-vps-node", "start-vps-node", "set-vps-node-cap"},
+	Actions: []string{SetVPSAccountAction, "create-vps-node", "delete-vps-node", "stop-vps-node", "start-vps-node", "set-vps-node-cap"},
 	Reduce:  Policy.reduceVPS,
 	AdmitReport: func(p Policy, s state.State, cmd state.Command) error {
 		_, err := p.vpsReport(s, cmd)

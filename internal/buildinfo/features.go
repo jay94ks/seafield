@@ -59,12 +59,19 @@ type Feature struct {
 // The major-0 group and set numbers.
 const (
 	GroupNetwork uint8 = 1
+	// GroupIngress holds one set per ingress Routable module/kind, named
+	// "<module>-<kind>" (devel/design/ingress-mappable-slots.md, Routable
+	// Kind와 X10): `registry/forward:v2` is ingress-registry-forward-v2. The
+	// 0.1.0 kinds are the baseline, so a set gets its table entry only with
+	// the first tag after it.
+	GroupIngress uint8 = 2
 
 	SetNetworkTransit uint8 = 1
 )
 
 var groupNames = map[uint8]string{
 	GroupNetwork: "network",
+	GroupIngress: "ingress",
 }
 
 var setNames = map[[2]uint8]string{

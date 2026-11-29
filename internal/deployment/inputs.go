@@ -74,6 +74,10 @@ type bindingRecord struct {
 	RegistryGrants []secrets.Grant `json:",omitempty"`
 	SocketGrants   []secrets.Grant `json:",omitempty"`
 	Pins           []VolumePin
+	// RetiringSocketGrants are the socket grants of the previous socket
+	// generation after a renewal (RenewSocket), held until the node proves
+	// it no longer serves them (SettleSocket) or the task closes.
+	RetiringSocketGrants []secrets.Grant `json:",omitempty"`
 }
 
 // Binding is public metadata only. Read access comes from current registries;
@@ -145,20 +149,54 @@ func ownBinding(d bindingRecord) bindingRecord {
 	for i := range d.SocketGrants {
 		d.SocketGrants[i] = ownGrant(d.SocketGrants[i])
 	}
+	d.RetiringSocketGrants = slices.Clone(d.RetiringSocketGrants)
+	for i := range d.RetiringSocketGrants {
+		d.RetiringSocketGrants[i] = ownGrant(d.RetiringSocketGrants[i])
+	}
 	d.Pins = slices.Clone(d.Pins)
 	return d
 }
 func (b Binding) Needs() Needs { return ownNeeds(b.d.Needs) }
 func (b Binding) Grants() []secrets.Grant {
 	d := ownBinding(b.d)
-	return append(append(d.Grants, d.RegistryGrants...), d.SocketGrants...)
+	return append(append(append(d.Grants, d.RegistryGrants...), d.SocketGrants...), d.RetiringSocketGrants...)
 }
 func (b Binding) ProjectionGrants() []secrets.Grant { return ownBinding(b.d).Grants }
 func (b Binding) RegistryGrants() []secrets.Grant   { return ownBinding(b.d).RegistryGrants }
 func (b Binding) SocketGrants() []secrets.Grant     { return ownBinding(b.d).SocketGrants }
-func (b Binding) Pins() []VolumePin                 { return slices.Clone(b.d.Pins) }
-func (b Binding) Digest() [32]byte                  { raw, _ := json.Marshal(b.d); return sha256.Sum256(raw) }
-func VolumeKey(s volumes.Scope) string              { return s.Key() }
+
+// RetiringSocketGrants are the previous socket generation's grants still held
+// after a renewal.
+func (b Binding) RetiringSocketGrants() []secrets.Grant { return ownBinding(b.d).RetiringSocketGrants }
+func (b Binding) Pins() []VolumePin                     { return slices.Clone(b.d.Pins) }
+
+// Digest is the binding's identity: its record without the sfev socket
+// state (Needs.Socket, SocketGrants, RetiringSocketGrants), which
+// RenewSocket replaces in place for the same container. Projections,
+// sources and permits keep naming the binding across a renewal; the socket
+// grants themselves are pinned by a permit's SocketReadSet.
+func (b Binding) Digest() [32]byte {
+	raw, _ := json.Marshal(withoutSocket(b.d))
+	return sha256.Sum256(raw)
+}
+
+func withoutSocket(d bindingRecord) bindingRecord {
+	d.Needs.Socket, d.SocketGrants, d.RetiringSocketGrants = nil, nil, nil
+	return d
+}
+
+// projectionView is the binding a projection store keeps: the file side
+// only, so a socket renewal leaves the published projection as it is.
+func (b Binding) projectionView() Binding { return Binding{ownBinding(withoutSocket(b.d))} }
+
+// sameRecord is whether a and b are the same binding including its socket
+// state (Digest alone does not see a renewal).
+func sameRecord(a, b Binding) bool {
+	left, lerr := json.Marshal(a.d)
+	right, rerr := json.Marshal(b.d)
+	return lerr == nil && rerr == nil && bytes.Equal(left, right)
+}
+func VolumeKey(s volumes.Scope) string { return s.Key() }
 func useEqual(a, b secrets.Use) bool {
 	ab, _ := json.Marshal(a)
 	bb, _ := json.Marshal(b)
@@ -552,6 +590,17 @@ func validBinding(b Binding) bool {
 		g := d.SocketGrants[i]
 		if g.Realm != realm || g.Consumer != sn.Consumer || g.Generation != sn.Generation || !useEqual(g.Use, su[realm]) || g.Selection == ([32]byte{}) || g.Lifetime.Token == 0 || g.Lifetime.Generation != 1 || len(g.Pins) > 4096 {
 			return false
+		}
+	}
+	if len(d.RetiringSocketGrants) > 0 {
+		// Exactly the previous socket generation, realm by realm.
+		if d.Needs.Socket == nil || sn.Generation < 2 || len(d.RetiringSocketGrants) > maxSocketSources {
+			return false
+		}
+		for _, g := range d.RetiringSocketGrants {
+			if g.Consumer != sn.Consumer || g.Generation != sn.Generation-1 || g.Use.Purpose != secrets.PurposeSecretSocket || g.Use.Tenant != sn.Use.Tenant || g.Use.App != sn.Use.App || g.Use.Deployment != sn.Use.Deployment || g.Use.NodeKey != sn.Use.NodeKey || g.Selection == ([32]byte{}) || g.Lifetime.Token == 0 || len(g.Pins) > 4096 {
+				return false
+			}
 		}
 	}
 	for i, p := range d.Pins {

@@ -4,6 +4,7 @@ package registryclient
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 
@@ -124,7 +125,18 @@ func DescribeManifest(authority, repository, target, media string, body []byte, 
 	}
 	return result, nil
 }
+
+// descriptorValid accepts embedded data (OCI 1.1, e.g. the empty config
+// "{}" of attestation manifests) only when it is exactly the described blob.
 func descriptorValid(d v1.Descriptor) bool {
 	raw, err := hex.DecodeString(d.Digest.Hex)
-	return err == nil && len(raw) == 32 && hex.EncodeToString(raw) == d.Digest.Hex && d.Digest.Algorithm == "sha256" && len(d.Digest.Hex) == 64 && d.Size >= 0 && len(d.URLs) == 0 && len(d.Data) == 0 && d.MediaType != ""
+	return err == nil && len(raw) == 32 && hex.EncodeToString(raw) == d.Digest.Hex && d.Digest.Algorithm == "sha256" && len(d.Digest.Hex) == 64 && d.Size >= 0 && len(d.URLs) == 0 && d.MediaType != "" && embeddedDataValid(d)
+}
+
+func embeddedDataValid(d v1.Descriptor) bool {
+	if len(d.Data) == 0 {
+		return true
+	}
+	sum := sha256.Sum256(d.Data)
+	return int64(len(d.Data)) == d.Size && hex.EncodeToString(sum[:]) == d.Digest.Hex
 }

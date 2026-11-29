@@ -111,8 +111,8 @@ func TestAutomationAccount(t *testing.T) {
 	if _, st := f.do("GET", "/api/v1/system/auto-backup", nil); st["granted"] != false {
 		t.Fatalf("granted before the grant: %v", st)
 	}
-	// the workspace manager grants the folder; the next scheduled run writes.
-	// sfcd grants files only to a member of the workspace (viewer here).
+	// the tenant manager grants the folder; the next scheduled run writes.
+	// sfcd grants files only to a member of the tenant (viewer here).
 	if err := withAdminConn(t, fake, func(c sfc.Conn) error {
 		p, err := c.TenantMembers(context.Background(), "payments", "")
 		if err != nil {
@@ -181,8 +181,9 @@ func TestAutomationAccount(t *testing.T) {
 	}
 }
 
-// makeAutomation makes the web's automation key for username and, when
-// register, puts the account with that key (the admin's own put-user).
+// makeAutomation makes the web's automation keys for username and, when
+// register, puts the account with both keys (the admin's own put-user; the
+// borrow key with borrowOperations).
 func makeAutomation(t *testing.T, f *fixture, username, opID string, register, systemAdmin bool) {
 	t.Helper()
 	code, out := f.do("PUT", "/api/v1/system/automation", map[string]any{"username": username})
@@ -192,12 +193,15 @@ func makeAutomation(t *testing.T, f *fixture, username, opID string, register, s
 	if !register {
 		return
 	}
-	raw, _ := hex.DecodeString(out["publicKey"].(string))
-	var key [32]byte
-	copy(key[:], raw)
+	key := func(field string) (k [32]byte) {
+		raw, _ := hex.DecodeString(out[field].(string))
+		copy(k[:], raw)
+		return k
+	}
 	code, out = f.do("POST", "/api/v1/ops", map[string]any{"opId": opID, "action": sfc.ActionPutUser, "principal": "u-admin", "expected": 0,
 		"payload": map[string]any{"ID": "u-" + username, "Username": username, "Enabled": true, "SystemAdmin": systemAdmin,
-			"Credentials": []any{map[string]any{"ID": "web-1", "Method": string(sfc.MethodPrivateKey), "PublicKey": key, "Enabled": true}}}})
+			"Credentials": []any{map[string]any{"ID": "web-1", "Method": string(sfc.MethodPrivateKey), "PublicKey": key("publicKey"), "Enabled": true},
+				map[string]any{"ID": "web-borrow", "Method": string(sfc.MethodPrivateKey), "PublicKey": key("borrowPublicKey"), "Enabled": true, "Operations": borrowOperations()}}}})
 	if opState(t, code, out) != "applied" {
 		t.Fatalf("put-user: %d %v", code, out)
 	}

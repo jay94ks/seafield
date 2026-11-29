@@ -1,6 +1,6 @@
 ## 최초 credential의 보호 메시지
 
-User kind1의 `initial-credential-stage`/`initial-credential-observe`/`initial-credential-profile`은 현재 system-admin의 Session/challenge 서명과 InitialCredential 공개 선택자를 받는다. stage의 password만 선택 Secret byte[]를 사용한다. owner pin을 고정하고 relay/redirect를 금지하며 follower는 quorum-backed view를 읽는다. InitialCredentialFact와 첫 token의 private byte[] 응답, 공개 `issue-initial-credential` action payload·CAS·한 번의 반환/복구 규칙은 [전체 메시지·필드 명세](../initial-credentials.md#사용자-세션-메시지)에 있다. 일반 operation Result/이벤트에는 token/password를 넣지 않는다.
+User kind1의 `initial-credential-stage`/`initial-credential-observe`/`initial-credential-profile`은 현재 system-admin의 Session/challenge 서명과 typed `Params`(공개 `Request` 선택자)를 받는다. stage의 password만 선택 `Secret` byte[]를 사용한다. owner pin을 고정하고 relay/redirect를 금지하며 follower는 quorum-backed view를 읽는다. `Data`의 `Fact`와 첫 token의 private byte[] `Token`, 공개 `issue-initial-credential` action payload·CAS·한 번의 반환/복구 규칙은 [전체 메시지·필드 명세](../initial-credentials.md#사용자-세션-메시지)에 있다. 일반 operation Result/이벤트에는 token/password를 넣지 않는다.
 
 ### 관측 이벤트 조회
 
@@ -29,7 +29,7 @@ CD 조회의 행/값/분할 형식과 권한·cursor 계약은 [CD 이력·설�
 
 기존 plain 앱 갱신에는 `AppView.BeginTarget`을 `AppBegin.Target`에 고정할 수 있다. `Expected`는 읽은 inventory revision floor이고 `UserOperation`은 그 원 root/epoch/ID와 Target을 함께 서명한다. 유효한 Target이 있는 요청만 기존 `ModuleAppCAS` kind를 사용한다. 지문은 원 Origin/sync, Scope, down/pending 의도, 원 active operation/plan/status, retirement, task restart/log clear 의도를 포함하며 health sequence/시각과 완료 시각·독립 upload revision은 제외한다. 현재 Target 일치와 미래 좌표 거부 뒤 같은 reducer가 원 Blueprint·현재 권한/배치/quota/소스·writer/retirement를 다시 검증한다. CAS가 native 종료나 가용성을 보장하지 않는다.
 
-`sfcli app deploy`는 기존 plain 앱의 BeginTarget을 artifact/expected/epoch와 같은 로컬 intent에 보존하며 upload 전후나 resume에서 다시 선택하지 않는다. 신규 앱은 expected=0과 cluster/tenant/app/deployment별 부재 Target을 함께 고정한다. 서버는 해당 앱 entry가 여전히 없을 때만 수락하며 다른 앱의 checkpoint로 root만 바뀐 경우 현재 Blueprint·권한·배치·quota·소스를 다시 검증한다. 부재 지문은 `SHA-256("sfc-app-create-target-1\x00" || JSON({Cluster,Tenant,App,Deployment}))`이며 필드 순서와 대소문자는 이 순서대로, Cluster는 32바이트 정수 배열이다. 기존 앱에 expected=0으로 적용할 수 없으며 CD 앱도 덮어쓸 수 없다. Target 없는 과거 intent/서명은 기존 엄격 root/inventory CAS를 유지한다. 거부/불명 뒤 새 Target·서명·ID로 자동 재제출하지 않는다.
+`sfcli app deploy`는 기존 plain 앱의 BeginTarget을 artifact/expected/epoch와 같은 로컬 intent에 보존하며 upload 전후나 resume에서 다시 선택하지 않는다. 신규 앱은 expected=0과 cluster/tenant/app/deployment별 부재 Target을 함께 고정한다. 노드는 해당 앱 entry가 여전히 없을 때만 수락하며 다른 앱의 checkpoint로 root만 바뀐 경우 현재 Blueprint·권한·배치·quota·소스를 다시 검증한다. 부재 지문은 `SHA-256("sfc-app-create-target-1\x00" || JSON({Cluster,Tenant,App,Deployment}))`이며 필드 순서와 대소문자는 이 순서대로, Cluster는 32바이트 정수 배열이다. 기존 앱에 expected=0으로 적용할 수 없으며 CD 앱도 덮어쓸 수 없다. Target 없는 과거 intent/서명은 기존 엄격 root/inventory CAS를 유지한다. 거부/불명 뒤 새 Target·서명·ID로 자동 재제출하지 않는다.
 
 순차 교체의 내부 signed Observation에는 optional `IngressDrained:[{Key,Generation,Revision}]`가 있다. IngressBackends/IngressDrained는 원 Step.Identity/Goal.Follow의 복제본만 담으며 고정 backend의 관측·health와 구분한다. listener owner가 해당 원 Task 세대의 신규 요청 차단과 진행 중 HTTP lease의 내구 반환을 확인한 양의 사실이며, health 목록의 부재와 다르다. 정렬·고유·원 Task ref와 서명을 검증하고 해당 원 ref가 serving 목록과 동시에 존재하면 거부한다. Inventory는 이 사실 전에는 파동 Task의 첫 Drain을 dispatch하지 않는다. 기존 listener와 그 보존 중인 producer의 exact noop 준비·관측만 retirement 중 허용하며 listener 생성/변경은 허용하지 않는다. 이미 dispatch한 원 Drain의 Unknown/proof/delete 정산은 유지한다. nil 필드는 생략해 기존 schema1 서명 bytes를 유지한다. 관리 Unix의 사용자 호출 메시지를 추가하는 계약이 아니다.
 
@@ -48,4 +48,4 @@ Registry maintenance의 선택 External=true는 승인된 외부 source를 선�
 
 일괄 이미지 정리는 [prune 메시지·행·조건·서명·원 결과](../registry-maintenance.md#일괄-정리)를 따른다. 큰 preview는 owner observations DB에 두고 User action에는 작은 조건/서명 fact만 넣는다. 내부 owner 전달은 원 사용자 Session을 보존한 Management registry-prune-owner이며 인증·tenant·현재 run/read-set 검사를 우회하지 않는다.
 
-User kind1 `login-records`·`own-sessions`도 typed method다. 둘 다 서명한 세션 자신의 기록만 읽고 사용자를 지정하는 필드가 없다. `login-records`는 `Params:{After?,Limit}`(Limit 1~loginlog.MaxPage, After는 로그인 기록 cursor)를 받아 `Data:{Page:{Items,Next?,Missing?},Budget?:{Left,Max}}`를 반환한다. Budget은 답한 서버가 그 사용자 이름에 남겨 둔 비밀번호·토큰 시도 횟수다. `own-sessions`는 `Params:{}`를 받아 아직 열려 있을 수 있는 세션의 성공 로그인 기록 `Data:{Items,Missing?}`를 반환한다.
+User kind1 `login-records`·`own-sessions`도 typed method다. 둘 다 서명한 세션 자신의 기록만 읽고 사용자를 지정하는 필드가 없다. `login-records`는 `Params:{After?,Limit}`(Limit 1~loginlog.MaxPage, After는 로그인 기록 cursor)를 받아 `Data:{Page:{Items,Next?,Missing?},Budget?:{Left,Max}}`를 반환한다. Budget은 답한 노드가 그 사용자 이름에 남겨 둔 비밀번호·토큰 시도 횟수다. `own-sessions`는 `Params:{}`를 받아 아직 열려 있을 수 있는 세션의 성공 로그인 기록 `Data:{Items,Missing?}`를 반환한다.

@@ -152,12 +152,13 @@ func TestNodeSummaryUnreadyReason(t *testing.T) {
 		}
 		return []observability.Report{r}
 	}
-	page, err := f.p.NodeSummary(f.s, f.session, 10, "", "", "", host(observability.Host{Unready: &observability.Unready{Reason: "MODULE_PASS_FAILED", Steps: []string{"node-storage", "event-log"}, Since: 4000}}), true)
+	cause := observability.Cause{Step: "managed", Code: "INVALID_IMAGE", Tenant: "vt", App: "vt-bk-pull", Task: "web-1"}
+	page, err := f.p.NodeSummary(f.s, f.session, 10, "", "", "", host(observability.Host{Unready: &observability.Unready{Reason: "MODULE_PASS_FAILED", Steps: []string{"node-storage", "event-log"}, Causes: []observability.Cause{cause}, Since: 4000}}), true)
 	if err != nil || len(page.Nodes) != 1 {
 		t.Fatal(page, err)
 	}
 	n := page.Nodes[0]
-	if n.State != "unready" || n.Ready || n.Reason != "MODULE_PASS_FAILED" || !slices.Equal(n.FailedSteps, []string{"node-storage", "event-log"}) || n.FailingSince != 4000 || !n.AdmitsWork {
+	if n.State != "unready" || n.Ready || n.Reason != "MODULE_PASS_FAILED" || !slices.Equal(n.FailedSteps, []string{"node-storage", "event-log"}) || n.FailingSince != 4000 || !n.AdmitsWork || !slices.Equal(n.FailureCauses, []observability.Cause{cause}) {
 		t.Fatal("unready row", n)
 	}
 	page, _ = f.p.NodeSummary(f.s, f.session, 10, "", "", "", host(observability.Host{Unready: &observability.Unready{Reason: "PEER_WAIT", Steps: []string{"managed"}, Peers: []string{"vps1"}, Since: 4000}}), true)
@@ -172,7 +173,7 @@ func TestNodeSummaryUnreadyReason(t *testing.T) {
 	if n := page.Nodes[0]; n.State != "ready" || n.Reason != "" || n.FailedSteps != nil {
 		t.Fatal("ready row", n)
 	}
-	for _, bad := range []observability.Unready{{Reason: "elsewhere"}, {Reason: "MODULE_PASS_FAILED", Steps: []string{"Bad Step"}}, {Reason: "PEER_WAIT"}, {Reason: "MODULE_PASS_FAILED", Peers: []string{"Bad Peer"}}} {
+	for _, bad := range []observability.Unready{{Reason: "elsewhere"}, {Reason: "MODULE_PASS_FAILED", Steps: []string{"Bad Step"}}, {Reason: "PEER_WAIT"}, {Reason: "MODULE_PASS_FAILED", Peers: []string{"Bad Peer"}}, {Reason: "MODULE_PASS_FAILED", Causes: []observability.Cause{{Step: "managed", Code: "lower"}}}, {Reason: "MODULE_PASS_FAILED", Causes: []observability.Cause{{Step: "managed", App: "a\nb"}}}} {
 		r := host(observability.Host{})[0]
 		r.Host.Unready = &bad
 		if r.Valid() {

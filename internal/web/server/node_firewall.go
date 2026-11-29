@@ -56,8 +56,11 @@ type firewallView struct {
 	Operator          []string `json:"operator"`
 	OperatorFormat    string   `json:"operatorFormat,omitempty"`
 	OperatorTruncated bool     `json:"operatorTruncated,omitempty"`
-	Applied           bool     `json:"applied"`
-	ApplyError        string   `json:"applyError,omitempty"`
+	// ForwardBlocks: other firewalls' tables that can stop container and
+	// TUN traffic (a warning; also shown when managed is false).
+	ForwardBlocks []forwardBlockView `json:"forwardBlocks"`
+	Applied       bool               `json:"applied"`
+	ApplyError    string             `json:"applyError,omitempty"`
 }
 
 type firewallDeltaView struct {
@@ -131,6 +134,10 @@ func newFirewallResultView(r control.NodeFirewallResult) firewallResultView {
 		}
 		for _, l := range v.Locked {
 			fv.Locked = append(fv.Locked, firewallLockedView{Name: l.Name, Proto: l.Proto, Port: l.Port, From: l.From, Reason: l.Reason})
+		}
+		fv.ForwardBlocks = []forwardBlockView{}
+		for _, b := range v.ForwardBlocks {
+			fv.ForwardBlocks = append(fv.ForwardBlocks, forwardBlockView{Code: b.Code, Family: b.Family, Table: b.Table, Chain: b.Chain})
 		}
 		out.Firewall = fv
 	}

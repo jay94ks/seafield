@@ -100,7 +100,7 @@ func (r *Runtime) checkerRemoteIndex() error {
 	if r.reports == nil || r.Identity == nil {
 		return checker.ErrContract
 	}
-	if r.checkerRemoteReady {
+	if r.checkers.remoteReady {
 		return nil
 	}
 	if err := r.reports.Sync(); err != nil {
@@ -110,7 +110,7 @@ func (r *Runtime) checkerRemoteIndex() error {
 	if err != nil {
 		return err
 	}
-	for key := range r.checkerRemoteSizes {
+	for key := range r.checkers.remoteSizes {
 		if _, ok := rows[key]; !ok {
 			return checker.ErrContract
 		}
@@ -123,13 +123,13 @@ func (r *Runtime) checkerRemoteIndex() error {
 		}
 		sizes[key] = len(key) + len(raw)
 	}
-	r.checkerRemoteSizes = sizes
-	r.checkerRemoteReady = true
+	r.checkers.remoteSizes = sizes
+	r.checkers.remoteReady = true
 	return nil
 }
 
 func (r *Runtime) saveCheckerRemote(p checkerRemoteCall) error {
-	if p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || !r.checkerRemoteReady {
+	if p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || !r.checkers.remoteReady {
 		return checker.ErrContract
 	}
 	raw, err := json.Marshal(p)
@@ -138,17 +138,17 @@ func (r *Runtime) saveCheckerRemote(p checkerRemoteCall) error {
 		return checker.ErrContract
 	}
 	total := 0
-	for _, size := range r.checkerRemoteSizes {
+	for _, size := range r.checkers.remoteSizes {
 		total += size
 	}
-	old, exists := r.checkerRemoteSizes[key]
-	if !exists && len(r.checkerRemoteSizes) >= checkerRemoteSlots || total-old+len(key)+len(raw) > checkerRemoteTotalBytes {
+	old, exists := r.checkers.remoteSizes[key]
+	if !exists && len(r.checkers.remoteSizes) >= checkerRemoteSlots || total-old+len(key)+len(raw) > checkerRemoteTotalBytes {
 		return checker.ErrContract
 	}
 	if exists {
 		before, err := r.reports.GetBounded(key, checkerRemoteRowBytes)
 		if err != nil {
-			r.checkerRemoteReady = false
+			r.checkers.remoteReady = false
 			return err
 		}
 		previous, err := schema.Decode[checkerRemoteCall](before)
@@ -159,10 +159,10 @@ func (r *Runtime) saveCheckerRemote(p checkerRemoteCall) error {
 		return checker.ErrContract
 	}
 	if err = r.reports.Write(map[string][]byte{key: raw}); err != nil {
-		r.checkerRemoteReady = false
+		r.checkers.remoteReady = false
 		return err
 	}
-	r.checkerRemoteSizes[key] = len(key) + len(raw)
+	r.checkers.remoteSizes[key] = len(key) + len(raw)
 	return nil
 }
 
@@ -280,7 +280,7 @@ func (r *Runtime) serveCheckerProbes() error {
 }
 
 // The provider serializes only native calls, independently of its own source
-// checker flow. Two nodes inspecting each other never hold checkerRunMu here.
+// checker flow. Two nodes inspecting each other never hold checkers.runMu here.
 func (r *Runtime) executeCheckerRemote(ctx context.Context, original checkerRemoteCall, action string, body []byte) (sfcp.CheckerProbeResult, error) {
 	if ctx == nil || r.Identity == nil || original.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil {
 		return sfcp.CheckerProbeResult{}, checker.ErrContract
@@ -292,8 +292,8 @@ func (r *Runtime) executeCheckerRemote(ctx context.Context, original checkerRemo
 	if r.closed || r.ctx.Err() != nil || r.workload == nil {
 		return sfcp.CheckerProbeResult{}, checker.ErrPending
 	}
-	r.checkerRemoteMu.Lock()
-	defer r.checkerRemoteMu.Unlock()
+	r.checkers.remoteMu.Lock()
+	defer r.checkers.remoteMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return sfcp.CheckerProbeResult{}, err
 	}
@@ -312,7 +312,7 @@ func (r *Runtime) executeCheckerRemote(ctx context.Context, original checkerRemo
 	if !errors.Is(err, storage.ErrMissing) {
 		return sfcp.CheckerProbeResult{}, err
 	}
-	if _, known := r.checkerRemoteSizes[original.key()]; known {
+	if _, known := r.checkers.remoteSizes[original.key()]; known {
 		return sfcp.CheckerProbeResult{}, checker.ErrContract
 	}
 	if action == "recover" {
@@ -377,7 +377,7 @@ func (r *Runtime) executeCheckerRemote(ctx context.Context, original checkerRemo
 	if cleanup != nil {
 		return sfcp.CheckerProbeResult{}, cleanup
 	}
-	if !r.checkerRemoteReady {
+	if !r.checkers.remoteReady {
 		return sfcp.CheckerProbeResult{}, checker.ErrPending
 	}
 	if original.Execution != nil && !original.Execution.Terminal() {

@@ -43,7 +43,7 @@ export const summaries: D.DNodeSummary[] = [
     clusterApps: [{ name: 'web', image: 'sfc/web', version: '0.9.0', ports: [{ name: 'web', port: 8080, protocol: 'tcp' }, { name: 'acme', port: 8081, protocol: 'tcp' }, { name: 'direct', port: 8082, protocol: 'tcp' }], digest: 'sha256:3b7e0c4d9a1f2e3d4c5b6a7980f1e2d3c4b5a6978877665544332211009988d1', state: 'running', address: '10.254.0.11', restarts: 0, control: 'node-config', actions: [] }] },
   { node: 'node-b', build: { enabled: false, reason: 'ENGINE_BUILD_OFF' }, status: 'ready', state: 'ready', ready: true, stale: false, role: 'voter', cpuPercent: 18, cpuStealPercent: 7.4, memUsed: 23 * GiB, memTotal: 32 * GiB, diskUsed: 400 * GiB, diskTotal: 1000 * GiB, containers: 12, observedAt: agoSec(5),
     clusterApps: [{ name: 'web', image: 'sfc/web', version: '0.9.0', ports: [], state: 'refused', reason: 'already-running', runningOn: 'node-a', address: '10.254.0.11', restarts: 0, control: 'node-config', actions: [] }] },
-  // 데몬 #373: 서버 단계(pending)가 그대로 오고 관측 숫자는 없다
+  // 데몬 #373: 노드 단계(pending)가 그대로 오고 관측 숫자는 없다
   { node: 'node-c', build: { enabled: false, reason: 'UNKNOWN' }, status: 'pending', state: 'pending', ready: false, stale: true, role: 'non-voter', containers: 0, observedAt: agoSec(40),
     clusterApps: [{ name: 'web', image: 'sfc/web', ports: [], state: 'image-mismatch', reason: 'release-unverified', restarts: 0, control: 'node-config', actions: [] }] },
 ];
@@ -80,7 +80,7 @@ export const tasks: D.DTask[] = [
 ];
 
 export const storageRoots: D.DStorageRoot[] = [
-  // #684: 초기화 때 서버가 스스로 등록하는 기본 저장 경로(모든 작업 공간, 한도 없음)
+  // #684: 초기화 때 노드가 스스로 등록하는 기본 저장 경로(모든 테넌트, 한도 없음)
   { node: 'node-a', id: 'default', path: '/var/lib/sfc/volumes', tenants: [], allTenants: true, capacityBytes: 0, generation: 1, revision: 1, draining: false },
   { node: 'node-b', id: 'default', path: '/var/lib/sfc/volumes', tenants: [], allTenants: true, capacityBytes: 0, generation: 1, revision: 1, draining: false },
   { node: 'node-a', id: 'data1', path: '/srv/sfc/data1', tenants: ['shop', 'internal'], generation: 1, revision: 4, draining: false },
@@ -116,7 +116,7 @@ export const disks: D.DNodeDisk[] = [
   { ...disk('node-c', '/srv/sfc/shared', '', 'xfs', 'storage-root', 0, 0), purposes: ['storage-root', 'container-runtime'], storageRoots: ['logs-c', 'cache-c'], total: undefined, used: undefined, free: undefined, stale: true },
 ];
 
-/** 서버 장치 목록 (#689). node-a만: 시스템 nvme0n1, 추가 sdb(운영자 마운트·저장 경로 + LVM)·sdc(sfcd 마운트), 미사용 sdh(ext4 있음)·sdz(빈 디스크), 찾지 못한 sdd 기록 */
+/** 노드 장치 목록 (#689). node-a만: 시스템 nvme0n1, 추가 sdb(운영자 마운트·저장 경로 + LVM)·sdc(sfcd 마운트), 미사용 sdh(ext4 있음)·sdz(빈 디스크), 찾지 못한 sdd 기록 */
 export const devices: Record<string, D.DNodeDevices> = {
   'node-a': {
     node: 'node-a',
@@ -171,7 +171,7 @@ export const raft: D.DRaftStatus = {
   servers: [
     { node: 'node-a', suffrage: 'voter', role: 'leader', matchIndex: 48211, appliedIndex: 48211, lag: 0, snapshotIndex: 45000, logEntries: 3211, logBytes: 12_400_000, lastContactAt: agoSec(0), stale: false },
     { node: 'node-b', suffrage: 'voter', role: 'follower', matchIndex: 48209, appliedIndex: 48208, lag: 2, snapshotIndex: 45000, logEntries: 3209, logBytes: 12_380_000, lastContactAt: agoSec(1), stale: false },
-    // 데몬 #367: 아직 숫자를 알리지 않은 가입 대기 서버
+    // 데몬 #367: 아직 숫자를 알리지 않은 가입 대기 노드
     { node: 'node-c', suffrage: 'non-voter', role: 'pending', stale: true },
   ],
   lastSnapshotIndex: 45000,
@@ -288,7 +288,7 @@ export const sources: Record<string, MockSource[]> = {
   'shop/worker-batch': [{ version: 5, yaml: simpleApp('worker-batch', 'shop', 'worker', 2), submitter: 'cd', operation: 'cd-77aa', status: 'succeeded', acceptedAt: agoSec(86400) }],
   'internal/grafana': [{ version: 2, yaml: simpleApp('grafana', 'internal', 'grafana', 1, 'node-a').replace('name: grafana\n', 'name: grafana\nx-sfc:\n  ingress:\n    - node: node-a\n      host: grafana.internal\n      prefix: /\n      service: grafana\n      port: 3000\n      gateway: local\n').replace('    deploy:', '    expose: ["3000"]\n    deploy:'), submitter: 'carol', operation: 'up-ff01', status: 'succeeded', acceptedAt: agoSec(86400 * 6) }],
   'lab/notebook': [{ version: 1, yaml: simpleApp('notebook', 'lab', 'jupyter', 1), submitter: 'alice', operation: 'up-0001', status: 'succeeded', acceptedAt: agoSec(86400 * 9) }],
-  // 장애 기록·외부 접속 목업이 가리키는 앱(shop-api·billing·metrics)도 실제로 있게 둔다
+  // 장애 기록·인그레스 목업이 가리키는 앱(shop-api·billing·metrics)도 실제로 있게 둔다
   'shop/shop-api': [{ version: 16, yaml: simpleApp('shop-api', 'shop', 'api', 2, 'node-b'), submitter: 'cd', operation: 'cd-5b20', status: 'succeeded', acceptedAt: agoSec(150 * 60) }],
   'shop/billing': [{ version: 9, yaml: simpleApp('billing', 'shop', 'billing-api', 1), submitter: 'bob', operation: 'up-b909', status: 'succeeded', acceptedAt: agoSec(27 * 3600) }],
   'internal/metrics': [{ version: 4, yaml: simpleApp('metrics', 'internal', 'prometheus', 1, 'node-a'), submitter: 'carol', operation: 'up-m004', status: 'succeeded', acceptedAt: agoSec(86400 * 5) }],
@@ -330,7 +330,7 @@ export const archived: D.DArchived[] = [
 export const uploads: (D.DUpload & { tenant: string })[] = [{ tenant: 'shop', id: 'upl-55e1', app: 'analytics', deployment: 'main', revision: 4, length: 5 * (1 << 20) - 100, digest: '00'.repeat(32), missing: [3, 4] }];
 
 export const resources: D.DResourceEntry[] = [
-  { key: 'net/shop/shop-net', tenant: 'shop', network: { name: 'shop-net', kind: 'tun', cidr: '10.40.0.0/24, 10.40.4.0/24', nodes: ['node-a', 'node-b'], revision: 18, dns: { zone: 'shop.sfc.test.', enabled: true, revision: 3, upstreams: ['1.1.1.1'], ttl: 300, negativeTtl: 5, reverse: false, resolver: '10.40.0.1' } } },
+  { key: 'net/shop/shop-net', tenant: 'shop', network: { name: 'shop-net', kind: 'tun', cidr: '10.40.0.0/24, 10.40.4.0/24', nodes: ['node-a', 'node-b'], revision: 18, dns: { zone: 'shop.sfc.test.', enabled: true, revision: 3, upstreamMode: 'own', upstreams: ['1.1.1.1:53', '9.9.9.9:53'], ttl: 300, negativeTtl: 5, reverse: false, resolver: '10.40.0.1' } } },
   { key: 'net/shop/shop-db', tenant: 'shop', network: { name: 'shop-db', kind: 'tun', cidr: '10.40.1.0/26', nodes: ['node-a'], revision: 4, toggles: ['local', 'bridge-inbound'] } },
   { key: 'net/internal/mon-net', tenant: 'internal', network: { name: 'mon-net', kind: 'tun', cidr: '10.41.0.0/24', nodes: ['node-a', 'node-b'], revision: 6, toggles: ['bridge-inbound'] } },
   { key: 'net/internal/logs-net', tenant: 'internal', network: { name: 'logs-net', kind: 'tun', cidr: '10.41.8.0/24', nodes: ['node-b'], revision: 2, toggles: ['local', 'bridge-inbound'] } },
@@ -343,7 +343,7 @@ export const resources: D.DResourceEntry[] = [
 ];
 export const tenantNodes: Record<string, string[]> = { shop: ['node-a', 'node-b'], internal: ['node-a', 'node-b'], lab: ['node-b'], 'legacy-lab': [] };
 
-// 작업 공간 간 연결(tenancy.Route). 제안한 쪽의 승인은 제안과 함께 붙는다
+// 테넌트 간 연결(tenancy.Route). 제안한 쪽의 승인은 제안과 함께 붙는다
 export type MockRoute = Omit<D.DRoute, 'side' | 'state' | 'source' | 'destination'> & { source: Required<Pick<D.DRouteEnd, 'tenant' | 'network' | 'node' | 'name'>> & Pick<D.DRouteEnd, 'cidr'>; destination: Required<Pick<D.DRouteEnd, 'tenant' | 'network' | 'node' | 'name'>> & Pick<D.DRouteEnd, 'cidr'> };
 const rEnd = (tenant: string, name: string, node: string, cidr?: string) => ({ tenant, network: `${name}-${node}`, node, name, ...(cidr ? { cidr } : {}) });
 /** 망·저장소를 쓰는 곳(network-users / volume-users). 키는 tenant/이름 */
@@ -362,7 +362,7 @@ export const routes: MockRoute[] = [
   { key: 'route/shop/r-metrics', id: 'r-metrics', sourceTenant: 'shop', source: rEnd('shop', 'shop-net', 'node-a', '10.40.0.0/24'), destination: rEnd('internal', 'mon-net', 'node-a', '10.41.0.0/24'), protocol: 'tcp', ports: [{ first: 9090, last: 9090 }], phase: 'active', approvals: [{ tenant: 'shop', user: 'alice' }, { tenant: 'internal', user: 'carol' }], revision: 4 },
   { key: 'route/shop/r-ingest', id: 'r-ingest', sourceTenant: 'shop', source: rEnd('shop', 'shop-net', 'node-a', '10.40.0.0/24'), destination: rEnd('analytics', 'ingest', 'node-c', '10.42.0.0/24'), protocol: 'tcp', ports: [{ first: 443, last: 443 }], phase: 'pending', approvals: [{ tenant: 'shop', user: 'alice' }], revision: 2 },
   { key: 'route/internal/r-scrape', id: 'r-scrape', sourceTenant: 'internal', source: rEnd('internal', 'mon-net', 'node-b', '10.41.0.0/24'), destination: rEnd('shop', 'shop-net', 'node-b', '10.40.4.0/24'), protocol: 'tcp', ports: [{ first: 9100, last: 9100 }], phase: 'pending', approvals: [{ tenant: 'internal', user: 'carol' }], revision: 1 },
-  // 철회 뒤 양쪽 서버 닫힘 보고를 기다리는 연결(가짜 어댑터처럼 revoking에 머문다)
+  // 철회 뒤 양쪽 노드 닫힘 보고를 기다리는 연결(가짜 어댑터처럼 revoking에 머문다)
   { key: 'route/shop/old-cache', id: 'old-cache', sourceTenant: 'shop', source: rEnd('shop', 'shop-net', 'node-b', '10.40.4.0/24'), destination: rEnd('lab', 'cache-net', 'node-b', '10.43.0.0/24'), protocol: 'udp', ports: [{ first: 6379, last: 6379 }], phase: 'revoking', approvals: [{ tenant: 'shop', user: 'alice' }, { tenant: 'lab', user: 'carol' }], revision: 6 },
 ];
 // 데이터 저장소 백업·복원 행(데몬 volume-backups / volume-restores 모양)
@@ -455,7 +455,7 @@ const policy = (tenant: string, revision: number, modules: { path: string; versi
   compiledCacheBytes: 0,
 });
 export const defaultLifecyclePolicy = (tenant: string) => policy(tenant, 0, []);
-/** 상태 검사 정책. 없는 작업 공간은 기본값(configured:false) */
+/** 상태 검사 정책. 없는 테넌트는 기본값(configured:false) */
 export const lifecyclePolicies: Record<string, D.DLifecyclePolicy> = {
   shop: policy('shop', 2, [{ path: 'golang.org/x/text', version: 'v0.21.0', digest: 'c02cd1c3d98a41e4c2b246c9bf9492e2f7a149ee4746a4706e629a7a999c2124', length: 1 << 20 }, { path: 'github.com/tidwall/gjson', version: 'v1.18.0', digest: '9d1c5e0c3a7b2f4e8d6a1b0c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f', length: 180_000 }]),
 };
@@ -547,7 +547,7 @@ export const standalone: MockStandalone[] = [
     ownerName: 'alice',
     revision: 1,
     createdAt: agoSec(12 * 60),
-    yaml: `name: temp-7c2a\nlifetime: temp\nttl: 1h\ngrace: 10m\nmode: shell\nimage: registry.shop.internal/shop/web:v14\ncommand: [/bin/sh]\ntty: true\nstdin_open: true\nnetworks: [shop-net]\nvolumes: [uploads:/srv/uploads:ro]\ndeploy: {resources: {limits: {cpus: "0.5", memory: 256M}}}\nx-sfc: {node: node-a}\n`,
+    yaml: `name: temp-7c2a\nlifetime: temp\nttl: 1h\ngrace: 10m\nmode: shell\nimage: registry.shop.internal/shop/web:v14\ncommand: [/bin/sh]\ntty: true\nstdin_open: true\nnetworks: {shop-net: {}}\nvolumes: [uploads:/srv/uploads:ro]\ndeploy: {resources: {limits: {cpus: "0.5", memory: 256M}}}\nx-sfc: {node: node-a}\n`,
   }),
   sa({
     name: 'report-cron',
@@ -563,7 +563,7 @@ export const standalone: MockStandalone[] = [
     ownerName: 'bob',
     revision: 3,
     createdAt: agoSec(9 * 86400),
-    yaml: `name: report-cron\nlifetime: fixed\nrestart: on-failure\nmode: entrypoint\nimage: registry.shop.internal/shop/worker:v5\ncommand: [/app/report, --every, 1h]\nenvironment:\n  DB_HOST: db\nnetworks: [shop-net]\nhealthcheck: {test: [CMD, /app/report, --ping], interval: 30s}\nlogging: {driver: local, options: {max-size: 10m, max-file: "3"}}\nx-sfc: {node: node-b}\n`,
+    yaml: `name: report-cron\nlifetime: fixed\nrestart: on-failure\nmode: entrypoint\nimage: registry.shop.internal/shop/worker:v5\ncommand: [/app/report, --every, 1h]\nenvironment:\n  DB_HOST: db\nnetworks: {shop-net: {}}\nhealthcheck: {test: [CMD, /app/report, --ping], interval: 30s}\nlogging: {driver: local, options: {max-size: 10m, max-file: "3"}}\nx-sfc: {node: node-b}\n`,
   }),
   sa({
     name: 'adminer',
@@ -577,7 +577,7 @@ export const standalone: MockStandalone[] = [
     ownerName: 'alice',
     revision: 2,
     createdAt: agoSec(20 * 86400),
-    yaml: `name: adminer\nlifetime: fixed\nrestart: always\nmode: entrypoint\nimage: docker.io/library/adminer:4.8\nnetworks: [shop-net]\nports: [8080/tcp]\nx-sfc:\n  node: node-a\n  ingress:\n    - {node: node-a, host: adminer.shop.example, prefix: /, port: 8080, gateway: local}\n`,
+    yaml: `name: adminer\nlifetime: fixed\nrestart: always\nmode: entrypoint\nimage: docker.io/library/adminer:4.8\nnetworks: {shop-net: {}}\nports: [8080/tcp]\nx-sfc:\n  node: node-a\n  ingress:\n    - {node: node-a, host: adminer.shop.example, prefix: /, port: 8080, gateway: local}\n`,
   }),
   sa({
     name: 'temp-3e55',
@@ -593,7 +593,7 @@ export const standalone: MockStandalone[] = [
     ownerName: 'alice',
     revision: 1,
     createdAt: agoSec(20 * 60),
-    yaml: `name: temp-3e55\nlifetime: temp\nttl: 1h\ngrace: 10m\nmode: shell\nimage: docker.io/library/busybox:1.36\ncommand: [/bin/sh]\ntty: true\nstdin_open: true\nnetworks: [shop-net]\n`,
+    yaml: `name: temp-3e55\nlifetime: temp\nttl: 1h\ngrace: 10m\nmode: shell\nimage: docker.io/library/busybox:1.36\ncommand: [/bin/sh]\ntty: true\nstdin_open: true\nnetworks: {shop-net: {}}\n`,
   }),
   sa({
     name: 'temp-91d0',
@@ -608,7 +608,7 @@ export const standalone: MockStandalone[] = [
     ownerName: 'bob',
     revision: 1,
     createdAt: agoSec(3 * 60),
-    yaml: `name: temp-91d0\nlifetime: temp\nttl: 1h\ngrace: 10m\nmode: entrypoint\nimage: registry.shop.internal/shop/migrate:0.4\ncommand: [./migrate, up]\nnetworks: [shop-net]\nx-sfc: {node: node-b}\n`,
+    yaml: `name: temp-91d0\nlifetime: temp\nttl: 1h\ngrace: 10m\nmode: entrypoint\nimage: registry.shop.internal/shop/migrate:0.4\ncommand: [./migrate, up]\nnetworks: {shop-net: {}}\nx-sfc: {node: node-b}\n`,
   }),
   sa({
     name: 'temp-0a19',
@@ -692,7 +692,7 @@ export const registryImages: MockRegistryImage[] = [
   ri('shop/migrate', ['0.4'], 64, 86400 * 7),
   ri('shop/migrate', ['release-0.3'], 62, 86400 * 70),
 ];
-// 외부 저장소 ghcr(읽는 서버 있음)의 이미지. 외부 목록은 올린 시각을 모른다
+// 외부 저장소 ghcr(읽는 노드 있음)의 이미지. 외부 목록은 올린 시각을 모른다
 registryImages.push(
   { ...ri('shop-team/web', ['1.4', 'latest'], 88, 0, ['php-shop/edge']), registry: 'ghcr', external: true, pushedAt: 0 },
   { ...ri('shop-team/web', ['1.3'], 87, 0), registry: 'ghcr', external: true, pushedAt: 0 },
@@ -743,7 +743,7 @@ export const externalRegistries: MockExternalRegistry[] = [
   { tenant: 'shop', id: 'quay', authority: 'quay.io', repository: '**', enabled: false, auth: 'none', revision: 1, deleted: false, pulls: [], test: 'ok', users: [] },
 ];
 
-/** 가상 브릿지 (UI-5D, #704). state는 읽는 작업 공간마다 router가 붙인다 */
+/** 가상 브릿지 (UI-5D, #704). state는 읽는 테넌트마다 router가 붙인다 */
 export type MockBridge = Omit<D.DBridge, 'state' | 'ports' | 'approvals'> & { ports: { first: number; last: number }[]; approvals: { tenant: string; user: string }[] };
 const br = (owner: string, name: string, a: string, b: [string, string], x: Partial<MockBridge>): MockBridge => ({ kind: 'bridge', owner, name, a: { tenant: owner, network: a }, b: { tenant: b[0], network: b[1] }, direction: 'both', protocol: 'all', ports: [], phase: 'open', approvals: [], generation: 1, revision: 1, ...x });
 export const bridges: MockBridge[] = [

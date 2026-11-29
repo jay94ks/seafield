@@ -115,8 +115,11 @@ func CheckBundle(op control.NodeDiskOp, inventory observability.Devices, current
 		if plan.Record == nil {
 			return BundlePlan{}, refuse("not-managed", "no bundle "+op.Bundle)
 		}
-		if op.Action == "replace-member" && plan.Record.Backend != "lvm" {
-			return BundlePlan{}, refuse("not-supported", "a member of a "+plan.Record.Backend+" bundle cannot be replaced yet; unbundle and bundle again")
+		if op.Action == "replace-member" && plan.Record.Backend == "fuse" {
+			return checkFuseReplace(op, plan, inventory, records)
+		}
+		if op.Action == "replace-member" && op.Old.Part != "" {
+			return BundlePlan{}, refuse("changed", "bundle "+op.Bundle+" has whole disks as members")
 		}
 	}
 	switch op.Action {
@@ -304,4 +307,49 @@ func FuseMemberBusy(op control.NodeDiskOp, plan Plan, bundles []BundleRecord) er
 		}
 	}
 	return nil
+}
+
+// checkFuseReplace checks swapping one partition of a fuse mirror for
+// another: the new one passes the bundle member checks with the old one's
+// bytes, is not in the bundle yet and is on no disk another copy uses.
+func checkFuseReplace(op control.NodeDiskOp, plan BundlePlan, inventory observability.Devices, records []Record) (BundlePlan, error) {
+	if plan.Record.Mode != "mirror" {
+		return BundlePlan{}, refuse("not-mirror", "only a mirror member can be replaced")
+	}
+	if op.Old.Part == "" {
+		return BundlePlan{}, refuse("changed", "bundle "+op.Bundle+" has partitions as members")
+	}
+	var old *BundleMemberRecord
+	for i, m := range plan.Record.Members {
+		if m.UUID == op.Old.UUID {
+			old = &plan.Record.Members[i]
+		}
+		if m.UUID == op.New.UUID {
+			return BundlePlan{}, refuse("busy", op.New.Part+" is already in bundle "+op.Bundle)
+		}
+	}
+	if old == nil {
+		return BundlePlan{}, refuse("changed", "the member "+op.Old.Part+" is not in bundle "+op.Bundle)
+	}
+	if plan.Current != nil && plan.Current.State == "syncing" {
+		return BundlePlan{}, refuse("busy", "bundle "+op.Bundle+" is still copying; wait until it is done")
+	}
+	if plan.Current == nil || plan.Current.State == "missing" {
+		return BundlePlan{}, refuse("busy", "bundle "+op.Bundle+" is not running; it must be up to fill the new member")
+	}
+	one := control.NodeDiskOp{Bundle: op.Bundle, Mode: "linear", Allocation: plan.Record.Allocation, Members: []control.NodeDiskMember{{Disk: op.New.Disk, Part: op.New.Part, UUID: op.New.UUID, Bytes: old.Bytes}}}
+	members, err := fuseMembers(one, inventory, records)
+	if err != nil {
+		return BundlePlan{}, err
+	}
+	m := members[0]
+	m.Copy = old.Copy
+	for _, x := range plan.Record.Members {
+		if x.Copy != old.Copy && x.Disk == m.Disk {
+			return BundlePlan{}, refuse("members", m.Disk+" already holds mirror copy "+strconv.Itoa(int(x.Copy)))
+		}
+	}
+	plan.Fuse = []BundleMemberRecord{m}
+	plan.Old = old.Part
+	return plan, nil
 }

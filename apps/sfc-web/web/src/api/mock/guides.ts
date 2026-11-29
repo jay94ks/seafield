@@ -54,10 +54,10 @@ const store = new Map<string, Rec>([
       revision: 2,
       deliver: { diagnose: true, coordinator: true },
       versions: [
-        { version: 1, text: '- 합의 위험이면 서버 격리를 제안하지 말 것', fields: empty(), updatedBy: 'alice', updatedAt: ago(30 * d), summary: '처음 작성', incidents: 4 },
+        { version: 1, text: '- 합의 위험이면 노드 격리를 제안하지 말 것', fields: empty(), updatedBy: 'alice', updatedAt: ago(30 * d), summary: '처음 작성', incidents: 4 },
         {
           version: 2,
-          text: '- 합의 위험이면 서버 격리를 제안하지 말 것\n- 서버 비우기는 언제나 사람에게 넘길 것\n- 망 끊김은 2분 기다린 뒤 판단할 것\n- 이미지 저장소 정지는 디스크부터 볼 것',
+          text: '- 합의 위험이면 노드 격리를 제안하지 말 것\n- 노드 비우기는 언제나 사람에게 넘길 것\n- 망 끊김은 2분 기다린 뒤 판단할 것\n- 이미지 저장소 정지는 디스크부터 볼 것',
           fields: { ...empty(), avoid: { actions: ['move-service'], services: [] } },
           updatedBy: 'alice',
           updatedAt: ago(12 * d),
@@ -179,7 +179,7 @@ export function registerGuides(ctx: Ctx) {
     });
     on('PUT', p, (mm, b) => {
       const key = keyOf(mm, kind);
-      if (!can(key, true)) return err(403, 'denied', kind === 'cluster' ? '시스템 관리자 권한이 필요합니다.' : '이 작업 공간의 관리자 권한이 필요합니다.');
+      if (!can(key, true)) return err(403, 'denied', kind === 'cluster' ? '시스템 관리자 권한이 필요합니다.' : '이 테넌트의 관리자 권한이 필요합니다.');
       const r = store.get(key) ?? { revision: 0, deliver: { diagnose: true, coordinator: true }, versions: [] };
       if (b.revision !== r.revision) return err(409, 'stale', '그사이 다른 사람이 지침을 바꿨습니다.');
       const text = String(b.text ?? '');

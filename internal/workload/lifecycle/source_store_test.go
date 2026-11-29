@@ -99,8 +99,8 @@ func TestCheckerSourceCacheBudgetIsolationAndInvalidInputNeverPublishes(t *testi
 		t.Fatal(err)
 	}
 	defer m.Close()
+	lowSourceBudget(t, MaxScriptBytes)
 	p := sourcePolicy()
-	p.Resolver.SourceCacheBytes = MaxScriptBytes
 	first := bytes.Repeat([]byte("a"), 200<<10)
 	d := sourceDescriptor("tenant", first)
 	if _, err := m.Stage(context.Background(), d, first, p); err != nil {

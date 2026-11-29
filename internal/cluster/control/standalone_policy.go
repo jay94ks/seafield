@@ -182,6 +182,15 @@ func (p Policy) reduceStandaloneRemove(s state.State, a Apps, c access.Catalog, 
 	if err != nil {
 		return nil, state.Invalid
 	}
+	if e.Delivery != nil {
+		// A fixed progressive app's CD ends with it. A source step still
+		// in flight must settle first, as for an app's CD change.
+		if !e.Delivery.Quiescent() || e.PendingSync != nil {
+			return nil, state.ConditionFailed
+		}
+		a, e = clearDeliveryInput(a, e)
+		e.Delivery, e.CDDecision, e.Sync = nil, nil, nil
+	}
 	e.Inventory, err = e.Inventory.Retire(e.Inventory.Revision(), c, op.Session.User, q.Operation, cmd.Actor, cmd.Epoch, nil, true)
 	if err != nil {
 		return nil, state.ConditionFailed
@@ -412,4 +421,20 @@ func standalonePolicyOrigin(e appEntry) UserOperation {
 		return *e.Standalone.LastChange
 	}
 	return e.Origin
+}
+
+// progressiveCDAction is a CD command a fixed progressive app accepts: the
+// app path's CD, addressed by the progressive app's scope.
+func progressiveCDAction(action string) bool {
+	switch action {
+	case "cd-approve", "cd-reject", "grant-cd-approver", "revoke-cd-approver", "sync-app", "recover-app", "replan-app", "configure-app-cd", "pause-app-cd", "resume-app-cd", "abandon-app-sync", "rotate-app-history":
+		return true
+	}
+	return false
+}
+
+// fixedProgressive is a progressive app whose lifetime is fixed.
+func (a Apps) fixedProgressive(tenant, scope string) bool {
+	e, ok := a.entries[appKey(tenant, scope)]
+	return ok && e.Standalone != nil && e.Standalone.Lifetime == "fixed"
 }

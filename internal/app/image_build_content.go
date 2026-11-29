@@ -92,12 +92,12 @@ func (r *Runtime) imageBuildContentOwner(ctx context.Context, read control.Image
 	if r.closed || r.ctx.Err() != nil || r.nodeRoots == nil || r.reports == nil {
 		return control.ImageBuildContentPage{}, sfcp.ErrAdmission
 	}
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	completed := false
 	defer func() {
-		if !completed && r.imageBuildTree != nil {
-			_ = r.imageBuildTree.Close()
+		if !completed && r.imageBuild.tree != nil {
+			_ = r.imageBuild.tree.Close()
 		}
 	}()
 	if err := current(); err != nil {
@@ -122,12 +122,12 @@ func (r *Runtime) imageBuildContentOwner(ctx context.Context, read control.Image
 	if err := spool.CheckSeal(read.Scope, read.Seal); err != nil {
 		return control.ImageBuildContentPage{}, err
 	}
-	cache := r.imageBuildTree
+	cache := r.imageBuild.tree
 	if cache == nil || cache.scope != read.Scope.Hash() || cache.version != read.Query.Version {
 		if err := cache.Close(); err != nil {
 			return control.ImageBuildContentPage{}, err
 		}
-		r.imageBuildTree = nil
+		r.imageBuild.tree = nil
 		tree, err := spool.Inspect(ctx, read.Scope, read.Seal)
 		if err != nil {
 			return control.ImageBuildContentPage{}, err
@@ -137,7 +137,7 @@ func (r *Runtime) imageBuildContentOwner(ctx context.Context, read control.Image
 			return control.ImageBuildContentPage{}, err
 		}
 		cache = &imageBuildContentCache{scope: read.Scope.Hash(), version: read.Query.Version, content: content}
-		r.imageBuildTree = cache
+		r.imageBuild.tree = cache
 	}
 	offset, err := read.Offset()
 	if err != nil {

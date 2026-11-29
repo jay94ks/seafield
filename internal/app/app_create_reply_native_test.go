@@ -601,7 +601,7 @@ func verifyManagedCreateReplyFault(t *testing.T, ctx context.Context, f *managed
 		originalOperation, _ := apps.Inventory("tenant", "app")
 		before, _ := originalOperation.Active()
 		reply, err := remote.AppOperation(ctx, selected, session, "tenant", control.AppOperationRequest{App: "app", ID: "rollout"})
-		if err != nil || reply.AppOperation == nil || !reply.AppOperation.Found || !reply.AppOperation.Current || reply.AppOperation.Operation.Plan != before.Plan || reply.AppOperation.Operation.Epoch != before.Epoch || reply.AppOperation.Operation.Submitter != before.Submitter {
+		if err != nil || !reply.Operation.Found || !reply.Operation.Current || reply.Operation.Operation.Plan != before.Plan || reply.Operation.Operation.Epoch != before.Epoch || reply.Operation.Operation.Submitter != before.Submitter {
 			t.Fatal("new control lost original accepted app", err)
 		}
 		// A real new commit proves control continues while the native owner and

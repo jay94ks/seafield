@@ -86,7 +86,7 @@ func TestCheckerArtifactActualQUICStoreBeforeReceiptAndLostFinalAck(t *testing.T
 	}
 	defer cache.Close()
 	descriptor := checker.SourceDescriptor{Tenant: "tenant", SDK: 1, Digest: digest, Length: uint64(len(data))}
-	policy := checker.TenantPolicy{Tenant: "tenant", Revision: 1, Enabled: true, Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 1000, NanoCPU: 1, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}}, Resolver: checker.ResolverPolicy{SourceCacheBytes: 1 << 20}}
+	policy := checker.TenantPolicy{Tenant: "tenant", Revision: 1, Enabled: true, Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 1000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"file"}}, SourceBytes: checker.MaxScriptBytes}
 	stored := 0
 	sink := CheckerArtifactSink{Metadata: func(meta []byte) error {
 		if !bytes.Equal(meta, []byte("signed exact provider metadata")) {

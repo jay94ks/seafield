@@ -10,6 +10,7 @@ import { openExec, streamEndText, type ExecHandle, type ExecReceiptView } from '
 import type { OpView, TaskView } from '../api/types';
 import { Badge, Field, OpBadge } from './ui';
 import { ErrorBand } from './states';
+import { tr } from '../i18n';
 
 type Phase = 'idle' | 'open' | 'ended';
 
@@ -114,50 +115,47 @@ export default function TerminalPane({ task }: { task: TaskView }) {
       {phase === 'open' ? (
         <div className="row between small" style={{ marginBottom: 8 }}>
           <span className="row">
-            <Badge tone="ok">연결됨</Badge>
+            <Badge tone="ok">{tr('연결됨')}</Badge>
             <code>{cmd}</code>
-            {receipt && <span className="muted">· {receipt.phase === 'started' ? '실행 중' : receipt.phase}</span>}
+            {receipt && <span className="muted">· {receipt.phase === 'started' ? tr('실행 중') : receipt.phase}</span>}
           </span>
           <span className="row">
-            <button type="button" className="btn sm" onClick={() => handle.current?.closeStdin()} title="입력 끝(EOF)을 보냅니다">
-              입력 닫기
-            </button>
-            <button type="button" className="btn sm" onClick={() => handle.current?.cancel()} title="화면 연결만 끊습니다. 프로세스는 계속 돌 수 있습니다">
-              연결 끊기
-            </button>
+            <button type="button" className="btn sm" onClick={() => handle.current?.closeStdin()} title={tr('입력 끝(EOF)을 보냅니다')}>
+              {tr('입력 닫기')}</button>
+            <button type="button" className="btn sm" onClick={() => handle.current?.cancel()} title={tr('화면 연결만 끊습니다. 프로세스는 계속 돌 수 있습니다')}>
+              {tr('연결 끊기')}</button>
           </span>
         </div>
       ) : (
         <div className="row" style={{ marginBottom: 8, alignItems: 'flex-end' }}>
-          <Field label="실행할 명령" hint="컨테이너 안에서 실행합니다. 이 작업은 작업 기록에 남습니다.">
+          <Field label={tr('실행할 명령')} hint={tr('컨테이너 안에서 실행합니다. 이 작업은 작업 기록에 남습니다.')}>
             <input value={cmd} onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void connect()} style={{ width: 280 }} />
           </Field>
           <button type="button" className="btn primary" disabled={!splitArgs(cmd).length} onClick={() => void connect()}>
-            {phase === 'ended' ? '새 터미널 열기' : '터미널 열기'}
+            {phase === 'ended' ? tr('새 터미널 열기') : tr('터미널 열기')}
           </button>
         </div>
       )}
       {phase === 'ended' && (
         <div className="note small" style={{ marginBottom: 8 }}>
-          {end === 'end' && exit !== undefined ? `프로세스가 끝났습니다(종료 코드 ${exit}).` : `${end === 'end' ? '화면 연결이 끝났습니다.' : streamEndText(end ?? 'closed')} 프로세스는 계속 돌고 있을 수 있습니다.`}
+          {end === 'end' && exit !== undefined ? tr('프로세스가 끝났습니다(종료 코드 {exit}).', { exit }) : tr('{p0} 프로세스는 계속 돌고 있을 수 있습니다.', { p0: end === 'end' ? tr('화면 연결이 끝났습니다.') : streamEndText(end ?? 'closed') })}
           {opId && (
             <>
               {' '}
               <button type="button" className="btn sm" onClick={() => void check()}>
-                결과 확인
-              </button>
+                {tr('결과 확인')}</button>
             </>
           )}
           {result && (
             <span className="row" style={{ marginTop: 6 }}>
               <OpBadge state={result.op.state} />
-              {result.running ? '아직 실행 중입니다.' : result.receipt?.exitCode !== undefined ? `종료 코드 ${result.receipt.exitCode}` : result.receipt ? `단계 ${result.receipt.phase}` : '상태를 읽지 못했습니다.'}
-              <span className="muted">작업 {opId?.slice(0, 8)}</span>
+              {result.running ? tr('아직 실행 중입니다.') : result.receipt?.exitCode !== undefined ? tr('종료 코드 {exitCode}', { exitCode: result.receipt.exitCode }) : result.receipt ? tr('단계 {phase}', { phase: result.receipt.phase }) : tr('상태를 읽지 못했습니다.')}
+              <span className="muted">{tr('작업')}{' '}{opId?.slice(0, 8)}</span>
             </span>
           )}
         </div>
       )}
-      {error !== undefined && <ErrorBand error={error} what="터미널을 열지 못했습니다" />}
+      {error !== undefined && <ErrorBand error={error} what={tr('터미널을 열지 못했습니다')} />}
       <div ref={host} className="terminal-host" />
     </div>
   );

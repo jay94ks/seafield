@@ -25,7 +25,7 @@ import (
 type WatchKey struct {
 	// Kind is "app", "volume", "network", "node", "tenant", "registry",
 	// "registry-maintenance" (a built-in registry's GC and prune jobs, named
-	// by the registry ID), "ingress", "dns", "certificate", "domain",
+	// by the registry ID), "ingress", "dns", "certificate", "domain", "provider-account",
 	// "host-grant" (a route host decision, named "<tenant>/<host>") or
 	// "acme-responder".
 	Kind string
@@ -56,7 +56,7 @@ type WatchRecords map[WatchKey][32]byte
 
 // WatchBooks is every book a change watch follows, by its root key. Managed
 // DNS is one row per network under services.ManagedDNSPrefix.
-var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, CertificatesKey, VPSKey, NodeShellKey, services.ManagedDNSPrefix}
+var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, CertificatesKey, ProviderAccountsKey, VPSKey, NodeShellKey, services.ManagedDNSPrefix}
 
 // WatchBookRevision is the root row revision of book: it moves with every
 // write to the book, so an unchanged revision means unchanged records. A
@@ -237,12 +237,22 @@ func (p Policy) WatchRecords(s state.State, book string) (WatchRecords, error) {
 		if c.ACMEResponder != nil && !out.add(WatchKey{Kind: "acme-responder", Tenant: "", Name: "acme-responder"}, c.ACMEResponder) {
 			return nil, ErrCatalog
 		}
+	case ProviderAccountsKey:
+		c, err := p.ProviderAccounts(s)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range c.Accounts {
+			if !out.add(WatchKey{Kind: "provider-account", Name: a.Name}, a.Public(c.Uses)) {
+				return nil, ErrCatalog
+			}
+		}
 	case VPSKey:
 		v, err := p.VPS(s)
 		if err != nil {
 			return nil, err
 		}
-		for _, a := range v.Accounts {
+		for _, a := range v.Settings {
 			if !out.add(WatchKey{Kind: "vps", Name: "account/" + a.Name}, a) {
 				return nil, ErrCatalog
 			}

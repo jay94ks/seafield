@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"sort"
 	"sync"
 
@@ -95,7 +95,7 @@ func (r *Runtime) publishNetworkLeave(ctx context.Context, v cluster.View, m ten
 	case reply.Committed.Result.Code != state.Applied:
 		return errNetworkLeaveRefused
 	}
-	log.Printf("network %s/%s: this server left (drained, nothing uses it)", m.Tenant, m.Logical)
+	logsub.Infof(logsub.Network, "network %s/%s: this server left (drained, nothing uses it)", m.Tenant, m.Logical)
 	return nil
 }
 
@@ -114,5 +114,5 @@ func (p *networkLeaveProblem) refused(m tenancy.Network) {
 		return
 	}
 	p.last = key
-	log.Printf("network %s/%s: leave refused at revision %d (condition failed; the last server leaves only once the network's DNS is off); retrying", m.Tenant, m.Logical, m.Revision)
+	logsub.Warnf(logsub.Network, "network %s/%s: leave refused at revision %d (condition failed; the last server leaves only once the network's DNS is off); retrying", m.Tenant, m.Logical, m.Revision)
 }

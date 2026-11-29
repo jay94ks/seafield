@@ -21,7 +21,7 @@ type Port struct {
 }
 
 // Locks are what stays open whatever the operator rules say: sfcd's own
-// SFCP port, node.yaml keep_open and this server's ingress listeners.
+// SFCP port, node.yaml firewall.open and this server's ingress listeners.
 type Locks struct {
 	Ports []Port
 }
@@ -47,7 +47,7 @@ func (l Locks) List() []Locked {
 		{Name: "icmpv6-neighbor", Reason: "IPv6 neighbor discovery and packet-too-big"},
 	}
 	for _, p := range l.sorted() {
-		out = append(out, Locked{Name: p.Reason, Proto: p.Proto, Port: p.Port, From: p.From, Reason: map[string]string{"sfcp": "SFCP between servers and remote CLI", "keep-open": "node.yaml firewall.keep_open", "ingress": "an ingress listener on this server"}[p.Reason]})
+		out = append(out, Locked{Name: p.Reason, Proto: p.Proto, Port: p.Port, From: p.From, Reason: map[string]string{"sfcp": "SFCP between servers and remote CLI", "keep-open": "node.yaml firewall.open", "ingress": "an ingress listener on this server"}[p.Reason]})
 	}
 	return out
 }

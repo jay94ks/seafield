@@ -5,26 +5,18 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// RegistryActionQuery asks for the change starting, stopping or deleting one
-// registry would submit.
-type RegistryActionQuery struct {
-	Tenant string
-	Query  control.RegistryActionQuery
-}
-
-func (q RegistryActionQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && q.Query.Valid() }
-
 // RegistryActionPlanMethod: the policy planner authorizes the action.
-var RegistryActionPlanMethod = define(Method[RegistryActionQuery, control.RegistryActionPlan]{Name: "registry-action-plan"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q RegistryActionQuery) (control.RegistryActionPlan, string) {
+var _ = define(api.RegistryActionPlanMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.RegistryActionQuery) (control.RegistryActionPlan, string) {
 	plan, err := s.Policy.PlanRegistryAction(view.State, session, time.Now().Unix(), q.Tenant, q.Query)
 	switch {
 	case err == nil:
@@ -38,7 +30,7 @@ var RegistryActionPlanMethod = define(Method[RegistryActionQuery, control.Regist
 })
 
 func (c Client) PlanRegistryAction(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, query control.RegistryActionQuery) (control.RegistryActionPlan, error) {
-	plan, err := call(ctx, c, peer, session, RegistryActionPlanMethod, RegistryActionQuery{Tenant: tenant, Query: query})
+	plan, err := call(ctx, c, peer, session, api.RegistryActionPlanMethod, api.RegistryActionQuery{Tenant: tenant, Query: query})
 	if err != nil {
 		return control.RegistryActionPlan{}, err
 	}

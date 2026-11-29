@@ -44,8 +44,7 @@ type CheckerScriptIntent struct {
 	At                     int64
 	Signature              []byte
 	Sequence               uint64
-	Fact                   *checker.SourceFact              `json:",omitempty"`
-	ModuleProgress         map[string]CheckerModuleProgress `json:",omitempty"`
+	Fact                   *checker.SourceFact `json:",omitempty"`
 }
 
 // CheckerComposeSource binds a staging-only child to its original compose
@@ -71,7 +70,7 @@ func checkerUploadID(i CheckerScriptIntent) [32]byte {
 }
 
 func checkerIntentBytes(i CheckerScriptIntent) []byte {
-	i.Data, i.Signature, i.Sequence, i.Fact, i.ModuleProgress = nil, nil, 0, nil, nil
+	i.Data, i.Signature, i.Sequence, i.Fact = nil, nil, 0, nil
 	raw, _ := json.Marshal(checkerScriptIntent(i))
 	return append([]byte("sfc-checker-script-intent-1\x00"), raw...)
 }
@@ -96,9 +95,6 @@ func validCheckerIntent(c Client, user string, i CheckerScriptIntent) bool {
 		return false
 	}
 	if s.Schema != 1 || s.Cluster != c.Cluster || s.User != user || s.Key == ([32]byte{}) || s.Issuer == ([32]byte{}) || s.IssuedAt < 0 || i.At < s.IssuedAt || i.At >= s.ExpiresAt || s.ExpiresAt-s.IssuedAt > access.MaxSessionSeconds || !ed25519.Verify(s.Issuer[:], access.SessionBytes(s), s.Signature) || !ed25519.Verify(s.Key[:], checkerIntentBytes(i), i.Signature) {
-		return false
-	}
-	if !validCheckerModules(i) {
 		return false
 	}
 	if i.Fact != nil {
@@ -225,7 +221,7 @@ func stageCheckerScript(home string, c Client, current access.Session, id, name 
 // ReplaceCheckerScript is a private-file CAS on only the send sequence/fact.
 // Source/pins/initial signature/CAS cannot change through recovery or relogin.
 func ReplaceCheckerScript(home string, c Client, current access.Session, old, next CheckerScriptIntent) error {
-	if !samePublic(old.ModuleProgress, next.ModuleProgress) || c.Verify(current) != nil || !validCheckerIntent(c, current.User, old) || !validCheckerIntent(c, current.User, next) || !bytes.Equal(checkerIntentBytes(old), checkerIntentBytes(next)) || !bytes.Equal(old.Signature, next.Signature) || !bytes.Equal(old.Data, next.Data) || next.Sequence < old.Sequence || next.Sequence > old.Sequence+1 || old.Fact != nil && (!samePublic(old.Fact, next.Fact) || next.Sequence != old.Sequence) || next.Sequence != old.Sequence && next.Fact != nil {
+	if c.Verify(current) != nil || !validCheckerIntent(c, current.User, old) || !validCheckerIntent(c, current.User, next) || !bytes.Equal(checkerIntentBytes(old), checkerIntentBytes(next)) || !bytes.Equal(old.Signature, next.Signature) || !bytes.Equal(old.Data, next.Data) || next.Sequence < old.Sequence || next.Sequence > old.Sequence+1 || old.Fact != nil && (!samePublic(old.Fact, next.Fact) || next.Sequence != old.Sequence) || next.Sequence != old.Sequence && next.Fact != nil {
 		return ErrPrivateState
 	}
 	return replaceCheckerIntent(home, c, current, old, next)

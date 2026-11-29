@@ -38,7 +38,7 @@ type archiveFlags struct {
 }
 
 func (a *archiveFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&a.store, "store", "", "storage root on the volume's server to keep the package in (default: the server's archive default, else its default root)")
+	fs.StringVar(&a.store, "store", "", "storage root on the volume's node to keep the package in (default: the node's archive default, else its default root)")
 	fs.BoolVar(&a.noCompress, "no-compress", false, "keep the package uncompressed (it is still sealed)")
 	fs.Var(&a.maxSize, "max-size", "most bytes to pack, such as 10GiB (default: the volume's size)")
 	fs.UintVar(&a.maxEntries, "max-entries", 100000, "most files and directories to pack (1..100000)")
@@ -77,7 +77,7 @@ func (a *archiveFlags) begin(v control.VolumeView, id string) (control.VolumeArc
 }
 
 func (a *archiveFlags) where() string {
-	where := "the server's archive default"
+	where := "the node's archive default"
 	if a.store != "" {
 		where = "storage root " + a.store
 	}
@@ -173,7 +173,7 @@ func volumeArchiveCommand(g *globals) *cli.Command {
 		Short: "Pack a taken-down app's volume into a sealed file and free its space",
 		Long: `Packs the volume's files (tar, zstd unless --no-compress) into one package
 sealed to the cluster key and the administrator's key, keeps it on a
-storage root of the same server and empties the volume. The volume keeps
+storage root of the same node and empties the volume. The volume keeps
 its name, owner and reserved size; nothing can use it until
 'sfcli volume unarchive APP/VOLUME'.
 
@@ -238,7 +238,7 @@ func volumeUnarchiveCommand(g *globals) *cli.Command {
 		Name:  "unarchive",
 		Args:  "APP/VOLUME [ARCHIVE]",
 		Short: "Restore an archived volume in place and delete its package",
-		Long: `Unpacks the volume's package into the same, emptied volume on its server,
+		Long: `Unpacks the volume's package into the same, emptied volume on its node,
 checks the files against the package and deletes the package. The app
 can then be deployed again with 'sfcli app deploy'.`,
 		Flags: func(fs *flag.FlagSet) { f.register(fs, true, true) },
@@ -533,7 +533,7 @@ func appArchiveCommand(g *globals) *cli.Command {
 		Args:  "APP",
 		Short: "Archive every volume of a taken-down app",
 		Long: `Runs 'sfcli volume archive' for each of the app's ready volumes: packs and
-seals them on their servers and empties them. Volumes already archived
+seals them on their nodes and empties them. Volumes already archived
 are skipped. --max-size, when given, applies to each volume; otherwise
 each volume's own size is used. Bring them back with
 'sfcli volume unarchive APP/VOLUME', then 'sfcli app deploy'.`,
@@ -624,16 +624,16 @@ func volumeArchiveOpenCommand() *cli.Command {
 		Name:  "open",
 		Args:  "PACKAGE-DIR",
 		Short: "Unseal a package into a tar file with the administrator's key (no cluster needed)",
-		Long: `PACKAGE-DIR is one archive's directory on the server's storage root,
+		Long: `PACKAGE-DIR is one archive's directory on the node's storage root,
 <root>/.sfc-archive/<tenant>/<app>/<volume>/<archive>, holding data.mdbk and
-manifest. Copy it off the server if the cluster is gone.
+manifest. Copy it off the node if the cluster is gone.
 
 The package is unsealed with --key-file (the same key file given to
 'volume archive admin-key'), decompressed and checked whole against its
 manifest, and written to --out as a tar file (which must not exist). Unpack
 it with 'tar -xpf FILE' (as root to keep the owners). A file that fails a
-check is removed. The manifest's server key is printed so it can be
-compared with the server that wrote it.`,
+check is removed. The manifest's node key is printed so it can be
+compared with the node that wrote it.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&keyFile, "key-file", "", "the administrator's key `file`")
 			fs.StringVar(&out, "out", "", "tar `file` to write (must not exist)")
@@ -700,7 +700,7 @@ compared with the server that wrote it.`,
 				return cli.ExitError{Code: 3, Err: fmt.Errorf("the package failed its check and nothing was kept: %w", err)}
 			}
 			fmt.Fprintf(c.Err, "Wrote %s: volume %s of tenant %s (generation %d), %s in %d entries, archive %s.\n", out, volumeName(m.Scope), m.Scope.Tenant, m.Scope.Generation, cli.Size(m.Tar.DataBytes), m.Tar.Entries, m.ID)
-			fmt.Fprintf(c.Err, "Packed by server key %s at %s.\n", hex.EncodeToString(m.Node[:]), time.Unix(m.At, 0).Local().Format("2006-01-02 15:04:05"))
+			fmt.Fprintf(c.Err, "Packed by node key %s at %s.\n", hex.EncodeToString(m.Node[:]), time.Unix(m.At, 0).Local().Format("2006-01-02 15:04:05"))
 			return nil
 		},
 	}

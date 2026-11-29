@@ -7,7 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"time"
 
@@ -76,7 +76,7 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 			if n, err := r.builtinValues.Retain(nil, mark); err != nil {
 				r.noteBuiltinUpkeep("not a voter; delete local values: %v", err)
 			} else if n > 0 {
-				log.Printf("builtin vault: not a voter; deleted %d local values", n)
+				logsub.Infof(logsub.Vault, "builtin vault: not a voter; deleted %d local values", n)
 			}
 		}
 		return
@@ -119,7 +119,7 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 				continue
 			}
 			if err := r.reportBuiltinHolder(ctx, view.State, realm, h); err != nil {
-				log.Printf("builtin vault: holder report for %s %s/%d: %v", realm, h.Object, h.Revision, err)
+				logsub.Warnf(logsub.Vault, "builtin vault: holder report for %s %s/%d: %v", realm, h.Object, h.Revision, err)
 			}
 		}
 		// A value of a write still on its way to Raft is kept too.
@@ -140,7 +140,7 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 		return
 	}
 	if n > 0 {
-		log.Printf("builtin vault: deleted %d local values nothing reads", n)
+		logsub.Infof(logsub.Vault, "builtin vault: deleted %d local values nothing reads", n)
 	}
 	r.noteBuiltinUpkeep("")
 	// The counts (never values) show from outside whether this voter holds
@@ -149,7 +149,7 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 		counts := fmt.Sprintf("%d local values; %d revisions still readable", count, len(keep))
 		if counts != r.builtinUpkeepCounts {
 			r.builtinUpkeepCounts = counts
-			log.Printf("builtin vault: %s", counts)
+			logsub.Infof(logsub.Vault, "builtin vault: %s", counts)
 		}
 	}
 }
@@ -167,10 +167,10 @@ func (r *Runtime) noteBuiltinUpkeep(format string, args ...any) {
 	previous := r.builtinUpkeepWhy
 	r.builtinUpkeepWhy = reason
 	if reason == "" {
-		log.Printf("builtin vault: upkeep runs again (was: %s)", previous)
+		logsub.Infof(logsub.Vault, "builtin vault: upkeep runs again (was: %s)", previous)
 		return
 	}
-	log.Printf("builtin vault: upkeep stopped: %s", reason)
+	logsub.Infof(logsub.Vault, "builtin vault: upkeep stopped: %s", reason)
 }
 
 // fillBuiltin copies the sealed value of h from a holder voter, checking that
@@ -196,7 +196,7 @@ func (r *Runtime) fillBuiltin(ctx context.Context, members membership.Directory,
 			continue
 		}
 		if err = r.builtinValues.Put("held/"+v.StoreKey(), v); err != nil {
-			log.Printf("builtin vault: cannot store %s %s/%d: %v", realm, h.Object, h.Revision, err)
+			logsub.Warnf(logsub.Vault, "builtin vault: cannot store %s %s/%d: %v", realm, h.Object, h.Revision, err)
 			return false
 		}
 		return true

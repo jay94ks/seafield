@@ -6,6 +6,7 @@ import type { TaskView } from '../api/types';
 import { Dialog } from './Dialog';
 import { Badge, Segmented, Tile, type Tone } from './ui';
 import { fmtBytes, hhmmss } from '../lib/format';
+import { tr } from '../i18n';
 
 const TerminalPane = lazy(() => import('./TerminalPane'));
 
@@ -13,10 +14,10 @@ type Tab = 'logs' | 'stats' | 'top' | 'exec';
 type Phase = 'connecting' | 'live' | 'ended' | 'failed';
 
 const PHASE: Record<Phase, [Tone, string]> = {
-  connecting: ['pr', '연결 중'],
-  live: ['ok', '따라가는 중'],
-  ended: ['un', '끝남'],
-  failed: ['er', '끊김'],
+  connecting: ['pr', tr('연결 중')],
+  live: ['ok', tr('따라가는 중')],
+  ended: ['un', tr('끝남')],
+  failed: ['er', tr('끊김')],
 };
 
 /** follow()를 열고 상태·대상을 관리한다. key가 바뀌면 다시 연다. */
@@ -54,19 +55,18 @@ export function StatusLine({ phase, target, endCode, onReconnect, extra }: { pha
         <Badge tone={tone}>{label}</Badge>
         {target && (
           <span className="muted">
-            {target.node} · 세대 {target.generation}
-            {target.startedAt ? ` · 시작 ${hhmmss(target.startedAt)}` : ''}
+            {target.node} {' '}{tr('· 세대')}{' '}{target.generation}
+            {target.startedAt ? tr(' · 시작 {p0}', { p0: hhmmss(target.startedAt) }) : ''}
           </span>
         )}
         {phase === 'failed' && endCode && <span>{streamEndText(endCode)}</span>}
-        {phase === 'ended' && <span className="muted">서버가 스트림을 끝냈습니다.</span>}
+        {phase === 'ended' && <span className="muted">{tr('노드가 스트림을 끝냈습니다.')}</span>}
       </span>
       <span className="row">
         {extra}
         {(phase === 'failed' || phase === 'ended') && (
           <button type="button" className="btn sm" onClick={onReconnect}>
-            다시 잇기
-          </button>
+            {tr('다시 잇기')}</button>
         )}
       </span>
     </div>
@@ -102,7 +102,7 @@ function LogsPane({ task }: { task: TaskView }) {
       return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
     });
   });
-  // 새로 열면(조건 바뀜·다시 잇기) 화면을 비운다. 서버가 tail부터 다시 보낸다.
+  // 새로 열면(조건 바뀜·다시 잇기) 화면을 비운다. 노드가 tail부터 다시 보낸다.
   useEffect(() => {
     if (s.phase === 'connecting') {
       setLines([]);
@@ -117,35 +117,29 @@ function LogsPane({ task }: { task: TaskView }) {
     <>
       <div className="row small" style={{ marginBottom: 8 }}>
         <label className="row">
-          처음에
-          <select value={tail} onChange={(e) => setTail(Number(e.target.value))}>
+          {tr('처음에')}<select value={tail} onChange={(e) => setTail(Number(e.target.value))}>
             {[50, 200, 1000, 5000].map((n) => (
               <option key={n} value={n}>
-                {n}줄
-              </option>
+                {n}{tr('줄')}</option>
             ))}
           </select>
         </label>
         <label className="row">
-          <input type="checkbox" checked={stdout} onChange={(e) => setStdout(e.target.checked)} /> 표준 출력
-        </label>
+          <input type="checkbox" checked={stdout} onChange={(e) => setStdout(e.target.checked)} /> {' '}{tr('표준 출력')}</label>
         <label className="row">
-          <input type="checkbox" checked={stderr} onChange={(e) => setStderr(e.target.checked)} /> 오류 출력
-        </label>
+          <input type="checkbox" checked={stderr} onChange={(e) => setStderr(e.target.checked)} /> {' '}{tr('오류 출력')}</label>
         <label className="row">
-          <input type="checkbox" checked={follow_} onChange={(e) => setFollow(e.target.checked)} /> 끝 따라가기
-        </label>
-        <input type="search" placeholder="줄 찾기" value={find} onChange={(e) => setFind(e.target.value)} style={{ width: 160 }} />
+          <input type="checkbox" checked={follow_} onChange={(e) => setFollow(e.target.checked)} /> {' '}{tr('끝 따라가기')}</label>
+        <input type="search" placeholder={tr('줄 찾기')} value={find} onChange={(e) => setFind(e.target.value)} style={{ width: 160 }} />
       </div>
       <StatusLine
         {...s}
         onReconnect={s.reconnect}
         extra={
           <>
-            <span className="muted">{lines.length}줄</span>
+            <span className="muted">{lines.length}{tr('줄')}</span>
             <button type="button" className="btn sm" onClick={() => setLines([])}>
-              화면 비우기
-            </button>
+              {tr('화면 비우기')}</button>
           </>
         }
       />
@@ -159,7 +153,7 @@ function LogsPane({ task }: { task: TaskView }) {
             {l.text || ' '}
           </div>
         ))}
-        {shown.length === 0 && <span className="muted">{s.phase === 'connecting' ? '연결하는 중…' : find ? '찾는 줄이 없습니다.' : '아직 로그가 없습니다.'}</span>}
+        {shown.length === 0 && <span className="muted">{s.phase === 'connecting' ? tr('연결하는 중…') : find ? tr('찾는 줄이 없습니다.') : tr('아직 로그가 없습니다.')}</span>}
       </pre>
     </>
   );
@@ -172,16 +166,16 @@ function StatsPane({ task }: { task: TaskView }) {
   const st = sample?.stats;
   return (
     <>
-      <StatusLine {...s} onReconnect={s.reconnect} extra={st && <span className="muted">{hhmmss(st.sampleAt)} 기준 · 5초마다</span>} />
+      <StatusLine {...s} onReconnect={s.reconnect} extra={st && <span className="muted">{tr('{at} 기준 · 5초마다', { at: hhmmss(st.sampleAt) })}</span>} />
       {!st ? (
-        <p className="muted">{s.phase === 'connecting' ? '연결하는 중…' : '아직 표본이 없습니다.'}</p>
+        <p className="muted">{s.phase === 'connecting' ? tr('연결하는 중…') : tr('아직 표본이 없습니다.')}</p>
       ) : (
         <div className="grid tiles">
           <Tile label="CPU" value={st.cpuPercent !== undefined ? `${st.cpuPercent.toFixed(1)}%` : '—'} sub={st.cpuStatus && st.cpuStatus !== 'ok' ? st.cpuStatus : undefined} />
-          <Tile label="메모리" value={fmtBytes(st.memoryBytes)} sub={st.memoryLimitBytes ? `한도 ${fmtBytes(st.memoryLimitBytes)}` : undefined} />
-          <Tile label="네트워크 받음 / 보냄" value={`${fmtBytes(st.networkRXBytes)} / ${fmtBytes(st.networkTXBytes)}`} />
-          <Tile label="디스크 읽기 / 쓰기" value={`${fmtBytes(st.blockReadBytes)} / ${fmtBytes(st.blockWriteBytes)}`} />
-          <Tile label="프로세스 수" value={st.pids ?? '—'} />
+          <Tile label={tr('메모리')} value={fmtBytes(st.memoryBytes)} sub={st.memoryLimitBytes ? tr('한도 {p0}', { p0: fmtBytes(st.memoryLimitBytes) }) : undefined} />
+          <Tile label={tr('네트워크 받음 / 보냄')} value={`${fmtBytes(st.networkRXBytes)} / ${fmtBytes(st.networkTXBytes)}`} />
+          <Tile label={tr('디스크 읽기 / 쓰기')} value={`${fmtBytes(st.blockReadBytes)} / ${fmtBytes(st.blockWriteBytes)}`} />
+          <Tile label={tr('프로세스 수')} value={st.pids ?? '—'} />
         </div>
       )}
     </>
@@ -194,9 +188,9 @@ export function TopPane({ task, intervalSec = 5 }: { task: TaskView; intervalSec
   const s = useFollow(task, params, (e) => e.type === 'sample' && e.sample.titles && setSample(e.sample));
   return (
     <>
-      <StatusLine {...s} onReconnect={s.reconnect} extra={sample && <span className="muted">{hhmmss(sample.observedAt)} 기준 · {intervalSec}초마다</span>} />
+      <StatusLine {...s} onReconnect={s.reconnect} extra={sample && <span className="muted">{tr('{at} 기준 · {n}초마다', { at: hhmmss(sample.observedAt), n: intervalSec })}</span>} />
       {!sample?.titles ? (
-        <p className="muted">{s.phase === 'connecting' ? '연결하는 중…' : '아직 표본이 없습니다.'}</p>
+        <p className="muted">{s.phase === 'connecting' ? tr('연결하는 중…') : tr('아직 표본이 없습니다.')}</p>
       ) : (
         <div className="table-wrap">
           <table className="tbl">
@@ -245,17 +239,16 @@ export function MTopList({ task, pids }: { task: TaskView; pids?: number }) {
     <>
       <div className="m-sec">
         <span>
-          프로세스 {rows.length || pids || ''}
-          {cpu >= 0 ? ' · CPU 높은 순' : ''}
+          {tr('프로세스')}{' '}{rows.length || pids || ''}
+          {cpu >= 0 ? tr(' · CPU 높은 순') : ''}
         </span>
         {(s.phase === 'ended' || s.phase === 'failed') && (
           <button type="button" className="linkish" onClick={s.reconnect}>
-            다시 연결
-          </button>
+            {tr('다시 연결')}</button>
         )}
       </div>
       {!sample?.titles ? (
-        <span className="muted small">{s.phase === 'connecting' ? '연결하는 중…' : '아직 표본이 없습니다.'}</span>
+        <span className="muted small">{s.phase === 'connecting' ? tr('연결하는 중…') : tr('아직 표본이 없습니다.')}</span>
       ) : (
         <div className="li">
           {shown.map((p, i) => (
@@ -273,8 +266,7 @@ export function MTopList({ task, pids }: { task: TaskView; pids?: number }) {
           ))}
           {rows.length > shown.length && (
             <button type="button" style={{ color: 'var(--accent)', fontSize: 13 }} onClick={() => setAll(true)}>
-              {rows.length - shown.length}개 더 보기
-            </button>
+              {tr('{n}개 더 보기', { n: rows.length - shown.length })}</button>
           )}
         </div>
       )}
@@ -289,18 +281,18 @@ export function ContainerConsole({ task, canExec, onClose, initial = 'logs' }: {
     <Dialog title={<code>{task.standalone ?? `${task.app}-${task.service}-${task.instance}`}</code>} onClose={onClose} width={720}>
       <div className="row between" style={{ marginBottom: 10 }}>
         <Segmented
-          label="보기"
+          label={tr('보기')}
           value={tab}
           onChange={setTab}
           options={[
-            ['logs', '로그'],
-            ['stats', '자원 사용'],
-            ['top', '프로세스'],
-            ['exec', '터미널'],
+            ['logs', tr('로그')],
+            ['stats', tr('자원 사용')],
+            ['top', tr('프로세스')],
+            ['exec', tr('터미널')],
           ]}
         />
         <span className="muted small">
-          {task.tenant} · {task.standalone ? '단독 컨테이너 · ' : ''}
+          {task.tenant} · {task.standalone ? tr('단독 컨테이너 · ') : ''}
           {task.node}
         </span>
       </div>
@@ -309,11 +301,11 @@ export function ContainerConsole({ task, canExec, onClose, initial = 'logs' }: {
       {tab === 'top' && <TopPane task={task} />}
       {tab === 'exec' &&
         (canExec ? (
-          <Suspense fallback={<p className="muted">터미널을 불러오는 중…</p>}>
+          <Suspense fallback={<p className="muted">{tr('터미널을 불러오는 중…')}</p>}>
             <TerminalPane task={task} />
           </Suspense>
         ) : (
-          <p className="note small">터미널은 이 작업 공간의 관리자만 열 수 있습니다.</p>
+          <p className="note small">{tr('터미널은 이 테넌트의 관리자만 열 수 있습니다.')}</p>
         ))}
     </Dialog>
   );

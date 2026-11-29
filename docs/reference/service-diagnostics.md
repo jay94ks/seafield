@@ -16,9 +16,9 @@ User Request는 다음 필드를 사용한다. `Schema`는1이며 `Nonce`는 SDK
 {"Schema":1,"Method":"service-call","Nonce":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"Params":{"Tenant":"shop","Call":{"App":"storefront","Service":"api","Port":8080,"Path":"/approve","Method":"POST","Headers":{"Content-Type":"application/json"},"TimeoutMS":10000,"Scheme":"http"},"Input":{"Length":2,"Digest":[68,19,111,163,85,179,103,138,17,70,173,22,247,232,100,158,148,251,79,194,31,231,126,131,16,192,96,246,28,170,255,138]}}}
 ```
 
-typed method다(`Params: ServiceCallQuery`, 응답은 `Data`). `Nonce`와 `Input.Digest`는 Go `[32]byte`의 32개 숫자 배열이며 hex/base64 문자열이 아니다. `Input.Digest`는 원 body의 SHA-256이고, frame tag2의 Envelope SHA-256과 구분한다. `Call.Body`를 JSON에 넣지 않는다. 최대256KiB body는 기존 User kind4의 순차 입력으로 보내며, 서버는 길이·digest·EOF를 모두 확인한 뒤에만 POST한다. 빈 body도 SHA-256(empty)와 EOF가 필요하다. SDK `Client.CallService(ctx, peer, session, tenant, servicecall.Request)`에는 `Body []byte`를 전달한다.
+typed method다(`Params: ServiceCallQuery`, 응답은 `Data`). `Nonce`와 `Input.Digest`는 Go `[32]byte`의 32개 숫자 배열이며 hex/base64 문자열이 아니다. `Input.Digest`는 원 body의 SHA-256이고, frame tag2의 Envelope SHA-256과 구분한다. `Call.Body`를 JSON에 넣지 않는다. 최대256KiB body는 기존 User kind4의 순차 입력으로 보내며, 노드는 길이·digest·EOF를 모두 확인한 뒤에만 POST한다. 빈 body도 SHA-256(empty)와 EOF가 필요하다. SDK `Client.CallService(ctx, peer, session, tenant, servicecall.Request)`에는 `Body []byte`를 전달한다.
 
-서버는 현재 앱 Binding·원 Task 세대/리비전·fresh Healthy 관측과 설치된 owner를 확인한다. 같은 서버의 후보를 우선하고 이후 노드/Task 이름순으로 선택한다. 실행 owner는 현재 quorum의 권한/원 Task를 재검사하고 실제 Docker native 신원·IP·process 상태를 확인하며 원 Task read lease를 I/O 종료까지 보유한다. 사용자에게 IP·host·proxy·redirect 대상·Task/native를 입력받지 않는다. 현재 단일 네트워크와 주소가 확정된 Task의 원 IP로 한 번 연결한다. 포트는 그 컨테이너의 TCP 포트이며 호스트 published port나 Ingress gateway를 선택하는 입력이 아니다.
+노드는 현재 앱 Binding·원 Task 세대/리비전·fresh Healthy 관측과 설치된 owner를 확인한다. 같은 노드의 후보를 우선하고 이후 노드/Task 이름순으로 선택한다. 실행 owner는 현재 quorum의 권한/원 Task를 재검사하고 실제 Docker native 신원·IP·process 상태를 확인하며 원 Task read lease를 I/O 종료까지 보유한다. 사용자에게 IP·host·proxy·redirect 대상·Task/native를 입력받지 않는다. 현재 단일 네트워크와 주소가 확정된 Task의 원 IP로 한 번 연결한다. 포트는 그 컨테이너의 TCP 포트이며 호스트 published port나 Ingress gateway를 선택하는 입력이 아니다.
 
 권한은 tenant manager 또는 시스템 관리자의 현재 `call-service`다. Session의 명시 action scope와 credential의 허용 operation `service-call`도 함께 적용한다. `deploy`나 `read`만 있는 Session에는 허용하지 않는다. 노드 키 자체는 사용자 승인을 대신하지 않는다.
 
@@ -37,9 +37,9 @@ typed method다(`Params: ServiceCallQuery`, 응답은 `Data`). `Nonce`와 `Input
 HTTPS는 기본 OS 신뢰와 선택한 tenant의 **설치된 CA bundle**로 실제 Task IP SAN을 검사한다. hostname/Host를 임의 지정하거나 인증서를 자동 신뢰하지 않는다. 담당 노드의 설정 예시는 다음과 같다. CA 파일은 읽기 전용 신뢰 자료이며 private key/사용자 업로드가 아니다. 현재 설치 설정에 따라 daemon 시작 시 읽는다. 관리형 사용자 catalog 노드에서 tenant별 한 묶음, 최대64개를 설정하고 각 파일은 최대1MiB다. 상대 경로는 노드 설정 파일의 디렉터리를 기준으로 해석한다. 이 trust 설정은 Ingress의 [인증서 보관함](certificate-store.md)·`CertificateMaterial`과 독립적이며 사용자 호출이 인증서 항목이나 tenant CA를 생성·갱신하지 않는다.
 
 ```yaml
-service_cas:
+cas:
   - tenant: shop
-    ca_file: /etc/sfc/shop-service-ca.pem
+    ca: /etc/sfc/shop-service-ca.pem
 ```
 
 `--insecure-skip-verify`는 해당 HTTPS 한 호출에만 적용되며 저장된 신뢰를 변경하지 않는다. TLS 인증서·handshake 오류와 HTTP 포트에 HTTPS를 사용한 오류는 `SERVICE_CALL_TLS`, TCP 연결 실패는 `SERVICE_CALL_REFUSED`다.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 목업: 서버 › VPS 관리 (UI-12B, docs/reference/web-api/54-vps.md). 단계 바뀜은 몇 초 뒤 저절로 일어난다.
+// 목업: 노드 › VPS 관리 (UI-12B, docs/reference/web-api/54-vps.md). 단계 바뀜은 몇 초 뒤 저절로 일어난다.
 // 공급자 키는 받기만 하고 남기지 않는다(끝 네 글자만).
 import type { RawResponse } from '../client';
 import type { VpsAccount, VpsServer, VpsServerStatus, VpsAccountStatus, VpsOffer, VpsDnsPlan } from '../vps';
@@ -9,7 +9,7 @@ import * as fx from './fixtures';
 
 type Applied = { code: number; errorCode?: string } | void;
 interface Ctx {
-  on: (method: string, pattern: string, h: (m: string[], body: Record<string, unknown>, q: URLSearchParams) => RawResponse) => void;
+  on: (method: string, pattern: string, h: (m: string[], body: Record<string, unknown>, q: URLSearchParams) => RawResponse | undefined) => void;
   ok: (json: unknown, status?: number) => RawResponse;
   err: (status: number, code: string, message?: string) => RawResponse;
   user: () => fx.MockUser;
@@ -70,6 +70,8 @@ export function registerVps({ on, ok, err, user, submit }: Ctx) {
   const deny = () => err(403, 'denied', '시스템 관리자 권한이 필요합니다.');
   const rev = (b: Record<string, unknown>) => (b.expected === undefined ? st.revision : Number(b.expected));
   const cas = (b: Record<string, unknown>): Applied => (rev(b) !== st.revision ? { code: 1 } : undefined);
+  // 공급자 경로는 VPS 목록 revision을 받지 않는다
+  const casOpt = (b: Record<string, unknown>): Applied => (b.expected === undefined ? undefined : cas(b));
   const bump = () => void st.revision++;
   const statusOf = (s: VpsServer): VpsServerStatus | undefined => {
     const off = s.phase === 'stopping' || s.phase === 'stopped' || s.phase === 'capped';
@@ -116,7 +118,9 @@ export function registerVps({ on, ok, err, user, submit }: Ctx) {
   });
 
   // 공급자 계정
-  on('POST', '/system/vps/accounts', (_m, b) => {
+  // 계정 연결·키 교체·지우기는 외부 공급자 경로(60-providers.md). iwinv 계정만 받고 나머지는 보유 VPS 목업으로 넘긴다
+  on('POST', '/system/providers', (_m, b) => {
+    if (b.vendor !== 'iwinv') return undefined;
     if (!admin()) return deny();
     const name = String(b.name ?? '').trim();
     if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name)) return err(422, 'invalid', 'name');
@@ -130,14 +134,14 @@ export function registerVps({ on, ok, err, user, submit }: Ctx) {
       bump();
     });
   });
-  on('POST', '/system/vps/accounts/:a/rotate-key', (m, b) => {
-    if (!admin()) return deny();
+  on('POST', '/system/providers/:a/rotate-key', (m, b) => {
     const a = st.accounts.find((x) => x.name === m[0]);
-    if (!a) return err(404, 'not-found');
+    if (!a) return undefined;
+    if (!admin()) return deny();
     const hint = String(b.accessKey ?? '').slice(-4).toUpperCase();
     const reject = /bad|wrong/i.test(String(b.secretKey ?? ''));
     return submit(user(), { ...b, accessKey: undefined, secretKey: undefined, target: a.name }, 'put-vps-account', () => {
-      const c = cas(b);
+      const c = casOpt(b);
       if (c) return c;
       Object.assign(a, { keyHint: hint, sshKeyID: undefined, updatedBy: user().username, updatedAt: now() });
       if (reject) st.rejected.add(a.name);
@@ -167,13 +171,13 @@ export function registerVps({ on, ok, err, user, submit }: Ctx) {
       bump();
     });
   });
-  on('DELETE', '/system/vps/accounts/:a', (m, b) => {
-    if (!admin()) return deny();
+  on('DELETE', '/system/providers/:a', (m, b) => {
     const a = st.accounts.find((x) => x.name === m[0]);
-    if (!a) return err(404, 'not-found');
+    if (!a) return undefined;
+    if (!admin()) return deny();
     if (st.servers.some((s) => s.account === a.name)) return err(409, 'in-use', '이 계정으로 만든 VPS 서버가 남아 있습니다.');
     return submit(user(), { ...b, target: a.name }, 'remove-vps-account', () => {
-      const c = cas(b);
+      const c = casOpt(b);
       if (c) return c;
       st.accounts.splice(st.accounts.indexOf(a), 1);
       st.rejected.delete(a.name);
@@ -186,7 +190,7 @@ export function registerVps({ on, ok, err, user, submit }: Ctx) {
     if (!admin()) return deny();
     const name = String(b.name ?? '').trim();
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return err(422, 'invalid', 'name');
-    if (st.servers.some((s) => s.name === name) || fx.members.some((x) => x.id === name)) return err(409, 'exists', '같은 이름의 서버가 있습니다.');
+    if (st.servers.some((s) => s.name === name) || fx.members.some((x) => x.id === name)) return err(409, 'exists', '같은 이름의 노드가 있습니다.');
     if (!st.accounts.some((a) => a.name === b.account)) return err(422, 'invalid', 'account');
     return submit(user(), { ...b, target: name }, 'create-vps-node', () => {
       const c = cas(b);
@@ -217,7 +221,7 @@ export function registerVps({ on, ok, err, user, submit }: Ctx) {
     if (!admin()) return deny();
     const s = st.servers.find((x) => x.name === m[0]);
     if (!s) return err(404, 'not-found');
-    if (s.phase !== 'stopped' && s.phase !== 'capped') return err(409, 'phase', '중지된 서버만 켭니다.');
+    if (s.phase !== 'stopped' && s.phase !== 'capped') return err(409, 'phase', '중지된 노드만 켭니다.');
     return submit(user(), { ...b, target: s.name }, 'start-vps-node', () => {
       const c = cas(b);
       if (c) return c;

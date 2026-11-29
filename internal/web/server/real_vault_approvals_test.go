@@ -141,7 +141,7 @@ func TestRealServerDeployGroupApproval(t *testing.T) {
 	if row["group"] != "shop-db" || row["app"] != "web" || row["revoking"] != false || len(row["issuer"].(string)) != 64 {
 		t.Fatalf("granted row: %v", row)
 	}
-	// The workspace's secret manager revokes it (as the approval realm's
+	// The tenant's secret manager revokes it (as the approval realm's
 	// manager; Jay 2026-11-26).
 	revoke := op()
 	if code, out := f.do("POST", "/api/v1/t/shop/vault/approvals/granted/"+row["id"].(string)+"/revoke", map[string]any{"opId": revoke}); opState(t, code, out) != "applied" {

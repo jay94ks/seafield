@@ -197,9 +197,9 @@ func (f *managedRegistryNative) verifyRegistryPruneNonemptyNative(t *testing.T, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner.registryPruneMu.Lock()
+	owner.registry.pruneMu.Lock()
 	frozenPending, err := owner.loadRegistryPrunePreview(pending.Change)
-	owner.registryPruneMu.Unlock()
+	owner.registry.pruneMu.Unlock()
 	if err != nil || len(frozenPending.Items) == 0 {
 		t.Fatal("pending original prune lost frozen items", err)
 	}
@@ -233,9 +233,9 @@ func (f *managedRegistryNative) verifyRegistryPruneNonemptyNative(t *testing.T, 
 	if err != nil || local.Prune == nil || local.Prune.Sent || local.Prune.Next != uint32(len(doc.Items)) || local.Owner != owner.Identity.Public || local.Target != first.Change.DigestValue() || !reflect.DeepEqual(local.Result, first.Result) {
 		t.Fatal("shared nonempty result differs from original durable owner receipt", err)
 	}
-	owner.registryPruneMu.Lock()
+	owner.registry.pruneMu.Lock()
 	frozen, err := owner.loadRegistryPrunePreview(first.Change)
-	owner.registryPruneMu.Unlock()
+	owner.registry.pruneMu.Unlock()
 	if err != nil || frozen.Digest() != first.Change.Prune.Fact.Preview || len(frozen.Items) != len(doc.Items) {
 		t.Fatal("accepted nonempty prune lost original frozen native selection", err)
 	}

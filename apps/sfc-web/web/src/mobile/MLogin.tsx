@@ -14,6 +14,8 @@ import { MutationError, OpPanel } from '../components/OpPanel';
 import { LoginForm } from '../pages/Login';
 import { useKeyRegistration } from '../pages/Account';
 import { usePoll } from '../lib/usePoll';
+import { tr } from '../i18n';
+import { LangPicker } from '../components/LangPicker';
 
 const LATER = 'sfc.mobile.keyLater';
 /** 이 브라우저에 그 사용자의 등록된 키가 없고, 이번 창에서 '나중에'를 누르지 않았으면 권한다 */
@@ -41,14 +43,14 @@ export function MLogin({ onDone }: { onDone: () => void }) {
           <BrandMark size={56} />
         </span>
         <b>Seafield Cluster</b>
-        <span className="muted">관리 웹 · 로그인</span>
+        <span className="muted">{tr('관리 웹 · 로그인')}</span>
       </div>
       <LoginForm phone onDone={onDone} />
-      <span className="muted small">최초 관리자 등록은 넓은 화면에서 · CLI: <code>sfcli enroll-admin</code></span>
+      <span className="muted small">{tr('최초 관리자 등록은 넓은 화면에서 · CLI:')}{' '}<code>sfcli enroll-admin</code></span>
+      <LangPicker />
       {API_MODE === 'mock' && (
         <div className="bn warn small">
-          목업 계층: <code>alice/alice</code>(시스템 관리자), <code>bob/bob</code>(shop 읽기)로 로그인할 수 있습니다.
-        </div>
+          {tr('목업 계층:')}{' '}<code>alice/alice</code>{tr('(시스템 관리자),')}{' '}<code>bob/bob</code>{tr('(shop 읽기)로 로그인할 수 있습니다.')}</div>
       )}
     </div>
   );
@@ -87,48 +89,43 @@ export function MKeySetupPage() {
   return (
     <div className="m-login" style={{ paddingTop: 20, gap: 14 }}>
       <div className="bn ok">
-        {session.method === 'token' ? '토큰' : '비밀번호'}으로 로그인했습니다 · {session.user.username}
+        {session.method === 'token' ? tr('토큰') : tr('비밀번호')}{tr('으로 로그인했습니다 ·')}{' '}{session.user.username}
       </div>
-      <b style={{ fontSize: 18 }}>이 브라우저용 키 만들기</b>
+      <b style={{ fontSize: 18 }}>{tr('이 브라우저용 키 만들기')}</b>
       <div className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
-        이 휴대폰 브라우저에서 개인키를 만들고 공개키만 서버에 등록합니다. 다음부터는 이 키로 로그인합니다.
-      </div>
+        {tr('이 휴대폰 브라우저에서 개인키를 만들고 공개키만 클러스터에 등록합니다. 다음부터는 이 키로 로그인합니다.')}</div>
       {reg.step === 'done' && reg.m.op ? (
         <>
           <OpPanel op={reg.m.op} onChange={(o) => reg.m.setOp(o)} />
           <button type="button" className="mbtn pri" style={{ height: 48 }} onClick={() => navigate(from, { replace: true })}>
-            {done ? '계속' : '나중에 확인'}
+            {done ? tr('계속') : tr('나중에 확인')}
           </button>
         </>
       ) : (
         <>
           <label className="fld">
-            키 이름
-            <span className="in">
+            {tr('키 이름')}<span className="in">
               <span className="muted">{session.user.username} · </span>
-              <input value={label} onChange={(e) => setLabel(e.target.value)} aria-label="키 이름" />
+              <input value={label} onChange={(e) => setLabel(e.target.value)} aria-label={tr('키 이름')} />
             </span>
           </label>
           <label className="fld">
-            키 암호 문구
-            <input className="in" type="password" placeholder="8자 이상" value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" />
+            {tr('키 암호 문구')}<input className="in" type="password" placeholder={tr('8자 이상')} value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" />
           </label>
           <label className="fld">
-            암호 문구 확인
-            <input className="in" type="password" placeholder="한 번 더" value={p2} onChange={(e) => setP2(e.target.value)} autoComplete="new-password" />
-            {p2 && p1 !== p2 && <span className="small" style={{ color: 'var(--er)' }}>두 암호 문구가 다릅니다</span>}
+            {tr('암호 문구 확인')}<input className="in" type="password" placeholder={tr('한 번 더')} value={p2} onChange={(e) => setP2(e.target.value)} autoComplete="new-password" />
+            {p2 && p1 !== p2 && <span className="small" style={{ color: 'var(--er)' }}>{tr('두 암호 문구가 다릅니다')}</span>}
           </label>
           <button type="button" className="mbtn pri" style={{ height: 48 }} disabled={!valid || reg.step === 'working'} onClick={() => void reg.run(label, p1)}>
-            {reg.step === 'working' ? '만드는 중…' : '키 만들고 등록'}
+            {reg.step === 'working' ? tr('만드는 중…') : tr('키 만들고 등록')}
           </button>
           <button type="button" className="mbtn" style={{ height: 48 }} disabled={reg.step === 'working'} onClick={later}>
-            나중에
-          </button>
+            {tr('나중에')}</button>
         </>
       )}
-      {reg.error ? <ErrorBand error={reg.error} what="키를 만들지 못했습니다" /> : null}
+      {reg.error ? <ErrorBand error={reg.error} what={tr('키를 만들지 못했습니다')} /> : null}
       <MutationError error={reg.m.error} />
-      <div className="bn warn">휴대폰 브라우저 데이터를 지우면 이 키도 지워집니다. 그때는 다시 비밀번호로 로그인해 새로 등록합니다. 계정 › 키 목록에서 안 쓰는 키를 지울 수 있습니다.</div>
+      <div className="bn warn">{tr('휴대폰 브라우저 데이터를 지우면 이 키도 지워집니다. 그때는 다시 비밀번호로 로그인해 새로 등록합니다. 계정 › 키 목록에서 안 쓰는 키를 지울 수 있습니다.')}</div>
     </div>
   );
 }

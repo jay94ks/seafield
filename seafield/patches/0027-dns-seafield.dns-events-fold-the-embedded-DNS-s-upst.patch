@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 28 Nov 2026 17:40:01 +0000
+Subject: [PATCH 27/32] dns: seafield.dns events fold the embedded DNS's
+ upstream answers
+
+Each answer (or failure) from an upstream is reported per container as
+result ok, nxdomain, servfail, refused, timeout or error with its round
+trip. Answers with the same (container, upstream, result) fold for about
+a second into one event (count, slowest rtt_ms); the first failure after
+a success goes out at once. Queried names are never sent.
+
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index 7e85b23..6d5f791 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -34,10 +34,12 @@
+ 	"github.com/moby/moby/v2/daemon/internal/containerd/server/supervisor"
+ 	"github.com/moby/moby/v2/daemon/internal/otelutil"
+ 	"github.com/moby/moby/v2/daemon/internal/rootless"
++	"github.com/moby/moby/v2/daemon/libnetwork"
+ 	"github.com/moby/moby/v2/daemon/libnetwork/drivers/bridge"
+ 	"github.com/moby/moby/v2/daemon/listeners"
+ 	dopts "github.com/moby/moby/v2/daemon/pkg/opts"
+ 	"github.com/moby/moby/v2/daemon/pkg/plugin"
++	"github.com/moby/moby/v2/daemon/seafield/dnsevents"
+ 	"github.com/moby/moby/v2/daemon/seafield/dnsup"
+ 	"github.com/moby/moby/v2/daemon/seafield/eventfeed"
+ 	"github.com/moby/moby/v2/daemon/seafield/execsup"
+@@ -362,6 +364,13 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 		}
+ 		return execsup.Exec{}, false
+ 	}))
++	libnetwork.SeafieldDNSResult = dnsevents.New(func(id string, attrs map[string]string) {
++		if d := upDaemon.Load(); d != nil {
++			if c, err := d.GetContainer(id); err == nil {
++				d.LogContainerEventWithAttributes(c, dnsevents.Action, attrs)
++			}
++		}
++	}).Observe
+ 	sfcdClient.Handle(sfcd.DNS, dnsup.Serve(func(ctx context.Context, ref string, s dnsup.Setting) error {
+ 		d := upDaemon.Load()
+ 		if d == nil {
+diff --git a/daemon/libnetwork/resolver.go b/daemon/libnetwork/resolver.go
+index 1b27157..babc93d 100644
+--- a/daemon/libnetwork/resolver.go
++++ b/daemon/libnetwork/resolver.go
+@@ -543,10 +543,12 @@ func (r *Resolver) forwardExtDNS(ctx context.Context, proto string, remoteAddr n
+ 			}
+ 			return new(dns.Msg).SetRcode(query, dns.RcodeRefused)
+ 		}
+-		resp := func() *dns.Msg {
++		start := time.Now()
++		resp, xerr := func() (*dns.Msg, error) {
+ 			defer r.fwdSem.Release(1)
+-			return r.exchange(ctx, proto, extDNS, query)
++			return r.exchangeErr(ctx, proto, extDNS, query)
+ 		}()
++		r.seafieldResult(extDNS, resp, xerr, time.Since(start))
+ 		if resp == nil {
+ 			continue
+ 		}
+@@ -597,6 +599,13 @@ func (r *Resolver) extDNS(remoteAddr netip.AddrPort) []extDNSEntry {
+ }
+ 
+ func (r *Resolver) exchange(ctx context.Context, proto string, extDNS extDNSEntry, query *dns.Msg) *dns.Msg {
++	resp, _ := r.exchangeErr(ctx, proto, extDNS, query)
++	return resp
++}
++
++// exchangeErr is exchange that also returns why no answer came (Seafield:
++// the seafield.dns event tells a timeout from other failures).
++func (r *Resolver) exchangeErr(ctx context.Context, proto string, extDNS extDNSEntry, query *dns.Msg) (*dns.Msg, error) {
+ 	ctx, span := otel.Tracer("").Start(ctx, "resolver.exchange", trace.WithAttributes(
+ 		attribute.String("libnet.resolver.upstream.proto", proto),
+ 		attribute.String("libnet.resolver.upstream.address", extDNS.IPStr),
+@@ -608,7 +617,7 @@ func (r *Resolver) exchange(ctx context.Context, proto string, extDNS extDNSEntr
+ 		r.log(ctx).WithError(err).Warn("[resolver] connect failed")
+ 		span.RecordError(err)
+ 		span.SetStatus(codes.Error, "dialExtDNS failed")
+-		return nil
++		return nil, err
+ 	}
+ 	defer extConn.Close()
+ 
+@@ -636,7 +645,7 @@ func (r *Resolver) exchange(ctx context.Context, proto string, extDNS extDNSEntr
+ 		logger.WithError(err).Error("[resolver] failed to query external DNS server")
+ 		span.RecordError(err)
+ 		span.SetStatus(codes.Error, "ExchangeWithConn failed")
+-		return nil
++		return nil, err
+ 	}
+ 
+ 	if resp == nil {
+@@ -644,5 +653,5 @@ func (r *Resolver) exchange(ctx context.Context, proto string, extDNS extDNSEntr
+ 		logger.Error("[resolver] external DNS returned empty response")
+ 		span.SetStatus(codes.Error, "External DNS returned empty response")
+ 	}
+-	return resp
++	return resp, nil
+ }
+diff --git a/daemon/libnetwork/resolver_seafield.go b/daemon/libnetwork/resolver_seafield.go
+new file mode 100644
+index 0000000..9f80fbe
+--- /dev/null
++++ b/daemon/libnetwork/resolver_seafield.go
+@@ -0,0 +1,63 @@
++package libnetwork
++
++import (
++	"errors"
++	"net"
++	"net/netip"
++	"strconv"
++	"time"
++
++	"github.com/miekg/dns"
++)
++
++// SeafieldDNSResult receives every answer (or failure) from an upstream the
++// embedded DNS forwarded a container's query to (Seafield: the seafield.dns
++// event). Queried names are never passed.
++var SeafieldDNSResult func(containerID, upstream, result string, rtt time.Duration)
++
++// Results of SeafieldDNSResult.
++const (
++	SeafieldDNSOK       = "ok"
++	SeafieldDNSNXDomain = "nxdomain"
++	SeafieldDNSServFail = "servfail"
++	SeafieldDNSRefused  = "refused"
++	SeafieldDNSTimeout  = "timeout"
++	SeafieldDNSError    = "error"
++)
++
++func (r *Resolver) seafieldResult(e extDNSEntry, resp *dns.Msg, err error, rtt time.Duration) {
++	report := SeafieldDNSResult
++	sb, ok := r.backend.(*Sandbox)
++	if report == nil || !ok || sb.ContainerID() == "" {
++		return
++	}
++	result := SeafieldDNSError
++	var ne net.Error
++	switch {
++	case err != nil && errors.As(err, &ne) && ne.Timeout():
++		result = SeafieldDNSTimeout
++	case resp == nil:
++	case resp.Rcode == dns.RcodeSuccess:
++		result = SeafieldDNSOK
++	case resp.Rcode == dns.RcodeNameError:
++		result = SeafieldDNSNXDomain
++	case resp.Rcode == dns.RcodeServerFailure:
++		result = SeafieldDNSServFail
++	case resp.Rcode == dns.RcodeRefused:
++		result = SeafieldDNSRefused
++	}
++	upstream := e.IPStr
++	if a, perr := netip.ParseAddr(e.IPStr); perr == nil {
++		port := uint16(53)
++		if e.port != 0 {
++			port = e.port
++		}
++		upstream = netip.AddrPortFrom(a, port).String()
++	} else if e.port != 0 {
++		upstream = net.JoinHostPort(e.IPStr, strconv.Itoa(int(e.port)))
++	}
++	if e.HostLoopback {
++		upstream = "host:" + upstream
++	}
++	report(sb.ContainerID(), upstream, result, rtt)
++}
+diff --git a/daemon/seafield/dnsevents/dnsevents.go b/daemon/seafield/dnsevents/dnsevents.go
+new file mode 100644
+index 0000000..5afcecf
+--- /dev/null
++++ b/daemon/seafield/dnsevents/dnsevents.go
+@@ -0,0 +1,105 @@
++// Package dnsevents folds the embedded DNS's upstream answers into
++// seafield.dns container events (attributes upstream, result, rtt_ms,
++// count): answers with the same (container, upstream, result) within about
++// a second become one event, and the first failure after a success (or the
++// first answer at all) goes out at once. Queried names are never sent.
++package dnsevents
++
++import (
++	"strconv"
++	"sync"
++	"time"
++)
++
++// Action is the event action.
++const Action = "seafield.dns"
++
++// Window is how long answers fold into one event.
++const Window = time.Second
++
++// Emit sends one event for a container.
++type Emit func(containerID string, attrs map[string]string)
++
++type key struct{ container, upstream, result string }
++type pair struct{ container, upstream string }
++
++type fold struct {
++	count int
++	rtt   time.Duration
++}
++
++// Folder folds answers into events. The zero value is not usable; use New.
++type Folder struct {
++	emit   Emit
++	window time.Duration
++
++	mu      sync.Mutex
++	pending map[key]*fold
++	failing map[pair]time.Time // last failure, per (container, upstream)
++	timer   *time.Timer
++}
++
++// New returns a folder that calls emit.
++func New(emit Emit) *Folder {
++	return &Folder{emit: emit, window: Window, pending: map[key]*fold{}, failing: map[pair]time.Time{}}
++}
++
++// Observe takes one answer.
++func (f *Folder) Observe(containerID, upstream, result string, rtt time.Duration) {
++	p := pair{containerID, upstream}
++	now := time.Now()
++	f.mu.Lock()
++	if result != "ok" {
++		_, already := f.failing[p]
++		f.failing[p] = now
++		if !already {
++			f.mu.Unlock()
++			f.emit(containerID, attrs(upstream, result, rtt, 1))
++			return
++		}
++	} else {
++		delete(f.failing, p)
++	}
++	k := key{containerID, upstream, result}
++	x := f.pending[k]
++	if x == nil {
++		x = &fold{}
++		f.pending[k] = x
++	}
++	x.count++
++	x.rtt = max(x.rtt, rtt)
++	if f.timer == nil {
++		f.timer = time.AfterFunc(f.window, f.flush)
++	}
++	f.mu.Unlock()
++}
++
++// Forget drops what the folder keeps for a removed container.
++func (f *Folder) Forget(containerID string) {
++	f.mu.Lock()
++	for p := range f.failing {
++		if p.container == containerID {
++			delete(f.failing, p)
++		}
++	}
++	f.mu.Unlock()
++}
++
++func (f *Folder) flush() {
++	f.mu.Lock()
++	pending := f.pending
++	f.pending, f.timer = map[key]*fold{}, nil
++	for p, t := range f.failing {
++		if time.Since(t) > 10*time.Minute {
++			delete(f.failing, p)
++		}
++	}
++	f.mu.Unlock()
++	for k, x := range pending {
++		f.emit(k.container, attrs(k.upstream, k.result, x.rtt, x.count))
++	}
++}
++
++func attrs(upstream, result string, rtt time.Duration, count int) map[string]string {
++	return map[string]string{"upstream": upstream, "result": result, "rtt_ms": strconv.FormatInt(rtt.Milliseconds(), 10), "count": strconv.Itoa(count)}
++}
+diff --git a/daemon/seafield/dnsevents/dnsevents_test.go b/daemon/seafield/dnsevents/dnsevents_test.go
+new file mode 100644
+index 0000000..218acb4
+--- /dev/null
++++ b/daemon/seafield/dnsevents/dnsevents_test.go
+@@ -0,0 +1,52 @@
++package dnsevents
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestFold(t *testing.T) {
++	var mu sync.Mutex
++	var got []map[string]string
++	f := New(func(id string, a map[string]string) {
++		mu.Lock()
++		a["id"] = id
++		got = append(got, a)
++		mu.Unlock()
++	})
++	f.window = 50 * time.Millisecond
++	snap := func() []map[string]string { mu.Lock(); defer mu.Unlock(); return append([]map[string]string{}, got...) }
++
++	f.Observe("c", "10.0.0.1:53", "ok", 3*time.Millisecond)
++	f.Observe("c", "10.0.0.1:53", "ok", 9*time.Millisecond)
++	f.Observe("c", "10.0.0.1:53", "timeout", 2*time.Second)
++	if g := snap(); len(g) != 1 || g[0]["result"] != "timeout" || g[0]["count"] != "1" || g[0]["rtt_ms"] != "2000" {
++		t.Fatal("the first failure goes out at once", g)
++	}
++	f.Observe("c", "10.0.0.1:53", "timeout", 2*time.Second)
++	f.Observe("c", "10.0.0.1:53", "timeout", 2*time.Second)
++	time.Sleep(150 * time.Millisecond)
++	g := snap()
++	if len(g) != 3 {
++		t.Fatal(g)
++	}
++	byResult := map[string]map[string]string{}
++	for _, e := range g[1:] {
++		byResult[e["result"]] = e
++	}
++	if byResult["ok"]["count"] != "2" || byResult["ok"]["rtt_ms"] != "9" || byResult["timeout"]["count"] != "2" {
++		t.Fatal("folded per result, slowest rtt", g)
++	}
++	// Recovery and a new failure: immediate again.
++	f.Observe("c", "10.0.0.1:53", "ok", time.Millisecond)
++	f.Observe("c", "10.0.0.1:53", "servfail", time.Millisecond)
++	if g := snap(); len(g) != 4 || g[3]["result"] != "servfail" {
++		t.Fatal(g)
++	}
++	f.Forget("c")
++	f.Observe("c", "10.0.0.1:53", "servfail", time.Millisecond)
++	if g := snap(); len(g) != 5 {
++		t.Fatal("forgotten container starts over", g)
++	}
++}

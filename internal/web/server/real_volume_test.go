@@ -213,7 +213,7 @@ func TestRealServerVolumes(t *testing.T) {
 		t.Fatalf("delete in use: %d %v", code, out)
 	}
 
-	// A workspace manager sees that server-wide limits exist but not their
+	// A tenant manager sees that server-wide limits exist but not their
 	// values, and sfcd refuses them capacity and limit changes.
 	alice, err := identity.Ephemeral()
 	if err != nil {
@@ -236,7 +236,7 @@ func TestRealServerVolumes(t *testing.T) {
 	forbidden("backup limit", code, out)
 	_, out = f.do("GET", "/api/v1/t/shop/backup-limits", nil)
 	for _, l := range rows(out, "items") {
-		if hidden := l["scope"] == "server"; l["hidden"] != hidden || hidden && l["bytes"] != float64(0) {
+		if hidden := l["scope"] == "node"; l["hidden"] != hidden || hidden && l["bytes"] != float64(0) {
 			t.Fatalf("limit row for a manager: %v", l)
 		}
 	}
@@ -307,7 +307,7 @@ func TestRealServerVolumes(t *testing.T) {
 		t.Fatalf("capacity: %v", out["volume"])
 	}
 
-	// Each server has a server-wide row and the workspace's row; the backup
+	// Each server has a server-wide row and the tenant's row; the backup
 	// counts against both on node-1.
 	_, out = f.do("GET", "/api/v1/t/shop/backup-limits", nil)
 	limits := rows(out, "items")
@@ -330,7 +330,7 @@ func TestRealServerVolumes(t *testing.T) {
 		t.Fatalf("limit payload: %+v", l)
 	}
 	_, out = f.do("GET", "/api/v1/t/shop/backup-limits?node=node-1", nil)
-	if l := rows(out, "items"); len(l) != 2 || l[0]["scope"] != "workspace" || l[0]["count"] != float64(2) || l[0]["revision"] != float64(2) {
+	if l := rows(out, "items"); len(l) != 2 || l[0]["scope"] != "tenant" || l[0]["count"] != float64(2) || l[0]["revision"] != float64(2) {
 		t.Fatalf("backup limit after change: %v", out)
 	}
 
@@ -406,7 +406,7 @@ func realDBApp(t *testing.T, f *fixture, c *clusterfixture.Cluster, op func() st
 	return doc
 }
 
-// Files in a workspace's fixed data store through the web on sfcd: put,
+// Files in a tenant's fixed data store through the web on sfcd: put,
 // no silent overwrite, overwrite, list, get and delete, and a folder grant
 // that lets a viewer work under one prefix only.
 func TestRealServerVolumeFiles(t *testing.T) {

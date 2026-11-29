@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 내 계정 › 열린 세션 · 최근 로그인 (docs/reference/web-api/48-own-logins.md, 49-own-sessions.md).
-// 기록은 각 서버(sfcd)가 남기고 답하는 서버가 합친다. 답하지 않은 서버는 missing.
+// 기록은 각 노드(sfcd)가 남기고 답하는 노드가 합친다. 답하지 않은 노드는 missing.
 import { api, q } from './client';
 
 export interface OwnLogin {

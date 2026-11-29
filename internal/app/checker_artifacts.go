@@ -17,10 +17,8 @@ import (
 )
 
 type checkerArtifactMetadata struct {
-	Schema   uint8
-	Source   *checker.SourceFact   `json:",omitempty"`
-	Module   *checker.ModuleFact   `json:",omitempty"`
-	Compiled *checker.CompiledFact `json:",omitempty"`
+	Schema uint8
+	Source *checker.SourceFact `json:",omitempty"`
 }
 
 func (r *Runtime) checkerArtifactPermit(ctx context.Context, q control.CheckerArtifactRequest) (control.CheckerArtifactPermit, error) {
@@ -34,45 +32,17 @@ func (r *Runtime) checkerArtifactPermit(ctx context.Context, q control.CheckerAr
 	if err != nil || p.Schema != 1 || p.Use != q.Use || p.UseID != q.UseID || p.Tenant != q.Tenant || p.Consumer != q.Consumer || p.Parent == ([32]byte{}) || p.Index < q.MinimumIndex || p.Source.Verify() != nil || p.Source.Cluster != r.controlPolicy.Cluster || p.Source.Tenant != q.Tenant || p.Source.ContentDigest() != q.Content || !p.Policy.AllowsSource(p.Source) {
 		return control.CheckerArtifactPermit{}, sfcp.ErrAdmission
 	}
-	if (p.Compiled == nil) != (q.Compiled == nil) || q.Compiled != nil && (q.Module != nil || p.Compiled.Verify() != nil || p.Compiled.Digest() != q.Compiled.Digest() || p.Compiled.Build.Cluster != p.Source.Cluster || p.Compiled.Build.Recipe.Tenant != q.Tenant || p.Compiled.Build.Recipe.Source != q.Content) {
-		return control.CheckerArtifactPermit{}, sfcp.ErrAdmission
-	}
-	if (p.Lookup == nil) != (q.Lookup == nil) || q.Lookup != nil && (q.Module != nil || q.Compiled != nil || p.Lookup.Provider != q.Lookup.Provider || p.Lookup.Recipe.Validate() != nil || p.Lookup.Recipe.Key() != q.Lookup.Recipe.Key() || p.Lookup.Recipe.Source != q.Content || p.Lookup.Recipe.Tenant != q.Tenant) {
-		return control.CheckerArtifactPermit{}, sfcp.ErrAdmission
-	}
 	return p, nil
 }
 
-func checkerArtifactBytes(q control.CheckerArtifactRequest, p control.CheckerArtifactPermit) ([32]byte, uint64) {
-	if p.Compiled != nil {
-		return p.Compiled.Build.Digest, p.Compiled.Build.Length
-	}
-	if q.Module != nil {
-		return q.Module.Digest, q.Module.Length
-	}
+func checkerArtifactBytes(p control.CheckerArtifactPermit) ([32]byte, uint64) {
 	return p.Source.Digest, p.Source.Length
 }
 
 func checkerArtifactMetadataAllowed(raw []byte, q control.CheckerArtifactRequest, permit control.CheckerArtifactPermit) error {
-	if q.Lookup != nil {
-		return sfcp.ErrAdmission
-	}
 	meta, err := schema.Decode[checkerArtifactMetadata](raw)
-	if err != nil || meta.Schema != 1 {
+	if err != nil || meta.Schema != 1 || meta.Source == nil || meta.Source.Verify() != nil || meta.Source.Owner != permit.Source.Owner || meta.Source.Cluster != permit.Source.Cluster || meta.Source.Tenant != permit.Tenant || meta.Source.ContentDigest() != q.Content {
 		return sfcp.ErrAdmission
-	}
-	if q.Compiled != nil {
-		if q.Module != nil || permit.Compiled == nil || meta.Source != nil || meta.Module != nil || meta.Compiled == nil || meta.Compiled.Verify() != nil || meta.Compiled.Digest() != permit.Compiled.Digest() {
-			return sfcp.ErrAdmission
-		}
-	} else if q.Module == nil {
-		if meta.Compiled != nil || meta.Module != nil || meta.Source == nil || meta.Source.Verify() != nil || meta.Source.Owner != permit.Source.Owner || meta.Source.Cluster != permit.Source.Cluster || meta.Source.Tenant != permit.Tenant || meta.Source.ContentDigest() != q.Content {
-			return sfcp.ErrAdmission
-		}
-	} else {
-		if meta.Compiled != nil || meta.Source != nil || meta.Module == nil || meta.Module.Verify() != nil || meta.Module.Owner != permit.Source.Owner || meta.Module.Cluster != permit.Source.Cluster || meta.Module.Tenant != permit.Tenant || meta.Module.Module != *q.Module {
-			return sfcp.ErrAdmission
-		}
 	}
 	return nil
 }
@@ -80,7 +50,7 @@ func checkerArtifactMetadataAllowed(raw []byte, q control.CheckerArtifactRequest
 func (r *Runtime) serveCheckerArtifacts() error {
 	return r.Mesh.OnCheckerArtifact(func(ctx context.Context, s *sfcp.Session, wire sfcp.CheckerArtifactRequest) (sfcp.CheckerArtifactSource, error) {
 		q, err := schema.Decode[control.CheckerArtifactRequest](wire.Metadata)
-		if err != nil || q.Lookup != nil || !r.resourceCaller(ctx, [32]byte(s.Peer().Key), q.Consumer) {
+		if err != nil || !r.resourceCaller(ctx, [32]byte(s.Peer().Key), q.Consumer) {
 			return sfcp.CheckerArtifactSource{}, sfcp.ErrAdmission
 		}
 		source, err := r.checkerArtifactSource(ctx, q)
@@ -94,7 +64,7 @@ func (r *Runtime) serveCheckerArtifacts() error {
 			clear(source.Data)
 			return sfcp.CheckerArtifactSource{}, err
 		}
-		digest, length := checkerArtifactBytes(q, permit)
+		digest, length := checkerArtifactBytes(permit)
 		if wire.Digest != digest || wire.Bytes != length {
 			clear(source.Data)
 			return sfcp.CheckerArtifactSource{}, sfcp.ErrAdmission
@@ -114,25 +84,15 @@ func (r *Runtime) checkerArtifactSource(ctx context.Context, q control.CheckerAr
 	}
 	d := permit.Source.Descriptor()
 	owner.life.RLock()
-	if owner.closed || owner.ctx.Err() != nil || owner.checkerSources == nil {
+	if owner.closed || owner.ctx.Err() != nil || owner.checkers.sources == nil {
 		owner.life.RUnlock()
 		return sfcp.CheckerArtifactSource{}, sfcp.ErrAdmission
 	}
 	metadata := checkerArtifactMetadata{Schema: 1}
 	var data []byte
-	if q.Compiled != nil {
-		var f checker.CompiledFact
-		f, data, err = owner.checkerSources.CompiledArtifact(ctx, d.Tenant, q.Compiled.Build.Recipe.Key())
-		metadata.Compiled = &f
-	} else if q.Module == nil {
-		var f checker.SourceFact
-		f, data, err = owner.checkerSources.SourceArtifact(ctx, d)
-		metadata.Source = &f
-	} else {
-		var f checker.ModuleFact
-		f, data, err = owner.checkerSources.ModuleArtifact(ctx, d.Tenant, *q.Module)
-		metadata.Module = &f
-	}
+	var f checker.SourceFact
+	f, data, err = owner.checkers.sources.SourceArtifact(ctx, d)
+	metadata.Source = &f
 	owner.life.RUnlock()
 	if err != nil {
 		clear(data)
@@ -159,7 +119,7 @@ func (r *Runtime) checkerArtifactSource(ctx context.Context, q control.CheckerAr
 // receiver's own signed cache fact is created only after exact bytes/sync; the
 // shared original provider/source and accepted use are never rewritten.
 func (r *Runtime) receiveCheckerArtifact(ctx context.Context, q control.CheckerArtifactRequest) error {
-	if q.Lookup != nil || q.Consumer != r.Identity.Public || !r.acceptsResourceKey(ctx, q.Consumer) {
+	if q.Consumer != r.Identity.Public || !r.acceptsResourceKey(ctx, q.Consumer) {
 		return sfcp.ErrAdmission
 	}
 	permit, err := r.checkerArtifactPermit(ctx, q)
@@ -168,49 +128,24 @@ func (r *Runtime) receiveCheckerArtifact(ctx context.Context, q control.CheckerA
 	}
 	d := permit.Source.Descriptor()
 	r.life.RLock()
-	store := r.checkerSources
+	store := r.checkers.sources
 	closed := r.closed
 	r.life.RUnlock()
 	if closed || store == nil || r.ctx.Err() != nil {
 		return sfcp.ErrAdmission
 	}
-	if q.Compiled != nil {
-		if fact, data, err := store.CompiledArtifact(ctx, d.Tenant, q.Compiled.Build.Recipe.Key()); err == nil {
-			clear(data)
-			if fact.Build.Digest != q.Compiled.Build.Digest || fact.Build.Length != q.Compiled.Build.Length {
-				return checker.ErrCompiledConflict
-			}
-			return nil
-		} else if !errors.Is(err, storage.ErrMissing) || errors.Is(err, checker.ErrSourceStore) {
-			return err
-		}
-	} else if q.Module == nil {
-		if _, data, err := store.SourceArtifact(ctx, d); err == nil {
-			clear(data)
-			return nil
-		} else if !errors.Is(err, storage.ErrMissing) || errors.Is(err, checker.ErrSourceStore) {
-			return err
-		}
-	} else {
-		if _, data, err := store.ModuleArtifact(ctx, d.Tenant, *q.Module); err == nil {
-			clear(data)
-			return nil
-		} else if !errors.Is(err, storage.ErrMissing) || errors.Is(err, checker.ErrSourceStore) {
-			return err
-		}
+	if _, data, err := store.SourceArtifact(ctx, d); err == nil {
+		clear(data)
+		return nil
+	} else if !errors.Is(err, storage.ErrMissing) || errors.Is(err, checker.ErrSourceStore) {
+		return err
 	}
 	storeArtifact := func(ctx context.Context, data []byte) error {
 		current, err := r.checkerArtifactPermit(ctx, q)
 		if err != nil || !current.Equal(permit) {
 			return sfcp.ErrAdmission
 		}
-		if q.Compiled != nil {
-			_, err = store.StageCompiled(ctx, d, current.Policy, q.Compiled.Build, data)
-		} else if q.Module == nil {
-			_, err = store.Stage(ctx, d, data, current.Policy)
-		} else {
-			_, err = store.StageModule(ctx, d, checker.ModuleArchive{Pin: *q.Module, ZIP: data}, current.Policy)
-		}
+		_, err = store.Stage(ctx, d, data, current.Policy)
 		return err
 	}
 	if r.acceptsResourceKey(ctx, permit.Provider()) {
@@ -236,7 +171,7 @@ func (r *Runtime) receiveCheckerArtifact(ctx context.Context, q control.CheckerA
 		return err
 	}
 	metadata, _ := json.Marshal(q)
-	digest, length := checkerArtifactBytes(q, permit)
+	digest, length := checkerArtifactBytes(permit)
 	expires := time.Now().Add(5 * time.Minute)
 	if end, ok := ctx.Deadline(); ok && end.Before(expires) {
 		expires = end
@@ -296,17 +231,9 @@ func (r *Runtime) prepareCheckerInputs(ctx context.Context, b deployment.Binding
 	return nil
 }
 
-// App preparation and a reserved compiler job consume the same current use,
-// root/module transport and real receiver cache; no second staging path.
+// App preparation consumes the current use, source transport and real
+// receiver cache; no second staging path.
 func (r *Runtime) receiveCheckerSource(ctx context.Context, u checker.Use, fact checker.SourceFact, index uint64) error {
 	q := control.CheckerArtifactRequest{Schema: 1, Tenant: u.Tenant, UseID: u.ID, Use: u.Digest(), Content: fact.ContentDigest(), Consumer: u.Owner, MinimumIndex: index}
-	for _, pin := range fact.Modules {
-		copy := pin
-		q.Module = &copy
-		if err := r.receiveCheckerArtifact(ctx, q); err != nil {
-			return err
-		}
-	}
-	q.Module = nil
 	return r.receiveCheckerArtifact(ctx, q)
 }

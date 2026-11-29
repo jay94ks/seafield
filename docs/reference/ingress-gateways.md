@@ -23,21 +23,21 @@ gateways:
     enabled: true
     addresses: [10.0.0.11]
     ports: [443]
-    allowed_sources: [10.0.0.0/8]
+    sources: [10.0.0.0/8]
     listeners:
       - id: internal-https
         address: 10.0.0.11:443
         tls: true
 ```
 
-공유 수신 주소에는 `0.0.0.0`·`::`를 사용할 수 없으며 external/local 주소 목록은 겹칠 수 없다. `local.allowed_sources`를 생략하면 RFC1918, IPv6 ULA와 설정된 클러스터 노드 주소를 허용한다. 출발지 제한은 TCP accept와 UDP 수신에서 TLS·HTTP 처리 전에 적용한다. HTTP/3에도 같은 출발지 제한을 적용한다.
+공유 수신 주소에는 `0.0.0.0`·`::`를 사용할 수 없으며 external/local 주소 목록은 겹칠 수 없다. `local.sources`를 생략하면 RFC1918, IPv6 ULA와 설정된 클러스터 노드 주소를 허용한다. 출발지 제한은 TCP accept와 UDP 수신에서 TLS·HTTP 처리 전에 적용한다. HTTP/3에도 같은 출발지 제한을 적용한다.
 
 앱의 `x-sfc.ingress`는 route 목록이다. `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
 
 ```yaml
 x-sfc:
   ingress:
-    - node: node-a              # 이 route를 여는 서버. 한 앱의 route는 모두 같은 서버
+    - node: node-a              # 이 route를 여는 노드. 한 앱의 route는 모두 같은 노드
       host: shop.example.com
       prefix: /                 # 기본 /
       service: web
@@ -59,17 +59,17 @@ x-sfc:
       gateway: local
 ```
 
-- 수신 주소는 적지 않는다. route가 쓰는 게이트웨이(external·local)의 공유 수신 주소를 그 서버의 gateways 설정에서 모두 쓴다. 서버에 그 게이트웨이가 꺼져 있거나 수신 주소가 없으면 계획을 `INGRESS_GATEWAY_REQUIRED`로 거절한다.
-- 쓸 수신 주소는 계획 때 정해져 배포 기록에 남는다. 나중에 서버 gateways 설정에서 수신 주소를 지우거나 이름을 바꾸면, 이미 배포된 앱은 다시 배포할 때까지 옛 수신 주소를 가리킨다(그 주소로는 요청을 받지 못한다). gateways 설정을 바꾼 뒤에는 그 서버에 route를 둔 앱을 다시 배포한다.
-- 한 앱의 route가 서로 다른 서버를 적으면 `INGRESS_NODE_MIXED`로 거절한다.
+- 수신 주소는 적지 않는다. route가 쓰는 게이트웨이(external·local)의 공유 수신 주소를 그 노드의 gateways 설정에서 모두 쓴다. 노드에 그 게이트웨이가 꺼져 있거나 수신 주소가 없으면 계획을 `INGRESS_GATEWAY_REQUIRED`로 거절한다.
+- 쓸 수신 주소는 계획 때 정해져 배포 기록에 남는다. 나중에 노드 gateways 설정에서 수신 주소를 지우거나 이름을 바꾸면, 이미 배포된 앱은 다시 배포할 때까지 옛 수신 주소를 가리킨다(그 주소로는 요청을 받지 못한다). gateways 설정을 바꾼 뒤에는 그 노드에 route를 둔 앱을 다시 배포한다.
+- 한 앱의 route가 서로 다른 노드를 적으면 `INGRESS_NODE_MIXED`로 거절한다.
 - `id`는 `sfcli ingress balance APP ROUTE` 등이 route를 가리키는 이름이다. route 순서를 바꾸거나 중간에 넣을 때 대상이 옮겨 가지 않게 하려면 `id`를 적는다. 한 앱 안에서 중복이면 거절한다.
-- 요청·연결 한도는 적지 않는다. 고정 기본값(동시 요청 64, 연결 256, header 16KiB, body 8MiB, buffer 4MiB, 요청 30s, 연결 2s, 응답 header 10s, health 1s)을 쓰고, 작업 공간의 서버별 ingress 한도(`MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`)가 더 작으면 그 값으로 낮춘다. 요청 하나가 buffer 64KiB를 쓰므로 동시 요청은 buffer/64KiB를 넘지 않는다.
+- 요청·연결 한도는 적지 않는다. 고정 기본값(동시 요청 64, 연결 256, header 16KiB, body 8MiB, buffer 4MiB, 요청 30s, 연결 2s, 응답 header 10s, health 1s)을 쓰고, 테넌트의 노드별 ingress 한도(`MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`)가 더 작으면 그 값으로 낮춘다. 요청 하나가 buffer 64KiB를 쓰므로 동시 요청은 buffer/64KiB를 넘지 않는다.
 - 규칙에는 인증서 이름이 없다.
 
 앱을 배포하는 것 자체가 그 앱의 host를 ingress에 맵핑하는 허가다. 따로 host 허가를 받지 않아도 된다. 배포 때 남는 검사는 넷이다.
 
-- 같은 서버·게이트웨이에서 같은 작업 공간의 다른 앱이 이미 쓰는 host+prefix면 계획을 `INGRESS_ROUTE_TAKEN`으로 멈춘다. `sfcli app deploy --force`(저장한 계획은 `sfcli app diff --save --force`)로 배포하면 두 앱이 그 route를 함께 받고, 게이트웨이가 요청을 두 앱에 돌아가며 나눠 보낸다. 기존 앱의 route는 그대로 둔다. 이미 함께 받는 route는 그 뒤 배포와 CD 동기화에서 다시 묻지 않는다. CD가 Git commit으로 새로 겹치는 route를 만들면 멈춘다.
-- 작업 공간 앱의 route host는 그 host를 덮는 가장 긴 등록 도메인의 주인이 정한다(작업 공간 단위 도메인, [sfcli domain](../cli/domain.md)). 자기 작업 공간 도메인 아래면 바로 받는다. 다른 작업 공간 도메인 아래면 `INGRESS_DOMAIN_OTHER_TENANT`, 등록된 도메인 아래가 아니면 `INGRESS_DOMAIN_UNKNOWN`으로 거절하며 `--force`로도 풀리지 않는다. 클러스터 수준 도메인 아래면 배포는 되고 그 host는 시스템 관리자가 `sfcli domain requests approve`로 승인할 때까지 기다린다(작업 공간마다 대기 host 64개까지, 넘으면 `INGRESS_HOST_REQUESTS_LIMIT`). 같은 서버·게이트웨이의 같은 host+prefix는 다른 작업 공간끼리 함께 쓸 수 없다.
+- 같은 노드·게이트웨이에서 같은 테넌트의 다른 앱이 이미 쓰는 host+prefix면 계획을 `INGRESS_ROUTE_TAKEN`으로 멈춘다. `sfcli app deploy --force`(저장한 계획은 `sfcli app diff --save --force`)로 배포하면 두 앱이 그 route를 함께 받고, 게이트웨이가 요청을 두 앱에 돌아가며 나눠 보낸다. 기존 앱의 route는 그대로 둔다. 이미 함께 받는 route는 그 뒤 배포와 CD 동기화에서 다시 묻지 않는다. CD가 Git commit으로 새로 겹치는 route를 만들면 멈춘다.
+- 테넌트 앱의 route host는 그 host를 덮는 가장 긴 등록 도메인의 주인이 정한다(테넌트 단위 도메인, [sfcli domain](../cli/domain.md)). 자기 테넌트 도메인 아래면 바로 받는다. 다른 테넌트 도메인 아래면 `INGRESS_DOMAIN_OTHER_TENANT`, 등록된 도메인 아래가 아니면 `INGRESS_DOMAIN_UNKNOWN`으로 거절하며 `--force`로도 풀리지 않는다. 클러스터 수준 도메인 아래면 배포는 되고 그 host는 시스템 관리자가 `sfcli domain requests approve`로 승인할 때까지 기다린다(테넌트마다 대기 host 64개까지, 넘으면 `INGRESS_HOST_REQUESTS_LIMIT`). 지금 배포하면 기다리게 될 host는 `app diff` 응답의 `AppDiff.WaitingHosts`(정렬, 아직 승인되지 않은 host만)로 미리 보인다. 같은 노드·게이트웨이의 같은 host+prefix는 다른 테넌트끼리 함께 쓸 수 없다.
 - 클러스터 앱(웹 등)이 쓰는 host는 다른 앱이 쓸 수 없다.
 
 공유 주소의 `*` 규칙은 시스템 관리자만 만든다. 앱 종료는 다른 앱의 규칙이나 공유 소켓을 제거하지 않는다.
@@ -82,9 +82,27 @@ x-sfc:
 
 ## 인증서 자동화 경로
 
-평문 HTTP 요청의 경로가 `/.well-known/acme-challenge/`로 시작하고 호스트가 등록된 도메인(`sfcli domain`) 안에 있으며 이 ingress가 그 호스트를 맡으면, 앱 규칙보다 먼저 클러스터의 ACME 응답기([`sfcli domain acme-responder`](../cli/domain.md#acme-http-01-응답기))로 HTTP/1.1로 넘긴다. Host 헤더와 경로는 바꾸지 않는다. GET·HEAD만 넘기고 다른 메서드와 응답기가 없을 때는 404다. 응답은 4KiB까지, 응답 헤더는 5초, 전체는 10초 안에 끝나야 한다. 연결할 수 없으면 502다. TLS(HTTPS·HTTP/3) 요청과 등록되지 않은 호스트의 요청은 앱 규칙을 그대로 따른다. 관측의 route는 `acme-challenge`다. 앱 경로를 고르지 않으므로 긴급 차단은 경로가 필요 없는 범위(서버·게이트웨이·작업 공간·인스턴스·호스트·출발지)만 맞춰 보고 맞으면 차단 응답을 준다. route·backend 범위 차단은 이 경로에 닿지 않는다. 요청 헤더 크기 제한(`MaxHeaderBytes`)도 앱 요청과 같이 적용한다.
+평문 HTTP 요청의 경로가 `/.well-known/acme-challenge/`로 시작하고 호스트가 등록된 도메인(`sfcli domain`) 안에 있으며 이 ingress가 그 호스트를 맡으면, 앱 규칙보다 먼저 클러스터의 ACME 응답기([`sfcli domain acme-responder`](../cli/domain.md#acme-http-01-응답기))로 HTTP/1.1로 넘긴다. Host 헤더와 경로는 바꾸지 않는다. GET·HEAD만 넘기고 다른 메서드와 응답기가 없을 때는 404다. 응답은 4KiB까지, 응답 헤더는 5초, 전체는 10초 안에 끝나야 한다. 연결할 수 없으면 502다. TLS(HTTPS·HTTP/3) 요청과 등록되지 않은 호스트의 요청은 앱 규칙을 그대로 따른다. 관측의 route는 `acme-challenge`다. 앱 경로를 고르지 않으므로 긴급 차단은 경로가 필요 없는 범위(노드·게이트웨이·테넌트·인스턴스·호스트·출발지)만 맞춰 보고 맞으면 차단 응답을 준다. route·backend 범위 차단은 이 경로에 닿지 않는다. 요청 헤더 크기 제한(`MaxHeaderBytes`)도 앱 요청과 같이 적용한다.
 
 앱의 규칙이 이 경로나 그 아래(`/.well-known/acme-challenge`, `/.well-known/acme-challenge/x`)를 쓰면 배포는 거절하지 않고 `app diff`·`app deploy`가 "등록된 도메인 호스트의 평문 HTTP에서는 무시된다"는 경고를 낸다(`AppDiff.IgnoredAutomationRoutes`). `/`, `/.well-known` 같은 상위 규칙은 경고 없이 받고, 자동화 경로만 응답기로 간다.
+
+## route별 한도
+
+route에는 자기 한도 `Limits{TimeoutMS, IdleMS, ResponseMS, BodyBytes, Requests}`를 줄 수 있다(app.yaml route의 `limits`, registry의 ingress route). 없으면 지금처럼 listener의 요청 전체 시간·응답 header 시간·body 크기·동시 요청 수를 쓰고, 주고받음 없는 시간 한도는 없다. 있으면 다섯 값이 모두 있어야 한다.
+
+- 요청 전체 시간(`TimeoutMS`)은 24시간, 주고받음 없는 시간(`IdleMS`)은 1초에서 1시간, 응답 header(`ResponseMS`)는 10분, body(`BodyBytes`)는 64GiB, 동시 요청(`Requests`)은 listener의 `MaxRequests`까지다. 넘으면 spec을 받지 않는다. 응답 header를 기다리는 동안에는 바이트가 오가지 않으므로 `IdleMS`는 `ResponseMS`보다 짧을 수 없다. 작업 공간 한도와 비교해 거절하는 일(`INGRESS_LIMIT_EXCEEDED`)은 route를 선언할 때 한다.
+- 주고받음 없는 시간은 어느 쪽으로든 한 바이트라도 오가면 새로 잰다. 넘으면 504로 끝나고 실패 이유는 `request-idle`이다. 응답 header 한도는 504 `upstream-timeout`, 동시 요청 한도는 503 `route-requests-limit`다.
+- registry route는 `BlobLimits`를 더 가질 수 있다. `/v2/<저장소>/blobs/uploads[/…]`(올리기)와 `/v2/<저장소>/blobs/<알고리즘>:<값>`(받기)은 이 한도를 쓰고, 그 밖의 요청(`/token`, manifest, 목록)은 `Limits`를 쓴다. 동시 요청은 두 묶음이 따로 센다.
+
+## TLS backend
+
+backend에 `TLS{ServerName}`이 있으면 ingress는 그 backend에 TLS로 다시 암호화해서 연결한다. registry owner처럼 스스로 TLS를 내는 backend에 쓴다.
+
+- SNI는 `ServerName`이다. `Host` header는 바꾸지 않는다.
+- backend의 leaf는 system trust로 검증하지 않는다. 대신 보관함에서 `ServerName`에 연결된 인증서(leaf DER SHA-256)와 같아야 한다. 연결 목록은 최대 10초 동안 다시 쓴다. 인증서를 교체한 직후에는 backend가 새 인증서를 다시 읽을 때까지 직전 목록도 10분 동안 받는다.
+- 맞지 않으면 502를 돌려주고, 실패 이유는 `backend-certificate`이다. 보관함을 읽지 못했을 때도 같은 이유로 그 연결만 거절한다.
+- TLS backend 연결은 `ServerName`마다 keep-alive pool을 따로 두어 owner별로 다시 쓴다. 평문 backend는 지금처럼 요청마다 새로 연결한다.
+- 닿지 않는 backend는 지금과 같은 `upstream-dial`·`upstream-dial-timeout`이다.
 
 ## 분배 정책
 

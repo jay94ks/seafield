@@ -71,7 +71,7 @@ func (s State) validDeletion() bool {
 }
 
 func (s State) BeginDelete(c access.Catalog, actor string, expected uint64) (State, error) {
-	if c.AuthorizeCleanup(actor, s.d.Scope.Tenant, access.ManageVolumes) != nil {
+	if authorizeScopeCleanup(c, actor, s.d.Scope) != nil {
 		return s, access.ErrDenied
 	}
 	if s.d.Fixed {
@@ -83,7 +83,7 @@ func (s State) BeginDelete(c access.Catalog, actor string, expected uint64) (Sta
 // Unregister reuses the same original closure/deletion journal but requires a
 // signed DataRetained fact. It never authorizes unlinking the source directory.
 func (s State) BeginUnregister(c access.Catalog, actor string, expected uint64) (State, error) {
-	if c.AuthorizeCleanup(actor, s.d.Scope.Tenant, access.ManageVolumes) != nil {
+	if authorizeScopeCleanup(c, actor, s.d.Scope) != nil {
 		return s, access.ErrDenied
 	}
 	if !s.d.Fixed {

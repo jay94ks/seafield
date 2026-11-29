@@ -20,33 +20,33 @@ sfcd가 적용한 클러스터 변경 가운데 **그 세션이 읽을 수 있�
 | `Events` | 요청한 주제의 사건 `{Topic, Kind, Node, Source, Tenant, App, Note}`(Note는 알림의 짧은 글, 256B까지). 번호가 없고 이어 받지 않는다. 사건 frame의 `Index`는 앞 frame과 같다 |
 | `EventsLost` | 사건을 일부 놓쳤다(감시가 밀림, 한 번에 512개보다 많음). 그 주제로 보이는 것을 한 번 다시 읽는다 |
 
-- 알림은 보낸 노드가 감시자에게 보내기로 고른 것(Scope.Web)만 오고, Tenant가 있으면 그 작업 공간 Read, 없으면 ManageCluster가 있어야 받는다. Node는 보낸 노드다. 저장·재전송이 없어 놓친 알림은 다시 받지 않는다.
+- 알림은 보낸 노드가 감시자에게 보내기로 고른 것(Scope.Web)만 오고, Tenant가 있으면 그 테넌트 Read, 없으면 ManageCluster가 있어야 받는다. Node는 보낸 노드다. 저장·재전송이 없어 놓친 알림은 다시 받지 않는다.
 - `From`이 0이면 지금부터 감시한다. 첫 frame은 시작 `Index`다.
 - 바뀐 것이 없으면 20초마다 `Refs` 없는 frame을 보내 스트림이 살아 있음을 알린다.
-- frame마다 그 세션과 카탈로그를 다시 확인한다. 세션이 폐기되면 `denied`로 끝나고, 작업 공간 권한이 빠지면 그 작업 공간의 기록은 그때부터 오지 않는다.
+- frame마다 그 세션과 카탈로그를 다시 확인한다. 세션이 폐기되면 `denied`로 끝나고, 테넌트 권한이 빠지면 그 테넌트의 기록은 그때부터 오지 않는다.
 
 ## 기록 종류
 
 | Kind | Tenant | Name | 읽는 조회 | 받는 세션 |
 |---|---|---|---|---|
-| `app` | 작업 공간 | 앱 이름 | `apps` | 그 작업 공간 Read |
-| `volume` | 작업 공간 | 볼륨 키 | `volumes` | 그 작업 공간 Read |
-| `network` | 작업 공간, 시스템 네트워크 구성원은 `""` | 네트워크 ID | `resources` | 작업 공간 Read, `""`는 ManageCluster |
-| `tenant` | 작업 공간 | 작업 공간 ID | `tenants` | 그 작업 공간 Read 또는 ManageCluster |
-| `node` | `""` | 서버 ID | `members` | ManageCluster |
-| `registry` | 작업 공간 | Registry ID | `registries` | 그 작업 공간 Read 또는 ManageRegistry |
-| `registry-maintenance` | 작업 공간 | Registry ID (그 Registry의 정리·가지치기 작업이 바뀜) | `registries`, `registry-maintenance-status` | 그 작업 공간 Read 또는 ManageRegistry |
-| `ingress` | 작업 공간, 클러스터 부분은 `""` | 바뀐 부분: `block/<ID>`, `balance/<앱>/<경로>`, `drain/<앱>/<서버>`, `gateway/<서버>`, `cluster-app-route/<앱>`, `history` | `ingresses` | 작업 공간 Read, `""`는 ManageCluster |
-| `dns` | 작업 공간 | 네트워크 ID (관리 DNS 설정) | `network-dns-names` | 그 작업 공간 Read |
+| `app` | 테넌트 | 앱 이름 | `apps` | 그 테넌트 Read |
+| `volume` | 테넌트 | 볼륨 키 | `volumes` | 그 테넌트 Read |
+| `network` | 테넌트, 시스템 네트워크 구성원은 `""` | 네트워크 ID | `resources` | 테넌트 Read, `""`는 ManageCluster |
+| `tenant` | 테넌트 | 테넌트 ID | `tenants` | 그 테넌트 Read 또는 ManageCluster |
+| `node` | `""` | 노드 ID | `members` | ManageCluster |
+| `registry` | 테넌트 | Registry ID | `registries` | 그 테넌트 Read 또는 ManageRegistry |
+| `registry-maintenance` | 테넌트 | Registry ID (그 Registry의 정리·가지치기 작업이 바뀜) | `registries`, `registry-maintenance-status` | 그 테넌트 Read 또는 ManageRegistry |
+| `ingress` | 테넌트, 클러스터 부분은 `""` | 바뀐 부분: `block/<ID>`, `balance/<앱>/<경로>`, `drain/<앱>/<노드>`, `gateway/<노드>`, `cluster-app-route/<앱>`, `history` | `ingresses` | 테넌트 Read, `""`는 ManageCluster |
+| `dns` | 테넌트 | 네트워크 ID (관리 DNS 설정) | `network-dns-names` | 그 테넌트 Read |
 | `certificate` | `""` | 인증서 ID | `certificates` | ManageCluster |
 | `domain` | `""` | 도메인 이름 | `certificates` | ManageCluster |
-| `host-grant` | 작업 공간 | `<작업 공간>/<host>` (route host 승인·거절 결정) | `ingress-host-requests` | ManageCluster, 또는 그 작업 공간 Read |
+| `host-grant` | 테넌트 | `<테넌트>/<host>` (route host 승인·거절 결정) | `ingress-host-requests` | ManageCluster, 또는 그 테넌트 Read |
 | `acme-responder` | `""` | `acme-responder` | `certificates` | ManageCluster |
 | `vps` | `""` | `account/<이름>` 또는 `server/<이름>` | `vps` | ManageCluster |
-| `node-shell` | `""` | `policy` 또는 `node/<서버>` (셸 정책, 서버별 준비 상태) | `node-shell-policy` | ManageCluster. 셸 범위가 있는 세션은 `policy`만 |
+| `node-shell` | `""` | `policy` 또는 `node/<노드>` (셸 정책, 노드별 준비 상태) | `node-shell-policy` | ManageCluster. 셸 범위가 있는 세션은 `policy`만 |
 | `node-shell-session` | `""` | 세션 ID, `User` = 연 사용자 | `node-shell-sessions` | ManageCluster, 또는 셸 범위가 있는 그 사용자 |
 
-ingress 매핑(앱별 공개 경로)은 앱 목표에서 나오므로 `app` 기록이 바뀔 때 같이 바뀐다. 서버가 잰 수치(요청 수·지연·차단 적용 상태)와 관리 DNS의 서버별 반영 상태는 기록이 아니라서 여기로 오지 않는다.
+ingress 매핑(앱별 공개 경로)은 앱 목표에서 나오므로 `app` 기록이 바뀔 때 같이 바뀐다. 노드가 잰 수치(요청 수·지연·차단 적용 상태)와 관리 DNS의 노드별 반영 상태는 기록이 아니라서 여기로 오지 않는다.
 
 기록 종류는 늘어날 수 있다. 모르는 Kind는 무시한다.
 
@@ -56,13 +56,13 @@ ingress 매핑(앱별 공개 경로)은 앱 목표에서 나오므로 `app` 기�
 
 | Kind | 대상 | 받는 세션 |
 |---|---|---|
-| `node-observation` | `Node`의 관측 `Source`. 작업(Task)·사용량·레지스트리 가져오기면 `Tenant`/`App`도 | `Tenant`가 있으면 그 작업 공간 Read, 없으면 ManageCluster |
+| `node-observation` | `Node`의 관측 `Source`. 작업(Task)·사용량·레지스트리 가져오기면 `Tenant`/`App`도 | `Tenant`가 있으면 그 테넌트 Read, 없으면 ManageCluster |
 | `node-report` | `Node`의 작업량 보고 | ManageCluster |
 | `diagnostic` | `Node`의 사건 묶음 | ManageCluster |
 
-`engine`: 이 노드 Seafield 엔진의 사건. 다른 노드의 엔진 사건은 0.1.0에서는 오지 않는다(다른 서버는 `report`로 따라간다).
+`engine`: 이 노드 Seafield 엔진의 사건. 다른 노드의 엔진 사건은 0.1.0에서는 오지 않는다(다른 노드는 `report`로 따라간다).
 
 | Kind | 대상 | 받는 세션 |
 |---|---|---|
-| `engine.container` | `Node`의 `Container`, 작업이면 `Tenant`/`App`. `Reasons` ⊆ start, stop, die, oom, pressure, health | `Tenant`가 있으면 그 작업 공간 Read, 없으면 ManageCluster |
+| `engine.container` | `Node`의 `Container`, 작업이면 `Tenant`/`App`. `Reasons` ⊆ start, stop, die, oom, pressure, health | `Tenant`가 있으면 그 테넌트 Read, 없으면 ManageCluster |
 | `engine.node` | `Node`의 엔진. `Reasons` ⊆ boot, lag(사건을 놓침: 엔진 화면을 모두 다시 읽음), build | ManageCluster |

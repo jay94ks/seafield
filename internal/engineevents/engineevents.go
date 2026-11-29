@@ -13,7 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/engineops"
@@ -102,7 +102,7 @@ func New(handlers []Handler, cursor Cursor, save func(Cursor) error) (*Consumer,
 	if cursor.Schema == 0 {
 		cursor.Schema = 1
 	}
-	return &Consumer{handlers: handlers, cursor: cursor, save: save, stale: map[string]bool{}, logf: log.Printf, failing: map[string]time.Time{}}, nil
+	return &Consumer{handlers: handlers, cursor: cursor, save: save, stale: map[string]bool{}, logf: func(format string, args ...any) { logsub.Infof(logsub.Engine, format, args...) }, failing: map[string]time.Time{}}, nil
 }
 
 // After is the value to subscribe from.

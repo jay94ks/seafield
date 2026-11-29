@@ -311,6 +311,12 @@ func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, 
 		if len(spec.Bridges) == 0 {
 			return nil
 		} // Blank node has no native policy.
+		// No journal for this boot: the first isolation this owner
+		// programs. An earlier cluster's table (re-init, new node key)
+		// would still drop traffic on the old bridge names.
+		if _, err := network.RemoveForeignIsolation(r.owner); err != nil {
+			return err
+		}
 		if present, err := network.IsolationExists(r.owner); err != nil || present {
 			return errors.Join(err, errors.New("native isolation has no original kernel-boot journal"))
 		}

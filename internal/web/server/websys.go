@@ -392,7 +392,7 @@ func (s *Server) handleCancelRestore(w http.ResponseWriter, r *http.Request, ws 
 }
 
 // GET /audit?tenant=&before=&limit= — system administrators see every
-// entry; others see entries of workspaces they belong to.
+// entry; others see entries of tenants they belong to.
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	q := r.URL.Query()
 	limit := 100

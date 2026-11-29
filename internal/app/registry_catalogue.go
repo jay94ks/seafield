@@ -35,10 +35,10 @@ func (r *Runtime) registryCatalogueOwner(ctx context.Context, read control.Regis
 			return control.RegistryCatalogueResult{}, err
 		}
 		page, err = func() (registryclient.CataloguePage, error) {
-			r.registryMu.Lock()
-			defer r.registryMu.Unlock()
-			row, ok := r.registryRecords[run.Spec.Key()]
-			live := r.registrySessions[run.Spec.Key()]
+			r.registry.mu.Lock()
+			defer r.registry.mu.Unlock()
+			row, ok := r.registry.records[run.Spec.Key()]
+			live := r.registry.sessions[run.Spec.Key()]
 			if !ok || row.Phase != "serving" || row.Run == nil || row.Run.Generation != run.Generation || row.Run.SpecRevision != run.SpecRevision || row.Run.Spec != run.Spec || row.IOClosed || live == nil || live.store == nil || live.server == nil {
 				return registryclient.CataloguePage{}, &registryclient.Error{Code: "UNAVAILABLE"}
 			}

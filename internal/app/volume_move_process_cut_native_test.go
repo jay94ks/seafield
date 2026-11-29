@@ -131,7 +131,7 @@ func TestManagedVolumeMoveProcessCutWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runtime.Close()
-	if runtime.Identity.Public != job.Binding.Target.Key || runtime.backupArtifacts == nil {
+	if runtime.Identity.Public != job.Binding.Target.Key || runtime.volume.backups == nil {
 		t.Fatal("worker must reopen original target native Runtime")
 	}
 	failures := make(chan error, 1)
@@ -142,7 +142,7 @@ func TestManagedVolumeMoveProcessCutWorker(t *testing.T) {
 		}
 		return err
 	}
-	store := runtime.backupArtifacts
+	store := runtime.volume.backups
 	store.mu.Lock()
 	syncFile := store.syncFile
 	paused := false
@@ -210,7 +210,7 @@ func TestManagedVolumeMoveProcessCutWorker(t *testing.T) {
 			t.Fatal("original receive worker", err)
 		case <-ticker.C:
 			runtime.mu.RLock()
-			current := runtime.volumeBackupError
+			current := runtime.volume.backupError
 			runtime.mu.RUnlock()
 			if current != nil && current.Error() != lastError && diagnostics < 16 {
 				lastError = current.Error()
@@ -225,7 +225,7 @@ func TestManagedVolumeMoveProcessCutWorker(t *testing.T) {
 
 func runMoveReceiverProcessCut(t *testing.T, ctx context.Context, target *Runtime, root string, job control.VolumeMove, p control.Policy, read func() cluster.View, approve func(control.UserOperation), wait func(string, func() bool), controls managedMoveNativeControls) (*Runtime, *moveProcessCutEvidence) {
 	t.Helper()
-	if controls.reopenTarget == nil || target.backupArtifacts == nil {
+	if controls.reopenTarget == nil || target.volume.backups == nil {
 		t.Fatal("original target DB/key and source-managed reopen required")
 	}
 	directory := filepath.Join(root, "receiver-process-cut")
@@ -276,7 +276,7 @@ func runMoveReceiverProcessCut(t *testing.T, ctx context.Context, target *Runtim
 	if err = writeMoveCrashJSON(filepath.Join(directory, "job.json"), job); err != nil {
 		t.Fatal(err)
 	}
-	artifactPath := target.backupArtifacts.root.Name()
+	artifactPath := target.volume.backups.root.Name()
 	evidence := &moveProcessCutEvidence{}
 	target = controls.reopenTarget(func() {
 		self, err := os.Executable()
@@ -450,7 +450,7 @@ func verifyMoveProcessCutData(t *testing.T, ctx context.Context, target *Runtime
 	if evidence == nil || evidence.operation != 1 || evidence.checkpoint.Intent.Job.Digest() != job.Digest() {
 		t.Fatal("actual process-cut evidence required")
 	}
-	row, err := target.backupArtifacts.journal.Read(moveReceiveKey(evidence.checkpoint.Intent))
+	row, err := target.volume.backups.journal.Read(moveReceiveKey(evidence.checkpoint.Intent))
 	if err != nil || row.State.Pending != nil || row.State.LastID != evidence.operation+1 || row.State.Applied.Present || row.State.Desired.Present || len(row.Consumers) != 0 {
 		t.Fatal("process recovery replaced original receive Apply/Remove", err)
 	}

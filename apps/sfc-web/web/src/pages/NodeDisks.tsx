@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 상세 › 디스크 탭 (UI-1F, 캔버스 v254–v256 NodeDisks, #689 1단계 계약).
+// 노드 상세 › 디스크 탭 (UI-1F, 캔버스 v254–v256 NodeDisks, #689 1단계 계약).
 // 관측한 장치를 시스템 / 추가 / 미사용 세 묶음으로 보인다. 시스템 디스크(locked)는 포맷·마운트 대신 수작업 안내.
 // '여기에 저장 경로 만들기…'는 기존 add-node-storage. 포맷·마운트·마운트 풀기·기록 지우기는 #689 3단계 API(DiskActions.tsx).
 import type { ReactNode } from 'react';
@@ -11,7 +11,7 @@ import { Badge, Card, HelpBox, type Tone } from '../components/ui';
 import { Menu } from '../components/Menu';
 import { fmtBytes, hhmmss, pct } from '../lib/format';
 
-export const LOCKED_TEXT = '시스템 디스크는 Seafield Cluster에서 포맷하거나 마운트를 바꿀 수 없습니다. 꼭 바꿔야 한다면 서버에 직접 접속해 수작업으로 하세요. 바꾼 뒤에는 이 화면이 다시 읽어 보여 줍니다.';
+export const LOCKED_TEXT = '시스템 디스크는 Seafield Cluster에서 포맷하거나 마운트를 바꿀 수 없습니다. 꼭 바꿔야 한다면 노드에 직접 접속해 수작업으로 하세요. 바꾼 뒤에는 이 화면이 다시 읽어 보여 줍니다.';
 
 const KIND: Record<string, string> = { lvm: 'LVM', crypt: '암호화', raid: 'RAID', dm: '장치 매퍼' };
 const GROUPS: { cls: string; title: string; sub: string; empty: string }[] = [
@@ -35,11 +35,11 @@ export type DiskDlg =
 
 /** sfcd가 마운트해 기록한 것인가(마운트 풀기는 이것만) */
 export const managedRecord = (dev: DNodeDevices, p: DBlockPart) => (p.uuid ? (dev.recorded ?? []).find((r) => r.uuid === p.uuid && !r.reason) : undefined);
-/** 서버를 켤 때 찾지 못한 디스크의 마운트 기록 */
+/** 노드를 켤 때 찾지 못한 디스크의 마운트 기록 */
 export const missingRecords = (dev: DNodeDevices) => (dev.recorded ?? []).filter((r) => r.reason === 'disk-not-found');
 /** 마운트할 수 있는 파티션: ext4, UUID 있음, 마운트·스왑·holder 없음 */
 export const mountableParts = (d: DBlockDisk) => (d.parts ?? []).filter((p) => p.fsType === 'ext4' && p.uuid && !(p.mounts ?? []).length && !p.swap && !(p.holders ?? []).length && !p.busy);
-/** 포맷 펜스: serial이나 WWN을 모르면 서버가 받지 않는다 */
+/** 포맷 펜스: serial이나 WWN을 모르면 클러스터가 받지 않는다 */
 export const canFormat = (d: DBlockDisk) => !d.locked && d.class === 'unused' && !d.readOnly && !!(d.serial || d.wwn) && (d.parts ?? []).every((p) => !(p.holders ?? []).length && !p.busy && !p.swap);
 /** 마운트 풀기 막는 것: 저장 경로, 엔진 저장 위치, 운영자 마운트(fstab) */
 export function unmountBlock(dev: DNodeDevices, p: DBlockPart): { roots: string[]; runtime: string[]; fstab: boolean; fuse: string[] } {
@@ -248,24 +248,24 @@ function DiskBox({ d, dev, onMakeRoot, onAction }: { d: DBlockDisk; dev: DNodeDe
       {onAction && d.class === 'additional' && own.length > 0 && <MountOwner dev={dev} parts={own} />}
       {d.locked && <div className="note small">🔒 {LOCKED_TEXT}</div>}
       {viewOnly && <span className="small muted">LVM·RAID·암호화 장치는 보기만 합니다.</span>}
-      {d.class === 'unused' && !parts.length && <span className="small muted">파일시스템 서명이 없습니다.{onAction ? '' : ' 서버에서 포맷하고 마운트하면 추가 디스크로 보입니다.'}</span>}
-      {d.class === 'unused' && parts.length > 0 && state !== '다른 장치가 사용 중' && !onAction && <span className="small muted">파일시스템은 있지만 마운트되지 않았습니다. 서버에서 마운트하면 추가 디스크로 보입니다.</span>}
+      {d.class === 'unused' && !parts.length && <span className="small muted">파일시스템 서명이 없습니다.{onAction ? '' : ' 노드에서 포맷하고 마운트하면 추가 디스크로 보입니다.'}</span>}
+      {d.class === 'unused' && parts.length > 0 && state !== '다른 장치가 사용 중' && !onAction && <span className="small muted">파일시스템은 있지만 마운트되지 않았습니다. 노드에서 마운트하면 추가 디스크로 보입니다.</span>}
       {onAction && d.class === 'unused' && !canFormat(d) && !d.serial && !d.wwn && state !== '다른 장치가 사용 중' && <span className="small muted">{FORMAT_FENCE_TEXT}</span>}
     </div>
   );
 }
 
-const FORMAT_FENCE_TEXT = '서버가 이 디스크의 serial·WWN을 알리지 않아 여기서 포맷할 수 없습니다. 서버에 직접 접속해 하세요.';
+const FORMAT_FENCE_TEXT = '노드가 이 디스크의 serial·WWN을 알리지 않아 여기서 포맷할 수 없습니다. 노드에 직접 접속해 하세요.';
 
 /** 추가 디스크의 마운트를 누가 했나 */
 function MountOwner({ dev, parts }: { dev: DNodeDevices; parts: DBlockPart[] }) {
   const managed = parts.filter((p) => managedRecord(dev, p));
-  if (managed.length === parts.length) return <span className="small muted">Seafield Cluster가 마운트함 · 서버를 켤 때 sfcd가 이 자리에 다시 마운트합니다 (fstab 안 씀)</span>;
+  if (managed.length === parts.length) return <span className="small muted">Seafield Cluster가 마운트함 · 노드를 켤 때 sfcd가 이 자리에 다시 마운트합니다 (fstab 안 씀)</span>;
   if (!managed.length) return <span className="small muted">운영자가 직접 마운트함 (fstab) · 그대로 두고 저장 경로만 만들 수 있습니다</span>;
   return <span className="small muted">Seafield Cluster가 마운트함: {managed.map((p) => p.name).join(', ')} · 나머지는 운영자가 직접 마운트함 (fstab)</span>;
 }
 
-/** 서버를 켤 때 기록된 디스크를 찾지 못함 (recorded reason disk-not-found) */
+/** 노드를 켤 때 기록된 디스크를 찾지 못함 (recorded reason disk-not-found) */
 function MissingBox({ rec, roots, onAction }: { rec: DDiskRecord; roots: StorageRoot[]; onAction?: (a: DiskDlg) => void }) {
   const on = rootsUnder(roots, rec.path);
   return (
@@ -282,7 +282,7 @@ function MissingBox({ rec, roots, onAction }: { rec: DDiskRecord; roots: Storage
         )}
       </div>
       <div className="bn err small">
-        서버를 켤 때 기록된 디스크(UUID <span className="mono">{shortUuid(rec.uuid)}</span>)를 찾지 못해 <span className="mono">{rec.path}</span> 에 마운트하지 않았습니다.
+        노드를 켤 때 기록된 디스크(UUID <span className="mono">{shortUuid(rec.uuid)}</span>)를 찾지 못해 <span className="mono">{rec.path}</span> 에 마운트하지 않았습니다.
         {on.length > 0 && ` 그 위 저장 경로 ${on.map((r) => r.name).join(', ')}는 ‘준비 안 됨’이고, 그 경로를 쓰는 컨테이너는 띄우지 않았습니다.`} 디스크를 다시 연결하면 sfcd가 저절로 마운트합니다.
       </div>
       {on.length > 0 && (
@@ -313,12 +313,12 @@ export function DiskGroups({ dev, live, refresh, roots = [], onMakeRoot, onActio
   return (
     <>
       <HelpBox terms="디스크 (disk) · 파티션 표 (partition table) · 포맷 (format, ext4) · 마운트 (mount) · 디스크 묶음 (이어 붙이기·미러 · LVM은 미사용 디스크, FUSE는 마운트된 파티션의 남는 공간) · 다른 장치가 사용 중 (LVM·RAID·암호화 holder)">
-        <b>이 화면은</b> 이 서버에 붙은 디스크입니다. 마운트 지점에 따라 시스템 디스크·추가 디스크·미사용 디스크로 나눕니다.{' '}
-        {onAction ? '추가·미사용 디스크는 여기서 포맷하고 마운트할 수 있고, 미사용 디스크 여러 개를 하나로 묶을 수 있고, 그 위에 저장 경로를 만들 수 있습니다. 디스크 작업은 이 서버 혼자의 일이라 합의(Raft)에 쓰지 않고 서명된 기록에 남깁니다.' : '마운트된 곳에는 저장 경로를 만들 수 있습니다.'}
+        <b>이 화면은</b> 이 노드에 붙은 디스크입니다. 마운트 지점에 따라 시스템 디스크·추가 디스크·미사용 디스크로 나눕니다.{' '}
+        {onAction ? '추가·미사용 디스크는 여기서 포맷하고 마운트할 수 있고, 미사용 디스크 여러 개를 하나로 묶을 수 있고, 그 위에 저장 경로를 만들 수 있습니다. 디스크 작업은 이 노드 혼자의 일이라 합의(Raft)에 쓰지 않고 서명된 기록에 남깁니다.' : '마운트된 곳에는 저장 경로를 만들 수 있습니다.'}
       </HelpBox>
       {!dev ? (
         <div className="bn info small">
-          이 서버가 아직 디스크 목록을 보고하지 않습니다. {refresh}
+          이 노드가 아직 디스크 목록을 보고하지 않습니다. {refresh}
         </div>
       ) : (
         <>
@@ -334,7 +334,7 @@ export function DiskGroups({ dev, live, refresh, roots = [], onMakeRoot, onActio
               {refresh}
             </span>
           </div>
-          {dev.stale && <div className="note wa small">디스크 목록이 오래됐습니다. 서버가 다시 보고하면 바뀝니다.</div>}
+          {dev.stale && <div className="note wa small">디스크 목록이 오래됐습니다. 노드가 다시 보고하면 바뀝니다.</div>}
           {dev.truncated && <div className="note wa small">디스크가 많아 일부만 보입니다.</div>}
           {GROUPS.map((g) => {
             const list = disks.filter((d) => d.class === g.cls);

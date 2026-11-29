@@ -201,7 +201,9 @@ func (p Policy) nodeRemovalPlan(s state.State, node string) (NodeRemovePlan, err
 			out.Volumes = append(out.Volumes, NodePlanVolume{Tenant: scope.Tenant, App: scope.App, ID: scope.ID, Generation: scope.Generation, OwnerRevision: ownerRevision, Fixed: v.Native.Fixed != nil})
 		}
 		if d.ResourceKeyForNode(node, current.Key) && !v.State.Deleted() {
-			if v.Native.Fixed != nil {
+			if scope.ClusterImages() {
+				out.block(state.NodeStorageNotDrained, "cluster image store must be removed by turning image merging off")
+			} else if v.Native.Fixed != nil {
 				out.block(state.NodeFixedVolumePresent, "node-fixed Volume must be explicitly unregistered; bytes are preserved")
 			} else {
 				out.block(state.NodeStorageNotDrained, "original Docker Volume data is still registered")

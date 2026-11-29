@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,8 +77,8 @@ func TestBuildLogsActualUserWireRejectsCorruptPages(t *testing.T) {
 							return err
 						}
 						request, err := schema.Decode[Request](envelope.Body)
-						var params ImageBuildLogsQuery
-						if err != nil || !typedParams(request, ImageBuildLogsMethod.Name, &params) || params.Tenant != "tenant" || params.Query != q || params.After != after {
+						var params api.ImageBuildLogsQuery
+						if err != nil || !typedParams(request, api.ImageBuildLogsMethod.Name, &params) || params.Tenant != "tenant" || params.Query != q || params.After != after {
 							return sfcp.ErrFrame
 						}
 						if _, err := binding.binding(conn, frame.Kind, envelope); err != nil {

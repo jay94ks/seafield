@@ -5,13 +5,14 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
-	"github.com/jay94ks/seafield/internal/userauth"
-	"github.com/jay94ks/seafield/internal/vps"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -27,7 +28,7 @@ import (
 func (s *Server) handleOwnedVPS(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	ctx, cancel := s.callCtx(r)
 	defer cancel()
-	var reply userauth.OwnedVPSReply
+	var reply api.OwnedVPSReply
 	statusErr := ""
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		var err error
@@ -43,6 +44,17 @@ func (s *Server) handleOwnedVPS(w http.ResponseWriter, r *http.Request, ws *webS
 		reply, err = c.QueryOwnedVPS(ctx, false)
 		return err
 	})
+	hosts := []string{}
+	if err == nil {
+		// Optional: without the ingress page the screen asks for the host.
+		_ = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+			p, e := ingressPaged(ctx, c, control.IngressQuery{Part: "cluster-app-routes"})
+			if e == nil {
+				hosts = ownedEnrollHosts(p.ClusterAppRoutes)
+			}
+			return e
+		})
+	}
 	if err != nil {
 		s.writeBackendError(w, ws, err)
 		return
@@ -58,7 +70,7 @@ func (s *Server) handleOwnedVPS(w http.ResponseWriter, r *http.Request, ws *webS
 	for _, v := range p.Servers {
 		steps[v.Name] = ownedInstallStep(v)
 	}
-	out := map[string]any{"revision": reply.RootRevision, "accountRevision": reply.AccountRootRevision, "accounts": camel{p.Accounts}, "servers": camel{p.Servers}, "installSteps": steps, "status": nil}
+	out := map[string]any{"revision": reply.RootRevision, "accounts": camel{p.Accounts}, "servers": camel{p.Servers}, "installSteps": steps, "enrollHosts": hosts, "status": nil}
 	if reply.Status != nil {
 		out["status"] = camel{*reply.Status}
 	}
@@ -86,11 +98,26 @@ func ownedInstallStep(v control.OwnedVPS) int {
 	return 1
 }
 
-func ownedToken(token string) error {
-	if token == "" || len(token) > 256 {
-		return invalid("token: 1..256 characters")
+// ownedEnrollHosts are hosts a new server can fetch the install script
+// from: exact hosts of cluster app routes on the external gateway. The
+// enroll path answers on HTTPS for any host the ingress serves
+// (ingress.NodeEnrollPath), ahead of the app's own routes.
+func ownedEnrollHosts(routes []control.ClusterAppRouteView) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, v := range routes {
+		if v.Revision == 0 || v.Removed {
+			continue
+		}
+		for _, r := range deployment.IngressRoutes(v.Ingress) {
+			if (r.Gateway == "external" || r.Gateway == "both") && r.Host != "" && !strings.ContainsAny(r.Host, "*") && !seen[r.Host] {
+				seen[r.Host] = true
+				out = append(out, r.Host)
+			}
+		}
 	}
-	return nil
+	slices.Sort(out)
+	return out
 }
 
 func ownedAccountOf(p control.OwnedVPSPage, name string) (control.VPSPublicAccount, bool) {
@@ -99,45 +126,6 @@ func ownedAccountOf(p control.OwnedVPSPage, name string) (control.VPSPublicAccou
 		return control.VPSPublicAccount{}, false
 	}
 	return p.Accounts[i], true
-}
-
-// POST /system/owned-vps/accounts {opId, name, vendor, token} → the voter
-// seals the API token, then put-vps-account. The token is not stored by the
-// web daemon (the op digest leaves it out).
-func (s *Server) handleOwnedVPSAccountAdd(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID   string `json:"opId"`
-		Name   string `json:"name"`
-		Vendor string `json:"vendor"`
-		Token  string `json:"token"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	body := struct{ Name, Vendor string }{req.Name, req.Vendor}
-	s.sharedCreate(w, r, ws, req.OpID, body, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		if !vps.ValidAccountName(req.Name) {
-			return "", nil, 0, "", invalid("name: 1-32 lower-case letters, digits and hyphens")
-		}
-		if _, ok := vps.LookupOwned(req.Vendor); !ok {
-			return "", nil, 0, "", invalid("vendor: hostinger")
-		}
-		if err := ownedToken(req.Token); err != nil {
-			return "", nil, 0, "", err
-		}
-		reply, err := c.QueryOwnedVPS(ctx, false)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		if _, ok := ownedAccountOf(reply.Page, req.Name); ok {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "the account already exists; replace its token instead"}
-		}
-		sealed, err := c.SealVPSCredential(ctx, userauth.VPSCredentialInput{Request: req.OpID, Account: req.Name, AccessKey: []byte(req.Token)})
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		return sfc.ActionPutVPSAccount, control.VPSAccountPut{Name: req.Name, Vendor: req.Vendor, Credential: &sealed}, reply.AccountRootRevision, "vps-account/" + req.Name, nil
-	})
 }
 
 // GET /system/owned-vps/accounts/{account}/instances → {instances}: the
@@ -173,65 +161,6 @@ func (s *Server) handleOwnedVPSInstances(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-// POST /system/owned-vps/accounts/{account}/rotate-key {opId, token,
-// expected?} → a new sealed token (and a new SSH key for later installs).
-func (s *Server) handleOwnedVPSAccountRotate(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID     string `json:"opId"`
-		Token    string `json:"token"`
-		Expected uint64 `json:"expected,omitempty"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	name := r.PathValue("account")
-	body := struct{ Expected uint64 }{req.Expected}
-	s.sharedCreate(w, r, ws, req.OpID, body, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		if err := ownedToken(req.Token); err != nil {
-			return "", nil, 0, "", err
-		}
-		reply, err := c.QueryOwnedVPS(ctx, false)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		old, ok := ownedAccountOf(reply.Page, name)
-		if !ok {
-			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such account"}
-		}
-		sealed, err := c.SealVPSCredential(ctx, userauth.VPSCredentialInput{Request: req.OpID, Account: name, AccessKey: []byte(req.Token)})
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		return sfc.ActionPutVPSAccount, control.VPSAccountPut{Name: name, Vendor: old.Vendor, Credential: &sealed}, expectedOr(req.Expected, reply.AccountRootRevision), "vps-account/" + name, nil
-	})
-}
-
-// DELETE /system/owned-vps/accounts/{account} {opId, expected?} → refused
-// (409 in-use) while servers of the account are attached.
-func (s *Server) handleOwnedVPSAccountRemove(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID     string `json:"opId"`
-		Expected uint64 `json:"expected,omitempty"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	name := r.PathValue("account")
-	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		reply, err := c.QueryOwnedVPS(ctx, false)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		if _, ok := ownedAccountOf(reply.Page, name); !ok {
-			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such account"}
-		}
-		if slices.ContainsFunc(reply.Page.Servers, func(v control.OwnedVPS) bool { return v.Account == name }) {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "in-use", "servers of this account are attached; detach them first"}
-		}
-		return sfc.ActionRemoveVPSAccount, control.VPSAccountSelection{Name: name}, expectedOr(req.Expected, reply.AccountRootRevision), "vps-account/" + name, nil
-	})
-}
-
 // POST /system/owned-vps/servers {opId, name, account, instanceId, install
 // (ssh|manual|existing), port (not with existing), voter?,
 // protect?(exclude|low-weight), expected?} →
@@ -253,7 +182,7 @@ func (s *Server) handleOwnedVPSAttach(w http.ResponseWriter, r *http.Request, ws
 	}
 	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 		if !lifecycle.ValidID(req.Name) {
-			return "", nil, 0, "", invalid("name: a server name")
+			return "", nil, 0, "", invalid("name: a node name")
 		}
 		switch req.Install {
 		case control.OwnedInstallSSH, control.OwnedInstallManual, control.OwnedInstallExisting:
@@ -261,7 +190,7 @@ func (s *Server) handleOwnedVPSAttach(w http.ResponseWriter, r *http.Request, ws
 			return "", nil, 0, "", invalid("install: ssh, manual or existing")
 		}
 		if (req.Port == 0) != (req.Install == control.OwnedInstallExisting) {
-			return "", nil, 0, "", invalid("port: the SFCP port of a new server; none with existing")
+			return "", nil, 0, "", invalid("port: the SFCP port of a new node; none with existing")
 		}
 		if req.Voter && req.Install != control.OwnedInstallManual {
 			return "", nil, 0, "", invalid("voter: only with the manual install")
@@ -308,7 +237,7 @@ func (s *Server) handleOwnedVPSSet(w http.ResponseWriter, r *http.Request, ws *w
 			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such owned VPS"}
 		}
 		if req.Restore && reply.Page.Servers[i].Limit == nil {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-limited", "the server's traffic is not held"}
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-limited", "the node's traffic is not held"}
 		}
 		return sfc.ActionSetOwnedVPS, control.OwnedVPSSet{Name: name, Protect: req.Protect, Restore: req.Restore}, expectedOr(req.Expected, reply.RootRevision), "owned-vps/" + name, nil
 	})

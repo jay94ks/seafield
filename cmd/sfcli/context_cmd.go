@@ -37,7 +37,7 @@ func contextCommand(g *globals) *cli.Command {
 		Long: `A context is one way to reach a cluster: an endpoint, the cluster's ID,
 and default user and tenant. Contexts live in ~/.sfc/config.yaml; the node
 keys you confirmed live in ~/.sfc/trust/. Neither grants anything on the
-server.`,
+node.`,
 		Sub: []*cli.Command{
 			contextAddCommand(g),
 			{

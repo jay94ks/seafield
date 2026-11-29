@@ -297,7 +297,7 @@ func checkName(n string, wildcard bool) error {
 	return nil
 }
 
-// InRange reports whether name is inside a workspace's assigned names.
+// InRange reports whether name is inside a tenant's assigned names.
 // A pattern is a relative name ("shop") or a wildcard ("*.shop", which
 // covers every name under shop, and "*.shop" itself).
 func InRange(name string, patterns []string) bool {

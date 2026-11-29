@@ -151,7 +151,7 @@ func (r *Runtime) currentNodeRead(ctx context.Context, read control.NodeDiagnost
 		return control.NodeDiagnosticsRead{}, cluster.View{}, err
 	}
 	current, err := schema.Decode[control.NodeDiagnosticsRead](permit.Data)
-	if err != nil || current.Node != read.Node || current.Owner != r.Identity.Public || !bytes.Equal(access.SessionBytes(current.Session), access.SessionBytes(read.Session)) || !bytes.Equal(current.Session.Signature, read.Session.Signature) {
+	if err != nil || current.Node != read.Node || current.Owner != r.Identity.Public || current.Purpose != read.Purpose || !bytes.Equal(access.SessionBytes(current.Session), access.SessionBytes(read.Session)) || !bytes.Equal(current.Session.Signature, read.Session.Signature) {
 		return control.NodeDiagnosticsRead{}, cluster.View{}, sfcp.ErrAdmission
 	}
 	view, err := r.Engine().ReadAtLeast(ctx, current.Index)
@@ -160,7 +160,7 @@ func (r *Runtime) currentNodeRead(ctx context.Context, read control.NodeDiagnost
 	}
 	// ReadAtLeast legitimately returns a local durable prefix. Its barrier,
 	// epoch and the current authorization/owner are the required checks.
-	live, err := r.controlPolicy.ReadNodeDiagnostics(view.State, current.Session, time.Now().Unix(), current.Node)
+	live, err := r.controlPolicy.ReadNodeDiagnostics(view.State, current.Session, time.Now().Unix(), current.Node, read.Purpose)
 	if err != nil || view.State.Index() < current.Index || view.State.ModuleEpoch() != current.Epoch || live.Owner != current.Owner || live.MembersRoot != current.MembersRoot {
 		return control.NodeDiagnosticsRead{}, cluster.View{}, sfcp.ErrAdmission
 	}

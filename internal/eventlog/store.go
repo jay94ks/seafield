@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/access"
 	"maps"
 	"slices"
 	"strings"
@@ -233,7 +234,7 @@ func (s *Store) AppendRelated(tag string, event Event, now uint64, related map[s
 			return Record{}, ErrInvalid
 		}
 	}
-	if !event.Valid() || tag == "" || len(tag) > 1024 || now == 0 || event.At > now+30000 || event.At < now && now-event.At > RetentionMillis {
+	if !event.Valid() || tag == "" || len(tag) > 1024 || now == 0 || !access.NotAheadMillis(event.At, now) || event.At < now && now-event.At > RetentionMillis {
 		return Record{}, ErrInvalid
 	}
 	sum := sha256.Sum256([]byte(tag))
@@ -396,7 +397,7 @@ func (s *Store) Receive(batch Batch, now uint64) error {
 	if s.failed != nil {
 		return ErrUnavailable
 	}
-	if !batch.Valid() || batch.Cluster != s.m.Cluster || batch.Key == s.m.Key || batch.At > now+30000 || batch.At < now && now-batch.At > 30000 {
+	if !batch.Valid() || batch.Cluster != s.m.Cluster || batch.Key == s.m.Key || !access.FreshMillis(batch.At, now, 30000) {
 		return ErrInvalid
 	}
 	origin := hex.EncodeToString(batch.Key[:]) + "/" + hex.EncodeToString(batch.Stream[:])
@@ -490,7 +491,7 @@ func (s *Store) Page(q Query, now uint64, allowed func(Record) bool) (Page, erro
 	if q.After != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(q.After)
 		old, decodeErr := schema.Decode[cursor](raw)
-		if err != nil || decodeErr != nil || encodeCursor(old) != q.After || old.Schema != 1 || old.Tenant != q.Tenant || old.App != q.App || old.Node != q.Node || old.Kind != q.Kind || old.At > now+30000 {
+		if err != nil || decodeErr != nil || encodeCursor(old) != q.After || old.Schema != 1 || old.Tenant != q.Tenant || old.App != q.App || old.Node != q.Node || old.Kind != q.Kind || !access.NotAheadMillis(old.At, now) {
 			return Page{}, ErrInvalid
 		}
 		if old.Owner != m.Key || old.Epoch != m.Epoch || old.Generation != m.Generation || old.Position > m.Next || old.Position < m.Floor-1 || old.At < now && now-old.At > RetentionMillis {

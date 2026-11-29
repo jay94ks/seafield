@@ -5,7 +5,6 @@ package app
 import (
 	"context"
 	"errors"
-	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -14,8 +13,6 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
-	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/workload"
@@ -40,7 +37,7 @@ func (d checkerRunDiagnostic) valid() bool {
 	validCause := func(c string) bool {
 		return c == "" || c == "deadline" || c == "canceled" || c == "error" || c == "unknown"
 	}
-	return slices.Contains([]string{"request-deadline", "initial-authority", "target-validation", "probe-setup", "source-policy", "compiled-preparation", "compiled-run", "yaegi-run", "builtin", "probe-cleanup"}, d.Phase) && validCause(d.Cause) && validCause(d.AuthorityCause) && validCause(d.TargetCause) && validCheckerAuthorityError(d.AuthorityError) && d.ElapsedMS >= 0 && d.AuthorityCalls >= 0 && d.AuthorityMS >= 0 && d.TargetCalls >= 0 && d.TargetMS >= 0
+	return slices.Contains([]string{"request-deadline", "initial-authority", "target-validation", "probe-setup", "source-policy", "script-run", "builtin", "probe-cleanup"}, d.Phase) && validCause(d.Cause) && validCause(d.AuthorityCause) && validCause(d.TargetCause) && validCheckerAuthorityError(d.AuthorityError) && d.ElapsedMS >= 0 && d.AuthorityCalls >= 0 && d.AuthorityMS >= 0 && d.TargetCalls >= 0 && d.TargetMS >= 0
 }
 
 func validCheckerAuthorityError(code string) bool {
@@ -151,7 +148,6 @@ func (r *Runtime) runAppCheck(ctx context.Context, binding deployment.Binding, t
 		probeParent = checkerObservation{Task: point.Task, Program: point.Program, Checkpoint: point.Checkpoint}
 	}
 	localRun := check.Script != "" && !appScope && request.Phase != contract.Shutdown
-	var compiledAuthority func(context.Context, cluster.View) error
 	runAuthority := func(ctx context.Context, kind string) (policy checker.TenantPolicy, authorityErr error) {
 		callStarted := time.Now()
 		authorityCalls.Add(1)
@@ -167,17 +163,12 @@ func (r *Runtime) runAppCheck(ctx context.Context, binding deployment.Binding, t
 			if probeParent.Checkpoint.Definition.Stop == nil {
 				return checker.TenantPolicy{}, checker.ErrContract
 			}
-			v, err = r.checkerShutdownView(ctx, binding, task, program, *probeParent.Checkpoint.Definition.Stop, nil)
+			v, err = r.checkerShutdownView(ctx, binding, task, program, *probeParent.Checkpoint.Definition.Stop)
 		} else {
 			v, err = r.checkerPreparationView(ctx, binding, task)
 		}
 		if err != nil {
 			return checker.TenantPolicy{}, err
-		}
-		if compiledAuthority != nil {
-			if err = compiledAuthority(ctx, v); err != nil {
-				return checker.TenantPolicy{}, err
-			}
 		}
 		return r.checkerAuthorityView(v, binding, task, program, kind)
 	}
@@ -292,94 +283,36 @@ func (r *Runtime) runAppCheck(ctx context.Context, binding deployment.Binding, t
 	}
 	phase = "source-policy"
 	if check.Script != "" {
-		if r.checkerSources == nil {
+		if r.checkers.sources == nil {
 			result.Reason = "source-unavailable"
 			return result, true, checker.ErrPreparation
 		}
-		script, exists := program.Scripts[check.Script]
+		_, exists := program.Scripts[check.Script]
 		fact, found := program.Sources[check.Script]
 		if !exists || !found {
 			result.Reason = "source-unavailable"
 			return result, true, checker.ErrPreparation
 		}
-		// Both accepted and current import rules apply. The runner already
+		// Both accepted and current source policy apply. The runner already
 		// authorizes before source I/O and before accepting its result; attach
-		// current-policy resolution to those same fresh edges instead of a
+		// the current-policy check to those same fresh edges instead of a
 		// separate preceding quorum call after every policy revision change.
-		var resolveCurrent func(context.Context) error
+		var currentSource func(context.Context) error
 		if current.Revision != program.Policy.Revision {
-			resolveCurrent = func(ctx context.Context) error {
-				_, err := r.checkerSources.Resolve(ctx, fact.Descriptor(), current, checker.ResolverTarget{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Toolchain: runtime.Version()})
-				return err
+			currentSource = func(context.Context) error {
+				if !current.AllowsDescriptor(fact.Descriptor()) {
+					return checker.ErrSource
+				}
+				return nil
 			}
 		}
-		sourceAuthorize := checkerSourceAuthorizer(func(ctx context.Context) error { return authorize(ctx, "") }, resolveCurrent)
+		sourceAuthorize := checkerSourceAuthorizer(func(ctx context.Context) error { return authorize(ctx, "") }, currentSource)
 		policy := program.Policy.Clone()
+		policy.Execution.MemoryBytes = min(policy.Execution.MemoryBytes, current.Execution.MemoryBytes)
 		policy.Execution.OutputBytes = min(policy.Execution.OutputBytes, current.Execution.OutputBytes)
 		policy.Execution.ProbeBytes = min(policy.Execution.ProbeBytes, current.Execution.ProbeBytes)
-		if script.Compile {
-			phase = "compiled-preparation"
-			u, ok := control.CheckerBindingUse(binding)
-			if !ok {
-				return result, true, checker.ErrPreparation
-			}
-			p, err := r.checkerSources.TaskPreparation(ctx, u.Tenant, checker.TaskCompileID(r.controlPolicy.Cluster, u.Digest()), false)
-			if err != nil {
-				return result, true, err
-			}
-			if p.Plan == nil || p.Validate() != nil {
-				return result, true, checker.ErrPreparation
-			}
-			if localRun {
-				// Cached bytes remain subject to the same artifact policy, in
-				// the fresh source-start/result view rather than a second RPC.
-				compiledAuthority = func(ctx context.Context, view cluster.View) error {
-					return r.checkerPreparationReady(ctx, view, u, program, p, func(ctx context.Context, compiled checker.CompiledFact) error {
-						book, err := r.controlPolicy.Lifecycles(view.State)
-						if err != nil {
-							return err
-						}
-						members, err := r.controlPolicy.Members(view.State)
-						if err != nil {
-							return err
-						}
-						return checkerLocalCompiledAuthority(book, members, r.commandIdentity().Public, r.Identity.Public, u, program, compiled)
-					})
-				}
-			}
-			if !localRun {
-				var view cluster.View
-				if request.Phase == contract.Shutdown {
-					view, err = r.checkerShutdownView(ctx, binding, task, program, *probeParent.Checkpoint.Definition.Stop, nil)
-				} else {
-					view, err = r.checkerPreparationView(ctx, binding, task)
-				}
-				if err != nil {
-					return result, true, err
-				}
-				var extra []func(context.Context, checker.CompiledFact) error
-				if request.Phase == contract.Shutdown {
-					extra = append(extra, func(ctx context.Context, fact checker.CompiledFact) error {
-						_, err := r.checkerShutdownView(ctx, binding, task, program, *probeParent.Checkpoint.Definition.Stop, &fact)
-						return err
-					})
-				}
-				if err = r.checkerPreparationReady(ctx, view, u, program, p, extra...); err != nil {
-					return result, true, err
-				}
-			}
-			for _, recipe := range p.Plan.Recipes {
-				if recipe.Source != fact.ContentDigest() {
-					continue
-				}
-				phase = "compiled-run"
-				value, err := r.checkerSources.RunCachedCompiled(ctx, fact.Descriptor(), policy, recipe, request, guard, sourceAuthorize, nil, beforeExecute)
-				return value, true, err
-			}
-			return result, true, checker.ErrPreparation
-		}
-		phase = "yaegi-run"
-		returnValue, err := r.checkerSources.RunInterpreted(ctx, fact.Descriptor(), policy, request, guard, sourceAuthorize, nil, beforeExecute)
+		phase = "script-run"
+		returnValue, err := r.checkers.sources.RunScript(ctx, fact.Descriptor(), policy, request, guard, sourceAuthorize, nil, beforeExecute)
 		return returnValue, true, err
 	}
 	phase = "builtin"
@@ -509,25 +442,6 @@ func (r *Runtime) appCheckerDependencies(ctx context.Context, binding deployment
 		}
 	}
 	return result, true, nil
-}
-
-// checkerLocalCompiledAuthority consumes metadata only after the enclosing
-// fresh Binding check. A retained local Task/cache keeps its original keys;
-// current authority belongs to their installed successor, never those keys.
-// This issues no artifact-transfer or remote cache adoption permission.
-func checkerLocalCompiledAuthority(book checker.Catalog, members membership.Directory, caller, localOwner [32]byte, u checker.Use, program checker.TaskProgram, compiled checker.CompiledFact) error {
-	actual, known := book.Use(u.Tenant, u.ID)
-	if !known || actual.Digest() != u.Digest() || u.Kind != "app-binding" || u.Owner != localOwner || program.Tenant != u.Tenant {
-		return checker.ErrPreparation
-	}
-	_, policy, err := book.SourceForUse(actual, compiled.Build.Recipe.Source)
-	if err != nil {
-		return err
-	}
-	if !members.WorkKey(caller) || !members.OwnsResource(caller, u.Owner) || !members.OwnsResource(caller, compiled.Owner) {
-		return checker.ErrPreparation
-	}
-	return control.ValidateCheckerCompiledMetadata(book, &program, policy, compiled.Build.Recipe.Source, compiled)
 }
 
 // taskDependencyReason judges one dependency task observation: "" passes,

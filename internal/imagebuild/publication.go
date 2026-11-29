@@ -15,6 +15,8 @@ type NativePublishTag struct {
 	Started, Sent bool
 	Code          string
 	At            uint64
+	// Reason is this server's scrubbed cause of a failed upload.
+	Reason string `json:",omitempty"`
 }
 
 func (p NativePublication) validate(spec JobSpec) error {
@@ -65,7 +67,7 @@ func newPublication(spec JobSpec, output registryclient.ImageMetadata) (NativePu
 // unattempted suffix into success. A confirmed prefix plus a known failure is
 // a failed build publication; existing content/tags are not rolled back.
 func (p NativePublication) result(spec JobSpec) (JobResult, bool) {
-	failure := ""
+	failure, reason := "", ""
 	for _, tag := range p.Tags {
 		if tag.Code == "UNKNOWN" || tag.Sent && tag.Code == "" {
 			return JobResult{}, false
@@ -78,6 +80,12 @@ func (p NativePublication) result(spec JobSpec) (JobResult, bool) {
 		}
 		if tag.Code == "OK" {
 			continue
+		}
+		if reason == "" {
+			reason = "pushing " + tag.Target + ": " + tag.Code
+			if tag.Reason != "" {
+				reason = ResultReason(reason + ": " + tag.Reason)
+			}
 		}
 		switch tag.Code {
 		case "CANCELLED":
@@ -95,7 +103,7 @@ func (p NativePublication) result(spec JobSpec) (JobResult, bool) {
 		}
 	}
 	if failure != "" {
-		return JobResult{Code: failure}, true
+		return JobResult{Code: failure, Reason: reason}, true
 	}
 	return JobResult{Code: "OK", Image: spec.OutputRepository() + "@" + p.Output.Digest, Bytes: p.Output.ImageBytes}, true
 }

@@ -12,11 +12,11 @@ import (
 
 // Cluster Vault (UI-70 '클러스터 보관함', CLI `sfcli secret --cluster`): the
 // same tree, create, write, access, revoke and retire endpoints as a
-// workspace Vault, under /api/v1/vault with realm "" (sfcd's
+// tenant Vault, under /api/v1/vault with realm "" (sfcd's
 // cluster realm). sfcd admits only system administrators; the daemon does
 // not judge that itself.
 
-// clusterRealm runs a workspace Vault handler with realm "".
+// clusterRealm runs a tenant Vault handler with realm "".
 func clusterRealm(h func(http.ResponseWriter, *http.Request, *webSession)) func(http.ResponseWriter, *http.Request, *webSession) {
 	return func(w http.ResponseWriter, r *http.Request, ws *webSession) {
 		r.SetPathValue("t", "")

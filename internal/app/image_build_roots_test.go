@@ -26,6 +26,14 @@ import (
 
 // Real RootManager/native DB and native ext4 identity. Quorum is injected and
 // any Docker HTTP is forbidden: these cases exercise only original root I/O.
+// noNativeHTTP fails the test on any Engine HTTP request.
+type noNativeHTTP struct{ t *testing.T }
+
+func (f noNativeHTTP) RoundTrip(*http.Request) (*http.Response, error) {
+	f.t.Fatal("metadata preparation issued native HTTP")
+	return nil, errors.New("unexpected native request")
+}
+
 func TestImageBuildRootAdapterRecoversBorrowAndReturnWithoutNewLease(t *testing.T) {
 	for _, mode := range []string{"normal", "lost-return-ack", "missing-known-lease", "cache-retirement", "cache-retirement-lost-return-ack", "cache-retirement-missing-known-lease", "input-census", "git-stage-retirement", "generated-retirement-unborrowed"} {
 		t.Run(mode, func(t *testing.T) {
@@ -71,7 +79,7 @@ func TestImageBuildRootAdapterRecoversBorrowAndReturnWithoutNewLease(t *testing.
 				t.Fatal(err)
 			}
 			defer db.Close()
-			api, err := client.New(client.WithHost("unix:///nonexistent-sfc-build.sock"), client.WithAPIVersion("1.56"), client.WithHTTPClient(&http.Client{Transport: checkerBuilderNoHTTP{t}}))
+			api, err := client.New(client.WithHost("unix:///nonexistent-sfc-build.sock"), client.WithAPIVersion("1.56"), client.WithHTTPClient(&http.Client{Transport: noNativeHTTP{t}}))
 			if err != nil {
 				t.Fatal(err)
 			}

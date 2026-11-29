@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 셸 목업. 고정 자료: 클러스터 정책 켜짐, node-b sudo 허용, node-c 이 서버만 끄기(준비 안 됨),
+// 노드 셸 목업. 고정 자료: 클러스터 정책 켜짐, node-b sudo 허용, node-c 이 노드만 끄기(준비 안 됨),
 // bob은 node-b 셸 권한과 열린 세션 하나. PTY는 몇 가지 명령만 아는 줄 셸이다.
 // 실제처럼 소켓이 열리기 전 거절은 이유 없이 끊는다(화면이 정책을 다시 읽어 이유를 짐작한다).
 import type { RawResponse } from '../client';
@@ -29,7 +29,7 @@ const state = {
   live: new Map<string, (reason: string, by?: { user: string; username: string }) => void>(),
 };
 
-/** 목업 조작(스모크 시험): 세션을 서버 쪽에서 끝낸다 */
+/** 목업 조작(스모크 시험): 세션을 노드 쪽에서 끝낸다 */
 export const mockShell = {
   end: (sessionId: string, reason: 'idle' | 'closed' | 'exit' | 'policy' = 'idle') => state.live.get(sessionId)?.(reason),
   sessions: () => state.sessions,
@@ -70,7 +70,7 @@ export function registerNodeShell({ on, ok, err, user, submit }: Ctx) {
   on('GET', '/node-shell', () => {
     const u = me();
     const nodes = fx.members.map((m) => nodeView(m.id)).filter((n) => u.systemAdmin || (state.grants[u.id] ?? []).includes(n.node));
-    if (!u.systemAdmin && !nodes.length) return err(403, 'forbidden', '서버 셸 권한이 없습니다.');
+    if (!u.systemAdmin && !nodes.length) return err(403, 'forbidden', '노드 셸 권한이 없습니다.');
     const grants = Object.entries(state.grants)
       .filter(([id]) => u.systemAdmin || id === u.id)
       .map(([id, ns]) => ({ user: id, nodes: ns }));

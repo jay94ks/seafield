@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+	"math"
 	"net"
 	"strings"
 	"time"
@@ -138,7 +140,7 @@ func (c Client) exchangePurpose(ctx context.Context, target sfcp.Peer, makeEnvel
 			return nil
 		}()
 		if err != nil {
-			clear(reply.InitialCredentialToken)
+			clear(reply.Data)
 			phase := lifetime.Abandon().Phase()
 			if stage == "open" && phase == sfcp.NotSent && !retried && staleLocal(ctx, err) {
 				retried = true
@@ -198,7 +200,53 @@ func (c Client) Prepare(ctx context.Context, target sfcp.Peer, session access.Se
 	if err != nil {
 		return control.UserOperation{}, err
 	}
-	return c.prepareOperation(session, id, change, view.ModuleEpoch, view.Root(key), time.Now().Unix())
+	return c.prepareOperation(session, id, change, view.ModuleEpoch, view.Root(key), signingTime(change, session, time.Now().Unix()))
+}
+
+// signingTime is the time Prepare signs an operation at: operationTime, but
+// never before the session's IssuedAt, which the issuing server stamped with
+// its own clock. An operation signed before its session is refused for good
+// (control.UserOperation.VerifyOriginal), and right after a login a computer
+// whose clock is a few seconds behind the servers would otherwise do that.
+func signingTime(change control.Change, session access.Session, now int64) int64 {
+	return max(operationTime(change, now), session.IssuedAt)
+}
+
+// operationTime is the time an operation is signed at. Some payloads carry
+// a time a server stamped with its own clock (a sealed certificate's
+// UploadedAt, a build plan's At, a frozen draft's or saved Git plan's
+// CreatedAt), and sfcd refuses the operation when it is signed before that
+// time. This computer's clock may be a few seconds behind the servers (an
+// unsynced admin PC or WSL, see access.MaxClockSkewSeconds), so such an
+// operation is never signed before the stamped time.
+func operationTime(change control.Change, now int64) int64 {
+	var stamped uint64
+	switch change.Action {
+	case "put-certificate":
+		var q control.CertificatePut
+		if json.Unmarshal(change.Payload, &q) == nil && q.Certificate.Metadata.UploadedAt > 0 {
+			stamped = uint64(q.Certificate.Metadata.UploadedAt)
+		}
+	case "begin-image-build":
+		var q control.ImageBuildJobStart
+		if json.Unmarshal(change.Payload, &q) == nil {
+			stamped = q.At
+		}
+	case "publish-build-draft":
+		var q control.ImageBuildDraftPublish
+		if json.Unmarshal(change.Payload, &q) == nil {
+			stamped = q.Frozen.Plan.CreatedAt
+		}
+	case "publish-build-git":
+		var q control.ImageBuildGitPublish
+		if json.Unmarshal(change.Payload, &q) == nil {
+			stamped = q.Saved.Plan.CreatedAt
+		}
+	}
+	if stamped > uint64(now) && stamped <= math.MaxInt64 {
+		return int64(stamped)
+	}
+	return now
 }
 
 // The query above owns current admission and the snapshot; this signing tail
@@ -224,37 +272,51 @@ func (c Client) prepareOperation(session access.Session, id string, change contr
 	return op, err
 }
 
-func (c Client) Operation(ctx context.Context, target sfcp.Peer, op control.UserOperation, resultOnly bool) (Reply, error) {
-	method := "submit"
+func (c Client) Operation(ctx context.Context, target sfcp.Peer, op control.UserOperation, resultOnly bool) (api.OperationReply, error) {
+	m := api.SubmitMethod
 	if resultOnly {
-		method = "result"
+		m = api.ResultMethod
 	}
-	return c.operationSession(ctx, target, op.Session, op, method)
+	return c.operationSession(ctx, target, op.Session, op, m)
 }
 
 // Result authenticates the current session while preserving the old operation.
 // Re-login is permission to query one's own retained result, never to resubmit
 // the old command as a new actor/session/CAS/request ID.
-func (c Client) Result(ctx context.Context, target sfcp.Peer, current access.Session, op control.UserOperation) (Reply, error) {
-	return c.operationSession(ctx, target, current, op, "result")
+func (c Client) Result(ctx context.Context, target sfcp.Peer, current access.Session, op control.UserOperation) (api.OperationReply, error) {
+	return c.operationSession(ctx, target, current, op, api.ResultMethod)
 }
 
-func (c Client) Resume(ctx context.Context, target sfcp.Peer, current access.Session, op control.UserOperation) (Reply, error) {
-	return c.operationSession(ctx, target, current, op, "resume")
+func (c Client) Resume(ctx context.Context, target sfcp.Peer, current access.Session, op control.UserOperation) (api.OperationReply, error) {
+	return c.operationSession(ctx, target, current, op, api.ResumeMethod)
 }
 
-func (c Client) operationSession(ctx context.Context, target sfcp.Peer, current access.Session, op control.UserOperation, method string) (Reply, error) {
-	if c.Self == nil || c.Self.Public != current.Key || current.User != op.Session.User || op.VerifyOriginal(c.Cluster) != nil || (method == "submit" && !sameSession(current, op.Session)) {
-		return Reply{}, sfcp.ErrAdmission
+// operationSession sends op under current. A refusal can carry Data too (the
+// standalone extension code), so the reply is decoded whatever the code.
+func (c Client) operationSession(ctx context.Context, target sfcp.Peer, current access.Session, op control.UserOperation, m api.Method[api.OperationParams, api.OperationReply]) (api.OperationReply, error) {
+	if c.Self == nil || c.Self.Public != current.Key || current.User != op.Session.User || op.VerifyOriginal(c.Cluster) != nil || (m == api.SubmitMethod && !sameSession(current, op.Session)) {
+		return api.OperationReply{}, sfcp.ErrAdmission
 	}
-	body, err := requestBody(Request{Method: method, Operation: &op})
+	params, err := json.Marshal(api.OperationParams{Operation: op})
 	if err != nil {
-		return Reply{}, err
+		return api.OperationReply{}, err
+	}
+	body, err := requestBody(Request{Method: m.Name, Params: params})
+	if err != nil {
+		return api.OperationReply{}, err
 	}
 	reply, _, err := c.exchange(ctx, target, func(conn *sfcp.Session) (Envelope, error) {
 		return Envelope{Body: body, Session: &current, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(current, conn.PeerChallenge(), body))}, nil
 	}, true)
-	return reply, err
+	var out api.OperationReply
+	if len(reply.Data) != 0 && lenient(reply.Data, &out) != nil {
+		if err == nil {
+			err = sfcp.ErrFrame
+		}
+		return api.OperationReply{}, err
+	}
+	out.Code, out.Node, out.RelayedBy = reply.Code, reply.Node, reply.RelayedBy
+	return out, err
 }
 
 func requestBody(r Request) ([]byte, error) {
@@ -341,31 +403,6 @@ func (c Client) verifyAt(session access.Session, now int64) error {
 	return nil
 }
 
-func (c Client) Query(ctx context.Context, target sfcp.Peer, session access.Session, method, tenant string) (Reply, error) {
-	return c.query(ctx, target, session, Request{Method: method, Tenant: tenant})
-}
-
-func (c Client) AppPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (Reply, error) {
-	return c.query(ctx, target, session, Request{Method: "apps", Tenant: tenant, After: after})
-}
-func (c Client) AppOperation(ctx context.Context, target sfcp.Peer, session access.Session, tenant string, request control.AppOperationRequest) (Reply, error) {
-	reply, err := c.query(ctx, target, session, Request{Method: "app-operation", Tenant: tenant, AppOperation: &request})
-	if err != nil {
-		return reply, err
-	}
-	v := reply.AppOperation
-	if v == nil || v.Tenant != tenant || (request.Standalone == "" && v.App != request.App || request.Standalone != "" && v.Standalone != request.Standalone) || v.ID != request.ID || v.Found != (v.Operation != nil) || !v.Found && v.Current || v.Found && (v.Operation.ID != request.ID || v.Operation.Plan == ([32]byte{}) || v.Operation.Epoch == 0 || v.Operation.Submitter == "" || v.Deployment == "" || v.Revision == 0) {
-		return Reply{}, sfcp.ErrAdmission
-	}
-	return reply, nil
-}
-func (c Client) AppUploadPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (Reply, error) {
-	return c.query(ctx, target, session, Request{Method: "app-uploads", Tenant: tenant, After: after})
-}
-func (c Client) PlanApp(ctx context.Context, target sfcp.Peer, session access.Session, tenant string, request control.AppPlanRequest) (Reply, error) {
-	return c.query(ctx, target, session, Request{Method: "app-plan", Tenant: tenant, AppPlan: &request})
-}
-
 // UntrustedSourceError: a node invitation is signed by a node this context
 // does not trust, and the pinned node's member list does not vouch for it
 // as a current voting member with that key and address.
@@ -419,30 +456,4 @@ func (c Client) verifyNodeInvitation(inv membership.Invitation, node string, mem
 		return sfcp.ErrAdmission
 	}
 	return nil
-}
-
-// QueryRequest sends one finite user query exactly as r is built, with the
-// same session check and method allow list as the typed reads. It is for
-// clients that select or page beyond those helpers (the web adapter); it
-// adds no authority: sfcd checks every field as for the CLI.
-func (c Client) QueryRequest(ctx context.Context, target sfcp.Peer, session access.Session, r Request) (Reply, error) {
-	return c.query(ctx, target, session, r)
-}
-
-func (c Client) query(ctx context.Context, target sfcp.Peer, session access.Session, r Request) (Reply, error) {
-	if c.Verify(session) != nil {
-		return Reply{}, sfcp.ErrAdmission
-	}
-	method := r.Method
-	if method != "standalone-list" && method != "standalone-get" && method != "standalone-plan" && method != "app-cd-toggle-plan" && method != "task-restart-plan" && method != "task-restart-status" && method != "raft-status" && method != "app-source" && method != "app-revisions" && method != "container-observe" && method != "members" && method != "node-invitation" && method != "apps" && method != "app-operation" && method != "app-cd-field" && method != "app-cd-history" && method != "app-cd-diff" && method != "app-cd-registration" && method != "app-uploads" && method != "app-plan" {
-		return Reply{}, fmt.Errorf("unsupported user query")
-	}
-	body, err := requestBody(r)
-	if err != nil {
-		return Reply{}, err
-	}
-	reply, _, err := c.exchange(ctx, target, func(conn *sfcp.Session) (Envelope, error) {
-		return Envelope{Body: body, Session: &session, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(session, conn.PeerChallenge(), body))}, nil
-	}, true)
-	return reply, err
 }

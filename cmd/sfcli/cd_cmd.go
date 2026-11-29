@@ -23,6 +23,7 @@ import (
 // off. app.yaml in Git is what gets deployed. Usage: docs/cli/cd.md.
 
 func cdCommand(g *globals) *cli.Command {
+	r := appCD
 	return &cli.Command{
 		Name:  "cd",
 		Short: "Deploy apps from a Git branch",
@@ -32,23 +33,23 @@ with sync: auto it is deployed when it passes the checks. The policy is the
 app.yaml x-sfc.cd block: 'sfcli app deploy' with it turns CD on or changes
 it, and deploying the app without it turns CD off.`,
 		Sub: []*cli.Command{
-			cdShowCommand(g),
-			cdSyncCommand(g),
-			cdDecisionCommand(g, "approve"),
-			cdDecisionCommand(g, "reject"),
-			cdToggleCommand(g, "pause"),
-			cdToggleCommand(g, "resume"),
-			cdAbandonCommand(g),
-			cdReplanCommand(g),
-			cdHistoryCommand(g),
-			cdDiffCommand(g),
+			cdShowCommand(g, r),
+			cdSyncCommand(g, r),
+			cdDecisionCommand(g, r, "approve"),
+			cdDecisionCommand(g, r, "reject"),
+			cdToggleCommand(g, r, "pause"),
+			cdToggleCommand(g, r, "resume"),
+			cdAbandonCommand(g, r),
+			cdReplanCommand(g, r),
+			cdHistoryCommand(g, r),
+			cdDiffCommand(g, r),
 			cdOverrideCommand(g),
 			cdReleaseCommand(g),
 			cdFieldCommand(g),
 			cdLocalCommand(g, "put-local"),
 			cdLocalCommand(g, "clear-local"),
-			cdApproverCommand(g, "add"),
-			cdApproverCommand(g, "remove"),
+			cdApproverCommand(g, r, "add"),
+			cdApproverCommand(g, r, "remove"),
 		},
 	}
 }
@@ -79,41 +80,42 @@ func cdAppRow(c *cli.Context, g *globals, s *session, tenant, app string) (contr
 		if err != nil {
 			return control.AppView{}, err
 		}
-		for _, row := range page.Apps {
+		for _, row := range page.Items {
 			if row.Tenant == tenant && row.App == app {
 				return row, nil
 			}
 		}
-		if page.AppsNext == "" || page.AppsNext <= after {
+		if page.Next == "" || page.Next <= after {
 			break
 		}
-		after = page.AppsNext
+		after = page.Next
 	}
 	return control.AppView{}, fmt.Errorf("app %q not found in tenant %s", app, tenant)
 }
 
 // cdStatus is `cd show` for scripts: the policy as app.yaml x-sfc.cd plus the state.
 type cdStatus struct {
-	Tenant    string                        `json:"tenant"`
-	App       string                        `json:"app"`
-	Policy    deployment.CDBlock            `json:"policy"`
-	Revision  uint64                        `json:"revision"`
-	Paused    bool                          `json:"paused"`
-	Status    *deployment.DeliveryStatus    `json:"status,omitempty"`
-	Candidate *deployment.DeliverySelection `json:"candidate,omitempty"`
-	Running   *deployment.DeliverySelection `json:"running,omitempty"`
-	Error     string                        `json:"source_error,omitempty"`
-	Health    string                        `json:"health,omitempty"`
-	View      *control.AppCDView            `json:"detail"`
+	Tenant     string                        `json:"tenant"`
+	App        string                        `json:"app,omitempty"`
+	Standalone string                        `json:"standalone,omitempty"`
+	Policy     deployment.CDBlock            `json:"policy"`
+	Revision   uint64                        `json:"revision"`
+	Paused     bool                          `json:"paused"`
+	Status     *deployment.DeliveryStatus    `json:"status,omitempty"`
+	Candidate  *deployment.DeliverySelection `json:"candidate,omitempty"`
+	Running    *deployment.DeliverySelection `json:"running,omitempty"`
+	Error      string                        `json:"source_error,omitempty"`
+	Health     string                        `json:"health,omitempty"`
+	View       *control.AppCDView            `json:"detail"`
 }
 
-func cdShowCommand(g *globals) *cli.Command {
+func cdShowCommand(g *globals, r cdRef) *cli.Command {
 	return &cli.Command{
 		Name:  "show",
-		Args:  "APP",
+		Args:  r.argName(),
 		Short: "Show an app's CD policy, candidate and what is running",
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, "show", 0)
+			app, err := r.arg(args, "show", 0)
 			if err != nil {
 				return err
 			}
@@ -121,17 +123,21 @@ func cdShowCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			row, err := cdApp(c, g, s, tenant, app)
+			row, err := r.row(c, g, s, tenant, app)
 			if err != nil {
 				return err
 			}
 			v := row.CD
 			out := cdStatus{Tenant: tenant, App: app, Policy: deployment.CDBlockOf(v.Policy), Revision: v.Revision, Paused: v.Paused, Status: v.Status, Candidate: v.Candidate, Running: v.Running, Error: v.SourceError, Health: row.Health, View: v}
+			if r.standalone {
+				out.App, out.Standalone = "", app
+			}
 			if g.output.Format() != cli.Table {
 				return cli.Print(c.Out, g.output.Format(), out, nil)
 			}
 			p := out.Policy
-			fmt.Fprintf(c.Out, "App:        %s/%s\nSource:     %s %s:%s\nSync:       %s (drift: %s)\n", tenant, app, p.Repository, p.Branch, p.Path, p.Sync, p.Drift)
+			fmt.Fprintf(c.Out, "%-12s%s/%s\n", r.kind()+":", tenant, app)
+			fmt.Fprintf(c.Out, "Source:     %s %s:%s\nSync:       %s (drift: %s)\n", p.Repository, p.Branch, p.Path, p.Sync, p.Drift)
 			state := "following"
 			if v.Paused {
 				state = "paused"
@@ -179,14 +185,14 @@ func cdTarget(v *control.AppCDView, revision *cli.RevisionFlag) (*[32]byte, uint
 	return &t, v.Revision, nil
 }
 
-func cdSyncCommand(g *globals) *cli.Command {
+func cdSyncCommand(g *globals, r cdRef) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	var candidate string
 	var recover bool
 	return &cli.Command{
 		Name:  "sync",
-		Args:  "APP",
+		Args:  r.argName(),
 		Short: "Deploy the current candidate now",
 		Long: `Deploys the app's current candidate commit. The operation ID is also the
 deployment operation; follow it with 'sfcli cd show APP'. --recover deploys
@@ -198,43 +204,43 @@ the candidate again over a failed or half-finished deployment.`,
 			fs.Var(&revision, "if-revision", "only if the CD record is still at this `revision`")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, "sync", 0)
+			app, err := r.arg(args, "sync", 0)
 			if err != nil {
 				return err
 			}
-			if done, err := g.savedChange(c, s, id.String(), "cd sync "+app, "sync-app", "recover-app"); done {
+			if done, err := g.savedChange(c, s, id.String(), r.cmd("sync", app), "sync-app", "recover-app"); done {
 				return err
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
 				return err
 			}
-			row, err := cdApp(c, g, s, tenant, app)
+			row, err := r.row(c, g, s, tenant, app)
 			if err != nil {
 				return err
 			}
 			v := row.CD
 			if v.Candidate == nil {
-				return errors.New("there is no candidate to deploy; check the source with 'sfcli cd show " + app + "'")
+				return errors.New("there is no candidate to deploy; check the source with 'sfcli " + r.cmd("show", app) + "'")
 			}
 			if candidate != "" && hex.EncodeToString(v.Candidate.Candidate[:]) != candidate {
-				return errors.New("the candidate changed; check it with 'sfcli cd show " + app + "'")
+				return errors.New("the candidate changed; check it with 'sfcli " + r.cmd("show", app) + "'")
 			}
 			target, expected, err := cdTarget(v, &revision)
 			if err != nil {
 				return err
 			}
 			opID := id.Get()
-			if deployment.ResourceKey("task", tenant, app, opID) == "" {
+			if deployment.ResourceKey("task", tenant, r.scope(tenant, app), opID) == "" {
 				return cli.Usagef("--id %q cannot name a deployment", opID)
 			}
 			action, verb := "sync-app", "Deploy"
 			if recover {
 				action, verb = "recover-app", "Redeploy"
 			}
-			q := control.AppCDChange{Tenant: tenant, App: app, Target: target, Choice: &control.AppDeliveryChoice{Operation: opID, Candidate: v.Candidate.Candidate, Registration: v.Registration}}
-			impact := fmt.Sprintf("%s commit %s to app %s.", verb, shortCommit(v.Candidate.Commit), app)
-			summary := "cd sync " + app
+			q := control.AppCDChange{Tenant: tenant, App: r.scope(tenant, app), Target: target, Choice: &control.AppDeliveryChoice{Operation: opID, Candidate: v.Candidate.Candidate, Registration: v.Registration}}
+			impact := fmt.Sprintf("%s commit %s to %s.", verb, shortCommit(v.Candidate.Commit), r.label(app))
+			summary := r.cmd("sync", app)
 			if recover {
 				summary += " --recover"
 			}
@@ -256,7 +262,7 @@ func parseDigest(text string) ([32]byte, error) {
 // cdDecisionCommand is approve and reject of a candidate (sync: manual).
 // approve --secrets instead gives the Secret Group approvals a CD
 // deployment waits for.
-func cdDecisionCommand(g *globals, verb string) *cli.Command {
+func cdDecisionCommand(g *globals, r cdRef, verb string) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	var secrets bool
@@ -268,7 +274,7 @@ func cdDecisionCommand(g *globals, verb string) *cli.Command {
 	}
 	return &cli.Command{
 		Name:  verb,
-		Args:  "APP [CANDIDATE]",
+		Args:  r.argName() + " [CANDIDATE]",
 		Short: short,
 		Long:  short + ". CANDIDATE (from cd show) makes sure the approved commit is the one you looked at.",
 		Flags: func(fs *flag.FlagSet) {
@@ -281,12 +287,12 @@ func cdDecisionCommand(g *globals, verb string) *cli.Command {
 			fs.Var(&revision, "if-revision", "only if the CD record is still at this `revision`")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, verb, 1)
+			app, err := r.arg(args, verb, 1)
 			if err != nil {
 				return err
 			}
 			if !secrets {
-				if done, err := g.savedChange(c, s, id.String(), "cd "+verb+" "+app, "cd-"+verb); done {
+				if done, err := g.savedChange(c, s, id.String(), r.cmd(verb, app), "cd-"+verb); done {
 					return err
 				}
 			}
@@ -295,9 +301,9 @@ func cdDecisionCommand(g *globals, verb string) *cli.Command {
 				return err
 			}
 			if secrets {
-				return cdApproveSecrets(c, g, s, tenant, app, args[1:], operation, passwords)
+				return cdApproveSecrets(c, g, s, r, tenant, app, args[1:], operation, passwords)
 			}
-			row, err := cdApp(c, g, s, tenant, app)
+			row, err := r.row(c, g, s, tenant, app)
 			if err != nil {
 				return err
 			}
@@ -311,20 +317,20 @@ func cdDecisionCommand(g *globals, verb string) *cli.Command {
 					return err
 				}
 				if want != v.Candidate.Candidate {
-					return errors.New("the candidate changed; check it with 'sfcli cd show " + app + "'")
+					return errors.New("the candidate changed; check it with 'sfcli " + r.cmd("show", app) + "'")
 				}
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return v.Revision, nil })
-			q := control.AppCDDecisionChange{Tenant: tenant, App: app, Candidate: v.Candidate.Candidate, Target: v.Target, Strict: revision.String() != ""}
-			impact := fmt.Sprintf("%s commit %s of app %s.", strings.ToUpper(verb[:1])+verb[1:], shortCommit(v.Candidate.Commit), app)
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "cd " + verb + " " + app, Action: "cd-" + verb, Expected: expected, Payload: q})
+			q := control.AppCDDecisionChange{Tenant: tenant, App: r.scope(tenant, app), Candidate: v.Candidate.Candidate, Target: v.Target, Strict: revision.String() != ""}
+			impact := fmt.Sprintf("%s commit %s of %s.", strings.ToUpper(verb[:1])+verb[1:], shortCommit(v.Candidate.Commit), r.label(app))
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: r.cmd(verb, app), Action: "cd-" + verb, Expected: expected, Payload: q})
 		}),
 	}
 }
 
 // cdApproveSecrets gives the Secret Group approvals of the CD deployment
 // (the passwords are asked on the terminal and never saved).
-func cdApproveSecrets(c *cli.Context, g *globals, s *session, tenant, app string, args []string, operation string, passwords groupPasswordFDs) error {
+func cdApproveSecrets(c *cli.Context, g *globals, s *session, r cdRef, tenant, name string, args []string, operation string, passwords groupPasswordFDs) error {
 	selection := control.AppApprovalSelection{Operation: operation}
 	if operation == "" {
 		if len(args) != 1 {
@@ -338,7 +344,7 @@ func cdApproveSecrets(c *cli.Context, g *globals, s *session, tenant, app string
 	}
 	ctx, cancel := g.Deadline(c)
 	defer cancel()
-	registration, err := s.Client.AppDeliveryRegistration(ctx, s.Target, s.Stored.Session, tenant, app, selection)
+	registration, err := s.Client.AppDeliveryRegistration(ctx, s.Target, s.Stored.Session, tenant, r.scope(tenant, name), selection)
 	if err != nil {
 		return err
 	}
@@ -362,13 +368,13 @@ func cdApproveSecrets(c *cli.Context, g *globals, s *session, tenant, app string
 		}
 		return err
 	}
-	return cli.Print(c.Out, g.output.Format(), map[string]any{"tenant": tenant, "app": app, "groups": registration.Realms, "state": "approved"}, nil)
+	return cli.Print(c.Out, g.output.Format(), map[string]any{"tenant": tenant, r.noun(): name, "groups": registration.Realms, "state": "approved"}, nil)
 }
 
 // cdApproverCommand: grant-cd-approver / revoke-cd-approver. An approver may
 // approve or reject this app's candidates while they can read the tenant,
 // without the tenant's CD permission.
-func cdApproverCommand(g *globals, verb string) *cli.Command {
+func cdApproverCommand(g *globals, r cdRef, verb string) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	short := "Let a tenant member approve or reject this app's candidates"
@@ -378,21 +384,21 @@ func cdApproverCommand(g *globals, verb string) *cli.Command {
 	}
 	return &cli.Command{
 		Name:  "approver-" + verb,
-		Args:  "APP USER",
+		Args:  r.argName() + " USER",
 		Short: short,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "only if the CD record is still at this `revision`")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, "approver-"+verb, 1)
+			app, err := r.arg(args, "approver-"+verb, 1)
 			if err != nil {
 				return err
 			}
 			if len(args) != 2 {
-				return cli.Usagef("expected APP USER")
+				return cli.Usagef("expected %s USER", r.argName())
 			}
-			if done, err := g.savedChange(c, s, id.String(), "cd approver-"+verb+" "+app, action); done {
+			if done, err := g.savedChange(c, s, id.String(), r.cmd("approver-"+verb, app), action); done {
 				return err
 			}
 			tenant, err := g.Tenant(s, true)
@@ -403,16 +409,16 @@ func cdApproverCommand(g *globals, verb string) *cli.Command {
 			if err != nil {
 				return err
 			}
-			row, err := cdApp(c, g, s, tenant, app)
+			row, err := r.row(c, g, s, tenant, app)
 			if err != nil {
 				return err
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return row.CD.Revision, nil })
-			impact := fmt.Sprintf("%s may approve or reject candidates of app %s.", args[1], app)
+			impact := fmt.Sprintf("%s may approve or reject candidates of %s.", args[1], r.label(app))
 			if verb == "remove" {
-				impact = fmt.Sprintf("%s may no longer approve or reject candidates of app %s.", args[1], app)
+				impact = fmt.Sprintf("%s may no longer approve or reject candidates of %s.", args[1], r.label(app))
 			}
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "cd approver-" + verb + " " + app + " " + args[1], Action: action, Expected: expected, Payload: control.AppCDApproverChange{Tenant: tenant, App: app, User: user}})
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: r.cmd("approver-"+verb, app) + " " + args[1], Action: action, Expected: expected, Payload: control.AppCDApproverChange{Tenant: tenant, App: r.scope(tenant, app), User: user}})
 		}),
 	}
 }
@@ -440,7 +446,7 @@ func cdMemberID(c *cli.Context, g *globals, s *session, tenant, username string)
 	return "", fmt.Errorf("%s is not a member of tenant %s", username, tenant)
 }
 
-func cdToggleCommand(g *globals, verb string) *cli.Command {
+func cdToggleCommand(g *globals, r cdRef, verb string) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	short := "Stop following the branch (running containers are kept)"
@@ -449,18 +455,18 @@ func cdToggleCommand(g *globals, verb string) *cli.Command {
 	}
 	return &cli.Command{
 		Name:  verb,
-		Args:  "APP",
+		Args:  r.argName(),
 		Short: short,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "only if the CD record is still at this `revision`")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, verb, 0)
+			app, err := r.arg(args, verb, 0)
 			if err != nil {
 				return err
 			}
-			if done, err := g.savedChange(c, s, id.String(), "cd "+verb+" "+app, verb+"-app-cd"); done {
+			if done, err := g.savedChange(c, s, id.String(), r.cmd(verb, app), verb+"-app-cd"); done {
 				return err
 			}
 			tenant, err := g.Tenant(s, true)
@@ -469,31 +475,31 @@ func cdToggleCommand(g *globals, verb string) *cli.Command {
 			}
 			action := verb + "-app-cd"
 			ctx, cancel := g.Deadline(c)
-			plan, err := s.Client.PlanCDToggle(ctx, s.Target, s.Stored.Session, tenant, control.CDToggleQuery{App: app, Action: action})
+			plan, err := s.Client.PlanCDToggle(ctx, s.Target, s.Stored.Session, tenant, control.CDToggleQuery{App: r.scope(tenant, app), Action: action})
 			cancel()
 			if err != nil {
 				return err
 			}
 			if plan.Paused == (verb == "pause") {
-				fmt.Fprintf(c.Err, "App %s is already %sd.\n", app, verb)
+				fmt.Fprintf(c.Err, "%s is already %sd.\n", r.title(app), verb)
 				return nil
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return plan.Expected, nil })
-			impact := fmt.Sprintf("%s CD of app %s.", strings.ToUpper(verb[:1])+verb[1:], app)
+			impact := fmt.Sprintf("%s CD of %s.", strings.ToUpper(verb[:1])+verb[1:], r.label(app))
 			if plan.ActiveOperation != "" {
 				impact += fmt.Sprintf(" Deployment %s keeps running.", plan.ActiveOperation)
 			}
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "cd " + verb + " " + app, Action: action, Expected: expected, Epoch: plan.Epoch, Payload: control.AppCDChange{Tenant: tenant, App: app}})
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: r.cmd(verb, app), Action: action, Expected: expected, Epoch: plan.Epoch, Payload: control.AppCDChange{Tenant: tenant, App: r.scope(tenant, app)}})
 		}),
 	}
 }
 
-func cdAbandonCommand(g *globals) *cli.Command {
+func cdAbandonCommand(g *globals, r cdRef) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	return &cli.Command{
 		Name:  "abandon",
-		Args:  "APP",
+		Args:  r.argName(),
 		Short: "Give up a deployment that cannot finish",
 		Long:  "Gives up the app's unfinished CD deployment so a new candidate can be deployed. Containers already replaced stay as they are.",
 		Flags: func(fs *flag.FlagSet) {
@@ -501,36 +507,36 @@ func cdAbandonCommand(g *globals) *cli.Command {
 			fs.Var(&revision, "if-revision", "only if the CD record is still at this `revision`")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, "abandon", 0)
+			app, err := r.arg(args, "abandon", 0)
 			if err != nil {
 				return err
 			}
-			if done, err := g.savedChange(c, s, id.String(), "cd abandon "+app, "abandon-app-sync"); done {
+			if done, err := g.savedChange(c, s, id.String(), r.cmd("abandon", app), "abandon-app-sync"); done {
 				return err
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
 				return err
 			}
-			row, err := cdApp(c, g, s, tenant, app)
+			row, err := r.row(c, g, s, tenant, app)
 			if err != nil {
 				return err
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return row.CD.Revision, nil })
-			return g.sendAndPrint(c, s, fmt.Sprintf("Give up the unfinished deployment of app %s.", app), change{ID: id.Get(), Summary: "cd abandon " + app, Action: "abandon-app-sync", Expected: expected, Payload: control.AppCDChange{Tenant: tenant, App: app}})
+			return g.sendAndPrint(c, s, fmt.Sprintf("Give up the unfinished deployment of %s.", r.label(app)), change{ID: id.Get(), Summary: r.cmd("abandon", app), Action: "abandon-app-sync", Expected: expected, Payload: control.AppCDChange{Tenant: tenant, App: r.scope(tenant, app)}})
 		}),
 	}
 }
 
-func cdHistoryCommand(g *globals) *cli.Command {
+func cdHistoryCommand(g *globals, r cdRef) *cli.Command {
 	var limit int
 	return &cli.Command{
 		Name:  "history",
-		Args:  "APP",
+		Args:  r.argName(),
 		Short: "List the commits CD planned and deployed, newest first",
 		Flags: func(fs *flag.FlagSet) { fs.IntVar(&limit, "limit", 50, "show at most this many records") },
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, "history", 0)
+			app, err := r.arg(args, "history", 0)
 			if err != nil {
 				return err
 			}
@@ -542,7 +548,7 @@ func cdHistoryCommand(g *globals) *cli.Command {
 			after := ""
 			for len(rows) < limit {
 				ctx, cancel := g.Deadline(c)
-				page, err := s.Client.AppDeliveryHistory(ctx, s.Target, s.Stored.Session, tenant, app, after)
+				page, err := s.Client.AppDeliveryHistory(ctx, s.Target, s.Stored.Session, tenant, r.scope(tenant, app), after)
 				cancel()
 				if err != nil {
 					return err
@@ -575,13 +581,13 @@ func cdHistoryCommand(g *globals) *cli.Command {
 	}
 }
 
-func cdDiffCommand(g *globals) *cli.Command {
+func cdDiffCommand(g *globals, r cdRef) *cli.Command {
 	return &cli.Command{
 		Name:  "diff",
-		Args:  "APP",
+		Args:  r.argName(),
 		Short: "Show what the candidate changes compared with what is running",
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, "diff", 0)
+			app, err := r.arg(args, "diff", 0)
 			if err != nil {
 				return err
 			}
@@ -590,7 +596,7 @@ func cdDiffCommand(g *globals) *cli.Command {
 				return err
 			}
 			ctx, cancel := g.Deadline(c)
-			diff, err := s.Client.AppDeliveryDiff(ctx, s.Target, s.Stored.Session, tenant, app)
+			diff, err := s.Client.AppDeliveryDiff(ctx, s.Target, s.Stored.Session, tenant, r.scope(tenant, app))
 			cancel()
 			if err != nil {
 				return err
@@ -707,12 +713,12 @@ func cdReleaseCommand(g *globals) *cli.Command {
 	}
 }
 
-func cdReplanCommand(g *globals) *cli.Command {
+func cdReplanCommand(g *globals, r cdRef) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	return &cli.Command{
 		Name:  "replan",
-		Args:  "APP",
+		Args:  r.argName(),
 		Short: "Plan the current candidate again against the app as it is now",
 		Long: `Use it when something outside CD changed the app (a volume move was
 cancelled, a node left) and the candidate's plan is out of date. Nothing is
@@ -722,18 +728,18 @@ deployed; approve or sync the new plan as usual.`,
 			fs.Var(&revision, "if-revision", "only if the CD record is still at this `revision`")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			app, err := cdAppArg(args, "replan", 0)
+			app, err := r.arg(args, "replan", 0)
 			if err != nil {
 				return err
 			}
-			if done, err := g.savedChange(c, s, id.String(), "cd replan "+app, "replan-app"); done {
+			if done, err := g.savedChange(c, s, id.String(), r.cmd("replan", app), "replan-app"); done {
 				return err
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
 				return err
 			}
-			row, err := cdApp(c, g, s, tenant, app)
+			row, err := r.row(c, g, s, tenant, app)
 			if err != nil {
 				return err
 			}
@@ -741,7 +747,7 @@ deployed; approve or sync the new plan as usual.`,
 			if err != nil {
 				return err
 			}
-			return g.sendAndPrint(c, s, fmt.Sprintf("Plan the candidate of app %s again.", app), change{ID: id.Get(), Summary: "cd replan " + app, Action: "replan-app", Expected: expected, Payload: control.AppCDChange{Tenant: tenant, App: app, Target: target}})
+			return g.sendAndPrint(c, s, fmt.Sprintf("Plan the candidate of %s again.", r.label(app)), change{ID: id.Get(), Summary: r.cmd("replan", app), Action: "replan-app", Expected: expected, Payload: control.AppCDChange{Tenant: tenant, App: r.scope(tenant, app), Target: target}})
 		}),
 	}
 }

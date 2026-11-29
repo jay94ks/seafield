@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+	"gopkg.in/yaml.v3"
 	"maps"
 	"net"
 	"net/netip"
@@ -42,7 +44,6 @@ import (
 	"github.com/jay94ks/seafield/tests/vaultfixture"
 	"github.com/moby/moby/client"
 	"github.com/vishvananda/netlink"
-	"gopkg.in/yaml.v3"
 )
 
 // Only real kernel UDP sockets are used. This fixture never reads TUN or
@@ -782,11 +783,11 @@ func testManagedTwoNodeFixture(t *testing.T, sqlMode bool, options ...managedTwo
 	defer clear(admin.Private)
 	for n, id := range []string{"node-a", "node-b"} {
 		configs[n] = filepath.Join(root, id+".yaml")
-		text := fmt.Sprintf("version: 1\nnode:\n id: %s\n listen: '192.0.2.%d:44101'\n state_dir: %q\n identity_dir: %q\nmodules:\n network: {enabled: true}\n workload: {enabled: false}\n ingress: {enabled: false}\n", id, n+1, filepath.Join(root, fmt.Sprintf("state-%d", n)), filepath.Join(root, fmt.Sprintf("key-%d", n)))
+		// containers also turns on workload, which only opens local
+		// records; the tunnel scenario uses the network module.
+		text := fmt.Sprintf("version: 1\nid: %s\nlisten: '192.0.2.%d:44101'\ndata: %q\nsocket: %q\ncontainers: {enabled: true}\ningress: {enabled: false}\n", id, n+1, filepath.Join(root, fmt.Sprintf("state-%d", n)), filepath.Join(root, id+".sock"))
 		writeTestEngine(t, configs[n], "unix://"+sockets[n])
-		text = strings.Replace(text, "\nmodules:", "\n management_socket: "+fmt.Sprintf("%q", filepath.Join(root, id+".sock"))+"\nmodules:", 1)
 		if containerMode {
-			text = strings.Replace(text, "workload: {enabled: false}", "workload: {enabled: true}", 1)
 			// App routes use the node's external gateway listeners.
 			if option.replicaTopology && n == 0 {
 				text = strings.Replace(text, "ingress: {enabled: false}", "ingress: {enabled: true, gateways: {external: {enabled: true, addresses: [192.0.2.1], ports: [18080], listeners: [{id: http, address: '192.0.2.1:18080'}]}}}", 1)
@@ -885,7 +886,7 @@ func testManagedTwoNodeFixture(t *testing.T, sqlMode bool, options ...managedTwo
 	defer mesh.Close()
 	user := userauth.Client{Cluster: clusterID, Self: proof, Mesh: mesh, Peers: []sfcp.Peer{source}}
 	reply, e := user.Enroll(ctx, source, control.Enrollment{Schema: 1, RequestID: "native-admin", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}, admin.Private)
-	if e != nil || reply.Result == nil || reply.Result.Code != state.Applied {
+	if e != nil || reply.Result.Code != state.Applied {
 		t.Fatal("actual enrollment", e)
 	}
 	session, e := user.Login(ctx, source, "admin", admin.Private)
@@ -980,7 +981,7 @@ func testManagedTwoNodeFixture(t *testing.T, sqlMode bool, options ...managedTwo
 			}
 		}
 	}
-	bKey, e := identity.Create(filepath.Join(root, "key-1"))
+	bKey, e := identity.Create(filepath.Join(root, "state-1", config.IdentityDirName))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -1565,7 +1566,7 @@ func testManagedTwoNodeFixture(t *testing.T, sqlMode bool, options ...managedTwo
 			}
 			before := read().State
 			for _, method := range []string{"result", "resume"} {
-				var reply userauth.Reply
+				var reply api.OperationReply
 				var err error
 				if method == "result" {
 					reply, err = user.Result(ctx, source, session, op)

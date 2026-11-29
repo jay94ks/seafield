@@ -26,7 +26,7 @@ func verifyContainerLogPaging(t *testing.T, ctx context.Context, runtime *Runtim
 	t.Helper()
 	query := containerops.Query{Schema: 1, Selection: containerops.Selection{App: "app", Service: "web"}, Kind: "logs", Tail: 10000, Stdout: true, Stderr: true, MaxBytes: containerops.MaxOutput}
 	first, err := user.ObserveContainer(ctx, peer, session, "tenant", query)
-	if err != nil || first.Container == nil {
+	if err != nil || first.ViewIndex == 0 {
 		t.Fatal("initial paging native target", err)
 	}
 	target := first.Container.Target
@@ -50,11 +50,11 @@ func verifyContainerLogPaging(t *testing.T, ctx context.Context, runtime *Runtim
 		t.Fatal("native log fixture did not emit requested records")
 	}
 	first, err = user.ObserveContainer(ctx, peer, session, "tenant", query)
-	if err != nil || first.Container == nil || first.Container.NextCursor == "" {
+	if err != nil || first.ViewIndex == 0 || first.Container.NextCursor == "" {
 		t.Fatal("large log window did not expose next page", err)
 	}
 	var combined []byte
-	page := *first.Container
+	page := first.Container
 	for i := 0; ; i++ {
 		if i > 16 || page.Validate(query, target) != nil {
 			t.Fatal("invalid/repeated actual log page")
@@ -65,10 +65,10 @@ func verifyContainerLogPaging(t *testing.T, ctx context.Context, runtime *Runtim
 		}
 		query.Cursor = page.NextCursor
 		next, err := user.ObserveContainer(ctx, peer, session, "tenant", query)
-		if err != nil || next.Container == nil {
+		if err != nil || next.ViewIndex == 0 {
 			t.Fatal("actual owner cursor continuation", err)
 		}
-		page = *next.Container
+		page = next.Container
 	}
 	for i := 0; i < 32; i++ {
 		if bytes.Count(combined, []byte(fmt.Sprintf("rq4-log-cursor-%03d:", i))) != 1 {

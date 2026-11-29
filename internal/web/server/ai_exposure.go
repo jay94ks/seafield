@@ -26,8 +26,9 @@ const (
 	hideSecret    = "비밀값·키·봉인: 값이 외부 AI로 가면 안 된다"
 	hideShell     = "셸·exec·스트림: 대화형이거나 끝나지 않는 흐름이다"
 	hideBytes     = "파일 바이트·업로드 조각: 도구 인자와 결과에 담지 않는다"
-	hideLogs      = "로그 원문: 서버 쪽 가림(REQ-20 4) 전에는 보내지 않는다"
+	hideLogs      = "로그 원문: sfcd 쪽 가림(REQ-20 4) 전에는 보내지 않는다"
 	hideHigh      = "높은 영향: AI는 제안하지 않는다(R19 3.5)"
+	hideLabel     = "웹 표시 이름: 사람이 설정 화면에서 정한다(sfcd 작업이 아니라 승인 흐름이 없다)"
 	hideUndecided = "아직 정하지 않음: 영역별로 정해 도구로 내거나 이유를 바꾼다"
 )
 
@@ -55,6 +56,8 @@ var aiHidden = []aiHiddenRule{
 	{"POST */approve", hideApproval},
 	{"POST */reject", hideApproval},
 	{"POST /api/v1/t/{t}/apps/{app}/cd/approvals", hideApproval},
+	{"POST /api/v1/t/{t}/standalone/{name}/cd/approvers", hideApproval}, // 누가 승인할지 정한다
+	{"DELETE /api/v1/t/{t}/standalone/{name}/cd/approvers", hideApproval},
 	{"POST /api/v1/ops/{id}/result", hideApproval},
 
 	{"POST /api/v1/vault*", hideSecret},
@@ -64,13 +67,11 @@ var aiHidden = []aiHiddenRule{
 	{"PATCH /api/v1/t/{t}/vault/acl", hideSecret},
 	{"PUT /api/v1/t/{t}/vault/approval-age", hideSecret},
 	{"* /api/v1/system/seal*", hideSecret},
+	{"POST /api/v1/system/providers*", hideSecret},
 	{"* /api/v1/system/backup", hideSecret},
-	{"PUT /api/v1/dns/providers/{id}/token", hideSecret},
+	{"PUT /api/v1/system/cluster-name", hideLabel},
 	{"POST /api/v1/certificates", hideSecret},
-	{"* /api/v1/acme/accounts*", hideSecret},
 	{"POST /api/v1/t/{t}/registries/{id}/credential", hideSecret},
-	{"POST /api/v1/system/vps/accounts*", hideSecret},
-	{"POST /api/v1/system/owned-vps/accounts*", hideSecret},
 	{"POST /api/v1/nodes", hideSecret},
 	{"GET /api/v1/nodes/{node}/invitation*", hideSecret},
 	{"POST /api/v1/users/{u}/invites*", hideSecret},
@@ -100,8 +101,18 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/nodes/{node}/disks/{disk}/{action}", hideHigh},        // 포맷·마운트: 데이터가 지워질 수 있다
 	{"POST /api/v1/nodes/{node}/disk-bundles", hideHigh},                 // 디스크 묶기: 구성원 디스크를 지운다
 	{"POST /api/v1/nodes/{node}/disk-bundles/{name}/{action}", hideHigh}, // 묶음 풀기·구성원 교체
-	{"POST /api/v1/nodes/{node}/firewall", hideHigh},                     // 방화벽: 서버 접속이 끊길 수 있다
-	{"POST /api/v1/firewall", hideHigh},                                  // 클러스터 방화벽: 모든 서버 접속이 끊길 수 있다
+	{"POST /api/v1/nodes/{node}/firewall", hideHigh},                     // 방화벽: 노드 접속이 끊길 수 있다
+	{"POST /api/v1/firewall", hideHigh},                                  // 클러스터 방화벽: 모든 노드 접속이 끊길 수 있다
+	{"PATCH /api/v1/cluster/root-grants", hideHigh},                      // root 컨테이너 허가: 컨테이너 안 root로 노드 탈출 위험이 커진다
+	{"PATCH /api/v1/cluster/dns-upstreams", hideHigh},                    // 클러스터 upstream DNS: 모든 앱의 바깥 이름 풀이가 끊길 수 있다
+	{"PATCH /api/v1/t/{t}/dns-upstreams", hideUndecided},
+	{"POST /api/v1/cluster/dns-upstreams/deny-impact", hideUndecided},
+	{"POST /api/v1/t/{t}/dns-upstreams/deny-impact", hideUndecided},
+	{"PATCH /api/v1/cluster/egress", hideHigh},            // 클러스터 바깥 연결 허용: 모든 앱의 바깥 연결이 열리거나 끊길 수 있다
+	{"PATCH /api/v1/cluster-apps/{app}/egress", hideHigh}, // 클러스터 앱(sfc-web) 바깥 연결: 웹 자신의 연결이 끊길 수 있다
+	{"PATCH /api/v1/t/{t}/egress", hideUndecided},
+	{"POST /api/v1/t/{t}/standalone/{name}/cd/replan", hideUndecided}, // 앱 경로와 같이 아직 정하지 않음
+	{"POST /api/v1/t/{t}/standalone/{name}/cd/abandon", hideUndecided},
 	{"POST /api/v1/nodes/{node}/remove", hideHigh},
 	{"POST /api/v1/nodes/{node}/force-remove", hideHigh},
 	{"POST /api/v1/nodes/{node}/rotate-identity", hideHigh},
@@ -114,6 +125,10 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/t/{t}/networks/{name}/retire", hideHigh},
 	{"POST /api/v1/t/{t}/lifecycles/{name}/retire", hideHigh},
 	{"POST /api/v1/t/{t}/registries/{id}/delete", hideHigh},
+	{"POST /api/v1/cluster/registries/{id}/credential", hideSecret},
+	{"* /api/v1/cluster/registries/{id}*", hideHigh},            // 모든 테넌트가 쓰는 클러스터 저장소를 바꾸거나 멈춘다
+	{"* /api/v1/t/{t}/registries/{id}/ingress", hideHigh},       // 저장소를 인그레스 게이트웨이 밖으로 열거나 닫는다
+	{"PATCH /api/v1/t/{t}/standalone/{name}/ingress", hideHigh}, // 단독 컨테이너를 인그레스 게이트웨이 밖으로 열거나 닫는다
 	{"POST /api/v1/t/{t}/apps/{app}/down", hideHigh},
 	{"DELETE /api/v1/system/vps/servers/{name}", hideHigh},
 }
@@ -179,7 +194,6 @@ var aiUndecided = []string{
 	"POST /api/v1/t/{t}/image-usage",
 	"GET /api/v1/t/{t}/registries/{id}/images/manifest",
 	"POST /api/v1/t/{t}/registries/{id}/images/tag",
-	"GET /api/v1/t/{t}/external-registries",
 	"GET /api/v1/t/{t}/external-registries/{id}/users",
 	"POST /api/v1/t/{t}/external-registries/{id}/test",
 	"PUT /api/v1/t/{t}/external-registries/{id}",
@@ -325,10 +339,12 @@ var aiUndecided = []string{
 	"PUT /api/v1/system/auto-backup",
 	"POST /api/v1/system/auto-backup/run",
 	"GET /api/v1/audit",
+	"GET /api/v1/system/providers",
+	"PATCH /api/v1/system/providers/{name}",
+	"DELETE /api/v1/system/providers/{name}",
 	"GET /api/v1/system/vps",
 	"GET /api/v1/system/vps/accounts/{account}/offer",
 	"PATCH /api/v1/system/vps/accounts/{account}",
-	"DELETE /api/v1/system/vps/accounts/{account}",
 	"POST /api/v1/system/vps/servers",
 	"POST /api/v1/system/vps/servers/{name}/stop",
 	"POST /api/v1/system/vps/servers/{name}/start",
@@ -337,7 +353,6 @@ var aiUndecided = []string{
 	"DELETE /api/v1/system/vps/servers/{name}/dns-holds/{domain}",
 	"GET /api/v1/system/owned-vps",
 	"GET /api/v1/system/owned-vps/accounts/{account}/instances",
-	"DELETE /api/v1/system/owned-vps/accounts/{account}",
 	"POST /api/v1/system/owned-vps/servers",
 	"PATCH /api/v1/system/owned-vps/servers/{name}",
 	"DELETE /api/v1/system/owned-vps/servers/{name}",
@@ -360,10 +375,7 @@ var aiUndecided = []string{
 	"POST /api/v1/acme/certs/{name}/revoke",
 	"GET /api/v1/dns/vendors",
 	"GET /api/v1/dns/providers",
-	"POST /api/v1/dns/providers",
 	"POST /api/v1/dns/providers/{id}/check",
-	"PUT /api/v1/dns/providers/{id}",
-	"DELETE /api/v1/dns/providers/{id}",
 	"GET /api/v1/dns/providers/{id}/domains",
 	"GET /api/v1/dns/domains",
 	"POST /api/v1/dns/domains",

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -19,12 +20,48 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/workload"
 	"gopkg.in/yaml.v3"
 )
 
 type InputError struct{ Code, Path string }
+
+// normalizeNetPolicy keeps x-sfc.dns and x-sfc.egress in netpolicy's
+// canonical text. A refused entry is INVALID_FIELD; the path carries the
+// netpolicy code and the entry (devel/proposals/netpolicy-common.md).
+func (c *Compose) normalizeNetPolicy() error {
+	if d := c.Sfc.DNS; d != nil {
+		rec, err := netpolicy.DNS.Normalize(netpolicy.App, d.Upstreams, d.Deny)
+		if err != nil {
+			return netPolicyError("x-sfc.dns", err)
+		}
+		c.Sfc.DNS = nil
+		if len(rec.Allow)+len(rec.Deny) != 0 {
+			c.Sfc.DNS = &AppDNSDeclaration{Upstreams: rec.Allow, Deny: rec.Deny}
+		}
+	}
+	if len(c.Sfc.Egress) != 0 {
+		rec, err := netpolicy.Egress.Normalize(netpolicy.App, c.Sfc.Egress, nil)
+		if err != nil {
+			return netPolicyError("x-sfc.egress", err)
+		}
+		c.Sfc.Egress = rec.Allow
+	}
+	if len(c.Sfc.Egress) == 0 {
+		c.Sfc.Egress = nil
+	}
+	return nil
+}
+
+func netPolicyError(field string, err error) error {
+	var refused *netpolicy.Error
+	if errors.As(err, &refused) {
+		return inputError("INVALID_FIELD", field+" ("+refused.Error()+")")
+	}
+	return inputError("INVALID_FIELD", field)
+}
 
 func (e *InputError) Error() string   { return e.Code + ": " + e.Path }
 func inputError(code, p string) error { return &InputError{code, p} }
@@ -205,6 +242,9 @@ func (c *Compose) normalize() error {
 	if c.Sfc.Schema == 0 {
 		c.Sfc.Schema = 1
 	}
+	if err := c.normalizeNetPolicy(); err != nil {
+		return err
+	}
 	for name, s := range c.Services {
 		// A tag stays a tag: it is resolved when a deployment creates its
 		// containers, never pinned in the app definition.
@@ -213,15 +253,20 @@ func (c *Compose) normalize() error {
 			return inputError("INVALID_IMAGE", "services."+name+".image")
 		}
 		s.Image = image.Reference
+		if s.User == "root" {
+			s.User = workload.RootUser
+		}
+		// Root mode (devel/design/root-containers.md): the root filesystem
+		// is writable by default, for app services too.
 		if s.ReadOnly == nil {
-			b := !c.Standalone
+			b := !c.Standalone && !s.RootMode()
 			s.ReadOnly = &b
 		}
 		if len(s.CapDrop) == 0 {
-			s.CapDrop = []string{"ALL"}
+			s.CapDrop = s.capDrop()
 		}
 		if len(s.SecurityOpt) == 0 {
-			s.SecurityOpt = []string{"no-new-privileges:true"}
+			s.SecurityOpt = s.securityOpt()
 		}
 		s.CapDrop = sortedStrings(s.CapDrop)
 		s.SecurityOpt = sortedStrings(s.SecurityOpt)
@@ -381,7 +426,7 @@ func (c Compose) validate() error {
 		if _, err := engine.ParseStopPolicy(s.StopGracePeriod, s.StopSignal); err != nil {
 			return inputError("INVALID_STOP_POLICY", p)
 		}
-		if !identifier(name) || s.Sfc.Node != "" && !identifier(s.Sfc.Node) || s.Standalone != c.Standalone || s.ReadOnly == nil || !c.Standalone && !*s.ReadOnly || !slices.Equal(s.CapDrop, []string{"ALL"}) || !slices.Equal(s.SecurityOpt, []string{"no-new-privileges:true"}) || len(s.WorkingDir) > 1024 || s.WorkingDir != "" && !strings.HasPrefix(s.WorkingDir, "/") || s.WorkingDir != "" && (path.Clean(s.WorkingDir) != s.WorkingDir || strings.ContainsAny(s.WorkingDir, "\x00\r\n")) || !c.Standalone && (s.TTY || s.StdinOpen) || len(s.Environment) > 128 || len(s.Networks) > 16 || len(s.Volumes) > 64 || len(s.Secrets)+len(s.Sfc.SecretEnv) > 256 {
+		if !identifier(name) || s.Sfc.Node != "" && !identifier(s.Sfc.Node) || s.Standalone != c.Standalone || s.ReadOnly == nil || !c.Standalone && !*s.ReadOnly && !s.RootMode() || !slices.Equal(s.CapDrop, s.capDrop()) || !slices.Equal(s.SecurityOpt, s.securityOpt()) || len(s.WorkingDir) > 1024 || s.WorkingDir != "" && !strings.HasPrefix(s.WorkingDir, "/") || s.WorkingDir != "" && (path.Clean(s.WorkingDir) != s.WorkingDir || strings.ContainsAny(s.WorkingDir, "\x00\r\n")) || !c.Standalone && (s.TTY || s.StdinOpen) || len(s.Environment) > 128 || len(s.Networks) > 16 || len(s.Volumes) > 64 || len(s.Secrets)+len(s.Sfc.SecretEnv) > 256 {
 			return inputError("INVALID_SERVICE", p)
 		}
 		if _, e := access.ParseImage(s.Image); e != nil {
@@ -410,7 +455,7 @@ func (c Compose) validate() error {
 				return inputError("INVALID_ENVIRONMENT", p)
 			}
 		}
-		if s.User != "" {
+		if s.User != "" && !s.RootMode() {
 			parts := strings.Split(s.User, ":")
 			if len(parts) != 2 {
 				return inputError("NUMERIC_USER_REQUIRED", p)

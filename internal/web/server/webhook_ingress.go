@@ -93,7 +93,7 @@ func ingressWebhookEvent(e webEvent) (string, bool, bool) {
 }
 
 // ingressLinkCovers: l is for e (gateway links take events without a
-// workspace on their gateway; app links the events of the app, and of the
+// tenant on their gateway; app links the events of the app, and of the
 // route when they name one and the event has one).
 func ingressLinkCovers(l *store.WebhookLink, e webEvent) bool {
 	if l.Scope.Gateway != "" {

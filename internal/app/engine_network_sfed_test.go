@@ -5,21 +5,25 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/engineops"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/network"
+	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/tests/enginefixture"
+	"github.com/miekg/dns"
 	"github.com/moby/moby/client"
 )
 
@@ -65,7 +69,7 @@ func startSfed(t *testing.T, binary, owner string) (useNetwork func(*network.Man
 	if err = mesh.ListenEngine(socket); err != nil {
 		t.Fatal(err)
 	}
-	config, _ := json.Marshal(map[string]any{"data-root": filepath.Join(root, "data"), "exec-root": filepath.Join(root, "exec"), "hosts": []string{"unix:///var/run/docker.sock"}, "bridge": "none", "iptables": false, "ip6tables": false, "pidfile": filepath.Join(root, "sfed.pid"), "features": map[string]bool{"buildkit": false}})
+	config, _ := json.Marshal(map[string]any{"data-root": filepath.Join(root, "data"), "exec-root": filepath.Join(root, "exec"), "hosts": []string{"unix:///var/run/docker.sock"}, "bridge": "none", "iptables": false, "ip6tables": false, "userland-proxy": false, "pidfile": filepath.Join(root, "sfed.pid"), "features": map[string]bool{"buildkit": false}})
 	if err = os.WriteFile(filepath.Join(root, "daemon.json"), config, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -268,4 +272,142 @@ func TestRealBoundarySfedTaskNetworksAttachDetachInPlace(t *testing.T) {
 		}
 	}
 	t.Log("sfed: two networks at create -> detach in place -> attach in place, same container, each address answers only while attached")
+}
+
+// hostLoopbackDNS answers one name on 127.0.0.53:53 in the host namespace,
+// standing in for systemd-resolved, and points /etc/resolv.conf at it until
+// cleanup.
+func hostLoopbackDNS(t *testing.T, name string, answer netip.Addr) *atomic.Int64 {
+	t.Helper()
+	var queries atomic.Int64
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+		queries.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(q)
+		if len(q.Question) == 1 && q.Question[0].Name == name && q.Question[0].Qtype == dns.TypeA {
+			m.Answer = append(m.Answer, &dns.A{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 5}, A: answer.AsSlice()})
+		} else {
+			m.Rcode = dns.RcodeNameError
+		}
+		_ = w.WriteMsg(m)
+	})
+	for _, proto := range []string{"udp", "tcp"} {
+		server := &dns.Server{Addr: "127.0.0.53:53", Net: proto, Handler: handler}
+		ready := make(chan struct{})
+		server.NotifyStartedFunc = func() { close(ready) }
+		go func() { _ = server.ListenAndServe() }()
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			t.Fatal("loopback DNS did not start on", proto)
+		}
+		t.Cleanup(func() { _ = server.Shutdown() })
+	}
+	old, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile("/etc/resolv.conf", old, 0644) })
+	if err = os.WriteFile("/etc/resolv.conf", []byte("nameserver 127.0.0.53\noptions edns0 trust-ad\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return &queries
+}
+
+// A Task on a managed-gateway Bridge (sfc-system's mode, not Internal)
+// resolves an outside name through the engine's built-in resolver, which
+// forwards to the host's loopback DNS (systemd-resolved) from the host
+// namespace.
+func TestRealBoundarySfedGatewayBridgeResolvesThroughHostLoopbackDNS(t *testing.T) {
+	owner, backend, sfed := os.Getenv("SFC_DOCKER_TEST_OWNER"), os.Getenv("SFC_DOCKER_TEST_BACKEND"), os.Getenv("SFC_SFED_TEST_BINARY")
+	prefix, cidrErr := netip.ParsePrefix(os.Getenv("SFC_DOCKER_TEST_CIDR"))
+	if owner == "" || backend == "" || sfed == "" || cidrErr != nil || !prefix.Addr().Is4() || prefix.Bits() > 29 || os.Geteuid() != 0 {
+		t.Skip("requires root, SFC_SFED_TEST_BINARY, a prebuilt backend, an owner and a /29-or-larger IPv4 SFC_DOCKER_TEST_CIDR")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	queries := hostLoopbackDNS(t, "probe.sfc.test.", netip.MustParseAddr("192.0.2.77"))
+	useNetwork := startSfed(t, sfed, owner)
+	f := enginefixture.OpenPrepared(t, ctx, owner, owner, []string{`USER 10001:10001`}, backend)
+	root := t.TempDir()
+	n, err := network.OpenManagerWithAdmission(filepath.Join(root, "network.db"), f.Client, func(context.Context, string, reconcile.Desired) (network.ConsumerBudget, error) {
+		return network.ConsumerBudget{Scope: reconcile.ConsumerScope{Tenant: "test", Node: owner, Owner: owner}, NodeMaxConsumers: 8, TenantMaxConsumers: 8}, nil
+	}, func(context.Context, string, reconcile.Resource) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Close() }()
+	useNetwork(n)
+	w, err := workload.OpenManager(filepath.Join(root, "workload.db"), f.Client, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	prefix = prefix.Masked()
+	gateway := prefix.Addr().Next()
+	address := gateway.Next()
+	key := "network/sfed-gateway"
+	bridge := network.BridgeSpec{Schema: 1, Network: "sfed-gateway", Owner: owner, MTU: 1280, GatewayMode: network.ManagedGatewayMode, Pools: []network.Pool{{ID: "sfed-gateway", Network: "sfed-gateway", Owner: owner, Prefix: prefix, Gateway: gateway, MTU: 1280}}}
+	if err = n.Desired(key, 1, 1, &bridge, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err = n.Step(ctx, key); err != nil {
+		t.Fatal("gateway bridge", err)
+	}
+	image, err := f.Client.Image(ctx, f.Image, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process, err := workload.ResolveImageProcess(image, workload.ProcessOverrides{Environment: map[string]string{"SFC_DNS_FIXTURE": "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskKey := "workload/sfed-dns"
+	spec := workload.ContainerSpec{Schema: 1, Node: owner, Image: f.Image, Bridge: key, BridgeGeneration: 1, IPv4: address, Memory: 32 << 20, NanoCPU: 100000000, Process: &process}
+	if err = w.Desired(taskKey, 2, 2, &spec, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Step(ctx, taskKey); err != nil {
+		t.Fatal(err)
+	}
+	status, err := w.Status(ctx, taskKey)
+	if err != nil || !status.Running {
+		t.Fatal("not running", status, err)
+	}
+	if !answers(ctx, address, 30*time.Second) {
+		t.Fatal("task does not answer")
+	}
+	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	defer c.CloseIdleConnections()
+	resolve := func() (string, error) {
+		req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+address.String()+":8080/resolve?name=probe.sfc.test", nil)
+		response, err := c.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		if response.StatusCode != http.StatusOK {
+			return string(body), errors.New(response.Status)
+		}
+		return string(body), nil
+	}
+	got, err := resolve()
+	inspect, _ := f.Client.API.ContainerInspect(ctx, status.NativeID, client.ContainerInspectOptions{})
+	t.Log("resolv.conf", inspect.Container.ResolvConfPath, "host queries", queries.Load())
+	if err != nil || got != "192.0.2.77" {
+		t.Fatal("outside name not resolved through the host loopback DNS", got, err)
+	}
+	if err = w.Desired(taskKey, 3, 2, nil, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Step(ctx, taskKey); err != nil {
+		t.Fatal(err)
+	}
+	if err = n.Desired(key, 2, 1, nil, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err = n.Step(ctx, key); err != nil {
+		t.Fatal(err)
+	}
 }

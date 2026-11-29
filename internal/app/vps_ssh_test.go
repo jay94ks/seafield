@@ -75,7 +75,7 @@ func TestVPSSSHInstallAndJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(sh.stdin, "\n")
-	if !strings.Contains(all, "inbound_only: true") || !strings.Contains(all, `listen: "203.0.113.9:7443"`) || !strings.Contains(all, "ExecStart=/usr/local/bin/sfcd") {
+	if !strings.Contains(all, "dial: false") || !strings.Contains(all, `listen: "203.0.113.9:7443"`) || !strings.Contains(all, "ExecStart=/usr/local/bin/sfcd") {
 		t.Fatal("files", all)
 	}
 	last := sh.commands[len(sh.commands)-1]

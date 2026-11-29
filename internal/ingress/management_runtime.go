@@ -21,6 +21,7 @@ type metricResponse struct {
 	http.ResponseWriter
 	status int
 	sent   uint64
+	idle   *idleWatch
 }
 
 func (w *metricResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -38,6 +39,9 @@ func (w *metricResponse) Write(p []byte) (int, error) {
 	}
 	n, e := w.ResponseWriter.Write(p)
 	w.sent += uint64(n)
+	if n > 0 {
+		w.idle.touch()
+	}
 	return n, e
 }
 func (w *metricResponse) Flush() {
@@ -50,6 +54,7 @@ func (w *metricResponse) Flush() {
 type metricBody struct {
 	io.ReadCloser
 	read uint64
+	idle *idleWatch
 }
 
 func (r *metricBody) Read(p []byte) (int, error) {
@@ -58,6 +63,9 @@ func (r *metricBody) Read(p []byte) (int, error) {
 	}
 	n, e := r.ReadCloser.Read(p)
 	r.read += uint64(n)
+	if n > 0 {
+		r.idle.touch()
+	}
 	return n, e
 }
 func (r *metricBody) Close() error {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 빌드 컨텍스트 zip 조각 올리기. 4 MiB 조각을 빠진 것만 보내고, 끊기면 같은 파일로 이어 올린다(서버 업로드는 약 24시간 열려 있다).
+// 빌드 컨텍스트 zip 조각 올리기. 4 MiB 조각을 빠진 것만 보내고, 끊기면 같은 파일로 이어 올린다(노드 업로드는 약 24시간 열려 있다).
 // 이어 올리기 정보(업로드 ID·파일 이름·크기·digest)는 이 브라우저 localStorage에 둔다. 비밀값은 없다.
 import { api, ApiError, newOpId } from '../api/client';
 import type { DOp } from '../api/dto';
@@ -67,7 +67,7 @@ export async function chunkedZip(o: { tenant: string; ctx: string; file: File; o
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
       store(tenant, ctx, undefined);
-      throw new Error('이어 올릴 업로드가 서버에 없습니다(끝났거나 취소됨). 다시 저장하면 처음부터 올립니다.');
+      throw new Error('이어 올릴 업로드가 노드에 없습니다(끝났거나 취소됨). 다시 저장하면 처음부터 올립니다.');
     }
     throw e;
   }

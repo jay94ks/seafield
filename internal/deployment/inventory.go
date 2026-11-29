@@ -267,7 +267,7 @@ func (a Inventory) begin(expected uint64, c access.Catalog, ctx PlanningContext,
 			}
 			return a, ErrInputs
 		}
-		if old.Status() != "Succeeded" && old.Status() != "Closed" {
+		if old.Status() != "Succeeded" && old.Status() != "Closed" && !old.settledFailure() {
 			return a, inputError("ORIGINAL_OPERATION_PENDING", old.d.Operation)
 		}
 	}
@@ -317,7 +317,7 @@ func (a Inventory) begin(expected uint64, c access.Catalog, ctx PlanningContext,
 	}
 	if n.d.Active != nil {
 		old := Execution{*n.d.Active}
-		n.d.History = append(n.d.History, summarize(old, old.Status()))
+		n.d.History = append(n.d.History, summarize(old, replacedStatus(old)))
 	}
 	n.d.Active = &e.d
 	return n, nil

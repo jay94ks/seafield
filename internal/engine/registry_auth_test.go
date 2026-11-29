@@ -14,7 +14,7 @@ import (
 func TestRegistryAuthIsRedactedAndScoped(t *testing.T) {
 	const authority = "registry.example.test:5443"
 	const secret = "short-task-login-secret"
-	auth, err := NewRegistryAuth(authority, "sfc-task", []byte(secret))
+	auth, err := NewRegistryAuth(authority, "", "sfc-task", []byte(secret))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestRegistryAuthIsRedactedAndScoped(t *testing.T) {
 		t.Fatal("request credential serialized to general JSON")
 	}
 	for _, bad := range []struct{ authority, user, password string }{{"", "u", "p"}, {"a/b", "u", "p"}, {authority, "", "p"}, {authority, "u", ""}} {
-		if _, err := NewRegistryAuth(bad.authority, bad.user, []byte(bad.password)); err == nil {
+		if _, err := NewRegistryAuth(bad.authority, "", bad.user, []byte(bad.password)); err == nil {
 			t.Fatal("accepted", bad)
 		}
 	}

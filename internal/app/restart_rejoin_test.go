@@ -57,7 +57,7 @@ func TestTwoVoterAppliedFollowsIdleCommitsAcrossRestart(t *testing.T) {
 		m.wait(label+": status through every voter", func() bool {
 			for i := range m.Nodes {
 				reply, err := m.client.RaftStatusPage(ctx, m.Peer(i), m.session, "")
-				if err != nil || reply.RaftStatus == nil || reply.RaftStatus.Stale || reply.RaftStatus.RespondingVoters != 2 {
+				if err != nil || reply.Stale || reply.RespondingVoters != 2 {
 					return false
 				}
 			}

@@ -399,7 +399,7 @@ func (f *externalRegistryAppNative) checkRecovered(t *testing.T, ctx context.Con
 		}
 	}
 	result, err := f.user.ObserveContainer(ctx, f.peer, f.session, "tenant", containerops.Query{Schema: 1, Kind: "logs", Selection: containerops.Selection{App: "app", Service: "web"}, Tail: 20, Stdout: true, Stderr: true, MaxBytes: 4096})
-	if err != nil || result.Container == nil || result.Container.Target.NativeID != f.native {
+	if err != nil || result.ViewIndex == 0 || result.Container.Target.NativeID != f.native {
 		t.Fatal("actual external app log path", err)
 	}
 	raw, _ := json.Marshal(result)

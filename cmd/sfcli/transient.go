@@ -25,6 +25,17 @@ func transient(err error) bool {
 	return false
 }
 
+// refused reports a refusal the server sends before it submits anything
+// (authentication, permission or input), so a submit refused this way was
+// not applied.
+func refused(err error) bool {
+	var remote *userauth.Error
+	if !errors.As(err, &remote) {
+		return false
+	}
+	return remote.Code == "denied" || remote.Code == "invalid"
+}
+
 // transientPause is how long a waiting path rests after a transient refusal.
 var transientPause = time.Second
 
@@ -44,7 +55,7 @@ func pauseFor(ctx context.Context, d time.Duration) bool {
 // transient refusal, asks again with again until ctx ends. again must only
 // read the saved result or resend the same signed original, which the
 // server deduplicates by its ID, so a retry never makes a second change.
-func settleSend(ctx context.Context, first, again func() (userauth.Reply, error)) (userauth.Reply, error) {
+func settleSend[R any](ctx context.Context, first, again func() (R, error)) (R, error) {
 	reply, err := first()
 	for transient(err) && pauseFor(ctx, transientPause) {
 		reply, err = again()

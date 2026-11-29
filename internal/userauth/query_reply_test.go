@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -56,15 +57,16 @@ func TestQueryReplyWhoamiUsesOriginalViewWithoutLoadingPages(t *testing.T) {
 		call func(Request) Reply
 	}{
 		{"registries", func(r Request) Reply {
-			_, code := methodRules["registries"].run(context.Background(), svc, original, access.Session{}, TenantPageQuery{Tenant: r.Tenant})
+			_, code := methodRules["registries"].run(context.Background(), svc, original, access.Session{}, api.RegistryPageQuery{Tenant: "tenant"})
 			return Reply{Schema: 1, Code: code}
 		}},
 		{"apps", func(r Request) Reply {
-			return svc.appsQueryReply(original, access.Catalog{}, access.Session{}, r, Reply{Schema: 1, Code: "ok"})
+			_, code := methodRules["apps"].run(context.Background(), svc, original, access.Session{}, api.TenantPageQuery{Tenant: "tenant"})
+			return Reply{Schema: 1, Code: code}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.call(Request{Method: tc.name, Tenant: "tenant"}); got.Code != "unavailable" {
+			if got := tc.call(Request{Method: tc.name}); got.Code != "unavailable" {
 				t.Fatal("bad checkpoint became denied or successful", got.Code)
 			}
 		})

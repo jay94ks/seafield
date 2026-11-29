@@ -5,7 +5,6 @@ package app
 import (
 	"cmp"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -104,7 +103,7 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 			original := r.Identity.Public
 			q.ResourceOwner = &original
 		}
-		q.Signature = ed25519.Sign(r.commandIdentity().Private, control.StandalonePolicyBytes(q))
+		q.Signature = r.sign(control.StandalonePolicyBytes(q))
 		if !r.controlPolicy.CheckStandalonePolicy(v.State, q) {
 			continue
 		}

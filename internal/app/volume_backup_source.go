@@ -16,10 +16,10 @@ import (
 
 func (r *Runtime) observeVolumeBackupSource(ctx context.Context, ready volumes.NativeReady) (control.VolumeBackupSource, error) {
 	var out control.VolumeBackupSource
-	if ready.Verify() != nil || ready.Owner.Key != r.Identity.Public || !r.volumeSourceMu.TryLock() {
+	if ready.Verify() != nil || ready.Owner.Key != r.Identity.Public || !r.volume.sourceMu.TryLock() {
 		return out, sfcp.ErrAdmission
 	}
-	defer r.volumeSourceMu.Unlock()
+	defer r.volume.sourceMu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)

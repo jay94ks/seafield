@@ -1,14 +1,14 @@
 ## User 메시지 목록
 
-아래 표는 현재 Unix User handler가 처리하는 **45개 전체 Method 목록**이다. 별도 URL/path는 없으며 모두 User kind1의 `Envelope.Body.Method`로 구별한다. `S`는 현재 Session과 연결 서명이 필요하다는 뜻이다. S 외에도 현재 계정·tenant 권한·정책·quorum 검사가 적용된다. 응답 열은 Reply의 주요 필드다.
+아래 표는 현재 Unix User handler가 처리하는 **전체 Method 목록**이다. 별도 URL/path는 없으며 모두 User kind1의 `Envelope.Body.Method`로 구별한다. `S`는 현재 Session과 연결 서명이 필요하다는 뜻이다. S 외에도 현재 계정·tenant 권한·정책·quorum 검사가 적용된다. 응답 열은 `Data`에 담기는 응답 타입이다.
 
 ### typed method
 
-typed method는 요청과 응답이 그 method만의 타입 하나로 정해진 method다. 지금은 `certificates`, `tenant-domains`, `ingress-host-requests`, `tenant-certificates`, `vps`, `owned-vps`, `node-disk`, `node-summary`, `node-disks`, `node-tenant-usage`, `mesh-links`, `node-drain-plan`, `node-drain-status`, `node-diagnostics`, `node-logs`, `node-force-remove-plan`, `node-remove-plan`, `node-demote-plan`, `tasks`, `raft-compact-plan`, `raft-compact-status`, `whoami`, `tenants`, `select-tenant`, `volumes`, `volume-backups`, `volume-restores`, `volume-archives`, `volume-usage`, `volume-backup-source`, `volume-file-plan`, `volume-file-status`, `vault`, `vault-approval-plan`, `vault-write-plan`, `node-storage`, `node-storage-space`, `tenant-storage`, `lifecycles`, `lifecycle-source`, `lifecycle-source-stage`, `lifecycle-module-stage`, `lifecycle-source-recover`, `lifecycle-module-recover`, `checker-source-stage`, `checker-source-recover`, `checker-module-stage`, `checker-module-recover`, `ingresses`, `tunnel-reconnect-plan`, `tunnel-reconnect-status`, `resources`, `network-dns-names`와 공개 조회 12개(`volume-file-grants`, `volume-backup-limits`, `network-closure`, `network-users`, `volume-users`, `route-endpoints`, `bridge-endpoints`, `lifecycle-uses`, `vault-approvals`, `vault-usages`, `volume-retained-sources`, `image-trust`, [형식](28-section.md#관리-자원사용처-공개-조회)), 세션 없는 `server-version`, `challenge`, `login`, `credential-challenge`, `credential-login`, `registries`, `external-registries`, `external-registry-pulls`, `external-registry-bind-plan`, `registry-catalog`, `registry-maintenance-plan`, `registry-maintenance-status`, `registry-prune-preview`, `registry-prune-results`, `registry-action-plan`, `registry-login-test`, `registry-credential`, `image-usages`, `image-resolve`, `image-cache-plan`, `image-cache-status`, `image-build-job-plan`, `image-builds`, `image-build-cache`, `image-build-logs`, `build-context-content`, `check-build-context`, `save-build-git`, `build-draft`, `build-zip-transfer`, 계정 조회 `users`, `tenant-members`, `my-credentials`, `user-credentials`, `node-cli-policy`, `tenant-retirement`, `members`, `node-invitation`, `node-shell-policy`, `node-shell-sessions`, 활동 조회 `login-records`, `own-sessions`, `events`이고, R09 순서대로 나머지 method도 옮긴다.
+typed method는 요청과 응답이 그 method만의 타입 하나로 정해진 method다. 지금은 `certificates`, `tenant-domains`, `ingress-host-requests`, `tenant-certificates`, `vps`, `owned-vps`, `node-disk`, `node-summary`, `node-disks`, `node-tenant-usage`, `mesh-links`, `node-drain-plan`, `node-drain-status`, `node-diagnostics`, `node-logs`, `node-sfcd-logs`, `node-force-remove-plan`, `node-remove-plan`, `node-demote-plan`, `tasks`, `raft-compact-plan`, `raft-compact-status`, `whoami`, `tenants`, `select-tenant`, `volumes`, `volume-backups`, `volume-restores`, `volume-archives`, `volume-usage`, `volume-backup-source`, `volume-file-plan`, `volume-file-status`, `vault`, `vault-approval-plan`, `vault-write-plan`, `node-storage`, `node-storage-space`, `tenant-storage`, `lifecycles`, `lifecycle-source`, `lifecycle-source-stage`, `lifecycle-module-stage`, `lifecycle-source-recover`, `lifecycle-module-recover`, `checker-source-stage`, `checker-source-recover`, `checker-module-stage`, `checker-module-recover`, `ingresses`, `tunnel-reconnect-plan`, `tunnel-reconnect-status`, `resources`, `network-dns-names`, `dns-upstreams`, `dns-deny-impact`, `dns-upstream-status`, `dns-upstream-failures`와 공개 조회 12개(`volume-file-grants`, `volume-backup-limits`, `network-closure`, `network-users`, `volume-users`, `route-endpoints`, `bridge-endpoints`, `lifecycle-uses`, `vault-approvals`, `vault-usages`, `volume-retained-sources`, `image-trust`, [형식](28-section.md#관리-자원사용처-공개-조회)), 세션 없는 `server-version`, `challenge`, `login`, `credential-challenge`, `credential-login`, `enroll-admin`, owner 연결의 `initial-credential-profile`, `initial-credential-stage`, `initial-credential-observe`, `registries`, `external-registries`, `external-registry-pulls`, `external-registry-bind-plan`, `registry-catalog`, `registry-maintenance-plan`, `registry-maintenance-status`, `registry-prune-preview`, `registry-prune-results`, `registry-action-plan`, `registry-login-test`, `registry-credential`, `image-usages`, `image-resolve`, `image-cache-plan`, `image-cache-status`, `image-build-job-plan`, `image-builds`, `image-build-cache`, `image-build-logs`, `build-context-content`, `check-build-context`, `save-build-git`, `build-draft`, `build-zip-transfer`, 계정 조회 `users`, `tenant-members`, `my-credentials`, `user-credentials`, `node-cli-policy`, `tenant-retirement`, `members`, `node-invitation`, `node-shell-policy`, `node-shell-sessions`, 활동 조회 `login-records`, `own-sessions`, `events`, 앱 조회 `apps`, `app-operation`, `app-uploads`, `app-plan`, `app-plan-stream`, `app-cd-field`, `app-cd-history`, `app-cd-diff`, `app-cd-registration`, `app-source`, `app-revisions`, `app-cd-toggle-plan`, `standalone-list`, `standalone-get`, `standalone-plan`, 작업·컨테이너 조회 `task-restart-plan`, `task-restart-status`, `container-observe`, 관리 변경 `submit`, `result`, `resume`, 합의 상태 `raft-status`로 모든 User method다(R09). `raft-status`는 받은 노드가 자기 뷰로 답하고 leader로 보내지 않는다.
 
 - Request는 `Schema`, `Method`, `Nonce`, `Params`만 가진다. 다른 필드가 있거나 `Params`가 없으면 `denied`다.
 - `Params`는 그 method의 요청 타입으로 엄격하게 푼다. 모르는 필드가 있거나, 풀어서 다시 인코딩한 바이트가 원래 바이트와 다르면 `denied`다(빈 요청은 정확히 `{}`).
-- 성공 Reply는 `Schema`, `Code:"ok"`, `Data`만 가진다. `Data`는 그 method의 응답 타입이다. 실패 Reply는 `Code`와, 있으면 기호 코드 `InputCode`(대문자·숫자·`_`, 64바이트 이하)만 가진다.
+- 성공 Reply는 `Schema`, `Code:"ok"`, `Data`(와 경로 필드 `Node`·`RelayedBy`)만 가진다. `Data`는 그 method의 응답 타입이다. 실패 Reply는 `Code`와, 있으면 기호 코드 `InputCode`(대문자·숫자·`_`, 64바이트 이하)만 가진다.
 - 같은 major 안에서 sfcd는 응답(Reply와 `Data`)에 필드를 더할 수 있다. 클라이언트는 응답의 모르는 필드를 건너뛴다. 요청은 위처럼 언제나 엄격하다.
 - Session과 연결 서명(S)이 필요하다.
 
@@ -16,7 +16,7 @@ typed method는 요청과 응답이 그 method만의 타입 하나로 정해진 
 
 | Method | 인증·입력 | 응답·의미 |
 |---|---|---|
-| `enroll-admin` | bootstrap anchor 서명; UserKey, Enrollment | Result, Found: 빈 catalog에 최초 system admin을 명시 등록 |
+| `enroll-admin` | bootstrap anchor 서명; `Params{UserKey, Enrollment}` | `Data{Result, RootRevision?}`: 빈 catalog에 최초 system admin을 명시 등록 |
 | `challenge` | 세션 없음; typed `Params:{Username,UserKey}` | `Data`=Ticket: 등록 개인키 로그인 도전 |
 | `login` | 세션 없음; typed `Params:{Ticket,Proof,LoginClient?}` | `Data`=Session: 같은 연결에 묶인 개인키 proof 검증. 이 노드가 세션을 발급하지 않으면 봉투째 leader로 넘긴다 |
 | `credential-challenge` | 세션 없음; typed `Params:{Username,AuthMethod=password 또는 token,Credential?}` | `Data`=Ticket: 보호 backend 자격 선택 |
@@ -31,14 +31,14 @@ typed method는 요청과 응답이 그 method만의 타입 하나로 정해진 
 | `node-disks` | S; typed `Params:{Tenant?,Node?,After?}` | `Data:{Disks,Next,RootRevision}`. 전체 system-admin, tenant ManageVolumes의 허용 root만 먼저 골라 파일시스템별 합산 |
 | `node-tenant-usage` | S; typed `Params:{Node,After?}` | `Data:{Usage,Next,RootRevision}`. system-admin의 노드별 tenant 사용량8행 |
 | `mesh-links` | S; typed `Params:{Tenant?,Node?,After?}` | `Data:{Links,Next,RootRevision}`. 전체 관리자 양쪽 지표, tenant Read는 허용 node 쌍 상태 요약 |
-| `raft-status` | S; 선택 After, Tenant/Node 금지 | RaftStatus: system-admin의 로컬 SDK/내구 FSM·복제 ACK·snapshot/선거/ledger 진단. 리더 전달·quorum 대기 없이 마지막 적용 정책으로 인증 |
-| `app-source` | S; Tenant·AppSource 필수, After/Node/TargetUser 없음 | AppSource:{Section,Version,RootRevision,Part,Data,Pending?}. 24KiB source/local-services/overlays/pending-local part(pending-local은 Pending이 문서를 고정), 고정 버전·Section별 digest와 현재 tenant Read |
-| `app-revisions` | S; Tenant·AppSource{App,Deployment?} 필수, 선택 After | AppRevisions, AppRevisionsNext, AppRevisionsRootRevision. 원문 버전16행/64KiB, 현재 권한과 root 고정 cursor |
+| `raft-status` | S; typed `Params:{After?}` (512바이트 이하) | `Data`=RaftStatus: system-admin의 로컬 SDK/내구 FSM·복제 ACK·snapshot/선거/ledger 진단. 리더 전달·quorum 대기 없이 마지막 적용 정책으로 인증 |
+| `app-source` | S; typed `Params:{Tenant,Selection}` | `Data`=AppSourcePart{Section,Version,RootRevision,Part,Data,Pending?}. 24KiB source/local-services/overlays/pending-local part(pending-local은 Pending이 문서를 고정), 고정 버전·Section별 digest와 현재 tenant Read |
+| `app-revisions` | S; typed `Params:{Tenant,Selection{App,Deployment?},After?}` | `Data:{Versions,Next,RootRevision}`. 원문 버전16행/64KiB, 현재 권한과 root 고정 cursor |
 | `user-credentials` | S; typed `Params:{Username}` | `Data`=system-admin/ManageCluster 전용 전체 공개 User record·계정 Revision. private-key 원문·password/token 값은 없음 |
 | `node-cli-policy` | S; typed `Params:{}` | `Data`=system-admin/ManageCluster 전용 `{Revision:uint64,disable_node_cli_operation:bool}`. 미변경은 revision0/false |
 | `whoami` | S; Params `{}` | Data `{User,ModuleEpoch,Roots}`. Roots는 CommandKey(`control/catalog` 등)별 현재 root revision이다 |
 | `tenants` | S; Params `{}` | Data `{User,Tenants}`: 현재 접근 가능한 tenant |
-| `select-tenant` | S; Params `{Tenant}` | Data `{User,Tenant,Revision,AllowedNodes}`: 현재 접근 검사. 서버에 연결별 기본 tenant를 생성하지 않음 |
+| `select-tenant` | S; Params `{Tenant}` | Data `{User,Tenant,Revision,AllowedNodes}`: 현재 접근 검사. 노드에 연결별 기본 tenant를 생성하지 않음 |
 
 관측 행/단위·quota와 실제 사용량·stale/unknown·반환 한도·단절 시 인증은 [노드 관측 API](../node-observations.md)를 따른다. 일반 관측 페이지는8행, Raft node 페이지는32행이다.
 
@@ -46,11 +46,11 @@ typed method는 요청과 응답이 그 method만의 타입 하나로 정해진 
 
 | Method | 입력 | 응답·의미 |
 |---|---|---|
-| `submit` | S; Operation | Result, Found: 현재 인증/서명/CAS로 원 관리 변경 제출 |
-| `result` | S; **원 Operation 그대로** | Found, Result: 원 결과 조회. 없다는 응답이 미실행 증명은 아님 |
-| `resume` | S; **원 Operation 그대로** | Result, Found: 현재 권한으로 동일 원 명령의 명시 재개. 새 ID/CAS로 대체하지 않음 |
+| `submit` | S; typed `Params:{Operation}` | `Data:{Found,Result,RootRevision,OperationReason?,StandaloneExtension?,StandaloneExtensionCode?}`: 현재 인증/서명/CAS로 원 관리 변경 제출. 거부(`conflict`)도 `StandaloneExtensionCode`를 Data에 담을 수 있다 |
+| `result` | S; typed `Params:{Operation}`, **원 Operation 그대로** | `Data:{Found,Result}`: 원 결과 조회. 없다는 응답이 미실행 증명은 아님 |
+| `resume` | S; typed `Params:{Operation}`, **원 Operation 그대로** | `Data:{Found,Result}`: 현재 권한으로 동일 원 명령의 명시 재개. 새 ID/CAS로 대체하지 않음 |
 
-node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 각기 다른 wire Method를 만들지 않고 `submit`의 `Operation.Change.Action/Payload`로 전달한다. CLI 대응은 [명령 대상표](../../architecture/command-targets.md), typed 변경은 [control](../../../internal/cluster/control/catalog.go)을 따른다.
+node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 각기 다른 wire Method를 만들지 않고 `submit`의 `Params.Operation.Change.Action/Payload`로 전달한다. CLI 대응은 [명령 대상표](../../architecture/command-targets.md), typed 변경은 [control](../../../internal/cluster/control/catalog.go)을 따른다.
 
 ### 클러스터·노드·관리 자원
 
@@ -63,23 +63,27 @@ node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 �
 | `tenant-retirement` | S; typed `Params:{Tenant,After?}` | `Data`=tenant 종료·owner 정산 상태(`control.TenantRetirementStatus`). system-admin/ManageCluster 전용 |
 | `resources` | typed `Params:{Tenant?,After?}` | `Data:{RootRevision,Index,Revision,NetworkRevision,QuotaRevision,Items,Next?}`. 빈 Tenant는 ManageCluster, 아니면 tenant Read. 8행 페이지 |
 | `network-dns-names` | typed `Params:{Tenant,Network}` | `Data:{Managed,Revision,Zone,Names,Records}`. 그 tenant 망의 DNS 이름. tenant Read |
+| `dns-upstreams` | typed `Params:{Tenant?,App?}` | `Data:{Schema,Revision,BookRoot,Own,Inherited,Effective,Removed?,FailureKeep?,Editable}`. upstream DNS 한 단계(빈 Tenant는 클러스터, App은 그 앱). 클러스터는 Read나 ManageCluster, 테넌트·앱은 tenant Read. 변경은 `submit`의 `configure-dns-upstreams`(설계) |
+| `dns-deny-impact` | typed `Params:{Tenant?,Entry}` | `Data:{Tenants,Apps}`. 그 단계에 Entry 금지를 더하면 실제 목록에서 줄을 잃는 테넌트·앱 수. 클러스터 ManageCluster, 테넌트 ManageNetwork |
+| `dns-upstream-status` | typed `Params:{Node?,Tenant?}` | `Data:{Nodes:[{Node,Items:[{Tenant?,App?,Upstream,LastOK?,LastFailure?,LastKind?,RTTms?,Failing?,Answered?,Failed?}]}],Missing?}`. 노드마다 sfcd가 메모리에 둔 upstream 상태(시각은 Unix ms). 빈 Node는 모든 정식 멤버, 빈 Tenant는 클러스터 보기(모든 테넌트와 클러스터 앱, 클러스터 Read나 ManageCluster), Tenant는 그 테넌트 앱만(tenant Read) |
+| `dns-upstream-failures` | typed `Params:{Node?,Tenant?,App?,Upstream?,Kind?,Since?,Until?,After?,Limit}` | `Data:{Items:[{Schema,ID,Node,At,LastAt,Count,Upstream,Tenant?,App?,Kind,Name?,Reason?}],Next?,Counts?,Missing?}`. 노드 로컬 실패 기록, 최신 먼저(Limit 1–100). Kind는 `timeout`, `refused`, `servfail`, `network`, `egress-cache`(앱 바깥 연결 도메인을 sfcd가 풀지 못함; 그 기록만 Name·Reason이 있고 Upstream은 묻는 곳이 없었으면 `none`). Counts는 맞는 기록 전체의 종류별 실패 수. 권한은 `dns-upstream-status`와 같고, App은 Tenant가 있어야 한다. 노드 사이는 `dns-upstream-observe`(멤버만) |
 | `legacy-resource-closure` | LegacySource | LegacyTarget, LegacyRetirement: 정확한 기존 참조의 종료 근거 |
 
 ### 앱·CD
 
 | Method | S 이외의 입력 | 응답 |
 |---|---|---|
-| `apps` | 선택 Tenant, After | Apps, AppsNext, AppsRootRevision, AppRevision |
+| `apps` | S; typed `Params:{Tenant,After?}` | `Data:{Items,Next?,Revision,RootRevision,CatalogRevision}`. tenant Read. Revision은 apps 책, RootRevision은 apps 객체, CatalogRevision은 catalog의 revision이고, 페이지를 잇는 쪽은 셋이 같아야 한다 |
 | `service-call` | typed `Params:{Tenant,Call,Input:{Length,Digest}}`; continue 뒤 kind4 본문·EOF | `Data:` 현재 CallService·원 Task/owner 검사 후 한 번 POST. HTTP Status/Content-Type/본문 또는 제한 코드. 자동 재전송 없음 |
 | `cd-probe` | typed `Params:{Tenant,Probe}` | `Data:` 고른 provider에서만 답함(leader로 넘기거나 따라가지 않음). 현재 Deploy·기존 앱/설치 credential로 고정 Commit·Size·Node 또는 제한 코드. CD/app 변경 없음 |
-| `app-operation` | Tenant, AppOperation | AppOperation: 특정 앱/원 operation 상태. 지금 배포라면 Waiting에 아직 시작되지 않은 단계와 그 서버·기다리는 의존 단계, 그리고 그 tenant의 TUN 망을 열지 못한 서버의 이유(Host.TunnelWaits)를 최대 8개씩 문장으로 담는다. 상태 표시용이고 허가 판단에 쓰지 않는다 |
-| `app-cd-field` | Tenant, AppCDField{App,Path,Part?,Digest?} | AppCDField: 명시 앱 field/override/참조와 Values 또는 ValuesPart. Git/현재 값 분리 |
-| `app-cd-history` | S; Tenant, AppCDRead{App}, 선택 After | AppCDHistory: 후보/원 실행 이력16행, 현재 history/권한 고정 cursor |
-| `app-cd-diff` | S; Tenant, AppCDRead{App,Part,Digest} | AppCDSnapshot: 원 후보와 수락 실행의 서비스 field diff JSON 조각, 같은 ChangeCount |
-| `app-cd-registration` | Tenant, AppCDApproval | AppCDRegistration: 원 등록 operation·선택·승인이 필요한 realm |
-| `app-uploads` | Tenant, 선택 After | Uploads, UploadsNext |
-| `app-plan` | Tenant, AppPlan | AppPlan: digest/길이에 고정된 계획의 한 part |
-| `app-plan-stream` | Tenant, AppPlan, AppInput; 후속 kind4 입력 | continue 뒤 여러 kind2의 AppPlan part. 아래 전송 순서 참조 |
+| `app-operation` | S; typed `Params:{Tenant,App,ID,Standalone?}` | `Data:{Operation,RootRevision}`: 특정 앱/원 operation 상태(tenant Read). 지금 배포라면 Waiting에 아직 시작되지 않은 단계와 그 노드·기다리는 의존 단계, 그리고 그 tenant의 TUN 망을 열지 못한 노드의 이유(Host.TunnelWaits)를 최대 8개씩 문장으로 담는다. 상태 표시용이고 허가 판단에 쓰지 않는다 |
+| `app-cd-field` | S; typed `Params:{Tenant,Field{App,Path,Part?,Digest?}}` | `Data`=AppCDField: 명시 앱 field/override/참조와 Values 또는 ValuesPart. Git/현재 값 분리 |
+| `app-cd-history` | S; typed `Params:{Tenant,App,After?}` | `Data`=AppCDHistoryPage: 후보/원 실행 이력16행, 현재 history/권한 고정 cursor |
+| `app-cd-diff` | S; typed `Params:{Tenant,Read{App,Part,Digest}}` | `Data`=AppCDSnapshotPart: 원 후보와 수락 실행의 서비스 field diff JSON 조각, 같은 ChangeCount |
+| `app-cd-registration` | S; typed `Params:{Tenant,Approval{App,Selection}}` | `Data`=AppCDApprovalRegistration: 원 등록 operation·선택·승인이 필요한 realm |
+| `app-uploads` | S; typed `Params:{Tenant,After?}` | `Data:{Items,Next?,Revision,RootRevision,CatalogRevision}`. tenant Read |
+| `app-plan` | S; typed `Params:{Tenant,Plan}` | `Data`=digest/길이에 고정된 계획의 한 part(`AppPlanPart`). tenant Deploy. 입력 오류는 `Code: invalid`와 `InputCode` |
+| `app-plan-stream` | S; typed `Params:{Tenant,Plan(Document 없이),Input:{Length,Digest}}`; 후속 kind4 입력 | Data 없는 continue 뒤 여러 kind2의 `Data`=AppPlanPart. tenant Deploy. 아래 전송 순서 참조 |
 
 ### Volume·Vault
 
@@ -103,8 +107,6 @@ node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 �
 |---|---|---|
 | `checker-source-stage` | typed `Params:{Tenant,Source,Upload}`; 후속 kind4 | continue 뒤 `Data:` SourceFact 서명 사실 |
 | `checker-source-recover` | 같은 Params | `Data:` 원 저장 SourceFact 조회, source 원문 재전송 없음 |
-| `checker-module-stage` | typed `Params:{Tenant,Source,Module,Upload}`; 후속 kind4 | continue 뒤 `Data:` ModuleFact 서명 사실 |
-| `checker-module-recover` | 같은 Params | `Data:` 원 module 저장 ModuleFact 조회 |
 | `registries` | S; typed `Params:{Tenant,After?}` | `Data:{RootRevision,Revision,MaintenanceRootRevision,Items,Next}`. 현재 Read 또는 ManageRegistry |
 | `external-registries` | S; typed `Params:{Tenant,After?}` | `Data:{RootRevision,Items,Next}`: 공개 source 참조·선택 reader metadata. 현재 Read 또는 ManageRegistry |
 | `external-registry-bind-plan` | S; typed `Params:{Tenant,Query:{ID,Node}}` | `Data`: ExternalRegistryBindPlan(source 지문·record/root CAS·epoch·realm별 공개 Uses) |
@@ -117,8 +119,8 @@ node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 �
 | `registry-prune-results` | S; typed `Params:{Tenant,Query:{Operation,Part:"items"},After?}` | `Data`: 같은 원 부모의 항목별 사유/Native 결과. 현재 Read 또는 ManageRegistry |
 | `registry-maintenance-status` | S; typed `Params:{Tenant,Operation}` | `Data:{Schema,Tenant,Operation,Action,User,State,Revision,RootRevision,At,Change,Result?}`. 현재 Read 또는 ManageRegistry |
 | `registry-login-test` | S; typed `Params:{Tenant,Query:{ID,Image?}}` | `Data`: 선택 source 세대·owner·At·제한 Code, 성공 시 선택 Image/Pull metadata. ManageRegistry 필요 |
-| `registry-credential` | S; typed `Params:{Tenant,ID,Repository,Actions}` | `Data:{Credential(base64),Authority,ExpiresAt}`: 제한된 단기 자격. login 권한 요청은 거부, workload를 돌리는 서버만 응답 |
-| `image-build-job-plan` | S; typed `Params:{Tenant,Query:{ID,Context,Version}}` | `Data`: ImageBuildJobPlan. ManageRegistry·begin-image-build operation, 새 보고가 빌드를 끈 서버면 `build-disabled` ([형식](../image-build-jobs/01-section.md)) |
+| `registry-credential` | S; typed `Params:{Tenant,ID,Repository,Actions}` | `Data:{Credential(base64),Authority,ExpiresAt}`: 제한된 단기 자격. login 권한 요청은 거부, workload를 돌리는 노드만 응답 |
+| `image-build-job-plan` | S; typed `Params:{Tenant,Query:{ID,Context,Version}}` | `Data`: ImageBuildJobPlan. ManageRegistry·begin-image-build operation, 새 보고가 빌드를 끈 노드면 `build-disabled` ([형식](../image-build-jobs/01-section.md)) |
 | `image-builds` | S; typed `Params:{Tenant,Query:{Part,ID?,Upload?,Job?,Node?},After?}` | `Data`: ImageBuildPage. 현재 Read 또는 ManageRegistry ([형식](../image-build-contexts/03-user.md)) |
 | `image-build-cache` | S; typed `Params:{Tenant,Query:{Job} 또는 {Job:"",Cache,Node},After?}` | `Data`: ImageBuildCachePage. 현재 Read 또는 ManageRegistry ([형식](../image-build-jobs/10-section.md)) |
 | `image-build-logs` | S; typed `Params:{Tenant,Query:{Job,MaxBytes,Tail?},After?}` | `Data`: ImageBuildLogPage. 현재 Read 또는 ManageRegistry, Tail과 After 혼합 거부 ([형식](../image-build-jobs/08-section.md)) |
@@ -130,5 +132,5 @@ node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 �
 
 `users`·`tenant-members`의 정확한 행 형식·페이지 한도·revision 충돌은 [사용자·구성원 조회](../user-catalog.md)를 따른다. 기존 user-credentials의 공개 필드 이름/타입을 재사용하지만 목록에는 보호 backend의 VerifierRef를 포함하지 않는다. 구성원 조회는 tenant의 명시 membership과 암묵적 활성 system-admin을 보여 주며 credential 목록은 노출하지 않는다.
 
-페이지의 다음 cursor는 응답의 `*Next`(typed method는 `Data.Next`)를 그대로 다음 Request.After(typed method는 `Params.After`)로 보낸다. After는 최대512바이트이며 위에서 표시한 페이지 method만 허용한다. `tenant-retirement`의 cursor는 TenantRetirementStatus 안에 있다. 페이지 크기를 클라이언트가 임의로 지정하는 필드는 없다. revision이 바뀐 페이지를 하나의 snapshot으로 합치지 않는다.
+페이지의 다음 cursor는 응답의 `Data.Next`(`raft-status`는 `Data.NodesNext`)를 그대로 다음 `Params.After`로 보낸다. After는 최대512바이트이며 위에서 표시한 페이지 method만 허용한다. `tenant-retirement`의 cursor는 TenantRetirementStatus 안에 있다. 페이지 크기를 클라이언트가 임의로 지정하는 필드는 없다. revision이 바뀐 페이지를 하나의 snapshot으로 합치지 않는다.
 

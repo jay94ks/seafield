@@ -24,13 +24,13 @@ type Engine struct {
 // queued, and how much it keeps per container until sfcd takes them.
 type EngineLogs struct {
 	// NotifyQuiet: wait this long after the last line (10ms–10s, default 500ms).
-	NotifyQuiet string `yaml:"notify_quiet,omitempty" json:",omitempty"`
+	NotifyQuiet string `yaml:"quiet,omitempty" json:",omitempty"`
 	// NotifyMaxWait: tell at least this often while lines keep coming
 	// (at least NotifyQuiet, at most 1m, default 5s).
-	NotifyMaxWait string `yaml:"notify_max_wait,omitempty" json:",omitempty"`
+	NotifyMaxWait string `yaml:"wait,omitempty" json:",omitempty"`
 	// MaxSize caps one container's queue; the oldest lines go first
-	// (256k–4g, k/m/g = KiB/MiB/GiB, default 64m).
-	MaxSize string `yaml:"max_size,omitempty" json:",omitempty"`
+	// (256KiB–4GiB, written as 64MiB or a byte count, default 64MiB).
+	MaxSize string `yaml:"size,omitempty" json:",omitempty"`
 }
 
 const (
@@ -42,33 +42,33 @@ const (
 // BuildEnabled reports whether this server builds images (the default).
 func (e Engine) BuildEnabled() bool { return e.Build == nil || *e.Build }
 
-// NotifyQuietDuration is engine.logs.notify_quiet, or the default.
+// NotifyQuietDuration is engine.logs.quiet, or the default.
 func (l EngineLogs) NotifyQuietDuration() (time.Duration, error) {
 	return engineDuration(l.NotifyQuiet, DefaultEngineNotifyQuiet)
 }
 
-// NotifyMaxWaitDuration is engine.logs.notify_max_wait, or the default.
+// NotifyMaxWaitDuration is engine.logs.wait, or the default.
 func (l EngineLogs) NotifyMaxWaitDuration() (time.Duration, error) {
 	return engineDuration(l.NotifyMaxWait, DefaultEngineNotifyMaxWait)
 }
 
-// MaxSizeBytes is engine.logs.max_size in bytes, or the default.
+// MaxSizeBytes is engine.logs.size in bytes, or the default.
 func (l EngineLogs) MaxSizeBytes() (int64, error) {
 	if l.MaxSize == "" {
 		return DefaultEngineLogMaxSize, nil
 	}
 	m := sizePattern.FindStringSubmatch(l.MaxSize)
 	if m == nil {
-		return 0, errors.New("engine.logs.max_size must be a whole number with k, m or g (for example 64m)")
+		return 0, errors.New("engine.logs.size must be a byte count or a whole number with KiB, MiB or GiB (for example 64MiB)")
 	}
 	n, err := strconv.ParseInt(m[1], 10, 64)
-	if err != nil || n > 1<<32 {
-		return 0, errors.New("engine.logs.max_size is out of range")
+	if err != nil || n > 1<<42 {
+		return 0, errors.New("engine.logs.size is out of range")
 	}
-	return n << map[string]uint{"": 0, "k": 10, "m": 20, "g": 30}[m[2]], nil
+	return n << map[string]uint{"": 0, "KiB": 10, "MiB": 20, "GiB": 30}[m[2]], nil
 }
 
-var sizePattern = regexp.MustCompile(`^([0-9]{1,10})([kmg]?)$`)
+var sizePattern = regexp.MustCompile(`^([0-9]{1,13})(KiB|MiB|GiB)?$`)
 
 func engineDuration(s string, fallback time.Duration) (time.Duration, error) {
 	if s == "" {
@@ -98,11 +98,11 @@ func (e Engine) Validate() error {
 	}
 	switch {
 	case quiet < 10*time.Millisecond || quiet > 10*time.Second:
-		return errors.New("engine.logs.notify_quiet must be from 10ms to 10s")
+		return errors.New("engine.logs.quiet must be from 10ms to 10s")
 	case wait < quiet || wait > time.Minute:
-		return errors.New("engine.logs.notify_max_wait must be at least notify_quiet and at most 1m")
+		return errors.New("engine.logs.wait must be at least quiet and at most 1m")
 	case size < 256<<10 || size > 4<<30:
-		return errors.New("engine.logs.max_size must be from 256k to 4g")
+		return errors.New("engine.logs.size must be from 256KiB to 4GiB")
 	}
 	return nil
 }

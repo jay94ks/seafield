@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -75,7 +74,7 @@ func validateCheckerBindings(apps Apps, book checker.Catalog) error {
 			}
 		}
 	}
-	return validateCheckerBuildParents(apps, book)
+	return nil
 }
 
 func (p Policy) reserveCheckerBinding(s state.State, book checker.Catalog, b deployment.Binding) (checker.Catalog, error) {
@@ -127,30 +126,16 @@ func (p Policy) reserveCheckerBinding(s state.State, book checker.Catalog, b dep
 	return book.Reserve(u)
 }
 
-// CheckerArtifactRequest identifies bytes or a recipe-scoped cache lookup
-// under an already accepted use.
+// CheckerArtifactRequest identifies source bytes under an already accepted use.
 // Peer identity/current parent remain mandatory; this is not a bearer token.
 type CheckerArtifactRequest struct {
 	Schema        uint8
 	Tenant, UseID string
 	Use, Content  [32]byte
 	Consumer      [32]byte
-	Module        *checker.ModulePin    `json:",omitempty"`
-	Compiled      *checker.CompiledFact `json:",omitempty"`
-	Lookup        *CheckerCacheLookup   `json:",omitempty"`
 	MinimumIndex  uint64
 	At            int64
 }
-type CheckerCacheLookup struct {
-	Provider [32]byte
-	Recipe   checker.CompileRecipe
-}
-
-func (q CheckerCacheLookup) Clone() CheckerCacheLookup {
-	q.Recipe.Flags = slices.Clone(q.Recipe.Flags)
-	return q
-}
-
 type CheckerArtifactPermit struct {
 	Schema              uint8
 	Use, Parent         [32]byte
@@ -159,22 +144,12 @@ type CheckerArtifactPermit struct {
 	Source              checker.SourceFact
 	Policy              checker.TenantPolicy
 	Index               uint64
-	Compiled            *checker.CompiledFact `json:",omitempty"`
-	Lookup              *CheckerCacheLookup   `json:",omitempty"`
 }
 
-func (p CheckerArtifactPermit) Provider() [32]byte {
-	if p.Lookup != nil {
-		return p.Lookup.Provider
-	}
-	if p.Compiled != nil {
-		return p.Compiled.Owner
-	}
-	return p.Source.Owner
-}
+func (p CheckerArtifactPermit) Provider() [32]byte { return p.Source.Owner }
 
 func (p Policy) CheckerArtifactPermit(s state.State, caller [32]byte, q CheckerArtifactRequest) (CheckerArtifactPermit, error) {
-	if q.Schema != 1 || q.At < 0 || q.MinimumIndex == 0 || s.Index() < q.MinimumIndex || q.Consumer == ([32]byte{}) || q.Content == ([32]byte{}) || q.Module != nil && q.Compiled != nil || q.Lookup != nil && (q.Module != nil || q.Compiled != nil) {
+	if q.Schema != 1 || q.At < 0 || q.MinimumIndex == 0 || s.Index() < q.MinimumIndex || q.Consumer == ([32]byte{}) || q.Content == ([32]byte{}) {
 		return CheckerArtifactPermit{}, access.ErrDenied
 	}
 	book, err := p.Lifecycles(s)
@@ -185,16 +160,7 @@ func (p Policy) CheckerArtifactPermit(s state.State, caller [32]byte, q CheckerA
 	if !ok || u.Digest() != q.Use || u.Owner != q.Consumer {
 		return CheckerArtifactPermit{}, access.ErrDenied
 	}
-	var program *checker.TaskProgram
-	if u.Kind == "build-job" {
-		job, ok := book.BuildJob(u.Tenant, u.ID)
-		if q.Compiled != nil || q.Lookup != nil || !ok || job.Phase == "closed" || job.Intent.Digest() != u.Parent {
-			return CheckerArtifactPermit{}, access.ErrDenied
-		}
-		if _, err := p.checkerBuildContext(s, job.Intent, q.At); err != nil {
-			return CheckerArtifactPermit{}, err
-		}
-	} else if u.Kind == "app-binding" {
+	if u.Kind == "app-binding" {
 		apps, err := p.readOnlyApps(s)
 		if err != nil {
 			return CheckerArtifactPermit{}, err
@@ -217,14 +183,6 @@ func (p Policy) CheckerArtifactPermit(s state.State, caller [32]byte, q CheckerA
 		if _, err := p.AppBindingPermit(s, p.resourceCallerForNode(s, u.Node, u.Owner), AppBindingRequest{Task: task, Digest: u.Parent, At: q.At}); err != nil {
 			return CheckerArtifactPermit{}, err
 		}
-		if q.Compiled != nil || q.Lookup != nil {
-			var goal deployment.GoalCommand
-			var service deployment.ComposeService
-			if canonical([]byte(s.Object(task.Key).Value), &goal) != nil || canonical(goal.Config, &service) != nil || service.LifecycleProgram == nil || service.LifecycleProgram.ValidateCatalog(book) != nil {
-				return CheckerArtifactPermit{}, access.ErrDenied
-			}
-			program = service.LifecycleProgram
-		}
 	} else {
 		return CheckerArtifactPermit{}, access.ErrDenied
 	}
@@ -233,18 +191,6 @@ func (p Policy) CheckerArtifactPermit(s state.State, caller [32]byte, q CheckerA
 		return CheckerArtifactPermit{}, access.ErrDenied
 	}
 	provider := fact.Owner
-	if q.Lookup != nil {
-		if q.Lookup.Provider == ([32]byte{}) || checkerRecipeProgramAllowed(program, policy, q.Content, q.Lookup.Recipe) != nil {
-			return CheckerArtifactPermit{}, access.ErrDenied
-		}
-		provider = q.Lookup.Provider
-	}
-	if q.Compiled != nil {
-		if ValidateCheckerCompiledMetadata(book, program, policy, q.Content, *q.Compiled) != nil {
-			return CheckerArtifactPermit{}, access.ErrDenied
-		}
-		provider = q.Compiled.Owner
-	}
 	if !p.ownsResource(s, caller, q.Consumer) && !p.ownsResource(s, caller, provider) {
 		return CheckerArtifactPermit{}, access.ErrDenied
 	}
@@ -255,56 +201,8 @@ func (p Policy) CheckerArtifactPermit(s state.State, caller [32]byte, q CheckerA
 	if !p.resourceNodeOwner(s, u.Node, u.Owner, true) {
 		return CheckerArtifactPermit{}, access.ErrDenied
 	}
-	if q.Module != nil {
-		found := false
-		for _, pin := range fact.Modules {
-			if pin == *q.Module {
-				found = true
-				break
-			}
-		}
-		if !found || q.Module.Length > checker.MaxModuleBytes {
-			return CheckerArtifactPermit{}, access.ErrDenied
-		}
-	}
 	permit := CheckerArtifactPermit{Schema: 1, Use: u.Digest(), Parent: u.Parent, Tenant: u.Tenant, UseID: u.ID, Node: u.Node, Consumer: u.Owner, Source: fact, Policy: policy, Index: s.Index()}
-	if q.Compiled != nil {
-		copy := q.Compiled.Clone()
-		permit.Compiled = &copy
-	}
-	if q.Lookup != nil {
-		copy := q.Lookup.Clone()
-		permit.Lookup = &copy
-	}
 	return permit, nil
-}
-
-// ValidateCheckerCompiledMetadata checks the frozen compiled program, current
-// policy and committed build provenance. It issues no permission: callers must
-// independently authorize the current Task/use, member pair and actual effect.
-func ValidateCheckerCompiledMetadata(book checker.Catalog, program *checker.TaskProgram, current checker.TenantPolicy, content [32]byte, fact checker.CompiledFact) error {
-	if program == nil || fact.Verify() != nil || fact.Build.Cluster != book.Cluster() || fact.Build.Recipe.Tenant != program.Tenant || fact.Build.Recipe.Source != content || book.CompiledOrigin(fact.Build) != nil {
-		return access.ErrDenied
-	}
-	return checkerRecipeProgramAllowed(program, current, content, fact.Build.Recipe)
-}
-
-func checkerRecipeProgramAllowed(program *checker.TaskProgram, current checker.TenantPolicy, content [32]byte, r checker.CompileRecipe) error {
-	if program == nil || r.Validate() != nil || r.Tenant != program.Tenant || r.Source != content {
-		return access.ErrDenied
-	}
-	target := r.GOOS + "/" + r.GOARCH
-	// The recipe's compiler digest: the policy's reference resolved for the
-	// deploy that built it, allowed by both the frozen and current policy.
-	if !current.Enabled || current.Tenant != program.Tenant || !current.Build.AllowsCompiler(r.Image) || current.Build.Toolchain != r.Toolchain || !slices.Contains(current.Build.Targets, target) || !program.Policy.Build.AllowsCompiler(r.Image) || program.Policy.Build.Toolchain != r.Toolchain || !slices.Contains(program.Policy.Build.Targets, target) {
-		return access.ErrDenied
-	}
-	for alias, script := range program.Scripts {
-		if source, ok := program.Sources[alias]; ok && script.Compile && source.ContentDigest() == content {
-			return nil
-		}
-	}
-	return access.ErrDenied
 }
 
 func (a CheckerArtifactPermit) Equal(b CheckerArtifactPermit) bool {

@@ -43,7 +43,7 @@ func verifyManagedContainerObservation(t *testing.T, ctx context.Context, r *Run
 				q.Tail, q.Stdout, q.Stderr = 200, true, true
 			}
 			reply, err := client.ObserveContainer(ctx, target, session, "tenant", q)
-			if err != nil || reply.Container == nil {
+			if err != nil || reply.ViewIndex == 0 {
 				// Inspect only this failed finite read; no new app/operation is sent.
 				v, readErr := r.Engine().Read(ctx, false)
 				if readErr != nil {
@@ -136,7 +136,7 @@ func verifyManagedContainerObservation(t *testing.T, ctx context.Context, r *Run
 		q := containerops.Query{Schema: 1, Selection: containerops.Selection{App: "app", Service: "web"}, Kind: "logs", MaxBytes: 16384, Tail: 200, Stdout: true, Stderr: true}
 		tc.mutate(&q)
 		reply, err := user.ObserveContainer(ctx, peer, session, "tenant", q)
-		if err != nil || reply.Container == nil || !tc.check(*reply.Container) {
+		if err != nil || reply.ViewIndex == 0 || !tc.check(reply.Container) {
 			t.Fatal("actual Docker log option", tc.name, err)
 		}
 	}

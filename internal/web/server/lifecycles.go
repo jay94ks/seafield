@@ -19,7 +19,7 @@ import (
 
 // Lifecycle (state check) scripts and the tenant lifecycle policy (UI-90/91).
 // sfcd keeps the catalog (control.LifecycleKey): every rule (policy allows
-// the source and its module lock, record CAS, delete only an inactive,
+// the source, record CAS, delete only an inactive,
 // unpinned version) is sfcd's. The web daemon reads the `lifecycles`
 // pages, shapes them per script, and builds the change payloads.
 
@@ -66,26 +66,12 @@ func scriptEntries(ctx context.Context, c sfc.Conn, tenant, name string) ([]sfc.
 	return lifecycleEntries(ctx, c, tenant, prefix, func(e sfc.LifecycleEntry) bool { return strings.HasPrefix(e.Key, prefix) })
 }
 
-type lcModuleView struct {
-	Path    string `json:"path"`
-	Version string `json:"version"`
-}
-
-// lcLockInput: one module of a put's lock; zip (base64) is its pinned
-// archive, staged on the provider before the source.
-type lcLockInput struct {
-	Path    string `json:"path"`
-	Version string `json:"version"`
-	ZIP     []byte `json:"zip,omitempty"`
-}
-
 type lcVersionView struct {
-	Revision uint64         `json:"revision"`
-	Active   bool           `json:"active"`
-	Deleted  bool           `json:"deleted"`
-	Digest   string         `json:"digest"` // sha256 of the source text
-	Length   uint64         `json:"length"`
-	Modules  []lcModuleView `json:"modules"`
+	Revision uint64 `json:"revision"`
+	Active   bool   `json:"active"`
+	Deleted  bool   `json:"deleted"`
+	Digest   string `json:"digest"` // sha256 of the source text
+	Length   uint64 `json:"length"`
 }
 
 type lcScriptView struct {
@@ -111,12 +97,8 @@ func scriptViews(entries []sfc.LifecycleEntry) []lcScriptView {
 		if e.Active {
 			s.ActiveRevision = max(s.ActiveRevision, e.SourceRevision)
 		}
-		mods := []lcModuleView{}
-		for _, m := range e.Source.Modules {
-			mods = append(mods, lcModuleView{m.Path, m.Version})
-		}
 		s.Versions = append(s.Versions, lcVersionView{Revision: e.SourceRevision, Active: e.Active, Deleted: e.Deleted,
-			Digest: hex.EncodeToString(e.Source.Digest[:]), Length: e.Source.Length, Modules: mods})
+			Digest: hex.EncodeToString(e.Source.Digest[:]), Length: e.Source.Length})
 	}
 	return out
 }
@@ -220,18 +202,17 @@ type compileErr struct{ items []map[string]any }
 
 func (e *compileErr) Error() string { return "compile-error" }
 
-// PUT /t/{t}/lifecycles/{name} {opId, source, node?, lock?: [{path,
-// version}], expected?} → stage the text on a provider node, then
+// PUT /t/{t}/lifecycles/{name} {opId, source, node?, expected?} → stage
+// the JavaScript text on a provider node (syntax check, not run), then
 // put-lifecycle-script with the node-signed fact (Expected = record
-// revision, 0 for a new name). Lock entries name modules of the policy's
-// Resolver.Modules. 422 compile-error carries diagnostics with lines.
+// revision, 0 for a new name). 422 compile-error carries diagnostics with
+// lines.
 func (s *Server) handleLifecyclePut(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
-		OpID     string        `json:"opId"`
-		Source   string        `json:"source"`
-		Node     string        `json:"node,omitempty"`
-		Lock     []lcLockInput `json:"lock,omitempty"`
-		Expected uint64        `json:"expected,omitempty"`
+		OpID     string `json:"opId"`
+		Source   string `json:"source"`
+		Node     string `json:"node,omitempty"`
+		Expected uint64 `json:"expected,omitempty"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -249,21 +230,8 @@ func (s *Server) handleLifecyclePut(w http.ResponseWriter, r *http.Request, ws *
 			return "", nil, 0, "", err
 		}
 		if pol == nil || !pol.Enabled {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "policy-disabled", "set and enable the workspace's lifecycle policy first"}
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "policy-disabled", "set and enable the tenant's lifecycle policy first"}
 		}
-		var lock []checker.ModulePin
-		var archives []checker.ModuleArchive
-		for _, l := range req.Lock {
-			i := slices.IndexFunc(pol.Resolver.Modules, func(m checker.ModulePin) bool { return m.Path == l.Path && m.Version == l.Version })
-			if i < 0 {
-				return "", nil, 0, "", invalid("lock: " + l.Path + "@" + l.Version + " is not a module of the policy")
-			}
-			lock = append(lock, pol.Resolver.Modules[i])
-			if len(l.ZIP) > 0 {
-				archives = append(archives, checker.ModuleArchive{Pin: pol.Resolver.Modules[i], ZIP: l.ZIP})
-			}
-		}
-		slices.SortFunc(lock, func(a, b checker.ModulePin) int { return strings.Compare(a.Path, b.Path) })
 		entries, err := scriptEntries(ctx, c, tenant, name)
 		if err != nil {
 			return "", nil, 0, "", err
@@ -273,34 +241,17 @@ func (s *Server) handleLifecyclePut(w http.ResponseWriter, r *http.Request, ws *
 			current = entries[0].RecordRevision
 		}
 		data := []byte(req.Source)
-		d := checker.SourceDescriptor{Tenant: tenant, Digest: sha256.Sum256(data), Length: uint64(len(data)), SDK: 1, Modules: lock}
-		if d.Validate() != nil {
-			return "", nil, 0, "", invalid("source")
+		d := checker.SourceDescriptor{Tenant: tenant, Digest: sha256.Sum256(data), Length: uint64(len(data)), SDK: 1}
+		if d.Validate() != nil || d.Length > pol.SourceBytes {
+			return "", nil, 0, "", invalid("source: larger than the policy's sourceBytes")
 		}
 		upload := lifecycleUpload(ws, req.OpID)
-		// Modules first, then the source, all on one provider and upload.
-		// node "" lets sfcd pick; its reply's Node is kept for the rest.
+		// node "" lets sfcd pick.
 		node := req.Node
-		for _, a := range archives {
-			m, err := c.LifecycleModuleStage(ctx, node, d, upload, a)
-			if lostReply(ctx, err) && node != "" {
-				m, err = c.LifecycleModuleRecover(ctx, node, d, upload, a.Pin)
-			}
-			if err != nil {
-				return "", nil, 0, "", err
-			}
-			if m.Module == nil {
-				return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "module-invalid", "the provider did not accept the ZIP of " + a.Pin.Path + "@" + a.Pin.Version}
-			}
-			node = m.Node
-		}
 		staged, err := c.LifecycleSourceStage(ctx, node, d, upload, data)
 		if lostReply(ctx, err) && node != "" {
 			// The reply was lost: read the original record, never resend.
 			staged, err = c.LifecycleSourceRecover(ctx, node, d, upload)
-		}
-		if isSfcCode(err, sfc.CodeMissing) && len(lock) > 0 {
-			return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "module-missing", "a module of the lock is not on the provider server; send its ZIP in lock[].zip"}
 		}
 		if err != nil {
 			return "", nil, 0, "", err
@@ -368,26 +319,17 @@ func (s *Server) handleLifecycleSelect(action string) func(http.ResponseWriter, 
 	}
 }
 
-// lcModuleInput is a policy module pin with a hex digest.
-type lcModuleInput struct {
-	Path    string `json:"path"`
-	Version string `json:"version"`
-	Digest  string `json:"digest"`
-	Length  uint64 `json:"length"`
-}
-
 // defaultLifecyclePolicy is the starting point when the tenant has none:
-// enabled, interpreted only (no build nodes).
+// enabled, with the lifecycle-policy.yaml defaults for timeout and memory.
 func defaultLifecyclePolicy(tenant string) checker.TenantPolicy {
-	return checker.TenantPolicy{Tenant: tenant, Enabled: true,
-		Execution: checker.ExecutionPolicy{MaxConcurrent: 4, TimeoutMS: 5000, NanoCPU: 500_000_000, MemoryBytes: 64 << 20, MaxPIDs: 32,
+	return checker.TenantPolicy{Tenant: tenant, Enabled: true, SourceBytes: checker.MaxScriptBytes,
+		Execution: checker.ExecutionPolicy{MaxConcurrent: 4, TimeoutMS: checker.DefaultTimeoutMS, MemoryBytes: checker.DefaultMemoryBytes,
 			OutputBytes: 64 << 10, ProbeBytes: 64 << 10, Capabilities: []string{"connect", "healthz"}},
-		Resolver: checker.ResolverPolicy{SourceCacheBytes: 16 << 20},
 	}
 }
 
 // GET /t/{t}/lifecycle-policy → {configured, policy} (policy = the current
-// one, or the default a first PUT starts from; module digests in hex).
+// one, or the default a first PUT starts from).
 func (s *Server) handleLifecyclePolicy(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	tenant := r.PathValue("t")
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (map[string]any, error) {
@@ -403,25 +345,17 @@ func (s *Server) handleLifecyclePolicy(w http.ResponseWriter, r *http.Request, w
 	})
 }
 
-// PUT /t/{t}/lifecycle-policy {opId, expected?, enabled?, build?,
-// execution?, resolver?, compiledCacheBytes?} → set-lifecycle-policy with
-// the whole policy: omitted parts keep the current (or default) value.
-// Lists are sorted; the result must pass the policy rules (422 otherwise);
-// sfcd also checks the build image on every build node.
+// PUT /t/{t}/lifecycle-policy {opId, expected?, enabled?, sourceBytes?,
+// execution?} → set-lifecycle-policy with the whole policy: omitted parts
+// keep the current (or default) value. Capabilities are sorted; the result
+// must pass the policy rules (422 otherwise).
 func (s *Server) handleLifecyclePolicyPut(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
-		OpID      string                   `json:"opId"`
-		Expected  uint64                   `json:"expected,omitempty"`
-		Enabled   *bool                    `json:"enabled,omitempty"`
-		Build     *checker.BuildPolicy     `json:"build,omitempty"`
-		Execution *checker.ExecutionPolicy `json:"execution,omitempty"`
-		Resolver  *struct {
-			AllowPackages    []string        `json:"allowPackages"`
-			DenyPackages     []string        `json:"denyPackages"`
-			Modules          []lcModuleInput `json:"modules"`
-			SourceCacheBytes uint64          `json:"sourceCacheBytes"`
-		} `json:"resolver,omitempty"`
-		CompiledCacheBytes *uint64 `json:"compiledCacheBytes,omitempty"`
+		OpID        string                   `json:"opId"`
+		Expected    uint64                   `json:"expected,omitempty"`
+		Enabled     *bool                    `json:"enabled,omitempty"`
+		SourceBytes *uint64                  `json:"sourceBytes,omitempty"`
+		Execution   *checker.ExecutionPolicy `json:"execution,omitempty"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -439,29 +373,13 @@ func (s *Server) handleLifecyclePolicyPut(w http.ResponseWriter, r *http.Request
 		if req.Enabled != nil {
 			p.Enabled = *req.Enabled
 		}
-		if req.Build != nil {
-			p.Build = *req.Build
+		if req.SourceBytes != nil {
+			p.SourceBytes = *req.SourceBytes
 		}
 		if req.Execution != nil {
 			p.Execution = *req.Execution
 		}
-		if req.CompiledCacheBytes != nil {
-			p.CompiledCacheBytes = *req.CompiledCacheBytes
-		}
-		if q := req.Resolver; q != nil {
-			p.Resolver = checker.ResolverPolicy{AllowPackages: q.AllowPackages, DenyPackages: q.DenyPackages, SourceCacheBytes: q.SourceCacheBytes}
-			for _, m := range q.Modules {
-				d, err := hex.DecodeString(m.Digest)
-				if err != nil || len(d) != 32 {
-					return "", nil, 0, "", invalid("resolver.modules: digest must be 64 hex characters (sha256 of the module zip)")
-				}
-				p.Resolver.Modules = append(p.Resolver.Modules, checker.ModulePin{Path: m.Path, Version: m.Version, Digest: [32]byte(d), Length: m.Length})
-			}
-		}
-		for _, l := range [][]string{p.Build.Nodes, p.Build.Targets, p.Execution.Capabilities, p.Resolver.AllowPackages, p.Resolver.DenyPackages} {
-			slices.Sort(l)
-		}
-		slices.SortFunc(p.Resolver.Modules, func(a, b checker.ModulePin) int { return strings.Compare(a.Path, b.Path) })
+		slices.Sort(p.Execution.Capabilities)
 		p.Tenant = tenant
 		p.Revision = 1 // Validate wants a stored revision
 		if err := p.Validate(); err != nil {
@@ -474,30 +392,20 @@ func (s *Server) handleLifecyclePolicyPut(w http.ResponseWriter, r *http.Request
 
 // lifecyclePolicyHint names the first rule a policy breaks (as Validate).
 func lifecyclePolicyHint(p checker.TenantPolicy) string {
-	e, b, r := p.Execution, p.Build, p.Resolver
+	e := p.Execution
 	switch {
+	case p.SourceBytes < 1 || p.SourceBytes > checker.MaxScriptBytes:
+		return "sourceBytes: 1 byte to 256 KiB"
 	case e.MaxConcurrent < 1 || e.MaxConcurrent > 128:
 		return "execution.maxConcurrent: 1 to 128"
-	case e.TimeoutMS < 1 || e.NanoCPU < 1:
-		return "execution.timeoutMS and execution.nanoCPU must be positive"
-	case e.MemoryBytes < 16<<20:
-		return "execution.memoryBytes: at least 16 MiB"
-	case e.MaxPIDs < 1 || e.MaxPIDs > 1024:
-		return "execution.maxPIDs: 1 to 1024"
+	case e.TimeoutMS < 1 || e.TimeoutMS > 10*60_000:
+		return "execution.timeoutMS: 1 ms to 10 minutes"
+	case e.MemoryBytes < 16<<20 || e.MemoryBytes > 1<<30:
+		return "execution.memoryBytes: 16 MiB to 1 GiB"
 	case e.OutputBytes < 1 || e.OutputBytes > 1<<20 || e.ProbeBytes < 1 || e.ProbeBytes > 1<<20:
 		return "execution.outputBytes, probeBytes: 1 byte to 1 MiB"
 	case len(e.Capabilities) == 0 || len(e.Capabilities) > 5:
 		return "execution.capabilities: 1 to 5 of connect, dependency, exec, file, healthz"
-	case r.SourceCacheBytes < checker.MaxScriptBytes:
-		return "resolver.sourceCacheBytes: at least 256 KiB"
-	case len(r.Modules) > 64:
-		return "resolver.modules: at most 64"
-	case len(b.Nodes) == 0 && (b.Image != "" || b.Toolchain != "" || len(b.Targets) != 0):
-		return "build: without build nodes, leave image, toolchain and targets empty (interpreted only)"
-	case len(b.Nodes) > 0 && (len(b.Targets) == 0 || !strings.HasPrefix(b.Toolchain, "go1.") || b.Image == ""):
-		return "build: nodes need targets (linux/amd64, linux/arm64), a go1.x toolchain and a pinned image"
-	case len(b.Nodes) > 0 && (b.MaxJobs < 1 || b.MaxJobs > 128 || b.NanoCPU < 1 || b.MemoryBytes < 32<<20 || b.WorkspaceBytes == 0 || b.ArtifactBytes == 0 || b.ArtifactBytes > b.WorkspaceBytes || b.TimeoutMS < 1 || p.CompiledCacheBytes < b.ArtifactBytes):
-		return "build: maxJobs 1-128, nanoCPU > 0, memoryBytes >= 32 MiB, artifactBytes <= workspaceBytes, compiledCacheBytes >= artifactBytes, timeoutMS > 0"
 	}
-	return "the policy breaks a lifecycle policy rule (names, package paths, module pins or image)"
+	return "the policy breaks a lifecycle policy rule (tenant name or capability names)"
 }

@@ -7,7 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"math"
 	"time"
 
@@ -25,7 +25,7 @@ func (r *Runtime) registryPullAuth(auth engine.RegistryAuth, source imagesource.
 		ctx, cancel := context.WithTimeout(r.ctx, 2*time.Second)
 		defer cancel()
 		if err := r.recordRegistryPull(ctx, source, outcome); err != nil {
-			log.Print("registry pull observation unavailable") // code-only; no remote error
+			logsub.Warnf(logsub.Registry, "%s", "registry pull observation unavailable") // code-only; no remote error
 		}
 	})
 }

@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,7 +47,7 @@ func (r *Runtime) loadRegistryPrunePreview(change control.RegistryMaintenanceCha
 		return registryclient.PrunePreview{}, registry.ErrStorage
 	}
 	key := registryPrunePreviewKey(change.Prune.Fact.Target, change.Prune.Fact.Preview)
-	row, ok := r.registryPruneLoaded[key]
+	row, ok := r.registry.pruneLoaded[key]
 	if !ok {
 		raw, err := r.reports.GetBounded(key, registryclient.MaxPrunePreviewBytes+4096)
 		if err != nil {
@@ -58,10 +57,10 @@ func (r *Runtime) loadRegistryPrunePreview(change control.RegistryMaintenanceCha
 		if err != nil {
 			return registryclient.PrunePreview{}, err
 		}
-		if r.registryPruneLoaded == nil {
-			r.registryPruneLoaded = map[string]registryPrunePreviewRecord{}
+		if r.registry.pruneLoaded == nil {
+			r.registry.pruneLoaded = map[string]registryPrunePreviewRecord{}
 		}
-		r.registryPruneLoaded[key] = row
+		r.registry.pruneLoaded[key] = row
 	}
 	if row.Target != change.PruneBase().DigestValue() || control.PruneConditionsDigest(row.Preview.Conditions) != change.Prune.Fact.Conditions || row.Preview.Authority != change.Authority() || uint32(len(row.Preview.Items)) != change.Prune.Fact.Items || uint32(len(row.Preview.Retained)) != change.Prune.Fact.Retained || row.Preview.ImageBytes != change.Prune.Fact.ImageBytes || row.Preview.EstimatedReclaimedBytes != change.Prune.Fact.EstimatedReclaimedBytes || row.Preview.EstimateKnown != change.Prune.Fact.EstimateKnown || row.Preview.Live != change.Prune.Fact.Live || row.Public != change.Prune.Fact.Public || row.Digest != change.Prune.Fact.Preview {
 		return registryclient.PrunePreview{}, registry.ErrStorage
@@ -131,17 +130,17 @@ func (r *Runtime) stageRegistryPrunePreview(s state.State, base control.Registry
 	if err = r.reports.Write(changes); err != nil {
 		return err
 	}
-	if r.registryPruneLoaded == nil {
-		r.registryPruneLoaded = map[string]registryPrunePreviewRecord{}
+	if r.registry.pruneLoaded == nil {
+		r.registry.pruneLoaded = map[string]registryPrunePreviewRecord{}
 	}
 	for k, value := range changes {
 		if value == nil {
-			delete(r.registryPruneLoaded, k)
+			delete(r.registry.pruneLoaded, k)
 		}
 	}
 	var owned registryPrunePreviewRecord
 	_ = json.Unmarshal(raw, &owned)
-	r.registryPruneLoaded[key] = owned
+	r.registry.pruneLoaded[key] = owned
 	return nil
 }
 
@@ -176,9 +175,9 @@ func (r *Runtime) registryPruneOwner(ctx context.Context, read control.RegistryP
 	var preview registryclient.PrunePreview
 	if current.Query.Fact != nil {
 		base.Change.Prune = &control.RegistryPruneTarget{Conditions: *current.Query.Conditions, Fact: *current.Query.Fact}
-		r.registryPruneMu.Lock()
+		r.registry.pruneMu.Lock()
 		preview, err = r.loadRegistryPrunePreview(base.Change)
-		r.registryPruneMu.Unlock()
+		r.registry.pruneMu.Unlock()
 	} else {
 		refs, cause := r.controlPolicy.ImageReferences(view.State, current.Tenant, "")
 		if cause != nil {
@@ -232,15 +231,15 @@ func (r *Runtime) registryPruneOwner(ctx context.Context, read control.RegistryP
 		}
 		base = current.Base
 		at := uint64(time.Now().Unix())
-		r.registryPruneMu.Lock()
+		r.registry.pruneMu.Lock()
 		err = r.stageRegistryPrunePreview(latest.State, base.Change, preview, at)
-		r.registryPruneMu.Unlock()
+		r.registry.pruneMu.Unlock()
 		if err != nil {
 			return control.RegistryPruneView{}, err
 		}
 		fact := control.RegistryPruneFact{Schema: 1, Cluster: base.Cluster, Owner: r.Identity.Public, Target: base.Change.PruneBase().DigestValue(), Conditions: control.PruneConditionsDigest(preview.Conditions), Preview: preview.Digest(), Tenant: current.Tenant, Registry: base.Change.RegistryID(), External: base.Change.External != nil, Items: uint32(len(preview.Items)), Retained: uint32(len(preview.Retained)), ImageBytes: preview.ImageBytes, EstimatedReclaimedBytes: preview.EstimatedReclaimedBytes, EstimateKnown: preview.EstimateKnown, Live: preview.Live, At: at}
 		fact.Public = control.RegistryPrunePreviewPublicDigest(preview)
-		fact.Signature = ed25519.Sign(r.commandIdentity().Private, control.RegistryPruneFactBytes(fact))
+		fact.Signature = r.sign(control.RegistryPruneFactBytes(fact))
 		base.Change.Prune = &control.RegistryPruneTarget{Conditions: preview.Conditions, Fact: fact}
 	}
 	if err != nil {

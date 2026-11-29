@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -282,7 +282,7 @@ func (r *Runtime) runNodeDisk(ctx context.Context, d *nodeDiskRuntime, j nodeDis
 			return c
 		}, refusal.Detail), ""), time.Now().Unix()
 		if e := d.save(j, nil); e != nil {
-			log.Printf("node disk journal: operation=%s error=%v", op.Operation, e)
+			logsub.Warnf(logsub.Volume, "node disk journal: operation=%s error=%v", op.Operation, e)
 		}
 		r.recordNodeDiskEvent(j.Result)
 		return j.Result
@@ -290,7 +290,7 @@ func (r *Runtime) runNodeDisk(ctx context.Context, d *nodeDiskRuntime, j nodeDis
 	done := func() control.NodeDiskResult {
 		j.Result.State, j.Result.FinishedAt = "done", time.Now().Unix()
 		if err := d.save(j, nil); err != nil {
-			log.Printf("node disk journal: operation=%s error=%v", op.Operation, err)
+			logsub.Warnf(logsub.Volume, "node disk journal: operation=%s error=%v", op.Operation, err)
 		}
 		r.recordNodeDiskEvent(j.Result)
 		return j.Result
@@ -431,7 +431,7 @@ func (r *Runtime) runNodeDisk(ctx context.Context, d *nodeDiskRuntime, j nodeDis
 	}
 	j.Result.State, j.Result.FinishedAt = "done", time.Now().Unix()
 	if err := d.save(j, nil); err != nil {
-		log.Printf("node disk journal: operation=%s error=%v", op.Operation, err)
+		logsub.Warnf(logsub.Volume, "node disk journal: operation=%s error=%v", op.Operation, err)
 	}
 	r.recordNodeDiskEvent(j.Result)
 	return j.Result
@@ -453,7 +453,7 @@ func (r *Runtime) recordNodeDiskEvent(result control.NodeDiskResult) {
 	}
 	e := eventlog.Event{Kind: kind, Scope: "node", At: now, Target: eventlog.Target{Node: result.Node}, Detail: eventlog.Detail{Actor: user, Operation: result.Operation, Resource: cmp.Or(result.Part, result.Bundle), State: result.Action, Code: result.Code}}
 	if _, err := r.events.Append("node-disk/"+result.Operation, e, now); err != nil {
-		log.Printf("node disk event: operation=%s error=%v", result.Operation, err)
+		logsub.Warnf(logsub.Volume, "node disk event: operation=%s error=%v", result.Operation, err)
 	}
 }
 
@@ -530,7 +530,7 @@ func (r *Runtime) mountNodeDiskRecords(d *nodeDiskRuntime, records []nodedisks.R
 			} else if err := d.host.Mount(target.Name, rec.Path); err != nil {
 				reason = "mount-failed"
 			} else {
-				log.Printf("node disk mounted: uuid=%s device=/dev/%s path=%s", rec.UUID, target.Name, rec.Path)
+				logsub.Infof(logsub.Volume, "node disk mounted: uuid=%s device=/dev/%s path=%s", rec.UUID, target.Name, rec.Path)
 				d.warn(rec, "")
 				mountedAny = true
 				continue
@@ -551,7 +551,7 @@ func (d *nodeDiskRuntime) warn(rec nodedisks.Record, reason string) {
 	}
 	if d.warned[rec.UUID] != reason {
 		d.warned[rec.UUID] = reason
-		log.Printf("node disk not mounted: uuid=%s path=%s reason=%s", rec.UUID, rec.Path, reason)
+		logsub.Warnf(logsub.Volume, "node disk not mounted: uuid=%s path=%s reason=%s", rec.UUID, rec.Path, reason)
 	}
 }
 

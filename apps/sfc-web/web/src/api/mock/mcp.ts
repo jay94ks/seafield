@@ -173,7 +173,7 @@ export function registerMcp(ctx: Ctx) {
     ctx.admin();
     const s = find(mm[0]);
     if (!s) return err(404, 'not-found', '없는 MCP 서버입니다.');
-    if (s.auth.kind !== 'oauth') return err(422, 'invalid', 'OAuth로 연결한 서버가 아닙니다.');
+    if (s.auth.kind !== 'oauth') return err(422, 'invalid', 'OAuth로 연결한 노드가 아닙니다.');
     pendingOauth.set(s.name, { url: s.url, at: Date.now() });
     return ok({ name: s.name, loginUrl: `${s.url.replace(/\/+$/, '')}/authorize?client_id=sfc-web&state=mock`, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() });
   });
@@ -188,7 +188,7 @@ export function registerMcp(ctx: Ctx) {
       const t = next.find((x) => x.name === n);
       if (!t) return err(422, 'invalid', `tools.${n}`);
       if (p.kind && t.kind !== 'read' && p.kind === 'read') return err(422, 'kind', '바꾸기 도구를 읽기로 내릴 수 없습니다.');
-      if (p.kind && t.readOnlyHint === false && p.kind === 'read') return err(422, 'kind', '서버가 바꾸기로 표시한 도구는 읽기로 둘 수 없습니다.');
+      if (p.kind && t.readOnlyHint === false && p.kind === 'read') return err(422, 'kind', '노드가 바꾸기로 표시한 도구는 읽기로 둘 수 없습니다.');
       Object.assign(t, p, { new: false });
       if (t.incident === 'diagnose' && t.kind !== 'read') return err(422, 'invalid', '진단에는 읽기 도구만 쓸 수 있습니다.');
       if (t.incident !== 'off' && t.incident !== 'diagnose' && t.kind === 'read') return err(422, 'invalid', '알림·조치 후보에는 바꾸기·알림 도구만 쓸 수 있습니다.');

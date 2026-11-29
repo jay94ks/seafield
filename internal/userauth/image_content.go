@@ -129,8 +129,7 @@ func (s Service) handleImageContent(base context.Context, conn *sfcp.Session, st
 	if err != nil {
 		return respond("unsupported")
 	}
-	catalog, err := policy.Catalog(view.State)
-	if err != nil || !s.nodeRequestAllowed(view.State, catalog, Request{Method: "image-content", Tenant: q.Tenant}, envelope) {
+	if _, err := policy.Catalog(view.State); err != nil || !s.memberIngressAllowed(view.State, envelope) {
 		return respond("denied")
 	}
 	read, err := policy.PlanImageContent(view.State, *envelope.Session, time.Now().Unix(), q.Tenant, q.Query, s.Self.Public)

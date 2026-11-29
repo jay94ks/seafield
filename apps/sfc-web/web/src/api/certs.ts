@@ -11,7 +11,7 @@ export interface CertLink {
   host: string;
   /** 알고리즘 계열(호스트·계열마다 링크 하나) */
   alg: 'ecdsa' | 'rsa' | string;
-  /** 상세에서만: 이 호스트를 지금 서빙하는 외부 접속 서버 */
+  /** 상세에서만: 이 호스트를 지금 서빙하는 인그레스 노드 */
   servedBy?: string[];
 }
 export interface StoreCert {
@@ -68,7 +68,7 @@ export const certChainUrl = (id: string) => apiUrl(`/certificates/${encodeURICom
 
 export const short = (id?: string) => (id ? id.slice(0, 12) : '');
 export const CERT_STATE: Record<CertState, [string, 'ok' | 'un' | 'wa']> = { linked: ['연결됨', 'ok'], unlinked: ['미연결', 'un'], 'pending-destroy': ['파기 대기', 'wa'] };
-/** 지울 수 있는 상태 (연결됨은 서버가 거절) */
+/** 지울 수 있는 상태 (연결됨은 클러스터가 거절) */
 export const deletable = (c: Pick<StoreCert, 'state'>) => c.state !== 'linked';
 /** 발급자 DN에서 보이는 이름 (O, 없으면 CN) */
 export function issuerName(dn?: string) {

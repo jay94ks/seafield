@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 셸. 권한·정책 판단은 sfcd가 하고 웹 데몬은 PTY를 중계만 한다.
+// 노드 셸. 권한·정책 판단은 sfcd가 하고 웹 데몬은 PTY를 중계만 한다.
 // 키 입력과 화면 내용은 어디에도 저장하지 않는다(브라우저 메모리의 터미널 화면뿐).
 import { ApiError, api } from './client';
 import { fromB64, toB64 } from './streams';
@@ -83,8 +83,8 @@ export const nodeShellClosePath = (id: string) => `/node-shell/sessions/${encode
 export const nodeShellOpenPath = (node: string, p: { opId: string; cols: number; rows: number }) =>
   `/nodes/${encodeURIComponent(node)}/shell?${new URLSearchParams({ opId: p.opId, cols: String(p.cols), rows: String(p.rows) })}`;
 
-/** 서버별 셸 설정 이름 */
-export const SHELL_MODE_KO: Record<ShellMode, string> = { inherit: '정책 따르기', on: '이 서버만 켜기', off: '이 서버만 끄기' };
+/** 노드별 셸 설정 이름 */
+export const SHELL_MODE_KO: Record<ShellMode, string> = { inherit: '정책 따르기', on: '이 노드만 켜기', off: '이 노드만 끄기' };
 
 /** 셸 소켓 이벤트. 'refused'는 소켓이 열리기 전에 끊긴 것(이유는 HTTP라 브라우저가 못 읽는다) */
 export type ShellEvent =
@@ -99,7 +99,7 @@ export type ShellEvent =
 export interface ShellHandle {
   stdin(data: string): void;
   resize(cols: number, rows: number): void;
-  /** 서버에 세션을 닫으라고 한다 */
+  /** 노드에 세션을 닫으라고 한다 */
   close(): void;
 }
 
@@ -148,7 +148,7 @@ export async function openNodeShell(node: string, p: { opId: string; cols: numbe
     resize: (cols, rows) => send({ type: 'resize', cols, rows }),
     close: () => {
       send({ type: 'close' });
-      // 서버가 end를 보내지 않아도 잠시 뒤 소켓을 닫는다.
+      // 노드가 end를 보내지 않아도 잠시 뒤 소켓을 닫는다.
       setTimeout(() => ws.readyState <= WebSocket.OPEN && ws.close(), 3000);
     },
   };
@@ -158,7 +158,7 @@ export type ShellRefusal = 'forbidden' | 'node-shell-disabled' | 'node-shell-not
 
 /**
  * 거절 코드 없이 끊겼을 때(소켓 전 HTTP 거절: Origin 등, 또는 예전 데몬) 이유를 짐작한다. 데몬은 거절을 HTTP 상태로 주지만 브라우저 WebSocket은
- * 그 상태를 읽지 못한다. 지금 정책과 내 세션 수로 맞춰 보고, 어느 것도 아니면 서버 응답 없음으로 본다.
+ * 그 상태를 읽지 못한다. 지금 정책과 내 세션 수로 맞춰 보고, 어느 것도 아니면 노드 응답 없음으로 본다.
  */
 export async function explainRefusal(node: string, me: string): Promise<{ code: ShellRefusal; notReady?: string; max?: number }> {
   let p: NodeShellPolicy;
@@ -184,7 +184,7 @@ export async function explainRefusal(node: string, me: string): Promise<{ code: 
 const NOT_READY_KO: Record<string, string> = {
   'account-unavailable': '전용 계정(sfc-shell)을 준비하지 못했습니다',
   'key-unavailable': '전용 계정의 로그인 키를 준비하지 못했습니다',
-  'ssh-unavailable': '이 서버의 SSH(127.0.0.1:22)에 접속하지 못했습니다',
+  'ssh-unavailable': '이 노드의 SSH(127.0.0.1:22)에 접속하지 못했습니다',
   'sudo-unavailable': 'sudo 설정을 반영하지 못했습니다',
 };
 export const notReadyText = (code?: string) => (code ? NOT_READY_KO[code] ?? code : undefined);

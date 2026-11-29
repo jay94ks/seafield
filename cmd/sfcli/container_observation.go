@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"strconv"
 	"strings"
@@ -129,7 +130,7 @@ func (o *containerCLIOptions) watchInterval() (time.Duration, error) {
 	return d, nil
 }
 func runContainerRead(ctx context.Context, o composeOptions, tenant string, c userauth.Client, peer sfcp.Peer, stored userauth.Stored, out, diagnostic io.Writer) int {
-	var reply userauth.Reply
+	var reply api.ContainerObserveReply
 	var err error
 	if o.method == "inspect" {
 		reply, err = c.InspectContainer(ctx, peer, stored.Session, tenant, o.container.query)
@@ -139,7 +140,7 @@ func runContainerRead(ctx context.Context, o composeOptions, tenant string, c us
 	if err != nil {
 		return userFailure(diagnostic, err)
 	}
-	result := *reply.Container
+	result := reply.Container
 	if o.container.json || o.method == "inspect" {
 		return userOutput(out, diagnostic, result)
 	}

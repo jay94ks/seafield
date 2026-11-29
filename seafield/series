@@ -20,3 +20,14 @@
 0019-sfed-name-the-engine-in-version-no-docker-group-on-t.patch
 0020-exec-each-exec-in-its-own-sub-cgroup-sfe-runc-exec_d.patch
 0021-gzip-never-use-external-unpigz-igzip-containerd-cach.patch
+0022-vendor-add-github.com-google-nftables-v0.3.0-for-net.patch
+0023-dns-embedded-resolver-programs-its-netns-NAT-over-ne.patch
+0024-firewall-refuse-iptables-ip6tables-and-firewall-back.patch
+0025-build-the-engine-never-fetches-git-refuse-git-remote.patch
+0026-dns-purpose-39-sets-a-container-s-embedded-DNS-upstr.patch
+0027-dns-seafield.dns-events-fold-the-embedded-DNS-s-upst.patch
+0028-debug-purpose-40-sets-the-engine-s-log-level-and-rea.patch
+0029-top-read-proc-instead-of-running-ps-pid-ppid-uid-use.patch
+0030-root-refuse-UID-0-CapAdd-privileged-and-missing-no-n.patch
+0031-helpers-never-run-modprobe-warn-instead-no-GPU-devic.patch
+0032-volumes-keep-sfc-volumes-the-engine-asks-about-befor.patch

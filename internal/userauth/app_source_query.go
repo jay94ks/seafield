@@ -5,62 +5,26 @@ package userauth
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
-	"time"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
-	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-func (c Client) AppSource(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.AppSourceSelection) (Reply, error) {
+func (c Client) AppSource(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.AppSourceSelection) (control.AppSourcePart, error) {
 	if tenant == "" || !q.Valid(false) {
-		return Reply{}, access.ErrInvalid
+		return control.AppSourcePart{}, access.ErrInvalid
 	}
-	return c.query(ctx, peer, session, Request{Method: "app-source", Tenant: tenant, AppSource: &q})
+	return call(ctx, c, peer, session, api.AppSourceMethod, api.AppSourceQuery{Tenant: tenant, Selection: q})
 }
 
-func (c Client) AppRevisions(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.AppSourceSelection, after string) (Reply, error) {
+func (c Client) AppRevisions(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.AppSourceSelection, after string) (control.AppRevisionsPage, error) {
 	if tenant == "" || !q.Valid(true) {
-		return Reply{}, access.ErrInvalid
+		return control.AppRevisionsPage{}, access.ErrInvalid
 	}
-	return c.query(ctx, peer, session, Request{Method: "app-revisions", Tenant: tenant, AppSource: &q, After: after})
-}
-
-func (s Service) appSourceQueryReply(view cluster.View, session access.Session, request Request) Reply {
-	if request.AppSource == nil {
-		return Reply{Schema: 1, Code: "denied"}
-	}
-	var err error
-	if request.Method == "app-source" {
-		var part control.AppSourcePart
-		part, err = s.Policy.AppSource(view.State, session, time.Now().Unix(), request.Tenant, *request.AppSource)
-		if err == nil {
-			return Reply{Schema: 1, Code: "ok", AppSource: &part}
-		}
-	} else {
-		var page control.AppRevisionsPage
-		page, err = s.Policy.AppRevisions(view.State, session, time.Now().Unix(), request.Tenant, *request.AppSource, request.After)
-		if err == nil {
-			return Reply{Schema: 1, Code: "ok", AppRevisions: page.Versions, AppRevisionsNext: page.Next, AppRevisionsRootRevision: page.RootRevision}
-		}
-	}
-	code := "unavailable"
-	switch {
-	case errors.Is(err, control.ErrAppSourceUnavailable):
-		code = "original-not-retained"
-	case errors.Is(err, control.ErrAppSourceReclaimed):
-		code = "version-reclaimed"
-	case errors.Is(err, control.ErrAppSourceSection):
-		code = "section-unavailable"
-	case errors.Is(err, access.ErrConflict):
-		code = "conflict"
-	case errors.Is(err, access.ErrDenied), errors.Is(err, access.ErrInvalid):
-		code = "denied"
-	}
-	return Reply{Schema: 1, Code: code}
+	return call(ctx, c, peer, session, api.AppRevisionsMethod, api.AppRevisionsQuery{Tenant: tenant, Selection: q, After: after})
 }
 
 // ReadAppSource assembles immutable, bounded parts. A new current version or
@@ -80,13 +44,13 @@ func (c Client) ReadAppSource(ctx context.Context, peer sfcp.Peer, session acces
 	}
 	for part := 0; ; part++ {
 		q.Part = part
-		reply, err := c.AppSource(ctx, peer, session, tenant, q)
+		got, err := c.AppSource(ctx, peer, session, tenant, q)
 		if err != nil {
 			return nil, control.AppRevisionView{}, err
 		}
-		p := reply.AppSource
+		p := &got
 		pending := section == "pending-local"
-		if p == nil || p.Part != part || p.Section != section || p.Version.Revision == 0 || p.Version.Tenant != tenant || (q.Standalone == "" && p.Version.App != q.App || q.Standalone != "" && p.Standalone != q.Standalone) || q.Deployment != "" && p.Version.Deployment != q.Deployment || q.Revision != 0 && p.Version.Revision != q.Revision || !pending && !p.Version.OriginalRetained || pending != (p.Pending != nil) {
+		if p.Part != part || p.Section != section || p.Version.Revision == 0 || p.Version.Tenant != tenant || (q.Standalone == "" && p.Version.App != q.App || q.Standalone != "" && p.Standalone != q.Standalone) || q.Deployment != "" && p.Version.Deployment != q.Deployment || q.Revision != 0 && p.Version.Revision != q.Revision || !pending && !p.Version.OriginalRetained || pending != (p.Pending != nil) {
 			return nil, control.AppRevisionView{}, sfcp.ErrFrame
 		}
 		if part == 0 {

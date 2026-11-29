@@ -1,6 +1,6 @@
 # 장수 client·세션 재사용·본인 키 관리
 
-웹과 다른 장수 client는 `sfcli`의 wallet이나 CLI 프로세스를 상시 실행할 필요가 없다. [User API](unix-sockets.md)의 기존 인증·현재 tenant 권한·signed scope·CAS를 사용한다. 서버가 client의 Linux UID나 웹 신원을 사용자 관리 권한으로 바꾸지 않는다.
+웹과 다른 장수 client는 `sfcli`의 wallet이나 CLI 프로세스를 상시 실행할 필요가 없다. [User API](unix-sockets.md)의 기존 인증·현재 tenant 권한·signed scope·CAS를 사용한다. 노드가 client의 Linux UID나 웹 신원을 사용자 관리 권한으로 바꾸지 않는다.
 
 ## 최초 신뢰와 로그인 대상
 
@@ -11,17 +11,17 @@
 3. client는 독립 proof/TLS key를 생성하고 `sfcp.Peer{ID,Endpoint,Policy{Key,Respond:true}}`와 `Client{Self,Mesh,Cluster,Peers}`를 구성한다. 설치 노드 private key를 가져오지 않는다.
 4. password/token은 보호 login 교환에만 전달하고 메모리에서 지운다. private-key 방식은 계정 키가 서명한 proof만 보낸다. 메모리에 보관하는 proof key와 발급 Session은 로그인한 원 계정에 매핑한다.
 
-managed cluster에서 Session issuer는 현재 활성 control voter다. non-voter의 개인 키 login은 그 노드가 leader로 relay하고 leader가 발급한다(응답 `SessionIssuer`가 발급 서버). password/token은 voter로 중계하지 않으므로 non-voter·격리 노드에서는 `not-session-issuer`다. non-voter에 있는 client 컨테이너는 **설치 시 pin한 활성 voter의 SFCP endpoint에 직접 접속**해서 로그인한다. 컨테이너에 그 voter로 가는 UDP/QUIC 경로가 있어야 한다. 로컬 Unix만 쓸 설치는 voter 노드에 배치한다. 발견된 임의 voter나 임의 redirect로 자격을 보내지 않는다. 발급된 Session은 issuer pin을 유지한 채 현재 허용된 로컬 관리 endpoint에서도 원 권한으로 요청할 수 있다.
+managed cluster에서 Session issuer는 현재 활성 control voter다. non-voter의 개인 키 login은 그 노드가 leader로 relay하고 leader가 발급한다(응답 `SessionIssuer`가 발급 노드). password/token은 voter로 중계하지 않으므로 non-voter·격리 노드에서는 `not-session-issuer`다. non-voter에 있는 client 컨테이너는 **설치 시 pin한 활성 voter의 SFCP endpoint에 직접 접속**해서 로그인한다. 컨테이너에 그 voter로 가는 UDP/QUIC 경로가 있어야 한다. 로컬 Unix만 쓸 설치는 voter 노드에 배치한다. 발견된 임의 voter나 임의 redirect로 자격을 보내지 않는다. 발급된 Session은 issuer pin을 유지한 채 현재 허용된 로컬 관리 endpoint에서도 원 권한으로 요청할 수 있다.
 
 ## 여러 계정과 새 연결
 
-한 client TLS/proof identity에 여러 계정의 Session이 공존할 수 있고, 같은 identity로 여러 연결을 열 수도 있다. 매 요청에 해당 계정의 Session과 그 요청의 서명을 명시한다. 서버는 최근 로그인한 계정·연결의 마지막 계정으로 대체하지 않는다. client의 연결 cache가 같은 서버로 향하는 Unix RPC를 직렬화하는 것과 사용자 Session의 공존은 별개다.
+한 client TLS/proof identity에 여러 계정의 Session이 공존할 수 있고, 같은 identity로 여러 연결을 열 수도 있다. 매 요청에 해당 계정의 Session과 그 요청의 서명을 명시한다. 노드는 최근 로그인한 계정·연결의 마지막 계정으로 대체하지 않는다. client의 연결 cache가 같은 노드로 향하는 Unix RPC를 직렬화하는 것과 사용자 Session의 공존은 별개다.
 
 Session은 socket이나 최초 challenge를 저장하지 않는다. `Session.Key`는 proof key다. 연결이 바뀌어도 같은 proof key로 **새 연결 challenge에 대한 기존 `access.RequestBytes(Session,challenge,Body)`**를 서명하면 원 Session을 그대로 사용한다. 이것이 재결합 절차이며 별도 session-rebind method·갱신 grant는 필요 없다. 사용자 계정 키가 화면을 떠난 브라우저에 있어도 메모리에 보관한 proof key로 이 요청 서명은 가능하다.
 
 만료·logout/revoke-session·계정 revision/credential 회수·현재 issuer·tenant/signed scope는 매 요청 다시 검사한다. 새 연결이 원 ID·계정·scope·ExpiresAt을 바꾸거나 늘리지 않는다. 계정 키 변경 후 옛 Session으로 원 변경 결과를 확인할 때는 새 정상 login과 기존 원 operation의 result를 사용한다. 불명 작업을 자동 재서명·재제출하지 않는다.
 
-## 서버 한도
+## 노드 한도
 
 | 경계 | 한도·처리 |
 |---|---|

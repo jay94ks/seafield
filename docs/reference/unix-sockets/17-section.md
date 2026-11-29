@@ -1,6 +1,6 @@
-## 서버 실패 진단 로그
+## 노드 실패 진단 로그
 
-Unix와 네트워크 QUIC의 서버 처리 경로는 기존 표준 로그에 다음 형식으로 관측 가능한 실패를 기록한다. wire 응답이나 인증·재전송 정책을 바꾸는 메시지는 아니다.
+Unix와 네트워크 QUIC의 노드 처리 경로는 기존 표준 로그에 다음 형식으로 관측 가능한 실패를 기록한다. wire 응답이나 인증·재전송 정책을 바꾸는 메시지는 아니다.
 
 ```text
 SFCP server failure: transport=unix stage=handler cause=broken-pipe peer=<공개키HEX> purpose=8 kind=1 request=42

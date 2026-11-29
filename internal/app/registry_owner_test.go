@@ -68,14 +68,14 @@ func TestRegistryOwnerQuiesceJoinsStoreReadersAndPreservesSameRunPinAndData(t *t
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	r := &Runtime{Identity: &identity.Identity{Private: private, Public: node}, reports: observations, registryRecords: map[string]registryOwnerRecord{}, registrySessions: map[string]*registrySession{spec.Key(): {store: store}}}
+	r := &Runtime{Identity: &identity.Identity{Private: private, Public: node}, reports: observations, registry: registryOwner{records: map[string]registryOwnerRecord{}, sessions: map[string]*registrySession{spec.Key(): {store: store}}}}
 	if err = r.saveRegistry(row); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = r.quiesceRegistry(ctx, row); !errors.Is(err, registry.ErrReaders) {
 		t.Fatal("unjoined reader became closure", err)
 	}
-	if r.registryRecords[spec.Key()].Phase != "serving" || r.registryRecords[spec.Key()].PinReturned {
+	if r.registry.records[spec.Key()].Phase != "serving" || r.registry.records[spec.Key()].PinReturned {
 		t.Fatal("returned original pin while reader live")
 	}
 	if err = reader.Close(); err != nil {

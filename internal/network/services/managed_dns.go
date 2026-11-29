@@ -35,10 +35,14 @@ type ManagedDNSSource struct {
 }
 
 type ManagedDNSPolicy struct {
-	Enabled, Reverse                              bool
-	Zone, ClientZone                              string
-	TTL, NegativeTTL                              uint32
-	Transports                                    []string
+	Enabled, Reverse bool
+	Zone, ClientZone string
+	TTL, NegativeTTL uint32
+	Transports       []string
+	// UpstreamMode is UpstreamsFollow (the tenant's and cluster's upstream
+	// DNS setting) or UpstreamsOwn (Upstreams replaces them). The list
+	// actually used is chosen per asking app at query time, never here.
+	UpstreamMode                                  string `json:",omitempty"`
 	Upstreams                                     []netip.AddrPort
 	MaxQueries, MaxCacheEntries, MaxResponseBytes int
 	MaxConnections, RequestTimeoutMS              int
@@ -112,6 +116,9 @@ func (d ManagedDNSDefinition) plans(c access.Catalog, n tenancy.Networks, a Auth
 	if d.Schema != 1 || ManagedDNSKey(d.Tenant, d.Network) == "" || source == 0 || serial == 0 || n.Cluster() != a.Cluster() || len(registrations) > maxRecords || p.MaxConnections < 1 || p.MaxConnections > 4096 || p.RequestTimeoutMS < 1 || p.RequestTimeoutMS > 60000 || len(p.Transports) != 2 || !slices.Contains(p.Transports, "udp") || !slices.Contains(p.Transports, "tcp") {
 		return nil, ErrProtocol
 	}
+	if !validOwnUpstreams(p) {
+		return nil, ErrProtocol
+	}
 	rows, err := n.TUNSources(d.Tenant, d.Network)
 	if err != nil || len(rows) > 16 {
 		return nil, ErrProtocol
@@ -146,7 +153,7 @@ func (d ManagedDNSDefinition) plans(c access.Catalog, n tenancy.Networks, a Auth
 	var out []ManagedDNSPlan
 	for _, row := range rows {
 		for _, pool := range row.Network.Pools {
-			cfg := DNSConfig{Tenant: d.Tenant, ID: ManagedDNSServiceID(d.Tenant, d.Network, pool.ID), Network: row.Network.ID, Pool: pool.ID, Source: source, Serial: serial, Enabled: p.Enabled, Reverse: p.Reverse, Zone: zone, ClientZone: p.ClientZone, TTL: p.TTL, NegativeTTL: p.NegativeTTL, QuerySeconds: uint32((p.RequestTimeoutMS+999)/1000) + 1, MaxQueries: p.MaxQueries, MaxCacheEntries: p.MaxCacheEntries, MaxResponseBytes: p.MaxResponseBytes, Members: slices.Clone(members), Names: slices.Clone(names), Records: slices.Clone(records), Upstreams: slices.Clone(p.Upstreams)}
+			cfg := DNSConfig{Tenant: d.Tenant, ID: ManagedDNSServiceID(d.Tenant, d.Network, pool.ID), Network: row.Network.ID, Pool: pool.ID, Source: source, Serial: serial, Enabled: p.Enabled, Reverse: p.Reverse, Zone: zone, ClientZone: p.ClientZone, TTL: p.TTL, NegativeTTL: p.NegativeTTL, QuerySeconds: uint32((p.RequestTimeoutMS+999)/1000) + 1, MaxQueries: p.MaxQueries, MaxCacheEntries: p.MaxCacheEntries, MaxResponseBytes: p.MaxResponseBytes, Members: slices.Clone(members), Names: slices.Clone(names), Records: slices.Clone(records)}
 			projection, err := buildDNS(c, n, a, actor, cfg)
 			if err != nil {
 				return nil, err

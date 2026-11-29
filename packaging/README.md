@@ -21,7 +21,9 @@ make packages  VERSION=v0.1.0      # dist/ 에 .deb, .rpm, .tar.gz (GOARCH 하�
 
 - Docker Engine, 시스템 `containerd`·`runc` 패키지에 의존하지 않는다. sfed는 `/usr/lib/sfc/bin`의 containerd·runc만 쓴다(sfed.service의 `PATH`, `SFE_RUNC`).
 - 패키지는 다른 패키지를 지우거나 바꾸지 않는다. `Conflicts`·`Breaks`·`Replaces`·`Obsoletes`가 없고, 설치 스크립트는 패키지 관리자를 부르지 않는다. 호스트가 지키라는 기본 패키지(`iproute2`, `isc-dhcp*`, `initscripts`, `systemd-resolved`, `dhcpcd-base`, `systemd-networkd`)와 그에 의존하는 패키지를 지우지 않고, 없으면 새로 깔지도 않는다. `check-scripts.sh`가 빌드 때마다 확인한다.
-- 처음 설치할 때 유닛을 켜거나 시작하지 않는다. 업그레이드 때는 돌고 있는 것만 다시 시작한다(`systemctl try-restart sfed sfcd`). 제거하면 두 유닛을 멈추고 끈다. purge(deb)나 erase(rpm)도 `/etc/sfc`, `/var/lib/sfc`, `/etc/sfe`, `/var/lib/sfe`는 지우지 않는다.
+- 처음 설치할 때 유닛을 켜거나 시작하지 않는다. 업그레이드 때는 돌고 있는 것만 다시 시작한다(`systemctl try-restart sfed sfcd`). 제거하면 sfcd를 멈추고 `sfcd engine-stop`으로 그 서버의 컨테이너와 sfed를 멈춘 뒤 두 유닛을 끈다. purge(deb)나 erase(rpm)도 `/etc/sfc`, `/var/lib/sfc`, `/etc/sfe`, `/var/lib/sfe`는 지우지 않는다.
+- sfed는 다시 시작해도 컨테이너를 살려 둔다(`live-restore`, sfed.service `KillMode=process`). 그래서 `systemctl stop sfed`만으로는 containerd shim과 컨테이너, 그 Volume 마운트가 남는다. 서버를 지우거나 재초기화하기 전에는 `systemctl stop sfcd` 뒤 `sudo sfcd --config /etc/sfc/node.yaml engine-stop`을 쓴다. 엔진으로 컨테이너를 멈추고(`--timeout`, 기본 30초), sfed를 멈추고, 남은 엔진 shim(`-address /run/sfe/…`)과 엔진 컨테이너의 cgroup을 죽이고, `/run/sfe`, `/var/lib/sfe`, `<data>/workload` 아래 마운트를 푼다. 죽인 컨테이너의 실패한 scope(`docker-<id>.scope`)는 `systemctl reset-failed`로 치운다. 엔진이 이미 잊은 옛 컨테이너의 scope는 `systemctl reset-failed 'docker-*.scope'`로 한 번 치우면 된다. Docker의 shim·컨테이너는 건드리지 않는다.
+- deb의 sfcd는 `/etc/needrestart/conf.d/sfc.conf`(conffile)를 넣어 needrestart가 apt 뒤에 sfed와 sfcd를 스스로 다시 시작하지 않게 한다. sfed를 다시 시작하면 그 서버의 컨테이너(sfc-web 같은 클러스터 앱 포함)가 모두 멈추기 때문이다. 라이브러리 업그레이드 뒤에는 운영자가 때를 골라 직접 다시 시작한다.
 
 ## tar.gz
 

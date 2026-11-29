@@ -31,9 +31,9 @@ const KIND_ROW: Record<string, [string, string?]> = {
   'op-failed': ['작업 실패', '내 작업만'],
   'op-unknown': ['작업 결과 불명', '내 작업만'],
   'deploy-done': ['배포 완료'],
-  incident: ['사건 · 내 작업 공간', '보통 이상'],
+  incident: ['사건 · 내 테넌트', '보통 이상'],
   'cd-result': ['자동 배포 결과', '실패만'],
-  ingress: ['외부 접속 차단·장애'],
+  ingress: ['인그레스 차단·장애'],
   'cert-expiry': ['인증서 만료', '14일 전부터'],
   'webhook-failed': ['웹훅 전송 실패'],
 };
@@ -99,7 +99,7 @@ export function MNotifyPrefs() {
             {session.tenants.length > 1 && (
               <>
                 <div className="m-sec">
-                  <span>받을 작업 공간</span>
+                  <span>받을 테넌트</span>
                 </div>
                 <div className="mc" style={{ gap: 0, paddingTop: 0, paddingBottom: 0 }}>
                   {session.tenants.map((t) => row(`t-${t.id}`, t.id, undefined, !(prefs.mutedTenants ?? []).includes(t.id), () => void save({ ...prefs, mutedTenants: flip(prefs.mutedTenants, t.id) })))}
@@ -289,7 +289,7 @@ export function PrefsCard() {
             <div className="form">
               {error !== undefined && <ErrorBand error={error} what="설정을 저장하지 못했습니다" />}
               <p className="muted small" style={{ margin: 0 }}>
-                끈 종류와 작업 공간의 알림은 앞으로 만들지 않습니다. 이미 온 알림은 그대로 둡니다.
+                끈 종류와 테넌트의 알림은 앞으로 만들지 않습니다. 이미 온 알림은 그대로 둡니다.
               </p>
               <fieldset className="row">
                 <legend>받을 종류</legend>
@@ -302,7 +302,7 @@ export function PrefsCard() {
               </fieldset>
               {tenants.length > 0 && (
                 <fieldset className="row">
-                  <legend>받을 작업 공간</legend>
+                  <legend>받을 테넌트</legend>
                   {tenants.map((t) => (
                     <label key={t} className="row small">
                       <input type="checkbox" checked={!(cur.mutedTenants ?? []).includes(t)} onChange={(e) => change({ mutedTenants: toggle(cur.mutedTenants, t, e.target.checked) })} />

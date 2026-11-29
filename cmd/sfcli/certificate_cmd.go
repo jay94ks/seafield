@@ -31,7 +31,7 @@ is the SHA-256 of the leaf certificate. Each host of a certificate inside a
 registered domain (sfcli domain) is linked to the certificate that expires
 last, one per key family (ECDSA, RSA). Ingress and the registry pick
 certificates by host. Only system administrators can change the store. The
-private key is sealed by the server; sfcli never stores it.`,
+private key is sealed by the node; sfcli never stores it.`,
 		Sub: []*cli.Command{
 			certificateListCommand(g),
 			certificateShowCommand(g),

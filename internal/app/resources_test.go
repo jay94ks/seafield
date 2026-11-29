@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -87,7 +88,7 @@ func TestRealManagedResourceAuthorityQuotasCIDRAndSameDB(t *testing.T) {
 	}
 	admin := clientFor()
 	enrolled, err := admin.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-resources", User: access.User{ID: "admin", Username: "admin", SystemAdmin: true, Enabled: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	adminSession, err := admin.Login(ctx, peer, "admin", adminKey.Private)
@@ -228,7 +229,7 @@ func TestRealManagedResourceAuthorityQuotasCIDRAndSameDB(t *testing.T) {
 	if _, err = policy.PlanningResources(read().State, "bob", "first"); err == nil {
 		t.Fatal("foreign tenant planning view")
 	}
-	page, err := alice.Resources(ctx, peer, aliceSession, userauth.ResourcesQuery{Tenant: "first"})
+	page, err := alice.Resources(ctx, peer, aliceSession, api.ResourcesQuery{Tenant: "first"})
 	if err != nil || page.RootRevision == 0 || page.QuotaRevision == 0 {
 		t.Fatal("resource query/CAS", err)
 	}
@@ -237,10 +238,10 @@ func TestRealManagedResourceAuthorityQuotasCIDRAndSameDB(t *testing.T) {
 			t.Fatal("cross-tenant resource disclosure")
 		}
 	}
-	if _, err = alice.Resources(ctx, peer, aliceSession, userauth.ResourcesQuery{Tenant: "second"}); err == nil {
+	if _, err = alice.Resources(ctx, peer, aliceSession, api.ResourcesQuery{Tenant: "second"}); err == nil {
 		t.Fatal("foreign tenant query accepted")
 	}
-	if _, err = alice.Resources(ctx, peer, aliceSession, userauth.ResourcesQuery{}); err == nil {
+	if _, err = alice.Resources(ctx, peer, aliceSession, api.ResourcesQuery{}); err == nil {
 		t.Fatal("manager obtained global resource catalog")
 	}
 	// Revoked placement does not strand cleanup or release its old budget early.
@@ -295,11 +296,11 @@ func TestRealManagedResourceAuthorityQuotasCIDRAndSameDB(t *testing.T) {
 		v.Need = workload.Resources{CPU: 1, Memory: 1}
 		apply(bob, prepare(bob, bobSession, "reserve-small-"+id, "reserve-task", resources().Quotas.Revision(), v), state.Applied)
 	}
-	page, err = bob.Resources(ctx, peer, bobSession, userauth.ResourcesQuery{Tenant: "second"})
+	page, err = bob.Resources(ctx, peer, bobSession, api.ResourcesQuery{Tenant: "second"})
 	if err != nil || len(page.Items) != 8 || page.Next == "" {
 		t.Fatal("first resource page", err)
 	}
-	last, err := bob.Resources(ctx, peer, bobSession, userauth.ResourcesQuery{Tenant: "second", After: page.Next})
+	last, err := bob.Resources(ctx, peer, bobSession, api.ResourcesQuery{Tenant: "second", After: page.Next})
 	if err != nil || len(last.Items) == 0 || last.RootRevision != page.RootRevision || last.Next != "" {
 		t.Fatal("resource continuation", err)
 	}

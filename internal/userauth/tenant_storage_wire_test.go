@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -68,7 +69,7 @@ func TestTenantStorageActualUserWire(t *testing.T) {
 						if _, typed, ok := request.typedMethod(); !typed || !ok {
 							return sfcp.ErrFrame
 						}
-						var q TenantStorageQuery
+						var q api.TenantStorageQuery
 						if strict(request.Params, &q) != nil || q.Tenant != "tenant" {
 							return sfcp.ErrFrame
 						}

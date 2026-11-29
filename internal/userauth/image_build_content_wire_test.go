@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,8 +64,8 @@ func TestBuildContentActualUserWireRejectsCorruptPages(t *testing.T) {
 							return err
 						}
 						request, err := schema.Decode[Request](envelope.Body)
-						var params BuildContextContentQuery
-						if err != nil || !typedParams(request, BuildContextContentMethod.Name, &params) || params.Tenant != "tenant" || params.Query != q {
+						var params api.BuildContextContentQuery
+						if err != nil || !typedParams(request, api.BuildContextContentMethod.Name, &params) || params.Tenant != "tenant" || params.Query != q {
 							return sfcp.ErrFrame
 						}
 						if _, err := binding.binding(conn, frame.Kind, envelope); err != nil {

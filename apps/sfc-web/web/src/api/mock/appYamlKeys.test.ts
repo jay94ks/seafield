@@ -26,7 +26,7 @@ describe('app.yaml A1 형식(#894)', () => {
 });
 
 describe('app.yaml A2 형식(#910)', () => {
-  it('ingress는 같은 서버의 route 목록', () => {
+  it('ingress는 같은 노드의 route 목록', () => {
     expect(check('services: {}\nx-sfc:\n  ingress:\n    routes: []\n')).toMatch(/route 목록/);
     expect(check('services: {}\nx-sfc:\n  ingress:\n    - {node: n1, host: a.example}\n    - {node: n2, host: b.example}\n')).toMatch(/INGRESS_NODE_MIXED/);
     expect(check('services: {}\nx-sfc:\n  ingress:\n    - {id: route-2, node: n1, host: a.example}\n    - {node: n1, host: b.example}\n')).toMatch(/겹칩니다/);

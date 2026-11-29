@@ -5,47 +5,25 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// RegistryPruneQuery selects one page of a prune preview or of a prune's
-// results.
-type RegistryPruneQuery struct {
-	Tenant string
-	Query  control.RegistryPruneQuery
-	After  string `json:",omitempty"`
-}
-
-func (q RegistryPruneQuery) valid(results bool) bool {
-	_, _, err := registryclient.CatalogueCursor(q.After)
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid(results) && err == nil
-}
-
-// RegistryPrunePreviewQuery and RegistryPruneResultsQuery differ only in
-// what Query must name.
-type (
-	RegistryPrunePreviewQuery struct{ RegistryPruneQuery }
-	RegistryPruneResultsQuery struct{ RegistryPruneQuery }
-)
-
-func (q RegistryPrunePreviewQuery) Valid() bool { return q.valid(false) }
-func (q RegistryPruneResultsQuery) Valid() bool { return q.valid(true) }
-
 var (
-	RegistryPrunePreviewMethod = define(Method[RegistryPrunePreviewQuery, control.RegistryPruneView]{Name: "registry-prune-preview"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q RegistryPrunePreviewQuery) (control.RegistryPruneView, string) {
+	_ = define(api.RegistryPrunePreviewMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.RegistryPrunePreviewQuery) (control.RegistryPruneView, string) {
 		if !s.mayAny(view, session, q.Tenant, access.ManageRegistry) {
 			return control.RegistryPruneView{}, "denied"
 		}
 		return s.registryPrune(ctx, view, session, q.RegistryPruneQuery, false)
 	})
-	RegistryPruneResultsMethod = define(Method[RegistryPruneResultsQuery, control.RegistryPruneView]{Name: "registry-prune-results"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q RegistryPruneResultsQuery) (control.RegistryPruneView, string) {
+	_ = define(api.RegistryPruneResultsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.RegistryPruneResultsQuery) (control.RegistryPruneView, string) {
 		if !s.mayAny(view, session, q.Tenant, access.ManageRegistry, access.Read) {
 			return control.RegistryPruneView{}, "denied"
 		}
@@ -55,7 +33,7 @@ var (
 
 // registryPrune reads the registry, then checks the read again on a fresh
 // view before it answers.
-func (s Service) registryPrune(ctx context.Context, view cluster.View, session access.Session, q RegistryPruneQuery, results bool) (control.RegistryPruneView, string) {
+func (s Service) registryPrune(ctx context.Context, view cluster.View, session access.Session, q api.RegistryPruneQuery, results bool) (control.RegistryPruneView, string) {
 	var zero control.RegistryPruneView
 	if s.RegistryPrune == nil {
 		return zero, "unavailable"
@@ -93,13 +71,13 @@ func registryPruneCode(err error) string {
 }
 
 func (c Client) RegistryPrune(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.RegistryPruneQuery, after string, results bool) (control.RegistryPruneView, error) {
-	query := RegistryPruneQuery{Tenant: tenant, Query: q, After: after}
+	query := api.RegistryPruneQuery{Tenant: tenant, Query: q, After: after}
 	var view control.RegistryPruneView
 	var err error
 	if results {
-		view, err = call(ctx, c, peer, session, RegistryPruneResultsMethod, RegistryPruneResultsQuery{query})
+		view, err = call(ctx, c, peer, session, api.RegistryPruneResultsMethod, api.RegistryPruneResultsQuery{RegistryPruneQuery: query})
 	} else {
-		view, err = call(ctx, c, peer, session, RegistryPrunePreviewMethod, RegistryPrunePreviewQuery{query})
+		view, err = call(ctx, c, peer, session, api.RegistryPrunePreviewMethod, api.RegistryPrunePreviewQuery{RegistryPruneQuery: query})
 	}
 	if err == nil && !view.ValidQuery(c.Cluster, tenant, q, after, results) {
 		return control.RegistryPruneView{}, sfcp.ErrFrame

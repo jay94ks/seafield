@@ -18,7 +18,6 @@ import (
 
 const uploadPrefix = sourcePrefix + "upload/"
 const seenPrefix = sourcePrefix + "published/"
-const evictedCompiledPrefix = compiledPrefix + "evicted/"
 const maxRetentionBytes = 32 << 20
 
 // UploadHold is local, durable protection for one original authenticated upload.
@@ -256,13 +255,13 @@ type CacheRetention struct {
 	Local   []CacheReference
 }
 type CacheCollection struct {
-	Sources, Modules, Compiled int
-	Bytes                      uint64
+	Sources int
+	Bytes   uint64
 }
 
 // CollectCache serializes with staging/materialization/collection. The callback
 // obtains a CURRENT quorum fence while this owner lock is held. It must not
-// call back into SourceStore or CompilerOwner. No local/stale view permits GC.
+// call back into SourceStore. No local/stale view permits GC.
 func (m *SourceStore) CollectCache(ctx context.Context, current func(context.Context) (CacheRetention, error)) (CacheCollection, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -321,25 +320,6 @@ func (m *SourceStore) CollectCache(ctx context.Context, current func(context.Con
 			remember(v.Source, true)
 		}
 	}
-	for _, j := range c.d.Builds {
-		if j.Phase != "closed" {
-			for _, f := range j.Intent.Selection.Sources {
-				remember(f, true)
-			}
-			for _, ref := range j.Intent.Selection.Scripts {
-				v, ok := c.version(j.Intent.Tenant, ref)
-				if !ok {
-					return out, ErrSourceStore
-				}
-				remember(v.Source, true)
-			}
-		}
-	}
-	compilerRefs, err := m.localCompilerCacheReferences()
-	if err != nil {
-		return out, err
-	}
-	roots.Local = append(roots.Local, compilerRefs...)
 	for _, ref := range roots.Local {
 		if !name(ref.Tenant) || ref.Content == ([32]byte{}) {
 			return out, ErrSourceStore
@@ -399,32 +379,8 @@ func (m *SourceStore) CollectCache(ctx context.Context, current func(context.Con
 			live[sourceObjectKey(h.Source)] = true
 		}
 	}
-	// Every remaining root and pending upload protects its full module lock.
-	keepModules := map[string]bool{}
-	moduleCandidates := map[string]bool{}
-	for key, d := range published {
-		for _, pin := range d.Modules {
-			moduleCandidates[moduleObjectKey(d.Tenant, pin)] = true
-		}
-		if live[key] {
-			for _, pin := range d.Modules {
-				keepModules[moduleObjectKey(d.Tenant, pin)] = true
-			}
-		}
-	}
-	for _, raw := range holds {
-		h, _ := schema.Decode[UploadHold](raw)
-		if !h.Consumed && !wasPublished(h) {
-			for _, pin := range h.Source.Modules {
-				keepModules[moduleObjectKey(h.Source.Tenant, pin)] = true
-			}
-		}
-	}
 	for key, f := range m.entries {
 		if _, known := published[key]; !known || live[key] {
-			for _, pin := range f.Modules {
-				keepModules[moduleObjectKey(f.Tenant, pin)] = true
-			}
 			continue
 		}
 		changes[sourceMetaPrefix+key] = nil
@@ -432,29 +388,6 @@ func (m *SourceStore) CollectCache(ctx context.Context, current func(context.Con
 		changes[seenPrefix+key] = nil
 		out.Sources++
 		out.Bytes += f.Length
-	}
-	for key, f := range m.modules {
-		if moduleCandidates[key] && !keepModules[key] {
-			changes[moduleMetaPrefix+key] = nil
-			changes[moduleDataPrefix+key] = nil
-			out.Modules++
-			out.Bytes += f.Module.Length
-		}
-	}
-	for key, f := range m.compiled {
-		root := f.Build.Recipe.Tenant + "/" + hex.EncodeToString(f.Build.Recipe.Source[:])
-		if _, known := published[root]; !known || live[root] {
-			continue
-		}
-		if _, evicted := m.evicted[key]; evicted {
-			continue
-		}
-		// Keep the signed fact and collection/diagnostics as historical evidence.
-		digest := f.Digest()
-		changes[evictedCompiledPrefix+key] = digest[:]
-		changes[compiledDataPrefix+key] = nil
-		out.Compiled++
-		out.Bytes += f.Build.Length
 	}
 	if err := ctx.Err(); err != nil {
 		return CacheCollection{}, err

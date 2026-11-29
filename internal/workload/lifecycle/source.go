@@ -4,7 +4,6 @@ package lifecycle
 
 import (
 	"encoding/hex"
-	"slices"
 	"unicode/utf8"
 
 	contract "github.com/jay94ks/seafield/lifecycle/v1"
@@ -26,10 +25,8 @@ type NamedReference struct {
 func ValidScriptName(s string) bool { return name(s) }
 
 type Script struct {
-	Source  string          `yaml:"source,omitempty"`
-	Ref     *NamedReference `yaml:"ref,omitempty"`
-	Compile *bool           `yaml:"compile,omitempty"`
-	Modules []ModulePin     `yaml:"modules,omitempty" json:",omitempty"`
+	Source string          `yaml:"source,omitempty"`
+	Ref    *NamedReference `yaml:"ref,omitempty"`
 }
 
 // NamedSource is the current tenant catalog projection, not a fetched source
@@ -43,10 +40,9 @@ type NamedSource struct {
 }
 
 type ScriptSelection struct {
-	Source  string
-	Ref     *NamedReference
-	Digest  string
-	Compile bool
+	Source string
+	Ref    *NamedReference
+	Digest string
 }
 
 // checkScripts checks declarations without inventing facts for unresolved
@@ -63,14 +59,6 @@ func checkScripts(scripts map[string]Script) error {
 		if script.Ref != nil && (!name(script.Ref.Name) || script.Ref.Revision == 0) {
 			return ErrReference
 		}
-		if len(script.Modules) > 64 || script.Ref != nil && len(script.Modules) != 0 {
-			return ErrContract
-		}
-		for i, pin := range script.Modules {
-			if !pin.valid() || pin.Length > MaxModuleBytes || i > 0 && script.Modules[i-1].Path >= pin.Path {
-				return ErrContract
-			}
-		}
 		total += len(script.Source)
 		if total > MaxProgramBytes {
 			return ErrContract
@@ -79,10 +67,10 @@ func checkScripts(scripts map[string]Script) error {
 	return nil
 }
 
-// ResolveScripts freezes source selection and compile precedence. It does not
-// fetch bytes, authorize a builder, prepare a runner or claim native readiness.
+// ResolveScripts freezes source selection. It does not fetch bytes or check
+// that a source runs.
 // Named references always include the exact revision; no latest/name fallback.
-func ResolveScripts(tenant string, optimizer bool, scripts map[string]Script, named []NamedSource) (map[string]ScriptSelection, error) {
+func ResolveScripts(tenant string, scripts map[string]Script, named []NamedSource) (map[string]ScriptSelection, error) {
 	if !name(tenant) || len(named) > 4096 {
 		return nil, ErrContract
 	}
@@ -101,10 +89,7 @@ func ResolveScripts(tenant string, optimizer bool, scripts map[string]Script, na
 	}
 	result := make(map[string]ScriptSelection, len(scripts))
 	for alias, script := range scripts {
-		selected := ScriptSelection{Source: script.Source, Compile: optimizer}
-		if script.Compile != nil {
-			selected.Compile = *script.Compile
-		}
+		selected := ScriptSelection{Source: script.Source}
 		if script.Ref != nil {
 			current, ok := refs[*script.Ref]
 			if !ok || !current.Active {
@@ -113,7 +98,7 @@ func ResolveScripts(tenant string, optimizer bool, scripts map[string]Script, na
 			r := *script.Ref
 			selected.Ref, selected.Digest = &r, current.Digest
 		} else {
-			h := scriptContentDigest(script.Source, script.Modules)
+			h := inlineContentDigest(script.Source)
 			selected.Digest = hex.EncodeToString(h[:])
 		}
 		result[alias] = selected
@@ -121,13 +106,13 @@ func ResolveScripts(tenant string, optimizer bool, scripts map[string]Script, na
 	return result, nil
 }
 
-// Descriptor freezes an inline declaration's root and explicit full lock.
+// Descriptor freezes an inline declaration's source.
 // Named scripts use the catalog's signed descriptor and cannot override it.
 func (s Script) Descriptor(tenant string) (SourceDescriptor, error) {
 	if s.Ref != nil || checkScripts(map[string]Script{"inline": s}) != nil {
 		return SourceDescriptor{}, ErrContract
 	}
-	d := SourceDescriptor{Tenant: tenant, Digest: inlineRootDigest(s.Source), Length: uint64(len(s.Source)), SDK: contract.Schema, Modules: slices.Clone(s.Modules)}
+	d := SourceDescriptor{Tenant: tenant, Digest: inlineRootDigest(s.Source), Length: uint64(len(s.Source)), SDK: contract.Schema}
 	if err := d.Validate(); err != nil {
 		return SourceDescriptor{}, err
 	}

@@ -73,10 +73,11 @@ func (w Whoami) RootFor(action string) uint64 {
 
 // Node phases as reported in members (lifecycle.Phase text).
 const (
-	NodePhaseActive   = "active"
-	NodePhaseIsolated = "isolated"
-	NodePhasePending  = "pending"
-	NodePhaseRemoved  = "removed"
+	NodePhaseActive    = "active"
+	NodePhaseIsolating = "isolating"
+	NodePhaseIsolated  = "isolated"
+	NodePhasePending   = "pending"
+	NodePhaseRemoved   = "removed"
 )
 
 // FixtureMember: the fake's seed server, one membership entry plus its
@@ -322,13 +323,16 @@ type MemberDNS struct {
 // owner really listens on (empty when not running); Ready is omitted until
 // the new revision is observed. The fake answers ready / stopped.
 type NetworkDNS struct {
-	Zone        string
-	Enabled     bool
-	Revision    uint64
-	Upstreams   []string // address:port
-	TTL         uint32   `json:"ttl"`
-	NegativeTTL uint32   `json:"negativeTtl"`
-	Reverse     bool
+	Zone     string
+	Enabled  bool
+	Revision uint64
+	// UpstreamMode is "follow" (the tenant's list, Upstreams empty) or
+	// "own" (Upstreams replaces the inherited list).
+	UpstreamMode string   `json:"upstreamMode"`
+	Upstreams    []string // address:port
+	TTL          uint32   `json:"ttl"`
+	NegativeTTL  uint32   `json:"negativeTtl"`
+	Reverse      bool
 	// Policy is the whole policy; a change keeps the fields the screen
 	// does not set (client zone, transports, limits).
 	Policy    services.ManagedDNSPolicy `json:"-"`
@@ -523,6 +527,12 @@ type AppPlanRequest struct {
 	// then a compose document with exactly one service; AppPlan.App is
 	// the internal scope to upload under.
 	Standalone *control.StandaloneDefinition `json:",omitempty"`
+	// Ingress plans the accepted standalone definition of Standalone.Name
+	// with only its x-sfc.ingress routes changed (sfcd #1125), at the
+	// container's inventory revision Expected (StandaloneView.WorkloadRevision).
+	// Document, Project, Deployment and Node stay empty.
+	Ingress  *deployment.IngressRouteDelta `json:",omitempty"`
+	Expected uint64                        `json:",omitempty"`
 }
 
 // AppPlan: the decoded plan. Data is the full plan bytes (all parts joined and
@@ -566,6 +576,8 @@ type PlannedService struct {
 // Task: REQ-1 (mock) `tasks`.
 type Task struct {
 	Tenant, App, Service string
+	// Standalone: App is a standalone container's name, not an app.
+	Standalone bool `json:",omitempty"`
 	// Instance is the logical task key used by container-observe Selection.
 	Instance   string
 	Node       string
@@ -650,12 +662,16 @@ type FixtureRegistry struct {
 	ObservedAt int64 `json:",omitempty"`
 	// Maintenance: REQ-18 list summary (pending job, last GC).
 	Maintenance *control.RegistryMaintenanceSummary `json:",omitempty"`
-	Spec        registry.Specification              `json:"-"`
+	// Ingress and IngressRevision: set-registry-ingress.
+	Ingress         *control.RegistryIngress `json:",omitempty"`
+	IngressRevision uint64                   `json:",omitempty"`
+	Spec            registry.Specification   `json:"-"`
 }
 
 // view is the row in sfcd's real shape.
 func (r FixtureRegistry) view() control.RegistryView {
-	v := control.RegistryView{Spec: r.Spec, Revision: r.Revision, Generation: r.Generation, Deleted: r.Deleted, Draining: r.Draining, Active: r.Active, Maintenance: r.Maintenance}
+	v := control.RegistryView{Spec: r.Spec, Revision: r.Revision, Generation: r.Generation, Deleted: r.Deleted, Draining: r.Draining, Active: r.Active, Maintenance: r.Maintenance,
+		Ingress: r.Ingress, IngressRevision: r.IngressRevision}
 	if r.ObservedAt != 0 {
 		v.Observation = &control.RegistryObservation{At: r.ObservedAt}
 	}

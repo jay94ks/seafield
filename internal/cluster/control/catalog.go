@@ -249,7 +249,20 @@ func (p Policy) validateStage(before, after state.State, command state.Command) 
 }
 func (p Policy) checkpoint(s state.State, c access.Catalog) (map[string][]byte, state.Code) {
 	writes, code := p.catalogRowWrites(s, c)
-	if code != state.Applied || !s.Object(ResourcesKey).Present {
+	if code != state.Applied {
+		return writes, code
+	}
+	gone, code := tenantGoneWrites(p, s, c, tenantGoneBooks)
+	if code != state.Applied {
+		return nil, code
+	}
+	for key, value := range gone {
+		if writes == nil {
+			writes = map[string][]byte{}
+		}
+		writes[key] = value
+	}
+	if !s.Object(ResourcesKey).Present {
 		return writes, code
 	}
 	resources, err := p.Resources(s)
@@ -504,4 +517,33 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 }
 
 // catalogBook is the CatalogKey book (books.go).
-var catalogBook = Book{Key: CatalogKey, Reduce: byKind(map[state.CommandKind]reducer{state.ModuleReport: Policy.reduceTenantRetirementReport, state.Module: Policy.reduceCatalog})}
+var catalogBook = Book{
+	Key: CatalogKey,
+	// Actions are the ones applyChange reduces; an unbooked action still
+	// defaults to this root (CommandKey) and applyChange refuses it.
+	Actions: []string{
+		"set-node-cli-policy", "enroll", "add-credential", "disable-credential", "volume-file-grant",
+		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant",
+		"begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "set-membership", "set-trust",
+		"revoke-session",
+	},
+	AdmitReport: Policy.admitCatalogReport,
+	ReportOnly:  true,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.ModuleReport: Policy.reduceTenantRetirementReport, state.Module: Policy.reduceCatalog}),
+}
+
+// admitCatalogReport admits a node report on CatalogKey before it is proposed.
+func (p Policy) admitCatalogReport(s state.State, cmd state.Command) error {
+	var report TenantRetirementReport
+	if canonical([]byte(cmd.Value), &report) != nil {
+		return ErrCatalog
+	}
+	resolved, err := p.ResolveTenantRetirementReport(s, report.Proof.Owner, []byte(cmd.Value))
+	if err != nil {
+		return err
+	}
+	if resolved != cmd {
+		return ErrCatalog
+	}
+	return nil
+}

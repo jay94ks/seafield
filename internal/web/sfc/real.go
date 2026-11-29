@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"sync"
 	"time"
 
@@ -297,16 +298,6 @@ func (c *realConn) ApproveSession(ctx context.Context, a SessionApproval) (Sessi
 
 // --- account ---
 
-func (c *realConn) query(ctx context.Context, m, tenant string) (userauth.Reply, error) {
-	s, done, err := c.open(ctx, m, true)
-	if err != nil {
-		return userauth.Reply{}, err
-	}
-	defer done()
-	reply, err := c.c.Query(ctx, c.peer, s, m, tenant)
-	return reply, realError(m, err)
-}
-
 func (c *realConn) Whoami(ctx context.Context) (Whoami, error) {
 	const m = "whoami"
 	s, done, err := c.open(ctx, m, true)
@@ -441,7 +432,7 @@ func (c *realConn) operation(ctx context.Context, m string, raw SignedOp) (Resul
 	if err != nil {
 		return Result{}, false, fail(m, CodeInvalid, "malformed signed operation")
 	}
-	var reply userauth.Reply
+	var reply api.OperationReply
 	switch m {
 	case "submit":
 		reply, err = c.c.Operation(ctx, c.peer, op, false)

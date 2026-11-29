@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"path/filepath"
 	"strings"
 	"time"
@@ -92,7 +92,7 @@ func (r *Runtime) writeVault(ctx context.Context, session access.Session, q user
 	reply, err := r.appCall(ctx, "vault-write-permit", raw)
 	if err != nil {
 		// Only the realm and write ID are logged; nothing of the values.
-		log.Printf("vault write %s/%s: permit: %v", q.Realm, q.ID, err)
+		logsub.Warnf(logsub.Vault, "vault write %s/%s: permit: %v", q.Realm, q.ID, err)
 		return secrets.WriteObservation{}, secrets.ErrProvider
 	}
 	permit, err := schema.Decode[control.VaultWritePermit](reply.Data)
@@ -109,13 +109,13 @@ func (r *Runtime) writeVault(ctx context.Context, session access.Session, q user
 		return r.builtinWrite(ctx, permit, q)
 	}
 	if err != nil || permit.Cluster != r.controlPolicy.Cluster || permit.Realm != q.Realm || permit.Record.Request.ID != q.ID || permit.Observer.Key != r.Identity.Public {
-		log.Printf("vault write %s/%s: permit does not match this request or node (decode: %v)", q.Realm, q.ID, err)
+		logsub.Warnf(logsub.Vault, "vault write %s/%s: permit does not match this request or node (decode: %v)", q.Realm, q.ID, err)
 		return secrets.WriteObservation{}, secrets.ErrProvider
 	}
 	r.life.RLock()
 	defer r.life.RUnlock()
 	if r.closed || r.ctx.Err() != nil {
-		log.Printf("vault write %s/%s: daemon is stopping", q.Realm, q.ID)
+		logsub.Infof(logsub.Vault, "vault write %s/%s: daemon is stopping", q.Realm, q.ID)
 		return secrets.WriteObservation{}, secrets.ErrProvider
 	}
 	backend := r.vaultBackends[vaultBackendKey(q.Realm, permit.Record.Request.Profile)]
@@ -124,12 +124,12 @@ func (r *Runtime) writeVault(ctx context.Context, session access.Session, q user
 		for k := range r.vaultBackends {
 			configured = append(configured, k)
 		}
-		log.Printf("vault write %s/%s: no local Vault backend %q for this %s write (configured: %v)", q.Realm, q.ID, vaultBackendKey(q.Realm, permit.Record.Request.Profile), permit.Record.Request.Kind, configured)
+		logsub.Infof(logsub.Vault, "vault write %s/%s: no local Vault backend %q for this %s write (configured: %v)", q.Realm, q.ID, vaultBackendKey(q.Realm, permit.Record.Request.Profile), permit.Record.Request.Kind, configured)
 		return secrets.WriteObservation{}, secrets.ErrProvider
 	}
 	if q.Mode == "execute" && permit.Record.Request.Kind == secrets.VerifierWrite && permit.Record.Request.Protected {
 		if _, err := identity.RestorePasswordVerifier(q.Values["verifier"]); err != nil {
-			log.Printf("vault write %s/%s: bad password verifier input", q.Realm, q.ID)
+			logsub.Infof(logsub.Vault, "vault write %s/%s: bad password verifier input", q.Realm, q.ID)
 			return secrets.WriteObservation{}, secrets.ErrProvider
 		}
 	}
@@ -140,7 +140,7 @@ func (r *Runtime) writeVault(ctx context.Context, session access.Session, q user
 	w := permit.Record
 	receipt, callErr := backend.writer.Apply(ctx, permit.Cluster, q.Realm, w, q.Values, q.Mode == "recover")
 	if callErr != nil {
-		log.Printf("vault write %s/%s: %s: %v", q.Realm, q.ID, q.Mode, callErr)
+		logsub.Infof(logsub.Vault, "vault write %s/%s: %s: %v", q.Realm, q.ID, q.Mode, callErr)
 	}
 	fact := secrets.WriteObservation{Cluster: permit.Cluster, Tenant: q.Realm, Request: w.Request, Generation: w.Generation, ExpectedObjectRevision: w.ExpectedObjectRevision, Writer: w.Writer, Operation: w.Journal.LastID, Outcome: reconcile.EffectUnknown}
 	if permit.Observer != w.Writer {

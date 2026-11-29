@@ -39,7 +39,7 @@ func (w *world) loadRegistries(now int64) {
 	for i := range w.registries {
 		r := &w.registries[i]
 		if r.Spec.Schema == 0 {
-			node := map[string]string{"shop": "node-b", "payments": "node-c"}[r.Tenant]
+			node := map[string]string{"": "node-a", "shop": "node-b", "payments": "node-c"}[r.Tenant]
 			r.Spec = FakeRegistrySpec(w.cluster, r.Tenant, r.ID, node, r.Endpoint, volumes.Scope{Cluster: w.cluster, Tenant: r.Tenant, ID: r.ID + "-data", Generation: 1, Registry: r.ID})
 			r.Spec.Enabled = r.Active
 			if r.Active {
@@ -78,6 +78,9 @@ func (f *Fake) ObserveRegistry(tenant, id string, ok bool) {
 func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 	w := c.f.w
 	ch := op.Change
+	if ch.Action == ActionSetRegistryIngress {
+		return c.applyRegistryIngress(op, actor)
+	}
 	var sel control.RegistrySelection
 	var spec registry.Specification
 	if ch.Action == ActionPutRegistry {
@@ -86,10 +89,11 @@ func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 			return errors.New("payload")
 		}
 		spec, sel = q.Spec, control.RegistrySelection{Tenant: q.Spec.Tenant, ID: q.Spec.ID}
-	} else if decodePayload(ch.Payload, &sel) != nil || sel.Tenant == "" || sel.ID == "" {
+	} else if decodePayload(ch.Payload, &sel) != nil || sel.ID == "" {
 		return errors.New("payload")
 	}
-	if !w.canManage(actor, sel.Tenant) {
+	// Tenant "": a cluster built-in registry, the system administrator's.
+	if sel.Tenant == "" && !w.admin(actor) || sel.Tenant != "" && !w.canManage(actor, sel.Tenant) {
 		return errForbidden
 	}
 	i := slices.IndexFunc(w.registries, func(r FixtureRegistry) bool { return r.Tenant == sel.Tenant && r.ID == sel.ID })
@@ -98,7 +102,9 @@ func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 			return errCAS
 		}
 		v := slices.IndexFunc(w.volumes, func(v volumeRow) bool { return v.Scope == spec.Volume })
-		if v < 0 || w.volumes[v].Kind != "fixed" || w.volumes[v].App != "" || !w.volumes[v].Retain || w.volumes[v].Node != spec.Node {
+		// A tenant registry keeps its data on a retained fixed Volume, a
+		// cluster one on its own managed cluster Volume.
+		if v < 0 || (w.volumes[v].Kind == "fixed") != spec.Volume.TenantManaged() || w.volumes[v].App != "" || !w.volumes[v].Retain || w.volumes[v].Node != spec.Node {
 			return errCAS
 		}
 		r := FixtureRegistry{Tenant: sel.Tenant, ID: sel.ID, Revision: 1, Generation: 1, Spec: spec, Active: spec.Enabled}
@@ -139,5 +145,35 @@ func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 	}
 	r.Revision++
 	w.syncRegistry(r)
+	return nil
+}
+
+// applyRegistryIngress is control.reduceRegistryIngress: Expected is the
+// entry's IngressRevision; setting the same mapping, clearing none and a
+// node the cluster does not hold fail; Revision and the run stay.
+func (c *fakeConn) applyRegistryIngress(op UserOperation, actor string) error {
+	w := c.f.w
+	var q control.RegistryIngressSet
+	if decodePayload(op.Change.Payload, &q) != nil || q.Tenant == "" || q.ID == "" {
+		return errors.New("payload")
+	}
+	if !w.canManage(actor, q.Tenant) {
+		return errForbidden
+	}
+	i := slices.IndexFunc(w.registries, func(r FixtureRegistry) bool { return r.Tenant == q.Tenant && r.ID == q.ID })
+	if i < 0 || w.registries[i].Deleted || w.registries[i].IngressRevision != op.Change.Expected {
+		return errCAS
+	}
+	r := &w.registries[i]
+	switch {
+	case q.Ingress == nil && r.Ingress == nil:
+		return errCAS
+	case q.Ingress != nil && r.Ingress != nil && *q.Ingress == *r.Ingress:
+		return errCAS
+	case q.Ingress != nil && !slices.ContainsFunc(w.members, func(m FixtureMember) bool { return m.ID == q.Ingress.Node }):
+		return errCAS
+	}
+	r.Ingress = q.Ingress
+	r.IngressRevision++
 	return nil
 }

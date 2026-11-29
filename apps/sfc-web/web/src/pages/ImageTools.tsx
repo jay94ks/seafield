@@ -50,7 +50,7 @@ export function TagDialog({ tenant, reg, img, siblings, onClose, onDone }: { ten
   const [tag, setTag] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  /** 서버가 알려 준 지금 그 태그의 이미지(목록 캐시가 낡았을 때) */
+  /** 클러스터가 알려 준 지금 그 태그의 이미지(목록 캐시가 낡았을 때) */
   const [server, setServer] = useState<{ tag: string; current: string }>();
   const t = tag.trim();
   const problem = t ? tagProblem(t) : undefined;
@@ -359,7 +359,7 @@ export function LayersDialog({
                     {!cur.digest ? (
                       <span className="muted">이 단계는 이미지 설정만 바꿔 파일이 없습니다.</span>
                     ) : !files ? (
-                      <span className="muted">파일 목록을 읽는 중… (처음 여는 레이어는 서버가 레이어를 받아 읽습니다)</span>
+                      <span className="muted">파일 목록을 읽는 중… (처음 여는 레이어는 노드가 레이어를 받아 읽습니다)</span>
                     ) : 'error' in files ? (
                       <span style={{ color: 'var(--er)' }}>
                         파일 목록을 읽지 못했습니다: {errText(files.error)}
@@ -370,7 +370,7 @@ export function LayersDialog({
                     )}
                   </div>
                   <span className="muted" style={{ fontSize: 12 }}>
-                    파일 목록은 레이어를 처음 열 때 서버가 읽어 웹 캐시에 둡니다(파일 내용은 보여 주지 않음). + 추가·바뀜 · − 지움(whiteout). 레이어 목록만으로는 추가와 바뀜을 가를 수 없어 하나로 표시합니다.
+                    파일 목록은 레이어를 처음 열 때 노드가 읽어 웹 캐시에 둡니다(파일 내용은 보여 주지 않음). + 추가·바뀜 · − 지움(whiteout). 레이어 목록만으로는 추가와 바뀜을 가를 수 없어 하나로 표시합니다.
                   </span>
                 </div>
               )}
@@ -718,7 +718,7 @@ export function ImageUploadPage() {
     const bad = Object.values(res).some((p) => p.state === 'failed' || p.state === 'canceled');
     const n = Object.values(res).filter((p) => p.state === 'done').length;
     if (n) toast(`이미지 ${n}개를 올렸습니다. 이미지 목록을 갱신합니다.`);
-    // 다 됐으면 올린 파일을 지운다. 실패한 줄이 있으면 다시 올릴 수 있게 남긴다(하루 뒤 서버가 지움)
+    // 다 됐으면 올린 파일을 지운다. 실패한 줄이 있으면 다시 올릴 수 있게 남긴다(하루 뒤 노드가 지움)
     if (!bad) void deleteUpload(tenant, up.registry, up.id).then(() => pending.refresh(), () => undefined);
   };
   const cancel = async () => {
@@ -753,10 +753,10 @@ export function ImageUploadPage() {
         <h2>이미지 업로드</h2>
       </div>
       <HelpBox terms="이미지 파일 (image archive) · OCI 묶음 (OCI image layout) · 레이어 (layer) · 저장소에 올림 (push)">
-        <b>이 화면은</b> 다른 곳에서 만든 이미지 파일을 이 작업 공간의 내장 저장소에 올립니다. <span className="mono">docker save</span>로 만든 파일이나 OCI 이미지 묶음을 올리면, 안에 든 이미지를 읽어
+        <b>이 화면은</b> 다른 곳에서 만든 이미지 파일을 이 테넌트의 내장 저장소에 올립니다. <span className="mono">docker save</span>로 만든 파일이나 OCI 이미지 묶음을 올리면, 안에 든 이미지를 읽어
         이름·태그를 정한 뒤 저장소에 올립니다. 인터넷이 막힌 곳에 이미지를 옮길 때 씁니다.
       </HelpBox>
-      {!canDeploy && <div className="note un small">이미지 업로드는 이 작업 공간의 관리자만 할 수 있습니다(올린 파일이 웹 서버 디스크를 씁니다).</div>}
+      {!canDeploy && <div className="note un small">이미지 업로드는 이 테넌트의 관리자만 할 수 있습니다(올린 파일이 웹 서버 디스크를 씁니다).</div>}
       <div className="main-side">
         <Card>
           <h2>1. 파일 올리기</h2>
@@ -828,7 +828,7 @@ export function ImageUploadPage() {
                 );
               })}
               <span className="muted" style={{ fontSize: 11 }}>
-                이 작업 공간에서 웹으로 올리다 멈춘 것입니다. 같은 파일을 다시 고르면 이어 올리고, 다 올린 것은 2번부터 이어서 합니다.
+                이 테넌트에서 웹으로 올리다 멈춘 것입니다. 같은 파일을 다시 고르면 이어 올리고, 다 올린 것은 2번부터 이어서 합니다.
               </span>
             </div>
           )}

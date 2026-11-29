@@ -32,6 +32,17 @@ func (b *Blobs) validUpload(u uploadRecord) bool {
 }
 
 func (b *Blobs) recover(ctx context.Context) error {
+	sRows, err := b.db.ScanBounded(sharedPrefix, b.limits.Records, b.limits.Records*512)
+	if err != nil {
+		return ErrStorage
+	}
+	for key, raw := range sRows {
+		m, e := schema.Decode[sharedMarker](raw)
+		if _, perr := blobPath(m.Digest); e != nil || perr != nil || m.Schema != 1 || m.Size < 0 || key != sharedPrefix+m.Digest {
+			return ErrStorage
+		}
+		b.sharedSet[m.Digest] = m.Size
+	}
 	if err := b.recoverGC(ctx); err != nil {
 		return err
 	}
@@ -66,6 +77,13 @@ func (b *Blobs) recover(ctx context.Context) error {
 		}
 		objects[v.Digest] = v.Size
 		b.blobs[key] = v
+	}
+	// A shared digest always has its records; collection removes the marker
+	// together with its receipt.
+	for digest, size := range b.sharedSet {
+		if n, ok := objects[digest]; !ok || n != size {
+			return ErrStorage
+		}
 	}
 	for _, u := range b.uploads {
 		if u.Phase == "complete" {
@@ -115,6 +133,13 @@ func (b *Blobs) recover(ctx context.Context) error {
 		size, exists := objects["sha256:"+id]
 		if e != nil || len(raw) != 32 || hex.EncodeToString(raw) != id || !exists {
 			return ErrStorage
+		}
+		if _, shared := b.sharedSet["sha256:"+id]; shared {
+			// Merging wrote the marker but had not yet removed this copy.
+			if b.root.Remove("blobs/"+id) != nil || b.syncDir("blobs") != nil {
+				return ErrStorage
+			}
+			continue
 		}
 		st, e := b.root.Lstat("blobs/" + id)
 		if e != nil || !privateFile(st, false) || st.Size() != size {
@@ -173,6 +198,9 @@ func (b *Blobs) recover(ctx context.Context) error {
 	// All committed objects must exist, including a zero-length object. A
 	// missing blob is corruption, never a new registry or ordinary cache miss.
 	for _, v := range b.blobs {
+		if _, shared := b.sharedSet[v.Digest]; shared {
+			continue
+		}
 		path, _ := blobPath(v.Digest)
 		st, e := b.root.Lstat(path)
 		if e != nil || !privateFile(st, false) || st.Size() != v.Size {
@@ -196,6 +224,12 @@ func (b *Blobs) countBytes() error {
 			}
 			used += st.Size()
 		}
+	}
+	for _, size := range b.sharedSet {
+		if size > b.limits.TotalBytes-used {
+			return ErrStorage
+		}
+		used += size // usage stays logical: merged blobs still count
 	}
 	b.used = used
 	return nil

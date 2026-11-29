@@ -196,7 +196,7 @@ func TestImageBuildPartProgressRejectsForeignFactsProofChangesAndRevocation(t *t
 			case "mode":
 				r.Part.Proof.Record = false
 			case "expired":
-				r.Part.At = r.Part.Proof.ExpiresAt
+				r.Part.At = r.Part.Proof.ExpiresAt + access.MaxClockSkewSeconds
 			case "root":
 				b, _ := f.p.ImageBuilds(f.s)
 				u, _ := b.Upload("tenant", "negative")

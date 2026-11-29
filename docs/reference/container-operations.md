@@ -23,9 +23,9 @@ top은 Engine이 제공한 열 이름과 프로세스 목록을 표시한다. PI
 
 기본 Unix 끝점은 `/run/sfcdp.sock`이며 네트워크 SFCP와 같은 User 목적의 kind1 요청/ kind2 응답을 사용한다. 현재 연결 challenge에 묶인 Envelope 서명·Session, canonical JSON·요청 digest·EOF 계약은 [Unix API](unix-sockets.md)를 따른다.
 
-`Request.Method="container-observe"`, `Tenant`와 `Container`가 필수다. `After/Node`와 다른 method 전용 payload는 허용하지 않는다.
+`container-observe`는 typed method다. `Params`는 `{Tenant, Query}`이고 둘 다 필수다. 모르는 필드나 다른 Request 필드는 `denied`다.
 
-| Container 필드 | 타입·범위 |
+| Query 필드 | 타입·범위 |
 |---|---|
 | Schema | uint8, 1 |
 | Selection | `{App:string,Service:string,Instance:string}`. Instance는 생략 시 빈 문자열 |
@@ -43,7 +43,7 @@ top은 Engine이 제공한 열 이름과 프로세스 목록을 표시한다. PI
 {"Schema":1,"Selection":{"App":"shop","Service":"web","Instance":""},"Kind":"logs","Tail":200,"Since":"","Until":"","Timestamps":false,"Stdout":true,"Stderr":true,"MaxBytes":16384}
 ```
 
-성공 Reply는 `Schema=1, Code="ok", Tenant, RootRevision, ContainerViewIndex, Container`다. ContainerViewIndex는 조회 뒤 현재 권한/대상을 확인한 FSM index이며 지표를 그 FSM에 기록했다는 뜻이 아니다.
+성공 `Data`는 `{Container, RootRevision, ViewIndex}`다. `Container`는 아래 Result다. ViewIndex는 조회 뒤 현재 권한/대상을 확인한 FSM index이며 지표를 그 FSM에 기록했다는 뜻이 아니다.
 
 | Result 필드 | 형식·의미 |
 |---|---|
@@ -82,9 +82,9 @@ sfcli --tenant team-a app clear-logs shop web          # 확인을 묻는다
 sfcli --tenant team-a app clear-logs shop -y           # 앱 전체, 묻지 않음
 ```
 
-`app clear-logs`와 `standalone clear-logs`는 User Method `logs-clear`(`control.LogsClear{Tenant, Selection}`) 하나를 보낸다. 받은 서버가 모든 멤버 서버에 나눠 보내고, 각 서버가 자기 상태로 Deploy를 확인한 뒤 자기 로그 보관소에서 지운다. Raft 명령이 아니고 컨테이너를 다시 만들지 않는다. 답은 서버별 `{Node, Code, Containers, Removed}`이며, CLI는 지우지 못한 서버가 있으면 그 수를 알리고 1로 끝난다(설계).
+`app clear-logs`와 `standalone clear-logs`는 User Method `logs-clear`(`control.LogsClear{Tenant, Selection}`) 하나를 보낸다. 받은 노드가 모든 멤버 노드에 나눠 보내고, 각 노드가 자기 상태로 Deploy를 확인한 뒤 자기 로그 보관소에서 지운다. Raft 명령이 아니고 컨테이너를 다시 만들지 않는다. 답은 노드별 `{Node, Code, Containers, Removed}`이며, CLI는 지우지 못한 노드가 있으면 그 수를 알리고 1로 끝난다(설계).
 
-지워진 컨테이너의 로그는 각 서버의 node.yaml `logs`대로 자동으로 지운다. 기본값은 7일 뒤 지우고, 보관소가 디스크의 5%(1GiB–20GiB)를 넘으면 가장 오래전에 지워진 컨테이너의 로그부터 지운다. 앱·서비스별 기간은 app.yaml `x-sfc.logs.keep`으로 바꾼다. 살아 있는 컨테이너의 로그는 이렇게 지우지 않는다.
+지워진 컨테이너의 로그는 각 노드의 node.yaml `logs`대로 자동으로 지운다. 기본값은 7일 뒤 지우고, 보관소가 디스크의 5%(1GiB–20GiB)를 넘으면 가장 오래전에 지워진 컨테이너의 로그부터 지운다. 앱·서비스별 기간은 app.yaml `x-sfc.logs.keep`으로 바꾼다. 살아 있는 컨테이너의 로그는 이렇게 지우지 않는다.
 
 로그를 지우려고 컨테이너를 다시 만들던 옛 경로(`app-log-clear-plan`, `app-log-clear-status`, `clear-app-logs`, `standalone-clear-logs`, `compose logs-clear`)는 없앴다.
 
@@ -120,7 +120,7 @@ Unix와 네트워크 SFCP은 [purpose15 메시지 명세](unix-sockets/21-purpos
 
 ## 로그 페이지의 원 구간
 
-첫 logs 조회는 owner 노드에서 최대 8MiB의 가림 완료 구간을 한 번 읽고 요청한 MaxBytes로 나눈다. 더 있으면 Truncated=true와 NextCursor를 반환한다. `Container.Cursor` 또는 CLI `app logs ... --cursor CURSOR`에 그 값을 넣되 tenant/app/service/instance·tail/since/until·채널·timestamps·max-bytes를 그대로 유지한다. JSON의 NextCursor를 사용하거나 일반 출력의 stderr 안내에서 가져올 수 있다.
+첫 logs 조회는 owner 노드에서 최대 8MiB의 가림 완료 구간을 한 번 읽고 요청한 MaxBytes로 나눈다. 더 있으면 Truncated=true와 NextCursor를 반환한다. `Query.Cursor` 또는 CLI `app logs ... --cursor CURSOR`에 그 값을 넣되 tenant/app/service/instance·tail/since/until·채널·timestamps·max-bytes를 그대로 유지한다. JSON의 NextCursor를 사용하거나 일반 출력의 stderr 안내에서 가져올 수 있다.
 
 cursor는 무작위 window ID와 가림 뒤 바이트 위치다. 시각을 이어 읽기 기준으로 쓰지 않으므로 같은 시각의 동일 줄도 중복/누락 없이 보존한다. stdout와 stderr는 각 채널의 원 바이트 순서를 보존하며, 페이지는 stdout 뒤 stderr 순으로 나눈다. 채널 간 시간 순서 합성을 보장하지 않는다. 같은 cursor 재조회는 같은 페이지를 반환한다. 각 페이지도 현재 사용자 권한·원 Task Binding/generation/revision·native와 실행 시작 시각을 검사하고 다른 사용자/대상/옵션으로 재사용하지 못한다.
 

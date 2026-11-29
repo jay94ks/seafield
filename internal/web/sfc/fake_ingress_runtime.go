@@ -96,3 +96,14 @@ func countIngressListeners(node string, listeners []ingress.Listener, seen map[s
 	}
 	return n
 }
+
+// DropIngressInstances removes every app ingress mapping on node, keeping
+// its gateways: a server whose gateway serves no app route (only cluster
+// app routes, or nothing yet). sfcd's cluster-wide read then has no Nodes
+// row for it.
+func (f *Fake) DropIngressInstances(node string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.w
+	w.ing.instances = slices.DeleteFunc(w.ing.instances, func(in IngressInstance) bool { return in.Node == node })
+}

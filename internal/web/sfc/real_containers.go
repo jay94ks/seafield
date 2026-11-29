@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,8 +44,8 @@ func rfc3339(unix int64) string {
 	return time.Unix(unix, 0).UTC().Format(time.RFC3339Nano)
 }
 
-func (c *realConn) observe(ctx context.Context, m, tenant string, q containerops.Query) (userauth.Reply, error) {
-	return realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+func (c *realConn) observe(ctx context.Context, m, tenant string, q containerops.Query) (api.ContainerObserveReply, error) {
+	return realCall(ctx, c, m, func(u userauth.Client, s access.Session) (api.ContainerObserveReply, error) {
 		if q.Kind == "inspect" {
 			return u.InspectContainer(ctx, c.peer, s, tenant, q)
 		}
@@ -73,7 +74,7 @@ func (c *realConn) ContainerObserve(ctx context.Context, tenant string, q Contai
 	}
 	r := reply.Container
 	out := ContainerResult{Selection: webSelection(r.Target), Node: r.Target.Node, NativeID: r.Target.NativeID, Kind: r.Kind,
-		Truncated: r.Truncated, LogDriver: r.LogDriver, ObservedAt: r.ObservedAt.Unix(), ViewIndex: reply.ContainerViewIndex}
+		Truncated: r.Truncated, LogDriver: r.LogDriver, ObservedAt: r.ObservedAt.Unix(), ViewIndex: reply.ViewIndex}
 	switch r.Kind {
 	case "logs":
 		out.Logs = logLines(r.Stdout, r.Stderr)
@@ -165,7 +166,7 @@ func (c *realConn) inspect(ctx context.Context, m, tenant string, sel ContainerS
 	if reply.Container.Detail == nil {
 		return nil, fail(m, CodeUnknown, "reply without detail")
 	}
-	return reply.Container, nil
+	return &reply.Container, nil
 }
 
 func (c *realConn) TaskDetail(ctx context.Context, tenant string, sel ContainerSelection) (TaskDetail, error) {

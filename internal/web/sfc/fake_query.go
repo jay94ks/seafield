@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,7 +24,6 @@ import (
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/secrets"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 func paginate[T any](items []T, key func(T) string, after string, size int, rev uint64) Page[T] {
@@ -728,7 +728,7 @@ func raftStatusOf(r FixtureRaft, now uint64) RaftStatus {
 				LogKnown: true, LogEntries: s.LogEntries, LogBytesKnown: true, LogBytes: s.LogBytes, TrailingLogs: raftKeepEntries}
 		}
 		if x, ok := byNode[s.Node]; ok {
-			row.LastManualCompact = &userauth.RaftCompactNode{Operation: r.LastCompaction.Operation, User: r.LastCompaction.By, State: x.State, Code: x.Error,
+			row.LastManualCompact = &api.RaftCompactNode{Operation: r.LastCompaction.Operation, User: r.LastCompaction.By, State: x.State, Code: x.Error,
 				At: uint64(max(r.LastCompaction.At, 0)), SnapshotIndex: x.SnapshotIndex, SnapshotBytes: x.SnapshotBytes,
 				LogEntriesBefore: x.LogEntriesBefore, LogEntriesAfter: x.LogEntriesAfter, LogFileBytesBefore: x.LogFileBytes, LogFileBytesAfter: x.LogFileBytes,
 				LogUsedBytesBefore: x.LogBytesBefore, LogUsedBytesAfter: x.LogBytesAfter, LogKnown: true, LogFileKnown: true, LogUsedKnown: true,
@@ -931,40 +931,47 @@ func fakeVaultObject(v VaultView, realm []VaultView) secrets.Object {
 	return o
 }
 
-func (c *fakeConn) Lifecycles(ctx context.Context, tenant, after string) (userauth.LifecyclesPage, error) {
+func (c *fakeConn) Lifecycles(ctx context.Context, tenant, after string) (api.LifecyclesPage, error) {
 	if tenant == "" {
-		return userauth.LifecyclesPage{}, fail("lifecycles", CodeInvalid, "tenant required")
+		return api.LifecyclesPage{}, fail("lifecycles", CodeInvalid, "tenant required")
 	}
 	if err := checkAfter("lifecycles", after); err != nil {
-		return userauth.LifecyclesPage{}, err
+		return api.LifecyclesPage{}, err
 	}
 	user, err := c.lockSession(ctx, "lifecycles")
 	if err != nil {
-		return userauth.LifecyclesPage{}, err
+		return api.LifecyclesPage{}, err
 	}
 	defer c.unlock()
 	// ManageServices (cleanup authority) as LifecyclePage.
 	if !c.f.w.canManage(user, tenant) {
-		return userauth.LifecyclesPage{}, fail("lifecycles", CodeDenied, "")
+		return api.LifecyclesPage{}, fail("lifecycles", CodeDenied, "")
 	}
 	p := paginate(c.f.w.lifecycleEntries(tenant), func(v LifecycleEntry) string { return v.Key }, after, c.f.pageSize, c.f.w.root)
-	return userauth.LifecyclesPage{Items: p.Items, Next: p.Next, RootRevision: p.Revision}, nil
+	return api.LifecyclesPage{Items: p.Items, Next: p.Next, RootRevision: p.Revision}, nil
 }
 
-func (c *fakeConn) Registries(ctx context.Context, tenant, after string) (userauth.RegistriesPage, error) {
-	if tenant == "" {
-		return userauth.RegistriesPage{}, fail("registries", CodeInvalid, "tenant required")
-	}
+func (c *fakeConn) Registries(ctx context.Context, tenant, after string) (api.RegistriesPage, error) {
+	// Tenant "" is the cluster page (system administrator); a tenant page
+	// also lists the cluster built-in registries (sfcd #1122).
 	if err := c.tenantRead(ctx, "registries", tenant, after); err != nil {
-		return userauth.RegistriesPage{}, err
+		return api.RegistriesPage{}, err
 	}
 	defer c.unlock()
-	rows := filterTenant(c.f.w.registries, tenant, func(v FixtureRegistry) string { return v.Tenant })
-	for i := range rows {
-		rows[i].Maintenance = c.f.w.maintenanceSummary(tenant, rows[i].ID)
+	var rows []FixtureRegistry
+	for _, own := range []bool{false, true} {
+		for _, v := range c.f.w.registries {
+			if own && v.Tenant == tenant || !own && tenant != "" && v.Tenant == "" && !v.Deleted {
+				rows = append(rows, v)
+			}
+		}
 	}
-	p := paginate(rows, func(v FixtureRegistry) string { return v.ID }, after, c.f.pageSize, c.f.w.root)
-	out := userauth.RegistriesPage{RootRevision: p.Revision, Next: p.Next}
+	for i := range rows {
+		rows[i].Maintenance = c.f.w.maintenanceSummary(rows[i].Tenant, rows[i].ID)
+	}
+	// The key is sfcd's Spec.Key(): "/<id>" sorts the cluster rows first.
+	p := paginate(rows, func(v FixtureRegistry) string { return v.Tenant + "/" + v.ID }, after, c.f.pageSize, c.f.w.root)
+	out := api.RegistriesPage{RootRevision: p.Revision, Next: p.Next}
 	for _, r := range p.Items {
 		out.Items = append(out.Items, r.view())
 	}
@@ -991,7 +998,7 @@ func (c *fakeConn) Apps(ctx context.Context, tenant, after string) (Page[AppView
 	defer c.unlock()
 	var items []AppView
 	for _, a := range c.f.w.apps {
-		if a.view.Tenant == tenant {
+		if a.view.Tenant == tenant && !a.progressive {
 			v := a.view
 			v.CD = a.cdView()
 			items = append(items, v)
@@ -1037,6 +1044,16 @@ func (c *fakeConn) AppUploads(ctx context.Context, tenant, after string) (Page[A
 
 func (c *fakeConn) AppPlan(ctx context.Context, req AppPlanRequest) (AppPlan, error) {
 	const m = "app-plan-stream"
+	if req.Ingress != nil && req.Standalone != nil {
+		if err := c.appRead(ctx, m, req.Tenant); err != nil {
+			return AppPlan{}, err
+		}
+		defer c.unlock()
+		if !c.f.w.canManage(c.session.User, req.Tenant) {
+			return AppPlan{}, fail(m, CodeDenied, "deploy permission required")
+		}
+		return c.f.w.standaloneIngressPlan(c.session.User, req)
+	}
 	if len(req.Document) == 0 || len(req.Document) > 4<<20 {
 		return AppPlan{}, &Error{Code: CodeInvalid, Method: m, InputCode: "APP_DOCUMENT_SIZE"}
 	}

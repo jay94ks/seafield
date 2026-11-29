@@ -129,12 +129,22 @@ func Serve(specPath string) error {
 		return err
 	}
 	stop := make(chan struct{})
-	go d.Resync(stop)
+	go d.ResyncLoop(stop)
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	// SIGHUP: the spec file has a replaced mirror member.
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	var reloads uint64
+	reloadError := ""
+	report := func() Status {
+		st := d.Status()
+		st.Pid, st.Reloads, st.ReloadError = os.Getpid(), reloads, reloadError
+		return st
+	}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
-	writeStatus(spec.Bundle, d.Status())
+	writeStatus(spec.Bundle, report())
 	done := make(chan struct{})
 	go func() { server.Wait(); close(done) }()
 	for {
@@ -150,10 +160,20 @@ func Serve(specPath string) error {
 			_ = d.Sync()
 			_ = os.Remove(StatusFile(spec.Bundle))
 			return nil
+		case <-reload:
+			reloadError = ""
+			if raw, err := os.ReadFile(specPath); err != nil {
+				reloadError = err.Error()
+			} else if next, err := schema.Decode[Spec](raw); err != nil {
+				reloadError = "invalid spec file"
+			} else if err := d.Replace(next); err != nil {
+				reloadError = err.Error()
+			}
+			reloads++
 		case <-d.changed:
 		case <-tick.C:
 		}
-		writeStatus(spec.Bundle, d.Status())
+		writeStatus(spec.Bundle, report())
 	}
 }
 

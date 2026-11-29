@@ -104,7 +104,7 @@ func TestExternalMaintenanceSharesJobFenceAndRetainsEvidenceAcrossReaderClosure(
 	// remote server can synthesize one from a later 404.
 	maintenanceReportFixture(t, f, change.Operation, "complete", &RegistryMaintenanceResult{Code: "OK", At: 3000, Native: [32]byte{1}}, state.Applied)
 	jobs, err := f.p.RegistryMaintenanceJobs(f.s)
-	if err != nil || jobs.Summary("tenant", q.ID) != nil {
+	if err != nil || RegistryMaintenanceSummaryOf(jobs, "tenant", q.ID) != nil {
 		t.Fatal("external delete polluted managed registry GC summary", err)
 	}
 }

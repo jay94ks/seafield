@@ -3,9 +3,7 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
-	"errors"
 	"flag"
 	"fmt"
 	"slices"
@@ -16,7 +14,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
-	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/vps"
 )
 
@@ -27,13 +24,15 @@ func vpsCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "vps",
 		Short: "Manage VPS provider accounts and VPS servers",
-		Long: `A provider account lets the cluster create and manage VPS servers with the
-provider's API. The secret key is sealed by the voter you are connected to
-and is never shown again. Only system administrators can use these commands.`,
+		Long: `A provider account with the vps-managed feature lets the cluster create and
+manage VPS servers with the provider's API. Accounts and their keys are
+managed with 'sfcli provider account'. Only system administrators can use
+these commands.`,
 		Sub: []*cli.Command{{
 			Name:  "account",
 			Short: "Provider accounts",
-			Sub:   []*cli.Command{vpsAccountListCommand(g), vpsAccountAddCommand(g, false), vpsAccountAddCommand(g, true), vpsAccountSetCommand(g), vpsAccountSSHKeyCommand(g), vpsAccountRemoveCommand(g)},
+			Long:  "Accounts are connected, re-keyed and removed with 'sfcli provider account'; here are only their VPS settings.",
+			Sub:   []*cli.Command{vpsAccountListCommand(g), vpsAccountSetCommand(g), vpsAccountSSHKeyCommand(g)},
 		}, vpsCatalogCommand(g), vpsListCommand(g), vpsCreateCommand(g), vpsStatusCommand(g), vpsSetCapCommand(g), vpsStopCommand(g), vpsStartCommand(g), vpsDeleteCommand(g), vpsOwnedCommand(g)},
 	}
 }
@@ -87,109 +86,13 @@ func vpsAccountListCommand(g *globals) *cli.Command {
 	}
 }
 
-// readVPSSecret reads the secret key from --secret-key-file, from standard
-// input when it is not a terminal, or from a hidden prompt.
-func readVPSSecret(c *cli.Context, file string) ([]byte, error) {
-	var raw []byte
-	var err error
-	switch {
-	case file != "":
-		raw, err = readSecretFile(file, 257)
-	case !stdinTerminal(c):
-		raw, err = readLimited(c.In, 257)
-	default:
-		raw, err = promptHidden(c, "Secret key: ")
+// vpsAccountOf returns the VPS account named name from a vps page.
+func vpsAccountOf(page control.VPSPage, name string) (control.VPSPublicAccount, bool) {
+	i := slices.IndexFunc(page.Accounts, func(a control.VPSPublicAccount) bool { return a.Name == name })
+	if i < 0 {
+		return control.VPSPublicAccount{}, false
 	}
-	if err != nil {
-		return nil, err
-	}
-	v := bytes.TrimRight(raw, "\r\n")
-	if len(v) == 0 || len(v) > 256 || bytes.ContainsAny(v, "\r\n\x00") {
-		clear(raw)
-		return nil, errors.New("the secret key must be one line of 1 to 256 bytes")
-	}
-	return v, nil
-}
-
-// vpsAccountAddCommand is "add" (a new account) or "rotate-key" (new key
-// pair for an existing account).
-func vpsAccountAddCommand(g *globals, rotate bool) *cli.Command {
-	var id cli.IDFlag
-	var vendor, accessKey, secretFile string
-	var price int64
-	name, short := "add", "Connect a provider account"
-	if rotate {
-		name, short = "rotate-key", "Replace an account's key pair"
-	}
-	return &cli.Command{
-		Name:  name,
-		Args:  "NAME",
-		Short: short,
-		Flags: func(fs *flag.FlagSet) {
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.StringVar(&accessKey, "access-key", "", "the provider's access `KEY`")
-			fs.StringVar(&secretFile, "secret-key-file", "", "read the secret key from `FILE` (default: standard input or a prompt)")
-			if !rotate {
-				fs.StringVar(&vendor, "vendor", "iwinv", "provider (`iwinv`)")
-				fs.Int64Var(&price, "traffic-price", 0, "price of traffic above the free allowance, in `KRW` per GB (the provider API does not report it)")
-			}
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			if len(args) != 1 || !vps.ValidAccountName(args[0]) {
-				return cli.Usagef("%s needs one account name (1-32 lower-case letters, digits and hyphens)", name)
-			}
-			account := args[0]
-			if accessKey == "" || len(accessKey) > 256 {
-				return cli.Usagef("--access-key is required")
-			}
-			if _, ok := vps.LookupManaged(vendor); !rotate && !ok {
-				return cli.Usagef("unknown vendor %q", vendor)
-			}
-			if price < 0 || price > control.MaxOverageKRWPerGB {
-				return cli.Usagef("--traffic-price must be 0 to %d", control.MaxOverageKRWPerGB)
-			}
-			page, err := vpsAccounts(c, g, s)
-			if err != nil {
-				return err
-			}
-			old, exists := control.VPSCatalog{Accounts: publicToAccounts(page.Accounts)}.Account(account)
-			if !rotate && exists {
-				return fmt.Errorf("account %s already exists; use 'sfcli vps account rotate-key' or 'set'", account)
-			}
-			if rotate {
-				if !exists {
-					return fmt.Errorf("account %s does not exist", account)
-				}
-				vendor, price = old.Vendor, old.OverageKRWPerGB
-			}
-			secret, err := readVPSSecret(c, secretFile)
-			if err != nil {
-				return err
-			}
-			defer clear(secret)
-			op := id.Get()
-			ctx, cancel := g.Deadline(c)
-			sealed, err := s.Client.SealVPSCredential(ctx, s.Target, s.Stored.Session, userauth.VPSCredentialInput{Request: op, Account: account, AccessKey: []byte(accessKey), SecretKey: secret})
-			cancel()
-			if err != nil {
-				return fmt.Errorf("the server could not seal the key (connect to a voter server as a system administrator): %w", err)
-			}
-			impact := fmt.Sprintf("Connect %s account %s. The cluster can then create, stop and delete VPS servers with it.", vendor, account)
-			if rotate {
-				impact = fmt.Sprintf("Replace the key pair of account %s. The old key is no longer used, and the account gets a new SSH key to register again.", account)
-			}
-			return g.sendAndPrint(c, s, impact, change{ID: op, Summary: "vps account " + name + " " + account, Action: "put-vps-account", Expected: page.Revision,
-				Payload: control.VPSAccountPut{Name: account, Vendor: vendor, OverageKRWPerGB: price, Credential: &sealed, Guard: old.Guard}})
-		}),
-	}
-}
-
-func publicToAccounts(rows []control.VPSPublicAccount) []control.VPSAccount {
-	out := make([]control.VPSAccount, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, control.VPSAccount{Name: r.Name, Vendor: r.Vendor, OverageKRWPerGB: r.OverageKRWPerGB, SSHKeyID: r.SSHKeyID, Guard: r.Guard})
-	}
-	return out
+	return page.Accounts[i], true
 }
 
 func vpsAccountSetCommand(g *globals) *cli.Command {
@@ -237,7 +140,7 @@ the month's daily pattern is used (on or off).`,
 			if err != nil {
 				return err
 			}
-			old, exists := control.VPSCatalog{Accounts: publicToAccounts(page.Accounts)}.Account(args[0])
+			old, exists := vpsAccountOf(page, args[0])
 			if !exists {
 				return fmt.Errorf("account %s does not exist", args[0])
 			}
@@ -262,38 +165,8 @@ the month's daily pattern is used (on or off).`,
 				return cli.Usagef("the guard window is 1 to %d minutes and the average at least twice the window, up to %d", vps.MaxGuardWindowMin, vps.MaxGuardAverageMin)
 			}
 			impact := fmt.Sprintf("Set account %s: traffic price %d KRW per GB (was %d), SSH key ID %q (was %q), traffic guard %s (was %s).", args[0], price, old.OverageKRWPerGB, sshKeyID, old.SSHKeyID, guardText(guard), guardText(old.Guard))
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps account set " + args[0], Action: "put-vps-account", Expected: expected,
-				Payload: control.VPSAccountPut{Name: args[0], Vendor: old.Vendor, OverageKRWPerGB: price, SSHKeyID: sshKeyID, Guard: guard}})
-		}),
-	}
-}
-
-func vpsAccountRemoveCommand(g *globals) *cli.Command {
-	var id cli.IDFlag
-	var revision cli.RevisionFlag
-	return &cli.Command{
-		Name:  "remove",
-		Args:  "NAME",
-		Short: "Disconnect a provider account",
-		Flags: func(fs *flag.FlagSet) {
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.Var(&revision, "if-revision", "only if the account list is still at this `revision`")
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			if len(args) != 1 || !vps.ValidAccountName(args[0]) {
-				return cli.Usagef("remove needs one account name")
-			}
-			page, err := vpsAccounts(c, g, s)
-			if err != nil {
-				return err
-			}
-			if _, exists := (control.VPSCatalog{Accounts: publicToAccounts(page.Accounts)}).Account(args[0]); !exists {
-				return fmt.Errorf("account %s does not exist", args[0])
-			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
-			impact := fmt.Sprintf("Disconnect account %s and forget its sealed key.", args[0])
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps account remove " + args[0], Action: "remove-vps-account", Expected: expected,
-				Payload: control.VPSAccountSelection{Name: args[0]}})
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps account set " + args[0], Action: control.SetVPSAccountAction, Expected: expected,
+				Payload: control.VPSAccountSet{Name: args[0], OverageKRWPerGB: price, SSHKeyID: sshKeyID, Guard: guard}})
 		}),
 	}
 }
@@ -482,7 +355,7 @@ See 'sfcli vps catalog ACCOUNT' for zone, image, type, key and script IDs.`,
 			if err != nil {
 				return err
 			}
-			acct, ok := (control.VPSCatalog{Accounts: publicToAccounts(page.Accounts)}).Account(account)
+			acct, ok := vpsAccountOf(page, account)
 			if !ok {
 				return fmt.Errorf("account %s does not exist", account)
 			}

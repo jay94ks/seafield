@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 휴대폰 도메인 상세 (UI-M1 '보기만 화면의 상세 · 하위 탭'): 레코드 · 연결된 서버 · 배정 · 되돌리기 지점 · 바꾼 기록을 읽기만 한다.
-import { useLocation, useParams } from 'react-router-dom';
+// 휴대폰 도메인 상세 (UI-M1 '보기만 화면의 상세 · 하위 탭'): 레코드 · 연결된 노드 · 배정 · 되돌리기 지점 · 바꾼 기록을 읽기만 한다.
+import { useParams } from 'react-router-dom';
+import { useV1Path } from '../layout/Scope';
 import { useAuth } from '../auth/session';
 import { dnsDomains, dnsHistory, dnsRecords, dnsServers, dnsSnapshots, fqdn, setText } from '../api/dns';
 import { Empty, Load } from '../components/states';
@@ -12,18 +13,18 @@ import { MCards, MDetail, MSec, useReadOnlyTop } from '../mobile/ReadOnly';
 import { dnsErrorText, zoneState } from './Domains';
 import { domainLive } from '../lib/liveTopics';
 
-const TABS: Record<string, string> = { records: '레코드', servers: '연결된 서버', assign: '작업 공간 배정', snapshots: '되돌리기 지점', history: '바꾼 기록' };
+const TABS: Record<string, string> = { records: '레코드', servers: '연결된 노드', assign: '테넌트 배정', snapshots: '되돌리기 지점', history: '바꾼 기록' };
 
 export function MDomainDetail() {
   const { domain = '' } = useParams();
   const { session } = useAuth();
   const admin = !!session?.user.systemAdmin;
-  const path = useLocation().pathname.replace(/\/$/, '');
+  const path = useV1Path().replace(/\/$/, '');
   const last = path.split('/').pop() ?? '';
   const tab = TABS[last] ? last : 'records';
   const dq = usePoll((s) => dnsDomains(s).then((ds) => ds.find((d) => d.domain === domain)), [domain], 0, domainLive(domain));
   const zq = usePoll((s) => dnsRecords(domain, s), [domain]);
-  useReadOnlyTop(domain, TABS[tab], '레코드·서버 연결·배정 바꾸기와 되돌리기는 넓은 화면에서', [domain, tab]);
+  useReadOnlyTop(domain, TABS[tab], '레코드·노드 연결·배정 바꾸기와 되돌리기는 넓은 화면에서', [domain, tab]);
   const base = `/system/domains/${encodeURIComponent(domain)}`;
   const z = zq.data;
   const st = zoneState(z, zq.error, dq.data ? !dq.data.provider : false);
@@ -33,7 +34,7 @@ export function MDomainDetail() {
         label="도메인 탭"
         items={[
           { to: `${base}/records`, active: path === base, label: `레코드${z ? ` (${z.items.length})` : ''}` },
-          { to: `${base}/servers`, label: '연결된 서버' },
+          { to: `${base}/servers`, label: '연결된 노드' },
           { to: `${base}/assign`, label: '배정' },
           ...(admin ? [{ to: `${base}/snapshots`, label: '되돌리기 지점' }] : []),
           { to: `${base}/history`, label: '바꾼 기록' },
@@ -95,9 +96,9 @@ export function MDomainDetail() {
               {tab === 'servers' && <MServers domain={dd.domain} />}
               {tab === 'assign' && (
                 <>
-                  <MSec>작업 공간 배정 {dd.assignments?.length ?? 0}</MSec>
+                  <MSec>테넌트 배정 {dd.assignments?.length ?? 0}</MSec>
                   <MCards
-                    empty="배정한 작업 공간이 없습니다. 시스템 관리자만 바꿉니다."
+                    empty="배정한 테넌트가 없습니다. 시스템 관리자만 바꿉니다."
                     items={(dd.assignments ?? []).map((a) => ({ key: a.tenant, title: a.tenant, lines: a.names.map((n) => <span key={n} className="mono">{fqdn(n, dd.domain)}</span>) }))}
                   />
                 </>
@@ -115,18 +116,18 @@ export function MDomainDetail() {
 function MServers({ domain }: { domain: string }) {
   const q = usePoll((s) => dnsServers(domain, s), [domain], 0, domainLive(domain));
   return (
-    <Load q={q} what="연결된 서버를 읽지 못했습니다">
+    <Load q={q} what="연결된 노드를 읽지 못했습니다">
       {(v) => (
         <>
-          <MSec>서버 {v.items.length}</MSec>
+          <MSec>노드 {v.items.length}</MSec>
           <MCards
-            empty="서버가 없습니다."
+            empty="노드가 없습니다."
             items={v.items.map((n) => ({
               key: n.node,
               title: n.node,
               badge: n.state === 'in-dns' ? ['ok', 'DNS에 있음'] : n.state === 'removed' ? ['er', '빠짐'] : ['un', '연결 안 함'],
               tone: n.state === 'removed' ? 'er' : undefined,
-              lines: [n.addresses.length ? <span key="a" className="mono">{n.addresses.join(', ')}</span> : '주소 없음', `포트 ${n.listen.join(', ') || '—'} · ${n.addressSource === 'manual' ? '직접 입력' : '서버 외부망 주소'}`],
+              lines: [n.addresses.length ? <span key="a" className="mono">{n.addresses.join(', ')}</span> : '주소 없음', `포트 ${n.listen.join(', ') || '—'} · ${n.addressSource === 'manual' ? '직접 입력' : '노드 외부망 주소'}`],
               meta: `${n.autoRemove ? '문제 생기면 자동으로 빼기' : '문제 생기면 알림만'}${n.reach ? ` · 바깥 확인 ${n.reach.ok ? '닿음' : '안 닿음'} ${ago(n.reach.at)}` : ''}`,
             }))}
           />

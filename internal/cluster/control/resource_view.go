@@ -165,6 +165,10 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 	}
 	r := projection.Resources
 	result := deployment.PlanningContext{Addresses: projection.AddressSources, Cluster: p.Cluster, Actor: actor, Tenant: tenant, Networks: r.Networks, Nodes: map[string]deployment.PlanningNode{}, Current: s.Objects(""), Reserved: map[string]workload.Resources{}, Gateways: map[string]ingress.GatewayConfiguration{}, IngressLimits: map[string]deployment.IngressRuntime{}}
+	roots, err := p.RootGrants(s)
+	if err != nil {
+		return result, err
+	}
 	book, err := p.IngressManagement(s)
 	if err != nil {
 		return result, err
@@ -218,6 +222,32 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 		capacity := workload.Resources{CPU: min(scoped.Capacity.CPU, global.Capacity.CPU-(all.CPU-own.CPU)), Memory: min(scoped.Capacity.Memory, global.Capacity.Memory-(all.Memory-own.Memory))}
 		result.IngressLimits[e.Peer.ID] = deployment.IngressRuntime{MaxRequests: min(scoped.MaxIngressRequests, global.MaxIngressRequests), MaxConnections: min(scoped.MaxIngressConnections, global.MaxIngressConnections), BufferBytes: min(scoped.IngressBufferBytes, global.IngressBufferBytes)}
 		result.Nodes[e.Peer.ID] = deployment.PlanningNode{ResourceKeys: lifecycle.OwnIdentityTransitions(e.Keys), Key: key, Generation: e.Revision, Revision: r.Revision, Underlay: host, Voter: e.Peer.Voter, Capacity: capacity, Used: own, Draining: !d.WorkKey(key) || d.Cordon(e.Peer.ID).Enabled}
+		// A container with no cpus / mem_limit has no limit of its own (Jay
+		// 2026-11-28) and reserves nothing. It is capped by the server's
+		// node-wide limit an administrator set (memory: its RAM part; swap
+		// stays usable) and by the tenant's limit on this server, so one
+		// tenant cannot take the whole server with it. Nothing caps it on a
+		// server with only default limits. Per-level (cluster, tenant, app)
+		// absolute caps join here in 0.1.1.
+		limitCPU, limitMemory := uint64(0), uint64(0)
+		capBy := func(cpu, memory uint64) {
+			// 0 stays "no cap" here; the planner refuses an unlimited
+			// container where the tenant has no room (NODE_CAPACITY).
+			if cpu > 0 && cpu < tenancy.DefaultCapacity.CPU && (limitCPU == 0 || cpu < limitCPU) {
+				limitCPU = cpu
+			}
+			if memory > 0 && memory < tenancy.DefaultCapacity.Memory && (limitMemory == 0 || memory < limitMemory) {
+				limitMemory = memory
+			}
+		}
+		if !global.Default {
+			capBy(global.Capacity.CPU, global.Capacity.Memory-global.Swap)
+		}
+		capBy(scoped.Capacity.CPU, scoped.Capacity.Memory)
+		n := result.Nodes[e.Peer.ID]
+		n.DefaultCPU, n.DefaultMemory = limitCPU, limitMemory
+		n.RootGranted = roots.Allows(e.Peer.ID, tenant)
+		result.Nodes[e.Peer.ID] = n
 	}
 	for _, v := range r.Quotas.Reservations() {
 		if v.Tenant == tenant {

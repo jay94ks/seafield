@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 상세 › 방화벽 설정 탭 (UI-1G, 캔버스 v263 NodeFirewall · NodeFirewallIx). 시스템 관리자만.
+// 노드 상세 › 방화벽 설정 탭 (UI-1G, 캔버스 v263 NodeFirewall · NodeFirewallIx). 시스템 관리자만.
 // 계약: docs/reference/web-api/05-section.md node-firewall 행, docs/reference/node-firewall.md (#740).
-// Raft 없이 그 서버가 바로 적용한다. 변경은 읽은 revision과 바꿀 것(delta)만 보내고, 응답은 늘 200에 code로 실패를 알린다.
+// Raft 없이 그 노드가 바로 적용한다. 변경은 읽은 revision과 바꿀 것(delta)만 보내고, 응답은 늘 200에 code로 실패를 알린다.
 import { useEffect, useRef, useState } from 'react';
+import { ForwardBlocksNotice } from '../components/forwardBlocks';
 import { ApiError, newOpId } from '../api/client';
 import type { DFirewall, DFirewallChange, DFirewallDelta, DFirewallResult, DFirewallRule } from '../api/dto';
 import { nodeFirewall, nodeFirewallChange, nodeFirewallLog, users } from '../api/endpoints';
@@ -17,15 +18,15 @@ import { iGa } from '../lib/josa';
 import { ACTION_TEXT, MAX_COMMENT, PROTO_TEXT, deltaText, needsPorts, prefixError, ruleErrors, ruleKey, ruleText } from '../lib/firewallRules';
 import { usePoll } from '../lib/usePoll';
 
-/** 잠금 규칙 이름 → [규칙, 왜] (캔버스 잠금 규칙 카드). '열림'은 서버가 준 포트로 채운다 */
+/** 잠금 규칙 이름 → [규칙, 왜] (캔버스 잠금 규칙 카드). '열림'은 노드가 준 포트로 채운다 */
 const LOCKED: Record<string, [string, string, string?]> = {
   established: ['이미 맺은 연결 · 관련 연결', 'conntrack ESTABLISHED, RELATED', '모두'],
-  loopback: ['루프백 (lo)', '서버 안 통신', '모두'],
+  loopback: ['루프백 (lo)', '노드 안 통신', '모두'],
   'icmpv6-neighbor': ['IPv6 이웃 탐색', '망 진단과 IPv6 동작', 'ICMPv6 이웃 탐색 · packet-too-big'],
-  sfcp: ['SFCP', '다른 서버·원격 CLI 접속 (node.yaml node.listen)'],
+  sfcp: ['SFCP', '다른 노드·원격 CLI 접속 (node.yaml node.listen)'],
   'keep-open': ['운영자 접속 보장', 'node.yaml firewall.keep_open · 원격에서 못 바꿈'],
   'sfc-devices': ['sfcd 장치', '가상 브릿지·TUN 패킷은 격리 규칙이 따로 판정', 'md* · TUN'],
-  ingress: ['외부 접속 입구', '이 서버가 맡은 외부 접속 경로 · 설정이 바뀌면 같이 바뀜'],
+  ingress: ['인그레스 입구', '이 노드가 맡은 인그레스 경로 · 설정이 바뀌면 같이 바뀜'],
 };
 
 /** 캔버스 잠금 규칙 카드의 줄 순서 */
@@ -49,10 +50,10 @@ export function lockedRows(locked: DFirewall['locked']): { name: string; label: 
 }
 
 const CODE_TEXT: Record<string, string> = {
-  'not-managed': '이 서버는 방화벽을 제어하지 않습니다.',
+  'not-managed': '이 노드는 방화벽을 제어하지 않습니다.',
   invalid: '규칙이나 정책이 올바르지 않습니다.',
   duplicate: '이미 같은 규칙이 있습니다.',
-  'too-many': '이 서버의 규칙이 256개라 더 넣을 수 없습니다.',
+  'too-many': '이 노드의 규칙이 256개라 더 넣을 수 없습니다.',
   missing: '없는 규칙입니다. 다른 사람이 먼저 지웠을 수 있습니다.',
   'operation-conflict': '같은 작업 ID로 다른 변경을 보냈습니다. 다시 적용하세요.',
 };
@@ -133,11 +134,16 @@ export function FirewallTab({ node }: { node: string }) {
   };
   return (
     <div className="col" style={{ gap: 16 }}>
-      <HelpBox terms="방화벽 (iptables · ip6tables, 서버 안에서는 nftables 규칙으로 읽음) · 잠금 규칙 (자동, 지울 수 없음) · 기본 정책 · 서버에 원래 있던 규칙 (운영자 규칙)">
-        <b>이 화면은</b> 이 서버로 들어오는 연결 규칙입니다. 서버에 원래 있던 규칙은 그대로 두고, 그 앞에서 먼저 판정하는 규칙을 더합니다. 규칙은 이 서버에만 바로 적용되고, 누가 무엇을 바꿨는지만 클러스터에 기록됩니다. 서버의 node.yaml에서 방화벽 제어를 켠 서버만 바꿀 수 있습니다.
+      <HelpBox terms="방화벽 (iptables · ip6tables, 노드 안에서는 nftables 규칙으로 읽음) · 잠금 규칙 (자동, 지울 수 없음) · 기본 정책 · 노드에 원래 있던 규칙 (운영자 규칙)">
+        <b>이 화면은</b> 이 노드로 들어오는 연결 규칙입니다. 노드에 원래 있던 규칙은 그대로 두고, 그 앞에서 먼저 판정하는 규칙을 더합니다. 규칙은 이 노드에만 바로 적용되고, 누가 무엇을 바꿨는지만 클러스터에 기록됩니다. 노드의 node.yaml에서 방화벽 제어를 켠 노드만 바꿀 수 있습니다.
       </HelpBox>
       <Load q={q} what="방화벽 설정을 읽지 못했습니다">
-        {(r) => (r.firewall?.managed ? <Managed node={node} fw={r.firewall} q={q} logKey={logKey} onChanged={changed} /> : <NotManaged />)}
+        {(r) => (
+          <>
+            <ForwardBlocksNotice blocks={r.firewall?.forwardBlocks} />
+            {r.firewall?.managed ? <Managed node={node} fw={r.firewall} q={q} logKey={logKey} onChanged={changed} /> : <NotManaged />}
+          </>
+        )}
       </Load>
     </div>
   );
@@ -147,7 +153,7 @@ function NotManaged() {
   return (
     <div className="col" style={{ gap: 10 }}>
       <div className="bn info">
-        <b>이 서버는 방화벽을 제어하지 않습니다.</b> 서버의 node.yaml에 <span className="mono">firewall: {'{managed: true}'}</span>를 넣고 sfcd를 다시 시작하면 여기서 바꿀 수 있습니다. 운영자 접속 포트는 <span className="mono">keep_open</span>(기본 tcp/22)으로 항상 열립니다.
+        <b>이 노드는 방화벽을 제어하지 않습니다.</b> 노드의 node.yaml에 <span className="mono">firewall: {'{managed: true}'}</span>를 넣고 sfcd를 다시 시작하면 여기서 바꿀 수 있습니다. 운영자 접속 포트는 <span className="mono">keep_open</span>(기본 tcp/22)으로 항상 열립니다.
       </div>
     </div>
   );
@@ -183,7 +189,7 @@ function Managed({ node, fw, q, logKey, onChanged }: { node: string; fw: DFirewa
       </div>
       {!fw.applied && (
         <div className="bn err">
-          저장된 규칙을 이 서버에 적용하지 못했습니다{fw.applyError ? `: ${fw.applyError}` : ''}. 커널에는 이전 규칙이 남아 있습니다. 규칙을 고치거나 다시 적용하세요.
+          저장된 규칙을 이 노드에 적용하지 못했습니다{fw.applyError ? `: ${fw.applyError}` : ''}. 커널에는 이전 규칙이 남아 있습니다. 규칙을 고치거나 다시 적용하세요.
         </div>
       )}
       {band && <div className={`bn ${band.tone}`}>{band.text}</div>}
@@ -194,7 +200,7 @@ function Managed({ node, fw, q, logKey, onChanged }: { node: string; fw: DFirewa
             <label className="row" style={{ alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
               <input type="radio" name={`fw-policy-${node}`} checked={policy === 'return'} onChange={() => setPolicy('return')} style={{ marginTop: 3 }} />
               <span>
-                서버에 원래 있던 규칙으로 넘김 <Badge tone="tag">기본값</Badge>
+                노드에 원래 있던 규칙으로 넘김 <Badge tone="tag">기본값</Badge>
                 <span className="small muted" style={{ display: 'block' }}>
                   제어를 켤 때의 값. 켜도 달라지는 것이 없습니다
                 </span>
@@ -245,7 +251,7 @@ function Managed({ node, fw, q, logKey, onChanged }: { node: string; fw: DFirewa
           </button>
         }
       >
-        {fw.rules.length >= max && <div className="bn err">이 서버의 규칙이 {max}개라 더 넣을 수 없습니다.</div>}
+        {fw.rules.length >= max && <div className="bn err">이 노드의 규칙이 {max}개라 더 넣을 수 없습니다.</div>}
         <div style={{ overflowX: 'auto' }}>
           <table className="tbl">
             <thead>
@@ -291,12 +297,12 @@ function Managed({ node, fw, q, logKey, onChanged }: { node: string; fw: DFirewa
         <span className="small muted">막기 규칙을 허용 규칙보다 먼저 판정하므로 순서는 없습니다. 출처를 비우면 모든 곳입니다. IPv4와 IPv6 주소를 섞어 쓸 수 있습니다.</span>
       </Card>
       <div className="grid-2">
-        <Card title="서버에 원래 있던 규칙" actions={<Badge tone="un">nft 표현식(읽기만)</Badge>}>
-          <pre className="code dark" aria-label="서버에 원래 있던 규칙(nft 표현식)">
+        <Card title="노드에 원래 있던 규칙" actions={<Badge tone="un">nft 표현식(읽기만)</Badge>}>
+          <pre className="code dark" aria-label="노드에 원래 있던 규칙(nft 표현식)">
             {operatorLines(fw)}
           </pre>
           {fw.operatorTruncated && <span className="small wa-text">줄이 많아 400줄까지만 보입니다.</span>}
-          <span className="small muted">서버에서 직접 넣은 들어오는 연결 규칙을 nft 표현식으로 보여 줍니다(iptables 문법이 아닙니다). 여기서 바꾸지 않습니다. 여기 규칙에 맞지 않는 연결은 이 규칙으로 판정합니다. 기본 정책을 ‘막기’로 바꾸면 쓰이지 않습니다.</span>
+          <span className="small muted">노드에서 직접 넣은 들어오는 연결 규칙을 nft 표현식으로 보여 줍니다(iptables 문법이 아닙니다). 여기서 바꾸지 않습니다. 여기 규칙에 맞지 않는 연결은 이 규칙으로 판정합니다. 기본 정책을 ‘막기’로 바꾸면 쓰이지 않습니다.</span>
         </Card>
         <FirewallLog node={node} reload={logKey} />
       </div>
@@ -391,7 +397,7 @@ function FirewallLog({ node, reload }: { node: string; reload: number }) {
           </>
         )}
       </Load>
-      <span className="small muted">기록은 클러스터에 남고, 규칙 자체는 이 서버에만 있습니다. 기록으로 규칙을 되살리지는 않습니다.</span>
+      <span className="small muted">기록은 클러스터에 남고, 규칙 자체는 이 노드에만 있습니다. 기록으로 규칙을 되살리지는 않습니다.</span>
     </Card>
   );
 }
@@ -513,9 +519,9 @@ function RuleDialog({ node, fw, rule, onClose, onChanged }: { node: string; fw: 
           이미 같은 규칙이 있습니다: {dup.id} {ruleText(dup)}
         </div>
       )}
-      {full && <div className="bn err">이 서버의 규칙이 {fw.maxRules ?? 256}개라 더 넣을 수 없습니다.</div>}
+      {full && <div className="bn err">이 노드의 규칙이 {fw.maxRules ?? 256}개라 더 넣을 수 없습니다.</div>}
       {band && <div className={`bn ${band.tone}`}>{band.text}</div>}
-      <span className="small muted">저장하면 이 서버에 바로 적용합니다. 서버가 연결되어 있지 않으면 실패하고, 나중에 적용되도록 쌓아 두지 않습니다.</span>
+      <span className="small muted">저장하면 이 노드에 바로 적용합니다. 노드가 연결되어 있지 않으면 실패하고, 나중에 적용되도록 쌓아 두지 않습니다.</span>
     </Dialog>
   );
 }
@@ -578,7 +584,7 @@ function DropDialog({ node, fw, onClose, onChanged }: { node: string; fw: DFirew
   const [band, setBand] = useState<Extract<Outcome, { kind: 'band' }>>();
   const open = lockedRows(fw.locked)
     .filter((l) => ['sfcp', 'keep-open', 'ingress'].includes(l.name) && l.open)
-    .map((l) => (l.name === 'sfcp' ? 'SFCP' : l.name === 'keep-open' ? `${l.open}(keep_open)` : `외부 접속 입구(${l.open})`));
+    .map((l) => (l.name === 'sfcp' ? 'SFCP' : l.name === 'keep-open' ? `${l.open}(keep_open)` : `인그레스 입구(${l.open})`));
   return (
     <Dialog
       title="기본 정책을 ‘막기’로 바꿀까요?"
@@ -606,7 +612,7 @@ function DropDialog({ node, fw, onClose, onChanged }: { node: string; fw: DFirew
       }
     >
       <div className="bn warn">잠금 규칙 말고 허용 규칙이 없습니다. 바꾸면 {open.length ? open.join(', ') : '잠금 규칙'}만 열리고 나머지는 모두 막힙니다.</div>
-      <span className="small muted">서버에 원래 있던 규칙은 남지만 쓰이지 않습니다.</span>
+      <span className="small muted">노드에 원래 있던 규칙은 남지만 쓰이지 않습니다.</span>
       {band && <div className={`bn ${band.tone}`}>{band.text}</div>}
     </Dialog>
   );

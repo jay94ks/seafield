@@ -3,7 +3,7 @@
 // 이미지 관리 › 외부 저장소 탭 (UI-83, 캔버스 RegistryExternal · RegistryExternalIx).
 // 계약: docs/reference/web-api.md '외부 이미지 저장소 로그인'(sfcd 실제 계약, #232). 정의(source)에는 보관함 참조만 있고
 // 자격 원문은 웹 어디에도 없다. 정의 검사·보관함 읽기·권한·기록 CAS는 sfcd 몫이다.
-// 정의마다 실제로 읽는 서버(reader)를 연결해야 받기·로그인 시험이 된다. 정의를 바꾸면 읽던 서버가 멈추므로 다시 연결한다.
+// 정의마다 실제로 읽는 노드(reader)를 연결해야 받기·로그인 시험이 된다. 정의를 바꾸면 읽던 노드가 멈추므로 다시 연결한다.
 import { useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
@@ -37,7 +37,7 @@ import { sendOnce, uncertain } from '../lib/opRetry';
 import { ApprovalPrompt } from './VaultApproval';
 import { registriesLive } from '../lib/liveTopics';
 
-const NEED = '이 작업 공간의 저장소 관리 권한이 필요합니다';
+const NEED = '이 테넌트의 저장소 관리 권한이 필요합니다';
 
 const CODE: Record<string, [string, Tone]> = {
   ok: ['로그인 확인', 'ok'],
@@ -55,7 +55,7 @@ const FAIL_HELP: Record<string, string> = {
   denied: '로그인은 됐지만 그 이미지를 받을 권한이 없습니다. 저장소에서 계정의 권한을 확인하세요.',
   'not-found': '저장소에 그 이미지나 태그가 없습니다. 이미지 이름을 확인하세요.',
   unsupported: '저장소가 이 받기 방식을 지원하지 않습니다. 저장소 종류와 주소를 확인하세요.',
-  unavailable: '서버에서 저장소 주소에 닿지 못했습니다. 주소·포트와 서버의 바깥 연결을 확인하세요.',
+  unavailable: '노드에서 저장소 주소에 닿지 못했습니다. 주소·포트와 노드의 바깥 연결을 확인하세요.',
   timeout: '저장소가 제때 답하지 않았습니다. 잠시 뒤 다시 시험하세요.',
   cancelled: '시험이 중간에 취소됐습니다. 다시 시험하세요.',
   'invalid-credential': '보관함에서 비밀값이나 키를 읽지 못했거나 값의 모양이 맞지 않습니다. 비밀값과 키 이름을 확인하세요.',
@@ -68,7 +68,7 @@ const agoMs = (ms: number | undefined) => {
 };
 const AUTH: Record<ExternalRegistry['auth'], string> = { password: '사용자 + 비밀번호', token: '사용자 + 토큰', none: '없음 (공개)' };
 
-/** 가장 최근의 결과: 이 화면의 마지막 시험과 서버들의 실제 받기 중 최근 것(오래된 보고는 뺀다) */
+/** 가장 최근의 결과: 이 화면의 마지막 시험과 노드들의 실제 받기 중 최근 것(오래된 보고는 뺀다) */
 function lastResult(r: ExternalRegistry, t: LoginTest | undefined) {
   const pull = r.pulls.filter((p) => !p.stale && p.completedAt).sort((a, b) => b.completedAt - a.completedAt)[0];
   if (t && (!pull || t.at >= pull.completedAt)) return { code: t.code, at: t.at };
@@ -76,9 +76,9 @@ function lastResult(r: ExternalRegistry, t: LoginTest | undefined) {
 }
 /** 그 정의의 상태 */
 function status(r: ExternalRegistry, t: LoginTest | undefined): { label: string; tone: Tone; code?: LoginTestCode } {
-  if (r.deleted) return { label: '지움 · 서버 멈추는 중', tone: 'un' };
+  if (r.deleted) return { label: '지움 · 노드 멈추는 중', tone: 'un' };
   if (!r.enabled) return { label: '꺼짐', tone: 'un' };
-  if (!r.reader) return { label: '읽을 서버 없음', tone: 'wa' };
+  if (!r.reader) return { label: '읽을 노드 없음', tone: 'wa' };
   if (r.reader.draining) return { label: '연결 해제 중', tone: 'wa' };
   const last = lastResult(r, t);
   if (!last) return r.auth === 'none' ? { label: '익명 받기', tone: 'un' } : { label: '시험 전', tone: 'un' };
@@ -221,7 +221,7 @@ function FormFields({
       </div>
       <label className="row small" style={{ gap: 8 }}>
         <input type="checkbox" checked={f.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
-        켜기 <span className="muted">· 끄면 이 정의로 로그인해 받지 않고 서버를 연결할 수 없습니다</span>
+        켜기 <span className="muted">· 끄면 이 정의로 로그인해 받지 않고 노드를 연결할 수 없습니다</span>
       </label>
       {f.tls === 'ca' && <span className="small muted">CA 인증서는 비밀값 보관함에 넣어 두고 여기서는 고르기만 합니다.</span>}
       {f.tls === 'ca' && (
@@ -299,7 +299,7 @@ function FormFields({
             </div>
           )}
           <span className="small muted">
-            값은 웹에 보이지 않고 키 이름만 고릅니다. 이 작업 공간 보관함의 비밀값만 쓸 수 있습니다. 새로 입력한 값은 작업 공간 <Link to="/shared/vault">비밀값 보관함</Link>에 저장되고 웹에는 남지 않습니다.
+            값은 웹에 보이지 않고 키 이름만 고릅니다. 이 테넌트 보관함의 비밀값만 쓸 수 있습니다. 새로 입력한 값은 테넌트 <Link to="/shared/vault">비밀값 보관함</Link>에 저장되고 웹에는 남지 않습니다.
           </span>
         </div>
       )}
@@ -353,7 +353,7 @@ export function ExternalTab() {
     } catch (e) {
       toast(
         e instanceof ApiError && e.code === 'not-bound'
-          ? '이 저장소를 읽을 서버가 연결돼 있지 않습니다. 서버를 먼저 연결하세요.'
+          ? '이 저장소를 읽을 노드가 연결돼 있지 않습니다. 노드를 먼저 연결하세요.'
           : e instanceof ApiError && e.status === 403
             ? '로그인 시험은 저장소 관리 권한이 필요합니다.'
             : '로그인 시험을 보내지 못했습니다.',
@@ -364,7 +364,7 @@ export function ExternalTab() {
   };
   const bindOff = (r: ExternalRegistry) =>
     !canDeploy ? NEED : r.deleted ? '지운 정의입니다' : !r.enabled ? '꺼진 정의는 연결할 수 없습니다' : r.reader ? `이미 ${r.reader.node}에 연결돼 있습니다` : undefined;
-  const testOff = (r: ExternalRegistry) => (!canDeploy ? NEED : r.deleted ? '지운 정의입니다' : !r.reader ? '읽을 서버를 먼저 연결하세요' : r.reader.draining ? '연결을 해제하는 중입니다' : undefined);
+  const testOff = (r: ExternalRegistry) => (!canDeploy ? NEED : r.deleted ? '지운 정의입니다' : !r.reader ? '읽을 노드를 먼저 연결하세요' : r.reader.draining ? '연결을 해제하는 중입니다' : undefined);
   const menu = (r: ExternalRegistry): MenuItem[] => [
     { label: '설정 열기', onSelect: () => setSel(r.id) },
     {
@@ -373,10 +373,10 @@ export function ExternalTab() {
       disabledReason: r.deleted ? '지운 정의입니다' : r.auth === 'none' ? '공개 저장소는 로그인 정보가 없습니다' : canDeploy ? undefined : NEED,
       onSelect: () => (setSel(r.id), setTimeout(() => secretRef.current?.focus(), 50)),
     },
-    { label: '읽을 서버 연결…', disabledReason: bindOff(r), onSelect: () => setBind(r) },
+    { label: '읽을 노드 연결…', disabledReason: bindOff(r), onSelect: () => setBind(r) },
     {
-      label: '서버 연결 해제…',
-      disabledReason: !canDeploy ? NEED : !r.reader ? '연결된 서버가 없습니다' : r.reader.draining ? '이미 해제하는 중입니다' : undefined,
+      label: '노드 연결 해제…',
+      disabledReason: !canDeploy ? NEED : !r.reader ? '연결된 노드가 없습니다' : r.reader.draining ? '이미 해제하는 중입니다' : undefined,
       onSelect: () => setUnbind(r),
     },
     { label: '이 저장소의 이미지 보기', disabledReason: '아직 지원하지 않습니다(외부 저장소 이미지 목록)' },
@@ -387,8 +387,8 @@ export function ExternalTab() {
 
   return (
     <>
-      <HelpBox terms="외부 저장소 (external registry) · 저장소 경로 (repository) · 읽는 서버 (reader) · 이미지 신뢰 출처 (image trust) · 로그인 시험 (test login)">
-        <b>이 화면은</b> 클러스터 밖의 이미지 저장소(GHCR · Harbor · 사내 저장소 등)를 이 작업 공간({tenant})에 등록합니다. 로그인이 필요한 저장소는 로그인 정보를 비밀값 보관함에 두고, 연결한 서버
+      <HelpBox terms="외부 저장소 (external registry) · 저장소 경로 (repository) · 읽는 노드 (reader) · 이미지 신뢰 출처 (image trust) · 로그인 시험 (test login)">
+        <b>이 화면은</b> 클러스터 밖의 이미지 저장소(GHCR · Harbor · 사내 저장소 등)를 이 테넌트({tenant})에 등록합니다. 로그인이 필요한 저장소는 로그인 정보를 비밀값 보관함에 두고, 연결한 노드
         하나가 그 저장소 주소에 한해서만 꺼내 씁니다. 웹 화면과 웹 앱 데이터에는 비밀번호·토큰이 남지 않습니다.
       </HelpBox>
       <Card>
@@ -408,7 +408,7 @@ export function ExternalTab() {
                         <th>저장소 경로</th>
                         <th style={{ width: 140 }}>로그인 방식</th>
                         <th>로그인 정보</th>
-                        <th style={{ width: 120 }}>읽는 서버</th>
+                        <th style={{ width: 120 }}>읽는 노드</th>
                         <th style={{ width: 170 }}>상태</th>
                         <th style={{ width: 110 }} />
                       </tr>
@@ -438,7 +438,7 @@ export function ExternalTab() {
                               <span className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
                                 {!r.deleted && !r.reader && r.enabled ? (
                                   <button type="button" className="btn sm" disabled={!!bindOff(r)} title={bindOff(r)} onClick={() => setBind(r)}>
-                                    서버 연결
+                                    노드 연결
                                   </button>
                                 ) : (
                                   <button type="button" className="btn sm" disabled={!!testOff(r) || testing === r.id} title={testOff(r)} onClick={() => void test(r)}>
@@ -455,7 +455,7 @@ export function ExternalTab() {
                   </table>
                 </div>
                 <span className="small muted">
-                  상태는 마지막 로그인 시험과 서버들의 실제 이미지 받기 결과 중 최근 것입니다. 저장소마다 읽는 서버 하나를 연결해야 받기·시험이 되고, 로그인 시험은 그 읽는 서버가 대신 합니다. 설정을 바꾸면 읽던 서버가 멈추므로 다시
+                  상태는 마지막 로그인 시험과 노드들의 실제 이미지 받기 결과 중 최근 것입니다. 저장소마다 읽는 노드 하나를 연결해야 받기·시험이 되고, 로그인 시험은 그 읽는 노드가 대신 합니다. 설정을 바꾸면 읽던 노드가 멈추므로 다시
                   연결합니다. 등록된 외부 저장소는 이미지 신뢰 출처에도 같은 주소·경로로 들어가며, 신뢰 출처에서 빼면 받기가 막힙니다. 내장 저장소 주소는 여기 등록할 수 없습니다.
                 </span>
               </div>
@@ -535,11 +535,11 @@ function EditCard({
   const dirty = JSON.stringify(bodyOf(tenant, f)) !== JSON.stringify(bodyOf(tenant, o));
   return (
     <Card title={`${r.authority} 설정`} actions={<Badge tone={st.tone}>{st.label}</Badge>} className="grow">
-      {r.deleted && <div className="note small">지운 정의입니다. 읽던 서버가 멈추면 목록에서 사라집니다.</div>}
+      {r.deleted && <div className="note small">지운 정의입니다. 읽던 노드가 멈추면 목록에서 사라집니다.</div>}
       <fieldset disabled={!canManage} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <FormFields f={f} set={(p) => setF((x) => ({ ...x, ...p }))} secrets={secrets} errors={errors} isNew={false} secretRef={secretRef} tenant={tenant} onSecretMade={onSecretMade} />
       </fieldset>
-      {dirty && r.reader && !r.reader.draining && <div className="note wa small">적용하면 이 저장소를 읽던 서버 {r.reader.node}가 멈춥니다. 적용한 뒤 서버를 다시 연결하세요.</div>}
+      {dirty && r.reader && !r.reader.draining && <div className="note wa small">적용하면 이 저장소를 읽던 노드 {r.reader.node}가 멈춥니다. 적용한 뒤 노드를 다시 연결하세요.</div>}
       <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
         <button type="button" className="btn primary" disabled={!canManage || (!dirty && !f.trust) || Object.keys(errors).length > 0} title={canManage ? undefined : NEED} onClick={() => setReview(true)}>
           변경 검토
@@ -575,12 +575,12 @@ function TestCard({
   const failing = rows.filter((x) => x.id !== r.id && status(x, tests[x.id]).code && status(x, tests[x.id]).code !== 'ok');
   return (
     <Card title="로그인 시험 결과" className="side">
-      <KV items={[['읽는 서버', r.reader ? `${r.reader.node}${r.reader.draining ? ' · 해제하는 중' : ''}` : '연결 안 됨']]} />
+      <KV items={[['읽는 노드', r.reader ? `${r.reader.node}${r.reader.draining ? ' · 해제하는 중' : ''}` : '연결 안 됨']]} />
       {!r.reader && !r.deleted && (
         <div className="note wa small col" style={{ gap: 6 }}>
-          <span>이 저장소를 읽을 서버가 없어 받기와 로그인 시험을 할 수 없습니다.</span>
+          <span>이 저장소를 읽을 노드가 없어 받기와 로그인 시험을 할 수 없습니다.</span>
           <button type="button" className="btn sm" style={{ width: 'fit-content' }} disabled={!!bindOff} title={bindOff} onClick={onBind}>
-            서버 연결…
+            노드 연결…
           </button>
         </div>
       )}
@@ -605,7 +605,7 @@ function TestCard({
         <span className="small muted">이 화면에서 아직 시험하지 않았습니다.</span>
       )}
       <span className="small muted">
-        시험은 읽는 서버가 보관함 값을 꺼내 저장소에 로그인해 보고 바로 지웁니다. 이미지를 적으면 manifest와 레이어까지 확인하며, 실제로 내려받지 않습니다.
+        시험은 읽는 노드가 보관함 값을 꺼내 저장소에 로그인해 보고 바로 지웁니다. 이미지를 적으면 manifest와 레이어까지 확인하며, 실제로 내려받지 않습니다.
       </span>
       <Field label="시험할 이미지 (선택)">
         <input className="mono" value={image} onChange={(e) => setImage(e.target.value.trim())} placeholder="shop-team/web:latest" spellCheck={false} autoComplete="off" />
@@ -615,7 +615,7 @@ function TestCard({
       </button>
       {r.pulls.length > 0 && (
         <div className="col" style={{ gap: 6, borderTop: '1px solid var(--line-2)', paddingTop: 10 }}>
-          <b className="small">서버별 마지막 받기</b>
+          <b className="small">노드별 마지막 받기</b>
           <div className="table-wrap">
             <table className="tbl">
               <tbody>
@@ -688,7 +688,7 @@ function UsersCard({ tenant, r }: { tenant: string; r: ExternalRegistry }) {
             <thead>
               <tr>
                 <th>앱 · 서비스</th>
-                <th style={{ width: 110 }}>서버</th>
+                <th style={{ width: 110 }}>노드</th>
                 <th>이미지</th>
                 <th style={{ width: 130 }}>종류</th>
               </tr>
@@ -752,7 +752,7 @@ function RegisterDialog({ tenant, secrets, builtin, taken, onClose, onDone, onSe
     >
       <div className="col" style={{ gap: 12 }}>
         <FormFields f={f} set={(p) => setF((x) => ({ ...x, ...p }))} secrets={secrets} errors={errors} isNew tenant={tenant} onSecretMade={onSecretMade} />
-        <span className="small muted">등록한 뒤 읽을 서버를 연결해야 받기·로그인 시험이 됩니다. 주소와 저장소 경로는 등록한 뒤 바꿀 수 없습니다.</span>
+        <span className="small muted">등록한 뒤 읽을 노드를 연결해야 받기·로그인 시험이 됩니다. 주소와 저장소 경로는 등록한 뒤 바꿀 수 없습니다.</span>
       </div>
     </Dialog>
   );
@@ -809,7 +809,7 @@ function ReviewDialog({
     done.current = true;
     onDone();
     if (snap.trust.length) await addTrust();
-    else toast(before ? `${before.authority} 설정을 바꿨습니다.${snap.reader && changed ? ' 서버를 다시 연결하세요.' : ''}` : `${snap.body.authority}을(를) 등록했습니다. 읽을 서버를 연결하세요.`);
+    else toast(before ? `${before.authority} 설정을 바꿨습니다.${snap.reader && changed ? ' 노드를 다시 연결하세요.' : ''}` : `${snap.body.authority}을(를) 등록했습니다. 읽을 노드를 연결하세요.`);
   };
   const addTrust = async () => {
     try {
@@ -854,7 +854,7 @@ function ReviewDialog({
     >
       <div className="col" style={{ gap: 12 }}>
         {changed && <DiffView lines={snap.lines} />}
-        {changed && snap.reader && <div className="note wa small">적용하면 이 저장소를 읽던 서버 {snap.reader}가 멈춥니다. 적용한 뒤 서버를 다시 연결해야 받기가 됩니다.</div>}
+        {changed && snap.reader && <div className="note wa small">적용하면 이 저장소를 읽던 노드 {snap.reader}가 멈춥니다. 적용한 뒤 노드를 다시 연결해야 받기가 됩니다.</div>}
         {snap.trust.length > 0 && (
           <span className="small">
             적용한 뒤 이미지 신뢰 출처에{' '}
@@ -866,7 +866,7 @@ function ReviewDialog({
             규칙을 추가합니다(이미 있으면 건너뜀).
           </span>
         )}
-        <span className="small muted">로그인 정보는 보관함 참조만 보냅니다. 값은 연결된 서버가 받기 직전에만 꺼내 씁니다.</span>
+        <span className="small muted">로그인 정보는 보관함 참조만 보냅니다. 값은 연결된 노드가 받기 직전에만 꺼내 씁니다.</span>
         {putErr ? <div className="note er small">{putErr}</div> : <MutationError error={m.error} />}
         {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && void applied())} />}
         {t.op && <OpPanel op={t.op} onChange={t.setOp} />}
@@ -976,7 +976,7 @@ function UnregisterDialog({ tenant, r, onClose, onDone }: { tenant: string; r: E
 
 
 /**
- * 읽을 서버 연결(bind). 자격이 승인이 필요한 묶음이면 데몬이 원본을 보내지 않고 둔 채 approval-required로 기다린다.
+ * 읽을 노드 연결(bind). 자격이 승인이 필요한 묶음이면 데몬이 원본을 보내지 않고 둔 채 approval-required로 기다린다.
  * 비밀번호는 승인 칸에만 있다가 보낼 때 꺼내고 비운다. 승인이 늦어 sfcd가 거절하면 새 opId로 다시 연결한다.
  */
 function BindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: ExternalRegistry; onClose: () => void; onDone: () => void }) {
@@ -1010,7 +1010,7 @@ function BindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: Externa
   const applied = m.op?.state === 'applied';
   return (
     <Dialog
-      title={`${r.authority} 읽을 서버 연결`}
+      title={`${r.authority} 읽을 노드 연결`}
       width={560}
       onClose={onClose}
       footer={
@@ -1038,9 +1038,9 @@ function BindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: Externa
     >
       <div className="col" style={{ gap: 12 }}>
         <span>
-          고른 서버 하나가 이 정의로 {r.repository === '**' ? r.authority : `${r.authority}/${r.repository}`}에 로그인해 이미지를 받습니다. 로그인 정보는 그 서버만 보관함에서 꺼내 씁니다.
+          고른 노드 하나가 이 정의로 {r.repository === '**' ? r.authority : `${r.authority}/${r.repository}`}에 로그인해 이미지를 받습니다. 로그인 정보는 그 노드만 보관함에서 꺼내 씁니다.
         </span>
-        <Field label="서버" hint={nodesQ.error ? '서버 목록을 읽지 못해 이름을 직접 적습니다' : '그 서버의 배포 권한도 필요합니다'}>
+        <Field label="노드" hint={nodesQ.error ? '노드 목록을 읽지 못해 이름을 직접 적습니다' : '그 노드의 배포 권한도 필요합니다'}>
           {nodesQ.error ? (
             <input className="mono" value={node} disabled={!!m.op} onChange={(e) => setNode(e.target.value.trim())} placeholder="node-a" spellCheck={false} autoComplete="off" />
           ) : (
@@ -1051,7 +1051,7 @@ function BindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: Externa
             </select>
           )}
         </Field>
-        {notBindable && <div className="note wa small">지금은 연결할 수 없습니다. 꺼져 있거나, 이미 읽는 서버가 있거나, 해제하는 중입니다. 목록을 새로 읽어 보세요.</div>}
+        {notBindable && <div className="note wa small">지금은 연결할 수 없습니다. 꺼져 있거나, 이미 읽는 노드가 있거나, 해제하는 중입니다. 목록을 새로 읽어 보세요.</div>}
         {!notBindable && <MutationError error={m.error} />}
         {m.op && waiting && <ApprovalPrompt tenant={tenant} op={m.op} kind="registry-bind" source={r.id} onOp={(o) => (m.setOp(o), o.state === 'applied' && finish())} />}
         {m.op && waiting && <span className="small muted">‘나중에’를 누르면 비밀값 보관함의 승인 대기로 남고, 거기서 승인해도 연결이 이어집니다.</span>}
@@ -1069,7 +1069,7 @@ function UnbindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: Exter
   const go = async () => {
     const o = await sendOnce(m, `${externalRegistryPath(tenant, snap.id)}/unbind`, { expected: snap.revision }, 'POST');
     if (o?.state === 'applied') {
-      toast(`${snap.authority}을(를) 읽던 서버 ${snap.reader?.node ?? ''}의 연결을 해제했습니다.`);
+      toast(`${snap.authority}을(를) 읽던 노드 ${snap.reader?.node ?? ''}의 연결을 해제했습니다.`);
       onDone();
       onClose();
     }
@@ -1077,7 +1077,7 @@ function UnbindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: Exter
   const notBound = m.error instanceof ApiError && m.error.code === 'not-bound';
   return (
     <Dialog
-      title={`${snap.authority} 서버 연결을 해제할까요?`}
+      title={`${snap.authority} 노드 연결을 해제할까요?`}
       width={420}
       danger
       onClose={onClose}
@@ -1104,7 +1104,7 @@ function UnbindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: Exter
 }
 
 /**
- * 로그인 정보를 새로 입력해 작업 공간 보관함에 저장한다(vault-create → vault-write 두 단계).
+ * 로그인 정보를 새로 입력해 테넌트 보관함에 저장한다(vault-create → vault-write 두 단계).
  * 값은 이 칸에만 있다가 보낸 뒤 지운다. 웹은 저장하지 않는다.
  */
 function NewLoginSecret({ tenant, taken, suggest, onSaved }: { tenant: string; taken: string[]; suggest: string; onSaved: (id: string) => void }) {
@@ -1145,7 +1145,7 @@ function NewLoginSecret({ tenant, taken, suggest, onSaved }: { tenant: string; t
           <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" />
         </Field>
       </div>
-      <span className="small muted">작업 공간 보관함의 {id || '…'}에 username · password 두 키로 저장합니다. 보낸 뒤 이 칸을 비웁니다.</span>
+      <span className="small muted">테넌트 보관함의 {id || '…'}에 username · password 두 키로 저장합니다. 보낸 뒤 이 칸을 비웁니다.</span>
       {mc.op?.state !== 'applied' && mc.op && <OpPanel op={mc.op} onChange={mc.setOp} />}
       {mv.op && mv.op.state !== 'applied' && <OpPanel op={mv.op} onChange={mv.setOp} />}
       <MutationError error={mc.error ?? mv.error} />

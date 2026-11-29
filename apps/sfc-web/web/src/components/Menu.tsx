@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { tr } from '../i18n';
 
 export interface MenuItem {
   label: string;
@@ -15,7 +16,7 @@ export interface MenuItem {
   tip?: string;
 }
 
-export function Menu({ label = '더보기', items, button, align = 'right', className = 'btn sm' }: { label?: string; items: MenuItem[]; button?: ReactNode; align?: 'left' | 'right'; className?: string }) {
+export function Menu({ label = tr('더보기'), items, button, align = 'right', className = 'btn sm' }: { label?: string; items: MenuItem[]; button?: ReactNode; align?: 'left' | 'right'; className?: string }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left?: number; right?: number | 'auto' }>();
   const ref = useRef<HTMLDivElement>(null);

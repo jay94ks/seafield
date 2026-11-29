@@ -25,6 +25,10 @@ type logsTarget struct {
 	Standalone string
 	Node       string
 	Name       string // cluster app on Node
+	// Sfcd reads Node's own sfcd log ring instead (diagnostics-read).
+	Sfcd  bool
+	Subs  listFlag
+	Level string
 }
 
 const logsLong = `Prints the last 200 lines. -f keeps printing new lines until Ctrl-C.
@@ -32,12 +36,26 @@ const logsLong = `Prints the last 200 lines. -f keeps printing new lines until C
 Pick the target with options:
   --app APP --container CONTAINER [--instance TASK]   a container of an app
   --standalone NAME                                   a standalone
-  --node NODE NAME                                    a cluster app (such as web) on a server
-  --node NODE --container CONTAINER                   any stored container log on a server
+  --node NODE NAME                                    a cluster app (such as web) on a node
+  --node NODE --container CONTAINER                   any stored container log on a node
+  --node NODE --sfcd [--sub NAME,...] [--level L]     that node's own sfcd log (memory only)
 
 --container alone never picks a container of an app. --node needs a
-system administrator and reads what that server keeps, so a container that
-is already gone can still be read.`
+system administrator and reads what that node keeps, so a container that
+is already gone can still be read.
+
+--sfcd needs that node's diagnostics-read grant (sfcli diagnostics
+grant), a system administrator too. It prints what sfcd keeps in memory,
+debug lines included when node.yaml diagnostics turns them on; --level
+debug shows them (default info). --sub picks features, such as network
+or raft (an unknown name lists them).`
+
+// sfcdLogsFlags registers the --sfcd options.
+func sfcdLogsFlags(fs *flag.FlagSet, t *logsTarget) {
+	fs.BoolVar(&t.Sfcd, "sfcd", false, "the node's own sfcd log (with --node)")
+	fs.Var(&t.Subs, "sub", "only these features, `NAME[,NAME]` (with --sfcd); repeat for more")
+	fs.StringVar(&t.Level, "level", "", "lowest `LEVEL`: debug, info, warn or error (with --sfcd; default info)")
+}
 
 // logsFlags registers the options every logs command shares.
 func logsFlags(fs *flag.FlagSet, follow *bool) {
@@ -58,7 +76,7 @@ func logsCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "logs",
 		Args:  "[NAME]",
-		Short: "Print a container's logs (app, standalone or server)",
+		Short: "Print a container's logs (app, standalone or node)",
 		Long:  logsLong,
 		Flags: func(fs *flag.FlagSet) {
 			logsFlags(fs, &follow)
@@ -66,7 +84,8 @@ func logsCommand(g *globals) *cli.Command {
 			fs.StringVar(&t.Container, "container", "", "the `CONTAINER` (with --app or --node)")
 			fs.StringVar(&t.Instance, "instance", "", "one `TASK` of a container with several (with --app)")
 			fs.StringVar(&t.Standalone, "standalone", "", "the standalone `NAME`")
-			fs.StringVar(&t.Node, "node", "", "the server `NODE` that keeps the log")
+			fs.StringVar(&t.Node, "node", "", "the node `NODE` that keeps the log")
+			sfcdLogsFlags(fs, &t)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			switch {
@@ -83,6 +102,12 @@ func logsCommand(g *globals) *cli.Command {
 // runLogs is the one implementation behind sfcli logs and its aliases.
 func (g *globals) runLogs(c *cli.Context, s *session, t logsTarget, follow bool) error {
 	common := forward(c, "tail", "since", "until", "cursor", "timestamps", "stdout", "stderr", "max-bytes")
+	if t.Sfcd || len(t.Subs) > 0 || t.Level != "" {
+		if !t.Sfcd || t.Node == "" {
+			return cli.Usagef("--sub and --level need --sfcd, and --sfcd needs --node NODE")
+		}
+		return g.sfcdLogs(c, s, t, follow)
+	}
 	switch {
 	case t.Node != "":
 		if t.App != "" || t.Standalone != "" || t.Instance != "" {
@@ -274,20 +299,23 @@ func writeNodeLogLines(out, errOut io.Writer, lines []control.NodeLogLine, times
 func nodeLogsCommand(g *globals) *cli.Command {
 	var follow bool
 	var container string
+	var t logsTarget
 	return &cli.Command{
 		Name:  "logs",
 		Args:  "NODE [NAME]",
-		Short: "Print a cluster app's (or --container's) logs on a server (same as sfcli logs --node)",
-		Long:  `Same as sfcli logs --node NODE NAME. --container reads any stored container log on that server instead.`,
+		Short: "Print a cluster app's (or --container's) logs on a node (same as sfcli logs --node)",
+		Long: `Same as sfcli logs --node NODE NAME. --container reads any stored container log on that node instead. --sfcd
+reads that node's own sfcd log (needs its diagnostics-read grant).`,
 		Flags: func(fs *flag.FlagSet) {
 			logsFlags(fs, &follow)
 			fs.StringVar(&container, "container", "", "any stored `CONTAINER` (name or ID) instead of NAME")
+			sfcdLogsFlags(fs, &t)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) < 1 || len(args) > 2 {
-				return cli.Usagef("node logs needs NODE and NAME (or --container)")
+				return cli.Usagef("node logs needs NODE and NAME (or --container, or --sfcd)")
 			}
-			t := logsTarget{Node: args[0], Container: container}
+			t.Node, t.Container = args[0], container
 			if len(args) == 2 {
 				t.Name = args[1]
 			}

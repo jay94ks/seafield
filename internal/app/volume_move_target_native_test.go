@@ -134,7 +134,7 @@ func verifyMoveTargetActive(t *testing.T, ctx context.Context, source, target *R
 	lastError := ""
 	wait("same move automatic owner Arm and target Inventory execution", func() bool {
 		target.mu.RLock()
-		e := target.volumeBackupError
+		e := target.volume.backupError
 		moduleErr := target.moduleError
 		target.mu.RUnlock()
 		diagnostic := ""

@@ -143,10 +143,10 @@ func prepareStandaloneUserNative(t *testing.T, ctx context.Context, r *Runtime, 
 	page := func(name string) control.StandaloneView {
 		t.Helper()
 		reply, err := user.StandalonePage(ctx, peer, session, "tenant", name, "")
-		if err != nil || len(reply.Standalones) != 1 {
+		if err != nil || len(reply.Items) != 1 {
 			t.Fatal("standalone original page", name, err)
 		}
-		return reply.Standalones[0]
+		return reply.Items[0]
 	}
 	running := func(name string) containerops.Target {
 		t.Helper()
@@ -242,7 +242,7 @@ func prepareStandaloneUserNative(t *testing.T, ctx context.Context, r *Runtime, 
 	}
 	file := definition("shell", 3, image)
 	planned := call(0, "standalone", "run", "debug", "-f", file, "--mode", "shell", "--lifetime", "temp", "--ttl", initialTTL+"s", "--grace", initialGrace+"s", "--dry-run")
-	if string(planned["InputKind"]) != `"standalone"` || string(planned["Schema"]) != "1" {
+	if string(planned["InputKind"]) != `"progressive"` || string(planned["Schema"]) != "1" {
 		t.Fatal("standalone plan omitted actual artifact", planned)
 	}
 	call(0, "standalone", "run", "debug", "-f", file, "--mode", "shell", "--lifetime", "temp", "--ttl", initialTTL+"s", "--grace", initialGrace+"s", "--id", "debug-create")
@@ -474,8 +474,8 @@ func prepareStandaloneUserNative(t *testing.T, ctx context.Context, r *Runtime, 
 		t.Fatal("standalone get did not reuse explicit-kind Task projection")
 	}
 	if !fixedOnly {
-		ordinaryApps, err := user.Query(ctx, peer, session, "apps", "tenant")
-		if err != nil || len(ordinaryApps.Apps) != 1 || ordinaryApps.Apps[0].App != "app" {
+		ordinaryApps, err := user.AppPage(ctx, peer, session, "tenant", "")
+		if err != nil || len(ordinaryApps.Items) != 1 || ordinaryApps.Items[0].App != "app" {
 			t.Fatal("ordinary app list mixed standalone owners", err)
 		}
 		for _, kind := range []string{"logs", "top", "stats", "inspect"} {
@@ -488,7 +488,7 @@ func prepareStandaloneUserNative(t *testing.T, ctx context.Context, r *Runtime, 
 		// Ordinary app reads/down and app source compilation cannot adopt the explicit
 		// standalone kind by its public name or guessed internal workload scope.
 		ordinary, err := user.StandalonePage(ctx, peer, session, "tenant", "app", "")
-		if err != nil || len(ordinary.Standalones) != 0 {
+		if err != nil || len(ordinary.Items) != 0 {
 			t.Fatal("ordinary app was adopted as standalone", err)
 		}
 		call(-1, "compose", "down", "-p", kept.Metadata.Scope, "--operation", "deny-app-down")

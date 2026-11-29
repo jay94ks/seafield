@@ -10,7 +10,7 @@ import type { GraphChoices } from './GraphEditor';
 const GraphEditor = lazy(() => import('./GraphEditor'));
 
 /**
- * 그래프 편집기 감싸기: 작업 공간 선택지(망·저장소·비밀값·서버)와 배치 좌표(배포된 앱만, 웹 bbolt)를 붙인다.
+ * 그래프 편집기 감싸기: 테넌트 선택지(망·저장소·비밀값·노드)와 배치 좌표(배포된 앱만, 웹 bbolt)를 붙인다.
  * Rete 묶음은 이 보기를 열 때만 불러온다.
  */
 export function GraphView({ tenant, yaml, onChange, app, canSave }: { tenant: string; yaml: string; onChange: (y: string) => void; app?: { name: string; deployment: string }; canSave: boolean }) {

@@ -37,13 +37,13 @@ describe('ingressRoutesYaml', () => {
     expect(r[1]).toEqual({ node: 'node-a', host: 'shop.example.com', prefix: '/api', service: 'api', port: 8080, gateway: 'local' });
     expect(r[0].health).toBe('/healthz');
   });
-  it('한 앱의 경로는 모두 같은 서버(INGRESS_NODE_MIXED)', () => {
-    expect(() => addRoute(SRC, { node: 'node-b', host: 'x.example.com', prefix: '/', gateway: 'local', service: 'api', port: 8080 })).toThrow(/같은 서버/);
+  it('한 앱의 경로는 모두 같은 노드(INGRESS_NODE_MIXED)', () => {
+    expect(() => addRoute(SRC, { node: 'node-b', host: 'x.example.com', prefix: '/', gateway: 'local', service: 'api', port: 8080 })).toThrow(/같은 노드/);
   });
   it('같은 호스트·접두사는 막는다(대소문자 무시)', () => {
     expect(() => addRoute(SRC, { node: 'node-a', host: 'SHOP.example.com', prefix: '/', gateway: 'local', service: 'web', port: 80 })).toThrow(RouteEditError);
   });
-  it('고치면 다른 칸을 지키고 서버를 바꾼다', () => {
+  it('고치면 다른 칸을 지키고 노드를 바꾼다', () => {
     const out = replaceRoute(SRC, { host: 'shop.example.com', prefix: '/' }, { node: 'node-c', host: 'shop.example.com', prefix: '/v2', gateway: 'local', service: 'web', port: 80 });
     const r = readRoutes(out)[0];
     expect(r.prefix).toBe('/v2');
@@ -56,10 +56,10 @@ describe('ingressRoutesYaml', () => {
     const none = YAML.parse(removeRoute(SRC, { host: 'shop.example.com', prefix: '/' })) as Record<string, unknown>;
     expect(none['x-sfc']).toBeUndefined();
   });
-  it('외부 접속이 없으면 목록을 새로 만들고, 예전 객체 형식은 거절', () => {
+  it('인그레스가 없으면 목록을 새로 만들고, 예전 객체 형식은 거절', () => {
     const r = readRoutes(addRoute('name: x\nservices: {}\n', { node: 'node-a', host: 'a.b', prefix: '/', gateway: 'external' }));
     expect(r).toEqual([{ node: 'node-a', host: 'a.b', prefix: '/', gateway: 'external' }]);
-    expect(() => addRoute('name: x\nx-sfc:\n  ingress:\n    routes: []\n', { node: 'n', host: 'c.d', prefix: '/', gateway: 'local' })).toThrow(/예전 외부 접속 형식/);
+    expect(() => addRoute('name: x\nx-sfc:\n  ingress:\n    routes: []\n', { node: 'n', host: 'c.d', prefix: '/', gateway: 'local' })).toThrow(/예전 인그레스 형식/);
   });
   it('클러스터 앱 경로는 service·port 없이', () => {
     const f = 'name: cluster-app/web\nx-sfc:\n  ingress:\n    - {node: node-a, host: web.example.com, prefix: /, gateway: local}\n';

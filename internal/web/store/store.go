@@ -39,7 +39,6 @@ var (
 	bucketDNSDomains  = []byte("dns-domains")
 	bucketDNSManaged  = []byte("dns-managed")
 	bucketDNSHistory  = []byte("dns-history")
-	bucketACMEAcct    = []byte("acme-accounts")
 	bucketACMECerts   = []byte("acme-certs")
 	bucketACMEOrders  = []byte("acme-orders")
 	bucketSaOrigins   = []byte("standalone-origins")
@@ -47,10 +46,10 @@ var (
 	allBuckets = [][]byte{bucketMeta, bucketOps, bucketOpsByState, bucketSessions, bucketArchived, bucketGraphLayout, bucketPrefs,
 		bucketSettings, bucketAudit, bucketNotify, bucketNotifyPrefs,
 		bucketDNSProv, bucketDNSDomains, bucketDNSManaged, bucketDNSHistory, bucketDNSServers, bucketACMEAuto,
-		bucketACMEAcct, bucketACMECerts, bucketACMEOrders, bucketSaOrigins,
+		bucketACMECerts, bucketACMEOrders, bucketSaOrigins,
 		bucketAIConfig, bucketAICatalog, bucketAIUsage, bucketAIAudit, bucketAIConversations, bucketAIProposals,
 		bucketIncidents, bucketIncidentPolicy, bucketGuides, bucketWebhooks, bucketWebhookLinks, bucketWebhookDeliveries, bucketWebhookCDChecks,
-		bucketMCPServers, bucketWebhookCDCheckHistory, bucketTrash, bucketVPSDNS, bucketOwnedVPSWarn}
+		bucketMCPServers, bucketWebhookCDCheckHistory, bucketTrash, bucketVPSDNS, bucketOwnedVPSWarn, bucketProviderWarn}
 
 	keySchema = []byte("schema")
 )
@@ -75,10 +74,12 @@ type Change struct {
 	User   string
 	Tenant string
 	// Tenants also lets members of any of these tenants see the change (a
-	// DNS domain assigned to several workspaces).
+	// DNS domain assigned to several tenants).
 	Tenants []string `json:",omitempty"`
 	ID      string   // "" when several records of User changed at once
 	Deleted bool
+	// Everyone: every login may see it (the cluster display name).
+	Everyone bool `json:",omitempty"`
 }
 
 // OnChange sets the function told about every committed Change. It runs

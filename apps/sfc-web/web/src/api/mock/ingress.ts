@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 외부 접속 목업 (UI-5A~5C, REQ-22). 캔버스의 node-a·node-b·node-c, php-shop·shop-api·grafana로 채운다.
+// 인그레스 목업 (UI-5A~5C, REQ-22). 캔버스의 node-a·node-b·node-c, php-shop·shop-api·grafana로 채운다.
 import type { RawResponse } from '../client';
 import type { Balance, BlockScope, IngressBlock, IngressEvent, IngressInstance, IngressNode, IngressView, NewBlock, RouteDetail, TenantIngress } from '../ingress';
 
@@ -9,7 +9,7 @@ interface Ctx {
   ok: (json: unknown, status?: number) => RawResponse;
   err: (status: number, code: string, message?: string, extra?: Record<string, unknown>) => RawResponse;
   me: () => { username: string; systemAdmin: boolean };
-  /** 읽을 수 있는 작업 공간 */
+  /** 읽을 수 있는 테넌트 */
   tenants: () => string[];
   canWrite: (t: string) => boolean;
 }
@@ -99,7 +99,7 @@ const instances: IngressInstance[] = [
       { id: 'r-shop-80', gateway: 'external', port: 80, host: '*.shop.example.com', prefix: '', redirect: 'https', backends: [], rps: 31 },
     ],
   },
-  // 같은 앱이 다른 서버에도 있다. sfcd가 그 서버의 실행 상태를 아직 못 봤다(observed:false, 수치·인증서·백엔드 상태 없음).
+  // 같은 앱이 다른 노드에도 있다. sfcd가 그 노드의 실행 상태를 아직 못 봤다(observed:false, 수치·인증서·백엔드 상태 없음).
   {
     key: 'shop/php-shop@node-b',
     tenant: 'shop',
@@ -190,12 +190,12 @@ const history: IngressEvent[] = [
   { at: ago(4 * 60), what: '출발지 198.51.100.0/24 차단 연장 30분', by: 'bob', action: 'extend-ingress-block', request: 'web-0930a1b2', tenant: 'shop', app: 'shop-api' },
   { at: ago(12 * 60), what: '경로 /admin 차단 (503)', by: 'alice', action: 'block-ingress', request: 'web-0931a1b2', tenant: 'shop', app: 'php-shop', node: 'node-a', route: 'r-shop-admin' },
   { at: ago(14 * 60), what: '컨테이너 web-3 빼기', by: 'alice', action: 'block-ingress', request: 'web-0929a1b2', tenant: 'shop', app: 'php-shop', node: 'node-a' },
-  { at: ago(50 * 60), what: '서버 node-a 게이트웨이 바꿈', by: 'alice', action: 'set-node-gateways', request: 'web-gw-a2', node: 'node-a', gateway: 'local', previous: { local: { ports: [443], sources: ['10.0.0.0/8'] } }, detail: { local: { ports: [443], sources: ['10.0.0.0/8', '192.168.0.0/16'] } } },
+  { at: ago(50 * 60), what: '노드 node-a 게이트웨이 바꿈', by: 'alice', action: 'set-node-gateways', request: 'web-gw-a2', node: 'node-a', gateway: 'local', previous: { local: { ports: [443], sources: ['10.0.0.0/8'] } }, detail: { local: { ports: [443], sources: ['10.0.0.0/8', '192.168.0.0/16'] } } },
   { at: ago(2 * 3600), what: 'php-shop 분배 방식 · least-request → round-robin', by: 'alice', action: 'set-ingress-balance', request: 'web-bal-1', tenant: 'shop', app: 'php-shop', node: 'node-a', route: 'r-shop-root' },
   { at: ago(3 * 3600), what: 'shop-api 비우기 해제', by: 'bob', action: 'undrain-ingress', request: 'web-und-1', tenant: 'shop', app: 'shop-api', node: 'node-b' },
   { at: ago(3 * 3600 + 120), what: 'shop-api 비우기', by: 'bob', action: 'drain-ingress', request: 'web-drn-1', tenant: 'shop', app: 'shop-api', node: 'node-b' },
   { at: ago(5 * 3600), what: '도메인 shop.example.com 정책 바꿈', by: 'alice', action: 'set-ingress-host-policy', request: 'web-hp-1', tenant: 'shop' },
-  { at: ago(26 * 3600), what: '서버 node-b 게이트웨이 바꿈', by: 'alice', action: 'set-node-gateways', request: 'web-gw-b1', node: 'node-b', gateway: 'external' },
+  { at: ago(26 * 3600), what: '노드 node-b 게이트웨이 바꿈', by: 'alice', action: 'set-node-gateways', request: 'web-gw-b1', node: 'node-b', gateway: 'external' },
 ];
 const balanceHistory: IngressEvent[] = [
   { at: ago(2 * 86400), what: '조건 3 추가 · 나머지 10% → canary', by: 'alice', route: 'r-shop-root' },
@@ -214,11 +214,17 @@ function applyBlocks() {
 }
 applyBlocks();
 
+/** 컨테이너 목록의 인그레스 칸: 앱으로 들어오는 경로 수 (단독 컨테이너는 아직 경로가 없다) */
+export function mockIngressRoutes(tenant: string, app?: string, standalone?: string): number {
+  if (!app || standalone) return 0;
+  return instances.filter((i) => i.tenant === tenant && i.app === app).reduce((n, i) => n + i.routes.length, 0);
+}
+
 export function registerIngress(ctx: Ctx) {
   const { on, ok: reply, err } = ctx;
   const admin = () => ctx.me().systemAdmin;
   const mine = (t?: string) => admin() || (!!t && ctx.tenants().includes(t));
-  // 해제한 차단은 모든 서버가 적용할 때까지 lifting으로 남는다(목업: 3초).
+  // 해제한 차단은 모든 노드가 적용할 때까지 lifting으로 남는다(목업: 3초).
   const lifting = new Map<string, number>();
   const sweep = () => {
     const now = Date.now();
@@ -279,7 +285,7 @@ export function registerIngress(ctx: Ctx) {
     const s = (b.scope ?? {}) as BlockScope;
     if (!/^[0-9a-f-]{36}$/.test(String(b.opId ?? ''))) return err(400, 'bad-request', 'opId는 소문자 UUID v4여야 합니다.');
     if (['node', 'tenant', 'gateway'].includes(s.kind) && !admin()) return err(403, 'denied', '시스템 관리자만 이 범위를 막을 수 있습니다.');
-    if (!['node', 'gateway'].includes(s.kind) && !(admin() || (s.tenant && ctx.canWrite(s.tenant)))) return err(403, 'denied', '이 작업 공간에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다.');
+    if (!['node', 'gateway'].includes(s.kind) && !(admin() || (s.tenant && ctx.canWrite(s.tenant)))) return err(403, 'denied', '이 테넌트에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다.');
     if (!String(b.reason ?? '').trim()) return err(422, 'invalid', '이유를 적어 주세요.');
     if (s.kind === 'source') {
       const src = s.sources ?? [];
@@ -306,7 +312,7 @@ export function registerIngress(ctx: Ctx) {
     const affected = s.kind === 'node' ? [s.node!] : s.kind === 'gateway' || s.kind === 'tenant' ? nodes.filter((n) => n.module).map((n) => n.node) : [...new Set(instances.filter((i) => !s.tenant || i.tenant === s.tenant).filter((i) => !s.app || i.app === s.app).map((i) => i.node))];
     const nb: IngressBlock = { id: `web-${String(b.opId).replace(/-/g, '')}`, state: 'active', killConnections: !!b.killConnections, scope: s, response: b.response ?? '503', until, by: ctx.me().username, at: new Date().toISOString(), reason: String(b.reason).slice(0, 200), nodes: affected.map((n) => (n === 'node-c' ? { node: n, state: 'pending' as const, error: 'node-unreachable' } : { node: n, state: 'applied' as const, ms: 1200 + Math.round(Math.random() * 400) })), blockedRequests: 0, revision: 1 };
     blocks.unshift(nb);
-    history.unshift({ at: nb.at, what: `${s.kind === 'task' ? `컨테이너 ${s.task} 빼기` : `${s.kind === 'route' ? `경로 ${s.prefix}` : s.kind === 'source' ? `출발지 ${(s.sources ?? []).join(', ')}` : s.kind === 'host' ? `도메인 ${s.host}` : s.kind === 'app' ? `앱 ${s.app}` : s.kind === 'node' ? `서버 ${s.node}` : s.kind === 'tenant' ? `작업 공간 ${s.tenant}` : '게이트웨이'} 차단 (${nb.response === 'drop' ? '연결 끊기' : nb.response})`}`, by: nb.by });
+    history.unshift({ at: nb.at, what: `${s.kind === 'task' ? `컨테이너 ${s.task} 빼기` : `${s.kind === 'route' ? `경로 ${s.prefix}` : s.kind === 'source' ? `출발지 ${(s.sources ?? []).join(', ')}` : s.kind === 'host' ? `도메인 ${s.host}` : s.kind === 'app' ? `앱 ${s.app}` : s.kind === 'node' ? `노드 ${s.node}` : s.kind === 'tenant' ? `테넌트 ${s.tenant}` : '게이트웨이'} 차단 (${nb.response === 'drop' ? '연결 끊기' : nb.response})`}`, by: nb.by });
     applyBlocks();
     return reply(opOk(b.opId, 'ingress-block', `ingress/block/${nb.id}`, nb.id));
   });
@@ -340,11 +346,11 @@ export function registerIngress(ctx: Ctx) {
     return reply(opOk(body.opId, 'ingress-unblock', `ingress/block/${b.id}`));
   });
   on('GET', '/t/:t/apps/:a/ingress', (m, _b, q) => {
-    if (!mine(m[0])) return err(403, 'denied', '이 작업 공간이 없거나 볼 권한이 없습니다.');
+    if (!mine(m[0])) return err(403, 'denied', '이 테넌트가 없거나 볼 권한이 없습니다.');
     sweep();
-    // 여러 서버에 있으면 node로 고르고, 빼면 첫 매핑이다.
+    // 여러 노드에 있으면 node로 고르고, 빼면 첫 매핑이다.
     const ins = instances.find((i) => i.tenant === m[0] && i.app === m[1] && (!q.get('node') || i.node === q.get('node')));
-    if (!ins) return err(404, 'not-found', '이 앱에는 외부 접속이 없습니다.');
+    if (!ins) return err(404, 'not-found', '이 앱에는 인그레스가 없습니다.');
     const rps = ins.routes.reduce((s, r) => s + r.rps, 0);
     const d: RouteDetail = {
       instance: ins,
@@ -363,7 +369,7 @@ export function registerIngress(ctx: Ctx) {
   const RULE_KINDS = ['header', 'cookie', 'query', 'method', 'source', 'percent'];
   on('PUT', '/t/:t/apps/:a/ingress/balance', (m, body) => {
     if (badOp(body.opId)) return err(400, 'bad-request', 'opId는 소문자 UUID v4여야 합니다.');
-    if (!(admin() || ctx.canWrite(m[0]))) return err(403, 'denied', '이 작업 공간의 배포 권한이 필요합니다.');
+    if (!(admin() || ctx.canWrite(m[0]))) return err(403, 'denied', '이 테넌트의 배포 권한이 필요합니다.');
     const ins = instances.find((i) => i.tenant === m[0] && i.app === m[1]);
     const r = ins?.routes.find((x) => x.id === body.route);
     if (!ins || !r) return err(404, 'not-found', '없는 경로 규칙입니다.');
@@ -387,9 +393,9 @@ export function registerIngress(ctx: Ctx) {
   });
   const drain = (on: boolean) => (m: string[], body: Record<string, unknown>) => {
     if (badOp(body?.opId)) return err(400, 'bad-request', 'opId는 소문자 UUID v4여야 합니다.');
-    if (!(admin() || ctx.canWrite(m[0]))) return err(403, 'denied', '이 작업 공간의 배포 권한이 필요합니다.');
+    if (!(admin() || ctx.canWrite(m[0]))) return err(403, 'denied', '이 테넌트의 배포 권한이 필요합니다.');
     const ins = instances.find((i) => i.tenant === m[0] && i.app === m[1] && (!body.node || i.node === body.node));
-    if (!ins) return err(404, 'not-found', '이 앱에는 외부 접속이 없습니다.');
+    if (!ins) return err(404, 'not-found', '이 앱에는 인그레스가 없습니다.');
     const secs = Number(body.drainSeconds ?? 0);
     if (on && (!Number.isInteger(secs) || secs < 0 || secs > 3600)) return err(422, 'invalid', 'drainSeconds: 0~3600');
     if (Number(body.revision ?? 0) !== (ins.drainRevision ?? 0)) return reply(opFail(body.opId, on ? 'drain-ingress' : 'undrain-ingress', `ingress/${m[0]}/${m[1]}`));
@@ -404,7 +410,7 @@ export function registerIngress(ctx: Ctx) {
   };
   on('POST', '/t/:t/apps/:a/ingress/drain', drain(true));
   on('DELETE', '/t/:t/apps/:a/ingress/drain', drain(false));
-  // web-api 55: 서버가 읽은 실제 주소. node-c는 닿지 못한 서버처럼 빈 목록
+  // web-api 55: 노드가 읽은 실제 주소. node-c는 닿지 못한 노드처럼 빈 목록
   const LOCAL_ADDRS: Record<string, { iface: string; address: string; cidr: string; scope: string }[]> = {
     'node-a': [
       { iface: 'eth0', address: '203.0.113.10', cidr: '203.0.113.10/24', scope: 'public' },
@@ -422,15 +428,15 @@ export function registerIngress(ctx: Ctx) {
   on('GET', '/nodes/:n/gateways', (m) => {
     if (!admin()) return err(403, 'denied', '시스템 관리자 권한이 필요합니다.');
     const n = nodes.find((x) => x.node === m[0]);
-    if (!n) return err(404, 'not-found', '없는 서버입니다.');
+    if (!n) return err(404, 'not-found', '없는 노드입니다.');
     return reply({ ...(n.configuration ?? { source: 'file', revision: 0, appliedRevision: 0 }), localAddresses: LOCAL_ADDRS[n.node] ?? [] });
   });
   on('PUT', '/nodes/:n/gateways', (m, body) => {
     if (badOp(body.opId)) return err(400, 'bad-request', 'opId는 소문자 UUID v4여야 합니다.');
     if (!admin()) return err(403, 'denied', '시스템 관리자 권한이 필요합니다.');
     const n = nodes.find((x) => x.node === m[0]);
-    if (!n) return err(404, 'not-found', '없는 서버입니다.');
-    // 이 서버 gateway record revision이 expected(클러스터 설정이 없으면 0)
+    if (!n) return err(404, 'not-found', '없는 노드입니다.');
+    // 이 노드 gateway record revision이 expected(클러스터 설정이 없으면 0)
     const curRev = n.configuration?.source === 'cluster' ? n.configuration.revision : 0;
     if (Number(body.revision ?? 0) !== curRev) return reply(opFail(body.opId, 'set-node-gateways', `nodes/${n.node}/gateways`));
     for (const g of ['external', 'local'] as const) {
@@ -458,11 +464,11 @@ export function registerIngress(ctx: Ctx) {
     const rev = curRev + 1;
     const before = n.configuration ? { external: n.configuration.external, local: n.configuration.local } : undefined;
     n.configuration = { source: 'cluster', revision: rev, appliedRevision: curRev, external: setting('external'), local: setting('local') };
-    // 수락과 실제 bind는 따로: 잠시 뒤 서버가 적용
+    // 수락과 실제 bind는 따로: 잠시 뒤 노드가 적용
     setTimeout(() => {
       if (n.configuration && n.configuration.revision === rev) n.configuration.appliedRevision = rev;
     }, 3000);
-    history.unshift({ request: `web-${Date.now().toString(36)}`, at: new Date().toISOString(), what: `서버 ${n.node} 게이트웨이 바꿈`, by: ctx.me().username, action: 'set-node-gateways', node: n.node, previous: before, detail: { external: n.configuration.external, local: n.configuration.local } });
+    history.unshift({ request: `web-${Date.now().toString(36)}`, at: new Date().toISOString(), what: `노드 ${n.node} 게이트웨이 바꿈`, by: ctx.me().username, action: 'set-node-gateways', node: n.node, previous: before, detail: { external: n.configuration.external, local: n.configuration.local } });
     return reply(opOk(body.opId, 'set-node-gateways', `nodes/${n.node}/gateways`));
   });
 }

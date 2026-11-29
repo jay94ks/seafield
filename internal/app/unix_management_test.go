@@ -117,8 +117,8 @@ func TestU0UnixUserAuthOriginalOperationAndSameDB(t *testing.T) {
 	}
 	local := newClient(unixPeer)
 	intent := control.Enrollment{Schema: 1, RequestID: "u0-enrollment", User: access.User{ID: "operator", Username: "operator", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}}}
-	if reply, err := local.Enroll(ctx, unixPeer, intent, admin.Private); err != nil || reply.Result == nil || reply.Result.Code != state.Applied {
-		t.Fatal("Unix enrollment", reply.Code, err)
+	if reply, err := local.Enroll(ctx, unixPeer, intent, admin.Private); err != nil || reply.Result.Code != state.Applied {
+		t.Fatal("Unix enrollment", reply.Result.Code, err)
 	}
 	session, err := local.Login(ctx, unixPeer, "operator", admin.Private)
 	if err != nil {

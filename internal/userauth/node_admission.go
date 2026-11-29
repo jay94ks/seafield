@@ -7,8 +7,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/network/services"
-	"github.com/jay94ks/seafield/internal/schema"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 // nodeRequestAllowed filters the USER ingress/relay role, not Raft voting or
@@ -21,11 +20,7 @@ func (s Service) nodeRequestAllowed(view state.State, catalog access.Catalog, re
 		return false
 	}
 	knownOriginal := false
-	if request.Operation != nil {
-		if command, err := request.Operation.Command(); err == nil {
-			_, knownOriginal = view.LookupResult(command)
-		}
-	} else if rule, typed := methodRules[request.Method]; typed && rule.admit != nil {
+	if rule, typed := methodRules[request.Method]; typed && rule.admit != nil {
 		if p, ok := rule.decode(request.Params); ok {
 			knownOriginal = rule.admit(s, view, p)
 		}
@@ -51,46 +46,60 @@ func nodeIngressAllowed(self [32]byte, members membership.Directory, catalog acc
 	} else if members.WorkKey(self) {
 		return true
 	}
-	if rule, typed := methodRules[request.Method]; typed {
-		// knownOriginal is only set for a rule with admit.
-		return rule.ingress || knownOriginal
+	rule, typed := methodRules[request.Method]
+	// knownOriginal is only set for a rule with admit.
+	return typed && (rule.ingress || knownOriginal)
+}
+
+// memberIngressAdmits is the admission of the streams that any member
+// serves (image-content, container-exec-status): this server is a member,
+// and so is the member that relayed the request.
+func memberIngressAdmits(self [32]byte, members membership.Directory, envelope Envelope) bool {
+	return members.MemberKey(self) && (envelope.Relay == nil || members.MemberKey(envelope.Relay.Node))
+}
+
+// memberIngressAllowed is memberIngressAdmits over view's membership.
+func (s Service) memberIngressAllowed(view state.State, envelope Envelope) bool {
+	members, err := s.Policy.Members(view)
+	return err == nil && memberIngressAdmits(s.Self.Public, members, envelope)
+}
+
+// workIngressAdmits is the admission of the streams that serve only working
+// servers (change-watch, node-shell-open): this server is a member, and the
+// server the user reached (a relaying member, else this one) holds a work
+// key. It is what a Request name without its own rule got in
+// nodeIngressAllowed; the streams no longer borrow such a name.
+func workIngressAdmits(self [32]byte, members membership.Directory, envelope Envelope) bool {
+	if !members.MemberKey(self) {
+		return false
 	}
-	switch request.Method {
-	case "standalone-list", "standalone-get", "app-cd-toggle-plan", "image-content", "raft-status", "app-source", "app-revisions", "container-exec-status", "container-observe", "apps", "app-operation", "app-cd-field", "app-cd-history", "app-cd-diff", "app-cd-registration", "app-uploads", "result":
+	if envelope.Relay != nil {
+		return members.MemberKey(envelope.Relay.Node) && members.WorkKey(envelope.Relay.Node)
+	}
+	return members.WorkKey(self)
+}
+
+// operationIngressAllowed is the admission a submit of op would get
+// (operationAdmit), for a stream that carries an accepted operation's
+// origin instead of a Request.
+func (s Service) operationIngressAllowed(view state.State, op control.UserOperation, envelope Envelope) bool {
+	members, err := s.Policy.Members(view)
+	if err != nil || !members.MemberKey(s.Self.Public) {
+		return false
+	}
+	if workIngressAdmits(s.Self.Public, members, envelope) {
 		return true
-	case "submit", "resume":
-		if request.Operation == nil {
-			return false
-		}
-		// Existing immutable receipts remain queryable through the normal
-		// operation path. This does not grant replay of a missing new workflow.
-		if knownOriginal {
-			return true
-		}
-		switch request.Operation.Change.Action {
-		case "close-node-shell", "begin-tenant-retirement", "finish-tenant-retirement", "drain-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations",
-			"down-app", "resume-app-retirement", "resume-app-step", "pause-app-cd", "abandon-app-sync", "rotate-app-history",
-			"drain-network", "leave-tun-network", "fence-network-change", "cancel-network-change", "withdraw-route", "drain-reservation", "release-reservation",
-			"cancel-volume-create", "unregister-fixed-volume", "delete-volume", "delete-retained-volume", "cancel-volume-backup", "delete-volume-backup", "cancel-volume-restore", "cancel-volume-move", "release-volume",
-			"cancel-image-build", "delete-image-build-job", "delete-build-version", "abort-build-zip-upload", "delete-build-context", "delete-image-build-policy", "stop-registry", "delete-registry", "drain-node-storage", "remove-node-storage",
-			"vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-revoke", "vault-retire", "vault-revoke-approval", "vault-rotate-writes",
-			"retire-lifecycle-script", "delete-lifecycle-script", "disable-credential", "revoke-session", "rotate-ledger", "cluster-backup":
-			return true
-		case "begin-volume-move", "commit-volume-move":
-			// Explicit evacuation uses the same signed move, owner fence and
-			// active target checks; it grants no general deployment admission.
-			return true
-		case "reconfigure-tun-network":
-			// Empty membership is an explicit final retirement. The shared
-			// reducer still requires every original member's fenced closure.
-			change, err := schema.Decode[control.NetworkReconfigure](request.Operation.Change.Payload)
-			return err == nil && len(change.Target.Members) == 0
-		case "configure-network-dns":
-			change, err := schema.Decode[services.ManagedDNSDefinition](request.Operation.Change.Payload)
-			return err == nil && !change.Policy.Enabled
-		}
 	}
-	return false
+	if envelope.Relay != nil && !members.MemberKey(envelope.Relay.Node) {
+		return false
+	}
+	return operationAdmit(s, view, api.OperationParams{Operation: op})
+}
+
+// workIngressAllowed is workIngressAdmits over view's membership.
+func (s Service) workIngressAllowed(view state.State, envelope Envelope) bool {
+	members, err := s.Policy.Members(view)
+	return err == nil && workIngressAdmits(s.Self.Public, members, envelope)
 }
 
 func (s Service) nodeLoginAllowed(view state.State, catalog access.Catalog, user string) bool {
@@ -119,7 +128,7 @@ func (s Service) nodeSecretAllowed(view state.State, request SecretRequest) bool
 	if request.Mode == "certificate" {
 		return members.WorkKey(s.Self.Public) || request.Certificate != nil && request.Certificate.Recover
 	}
-	if request.Mode == "vps-credential" {
+	if request.Mode == "provider-credential" || request.Mode == "provider-key" {
 		return members.VoterKey(s.Self.Public)
 	}
 	if members.WorkKey(s.Self.Public) || request.Mode == "recover" {

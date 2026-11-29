@@ -30,7 +30,7 @@ type Gateway struct {
 	Enabled        bool           `yaml:"enabled"`
 	Addresses      []netip.Addr   `yaml:"addresses"`
 	Ports          []uint16       `yaml:"ports"`
-	AllowedSources []netip.Prefix `yaml:"allowed_sources,omitempty"`
+	AllowedSources []netip.Prefix `yaml:"sources,omitempty"`
 	Listeners      []Listener     `yaml:"listeners"`
 }
 type HostPolicy struct {

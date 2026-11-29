@@ -42,7 +42,7 @@ SFCP는 Seafield Cluster 노드 간 관리·복제·상태 보고·터널 데이
 | 최초 등록용 공개 확인 Contract1 | [20-contract1.md](sfcp/rules/20-contract1.md) |
 | Lifecycle artifact의 member 소비 | [21-lifecycle-artifact-member.md](sfcp/rules/21-lifecycle-artifact-member.md) |
 | tenant 내장 registry의 관리 경계 | [22-tenant-registry.md](sfcp/rules/22-tenant-registry.md) |
-| 서버 전송 실패 진단 | [23-section.md](sfcp/rules/23-section.md) |
+| 노드 전송 실패 진단 | [23-section.md](sfcp/rules/23-section.md) |
 | 노드 shell — purpose19 | [24-shell-purpose19.md](sfcp/rules/24-shell-purpose19.md) |
 | 컨테이너 운영 조회 메시지 | [25-section.md](sfcp/rules/25-section.md) |
 | CD 이력·원 값·서비스 변경점 | [26-cd.md](sfcp/rules/26-cd.md) |

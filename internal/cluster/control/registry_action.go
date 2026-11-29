@@ -27,7 +27,10 @@ type RegistryActionPlan struct {
 }
 
 func registryPublicView(entry RegistryEntry) RegistryView {
-	v := RegistryView{Spec: entry.Spec, Revision: entry.Revision, Generation: entry.Generation, Deleted: entry.Deleted}
+	v := RegistryView{Spec: entry.Spec, Revision: entry.Revision, Generation: entry.Generation, Deleted: entry.Deleted, Ingress: entry.Ingress, IngressRevision: entry.IngressRevision, IngressProblem: entry.IngressProblem}
+	if entry.Active != nil {
+		v.StartProblem = entry.Active.StartProblem
+	}
 	if entry.Active != nil {
 		v.Active, v.Draining = true, entry.Active.Draining
 		if entry.Active.Spec == entry.Spec && entry.Active.SpecRevision == entry.Revision && !v.Draining {
@@ -42,7 +45,7 @@ func (p Policy) registryEnabledAllowed(s state.State, users access.Catalog, sess
 		return access.ErrDenied
 	}
 	for _, action := range []access.Action{access.ManageRegistry, access.ManageVolumes} {
-		if err := users.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, spec.Tenant, action, spec.Node); err != nil {
+		if err := p.authorizeRegistryOwner(users, session, at, spec.Tenant, action, spec.Node, false); err != nil {
 			return err
 		}
 	}

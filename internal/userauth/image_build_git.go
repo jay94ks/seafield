@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -77,7 +78,7 @@ func (c Client) requestGitSave(ctx context.Context, target sfcp.Peer, session ac
 	}
 	proof.Signature = ed25519.Sign(c.Self.Private, imagebuild.GitSaveProofBytes(proof))
 	q := imagebuild.GitSaveRequest{Plan: plan, Proof: proof, Result: result}
-	out, err := call(ctx, c, target, session, SaveBuildGitMethod, SaveBuildGitQuery{Tenant: plan.Tenant, Request: q})
+	out, err := call(ctx, c, target, session, api.SaveBuildGitMethod, api.SaveBuildGitQuery{Tenant: plan.Tenant, Request: q})
 	if err != nil {
 		return imagebuild.GitSaveResponse{}, err
 	}

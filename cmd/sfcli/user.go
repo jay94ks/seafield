@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"os"
 	"time"
@@ -258,9 +259,6 @@ func runUserWithAccount(args []string, cfg config.Client, home, peerID string, t
 			if err != nil {
 				return userFailure(diagnostic, err)
 			}
-			if reply.Result == nil || !reply.Found {
-				return failure(diagnostic, errors.New("enrollment outcome unknown; reuse the same user/request ID"), 4)
-			}
 			code, status := 0, "administrator-enrolled"
 			if reply.Result.Code != state.Applied {
 				code, status = 3, "rejected"
@@ -323,7 +321,7 @@ func runUserWithAccount(args []string, cfg config.Client, home, peerID string, t
 				return failure(diagnostic, err, 1)
 			}
 		}
-		var reply userauth.Reply
+		var reply api.OperationReply
 		if resumeOriginal {
 			reply, err = client.Resume(ctx, target, stored.Session, op)
 		} else if pending {

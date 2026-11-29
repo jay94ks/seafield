@@ -22,7 +22,7 @@ const ERR: Record<string, string> = {
   moving: '이미 옮기는 중입니다. 끝나거나 취소한 뒤에 다시 하세요.',
   'app-not-running': '앱이 내려가 있어 옮길 수 없습니다. 앱을 다시 올린 뒤 하세요.',
   'digest-mismatch': '계획한 뒤에 앱 정의가 바뀌었습니다. 다시 계획하세요.',
-  'plan-invalid': '서버가 준 계획이 요청과 맞지 않습니다. 다시 계획하세요.',
+  'plan-invalid': '클러스터가 준 계획이 요청과 맞지 않습니다. 다시 계획하세요.',
   'not-moving': '지금 옮기는 중이 아닙니다. 새로 읽어 주세요.',
   'not-retained': '이 원본은 이미 지우는 중이거나 없어졌습니다.',
   ambiguous: '같은 이름의 데이터 저장소가 여러 앱에 있습니다. 새로 읽은 뒤 다시 하세요.',
@@ -37,7 +37,7 @@ const appOf = (v: VolumeView) => (v.app ? { app: v.app } : {});
 /** 이관을 시작할 수 없는 까닭. 없으면 undefined */
 export function moveBlocked(v: VolumeView, canDeploy: boolean): string | undefined {
   if (v.kind === 'fixed' && !v.app) return '고정 데이터 저장소는 옮길 수 없습니다';
-  if (!canDeploy) return '작업 공간 관리자 권한 필요';
+  if (!canDeploy) return '테넌트 관리자 권한 필요';
   if (!v.app) return ERR['no-app'];
   if (v.movePhase) return ERR.moving;
   return undefined;
@@ -47,13 +47,13 @@ export function moveBlocked(v: VolumeView, canDeploy: boolean): string | undefin
 const COPYING = ['Prepared', 'SourceFenced', 'Copying', 'Verified'];
 const APPLYING = ['OwnerCommitted', 'Activating', 'Active', 'Completed'];
 const PHASE: Record<string, string> = {
-  Prepared: '접수됨 · 서버 준비',
+  Prepared: '접수됨 · 노드 준비',
   SourceFenced: '쓰기 멈춤',
   Copying: '전송 중',
   Verified: '전송 확인',
-  OwnerCommitted: '새 서버로 확정',
-  Activating: '새 서버에서 시작',
-  Active: '새 서버에서 실행',
+  OwnerCommitted: '새 노드로 확정',
+  Activating: '새 노드에서 시작',
+  Active: '새 노드에서 실행',
   Completed: '끝남',
   Cancelling: '취소하는 중',
   Cancelled: '취소됨',
@@ -83,7 +83,7 @@ export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant:
           <li style={cls(false, committed)} className={committed ? undefined : 'muted'}>
             적용{committed ? ` (${PHASE[p] ?? p})` : ''}
           </li>
-          <li className="muted">원본은 원래 서버에 보존 · 원본 삭제(별도 확인)</li>
+          <li className="muted">원본은 원래 노드에 보존 · 원본 삭제(별도 확인)</li>
         </ol>
       ) : (
         <p className="small muted" style={{ margin: 0 }}>
@@ -98,7 +98,7 @@ export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant:
               <span>
                 {r.node} <span className="mono muted">{r.moveID}</span> <Badge tone={RETAINED[r.state]?.[1] ?? 'un'}>{RETAINED[r.state]?.[0] ?? r.state}</Badge>
               </span>
-              <button type="button" className="btn sm danger" disabled={!canDeploy || r.state !== 'retained'} title={canDeploy ? undefined : '작업 공간 관리자 권한 필요'} onClick={() => setDel(r)}>
+              <button type="button" className="btn sm danger" disabled={!canDeploy || r.state !== 'retained'} title={canDeploy ? undefined : '테넌트 관리자 권한 필요'} onClick={() => setDel(r)}>
                 원본 삭제
               </button>
             </div>
@@ -110,7 +110,7 @@ export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant:
           결과 조회
         </button>
         {p ? (
-          <button type="button" className="btn danger" disabled={!canDeploy || committed || p === 'Cancelling'} title={committed ? '새 서버로 확정한 뒤에는 취소할 수 없습니다' : !canDeploy ? '작업 공간 관리자 권한 필요' : undefined} onClick={() => setCancel(true)}>
+          <button type="button" className="btn danger" disabled={!canDeploy || committed || p === 'Cancelling'} title={committed ? '새 노드로 확정한 뒤에는 취소할 수 없습니다' : !canDeploy ? '테넌트 관리자 권한 필요' : undefined} onClick={() => setCancel(true)}>
             이관 취소
           </button>
         ) : (
@@ -125,7 +125,7 @@ export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant:
   );
 }
 
-/** 이관 시작: 옮길 서버 고르기 → 계획 → 보내기(→ 묶음 승인) */
+/** 이관 시작: 옮길 노드 고르기 → 계획 → 보내기(→ 묶음 승인) */
 export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { tenant: string; v: VolumeView; initialNode?: string; onClose: () => void; onDone: () => void }) {
   const dash = usePoll((s) => dashboard(tenant, s), [tenant]);
   const nodes = (dash.data?.nodes ?? []).filter((n) => n.id !== v.node);
@@ -193,14 +193,14 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
       <div className="col" style={{ gap: 12 }}>
         {!plan ? (
           <>
-            <Field label="옮길 서버" hint={`지금 서버: ${v.node ?? '—'}`}>
+            <Field label="옮길 노드" hint={`지금 노드: ${v.node ?? '—'}`}>
               <select value={target} onChange={(e) => setNode(e.target.value)} disabled={!nodes.length}>
-                {!nodes.length && <option value="">{dash.data ? '옮길 수 있는 다른 서버가 없습니다' : '불러오는 중…'}</option>}
+                {!nodes.length && <option value="">{dash.data ? '옮길 수 있는 다른 노드가 없습니다' : '불러오는 중…'}</option>}
                 {nodes.map((n) => (
                   <option key={n.id} value={n.id} disabled={n.phase !== 'ready'}>
                     {n.id}
                     {n.disk ? ` (여유 ${fmtBytes(n.disk.total - n.disk.used)})` : ''}
-                    {n.phase !== 'ready' ? ` · ${n.phase === 'joining' ? '가입 대기' : n.phase === 'isolated' ? '격리' : '쓸 수 없음'}` : ''}
+                    {n.phase !== 'ready' ? ` · ${n.phase === 'joining' ? '가입 대기' : n.phase === 'isolated' ? '격리' : n.phase === 'isolating' ? '격리 중' : n.phase === 'restoring' ? '복귀 중' : '쓸 수 없음'}` : ''}
                   </option>
                 ))}
               </select>
@@ -210,7 +210,7 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
             </div>
             <div className="kv2">
               <span className="muted">원본</span>
-              <span>이관 뒤 원래 서버에 보존 · 직접 지울 때까지 남습니다</span>
+              <span>이관 뒤 원래 노드에 보존 · 직접 지울 때까지 남습니다</span>
             </div>
             <Err e={planErr} />
           </>
@@ -238,7 +238,7 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
                   <thead>
                     <tr>
                       <th>서비스</th>
-                      <th>서버</th>
+                      <th>노드</th>
                       <th>변화</th>
                     </tr>
                   </thead>
@@ -255,7 +255,7 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
               </div>
             )}
             <div className="note wa">
-              데이터를 {plan.to}로 옮기는 동안 {v.writer ?? '쓰는 앱'}가 멈춥니다. 실패하거나 취소하면 원래 서버의 데이터로 다시 시작합니다.
+              데이터를 {plan.to}로 옮기는 동안 {v.writer ?? '쓰는 앱'}가 멈춥니다. 실패하거나 취소하면 원래 노드의 데이터로 다시 시작합니다.
             </div>
             {plan.cd && <span className="small muted">자동 배포 앱이라 CD를 등록한 사람이 묶음 사용을 승인합니다.</span>}
             <Err e={m.error} />
@@ -263,7 +263,7 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
               <>
                 <OpPanel op={m.op} onChange={(o) => (m.setOp(o), onDone())} onContinue={m.again} />
                 <ApprovalPrompt tenant={tenant} op={m.op} onOp={m.setOp} />
-                {m.op.state === 'applied' && <div className="note ok small">접수했습니다. 서버들이 복사를 시작합니다. 진행은 이관 카드에서 봅니다.</div>}
+                {m.op.state === 'applied' && <div className="note ok small">접수했습니다. 노드들이 복사를 시작합니다. 진행은 이관 카드에서 봅니다.</div>}
               </>
             )}
           </>

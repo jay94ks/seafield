@@ -49,7 +49,7 @@ func TestStoreChangesNameRecords(t *testing.T) {
 	}
 }
 
-// A DNS domain's changes reach the workspaces it is or was assigned to; an
+// A DNS domain's changes reach the tenants it is or was assigned to; an
 // unchanged reach check says nothing.
 func TestStoreDNSAndACMEChanges(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "web.db"))

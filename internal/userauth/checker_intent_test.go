@@ -60,9 +60,7 @@ func TestCheckerIntentLargeSourceImmutableSignatureAndRelogin(t *testing.T) {
 		func(i *CheckerScriptIntent) { i.Expected++ },
 		func(i *CheckerScriptIntent) { i.Provider.Endpoint = "127.0.0.1:8443" },
 		func(i *CheckerScriptIntent) { i.Data = []byte("replacement") },
-		func(i *CheckerScriptIntent) {
-			i.Descriptor.Modules = []checker.ModulePin{{Path: "example.invalid/changed", Version: "v1.0.0", Length: 1, Digest: [32]byte{1}}}
-		},
+		func(i *CheckerScriptIntent) { i.Descriptor.Length++ },
 	} {
 		next := loaded
 		mutate(&next)

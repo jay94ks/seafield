@@ -47,6 +47,7 @@ sfcli --tenant payments image resolve docker.io/library/alpine:latest
 | `INVALID_IMAGE` | 이름·digest·manifest 형식이 잘못됨 |
 | `UNTRUSTED` | 현재 tenant의 정확한 repository 또는 `**` 신뢰 규칙에 맞지 않음. 이 주소에는 네트워크 요청을 보내지 않음 |
 | `SOURCE_REVOKED` | 일치하는 외부 source가 삭제/비활성 상태. 넓은 source나 익명으로 fallback하지 않음 |
+| `SOURCE_DISABLED` | 일치하는 클러스터 외부 저장소를 이 작업 공간이 껐음(`set-tenant-registry-sources`). 넓은 source나 익명으로 fallback하지 않음. Task 실패는 `IMAGE_SOURCE_DISABLED` |
 | `SOURCE_NOT_READY` | 외부 source의 명시 reader bind가 없거나 Draining임 |
 | `UNAUTHORIZED` / `DENIED` | 원격 인증 실패 / 접근 거부 또는 승인된 source 읽기 범위 부족 |
 | `NOT_FOUND` | repository 또는 tag/digest가 없음 |

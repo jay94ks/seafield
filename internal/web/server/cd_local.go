@@ -196,12 +196,13 @@ func (s *Server) handleCDDecision(action string) func(http.ResponseWriter, *http
 			}
 			r.Header.Set("X-SFC-Reason", url.PathEscape(req.Reason))
 		}
-		tenant, app := r.PathValue("t"), r.PathValue("app")
+		sub := cdSubjectOf(r)
+		tenant := sub.tenant
 		s.sharedCreate(w, r, ws, req.OpID, actionBody{action, req}, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 			if len(req.Candidate) != 64 {
 				return "", nil, 0, "", invalid("candidate: cd.candidateDigest as shown")
 			}
-			_, cd, err := cdRow(ctx, c, tenant, app)
+			cd, app, err := sub.cd(ctx, c)
 			if err != nil {
 				return "", nil, 0, "", err
 			}
@@ -209,10 +210,10 @@ func (s *Server) handleCDDecision(action string) func(http.ResponseWriter, *http
 				return "", nil, 0, "", &httpErr{http.StatusConflict, "no-candidate", "there is no source candidate to decide on"}
 			}
 			if req.Candidate != hex.EncodeToString(cd.CandidateDigest[:]) {
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "candidate-changed", "the source candidate changed; read the app again"}
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "candidate-changed", "the source candidate changed; read the " + sub.key() + " again"}
 			}
 			return action, sfc.CDDecision{Strict: req.Expected != 0, Tenant: tenant, App: app, Candidate: cd.CandidateDigest, Target: cd.Target},
-				expectedOr(req.Expected, cd.Revision), "app/" + app, nil
+				expectedOr(req.Expected, cd.Revision), sub.target(), nil
 		})
 	}
 }
@@ -236,13 +237,13 @@ func cdApproverNames(ctx context.Context, c sfc.Conn, ws *webSession, tenant str
 // may approve or reject this app's candidates (and nothing else), from the
 // CD record.
 func (s *Server) handleCDApprovers(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	tenant, app := r.PathValue("t"), r.PathValue("app")
+	sub := cdSubjectOf(r)
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (map[string]any, error) {
-		_, cd, err := cdRow(ctx, c, tenant, app)
+		cd, _, err := sub.cd(ctx, c)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"app": app, "approvers": cdApproverNames(ctx, c, ws, tenant, cd)}, nil
+		return map[string]any{sub.key(): sub.name, "approvers": cdApproverNames(ctx, c, ws, sub.tenant, cd)}, nil
 	})
 }
 
@@ -263,12 +264,13 @@ func (s *Server) handleCDApprover(action string) func(http.ResponseWriter, *http
 		if !readJSON(w, r, &req) {
 			return
 		}
-		tenant, app := r.PathValue("t"), r.PathValue("app")
+		sub := cdSubjectOf(r)
+		tenant := sub.tenant
 		s.sharedCreate(w, r, ws, req.OpID, actionBody{action, req}, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 			if (req.User == "") == (req.UserID == "") || len(req.User) > 128 || len(req.UserID) > 128 {
 				return "", nil, 0, "", invalid("user: a username, or userId: a user ID (one of them)")
 			}
-			_, cd, err := cdRow(ctx, c, tenant, app)
+			cd, app, err := sub.cd(ctx, c)
 			if err != nil {
 				return "", nil, 0, "", err
 			}
@@ -287,7 +289,7 @@ func (s *Server) handleCDApprover(action string) func(http.ResponseWriter, *http
 			if id == "" {
 				return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such member of the work space"}
 			}
-			return action, sfc.CDApproverGrant{Tenant: tenant, App: app, User: id}, expectedOr(req.Expected, cd.Revision), "app/" + app, nil
+			return action, sfc.CDApproverGrant{Tenant: tenant, App: app, User: id}, expectedOr(req.Expected, cd.Revision), sub.target(), nil
 		})
 	}
 }

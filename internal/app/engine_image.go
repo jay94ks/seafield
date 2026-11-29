@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
 	"math"
 
@@ -56,7 +57,8 @@ func serveEngineImage(ctx context.Context, tickets *engineimage.Tickets, op stri
 		return engineImageReply{}, nil, engineops.Refuse(engineops.Invalid, err)
 	case err != nil:
 		// The source could not be read now; nothing changed, so the engine
-		// may ask again.
+		// may ask again. The engine shows only "not-ready", so say why here.
+		logsub.Warnf(logsub.Registry, "engine image %s %s@%s: source not readable: %v", op, q.Repository, q.Digest, err)
 		return engineImageReply{}, nil, engineops.Refuse(engineops.NotReady, err)
 	}
 	return engineImageReply{ContentType: a.ContentType, Size: a.Size}, body, nil

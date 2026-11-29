@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"strings"
 	"sync"
@@ -70,7 +70,7 @@ func openTunnelRuntime(r *Runtime, path string) (*tunnelRuntime, error) {
 	t := &tunnelRuntime{r: r, manager: m, instances: map[[16]byte]*tunnelInstance{}}
 	if !r.historicalOwner {
 		if notes, err := m.ForeignDevices(); err == nil && len(notes) != 0 {
-			log.Printf("this server has sfc TUN devices that this node's journal did not make: %s. If they are left from an earlier cluster, remove them with ip link del", strings.Join(notes, ", "))
+			logsub.Infof(logsub.Network, "this server has sfc TUN devices that this node's journal did not make: %s. If they are left from an earlier cluster, remove them with ip link del", strings.Join(notes, ", "))
 		}
 	}
 	// Retained native journals share the current transport. Their serving
@@ -228,7 +228,7 @@ func (t *tunnelRuntime) logRefusal(peer sfcp.Identity, err error) {
 	t.refusals[peer] = reason
 	t.mu.Unlock()
 	if !same {
-		log.Printf("managed TUN path from peer=%s refused: %s", hex.EncodeToString(peer[:]), reason)
+		logsub.Warnf(logsub.Network, "managed TUN path from peer=%s refused: %s", hex.EncodeToString(peer[:]), reason)
 	}
 }
 func (t *tunnelRuntime) authorize(ctx context.Context, s *sfcp.Session, scope []byte, mtu int) error {
@@ -548,5 +548,5 @@ func (r *Runtime) warnForeignBridges() {
 	if err != nil || len(notes) == 0 {
 		return
 	}
-	log.Printf("this server has sfc bridges that this node's journal did not make: %s. If they are left from an earlier cluster, remove them with ip link del (a bridge with the same subnet as one of this cluster takes its traffic)", strings.Join(notes, ", "))
+	logsub.Infof(logsub.Network, "this server has sfc bridges that this node's journal did not make: %s. If they are left from an earlier cluster, remove them with ip link del (a bridge with the same subnet as one of this cluster takes its traffic)", strings.Join(notes, ", "))
 }

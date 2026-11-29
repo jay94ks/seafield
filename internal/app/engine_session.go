@@ -10,13 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"syscall"
 
 	"github.com/jay94ks/seafield/internal/engineevents"
 	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -110,7 +110,14 @@ func (r *Runtime) listenEngine(socket string, table *engineops.Table) error {
 		return err
 	}
 	r.engineEvents = events
-	r.Mesh.OnEngine(r.followEngineEvents)
+	r.Mesh.OnEngine(func(e *sfcp.EngineSession) {
+		go r.sendEngineLevel(e)
+		r.clusterAppDNSOnEngine()
+		r.followEngineEvents(e)
+	})
+	if g := logsub.Default(); g != nil {
+		go r.followEngineLevel(g.Levels)
+	}
 	if socket == "" {
 		socket = sfcp.DefaultEngineSocket
 		// /run/sfe is shared with sfed (its API socket); root only.
@@ -167,7 +174,7 @@ func (r *Runtime) followEngineEvents(e *sfcp.EngineSession) {
 			continue
 		}
 		if err != nil && ctx.Err() == nil {
-			log.Printf("engine events: subscription ended: %v", err)
+			logsub.Warnf(logsub.Engine, "engine events: subscription ended: %v", err)
 		}
 		return
 	}

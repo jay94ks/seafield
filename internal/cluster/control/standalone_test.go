@@ -12,12 +12,13 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"strings"
 	"testing"
 )
 
 // This is a declared input fixture. Acceptance/projection/retirement use the
 // same product Inventory and reducers; it claims no Docker/transport success.
-func standaloneCoreFixture(t *testing.T, lifetime string) (*backupCoreFixture, string) {
+func standaloneCoreFixture(t *testing.T, lifetime string, serviceLines ...string) (*backupCoreFixture, string) {
 	t.Helper()
 	f := managedDNSTaskCoreFixture(t)
 	catalog, _ := f.p.Catalog(f.s)
@@ -26,7 +27,7 @@ func standaloneCoreFixture(t *testing.T, lifetime string) (*backupCoreFixture, s
 		t.Fatal(err)
 	}
 	ctx.Deployment = "deploy"
-	raw := []byte(fmt.Sprintf("services:\n  debug:\n    image: docker.io/library/php@sha256:%s\n    cpus: '0.1'\n    mem_limit: 16m\n    networks: {lan: {ipv4_address: 10.80.1.40, aliases: [debug]}}\n    dns: [10.80.1.1]\n    x-sfc: {node: node-a}\nnetworks:\n  lan: {external: true, name: services}\n", string(bytes.Repeat([]byte{'a'}, 64))))
+	raw := []byte(fmt.Sprintf("services:\n  debug:\n    image: docker.io/library/php@sha256:%s\n    cpus: '0.1'\n    mem_limit: 16m\n%s    networks: {lan: {ipv4_address: 10.80.1.40, aliases: [debug]}}\n    x-sfc: {node: node-a}\nnetworks:\n  lan: {external: true, name: services}\n", string(bytes.Repeat([]byte{'a'}, 64)), strings.Join(serviceLines, "")))
 	b, err := deployment.CompileStandaloneDocument(raw, "debug", catalog, ctx, "shell")
 	if err != nil {
 		t.Fatal(err)

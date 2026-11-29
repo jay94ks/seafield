@@ -1,6 +1,6 @@
 # Task 하나 재시작
 
-현재 RQ4 구현을 연결 중이며 마지막 통합 검증 전이다. UI는 이 문서의 서버·CLI 계약을 소비하며 별도 작업에서 구현한다.
+현재 RQ4 구현을 연결 중이며 마지막 통합 검증 전이다. UI는 이 문서의 노드·CLI 계약을 소비하며 별도 작업에서 구현한다.
 
 ```sh
 sfcli --tenant team-a app restart shop web
@@ -13,9 +13,9 @@ sfcli --tenant team-a op show restart-web-42
 
 ## 미리보기와 수락
 
-`task-restart-plan`은 `Request.TaskRestart.Selection={App,Service,Instance}`와 `Tenant`를 받는다. 현재 사용자에게 tenant `Read`와 해당 노드 `Deploy`가 있어야 한다. credential에 `Operations`가 있으면 `restart-task`도 포함되어야 한다. 원 앱이 종료/이관 중이거나 같은 Task의 미정산 재시작이 있으면 새 요청을 받지 않는다. 원 native·실행 시각이 있는 최근 30초 이내 서명 관측과 기존 Binding을 사용한다.
+`task-restart-plan`은 typed method다. `Params`는 `{Tenant, Action?, Selection:{App,Service,Instance}}`이고 `Operation`은 비운다. 현재 사용자에게 tenant `Read`와 해당 노드 `Deploy`가 있어야 한다. credential에 `Operations`가 있으면 `restart-task`도 포함되어야 한다. 원 앱이 종료/이관 중이거나 같은 Task의 미정산 재시작이 있으면 새 요청을 받지 않는다. 원 native·실행 시각이 있는 최근 30초 이내 서명 관측과 기존 Binding을 사용한다.
 
-`Reply.TaskRestartPlan`의 형식은 다음과 같다. `[32]byte`는 기존 SFCP JSON 규칙인 32개 byte 배열이다.
+성공 `Data`는 `{Plan, ModuleEpoch}`이다. `ModuleEpoch`는 이 plan으로 만드는 변경이 쓰는 epoch다(1 이상). `Plan`의 형식은 다음과 같다. `[32]byte`는 기존 SFCP JSON 규칙인 32개 byte 배열이다.
 
 | 필드 | 의미 |
 |---|---|
@@ -43,7 +43,7 @@ CLI는 새 계획을 얻기 전에 로컬 원 operation journal을 확인한다.
 
 ## 원 결과 조회
 
-`task-restart-status`는 `Tenant`, `TaskRestart={Selection:{App},Operation}`을 받는다. 현재 tenant `Read`가 필요하며 서비스/instance를 다시 선택하지 않는다. `Reply.TaskRestartStatus`는 다음을 포함한다.
+`task-restart-status`는 typed method다. `Params`는 `{Tenant, Selection:{App 또는 Standalone}, Operation}`이다. 현재 tenant `Read`가 필요하며 서비스/instance를 다시 선택하지 않는다. 성공 `Data`는 다음을 포함한다.
 
 | 필드 | 의미 |
 |---|---|

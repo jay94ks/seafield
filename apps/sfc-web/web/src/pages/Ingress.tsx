@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 공유 자원 › 외부 접속 (UI-5A 매핑 · UI-5C 긴급 차단, 캔버스 Ingress · IngressTenant · IngressBlock · IngressIx).
+// 공유 자원 › 인그레스 (UI-5A 매핑 · UI-5C 긴급 차단, 캔버스 Ingress · IngressTenant · IngressBlock · IngressIx).
 // 매핑 조회·요청 지표·긴급 차단 적용은 sfcd 몫이다. 데몬 계약이 오기 전까지 api/ingress.ts 모양으로 목업을 쓴다.
-// 차단은 앱 정의(app.yaml)를 바꾸지 않고 작업 기록에 남는다. 서버·작업 공간·게이트웨이 범위는 시스템 관리자만 고른다.
+// 차단은 앱 정의(app.yaml)를 바꾸지 않고 작업 기록에 남는다. 노드·테넌트·게이트웨이 범위는 시스템 관리자만 고른다.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, newOpId } from '../api/client';
@@ -33,7 +33,7 @@ type Tab = 'map' | 'blocks' | 'limits' | 'history';
 type View = 'node' | 'tenant' | 'route';
 type GwFilter = 'all' | Gateway;
 type RowFilter = 'all' | 'blocked' | 'problem';
-const NEED_NET = '이 작업 공간에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다. 작업 공간 관리자에게 요청하세요.';
+const NEED_NET = '이 테넌트에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다. 테넌트 관리자에게 요청하세요.';
 const n = (x: number) => x.toLocaleString('ko-KR');
 const left = (iso?: string) => {
   if (!iso) return '해제할 때까지';
@@ -54,7 +54,7 @@ export function routeStatus(r: IngressRoute, blocks: IngressBlock[], observed = 
     return <Badge tone="er">⛔ {b ? (b.response === 'drop' ? '끊김' : b.response) : '차단'}</Badge>;
   }
   if (r.note) return <Badge tone="wa">{r.note}</Badge>;
-  // sfcd가 그 서버의 실행 상태를 아직 못 봄: 수치가 없으니 정상이라 하지 않는다.
+  // sfcd가 그 노드의 실행 상태를 아직 못 봄: 수치가 없으니 정상이라 하지 않는다.
   if (!observed) return <Badge tone="un">관찰 전</Badge>;
   if ((r.err5xx ?? 0) >= 2 || r.backends.some((b) => b.slow)) return <Badge tone="wa">느림·오류</Badge>;
   return <Badge tone="ok">정상</Badge>;
@@ -78,7 +78,7 @@ export function IngressPage() {
   return usePhone() ? <MIngress /> : <DesktopIngress />;
 }
 
-/** 휴대폰 외부 접속 (UI-M11 ③): 보기만 한 줄 · 차단 카드 · 요약 두 칸 · 호스트·경로 규칙 목록 */
+/** 휴대폰 인그레스 (UI-M11 ③): 보기만 한 줄 · 차단 카드 · 요약 두 칸 · 호스트·경로 규칙 목록 */
 function MIngress() {
   const session = useSession();
   const admin = !!session?.user.systemAdmin;
@@ -90,8 +90,8 @@ function MIngress() {
   const [view, setView] = useState<'blocks' | Flat>();
   useMobileTop(
     {
-      title: '외부 접속',
-      sub: admin ? '서버별 · 시스템 관리자' : '작업 공간별',
+      title: '인그레스',
+      sub: admin ? '노드별 · 시스템 관리자' : '테넌트별',
       wide: '차단 만들기·규칙 바꾸기는 넓은 화면에서',
       menu: [
         { label: '✦ 코디네이터에게 차단 부탁', onSelect: () => navigate('/coordinator', { state: { from: '/shared/ingress' } }) },
@@ -125,7 +125,7 @@ function MIngress() {
           ))}
         </div>
       )}
-      <Load q={q} what="외부 접속을 읽지 못했습니다">
+      <Load q={q} what="인그레스를 읽지 못했습니다">
         {(v) => {
           const up = (k: 'external' | 'local') => v.nodes.filter((x) => x.module && x[k]?.state === 'listening').length;
           const dead = v.nodes.filter((x) => x.module && x.external?.state !== 'listening' && x.local?.state !== 'listening').map((x) => x.node);
@@ -149,7 +149,7 @@ function MIngress() {
                 </div>
               </div>
               <div className="m-sec">
-                <span>외부 접속을 받는 서버</span>
+                <span>인그레스를 받는 노드</span>
                 <span className="muted">{v.nodes.filter(receivesExternal).length}</span>
               </div>
               <div className="li">
@@ -216,7 +216,7 @@ function MIngress() {
               {routeStatus(view.r, blocks, view.i.observed !== false)}
             </div>
             <dl className="mkv">
-              <dt>작업 공간</dt>
+              <dt>테넌트</dt>
               <dd>{view.i.tenant}</dd>
               <dt>게이트웨이</dt>
               <dd>
@@ -314,7 +314,7 @@ function DesktopIngress() {
         ids={view === 'route' ? 'UI-5E' : 'UI-5A'}
         after={
           <>
-            <Badge tone="un">{view === 'route' ? '도메인·경로별 · 작업 공간 사용자는 자기 작업 공간 매핑만' : admin ? '서버별 · 시스템 관리자' : '작업 공간별 · 작업 공간 사용자는 자기 작업 공간만'}</Badge>
+            <Badge tone="un">{view === 'route' ? '도메인·경로별 · 테넌트 사용자는 자기 테넌트 매핑만' : admin ? '노드별 · 시스템 관리자' : '테넌트별 · 테넌트 사용자는 자기 테넌트만'}</Badge>
             {q.data && <Badge tone="ok">실시간 · {ago(q.data.observedAt)}</Badge>}
           </>
         }
@@ -336,7 +336,7 @@ function DesktopIngress() {
       />
       <Tabs label="공유 자원 탭" items={SHARED_TABS} />
       <Tabs
-        label="외부 접속 탭"
+        label="인그레스 탭"
         sub
         items={(
           [
@@ -348,22 +348,22 @@ function DesktopIngress() {
         ).map(([k, l]) => ({ to: tabTo(k), label: l, current: tab === k }))}
       />
       {view === 'node' && (
-        <HelpBox terms="외부 접속 (ingress gateway) · 외부망 게이트웨이 (external gateway) · 로컬망 게이트웨이 (local gateway) · 공유 수신 주소 (shared listener) · L7 경로 규칙 (route: 호스트 + 경로 접두사) · 서비스 (service) · 컨테이너 (backend task) · 긴급 차단 (emergency block) · 출발지 (source IP/CIDR)">
-          <b>이 화면은</b> 바깥에서 들어온 요청이 어느 서버의 어느 수신 주소로 들어와, 어떤 호스트·경로 규칙을 거쳐, 어떤 서비스의 어느 컨테이너로 가는지 보여 줍니다. 게이트웨이는 서버마다 두 종류입니다. <b>외부망 게이트웨이</b>는 인터넷 쪽 주소로 들어오는 요청을, <b>로컬망 게이트웨이</b>는 사내·로컬 네트워크 쪽 주소로만 받습니다. 앱은 경로 규칙마다 어느 게이트웨이로 노출할지 고르고(기본은 로컬망), 각 게이트웨이의 :443·:80 하나를 여러 앱·작업 공간이 호스트 이름으로 나눠 씁니다(HTTP/HTTPS만, 인증서는 호스트마다). 문제가 생기면 <b>긴급 차단</b>으로 경로 규칙·도메인·컨테이너·앱·출발지 IP·서버·작업 공간 단위로 바로 막고, 원인을 고친 뒤 해제합니다. 차단은 앱 정의(app.yaml)를 바꾸지 않으며 모두 작업 기록에 남습니다.
+        <HelpBox terms="인그레스 (ingress gateway) · 외부망 게이트웨이 (external gateway) · 로컬망 게이트웨이 (local gateway) · 공유 수신 주소 (shared listener) · L7 경로 규칙 (route: 호스트 + 경로 접두사) · 서비스 (service) · 컨테이너 (backend task) · 긴급 차단 (emergency block) · 출발지 (source IP/CIDR)">
+          <b>이 화면은</b> 바깥에서 들어온 요청이 어느 노드의 어느 수신 주소로 들어와, 어떤 호스트·경로 규칙을 거쳐, 어떤 서비스의 어느 컨테이너로 가는지 보여 줍니다. 게이트웨이는 노드마다 두 종류입니다. <b>외부망 게이트웨이</b>는 인터넷 쪽 주소로 들어오는 요청을, <b>로컬망 게이트웨이</b>는 사내·로컬 네트워크 쪽 주소로만 받습니다. 앱은 경로 규칙마다 어느 게이트웨이로 노출할지 고르고(기본은 로컬망), 각 게이트웨이의 :443·:80 하나를 여러 앱·테넌트가 호스트 이름으로 나눠 씁니다(HTTP/HTTPS만, 인증서는 호스트마다). 문제가 생기면 <b>긴급 차단</b>으로 경로 규칙·도메인·컨테이너·앱·출발지 IP·노드·테넌트 단위로 바로 막고, 원인을 고친 뒤 해제합니다. 차단은 앱 정의(app.yaml)를 바꾸지 않으며 모두 작업 기록에 남습니다.
         </HelpBox>
       )}
       {view === 'route' && (
         <HelpBox terms="매핑 (route: 호스트 + 경로 접두사 → 서비스) · 호스트 (host) · 경로 접두사 (path prefix) · 게이트웨이 (외부망 · 로컬망) · 어디에 저장 (앱 정의 · 클러스터 앱)">
-          <b>이 화면은</b> 외부 접속 매핑을 호스트(도메인)와 경로로 묶어 보여 주고, 여기서 바로 매핑을 더하고 고치고 뺍니다. 매핑은 ‘이 호스트의 이 경로로 들어온 요청을 이 서비스로 보낸다’는 규칙입니다. 작업 공간 앱의 매핑은 그 앱의 정의(app.yaml의 외부 접속 경로)에 저장되므로, 더하거나 빼면 앱 배포처럼 변경 미리보기를 거쳐 적용되고 작업 기록에 남습니다. 클러스터 앱(sfc-web)의 매핑은 클러스터 앱 경로 설정에 저장되며 시스템 관리자만 바꿉니다.
+          <b>이 화면은</b> 인그레스 매핑을 호스트(도메인)와 경로로 묶어 보여 주고, 여기서 바로 매핑을 더하고 고치고 뺍니다. 매핑은 ‘이 호스트의 이 경로로 들어온 요청을 이 서비스로 보낸다’는 규칙입니다. 테넌트 앱의 매핑은 그 앱의 정의(app.yaml의 인그레스 경로)에 저장되므로, 더하거나 빼면 앱 배포처럼 변경 미리보기를 거쳐 적용되고 작업 기록에 남습니다. 클러스터 앱(sfc-web)의 매핑은 클러스터 앱 경로 설정에 저장되며 시스템 관리자만 바꿉니다.
         </HelpBox>
       )}
       <div className="row between" style={{ flexWrap: 'wrap', gap: 12 }}>
         <span className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-          <Segmented<View> label="보기" value={view} onChange={(v) => set('view', v)} options={[['node', '서버별'], ['tenant', '작업 공간별'], ['route', '도메인·경로별']]} disabled={admin ? undefined : { node: '서버별 보기는 시스템 관리자만 봅니다' }} />
+          <Segmented<View> label="보기" value={view} onChange={(v) => set('view', v)} options={[['node', '노드별'], ['tenant', '테넌트별'], ['route', '도메인·경로별']]} disabled={admin ? undefined : { node: '노드별 보기는 시스템 관리자만 봅니다' }} />
           {view === 'route' && <input placeholder="호스트·경로 찾기 (예: shop.example.com/api)" value={find} onChange={(e) => setFind(e.target.value)} style={{ height: 32, width: 300 }} aria-label="호스트·경로 찾기" />}
-          <select value={pick} onChange={(e) => set('pick', e.target.value)} style={{ height: 32 }} aria-label={view === 'node' ? '서버' : '작업 공간'}>
+          <select value={pick} onChange={(e) => set('pick', e.target.value)} style={{ height: 32 }} aria-label={view === 'node' ? '노드' : '테넌트'}>
             <option value="">
-              {view === 'node' ? `서버: 전체 (${nodeNames.length})` : `작업 공간: 전체 (${tenantNames.length})`}
+              {view === 'node' ? `노드: 전체 (${nodeNames.length})` : `테넌트: 전체 (${tenantNames.length})`}
             </option>
             {(view === 'node' ? nodeNames : tenantNames).map((x) => (
               <option key={x} value={x}>
@@ -384,7 +384,7 @@ function DesktopIngress() {
         </span>
       </div>
       {blocks.length > 0 && tab !== 'blocks' && <BlockBand blocks={blocks} onList={() => set('tab', 'blocks')} view={q.data} />}
-      <Load q={q} what="외부 접속을 읽지 못했습니다">
+      <Load q={q} what="인그레스를 읽지 못했습니다">
         {(v) => (
           <>
             {tab === 'map' && view === 'route' && <RoutesTab v={v} gw={gw} find={find} blocks={blocks} cluster={cq.data} onDialog={setMapDlg} onBlock={setBlock} />}
@@ -460,7 +460,7 @@ function MapTab({ v, gw, view, admin, blocks, onBlock, onRelease }: { v: Ingress
             <b>
               {ext} · {loc}
             </b>
-            <span className="small muted">{offNotes || '모든 서버 수신 중'}</span>
+            <span className="small muted">{offNotes || '모든 노드 수신 중'}</span>
           </div>
           <div className="tile">
             <span className="label">공유 수신 주소 · 호스트 규칙</span>
@@ -468,7 +468,7 @@ function MapTab({ v, gw, view, admin, blocks, onBlock, onRelease }: { v: Ingress
               {listeners.size} · {rows.filter((f) => !f.r.redirect).length + rows.filter((f) => f.r.redirect).length}
             </b>
             <span className="small muted">
-              앱 {v.instances.length}개 · 작업 공간 {tenants.size}개 · HTTP/HTTPS
+              앱 {v.instances.length}개 · 테넌트 {tenants.size}개 · HTTP/HTTPS
             </span>
           </div>
           <div className="tile">
@@ -498,7 +498,7 @@ function MapTab({ v, gw, view, admin, blocks, onBlock, onRelease }: { v: Ingress
   );
 }
 
-/** 외부 접속을 받는 서버: 외부망 게이트웨이가 수신 중인 서버와, 받지 않는 서버와 그 이유 */
+/** 인그레스를 받는 노드: 외부망 게이트웨이가 수신 중인 노드와, 받지 않는 노드와 그 이유 */
 export const receivesExternal = (x: IngressNode) => x.module && !x.isolated && x.external?.state === 'listening';
 function ExternalNodesCard({ v }: { v: IngressView }) {
   const on = v.nodes.filter(receivesExternal);
@@ -509,17 +509,17 @@ function ExternalNodesCard({ v }: { v: IngressView }) {
     return ls.join(' · ');
   };
   return (
-    <Card title={`외부 접속을 받는 서버 · ${on.length}대`} actions={<span className="small muted">외부망 게이트웨이가 수신 중인 서버</span>}>
+    <Card title={`인그레스를 받는 노드 · ${on.length}대`} actions={<span className="small muted">외부망 게이트웨이가 수신 중인 노드</span>}>
       {!v.nodes.length ? (
-        <span className="small muted">서버 정보를 받지 못했습니다.</span>
+        <span className="small muted">노드 정보를 받지 못했습니다.</span>
       ) : !on.length ? (
-        <div className="note wa small">지금 외부(인터넷 쪽) 요청을 받는 서버가 없습니다. 서버의 외부망 게이트웨이 주소를 정하거나 외부 접속 모듈을 켜세요.</div>
+        <div className="note wa small">지금 외부(인터넷 쪽) 요청을 받는 노드가 없습니다. 노드의 외부망 게이트웨이 주소를 정하거나 인그레스 모듈을 켜세요.</div>
       ) : (
         <div className="table-wrap">
           <table className="tbl">
             <thead>
               <tr>
-                <th>서버</th>
+                <th>노드</th>
                 <th>외부망 수신 주소</th>
                 <th>상태</th>
                 <th>외부 호스트</th>
@@ -560,10 +560,10 @@ function ExternalNodesCard({ v }: { v: IngressView }) {
       )}
       {off.length > 0 && (
         <span className="small muted">
-          받지 않는 서버: {off.map((x) => `${x.node} (${x.module && !x.isolated && x.external?.state === 'error' ? '외부망 게이트웨이 오류' : nodeIngressState(x)[1]})`).join(' · ')}
+          받지 않는 노드: {off.map((x) => `${x.node} (${x.module && !x.isolated && x.external?.state === 'error' ? '외부망 게이트웨이 오류' : nodeIngressState(x)[1]})`).join(' · ')}
         </span>
       )}
-      <span className="small muted">외부 도메인의 DNS 레코드는 이 서버들 가운데 도메인에 ‘연결된 서버’의 주소를 가리킵니다(외부 도메인 › 연결된 서버).</span>
+      <span className="small muted">외부 도메인의 DNS 레코드는 이 노드들 가운데 도메인에 ‘연결된 노드’의 주소를 가리킵니다(외부 도메인 › 연결된 노드).</span>
     </Card>
   );
 }
@@ -573,7 +573,7 @@ const COLS = [
   { x: 0, w: 230, title: '게이트웨이 · 수신 주소' },
   { x: 290, w: 250, title: '호스트 · 경로 규칙' },
   { x: 600, w: 190, title: '서비스' },
-  { x: 850, w: 230, title: '컨테이너 (서버 · 상태)' },
+  { x: 850, w: 230, title: '컨테이너 (노드 · 상태)' },
 ];
 const ROW = 58;
 const TOP = 24;
@@ -602,7 +602,7 @@ function buildFlow(v: IngressView, gw: GwFilter, blocks: IngressBlock[]) {
     const conf = v.nodes.find((x) => x.node === i.node)?.[r.gateway];
     const lid = `l:${i.node}/${r.gateway}/${r.port}`;
     add({ id: lid, col: 0, title: `${i.node} · ${GW_NAME[r.gateway]} :${r.port}`, sub: r.redirect ? 'http → https 넘김' : `${conf?.address ?? ''}${r.gateway === 'local' ? ' · 사내망만' : ''}` });
-    // 같은 앱이 여러 서버에 있으면 규칙 id가 겹치므로 서버를 붙인다.
+    // 같은 앱이 여러 노드에 있으면 규칙 id가 겹치므로 노드를 붙인다.
     const rid = `r:${i.node}/${r.id}`;
     const blk = r.blocked ? blocks.find((b) => b.id === r.blocked) : undefined;
     add({ id: rid, col: 1, title: `${r.host} ${r.prefix}`.trim(), sub: blk ? `⛔ 차단 중 · ${RESP_NAME[blk.response]}` : r.redirect ? '→ https 넘김' : `${i.app}${i.tenant !== 'shop' ? ` (${i.tenant})` : ''}${r.note ? ` · ${r.note}` : routeCertText(r) ? ` · 인증서 ${routeCertText(r)}` : ''}`, cls: blk ? 'bad' : undefined, menu: { label: '⛔ 이 경로 차단…', scope: { kind: 'route', tenant: i.tenant, app: i.app, node: i.node, host: r.host, prefix: r.prefix, gateway: r.gateway } }, info: `${i.app} · ${n(r.rps)}/s${r.err5xx ? ` · 5xx ${r.err5xx}%` : ''}${r.p95Ms ? ` · p95 ${r.p95Ms}ms` : ''}` });
@@ -771,7 +771,7 @@ function MapTable({ v, gw, view, blocks, onBlock, onRelease }: { v: IngressView;
   };
   return (
     <Card
-      title={`매핑 표 · ${view === 'node' ? '서버별' : '작업 공간별'}`}
+      title={`매핑 표 · ${view === 'node' ? '노드별' : '테넌트별'}`}
       actions={
         <span className="row" style={{ gap: 8 }}>
           {view === 'node' && <input placeholder="호스트·경로·컨테이너 찾기" value={find} onChange={(e) => setFind(e.target.value)} style={{ height: 32, width: 220 }} />}
@@ -804,7 +804,7 @@ function MapTable({ v, gw, view, blocks, onBlock, onRelease }: { v: IngressView;
             ) : (
               <>
                 <span>앱 · 서비스</span>
-                <span>서버 · 게이트웨이</span>
+                <span>노드 · 게이트웨이</span>
                 <span>호스트 · 경로</span>
                 <span>컨테이너</span>
                 <span>요청 · 5xx</span>
@@ -850,13 +850,13 @@ function MapTable({ v, gw, view, blocks, onBlock, onRelease }: { v: IngressView;
           ))}
         </div>
       </div>
-      <span className="small muted">줄을 누르면 그 경로의 상세가 열립니다. 컨테이너 이름은 상세에서 컨테이너 화면으로 이어집니다. 숫자는 최근 1분 평균이며 서버별 외부 접속 관측에서 옵니다.</span>
+      <span className="small muted">줄을 누르면 그 경로의 상세가 열립니다. 컨테이너 이름은 상세에서 컨테이너 화면으로 이어집니다. 숫자는 최근 1분 평균이며 노드별 인그레스 관측에서 옵니다.</span>
       {release && <ReleaseDialog b={release} onClose={() => setRelease(undefined)} onDone={onRelease} />}
     </Card>
   );
 }
 function nodeLine(x: IngressNode, v: IngressView): string {
-  if (!x.module) return `${x.node} · 외부 접속 꺼짐 (서버 설정 modules.ingress)${x.isolated ? ' · 격리됨' : ''}`;
+  if (!x.module) return `${x.node} · 인그레스 꺼짐 (노드 설정 modules.ingress)${x.isolated ? ' · 격리됨' : ''}`;
   const rules = flatten(v).filter((f) => f.i.node === x.node).length;
   const apps = new Set(v.instances.filter((i) => i.node === x.node).map((i) => i.app)).size;
   const gw = (g?: IngressNode['external']) => (g ? `${g.address} (${g.ports.map((p) => `:${p}`).join(' ')})` : '꺼짐');
@@ -864,7 +864,7 @@ function nodeLine(x: IngressNode, v: IngressView): string {
 }
 function tenantLine(t: IngressView['tenants'][number], v: IngressView): string {
   const ins = v.instances.filter((i) => i.tenant === t.tenant);
-  if (!ins.length) return `${t.tenant} · 외부 접속 없음${t.usage.length ? '' : ' · 한도 없음 (서버별 한도를 주지 않음)'}`;
+  if (!ins.length) return `${t.tenant} · 인그레스 없음${t.usage.length ? '' : ' · 한도 없음 (노드별 한도를 주지 않음)'}`;
   const rules = ins.reduce((s, i) => s + i.routes.length, 0);
   const conns = t.usage.reduce((s, u) => s + u.connections[0], 0);
   const lim = t.usage.reduce((s, u) => s + u.connections[1], 0);
@@ -878,9 +878,9 @@ function TenantLimits({ v }: { v: IngressView }) {
   return (
     <>
       {shown.map((t) => (
-        <Card key={t.tenant} title={`${t.tenant} · 서버별 외부 접속 한도와 사용량`} actions={<Link to={`/system/tenants/${t.tenant}`}>한도 바꾸기 (작업 공간 상세) →</Link>}>
+        <Card key={t.tenant} title={`${t.tenant} · 노드별 인그레스 한도와 사용량`} actions={<Link to={`/system/tenants/${t.tenant}`}>한도 바꾸기 (테넌트 상세) →</Link>}>
           <UsageTable t={t} />
-          <span className="small muted">한도는 작업 공간 × 서버마다 정해진 값(MaxIngressInstances·Listeners·Requests·Connections·BufferBytes)입니다. 넘으면 새 배포가 거부되고 실행 중에는 새 요청을 거절합니다.</span>
+          <span className="small muted">한도는 테넌트 × 노드마다 정해진 값(MaxIngressInstances·Listeners·Requests·Connections·BufferBytes)입니다. 넘으면 새 배포가 거부되고 실행 중에는 새 요청을 거절합니다.</span>
         </Card>
       ))}
     </>
@@ -895,7 +895,7 @@ function UsageTable({ t, buffer = true }: { t: IngressView['tenants'][number]; b
   return (
     <div className="gtbl">
       <div className="gr th" style={{ gridTemplateColumns: cols }}>
-        <span>서버</span>
+        <span>노드</span>
         <span>인스턴스</span>
         <span>호스트 규칙</span>
         <span>동시 요청</span>
@@ -928,7 +928,7 @@ function GatewaysCard({ v, onDone }: { v: IngressView; onDone: () => void }) {
     ) : (
       <span className="muted">꺼짐{local ? ' (로컬망 주소를 정하지 않음)' : ''}</span>
     );
-  // 맞는 규칙 없음·출발지 거절 수는 시스템 관리자에게만 온다. 서버마다 두 게이트웨이를 더해 한 줄로.
+  // 맞는 규칙 없음·출발지 거절 수는 시스템 관리자에게만 온다. 노드마다 두 게이트웨이를 더해 한 줄로.
   const counters = v.nodes.flatMap((x) => {
     const gs = [x.external, x.local].filter((g): g is GatewayConf => !!g && (g.unmatched !== undefined || g.sourceRejected !== undefined));
     if (!gs.length) return [];
@@ -936,10 +936,10 @@ function GatewaysCard({ v, onDone }: { v: IngressView; onDone: () => void }) {
     return [`${x.node} 최근 규칙 없음 ${sum('unmatched')} · 출발지 거절 ${sum('sourceRejected')}`];
   });
   return (
-    <Card title="서버별 게이트웨이 구성" actions={<Menu label="게이트웨이 설정" className="btn" button="게이트웨이 설정…" items={v.nodes.map((x) => ({ label: x.node, onSelect: () => setEdit(x) }))} />}>
+    <Card title="노드별 게이트웨이 구성" actions={<Menu label="게이트웨이 설정" className="btn" button="게이트웨이 설정…" items={v.nodes.map((x) => ({ label: x.node, onSelect: () => setEdit(x) }))} />}>
       <div className="gtbl">
         <div className="gr th" style={{ gridTemplateColumns: '0.5fr 1.6fr 1.6fr 0.7fr' }}>
-          <span>서버</span>
+          <span>노드</span>
           <span>외부망 게이트웨이 (인터넷 쪽)</span>
           <span>로컬망 게이트웨이 (사내·로컬 네트워크 쪽)</span>
           <span>상태</span>
@@ -950,7 +950,7 @@ function GatewaysCard({ v, onDone }: { v: IngressView; onDone: () => void }) {
             {x.module ? conf(x.external) : <span className="muted">꺼짐</span>}
             {x.module ? conf(x.local, true) : <span className="muted">꺼짐</span>}
             <span className="row" style={{ gap: 4 }}>
-              {!x.module ? <Badge tone="un">외부 접속 모듈 꺼짐</Badge> : x.external && x.local ? <Badge tone="ok">둘 다 수신 중</Badge> : <Badge tone="ok">{x.external ? '외부망만' : '로컬망만'}</Badge>}
+              {!x.module ? <Badge tone="un">인그레스 모듈 꺼짐</Badge> : x.external && x.local ? <Badge tone="ok">둘 다 수신 중</Badge> : <Badge tone="ok">{x.external ? '외부망만' : '로컬망만'}</Badge>}
               <GatewayConfBadge c={x.configuration} />
             </span>
           </div>
@@ -961,7 +961,7 @@ function GatewaysCard({ v, onDone }: { v: IngressView; onDone: () => void }) {
           {counters.join(' \u00a0·\u00a0 ')} <span className="muted">(시스템 관리자에게만 보임)</span>
         </span>
       )}
-      <span className="small muted">두 게이트웨이는 서로 다른 주소에서 따로 받습니다. 외부망 주소에 로컬망 규칙이 새는 일은 없습니다(0.0.0.0·:: 같은 모든 주소 수신은 공유 수신 주소에서 쓸 수 없음). 작업 공간마다 외부망 노출 허용 여부와 호스트 이름 목록을 게이트웨이별로 정합니다(작업 공간 상세). 주소는 서버 설정 또는 이 화면에서 시스템 관리자가 정합니다.</span>
+      <span className="small muted">두 게이트웨이는 서로 다른 주소에서 따로 받습니다. 외부망 주소에 로컬망 규칙이 새는 일은 없습니다(0.0.0.0·:: 같은 모든 주소 수신은 공유 수신 주소에서 쓸 수 없음). 테넌트마다 외부망 노출 허용 여부와 호스트 이름 목록을 게이트웨이별로 정합니다(테넌트 상세). 주소는 노드 설정 또는 이 화면에서 시스템 관리자가 정합니다.</span>
       <TenantExposure v={v} />
       {edit && <GatewayDialog x={edit} onClose={() => setEdit(undefined)} onDone={onDone} />}
     </Card>
@@ -972,15 +972,15 @@ export function GatewayConfBadge({ c }: { c?: IngressNode['configuration'] }) {
   if (!c) return null;
   return (
     <>
-      <Badge tone="tag" title={c.source === 'cluster' ? '이 화면에서 정한 클러스터 설정 (서버 파일보다 우선)' : '서버 설정 파일의 값'}>
-        {c.source === 'cluster' ? `클러스터 설정 r${c.revision}` : '서버 파일'}
+      <Badge tone="tag" title={c.source === 'cluster' ? '이 화면에서 정한 클러스터 설정 (노드 파일보다 우선)' : '노드 설정 파일의 값'}>
+        {c.source === 'cluster' ? `클러스터 설정 r${c.revision}` : '노드 파일'}
       </Badge>
       {c.error ? (
         <Badge tone="er" title={c.error}>
           적용 실패
         </Badge>
       ) : c.appliedRevision < c.revision ? (
-        <Badge tone="pr" title={`서버가 적용한 것은 r${c.appliedRevision}`}>적용 중</Badge>
+        <Badge tone="pr" title={`노드가 적용한 것은 r${c.appliedRevision}`}>적용 중</Badge>
       ) : null}
     </>
   );
@@ -989,7 +989,7 @@ function TenantExposure({ v }: { v: IngressView }) {
   return (
     <div className="gtbl">
       <div className="gr th" style={{ gridTemplateColumns: '0.6fr 1fr 2fr' }}>
-        <span>작업 공간</span>
+        <span>테넌트</span>
         <span>외부망 노출</span>
         <span>쓸 수 있는 호스트</span>
       </div>
@@ -1002,7 +1002,7 @@ function TenantExposure({ v }: { v: IngressView }) {
       ))}
       <div className="gr" style={{ gridTemplateColumns: '1fr' }}>
         <span className="small muted">
-          작업 공간 상세에서 시스템 관리자가 정합니다. 허용되지 않은 작업 공간이 app.yaml에 <span className="mono">gateway: external</span>을 쓰면 배포가 거부됩니다.
+          테넌트 상세에서 시스템 관리자가 정합니다. 허용되지 않은 테넌트가 app.yaml에 <span className="mono">gateway: external</span>을 쓰면 배포가 거부됩니다.
         </span>
       </div>
     </div>
@@ -1011,13 +1011,13 @@ function TenantExposure({ v }: { v: IngressView }) {
 /** 사설·내부 주소(10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) */
 export const privateIp = (h: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h) || /^f[cd][0-9a-f]{2}:/i.test(h);
 const SCOPE_TEXT: Record<string, string> = { public: '공인', private: '사설', loopback: '루프백' };
-/** 주소 칸 아래 고르기: 이 서버에 실제로 있는 주소(루프백 제외). 누르면 칸에 넣는다 */
+/** 주소 칸 아래 고르기: 이 노드에 실제로 있는 주소(루프백 제외). 누르면 칸에 넣는다 */
 function AddrPick({ list, value, disabled, onPick }: { list?: LocalAddress[]; value: string; disabled: boolean; onPick: (a: string) => void }) {
-  if (!list) return <span className="small muted">이 서버의 주소를 읽는 중…</span>;
+  if (!list) return <span className="small muted">이 노드의 주소를 읽는 중…</span>;
   const shown = list.filter((a) => a.scope !== 'loopback');
-  if (!shown.length) return <span className="small muted">이 서버의 주소 목록을 받지 못했습니다. 직접 적으세요.</span>;
+  if (!shown.length) return <span className="small muted">이 노드의 주소 목록을 받지 못했습니다. 직접 적으세요.</span>;
   return (
-    <div className="row" style={{ gap: 4, flexWrap: 'wrap' }} role="group" aria-label="이 서버의 주소">
+    <div className="row" style={{ gap: 4, flexWrap: 'wrap' }} role="group" aria-label="이 노드의 주소">
       {shown.map((a) => (
         <button
           key={`${a.iface}/${a.address}`}
@@ -1037,7 +1037,7 @@ function AddrPick({ list, value, disabled, onPick }: { list?: LocalAddress[]; va
 export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose: () => void; onDone?: () => void }) {
   const toast = useToast();
   const c = x.configuration;
-  // 지금 설정(sfcd configuration)을 먼저, 비었으면 관측한 바인딩, 그것도 없으면 이 서버의 접속 주소와 기본값으로 채운다.
+  // 지금 설정(sfcd configuration)을 먼저, 비었으면 관측한 바인딩, 그것도 없으면 이 노드의 접속 주소와 기본값으로 채운다.
   // 채운 값은 제안일 뿐이라 운용자가 고친 뒤 저장한다(켜기 칸은 지금 상태 그대로).
   const some = <T,>(a?: T[] | null) => (a && a.length ? a : undefined);
   const [extOn, setExtOn] = useState(c?.external ? c.external.enabled : !!x.external);
@@ -1052,7 +1052,7 @@ export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose:
   const [extPorts, setExtPorts] = useState((some(c?.external?.ports) ?? some(x.external?.ports) ?? [443, 80]).join(', '));
   const [locPorts, setLocPorts] = useState((some(c?.local?.ports) ?? some(x.local?.ports) ?? [443]).join(', '));
   const [src, setSrc] = useState((some(c?.local?.sources) ?? ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']).join(', '));
-  // 서버에 실제로 있는 주소(web-api 55). 고를 수 있게 칸 아래에 보이고, 빈 주소 칸은 여기서 먼저 채운다
+  // 노드에 실제로 있는 주소(web-api 55). 고를 수 있게 칸 아래에 보이고, 빈 주소 칸은 여기서 먼저 채운다
   const [addrs, setAddrs] = useState<LocalAddress[]>();
   useEffect(() => {
     const ac = new AbortController();
@@ -1073,7 +1073,7 @@ export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose:
         const s = suggestGatewayAddresses(list);
         if (!ext && s.external) (setExt(s.external), setFilled((f) => [...f, '외부망 주소']));
         if (!loc && s.local) (setLoc(s.local), setFilled((f) => [...f, '로컬망 주소']));
-        // 목록이 비었거나(서버에 닿지 못함) 맞는 주소가 없으면 접속 주소로 짐작한다
+        // 목록이 비었거나(노드에 닿지 못함) 맞는 주소가 없으면 접속 주소로 짐작한다
         if ((!ext && !s.external) || (!loc && !s.local)) void fromEndpoint(!ext && !s.external, !loc && !s.local);
       },
       () => {
@@ -1089,14 +1089,14 @@ export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose:
   const ports = (s: string) => s.split(',').map((p) => Number(p.trim())).filter((p) => p > 0 && p < 65536);
   const srcList = src.split(',').map((s) => s.trim()).filter(Boolean);
   const bad = (extOn && (!ext.trim() || anyAddr(ext) || !ports(extPorts).length)) || (locOn && (!loc.trim() || anyAddr(loc) || !ports(locPorts).length)) || srcList.some((s) => !CIDR_RE.test(s));
-  // 목록을 받았을 때만 견준다(빈 목록 = 서버에 닿지 못함)
+  // 목록을 받았을 때만 견준다(빈 목록 = 노드에 닿지 못함)
   const have = new Set((addrs ?? []).map((a) => a.address));
   const notLocal = have.size ? [...(extOn && ext.trim() && !anyAddr(ext) ? [ext.trim()] : []), ...(locOn && loc.trim() && !anyAddr(loc) ? [loc.trim()] : [])].filter((a, i, all) => !have.has(a) && all.indexOf(a) === i) : [];
   const applied = m.op?.state === 'applied';
   const stale = m.op?.state === 'failed' && m.op.resultCode === 1;
   useEffect(() => {
     if (!applied) return;
-    toast(`${x.node} 게이트웨이 설정을 받았습니다. 서버가 적용하면 상태에 보입니다.`);
+    toast(`${x.node} 게이트웨이 설정을 받았습니다. 노드가 적용하면 상태에 보입니다.`);
     onDone?.();
     onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1112,7 +1112,7 @@ export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose:
     if (m.error || (m.op && m.op.state !== 'applied')) m.reset();
     const e = ext.trim();
     const l = loc.trim();
-    // 외부망은 출발지를 받지 않는다(외부망 sources는 422). revision은 이 서버 gateway record의 것(처음 0).
+    // 외부망은 출발지를 받지 않는다(외부망 sources는 422). revision은 이 노드 gateway record의 것(처음 0).
     await m.run(
       gatewayPath(x.node),
       {
@@ -1143,21 +1143,21 @@ export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose:
         <div className="row small" style={{ gap: 6 }}>
           <span className="muted">지금 설정</span>
           <GatewayConfBadge c={c} />
-          {c.source === 'file' && <span className="muted">저장하면 클러스터 설정이 생겨 서버 파일보다 우선합니다.</span>}
+          {c.source === 'file' && <span className="muted">저장하면 클러스터 설정이 생겨 노드 파일보다 우선합니다.</span>}
         </div>
       )}
-      {c?.error && <div className="note er small">서버가 마지막 설정을 적용하지 못했습니다: {c.error}</div>}
+      {c?.error && <div className="note er small">노드가 마지막 설정을 적용하지 못했습니다: {c.error}</div>}
       {filled.length > 0 && (
         <div className="note info small">
-          비어 있던 {[...new Set(filled)].join(', ')} 칸은 이 서버의 주소와 기본값으로 채웠습니다. 확인하고 필요하면 고친 뒤 저장하세요. 켜기는 지금 상태 그대로입니다.
+          비어 있던 {[...new Set(filled)].join(', ')} 칸은 이 노드의 주소와 기본값으로 채웠습니다. 확인하고 필요하면 고친 뒤 저장하세요. 켜기는 지금 상태 그대로입니다.
         </div>
       )}
       <div className="g2">
-        <Field label="외부망 주소" hint="인터넷 쪽, 이 서버의 실제 주소 · 0.0.0.0 안 됨" error={extOn && anyAddr(ext) ? '모든 주소 수신은 쓸 수 없습니다' : undefined}>
+        <Field label="외부망 주소" hint="인터넷 쪽, 이 노드의 실제 주소 · 0.0.0.0 안 됨" error={extOn && anyAddr(ext) ? '모든 주소 수신은 쓸 수 없습니다' : undefined}>
           <input className="mono" value={ext} disabled={!extOn} onChange={(e) => setExt(e.target.value)} />
           <AddrPick list={addrs} value={ext} disabled={!extOn} onPick={setExt} />
         </Field>
-        <Field label="로컬망 주소" hint="사내망 쪽, 이 서버의 실제 주소" error={locOn && anyAddr(loc) ? '모든 주소 수신은 쓸 수 없습니다' : undefined}>
+        <Field label="로컬망 주소" hint="사내망 쪽, 이 노드의 실제 주소" error={locOn && anyAddr(loc) ? '모든 주소 수신은 쓸 수 없습니다' : undefined}>
           <input className="mono" value={loc} disabled={!locOn} onChange={(e) => setLoc(e.target.value)} />
           <AddrPick list={addrs} value={loc} disabled={!locOn} onPick={setLoc} />
         </Field>
@@ -1168,7 +1168,7 @@ export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose:
           <input className="mono" value={locPorts} disabled={!locOn} onChange={(e) => setLocPorts(e.target.value)} />
         </Field>
       </div>
-      {notLocal.length > 0 && <div className="note wa small">{notLocal.join(', ')}은(는) 지금 이 서버의 주소 목록에 없습니다. 저장하면 서버가 다시 확인하고, 없는 주소면 거절합니다.</div>}
+      {notLocal.length > 0 && <div className="note wa small">{notLocal.join(', ')}은(는) 지금 이 노드의 주소 목록에 없습니다. 저장하면 노드가 다시 확인하고, 없는 주소면 거절합니다.</div>}
       <Field label="로컬망이 받을 출발지" hint="이 밖에서 온 요청은 연결 단계에서 거부" error={srcList.some((s) => !CIDR_RE.test(s)) ? 'IP 또는 CIDR, 쉼표로 나눔' : undefined}>
         <input className="mono" value={src} disabled={!locOn} onChange={(e) => setSrc(e.target.value)} />
       </Field>
@@ -1180,11 +1180,11 @@ export function GatewayDialog({ x, onClose, onDone }: { x: IngressNode; onClose:
       </label>
       {extOn && x.external && ext.trim() !== x.external.address && (
         <div className="note wa small">
-          외부망 주소를 바꾸면 이 서버의 외부망 규칙 {x.external.rules}개가 새 주소에서 받습니다. DNS가 옛 주소를 가리키면 <Link to="/system/domains">외부 도메인</Link> 화면에서 같이 바꾸세요.
+          외부망 주소를 바꾸면 이 노드의 외부망 규칙 {x.external.rules}개가 새 주소에서 받습니다. DNS가 옛 주소를 가리키면 <Link to="/system/domains">외부 도메인</Link> 화면에서 같이 바꾸세요.
         </div>
       )}
-      <span className="small muted">서버가 주소와 포트를 미리 확인한 뒤 받습니다. 앱·단독 컨테이너의 ports와 겹치면 거절됩니다. 받은 뒤 실제 수신은 서버가 따로 적용하고, 실패하면 이 서버 줄에 ‘적용 실패’로 보입니다.</span>
-      {stale && <div className="note wa small">그사이 이 서버의 게이트웨이 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.</div>}
+      <span className="small muted">노드가 주소와 포트를 미리 확인한 뒤 받습니다. 앱·단독 컨테이너의 ports와 겹치면 거절됩니다. 받은 뒤 실제 수신은 노드가 따로 적용하고, 실패하면 이 노드 줄에 ‘적용 실패’로 보입니다.</span>
+      {stale && <div className="note wa small">그사이 이 노드의 게이트웨이 설정이 바뀌었습니다. 창을 닫고 다시 열어 주세요.</div>}
       {m.op && m.op.state !== 'applied' && !stale && <OpPanel op={m.op} onChange={m.setOp} />}
       <MutationError error={m.error} />
     </Dialog>
@@ -1213,8 +1213,8 @@ function GatewayHooks({ admin, nodes }: { admin: boolean; nodes: IngressNode[] }
   const gwText = (l: WebhookLink) => {
     const g = l.scope.gateway;
     if (!g || g === 'all') return '모든 게이트웨이';
-    if (g === 'public' || g === 'external') return '외부망 · 모든 서버';
-    if (g === 'local') return '로컬망 · 모든 서버';
+    if (g === 'public' || g === 'external') return '외부망 · 모든 노드';
+    if (g === 'local') return '로컬망 · 모든 노드';
     return `로컬망 · ${g}`;
   };
   const rows = (lq.data?.items ?? []).filter((l) => !l.scope.app);
@@ -1258,7 +1258,7 @@ function GatewayHooks({ admin, nodes }: { admin: boolean; nodes: IngressNode[] }
           )
         }
       </Load>
-      <span className="small muted">경로 규칙별 웹훅은 외부 접속 상세에서 연결합니다. 게이트웨이 웹훅은 시스템 관리자만, 경로 규칙 웹훅은 그 작업 공간의 Network 관리 권한으로 연결합니다. 바깥 장애로 게이트웨이 전체가 끊겨도 부를 수 있게 외부 호출 웹훅을 하나 이상 두기를 권합니다.</span>
+      <span className="small muted">경로 규칙별 웹훅은 인그레스 상세에서 연결합니다. 게이트웨이 웹훅은 시스템 관리자만, 경로 규칙 웹훅은 그 테넌트의 Network 관리 권한으로 연결합니다. 바깥 장애로 게이트웨이 전체가 끊겨도 부를 수 있게 외부 호출 웹훅을 하나 이상 두기를 권합니다.</span>
       {add && <IngressHookDialog nodes={nodes} hooks={hq.data?.items ?? []} onClose={() => setAdd(false)} onDone={() => void lq.refresh()} />}
       {del && <UnlinkDialog l={del} onClose={() => setDel(undefined)} onDone={() => void lq.refresh()} />}
     </Card>
@@ -1307,8 +1307,8 @@ function IngressHookDialog({ nodes, hooks, onClose, onDone }: { nodes: IngressNo
     >
       <Field label="게이트웨이">
         <select value={gw} onChange={(e) => setGw(e.target.value)}>
-          <option value="external">외부망 · 모든 서버</option>
-          <option value="local">로컬망 · 모든 서버</option>
+          <option value="external">외부망 · 모든 노드</option>
+          <option value="local">로컬망 · 모든 노드</option>
           <option value="all">모든 게이트웨이</option>
           {nodes
             .filter((x) => x.local)
@@ -1427,7 +1427,7 @@ function BlocksTab({ blocks, admin, v, onChange }: { blocks: IngressBlock[]; adm
                 <span>
                   {b.by} · {fmtTime(b.at)}
                 </span>
-                <span>{b.state === 'lifting' ? <Badge tone="pr">해제 중 · 서버 적용 {b.nodes.filter((x) => x.state === 'lifted').length}/{b.nodes.length}</Badge> : b.until ? left(b.until) : '해제할 때까지'}</span>
+                <span>{b.state === 'lifting' ? <Badge tone="pr">해제 중 · 노드 적용 {b.nodes.filter((x) => x.state === 'lifted').length}/{b.nodes.length}</Badge> : b.until ? left(b.until) : '해제할 때까지'}</span>
                 <span className="row" style={{ gap: 6 }} onClick={(e) => e.stopPropagation()}>
                   {b.state !== 'lifting' && (
                     <>
@@ -1479,12 +1479,12 @@ function BlocksTab({ blocks, admin, v, onChange }: { blocks: IngressBlock[]; adm
       ) : (
         <span className="muted small">걸린 차단이 없습니다.</span>
       )}
-      <span className="small muted">지난 차단은 기록 탭과 작업 기록에 남습니다. 서버별 적용 상태는 줄을 펼치면 보입니다. 해제한 차단은 모든 서버가 해제를 적용할 때까지 이 표에 남고(기간·해제 단추 없음), 위쪽 띠·매핑 그림·차단 개수에서는 빠집니다.</span>
+      <span className="small muted">지난 차단은 기록 탭과 작업 기록에 남습니다. 노드별 적용 상태는 줄을 펼치면 보입니다. 해제한 차단은 모든 노드가 해제를 적용할 때까지 이 표에 남고(기간·해제 단추 없음), 위쪽 띠·매핑 그림·차단 개수에서는 빠집니다.</span>
       {release && <ReleaseDialog b={release} onClose={() => setRelease(undefined)} onDone={onChange} />}
     </Card>
   );
 }
-// 결과가 불확실할 때(응답을 못 받음)만 같은 opId로 다시 보낸다. 서버가 답한 오류면 새 opId.
+// 결과가 불확실할 때(응답을 못 받음)만 같은 opId로 다시 보낸다. 클러스터가 답한 오류면 새 opId.
 const nextOpId = (e: unknown, cur: string) => (e instanceof ApiError ? newOpId() : cur);
 function ExtendPop({ b, disabled, onDone }: { b: IngressBlock; disabled: boolean; onDone: () => void }) {
   const toast = useToast();
@@ -1586,11 +1586,11 @@ function LimitsTab({ v }: { v: IngressView }) {
       {v.tenants
         .filter((t) => t.usage.length)
         .map((t) => (
-          <Card key={t.tenant} title={`${t.tenant} · 서버별 한도와 사용량`} actions={<Link to={`/system/tenants/${t.tenant}`}>한도 바꾸기 →</Link>}>
+          <Card key={t.tenant} title={`${t.tenant} · 노드별 한도와 사용량`} actions={<Link to={`/system/tenants/${t.tenant}`}>한도 바꾸기 →</Link>}>
             <UsageTable t={t} buffer={false} />
           </Card>
         ))}
-      <span className="small muted">작업 공간 × 서버 한도는 작업 공간 상세에서 바꿉니다.</span>
+      <span className="small muted">테넌트 × 노드 한도는 테넌트 상세에서 바꿉니다.</span>
     </>
   );
 }
@@ -1648,7 +1648,7 @@ function HistoryTab() {
       )}
       {err !== undefined && <MutationError error={err} />}
       <span className="small muted">
-        게이트웨이·분배·비우기·도메인 정책·차단의 수락 기록입니다(서버에 실제 적용된 것과는 따로). 자세한 작업 내용은 <Link to="/system/ops">작업 기록</Link>에 남습니다.
+        게이트웨이·분배·비우기·도메인 정책·차단의 수락 기록입니다(노드에 실제 적용된 것과는 따로). 자세한 작업 내용은 <Link to="/system/ops">작업 기록</Link>에 남습니다.
       </span>
       {open && (
         <Drawer title={open.what} onClose={() => setOpen(undefined)}>
@@ -1682,9 +1682,9 @@ const KINDS: [BlockKind, string, (s: BlockScope) => string, boolean][] = [
   ['task', '컨테이너', () => '그 컨테이너로만 요청을 보내지 않음', false],
   ['app', '앱 전체', () => '이 앱의 모든 호스트 규칙 (같은 :443의 다른 앱은 그대로)', false],
   ['source', '출발지 IP', () => 'IP·CIDR에서 오는 요청 (모든 앱 또는 고른 앱)', false],
-  ['node', '서버', () => '그 서버의 게이트웨이 전부 또는 외부망만 · 시스템 관리자', true],
-  ['tenant', '작업 공간', () => '작업 공간의 모든 앱 · 시스템 관리자', true],
-  ['gateway', '게이트웨이', () => '외부망 게이트웨이 전체 (모든 서버) · 시스템 관리자', true],
+  ['node', '노드', () => '그 노드의 게이트웨이 전부 또는 외부망만 · 시스템 관리자', true],
+  ['tenant', '테넌트', () => '테넌트의 모든 앱 · 시스템 관리자', true],
+  ['gateway', '게이트웨이', () => '외부망 게이트웨이 전체 (모든 노드) · 시스템 관리자', true],
 ];
 export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressView; preset?: BlockScope; admin: boolean; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
@@ -1699,7 +1699,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
   const [prefix, setPrefix] = useState(preset?.prefix ?? hostRoutes.find((f) => !f.r.blocked)?.r.prefix ?? hostRoutes[0]?.r.prefix ?? '/');
   const apps = [...new Map(v.instances.filter((i) => canNet(i.tenant)).map((i) => [`${i.tenant}/${i.app}`, i])).values()];
   const [appKey, setAppKey] = useState(preset?.app ? `${preset.tenant}/${preset.app}` : (apps.find((i) => i.tenant === cur) ?? apps[0]) ? `${(apps.find((i) => i.tenant === cur) ?? apps[0]).tenant}/${(apps.find((i) => i.tenant === cur) ?? apps[0]).app}` : '');
-  // route·task·app 차단은 서버 하나의 매핑에 걸린다. 앱이 여러 서버에 있으면 서버를 고른다(없으면 422 scope.node).
+  // route·task·app 차단은 노드 하나의 매핑에 걸린다. 앱이 여러 노드에 있으면 노드를 고른다(없으면 422 scope.node).
   const [pickNode, setPickNode] = useState(preset?.node ?? '');
   const appInsts = v.instances.filter((i) => `${i.tenant}/${i.app}` === appKey);
   const inst = appInsts.find((i) => i.node === pickNode) ?? appInsts[0];
@@ -1783,12 +1783,12 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
         return srcList.length ? <>{srcList.join(', ')}에서 오는 요청을 {srcApp ? srcApp.split('/')[1] : '모든 앱'}에서 {RESP_NAME[response]}로 막습니다.</> : null;
       case 'node': {
         const r = rows.filter((f) => f.i.node === node && (nodeGw === 'all' || f.r.gateway === nodeGw));
-        return <>{GW_NAME.external}{nodeGw === 'all' ? '·로컬망' : ''} 규칙 {r.length}개, 요청 약 {n(r.reduce((s, f) => s + f.r.rps, 0))}/s가 {RESP_NAME[response]}{response === 'drop' ? '' : '를 받습니다'}. {nodeGw === 'external' ? '로컬망 게이트웨이와 ' : ''}다른 서버는 그대로입니다.</>;
+        return <>{GW_NAME.external}{nodeGw === 'all' ? '·로컬망' : ''} 규칙 {r.length}개, 요청 약 {n(r.reduce((s, f) => s + f.r.rps, 0))}/s가 {RESP_NAME[response]}{response === 'drop' ? '' : '를 받습니다'}. {nodeGw === 'external' ? '로컬망 게이트웨이와 ' : ''}다른 노드는 그대로입니다.</>;
       }
       case 'tenant':
-        return <>{tenantSel}의 모든 앱 외부 접속이 막힙니다. 다른 작업 공간은 그대로입니다.</>;
+        return <>{tenantSel}의 모든 앱 인그레스가 막힙니다. 다른 테넌트는 그대로입니다.</>;
       case 'gateway':
-        return <>{gwSel === 'all' ? '모든 게이트웨이' : `${GW_NAME[gwSel]} 게이트웨이`}가 모든 서버에서 막힙니다.</>;
+        return <>{gwSel === 'all' ? '모든 게이트웨이' : `${GW_NAME[gwSel]} 게이트웨이`}가 모든 노드에서 막힙니다.</>;
     }
   };
   const adminOnly = KINDS.find(([k]) => k === kind)?.[3];
@@ -1802,7 +1802,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
       setDone(b);
       onDone();
     } catch (e) {
-      // 서버가 답한 오류면 새 opId, 응답을 못 받았으면 같은 opId로 다시 보낸다.
+      // 클러스터가 답한 오류면 새 opId, 응답을 못 받았으면 같은 opId로 다시 보낸다.
       if (e instanceof ApiError) setOpId(newOpId());
       setError(e);
     } finally {
@@ -1857,7 +1857,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
           ))}
         </div>
         <div className="note ok small">✓ 차단했습니다. {applied.map((x) => `${x.node}가 ${((x.ms ?? 0) / 1000).toFixed(1)}초 만에 적용했습니다.`).join(' ')}</div>
-        {pending.length > 0 && <div className="note wa small">{pending.map((x) => x.node).join(', ')}이(가) 응답하지 않아 그 서버에는 아직 적용되지 않았습니다. 서버가 돌아오면 바로 적용합니다.</div>}
+        {pending.length > 0 && <div className="note wa small">{pending.map((x) => x.node).join(', ')}이(가) 응답하지 않아 그 노드에는 아직 적용되지 않았습니다. 노드가 돌아오면 바로 적용합니다.</div>}
       </Dialog>
     );
   }
@@ -1874,13 +1874,13 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
       footer={
         <>
           <span className="small muted" style={{ marginRight: 'auto' }}>
-            적용까지 보통 2초 · 서버별 적용 확인을 보여 줍니다
+            적용까지 보통 2초 · 노드별 적용 확인을 보여 줍니다
           </span>
           <button type="button" className="btn" onClick={onClose}>
             취소
           </button>
           <button type="button" className="btn estop" disabled={blocked} onClick={() => void submit()}>
-            {kind === 'task' ? '빼기' : adminOnly ? `${kind === 'node' ? (nodeGw === 'external' ? '외부망' : '서버') : kind === 'tenant' ? '작업 공간' : '게이트웨이'} 차단` : '지금 차단'}
+            {kind === 'task' ? '빼기' : adminOnly ? `${kind === 'node' ? (nodeGw === 'external' ? '외부망' : '노드') : kind === 'tenant' ? '테넌트' : '게이트웨이'} 차단` : '지금 차단'}
           </button>
         </>
       }
@@ -1890,7 +1890,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
         {KINDS.map(([k, l, d, needAdmin]) => {
           const off = needAdmin && !admin;
           return (
-            <label key={k} className={`opt ${kind === k ? 'on' : ''} ${off ? 'off' : ''}`} title={off ? '시스템 관리자만 고를 수 있습니다. 작업 공간 사용자는 자기 작업 공간 안의 경로·컨테이너·앱·출발지만 막습니다.' : undefined}>
+            <label key={k} className={`opt ${kind === k ? 'on' : ''} ${off ? 'off' : ''}`} title={off ? '시스템 관리자만 고를 수 있습니다. 테넌트 사용자는 자기 테넌트 안의 경로·컨테이너·앱·출발지만 막습니다.' : undefined}>
               <input type="radio" name="blk-kind" checked={kind === k} disabled={off} onChange={() => (setKind(k), setTyped(''), setResponse(k === 'source' ? 'drop' : '503'))} />
               <span>
                 <b>{l}</b>
@@ -1928,7 +1928,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
           )}
         </div>
       )}
-      {kind === 'route' && <span className="small muted">외부 접속의 최소 매핑 단위는 경로 규칙입니다. 규칙과 정확히 같은 것만 막을 수 있고, 규칙에 없는 하위 경로(/admin/login)는 막을 수 없습니다. 하위 경로만 막아야 하면 app.yaml에 그 경로 규칙을 먼저 추가합니다. 차단된 요청은 더 짧은 규칙(/)으로 넘어가지 않습니다.</span>}
+      {kind === 'route' && <span className="small muted">인그레스의 최소 매핑 단위는 경로 규칙입니다. 규칙과 정확히 같은 것만 막을 수 있고, 규칙에 없는 하위 경로(/admin/login)는 막을 수 없습니다. 하위 경로만 막아야 하면 app.yaml에 그 경로 규칙을 먼저 추가합니다. 차단된 요청은 더 짧은 규칙(/)으로 넘어가지 않습니다.</span>}
       {kind === 'host' && (
         <div className="gtbl">
           <div className="gr th" style={{ gridTemplateColumns: '1fr 1.4fr 0.8fr' }}>
@@ -1957,7 +1957,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
         </Field>
       )}
       {nodeChoices.length > 1 && (
-        <Field label="서버" hint="이 앱은 여러 서버에 있습니다. 차단은 서버 하나에 겁니다.">
+        <Field label="노드" hint="이 앱은 여러 노드에 있습니다. 차단은 노드 하나에 겁니다.">
           <select value={(kind === 'route' ? routeF?.i.node : inst?.node) ?? ''} onChange={(e) => (setPickNode(e.target.value), kind === 'task' && setTask(''))}>
             {nodeChoices.map((i) => (
               <option key={i.node} value={i.node}>
@@ -2015,7 +2015,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
       )}
       {kind === 'node' && (
         <div className="g2">
-          <Field label="서버">
+          <Field label="노드">
             <select value={node} onChange={(e) => (setNode(e.target.value), setTyped(''))}>
               {v.nodes
                 .filter((x) => x.module)
@@ -2035,7 +2035,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
         </div>
       )}
       {kind === 'tenant' && (
-        <Field label="작업 공간">
+        <Field label="테넌트">
           <select value={tenantSel} onChange={(e) => (setTenantSel(e.target.value), setTyped(''))}>
             {v.tenants.map((t) => (
               <option key={t.tenant} value={t.tenant}>
@@ -2048,8 +2048,8 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
       {kind === 'gateway' && (
         <Field label="게이트웨이">
           <select value={gwSel} onChange={(e) => (setGwSel(e.target.value as 'external' | 'local' | 'all'), setTyped(''))}>
-            <option value="external">외부망 (모든 서버)</option>
-            <option value="local">로컬망 (모든 서버)</option>
+            <option value="external">외부망 (모든 노드)</option>
+            <option value="local">로컬망 (모든 노드)</option>
             <option value="all">모든 게이트웨이</option>
           </select>
         </Field>

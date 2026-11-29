@@ -5,6 +5,7 @@
 // 서명 비밀·헤더 토큰은 만들 때 한 번만 받거나 보내고 화면 상태에 남기지 않는다.
 import { api, q } from './client';
 import type { TrashRef } from './trash';
+import { tr } from '../i18n';
 
 export type HookKind = 'external' | 'internal';
 export type HookRole = 'notify' | 'decide';
@@ -17,7 +18,7 @@ export interface HookTarget {
   port: number;
   path: string;
   scheme?: 'http' | 'https';
-  /** https일 때 작업 공간 CA가 믿지 않는 인증서도 받기 */
+  /** https일 때 테넌트 CA가 믿지 않는 인증서도 받기 */
   insecureSkipVerify?: boolean;
 }
 export interface Webhook {
@@ -54,8 +55,8 @@ export interface Delivery {
 export interface WebhookLink {
   id: string;
   point: LinkPoint;
-  scope: { tenant?: string; app?: string; gateway?: string; /** 외부 접속 경로 규칙 id */ route?: string };
-  /** 외부 접속 경로 규칙 웹훅의 조건 (예: 5xx 2% 넘게 1분) */
+  scope: { tenant?: string; app?: string; gateway?: string; /** 인그레스 경로 규칙 id */ route?: string };
+  /** 인그레스 경로 규칙 웹훅의 조건 (예: 5xx 2% 넘게 1분) */
   condition?: string;
   events: string[];
   webhook: string;
@@ -114,41 +115,41 @@ export const deliveries = (name: string, cursor?: string, signal?: AbortSignal) 
 export const webhookLinks = (p: { point?: LinkPoint; tenant?: string; app?: string } = {}, signal?: AbortSignal) => api.get<{ items: WebhookLink[] }>(`/webhook-links${q(p)}`, signal);
 
 export const createCdLink = (tenant: string, app: string, b: CdLinkInput) => api.post<WebhookLink>('/webhook-links', { point: 'cd', scope: { tenant, app }, ...b });
-/** 지점 연결 (외부 접속 게이트웨이·경로 등). 자동 배포는 createCdLink */
+/** 지점 연결 (인그레스 게이트웨이·경로 등). 자동 배포는 createCdLink */
 // point=ingress: 조건은 threshold(error-rate는 5xx %, latency는 p95 ms)·minutes(0~60)로 보내고, 목록의 condition은 웹 데몬이 만든다.
 export const createLink = (b: { point: LinkPoint; scope: WebhookLink['scope']; events: string[]; webhook: string; threshold?: number; minutes?: number; recover?: boolean; group?: boolean }) => api.post<WebhookLink>('/webhook-links', b);
 export const putLink = (id: string, b: Partial<CdLinkInput> & { revision: number }) => api.put<WebhookLink>(`/webhook-links/${enc(id)}`, b);
 export const deleteLink = (id: string) => api.del<void>(`/webhook-links/${enc(id)}`);
 
 export const CD_EVENTS: [string, string][] = [
-  ['candidate-created', '후보 생김'],
-  ['approval-required', '승인 대기'],
-  ['approved', '승인됨'],
-  ['rejected', '반려됨'],
-  ['sync-started', '동기화 시작'],
-  ['sync-succeeded', '성공'],
-  ['sync-failed', '실패'],
-  ['drift-detected', 'Git과 다름'],
-  ['paused', '일시정지'],
-  ['resumed', '다시 시작'],
-  ['rolled-back', '되돌림'],
+  ['candidate-created', tr('후보 생김')],
+  ['approval-required', tr('승인 대기')],
+  ['approved', tr('승인됨')],
+  ['rejected', tr('반려됨')],
+  ['sync-started', tr('동기화 시작')],
+  ['sync-succeeded', tr('성공')],
+  ['sync-failed', tr('실패')],
+  ['drift-detected', tr('Git과 다름')],
+  ['paused', tr('일시정지')],
+  ['resumed', tr('다시 시작')],
+  ['rolled-back', tr('되돌림')],
 ];
-export const CD_KIND_NAME: Record<CdHookKind, string> = { 'pre-sync': '배포 전 확인', 'post-sync': '배포 후 확인', notify: '알림' };
+export const CD_KIND_NAME: Record<CdHookKind, string> = { 'pre-sync': tr('배포 전 확인'), 'post-sync': tr('배포 후 확인'), notify: tr('알림') };
 export const HOOK_NAME_RE = /^[a-z][a-z0-9-]{0,30}$/;
-export const ROLE_NAME: Record<HookRole, string> = { notify: '알림', decide: '판단' };
-export const FORMAT_NAME: Record<HookFormat, string> = { sfc: 'Seafield Cluster 기본 JSON', slack: 'Slack', teams: 'Teams', pagerduty: 'PagerDuty Events v2' };
-export const SIGN_NAME: Record<HookSign, string> = { hmac: 'HMAC', token: '헤더 토큰', none: '없음 (주소가 비밀)' };
-export const POINT_NAME: Record<LinkPoint | 'test', string> = { incident: '장애 대응', cd: '자동 배포', ingress: '외부 접속', test: '시험' };
+export const ROLE_NAME: Record<HookRole, string> = { notify: tr('알림'), decide: tr('판단') };
+export const FORMAT_NAME: Record<HookFormat, string> = { sfc: tr('Seafield Cluster 기본 JSON'), slack: 'Slack', teams: 'Teams', pagerduty: 'PagerDuty Events v2' };
+export const SIGN_NAME: Record<HookSign, string> = { hmac: 'HMAC', token: tr('헤더 토큰'), none: tr('없음 (주소가 비밀)') };
+export const POINT_NAME: Record<LinkPoint | 'test', string> = { incident: tr('장애 대응'), cd: tr('자동 배포'), ingress: tr('인그레스'), test: tr('시험') };
 export const targetText = (w: Webhook) => (w.kind === 'internal' && w.target ? `${w.tenant ?? ''} / ${w.target.app} / ${w.target.service} :${w.target.port} ${w.target.path}` : (w.url ?? '—'));
 /** 사설·루프백·링크 로컬 주소: 외부 호출로는 막고 '클러스터 내부'를 안내한다 */
 export const privateHost = (u: string) => /^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?|\[?f[cd])/i.test(u);
 /** 클러스터 내부 호출 실패 code는 그대로 보이고 뜻을 붙인다 */
 const CALL_ERR: Record<string, string> = {
-  SERVICE_NO_READY_TASK: '상태 검사를 통과한 컨테이너 없음',
-  SERVICE_CALL_TIMEOUT: '시간 초과',
-  SERVICE_CALL_REFUSED: '연결 거부',
-  SERVICE_CALL_TOO_LARGE: '본문·응답이 너무 큼',
-  RATE_LIMITED: '호출 한도 초과',
-  SERVICE_CALL_TLS: 'TLS 연결 실패',
+  SERVICE_NO_READY_TASK: tr('상태 검사를 통과한 컨테이너 없음'),
+  SERVICE_CALL_TIMEOUT: tr('시간 초과'),
+  SERVICE_CALL_REFUSED: tr('연결 거부'),
+  SERVICE_CALL_TOO_LARGE: tr('본문·응답이 너무 큼'),
+  RATE_LIMITED: tr('호출 한도 초과'),
+  SERVICE_CALL_TLS: tr('TLS 연결 실패'),
 };
 export const callError = (e: string) => (CALL_ERR[e] ? `${e} (${CALL_ERR[e]})` : e);

@@ -40,12 +40,6 @@ func (b *sourceTestBackend) RecoverPublication(ctx context.Context, s access.Ses
 	}
 	return b.store.UploadedFact(ctx, d, id, true)
 }
-func (b *sourceTestBackend) StagePublicationModule(ctx context.Context, s access.Session, d checker.SourceDescriptor, id [32]byte, a checker.ModuleArchive) (checker.ModuleFact, error) {
-	return b.StageModule(ctx, s, d, a)
-}
-func (b *sourceTestBackend) RecoverPublicationModule(ctx context.Context, s access.Session, d checker.SourceDescriptor, _ [32]byte, pin checker.ModulePin) (checker.ModuleFact, error) {
-	return b.RecoverModule(ctx, s, d, pin)
-}
 func (b *sourceTestBackend) ValidatePublication(context.Context, access.Session, checker.SourceDescriptor, [32]byte, []byte) (*checker.SourceFact, []checker.SourceDiagnostic, error) {
 	return nil, nil, checker.ErrSourceStore
 }

@@ -3,6 +3,7 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/imagebuild"
@@ -10,11 +11,11 @@ import (
 
 func TestDraftRequestRejectsMixedSelectorsAndMutationWithoutProof(t *testing.T) {
 	q := imagebuild.DraftRequest{Context: "editable", Kind: "plan"}
-	r := BuildDraftQuery{Tenant: "tenant", Request: q}
+	r := api.BuildDraftQuery{Tenant: "tenant", Request: q}
 	if !r.Valid() {
 		t.Fatal("draft plan request rejected")
 	}
-	if (BuildDraftQuery{Request: q}).Valid() {
+	if (api.BuildDraftQuery{Request: q}).Valid() {
 		t.Fatal("draft without tenant accepted")
 	}
 	for _, raw := range []string{
@@ -22,7 +23,7 @@ func TestDraftRequestRejectsMixedSelectorsAndMutationWithoutProof(t *testing.T) 
 		`{"Tenant":"tenant","Request":{"Context":"editable","Kind":"plan"},"Node":"other"}`,
 		`{"Tenant":"tenant","Request":{"Context":"editable","Kind":"plan"},"Query":{"Part":"tree"}}`,
 	} {
-		if strict([]byte(raw), &BuildDraftQuery{}) == nil {
+		if strict([]byte(raw), &api.BuildDraftQuery{}) == nil {
 			t.Fatal("mixed draft selector accepted", raw)
 		}
 	}

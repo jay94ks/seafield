@@ -56,16 +56,30 @@ func appRow(ctx context.Context, c sfc.Conn, tenant, app string) (sfc.AppView, e
 }
 
 // GET /t/{t}/apps/{app}/cd → {app, deployment, health, operation, cd}: the
-// row's CD view (the same object as apps[].cd).
+// row's CD view (the same object as apps[].cd). GET
+// /t/{t}/standalone/{name}/cd → {standalone, cd}: a kept standalone's.
 func (s *Server) handleCD(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	sub := cdSubjectOf(r)
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (map[string]any, error) {
-		a, cd, err := cdRow(ctx, c, r.PathValue("t"), r.PathValue("app"))
-		if err != nil {
-			return nil, err
+		var out map[string]any
+		var cd *sfc.AppCD
+		if sub.standalone {
+			var err error
+			if cd, _, err = sub.cd(ctx, c); err != nil {
+				return nil, err
+			}
+			// Web CD checks (webhook probes) are app-only.
+			return map[string]any{"standalone": sub.name, "cd": cd}, nil
+		} else {
+			a, acd, err := cdRow(ctx, c, sub.tenant, sub.name)
+			if err != nil {
+				return nil, err
+			}
+			cd = acd
+			out = map[string]any{"app": a.App, "deployment": a.Deployment, "health": a.Health, "operation": a.Operation, "cd": cd}
 		}
-		out := map[string]any{"app": a.App, "deployment": a.Deployment, "health": a.Health, "operation": a.Operation, "cd": cd}
 		// webhook: the newest check (post-sync once it ran); checks: both.
-		checks := s.cdCheckView(s.requestLang(r, ws), r.PathValue("t"), r.PathValue("app"), hex.EncodeToString(cd.CandidateDigest[:]))
+		checks := s.cdCheckView(s.requestLang(r, ws), sub.tenant, sub.name, hex.EncodeToString(cd.CandidateDigest[:]))
 		var newest map[string]any
 		for _, k := range []string{"pre-sync", "post-sync"} {
 			if v, ok := checks[k].(map[string]any); ok {
@@ -109,7 +123,8 @@ func (s *Server) cdAction(w http.ResponseWriter, r *http.Request, ws *webSession
 	if !readJSON(w, r, &req) {
 		return
 	}
-	tenant, app := r.PathValue("t"), r.PathValue("app")
+	sub := cdSubjectOf(r)
+	tenant := sub.tenant
 	choose := action == sfc.ActionSyncApp || action == sfc.ActionRecoverApp
 	if choose && req.Operation == "" {
 		req.Operation = "sync-" + req.OpID
@@ -119,15 +134,15 @@ func (s *Server) cdAction(w http.ResponseWriter, r *http.Request, ws *webSession
 		Req    any
 	}{action, req}
 	s.sharedCreate(w, r, ws, req.OpID, body, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		if choose && deployment.ResourceKey("task", "tenant", app, req.Operation) == "" {
-			return "", nil, 0, "", invalid("operation: lowercase letters, digits and -, starting with a letter, at most 63")
-		}
 		if !choose && (req.Operation != "" || req.Candidate != "") {
 			return "", nil, 0, "", invalid("operation and candidate are for sync and recover only")
 		}
-		_, cd, err := cdRow(ctx, c, tenant, app)
+		cd, app, err := sub.cd(ctx, c)
 		if err != nil {
 			return "", nil, 0, "", err
+		}
+		if choose && deployment.ResourceKey("task", "tenant", app, req.Operation) == "" {
+			return "", nil, 0, "", invalid("operation: lowercase letters, digits and -, starting with a letter, at most 63")
 		}
 		q := control.AppCDChange{Tenant: tenant, App: app}
 		if choose {
@@ -135,14 +150,14 @@ func (s *Server) cdAction(w http.ResponseWriter, r *http.Request, ws *webSession
 				return "", nil, 0, "", &httpErr{http.StatusConflict, "no-candidate", "there is no source candidate to deploy"}
 			}
 			if req.Candidate != "" && req.Candidate != hex.EncodeToString(cd.CandidateDigest[:]) {
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "candidate-changed", "the source candidate changed; read the app again"}
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "candidate-changed", "the source candidate changed; read the " + sub.key() + " again"}
 			}
 			q.Choice = &control.AppDeliveryChoice{Operation: req.Operation, Candidate: cd.CandidateDigest, Registration: cd.Registration}
 			if err := cdTarget(&q, cd, req.Expected); err != nil {
 				return "", nil, 0, "", err
 			}
 		}
-		return action, q, expectedOr(req.Expected, cd.Revision), "app/" + app, nil
+		return action, q, expectedOr(req.Expected, cd.Revision), sub.target(), nil
 	})
 }
 

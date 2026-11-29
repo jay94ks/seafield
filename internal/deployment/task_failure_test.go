@@ -60,3 +60,58 @@ func TestTaskPreparationFailureEndsTheDeployment(t *testing.T) {
 	released.Native = NeverObservedNative
 	x.save(x.e.Observe(x.e.Revision(), signCompletion(x, released), x.now))
 }
+
+// "Fix it and deploy again": a new deploy replaces a Failed execution once
+// nothing of it is still being sent, retires the Task that never started
+// and runs to Succeeded. While a send is open it still waits.
+func TestNewDeployReplacesASettledFailedDeployment(t *testing.T) {
+	x := newInventoryFixture(t)
+	db := ResourceKey("task", "tenant", "php-mysql", "db")
+	x.before(db)
+	x.prepare(db)
+	cmd := x.send(db)
+	x.save(x.e.Commit(x.e.Revision(), db, cmd, x.apply(cmd)))
+	o := x.observation(db, false, false)
+	o.Native, o.Applied, o.Failure = NeverObservedNative, false, FailureProcessUser
+	x.save(x.e.Observe(x.e.Revision(), signCompletion(x.executionFixture, o), x.now))
+	x.sync()
+	if x.e.Status() != "Failed" || !x.e.settledFailure() {
+		t.Fatal("fixture status", x.e.Status())
+	}
+	// A later step whose send is still open keeps the original pending.
+	web := ResourceKey("task", "tenant", "php-mysql", "web")
+	for _, s := range x.b.Steps() {
+		if st, _ := x.e.Stage(s.Key); st.Command == nil && s.Key != web {
+			if open, _, err := x.e.Prepare(x.f.c, x.e.Revision(), s.Key, x.shared.Object(s.Key), x.now); err == nil {
+				if open.settledFailure() {
+					t.Fatal("a prepared send counted as settled", s.Key)
+				}
+				break
+			}
+		}
+	}
+	b, ctx := x.current(smallCompose(t))
+	x.keep(x.a.BeginDeploy(x.a.Revision(), x.f.c, ctx, b, "retry", "submitter", 1, false))
+	x.b = b
+	x.e, _ = x.a.Execution()
+	if x.e.d.Operation != "retry" || len(x.a.d.History) != 1 || x.a.d.History[0].ID != "operation" || !x.a.d.History[0].Failed {
+		t.Fatal("the failed deploy was not kept in history", x.a.d.History)
+	}
+	closeReplacementWave(t, x)
+	applyReplacementWave(t, x)
+	for _, s := range x.b.Steps() {
+		if st, _ := x.e.Stage(s.Key); st.Command == nil {
+			x.completeStep(s.Key)
+			x.sync()
+		}
+	}
+	if _, ok := x.a.Retirement(); !ok {
+		x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
+		x.e, _ = x.a.Execution()
+	}
+	x.save(x.e.Finish(x.e.Revision(), x.now))
+	x.sync()
+	if x.e.Status() != "Succeeded" || x.e.ActiveOperation() != "retry" {
+		t.Fatal("the redeploy did not finish", x.e.Status())
+	}
+}

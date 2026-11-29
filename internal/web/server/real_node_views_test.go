@@ -14,7 +14,7 @@ import (
 )
 
 // The server screens on two real sfcd nodes: summary, Raft status, disks,
-// mesh links and a Raft compaction, and that a workspace manager sees none
+// mesh links and a Raft compaction, and that a tenant manager sees none
 // of the cluster-wide ones.
 func TestRealServerNodeViews(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -36,7 +36,7 @@ func TestRealServerNodeViews(t *testing.T) {
 			t.Fatalf("alice %s: %d %v", p, code, out)
 		}
 	}
-	// the workspace views: its storage roots' disks only, links without the
+	// the tenant views: its storage roots' disks only, links without the
 	// sides' observations
 	if code, out := f.do("GET", "/api/v1/disks?tenant=shop", nil); code != 200 {
 		t.Fatalf("tenant disks: %d %v", code, out)

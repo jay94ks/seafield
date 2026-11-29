@@ -182,7 +182,7 @@ func verifyManagedNonVoterCDProbe(t *testing.T, ctx context.Context, leader, pro
 	case <-ctx.Done():
 		t.Fatal("non-voter post-I/O probe response", ctx.Err())
 	}
-	if _, err := client.Query(ctx, peer, operator, "apps", "tenant"); err != nil {
+	if _, err := client.AppPage(ctx, peer, operator, "tenant", ""); err != nil {
 		t.Fatal("current Viewer lost ordinary Read", err)
 	}
 	denied(operator, "tenant")

@@ -5,19 +5,19 @@ package sfc
 import (
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/nodestorage"
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // Real product types. Aliases keep signing bytes and stored originals
 // byte-compatible with sfcd.
 type (
-	Ticket           = userauth.Ticket
+	Ticket           = api.Ticket
 	KeyProof         = access.KeyProof
 	Session          = access.Session
 	Scope            = access.Scope
@@ -29,8 +29,8 @@ type (
 	UserOperation    = control.UserOperation
 	Result           = state.Result
 	ResultCode       = state.Code
-	UserView         = userauth.UserView
-	TenantView       = userauth.TenantView
+	UserView         = api.UserView
+	TenantView       = api.TenantView
 	NodeCLIPolicy    = access.NodeCLIPolicy
 	SessionApproval  = access.SessionApproval
 	PublicUser       = access.PublicUser
@@ -48,8 +48,8 @@ type (
 	MeshLinkView      = control.MeshLinkView
 	MeshLinkEnd       = control.MeshLinkEnd
 	// RaftStatus: `raft-status` (Reply.RaftStatus), system admin.
-	RaftStatus     = userauth.RaftStatus
-	RaftNodeStatus = userauth.RaftNodeStatus
+	RaftStatus     = api.RaftStatus
+	RaftNodeStatus = api.RaftNodeStatus
 	StorageRoot    = nodestorage.Root
 	// EventsPage: typed `events`.
 	EventsPage = eventlog.Page

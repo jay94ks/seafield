@@ -204,7 +204,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
       </div>
       <ScopeSection u={u} />
       <UserShellSection u={u} />
-      <span className="small muted">작업 공간 권한은 작업 공간 화면의 구성원 탭에서 바꿉니다.</span>
+      <span className="small muted">테넌트 권한은 테넌트 화면의 구성원 탭에서 바꿉니다.</span>
       {inv === 'revoke' && <RevokeInviteDialog u={u} onClose={() => setInv(undefined)} onDone={onDone} />}
       {inv && inv !== 'revoke' && <InviteDialog u={u} mode={inv} onClose={() => setInv(undefined)} onDone={onDone} />}
     </Drawer>

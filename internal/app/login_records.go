@@ -5,7 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"sync"
 	"time"
 
@@ -30,7 +30,7 @@ func (r *Runtime) recordLogin(rec loginlog.Record) {
 		return
 	}
 	if err := store.Add(rec, time.Now()); err != nil {
-		log.Printf("login record not kept: %v", err)
+		logsub.Warnf(logsub.Diag, "login record not kept: %v", err)
 	}
 }
 

@@ -11,6 +11,9 @@ ConditionPathExists=/etc/sfc/node.yaml
 
 [Service]
 ExecStart=@LIBDIR@/bin/sfcd --config /etc/sfc/node.yaml run
+# systemctl reload sfcd: re-read node.yaml diagnostics only
+# (devel/design/diagnostics.md 3절); other changes need a restart.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
 # 70: the engine failed in a way a restart does not fix.

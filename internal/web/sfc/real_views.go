@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"maps"
 	"slices"
 	"strings"
@@ -20,34 +21,34 @@ import (
 // This file holds the real adapter's page reads whose web type is now the
 // product type (R04 step 2): the server shapes them for the screen.
 
-func (c *realConn) Lifecycles(ctx context.Context, tenant, after string) (userauth.LifecyclesPage, error) {
-	return realCall(ctx, c, "lifecycles", func(u userauth.Client, s access.Session) (userauth.LifecyclesPage, error) {
-		return u.Lifecycles(ctx, c.peer, s, userauth.LifecyclesQuery{Tenant: tenant, After: after})
+func (c *realConn) Lifecycles(ctx context.Context, tenant, after string) (api.LifecyclesPage, error) {
+	return realCall(ctx, c, "lifecycles", func(u userauth.Client, s access.Session) (api.LifecyclesPage, error) {
+		return u.Lifecycles(ctx, c.peer, s, api.LifecyclesQuery{Tenant: tenant, After: after})
 	})
 }
 
 func (c *realConn) AppUploads(ctx context.Context, tenant, after string) (Page[AppUploadView], error) {
-	reply, err := realCall(ctx, c, "app-uploads", func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+	reply, err := realCall(ctx, c, "app-uploads", func(u userauth.Client, s access.Session) (api.AppUploadsPage, error) {
 		return u.AppUploadPage(ctx, c.peer, s, tenant, after)
 	})
 	if err != nil {
 		return Page[AppUploadView]{}, err
 	}
-	return Page[AppUploadView]{Items: reply.Uploads, Next: reply.UploadsNext, Revision: reply.AppsRootRevision}, nil
+	return Page[AppUploadView]{Items: reply.Items, Next: reply.Next, Revision: reply.RootRevision}, nil
 }
 
 func (c *realConn) Apps(ctx context.Context, tenant, after string) (Page[AppView], error) {
-	reply, err := realCall(ctx, c, "apps", func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+	reply, err := realCall(ctx, c, "apps", func(u userauth.Client, s access.Session) (api.AppsPage, error) {
 		return u.AppPage(ctx, c.peer, s, tenant, after)
 	})
 	if err != nil {
 		return Page[AppView]{}, err
 	}
-	items := make([]AppView, 0, len(reply.Apps))
-	for _, a := range reply.Apps {
+	items := make([]AppView, 0, len(reply.Items))
+	for _, a := range reply.Items {
 		items = append(items, appView(a))
 	}
-	return Page[AppView]{Items: items, Next: reply.AppsNext, Revision: reply.AppsRootRevision}, nil
+	return Page[AppView]{Items: items, Next: reply.Next, Revision: reply.RootRevision}, nil
 }
 
 // appView is the screen form of an apps row: the CD view is flattened to
@@ -96,14 +97,14 @@ func (c *realConn) StandaloneOperation(ctx context.Context, tenant, name, id str
 // appOperation is an exact operation result. Steps are the steps a
 // current deploy still waits on; sfcd keeps no start time.
 func (c *realConn) appOperation(ctx context.Context, m, tenant string, q control.AppOperationRequest) (AppOperation, error) {
-	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (api.AppOperationReply, error) {
 		return u.AppOperation(ctx, c.peer, s, tenant, q)
 	})
 	if err != nil {
 		return AppOperation{}, err
 	}
-	v := reply.AppOperation
-	if v == nil || !v.Found || v.Operation == nil {
+	v := reply.Operation
+	if !v.Found || v.Operation == nil {
 		return AppOperation{}, fail(m, CodeMissing, "")
 	}
 	app := v.App
@@ -133,17 +134,17 @@ func (c *realConn) AppSource(ctx context.Context, tenant, app string, version ui
 }
 
 func (c *realConn) AppRevisions(ctx context.Context, tenant, app, after string) (Page[AppRevision], error) {
-	reply, err := realCall(ctx, c, "app-revisions", func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+	reply, err := realCall(ctx, c, "app-revisions", func(u userauth.Client, s access.Session) (control.AppRevisionsPage, error) {
 		return u.AppRevisions(ctx, c.peer, s, tenant, control.AppSourceSelection{App: app}, after)
 	})
 	if err != nil {
 		return Page[AppRevision]{}, err
 	}
-	items := make([]AppRevision, 0, len(reply.AppRevisions))
-	for _, v := range reply.AppRevisions {
+	items := make([]AppRevision, 0, len(reply.Versions))
+	for _, v := range reply.Versions {
 		items = append(items, appRevision(v))
 	}
-	return Page[AppRevision]{Items: items, Next: reply.AppRevisionsNext, Revision: reply.AppRevisionsRootRevision}, nil
+	return Page[AppRevision]{Items: items, Next: reply.Next, Revision: reply.RootRevision}, nil
 }
 
 // appRevision: Kind "cd" for a CD sync, "web-local" for a change of local
@@ -161,33 +162,33 @@ func appRevision(v control.AppRevisionView) AppRevision {
 }
 
 func (c *realConn) Standalones(ctx context.Context, tenant, after string) (Page[StandaloneView], error) {
-	reply, err := realCall(ctx, c, "standalone-list", func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+	reply, err := realCall(ctx, c, "standalone-list", func(u userauth.Client, s access.Session) (api.StandalonesPage, error) {
 		return u.StandalonePage(ctx, c.peer, s, tenant, "", after)
 	})
 	if err != nil {
 		return Page[StandaloneView]{}, err
 	}
-	items := make([]StandaloneView, 0, len(reply.Standalones))
-	for _, v := range reply.Standalones {
+	items := make([]StandaloneView, 0, len(reply.Items))
+	for _, v := range reply.Items {
 		items = append(items, StandaloneViewOf(tenant, v, nil))
 	}
-	return Page[StandaloneView]{Items: items, Next: reply.StandaloneNext, Revision: reply.AppsRootRevision}, nil
+	return Page[StandaloneView]{Items: items, Next: reply.Next, Revision: reply.RootRevision}, nil
 }
 
 // Standalone is one row with its stored definition (app-source of the
 // standalone's current revision).
 func (c *realConn) Standalone(ctx context.Context, tenant, name string) (StandaloneView, error) {
 	const m = "standalone-get"
-	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (userauth.Reply, error) {
+	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (api.StandalonesPage, error) {
 		return u.StandalonePage(ctx, c.peer, s, tenant, name, "")
 	})
 	if err != nil {
 		return StandaloneView{}, err
 	}
-	if len(reply.Standalones) != 1 || reply.Standalones[0].Metadata.Name != name {
+	if len(reply.Items) != 1 || reply.Items[0].Metadata.Name != name {
 		return StandaloneView{}, fail(m, CodeMissing, "")
 	}
-	v := reply.Standalones[0]
+	v := reply.Items[0]
 	doc, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) ([]byte, error) {
 		raw, _, err := u.ReadAppSource(ctx, c.peer, s, tenant, control.AppSourceSelection{Standalone: name})
 		return raw, err
@@ -220,7 +221,7 @@ func taskView(t control.TaskView) Task {
 	if t.Standalone != "" {
 		app = t.Standalone
 	}
-	v := Task{Tenant: t.Tenant, App: app, Service: t.Service, Instance: t.TaskID, Node: t.Node, Image: t.Image, Generation: t.Generation,
+	v := Task{Tenant: t.Tenant, App: app, Standalone: t.Standalone != "", Service: t.Service, Instance: t.TaskID, Node: t.Node, Image: t.Image, Generation: t.Generation,
 		Desired: t.Desired, Observed: t.Observed, Health: "none", ObservedAt: int64(t.ObservedAt)}
 	if t.RestartCount != nil {
 		v.Restarts = int(*t.RestartCount)
@@ -263,7 +264,7 @@ func planChanges(changes []deployment.Change) ([]PlanChange, string) {
 // AppPlan.Standalone stays nil.
 func (c *realConn) AppPlan(ctx context.Context, req AppPlanRequest) (AppPlan, error) {
 	const m = "app-plan-stream"
-	q := control.AppPlanRequest{Document: req.Document, Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, Force: req.Force, Move: req.Move, Standalone: req.Standalone}
+	q := control.AppPlanRequest{Document: req.Document, Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, Force: req.Force, Move: req.Move, Standalone: req.Standalone, Ingress: req.Ingress, Expected: req.Expected}
 	raw, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) ([]byte, error) {
 		return u.StreamAppPlan(ctx, c.peer, s, req.Tenant, q)
 	})

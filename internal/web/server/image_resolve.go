@@ -104,7 +104,7 @@ func viewImageResolve(input string, res control.ImageResolveResult) imageResolve
 		}
 	}
 	if !v.Trusted {
-		v.Reason = "no trust rule of this workspace matches " + res.Normalized
+		v.Reason = "no trust rule of this tenant matches " + res.Normalized
 	}
 	return v
 }

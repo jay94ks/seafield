@@ -170,6 +170,14 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 					return err
 				}
 			}
+			// A Task in a surge window also keeps its original generation
+			// as a draining backend until the wave stops it.
+			if e, ok := apps.Execution(g.Goal.Tenant, g.Goal.App); ok {
+				if spec, err = deployment.ResolveIngressSurge(p.Cluster, key, objects[key], objects, e); err != nil {
+					return err
+				}
+				spec.BindingRevision = s.Index()
+			}
 			entry := apps.entries[appKey(g.Goal.Tenant, g.Goal.App)]
 			for service := range spec.Services {
 				for at := range spec.Services[service].Backends {

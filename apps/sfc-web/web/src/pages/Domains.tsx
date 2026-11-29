@@ -43,7 +43,7 @@ import { Menu } from '../components/Menu';
 import { Tabs } from '../components/Tabs';
 import { useToast } from '../components/Toast';
 import { usePoll } from '../lib/usePoll';
-import { ago, fmtTime } from '../lib/format';
+import { ago, fmtTime, hhmmss } from '../lib/format';
 import { certStoreLive, dnsProvidersLive, domainListLive, ingressLive } from '../lib/liveTopics';
 
 export const DOMAIN_TABS = (domains?: number, certs?: number) => [
@@ -60,8 +60,16 @@ export function Logo({ vendor, sm }: { vendor: string; sm?: boolean }) {
   );
 }
 
-export const dnsErrorText = (e: unknown) => (e instanceof ApiError ? (DNS_ERROR[e.code] ?? e.message) : String(e));
+// 닿지 못함은 원인(이름 풀기·연결·TLS·공급자 5xx·응답 형식)이 여러 가지라 클러스터가 준 detail을 함께 보인다.
+export const dnsErrorText = (e: unknown) => {
+  if (!(e instanceof ApiError)) return String(e);
+  const text = DNS_ERROR[e.code] ?? e.message;
+  const detail = e.body.detail?.trim();
+  return e.code === 'dns-unavailable' && detail ? `${text} (${detail})` : text;
+};
 const day = (iso?: string) => (iso ? iso.slice(0, 10) : '');
+/** 요청 여유: 지금 바로 보낼 수 있는 수와 다시 가득 차는 시각 */
+const allowance = (remaining: number, resetAt?: string) => (remaining < 0 ? '—' : `${remaining}${resetAt ? ` · ${hhmmss(resetAt)} 리셋` : ''}`);
 
 /** 도메인 하나의 상태: 공급자에서 읽은 값과 Seafield가 만든 때의 지문을 비교한다. */
 export function zoneState(z: DnsZoneView | undefined, error: unknown, noProvider?: boolean): { tone: Tone; text: string; fix: boolean } {
@@ -196,7 +204,6 @@ function DesktopDomains() {
   >();
   const vendors = vq.data?.items ?? [];
   const vendorName = (id: string) => vendors.find((v) => v.id === id)?.name ?? id;
-  const rate = (id: string) => (vendors.find((v) => v.id === id)?.capabilities as { rateLimit?: { requests: number } } | undefined)?.rateLimit?.requests;
 
   const refreshAll = () => {
     pq.refresh();
@@ -207,7 +214,7 @@ function DesktopDomains() {
   const test = async (p: DnsProvider) => {
     try {
       const r = await checkDnsProvider(p.id);
-      toast(`✓ ${p.name} 연결 정상${r.provider.remaining >= 0 ? ` · 남은 요청 ${r.provider.remaining}${rate(p.vendor) ? `/${rate(p.vendor)}` : ''}` : ''}${r.provider.tokenExpires ? ` · 토큰 ${day(r.provider.tokenExpires)} 만료` : ''}`);
+      toast(`✓ ${p.name} 연결 정상${r.provider.remaining >= 0 ? ` · 요청 여유 ${allowance(r.provider.remaining, r.provider.resetAt)}` : ''}${r.provider.tokenExpires ? ` · 토큰 ${day(r.provider.tokenExpires)} 만료` : ''}`);
     } catch (e) {
       toast(`! ${p.name} ${dnsErrorText(e)}`, 'er');
     }
@@ -223,7 +230,7 @@ function DesktopDomains() {
   const servedBy = (d: DnsDomain) => {
     if (!iq.data) return undefined;
     const ds = domainServers(iq.data, d.domain);
-    return ds.nodes.length ? `서빙 서버: ${ds.nodes.map((n) => `${n.node}${n.isolated ? ' (격리됨)' : ''}`).join(', ')} · 앱 ${ds.apps}` : undefined;
+    return ds.nodes.length ? `서빙 노드: ${ds.nodes.map((n) => `${n.node}${n.isolated ? ' (격리됨)' : ''}`).join(', ')} · 앱 ${ds.apps}` : undefined;
   };
   const close = () => setDlg(undefined);
   const after = () => {
@@ -256,8 +263,8 @@ function DesktopDomains() {
         }
       />
       <Tabs label="외부 도메인 탭" items={DOMAIN_TABS(dq.data?.length)} />
-      <HelpBox terms="등록된 도메인 (클러스터 도메인 목록) · DNS 공급자 (provider) · 공급자 연결 (API 토큰 하나) · 레코드 (DNS record) · 공개 주소 (ingress public address) · 인증서 자동화 (DNS 확인 · HTTP 확인) · 작업 공간 배정">
-        <b>이 화면은</b> 이 클러스터가 쓰는 도메인 목록입니다. 도메인을 등록하면 그 도메인과 그 아래 모든 이름(예: shop.example.com)에 인증서를 링크할 수 있고, 외부 접속이 그 이름으로 HTTPS를 내보냅니다. 목록은 클러스터(sfcd)가 가지며 DNS 공급자 없이도 등록합니다. Hostinger 같은 <b>DNS 공급자 연결</b>은 등록된 도메인에 붙이는 선택 기능으로, 붙이면 웹 UI가 레코드를 만들고 고치며 DNS 확인으로 와일드카드 인증서도 받습니다. 공급자 토큰과 레코드 기록은 웹 UI에만 있습니다.
+      <HelpBox terms="등록된 도메인 (클러스터 도메인 목록) · DNS 공급자 (provider) · 공급자 연결 (API 토큰 하나) · 레코드 (DNS record) · 공개 주소 (ingress public address) · 인증서 자동화 (DNS 확인 · HTTP 확인) · 테넌트 배정">
+        <b>이 화면은</b> 이 클러스터가 쓰는 도메인 목록입니다. 도메인을 등록하면 그 도메인과 그 아래 모든 이름(예: shop.example.com)에 인증서를 링크할 수 있고, 인그레스가 그 이름으로 HTTPS를 내보냅니다. 목록은 클러스터(sfcd)가 가지며 DNS 공급자 없이도 등록합니다. Hostinger 같은 <b>DNS 공급자 연결</b>은 등록된 도메인에 붙이는 선택 기능으로, 붙이면 웹 UI가 레코드를 만들고 고치며 DNS 확인으로 와일드카드 인증서도 받습니다. 공급자 토큰과 레코드 기록은 웹 UI에만 있습니다.
       </HelpBox>
       {vq.data && !vq.data.sealReady && admin && (
         <div className="note wa">
@@ -297,7 +304,7 @@ function DesktopDomains() {
                           <td>{vendorName(p.vendor)}</td>
                           <td className="mono">••••••{p.tokenHint.replace(/^…/, '')}</td>
                           <td>
-                            {p.remaining >= 0 ? `${p.remaining}${rate(p.vendor) ? `/${rate(p.vendor)}` : ''}` : '—'} · {p.tokenExpires ? day(p.tokenExpires) : '만료 없음'}
+                            {allowance(p.remaining, p.resetAt)} · {p.tokenExpires ? day(p.tokenExpires) : '만료 없음'}
                           </td>
                           <td>
                             {!p.lastCheck ? <Badge tone="un">시험 전</Badge> : p.lastCheckOk ? <Badge tone="ok">정상 · {ago(p.lastCheck)}</Badge> : <Badge tone="er" title={p.lastError}>{p.lastError === 'dns-auth-failed' ? '인증 실패' : '실패'} · {ago(p.lastCheck)}</Badge>}
@@ -346,8 +353,8 @@ function DesktopDomains() {
         <Load q={dq}>
           {(ds) =>
             ds.length === 0 ? (
-              <Empty title={admin ? '등록한 도메인이 없습니다' : '내 작업 공간에 배정된 도메인이 없습니다'} action={admin && !pending ? <button type="button" className="btn primary" onClick={() => setDlg({ kind: 'register' })}>＋ 도메인 등록</button> : undefined}>
-                {admin ? '도메인을 등록하면 그 아래 이름에 인증서를 링크할 수 있습니다. DNS 공급자는 나중에 붙여도 됩니다.' : '시스템 관리자가 도메인의 이름 범위를 작업 공간에 배정하면 여기에 보입니다.'}
+              <Empty title={admin ? '등록한 도메인이 없습니다' : '내 테넌트에 배정된 도메인이 없습니다'} action={admin && !pending ? <button type="button" className="btn primary" onClick={() => setDlg({ kind: 'register' })}>＋ 도메인 등록</button> : undefined}>
+                {admin ? '도메인을 등록하면 그 아래 이름에 인증서를 링크할 수 있습니다. DNS 공급자는 나중에 붙여도 됩니다.' : '시스템 관리자가 도메인의 이름 범위를 테넌트에 배정하면 여기에 보입니다.'}
               </Empty>
             ) : rows.length === 0 ? (
               <Empty kind="filtered" title="조건에 맞는 도메인이 없습니다" />
@@ -371,7 +378,7 @@ function DesktopDomains() {
                       <th>DNS 공급자</th>
                       <th>인증서 자동화</th>
                       <th>링크된 호스트 · 인증서</th>
-                      <th>작업 공간 배정</th>
+                      <th>테넌트 배정</th>
                       <th>레코드</th>
                       <th />
                     </tr>
@@ -426,7 +433,7 @@ function DesktopDomains() {
                               items={[
                                 { label: '상세', onSelect: () => nav(`${base}/records`) },
                                 { label: '반영 확인', onSelect: () => nav(`${base}/records?check=1`) },
-                                { label: '연결된 서버', onSelect: () => nav(`${base}/servers`) },
+                                { label: '연결된 노드', onSelect: () => nav(`${base}/servers`) },
                                 { label: '인증서 보기', onSelect: () => nav('/system/domains/certs') },
                                 ...(admin
                                   ? [
@@ -479,7 +486,7 @@ function DesktopDomains() {
           </div>
         )}
         <span className="small muted">
-          인증서 자동화: <b>DNS 확인</b> = 공급자가 붙어 TXT로 확인(와일드카드 가능) · <b>HTTP 확인만</b> = 공급자가 없어 외부 접속 :80으로 확인(와일드카드 불가). 레코드: <b>맞음</b> = Seafield가 만든 레코드가 지금 공개 주소와 같음 · <b>값 다름</b> = 공급자 쪽에서 누군가 바꿨거나 공개 주소가 바뀜 · <b>고아</b> = Seafield가 만든 레코드가 공급자에서 사라짐 · <b>읽기 실패</b> = 공급자 연결 문제. 공급자가 없는 도메인은 레코드를 직접 관리합니다.
+          인증서 자동화: <b>DNS 확인</b> = 공급자가 붙어 TXT로 확인(와일드카드 가능) · <b>HTTP 확인만</b> = 공급자가 없어 인그레스 :80으로 확인(와일드카드 불가). 레코드: <b>맞음</b> = Seafield가 만든 레코드가 지금 공개 주소와 같음 · <b>값 다름</b> = 공급자 쪽에서 누군가 바꿨거나 공개 주소가 바뀜 · <b>고아</b> = Seafield가 만든 레코드가 공급자에서 사라짐 · <b>읽기 실패</b> = 공급자 연결 문제. 공급자가 없는 도메인은 레코드를 직접 관리합니다.
         </span>
       </Card>
       <div className="grid-2">
@@ -530,11 +537,10 @@ function ConnectDialog({ vendors, existing, domains, legacy, onClose, onDone }: 
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [saved, setSaved] = useState<{ provider: DnsProvider; account?: { name: string; domains: number; remaining: number; expiresAt?: string } } | undefined>(existing ? { provider: existing } : undefined);
+  const [saved, setSaved] = useState<{ provider: DnsProvider; account?: { name: string; domains: number; remaining: number; resetAt?: string; expiresAt?: string } } | undefined>(existing ? { provider: existing } : undefined);
   const [list, setList] = useState<DnsImportable[]>();
   const [pick, setPick] = useState<Set<string>>(new Set());
   const v = vendors.find((x) => x.id === vendor);
-  const rate = (v?.capabilities as { rateLimit?: { requests: number } } | undefined)?.rateLimit?.requests;
 
   const loadList = async (p: DnsProvider) => {
     try {
@@ -701,7 +707,7 @@ function ConnectDialog({ vendors, existing, domains, legacy, onClose, onDone }: 
         <>
           {saved?.account && (
             <div className="note ok">
-              <b>✓ 연결 시험 성공</b> 계정 {saved.account.name} · 도메인 {saved.account.domains}개 읽음{saved.account.remaining >= 0 ? ` · 요청 여유 ${saved.account.remaining}${rate ? `/${rate}` : ''}` : ''}
+              <b>✓ 연결 시험 성공</b> 계정 {saved.account.name} · 도메인 {saved.account.domains}개 읽음{saved.account.remaining >= 0 ? ` · 요청 여유 ${allowance(saved.account.remaining, saved.account.resetAt)}` : ''}
               {saved.account.expiresAt ? ` · 토큰 만료 ${day(saved.account.expiresAt)}` : ''}
             </div>
           )}
@@ -782,7 +788,7 @@ function ConnectDialog({ vendors, existing, domains, legacy, onClose, onDone }: 
               </div>
             ) : null;
           })()}
-          <span className="small muted">레코드는 읽기만 합니다. 기존 레코드는 '클러스터 밖 레코드'로 표시되고 바뀌지 않습니다. 연결할 서버는 붙인 뒤 도메인 상세에서 고릅니다.</span>
+          <span className="small muted">레코드는 읽기만 합니다. 기존 레코드는 '클러스터 밖 레코드'로 표시되고 바뀌지 않습니다. 연결할 노드는 붙인 뒤 도메인 상세에서 고릅니다.</span>
         </>
       )}
     </Dialog>
@@ -976,13 +982,13 @@ function RegisterDomainDialog({ onClose, onDone }: { onClose: () => void; onDone
       ) : (
         error !== undefined && <div className="note er">✗ {dnsErrorText(error)}</div>
       )}
-      <div className="note info">DNS 공급자 없이 등록합니다. 공급자가 없으면 인증서는 HTTP 확인(외부 접속 :80)으로만 받고 와일드카드는 받을 수 없습니다. 공급자는 나중에 붙여도 됩니다.</div>
+      <div className="note info">DNS 공급자 없이 등록합니다. 공급자가 없으면 인증서는 HTTP 확인(인그레스 :80)으로만 받고 와일드카드는 받을 수 없습니다. 공급자는 나중에 붙여도 됩니다.</div>
       <span className="small muted">등록하면 이미 보관함에 있는 인증서 가운데 이 도메인 아래 이름을 가진 것이 링크됩니다(미연결 → 연결됨).</span>
     </Dialog>
   );
 }
 
-/** 도메인 빼기: 서버는 링크가 있어도 거절하지 않으므로 이 확인이 마지막 단계다. */
+/** 도메인 빼기: 노드는 링크가 있어도 거절하지 않으므로 이 확인이 마지막 단계다. */
 function RemoveDomainDialog({ domain, onClose, onDone }: { domain: DnsDomain; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -1007,7 +1013,7 @@ function RemoveDomainDialog({ domain, onClose, onDone }: { domain: DnsDomain; on
       {error !== undefined && <div className="note er">{dnsErrorText(error)}</div>}
       {hosts > 0 || certs > 0 ? (
         <div className="note wa">
-          호스트 {hosts}개가 인증서 링크를 잃습니다. 외부 접속은 그 호스트의 HTTPS 접속을 거절합니다. 인증서 {certs}개가 <b>미연결</b>이 됩니다(다른 도메인 링크가 없으면).
+          호스트 {hosts}개가 인증서 링크를 잃습니다. 인그레스는 그 호스트의 HTTPS 접속을 거절합니다. 인증서 {certs}개가 <b>미연결</b>이 됩니다(다른 도메인 링크가 없으면).
         </div>
       ) : (
         <div className="note info">이 도메인 아래 링크된 호스트와 인증서가 없습니다.</div>
@@ -1127,24 +1133,24 @@ export const useVendorName = () => {
   return useMemo(() => (id: string) => vq.data?.items.find((v) => v.id === id)?.name ?? id, [vq.data]);
 };
 
-/** 외부 접속이 켜진 서버와 공개 주소 (캔버스 ExtDomains '외부 접속 서버') */
+/** 인그레스가 켜진 노드와 공개 주소 (캔버스 ExtDomains '인그레스 노드') */
 function IngressServersCard({ q, domains, first }: { q: ReturnType<typeof usePoll<Awaited<ReturnType<typeof ingress>>>>; domains: string[]; first?: string }) {
   const nodes = (q.data?.nodes ?? []).filter((n) => n.module || n.isolated);
   const cols = { gridTemplateColumns: '0.8fr 1.7fr 1.3fr 0.9fr' };
   return (
-    <Card title={q.data ? `외부 접속 서버 (${nodes.length})` : '외부 접속 서버'} actions={first ? <Link to={`/system/domains/${encodeURIComponent(first)}/servers`}>도메인에 연결하기 →</Link> : undefined}>
-      <span className="small muted">외부 접속(ingress)이 켜진 서버만 나옵니다. 공개 주소는 바깥에서 그 서버에 닿는 IP로, NAT 뒤라면 서버 주소와 다릅니다. 도메인 상세의 '연결된 서버'에서 도메인마다 고릅니다.</span>
+    <Card title={q.data ? `인그레스 노드 (${nodes.length})` : '인그레스 노드'} actions={first ? <Link to={`/system/domains/${encodeURIComponent(first)}/servers`}>도메인에 연결하기 →</Link> : undefined}>
+      <span className="small muted">인그레스(ingress)이 켜진 노드만 나옵니다. 공개 주소는 바깥에서 그 노드에 닿는 IP로, NAT 뒤라면 노드 주소와 다릅니다. 도메인 상세의 '연결된 노드'에서 도메인마다 고릅니다.</span>
       {q.error !== undefined && ingressMissing(q.error) ? (
         <Empty kind="scope" title="서버 기능 대기">
-          어느 서버에 외부 접속이 켜져 있고 어떤 주소로 받는지는 sfcd 외부 접속 조회가 들어오면 보여 줍니다.
+          어느 노드에 인그레스가 켜져 있고 어떤 주소로 받는지는 sfcd 인그레스 조회가 들어오면 보여 줍니다.
         </Empty>
       ) : (
-        <Load q={q} rows={3} what="외부 접속 서버를 읽지 못했습니다">
+        <Load q={q} rows={3} what="인그레스 노드를 읽지 못했습니다">
           {(v) =>
             nodes.length ? (
               <div className="gtbl">
                 <div className="gr th" style={cols}>
-                  <span>서버</span>
+                  <span>노드</span>
                   <span>공개 주소</span>
                   <span>연결된 도메인</span>
                   <span>상태</span>
@@ -1165,7 +1171,7 @@ function IngressServersCard({ q, domains, first }: { q: ReturnType<typeof usePol
                 })}
               </div>
             ) : (
-              <Empty kind="filtered" title="외부 접속이 켜진 서버가 없습니다" />
+              <Empty kind="filtered" title="인그레스가 켜진 노드가 없습니다" />
             )
           }
         </Load>

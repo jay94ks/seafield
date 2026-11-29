@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
-import { acmeCertLive, appLive, appsLive, certLive, certStoreLive, clusterAppRoutesLive, dashboardLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, networkDnsLive, networksLive, notificationsLive, opsLive, patchList, registriesLive, serverLive, serversLive, volumesLive } from './liveTopics';
+import type { LiveRef } from './live';
+import { acmeCertLive, appLive, appsLive, certLive, certStoreLive, clusterAppRoutesLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, networkDnsLive, networksLive, notificationsLive, opsLive, patchList, registriesLive, serverLive, serversLive, volumesLive } from './liveTopics';
 
 type Row = { id: string; v: number };
 
@@ -126,5 +127,16 @@ describe('cluster book topics', () => {
     expect(domainLive('shop.example').match({ kind: 'dns-domain', name: 'other.example' })).toBe(false);
     expect(acmeCertLive('c1').match({ kind: 'acme-cert', name: 'c1' })).toBe(true);
     expect(acmeCertLive('c1').match({ kind: 'acme-cert', name: 'c2' })).toBe(false);
+  });
+});
+
+describe('dnsUpstreamLive', () => {
+  it('matches dns-upstream node observations, per tenant when given', () => {
+    const r = (source: string, tenant?: string) => ({ kind: 'node-observation', name: 'node-a', source, tenant }) as LiveRef;
+    expect(dnsUpstreamLive().match(r('dns-upstream'))).toBe(true);
+    expect(dnsUpstreamLive().match(r('dns-upstream/shop', 'shop'))).toBe(true);
+    expect(dnsUpstreamLive('shop').match(r('dns-upstream/shop', 'shop'))).toBe(true);
+    expect(dnsUpstreamLive('shop').match(r('dns-upstream'))).toBe(false);
+    expect(dnsUpstreamLive().match(r('container-health', 'shop'))).toBe(false);
   });
 });

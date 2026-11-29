@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -14,7 +15,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/userauth"
+
 	"github.com/jay94ks/seafield/internal/web/dns"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
@@ -43,6 +44,8 @@ type vpsDNSState struct {
 	polled time.Time
 	// warned: when owned VPS subscription notices were last checked.
 	warned time.Time
+	// providerWarned: the last provider token notice round
+	providerWarned time.Time
 	// ok: the last round could read the VPS page (shown as dnsAuto).
 	ok bool
 	// failed: when a withdrawal last failed per server/domain, so the
@@ -171,16 +174,16 @@ func (s *Server) vpsDNSDomains(ctx context.Context, server string, want func(dom
 			continue
 		}
 		v := vpsDNSDomain{d: d, links: links, row: row}
-		p, err := s.opt.Store.GetDNSProvider(d.Provider)
+		p, err := s.dnsRow(d.Provider)
 		if err == nil {
-			v.prov, err = s.openDNSProvider(p)
+			v.prov, err = s.openDNS(ctx, p, "dns-change")
 		}
 		if err == nil {
 			v.z, err = v.prov.GetZone(ctx, d.Domain)
 		}
 		if err != nil {
 			v.err = "provider"
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, errProviderMissing) {
 				v.err = "no-provider"
 			}
 			out = append(out, v)
@@ -190,15 +193,6 @@ func (s *Server) vpsDNSDomains(ctx context.Context, server string, want func(dom
 		out = append(out, v)
 	}
 	return out, nil
-}
-
-// openDNSProvider is dnsProvider without an HTTP answer.
-func (s *Server) openDNSProvider(p *store.DNSProvider) (dns.Provider, error) {
-	tok, err := s.opt.Seal.Get(dnsSecretName(p.ID))
-	if err != nil {
-		return nil, err
-	}
-	return s.opt.DNS.Open(p.Vendor, p.ID, string(tok))
 }
 
 // vpsDNSApply applies one change as the VPS automation and records it in
@@ -280,7 +274,7 @@ func (s *Server) vpsDNSPoll(ctx context.Context, ws *webSession) {
 		return
 	}
 	var page control.VPSPage
-	var owned userauth.OwnedVPSReply
+	var owned api.OwnedVPSReply
 	var nodes map[string]dnsNode
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		var err error
@@ -609,7 +603,7 @@ func (s *Server) handleVPSDNSDismiss(w http.ResponseWriter, r *http.Request, ws 
 	for _, h := range holds {
 		if h.Server == name && h.Domain == domain {
 			if len(h.Sets) > 0 {
-				writeError(w, http.StatusConflict, "held", "the records are still taken out for the stopped server")
+				writeError(w, http.StatusConflict, "held", "the records are still taken out for the stopped node")
 				return
 			}
 			_ = s.opt.Store.DeleteVPSDNSHold(name, domain)

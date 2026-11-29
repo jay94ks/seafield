@@ -280,7 +280,67 @@ func (d Delivery) SubmitFile(expected uint64, c access.Catalog, ctx PlanningCont
 	n.d.SourceError = ""
 	return n, nil
 }
+
+// progressive is the original document of a fixed progressive app (the app
+// behind a standalone container) whose source CD follows, or nil for an app.
+func (d Delivery) progressive() *AppDocument {
+	for _, c := range []*deliveryCandidate{d.d.Candidate, selectionCandidate(d.d.Running)} {
+		if c != nil && c.Plan.InputKind == ProgressiveInputKind && c.Plan.Document != nil && c.Plan.Document.StandaloneName != "" {
+			return c.Plan.Document
+		}
+	}
+	return nil
+}
+
+// checkDeliveryInput accepts an app plan or a progressive app's plan.
+func checkDeliveryInput(b Blueprint) error {
+	if b.d.InputKind == ProgressiveInputKind {
+		return b.CheckStandaloneInput()
+	}
+	return b.CheckAppInput()
+}
+
+func selectionCandidate(s *deliverySelection) *deliveryCandidate {
+	if s == nil {
+		return nil
+	}
+	return &s.Candidate
+}
+
+// compileProgressive recompiles a fetched standalone definition as the same
+// progressive app: same name, scope and mode. Overrides and local services
+// are app-only features.
+func (d Delivery) compileProgressive(doc AppDocument, c access.Catalog, ctx PlanningContext, a deliveryArtifact) (Blueprint, error) {
+	if a.Digest == ([32]byte{}) || len(a.Body) == 0 || len(a.Body) > 4<<20 || sha256.Sum256(a.Body) != a.Digest || !(a.Kind == "git" || a.Original) || len(d.d.Overrides) != 0 || d.d.LocalServices != nil {
+		return Blueprint{}, ErrInputs
+	}
+	input, err := ParseStandalone(a.Body)
+	if err != nil {
+		return Blueprint{}, err
+	}
+	if registered := input.Sfc.Delivery; registered != nil && !bytes.Equal(goal(registered), goal(d.d.Policy)) {
+		return Blueprint{}, inputError("CD_POLICY_APPROVAL_REQUIRED", "x-sfc.delivery")
+	}
+	ctx.Project = doc.StandaloneScope
+	if ctx.DefaultNode == "" {
+		ctx.DefaultNode = doc.DefaultNode
+	}
+	return CompileStandaloneDocument(a.Body, doc.StandaloneName, c, ctx, doc.StandaloneMode)
+}
+
 func (d Delivery) compile(c access.Catalog, ctx PlanningContext, a deliveryArtifact) (deliveryCandidate, error) {
+	if doc := d.progressive(); doc != nil {
+		b, err := d.compileProgressive(*doc, c, ctx, a)
+		if err != nil {
+			return deliveryCandidate{}, errors.Join(ErrInputs, err)
+		}
+		if !(Inventory{d.d.Inventory}).scope(b) {
+			return deliveryCandidate{}, ErrInputs
+		}
+		out := deliveryCandidate{Artifact: a, Plan: b.d, PolicyRevision: d.d.PolicyRevision, InventoryRevision: d.d.Inventory.Revision}
+		out.ID = candidateID(out)
+		return out, nil
+	}
 	input, err := artifactComposeKind(a, "app")
 	if err != nil {
 		return deliveryCandidate{}, err
@@ -389,7 +449,7 @@ func (d Delivery) Approve(expected uint64, c access.Catalog, ctx PlanningContext
 	if expected != d.Revision() || !d.scope(c, ctx) || d.d.Candidate == nil || d.d.Candidate.ID != id || d.d.Candidate.PolicyRevision != d.d.PolicyRevision || d.d.Candidate.OverrideRevision != d.d.OverrideRevision || d.d.Candidate.LocalRevision != d.d.LocalRevision || !d.mayDecide(c, actor) || (Blueprint{d.d.Candidate.Plan}).ValidateCurrent(c, ctx) != nil || d.d.Candidate.InventoryRevision != d.d.Inventory.Revision {
 		return d, ErrInputs
 	}
-	if err := (Blueprint{d.d.Candidate.Plan}).CheckAppInput(); err != nil {
+	if err := checkDeliveryInput(Blueprint{d.d.Candidate.Plan}); err != nil {
 		return d, err
 	}
 	n, err := d.clone()
@@ -411,7 +471,7 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 	if d.Rejected() {
 		return d, inputError("CD_CANDIDATE_REJECTED", "candidate")
 	}
-	if err := (Blueprint{candidate.Plan}).CheckAppInput(); err != nil {
+	if err := checkDeliveryInput(Blueprint{candidate.Plan}); err != nil {
 		return d, err
 	}
 	approved := d.ApprovalReady(c)

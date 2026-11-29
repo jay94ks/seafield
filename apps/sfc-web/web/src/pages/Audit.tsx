@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useV1Path } from '../layout/Scope';
 import { OpsHeader } from './OpsTabs';
 import { auditLog } from '../api/endpoints';
 import type { DAudit } from '../api/dto';
@@ -58,14 +58,14 @@ export function AuditPage() {
     }
   };
   // 작업 기록의 '웹 설정 변경' 탭 (UI-A3)
-  const inOps = useLocation().pathname.startsWith('/system/ops');
+  const inOps = useV1Path().startsWith('/system/ops');
   return (
     <>
       {inOps ? <OpsHeader actions={<Refresh q={first} />} /> : <PageHeader title="설정 변경 기록" ids="UI-A3" actions={<Refresh q={first} />} />}
       {!inOps && (
         <HelpBox terms="설정 변경 기록 (audit log)">
           <b>이 화면은</b> 웹 앱에서 누가 언제 무엇을 바꿨는지 보여 줍니다. 지울 수 없고 보관 기간(기본 1년)이 지나면 사라집니다. 비밀값은 바뀐 사실만 남습니다.
-          {!session.user.systemAdmin && ' 내가 속한 작업 공간의 기록만 보입니다.'} 클러스터에 보낸 변경은 작업 기록에 있습니다.
+          {!session.user.systemAdmin && ' 내가 속한 테넌트의 기록만 보입니다.'} 클러스터에 보낸 변경은 작업 기록에 있습니다.
         </HelpBox>
       )}
       <Card>
@@ -77,7 +77,7 @@ export function AuditPage() {
               emptyTitle="기록이 없습니다"
               toolbar={
                 <label className="row small">
-                  작업 공간
+                  테넌트
                   <select value={tenant} onChange={(e) => setTenant(e.target.value)}>
                     <option value="">전체</option>
                     {session.tenants.map((t) => (
@@ -95,7 +95,7 @@ export function AuditPage() {
                 { key: 'who', header: '누가', width: '110px', value: (r) => r.username, render: (r) => r.username || r.user },
                 { key: 'area', header: '어디', width: '120px', value: (r) => r.area, render: (r) => <Badge>{AREA[r.area] ?? r.area}</Badge> },
                 { key: 'action', header: '무엇을', value: (r) => `${r.action} ${r.target ?? ''}`, render: (r) => <code>{[r.action, r.target].filter(Boolean).join(' ')}</code> },
-                { key: 'tenant', header: '작업 공간', width: '110px', value: (r) => r.tenant ?? '', render: (r) => r.tenant || <span className="muted">시스템</span> },
+                { key: 'tenant', header: '테넌트', width: '110px', value: (r) => r.tenant ?? '', render: (r) => r.tenant || <span className="muted">시스템</span> },
                 {
                   key: 'change',
                   header: '바뀐 내용',

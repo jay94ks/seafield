@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -13,7 +14,7 @@ import (
 // The original signed coordinates and committed receipt describe one outcome.
 // A newer extension or a pin must not change an earlier result, and an unknown
 // submission must never render its proposed expiry as an accepted expiry.
-func addStandaloneExtensionOutcome(reply *Reply, op control.UserOperation) {
+func addStandaloneExtensionOutcome(reply *api.OperationReply, op control.UserOperation) {
 	if op.Change.Action != "standalone-extend" || !reply.Found || reply.Result == nil {
 		return
 	}

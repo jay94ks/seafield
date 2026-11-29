@@ -40,7 +40,7 @@ func TestCheckerExecReceiptSurvivesDBReopenAndCannotFinishWhilePending(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkerObservationSizes: map[string]int{}}
+	r := &Runtime{Identity: &identity.Identity{Public: owner}, controlPolicy: control.Policy{Cluster: cluster}, reports: db, checkers: checkerState{observationSizes: map[string]int{}}}
 	if err = r.saveCheckerObservation(point); err != nil {
 		t.Fatal(err)
 	}

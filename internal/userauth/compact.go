@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -13,43 +14,19 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// CompactPlanQuery asks for one page of a manual Raft compaction preview.
-type CompactPlanQuery struct {
-	Selection control.CompactSelection
-	After     string `json:",omitempty"`
-}
-
-func (q CompactPlanQuery) Valid() bool { return q.query().Valid(true) }
-
-func (q CompactPlanQuery) query() control.CompactQuery {
-	return control.CompactQuery{Selection: &q.Selection, After: q.After}
-}
-
-// CompactStatusQuery asks for one page of an original compaction job.
-type CompactStatusQuery struct {
-	Operation string
-	After     string `json:",omitempty"`
-}
-
-func (q CompactStatusQuery) Valid() bool { return q.query().Valid(false) }
-
-func (q CompactStatusQuery) query() control.CompactQuery {
-	return control.CompactQuery{Operation: q.Operation, After: q.After}
-}
-
 var (
-	CompactPlanMethod = define(Method[CompactPlanQuery, control.CompactPlanPage]{Name: "raft-compact-plan"}, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q CompactPlanQuery) (control.CompactPlanPage, string) {
+	_ = define(api.CompactPlanMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.CompactPlanQuery) (control.CompactPlanPage, string) {
 		if !s.manageCluster(view, session) {
 			return control.CompactPlanPage{}, "denied"
 		}
-		page, err := s.Policy.CompactPlanPage(view.State, session, time.Now().Unix(), q.query())
+		page, err := s.Policy.CompactPlanPage(view.State, session, time.Now().Unix(), q.CompactQuery())
 		return page, compactCode(err)
 	})
-	CompactStatusMethod = define(Method[CompactStatusQuery, control.CompactStatusPage]{Name: "raft-compact-status"}, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q CompactStatusQuery) (control.CompactStatusPage, string) {
+	_ = define(api.CompactStatusMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.CompactStatusQuery) (control.CompactStatusPage, string) {
 		if !s.manageCluster(view, session) {
 			return control.CompactStatusPage{}, "denied"
 		}
-		page, err := s.Policy.CompactStatusPage(view.State, session, time.Now().Unix(), q.query())
+		page, err := s.Policy.CompactStatusPage(view.State, session, time.Now().Unix(), q.CompactQuery())
 		return page, compactCode(err)
 	})
 )
@@ -68,7 +45,7 @@ func compactCode(err error) string {
 
 func (c Client) CompactPlan(ctx context.Context, peer sfcp.Peer, session access.Session, selection control.CompactSelection) (control.CompactPlan, error) {
 	plan := control.CompactPlan{Schema: 1, Cluster: c.Cluster, Selection: selection}
-	q := CompactPlanQuery{Selection: selection}
+	q := api.CompactPlanQuery{Selection: selection}
 	total := 0
 	for pages := 0; pages < 16; pages++ {
 		page, err := c.CompactPlanPage(ctx, peer, session, q)
@@ -96,15 +73,15 @@ func (c Client) CompactPlan(ctx context.Context, peer sfcp.Peer, session access.
 }
 
 // CompactPlanPage reads one preview page; CompactPlan collects and checks all.
-func (c Client) CompactPlanPage(ctx context.Context, peer sfcp.Peer, session access.Session, q CompactPlanQuery) (control.CompactPlanPage, error) {
-	return call(ctx, c, peer, session, CompactPlanMethod, q)
+func (c Client) CompactPlanPage(ctx context.Context, peer sfcp.Peer, session access.Session, q api.CompactPlanQuery) (control.CompactPlanPage, error) {
+	return call(ctx, c, peer, session, api.CompactPlanMethod, q)
 }
 
-func (c Client) CompactStatus(ctx context.Context, peer sfcp.Peer, session access.Session, q CompactStatusQuery) (control.CompactStatusPage, error) {
+func (c Client) CompactStatus(ctx context.Context, peer sfcp.Peer, session access.Session, q api.CompactStatusQuery) (control.CompactStatusPage, error) {
 	if !q.Valid() {
 		return control.CompactStatusPage{}, sfcp.ErrAdmission
 	}
-	page, err := call(ctx, c, peer, session, CompactStatusMethod, q)
+	page, err := call(ctx, c, peer, session, api.CompactStatusMethod, q)
 	if err != nil {
 		return control.CompactStatusPage{}, err
 	}

@@ -464,4 +464,21 @@ func (p Policy) reduceCertificateExpiry(s state.State, cmd state.Command) (map[s
 }
 
 // certificatesBook is the CertificatesKey book (books.go).
-var certificatesBook = Book{Key: CertificatesKey, Reduce: Policy.reduceCertificates}
+var certificatesBook = Book{
+	Key: CertificatesKey,
+	Actions: []string{
+		"put-certificate", "delete-certificate", "disable-certificate", "add-domain", "assign-domain",
+		"remove-domain", "approve-ingress-host", "deny-ingress-host", "revoke-ingress-host",
+		"set-acme-responder",
+	},
+	Authorize:   catalogScope(Policy.authorizeCertificate),
+	AdmitReport: Policy.admitCertificatesReport,
+	ReportOnly:  true,
+	Reduce:      Policy.reduceCertificates,
+}
+
+// admitCertificatesReport admits a node report on CertificatesKey before it is proposed.
+func (p Policy) admitCertificatesReport(s state.State, cmd state.Command) error {
+	_, err := p.certificateExpiry(s, cmd)
+	return err
+}

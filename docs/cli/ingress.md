@@ -1,17 +1,17 @@
-# sfcli ingress: 앱의 외부 접속 보기와 제어
+# sfcli ingress: 앱의 인그레스 보기와 제어
 
-ingress는 앱 route를 서버의 공용 게이트웨이(external·local)에 붙인다. 앱 쪽 route는 app.yaml에 쓰고, 여기 명령은 지금 상태를 보거나 운영 중에 잠시 바꾼다.
+ingress는 앱 route를 노드의 공용 게이트웨이(external·local)에 붙인다. 앱 쪽 route는 app.yaml에 쓰고, 여기 명령은 지금 상태를 보거나 운영 중에 잠시 바꾼다.
 
 ## 보기
 
 | 명령 | 하는 일 |
 |---|---|
-| `sfcli ingress list [--all] [--node NODE] [--app APP]` | ingress와 서버별 상태 |
+| `sfcli ingress list [--all] [--node NODE] [--app APP]` | ingress와 노드별 상태 |
 | `sfcli ingress show KEY` · `metrics KEY` · `errors KEY` | ingress 하나의 설정, 요청 지표, 최근 오류. KEY는 `list`에 나온다 |
 | `sfcli ingress history` | 최근 게이트웨이·분배·drain 변경 |
-| `sfcli ingress blocks` | 차단 목록과 서버별 적용 상태. 지운 차단은 상태 `removed`로 남는다 |
+| `sfcli ingress blocks` | 차단 목록과 노드별 적용 상태. 지운 차단은 상태 `removed`로 남는다 |
 
-`--all`은 읽을 수 있는 모든 작업 공간(시스템 관리자는 클러스터 전체)을 본다.
+`--all`은 읽을 수 있는 모든 테넌트(시스템 관리자는 클러스터 전체)를 본다.
 
 ## 차단
 
@@ -30,8 +30,8 @@ sfcli ingress unblock maint
 | `sfcli ingress balance APP ROUTE -f balance.yaml` | route 하나의 분배 방식을 바꾼다. app.yaml보다 우선한다 |
 | `sfcli ingress drain APP [--node NODE] [--grace 30s]` | 앱에 새 요청을 보내지 않는다. 진행 중인 요청은 grace 동안 끝내게 둔다(최대 1h) |
 | `sfcli ingress undrain APP [--node NODE]` | 다시 요청을 보낸다 |
-| `sfcli ingress gateways show NODE` | 서버의 게이트웨이 설정과 적용 여부 |
-| `sfcli ingress gateways set NODE -f gateways.yaml` | 서버의 게이트웨이 설정을 바꾼다(시스템 관리자) |
+| `sfcli ingress gateways show NODE` | 노드의 게이트웨이 설정과 적용 여부 |
+| `sfcli ingress gateways set NODE -f gateways.yaml` | 노드의 게이트웨이 설정을 바꾼다(시스템 관리자) |
 
 바꾸는 명령은 `--id ID`를 받고, revision이 있는 대상은 `--if-revision N`도 받는다.
 
@@ -43,7 +43,7 @@ method: weighted
 weights: {v1: 90, v2: 10}
 ```
 
-gateways.yaml(서버 설정의 `modules.ingress.gateways`와 같은 모양):
+gateways.yaml(노드 설정의 `modules.ingress.gateways`와 같은 모양):
 
 ```yaml
 version: 1
@@ -57,7 +57,7 @@ local:
   enabled: true
   addresses: [10.0.0.11]
   ports: [443]
-  allowed_sources: [10.0.0.0/8]
+  sources: [10.0.0.0/8]
   listeners:
     - {id: internal-https, address: "10.0.0.11:443", tls: true}
 ```

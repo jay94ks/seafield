@@ -37,10 +37,10 @@ class Link extends ClassicPreset.Connection<Block, Block> {
 type Schemes = GetSchemes<Block, Link>;
 type AreaExtra = ReactArea2D<Schemes>;
 
-const KIND_LABEL: Record<NodeKind, string> = { service: '서비스', network: '망', volume: '데이터 저장소', secret: '비밀값', ingress: '외부 접속' };
+const KIND_LABEL: Record<NodeKind, string> = { service: '서비스', network: '망', volume: '데이터 저장소', secret: '비밀값', ingress: '인그레스' };
 const KIND_COLOR: Record<NodeKind, string> = { service: '#3b6fd8', network: '#2e9b5f', volume: '#b7791f', secret: '#9b4dca', ingress: '#178a9a' };
 const EDGE_COLOR: Record<EdgeKind, string> = { network: '#2e9b5f', volume: '#b7791f', secret: '#9b4dca', depends: '#8a94a6', route: '#178a9a' };
-const EDGE_LABEL: Record<EdgeKind, string> = { network: '망 연결', volume: '마운트', secret: '비밀값 공급', depends: '시작 순서', route: '외부 접속 경로' };
+const EDGE_LABEL: Record<EdgeKind, string> = { network: '망 연결', volume: '마운트', secret: '비밀값 공급', depends: '시작 순서', route: '인그레스 경로' };
 /** 나가는 연결점: 블록 종류별 */
 const OUTPUTS: Partial<Record<NodeKind, { key: string; label: string; to: NodeKind }[]>> = {
   service: [
@@ -56,7 +56,7 @@ const INPUT_LABEL: Record<NodeKind, string | undefined> = { service: '쓰는 쪽
 function summaryOf(n: GNode, g: AppGraph): string {
   if (n.kind === 'service') {
     const s = n.service!;
-    return [s.image || '이미지 없음', s.replicas > 1 ? `복제본 ${s.replicas}` : '', s.node ? `서버 ${s.node}` : ''].filter(Boolean).join(' · ');
+    return [s.image || '이미지 없음', s.replicas > 1 ? `복제본 ${s.replicas}` : '', s.node ? `노드 ${s.node}` : ''].filter(Boolean).join(' · ');
   }
   const users = g.edges.filter((e) => e.to === n.id).length;
   if (n.kind === 'ingress') return `경로 ${g.edges.filter((e) => e.from === n.id).length}개`;
@@ -486,8 +486,8 @@ export default function GraphEditor({
           ) : (
             <div className="small muted">
               <p style={{ marginTop: 0 }}>블록이나 선을 누르면 속성을 고칩니다.</p>
-              <p>선은 블록 오른쪽 연결점에서 끌어 다른 블록 왼쪽에 놓습니다. 서비스 → 망·저장소·비밀값·먼저 띄울 서비스, 외부 접속 → 서비스만 이을 수 있습니다.</p>
-              <p>망·데이터 저장소·비밀값은 작업 공간에 이미 있는 것을 이름으로 고릅니다. app.yaml에서 새로 만들지 않습니다.</p>
+              <p>선은 블록 오른쪽 연결점에서 끌어 다른 블록 왼쪽에 놓습니다. 서비스 → 망·저장소·비밀값·먼저 띄울 서비스, 인그레스 → 서비스만 이을 수 있습니다.</p>
+              <p>망·데이터 저장소·비밀값은 테넌트에 이미 있는 것을 이름으로 고릅니다. app.yaml에서 새로 만들지 않습니다.</p>
             </div>
           )}
           <Issues issues={issues} onPick={(i) => setSel(i.edge ? { edge: i.edge } : { node: i.node })} />
@@ -556,7 +556,7 @@ function NodePanel({ n, graph, choices, readOnly, onChange }: { n: GNode; graph:
             <Field label="복제본">
               <input type="number" min={1} max={64} value={s.replicas} disabled={readOnly} onChange={(e) => onChange((x) => ({ ...x, service: { ...x.service!, replicas: Math.max(1, Number(e.target.value) || 1) } }))} style={{ width: 70 }} />
             </Field>
-            <Field label="서버">
+            <Field label="노드">
               <select value={s.node} disabled={readOnly} onChange={(e) => onChange((x) => ({ ...x, service: { ...x.service!, node: e.target.value } }))}>
                 <option value="">자동</option>
                 {[...new Set([...choices.nodes, ...(s.node ? [s.node] : [])])].map((x) => (
@@ -576,7 +576,7 @@ function NodePanel({ n, graph, choices, readOnly, onChange }: { n: GNode; graph:
           <input defaultValue={n.name} disabled={readOnly} onBlur={(e) => e.target.value.trim() && e.target.value !== n.name && onChange((x) => ({ ...x, name: e.target.value.trim(), id: nodeId('ingress', e.target.value.trim()) }))} />
         </Field>
       )}
-      {(n.kind === 'network' || n.kind === 'volume' || n.kind === 'secret') && <p className="small muted" style={{ margin: 0 }}>작업 공간의 공유 자원입니다. 이름으로만 참조하고 여기서 만들거나 지우지 않습니다.</p>}
+      {(n.kind === 'network' || n.kind === 'volume' || n.kind === 'secret') && <p className="small muted" style={{ margin: 0 }}>테넌트의 공유 자원입니다. 이름으로만 참조하고 여기서 만들거나 지우지 않습니다.</p>}
       <div>
         <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>
           연결 {links.length}개
@@ -655,7 +655,7 @@ function EdgePanel({ e, graph, nodes, readOnly, onChange }: { e: GEdge; graph: A
           <Field label="서비스 포트">
             <input value={p.port ?? ''} disabled={readOnly} onChange={(x) => onChange({ port: x.target.value })} style={{ width: 100 }} />
           </Field>
-          <Field label="여는 서버" hint="이 경로를 받는 게이트웨이가 있는 서버">
+          <Field label="여는 노드" hint="이 경로를 받는 게이트웨이가 있는 노드">
             <select value={p.node ?? ''} disabled={readOnly} onChange={(x) => onChange({ node: x.target.value })}>
               <option value="">고르세요</option>
               {[...new Set([...nodes, ...(p.node ? [p.node] : [])])].map((x) => (

@@ -28,7 +28,15 @@ type NodeDiagnosticsRead struct {
 	// CPUProfileSeconds asks the owner to record a CPU profile this long
 	// (0 = none, at most NodeDiagnosticsMaxCPUProfileSeconds).
 	CPUProfileSeconds uint8 `json:",omitempty"`
+	// Purpose is NodeReadDiagnostics for diagnostic records (the bundle,
+	// sfcd's log ring, inspect topics), which need a diagnostics-read grant
+	// for the node; empty is a cluster app's logs (system administrator).
+	Purpose string `json:",omitempty"`
 }
+
+// NodeReadDiagnostics is NodeDiagnosticsRead.Purpose for diagnostic records.
+const NodeReadDiagnostics = "diagnostics"
+
 type NodeDiagnosticsBundle struct {
 	Schema                  uint8
 	Node, Format, CreatedAt string
@@ -64,7 +72,7 @@ func (b NodeDiagnosticsBundle) Valid(node string) bool {
 	_, err := time.Parse(time.RFC3339, b.CreatedAt)
 	return b.Schema == 1 && b.Node == node && lifecycle.ValidID(node) && b.Format == "tar+gzip" && err == nil && b.LimitBytes == NodeDiagnosticsMaxBytes && b.ExpandedLimitBytes == NodeDiagnosticsExpandedBytes && b.Bytes == uint64(len(b.Data)) && len(b.Data) > 0 && len(b.Data) <= NodeDiagnosticsMaxBytes && sha256.Sum256(b.Data) == b.Digest && validOmissions(b.Omitted, b.Truncated)
 }
-func (p Policy) ReadNodeDiagnostics(s state.State, session access.Session, at int64, node string) (NodeDiagnosticsRead, error) {
+func (p Policy) ReadNodeDiagnostics(s state.State, session access.Session, at int64, node, purpose string) (NodeDiagnosticsRead, error) {
 	current, err := p.Current(s)
 	if err != nil {
 		return NodeDiagnosticsRead{}, err
@@ -73,12 +81,21 @@ func (p Policy) ReadNodeDiagnostics(s state.State, session access.Session, at in
 	if err != nil {
 		return NodeDiagnosticsRead{}, err
 	}
-	if !lifecycle.ValidID(node) || c.AuthorizeSession(session, p.Cluster, current.Issuer(session.Issuer), at, "", access.ManageCluster, "") != nil {
+	switch purpose {
+	case NodeReadDiagnostics:
+		if current.AuthorizeDiagnosticsRead(s, session, at, node) != nil {
+			return NodeDiagnosticsRead{}, access.ErrDenied
+		}
+	case "":
+		if !lifecycle.ValidID(node) || c.AuthorizeSession(session, p.Cluster, current.Issuer(session.Issuer), at, "", access.ManageCluster, "") != nil {
+			return NodeDiagnosticsRead{}, access.ErrDenied
+		}
+	default:
 		return NodeDiagnosticsRead{}, access.ErrDenied
 	}
 	owner, err := current.nodeOwner(s, node)
 	if err != nil {
 		return NodeDiagnosticsRead{}, err
 	}
-	return NodeDiagnosticsRead{Session: session, Node: node, Owner: owner, At: at, Index: s.Index(), MembersRoot: s.Object(MembersKey).Revision, Epoch: s.ModuleEpoch()}, nil
+	return NodeDiagnosticsRead{Session: session, Node: node, Owner: owner, At: at, Index: s.Index(), MembersRoot: s.Object(MembersKey).Revision, Epoch: s.ModuleEpoch(), Purpose: purpose}, nil
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { fqdn, idna, inRange, nameProblem, normDomain, parseRecordLine, setText, underDomain } from './dns';
+import { fqdn, idna, inRange, nameProblem, normDomain, parseRecordLine, redirectChanges, setText, underDomain } from './dns';
 
 describe('dns helpers', () => {
   it('inRange follows the daemon pattern rule', () => {
@@ -49,5 +49,23 @@ describe('dns helpers', () => {
     expect(underDomain('a.b.example.com', 'example.com')).toBe(true);
     expect(underDomain('*.shop.example.com', 'example.com')).toBe(true);
     expect(underDomain('myexample.com', 'example.com')).toBe(false);
+  });
+  it('redirects a name to the cluster servers', () => {
+    const items = [
+      { name: '@', type: 'A', ttl: 3600, records: [{ content: '198.51.100.20' }] },
+      { name: '@', type: 'AAAA', ttl: 3600, records: [{ content: '2001:db8::20' }] },
+      { name: '@', type: 'MX', ttl: 3600, records: [{ content: 'mx1.', priority: 10 }] },
+      { name: 'www', type: 'CNAME', ttl: 300, records: [{ content: 'example.com.' }] },
+    ];
+    const r = redirectChanges(items, '@', 'replace', ['203.0.113.5']);
+    expect(r.ch.upsert).toEqual([{ name: '@', type: 'A', ttl: 3600, records: [{ content: '203.0.113.5' }] }]);
+    expect(r.ch.delete).toEqual([{ name: '@', type: 'AAAA' }]);
+    expect(r.keys).toEqual(['@|A']);
+    const add = redirectChanges(items, '@', 'add', ['203.0.113.5', '2001:db8::5']);
+    expect(add.ch.upsert.map((u) => u.records.map((x) => x.content))).toEqual([['198.51.100.20', '203.0.113.5'], ['2001:db8::20', '2001:db8::5']]);
+    expect(add.ch.delete).toEqual([]);
+    const www = redirectChanges(items, 'www', 'replace', ['203.0.113.5']);
+    expect(www.ch.upsert).toEqual([{ name: 'www', type: 'A', ttl: 300, records: [{ content: '203.0.113.5' }] }]);
+    expect(www.ch.delete).toEqual([{ name: 'www', type: 'CNAME' }]);
   });
 });

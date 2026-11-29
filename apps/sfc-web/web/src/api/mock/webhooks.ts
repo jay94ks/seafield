@@ -40,9 +40,9 @@ const links: WebhookLink[] = [
   { id: 'l-3', point: 'incident', scope: {}, events: ['detected', 'approval'], webhook: 'pagerduty', role: 'notify', revision: 1, label: '모든 앱 (보통 이상)' },
   { id: 'l-4', point: 'ingress', scope: { gateway: 'external' }, events: ['down', 'error-rate'], condition: '5xx 5% 넘게 1분', webhook: 'pagerduty', role: 'notify', revision: 1, label: '외부망 게이트웨이, 경로 1' },
   { id: 'l-5', point: 'incident', scope: {}, events: ['detected'], webhook: 'ops-teams', role: 'notify', revision: 1, label: '클러스터' },
-  { id: 'l-7', point: 'ingress', scope: { tenant: 'shop', app: 'php-shop', route: 'r-shop-admin' }, events: ['blocked'], condition: '긴급 차단 걸림·풀림', webhook: 'ops-teams', role: 'notify', revision: 1, label: '외부 접속: shop.example.com /admin', last: { at: ago(12 * 60), status: 200 } },
-  { id: 'l-13', point: 'ingress', scope: { tenant: 'shop', app: 'php-shop', route: 'r-shop-root' }, events: ['error-rate'], condition: '5xx 2% 넘게 1분', webhook: 'pagerduty', role: 'notify', revision: 1, label: '외부 접속: shop.example.com /', last: { at: ago(16 * 3600), status: 202 } },
-  { id: 'l-14', point: 'ingress', scope: { tenant: 'shop', app: 'php-shop', route: 'r-shop-root' }, events: ['no-backends'], condition: '받을 컨테이너 0개', webhook: 'shop-runbook-bot', role: 'decide', revision: 1, label: '외부 접속: shop.example.com /' },
+  { id: 'l-7', point: 'ingress', scope: { tenant: 'shop', app: 'php-shop', route: 'r-shop-admin' }, events: ['blocked'], condition: '긴급 차단 걸림·풀림', webhook: 'ops-teams', role: 'notify', revision: 1, label: '인그레스: shop.example.com /admin', last: { at: ago(12 * 60), status: 200 } },
+  { id: 'l-13', point: 'ingress', scope: { tenant: 'shop', app: 'php-shop', route: 'r-shop-root' }, events: ['error-rate'], condition: '5xx 2% 넘게 1분', webhook: 'pagerduty', role: 'notify', revision: 1, label: '인그레스: shop.example.com /', last: { at: ago(16 * 3600), status: 202 } },
+  { id: 'l-14', point: 'ingress', scope: { tenant: 'shop', app: 'php-shop', route: 'r-shop-root' }, events: ['no-backends'], condition: '받을 컨테이너 0개', webhook: 'shop-runbook-bot', role: 'decide', revision: 1, label: '인그레스: shop.example.com /' },
   { id: 'l-8', point: 'incident', scope: { tenant: 'internal' }, events: ['detected'], webhook: 'internal-audit', role: 'notify', revision: 1, label: 'internal 앱' },
   { id: 'l-9', point: 'ingress', scope: { gateway: 'local' }, events: ['source-rejects'], webhook: 'internal-audit', role: 'notify', revision: 1, label: '로컬망 node-a' },
 ];
@@ -102,13 +102,13 @@ export function registerWebhooks(ctx: Ctx) {
     const tenant = b.tenant ? String(b.tenant) : undefined;
     if (!/^[a-z][a-z0-9-]{0,30}$/.test(name)) return err(422, 'invalid', 'name');
     if (find(name)) return err(409, 'exists', '같은 이름의 웹훅이 있습니다.');
-    if (tenant ? !ctx.canWrite(tenant) : !ctx.me().systemAdmin) return err(403, 'denied', tenant ? '이 작업 공간의 관리자 권한이 필요합니다.' : '클러스터 웹훅은 시스템 관리자만 등록합니다.');
+    if (tenant ? !ctx.canWrite(tenant) : !ctx.me().systemAdmin) return err(403, 'denied', tenant ? '이 테넌트의 관리자 권한이 필요합니다.' : '클러스터 웹훅은 시스템 관리자만 등록합니다.');
     const kind = b.kind === 'internal' ? 'internal' : 'external';
     if (kind === 'external') {
       const url = String(b.url ?? '');
       if (!/^https:\/\//.test(url)) return err(422, 'invalid', 'https 주소만 받습니다.');
       if (/^https:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.)/.test(url)) return err(422, 'private-address', "사설 주소입니다. 클러스터 안의 앱이면 '클러스터 내부'를 쓰세요.");
-    } else if (!tenant || !b.target) return err(422, 'invalid', '클러스터 내부 웹훅은 작업 공간과 대상 서비스가 필요합니다.');
+    } else if (!tenant || !b.target) return err(422, 'invalid', '클러스터 내부 웹훅은 테넌트와 대상 서비스가 필요합니다.');
     const sign = (b.sign as Webhook['sign']) ?? 'hmac';
     const w: Webhook = {
       name,
@@ -199,13 +199,13 @@ export function registerWebhooks(ctx: Ctx) {
     const app = q.get('app');
     if (t) ctx.reader(t);
     const visible = new Set(hooks.filter(sees).map((w) => w.name));
-    // 작업 공간 구성원은 자기 작업 공간 연결을 본다(웹훅 자체를 못 봐도)
+    // 테넌트 구성원은 자기 테넌트 연결을 본다(웹훅 자체를 못 봐도)
     return ok({ items: links.filter((l) => (visible.has(l.webhook) || (!!t && l.scope.tenant === t)) && (!point || l.point === point) && (!t || l.scope.tenant === t) && (!app || l.scope.app === app)) });
   });
   // ── 자동 배포 연결 (cd-webhooks-contract.md) ──
   const cdCheck = (tenant: string, app: string, kind: string, b: Record<string, unknown>, self?: WebhookLink) => {
     const w = find(String(b.webhook ?? self?.webhook ?? ''));
-    if (!w || !sees(w) || (w.tenant && w.tenant !== tenant)) return err(422, 'webhook', '이 작업 공간에서 쓸 수 있는 웹훅이 아닙니다.');
+    if (!w || !sees(w) || (w.tenant && w.tenant !== tenant)) return err(422, 'webhook', '이 테넌트에서 쓸 수 있는 웹훅이 아닙니다.');
     if ((kind === 'notify') !== (w.role === 'notify')) return err(422, 'role', kind === 'notify' ? '알림은 알림 웹훅만 연결됩니다.' : '배포 전·후 확인은 판단 웹훅만 연결됩니다.');
     if (kind !== 'notify') {
       if (links.some((l) => l !== self && l.point === 'cd' && l.scope.tenant === tenant && l.scope.app === app && l.kind === kind)) return err(409, 'exists', `이 앱에는 이미 ${kind === 'pre-sync' ? '배포 전' : '배포 후'} 확인이 있습니다.`);
@@ -230,7 +230,7 @@ export function registerWebhooks(ctx: Ctx) {
   on('POST', '/webhook-links', (_m, b) => {
     if (b.point === 'ingress') {
       const sc = (b.scope ?? {}) as { tenant?: string; app?: string; gateway?: string; route?: string };
-      if (sc.gateway ? !ctx.me().systemAdmin : !sc.tenant || !ctx.canWrite(sc.tenant)) return err(403, 'denied', sc.gateway ? '게이트웨이 연결은 시스템 관리자만 합니다.' : '이 작업 공간의 관리자 권한이 필요합니다.');
+      if (sc.gateway ? !ctx.me().systemAdmin : !sc.tenant || !ctx.canWrite(sc.tenant)) return err(403, 'denied', sc.gateway ? '게이트웨이 연결은 시스템 관리자만 합니다.' : '이 테넌트의 관리자 권한이 필요합니다.');
       const w = find(String(b.webhook));
       if (!w) return err(404, 'not-found', '없는 웹훅입니다.');
       const events = Array.isArray(b.events) ? b.events.map(String) : [];
@@ -247,7 +247,7 @@ export function registerWebhooks(ctx: Ctx) {
       if (mn !== undefined && !(Number.isInteger(mn) && mn >= 0 && mn <= 60)) return err(422, 'invalid', 'minutes: 0~60');
       const condition = th === undefined ? undefined : metric[0] === 'error-rate' ? `5xx ${th}% 넘게 ${mn ?? 1}분` : `p95 ${th}ms 넘게 ${mn ?? 1}분`;
       if (links.some((x) => x.point === 'ingress' && x.webhook === w.name && JSON.stringify(x.scope) === JSON.stringify(sc) && JSON.stringify(x.events) === JSON.stringify(events) && (x.condition ?? '') === (condition ?? ''))) return err(409, 'exists', '이미 연결돼 있습니다.');
-      const l: WebhookLink = { id: `l-${Math.random().toString(16).slice(2, 8)}`, point: 'ingress', scope: sc, events, webhook: w.name, role: w.role, revision: 1, ...(condition ? { condition } : {}), label: sc.gateway ? `외부 접속: ${sc.gateway === 'local' ? '로컬망' : '외부망'} 게이트웨이` : `외부 접속: ${sc.tenant}/${sc.app ?? ''}` };
+      const l: WebhookLink = { id: `l-${Math.random().toString(16).slice(2, 8)}`, point: 'ingress', scope: sc, events, webhook: w.name, role: w.role, revision: 1, ...(condition ? { condition } : {}), label: sc.gateway ? `인그레스: ${sc.gateway === 'local' ? '로컬망' : '외부망'} 게이트웨이` : `인그레스: ${sc.tenant}/${sc.app ?? ''}` };
       links.push(l);
       return ok(l, 201);
     }
@@ -256,7 +256,7 @@ export function registerWebhooks(ctx: Ctx) {
     const tenant = String(sc.tenant ?? '');
     const app = String(sc.app ?? '');
     if (!tenant || !app || !ctx.cdMode(tenant, app)) return err(422, 'invalid', '자동 배포 앱이 아닙니다.');
-    if (!ctx.canWrite(tenant)) return err(403, 'denied', '이 작업 공간의 관리자 권한이 필요합니다.');
+    if (!ctx.canWrite(tenant)) return err(403, 'denied', '이 테넌트의 관리자 권한이 필요합니다.');
     const kind = String(b.kind ?? '');
     if (!['pre-sync', 'post-sync', 'notify'].includes(kind)) return err(422, 'invalid', 'kind');
     const bad = cdCheck(tenant, app, kind, b);
@@ -271,7 +271,7 @@ export function registerWebhooks(ctx: Ctx) {
     const l = links.find((x) => x.id === mm[0]);
     if (!l || l.point !== 'cd') return err(404, 'not-found', '없는 연결입니다.');
     const { tenant = '', app = '' } = l.scope;
-    if (!ctx.canWrite(tenant)) return err(403, 'denied', '이 작업 공간의 관리자 권한이 필요합니다.');
+    if (!ctx.canWrite(tenant)) return err(403, 'denied', '이 테넌트의 관리자 권한이 필요합니다.');
     if (b.revision !== l.revision) return err(409, 'stale', '그사이 다른 사람이 바꿨습니다.');
     const bad = cdCheck(tenant, app, l.kind!, b, l);
     if (bad) return bad;
@@ -283,7 +283,7 @@ export function registerWebhooks(ctx: Ctx) {
   on('DELETE', '/webhook-links/:id', (mm) => {
     const i = links.findIndex((x) => x.id === mm[0]);
     if (i < 0 || (links[i].point !== 'cd' && links[i].point !== 'ingress')) return err(404, 'not-found', '없는 연결입니다.');
-    if (links[i].scope.gateway ? !ctx.me().systemAdmin : !ctx.canWrite(links[i].scope.tenant ?? '')) return err(403, 'denied', '이 작업 공간의 관리자 권한이 필요합니다.');
+    if (links[i].scope.gateway ? !ctx.me().systemAdmin : !ctx.canWrite(links[i].scope.tenant ?? '')) return err(403, 'denied', '이 테넌트의 관리자 권한이 필요합니다.');
     links.splice(i, 1);
     return ok(null, 204);
   });

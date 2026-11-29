@@ -4,7 +4,7 @@ package remote
 
 import (
 	"context"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"strings"
 	"time"
 
@@ -48,7 +48,7 @@ func (m *Mounts) Resume(ctx context.Context) {
 				if _, err := m.ensure(ctx, name); err == nil || err == ErrUnknown {
 					return
 				} else {
-					log.Printf("shared volume %s: resume after restart: %v", name, err)
+					logsub.Warnf(logsub.Volume, "shared volume %s: resume after restart: %v", name, err)
 				}
 				select {
 				case <-ctx.Done():

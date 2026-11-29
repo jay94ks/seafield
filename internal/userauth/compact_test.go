@@ -4,35 +4,33 @@ package userauth
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 )
 
 func TestCompactUserRequestShapeCannotMixTenantOrOtherMethodSelectors(t *testing.T) {
-	params, _ := json.Marshal(CompactPlanQuery{Selection: control.CompactSelection{Mode: "keep"}})
+	params, _ := json.Marshal(api.CompactPlanQuery{Selection: control.CompactSelection{Mode: "keep"}})
 	base := Request{Schema: 1, Method: "raft-compact-plan", Params: params}
-	if !base.validMethodFields() {
+	if !base.validShape() {
 		t.Fatal("typed compact plan rejected", string(params))
 	}
 	for _, edit := range []func(*Request){
-		func(r *Request) { r.Tenant = "tenant" },
-		func(r *Request) { r.Node = "a" },
-		func(r *Request) { r.After = "cursor" },
 		func(r *Request) { r.Params = nil },
 		func(r *Request) { r.Method = "raft-compact-status" },
 	} {
 		bad := base
 		edit(&bad)
-		if bad.validMethodFields() {
+		if bad.validShape() {
 			t.Fatal("mixed compact authority selector accepted")
 		}
 	}
 	status := Request{Schema: 1, Method: "raft-compact-status", Params: json.RawMessage(`{"Operation":"maint-1"}`)}
-	if !status.validMethodFields() {
+	if !status.validShape() {
 		t.Fatal("original status rejected")
 	}
-	if bad := (Request{Schema: 1, Method: "raft-compact-status", Params: json.RawMessage(`{"Operation":"../maint"}`)}); bad.validMethodFields() {
+	if bad := (Request{Schema: 1, Method: "raft-compact-status", Params: json.RawMessage(`{"Operation":"../maint"}`)}); bad.validShape() {
 		t.Fatal("malformed original accepted")
 	}
 }

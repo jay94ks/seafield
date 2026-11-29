@@ -1,6 +1,6 @@
 # 끊긴 노드 간 Mesh 링크 복구
 
-현재 RQ4 서버·CLI 연결 단계이며 마지막 실행 검증 전이다. 이 동작은 설치된 노드 쌍의 끊긴 SFCP 멤버 연결을 기존 인증된 QUIC Dial로 복구한다. 살아 있는 inbound/outbound 경로를 강제로 닫지 않는다. TUN·Raft 멤버십·tenant 업무 권한·Task·Volume을 재생성하지 않는다.
+현재 RQ4 노드·CLI 연결 단계이며 마지막 실행 검증 전이다. 이 동작은 설치된 노드 쌍의 끊긴 SFCP 멤버 연결을 기존 인증된 QUIC Dial로 복구한다. 살아 있는 inbound/outbound 경로를 강제로 닫지 않는다. TUN·Raft 멤버십·tenant 업무 권한·Task·Volume을 재생성하지 않는다.
 
 ```sh
 sfcli cluster mesh --all
@@ -43,7 +43,7 @@ Unix 관리 소켓과 네트워크 SFCP의 기존 User purpose/frame·Session·�
 {"Schema":1,"Method":"tunnel-reconnect-status","Params":{"Operation":"link-42"}}
 ```
 
-plan의 Node와 Peer는 서로 다른 서버여야 한다. Params에 다른 필드가 있으면 거절한다.
+plan의 Node와 Peer는 서로 다른 노드여야 한다. Params에 다른 필드가 있으면 거절한다.
 
 | Method | Reply `Data` |
 |---|---|

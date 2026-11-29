@@ -19,15 +19,15 @@ Raft는 신뢰한 구성원의 장애/단절을 다루는 합의이며 악의적
 
 ### Raft 요청을 보낼 수 있는 역할
 
-SFCP는 Raft stream을 승인된 구성원·가입 키에만 연다. 그 위에서 Raft 자체가 요청 종류별로 보낸 쪽의 역할을 다시 본다(3rd-party/raft 수정). 기준은 받는 서버의 최신 구성과 커밋된 구성이다.
+SFCP는 Raft stream을 승인된 구성원·가입 키에만 연다. 그 위에서 Raft 자체가 요청 종류별로 보낸 쪽의 역할을 다시 본다(3rd-party/raft 수정). 기준은 받는 노드의 최신 구성과 커밋된 구성이다.
 
 | 요청 | 받는 조건 |
 |---|---|
-| AppendEntries·InstallSnapshot | 받는 서버가 non-voter로 아는 서버(최신·커밋 구성 어느 쪽에서도 voter가 아님)가 보낸 요청은, 받는 서버가 지금 다른 leader를 따르거나 자신이 leader이면 거절한다. 지금 leader가 없거나, 보낸 서버를 모르거나, 요청 안의 구성 entry·snapshot 구성이 그 서버를 voter로 만들면 받는다(승격 entry를 아직 못 받은 서버가 따라오는 길) |
-| RequestVote | 보낸 서버가 두 구성 중 하나에서 voter. non-voter의 요청은 term을 올리기 전에 거절한다 |
-| TimeoutNow | 받는 서버가 지금 따르는 leader가 보낸 것만 |
+| AppendEntries·InstallSnapshot | 받는 노드가 non-voter로 아는 노드(최신·커밋 구성 어느 쪽에서도 voter가 아님)가 보낸 요청은, 받는 노드가 지금 다른 leader를 따르거나 자신이 leader이면 거절한다. 지금 leader가 없거나, 보낸 노드를 모르거나, 요청 안의 구성 entry·snapshot 구성이 그 노드를 voter로 만들면 받는다(승격 entry를 아직 못 받은 노드가 따라오는 길) |
+| RequestVote | 보낸 노드가 두 구성 중 하나에서 voter. non-voter의 요청은 term을 올리기 전에 거절한다 |
+| TimeoutNow | 받는 노드가 지금 따르는 leader가 보낸 것만 |
 
-거절된 AppendEntries는 term·leader를 바꾸지 않고 로그 불일치처럼 답한다. 진짜 leader는 그 답을 보고 받는 서버의 마지막 로그부터 다시 보내므로, 뒤처진 서버도 승격 entry를 받아 따라온다. 구성이 아직 비어 있는 가입 중 서버는 SFCP 승인 키만 본다.
+거절된 AppendEntries는 term·leader를 바꾸지 않고 로그 불일치처럼 답한다. 진짜 leader는 그 답을 보고 받는 노드의 마지막 로그부터 다시 보내므로, 뒤처진 노드도 승격 entry를 받아 따라온다. 구성이 아직 비어 있는 가입 중 노드는 SFCP 승인 키만 본다.
 
 이 검사는 learner·가입 키가 일하는 leader를 밀어내거나 voter의 term을 끌어올리는 일을 막는다. leader가 없는 순간(선거 중)의 leader 행세나 승격 entry 위조까지 막는 BFT 보장은 아니다.
 
@@ -35,25 +35,25 @@ SFCP는 Raft stream을 승인된 구성원·가입 키에만 연다. 그 위에�
 
 ### 설치 키 회전
 
-`sfcli node rotate-key NODE`는 system-admin이 그 서버 항목의 revision을 CAS로 고정해 요청한다(`rotate-node-identity`). 단계는 Preparing → Prepared → Activated → Installed다.
+`sfcli node rotate-key NODE`는 system-admin이 그 노드 항목의 revision을 CAS로 고정해 요청한다(`rotate-node-identity`). 단계는 Preparing → Prepared → Activated → Installed다.
 
 | 단계 | 하는 일 |
 |---|---|
 | Preparing | 대상 sfcd가 새 키를 만들어 내구 저장하고, 원 operation·옛/새 공개키를 옛 키와 새 키 **둘 다**로 서명한 증명을 보고한다(새 키의 실제 소유 증명) |
 | Prepared | 대상이 leader면 다른 voter에게 leader를 넘긴다. 그 뒤 활성화를 보고한다 |
-| Activated | 커밋되는 순간 그 서버의 현재 키(`CurrentPeer`)가 새 키로 바뀐다. 옛 키의 SFCP 접속은 이때부터 거절된다 |
+| Activated | 커밋되는 순간 그 노드의 현재 키(`CurrentPeer`)가 새 키로 바뀐다. 옛 키의 SFCP 접속은 이때부터 거절된다 |
 | Installed | 새 키로 다시 연 sfcd가 Root·native owner·TLS를 열었다고 새 키로 보고한다 |
 
 옛 키가 Activated 뒤에 할 수 있는 일:
 
 - **새 권한은 없다.** SFCP 승인, 사용자 session 발급, 노드 보고(보고의 Reporter는 인증된 SFCP 상대 키와 같아야 한다), 새 Work·배치는 현재 키만 쓴다(`MemberKey`·`WorkKey`). 역사 키는 승인에서 명시적으로 거절되고, 일반 User TLS 입구로도 넘어가지 않는다.
 - **원 자원 연결만 남는다.** Task·Volume·route 같은 원 자원의 owner 필드는 바꾸지 않는다. 현재 키가 그 원 owner를 이었는지는 서명된 전환 기록(`Entry.Keys`)으로 확인한다(`OwnsResource`·`ResourceKeyForNode`). 과거 서명·snapshot 검증에는 역사 키를 쓴다.
-- **로컬 원 journal.** 서버는 옛 키의 native journal·봉인 저장소를 같은 데몬 안의 역사 owner로 연다. 그 원 자원의 정리 증명·보고 본문은 원 owner 키(옛 키)로 서명될 수 있다. 하지만 클러스터에 들어가는 길은 SFCP 하나이고, 받는 쪽은 인증된 상대가 현재 키이며 그 원 owner를 이었는지(`OwnsResource`)를 먼저 본다.
+- **로컬 원 journal.** 노드는 옛 키의 native journal·봉인 저장소를 같은 데몬 안의 역사 owner로 연다. 그 원 자원의 정리 증명·보고 본문은 원 owner 키(옛 키)로 서명될 수 있다. 하지만 클러스터에 들어가는 길은 SFCP 하나이고, 받는 쪽은 인증된 상대가 현재 키이며 그 원 owner를 이었는지(`OwnsResource`)를 먼저 본다.
 
-- **`Entry.Peer.Key`는 원 키다.** 회전해도 이 값은 바뀌지 않고, 현재 키는 `Entry.CurrentPeer().Key`(`Entry.Keys` 마지막 전환의 새 키)다. 그래서 서버를 키로 찾거나(자기 자신 찾기, 보고자 확인, 비밀값 봉인 대상, 받는 서버, 격리) 현재 키와 비교하는 코드는 `CurrentPeer()`를 쓰고, 저장된 owner 키가 그 서버의 키였는지 보는 코드는 `ResourceKeyForNode`를 쓴다. `Peer.Key`를 그대로 쓰는 곳은 원 설치·가입 증명(합류 전 단계, 원 설치 기록 대조)과 키 유일성 검사뿐이다.
-- 회전 중 서버가 Activated 뒤 돌아오지 못하면 교체는 끝나지 않는다. 이때 `sfcli node remove --force`는 그 서버의 멈춘 교체를 무시하고 그 행을 Abandoned로 닫는다(#835).
+- **`Entry.Peer.Key`는 원 키다.** 회전해도 이 값은 바뀌지 않고, 현재 키는 `Entry.CurrentPeer().Key`(`Entry.Keys` 마지막 전환의 새 키)다. 그래서 노드를 키로 찾거나(자기 자신 찾기, 보고자 확인, 비밀값 봉인 대상, 받는 노드, 격리) 현재 키와 비교하는 코드는 `CurrentPeer()`를 쓰고, 저장된 owner 키가 그 노드의 키였는지 보는 코드는 `ResourceKeyForNode`를 쓴다. `Peer.Key`를 그대로 쓰는 곳은 원 설치·가입 증명(합류 전 단계, 원 설치 기록 대조)과 키 유일성 검사뿐이다.
+- 회전 중 노드가 Activated 뒤 돌아오지 못하면 교체는 끝나지 않는다. 이때 `sfcli node remove --force`는 그 노드의 멈춘 교체를 무시하고 그 행을 Abandoned로 닫는다(#835).
 
-그래서 탈취된 옛 키만으로는 Activated 뒤 클러스터에 접속하거나 보고를 넣을 수 없다. 옛 키 서명은 현재 키가 들고 온 원 자원 정리 안에서만 의미가 있다. 서버 디스크 자체가 탈취됐다면 새 키도 함께 노출되므로, 그때는 `node remove`로 빼고 새로 가입시킨다.
+그래서 탈취된 옛 키만으로는 Activated 뒤 클러스터에 접속하거나 보고를 넣을 수 없다. 옛 키 서명은 현재 키가 들고 온 원 자원 정리 안에서만 의미가 있다. 노드 디스크 자체가 탈취됐다면 새 키도 함께 노출되므로, 그때는 `node remove`로 빼고 새로 가입시킨다.
 
 non-voter·격리 issuer의 기존 session은 현재 요청에 사용할 수 없으므로 활성 control에서 재로그인한다. 과거 시각을 제시하는 예외는 두지 않는다. 원 accepted grant와 새 요청을 구분하며 원 결과·앱/Volume owner를 초기화하지 않는다. 로컬 committed view가 아직 수신하지 못한 회수를 이미 집행했다고 주장하지 않으며 새 업무는 기존 최신 quorum permit을 따른다. 추가 Raft RPC 필터·설치 키 회전은 이 발급 제한의 보장이 아니다.
 
@@ -67,7 +67,7 @@ non-voter·격리 issuer의 기존 session은 현재 요청에 사용할 수 없
 
 ## 사용자당 여러 인증 키
 
-한 사용자 record는 여러 `private-key` credential을 가질 수 있고 password/token 방식과 혼용할 수 있다. 전체 credential은1–64개이며 사용자 내 ID와 공개키가 중복될 수 없고 활성 인증수단을 최소1개 유지한다. 공개키를 서버 계정에 등록하는 것과 Linux user의 wallet에 named private key를 넣는 것은 별도 작업이다.
+한 사용자 record는 여러 `private-key` credential을 가질 수 있고 password/token 방식과 혼용할 수 있다. 전체 credential은1–64개이며 사용자 내 ID와 공개키가 중복될 수 없고 활성 인증수단을 최소1개 유지한다. 공개키를 노드 계정에 등록하는 것과 Linux user의 wallet에 named private key를 넣는 것은 별도 작업이다.
 
 같은 alice 계정에 두 공개키를 사전 등록한 경우 다음처럼 실제 키를 선택한다.
 

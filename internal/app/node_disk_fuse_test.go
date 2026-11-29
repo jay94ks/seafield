@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/diskfs"
 	"github.com/jay94ks/seafield/internal/nodedisks"
 	"github.com/jay94ks/seafield/internal/observability"
 )
@@ -60,5 +61,44 @@ func TestBundleActivationRetry(t *testing.T) {
 	d.retry("pool", nil)
 	if !d.retryDue("pool") {
 		t.Fatal("cleared")
+	}
+}
+
+// A grow member's pending bytes shrink as regions are written, and a
+// partition with less free than that is flagged.
+func TestGrowPending(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	rec := nodedisks.BundleRecord{Schema: 1, Name: "slow", Backend: "fuse", Mode: "linear", ID: "0102030405060708090a0b0c0d0e0f10", Allocation: "grow", Operation: "o", At: 1, Members: []nodedisks.BundleMemberRecord{
+		{Disk: "sdb", Part: "sdb1", UUID: "u-b", Bytes: 8 << 20, Dir: dirA},
+		{Disk: "sdc", Part: "sdc1", UUID: "u-c", Bytes: 8 << 20, Dir: dirB},
+	}}
+	spec, err := fuseSpec(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := diskfs.Create(spec, true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := diskfs.Open(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WriteAt([]byte("x"), 3<<20); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	devices := observability.Devices{Disks: []observability.BlockDisk{{Name: "sdb", Parts: []observability.BlockPart{{Name: "sdb1", UUID: "u-b", Space: &observability.BlockSpace{Total: 1 << 30, Available: 4 << 20}}}}}}
+	if pending, low := growPending(rec, rec.Members[0], devices); pending != 7<<20 || !low {
+		t.Fatal("member a", pending, low)
+	}
+	if pending, low := growPending(rec, rec.Members[1], devices); pending != 8<<20 || low {
+		t.Fatal("member b (no space reading)", pending, low)
+	}
+}
+
+func TestFuseCopyIndex(t *testing.T) {
+	rec := nodedisks.BundleRecord{Members: []nodedisks.BundleMemberRecord{{Copy: 2}, {Copy: 1}, {Copy: 2}, {Copy: 3}}}
+	if fuseCopyIndex(rec, 1) != 0 || fuseCopyIndex(rec, 2) != 1 || fuseCopyIndex(rec, 3) != 2 || fuseCopyIndex(rec, 4) != -1 {
+		t.Fatal("copy index")
 	}
 }

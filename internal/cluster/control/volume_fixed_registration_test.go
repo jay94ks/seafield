@@ -183,7 +183,7 @@ func TestFixedUnregisterRetainsOriginalHistoryAndRequiresHigherGeneration(t *tes
 	f.apply("manager", "acquire-volume", 1, VolumeAcquire{Scope: q.Scope, Consumer: "writer", Generation: 1, Writable: true}, state.Applied)
 	v, _ := f.p.Volumes(f.s)
 	core, _ := v.Volume(q.Scope)
-	f.apply("manager", "unregister-fixed-volume", core.Revision(), q.Scope, state.ConditionFailed)
+	f.apply("manager", "unregister-fixed-volume", core.Revision(), q.Scope, state.VolumeInUse)
 	consumer := core.Consumers()[0]
 	closed := volumes.Gone{Scope: q.Scope, Consumer: consumer, Stopped: true, MountsGone: true}
 	closed.Signature = ed25519.Sign(f.node, volumes.GoneBytes(closed))

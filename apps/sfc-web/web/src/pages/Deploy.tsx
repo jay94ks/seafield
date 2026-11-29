@@ -17,26 +17,27 @@ import { ago } from '../lib/format';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import { appsLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
 
 export function DeployTabs({ archivedCount }: { archivedCount?: number }) {
   return (
     <Tabs
-      label="배포 탭"
+      label={tr('배포 탭')}
       items={[
-        { to: '/deploy', label: '배포된 앱' },
-        { to: '/deploy/new', label: '새 앱 배포', end: false },
-        { to: '/deploy/archived', label: `보관된 앱${archivedCount ? ` (${archivedCount})` : ''}` },
+        { to: '/deploy', label: tr('배포된 앱') },
+        { to: '/deploy/new', label: tr('새 앱 배포'), end: false },
+        { to: '/deploy/archived', label: tr('보관된 앱{p0}', { p0: archivedCount ? ` (${archivedCount})` : '' }) },
       ]}
     />
   );
 }
 
 export function NoTenant() {
-  return <Empty kind="scope" title="작업 공간을 고르세요">상단 바에서 작업 공간을 고르면 그 작업 공간의 앱이 보입니다. 접근할 수 있는 작업 공간이 없으면 관리자에게 요청하세요.</Empty>;
+  return <Empty kind="scope" title={tr('테넌트를 고르세요')}>{tr('상단 바에서 테넌트를 고르면 그 테넌트의 앱이 보입니다. 접근할 수 있는 테넌트가 없으면 관리자에게 요청하세요.')}</Empty>;
 }
 
 function LastOp({ a }: { a: AppView }) {
-  if (!a.lastOp) return <>최근 작업 없음</>;
+  if (!a.lastOp) return <>{tr('최근 작업 없음')}</>;
   const tone = a.lastOp.failed ? 'er' : a.health === 'progressing' ? 'pr' : 'ok';
   return (
     <>
@@ -54,13 +55,13 @@ function AppCard({ a }: { a: AppView }) {
         <HealthBadge health={a.health} reason={a.reason} />
       </div>
       <span className="small muted">
-        배포 구성 {a.deployment} · 버전 {a.revision}
-        {a.claims ? ` · 점유 자원 ${a.claims}` : ''}
+        {tr('배포 구성')}{' '}{a.deployment} {' '}{tr('· 버전')}{' '}{a.revision}
+        {a.claims ? tr(' · 점유 자원 {claims}', { claims: a.claims }) : ''}
       </span>
-      {a.observedAt && <span className="small muted">마지막 관측 {ago(a.observedAt)}</span>}
+      {a.observedAt && <span className="small muted">{tr('마지막 관측')}{' '}{ago(a.observedAt)}</span>}
       <div className="row small muted" style={{ borderTop: '1px solid var(--line-2)', paddingTop: 8 }}>
         <LastOp a={a} />
-        {a.cd && <Badge tone="tag">자동 배포{a.cd.paused ? ' · 멈춤' : ''}</Badge>}
+        {a.cd && <Badge tone="tag">{tr('자동 배포')}{a.cd.paused ? tr(' · 멈춤') : ''}</Badge>}
       </div>
     </Link>
   );
@@ -75,10 +76,10 @@ function MAppsList() {
   const archived = usePoll((s) => (tenant ? fetchArchived(tenant, s) : Promise.resolve(emptyPage<ArchivedApp>())), [tenant]);
   useMobileTop(
     {
-      title: '배포된 앱',
-      sub: `작업 공간 ${tenant || '—'}`,
+      title: tr('배포된 앱'),
+      sub: tr('테넌트 {p0}', { p0: tenant || '—' }),
       right: (
-        <button type="button" className="ic" aria-label="찾기" onClick={() => setFind((f) => (f === undefined ? '' : undefined))}>
+        <button type="button" className="ic" aria-label={tr('찾기')} onClick={() => setFind((f) => (f === undefined ? '' : undefined))}>
           🔍
         </button>
       ),
@@ -88,20 +89,20 @@ function MAppsList() {
   if (!tenant) return <NoTenant />;
   return (
     <>
-      {find !== undefined && <input type="search" className="m-find" autoFocus placeholder="앱 이름 찾기" value={find} onChange={(e) => setFind(e.target.value)} />}
+      {find !== undefined && <input type="search" className="m-find" autoFocus placeholder={tr('앱 이름 찾기')} value={find} onChange={(e) => setFind(e.target.value)} />}
       <div className="mchips">
         <button type="button" className="mchip on">
-          배포된 앱 {apps.data?.items.length ?? ''}
+          {tr('배포된 앱')}{' '}{apps.data?.items.length ?? ''}
         </button>
         <button type="button" className="mchip" onClick={() => navigate('/deploy/archived')}>
-          보관된 앱 {archived.data?.items.length ?? ''}
+          {tr('보관된 앱')}{' '}{archived.data?.items.length ?? ''}
         </button>
       </div>
-      <Load q={apps} what="앱 목록을 불러오지 못했습니다">
+      <Load q={apps} what={tr('앱 목록을 불러오지 못했습니다')}>
         {(p) => {
           const rows = p.items.filter((a) => !find || a.app.includes(find.trim()));
           return rows.length === 0 ? (
-            <span className="muted small">{p.items.length ? '조건에 맞는 앱이 없습니다.' : '아직 배포된 앱이 없습니다.'}</span>
+            <span className="muted small">{p.items.length ? tr('조건에 맞는 앱이 없습니다.') : tr('아직 배포된 앱이 없습니다.')}</span>
           ) : (
             <>
               {rows.map((a) => {
@@ -113,11 +114,11 @@ function MAppsList() {
                       <HealthBadge health={a.health} reason={a.reason} />
                     </div>
                     <div className="ln">
-                      버전 {a.revision} · 배포 구성 {a.deployment}
-                      {a.cd ? ` · Git 자동 배포${a.cd.paused ? ' (멈춤)' : ''}` : ''}
+                      {tr('버전')}{' '}{a.revision} {' '}{tr('· 배포 구성')}{' '}{a.deployment}
+                      {a.cd ? tr(' · Git 자동 배포{p0}', { p0: a.cd.paused ? tr(' (멈춤)') : '' }) : ''}
                     </div>
-                    {a.cd?.candidate && <div className="ln" style={{ color: 'var(--pr)' }}>자동 배포 후보 · {a.cd.candidate.slice(0, 7)}</div>}
-                    {a.lastOp?.failed && <div className="ln" style={{ color: 'var(--er)' }}>최근 작업 실패 · {a.lastOp.status}{a.lastOp.at ? ` · ${ago(a.lastOp.at)}` : ''}</div>}
+                    {a.cd?.candidate && <div className="ln" style={{ color: 'var(--pr)' }}>{tr('자동 배포 후보 ·')}{' '}{a.cd.candidate.slice(0, 7)}</div>}
+                    {a.lastOp?.failed && <div className="ln" style={{ color: 'var(--er)' }}>{tr('최근 작업 실패 ·')}{' '}{a.lastOp.status}{a.lastOp.at ? ` · ${ago(a.lastOp.at)}` : ''}</div>}
                   </Link>
                 );
               })}
@@ -126,8 +127,7 @@ function MAppsList() {
         }}
       </Load>
       <div className="muted small" style={{ textAlign: 'center' }}>
-        ‘새 앱 배포’는 넓은 화면에서
-      </div>
+        {tr('‘새 앱 배포’는 넓은 화면에서')}</div>
     </>
   );
 }
@@ -145,44 +145,41 @@ function DesktopDeployedApps() {
   return (
     <>
       <PageHeader
-        title="배포"
+        title={tr('배포')}
         ids="UI-30 · UI-32"
         actions={
           <>
             <Refresh q={apps} />
-            <button type="button" className="btn primary" disabled={!canDeploy} title={canDeploy ? undefined : '이 작업 공간의 배포 권한이 필요합니다'} onClick={() => navigate('/deploy/new')}>
-              새 앱 배포
-            </button>
+            <button type="button" className="btn primary" disabled={!canDeploy} title={canDeploy ? undefined : tr('이 테넌트의 배포 권한이 필요합니다')} onClick={() => navigate('/deploy/new')}>
+              {tr('새 앱 배포')}</button>
           </>
         }
       />
       <DeployTabs archivedCount={archived.data?.items.length} />
-      <HelpBox terms="앱 (app) · 배포 구성 (deployment) · 목표 (Desired) · 적용됨 (Applied) · 실제 상태 (Observed)">
-        <b>이 탭은</b> 작업 공간 <b>{tenant || '—'}</b>에 배포된 앱입니다. 앱을 고르면 개요 · 편집 · 배치 · 자동 배포 · 버전 기록 탭이 열립니다.
-      </HelpBox>
+      <HelpBox terms={tr('앱 (app) · 배포 구성 (deployment) · 목표 (Desired) · 적용됨 (Applied) · 실제 상태 (Observed)')}>
+        <b>{tr('이 탭은')}</b> {' '}{tr('테넌트')}{' '}<b>{tenant || '—'}</b>{tr('에 배포된 앱입니다. 앱을 고르면 개요 · 편집 · 배치 · 자동 배포 · 버전 기록 탭이 열립니다.')}</HelpBox>
       {!tenant ? (
         <NoTenant />
       ) : (
-        <Load q={apps} what="앱 목록을 불러오지 못했습니다">
+        <Load q={apps} what={tr('앱 목록을 불러오지 못했습니다')}>
           {(p) =>
             p.items.length === 0 ? (
-              <Empty title="아직 배포된 앱이 없습니다" action={canDeploy ? <Link className="btn primary" to="/deploy/new">새 앱 배포</Link> : undefined}>
-                app.yaml을 올리거나 폼으로 첫 앱을 배포하세요.
-              </Empty>
+              <Empty title={tr('아직 배포된 앱이 없습니다')} action={canDeploy ? <Link className="btn primary" to="/deploy/new">{tr('새 앱 배포')}</Link> : undefined}>
+                {tr('app.yaml을 올리거나 폼으로 첫 앱을 배포하세요.')}</Empty>
             ) : (
               <>
                 <div className="row between">
                   <Segmented
-                    label="보기"
+                    label={tr('보기')}
                     value={view}
                     onChange={setView}
                     options={[
-                      ['cards', '카드'],
-                      ['table', '표'],
+                      ['cards', tr('카드')],
+                      ['table', tr('표')],
                     ]}
                   />
                   <span className="small muted">
-                    {p.items.length}개 · 기준 버전 {p.revision}
+                    {p.items.length}{tr('개 · 기준 버전')}{' '}{p.revision}
                   </span>
                 </div>
                 {view === 'cards' ? (
@@ -198,13 +195,13 @@ function DesktopDeployedApps() {
                     pageInfo={p}
                     onRowClick={(a) => navigate(appPath(a.tenant, a.app))}
                     columns={[
-                      { key: 'app', header: '앱', value: (a) => a.app, render: (a) => <b>{a.app}</b> },
-                      { key: 'dep', header: '배포 구성', value: (a) => a.deployment, render: (a) => a.deployment },
-                      { key: 'h', header: '상태', value: (a) => a.health, render: (a) => <HealthBadge health={a.health} reason={a.reason} /> },
-                      { key: 'rev', header: '버전', value: (a) => a.revision, render: (a) => a.revision },
-                      { key: 'obs', header: '마지막 관측', value: (a) => a.observedAt ?? '', render: (a) => (a.observedAt ? ago(a.observedAt) : '—') },
-                      { key: 'op', header: '최근 작업', render: (a) => <LastOp a={a} /> },
-                      { key: 'cd', header: '자동 배포', value: (a) => (a.cd ? 1 : 0), render: (a) => (a.cd ? `${a.cd.branch} · ${a.cd.mode}` : '—') },
+                      { key: 'app', header: tr('앱'), value: (a) => a.app, render: (a) => <b>{a.app}</b> },
+                      { key: 'dep', header: tr('배포 구성'), value: (a) => a.deployment, render: (a) => a.deployment },
+                      { key: 'h', header: tr('상태'), value: (a) => a.health, render: (a) => <HealthBadge health={a.health} reason={a.reason} /> },
+                      { key: 'rev', header: tr('버전'), value: (a) => a.revision, render: (a) => a.revision },
+                      { key: 'obs', header: tr('마지막 관측'), value: (a) => a.observedAt ?? '', render: (a) => (a.observedAt ? ago(a.observedAt) : '—') },
+                      { key: 'op', header: tr('최근 작업'), render: (a) => <LastOp a={a} /> },
+                      { key: 'cd', header: tr('자동 배포'), value: (a) => (a.cd ? 1 : 0), render: (a) => (a.cd ? `${a.cd.branch} · ${a.cd.mode}` : '—') },
                     ]}
                   />
                 )}

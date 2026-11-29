@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -30,14 +31,11 @@ func TestLoginRecordFieldsOnlyWhereTheyBelong(t *testing.T) {
 	if _, typed, ok := (Request{Schema: 1, Method: "own-sessions", Params: json.RawMessage(`{}`)}).typedMethod(); !typed || !ok {
 		t.Error("own-sessions refused")
 	}
-	if _, _, ok := (Request{Schema: 1, Method: "login-records", Tenant: "shop", Params: json.RawMessage(`{"Limit":10}`)}).typedMethod(); ok {
-		t.Error("login-records with a tenant accepted")
-	}
 	// The login client hint now travels in the login methods' own params.
-	if !(KeyLoginQuery{LoginClient: hint}).Valid() || !(KeyLoginQuery{}).Valid() || (KeyLoginQuery{LoginClient: &loginlog.Client{Client: "a\x00b"}}).Valid() {
+	if !(api.KeyLoginQuery{LoginClient: hint}).Valid() || !(api.KeyLoginQuery{}).Valid() || (api.KeyLoginQuery{LoginClient: &loginlog.Client{Client: "a\x00b"}}).Valid() {
 		t.Error("key login client hint")
 	}
-	cl := CredentialLoginQuery{Ticket: Ticket{AuthMethod: access.Password}, Secret: []byte("pw"), LoginClient: hint}
+	cl := api.CredentialLoginQuery{Ticket: api.Ticket{AuthMethod: access.Password}, Secret: []byte("pw"), LoginClient: hint}
 	if !cl.Valid() {
 		t.Error("credential login client hint")
 	}

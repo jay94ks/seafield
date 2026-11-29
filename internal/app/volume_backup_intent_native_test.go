@@ -53,7 +53,7 @@ func verifyBackupIntentBoundary(t *testing.T, ctx context.Context, a *Runtime, o
 			}
 		}
 	}
-	m := (*owner).backupArtifacts
+	m := (*owner).volume.backups
 	counter := observeBackupIO(*owner)
 	var fail atomic.Bool
 	fail.Store(true)
@@ -105,7 +105,7 @@ func verifyBackupIntentBoundary(t *testing.T, ctx context.Context, a *Runtime, o
 	if err != nil {
 		t.Fatal(err)
 	}
-	m = (*owner).backupArtifacts
+	m = (*owner).volume.backups
 	cli("op", "resume", "partial-intent-begin")
 	recovered, err := m.journal.Read(key)
 	if err != nil || recovered.Checkpoint == nil || !bytes.Equal(proof, recovered.Checkpoint.Data) || recovered.State.LastID != 1 {
@@ -195,7 +195,7 @@ func verifyBackupIntentBoundary(t *testing.T, ctx context.Context, a *Runtime, o
 	if err != nil {
 		t.Fatal(err)
 	}
-	m = (*owner).backupArtifacts
+	m = (*owner).volume.backups
 	row, err = m.journal.Read(normalKey)
 	if err != nil || row.Checkpoint == nil || validateBackupDirectoryCheckpoint(ready.Binding, row.Checkpoint) != nil || row.State.LastID != 1 {
 		t.Fatal("Ready original identity lost on reopen", err)

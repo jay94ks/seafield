@@ -23,6 +23,7 @@ func TestNodeDiskOpShapeAndSystemAdminOnly(t *testing.T) {
 		"fuse":           {Operation: "op-1", Node: "node-a", Action: "bundle", Bundle: "slow", Backend: "fuse", Mode: "mirror", Allocation: "grow", Members: []NodeDiskMember{{Disk: "sdb", Part: "sdb1", UUID: "u", Bytes: 1, Copy: 1}, {Disk: "sdc", Part: "sdc1", UUID: "v", Bytes: 1, Copy: 2}}},
 		"unbundle":       {Operation: "op-1", Node: "node-a", Action: "unbundle", Bundle: "pool"},
 		"replace":        {Operation: "op-1", Node: "node-a", Action: "replace-member", Bundle: "pool", Old: &NodeDiskMember{Disk: "sdb", Serial: "S"}, New: &NodeDiskMember{Disk: "sdd", Serial: "T", Size: 2}},
+		"fuse replace":   {Operation: "op-1", Node: "node-a", Action: "replace-member", Bundle: "slow", Old: &NodeDiskMember{Disk: "sdb", Part: "sdb1", UUID: "u-b"}, New: &NodeDiskMember{Disk: "sdd", Part: "sdd1", UUID: "u-d"}},
 	} {
 		if !op.Valid() {
 			t.Fatal("valid", name)
@@ -73,6 +74,8 @@ func TestNodeDiskOpShapeAndSystemAdminOnly(t *testing.T) {
 	b.Disk = "sdb"
 	bad["bundle with a disk"] = b
 	bad["fuse without allocation"] = NodeDiskOp{Operation: "op-1", Node: "node-a", Action: "bundle", Bundle: "slow", Backend: "fuse", Mode: "linear", Members: []NodeDiskMember{{Disk: "sdb", Part: "sdb1", UUID: "u", Bytes: 1}, {Disk: "sdc", Part: "sdc1", UUID: "v", Bytes: 1}}}
+	bad["fuse replace with bytes"] = NodeDiskOp{Operation: "op-1", Node: "node-a", Action: "replace-member", Bundle: "slow", Old: &NodeDiskMember{Disk: "sdb", Part: "sdb1", UUID: "u-b"}, New: &NodeDiskMember{Disk: "sdd", Part: "sdd1", UUID: "u-d", Bytes: 9}}
+	bad["fuse replace to a disk"] = NodeDiskOp{Operation: "op-1", Node: "node-a", Action: "replace-member", Bundle: "slow", Old: &NodeDiskMember{Disk: "sdb", Part: "sdb1", UUID: "u-b"}, New: &NodeDiskMember{Disk: "sdd", Serial: "T", Size: 2}}
 	bad["replace without new"] = NodeDiskOp{Operation: "op-1", Node: "node-a", Action: "replace-member", Bundle: "pool", Old: &NodeDiskMember{Disk: "sdb", Serial: "S"}}
 	b = format
 	b.Bundle = "pool"

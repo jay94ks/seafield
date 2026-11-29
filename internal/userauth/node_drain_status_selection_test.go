@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,17 +24,13 @@ func TestNodeDrainStatusOptionalOperationRequestKeepsSelectorBoundaries(t *testi
 		return Request{Schema: 1, Method: method, Params: json.RawMessage(params)}
 	}
 	for _, r := range []Request{drain("node-drain-status", `{"Node":"node-a","Operation":""}`), drain("node-drain-status", `{"Node":"node-a","Operation":"original"}`), drain("node-drain-plan", `{"Node":"node-a","Operation":"original"}`)} {
-		if !r.validMethodFields() {
+		if !r.validShape() {
 			t.Fatal("valid drain selector rejected", string(r.Params))
 		}
-		for _, edit := range []func(*Request){
-			func(r *Request) { r.Tenant = "tenant" },
-			func(r *Request) { r.Node = "node-b" },
-			func(r *Request) { r.After = "cursor" },
-		} {
+		for _, edit := range []func(*Request){} {
 			bad := r
 			edit(&bad)
-			if bad.validMethodFields() {
+			if bad.validShape() {
 				t.Fatal("foreign drain selector accepted", bad.Method)
 			}
 		}
@@ -45,7 +42,7 @@ func TestNodeDrainStatusOptionalOperationRequestKeepsSelectorBoundaries(t *testi
 		drain("node-drain-status", `{"Node":"node-a","Operation":"../original"}`),
 		drain("node-drain-status", `{"Node":"node-a"}`),
 	} {
-		if r.validMethodFields() {
+		if r.validShape() {
 			t.Fatal("missing plan original or malformed status selector accepted", r.Method, string(r.Params))
 		}
 	}
@@ -92,8 +89,8 @@ func TestNodeDrainStatusActualSDKAcceptsOnlyResolvedOriginalSelectors(t *testing
 						return err
 					}
 					r, err := schema.Decode[Request](envelope.Body)
-					var q NodeDrainStatusQuery
-					if err != nil || r.Method != "node-drain-status" || !r.validMethodFields() || strict(r.Params, &q) != nil || control.NodeDrainQuery(q) != expected.query {
+					var q api.NodeDrainStatusQuery
+					if err != nil || r.Method != "node-drain-status" || !r.validShape() || strict(r.Params, &q) != nil || control.NodeDrainQuery(q) != expected.query {
 						return sfcp.ErrAdmission
 					}
 					if _, err = binding.binding(conn, frame.Kind, envelope); err != nil {

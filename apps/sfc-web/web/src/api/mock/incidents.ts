@@ -11,7 +11,7 @@ interface Ctx {
   ok: (json: unknown, status?: number) => RawResponse;
   err: (status: number, code: string, message?: string, extra?: Record<string, unknown>) => RawResponse;
   me: () => { username: string; systemAdmin: boolean };
-  /** 작업 공간을 볼 수 있는지 (없으면 403으로 멈춘다) */
+  /** 테넌트를 볼 수 있는지 (없으면 403으로 멈춘다) */
   reader: (t: string) => void;
   canWrite: (t: string) => boolean;
   submit: (body: Record<string, unknown>, action: string) => RawResponse;
@@ -27,12 +27,12 @@ export const ACTIONS: MitigationAction[] = [
   { id: 'pause-cd', scope: 'app', label: '자동 배포 일시 정지', floor: 'low', auto: 'allow' },
   { id: 'cd-rollback', scope: 'app', label: '자동 배포 직후 되돌리기 (조건 모두 충족 시)', floor: 'low', auto: 'allow' },
   { id: 'rollback-previous', scope: 'app', label: '직전 버전으로 되돌리기 (그 밖의 경우)', floor: 'medium', auto: 'approval' },
-  { id: 'move-service', scope: 'app', label: '다른 서버로 재배치', floor: 'medium', auto: 'approval' },
-  { id: 'cordon-node', scope: 'cluster', label: '문제 서버를 새 배치에서 잠시 제외', floor: 'low', auto: 'allow' },
-  { id: 'reconnect-tunnel', scope: 'cluster', label: '서버 간 망 다시 연결', floor: 'low', auto: 'allow' },
+  { id: 'move-service', scope: 'app', label: '다른 노드로 재배치', floor: 'medium', auto: 'approval' },
+  { id: 'cordon-node', scope: 'cluster', label: '문제 노드를 새 배치에서 잠시 제외', floor: 'low', auto: 'allow' },
+  { id: 'reconnect-tunnel', scope: 'cluster', label: '노드 간 망 다시 연결', floor: 'low', auto: 'allow' },
   { id: 'restart-registry', scope: 'cluster', label: '이미지 저장소 다시 시작', floor: 'low', auto: 'allow' },
-  { id: 'prune-images', scope: 'cluster', label: '서버 이미지 캐시 정리', floor: 'medium', auto: 'approval' },
-  { id: 'drain-node', scope: 'cluster', label: '서버 비우기', floor: 'high', auto: 'human' },
+  { id: 'prune-images', scope: 'cluster', label: '노드 이미지 캐시 정리', floor: 'medium', auto: 'approval' },
+  { id: 'drain-node', scope: 'cluster', label: '노드 비우기', floor: 'high', auto: 'human' },
 ];
 const apps: AppPolicyRow[] = [
   { tenant: 'shop', app: 'php-shop', level: 'auto-low', ratePerHour: 2, quiet: [], cdRollback: { enabled: true, windowMinutes: 30, alwaysApprove: false } },
@@ -42,7 +42,7 @@ const apps: AppPolicyRow[] = [
 ];
 const APPROVER_OPTIONS: NonNullable<Policy['approverOptions']> = [
   { to: 'system-admins', label: '시스템 관리자 2명' },
-  { to: 'system-and-tenant-admins', label: '시스템 관리자 2명 + 그 앱의 작업 공간 관리자' },
+  { to: 'system-and-tenant-admins', label: '시스템 관리자 2명 + 그 앱의 테넌트 관리자' },
 ];
 const pol: Omit<Policy, 'actions' | 'apps'> = {
   level: 'suggest',
@@ -67,7 +67,7 @@ const confOf = (t: string, a: string): Conf => {
       level: r?.level ?? pol.newAppDefault,
       ratePerHour: r?.ratePerHour || 2,
       quiet: r?.quiet ?? [],
-      approvers: `${t} 작업 공간 관리자 · 30분`,
+      approvers: `${t} 테넌트 관리자 · 30분`,
       decide: ['ai', 'webhook', 'rules'],
       decideNow: 'ai',
       cdRollback: r?.cdRollback ?? { enabled: false, windowMinutes: 30, alwaysApprove: false },
@@ -110,7 +110,7 @@ const rows: Incident[] = [
         { label: '조치', value: '컨테이너 재시작' },
         { label: '대상 상태', value: '이미 종료됨 (재시작 반복)' },
         { label: '데이터 저장소', value: '없음' },
-        { label: '같은 서버 다른 앱', value: '2개 (영향 없음)' },
+        { label: '같은 노드 다른 앱', value: '2개 (영향 없음)' },
         { label: '최근 1시간 자동 조치', value: '0회 / 한도 2회' },
       ],
       level: 'low',
@@ -130,8 +130,8 @@ const rows: Incident[] = [
     ...A('cluster', { id: 'inc-0411', node: 'node-c', signal: 'node-c 응답 없음 (3분)', mitigation: 'node-c 새 배치에서 제외', impact: 'medium', decision: { kind: 'pending', expiresAt: later(24 * m) }, state: 'open', at: ago(24 * m) }),
     title: 'node-c 응답 없음',
     timeline: [
-      { at: ago(24 * m), kind: 'detect', text: '규칙 "서버 응답 없음 3분" · node-c' },
-      { at: ago(24 * m), kind: 'diagnose', text: '서버 관측이 3분째 없음. 후보: ① 새 배치에서 제외', model: 'Claude Opus 5.5', inputs: ['서버 상태', '최근 이벤트 8'], candidates: [{ action: 'node-c 새 배치에서 제외', note: '기존 컨테이너는 그대로' }] },
+      { at: ago(24 * m), kind: 'detect', text: '규칙 "노드 응답 없음 3분" · node-c' },
+      { at: ago(24 * m), kind: 'diagnose', text: '노드 관측이 3분째 없음. 후보: ① 새 배치에서 제외', model: 'Claude Opus 5.5', inputs: ['노드 상태', '최근 이벤트 8'], candidates: [{ action: 'node-c 새 배치에서 제외', note: '기존 컨테이너는 그대로' }] },
       { at: ago(23 * m), kind: 'assess', text: '① 보통 · 확신 0.74', model: 'OpenAI gpt-5.1' },
       { at: ago(23 * m), kind: 'notify', text: '클러스터 정책이 \'제안만\'이라 승인 요청을 보냄 · 시스템 관리자 2명' },
     ],
@@ -139,9 +139,9 @@ const rows: Incident[] = [
       provider: 'OpenAI',
       model: 'gpt-5.1',
       facts: [
-        { label: '조치', value: '서버를 새 배치에서 제외' },
+        { label: '조치', value: '노드를 새 배치에서 제외' },
         { label: '대상 상태', value: '3분째 응답 없음' },
-        { label: '서버 수', value: '3대 중 1대' },
+        { label: '노드 수', value: '3대 중 1대' },
         { label: '최근 1시간 자동 조치', value: '1회 / 한도 5회' },
       ],
       level: 'medium',
@@ -157,7 +157,7 @@ const rows: Incident[] = [
       title: 'node-c를 새 배치 대상에서 잠시 제외',
       fields: [
         { label: '신호', value: 'node-c 3분째 응답 없음' },
-        { label: '평가', value: '보통 · 서버 3대 중 1대, 기존 컨테이너는 그대로' },
+        { label: '평가', value: '보통 · 노드 3대 중 1대, 기존 컨테이너는 그대로' },
         { label: '왜 자동이 아님', value: "클러스터 정책이 '제안만'" },
         { label: '되돌리기', value: '제외 해제 (승인 필요)' },
       ],
@@ -171,9 +171,9 @@ const rows: Incident[] = [
     ...A('app', { id: 'inc-0410', tenant: 'shop', app: 'shop-api', signal: '5xx 비율 8% (5분)', mitigation: 'mcp.pagerduty.create_incident', impact: 'low', decision: { kind: 'pending', expiresAt: later(28 * m) }, state: 'open', at: ago(6 * m) }),
     title: 'shop-api 5xx 증가 · 당직자 호출',
     timeline: [
-      { at: ago(6 * m), kind: 'detect', text: '외부 접속 이벤트 error-rate · shop.example.com/api' },
-      { at: ago(5 * m), kind: 'diagnose', text: '최근 배포와 무관. 후보: ① 당직자 호출(PagerDuty)', model: 'Claude Opus 5.5', inputs: ['외부 접속 지표', 'mcp.grafana.query_range'], candidates: [{ action: 'mcp.pagerduty.create_incident', note: 'service=shop-api · title=5xx 8%' }] },
-      { at: ago(5 * m), kind: 'notify', text: "MCP 도구는 '항상 승인'이라 승인 요청을 보냄 · shop 작업 공간 관리자" },
+      { at: ago(6 * m), kind: 'detect', text: '인그레스 이벤트 error-rate · shop.example.com/api' },
+      { at: ago(5 * m), kind: 'diagnose', text: '최근 배포와 무관. 후보: ① 당직자 호출(PagerDuty)', model: 'Claude Opus 5.5', inputs: ['인그레스 지표', 'mcp.grafana.query_range'], candidates: [{ action: 'mcp.pagerduty.create_incident', note: 'service=shop-api · title=5xx 8%' }] },
+      { at: ago(5 * m), kind: 'notify', text: "MCP 도구는 '항상 승인'이라 승인 요청을 보냄 · shop 테넌트 관리자" },
     ],
     approval: {
       title: 'PagerDuty로 당직자 호출',
@@ -190,12 +190,12 @@ const rows: Incident[] = [
     mcpCalls: { grafana: 1 },
   },
   {
-    ...A('app', { id: 'inc-0409', tenant: 'shop', app: 'mysql', signal: '상태 검사 5회 연속 실패', mitigation: '다른 서버로 재배치', impact: 'high', decision: { kind: 'rejected', note: '고정 저장소' }, state: 'open', at: ago(100 * m) }),
+    ...A('app', { id: 'inc-0409', tenant: 'shop', app: 'mysql', signal: '상태 검사 5회 연속 실패', mitigation: '다른 노드로 재배치', impact: 'high', decision: { kind: 'rejected', note: '고정 저장소' }, state: 'open', at: ago(100 * m) }),
     title: 'mysql 상태 검사 실패',
     timeline: [
       { at: ago(100 * m), kind: 'detect', text: '규칙 "상태 검사 5회 연속 실패" · mysql-db' },
-      { at: ago(99 * m), kind: 'diagnose', text: '디스크 지연으로 응답이 느림. 후보: ① 다른 서버로 재배치', model: 'Claude Opus 5.5' },
-      { at: ago(99 * m), kind: 'webhook', text: '판단 웹훅이 후보 ①을 골랐습니다', webhook: 'shop-runbook-bot', status: 200, accepted: true, reason: '같은 서버에서 디스크 지연 3번째' },
+      { at: ago(99 * m), kind: 'diagnose', text: '디스크 지연으로 응답이 느림. 후보: ① 다른 노드로 재배치', model: 'Claude Opus 5.5' },
+      { at: ago(99 * m), kind: 'webhook', text: '판단 웹훅이 후보 ①을 골랐습니다', webhook: 'shop-runbook-bot', status: 200, accepted: true, reason: '같은 노드에서 디스크 지연 3번째' },
       { at: ago(99 * m), kind: 'assess', text: '① 높음 · 고정 데이터 저장소', model: 'OpenAI gpt-5.1' },
       { at: ago(99 * m), kind: 'reject', text: '영향 높음은 반려 · 고정 저장소. 사람에게 알림' },
     ],
@@ -211,7 +211,7 @@ const rows: Incident[] = [
     ],
   },
   {
-    ...A('cluster', { id: 'inc-0406', signal: '서버 간 망 node-a↔node-b 끊김', mitigation: '터널 다시 연결', impact: 'low', decision: { kind: 'auto', note: '회복됨' }, state: 'recovered', at: ago(220 * m) }),
+    ...A('cluster', { id: 'inc-0406', signal: '노드 간 망 node-a↔node-b 끊김', mitigation: '터널 다시 연결', impact: 'low', decision: { kind: 'auto', note: '회복됨' }, state: 'recovered', at: ago(220 * m) }),
     title: 'node-a↔node-b 망 끊김',
     timeline: [
       { at: ago(220 * m), kind: 'detect', text: '터널 node-a↔node-b down 2분' },
@@ -231,7 +231,7 @@ const rows: Incident[] = [
 for (let i = 0; i < 122; i++) {
   const n = 401 - i;
   rows.push({
-    ...A(i % 3 ? 'app' : 'cluster', { id: `inc-0${n}`, ...(i % 3 ? { tenant: i % 5 ? 'shop' : 'internal', app: ['php-shop', 'shop-api', 'metrics', 'billing'][i % 4] } : {}), signal: i % 3 ? '재시작 반복' : '서버 간 망 끊김', mitigation: i % 3 ? '컨테이너 재시작' : '터널 다시 연결', impact: 'low', decision: { kind: 'auto', note: '회복됨' }, state: 'closed', at: ago(86400 * (2 + i)) }),
+    ...A(i % 3 ? 'app' : 'cluster', { id: `inc-0${n}`, ...(i % 3 ? { tenant: i % 5 ? 'shop' : 'internal', app: ['php-shop', 'shop-api', 'metrics', 'billing'][i % 4] } : {}), signal: i % 3 ? '재시작 반복' : '노드 간 망 끊김', mitigation: i % 3 ? '컨테이너 재시작' : '터널 다시 연결', impact: 'low', decision: { kind: 'auto', note: '회복됨' }, state: 'closed', at: ago(86400 * (2 + i)) }),
     title: '지난 사건',
     timeline: [{ at: ago(86400 * (2 + i)), kind: 'detect', text: '지난 사건' }],
   });
@@ -250,7 +250,7 @@ export function registerIncidents(ctx: Ctx) {
   const { on, ok, err } = ctx;
   const automation = ctx.automation;
   const polView = () => ({ ...pol, actions: ACTIONS, apps, automation: automation() });
-  // 볼 수 있는 사건: 클러스터 사건은 시스템 관리자, 앱 사건은 그 작업 공간을 볼 수 있는 사람
+  // 볼 수 있는 사건: 클러스터 사건은 시스템 관리자, 앱 사건은 그 테넌트를 볼 수 있는 사람
   const visible = (x: Incident) => {
     const u = ctx.me();
     if (x.scope === 'cluster') return u.systemAdmin;
@@ -335,7 +335,7 @@ export function registerIncidents(ctx: Ctx) {
     if (x.decision.kind !== 'pending' && !(x.decision.kind === 'approved' && x.timeline.some((t) => t.op === b.opId))) return err(409, 'not-pending', '승인 대기 중인 사건이 아닙니다.');
     if (x.decision.kind === 'pending' && b.basisHash !== x.approval?.basisHash) return err(409, 'incident-changed', '그사이 사건의 임시 조치나 대상이 바뀌었습니다.');
     if (x.scope === 'cluster' && !ctx.me().systemAdmin) return err(403, 'denied', '시스템 관리자 권한이 필요합니다.');
-    if (x.tenant && !ctx.canWrite(x.tenant)) return err(403, 'denied', '이 작업 공간의 관리자 권한이 필요합니다.');
+    if (x.tenant && !ctx.canWrite(x.tenant)) return err(403, 'denied', '이 테넌트의 관리자 권한이 필요합니다.');
     // MCP 후보는 op 대신 {mcp}. 같은 opId 재시도는 기록한 결과를 준다.
     const mcpAct = x.approval?.action ?? (x.mitigation.startsWith('mcp.') ? x.mitigation : undefined);
     const done = mcpResults.get(x.id);
@@ -391,7 +391,7 @@ export function registerIncidents(ctx: Ctx) {
   });
   on('PUT', '/t/:t/apps/:a/incident', (mm, b) => {
     ctx.reader(mm[0]);
-    if (!ctx.canWrite(mm[0])) return err(403, 'denied', '이 작업 공간의 관리자 권한이 필요합니다.');
+    if (!ctx.canWrite(mm[0])) return err(403, 'denied', '이 테넌트의 관리자 권한이 필요합니다.');
     const c = confOf(mm[0], mm[1]);
     if (b.revision !== c.revision) return err(409, 'revision-changed', '그사이 다른 사람이 바꿨습니다.');
     if (!LEVELS.includes(b.level as Level)) return err(422, 'invalid', 'level');
@@ -413,7 +413,7 @@ export function registerIncidents(ctx: Ctx) {
   });
   on('PUT', '/t/:t/apps/:a/incident/versions/:v', (mm, b) => {
     ctx.reader(mm[0]);
-    if (!ctx.canWrite(mm[0])) return err(403, 'denied', '이 작업 공간의 관리자 권한이 필요합니다.');
+    if (!ctx.canWrite(mm[0])) return err(403, 'denied', '이 테넌트의 관리자 권한이 필요합니다.');
     const v = marksOf(mm[0], mm[1]).find((x) => x.version === Number(mm[2]));
     if (!v) return err(404, 'not-found', 'no such version');
     if (v.auto && !b.migration) return err(409, 'auto-marked', `${v.auto}이라 자동으로 표시됐습니다.`);

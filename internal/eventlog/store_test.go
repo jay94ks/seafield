@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/access"
 	"path/filepath"
 	"testing"
 
@@ -272,7 +273,7 @@ func TestAcceptedSourceClockSkewDoesNotLoseEventAndIdleHistoryExpires(t *testing
 	if err != nil || len(page.Items) != 1 || page.Items[0].At != e.At {
 		t.Fatal("accepted source event skipped behind cursor", err)
 	}
-	if _, err = s.Append("clock-too-far", taskEvent(now+30001, "tenant", "task-exited"), now); !errors.Is(err, ErrInvalid) {
+	if _, err = s.Append("clock-too-far", taskEvent(now+access.MaxClockSkewSeconds*1000+1, "tenant", "task-exited"), now); !errors.Is(err, ErrInvalid) {
 		t.Fatal("unbounded future source clock accepted", err)
 	}
 	history, _, err := s.History("tenant", "app", e.Target.Task, 20, now+1001+RetentionMillis)

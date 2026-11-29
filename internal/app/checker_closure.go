@@ -14,7 +14,7 @@ import (
 	contract "github.com/jay94ks/seafield/lifecycle/v1"
 )
 
-// Caller holds checkerRunMu: the synchronous checker child/calls have already
+// Caller holds checkers.runMu: the synchronous checker child/calls have already
 // joined. Only their original reader tokens remain eligible for cleanup.
 func (r *Runtime) settleInterruptedChecker(ctx context.Context, p *checkerObservation) error {
 	active := p.Checkpoint.Active
@@ -72,8 +72,8 @@ func (r *Runtime) retireTaskCheckers(ctx context.Context, task deployment.Object
 	if ctx == nil || r.reports == nil {
 		return checker.ErrContract
 	}
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -86,10 +86,10 @@ func (r *Runtime) retireTaskCheckers(ctx context.Context, task deployment.Object
 	}
 	// Rebuild the bounded index after a prior ambiguous save/reopen. Known
 	// records are never silently forgotten because a read is missing.
-	if r.checkerObservationSizes == nil {
-		r.checkerObservationSizes = map[string]int{}
+	if r.checkers.observationSizes == nil {
+		r.checkers.observationSizes = map[string]int{}
 	}
-	for key := range r.checkerObservationSizes {
+	for key := range r.checkers.observationSizes {
 		if _, found := rows[key]; !found {
 			return checker.ErrContract
 		}
@@ -99,7 +99,7 @@ func (r *Runtime) retireTaskCheckers(ctx context.Context, task deployment.Object
 		if err != nil || len(raw) > maxCheckerObservationBytes || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || checkerObservationKey(p.Checkpoint.Definition) != key {
 			return checker.ErrContract
 		}
-		r.checkerObservationSizes[key] = len(key) + len(raw)
+		r.checkers.observationSizes[key] = len(key) + len(raw)
 		if p.Task != task {
 			continue
 		}

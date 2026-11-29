@@ -6,6 +6,8 @@
 export interface ApiErrorBody {
   code: string;
   message?: string;
+  /** 노드가 붙인 실제 원인(예: 공급자 연결 오류 문장) */
+  detail?: string;
   inputCode?: string;
   leader?: string;
   raw?: unknown;
@@ -142,10 +144,10 @@ export interface OpReply {
   op: OpView;
 }
 
-// ── 서버 ────────────────────────────────────────────────
+// ── 노드 ────────────────────────────────────────────────
 
-/** waiting: 이번 조회에서 서버가 2초 안에 답하지 않아 그 전 값을 보임(R18) */
-export type NodePhase = 'ready' | 'joining' | 'isolated' | 'removing' | 'problem' | 'unknown' | 'waiting';
+/** waiting: 이번 조회에서 노드가 2초 안에 답하지 않아 그 전 값을 보임(R18) */
+export type NodePhase = 'ready' | 'joining' | 'isolating' | 'isolated' | 'restoring' | 'removing' | 'problem' | 'unknown' | 'waiting';
 export interface Usage {
   used: number;
   total: number;
@@ -153,7 +155,7 @@ export interface Usage {
 export interface NodeView {
   id: string;
   endpoint?: string;
-  /** 서버 고정 주소(망 터널 주소로 씀) */
+  /** 노드 고정 주소(망 터널 주소로 씀) */
   systemAddress?: string;
   key?: string;
   phase: NodePhase;
@@ -161,11 +163,13 @@ export interface NodeView {
   phaseReason?: string;
   /** 오류가 이어진 시작 시각(ISO, 관리자만) */
   failingSince?: string;
+  /** 관리자만: 맞추기 실패 원인(대상·하위 코드가 있는 것만, #1038) */
+  failureCauses?: import('./dto').DFailureCause[];
   voter: boolean;
   leader: boolean;
-  /** 작업 공간 보기라 역할을 받지 못함(데몬 #373) */
+  /** 테넌트 보기라 역할을 받지 못함(데몬 #373) */
   roleUnknown?: boolean;
-  /** 총량 없이 사용량만 받은 메모리(작업 공간 보기) */
+  /** 총량 없이 사용량만 받은 메모리(테넌트 보기) */
   memUsed?: number;
   /** 오래된 관측 */
   stale?: boolean;
@@ -196,6 +200,12 @@ export interface NodeView {
   join?: string;
   /** 빌드할 수 있는지(#693). 없으면 웹이 아직 알려 주지 않음 */
   build?: { enabled: boolean; reason?: string };
+  /** 테넌트 보기: root 컨테이너 node.yaml 허용·관리자 허가 */
+  root?: { allowed: boolean; granted: boolean };
+  /** 클러스터 전체 보기: node.yaml containers.root */
+  rootTenants?: string[];
+  /** 다른 방화벽이 컨테이너·TUN 연결을 막을 수 있는 곳(클러스터 전체 보기에서만) */
+  forwardBlocks?: import('./dto').DForwardBlock[];
 }
 export interface NodesOverview {
   nodes: NodeView[];
@@ -235,18 +245,18 @@ export interface StorageRoot {
   draining: boolean;
   revision: number;
   generation: number;
-  /** 모든 작업 공간이 쓴다(tenants는 빈 배열) */
+  /** 모든 테넌트가 쓴다(tenants는 빈 배열) */
   allTenants?: boolean;
-  /** 고정 데이터 저장소 예약 합의 상한. 0 = 한도 없음, 작업 공간 행에는 없음(모름) */
+  /** 고정 데이터 저장소 예약 합의 상한. 0 = 한도 없음, 테넌트 행에는 없음(모름) */
   capacityBytes?: number;
-  /** 서버가 스스로 등록한 기본 저장 경로(id "default") */
+  /** 노드가 스스로 등록한 기본 저장 경로(id "default") */
   isDefault?: boolean;
   closed?: boolean;
   attested?: boolean;
   volumes?: number;
-  /** 작업 공간 행(GET /t/{t}/storage)만: 이 작업 공간이 새로 쓸 수 있는지 */
+  /** 테넌트 행(GET /t/{t}/storage)만: 이 테넌트가 새로 쓸 수 있는지 */
   allowed?: boolean;
-  /** 그 서버의 기본 보관 위치(내린 앱 저장소 보관의 store 기본값) */
+  /** 그 노드의 기본 보관 위치(내린 앱 저장소 보관의 store 기본값) */
   archiveDefault?: boolean;
 }
 
@@ -255,7 +265,7 @@ export interface DiskView {
   /** 이 파일 시스템에 있는 저장 경로 전부 */
   roots: string[];
   mount: string;
-  /** 작업 공간 보기에는 없다 */
+  /** 테넌트 보기에는 없다 */
   device?: string;
   fs: string;
   purpose: string;
@@ -275,9 +285,9 @@ export interface RaftView {
   voters: number;
   quorumSize: number;
   tolerate: number;
-  /** 응답한 투표 서버 수(데몬 #367). 옛 데몬은 없음 */
+  /** 응답한 투표 노드 수(데몬 #367). 옛 데몬은 없음 */
   responding?: number;
-  /** 이 값을 관측한 서버. 마지막 스냅샷도 이 서버 값 */
+  /** 이 값을 관측한 노드. 마지막 스냅샷도 이 노드 값 */
   observedBy?: string;
   snapshotIndex?: number;
   snapshotAt?: string;
@@ -293,7 +303,7 @@ export interface MeshLink {
   lossPct?: number;
   observedAt: string;
   stale?: boolean;
-  /** 지금 세션을 연 서버(a 또는 b). 데몬이 알려 줄 때만 */
+  /** 지금 세션을 연 노드(a 또는 b). 데몬이 알려 줄 때만 */
   dialer?: string;
 }
 
@@ -313,7 +323,7 @@ export interface DashboardView {
   asOf: string;
 }
 
-// ── 작업 공간 · 사용자 ─────────────────────────────────
+// ── 테넌트 · 사용자 ─────────────────────────────────
 
 export interface TenantMember {
   user: string;
@@ -428,11 +438,13 @@ export interface NetworkDnsView {
   zone: string;
   enabled: boolean;
   revision: number;
+  /** #1053: follow = 테넌트 목록 따름, own = 이 망 목록이 물려받은 목록을 대신함. 없으면 upstreams가 있을 때 own */
+  upstreamMode?: 'follow' | 'own' | string;
   upstreams?: string[];
   ttl?: number;
   negativeTtl?: number;
   reverse?: boolean;
-  /** 망 안에서 이름을 묻는 주소(서버마다 하나일 수 있음) */
+  /** 망 안에서 이름을 묻는 주소(노드마다 하나일 수 있음) */
   resolver?: string;
 }
 export interface NetworkView {
@@ -444,9 +456,9 @@ export interface NetworkView {
   revision: number;
   /** 망 도메인 이름. zone은 끝 점을 뗀 모양 */
   dns?: NetworkDnsView;
-  /** 켜진 망 옵션(set-network-toggle). local = 이 서버에서만 쓰는 망 */
+  /** 켜진 망 옵션(set-network-toggle). local = 이 노드에서만 쓰는 망 */
   toggles: string[];
-  /** 서버별 멤버(이전 데몬은 비어 있음). 변경 중이면 change가 붙는다 */
+  /** 노드별 멤버(이전 데몬은 비어 있음). 변경 중이면 change가 붙는다 */
   members: { node: string; cidr: string; draining: boolean; phase?: string; resolver?: string; dns?: { state: string; ready?: boolean; resolvers: string[] } }[];
   /** 이 망을 쓰는 앱·단독 컨테이너 수(이전 데몬은 없음) */
   apps?: number;
@@ -502,7 +514,7 @@ export interface SecretView {
   keys: string[];
   group?: string;
   revision: number;
-  /** sfcd 객체 ID(이전 데몬은 path 끝)와 부모 ID(최상위는 작업 공간 이름) */
+  /** sfcd 객체 ID(이전 데몬은 path 끝)와 부모 ID(최상위는 테넌트 이름) */
   id: string;
   parent: string;
   status: 'active' | 'password-pending' | 'revoking' | 'retired' | 'reference-pending';
@@ -536,6 +548,10 @@ export interface RegistryView {
   observedAt?: number;
   limits?: import('./dto').DRegistryLimits;
   maintenance?: import('./dto').DRegistryMaintenance;
+  ingress?: import('./dto').DRegistryIngress;
+  ingressRevision?: number;
+  ingressDefaults?: { limits: import('./dto').DRouteLimits; blobLimits: import('./dto').DRouteLimits };
+  ingressProblem?: { node: string; code: string; at: string };
 }
 /** 이미지 목록은 웹 캐시. 지금은 목업에만 있다. */
 export interface ImageView {
@@ -546,7 +562,7 @@ export interface ImageView {
   sizeBytes: number;
   pushedAt: string;
   usedBy: string[];
-  /** 작업 공간 신뢰 정책 결과(있을 때만) */
+  /** 테넌트 신뢰 정책 결과(있을 때만) */
   trusted?: boolean;
 }
 
@@ -616,7 +632,7 @@ export interface ImageResolveView {
   mediaType?: string;
   trusted?: boolean;
   reason?: string;
-  /** 신뢰 안 될 때 보여 줄 이 작업 공간의 신뢰 규칙 */
+  /** 신뢰 안 될 때 보여 줄 이 테넌트의 신뢰 규칙 */
   rules?: { registry: string; repository: string }[] | null;
   /** 없으면 풀림. untrusted, source-revoked, source-not-ready, unauthorized, denied, not-found, unavailable, … */
   code?: string;

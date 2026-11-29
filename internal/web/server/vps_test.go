@@ -124,16 +124,23 @@ func TestVPSAccounts(t *testing.T) {
 	f, _ := newFakeFixture(t)
 	op := opSeq("ab13cdef")
 	fakeLogin(t, f, "admin")
-	if code, out := f.do("POST", "/api/v1/system/vps/accounts", map[string]any{"opId": op(), "name": "main", "vendor": "iwinv", "accessKey": "AK1", "secretKey": "s"}); code != 409 {
+	add := func(body map[string]any) (int, map[string]any) {
+		body["opId"] = op()
+		return f.do("POST", "/api/v1/system/providers", body)
+	}
+	if code, out := add(map[string]any{"name": "main", "vendor": "iwinv", "features": []string{"vps-managed"}, "accessKey": "AK1", "secretKey": "s"}); code != 409 {
 		t.Fatalf("existing account: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/system/vps/accounts", map[string]any{"opId": op(), "name": "test", "vendor": "other", "accessKey": "AK1", "secretKey": "s"}); code != 422 {
+	if code, out := add(map[string]any{"name": "test", "vendor": "other", "features": []string{"vps-managed"}, "accessKey": "AK1", "secretKey": "s"}); code != 422 {
 		t.Fatalf("unknown vendor: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/system/vps/accounts", map[string]any{"opId": op(), "name": "test", "vendor": "iwinv", "accessKey": "AK1", "secretKey": "rejected"}); code < 400 {
+	if code, out := add(map[string]any{"name": "test", "vendor": "iwinv", "features": []string{"vps-managed"}, "token": "T"}); code != 422 {
+		t.Fatalf("a key-pair vendor with a token: %d %v", code, out)
+	}
+	if code, out := add(map[string]any{"name": "test", "vendor": "iwinv", "features": []string{"vps-managed"}, "accessKey": "AK1", "secretKey": "rejected"}); code < 400 {
 		t.Fatalf("sealing refused: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/system/vps/accounts", map[string]any{"opId": op(), "name": "test", "vendor": "iwinv", "accessKey": "AKIDXYZ9", "secretKey": "s3cret", "trafficPrice": 12}); opState(t, code, out) != "applied" {
+	if code, out := add(map[string]any{"name": "test", "vendor": "iwinv", "features": []string{"vps-managed"}, "accessKey": "AKIDXYZ9", "secretKey": "s3cret"}); opState(t, code, out) != "applied" {
 		t.Fatalf("add: %d %v", code, out)
 	}
 	// the web store keeps neither key.
@@ -145,6 +152,15 @@ func TestVPSAccounts(t *testing.T) {
 		if raw, _ := json.Marshal(o); strings.Contains(string(raw), "s3cret") || strings.Contains(string(raw), "AKIDXYZ9") {
 			t.Fatalf("a provider key is in a stored op: %s", raw)
 		}
+	}
+	if code, out := f.do("GET", "/api/v1/system/providers?feature=vps-managed", nil); code != 200 || !strings.Contains(fmt.Sprint(out["accounts"]), "keyHint:XYZ9") || !strings.Contains(fmt.Sprint(out["vendors"]), "key-pair") {
+		t.Fatalf("provider list: %d %v", code, out)
+	}
+	if code, out := f.do("GET", "/api/v1/system/providers?feature=dns", nil); code != 200 || len(out["accounts"].([]any)) != 0 {
+		t.Fatalf("dns accounts: %d %v", code, out)
+	}
+	if code, out := f.do("PATCH", "/api/v1/system/vps/accounts/test", map[string]any{"opId": op(), "trafficPrice": 12}); opState(t, code, out) != "applied" {
+		t.Fatalf("set price: %d %v", code, out)
 	}
 	_, out := f.do("GET", "/api/v1/system/vps", nil)
 	if !strings.Contains(fmt.Sprint(out["accounts"]), "keyHint:XYZ9") || !strings.Contains(fmt.Sprint(out["accounts"]), "overageKRWPerGB:12") {
@@ -162,17 +178,20 @@ func TestVPSAccounts(t *testing.T) {
 	if _, out := f.do("GET", "/api/v1/system/vps", nil); !strings.Contains(fmt.Sprint(out["accounts"]), "sshKeyID:key-1") {
 		t.Fatalf("ssh key ID not set: %v", out["accounts"])
 	}
-	if code, out := f.do("POST", "/api/v1/system/vps/accounts/test/rotate-key", map[string]any{"opId": op(), "accessKey": "AKNEW777", "secretKey": "t"}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/system/providers/test/rotate-key", map[string]any{"opId": op(), "accessKey": "AKNEW777", "secretKey": "t"}); opState(t, code, out) != "applied" {
 		t.Fatalf("rotate: %d %v", code, out)
 	}
 	_, out = f.do("GET", "/api/v1/system/vps", nil)
 	if s := fmt.Sprint(out["accounts"]); !strings.Contains(s, "keyHint:W777") || strings.Contains(s, "sshKeyID:key-1") {
 		t.Fatalf("rotated account keeps the old SSH key ID: %v", s)
 	}
-	if code, out := f.do("DELETE", "/api/v1/system/vps/accounts/main", map[string]any{"opId": op()}); code != 409 {
+	if code, out := f.do("PATCH", "/api/v1/system/providers/main", map[string]any{"opId": op(), "features": []string{"vps-owned"}}); code != 422 {
+		t.Fatalf("an owned feature on iwinv: %d %v", code, out)
+	}
+	if code, out := f.do("DELETE", "/api/v1/system/providers/main", map[string]any{"opId": op()}); code != 409 {
 		t.Fatalf("remove an account in use: %d %v", code, out)
 	}
-	if code, out := f.do("DELETE", "/api/v1/system/vps/accounts/test", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+	if code, out := f.do("DELETE", "/api/v1/system/providers/test", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
 		t.Fatalf("remove: %d %v", code, out)
 	}
 }

@@ -37,7 +37,7 @@ func TestTrashWebOwn(t *testing.T) {
 	if it := items[0].(map[string]any); it["kind"] != "webhook" || it["name"] != "ops" || it["deletedBy"] != "admin" || it["restore"] != "here" || it["lost"].([]any)[0] != "secret" {
 		t.Fatalf("item: %v", it)
 	}
-	// a workspace manager does not see a cluster webhook
+	// a tenant manager does not see a cluster webhook
 	fakeLogin(t, f, "alice")
 	if items := list(); len(items) != 0 {
 		t.Fatalf("alice sees: %v", items)

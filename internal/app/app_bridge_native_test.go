@@ -93,8 +93,7 @@ const (
 	managedAppManagedNetwork
 	managedAppFixedVolume
 	managedAppChecker
-	managedAppCompiledChecker
-	managedAppRemoteCompiledChecker
+	managedAppRemoteChecker
 	managedAppRegistry
 	managedAppNodeIsolation
 	managedAppCDVolumeMove
@@ -120,7 +119,6 @@ const (
 	managedAppPublishedPorts
 	managedAppAllocatedPorts
 	managedAppIdentityRotation
-	managedAppIdentityCompiled
 	managedAppIdentityClosure
 	managedAppIngressOperations
 )
@@ -149,15 +147,13 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 	volumeMove := scenario == managedAppVolumeMove || automaticMove
 	externalAppCase := scenario == managedAppExternalRegistry
 	withRegistry := scenario == managedAppRegistry
-	identityCompiled := scenario == managedAppIdentityCompiled
-	identityCase := scenario == managedAppIdentityRotation || scenario == managedAppIdentityClosure || identityCompiled
-	remoteCheckers := scenario == managedAppRemoteCompiledChecker
+	identityCase := scenario == managedAppIdentityRotation || scenario == managedAppIdentityClosure
+	remoteCheckers := scenario == managedAppRemoteChecker
 	ingressManagement := scenario == managedAppIngressManagement
-	compiledCheckers := scenario == managedAppCompiledChecker || remoteCheckers || identityCompiled
 	// An app.yaml can no longer declare its own network (INVALID_FIELD):
 	// every scenario borrows the managed shared-services network.
 	managedNetwork := true
-	withCheckers := scenario == managedAppChecker || compiledCheckers || scenario == managedAppNodeCLIPolicy
+	withCheckers := scenario == managedAppChecker || remoteCheckers || scenario == managedAppNodeCLIPolicy
 	withCLI := len(cli) > 0 && cli[0]
 	withIngress := len(cli) > 2 && cli[2]
 	withRemoteInputs := len(cli) > 3 && cli[3]
@@ -304,7 +300,7 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 	address := socket.LocalAddr().String()
 	_ = socket.Close()
 	cfgPath := filepath.Join(root, "node.yaml")
-	document := fmt.Sprintf("version: 1\nnode:\n id: node-a\n listen: %q\n state_dir: %q\n identity_dir: %q\nmodules:\n network: {enabled: true}\n workload: {enabled: false}\n ingress: {enabled: false}\n", address, filepath.Join(root, "state"), filepath.Join(root, "identity"))
+	document := fmt.Sprintf("version: 1\nid: node-a\nlisten: %q\ndata: %q\ncontainers: {enabled: true}\n", address, filepath.Join(root, "state"))
 	if withWorkload {
 		document = strings.Replace(document, "workload: {enabled: false}", "workload: {enabled: true}", 1)
 	}
@@ -445,9 +441,7 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 	}
 	if withCheckers {
 		public["LifecycleChecker"] = true
-		public["CompiledChecker"] = compiledCheckers
 		public["RemoteChecker"] = remoteCheckers
-		public["CompilerImage"] = os.Getenv("SFC_LIFECYCLE_COMPILER_IMAGE")
 	}
 	saveManifest := func() {
 		t.Helper()
@@ -475,7 +469,6 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 			return
 		}
 		defer c.Close()
-		defer cleanupManagedCompilerImage(t, clean, c, public)
 		manager, e := network.OpenManager(filepath.Join(cfg.Node.StateDir, "network", "journal.db"), c)
 		if e != nil {
 			t.Error(e)
@@ -602,7 +595,7 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 	defer mesh.Close()
 	user := userauth.Client{Mesh: mesh, Self: proof, Cluster: clusterID, Peers: []sfcp.Peer{peer}}
 	enrolled, err := user.Enroll(ctx, peer, control.Enrollment{Schema: 1, RequestID: "enroll-bridge", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := user.Login(ctx, peer, "admin", adminKey.Private)
@@ -956,20 +949,10 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 			saveManifest()
 		}
 		if withCheckers {
-			builders := []*Runtime{}
 			if remoteCheckers {
 				prepareManagedRemoteCheckerOwner(t, ctx, remoteProvider, root, policy, read, change, public, saveManifest)
-				builders = append(builders, remoteProvider)
 			}
-			compilerImage := ""
-			if compiledCheckers {
-				builder := runtime
-				if len(builders) > 0 {
-					builder = builders[0]
-				}
-				compilerImage = prepareManagedCompilerImage(t, ctx, builder, public, saveManifest)
-			}
-			compose = prepareManagedCheckerApp(t, ctx, runtime, root, compose, compiledCheckers, compilerImage, change, builders...)
+			compose = prepareManagedCheckerApp(t, ctx, runtime, root, compose, change)
 			if remoteCheckers {
 				compose, managementInput = prepareManagedRemoteCheckerApp(t, compose, managementInput, policy, read, change)
 			}
@@ -987,11 +970,11 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 			applyManagementChangesDirect(t, ctx, "prepare-network", managementInput, policy, read, change)
 		}
 		planned, e := user.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: compose})
-		if e != nil || planned.AppPlan == nil {
+		if e != nil || planned.Length == 0 {
 			t.Fatal("plan", e)
 		}
-		change("upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "app", Deployment: "app", ID: "artifact", Length: planned.AppPlan.Length, Digest: sha256.Sum256(planned.AppPlan.Data)})
-		change("part", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "artifact", Data: planned.AppPlan.Data})
+		change("upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "tenant", App: "app", Deployment: "app", ID: "artifact", Length: planned.Length, Digest: sha256.Sum256(planned.Data)})
+		change("part", "put-app-part", 1, control.AppUploadPart{Tenant: "tenant", ID: "artifact", Data: planned.Data})
 		change("begin", "begin-app", 0, control.AppBegin{Tenant: "tenant", App: "app", Deployment: "app", Upload: "artifact", Operation: "rollout"})
 	}
 	if scenario == managedAppNodeCLIPolicy {
@@ -1078,7 +1061,7 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 			saveManifest()
 		}
 	}
-	if (scenario == managedAppDNS || scenario == managedAppManagedNetwork || scenario == managedAppChecker || scenario == managedAppCompiledChecker) && len(cliChecks) == 3 {
+	if (scenario == managedAppDNS || scenario == managedAppManagedNetwork || scenario == managedAppChecker) && len(cliChecks) == 3 {
 		first, last := cliChecks[0], cliChecks[2]
 		cliChecks[0] = func() {
 			first()
@@ -1325,11 +1308,7 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 				return
 			}
 			if withCheckers {
-				builders := []*Runtime{}
-				if remoteCheckers {
-					builders = append(builders, remoteProvider)
-				}
-				verifyManagedCheckerApp(t, ctx, runtime, policy, read, wait, compiledCheckers, !remoteCheckers && !identityCompiled, builders...)
+				verifyManagedCheckerApp(t, ctx, runtime, policy, read, wait, !remoteCheckers)
 				if !remoteCheckers {
 					verifyManagedLifecyclePublicReads(t, ctx, root, user, peer, session, policy, read, true, false, false)
 				}
@@ -1465,7 +1444,7 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 				}
 			}
 			if identityCase {
-				verifyManagedIdentityResources(t, ctx, &runtime, cfg, root, &user, &peer, &session, adminKey.Private, policy, read, wait, vault, public, saveManifest, groups, identityCompiled, scenario == managedAppIdentityClosure)
+				verifyManagedIdentityResources(t, ctx, &runtime, cfg, root, &user, &peer, &session, adminKey.Private, policy, read, wait, vault, public, saveManifest, groups, scenario == managedAppIdentityClosure)
 				return
 			}
 			if decisionCD {

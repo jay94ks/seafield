@@ -164,8 +164,11 @@ func (s *Server) handleNodeDiskBundle(w http.ResponseWriter, r *http.Request, ws
 // POST /nodes/{node}/disk-bundles/{name}/{action} (unbundle |
 // replace-member) {opId, old?, new?} → node-disk. unbundle needs no storage
 // root on the bundle; its members become blank unused disks. replace-member
-// (lvm mirror only; fuse answers not-supported) takes old {disk, serial|wwn} and new {disk, serial|wwn,
-// size}; the copy runs on and shows as syncing in devices.bundles.
+// (mirror only) takes, for lvm, old {disk, serial|wwn} and new {disk, serial|wwn,
+// size}; for fuse, old {disk, part, uuid} and new {disk, part, uuid} (a
+// mounted partition that gets the old one's bytes, on no disk another copy
+// uses; the bundle must be running). The copy runs on and shows as syncing
+// in devices.bundles.
 func (s *Server) handleNodeDiskBundleOp(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
 		OpID string         `json:"opId"`
@@ -188,5 +191,5 @@ func (s *Server) handleNodeDiskBundleOp(w http.ResponseWriter, r *http.Request, 
 		m := req.New.member()
 		op.New = &m
 	}
-	s.runNodeDiskOp(w, r, ws, op, "opId; replace-member: old {disk, serial or wwn} and new {disk, serial or wwn, size}")
+	s.runNodeDiskOp(w, r, ws, op, "opId; replace-member: lvm old {disk, serial or wwn} and new {disk, serial or wwn, size}; fuse old {disk, part, uuid} and new {disk, part, uuid}")
 }

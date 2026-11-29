@@ -35,9 +35,10 @@ func ownedVPSCredential(t *testing.T, f *nodeStorageFixture, account string, ssh
 
 func TestOwnedVPSAccountsStayApart(t *testing.T) {
 	f := newNodeStorageFixture(t)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "home", Vendor: "hostinger", OverageKRWPerGB: 10, Credential: ownedVPSCredential(t, f, "home", true)}, state.Invalid)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "home", Vendor: "hostinger", Credential: ownedVPSCredential(t, f, "home", true)}, state.Applied)
-	f.apply("admin", "put-vps-account", 1, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: controlVPSCredential(t, f, "main", f.node)}, state.Applied)
+	f.vpsAccount("home", "hostinger", ownedVPSCredential(t, f, "home", true))
+	// An owned account has no overage, guard or account SSH key ID.
+	f.apply("admin", SetVPSAccountAction, 1, VPSAccountSet{Name: "home", OverageKRWPerGB: 10}, state.Invalid)
+	f.vpsAccount("main", "iwinv", controlVPSCredential(t, f, "main", f.node))
 
 	managed, err := f.p.VPSPage(f.s, f.sessions["admin"], 3, VPSQuery{})
 	if err != nil || len(managed.Accounts) != 1 || managed.Accounts[0].Name != "main" {
@@ -61,9 +62,9 @@ func TestOwnedVPSAttachDetach(t *testing.T) {
 	f := newNodeStorageFixture(t)
 	attach := OwnedVPSAttach{Name: "edge-1", Account: "home", InstanceID: "101", Install: OwnedInstallSSH, Port: 8010}
 	f.apply("admin", AttachOwnedVPSAction, 0, attach, state.ConditionFailed) // no account
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "home", Vendor: "hostinger", Credential: ownedVPSCredential(t, f, "home", false)}, state.Applied)
+	f.vpsAccount("home", "hostinger", ownedVPSCredential(t, f, "home", false))
 	f.apply("admin", AttachOwnedVPSAction, 0, attach, state.ConditionFailed) // SSH install, account has no SSH key
-	f.apply("admin", "put-vps-account", 1, VPSAccountPut{Name: "home", Vendor: "hostinger", Credential: ownedVPSCredential(t, f, "home", true)}, state.Applied)
+	f.vpsAccount("home", "hostinger", ownedVPSCredential(t, f, "home", true))
 
 	f.apply("manager", AttachOwnedVPSAction, 0, attach, state.Forbidden)
 	voter := attach
@@ -106,7 +107,7 @@ func TestOwnedVPSAttachDetach(t *testing.T) {
 	}
 
 	// A managed server cannot take an owned server's name.
-	f.apply("admin", "put-vps-account", 2, VPSAccountPut{Name: "main", Vendor: "iwinv", Credential: controlVPSCredential(t, f, "main", f.node)}, state.Applied)
+	f.vpsAccount("main", "iwinv", controlVPSCredential(t, f, "main", f.node))
 	f.apply("admin", "create-vps-node", 3, VPSServerCreate{Name: "edge-2", Account: "main", Zone: "Z", Image: "I", Flavor: "F", Script: "S", CapKRW: 1, Port: 8010}, state.ConditionFailed)
 
 	f.apply("admin", SetOwnedVPSAction, 3, OwnedVPSSet{Name: "edge-1", Protect: "off"}, state.Invalid)
@@ -115,12 +116,12 @@ func TestOwnedVPSAttachDetach(t *testing.T) {
 
 	// The account stays while a server uses it; detach (manual delete) is
 	// always possible.
-	f.apply("admin", "remove-vps-account", 3, VPSAccountSelection{Name: "home"}, state.ConditionFailed)
+	f.removeProviderAccount("home", state.ConditionFailed)
 	f.apply("admin", DetachOwnedVPSAction, 4, OwnedVPSSelection{Name: "edge-9"}, state.ConditionFailed)
 	for i, name := range []string{"edge-1", "edge-2", "node-a"} {
 		f.apply("admin", DetachOwnedVPSAction, uint64(4+i), OwnedVPSSelection{Name: name}, state.Applied)
 	}
-	f.apply("admin", "remove-vps-account", 3, VPSAccountSelection{Name: "home"}, state.Applied)
+	f.removeProviderAccount("home", state.Applied)
 	if c, _ := f.p.OwnedVPS(f.s); len(c.Servers) != 0 || c.Revision != 7 {
 		t.Fatal("not detached", c)
 	}
@@ -143,7 +144,7 @@ func (f *nodeStorageFixture) ownedReport(r OwnedVPSReport, private ed25519.Priva
 
 func TestOwnedVPSInstallReports(t *testing.T) {
 	f := newNodeStorageFixture(t)
-	f.apply("admin", "put-vps-account", 0, VPSAccountPut{Name: "home", Vendor: "hostinger", Credential: ownedVPSCredential(t, f, "home", true)}, state.Applied)
+	f.vpsAccount("home", "hostinger", ownedVPSCredential(t, f, "home", true))
 	f.apply("admin", AttachOwnedVPSAction, 0, OwnedVPSAttach{Name: "edge-1", Account: "home", InstanceID: "101", Install: OwnedInstallManual, Port: 8010}, state.Applied)
 	f.apply("admin", AttachOwnedVPSAction, 1, OwnedVPSAttach{Name: "node-a", Account: "home", InstanceID: "102", Install: OwnedInstallExisting}, state.Applied)
 

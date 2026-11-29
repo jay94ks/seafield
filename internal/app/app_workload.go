@@ -12,7 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"time"
 
@@ -26,7 +27,6 @@ import (
 	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
-	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -74,35 +74,18 @@ func (r *Runtime) appTaskAuthority(ctx context.Context, key string, op reconcile
 		if !e.ActivationReady(key) {
 			return fmt.Errorf("task start authority activation readiness: %w", deployment.ErrInputs)
 		}
+		if spec.Root() {
+			// Before every Create and Start: node.yaml and the grant now.
+			if err = r.rootAdmission(v.State, b.Needs().Use.Tenant); err != nil {
+				return err
+			}
+		}
 		taskID, err := deployment.ResourceIDFromKey("task", b.Needs().Use.Tenant, b.Needs().Use.App, source.Task.Key)
 		if err != nil || !e.MatchesTaskRecipe(taskID, material, spec) {
 			return fmt.Errorf("task start authority accepted recipe: %w", deployment.ErrInputs)
 		}
 		if err = r.appTaskDNSReady(ctx, v.State, a, key); err != nil {
 			return fmt.Errorf("task start authority DNS readiness: %w", err)
-		}
-		program, err := r.checkerTaskProgram(v, b, source.Task)
-		if err != nil {
-			return fmt.Errorf("task start authority checker program: %w", err)
-		}
-		if program != nil {
-			compiled := false
-			for _, script := range program.Scripts {
-				compiled = compiled || script.Compile
-			}
-			if compiled {
-				u, ok := control.CheckerBindingUse(b)
-				if !ok {
-					return fmt.Errorf("task start authority checker use: %w", deployment.ErrInputs)
-				}
-				p, err := r.checkerSources.TaskPreparation(ctx, u.Tenant, checker.TaskCompileID(r.controlPolicy.Cluster, u.Digest()), false)
-				if err != nil {
-					return fmt.Errorf("task start authority checker preparation: %w", err)
-				}
-				if err = r.checkerPreparationReady(ctx, v, u, *program, p); err != nil {
-					return fmt.Errorf("task start authority compiled readiness: %w", err)
-				}
-			}
 		}
 		if _, err = r.controlPolicy.RegistryImagePermit(v.State, r.Identity.Public, control.RegistryImageRequest{AppBindingRequest: control.AppBindingRequest{Task: source.Task, Digest: b.Digest(), At: time.Now().Unix()}, Image: spec.RunImage()}); err != nil {
 			return fmt.Errorf("task start authority registry image: %w", err)
@@ -186,7 +169,7 @@ func (r *Runtime) freshAppObservation(stage deployment.StageRecord, native strin
 func (r *Runtime) freshAppEvidence(stage deployment.StageRecord, native string, applied, healthy bool) bool {
 	o := stage.Observation
 	now := uint64(time.Now().Unix())
-	if o == nil || o.Expired || o.Native != native || o.Applied != applied || o.Released || o.Healthy != healthy || o.At > now {
+	if o == nil || o.Expired || o.Native != native || o.Applied != applied || o.Released || o.Healthy != healthy || !access.NotAhead(o.At, now) {
 		return false
 	}
 	// A renewal sent over SFCP counts as fresh; Raft keeps only the fact.
@@ -371,7 +354,7 @@ func (r *Runtime) reconcileAppWorkloads(ctx context.Context, v cluster.View, app
 	}
 	works := appWorkloads(apps, r.Identity.Public)
 	r.forgetStaleAppInputs(works)
-	r.retainSecretSockets(works)
+	r.retainSecretSockets(secretSocketTasks(apps, r.Identity.Public))
 	var failures []error
 	for _, work := range works {
 		progressed, err := r.reconcileAppWorkload(ctx, v, apps, work)
@@ -381,7 +364,7 @@ func (r *Runtime) reconcileAppWorkloads(ctx context.Context, v cluster.View, app
 			}
 			// One app's failure must not hold back the other apps on this
 			// node: record it with its app and step and go on.
-			failures = append(failures, fmt.Errorf("app %s/%s %s %s: %w", work.app.Tenant, work.app.App, work.step.Kind, work.step.Key, err))
+			failures = append(failures, &appFailure{tenant: work.app.Tenant, app: work.app.App, kind: string(work.step.Kind), task: work.step.Key, err: err})
 			continue
 		}
 		if progressed {
@@ -681,7 +664,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 				if oerr != nil {
 					return false, oerr
 				}
-				log.Printf("app task %s cannot start: image %s: %s", step.Key, taskImage, failure)
+				logsub.Warnf(logsub.Engine, "app task %s cannot start: image %s: %s", step.Key, taskImage, failure)
 				return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
 			}
 			if image.Digest != "" {
@@ -694,12 +677,17 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 					return false, authErr
 				}
 			} else {
-				log.Printf("app task %s: image %s: %s, using this server's copy %s", step.Key, tag, image.Source, image.Digest)
+				logsub.Infof(logsub.Engine, "app task %s: image %s: %s, using this server's copy %s", step.Key, tag, image.Source, image.Digest)
 			}
 			spec, err = e.ResolveTask(ctx, taskID, material, catalog, r.docker, image.Source == "", image, auth)
+			if err == nil && spec.Root() {
+				// A root-mode Task this server may not run ends its
+				// deployment here (ROOT_NOT_ALLOWED / ROOT_NOT_GRANTED).
+				err = r.rootAdmission(authorized.State, app.Tenant)
+			}
 			if err == nil && tag != "" && image.Source == "" {
 				if err := r.imageTags.Set(app.Tenant, tag, image.Digest, time.Now()); err != nil {
-					log.Printf("app task %s: remembering image %s: %v", step.Key, tag, err)
+					logsub.Warnf(logsub.Engine, "app task %s: remembering image %s: %v", step.Key, tag, err)
 				}
 			}
 			if code := deployment.PreparationFailure(err); code != "" && stage.Observation == nil {
@@ -709,7 +697,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 				if oerr != nil {
 					return false, oerr
 				}
-				log.Printf("app task %s cannot start: %v", step.Key, err)
+				logsub.Warnf(logsub.Engine, "app task %s cannot start: %v", step.Key, err)
 				return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
 			}
 			if err != nil {
@@ -739,7 +727,19 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 			return false, err
 		}
 		if spec.SecretSocket {
-			r.syncSecretSocket(ctx, step.Key, control.AppBindingRequest{Task: source, Digest: b.Digest()})
+			generation := uint64(0)
+			if socket := b.Needs().Socket; socket != nil {
+				generation = socket.Generation
+			}
+			r.syncSecretSocket(ctx, step.Key, control.AppBindingRequest{Task: source, Digest: b.Digest()}, generation)
+		}
+		if retiring := b.RetiringSocketGrants(); len(retiring) != 0 && b.Needs().Use.NodeKey == r.Identity.Public {
+			// A renewed socket approval: this node now reads only the new
+			// grants (the permit's SocketReadSet names them), so the old
+			// ones are released with its signed proofs.
+			report := r.newAppProgress(v, app, "settle-socket", step.Key, nil)
+			report.Release = &control.AppBindingRelease{Digest: b.Digest(), Proof: deployment.Closure{Secrets: r.socketUseGone(retiring)}}
+			return true, r.sendAppProgress(ctx, report)
 		}
 		status, err = r.observeAppCheckers(ctx, v, b, source, status)
 		if err != nil {
@@ -802,7 +802,7 @@ func (r *Runtime) noteStaleAppInputs(app control.AppView, step string, digest [3
 		return
 	}
 	r.staleInputs[step] = digest
-	log.Printf("app %s/%s %s: a secret was updated after this deployment; the running app keeps its current value until the app is deployed again", app.Tenant, app.App, step)
+	logsub.Infof(logsub.Engine, "app %s/%s %s: a secret was updated after this deployment; the running app keeps its current value until the app is deployed again", app.Tenant, app.App, step)
 }
 
 // clearStaleAppInputs forgets step once its inputs are current again, so a

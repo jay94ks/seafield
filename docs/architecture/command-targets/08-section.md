@@ -25,5 +25,5 @@ purpose15는 Unix/QUIC의 동일 인증을 사용하고 remote owner에는 원 �
 
 | 명령 | 대상·주체 | 원 실행/보존 |
 |---|---|---|
-| app clear-logs APP [SERVICE] [--instance TASK] (확인 질문, `-y`) | 받은 서버는 tenant Read, 각 서버는 자기 상태로 Deploy | 서버마다 로그 보관소에서만 지움. 컨테이너·Raft·작업 기록 없음. 닿지 못한 서버는 같은 명령을 다시 보내 지움 |
+| app clear-logs APP [SERVICE] [--instance TASK] (확인 질문, `-y`) | 받은 노드는 tenant Read, 각 노드는 자기 상태로 Deploy | 노드마다 로그 보관소에서만 지움. 컨테이너·Raft·작업 기록 없음. 닿지 못한 노드는 같은 명령을 다시 보내 지움 |
 

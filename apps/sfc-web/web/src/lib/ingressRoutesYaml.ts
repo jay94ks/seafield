@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 외부 접속 매핑(UI-5E)을 앱 정의(app.yaml)나 클러스터 앱 경로 파일의 `x-sfc.ingress` route 목록에 더하고 빼고 고친다.
+// 인그레스 매핑(UI-5E)을 앱 정의(app.yaml)나 클러스터 앱 경로 파일의 `x-sfc.ingress` route 목록에 더하고 빼고 고친다.
 // 형식(devel/design/yaml-formats.md 3.1, Jay 2026-11-28 확정): x-sfc.ingress는 route 목록이고 항목마다
 // node, host, prefix, service, port, network, health, gateway(external | local, 기본 external), balance.
 // 클러스터 앱 경로 파일은 service·port·network·health가 없다. 주석·다른 칸은 그대로 두고 목록만 바꾼다.
@@ -8,12 +8,12 @@ import YAML, { isMap, isSeq, type Document } from 'yaml';
 
 export type RouteGateway = 'external' | 'local';
 export interface RouteSpec {
-  /** 이 route를 여는 서버 */
+  /** 이 route를 여는 노드 */
   node: string;
   host: string;
   prefix: string;
   gateway: RouteGateway;
-  /** 작업 공간 앱만. 클러스터 앱 경로에는 없다(backend는 sfcd가 정함) */
+  /** 테넌트 앱만. 클러스터 앱 경로에는 없다(backend는 sfcd가 정함) */
   service?: string;
   port?: number;
 }
@@ -33,7 +33,7 @@ function open(text: string): Document {
   const doc = YAML.parseDocument(text);
   if (doc.errors.length) throw new RouteEditError(`앱 정의를 읽지 못했습니다: ${doc.errors[0].message}`);
   const ing = doc.getIn(['x-sfc', 'ingress']);
-  if (isMap(ing)) throw new RouteEditError('이 앱 정의는 예전 외부 접속 형식(x-sfc.ingress 객체)을 씁니다. x-sfc.ingress를 route 목록으로 바꾼 뒤 더하세요.');
+  if (isMap(ing)) throw new RouteEditError('이 앱 정의는 예전 인그레스 형식(x-sfc.ingress 객체)을 씁니다. x-sfc.ingress를 route 목록으로 바꾼 뒤 더하세요.');
   if (ing !== undefined && ing !== null && !isSeq(ing)) throw new RouteEditError('x-sfc.ingress는 route 목록이어야 합니다.');
   return doc;
 }
@@ -67,14 +67,14 @@ function write(doc: Document, routes: Record<string, unknown>[]) {
   return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
 }
 
-/** 한 앱(또는 route 파일)의 route는 모두 같은 서버에서 연다(#910 INGRESS_NODE_MIXED) */
+/** 한 앱(또는 route 파일)의 route는 모두 같은 노드에서 연다(#910 INGRESS_NODE_MIXED) */
 export function routesNode(text: string): string | undefined {
   const n = readRoutes(text).find((r) => r.node)?.node;
   return typeof n === 'string' ? n : undefined;
 }
 function sameNode(others: Record<string, unknown>[], node: string) {
   const o = others.find((r) => r.node && r.node !== node);
-  if (o) throw new RouteEditError(`이 앱의 다른 경로는 ${String(o.node)} 서버에서 엽니다. 한 앱의 경로는 모두 같은 서버에서 열어야 합니다.`);
+  if (o) throw new RouteEditError(`이 앱의 다른 경로는 ${String(o.node)} 노드에서 엽니다. 한 앱의 경로는 모두 같은 노드에서 열어야 합니다.`);
 }
 
 /** 경로 하나를 더한다. 같은 호스트·접두사가 이미 있으면 막는다 */
@@ -98,7 +98,7 @@ export function replaceRoute(text: string, ref: RouteRef, spec: RouteSpec): stri
   return write(doc, routes);
 }
 
-/** 경로 하나를 뺀다. 마지막 경로를 빼면 x-sfc.ingress가 없어진다(외부 접속 없음) */
+/** 경로 하나를 뺀다. 마지막 경로를 빼면 x-sfc.ingress가 없어진다(인그레스 없음) */
 export function removeRoute(text: string, ref: RouteRef): string {
   const doc = open(text);
   const routes = readRoutes(text);

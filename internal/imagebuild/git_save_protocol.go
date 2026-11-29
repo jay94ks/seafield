@@ -34,7 +34,7 @@ type GitSaveRequest struct {
 func (q GitSaveRequest) Valid() bool { return q.Plan.Validate() == nil && q.Result == q.Proof.Result }
 func (q GitSaveRequest) Authorize(session access.Session, now int64) error {
 	p := q.Proof
-	if !q.Valid() || q.Plan.Creator != session.User || q.Plan.Root.Cluster != session.Cluster || now <= 0 || uint64(now) < q.Plan.CreatedAt || !q.Result && uint64(now) >= q.Plan.ExpiresAt || p.Schema != 1 || p.Plan != q.Plan.Digest() || p.Nonce == ([32]byte{}) || p.At <= 0 || p.At > now || p.At > math.MaxInt64-120 || p.ExpiresAt <= now || p.ExpiresAt > p.At+120 || p.ExpiresAt > session.ExpiresAt || len(p.Signature) != ed25519.SignatureSize || !ed25519.Verify(session.Key[:], GitSaveProofBytes(p), p.Signature) {
+	if !q.Valid() || q.Plan.Creator != session.User || q.Plan.Root.Cluster != session.Cluster || now <= 0 || uint64(now) < q.Plan.CreatedAt || !q.Result && uint64(now) >= q.Plan.ExpiresAt || p.Schema != 1 || p.Plan != q.Plan.Digest() || p.Nonce == ([32]byte{}) || p.At <= 0 || !access.NotAhead(p.At, now) || p.At > math.MaxInt64-120 || p.ExpiresAt <= now-access.MaxClockSkewSeconds || p.ExpiresAt > p.At+120 || p.ExpiresAt > session.ExpiresAt || len(p.Signature) != ed25519.SignatureSize || !ed25519.Verify(session.Key[:], GitSaveProofBytes(p), p.Signature) {
 		return access.ErrDenied
 	}
 	return nil

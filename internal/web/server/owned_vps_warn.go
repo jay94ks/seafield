@@ -4,11 +4,12 @@ package server
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strconv"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/userauth"
+
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
 )
@@ -34,7 +35,7 @@ func (s *Server) ownedWarnPoll(ctx context.Context, ws *webSession) {
 	if !due {
 		return
 	}
-	var owned userauth.OwnedVPSReply
+	var owned api.OwnedVPSReply
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		var err error
 		owned, err = c.QueryOwnedVPS(ctx, true)

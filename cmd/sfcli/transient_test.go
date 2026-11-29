@@ -40,9 +40,9 @@ func TestSettleSendAsksAgainAcrossALeaderChange(t *testing.T) {
 			if agains < 3 {
 				return userauth.Reply{}, &userauth.Error{Code: "unavailable"}
 			}
-			return userauth.Reply{Found: true}, nil
+			return userauth.Reply{Code: "ok"}, nil
 		})
-	if err != nil || !reply.Found || firsts != 1 || agains != 3 {
+	if err != nil || reply.Code != "ok" || firsts != 1 || agains != 3 {
 		t.Fatalf("reply=%+v err=%v first=%d again=%d", reply, err, firsts, agains)
 	}
 }
@@ -87,5 +87,18 @@ func TestFollowKeepsWaitingAcrossALeaderChange(t *testing.T) {
 		return "", "", &userauth.Error{Code: "denied"}
 	}); err == nil || transient(err) {
 		t.Fatalf("a final refusal must end waiting: %v", err)
+	}
+}
+
+// A first send refused for authentication, permission or input was never
+// submitted, so send reports it as not applied, not as an unknown outcome.
+func TestRefusedOnlyCoversRefusalsBeforeSubmit(t *testing.T) {
+	for code, want := range map[string]bool{"denied": true, "invalid": true, "unknown": false, "unavailable": false, "not-leader": false, "expired": false, "conflict": false} {
+		if got := refused(&userauth.Error{Code: code}); got != want {
+			t.Fatalf("%s: refused=%v want %v", code, got, want)
+		}
+	}
+	if refused(errors.New("denied")) || refused(nil) {
+		t.Fatal("an untyped or nil error is not a refusal")
 	}
 }

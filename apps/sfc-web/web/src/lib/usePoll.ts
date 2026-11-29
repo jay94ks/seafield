@@ -23,7 +23,7 @@ export const refreshAll = () => window.dispatchEvent(new Event(REFRESH_ALL));
 export interface LiveTopic<T> {
   match: (r: LiveRef) => boolean;
   /**
-   * 값에 서버가 그때그때 잰 수치(요청 수·지연·적용 상태)가 섞여 있다. 그 수치는 바뀜 알림이 없어
+   * 값에 노드가 그때그때 잰 수치(요청 수·지연·적용 상태)가 섞여 있다. 그 수치는 바뀜 알림이 없어
    * 주기도 그대로 두고, 기록이 바뀌면 주기를 기다리지 않고 바로 다시 읽는다.
    */
   measured?: boolean;

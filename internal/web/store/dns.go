@@ -12,27 +12,28 @@ import (
 )
 
 // External DNS rows (devel/design/web-dns-plan.md). Record values stay with
-// the provider; these rows hold only connection data, assignments, marks of
-// records Seafield Cluster made and the change history. Provider tokens are in sealed
-// files, never here.
+// the provider; these rows hold only what the web observed of each provider
+// account, assignments, marks of records Seafield Cluster made and the
+// change history. Provider tokens are sealed in sfcd with the provider
+// accounts (devel/design/provider-accounts.md) and borrowed when used,
+// never kept here.
 
-// DNSProvider is one provider connection (one API token).
+// DNSProvider is what the web observed of a provider account with the dns
+// feature. ID is the account name (설정 › 외부 공급자); Vendor is copied
+// from that account when the web first uses it.
 type DNSProvider struct {
 	ID           string    `json:"id"`
 	Vendor       string    `json:"vendor"`
-	Name         string    `json:"name"`
-	TokenHint    string    `json:"tokenHint"` // last 4 characters
 	TokenExpires time.Time `json:"tokenExpires,omitzero"`
-	Account      string    `json:"account,omitempty"`
+	Account      string    `json:"account,omitempty"` // the provider's own account name
 	LastCheck    time.Time `json:"lastCheck,omitzero"`
 	LastCheckOK  bool      `json:"lastCheckOk"`
 	LastError    string    `json:"lastError,omitempty"`
 	Remaining    int       `json:"remaining"`
-	CreatedBy    string    `json:"createdBy"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ResetAt      time.Time `json:"resetAt,omitzero"` // when Remaining is full again
 }
 
-// DNSAssignment gives a workspace a range of names in a domain.
+// DNSAssignment gives a tenant a range of names in a domain.
 type DNSAssignment struct {
 	Tenant string   `json:"tenant"`
 	Names  []string `json:"names"` // "shop", "*.shop"
@@ -75,7 +76,7 @@ type DNSHistory struct {
 	At       time.Time   `json:"at"`
 	User     string      `json:"user"`
 	Username string      `json:"username"`
-	Tenant   string      `json:"tenant,omitempty"` // workspace the change was made for
+	Tenant   string      `json:"tenant,omitempty"` // tenant the change was made for
 	Changes  []DNSChange `json:"changes"`
 	Digest   string      `json:"digest"` // of the request, for idempotent retries
 	Result   string      `json:"result"` // applied, failed, unknown
@@ -154,7 +155,7 @@ func (s *Store) CreateDNSDomain(d *DNSDomain) error {
 	return err
 }
 
-// tenants are the workspaces a domain gives names to.
+// tenants are the tenants a domain gives names to.
 func (d *DNSDomain) tenants() []string {
 	var out []string
 	for _, a := range d.Assignments {
@@ -176,7 +177,7 @@ func domainTenants(tx *bolt.Tx, domain string) []string {
 
 // domainChanged tells live watches that something of domain changed (its
 // row, managed marks, history, server links): system administrators and the
-// members of the workspaces it was or is assigned to.
+// members of the tenants it was or is assigned to.
 func (s *Store) domainChanged(err error, domain string, tenants []string, deleted bool) {
 	s.changed(err, Change{Kind: "dns-domain", ID: domain, Tenants: tenants, Deleted: deleted})
 }
@@ -189,7 +190,7 @@ func (s *Store) PutDNSDomain(d *DNSDomain) error {
 		if b.Get([]byte(d.Domain)) == nil {
 			return ErrNotFound
 		}
-		// A workspace that loses its assignment learns it too.
+		// A tenant that loses its assignment learns it too.
 		tenants = domainTenants(tx, d.Domain)
 		for _, t := range d.tenants() {
 			if !slices.Contains(tenants, t) {

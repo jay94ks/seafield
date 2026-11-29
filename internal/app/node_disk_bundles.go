@@ -5,7 +5,7 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"sort"
 	"strings"
@@ -228,6 +228,9 @@ func (r *Runtime) runNodeDiskBundle(ctx context.Context, d *nodeDiskRuntime, j *
 			j.Result.UUID, j.Result.MountPath = plan.Mount.UUID, plan.Path
 		}
 	case "replace-member":
+		if plan.Record.Backend == "fuse" {
+			return d.replaceFuseMember(ctx, j, op, plan, step)
+		}
 		rec := *plan.Record
 		rec.Members = slices.Clone(rec.Members)
 		newDisk := plan.Disks[0]
@@ -287,6 +290,11 @@ func (r *Runtime) activateBundles(ctx context.Context, d *nodeDiskRuntime, inven
 		if b.Backend == "fuse" {
 			loop := nodedisks.LoopFor(d.host.Sys, diskfs.DiskFile(b.Name))
 			if diskfs.Running(b.Name, 0) && loop != "" {
+				if err := d.reloadFuse(ctx, &b); err != nil {
+					d.warn(nodedisks.Record{UUID: "bundle/" + b.Name, Path: b.Name}, "bundle-layout-not-applied")
+				} else {
+					d.warn(nodedisks.Record{UUID: "bundle/" + b.Name, Path: b.Name}, "")
+				}
 				d.retry(b.Name, nil)
 				continue
 			}
@@ -301,7 +309,7 @@ func (r *Runtime) activateBundles(ctx context.Context, d *nodeDiskRuntime, inven
 						detachMount(rec.Path)
 					}
 				}
-				log.Printf("node disk bundle restarting: bundle=%s reason=server-gone", b.Name)
+				logsub.Infof(logsub.Volume, "node disk bundle restarting: bundle=%s reason=server-gone", b.Name)
 			}
 			if _, err := d.startFuse(ctx, b); err != nil {
 				d.retry(b.Name, err)

@@ -5,7 +5,7 @@ package sfc
 import "testing"
 
 // tunnel-down / tunnel-up events carry Tenant, Network and PairID;
-// other workspaces do not see them.
+// other tenants do not see them.
 func TestTunnelEventsCarryNetwork(t *testing.T) {
 	f, _ := newTestFake(t)
 	f.SetIdleTimeout(0)

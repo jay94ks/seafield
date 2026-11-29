@@ -5,7 +5,6 @@ package app
 import (
 	"context"
 	"crypto"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
@@ -337,7 +336,7 @@ func (r *Runtime) serveCertificateMaterial() error {
 			reply = certificateKeyReply{1, v.Digest(), key}
 		case q.Seal != nil:
 			members, err := r.controlPolicy.Members(view.State)
-			if err != nil || !members.WorkKey(caller) || q.Seal.Member != caller || q.Seal.At > now+60 || now-q.Seal.At > 60 || q.Seal.Verify(r.controlPolicy.Cluster) != nil {
+			if err != nil || !members.WorkKey(caller) || q.Seal.Member != caller || !access.Recent(q.Seal.At, now, 60) || q.Seal.Verify(r.controlPolicy.Cluster) != nil {
 				return nil, sfcp.ErrAdmission
 			}
 			key, err := r.voterKey(view.State, q.Seal.ID)
@@ -348,7 +347,7 @@ func (r *Runtime) serveCertificateMaterial() error {
 		default:
 			members, err := r.controlPolicy.Members(view.State)
 			m := q.Master
-			if err != nil || m.Schema != 1 || m.Cluster != r.controlPolicy.Cluster || m.Voter != caller || m.At > now+60 || now-m.At > 60 || !members.VoterKey(caller) || !members.VoterKey(r.commandIdentity().Public) {
+			if err != nil || m.Schema != 1 || m.Cluster != r.controlPolicy.Cluster || m.Voter != caller || !access.Recent(m.At, now, 60) || !members.VoterKey(caller) || !members.VoterKey(r.commandIdentity().Public) {
 				return nil, sfcp.ErrAdmission
 			}
 			key, err := r.certificateMaster()
@@ -579,6 +578,32 @@ func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous
 	return result, nil
 }
 
+// ingressBackendCertificates returns the IDs of the store certificates
+// linked to host, for ingress to check a TLS backend's leaf (a registry
+// owner). It opens no key material; an unlinked host answers none.
+func (r *Runtime) ingressBackendCertificates(ctx context.Context, host string) ([][32]byte, error) {
+	if ctx.Err() != nil || !r.life.TryRLock() {
+		return nil, sfcp.ErrAdmission
+	}
+	defer r.life.RUnlock()
+	if r.closed {
+		return nil, sfcp.ErrAdmission
+	}
+	view, err := r.physicalOwners()[0].currentView(ctx)
+	if err != nil || view.Local {
+		return nil, sfcp.ErrAdmission
+	}
+	catalog, err := r.controlPolicy.Certificates(view.State)
+	if err != nil {
+		return nil, err
+	}
+	var ids [][32]byte
+	for _, v := range catalog.LookupHost(host, time.Now().Unix()) {
+		ids = append(ids, [32]byte(v.Metadata.ID))
+	}
+	return ids, nil
+}
+
 // registryCertificate returns the store pair for a registry run's authority
 // host, preferring ECDSA, or ErrCertificateWithdrawn when the host has none.
 // current skips opening when the run already serves the chosen ID.
@@ -631,16 +656,9 @@ func (r *Runtime) reconcileCertificates(ctx context.Context, view cluster.View) 
 		return err
 	}
 	report := control.CertificateExpiryReport{Schema: 1, Cluster: p.Cluster, Reporter: r.commandIdentity().Public, RootRevision: view.State.Object(control.CertificatesKey).Revision, Epoch: view.State.ModuleEpoch(), At: uint64(now)}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.CertificateExpiryBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "certificate-expiry-report", raw)
-	if err != nil {
-		return err
-	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-		return access.ErrConflict
-	}
-	return nil
+	report.Signature = r.sign(control.CertificateExpiryBytes(report))
+	_, err = r.report(ctx, "certificate-expiry-report", report, access.ErrConflict)
+	return err
 }
 
 // The existing pair originates only from Manager's already validated private

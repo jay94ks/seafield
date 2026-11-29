@@ -25,10 +25,10 @@ import (
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/identity"
-	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/loginlog"
 	"github.com/jay94ks/seafield/internal/logstore"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/nodestorage"
@@ -38,14 +38,13 @@ import (
 	"github.com/jay94ks/seafield/internal/servicecall"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
+	"github.com/jay94ks/seafield/internal/upstreamlog"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/volumeshare"
 	"github.com/jay94ks/seafield/internal/volumeshare/remote"
 	"github.com/jay94ks/seafield/internal/vps"
 	"github.com/jay94ks/seafield/internal/workload"
-	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
-	"log"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -60,174 +59,152 @@ type Runtime struct {
 	vpsWatcher *vpsWatch
 	vpsTX      *vpsTXRecorder // this server's own traffic history
 	// engineImages holds the pull tickets purpose 37 answers from.
-	engineImages              *engineimage.Tickets
-	serviceCallLimit          servicecall.Limiter
-	cdProbeLimit              servicecall.Limiter
-	serviceCAs                map[string]*x509.CertPool
-	moduleStart               func() error
-	parentRuntime             *Runtime
-	nativeRoot                string
-	controlIdentity           *identity.Identity
-	historicalOwner           bool
-	nativeOwnerMu             sync.RWMutex
-	nativeOwners              []*Runtime
-	identityRestart           chan struct{}
-	identityRestartOnce       sync.Once
-	registryPruneMu           sync.Mutex
-	registryPruneLoaded       map[string]registryPrunePreviewRecord
-	registryMaintenanceBusy   bool
-	registryMaintenanceCursor int
-	imageCacheJob             nodeJob
-	tunnelJob                 nodeJob
-	compactJob                nodeJob
-	deployImageJob            nodeJob // deploy_images.go
-	imageTags                 *imageTagCopies
-	engineEvents              *engineevents.Consumer
-	engineFollowMu            sync.Mutex
-	logPages                  containerops.ReadPages
-	observationMu             sync.Mutex
-	observationCPU            observability.CPUCounter
-	observationCPUAt          time.Time // when observationCPU was read
-	observationCPUUsed        *uint64   // the usage last reported from it
-	observationCPUSteal       *uint64   // and the steal reported with it
-	observationContainers     map[string]observedContainerCPU
-	Identity                  *identity.Identity
-	Mesh                      *sfcp.Transport
-	engine                    *cluster.Engine
-	mu                        sync.RWMutex
-	closeOnce                 sync.Once
-	closeErr                  error
-	ctx                       context.Context
-	cancel                    context.CancelFunc
-	wg                        sync.WaitGroup
-	life                      sync.RWMutex
-	closed                    bool
-	policy                    desired.Policy
-	controlPolicy             control.Policy
-	owner                     string
-	docker                    *engine.Client
-	network                   *network.Manager
-	engineNetwork             *network.EngineHooks // answers the engine's sfc network driver (purpose 36)
-	dns                       *services.DNSOwner
-	dnsMu                     sync.RWMutex
-	dnsPolicies               dnsPolicyCache
-	dnsPath                   string
-	tunnel                    *tunnelRuntime
-	networkEnabled            bool
-	workload                  *workload.Manager
-	ingress                   *ingress.Manager
-	registryMu                sync.Mutex
-	imageUseMu                sync.Mutex // recipe resolution/publication versus cache removal
-	externalReaderMu          sync.Mutex
-	externalReaders           map[string]*externalReaderSlot
-	registryFailed            atomic.Bool
-	registryBoot              [32]byte
-	registryRecords           map[string]registryOwnerRecord
-	registrySessions          map[string]*registrySession
-	reports                   *storage.DB
-	events                    *eventlog.Store
-	logins                    *loginlog.Store
-	eventError                error
-	eventPeerCursor           int
-	eventPeers                map[[32]byte]eventPeerSynced // managedEventLoop only
-	standaloneMu              sync.Mutex
-	standaloneConnections     map[string]int
-	standaloneDisconnected    map[string]int64
-	userExecMu                sync.Mutex
-	userExecStoreFailed       bool
-	routeMu                   sync.Mutex
-	routeStoreFailed          bool
-	routeDriver               *network.TunnelDriver
-	routeGates                map[[32]byte]*routePacketGate
-	routeAdmission            atomic.Pointer[routeAdmissionObservation]
-	routeAdmissionError       atomic.Pointer[routeAdmissionObservation]
-	routeFlowCloseCursor      uint64 // Scheduling only; no resource or admission authority.
-	isolationMu               sync.Mutex
-	isolationFailed           bool
-	checkerSources            *checker.SourceStore
-	checkerSourceBudget       *checker.SourceCacheBudget
-	checkerCacheNext          time.Time
-	checkerCacheRoot          checkerCacheRoot
-	checkerCompiler           *checker.CompilerOwner
-	compilerError             error
-	checkerPreparationMu      sync.Mutex
-	checkerPreparation        *checkerPreparationWork
-	checkerRunMu              sync.Mutex
-	checkerRecovered          bool
-	checkerObservationSizes   map[string]int
-	checkerRemoteMu           sync.Mutex // provider I/O never takes checkerRunMu
-	checkerRemoteSizes        map[string]int
-	checkerRemoteReady        bool
-	reportMu                  sync.Mutex
-	bus                       *eventbus.Bus // report/alarm notices, see Events
-	reportWake                chan struct{}
-	moduleWake                chan struct{}
-	moduleError               error
-	moduleErrorSince          time.Time // start of the current failing stretch
-	appWaitMu                 sync.Mutex
-	appWaits                  map[string]string // app step -> last logged wait reason
-	renewMu                   sync.Mutex
-	inputPermitMu             sync.Mutex
-	inputPermits              map[string]appInputPermitEntry // PrepareAppInputs gate permits by binding
-	staleInputs               map[string][32]byte            // inputs step → binding already logged as stale after a secret update
-	topics                    *sfcp.Topics                   // Topic channel (purpose 26), see Topics
-	obsTopics                 *observationTopics             // obs family on the Topic channel; nil without a mesh
-	almTopics                 *alarmTopics                   // alm family on the Topic channel; nil without a mesh
-	obsPeersMu                sync.Mutex
-	obsPeers                  map[string][32]byte           // full members other than this server, by ID
-	observationPublished      map[string]observationSentAt  // reportMu: stored report id -> last event's content digest and time
-	renewSent                 map[string]observationRenewal // owner: stage key -> last renewal sent
-	renewSeen                 map[string]observationRenewal // leader: tenant/app/stage -> last renewal admitted
-	leaderSince               uint64                        // leader: when this node last became leader
-	reportError               error
-	deliveryErrors            map[string]string
-	gitFetcher                *deployment.GitFetcher
-	deliverySourceActive      atomic.Int64
-	gitCredentials            map[string]config.GitCredential
-	installation              *managedInstallation
-	memberMu                  sync.Mutex
-	credentials               *credentials.Backend
-	vaultBackends             map[string]*vaultBackend
-	builtinValues             *secrets.BuiltinStore
-	builtinUpkeepAt           time.Time
-	builtinUpkeepCounts       string // last logged value/holding counts
-	builtinUpkeepWhy          string // last reason upkeep stopped early, "" when it ran through
-	vaultApprovalLife         sync.RWMutex
-	vaultApprovals            *reconcile.Journal
-	vaultApprovalBudget       *credentials.Budget
-	inputLife                 sync.RWMutex
-	inputMu                   sync.Mutex
-	secretSockets             secretSockets // sfev.sock endpoints (app_secret_socket.go)
-	projections               *deployment.ProjectionStore
-	nativeVolumes             *volumes.NativeManager
-	fixedVolumes              *volumes.FixedManager
-	nodeRoots                 *nodestorage.RootManager
-	imageBuildMu              sync.Mutex
-	imageBuildNative          *imagebuild.NativeJobs
-	imageBuildShutdownError   error // written before imageBuildLoop joins r.wg
-	imageBuildError           error
-	imageBuildTree            *imageBuildContentCache
-	imageBuildDraftAfter      string            // guarded by imageBuildMu; finite GC passes rotate
-	imageBuildGeneratedAfter  map[string]string // same gate; per-context original evidence cursor
-	activations               *volumes.Activations
-	remoteVolumes             remoteVolumeMounts // nil until shared volumes are served on this node
-	remoteMounts              *remote.Mounts     // the same, for the task start path
-	sharedHome                *remote.Home
-	sharedServer              *volumeshare.Server
-	remoteJournal             *storage.DB
-	volumeUsageMu             sync.Mutex
-	volumeSourceMu            sync.Mutex
-	volumeMoveTargetMu        sync.Mutex // joins prepare/restore/final cleanup of original moves
-	backupArtifacts           *backupArtifacts
-	volumeRestores            *reconcile.Journal
-	volumeBackupError         error
-	moveCancelLog             sync.Map // move/side -> last cancel wait line
-	reportHold                sync.Map // report stream -> moveReportBackoff after a rejection
-	nodeShell                 *nodeShellRuntime
-	nodeDisks                 *nodeDiskRuntime
-	nodeFirewall              *nodeFirewallRuntime
-	clusterApps               *clusterapp.Owner
-	clusterAppStateDir        string
+	engineImages           *engineimage.Tickets
+	serviceCallLimit       servicecall.Limiter
+	cdProbeLimit           servicecall.Limiter
+	serviceCAs             map[string]*x509.CertPool
+	moduleStart            func() error
+	parentRuntime          *Runtime
+	nativeRoot             string
+	controlIdentity        *identity.Identity
+	historicalOwner        bool
+	nativeOwnerMu          sync.RWMutex
+	nativeOwners           []*Runtime
+	identityRestart        chan struct{}
+	identityRestartOnce    sync.Once
+	lifecycleWaitMu        sync.Mutex
+	lifecycleWait          map[string]lifecycle.Activity
+	imageCacheJob          nodeJob
+	tunnelJob              nodeJob
+	compactJob             nodeJob
+	deployImageJob         nodeJob // deploy_images.go
+	imageTags              *imageTagCopies
+	engineEvents           *engineevents.Consumer
+	engineFollowMu         sync.Mutex
+	logPages               containerops.ReadPages
+	observationMu          sync.Mutex
+	observationCPU         observability.CPUCounter
+	observationCPUAt       time.Time // when observationCPU was read
+	observationCPUUsed     *uint64   // the usage last reported from it
+	observationCPUSteal    *uint64   // and the steal reported with it
+	observationContainers  map[string]observedContainerCPU
+	Identity               *identity.Identity
+	Mesh                   *sfcp.Transport
+	engine                 *cluster.Engine
+	mu                     sync.RWMutex
+	closeOnce              sync.Once
+	closeErr               error
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	wg                     sync.WaitGroup
+	life                   sync.RWMutex
+	closed                 bool
+	policy                 desired.Policy
+	controlPolicy          control.Policy
+	owner                  string
+	docker                 *engine.Client
+	network                *network.Manager
+	engineNetwork          *network.EngineHooks // answers the engine's sfc network driver (purpose 36)
+	dns                    *services.DNSOwner
+	dnsMu                  sync.RWMutex
+	dnsPolicies            dnsPolicyCache
+	dnsPath                string
+	tunnel                 *tunnelRuntime
+	networkEnabled         bool
+	workload               *workload.Manager
+	ingress                *ingress.Manager
+	registry               registryOwner   // registry_owner.go
+	imageBuild             imageBuildState // image_build_state.go
+	imageUseMu             sync.Mutex      // recipe resolution/publication versus cache removal
+	externalReaderMu       sync.Mutex
+	externalReaders        map[string]*externalReaderSlot
+	reports                *storage.DB
+	events                 *eventlog.Store
+	logins                 *loginlog.Store
+	upstreamLog            *upstreamlog.Store
+	dnsNotice              *dnsNoticer
+	dnsNoticeOnce          sync.Once
+	eventError             error
+	eventPeerCursor        int
+	eventPeers             map[[32]byte]eventPeerSynced // managedEventLoop only
+	standaloneMu           sync.Mutex
+	standaloneConnections  map[string]int
+	standaloneDisconnected map[string]int64
+	userExecMu             sync.Mutex
+	userExecStoreFailed    bool
+	routeMu                sync.Mutex
+	routeStoreFailed       bool
+	routeDriver            *network.TunnelDriver
+	routeGates             map[[32]byte]*routePacketGate
+	routeAdmission         atomic.Pointer[routeAdmissionObservation]
+	routeAdmissionError    atomic.Pointer[routeAdmissionObservation]
+	routeFlowCloseCursor   uint64 // Scheduling only; no resource or admission authority.
+	isolationMu            sync.Mutex
+	isolationFailed        bool
+	checkers               checkerState // checker_state.go
+	reportMu               sync.Mutex
+	bus                    *eventbus.Bus // report/alarm notices, see Events
+	reportWake             chan struct{}
+	moduleWake             chan struct{}
+	moduleError            error
+	moduleErrorSince       time.Time // start of the current failing stretch
+	appWaitMu              sync.Mutex
+	appWaits               map[string]string // app step -> last logged wait reason
+	renewMu                sync.Mutex
+	inputPermitMu          sync.Mutex
+	inputPermits           map[string]appInputPermitEntry // PrepareAppInputs gate permits by binding
+	staleInputs            map[string][32]byte            // inputs step → binding already logged as stale after a secret update
+	topics                 *sfcp.Topics                   // Topic channel (purpose 26), see Topics
+	obsTopics              *observationTopics             // obs family on the Topic channel; nil without a mesh
+	almTopics              *alarmTopics                   // alm family on the Topic channel; nil without a mesh
+	obsPeersMu             sync.Mutex
+	obsPeers               map[string][32]byte           // full members other than this server, by ID
+	observationPublished   map[string]observationSentAt  // reportMu: stored report id -> last event's content digest and time
+	renewSent              map[string]observationRenewal // owner: stage key -> last renewal sent
+	renewSeen              map[string]observationRenewal // leader: tenant/app/stage -> last renewal admitted
+	leaderSince            uint64                        // leader: when this node last became leader
+	reportError            error
+	deliveryErrors         map[string]string
+	gitFetcher             *deployment.GitFetcher
+	deliverySourceActive   atomic.Int64
+	gitCredentials         map[string]config.GitCredential
+	installation           *managedInstallation
+	memberMu               sync.Mutex
+	credentials            *credentials.Backend
+	vaultBackends          map[string]*vaultBackend
+	builtinValues          *secrets.BuiltinStore
+	builtinUpkeepAt        time.Time
+	builtinUpkeepCounts    string // last logged value/holding counts
+	builtinUpkeepWhy       string // last reason upkeep stopped early, "" when it ran through
+	vaultApprovalLife      sync.RWMutex
+	vaultApprovals         *reconcile.Journal
+	vaultApprovalBudget    *credentials.Budget
+	inputLife              sync.RWMutex
+	inputMu                sync.Mutex
+	secretSockets          secretSockets // sfev.sock endpoints (app_secret_socket.go)
+	projections            *deployment.ProjectionStore
+	nativeVolumes          *volumes.NativeManager
+	fixedVolumes           *volumes.FixedManager
+	nodeRoots              *nodestorage.RootManager
+	activations            *volumes.Activations
+	volume                 volumeState        // volume_state.go
+	remoteVolumes          remoteVolumeMounts // nil until shared volumes are served on this node
+	remoteMounts           *remote.Mounts     // the same, for the task start path
+	sharedHome             *remote.Home
+	sharedServer           *volumeshare.Server
+	remoteJournal          *storage.DB
+	reportHold             sync.Map // report stream -> moveReportBackoff after a rejection
+	// ownerWaits: collect reports held after a rejection, and managed TUN
+	// sources that only wait for an unreachable peer, in the current
+	// managed pass; the pass goes on to other apps and reports them last.
+	ownerWaits         error
+	nodeShell          *nodeShellRuntime
+	nodeDisks          *nodeDiskRuntime
+	nodeFirewall       *nodeFirewallRuntime
+	forwardBlocks      forwardBlockWatch
+	clusterApps        *clusterapp.Owner
+	clusterAppDNS      clusterAppDNS
+	clusterAppStateDir string
 	// logs is the central container log store (engine log queue → here).
 	logs *logstore.Store
 	// logsPolicy is node.yaml logs (limit, keep) for the log store.
@@ -237,12 +214,21 @@ type Runtime struct {
 	// to register it.
 	defaultStorage     string
 	defaultStorageNode string
+	// rootPolicy is node.yaml containers (root mode, root_containers.go);
+	// rootSeen is the root-grants revision the last sweep ran at.
+	rootPolicy         config.NodeContainers
+	rootNode           string
+	rootSeen           uint64
+	rootSwept          bool
 	defaultStorageNext time.Time
 	defaultStorageDone bool
 	clusterAppImages   map[string]loadedClusterAppImage        // cluster app -> loaded Engine image; reconcile pass only
 	clusterAppProblems clusterAppProblems                      // last reconcile problem per cluster app, for the host report
 	webPort            clusterAppPort                          // node.yaml cluster_apps.web.port
 	clusterAppNAT      func([]network.ClusterAppForward) error // network.SetClusterApps on a real server
+	egress             func([]network.EgressSource) error      // network.SetEgress on a real server
+	egressDomains      *egressDomains                          // domain cache in front of egress on a real server
+	clusterAppResolver *clusterAppResolver                     // cluster apps' DNS when their egress list has domains
 	networkLeaves      networkLeaveProblem                     // last refused workspace network leave, logged once
 	systemNetwork      systemNetworkProblem                    // why this server is not on the system network yet, for the log and host report
 	// joinSeeds are the current members a joining node learned from its
@@ -450,7 +436,7 @@ func Open(c config.Node) (*Runtime, error) {
 	options.Prepared = func(engine *cluster.Engine) {
 		// A recovery plan ran inside cluster.Open just before this.
 		if err := r.recovery.load(c.Node.StateDir); err != nil {
-			log.Printf("quorum recovery result unreadable: %v", err)
+			logsub.Warnf(logsub.Diag, "quorum recovery result unreadable: %v", err)
 		}
 		// Publish the verified durable directory before the SDK starts peer
 		// traffic; old static seeds must not revive a removed managed member.
@@ -514,6 +500,7 @@ func Open(c config.Node) (*Runtime, error) {
 
 	r.nativeRoot = nativeConfig.Node.StateDir
 	r.defaultStorage, r.defaultStorageNode = defaultStoragePath(original.Node.StateDir), c.Node.ID
+	r.rootPolicy, r.rootNode = c.Containers, c.Node.ID
 	// Before openModules: its loops read r.nodeDisks without a lock.
 	if err = r.openNodeDisks(original.Node.StateDir); err != nil {
 		return nil, err
@@ -576,6 +563,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.NodeForceProbe = r.nodeForceProbe
 		service.NodeDiagnostics = r.nodeDiagnostics
 		service.NodeLogs = r.nodeLogs
+		service.NodeSfcdLogs = r.nodeSfcdLogs
 		service.NodeDiskChanger = r.nodeDiskChange
 		service.LogsClearer = r.clearLogs
 		service.StoredLogsReader = r.storedLogs
@@ -583,7 +571,8 @@ func Open(c config.Node) (*Runtime, error) {
 		service.VaultWriter = r.writeVault
 		service.VaultApprover = r.approveVault
 		service.CertificateWriter = r.writeCertificate
-		service.VPSCredentialSealer = r.sealVPSCredential
+		service.ProviderCredentialSealer = r.sealProviderCredential
+		service.ProviderKeyLender = r.lendProviderKey
 		service.VPSOfferReader = r.readVPSOffer
 		service.VPSStatusReader = r.readVPSStatus
 		service.OwnedVPSStatusReader = r.readOwnedVPSStatus
@@ -611,6 +600,8 @@ func Open(c config.Node) (*Runtime, error) {
 		service.EventReader = r.readEvents
 		service.LoginRecorder = r.recordLogin
 		service.LoginRecords = r.loginRecords
+		service.DNSUpstreamStatus = r.dnsUpstreamStatus
+		service.DNSUpstreamFailures = r.dnsUpstreamFailures
 		service.ImageCachePlanner = r.imageCachePlan
 		service.ContainerPlanner = r.containerSessionPlan
 		service.ContainerLifetime = r.ctx
@@ -665,7 +656,7 @@ func (r *Runtime) Close() error {
 	r.closeOnce.Do(func() {
 		started := time.Now()
 		phase := func(name string) {
-			log.Printf("runtime shutdown: stage=%s elapsed=%s", name, time.Since(started))
+			logsub.Infof(logsub.Diag, "runtime shutdown: stage=%s elapsed=%s", name, time.Since(started))
 		}
 		phase("cancel")
 		if r.cancel != nil {
@@ -689,7 +680,7 @@ func (r *Runtime) Close() error {
 		for _, owner := range r.nativeOwners {
 			r.closeErr = errors.Join(r.closeErr, owner.Close())
 		}
-		r.closeErr = errors.Join(r.closeErr, r.imageBuildShutdownError)
+		r.closeErr = errors.Join(r.closeErr, r.imageBuild.shutdownError)
 		phase("registry-owners")
 		r.closeErr = errors.Join(r.closeErr, r.closeRegistryOwners(context.Background()))
 		phase("input-lock")
@@ -701,10 +692,10 @@ func (r *Runtime) Close() error {
 		phase("module-lock")
 		r.life.Lock()
 		r.closed = true
-		r.imageBuildMu.Lock()
-		r.closeErr = errors.Join(r.closeErr, r.imageBuildTree.Close())
-		r.imageBuildTree = nil
-		r.imageBuildMu.Unlock()
+		r.imageBuild.mu.Lock()
+		r.closeErr = errors.Join(r.closeErr, r.imageBuild.tree.Close())
+		r.imageBuild.tree = nil
+		r.imageBuild.mu.Unlock()
 		r.logPages.Clear()
 		phase("cluster-apps")
 		r.closeErr = errors.Join(r.closeErr, r.shutdownClusterApps())
@@ -730,12 +721,12 @@ func (r *Runtime) Close() error {
 			phase("workload")
 			r.closeErr = errors.Join(r.closeErr, r.workload.Close())
 		}
-		if r.backupArtifacts != nil {
+		if r.volume.backups != nil {
 			phase("backup-artifacts")
-			if r.volumeRestores != nil {
-				r.closeErr = errors.Join(r.closeErr, r.volumeRestores.Close())
+			if r.volume.restores != nil {
+				r.closeErr = errors.Join(r.closeErr, r.volume.restores.Close())
 			}
-			r.closeErr = errors.Join(r.closeErr, r.backupArtifacts.Close())
+			r.closeErr = errors.Join(r.closeErr, r.volume.backups.Close())
 		}
 		if r.sharedHome != nil {
 			phase("shared-volumes")
@@ -781,19 +772,13 @@ func (r *Runtime) Close() error {
 			r.closeErr = errors.Join(r.closeErr, r.network.Close())
 		}
 		if r.docker != nil {
-			phase("docker-compiler")
-			if r.checkerCompiler != nil {
-				ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
-				r.closeErr = errors.Join(r.closeErr, r.checkerCompiler.Shutdown(ctx))
-				stop()
-				r.closeErr = errors.Join(r.closeErr, r.checkerCompiler.Close())
-			}
+			phase("docker")
 			r.closeErr = errors.Join(r.closeErr, r.docker.Close())
 		}
 		if r.reports != nil {
 			phase("checker-reports")
-			if r.checkerSources != nil {
-				r.closeErr = errors.Join(r.closeErr, r.checkerSources.Close())
+			if r.checkers.sources != nil {
+				r.closeErr = errors.Join(r.closeErr, r.checkers.sources.Close())
 			}
 			r.closeErr = errors.Join(r.closeErr, r.reports.Close())
 		}

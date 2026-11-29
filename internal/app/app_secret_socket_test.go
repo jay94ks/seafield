@@ -4,11 +4,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/peercred"
 	"github.com/jay94ks/seafield/internal/sfev"
 )
@@ -41,7 +41,7 @@ func TestRetainSecretSocketsClosesTasksNoLongerHere(t *testing.T) {
 		return filepath.Join(dir, sfev.SocketName)
 	}
 	kept, gone := open("workload/task/kept"), open("workload/task/gone")
-	r.retainSecretSockets([]appWorkload{{step: deployment.Step{Key: "workload/task/kept", Kind: "task"}}, {step: deployment.Step{Key: "workload/task/gone", Kind: "inputs"}}})
+	r.retainSecretSockets(map[string]bool{"workload/task/kept": true})
 	if _, err := os.Lstat(kept); err != nil {
 		t.Fatal("running task's socket closed", err)
 	}
@@ -54,5 +54,49 @@ func TestRetainSecretSocketsClosesTasksNoLongerHere(t *testing.T) {
 	r.closeSecretSockets()
 	if _, err := os.Lstat(kept); !os.IsNotExist(err) || len(r.secretSockets.open) != 0 {
 		t.Fatal("closeSecretSockets left a socket")
+	}
+}
+
+// A socket task's logs stay masked while a renewal is pending: the values
+// the app was last given are masked; with none, the logs are refused.
+func TestSocketLogValuesKeepWhatTheAppHolds(t *testing.T) {
+	if _, err := socketLogValues(nil, nil, errSocketPending); !errors.Is(err, errSocketPending) {
+		t.Fatal("pending with nothing served did not refuse", err)
+	}
+	if _, err := socketLogValues(map[string]string{"K": "old"}, nil, sfev.ErrDenied); !errors.Is(err, sfev.ErrDenied) {
+		t.Fatal("a denied approval kept masking with old values", err)
+	}
+	got, err := socketLogValues(map[string]string{"K": "old"}, nil, errSocketPending)
+	if err != nil || len(got) != 1 || string(got["K"]) != "old" {
+		t.Fatal("pending renewal lost the served values", got, err)
+	}
+	got, err = socketLogValues(map[string]string{"K": "old", "S": "same"}, map[string]string{"K": "new", "S": "same", "N": "added"}, nil)
+	if err != nil || string(got["K"]) != "old" || string(got["K #2"]) != "new" || string(got["S"]) != "same" || string(got["N"]) != "added" || len(got) != 4 {
+		t.Fatal("current and served values not both masked", got, err)
+	}
+}
+
+// A container's socket history keeps every value it was given, across
+// renewals and a reopened endpoint, and starts over for a new container.
+func TestSocketHistoryKeepsEveryValueOfTheContainer(t *testing.T) {
+	r := &Runtime{}
+	r.recordServed("task", "c1", 1, map[string]string{"K": "v1"})
+	r.recordServed("task", "c1", 2, map[string]string{"K": "v2"})
+	r.recordServed("task", "c1", 2, map[string]string{"K": "v2"})
+	h := r.secretSockets.served["task"]
+	if h.first != 1 || len(h.values) != 2 || h.values["K"] != "v1" || h.values["K #2"] != "v2" {
+		t.Fatal("history lost a value", h)
+	}
+	r.recordServed("task", "c2", 1, map[string]string{"K": "v3"})
+	if h := r.secretSockets.served["task"]; len(h.values) != 1 || h.values["K"] != "v3" {
+		t.Fatal("a new container inherited the old one's values", h)
+	}
+	r.recordServed("late", "c1", 3, map[string]string{"K": "v"})
+	if _, err := r.secretSocketLogValues(context.Background(), "late"); !errors.Is(err, errSocketHistory) {
+		t.Fatal("history begun after a renewal still masked the logs", err)
+	}
+	r.retainSecretSockets(map[string]bool{"task": true})
+	if _, ok := r.secretSockets.served["late"]; ok {
+		t.Fatal("history of a task gone from this server kept")
 	}
 }

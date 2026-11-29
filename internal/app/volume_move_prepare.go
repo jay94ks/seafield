@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -30,15 +30,15 @@ func (r *Runtime) prepareMoveTarget(ctx context.Context, job control.VolumeMove)
 				}
 			}
 			if reason != "" {
-				log.Printf("volume move target preparation failed: move=%q stage=%s reason=%s", job.Binding.ID, stage, reason)
+				logsub.Warnf(logsub.Volume, "volume move target preparation failed: move=%q stage=%s reason=%s", job.Binding.ID, stage, reason)
 			} else {
-				log.Printf("volume move target preparation failed: move=%q stage=%s", job.Binding.ID, stage)
+				logsub.Warnf(logsub.Volume, "volume move target preparation failed: move=%q stage=%s", job.Binding.ID, stage)
 			}
 		}
 	}()
-	r.volumeMoveTargetMu.Lock()
-	defer r.volumeMoveTargetMu.Unlock()
-	if r.nativeVolumes == nil || r.backupArtifacts == nil || r.volumeRestores == nil {
+	r.volume.moveTargetMu.Lock()
+	defer r.volume.moveTargetMu.Unlock()
+	if r.nativeVolumes == nil || r.volume.backups == nil || r.volume.restores == nil {
 		return fmt.Errorf("target runtime managers unavailable: %w", sfcp.ErrAdmission)
 	}
 	stage = "prepare-authorization"

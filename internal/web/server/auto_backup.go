@@ -34,7 +34,7 @@ import (
 // copies beyond keep removed, and a restore staged straight from such a
 // file. The schedule and the copies are web-own work; the files are REQ-28
 // volume files (volume_file_jobs.go), so every list/get/put/delete is a
-// signed volume-file op and sfcd judges who may touch the volume. The copy holds every workspace's
+// signed volume-file op and sfcd judges who may touch the volume. The copy holds every tenant's
 // web data, so it is sealed: whoever can read the volume sees ciphertext
 // only, and only a web with the same seal key restores it.
 //
@@ -212,7 +212,7 @@ func backupVolume(ctx context.Context, c sfc.Conn, tenant, volume string) error 
 			return nil
 		}
 		if p.Next == "" {
-			return &httpErr{http.StatusNotFound, "not-found", "no such volume in the workspace"}
+			return &httpErr{http.StatusNotFound, "not-found", "no such volume in the tenant"}
 		}
 		after = p.Next
 	}
@@ -227,7 +227,7 @@ func (s *Server) handleRunAutoBackup(w http.ResponseWriter, r *http.Request, ws 
 	}
 	cfg := s.autoBackupRow()
 	if cfg.Tenant == "" || cfg.Volume == "" {
-		writeError(w, http.StatusConflict, "not-configured", "choose the workspace and volume first")
+		writeError(w, http.StatusConflict, "not-configured", "choose the tenant and volume first")
 		return
 	}
 	if !s.opt.Seal.Ready() {

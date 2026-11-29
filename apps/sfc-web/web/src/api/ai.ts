@@ -135,7 +135,7 @@ export interface AiMessage {
 }
 /** 대화에 붙은 맥락 칩. 예: {kind:'incident', id}, {kind:'app', tenant, app} */
 export type AiChip = { kind: string } & Record<string, string>;
-export const chipLabel = (c: AiChip) => (c.kind === 'incident' ? `사건 ${c.id}` : c.kind === 'app' ? `앱 ${c.app}` : c.kind === 'node' ? `서버 ${c.id ?? c.node}` : `${c.kind} ${Object.entries(c).filter(([k]) => k !== 'kind').map(([, v]) => v).join(' ')}`);
+export const chipLabel = (c: AiChip) => (c.kind === 'incident' ? `사건 ${c.id}` : c.kind === 'app' ? `앱 ${c.app}` : c.kind === 'node' ? `노드 ${c.id ?? c.node}` : `${c.kind} ${Object.entries(c).filter(([k]) => k !== 'kind').map(([, v]) => v).join(' ')}`);
 export interface AiConversationFull extends Omit<AiConversation, 'pendingProposals' | 'createdAt' | 'updatedAt'> {
   createdAt?: string;
   updatedAt?: string;

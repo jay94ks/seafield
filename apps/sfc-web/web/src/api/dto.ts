@@ -71,7 +71,7 @@ export interface DMember {
   id: string;
   key: string;
   endpoint: string;
-  /** 서버 고정 주소(10.254.240.0/20, sfcd가 정함, TUN 망 터널 주소로 씀). 없으면 빠진다(#584) */
+  /** 노드 고정 주소(10.254.240.0/20, sfcd가 정함, TUN 망 터널 주소로 씀). 없으면 빠진다(#584) */
   systemAddress?: string;
   joinID?: string;
   joinId?: string;
@@ -79,7 +79,8 @@ export interface DMember {
   revision: number;
   /** 가입 항목 revision: promote의 expected (데몬 #380) */
   joinRevision?: number;
-  phase: 'active' | 'isolated' | 'pending' | 'removed';
+  /** 수명 주기 단계(sfcd lifecycle). 격리·복귀 중에는 isolating·restoring */
+  phase: 'active' | 'isolating' | 'isolated' | 'restoring' | 'pending' | 'removing' | 'removed' | 'retiring' | 'retired';
   voter: boolean;
   /** 가입 중이면 없다 */
   admitsWork?: boolean;
@@ -176,26 +177,41 @@ export interface DMembersPage extends ListPage<DMember> {
   ledgerRevision?: number;
 }
 
-/** GET /nodes/summary 행 (데몬 #373). status는 화면 말(unready→degraded, 나머지는 state 그대로라 pending·draining·removed 같은 서버 단계도 온다).
- *  role·cpuPercent·총량은 클러스터 전체 보기에서만, 작업 공간 보기는 containers(와 sfcd가 주면 memUsed)만 */
+/** GET /nodes/summary 행 (데몬 #373). status는 화면 말(unready→degraded, 나머지는 state 그대로라 pending·draining·removed 같은 노드 단계도 온다).
+ *  role·cpuPercent·총량은 클러스터 전체 보기에서만, 테넌트 보기는 containers(와 sfcd가 주면 memUsed)만 */
+/** 다른 방화벽 표가 전달 경로를 막을 수 있음(경고만, sfcd가 바꾸지 않음) */
+export interface DForwardBlock {
+  code: 'FORWARD_POLICY_DROP' | 'FORWARD_RULE_DROP' | 'DOCKER_LEFTOVER' | string;
+  family: 'ip' | 'ip6' | 'inet' | string;
+  table: string;
+  chain: string;
+}
 export interface DNodeSummary {
   node: string;
-  /** 이 서버가 지금 빌드할 수 있는지(#693). reason은 enabled=false일 때만: ENGINE_BUILD_OFF · WORKLOAD_OFF · UNKNOWN */
+  /** 클러스터 전체 보기에서만: 다른 방화벽이 컨테이너·TUN 연결을 막을 수 있는 곳 */
+  forwardBlocks?: DForwardBlock[];
+  /** 이 노드가 지금 빌드할 수 있는지(#693). reason은 enabled=false일 때만: ENGINE_BUILD_OFF · WORKLOAD_OFF · UNKNOWN */
   build?: { enabled: boolean; reason?: string };
+  /** 테넌트 보기: 이 테넌트가 이 노드에서 root 컨테이너를 쓸 수 있는지. node.yaml 허용(allowed)과 관리자 허가(granted)가 둘 다 있어야 한다 */
+  root?: { allowed: boolean; granted: boolean };
+  /** 클러스터 전체 보기에서만: 노드 node.yaml의 containers.root(["*"]는 전부) */
+  rootTenants?: string[];
   status: 'ready' | 'degraded' | 'unreachable' | 'isolated' | 'pending' | 'draining' | 'removed' | string;
-  /** sfcd 값(ready/unready/unreachable/pending/서버 단계) */
+  /** sfcd 값(ready/unready/unreachable/pending/노드 단계) */
   state?: string;
   ready?: boolean;
   stale?: boolean;
   /** 이번 조회에서 2초 안에 답하지 않음(R18). 나머지 값은 그 전에 저장된 것이다 */
   waiting?: boolean;
-  /** status degraded(sfcd unready)일 때만: MODULE_PASS_FAILED · HOST_READ_FAILED · UNKNOWN(이유를 보내지 않는 이전 서버) */
+  /** status degraded(sfcd unready)일 때만: MODULE_PASS_FAILED · HOST_READ_FAILED · UNKNOWN(이유를 보내지 않는 이전 노드) */
   reason?: 'MODULE_PASS_FAILED' | 'HOST_READ_FAILED' | 'UNKNOWN' | string;
   /** 관리자만: 실패한 맞추기 단계 이름(reconcileModules 단계, ingress 사건 기록 실패는 event-log) */
   failedSteps?: string[];
   /** 관리자만: 실패가 이어진 시작 시각(Unix 초) */
   failingSince?: number;
-  /** 작업을 받는 서버인지. 작업 안 받는 서버도 맞추기가 성공하면 status ready(ready 칸만 false) */
+  /** 관리자만(#1038): 실패한 단계마다 무엇에서 실패했는지. 최대 16개. code는 저장소 오류 코드·netpolicy 코드·PEER_UNREACHABLE이거나 비어 있음 */
+  failureCauses?: DFailureCause[];
+  /** 작업을 받는 노드인지. 작업 안 받는 노드도 맞추기가 성공하면 status ready(ready 칸만 false) */
   admitsWork?: boolean;
   /** sfcd 값(leader/candidate/voter/non-voter/pending). 클러스터 전체 보기에서만 */
   role?: 'leader' | 'candidate' | 'voter' | 'non-voter' | 'pending' | string;
@@ -226,11 +242,11 @@ export interface DClusterApp {
   digest?: string;
   /** 컨테이너 안에서 듣는 포트(항상 배열) */
   ports?: { name: string; port: number; protocol: string }[];
-  /** refused: 같은 앱이 이미 다른 서버에서 돌아 이 서버는 띄우지 않음(reason already-running, runningOn) */
+  /** refused: 같은 앱이 이미 다른 노드에서 돌아 이 노드는 띄우지 않음(reason already-running, runningOn) */
   state: 'starting' | 'running' | 'restarting' | 'stopping' | 'exited' | 'failed' | 'image-not-found' | 'image-mismatch' | 'refused' | string;
-  /** refused일 때 이미 돌리는 서버 ID */
+  /** refused일 때 이미 돌리는 노드 ID */
   runningOn?: string;
-  /** 시스템 망(sfc-system) 주소. refused면 돌리는 서버의 주소 */
+  /** 시스템 망(sfc-system) 주소. refused면 돌리는 노드의 주소 */
   address?: string;
   /** 고정 코드(예 release-unverified) */
   reason?: string;
@@ -249,13 +265,13 @@ export interface DStorageRoot {
   generation: number;
   revision: number;
   draining: boolean;
-  /** 모든 작업 공간이 쓴다(tenants는 빈 배열) */
+  /** 모든 테넌트가 쓴다(tenants는 빈 배열) */
   allTenants?: boolean;
   /** 고정 데이터 저장소 예약 합의 상한. 0 = 한도 없음 */
   capacityBytes?: number;
-  /** 서버가 스스로 등록한 기본 저장 경로(id "default") */
+  /** 노드가 스스로 등록한 기본 저장 경로(id "default") */
   default?: boolean;
-  /** 그 서버의 기본 보관 위치(내린 앱 저장소 보관) */
+  /** 그 노드의 기본 보관 위치(내린 앱 저장소 보관) */
   archiveDefault?: boolean;
   closed?: boolean;
   attested?: boolean;
@@ -272,7 +288,7 @@ export interface DTenantStorageRoot {
   allowed: boolean;
   root: { cluster: string; node: string; key: string; id: string; generation: number; path: string };
   volumes?: number;
-  /** 그 서버의 기본 보관 위치(#920 뒤). 참일 때만 붙는다 */
+  /** 그 노드의 기본 보관 위치(#920 뒤). 참일 때만 붙는다 */
   archiveDefault?: boolean;
 }
 
@@ -296,12 +312,12 @@ export interface DNodeDisk {
   inodesFree?: number;
   observedAt: number;
   stale?: boolean;
-  /** 이 파일 시스템이 있는 디스크 (#689, 시스템 관리자의 서버 하나 조회) */
+  /** 이 파일 시스템이 있는 디스크 (#689, 시스템 관리자의 노드 하나 조회) */
   blockDevice?: string;
   blockClass?: string;
 }
 
-/** 서버 장치 목록 (#689). 시스템 관리자가 서버 하나를 물을 때 디스크 첫 페이지에 붙는다. 관측값일 뿐 포맷·마운트 허가가 아니다 */
+/** 노드 장치 목록 (#689). 시스템 관리자가 노드 하나를 물을 때 디스크 첫 페이지에 붙는다. 관측값일 뿐 포맷·마운트 허가가 아니다 */
 export interface DBlockSpace {
   total: number;
   used: number;
@@ -384,7 +400,7 @@ export interface DDiskRecord {
   reason?: 'disk-not-found' | string;
 }
 /** POST /nodes/{node}/disks/{disk}/{action}, GET /nodes/{node}/disk-operations/{opId} (#689 3단계). 실패도 200 + state failed + code */
-/** 서버 방화벽 규칙 (node-firewall, #740). id는 서버가 정한다(r1, r2, …) */
+/** 노드 방화벽 규칙 (node-firewall, #740). id는 노드가 정한다(r1, r2, …) */
 export interface DFirewallRule {
   id?: string;
   action: 'allow' | 'deny';
@@ -408,10 +424,12 @@ export interface DFirewall {
   rules: DFirewallRule[];
   maxRules?: number;
   locked: DFirewallLocked[];
-  /** 서버의 다른 들어오는 연결 규칙, operatorFormat "nft": 각 줄이 nft 표현식(읽기만) */
+  /** 노드의 다른 들어오는 연결 규칙, operatorFormat "nft": 각 줄이 nft 표현식(읽기만) */
   operator: string[];
   operatorFormat?: 'nft';
   operatorTruncated?: boolean;
+  /** 다른 방화벽이 전달 경로를 막을 수 있는 곳(제어하지 않는 노드에서도 옴) */
+  forwardBlocks?: DForwardBlock[];
   applied: boolean;
   applyError?: string;
 }
@@ -475,11 +493,11 @@ export interface DMeshLink {
   lastChangeAt?: number;
   observedBy?: string;
   observedAt: number;
-  /** 지금 SFCP 세션을 연 서버(nodeA 또는 nodeB). 요청 중인 필드: 오면 화살표를 그린다 */
+  /** 지금 SFCP 세션을 연 노드(nodeA 또는 nodeB). 요청 중인 필드: 오면 화살표를 그린다 */
   dialer?: string;
 }
 
-/** GET /raft (데몬 #367). 서버가 알리지 않은 숫자는 빠진다. 시간은 Unix 초 */
+/** GET /raft (데몬 #367). 노드가 알리지 않은 숫자는 빠진다. 시간은 Unix 초 */
 export interface DRaftServer {
   node: string;
   suffrage: 'voter' | 'non-voter';
@@ -562,7 +580,7 @@ export interface DTenantRetirement {
   next?: string;
   /** 진행 중인 종료 작업 식별자(종료 중이 아니면 ""). */
   operation?: string;
-  /** 작업 공간 revision · 종료 시작·마치기의 expected. */
+  /** 테넌트 revision · 종료 시작·마치기의 expected. */
   revision?: number;
   /** active · retiring · deleted */
   phase?: string;
@@ -573,13 +591,13 @@ export interface DTenantRetirement {
 export interface DResourceEntry {
   key: string;
   tenant: string;
-  network?: { name: string; kind: 'bridge' | 'tun'; cidr: string; nodes: string[] | null; revision: number; dns?: { zone: string; enabled: boolean; revision: number; upstreams?: string[] | null; ttl?: number; negativeTtl?: number; reverse?: boolean; resolver?: string }; members?: DNetworkMember[] | null; toggles?: string[] | null; apps?: number; standalones?: number };
+  network?: { name: string; kind: 'bridge' | 'tun'; cidr: string; nodes: string[] | null; revision: number; dns?: { zone: string; enabled: boolean; revision: number; upstreamMode?: 'follow' | 'own' | string; upstreams?: string[] | null; ttl?: number; negativeTtl?: number; reverse?: boolean; resolver?: string }; members?: DNetworkMember[] | null; toggles?: string[] | null; apps?: number; standalones?: number };
   route?: { host: string; path: string; app: string; service: string; port: number; revision: number };
   limit?: { node: string; cpus: number; memoryBytes: number; maxContainers: number; revision: number; nodeCpus?: number; nodeMemoryBytes?: number };
-  /** 가상 브릿지 (UI-5D, #704). state는 이 작업 공간 기준 */
+  /** 가상 브릿지 (UI-5D, #704). state는 이 테넌트 기준 */
   bridge?: DBridge;
 }
-/** 가상 브릿지 한 줄(resources 행 bridge/<만든 작업 공간>/<이름>). a가 만든 쪽, 상대 망은 이름만 */
+/** 가상 브릿지 한 줄(resources 행 bridge/<만든 테넌트>/<이름>). a가 만든 쪽, 상대 망은 이름만 */
 export interface DBridge {
   state: 'open' | 'closing' | 'waiting-me' | 'waiting-peer';
   kind: 'bridge';
@@ -728,7 +746,7 @@ export interface DVolume {
   revision: number;
   consumers: number;
   capacityBytes?: number;
-  /** 소유 서버의 주기 측정(데몬 #370). 30분 안 측정이 없으면 빠진다 = 모름(0 아님) */
+  /** 소유 노드의 주기 측정(데몬 #370). 30분 안 측정이 없으면 빠진다 = 모름(0 아님) */
   usedBytes?: number;
   /** usedBytes를 잰 때. Unix 밀리초 */
   usageObservedAt?: number;
@@ -740,7 +758,7 @@ export interface DVolume {
   /** 보관이 잡고 있으면 그 보관 ID와 단계(#920). 그동안 phase는 Archived */
   archiveID?: string;
   archivePhase?: string;
-  /** 끝난 옮기기가 원래 서버에 남긴 원본(REQ-43 mock. 실제 sfcd 행에는 아직 없다) */
+  /** 끝난 옮기기가 원래 노드에 남긴 원본(REQ-43 mock. 실제 sfcd 행에는 아직 없다) */
   retained?: DVolumeRetained[] | null;
   /** 쓰기로 붙인 앱 서비스(app/service) */
   writer?: string;
@@ -820,14 +838,14 @@ export interface DVolumeDetail {
   archiveReady?: boolean;
 }
 
-/** 작업 공간 간 연결(tenancy.Route). docs/reference/web-api.md "작업 공간 간 연결 (UI-53)" */
+/** 테넌트 간 연결(tenancy.Route). docs/reference/web-api.md "테넌트 간 연결 (UI-53)" */
 export interface DRouteEnd {
   tenant: string;
   /** sfcd의 멤버 망 ID */
   network: string;
   node: string;
   cidr?: string;
-  /** 망 이름. 이 작업 공간 쪽에만 붙는다 */
+  /** 망 이름. 이 테넌트 쪽에만 붙는다 */
   name?: string;
 }
 export interface DRoute {
@@ -843,7 +861,7 @@ export interface DRoute {
   generation?: number;
   revision: number;
   side: 'source' | 'destination';
-  /** active / waiting-me(이 작업 공간 승인 전) / waiting-peer / revoking */
+  /** active / waiting-me(이 테넌트 승인 전) / waiting-peer / revoking */
   state: 'active' | 'waiting-me' | 'waiting-peer' | 'revoking';
 }
 export interface DRoutesPage {
@@ -862,7 +880,7 @@ export interface DVault {
   group?: string;
   /** 비밀번호가 걸린 묶음 */
   protected?: boolean;
-  /** sfcd 객체 ID와 부모(최상위 묶음 ID는 작업 공간 이름). 이전 데몬은 없음 */
+  /** sfcd 객체 ID와 부모(최상위 묶음 ID는 테넌트 이름). 이전 데몬은 없음 */
   id?: string;
   parent?: string;
   status?: DVaultStatus;
@@ -889,7 +907,7 @@ export interface DVaultUsage {
   live: boolean;
 }
 export type DVaultStatus = 'active' | 'password-pending' | 'revoking' | 'retired' | 'reference-pending';
-/** 이름 목록. 허용이 비면 작업 공간 안에서 제한 없음, 거부가 앞선다 */
+/** 이름 목록. 허용이 비면 테넌트 안에서 제한 없음, 거부가 앞선다 */
 export interface DVaultACL {
   users: string[] | null;
   services: string[] | null;
@@ -989,6 +1007,50 @@ export interface DRegistry {
   limits?: DRegistryLimits;
   /** 정리 작업 요약(#242) */
   maintenance?: DRegistryMaintenance;
+  /** 인그레스 맵핑(UI-80I, set-registry-ingress). 없으면 꺼짐 */
+  ingress?: DRegistryIngress | null;
+  /** 인그레스 변경의 expected(revision과 따로) */
+  ingressRevision?: number;
+  /** 카드의 처음 값(빈 칸은 이 값) */
+  ingressDefaults?: { limits: DRouteLimits; blobLimits: DRouteLimits };
+  /** 맵핑된 노드가 route를 열지 못한 까닭(#1080) */
+  ingressProblem?: { node: string; code: string; at: string };
+}
+export interface DRouteLimits {
+  timeoutMS: number;
+  idleMS: number;
+  responseMS: number;
+  bodyBytes: number;
+  requests: number;
+}
+export interface DRegistryIngress {
+  node: string;
+  gateway: 'external' | 'local' | string;
+  limits: DRouteLimits;
+  blobLimits: DRouteLimits;
+}
+/** GET /t/{t}/registries/{id}/ingress: 카드의 실시간 부분 */
+export interface DRegistryIngressLive {
+  ingress: DRegistryIngress | null;
+  ingressRevision: number;
+  ingressProblem?: { node: string; code: string; at: string };
+  route: {
+    node: string;
+    ready: boolean;
+    draining: boolean;
+    generation: number;
+    error?: string;
+    listeners: { id: string; address: string; tls: boolean }[];
+    observedAt?: string;
+    connections?: number;
+    requests?: number;
+    failures?: Record<string, number>;
+    windowSeconds?: number;
+  } | null;
+  errors: { at: string; status: number; method: string; path: string; reason: string; ms: number; source: string }[];
+  limits: { node: string; maxRequests: number; bufferBytes: number; routeRequests: number } | null;
+  /** 시스템 관리자에게만 */
+  gateways?: { node: string; external: { enabled: boolean; tlsPorts: number[] }; local: { enabled: boolean; tlsPorts: number[] } }[];
 }
 /** GET /t/{t}/image-trust */
 export interface DTrustUse {
@@ -1063,7 +1125,7 @@ export interface DPendingApproval extends DGroupApproval {
   /** build 행: 빌드 컨텍스트와 빌드 ID */
   context?: string;
   build?: string;
-  /** registry-bind 행: 외부 저장소 정의 ID와 연결할 서버 */
+  /** registry-bind 행: 외부 저장소 정의 ID와 연결할 노드 */
   source?: string;
   node?: string;
   updatedAt: string;
@@ -1166,6 +1228,25 @@ export interface DAudit {
 }
 
 // ── 단독 컨테이너 (REQ-29, UI-3E·3F) ──
+/** GET /t/{t}/containers?all=1 의 한 줄 (web-api 35, v2 TenantContainersAll) */
+export interface DContainerRow {
+  kind: 'standalone-fixed' | 'standalone-temp' | 'app';
+  /** 단독 이름 또는 앱 작업 instance */
+  name: string;
+  app?: string;
+  service?: string;
+  /** 임시만. Unix 초 */
+  expiresAt?: number;
+  image: string;
+  node: string;
+  /** 단독 상태 또는 작업 observed */
+  state: string;
+  health?: string;
+  restarts: number;
+  /** 인그레스 경로 수(단독은 그 컨테이너, 앱은 그 앱) */
+  routes: number;
+}
+
 export interface DStandalone {
   name: string;
   lifetime: 'temp' | 'fixed';
@@ -1206,7 +1287,7 @@ export interface DStandalonePlan {
   recreate: boolean;
   changes: { field: string; before?: unknown; after?: unknown }[] | null;
   impact: { kind: string; target: string; detail: string; code?: string; blocking: boolean }[] | null;
-  /** 한도(#291: 서버당 node/nodeMax 추가). sfcd가 주지 않으면 없다 */
+  /** 한도(#291: 노드당 node/nodeMax 추가). sfcd가 주지 않으면 없다 */
   limits?: { mine: number; mineMax: number; tenant: number; tenantMax: number; node?: number; nodeMax?: number };
   /** sfcd 내부 이름 */
   scope?: string;
@@ -1215,7 +1296,7 @@ export interface DStandalonePlan {
   diff?: string;
 }
 
-/** 망 멤버(서버 하나의 tenancy.Network 행)와 그 변경. */
+/** 망 멤버(노드 하나의 tenancy.Network 행)와 그 변경. */
 export interface DNetworkChangeRef {
   id: string;
   generation: number;
@@ -1237,7 +1318,7 @@ export interface DNetworkMember {
   change?: DNetworkChangeRef;
   /** 망 안 이름 확인 주소(DNS가 켜져 있을 때만) */
   resolver?: string;
-  /** 이 서버의 관리 DNS 반영 상태(#625). ready는 지금 정책 revision을 반영했는지, 모르면 없음 */
+  /** 이 노드의 관리 DNS 반영 상태(#625). ready는 지금 정책 revision을 반영했는지, 모르면 없음 */
   dns?: { state: string; ready?: boolean; resolvers?: string[] | null };
 }
 /** GET /t/{t}/networks/{name}/change */
@@ -1248,7 +1329,7 @@ export interface DNetworkChange {
   dnsEnabled: boolean;
   members: { node: string; id: string; cidr: string; tunnel?: string; revision: number; draining: boolean; phase: 'none' | 'reserved' | 'draining' | 'fenced'; target: string; change?: DNetworkChangeRef }[];
   next: '' | 'drain' | 'fence' | 'commit';
-  /** 비운(draining) 멤버마다 하나. 서버가 서명한 정리 보고(network-closure) */
+  /** 비운(draining) 멤버마다 하나. 노드가 서명한 정리 보고(network-closure) */
   closure: DNetworkClosure[];
 }
 export interface DNetworkClosure {
@@ -1288,7 +1369,7 @@ export interface DResourceUsers {
 /** GET /t/{t}/backup-limits?node= 의 행 하나 */
 export interface DBackupLimit {
   node: string;
-  scope: 'workspace' | 'server';
+  scope: 'tenant' | 'node';
   hidden?: boolean;
   count: number;
   bytes: number;
@@ -1552,7 +1633,7 @@ export interface DExternalRegistry {
   ca?: DRegistryCARef;
   revision: number;
   deleted: boolean;
-  /** 이 정의로 실제로 읽는 서버. 없으면 로그인 시험을 못 한다 */
+  /** 이 정의로 실제로 읽는 노드. 없으면 로그인 시험을 못 한다 */
   reader?: { node: string; owner: string; generation: number; draining: boolean };
   pulls: { node: string; stage: string; code: string; completedAt: number; reportedAt: number; stale: boolean }[] | null;
 }
@@ -1825,7 +1906,7 @@ export interface DTaskPort {
   port: number;
   protocol: string;
   ingress?: string;
-  /** 서버 포트로 공개한 실제 바인딩(Docker inspect PortBindings, 서버가 고른 포트도 실제 값). 데몬 계약 요청 중 */
+  /** 노드 포트로 공개한 실제 바인딩(Docker inspect PortBindings, 노드가 고른 포트도 실제 값). 데몬 계약 요청 중 */
   published?: { hostIp?: string; hostPort: string }[];
 }
 export interface DTaskDetail {
@@ -1982,7 +2063,7 @@ export interface DAutoBackup {
   sealed?: boolean;
   /** 봉인 키가 준비됐는지. false면 run·restore-from이 503 seal-unavailable */
   sealReady?: boolean;
-  /** 서버 시각 HH:MM */
+  /** 노드 시각 HH:MM */
   at: string;
   keep: number;
   tenant?: string;
@@ -2010,10 +2091,10 @@ export interface DVolumeFile {
   modifiedAt: string;
 }
 
-// ── 서버 고급 동작 ──
-/** 서버 행의 가장 최근 비우기(데몬 #341). state는 sfcd 값(Running·Succeeded·Partial 등). 진행 수는 drain-status로 읽는다 */
+// ── 노드 고급 동작 ──
+/** 노드 행의 가장 최근 비우기(데몬 #341). state는 sfcd 값(Running·Succeeded·Partial 등). 진행 수는 drain-status로 읽는다 */
 export interface DNodeDrainProgress { operation: string; state: string }
-/** 서버 고급 관리 계획에 나오는 Task 한 줄 (데몬 #335) */
+/** 노드 고급 관리 계획에 나오는 Task 한 줄 (데몬 #335) */
 export interface DNodePlanTask { tenant: string; app: string; service: string; task: string; node: string; standalone?: string; target?: string; generation?: number; revision?: number; movable: boolean; reason?: 'FIXED_VOLUME' | 'NO_TARGET' | 'PINNED_TO_NODE' | string }
 export interface DNodeDrainJob { tenant: string; app: string; operation: string; target: string; services: string[] | null; tasks: number; moveVolume: boolean }
 export interface DNodeDrainPlan { node: string; operation: string; expected: number; plan: string; code?: string; blockers: { code: string; detail?: string }[] | null; tasks: DNodePlanTask[] | null; jobs: DNodeDrainJob[] | null }
@@ -2094,7 +2175,7 @@ export interface DOpBase {
 }
 
 /** GET /cluster/features (UI-17 '기능 집합'). group › set › version, 이름은 network-transit-v1[-preview].
- *  cluster는 모든 서버가 알린 기능의 교집합(이름), set.cluster는 모두가 가진 가장 높은 mainline 버전(0 = 없음) */
+ *  cluster는 모든 노드가 알린 기능의 교집합(이름), set.cluster는 모두가 가진 가장 높은 mainline 버전(0 = 없음) */
 export interface DFeatureVersion {
   name: string;
   version: number;
@@ -2107,13 +2188,24 @@ export interface DFeatureSet {
   name: string;
   versions: DFeatureVersion[];
   cluster: number;
-  /** 이 집합의 가장 높은 mainline 버전이 표의 최신보다 낮은 서버 */
+  /** 이 집합의 가장 높은 mainline 버전이 표의 최신보다 낮은 노드 */
   behind: string[];
 }
 export interface DClusterFeatures {
   major: number;
   groups: { name: string; sets: DFeatureSet[] }[];
   cluster: string[];
-  /** reportedAt: 마지막 보고 관측 시각(Unix 초), 보고가 없던 서버는 없음 */
+  /** reportedAt: 마지막 보고 관측 시각(Unix 초), 보고가 없던 노드는 없음 */
   nodes: { node: string; major?: number; build?: string; features: string[]; seen: boolean; reportedAt?: number }[];
+}
+
+export interface DFailureCause {
+  step: string;
+  code?: string;
+  tenant?: string;
+  app?: string;
+  /** 작업 ID만(접두어 없음) */
+  task?: string;
+  /** 기다리는 다른 노드 */
+  node?: string;
 }

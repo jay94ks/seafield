@@ -209,6 +209,9 @@ func TestRegistryActualTLSServerRequiresAuthAndFixedAuthorityRepository(t *testi
 		}
 	}
 	request("GET", "/v2/", "", "", 401)
+	// Ingress probes the owner by address with no token (registry-ingress.md).
+	request("GET", HealthPath, "", "192.0.2.10:5443", 200)
+	request("POST", HealthPath, "", "192.0.2.10:5443", 403)
 	request("GET", "/v2/team/app/manifests/stable", "fixture-access", "other.example", 403)
 	request("GET", "/v2/other/app/manifests/stable", "fixture-access", "", 403)
 	request("PUT", "/v2/team/app/manifests/stable", "fixture-access", "", 403)

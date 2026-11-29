@@ -116,7 +116,7 @@ func compactSelection(nodes []string, mode string, serial bool) (sfc.CompactSele
 		return sel, invalid("mode: keep or minimal")
 	}
 	if !sel.Valid() {
-		return sel, invalid("nodes: distinct server names, at most 256")
+		return sel, invalid("nodes: distinct node names, at most 256")
 	}
 	return sel, nil
 }
@@ -133,7 +133,7 @@ func compactPlan(ctx context.Context, c sfc.Conn, sel sfc.CompactSelection) (sfc
 	for i := range compactMaxPages {
 		p, err := c.RaftCompactPlan(ctx, sel, after)
 		if isSfcCode(err, sfc.CodeConflict) {
-			return out, &httpErr{http.StatusConflict, "plan-changed", "the servers changed while reading the plan; try again"}
+			return out, &httpErr{http.StatusConflict, "plan-changed", "the nodes changed while reading the plan; try again"}
 		}
 		if err != nil {
 			return out, err
@@ -141,7 +141,7 @@ func compactPlan(ctx context.Context, c sfc.Conn, sel sfc.CompactSelection) (sfc
 		if i == 0 {
 			out = p
 		} else if p.Target != out.Target || p.Total != out.Total {
-			return out, &httpErr{http.StatusConflict, "plan-changed", "the servers changed while reading the plan; try again"}
+			return out, &httpErr{http.StatusConflict, "plan-changed", "the nodes changed while reading the plan; try again"}
 		} else {
 			out.Nodes = append(out.Nodes, p.Nodes...)
 		}
@@ -151,7 +151,7 @@ func compactPlan(ctx context.Context, c sfc.Conn, sel sfc.CompactSelection) (sfc
 		}
 		after = p.Next
 	}
-	return out, &httpErr{http.StatusUnprocessableEntity, "too-large", "too many servers for one compaction; name fewer"}
+	return out, &httpErr{http.StatusUnprocessableEntity, "too-large", "too many nodes for one compaction; name fewer"}
 }
 
 func compactNodeNames(p sfc.CompactPlanPage) []string {

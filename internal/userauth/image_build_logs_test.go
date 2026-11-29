@@ -4,24 +4,25 @@ package userauth
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/imagebuild"
 )
 
 func TestBuildLogRequestRejectsMixedSelectorsAndUnboundedPages(t *testing.T) {
-	r := ImageBuildLogsQuery{Tenant: "tenant", Query: imagebuild.LogQuery{Job: "build-one", MaxBytes: 4096}}
+	r := api.ImageBuildLogsQuery{Tenant: "tenant", Query: imagebuild.LogQuery{Job: "build-one", MaxBytes: 4096}}
 	if !r.Valid() {
 		t.Fatal("valid log query rejected")
 	}
-	for _, edit := range []func(*ImageBuildLogsQuery){
-		func(r *ImageBuildLogsQuery) { r.Tenant = "" },
-		func(r *ImageBuildLogsQuery) { r.Query = imagebuild.LogQuery{Job: "build-one", MaxBytes: 0} },
-		func(r *ImageBuildLogsQuery) {
+	for _, edit := range []func(*api.ImageBuildLogsQuery){
+		func(r *api.ImageBuildLogsQuery) { r.Tenant = "" },
+		func(r *api.ImageBuildLogsQuery) { r.Query = imagebuild.LogQuery{Job: "build-one", MaxBytes: 0} },
+		func(r *api.ImageBuildLogsQuery) {
 			r.Query = imagebuild.LogQuery{Job: "build-one", MaxBytes: 4096, Tail: true}
 			r.After = "prior-cursor"
 		},
-		func(r *ImageBuildLogsQuery) {
+		func(r *api.ImageBuildLogsQuery) {
 			r.Query = imagebuild.LogQuery{Job: "build-one", MaxBytes: imagebuild.MaxLogPageBytes + 1}
 		},
 	} {
@@ -35,7 +36,7 @@ func TestBuildLogRequestRejectsMixedSelectorsAndUnboundedPages(t *testing.T) {
 		`{"Tenant":"tenant","Query":{"Job":"build-one","MaxBytes":4096},"Node":"node-a"}`,
 		`{"Tenant":"tenant","Query":{"Job":"build-one","MaxBytes":4096},"ImageBuild":{"Part":"jobs"}}`,
 	} {
-		if strict([]byte(raw), &ImageBuildLogsQuery{}) == nil {
+		if strict([]byte(raw), &api.ImageBuildLogsQuery{}) == nil {
 			t.Fatal("mixed log query accepted", raw)
 		}
 	}
@@ -48,7 +49,7 @@ func TestBuildLogTailKeepsOriginalQueryJSONWhenUnselected(t *testing.T) {
 		t.Fatal("old query encoding changed", string(raw), err)
 	}
 	q.Tail = true
-	if !(ImageBuildLogsQuery{Tenant: "tenant", Query: q}).Valid() {
+	if !(api.ImageBuildLogsQuery{Tenant: "tenant", Query: q}).Valid() {
 		t.Fatal("tail query refused")
 	}
 }

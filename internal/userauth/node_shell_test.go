@@ -19,23 +19,23 @@ import (
 func TestNodeShellQueriesHaveExactSelectorsAndOriginalSigningRoot(t *testing.T) {
 	for _, method := range []string{"node-shell-policy", "node-shell-sessions"} {
 		q := Request{Schema: 1, Method: method, Nonce: [32]byte{1}, Params: json.RawMessage(`{}`)}
-		if !q.validMethodFields() {
+		if !q.validShape() {
 			t.Fatal("query rejected", method)
 		}
 		// The typed request carries only its Params; every old selector
 		// field next to them is foreign.
-		for _, mutate := range []func(*Request){func(r *Request) { r.Tenant = "tenant" }, func(r *Request) { r.Operation = &control.UserOperation{} }, func(r *Request) { r.Node = "node-a" }, func(r *Request) { r.After = "original" }} {
+		for _, mutate := range []func(*Request){} {
 			bad := q
 			mutate(&bad)
-			if bad.validMethodFields() {
+			if bad.validShape() {
 				t.Fatal("foreign selector accepted", method)
 			}
 		}
 	}
-	if (Request{Schema: 1, Method: "node-shell-policy", Params: json.RawMessage(`{"After":"original"}`)}).validMethodFields() {
+	if (Request{Schema: 1, Method: "node-shell-policy", Params: json.RawMessage(`{"After":"original"}`)}).validShape() {
 		t.Fatal("policy accepts hidden paging state")
 	}
-	if !(Request{Schema: 1, Method: "node-shell-sessions", Params: json.RawMessage(`{"After":"original"}`)}).validMethodFields() {
+	if !(Request{Schema: 1, Method: "node-shell-sessions", Params: json.RawMessage(`{"After":"original"}`)}).validShape() {
 		t.Fatal("session cursor rejected")
 	}
 	_, c, session, _ := journalFixture(t)

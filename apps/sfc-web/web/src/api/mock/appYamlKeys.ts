@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// app.yaml 형식 검사(목업). 서버 파서(yaml-formats.md)와 같은 거절을 낸다.
+// app.yaml 형식 검사(목업). 노드 파서(yaml-formats.md)와 같은 거절을 낸다.
 
 /** 새 형식에서 없어진 키를 쓰면 그 안내(데몬 파서와 같은 거절). 문제 없으면 '' */
 export function appYamlOldKeys(doc: Record<string, unknown>): string {
@@ -22,7 +22,7 @@ export function appYamlOldKeys(doc: Record<string, unknown>): string {
         const bad = from.find((e) => !ref(e));
         if (bad !== undefined) return `services.${n}.x-sfc.secrets.from: ${String(bad)}은(는) [cluster/][group/]이름 꼴이 아닙니다.`;
       }
-      // sfev.sock은 아직 열지 않는다: 값이 있으면 거절(서버와 같음)
+      // sfev.sock은 아직 열지 않는다: 값이 있으면 거절(노드와 같음)
       if (Array.isArray(sec.socket) ? sec.socket.length > 0 : sec.socket != null) return `services.${n}.x-sfc.secrets.socket: 아직 받지 않는 키입니다.`;
       if (sec.env !== undefined && (!Array.isArray(sec.env) || sec.env.some((e) => !e || typeof e !== 'object' || !ref((e as Record<string, unknown>).source) || !(e as Record<string, unknown>).name)))
         return `services.${n}.x-sfc.secrets.env: {source, name} 목록이어야 합니다.`;
@@ -33,14 +33,14 @@ export function appYamlOldKeys(doc: Record<string, unknown>): string {
   const clusterKey = ['nodes', 'vault', 'routing', 'registries'].find((k) => k in xs);
   if (clusterKey) return `x-sfc.${clusterKey}: 받지 않는 키입니다. 클러스터 설정은 클러스터 설정 파일로 정합니다.`;
   for (const [n, v] of Object.entries((doc.networks ?? {}) as Record<string, Record<string, unknown> | null>))
-    for (const k of ['driver', 'x-sfc']) if (v && k in v) return `networks.${n}.${k}: 받지 않는 키입니다. 망은 작업 공간의 공유 자원을 이름으로 씁니다.`;
+    for (const k of ['driver', 'x-sfc']) if (v && k in v) return `networks.${n}.${k}: 받지 않는 키입니다. 망은 테넌트의 공유 자원을 이름으로 씁니다.`;
   // A3'(yaml-formats): CD는 x-sfc.cd {repository, branch, path, credential?, poll?, sync, drift, prune}. 옛 delivery는 INVALID_FIELD
   if ('delivery' in xs) return 'x-sfc.delivery: 받지 않는 키입니다. 자동 배포는 x-sfc.cd {repository, branch, path, …}로 씁니다.';
   if (xs.cd !== undefined) {
     const msg = cdProblem(xs.cd);
     if (msg) return msg;
   }
-  // A2(#910): x-sfc.ingress는 route 목록. 모든 route는 같은 서버(INGRESS_NODE_MIXED), id는 겹치지 않는다
+  // A2(#910): x-sfc.ingress는 route 목록. 모든 route는 같은 노드(INGRESS_NODE_MIXED), id는 겹치지 않는다
   if (xs.ingress !== undefined) {
     const msg = ingressListProblem(xs.ingress, 'x-sfc.ingress', ['id', 'node', 'host', 'prefix', 'service', 'port', 'network', 'health', 'gateway', 'balance']);
     if (msg) return msg;
@@ -54,7 +54,7 @@ export function appYamlOldKeys(doc: Record<string, unknown>): string {
   return '';
 }
 
-/** x-sfc.ingress route 목록 검사(서버 deployment ingress_yaml.go와 같은 거절). 문제 없으면 '' */
+/** x-sfc.ingress route 목록 검사(노드 deployment ingress_yaml.go와 같은 거절). 문제 없으면 '' */
 export function ingressListProblem(ing: unknown, at: string, keys: string[]): string {
   if (!Array.isArray(ing) || ing.length === 0) return `${at}: route 목록이어야 합니다(- {node, host, prefix, …}).`;
   const node = (ing[0] as Record<string, unknown> | null)?.node;
@@ -63,8 +63,8 @@ export function ingressListProblem(ing: unknown, at: string, keys: string[]): st
     const r = (x ?? {}) as Record<string, unknown>;
     const bad = Object.keys(r).find((k) => !keys.includes(k));
     if (bad) return `${at}[${i}].${bad}: 받지 않는 키입니다.`;
-    if (!r.node) return `${at}[${i}].node: 이 route를 여는 서버를 적어야 합니다.`;
-    if (r.node !== node) return `${at}[${i}].node: 모든 route는 같은 서버에서 엽니다(INGRESS_NODE_MIXED).`;
+    if (!r.node) return `${at}[${i}].node: 이 route를 여는 노드를 적어야 합니다.`;
+    if (r.node !== node) return `${at}[${i}].node: 모든 route는 같은 노드에서 엽니다(INGRESS_NODE_MIXED).`;
     const id = r.id === undefined ? `route-${i + 1}` : String(r.id);
     if (ids.has(id)) return `${at}[${i}].id: ${id}가 겹칩니다.`;
     ids.add(id);

@@ -1,10 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Removing (not upgrading) stops and disables both units. Nothing is deleted.
+# sfed keeps containers across its own restarts (live-restore,
+# KillMode=process), so stopping the unit alone leaves them running:
+# engine-stop stops them, then sfed, and kills and unmounts what is left.
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-	echo "sfcd: stopping sfcd and sfed; this server's containers stop with sfed." >&2
-	deb-systemd-invoke stop sfcd.service sfed.service || true
+	echo "sfcd: stopping sfcd, this server's containers and sfed." >&2
+	deb-systemd-invoke stop sfcd.service || true
+	if [ -f /etc/sfc/node.yaml ]; then
+		/usr/lib/sfc/bin/sfcd --config /etc/sfc/node.yaml engine-stop || true
+	fi
+	deb-systemd-invoke stop sfed.service || true
 	deb-systemd-helper disable sfcd.service sfed.service >/dev/null 2>&1 || true
 fi
 exit 0

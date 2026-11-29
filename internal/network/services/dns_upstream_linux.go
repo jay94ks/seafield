@@ -71,3 +71,10 @@ func exchangeDNSUpstream(ctx context.Context, peer netip.AddrPort, request *dns.
 	}
 	return response, nil
 }
+
+// ExchangeDNSUpstream asks peer one query over UDP or TCP within ctx's
+// deadline, reading at most limit bytes; sfcd's own lookups (egress
+// domains) use the same exchange as forwarded queries.
+func ExchangeDNSUpstream(ctx context.Context, peer netip.AddrPort, request *dns.Msg, tcp bool, limit int) (*dns.Msg, error) {
+	return exchangeDNSUpstream(ctx, peer, request, tcp, limit)
+}

@@ -122,7 +122,7 @@ describe('app.yaml ⇄ 그래프', () => {
     expect(texts.some((t) => t.includes('열지 않았습니다'))).toBe(true);
   });
 
-  it('자동 정렬: 외부 접속 < 기다리는 서비스 < 먼저 뜨는 서비스 < 공유 자원', () => {
+  it('자동 정렬: 인그레스 < 기다리는 서비스 < 먼저 뜨는 서비스 < 공유 자원', () => {
     const p = autoLayout(yamlToGraph(SRC));
     expect(p['ingress:shop.example.com'].x).toBeLessThan(p['service:web'].x);
     expect(p['service:web'].x).toBeLessThan(p['service:db'].x);

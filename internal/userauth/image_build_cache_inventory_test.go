@@ -3,13 +3,14 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 )
 
 func TestCacheInventoryRequestKeepsNodeFilterInsideItsTypedRead(t *testing.T) {
-	q := ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "caches", Node: "node-a", ID: "source"}}
+	q := api.ImageBuildsQuery{Tenant: "tenant", Query: control.ImageBuildQuery{Part: "caches", Node: "node-a", ID: "source"}}
 	if !q.Valid() {
 		t.Fatal("valid cache inventory rejected")
 	}
@@ -20,7 +21,7 @@ func TestCacheInventoryRequestKeepsNodeFilterInsideItsTypedRead(t *testing.T) {
 			t.Fatal("mixed/foreign cache selector accepted", query)
 		}
 	}
-	if strict([]byte(`{"Tenant":"tenant","Query":{"Part":"caches","Node":"node-a"},"Node":"node-a"}`), &ImageBuildsQuery{}) == nil {
+	if strict([]byte(`{"Tenant":"tenant","Query":{"Part":"caches","Node":"node-a"},"Node":"node-a"}`), &api.ImageBuildsQuery{}) == nil {
 		t.Fatal("outer node selector accepted")
 	}
 }

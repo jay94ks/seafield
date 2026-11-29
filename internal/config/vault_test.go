@@ -14,8 +14,8 @@ import (
 func TestVaultInstallationIsNodeLocalStrictAndHasNoRuntimeEffects(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "node.yaml")
-	base := "version: 1\nnode:\n id: node-a\n listen: '127.0.0.1:40001'\n state_dir: state\n identity_dir: identity\nmodules:\n network: {enabled: false}\n workload: {enabled: false}\n ingress: {enabled: false}\n"
-	profile := "vaults:\n - realm: tenant\n   profile: values\n   address: https://127.0.0.1:40002\n   mount: kv\n   prefix: tenant\n   ca_file: trust.pem\n   token_file: private.token\n   values: true\n"
+	base := "version: 1\nid: node-a\nlisten: '127.0.0.1:40001'\ndata: state\n"
+	profile := "vaults:\n - realm: tenant\n   profile: values\n   address: https://127.0.0.1:40002\n   mount: kv\n   prefix: tenant\n   ca: trust.pem\n   token_file: private.token\n   values: true\n"
 	load := func(body string) (Node, error) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
@@ -41,7 +41,7 @@ func TestVaultInstallationIsNodeLocalStrictAndHasNoRuntimeEffects(t *testing.T) 
 			t.Fatal("invalid/private/duplicate provider accepted")
 		}
 	}
-	for _, name := range []string{"state", "identity", "trust.pem", "private.token"} {
+	for _, name := range []string{"state", "trust.pem", "private.token"} {
 		if _, err = os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
 			t.Fatal("config loading touched installation/runtime", name, err)
 		}

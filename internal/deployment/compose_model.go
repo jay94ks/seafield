@@ -12,7 +12,9 @@ import (
 // a fetched Secret, password, node private key, or installed credential. The
 // parser performs no file reads, interpolation, network calls, or native work.
 type Compose struct {
-	Standalone bool                      `yaml:"-" json:",omitempty"`
+	// Standalone marks a progressive app (stored as "Progressive"). Only the
+	// cluster sets it; app.yaml cannot (yaml:"-", an x-sfc key is INVALID_FIELD).
+	Standalone bool                      `yaml:"-" json:"Progressive,omitempty"`
 	Name       string                    `yaml:"name"`
 	Services   map[string]ComposeService `yaml:"services"`
 	Networks   map[string]ComposeNetwork `yaml:"networks,omitempty"`
@@ -22,7 +24,7 @@ type Compose struct {
 }
 type ComposeService struct {
 	Ports      []workload.PublishedPort `yaml:"ports,omitempty" json:",omitempty"`
-	Standalone bool                     `yaml:"-" json:",omitempty"`
+	Standalone bool                     `yaml:"-" json:"Progressive,omitempty"`
 	WorkingDir string                   `yaml:"working_dir,omitempty" json:",omitempty"`
 	TTY        bool                     `yaml:"tty,omitempty" json:",omitempty"`
 	StdinOpen  bool                     `yaml:"stdin_open,omitempty" json:",omitempty"`
@@ -144,6 +146,13 @@ type ComposeNetwork struct {
 	Driver   string           `yaml:"driver,omitempty"`
 	Sfc      NetworkExtension `yaml:"x-sfc,omitempty"`
 }
+
+// NetworkExtension is networks.<name>.x-sfc as older compose inputs stored
+// it; sfcd still reads those records at start, so its keys stay (including
+// tunnel_addresses, runtime_changes and address_plan.docker_ip_range).
+// app.yaml never carries it: ParseApp refuses networks.<name>.x-sfc as
+// INVALID_FIELD, and a TUN uses each server's fixed address
+// (yaml-formats.md 2.2).
 type NetworkExtension struct {
 	MTU             int                        `yaml:"mtu,omitempty"`
 	Pools           map[string]PoolDeclaration `yaml:"pools,omitempty"`
@@ -251,6 +260,19 @@ type AppExtension struct {
 	} `yaml:"routing,omitempty"`
 	Registries map[string]RegistryDeclaration `yaml:"registries,omitempty"`
 	Logs       *LogsDeclaration               `yaml:"logs,omitempty" json:",omitempty"`
+	// DNS is x-sfc.dns: upstreams this app adds after the tenant's and
+	// the cluster's, and the upstreams it denies (netpolicy.DNS, app
+	// level). Egress is x-sfc.egress: the outside addresses and domains
+	// the app may connect to (netpolicy.Egress). normalize keeps both in
+	// canonical text; an empty block or list is no key.
+	DNS    *AppDNSDeclaration `yaml:"dns,omitempty" json:",omitempty"`
+	Egress []string           `yaml:"egress,omitempty" json:",omitempty"`
+}
+
+// AppDNSDeclaration is the app's x-sfc.dns block.
+type AppDNSDeclaration struct {
+	Upstreams []string `yaml:"upstreams,omitempty" json:",omitempty"`
+	Deny      []string `yaml:"deny,omitempty" json:",omitempty"`
 }
 type IngressDeclaration struct {
 	Node      string                    `yaml:"node"`

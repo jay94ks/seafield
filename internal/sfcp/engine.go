@@ -37,6 +37,8 @@ const (
 	EngineNetwork Purpose = 36 // sfcd serves: network create/created/join/leave/delete
 	EngineImage   Purpose = 37 // sfcd serves: manifest and blob by repository@digest, from an offset
 	EngineExec    Purpose = 38 // sfed serves: kill an exec's whole process tree
+	EngineDNS     Purpose = 39 // sfed serves: a container's embedded DNS upstreams
+	EngineDebug   Purpose = 40 // sfed serves: log level for a while, the engine's own log ring
 )
 
 // DefaultEngineSocket is where sfcd listens for its engine.
@@ -76,6 +78,8 @@ var enginePurposes = map[Purpose]engineSpec{
 	EngineNetwork: {name: "engine-network", kinds: engineUnary(), sfcd: true},
 	EngineImage:   {name: "engine-image", kinds: engineBulk(), sfcd: true, longLived: true},
 	EngineExec:    {name: "engine-exec", kinds: engineUnary()},
+	EngineDNS:     {name: "engine-dns", kinds: engineUnary()},
+	EngineDebug:   {name: "engine-debug", kinds: engineUnary()},
 }
 
 func engineRule(p Purpose, kind uint8) ([]int, int) {

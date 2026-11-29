@@ -26,10 +26,10 @@ func moveRestoreKey(b moveReceiveIntent) string {
 
 func (r *Runtime) moveRestoreBinding(key string, resource reconcile.Resource) (moveReceiveIntent, error) {
 	b, err := schema.Decode[moveReceiveIntent]([]byte(resource.Spec))
-	if err != nil || key != moveRestoreKey(b) || r.backupArtifacts == nil {
+	if err != nil || key != moveRestoreKey(b) || r.volume.backups == nil {
 		return b, errBackupArtifact
 	}
-	return r.backupArtifacts.receiveBinding(moveReceiveKey(b), resource)
+	return r.volume.backups.receiveBinding(moveReceiveKey(b), resource)
 }
 func (r *Runtime) moveRestoreTarget(ctx context.Context, b moveReceiveIntent) (volumes.NativeReady, error) {
 	// Existing native create/Ready consumes only this exact target recipe and
@@ -59,7 +59,7 @@ func (r *Runtime) verifyMoveRestore(ctx context.Context, b moveReceiveIntent) er
 	if err = r.nativeVolumes.VerifyRestoreCold(ctx, ready, consumer, r.moveRestoreAuthority(b), b.Manifest.ArchiveReceipt(), b.Job.Options()); err != nil {
 		return err
 	}
-	return r.backupArtifacts.returnReceivedMoveFile(b)
+	return r.volume.backups.returnReceivedMoveFile(b)
 }
 
 type volumeMoveRestoreDriver struct{ r *Runtime }
@@ -79,7 +79,7 @@ func (d volumeMoveRestoreDriver) Execute(ctx context.Context, key string, op rec
 	if op.Kind != reconcile.Apply {
 		return reconcile.EffectUnknown, errBackupArtifact
 	}
-	err = d.r.backupArtifacts.withReceivedMoveFile(ctx, b, runtimeMoveReceiver{d.r}, func(file *os.File) error {
+	err = d.r.volume.backups.withReceivedMoveFile(ctx, b, runtimeMoveReceiver{d.r}, func(file *os.File) error {
 		if _, err := d.r.nativeVolumes.Desired(b.Job.Target, 1, 1, 1); err != nil {
 			return err
 		}
@@ -181,20 +181,20 @@ func (r *Runtime) cancelMoveRestore(ctx context.Context, b moveReceiveIntent) er
 	}
 	// The exclusive restore A2 worker is joined before the original file pin
 	// is returned. Missing receive intent means no file could be borrowed.
-	if err = r.backupArtifacts.returnReceivedMoveFile(b); err != nil && !errors.Is(err, storage.ErrMissing) {
+	if err = r.volume.backups.returnReceivedMoveFile(b); err != nil && !errors.Is(err, storage.ErrMissing) {
 		return err
 	}
 	return (runtimeMoveReceiver{r}).Authorize(ctx, b, true)
 }
 
 func (r *Runtime) stepMoveRestore(ctx context.Context, b moveReceiveIntent, cleanup bool) error {
-	r.volumeMoveTargetMu.Lock()
-	defer r.volumeMoveTargetMu.Unlock()
+	r.volume.moveTargetMu.Lock()
+	defer r.volume.moveTargetMu.Unlock()
 	return r.stepMoveRestoreLocked(ctx, b, cleanup)
 }
 
 func (r *Runtime) stepMoveRestoreLocked(ctx context.Context, b moveReceiveIntent, cleanup bool) error {
-	if r.nativeVolumes == nil || r.volumeRestores == nil {
+	if r.nativeVolumes == nil || r.volume.restores == nil {
 		return reconcile.ErrPending
 	}
 	if err := (runtimeMoveReceiver{r}).Authorize(ctx, b, cleanup); err != nil {
@@ -203,25 +203,25 @@ func (r *Runtime) stepMoveRestoreLocked(ctx context.Context, b moveReceiveIntent
 	key := moveRestoreKey(b)
 	raw, _ := json.Marshal(b)
 	resource := reconcile.Resource{Present: true, Generation: 1, Spec: string(raw)}
-	row, err := r.volumeRestores.Read(key)
+	row, err := r.volume.restores.Read(key)
 	if err != nil && !errors.Is(err, storage.ErrMissing) {
 		return err
 	}
 	if !cleanup || errors.Is(err, storage.ErrMissing) {
-		if err = r.volumeRestores.Desired(key, reconcile.Desired{Revision: 1, Resource: resource}, 1); err != nil {
+		if err = r.volume.restores.Desired(key, reconcile.Desired{Revision: 1, Resource: resource}, 1); err != nil {
 			return err
 		}
 	}
 	if cleanup {
-		if err = r.volumeRestores.Desired(key, reconcile.Desired{Revision: 2, Retiring: 1}, 1); err != nil {
+		if err = r.volume.restores.Desired(key, reconcile.Desired{Revision: 2, Retiring: 1}, 1); err != nil {
 			return err
 		}
 	}
 	alreadyApplied := row.State.Pending == nil && row.State.Applied == resource
-	if err = r.volumeRestores.Step(ctx, key, volumeMoveRestoreDriver{r}); err != nil {
+	if err = r.volume.restores.Step(ctx, key, volumeMoveRestoreDriver{r}); err != nil {
 		return err
 	}
-	row, err = r.volumeRestores.Read(key)
+	row, err = r.volume.restores.Read(key)
 	if err != nil || row.State.Pending != nil {
 		return errors.Join(reconcile.ErrPending, err)
 	}

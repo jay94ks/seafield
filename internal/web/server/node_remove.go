@@ -21,7 +21,8 @@ import (
 // work, storage) is sfcd's answer: a refusal comes back as the op's result.
 // Only a request that would not change anything is answered early (409
 // unchanged): isolating an isolated server, restoring one that is not
-// isolated, or any change to a removed server.
+// isolated or isolating (restoring an isolating server cancels the
+// isolation), or any change to a removed server.
 func (s *Server) handleNodeLifecycle(action string) func(http.ResponseWriter, *http.Request, *webSession) {
 	verb := strings.TrimSuffix(action, "-node")
 	return func(w http.ResponseWriter, r *http.Request, ws *webSession) {
@@ -45,15 +46,16 @@ func (s *Server) handleNodeLifecycle(action string) func(http.ResponseWriter, *h
 				return "", nil, 0, "", err
 			}
 			if m == nil {
-				return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such server"}
+				return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such node"}
 			}
 			switch {
 			case m.Phase == sfc.NodePhaseRemoved:
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the server is removed"}
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node is removed"}
 			case action == sfc.ActionIsolateNode && m.Phase == sfc.NodePhaseIsolated:
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the server is already isolated"}
-			case action == sfc.ActionRestoreNode && m.Phase != sfc.NodePhaseIsolated:
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the server is not isolated"}
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node is already isolated"}
+			case action == sfc.ActionRestoreNode && m.Phase != sfc.NodePhaseIsolated && m.Phase != sfc.NodePhaseIsolating:
+				// Restoring an isolating server cancels the unfinished isolation.
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node is not isolated"}
 			}
 			if req.Epoch != 0 {
 				epoch = req.Epoch

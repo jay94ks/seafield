@@ -20,11 +20,11 @@ func runTaskRestart(ctx context.Context, o composeOptions, tenant string, c user
 		q.Selection.Service = ""
 		q.Selection.Instance = ""
 		q.Operation = o.operation.value
-		reply, err := c.QueryTaskRestart(ctx, peer, stored.Session, tenant, false, q)
+		status, err := c.TaskRestartStatus(ctx, peer, stored.Session, tenant, q)
 		if err != nil {
 			return userFailure(diagnostic, err)
 		}
-		return userOutput(out, diagnostic, reply.TaskRestartStatus)
+		return userOutput(out, diagnostic, status)
 	}
 	id := "compose/restart/" + tenant + "/" + o.project.value + "/" + o.operation.value
 	var payload control.TaskRestartChange
@@ -41,18 +41,18 @@ func runTaskRestart(ctx context.Context, o composeOptions, tenant string, c user
 		}
 	}
 	if epoch == 0 {
-		reply, err := c.QueryTaskRestart(ctx, peer, stored.Session, tenant, true, q)
+		reply, err := c.PlanTaskRestart(ctx, peer, stored.Session, tenant, q)
 		if err != nil {
 			return userFailure(diagnostic, err)
 		}
-		plan := reply.TaskRestartPlan
+		plan := reply.Plan
 		if o.logClearPreview.value {
 			return userOutput(out, diagnostic, plan)
 		}
 		payload = control.TaskRestartChange{Tenant: tenant, App: o.project.value, Operation: o.operation.value, Target: plan.Target}
 		payload.Selection.Service = o.container.service
 		payload.Selection.Instance = o.container.instance.value
-		expected, epoch = plan.InventoryRevision, max(reply.ModuleEpoch, 1)
+		expected, epoch = plan.InventoryRevision, reply.ModuleEpoch
 	}
 	result, err := managementMutation(ctx, c, peer, stored, home, id, "restart-task", expected, epoch, payload, false)
 	response := map[string]any{"schema": 1, "operation": payload.Operation, "target": payload.Target, "status": "Unknown", "original_intent_preserved": true, "native_writable_layer_logs_preserved": true}
@@ -65,9 +65,9 @@ func runTaskRestart(ctx context.Context, o composeOptions, tenant string, c user
 		if result.Code == state.Applied {
 			response["status"] = "Accepted"
 			code = 0
-			status, e := c.QueryTaskRestart(ctx, peer, stored.Session, tenant, false, control.TaskRestartQuery{Selection: containerops.Selection{App: o.project.value}, Operation: payload.Operation})
+			status, e := c.TaskRestartStatus(ctx, peer, stored.Session, tenant, control.TaskRestartQuery{Selection: containerops.Selection{App: o.project.value}, Operation: payload.Operation})
 			if e == nil {
-				response["execution"] = status.TaskRestartStatus
+				response["execution"] = status
 			}
 		}
 	}

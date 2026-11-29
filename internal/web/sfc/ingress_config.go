@@ -12,7 +12,7 @@ const (
 	ActionDrainIngress      = "drain-ingress"
 	ActionUndrainIngress    = "undrain-ingress"
 	// Cluster app routes (control.ClusterAppRouteRecord): the web UI's own
-	// ingress routes, a cluster setting with no workspace; Part
+	// ingress routes, a cluster setting with no tenant; Part
 	// "cluster-app-routes" reads them (system administrators).
 	ActionPutClusterAppRoute    = "put-cluster-app-route"
 	ActionRemoveClusterAppRoute = "remove-cluster-app-route"

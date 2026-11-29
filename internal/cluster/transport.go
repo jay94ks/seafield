@@ -10,9 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -174,7 +174,7 @@ func (t *raftTransport) call(id raft.ServerID, addr raft.ServerAddress, kind uin
 		cpuStart := processCPUTime()
 		defer func() {
 			if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-				log.Printf("raft heartbeat slow: peer=%s request=%d elapsed=%s process_cpu=%s cumulative_resolve=%s dial=%s open=%s send=%s receive=%s", id, request, elapsed, processCPUUsed(cpuStart), stages[0], stages[1], stages[2], stages[3], stages[4])
+				logsub.Infof(logsub.SFCP, "raft heartbeat slow: peer=%s request=%d elapsed=%s process_cpu=%s cumulative_resolve=%s dial=%s open=%s send=%s receive=%s", id, request, elapsed, processCPUUsed(cpuStart), stages[0], stages[1], stages[2], stages[3], stages[4])
 			}
 		}()
 	}
@@ -357,7 +357,7 @@ func (t *raftTransport) incoming(ctx context.Context, s *sfcp.Session, stream *q
 				if !replyStarted.IsZero() {
 					replyTime = time.Since(replyStarted)
 				}
-				log.Printf("raft heartbeat server slow: peer=%s request=%d elapsed=%s parse=%s authority=%s authority_process_cpu=%s deliver=%s reply=%s phase=%s", s.Peer().ID, f.Request, elapsed, parseTime, authorityTime, authorityCPU, deliveryTime, replyTime, phase)
+				logsub.Infof(logsub.SFCP, "raft heartbeat server slow: peer=%s request=%d elapsed=%s parse=%s authority=%s authority_process_cpu=%s deliver=%s reply=%s phase=%s", s.Peer().ID, f.Request, elapsed, parseTime, authorityTime, authorityCPU, deliveryTime, replyTime, phase)
 			}
 		}()
 	}

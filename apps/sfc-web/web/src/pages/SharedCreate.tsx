@@ -20,7 +20,7 @@ const nameProblem = (n: string, taken: string[], what: string) =>
 const GiB = 1024 ** 3;
 const SERVER_WAIT = '서버 기능 대기';
 
-/** 서버 고르기 칸에 쓸 서버 목록(남은 디스크 함께) */
+/** 노드 고르기 칸에 쓸 노드 목록(남은 디스크 함께) */
 export function useNodes(tenant: string) {
   const d = usePoll((s) => dashboard(tenant, s), [tenant]);
   return (d.data?.nodes ?? []).map((n) => ({ id: n.id, free: n.disk ? n.disk.total - n.disk.used : undefined }));
@@ -222,25 +222,25 @@ function StepErrors({ ms }: { ms: ReturnType<typeof useMutation>[] }) {
 
 // ── 망 ─────────────────────────────────────────────
 
-/** 망 만들기(UI-50). 쓰는 범위만 다르고 둘 다 같은 tun 망이다: '이 서버에서만'은 멤버 하나 + local 옵션 */
+/** 망 만들기(UI-50). 쓰는 범위만 다르고 둘 다 같은 tun 망이다: '이 노드에서만'은 멤버 하나 + local 옵션 */
 export function NetworkCreateDialog({ tenant, nets, onClose, onDone }: { tenant: string; nets: NetworkView[]; onClose: () => void; onDone: () => void }) {
   const nodes = useNodes(tenant);
-  // 망마다 서버별 CIDR이 따로 있다(망 행의 cidr는 쉼표로 이은 글자)
+  // 망마다 노드별 CIDR이 따로 있다(망 행의 cidr는 쉼표로 이은 글자)
   const used0 = nets.flatMap((n) => (n.members.length ? n.members.map((x) => ({ name: n.name, node: x.node, cidr: x.cidr })) : n.cidr.split(/,\s*/).map((c) => ({ name: n.name, node: undefined as string | undefined, cidr: c }))));
   const [name, setName] = useState('');
   const [scope, setScope] = useState<'local' | 'mesh'>('local');
   const [zone, setZone] = useState('');
-  // 이 서버에서만: 서버 하나, CIDR, 고급(게이트웨이·MTU). 터널 주소는 sfcd가 서버마다 고정된 서버 주소로 채운다(#584)
+  // 이 노드에서만: 노드 하나, CIDR, 고급(게이트웨이·MTU). 터널 주소는 sfcd가 노드마다 고정된 노드 주소로 채운다(#584)
   const [node, setNode] = useState('');
   const [cidr, setCidr] = useState(() => suggestCidr(used0.map((x) => x.cidr)));
   const [gateway, setGateway] = useState('');
   const [mtu, setMtu] = useState('');
-  // 다른 서버와: 서버마다 CIDR
+  // 다른 노드와: 노드마다 CIDR
   const [rows, setRows] = useState<Record<string, { on: boolean; cidr: string }>>({});
   useEffect(() => {
     if (!node && nodes[0]) setNode(nodes[0].id);
   }, [node, nodes]);
-  // 서버마다 겹치지 않는 /24를 차례로 추천한다. 처음 두 서버를 켜 둔다.
+  // 노드마다 겹치지 않는 /24를 차례로 추천한다. 처음 두 노드를 켜 둔다.
   useEffect(() => {
     if (!nodes.length || Object.keys(rows).length) return;
     const used = used0.map((x) => x.cidr);
@@ -296,8 +296,8 @@ export function NetworkCreateDialog({ tenant, nets, onClose, onDone }: { tenant:
       steps={zone ? [create.step, dns.step] : [create.step]}
       summary={[
         ['이름', <code key="n">{name}</code>],
-        ['쓰는 범위', local ? '이 서버에서만 쓰는 망' : '다른 서버와 이을 수 있는 망'],
-        ['참여 서버', local ? `${node} ${cidr}` : on.map((n) => `${n.id} ${rows[n.id].cidr}`).join(' / ')],
+        ['쓰는 범위', local ? '이 노드에서만 쓰는 망' : '다른 노드와 이을 수 있는 망'],
+        ['참여 노드', local ? `${node} ${cidr}` : on.map((n) => `${n.id} ${rows[n.id].cidr}`).join(' / ')],
         ...(local ? ([['게이트웨이', <code key="g">{gateway || (c ? firstHost(c) : '')}</code>], ['MTU', mtuN || 1500]] as [string, ReactNode][]) : []),
         ['도메인 영역', zone || '없음'],
       ]}
@@ -307,12 +307,12 @@ export function NetworkCreateDialog({ tenant, nets, onClose, onDone }: { tenant:
       </Field>
       <div className="col" style={{ gap: 6 }}>
         <span className="small">쓰는 범위</span>
-        {radio('local', '이 서버에서만 쓰는 망', '서버 한 대에 묶입니다. 다른 서버의 컨테이너는 붙을 수 없습니다.')}
-        {radio('mesh', '다른 서버와 이을 수 있는 망', '서버를 여럿 고르거나, 하나로 시작해 나중에 더할 수 있습니다.')}
+        {radio('local', '이 노드에서만 쓰는 망', '노드 한 대에 묶입니다. 다른 노드의 컨테이너는 붙을 수 없습니다.')}
+        {radio('mesh', '다른 노드와 이을 수 있는 망', '노드를 여럿 고르거나, 하나로 시작해 나중에 더할 수 있습니다.')}
       </div>
       {local ? (
         <>
-          <Field label="서버">
+          <Field label="노드">
             <select value={node} onChange={(e) => setNode(e.target.value)}>
               {nodes.map((n) => (
                 <option key={n.id} value={n.id}>
@@ -332,7 +332,7 @@ export function NetworkCreateDialog({ tenant, nets, onClose, onDone }: { tenant:
               <thead>
                 <tr>
                   <th style={{ width: 28 }} />
-                  <th>서버</th>
+                  <th>노드</th>
                   <th>CIDR</th>
                 </tr>
               </thead>
@@ -362,7 +362,7 @@ export function NetworkCreateDialog({ tenant, nets, onClose, onDone }: { tenant:
               </tbody>
             </table>
           </div>
-          <span className="small muted">서버 하나만 골라도 됩니다(나중에 더하기). CIDR은 직접 정하고, 처음에는 겹치지 않는 추천 값이 채워집니다. 터널 주소는 서버마다 고정된 서버 주소를 sfcd가 씁니다. 10.254.0.0/16은 시스템 망이 쓰므로 쓸 수 없습니다.</span>
+          <span className="small muted">노드 하나만 골라도 됩니다(나중에 더하기). CIDR은 직접 정하고, 처음에는 겹치지 않는 추천 값이 채워집니다. 터널 주소는 노드마다 고정된 노드 주소를 sfcd가 씁니다. 10.254.0.0/16은 시스템 망이 쓰므로 쓸 수 없습니다.</span>
         </>
       )}
       <Field label="도메인 영역 (선택)" error={zoneErr} hint={local ? undefined : '넣으면 만든 뒤 이름 규칙까지 한 번의 변경 검토로 보여 줍니다'}>
@@ -422,7 +422,7 @@ export function ManagedVolumeDialog({ tenant, taken, onClose, onDone }: { tenant
       summary={[
         ['이름', <code key="n">{name}</code>],
         ['소속 앱', app],
-        ['서버', node],
+        ['노드', node],
         ['용량', size ? `${size} GiB` : '정하지 않음 (관측만)'],
         ['소유자', <code key="o">{owner}</code>],
         ['권한', <code key="m">{mode}</code>],
@@ -440,7 +440,7 @@ export function ManagedVolumeDialog({ tenant, taken, onClose, onDone }: { tenant
         </datalist>
       </Field>
       <div className="g2">
-        <Field label="서버" hint="저장 경로는 서버가 정합니다">
+        <Field label="노드" hint="저장 경로는 노드가 정합니다">
           <select value={node} onChange={(e) => setNode(e.target.value)}>
             {nodes.map((n) => (
               <option key={n.id} value={n.id}>
@@ -473,14 +473,14 @@ export function ManagedVolumeDialog({ tenant, taken, onClose, onDone }: { tenant
   );
 }
 
-/** 이 작업 공간이 쓸 수 있는 저장 경로(GET /t/{t}/storage, 관리 권한). 못 읽으면 시스템 관리자는 /storage를 거른다. */
+/** 이 테넌트가 쓸 수 있는 저장 경로(GET /t/{t}/storage, 관리 권한). 못 읽으면 시스템 관리자는 /storage를 거른다. */
 export function useAllowedRoots(tenant: string, isAdmin: boolean) {
   return usePoll(
     async (s) => {
       try {
         const roots = (await tenantStorage(tenant, s)).items;
         if (!isAdmin) return { roots, wait: false };
-        // 작업 공간 행에는 용량 한도가 없다. 시스템 관리자는 전체 목록에서 채운다
+        // 테넌트 행에는 용량 한도가 없다. 시스템 관리자는 전체 목록에서 채운다
         const all = await storageRoots(s).then((p) => p.items, () => [] as StorageRoot[]);
         const full = new Map(all.map((r) => [`${r.node}/${r.name}`, r]));
         return { roots: roots.map((r) => ({ ...r, capacityBytes: full.get(`${r.node}/${r.name}`)?.capacityBytes, allTenants: full.get(`${r.node}/${r.name}`)?.allTenants })), wait: false };
@@ -496,7 +496,7 @@ export function useAllowedRoots(tenant: string, isAdmin: boolean) {
 
 export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, onDone }: { tenant: string; isAdmin: boolean; taken: string[]; initial?: string; onClose: () => void; onDone: () => void }) {
   const q = useAllowedRoots(tenant, isAdmin);
-  // 서버마다 기본 저장 경로를 먼저 둔다(#684)
+  // 노드마다 기본 저장 경로를 먼저 둔다(#684)
   const roots = (q.data?.roots ?? []).filter(usableRoot).sort((a, b) => a.node.localeCompare(b.node) || Number(!!b.isDefault) - Number(!!a.isDefault));
   const [name, setName] = useState('');
   const [pick, setPick] = useState(initial ?? '');
@@ -508,7 +508,7 @@ export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, on
   const root = roots.find((r) => `${r.node}/${r.name}` === pick);
   const nameErr = nameProblem(name, taken, '데이터 저장소');
   const pathErr = path && (path.startsWith('/') || path.split('/').includes('..')) ? '저장 경로 아래 상대 경로(.. 없이)' : undefined;
-  // 한도가 있는 저장 경로는 용량을 적어야 받는다. 작업 공간 행에는 한도가 없어(모름) 그때는 서버가 정한다
+  // 한도가 있는 저장 경로는 용량을 적어야 받는다. 테넌트 행에는 한도가 없어(모름) 그때는 노드가 정한다
   const needSize = !!root?.capacityBytes;
   const valid = !!name && !nameErr && !!root && !!path && !pathErr && !gibProblem(size) && (!needSize || !!size);
   const create = useStep('고정 데이터 저장소 등록 (register-fixed-volume)', `/t/${enc(tenant)}/volumes`, () => ({
@@ -525,7 +525,7 @@ export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, on
       <Field label="이름" error={nameErr}>
         <input className="mono" value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="media-ssd" />
       </Field>
-      <Field label="서버 · 저장 경로" hint={q.data?.wait ? '저장 경로 목록을 읽지 못했습니다(볼륨 또는 레지스트리 관리 권한이 필요합니다)' : '허용되고 비우는 중이 아닌 저장 경로만 보입니다'}>
+      <Field label="노드 · 저장 경로" hint={q.data?.wait ? '저장 경로 목록을 읽지 못했습니다(볼륨 또는 레지스트리 관리 권한이 필요합니다)' : '허용되고 비우는 중이 아닌 저장 경로만 보입니다'}>
         <select value={pick} onChange={(e) => setPick(e.target.value)} disabled={!roots.length}>
           {!roots.length && <option value="">{q.loading ? '불러오는 중…' : '허용된 저장 경로 없음'}</option>}
           {roots.map((r) => (
@@ -545,7 +545,7 @@ export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, on
           <input inputMode="decimal" value={size} onChange={(e) => setSize(e.target.value.replace(/[^\d.]/g, ''))} />
         </Field>
       </div>
-      <div className="note small">고정 데이터 저장소는 클러스터가 백업·이동하지 않습니다. 그 서버에서만 쓸 수 있습니다. 이미 있는 폴더를 등록만 하고, 데이터를 만들거나 지우지 않습니다.</div>
+      <div className="note small">고정 데이터 저장소는 클러스터가 백업·이동하지 않습니다. 그 노드에서만 쓸 수 있습니다. 이미 있는 폴더를 등록만 하고, 데이터를 만들거나 지우지 않습니다.</div>
     </CreateDialog>
   );
 }
@@ -600,7 +600,7 @@ export function VaultGroupDialog({ scope, items, onClose, onDone }: { scope: Vau
   const nameErr = nameProblem(name, items.filter((v) => v.parent === root).map((v) => v.id), '항목');
   const pwErr = locked && pw[1] && pw[0] !== pw[1] ? '비밀번호가 다릅니다' : undefined;
   const valid = !!name && !nameErr && (!locked || (pw[0].length >= 8 && pw[0] === pw[1] && !!profile));
-  // 최상위 묶음의 ID는 작업 공간 이름이다
+  // 최상위 묶음의 ID는 테넌트 이름이다
   const create = useStep('묶음 만들기 (vault-create)', scope.base, () => ({ kind: 'group', parent: root, id: name }));
   const lock = useSecretStep('묶음 비밀번호 설정 (vault-password)', `${scope.base}/password`, () => vaultPathOf(scope, root, name), (path) => ({ path, password: pw[0], profile }), 'password');
   useEffect(() => () => setPw(['', '']), []);
@@ -672,7 +672,7 @@ export function VaultSecretDialog({ scope, items, group, onClose, onDone }: { sc
   const root = scope.root;
   const groups = groupsOf(items).filter((g) => g.status === 'active');
   const [name, setName] = useState('');
-  // 부모 묶음 ID. 최상위는 작업 공간 이름
+  // 부모 묶음 ID. 최상위는 테넌트 이름
   const [parent, setParent] = useState(group ?? root);
   const [keysText, setKeysText] = useState('value');
   const [values, setValues] = useState<Record<string, [string, string]>>({});
@@ -720,7 +720,7 @@ export function VaultSecretDialog({ scope, items, group, onClose, onDone }: { sc
       <details>
         <summary className="small linkish">고급 · 보관 방식 · 대상</summary>
         <div className="g2" style={{ marginTop: 8 }}>
-          <Field label="보관 방식 (profile)" hint="비우면 작업 공간 기본">
+          <Field label="보관 방식 (profile)" hint="비우면 테넌트 기본">
             <input className="mono" value={profile} onChange={(e) => setProfile(e.target.value.trim())} />
           </Field>
           <Field label="대상 (object)" hint="외부 보관소의 객체 이름">

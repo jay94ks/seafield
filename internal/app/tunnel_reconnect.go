@@ -4,18 +4,17 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -71,12 +70,8 @@ func (r *Runtime) tunnelWork(ctx context.Context, operation string) (control.Tun
 }
 func (r *Runtime) tunnelReport(ctx context.Context, work control.TunnelWork, action string, result *control.TunnelResult) error {
 	report := control.TunnelReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Operation: work.Operation, Action: action, Expected: work.Expected, RootRevision: work.RootRevision, Epoch: work.Epoch, At: uint64(time.Now().Unix()), Result: result}
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.TunnelReportBytes(report))
-	raw, _ := json.Marshal(report)
-	reply, err := r.appCall(ctx, "tunnel-reconnect-report", raw)
-	if err == nil && (reply.Committed == nil || reply.Committed.Result.Code != state.Applied) {
-		return errTunnelProgress
-	}
+	report.Signature = r.sign(control.TunnelReportBytes(report))
+	_, err := r.report(ctx, "tunnel-reconnect-report", report, errTunnelProgress)
 	return err
 }
 func tunnelError(err error) string {
@@ -115,7 +110,7 @@ func (r *Runtime) runTunnelReconnect(operation string) {
 	}
 	receipt, err := r.loadTunnelReceipt(work)
 	if err != nil {
-		log.Printf("tunnel reconnect receipt unavailable: operation=%s cause=%v", operation, err)
+		logsub.Warnf(logsub.Network, "tunnel reconnect receipt unavailable: operation=%s cause=%v", operation, err)
 		return
 	}
 	peer, known := r.Mesh.Peer(sfcp.Identity(work.Plan.PeerKey))
@@ -174,23 +169,18 @@ func (r *Runtime) runTunnelReconnect(operation string) {
 	}
 	_ = r.tunnelReport(ctx, work, "finish", receipt.Result)
 }
-func (r *Runtime) advanceTunnelReconnects(ctx context.Context) {
-	if r.reports == nil || ctx.Err() != nil {
-		return
-	}
-	v, err := r.Engine().Read(ctx, false)
-	if err != nil {
-		return
-	}
+
+// pendingTunnelReconnects lists this node's queued or running reconnects.
+func (r *Runtime) pendingTunnelReconnects(v cluster.View) []string {
 	jobs, err := r.controlPolicy.TunnelReconnections(v.State)
 	if err != nil {
-		return
+		return nil
 	}
+	var out []string
 	for _, row := range jobs.Records {
-		if row.Plan.Owner != r.Identity.Public || row.State != "queued" && row.State != "running" {
-			continue
+		if row.Plan.Owner == r.Identity.Public && (row.State == "queued" || row.State == "running") {
+			out = append(out, row.Operation)
 		}
-		r.startJob(&r.tunnelJob, row.Operation, r.runTunnelReconnect)
-		return
 	}
+	return out
 }

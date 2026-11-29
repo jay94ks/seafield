@@ -23,7 +23,7 @@ import (
 
 func verifyMoveCancelSourceRedeploy(t *testing.T, ctx context.Context, source, target *Runtime, root string, document []byte, original volumes.NativeReady, job control.VolumeMove, p control.Policy, read func() cluster.View, change func(string, string, uint64, any), approve func(control.UserOperation), wait func(string, func() bool), fault *managedCreateReplyFault, reopenSource func() *Runtime) {
 	t.Helper()
-	if fault == nil || target.backupArtifacts == nil || reopenSource == nil {
+	if fault == nil || target.volume.backups == nil || reopenSource == nil {
 		t.Fatal("owned Stop/receive barriers, original source reopen and full real target required")
 	}
 	taskKey := deployment.ResourceKey("task", "tenant", "app", "web")
@@ -44,9 +44,9 @@ func verifyMoveCancelSourceRedeploy(t *testing.T, ctx context.Context, source, t
 	// Preparation/private inputs do not consume the receive store. Pause only
 	// that original file worker so it cannot race into copy/owner commit after
 	// we observe retirement. The provider/Engine/normal producers stay running.
-	target.backupArtifacts.mu.Lock()
+	target.volume.backups.mu.Lock()
 	var released sync.Once
-	resumeTarget := func() { released.Do(target.backupArtifacts.mu.Unlock) }
+	resumeTarget := func() { released.Do(target.volume.backups.mu.Unlock) }
 	t.Cleanup(resumeTarget)
 	approve(job.Origin)
 	wait("actual original Stop request held during source retirement", func() bool {

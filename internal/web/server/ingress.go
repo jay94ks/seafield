@@ -18,7 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// External access screens (UI-5A~5C, REQ-22,
+// Ingress screens (UI-5A~5C, REQ-22,
 // docs/reference/ingress-management.md): sfcd's `ingresses` mappings,
 // recent request metrics (Part metrics/errors) and Raft blocks, shaped for
 // the browser. sfcd decides who sees and changes what; the web only reads
@@ -493,7 +493,21 @@ func (s *Server) handleIngress(w http.ResponseWriter, r *http.Request, ws *webSe
 		if err != nil {
 			return err
 		}
-		out = shapeIngress(ctx, c, d, q, s.isSystemAdmin(ctx, c))
+		system := s.isSystemAdmin(ctx, c)
+		var isolated map[string]bool
+		if system && q.Node == "" && q.Tenant == "" {
+			// Every joined server, not only the ones with app mappings:
+			// the domain page lists the servers with ingress.
+			if isolated, err = withGatewayNodes(ctx, c, d.iv); err != nil {
+				return err
+			}
+		}
+		out = shapeIngress(ctx, c, d, q, system)
+		for _, n := range out["nodes"].([]map[string]any) {
+			if isolated[n["node"].(string)] {
+				n["isolated"] = true
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -521,7 +535,7 @@ func (s *Server) handleAppIngress(w http.ResponseWriter, r *http.Request, ws *we
 			return err
 		}
 		if len(d.iv.Mappings) == 0 {
-			return &httpErr{http.StatusNotFound, "not-found", "this app has no external access instance"}
+			return &httpErr{http.StatusNotFound, "not-found", "this app has no ingress instance"}
 		}
 		m := &d.iv.Mappings[0]
 		mt := d.metrics[m.Key]
@@ -915,10 +929,10 @@ func (s *Server) blockMapping(ctx context.Context, c sfc.Conn, b *ingress.Block,
 	}
 	switch len(iv.Mappings) {
 	case 0:
-		return invalid("scope: the app has no external access instance there")
+		return invalid("scope: the app has no ingress instance there")
 	case 1:
 	default:
-		return invalid("scope.node: the app runs on several servers; block it on one")
+		return invalid("scope.node: the app runs on several nodes; block it on one")
 	}
 	m := iv.Mappings[0]
 	b.App, b.Key = m.App, m.Key

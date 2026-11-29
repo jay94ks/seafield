@@ -45,7 +45,7 @@ func (r *Runtime) nodeReadOwnedVPSInstances(ctx context.Context, method, key str
 	if err != nil || v.Local || !r.Engine().IsLeader() {
 		return nil, sfcp.ErrAdmission
 	}
-	accounts, err := r.controlPolicy.VPS(v.State)
+	accounts, err := r.controlPolicy.VPSAccounts(v.State)
 	if err != nil {
 		return nil, err
 	}

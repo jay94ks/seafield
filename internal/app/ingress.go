@@ -36,7 +36,7 @@ func (r *Runtime) reconcileIngress(v cluster.View, g desired.Graph) error {
 		return nil
 	}
 	for _, key := range r.ingress.Keys() {
-		if !clusterAppIngressKey(key) {
+		if !ingressOwnedElsewhere(key) {
 			keys[key] = true
 		}
 	}
@@ -65,6 +65,9 @@ func (d ingressDependencies) dependency(ctx context.Context, b ingress.BackendSp
 func (d ingressDependencies) Acquire(ctx context.Context, b ingress.BackendSpec, consumer string) error {
 	if !strings.HasPrefix(consumer, "ingress/") {
 		return reconcile.ErrLease
+	}
+	if strings.HasPrefix(b.Task, registryIngressTask) && d.r.installation != nil && b.Node == d.r.installation.record.Root.Self.ID {
+		return nil // the owner's own sfcd on loopback: no network to hold
 	}
 	key, gen, local, err := d.dependency(ctx, b)
 	if err != nil {

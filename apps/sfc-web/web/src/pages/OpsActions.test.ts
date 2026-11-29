@@ -34,9 +34,9 @@ describe('관리 변경 입력 칸', () => {
   it('보내기: 묶음은 같은 batch, 사유는 퍼센트 인코딩한 한 줄 머리글, 화면 이름은 프런트가 정한다', () => {
     expect(opBody('op-1', act, 3, { Tenant: 'lab', Nodes: [] }, 'b-1')).toEqual({ opId: 'op-1', action: 'set-nodes', expected: 3, payload: { Tenant: 'lab', Nodes: [] }, tenant: 'lab', batch: 'b-1' });
     expect(opBody('op-1', act, 0, {})).not.toHaveProperty('batch');
-    expect(reasonHeaders('서버 교체\n준비')).toEqual({ 'X-SFC-Reason': encodeURIComponent('서버 교체 준비') });
+    expect(reasonHeaders('노드 교체\n준비')).toEqual({ 'X-SFC-Reason': encodeURIComponent('노드 교체 준비') });
     expect(reasonHeaders('  ')).toEqual({});
-    expect(titleOf(act)).toBe('쓸 서버 정하기');
+    expect(titleOf(act)).toBe('쓸 노드 정하기');
     expect(titleOf({ action: 'new-thing' })).toBe('new-thing');
   });
   it('보낸 줄을 고치면 새 작업 ID로 다시 보내고, 불명·진행 중이나 도착했을 수 있는 오류는 고치지 않는다', () => {

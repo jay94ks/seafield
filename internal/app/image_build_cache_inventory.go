@@ -97,10 +97,10 @@ func (r *Runtime) imageBuildCacheInventoryOwner(ctx context.Context, read contro
 	}
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.imageBuildNative == nil {
+	if r.closed || r.ctx.Err() != nil || r.imageBuild.native == nil {
 		return imagebuild.CacheSummary{}, sfcp.ErrAdmission
 	}
-	usage, err := r.imageBuildNative.ReadCacheSummary(spec)
+	usage, err := r.imageBuild.native.ReadCacheSummary(spec)
 	if err != nil {
 		return imagebuild.CacheSummary{}, err
 	}

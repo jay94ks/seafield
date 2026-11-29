@@ -19,12 +19,8 @@ func TestEventQueryIsOnlyItsParams(t *testing.T) {
 		t.Fatal("typed event query rejected")
 	}
 	for _, edit := range []func(*Request){
-		func(r *Request) { r.Tenant = "team" },
-		func(r *Request) { r.After = "outer-cursor" },
-		func(r *Request) { r.Node = "node-a" },
 		func(r *Request) { r.Params = json.RawMessage(`{"Limit":101}`) },
 		func(r *Request) { r.Params = json.RawMessage(`{"App":"shop"}`) },
-		func(r *Request) { r.Secret = []byte("private") },
 	} {
 		bad := base
 		edit(&bad)

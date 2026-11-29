@@ -69,7 +69,7 @@ func TestDNSCacheSameSecondAdmissionRetainsNewestReply(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, hit := d.m.cached(h.view, q.Question[0], 77, d.clock(200))
+				_, hit := d.m.cached(h.view, q.Question[0], d.cfg.Upstreams, 77, d.clock(200))
 				if !hit {
 					t.Fatalf("newly admitted %s %q evicted itself in same-second tie", kind, name)
 				}

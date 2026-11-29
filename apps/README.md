@@ -6,7 +6,6 @@
 
 | 디렉터리 | 용도 |
 |---|---|
-| [lifecycle-compiler](lifecycle-compiler/README.md) | job이 있을 때만 기동하는 lifecycle Go 컴파일러 |
 | [php](php/README.md) | PHP/PDO 샘플 웹 컨테이너 |
 | [mysql](mysql/README.md) | MySQL 샘플 컨테이너의 bootstrap/health 명령 |
 | [sfc-web](sfc-web/README.md) | 웹 관리 UI 데몬 컨테이너(`cmd/sfc-web`, sfcdp.sock 마운트) |

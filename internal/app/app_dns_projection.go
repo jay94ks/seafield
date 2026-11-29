@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 
@@ -28,7 +27,7 @@ func (r *Runtime) projectManagedDNS(ctx context.Context, v cluster.View) (bool, 
 
 func (r *Runtime) sendNetworkDNSProgress(ctx context.Context, report control.NetworkDNSProgress) error {
 	report.Reporter = r.commandIdentity().Public
-	report.Signature = ed25519.Sign(r.commandIdentity().Private, control.NetworkDNSProgressBytes(report))
+	report.Signature = r.sign(control.NetworkDNSProgressBytes(report))
 	raw, err := json.Marshal(report)
 	if err != nil {
 		return err

@@ -251,8 +251,8 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 		verifyComposeUpCLI(t, ctx, home, root, call, login, client, session, peer, policy, view, &runtime, cfg)
 		if len(mode) == 1 && mode[0] == "operations" {
 			reply, err := client.AppOperation(ctx, peer, session, "tenant", control.AppOperationRequest{App: "app", ID: "rollout"})
-			if err != nil || reply.AppOperation == nil || !reply.AppOperation.Found || !reply.AppOperation.Current || reply.AppOperation.Operation.Status != "Planned" {
-				t.Fatal("current operation query", reply.AppOperation, err)
+			if err != nil || !reply.Operation.Found || !reply.Operation.Current || reply.Operation.Operation.Status != "Planned" {
+				t.Fatal("current operation query", reply.Operation, err)
 			}
 		}
 		if down {
@@ -295,7 +295,7 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 	// The previous part belongs to the admin's own candidate, not the worker's.
 	submit("admin-abort-own", "abort-app-upload", 2, control.AppUploadSelection{Tenant: "tenant", ID: "orphan"}, state.Applied)
 	orphanPages, e := client.AppUploadPage(ctx, peer, session, "tenant", "")
-	if e != nil || len(orphanPages.Uploads) != 0 {
+	if e != nil || len(orphanPages.Items) != 0 {
 		t.Fatal("foreign uploads disclosed", e)
 	}
 	submit("admin-explicit-orphan-abort", "abort-app-upload", 1, control.AppUploadSelection{Tenant: "tenant", ID: "orphan", User: "worker"}, state.Applied)
@@ -325,11 +325,11 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 	}
 	// A changed current catalog cannot produce a mixed paged artifact.
 	first, e := client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: doc})
-	if e != nil || first.AppPlan == nil {
+	if e != nil || first.Length == 0 {
 		t.Fatal("first part", e)
 	}
 	submit("unrelated-tenant", "create-tenant", 0, control.TenantID{ID: "other"}, state.Applied)
-	if _, e = client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: doc, Part: 1, Digest: first.AppPlan.Digest}); e == nil {
+	if _, e = client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: doc, Part: 1, Digest: first.Digest}); e == nil {
 		t.Fatal("mixed plan pages accepted")
 	}
 	// Uploading an old valid artifact preserves it, but current revalidation denies Begin.
@@ -358,10 +358,10 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 	stale := prepare("stale-accept", "begin-app", 0, control.AppBegin{Tenant: "tenant", App: "app", Deployment: "app", Upload: "stale", Operation: "rollout"})
 	staleResult := apply(stale, state.ConditionFailed)
 	uploads, e := client.AppUploadPage(ctx, peer, session, "tenant", "")
-	if e != nil || len(uploads.Uploads) != 1 || len(uploads.Uploads[0].Missing) != 0 {
+	if e != nil || len(uploads.Items) != 1 || len(uploads.Items[0].Missing) != 0 {
 		t.Fatal("stale artifact lost", e)
 	}
-	submit("abort-stale", "abort-app-upload", uploads.Uploads[0].Revision, control.AppUploadSelection{Tenant: "tenant", ID: "stale"}, state.Applied)
+	submit("abort-stale", "abort-app-upload", uploads.Items[0].Revision, control.AppUploadSelection{Tenant: "tenant", ID: "stale"}, state.Applied)
 	planned = bytes.TrimSpace(call(0, "compose", "-f", path, "plan", "--tenant", "tenant"))
 	plan, err = deployment.DecodeBlueprint(planned)
 	if err != nil {
@@ -388,11 +388,11 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 	}
 
 	page, e := client.AppPage(ctx, peer, session, "tenant", "")
-	if e != nil || len(page.Apps) != 1 || page.Apps[0].Operation.Status != "Planned" || page.Apps[0].Claims != 0 || page.Apps[0].Operation.Plan != plan.Digest() {
+	if e != nil || len(page.Items) != 1 || page.Items[0].Operation.Status != "Planned" || page.Items[0].Claims != 0 || page.Items[0].Operation.Plan != plan.Digest() {
 		t.Fatal("accepted inventory", page, e)
 	}
 	uploads, e = client.AppUploadPage(ctx, peer, session, "tenant", "")
-	if e != nil || len(uploads.Uploads) != 0 {
+	if e != nil || len(uploads.Items) != 0 {
 		t.Fatal("upload not consumed atomically", e)
 	}
 	for _, step := range plan.Steps() {

@@ -30,7 +30,7 @@ const key = (s: Sel) => (s.standalone ? `${s.tenant}/~${s.standalone}` : `${s.te
 
 /** sfcd 작업 키(workload/task/...). 목업은 fake처럼 instance까지 붙인다 */
 export const taskLogKey = (s: Sel) => (s.standalone ? `workload/standalone/${s.tenant}/${s.standalone}` : `workload/task/${s.tenant}/${s.app}/${s.service}/${s.instance}`);
-/** 목업 조작(스모크 시험): 로그 보관소에 닿지 않는 서버, 지운 작업 키 → 지운 시각 */
+/** 목업 조작(스모크 시험): 로그 보관소에 닿지 않는 노드, 지운 작업 키 → 지운 시각 */
 export const mockLogs = { down: new Set<string>(), cleared: new Map<string, number>() };
 
 /** 재시작 흉내: 키별 시작 시각과 추가 종료 기록 */
@@ -256,8 +256,8 @@ export function registerTasks(c: Ctx) {
     });
   }
 
-  // 로그 지우기 (sfcd logs-clear · stored-logs, #761). 서버마다 자기 로그 보관소를 지우고 컨테이너는 건드리지 않는다.
-  // opId도 op도 없다. 닿지 않는 서버(mockLogs.down)는 로그를 남기고, 같은 요청을 다시 보내면 그때 지운다.
+  // 로그 지우기 (sfcd logs-clear · stored-logs, #761). 노드마다 자기 로그 보관소를 지우고 컨테이너는 건드리지 않는다.
+  // opId도 op도 없다. 닿지 않는 노드(mockLogs.down)는 로그를 남기고, 같은 요청을 다시 보내면 그때 지운다.
   const logSel = (b: Record<string, unknown>) => ({ app: String(b.app ?? ''), standalone: String(b.standalone ?? ''), service: String(b.service ?? ''), key: String(b.key ?? '') });
   const badSel = (x: ReturnType<typeof logSel>) => !x.app === !x.standalone || (!!x.standalone && (!!x.service || !!x.key));
   const picked = (t: string, x: ReturnType<typeof logSel>) =>
@@ -270,7 +270,7 @@ export function registerTasks(c: Ctx) {
     const x = logSel(Object.fromEntries(q.entries()));
     if (badSel(x)) return c.err(400, 'bad-request', 'one of app or standalone is required (service and key only with app)');
     const node = q.get('node') ?? '';
-    if (node && !liveNodes().includes(node)) return c.err(404, 'not-found', '그런 서버가 없습니다.');
+    if (node && !liveNodes().includes(node)) return c.err(404, 'not-found', '그런 노드가 없습니다.');
     const rows = picked(m[0], x);
     return c.ok({
       nodes: liveNodes()
@@ -320,7 +320,7 @@ export function registerTasks(c: Ctx) {
   c.on('GET', '/t/:t/apps/:a/relocation-check', (m, _b, q) => {
     c.reader(m[0]);
     // 계획 권한이 없는 보기 전용 사용자는 403
-    if (!c.canWrite(m[0])) return c.err(403, 'denied', '이 작업 공간의 배포 권한이 필요합니다.');
+    if (!c.canWrite(m[0])) return c.err(403, 'denied', '이 테넌트의 배포 권한이 필요합니다.');
     const service = q.get('service') ?? '';
     const node = q.get('node') ?? '';
     if (!service || !node) return c.err(400, 'bad-request', 'service and node are required');

@@ -22,12 +22,12 @@ export const APPLY_WAY: Record<ApplyWay, [Tone, string]> = {
 
 /** 교체 동안 서비스가 멈추는 까닭. 모르는 코드는 코드 그대로 보인다 */
 const INTERRUPTION: Record<string, string> = {
-  SINGLE_INSTANCE: '다른 서버에 받아 줄 복제본이 없어, 교체하는 동안 멈춥니다.',
+  SINGLE_INSTANCE: '다른 노드에 받아 줄 복제본이 없어, 교체하는 동안 멈춥니다.',
   VOLUME_WRITER: '쓰기 Volume을 써서 새 컨테이너와 옛 컨테이너를 함께 띄울 수 없습니다(데이터를 지키려고 막음).',
-  HOST_PORT: '서버 포트(ports)를 직접 열어 같은 포트를 둘이 열 수 없습니다. 외부 접속(ingress route)으로 받으면 끊기지 않습니다.',
+  HOST_PORT: '노드 포트(ports)를 직접 열어 같은 포트를 둘이 열 수 없습니다. 인그레스(ingress route)으로 받으면 끊기지 않습니다.',
   STATIC_ADDRESS: '고정 주소(ipv4_address·ipv6_address)를 두 컨테이너가 함께 가질 수 없습니다.',
-  VOLUME_MOVE: 'Volume을 다른 서버로 옮기는 동안 쓰기를 멈춥니다.',
-  QUOTA: '작업 공간 할당량이 남지 않아 새 컨테이너를 먼저 띄울 수 없습니다.',
+  VOLUME_MOVE: 'Volume을 다른 노드로 옮기는 동안 쓰기를 멈춥니다.',
+  QUOTA: '테넌트 할당량이 남지 않아 새 컨테이너를 먼저 띄울 수 없습니다.',
 };
 
 export function interruptionText(code: string): string {

@@ -33,7 +33,7 @@ func verifyTwoTenantDetailsNative(t *testing.T, ctx context.Context, runtimes []
 		var target containerops.Target
 		wait("tenant "+tenant+" actual detail and Docker health record", func() bool {
 			reply, err := user.InspectContainer(ctx, peer, readers[i], tenant, query)
-			if err != nil || reply.Container == nil || reply.Container.Detail == nil {
+			if err != nil || reply.ViewIndex == 0 || reply.Container.Detail == nil {
 				return false
 			}
 			detail := reply.Container.Detail
@@ -65,7 +65,7 @@ func verifyTwoTenantDetailsNative(t *testing.T, ctx context.Context, runtimes []
 		}
 		wait("tenant "+tenant+" actual exit137 history", func() bool {
 			reply, err := user.InspectContainer(ctx, peer, readers[i], tenant, query)
-			if err != nil || reply.Container == nil || reply.Container.Detail == nil {
+			if err != nil || reply.ViewIndex == 0 || reply.Container.Detail == nil {
 				return false
 			}
 			if reply.Container.Target.NativeID != target.NativeID {

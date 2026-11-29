@@ -63,7 +63,30 @@ type activationEntry struct {
 	gate  Gate
 	scope Scope
 	owner Owner
+	// served is a copy of disk.Bindings for the engine's Mount answer. A
+	// Start holds mu through ContainerStart, and the engine asks for the
+	// directory inside that call, so Mount must not wait for mu. Writers
+	// hold mu and then servedMu (never the other way round).
+	servedMu sync.Mutex
+	served   []activationBinding
 }
+
+// setDisk records the durable record and gate (caller holds e.mu).
+func (e *activationEntry) setDisk(d activationRecord, g Gate) {
+	e.disk, e.gate = d, g
+	e.servedMu.Lock()
+	e.served = append([]activationBinding(nil), d.Bindings...)
+	e.servedMu.Unlock()
+}
+
+// servedBindings returns the bindings of the last durable record without
+// taking e.mu.
+func (e *activationEntry) servedBindings() []activationBinding {
+	e.servedMu.Lock()
+	defer e.servedMu.Unlock()
+	return append([]activationBinding(nil), e.served...)
+}
+
 type Activations struct {
 	retained            map[[32]byte]*Activations
 	life                sync.RWMutex
@@ -175,7 +198,9 @@ func OpenActivations(path string, native *NativeManager, c *engine.Client, clust
 		if key != activationRecordKey(disk.Owner.Native) {
 			return nil, ErrActivation
 		}
-		s.entries[disk.Owner.Native] = &activationEntry{store: s, disk: disk, gate: gate, scope: disk.Scope, owner: disk.Owner}
+		e := &activationEntry{store: s, scope: disk.Scope, owner: disk.Owner}
+		e.setDisk(disk, gate)
+		s.entries[disk.Owner.Native] = e
 	}
 	if len(writes) > 0 {
 		if err = db.Write(writes); err != nil {
@@ -238,8 +263,7 @@ func (s *Activations) save(key string, e *activationEntry, d activationRecord, g
 		err = s.db.Write(map[string][]byte{activationRecordKey(e.owner.Native): raw})
 	}
 	if err == nil {
-		e.disk = d
-		e.gate = g
+		e.setDisk(d, g)
 	}
 	return err
 }

@@ -240,7 +240,7 @@ func TestRealVaultPasswordTokenDynamicControlHandoffAndSameDB(t *testing.T) {
 	}
 	defer client.Mesh.Close()
 	enrolled, err := client.Enroll(ctx, a.peer, control.Enrollment{Schema: 1, RequestID: "enroll-ha", User: access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: adminKey.Public, Enabled: true}}}}, adminKey.Private)
-	if err != nil || enrolled.Result == nil || enrolled.Result.Code != state.Applied {
+	if err != nil || enrolled.Result.Code != state.Applied {
 		t.Fatal("enroll", err)
 	}
 	session, err := client.Login(ctx, a.peer, "admin", adminKey.Private)

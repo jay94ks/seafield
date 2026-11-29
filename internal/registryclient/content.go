@@ -36,6 +36,8 @@ type ContentInfo struct {
 	Bytes                        int64
 }
 
+const ociEmptyJSON = "application/vnd.oci.empty.v1+json"
+
 func (i ContentInfo) Valid(q ContentQuery) bool {
 	if !q.Valid() || i.Schema != 1 || i.Ref != q.Ref || i.Kind != q.Kind || !pruneDigest(i.Digest) || i.MediaType == "" || len(i.MediaType) > 128 || i.Bytes < 0 {
 		return false
@@ -48,7 +50,9 @@ func (i ContentInfo) Valid(q ContentQuery) bool {
 		return false
 	}
 	if q.Kind == "config" {
-		return i.Bytes <= MaxMetadataBytes && (i.MediaType == string(types.OCIConfigJSON) || i.MediaType == string(types.DockerConfigJSON))
+		// The OCI empty descriptor is the config of artifact manifests such
+		// as the attestations BuildKit adds to an image index.
+		return i.Bytes <= MaxMetadataBytes && (i.MediaType == string(types.OCIConfigJSON) || i.MediaType == string(types.DockerConfigJSON) || i.MediaType == ociEmptyJSON)
 	}
 	return i.Bytes <= MaxImageBytes
 }

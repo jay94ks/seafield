@@ -4,6 +4,7 @@ package sfc
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -14,8 +15,8 @@ import (
 // by internal/web/server, which joins the pages under one revision as the
 // CLI does).
 func (c *realConn) Resources(ctx context.Context, tenant, after string) (Page[control.ResourceEntry], error) {
-	p, err := realCall(ctx, c, "resources", func(u userauth.Client, s access.Session) (userauth.ResourcesPage, error) {
-		return u.Resources(ctx, c.peer, s, userauth.ResourcesQuery{Tenant: tenant, After: after})
+	p, err := realCall(ctx, c, "resources", func(u userauth.Client, s access.Session) (api.ResourcesPage, error) {
+		return u.Resources(ctx, c.peer, s, api.ResourcesQuery{Tenant: tenant, After: after})
 	})
 	if err != nil {
 		return Page[control.ResourceEntry]{}, err

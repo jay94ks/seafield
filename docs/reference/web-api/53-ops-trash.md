@@ -9,12 +9,12 @@
 | `kind` | 언제 남나 | 되살리기 | 못 되살리는 것 |
 |---|---|---|---|
 | `webhook` | `DELETE /webhooks/{name}` | 웹 bbolt에 정의와 연결을 다시 넣는다. 전송 기록은 없다 | HMAC 서명 비밀(새로 만들어 응답에 한 번 준다), 헤더 토큰(꺼진 채로 되살리고 `disabledReason: restored`, 새 토큰을 넣고 켠다) |
-| `mcp-server` | `DELETE /system/mcp/{name}` | 정의·도구 설정을 다시 넣고, 그 서버를 쓰던 지침의 `mcpServers`에 다시 더한다 | 토큰(`bearer`는 꺼진 채 `error: token needed`), OAuth 로그인(`needsLogin`) |
+| `mcp-server` | `DELETE /system/mcp/{name}` | 정의·도구 설정을 다시 넣고, 그 노드를 쓰던 지침의 `mcpServers`에 다시 더한다 | 토큰(`bearer`는 꺼진 채 `error: token needed`), OAuth 로그인(`needsLogin`) |
 | `guide` | `DELETE /guides/…` | 지침과 지난 버전을 모두 다시 넣는다 | 없음 |
 | `dns-record` | 망 DNS에 직접 더한 레코드를 뺀 변경이 확정될 때(`PATCH …/dns/records`의 `remove`, 설정 바꾸기 포함). 같은 이름·종류를 함께 더한 것은 고치기라 남기지 않는다(그 변경의 [되돌리기](52-ops-revert.md)를 쓴다) | `configure-network-dns` 변경 | 없음 |
 | `cluster-app-route` | `remove-cluster-app-route`가 확정될 때 | 그 전 경로 정의 전체로 `put-cluster-app-route` 변경 | 없음 |
 
-앱 ‘내리기’는 원래처럼 내린 앱 보관(`/archived`)에 남는다. 목록에는 `kind: app`, `restore: link`로 함께 보인다. 사용자는 sfcd에서 지울 수 없고 끄기만 하므로 여기 없다. 데이터 저장소의 데이터, 망·작업 공간·서버는 되살리지 않는다.
+앱 ‘내리기’는 원래처럼 내린 앱 보관(`/archived`)에 남는다. 목록에는 `kind: app`, `restore: link`로 함께 보인다. 사용자는 sfcd에서 지울 수 없고 끄기만 하므로 여기 없다. 데이터 저장소의 데이터, 망·테넌트·노드는 되살리지 않는다.
 
 ## 목록: `GET /trash`
 
@@ -29,7 +29,7 @@
   "link":{"kind":"archived-apps","tenant":"shop","app":"php-legacy"}}]}
 ```
 
-최신순이다. 내가 그 종류를 관리할 수 있는 범위만 보인다: 웹훅은 작업 공간 관리자(클러스터 웹훅은 시스템 관리자), 지침은 그 범위를 고칠 수 있는 사람, MCP 서버와 클러스터 앱 경로는 시스템 관리자, 망 DNS 레코드는 그 작업 공간 사람. 망 DNS 레코드와 클러스터 앱 경로의 되살리기 권한은 sfcd가 판단한다.
+최신순이다. 내가 그 종류를 관리할 수 있는 범위만 보인다: 웹훅은 테넌트 관리자(클러스터 웹훅은 시스템 관리자), 지침은 그 범위를 고칠 수 있는 사람, MCP 서버와 클러스터 앱 경로는 시스템 관리자, 망 DNS 레코드는 그 테넌트 사람. 망 DNS 레코드와 클러스터 앱 경로의 되살리기 권한은 sfcd가 판단한다.
 
 | 칸 | 뜻 |
 |---|---|

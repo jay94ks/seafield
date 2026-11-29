@@ -4,6 +4,7 @@ package control
 
 import (
 	"crypto/ed25519"
+	"github.com/jay94ks/seafield/internal/access"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -20,7 +21,7 @@ func TestGitSaveWorkChecksCurrentPolicyAndOriginalUserProof(t *testing.T) {
 		t.Fatal("valid owner source work rejected", err)
 	}
 	for _, change := range []func(*ImageBuildGitCall){
-		func(c *ImageBuildGitCall) { c.Tenant = "other" }, func(c *ImageBuildGitCall) { c.At = 100 },
+		func(c *ImageBuildGitCall) { c.Tenant = "other" }, func(c *ImageBuildGitCall) { c.At = 100 + access.MaxClockSkewSeconds },
 		func(c *ImageBuildGitCall) { c.Request.Plan.Commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
 		func(c *ImageBuildGitCall) {
 			c.Request.Proof.Signature = ed25519.Sign(f.node, imagebuild.GitSaveProofBytes(c.Request.Proof))

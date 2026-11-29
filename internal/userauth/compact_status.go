@@ -2,28 +2,17 @@
 
 package userauth
 
+import "github.com/jay94ks/seafield/internal/userauth/api"
 import "github.com/jay94ks/seafield/internal/cluster/control"
 
-type RaftCompactNode struct {
-	Operation, User, State, Code          string
-	At                                    uint64
-	SnapshotIndex, SnapshotBytes          uint64
-	LogEntriesBefore, LogEntriesAfter     uint64
-	LogFileBytesBefore, LogFileBytesAfter uint64
-	LogUsedBytesBefore, LogUsedBytesAfter uint64
-	LogKnown, LogFileKnown, LogUsedKnown  bool
-	DurationMillis                        uint64
-	ConfigRestored, TargetMet             bool
-}
-
-func lastNodeCompaction(jobs control.Compactions, node string) *RaftCompactNode {
+func lastNodeCompaction(jobs control.Compactions, node string) *api.RaftCompactNode {
 	for i := len(jobs.Records) - 1; i >= 0; i-- {
 		record := jobs.Records[i]
 		n, ok := record.Job.Node(node)
 		if !ok {
 			continue
 		}
-		out := &RaftCompactNode{Operation: record.Job.Operation, User: record.Origin.Session.User, State: n.State, Code: n.Code, At: record.At}
+		out := &api.RaftCompactNode{Operation: record.Job.Operation, User: record.Origin.Session.User, State: n.State, Code: n.Code, At: record.At}
 		if r := n.Result; r != nil {
 			out.SnapshotIndex = r.After.SnapshotIndex
 			out.SnapshotBytes = r.After.SnapshotBytes

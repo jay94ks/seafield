@@ -3,29 +3,38 @@
 package userauth
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
+	"testing"
+
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
-	"testing"
 )
 
 func TestTaskRestartRequestDoesNotSmuggleOtherMethodSelectors(t *testing.T) {
-	plan := Request{Method: "task-restart-plan", Tenant: "tenant", TaskRestart: &control.TaskRestartQuery{Selection: containerops.Selection{App: "app", Service: "web"}}}
-	if !plan.validQuerySelectors() {
+	q := control.TaskRestartQuery{Selection: containerops.Selection{App: "app", Service: "web"}}
+	if !typedRequest(t, api.TaskRestartPlanMethod, api.TaskRestartPlanQuery{Tenant: "tenant", TaskRestartQuery: q}).validShape() {
 		t.Fatal("typed plan rejected")
 	}
-	for _, edit := range []func(*Request){func(q *Request) { q.Tenant = "" }, func(q *Request) { q.Method = "whoami" }, func(q *Request) { q.After = "next" }, func(q *Request) { q.Node = "node" }, func(q *Request) { q.TaskRestart = nil }} {
-		bad := plan
-		edit(&bad)
-		if bad.validQuerySelectors() {
+	for _, bad := range []Request{
+		typedRequest(t, api.TaskRestartPlanMethod, api.TaskRestartPlanQuery{TaskRestartQuery: q}),
+		typedRequest(t, api.TaskRestartPlanMethod, api.TaskRestartPlanQuery{Tenant: "tenant"}),
+		typedRequest(t, api.TaskRestartPlanMethod, api.TaskRestartPlanQuery{Tenant: "tenant", TaskRestartQuery: control.TaskRestartQuery{Selection: q.Selection, Operation: "restart-1"}}),
+	} {
+		if bad.validShape() {
 			t.Fatal("unrelated selector accepted")
 		}
 	}
-	status := Request{Method: "task-restart-status", Tenant: "tenant", TaskRestart: &control.TaskRestartQuery{Selection: containerops.Selection{App: "app"}, Operation: "restart-1"}}
-	if !status.validQuerySelectors() {
+	foreign := typedRequest(t, api.TaskRestartPlanMethod, api.TaskRestartPlanQuery{Tenant: "tenant", TaskRestartQuery: q})
+	foreign.Method = "whoami"
+	if foreign.validShape() {
+		t.Fatal("plan params accepted by another method")
+	}
+	status := api.TaskRestartStatusQuery{Tenant: "tenant", TaskRestartQuery: control.TaskRestartQuery{Selection: containerops.Selection{App: "app"}, Operation: "restart-1"}}
+	if !typedRequest(t, api.TaskRestartStatusMethod, status).validShape() {
 		t.Fatal("original status selector rejected")
 	}
-	status.TaskRestart.Selection.Service = "web"
-	if status.validQuerySelectors() {
+	status.Selection.Service = "web"
+	if typedRequest(t, api.TaskRestartStatusMethod, status).validShape() {
 		t.Fatal("status could reselect a target")
 	}
 }

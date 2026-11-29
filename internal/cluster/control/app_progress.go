@@ -123,7 +123,7 @@ func (p Policy) StageDigest(s state.State, tenant, app, key string) string {
 // is that stage's digest; any other action needs the exact app revision.
 func StageReport(action string) bool {
 	switch action {
-	case "prepare", "send", "unknown", "collect", "bind-inputs", "release-inputs", "volume-ready", "project-dns", "expire-observation":
+	case "prepare", "send", "unknown", "collect", "bind-inputs", "release-inputs", "settle-socket", "volume-ready", "project-dns", "expire-observation":
 		return true
 	}
 	return false
@@ -214,6 +214,10 @@ func (p Policy) appProgress(s state.State, cmd state.Command) (AppProgress, erro
 		}
 	case "release-inputs":
 		if r.Key == "" || r.Release == nil || r.Observation == nil || r.Observation.Key != r.Key || r.Volume != nil {
+			return r, ErrCatalog
+		}
+	case "settle-socket":
+		if r.Key == "" || r.Release == nil || len(r.Release.Proof.Secrets) == 0 || len(r.Release.Proof.Volumes) != 0 || r.Observation != nil || r.Volume != nil {
 			return r, ErrCatalog
 		}
 	case "volume-ready":
@@ -334,7 +338,7 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 	if !ok || e.ActiveOperation() != r.Operation || r.At < uint64(entry.Origin.At) {
 		return nil, state.ConditionFailed
 	}
-	if r.Action == "bind-inputs" || r.Action == "release-inputs" {
+	if r.Action == "bind-inputs" || r.Action == "release-inputs" || r.Action == "settle-socket" {
 		return p.reduceAppBinding(s, r, a, entry, e)
 	}
 	if r.Action == "volume-ready" {
@@ -406,6 +410,12 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 		// exact original command/native/owner/generation/signature and sequence.
 		e, err = e.Observe(e.Revision(), *r.Observation, r.At)
 	case "finish":
+		if a.carryingSource(entry) {
+			// An in-place Task update is done only once bind-inputs carried
+			// its binding to the new position; a later Begin replaces the
+			// execution that proves the older one.
+			return nil, state.ConditionFailed
+		}
 		e, err = e.Finish(e.Revision(), r.At)
 	}
 	if err != nil {

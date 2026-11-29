@@ -119,10 +119,13 @@ type Capabilities struct {
 
 // Account is the result of a token check.
 type Account struct {
-	Name      string    `json:"name"`
-	Scope     string    `json:"scope,omitempty"`
-	Domains   int       `json:"domains"`
-	Remaining int       `json:"remaining"` // requests left in the current window, -1 unknown
+	Name      string `json:"name"`
+	Scope     string `json:"scope,omitempty"`
+	Domains   int    `json:"domains"`
+	Remaining int    `json:"remaining"` // requests left in the current window, -1 unknown
+	// ResetAt is when the request allowance is full again (zero: unknown
+	// or already full).
+	ResetAt   time.Time `json:"resetAt,omitzero"`
 	ExpiresAt time.Time `json:"expiresAt,omitzero"`
 }
 

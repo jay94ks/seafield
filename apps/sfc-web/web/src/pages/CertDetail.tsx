@@ -184,7 +184,7 @@ function StoreCertDetail({ id }: { id: string }) {
             <>
               {cc.disabled && <div className="note wa">이 인증서는 끊었습니다. 같은 ID로 다시 올려도 링크를 얻지 못합니다. 다시 쓰려면 지우고 올리세요.</div>}
               {!def && cc.state === 'linked' && left !== undefined && left <= 30 && (
-                <div className="note wa">직접 올린 인증서라 자동 갱신할 수 없습니다. {left}일 남았습니다. 새 인증서를 올리거나 자동 발급으로 바꾸세요. 만료되면 서버가 지웁니다.</div>
+                <div className="note wa">직접 올린 인증서라 자동 갱신할 수 없습니다. {left}일 남았습니다. 새 인증서를 올리거나 자동 발급으로 바꾸세요. 만료되면 노드가 지웁니다.</div>
               )}
               <Card title="인증서">
                 <KV
@@ -209,7 +209,7 @@ function StoreCertDetail({ id }: { id: string }) {
                     ['올린 곳', `${def && cc.uploadedBy && cc.uploadedBy !== def.createdBy ? `자동 갱신 (${cc.uploadedBy})` : (cc.uploadedBy ?? '—')} · ${fmtTime(cc.uploadedAt)}`],
                     ...(def ? ([['다음 갱신', `${nextText(def)} · ${caOf(def.account)?.name ?? def.account}`]] as [string, ReactNode][]) : []),
                     ...(cc.chain?.length ? ([['체인', <span key="ch" className="mono small">{cc.chain.join(' → ')}</span>]] as [string, ReactNode][]) : []),
-                    ['비공개 키', '클러스터 키로 암호화해 보관 · 링크된 호스트를 서빙하는 외부 접속 서버만 풉니다'],
+                    ['비공개 키', '클러스터 키로 암호화해 보관 · 링크된 호스트를 서빙하는 인그레스 노드만 풉니다'],
                   ]}
                 />
               </Card>
@@ -223,7 +223,7 @@ function StoreCertDetail({ id }: { id: string }) {
                         <tr>
                           <th>호스트</th>
                           <th>알고리즘</th>
-                          <th>서빙하는 외부 접속 서버</th>
+                          <th>서빙하는 인그레스 노드</th>
                           <th>상태</th>
                         </tr>
                       </thead>
@@ -233,7 +233,7 @@ function StoreCertDetail({ id }: { id: string }) {
                             <td className="mono">{l.host}</td>
                             <td>{ALG_LABEL[l.alg] ?? l.alg}</td>
                             <td>{l.servedBy?.length ? l.servedBy.join(', ') : <span className="muted">—</span>}</td>
-                            <td>{l.servedBy?.length ? <Badge tone="ok">사용 중</Badge> : <Badge tone="un">서빙하는 서버 없음</Badge>}</td>
+                            <td>{l.servedBy?.length ? <Badge tone="ok">사용 중</Badge> : <Badge tone="un">서빙하는 노드 없음</Badge>}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -302,7 +302,7 @@ function StoreCertDetail({ id }: { id: string }) {
                   </div>
                 )}
                 {others.some((o) => o.state === 'pending-destroy') && (
-                  <span className="small muted">파기 대기 인증서는 링크가 없어 어디에도 쓰이지 않습니다. 새 인증서에 문제가 있으면 새 인증서를 ‘끊기’로 떼세요. 그 호스트들은 남은 인증서 가운데 가장 나은 것(파기 대기 인증서 포함)에 다시 링크됩니다. 만료되면 서버가 지웁니다.</span>
+                  <span className="small muted">파기 대기 인증서는 링크가 없어 어디에도 쓰이지 않습니다. 새 인증서에 문제가 있으면 새 인증서를 ‘끊기’로 떼세요. 그 호스트들은 남은 인증서 가운데 가장 나은 것(파기 대기 인증서 포함)에 다시 링크됩니다. 만료되면 노드가 지웁니다.</span>
                 )}
               </Card>
               {def && <OrdersCard orders={oq.data?.orders} />}
@@ -449,7 +449,7 @@ export function DisableCertDialog({ c, all, def, onClose, onDone }: { c: StoreCe
     <ConfirmDialog title={`${short(c.id)}을(를) 끊을까요?`} target={short(c.id)} actionLabel="끊기" busy={busy} onClose={onClose} onConfirm={() => void go()}>
       {error !== undefined && <ErrorBand error={error} what="끊지 못했습니다" />}
       <p>
-        링크 {c.links.length}개({hosts.join(', ')} · {[...new Set(c.links.map((l) => ALG_LABEL[l.alg] ?? l.alg))].join('·')})를 한 번에 떼고 <b>파기 대기</b>로 보냅니다. 떨어진 호스트는 남은 인증서 가운데 가장 나은 것에 다시 링크되고, 없으면 HTTPS 접속이 거절됩니다. 외부 접속 서버는 다음 반영 때 이 키를 메모리에서 지웁니다.
+        링크 {c.links.length}개({hosts.join(', ')} · {[...new Set(c.links.map((l) => ALG_LABEL[l.alg] ?? l.alg))].join('·')})를 한 번에 떼고 <b>파기 대기</b>로 보냅니다. 떨어진 호스트는 남은 인증서 가운데 가장 나은 것에 다시 링크되고, 없으면 HTTPS 접속이 거절됩니다. 인그레스 노드는 다음 반영 때 이 키를 메모리에서 지웁니다.
       </p>
       {c.links.length > 0 && (
         <div className="table-wrap">
@@ -484,7 +484,7 @@ export function DisableCertDialog({ c, all, def, onClose, onDone }: { c: StoreCe
   );
 }
 
-/** 지우기: 미연결·파기 대기만. 목록이 오래돼 연결됨이 된 인증서면 서버가 409 linked로 거절한다. */
+/** 지우기: 미연결·파기 대기만. 목록이 오래돼 연결됨이 된 인증서면 노드가 409 linked로 거절한다. */
 export function DeleteCertDialog({ c, all, onClose, onDone }: { c: StoreCert; all: StoreCert[]; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -575,9 +575,9 @@ export function RevokeDialog({ c, def, onClose, onDone }: { c: StoreCert; def: A
 /** 직접 받은 인증서를 이름 없이 올린다. 보관함이 SAN을 읽어 링크한다.
  * 비공개 키는 이 대화상자 메모리에만 있다가 한 번 보내고 지운다. */
 const METHOD_TEXT = { 'dns-01': 'DNS 확인', 'http-01': 'HTTP 확인' } as const;
-/** 이름마다 서버가 정한 확인 방식 (null이면 받을 수 없음 · 이유는 대기 이유) */
+/** 이름마다 노드가 정한 확인 방식 (null이면 받을 수 없음 · 이유는 대기 이유) */
 function MethodsText({ names, methods, reasons }: { names: string[]; methods?: Record<string, 'dns-01' | 'http-01' | null>; reasons?: Record<string, MethodReason> }) {
-  if (!methods) return <span className="muted">이름마다 서버가 정함</span>;
+  if (!methods) return <span className="muted">이름마다 노드가 정함</span>;
   const kinds = new Set(names.map((n) => methods[n] ?? null));
   const only = kinds.size === 1 ? [...kinds][0] : null;
   if (only) return <>{METHOD_TEXT[only]}</>;
@@ -653,7 +653,7 @@ export function UploadCertDialog({ onClose, onDone }: { onClose: () => void; onD
       }
     >
       <span className="small muted">이름은 넣지 않습니다. 보관함이 인증서 안의 이름(SAN)을 읽어, 등록된 도메인 아래 호스트에 알고리즘마다 링크합니다.</span>
-      <Field label="인증서 체인 (PEM)" hint="서버 인증서부터 중간 인증서까지 · 파일을 고르거나 붙여 넣기" error={chainBad ? 'BEGIN CERTIFICATE로 시작하는 PEM이 아닙니다' : undefined}>
+      <Field label="인증서 체인 (PEM)" hint="노드 인증서부터 중간 인증서까지 · 파일을 고르거나 붙여 넣기" error={chainBad ? 'BEGIN CERTIFICATE로 시작하는 PEM이 아닙니다' : undefined}>
         <input type="file" accept=".pem,.crt,.cer" onChange={(e) => readFile(e.target.files?.[0], setChain)} />
         <textarea className="mono" rows={4} value={chain} onChange={(e) => setChain(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" />
       </Field>

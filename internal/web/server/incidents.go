@@ -21,7 +21,7 @@ import (
 // Incidents (W2.3, UI-B3·B4): what the watcher opened and decided. Who
 // may see an incident is asked of sfcd on each request: cluster incidents
 // are the system administrators', app incidents belong to whoever has a
-// role in the workspace. Approving sends the action as the approver.
+// role in the tenant. Approving sends the action as the approver.
 
 // Decision kinds.
 const (
@@ -244,7 +244,7 @@ func (s *Server) loadIncidentByID(w http.ResponseWriter, r *http.Request, ws *we
 		return nil, false
 	}
 	if manage && !acc.can(in, true) {
-		writeError(w, http.StatusForbidden, "denied", "only the workspace's managers (app incidents) or system administrators (cluster incidents)")
+		writeError(w, http.StatusForbidden, "denied", "only the tenant's managers (app incidents) or system administrators (cluster incidents)")
 		return nil, false
 	}
 	return in, true

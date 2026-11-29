@@ -160,7 +160,7 @@ func (s *Server) handleNetworkChangePlan(w http.ResponseWriter, r *http.Request,
 			return "", nil, 0, &httpErr{http.StatusConflict, "no-pool", "the member has no address pool"}
 		}
 		if activeChange(m.Change) {
-			return "", nil, 0, &httpErr{http.StatusConflict, "change-pending", "this server already has a change in progress"}
+			return "", nil, 0, &httpErr{http.StatusConflict, "change-pending", "this node already has a change in progress"}
 		}
 		pool, err := netPool(req.CIDR, req.Gateway, m.Source.Pools[0].MTU)
 		if err != nil {
@@ -226,7 +226,7 @@ func changeVersions(n *sfc.Network) ([]tenancy.NetworkChangeVersion, error) {
 	var out []tenancy.NetworkChangeVersion
 	for _, m := range n.Members {
 		if m.Change == nil || m.Change.Phase != string(tenancy.ChangeFenced) {
-			return nil, &httpErr{http.StatusConflict, "not-fenced", "every server of the network must be fenced first (" + m.Node + ")"}
+			return nil, &httpErr{http.StatusConflict, "not-fenced", "every node of the network must be fenced first (" + m.Node + ")"}
 		}
 		out = append(out, tenancy.NetworkChangeVersion{Tenant: m.Source.Tenant, ID: m.ID, Generation: m.Change.Generation, Revision: m.Change.Revision})
 	}
@@ -295,7 +295,7 @@ func (s *Server) handleNetworkReconfigure(w http.ResponseWriter, r *http.Request
 			return "", nil, 0, &httpErr{http.StatusConflict, "not-tun", "only a TUN network has members to reconfigure"}
 		}
 		if len(req.Members) == 0 {
-			return "", nil, 0, invalid("members: at least one server (use retire to remove the network)")
+			return "", nil, 0, invalid("members: at least one node (use retire to remove the network)")
 		}
 		if len(req.Members) > 32 {
 			return "", nil, 0, invalid("members: at most 32")
@@ -304,7 +304,7 @@ func (s *Server) handleNetworkReconfigure(w http.ResponseWriter, r *http.Request
 		// server count must be turned off first.
 		for _, t := range tenancy.NetworkToggles() {
 			if !tenancy.ToggleAllowed(t, slices.Contains(n.Toggles, t), len(req.Members)) {
-				return "", nil, 0, &httpErr{http.StatusConflict, "toggle-not-allowed", fmt.Sprintf("turn %s off before changing to %d servers", t, len(req.Members))}
+				return "", nil, 0, &httpErr{http.StatusConflict, "toggle-not-allowed", fmt.Sprintf("turn %s off before changing to %d nodes", t, len(req.Members))}
 			}
 		}
 		versions, err := changeVersions(n)
@@ -355,17 +355,17 @@ func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request, ws *w
 	}
 	s.networkStep(w, r, ws, req.OpID, req, func(_ context.Context, _ sfc.Conn, n *sfc.Network, rev uint64) (string, any, uint64, error) {
 		if n.Kind != "tun" {
-			return "", nil, 0, &httpErr{http.StatusConflict, "not-tun", "only a TUN network takes more servers"}
+			return "", nil, 0, &httpErr{http.StatusConflict, "not-tun", "only a TUN network takes more nodes"}
 		}
 		for _, t := range tenancy.NetworkToggles() {
 			if !tenancy.ToggleAllowed(t, slices.Contains(n.Toggles, t), len(n.Members)+1) {
-				return "", nil, 0, &httpErr{http.StatusConflict, "toggle-not-allowed", fmt.Sprintf("turn %s off before adding a server", t)}
+				return "", nil, 0, &httpErr{http.StatusConflict, "toggle-not-allowed", fmt.Sprintf("turn %s off before adding a node", t)}
 			}
 		}
 		mtu := 0
 		for _, m := range n.Members {
 			if m.Node == req.Node {
-				return "", nil, 0, &httpErr{http.StatusConflict, "already-member", "the server is already in this network"}
+				return "", nil, 0, &httpErr{http.StatusConflict, "already-member", "the node is already in this network"}
 			}
 			if m.Draining || activeChange(m.Change) {
 				return "", nil, 0, &httpErr{http.StatusConflict, "member-changing", "finish the change on " + m.Node + " first"}
@@ -384,7 +384,7 @@ func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request, ws *w
 		for _, m := range n.Members {
 			for _, p := range m.Source.Pools {
 				if p.Prefix.Overlaps(d.Members[0].Pools[0].Prefix) {
-					return "", nil, 0, invalid("cidr must not overlap another server's pool")
+					return "", nil, 0, invalid("cidr must not overlap another node's pool")
 				}
 			}
 		}
@@ -412,10 +412,10 @@ func (s *Server) handleNetworkLeave(w http.ResponseWriter, r *http.Request, ws *
 		}
 		// The last server leaving deletes the network; its DNS goes off first.
 		if len(n.Members) == 1 && n.DNS != nil && n.DNS.Enabled {
-			return "", nil, 0, &httpErr{http.StatusConflict, "dns-enabled", "turn the network's DNS off before the last server leaves"}
+			return "", nil, 0, &httpErr{http.StatusConflict, "dns-enabled", "turn the network's DNS off before the last node leaves"}
 		}
 		if !m.Draining {
-			return "", nil, 0, &httpErr{http.StatusConflict, "not-drained", "drain the server first (POST …/change/drain)"}
+			return "", nil, 0, &httpErr{http.StatusConflict, "not-drained", "drain the node first (POST …/change/drain)"}
 		}
 		closed, err := memberClosed(ctx, c, m)
 		if err != nil {
@@ -458,7 +458,7 @@ func (s *Server) handleNetworkToggle(w http.ResponseWriter, r *http.Request, ws 
 			return "", nil, 0, &httpErr{http.StatusConflict, "same-value", "the toggle already has this value"}
 		}
 		if !tenancy.ToggleAllowed(t, req.On, len(n.Members)) {
-			return "", nil, 0, &httpErr{http.StatusConflict, "toggle-not-allowed", fmt.Sprintf("%s cannot be %v with %d servers", t, req.On, len(n.Members))}
+			return "", nil, 0, &httpErr{http.StatusConflict, "toggle-not-allowed", fmt.Sprintf("%s cannot be %v with %d nodes", t, req.On, len(n.Members))}
 		}
 		return sfc.ActionSetNetworkToggle, control.NetworkToggleSet{Tenant: r.PathValue("t"), Name: n.Name, Toggle: t, On: req.On}, expectedOr(req.Expected, rev), nil
 	})
@@ -507,7 +507,7 @@ func memberClosed(ctx context.Context, c sfc.Conn, m *sfc.NetworkMember) (sfc.Ne
 	}
 	switch {
 	case v.State == "unreachable":
-		return sfc.NetworkClosure{}, &httpErr{http.StatusConflict, "unreachable", "the server of " + m.Node + " does not answer"}
+		return sfc.NetworkClosure{}, &httpErr{http.StatusConflict, "unreachable", "the node of " + m.Node + " does not answer"}
 	case v.State != "closed" || v.Closure == nil:
 		msg := "containers on " + m.Node + " still use the network"
 		if v.PendingEndpoints != nil {
@@ -535,7 +535,7 @@ func (s *Server) handleNetworkChangeFence(w http.ResponseWriter, r *http.Request
 			return "", nil, 0, err
 		}
 		if m.Change == nil || m.Change.Phase != string(tenancy.ChangeDraining) {
-			return "", nil, 0, &httpErr{http.StatusConflict, "not-draining", "this server's change is not draining"}
+			return "", nil, 0, &httpErr{http.StatusConflict, "not-draining", "this node's change is not draining"}
 		}
 		closed, err := memberClosed(ctx, c, m)
 		if err != nil {

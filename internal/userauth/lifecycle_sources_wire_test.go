@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,7 +73,7 @@ func TestLifecycleSourceActualUserWireKeepsExactBodyEOFAndPageDigest(t *testing.
 							return err
 						}
 						request, err := schema.Decode[Request](envelope.Body)
-						if err != nil || !request.validMethodFields() || !request.validQuerySelectors() {
+						if err != nil || !request.validShape() || !request.validQuerySelectors() {
 							return sfcp.ErrFrame
 						}
 						if _, err = binding.binding(conn, frame.Kind, envelope); err != nil {
@@ -80,7 +81,7 @@ func TestLifecycleSourceActualUserWireKeepsExactBodyEOFAndPageDigest(t *testing.
 						}
 						digest := sha256.Sum256(frame.Fields[0].Value)
 						if request.Method == "lifecycle-source-stage" {
-							metadata := LifecycleStageResult{Node: "node", Owner: node.Public, Descriptor: d, Upload: upload}
+							metadata := api.LifecycleStageResult{Node: "node", Owner: node.Public, Descriptor: d, Upload: upload}
 							if err = binding.respond(stream, frame, digest, dataReply("continue", metadata)); err != nil {
 								return err
 							}
@@ -100,10 +101,10 @@ func TestLifecycleSourceActualUserWireKeepsExactBodyEOFAndPageDigest(t *testing.
 							}
 							fact := checker.SourceFact{Upload: &upload, Schema: 1, Cluster: c.Cluster, Owner: node.Public, Tenant: d.Tenant, Digest: d.Digest, Length: d.Length, SDK: 1}
 							fact.Signature = ed25519.Sign(node.Private, checker.SourceFactBytes(fact))
-							result := LifecycleStageResult{Node: "node", Owner: node.Public, Descriptor: d, Upload: upload, Source: &fact}
+							result := api.LifecycleStageResult{Node: "node", Owner: node.Public, Descriptor: d, Upload: upload, Source: &fact}
 							return binding.respond(stream, frame, digest, dataReply("ok", result))
 						}
-						var typed LifecycleSourceQuery
+						var typed api.LifecycleSourceQuery
 						if request.Method != "lifecycle-source" || strict(request.Params, &typed) != nil {
 							return sfcp.ErrFrame
 						}
@@ -188,20 +189,20 @@ func TestLifecycleSourceActualUserWireKeepsExactBodyEOFAndPageDigest(t *testing.
 func TestLifecycleSourceRequestsCannotBorrowOtherMethodSelectors(t *testing.T) {
 	d := streamedSource([]byte("package checker\n"))
 	id := [32]byte{1}
-	request, err := stageRequest("lifecycle-source-stage", CheckerStageQuery{Tenant: "tenant", Source: d, Upload: id})
-	if err != nil || !request.validMethodFields() || !request.validQuerySelectors() {
+	request, err := stageRequest("lifecycle-source-stage", api.CheckerStageQuery{Tenant: "tenant", Source: d, Upload: id})
+	if err != nil || !request.validShape() || !request.validQuerySelectors() {
 		t.Fatal("valid editor upload")
 	}
-	recover, _ := stageRequest("lifecycle-source-recover", CheckerStageQuery{Tenant: "tenant", Source: d, Upload: id})
+	recover, _ := stageRequest("lifecycle-source-recover", api.CheckerStageQuery{Tenant: "tenant", Source: d, Upload: id})
 	if recover.validQuerySelectors() {
 		t.Fatal("recover without its provider node admitted")
 	}
-	noUpload, _ := stageRequest("lifecycle-source-stage", CheckerStageQuery{Tenant: "tenant", Source: d})
-	withNode, _ := stageRequest("lifecycle-source-recover", CheckerStageQuery{Tenant: "tenant", Node: "node", Source: d, Upload: id})
-	for _, change := range []func(*Request){func(r *Request) { r.After = "cursor" }, func(r *Request) { r.Method = "whoami" }, func(r *Request) { r.Params = noUpload.Params }, func(r *Request) { r.Tenant = "other" }, func(r *Request) { r.Method = "checker-source-stage"; r.Params = withNode.Params }} {
+	noUpload, _ := stageRequest("lifecycle-source-stage", api.CheckerStageQuery{Tenant: "tenant", Source: d})
+	withNode, _ := stageRequest("lifecycle-source-recover", api.CheckerStageQuery{Tenant: "tenant", Node: "node", Source: d, Upload: id})
+	for _, change := range []func(*Request){func(r *Request) { r.Method = "whoami" }, func(r *Request) { r.Params = noUpload.Params }, func(r *Request) { r.Method = "checker-source-stage"; r.Params = withNode.Params }} {
 		copy := request
 		change(&copy)
-		if copy.validMethodFields() && copy.validQuerySelectors() {
+		if copy.validShape() && copy.validQuerySelectors() {
 			t.Fatal("mixed editor request admitted")
 		}
 	}
@@ -211,40 +212,42 @@ func TestRQ11SourceSelectorsKeepEarlierTypedBoundaries(t *testing.T) {
 	descriptor := streamedSource([]byte("package checker\n"))
 	upload := [32]byte{1}
 	call := servicecall.Request{App: "shop", Service: "api", Port: 8080, Path: "/", Method: "POST"}
-	callInput := ServiceCallInput{Digest: sha256.Sum256(nil)}
+	callInput := api.ServiceCallInput{Digest: sha256.Sum256(nil)}
 	probe := deployment.GitProbeRequest{App: "shop", Repository: "https://git.example/repo.git", Branch: "main", Path: "app.yaml"}
 	earlier := []Request{
 		callRequest(call, callInput),
 		probeRequest(probe),
-		{Method: "standalone-list", Tenant: "tenant", Standalone: &control.StandaloneQuery{}},
+		typedRequest(t, api.StandaloneListMethod, api.StandaloneListQuery{Tenant: "tenant"}),
 	}
 	for _, request := range earlier {
-		if !request.validMethodFields() || !request.validQuerySelectors() {
+		if !request.validShape() || !request.validQuerySelectors() {
 			t.Fatal("earlier typed method lost", request.Method)
 		}
-		request.Params = json.RawMessage(`{"Tenant":"tenant"}`)
-		if request.validMethodFields() || request.validQuerySelectors() {
+		request.Params = json.RawMessage(`{"Tenant":"tenant","Upload":[1]}`)
+		if request.validShape() {
 			t.Fatal("source selector crossed earlier method", request.Method)
 		}
 	}
-	stage, err := stageRequest("lifecycle-source-stage", CheckerStageQuery{Tenant: descriptor.Tenant, Source: descriptor, Upload: upload})
+	stage, err := stageRequest("lifecycle-source-stage", api.CheckerStageQuery{Tenant: descriptor.Tenant, Source: descriptor, Upload: upload})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sources := []Request{stage}
 	for _, source := range sources {
-		if !source.validMethodFields() || !source.validQuerySelectors() {
+		if !source.validShape() || !source.validQuerySelectors() {
 			t.Fatal("valid source method lost", source.Method)
 		}
 		for _, mutate := range []func(*Request){
 			func(r *Request) { r.Params = json.RawMessage("{}") },
 			func(r *Request) { r.Params = callRequest(call, callInput).Params },
 			func(r *Request) { r.Params = probeRequest(probe).Params },
-			func(r *Request) { r.Standalone = &control.StandaloneQuery{Name: "debug"} },
+			func(r *Request) {
+				r.Params = typedRequest(t, api.StandaloneGetMethod, api.StandaloneGetQuery{Tenant: "tenant", Name: "debug"}).Params
+			},
 		} {
 			bad := source
 			mutate(&bad)
-			if bad.validMethodFields() || bad.validQuerySelectors() {
+			if bad.validShape() || bad.validQuerySelectors() {
 				t.Fatal("source request borrowed earlier feature fields", source.Method)
 			}
 		}
@@ -253,10 +256,10 @@ func TestRQ11SourceSelectorsKeepEarlierTypedBoundaries(t *testing.T) {
 	// No transport is installed: every finite query must still reach normal
 	// transport admission rather than the unsupported-method branch.
 	for _, request := range earlier {
-		if request.Method == "service-call" || request.Method == "cd-probe" {
-			continue // POST and the provider probe have their own client paths.
+		if request.Method == "service-call" || request.Method == "cd-probe" || request.Method == api.StandaloneListMethod.Name {
+			continue // POST, the provider probe and typed reads have their own client paths.
 		}
-		if _, err := client.query(context.Background(), client.Peers[0], session, request); !errors.Is(err, sfcp.ErrAdmission) {
+		if _, err := rawQuery(context.Background(), client, client.Peers[0], session, request); !errors.Is(err, sfcp.ErrAdmission) {
 			t.Fatal("SDK finite query disconnected", request.Method, err)
 		}
 	}

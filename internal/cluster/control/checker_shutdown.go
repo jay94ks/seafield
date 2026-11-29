@@ -15,12 +15,11 @@ import (
 )
 
 type CheckerShutdownRequest struct {
-	Schema   uint8
-	Task     deployment.ObjectRef
-	Binding  [32]byte
-	Stop     checker.ShutdownScope
-	At       int64
-	Compiled *checker.CompiledFact `json:",omitempty"`
+	Schema  uint8
+	Task    deployment.ObjectRef
+	Binding [32]byte
+	Stop    checker.ShutdownScope
+	At      int64
 }
 
 type CheckerShutdownPermit struct {
@@ -129,9 +128,6 @@ func (p Policy) checkerShutdownContext(s state.State, caller [32]byte, q Checker
 		if !current.AllowsSource(fact) {
 			return deny()
 		}
-	}
-	if q.Compiled != nil && ValidateCheckerCompiledMetadata(book, service.LifecycleProgram, current, q.Compiled.Build.Recipe.Source, *q.Compiled) != nil {
-		return deny()
 	}
 	raw, _ := json.Marshal(service.LifecycleProgram)
 	return CheckerShutdownPermit{Schema: 1, Task: q.Task, Binding: q.Binding, Program: sha256.Sum256(raw), Stop: q.Stop, Index: s.Index()}, nil

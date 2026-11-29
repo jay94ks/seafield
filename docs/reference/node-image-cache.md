@@ -1,6 +1,6 @@
 # 노드의 미사용 이미지 캐시 정리
 
-현재 RQ4 서버·CLI 연결 단계이며 마지막 실행 검증 전이다. 이 기능은 시스템 관리자가 선택한 노드의 Docker 이미지 캐시를 계획하고, 명시한 immutable image ID들만 삭제한다. 내장 registry의 manifest/blob이나 Volume·BuildKit 캐시를 삭제하지 않는다.
+현재 RQ4 노드·CLI 연결 단계이며 마지막 실행 검증 전이다. 이 기능은 시스템 관리자가 선택한 노드의 Docker 이미지 캐시를 계획하고, 명시한 immutable image ID들만 삭제한다. 내장 registry의 manifest/blob이나 Volume·BuildKit 캐시를 삭제하지 않는다.
 
 ```sh
 # 각 이미지의 실제 사용 수와 수락된 참조 수를 확인한다.
@@ -20,7 +20,7 @@ ID는 `sha256:`와64개 소문자 hex다. 이름·tag·축약 ID를 삭제 대�
 
 계획은 owner의 실제 Docker SDK `ImageList`·`ContainerList(All=true)`와 현재 quorum의 공유 참조를 사용한다. 이미지 summary의 `Containers=-1`을0으로 읽지 않는다. 정지 컨테이너와 다른 owner의 실제 컨테이너도 참조에 포함한다.
 
-공유 참조는 해당 노드의 현재 Task source, 미제거 claim, 수락된 실행의 Task, 살아 있는 compiled lifecycle이 사용할 빌더 노드의 컴파일러 이미지와 미종결 compile job을 포함한다. 하나의 논리 key/정규화 참조는 중복 합산하지 않는다. 실행이 Closed여도 아직 미제거 claim이 있으면 그 참조를 유지한다. 모든 관련 참조를 읽지 못하면 미사용으로 처리하지 않는다.
+공유 참조는 해당 노드의 현재 Task source, 미제거 claim, 수락된 실행의 Task를 포함한다. 하나의 논리 key/정규화 참조는 중복 합산하지 않는다. 실행이 Closed여도 아직 미제거 claim이 있으면 그 참조를 유지한다. 모든 관련 참조를 읽지 못하면 미사용으로 처리하지 않는다.
 
 각 Image의 `Containers==0 && References==0`이어야 삭제 가능한 미사용 이미지다. 목록에는 보호된 이미지도 그 수치와 함께 보일 수 있다. `Bytes`는 SDK가 보고한 이미지 크기이며 공유 layer를 고려한 실제 회수량이 아니다. 이미지 ID와 manifest digest는 다를 수 있으므로 원 ID와 정규화 RepoTags/RepoDigests 별칭을 함께 검사한다.
 

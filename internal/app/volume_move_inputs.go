@@ -7,7 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -38,7 +38,7 @@ func (r *Runtime) observeVolumeMoveInputs(ctx context.Context, caller [32]byte, 
 	stage := "freshness"
 	defer func() {
 		if failure != nil && (r.ctx == nil || r.ctx.Err() == nil) {
-			log.Printf("volume move input observation failed: move=%q stage=%s", request.Selection.ID, stage)
+			logsub.Warnf(logsub.Volume, "volume move input observation failed: move=%q stage=%s", request.Selection.ID, stage)
 		}
 	}()
 	now := time.Now().Unix()
@@ -127,7 +127,7 @@ func (r *Runtime) observeVolumeMoveInputs(ctx context.Context, caller [32]byte, 
 	}
 	now = time.Now().Unix()
 	stage = "proof-freshness"
-	if observedAt > now || now-observedAt > 30 {
+	if !access.Recent(observedAt, now, 30) {
 		return out, sfcp.ErrAdmission
 	}
 	out = control.VolumeMoveInputProof{Schema: 1, Selection: request.Selection, Binding: latest.Job.Digest(), ReadSet: request.ReadSet, Consumer: r.Identity.Public, At: observedAt}

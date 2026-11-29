@@ -28,7 +28,7 @@ func ingressCommand(g *globals) *cli.Command {
 		Name:  "ingress",
 		Short: "Look at and control external access to apps",
 		Long: `Ingress routes are declared in app.yaml. These commands show what each
-server actually serves, block traffic for a while, and change the gateway
+node actually serves, block traffic for a while, and change the gateway
 listeners, load balancing and drains on top of the app's routes.`,
 		Sub: []*cli.Command{
 			ingressListCommand(g),
@@ -109,7 +109,7 @@ func ingressListCommand(g *globals) *cli.Command {
 	var scope ingressScope
 	return &cli.Command{
 		Name:  "list",
-		Short: "List ingresses and their state on each server",
+		Short: "List ingresses and their state on each node",
 		Flags: func(fs *flag.FlagSet) { scope.register(fs, true) },
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 {

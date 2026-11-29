@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"net/http"
 	"net/url"
@@ -18,7 +19,7 @@ import (
 	"sync"
 
 	"github.com/jay94ks/seafield/internal/registry"
-	"github.com/jay94ks/seafield/internal/userauth"
+
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -63,7 +64,7 @@ func (s *Server) registryClient(ctx context.Context, ws *webSession, tenant, id,
 	}
 	var authority string
 	login := func(ctx context.Context) (string, []byte, error) {
-		var cred userauth.RegistryCredential
+		var cred api.RegistryCredential
 		err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 			var err error
 			cred, err = c.RegistryCredential(ctx, tenant, sfc.RegistryCredentialRequest{ID: id, Repository: repo, Actions: actions})

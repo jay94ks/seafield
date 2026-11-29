@@ -38,6 +38,12 @@ func Layout(members []Member) []ChunkSpec {
 // its space now and fails when a partition is short; on failure the files
 // made so far are removed.
 func Create(spec Spec, grow bool) error {
+	return CreateSome(spec, grow, func(int, ChunkSpec) bool { return true })
+}
+
+// CreateSome makes the chunk files of spec that want picks (by copy index
+// and chunk), as Create does; a replaced mirror member uses it.
+func CreateSome(spec Spec, grow bool, want func(copyIndex int, c ChunkSpec) bool) error {
 	if !spec.Valid() {
 		return errors.New("diskfs: invalid spec")
 	}
@@ -54,6 +60,9 @@ func Create(spec Spec, grow bool) error {
 	}
 	for n, chunks := range spec.Copies {
 		for i, c := range chunks {
+			if !want(n, c) {
+				continue
+			}
 			if err := os.MkdirAll(c.Dir, 0o700); err != nil {
 				return fail(err)
 			}

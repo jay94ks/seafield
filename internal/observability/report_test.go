@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/access"
 	"strings"
 	"testing"
 )
@@ -42,7 +43,7 @@ func TestNodeObservationSignatureAndOneSourceRemainMeasurementsOnly(t *testing.T
 			t.Fatal("mutated/mixed source observation accepted")
 		}
 	}
-	if Fresh(1001, 1000) || Fresh(0, 1000) || Fresh(1000, 1000+MaxAge+1) || !Fresh(1000, 1000+MaxAge) {
+	if Fresh(1001+access.MaxClockSkewSeconds*1000, 1000) || !Fresh(1001, 1000) || Fresh(0, 1000) || Fresh(1000, 1000+MaxAge+1) || !Fresh(1000, 1000+MaxAge) {
 		t.Fatal("future/missing/stale observation promoted")
 	}
 }
@@ -92,6 +93,22 @@ func TestLinkViaNamesAThirdMemberOnALiveLink(t *testing.T) {
 		}
 		if c.via == "" && bytes.Contains(raw, []byte(`"Via"`)) {
 			t.Fatal("direct link serialized an empty Via")
+		}
+	}
+}
+
+func TestForwardBlocksAreFixedCodesAndKernelNames(t *testing.T) {
+	if !(ForwardBlock{Code: "DOCKER_LEFTOVER", Family: "ip", Table: "nat", Chain: "DOCKER"}).valid() {
+		t.Fatal("valid row refused")
+	}
+	for name, bad := range map[string]ForwardBlock{
+		"code":   {Code: "OTHER", Family: "ip", Table: "filter", Chain: "FORWARD"},
+		"family": {Code: "FORWARD_POLICY_DROP", Family: "arp", Table: "filter", Chain: "FORWARD"},
+		"table":  {Code: "FORWARD_POLICY_DROP", Family: "ip", Table: "a b", Chain: "FORWARD"},
+		"chain":  {Code: "FORWARD_POLICY_DROP", Family: "ip", Table: "filter", Chain: ""},
+	} {
+		if bad.valid() {
+			t.Fatal(name)
 		}
 	}
 }

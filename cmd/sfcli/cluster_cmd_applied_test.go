@@ -3,14 +3,13 @@
 package main
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
-
-	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 func TestAppliedTextShowsReportAge(t *testing.T) {
 	applied := uint64(65)
-	n := userauth.RaftNodeStatus{AppliedIndex: &applied, ObservedAt: 100_000}
+	n := api.RaftNodeStatus{AppliedIndex: &applied, ObservedAt: 100_000}
 	if got := appliedText(n, 102_000); got != "65" {
 		t.Fatal("fresh report shows an age:", got)
 	}

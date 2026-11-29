@@ -26,7 +26,7 @@ import (
 // the chosen one to a built-in registry under the name and tag the user
 // picks. The archive lives in the web's data folder until it is deleted or
 // a day passes. Pushing needs a push credential sfcd issues for the
-// repository; the web only gates the use of its disk on the workspace
+// repository; the web only gates the use of its disk on the tenant
 // manager role sfcd reports.
 
 const (

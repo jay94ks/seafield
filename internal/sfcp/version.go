@@ -5,7 +5,7 @@ package sfcp
 import (
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"strconv"
 	"strings"
 )
@@ -71,9 +71,9 @@ func (t *Transport) checkPeerVersion(peer Peer, theirs string) error {
 	}
 	if t.logVersionOnce(peer.Key, theirs) {
 		if theirMajor != ourMajor {
-			log.Printf("SFCP peer %s runs sfcd %s (major %d); this node runs %s (major %d). Majors differ, so it is not connected", name, theirs, theirMajor, t.version, ourMajor)
+			logsub.Infof(logsub.SFCP, "SFCP peer %s runs sfcd %s (major %d); this node runs %s (major %d). Majors differ, so it is not connected", name, theirs, theirMajor, t.version, ourMajor)
 		} else {
-			log.Printf("SFCP peer %s runs sfcd %s; this node runs %s (same major, connected)", name, theirs, t.version)
+			logsub.Infof(logsub.SFCP, "SFCP peer %s runs sfcd %s; this node runs %s (same major, connected)", name, theirs, t.version)
 		}
 	}
 	if theirMajor != ourMajor {

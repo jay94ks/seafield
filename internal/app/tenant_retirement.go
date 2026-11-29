@@ -166,18 +166,13 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 	}
 	// These counters cover finite in-flight artifact IO, not other tenants'
 	// running services or retained immutable cache bytes.
-	if r.checkerSources != nil {
-		if err := add(r.checkerSources.TenantActivity(tenant)); err != nil {
+	if r.checkers.sources != nil {
+		if err := add(r.checkers.sources.TenantActivity(tenant)); err != nil {
 			return activity, err
 		}
 	}
-	if r.checkerCompiler != nil {
-		if err := add(r.checkerCompiler.TenantActivity(tenant)); err != nil {
-			return activity, err
-		}
-	}
-	if r.imageBuildNative != nil {
-		if err := add(r.imageBuildNative.TenantActivity(tenant)); err != nil {
+	if r.imageBuild.native != nil {
+		if err := add(r.imageBuild.native.TenantActivity(tenant)); err != nil {
 			return activity, err
 		}
 	} else if r.reports != nil {
@@ -201,8 +196,8 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 			return activity, err
 		}
 	}
-	if r.volumeRestores != nil {
-		count, err := tenantPendingJournal(r.volumeRestores.Keys(), r.volumeRestores.Read, func(raw string) (bool, error) {
+	if r.volume.restores != nil {
+		count, err := tenantPendingJournal(r.volume.restores.Keys(), r.volume.restores.Read, func(raw string) (bool, error) {
 			binding, err := schema.Decode[control.VolumeRestoreBinding]([]byte(raw))
 			return binding.Target.Scope.Tenant == tenant, err
 		})
@@ -210,8 +205,8 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 			return activity, err
 		}
 	}
-	if r.backupArtifacts != nil {
-		owner := r.backupArtifacts
+	if r.volume.backups != nil {
+		owner := r.volume.backups
 		if !owner.mu.TryLock() {
 			activity.Resources++
 		} else {
@@ -244,19 +239,19 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 			}
 		}
 	}
-	if !r.registryMu.TryLock() {
+	if !r.registry.mu.TryLock() {
 		activity.Resources++
 	} else {
-		if r.registryFailed.Load() {
-			r.registryMu.Unlock()
+		if r.registry.failed.Load() {
+			r.registry.mu.Unlock()
 			return activity, errors.New("registry owner requires recovery")
 		}
-		for _, row := range r.registryRecords {
+		for _, row := range r.registry.records {
 			if row.Spec.Tenant == tenant && row.Run != nil && (row.Phase != "closed" || !row.IOClosed || !row.PinReturned) {
 				activity.Writers++
 			}
 		}
-		r.registryMu.Unlock()
+		r.registry.mu.Unlock()
 	}
 	// Inventory SDK objects even when a local journal is already terminal.
 	// List errors are Unknown; objects from another tenant are left untouched.

@@ -12,7 +12,7 @@ describe('계약 DTO → 화면 모델', () => {
     expect(s.rootRevision).toBe(0);
   });
 
-  it('서버: 가입 대기는 관측보다 가입 정보가 우선', () => {
+  it('노드: 가입 대기는 관측보다 가입 정보가 우선', () => {
     const nodes = mergeNodes(
       [{ id: 'n1', key: 'k', endpoint: 'e', revision: 1, phase: 'pending', voter: false, admitsWork: false }],
       [{ node: 'n1', status: 'ready', role: 'non-voter', cpuPercent: 3, memUsed: 1, memTotal: 2, diskUsed: 1, diskTotal: 2, containers: 0, observedAt: 1 }],

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,7 +201,7 @@ func verifyComposeAppScopeCLI(t *testing.T, ctx context.Context, root string, ca
 	login()
 	client, session = current()
 	for _, resume := range []bool{false, true} {
-		var recovered userauth.Reply
+		var recovered api.OperationReply
 		if resume {
 			recovered, err = client.Resume(ctx, peer, session, origin)
 		} else {

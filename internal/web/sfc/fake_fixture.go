@@ -13,7 +13,7 @@ import (
 )
 
 // Fixture is the seed state of a Fake. DefaultFixture matches the design
-// canvas (작업 공간 shop/payments, 서버 node-a..node-d, 앱 php-shop 등).
+// canvas (테넌트 shop/payments, 노드 node-a..node-d, 앱 php-shop 등).
 // All data is fictional; passwords and keys here are for the fake only.
 type Fixture struct {
 	Cluster [32]byte

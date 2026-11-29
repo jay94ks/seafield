@@ -3,6 +3,7 @@
 package control
 
 import (
+	"encoding/json"
 	"net/netip"
 	"slices"
 	"strings"
@@ -370,4 +371,43 @@ func (p Policy) TenantCertificates(s state.State, tenant string, at int64) ([]Te
 		out = append(out, v)
 	}
 	return out, c.Revision, nil
+}
+
+// waitingIngressHosts lists the route hosts of decls that would wait for a
+// system administrator's approval (HostPending) if deployed now, sorted.
+// Refused hosts are not here: planning already refuses them.
+func (p Policy) waitingIngressHosts(s state.State, tenant string, decls []deployment.IngressDeclaration) ([]string, error) {
+	if tenant == "" || tenant == deployment.ClusterAppTenant || len(decls) == 0 {
+		return nil, nil
+	}
+	c, err := p.Certificates(s)
+	if err != nil {
+		return nil, err
+	}
+	users, err := p.Catalog(s)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range decls {
+		for _, use := range ingressRouteUsesOf(tenant, "", d.Node, d) {
+			if st, code := hostJudgment(c, users, tenant, use.Host); code == "" && st == HostPending && !slices.Contains(out, use.Host) {
+				out = append(out, use.Host)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// planIngressDeclarations reads the ingress declarations of plan.
+func planIngressDeclarations(plan deployment.Blueprint) []deployment.IngressDeclaration {
+	var out []deployment.IngressDeclaration
+	for _, step := range plan.Steps() {
+		var d deployment.IngressDeclaration
+		if step.Kind == "ingress" && json.Unmarshal(step.Goal, &d) == nil {
+			out = append(out, d)
+		}
+	}
+	return out
 }

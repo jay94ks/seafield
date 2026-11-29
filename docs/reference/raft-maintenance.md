@@ -1,6 +1,6 @@
 # Raft 수동 snapshot·로그 압축
 
-RQ4 서버·CLI 연결은 마지막 실행 검증 전이다. UI는 이 API를 소비하며 별도 작업에서 구현한다. 수동 압축은 관리 변경을 중지하거나 원장 epoch를 교체하지 않고 각 노드의 기존 Raft SDK snapshot 기능을 실행한다.
+RQ4 노드·CLI 연결은 마지막 실행 검증 전이다. UI는 이 API를 소비하며 별도 작업에서 구현한다. 수동 압축은 관리 변경을 중지하거나 원장 epoch를 교체하지 않고 각 노드의 기존 Raft SDK snapshot 기능을 실행한다.
 
 ```sh
 # 기본: 설치된 voter 전체, 한 대씩, 현재 leader는 마지막

@@ -260,12 +260,12 @@ func verifyCDCandidateDecisionNative(t *testing.T, ctx context.Context, owners *
 		t.Fatal("original candidate approval executed twice", err)
 	}
 	// The credential has no permission for a new non-CD management change.
-	view, err := gateClient.Query(ctx, peer, gateSession, "apps", "tenant")
+	view, err := gateClient.AppPage(ctx, peer, gateSession, "tenant", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var selected *control.AppView
-	for _, row := range view.Apps {
+	for _, row := range view.Items {
 		if row.App == appName {
 			selected = &row
 		}
@@ -382,14 +382,14 @@ func composeCDNativeView(ctx context.Context, c userauth.Client, peer sfcp.Peer,
 		if err != nil {
 			return control.AppView{}, false, err
 		}
-		for _, row := range reply.Apps {
+		for _, row := range reply.Items {
 			if row.App == appName {
 				return row, true, nil
 			}
 		}
-		if reply.AppsNext == "" {
+		if reply.Next == "" {
 			return control.AppView{}, false, nil
 		}
-		after = reply.AppsNext
+		after = reply.Next
 	}
 }

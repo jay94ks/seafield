@@ -63,7 +63,7 @@ symlink·장치/FIFO·다른 파일의 hardlink·외부 URL/inline descriptor는
 이 예산은 기존 registry 입력/metadata 경계이며 파일시스템 hard quota를 뜻하지 않는다.
 
 OCI 라이브러리는 확인한 원 layout FD에서 읽는다. 라이브러리의 lazy layer/config I/O가
-끝난 뒤 해당 reader를 닫아야 작업 공간 삭제와 cache 점유 반환이 가능하다. 검사 실패 시
+끝난 뒤 해당 reader를 닫아야 테넌트 삭제와 cache 점유 반환이 가능하다. 검사 실패 시
 reader를 반환하며 원 작업의 실패·정리는 실제 owner가 별도로 정산한다. 출력 검사 성공은
 registry 게시나 공유 job 성공의 증거가 아니다.
 

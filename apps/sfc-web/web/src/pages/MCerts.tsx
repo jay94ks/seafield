@@ -111,7 +111,7 @@ function MStoreCertDetail({ id }: { id: string }) {
           key: `${l.host}|${l.alg}`,
           title: <span className="mono">{l.host}</span>,
           badge: ['un', ALG_LABEL[l.alg] ?? l.alg],
-          lines: [l.servedBy?.length ? `서빙 ${l.servedBy.join(', ')}` : '서빙하는 서버 없음'],
+          lines: [l.servedBy?.length ? `서빙 ${l.servedBy.join(', ')}` : '서빙하는 노드 없음'],
         }))}
       />
     </>

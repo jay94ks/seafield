@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -69,7 +70,10 @@ func nodeAdmissionFixture(t *testing.T) (membership.Directory, access.Catalog, [
 
 func TestNodeIngressSeparatesActiveAttestationRecoveryAndOriginalReceipts(t *testing.T) {
 	d, catalog, ak, bk := nodeAdmissionFixture(t)
-	fresh := Request{Method: "submit", Operation: &control.UserOperation{Change: control.Change{Action: "create-tenant"}}}
+	fresh := Request{Method: api.SubmitMethod.Name}
+	if operationIngressAction(control.UserOperation{Change: control.Change{Action: "create-tenant"}}) {
+		t.Fatal("new workflow action counted as winding down")
+	}
 	if !nodeIngressAllowed(ak, d, catalog, fresh, Envelope{}, false) {
 		t.Fatal("active ingress was denied")
 	}
@@ -95,8 +99,8 @@ func TestNodeIngressSeparatesActiveAttestationRecoveryAndOriginalReceipts(t *tes
 		t.Fatal("unknown relay bypassed ingress admission")
 	}
 	for _, action := range []string{"restore-node", "resume-node-operation", "down-app", "resume-app-retirement", "cancel-volume-move", "release-volume", "vault-observe-write", "vault-abandon-write", "stop-registry", "begin-volume-move"} {
-		request := Request{Method: "resume", Operation: &control.UserOperation{Change: control.Change{Action: action}}}
-		if !nodeIngressAllowed(ak, d, catalog, request, Envelope{}, false) {
+		op := control.UserOperation{Change: control.Change{Action: action}}
+		if !nodeIngressAllowed(ak, d, catalog, Request{Method: api.ResumeMethod.Name}, Envelope{}, operationIngressAction(op)) {
 			t.Fatal("original recovery action blocked", action)
 		}
 	}
@@ -106,24 +110,24 @@ func TestNodeIngressSeparatesActiveAttestationRecoveryAndOriginalReceipts(t *tes
 			change.Target.Members = []tenancy.TUNNode{{Node: "node-a"}}
 		}
 		raw, _ := json.Marshal(change)
-		request := Request{Method: "submit", Operation: &control.UserOperation{Change: control.Change{Action: "reconfigure-tun-network", Payload: raw}}}
-		if nodeIngressAllowed(ak, d, catalog, request, Envelope{}, false) == replacement {
+		op := control.UserOperation{Change: control.Change{Action: "reconfigure-tun-network", Payload: raw}}
+		if nodeIngressAllowed(ak, d, catalog, Request{Method: api.SubmitMethod.Name}, Envelope{}, operationIngressAction(op)) == replacement {
 			t.Fatal("network retirement admitted replacement membership", replacement)
 		}
 	}
 	for _, enabled := range []bool{false, true} {
 		raw, _ := json.Marshal(services.ManagedDNSDefinition{Schema: 1, Tenant: "tenant", Network: "network", Policy: services.ManagedDNSPolicy{Enabled: enabled}})
-		request := Request{Method: "submit", Operation: &control.UserOperation{Change: control.Change{Action: "configure-network-dns", Payload: raw}}}
-		if nodeIngressAllowed(ak, d, catalog, request, Envelope{}, false) == enabled {
+		op := control.UserOperation{Change: control.Change{Action: "configure-network-dns", Payload: raw}}
+		if nodeIngressAllowed(ak, d, catalog, Request{Method: api.SubmitMethod.Name}, Envelope{}, operationIngressAction(op)) == enabled {
 			t.Fatal("DNS disable and new serving policy were conflated", enabled)
 		}
 	}
-	for _, method := range []string{"app-plan-stream", "checker-source-stage", "checker-module-stage", "registry-credential"} {
+	for _, method := range []string{"app-plan-stream", "checker-source-stage", "registry-credential"} {
 		if nodeIngressAllowed(ak, d, catalog, Request{Method: method}, Envelope{}, false) {
 			t.Fatal("new data admission on isolated ingress", method)
 		}
 	}
-	for _, method := range []string{"members", "whoami", "result", "app-operation", "checker-source-recover", "checker-module-recover"} {
+	for _, method := range []string{"members", "whoami", "result", "app-operation", "checker-source-recover"} {
 		if !nodeIngressAllowed(ak, d, catalog, Request{Method: method}, Envelope{}, false) {
 			t.Fatal("original read/recovery blocked", method)
 		}
@@ -228,6 +232,40 @@ func TestClusterBackupAdmitsMembersOnly(t *testing.T) {
 	for _, relay := range []*Relay{nil, {Node: bk}, {Node: stranger}} {
 		if got, want := clusterBackupAdmits(ak, d, Envelope{Relay: relay}), nodeIngressAllowed(ak, d, access.Catalog{}, Request{Method: "volumes"}, Envelope{Relay: relay}, false); got != want {
 			t.Fatal("backup admission differs from the read admission it replaces", relay, got, want)
+		}
+	}
+}
+
+// change-watch and node-shell-open admit on their own: the same answer the
+// Request name they used to borrow got (no rule: a working server only).
+func TestWorkIngressAdmitsLikeTheBorrowedName(t *testing.T) {
+	d, _, ak, bk := nodeAdmissionFixture(t)
+	stranger := [32]byte{99}
+	for _, self := range [][32]byte{ak, bk, stranger} {
+		for _, relay := range []*Relay{nil, {Node: ak}, {Node: bk}, {Node: stranger}} {
+			for _, name := range []string{"change-watch", "node-shell-open"} {
+				if got, want := workIngressAdmits(self, d, Envelope{Relay: relay}), nodeIngressAllowed(self, d, access.Catalog{}, Request{Method: name}, Envelope{Relay: relay}, false); got != want {
+					t.Fatal("stream admission differs from the borrowed name", name, self == ak, relay, got, want)
+				}
+			}
+		}
+	}
+	if !workIngressAdmits(ak, d, Envelope{}) || workIngressAdmits(stranger, d, Envelope{}) {
+		t.Fatal("work ingress fixture")
+	}
+}
+
+// submit, result and resume are typed: the operation travels in Params,
+// and the old shape with Request.Operation is refused.
+func TestOperationMethodsAreTyped(t *testing.T) {
+	op := control.UserOperation{Schema: 1, Change: control.Change{Schema: 1, Action: "create-tenant", Principal: "admin", Payload: json.RawMessage(`{}`)}, RequestID: "r", Epoch: 1}
+	if _, err := op.Command(); err != nil {
+		t.Skip("fixture operation does not encode", err)
+	}
+	params, _ := json.Marshal(api.OperationParams{Operation: op})
+	for _, m := range []string{api.SubmitMethod.Name, api.ResultMethod.Name, api.ResumeMethod.Name} {
+		if method, got, ok := operationMethod(Request{Schema: 1, Method: m, Params: params}); !ok || method != m || got.RequestID != "r" {
+			t.Fatal("typed operation refused", m)
 		}
 	}
 }

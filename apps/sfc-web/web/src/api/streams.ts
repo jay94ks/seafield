@@ -81,7 +81,7 @@ export const toB64 = (u: Uint8Array) => {
 };
 const decoder = new TextDecoder();
 
-/** 서버 레코드(JSON)를 화면 이벤트로 */
+/** 노드 레코드(JSON)를 화면 이벤트로 */
 export function toStreamEvent(name: string, raw: unknown): StreamEvent | undefined {
   if (name === 'target') return { type: 'target', target: raw as StreamTargetView };
   const r = (raw ?? {}) as RawRecord;
@@ -252,11 +252,11 @@ export function streamEndText(code: string): string {
     case 'session-expired':
       return '로그인이 만료됐습니다.';
     case 'unavailable':
-      return '서버가 지금 응답하지 않습니다.';
+      return '웹 서버가 지금 응답하지 않습니다.';
     case 'invalid':
     case 'rejected':
     case 'bad-request':
-      return '서버가 이 따라가기 요청을 받지 않았습니다.';
+      return '웹 서버가 이 따라가기 요청을 받지 않았습니다.';
     default:
       return '스트림이 끝났습니다.';
   }

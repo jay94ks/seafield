@@ -9,7 +9,7 @@ import (
 )
 
 // The servers a domain's Seafield Cluster records point at (canvas ExtDomainDetail
-// "연결된 서버"): web-own data. The ingress state itself is sfcd's and
+// "연결된 노드"): web-own data. The ingress state itself is sfcd's and
 // read each time.
 
 var bucketDNSServers = []byte("dns-servers")

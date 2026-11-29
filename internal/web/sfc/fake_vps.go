@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -49,6 +50,7 @@ type vpsFakeState struct {
 func (w *world) seedVPS(f Fixture) {
 	w.vps = vpsFakeState{page: control.VPSPage{Revision: 1, Accounts: []control.VPSPublicAccount{}, Servers: []control.VPSServer{}}, owned: control.OwnedVPSCatalog{Revision: 1}, offers: map[string]control.VPSOffer{}}
 	if f.VPS == nil {
+		w.seedProviders()
 		return
 	}
 	w.vps.page.Accounts = append(w.vps.page.Accounts, f.VPS.Accounts...)
@@ -60,6 +62,7 @@ func (w *world) seedVPS(f Fixture) {
 	for k, v := range f.VPS.Offers {
 		w.vps.offers[k] = v
 	}
+	w.seedProviders()
 }
 
 func (c *fakeConn) QueryVPS(ctx context.Context) (control.VPSPage, error) {
@@ -77,13 +80,13 @@ func (c *fakeConn) QueryVPS(ctx context.Context) (control.VPSPage, error) {
 	return control.VPSPage{Revision: p.Revision, Accounts: accounts, Servers: slices.Clone(p.Servers)}, nil
 }
 
-func (c *fakeConn) QueryOwnedVPS(ctx context.Context, status bool) (userauth.OwnedVPSReply, error) {
+func (c *fakeConn) QueryOwnedVPS(ctx context.Context, status bool) (api.OwnedVPSReply, error) {
 	if err := c.adminOnly(ctx, "owned-vps"); err != nil {
-		return userauth.OwnedVPSReply{}, err
+		return api.OwnedVPSReply{}, err
 	}
 	defer c.unlock()
 	v := c.f.w.vps
-	page := control.OwnedVPSPage{Revision: v.owned.Revision, AccountRevision: v.page.Revision, Accounts: []control.VPSPublicAccount{}, Servers: slices.Clone(v.owned.Servers)}
+	page := control.OwnedVPSPage{Revision: v.owned.Revision, AccountRevision: c.f.w.providers.rev, Accounts: []control.VPSPublicAccount{}, Servers: slices.Clone(v.owned.Servers)}
 	if page.Servers == nil {
 		page.Servers = []control.OwnedVPS{}
 	}
@@ -92,10 +95,10 @@ func (c *fakeConn) QueryOwnedVPS(ctx context.Context, status bool) (userauth.Own
 			page.Accounts = append(page.Accounts, a)
 		}
 	}
-	reply := userauth.OwnedVPSReply{Page: page, RootRevision: page.Revision, AccountRootRevision: page.AccountRevision}
+	reply := api.OwnedVPSReply{Page: page, RootRevision: page.Revision}
 	if status {
 		if v.ownedStatus == nil {
-			return userauth.OwnedVPSReply{}, fail("owned-vps", CodeUnavailable, "leader")
+			return api.OwnedVPSReply{}, fail("owned-vps", CodeUnavailable, "leader")
 		}
 		st := *v.ownedStatus
 		reply.Status = &st
@@ -151,9 +154,9 @@ func (c *fakeConn) QueryVPSOffer(ctx context.Context, q control.VPSOfferQuery) (
 	return o, nil
 }
 
-func (c *fakeConn) SealVPSCredential(ctx context.Context, in userauth.VPSCredentialInput) (vps.SealedCredential, error) {
-	const m = "vps-credential"
-	if in.Request == "" || !vps.ValidAccountName(in.Account) || len(in.AccessKey) == 0 || len(in.AccessKey) > 256 || len(in.SecretKey) > 256 {
+func (c *fakeConn) SealProviderCredential(ctx context.Context, in userauth.ProviderCredentialInput) (vps.SealedCredential, error) {
+	const m = "provider-credential"
+	if _, known := control.ProviderVendorFeatures(in.Vendor); in.Request == "" || !known || !vps.ValidAccountName(in.Account) || len(in.AccessKey) == 0 && !control.ProviderACMEVendor(in.Vendor) || len(in.AccessKey) > 256 || len(in.SecretKey) > 256 {
 		return vps.SealedCredential{}, fail(m, CodeInvalid, "credential input")
 	}
 	if err := c.adminOnly(ctx, m); err != nil {
@@ -168,6 +171,9 @@ func (c *fakeConn) SealVPSCredential(ctx context.Context, in userauth.VPSCredent
 		hint = hint[len(hint)-4:]
 	}
 	box := sha256.Sum256(append(append([]byte(in.Request+"\x00"), in.AccessKey...), in.SecretKey...))
+	if err := c.f.w.providers.keep(box, in); err != nil {
+		return vps.SealedCredential{}, fail(m, CodeUnavailable, "account key")
+	}
 	return vps.SealedCredential{Schema: 1, Cluster: c.f.w.cluster, Account: in.Account, Request: in.Request, KeyID: box, Box: box[:], Hint: hint,
 		SSHPublic: "ssh-ed25519 AAAAfake sfc-" + in.Account}, nil
 }
@@ -193,41 +199,17 @@ func (c *fakeConn) applyVPS(op UserOperation, actor string) error {
 		return &p.Servers[i], nil
 	}
 	switch op.Change.Action {
-	case ActionPutVPSAccount:
-		var q control.VPSAccountPut
+	case ActionSetVPSAccount:
+		var q control.VPSAccountSet
 		if decodePayload(op.Change.Payload, &q) != nil || !vps.ValidAccountName(q.Name) || q.OverageKRWPerGB < 0 || q.OverageKRWPerGB > control.MaxOverageKRWPerGB || !vps.ValidGuard(q.Guard.WindowMin, q.Guard.AverageMin) {
 			return errors.New("payload")
 		}
 		i := slices.IndexFunc(p.Accounts, func(a control.VPSPublicAccount) bool { return a.Name == q.Name })
 		if i < 0 {
-			if q.Credential == nil {
-				return errors.New("a new account needs a credential")
-			}
-			p.Accounts = append(p.Accounts, control.VPSPublicAccount{Name: q.Name, Vendor: q.Vendor, AddedBy: actor, AddedAt: now})
-			slices.SortFunc(p.Accounts, func(a, b control.VPSPublicAccount) int { return cmpString(a.Name, b.Name) })
-			i = slices.IndexFunc(p.Accounts, func(a control.VPSPublicAccount) bool { return a.Name == q.Name })
-		}
-		a := &p.Accounts[i]
-		a.OverageKRWPerGB, a.Guard, a.UpdatedBy, a.UpdatedAt = q.OverageKRWPerGB, q.Guard, actor, now
-		if q.Credential != nil {
-			a.KeyHint, a.SSHPublic, a.SSHKeyID = q.Credential.Hint, q.Credential.SSHPublic, ""
-		} else {
-			a.SSHKeyID = q.SSHKeyID
-		}
-	case ActionRemoveVPSAccount:
-		var q control.VPSAccountSelection
-		if decodePayload(op.Change.Payload, &q) != nil {
-			return errors.New("payload")
-		}
-		if slices.ContainsFunc(p.Servers, func(v control.VPSServer) bool { return v.Account == q.Name }) ||
-			slices.ContainsFunc(w.vps.owned.Servers, func(v control.OwnedVPS) bool { return v.Account == q.Name }) {
-			return errVPSPhase
-		}
-		n := len(p.Accounts)
-		p.Accounts = slices.DeleteFunc(p.Accounts, func(a control.VPSPublicAccount) bool { return a.Name == q.Name })
-		if len(p.Accounts) == n {
 			return errors.New("no such account")
 		}
+		a := &p.Accounts[i]
+		a.OverageKRWPerGB, a.Guard, a.SSHKeyID = q.OverageKRWPerGB, q.Guard, q.SSHKeyID
 	case ActionCreateVPSNode:
 		var q control.VPSServerCreate
 		if decodePayload(op.Change.Payload, &q) != nil || !q.Valid() {

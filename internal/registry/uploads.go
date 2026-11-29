@@ -203,7 +203,23 @@ func (b *Blobs) publish(ctx context.Context, u uploadRecord, path string, source
 		return ErrStorage
 	}
 	st, err := b.root.Lstat(path)
-	if err == nil {
+	if size, shared := b.sharedSet[u.Digest]; shared {
+		// The bytes are already kept in the shared store: the registry keeps
+		// no second copy, as when its own file already exists.
+		if size != u.Offset || err == nil || !os.IsNotExist(err) {
+			return ErrStorage
+		}
+		if _, e := b.root.Lstat("uploads/" + u.ID); e == nil {
+			if e = b.verifyPublicationSource(ctx, u, sourceVerified); e != nil {
+				return e
+			}
+			if b.root.Remove("uploads/"+u.ID) != nil {
+				return ErrStorage
+			}
+		} else if !os.IsNotExist(e) {
+			return ErrStorage
+		}
+	} else if err == nil {
 		if !privateFile(st, false) || st.Size() != u.Offset {
 			return ErrStorage
 		}

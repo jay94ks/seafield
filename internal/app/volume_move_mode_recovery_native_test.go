@@ -26,10 +26,10 @@ import (
 // provided by this failure injection.
 func armMoveTargetSyncFailure(t *testing.T, ctx context.Context, target *Runtime, job control.VolumeMove, p control.Policy, read func() cluster.View, wait func(string, func() bool), reopen func() *Runtime) func() *Runtime {
 	t.Helper()
-	if reopen == nil || target.backupArtifacts == nil {
+	if reopen == nil || target.volume.backups == nil {
 		t.Fatal("original target receive store and same-DB Runtime reopen required")
 	}
-	store := target.backupArtifacts
+	store := target.volume.backups
 	var failures atomic.Uint64
 	injected := errors.New("owned target archive data sync failed before offset ACK")
 	store.mu.Lock()
@@ -145,7 +145,7 @@ func reopenMoveTargetMode(t *testing.T, ctx context.Context, target *Runtime, re
 		for _, entry := range []struct {
 			name, key string
 			journal   *reconcile.Journal
-		}{{"restore", moveRestoreKey(intent), r.volumeRestores}, {"receive", moveReceiveKey(intent), r.backupArtifacts.journal}} {
+		}{{"restore", moveRestoreKey(intent), r.volume.restores}, {"receive", moveReceiveKey(intent), r.volume.backups.journal}} {
 			row, err := entry.journal.Read(entry.key)
 			if err != nil || row.State.Pending != nil || row.State.Applied.Present || row.State.Desired.Present || row.State.GenerationFloor != 1 || row.State.LastID != 2 || len(row.Consumers) != 0 {
 				t.Fatal("original transfer journal is not terminal", entry.name, err)

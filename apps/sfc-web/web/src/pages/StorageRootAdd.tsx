@@ -96,7 +96,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
   const base = t?.kind === 'mount' ? t.mount : unused ? mountPath : '';
   const finalPath = direct ? path.replace(/\/$/, '') : base ? join(base, subPath) : '';
 
-  const idErr = !started && rid ? (!/^[a-z][a-z0-9-]{0,62}$/.test(rid) ? '영문 소문자로 시작하고 영문 소문자·숫자·-만 씁니다(63자까지)' : taken.some((x) => x.name === rid) ? '이 서버에 같은 ID가 있습니다' : undefined) : undefined;
+  const idErr = !started && rid ? (!/^[a-z][a-z0-9-]{0,62}$/.test(rid) ? '영문 소문자로 시작하고 영문 소문자·숫자·-만 씁니다(63자까지)' : taken.some((x) => x.name === rid) ? '이 노드에 같은 ID가 있습니다' : undefined) : undefined;
   const subErr = !direct && !started ? subPathError(subPath) : undefined;
   const pathErr =
     direct && !started && path
@@ -214,7 +214,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
         </Field>
       )}
       {direct && (
-        <Field label="경로" error={pathErr} hint="이미 있는 빈 디렉터리 · ext4만 · 서버가 파일 시스템·겹침을 확인합니다. Seafield Cluster가 마운트하지 않은 디스크(fstab 등)는 sfcd가 하위 경로를 만들지 않으므로 전체 경로를 적습니다">
+        <Field label="경로" error={pathErr} hint="이미 있는 빈 디렉터리 · ext4만 · 노드가 파일 시스템·겹침을 확인합니다. Seafield Cluster가 마운트하지 않은 디스크(fstab 등)는 sfcd가 하위 경로를 만들지 않으므로 전체 경로를 적습니다">
           <input className="mono" value={path} onChange={(e) => setPath(e.target.value.trim())} placeholder="/mnt/media/sfc" disabled={started} />
         </Field>
       )}
@@ -238,9 +238,9 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
           </span>
         </Field>
       )}
-      <Field label="허용 작업 공간" group hint={all ? '켜면 지금·나중 작업 공간 모두 허용' : undefined}>
+      <Field label="허용 테넌트" group hint={all ? '켜면 지금·나중 테넌트 모두 허용' : undefined}>
         <label className="check">
-          <input type="checkbox" checked={all} disabled={started} onChange={(e) => setAll(e.target.checked)} /> 모든 작업 공간
+          <input type="checkbox" checked={all} disabled={started} onChange={(e) => setAll(e.target.checked)} /> 모든 테넌트
         </label>
         {!all && (
           <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -265,7 +265,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
           </Field>
         </>
       )}
-      {!unused && !started && (fromDisk ? <div className="note small">저장 경로는 클러스터 자원이라 등록은 합의로 남습니다.{t?.kind === 'mount' && free(t.part) ? ` 디스크 여유 ${free(t.part)}.` : ''}</div> : <div className="note small">추가하면 서버가 경로(파일 시스템·남은 공간·다른 경로와 겹침)를 확인합니다. 확인이 끝날 때까지 목록에 ‘서버 확인 대기’로 보입니다.</div>)}
+      {!unused && !started && (fromDisk ? <div className="note small">저장 경로는 클러스터 자원이라 등록은 합의로 남습니다.{t?.kind === 'mount' && free(t.part) ? ` 디스크 여유 ${free(t.part)}.` : ''}</div> : <div className="note small">추가하면 노드가 경로(파일 시스템·남은 공간·다른 경로와 겹침)를 확인합니다. 확인이 끝날 때까지 목록에 ‘노드 확인 대기’로 보입니다.</div>)}
       {started && !direct && (
         <>
           <span className="small">
@@ -275,7 +275,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
             rows={[
               ...(unused ? [{ label: '포맷 (ext4)', state: fmtStep(prep), detail: prep?.state === 'running' && ['partition', 'format'].includes(prep.step) ? elapsed(at) : undefined }] : []),
               { label: unused ? '마운트' : '하위 경로 만들기', state: mntStep(prep), detail: prep?.rootPath || mountPath ? <span className="mono">{unused ? (prep?.mountPath ?? mountPath) : (prep?.rootPath ?? finalPath)}</span> : undefined },
-              { label: '저장 경로 등록', state: rootState, detail: rootState === 'done' ? '서버 확인 대기' : undefined },
+              { label: '저장 경로 등록', state: rootState, detail: rootState === 'done' ? '노드 확인 대기' : undefined },
             ]}
           />
           {unused && <span className="small muted">포맷이나 마운트가 실패하면 저장 경로는 등록하지 않습니다.</span>}

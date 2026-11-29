@@ -2,7 +2,7 @@
 
 유한 User RPC는 client 요청 EOF 뒤 server 응답을 받는다. 빠른 거부도 같은 순서이며 transport가 이 EOF를 확인하기 전 관리 효과를 수행하지 않는다. EOF 실패/전송 불명은 원 결과 조회·명시 재개로 정산하고 새 ID로 우회하지 않는다. 대용량 입력의 continue/body/EOF는 [Unix API](../../reference/unix-sockets.md)의 별도 순서를 따른다.
 
-`sfcli --help`는 로컬 프로필/wallet·사용자 계정·클러스터/tenant 운영·설치 신원 명령을 구분해 안내한다. 전역 옵션은 명령 앞에, 해당 명령의 옵션은 뒤에 둔다. 도움말은 설정 파일·wallet·로그인·서버 연결 없이 읽을 수 있다.
+`sfcli --help`는 로컬 프로필/wallet·사용자 계정·클러스터/tenant 운영·설치 신원 명령을 구분해 안내한다. 전역 옵션은 명령 앞에, 해당 명령의 옵션은 뒤에 둔다. 도움말은 설정 파일·wallet·로그인·노드 연결 없이 읽을 수 있다.
 
 ```sh
 sfcli --help

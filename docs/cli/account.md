@@ -49,6 +49,6 @@ login 옵션:
 
 ## version
 
-CLI 버전과, 현재 context가 있으면 그 서버의 버전·프로토콜. 로그인이 필요 없다.
+CLI 버전과, 현재 context가 있으면 그 노드의 버전·프로토콜. 로그인이 필요 없다.
 
 버전은 `major.minor.build`(예: `0.1.3`)다. 릴리스가 아닌 개발 빌드는 `major.minor.0-dev`로 보인다. `sfcli --version`과 `sfcd version`은 한 줄로 `sfcd 0.1.3 (commit 1a2b3c4d5e6f)`처럼 출력한다. 빌드한 소스 트리에 커밋하지 않은 변경이 있었으면 `, modified`가 붙는다. 같은 major 안에서는 minor·build가 달라도 서로 호환된다.

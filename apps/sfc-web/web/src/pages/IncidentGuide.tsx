@@ -25,7 +25,7 @@ import { Drawer } from '../components/Drawer';
 import { appsLive, incidentsLive, kindsLive } from '../lib/liveTopics';
 
 type Kind = GuideScope['kind'];
-const scopeName = (s: GuideScope) => (s.kind === 'cluster' ? '클러스터' : s.kind === 'tenant' ? `작업 공간 ${s.tenant}` : s.app);
+const scopeName = (s: GuideScope) => (s.kind === 'cluster' ? '클러스터' : s.kind === 'tenant' ? `테넌트 ${s.tenant}` : s.app);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const splitList = (s: string) =>
   s
@@ -41,7 +41,7 @@ export function IncidentGuidePage() {
 
 // ── 휴대폰 행동 지침 탭 (UI-M8 ④ 메모): 지침별 카드 + 본문 보기, 고치기는 넓은 화면에서 ──
 const guideScope = (g: GuideSummary): GuideScope => (g.scope === 'cluster' ? { kind: 'cluster' } : g.scope === 'tenant' ? { kind: 'tenant', tenant: g.tenant ?? '' } : { kind: 'app', tenant: g.tenant ?? '', app: g.app ?? '' });
-const guideName = (g: Pick<GuideSummary, 'scope' | 'tenant' | 'app'>) => (g.scope === 'cluster' ? '클러스터' : g.scope === 'tenant' ? `작업 공간 ${g.tenant}` : `${g.app} · ${g.tenant}`);
+const guideName = (g: Pick<GuideSummary, 'scope' | 'tenant' | 'app'>) => (g.scope === 'cluster' ? '클러스터' : g.scope === 'tenant' ? `테넌트 ${g.tenant}` : `${g.app} · ${g.tenant}`);
 
 function MGuides() {
   const q = usePoll((s) => guides(s), [], 0, kindsLive('guide'));
@@ -127,7 +127,7 @@ function DesktopGuide() {
           클러스터
         </button>
         <button type="button" role="radio" aria-checked={kind === 'tenant'} className={kind === 'tenant' ? 'on' : ''} onClick={() => set('tenant')}>
-          작업 공간 {tenant}
+          테넌트 {tenant}
         </button>
         <button type="button" role="radio" aria-checked={kind === 'app'} className={kind === 'app' ? 'on' : ''} onClick={() => set('app')}>
           앱 {appName ?? ''}
@@ -142,7 +142,7 @@ function DesktopGuide() {
           ))}
         </select>
       )}
-      <span className="muted">작업 공간 관리자 이상 · 클러스터 지침은 시스템 관리자</span>
+      <span className="muted">테넌트 관리자 이상 · 클러스터 지침은 시스템 관리자</span>
     </div>
   );
   const top = (actions?: ReactNode) => (
@@ -150,7 +150,7 @@ function DesktopGuide() {
       <PageHeader title="장애 대응" ids="UI-BA" actions={actions} />
       <IncidentTabs />
       <HelpBox terms="행동 지침 (runbook instructions) · 장애 진단 (컨텍스트 A) · 영향 평가 (컨텍스트 B) · 코디네이터 (coordinator)">
-        <b>이 화면은</b> 장애 자동 대응과 코디네이터에게 넘길 <b>행동 지침</b>을 적습니다. "이 앱은 무엇을 먼저 보고, 무엇은 하지 말라" 같은 우리 팀의 대응 방식을 AI가 따르게 합니다. 지침은 클러스터 → 작업 공간 → 앱 순서로 쌓여 들어갑니다. 지침은 고를 수 있는 조치를 <b>줄이거나 순서를 정할</b> 수만 있고, 목록 밖 조치를 추가하거나 영향 등급·자동 실행 조건을 느슨하게 할 수는 없습니다.
+        <b>이 화면은</b> 장애 자동 대응과 코디네이터에게 넘길 <b>행동 지침</b>을 적습니다. "이 앱은 무엇을 먼저 보고, 무엇은 하지 말라" 같은 우리 팀의 대응 방식을 AI가 따르게 합니다. 지침은 클러스터 → 테넌트 → 앱 순서로 쌓여 들어갑니다. 지침은 고를 수 있는 조치를 <b>줄이거나 순서를 정할</b> 수만 있고, 목록 밖 조치를 추가하거나 영향 등급·자동 실행 조건을 느슨하게 할 수는 없습니다.
       </HelpBox>
       {scopeRow}
     </>
@@ -159,7 +159,7 @@ function DesktopGuide() {
     return (
       <>
         {top()}
-        {appsQ.error ? <ErrorBand error={appsQ.error} what="앱 목록을 불러오지 못했습니다" onRetry={appsQ.refresh} /> : <div className="note un">{appsQ.loading ? '앱 목록을 불러오는 중…' : '이 작업 공간에 앱이 없습니다. 작업 공간 지침을 고르세요.'}</div>}
+        {appsQ.error ? <ErrorBand error={appsQ.error} what="앱 목록을 불러오지 못했습니다" onRetry={appsQ.refresh} /> : <div className="note un">{appsQ.loading ? '앱 목록을 불러오는 중…' : '이 테넌트에 앱이 없습니다. 테넌트 지침을 고르세요.'}</div>}
       </>
     );
   return <Scoped key={scopeKey(scope)} scope={scope} canWrite={canWrite} top={top} />;
@@ -211,7 +211,7 @@ function Editor({ scope, g, canWrite, top, layers, versions, onSaved }: { scope:
   };
   const over = d.text.length > GUIDE_MAX;
   const next = g.version + 1;
-  const need = scope.kind === 'cluster' ? '시스템 관리자 권한이 필요합니다' : '이 작업 공간의 관리자 권한이 필요합니다';
+  const need = scope.kind === 'cluster' ? '시스템 관리자 권한이 필요합니다' : '이 테넌트의 관리자 권한이 필요합니다';
   const ch = g.choices;
   const label = (id: string) => ch?.actions.find((x) => x.id === id)?.label ?? id;
   const setF = (p: Partial<GuideFields>) => setD((o) => ({ ...o, fields: { ...o.fields, ...p } }));
@@ -258,7 +258,7 @@ function Editor({ scope, g, canWrite, top, layers, versions, onSaved }: { scope:
             </label>
             <label className="check" title={d.deliver ? undefined : '웹 기능 준비 중'}>
               <input type="checkbox" checked={d.deliver?.coordinator ?? true} disabled={!canWrite || !d.deliver} onChange={(e) => setD((o) => ({ ...o, deliver: { ...o.deliver!, coordinator: e.target.checked } }))} />
-              코디네이터 ({scope.kind === 'app' ? '이 앱을 다룰 때' : scope.kind === 'tenant' ? '이 작업 공간을 다룰 때' : '모든 대화'})
+              코디네이터 ({scope.kind === 'app' ? '이 앱을 다룰 때' : scope.kind === 'tenant' ? '이 테넌트를 다룰 때' : '모든 대화'})
             </label>
             <label className="check" style={{ opacity: 0.55 }}>
               <input type="checkbox" checked={false} disabled />
@@ -276,7 +276,7 @@ function Editor({ scope, g, canWrite, top, layers, versions, onSaved }: { scope:
                   {[...d.fields.prefer.map((id) => ch.actions.find((x) => x.id === id)).filter((x): x is GuideChoices['actions'][number] => !!x), ...ch.actions.filter((x) => !d.fields.prefer.includes(x.id))].map((x) => {
                     const on = d.fields.prefer.includes(x.id);
                     const avoided = d.fields.avoid.actions.includes(x.id);
-                    const why = x.blockedBy ? `${x.blockedBy === 'cluster' ? '클러스터' : '작업 공간'} 지침이 “${x.label}”를 제안하지 말라고 정했습니다. ${scope.kind === 'app' ? '앱' : '작업 공간'} 지침에서 다시 켤 수 없습니다.` : avoided ? '‘제안하지 말 것’에 들어 있습니다.' : !canWrite ? need : undefined;
+                    const why = x.blockedBy ? `${x.blockedBy === 'cluster' ? '클러스터' : '테넌트'} 지침이 “${x.label}”를 제안하지 말라고 정했습니다. ${scope.kind === 'app' ? '앱' : '테넌트'} 지침에서 다시 켤 수 없습니다.` : avoided ? '‘제안하지 말 것’에 들어 있습니다.' : !canWrite ? need : undefined;
                     return (
                       <button key={x.id} type="button" className={`chip ${on ? 'on' : ''}`} aria-pressed={on} disabled={!canWrite || !!x.blockedBy || avoided} title={why} onClick={() => togglePrefer(x.id)}>
                         {x.label}
@@ -356,8 +356,8 @@ function Editor({ scope, g, canWrite, top, layers, versions, onSaved }: { scope:
                     <Popover button="＋" label="MCP 서버 더하기" className="chip" width={280}>
                       {(close) => (
                         <>
-                          <div className="grp">연결한 MCP 서버 (이 {scope.kind === 'cluster' ? '클러스터' : '작업 공간'}에서 쓸 수 있는 것)</div>
-                          {ch.mcpServers!.filter((x) => !d.fields.mcpServers.includes(x.name)).length === 0 && <div className="grp">더 고를 서버가 없습니다</div>}
+                          <div className="grp">연결한 MCP 서버 (이 {scope.kind === 'cluster' ? '클러스터' : '테넌트'}에서 쓸 수 있는 것)</div>
+                          {ch.mcpServers!.filter((x) => !d.fields.mcpServers.includes(x.name)).length === 0 && <div className="grp">더 고를 노드가 없습니다</div>}
                           {ch.mcpServers!
                             .filter((x) => !d.fields.mcpServers.includes(x.name))
                             .map((x) => (
@@ -372,7 +372,7 @@ function Editor({ scope, g, canWrite, top, layers, versions, onSaved }: { scope:
                   )}
                 </span>
                 <span className="muted small" style={{ display: 'block', marginTop: 4 }}>
-                  진단에 쓸 서버입니다. 하나라도 고르면 그 서버만 쓰고, 비우면 쓸 수 있는 서버를 모두 씁니다.
+                  진단에 쓸 노드입니다. 하나라도 고르면 그 노드만 쓰고, 비우면 쓸 수 있는 노드를 모두 씁니다.
                 </span>
               </div>
               <div className="kv2" style={{ gridTemplateColumns: '130px minmax(0,1fr)', fontSize: 12, alignItems: 'center' }}>
@@ -453,7 +453,7 @@ function Layers({ scope, layers, self }: { scope: GuideScope; layers?: GuideSumm
   const find = (k: GuideSummary['scope']) => layers?.find((x) => x.scope === k && (k === 'cluster' || x.tenant === tenant) && (k !== 'app' || (scope.kind === 'app' && x.app === scope.app)));
   const rows: [GuideSummary['scope'], string, string][] = [
     ['cluster', '클러스터 지침', '캐시 · 클러스터 공유'],
-    ...(scope.kind !== 'cluster' ? ([['tenant', `작업 공간 지침 · ${tenant}`, '캐시 · 작업 공간']] as [GuideSummary['scope'], string, string][]) : []),
+    ...(scope.kind !== 'cluster' ? ([['tenant', `테넌트 지침 · ${tenant}`, '캐시 · 테넌트']] as [GuideSummary['scope'], string, string][]) : []),
     ...(scope.kind === 'app' ? ([['app', `앱 지침 · ${scope.app}`, '캐시 · 앱']] as [GuideSummary['scope'], string, string][]) : []),
   ];
   return (

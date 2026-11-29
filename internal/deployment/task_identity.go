@@ -78,10 +78,18 @@ func (b Blueprint) taskInput(id string) (ComposeService, string, error) {
 	// Explicit singleton addresses retain their original normalization/wire
 	// behavior. A dynamic declaration instead consumes the same frozen Task
 	// goal as its native adapter, never the still-unspecified public input.
+	key := ResourceKey("task", b.d.Tenant, b.d.App, id)
 	if service, ok := b.d.Input.Services[id]; ok && service.Sfc.Instance == nil && len(service.Sfc.Nodes) == 0 && !dynamicTaskAddresses(service) {
+		// The resolver is sfcd's and lives only in the frozen Task goal.
+		for _, step := range b.d.Steps {
+			var goal ComposeService
+			if step.Kind == "task" && step.Key == key && json.Unmarshal(step.Goal, &goal) == nil {
+				service.DNS, service.DNSSearch = goal.DNS, goal.DNSSearch
+				break
+			}
+		}
 		return service, id, nil
 	}
-	key := ResourceKey("task", b.d.Tenant, b.d.App, id)
 	for _, step := range b.d.Steps {
 		if step.Kind != "task" || step.Key != key {
 			continue

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 초대 링크 (UI-23A, docs/reference/web-api/51-invite-links.md). 시스템 관리자가 한 번 쓰는 링크를 만들고,
-// 받은 사람이 자기 브라우저에서 키를 만들어 등록한다. 링크 코드는 # 뒤에 있어 서버 기록에 남지 않고,
+// 받은 사람이 자기 브라우저에서 키를 만들어 등록한다. 링크 코드는 # 뒤에 있어 웹 서버 기록에 남지 않고,
 // 화면은 코드를 상태에만 잠깐 두며 저장하지 않는다. 링크는 만든 응답에서 한 번만 받는다.
 import { api } from './client';
 import type { DOp } from './dto';

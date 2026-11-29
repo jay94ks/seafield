@@ -5,6 +5,7 @@ package userauth
 import (
 	"crypto/ed25519"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"strings"
 	"testing"
 	"time"
@@ -38,35 +39,35 @@ func TestBuildMethodsActualWireKeepReadSeparateFromPreparation(t *testing.T) {
 		run  func(access.Session, string) error
 	}{
 		{"image-builds", true, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, ImageBuildsMethod, ImageBuildsQuery{Tenant: tenant, Query: control.ImageBuildQuery{Part: "contexts"}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.ImageBuildsMethod, api.ImageBuildsQuery{Tenant: tenant, Query: control.ImageBuildQuery{Part: "contexts"}})
 			return err
 		}},
 		{"image-build-cache", true, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, ImageBuildCacheMethod, ImageBuildCacheQuery{Tenant: tenant, Query: imagebuild.CacheQuery{Job: "build-one"}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.ImageBuildCacheMethod, api.ImageBuildCacheQuery{Tenant: tenant, Query: imagebuild.CacheQuery{Job: "build-one"}})
 			return err
 		}},
 		{"image-build-logs", true, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, ImageBuildLogsMethod, ImageBuildLogsQuery{Tenant: tenant, Query: imagebuild.LogQuery{Job: "build-one", MaxBytes: 4096}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.ImageBuildLogsMethod, api.ImageBuildLogsQuery{Tenant: tenant, Query: imagebuild.LogQuery{Job: "build-one", MaxBytes: 4096}})
 			return err
 		}},
 		{"build-context-content", true, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, BuildContextContentMethod, BuildContextContentQuery{Tenant: tenant, Query: imagebuild.ContentQuery{Version: [32]byte{1}, Part: "tree"}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.BuildContextContentMethod, api.BuildContextContentQuery{Tenant: tenant, Query: imagebuild.ContentQuery{Version: [32]byte{1}, Part: "tree"}})
 			return err
 		}},
 		{"image-build-job-plan", false, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, ImageBuildJobPlanMethod, ImageBuildJobPlanQuery{Tenant: tenant, Query: control.ImageBuildJobQuery{ID: "job", Context: "source", Version: [32]byte{1}}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.ImageBuildJobPlanMethod, api.ImageBuildJobPlanQuery{Tenant: tenant, Query: control.ImageBuildJobQuery{ID: "job", Context: "source", Version: [32]byte{1}}})
 			return err
 		}},
 		{"check-build-context", false, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, CheckBuildContextMethod, CheckBuildContextQuery{Tenant: tenant, Query: control.ImageBuildSourceQuery{ID: "source"}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.CheckBuildContextMethod, api.CheckBuildContextQuery{Tenant: tenant, Query: control.ImageBuildSourceQuery{ID: "source"}})
 			return err
 		}},
 		{"build-draft", false, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, BuildDraftMethod, BuildDraftQuery{Tenant: tenant, Request: imagebuild.DraftRequest{Context: "source", Kind: "plan"}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.BuildDraftMethod, api.BuildDraftQuery{Tenant: tenant, Request: imagebuild.DraftRequest{Context: "source", Kind: "plan"}})
 			return err
 		}},
 		{"build-zip-transfer", false, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, BuildZIPTransferMethod, BuildZIPTransferQuery{Tenant: tenant, Request: imagebuild.Transfer{Upload: "original", Kind: "seal", Expected: 1}})
+			_, err := call(f.ctx, f.client, f.peers[0], s, api.BuildZIPTransferMethod, api.BuildZIPTransferQuery{Tenant: tenant, Request: imagebuild.Transfer{Upload: "original", Kind: "seal", Expected: 1}})
 			return err
 		}},
 		{"save-build-git", false, func(s access.Session, tenant string) error {

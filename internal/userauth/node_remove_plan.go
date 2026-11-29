@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -21,7 +22,7 @@ func (c Client) NodeRemovePlan(ctx context.Context, peer sfcp.Peer, session acce
 	if !lifecycle.ValidID(node) {
 		return control.NodeRemovePlan{}, access.ErrInvalid
 	}
-	plan, err := call(ctx, c, peer, session, NodeRemovePlanMethod, NodeQuery{Node: node})
+	plan, err := call(ctx, c, peer, session, api.NodeRemovePlanMethod, api.NodeQuery{Node: node})
 	if err != nil {
 		return control.NodeRemovePlan{}, err
 	}
@@ -35,7 +36,7 @@ func (c Client) NodeDemotePlan(ctx context.Context, peer sfcp.Peer, session acce
 	if !lifecycle.ValidID(node) {
 		return control.NodeVotingPlan{}, access.ErrInvalid
 	}
-	plan, err := call(ctx, c, peer, session, NodeDemotePlanMethod, NodeQuery{Node: node})
+	plan, err := call(ctx, c, peer, session, api.NodeDemotePlanMethod, api.NodeQuery{Node: node})
 	if err != nil {
 		return control.NodeVotingPlan{}, err
 	}
@@ -46,14 +47,14 @@ func (c Client) NodeDemotePlan(ctx context.Context, peer sfcp.Peer, session acce
 }
 
 var (
-	NodeRemovePlanMethod = define(Method[NodeQuery, control.NodeRemovePlan]{Name: "node-remove-plan"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q NodeQuery) (control.NodeRemovePlan, string) {
+	_ = define(api.NodeRemovePlanMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeQuery) (control.NodeRemovePlan, string) {
 		if !s.manageCluster(view, session) {
 			return control.NodeRemovePlan{}, "denied"
 		}
 		plan, err := s.Policy.PlanNodeRemoval(view.State, session, time.Now().Unix(), q.Node)
 		return plan, planCode(err)
 	})
-	NodeDemotePlanMethod = define(Method[NodeQuery, control.NodeVotingPlan]{Name: "node-demote-plan"}, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q NodeQuery) (control.NodeVotingPlan, string) {
+	_ = define(api.NodeDemotePlanMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeQuery) (control.NodeVotingPlan, string) {
 		if !s.manageCluster(view, session) {
 			return control.NodeVotingPlan{}, "denied"
 		}

@@ -64,11 +64,11 @@ func composeInventory(ctx context.Context, c userauth.Client, target sfcp.Peer, 
 			return found, false, err
 		}
 		if cursor == "" {
-			revision, catalogRevision = page.AppsRootRevision, page.RootRevision
-		} else if revision != page.AppsRootRevision || catalogRevision != page.RootRevision {
+			revision, catalogRevision = page.RootRevision, page.CatalogRevision
+		} else if revision != page.RootRevision || catalogRevision != page.CatalogRevision {
 			return found, false, errors.New("app inventory or authority changed between pages")
 		}
-		for _, row := range page.Apps {
+		for _, row := range page.Items {
 			if row.Tenant != tenant {
 				return found, false, errors.New("app inventory scope mismatch")
 			}
@@ -79,13 +79,13 @@ func composeInventory(ctx context.Context, c userauth.Client, target sfcp.Peer, 
 				found, exists = row, true
 			}
 		}
-		if page.AppsNext == "" {
+		if page.Next == "" {
 			return found, exists, nil
 		}
-		if page.AppsNext <= cursor {
+		if page.Next <= cursor {
 			return found, false, errors.New("invalid app inventory cursor")
 		}
-		cursor = page.AppsNext
+		cursor = page.Next
 	}
 }
 
@@ -178,10 +178,10 @@ func runComposeUp(ctx context.Context, o composeOptions, tenant, home string, c 
 	// A previously accepted historical operation is result-only. In particular,
 	// do not request new Group passwords or approvals for an already retired app.
 	accepted, loadErr := userauth.LoadOperation(home, c, stored.Session, "compose/"+intent.ID+"/accept")
-	if exact.AppOperation.Found && (errors.Is(loadErr, userauth.ErrOperationMissing) || exact.AppOperation.Operation.Plan != intent.Digest || exact.AppOperation.Operation.Epoch != intent.Epoch) {
+	if exact.Operation.Found && (errors.Is(loadErr, userauth.ErrOperationMissing) || exact.Operation.Operation.Plan != intent.Digest || exact.Operation.Operation.Epoch != intent.Epoch) {
 		return failure(diagnostic, errors.New("shared original exists without matching local accept intent; check it with 'sfcli op show ID', do not create a replacement"), 4)
 	}
-	if loadErr == nil && accepted.Result == nil && exact.AppOperation.Found && !exact.AppOperation.Current {
+	if loadErr == nil && accepted.Result == nil && exact.Operation.Found && !exact.Operation.Current {
 		// The original accept reply may have been lost before local sync. Query
 		// that signed command; historical execution never needs a fresh approval.
 		reply, err := c.Result(ctx, target, stored.Session, accepted.Operation)
@@ -194,8 +194,8 @@ func runComposeUp(ctx context.Context, o composeOptions, tenant, home string, c 
 		accepted.Result = reply.Result
 	}
 	if loadErr == nil && accepted.Result != nil && accepted.Result.Code == state.Applied {
-		if !exact.AppOperation.Current {
-			return composeOriginalResult(intent, exact.AppOperation, home, c, stored, out, diagnostic)
+		if !exact.Operation.Current {
+			return composeOriginalResult(intent, &exact.Operation, home, c, stored, out, diagnostic)
 		}
 	} else if loadErr != nil && !errors.Is(loadErr, userauth.ErrOperationMissing) {
 		return failure(diagnostic, loadErr, 4)
@@ -269,7 +269,7 @@ func runComposeUp(ctx context.Context, o composeOptions, tenant, home string, c 
 		if err != nil {
 			return userFailure(diagnostic, err)
 		}
-		return composeOriginalResult(intent, reply.AppOperation, home, c, stored, out, diagnostic)
+		return composeOriginalResult(intent, &reply.Operation, home, c, stored, out, diagnostic)
 	}
 	return userOutput(out, diagnostic, map[string]any{"schema": 1, "operation": intent.ID, "tenant": tenant, "app": intent.Scope.App, "status": "accepted", "observed": current, "local_intent_preserved": true})
 }
@@ -282,15 +282,15 @@ func composeCDPolicy(ctx context.Context, c userauth.Client, target sfcp.Peer, s
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range page.Apps {
+		for _, row := range page.Items {
 			if row.Tenant == tenant && row.App == app {
 				return row.CD, nil
 			}
 		}
-		if page.AppsNext == "" || page.AppsNext <= after {
+		if page.Next == "" || page.Next <= after {
 			break
 		}
-		after = page.AppsNext
+		after = page.Next
 	}
 	return nil, nil
 }

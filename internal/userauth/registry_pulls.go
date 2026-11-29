@@ -5,22 +5,15 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
-
-// TenantPageQuery selects one page of a tenant's list.
-type TenantPageQuery struct {
-	Tenant string
-	After  string `json:",omitempty"`
-}
-
-func (q TenantPageQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && len(q.After) <= 512 }
 
 // mayAny says whether session holds any of actions on tenant now.
 func (s Service) mayAny(view cluster.View, session access.Session, tenant string, actions ...access.Action) bool {
@@ -52,7 +45,7 @@ func errorCode(err error) string {
 // RegistryPullsMethod pages the tenant's recent external image pulls as
 // servers reported them. Reports can involve a node read, so the session's
 // tenant authority is checked again on a fresh view after it.
-var RegistryPullsMethod = define(Method[TenantPageQuery, control.RegistryPullPage]{Name: "external-registry-pulls"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q TenantPageQuery) (control.RegistryPullPage, string) {
+var _ = define(api.RegistryPullsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (control.RegistryPullPage, string) {
 	if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
 		return control.RegistryPullPage{}, "denied"
 	}
@@ -75,7 +68,7 @@ var RegistryPullsMethod = define(Method[TenantPageQuery, control.RegistryPullPag
 })
 
 func (c Client) RegistryPulls(ctx context.Context, peer sfcp.Peer, session access.Session, tenant, after string) (control.RegistryPullPage, error) {
-	page, err := call(ctx, c, peer, session, RegistryPullsMethod, TenantPageQuery{Tenant: tenant, After: after})
+	page, err := call(ctx, c, peer, session, api.RegistryPullsMethod, api.TenantPageQuery{Tenant: tenant, After: after})
 	if err == nil && !page.Valid(tenant, after) {
 		return control.RegistryPullPage{}, sfcp.ErrFrame
 	}

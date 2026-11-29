@@ -27,7 +27,11 @@ func ResolveManifest(raw, media string, body []byte) (Resolution, error) {
 	if mt.IsIndex() {
 		index, err := v1.ParseIndexManifest(bytes.NewReader(body))
 		if err != nil || index.SchemaVersion != 2 || index.MediaType != "" && index.MediaType != mt {
-			return Resolution{}, &Error{Code: "INVALID_IMAGE"}
+			detail := fmt.Sprintf("index %s in a %q response: parse error %v", digest, media, err)
+			if err == nil {
+				detail = fmt.Sprintf("index %s: schema %d, media type %q in a %q response", digest, index.SchemaVersion, index.MediaType, media)
+			}
+			return Resolution{}, &Error{Code: "INVALID_IMAGE", Detail: detail}
 		}
 		if len(index.Manifests) > 128 {
 			return Resolution{}, &Error{Code: "METADATA_BUDGET"}
@@ -41,7 +45,11 @@ func ResolveManifest(raw, media string, body []byte) (Resolution, error) {
 	} else if mt.IsImage() {
 		manifest, err := v1.ParseManifest(bytes.NewReader(body))
 		if err != nil || manifest.SchemaVersion != 2 || manifest.MediaType != "" && manifest.MediaType != mt || manifest.Config.Digest.Algorithm != "sha256" || len(manifest.Config.Digest.Hex) != 64 || manifest.Config.Size < 0 || manifest.Config.Size > MaxMetadataBytes || len(manifest.Layers) > MaxLayers {
-			return Resolution{}, &Error{Code: "INVALID_IMAGE"}
+			detail := fmt.Sprintf("manifest %s in a %q response: parse error %v", digest, media, err)
+			if err == nil {
+				detail = fmt.Sprintf("manifest %s: schema %d, media type %q in a %q response, config %s (%d bytes), %d layers", digest, manifest.SchemaVersion, manifest.MediaType, media, manifest.Config.Digest, manifest.Config.Size, len(manifest.Layers))
+			}
+			return Resolution{}, &Error{Code: "INVALID_IMAGE", Detail: detail}
 		}
 		var total int64 = manifest.Config.Size
 		for _, layer := range manifest.Layers {
@@ -54,7 +62,7 @@ func ResolveManifest(raw, media string, body []byte) (Resolution, error) {
 		return Resolution{}, &Error{Code: "UNSUPPORTED"}
 	}
 	if !result.Valid(raw) {
-		return Resolution{}, &Error{Code: "INVALID_IMAGE"}
+		return Resolution{}, &Error{Code: "INVALID_IMAGE", Detail: fmt.Sprintf("%s %s with %d platforms is not a valid resolution of %s", media, digest, len(result.Platforms), raw)}
 	}
 	return result, nil
 }

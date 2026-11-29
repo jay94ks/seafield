@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -141,7 +142,7 @@ func (g *globals) send(c *cli.Context, s *session, ch change) (*state.Result, er
 			return nil, fmt.Errorf("--id %s already names a different change; choose another ID", ch.ID)
 		}
 	}
-	var reply userauth.Reply
+	var reply api.OperationReply
 	if record.Result == nil {
 		if ch.Before != nil {
 			if err = ch.Before(record.Operation); err != nil {
@@ -151,20 +152,28 @@ func (g *globals) send(c *cli.Context, s *session, ch change) (*state.Result, er
 		// A leader change can refuse the send or lose its reply. Ask the
 		// new leader for the saved result, or resend the same original,
 		// until --timeout instead of ending with an unknown outcome.
-		saved := func() (userauth.Reply, error) {
+		saved := func() (api.OperationReply, error) {
 			reply, err := s.Client.Result(ctx, s.Target, s.Stored.Session, record.Operation)
 			if err == nil && (!reply.Found || reply.Result == nil) {
 				reply, err = s.Client.Resume(ctx, s.Target, s.Stored.Session, record.Operation)
 			}
 			return reply, err
 		}
-		first := saved
+		first, sent := saved, error(nil)
 		if fresh {
-			first = func() (userauth.Reply, error) {
-				return s.Client.Operation(ctx, s.Target, record.Operation, false)
+			first = func() (api.OperationReply, error) {
+				reply, err := s.Client.Operation(ctx, s.Target, record.Operation, false)
+				sent = err
+				return reply, err
 			}
 		}
 		reply, err = settleSend(ctx, first, saved)
+		if fresh && err != nil && err == sent && refused(err) {
+			// The first send itself was refused before the server submitted
+			// anything, so the outcome is known: nothing was applied.
+			g.settle(ch.ID, cli.Failed, "not applied: "+err.Error())
+			return nil, fmt.Errorf("the server refused %s; nothing was applied (%w)", ch.ID, err)
+		}
 		if err != nil || !reply.Found || reply.Result == nil {
 			return nil, errOutcomeUnknown{id: ch.ID, err: err}
 		}
@@ -200,6 +209,10 @@ var resultCodes = map[state.Code]string{
 	state.Forbidden:       "rejected: not permitted",
 	state.Expired:         "rejected: the session expired; log in again and resume",
 	state.LedgerFull:      "rejected: too many pending requests; try again later",
+	// Typed refusals with their own reason (state.RejectionReason).
+	state.RegistryAuthorityInUse: "rejected: another registry already serves that authority",
+	state.RegistryPortInUse:      "rejected: another registry already uses that port on the node",
+	state.VolumeInUse:            "rejected: the volume is still in use (an app or a registry holds it); stop that first",
 }
 
 // retryable results are not final: the same original can be resent after

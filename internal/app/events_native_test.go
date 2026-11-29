@@ -41,12 +41,11 @@ func verifyThreeRestartEventsNative(t *testing.T, ctx context.Context, r *Runtim
 		operation := fmt.Sprintf("native-event-restart-%d", i+1)
 		run([]string{"compose", "restart", "-p", target.App, target.Service, "--operation", operation})
 		for {
-			reply, err := c.QueryTaskRestart(ctx, peer, session, target.Tenant, false, control.TaskRestartQuery{Selection: containerops.Selection{App: target.App}, Operation: operation})
+			status, err := c.TaskRestartStatus(ctx, peer, session, target.Tenant, control.TaskRestartQuery{Selection: containerops.Selection{App: target.App}, Operation: operation})
 			if err != nil {
 				t.Fatal("event restart original status", err)
 			}
-			status := reply.TaskRestartStatus
-			if status != nil && status.Control != nil && status.Control.Terminal() {
+			if status.Control != nil && status.Control.Terminal() {
 				if status.Status != "completed" || status.Plan.Container.NativeID != target.NativeID {
 					t.Fatal("event restart did not complete on original native")
 				}
@@ -119,7 +118,7 @@ func verifyThreeRestartEventsNative(t *testing.T, ctx context.Context, r *Runtim
 		t.Fatal("CLI cursor did not return the same native facts")
 	}
 	result, err := c.ObserveContainer(ctx, peer, session, target.Tenant, containerops.Query{Schema: 1, Selection: containerops.Selection{App: target.App, Service: target.Service}, Kind: "inspect", HistoryLimit: 20, MaxBytes: 16384})
-	if err != nil || result.Container == nil || result.Container.Detail == nil {
+	if err != nil || result.ViewIndex == 0 || result.Container.Detail == nil {
 		t.Fatal("actual event detail history", err)
 	}
 	for _, row := range items {

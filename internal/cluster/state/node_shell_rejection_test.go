@@ -15,15 +15,15 @@ func TestNodeShellRefusalCodesKeepOriginalNumbersAndDeterministicReasons(t *test
 	for _, tc := range []struct {
 		code   Code
 		reason string
-	}{{NodeShellDisabled, "node-shell-disabled"}, {NodeShellNotReady, "node-shell-not-ready"}, {NodeShellLimit, "limit"}, {NodeShellUnreachable, "node-unreachable"}, {NetworkSystemRange, "system-range-overlap"}, {BridgeExists, "bridge-exists"}, {BridgePeerClosed, "peer-closed"}, {NetworkChanging, "network-changing"}, {BridgeAttached, "bridge-attached"}} {
+	}{{NodeShellDisabled, "node-shell-disabled"}, {NodeShellNotReady, "node-shell-not-ready"}, {NodeShellLimit, "limit"}, {NodeShellUnreachable, "node-unreachable"}, {NetworkSystemRange, "system-range-overlap"}, {BridgeExists, "bridge-exists"}, {BridgePeerClosed, "peer-closed"}, {NetworkChanging, "network-changing"}, {BridgeAttached, "bridge-attached"}, {IngressLimitExceeded, "INGRESS_LIMIT_EXCEEDED"}, {RegistryAuthorityInUse, "REGISTRY_AUTHORITY_IN_USE"}, {RegistryPortInUse, "REGISTRY_PORT_IN_USE"}, {VolumeInUse, "VOLUME_IN_USE"}} {
 		if RejectionReason(tc.code) != tc.reason || !(Result{Code: tc.code, Reason: tc.reason}).ValidReason() || (Result{Code: tc.code}).ValidReason() || (Result{Code: ConditionFailed, Reason: tc.reason}).ValidReason() {
 			t.Fatal("shell refusal reason was not fixed to its durable code", tc)
 		}
 	}
-	if NetworkSystemRange != 21 || BridgeAttached != 25 {
+	if NetworkSystemRange != 21 || BridgeAttached != 25 || IngressLimitExceeded != 26 || RegistryAuthorityInUse != 27 || RegistryPortInUse != 28 || VolumeInUse != 29 {
 		t.Fatal("the system range refusal was not appended")
 	}
-	if ValidResultCode(BridgeAttached+1) || (Result{Code: BridgeAttached + 1}).ValidReason() {
+	if ValidResultCode(VolumeInUse+1) || (Result{Code: VolumeInUse + 1}).ValidReason() {
 		t.Fatal("unknown future result code accepted")
 	}
 }

@@ -206,13 +206,22 @@ func TestRealBoundaryClusterAppContainerLifecycle(t *testing.T) {
 		t.Fatal("repair kept a removed container")
 	}
 
+	// A replacement whose image is not on the Engine leaves the old
+	// container running (Z10: prepare first, then take down).
+	lost := spec
+	lost.Image = "sha256:" + strings.Repeat("0", 64)
+	if err = o.Set(ctx, Web, &lost); !errors.Is(err, ErrImageNotFound) {
+		t.Fatal("replacement without its image", err)
+	}
+	if kept := running("missing image"); kept.ID != repaired.ID {
+		t.Fatal("missing image took the old container down")
+	}
+
+	// One Set removes the old generation and creates and starts the new one.
 	next := spec
 	next.Cmd = []string{"-listen", ":9090"}
 	if err = o.Set(ctx, Web, &next); err != nil {
-		// Remove the old generation, then create the new one.
-		if err = o.Set(ctx, Web, &next); err != nil {
-			t.Fatal("replace", err)
-		}
+		t.Fatal("replace", err)
 	}
 	replaced := running("replace")
 	if replaced.ID == repaired.ID {

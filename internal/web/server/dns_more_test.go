@@ -33,22 +33,10 @@ func (s *stubResolver) Query(_ context.Context, server, fqdn, rtype string, recu
 	return a, nil
 }
 
-func TestDNSRenameProviderAndRevertOf(t *testing.T) {
+func TestDNSRevertOf(t *testing.T) {
 	f, _, _ := dnsFixture(t)
 	addExampleDomain(t, f)
 	fakeLogin(t, f, "admin")
-	_, out := f.do("GET", "/api/v1/dns/providers", nil)
-	id := out["items"].([]any)[0].(map[string]any)["id"].(string)
-	if code, out := f.do("PUT", "/api/v1/dns/providers/"+id, map[string]any{"name": "  메인 계정 "}); code != 200 || out["provider"].(map[string]any)["name"] != "메인 계정" {
-		t.Fatalf("rename: %d %v", code, out)
-	}
-	if code, _ := f.do("PUT", "/api/v1/dns/providers/"+id, map[string]any{"name": " "}); code != 422 {
-		t.Fatalf("empty name: %d", code)
-	}
-	if code, _ := f.do("PUT", "/api/v1/dns/providers/nope", map[string]any{"name": "x"}); code != 404 {
-		t.Fatalf("missing: %d", code)
-	}
-
 	shopA := map[string]any{"name": "shop", "type": "A", "records": []map[string]any{{"content": "203.0.113.10"}}}
 	_, plan := f.do("POST", "/api/v1/dns/domains/example.com/plan", map[string]any{"upsert": []any{shopA}, "tenant": "shop"})
 	if code, out := f.do("POST", "/api/v1/dns/domains/example.com/apply", map[string]any{"opId": opA, "upsert": []any{shopA}, "basis": basisOf(t, plan), "tenant": "shop"}); code != 200 {
@@ -71,6 +59,7 @@ func TestDNSPropagation(t *testing.T) {
 	// a fake vendor that offers the check
 	world := dns.NewFakeWorld()
 	v := dns.FakeVendor(world)
+	v.Info.ID = "hostinger"
 	v.Capabilities.Propagation = true
 	reg := &dns.Registry{}
 	reg.Register(v)

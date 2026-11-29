@@ -191,8 +191,31 @@ func TestCheckFuseBundle(t *testing.T) {
 	if FuseMemberBusy(mount, p, []BundleRecord{rec}) != nil {
 		t.Fatal("mount is fine")
 	}
-	replace := control.NodeDiskOp{Operation: "o", Node: "n", Action: "replace-member", Bundle: "slow", Old: &control.NodeDiskMember{Disk: "sdb", Serial: "S-B"}, New: &control.NodeDiskMember{Disk: "sdd", WWN: "naa.d", Size: 400}}
-	if _, err := CheckBundle(replace, inv, nil, nil, mounts, []BundleRecord{rec}, ""); code(err) != "not-supported" {
-		t.Fatal("fuse replace", err)
+	// Replacing a fuse member: a partition for a partition, the bundle up.
+	wrong := control.NodeDiskOp{Operation: "o", Node: "n", Action: "replace-member", Bundle: "slow", Old: &control.NodeDiskMember{Disk: "sdb", Serial: "S-B"}, New: &control.NodeDiskMember{Disk: "sdd", WWN: "naa.d", Size: 400}}
+	if _, err := CheckBundle(wrong, inv, nil, nil, mounts, []BundleRecord{rec}, ""); code(err) != "changed" {
+		t.Fatal("fuse replace by disk", err)
+	}
+	inv.Disks = append(inv.Disks, observability.BlockDisk{Name: "sdi", Class: "additional", Size: 1 << 40, Parts: []observability.BlockPart{{Name: "sdi1", Filesystem: "ext4", UUID: "u-i1", Mounts: []string{"/srv/i"}, Space: &observability.BlockSpace{Total: 1 << 39, Available: 1 << 35}}}})
+	replace := control.NodeDiskOp{Operation: "o", Node: "n", Action: "replace-member", Bundle: "slow", Old: &control.NodeDiskMember{Disk: "sdb", Part: "sdb", UUID: "u-data"}, New: &control.NodeDiskMember{Disk: "sdi", Part: "sdi1", UUID: "u-i1"}}
+	if !replace.Valid() {
+		t.Fatal("replace op")
+	}
+	if _, err := CheckBundle(replace, inv, nil, nil, mounts, []BundleRecord{rec}, ""); code(err) != "busy" {
+		t.Fatal("replace while not running", err)
+	}
+	up := []observability.BlockBundle{{Name: "slow", Backend: "fuse", Mode: "mirror", State: "degraded"}}
+	got, err := CheckBundle(replace, inv, up, nil, mounts, []BundleRecord{rec}, "")
+	if err != nil || len(got.Fuse) != 1 || got.Fuse[0].Copy != 1 || got.Fuse[0].Bytes != 512<<20 || got.Fuse[0].Dir != "/srv/i/.sfc-disks/slow" || got.Old != "sdb" {
+		t.Fatal("fuse replace", got.Fuse, err)
+	}
+	toOther := replace
+	toOther.New = &control.NodeDiskMember{Disk: "sdh", Part: "sdh2", UUID: "u-h2"}
+	if _, err := CheckBundle(toOther, inv, up, nil, mounts, []BundleRecord{rec}, ""); code(err) != "members" {
+		t.Fatal("new member on copy 2's disk", err)
+	}
+	up[0].State = "syncing"
+	if _, err := CheckBundle(replace, inv, up, nil, mounts, []BundleRecord{rec}, ""); code(err) != "busy" {
+		t.Fatal("replace while syncing", err)
 	}
 }

@@ -18,7 +18,7 @@ payload에 Target이 있는 `down-app`은 kind `ModuleAppDown`을 사용한다(�
 | IP 터널 데이터 | 인증된 QUIC DATAGRAM, Network/owner/CIDR/endpoint/MTU 한도 | 패킷 전달; 앱에서 무조건 재전송하지 않음 |
 | 경로 관측 | Member와 Tunnel 허가의 reliable stream, 원 요청/scope·서명 native 예산 | 현재 경로의 양방향 관측; Raft 확정/서비스 Ready 아님 |
 | 원격 Secret 값 읽기 | SecretFetch 전용 member stream·current Task/승인/provider quorum 허가 | 원 public binding/read-set의 값 전달; 일반 관리 응답/공유 원문 저장 아님 |
-| lifecycle 소비 artifact | CheckerArtifact 목적13·현재 installed member·accepted use/원 app Binding·양쪽 quorum permit | 원 source/module 또는 closed build의 compiled bytes 전달. 소비 node의 실제 cache 저장 callback 뒤 ACK/최종 receipt이며 실행 Ready/관리 변경/새 job 수락이 아님 |
+| lifecycle 소비 artifact | CheckerArtifact 목적13·현재 installed member·accepted use/원 app Binding·양쪽 quorum permit | 원 source bytes 전달. 소비 node의 실제 cache 저장 callback 뒤 ACK/최종 receipt이며 실행 Ready/관리 변경/새 job 수락이 아님 |
 | lifecycle 원격 검사 | CheckerProbe 목적14·현재 installed member·원 app coordinator/대상 owner·양쪽 quorum permit | 한 원 호출의 typed private 입출력. 수신 owner의 내구 기록/종료와 송신 owner의 저장 뒤 ACK를 구분하며 복구 조회는 새 실행을 허가하지 않음 |
 | 사용자 exec·연속 조회 | ContainerSession 목적15·현재 사용자 서명/권한·원 native owner·fresh quorum permit | 양방향 stdin/출력/resize·follow/watch. 원 ExecID/결과를 보존하고 단절 뒤 자동 재실행/재Attach하지 않음 |
 | 노드 대화형 shell | NodeShell 목적19·현재 사용자 node-shell scope/노드 grant·현재 installed owner·quorum | 수락된 원 SessionID의 local SSH PTY만 사용. 명시 close/정책 종료는 원 사용자 ClosedBy를 보존하며 입력/화면은 복제하지 않음 |

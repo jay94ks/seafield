@@ -40,7 +40,7 @@ func TestRQ12RetainedIdentityResourcesReachFinalClosure(t *testing.T) {
 
 // This uses the existing owned native fixture and prebuilt CLI. It never
 // manufactures a Task closure, Volume fence, provider approval or native ID.
-func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime **Runtime, cfg config.Node, root string, user *userauth.Client, peer *sfcp.Peer, session *access.Session, admin ed25519.PrivateKey, policy control.Policy, read func() cluster.View, wait func(string, func() bool), vault *vaultfixture.Vault, manifest map[string]any, saveManifest func(), groups []string, compiled ...bool) {
+func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime **Runtime, cfg config.Node, root string, user *userauth.Client, peer *sfcp.Peer, session *access.Session, admin ed25519.PrivateKey, policy control.Policy, read func() cluster.View, wait func(string, func() bool), vault *vaultfixture.Vault, manifest map[string]any, saveManifest func(), groups []string, closure ...bool) {
 	t.Helper()
 	// Capture every original native owner's first error before the enclosing
 	// fixture closes its runtimes. Root-only errors can hide a retained
@@ -72,14 +72,9 @@ func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime *
 		s := stage()
 		return err == nil && ok && e.Status() == "Succeeded" && s.Observation != nil && s.Observation.Healthy
 	})
-	compile := len(compiled) != 0 && compiled[0]
-	closureOnly := len(compiled) > 1 && compiled[1]
-	var compiledProof *identityCompiledProof
-	if compile {
-		compiledProof = captureIdentityCompiledProof(t, ctx, *runtime, policy, read)
-	}
+	closureOnly := len(closure) != 0 && closure[0]
 	verifyCertificate := captureIdentityCertificate(t, ctx, runtime, user, peer, session, policy)
-	verifyLifecycle := prepareIdentityLifecycleReadback(t, ctx, user, peer, session, cfg.Node.ID, compile)
+	verifyLifecycle := prepareIdentityLifecycleReadback(t, ctx, user, peer, session, cfg.Node.ID)
 	originalKey := (*runtime).Identity.Public
 	originalStatus, err := (*runtime).workload.Status(ctx, taskKey)
 	if err != nil || !originalStatus.Ready {
@@ -204,12 +199,8 @@ func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime *
 	if !found {
 		t.Fatal("original native owner namespace missing")
 	}
-	if restored.checkerSourceBudget == nil || oldOwner.checkerSourceBudget != restored.checkerSourceBudget {
+	if restored.checkers.sourceBudget == nil || oldOwner.checkers.sourceBudget != restored.checkers.sourceBudget {
 		t.Fatal("identity replacement split the logical node cache budget")
-	}
-	if compiledProof != nil {
-		compiledProof.verifyRetained(t, ctx, restored, oldOwner, policy, read)
-		compiledProof.verifyOriginalRunAfterRotation(t, oldOwner, policy, wait)
 	}
 	resumed, err := oldOwner.workload.Status(ctx, taskKey)
 	retained, retainedErr := oldOwner.workload.View(taskKey)
@@ -240,7 +231,7 @@ func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime *
 		t.Fatal(err)
 	}
 	call(nil, "login", "--username", "admin", "--method", "private-key", "--key-file", filepath.Join(root, "admin", "key.pem"))
-	attachIdentityLifecycleReadback(t, filepath.Join(root, "compose.yaml"), compile)
+	attachIdentityLifecycleReadback(t, filepath.Join(root, "compose.yaml"))
 	args := []string{"compose", "up", "--tenant", "tenant", "-f", filepath.Join(root, "compose.yaml"), "--operation", "identity-rollout", "--no-input"}
 	var descriptors []*os.File
 	for i, group := range groups {
@@ -275,7 +266,7 @@ func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime *
 	if err != nil || specErr != nil || statusErr != nil || !newStatus.Ready || newStatus.NativeID == originalStatus.NativeID || newSpec.Node != desired.Owner(policy.Cluster, newKey) || newSpec.BridgeOwner != originalSpec.Node || len(newSpec.ResourceKeys) == 0 || newSpec.Inputs == nil || newSpec.Inputs.Binding == originalSpec.Inputs.Binding {
 		t.Fatal("new Task identity did not consume the exact original Bridge", err, specErr, statusErr)
 	}
-	if restored.checkerSources == nil {
+	if restored.checkers.sources == nil {
 		t.Fatal("replacement source cache missing")
 	}
 	// The actual new Task must contain the immutable original provider proof.
@@ -285,7 +276,7 @@ func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime *
 	if err != nil || !registeredOK || len(registered.Versions) != 1 || registered.Versions[0].Source.Owner != originalKey {
 		t.Fatal("original source history changed", err)
 	}
-	fact, data, sourceErr := restored.checkerSources.SourceArtifact(ctx, registered.Versions[0].Source.Descriptor())
+	fact, data, sourceErr := restored.checkers.sources.SourceArtifact(ctx, registered.Versions[0].Source.Descriptor())
 	clear(data)
 	if sourceErr != nil || fact.Owner != newKey || fact.ContentDigest() != registered.Versions[0].Source.ContentDigest() {
 		t.Fatal("new Task did not consume original source in current cache", sourceErr)
@@ -307,11 +298,6 @@ func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime *
 		verifyManagedIngressServing(t, ctx, oldOwner, cfg, policy, read, wait, certificate.Chain)
 	} else {
 		manifest["IdentityHTTPServingReused"] = "native22/native24 actual old Ingress to new Task H1/H2/H3 with trusted public certificate; same unchanged consumers"
-		saveManifest()
-	}
-	if compiledProof != nil {
-		compiledProof.verifyCurrentTask(t, ctx, restored, oldOwner, binding, policy, read, wait)
-		manifest["IdentityCompiledReuse"] = "closed original compiler job and collection; same-DB historical cache; current Task cache-only preparation and compiled-run; no native Unknown-during-rotation coverage"
 		saveManifest()
 	}
 	currentVolumes, err := policy.Volumes(read().State)

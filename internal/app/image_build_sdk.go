@@ -15,7 +15,7 @@ import (
 // Consume the original finite daemon and SDK solve. The SDK result and native
 // process closure are distinct. Recovery never reissues a previously sent solve.
 func (r *Runtime) consumeImageBuildSDK(ctx, jobctx context.Context, spec imagebuild.JobSpec) (failure error) {
-	native := r.imageBuildNative
+	native := r.imageBuild.native
 	var solve *imagebuild.NativeSolveSession
 	var auth *imagebuild.BuildKitPullAuth
 	var filter *containerops.Redactor
@@ -134,7 +134,7 @@ func (r *Runtime) consumeImageBuildSDK(ctx, jobctx context.Context, spec imagebu
 			if code == "" {
 				return reconcile.ErrPending
 			}
-			return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: code})
+			return r.finishImageBuild(ctx, spec, imageBuildBlockedResult(work, code))
 		}
 		if solve != nil {
 			select {
@@ -162,7 +162,7 @@ func (r *Runtime) consumeImageBuildSDK(ctx, jobctx context.Context, spec imagebu
 				if code == "" {
 					code = "BUILD_FAILED"
 				}
-				return r.finishImageBuild(ctx, spec, imagebuild.JobResult{Code: code})
+				return r.finishImageBuild(ctx, spec, imageBuildBlockedResult(work, code))
 			}
 			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			err = native.StopSDK(stopCtx, spec)

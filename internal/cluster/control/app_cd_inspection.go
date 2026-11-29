@@ -220,7 +220,7 @@ func (p Policy) AppDeliveryHistory(s state.State, session access.Session, at int
 	if !q.Valid(true) {
 		return AppCDHistoryPage{}, access.ErrInvalid
 	}
-	entry, err := p.appSourceEntry(s, session, at, tenant, AppSourceSelection{App: q.App})
+	entry, err := p.appCDSourceEntry(s, session, at, tenant, q.App)
 	if err != nil || entry.Delivery == nil {
 		return AppCDHistoryPage{}, access.ErrDenied
 	}
@@ -263,7 +263,7 @@ func (p Policy) AppDeliveryDiff(s state.State, session access.Session, at int64,
 	if !q.Valid(false) {
 		return AppCDSnapshotPart{}, access.ErrInvalid
 	}
-	entry, err := p.appSourceEntry(s, session, at, tenant, AppSourceSelection{App: q.App})
+	entry, err := p.appCDSourceEntry(s, session, at, tenant, q.App)
 	if err != nil || entry.Delivery == nil {
 		return AppCDSnapshotPart{}, access.ErrDenied
 	}

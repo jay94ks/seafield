@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"math"
 	"strings"
 	"time"
@@ -16,7 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/tenancy"
-	"github.com/jay94ks/seafield/internal/userauth"
+
 	"github.com/jay94ks/seafield/internal/workload"
 )
 
@@ -27,7 +28,7 @@ const cpuUnit = 1e9 // NodeLimit CPU is in billionths of a core
 func tenantCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "tenant",
-		Short: "Manage tenants (작업 공간), their members, servers and limits",
+		Short: "Manage tenants, their members, nodes and limits",
 		Sub: []*cli.Command{
 			tenantListCommand(g),
 			tenantShowCommand(g),
@@ -75,10 +76,10 @@ func tenantListCommand(g *globals) *cli.Command {
 			}
 			tenants := reply.Tenants
 			if tenants == nil {
-				tenants = []userauth.TenantView{}
+				tenants = []api.TenantView{}
 			}
 			return cli.Print(c.Out, g.output.Format(), tenants, func() cli.Rows {
-				r := cli.Rows{Header: []string{"name", "role", "servers"}}
+				r := cli.Rows{Header: []string{"name", "role", "nodes"}}
 				for _, t := range tenants {
 					r.Add(t.ID, t.Role, strings.Join(t.AllowedNodes, ","))
 				}
@@ -92,7 +93,7 @@ func tenantListCommand(g *globals) *cli.Command {
 type tenantView struct {
 	Name     string                `json:"name"`
 	Revision uint64                `json:"revision"`
-	Servers  []string              `json:"servers"`
+	Servers  []string              `json:"nodes"`
 	Members  []access.TenantMember `json:"members"`
 }
 
@@ -126,7 +127,7 @@ func tenantShowCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "show",
 		Args:  "TENANT",
-		Short: "Show a tenant's servers and members",
+		Short: "Show a tenant's nodes and members",
 		Run: guard(func(c *cli.Context, args []string) error {
 			tenant, err := tenantArg(args, "TENANT")
 			if err != nil {
@@ -184,7 +185,7 @@ func tenantStatusCommand(g *globals) *cli.Command {
 				after = page.Next
 			}
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
-				r := cli.Rows{Header: []string{"tenant", "phase", "revision", "remaining", "closed servers"}}
+				r := cli.Rows{Header: []string{"tenant", "phase", "revision", "remaining", "closed nodes"}}
 				r.Add(v.Tenant.ID, string(v.Tenant.Phase), fmt.Sprint(v.Tenant.Revision), fmt.Sprint(v.RemainingCount), fmt.Sprintf("%d/%d", v.ClosedOwners, v.OwnerCount))
 				return r
 			})
@@ -234,7 +235,7 @@ func parseNodes(text string) ([]string, error) {
 	seen := map[string]bool{}
 	for _, n := range strings.Split(text, ",") {
 		if !cliprofile.ValidKeyName(n) || seen[n] {
-			return nil, cli.Usagef("--nodes must be distinct server names separated by commas")
+			return nil, cli.Usagef("--nodes must be distinct node names separated by commas")
 		}
 		seen[n] = true
 		nodes = append(nodes, n)
@@ -251,7 +252,7 @@ func tenantCreateCommand(g *globals) *cli.Command {
 		Short: "Create a tenant (system administrator)",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.StringVar(&nodes, "nodes", "", "servers the tenant may use, separated by commas")
+			fs.StringVar(&nodes, "nodes", "", "nodes the tenant may use, separated by commas")
 		},
 		Run: guard(func(c *cli.Context, args []string) error {
 			tenant, err := tenantArg(args, "TENANT")
@@ -294,11 +295,11 @@ func tenantSetCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "set",
 		Args:  "TENANT --nodes NODE,...",
-		Short: "Set the servers a tenant may use (system administrator)",
+		Short: "Set the nodes a tenant may use (system administrator)",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "change only if the tenant is still at this `revision`")
-			fs.StringVar(&nodes, "nodes", "", "servers the tenant may use, separated by commas; empty for none")
+			fs.StringVar(&nodes, "nodes", "", "nodes the tenant may use, separated by commas; empty for none")
 		},
 		Run: guard(func(c *cli.Context, args []string) error {
 			tenant, err := tenantArg(args, "TENANT --nodes NODE,...")
@@ -335,15 +336,15 @@ func tenantSetCommand(g *globals) *cli.Command {
 				fmt.Fprintf(c.Out, "tenant %s already uses %s\n", tenant, listOrNone(servers))
 				return nil
 			}
-			fmt.Fprintf(c.Err, "Servers of %s: %s -> %s\n", tenant, listOrNone(current.Servers), listOrNone(servers))
-			if err = g.Prompter(c).Confirm("Change the servers?"); err != nil {
+			fmt.Fprintf(c.Err, "Nodes of %s: %s -> %s\n", tenant, listOrNone(current.Servers), listOrNone(servers))
+			if err = g.Prompter(c).Confirm("Change the nodes?"); err != nil {
 				return err
 			}
 			opID := id.Get()
 			if _, err = g.send(c, s, change{Summary: "tenant set " + tenant + " --nodes " + nodes, ID: opID, Action: "set-nodes", Expected: rev, Payload: delta}); err != nil {
 				return err
 			}
-			fmt.Fprintf(c.Out, "tenant %s servers set\n", tenant)
+			fmt.Fprintf(c.Out, "tenant %s nodes set\n", tenant)
 			return nil
 		}),
 	}
@@ -371,7 +372,7 @@ func tenantDeleteCommand(g *globals) *cli.Command {
 		Short: "Delete a tenant once nothing of it is left (system administrator)",
 		Long: `Delete a tenant. New work in the tenant stops at once. The tenant is
 removed when everything it owns (apps, networks, registries, volumes and
-backups) has been removed and its servers have reported it closed; until
+backups) has been removed and its nodes have reported it closed; until
 then the command lists what remains and waits. Nothing is deleted for you:
 remove the remaining resources with their own commands. With --no-wait, or
 when interrupted, run 'sfcli op resume ID' later to finish.`,
@@ -453,7 +454,7 @@ func finishTenantDelete(c *cli.Context, g *globals, s *session, tenant, opID str
 			}
 			return cli.Done, "tenant " + tenant + " deleted", nil
 		}
-		detail := fmt.Sprintf("%d resources remain, %d of %d servers closed", status.RemainingCount, status.ClosedOwners, status.OwnerCount)
+		detail := fmt.Sprintf("%d resources remain, %d of %d nodes closed", status.RemainingCount, status.ClosedOwners, status.OwnerCount)
 		if status.RemainingCount != printed {
 			printed = status.RemainingCount
 			fmt.Fprintf(c.Err, "Tenant %s: %s.\n", tenant, detail)
@@ -629,7 +630,7 @@ func readResourceView(c *cli.Context, g *globals, s *session, tenant string) (re
 	after := ""
 	for {
 		ctx, cancel := g.Deadline(c)
-		reply, err := s.Client.Resources(ctx, s.Target, s.Stored.Session, userauth.ResourcesQuery{Tenant: tenant, After: after})
+		reply, err := s.Client.Resources(ctx, s.Target, s.Stored.Session, api.ResourcesQuery{Tenant: tenant, After: after})
 		cancel()
 		if err != nil {
 			return v, err
@@ -718,8 +719,8 @@ func cores(cpu uint64) string {
 func tenantQuotaCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "quota",
-		Short: "Limit what a tenant may use on a server",
-		Sub:   []*cli.Command{tenantQuotaSetCommand(g)},
+		Short: "Show or limit what a tenant may use on a node",
+		Sub:   []*cli.Command{tenantQuotaShowCommand(g), tenantQuotaSetCommand(g)},
 	}
 }
 
@@ -733,15 +734,15 @@ func tenantQuotaSetCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "set",
 		Args:  "TENANT NODE --cpu N --memory SIZE [--consumers N] [--packet-queue N --packet-queue-bytes SIZE]",
-		Short: "Set a tenant's CPU and memory limit on a server (system administrator)",
+		Short: "Set a tenant's CPU and memory limit on a node (system administrator)",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "change only if the limit is still at this `revision` (0: new)")
 			fs.Float64Var(&cpu, "cpu", 0, "CPU cores (decimals allowed)")
 			fs.Var(&memory, "memory", "memory `size`, such as 4GiB")
-			fs.IntVar(&consumers, "consumers", 0, "containers that may join a managed network or DNS (default: keep, or the server's for a new limit)")
-			fs.IntVar(&packets, "packet-queue", 0, "packets queued per TUN network (default: keep, or the server's for a new limit)")
-			fs.Var(&packetBytes, "packet-queue-bytes", "`size` queued per TUN network (default: keep, or the server's for a new limit)")
+			fs.IntVar(&consumers, "consumers", 0, "containers that may join a managed network or DNS (default: keep, or the node's for a new limit)")
+			fs.IntVar(&packets, "packet-queue", 0, "packets queued per TUN network (default: keep, or the node's for a new limit)")
+			fs.Var(&packetBytes, "packet-queue-bytes", "`size` queued per TUN network (default: keep, or the node's for a new limit)")
 		},
 		Run: guard(func(c *cli.Context, args []string) error {
 			if len(args) != 2 || !cli.ValidID(args[0]) || !cliprofile.ValidKeyName(args[1]) {
@@ -775,11 +776,11 @@ func tenantQuotaSetCommand(g *globals) *cli.Command {
 			}
 			ceiling, ok := global[node]
 			if !ok {
-				return fmt.Errorf("server %s has no node-wide limit to stay under", node)
+				return fmt.Errorf("node %s has no node-wide limit to stay under", node)
 			}
 			want := uint64(math.Round(cpu * cpuUnit))
 			if want > ceiling.Capacity.CPU || uint64(memory) > ceiling.Capacity.Memory {
-				return fmt.Errorf("the limit must stay within the server's own: cpu %s, memory %s", cores(ceiling.Capacity.CPU), cli.Size(ceiling.Capacity.Memory))
+				return fmt.Errorf("the limit must stay within the node's own: cpu %s, memory %s", cores(ceiling.Capacity.CPU), cli.Size(ceiling.Capacity.Memory))
 			}
 			mine, err := limits(tenant)
 			if err != nil {
@@ -802,7 +803,7 @@ func tenantQuotaSetCommand(g *globals) *cli.Command {
 			}
 			if c.Set("consumers") {
 				if consumers < 0 || consumers > ceiling.MaxConsumers {
-					return fmt.Errorf("--consumers must be between 0 and the server's own %d", ceiling.MaxConsumers)
+					return fmt.Errorf("--consumers must be between 0 and the node's own %d", ceiling.MaxConsumers)
 				}
 				v.MaxConsumers = consumers
 			}
@@ -811,7 +812,7 @@ func tenantQuotaSetCommand(g *globals) *cli.Command {
 			}
 			if c.Set("packet-queue") {
 				if packets < 0 || packets > ceiling.PacketQueuePackets || int64(packetBytes) < 0 || int64(packetBytes) > int64(ceiling.PacketQueueBytes) || (packets == 0) != (packetBytes == 0) {
-					return fmt.Errorf("--packet-queue and --packet-queue-bytes must both be 0, or within the server's own %d packets and %s", ceiling.PacketQueuePackets, cli.Size(ceiling.PacketQueueBytes))
+					return fmt.Errorf("--packet-queue and --packet-queue-bytes must both be 0, or within the node's own %d packets and %s", ceiling.PacketQueuePackets, cli.Size(ceiling.PacketQueueBytes))
 				}
 				v.PacketQueuePackets, v.PacketQueueBytes = packets, int(packetBytes)
 			}

@@ -102,7 +102,7 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("automatic native artifact/manifest", ctx.Err(), (*owner).volumeBackupError)
+			t.Fatal("automatic native artifact/manifest", ctx.Err(), (*owner).volume.backupError)
 		case <-ticker.C:
 		}
 	}
@@ -151,17 +151,17 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	}
 	intent := moveArtifactIntent{Schema: 1, Job: job, Reader: reader}
 	artifactKey := moveArtifactKey(intent)
-	row, err := (*owner).backupArtifacts.journal.Read(artifactKey)
+	row, err := (*owner).volume.backups.journal.Read(artifactKey)
 	if err != nil || row.State.Pending != nil || !row.State.Applied.Present || row.State.LastID != 1 || row.Checkpoint == nil {
 		t.Fatal("original artifact A2/receipt", err)
 	}
-	completion, err := (*owner).backupArtifacts.moveCompletion(ctx, intent, row.Checkpoint.Data, true)
+	completion, err := (*owner).volume.backups.moveCompletion(ctx, intent, row.Checkpoint.Data, true)
 	if err != nil || completion.Receipt != move.Manifest.ArchiveReceipt() {
 		t.Fatal("shared Manifest not original durable artifact", err)
 	}
 	// The target has no native Volume yet. Connect the actual product receiver
 	// to this installed member's current quorum/transport; do not fake a sink.
-	if a.backupArtifacts != nil {
+	if a.volume.backups != nil {
 		t.Fatal("unexpected target artifact store")
 	}
 	receiverPath := filepath.Join(root, "move-target-artifacts")
@@ -173,12 +173,12 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 		}
 		return m
 	}
-	a.backupArtifacts = openReceiver()
+	a.volume.backups = openReceiver()
 	receiveIntent := moveReceiveIntent{Schema: 1, Job: job, Manifest: *move.Manifest}
 	receiveKey := moveReceiveKey(receiveIntent)
 	syncLost := errors.New("target original data sync failed before offset ACK")
 	injected := false
-	a.backupArtifacts.syncFile = func(file *os.File) error {
+	a.volume.backups.syncFile = func(file *os.File) error {
 		info, e := file.Stat()
 		if e != nil {
 			return e
@@ -192,11 +192,11 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	if e := a.reconcileVolumeMoveTargets(ctx, read()); !errors.Is(e, syncLost) || !injected {
 		t.Fatal("receiver accepted unsynced original data", e)
 	}
-	receiveRow, e := a.backupArtifacts.journal.Read(receiveKey)
+	receiveRow, e := a.volume.backups.journal.Read(receiveKey)
 	if e != nil || receiveRow.State.Pending == nil || receiveRow.State.LastID != 1 || receiveRow.Checkpoint == nil {
 		t.Fatal("target original A2 uncertainty lost", e)
 	}
-	targetDir, e := a.backupArtifacts.receiveDirectory(receiveIntent, receiveRow.Checkpoint.Data)
+	targetDir, e := a.volume.backups.receiveDirectory(receiveIntent, receiveRow.Checkpoint.Data)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -205,22 +205,22 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = a.backupArtifacts.Close(); e != nil {
+	if e = a.volume.backups.Close(); e != nil {
 		t.Fatal(e)
 	}
-	a.backupArtifacts = openReceiver()
+	a.volume.backups = openReceiver()
 	if e = a.reconcileVolumeMoveTargets(ctx, read()); e != nil {
 		t.Fatal("actual current-peer original receiver resume", e)
 	}
-	receiveRow, e = a.backupArtifacts.journal.Read(receiveKey)
+	receiveRow, e = a.volume.backups.journal.Read(receiveKey)
 	if e != nil || receiveRow.State.Pending != nil || !receiveRow.State.Applied.Present || receiveRow.State.LastID != 1 {
 		t.Fatal("receiver replaced original A2", e)
 	}
-	received, e := a.backupArtifacts.receiveComplete(ctx, receiveIntent, receiveRow.Checkpoint.Data)
+	received, e := a.volume.backups.receiveComplete(ctx, receiveIntent, receiveRow.Checkpoint.Data)
 	if e != nil || received.Receipt != completion.Receipt {
 		t.Fatal("original receiver completion", e)
 	}
-	targetDir, e = a.backupArtifacts.receiveDirectory(receiveIntent, receiveRow.Checkpoint.Data)
+	targetDir, e = a.volume.backups.receiveDirectory(receiveIntent, receiveRow.Checkpoint.Data)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -231,11 +231,11 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	}
 	// A settled receive waits for its actual native consumer; idle controller
 	// ticks must not repeatedly read/hash/sync a potentially large archive.
-	a.backupArtifacts.syncFile = func(*os.File) error { return errors.New("idle receive attempted file I/O") }
+	a.volume.backups.syncFile = func(*os.File) error { return errors.New("idle receive attempted file I/O") }
 	if e = a.reconcileVolumeMoveTargets(ctx, read()); e != nil {
 		t.Fatal("settled receiver did not wait for native consumer", e)
 	}
-	a.backupArtifacts.syncFile = (*os.File).Sync
+	a.volume.backups.syncFile = (*os.File).Sync
 
 	// Attach the existing native/restore adapters on the installed target.
 	// The full target daemon/workload/SQL path is a later consumer boundary.
@@ -287,21 +287,21 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	if e != nil {
 		t.Fatal(e)
 	}
-	a.volumeRestores, e = reconcile.OpenJournal(targetRestorePath)
+	a.volume.restores, e = reconcile.OpenJournal(targetRestorePath)
 	if e != nil {
 		t.Fatal(e)
 	}
 	restoreKey := moveRestoreKey(receiveIntent)
 	restoreRaw, _ := json.Marshal(receiveIntent)
 	restoreResource := reconcile.Resource{Present: true, Generation: 1, Spec: string(restoreRaw)}
-	if e = a.volumeRestores.Desired(restoreKey, reconcile.Desired{Revision: 1, Resource: restoreResource}, 1); e != nil {
+	if e = a.volume.restores.Desired(restoreKey, reconcile.Desired{Revision: 1, Resource: restoreResource}, 1); e != nil {
 		t.Fatal(e)
 	}
 	lostRestore := errors.New("original native restore completion not observed")
-	if e = a.volumeRestores.Step(ctx, restoreKey, lostMoveRestoreCompletion{inner: volumeMoveRestoreDriver{a}, lost: lostRestore}); !errors.Is(e, lostRestore) {
+	if e = a.volume.restores.Step(ctx, restoreKey, lostMoveRestoreCompletion{inner: volumeMoveRestoreDriver{a}, lost: lostRestore}); !errors.Is(e, lostRestore) {
 		t.Fatal("missing actual native completion loss", e)
 	}
-	restoreRow, e := a.volumeRestores.Read(restoreKey)
+	restoreRow, e := a.volume.restores.Read(restoreKey)
 	if e != nil || restoreRow.State.Pending == nil || restoreRow.State.LastID != 1 {
 		t.Fatal("original restore Unknown lost", e)
 	}
@@ -321,21 +321,21 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = a.volumeRestores.Close(); e != nil {
+	if e = a.volume.restores.Close(); e != nil {
 		t.Fatal(e)
 	}
 	if e = a.nativeVolumes.Close(); e != nil {
 		t.Fatal(e)
 	}
-	if e = a.backupArtifacts.Close(); e != nil {
+	if e = a.volume.backups.Close(); e != nil {
 		t.Fatal(e)
 	}
-	a.backupArtifacts = openReceiver()
+	a.volume.backups = openReceiver()
 	a.nativeVolumes, e = volumes.OpenNative(targetNativePath, targetDocker)
 	if e != nil {
 		t.Fatal(e)
 	}
-	a.volumeRestores, e = reconcile.OpenJournal(targetRestorePath)
+	a.volume.restores, e = reconcile.OpenJournal(targetRestorePath)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -354,7 +354,7 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	if currentOwner != job.Binding.Source || current.CheckActivation(job.StagingConsumer()) == nil {
 		t.Fatal("inactive restore changed writable owner")
 	}
-	restoreRow, e = a.volumeRestores.Read(restoreKey)
+	restoreRow, e = a.volume.restores.Read(restoreKey)
 	if e != nil || restoreRow.State.Pending != nil || restoreRow.State.LastID != 1 || !restoreRow.State.Applied.Present {
 		t.Fatal("restore recovery replaced original A2", e)
 	}
@@ -366,12 +366,12 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 	if e != nil || !os.SameFile(nativeRootBefore, nativeRootAfter) {
 		t.Fatal("target root changed across recovery", e)
 	}
-	receiveRow, e = a.backupArtifacts.journal.Read(receiveKey)
+	receiveRow, e = a.volume.backups.journal.Read(receiveKey)
 	if e != nil || len(receiveRow.Consumers) != 0 {
 		t.Fatal("target artifact native consumer not returned", e)
 	}
 	for {
-		row, err = (*owner).backupArtifacts.journal.Read(artifactKey)
+		row, err = (*owner).volume.backups.journal.Read(artifactKey)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -493,7 +493,7 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("automatic artifact cleanup/reader Gone", ctx.Err(), (*owner).volumeBackupError)
+			t.Fatal("automatic artifact cleanup/reader Gone", ctx.Err(), (*owner).volume.backupError)
 		case <-ticker.C:
 		}
 	}
@@ -510,17 +510,17 @@ func verifyAutomaticMoveSource(t *testing.T, ctx context.Context, a *Runtime, ow
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("both original cancellation facts", ctx.Err(), (*owner).volumeBackupError)
+			t.Fatal("both original cancellation facts", ctx.Err(), (*owner).volume.backupError)
 		case <-ticker.C:
 		}
 	}
-	if _, err = a.backupArtifacts.root.Lstat(moveReceiveName(receiveIntent)); !os.IsNotExist(err) {
+	if _, err = a.volume.backups.root.Lstat(moveReceiveName(receiveIntent)); !os.IsNotExist(err) {
 		t.Fatal("target receiving files not removed", err)
 	}
 	if !registry().Quiescent() {
 		t.Fatal("both cancellation facts did not settle shared move reservations")
 	}
-	if _, err = (*owner).backupArtifacts.root.Lstat(moveArtifactName(intent)); !os.IsNotExist(err) {
+	if _, err = (*owner).volume.backups.root.Lstat(moveArtifactName(intent)); !os.IsNotExist(err) {
 		t.Fatal("source artifact directory not removed", err)
 	}
 	cli("manage", "result", "--request-id", "native-move")

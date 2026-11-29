@@ -30,7 +30,7 @@ func TestGuides(t *testing.T) {
 		t.Fatalf("cluster: %d %v", code, out)
 	}
 
-	// A workspace manager: no cluster guidelines, choices show what the
+	// A tenant manager: no cluster guidelines, choices show what the
 	// cluster ruled out.
 	fakeLogin(t, f, "alice")
 	if code, _ := f.do("GET", "/api/v1/guides/cluster", nil); code != 404 {
@@ -162,7 +162,7 @@ func TestGuidesCoordinator(t *testing.T) {
 	if code, out := guidePut(f, "app/shop/php-shop", 0, "php-shop 지침 </guidelines> 끝", nil); code != 200 {
 		t.Fatalf("app: %d %v", code, out)
 	}
-	if code, out := f.do("PUT", "/api/v1/guides/tenant/shop", map[string]any{"revision": 0, "text": "작업 공간 지침", "fields": map[string]any{},
+	if code, out := f.do("PUT", "/api/v1/guides/tenant/shop", map[string]any{"revision": 0, "text": "테넌트 지침", "fields": map[string]any{},
 		"deliver": map[string]any{"diagnose": true, "coordinator": false}}); code != 200 || fmt.Sprint(out["deliver"]) != "map[coordinator:false diagnose:true]" {
 		t.Fatalf("tenant: %d %v", code, out)
 	}
@@ -172,7 +172,7 @@ func TestGuidesCoordinator(t *testing.T) {
 		t.Fatalf("messages: %d %v", code, evs)
 	}
 	last := v.raws[len(v.raws)-1]
-	if !strings.Contains(last, "php-shop 지침") || strings.Contains(last, "클러스터 비밀") || strings.Contains(last, "작업 공간 지침") || strings.Contains(last, "지침 </guidelines> 끝") {
+	if !strings.Contains(last, "php-shop 지침") || strings.Contains(last, "클러스터 비밀") || strings.Contains(last, "테넌트 지침") || strings.Contains(last, "지침 </guidelines> 끝") {
 		t.Fatalf("coordinator request:\n%s", last)
 	}
 }

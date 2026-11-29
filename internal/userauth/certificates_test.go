@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -99,5 +100,50 @@ func TestCertificateInputJournalKeepsOneDispatchAndOriginalOwner(t *testing.T) {
 	}
 	if _, err = StageCertificateIntent(home, c, session, CertificateIntent{ID: "once", Owner: [32]byte{9}}); !errors.Is(err, ErrPrivateState) {
 		t.Fatal("original input target replaced", err)
+	}
+}
+
+// A certificate put or a build run is never signed before the time a server
+// stamped in its payload, so a CLI clock a few seconds behind the servers
+// does not make sfcd refuse it; other changes keep this computer's time.
+func TestCertificatePutSignedNotBeforeUpload(t *testing.T) {
+	payload, err := json.Marshal(control.CertificatePut{Certificate: certstore.Certificate{Metadata: certstore.Metadata{UploadedAt: 1_000_005}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := control.Change{Action: "put-certificate", Payload: payload}
+	if at := operationTime(put, 1_000_000); at != 1_000_005 {
+		t.Fatal("behind the sealer", at)
+	}
+	if at := operationTime(put, 1_000_009); at != 1_000_009 {
+		t.Fatal("after the sealer", at)
+	}
+	start, err := json.Marshal(control.ImageBuildJobStart{At: 1_000_007})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := operationTime(control.Change{Action: "begin-image-build", Payload: start}, 1_000_000); at != 1_000_007 {
+		t.Fatal("behind the build plan", at)
+	}
+	if at := operationTime(control.Change{Action: "add-domain", Payload: payload}, 1_000_000); at != 1_000_000 {
+		t.Fatal("other action", at)
+	}
+}
+
+// Right after a login, a computer whose clock is behind the issuing server
+// signs at the session's IssuedAt, so the original stays valid instead of
+// being refused for good as signed before its session.
+func TestOperationSignedNotBeforeSession(t *testing.T) {
+	_, c, session, _ := journalFixture(t)
+	raw, _ := control.ChangeBytes("add-domain", session.User, 1, control.DomainChange{Name: "example.com"})
+	var change control.Change
+	_ = json.Unmarshal(raw, &change)
+	at := signingTime(change, session, session.IssuedAt-5)
+	op, err := c.prepareOperation(session, "behind", change, 1, 1, at)
+	if err != nil || at != session.IssuedAt || op.VerifyOriginal(c.Cluster) != nil {
+		t.Fatal("signed before its session", at, session.IssuedAt, err)
+	}
+	if at := signingTime(change, session, session.IssuedAt+7); at != session.IssuedAt+7 {
+		t.Fatal("clock ahead of the session not kept", at)
 	}
 }

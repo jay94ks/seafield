@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -167,7 +168,7 @@ func verifyNativePublicAppReads(t *testing.T, ctx context.Context, r *Runtime, r
 			t.Fatal("sessionless CLI version requires a fresh empty home", err)
 		}
 		raw, diagnostic, err := runManagedCLICommand(ctx, os.Getenv("SFC_TEST_CLI"), versionHome, filepath.Join(root, "cli.yaml"), []string{"server-version"}, nil)
-		var cliVersion userauth.ServerVersion
+		var cliVersion api.ServerVersion
 		if err != nil || json.Unmarshal(raw, &cliVersion) != nil || cliVersion.Version != "1" || cliVersion.Protocol != 1 {
 			t.Fatal("actual sessionless CLI server-version", err, string(diagnostic), string(raw))
 		}
@@ -303,7 +304,7 @@ func verifyNativePublicAppReads(t *testing.T, ctx context.Context, r *Runtime, r
 	}
 	members, _ = p.Members(read().State)
 	change("rq10-uncordon", "uncordon-node", members.Cordon("node-a").Revision, control.NodeSelection{ID: "node-a"})
-	summary, err := user.NodeSummary(ctx, peer, session, userauth.NodeObservationQuery{Tenant: tenant, Node: "node-a"})
+	summary, err := user.NodeSummary(ctx, peer, session, api.NodeObservationQuery{Tenant: tenant, Node: "node-a"})
 	if err != nil || len(summary.Nodes) != 1 {
 		t.Fatal("actual node observation read", err)
 	}
@@ -339,7 +340,7 @@ func verifyNativePublicDNS(t *testing.T, ctx context.Context, r *Runtime, user u
 	for {
 		var found *control.DNSPolicyView
 		for after := ""; ; {
-			page, err := user.Resources(ctx, peer, session, userauth.ResourcesQuery{Tenant: "tenant", After: after})
+			page, err := user.Resources(ctx, peer, session, api.ResourcesQuery{Tenant: "tenant", After: after})
 			if err != nil {
 				t.Fatal("actual DNS resource page", err)
 			}
@@ -549,7 +550,7 @@ func nativeRouteEndpointProposer(t *testing.T, ctx context.Context, r *Runtime, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := user.Resources(ctx, peer, session, userauth.ResourcesQuery{Tenant: "other"}); err == nil {
+	if _, err := user.Resources(ctx, peer, session, api.ResourcesQuery{Tenant: "other"}); err == nil {
 		t.Fatal("source manager read receiver resources")
 	}
 	home, profile := filepath.Join(root, name+"-home"), filepath.Join(root, "route-client.yaml")
@@ -585,7 +586,7 @@ func nativeRouteEndpointProposer(t *testing.T, ctx context.Context, r *Runtime, 
 		t.Helper()
 		source, destination := find("tenant", "node-a"), find("other", node)
 		proposal := control.RouteProposal{ID: id, Source: source, Destination: destination, Protocol: protocol, Ports: []tenancy.Ports{{First: port, Last: port}}}
-		view, err := user.Resources(ctx, peer, session, userauth.ResourcesQuery{Tenant: "tenant"})
+		view, err := user.Resources(ctx, peer, session, api.ResourcesQuery{Tenant: "tenant"})
 		if err != nil {
 			t.Fatal(err)
 		}

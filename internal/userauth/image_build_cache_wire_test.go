@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,8 +76,8 @@ func TestBuildCacheActualUserWireRejectsCorruptPages(t *testing.T) {
 								return err
 							}
 							request, err := schema.Decode[Request](envelope.Body)
-							var params ImageBuildCacheQuery
-							if err != nil || !typedParams(request, ImageBuildCacheMethod.Name, &params) || params.Tenant != "tenant" || !reflect.DeepEqual(params.Query, q) {
+							var params api.ImageBuildCacheQuery
+							if err != nil || !typedParams(request, api.ImageBuildCacheMethod.Name, &params) || params.Tenant != "tenant" || !reflect.DeepEqual(params.Query, q) {
 								return sfcp.ErrFrame
 							}
 							if _, err := binding.binding(conn, frame.Kind, envelope); err != nil {

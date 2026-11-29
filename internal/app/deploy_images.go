@@ -5,7 +5,7 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -28,7 +28,7 @@ func (r *Runtime) resolveDeployImages(app control.AppView, e deployment.Executio
 		defer cancel()
 		images, err := r.deployImageResolutions(ctx, app, op, tags)
 		if err != nil {
-			log.Printf("deploy %s/%s: image tags not resolved yet: %v", app.Tenant, app.App, err)
+			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tags not resolved yet: %v", app.Tenant, app.App, err)
 			return
 		}
 		v, err := r.Engine().Read(ctx, false)
@@ -42,7 +42,7 @@ func (r *Runtime) resolveDeployImages(app control.AppView, e deployment.Executio
 		report := r.newAppProgress(v, latest, "resolve-images", "", nil)
 		report.Images = images
 		if err = r.sendAppProgress(ctx, report); err != nil {
-			log.Printf("deploy %s/%s: image tag resolutions not recorded: %v", app.Tenant, app.App, err)
+			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tag resolutions not recorded: %v", app.Tenant, app.App, err)
 		}
 	})
 }

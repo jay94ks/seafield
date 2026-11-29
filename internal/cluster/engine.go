@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
 	"io"
@@ -317,7 +318,7 @@ func Open(o Options) (*Engine, error) {
 			// SDK shutdown can wait for an outstanding owner. Preserve the
 			// first failure before that wait; the public failure notification
 			// still follows native shutdown as before.
-			log.Printf("raft FSM failure before shutdown: node=%s cause=%v", e.id, failure)
+			logsub.Warnf(logsub.Raft, "raft FSM failure before shutdown: node=%s cause=%v", e.id, failure)
 			_ = e.stopNative()
 			e.fatal <- failure
 		case <-e.done:
@@ -468,7 +469,7 @@ func (e *Engine) Read(ctx context.Context, latest bool) (View, error) {
 				_, durable, _, _ := e.fsm.view(false)
 				// SDK getters are atomic observations. Stats() also enqueues a
 				// configuration future; diagnostics must not wait on the SDK loop.
-				log.Printf("raft latest read slow: node=%s elapsed=%s process_cpu=%s barrier=%s view=%s phase=%s sdk_state=%s sdk_term=%d sdk_last=%d sdk_commit=%d sdk_sent_to_fsm=%d durable_fsm=%d", e.id, elapsed, processCPUUsed(cpuStart), barrierTime, viewTime, phase, e.raft.State(), e.raft.CurrentTerm(), e.raft.LastIndex(), e.raft.CommitIndex(), e.raft.AppliedIndex(), durable)
+				logsub.Infof(logsub.Raft, "raft latest read slow: node=%s elapsed=%s process_cpu=%s barrier=%s view=%s phase=%s sdk_state=%s sdk_term=%d sdk_last=%d sdk_commit=%d sdk_sent_to_fsm=%d durable_fsm=%d", e.id, elapsed, processCPUUsed(cpuStart), barrierTime, viewTime, phase, e.raft.State(), e.raft.CurrentTerm(), e.raft.LastIndex(), e.raft.CommitIndex(), e.raft.AppliedIndex(), durable)
 			}
 		}()
 		phase = "read-index"

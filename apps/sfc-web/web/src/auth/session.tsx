@@ -8,6 +8,7 @@ import type { DKeyChallenge, DKeyLoginReply, DSession } from '../api/dto';
 import { toSession } from '../api/endpoints';
 import { clearAllDrafts } from '../lib/drafts';
 import { decodeBase64, forgetKey, sign, unlockKey, type StoredKey } from './keystore';
+import { clearAccountLang } from '../i18n';
 import { checkApproval } from './approval';
 
 interface AuthState {
@@ -143,7 +144,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // 만료 시각이 지나면 서버에 묻기 전에도 재로그인 다이얼로그를 띄운다.
+  // 만료 시각이 지나면 웹 서버에 묻기 전에도 재로그인 다이얼로그를 띄운다.
   useEffect(() => {
     if (!session) return;
     const ms = Date.parse(session.expiresAt) - Date.now();
@@ -168,13 +169,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const ch = await api.post<DKeyChallenge>('/auth/key/challenge', { username, publicKey: key.publicKey });
         // 서명 전에 확인 문구가 고른 계정·키의 것인지 본다.
-        if (ch.ticket.username !== username) throw new Error('서버가 다른 계정의 확인 문구를 보냈습니다. 서명하지 않았습니다.');
-        if (ch.ticket.userKey && ch.ticket.userKey.toLowerCase() !== key.publicKey.toLowerCase()) throw new Error('서버가 다른 키의 확인 문구를 보냈습니다. 서명하지 않았습니다.');
+        if (ch.ticket.username !== username) throw new Error('웹 서버가 다른 계정의 확인 문구를 보냈습니다. 서명하지 않았습니다.');
+        if (ch.ticket.userKey && ch.ticket.userKey.toLowerCase() !== key.publicKey.toLowerCase()) throw new Error('웹 서버가 다른 키의 확인 문구를 보냈습니다. 서명하지 않았습니다.');
         if (ch.ticket.deadline * 1000 <= Date.now()) throw new Error('확인 문구가 이미 만료됐습니다.');
         // 서명할 원문이 로그인 증명 도메인(sfc-user-key-proof-1\0)인지 본다. 다른 용도의 바이트에는 서명하지 않는다.
         const proof = decodeBase64(ch.proof);
         const domain = new TextEncoder().encode('sfc-user-key-proof-1\0');
-        if (proof.length <= domain.length || domain.some((b, i) => proof[i] !== b)) throw new Error('서버가 로그인 증명이 아닌 바이트에 서명을 요청했습니다. 서명하지 않았습니다.');
+        if (proof.length <= domain.length || domain.some((b, i) => proof[i] !== b)) throw new Error('웹 서버가 로그인 증명이 아닌 바이트에 서명을 요청했습니다. 서명하지 않았습니다.');
         const signature = await sign(priv, proof);
         const r = await api.post<DKeyLoginReply | DSession>('/auth/key/login', { ticketId: ch.ticketId, signature });
         // 예전 데몬은 여기서 바로 세션을 준다
@@ -201,6 +202,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.post('/auth/logout');
     } finally {
       clearAllDrafts();
+      clearAccountLang();
       setSessionKey(undefined);
       setSession(null);
       setExpired(false);

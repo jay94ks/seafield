@@ -186,7 +186,7 @@ func (a Inventory) replacementPlan(b Blueprint, prune, edits, surge bool) (*Repl
 		result.BlockedCode = "ORIGINAL_OPERATION_PENDING"
 		return result, nil
 	}
-	if execution, exists := a.Execution(); exists && execution.Status() != "Succeeded" && execution.Status() != "Closed" {
+	if execution, exists := a.Execution(); exists && execution.Status() != "Succeeded" && execution.Status() != "Closed" && !execution.settledFailure() {
 		result.BlockedCode = "ORIGINAL_OPERATION_PENDING"
 		result.Blocker = execution.ActiveOperation()
 		return result, nil

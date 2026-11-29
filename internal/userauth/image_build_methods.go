@@ -5,109 +5,15 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/imagebuild"
 )
-
-// ImageBuildJobPlanQuery plans one build job of a saved context version.
-type ImageBuildJobPlanQuery struct {
-	Tenant string
-	Query  control.ImageBuildJobQuery
-}
-
-func (q ImageBuildJobPlanQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid()
-}
-
-// ImageBuildsQuery pages one part of the tenant's build metadata.
-type ImageBuildsQuery struct {
-	Tenant string
-	Query  control.ImageBuildQuery
-	After  string `json:",omitempty"`
-}
-
-func (q ImageBuildsQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid() && len(q.After) <= 512
-}
-
-// ImageBuildCacheQuery pages one server's build cache usage.
-type ImageBuildCacheQuery struct {
-	Tenant string
-	Query  imagebuild.CacheQuery
-	After  string `json:",omitempty"`
-}
-
-func (q ImageBuildCacheQuery) Valid() bool {
-	_, _, _, _, err := control.ImageBuildCacheOffset(q.After)
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid() && err == nil
-}
-
-// ImageBuildLogsQuery pages one build job's log. A tail read has no cursor.
-type ImageBuildLogsQuery struct {
-	Tenant string
-	Query  imagebuild.LogQuery
-	After  string `json:",omitempty"`
-}
-
-func (q ImageBuildLogsQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid() && !(q.Query.Tail && q.After != "") && len(q.After) <= 512
-}
-
-// BuildContextContentQuery pages one directory or file of a build context.
-type BuildContextContentQuery struct {
-	Tenant string
-	Query  imagebuild.ContentQuery
-	After  string `json:",omitempty"`
-}
-
-func (q BuildContextContentQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid() && len(q.After) <= 512
-}
-
-// CheckBuildContextQuery inspects a build context's source.
-type CheckBuildContextQuery struct {
-	Tenant string
-	Query  control.ImageBuildSourceQuery
-}
-
-func (q CheckBuildContextQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid()
-}
-
-// SaveBuildGitQuery saves, or reads the result of saving, a Git context.
-type SaveBuildGitQuery struct {
-	Tenant  string
-	Request imagebuild.GitSaveRequest
-}
-
-func (q SaveBuildGitQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Request.Valid()
-}
-
-// BuildDraftQuery reads or edits a build context draft.
-type BuildDraftQuery struct {
-	Tenant  string
-	Request imagebuild.DraftRequest
-}
-
-func (q BuildDraftQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Request.Valid()
-}
-
-// BuildZIPTransferQuery sends one part of, or seals, a build ZIP upload.
-type BuildZIPTransferQuery struct {
-	Tenant  string
-	Request imagebuild.Transfer
-}
-
-func (q BuildZIPTransferQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Request.Valid()
-}
 
 // imageBuildCode maps a build error to a reply code: denied, invalid,
 // conflict or unavailable.
@@ -139,7 +45,7 @@ var (
 	// ImageBuildJobPlanMethod needs the begin-image-build operation and the
 	// tenant's ManageRegistry. A fresh report from the build server can rule
 	// it out with build-disabled.
-	ImageBuildJobPlanMethod = define(Method[ImageBuildJobPlanQuery, control.ImageBuildJobPlan]{Name: "image-build-job-plan"}, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q ImageBuildJobPlanQuery) (control.ImageBuildJobPlan, string) {
+	_ = define(api.ImageBuildJobPlanMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageBuildJobPlanQuery) (control.ImageBuildJobPlan, string) {
 		c, err := s.Policy.Catalog(view.State)
 		if err != nil || c.OperationAllowed(session, "begin-image-build") != nil || !s.mayRegistry(view, session, q.Tenant) {
 			return control.ImageBuildJobPlan{}, "denied"
@@ -162,7 +68,7 @@ var (
 
 	// ImageBuildsMethod needs the tenant's Read or ManageRegistry. The caches
 	// part is read from the servers that hold them.
-	ImageBuildsMethod = define(Method[ImageBuildsQuery, control.ImageBuildPage]{Name: "image-builds"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q ImageBuildsQuery) (control.ImageBuildPage, string) {
+	_ = define(api.ImageBuildsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageBuildsQuery) (control.ImageBuildPage, string) {
 		if !s.mayReadBuilds(view, session, q.Tenant) {
 			return control.ImageBuildPage{}, "denied"
 		}
@@ -184,7 +90,7 @@ var (
 	})
 
 	// ImageBuildCacheMethod needs the tenant's Read or ManageRegistry.
-	ImageBuildCacheMethod = define(Method[ImageBuildCacheQuery, control.ImageBuildCachePage]{Name: "image-build-cache"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q ImageBuildCacheQuery) (control.ImageBuildCachePage, string) {
+	_ = define(api.ImageBuildCacheMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageBuildCacheQuery) (control.ImageBuildCachePage, string) {
 		if !s.mayReadBuilds(view, session, q.Tenant) {
 			return control.ImageBuildCachePage{}, "denied"
 		}
@@ -206,7 +112,7 @@ var (
 	})
 
 	// ImageBuildLogsMethod needs the tenant's Read or ManageRegistry.
-	ImageBuildLogsMethod = define(Method[ImageBuildLogsQuery, control.ImageBuildLogPage]{Name: "image-build-logs"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q ImageBuildLogsQuery) (control.ImageBuildLogPage, string) {
+	_ = define(api.ImageBuildLogsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageBuildLogsQuery) (control.ImageBuildLogPage, string) {
 		if !s.mayReadBuilds(view, session, q.Tenant) {
 			return control.ImageBuildLogPage{}, "denied"
 		}
@@ -228,7 +134,7 @@ var (
 	})
 
 	// BuildContextContentMethod needs the tenant's Read or ManageRegistry.
-	BuildContextContentMethod = define(Method[BuildContextContentQuery, control.ImageBuildContentPage]{Name: "build-context-content"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q BuildContextContentQuery) (control.ImageBuildContentPage, string) {
+	_ = define(api.BuildContextContentMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.BuildContextContentQuery) (control.ImageBuildContentPage, string) {
 		if !s.mayReadBuilds(view, session, q.Tenant) {
 			return control.ImageBuildContentPage{}, "denied"
 		}
@@ -250,7 +156,7 @@ var (
 	})
 
 	// CheckBuildContextMethod needs the tenant's ManageRegistry.
-	CheckBuildContextMethod = define(Method[CheckBuildContextQuery, control.ImageBuildSourceResult]{Name: "check-build-context"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q CheckBuildContextQuery) (control.ImageBuildSourceResult, string) {
+	_ = define(api.CheckBuildContextMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.CheckBuildContextQuery) (control.ImageBuildSourceResult, string) {
 		if !s.mayRegistry(view, session, q.Tenant) {
 			return control.ImageBuildSourceResult{}, "denied"
 		}
@@ -273,7 +179,7 @@ var (
 
 	// SaveBuildGitMethod needs the tenant's ManageRegistry and the user's
 	// signed proof over the plan.
-	SaveBuildGitMethod = define(Method[SaveBuildGitQuery, imagebuild.GitSaveResponse]{Name: "save-build-git"}, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q SaveBuildGitQuery) (imagebuild.GitSaveResponse, string) {
+	_ = define(api.SaveBuildGitMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.SaveBuildGitQuery) (imagebuild.GitSaveResponse, string) {
 		if !s.mayRegistry(view, session, q.Tenant) {
 			return imagebuild.GitSaveResponse{}, "denied"
 		}
@@ -296,7 +202,7 @@ var (
 
 	// BuildDraftMethod needs the tenant's ManageRegistry; edits also carry
 	// the user's signed proof.
-	BuildDraftMethod = define(Method[BuildDraftQuery, imagebuild.DraftResponse]{Name: "build-draft"}, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q BuildDraftQuery) (imagebuild.DraftResponse, string) {
+	_ = define(api.BuildDraftMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.BuildDraftQuery) (imagebuild.DraftResponse, string) {
 		if !s.mayRegistry(view, session, q.Tenant) {
 			return imagebuild.DraftResponse{}, "denied"
 		}
@@ -320,7 +226,7 @@ var (
 
 	// BuildZIPTransferMethod needs the tenant's ManageRegistry; parts carry
 	// the user's signed proof.
-	BuildZIPTransferMethod = define(Method[BuildZIPTransferQuery, control.ImageBuildIOResult]{Name: "build-zip-transfer"}, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q BuildZIPTransferQuery) (control.ImageBuildIOResult, string) {
+	_ = define(api.BuildZIPTransferMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.BuildZIPTransferQuery) (control.ImageBuildIOResult, string) {
 		if !s.mayRegistry(view, session, q.Tenant) {
 			return control.ImageBuildIOResult{}, "denied"
 		}

@@ -85,40 +85,17 @@ type TunnelRecord struct {
 	State        string
 	Result       *TunnelResult `json:",omitempty"`
 }
-type TunnelReconnections struct {
-	Schema   uint8
-	Cluster  [32]byte
-	Revision uint64
-	Records  []TunnelRecord
-}
 
-func (t TunnelReconnections) Record(id string) (TunnelRecord, bool) {
-	for _, row := range t.Records {
-		if row.Operation == id {
-			raw, _ := json.Marshal(row)
-			var out TunnelRecord
-			_ = json.Unmarshal(raw, &out)
-			return out, true
-		}
-	}
-	return TunnelRecord{}, false
-}
-func (t TunnelReconnections) Quiescent() bool {
-	for _, row := range t.Records {
-		if row.State == "queued" || row.State == "running" {
-			return false
-		}
-	}
-	return true
-}
+// TunnelReconnections is the TunnelReconnectKey node job book.
+type TunnelReconnections = NodeJobs[TunnelRecord]
+
+func (r TunnelRecord) jobID() string   { return r.Operation }
+func (r TunnelRecord) jobActive() bool { return r.State == "queued" || r.State == "running" }
+
 func (p Policy) TunnelReconnections(s state.State) (TunnelReconnections, error) {
-	out := TunnelReconnections{Schema: 1, Cluster: p.Cluster}
-	raw, revision, err := readCheckpoint(s, TunnelReconnectKey, p.Cluster, p.TrustRoot)
-	if err != nil || raw == nil {
+	out, err := readNodeJobs[TunnelRecord](p, s, TunnelReconnectKey)
+	if err != nil {
 		return out, err
-	}
-	if canonical(raw, &out) != nil || out.Schema != 1 || out.Cluster != p.Cluster || out.Revision != revision || len(out.Records) > 128 {
-		return out, ErrCatalog
 	}
 	seen := map[string]bool{}
 	for _, r := range out.Records {
@@ -211,15 +188,7 @@ func (p Policy) PlanTunnelReconnect(s state.State, session access.Session, at in
 	return out, p.currentTunnel(s, out)
 }
 func (p Policy) tunnelCheckpoint(s state.State, jobs TunnelReconnections) (map[string][]byte, state.Code) {
-	if jobs.Revision == ^uint64(0) {
-		return nil, state.ConditionFailed
-	}
-	jobs.Revision++
-	raw, err := json.Marshal(jobs)
-	if err != nil || len(raw) > 4<<20 {
-		return nil, state.ConditionFailed
-	}
-	return writeCheckpoint(s, TunnelReconnectKey, p.Cluster, p.TrustRoot, jobs.Revision, raw)
+	return jobs.checkpoint(p, s, TunnelReconnectKey, state.ConditionFailed)
 }
 func (p Policy) reduceTunnelReconnect(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	if cmd.Kind == state.ModuleReport {
@@ -248,24 +217,12 @@ func (p Policy) reduceTunnelReconnect(s state.State, cmd state.Command) (map[str
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if len(jobs.Records) >= 128 {
-		return nil, state.ConditionFailed
-	}
-	for _, r := range jobs.Records {
-		if r.Operation == q.Operation || (r.State == "queued" || r.State == "running") && r.Plan.PairID == q.Plan.PairID {
-			return nil, state.ConditionFailed
-		}
-	}
-	jobs.Records = append(jobs.Records, TunnelRecord{Origin: op, Operation: q.Operation, Plan: q.Plan, Revision: 1, At: uint64(op.At), State: "queued"})
-	raw, budgetErr := json.Marshal(jobs)
-	reserved := 0
-	for _, row := range jobs.Records {
-		if row.State == "queued" || row.State == "running" {
-			reserved += 6 << 10
-		}
-	}
-	if budgetErr != nil || len(raw)+reserved > 4<<20 {
-		return nil, state.ConditionFailed
+	// One active reconnect per tunnel pair; each reserves its result.
+	next := TunnelRecord{Origin: op, Operation: q.Operation, Plan: q.Plan, Revision: 1, At: uint64(op.At), State: "queued"}
+	busy := func(row TunnelRecord) bool { return row.Plan.PairID == q.Plan.PairID }
+	reserve := func(TunnelRecord) int { return 6 << 10 }
+	if code := jobs.Begin(next, busy, reserve); code != state.Applied {
+		return nil, code
 	}
 	return p.tunnelCheckpoint(s, jobs)
 }
@@ -284,7 +241,7 @@ var tunnelReconnectBook = Book{
 		_, err := p.tunnelReport(s, cmd)
 		return err
 	},
-	Events: tunnelReconnectEvents,
+	Events: rootEvents(tunnelReconnectEvents),
 }
 
 func tunnelReconnectEvents(p Policy, before, after state.State, emit eventEmitter) error {

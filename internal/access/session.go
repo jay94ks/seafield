@@ -13,20 +13,52 @@ const MaxSessionSeconds int64 = 3600
 
 // MaxClockSkewSeconds is how far ahead of this machine's clock a time signed
 // on another machine (a session's issue time, a request's time) may be.
-// Ordinary NTP drift, or an unsynced admin PC or WSL, is a few seconds; a
-// signed time from the future beyond this is still refused.
-const MaxClockSkewSeconds = 10
+// An unsynced admin PC or WSL drifts by tens of seconds after sleep, so the
+// allowance is in minutes. Two minutes keeps it small next to what it
+// protects: a session lives at most MaxSessionSeconds (1 hour) and a signed
+// submit at most 5 minutes old, and every operation is still deduplicated
+// by its ID, so a time signed ahead never makes a second change. A signed
+// time from further in the future is still refused.
+const MaxClockSkewSeconds = 120
 
-// Recent reports whether a signed time at (seconds) from another machine is
-// at most maxAge old and at most MaxClockSkewSeconds ahead of now. A time
-// ahead of now has age 0: it never wraps an unsigned now-at.
+// Recent is for the replay window of a signed request (a submit, a
+// credential, an approval, a proof): it reports whether a signed time at
+// (seconds) from another machine is at most maxAge old and at most MaxClockSkewSeconds ahead of now. The other
+// machine's clock may as well be behind this one, so the age allows the same
+// skew on top of maxAge. A time ahead of now has age 0: it never wraps an
+// unsigned now-at.
 func Recent[T ~int64 | ~uint64](at, now, maxAge T) bool {
-	return at <= now+MaxClockSkewSeconds && (at >= now || now-at <= maxAge)
+	return NotAhead(at, now) && (at >= now || now-at <= maxAge+MaxClockSkewSeconds)
+}
+
+// Fresh reports whether a time at (seconds) another machine stamped on an
+// observation (a report, a sample, a probe result) is at most maxAge old and
+// at most MaxClockSkewSeconds ahead of now. Unlike Recent it adds no skew to
+// the age: a liveness or freshness limit stays what it says, so a silent
+// node or a dead backend is not kept for another two minutes.
+func Fresh[T ~int64 | ~uint64](at, now, maxAge T) bool {
+	return NotAhead(at, now) && (at >= now || now-at <= maxAge)
+}
+
+// FreshMillis is Fresh for times in milliseconds.
+func FreshMillis[T ~int64 | ~uint64](at, now, maxAge T) bool {
+	return NotAheadMillis(at, now) && (at >= now || now-at <= maxAge)
+}
+
+// NotAhead reports whether a time at (seconds) another machine stamped is
+// at most MaxClockSkewSeconds ahead of now.
+func NotAhead[T ~int64 | ~uint64](at, now T) bool {
+	return at <= now+MaxClockSkewSeconds
 }
 
 // RecentMillis is Recent for times in milliseconds.
 func RecentMillis[T ~int64 | ~uint64](at, now, maxAge T) bool {
-	return at <= now+MaxClockSkewSeconds*1000 && (at >= now || now-at <= maxAge)
+	return NotAheadMillis(at, now) && (at >= now || now-at <= maxAge+MaxClockSkewSeconds*1000)
+}
+
+// NotAheadMillis is NotAhead for times in milliseconds.
+func NotAheadMillis[T ~int64 | ~uint64](at, now T) bool {
+	return at <= now+MaxClockSkewSeconds*1000
 }
 
 type Revocation struct {

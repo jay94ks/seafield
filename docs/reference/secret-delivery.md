@@ -1,6 +1,6 @@
 # 컨테이너 Secret 공급
 
-앱은 기존 Vault Secret/Group과 키를 참조한다. 값 입력·교체와 Group 승인은 별도 관리 작업이며, `app.yaml`에 원문·비밀번호·provider 자격을 넣지 않는다. 파일과 환경 변수 공급은 같은 현재 권한·원 승인·Binding·Task 세대를 사용한다.
+앱은 기존 Vault Secret/Group과 키를 참조한다. 값 입력·교체와 Group 승인은 별도 관리 작업이며, `app.yaml`에 원문·비밀번호·provider 자격을 넣지 않는다. 파일과 환경 변수 공급은 같은 현재 권한·원 승인·Binding·Task 세대를 사용한다. 앱이 실행 중에 값을 직접 받아 가는 길은 [Secret 소켓](secret-socket.md)이다.
 
 이미지 빌드의 Secret mount는 [별도 build purpose](image-build-jobs/02-secret.md)로 같은 Vault 코어를 재사용한다. 앱 mount의 승인이나 파일/환경 키셋에 합치지 않으며 job 수락·terminal 정산에 사용 참조를 고정한다. CLI 로그인 키의 wallet은 이 공급 범위에 포함하지 않는다.
 
@@ -48,5 +48,7 @@ Docker Engine과 해당 컨테이너는 실제 환경 값을 보유한다. Docke
 ## 로그
 
 단발 logs와 follow는 원 Task의 검증된 projection에서 공급값을 읽고, stdout/stderr 각각에서 일치한 원문을 `«가림: tenant/Secret/키»`로 치환한 뒤 전달한다. 병합 결과의 실제 원 Secret을 표시하며, provenance가 없는 과거 projection은 키만 표시한다. Docker frame·네트워크 chunk에 걸친 값과 겹치는 값도 같은 필터를 거친다. 로그 끝의 미완성 Secret prefix는 가리고, 취소/오류 시 보류 중인 원문을 전송하지 않는다. 24KiB 응답 제한은 가림 뒤 출력에 적용한다.
+
+[Secret 소켓](secret-socket.md)을 켠 서비스는 소켓으로 주는 현재 값과 그 컨테이너에 준 적 있는 값도 `«가림: sfev/키»`로 가린다. 가릴 값을 하나도 얻지 못하면 로그를 거부한다.
 
 공급값 합계가 8MiB를 초과하거나 원 projection을 검증/읽을 수 없으면 logs/follow를 거부한다. 이 경우 원문으로 fallback하지 않는다. 빈 값은 검색하지 않는다. 이 가림은 공급된 원문 바이트의 일치를 대상으로 하며 컨테이너가 변환·인코딩한 값까지 탐지하는 기능은 아니다. 일반 진단·Raft에 로그 본문이나 가림 matcher 상태를 보관하지 않는다.

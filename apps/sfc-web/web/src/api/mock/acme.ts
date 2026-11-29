@@ -30,7 +30,7 @@ const accounts: AcmeAccount[] = [
 ];
 const step = (name: string, at: string, state: AcmeStep['state'] = 'done', detail?: string): AcmeStep => ({ name, state, at, detail });
 const doneSteps = (at: string) => STEP_ORDER.map((n) => step(n, at));
-// 외부 접속 목업(ingress.ts)의 경로가 가리키는 인증서 ID와 맞춘다
+// 인그레스 목업(ingress.ts)의 경로가 가리키는 인증서 ID와 맞춘다
 const SHOP_FP = '9c41d2e85f30a7b16c94e0d3f8a2b57e1c06d49a3b8e72f5c1d0a6e94b3f7e07';
 const GRAFANA_FP = 'b2a85f0c3e961d47a0c5e8b3f21d6a94c7e03b58d1f6a29e4c70b3d85a1e6f90';
 const certs: AcmeCert[] = [
@@ -162,7 +162,7 @@ function view(c: SC, lm = linkMap(), detail = false) {
   const def = definition && certs.find((x) => x.name === definition)?.fingerprint === c.id ? definition : undefined;
   return { ...rest, state, links, ...(def ? { definition: def } : {}), ...(detail ? { chain: [`CN=${c.names[0]}`, c.issuer] } : {}) };
 }
-/** 만료된 인증서는 서버가 지운다 */
+/** 만료된 인증서는 노드가 지운다 */
 const sweep = () => {
   for (let i = store.length - 1; i >= 0; i--) if (Date.parse(store[i].notAfter) <= Date.now()) store.splice(i, 1);
 };

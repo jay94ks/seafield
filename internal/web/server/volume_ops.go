@@ -396,26 +396,26 @@ type backupUsageView struct {
 
 type backupLimitView struct {
 	Node   string `json:"node"`
-	Scope  string `json:"scope"`  // server (every workspace on the node) / workspace
-	Hidden bool   `json:"hidden"` // server row without values (not a system administrator)
+	Scope  string `json:"scope"`  // node (every tenant on the node) / tenant
+	Hidden bool   `json:"hidden"` // node row without values (not a system administrator)
 	backupUsageView
 	Revision uint64          `json:"revision"`
 	Used     backupUsageView `json:"used"`
 }
 
 func backupLimitOf(l control.PublicBackupLimit) backupLimitView {
-	bv := backupLimitView{Node: l.Node, Scope: "workspace", Revision: l.Revision,
+	bv := backupLimitView{Node: l.Node, Scope: "tenant", Revision: l.Revision,
 		backupUsageView: backupUsageView{l.Count, l.Bytes, l.StagingCount, l.StagingBytes},
 		Used:            backupUsageView{l.UsedCount, l.UsedBytes, l.UsedStagingCount, l.UsedStagingBytes}}
 	if l.Tenant == "" {
-		bv.Scope = "server"
+		bv.Scope = "node"
 	}
 	return bv
 }
 
-// GET /t/{t}/backup-limits?node= → {items}: the workspace's rows (PublicRead
-// volume-backup-limits) and the server-wide rows. A system administrator
-// gets the server-wide values (a second read with no tenant); anyone else
+// GET /t/{t}/backup-limits?node= → {items}: the tenant's rows (PublicRead
+// volume-backup-limits) and the node-wide rows. A system administrator
+// gets the node-wide values (a second read with no tenant); anyone else
 // only learns that one exists (hidden). sfcd admits a backup only when
 // both rows of its node exist.
 func (s *Server) handleBackupLimits(w http.ResponseWriter, r *http.Request, ws *webSession) {
@@ -444,13 +444,13 @@ func (s *Server) handleBackupLimits(w http.ResponseWriter, r *http.Request, ws *
 			return nil, err
 		}
 		for _, n := range slices.Sorted(maps.Keys(global)) {
-			out = append(out, backupLimitView{Node: n, Scope: "server", Hidden: true})
+			out = append(out, backupLimitView{Node: n, Scope: "node", Hidden: true})
 		}
 		return map[string][]backupLimitView{"items": out}, nil
 	})
 }
 
-// PUT /t/{t}/backup-limits/{node} {opId, scope?(workspace|server), count,
+// PUT /t/{t}/backup-limits/{node} {opId, scope?(tenant|node), count,
 // bytes, stagingCount?, stagingBytes?, expected?} → set-volume-backup-limit
 // (system administrator). Expected defaults to the current row revision (0
 // for a new row); a row's Original (move budget) is sent back as it is.
@@ -471,11 +471,11 @@ func (s *Server) handleBackupLimit(w http.ResponseWriter, r *http.Request, ws *w
 	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 		rowTenant := tenant
 		switch req.Scope {
-		case "", "workspace":
-		case "server":
+		case "", "tenant":
+		case "node":
 			rowTenant = ""
 		default:
-			return "", nil, 0, "", invalid("scope: workspace or server")
+			return "", nil, 0, "", invalid("scope: tenant or node")
 		}
 		if req.Bytes > 1<<50 || req.StagingBytes > 1<<50 || req.StagingCount > 256 {
 			return "", nil, 0, "", invalid("bytes, stagingBytes: up to 1 PiB; stagingCount: up to 256")

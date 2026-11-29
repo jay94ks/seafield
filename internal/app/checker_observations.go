@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/access"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +30,7 @@ const maxCheckerObservationBytes = 256 << 10
 const maxCheckerObservationTotal = 32 << 20
 const maxCheckerObservationSlots = 16384
 
-// Read already persisted control intent without taking checkerRunMu: a Stop
+// Read already persisted control intent without taking checkers.runMu: a Stop
 // can be waiting for Docker while this independent event reader consumes die.
 // No diagnostic label is promoted to control or termination authority.
 func (r *Runtime) checkerEventReason(target eventlog.Target, detail *eventlog.Detail, nano int64) {
@@ -147,15 +148,15 @@ func (r *Runtime) saveCheckerObservation(p checkerObservation) error {
 		return err
 	}
 	raw, err := json.Marshal(p)
-	if err != nil || len(raw) > maxCheckerObservationBytes || r.checkerObservationSizes == nil {
+	if err != nil || len(raw) > maxCheckerObservationBytes || r.checkers.observationSizes == nil {
 		return checker.ErrContract
 	}
 	total := 0
-	for _, size := range r.checkerObservationSizes {
+	for _, size := range r.checkers.observationSizes {
 		total += size
 	}
-	before, exists := r.checkerObservationSizes[key]
-	if !exists && len(r.checkerObservationSizes) >= maxCheckerObservationSlots || total-before+len(raw)+len(key) > maxCheckerObservationTotal {
+	before, exists := r.checkers.observationSizes[key]
+	if !exists && len(r.checkers.observationSizes) >= maxCheckerObservationSlots || total-before+len(raw)+len(key) > maxCheckerObservationTotal {
 		return checker.ErrContract
 	}
 	writes := map[string][]byte{key: raw}
@@ -169,7 +170,7 @@ func (r *Runtime) saveCheckerObservation(p checkerObservation) error {
 			}
 			event := eventlog.Event{Kind: "probe-failed", Scope: "app", At: uint64(last.At.UnixMilli()), Target: eventlog.Target{Tenant: request.Tenant, App: request.App, Service: parts[4], Task: p.Task.Key, Native: last.NativeID, Node: r.Engine().ObservedNodeID(), Generation: p.Task.Generation, Revision: p.Task.Revision}, Detail: eventlog.Detail{Code: "CHECK_FAILED", Checker: last.Checker, RunID: last.RunID, ConsecutiveFailures: p.Checkpoint.Failures, State: "fail", Reason: "health"}}
 			now := uint64(time.Now().UnixMilli())
-			if event.At > now+30000 || event.At < now && now-event.At > eventlog.RetentionMillis {
+			if !access.NotAheadMillis(event.At, now) || event.At < now && now-event.At > eventlog.RetentionMillis {
 				event = eventlog.Event{Kind: "event-source-gap", Scope: "node", At: now, Target: eventlog.Target{Node: r.Engine().ObservedNodeID()}, Detail: eventlog.Detail{Code: "CHECK_EVENT_TIME_UNAVAILABLE"}}
 			}
 			_, err = r.events.AppendRelated("checker-failure/"+p.Task.Key+"/"+last.RunID, event, now, writes)
@@ -180,12 +181,12 @@ func (r *Runtime) saveCheckerObservation(p checkerObservation) error {
 		err = r.reports.Write(writes)
 	}
 	if err != nil {
-		r.checkerRecovered = false
+		r.checkers.recovered = false
 		return err
 	}
-	r.checkerObservationSizes[key] = len(raw) + len(key)
+	r.checkers.observationSizes[key] = len(raw) + len(key)
 	if p.Control != nil && !p.Control.Terminal() {
-		r.checkerRecovered = false
+		r.checkers.recovered = false
 	}
 	return nil
 }
@@ -196,13 +197,13 @@ func (r *Runtime) saveCheckerObservation(p checkerObservation) error {
 // uses parent-death termination on daemon loss; it is not a container agent.
 // A retained dispatch is recovered as the SAME unknown run, never replayed.
 func (r *Runtime) recoverCheckerObservations(ctx context.Context) error {
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	return r.recoverCheckerObservationsLocked(ctx)
 }
 
 func (r *Runtime) recoverCheckerObservationsLocked(ctx context.Context) error {
-	if r.checkerRecovered || r.workload == nil {
+	if r.checkers.recovered || r.workload == nil {
 		return nil
 	}
 	if r.reports == nil || ctx == nil || ctx.Err() != nil {
@@ -215,18 +216,18 @@ func (r *Runtime) recoverCheckerObservationsLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for key := range r.checkerObservationSizes {
+	for key := range r.checkers.observationSizes {
 		if _, found := rows[key]; !found {
 			return checker.ErrContract
 		}
 	}
-	r.checkerObservationSizes = make(map[string]int, len(rows))
+	r.checkers.observationSizes = make(map[string]int, len(rows))
 	for key, raw := range rows {
 		p, err := schema.Decode[checkerObservation](raw)
 		if err != nil || len(raw) > maxCheckerObservationBytes || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || checkerObservationKey(p.Checkpoint.Definition) != key {
 			return checker.ErrContract
 		}
-		r.checkerObservationSizes[key] = len(key) + len(raw)
+		r.checkers.observationSizes[key] = len(key) + len(raw)
 	}
 	pendingControls := false
 	for _, raw := range rows {
@@ -250,7 +251,7 @@ func (r *Runtime) recoverCheckerObservationsLocked(ctx context.Context) error {
 			return err
 		}
 	}
-	r.checkerRecovered = !pendingControls
+	r.checkers.recovered = !pendingControls
 	return nil
 }
 
@@ -331,8 +332,8 @@ func (r *Runtime) observeAppCheckers(ctx context.Context, view cluster.View, bin
 	if err != nil || program == nil {
 		return status, err
 	}
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	if err = r.recoverCheckerObservationsLocked(ctx); err != nil {
 		return status, err
 	}
@@ -356,7 +357,7 @@ func (r *Runtime) observeAppCheckers(ctx context.Context, view cluster.View, bin
 		var machine checker.Machine
 		changed := false
 		if errors.Is(err, storage.ErrMissing) {
-			if _, known := r.checkerObservationSizes[key]; known {
+			if _, known := r.checkers.observationSizes[key]; known {
 				return status, checker.ErrContract
 			}
 			machine, err = checker.New(definition, time.Now().UnixMilli())
@@ -439,7 +440,7 @@ func (r *Runtime) observeAppCheckers(ctx context.Context, view cluster.View, bin
 		if err != nil {
 			return status, err
 		}
-		r.checkerRecovered = false
+		r.checkers.recovered = false
 		s.point.Diagnostic = nil // metadata must belong to this original run only
 		s.point.Control = nil    // the previous terminal receipt cannot control this run
 		s.point.Executions = nil // previous calls are terminal; new run has its own IDs

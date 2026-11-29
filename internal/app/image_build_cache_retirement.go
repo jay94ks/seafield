@@ -14,7 +14,7 @@ import (
 // No queue, new job, root borrow or user session is created. Ordinary policy,
 // job and context deletion continues to retain reusable cache namespaces.
 func (r *Runtime) collectTenantImageBuildCaches(ctx context.Context, s state.State, tenant string) error {
-	native := r.imageBuildNative
+	native := r.imageBuild.native
 	if native == nil {
 		return nil // readonly stored census still protects a disabled adapter
 	}

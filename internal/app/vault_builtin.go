@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"strings"
 	"time"
@@ -70,45 +70,45 @@ func (r *Runtime) builtinWrite(ctx context.Context, permit control.VaultWritePer
 	switch {
 	case err == nil:
 		if !v.Binds(permit.Cluster, q.Realm, w) || v.Sealer != self.Public {
-			log.Printf("vault write %s/%s: the local builtin value does not match this write", q.Realm, q.ID)
+			logsub.Infof(logsub.Vault, "vault write %s/%s: the local builtin value does not match this write", q.Realm, q.ID)
 			return sign(secrets.ErrProvider)
 		}
 	case !errors.Is(err, storage.ErrMissing):
-		log.Printf("vault write %s/%s: builtin store: %v", q.Realm, q.ID, err)
+		logsub.Warnf(logsub.Vault, "vault write %s/%s: builtin store: %v", q.Realm, q.ID, err)
 		return sign(secrets.ErrProvider)
 	case q.Mode == "recover" || w.Status() != "Dispatched":
 		// Nothing was sealed here; whoever sealed it must continue.
-		log.Printf("vault write %s/%s: no local builtin value to recover", q.Realm, q.ID)
+		logsub.Infof(logsub.Vault, "vault write %s/%s: no local builtin value to recover", q.Realm, q.ID)
 		return sign(secrets.ErrProvider)
 	default:
 		values := q.Values
 		if w.Request.Kind == secrets.VerifierWrite && w.Request.Protected {
 			if _, err := identity.RestorePasswordVerifier(values["verifier"]); err != nil {
-				log.Printf("vault write %s/%s: bad password verifier input", q.Realm, q.ID)
+				logsub.Infof(logsub.Vault, "vault write %s/%s: bad password verifier input", q.Realm, q.ID)
 				return sign(secrets.ErrProvider)
 			}
 		}
 		master, err := r.certificateMaster()
 		if err != nil {
-			log.Printf("vault write %s/%s: this voter has no master key yet", q.Realm, q.ID)
+			logsub.Infof(logsub.Vault, "vault write %s/%s: this voter has no master key yet", q.Realm, q.ID)
 			return sign(secrets.ErrProvider)
 		}
 		v, err = secrets.SealBuiltinValue(master, permit.Cluster, q.Realm, w, self.Public, values)
 		clear(master)
 		if err != nil {
-			log.Printf("vault write %s/%s: the values do not fit this write (keys or size)", q.Realm, q.ID)
+			logsub.Infof(logsub.Vault, "vault write %s/%s: the values do not fit this write (keys or size)", q.Realm, q.ID)
 			// Refused before anything was stored: the write did not happen.
 			fact.Outcome = reconcile.EffectNotApplied
 			return sign(secrets.ErrProvider)
 		}
 		if err = r.builtinValues.Put(writeKey, v); err != nil {
-			log.Printf("vault write %s/%s: builtin store: %v", q.Realm, q.ID, err)
+			logsub.Warnf(logsub.Vault, "vault write %s/%s: builtin store: %v", q.Realm, q.ID, err)
 			return sign(secrets.ErrProvider)
 		}
 	}
 	holders, err := r.replicateBuiltin(ctx, v)
 	if err != nil {
-		log.Printf("vault write %s/%s: builtin value held by %d voters, not a majority yet: %v", q.Realm, q.ID, len(holders), err)
+		logsub.Warnf(logsub.Vault, "vault write %s/%s: builtin value held by %d voters, not a majority yet: %v", q.Realm, q.ID, len(holders), err)
 		return sign(secrets.ErrProvider)
 	}
 	fact.Outcome = reconcile.EffectApplied
@@ -237,7 +237,7 @@ func (r *Runtime) serveVaultValue() error {
 			return nil, sfcp.ErrAdmission
 		}
 		if err = r.builtinValues.Put(secrets.BuiltinWriteKey(r.controlPolicy.Cluster, v.Realm, w), v); err != nil {
-			log.Printf("vault value %s/%s: refused to hold: %v", v.Realm, v.Write, err)
+			logsub.Warnf(logsub.Vault, "vault value %s/%s: refused to hold: %v", v.Realm, v.Write, err)
 			return nil, sfcp.ErrAdmission
 		}
 		return json.Marshal(builtinValueReply{Schema: 1, Holder: secrets.HolderReceipt{Voter: self.Public, Signature: ed25519.Sign(self.Private, v.HolderBytes(self.Public))}})

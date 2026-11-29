@@ -17,7 +17,7 @@ import (
 )
 
 // MCP tools as incident candidates (W2.3a): change or notify tools set to
-// propose-approve or propose-auto that the incident's workspace may use
+// propose-approve or propose-auto that the incident's tenant may use
 // become candidates after the rules' own. Their arguments come from the
 // tool's input limits filled from the incident (a required one left open
 // drops the tool). A propose-approve tool always asks a person; a

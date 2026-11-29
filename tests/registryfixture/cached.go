@@ -33,13 +33,6 @@ func OpenCached(t *testing.T, listen, root string) *Cached {
 	return openCached(t, listen, root, []string{"php", "mysql"})
 }
 
-// OpenCompilerCached serves an explicitly assembled local compiler image.
-// Image import remains an explicit fixture preparation step, not a daemon job.
-func OpenCompilerCached(t *testing.T, listen, root string) *Cached {
-	t.Helper()
-	return openCached(t, listen, root, []string{"lifecycle-compiler"})
-}
-
 func openCached(t *testing.T, listen, root string, repositories []string) *Cached {
 	t.Helper()
 	if !filepath.IsAbs(root) {

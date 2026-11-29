@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -16,7 +17,7 @@ import (
 // IngressesMethod reads ingress mappings, blocks, node summaries and a
 // server's gateways. The observer asks each owner server; the reply is kept
 // only when the leader's current page still selects the same rows.
-var IngressesMethod = define(Method[control.IngressQuery, control.IngressPage]{Name: "ingresses"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.IngressQuery) (control.IngressPage, string) {
+var _ = define(api.IngressesMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.IngressQuery) (control.IngressPage, string) {
 	if s.IngressObserver == nil {
 		return control.IngressPage{}, "unavailable"
 	}
@@ -42,7 +43,7 @@ func (c Client) Ingresses(ctx context.Context, peer sfcp.Peer, session access.Se
 	if !q.Valid() {
 		return control.IngressPage{}, sfcp.ErrAdmission
 	}
-	page, err := call(ctx, c, peer, session, IngressesMethod, q)
+	page, err := call(ctx, c, peer, session, api.IngressesMethod, q)
 	if err != nil {
 		return control.IngressPage{}, err
 	}

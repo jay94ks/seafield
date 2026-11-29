@@ -17,6 +17,9 @@ import (
 )
 
 var ErrSourceStore = errors.New("lifecycle source artifact unavailable or inconsistent")
+
+// ErrPreparation is a Task whose script sources are not ready on this server.
+var ErrPreparation = errors.New("lifecycle task preparation unavailable or changed")
 var ErrSourceUncertain = errors.New("original lifecycle source persistence requires recovery")
 
 const sourcePrefix = "checker/source/"
@@ -33,27 +36,18 @@ type sourceStoreIdentity struct {
 // Automatic collection joins current shared references and durable upload holds.
 // Publication uncertainty and original build evidence survive byte eviction.
 type SourceStore struct {
-	mu                  sourceCacheLock
-	cacheBudget         *SourceCacheBudget
-	editor              chan struct{}
-	db                  *storage.DB
-	identity            sourceStoreIdentity
-	private             ed25519.PrivateKey
-	entries             map[string]SourceFact
-	modules             map[string]ModuleFact
-	bytes               map[string]uint64
-	compiled            map[string]CompiledFact
-	evicted             map[string][32]byte
-	compiledBytes       map[string]uint64
-	collections         map[string][32]byte
-	compiledDiagnostics int
-	busy                map[string]int
-	retentionExpected   map[string][32]byte
-	retentionPending    map[string]*[32]byte
-	preparations        map[string][32]byte
-	preparationWrites   map[string][32]byte
-	preparationBytes    uint64
-	closed, uncertain   bool
+	mu                sourceCacheLock
+	cacheBudget       *SourceCacheBudget
+	editor            chan struct{}
+	db                *storage.DB
+	identity          sourceStoreIdentity
+	private           ed25519.PrivateKey
+	entries           map[string]SourceFact
+	bytes             map[string]uint64
+	busy              map[string]int
+	retentionExpected map[string][32]byte
+	retentionPending  map[string]*[32]byte
+	closed, uncertain bool
 }
 
 func sourceObjectKey(d SourceDescriptor) string {
@@ -135,31 +129,14 @@ func (m *SourceStore) load() error {
 		entries[key[len(sourceMetaPrefix):]] = fact
 		sizes[fact.Tenant] += fact.Length + uint64(len(raw))
 	}
-	moduleRows, err := m.db.ScanBounded(moduleMetaPrefix, maxSourceEntries, maxSourceEntries*2304)
-	if err != nil {
-		return err
-	}
-	if len(entries)+len(moduleRows) > maxSourceEntries {
+	if len(entries) > maxSourceEntries {
 		return ErrSourceStore
-	}
-	modules := map[string]ModuleFact{}
-	for key, raw := range moduleRows {
-		fact, err := schema.Decode[ModuleFact](raw)
-		if err != nil || fact.Verify() != nil || fact.Cluster != m.identity.Cluster || fact.Owner != m.identity.Node || key != moduleMetaPrefix+moduleObjectKey(fact.Tenant, fact.Module) {
-			return ErrSourceStore
-		}
-		modules[key[len(moduleMetaPrefix):]] = fact
-		sizes[fact.Tenant] += fact.Module.Length + fact.ExpandedBytes + uint64(len(raw))
 	}
 	rootData, err := m.db.SizesBounded(sourcePrefix+"data/", maxSourceEntries, maxSourceEntries*256)
 	if err != nil {
 		return errors.Join(ErrSourceStore, err)
 	}
-	moduleData, err := m.db.SizesBounded(moduleDataPrefix, maxSourceEntries, maxSourceEntries*256)
-	if err != nil {
-		return errors.Join(ErrSourceStore, err)
-	}
-	if len(rootData) != len(entries) || len(moduleData) != len(modules) {
+	if len(rootData) != len(entries) {
 		return ErrSourceStore
 	}
 	for key, fact := range entries {
@@ -168,19 +145,7 @@ func (m *SourceStore) load() error {
 			return ErrSourceStore
 		}
 	}
-	for key, fact := range modules {
-		size, ok := moduleData[moduleDataPrefix+key]
-		if !ok || size != fact.Module.Length {
-			return ErrSourceStore
-		}
-	}
-	m.entries, m.modules, m.bytes = entries, modules, sizes
-	if err := m.loadCompiled(); err != nil {
-		return err
-	}
-	if err := m.loadPreparations(); err != nil {
-		return err
-	}
+	m.entries, m.bytes = entries, sizes
 	return m.loadCacheRetention()
 }
 
@@ -243,7 +208,7 @@ func (m *SourceStore) Stage(ctx context.Context, d SourceDescriptor, data []byte
 	if usage.sourceEntries >= maxSourceEntries {
 		return SourceFact{}, ErrSourceStore
 	}
-	fact := SourceFact{Schema: 1, Cluster: m.identity.Cluster, Owner: m.identity.Node, Tenant: d.Tenant, Digest: d.Digest, Length: d.Length, SDK: d.SDK, Modules: d.Modules}
+	fact := SourceFact{Schema: 1, Cluster: m.identity.Cluster, Owner: m.identity.Node, Tenant: d.Tenant, Digest: d.Digest, Length: d.Length, SDK: d.SDK}
 	fact.Signature = ed25519.Sign(m.private, SourceFactBytes(fact))
 	raw, err := json.Marshal(fact)
 	if err != nil || fact.Verify() != nil {
@@ -251,7 +216,7 @@ func (m *SourceStore) Stage(ctx context.Context, d SourceDescriptor, data []byte
 	}
 	size := d.Length + uint64(len(raw))
 	used := usage.source
-	if used > policy.Resolver.SourceCacheBytes || size > policy.Resolver.SourceCacheBytes-used {
+	if used > tenantSourceBudget || size > tenantSourceBudget-used {
 		return SourceFact{}, ErrSourceStore
 	}
 	if err := ctx.Err(); err != nil {
@@ -264,6 +229,35 @@ func (m *SourceStore) Stage(ctx context.Context, d SourceDescriptor, data []byte
 	m.entries[key] = fact.Clone()
 	m.bytes[d.Tenant] += size
 	return fact, nil
+}
+
+func (m *SourceStore) recover() error {
+	if err := m.db.Sync(); err != nil {
+		m.uncertain = true
+		return errors.Join(ErrSourceUncertain, err)
+	}
+	if err := m.load(); err != nil {
+		m.uncertain = true
+		return errors.Join(ErrSourceUncertain, err)
+	}
+	return nil
+}
+
+// A metadata-less data record is corruption/uncertainty, never positive
+// missing. A one-byte bound probes existence without loading a large artifact.
+func (m *SourceStore) readMetadata(meta, data string, limit int) ([]byte, error) {
+	raw, err := m.db.GetBounded(meta, limit)
+	if errors.Is(err, storage.ErrMissing) {
+		_, dataErr := m.db.GetBounded(data, 1)
+		if errors.Is(dataErr, storage.ErrMissing) {
+			return nil, storage.ErrMissing
+		}
+		return nil, errors.Join(ErrSourceStore, dataErr)
+	}
+	if err != nil {
+		return nil, errors.Join(ErrSourceStore, err)
+	}
+	return raw, nil
 }
 
 // Recover sends no source bytes and never re-stages missing content. Sync and

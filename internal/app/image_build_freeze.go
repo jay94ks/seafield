@@ -20,8 +20,8 @@ func (r *Runtime) imageBuildDockerfile(ctx context.Context, spec imagebuild.JobS
 	if r.closed || r.ctx.Err() != nil || r.nodeRoots == nil || r.reports == nil {
 		return nil, sfcp.ErrAdmission
 	}
-	r.imageBuildMu.Lock()
-	defer r.imageBuildMu.Unlock()
+	r.imageBuild.mu.Lock()
+	defer r.imageBuild.mu.Unlock()
 	grant, err := r.imageBuildAuthority(ctx, spec, true)
 	if err != nil || !grant.Allowed {
 		return nil, sfcp.ErrAdmission

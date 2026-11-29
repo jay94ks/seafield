@@ -27,6 +27,13 @@ type Store struct {
 }
 
 func OpenStore(ctx context.Context, path string, scope Scope, metadataLimits MetadataLimits, blobLimits BlobLimits) (*Store, error) {
+	return OpenStoreShared(ctx, path, scope, metadataLimits, blobLimits, nil)
+}
+
+// OpenStoreShared is OpenStore with the server's shared store (cluster
+// images step 2). A registry that holds shared blobs needs it to serve them
+// and to finish a collection that releases them; nil leaves them unreadable.
+func OpenStoreShared(ctx context.Context, path string, scope Scope, metadataLimits MetadataLimits, blobLimits BlobLimits, shared *SharedBlobs) (*Store, error) {
 	if ctx == nil || ctx.Err() != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path || !scope.valid() || !metadataLimits.valid() || !blobLimits.valid() {
 		return nil, ErrStorage
 	}
@@ -73,7 +80,7 @@ func OpenStore(ctx context.Context, path string, scope Scope, metadataLimits Met
 	if err != nil {
 		return nil, err
 	}
-	s.Blobs, err = openBlobs(ctx, filepath.Join(path, "objects"), s.Metadata, blobLimits)
+	s.Blobs, err = openBlobs(ctx, filepath.Join(path, "objects"), s.Metadata, blobLimits, shared)
 	if err != nil {
 		return nil, err
 	}

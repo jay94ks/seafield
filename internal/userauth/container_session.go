@@ -120,11 +120,11 @@ func (s Service) handleContainerSession(ctx context.Context, conn *sfcp.Session,
 		return respond("unsupported")
 	}
 	catalog, err := policy.Catalog(v.State)
-	method := "container-session-open"
+	admitted := s.workIngressAllowed(v.State, envelope)
 	if q.Method == "status" {
-		method = "container-exec-status"
+		admitted = s.memberIngressAllowed(v.State, envelope)
 	}
-	if err != nil || catalog.VerifySession(*envelope.Session, policy.Cluster, policy.Issuer(envelope.Session.Issuer), time.Now().Unix()) != nil || !s.nodeRequestAllowed(v.State, catalog, Request{Method: method, Tenant: q.Tenant}, envelope) {
+	if err != nil || catalog.VerifySession(*envelope.Session, policy.Cluster, policy.Issuer(envelope.Session.Issuer), time.Now().Unix()) != nil || !admitted {
 		return respond("denied")
 	}
 	if s.ContainerPlanner == nil || s.ContainerRunner == nil || s.ContainerExecObserver == nil {
@@ -162,7 +162,7 @@ func (s Service) handleContainerSession(ctx context.Context, conn *sfcp.Session,
 	}
 	i := *q.Intent
 	now := time.Now().Unix()
-	if i.User != envelope.Session.User || i.Session != access.ExactSessionDigest(*envelope.Session) || i.Verify(envelope.Session.Key) != nil || i.At > now || now-i.At > 30 {
+	if i.User != envelope.Session.User || i.Session != access.ExactSessionDigest(*envelope.Session) || i.Verify(envelope.Session.Key) != nil || !access.Recent(i.At, now, 30) {
 		return respond("denied")
 	}
 	selection, err := policy.ContainerSessionSelection(v.State, i.Target)

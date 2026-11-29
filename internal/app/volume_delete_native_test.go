@@ -86,7 +86,7 @@ func verifyVolumeDeleteBoundary(t *testing.T, ctx context.Context, a *Runtime, o
 			case <-ctx.Done():
 				if *owner != nil {
 					(*owner).mu.RLock()
-					t.Log("volume controller", (*owner).volumeBackupError)
+					t.Log("volume controller", (*owner).volume.backupError)
 					(*owner).mu.RUnlock()
 				}
 				t.Fatal(label, ctx.Err())

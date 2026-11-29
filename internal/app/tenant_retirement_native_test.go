@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,7 +102,7 @@ func verifyManagedTenantRetirement(t *testing.T, ctx context.Context, r *Runtime
 					return err
 				}
 			}
-			var reply userauth.Reply
+			var reply api.OperationReply
 			if fresh {
 				reply, err = user.Operation(call, peer, *deleteOperation, false)
 			} else {

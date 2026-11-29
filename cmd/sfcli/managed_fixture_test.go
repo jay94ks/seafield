@@ -164,8 +164,8 @@ func (m *managedNode) Catalog() access.Catalog {
 func (m *managedNode) EnrollAdmin(user access.User) {
 	m.t.Helper()
 	reply, err := m.adminClient().Enroll(m.ctx, m.Peer, control.Enrollment{Schema: 1, RequestID: "enroll-" + user.ID, User: user}, m.Admin.Private)
-	if err != nil || reply.Result == nil || reply.Result.Code != state.Applied {
-		m.t.Fatal("enroll admin", reply.Code, err)
+	if err != nil || reply.Result.Code != state.Applied {
+		m.t.Fatal("enroll admin", reply.Result.Code, err)
 	}
 	m.user = user.Username
 }

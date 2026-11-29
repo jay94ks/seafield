@@ -4,6 +4,7 @@ package deployment
 
 import (
 	"github.com/jay94ks/seafield/internal/logstore"
+	"github.com/jay94ks/seafield/internal/netpolicy"
 	"reflect"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -69,7 +70,43 @@ func (c Compose) validateApp(standalone bool) error {
 			return inputError("INVALID_FIELD", "x-sfc.logs.keep")
 		}
 	}
+	if c.Sfc.DNS != nil {
+		// A denied entry is not refused here: it only drops out of the
+		// effective list (contract section 3.2).
+		if _, err := netpolicy.DNS.Normalize(netpolicy.App, c.Sfc.DNS.Upstreams, c.Sfc.DNS.Deny); err != nil {
+			return inputError("INVALID_FIELD", "x-sfc.dns")
+		}
+	}
 	return nil
+}
+
+// EgressAllow is the app's x-sfc.egress as its egress level record (no
+// deny list at the app level). Lenient like DNSUpstreams.
+func (c Compose) EgressAllow() netpolicy.LevelRecord {
+	return netpolicy.Egress.Lenient(netpolicy.App, c.Sfc.Egress, nil)
+}
+
+// DNSUpstreams is the app's x-sfc.dns in canonical form; the zero record
+// when it has none or it no longer reads (an accepted old document).
+func (c Compose) DNSUpstreams() netpolicy.LevelRecord {
+	if c.Sfc.DNS == nil {
+		return netpolicy.LevelRecord{}
+	}
+	// Lenient: the document passed validateApp when it was accepted; an
+	// entry that no longer passes drops alone and the denies stay.
+	return netpolicy.DNS.Lenient(netpolicy.App, c.Sfc.DNS.Upstreams, c.Sfc.DNS.Deny)
+}
+
+// ServiceDNSUpstreams is a service's compose dns: read as its own upstream
+// additions, after the app's (Jay 2026-11-29 02:36 KST). The container
+// itself still asks its network's DNS. Lenient: an entry the app level does
+// not take (a private range, such as an old network gateway entry) drops.
+func (c Compose) ServiceDNSUpstreams(service string) netpolicy.LevelRecord {
+	s, ok := c.Services[service]
+	if !ok || len(s.DNS) == 0 {
+		return netpolicy.LevelRecord{}
+	}
+	return netpolicy.DNS.Lenient(netpolicy.App, s.DNS, nil)
 }
 
 // LogKeep is the x-sfc.logs.keep that applies to service: the service's,

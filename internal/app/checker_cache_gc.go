@@ -92,7 +92,7 @@ func checkerCacheDue(now, next time.Time, root, last checkerCacheRoot) bool {
 func (r *Runtime) collectCheckerCache() error {
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.ctx.Err() != nil || r.checkerSources == nil {
+	if r.closed || r.ctx.Err() != nil || r.checkers.sources == nil {
 		return nil
 	}
 	view, err := r.Engine().Read(r.ctx, false)
@@ -101,20 +101,20 @@ func (r *Runtime) collectCheckerCache() error {
 	}
 	root := checkerCacheRoot{Epoch: view.State.ModuleEpoch(), Revision: view.State.Object(control.LifecycleKey).Revision}
 	now := time.Now()
-	if !checkerCacheDue(now, r.checkerCacheNext, root, r.checkerCacheRoot) {
+	if !checkerCacheDue(now, r.checkers.cacheNext, root, r.checkers.cacheRoot) {
 		return nil
 	}
-	r.checkerCacheNext, r.checkerCacheRoot = now.Add(checkerCacheRetry), root
-	r.checkerRunMu.Lock()
-	defer r.checkerRunMu.Unlock()
+	r.checkers.cacheNext, r.checkers.cacheRoot = now.Add(checkerCacheRetry), root
+	r.checkers.runMu.Lock()
+	defer r.checkers.runMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 	defer cancel()
-	_, err = r.checkerSources.CollectCache(ctx, func(ctx context.Context) (checker.CacheRetention, error) {
+	_, err = r.checkers.sources.CollectCache(ctx, func(ctx context.Context) (checker.CacheRetention, error) {
 		retention, e := r.checkerCacheRetention(ctx)
 		return retention, e
 	})
 	if err == nil {
-		r.checkerCacheNext = now.Add(checkerCacheIdle)
+		r.checkers.cacheNext = now.Add(checkerCacheIdle)
 	}
 	// A missing current fence is a conservative skip, not cache corruption or
 	// a reason to stop unrelated container retirement.

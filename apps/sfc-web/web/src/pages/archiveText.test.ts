@@ -9,7 +9,7 @@ const arc = (id: string, phase: string, extra: Partial<DVolumeArchive> = {}): DV
 const vol = (name: string) => ({ key: name, name, kind: 'shared' as const, node: 'node-a', consumers: 0, retain: true, revision: 1, retained: [] });
 
 describe('데이터 보관 문구와 판단 (#920)', () => {
-  it('보관 이름은 소문자로 시작해야 한다(캔버스의 날짜 기본값은 서버가 거절)', () => {
+  it('보관 이름은 소문자로 시작해야 한다(캔버스의 날짜 기본값은 클러스터가 거절)', () => {
     expect(archiveIdProblem('')).toBeUndefined();
     expect(archiveIdProblem('a-2026-11-28')).toBeUndefined();
     expect(archiveIdProblem('2026-11-28-1512')).toBe('소문자로 시작해야 합니다');

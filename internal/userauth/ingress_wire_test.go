@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,7 +66,7 @@ func TestIngressActualUserWireRejectsForeignRows(t *testing.T) {
 						}
 						request, err := schema.Decode[Request](envelope.Body)
 						var got control.IngressQuery
-						if err != nil || !request.validMethodFields() || !request.validQuerySelectors() || request.Method != IngressesMethod.Name || strict(request.Params, &got) != nil || got != q {
+						if err != nil || !request.validShape() || !request.validQuerySelectors() || request.Method != api.IngressesMethod.Name || strict(request.Params, &got) != nil || got != q {
 							return sfcp.ErrFrame
 						}
 						if _, err = binding.binding(conn, frame.Kind, envelope); err != nil {

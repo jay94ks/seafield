@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"math"
 	"os"
 	"path/filepath"
@@ -162,7 +162,7 @@ func (r *Runtime) vpsTrafficLoop() {
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		if err := r.vpsTrafficStep(ctx, time.Now()); err != nil && !errors.Is(err, errNotVPSServer) {
-			log.Printf("vps: traffic: %s", vpsLogCause(err))
+			logsub.Warnf(logsub.Members, "vps: traffic: %s", vpsLogCause(err))
 		}
 		cancel()
 	}
@@ -182,13 +182,17 @@ func (r *Runtime) vpsTrafficStep(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	vpsAccounts, err := r.controlPolicy.VPSAccounts(v.State)
+	if err != nil {
+		return err
+	}
 	self := r.installation.record.Root.Self.ID
 	i := slices.IndexFunc(catalog.Servers, func(s control.VPSServer) bool { return s.Name == self && s.Phase == control.VPSRunning })
 	if i < 0 {
 		return errNotVPSServer
 	}
 	rx := false
-	if a, ok := catalog.Account(catalog.Servers[i].Account); ok {
+	if a, ok := vpsAccounts.Account(catalog.Servers[i].Account); ok {
 		if vendor, ok := vps.Lookup(a.Vendor); ok {
 			rx = vendor.TrafficCounting == vps.CountRXTX
 		}
@@ -200,7 +204,7 @@ func (r *Runtime) vpsTrafficStep(ctx context.Context, now time.Time) error {
 	boot := readBootID()
 	if r.vpsTX.add(boot, counter, now) {
 		if err := r.vpsTX.save(); err != nil {
-			log.Printf("vps: traffic history: %v", err)
+			logsub.Warnf(logsub.Members, "vps: traffic history: %v", err)
 		}
 	}
 	raw, _ := json.Marshal(vpsTrafficReport{Boot: boot, Counter: counter})
@@ -338,6 +342,10 @@ func (r *Runtime) vpsGuardRound(ctx context.Context, w *vpsWatch, now time.Time)
 	if err != nil {
 		return err
 	}
+	vpsAccounts, err := r.controlPolicy.VPSAccounts(v.State)
+	if err != nil {
+		return err
+	}
 	members, err := r.controlPolicy.Members(v.State)
 	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
 		return err
@@ -346,7 +354,7 @@ func (r *Runtime) vpsGuardRound(ctx context.Context, w *vpsWatch, now time.Time)
 		if server.Phase != control.VPSRunning {
 			continue
 		}
-		account, ok := catalog.Account(server.Account)
+		account, ok := vpsAccounts.Account(server.Account)
 		if !ok {
 			continue
 		}

@@ -100,7 +100,7 @@ func (s Service) handleNodeShell(ctx context.Context, conn *sfcp.Session, stream
 		return respond("forbidden")
 	}
 	catalog, err := policy.Catalog(view.State)
-	if err != nil || !s.nodeRequestAllowed(view.State, catalog, Request{Method: "node-shell-open"}, envelope) {
+	if err != nil || !s.workIngressAllowed(view.State, envelope) {
 		return respond("forbidden")
 	}
 	book, err := policy.NodeShells(view.State)

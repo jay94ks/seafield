@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,7 +128,7 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Mesh.Close()
-	tenantList := func() []userauth.TenantView {
+	tenantList := func() []api.TenantView {
 		t.Helper()
 		reply, err := client.Tenants(ctx, peer, saved.Session)
 		if err != nil {
@@ -208,9 +209,9 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 		clock.Change.Payload, _ = json.Marshal(control.TrustChange{Tenant: "one", Remove: []access.TrustRule{{Registry: "docker.io", Repository: "library/php"}}})
 		clock.RequestID = "future-admission"
 		now := time.Now().Unix()
-		clock.At = now + 60
+		clock.At = now + access.MaxClockSkewSeconds + 60
 		if !future {
-			clock.RequestID, clock.At = "stale-admission", now-301
+			clock.RequestID, clock.At = "stale-admission", now-301-access.MaxClockSkewSeconds
 			clock.Session.IssuedAt, clock.Session.ExpiresAt = now-600, now+3000
 			clock.Session.Signature = ed25519.Sign(node.Private, access.SessionBytes(clock.Session))
 			clock.Session, err = access.ApproveSession(clock.Session, alice.Private)
@@ -339,7 +340,7 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 	if err = fixtureSaveSession(t, home, "alice.login", newClient, newSaved.Session); err == nil {
 		t.Fatal("unsettled logout overwritten")
 	}
-	logoutBody, _ := json.Marshal(userauth.Request{Schema: 1, Method: "submit", Operation: &logout, Nonce: [32]byte{22}})
+	logoutBody, _ := json.Marshal(userauth.Request{Schema: 1, Method: api.SubmitMethod.Name, Params: operationParams(logout), Nonce: [32]byte{22}})
 	logoutConn, err := newClient.Mesh.Dial(ctx, peer)
 	if err != nil {
 		t.Fatal(err)
@@ -521,4 +522,10 @@ func TestUserCLIHelpAndProfileDoNotRequireNodeIdentity(t *testing.T) {
 	if _, err = config.LoadClient(path); err == nil {
 		t.Fatal("user profile allowed identity fallback")
 	}
+}
+
+// operationParams is the typed Params of an operation method.
+func operationParams(op control.UserOperation) json.RawMessage {
+	raw, _ := json.Marshal(api.OperationParams{Operation: op})
+	return raw
 }

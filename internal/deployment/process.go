@@ -29,7 +29,7 @@ func (b Blueprint) ResolveTaskProcess(ctx context.Context, service string, bound
 		return workload.Process{}, ErrInputs
 	}
 	want, err := b.Inputs(service, bound.d.Needs.Consumer, ref.Generation, bound.d.Needs.Use.RequesterKey)
-	if err != nil || !sameNeeds(want, bound.d.Needs) {
+	if err != nil || !SameRenewedNeeds(want, bound.d.Needs) {
 		return workload.Process{}, ErrInputs
 	}
 	if s.Memory == "" {
@@ -56,7 +56,7 @@ func (s ComposeService) resolveProcess(ctx context.Context, docker *engine.Clien
 	if err != nil {
 		return workload.Process{}, err
 	}
-	if s.ReadOnly != nil && !*s.ReadOnly && !s.Standalone || len(s.CapDrop) > 0 && !slices.Equal(s.CapDrop, []string{"ALL"}) || len(s.SecurityOpt) > 0 && !slices.Equal(s.SecurityOpt, []string{"no-new-privileges:true"}) {
+	if s.ReadOnly != nil && !*s.ReadOnly && !s.Standalone && !s.RootMode() || len(s.CapDrop) > 0 && !slices.Equal(s.CapDrop, s.capDrop()) || len(s.SecurityOpt) > 0 && !slices.Equal(s.SecurityOpt, s.securityOpt()) {
 		return workload.Process{}, workload.ErrProcess
 	}
 	expected, err := s.resolverSpec()
@@ -70,7 +70,7 @@ func (s ComposeService) resolveProcess(ctx context.Context, docker *engine.Clien
 	if err != nil {
 		return workload.Process{}, err
 	}
-	overrides := workload.ProcessOverrides{WorkingDir: s.WorkingDir, User: s.User, Environment: s.Environment}
+	overrides := workload.ProcessOverrides{WorkingDir: s.WorkingDir, User: s.User, Root: s.RootMode(), Environment: s.Environment}
 	if stop != nil {
 		overrides.StopSignal = stop.Signal
 	}

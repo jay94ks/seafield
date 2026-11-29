@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net/netip"
 	"os"
 	"slices"
@@ -21,7 +22,7 @@ import (
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/tenancy"
-	"github.com/jay94ks/seafield/internal/userauth"
+
 	"github.com/jay94ks/seafield/internal/workload"
 )
 
@@ -80,7 +81,7 @@ func registryConsumersShort(ctx context.Context, s *session, tenant, node string
 	var limits []tenancy.NodeLimit
 	after := ""
 	for range 4096 {
-		reply, err := s.Client.Resources(ctx, s.Target, s.Stored.Session, userauth.ResourcesQuery{Tenant: tenant, After: after})
+		reply, err := s.Client.Resources(ctx, s.Target, s.Stored.Session, api.ResourcesQuery{Tenant: tenant, After: after})
 		if err != nil {
 			return ""
 		}
@@ -103,7 +104,7 @@ func consumersShort(limits []tenancy.NodeLimit, tenant, node string, need int) s
 			continue
 		}
 		if l.Tenant == "" {
-			return fmt.Sprintf("the registry needs %d connections on %s but that server allows %d; a system administrator raises it with 'sfcli node quota set %s --consumers %d'", need, node, l.MaxConsumers, node, need)
+			return fmt.Sprintf("the registry needs %d connections on %s but that node allows %d; a system administrator raises it with 'sfcli node quota set %s --consumers %d'", need, node, l.MaxConsumers, node, need)
 		}
 		return fmt.Sprintf("the registry needs %d connections on %s but tenant %s allows %d there; a system administrator raises it with 'sfcli tenant quota set %s %s --consumers %d'", need, node, tenant, l.MaxConsumers, tenant, node, need)
 	}
@@ -275,12 +276,12 @@ func registryCreateCommand(g *globals) *cli.Command {
 tenant and serves them at --authority (host[:port]). TLS uses the cluster
 certificate store's certificate for the authority host, so that host must be
 inside a registered domain (sfcli domain) with a linked certificate. It runs on
-the Volume's server and starts right away.`,
+the Volume's node and starts right away.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `id` (default: a new one)")
 			fs.StringVar(&volume, "volume", "", "fixed Volume that stores the images (required)")
 			fs.StringVar(&authority, "authority", "", "address clients use, host[:port] (required)")
-			fs.StringVar(&node, "node", "", "server to run on (default: the Volume's server)")
+			fs.StringVar(&node, "node", "", "node to run on (default: the Volume's node)")
 			fs.StringVar(&address, "address", "", "listen address IP:port (default 0.0.0.0 and the authority's port)")
 			fs.Var(&maxSize, "max-size", "space for images, such as 50GiB (default: the Volume's size)")
 		},
@@ -322,7 +323,7 @@ the Volume's server and starts right away.`,
 				spec.Address = "0.0.0.0:" + authorityPort(authority)
 			}
 			if err = spec.Validate(s.Client.Cluster); err != nil {
-				return cli.Usagef("the registry is not valid: --authority host[:port] whose port matches --address IP:port and a size the Volume can hold")
+				return cli.Usagef("the registry is not valid: --authority host[:port], --address IP:port and a size the Volume can hold")
 			}
 			if short := registryConsumersShort(ctx, s, tenant, spec.Node, spec.MaxRequests); short != "" {
 				return errors.New(short)
@@ -790,7 +791,7 @@ are logged in as.`,
 			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
-			cred, err := s.Client.RegistryCredential(ctx, s.Target, s.Stored.Session, userauth.RegistryCredentialQuery{Tenant: tenant, ID: name, Repository: repo, Actions: actions})
+			cred, err := s.Client.RegistryCredential(ctx, s.Target, s.Stored.Session, api.RegistryCredentialQuery{Tenant: tenant, ID: name, Repository: repo, Actions: actions})
 			defer clear(cred.Credential)
 			if err != nil {
 				return err

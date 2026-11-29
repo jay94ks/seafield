@@ -37,19 +37,19 @@ func volumeBackupLimitsSetCommand(g *globals, nodeFlag *string, allFlag *bool) *
 	var maxBackups, stagingBackups, volumeCount uint
 	return &cli.Command{
 		Name:  "set",
-		Short: "Set the backup space of one server (system administrator)",
+		Short: "Set the backup space of one node (system administrator)",
 		Long: `Sets how much backup space the tenant (or, with --all, the whole cluster)
-may reserve on the server given with --node. Options left out keep their current value.
+may reserve on the node given with --node. Options left out keep their current value.
 --volume-size and --volumes also limit the space new volumes reserve on
-that server; once set they cannot be removed, only changed.`,
+that node; once set they cannot be removed, only changed.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, false, true)
 			fs.Var(&maxSize, "max-size", "backup space, such as 100GiB")
 			fs.UintVar(&maxBackups, "max-backups", 0, "number of `backups` kept")
 			fs.Var(&stagingSize, "staging-size", "space for backups and restores in progress")
 			fs.UintVar(&stagingBackups, "staging-backups", 0, "backups and restores in progress at once")
-			fs.Var(&volumeSize, "volume-size", "space all volumes on the server may reserve")
-			fs.UintVar(&volumeCount, "volumes", 0, "number of volumes on the server")
+			fs.Var(&volumeSize, "volume-size", "space all volumes on the node may reserve")
+			fs.UintVar(&volumeCount, "volumes", 0, "number of volumes on the node")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 0 {
@@ -146,8 +146,8 @@ func volumeResizeCommand(g *globals) *cli.Command {
 		Name:  "resize",
 		Args:  "APP/VOLUME",
 		Short: "Reserve more space for a volume (system administrator)",
-		Long: `Raises the space a volume reserves on its server. The size only grows.
-It is a reservation the cluster counts against the server's volume
+		Long: `Raises the space a volume reserves on its node. The size only grows.
+It is a reservation the cluster counts against the node's volume
 space, not a filesystem quota.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, false, true)

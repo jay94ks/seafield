@@ -18,7 +18,7 @@ export const ARCHIVE_PHASE: Record<string, [Tone, string]> = {
 
 /** 끝나 저장소를 다시 놓아준 단계 */
 export const ARCHIVE_DONE = new Set(['Restored', 'Cancelled', 'Discarded', 'Failed']);
-/** 서버가 일하는 중이라 다른 작업을 보낼 수 없는 단계 */
+/** 노드가 일하는 중이라 다른 작업을 보낼 수 없는 단계 */
 export const ARCHIVE_BUSY = new Set(['Packing', 'Clearing', 'Restoring', 'Cancelling', 'Discarding']);
 
 /** 보관 실패 사유(failure 코드). 강제로 보관하는 선택지는 두지 않는다 */
@@ -36,7 +36,7 @@ const FAILURE: Record<string, [string, string]> = {
 /** 실패 사유의 짧은 이름과 설명. 모르는 코드는 일반 문구 */
 export function archiveFailure(code: string | undefined): { title: string; text: string } {
   const f = code ? FAILURE[code] : undefined;
-  return f ? { title: f[0], text: f[1] } : { title: '처리하지 못함', text: '서버가 이 단계를 끝내지 못했습니다. 작업 기록에서 자세한 내용을 보세요.' };
+  return f ? { title: f[0], text: f[1] } : { title: '처리하지 못함', text: '노드가 이 단계를 끝내지 못했습니다. 작업 기록에서 자세한 내용을 보세요.' };
 }
 
 /** 저장소를 잡고 있는 보관(archiveID), 없으면 마지막 기록. sfcd는 저장소마다 끝난 기록을 하나만 남긴다 */
@@ -48,7 +48,7 @@ export function currentArchive(archiveId: string | undefined, rows: DVolumeArchi
   return rows[rows.length - 1];
 }
 
-/** 보관 이름(id): 비우면 서버가 "a-" + opId. 소문자로 시작, 소문자·숫자·-, 61자까지 */
+/** 보관 이름(id): 비우면 노드가 "a-" + opId. 소문자로 시작, 소문자·숫자·-, 61자까지 */
 export function archiveIdProblem(id: string): string | undefined {
   if (!id) return undefined;
   if (id.length > 61) return '61자까지 쓸 수 있습니다';

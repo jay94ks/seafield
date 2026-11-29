@@ -71,13 +71,13 @@ export function BackupCard({ tenant, v, q, canDeploy, isAdmin, onChanged }: { te
   const [del, setDel] = useState<DVolumeBackup>();
   const [limitEdit, setLimitEdit] = useState(false);
   const lq = usePoll((s) => (v.node ? backupLimits(tenant, v.node, s) : Promise.resolve([])), [tenant, v.node]);
-  const ws = lq.data?.find((x) => x.scope === 'workspace');
-  const server = lq.data?.find((x) => x.scope === 'server');
-  // 백업·복원은 서버 전체 행과 작업 공간 행이 모두 있어야 된다(sfcd)
-  const noLimit = lq.data && (!ws || !server) ? `${!ws ? '이 작업 공간' : `서버 ${v.node}`}에 백업 한도가 정해지지 않아 백업할 수 없습니다. 시스템 관리자에게 한도를 요청하세요.` : undefined;
-  const full = ws && ws.used.count >= ws.count ? `작업 공간 백업 한도(${ws.count}개)를 다 썼습니다. 오래된 백업을 지운 뒤 하세요.` : undefined;
+  const ws = lq.data?.find((x) => x.scope === 'tenant');
+  const server = lq.data?.find((x) => x.scope === 'node');
+  // 백업·복원은 노드 전체 행과 테넌트 행이 모두 있어야 된다(sfcd)
+  const noLimit = lq.data && (!ws || !server) ? `${!ws ? '이 테넌트' : `노드 ${v.node}`}에 백업 한도가 정해지지 않아 백업할 수 없습니다. 시스템 관리자에게 한도를 요청하세요.` : undefined;
+  const full = ws && ws.used.count >= ws.count ? `테넌트 백업 한도(${ws.count}개)를 다 썼습니다. 오래된 백업을 지운 뒤 하세요.` : undefined;
   const rows = (q.data?.backups ?? []).filter((b) => b.phase !== 'Deleted').sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const reason = !canDeploy ? '작업 공간 관리자 권한 필요' : !v.app ? NO_APP : (noLimit ?? full);
+  const reason = !canDeploy ? '테넌트 관리자 권한 필요' : !v.app ? NO_APP : (noLimit ?? full);
   const start = () => {
     // 끝난 작업 뒤의 새 백업은 새 opId로 보낸다(같은 opId는 같은 백업을 다시 돌려준다)
     if (m.op && m.op.state !== 'unknown') m.reset();
@@ -124,7 +124,7 @@ export function BackupCard({ tenant, v, q, canDeploy, isAdmin, onChanged }: { te
       )}
       {v.app && noLimit && <div className="note er">{noLimit}</div>}
       <div className="row between">
-        <span className="small muted" title={ws ? `작업 공간 한도: ${ws.count}개 · ${fmtBytes(ws.bytes)} (사용 ${ws.used.count}개 · ${fmtBytes(ws.used.bytes)})` : undefined}>
+        <span className="small muted" title={ws ? `테넌트 한도: ${ws.count}개 · ${fmtBytes(ws.bytes)} (사용 ${ws.used.count}개 · ${fmtBytes(ws.used.bytes)})` : undefined}>
           {ws ? (
             <>
               보존 한도 {ws.count}개 · {fmtBytes(ws.bytes)}
@@ -206,11 +206,11 @@ export function RestoreCard({ tenant, v, q, canDeploy, taken, onChanged }: { ten
           ))}
         </select>
       </Field>
-      <Field label="대상" hint="새 데이터 저장소로만 복원합니다. 백업이 있는 서버에 만들어집니다." error={nameErr}>
+      <Field label="대상" hint="새 데이터 저장소로만 복원합니다. 백업이 있는 노드에 만들어집니다." error={nameErr}>
         <input className="mono" aria-label="새 데이터 저장소 이름" value={name} onChange={(e) => setName(e.target.value.trim())} />
       </Field>
       <div className="row" style={{ justifyContent: 'flex-end' }}>
-        <button type="button" className="btn primary" disabled={!b || !!nameErr || !canDeploy} title={canDeploy ? undefined : '작업 공간 관리자 권한 필요'} onClick={() => setPlan(b)}>
+        <button type="button" className="btn primary" disabled={!b || !!nameErr || !canDeploy} title={canDeploy ? undefined : '테넌트 관리자 권한 필요'} onClick={() => setPlan(b)}>
           복원 계획
         </button>
       </div>
@@ -287,10 +287,10 @@ function RestorePlanDialog({ tenant, v, b, target, onClose, onDone }: { tenant: 
         </dd>
         <dt>크기</dt>
         <dd>{b.bytes > 0 ? fmtBytes(b.bytes) : '—'}</dd>
-        <dt>서버</dt>
+        <dt>노드</dt>
         <dd>{b.node}</dd>
       </dl>
-      <p className="small muted">기존 {v.name}에는 복원할 수 없습니다. 새 데이터 저장소로만 복원하며, 백업이 있는 서버에 만들어집니다.</p>
+      <p className="small muted">기존 {v.name}에는 복원할 수 없습니다. 새 데이터 저장소로만 복원하며, 백업이 있는 노드에 만들어집니다.</p>
       <Err e={m.error} />
       {m.op && <OpPanel op={m.op} onChange={(o: OpView) => (m.setOp(o), o.state === 'applied' && onDone())} />}
     </Dialog>
@@ -361,7 +361,7 @@ export function DeleteVolumeDialog({ tenant, v, onClose, onDone }: { tenant: str
     >
       {fixed ? (
         <p>
-          등록만 해제합니다. 서버 {v.node}
+          등록만 해제합니다. 노드 {v.node}
           {v.storage ? ` · ${v.storage}` : ''}의 데이터는 그대로 남습니다.
         </p>
       ) : (
@@ -411,16 +411,16 @@ function OpConfirm({ title, action, danger, path, body, method = 'POST', confirm
   );
 }
 
-/** 백업 한도 바꾸기(시스템 관리자만). 작업 공간 행과 서버 전체 행을 따로 정한다. 변경 검토 뒤 적용 */
+/** 백업 한도 바꾸기(시스템 관리자만). 테넌트 행과 노드 전체 행을 따로 정한다. 변경 검토 뒤 적용 */
 function BackupLimitDialog({ tenant, node, rows, onClose, onDone }: { tenant: string; node: string; rows: DBackupLimit[]; onClose: () => void; onDone: () => void }) {
   const m = useMutation();
-  const [scope, setScope] = useState<'workspace' | 'server'>('workspace');
+  const [scope, setScope] = useState<'tenant' | 'node'>('tenant');
   const [review, setReview] = useState(false);
   // 연 순간의 행을 고정한다(expected와 지금 값이 보내는 동안 흔들리지 않게)
   const [fixed] = useState(rows);
   const row = fixed.find((x) => x.scope === scope);
   const init = (r?: DBackupLimit) => ({ count: String(r?.count ?? 5), gib: String(r ? Math.round((r.bytes / GiB) * 10) / 10 : 50), sc: String(r?.stagingCount ?? 1), sgib: String(r ? Math.round((r.stagingBytes / GiB) * 10) / 10 : 10) });
-  const [f, setF] = useState(() => ({ workspace: init(fixed.find((x) => x.scope === 'workspace')), server: init(fixed.find((x) => x.scope === 'server')) }));
+  const [f, setF] = useState(() => ({ tenant: init(fixed.find((x) => x.scope === 'tenant')), node: init(fixed.find((x) => x.scope === 'node')) }));
   const cur = f[scope];
   const set = (k: keyof typeof cur) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [scope]: { ...x[scope], [k]: e.target.value } }));
   const int = (x: string) => (/^\d+$/.test(x.trim()) ? Number(x) : NaN);
@@ -446,7 +446,7 @@ function BackupLimitDialog({ tenant, node, rows, onClose, onDone }: { tenant: st
   pair('임시 보관 크기', row && !hidden ? fmtBytes(row.stagingBytes) : undefined, fmtBytes(body.stagingBytes));
   return (
     <Dialog
-      title={review ? `${scope === 'server' ? `서버 전체 (${node})` : `${tenant} · ${node}`} 백업 한도 변경` : '백업 한도 바꾸기'}
+      title={review ? `${scope === 'node' ? `노드 전체 (${node})` : `${tenant} · ${node}`} 백업 한도 변경` : '백업 한도 바꾸기'}
       onClose={onClose}
       footer={
         m.op?.state === 'applied' ? (
@@ -480,10 +480,10 @@ function BackupLimitDialog({ tenant, node, rows, onClose, onDone }: { tenant: st
         <>
           <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
             <label className="check">
-              <input type="radio" name="limit-scope" checked={scope === 'workspace'} onChange={() => setScope('workspace')} /> 이 작업 공간 ({tenant})
+              <input type="radio" name="limit-scope" checked={scope === 'tenant'} onChange={() => setScope('tenant')} /> 이 테넌트 ({tenant})
             </label>
             <label className="check">
-              <input type="radio" name="limit-scope" checked={scope === 'server'} onChange={() => setScope('server')} /> 서버 전체 ({node})
+              <input type="radio" name="limit-scope" checked={scope === 'node'} onChange={() => setScope('node')} /> 노드 전체 ({node})
             </label>
           </div>
           <div className="g2">

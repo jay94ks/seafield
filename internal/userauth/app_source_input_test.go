@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -18,11 +19,12 @@ func TestAppSourceInputCarriesFactsBeyondMetadataFrameWithoutChangingDocument(t 
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{29}, ed25519.SeedSize))
 	cluster := [32]byte{1}
 	fact := checker.SourceFact{Schema: 1, Cluster: cluster, Owner: [32]byte(key.Public().(ed25519.PublicKey)), Tenant: "tenant", SDK: 1,
-		Digest: sha256.Sum256([]byte("package checker\n")), Length: uint64(len("package checker\n")),
-		Modules: []checker.ModulePin{{Path: "example.invalid/checker", Version: "v1.0.0", Digest: [32]byte{2}, Length: 1024}}}
+		Digest: sha256.Sum256([]byte("package checker\n")), Length: uint64(len("package checker\n"))}
+	upload := [32]byte{0xff, 0xfe, 0xfd}
+	fact.Upload = &upload
 	fact.Signature = ed25519.Sign(key, checker.SourceFactBytes(fact))
 	facts := map[string]checker.SourceFact{}
-	for i := 0; i < 101; i++ {
+	for i := 0; i < checker.MaxScripts; i++ {
 		facts[fmt.Sprintf("source-%03d", i)] = fact.Clone()
 	}
 	document := []byte("name: app\n# source facts are separate from app.yaml\n")
@@ -61,12 +63,12 @@ func TestAppSourceInputCarriesFactsBeyondMetadataFrameWithoutChangingDocument(t 
 	if _, err := encodeAppSourceInput(make([]byte, deployment.ArtifactMaxBytes+1), facts, cluster, "tenant"); err == nil {
 		t.Fatal("source envelope enlarged document budget")
 	}
-	meta := AppPlanInput{Length: deployment.ArtifactMaxBytes + 1, Digest: sha256.Sum256(raw)}
-	if meta.valid() || !meta.validSources(true) {
+	meta := api.AppPlanInput{Length: deployment.ArtifactMaxBytes + 1, Digest: sha256.Sum256(raw)}
+	if meta.ValidInput() || !meta.ValidSources(true) {
 		t.Fatal("old/new input budgets mixed")
 	}
 	meta.Length = appSourceInputMaxBytes + 1
-	if meta.validSources(true) {
+	if meta.ValidSources(true) {
 		t.Fatal("unbounded source envelope")
 	}
 }

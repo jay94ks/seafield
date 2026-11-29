@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -49,7 +49,7 @@ func (d runtimeMoveReceiver) Transfer(ctx context.Context, b moveReceiveIntent, 
 // Receiver files are local progress of the original shared move. Receiving an
 // archive is not a CopyProof: native inactive restore/verification must follow.
 func (r *Runtime) reconcileVolumeMoveTargets(ctx context.Context, view cluster.View) error {
-	if r.backupArtifacts == nil {
+	if r.volume.backups == nil {
 		return nil
 	}
 	registry, err := r.controlPolicy.Volumes(view.State)
@@ -60,7 +60,7 @@ func (r *Runtime) reconcileVolumeMoveTargets(ctx context.Context, view cluster.V
 }
 
 func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view cluster.View, registry control.Volumes) error {
-	if r.backupArtifacts == nil {
+	if r.volume.backups == nil {
 		return nil
 	}
 	var failed error
@@ -124,7 +124,7 @@ func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view clu
 			}
 			continue
 		}
-		if ok && move.Phase == volumes.Cancelling && r.nativeVolumes != nil && r.volumeRestores != nil {
+		if ok && move.Phase == volumes.Cancelling && r.nativeVolumes != nil && r.volume.restores != nil {
 			if move.CancelledTarget == nil {
 				failed = errors.Join(failed, r.cancelMoveTarget(ctx, job))
 			}
@@ -134,7 +134,7 @@ func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view clu
 			continue
 		}
 		b := moveReceiveIntent{Schema: 1, Job: job, Manifest: *move.Manifest}
-		native := r.nativeVolumes != nil && r.volumeRestores != nil
+		native := r.nativeVolumes != nil && r.volume.restores != nil
 		if move.Phase == volumes.Cancelling && native {
 			if e := r.stepMoveRestore(ctx, b, true); e != nil {
 				failed = errors.Join(failed, e)
@@ -142,9 +142,9 @@ func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view clu
 			}
 		}
 		if move.Phase == volumes.Copying {
-			row, e := r.backupArtifacts.journal.Read(moveReceiveKey(b))
+			row, e := r.volume.backups.journal.Read(moveReceiveKey(b))
 			if e == nil && row.State.Pending == nil && row.State.Applied.Present {
-				original, e := r.backupArtifacts.receiveBinding(moveReceiveKey(b), row.State.Applied)
+				original, e := r.volume.backups.receiveBinding(moveReceiveKey(b), row.State.Applied)
 				if e != nil || original.digest() != b.digest() {
 					failed = errors.Join(failed, errBackupArtifact)
 					continue
@@ -159,7 +159,7 @@ func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view clu
 				continue
 			}
 		}
-		_, err := r.backupArtifacts.StepReceive(ctx, b, runtimeMoveReceiver{r}, move.Phase == volumes.Cancelling)
+		_, err := r.volume.backups.StepReceive(ctx, b, runtimeMoveReceiver{r}, move.Phase == volumes.Cancelling)
 		if err == nil && native && move.Phase == volumes.Copying {
 			err = r.stepMoveRestore(ctx, b, false)
 		}
@@ -176,14 +176,14 @@ func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view clu
 func (r *Runtime) logMoveActivate(job control.VolumeMove, stage, reason string, err error) {
 	key := job.Binding.ID + "/activate"
 	if err == nil || r.ctx != nil && r.ctx.Err() != nil {
-		r.moveCancelLog.Delete(key)
+		r.volume.moveCancelLog.Delete(key)
 		return
 	}
 	line := fmt.Sprintf("volume move activate waiting: move=%q stage=%s class=%s reason=%s", job.Binding.ID, stage, moveErrorClass(err), reason)
-	if previous, ok := r.moveCancelLog.Swap(key, line); ok && previous == line {
+	if previous, ok := r.volume.moveCancelLog.Swap(key, line); ok && previous == line {
 		return
 	}
-	log.Print(line)
+	logsub.Infof(logsub.Volume, "%s", line)
 }
 
 // moveReportBackoff spaces out a report stream (a move's activate report,

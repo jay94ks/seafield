@@ -67,7 +67,7 @@ func TestOriginalRegistryMetadataReadNeedsNoListenerAndNeverReopensClosedStore(t
 		t.Fatal(err)
 	}
 	run := control.RegistryRunRef{Generation: 1, SpecRevision: 1, Spec: spec, Owner: node}
-	r := &Runtime{registryRecords: map[string]registryOwnerRecord{spec.Key(): {Schema: 1, Cluster: cluster, Owner: node, DataOwner: node, Spec: spec, Generation: 1, SpecRevision: 1, Phase: "quiesced", KnownData: true, Run: &run}}, registrySessions: map[string]*registrySession{spec.Key(): {store: store}}}
+	r := &Runtime{registry: registryOwner{records: map[string]registryOwnerRecord{spec.Key(): {Schema: 1, Cluster: cluster, Owner: node, DataOwner: node, Spec: spec, Generation: 1, SpecRevision: 1, Phase: "quiesced", KnownData: true, Run: &run}}, sessions: map[string]*registrySession{spec.Key(): {store: store}}}}
 	before, err := os.ReadFile(filepath.Join(dir, "registry.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -96,11 +96,11 @@ func TestOriginalRegistryMetadataReadNeedsNoListenerAndNeverReopensClosedStore(t
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r.registrySessions[spec.Key()].store = nil
+	r.registry.sessions[spec.Key()].store = nil
 	if _, err := r.readRegistryManifest(ctx, run, "team/app", "release", false); err == nil {
 		t.Fatal("closed original Store reopened by observation")
 	}
-	if r.registrySessions[spec.Key()].store != nil || r.registrySessions[spec.Key()].server != nil {
+	if r.registry.sessions[spec.Key()].store != nil || r.registry.sessions[spec.Key()].server != nil {
 		t.Fatal("observation started an owner or listener")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -18,7 +19,7 @@ func (c Client) BuildDraft(ctx context.Context, target sfcp.Peer, session access
 	if tenant == "" || !q.Valid() || q.Scope != nil && (q.Scope.Tenant != tenant || q.Scope.Root.Cluster != c.Cluster) {
 		return imagebuild.DraftResponse{}, sfcp.ErrAdmission
 	}
-	out, err := call(ctx, c, target, session, BuildDraftMethod, BuildDraftQuery{Tenant: tenant, Request: q})
+	out, err := call(ctx, c, target, session, api.BuildDraftMethod, api.BuildDraftQuery{Tenant: tenant, Request: q})
 	if err != nil {
 		return imagebuild.DraftResponse{}, err
 	}

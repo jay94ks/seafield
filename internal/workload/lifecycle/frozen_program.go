@@ -111,21 +111,15 @@ func freezeAcceptedProgram(cluster [32]byte, tenant string, p Program, policy Te
 		if !ok || fact.Cluster != cluster || !policy.AllowsSource(fact) {
 			return FrozenProgram{}, ErrReference
 		}
-		selected := ScriptSelection{Compile: p.Compile}
-		if script.Compile != nil {
-			selected.Compile = *script.Compile
-		}
-		if selected.Compile && len(policy.Build.Nodes) == 0 {
-			return FrozenProgram{}, ErrReference
-		}
+		selected := ScriptSelection{}
 		if script.Ref != nil {
 			r := *script.Ref
 			selected.Ref = &r
-		} else if fact.Digest != sha256.Sum256([]byte(script.Source)) || fact.Length != uint64(len(script.Source)) || !slices.Equal(fact.Modules, script.Modules) {
+		} else if fact.Digest != sha256.Sum256([]byte(script.Source)) || fact.Length != uint64(len(script.Source)) {
 			return FrozenProgram{}, ErrReference
 		}
-		// The content key binds the actual staged full dependency lock, including
-		// inline scripts. Raw source stays in the declaration, not a second copy.
+		// The content key binds the actual staged source, including inline
+		// scripts. Raw source stays in the declaration, not a second copy.
 		content := fact.ContentDigest()
 		selected.Digest = hex.EncodeToString(content[:])
 		resolved.Scripts[alias] = selected

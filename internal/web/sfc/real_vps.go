@@ -4,6 +4,7 @@ package sfc
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -33,14 +34,14 @@ func (c *realConn) QueryVPSOffer(ctx context.Context, q control.VPSOfferQuery) (
 	})
 }
 
-func (c *realConn) SealVPSCredential(ctx context.Context, in userauth.VPSCredentialInput) (vps.SealedCredential, error) {
-	return realCall(ctx, c, "vps-credential", func(u userauth.Client, s access.Session) (vps.SealedCredential, error) {
-		return u.SealVPSCredential(ctx, c.peer, s, in)
+func (c *realConn) SealProviderCredential(ctx context.Context, in userauth.ProviderCredentialInput) (vps.SealedCredential, error) {
+	return realCall(ctx, c, "provider-credential", func(u userauth.Client, s access.Session) (vps.SealedCredential, error) {
+		return u.SealProviderCredential(ctx, c.peer, s, in)
 	})
 }
 
-func (c *realConn) QueryOwnedVPS(ctx context.Context, status bool) (userauth.OwnedVPSReply, error) {
-	return realCall(ctx, c, "owned-vps", func(u userauth.Client, s access.Session) (userauth.OwnedVPSReply, error) {
+func (c *realConn) QueryOwnedVPS(ctx context.Context, status bool) (api.OwnedVPSReply, error) {
+	return realCall(ctx, c, "owned-vps", func(u userauth.Client, s access.Session) (api.OwnedVPSReply, error) {
 		return u.QueryOwnedVPS(ctx, c.peer, s, status)
 	})
 }

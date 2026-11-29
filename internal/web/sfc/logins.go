@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/loginlog"
@@ -24,7 +25,7 @@ type LoginPage struct {
 	Items   []LoginRecord
 	Next    string
 	Missing []string
-	Budget  *userauth.LoginBudget
+	Budget  *api.LoginBudget
 }
 
 // LoginRecordsPage is how many records one LoginRecords call returns.
@@ -111,7 +112,7 @@ func (c *fakeConn) LoginRecords(ctx context.Context, after string) (LoginPage, e
 			own = append(own, r)
 		}
 	}
-	return LoginPage{Items: []LoginRecord{}, Budget: &userauth.LoginBudget{Left: 5, Max: 5}}.fill(own), nil
+	return LoginPage{Items: []LoginRecord{}, Budget: &api.LoginBudget{Left: 5, Max: 5}}.fill(own), nil
 }
 
 func (p LoginPage) fill(rows []loginlog.Record) LoginPage {

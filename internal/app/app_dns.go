@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -33,8 +35,18 @@ func (r *Runtime) currentAppDNS(ctx context.Context, tenant, id string) (service
 	}
 	view := dnsPolicyView{engine: engine, cluster: r.controlPolicy.Cluster, owner: r.Identity.Public, index: v.State.Index(), epoch: v.State.ModuleEpoch(), raftIndex: v.RaftIndex, term: v.Term, local: v.Local}
 	policy, err := r.dnsPolicies.current(ctx, view, dnsPolicyName{tenant, id}, func() (services.DNSOwnerPolicy, error) {
-		p, _, err := r.controlPolicy.AppDNSMaterial(v.State, r.commandIdentity().Public, tenant, id, r.Identity.Public)
-		return p, err
+		p, row, err := r.controlPolicy.AppDNSMaterial(v.State, r.commandIdentity().Public, tenant, id, r.Identity.Public)
+		if err != nil {
+			return p, err
+		}
+		// Upstream DNS levels: chosen per asking app from this same
+		// snapshot, kept with the cached policy for this view only.
+		managed := ""
+		if row.Managed != nil {
+			managed = row.Source.Key
+		}
+		p.Upstreams = r.controlPolicy.DNSUpstreamLookup(v.State, p.Config, managed, hostResolvers())
+		return p, nil
 	})
 	if err != nil {
 		return policy, err
@@ -95,7 +107,7 @@ func (r *Runtime) openAppDNS() error {
 }
 
 func (r *Runtime) newAppDNSOwner() (*services.DNSOwner, error) {
-	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: 1024, MaxQueries: 4096, MaxConnections: 4096, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Permit: r.appDNSPermit})
+	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: 1024, MaxQueries: 4096, MaxConnections: 4096, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Permit: r.appDNSPermit, Answered: r.egressDomains.Observe})
 }
 
 func (r *Runtime) dnsOwner() *services.DNSOwner {
@@ -537,4 +549,10 @@ func closedAddressTarget(retirement deployment.RetirementView, alloc network.All
 		}
 	}
 	return false
+}
+
+// hostResolvers is this server's own resolvers (the "server" upstream
+// entry): its resolv.conf, without a local stub such as 127.0.0.53.
+func hostResolvers() []netip.AddrPort {
+	return netpolicy.ReadHostResolvers(os.ReadFile)
 }

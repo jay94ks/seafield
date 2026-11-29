@@ -54,6 +54,11 @@ type BundleMember struct {
 	Size   uint64 `json:",omitempty"`
 	// State: ok, missing or syncing.
 	State string
+	// fuse grow: Pending is how much of Size the member has not taken from
+	// its partition yet; SpaceLow says the partition has less free than
+	// that, so bundle writes may fail once it fills.
+	Pending  uint64 `json:",omitempty"`
+	SpaceLow bool   `json:",omitempty"`
 }
 
 var (
@@ -133,7 +138,7 @@ func FuseBundle(backing string) (string, bool) {
 func (b BlockBundle) valid() bool {
 	ok := ValidBundleName(b.Name) && slices.Contains(BundleBackends, b.Backend) && slices.Contains(BundleModes, b.Mode) && slices.Contains(BundleStates, b.State) && (b.Device == "" || deviceName(b.Device)) && b.SyncPercent <= 100 && len(b.Members) <= maxBlockDisks
 	for _, m := range b.Members {
-		ok = ok && deviceName(m.Disk) && (m.Part == "" || deviceName(m.Part)) && deviceText(m.Serial, maxDeviceText) && deviceText(m.WWN, maxDeviceText) && slices.Contains(BundleMemberStates, m.State)
+		ok = ok && deviceName(m.Disk) && (m.Part == "" || deviceName(m.Part)) && deviceText(m.Serial, maxDeviceText) && deviceText(m.WWN, maxDeviceText) && slices.Contains(BundleMemberStates, m.State) && m.Pending <= m.Size
 	}
 	return ok
 }

@@ -10,7 +10,7 @@ describe('시작하기 단계', () => {
   it('빈 클러스터', () => {
     const s = startSteps({ nodes: [node('a', 'ready'), node('b', 'joining', false)], apps: [] }, {});
     expect(s.map((x) => x.done)).toEqual([true, false, false, false, false, false]);
-    expect(s[0].title).toBe('서버 2대 · 투표 서버 1');
+    expect(s[0].title).toBe('노드 2대 · 투표 노드 1');
   });
   it('모두 끝남', () => {
     const s = startSteps({ nodes: [node('a', 'ready')], apps: [{} as never] }, { key: 'alice · laptop', tenants: 1, networks: 2, hosts: 1 });

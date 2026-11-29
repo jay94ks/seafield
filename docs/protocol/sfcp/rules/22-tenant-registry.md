@@ -14,7 +14,7 @@ registry-work는 검증된 compact run 참조와 원 Definition/Origin command d
 
 installed member read `registry-image-permit`는 AppBindingRequest(Task key/revision/generation·Binding digest·At)와 pinned Image를 받는다. latest quorum에서 caller가 원 Task owner인지, 현재 AppBindingPermit·원 수락 grant·현재 image trust가 유효한지 검사한다. 응답은 TaskSubject(Task/Binding/Node/정규 image)·선택 내장 Registry Spec 또는 외부 External 참조(둘 다 없으면 익명 외부 source)·committed index/epoch이며 secret은 없다. Runtime은 해당 barrier 이후의 같은 local immutable 상태와 대조한다. 임의 비인증 RPC나 사용자 session 대체 경로를 만들지 않는다.
 
-내장 OCI login grant의 Subject는 Session·TaskSubject·BuildSubject 중 하나다. 빌드 job은 [BuildSubject/내장 registry 허가](../../../reference/image-build-jobs/04-owner.md)의 원 Snapshot/owner·현재 권한·정확한 repository를 사용하며 Basic username은 sfc-build다. Task login은 해당 Task node가 서명하고 외부 /token은 같은 원 Task의 현재 허가와 고정 repository pull ceiling을 검사해 서버 owner가 별도 access domain으로 교환한다. Basic username은 이 subject 전용 sfc-task이며 새 계정이 아니다. 현재 정책·Task/Binding·trust 철회는 cached image나 과거 서명으로 우회하지 못한다. HTTP pull 권한 단위는 repository이고 실제 image digest 선택은 Task/SDK 소비에서 고정한다. 자격/토큰은 관리 Raft에 기록하지 않는다.
+내장 OCI login grant의 Subject는 Session·TaskSubject·BuildSubject 중 하나다. 빌드 job은 [BuildSubject/내장 registry 허가](../../../reference/image-build-jobs/04-owner.md)의 원 Snapshot/owner·현재 권한·정확한 repository를 사용하며 Basic username은 sfc-build다. Task login은 해당 Task node가 서명하고 외부 /token은 같은 원 Task의 현재 허가와 고정 repository pull ceiling을 검사해 노드 owner가 별도 access domain으로 교환한다. Basic username은 이 subject 전용 sfc-task이며 새 계정이 아니다. 현재 정책·Task/Binding·trust 철회는 cached image나 과거 서명으로 우회하지 못한다. HTTP pull 권한 단위는 repository이고 실제 image digest 선택은 Task/SDK 소비에서 고정한다. 자격/토큰은 관리 Raft에 기록하지 않는다.
 
 ### Native consumer budget 조회
 
@@ -31,7 +31,7 @@ progress는 `sfc-app-delivery-progress-1` domain의 원 member 서명을 검증�
 
 사용자 sync/recover는 기존 signed UserOperation의 `sync-app`/`recover-app` action과 tenant/app·등록 digest·정확한 candidate·operation을 고정한다. 원 signed 등록은 보존하고 선택의 signed UserOperation 또는 auto-sync member report를 별도 원본으로 저장한다. 과거 member가 제거돼도 기존 증명의 서명/바이트는 보존하지만 새 보고 수락에는 현재 member가 필요하다. 실제 prepare/send/Unknown/collect·retirement는 기존 app Management와 원 A1 요청/owner 관측을 그대로 사용한다. source 전송과 달리 native 작업을 CAS 재시도용 새 operation으로 바꾸지 않는다.
 
-사용자 조회 `app-cd-field`는 정확한 app field와 current ownership refs·Target, `app-cd-registration`은 명시 Selection에 대한 signed 등록/필요 Vault realm만 반환한다. 두 요청은 사용자 인증/tenant 범위·latest quorum을 사용하며 member 전용 source permit과 구분한다. field 변경은 `override-app`/`release-app-override`의 signed UserOperation·원 Apps root/CD 좌표·field revision/원 Task refs와 Target을 사용한다. field CAS 경계는 서버가 `Change`에서 정한다. 조회 응답은 native 실행 권한이 아니다.
+사용자 조회 `app-cd-field`는 정확한 app field와 current ownership refs·Target, `app-cd-registration`은 명시 Selection에 대한 signed 등록/필요 Vault realm만 반환한다. 두 요청은 사용자 인증/tenant 범위·latest quorum을 사용하며 member 전용 source permit과 구분한다. field 변경은 `override-app`/`release-app-override`의 signed UserOperation·원 Apps root/CD 좌표·field revision/원 Task refs와 Target을 사용한다. field CAS 경계는 노드가 `Change`에서 정한다. 조회 응답은 native 실행 권한이 아니다.
 
 공개 DeliveryStatus의 Sync는 활성 override의 Git 대비 차이를 표시할 수 있고 EffectiveSync는 override를 적용한 실제 Desired 일치를 나타낸다. 자동 선택은 EffectiveSync와 이미 선택된 artifact/commit·의미상 목표·policy/override revision을 대조하여 동일 선택을 반복하지 않는다. 두 필드 모두 native health/실행 완료나 Unknown 정산을 대신하지 않는다.
 

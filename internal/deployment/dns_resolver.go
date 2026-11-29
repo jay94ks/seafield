@@ -29,18 +29,21 @@ func (s ComposeService) resolverSpec() (*workload.Resolver, error) {
 	return r, nil
 }
 
-// Replicas share the managed DNS registration of their logical service. Use
-// the node-local gateway and app-qualified search zone from that same current
-// managed policy, rather than Docker's node-local name registry.
+// Every app task on a managed network asks that network's DNS: sfcd sets the
+// node-local gateway and the app-qualified search zone from the current
+// managed policy (a service's dns: are its upstream additions, not its
+// resolver; Jay 2026-11-29 02:36 KST). Replicas share the managed DNS registration of their logical
+// service and must have it; the first instance uses it when it is there.
 func resolveReplicaDNS(b Blueprint, ctx PlanningContext, instance TaskInstance, service ComposeService, networks map[string]ComposeNetwork, borrowed map[string]NetworkReference) (ComposeService, error) {
-	if instance.Ordinal == 0 {
+	strict := instance.Ordinal != 0
+	if !strict && !b.sfcResolver() {
 		return service, nil
 	}
 	var servers, search []string
 	for _, alias := range mapKeys(service.Networks) {
 		definition := networks[alias]
 		if !definition.External {
-			if definition.Sfc.DNS == nil || !definition.Sfc.DNS.Enabled {
+			if strict && (definition.Sfc.DNS == nil || !definition.Sfc.DNS.Enabled) {
 				return service, inputError("REPLICA_DNS_REQUIRED", alias)
 			}
 			continue
@@ -50,6 +53,9 @@ func resolveReplicaDNS(b Blueprint, ctx PlanningContext, instance TaskInstance, 
 		object := ctx.Current[key]
 		var source services.ManagedDNSSource
 		if !ok || !ctx.Features["managed-dns"] || !object.Present || object.Generation == 0 || object.Revision < object.Generation || json.Unmarshal([]byte(object.Value), &source) != nil || source.Schema != 1 || source.Cluster != b.d.Cluster || !identifier(source.Principal) || source.Definition.Schema != 1 || services.ManagedDNSKey(source.Definition.Tenant, source.Definition.Network) != key || !source.Definition.Policy.Enabled {
+			if !strict {
+				continue
+			}
 			return service, inputError("REPLICA_DNS_REQUIRED", alias)
 		}
 		zone, err := services.Domain(source.Definition.Policy.Zone)
@@ -65,6 +71,16 @@ func resolveReplicaDNS(b Blueprint, ctx PlanningContext, instance TaskInstance, 
 			if !slices.Contains(search, domain) {
 				search = append(search, domain)
 			}
+		}
+	}
+	if !strict && service.DNS == nil && service.DNSSearch == nil {
+		if previous, ok := previousTaskResolver(b, ctx, instance); ok && stillServed(previous.DNS, servers) {
+			// An existing first instance keeps the resolver it was created
+			// with while its servers remain, so attaching another network
+			// still updates the task in place.
+			service.DNS, service.DNSSearch = previous.DNS, previous.DNSSearch
+			_, err := service.resolverSpec()
+			return service, err
 		}
 	}
 	if service.DNS == nil && len(servers) != 0 {
@@ -105,4 +121,26 @@ func resolveServiceDNS(service ComposeService, networks map[string]ComposeNetwor
 		service.DNSSearch = search
 	}
 	return service
+}
+
+func previousTaskResolver(b Blueprint, ctx PlanningContext, instance TaskInstance) (ComposeService, bool) {
+	object := ctx.Current[ResourceKey("task", b.d.Tenant, b.d.App, instance.ResourceID())]
+	if !object.Present {
+		return ComposeService{}, false
+	}
+	var goal GoalCommand
+	var previous ComposeService
+	if json.Unmarshal([]byte(object.Value), &goal) != nil || goal.Cluster != b.d.Cluster || goal.Tenant != b.d.Tenant || goal.App != b.d.App || goal.Deployment != b.d.Deployment || goal.Kind != "task" || goal.Node != instance.Node || goal.Owner != ctx.Nodes[instance.Node].Key || json.Unmarshal(goal.Config, &previous) != nil {
+		return ComposeService{}, false
+	}
+	return previous, true
+}
+
+func stillServed(previous, servers []string) bool {
+	for _, server := range previous {
+		if !slices.Contains(servers, server) {
+			return false
+		}
+	}
+	return true
 }

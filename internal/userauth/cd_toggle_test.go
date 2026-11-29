@@ -4,20 +4,24 @@ package userauth
 
 import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 )
 
 func TestCDTogglePlanCannotMixSelectors(t *testing.T) {
 	q := control.CDToggleQuery{App: "shop", Action: "pause-app-cd"}
-	base := Request{Method: "app-cd-toggle-plan", Tenant: "team", CDToggle: &q}
-	if !base.validQuerySelectors() {
+	base := typedRequest(t, api.CDTogglePlanMethod, api.CDTogglePlanQuery{Tenant: "team", Toggle: q})
+	if !base.validShape() || !base.validQuerySelectors() {
 		t.Fatal("CD toggle query rejected")
 	}
-	for _, edit := range []func(*Request){func(r *Request) { r.Tenant = "" }, func(r *Request) { r.Node = "node-a" }, func(r *Request) { r.After = "x" }, func(r *Request) { r.Method = "whoami" }, func(r *Request) { r.CDToggle = nil }} {
+	for _, edit := range []func(*Request){func(r *Request) { r.Method = "whoami" }} {
 		bad := base
 		edit(&bad)
-		if bad.validQuerySelectors() {
+		if bad.validShape() {
 			t.Fatal("mixed CD toggle selectors accepted")
 		}
+	}
+	if (api.CDTogglePlanQuery{Toggle: q}).Valid() || (api.CDTogglePlanQuery{Tenant: "team"}).Valid() {
+		t.Fatal("CD toggle without a tenant or a toggle accepted")
 	}
 }

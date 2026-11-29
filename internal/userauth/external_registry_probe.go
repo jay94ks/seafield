@@ -4,31 +4,21 @@ package userauth
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// ExternalRegistryProbeQuery asks the source's bound server to log in to
-// it, and optionally to read one image.
-type ExternalRegistryProbeQuery struct {
-	Tenant string
-	Query  control.ExternalRegistryProbeQuery
-}
-
-func (q ExternalRegistryProbeQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Query.Valid()
-}
-
 // RegistryLoginTestMethod runs the probe on the owner, then checks on a fresh
 // view that the same server still owns the source and the result is recent.
-var RegistryLoginTestMethod = define(Method[ExternalRegistryProbeQuery, control.ExternalRegistryProbeResult]{Name: "registry-login-test"}, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q ExternalRegistryProbeQuery) (control.ExternalRegistryProbeResult, string) {
+var _ = define(api.RegistryLoginTestMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ExternalRegistryProbeQuery) (control.ExternalRegistryProbeResult, string) {
 	var zero control.ExternalRegistryProbeResult
 	if s.ExternalRegistryProber == nil {
 		return zero, "unavailable"
@@ -51,14 +41,14 @@ var RegistryLoginTestMethod = define(Method[ExternalRegistryProbeQuery, control.
 	}
 	now := time.Now().Unix()
 	owner, err := s.Policy.ExternalRegistryProbeOwner(latest.State, read, now)
-	if err != nil || owner != result.Owner || result.At > now || now-result.At > 30 {
+	if err != nil || owner != result.Owner || !access.Fresh(result.At, now, 30) {
 		return zero, "denied"
 	}
 	return result, "ok"
 })
 
 func (c Client) ProbeExternalRegistry(ctx context.Context, peer sfcp.Peer, session access.Session, tenant string, q control.ExternalRegistryProbeQuery) (control.ExternalRegistryProbeResult, error) {
-	result, err := call(ctx, c, peer, session, RegistryLoginTestMethod, ExternalRegistryProbeQuery{Tenant: tenant, Query: q})
+	result, err := call(ctx, c, peer, session, api.RegistryLoginTestMethod, api.ExternalRegistryProbeQuery{Tenant: tenant, Query: q})
 	if err != nil {
 		return control.ExternalRegistryProbeResult{}, err
 	}

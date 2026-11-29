@@ -125,7 +125,7 @@ func (s *Activations) saveBatch(rows []activationBatchEntry) error {
 		}
 		for _, row := range rows {
 			if row.e.store == owner {
-				row.e.disk, row.e.gate = row.d, row.g
+				row.e.setDisk(row.d, row.g)
 			}
 		}
 	}

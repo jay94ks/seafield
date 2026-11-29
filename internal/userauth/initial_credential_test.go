@@ -5,6 +5,7 @@ package userauth
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"testing"
 	"time"
@@ -15,17 +16,26 @@ import (
 
 func TestInitialCredentialPrivateSelectorsNeverRelayOrCrossMethods(t *testing.T) {
 	r := credentials.InitialRequest{Schema: 1, Cluster: [32]byte{1}, Owner: [32]byte{2}, Operation: [32]byte{3}, User: "new-user", Username: "new.user", Credential: "first", Profile: "system", Method: access.Password, ExpectedUserRevision: 1, At: 1}
-	q := Request{Schema: 1, Method: "initial-credential-stage", Nonce: [32]byte{4}, InitialCredential: &r, Secret: []byte("password")}
+	q := typedRequest(t, api.InitialCredentialStageMethod, api.InitialCredentialQuery{Request: r, Secret: []byte("password")})
 	envelope := Envelope{Session: &access.Session{}}
-	if !q.validMethodFields() || !q.validCredentialFields(envelope, 1) {
+	if !q.validShape() || !q.validCredentialFields(envelope, 1) {
 		t.Fatal("private stage rejected")
 	}
-	for _, edit := range []func(*Request){func(q *Request) { q.Tenant = "tenant" }, func(q *Request) { q.Node = "node-a" }, func(q *Request) { q.Method = "whoami" }, func(q *Request) { q.Method = "initial-credential-observe" }, func(q *Request) { q.InitialCredential = nil }} {
+	for _, edit := range []func(*Request){func(q *Request) { q.Method = "whoami" }, func(q *Request) { q.Params = json.RawMessage(`{}`) }} {
 		bad := q
 		edit(&bad)
-		if bad.validMethodFields() && bad.validCredentialFields(envelope, 1) {
+		if bad.validShape() && bad.validCredentialFields(envelope, 1) {
 			t.Fatal("mixed private request accepted")
 		}
+	}
+	// observe has no secret: a stage's Params are not an observe.
+	observe := q
+	observe.Method = api.InitialCredentialObserveMethod.Name
+	if observe.validShape() {
+		t.Fatal("secret accepted on observe")
+	}
+	if !typedRequest(t, api.InitialCredentialObserveMethod, api.InitialCredentialObserveQuery{Request: r}).validShape() {
+		t.Fatal("observe rejected")
 	}
 	if q.validCredentialFields(Envelope{}, 1) || q.validCredentialFields(envelope, 3) || q.validCredentialFields(Envelope{Session: envelope.Session, Relay: &Relay{}}, 1) {
 		t.Fatal("private input relayed/unauthenticated")

@@ -14,7 +14,7 @@ import (
 )
 
 // MCP in incident diagnosis (W2.3a): read tools set to "diagnose" that
-// the incident's workspace may use are called before the diagnosis, and
+// the incident's tenant may use are called before the diagnosis, and
 // their answers go to it as data (<mcp-results>). When the incident's
 // guidelines name servers, only those are used. Arguments come from the
 // tool's input limits (auto.inputs) filled from the incident; a tool with a

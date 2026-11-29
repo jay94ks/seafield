@@ -5,10 +5,11 @@ package sfc
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/userauth"
+
 	"github.com/jay94ks/seafield/internal/volumearchive"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -66,13 +67,13 @@ func (f *Fake) SetVolumeArchiveKeys(cluster, admin [32]byte) {
 	f.w.root++
 }
 
-func (c *fakeConn) VolumeArchives(ctx context.Context, tenant, after string) (userauth.VolumeArchivesPage, error) {
+func (c *fakeConn) VolumeArchives(ctx context.Context, tenant, after string) (api.VolumeArchivesPage, error) {
 	if err := c.tenantRead(ctx, "volume-archives", tenant, after); err != nil {
-		return userauth.VolumeArchivesPage{}, err
+		return api.VolumeArchivesPage{}, err
 	}
 	defer c.unlock()
 	a := c.f.w.archiveState()
-	out := userauth.VolumeArchivesPage{Keys: a.keys}
+	out := api.VolumeArchivesPage{Keys: a.keys}
 	out.Items = []control.VolumeArchiveView{}
 	out.Revision, out.RootRevision, out.ModuleEpoch = c.f.w.root, c.f.w.root, max(c.f.w.ledgerEpoch, 1)
 	for _, k := range sortedKeys(a.rows) {

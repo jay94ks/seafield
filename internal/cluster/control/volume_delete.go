@@ -76,7 +76,7 @@ func (p Policy) reduceVolumeDelete(s state.State, c access.Catalog, v Volumes, o
 		return nil, state.ConditionFailed
 	}
 	if !p.closedAppVolume(s, entry) {
-		return nil, state.ConditionFailed
+		return nil, state.VolumeInUse
 	}
 	var err error
 	if entry.State.Fixed() {
@@ -96,7 +96,7 @@ func (p Policy) reduceVolumeDelete(s state.State, c access.Catalog, v Volumes, o
 // not publish a Drain mutation for them. The original signed RetainReceipt
 // plus a settled Inventory is the actual producer/lifetime closure contract.
 func (p Policy) closedAppVolume(s state.State, entry registeredVolume) bool {
-	if entry.State.Fixed() {
+	if entry.State.Fixed() || entry.State.Scope().ClusterOwned() {
 		return len(entry.State.Consumers()) == 0
 	}
 	scope := entry.State.Scope()

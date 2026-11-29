@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,23 +15,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/web/dns"
-	"github.com/jay94ks/seafield/internal/web/seal"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
 )
 
 // External DNS (UI-54~56, devel/design/web-dns-plan.md). The web app calls
-// the DNS provider itself; sfcd is asked only who the user is and which
-// workspaces they manage. Provider tokens live in sealed files.
-
-func dnsSecretName(id string) string { return "dns-" + id }
-
-func newProviderID() string {
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	return "p" + hex.EncodeToString(b)
-}
+// the DNS provider itself; sfcd is asked who the user is and which tenants
+// they manage, and lends the provider account's token
+// (devel/design/provider-accounts.md, provider_keys.go).
 
 // writeDNSError maps a provider error.
 func writeDNSError(w http.ResponseWriter, err error) {
@@ -62,8 +54,8 @@ func sha256hex(b []byte) string {
 // dnsAccess is what the caller may do in DNS.
 type dnsAccess struct {
 	admin   bool
-	manages map[string]bool // workspaces the user manages
-	member  map[string]bool // workspaces the user belongs to
+	manages map[string]bool // tenants the user manages
+	member  map[string]bool // tenants the user belongs to
 }
 
 func (s *Server) dnsAccess(w http.ResponseWriter, r *http.Request, ws *webSession) (*dnsAccess, bool) {
@@ -94,7 +86,7 @@ func (s *Server) dnsAccess(w http.ResponseWriter, r *http.Request, ws *webSessio
 }
 
 // ranges returns the name patterns the caller may write in d (nil for an
-// administrator, meaning everything) and the workspace they belong to.
+// administrator, meaning everything) and the tenant they belong to.
 func (a *dnsAccess) ranges(d *store.DNSDomain, manage bool) (patterns []string, tenants []string) {
 	for _, as := range d.Assignments {
 		if (manage && a.manages[as.Tenant]) || (!manage && a.member[as.Tenant]) {
@@ -105,7 +97,7 @@ func (a *dnsAccess) ranges(d *store.DNSDomain, manage bool) (patterns []string, 
 	return
 }
 
-// tenantFor returns the workspace whose assignment covers name for this
+// tenantFor returns the tenant whose assignment covers name for this
 // caller ("" if none).
 func (a *dnsAccess) tenantFor(d *store.DNSDomain, name string) string {
 	for _, as := range d.Assignments {
@@ -116,22 +108,54 @@ func (a *dnsAccess) tenantFor(d *store.DNSDomain, name string) string {
 	return ""
 }
 
-func (s *Server) dnsProvider(w http.ResponseWriter, p *store.DNSProvider) (dns.Provider, bool) {
-	tok, err := s.opt.Seal.Get(dnsSecretName(p.ID))
+// dnsProvider opens the provider of p with a borrowed token. purpose is
+// dns-read or dns-change. It writes the error itself.
+func (s *Server) dnsProvider(w http.ResponseWriter, r *http.Request, p *store.DNSProvider, purpose string) (dns.Provider, bool) {
+	ctx, cancel := s.dnsCtx(r)
+	defer cancel()
+	prov, err := s.openDNS(ctx, p, purpose)
 	if err != nil {
-		if errors.Is(err, seal.ErrUnavailable) {
-			writeError(w, http.StatusServiceUnavailable, "seal-unavailable", "sealed storage is not available; DNS is off")
-		} else {
-			writeError(w, http.StatusConflict, "token-missing", "the provider token is missing; enter it again")
-		}
-		return nil, false
-	}
-	prov, err := s.opt.DNS.Open(p.Vendor, p.ID, string(tok))
-	if err != nil {
-		writeDNSError(w, err)
+		writeDNSOpenError(w, err)
 		return nil, false
 	}
 	return prov, true
+}
+
+// openDNS borrows the token of account p.ID and opens its provider. The
+// token goes only to the adapter. A row that has no vendor yet takes the
+// account's.
+func (s *Server) openDNS(ctx context.Context, p *store.DNSProvider, purpose string) (dns.Provider, error) {
+	acct, key, err := s.providerKey(ctx, p.ID, control.ProviderDNS, purpose)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Clear()
+	if p.Vendor != acct.Vendor {
+		p.Vendor = acct.Vendor
+		_ = s.opt.Store.PutDNSProvider(p)
+	}
+	return s.opt.DNS.Open(acct.Vendor, p.ID, string(key.AccessKey))
+}
+
+// writeDNSOpenError maps an openDNS error: a borrow error or a provider one.
+func writeDNSOpenError(w http.ResponseWriter, err error) {
+	var de *dns.Error
+	if errors.As(err, &de) {
+		writeDNSError(w, err)
+		return
+	}
+	he := providerKeyHTTPError(err)
+	writeError(w, he.status, he.code, he.msg)
+}
+
+// dnsRow is the observation row of account id (a new one when the web has
+// not used the account yet).
+func (s *Server) dnsRow(id string) (*store.DNSProvider, error) {
+	p, err := s.opt.Store.GetDNSProvider(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return &store.DNSProvider{ID: id}, nil
+	}
+	return p, err
 }
 
 func (s *Server) loadDomain(w http.ResponseWriter, r *http.Request) (*store.DNSDomain, *store.DNSProvider, bool) {
@@ -145,7 +169,7 @@ func (s *Server) loadDomain(w http.ResponseWriter, r *http.Request) (*store.DNSD
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return nil, nil, false
 	}
-	p, err := s.opt.Store.GetDNSProvider(d.Provider)
+	p, err := s.dnsRow(d.Provider)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "provider of "+d.Domain+": "+err.Error())
 		return nil, nil, false
@@ -170,23 +194,55 @@ func (s *Server) handleDNSVendors(w http.ResponseWriter, r *http.Request, ws *we
 		info.Ready = v.New != nil
 		out = append(out, vendorView{info, v.Capabilities})
 	}
-	st, _ := s.opt.Seal.Status()
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "sealReady": st == seal.StateReady})
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+// dnsProviderView is one row of GET /dns/providers: a provider account
+// with the dns feature and what the web observed of it.
+type dnsProviderView struct {
+	*store.DNSProvider
+	KeyHint string `json:"keyHint,omitempty"`
+	Uses    camel  `json:"uses"` // []control.ProviderUse of the dns feature
+}
+
+// GET /dns/providers → {revision, items}: the provider accounts with the
+// dns feature (설정 › 외부 공급자 connects them), joined with the web's
+// observations. id is the account name.
 func (s *Server) handleDNSProviders(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	if !s.requireAdmin(w, r, ws) {
 		return
 	}
-	ps, err := s.opt.Store.ListDNSProviders()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+	ctx, cancel := s.callCtx(r)
+	defer cancel()
+	var page control.ProviderAccountsPage
+	if err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		reply, err := c.QueryProviderAccounts(ctx, control.ProviderDNS)
+		page = reply.Page
+		return err
+	}); err != nil {
+		s.writeBackendError(w, ws, err)
 		return
 	}
-	if ps == nil {
-		ps = []*store.DNSProvider{}
+	out := []dnsProviderView{}
+	for _, a := range page.Accounts {
+		p, err := s.dnsRow(a.Name)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		p.Vendor = a.Vendor
+		if p.TokenExpires.IsZero() && a.TokenExpires > 0 {
+			p.TokenExpires = time.Unix(a.TokenExpires, 0)
+		}
+		uses := []control.ProviderUse{}
+		for _, u := range a.Uses {
+			if u.Feature == control.ProviderDNS {
+				uses = append(uses, u)
+			}
+		}
+		out = append(out, dnsProviderView{DNSProvider: p, KeyHint: a.KeyHint, Uses: camel{uses}})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": ps})
+	writeJSON(w, http.StatusOK, map[string]any{"revision": page.Revision, "items": out})
 }
 
 // checkProvider runs Check and records the result on p.
@@ -199,65 +255,48 @@ func (s *Server) checkProvider(ctx context.Context, prov dns.Provider, p *store.
 		p.LastError = string(dns.KindOf(err))
 		return acct, err
 	}
-	p.Account, p.TokenExpires, p.Remaining = acct.Name, acct.ExpiresAt, acct.Remaining
+	p.Account, p.TokenExpires, p.Remaining, p.ResetAt = acct.Name, acct.ExpiresAt, acct.Remaining, acct.ResetAt
 	return acct, nil
 }
 
-// POST /dns/providers {vendor, name, token}: the token is tested, then
-// sealed; it is never shown again (only its last 4 characters).
-func (s *Server) handleDNSAddProvider(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		Vendor string `json:"vendor"`
-		Name   string `json:"name"`
-		Token  string `json:"token"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	if !s.requireAdmin(w, r, ws) {
-		return
-	}
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" || len(req.Name) > 100 || len(req.Token) < 8 || len(req.Token) > 4096 {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "name (1..100) and token (8..4096) are required")
-		return
-	}
-	if !s.opt.Seal.Ready() {
-		writeError(w, http.StatusServiceUnavailable, "seal-unavailable", "sealed storage is not available; tokens cannot be kept")
-		return
-	}
-	prov, err := s.opt.DNS.Open(req.Vendor, "", req.Token)
+// checkDNSToken checks a token a provider account is being connected with
+// (or given) before it is sealed (devel/design/provider-accounts.md §3) and
+// keeps the observation. It answers the provider's token expiry.
+func (s *Server) checkDNSToken(ctx context.Context, account, vendor, token string) (time.Time, error) {
+	prov, err := s.opt.DNS.Open(vendor, account, token)
 	if err != nil {
-		writeDNSError(w, err)
-		return
+		return time.Time{}, dnsHTTPError(err)
 	}
-	p := &store.DNSProvider{ID: newProviderID(), Vendor: req.Vendor, Name: req.Name, TokenHint: seal.Hint([]byte(req.Token)), CreatedBy: ws.user.Username, CreatedAt: s.now()}
-	ctx, cancel := s.dnsCtx(r)
+	p, err := s.dnsRow(account)
+	if err != nil {
+		return time.Time{}, err
+	}
+	p.Vendor = vendor
 	acct, err := s.checkProvider(ctx, prov, p)
-	cancel()
 	if err != nil {
-		writeDNSError(w, err)
-		return
-	}
-	if err := s.opt.Seal.Put(dnsSecretName(p.ID), []byte(req.Token)); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return time.Time{}, dnsHTTPError(err)
 	}
 	if err := s.opt.Store.PutDNSProvider(p); err != nil {
-		_ = s.opt.Seal.Delete(dnsSecretName(p.ID))
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+		return time.Time{}, err
 	}
-	s.audit(ws, "", "dns", "add-provider", p.ID, nil, map[string]any{"vendor": p.Vendor, "name": p.Name, "token": "set"})
-	writeJSON(w, http.StatusCreated, map[string]any{"provider": p, "account": acct})
+	return acct.ExpiresAt, nil
+}
+
+// dnsHTTPError is writeDNSError's answer as an error (for sharedCreate).
+func dnsHTTPError(err error) error {
+	var e *dns.Error
+	if !errors.As(err, &e) {
+		return &httpErr{http.StatusBadGateway, "dns-unavailable", err.Error()}
+	}
+	status := map[dns.Kind]int{dns.NotFound: http.StatusNotFound, dns.RateLimited: http.StatusTooManyRequests, dns.Invalid: http.StatusUnprocessableEntity, dns.Conflict: http.StatusConflict}[e.Kind]
+	if status == 0 {
+		status = http.StatusBadGateway
+	}
+	return &httpErr{status, "dns-" + string(e.Kind), "DNS provider: " + string(e.Kind)}
 }
 
 func (s *Server) loadProvider(w http.ResponseWriter, r *http.Request) (*store.DNSProvider, bool) {
-	p, err := s.opt.Store.GetDNSProvider(r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "missing", "no such provider connection")
-		return nil, false
-	}
+	p, err := s.dnsRow(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return nil, false
@@ -265,7 +304,7 @@ func (s *Server) loadProvider(w http.ResponseWriter, r *http.Request) (*store.DN
 	return p, true
 }
 
-// POST /dns/providers/{id}/check
+// POST /dns/providers/{id}/check: borrow the token and check it now.
 func (s *Server) handleDNSCheckProvider(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	if !s.requireAdmin(w, r, ws) {
 		return
@@ -274,7 +313,7 @@ func (s *Server) handleDNSCheckProvider(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-read")
 	if !ok {
 		return
 	}
@@ -289,125 +328,6 @@ func (s *Server) handleDNSCheckProvider(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, map[string]any{"provider": p, "account": acct})
 }
 
-// PUT /dns/providers/{id}/token {token}
-func (s *Server) handleDNSProviderToken(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		Token string `json:"token"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	if !s.requireAdmin(w, r, ws) {
-		return
-	}
-	p, ok := s.loadProvider(w, r)
-	if !ok {
-		return
-	}
-	if len(req.Token) < 8 || len(req.Token) > 4096 {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "token (8..4096) is required")
-		return
-	}
-	prov, err := s.opt.DNS.Open(p.Vendor, p.ID, req.Token)
-	if err != nil {
-		writeDNSError(w, err)
-		return
-	}
-	ctx, cancel := s.dnsCtx(r)
-	_, err = s.checkProvider(ctx, prov, p)
-	cancel()
-	if err != nil {
-		writeDNSError(w, err)
-		return
-	}
-	if err := s.opt.Seal.Put(dnsSecretName(p.ID), []byte(req.Token)); err != nil {
-		if errors.Is(err, seal.ErrUnavailable) {
-			writeError(w, http.StatusServiceUnavailable, "seal-unavailable", "sealed storage is not available")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	p.TokenHint = seal.Hint([]byte(req.Token))
-	_ = s.opt.Store.PutDNSProvider(p)
-	s.audit(ws, "", "dns", "replace-token", p.ID, map[string]any{"token": "set"}, map[string]any{"token": "changed"})
-	writeJSON(w, http.StatusOK, map[string]any{"provider": p})
-}
-
-// PUT /dns/providers/{id} {name}: rename a connection (the token is kept).
-func (s *Server) handleDNSRenameProvider(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		Name string `json:"name"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	if !s.requireAdmin(w, r, ws) {
-		return
-	}
-	p, ok := s.loadProvider(w, r)
-	if !ok {
-		return
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" || len(name) > 100 {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "name (1..100) is required")
-		return
-	}
-	before := p.Name
-	p.Name = name
-	if err := s.opt.Store.PutDNSProvider(p); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	if before != name {
-		s.audit(ws, "", "dns", "rename-provider", p.ID, map[string]any{"name": before}, map[string]any{"name": name})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"provider": p})
-}
-
-// DELETE /dns/providers/{id}: the domains that used it keep their place in
-// the cluster list and only lose the provider (and the web's marks).
-func (s *Server) handleDNSDeleteProvider(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	if !s.requireAdmin(w, r, ws) {
-		return
-	}
-	id := r.PathValue("id")
-	if _, err := s.opt.Store.GetDNSProvider(id); errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "missing", "no such provider connection")
-		return
-	}
-	ds, err := s.opt.Store.ListDNSDomains()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	for _, d := range ds {
-		if d.Provider != id {
-			continue
-		}
-		if err := s.opt.Store.DeleteDNSDomain(d.Domain); err != nil && !errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
-			return
-		}
-		s.audit(ws, "", "dns", "delete-domain", d.Domain, nil, nil)
-	}
-	switch err := s.opt.Store.DeleteDNSProvider(id); {
-	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "missing", "no such provider connection")
-		return
-	case errors.Is(err, store.ErrConflict):
-		writeError(w, http.StatusConflict, "in-use", "remove its domains first")
-		return
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	_ = s.opt.Seal.Delete(dnsSecretName(id))
-	s.audit(ws, "", "dns", "delete-provider", id, nil, nil)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // GET /dns/providers/{id}/domains: domains of the account, for import.
 func (s *Server) handleDNSProviderDomains(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	if !s.requireAdmin(w, r, ws) {
@@ -417,7 +337,7 @@ func (s *Server) handleDNSProviderDomains(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-read")
 	if !ok {
 		return
 	}
@@ -455,7 +375,7 @@ func checkAssignments(as []store.DNSAssignment) error {
 	seen := map[string]bool{}
 	for _, a := range as {
 		if a.Tenant == "" || seen[a.Tenant] {
-			return errors.New("each assignment needs a distinct workspace")
+			return errors.New("each assignment needs a distinct tenant")
 		}
 		seen[a.Tenant] = true
 		if len(a.Names) == 0 || len(a.Names) > 50 {
@@ -519,7 +439,7 @@ type recordView struct {
 }
 
 // GET /dns/domains/{domain}/records — read from the provider every time.
-// A workspace manager sees only names in their assigned range.
+// A tenant manager sees only names in their assigned range.
 func (s *Server) handleDNSRecords(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	a, ok := s.dnsAccess(w, r, ws)
 	if !ok {
@@ -539,7 +459,7 @@ func (s *Server) handleDNSRecords(w http.ResponseWriter, r *http.Request, ws *we
 		}
 	}
 	writable, _ := a.ranges(d, true)
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-read")
 	if !ok {
 		return
 	}
@@ -581,10 +501,15 @@ type dnsChangeReq struct {
 	Upsert []dns.RRSet `json:"upsert"`
 	Delete []dns.Key   `json:"delete"`
 	// Outside must be true to change a record Seafield Cluster did not make and no
-	// workspace is assigned (administrators only; the confirm dialog).
-	Outside bool   `json:"outside"`
-	Tenant  string `json:"tenant"` // optional: the workspace the change is for
-	App     string `json:"app"`    // optional: the app whose ingress needs it
+	// tenant is assigned (administrators only; the confirm dialog).
+	Outside bool `json:"outside"`
+	// Adopt (with Outside) lists outside A or AAAA sets this change writes
+	// that become Seafield Cluster records: they get a managed mark and
+	// follow the domain's linked servers from then on ("클러스터로 돌리기").
+	// Administrators only; each must be an A or AAAA upsert here.
+	Adopt  []dns.Key `json:"adopt,omitempty"`
+	Tenant string    `json:"tenant"` // optional: the tenant the change is for
+	App    string    `json:"app"`    // optional: the app whose ingress needs it
 }
 
 type plannedChange struct {
@@ -604,6 +529,19 @@ func (s *Server) planDNS(w http.ResponseWriter, a *dnsAccess, d *store.DNSDomain
 		writeError(w, http.StatusUnprocessableEntity, "invalid", "1..200 changes")
 		return nil, false
 	}
+	adopt := map[dns.Key]bool{}
+	if len(req.Adopt) > 0 && (!a.admin || !req.Outside) {
+		writeError(w, http.StatusUnprocessableEntity, "invalid", "adopt is for administrators, with outside")
+		return nil, false
+	}
+	for _, k := range req.Adopt {
+		upserted := slices.ContainsFunc(req.Upsert, func(u dns.RRSet) bool { return u.Key() == k })
+		if (k.Type != "A" && k.Type != "AAAA") || !upserted {
+			writeError(w, http.StatusUnprocessableEntity, "invalid", "adopt takes only A and AAAA record sets this change writes: "+k.Name+" "+k.Type)
+			return nil, false
+		}
+		adopt[k] = true
+	}
 	caps := prov.Capabilities()
 	managed, _ := s.opt.Store.ListDNSManaged(d.Domain)
 	var assigned []string
@@ -622,7 +560,7 @@ func (s *Server) planDNS(w http.ResponseWriter, a *dnsAccess, d *store.DNSDomain
 		outside := false
 		if !a.admin {
 			if tenant = a.tenantFor(d, k.Name); tenant == "" {
-				writeError(w, http.StatusForbidden, "out-of-range", k.Name+" is outside the names assigned to your workspaces")
+				writeError(w, http.StatusForbidden, "out-of-range", k.Name+" is outside the names assigned to your tenants")
 				return false
 			}
 		} else if managed[k.String()] == nil && !dns.InRange(k.Name, assigned) {
@@ -630,7 +568,9 @@ func (s *Server) planDNS(w http.ResponseWriter, a *dnsAccess, d *store.DNSDomain
 				writeError(w, http.StatusConflict, "outside", k.Name+" "+k.Type+" is not managed by Seafield Cluster; confirm to change it")
 				return false
 			}
-			outside = true
+			// an adopted A/AAAA upsert becomes Seafield's own; anything else
+			// (e.g. deleting the CNAME that stood at the name) stays outside
+			outside = !(adopt[k] && after != nil)
 		}
 		before := z.Find(k)
 		var bp *dns.RRSet
@@ -698,7 +638,7 @@ func (s *Server) handleDNSPlan(w http.ResponseWriter, r *http.Request, ws *webSe
 		writeError(w, http.StatusForbidden, "denied", "no access to this domain")
 		return
 	}
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-read")
 	if !ok {
 		return
 	}
@@ -775,7 +715,7 @@ func (s *Server) handleDNSApply(w http.ResponseWriter, r *http.Request, ws *webS
 			return
 		}
 	}
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-change")
 	if !ok {
 		return
 	}
@@ -811,10 +751,10 @@ func (s *Server) handleDNSApply(w http.ResponseWriter, r *http.Request, ws *webS
 		}
 	}
 
-	// The workspace a change belongs to comes from the plan: for a
-	// workspace manager it is the assignment that covers the name, never a
+	// The tenant a change belongs to comes from the plan: for a
+	// tenant manager it is the assignment that covers the name, never a
 	// value the caller sends. An administrator may name one of the domain's
-	// assigned workspaces.
+	// assigned tenants.
 	tenant := ""
 	if a.admin {
 		if req.Tenant != "" && !slices.ContainsFunc(d.Assignments, func(as store.DNSAssignment) bool { return as.Tenant == req.Tenant }) {
@@ -827,12 +767,12 @@ func (s *Server) handleDNSApply(w http.ResponseWriter, r *http.Request, ws *webS
 			if tenant == "" {
 				tenant = c.Tenant
 			} else if c.Tenant != tenant {
-				writeError(w, http.StatusUnprocessableEntity, "invalid", "one change list must stay within one workspace's names")
+				writeError(w, http.StatusUnprocessableEntity, "invalid", "one change list must stay within one tenant's names")
 				return
 			}
 		}
 		if req.Tenant != "" && req.Tenant != tenant {
-			writeError(w, http.StatusForbidden, "out-of-range", "these names belong to workspace "+tenant)
+			writeError(w, http.StatusForbidden, "out-of-range", "these names belong to tenant "+tenant)
 			return
 		}
 	}
@@ -979,7 +919,7 @@ func (s *Server) snapshotter(w http.ResponseWriter, r *http.Request, ws *webSess
 	if !ok {
 		return nil, nil, false
 	}
-	prov, ok := s.dnsProvider(w, p)
+	prov, ok := s.dnsProvider(w, r, p, "dns-change")
 	if !ok {
 		return nil, nil, false
 	}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 서버 방화벽 목업 (node-firewall, #740). 고정 자료: node-b는 캔버스 NodeFirewall 그대로(규칙 4개, revision 14),
-// node-a는 켠 직후(규칙 없음), node-c는 연결되지 않은 서버(503 unavailable).
+// 노드 방화벽 목업 (node-firewall, #740). 고정 자료: node-b는 캔버스 NodeFirewall 그대로(규칙 4개, revision 14),
+// node-a는 켠 직후(규칙 없음), node-c는 연결되지 않은 노드(503 unavailable).
 // 실제처럼 응답은 늘 200이고 실패는 code로 온다. 판정 규칙은 internal/firewall/rules.go를 따른다.
 import type { RawResponse } from '../client';
 import type { DFirewall, DFirewallChange, DFirewallDelta, DFirewallResult, DFirewallRule } from '../dto';
@@ -49,7 +49,7 @@ const fws: Record<string, Fw> = {
       { id: 'r1', action: 'deny', proto: 'tcp', ports: '8080', from: ['198.51.100.7/32'], comment: '스캐너 차단' },
       { id: 'r2', action: 'allow', proto: 'tcp', ports: '443', from: [] },
       { id: 'r3', action: 'allow', proto: 'tcp', ports: '5432', from: ['10.0.0.0/8', 'fd00::/8'], comment: '사내망 DB' },
-      { id: 'r6', action: 'allow', proto: 'udp', ports: '30000-30100', from: ['203.0.113.0/24'], comment: '게임 서버 시험' },
+      { id: 'r6', action: 'allow', proto: 'udp', ports: '30000-30100', from: ['203.0.113.0/24'], comment: '게임 노드 시험' },
     ],
     locked: LOCKED([80, 443]),
     operator: [
@@ -65,7 +65,7 @@ const fws: Record<string, Fw> = {
       { operation: 'fw-0010', user: 'u-bob', at: now() - 2 * 86400, from: 10, to: 11, delta: { add: [{ action: 'allow', proto: 'tcp', ports: '5432', from: ['10.0.0.0/8', 'fd00::/8'], comment: '사내망 DB' }] }, added: ['r3'] },
       { operation: 'fw-0011', user: 'u-bob', at: now() - 86400 - 3600, from: 11, to: 12, delta: { delete: ['r5'] } },
       { operation: 'fw-0012', user: 'u-alice', at: now() - 5 * 3600, from: 12, to: 13, delta: { update: [{ id: 'r1', action: 'deny', proto: 'tcp', ports: '8080', from: ['198.51.100.7/32'], comment: '스캐너 차단' }] } },
-      { operation: 'fw-0013', user: 'u-alice', at: now() - 1800, from: 13, to: 14, delta: { add: [{ action: 'allow', proto: 'udp', ports: '30000-30100', from: ['203.0.113.0/24'], comment: '게임 서버 시험' }] }, added: ['r6'] },
+      { operation: 'fw-0013', user: 'u-alice', at: now() - 1800, from: 13, to: 14, delta: { add: [{ action: 'allow', proto: 'udp', ports: '30000-30100', from: ['203.0.113.0/24'], comment: '게임 노드 시험' }] }, added: ['r6'] },
     ],
     ops: new Map(),
   },

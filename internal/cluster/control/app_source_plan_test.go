@@ -38,11 +38,7 @@ func TestAppSourcePlanBindsExactDocumentScopeAndDeclaredLocks(t *testing.T) {
 		func(p *AppSourcePlan) { delete(p.Sources, "inline") },
 		func(p *AppSourcePlan) { p.Sources["extra"] = descriptor },
 		func(p *AppSourcePlan) { d := descriptor.Clone(); d.Digest[0]++; p.Sources["inline"] = d },
-		func(p *AppSourcePlan) {
-			d := descriptor.Clone()
-			d.Modules = []checker.ModulePin{{Path: "example.invalid/checker", Version: "v1.0.0", Digest: [32]byte{2}, Length: 1024}}
-			p.Sources["inline"] = d
-		},
+		func(p *AppSourcePlan) { d := descriptor.Clone(); d.Length++; p.Sources["inline"] = d },
 	} {
 		copy, err := DecodeAppSourcePlan(encoded)
 		if err != nil {

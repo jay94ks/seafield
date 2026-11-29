@@ -59,7 +59,7 @@ const fp = (s?: RRSet | null) => {
 const k = (name: string, type: string) => `${name}|${type}`;
 
 const providers: (DnsProvider & { token: string })[] = [
-  { id: 'p-hst', vendor: 'hostinger', name: 'hostinger-main', tokenHint: '3f9a', token: 'x', tokenExpires: '2027-05-01T00:00:00Z', account: 'ops@example.com', lastCheck: ago(120), lastCheckOk: true, remaining: 84, createdBy: 'alice', createdAt: ago(86400 * 30) },
+  { id: 'p-hst', vendor: 'hostinger', name: 'hostinger-main', tokenHint: '3f9a', token: 'x', tokenExpires: '2027-05-01T00:00:00Z', account: 'ops@example.com', lastCheck: ago(120), lastCheckOk: true, remaining: 84, resetAt: new Date(Date.now() + 42_000).toISOString(), createdBy: 'alice', createdAt: ago(86400 * 30) },
 ];
 const domains: DnsDomain[] = [
   {
@@ -132,7 +132,7 @@ export function registerDns(c: Ctx) {
     const u = c.user();
     if (!u.systemAdmin) throw err(403, 'denied', '시스템 관리자 권한이 필요합니다.');
     return u;
-  };  // ── 연결된 서버 (web 몫). 외부 접속 목업(ingress.ts)의 node-a·node-b·node-c와 같은 주소 ──
+  };  // ── 연결된 노드 (web 몫). 인그레스 목업(ingress.ts)의 node-a·node-b·node-c와 같은 주소 ──
   const NODES: Record<string, { listen: number[]; addr: string[]; isolated?: boolean }> = { 'node-a': { listen: [80, 443], addr: ['203.0.113.10'] }, 'node-b': { listen: [443], addr: ['203.0.113.11'] }, 'node-c': { listen: [443], addr: ['198.51.100.7'], isolated: true } };
   const links = new Map<string, { rev: number; rows: Map<string, { addressSource: 'node' | 'manual'; addresses: string[]; autoRemove: boolean; reach?: { ok: boolean; at: string; error?: string } }> }>();
   const linksOf = (d: string) => {
@@ -158,7 +158,7 @@ export function registerDns(c: Ctx) {
         ? { node, listen: n.listen, addresses: r.addresses, addressSource: r.addressSource, linked: true, autoRemove: r.autoRemove, reach: r.reach, state: n.isolated && r.autoRemove ? 'removed' : 'in-dns', ...(n.isolated ? { isolated: true } : {}) }
         : { node, listen: n.listen, addresses: n.addr, addressSource: 'node', linked: false, autoRemove: true, state: 'not-linked', ...(n.isolated ? { isolated: true } : {}) };
     });
-    // Seafield가 만든 A·AAAA 이름마다 DNS에 있는 서버 주소로 맞추는 바꿀 내용(데몬 #178과 같은 규칙)
+    // Seafield가 만든 A·AAAA 이름마다 DNS에 있는 노드 주소로 맞추는 바꿀 내용(데몬 #178과 같은 규칙)
     const live = items.filter((x) => x.linked && x.state === 'in-dns').flatMap((x) => x.addresses);
     const v4 = live.filter((a) => a.includes('.'));
     const v6 = live.filter((a) => a.includes(':'));
@@ -180,17 +180,17 @@ export function registerDns(c: Ctx) {
     const u = c.user();
     const v = serverView(m[0]);
     if (u.systemAdmin) return ok(v);
-    // 관리자가 아니면 연결한 서버만 저장된 그대로(서버 주소·격리는 모름), 바꿀 내용은 없다.
+    // 관리자가 아니면 연결한 노드만 저장된 그대로(노드 주소·격리는 모름), 바꿀 내용은 없다.
     return ok({ items: v.items.filter((x) => x.linked).map(({ isolated: _i, ...x }) => ({ ...x, addresses: x.addressSource === 'node' ? [] : x.addresses })), revision: v.revision, partial: true });
   });
   on('PUT', '/dns/domains/:d/servers/:n', (m, b) => {
     admin();
     const l = linksOf(m[0]);
     const n = NODES[m[1]];
-    if (!n) return err(404, 'not-found', '외부 접속이 켜진 서버가 아닙니다.');
+    if (!n) return err(404, 'not-found', '인그레스가 켜진 노드가 아닙니다.');
     if (b.revision !== l.rev) return err(409, 'stale', '그사이 다른 사람이 바꿨습니다. 다시 읽어 주세요.');
     if (!b.linked) {
-      if (l.rows.size <= 1 && l.rows.has(m[1])) return err(422, 'last-server', '마지막 서버는 끊을 수 없습니다. 레코드를 먼저 지우세요.');
+      if (l.rows.size <= 1 && l.rows.has(m[1])) return err(422, 'last-server', '마지막 노드는 끊을 수 없습니다. 레코드를 먼저 지우세요.');
       l.rows.delete(m[1]);
     } else {
       const src = b.addressSource === 'manual' ? 'manual' : 'node';
@@ -237,7 +237,7 @@ export function registerDns(c: Ctx) {
     p.lastCheck = now();
     p.lastCheckOk = !p.token.startsWith('bad');
     p.lastError = p.lastCheckOk ? undefined : 'dns-auth-failed';
-    if (p.lastCheckOk) p.remaining = 88;
+    if (p.lastCheckOk) (p.remaining = 88), (p.resetAt = new Date(Date.now() + 42_000).toISOString());
     return p.lastCheckOk;
   };
 
@@ -348,7 +348,7 @@ export function registerDns(c: Ctx) {
   const checkAssign = (as: DnsAssignment[]) => {
     const seen = new Set<string>();
     for (const a of as) {
-      if (!a.tenant || seen.has(a.tenant)) return '작업 공간마다 배정 하나입니다';
+      if (!a.tenant || seen.has(a.tenant)) return '테넌트마다 배정 하나입니다';
       seen.add(a.tenant);
       if (!a.names.length) return '이름이 하나 이상 있어야 합니다';
     }
@@ -456,6 +456,10 @@ export function registerDns(c: Ctx) {
     const all = (d.assignments ?? []).flatMap((x) => x.names);
     const n = (req.upsert?.length ?? 0) + (req.delete?.length ?? 0);
     if (!n || n > 200) return err(422, 'invalid', '1..200 changes');
+    if (req.adopt?.length && (!a.admin || !req.outside)) return err(422, 'invalid', 'adopt is for administrators, with outside');
+    for (const x of req.adopt ?? [])
+      if ((x.type !== 'A' && x.type !== 'AAAA') || !req.upsert?.some((u) => u.name === x.name && u.type === x.type)) return err(422, 'invalid', `adopt takes only A and AAAA record sets this change writes: ${x.name} ${x.type}`);
+    const adopted = (name: string, type: string, after: RRSet | null) => !!after && !!req.adopt?.some((x) => x.name === name && x.type === type);
     const out: DnsPlannedChange[] = [];
     const seen = new Set<string>();
     const add = (name: string, type: string, after: RRSet | null): RawResponse | undefined => {
@@ -468,7 +472,7 @@ export function registerDns(c: Ctx) {
         if (!tenant) return err(403, 'out-of-range', `${name} is outside the names assigned to your workspaces`);
       } else if (!ms[k(name, type)] && !inRange(name, all)) {
         if (!req.outside) return err(409, 'outside', `${name} ${type} is not managed by Seafield Cluster; confirm to change it`);
-        outside = true;
+        outside = !adopted(name, type, after);
       }
       const before = z.find((s) => s.name === name && s.type === type) ?? null;
       out.push({ name, type, before, after, fingerprint: fp(before), tenant, outside: outside || undefined });

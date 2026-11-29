@@ -4,6 +4,7 @@
 // 코디네이터는 웹 데몬이 로그인한 사용자 권한으로 돌린다. 바꾸는 작업은 제안 카드를 사람이 승인해야 그 사용자의 세션으로 서명·전송된다.
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { toV1 } from '../lib/scopePaths';
 import { chipLabel, conversation, editProposal, setConversationChips, newConversation, proposal as getProposal, rejectProposal, sendMessage, stopConversation, type AiContext, type AiConversationFull, type AiMessage, type AiProposal, type AiTool } from '../api/ai';
 import { ApiError, api } from '../api/client';
 import { useAuth, useSession } from '../auth/session';
@@ -58,17 +59,17 @@ export function CoordinatorProvider({ children }: { children: ReactNode }) {
 // ── 지금 보는 화면 → 맥락 ──
 const SCREENS: [RegExp, string][] = [
   [/^\/$/, '대시보드'],
-  [/^\/servers/, '서버'],
+  [/^\/servers/, '노드'],
   [/^\/deploy/, '배포'],
   [/^\/standalone/, '단독 컨테이너'],
   [/^\/images/, '이미지 관리'],
   [/^\/incidents/, '장애 대응'],
   [/^\/shared\/networks/, '망 · 연결'],
-  [/^\/shared\/ingress/, '외부 접속'],
+  [/^\/shared\/ingress/, '인그레스'],
   [/^\/shared\/volumes/, '데이터 저장소'],
   [/^\/shared\/vault/, '비밀값 보관함'],
   [/^\/shared\/lifecycle/, '상태 검사'],
-  [/^\/system\/tenants/, '작업 공간'],
+  [/^\/system\/tenants/, '테넌트'],
   [/^\/system\/domains/, '외부 도메인'],
   [/^\/system\/users/, '사용자'],
   [/^\/system\/ops/, '작업 기록'],
@@ -166,7 +167,7 @@ export function ChatView({
   const session = useSession();
   const { tenant } = useAuth();
   const loc = useLocation();
-  const ctx = screenContext(ctxPath ?? loc.pathname);
+  const ctx = screenContext(toV1(ctxPath ?? loc.pathname));
   const [conv, setConv] = useState<AiConversationFull>();
   const [loadErr, setLoadErr] = useState<unknown>();
   const [props, setProps] = useState<Record<string, AiProposal>>({});
@@ -320,7 +321,7 @@ export function ChatView({
               </button>
             </span>
           ))}
-          {tenant && <span className="pillc">작업 공간 {tenant}</span>}
+          {tenant && <span className="pillc">테넌트 {tenant}</span>}
         </div>
       )}
       <div className={`coord-body ${variant}`} ref={scroller}>
@@ -1013,7 +1014,7 @@ function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew
       setText('');
       onNew();
     } else if (c === '/요약') onSend('지금까지 대화를 요약해 줘');
-    else if (c === '/화면') onSend(`지금 화면(${screenContext(ctxPath ?? loc.pathname).screen})을 다시 읽어 줘`);
+    else if (c === '/화면') onSend(`지금 화면(${screenContext(toV1(ctxPath ?? loc.pathname)).screen})을 다시 읽어 줘`);
     else setText('@');
   };
   return (
@@ -1056,7 +1057,7 @@ function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew
       <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
         <input
           className="grow"
-          placeholder={variant === 'full' ? '이어서 묻기' : '무엇이든 물어보세요. @로 앱·서버를 집어 넣을 수 있어요'}
+          placeholder={variant === 'full' ? '이어서 묻기' : '무엇이든 물어보세요. @로 앱·노드를 집어 넣을 수 있어요'}
           value={text}
           aria-label="코디네이터에게 묻기"
           onChange={(e) => setText(e.target.value)}

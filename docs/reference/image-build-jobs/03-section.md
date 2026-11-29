@@ -2,8 +2,13 @@
 
 User `image-builds` Params `{Tenant,Query:{Part:"jobs",ID?:context,Job?:job},After?}`를 사용한다.
 현재 Read 또는 ManageRegistry의 같은 snapshot 페이지이며 `Data.Jobs`는 최대8개다.
-각 행은 `{ID,Context,Node,User,Phase,Version:[32],Number,Revision,CreatedAt,ClosedAt,Cancel,Deleted,Result?}`다.
-Result는 `{Code,Image,Bytes}`이며 phase와 별도로 가짜 결과를 만들지 않는다. 원 Session·서명·Secret 값은
+각 행은 `{ID,Context,Node,User,Phase,Version:[32],Number,Revision,CreatedAt,ClosedAt,Cancel,Deleted,Result?,Automatic?,Waiting?,Builder?,BuilderLocal?}`다.
+`Builder`는 빌드를 시작할 때 builder 태그를 해석한 digest이고, `BuilderLocal`은 저장소에 닿지 않거나 태그가 없어 그 서버의 사본을 썼을 때의 이유다.
+Result는 `{Code,Image,Bytes,Reason?}`이며 phase와 별도로 가짜 결과를 만들지 않는다. `Reason`은 실패 코드에만 붙는
+빌드 노드가 본 원인 한 줄이다(최대 512바이트, UTF-8, 제어 문자 없음, URL 사용자 정보·쿼리는 지움). 결과 이미지를 registry에 올리다 실패하면 `pushing <tag>: <code>: <원인>`이다. `OK`에는 없다.
+`Waiting`은 `queued` 행에만 붙고, 읽는 시점에 빌드 노드가 시작하지 않을 이유(`WAITING_FOR_BUDGET`,
+`WAITING_FOR_SLOT`, `WAITING_FOR_CACHE`, `NOT_READY`, `PERMISSION_REVOKED` 등)를 보여 준다. 저장하지 않는 읽기 값이다.
+원 Session·서명·Secret 값은
 공개하지 않는다. 관련 namespace가 바뀌면 metadata cursor는 conflict다.
 
 ```sh

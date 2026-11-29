@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -57,7 +58,7 @@ func actionCategory(action, key string) string {
 			return "tenants"
 		}
 		return "users"
-	case "members", "storage", "raft-maintenance", "cluster-backups", "tunnel-reconnects", "node-storage", "firewall":
+	case "members", "storage", "raft-maintenance", "cluster-backups", "tunnel-reconnects", "node-storage", "firewall", "diagnostics-read", "root-grants":
 		return "nodes"
 	case "resources":
 		if action == "set-node-quota" || strings.HasSuffix(action, "reservation") || action == "reserve-task" {
@@ -68,7 +69,7 @@ func actionCategory(action, key string) string {
 		return "storage"
 	case "apps":
 		return "apps"
-	case "registries", "external-registries", "registry-maintenance", "image-cache":
+	case "registries", "external-registries", "tenant-registry-sources", "registry-maintenance", "image-cache":
 		return "registry"
 	case "image-builds":
 		return "builds"
@@ -82,6 +83,8 @@ func actionCategory(action, key string) string {
 		return "certificates"
 	case "ingress-management":
 		return "ingress"
+	case "dns-upstreams", "egress":
+		return "networks"
 	}
 	return "other"
 }
@@ -191,6 +194,32 @@ var baseReaders = map[string]baseReader{
 			return true, e.Network.DNS.Revision
 		})
 		return b, err
+	},
+	// Each level has its own revision: Tenant "" is the cluster record.
+	"configure-dns-upstreams": func(ctx context.Context, c sfc.Conn, p basePayload) (opBase, error) {
+		v, err := c.DNSUpstreams(ctx, control.DNSUpstreamsQuery{Tenant: p.str("Tenant")})
+		if err != nil {
+			return opBase{}, err
+		}
+		return opBase{Expected: v.Revision, Found: true, Current: v.Own}, nil
+	},
+	// The payload is control.EgressChange: the level is its "scope".
+	"configure-egress": func(ctx context.Context, c sfc.Conn, p basePayload) (opBase, error) {
+		var scope netpolicy.Scope
+		_ = json.Unmarshal(p["scope"], &scope)
+		v, err := c.Egress(ctx, control.EgressQuery{Scope: netpolicy.Scope{Tenant: scope.Tenant}})
+		if err != nil {
+			return opBase{}, err
+		}
+		return opBase{Expected: v.Revision, Found: true, Current: v.Own}, nil
+	},
+	// The workspace's cluster registry switches (set-tenant-registry-sources).
+	"set-tenant-registry-sources": func(ctx context.Context, c sfc.Conn, p basePayload) (opBase, error) {
+		pg, err := c.ExternalRegistryPage(ctx, p.str("Tenant"), "")
+		if err != nil {
+			return opBase{}, err
+		}
+		return opBase{Expected: pg.SourcesRevision, Found: true}, nil
 	},
 	"set-node-storage-policy":  storageBase,
 	"set-node-archive-default": storageBase,

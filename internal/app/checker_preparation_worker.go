@@ -35,12 +35,12 @@ func (r *Runtime) queueAppCheckers(ctx context.Context, v cluster.View, b deploy
 	if !ok {
 		return reconcile.ErrPending
 	}
-	r.checkerPreparationMu.Lock()
-	defer r.checkerPreparationMu.Unlock()
-	if work := r.checkerPreparation; work != nil {
+	r.checkers.preparationMu.Lock()
+	defer r.checkers.preparationMu.Unlock()
+	if work := r.checkers.preparation; work != nil {
 		select {
 		case <-work.done:
-			r.checkerPreparation = nil
+			r.checkers.preparation = nil
 			work.stop()
 			if work.use == u.Digest() && work.task == task && work.binding == b.Digest() {
 				return work.err
@@ -51,25 +51,25 @@ func (r *Runtime) queueAppCheckers(ctx context.Context, v cluster.View, b deploy
 	}
 	workctx, stop := context.WithCancel(r.ctx)
 	work := &checkerPreparationWork{use: u.Digest(), task: task, binding: b.Digest(), done: make(chan struct{}), stop: stop}
-	r.checkerPreparation = work
+	r.checkers.preparation = work
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
 		defer stop()
 		err := r.prepareAppCheckers(workctx, v, b, task)
-		r.checkerPreparationMu.Lock()
+		r.checkers.preparationMu.Lock()
 		work.err = err
 		close(work.done)
-		r.checkerPreparationMu.Unlock()
+		r.checkers.preparationMu.Unlock()
 		r.wakeReport()
 	}()
 	return reconcile.ErrPending
 }
 
 func (r *Runtime) cancelStaleCheckerPreparation(v cluster.View) {
-	r.checkerPreparationMu.Lock()
-	defer r.checkerPreparationMu.Unlock()
-	work := r.checkerPreparation
+	r.checkers.preparationMu.Lock()
+	defer r.checkers.preparationMu.Unlock()
+	work := r.checkers.preparation
 	if work == nil {
 		return
 	}

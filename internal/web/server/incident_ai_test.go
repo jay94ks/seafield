@@ -84,7 +84,7 @@ func TestIncidentAIJudgement(t *testing.T) {
 	}
 
 	// B: the assessment is unsure → one step up → asks a person.
-	v.claude = []string{claudeText(`{"hypothesis":"서버가 끊겼어요","candidates":[{"action":"cordon-node","note":"새 배치 막기"}]}`)}
+	v.claude = []string{claudeText(`{"hypothesis":"노드가 끊겼어요","candidates":[{"action":"cordon-node","note":"새 배치 막기"}]}`)}
 	v.openai = []string{openaiText(`{"level":"low","reversible":true,"blast_radius":1,"data_risk":"none","confidence":0.5,"reasons":[]}`)}
 	fake.AddEvent(sfc.FixtureEvent{Time: now, Scope: "cluster", Node: "node-c", Kind: "node-unreachable", Target: "node-c"})
 	f.srv.watchOnce(ctx)
@@ -102,7 +102,7 @@ func TestIncidentAIJudgement(t *testing.T) {
 		t.Fatalf("C: %v", row)
 	}
 
-	// D: an excluded workspace never reaches AI.
+	// D: an excluded tenant never reaches AI.
 	setAIRoles(t, f, []string{"shop"})
 	n := len(v.raws)
 	for i := int64(3); i > 0; i-- {
@@ -110,14 +110,14 @@ func TestIncidentAIJudgement(t *testing.T) {
 	}
 	f.srv.watchOnce(ctx)
 	if len(v.raws) != n {
-		t.Fatalf("excluded workspace sent to AI: %v", v.raws[n:])
+		t.Fatalf("excluded tenant sent to AI: %v", v.raws[n:])
 	}
 	_, out := f.do("GET", "/api/v1/incidents?app=shop-worker", nil)
 	if out["total"] != float64(1) {
 		t.Fatalf("D: %v", out)
 	}
 
-	// Open in coordinator: title, workspace and an incident chip.
+	// Open in coordinator: title, tenant and an incident chip.
 	fakeLogin(t, f, "alice")
 	id := out["items"].([]any)[0].(map[string]any)["id"].(string)
 	code, conv := f.do("POST", "/api/v1/ai/conversations", map[string]any{"incident": id})

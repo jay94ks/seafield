@@ -207,8 +207,8 @@ secrets:
 		// builtin policy instead of expecting an undeclared recovery effect.
 		change("sql-lifecycle-policy", "set-lifecycle-policy", 0, checker.TenantPolicy{
 			Tenant: "tenant", Enabled: true,
-			Execution: checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, NanoCPU: 100000000, MemoryBytes: 32 << 20, MaxPIDs: 16, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"dependency"}},
-			Resolver:  checker.ResolverPolicy{AllowPackages: []string{"context", "github.com/jay94ks/seafield/lifecycle/v1"}, SourceCacheBytes: 1 << 20},
+			Execution:   checker.ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 5000, MemoryBytes: 32 << 20, OutputBytes: 4096, ProbeBytes: 4096, Capabilities: []string{"dependency"}},
+			SourceBytes: checker.MaxScriptBytes,
 		})
 		app, err := deployment.ParseApp(input)
 		if err != nil {
@@ -811,7 +811,7 @@ secrets:
 	}
 	if gitSource != nil {
 		query := func(call context.Context) error {
-			_, err := user.Query(call, source, session, "apps", "tenant")
+			_, err := user.AppPage(call, source, session, "tenant", "")
 			return err
 		}
 		checkRows := func() {
@@ -850,7 +850,7 @@ secrets:
 	stopB()
 	if gitSource != nil {
 		probe, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		_, err := user.Query(probe, source, session, "apps", "tenant")
+		_, err := user.AppPage(probe, source, session, "tenant", "")
 		cancel()
 		if err == nil {
 			t.Fatal("SQL N2 latest read succeeded with one stopped voter")

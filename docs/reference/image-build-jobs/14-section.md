@@ -40,7 +40,7 @@ Filter.Mode는 내부 값 `policy`다. 수동 제출에는 이 값을 받지 않
 
 내부 member Management `image-build-cache-prune-work`는 `{Tenant,ID,At}`를 받아 원
 설치 owner에게만 `{Schema:1,Cluster,Record,Source,RootRevision,Epoch,Index,Allowed,Blocked}`를
-반환한다. 서버가 At을 현재 시각으로 대체하고 latest quorum 상태에서 원 권한/root를
+반환한다. 노드가 At을 현재 시각으로 대체하고 latest quorum 상태에서 원 권한/root를
 검사한다. Source는 보존 job의 원 Spec이고 Record는 원 승인·source digest와 queued
 기록이다. 외부 사용자에게 이 내부 자료를 반환하지 않는다. Blocked는
 `PERMISSION_REVOKED`, `UNTRUSTED_BUILDER`, `BUILDER_UNAVAILABLE`, `WAITING_FOR_CACHE`,
@@ -69,7 +69,7 @@ member Management `image-build-cache-prune-report`는 기존 latest quorum 경�
 서명은 Signature를 nil로 한 JSON 앞에 `sfc-build-cache-prune-report-1`과 NUL을 붙인
 bytes에 대한 원 owner의 Ed25519 서명이다. Command는 ImageBuildKey의 ModuleReport,
 Actor는 `node/<owner hex>`, Expected는 RootRevision이며 RequestID는 기존
-ReportRequestID다. 원 row CAS·epoch·설치 owner를 확인하고 새 envelope의 At은 서버
+ReportRequestID다. 원 row CAS·epoch·설치 owner를 확인하고 새 envelope의 At은 노드
 현재 시각에서 최대30초 전까지 받는다. ClosedAt은 원 native 종료 시각을 그대로 보존한다.
 
 `begin`은 queued/현재 Allowed일 때만 가능하며 running으로 바꾸고 원 Source 정책의

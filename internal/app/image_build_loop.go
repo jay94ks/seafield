@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"sort"
 	"sync"
 	"time"
@@ -61,7 +62,7 @@ func imageBuildOnlyPending(err error) bool {
 // All running jobs remain distinct finite workers in this same daemon.
 func (r *Runtime) imageBuildLoop() {
 	var workers sync.WaitGroup
-	defer func() { workers.Wait(); r.imageBuildShutdownError = r.shutdownImageBuildCachePrunes() }()
+	defer func() { workers.Wait(); r.imageBuild.shutdownError = r.shutdownImageBuildCachePrunes() }()
 	active := map[[32]byte]bool{}
 	known := map[[32]byte]imageBuildOriginal{}
 	knownPrunes := map[[32]byte]imageBuildPruneOriginal{}
@@ -74,7 +75,7 @@ func (r *Runtime) imageBuildLoop() {
 	var automaticActive [32]byte
 	var automaticGC time.Time
 	finished := make(chan imageBuildFinished)
-	records, scanErr := r.imageBuildNative.Records()
+	records, scanErr := r.imageBuild.native.Records()
 	if scanErr != nil {
 		r.setImageBuildError(scanErr)
 	}
@@ -82,7 +83,7 @@ func (r *Runtime) imageBuildLoop() {
 		known[record.Spec.Digest()] = imageBuildOriginal{record.Spec, record.Completion != nil}
 	}
 	records = nil
-	maintenance, maintenanceErr := r.imageBuildNative.CachePruneRecords()
+	maintenance, maintenanceErr := r.imageBuild.native.CachePruneRecords()
 	scanErr = errors.Join(scanErr, maintenanceErr)
 	for _, record := range maintenance {
 		knownPrunes[record.Spec.Intent] = imageBuildPruneOriginal{record.Spec, record.Completion != nil}
@@ -94,6 +95,15 @@ func (r *Runtime) imageBuildLoop() {
 	var index uint64
 	loaded := false
 	failures := map[[32]byte]error{}
+	waits := map[[32]byte]string{}
+	logWait := func(hash [32]byte, reason string) {
+		if reason == "" {
+			delete(waits, hash)
+		} else if waits[hash] != reason {
+			waits[hash] = reason
+			logsub.Infof(logsub.Build, "image build %x: %s", hash[:8], reason)
+		}
+	}
 	for {
 		if r.ctx.Err() != nil {
 			return
@@ -137,7 +147,7 @@ func (r *Runtime) imageBuildLoop() {
 				for _, row := range book.CachePrunes {
 					keep[row.Digest()] = true
 				}
-				removed, cause := r.imageBuildNative.CollectClosedAutomaticCachePrunes(view.State.Index(), keep)
+				removed, cause := r.imageBuild.native.CollectClosedAutomaticCachePrunes(view.State.Index(), keep)
 				gcID := imageBuildCacheAutomaticWorkerID([32]byte{})
 				if cause != nil {
 					failures[gcID] = cause
@@ -224,10 +234,10 @@ func (r *Runtime) imageBuildLoop() {
 					var err error
 					switch action {
 					case "prune":
-						err = r.pruneImageBuildLogs(r.ctx, r.imageBuildNative, spec)
+						err = r.pruneImageBuildLogs(r.ctx, r.imageBuild.native, spec)
 					case "orphan":
-						if record, cause := r.imageBuildNative.Record(spec); cause == nil && record.Outcome == nil && record.Publication == nil {
-							err = r.imageBuildNative.RecordOutcome(spec, imagebuild.JobResult{Code: "BUILD_FAILED"})
+						if record, cause := r.imageBuild.native.Record(spec); cause == nil && record.Outcome == nil && record.Publication == nil {
+							err = r.imageBuild.native.RecordOutcome(spec, imagebuild.JobResult{Code: "BUILD_FAILED"})
 						}
 						if err == nil {
 							err = r.closeImageBuildNative(spec)
@@ -255,9 +265,11 @@ func (r *Runtime) imageBuildLoop() {
 				}
 				if row.Run.Phase == "queued" {
 					if book.CachePruneBlocks(imagebuild.CacheIdentity(spec), row.SubmissionRootRevision()) {
+						logWait(hash, "waits in phase queued: a cache prune of the same build cache runs first")
 						continue
 					}
 					if preparing != ([32]byte{}) {
+						logWait(hash, fmt.Sprintf("waits in phase queued: build %x prepares its inputs first", preparing[:8]))
 						continue
 					}
 					preparing = hash
@@ -285,7 +297,7 @@ func (r *Runtime) imageBuildLoop() {
 						// Local absence is not a committed deletion. Stop only
 						// the known native; retain files/cache owner/original result.
 						cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-						cause = errors.Join(imagebuild.ErrStorage, r.imageBuildNative.StopCachePrune(cleanup, spec, nil, true))
+						cause = errors.Join(imagebuild.ErrStorage, r.imageBuild.native.StopCachePrune(cleanup, spec, nil, true))
 						cancel()
 
 					} else {
@@ -356,6 +368,11 @@ func (r *Runtime) imageBuildLoop() {
 				preparing = [32]byte{}
 			}
 			retry[result.job] = time.Now().Add(2 * time.Second)
+			if imageBuildOnlyPending(result.err) && result.err != reconcile.ErrPending {
+				logWait(result.job, result.err.Error())
+			} else {
+				logWait(result.job, "")
+			}
 			if result.err == nil {
 				delete(failures, result.job)
 				if result.action == "prune" {
@@ -370,7 +387,7 @@ func (r *Runtime) imageBuildLoop() {
 				failures[result.job] = fmt.Errorf("image build %x: %w", result.job[:8], result.err)
 			}
 			if result.prune != nil {
-				if record, err := r.imageBuildNative.CachePruneRecord(*result.prune); err == nil {
+				if record, err := r.imageBuild.native.CachePruneRecord(*result.prune); err == nil {
 					knownPrunes[result.job] = imageBuildPruneOriginal{record.Spec, record.Completion != nil}
 				}
 				continue
@@ -379,7 +396,7 @@ func (r *Runtime) imageBuildLoop() {
 				if row.Run.Spec.Digest() != result.job {
 					continue
 				}
-				if record, err := r.imageBuildNative.Record(row.Run.Spec); err == nil {
+				if record, err := r.imageBuild.native.Record(row.Run.Spec); err == nil {
 					known[result.job] = imageBuildOriginal{record.Spec, record.Completion != nil}
 				}
 				break
@@ -392,11 +409,11 @@ func (r *Runtime) imageBuildLoop() {
 
 func (r *Runtime) setImageBuildError(err error) {
 	r.mu.Lock()
-	if r.imageBuildError == nil && err == nil || r.imageBuildError != nil && err != nil && r.imageBuildError.Error() == err.Error() {
+	if r.imageBuild.err == nil && err == nil || r.imageBuild.err != nil && err != nil && r.imageBuild.err.Error() == err.Error() {
 		r.mu.Unlock()
 		return
 	}
-	r.imageBuildError = err
+	r.imageBuild.err = err
 	r.mu.Unlock()
 	r.wakeReport()
 }

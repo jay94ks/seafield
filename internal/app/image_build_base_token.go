@@ -108,7 +108,7 @@ func (r *Runtime) imageBuildBasePullToken(ctx context.Context, spec imagebuild.J
 		if err != nil {
 			return registryclient.PullToken{}, err
 		}
-		client, err := registryclient.New(permit.Run.Spec.Authority, []byte(registry.BuildUsername), credential, ca)
+		client, err := managedRegistryClient(r.managedRegistryAddress(ctx, permit.Run.Spec), permit.Run.Spec.Authority, []byte(registry.BuildUsername), credential, ca)
 		if err != nil {
 			return registryclient.PullToken{}, err
 		}
