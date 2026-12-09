@@ -173,7 +173,7 @@ func (c Client) ImageBuilds(ctx context.Context, target sfcp.Peer, session acces
 		}
 	}
 	for _, r := range page.CachePrunes {
-		if q.Part != "cache-prunes" || !r.Valid() || q.ID != "" && r.ID != q.ID || q.Node != "" && r.Node != q.Node {
+		if q.Part != "cache-prunes" || !r.Valid() || q.ID != "" && r.ID != q.ID || q.Node != "" && !sameNode(r.Node, q.Node) {
 			return control.ImageBuildPage{}, sfcp.ErrFrame
 		}
 	}

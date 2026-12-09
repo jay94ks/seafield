@@ -5,7 +5,10 @@ package credentials
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/recoverycard"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
@@ -179,7 +183,7 @@ func (b *Backend) Has(profile string) bool {
 }
 
 func (b *Backend) Verify(ctx context.Context, cluster [32]byte, user access.User, credential access.Credential, presented []byte, source string, now time.Time) (Grant, error) {
-	if b == nil || !user.Enabled || len(presented) == 0 || len(presented) > 1024 {
+	if b == nil || len(presented) == 0 || len(presented) > 1024 {
 		return Grant{}, ErrDenied
 	}
 	ref, err := Reference(credential.VerifierRef)
@@ -209,8 +213,16 @@ func (b *Backend) Verify(ctx context.Context, cluster [32]byte, user access.User
 		return Grant{}, ErrDenied
 	}
 	g, err := m.Verify(cluster, user.ID, credential, presented, now.Unix())
-	if err != nil || ctx.Err() != nil {
+	if ctx.Err() != nil || err != nil && !secretMatched(err) {
 		return Grant{}, ErrDenied
+	}
+	// The secret matched: a turned-off account comes first, then the
+	// credential's own reason. A refused login never burns a one-time token.
+	if !user.Enabled {
+		return Grant{}, ErrUserDisabled
+	}
+	if err != nil {
+		return Grant{}, err
 	}
 	if m.record.OneTime && store.Consume(ctx, ref) != nil {
 		// A lost claim response burns the token; absence of a successful reply
@@ -218,6 +230,52 @@ func (b *Backend) Verify(ctx context.Context, cluster [32]byte, user access.User
 		return Grant{}, ErrDenied
 	}
 	return g, nil
+}
+
+// RecoveryCard opens user's recovery card for one recovery answer. It
+// spends the same per-account and per-source attempt budget as a password,
+// before the store is read. The caller destroys the card and must not keep
+// it past the answer.
+func (b *Backend) RecoveryCard(ctx context.Context, cluster [32]byte, user access.User, credential access.Credential, source string, now time.Time) (recoverycard.Card, error) {
+	if b == nil || !user.Enabled || credential.Method != access.RecoveryCard {
+		return recoverycard.Card{}, ErrDenied
+	}
+	ref, err := Reference(credential.VerifierRef)
+	if err != nil || !strings.HasPrefix(ref.Object, "system/credentials/") {
+		return recoverycard.Card{}, ErrDenied
+	}
+	store, ok := b.store(ref.Profile)
+	if !ok {
+		return recoverycard.Card{}, ErrDenied
+	}
+	release, err := b.budget.Begin(ctx, user.Username, source, now)
+	if err != nil {
+		return recoverycard.Card{}, ErrThrottled
+	}
+	defer release()
+	fetched, err := store.Fetch(ctx, ref)
+	if err != nil {
+		return recoverycard.Card{}, ErrDenied
+	}
+	defer clear(fetched)
+	m, err := Restore(fetched)
+	if err != nil {
+		return recoverycard.Card{}, ErrDenied
+	}
+	defer m.Destroy()
+	card, err := m.RecoveryCard(cluster, user.ID, credential)
+	if err != nil || ctx.Err() != nil {
+		card.Destroy()
+		return recoverycard.Card{}, ErrDenied
+	}
+	return card, nil
+}
+
+// RecoveryWrite admits one unauthenticated recovery Raft write on this node
+// (a counted attempt or its success). It bounds how fast strangers can make
+// this node write, on top of the per-account budget RecoveryCard spends.
+func (b *Backend) RecoveryWrite(now time.Time) bool {
+	return b != nil && b.budget.recoveryWrite(now)
 }
 
 // OpenLocal reads only explicitly installed files. Neither VAULT_* nor tenant
@@ -259,4 +317,52 @@ func OpenLocal(id, address, mount, namespace, caFile, tokenFile string) (*Backen
 		return nil, ErrDenied
 	}
 	return NewBackend(secrets.VaultProfile{ID: id, Address: address, Mount: mount, Prefix: "system/credentials", Namespace: namespace, Token: string(token), Roots: roots, Timeout: 5 * time.Second, MaxBytes: 128 << 10})
+}
+
+// RecoveryCardReference is where user's card credential is sealed.
+func RecoveryCardReference(user, credential string) string {
+	return "vault/" + BuiltinProfile + "/system/credentials/recovery/" + user + "/" + credential + "@1"
+}
+
+// SealRecoveryCard seals card for user's card credential in the builtin
+// store (a voter's Raft write) and returns its VerifierRef. The catalog
+// change that names the card comes after it, in its own entry.
+func (b *Backend) SealRecoveryCard(ctx context.Context, cluster [32]byte, user, credential string, card recoverycard.Card, now time.Time) (string, error) {
+	if b == nil || !identifier(user) || !identifier(credential) {
+		return "", ErrDenied
+	}
+	store, ok := b.store(BuiltinProfile)
+	if !ok || !store.Ready() {
+		return "", ErrBuiltinUnavailable
+	}
+	reference := RecoveryCardReference(user, credential)
+	ref, err := Reference(reference)
+	if err != nil {
+		return "", ErrDenied
+	}
+	m, err := NewRecoveryCard(cluster, user, credential, reference, card)
+	if err != nil {
+		return "", err
+	}
+	defer m.Destroy()
+	raw, err := m.ProtectedBytes()
+	if err != nil {
+		return "", err
+	}
+	defer clear(raw)
+	var receipt [32]byte
+	if _, err = rand.Read(receipt[:]); err != nil {
+		return "", err
+	}
+	binding := Binding{Reference: reference, User: user, Credential: credential, Method: access.RecoveryCard, At: now.Unix()}
+	if err = store.Put(ctx, ref, hex.EncodeToString(receipt[:]), raw, binding); err != nil {
+		return "", err
+	}
+	return reference, nil
+}
+
+// secretMatched reports a Material.Verify refusal that came after the
+// secret matched.
+func secretMatched(err error) bool {
+	return errors.Is(err, ErrCredentialSuspended) || errors.Is(err, ErrCredentialExpired)
 }

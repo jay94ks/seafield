@@ -30,22 +30,29 @@ func networkBridgeCommand(g *globals) *cli.Command {
 // bridgeView is how list prints a bridge. State is open, closing,
 // waiting-me (this tenant has not approved) or waiting-peer.
 type bridgeView struct {
-	Owner     string                `json:"owner"`
-	Name      string                `json:"name"`
-	A         string                `json:"a"`
-	B         string                `json:"b"`
-	Direction string                `json:"direction"`
-	Protocol  string                `json:"protocol"`
-	Ports     string                `json:"ports"`
-	State     string                `json:"state"`
-	Revision  uint64                `json:"revision"`
-	Bridge    tenancy.VirtualBridge `json:"-"`
+	Owner     string `json:"owner"`
+	Name      string `json:"name"`
+	A         string `json:"a"`
+	B         string `json:"b"`
+	Direction string `json:"direction"`
+	Protocol  string `json:"protocol"`
+	Ports     string `json:"ports"`
+	State     string `json:"state"`
+	// Carries is no when the two networks' MTU does not fit between their
+	// servers (tenancy.BridgeMTU); Reason says why.
+	Carries  string                `json:"carries"`
+	Reason   string                `json:"reason,omitempty"`
+	Revision uint64                `json:"revision"`
+	Bridge   tenancy.VirtualBridge `json:"-"`
 }
 
 func bridgeEndText(e tenancy.BridgeEnd) string { return e.Tenant + "/" + e.Network }
 
-func viewBridge(tenant string, b tenancy.VirtualBridge) bridgeView {
-	v := bridgeView{Owner: b.A.Tenant, Name: b.ID, A: bridgeEndText(b.A), B: bridgeEndText(b.B), Direction: string(b.Direction), Protocol: "all", Ports: portsText(b.Ports), Revision: b.Revision, Bridge: b}
+func viewBridge(tenant string, b tenancy.VirtualBridge, mtu *tenancy.BridgeMTU) bridgeView {
+	v := bridgeView{Owner: b.A.Tenant, Name: b.ID, A: bridgeEndText(b.A), B: bridgeEndText(b.B), Direction: string(b.Direction), Protocol: "all", Ports: portsText(b.Ports), Carries: "yes", Revision: b.Revision, Bridge: b}
+	if mtu != nil && !mtu.Carries() {
+		v.Carries, v.Reason = "no", mtu.Reason()
+	}
 	if b.Protocol != 0 {
 		v.Protocol = protocolText(b.Protocol)
 	}
@@ -70,10 +77,21 @@ func readBridges(c *cli.Context, g *globals, s *session, tenant string) ([]bridg
 	out := []bridgeView{}
 	for _, e := range rows {
 		if e.Bridge != nil {
-			out = append(out, viewBridge(tenant, *e.Bridge))
+			out = append(out, viewBridge(tenant, *e.Bridge, e.BridgeMTU))
 		}
 	}
 	return out, networks, nil
+}
+
+// bridgeMembers are the member rows of a tenant's TUN network.
+func bridgeMembers(rows []control.ResourceEntry, tenant, network string) []tenancy.Network {
+	var out []tenancy.Network
+	for _, e := range rows {
+		if e.Network != nil && !e.Network.System && e.Network.Tenant == tenant && e.Network.Logical == network {
+			out = append(out, *e.Network)
+		}
+	}
+	return out
 }
 
 func networkBridgeListCommand(g *globals) *cli.Command {
@@ -97,13 +115,21 @@ func networkBridgeListCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			return cli.Print(c.Out, g.output.Format(), bridges, func() cli.Rows {
-				r := cli.Rows{Header: []string{"owner", "name", "a", "b", "direction", "protocol", "ports", "state"}}
+			if err = cli.Print(c.Out, g.output.Format(), bridges, func() cli.Rows {
+				r := cli.Rows{Header: []string{"owner", "name", "a", "b", "direction", "protocol", "ports", "state", "carries"}}
 				for _, v := range bridges {
-					r.Add(v.Owner, v.Name, v.A, v.B, v.Direction, v.Protocol, v.Ports, v.State)
+					r.Add(v.Owner, v.Name, v.A, v.B, v.Direction, v.Protocol, v.Ports, v.State, v.Carries)
 				}
 				return r
-			})
+			}); err != nil {
+				return err
+			}
+			for _, v := range bridges {
+				if v.Reason != "" {
+					fmt.Fprintf(c.Err, "Bridge %s/%s carries no packets: %s.\n", v.Owner, v.Name, v.Reason)
+				}
+			}
+			return nil
 		}),
 	}
 }
@@ -191,9 +217,17 @@ it; without them every protocol and port passes.`,
 				return cli.Usagef("--to must look like NETWORK or TENANT/NETWORK")
 			}
 			q.A.Tenant, q.B = tenant, tenancy.BridgeEnd{Tenant: peerTenant, Network: peerNetwork}
-			_, revision, err := readResources(c, g, s, tenant)
+			rows, revision, err := readResources(c, g, s, tenant)
 			if err != nil {
 				return err
+			}
+			// The plan refuses a bridge whose packets would not fit between
+			// its servers. Another tenant's members are not visible here;
+			// its approval makes the same check.
+			if peerTenant == tenant {
+				if mtu := tenancy.CheckBridgeMTU(bridgeMembers(rows, tenant, network), bridgeMembers(rows, tenant, peerNetwork)); !mtu.Carries() {
+					return fmt.Errorf("bridge %s would carry no packets: %s", q.ID, mtu.Reason())
+				}
 			}
 			impact := fmt.Sprintf("Bridge %s links %s and %s (%s).", q.ID, bridgeEndText(q.A), bridgeEndText(q.B), dir)
 			summary := fmt.Sprintf("network bridge create %s --network %s --to %s", q.ID, network, bridgeEndText(q.B))
@@ -263,6 +297,9 @@ func networkBridgeSelectCommand(g *globals, verb, short string) *cli.Command {
 			}
 			if found == nil {
 				return fmt.Errorf("no bridge %s/%s with a side in %s", owner, name, tenant)
+			}
+			if verb == "approve" && found.Reason != "" {
+				return fmt.Errorf("bridge %s/%s would carry no packets: %s", owner, name, found.Reason)
 			}
 			rev, err := revision.Resolve(func() (uint64, error) { return found.Revision, nil })
 			if err != nil {

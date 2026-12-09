@@ -100,7 +100,11 @@ func (r *Runtime) reconcileSystemNetwork(ctx context.Context, v cluster.View) er
 		if err != nil {
 			return err
 		}
-		closure, err := r.managedNetworkClosure(ctx, v, projection, member)
+		owner, err := r.closureOwner(member)
+		if err != nil {
+			return err
+		}
+		closure, err := owner.managedNetworkClosure(ctx, v, projection, member)
 		if err != nil || closure == nil {
 			return err // native sources not gone yet
 		}
@@ -111,6 +115,8 @@ func (r *Runtime) reconcileSystemNetwork(ctx context.Context, v cluster.View) er
 
 func (r *Runtime) publishSystemNetwork(ctx context.Context, v cluster.View, report control.SystemNetworkReport) error {
 	report.Schema, report.Cluster, report.Reporter = 1, r.controlPolicy.Cluster, r.Identity.Public
+	// A route rewrite keeps a draining member drained.
+	report.KeepDrain = report.Action == "use" || report.Action == "run"
 	report.Epoch, report.RootRevision = v.State.ModuleEpoch(), v.State.Object(control.ResourcesKey).Revision
 	report.Signature = ed25519.Sign(r.Identity.Private, control.SystemNetworkReportBytes(report))
 	raw, _ := json.Marshal(report)
@@ -120,16 +126,47 @@ func (r *Runtime) publishSystemNetwork(ctx context.Context, v cluster.View, repo
 	}
 	switch {
 	case reply.Committed == nil:
-		return errSystemNetworkRefused
-	case reply.Committed.Result.Code == state.ConditionFailed:
+		return fmt.Errorf("%w: %s for node %s: no committed result (reply %s %s)", errSystemNetworkRefused, systemReportStep(report), report.Node, reply.Code, reply.Message)
+	case reply.Committed.Result.Code == state.ConditionFailed, reply.Committed.Result.Code == state.NotMet:
 		// Usually the view moved meanwhile and the next pass reads again.
 		// The same report refused again is not a race: say so once.
 		r.systemNetwork.refused(report)
 		return nil
 	case reply.Committed.Result.Code != state.Applied:
-		return errSystemNetworkRefused
+		// Say which step and which result, as network leaves do: Forbidden
+		// is the report's own check at apply, Invalid an unreadable policy
+		// or a resources record that no longer validates.
+		res := reply.Committed.Result
+		why := ""
+		if cmd, err := report.Command(); err == nil {
+			why = r.explainModuleCommand(v.State, cmd)
+		}
+		return fmt.Errorf("%w: %s for node %s result %s %s at index %d, here now %q at index %d (expected %d, root revision %d, epoch %d)", errSystemNetworkRefused, systemReportStep(report), report.Node, reportCodeName(res.Code), res.Reason, res.Index, why, v.State.Index(), report.Expected, report.RootRevision, report.Epoch)
 	}
 	return nil
+}
+
+// systemReportStep names a system network report in the node log.
+func systemReportStep(r control.SystemNetworkReport) string {
+	switch {
+	case r.Action == "use":
+		return fmt.Sprintf("use on=%t", r.On)
+	case r.App != "":
+		return r.Action + " " + r.App
+	}
+	return r.Action
+}
+
+// closureOwner is the runtime whose native journals hold member: this one,
+// or after node rotate-key the retained owner of the key the member joined
+// with. That owner signs the closure; this runtime's current key reports it.
+func (r *Runtime) closureOwner(member tenancy.Network) (*Runtime, error) {
+	owner, ok := r.nativeOwner(member.Owner)
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("network %s/%s member on %s is owned by key %x, which is not a key of this server", member.Tenant, member.Logical, member.Node, member.Owner[:4])
+	}
+	return owner, nil
 }
 
 // claimClusterApps sends at most one run report per pass: an app node.yaml
@@ -137,12 +174,12 @@ func (r *Runtime) publishSystemNetwork(ctx context.Context, v cluster.View, repo
 // refused for the rest of this sfcd's life (clusterAppProblems.refuse).
 func (r *Runtime) claimClusterApps(ctx context.Context, v cluster.View, networks tenancy.Networks, users []string, node string) error {
 	for _, app := range r.installation.config.ClusterApps.Enabled() {
-		if _, refused := r.clusterAppProblems.refusedBy(app); refused {
+		if _, refused := r.clusterApps.problems.refusedBy(app); refused {
 			continue
 		}
 		switch step, runner := clusterAppStep(networks, users, node, app); step {
 		case "refuse":
-			r.clusterAppProblems.refuse(app, runner)
+			r.clusterApps.problems.refuse(app, runner)
 		case "run":
 			return r.publishSystemNetwork(ctx, v, control.SystemNetworkReport{Node: node, Action: "run", App: app, Expected: networks.Revision()})
 		}

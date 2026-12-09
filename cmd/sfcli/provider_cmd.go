@@ -287,7 +287,7 @@ the web reminds the account's owner 14, 3 and 1 days before.`,
 			if rotate {
 				impact = fmt.Sprintf("Replace the key of account %s. The old key is no longer used; keys the web borrowed are dropped, and a VPS account gets a new SSH key to register again.", account)
 			}
-			return g.sendAndPrint(c, s, impact, change{ID: op, Summary: "provider account " + name + " " + account, Action: control.PutProviderAccountAction, Expected: r.RootRevision, Payload: put})
+			return g.sendAndPrint(c, s, impact, change{ID: op, Summary: "provider account " + name + " " + account, Action: control.PutProviderAccountAction, Expected: r.Page.Revision, Payload: put})
 		}),
 	}
 }
@@ -327,7 +327,7 @@ func providerAccountFeaturesCommand(g *globals) *cli.Command {
 					return fmt.Errorf("feature %s of account %s is still used by the web (%s)", u.Feature, args[0], u.Ref)
 				}
 			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return r.RootRevision, nil })
+			expected, _ := revision.Resolve(func() (uint64, error) { return r.Page.Revision, nil })
 			impact := fmt.Sprintf("Set the features of account %s to %s (was %s).", args[0], strings.Join(list, ", "), strings.Join(old.Features, ", "))
 			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "provider account features " + args[0], Action: control.PutProviderAccountAction, Expected: expected,
 				Payload: control.ProviderAccountPut{Name: args[0], Vendor: old.Vendor, Features: list, TokenExpires: old.TokenExpires, ACME: old.ACME}})
@@ -361,7 +361,7 @@ func providerAccountRemoveCommand(g *globals) *cli.Command {
 			if len(a.Uses) != 0 {
 				return errors.New("account " + args[0] + " is still used by the web (" + a.Uses[0].Ref + "); change that first")
 			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return r.RootRevision, nil })
+			expected, _ := revision.Resolve(func() (uint64, error) { return r.Page.Revision, nil })
 			impact := fmt.Sprintf("Disconnect account %s and forget its sealed key. VPS servers using it must be deleted or detached first.", args[0])
 			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "provider account remove " + args[0], Action: control.RemoveProviderAccountAction, Expected: expected,
 				Payload: control.ProviderAccountSelection{Name: args[0]}})

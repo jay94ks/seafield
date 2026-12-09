@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineevents"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/moby/moby/api/types/events"
 )
 
@@ -35,7 +35,7 @@ func TestRestartEventsWakeAPassForOwnStoppedContainers(t *testing.T) {
 		}
 	}
 	h := r.restartEvents()
-	if err := h.Handle(context.Background(), engineevents.Record{Event: msg("die", own)}); err != nil {
+	if err := h.Handle(context.Background(), engine.EventsRecord{Event: msg("die", own)}); err != nil {
 		t.Fatal(err)
 	}
 	select {

@@ -51,6 +51,20 @@ import { NoTenant } from './Deploy';
 import { ApprovalPrompt } from './VaultApproval';
 import { appsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { Pick, type SelItem } from '../components/Selector';
+import { NODE_KIND, nodeItems } from '../lib/pickSources';
+import { PHASE } from '../components/ui';
+import type { NodeView } from '../api/types';
+import { eulReul } from '../lib/josa';
+import { nodeName } from '../lib/nodeNames';
+
+/** 단독 컨테이너 노드 칸의 줄: 상태 · CPU · 메모리, root를 못 쓰는 노드는 흐리게 */
+function standaloneNodeItem(n: NodeView, root: boolean): SelItem {
+  const [tone, label] = PHASE[n.phase] ?? PHASE.unknown;
+  const meta = [n.cpuPercent !== undefined ? `CPU ${Math.round(n.cpuPercent)}%` : '', n.memory ? tr('메모리 {p0}%', { p0: Math.round((n.memory.used / n.memory.total) * 100) }) : ''].filter(Boolean).join(' · ');
+  const disabled = root && rootBlocked(n) ? tr('root 컨테이너 못 씀') : n.phase === 'joining' ? tr('아직 가입하지 않음') : n.phase === 'unknown' ? tr('연락 안 됨') : undefined;
+  return { id: n.id, badges: [{ tone, text: label }], meta, disabled, keywords: n.endpoint };
+}
 
 const SECRETISH = /(PASSWORD|SECRET|TOKEN|KEY)/i;
 
@@ -146,8 +160,8 @@ function PortDialog({ onAdd, onClose }: { onAdd: (p: SaPort) => void; onClose: (
   );
 }
 
-function RouteDialog({ onAdd, onClose, temp, nodes, node }: { onAdd: (r: SaRoute) => void; onClose: () => void; temp: boolean; nodes: string[]; node: string }) {
-  const [r, setR] = useState<SaRoute>({ node: node || nodes[0] || '', host: '', path: '/', port: '', gateway: 'external' });
+function RouteDialog({ onAdd, onClose, temp, nodes, node }: { onAdd: (r: SaRoute) => void; onClose: () => void; temp: boolean; nodes: NodeView[]; node: string }) {
+  const [r, setR] = useState<SaRoute>({ node: node || nodes[0]?.id || '', host: '', path: '/', port: '', gateway: 'external' });
   return (
     <FormDialog title={tr('인그레스 경로 규칙')} ok={tr('추가')} disabled={!r.host || !r.node} onOk={() => onAdd(r)} onClose={onClose}>
       <Field label={tr('호스트 이름')}>
@@ -169,14 +183,7 @@ function RouteDialog({ onAdd, onClose, temp, nodes, node }: { onAdd: (r: SaRoute
           </select>
         </Field>
         <Field label={tr('여는 노드')} hint={tr('이 경로를 받는 게이트웨이가 있는 노드')}>
-          <select value={r.node} onChange={(e) => setR({ ...r, node: e.target.value })}>
-            {!r.node && <option value="">{tr('고르세요')}</option>}
-            {nodes.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
+          <Pick kind={NODE_KIND} items={nodeItems(nodes, { keep: r.node })} value={r.node} onChange={(node) => setR({ ...r, node })} where={tr('인그레스 경로 규칙 › 여는 노드')} />
         </Field>
       </div>
       <Hint>{tr('앱 폼의 같은 카드입니다. 같은 호스트·경로를 앱이 쓰고 있으면 실행 전 확인에서 충돌로 막습니다.')}{temp ? tr(' 임시는 수명이 다하면 경로도 사라집니다.') : ''}</Hint>
@@ -193,7 +200,7 @@ function VolumeDialog({ choices, onAdd, onClose }: { choices: ReturnType<typeof 
         <select value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })}>
           {choices.map((x) => (
             <option key={x.name} value={x.name}>
-              {x.name} {' '}{tr('(테넌트')}{x.node ? ` · ${x.node}` : ''})
+              {x.name} {' '}{tr('(테넌트')}{x.node ? ` · ${nodeName(x.node)}` : ''})
             </option>
           ))}
         </select>
@@ -366,9 +373,9 @@ export function StandaloneNewPage() {
     );
   if (mode === 'form' && form.node && root && dashNodes) {
     const why = rootBlocked(dashNodes.find((n) => n.id === form.node));
-    if (why) problems.push(tr('노드 {node}에서는 root 컨테이너를 쓸 수 없습니다({why}). 다른 노드를 고르거나 root로 실행을 끄세요.', { node: form.node, why }));
+    if (why) problems.push(tr('노드 {node}에서는 root 컨테이너를 쓸 수 없습니다({why}). 다른 노드를 고르거나 root로 실행을 끄세요.', { node: nodeName(form.node), why }));
   }
-  if (mode === 'form' && form.node && netsOn && !netsOn.has(form.node)) problems.push(tr('노드 {node}에 붙일 수 없는 망이 있습니다. 그 망을 빼거나 다른 노드를 골라 주세요.', { node: form.node }));
+  if (mode === 'form' && form.node && netsOn && !netsOn.has(form.node)) problems.push(tr('노드 {node}에 붙일 수 없는 망이 있습니다. 그 망을 빼거나 다른 노드를 골라 주세요.', { node: nodeName(form.node) }));
   const parsedYaml = useMemo(() => (mode === 'yaml' ? standaloneFromYaml(text) : undefined), [mode, text]);
   const yamlError = parsedYaml && 'error' in parsedYaml ? parsedYaml : undefined;
 
@@ -598,18 +605,16 @@ export function StandaloneNewPage() {
                   <ImageInput tenant={tenant} value={form.image} onChange={(image) => set({ image })} />
                 </Field>
                 <div className="g2">
-                  <Field label={tr('노드')} hint={form.lifetime === 'fixed' ? tr('고정은 이 노드에 묶이고 다른 노드로 옮기지 않습니다') : undefined}>
-                    <select value={form.node} onChange={(e) => set({ node: e.target.value })}>
-                      <option value="">{tr('노드가 고름 (가장 여유 있는 노드')}{autoPick.current ? `: ${autoPick.current}` : ''})</option>
-                      {nodes.map((n) => (
-                        <option key={n.id} value={n.id}>
-                          {n.id}
-                          {n.cpuPercent !== undefined ? ` · CPU ${Math.round(n.cpuPercent)}%` : ''}
-                          {n.memory ? tr(' · 메모리 {p0}%', { p0: Math.round((n.memory.used / n.memory.total) * 100) }) : ''}
-                          {root && rootBlocked(n) ? tr(' · root 컨테이너 못 씀') : ''}
-                        </option>
-                      ))}
-                    </select>
+                  <Field group label={tr('노드')} hint={form.lifetime === 'fixed' ? tr('고정은 이 노드에 묶이고 다른 노드로 옮기지 않습니다') : undefined}>
+                    <Pick
+                      kind={NODE_KIND}
+                      items={dash.data ? nodes.map((n) => standaloneNodeItem(n, root)) : undefined}
+                      loading={dash.loading}
+                      value={form.node}
+                      onChange={(node) => set({ node })}
+                      none={`${tr('노드가 고름 (가장 여유 있는 노드')}${autoPick.current ? `: ${autoPick.current}` : ''})`}
+                      where={tr('단독 컨테이너 새로 실행 › 노드')}
+                    />
                   </Field>
                 </div>
                 <div className="g2">
@@ -641,6 +646,9 @@ export function StandaloneNewPage() {
                   <label className="check small">
                     <input type="checkbox" checked={form.tty} onChange={(e) => set({ tty: e.target.checked })} /> {' '}{tr('TTY 붙이기 (터미널로 붙을 수 있게)')}</label>
                 )}
+                <label className="check small" title={tr('엔진의 init(tini)을 PID 1로 띄워 좀비 프로세스를 거두고 신호를 전달합니다. 바꾸면 컨테이너를 새로 만듭니다.')}>
+                  <input type="checkbox" checked={form.init} onChange={(e) => set({ init: e.target.checked })} /> {' '}{tr('init 프로세스 사용')}
+                </label>
                 <div className="g2">
                   <div className="col" style={{ gap: 6 }}>
                     <b className="small">{tr('환경 변수')}</b>
@@ -699,7 +707,7 @@ export function StandaloneNewPage() {
                           // 실제로 붙일 수 있는 망만 고를 수 있다: 고른 노드에 있는 망, '노드가 고름'이면 이미 고른 망과 함께 놓일 노드가 있는 망
                           const on = networkNodes(n);
                           const fits = form.node ? on.has(form.node) : [...on].some((x) => (!netsOn || netsOn.has(x)) && (!dashNodes || dashNodes.some((d) => d.id === x && standaloneNodeEligible(d))));
-                          const why = form.networks.some((x) => x.name === n.name) ? tr('이미 넣음') : fits ? undefined : form.node ? tr('{node}에 없는 망', { node: form.node }) : netsOn ? tr('고른 망과 같은 노드에 없음') : tr('붙일 수 있는 노드가 없음');
+                          const why = form.networks.some((x) => x.name === n.name) ? tr('이미 넣음') : fits ? undefined : form.node ? tr('{node}에 없는 망', { node: nodeName(form.node) }) : netsOn ? tr('고른 망과 같은 노드에 없음') : tr('붙일 수 있는 노드가 없음');
                           return { label: n.name, hint: why ?? n.cidr, disabledReason: why, onSelect: () => set({ networks: [...form.networks, { name: n.name, alias: '' }] }) };
                         })}
                       />
@@ -723,7 +731,7 @@ export function StandaloneNewPage() {
                     {form.routes.map((r, i) => (
                       <Chip key={i} onRemove={() => set({ routes: form.routes.filter((_, j) => j !== i) })}>
                         {r.host}
-                        {r.path} → :{r.port || '?'} · {r.gateway === 'local' ? tr('로컬망') : tr('외부망')}{r.node ? ` · ${r.node}` : ''}
+                        {r.path} → :{r.port || '?'} · {r.gateway === 'local' ? tr('로컬망') : tr('외부망')}{r.node ? ` · ${nodeName(r.node)}` : ''}
                       </Chip>
                     ))}
                     {!form.routes.length && <span className="muted small">{tr('없음 ·')}</span>}
@@ -860,7 +868,7 @@ export function StandaloneNewPage() {
               <span className="muted">{tr('자원 한도')}</span>
               <span>
                 {lim ? tr('내 임시 {mine} / {mineMax} · 테넌트 단독 {tenant} / {tenantMax}{p4}', { mine: lim.mine, mineMax: lim.mineMax, tenant: lim.tenant, tenantMax: lim.tenantMax, p4: lim.nodeMax ? tr(' · 이 노드 단독 {p0} / {nodeMax}', { p0: lim.node ?? 0, nodeMax: lim.nodeMax }) : '' }) : '—'}
-                {nodeLimit ? tr(' · {node} 테넌트 상한 CPU {cpus} · 메모리 {p2}', { node: nodeLimit.node, cpus: nodeLimit.cpus, p2: fmtBytes(nodeLimit.memoryBytes) }) : ''}
+                {nodeLimit ? tr(' · {node} 테넌트 상한 CPU {cpus} · 메모리 {p2}', { node: nodeName(nodeLimit.node), cpus: nodeLimit.cpus, p2: fmtBytes(nodeLimit.memoryBytes) }) : ''}
               </span>
               {fresh && editing && (
                 <>
@@ -884,7 +892,7 @@ export function StandaloneNewPage() {
                 {run.phase === 'done' && run.s?.state === 'running' && (
                   <div className="note ok small row between">
                     <span>
-                      ✓ {run.s.lifetime === 'fixed' ? tr('{name}을(를) 고정으로 띄웠습니다.', { name }) : tr('{name}을(를) 임시로 띄웠습니다.', { name })}{form.health !== 'none' ? tr(' 상태 검사 통과.') : ''}
+                      ✓ {run.s.lifetime === 'fixed' ? tr('{name}{p} 고정으로 띄웠습니다.', { name, p: eulReul(name) }) : tr('{name}{p} 임시로 띄웠습니다.', { name, p: eulReul(name) })}{form.health !== 'none' ? tr(' 상태 검사 통과.') : ''}
                     </span>
                     <span className="row">
                       {run.s.mode === 'shell' && (
@@ -920,7 +928,7 @@ export function StandaloneNewPage() {
       </div>
 
       {dlg === 'port' && <PortDialog onAdd={(p) => set({ ports: [...form.ports, p] })} onClose={() => setDlg(undefined)} />}
-      {dlg === 'route' && <RouteDialog temp={form.lifetime === 'temp'} nodes={nodes.map((n) => n.id)} node={form.node} onAdd={(r) => set({ routes: [...form.routes, r] })} onClose={() => setDlg(undefined)} />}
+      {dlg === 'route' && <RouteDialog temp={form.lifetime === 'temp'} nodes={nodes} node={form.node} onAdd={(r) => set({ routes: [...form.routes, r] })} onClose={() => setDlg(undefined)} />}
       {dlg === 'volume' && <VolumeDialog choices={ch.volumes} onAdd={(v) => set({ volumes: [...form.volumes, v] })} onClose={() => setDlg(undefined)} />}
       {dlg === 'secret' && <SecretDialog choices={ch.secrets} onAdd={(s) => set({ secrets: [...form.secrets, s] })} onClose={() => setDlg(undefined)} />}
       {dlg === 'alias' && aliasOf !== undefined && form.networks[aliasOf] && <AliasDialog net={form.networks[aliasOf].name} value={form.networks[aliasOf].alias} fallback={effective.name} onSave={(alias) => set({ networks: form.networks.map((n, j) => (j === aliasOf ? { ...n, alias } : n)) })} onClose={() => setDlg(undefined)} />}

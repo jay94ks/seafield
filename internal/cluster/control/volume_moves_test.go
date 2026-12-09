@@ -19,7 +19,7 @@ func moveCore(t *testing.T) (*backupCoreFixture, VolumeMoveBegin) {
 	t.Helper()
 	f := newBackupCore(t)
 	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{124}, 32))
-	peer := config.Peer{ID: "node-b", Key: hex.EncodeToString(other.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8002"}
+	peer := config.Peer{ID: "node-b", Name: "node-b", Key: hex.EncodeToString(other.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8002"}
 	d, err := f.p.Members(f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func moveCore(t *testing.T) (*backupCoreFixture, VolumeMoveBegin) {
 	f.apply("placement", "set-nodes", tenant.Revision, NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a", "node-b"}), state.Applied)
 	for _, node := range []string{"node-a", "node-b"} {
 		for _, tenant := range []string{"", "tenant"} {
-			f.apply("limit-"+tenant+node, "set-volume-backup-limit", 0, VolumeBackupLimit{Tenant: tenant, Node: node, Bytes: 65536, Count: 1, StagingBytes: 65536, StagingCount: 1, Original: &OriginalVolumeLimit{Bytes: 65536, Count: 2}}, map[string]state.Code{"node-a": state.ConditionFailed, "node-b": state.Applied}[node])
+			f.apply("limit-"+tenant+node, "set-volume-backup-limit", 0, VolumeBackupLimit{Tenant: tenant, Node: node, Bytes: 65536, Count: 1, StagingBytes: 65536, StagingCount: 1, Original: &OriginalVolumeLimit{Bytes: 65536, Count: 2}}, map[string]state.Code{"node-a": state.NotMet, "node-b": state.Applied}[node])
 		}
 	}
 	// Map the existing source before enabling a policy: zero is unknown, not
@@ -171,7 +171,7 @@ func TestVolumeMoveBudgetFailurePreservesSourceAndSharesBackupCapacity(t *testin
 	q.MaxBytes = 65537
 	q.CapacityBytes = 65537
 	before, _ := f.core().Encode()
-	f.apply("over-budget", "begin-volume-move", f.core().Revision(), q, state.ConditionFailed)
+	f.apply("over-budget", "begin-volume-move", f.core().Revision(), q, state.NotMet)
 	after, _ := f.core().Encode()
 	if !bytes.Equal(before, after) || len(f.view().Moves()) != 0 {
 		t.Fatal("failed reservation froze source")
@@ -180,11 +180,11 @@ func TestVolumeMoveBudgetFailurePreservesSourceAndSharesBackupCapacity(t *testin
 	q.CapacityBytes = 65536
 	f.apply("move", "begin-volume-move", f.core().Revision(), q, state.Applied)
 	limit := f.view().backupLimits[backupLimitKey("", "node-a")]
-	f.apply("shrink-copy-space", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Node: "node-a", Bytes: 65535, Count: 1, StagingBytes: 65536, StagingCount: 1, Original: limit.Original}, state.ConditionFailed)
+	f.apply("shrink-copy-space", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Node: "node-a", Bytes: 65535, Count: 1, StagingBytes: 65536, StagingCount: 1, Original: limit.Original}, state.NotMet)
 	// A second logical source cannot obtain an independent backup allowance.
 	other := f.scope
 	other.ID = "other"
-	f.apply("other", "create-volume", 0, volumeFact(t, other, "node-a", f.node), state.ConditionFailed)
+	f.apply("other", "create-volume", 0, volumeFact(t, other, "node-a", f.node), state.NotMet)
 }
 
 func TestVolumeMoveRevokedPlacementAllowsOnlyOriginalCleanup(t *testing.T) {
@@ -223,7 +223,7 @@ func TestVolumeMoveSingleNodeReservationAndPublicPhase(t *testing.T) {
 	other := f.scope
 	other.ID = "second"
 	ready := volumeFact(t, other, "node-a", f.node)
-	f.apply("second-source", "create-volume", 0, ready, state.ConditionFailed)
+	f.apply("second-source", "create-volume", 0, ready, state.NotMet)
 	// A new source on a policy-controlled node requires its explicit capacity
 	// reservation, so use the existing atomic managed creation reservation.
 	// For this FSM-only test install a signed registered fixture with capacity.
@@ -250,7 +250,7 @@ func TestVolumeMoveSingleNodeReservationAndPublicPhase(t *testing.T) {
 	q.ID = "second"
 	q.Target.Scope = other
 	q.Target.Materialization = "m-second"
-	f.apply("conflicting-node-move", "begin-volume-move", core.Revision(), q, state.ConditionFailed)
+	f.apply("conflicting-node-move", "begin-volume-move", core.Revision(), q, state.NotMet)
 	if len(f.view().Moves()) != 1 {
 		t.Fatal("two node transfer reservations admitted")
 	}

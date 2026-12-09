@@ -97,7 +97,7 @@ func (n *NativeJobs) AttachLogs(ctx context.Context, spec JobSpec, filter *conta
 	if err != nil {
 		return fail(err)
 	}
-	got, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
 		return fail(nativeFailure(ctx))
 	}

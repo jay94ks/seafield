@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
-
-	"github.com/jay94ks/seafield/internal/engineevents"
 )
 
 func TestEngineOpsTableBuilds(t *testing.T) {
@@ -20,7 +18,7 @@ func TestEngineOpsTableBuilds(t *testing.T) {
 }
 
 func TestEngineEventHandlersBuild(t *testing.T) {
-	if _, err := engineevents.New((&Runtime{}).engineEventHandlers(), engineevents.Cursor{}, func(engineevents.Cursor) error { return nil }); err != nil {
+	if _, err := engine.NewEventsConsumer((&Runtime{}).engineEventHandlers(), engine.EventsCursor{}, func(engine.EventsCursor) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -31,8 +29,8 @@ func TestVolumeEngineOpsRegisteredAndNotReadyBeforeStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := map[string]bool{}
-	table.Each(func(p engineops.Purpose, op string) {
-		if p == engineops.Volume {
+	table.Each(func(p engine.OpsPurpose, op string) {
+		if p == engine.OpsVolume {
 			got[op] = true
 		}
 	})
@@ -41,10 +39,10 @@ func TestVolumeEngineOpsRegisteredAndNotReadyBeforeStart(t *testing.T) {
 			t.Fatal("volume op not registered", op)
 		}
 	}
-	body, _ := json.Marshal(volumes.VolumeGetQ{Request: engineops.Request{Schema: 1, Op: "get", OpID: opID(), BootID: bootID()}, Name: "sfc-fixed-x"})
-	a := table.Serve(context.Background(), engineops.Volume, body)
+	body, _ := json.Marshal(volumes.VolumeGetQ{Request: engine.Request{Schema: 1, Op: "get", OpID: opID(), BootID: bootID()}, Name: "sfc-fixed-x"})
+	a := table.Serve(context.Background(), engine.OpsVolume, body)
 	var reply volumes.VolumeGetA
-	if err := json.Unmarshal(a.Body, &reply); err != nil || reply.Result != engineops.NotApplied || reply.Reason != engineops.NotReady {
+	if err := json.Unmarshal(a.Body, &reply); err != nil || reply.Result != engine.OpsNotApplied || reply.Reason != engine.OpsNotReady {
 		t.Fatal(string(a.Body), err)
 	}
 }

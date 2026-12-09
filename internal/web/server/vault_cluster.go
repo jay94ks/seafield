@@ -52,8 +52,9 @@ func (s *Server) handleClusterVault(w http.ResponseWriter, r *http.Request, ws *
 	})
 }
 
-// POST /vault/init {opId, root?} → vault-init {Realm:"", Root}
-// (Expected 0). root defaults to "cluster".
+// POST /vault/init {opId, root?} → vault-init {Realm:"", Root}; POST
+// /t/{t}/vault/init the same for the tenant's Vault (Realm = the tenant).
+// Expected 0. root defaults to "cluster", for a tenant to its ID.
 func (s *Server) handleClusterVaultInit(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
 		OpID string `json:"opId"`
@@ -62,21 +63,29 @@ func (s *Server) handleClusterVaultInit(w http.ResponseWriter, r *http.Request, 
 	if !readJSON(w, r, &req) {
 		return
 	}
+	realm := r.PathValue("t")
 	if req.Root == "" {
 		req.Root = "cluster"
+		if realm != "" {
+			req.Root = realm
+		}
+	}
+	target := "cluster-vault"
+	if realm != "" {
+		target = "vault/" + realm
 	}
 	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
 		if !storageIDRE.MatchString(req.Root) {
 			return "", nil, 0, "", invalid("root: lowercase letters, digits and -, starting with a letter")
 		}
-		p, err := c.Vault(ctx, "", "")
+		p, err := c.Vault(ctx, realm, "")
 		if err != nil {
 			return "", nil, 0, "", err
 		}
 		if p.Collection > 0 || len(p.Items) > 0 {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "the cluster Vault already exists"}
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "this Vault already exists"}
 		}
-		return sfc.ActionVaultInit, control.VaultRealm{Realm: "", Root: req.Root}, 0, "cluster-vault", nil
+		return sfc.ActionVaultInit, control.VaultRealm{Realm: realm, Root: req.Root}, 0, target, nil
 	})
 }
 

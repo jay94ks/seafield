@@ -214,8 +214,55 @@ func TestCheckFuseBundle(t *testing.T) {
 	if _, err := CheckBundle(toOther, inv, up, nil, mounts, []BundleRecord{rec}, ""); code(err) != "members" {
 		t.Fatal("new member on copy 2's disk", err)
 	}
+	// The same partition attached again takes its place back.
+	same := replace
+	same.New = &control.NodeDiskMember{Disk: "sdb", Part: "sdb", UUID: "u-data"}
+	if got, err := CheckBundle(same, inv, up, nil, mounts, []BundleRecord{rec}, ""); err != nil || !got.Rejoin || got.Old != "sdb" || len(got.Fuse) != 0 {
+		t.Fatal("fuse rejoin", got, err)
+	}
+	up[0].State = "ok"
+	if _, err := CheckBundle(same, inv, up, nil, mounts, []BundleRecord{rec}, ""); code(err) != "busy" {
+		t.Fatal("rejoin of a whole bundle", err)
+	}
 	up[0].State = "syncing"
 	if _, err := CheckBundle(replace, inv, up, nil, mounts, []BundleRecord{rec}, ""); code(err) != "busy" {
 		t.Fatal("replace while syncing", err)
+	}
+}
+
+// A mirror member whose disk was pulled and attached again still carries
+// lvm's missing flag: it shows missing (by the disk that has its serial
+// now), the bundle degraded, and Rejoin restores and refreshes it.
+func TestLVMRejoinReturnedMember(t *testing.T) {
+	f := &fakeLVM{}
+	l := f.lvm()
+	records := []BundleRecord{{Schema: 1, Name: "t1", Backend: "lvm", Mode: "mirror", Operation: "o", At: 1, Members: []BundleMemberRecord{{Disk: "sdb", Serial: "S-B", PVUUID: "pv-b"}, {Disk: "sdc", Serial: "S-C", PVUUID: "pv-c"}, {Disk: "sdd", Serial: "S-D", PVUUID: "pv-d"}}}}
+	f.lvs = `{"report":[{"lv":[{"vg_name":"sfc-t1","lv_name":"data","lv_size":"1000","sync_percent":"100.00","vg_tags":"sfc-managed","lv_attr":"rwi-aor-p-"}]}]}`
+	f.pvs = `{"report":[{"pv":[{"pv_name":"/dev/sdb","vg_name":"sfc-t1","pv_uuid":"pv-b","pv_missing":"","pv_attr":"a--"},{"pv_name":"/dev/sde","vg_name":"sfc-t1","pv_uuid":"pv-c","pv_missing":"","pv_attr":"a-m"},{"pv_name":"[unknown]","vg_name":"sfc-t1","pv_uuid":"pv-d","pv_missing":"missing","pv_attr":"a-m"}]}]}`
+	inv := observability.Devices{Disks: []observability.BlockDisk{{Name: "sdb", Serial: "S-B"}, {Name: "sdc", Serial: "OTHER"}, {Name: "sde", Serial: "S-C"}, {Name: "dm-2", Kind: "bundle", Bundle: "t1", Size: 999}}}
+	got := l.Bundles(context.Background(), records, inv)[0]
+	if got.State != "degraded" || got.Members[0].State != "ok" {
+		t.Fatalf("returned member %+v", got)
+	}
+	if c := got.Members[1]; c.State != "missing" || c.Disk != "sde" || c.NameReused {
+		t.Fatalf("returned member shown by its disk now %+v", c)
+	}
+	if d := got.Members[2]; d.State != "missing" || d.Disk != "sdd" || d.NameReused {
+		t.Fatalf("gone member %+v", d)
+	}
+	records[0].Members[2].Disk = "sdc" // its old name is another disk's now
+	if d := l.Bundles(context.Background(), records, inv)[0].Members[2]; !d.NameReused {
+		t.Fatalf("reused name not flagged %+v", d)
+	}
+	f.calls = nil
+	changed, err := l.Rejoin(context.Background(), "t1")
+	calls := strings.Join(f.calls, "|")
+	if err != nil || !changed || !strings.Contains(calls, "pvscan --cache|") || !strings.Contains(calls, "vgextend --restoremissing sfc-t1 /dev/sde|") || strings.Contains(calls, "unknown") || !strings.HasSuffix(calls, "lvchange --refresh sfc-t1/data") {
+		t.Fatal("rejoin", calls, err, changed)
+	}
+	// Nothing returned and the leg is healthy: nothing to do.
+	f.calls, f.pvs, f.lvs = nil, `{"report":[{"pv":[]}]}`, `{"report":[{"lv":[{"vg_name":"sfc-t1","lv_name":"data","lv_attr":"rwi-aor---"}]}]}`
+	if changed, err := l.Rejoin(context.Background(), "t1"); err != nil || changed || strings.Contains(strings.Join(f.calls, "|"), "lvchange") {
+		t.Fatal("idle rejoin", f.calls, err)
 	}
 }

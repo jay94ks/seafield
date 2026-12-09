@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -333,6 +334,45 @@ func TestChangeWatchActualRaftUnix(t *testing.T) {
 	}
 	if !slices.Contains(reasons, "die") {
 		t.Fatal("reasons", reasons)
+	}
+
+	// Deleting alice ends her open watch at its next frame (account delete,
+	// a signed operation of the operator after turning her off).
+	signed := func(id, action string, payload any) {
+		t.Helper()
+		view, err := e.Read(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := policy.Catalog(view.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := catalog.User("alice")
+		raw, _ := json.Marshal(payload)
+		op, err := c.Prepare(ctx, target, operator, id, control.Change{Schema: 1, Action: action, Principal: "operator", Expected: u.Revision, Payload: raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := c.Operation(ctx, target, op, false); err != nil || r.Result == nil || r.Result.Code != state.Applied {
+			t.Fatal(action, r.Code, err)
+		}
+	}
+	signed("disable-alice", "put-user", access.User{ID: "alice", Username: "alice", Enabled: false})
+	signed("delete-alice", control.DeleteUserAction, access.UserDelete{User: "alice"})
+	bus.Publish(eventbus.Event{Topic: eventbus.TopicEngine, Kind: eventbus.KindEngineContainer, Node: "node", Tenant: "a", App: "web", Container: "c1", Reasons: []string{"stop"}, Changed: true})
+	for {
+		select {
+		case <-en.frames:
+			continue
+		case err := <-en.done:
+			if err == nil {
+				t.Fatal("a deleted account's watch ended without an error")
+			}
+		case <-ctx.Done():
+			t.Fatal("a deleted account's watch stayed open")
+		}
+		break
 	}
 }
 

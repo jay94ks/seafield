@@ -3,11 +3,9 @@
 package control
 
 import (
-	"cmp"
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/access"
 	"net/netip"
-	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -76,7 +74,7 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 						if gateway != "both" && gateway != kind {
 							continue
 						}
-						pattern := node + "/" + l.Shared + "/" + kind + "/" + route.Host + "/" + route.Prefix
+						pattern := node + "/" + l.Shared + "/" + kind + "/" + route.Host + "/" + route.Path
 						// Apps of one tenant may serve a host+prefix together
 						// (`app deploy --force`); another tenant never.
 						if prior, ok := sharedRoutes[pattern]; ok && prior.key != key && prior.tenant != scope.Tenant {
@@ -187,7 +185,7 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 					if _, bound := apps.Binding(deployment.ObjectRef{Key: backend.Task, Generation: backend.Generation, Revision: backend.Revision}); !bound {
 						backend.Suspended = true
 					}
-					if wave, active := entry.Inventory.Retirement(); active && wave.KeepExecution && !wave.Preserves(backend.Task) {
+					if wave, active := entry.Inventory.Retirement(); active && wave.KeepExecution && wave.Drains(backend.Task, backend.Generation) {
 						backend.Draining = true
 					}
 				}
@@ -361,158 +359,6 @@ func admitMoveConsumers(p ResourceProjection) error {
 	for _, d := range p.MoveConsumers {
 		if err := admitConsumerUsage(p, used, d.Tenant, d.Node, d.Owner); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-// admitIngressDeclaration checks what an app ingress may claim beyond its
-// tenant's domains (admitTenantIngressHosts): cluster app route hosts stay
-// protected and only a system administrator routes "*". It is checked again
-// at native permit time, so a revoked admin keeps no "*" route.
-func (p Policy) admitIngressDeclaration(s state.State, tenant, actor string, d deployment.IngressDeclaration) error {
-	if err := p.admitClusterAppRouteClaims(s, d); err != nil {
-		return err
-	}
-	shared := false
-	for _, listener := range d.Listeners {
-		shared = shared || listener.Shared != ""
-	}
-	if !shared {
-		return nil
-	}
-	users, err := p.Catalog(s)
-	if err != nil {
-		return err
-	}
-	u, ok := users.User(actor)
-	if !ok || !u.Enabled {
-		return access.ErrDenied
-	}
-	for _, route := range deployment.IngressRoutes(d) {
-		if route.Host == "*" && !u.SystemAdmin {
-			return access.ErrDenied
-		}
-	}
-	return nil
-}
-func (p Policy) admitIngressBlueprint(s state.State, b deployment.Blueprint) error {
-	var others []ingressRouteUse
-	loaded := false
-	for _, step := range b.Steps() {
-		if step.Kind != "ingress" {
-			continue
-		}
-		var d deployment.IngressDeclaration
-		if json.Unmarshal(step.Goal, &d) != nil {
-			return ErrCatalog
-		}
-		if err := p.admitIngressDeclaration(s, b.Scope().Tenant, b.Scope().Actor, d); err != nil {
-			return err
-		}
-		if !loaded {
-			var err error
-			if others, err = p.ingressRouteUses(s); err != nil {
-				return err
-			}
-			loaded = true
-		}
-		if err := p.admitTenantIngressHosts(s, b.Scope().Tenant, d, others); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ingressRouteUse is one host+prefix an accepted app serves on a server's
-// shared listener and gateway.
-type ingressRouteUse struct {
-	Tenant, App                           string
-	Node, Listener, Gateway, Host, Prefix string
-}
-
-func ingressRouteUsesOf(tenant, app, node string, d deployment.IngressDeclaration) []ingressRouteUse {
-	var out []ingressRouteUse
-	for _, l := range d.Listeners {
-		if l.Shared == "" {
-			continue
-		}
-		for _, r := range deployment.IngressRoutes(d) {
-			gateway := cmp.Or(r.Gateway, "local")
-			for _, kind := range []string{"external", "local"} {
-				if gateway == "both" || gateway == kind {
-					out = append(out, ingressRouteUse{tenant, app, cmp.Or(d.Node, node), l.Shared, kind, strings.ToLower(r.Host), r.Prefix})
-				}
-			}
-		}
-	}
-	return out
-}
-
-// ingressRouteUses lists the routes of every accepted app ingress, draining
-// ones included (they still serve until gone).
-func (p Policy) ingressRouteUses(s state.State) ([]ingressRouteUse, error) {
-	projection, err := p.ProjectResources(s)
-	if err != nil {
-		return nil, err
-	}
-	var out []ingressRouteUse
-	for _, g := range projection.Goals {
-		if g.Goal.Kind != "ingress" {
-			continue
-		}
-		var d deployment.IngressDeclaration
-		if json.Unmarshal(g.Goal.Config, &d) != nil {
-			return nil, ErrCatalog
-		}
-		out = append(out, ingressRouteUsesOf(g.Goal.Tenant, g.Goal.App, g.Goal.Node, d)...)
-	}
-	return out, nil
-}
-
-// admitIngressRouteOverlap stops a plan whose new route uses a host+prefix
-// that another app of the same tenant serves on that server and gateway.
-// `app deploy --force` skips it, and both apps then serve the route (the
-// gateway rotates requests across them). Routes this app already serves are
-// not new, so a forced share survives the app's later deploys and CD syncs.
-func (p Policy) admitIngressRouteOverlap(s state.State, b deployment.Blueprint) error {
-	var mine []ingressRouteUse
-	for _, step := range b.Steps() {
-		if step.Kind != "ingress" {
-			continue
-		}
-		var d deployment.IngressDeclaration
-		if json.Unmarshal(step.Goal, &d) != nil {
-			return ErrCatalog
-		}
-		mine = append(mine, ingressRouteUsesOf(b.Scope().Tenant, b.Scope().App, step.Node, d)...)
-	}
-	if len(mine) == 0 {
-		return nil
-	}
-	others, err := p.ingressRouteUses(s)
-	if err != nil {
-		return err
-	}
-	return ingressRouteOverlap(b.Scope().Tenant, b.Scope().App, mine, others)
-}
-
-func ingressRouteOverlap(tenant, app string, mine, others []ingressRouteUse) error {
-	key := func(u ingressRouteUse) ingressRouteUse { u.Tenant, u.App = "", ""; return u }
-	held := map[ingressRouteUse]bool{}
-	for _, o := range others {
-		if o.Tenant == tenant && o.App == app {
-			held[key(o)] = true
-		}
-	}
-	for _, m := range mine {
-		if held[key(m)] {
-			continue
-		}
-		for _, o := range others {
-			if o.Tenant == m.Tenant && o.App != m.App && key(o) == key(m) {
-				return &deployment.InputError{Code: "INGRESS_ROUTE_TAKEN", Path: "x-sfc.ingress." + m.Host + m.Prefix + " (" + o.App + ")"}
-			}
 		}
 	}
 	return nil

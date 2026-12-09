@@ -45,7 +45,7 @@ sfcli --tenant payments registry external list
 sfcli --tenant payments registry external show ghcr
 ```
 
-User typed method `external-registries`는 `Params:{Tenant,After?}`를 받는다. 응답 `Data`는 `{RootRevision,Items,Next,SourcesRevision?}`이며 Items는 최대8개다. 행은 `{Spec,Revision,Deleted,Disabled?,Reader?}`이며 Reader는 `{Node,Owner,Generation,Draining}`만 담는다. 원 서명/Session·자격 값은 포함하지 않는다. 현재 tenant의 Read 또는 ManageRegistry 권한이 필요하다. 여러 페이지를 합칠 때 root revision이 달라지면 혼합하지 않고 처음부터 조회한다. CLI의 상세 조회도 같은 권한·페이지를 사용한다.
+User typed method `external-registries`는 `Params:{Tenant,After?}`를 받는다. 응답 `Data`는 `{RootRevision,Items,Next,SourcesRevision?}`이며 Items는 최대8개다. 행은 `{Spec,Revision,Deleted,Disabled?,Reader?,TenantsOff?}`이며 Reader는 `{Node,Owner,Generation,Draining}`만 담는다. 원 서명/Session·자격 값은 포함하지 않는다. 현재 tenant의 Read 또는 ManageRegistry 권한이 필요하다. `Tenant`를 비우면 클러스터 화면용 페이지이고 ManageCluster가 필요하다. 이 페이지만 `TenantsOff`를 채운다. 여러 페이지를 합칠 때 root revision이 달라지면 혼합하지 않고 처음부터 조회한다. CLI의 상세 조회도 같은 권한·페이지를 사용한다.
 
 ## 작업 공간별 클러스터 저장소 끄기
 
@@ -64,7 +64,7 @@ User typed method `external-registries`는 `Params:{Tenant,After?}`를 받는다
 - `expected`는 그 작업 공간 기록의 revision이다. `external-registries` 응답의 `SourcesRevision`이고, 처음에는 0이다. 모두 다시 켜면 기록이 사라지고 revision은 0으로 돌아간다.
 - 거절: 없는 클러스터 저장소를 끄기, 이미 끈 것을 다시 끄기, 끄지 않은 것을 켜기, 다른 revision은 ConditionFailed다. 형식이 틀리면 Invalid다.
 - 꺼진 저장소도 그 주소의 선택에서는 그대로 이긴다. 그래서 그 작업 공간의 이미지 해석은 `SOURCE_DISABLED`가 되고, 새 배포와 다시 받기가 막힌다. 더 넓은 정의나 익명으로 대체하지 않는다. 이미 돌고 있는 컨테이너는 멈추지 않는다.
-- 작업 공간 페이지의 클러스터 행에는 `Disabled`가 붙는다(`registries` 응답의 클러스터 내장 행과 그 응답의 `SourcesRevision`도 같다). 클러스터 페이지(Tenant 빈 값)에는 붙지 않는다.
+- 작업 공간 페이지의 클러스터 행에는 `Disabled`가 붙는다(`registries` 응답의 클러스터 내장 행과 그 응답의 `SourcesRevision`도 같다). 클러스터 페이지(Tenant 빈 값)에는 붙지 않고, 대신 클러스터 행마다 그 출처를 끈 작업 공간 수 `TenantsOff`가 붙는다(0이면 생략, `registries` 클러스터 페이지의 내장 행도 같다). 어느 작업 공간인지는 보이지 않는다.
 - 변경은 이벤트 `tenant-registry-sources-changed`로 남는다. 작업 공간을 지우면 그 기록도 지운다.
 
 ## 승인·값 공급과 실제 연결 범위

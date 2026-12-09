@@ -3,9 +3,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -70,6 +72,17 @@ func (r *Runtime) runNodeDiskBundle(ctx context.Context, d *nodeDiskRuntime, j *
 	bundles, err := d.bundles()
 	if err != nil {
 		return err
+	}
+	if op.Action == "unbundle" || op.Action == "replace-member" {
+		for _, b := range bundles {
+			if b.Name == op.Bundle && b.Backend == "lvm" {
+				// A member that came back joins first: replace then sees it
+				// copying, and unbundle clears its label too.
+				if _, err := d.lvm.Rejoin(ctx, b.Name); err != nil {
+					logsub.Warnf(logsub.Volume, "node disk bundle rejoin: bundle=%s error=%v", b.Name, err)
+				}
+			}
+		}
 	}
 	current := mergeBundles(d.lvm.Bundles(ctx, bundles, inventory), fuseBundles(bundles, inventory))
 	plan, err := nodedisks.CheckBundle(op, inventory, current, roots, records, bundles, r.dockerRoot(ctx))
@@ -189,7 +202,7 @@ func (r *Runtime) runNodeDiskBundle(ctx context.Context, d *nodeDiskRuntime, j *
 			if err := step("remove", nil); err != nil {
 				return err
 			}
-			if err := d.stopFuse(*plan.Record, true); err != nil {
+			if err := d.stopFuse(*plan.Record, true, goneFuseDirs(*plan.Record, records, inventory)); err != nil {
 				return err
 			}
 			if err := step("done", map[string][]byte{key: nil}); err != nil {
@@ -221,7 +234,16 @@ func (r *Runtime) runNodeDiskBundle(ctx context.Context, d *nodeDiskRuntime, j *
 				return err
 			}
 		}
-		if err := step("done", map[string][]byte{key: nil}); err != nil {
+		// A member that is away keeps its lvm label; it is cleared when
+		// that disk is attached again (clearOrphanPVs).
+		last := map[string][]byte{key: nil}
+		for _, m := range plan.Record.Members {
+			if (m.Serial != "" || m.WWN != "") && !slices.Contains(disks, currentMemberDisk(plan.Current, m)) {
+				o := orphanPV{Schema: 1, Bundle: op.Bundle, Serial: m.Serial, WWN: m.WWN, PVUUID: m.PVUUID, At: time.Now().Unix()}
+				last[o.key()] = diskJSON(o)
+			}
+		}
+		if err := step("done", last); err != nil {
 			return err
 		}
 		if plan.Mount != nil {
@@ -288,12 +310,14 @@ func (r *Runtime) activateBundles(ctx context.Context, d *nodeDiskRuntime, inven
 	d.wmu.Unlock()
 	for _, b := range bundles {
 		if b.Backend == "fuse" {
+			d.renameFuseMembers(&b, inventory)
 			loop := nodedisks.LoopFor(d.host.Sys, diskfs.DiskFile(b.Name))
 			if diskfs.Running(b.Name, 0) && loop != "" {
 				if err := d.reloadFuse(ctx, &b); err != nil {
 					d.warn(nodedisks.Record{UUID: "bundle/" + b.Name, Path: b.Name}, "bundle-layout-not-applied")
 				} else {
 					d.warn(nodedisks.Record{UUID: "bundle/" + b.Name, Path: b.Name}, "")
+					d.rejoinFuse(ctx, b)
 				}
 				d.retry(b.Name, nil)
 				continue
@@ -325,6 +349,7 @@ func (r *Runtime) activateBundles(ctx context.Context, d *nodeDiskRuntime, inven
 		active := slices.ContainsFunc(inventory.Disks, func(disk observability.BlockDisk) bool { return disk.Kind == "bundle" && disk.Bundle == b.Name })
 		if active {
 			d.retry(b.Name, nil)
+			d.rejoinLVM(ctx, b.Name)
 			continue
 		}
 		if !d.retryDue(b.Name) {
@@ -339,6 +364,160 @@ func (r *Runtime) activateBundles(ctx context.Context, d *nodeDiskRuntime, inven
 		changed = true
 	}
 	return changed
+}
+
+// rejoinLVM takes back members whose disks were attached again (LVM.Rejoin)
+// once each time the set of disks changes, and once after sfcd starts.
+func (d *nodeDiskRuntime) rejoinLVM(ctx context.Context, name string) {
+	d.wmu.Lock()
+	if d.rejoined == nil {
+		d.rejoined = map[string]string{}
+	}
+	due := d.rejoined[name] != d.diskSet
+	d.rejoined[name] = d.diskSet
+	d.wmu.Unlock()
+	if !due {
+		return
+	}
+	if changed, err := d.lvm.Rejoin(ctx, name); err != nil {
+		logsub.Warnf(logsub.Volume, "node disk bundle rejoin: bundle=%s error=%v", name, err)
+	} else if changed {
+		logsub.Infof(logsub.Volume, "node disk bundle member rejoined: bundle=%s", name)
+	}
+}
+
+var errRejoined = errors.New("rejoined")
+
+// renameFuseMembers keeps a fuse bundle record's member names current
+// (found by partition UUID), so a member that later goes away is shown
+// under the name it last had.
+func (d *nodeDiskRuntime) renameFuseMembers(b *nodedisks.BundleRecord, inventory observability.Devices) {
+	changed := false
+	for i, m := range b.Members {
+		for _, dk := range inventory.Disks {
+			for _, p := range dk.Parts {
+				if m.UUID != "" && p.UUID == m.UUID && (m.Disk != dk.Name || m.Part != p.Name) {
+					b.Members[i].Disk, b.Members[i].Part, changed = dk.Name, p.Name, true
+				}
+			}
+		}
+	}
+	if changed && b.Valid() {
+		if err := d.db.Write(map[string][]byte{"bundle/" + b.Name: diskJSON(*b)}); err != nil {
+			logsub.Warnf(logsub.Volume, "node disk journal: bundle=%s error=%v", b.Name, err)
+		}
+	}
+}
+
+// orphanPV is a member of an unbundled lvm bundle that was away then: its
+// disk still carries the bundle's lvm label, which is wiped when the disk
+// (by serial or WWN, and PV UUID) is attached again.
+type orphanPV struct {
+	Schema                      uint8
+	Bundle, Serial, WWN, PVUUID string
+	At                          int64
+}
+
+func (o orphanPV) key() string { return "orphan-pv/" + cmp.Or(o.PVUUID, o.Serial, o.WWN) }
+
+// currentMemberDisk is the disk name the bundle's state shows for m now
+// ("" when it is missing there).
+func currentMemberDisk(current *observability.BlockBundle, m nodedisks.BundleMemberRecord) string {
+	if current == nil {
+		return ""
+	}
+	for _, c := range current.Members {
+		if c.State != "missing" && (m.Serial != "" && c.Serial == m.Serial || m.WWN != "" && c.WWN == m.WWN) {
+			return c.Disk
+		}
+	}
+	return ""
+}
+
+func (d *nodeDiskRuntime) orphanPVs() ([]orphanPV, error) {
+	rows, err := d.db.Scan("orphan-pv/")
+	if err != nil {
+		return nil, err
+	}
+	out := []orphanPV{}
+	for _, raw := range rows {
+		if o, e := schema.Decode[orphanPV](raw); e == nil && o.Schema == 1 {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+// clearOrphanPVs wipes the lvm label off a returned member of an unbundled
+// bundle. A disk that is in use, formatted since, or whose label is another
+// PV's is left alone, and its entry dropped.
+func (d *nodeDiskRuntime) clearOrphanPVs(ctx context.Context, orphans []orphanPV, inventory observability.Devices) {
+	for _, o := range orphans {
+		var disk *observability.BlockDisk
+		for i, dk := range inventory.Disks {
+			if dk.Kind == "" && (o.Serial != "" && dk.Serial == o.Serial || o.WWN != "" && dk.WWN == o.WWN) {
+				disk = &inventory.Disks[i]
+			}
+		}
+		if disk == nil {
+			continue // still away
+		}
+		labelled := disk.Class == "unused" && slices.ContainsFunc(disk.Parts, func(p observability.BlockPart) bool {
+			return p.Name == disk.Name && p.Filesystem == "LVM2_member" && !p.Busy()
+		})
+		if labelled && o.PVUUID != "" {
+			pvs, err := d.lvm.PVUUIDs(ctx, o.Bundle)
+			if err != nil {
+				continue // try again on the next check
+			}
+			labelled = pvs["/dev/"+disk.Name] == o.PVUUID
+		}
+		if labelled {
+			if err := d.host.WipePart(disk.Name); err != nil {
+				logsub.Warnf(logsub.Volume, "node disk orphan label: disk=%s bundle=%s error=%v", disk.Name, o.Bundle, err)
+				continue
+			}
+			logsub.Infof(logsub.Volume, "node disk orphan label wiped: disk=%s bundle=%s", disk.Name, o.Bundle)
+		}
+		if err := d.db.Write(map[string][]byte{o.key(): nil}); err != nil {
+			logsub.Warnf(logsub.Volume, "node disk journal: orphan=%s error=%v", o.key(), err)
+		}
+	}
+}
+
+// rejoinFuse asks a degraded fuse mirror's server to take back a copy
+// whose member directories can be reached again (diskfs Rejoin on SIGHUP):
+// once each time the set of disks changes, then spaced like activations.
+func (d *nodeDiskRuntime) rejoinFuse(ctx context.Context, b nodedisks.BundleRecord) {
+	status, ok := diskfs.ReadStatus(b.Name)
+	if !ok || status.State != "degraded" || b.Mode != "mirror" {
+		return
+	}
+	for _, m := range b.Members {
+		if st, err := os.Stat(m.Dir); err != nil || !st.IsDir() {
+			return // a member is still away; its mount comes back first
+		}
+	}
+	key := "rejoin/" + b.Name
+	d.wmu.Lock()
+	if d.rejoined == nil {
+		d.rejoined = map[string]string{}
+	}
+	fresh := d.rejoined[key] != d.diskSet
+	d.rejoined[key] = d.diskSet
+	d.wmu.Unlock()
+	if !fresh && !d.retryDue(key) {
+		return
+	}
+	err := diskfs.Reload(ctx, b.Name)
+	// Spaced even when it worked: a disk that fails again right away is
+	// not filled from the start every check.
+	d.retry(key, cmp.Or(err, errRejoined))
+	if err != nil {
+		logsub.Warnf(logsub.Volume, "node disk bundle rejoin: bundle=%s error=%v", b.Name, err)
+		return
+	}
+	logsub.Infof(logsub.Volume, "node disk bundle member rejoined: bundle=%s", b.Name)
 }
 
 // activationRetry spaces failed bundle activations: 1 minute, doubling to

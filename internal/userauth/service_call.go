@@ -72,6 +72,13 @@ func (c Client) CallService(ctx context.Context, peer sfcp.Peer, session access.
 }
 
 func (c Client) serviceCallExchange(ctx context.Context, peer sfcp.Peer, body []byte, kind uint8, makeEnvelope func(*sfcp.Session) (Envelope, error)) (reply Reply, err error) {
+	return c.bodyExchange(ctx, peer, body, kind, func(r Reply) bool { _, ok := callResult(r); return ok }, makeEnvelope)
+}
+
+// bodyExchange sends one user request whose body follows as input frames
+// after "continue". answered says whether an "ok" reply that comes before
+// "continue" is a complete answer (a result that needs no body).
+func (c Client) bodyExchange(ctx context.Context, peer sfcp.Peer, body []byte, kind uint8, answered func(Reply) bool, makeEnvelope func(*sfcp.Session) (Envelope, error)) (reply Reply, err error) {
 	if c.Mesh == nil || c.Self == nil || c.Mesh.LocalKey() != sfcp.Identity(c.Self.Public) || len(body) > servicecall.MaxBody {
 		return reply, sfcp.ErrAdmission
 	}
@@ -117,7 +124,7 @@ func (c Client) serviceCallExchange(ctx context.Context, peer sfcp.Peer, body []
 		if streamEOF(stream) != nil {
 			return ready, sfcp.ErrFrame
 		}
-		if _, ok := callResult(ready); ready.Code == "ok" && ok {
+		if ready.Code == "ok" && answered(ready) {
 			return ready, nil
 		}
 		return ready, &Error{Code: ready.Code, Phase: sfcp.Completed}

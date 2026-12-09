@@ -116,7 +116,7 @@ func (d *nodeDiskRuntime) startFuse(ctx context.Context, rec nodedisks.BundleRec
 
 // stopFuse detaches the loop device, stops the server and, when remove is
 // set, deletes the chunk files and the spec.
-func (d *nodeDiskRuntime) stopFuse(rec nodedisks.BundleRecord, remove bool) error {
+func (d *nodeDiskRuntime) stopFuse(rec nodedisks.BundleRecord, remove bool, gone []string) error {
 	if loop := nodedisks.LoopFor(d.host.Sys, diskfs.DiskFile(rec.Name)); loop != "" {
 		if err := nodedisks.DetachLoop(loop); err != nil {
 			return err
@@ -129,6 +129,11 @@ func (d *nodeDiskRuntime) stopFuse(rec nodedisks.BundleRecord, remove bool) erro
 		return nil
 	}
 	if spec, err := fuseSpec(rec); err == nil {
+		// A pulled member's chunks stay behind: its directory cannot be
+		// reached, and the disk is formatted before it is used again.
+		for i := range spec.Copies {
+			spec.Copies[i] = slices.DeleteFunc(spec.Copies[i], func(c diskfs.ChunkSpec) bool { return slices.Contains(gone, c.Dir) })
+		}
 		if err := diskfs.Remove(spec); err != nil {
 			return nodedisks.Refusal{Code: "io", Detail: err.Error()}
 		}
@@ -146,6 +151,16 @@ func (d *nodeDiskRuntime) stopFuse(rec nodedisks.BundleRecord, remove bool) erro
 // leaves the old layout, which is still whole; one after it leaves the new
 // layout with its marks, and the next check reloads the server.
 func (d *nodeDiskRuntime) replaceFuseMember(ctx context.Context, j *nodeDiskJournal, op control.NodeDiskOp, plan nodedisks.BundlePlan, step func(string, map[string][]byte) error) error {
+	if plan.Rejoin {
+		if err := step("rejoin", nil); err != nil {
+			return err
+		}
+		if err := diskfs.Reload(ctx, op.Bundle); err != nil {
+			return nodedisks.Refusal{Code: "io", Detail: err.Error()}
+		}
+		j.Result.Disk, j.Result.Part = op.New.Disk, op.New.Part
+		return nil
+	}
 	rec := *plan.Record
 	rec.Members = slices.Clone(rec.Members)
 	m := plan.Fuse[0]
@@ -306,6 +321,14 @@ func fuseBundles(records []nodedisks.BundleRecord, devices observability.Devices
 			if st, err := os.Stat(m.Dir); err != nil || !st.IsDir() {
 				member.State = "missing"
 			}
+			if !fuseMemberNames(&member, m, devices) && m.UUID != "" && len(devices.Disks) > 0 {
+				// Its disk is gone; the server notices only on the next
+				// read or write of that copy.
+				member.State = "missing"
+				if b.State == "ok" || b.State == "syncing" {
+					b.State = "degraded"
+				}
+			}
 			if r.Allocation == "grow" && member.State != "missing" {
 				member.Pending, member.SpaceLow = growPending(r, m, devices)
 			}
@@ -314,6 +337,26 @@ func fuseBundles(records []nodedisks.BundleRecord, devices observability.Devices
 		out = append(out, b)
 	}
 	return out
+}
+
+// fuseMemberNames shows a member under the names its partition (by UUID)
+// has now, or flags that its recorded name belongs to another disk.
+// It says whether the partition is there.
+func fuseMemberNames(member *observability.BundleMember, m nodedisks.BundleMemberRecord, devices observability.Devices) bool {
+	for _, d := range devices.Disks {
+		for _, p := range d.Parts {
+			if m.UUID != "" && p.UUID == m.UUID {
+				member.Disk, member.Part = d.Name, p.Name
+				return true
+			}
+		}
+	}
+	for _, d := range devices.Disks {
+		if d.Name == m.Disk {
+			member.NameReused = true
+		}
+	}
+	return false
 }
 
 // growPending is how many bytes member m of grow bundle r has still to
@@ -350,3 +393,26 @@ func growPending(r nodedisks.BundleRecord, m nodedisks.BundleMemberRecord, devic
 
 // detachMount lazily unmounts a broken mount (its fuse server died).
 func detachMount(path string) { _ = unix.Unmount(path, unix.MNT_DETACH) }
+
+// goneFuseDirs lists the chunk directories of rec's members whose partition
+// is not in inventory, or whose mount is one a pulled disk left (DeadMount).
+func goneFuseDirs(rec nodedisks.BundleRecord, records []nodedisks.Record, inventory observability.Devices) []string {
+	gone := []string{}
+	for _, m := range rec.Members {
+		present := false
+		for _, dk := range inventory.Disks {
+			for _, p := range dk.Parts {
+				present = present || m.UUID != "" && p.UUID == m.UUID
+			}
+		}
+		for _, r := range records {
+			if r.UUID == m.UUID && nodedisks.DeadMount(r.Path, inventory) {
+				present = false
+			}
+		}
+		if !present {
+			gone = append(gone, m.Dir)
+		}
+	}
+	return gone
+}

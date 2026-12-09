@@ -8,9 +8,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"github.com/jay94ks/seafield/internal/cluster/recovery"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"io"
+	"time"
 
 	"github.com/hashicorp/raft"
 )
@@ -24,7 +24,7 @@ type fsmSnapshot struct {
 	state         state.State
 	cluster       string
 	position      uint64
-	meta          recovery.Metadata
+	meta          RecoveryMetadata
 	configuration []byte
 }
 type countedWriter struct {
@@ -71,7 +71,7 @@ func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {
 	if err := state.EncodeTo(count, s.state); err != nil {
 		return nil, err
 	}
-	s.meta = recovery.Metadata{Schema: 1, Index: s.state.Index(), Term: term, Size: int(count.n), Configuration: sha256.Sum256(s.configuration)}
+	s.meta = RecoveryMetadata{Schema: 1, Index: s.state.Index(), Term: term, Size: int(count.n), Configuration: sha256.Sum256(s.configuration)}
 	copy(s.meta.Digest[:], hash.Sum(nil))
 	return s, nil
 }
@@ -111,6 +111,10 @@ func (s *fsmSnapshot) Release() { s.state = state.State{}; s.configuration = nil
 
 func (f *fsm) Restore(source io.ReadCloser) error {
 	defer source.Close()
+	if !f.replay.opened.IsZero() && f.replay.restoreStart.IsZero() {
+		f.replay.restoreStart = time.Now()
+		defer func() { f.replay.restoreEnd = time.Now() }()
+	}
 	header := make([]byte, snapshotHeaderSize)
 	if _, err := io.ReadFull(source, header); err != nil {
 		return err
@@ -125,7 +129,7 @@ func (f *fsm) Restore(source io.ReadCloser) error {
 	if _, err := io.ReadFull(source, configuration); err != nil {
 		return err
 	}
-	meta := recovery.Metadata{Schema: 1, Index: binary.LittleEndian.Uint64(header[56:64]), Term: binary.LittleEndian.Uint64(header[48:56]), Size: int(dataSize)}
+	meta := RecoveryMetadata{Schema: 1, Index: binary.LittleEndian.Uint64(header[56:64]), Term: binary.LittleEndian.Uint64(header[48:56]), Size: int(dataSize)}
 	copy(meta.Configuration[:], header[76:108])
 	copy(meta.Digest[:], header[108:140])
 	if meta.Configuration != sha256.Sum256(configuration) {
@@ -140,7 +144,7 @@ func (f *fsm) Restore(source io.ReadCloser) error {
 			return errors.New("invalid snapshot configuration index")
 		}
 	}
-	verified, err := recovery.Verify(meta, source)
+	verified, err := RecoveryVerify(meta, source)
 	if err != nil {
 		return err
 	}

@@ -20,11 +20,13 @@
 | `dns` | [바깥 이름 확인 서버 상태와 실패 기록](dns.md) |
 | `route` | [테넌트 사이 연결](route.md) |
 | `volume` | [볼륨](volume.md) |
+| `backup-store` | [백업 저장소](backup-store.md) |
 | `registry` | [내장 registry와 외부 이미지 출처](registry.md) |
 | `image` | [registry 안의 이미지](image.md) |
 | `build` | [이미지 빌드](build.md) |
 | `secret` | [Secret과 그룹](secret.md) |
 | `cd` | [Git 브랜치에서 앱 배포하기](cd.md) |
+| `approval` | [승인 대기](approval.md) |
 | `standalone` | [앱 밖의 단독 컨테이너](standalone.md) |
 | `lifecycle` | [lifecycle 스크립트와 정책](lifecycle.md) |
 | `ingress` | [앱의 인그레스 보기와 제어](ingress.md) |

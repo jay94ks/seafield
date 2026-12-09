@@ -39,6 +39,29 @@ func refused(err error) bool {
 // transientPause is how long a waiting path rests after a transient refusal.
 var transientPause = time.Second
 
+// transientLimit bounds how long a waiting path keeps asking again while
+// every answer is a transient refusal. An election or a lost reply clears
+// within seconds; a book the server cannot read answers "unavailable" for
+// ever, and sfcli then stops with that answer instead of waiting on it.
+var transientLimit = 2 * time.Minute
+
+// transientRun counts one unbroken run of transient refusals.
+type transientRun struct{ since time.Time }
+
+// again reports whether err is a transient refusal and the run it belongs
+// to is still shorter than transientLimit. Any other answer, nil included,
+// ends the run.
+func (r *transientRun) again(err error) bool {
+	if !transient(err) {
+		r.since = time.Time{}
+		return false
+	}
+	if r.since.IsZero() {
+		r.since = time.Now()
+	}
+	return time.Since(r.since) < transientLimit
+}
+
 // pauseFor waits d, or reports false once ctx ends first.
 func pauseFor(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
@@ -57,7 +80,8 @@ func pauseFor(ctx context.Context, d time.Duration) bool {
 // server deduplicates by its ID, so a retry never makes a second change.
 func settleSend[R any](ctx context.Context, first, again func() (R, error)) (R, error) {
 	reply, err := first()
-	for transient(err) && pauseFor(ctx, transientPause) {
+	var run transientRun
+	for run.again(err) && pauseFor(ctx, transientPause) {
 		reply, err = again()
 	}
 	return reply, err

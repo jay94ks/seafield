@@ -46,12 +46,14 @@ func (s Service) forwardContainerSession(ctx context.Context, conn *sfcp.Session
 		defer remote.Close()
 	}
 	if err != nil {
-		code := "unavailable"
+		out := ContainerSessionReply{Code: "unavailable"}
 		var failure *Error
 		if errors.As(err, &failure) && failure.Phase == sfcp.Completed {
-			code = failure.Code
+			// The owner's reason (an expired exec record, its server)
+			// reaches the caller too.
+			out.Code, out.Refusal = failure.Code, failure.Refusal
 		}
-		return containerSessionReply(stream, frame, digest, ContainerSessionReply{Code: code})
+		return containerSessionReply(stream, frame, digest, out)
 	}
 	if q.Method != "open" {
 		return containerSessionReply(stream, frame, digest, reply)
@@ -63,6 +65,9 @@ func (s Service) forwardContainerSession(ctx context.Context, conn *sfcp.Session
 	if err != nil {
 		return err
 	}
+	// The relay checks a renewal for its own deadline and passes it on;
+	// sending it moves the deadline of the stream to the owner too.
+	local.renewal, local.passRenew = s.streamRenewal(*envelope.Session), true
 	defer local.releaseContext()
 	done := make(chan error, 2)
 	pump := func(from, to *ContainerChannel) {

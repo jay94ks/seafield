@@ -43,6 +43,9 @@ func Validate(t Tree) error {
 		if p.ID != PointID(p.Kind, p.Address) {
 			return refuse(CodeInvalid, p.Address.String(), "point id")
 		}
+		if p.Request != nil && (!p.Pending || p.Request.By == "" || len(p.Request.By) > 256 || p.Request.At <= 0) {
+			return refuse(CodeInvalid, p.Address.String(), "request")
+		}
 		if p.Kind == PointPort {
 			addGroup(p.Address)
 			if err := validPorts(p); err != nil {
@@ -129,15 +132,18 @@ func validSlot(s Slot) error {
 		if s.Rotation != nil && !slices.Contains([]string{"round-robin", "weighted", "least-request", "hash", "random", "failover"}, s.Rotation.Method) {
 			return refuse(CodeInvalid, at, "rotation %q", s.Rotation.Method)
 		}
+		if s.Recheck != 0 && (s.Recheck < RecheckMin || s.Recheck > RecheckMax) {
+			return refuse(CodeInvalid, at, "recheck %ds: 10 to 300 seconds", s.Recheck)
+		}
 	case SlotStatic:
-		if s.Static == nil || len(s.Entries) != 0 || s.Redirect != nil || s.Rotation != nil {
+		if s.Static == nil || len(s.Entries) != 0 || s.Redirect != nil || s.Rotation != nil || s.Recheck != 0 {
 			return refuse(CodeOpNotAllowed, at, "a static slot holds one reply")
 		}
 		if len(s.Static.Body) > StaticBodyMax || s.Static.Status < 100 || s.Static.Status > 599 {
 			return refuse(CodeInvalid, at, "static reply")
 		}
 	case SlotRedirect:
-		if s.Redirect == nil || s.Redirect.To == "" || len(s.Entries) != 0 || s.Static != nil || s.Rotation != nil {
+		if s.Redirect == nil || s.Redirect.To == "" || len(s.Entries) != 0 || s.Static != nil || s.Rotation != nil || s.Recheck != 0 {
 			return refuse(CodeOpNotAllowed, at, "a redirect slot holds one address")
 		}
 	default:

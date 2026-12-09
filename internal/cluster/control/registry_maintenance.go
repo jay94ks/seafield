@@ -339,13 +339,13 @@ func (p Policy) reduceRegistryMaintenance(s state.State, cmd state.Command) (map
 	}
 	held, e := p.registryMaintenancePending(s, q.Tenant, q.RegistryID(), q.External != nil)
 	if p.maintenanceCurrentRun(s, q, op.At) != nil || e != nil || held {
-		return nil, state.ConditionFailed
+		return state.Refuse("the registry is not running or maintenance is pending")
 	}
 	if op.Change.Action == RegistryPruneAction && p.pruneAdmission(s, q) != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the prune is not admitted")
 	}
 	if op.Change.Action == "delete-registry-image" && p.maintenanceDeleteAdmission(s, q) != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the image delete is not admitted")
 	}
 	// Native refusal has an original asynchronous result (IMAGE_IN_USE), not
 	// an indistinguishable generic CAS failure. The pending fence is installed
@@ -354,8 +354,8 @@ func (p Policy) reduceRegistryMaintenance(s state.State, cmd state.Command) (map
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if code := jobs.Begin(RegistryMaintenanceRecord{Origin: op, Change: q, State: "queued", Revision: 1, At: uint64(op.At)}, nil, nil); code != state.Applied {
-		return nil, code
+	if code, why := jobs.Begin(RegistryMaintenanceRecord{Origin: op, Change: q, State: "queued", Revision: 1, At: uint64(op.At)}, nil, nil); code != state.Applied {
+		return state.Refuse(why)
 	}
 	return p.registryMaintenanceCheckpoint(s, jobs)
 }

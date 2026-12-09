@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -56,13 +57,6 @@ func (m *Manager) SetRuntimeControls(revision uint64, controls []RuntimeControl)
 		i.applyRuntimeControlsLocked()
 		i.mu.Unlock()
 	}
-	m.gatewayMu.Lock()
-	defer m.gatewayMu.Unlock()
-	for _, g := range m.gateways {
-		g.mu.Lock()
-		g.rebuildLocked()
-		g.mu.Unlock()
-	}
 	return nil
 }
 
@@ -72,7 +66,7 @@ const (
 	HoldLowWeight = "low-weight"
 )
 
-// SetTrafficHolds installs the committed owned VPS traffic holds, node name
+// SetTrafficHolds installs the committed owned VPS traffic holds, node id
 // to mode. An exclude hold leaves the node's backends out unless nothing else
 // can serve the route; a low-weight hold gives them a small share. Requests in
 // flight keep their backend.
@@ -113,15 +107,11 @@ func (i *instance) applyRuntimeControlsLocked() {
 		timer.Stop()
 	}
 	i.controlTimers = nil
-	i.controlBalances = map[string]Balance{}
 	i.controlBackendDrains = map[string]ControlDrain{}
 	i.controlDrain = ControlDrain{}
 	for _, c := range i.manager.controls {
 		if c.Tenant != i.record.Spec.Tenant || c.App != i.record.Spec.App {
 			continue
-		}
-		if c.Balance != nil {
-			i.controlBalances[c.Route] = *c.Balance
 		}
 		if c.Drain != nil {
 			d := *c.Drain
@@ -173,25 +163,16 @@ func (i *instance) backendControlExpired(id string, now uint64) bool {
 	}
 	return false
 }
-func (i *instance) controlledRoutes(s Spec) Spec {
-	if len(i.controlBalances) == 0 {
-		return s
-	}
-	s.Routes = slices.Clone(s.Routes)
-	for at := range s.Routes {
-		if balance, ok := i.controlBalances[s.Routes[at].ID]; ok {
-			s.Routes[at].Balance = &balance
-		}
-	}
-	return s
-}
 
 // ValidateLocalGateways is an adapter observation. Callers sign its exact
 // configuration before proposing a management change; the Raft reducer never
 // enumerates interfaces or depends on another machine's clock.
 func ValidateLocalGateways(c GatewayConfiguration) error {
-	if c.Validate() != nil || len(c.External.AllowedSources) != 0 {
-		return ErrRoute
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if len(c.External.AllowedSources) != 0 {
+		return fmt.Errorf("%w: external: sources are only for the local gateway (the external one takes every source)", ErrRoute)
 	}
 	addresses, err := net.InterfaceAddrs()
 	if err != nil {
@@ -216,7 +197,7 @@ func ValidateLocalGateways(c GatewayConfiguration) error {
 				}
 			}
 			if !present {
-				return errors.New("INGRESS_ADDRESS_NOT_LOCAL")
+				return fmt.Errorf("INGRESS_ADDRESS_NOT_LOCAL: %s is not an address of this node", a)
 			}
 		}
 	}
@@ -253,6 +234,7 @@ func (m *Manager) UpdateGateways(ctx context.Context, c GatewayConfiguration, re
 	if marshal(c) == marshal(m.gatewayConfiguration) && m.gatewayError == "" && len(m.gatewayRetirements) == 0 {
 		m.gatewayRevision = revision
 		m.gatewayError = ""
+		m.settleGatewaySocketsLocked()
 		m.gatewayMu.Unlock()
 		return nil
 	}
@@ -283,7 +265,7 @@ func (m *Manager) UpdateGateways(ctx context.Context, c GatewayConfiguration, re
 				previous.mu.Unlock()
 				wanted[l.ID] = previous
 			} else {
-				wanted[l.ID] = &sharedGateway{manager: m, kind: pair.kind, definition: l, allowed: sources, bindings: map[string]gatewayBinding{}}
+				wanted[l.ID] = &sharedGateway{manager: m, kind: pair.kind, definition: l, allowed: sources}
 			}
 		}
 	}
@@ -291,14 +273,6 @@ func (m *Manager) UpdateGateways(ctx context.Context, c GatewayConfiguration, re
 		if wanted[id] != g {
 			retiring = append(retiring, g)
 		}
-	}
-	// Remove routing admission first; requests that already hold a binding keep
-	// their original instance/backend lease until SDK shutdown completes.
-	for _, g := range retiring {
-		g.mu.Lock()
-		g.bindings = map[string]gatewayBinding{}
-		g.rebuildLocked()
-		g.mu.Unlock()
 	}
 	m.gatewayRetirements = append(m.gatewayRetirements, retiring...)
 	retiring = slices.Clone(m.gatewayRetirements)
@@ -322,33 +296,6 @@ func (m *Manager) UpdateGateways(ctx context.Context, c GatewayConfiguration, re
 	m.gatewayMu.Lock()
 	m.gatewayRetirements = nil
 	m.gatewayMu.Unlock()
-	// Bindings are derived from still-owned instances under the same lock order
-	// as ordinary reconciliation. No retired app or foreign listener is adopted.
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, i := range m.instances {
-		i.mu.Lock()
-		if !i.record.Gone && !i.record.Spec.Lifecycle.Drain {
-			for _, l := range i.record.Spec.Listeners {
-				if l.Shared != "" {
-					m.gatewayMu.Lock()
-					enabled := m.gateways[l.Shared] != nil
-					m.gatewayMu.Unlock()
-					if !enabled {
-						continue
-					}
-					if err := m.attachShared(i, i.record.Spec, l); err != nil {
-						i.mu.Unlock()
-						m.gatewayMu.Lock()
-						m.gatewayError = "GATEWAY_BINDING_FAILED"
-						m.gatewayMu.Unlock()
-						return err
-					}
-				}
-			}
-		}
-		i.mu.Unlock()
-	}
 	m.gatewayMu.Lock()
 	defer m.gatewayMu.Unlock()
 	for _, g := range m.gateways {
@@ -365,9 +312,20 @@ func (m *Manager) UpdateGateways(ctx context.Context, c GatewayConfiguration, re
 	m.gatewayConfiguration = c
 	m.gatewayRevision = revision
 	m.gatewayError = ""
+	m.settleGatewaySocketsLocked()
 	return nil
 }
 func (g *sharedGateway) shutdown(ctx context.Context) error {
+	if err := g.drain(ctx); err != nil {
+		return err
+	}
+	g.forgetSockets()
+	return nil
+}
+
+// drain stops accepting and waits for the requests in flight. The
+// listening sockets stay in the fd store (shutdown forgets them).
+func (g *sharedGateway) drain(ctx context.Context) error {
 	g.mu.Lock()
 	server, qs, listener, packet := g.server, g.quic, g.listener, g.packet
 	g.mu.Unlock()
@@ -387,9 +345,6 @@ func (g *sharedGateway) shutdown(ctx context.Context) error {
 		_ = packet.Close()
 	}
 	g.workers.Wait()
-	if g.inherited != nil {
-		g.inherited.workers.Wait()
-	}
 	g.mu.Lock()
 	g.server, g.quic, g.listener, g.packet = nil, nil, nil, nil
 	g.mu.Unlock()

@@ -108,7 +108,7 @@ func composeApproval(c Client, session access.Session, id string, origin control
 	if c.Verify(session) != nil || origin.VerifyOriginal(c.Cluster) != nil || origin.Session.User != session.User || operation != id || tenant != target.Tenant || app != target.App || deployment != target.Deployment || target.User != session.User || target.RequesterKey != origin.Session.Key || target.Cluster != c.Cluster || target.ApprovalID == "" || peer.ID == "" || peer.Key == "" || peer.Endpoint == "" {
 		return ComposeApprovalAttempt{}, ErrPrivateState
 	}
-	cmd, err := origin.Command()
+	cmd, err := origin.SignedCommand()
 	if err != nil {
 		return ComposeApprovalAttempt{}, err
 	}

@@ -19,7 +19,6 @@ import (
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
-	"github.com/moby/moby/client"
 )
 
 // installedTopology consumes the SDK configuration already checked against the
@@ -78,10 +77,10 @@ func (r *Runtime) reconcileNodeLifecycle(ctx context.Context, local cluster.View
 		return nil
 	}
 	defer r.inputLife.Unlock()
-	if !r.vaultApprovalLife.TryLock() {
+	if !r.vault.approvalLife.TryLock() {
 		return nil
 	}
-	defer r.vaultApprovalLife.Unlock()
+	defer r.vault.approvalLife.Unlock()
 	if !r.life.TryLock() {
 		return nil
 	}
@@ -136,7 +135,7 @@ func (r *Runtime) reconcileNodeLifecycle(ctx context.Context, local cluster.View
 		return membership.ErrMember
 	}
 	if work.Node.Pending.Action == lifecycle.Restore && r.docker != nil {
-		if _, err := r.docker.API.Ping(ctx, client.PingOptions{}); err != nil {
+		if _, err := r.docker.Ping(ctx); err != nil {
 			return err
 		}
 	}
@@ -172,13 +171,20 @@ func (r *Runtime) stopNodePacketPlanes() error {
 
 // syncMemberConfiguration publishes only a changed, actually installed prefix.
 // The same Directory checkpoint settles the original removal A2 atomically.
-func (r *Runtime) syncMemberConfiguration(ctx context.Context) error {
-	r.memberMu.Lock()
-	defer r.memberMu.Unlock()
-	view, d, err := r.members(ctx, false)
-	if err != nil {
-		return err
-	}
+// view and d are the member loop's pass view. They decide only whether the
+// installed configuration differs from the published one; a difference is
+// re-read at the quorum view before anything is reported, and a newer
+// published change is an object change that runs the loop again.
+func (r *Runtime) syncMemberConfiguration(ctx context.Context, view cluster.View, d membership.Directory) error {
+	r.member.mu.Lock()
+	defer r.member.mu.Unlock()
+	return r.syncMemberConfigurationLocked(ctx, view, d)
+}
+
+// syncMemberConfigurationLocked is syncMemberConfiguration with memberMu
+// already held.
+func (r *Runtime) syncMemberConfigurationLocked(ctx context.Context, view cluster.View, d membership.Directory) error {
+	var err error
 	if r.recovery.recorded(d) {
 		if err = r.recovery.done(r.installation.config.Node.StateDir); err != nil {
 			return err
@@ -239,8 +245,8 @@ func (r *Runtime) syncMemberConfiguration(ctx context.Context) error {
 // that commits Prepared -> Dispatched. A later leader/process only observes the
 // same effect; absence, timeout and lost replies never authorize another call.
 func (r *Runtime) advanceNodeRemoval(ctx context.Context, id string) error {
-	r.memberMu.Lock()
-	defer r.memberMu.Unlock()
+	r.member.mu.Lock()
+	defer r.member.mu.Unlock()
 	view, d, err := r.members(ctx, true)
 	if err != nil {
 		return err

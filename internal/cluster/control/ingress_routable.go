@@ -51,12 +51,23 @@ func RoutableFeature(k tree.Kind) (f buildinfo.Feature, ok bool, err error) {
 	if tree.Baseline(k) {
 		return buildinfo.Feature{}, false, nil
 	}
-	f, parsed := buildinfo.ParseFeature(k.Feature())
-	if !parsed || f.Group != buildinfo.GroupIngress || !f.Stable() || !f.Known() {
+	f, known := routableFeatureOf(k)
+	if !known {
 		return buildinfo.Feature{}, false, fmt.Errorf("%w: %s", ErrRoutableFeature, k)
 	}
 	return f, true, nil
 }
+
+// routableFeatureOf is the feature of an exact non-baseline kind in this
+// build's table (`registry/forward:v2` is ingress-registry-forward-v2).
+// Tests swap it, with ownFeatures, for a kind the table does not have.
+var routableFeatureOf = func(k tree.Kind) (buildinfo.Feature, bool) {
+	f, ok := buildinfo.ParseFeature(k.Feature())
+	return f, ok && f.Group == buildinfo.GroupIngress && f.Stable() && f.Known()
+}
+
+// ownFeatures is this build's features (buildinfo.Own).
+var ownFeatures = func() buildinfo.Features { return buildinfo.Own }
 
 // LatestRoutable is the latest of k's family: the highest tag that is
 // baseline or that cluster (the intersection every member announces:
@@ -68,9 +79,11 @@ func LatestRoutable(k tree.Kind, cluster buildinfo.Features) (tree.Kind, bool) {
 	for t := uint16(1); t != 0 && tree.Baseline(k.With(t)); t++ {
 		best = t
 	}
-	set := "ingress-" + k.Module + "-" + k.Name
 	for _, f := range cluster.List() {
-		if f.Group == buildinfo.GroupIngress && f.Stable() && buildinfo.SetName(f.Group, f.Set) == set && f.Version > best {
+		if f.Group != buildinfo.GroupIngress || !f.Stable() || f.Version <= best {
+			continue
+		}
+		if g, ok := routableFeatureOf(k.With(f.Version)); ok && g == f {
 			best = f.Version
 		}
 	}
@@ -164,10 +177,10 @@ func dedupe(list []buildinfo.Feature) []buildinfo.Feature {
 	return out
 }
 
-// CommandFeatures is the X10 features signed operation op uses; sfcd writes
-// them into the operation's Raft entry (state.Command.Features) before
-// submitting it. Most operations use none.
-func (p Policy) CommandFeatures(op UserOperation) (buildinfo.Features, error) {
+// commandFeatures is what the change of signed operation op itself uses;
+// EntryCommand writes them, and Policy.CommandFeatures adds the ones that
+// depend on the state and members at submission.
+func commandFeatures(op UserOperation) (buildinfo.Features, error) {
 	if op.Change.Action != IngressTreeChangeAction {
 		return buildinfo.Features{}, nil
 	}
@@ -196,7 +209,7 @@ func checkStoredRoutables(t tree.Tree) error {
 		if err != nil {
 			return err
 		}
-		if uses && !buildinfo.Own.Has(f) {
+		if uses && !ownFeatures().Has(f) {
 			return fmt.Errorf("%w: %s uses %s, which this build does not have", ErrRoutableFeature, p.Address, f)
 		}
 	}

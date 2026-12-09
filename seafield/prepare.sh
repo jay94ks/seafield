@@ -14,9 +14,9 @@ repo=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["reposi
 tag=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["tag"])' "$here/upstream.json")
 commit=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["commit"])' "$here/upstream.json")
 
-git clone -q --depth 1 --branch "$tag" "$repo" "$dir"
-got=$(git -C "$dir" rev-parse HEAD)
-[ "$got" = "$commit" ] || { echo "prepare.sh: $tag is $got, upstream.json pins $commit" >&2; exit 3; }
+# The pinned tag, from the local source cache (SFC_SOURCE_CACHE) when it
+# has the commit; tools/pinned-clone.sh checks the commit.
+"$here/../tools/pinned-clone.sh" "$repo" "$tag" "$commit" "$dir"
 
 g() { git -C "$dir" -c user.name=seafield -c user.email=seafield@invalid -c commit.gpgsign=false "$@"; }
 g tag seafield-upstream

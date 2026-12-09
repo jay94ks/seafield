@@ -4,7 +4,7 @@ package sfc
 
 import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // REQ-11 (mock): incident-response actions that were missing. Already
@@ -36,12 +36,12 @@ type NodeCordon = control.NodeCordonChange
 // ImageCacheKey) carries ImageCacheChange{Operation, Plan} with a selection
 // plan whose images are all unused; image-cache-status follows the job.
 type (
-	ImageCacheQuery  = imagecache.Query
-	ImageCachePlan   = imagecache.Plan
-	ImageCacheImage  = imagecache.Image
-	ImageCacheChange = imagecache.Change
+	ImageCacheQuery  = images.CacheQuery
+	ImageCachePlan   = images.CachePlan
+	ImageCacheImage  = images.CacheImage
+	ImageCacheChange = images.CacheChange
 	ImageCacheStatus = control.ImageCacheStatus
 )
 
 // ImageCacheMaxImages: images in one plan page or one selection.
-const ImageCacheMaxImages = imagecache.MaxImages
+const ImageCacheMaxImages = images.CacheMaxImages

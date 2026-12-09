@@ -5,6 +5,7 @@ package deployment
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 )
 
 // A task declaration must commit before private inputs can name its real
@@ -27,7 +28,7 @@ func validateLifetimes(steps []Step) error {
 			for at, key := range s.Identity {
 				task, exists := byKey[key]
 				var service ComposeService
-				if !exists || task.Kind != "task" || at > 0 && s.Identity[at-1] == key || !slices.Contains(s.Dependencies, Dependency{key, Healthy}) || json.Unmarshal(task.Goal, &service) != nil || service.Sfc.Instance == nil || !ingressHasService(declaration, service.Sfc.Instance.Service) {
+				if !exists || task.Kind != "task" || at > 0 && s.Identity[at-1] == key || !slices.Contains(s.Dependencies, Dependency{key, Healthy}) && !slices.Contains(s.Dependencies, Dependency{key, Applied}) || json.Unmarshal(task.Goal, &service) != nil || !ingressHasService(declaration, followedService(service, task.Key)) {
 					return inputError("INVALID_INGRESS_IDENTITY", s.Key)
 				}
 			}
@@ -36,7 +37,7 @@ func validateLifetimes(steps []Step) error {
 					continue
 				}
 				var service ComposeService
-				if json.Unmarshal(task.Goal, &service) != nil || service.Sfc.Instance != nil && ingressHasService(declaration, service.Sfc.Instance.Service) && !slices.Contains(s.Identity, task.Key) {
+				if json.Unmarshal(task.Goal, &service) != nil || ingressHasService(declaration, followedService(service, task.Key)) && !slices.Contains(s.Identity, task.Key) {
 					return inputError("INVALID_INGRESS_IDENTITY", s.Key)
 				}
 			}
@@ -78,4 +79,13 @@ func validateLifetimes(steps []Step) error {
 
 func ingressIdentity(step Step, key string) bool {
 	return step.Kind == "ingress" && slices.Contains(step.Identity, key)
+}
+
+// followedService is the declared service of a backend Task: a replica's
+// instance service, or a singleton's own id (the last segment of its key).
+func followedService(service ComposeService, key string) string {
+	if service.Sfc.Instance != nil {
+		return service.Sfc.Instance.Service
+	}
+	return key[strings.LastIndex(key, "/")+1:]
 }

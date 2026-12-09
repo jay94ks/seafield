@@ -109,7 +109,7 @@ func (m *Manager) StartContainerExec(ctx context.Context, intent containerops.Se
 	q := intent.Spec.Exec
 	size := client.ConsoleSize{Height: uint(q.Rows), Width: uint(q.Cols)}
 	createCtx, createDone := context.WithTimeout(ctx, 5*time.Second)
-	created, err := m.driver.Engine.API.ExecCreate(createCtx, intent.Target.NativeID, client.ExecCreateOptions{Cmd: slices.Clone(q.Argv), TTY: q.TTY, ConsoleSize: size, AttachStdin: q.Stdin, AttachStdout: true, AttachStderr: true})
+	created, err := m.driver.Engine.ExecCreate(createCtx, intent.Target.NativeID, client.ExecCreateOptions{Cmd: slices.Clone(q.Argv), TTY: q.TTY, ConsoleSize: size, AttachStdin: q.Stdin, AttachStdout: true, AttachStderr: true})
 	createDone()
 	if err != nil {
 		return nil, r, err // Config creation may be unknown; no Attach was sent.

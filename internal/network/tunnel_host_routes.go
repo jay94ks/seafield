@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -41,7 +42,8 @@ func validHostRoutes(s TunnelSpec) bool {
 		}
 	}
 	for _, p := range s.HostRoutes {
-		if p.Bits() != p.Addr().BitLen() || slices.ContainsFunc(s.Routes, p.Overlaps) || slices.ContainsFunc(s.HostSources, p.Overlaps) {
+		// a server address, or an open virtual bridge's pool
+		if p.Bits() != p.Addr().BitLen() && !slices.Contains(s.BridgeRoutes, p) || slices.ContainsFunc(s.Routes, p.Overlaps) || slices.ContainsFunc(s.HostSources, p.Overlaps) {
 			return false
 		}
 	}
@@ -99,7 +101,7 @@ func hostRules(s TunnelSpec) ([]netlink.Rule, error) {
 				continue
 			}
 			if !ownHostRule(got, s) {
-				return nil, ErrKernelOwnership
+				return nil, fmt.Errorf("%w: foreign rule %s for host table %d", ErrKernelOwnership, got.String(), hostTable(s))
 			}
 			out = append(out, got)
 		}
@@ -123,13 +125,13 @@ func hostTableRoutes(link netlink.Link, s TunnelSpec) (map[netip.Prefix]netlink.
 	out := map[netip.Prefix]netlink.Route{}
 	for _, r := range routes {
 		if r.Dst == nil || link == nil {
-			return nil, ErrKernelOwnership
+			return nil, fmt.Errorf("%w: host table %d: route %s with no TUN or no destination", ErrKernelOwnership, hostTable(s), r.String())
 		}
 		a, ok := netip.AddrFromSlice(r.Dst.IP)
 		ones, _ := r.Dst.Mask.Size()
 		p := netip.PrefixFrom(a.Unmap(), ones)
 		if !ok || !sameRoute(r, hostRouteFor(link, p, s)) {
-			return nil, ErrKernelOwnership
+			return nil, fmt.Errorf("%w: host table %d: foreign route %s (want on %s)", ErrKernelOwnership, hostTable(s), r.String(), link.Attrs().Name)
 		}
 		out[p] = r
 	}
@@ -189,28 +191,52 @@ func ensureHostRoutes(link netlink.Link, s TunnelSpec) error {
 // inspectHostRoutes reports whether the host table and its rules are exactly
 // what the spec says.
 func inspectHostRoutes(link netlink.Link, s TunnelSpec) (bool, error) {
+	err := hostRoutesDiffer(link, s)
+	if errors.Is(err, errHostRoutesDiffer) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+var errHostRoutesDiffer = fmt.Errorf("%w: %w: host table differs from the spec", ErrKernelOwnership, errTunnelDrift)
+
+// hostRoutesDiffer is nil when the host table and its rules are exactly what
+// the spec says, else what differs (errHostRoutesDiffer) or why they could
+// not be read.
+func hostRoutesDiffer(link netlink.Link, s TunnelSpec) error {
 	rules, err := hostRules(s)
 	if err != nil {
-		return false, err
+		return err
 	}
 	routes, err := hostTableRoutes(link, s)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if len(rules) != len(s.HostSources) || len(routes) != len(s.HostRoutes) {
-		return false, nil
+	differ := func(format string, args ...any) error {
+		return fmt.Errorf("%w (table %d): "+format, append([]any{errHostRoutesDiffer, hostTable(s)}, args...)...)
 	}
 	for _, r := range rules {
 		if !slices.Contains(s.HostSources, ruleSource(r)) {
-			return false, nil
+			return differ("rule from %s not in the spec", ruleSource(r))
 		}
+	}
+	if len(rules) != len(s.HostSources) {
+		return differ("%d rule(s), want %d (%v)", len(rules), len(s.HostSources), s.HostSources)
 	}
 	for _, p := range s.HostRoutes {
 		if _, ok := routes[p]; !ok {
-			return false, nil
+			return differ("route %s missing (%d of %d present)", p, len(routes), len(s.HostRoutes))
 		}
 	}
-	return true, nil
+	if len(routes) != len(s.HostRoutes) {
+		for p := range routes {
+			if !slices.Contains(s.HostRoutes, p) {
+				return differ("route %s not in the spec", p)
+			}
+		}
+		return differ("%d route(s), want %d", len(routes), len(s.HostRoutes))
+	}
+	return nil
 }
 
 // removeHostRules drops this TUN's host rules once its device (and with it
@@ -257,17 +283,81 @@ func LocalHostRoutes(s TunnelSpec, sources []netip.Prefix) TunnelSpec {
 	return s
 }
 
-// CommittedLayout undoes LocalHostRoutes: the host routes go back into
+// CommittedLayout undoes LocalHostRoutes and WithBridgeRoutes: the host routes go back into
 // Routes in the committed (string) order and HostSources is dropped. A
 // native permit hashes the committed source, so a journal holding the local
 // layout is checked against the permit through this.
 func (s TunnelSpec) CommittedLayout() TunnelSpec {
-	if len(s.HostRoutes) == 0 && len(s.HostSources) == 0 {
+	if len(s.HostRoutes) == 0 && len(s.HostSources) == 0 && len(s.BridgeRoutes) == 0 {
 		return s
 	}
 	s = s.Clone()
+	bridged := func(p netip.Prefix) bool { return slices.Contains(s.BridgeRoutes, p) }
+	s.HostRoutes = slices.DeleteFunc(s.HostRoutes, bridged)
+	s.Routes = slices.DeleteFunc(s.Routes, bridged) // a journal written by #1668's layout
+	s.BridgeRoutes = nil
 	s.Routes = append(s.Routes, s.HostRoutes...)
 	slices.SortFunc(s.Routes, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
 	s.HostRoutes, s.HostSources = nil, nil
 	return s
+}
+
+// WithBridgeRoutes adds the prefixes an open virtual bridge reaches through
+// this TUN (the other network's pools, virtual-bridge.md 6) to the TUN's own
+// host table, looked up only from sources (this member's pools), and names
+// them in BridgeRoutes so CommittedLayout takes them out again. Not the main
+// table: one server can hold two networks bridged to the same third one
+// (lab B5 2026-12-07, jay4 with n2 and n3 both bridged to n1), and each
+// network's packets must leave through its own TUN. A prefix the spec
+// already routes, or one that overlaps a route, an address or a source, is
+// left out. No prefixes, no sources, or a route policy, leaves the spec as
+// it is: a TUN with no open bridge has exactly its committed bytes.
+func WithBridgeRoutes(s TunnelSpec, prefixes, sources []netip.Prefix) TunnelSpec {
+	s = s.Clone()
+	if s.RoutePolicy != nil || len(s.BridgeRoutes) != 0 || len(sources) == 0 {
+		return s
+	}
+	hostSources := slices.Clone(s.HostSources)
+	if len(hostSources) == 0 {
+		hostSources = slices.Clone(sources)
+	}
+	for _, p := range prefixes {
+		p = p.Masked()
+		if !p.IsValid() || !packetAddress(p.Addr()) || p.Bits() == 0 || slices.ContainsFunc(s.Overlay(), p.Overlaps) || slices.ContainsFunc(s.Addresses, p.Overlaps) || slices.ContainsFunc(hostSources, p.Overlaps) || len(s.HostRoutes) >= 64 {
+			continue
+		}
+		s.HostRoutes = append(s.HostRoutes, p)
+		s.BridgeRoutes = append(s.BridgeRoutes, p)
+	}
+	if len(s.BridgeRoutes) == 0 {
+		return s
+	}
+	sortPrefixes := func(list []netip.Prefix) []netip.Prefix {
+		slices.SortFunc(list, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
+		return slices.Compact(list)
+	}
+	s.HostRoutes = sortPrefixes(s.HostRoutes)
+	s.BridgeRoutes = sortPrefixes(s.BridgeRoutes)
+	s.HostSources = sortPrefixes(hostSources)
+	return s
+}
+
+// validBridgeRoutes: each bridge route is a host table route. A TUN journal
+// written by #1668 (main afd68d42..f09040ca, lab 2026-12-07) holds them in
+// Routes, the main table; such a record still decodes, so this server can
+// read its own journal, relayout it onto the host table and prune the main
+// route. Without it every TUN journal of a server that had an open bridge
+// failed to decode after the upgrade and its isolation stopped.
+func validBridgeRoutes(s TunnelSpec) bool {
+	if len(s.BridgeRoutes) == 0 {
+		return true
+	}
+	previous := ""
+	for _, p := range s.BridgeRoutes {
+		if s.RoutePolicy != nil || slices.Contains(s.HostRoutes, p) == slices.Contains(s.Routes, p) || p.String() <= previous {
+			return false
+		}
+		previous = p.String()
+	}
+	return true
 }

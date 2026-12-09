@@ -15,6 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -79,20 +80,30 @@ func (d runtimeBackupBackend) Export(ctx context.Context, b control.VolumeBackup
 		return d.Authorize(ctx, b, false)
 	}, out, b.Options())
 }
+func (d runtimeBackupBackend) CheckShared(ctx context.Context, b control.VolumeBackupBinding) error {
+	return d.r.nativeVolumes.CheckShared(ctx, b.Source, b.Consumer, b.Options())
+}
 func (d runtimeBackupBackend) CloseReader(ctx context.Context, b control.VolumeBackupBinding) error {
 	return d.r.nativeVolumes.CloseCold(ctx, b.Source, b.Consumer, b.Options())
 }
 
 func (r *Runtime) volumeBackupLoop() {
+	var idle volumeIdle
 	for {
 		changed := r.Engine().Changes()
 		view, err := r.Engine().Read(r.ctx, false)
-		if err == nil {
-			err = r.reconcileVolumeWork(r.ctx, view)
+		ran := err != nil
+		if err == nil && !idle.skip(view.State.Index(), time.Now()) {
+			ctx, work := withVolumeWork(r.ctx)
+			err = r.reconcileVolumeWork(ctx, view)
+			idle.passed(view.State.Index(), err == nil && work.Load() == 0, time.Now())
+			ran = true
 		}
-		r.mu.Lock()
-		r.volume.backupError = err
-		r.mu.Unlock()
+		if ran {
+			r.mu.Lock()
+			r.volume.backupError = err
+			r.mu.Unlock()
+		}
 		// A pass can publish its own facts while the old subscription closes.
 		// Reuse the existing post-pass coalescing rule; neither that notice nor
 		// an elapsed ticker should immediately repeat this complete scan.
@@ -118,9 +129,18 @@ func (r *Runtime) reconcileVolumeBackups(ctx context.Context, registry control.V
 		if job.Binding.Source.Owner.Key != r.Identity.Public || job.Phase != "Reserved" && job.Phase != "Cancelling" && job.Phase != "Deleting" {
 			continue
 		}
+		noteVolumeWork(ctx)
 		completion, err := r.volume.backups.Step(ctx, job)
 		if err == nil {
-			err = r.publishVolumeBackup(ctx, job, completion)
+			err = r.publishVolumeBackup(ctx, job, completion, "")
+		} else if errors.Is(err, volumes.ErrSharedBlobs) && job.Phase == "Reserved" {
+			// The registry kept shared image blobs it could not fill back
+			// when it stopped: the backup fails with that reason.
+			err = r.publishVolumeBackup(ctx, job, nil, "registry-shared-blobs")
+		} else if errors.Is(err, errBackupStoreUnavailable) && job.Phase == "Reserved" {
+			// The chosen node-path store cannot be made or used here.
+			logsub.Warnf(logsub.Volume, "volume backup store unavailable: backup=%s error=%v", job.Binding.ID, err)
+			err = r.publishVolumeBackup(ctx, job, nil, "backup-store-unavailable")
 		}
 		failed = errors.Join(failed, err)
 		if ctx.Err() != nil {
@@ -130,7 +150,7 @@ func (r *Runtime) reconcileVolumeBackups(ctx context.Context, registry control.V
 	return failed
 }
 
-func (r *Runtime) publishVolumeBackup(ctx context.Context, job control.VolumeBackup, completion *backupArtifactCompletion) error {
+func (r *Runtime) publishVolumeBackup(ctx context.Context, job control.VolumeBackup, completion *backupArtifactCompletion, failure string) error {
 	// A local follower may lag the permit's quorum view. A stale report is a
 	// normal CAS rejection; the next observed view retries facts, never copy.
 	v, err := r.Engine().Read(ctx, false)
@@ -160,6 +180,10 @@ func (r *Runtime) publishVolumeBackup(ctx context.Context, job control.VolumeBac
 		} else if job.Phase == "Cancelling" {
 			report.Kind = "failed"
 			report.Failure = "cancelled"
+			report.ArtifactGone = true
+		} else if failure != "" {
+			report.Kind = "failed"
+			report.Failure = failure
 			report.ArtifactGone = true
 		} else {
 			return errBackupArtifact

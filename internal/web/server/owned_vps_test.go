@@ -3,7 +3,6 @@
 package server
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -117,35 +116,38 @@ func TestOwnedInstallStep(t *testing.T) {
 	}
 }
 
-// The screen offers the external hosts the cluster serves for the install
-// command; a local-only route is not one.
+// The screen offers the hosts the cluster serves to a cluster app on a
+// secured port for the install command; a plain-only slot is not one.
 func TestOwnedVPSEnrollHosts(t *testing.T) {
 	f, fake := newFakeFixture(t)
-	op := opSeq("ab17cdef")
 	fakeLogin(t, f, "admin")
 	_, out := f.do("GET", "/api/v1/system/owned-vps", nil)
 	if h, ok := out["enrollHosts"].([]any); !ok || len(h) != 0 {
 		t.Fatalf("no routes: %#v", out["enrollHosts"])
 	}
-	// A failed ingress read still gives an empty list, not null.
-	fake.FailNext("ingresses", sfc.CodeUnavailable)
+	// A failed tree read still gives an empty list, not null.
+	fake.FailNext("ingress-tree", sfc.CodeUnavailable)
 	code, out := f.do("GET", "/api/v1/system/owned-vps", nil)
 	if h, ok := out["enrollHosts"].([]any); code != 200 || !ok || len(h) != 0 {
-		t.Fatalf("ingress read failed: %d %#v", code, out["enrollHosts"])
+		t.Fatalf("tree read failed: %d %#v", code, out["enrollHosts"])
 	}
-	if code, out := f.do("PUT", "/api/v1/cluster-apps/web/routes", map[string]any{"opId": op(), "file": webRouteFile}); opState(t, code, out) != "applied" {
-		t.Fatalf("put local: %d %v", code, out)
+	treeDomain(t, f, "example.com")
+	web := map[string]any{"kind": "balance", "entries": []any{map[string]any{"target": map[string]any{"kind": "cluster-app", "name": "web", "port": 8080}}}}
+	add := func(at string) {
+		t.Helper()
+		op := map[string]any{"op": "slot-add", "address": at, "value": web}
+		if code, out := f.do("POST", "/api/v1/cluster/ingress/tree/changes", map[string]any{"opId": newOpID(), "ops": []any{op}}); opState(t, code, out) != "applied" {
+			t.Fatalf("slot-add %s: %d %v", at, code, out)
+		}
 	}
+	add("plain.example.com:80/")
 	_, out = f.do("GET", "/api/v1/system/owned-vps", nil)
 	if h, _ := out["enrollHosts"].([]any); len(h) != 0 {
-		t.Fatalf("local route offered: %v", out["enrollHosts"])
+		t.Fatalf("plain slot offered: %v", out["enrollHosts"])
 	}
-	file := strings.Replace(webRouteFile, "gateway: local", "gateway: external", 1)
-	if code, out := f.do("PUT", "/api/v1/cluster-apps/web/routes", map[string]any{"opId": op(), "expected": 1, "file": file}); opState(t, code, out) != "applied" {
-		t.Fatalf("put external: %d %v", code, out)
-	}
+	add("sfc.example.com/")
 	_, out = f.do("GET", "/api/v1/system/owned-vps", nil)
 	if h, _ := out["enrollHosts"].([]any); len(h) != 1 || h[0] != "sfc.example.com" {
-		t.Fatalf("external route: %v", out["enrollHosts"])
+		t.Fatalf("secured slot: %v", out["enrollHosts"])
 	}
 }

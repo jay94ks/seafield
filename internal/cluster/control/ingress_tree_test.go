@@ -59,6 +59,10 @@ func TestIngressTreeBook(t *testing.T) {
 	if !b.Tree.Slots[slot].Off || b.Revision != 4 {
 		t.Fatal(b.Tree.Slots[slot], b.Revision)
 	}
+	// Holds take the slot's route manager (checked on the node, no Raft).
+	if err := f.p.AuthorizeIngressSlotHold(f.s, f.session, 2, slot); err != nil {
+		t.Fatal(err)
+	}
 	// Events and plan.
 	var kinds []string
 	var detail eventlog.Detail
@@ -72,6 +76,9 @@ func TestIngressTreeBook(t *testing.T) {
 	// A tenant session needs route management on its tenant.
 	f.session.Scopes = []access.Scope{{Tenant: "*", Actions: []access.Action{access.Read}}}
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
+	if f.p.AuthorizeIngressSlotHold(f.s, f.session, 2, slot) == nil {
+		t.Fatal("read-only session may hold a slot")
+	}
 	f.apply("it-10", IngressTreeChangeAction, 4, IngressTreeChange{Scope: "tenant", Ops: []tree.Op{ingressOp(t, tree.OpSlotRemove, "shop.example.com/", nil)}}, state.Forbidden)
 	v, err := f.p.ReadIngressTree(f.s, f.session, 2, "tenant")
 	if err != nil || len(v.Tree.Slots) != 1 || v.Roots["tenant"] != 4 {
@@ -84,5 +91,23 @@ func TestIngressTreeBook(t *testing.T) {
 	}
 	if writes, code := ingressTreeTenantGone(f.p, f.s, access.Catalog{}); code != state.Applied || len(writes) == 0 {
 		t.Fatal(code)
+	}
+}
+
+// A tenant's request for a host under a cluster domain records who asked
+// and when, for the approval queue.
+func TestIngressDomainRequestRecordsAsker(t *testing.T) {
+	f := newBackupCore(t)
+	f.session.Scopes = []access.Scope{{Tenant: "*", Actions: []access.Action{access.Read, access.ManageRoutes, access.ManageCluster}}}
+	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
+	f.apply("dr-1", IngressTreeChangeAction, 0, IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpDomainAdd, "corp.com", tree.DomainValue{})}}, state.Applied)
+	f.apply("dr-2", IngressTreeChangeAction, 0, IngressTreeChange{Scope: "tenant", Ops: []tree.Op{ingressOp(t, tree.OpDomainRequest, "shop.corp.com", nil)}}, state.Applied)
+	b, err := f.p.IngressTree(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := b.Tree.Points[tree.PointID(tree.PointHost, tree.Address{Host: "shop.corp.com"})]
+	if !p.Pending || p.Request == nil || p.Request.By != f.session.User || p.Request.At <= 0 {
+		t.Fatalf("pending request: %+v", p)
 	}
 }

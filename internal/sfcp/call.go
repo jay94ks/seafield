@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/jay94ks/seafield/pkg/sfcp/wire"
 )
@@ -54,9 +55,13 @@ func (e *CallError) Unwrap() error { return e.Err }
 // frame after checking its purpose, kind, request ID, current admission and
 // optional echoed digest. The reply's body budget comes from the purpose
 // table. Call never retries.
-func (s *Session) Call(ctx context.Context, request Frame, o CallOptions) (Frame, error) {
+func (s *Session) Call(ctx context.Context, request Frame, o CallOptions) (reply Frame, err error) {
 	if !s.Supports(request.Purpose, request.Kind) {
 		return Frame{}, ErrUnsupported
+	}
+	if debugOn() {
+		started := time.Now()
+		defer func() { debugCall(s.peer.Key, request, time.Since(started), err) }()
 	}
 	return call(ctx, request, o, caller{
 		codec: codec,

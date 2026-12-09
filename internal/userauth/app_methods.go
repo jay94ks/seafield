@@ -83,7 +83,7 @@ var (
 		if _, code := s.authorize(view, session, q.Tenant, access.Deploy, false); code != "ok" {
 			return control.AppPlanPart{}, code
 		}
-		part, err := s.Policy.PlanApp(view.State, session, time.Now().Unix(), q.Tenant, q.Plan)
+		part, err := s.Policy.PlanAppWith(view.State, session, time.Now().Unix(), q.Tenant, q.Plan, s.appPlanOptions())
 		if err != nil {
 			return control.AppPlanPart{}, planRefusal(err)
 		}
@@ -94,6 +94,11 @@ var (
 	// Deploy in the tenant (checked in execute).
 	_ = defineRoute(api.AppPlanStreamMethod, false)
 )
+
+// appPlanOptions is this node's view of the cluster for a plan.
+func (s Service) appPlanOptions() control.AppPlanOptions {
+	return control.AppPlanOptions{}
+}
 
 // planRefusal is a plan error as a refusal: denied, conflict, or invalid
 // with the plan's symbolic input code.

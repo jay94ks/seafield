@@ -156,7 +156,7 @@ func TestRQ15NodeQueriesActualRaftUnixQUICAndCLI(t *testing.T) {
 		v := f.read()
 		op := control.UserOperation{Schema: 1, Session: f.session, At: time.Now().Unix(), Epoch: v.State.ModuleEpoch(), RootRevision: v.State.Object(control.NodeShellKey).Revision, RequestID: id, Change: change}
 		op.Signature = ed25519.Sign(f.user.Private, control.OperationBytes(op))
-		cmd, err := op.Command()
+		cmd, err := op.SignedCommand()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +211,7 @@ func TestRQ15NodeQueriesActualRaftUnixQUICAndCLI(t *testing.T) {
 	if err := RecordOperationResult(journal, f.client, f.session, drain, *accepted.Result); err != nil {
 		t.Fatal(err)
 	}
-	drainCommand, err := drain.Command()
+	drainCommand, err := drain.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

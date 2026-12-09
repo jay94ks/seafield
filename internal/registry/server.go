@@ -148,12 +148,17 @@ func registryError(w http.ResponseWriter, status int, code string) {
 }
 func (s *Server) deny(w http.ResponseWriter, p Permission, err error) {
 	if errors.Is(err, ErrUnauthorized) {
+		var refusal *Refusal
+		code := "UNAUTHORIZED"
+		if errors.As(err, &refusal) {
+			code = refusal.Reason
+		}
 		challenge := "Bearer realm=" + strconv.Quote("https://"+s.spec.Authority+"/token") + ",service=" + strconv.Quote(s.spec.Authority)
 		if scope := p.Scope(); scope != "" {
 			challenge += ",scope=" + strconv.Quote(scope)
 		}
 		w.Header().Set("WWW-Authenticate", challenge)
-		registryError(w, http.StatusUnauthorized, "UNAUTHORIZED")
+		registryError(w, http.StatusUnauthorized, code)
 		return
 	}
 	if errors.Is(err, ErrForbidden) {
@@ -226,9 +231,21 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || query.Get("mount") != "" || query.Get("from") != "" {
+	if err != nil {
 		registryError(w, 400, "UNSUPPORTED")
 		return
+	}
+	if query.Has("mount") || query.Has("from") {
+		// No cross-repository mount: the token covers one repository. A
+		// start-upload POST that asks for one becomes a normal upload (202),
+		// as the distribution spec lets a registry answer.
+		if r.Method != http.MethodPost || p.Action != "push" || !strings.HasSuffix(r.URL.Path, "/blobs/uploads/") || len(query["mount"]) != 1 || len(query["from"]) > 1 {
+			registryError(w, 400, "UNSUPPORTED")
+			return
+		}
+		query.Del("mount")
+		query.Del("from")
+		r.URL.RawQuery = query.Encode()
 	}
 	for key, values := range query {
 		if len(values) != 1 || key != "digest" && key != "n" && key != "last" {
@@ -249,6 +266,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		s.refresh(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		registryError(w, 405, "UNSUPPORTED")
 		return
@@ -307,8 +328,11 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 
 // Engine may request the same repository in multiple scope entries. Collapse
 // only those entries; the current grant still authorizes every requested action.
-// Multiple repositories and login/catalog mixed with repository scopes remain
-// outside this server's single-repository credential contract.
+// A push may also ask for pull on other repositories of this registry, which
+// Docker names as cross-repository mount sources. Those scopes are dropped:
+// the token covers only the pushed repository, and the mount falls back to a
+// normal upload. Any other mix of repositories, and login/catalog mixed with
+// repository scopes, stay outside the single-repository credential contract.
 func tokenScope(values []string) (string, error) {
 	if len(values) == 0 {
 		return "", nil
@@ -316,19 +340,42 @@ func tokenScope(values []string) (string, error) {
 	if len(values) > 4 {
 		return "", ErrForbidden
 	}
-	var repository string
-	var actions []string
-	for i, value := range values {
+	var order []string
+	byRepo := map[string][]string{}
+	for _, value := range values {
 		if len(value) > 1024 {
 			return "", ErrForbidden
 		}
 		repo, requested, err := RequestedScope(value)
-		if err != nil || i != 0 && repo != repository {
+		if err != nil {
 			return "", ErrForbidden
 		}
-		repository = repo
-		actions = append(actions, requested...)
+		if _, seen := byRepo[repo]; !seen {
+			order = append(order, repo)
+		}
+		byRepo[repo] = append(byRepo[repo], requested...)
 	}
+	repository := order[0]
+	if len(order) > 1 {
+		repository = ""
+		for _, repo := range order {
+			if repo == "" || repo == "**" {
+				return "", ErrForbidden
+			}
+			if slices.Contains(byRepo[repo], "push") {
+				if repository != "" {
+					return "", ErrForbidden
+				}
+				repository = repo
+			} else if slices.ContainsFunc(byRepo[repo], func(a string) bool { return a != "pull" }) {
+				return "", ErrForbidden
+			}
+		}
+		if repository == "" {
+			return "", ErrForbidden
+		}
+	}
+	actions := byRepo[repository]
 	slices.Sort(actions)
 	actions = slices.Compact(actions)
 	if slices.Equal(actions, []string{"login"}) {

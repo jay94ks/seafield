@@ -19,7 +19,7 @@ type replacementExecution struct {
 	Previous *executionRecord `json:",omitempty"` // immutable recipe/authority input, never scheduled as another rollout
 	Plan     ReplacementPlan
 	Wave     int
-	Phase    string // retiring -> applying -> next wave, then complete
+	Phase    string // replacement_phase.go
 }
 
 type ReplacementProgress struct {
@@ -60,7 +60,7 @@ func (e Execution) ReplacementAllows(key string) bool {
 
 func (e Execution) validReplacement() bool {
 	r := e.d.Replacement
-	if r != nil && (!r.Plan.Valid(e.d.Plan.Tenant, e.d.Plan.App) || r.Plan.BlockedCode != "" || r.Wave < 0 || r.Wave >= len(r.Plan.Waves) || r.Phase != "retiring" && r.Phase != "applying" && r.Phase != "complete" && r.Phase != phaseSurging || r.Phase == "complete" && r.Wave+1 != len(r.Plan.Waves) || r.Phase == phaseSurging && !r.Plan.Waves[r.Wave].Surge) {
+	if r != nil && (!r.Plan.Valid(e.d.Plan.Tenant, e.d.Plan.App) || r.Plan.BlockedCode != "" || !r.validPhase()) {
 		return false
 	}
 	if r != nil && r.Previous != nil {
@@ -69,10 +69,10 @@ func (e Execution) validReplacement() bool {
 		if old.d.Replacement != nil && old.d.Replacement.Previous != nil || old.d.CompletedAt == 0 && !old.settledFailure() || old.d.Paused || old.d.Stopping || old.d.Closed || old.d.Operation == e.d.Operation || previous.Cluster != target.Cluster || previous.Tenant != target.Tenant || previous.App != target.App || previous.Deployment != target.Deployment || old.validate() != nil {
 			return false
 		}
-	} else if r != nil && r.Phase != "complete" {
+	} else if r != nil && !r.is(phaseComplete) {
 		return false
 	}
-	validator := Inventory{inventoryRecord{Schema: 1, Cluster: e.d.Plan.Cluster, Tenant: e.d.Plan.Tenant, App: e.d.Plan.App, Deployment: e.d.Plan.Deployment}}
+	validator := Inventory{d: inventoryRecord{Schema: 1, Cluster: e.d.Plan.Cluster, Tenant: e.d.Plan.Tenant, App: e.d.Plan.App, Deployment: e.d.Plan.Deployment}}
 	for index, stage := range e.d.Stages {
 		previous := stage.Previous
 		if previous == nil {
@@ -102,7 +102,7 @@ func (e Execution) validReplacement() bool {
 				}
 			}
 		}
-		surging := found == r.Wave && r.Plan.Waves[found].Surge && (r.Phase == phaseSurging || r.Phase == "retiring")
+		surging := found == r.Wave && r.Plan.Waves[found].Surge && r.originalsLive()
 		if found < 0 || found < r.Wave && !previous.Removed || found > r.Wave && previous.Removed || !previous.Removed && stage.Command != nil && !surging || stage.Result != nil && stage.Result.Code == state.Applied && stage.Result.Generation <= previous.Result.Generation || previous.Removed && (previous.Removal == nil || previous.Removal.ID != e.replacementRetirementIDAt(found) || !previous.Removal.Superseded && (previous.Removal.Delete.Command.Actor != e.d.Submitter || previous.Removal.Delete.Command.Epoch != e.d.Epoch) || previous.Removal.Superseded && !r.Plan.Waves[found].Surge) {
 			return false
 		}
@@ -112,7 +112,7 @@ func (e Execution) validReplacement() bool {
 			for _, ref := range plan.Targets {
 				if index := e.index(ref.Key); index >= 0 {
 					previous := e.d.Stages[index].Previous
-					if previous == nil || (wave < r.Wave || wave == r.Wave && r.Phase != "retiring" && r.Phase != phaseSurging) && !previous.Removed {
+					if previous == nil || (wave < r.Wave || wave == r.Wave && !r.originalsLive()) && !previous.Removed {
 						return false
 					}
 				}
@@ -166,7 +166,7 @@ func (a Inventory) validReplacementInventory() bool {
 	if a.d.Retirement != nil && a.d.Retirement.Down && !a.d.Retirement.KeepExecution && e.d.Stopping {
 		return true
 	}
-	if r.Phase == "retiring" {
+	if r.is(phaseRetiring) {
 		retirement := a.d.Retirement
 		if retirement == nil || !retirement.KeepExecution || retirement.ID != e.replacementRetirementID() || len(retirement.Targets) != len(r.Plan.Waves[r.Wave].Targets) {
 			return false
@@ -181,13 +181,13 @@ func (a Inventory) validReplacementInventory() bool {
 		// A completed rollout remains its immutable source proof. A later
 		// explicit partial retirement (for example log recreation) owns a new
 		// closure journal; it must not be mistaken for an unfinished wave.
-		if r.Phase != "complete" || e.d.CompletedAt == 0 || e.Status() != "Succeeded" || retirement.KeepExecution {
+		if !r.is(phaseComplete) || e.d.CompletedAt == 0 || e.Status() != "Succeeded" || retirement.KeepExecution {
 			return false
 		}
 	}
 	for wave, plan := range r.Plan.Waves {
 		for _, ref := range plan.Targets {
-			if e.index(ref.Key) >= 0 || wave > r.Wave || wave == r.Wave && (r.Phase == "retiring" || r.Phase == phaseSurging) {
+			if e.index(ref.Key) >= 0 || wave > r.Wave || wave == r.Wave && r.originalsLive() {
 				continue
 			}
 			index := a.claim(ref.Key)
@@ -248,14 +248,14 @@ func (e Execution) replacementAllows(i int) bool {
 		return true
 	}
 	step := e.d.Plan.Steps[i]
-	if r.Phase == phaseSurging && e.surgeTask(i) {
+	if r.is(phaseSurging) && e.surgeTask(i) {
 		// The new generation starts next to the original.
 		return true
 	}
 	if e.d.Stages[i].Held() {
 		return false
 	}
-	if r.Phase == "retiring" || r.Phase == phaseSurging {
+	if r.originalsLive() {
 		// Publish the unchanged listener's drain acknowledgement before any
 		// Task stop. Its unchanged producers also need their original results.
 		// Prepare separately requires the exact existing noop value; selected
@@ -317,7 +317,7 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 		// and receipts, without accumulating previous rollouts recursively.
 		old.d.Replacement.Previous = nil
 	}
-	e.d.Replacement = &replacementExecution{Plan: plan, Phase: "retiring", Previous: &old.d}
+	e.d.Replacement = &replacementExecution{Plan: plan, Previous: &old.d}
 	for _, wave := range plan.Waves {
 		for _, ref := range wave.Targets {
 			at := a.claim(ref.Key)
@@ -342,15 +342,20 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 	}
 	n.d.Active = &e.d
 	if plan.Waves[0].Surge {
-		e.d.Replacement.Phase = phaseSurging
+		if err = e.d.Replacement.enter(phaseSurging); err != nil {
+			return a, err
+		}
 		return n, nil
+	}
+	if err = e.d.Replacement.enter(phaseRetiring); err != nil {
+		return a, err
 	}
 	return n.startReplacementRetirement(c)
 }
 
 func (a Inventory) startReplacementRetirement(c access.Catalog) (Inventory, error) {
 	e, ok := a.Execution()
-	if !ok || e.d.Replacement == nil || e.d.Replacement.Phase != "retiring" || a.pendingSubmission() {
+	if !ok || !e.d.Replacement.is(phaseRetiring) || a.pendingSubmission() {
 		return a, ErrInputs
 	}
 	wave := e.d.Replacement.Plan.Waves[e.d.Replacement.Wave]
@@ -376,7 +381,7 @@ func (a Inventory) startReplacementRetirement(c access.Catalog) (Inventory, erro
 
 func (a Inventory) finishReplacementRetirement(e Execution) (Execution, error) {
 	r := a.d.Retirement
-	if r == nil || !r.KeepExecution || e.d.Replacement == nil || e.d.Replacement.Phase != "retiring" || r.ID != e.replacementRetirementID() {
+	if r == nil || !r.KeepExecution || !e.d.Replacement.is(phaseRetiring) || r.ID != e.replacementRetirementID() {
 		return e, ErrInputs
 	}
 	n, err := e.clone()
@@ -403,13 +408,15 @@ func (a Inventory) finishReplacementRetirement(e Execution) (Execution, error) {
 			}
 		}
 	}
-	n.d.Replacement.Phase = "applying"
+	if err = n.d.Replacement.enter(phaseApplying); err != nil {
+		return e, err
+	}
 	return n, nil
 }
 
 func (a Inventory) ReplacementReady(now uint64) bool {
 	e, ok := a.Execution()
-	if ok && e.d.Replacement != nil && e.d.Replacement.Phase == phaseSurging {
+	if ok && e.d.Replacement.is(phaseSurging) {
 		if a.d.Retirement != nil || e.d.Paused || e.d.Stopping || e.d.CompletedAt != 0 || a.pendingSubmission() || now == 0 {
 			return false
 		}
@@ -420,7 +427,7 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 		}
 		return a.surgeReady(e, now)
 	}
-	if !ok || e.d.Replacement == nil || e.d.Replacement.Phase != "applying" || a.d.Retirement != nil || e.d.Paused || e.d.Stopping || e.d.CompletedAt != 0 || a.pendingSubmission() || now == 0 {
+	if !ok || !e.d.Replacement.is(phaseApplying) || a.d.Retirement != nil || e.d.Paused || e.d.Stopping || e.d.CompletedAt != 0 || a.pendingSubmission() || now == 0 {
 		return false
 	}
 	for _, stage := range e.d.Stages {
@@ -508,25 +515,58 @@ func (e Execution) validIngressBackends(index int, o Observation) bool {
 		return false
 	}
 	for at, ref := range o.IngressBackends {
-		if at > 0 && o.IngressBackends[at-1].Key >= ref.Key || !slices.Contains(step.Identity, ref.Key) {
-			return false
-		}
-		task := e.index(ref.Key)
-		if task < 0 {
-			return false
-		}
-		stage := e.d.Stages[task]
-		if stage.Held() {
-			stage, _ = stage.HeldSource()
-		}
-		if previous := stage.Previous; e.surgeTask(task) && ref.Generation == previous.Result.Generation && ref.Revision == previous.Result.Revision {
-			continue // the original still serves next to its new generation
-		}
-		if stage.Result == nil || stage.Result.Code != state.Applied || ref.Generation != stage.Result.Generation || ref.Revision != stage.Result.Revision {
+		if at > 0 && o.IngressBackends[at-1].Key >= ref.Key || !slices.Contains(step.Identity, ref.Key) || !e.IngressBackendCurrent(ref) {
 			return false
 		}
 	}
 	return true
+}
+
+// IngressBackendCurrent reports whether a listener may name ref as a
+// backend it serves for this execution: the Task's applied result, or the
+// original a surge keeps serving next to it. A listener leaves any other
+// backend out of its report (a Task whose new step is not applied yet
+// still serves; E4 install test 2026-12-07: naming it was refused, and the
+// refusal stopped the owner's whole pass, so the Task never moved).
+func (e Execution) IngressBackendCurrent(ref ObjectRef) bool {
+	task := e.index(ref.Key)
+	if task < 0 {
+		return false
+	}
+	stage := e.d.Stages[task]
+	// The surge original is the stage's own Previous: a held stage's
+	// source view carries none (lab 2026-12-07: a listener reporting the
+	// original of a singleton not yet started in its surge wave crashed
+	// every voter here).
+	previous := stage.Previous
+	if stage.Held() {
+		stage, _ = stage.HeldSource()
+	}
+	if e.surgeTask(task) && ref.Generation == previous.Result.Generation && ref.Revision == previous.Result.Revision {
+		return true // the original still serves next to its new generation
+	}
+	return stage.Result != nil && stage.Result.Code == state.Applied && ref.Generation == stage.Result.Generation && ref.Revision == stage.Result.Revision
+}
+
+// IngressBackendCommand is the committed command of the Task generation a
+// listener may serve as ref (IngressBackendCurrent): the stage's own, or the
+// surge original's while it still serves next to its new generation. The
+// Task object then holds the new generation only, so a listener that must
+// acquire the original again (a restart) finds its goal here (lab
+// 2026-12-08: vps1 restarted mid-surge and refused x8app's original w2,
+// taking the whole listener down).
+func (e Execution) IngressBackendCommand(ref ObjectRef) (state.Command, bool) {
+	if !e.IngressBackendCurrent(ref) {
+		return state.Command{}, false
+	}
+	stage := e.d.Stages[e.index(ref.Key)]
+	if p := stage.Previous; p != nil && !p.Removed && p.Result.Generation == ref.Generation && p.Result.Revision == ref.Revision {
+		return p.Command, true
+	}
+	if stage.Command == nil {
+		return state.Command{}, false
+	}
+	return *stage.Command, true
 }
 
 func (e Execution) ingressAllReady(index int, o Observation) bool {
@@ -568,25 +608,33 @@ func (a Inventory) AdvanceReplacement(expected uint64, c access.Catalog, now uin
 	if err != nil {
 		return a, err
 	}
-	if updated.d.Replacement.Phase == phaseSurging {
+	if updated.d.Replacement.is(phaseSurging) {
 		// Every new Task serves: stop the originals of this wave.
-		updated.d.Replacement.Phase = "retiring"
+		if err = updated.d.Replacement.enter(phaseRetiring); err != nil {
+			return a, err
+		}
 		n.d.Active = &updated.d
 		return n.startReplacementRetirement(c)
 	}
 	if updated.d.Replacement.Wave+1 == len(updated.d.Replacement.Plan.Waves) {
-		updated.d.Replacement.Phase = "complete"
+		if err = updated.d.Replacement.enter(phaseComplete); err != nil {
+			return a, err
+		}
 		updated.d.Replacement.Previous = nil // all held originals positively closed
 		n.d.Active = &updated.d
 		return n, nil
 	}
 	updated.d.Replacement.Wave++
 	if updated.d.Replacement.Plan.Waves[updated.d.Replacement.Wave].Surge {
-		updated.d.Replacement.Phase = phaseSurging
+		if err = updated.d.Replacement.enter(phaseSurging); err != nil {
+			return a, err
+		}
 		n.d.Active = &updated.d
 		return n, nil
 	}
-	updated.d.Replacement.Phase = "retiring"
+	if err = updated.d.Replacement.enter(phaseRetiring); err != nil {
+		return a, err
+	}
 	n.d.Active = &updated.d
 	return n.startReplacementRetirement(c)
 }

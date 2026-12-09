@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// A direct TLS listener refuses an SNI host outside its own route table
+// A TLS gateway refuses an SNI host outside the ingress tree
 // before any certificate is read, so random names cannot fill the cache.
 func TestDirectTLSListenerRefusesUnroutedHostBeforeCertificateRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -40,29 +40,6 @@ func TestDirectTLSListenerRefusesUnroutedHostBeforeCertificateRead(t *testing.T)
 	}
 }
 
-// The direct listener's own gateway kind picks the routes it admits, as
-// ServeHTTP does: an external address serves `gateway: external` routes.
-func TestDirectTLSListenerAdmitsRoutesOfItsGatewayKind(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
-	if err = m.ConfigureGateways(GatewayConfiguration{External: Gateway{Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	routes := []Route{{ID: "out", Host: "example.test", Prefix: "/", Service: "api", Gateway: "external"}, {ID: "in", Host: "inside.test", Prefix: "/", Service: "api", Gateway: "local"}}
-	_, dial := admitFixture(t, ctx, m, routes)
-	if err = dial("example.test"); err != nil {
-		t.Fatal("external route refused on an external address", err)
-	}
-	if dial("inside.test") == nil {
-		t.Fatal("local-only route admitted on an external address")
-	}
-}
-
 func admitFixture(t *testing.T, ctx context.Context, m *Manager, routes []Route) (func() map[string]int, func(string) error) {
 	t.Helper()
 	cert, tc := ingressCertificate(t)
@@ -79,6 +56,7 @@ func admitFixture(t *testing.T, ctx context.Context, m *Manager, routes []Route)
 	secure := ingressPort(t)
 	backend := netip.MustParseAddrPort("127.0.0.1:9")
 	s := Spec{Schema: 1, Owner: "owner", Listeners: []Listener{{ID: "tls", Address: secure, TLS: true}}, Routes: routes, Services: []Service{{ID: "api", Backends: []BackendSpec{{ID: "b", Task: "workload/task/a", Network: "net", Generation: 1, Address: backend.Addr(), Port: backend.Port(), Weight: 1, Capacity: 1, HealthPath: "/health"}}}}, MaxRequests: 2, MaxConnections: 16, MaxHeaderBytes: 4096, BufferBytes: 2 * 64 << 10, MaxBodyBytes: 32, RequestTimeoutMS: 1500, DialTimeoutMS: 100, ResponseHeaderTimeoutMS: 200, HealthIntervalMS: 50}
+	serveDirect(t, m, &s)
 	if err := m.Reconcile(ctx, "ingress/app/a", 1, 1, &s); err != nil {
 		t.Fatal(err)
 	}

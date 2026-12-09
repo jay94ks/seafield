@@ -131,7 +131,7 @@ func (r *Runtime) recordRouteRetirementResult(ref services.ReferenceConsumer, re
 	switch code {
 	case state.Applied:
 		return true, nil
-	case state.ConditionFailed, state.Expired:
+	case state.ConditionFailed, state.NotMet, state.Expired:
 		// Expired fences the old envelope, not the completed native fact.
 		// A later current-work pass may re-sign only coordination fields;
 		// shared paired-closure resolution still precedes this publication.

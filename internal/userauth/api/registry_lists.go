@@ -45,4 +45,4 @@ func (q RegistryPageQuery) Valid() bool {
 
 var RegistriesMethod = Method[RegistryPageQuery, RegistriesPage]{Name: "registries"}
 
-var ExternalRegistriesMethod = Method[TenantPageQuery, ExternalRegistriesPage]{Name: "external-registries"}
+var ExternalRegistriesMethod = Method[RegistryPageQuery, ExternalRegistriesPage]{Name: "external-registries"}

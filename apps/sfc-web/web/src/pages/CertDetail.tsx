@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { acmeCert, acmeCerts, acmeChainUrl, deleteAcmeCert, acmeErrorText, daysLeft, quickIssueAcmeCert, KEY_TYPE_LABEL, keyLabel, isRsa, putAcmeCert, revokeAcmeCert, type AcmeCert, type AcmeOrder, METHOD_REASON, type MethodReason } from '../api/acme';
+import { orderErrorText, acmeCert, acmeCerts, acmeChainUrl, deleteAcmeCert, daysLeft, quickIssueAcmeCert, KEY_TYPE_LABEL, keyLabel, isRsa, putAcmeCert, revokeAcmeCert, type AcmeCert, type AcmeMethod, type AcmeOrder, METHOD_REASON, type MethodReason } from '../api/acme';
 import { Badge, Card, Field, Hash, KV, PageHeader } from '../components/ui';
 import { Empty, ErrorBand, Load } from '../components/states';
 import { ConfirmDialog, Dialog } from '../components/Dialog';
@@ -12,10 +12,13 @@ import { usePoll } from '../lib/usePoll';
 import { usePhone } from '../lib/viewport';
 import { MCertDetail } from './MCerts';
 import { fmtDate, fmtTime } from '../lib/format';
-import { errText, nextText, OrderSteps, rowState, SimpleConfirm, useCaOf } from './Certs';
+import { errText, MethodPicker, methodsBody, nextText, OrderSteps, rowState, SimpleConfirm, useCaOf } from './Certs';
+import { dnsDomains } from '../api/dns';
 import { ALG_LABEL, CERT_STATE, certChainUrl, certificate, certificates, checkCertChain, deletable, deleteCertificate, disableCertificate, issuerName, nextLink, putCertificate, sharesName, short, type CertCheck, type StoreCert } from '../api/certs';
 import { ApiError, noEndpoint } from '../api/client';
 import { acmeCertLive, acmeLive, certLive, certStoreLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
+import { eulReul, eunNeun } from '../lib/josa';
 
 export function CertDetailPage() {
   return usePhone() ? <MCertDetail /> : <DesktopCertDetailPage />;
@@ -32,7 +35,7 @@ function DesktopCertDetailPage() {
 function Crumbs({ last }: { last: string }) {
   return (
     <>
-      <Link to="/system/domains">외부 도메인</Link> / <Link to="/system/domains/certs">인증서</Link> / <span className="mono">{last}</span>
+      <Link to="/system/domains">{tr('도메인·인증서')}</Link> / <Link to="/system/domains/certs">{tr('인증서')}</Link> / <span className="mono">{last}</span>
     </>
   );
 }
@@ -41,18 +44,18 @@ function Crumbs({ last }: { last: string }) {
 function OrdersCard({ orders }: { orders: AcmeOrder[] | null | undefined }) {
   const [log, setLog] = useState<AcmeOrder>();
   return (
-    <Card title="발급·갱신 기록" actions={<span className="small muted">사용자가 지울 때까지 보관</span>}>
+    <Card title={tr('발급·갱신 기록')} actions={<span className="small muted">{tr('사용자가 지울 때까지 보관')}</span>}>
       {!orders?.length ? (
-        <Empty title="아직 발급한 적이 없습니다" />
+        <Empty title={tr('아직 발급한 적이 없습니다')} />
       ) : (
         <div className="table-wrap">
           <table className="tbl">
             <thead>
               <tr>
-                <th>언제</th>
-                <th>누가</th>
-                <th>결과</th>
-                <th>요약</th>
+                <th>{tr('언제')}</th>
+                <th>{tr('누가')}</th>
+                <th>{tr('결과')}</th>
+                <th>{tr('요약')}</th>
                 <th />
               </tr>
             </thead>
@@ -60,9 +63,9 @@ function OrdersCard({ orders }: { orders: AcmeOrder[] | null | undefined }) {
               {orders.map((o) => (
                 <tr key={o.id}>
                   <td className="muted">{fmtTime(o.at)}</td>
-                  <td>{o.auto ? '자동 갱신' : o.by}</td>
+                  <td>{o.auto ? tr('자동 갱신') : o.by}</td>
                   <td>
-                    <Badge tone={o.state === 'done' ? 'ok' : o.state === 'failed' ? 'er' : 'pr'}>{o.state === 'done' ? '성공' : o.state === 'failed' ? '실패' : '진행 중'}</Badge>
+                    <Badge tone={o.state === 'done' ? 'ok' : o.state === 'failed' ? 'er' : 'pr'}>{o.state === 'done' ? tr('성공') : o.state === 'failed' ? tr('실패') : tr('진행 중')}</Badge>
                     {o.state === 'done' && o.fingerprint && (
                       <>
                         {' '}
@@ -72,10 +75,11 @@ function OrdersCard({ orders }: { orders: AcmeOrder[] | null | undefined }) {
                       </>
                     )}
                   </td>
-                  <td className="el small">{o.state === 'failed' ? (o.steps.find((s) => s.state === 'failed')?.detail ?? acmeErrorText(o.errorCode)) : o.state === 'done' ? `${keyLabel(o.keyType)} · 보관함에 올림` : `${o.steps.filter((s) => s.state === 'done').length}/8 단계`}</td>
+                  <td className="el small">{o.state === 'failed' ? orderErrorText(o) : o.state === 'done' ? tr('{keyLabel} · 보관함에 올림', { keyLabel: keyLabel(o.keyType) }) : tr('{length}/8 단계', { length: o.steps.filter((s) => s.state === 'done').length })}</td>
                   <td>
                     <button type="button" className="btn sm" onClick={() => setLog(o)}>
-                      단계 로그
+                      
+                      {tr('단계 로그')}
                     </button>
                   </td>
                 </tr>
@@ -85,9 +89,9 @@ function OrdersCard({ orders }: { orders: AcmeOrder[] | null | undefined }) {
         </div>
       )}
       {log && (
-        <Drawer title={`${log.auto ? '자동 갱신' : '발급'} · ${fmtTime(log.at)}`} onClose={() => setLog(undefined)}>
+        <Drawer title={`${log.auto ? tr('자동 갱신') : tr('발급')} · ${fmtTime(log.at)}`} onClose={() => setLog(undefined)}>
           <OrderSteps order={orders?.find((o) => o.id === log.id) ?? log} />
-          <span className="small muted">비공개 키·토큰 값은 로그에 남기지 않습니다.</span>
+          <span className="small muted">{tr('비공개 키·토큰 값은 로그에 남기지 않습니다.')}</span>
         </Drawer>
       )}
     </Card>
@@ -118,7 +122,7 @@ function StoreCertDetail({ id }: { id: string }) {
     if (!def) return;
     try {
       await quickIssueAcmeCert(def.name);
-      toast(`${def.name} 발급을 시작했습니다. 창을 닫아도 계속됩니다`);
+      toast(tr('{name} 발급을 시작했습니다. 창을 닫아도 계속됩니다', { name: def.name }));
       dq.refresh();
     } catch (e) {
       toast(`! ${errText(e)}`, 'er');
@@ -135,13 +139,13 @@ function StoreCertDetail({ id }: { id: string }) {
           certTitle(c, def?.name) ? (
             <>
               {certTitle(c, def?.name)}
-              {c && c.names.length > 1 && <span className="muted small" style={{ fontWeight: 400, marginLeft: 8 }}>외 {c.names.length - 1}개 이름</span>}
+              {c && c.names.length > 1 && <span className="muted small" style={{ fontWeight: 400, marginLeft: 8 }}>{tr('외')} {c.names.length - 1}{tr('개 이름')}</span>}
             </>
           ) : (
             <span className="mono" style={{ fontSize: 'inherit' }}>{short(id)}</span>
           )
         }
-        sub={certTitle(c, def?.name) ? <span className="mono muted" style={{ fontSize: 11 }}>지문 {short(id)}</span> : undefined}
+        sub={certTitle(c, def?.name) ? <span className="mono muted" style={{ fontSize: 11 }}>{tr('지문')} {short(id)}</span> : undefined}
         ids="UI-59"
         actions={
           c && (
@@ -149,25 +153,28 @@ function StoreCertDetail({ id }: { id: string }) {
               {st && (
                 <Badge tone={st.tone}>
                   {st.text}
-                  {c.links.length ? ` · 링크 ${c.links.length}` : ''}
+                  {c.links.length ? tr(' · 링크 {length}', { length: c.links.length }) : ''}
                 </Badge>
               )}
-              {left !== undefined && <Badge tone={left <= 14 ? 'wa' : 'un'}>{left}일 남음</Badge>}
-              {def && <Badge tone="un">정의 {def.name}</Badge>}
+              {left !== undefined && <Badge tone={left <= 14 ? 'wa' : 'un'}>{left}{tr('일 남음')}</Badge>}
+              {def && <Badge tone="un">{tr('정의')} {def.name}</Badge>}
               <a className="btn" href={certChainUrl(c.id)} download={`${short(c.id)}-chain.pem`}>
-                공개 체인 내려받기
+                
+                {tr('공개 체인 내려받기')}
               </a>
               {def && (
                 <button type="button" className="btn" disabled={def.running} onClick={() => void renew()}>
-                  {def.running ? '발급 중…' : '지금 갱신'}
+                  {def.running ? tr('발급 중…') : tr('지금 갱신')}
                 </button>
               )}
-              <button type="button" className="btn danger" disabled={c.state !== 'linked'} title={c.state !== 'linked' ? '연결된 인증서만 끊을 수 있습니다' : undefined} onClick={() => setDlg('disable')}>
-                끊기…
+              <button type="button" className="btn danger" disabled={c.state !== 'linked'} title={c.state !== 'linked' ? tr('연결된 인증서만 끊을 수 있습니다') : undefined} onClick={() => setDlg('disable')}>
+                
+                {tr('끊기…')}
               </button>
               {def && (
                 <button type="button" className="btn danger" onClick={() => setDlg('revoke')}>
-                  해지…
+                  
+                  {tr('해지…')}
                 </button>
               )}
             </>
@@ -175,56 +182,57 @@ function StoreCertDetail({ id }: { id: string }) {
         }
       />
       {missing ? (
-        <Empty kind="scope" title="서버 기능 대기">
-          인증서 ID로 보는 상세는 sfcd 인증서 보관함(certificate-store.md)이 들어오면 켭니다.
+        <Empty kind="scope" title={tr('서버 기능 대기')}>
+          
+          {tr('인증서 ID로 보는 상세는 sfcd 인증서 보관함(certificate-store.md)이 들어오면 켭니다.')}
         </Empty>
       ) : (
-        <Load q={sq} what="인증서를 읽지 못했습니다">
+        <Load q={sq} what={tr('인증서를 읽지 못했습니다')}>
           {(cc) => (
             <>
-              {cc.disabled && <div className="note wa">이 인증서는 끊었습니다. 같은 ID로 다시 올려도 링크를 얻지 못합니다. 다시 쓰려면 지우고 올리세요.</div>}
+              {cc.disabled && <div className="note wa">{tr('이 인증서는 끊었습니다. 같은 ID로 다시 올려도 링크를 얻지 못합니다. 다시 쓰려면 지우고 올리세요.')}</div>}
               {!def && cc.state === 'linked' && left !== undefined && left <= 30 && (
-                <div className="note wa">직접 올린 인증서라 자동 갱신할 수 없습니다. {left}일 남았습니다. 새 인증서를 올리거나 자동 발급으로 바꾸세요. 만료되면 노드가 지웁니다.</div>
+                <div className="note wa">{tr('직접 올린 인증서라 자동 갱신할 수 없습니다.')} {left}{tr('일 남았습니다. 새 인증서를 올리거나 자동 발급으로 바꾸세요. 만료되면 노드가 지웁니다.')}</div>
               )}
-              <Card title="인증서">
+              <Card title={tr('인증서')}>
                 <KV
                   items={[
-                    ['인증서 ID', <span key="id" className="row" style={{ gap: 8 }}><span className="mono">{short(cc.id)}</span><Hash value={cc.id} /><span className="muted small">(leaf SHA-256)</span></span>],
-                    ['포함한 이름', <span key="n" className="mono">{cc.names.join(', ')}</span>],
+                    [tr('인증서 ID'), <span key="id" className="row" style={{ gap: 8 }}><span className="mono">{short(cc.id)}</span><Hash value={cc.id} /><span className="muted small">(leaf SHA-256)</span></span>],
+                    [tr('포함한 이름'), <span key="n" className="mono">{cc.names.join(', ')}</span>],
                     [
-                      '알고리즘',
+                      tr('알고리즘'),
                       <span key="k">
                         {keyLabel(cc.keyType)}
-                        {def ? ' · 발급마다 새 키' : ''}
+                        {def ? tr(' · 발급마다 새 키') : ''}
                         {isRsa(cc.keyType) && (
                           <>
                             {' '}
-                            <Badge tone="wa">권장하지 않음</Badge>
+                            <Badge tone="wa">{tr('권장하지 않음')}</Badge>
                           </>
                         )}
                       </span>,
                     ],
-                    ['발급자', `${cc.issuer} · 일련번호 ${cc.serial}`],
-                    ['유효 기간', `${fmtDate(cc.notBefore)} ~ ${fmtDate(cc.notAfter)}`],
-                    ['올린 곳', `${def && cc.uploadedBy && cc.uploadedBy !== def.createdBy ? `자동 갱신 (${cc.uploadedBy})` : (cc.uploadedBy ?? '—')} · ${fmtTime(cc.uploadedAt)}`],
-                    ...(def ? ([['다음 갱신', `${nextText(def)} · ${caOf(def.account)?.name ?? def.account}`]] as [string, ReactNode][]) : []),
-                    ...(cc.chain?.length ? ([['체인', <span key="ch" className="mono small">{cc.chain.join(' → ')}</span>]] as [string, ReactNode][]) : []),
-                    ['비공개 키', '클러스터 키로 암호화해 보관 · 링크된 호스트를 서빙하는 인그레스 노드만 풉니다'],
+                    [tr('발급자'), tr('{issuer} · 일련번호 {serial}', { issuer: cc.issuer, serial: cc.serial })],
+                    [tr('유효 기간'), `${fmtDate(cc.notBefore)} ~ ${fmtDate(cc.notAfter)}`],
+                    [tr('올린 곳'), `${def && cc.uploadedBy && cc.uploadedBy !== def.createdBy ? tr('자동 갱신 ({uploadedBy})', { uploadedBy: cc.uploadedBy }) : (cc.uploadedBy ?? '—')} · ${fmtTime(cc.uploadedAt)}`],
+                    ...(def ? ([[tr('다음 갱신'), `${nextText(def)} · ${caOf(def.account)?.name ?? def.account}`]] as [string, ReactNode][]) : []),
+                    ...(cc.chain?.length ? ([[tr('체인'), <span key="ch" className="mono small">{cc.chain.join(' → ')}</span>]] as [string, ReactNode][]) : []),
+                    [tr('비공개 키'), tr('클러스터 키로 암호화해 보관 · 링크된 호스트를 서빙하는 인그레스 노드만 풉니다')],
                   ]}
                 />
               </Card>
-              <Card title={`링크 (${cc.links.length})`}>
+              <Card title={tr('링크 ({length})', { length: cc.links.length })}>
                 {cc.links.length === 0 ? (
-                  <Empty title="링크가 없습니다">{cc.disabled ? '끊은 인증서는 링크를 얻지 못합니다.' : cc.state === 'pending-destroy' ? '이 인증서의 링크를 모두 다른 인증서가 가져갔습니다.' : '등록된 도메인 아래 이름이 없습니다. 외부 도메인 탭에서 도메인을 등록하면 링크됩니다.'}</Empty>
+                  <Empty title={tr('링크가 없습니다')}>{cc.disabled ? tr('끊은 인증서는 링크를 얻지 못합니다.') : cc.state === 'pending-destroy' ? tr('이 인증서의 링크를 모두 다른 인증서가 가져갔습니다.') : tr('등록된 도메인 아래 이름이 없습니다. 도메인 탭에서 도메인을 등록하면 링크됩니다.')}</Empty>
                 ) : (
                   <div className="table-wrap">
                     <table className="tbl">
                       <thead>
                         <tr>
-                          <th>호스트</th>
-                          <th>알고리즘</th>
-                          <th>서빙하는 인그레스 노드</th>
-                          <th>상태</th>
+                          <th>{tr('호스트')}</th>
+                          <th>{tr('알고리즘')}</th>
+                          <th>{tr('서빙하는 인그레스 노드')}</th>
+                          <th>{tr('상태')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -233,7 +241,7 @@ function StoreCertDetail({ id }: { id: string }) {
                             <td className="mono">{l.host}</td>
                             <td>{ALG_LABEL[l.alg] ?? l.alg}</td>
                             <td>{l.servedBy?.length ? l.servedBy.join(', ') : <span className="muted">—</span>}</td>
-                            <td>{l.servedBy?.length ? <Badge tone="ok">사용 중</Badge> : <Badge tone="un">서빙하는 노드 없음</Badge>}</td>
+                            <td>{l.servedBy?.length ? <Badge tone="ok">{tr('사용 중')}</Badge> : <Badge tone="un">{tr('서빙하는 노드 없음')}</Badge>}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -241,26 +249,27 @@ function StoreCertDetail({ id }: { id: string }) {
                   </div>
                 )}
                 <span className="small muted">
-                  링크는 호스트와 알고리즘마다 하나입니다. 같은 호스트·알고리즘의 새 인증서가 들어오고 더 늦게 만료되면 링크가 새 인증서로 옮겨 갑니다.
+                  
+                  {tr('링크는 호스트와 알고리즘마다 하나입니다. 같은 호스트·알고리즘의 새 인증서가 들어오고 더 늦게 만료되면 링크가 새 인증서로 옮겨 갑니다.')}
                   {(() => {
                     const rsa = others.filter((o) => o.state === 'linked' && o.links.some((l) => l.alg === 'rsa' && cc.names.includes(l.host)));
-                    return rsa.length && !isRsa(cc.keyType) ? ` ${rsa.flatMap((o) => o.links.filter((l) => l.alg === 'rsa').map((l) => l.host)).join(', ')}에는 RSA 링크(${rsa.map((o) => short(o.id)).join(', ')})도 있어, ECDSA를 못 쓰는 클라이언트에만 그것을 씁니다.` : '';
+                    return rsa.length && !isRsa(cc.keyType) ? tr(' {v}에는 RSA 링크({v2})도 있어, ECDSA를 못 쓰는 클라이언트에만 그것을 씁니다.', { v: rsa.flatMap((o) => o.links.filter((l) => l.alg === 'rsa').map((l) => l.host)).join(', '), v2: rsa.map((o) => short(o.id)).join(', ') }) : '';
                   })()}
                 </span>
               </Card>
-              <Card title="같은 이름의 다른 인증서" actions={<span className="small muted">포함한 이름이 겹치는 인증서</span>}>
+              <Card title={tr('같은 이름의 다른 인증서')} actions={<span className="small muted">{tr('포함한 이름이 겹치는 인증서')}</span>}>
                 {others.length === 0 ? (
-                  <span className="small muted">{lq.data ? '없습니다.' : '읽는 중…'}</span>
+                  <span className="small muted">{lq.data ? tr('없습니다.') : tr('읽는 중…')}</span>
                 ) : (
                   <div className="table-wrap">
                     <table className="tbl">
                       <thead>
                         <tr>
-                          <th>인증서 ID</th>
-                          <th>알고리즘</th>
-                          <th>링크</th>
-                          <th>남은 날</th>
-                          <th>상태</th>
+                          <th>{tr('인증서 ID')}</th>
+                          <th>{tr('알고리즘')}</th>
+                          <th>{tr('링크')}</th>
+                          <th>{tr('남은 날')}</th>
+                          <th>{tr('상태')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -278,18 +287,19 @@ function StoreCertDetail({ id }: { id: string }) {
                                 {isRsa(o.keyType) && (
                                   <>
                                     {' '}
-                                    <Badge tone="wa">권장하지 않음</Badge>
+                                    <Badge tone="wa">{tr('권장하지 않음')}</Badge>
                                   </>
                                 )}
                               </td>
-                              <td className="small">{o.links.length ? o.links.map((l) => `${l.host}${l.alg === 'rsa' ? ' (RSA)' : ''}`).join(', ') : o.disabled ? '0 · 끊음' : o.state === 'pending-destroy' ? '0 · 다른 인증서가 가져감' : '0'}</td>
-                              <td>{daysLeft(o.notAfter)}일</td>
+                              <td className="small">{o.links.length ? o.links.map((l) => `${l.host}${l.alg === 'rsa' ? ' (RSA)' : ''}`).join(', ') : o.disabled ? tr('0 · 끊음') : o.state === 'pending-destroy' ? tr('0 · 다른 인증서가 가져감') : '0'}</td>
+                              <td>{daysLeft(o.notAfter)}{tr('일')}</td>
                               <td>
                                 <span className="row" style={{ gap: 6 }}>
                                   <Badge tone={tone}>{t}</Badge>
                                   {deletable(o) && (
                                     <button type="button" className="linkish small" onClick={() => setOtherDel(o)}>
-                                      지우기
+                                      
+                                      {tr('지우기')}
                                     </button>
                                   )}
                                 </span>
@@ -302,25 +312,27 @@ function StoreCertDetail({ id }: { id: string }) {
                   </div>
                 )}
                 {others.some((o) => o.state === 'pending-destroy') && (
-                  <span className="small muted">파기 대기 인증서는 링크가 없어 어디에도 쓰이지 않습니다. 새 인증서에 문제가 있으면 새 인증서를 ‘끊기’로 떼세요. 그 호스트들은 남은 인증서 가운데 가장 나은 것(파기 대기 인증서 포함)에 다시 링크됩니다. 만료되면 노드가 지웁니다.</span>
+                  <span className="small muted">{tr('파기 대기 인증서는 링크가 없어 어디에도 쓰이지 않습니다. 새 인증서에 문제가 있으면 새 인증서를 ‘끊기’로 떼세요. 그 호스트들은 남은 인증서 가운데 가장 나은 것(파기 대기 인증서 포함)에 다시 링크됩니다. 만료되면 노드가 지웁니다.')}</span>
                 )}
               </Card>
               {def && <OrdersCard orders={oq.data?.orders} />}
-              <Card title="지우기" className="danger-card">
+              <Card title={tr('지우기')} className="danger-card">
                 <div className="row small muted" style={{ gap: 16, flexWrap: 'wrap', alignItems: 'flex-start', lineHeight: '18px' }}>
                   {def && (
                     <div style={{ flex: '1 1 300px', display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <button type="button" className="btn danger" style={{ width: 'fit-content' }} onClick={() => setDlg('defDelete')}>
-                        정의 지우기…
+                        
+                        {tr('정의 지우기…')}
                       </button>
-                      <span>웹의 자동 발급·갱신 정의({def.name})만 지웁니다. 보관함의 인증서와 링크는 그대로입니다.</span>
+                      <span>{tr('웹의 자동 발급·갱신 정의(')}{def.name}{tr(')만 지웁니다. 보관함의 인증서와 링크는 그대로입니다.')}</span>
                     </div>
                   )}
                   <div style={{ flex: '1 1 300px', display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <button type="button" className="btn danger" style={{ width: 'fit-content' }} disabled={!deletable(cc)} onClick={() => setDlg('delete')}>
-                      지우기
+                      
+                      {tr('지우기')}
                     </button>
-                    <span>{deletable(cc) ? '체인과 암호화한 비공개 키를 지웁니다. 되돌릴 수 없습니다.' : <>연결됨 인증서는 지울 수 없습니다. 링크를 다른 인증서가 모두 가져가거나 ‘끊기’로 떼어 <b>파기 대기</b>가 되거나, 도메인을 빼서 <b>미연결</b>이 되면 지울 수 있습니다.</>}</span>
+                    <span>{deletable(cc) ? tr('체인과 암호화한 비공개 키를 지웁니다. 되돌릴 수 없습니다.') : <>{tr('연결됨 인증서는 지울 수 없습니다. 링크를 다른 인증서가 모두 가져가거나 ‘끊기’로 떼어')} <b>{tr('파기 대기')}</b>{tr('가 되거나, 도메인을 빼서')} <b>{tr('미연결')}</b>{tr('이 되면 지울 수 있습니다.')}</>}</span>
                   </div>
                 </div>
               </Card>
@@ -329,8 +341,9 @@ function StoreCertDetail({ id }: { id: string }) {
               {dlg === 'delete' && <DeleteCertDialog c={cc} all={all} onClose={() => setDlg(undefined)} onDone={() => nav('/system/domains/certs')} />}
               {otherDel && <DeleteCertDialog c={otherDel} all={all} onClose={() => setOtherDel(undefined)} onDone={() => lq.refresh()} />}
               {dlg === 'defDelete' && def && (
-                <SimpleConfirm title={`${def.name} 정의를 지울까요?`} target={def.name} action="지우기" run={() => deleteAcmeCert(def.name)} onClose={() => setDlg(undefined)} onDone={() => dq.refresh()}>
-                  웹의 자동 발급·갱신 정의만 지웁니다. 보관함의 인증서와 링크는 그대로이고, 자동 갱신은 멈춥니다.
+                <SimpleConfirm title={tr('{name} 정의를 지울까요?', { name: def.name })} target={def.name} action={tr('지우기')} run={() => deleteAcmeCert(def.name)} onClose={() => setDlg(undefined)} onDone={() => dq.refresh()}>
+                  
+                  {tr('웹의 자동 발급·갱신 정의만 지웁니다. 보관함의 인증서와 링크는 그대로이고, 자동 갱신은 멈춥니다.')}
                 </SimpleConfirm>
               )}
             </>
@@ -352,7 +365,7 @@ function DefinitionDetail({ name }: { name: string }) {
   const renew = async () => {
     try {
       await quickIssueAcmeCert(name);
-      toast(`${name} 발급을 시작했습니다`);
+      toast(tr('{name} 발급을 시작했습니다', { name: name }));
       q.refresh();
     } catch (e) {
       toast(`! ${errText(e)}`, 'er');
@@ -369,17 +382,19 @@ function DefinitionDetail({ name }: { name: string }) {
           c && (
             <>
               {st && <Badge tone={st.tone}>{st.text}</Badge>}
-              <Badge tone="un">정의 {name}</Badge>
+              <Badge tone="un">{tr('정의')} {name}</Badge>
               {c.fingerprint && (
                 <Link className="btn" to={`/system/domains/certs/${c.fingerprint}`}>
-                  보관함 인증서 {short(c.fingerprint)}
+                  
+                  {tr('보관함 인증서')} {short(c.fingerprint)}
                 </Link>
               )}
               <a className={`btn ${c.fingerprint ? '' : 'disabled'}`} aria-disabled={!c.fingerprint} href={c.fingerprint ? acmeChainUrl(name) : undefined} download={`${name}-chain.pem`}>
-                공개 체인 내려받기
+                
+                {tr('공개 체인 내려받기')}
               </a>
               <button type="button" className="btn" disabled={c.running} onClick={() => void renew()}>
-                {c.running ? '발급 중…' : '지금 갱신'}
+                {c.running ? tr('발급 중…') : tr('지금 갱신')}
               </button>
             </>
           )
@@ -388,33 +403,35 @@ function DefinitionDetail({ name }: { name: string }) {
       <Load q={q}>
         {({ certificate: cc, orders, methods, methodReasons }) => (
           <>
-            {cc.renewBlocked && <div className="note wa">갱신할 때가 됐지만 웹 자동 작업 계정이 없어 사람 없는 갱신을 시작하지 않습니다. '지금 갱신'으로 직접 받으세요.</div>}
-            <Card title="발급 정의 (웹)" actions={<button type="button" className="btn sm" onClick={() => setDlg('keys')}>발급 설정</button>}>
+            {cc.renewBlocked && <div className="note wa">{tr('갱신할 때가 됐지만 웹 자동 작업 계정이 없어 사람 없는 갱신을 시작하지 않습니다. \'지금 갱신\'으로 직접 받으세요.')}</div>}
+            <Card title={tr('발급 정의 (웹)')} actions={<button type="button" className="btn sm" onClick={() => setDlg('keys')}>{tr('발급 설정')}</button>}>
               <KV
                 items={[
-                  ['포함한 이름', <span key="n" className="mono">{cc.names.join(', ')}</span>],
-                  ['인증 기관', caOf(cc.account)?.name ?? cc.account],
-                  ['확인 방식', <MethodsText key="m" names={cc.names} methods={methods ?? cc.methods} reasons={methodReasons} />],
-                  ['키 알고리즘', `선호 ${cc.keyTypes.map((k) => KEY_TYPE_LABEL[k] ?? k).join(' → ')}`],
-                  ['다음 갱신', nextText(cc)],
-                  ['보관함 인증서', cc.fingerprint ? <Link key="f" className="mono" to={`/system/domains/certs/${cc.fingerprint}`}>{short(cc.fingerprint)}</Link> : '아직 없음'],
-                  ['만든 사람', cc.createdBy ? `${cc.createdBy} · 갱신 알림을 받음` : '—'],
+                  [tr('포함한 이름'), <span key="n" className="mono">{cc.names.join(', ')}</span>],
+                  [tr('인증 기관'), caOf(cc.account)?.name ?? cc.account],
+                  [tr('확인 방식'), <MethodsText key="m" names={cc.names} methods={methods ?? cc.methods} reasons={methodReasons} />],
+                  [tr('키 알고리즘'), tr('선호 {v}', { v: cc.keyTypes.map((k) => KEY_TYPE_LABEL[k] ?? k).join(' → ') })],
+                  [tr('다음 갱신'), nextText(cc)],
+                  [tr('보관함 인증서'), cc.fingerprint ? <Link key="f" className="mono" to={`/system/domains/certs/${cc.fingerprint}`}>{short(cc.fingerprint)}</Link> : tr('아직 없음')],
+                  [tr('만든 사람'), cc.createdBy ? tr('{createdBy} · 갱신 알림을 받음', { createdBy: cc.createdBy }) : '—'],
                 ]}
               />
             </Card>
             <OrdersCard orders={orders} />
-            <Card title="지우기" className="danger-card">
+            <Card title={tr('지우기')} className="danger-card">
               <div className="small muted" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <button type="button" className="btn danger" style={{ width: 'fit-content' }} onClick={() => setDlg('delete')}>
-                  정의 지우기…
+                  
+                  {tr('정의 지우기…')}
                 </button>
-                <span>웹의 자동 발급·갱신 정의만 지웁니다. 보관함의 인증서와 링크는 그대로입니다.</span>
+                <span>{tr('웹의 자동 발급·갱신 정의만 지웁니다. 보관함의 인증서와 링크는 그대로입니다.')}</span>
               </div>
             </Card>
             {dlg === 'keys' && <KeysDialog c={cc} onClose={() => setDlg(undefined)} onDone={() => q.refresh()} />}
             {dlg === 'delete' && (
-              <SimpleConfirm title={`${cc.name} 정의를 지울까요?`} target={cc.name} action="지우기" run={() => deleteAcmeCert(cc.name)} onClose={() => setDlg(undefined)} onDone={() => nav('/system/domains/certs')}>
-                웹의 자동 발급·갱신 정의만 지웁니다. 보관함의 인증서와 링크는 그대로입니다.
+              <SimpleConfirm title={tr('{name} 정의를 지울까요?', { name: cc.name })} target={cc.name} action={tr('지우기')} run={() => deleteAcmeCert(cc.name)} onClose={() => setDlg(undefined)} onDone={() => nav('/system/domains/certs')}>
+                
+                {tr('웹의 자동 발급·갱신 정의만 지웁니다. 보관함의 인증서와 링크는 그대로입니다.')}
               </SimpleConfirm>
             )}
           </>
@@ -436,8 +453,8 @@ export function DisableCertDialog({ c, all, def, onClose, onDone }: { c: StoreCe
     setError(undefined);
     try {
       const r = await disableCertificate(c.id);
-      if (reissue && def) await quickIssueAcmeCert(def.name).catch((e) => toast(`! 다시 발급을 시작하지 못했습니다: ${errText(e)}`, 'er'));
-      toast(`${short(c.id)}을(를) 끊었습니다 · 링크 ${r.unlinkedHosts}개를 뗐습니다${reissue && def ? ` · ${def.name} 새 키로 다시 발급` : ''}`);
+      if (reissue && def) await quickIssueAcmeCert(def.name).catch((e) => toast(tr('! 다시 발급을 시작하지 못했습니다: {errText}', { errText: errText(e) }), 'er'));
+      toast(tr('{short}{p} 끊었습니다 · 링크 {unlinkedHosts}개를 뗐습니다{v}', { short: short(c.id), p: eulReul(short(c.id)), unlinkedHosts: r.unlinkedHosts, v: reissue && def ? tr(' · {name} 새 키로 다시 발급', { name: def.name }) : '' }));
       onDone();
       onClose();
     } catch (e) {
@@ -446,18 +463,19 @@ export function DisableCertDialog({ c, all, def, onClose, onDone }: { c: StoreCe
     }
   };
   return (
-    <ConfirmDialog title={`${short(c.id)}을(를) 끊을까요?`} target={short(c.id)} actionLabel="끊기" busy={busy} onClose={onClose} onConfirm={() => void go()}>
-      {error !== undefined && <ErrorBand error={error} what="끊지 못했습니다" />}
+    <ConfirmDialog title={tr('{short}{p} 끊을까요?', { short: short(c.id), p: eulReul(short(c.id)) })} target={short(c.id)} actionLabel={tr('끊기')} busy={busy} onClose={onClose} onConfirm={() => void go()}>
+      {error !== undefined && <ErrorBand error={error} what={tr('끊지 못했습니다')} />}
       <p>
-        링크 {c.links.length}개({hosts.join(', ')} · {[...new Set(c.links.map((l) => ALG_LABEL[l.alg] ?? l.alg))].join('·')})를 한 번에 떼고 <b>파기 대기</b>로 보냅니다. 떨어진 호스트는 남은 인증서 가운데 가장 나은 것에 다시 링크되고, 없으면 HTTPS 접속이 거절됩니다. 인그레스 노드는 다음 반영 때 이 키를 메모리에서 지웁니다.
+        
+        {tr('링크')} {c.links.length}{tr('개(')}{hosts.join(', ')} · {[...new Set(c.links.map((l) => ALG_LABEL[l.alg] ?? l.alg))].join('·')}{tr(')를 한 번에 떼고')} <b>{tr('파기 대기')}</b>{tr('로 보냅니다. 떨어진 호스트는 남은 인증서 가운데 가장 나은 것에 다시 링크되고, 없으면 HTTPS 접속이 거절됩니다. 인그레스 노드는 다음 반영 때 이 키를 메모리에서 지웁니다.')}
       </p>
       {c.links.length > 0 && (
         <div className="table-wrap">
           <table className="tbl">
             <thead>
               <tr>
-                <th>호스트</th>
-                <th>끊은 뒤</th>
+                <th>{tr('호스트')}</th>
+                <th>{tr('끊은 뒤')}</th>
               </tr>
             </thead>
             <tbody>
@@ -466,7 +484,7 @@ export function DisableCertDialog({ c, all, def, onClose, onDone }: { c: StoreCe
                 return (
                   <tr key={`${l.host}|${l.alg}`}>
                     <td className="mono">{l.host}</td>
-                    <td>{n ? <span className="mono">{short(n.id)} ({daysLeft(n.notAfter)}일)</span> : <span className="er-text">인증서 없음 · HTTPS 거절</span>}</td>
+                    <td>{n ? <span className="mono">{short(n.id)} ({daysLeft(n.notAfter)}{tr('일)')}</span> : <span className="er-text">{tr('인증서 없음 · HTTPS 거절')}</span>}</td>
                   </tr>
                 );
               })}
@@ -474,10 +492,10 @@ export function DisableCertDialog({ c, all, def, onClose, onDone }: { c: StoreCe
           </table>
         </div>
       )}
-      <span className="small muted">끊은 인증서는 같은 ID로 다시 올려도 링크를 얻지 못합니다. 다시 쓰려면 지우고 올리세요.{def ? ' 자동 갱신이 켜져 있으면 새 키로 바로 다시 받는 것을 권합니다.' : ''}</span>
+      <span className="small muted">{tr('끊은 인증서는 같은 ID로 다시 올려도 링크를 얻지 못합니다. 다시 쓰려면 지우고 올리세요.')}{def ? tr(' 자동 갱신이 켜져 있으면 새 키로 바로 다시 받는 것을 권합니다.') : ''}</span>
       {def && (
         <label className="check">
-          <input type="checkbox" checked={reissue} onChange={(e) => setReissue(e.target.checked)} /> 끊은 뒤 바로 새 키로 다시 발급 ({def.name})
+          <input type="checkbox" checked={reissue} onChange={(e) => setReissue(e.target.checked)} />  {tr('끊은 뒤 바로 새 키로 다시 발급 (')}{def.name})
         </label>
       )}
     </ConfirmDialog>
@@ -496,7 +514,7 @@ export function DeleteCertDialog({ c, all, onClose, onDone }: { c: StoreCert; al
     setError(undefined);
     try {
       await deleteCertificate(c.id);
-      toast(`${short(c.id)}을(를) 지웠습니다`);
+      toast(tr('{short}{p} 지웠습니다', { short: short(c.id), p: eulReul(short(c.id)) }));
       onDone();
       onClose();
     } catch (e) {
@@ -506,32 +524,32 @@ export function DeleteCertDialog({ c, all, onClose, onDone }: { c: StoreCert; al
   };
   const [t] = CERT_STATE[c.state];
   return (
-    <ConfirmDialog title={`${short(c.id)}을(를) 지울까요?`} target={short(c.id)} actionLabel="지우기" busy={busy} onClose={onClose} onConfirm={() => void go()}>
+    <ConfirmDialog title={tr('{short}{p} 지울까요?', { short: short(c.id), p: eulReul(short(c.id)) })} target={short(c.id)} actionLabel={tr('지우기')} busy={busy} onClose={onClose} onConfirm={() => void go()}>
       {linked ? (
         <div className="note er small">
-          {short(c.id)}을(를) 지우지 못했습니다: 연결된 인증서입니다.{linked.length ? ` 링크된 호스트 ${linked.map((l) => l.host).join(', ')} (${[...new Set(linked.map((l) => ALG_LABEL[l.alg] ?? l.alg))].join('·')}).` : ''} 새 인증서가 링크를 가져가면 파기 대기가 되어 지울 수 있습니다.
+          {short(c.id)}{tr('을(를) 지우지 못했습니다: 연결된 인증서입니다.')}{linked.length ? tr(' 링크된 호스트 {v} ({v2}).', { v: linked.map((l) => l.host).join(', '), v2: [...new Set(linked.map((l) => ALG_LABEL[l.alg] ?? l.alg))].join('·') }) : ''}  {tr('새 인증서가 링크를 가져가면 파기 대기가 되어 지울 수 있습니다.')}
         </div>
       ) : (
-        error !== undefined && <ErrorBand error={error} what="지우지 못했습니다" />
+        error !== undefined && <ErrorBand error={error} what={tr('지우지 못했습니다')} />
       )}
       <KV
         items={[
-          ['상태', `${t}${c.disabled ? ' · 끊음' : taker ? ` · 링크를 모두 ${short(taker.id)}이(가) 가져감` : c.state === 'unlinked' ? ' · 등록된 도메인 아래 이름이 없음' : ''}`],
-          ['포함한 이름', <span key="n" className="mono">{c.names.join(', ')}</span>],
-          ['남은 날', `${daysLeft(c.notAfter)}일`],
-          ['발급자', issuerName(c.issuer)],
+          [tr('상태'), `${t}${c.disabled ? tr(' · 끊음') : taker ? tr(' · 링크를 모두 {short}이(가) 가져감', { short: short(taker.id) }) : c.state === 'unlinked' ? tr(' · 등록된 도메인 아래 이름이 없음') : ''}`],
+          [tr('포함한 이름'), <span key="n" className="mono">{c.names.join(', ')}</span>],
+          [tr('남은 날'), tr('{daysLeft}일', { daysLeft: daysLeft(c.notAfter) })],
+          [tr('발급자'), issuerName(c.issuer)],
         ]}
       />
-      <p>체인과 암호화한 비공개 키를 지웁니다. 되돌릴 수 없습니다.</p>
+      <p>{tr('체인과 암호화한 비공개 키를 지웁니다. 되돌릴 수 없습니다.')}</p>
     </ConfirmDialog>
   );
 }
 
 const REVOKE_REASON: [string, string][] = [
-  ['keyCompromise', '키가 샌 것 같음 (keyCompromise)'],
-  ['superseded', '새 인증서로 바꿈 (superseded)'],
-  ['cessationOfOperation', '더 쓰지 않음 (cessationOfOperation)'],
-  ['', '이유 없음 (unspecified)'],
+  ['keyCompromise', tr('키가 샌 것 같음 (keyCompromise)')],
+  ['superseded', tr('새 인증서로 바꿈 (superseded)')],
+  ['cessationOfOperation', tr('더 쓰지 않음 (cessationOfOperation)')],
+  ['', tr('이유 없음 (unspecified)')],
 ];
 /** 해지: 인증 기관에 해지를 요청한다(발급 정의가 받은 인증서만). 되돌릴 수 없다. */
 export function RevokeDialog({ c, def, onClose, onDone }: { c: StoreCert; def: AcmeCert; onClose: () => void; onDone: () => void }) {
@@ -544,7 +562,7 @@ export function RevokeDialog({ c, def, onClose, onDone }: { c: StoreCert; def: A
     setError(undefined);
     try {
       await revokeAcmeCert(def.name, reason || undefined);
-      toast(`${short(c.id)} 해지를 요청했습니다`);
+      toast(tr('{short} 해지를 요청했습니다', { short: short(c.id) }));
       onDone();
       onClose();
     } catch (e) {
@@ -554,12 +572,13 @@ export function RevokeDialog({ c, def, onClose, onDone }: { c: StoreCert; def: A
   };
   const hosts = [...new Set(c.links.map((l) => l.host))];
   return (
-    <ConfirmDialog title={`${short(c.id)}을(를) 해지할까요?`} target={short(c.id)} actionLabel="해지" busy={busy} onClose={onClose} onConfirm={() => void go()}>
-      {error !== undefined && <ErrorBand error={error} what="해지하지 못했습니다" />}
+    <ConfirmDialog title={tr('{short}{p} 해지할까요?', { short: short(c.id), p: eulReul(short(c.id)) })} target={short(c.id)} actionLabel={tr('해지')} busy={busy} onClose={onClose} onConfirm={() => void go()}>
+      {error !== undefined && <ErrorBand error={error} what={tr('해지하지 못했습니다')} />}
       <p>
-        인증 기관에 해지를 요청합니다. 되돌릴 수 없고, {hosts.length ? `링크된 호스트 ${hosts.length}개(${hosts.join(', ')})는 같은 알고리즘의 다른 인증서가 링크되기 전까지 TLS가 거절됩니다.` : '이 인증서는 링크가 없습니다.'} 자동 갱신도 끕니다.
+        
+        {tr('인증 기관에 해지를 요청합니다. 되돌릴 수 없고,')} {hosts.length ? tr('링크된 호스트 {length}개({v})는 같은 알고리즘의 다른 인증서가 링크되기 전까지 TLS가 거절됩니다.', { length: hosts.length, v: hosts.join(', ') }) : tr('이 인증서는 링크가 없습니다.')}  {tr('자동 갱신도 끕니다.')}
       </p>
-      <Field label="이유">
+      <Field label={tr('이유')}>
         <select value={reason} onChange={(e) => setReason(e.target.value)}>
           {REVOKE_REASON.map(([v, l]) => (
             <option key={v} value={v}>
@@ -574,22 +593,22 @@ export function RevokeDialog({ c, def, onClose, onDone }: { c: StoreCert; def: A
 
 /** 직접 받은 인증서를 이름 없이 올린다. 보관함이 SAN을 읽어 링크한다.
  * 비공개 키는 이 대화상자 메모리에만 있다가 한 번 보내고 지운다. */
-const METHOD_TEXT = { 'dns-01': 'DNS 확인', 'http-01': 'HTTP 확인' } as const;
+const METHOD_TEXT = { 'dns-01': tr('DNS 확인'), 'http-01': tr('HTTP 확인') } as const;
 /** 이름마다 노드가 정한 확인 방식 (null이면 받을 수 없음 · 이유는 대기 이유) */
 function MethodsText({ names, methods, reasons }: { names: string[]; methods?: Record<string, 'dns-01' | 'http-01' | null>; reasons?: Record<string, MethodReason> }) {
-  if (!methods) return <span className="muted">이름마다 노드가 정함</span>;
+  if (!methods) return <span className="muted">{tr('이름마다 노드가 정함')}</span>;
   const kinds = new Set(names.map((n) => methods[n] ?? null));
   const only = kinds.size === 1 ? [...kinds][0] : null;
   if (only) return <>{METHOD_TEXT[only]}</>;
-  const no = (n: string) => (reasons?.[n] ? `받을 수 없음(${METHOD_REASON[reasons[n]] ?? reasons[n]})` : '받을 수 없음');
+  const no = (n: string) => (reasons?.[n] ? tr('받을 수 없음({v})', { v: METHOD_REASON[reasons[n]] ?? reasons[n] }) : tr('받을 수 없음'));
   return <>{names.map((n) => `${n}: ${methods[n] ? METHOD_TEXT[methods[n]!] : no(n)}`).join(' · ')}</>;
 }
 
 const INVALID: Record<string, string> = {
-  expired: '이미 만료된 인증서입니다',
-  'not-yet-valid': '아직 유효 기간이 시작되지 않은 인증서입니다',
-  'unsupported-key': '지원하지 않는 키 형식입니다(ECDSA P-256·P-384, RSA 2048 이상)',
-  'no-names': '인증서에 이름(SAN·CN)이 없습니다',
+  expired: tr('이미 만료된 인증서입니다'),
+  'not-yet-valid': tr('아직 유효 기간이 시작되지 않은 인증서입니다'),
+  'unsupported-key': tr('지원하지 않는 키 형식입니다(ECDSA P-256·P-384, RSA 2048 이상)'),
+  'no-names': tr('인증서에 이름(SAN·CN)이 없습니다'),
 };
 
 export function UploadCertDialog({ onClose, onDone }: { onClose: () => void; onDone: (id: string) => void }) {
@@ -624,7 +643,7 @@ export function UploadCertDialog({ onClose, onDone }: { onClose: () => void; onD
     try {
       const r = await putCertificate({ chain: chain.trim(), key });
       setKey('');
-      toast(r.created ? `${short(r.id)}을(를) 올렸습니다 · 링크 ${r.links.length}개` : `${short(r.id)}은(는) 이미 보관함에 있습니다`);
+      toast(r.created ? tr('{short}{p} 올렸습니다 · 링크 {length}개', { short: short(r.id), length: r.links.length, p: eulReul(short(r.id)) }) : tr('{short}{p} 이미 보관함에 있습니다', { short: short(r.id), p: eunNeun(short(r.id)) }));
       onDone(r.id);
       onClose();
     } catch (e) {
@@ -635,29 +654,31 @@ export function UploadCertDialog({ onClose, onDone }: { onClose: () => void; onD
   const ok = check && !('error' in check) ? check : undefined;
   const invalid = ok?.invalid;
   const code = error instanceof ApiError ? error.code : undefined;
-  const REFUSE: Record<string, string> = { mismatch: '체인의 공개 키와 비공개 키가 짝이 아닙니다', 'not-valid-now': '지금 유효한 인증서가 아닙니다(NotBefore·NotAfter)', 'unsupported-key': '지원하지 않는 키 형식입니다(ECDSA P-256·P-384, RSA 2048 이상)', 'no-names': '인증서에 이름(SAN·CN)이 없습니다' };
+  const REFUSE: Record<string, string> = { mismatch: tr('체인의 공개 키와 비공개 키가 짝이 아닙니다'), 'not-valid-now': tr('지금 유효한 인증서가 아닙니다(NotBefore·NotAfter)'), 'unsupported-key': tr('지원하지 않는 키 형식입니다(ECDSA P-256·P-384, RSA 2048 이상)'), 'no-names': tr('인증서에 이름(SAN·CN)이 없습니다') };
   return (
     <Dialog
-      title="인증서 올리기"
+      title={tr('인증서 올리기')}
       width={560}
       onClose={close}
       footer={
         <>
           <button type="button" className="btn" onClick={close}>
-            취소
+            
+            {tr('취소')}
           </button>
           <button type="button" className="btn primary" disabled={busy || !chain.trim() || !key || chainBad || keyBad || !!invalid} onClick={() => void send()}>
-            올리기
+            
+            {tr('올리기')}
           </button>
         </>
       }
     >
-      <span className="small muted">이름은 넣지 않습니다. 보관함이 인증서 안의 이름(SAN)을 읽어, 등록된 도메인 아래 호스트에 알고리즘마다 링크합니다.</span>
-      <Field label="인증서 체인 (PEM)" hint="노드 인증서부터 중간 인증서까지 · 파일을 고르거나 붙여 넣기" error={chainBad ? 'BEGIN CERTIFICATE로 시작하는 PEM이 아닙니다' : undefined}>
+      <span className="small muted">{tr('이름은 넣지 않습니다. 보관함이 인증서 안의 이름(SAN)을 읽어, 등록된 도메인 아래 호스트에 알고리즘마다 링크합니다.')}</span>
+      <Field label={tr('인증서 체인 (PEM)')} hint={tr('노드 인증서부터 중간 인증서까지 · 파일을 고르거나 붙여 넣기')} error={chainBad ? tr('BEGIN CERTIFICATE로 시작하는 PEM이 아닙니다') : undefined}>
         <input type="file" accept=".pem,.crt,.cer" onChange={(e) => readFile(e.target.files?.[0], setChain)} />
         <textarea className="mono" rows={4} value={chain} onChange={(e) => setChain(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" />
       </Field>
-      <Field label="비공개 키 (PEM)" hint="보호 입력으로 한 번만 보내고 웹에 남기지 않습니다 · 보관함에서 봉인" error={keyBad ? 'PRIVATE KEY PEM 파일이 아닙니다' : undefined}>
+      <Field label={tr('비공개 키 (PEM)')} hint={tr('보호 입력으로 한 번만 보내고 웹에 남기지 않습니다 · 보관함에서 봉인')} error={keyBad ? tr('PRIVATE KEY PEM 파일이 아닙니다') : undefined}>
         <input
           type="file"
           accept=".pem,.key"
@@ -668,29 +689,31 @@ export function UploadCertDialog({ onClose, onDone }: { onClose: () => void; onD
             e.target.value = '';
           }}
         />
-        {keyFile && <span className="small muted">{keyFile} 읽음 · ••••</span>}
+        {keyFile && <span className="small muted">{keyFile}  {tr('읽음 · ••••')}</span>}
       </Field>
-      {ok && invalid && <div className="note er small">✗ {INVALID[invalid] ?? invalid}. 보관함이 이 인증서를 받지 않습니다.</div>}
+      {ok && invalid && <div className="note er small">✗ {INVALID[invalid] ?? invalid}{tr('. 보관함이 이 인증서를 받지 않습니다.')}</div>}
       {ok && !invalid && (
         <div className="note ok small">
-          ✓ 체인 확인 · {ok.names.join(', ')} · {keyLabel(ok.keyType)} · {fmtDate(ok.notAfter)}까지 · 발급자 {issuerName(ok.issuer)}
+          
+          {tr('✓ 체인 확인 ·')} {ok.names.join(', ')} · {keyLabel(ok.keyType)} · {fmtDate(ok.notAfter)}{tr('까지 · 발급자')} {issuerName(ok.issuer)}
           <br />
           {ok.links.length ? (
             <>
-              링크할 호스트: {ok.links.map((l) => `${l.host}${l.replaces ? ` (지금 ${short(l.replaces)} → 더 늦게 만료되면 옮김)` : ' (지금 링크 없음 → 새로 링크)'}`).join(', ')}
+              
+              {tr('링크할 호스트:')} {ok.links.map((l) => `${l.host}${l.replaces ? tr(' (지금 {short} → 더 늦게 만료되면 옮김)', { short: short(l.replaces) }) : tr(' (지금 링크 없음 → 새로 링크)')}`).join(', ')}
             </>
           ) : (
-            <>등록된 도메인 아래 이름이 없어 <b>미연결</b>로 남습니다.</>
+            <>{tr('등록된 도메인 아래 이름이 없어')} <b>{tr('미연결')}</b>{tr('로 남습니다.')}</>
           )}
         </div>
       )}
       {ok && isRsa(ok.keyType) && <RsaWarn />}
-      {check && 'error' in check && !noEndpoint(check.error) && <ErrorBand error={check.error} what="체인을 읽지 못했습니다" />}
-      <span className="small muted">자동 갱신 없음 · 만료 30일 전 알림. 키 쌍이 맞는지는 보관함이 올릴 때 확인하고, 맞지 않으면 거절합니다.</span>
+      {check && 'error' in check && !noEndpoint(check.error) && <ErrorBand error={check.error} what={tr('체인을 읽지 못했습니다')} />}
+      <span className="small muted">{tr('자동 갱신 없음 · 만료 30일 전 알림. 키 쌍이 맞는지는 보관함이 올릴 때 확인하고, 맞지 않으면 거절합니다.')}</span>
       {code && REFUSE[code] ? (
-        <div className="note er small">sfcd가 이 체인이나 키를 받지 않았습니다: {REFUSE[code]}. 체인 순서, 키 쌍, 만료를 확인한 뒤 다시 올리세요.</div>
+        <div className="note er small">{tr('sfcd가 이 체인이나 키를 받지 않았습니다:')} {REFUSE[code]}{tr('. 체인 순서, 키 쌍, 만료를 확인한 뒤 다시 올리세요.')}</div>
       ) : (
-        error !== undefined && <ErrorBand error={error} what="올리지 못했습니다" />
+        error !== undefined && <ErrorBand error={error} what={tr('올리지 못했습니다')} />
       )}
     </Dialog>
   );
@@ -699,12 +722,16 @@ export function UploadCertDialog({ onClose, onDone }: { onClose: () => void; onD
 function KeysDialog({ c, onClose, onDone }: { c: AcmeCert; onClose: () => void; onDone: () => void }) {
   const [auto, setAuto] = useState(c.autoRenew);
   const [keys, setKeys] = useState(c.keyTypes);
+  // 정해 둔 방식만 고른 값으로 둔다. null(받을 수 없음)이나 빠진 이름은 '자동'
+  const [picked, setPicked] = useState<Record<string, AcmeMethod>>(() => Object.fromEntries(Object.entries(c.methods ?? {}).filter((e): e is [string, AcmeMethod] => !!e[1])));
+  const dq = usePoll((s) => dnsDomains(s), [], 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const save = async () => {
     setBusy(true);
     try {
-      await putAcmeCert(c.name, { autoRenew: auto, keyTypes: keys });
+      // methods는 늘 보낸다: {}이면 모두 자동으로 돌린다 (23-ui-57-59 PUT)
+      await putAcmeCert(c.name, { autoRenew: auto, keyTypes: keys, methods: methodsBody(c.names, picked) });
       onDone();
       onClose();
     } catch (e) {
@@ -714,24 +741,26 @@ function KeysDialog({ c, onClose, onDone }: { c: AcmeCert; onClose: () => void; 
   };
   return (
     <Dialog
-      title={`${c.name} 발급 설정`}
+      title={tr('{name} 발급 설정', { name: c.name })}
       onClose={onClose}
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
-            취소
+            
+            {tr('취소')}
           </button>
           <button type="button" className="btn primary" disabled={!keys.length || busy} onClick={() => void save()}>
-            저장
+            
+            {tr('저장')}
           </button>
         </>
       }
     >
-      {error !== undefined && <ErrorBand error={error} what="저장하지 못했습니다" />}
+      {error !== undefined && <ErrorBand error={error} what={tr('저장하지 못했습니다')} />}
       <label className="check">
-        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 자동 갱신 (유효 기간이 1/3 남으면)
+        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />  {tr('자동 갱신 (유효 기간이 1/3 남으면)')}
       </label>
-      <Field label="키 형식 (선호 순)" hint="다음 발급부터 씁니다" group>
+      <Field label={tr('키 형식 (선호 순)')} hint={tr('다음 발급부터 씁니다')} group>
         <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
           {Object.entries(KEY_TYPE_LABEL).map(([k, l]) => {
             const i = keys.indexOf(k);
@@ -739,13 +768,16 @@ function KeysDialog({ c, onClose, onDone }: { c: AcmeCert; onClose: () => void; 
               <label key={k} className={`choice ${i >= 0 ? 'on' : ''}`}>
                 <input type="checkbox" checked={i >= 0} onChange={(e) => setKeys(e.target.checked ? [...keys, k] : keys.filter((x) => x !== k))} /> {i >= 0 ? `${i + 1}. ` : ''}
                 {l}
-                {k === 'ec256' ? ' (권장)' : isRsa(k) ? ' · 권장하지 않음' : ''}
+                {k === 'ec256' ? tr(' (권장)') : isRsa(k) ? tr(' · 권장하지 않음') : ''}
               </label>
             );
           })}
         </span>
       </Field>
       {keys.some(isRsa) && <RsaWarn />}
+      <Field label={tr('확인 방식 (이름별)')} hint={tr('다음 발급부터 씁니다. 자동은 공급자가 붙은 도메인 아래면 DNS 확인, 아니면 HTTP 확인')} group>
+        <MethodPicker names={c.names} domains={dq.data ?? []} picked={picked} onChange={setPicked} />
+      </Field>
     </Dialog>
   );
 }
@@ -754,7 +786,7 @@ function KeysDialog({ c, onClose, onDone }: { c: AcmeCert; onClose: () => void; 
 export function RsaWarn() {
   return (
     <div className="note wa small">
-      <b>권장하지 않는 알고리즘</b> · RSA는 ECDSA보다 느리고 키가 큽니다. ECDSA를 못 쓰는 오래된 클라이언트가 꼭 있을 때만 고르세요. 기본 목록은 ECDSA P-256 하나입니다.
+      <b>{tr('권장하지 않는 알고리즘')}</b>  {tr('· RSA는 ECDSA보다 느리고 키가 큽니다. ECDSA를 못 쓰는 오래된 클라이언트가 꼭 있을 때만 고르세요. 기본 목록은 ECDSA P-256 하나입니다.')}
     </div>
   );
 }

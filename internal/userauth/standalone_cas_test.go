@@ -37,7 +37,7 @@ func TestPrepareOperationStandaloneCASModeAndOriginalJournal(t *testing.T) {
 			var change control.Change
 			_ = json.Unmarshal(raw, &change)
 			op, err := c.prepareOperation(session, "once", change, 3, 17, session.IssuedAt)
-			command, commandErr := op.Command()
+			command, commandErr := op.SignedCommand()
 			if err != nil || commandErr != nil || control.StandaloneCASAllowed(op.Change) != (action != "restart-task") || op.RootRevision != 17 || op.Epoch != 3 || command.Kind != state.ModuleAppCAS || op.VerifyOriginal(c.Cluster) != nil {
 				t.Fatal("Prepare signing mode/root/epoch/signature", err, commandErr)
 			}

@@ -61,12 +61,10 @@ func (e *Engine) createBridgeLink(n *netw) error {
 	}
 	defer h.Close()
 	name := n.Options["com.docker.network.bridge.name"]
-	if n.Driver == sfcDriver && len(n.Name) >= 12 {
-		// Seafield's sfc driver takes the device name from sfcd's create
-		// hook (purpose 36), which names it "md" + the network name's last
-		// 12 characters (network.BridgeDeviceName); the fake asks no hook
-		// and uses that name directly.
-		name = "md" + n.Name[len(n.Name)-12:]
+	if n.Driver == sfcDriver {
+		// Seafield's sfc driver takes the device name and MTU from sfcd's
+		// create hook (purpose 36, hooks.go).
+		name = n.Bridge
 	}
 	if name == "" {
 		name = "br-" + n.ID[:12]
@@ -75,6 +73,9 @@ func (e *Engine) createBridgeLink(n *netw) error {
 	attrs.Name = name
 	if mtu, err := strconv.Atoi(n.Options["com.docker.network.driver.mtu"]); err == nil && mtu > 0 {
 		attrs.MTU = mtu
+	}
+	if n.MTU > 0 {
+		attrs.MTU = n.MTU
 	}
 	link := &netlink.Bridge{LinkAttrs: attrs}
 	if err := h.LinkAdd(link); err != nil {

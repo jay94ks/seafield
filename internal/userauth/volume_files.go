@@ -18,6 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -35,7 +36,30 @@ type VolumeFileReply struct {
 	Result   *volumes.FileResult `json:",omitempty"`
 	Entries  []volumes.FileEntry `json:",omitempty"`
 	Next     string              `json:",omitempty"`
+	// Refusal says why a "denied" reply refused, when the session may know
+	// (volumeFileRefusal).
+	Refusal *api.Refusal `json:",omitempty"`
 }
+
+// refusalValid allows a Refusal only on a refusing reply, and only a valid
+// one.
+func (r VolumeFileReply) refusalValid() bool {
+	return r.Refusal == nil || r.Code != "ready" && r.Code != "ok" && r.Refusal.Valid()
+}
+
+// volumeFileRefusal is the reason for err from control.VolumeFileExplain,
+// nil when the session may not learn one.
+func volumeFileRefusal(err error, id string) *api.Refusal {
+	target := &api.RefusalTarget{Kind: "volume-file", Name: id}
+	switch {
+	case errors.Is(err, control.ErrVolumeFileChanged):
+		return &api.Refusal{Code: api.RefuseRecordChanged, Reason: "the volume changed since this file transfer was planned (replaced, moved, or its app stopped); run the command again", Target: target}
+	case errors.Is(err, control.ErrVolumeOwnerNotReady):
+		return &api.Refusal{Code: api.RefuseNotRunning, Reason: "the server that holds this volume is not a current member now; check sfcli node list", Target: target}
+	}
+	return nil
+}
+
 type VolumeFileIO struct {
 	Recover bool
 	Epoch   uint64
@@ -183,9 +207,18 @@ func (s Service) handleVolumeFile(base context.Context, conn *sfcp.Session, stre
 	if err != nil || !q.valid(time.Now().Unix()) || envelope.Session == nil || q.ExpiresAt > envelope.Session.ExpiresAt {
 		return reply("denied")
 	}
-	binding, err := s.binding(conn, frame.Kind, envelope)
+	binding, err := s.streamBinding(conn, frame.Kind, envelope)
 	if err != nil || binding.key != envelope.Session.Key {
 		return reply("denied")
+	}
+	// refused answers denied, with why when the session may know
+	// (control.VolumeFileExplain).
+	refused := func(view cluster.View) error {
+		r := VolumeFileReply{ID: q.ID, Code: "denied"}
+		if view.RaftIndex != 0 {
+			r.Refusal = volumeFileRefusal(s.Policy.VolumeFileExplain(view.State, *envelope.Session, q.ID, time.Now().Unix()), q.ID)
+		}
+		return writeVolumeFileReply(stream, frame.Request, header, r)
 	}
 	ctx, cancel := context.WithDeadline(base, time.Unix(q.ExpiresAt, 0))
 	defer cancel()
@@ -193,18 +226,18 @@ func (s Service) handleVolumeFile(base context.Context, conn *sfcp.Session, stre
 	defer stop()
 	view, job, err := s.volumeFileView(ctx, envelope, q.ID, 0, nil)
 	if err != nil {
-		return reply("denied")
+		return refused(view)
 	}
 	epoch := view.State.ModuleEpoch()
 	currentOwner, err := s.resourceOwner(view.State, job.Native.Owner.Node, job.Native.Owner.Key)
 	if err != nil {
-		return reply("denied")
+		return refused(view)
 	}
 	authorize := func() error {
 		if err := conn.Admit(frame, sfcp.VolumeFile, false); err != nil {
 			return err
 		}
-		if _, err := s.binding(conn, frame.Kind, envelope); err != nil {
+		if _, err := s.streamBinding(conn, frame.Kind, envelope); err != nil {
 			return err
 		}
 		fresh, current, err := s.volumeFileView(ctx, envelope, q.ID, epoch, &job)
@@ -384,7 +417,7 @@ func (c Client) volumeFileExchange(base context.Context, peer sfcp.Peer, q Volum
 			return VolumeFileReply{}, sfcp.ErrFrame
 		}
 		r, e := schema.Decode[VolumeFileReply](f.Fields[0].Value)
-		if e != nil || r.Schema != 1 || r.ID != q.ID {
+		if e != nil || r.Schema != 1 || r.ID != q.ID || !r.refusalValid() {
 			return VolumeFileReply{}, sfcp.ErrFrame
 		}
 		return r, nil
@@ -400,7 +433,7 @@ func (c Client) volumeFileExchange(base context.Context, peer sfcp.Peer, q Volum
 		if err = streamEOF(stream); err != nil {
 			return r, err
 		}
-		return r, &Error{Code: r.Code, Phase: sfcp.Completed}
+		return r, &Error{Code: r.Code, Phase: sfcp.Completed, Refusal: r.Refusal}
 	}
 	if job.Method == "volume-file-put" && !q.Recover {
 		if source == nil {
@@ -446,7 +479,7 @@ func (c Client) volumeFileExchange(base context.Context, peer sfcp.Peer, q Volum
 					return r, sfcp.ErrFrame
 				}
 				r, e = schema.Decode[VolumeFileReply](f.Fields[0].Value)
-				if e != nil || r.Schema != 1 || r.ID != q.ID {
+				if e != nil || r.Schema != 1 || r.ID != q.ID || !r.refusalValid() {
 					return r, sfcp.ErrFrame
 				}
 				if r.Code != "ok" || r.Result == nil || r.Result.Size != offset || !bytes.Equal(r.Result.Digest[:], h.Sum(nil)) {
@@ -479,7 +512,7 @@ func (c Client) volumeFileExchange(base context.Context, peer sfcp.Peer, q Volum
 		return r, err
 	}
 	if r.Code != "ok" {
-		return r, &Error{Code: r.Code, Phase: sfcp.Completed}
+		return r, &Error{Code: r.Code, Phase: sfcp.Completed, Refusal: r.Refusal}
 	}
 	if job.Method == "volume-file-put" && (r.Result == nil || r.Result.Path != job.Request.Path || r.Result.Size != job.Request.Size || r.Result.Digest != job.Request.Digest) {
 		return r, sfcp.ErrFrame

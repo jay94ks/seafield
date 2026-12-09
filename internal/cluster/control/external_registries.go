@@ -9,15 +9,15 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 const ExternalRegistriesKey = "control/external-registries"
 const maxExternalRegistries = 256
 
-type ExternalRegistryPut struct{ Spec imagesource.Source }
+type ExternalRegistryPut struct{ Spec images.Source }
 type ExternalRegistryEntry struct {
-	Spec               imagesource.Source
+	Spec               images.Source
 	Revision           uint64
 	Deleted            bool
 	Definition, Origin UserOperation
@@ -67,7 +67,7 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 			return nil, ErrCatalog
 		}
 		var put ExternalRegistryPut
-		if canonical(e.Definition.Change.Payload, &put) != nil || !imagesource.Equal(put.Spec, e.Spec) {
+		if canonical(e.Definition.Change.Payload, &put) != nil || !images.EqualSource(put.Spec, e.Spec) {
 			return nil, ErrCatalog
 		}
 		if e.Origin.Change.Action == "delete-external-registry" {
@@ -76,8 +76,8 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 				return nil, ErrCatalog
 			}
 		} else if e.Origin.Change.Action == "put-external-registry" {
-			a, ae := e.Definition.Command()
-			b, be := e.Origin.Command()
+			a, ae := EntryCommand(e.Definition)
+			b, be := EntryCommand(e.Origin)
 			if e.Deleted || ae != nil || be != nil || a != b {
 				return nil, ErrCatalog
 			}
@@ -85,8 +85,8 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 			if e.Deleted || e.Reader == nil || e.Reader.Draining || e.Reader.Generation != e.Revision {
 				return nil, ErrCatalog
 			}
-			a, ae := e.Origin.Command()
-			b, be := e.Reader.Origin.Command()
+			a, ae := EntryCommand(e.Origin)
+			b, be := EntryCommand(e.Reader.Origin)
 			if ae != nil || be != nil || a != b {
 				return nil, ErrCatalog
 			}
@@ -102,7 +102,7 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 			if e.Origin.Change.Action != "bind-external-registry" && !r.Draining {
 				return nil, ErrCatalog
 			}
-			if !p.validExternalRegistryReader(s, *r, RegistrySelection{e.Spec.Tenant, e.Spec.ID}) || r.Generation > e.Revision || (!r.Draining && (e.Deleted || !imagesource.Equal(r.Spec, e.Spec))) {
+			if !p.validExternalRegistryReader(s, *r, RegistrySelection{e.Spec.Tenant, e.Spec.ID}) || r.Generation > e.Revision || (!r.Draining && (e.Deleted || !images.EqualSource(r.Spec, e.Spec))) {
 				return nil, ErrCatalog
 			}
 			for _, grant := range r.Grants {
@@ -201,13 +201,16 @@ func (p Policy) authorizeExternalRegistry(c access.Catalog, op UserOperation) er
 
 // Public projection intentionally excludes accepted operation/session proofs.
 type ExternalRegistryView struct {
-	Spec     imagesource.Source
+	Spec     images.Source
 	Revision uint64
 	Deleted  bool
 	// Disabled: on a workspace page, a cluster source that workspace turned
 	// off (set-tenant-registry-sources).
 	Disabled bool                        `json:",omitempty"`
 	Reader   *ExternalRegistryReaderView `json:",omitempty"`
+	// TenantsOff: on the cluster page, how many workspaces turned this
+	// cluster source off.
+	TenantsOff int `json:",omitempty"`
 }
 type ExternalRegistryReaderView struct {
 	Node       string
@@ -240,10 +243,13 @@ func (p Policy) ExternalRegistryPage(s state.State, session access.Session, at i
 		return nil, "", err
 	}
 	off := TenantRegistrySources{}
+	var counts map[string]int
 	if tenant != "" {
 		if off, err = p.TenantRegistrySources(s, tenant); err != nil {
 			return nil, "", err
 		}
+	} else if counts, err = p.TenantsOff(s); err != nil {
+		return nil, "", err
 	}
 	var rows []ExternalRegistryView
 	for _, e := range entries {
@@ -255,9 +261,12 @@ func (p Policy) ExternalRegistryPage(s state.State, session access.Session, at i
 		if len(rows) == 8 {
 			return rows, rows[len(rows)-1].Spec.Key(), nil
 		}
-		row := ExternalRegistryView{Spec: imagesource.Own(e.Spec), Revision: e.Revision, Deleted: e.Deleted, Disabled: tenant != "" && e.Spec.Cluster() && off.Off(ClusterSourceExternal+e.Spec.ID)}
+		row := ExternalRegistryView{Spec: images.OwnSource(e.Spec), Revision: e.Revision, Deleted: e.Deleted, Disabled: tenant != "" && e.Spec.Cluster() && off.Off(ClusterSourceExternal+e.Spec.ID)}
 		if r := e.Reader; r != nil {
 			row.Reader = &ExternalRegistryReaderView{r.Node, r.Owner, r.Generation, r.Draining}
+		}
+		if tenant == "" && e.Spec.Cluster() {
+			row.TenantsOff = counts[ClusterSourceExternal+e.Spec.ID]
 		}
 		rows = append(rows, row)
 	}
@@ -315,7 +324,7 @@ func (p Policy) reduceExternalRegistries(s state.State, cmd state.Command) (map[
 	if op.Change.Action == "bind-external-registry" {
 		reader, vault, err := p.bindExternalRegistry(s, entry, op, bind)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the external registry cannot bind", err)
 		}
 		entry.Reader = &reader
 		if len(reader.Grants) > 0 {
@@ -323,12 +332,12 @@ func (p Policy) reduceExternalRegistries(s state.State, cmd state.Command) (map[
 		}
 	} else if op.Change.Action == "unbind-external-registry" {
 		if i < 0 || entry.Deleted || entry.Reader == nil || entry.Reader.Draining {
-			return nil, state.ConditionFailed
+			return state.Refuse("the external registry is not bound or is draining")
 		}
 		entry.Reader.Draining = true
 	} else if op.Change.Action == "delete-external-registry" {
 		if i < 0 || entry.Deleted {
-			return nil, state.ConditionFailed
+			return state.Refuse("no such external registry")
 		}
 		entry.Deleted = true
 		if entry.Reader != nil {
@@ -338,9 +347,9 @@ func (p Policy) reduceExternalRegistries(s state.State, cmd state.Command) (map[
 		// Scope is immutable: editing an authority must not silently turn its
 		// previous matching images into anonymous pulls. Use an explicit new ID.
 		if i >= 0 && (entry.Spec.Authority != put.Spec.Authority || entry.Spec.Repository != put.Spec.Repository) {
-			return nil, state.ConditionFailed
+			return state.Refuse("an external registry's authority and repository cannot change")
 		}
-		entry.Spec, entry.Deleted, entry.Definition = imagesource.Own(put.Spec), false, op
+		entry.Spec, entry.Deleted, entry.Definition = images.OwnSource(put.Spec), false, op
 		if entry.Reader != nil {
 			entry.Reader.Draining = true
 		}
@@ -349,7 +358,7 @@ func (p Policy) reduceExternalRegistries(s state.State, cmd state.Command) (map[
 	entry.Origin = op
 	if i < 0 {
 		if len(entries) >= maxExternalRegistries {
-			return nil, state.ConditionFailed
+			return state.Refuse("the external registries are full")
 		}
 		entries = append(entries, entry)
 	} else {
@@ -378,7 +387,7 @@ func (p Policy) externalRegistryCheckpoint(s state.State, entries []ExternalRegi
 		return nil, state.Invalid
 	}
 	if externalRegistryScopes(entries, managed) != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the external registry scopes overlap")
 	}
 	// Uniqueness and managed authority checks are also applied by Validate to
 	// both directions of edits and snapshot adoption, before state is accepted.
@@ -393,19 +402,19 @@ func (p Policy) externalRegistryCheckpoint(s state.State, entries []ExternalRegi
 	return writeCheckpoint(s, ExternalRegistriesKey, p.Cluster, p.TrustRoot, revision+1, raw)
 }
 
-func (p Policy) ExternalRegistryForImage(s state.State, tenant string, image access.Image) (*imagesource.Source, error) {
+func (p Policy) ExternalRegistryForImage(s state.State, tenant string, image access.Image) (*images.Source, error) {
 	definitions, err := p.externalRegistryDefinitions(s, tenant)
 	if err != nil {
 		return nil, err
 	}
-	selected, err := imagesource.Select(definitions, tenant, image)
+	selected, err := images.SelectSource(definitions, tenant, image)
 	if err != nil {
 		return nil, access.ErrDenied
 	}
 	return selected, nil
 }
 
-func (p Policy) externalRegistryDefinitions(s state.State, tenant string) ([]imagesource.Definition, error) {
+func (p Policy) externalRegistryDefinitions(s state.State, tenant string) ([]images.SourceDefinition, error) {
 	entries, err := p.ExternalRegistries(s)
 	if err != nil {
 		return nil, err
@@ -416,14 +425,14 @@ func (p Policy) externalRegistryDefinitions(s state.State, tenant string) ([]ima
 			return nil, err
 		}
 	}
-	var definitions []imagesource.Definition
+	var definitions []images.SourceDefinition
 	for _, entry := range entries {
 		// Cluster-owned sources are candidates for every workspace; Lookup
 		// still prefers the workspace's own definitions. One the workspace
 		// turned off stays a match that Select refuses (SOURCE_DISABLED).
 		if entry.Spec.Tenant == tenant || entry.Spec.Cluster() {
 			disabled := tenant != "" && entry.Spec.Cluster() && off.Off(ClusterSourceExternal+entry.Spec.ID)
-			definitions = append(definitions, imagesource.Definition{Spec: imagesource.Own(entry.Spec), Deleted: entry.Deleted, Disabled: disabled})
+			definitions = append(definitions, images.SourceDefinition{Spec: images.OwnSource(entry.Spec), Deleted: entry.Deleted, Disabled: disabled})
 		}
 	}
 	return definitions, nil

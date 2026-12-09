@@ -25,7 +25,6 @@ func TestContainerExitRequiresPositiveStartedFinishedExitedWitness(t *testing.T)
 		func(s *container.State) { s.Running = true }, func(s *container.State) { s.Paused = true },
 		func(s *container.State) { s.Restarting = true }, func(s *container.State) { s.OOMKilled = true },
 		func(s *container.State) { s.Dead = true }, func(s *container.State) { s.Pid = 123 },
-		func(s *container.State) { s.Error = "private start failure" },
 		func(s *container.State) { s.StartedAt = "0001-01-01T00:00:00Z" },
 		func(s *container.State) { s.FinishedAt = "0001-01-01T00:00:00Z" },
 		func(s *container.State) { s.FinishedAt = "2026-11-14T00:59:59Z" },
@@ -37,6 +36,13 @@ func TestContainerExitRequiresPositiveStartedFinishedExitedWitness(t *testing.T)
 		if engine.ObserveContainerExit(&state) != nil {
 			t.Fatal("ambiguous/not-exited state became success", state.Status)
 		}
+	}
+	// A later Start that failed leaves State.Error on the same exited run;
+	// that run's exit still stands (engine.ObserveContainerExit).
+	restartFailed := good
+	restartFailed.Error, restartFailed.ExitCode = "runc create failed", 128
+	if observed := engine.ObserveContainerExit(&restartFailed); observed == nil || observed.Code != 128 {
+		t.Fatal("failed restart hid the last run's exit")
 	}
 	failed := good
 	failed.ExitCode = 23

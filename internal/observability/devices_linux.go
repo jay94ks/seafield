@@ -26,7 +26,9 @@ const deviceProbeBytes = 0x11000
 
 type deviceSources struct {
 	Sys, Dev, MountInfo, Swaps string
-	Space                      func(path string) *BlockSpace
+	// Udev is udev's database (/run/udev/data); "" skips it.
+	Udev  string
+	Space func(path string) *BlockSpace
 }
 
 var inventory struct {
@@ -52,7 +54,7 @@ func InspectDevices(ctx context.Context) (Devices, error) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		d, err := inspectDevices(deviceSources{Sys: "/sys", Dev: "/dev", MountInfo: "/proc/self/mountinfo", Swaps: "/proc/swaps", Space: statSpace})
+		d, err := inspectDevices(deviceSources{Sys: "/sys", Dev: "/dev", MountInfo: "/proc/self/mountinfo", Swaps: "/proc/swaps", Udev: "/run/udev/data", Space: statSpace})
 		inventory.Lock()
 		inventory.running = false
 		inventory.Unlock()
@@ -169,6 +171,37 @@ func sysNumber(path string) uint64 {
 	return n
 }
 
+// udevIdentity reads ID_SERIAL_SHORT and ID_WWN from udev's record of
+// block device dev ("major:minor"). The WWN is given as sysfs gives it
+// (naa.<hex>).
+func udevIdentity(db, dev string) (serial, wwn string) {
+	if db == "" || dev == "" || strings.ContainsAny(dev, "/.") {
+		return "", ""
+	}
+	raw, err := os.ReadFile(filepath.Join(db, "b"+dev))
+	if err != nil || len(raw) > 64<<10 {
+		return "", ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "E:ID_SERIAL_SHORT="); ok {
+			serial = strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(line, "E:ID_WWN="); ok {
+			v = strings.ToLower(strings.TrimSpace(v))
+			if hex, ok := strings.CutPrefix(v, "0x"); ok && hex != "" && strings.Trim(hex, "0123456789abcdef") == "" {
+				wwn = "naa." + hex
+			}
+		}
+	}
+	if !deviceText(serial, maxDeviceText) {
+		serial = ""
+	}
+	if !deviceText(wwn, maxDeviceText) {
+		wwn = ""
+	}
+	return serial, wwn
+}
+
 func firstText(paths ...string) string {
 	for _, p := range paths {
 		if s := sysText(p); s != "" {
@@ -239,6 +272,17 @@ func inspectDisk(src deviceSources, name, dir string, size uint64, mounts map[st
 	d.Model = firstText(filepath.Join(dir, "device", "model"))
 	d.Serial = firstText(filepath.Join(dir, "device", "serial"), filepath.Join(dir, "serial"))
 	d.WWN = firstText(filepath.Join(dir, "wwid"), filepath.Join(dir, "device", "wwid"))
+	if d.Serial == "" || d.WWN == "" {
+		// A disk behind a USB-SATA bridge often has neither in sysfs;
+		// udev reads them from the disk itself (ATA passthrough).
+		serial, wwn := udevIdentity(src.Udev, sysText(filepath.Join(dir, "dev")))
+		if d.Serial == "" {
+			d.Serial = serial
+		}
+		if d.WWN == "" {
+			d.WWN = wwn
+		}
+	}
 	d.Rotational = sysText(filepath.Join(dir, "queue", "rotational")) == "1"
 	d.ReadOnly = sysText(filepath.Join(dir, "ro")) == "1"
 	d.Removable = sysText(filepath.Join(dir, "removable")) == "1"

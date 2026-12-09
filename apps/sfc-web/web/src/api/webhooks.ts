@@ -11,7 +11,7 @@ export type HookKind = 'external' | 'internal';
 export type HookRole = 'notify' | 'decide';
 export type HookFormat = 'sfc' | 'slack' | 'teams' | 'pagerduty';
 export type HookSign = 'hmac' | 'token' | 'none';
-export type LinkPoint = 'incident' | 'cd' | 'ingress';
+export type LinkPoint = 'incident' | 'cd' | 'ingress' | 'alerts';
 export interface HookTarget {
   app: string;
   service: string;
@@ -139,7 +139,7 @@ export const HOOK_NAME_RE = /^[a-z][a-z0-9-]{0,30}$/;
 export const ROLE_NAME: Record<HookRole, string> = { notify: tr('알림'), decide: tr('판단') };
 export const FORMAT_NAME: Record<HookFormat, string> = { sfc: tr('Seafield Cluster 기본 JSON'), slack: 'Slack', teams: 'Teams', pagerduty: 'PagerDuty Events v2' };
 export const SIGN_NAME: Record<HookSign, string> = { hmac: 'HMAC', token: tr('헤더 토큰'), none: tr('없음 (주소가 비밀)') };
-export const POINT_NAME: Record<LinkPoint | 'test', string> = { incident: tr('장애 대응'), cd: tr('자동 배포'), ingress: tr('인그레스'), test: tr('시험') };
+export const POINT_NAME: Record<LinkPoint | 'test', string> = { incident: tr('장애 대응'), cd: tr('자동 배포'), ingress: tr('인그레스'), alerts: tr('운영 경보'), test: tr('시험') };
 export const targetText = (w: Webhook) => (w.kind === 'internal' && w.target ? `${w.tenant ?? ''} / ${w.target.app} / ${w.target.service} :${w.target.port} ${w.target.path}` : (w.url ?? '—'));
 /** 사설·루프백·링크 로컬 주소: 외부 호출로는 막고 '클러스터 내부'를 안내한다 */
 export const privateHost = (u: string) => /^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?|\[?f[cd])/i.test(u);

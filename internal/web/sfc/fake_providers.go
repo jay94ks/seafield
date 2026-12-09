@@ -120,7 +120,7 @@ func (c *fakeConn) QueryProviderAccounts(ctx context.Context, feature string) (a
 	}
 	defer c.unlock()
 	p := c.f.w.providers
-	out := api.ProviderAccountsReply{Page: control.ProviderAccountsPage{Revision: p.rev, Accounts: []control.ProviderPublicAccount{}}, RootRevision: p.rev}
+	out := api.ProviderAccountsReply{Page: control.ProviderAccountsPage{Revision: p.rev, Accounts: []control.ProviderPublicAccount{}}, RootRevision: fakeRootRevision(p.rev)}
 	for _, a := range p.accounts {
 		if feature == "" || slices.Contains(a.Features, feature) {
 			a.Features, a.Uses = slices.Clone(a.Features), slices.Clone(a.Uses)
@@ -162,6 +162,10 @@ func (c *fakeConn) applyProviders(op UserOperation, actor string) error {
 		var q control.ProviderAccountPut
 		if decodePayload(op.Change.Payload, &q) != nil || !vps.ValidAccountName(q.Name) || !control.ValidProviderFeatures(q.Vendor, q.Features) {
 			return errors.New("payload")
+		}
+		// As sfcd: a sealed key goes only into the write it was sealed for.
+		if q.Credential != nil && q.Credential.Request != op.RequestID {
+			return errors.New("the sealed key names another request")
 		}
 		i := find(q.Name)
 		if i < 0 {
@@ -254,4 +258,14 @@ func (w *world) syncVPSAccount(a control.ProviderPublicAccount, newKey bool) {
 	if newKey {
 		r.SSHKeyID = "" // a new key brings a new SSH key
 	}
+}
+
+// fakeRootRevision stands for the Raft index sfcd reports as a book's
+// RootRevision: not the book's own Revision, which a change's Expected
+// names (a client that sends the root revision is refused, as with sfcd).
+func fakeRootRevision(rev uint64) uint64 {
+	if rev == 0 {
+		return 0
+	}
+	return rev + 1000
 }

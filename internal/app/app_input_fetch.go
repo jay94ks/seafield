@@ -83,7 +83,7 @@ func (r *Runtime) readAppInputLeaf(ctx context.Context, q control.AppInputFetch)
 	if permit.Provider.Builtin() {
 		value, err = r.openBuiltinLeaf(permit)
 	} else {
-		backend := r.vaultBackends[vaultBackendKey(permit.Realm, permit.Leaf.Reference.Profile)]
+		backend := r.vault.backends[vaultBackendKey(permit.Realm, permit.Leaf.Reference.Profile)]
 		if backend == nil || !backend.config.Values || (backend.config.Mode == "local-file") != (permit.Provider.Mode == "local-file") {
 			r.life.RUnlock()
 			return secrets.Fetched{}, secrets.ErrProvider

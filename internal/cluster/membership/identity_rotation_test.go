@@ -43,6 +43,11 @@ func TestIdentityRotationRevokesCurrentKeyPreservesOriginalInstallationAndResour
 	if d.MemberKey(proof.Old) || d.WorkKey(proof.Old) || d.ReplicationKey(proof.Old) || slices.Contains(d.SessionIssuers(), proof.Old) || !d.MemberKey(proof.New) || !d.ReplicationKey(proof.New) || !d.HistoricalMemberKey(proof.Old) || !d.OwnsResource(proof.New, proof.Old) || d.OwnsResource(proof.Old, proof.New) {
 		t.Fatal("historic key leaked current authority or original resource owner lost")
 	}
+	// Access tokens the old key signed just before stay valid until the
+	// rotation is installed; a key that never was this member's never is.
+	if !d.AccessSignerKey(proof.Old) || !d.AccessSignerKey(proof.New) || d.AccessSignerKey([32]byte{9}) {
+		t.Fatal("access signer keys during the rotation")
+	}
 	t1, _ := d.Topology()
 	if t1.Configuration().Index != 14 {
 		t.Fatal("identity metadata fabricated native configuration index")
@@ -59,6 +64,9 @@ func TestIdentityRotationRevokesCurrentKeyPreservesOriginalInstallationAndResour
 	d = checked(t, n, err)
 	if !d.Quiescent() {
 		t.Fatal("installed key replacement never settles")
+	}
+	if d.AccessSignerKey(proof.Old) || !d.AccessSignerKey(proof.New) {
+		t.Fatal("the replaced key still signs access tokens after installation")
 	}
 	// Node-level actions find the node by its current key, not by the
 	// original Peer.Key that stays in the entry forever.

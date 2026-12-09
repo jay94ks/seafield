@@ -59,7 +59,7 @@ func TestImageBuildExpiryIsSignedFixedInputBeforeReclaim(t *testing.T) {
 			t.Fatal("expired shared part retained as live")
 		}
 	}
-	f.apply("manager", "put-build-zip-part", u.Revision, part, state.ConditionFailed)
+	f.apply("manager", "put-build-zip-part", u.Revision, part, state.NotMet)
 	reclaimed := imagebuild.ReclaimReceipt{Schema: 1, Scope: u.Scope.Hash(), Native: sha256.Sum256([]byte("injected actual native closure")), At: 1001}
 	reclaimed.Signature = ed25519.Sign(f.node, imagebuild.ReclaimReceiptBytes(reclaimed))
 	imageBuildOwnerTestReport(t, f, ImageBuildOwnerReport{Tenant: "tenant", Upload: "expiry", Action: "reclaimed", Reclaimed: &reclaimed}, state.Applied)

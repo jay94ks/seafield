@@ -82,7 +82,6 @@
 | `set-node-shell-policy` | 노드 셸 정책 | `Enabled`, `MaxSessions`, `IdleSeconds` |
 | `set-node-shell-node` | 노드 하나의 셸 | `Shell`, `Sudo` |
 | `set-node-shell-grant` | 사용자의 셸 허용 노드 | `Nodes`(set) |
-| `put-cluster-app-route`, `remove-cluster-app-route` | 클러스터 앱 인그레스 경로 | `Ingress`(경로 정의 전체). 되돌리면 그 전 정의를 다시 넣거나, 전에 없었으면 뺀다 |
 
 앱 배포는 `link: app-revisions`, 앱 내리기는 `link: archived-apps`로 이어 준다. 외부 도메인 레코드는 외부 도메인 화면의 되돌리기 지점을 쓴다(웹 작업 기록의 op가 아니다). 다른 동작은 아직 `unsupported`다.
 

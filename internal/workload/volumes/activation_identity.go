@@ -53,7 +53,7 @@ func (s *Activations) taskIdentity(r Activation) (engine.Identity, error) {
 // AttachRetained joins only local adapters opened by the installed runtime
 // from its durable identity history. It grants no transport or command rights.
 func (s *Activations) AttachRetained(other *Activations) error {
-	if s == nil || other == nil || s == other || s.cluster != other.cluster || s.node == other.node || s.client == nil || other.client == nil || s.client.API.DaemonHost() != other.client.API.DaemonHost() {
+	if s == nil || other == nil || s == other || s.cluster != other.cluster || s.node == other.node || s.client == nil || other.client == nil || s.client.DaemonHost() != other.client.DaemonHost() {
 		return ErrActivation
 	}
 	s.mu.Lock()

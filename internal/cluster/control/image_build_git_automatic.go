@@ -235,7 +235,7 @@ func (p Policy) CheckImageBuildAutomaticGit(s state.State, caller [32]byte, repo
 	switch code {
 	case state.Applied:
 		return nil
-	case state.ConditionFailed:
+	case state.ConditionFailed, state.NotMet:
 		return reconcile.ErrPending
 	case state.Forbidden:
 		return access.ErrDenied
@@ -272,7 +272,7 @@ func (p Policy) reduceImageBuildAutomaticGit(s state.State, cmd state.Command) (
 	}
 	reserve.Reclaimed = &imagebuild.ReclaimReceipt{Schema: 1, Scope: upload.Scope.Hash(), Version: upload.Version, Native: maxHash, At: math.MaxInt64, Signature: make([]byte, ed25519.SignatureSize)}
 	if raw, err := json.Marshal(reserve); err != nil || len(raw) > 64<<10 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the build reservation is too large")
 	}
 	if !put("upload", report.Tenant, upload.Scope.Upload, *upload) {
 		return nil, state.Invalid
@@ -283,18 +283,21 @@ func (p Policy) reduceImageBuildAutomaticGit(s state.State, cmd state.Command) (
 	}
 	job := ImageBuildJobRecord{Run: run, Origin: context.Definition, Automatic: &report}
 	if err := p.acquireImageBuildSecrets(s, &job, writes); err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the build secrets cannot be acquired", err)
 	}
 	if !imageBuildRecordBudget(job) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the build job record is too large")
 	}
 	if !put("job", report.Tenant, plan.Spec.ID, job) {
 		return nil, state.Invalid
 	}
 	book.Jobs = append(book.Jobs, job)
+	if !book.makeRoom(writes) {
+		return state.Refuse("the build records are full of builds still running or in use")
+	}
 	raw, err := book.root(p.Cluster)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the build records are too large")
 	}
 	writes[ImageBuildKey] = raw
 	return writes, state.Applied

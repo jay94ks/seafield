@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"github.com/jay94ks/seafield/internal/userauth/api"
-	"net"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -47,12 +47,7 @@ func TestRealManagedMemberDirectoryApprovalAndUnknownSameDB(t *testing.T) {
 	admin, b, ordinary := makeID("admin"), makeID("joining-key"), makeID("ordinary-key")
 	vacant := func() string {
 		t.Helper()
-		p, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		address := p.LocalAddr().String()
-		_ = p.Close()
+		address := sfcptest.Port(t)
 		return address
 	}
 	address := vacant()

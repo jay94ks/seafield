@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 휴대폰 틀 (캔버스 UI-M0): 위쪽 막대 52px + 아래 탭 5개. 본문은 한 단이고, 데이터·권한·주소는 데스크톱과 같다.
+// 휴대폰 틀 (캔버스 UI-M0 v2): PC와 같은 위쪽 막대(로고 · 범위 · 찾기 · 계정) + 화면 머리 + 아래 탭 5개(대시보드 · 승인 대기 · 알림 · 코디네이터 · 메뉴).
+// 왼쪽 메뉴만 메뉴 서랍으로 바뀌고, 데이터·권한·주소는 데스크톱과 같다.
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { toV1 } from '../lib/scopePaths';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { toV1, type Scope } from '../lib/scopePaths';
 import { api } from '../api/client';
+import { opsList } from '../api/endpoints';
+import { useApprovalCount, useApprovalItems } from '../lib/approvalCounts';
+import { inScope, myTurn } from '../lib/approvals';
+import { BrandMark } from '../components/BrandMark';
+import { clusterItems, Kind, tenantItems, useScope, type NavItem } from '../layout/TopBar';
+import { useShellOnly } from '../layout/Scope';
+import { usePoll } from '../lib/usePoll';
+import { opsLive } from '../lib/liveTopics';
 import { useAuth, useSession } from '../auth/session';
 import { ago, until } from '../lib/format';
 import { refreshAll } from '../lib/usePoll';
@@ -12,7 +21,9 @@ import { useToast } from '../components/Toast';
 import { useCoordinator } from '../components/Coordinator';
 import { ReloginDialog } from '../pages/Login';
 import { ActionSheet, Sheet } from './Sheet';
-import { isTabRoot, isWideOnly, parentOf, titleFor, useMobileTopState } from './top';
+import { isTabRoot, isWideOnly, parentOf, tabOf, titleFor, useMobileTopState } from './top';
+import { tr } from '../i18n';
+import { SessionBand } from '../components/SessionBand';
 
 // ── 연결 상태: 끊기면 승인 단추를 흐리게 한다 (UI-M7) ──
 const OfflineCtx = createContext(false);
@@ -99,39 +110,51 @@ function usePullToRefresh(ref: React.RefObject<HTMLDivElement>) {
   return { pull, busy };
 }
 
-const TABS = [
-  { to: '/', icon: '⌂', label: '홈' },
-  { to: '/notifications', icon: '🔔', label: '알림' },
-  { to: '/incidents', icon: '⚑', label: '장애 대응' },
-  { to: '/coordinator', icon: '✦', label: '코디네이터' },
-  { to: '/more', icon: '☰', label: '더보기' },
+const svg = (body: ReactNode) => (
+  <svg width={22} height={22} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {body}
+  </svg>
+);
+const ICON = {
+  dash: svg(<><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>),
+  appr: svg(<><path d="M9 11l3 3 8-8" /><path d="M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></>),
+  noti: svg(<><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" /></>),
+  coord: svg(<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />),
+  menu: svg(<path d="M4 6h16M4 12h16M4 18h16" />),
+};
+const TABS: { key: keyof typeof ICON; label: string }[] = [
+  { key: 'dash', label: tr('대시보드') },
+  { key: 'appr', label: tr('승인 대기') },
+  { key: 'noti', label: tr('알림') },
+  { key: 'coord', label: tr('코디네이터') },
+  { key: 'menu', label: tr('메뉴') },
 ];
-function tabOf(path: string) {
-  if (path === '/' || path === '') return '/';
-  for (const t of TABS.slice(1, 4)) if (path === t.to || path.startsWith(`${t.to}/`)) return t.to;
-  return '/more';
-}
 
-export function MobileShell({ unread, pending, onFind }: { unread: number; pending: number; onFind?: () => void }) {
+/** 지금 범위의 첫 화면 주소 (대시보드 · 승인 대기 탭이 쓴다) */
+const scopeBase = (s?: Scope) => (s?.kind === 'cluster' ? '/c' : s ? `/t/${encodeURIComponent(s.tenant)}` : '');
+
+export function MobileShell({ unread, onFind }: { unread: number; onFind?: () => void }) {
   const session = useSession();
-  const { tenant, expired } = useAuth();
   const loc = useLocation();
   const navigate = useNavigate();
   const top = useMobileTopState();
   const conn = useConnection();
+  const scope = useScope();
   const body = useRef<HTMLDivElement>(null);
   const { pull, busy } = usePullToRefresh(body);
-  const [sheet, setSheet] = useState<'ws' | 'me' | 'menu' | 'relogin'>();
+  const [sheet, setSheet] = useState<'scope' | 'me' | 'menu' | 'drawer' | 'relogin'>();
   const path = toV1(loc.pathname);
-  const root = top?.root ?? isTabRoot(path);
+  const root = top?.root ?? isTabRoot(loc.pathname);
   const wide = isWideOnly(path);
-  const tab = tabOf(path);
+  const tab = sheet === 'drawer' ? 'menu' : tabOf(loc.pathname);
+  // 승인 대기 탭 숫자: 지금 범위에서 내가 결정할 승인 수 (GET /approvals)
+  const approvals = useApprovalCount(scope);
 
   // 화면이 바뀌면 맨 위로
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
     setSheet(undefined);
-  }, [path]);
+  }, [loc.pathname]);
   // 브라우저를 내렸다가 다시 열면 바로 새로 읽는다
   useEffect(() => {
     const vis = () => document.visibilityState === 'visible' && refreshAll();
@@ -144,66 +167,77 @@ export function MobileShell({ unread, pending, onFind }: { unread: number; pendi
     if (idx > 0) navigate(-1);
     else navigate(parentOf(path));
   };
-  const soon = new Date(session.expiresAt).getTime() - Date.now() < 10 * 60_000;
+  const go = (k: (typeof TABS)[number]['key']) => {
+    if (k === 'menu') return setSheet((x) => (x === 'drawer' ? undefined : 'drawer'));
+    const to = k === 'dash' ? '/' : k === 'appr' ? `${scopeBase(scope) || '/c'}/approvals` : k === 'noti' ? '/notifications' : '/coordinator';
+    // 같은 탭을 다시 누르면 맨 위로 · 하위 화면이면 탭 첫 화면으로
+    if (tab === k && loc.pathname === to) body.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    else navigate(to);
+  };
+  const title = top?.title ?? titleFor(path);
 
   return (
     <OfflineCtx.Provider value={conn.off}>
       <div className="m-shell">
-        <header className="m-top">
-          {top?.left ?? (!root && (
-            <button type="button" className="ic" aria-label="뒤로" onClick={back}>
-              ‹
+        <header className="m-tb">
+          <Link to="/" className="m-brand" aria-label={tr('대시보드')}>
+            <BrandMark size={22} onDark />
+          </Link>
+          <ScopeChip onOpen={() => setSheet('scope')} />
+          <span className="grow" />
+          {onFind && (
+            <button type="button" className="tb-btn tb-icon m-tbi" aria-label={tr('찾기')} onClick={onFind}>
+              <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
             </button>
-          ))}
-          <span className="tt">
-            {top?.title ?? titleFor(path)}
-            <span className="sub">{top?.sub ?? '클러스터'}</span>
-          </span>
-          {top?.right ??
-            (root ? (
-              <>
-                {onFind && (
-                  <button type="button" className="ic" aria-label="전체 찾기" onClick={onFind}>
-                    ⌕
-                  </button>
-                )}
-                <button type="button" className="ws" onClick={() => setSheet('ws')} aria-label="테넌트 고르기">
-                  {tenant || '없음'} ▾
-                </button>
-                <button type="button" className="av" onClick={() => setSheet('me')} aria-label="계정">
-                  {session.user.username.slice(0, 1)}
-                </button>
-              </>
-            ) : (
-              top?.menu?.length && (
-                <button type="button" className="ic" aria-label="더 보기" onClick={() => setSheet('menu')}>
-                  ⋯
-                </button>
-              )
-            ))}
+          )}
+          <button type="button" className="tb-btn tb-user m-tbi" onClick={() => setSheet('me')} aria-label={tr('내 계정')}>
+            <span className="av">{session.user.username.slice(0, 1).toUpperCase()}</span>
+          </button>
         </header>
-        {top?.tabs}
         {conn.off && (
           <div className="m-off" role="status">
-            <span>연결 끊김 · 다시 연결 중{conn.tries ? ` (${conn.tries}번째)` : ''}</span>
-            {conn.since && <span>마지막 보고 {ago(conn.since)}</span>}
+            <span>{tr('연결 끊김 · 다시 연결 중')}{conn.tries ? tr(' ({tries}번째)', { tries: conn.tries }) : ''}</span>
+            {conn.since && <span>{tr('마지막 보고')} {ago(conn.since)}</span>}
           </div>
         )}
-        {!conn.off && soon && !expired && (
-          <button type="button" className="m-soon" onClick={() => setSheet('relogin')}>
-            <b>세션 만료 {until(session.expiresAt)}</b> · 누르면 다시 로그인합니다
-          </button>
-        )}
+        {!conn.off && <SessionBand phone />}
         <main className="m-body" id="main" ref={body}>
           {(pull > 0 || busy) && (
             <div className="m-ptr" style={{ height: busy ? 32 : pull / 2 }}>
               <i />
-              {busy || pull >= 60 ? '새로 읽는 중' : '끌어 내려 새로 고침'}
+              {busy || pull >= 60 ? tr('새로 읽는 중') : tr('끌어 내려 새로 고침')}
             </div>
           )}
+          <div className="m-ph">
+            {top?.left ? (
+              <div className="crumb">{top.left}</div>
+            ) : top?.crumb ? (
+              <div className="crumb">{top.crumb}</div>
+            ) : (
+              !root && (
+                <button type="button" className="crumb m-back" onClick={back}>
+                  ‹ {titleFor(parentOf(path))}
+                </button>
+              )
+            )}
+            <div className="m-h1">
+              <h1>{title}</h1>
+              {top?.right}
+              {top?.menu?.length ? (
+                <button type="button" className="m-more" aria-label={tr('더 보기')} onClick={() => setSheet('menu')}>
+                  ⋯
+                </button>
+              ) : null}
+            </div>
+            {top?.sub && <div className="help muted">{top.sub}</div>}
+          </div>
+          {top?.tabs}
           {top?.wide ? (
             <div className="m-wide" style={{ padding: '10px 12px' }}>
-              <span>보기만 · {top.wide}</span>
+              <span>{tr('보기만 ·')} {top.wide}</span>
             </div>
           ) : (
             wide && <WideBand />
@@ -216,34 +250,190 @@ export function MobileShell({ unread, pending, onFind }: { unread: number; pendi
             <Outlet />
           )}
         </main>
-        <nav className="m-tabbar" aria-label="아래 탭">
+        <nav className="m-tabbar" aria-label={tr('아래 탭')}>
           {TABS.map((t) => {
-            const n = t.to === '/notifications' ? unread : t.to === '/incidents' ? pending : 0;
+            const n = t.key === 'noti' ? unread : t.key === 'appr' ? approvals : 0;
             return (
               <button
-                key={t.to}
+                key={t.key}
                 type="button"
-                className={tab === t.to ? 'on' : ''}
-                aria-current={tab === t.to ? 'page' : undefined}
-                onClick={() => {
-                  // 같은 탭을 다시 누르면 맨 위로 · 하위 화면이면 탭 첫 화면으로
-                  if (tab === t.to && path === t.to) body.current?.scrollTo({ top: 0, behavior: 'smooth' });
-                  else navigate(t.to);
-                }}
+                className={tab === t.key ? 'on' : ''}
+                aria-current={tab === t.key && t.key !== 'menu' ? 'page' : undefined}
+                aria-expanded={t.key === 'menu' ? sheet === 'drawer' : undefined}
+                onClick={() => go(t.key)}
               >
-                <b aria-hidden>{t.icon}</b>
+                <b>{ICON[t.key]}</b>
                 {t.label}
-                {n > 0 && <em>{n}</em>}
+                {n > 0 && <em>{n > 99 ? '99+' : n}</em>}
               </button>
             );
           })}
         </nav>
-        {sheet === 'ws' && <WorkspaceSheet onClose={() => setSheet(undefined)} />}
+        {sheet === 'drawer' && <MenuDrawer onClose={() => setSheet(undefined)} />}
+        {sheet === 'scope' && <ScopeSheet onClose={() => setSheet(undefined)} />}
         {sheet === 'me' && <AccountSheet onClose={() => setSheet(undefined)} />}
-        {sheet === 'relogin' && <ReloginDialog title="다시 로그인" onClose={() => setSheet(undefined)} onLoggedOut={() => navigate('/login')} />}
-        {sheet === 'menu' && top?.menu && <ActionSheet title={top.title} items={top.menu} onClose={() => setSheet(undefined)} />}
+        {sheet === 'relogin' && <ReloginDialog title={tr('다시 로그인')} onClose={() => setSheet(undefined)} onLoggedOut={() => navigate('/login')} />}
+        {sheet === 'menu' && top?.menu && <ActionSheet title={title} items={top.menu} onClose={() => setSheet(undefined)} />}
       </div>
     </OfflineCtx.Provider>
+  );
+}
+
+/** 위쪽 막대 범위 버튼 (PC ScopeButton과 같은 이름표). 고를 것이 없으면 이름만 */
+function ScopeChip({ onOpen }: { onOpen: () => void }) {
+  const session = useSession();
+  const scope = useScope();
+  const shellOnly = useShellOnly();
+  const admin = session.user.systemAdmin || shellOnly;
+  const cname = session.cluster.name;
+  const label =
+    scope?.kind === 'cluster' ? (
+      <>
+        <Kind k="c" dark />
+        {cname && <b>{cname}</b>}
+      </>
+    ) : scope ? (
+      <>
+        <Kind k="t" dark />
+        <b>{scope.tenant}</b>
+      </>
+    ) : (
+      <b>{tr('테넌트 없음')}</b>
+    );
+  if (!admin && session.tenants.length <= 1) return <span className="tb-btn tb-scope tb-label m-scope">{label}</span>;
+  return (
+    <button type="button" className="tb-btn tb-scope m-scope" aria-haspopup="dialog" aria-label={tr('범위 바꾸기')} onClick={onOpen}>
+      {label}
+      <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <path d="M6 9l6 6 6-6" />
+      </svg>
+    </button>
+  );
+}
+
+const ROLE_TEXT: Record<string, string> = { manager: tr('관리자'), viewer: tr('보기만') };
+
+/** 범위 바꾸기 시트 (캔버스 UI-M0 v2 ③): 클러스터는 관리자에게만, 테넌트 줄 아래는 내 권한. 고르면 그 범위의 첫 화면으로 */
+function ScopeSheet({ onClose }: { onClose: () => void }) {
+  const session = useSession();
+  const scope = useScope();
+  const navigate = useNavigate();
+  const shellOnly = useShellOnly();
+  const admin = session.user.systemAdmin || shellOnly;
+  const pick = (to: string) => {
+    onClose();
+    navigate(to);
+  };
+  const on = (s: Scope) => scope?.kind === s.kind && (s.kind === 'cluster' || (scope.kind === 'tenant' && scope.tenant === s.tenant));
+  const all = useApprovalItems() ?? [];
+  const count = (s: Scope) => myTurn(all.filter((a) => inScope(a, s)), Date.now()).length;
+  const withCount = (text: string, s: Scope) => (count(s) ? tr('{text} · 승인 대기 {count}', { text: text, count: count(s) }) : text);
+  return (
+    <Sheet title={tr('범위 바꾸기')} onClose={onClose} closeText>
+      {admin && (
+        <>
+          <div className="m-sec">
+            <span>{tr('클러스터')}{session.user.systemAdmin ? tr(' (시스템 관리자)') : tr(' (노드 셸)')}</span>
+          </div>
+          <div className="m-rads">
+            <button type="button" className="rad" aria-pressed={on({ kind: 'cluster' })} onClick={() => pick('/c')}>
+              <i className={on({ kind: 'cluster' }) ? 'y' : ''} />
+              <span>
+                {session.cluster.name || session.cluster.id.slice(0, 8)}
+                <small>{shellOnly ? tr('노드') : withCount(clusterItems().filter((it) => !it.approvals).slice(0, 4).map((it) => it.label).join(' · '), { kind: 'cluster' })}</small>
+              </span>
+            </button>
+          </div>
+        </>
+      )}
+      {session.tenants.length > 0 && (
+        <div className="m-sec">
+          <span>{tr('테넌트')}</span>
+        </div>
+      )}
+      <div className="m-rads">
+        {session.tenants.length === 0 && <span className="muted">{tr('들어갈 수 있는 테넌트가 없습니다.')}</span>}
+        {session.tenants.map((t) => {
+          const s: Scope = { kind: 'tenant', tenant: t.id };
+          return (
+            <button key={t.id} type="button" className="rad" aria-pressed={on(s)} onClick={() => pick(`/t/${encodeURIComponent(t.id)}`)}>
+              <i className={on(s) ? 'y' : ''} />
+              <span>
+                {t.id}
+                <small>{withCount(ROLE_TEXT[t.role] ?? t.role, s)}</small>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="note">{tr('고르면 그 범위의 첫 화면(클러스터 개요 · 테넌트 홈)으로 갑니다. 주소는 PC와 같은 /c/… · /t/…입니다.')}</div>
+    </Sheet>
+  );
+}
+
+/** 메뉴 서랍 (캔버스 UI-M0 v2 ②): PC 왼쪽 메뉴와 같은 항목·순서. 보기만 화면 표시 · 맨 아래 계정 */
+function MenuDrawer({ onClose }: { onClose: () => void }) {
+  const session = useSession();
+  const scope = useScope();
+  const shellOnly = useShellOnly();
+  const { logout } = useAuth();
+  const navigate = useNavigate();
+  const ref = useRef<HTMLElement>(null);
+  const x0 = useRef<number>();
+  const ops = usePoll((s) => opsList('unknown', s).catch(() => []), [], 0, opsLive);
+  const unknown = ops.data?.length ?? 0;
+  const approvals = useApprovalCount(scope);
+  // 폴링으로 다시 그려져도 포커스를 첫 링크로 되돌리지 않게, 열 때 한 번만
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('a')?.focus();
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && closeRef.current();
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, []);
+  const here = useLocation().pathname;
+  const items = scope?.kind === 'cluster' ? (shellOnly ? clusterItems().filter((it) => it.to === '/c/nodes') : clusterItems()) : scope ? tenantItems(scope.tenant) : [];
+  const link = (it: NavItem) => {
+    const ro = isWideOnly(toV1(it.to));
+    const log = /\/log$/.test(it.to) && unknown > 0;
+    const appr = it.approvals && approvals > 0;
+    return (
+      <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive || (it.match && (here === it.match || here.startsWith(`${it.match}/`))) ? 'on' : '')} onClick={onClose}>
+        {it.label}
+        {(ro || log || appr) && <small>{appr ? approvals : log ? tr('{unknown} 불명', { unknown: unknown }) : tr('보기만')}</small>}
+      </NavLink>
+    );
+  };
+  return (
+    <>
+      <div className="m-ov" onClick={onClose} />
+      <nav
+        ref={ref}
+        className="m-drw"
+        aria-label={tr('주 메뉴')}
+        onTouchStart={(e) => (x0.current = e.touches[0].clientX)}
+        onTouchEnd={(e) => {
+          if (x0.current !== undefined && e.changedTouches[0].clientX - x0.current < -60) onClose();
+          x0.current = undefined;
+        }}
+      >
+        <NavLink to="/" end className={({ isActive }) => (isActive ? 'on' : '')} onClick={onClose}>
+          
+          {tr('대시보드')}
+        </NavLink>
+        {scope && <span className="g">{scope.kind === 'cluster' ? tr('클러스터') : tr('테넌트 {tenant}', { tenant: scope.tenant })}</span>}
+        {items.map(link)}
+        <span className="g">{tr('계정')}</span>
+        <NavLink to="/account" onClick={onClose}>
+          {session.user.username}  {tr('· 세션')} {until(session.expiresAt)}
+        </NavLink>
+        <button type="button" className="red" onClick={() => void logout().then(() => navigate('/login'))}>
+          
+          {tr('로그아웃')}
+        </button>
+      </nav>
+    </>
   );
 }
 
@@ -255,55 +445,26 @@ function WideBand() {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
-      toast('주소를 복사했습니다.');
+      toast(tr('주소를 복사했습니다.'));
     } catch {
-      toast('주소를 복사하지 못했습니다.', 'er');
+      toast(tr('주소를 복사하지 못했습니다.'), 'er');
     }
   };
   return (
     <div className="m-wide">
-      <b>이 화면은 넓은 화면에서 고칩니다</b>
-      <span>폭이 768px 이상인 화면(태블릿 가로 · PC)에서 같은 주소로 열면 고칠 수 있습니다. 여기서는 지금 내용을 읽기만 합니다.</span>
+      <b>{tr('이 화면은 넓은 화면에서 고칩니다')}</b>
+      <span>{tr('폭이 768px 이상인 화면(태블릿 가로 · PC)에서 같은 주소로 열면 고칠 수 있습니다. 여기서는 지금 내용을 읽기만 합니다.')}</span>
       <div className="ft">
         <button type="button" className="mbtn sm" onClick={() => void copy()}>
-          주소 복사
+          
+          {tr('주소 복사')}
         </button>
         <button type="button" className="mbtn sm" onClick={() => navigate('/coordinator', { state: { from: loc.pathname } })}>
-          ✦ 코디네이터에게 부탁
+          
+          {tr('✦ 코디네이터에게 부탁')}
         </button>
       </div>
     </div>
-  );
-}
-
-function WorkspaceSheet({ onClose }: { onClose: () => void }) {
-  const session = useSession();
-  const { tenant, setTenant } = useAuth();
-  return (
-    <Sheet title="테넌트" onClose={onClose} closeText>
-      <div className="m-rads">
-        {session.tenants.length === 0 && <span className="muted">들어갈 수 있는 테넌트가 없습니다.</span>}
-        {session.tenants.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className="rad"
-            aria-pressed={t.id === tenant}
-            onClick={() => {
-              setTenant(t.id);
-              onClose();
-            }}
-          >
-            <i className={t.id === tenant ? 'y' : ''} />
-            <span>
-              {t.id}
-              <small>내 권한: {t.role === 'manager' ? '읽기 · 배포 · 관리' : '읽기'}</small>
-            </span>
-          </button>
-        ))}
-      </div>
-      <div className="bn info">고르면 바로 바뀌고 시트가 닫힙니다. 알림·장애 대응·작업 기록도 고른 테넌트만 보입니다.</div>
-    </Sheet>
   );
 }
 
@@ -316,10 +477,10 @@ function AccountSheet({ onClose }: { onClose: () => void }) {
       title={session.user.username}
       onClose={onClose}
       items={[
-        { label: `세션 만료 ${until(session.expiresAt)}`, sub: session.user.systemAdmin ? '시스템 관리자' : undefined },
-        { label: '계정', onSelect: () => navigate('/account') },
+        { label: tr('세션 만료 {until}', { until: until(session.expiresAt) }), sub: session.user.systemAdmin ? tr('시스템 관리자') : undefined },
+        { label: tr('계정'), onSelect: () => navigate('/account') },
         {
-          label: '로그아웃',
+          label: tr('로그아웃'),
           danger: true,
           onSelect: () => {
             void logout().then(() => navigate('/login'));

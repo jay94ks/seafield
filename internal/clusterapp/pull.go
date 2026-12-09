@@ -21,7 +21,7 @@ func Repository(app string) string { return "sfc-cluster-app/" + app }
 func (b Bundle) PullRef(app string) string { return Repository(app) + "@" + b.Release.Digest }
 
 // Open reads one item of b's image for the engine's pull (an
-// engineimage.Opener): its manifest, its config or one of its layers, from
+// engine.ImageOpener): its manifest, its config or one of its layers, from
 // offset. The bundle was verified when it was opened; the engine checks the
 // digest of what it receives.
 func (b Bundle) Open(_ context.Context, q registryclient.GraphContentQuery, offset int64) (registryclient.ContentInfo, io.ReadCloser, error) {

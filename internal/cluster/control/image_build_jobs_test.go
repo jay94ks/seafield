@@ -3,8 +3,11 @@
 package control
 
 import (
+	"errors"
+
 	"crypto/ed25519"
 	"crypto/sha256"
+	"github.com/jay94ks/seafield/internal/access"
 	"strings"
 	"testing"
 
@@ -98,7 +101,7 @@ func TestBuildJobsProtectVersionAndImagesThroughCancelUnknownAndHistory(t *testi
 	bad.Snapshot[0] ^= 1
 	f.apply("manager", "begin-image-build", 0, bad, state.ConditionFailed)
 	f.apply("manager", "begin-image-build", 0, plan.Change, state.Applied)
-	f.apply("manager", "delete-build-version", 1, ImageBuildVersionSelection{Tenant: "tenant", ID: plan.Spec.Version}, state.ConditionFailed)
+	f.apply("manager", "delete-build-version", 1, ImageBuildVersionSelection{Tenant: "tenant", ID: plan.Spec.Version}, state.NotMet)
 	buildJobReportFixture(t, f, ImageBuildJobReport{Job: "build-one", Action: "begin"}, state.Applied)
 	buildJobReportFixture(t, f, ImageBuildJobReport{Job: "build-one", Action: "uncertain"}, state.Applied)
 	f.apply("manager", "cancel-image-build", 3, ImageBuildJobSelection{Tenant: "tenant", ID: "build-one"}, state.Applied)
@@ -116,7 +119,7 @@ func TestBuildJobsProtectVersionAndImagesThroughCancelUnknownAndHistory(t *testi
 	}
 	closure := buildJobClosure(f, plan.Spec, "CANCELLED")
 	buildJobReportFixture(t, f, ImageBuildJobReport{Job: "build-one", Action: "complete", Closure: &closure}, state.Applied)
-	f.apply("manager", "delete-build-version", 1, ImageBuildVersionSelection{Tenant: "tenant", ID: plan.Spec.Version}, state.ConditionFailed)
+	f.apply("manager", "delete-build-version", 1, ImageBuildVersionSelection{Tenant: "tenant", ID: plan.Spec.Version}, state.NotMet)
 	f.apply("manager", "delete-image-build-job", 5, ImageBuildJobSelection{Tenant: "tenant", ID: "build-one"}, state.Applied)
 	f.apply("manager", "delete-build-version", 1, ImageBuildVersionSelection{Tenant: "tenant", ID: plan.Spec.Version}, state.Applied)
 	b, err := f.p.ImageBuilds(f.s)
@@ -168,4 +171,31 @@ func TestBuildJobConcurrencyAndQueuedCancellationRequireOwnerSettlement(t *testi
 
 func testBuilder(spec imagebuild.JobSpec) *imagebuild.FrozenSource {
 	return &imagebuild.FrozenSource{Source: imagebuild.BuilderSource(spec, "linux/amd64"), Image: spec.Policy.BuilderImage}
+}
+
+// A plan refusal says why (sfcli turns the code into what to do).
+func TestImageBuildJobPlanSaysWhyItCannotStart(t *testing.T) {
+	f, plan := buildJobFixture(t)
+	q := ImageBuildJobQuery{ID: "build-two", Context: "source", Version: plan.Spec.Version}
+	code := func() string {
+		t.Helper()
+		_, err := f.p.ImageBuildJobPlan(f.s, f.sessions["manager"], 2, "tenant", q)
+		var c *BuildPlanConflict
+		if !errors.As(err, &c) || !errors.Is(err, access.ErrConflict) {
+			t.Fatal("not a coded conflict", err)
+		}
+		return c.Code
+	}
+	f.apply("manager", "begin-image-build", 0, plan.Change, state.Applied)
+	q.ID = plan.Spec.ID
+	if got := code(); got != BuildPlanJobExists {
+		t.Fatal(got)
+	}
+	q.ID = "build-two"
+	registries, _ := f.p.Registries(f.s)
+	registry, _ := registries.Entry("tenant", plan.Spec.Policy.Registry)
+	f.apply("manager", "stop-registry", registry.Revision, RegistrySelection{Tenant: "tenant", ID: registry.Spec.ID}, state.Applied)
+	if got := code(); got != BuildPlanRegistryStopped {
+		t.Fatal(got)
+	}
 }

@@ -4,6 +4,7 @@
 // 인증서는 이름 없이 올리고, ID는 leaf DER의 SHA-256(hex 64자)이다. 보관함이 SAN을 읽어
 // (호스트, 알고리즘 계열)마다 하나씩 링크한다. 비공개 키는 올릴 때 한 번만 보내고 브라우저에 남기지 않는다.
 import { api, apiUrl } from './client';
+import { tr } from '../i18n';
 
 /** linked: 링크가 하나 이상 · unlinked(미연결): 등록된 도메인 아래 이름이 없음 · pending-destroy(파기 대기): 링크를 모두 다른 인증서가 가져감 */
 export type CertState = 'linked' | 'unlinked' | 'pending-destroy';
@@ -67,7 +68,7 @@ export const certChainUrl = (id: string) => apiUrl(`/certificates/${encodeURICom
 // ── 화면 도우미 ──
 
 export const short = (id?: string) => (id ? id.slice(0, 12) : '');
-export const CERT_STATE: Record<CertState, [string, 'ok' | 'un' | 'wa']> = { linked: ['연결됨', 'ok'], unlinked: ['미연결', 'un'], 'pending-destroy': ['파기 대기', 'wa'] };
+export const CERT_STATE: Record<CertState, [string, 'ok' | 'un' | 'wa']> = { linked: [tr('연결됨'), 'ok'], unlinked: [tr('미연결'), 'un'], 'pending-destroy': [tr('파기 대기'), 'wa'] };
 /** 지울 수 있는 상태 (연결됨은 클러스터가 거절) */
 export const deletable = (c: Pick<StoreCert, 'state'>) => c.state !== 'linked';
 /** 발급자 DN에서 보이는 이름 (O, 없으면 CN) */

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 넓은 화면의 공통 틀: 위쪽 막대(범위 전환) · 범위마다 하나인 왼쪽 메뉴 (캔버스 v2 Shell).
+import { nodeName } from '../lib/nodeNames';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, useSession } from '../auth/session';
@@ -9,13 +10,18 @@ import { BrandMark } from '../components/BrandMark';
 import { LiveIndicator } from '../components/LiveIndicator';
 import { useLiveStatus } from '../lib/live';
 import { until } from '../lib/format';
-import { scopeOf, switchTenantPath, type Scope } from '../lib/scopePaths';
+import { OPEN_SCOPE_EVENT, scopeOf, switchTenantPath, type Scope } from '../lib/scopePaths';
 import { browserChoice, commitLang, currentLang, LANG_NAME, tr, type Lang } from '../i18n';
 import { useToast } from '../components/Toast';
 import { savePrefs } from '../lib/uiPrefs';
 import { applyTheme, storedTheme, type Theme } from '../lib/theme';
 import { ReloginDialog } from '../pages/Login';
 import { useShellOnly } from './Scope';
+import { useApprovalCount } from '../lib/approvalCounts';
+import { usePoll } from '../lib/usePoll';
+import { ingressHealthLive } from '../lib/liveTopics';
+import { ingressHealth, ingressHealthCheck, type IngressDownBackend, type IngressHealth } from '../api/ingressHealth';
+import { errorText } from '../components/states';
 
 const svg = (size: number, body: ReactNode) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -64,7 +70,7 @@ export function useScope(): Scope | undefined {
   return session.user.systemAdmin || shellOnly ? { kind: 'cluster' } : undefined;
 }
 
-const Kind = ({ k, dark }: { k: 'c' | 't'; dark?: boolean }) => <span className={`k ${k}${dark ? '' : ' lt'}`}>{k === 'c' ? tr('클러스터') : tr('테넌트')}</span>;
+export const Kind = ({ k, dark }: { k: 'c' | 't'; dark?: boolean }) => <span className={`k ${k}${dark ? '' : ' lt'}`}>{k === 'c' ? tr('클러스터') : tr('테넌트')}</span>;
 
 function ScopeButton() {
   const session = useSession();
@@ -72,10 +78,18 @@ function ScopeButton() {
   const navigate = useNavigate();
   const path = useLocation().pathname;
   const { open, setOpen, ref } = useDropdown();
+  // 오류 화면의 '범위 바꾸기' 단추가 이 메뉴를 연다
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(OPEN_SCOPE_EVENT, show);
+    return () => window.removeEventListener(OPEN_SCOPE_EVENT, show);
+  }, [setOpen]);
   // 노드 셸 권한만 받은 사람도 클러스터 범위가 있다(그 안에는 노드만)
   const shellOnly = useShellOnly();
   const admin = session.user.systemAdmin || shellOnly;
-  const label = scope?.kind === 'cluster' ? <Kind k="c" dark /> : scope ? <><Kind k="t" dark /><b>{scope.tenant}</b></> : <b>{tr('테넌트 없음')}</b>;
+  // 클러스터 이름은 웹이 가진 표시 이름, 없으면 ID 앞 8자 (캔버스 v2 Shell · Overflow: 최대 200px 말줄임)
+  const cname = session.cluster.name;
+  const label = scope?.kind === 'cluster' ? <><Kind k="c" dark />{cname && <b className="tb-cname" title={session.cluster.displayName ? `${cname} · ${session.cluster.id.slice(0, 8)}` : session.cluster.id}>{cname}</b>}</> : scope ? <><Kind k="t" dark /><b>{scope.tenant}</b></> : <b>{tr('테넌트 없음')}</b>;
   // 클러스터 관리자가 아니고 테넌트가 하나뿐이면 고를 것이 없으니 이름표만
   if (!admin && session.tenants.length <= 1) return <span className="tb-btn tb-scope tb-label">{label}</span>;
   const pick = (s: Scope) => {
@@ -96,6 +110,7 @@ function ScopeButton() {
               <div className="grp">{tr('범위')}</div>
               <button type="button" role="menuitem" className={`pick${now({ kind: 'cluster' }) ? ' on' : ''}`} onClick={() => pick({ kind: 'cluster' })}>
                 <Kind k="c" />
+                {cname && <span className="tb-cname">{cname}</span>}
                 <span className="tag-r">{now({ kind: 'cluster' }) ? tr('지금') : shellOnly ? tr('노드 셸') : tr('관리자만')}</span>
               </button>
               {session.tenants.length > 0 && <hr />}
@@ -238,7 +253,8 @@ function AccountMenu() {
       )}
       {relogin && (
         <ReloginDialog
-          title={tr('세션을 새로 받을까요?')}
+          title={tr('로그인을 연장할까요?')}
+          extend
           onLoggedOut={() => navigate('/login')}
           onClose={() => {
             setRelogin(false);
@@ -258,6 +274,56 @@ function CoordButton() {
     <button type="button" className={`tb-btn tb-coord${on ? ' on' : ''}`} aria-pressed={on} aria-label={tr('코디네이터')} onClick={() => setOpen(full ? true : !open)}>
       <SparkIcon />
       <span className="tb-text">{tr('코디네이터')}</span>
+    </button>
+  );
+}
+
+const downRow = (i: IngressDownBackend) => {
+  const next = i.recheckAt ?? i.lateAt;
+  const when = next ? (next > Date.now() ? tr('{in} 다시 검사', { in: until(new Date(next).toISOString()) }) : tr('곧 다시 검사')) : '';
+  return `${nodeName(i.node)} · ${i.tenant ? `${i.tenant}/` : ''}${i.app ?? i.key} ${i.service} → ${i.backend}${when ? ` (${when})` : ''}`;
+};
+
+/**
+ * 인그레스 backend 건강 (web-api 72): 건강하지 않은 backend가 있을 때만 '전체 즉시 검사'가 보인다.
+ * 그 backend는 재검사 시간(기본 3분)까지 503으로 답하니, 고친 뒤 기다리지 않고 바로 다시 검사하게 한다.
+ * 진단 기록(ingress-backend-down·up)이 오면 다시 읽는다. 시간마다 읽지 않는다.
+ */
+function IngressHealthButton() {
+  const q = usePoll((s) => ingressHealth(s), [], 0, ingressHealthLive);
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [after, setAfter] = useState<IngressHealth>();
+  // 즉시 검사 답은 목록과 같은 모양이라 다음 읽기가 오기 전까지 그것을 보인다
+  const data = after ?? q.data;
+  useEffect(() => setAfter(undefined), [q.data]);
+  const items = data?.items ?? [];
+  if (!items.length) return null;
+  const check = async () => {
+    setBusy(true);
+    try {
+      const r = await ingressHealthCheck();
+      setAfter(r);
+      toast(r.items.length ? tr('backend {checked}개를 다시 검사했습니다 · 아직 응답 없음 {left}개', { checked: r.checked ?? 0, left: r.items.length }) : tr('backend {checked}개를 다시 검사했습니다 · 모두 응답합니다', { checked: r.checked ?? 0 }), 'info');
+    } catch (e) {
+      toast(errorText(e).title, 'er');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const list = items.map(downRow).join('\n');
+  return (
+    <button
+      type="button"
+      className="tb-btn tb-health"
+      disabled={busy}
+      onClick={() => void check()}
+      aria-label={tr('인그레스 backend {n}개 응답 없음, 전체 즉시 검사', { n: items.length })}
+      title={`${tr('응답하지 않는 인그레스 backend입니다. 다시 검사할 때까지 503으로 답합니다. 누르면 지금 모두 다시 검사합니다.')}\n${list}`}
+    >
+      <span aria-hidden>⚠</span>
+      <span className="tb-text">{busy ? tr('검사하는 중…') : tr('전체 즉시 검사')}</span>
+      <span className="dot">{items.length > 99 ? '99+' : items.length}</span>
     </button>
   );
 }
@@ -282,25 +348,32 @@ export function TopBar({ unread, onFind }: { unread: number; onFind: () => void 
         <BellIcon />
         {unread > 0 && <span className="dot">{unread > 99 ? '99+' : unread}</span>}
       </Link>
+      <IngressHealthButton />
       <CoordButton />
       <AccountMenu />
     </header>
   );
 }
 
-interface Item {
+export interface NavItem {
   to: string;
   label: string;
   end?: boolean;
+  /** 이 주소 아래면 켜진 것으로 (to가 하위 탭을 가리킬 때) */
+  match?: string;
+  /** 옆에 내가 결정할 승인 수를 단다 */
+  approvals?: boolean;
 }
 
-function clusterItems(): Item[] {
+export function clusterItems(): NavItem[] {
   return [
     { to: '/c', label: tr('개요'), end: true },
+    { to: '/c/approvals', label: tr('승인 대기'), approvals: true },
     { to: '/c/nodes', label: tr('노드') },
     { to: '/c/tenants', label: tr('테넌트') },
     { to: '/c/ingress', label: tr('인그레스') },
     { to: '/c/domains', label: tr('도메인·인증서') },
+    { to: '/c/images', label: tr('이미지') },
     { to: '/c/policy', label: tr('정책') },
     { to: '/c/backup', label: tr('백업') },
     { to: '/c/users', label: tr('사용자') },
@@ -309,13 +382,14 @@ function clusterItems(): Item[] {
   ];
 }
 
-function tenantItems(t: string): Item[] {
+export function tenantItems(t: string): NavItem[] {
   const b = `/t/${encodeURIComponent(t)}`;
   return [
     { to: b, label: tr('홈'), end: true },
+    { to: `${b}/approvals`, label: tr('승인 대기'), approvals: true },
     { to: `${b}/apps`, label: tr('앱') },
     { to: `${b}/containers`, label: tr('컨테이너') },
-    { to: `${b}/automation`, label: tr('자동화') },
+    { to: `${b}/automation/cd`, label: tr('자동화'), match: `${b}/automation` },
     { to: `${b}/images`, label: tr('이미지') },
     { to: `${b}/network`, label: tr('네트워크') },
     { to: `${b}/ingress`, label: tr('인그레스') },
@@ -329,9 +403,12 @@ function tenantItems(t: string): Item[] {
 export function ScopeNav() {
   const scope = useScope();
   const shellOnly = useShellOnly();
-  const link = (it: Item) => (
-    <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive ? 'active' : '')}>
+  const count = useApprovalCount(scope);
+  const here = useLocation().pathname;
+  const link = (it: NavItem) => (
+    <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive || (it.match && (here === it.match || here.startsWith(`${it.match}/`))) ? 'active' : '')}>
       {it.label}
+      {it.approvals && count > 0 && <small className="nav-n">{count}</small>}
     </NavLink>
   );
   // 노드 셸 권한만 받은 사람의 클러스터 메뉴는 '노드' 하나 (캔버스 v2 Shell)

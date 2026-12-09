@@ -20,6 +20,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -88,13 +89,20 @@ func (r Record) Validate() error {
 	return nil
 }
 
+// notPrivate is ErrInstallation saying why path was refused: it must be
+// owned by this user with no group or other permissions (lab 2026-12-03: a
+// state root made under umask 022 failed join and run with no reason).
+func notPrivate(path string, info os.FileInfo) error {
+	return fmt.Errorf("%w: %s must be owned by this user with no group or other access (mode %04o; chmod 700 a directory, 600 a file)", ErrInstallation, path, info.Mode().Perm())
+}
+
 func private(info os.FileInfo, directory bool) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && st.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0077 == 0 && (directory && info.IsDir() || !directory && info.Mode().IsRegular())
 }
 
 func checkManaged(c config.Node) error {
-	if c.Version != 1 || len(c.Common.Peers) != 0 || c.Node.StateDir == "" || c.Node.IdentityDir == "" || config.ValidateCanonicalEndpoint(c.Node.Listen) != nil || !lifecycle.ValidID(c.Node.ID) {
+	if c.Version != 1 || len(c.Common.Peers) != 0 || c.Node.StateDir == "" || c.Node.IdentityDir == "" || config.ValidateCanonicalEndpoint(c.Node.Listen) != nil || !config.ValidNodeName(string(c.Node.Name)) || c.Node.ID != "" && !nodeid.Text(c.Node.ID) && c.Node.ID != string(c.Node.Name) {
 		return ErrInstallation
 	}
 	for name, m := range c.Modules {
@@ -114,16 +122,23 @@ func Read(c config.Node) (Record, error) {
 }
 
 func readRecord(c config.Node) (Record, error) {
+	c = config.Named(c)
 	if checkManaged(c) != nil {
 		return Record{}, ErrInstallation
 	}
 	info, err := os.Lstat(c.Node.StateDir)
-	if err != nil || !private(info, true) {
+	if err != nil {
 		return Record{}, ErrInstallation
 	}
+	if !private(info, true) {
+		return Record{}, notPrivate(c.Node.StateDir, info)
+	}
 	info, err = os.Lstat(filepath.Join(c.Node.StateDir, filename))
-	if err != nil || !private(info, false) {
+	if err != nil {
 		return Record{}, ErrInstallation
+	}
+	if !private(info, false) {
+		return Record{}, notPrivate(filepath.Join(c.Node.StateDir, filename), info)
 	}
 	db, err := storage.Open(filepath.Join(c.Node.StateDir, filename))
 	if err != nil {
@@ -149,7 +164,13 @@ func readRecord(c config.Node) (Record, error) {
 		return Record{}, err
 	}
 	defer clear(self.Private)
-	if r.Root.Resume(r.Root.Cluster, lifecycle.Member{ID: c.Node.ID, Key: self.Public}) != nil {
+	// data/node-id may be missing only between the record's write and its
+	// own (init, join and restore write the record first).
+	id := c.Node.ID
+	if id == "" {
+		id = r.Root.Self.ID
+	}
+	if r.Root.Resume(r.Root.Cluster, lifecycle.Member{ID: id, Key: self.Public}) != nil {
 		return Record{}, ErrInstallation
 	}
 	if c.Common.Cluster != "" && c.Common.Cluster != hex.EncodeToString(r.Root.Cluster[:]) || c.Common.Admin != "" && c.Common.Admin != hex.EncodeToString(r.Admin[:]) {
@@ -167,10 +188,12 @@ func readRecord(c config.Node) (Record, error) {
 }
 
 func Effective(c config.Node) (config.Node, Record, error) {
+	c = config.Named(c)
 	r, err := Read(c)
 	if err != nil {
 		return c, r, err
 	}
+	c.Node.ID = r.Root.Self.ID
 	c.Common.Cluster, c.Common.Admin = hex.EncodeToString(r.Root.Cluster[:]), hex.EncodeToString(r.Admin[:])
 	c.Common.Peers = []config.Peer{r.Genesis}
 	if r.Root.Intent == lifecycle.RestoreIntent {
@@ -223,6 +246,7 @@ func write(path string, r Record) error {
 // PrepareInit never replaces another operation/identity or a legacy root. An
 // interrupted original init resumes its own durable random cluster and key.
 func PrepareInit(c config.Node, admin [32]byte, operation string) (Record, error) {
+	c = config.Named(c)
 	if checkManaged(c) != nil || admin == ([32]byte{}) || !lifecycle.ValidID(operation) {
 		return Record{}, ErrInstallation
 	}
@@ -230,7 +254,7 @@ func PrepareInit(c config.Node, admin [32]byte, operation string) (Record, error
 		return Record{}, ErrInstallation
 	}
 	if info, err := os.Lstat(c.Node.StateDir); err == nil && !private(info, true) {
-		return Record{}, ErrInstallation
+		return Record{}, notPrivate(c.Node.StateDir, info)
 	} else if err != nil && !os.IsNotExist(err) {
 		return Record{}, err
 	}
@@ -244,7 +268,7 @@ func PrepareInit(c config.Node, admin [32]byte, operation string) (Record, error
 		if err != nil || r.Admin != admin || r.Root.Intent != lifecycle.Init || r.Root.Operation != operation {
 			return Record{}, ErrInstallation
 		}
-		return r, nil
+		return r, config.WriteNodeIDIfAny(c.Node.StateDir, r.Root.Self.ID)
 	} else if !os.IsNotExist(err) {
 		return Record{}, err
 	}
@@ -269,13 +293,20 @@ func PrepareInit(c config.Node, admin [32]byte, operation string) (Record, error
 	if _, err = rand.Read(cluster[:]); err != nil {
 		return Record{}, err
 	}
+	// The cluster gives the id; a configuration that fixes one keeps it.
+	if c.Node.ID == "" {
+		c.Node.ID = nodeid.Derive(cluster, "genesis").String()
+	}
 	prepared, err := lifecycle.Prepare(lifecycle.Init, cluster, self.Public, lifecycle.Member{ID: c.Node.ID, Key: self.Public, Voter: true}, operation)
 	if err != nil {
 		return Record{}, err
 	}
-	r := Record{Schema: 1, Root: prepared, Admin: admin, Endpoint: c.Node.Listen, Genesis: config.Peer{ID: c.Node.ID, Key: self.Actor(), Endpoint: c.Node.Listen, Voter: true}}
+	r := Record{Schema: 1, Root: prepared, Admin: admin, Endpoint: c.Node.Listen, Genesis: config.Peer{ID: c.Node.ID, Name: c.Node.Name, Key: self.Actor(), Endpoint: c.Node.Listen, Voter: true}}
 	r.Signature = ed25519.Sign(self.Private, signingBytes(r))
 	if err = write(c.Node.StateDir, r); err != nil {
+		return Record{}, err
+	}
+	if err = config.WriteNodeIDIfAny(c.Node.StateDir, c.Node.ID); err != nil {
 		return Record{}, err
 	}
 	// Persist newly created root/identity names, not just their leaf files.

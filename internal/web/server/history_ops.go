@@ -140,10 +140,7 @@ func (s *Server) writeHistory(w http.ResponseWriter, r *http.Request, ws *webSes
 			if names == nil {
 				names = usernames(ctx, c)
 			}
-			by := v.Submitter
-			if n := names[by]; n != "" {
-				by = n
-			}
+			by := submitterName(names, v.Submitter)
 			at := time.Unix(v.AcceptedAt, 0)
 			rows = append(rows, historyRow{ID: v.Operation, Source: "sfcd", Action: "deploy", State: strings.ToLower(v.Status), Submitter: by,
 				SubmittedAt: rfc3339(at), Version: v.Version, at: at})

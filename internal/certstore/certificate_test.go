@@ -163,10 +163,7 @@ func mustJSON(v any) string { raw, _ := json.Marshal(v); return string(raw) }
 func TestCatalogLinksStatesDeleteDisableExpire(t *testing.T) {
 	c := New([32]byte{1})
 	var err error
-	c, err = c.AddDomain("shop.example", "admin", 0, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c = c.WithDomains([]string{"shop.example"})
 	old, _, m1 := signedCertificate(t, 10, 400, 20, "shop.example", "*.shop.example")
 	newer, _, m2 := signedCertificate(t, 10, 900, 20, "shop.example")
 	outside, _, m3 := signedCertificate(t, 10, 900, 20, "other.example")
@@ -206,6 +203,17 @@ func TestCatalogLinksStatesDeleteDisableExpire(t *testing.T) {
 	}
 	if _, err = c.Delete(newer.Metadata.ID, 30); !errors.Is(err, ErrLinked) {
 		t.Fatal("linked certificate deleted")
+	}
+	// Unlink: the hosts move to the next best at once, and no disabled
+	// mark is left behind.
+	if d, err := c.DeleteLinked(newer.Metadata.ID); err != nil || len(d.Certificates) != 3 {
+		t.Fatal("delete linked", err)
+	} else if got := d.LookupHost("shop.example", 30); len(got) != 2 || got[0].Metadata.ID != old.Metadata.ID {
+		t.Fatal("unlinked host did not move to the next best")
+	} else if d, err = d.DeleteLinked(old.Metadata.ID); err != nil || len(d.LookupHost("api.shop.example", 30)) != 0 {
+		t.Fatal("last candidate gone: the host has no certificate")
+	} else if _, err = d.DeleteLinked(old.Metadata.ID); !errors.Is(err, ErrConflict) {
+		t.Fatal("missing certificate deleted")
 	}
 	c, err = c.Disable(newer.Metadata.ID, "admin", 30)
 	if err != nil || state(newer.Metadata.ID) != StatePendingDestroy {
@@ -365,5 +373,21 @@ func TestSealRequestProvesKeyPossession(t *testing.T) {
 	forged, _ := SignSealRequest(q, otherPair.PrivateKey.(crypto.Signer))
 	if err = forged.Verify([32]byte{1}); err == nil {
 		t.Fatal("proof by another key accepted")
+	}
+}
+
+func TestOpenMaterialReturnsTheUploadedPair(t *testing.T) {
+	v, key, m := signedCertificate(t, 10, 300, 20, "*.shop.example")
+	defer m.Clear()
+	got, err := OpenMaterial(v, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Clear()
+	if !bytes.Equal(got.Chain, m.Chain) || !bytes.Equal(got.Key, m.Key) {
+		t.Fatal("exported pair differs from the uploaded one")
+	}
+	if _, err := OpenMaterial(v, bytes.Repeat([]byte{8}, 32)); err == nil {
+		t.Fatal("opened with another key")
 	}
 }

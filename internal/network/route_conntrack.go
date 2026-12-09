@@ -5,6 +5,7 @@ package network
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 
@@ -143,7 +144,7 @@ func (d *TunnelDriver) DrainRouteFlow(ctx context.Context, key string, resource 
 	}
 	for _, flow := range flows {
 		if filter.MatchConntrackFlow(flow) {
-			return ErrKernelOwnership
+			return fmt.Errorf("%w: route flow %s is left", ErrKernelOwnership, flow.String())
 		}
 	}
 	outcome, err := d.inspect(s, id, reconcile.Apply)

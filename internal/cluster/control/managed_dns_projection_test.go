@@ -59,7 +59,7 @@ func joinTestNodeB(t *testing.T, f *backupCoreFixture) ed25519.PrivateKey {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := config.Peer{ID: "node-b", Key: hex.EncodeToString(bkey[:]), Endpoint: "127.0.0.1:8002"}
+	peer := config.Peer{ID: "node-b", Name: "node-b", Key: hex.EncodeToString(bkey[:]), Endpoint: "127.0.0.1:8002"}
 	d, err = d.Invite(peer, "mock-join-b", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +321,7 @@ func TestManagedDNSProjectionCorePolicyChangesKeepLifetimeAndLegacyBytes(t *test
 	group.Owners[0].Config.NegativeTTL++
 	group.Digest = appDNSDigest(group.Owners)
 	apps.network.Groups[0].Serial = ^uint32(0)
-	if _, code := f.p.publishDNSGroup(f.s, catalog, projection, "admin", apps, group); code != state.ConditionFailed {
+	if _, code := f.p.publishDNSGroup(f.s, catalog, projection, "admin", apps, group); code != state.NotMet {
 		t.Fatal("shared serial wrapped", code)
 	}
 }

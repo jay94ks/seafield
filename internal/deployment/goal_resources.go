@@ -54,8 +54,8 @@ func DecodeGoalResources(cluster [32]byte, key string, o state.Object) (GoalReso
 			return out, ErrInputs
 		}
 		for index, key := range g.Follow {
-			instance, err := ReplicaInstanceForKey(g.Tenant, g.App, key)
-			if err != nil || !ingressHasService(declaration, instance.Service) || index > 0 && g.Follow[index-1] == key {
+			service, err := followedServiceForKey(g.Tenant, g.App, key)
+			if err != nil || !ingressHasService(declaration, service) || index > 0 && g.Follow[index-1] == key {
 				return out, ErrInputs
 			}
 		}

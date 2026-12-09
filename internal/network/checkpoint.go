@@ -2,7 +2,10 @@
 
 package network
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+)
 
 type Generation struct {
 	Endpoint string
@@ -39,58 +42,71 @@ func (b Book) Checkpoint() Journal {
 	return j
 }
 func Restore(j Journal) (Book, error) {
+	b, _, err := restore(j)
+	return b, err
+}
+
+// RestoreDetail names which pool, endpoint or floor j fails Restore on, or
+// "" when it restores. For a person reading a log only: Restore's errors
+// stay the bare ones, since a committed result may keep their text.
+func RestoreDetail(j Journal) string {
+	_, detail, _ := restore(j)
+	return detail
+}
+
+func restore(j Journal) (Book, string, error) {
 	b, err := NewBook(j.Capacity)
 	if err != nil || j.Schema != 1 {
-		return Book{}, ErrPolicy
+		return Book{}, fmt.Sprintf("schema %d capacity %d", j.Schema, j.Capacity), ErrPolicy
 	}
 	seen := map[string]bool{}
 	for _, p := range j.Pools {
 		if seen[p.ID] {
-			return Book{}, ErrPolicy
+			return Book{}, "pool " + p.ID + " twice", ErrPolicy
 		}
 		seen[p.ID] = true
 		p.Draining = false
 		b, err = b.AddPool(p)
 		if err != nil {
-			return Book{}, err
+			return Book{}, fmt.Sprintf("pool %s: %v", p.ID, err), err
 		}
 	}
 	held := map[string]uint64{}
 	for _, a := range j.Allocations {
 		if last, ok := held[a.Endpoint]; ok && last >= a.Generation {
-			return Book{}, ErrPolicy
+			return Book{}, fmt.Sprintf("endpoint %s generation %d after %d", a.Endpoint, a.Generation, last), ErrPolicy
 		}
 		held[a.Endpoint] = a.Generation
 		p, ok := b.pools[a.Pool]
 		if !ok {
-			return Book{}, ErrPolicy
+			return Book{}, fmt.Sprintf("endpoint %s holds %s in pool %s, which is gone", a.Endpoint, a.Address, a.Pool), ErrPolicy
 		}
 		var actual Allocation
 		b, actual, err = b.reserve(a.Endpoint, a.Owner, p.Network, a.Pool, a.Generation, a.Address, true)
 		if err != nil || actual != a {
-			return Book{}, ErrPolicy
+			return Book{}, fmt.Sprintf("endpoint %s address %s in pool %s does not reserve again: %v", a.Endpoint, a.Address, a.Pool, err), ErrPolicy
 		}
 	}
 	seen = map[string]bool{}
 	for _, f := range j.Floors {
 		if f.Endpoint == "" || f.Value == 0 || seen[f.Endpoint] || b.floors[f.Endpoint] != 0 && b.floors[f.Endpoint] != f.Value {
-			return Book{}, ErrPolicy
+			return Book{}, fmt.Sprintf("floor of endpoint %q", f.Endpoint), ErrPolicy
 		}
 		seen[f.Endpoint] = true
 		b.floors[f.Endpoint] = f.Value
 	}
 	for id := range b.allocations {
 		if !seen[id] {
-			return Book{}, ErrPolicy
+			return Book{}, "endpoint " + id + " has no floor", ErrPolicy
 		}
 	}
 	for _, p := range j.Pools {
 		if p.Draining {
 			b, err = b.DrainPool(p.ID, p.Owner)
 			if err != nil {
-				return Book{}, err
+				return Book{}, fmt.Sprintf("drain pool %s: %v", p.ID, err), err
 			}
 		}
 	}
-	return b, nil
+	return b, "", nil
 }

@@ -25,3 +25,22 @@ type checkerState struct {
 	remoteSizes      map[string]int
 	remoteReady      bool
 }
+
+// openCheckerSources opens the checker source cache in the reports DB, inside
+// the cache budget (made on first use).
+func (r *Runtime) openCheckerSources() (err error) {
+	if r.checkers.sourceBudget == nil {
+		r.checkers.sourceBudget = &checker.SourceCacheBudget{}
+	}
+	r.checkers.sources, err = checker.OpenSourcesInCacheBudget(r.reports, r.controlPolicy.Cluster, r.Identity.Private, r.checkers.sourceBudget)
+	return err
+}
+
+// closeCheckerSources closes the source cache. Close calls it just before the
+// reports DB that holds it.
+func (r *Runtime) closeCheckerSources() error {
+	if r.checkers.sources == nil {
+		return nil
+	}
+	return r.checkers.sources.Close()
+}

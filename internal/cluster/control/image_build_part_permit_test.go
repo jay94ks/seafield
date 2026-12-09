@@ -156,9 +156,9 @@ func TestImageBuildCompactPartPermitRejectsOriginalProofAndApprovalChanges(t *te
 				q.Proof.Signature = append([]byte(nil), q.Proof.Signature...)
 				q.Proof.Signature[0] ^= 1
 			case "expired":
-				q.At = q.Proof.ExpiresAt + access.MaxClockSkewSeconds
+				q.At = q.Proof.ExpiresAt + access.ClockSkewDefaultSeconds
 			case "future":
-				q.Proof.At = q.At + access.MaxClockSkewSeconds + 1
+				q.Proof.At = q.At + access.ClockSkewDefaultSeconds + 1
 				signProof()
 			case "ceiling":
 				q.Session.Scopes = []access.Scope{{Tenant: "tenant", Actions: []access.Action{access.Read}}}
@@ -210,7 +210,7 @@ func TestImageBuildCompactPartPermitRechecksCurrentMembershipContextAndCredentia
 				}
 				catalog, _ := f.p.Catalog(f.s)
 				u, _ := catalog.User("manager")
-				q.Session.AccountRevision = u.Revision
+				q.Session.AccountRevision = catalog.AuthRevision(u)
 				q.Session.Signature = ed25519.Sign(f.node, access.SessionBytes(q.Session))
 				if name == "approval-operation" {
 					q.Session, err = access.ApproveSession(q.Session, approver)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -122,6 +123,7 @@ func (r *Runtime) collectCommittedEvents() error {
 	} else if !errors.Is(err, storage.ErrMissing) {
 		return err
 	}
+	old := position
 	window, gap, err := r.Engine().ProjectedEvents(position.Position)
 	if err != nil {
 		return err
@@ -150,6 +152,10 @@ func (r *Runtime) collectCommittedEvents() error {
 		position.Position = row.Sequence
 	}
 	position.SnapshotAt, position.LostAt = window.SnapshotAt, window.LostAt
+	if position == old {
+		// Nothing new: a cursor write is a bbolt commit every 2s per node.
+		return nil
+	}
 	raw, err = json.Marshal(position)
 	if err != nil {
 		return err
@@ -220,9 +226,14 @@ func eventPeerCurrent(synced eventPeerSynced, stream [16]byte, own uint64, now t
 	return !synced.At.IsZero() && synced.Stream == stream && synced.Last >= own && now.Sub(synced.At) < eventPeerRecheck
 }
 func (r *Runtime) managedEventLoop() {
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
-	for {
+	// The roster is decoded again only when the state moved: an idle tick
+	// reuses it (this loop only reads it).
+	var roster struct {
+		index   uint64
+		members membership.Directory
+		ok      bool
+	}
+	r.goLoop("managed-events", 2*time.Second, nil, loopRunFirst, func() {
 		err := errors.Join(r.collectCommittedEvents(), r.collectRaftEvents())
 		r.mu.Lock()
 		r.eventError = err
@@ -230,8 +241,12 @@ func (r *Runtime) managedEventLoop() {
 		ctx, cancel := context.WithTimeout(r.ctx, 4*time.Second)
 		view, viewErr := r.Engine().Read(ctx, false)
 		if viewErr == nil && r.events != nil {
-			members, memberErr := r.controlPolicy.Members(view.State)
-			if memberErr == nil && len(members.Entries) > 0 {
+			if !roster.ok || roster.index != view.State.Index() {
+				members, err := r.controlPolicy.Members(view.State)
+				roster.index, roster.members, roster.ok = view.State.Index(), members, err == nil
+			}
+			members := roster.members
+			if roster.ok && len(members.Entries) > 0 {
 				// Bound per-cycle work while making progress through large rosters.
 				for range min(8, len(members.Entries)) {
 					entry := members.Entries[r.eventPeerCursor%len(members.Entries)]
@@ -268,10 +283,5 @@ func (r *Runtime) managedEventLoop() {
 			}
 		}
 		cancel()
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
+	})
 }

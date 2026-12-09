@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -23,7 +23,7 @@ func buildMultiSourceTokenFixture(t *testing.T, separateReaders bool) (*nodeStor
 	other.Image = "ghcr.io/team/two@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	inputs = append(inputs, other)
 	if separateReaders {
-		spec := imagesource.Source{Tenant: "tenant", ID: "another-source", Authority: "ghcr.io", Repository: "team/two", Enabled: true, Auth: "none"}
+		spec := images.Source{Tenant: "tenant", ID: "another-source", Authority: "ghcr.io", Repository: "team/two", Enabled: true, Auth: "none"}
 		f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{Spec: spec}, state.Applied)
 		bind, err := f.p.PlanExternalRegistryBind(f.s, f.sessions["manager"], 2, "tenant", spec.ID, "node-a")
 		if err != nil {

@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,12 +73,7 @@ func realManagementCLI(t *testing.T, security ...bool) {
 		t.Fatal(err)
 	}
 	defer clear(alice.Private)
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-a", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "state"), filepath.Join(root, "node")
@@ -243,7 +238,7 @@ func realManagementCLI(t *testing.T, security ...bool) {
 		if _, err := forger.Operation(ctx, peer, op, false); err == nil {
 			t.Fatal("node-only forged administrator passed the real User ingress")
 		}
-		cmd, err := op.Command()
+		cmd, err := op.SignedCommand()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -486,7 +481,7 @@ func realManagementCLI(t *testing.T, security ...bool) {
 	// native effect is involved in this management-boundary regression.
 	apply("cleanup-read-tenant", "create-tenant", 0, control.TenantID{ID: "cleanup-read"})
 	secret(0, "init", "root", "--tenant", "cleanup-read")
-	secret(0, "group", "create", "group", "--parent", "root", "--tenant", "cleanup-read")
+	secret(0, "group", "create", "cleanup-group", "--parent", "root", "--tenant", "cleanup-read")
 	// The selected object precedes later tree mutations and is on page two.
 	// Revoke/retire compare the object's revision, not the current tree revision.
 	for i := range 9 {
@@ -551,8 +546,8 @@ func realManagementCLI(t *testing.T, security ...bool) {
 		t.Fatal("Unix invitation rewrote the original signed routable join source")
 	}
 	secret(3, "group", "create", "forbidden-new", "--parent", "root", "--tenant", "cleanup-read")
-	secret(0, "revoke", "group", "--tenant", "cleanup-read")
-	secret(0, "retire", "group", "--tenant", "cleanup-read")
+	secret(0, "revoke", "cleanup-group", "--tenant", "cleanup-read")
+	secret(0, "retire", "cleanup-group", "--tenant", "cleanup-read")
 	secret(0, "list", "--tenant", "cleanup-read")
 	t.Log("actual CLI/private journal -> pinned SFCP/User -> Raft/FSM/bbolt; immutable CAS/ID/signature across new login, explicit resume, missing and unobserved outcomes, current authority, indexed Snapshot/same DB and confirmed-only epoch reclamation; retiring tenant retains authorized metadata cleanup while new creation is denied")
 }

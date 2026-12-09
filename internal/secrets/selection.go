@@ -149,6 +149,9 @@ func (t Tree) allowed(c access.Catalog, u Use, path []Object) bool {
 	} else if t.tenant != "" && t.tenant != u.Tenant || t.tenant == "" && !shared && !slices.Contains(t.objects[t.root].ACL.TenantGrants, u.Tenant) {
 		return false
 	}
+	if !appUseAllowed(path, t.root, u.App) {
+		return false
+	}
 	for _, o := range path {
 		a := o.ACL
 		if o.Status != Active || slices.Contains(a.DenyUsers, u.User) || slices.Contains(a.DenyServices, u.Service) || len(a.Users) > 0 && !slices.Contains(a.Users, u.User) || len(a.Services) > 0 && !slices.Contains(a.Services, u.Service) {

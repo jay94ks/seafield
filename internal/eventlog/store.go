@@ -297,10 +297,6 @@ func (s *Store) AppendRelated(tag string, event Event, now uint64, related map[s
 	n, _ := json.Marshal(m.Next)
 	writes[tagKey(digest)] = n
 	if event.Kind == "event-source-gap" {
-		if m.Generation == ^uint64(0) {
-			return Record{}, ErrUnavailable
-		}
-		m.Generation++
 		m.Incomplete = true
 	}
 	if err := s.commit(m, writes, now); err != nil {
@@ -343,29 +339,68 @@ func (s *Store) Export(after, now uint64) (Batch, error) {
 	}
 	m = s.m
 	b := Batch{Kind: "node-events", Schema: 1, Cluster: m.Cluster, Key: m.Key, Node: m.Node, Stream: m.Epoch, Floor: m.OwnFloor, Last: m.Own, At: now}
-	for n := m.Floor; n <= m.Next && len(b.Records) < MaxBatch; n++ {
-		e, err := s.read(n, nil)
-		if err != nil {
-			return Batch{}, err
-		}
-		r := e.Record
-		if r.SourceKey == m.Key && r.Stream == m.Epoch && r.Sequence > after {
-			candidate := append(slices.Clone(b.Records), r)
-			check := b
-			check.Records = candidate
-			check.Signature = make([]byte, 64)
-			raw, _ := json.Marshal(check)
-			if len(raw) > 32<<10 {
-				break
+	records, indexed := s.ownAfter(m, after)
+	if !indexed {
+		// Not reached while the index holds every retained own record; the
+		// scan below is the original whole-journal walk, kept as a fallback.
+		records = nil
+		for n := m.Floor; n <= m.Next; n++ {
+			e, err := s.read(n, nil)
+			if err != nil {
+				return Batch{}, err
 			}
-			b.Records = candidate
+			if r := e.Record; r.SourceKey == m.Key && r.Stream == m.Epoch && r.Sequence > after {
+				records = append(records, r)
+				if len(records) == MaxBatch {
+					break
+				}
+			}
 		}
+	}
+	for _, r := range records {
+		candidate := append(slices.Clone(b.Records), r)
+		check := b
+		check.Records = candidate
+		check.Signature = make([]byte, 64)
+		raw, _ := json.Marshal(check)
+		if len(raw) > 32<<10 {
+			break
+		}
+		b.Records = candidate
 	}
 	b.Signature = ed25519.Sign(s.self.Private, BatchBytes(b))
 	if !b.Valid() {
 		return Batch{}, ErrInvalid
 	}
 	return b, nil
+}
+
+// ownAfter reads at most MaxBatch of this node's own records after
+// sequence after, through the seen index (origin/sequence → row). Only those
+// rows are read and verified. Export used to read and verify every retained
+// row (up to MaxRecords, one ed25519 check each) on every call, once per peer
+// per replication pass: on vps1's single vCPU that was 42% of sfcd during an
+// app deploy and 77% while idle (lab 2026-12-08). Open still verifies every
+// row once. false: some own record is not where the index says, so the
+// caller falls back to the whole-journal scan.
+func (s *Store) ownAfter(m metadata, after uint64) ([]Record, bool) {
+	var out []Record
+	for seq := max(after, m.OwnFloor-1) + 1; seq <= m.Own && len(out) < MaxBatch; seq++ {
+		raw, err := s.db.GetBounded(seenKey(Record{SourceKey: m.Key, Stream: m.Epoch, Sequence: seq}), 32)
+		if err != nil {
+			return nil, false
+		}
+		var serial uint64
+		if json.Unmarshal(raw, &serial) != nil || serial < m.Floor || serial > m.Next {
+			return nil, false
+		}
+		e, err := s.read(serial, nil)
+		if err != nil || e.Record.SourceKey != m.Key || e.Record.Stream != m.Epoch || e.Record.Sequence != seq {
+			return nil, false
+		}
+		out = append(out, e.Record)
+	}
+	return out, true
 }
 
 // OwnLast is the sequence of the newest record this node wrote itself.
@@ -452,10 +487,6 @@ func (s *Store) Receive(batch Batch, now uint64) error {
 		gap = gap || r.Event.Kind == "event-source-gap"
 	}
 	if gap {
-		if m.Generation == ^uint64(0) {
-			return ErrUnavailable
-		}
-		m.Generation++
 		m.Incomplete = true
 	}
 	m.Sources[origin] = last
@@ -514,6 +545,12 @@ func (s *Store) Page(q Query, now uint64, allowed func(Record) bool) (Page, erro
 		// Source clocks may lead the receiver by the accepted 30-second skew.
 		// Such records are already durable: skipping them while advancing the
 		// cursor would lose them permanently for that consumer.
+		// A source gap keeps every cursor: positions in this log still mean
+		// the same records. A reader whose filter hides the gap record learns
+		// of it through Gap instead of a silent hole or an expired cursor.
+		if r.Event.Kind == "event-source-gap" {
+			page.Gap = true
+		}
 		if (r.Event.At > now || now-r.Event.At <= RetentionMillis) && q.matches(r) && allowed(r) {
 			if len(page.Items) >= limit || size+len(SigningBytes(r))+1536 > 64<<10 {
 				page.More = true

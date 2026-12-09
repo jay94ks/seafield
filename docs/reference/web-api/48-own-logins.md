@@ -31,7 +31,7 @@
 |---|---|
 | `at`, `lastAt` | 첫 시도 시각. 묶인 실패면 `lastAt`이 마지막 시도 시각이다 |
 | `count` | 묶인 시도 수. 성공은 늘 1 |
-| `ok`, `reason` | 성공 여부. 실패 이유는 `denied`(틀림·거절) 또는 `throttled`(시도 한도 초과) |
+| `ok`, `reason` | 성공 여부. 실패 이유는 `denied`(틀림·거절), `throttled`(시도 한도 초과), 또는 증명이 맞은 뒤의 거절 `user-disabled`(계정 꺼짐)·`credential-suspended`(자격 꺼짐)·`credential-expired`(자격 만료) |
 | `method`, `credential` | `password`·`token`·`private-key`, 그리고 쓴 자격 증명 ID |
 | `session`, `expiresAt` | 성공으로 열린 세션의 ID와 만료 시각 |
 | `client`, `address` | 브라우저가 보낸 user agent와 브라우저 주소. 웹이 알려 준 값이라 참고용이다. CLI 로그인처럼 웹이 알려 주지 않았으면 `address`는 `source`와 같다 |

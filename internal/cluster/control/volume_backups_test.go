@@ -23,13 +23,16 @@ type backupCoreFixture struct {
 	admin, node ed25519.PrivateKey
 	session     access.Session
 	scope       volumes.Scope
+	// features writes the X10 features sfcd would (commandFeatures) into
+	// applied entries; without it they are entries of a build without them.
+	features bool
 }
 
 func newBackupCore(t *testing.T) *backupCoreFixture {
 	t.Helper()
 	f := &backupCoreFixture{t: t, admin: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{121}, 32)), node: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{122}, 32))}
 	a, n := [32]byte(f.admin.Public().(ed25519.PublicKey)), [32]byte(f.node.Public().(ed25519.PublicKey))
-	f.p = Policy{Cluster: [32]byte{123}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
+	f.p = Policy{Cluster: [32]byte{123}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Name: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
 	c, _ := access.New(a)
 	var err error
 	c, err = c.Enroll(a, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: a, Enabled: true}}})
@@ -87,9 +90,14 @@ func (f *backupCoreFixture) apply(id, action string, expected uint64, payload an
 	_ = json.Unmarshal(raw, &change)
 	op := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: f.s.Object(CommandKey(action)).Revision, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	cmd, e := op.Command()
+	cmd, e := op.SignedCommand()
 	if e != nil {
 		f.t.Fatal(e)
+	}
+	if f.features {
+		if cmd.Features, e = commandFeatures(op); e != nil {
+			f.t.Fatal(e)
+		}
 	}
 	// Use the same typed related-checkpoint boundary as the product, including
 	// catalog changes whose revoked grants retire shared routes atomically.
@@ -150,19 +158,19 @@ func (f *backupCoreFixture) commitReport(r VolumeBackupReport, want state.Code) 
 func TestVolumeBackupAtomicReaderAndGlobalTenantReservation(t *testing.T) {
 	f := newBackupCore(t)
 	revision := f.core().Revision()
-	f.begin("without-budget", state.ConditionFailed)
+	f.begin("without-budget", state.NotMet)
 	if f.core().Revision() != revision || len(f.core().Consumers()) != 0 {
 		t.Fatal("failed admission reserved reader")
 	}
 	f.limits()
 	f.begin("one", state.Applied)
-	f.begin("two", state.ConditionFailed)
+	f.begin("two", state.NotMet)
 	if len(f.core().Consumers()) != 1 || len(f.view().Backups()) != 1 {
 		t.Fatal("partial budget admission")
 	}
-	f.apply("writer", "acquire-volume", f.core().Revision(), VolumeAcquire{Scope: f.scope, Consumer: "writer", Generation: 1, Writable: true}, state.ConditionFailed)
+	f.apply("writer", "acquire-volume", f.core().Revision(), VolumeAcquire{Scope: f.scope, Consumer: "writer", Generation: 1, Writable: true}, state.NotMet)
 	limit := f.view().BackupLimits()[0]
-	f.apply("shrink", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Tenant: limit.Tenant, Node: limit.Node, Bytes: 1024, Count: 1}, state.ConditionFailed)
+	f.apply("shrink", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Tenant: limit.Tenant, Node: limit.Node, Bytes: 1024, Count: 1}, state.NotMet)
 	if f.view().Quiescent() || f.p.storageQuiescent(f.s) {
 		t.Fatal("pending backup escaped ledger collector")
 	}
@@ -228,7 +236,7 @@ func TestVolumeBackupSignedCompletionDeletionAndStableID(t *testing.T) {
 	if job.Phase != "Deleted" || job.Completion == nil || job.Completion.Kind != "ready" || !f.view().Quiescent() {
 		t.Fatal("original completion/tombstone lost")
 	}
-	f.begin("one", state.ConditionFailed)
+	f.begin("one", state.NotMet)
 	f.begin("new", state.Applied)
 }
 func TestVolumeBackupCancelRaceAndRevokedCopyCleanup(t *testing.T) {

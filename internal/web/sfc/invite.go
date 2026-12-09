@@ -109,6 +109,8 @@ func InviteExpiry(id string) (int64, bool) {
 // fakeInvite is a token the fake issued and keeps until it is published.
 type fakeInvite struct {
 	user, credential, token string
+	// password: a password StageOwnPassword sealed (token holds it)
+	password bool
 }
 
 func (c *fakeConn) IssueInvite(ctx context.Context, username string, seconds int64) (InviteIssue, error) {

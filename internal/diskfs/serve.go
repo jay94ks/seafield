@@ -132,7 +132,8 @@ func Serve(specPath string) error {
 	go d.ResyncLoop(stop)
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
-	// SIGHUP: the spec file has a replaced mirror member.
+	// SIGHUP: the spec file has a replaced mirror member, or a member disk
+	// that was out is attached again (Rejoin).
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	var reloads uint64
@@ -167,6 +168,8 @@ func Serve(specPath string) error {
 			} else if next, err := schema.Decode[Spec](raw); err != nil {
 				reloadError = "invalid spec file"
 			} else if err := d.Replace(next); err != nil {
+				reloadError = err.Error()
+			} else if _, err := d.Rejoin(); err != nil {
 				reloadError = err.Error()
 			}
 			reloads++

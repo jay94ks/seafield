@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/netpolicy"
@@ -49,6 +51,18 @@ type rootedPayload struct {
 	payload any
 	root    uint64
 }
+
+// requestPayload: a payload whose signed operation must carry this
+// RequestID (a sealed provider key names the write it goes into).
+type requestPayload struct {
+	payload any
+	request string
+}
+
+// sfcdPayload: a payload sfcd itself wrote (an approval item's Approve or
+// Deny command). It is sent as given: the web's input check knows only
+// the payloads the web builds, and sfcd checks it on submit.
+type sfcdPayload struct{ raw json.RawMessage }
 
 // holdFunc decides, for a signed original not yet sent, whether to keep it
 // in web bbolt instead of sending it now (it then fills o's job fields and
@@ -121,9 +135,17 @@ func (s *Server) sharedCreateWith(w http.ResponseWriter, r *http.Request, ws *we
 				tenant = rp.tenant
 			}
 		}
+		request := ""
+		if rp, ok := payload.(requestPayload); ok {
+			payload, request = rp.payload, rp.request
+		}
+		sfcdMade := false
+		if rp, ok := payload.(sfcdPayload); ok {
+			payload, sfcdMade = rp.raw, true
+		}
 		p, _ := json.Marshal(payload)
 		ch := sfc.Change{Schema: 1, Action: action, Principal: ws.user.ID, Expected: expected, Payload: p}
-		if !mockAction(action) {
+		if !mockAction(action) && !sfcdMade {
 			doc, _ := json.Marshal(control.ChangeDocument{Schema: 1, Action: action, Expected: expected, Payload: p})
 			if ch, err = control.InputChange(doc, ws.user.ID); err != nil {
 				return &httpErr{http.StatusUnprocessableEntity, "invalid", action + ": the values do not make a valid request"}
@@ -133,7 +155,7 @@ func (s *Server) sharedCreateWith(w http.ResponseWriter, r *http.Request, ws *we
 		if err != nil {
 			return err
 		}
-		o = &store.Op{ID: opID, User: ws.user.ID, Username: ws.user.Username, Action: action, Tenant: tenant, Target: target, Digest: dg, Reason: reason, RevertOf: revertOf, Restores: restores}
+		o = &store.Op{ID: opID, User: ws.user.ID, Username: ws.user.Username, RequestID: request, Action: action, Tenant: tenant, Target: target, Digest: dg, Reason: reason, RevertOf: revertOf, Restores: restores}
 		root := who.RootFor(action)
 		if planRoot != 0 {
 			root = planRoot
@@ -182,7 +204,7 @@ func mockAction(action string) bool {
 	case sfc.ActionSetAccountScope, sfc.ActionCordonNode, sfc.ActionUncordonNode, sfc.ActionPruneNodeImages,
 		sfc.ActionDrainNode, sfc.ActionDemoteNode, sfc.ActionRotateNodeIdentity, sfc.ActionForceRemoveNode,
 		sfc.ActionIngressBlock, sfc.ActionIngressUnblock, sfc.ActionIngressBlockExtend,
-		sfc.ActionSetNodeGateways, sfc.ActionSetIngressBalance, sfc.ActionDrainIngress, sfc.ActionUndrainIngress,
+		sfc.ActionSetNodeGateways, sfc.ActionDrainIngress, sfc.ActionUndrainIngress,
 		sfc.ActionRaftCompact,
 		sfc.ActionPutProviderAccount, sfc.ActionRemoveProviderAccount, sfc.ActionMarkProviderUse, sfc.ActionUnmarkProviderUse,
 		sfc.ActionSetVPSAccount, sfc.ActionCreateVPSNode, sfc.ActionStopVPSNode, sfc.ActionStartVPSNode, sfc.ActionDeleteVPSNode, sfc.ActionSetVPSNodeCap,
@@ -503,6 +525,9 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 				mode = uint32(m)
 			}
 			scope.App = req.App
+			if err := volumeCreateBudget(ctx, c, tenant, req.Node, req.CapacityBytes); err != nil {
+				return "", nil, 0, "", err
+			}
 			q := control.VolumeCreate{Scope: scope, Node: req.Node, UID: req.UID, GID: req.GID, Mode: mode, QuotaMode: "observe", CapacityBytes: req.CapacityBytes}
 			return sfc.ActionBeginVolumeCreate, q, 0, req.Name, nil
 		case "fixed":
@@ -513,6 +538,7 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 			// system admin can read node-storage today (REQUEST.md REQ-30);
 			// others pass rootGeneration and sfcd checks it exactly.
 			gen := req.RootGeneration
+			fixedPath := req.Path
 			root, err := findStorageRoot(ctx, c, req.Node, req.Storage)
 			switch {
 			case err == nil && root != nil:
@@ -523,16 +549,30 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 					return "", nil, 0, "", invalid("rootGeneration does not match the storage root")
 				}
 				gen = root.Generation
+				// sfcd takes the full logical path under the root; a
+				// sub-path (as the dialog asks for it) joins the root's.
+				if !strings.HasPrefix(fixedPath, "/") {
+					fixedPath = path.Join(root.Definition.Path, fixedPath)
+				}
+				if fixedPath != path.Clean(fixedPath) || fixedPath == root.Definition.Path || !strings.HasPrefix(fixedPath, strings.TrimSuffix(root.Definition.Path, "/")+"/") {
+					return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "fixed-path-outside-root", "path must be a clean directory below the storage root " + root.Definition.Path}
+				}
 			case err == nil:
 				return "", nil, 0, "", invalid("no storage root " + req.Storage + " on " + req.Node)
 			case errors.Is(err, sfc.ErrDenied):
 				if gen == 0 {
 					return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "storage-root-unknown", "only a system administrator can read storage roots; pass rootGeneration"}
 				}
+				if fixedPath != path.Clean(fixedPath) || !strings.HasPrefix(fixedPath, "/") || fixedPath == "/" {
+					return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "fixed-path-not-absolute", "path must be the directory's full, clean path below the storage root"}
+				}
 			default:
 				return "", nil, 0, "", err
 			}
-			q := control.VolumeFixedRegister{Scope: scope, Node: req.Node, Storage: req.Storage, Path: req.Path, RootGeneration: gen, QuotaMode: "observe", CapacityBytes: req.CapacityBytes}
+			if err := volumeCreateBudget(ctx, c, tenant, req.Node, req.CapacityBytes); err != nil {
+				return "", nil, 0, "", err
+			}
+			q := control.VolumeFixedRegister{Scope: scope, Node: req.Node, Storage: req.Storage, Path: fixedPath, RootGeneration: gen, QuotaMode: "observe", CapacityBytes: req.CapacityBytes}
 			return sfc.ActionRegisterFixedVolume, q, 0, req.Name, nil
 		}
 		return "", nil, 0, "", invalid(`kind: "managed" or "fixed"`)
@@ -586,6 +626,11 @@ func (s *Server) handleCreateVault(w http.ResponseWriter, r *http.Request, ws *w
 		if err != nil {
 			return "", nil, 0, "", err
 		}
+		if p.Collection == 0 && len(p.Items) == 0 {
+			// sfcd would refuse with a bare condition failure (qa4): say
+			// what is missing instead, before anything is signed.
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "vault-not-initialized", "this Vault has no tree yet: create it with its root group first (POST …/vault/init)"}
+		}
 		return sfc.ActionVaultCreate, control.VaultObject{Realm: req.Realm, Object: o}, p.Collection, req.Parent + "/" + req.ID, nil
 	})
 }
@@ -608,4 +653,49 @@ func findStorageRoot(ctx context.Context, c sfc.Conn, node, id string) (*sfc.Sto
 		}
 		after = p.Next
 	}
+}
+
+// volumeCreateBudget is sfcli's check before begin-volume-create: a size
+// needs both the tenant's and the node-wide volume budget on that node, and
+// a node with a budget needs a size. sfcd refuses either case with only a
+// failed condition, so the web says which one first.
+func volumeCreateBudget(ctx context.Context, c sfc.Conn, tenant, node string, size uint64) error {
+	rows, err := readBackupLimits(ctx, c, tenant, node)
+	if err != nil {
+		return err
+	}
+	var own *control.PublicBackupLimit
+	for i := range rows {
+		if rows[i].Tenant == tenant && rows[i].Node == node {
+			own = &rows[i]
+		}
+	}
+	// sfcd's rule: a tenant with its own original limit on the node needs
+	// both that and the node-wide one; a tenant without one shares the
+	// node-wide limit alone. Size 0 only where neither exists.
+	tenantBudget := own != nil && own.Original != nil
+	clusterBudget, clusterKnown := own != nil && own.GlobalOriginal, own != nil
+	if own == nil {
+		// The tenant read has a row only where the tenant has its own
+		// limit, so a node-wide budget alone is not on it. A session that
+		// may read the cluster rows (system administrator) sees it there;
+		// for others sfcd decides (VOLUME_SIZE_REQUIRED, VOLUME_LIMIT_MISSING).
+		if global, err := readBackupLimits(ctx, c, "", node); err == nil {
+			clusterKnown = true
+			for _, g := range global {
+				if g.Tenant == "" && g.Node == node && g.Original != nil {
+					clusterBudget = true
+				}
+			}
+		} else if !errors.Is(err, sfc.ErrDenied) && !errors.Is(err, sfc.ErrInvalid) {
+			return err
+		}
+	}
+	switch {
+	case size == 0 && (tenantBudget || clusterBudget):
+		return invalidCode("VOLUME_SIZE_REQUIRED", node+" has a data store budget: give capacityBytes")
+	case size != 0 && clusterKnown && !clusterBudget:
+		return invalidCode("VOLUME_LIMIT_MISSING", node+" has no node-wide data store budget: a system administrator sets one first, or leave out capacityBytes")
+	}
+	return nil
 }

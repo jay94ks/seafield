@@ -137,11 +137,28 @@ func TestP0ManagedNetworkAppReferencesFreezeGroupAndGenericReturnRoutes(t *testi
 	o := changed.Current[remote]
 	o.Revision++
 	changed.Current[remote] = o
+	// Another server's rows move when it joins, leaves or gets its routes
+	// rewritten; an accepted reference holds only its own share
+	// (HeldSources). A stored plan is still whole: a new operation from it
+	// is planned again, with the current routes.
+	if refs[0].Check(changed) != nil {
+		t.Fatal("another server's source revision broke the reference")
+	}
+	if b.ValidateCurrent(f.c, changed) == nil {
+		t.Fatal("a stored plan granted a new operation over changed rows")
+	}
+	if _, err := ReferenceBridge(f.cluster, refs[0], changed.Current); err != nil {
+		t.Fatal("frozen material read held another server's source", err)
+	}
+	changed.Current = maps.Clone(ctx.Current)
+	own := changed.Current[refs[0].Source.Key]
+	own.Revision++
+	changed.Current[refs[0].Source.Key] = own
 	if refs[0].Check(changed) == nil || b.ValidateCurrent(f.c, changed) == nil {
-		t.Fatal("changed remote generation was silently rebound")
+		t.Fatal("changed own Bridge was silently rebound")
 	}
 	if _, err := ReferenceBridge(f.cluster, refs[0], changed.Current); err == nil {
-		t.Fatal("frozen material read ignored a remote source revision")
+		t.Fatal("frozen material read ignored the own Bridge revision")
 	}
 }
 

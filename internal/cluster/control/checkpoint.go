@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
@@ -305,6 +307,60 @@ func joinCheckpoint(skeleton []byte, get func(ref string) ([]byte, error)) ([]by
 // storedRefs is every blob reference the book stored at key uses, read
 // without its record blobs: the skeleton, its groups and their references.
 func storedRefs(s state.State, key string) (map[string]bool, error) {
+	mark := s.ObjectsMark(key)
+	if refs, ok := storedRefsRead.get(mark, key); ok {
+		if validateMode() == validateShadow {
+			if want, err := storedRefsUncached(s, key); err != nil || !maps.Equal(refs, want) {
+				panic("remembered stored refs differ from the book's: " + key)
+			}
+		}
+		return refs, nil
+	}
+	refs, err := storedRefsUncached(s, key)
+	if err == nil {
+		storedRefsRead.put(mark, key, refs)
+	}
+	return refs, err
+}
+
+// storedRefsRead remembers the last successful storedRefs per book, keyed
+// like checkpointReads by the mark of the objects under the book key. A
+// successful readCheckpoint fills it too (the refs it joined are the book's
+// refs): a node applies each state once, and its reduction reads the book
+// (readOnlyApps) before writeCheckpoint asks for the refs of the same state.
+// Callers get their own copy.
+var storedRefsRead = &refsMemo{}
+
+type refsMemo struct {
+	mu      sync.Mutex
+	entries map[string]refsMemoEntry // by book key
+}
+
+type refsMemoEntry struct {
+	mark state.ObjectsMark
+	refs map[string]bool
+}
+
+func (m *refsMemo) get(mark state.ObjectsMark, key string) (map[string]bool, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.entries[key]
+	if !ok || e.mark != mark {
+		return nil, false
+	}
+	return maps.Clone(e.refs), true
+}
+
+func (m *refsMemo) put(mark state.ObjectsMark, key string, refs map[string]bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.entries == nil {
+		m.entries = map[string]refsMemoEntry{}
+	}
+	m.entries[key] = refsMemoEntry{mark, maps.Clone(refs)}
+}
+
+func storedRefsUncached(s state.State, key string) (map[string]bool, error) {
 	var header checkpointRoot
 	root := s.Object(key)
 	if !root.Present || canonical([]byte(root.Value), &header) != nil {
@@ -371,6 +427,76 @@ func readCheckpoint(s state.State, key string, cluster, anchor [32]byte) ([]byte
 	if cluster == ([32]byte{}) || anchor == ([32]byte{}) {
 		return nil, 0, ErrCatalog
 	}
+	memo := checkpointMemoKey{s.ObjectsMark(key), key, cluster, anchor}
+	if raw, revision, ok := checkpointReads.get(memo); ok {
+		return raw, revision, nil
+	}
+	raw, revision, err := readCheckpointUncached(s, key, cluster, anchor)
+	if err == nil {
+		checkpointReads.put(memo, raw, revision)
+	}
+	return bytes.Clone(raw), revision, err
+}
+
+// checkpointReads remembers the last few successful book reads. The key is
+// the mark of the objects under the book key (state.ObjectsMark: the root
+// and every blob part are under it) plus the book key and the trust inputs,
+// so a hit means the same stored bytes and the same checks: the joined
+// result cannot differ. Idle reconcile passes read the same books from the
+// same tree many times (lab 2026-11-29: about 10% of sfcd CPU), and every
+// Raft entry leaves most books as they were: keyed by the whole tree, each
+// entry missed every book (lab 2026-12-09, vps1 during a surge: book reads
+// and their object walks about a quarter of sfcd CPU).
+// Failures are never kept; eviction changes cost only.
+var checkpointReads = &checkpointMemo{}
+
+const checkpointMemoSize = 16
+
+type checkpointMemoKey struct {
+	objects        state.ObjectsMark
+	key            string
+	cluster, owner [32]byte
+}
+
+type checkpointMemoEntry struct {
+	key      checkpointMemoKey
+	raw      []byte
+	revision uint64
+}
+
+type checkpointMemo struct {
+	mu      sync.Mutex
+	entries []checkpointMemoEntry // most recent last
+}
+
+// get returns an owned copy; callers may change what they receive.
+func (m *checkpointMemo) get(k checkpointMemoKey) ([]byte, uint64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		if e := m.entries[i]; e.key == k {
+			return bytes.Clone(e.raw), e.revision, true
+		}
+	}
+	return nil, 0, false
+}
+
+func (m *checkpointMemo) put(k checkpointMemoKey, raw []byte, revision uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, e := range m.entries {
+		if e.key == k {
+			m.entries = append(m.entries[:i], m.entries[i+1:]...)
+			break
+		}
+	}
+	if len(m.entries) >= checkpointMemoSize {
+		m.entries = append(m.entries[:0:0], m.entries[1:]...)
+	}
+	m.entries = append(m.entries, checkpointMemoEntry{k, bytes.Clone(raw), revision})
+}
+
+func readCheckpointUncached(s state.State, key string, cluster, anchor [32]byte) ([]byte, uint64, error) {
 	root := s.Object(key)
 	objects := s.Objects(key + "/")
 	if root.Revision == 0 {
@@ -390,7 +516,11 @@ func readCheckpoint(s state.State, key string, cluster, anchor [32]byte) ([]byte
 	if err != nil {
 		return nil, 0, err
 	}
-	raw, err := joinCheckpoint(skeleton, func(ref string) ([]byte, error) { return readBlob(objects, key, ref, used) })
+	refs := map[string]bool{header.Skeleton: true}
+	raw, err := joinCheckpoint(skeleton, func(ref string) ([]byte, error) {
+		refs[ref] = true
+		return readBlob(objects, key, ref, used)
+	})
 	if err != nil {
 		return nil, 0, ErrCatalog
 	}
@@ -399,6 +529,7 @@ func readCheckpoint(s state.State, key string, cluster, anchor [32]byte) ([]byte
 			return nil, 0, ErrCatalog
 		}
 	}
+	storedRefsRead.put(s.ObjectsMark(key), key, refs)
 	return raw, header.Revision, nil
 }
 

@@ -40,3 +40,12 @@ func TestRegistryPageQueriesNameTheirTenant(t *testing.T) {
 		t.Fatal("cluster registry queries")
 	}
 }
+
+// The asked server signs a registry credential itself: the client trusts
+// only servers it pinned, and the leader may not be one of them.
+func TestRegistryCredentialIsSignedByTheAskedServer(t *testing.T) {
+	rule := methodRules[api.RegistryCredentialMethod.Name]
+	if !rule.local || rule.ingress {
+		t.Fatal("registry-credential must be a local method served by workload servers", rule.local, rule.ingress)
+	}
+}

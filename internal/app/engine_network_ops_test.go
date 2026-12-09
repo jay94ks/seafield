@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/network"
 )
 
@@ -25,7 +25,7 @@ func TestEngineNetworkOpsAnswerThroughTheTable(t *testing.T) {
 	}
 	call := func(q any) map[string]any {
 		raw, _ := json.Marshal(q)
-		a := table.Serve(context.Background(), engineops.Network, raw)
+		a := table.Serve(context.Background(), engine.OpsNetwork, raw)
 		out := a.Body
 		if len(a.Files) != 0 || a.Stream != nil {
 			t.Fatal("network op sent descriptors")
@@ -36,29 +36,29 @@ func TestEngineNetworkOpsAnswerThroughTheTable(t *testing.T) {
 		}
 		return answer
 	}
-	create := engineNetworkCreate{Request: engineops.Request{Schema: 1, Op: "create", OpID: "op1", BootID: "boot9"}, NetworkID: "n1", Name: "sfc-bridge-x",
+	create := engineNetworkCreate{Request: engine.Request{Schema: 1, Op: "create", OpID: "op1", BootID: "boot9"}, NetworkID: "n1", Name: "sfc-bridge-x",
 		Labels: map[string]string{"org.sfc.owner": owner}, Options: map[string]string{}, IPAM: []engineNetworkIPAM{{Subnet: "10.254.2.0/24", Gateway: "10.254.2.1/24"}}}
-	if a := call(create); a["Result"] != engineops.NotApplied || a["Reason"] != engineops.NotOwner {
+	if a := call(create); a["Result"] != engine.OpsNotApplied || a["Reason"] != engine.OpsNotOwner {
 		t.Fatal("create without a dispatch:", a)
 	}
-	join := engineNetworkJoin{Request: engineops.Request{Schema: 1, Op: "join", OpID: "op2", BootID: "boot9"}, NetworkID: "n1", Endpoint: "e1", ContainerID: "c", ContainerName: "c",
+	join := engineNetworkJoin{Request: engine.Request{Schema: 1, Op: "join", OpID: "op2", BootID: "boot9"}, NetworkID: "n1", Endpoint: "e1", ContainerID: "c", ContainerName: "c",
 		ContainerLabels: map[string]string{"org.sfc.owner": owner}, Addresses: []string{"10.254.2.130/24"}}
-	if a := call(join); a["Result"] != engineops.NotApplied || a["Reason"] != engineops.NotReady || a["Allow"] != false {
+	if a := call(join); a["Result"] != engine.OpsNotApplied || a["Reason"] != engine.OpsNotReady || a["Allow"] != false {
 		t.Fatal("join on an unknown network:", a)
 	}
 	bad := create
 	bad.OpID, bad.IPAM = "op3", []engineNetworkIPAM{{Subnet: "nonsense", Gateway: "10.254.2.1"}}
-	if a := call(bad); a["Reason"] != engineops.Invalid {
+	if a := call(bad); a["Reason"] != engine.OpsInvalid {
 		t.Fatal("bad IPAM:", a)
 	}
-	leave := engineNetworkLeave{Request: engineops.Request{Schema: 1, Op: "leave", OpID: "op4", BootID: "boot9"}, NetworkID: "n1", Endpoint: "e1", ContainerID: "c", Addresses: []string{}}
-	if a := call(leave); a["Result"] != engineops.Applied {
+	leave := engineNetworkLeave{Request: engine.Request{Schema: 1, Op: "leave", OpID: "op4", BootID: "boot9"}, NetworkID: "n1", Endpoint: "e1", ContainerID: "c", Addresses: []string{}}
+	if a := call(leave); a["Result"] != engine.OpsApplied {
 		t.Fatal("leave:", a)
 	}
 	off := &Runtime{}
 	table, _ = off.newEngineOps()
 	raw, _ := json.Marshal(leave)
-	out := table.Serve(context.Background(), engineops.Network, raw).Body
+	out := table.Serve(context.Background(), engine.OpsNetwork, raw).Body
 	if !strings.Contains(string(out), `"not-ready"`) {
 		t.Fatal("network module off:", string(out))
 	}

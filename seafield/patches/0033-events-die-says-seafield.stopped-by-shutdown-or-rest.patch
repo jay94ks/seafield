@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sun, 29 Nov 2026 07:39:23 +0000
+Subject: [PATCH 33/40] events: die says seafield.stopped-by shutdown or
+ restore when the container did not end while the engine watched it
+
+
+diff --git a/daemon/container/container.go b/daemon/container/container.go
+index 38c23ba..6abae5a 100644
+--- a/daemon/container/container.go
++++ b/daemon/container/container.go
+@@ -94,9 +94,13 @@ type Container struct {
+ 	// SeafieldDNS is the embedded DNS upstream setting sfcd made (purpose
+ 	// 39); nil when it never did.
+ 	SeafieldDNS *dnsup.Setting `json:",omitempty"`
+-	LogPath     string
+-	Name        string
+-	Driver      string
++	// SeafieldStoppedBy is set while the engine itself stops the container
++	// (StoppedByShutdown, StoppedByRestore); the die event carries it as
++	// seafield.stopped-by.
++	SeafieldStoppedBy string `json:"-"`
++	LogPath           string
++	Name              string
++	Driver            string
+ 
+ 	// Deprecated: use [ImagePlatform.OS] instead.
+ 	// TODO: Remove, see https://github.com/moby/moby/issues/48892
+diff --git a/daemon/daemon.go b/daemon/daemon.go
+index bc957aa..7679815 100644
+--- a/daemon/daemon.go
++++ b/daemon/daemon.go
+@@ -460,6 +460,7 @@ func (daemon *Daemon) restore(ctx context.Context, cfg *configStore, containers
+ 			}
+ 
+ 			alive := false
++			killedAtRestore := false
+ 			status := containerd.Unknown
+ 			if tsk, ok := c.State.Task(); ok {
+ 				s, err := tsk.Status(context.Background())
+@@ -477,6 +478,8 @@ func (daemon *Daemon) restore(ctx context.Context, cfg *configStore, containers
+ 						}
+ 					} else if !cfg.LiveRestoreEnabled {
+ 						logger(c).Debug("shutting down container considered alive by containerd")
++						c.SeafieldStoppedBy = seafieldStoppedByRestore
++						killedAtRestore = true
+ 						if err := daemon.shutdownContainer(c); err != nil && !cerrdefs.IsNotFound(err) {
+ 							baseLogger.WithError(err).Error("error shutting down container")
+ 							return
+@@ -538,6 +541,9 @@ func (daemon *Daemon) restore(ctx context.Context, cfg *configStore, containers
+ 					}
+ 					c.Unlock()
+ 					logger(c).Debug("set stopped state")
++					if !killedAtRestore {
++						daemon.seafieldRestoreDie(c, ces, es == nil)
++					}
+ 				}
+ 
+ 				// we call Mount and then Unmount to get BaseFs of the container
+@@ -1588,6 +1594,7 @@ func (daemon *Daemon) Shutdown(ctx context.Context) error {
+ 			}
+ 			logger := log.G(ctx).WithField("container", c.ID)
+ 			logger.Debug("shutting down container")
++			c.SeafieldStoppedBy = seafieldStoppedByShutdown
+ 			if err := daemon.shutdownContainer(c); err != nil {
+ 				logger.WithError(err).Error("failed to shut down container")
+ 				return
+diff --git a/daemon/monitor.go b/daemon/monitor.go
+index e90e581..5242181 100644
+--- a/daemon/monitor.go
++++ b/daemon/monitor.go
+@@ -126,6 +126,11 @@ func (daemon *Daemon) handleContainerExit(c *container.Container, e *libcontaine
+ 		attributes["restarting"] = "true"
+ 	}
+ 
++	if c.SeafieldStoppedBy != "" {
++		attributes[seafieldStoppedByAttr] = c.SeafieldStoppedBy
++		c.SeafieldStoppedBy = ""
++	}
++
+ 	daemon.Cleanup(context.TODO(), c)
+ 
+ 	if restart {
+diff --git a/daemon/seafield_stopped.go b/daemon/seafield_stopped.go
+new file mode 100644
+index 0000000..0a36f98
+--- /dev/null
++++ b/daemon/seafield_stopped.go
+@@ -0,0 +1,33 @@
++package daemon
++
++import (
++	"strconv"
++
++	"github.com/moby/moby/api/types/events"
++	"github.com/moby/moby/v2/daemon/container"
++)
++
++// The die event attribute that says the container did not end while the
++// engine was watching it (Seafield): "shutdown" when a clean engine
++// shutdown stopped it (only without live-restore), "restore" when the
++// engine, starting again, found it no longer running with no exit status
++// kept (it ended while the engine was down: on its own, a killed shim, a
++// host reboot; exitCode 255) or stopped it at restore (no live-restore).
++// A container that ends while the engine runs, or whose exit status the
++// shim kept, gets the die event without it.
++const (
++	seafieldStoppedByAttr     = "seafield.stopped-by"
++	seafieldStoppedByShutdown = "shutdown"
++	seafieldStoppedByRestore  = "restore"
++)
++
++// seafieldRestoreDie sends the die event upstream leaves out for a
++// container restore finds not running. byEngine: no exit status was kept
++// (its task was gone), so when and why it ended is unknown.
++func (daemon *Daemon) seafieldRestoreDie(c *container.Container, es container.ExitStatus, byEngine bool) {
++	attrs := map[string]string{"exitCode": strconv.Itoa(es.ExitCode)}
++	if byEngine {
++		attrs[seafieldStoppedByAttr] = seafieldStoppedByRestore
++	}
++	daemon.LogContainerEventWithAttributes(c, events.ActionDie, attrs)
++}

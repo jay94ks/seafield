@@ -75,6 +75,18 @@ func (n *group9Node) run(want int, args ...string) string {
 	return out.String()
 }
 
+// runBoth is run that also returns what sfcli wrote to stderr.
+func (n *group9Node) runBoth(want int, args ...string) (string, string) {
+	n.t.Helper()
+	var out, why bytes.Buffer
+	g := &globals{session: n.s}
+	code := cli.Execute(newRoot(g), append([]string{"-y", "--tenant", "shop"}, args...), cli.Env{Context: n.m.ctx, In: strings.NewReader(""), Out: &out, Err: &why})
+	if code != want {
+		n.t.Fatalf("%v: exit %d, want %d\n%s%s", args, code, want, out.String(), why.String())
+	}
+	return out.String(), why.String()
+}
+
 func (n *group9Node) file(name, text string) string {
 	n.t.Helper()
 	path := filepath.Join(n.root, name)
@@ -199,9 +211,9 @@ func TestCertificateCommands(t *testing.T) {
 	chain := n.file("chain.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
 	keyFile := n.file("key.pem", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: rawKey})))
 
-	n.run(2, "certificate", "put", "shop", "--chain", chain, "--key", keyFile)
-	n.run(0, "domain", "add", "example.com")
-	n.run(0, "certificate", "put", "--chain", chain, "--key", keyFile, "--id", "cert-1")
+	n.run(2, "certificate", "import", "shop", "--chain", chain, "--key", keyFile)
+	n.run(0, "--tenant", "", "ingress", "domain", "add", "example.com")
+	n.run(0, "certificate", "import", "--chain", chain, "--key", keyFile, "--id", "cert-1")
 	if op := n.opState("cert-1"); op.State != cli.Done || op.Kind != "certificate-put" || strings.Contains(op.Summary, "PRIVATE") {
 		t.Fatalf("certificate op: %+v", op)
 	}
@@ -209,9 +221,9 @@ func TestCertificateCommands(t *testing.T) {
 	if err := os.Remove(keyFile); err != nil {
 		t.Fatal(err)
 	}
-	n.run(0, "certificate", "put", "--chain", chain, "--key", keyFile, "--id", "cert-1")
+	n.run(0, "certificate", "import", "--chain", chain, "--key", keyFile, "--id", "cert-1")
 	// A second upload of the same chain is reported, not sent.
-	if out := n.run(0, "certificate", "put", "--chain", chain, "--key", keyFile); !strings.Contains(out, "linked") {
+	if out := n.run(0, "certificate", "import", "--chain", chain, "--key", keyFile); !strings.Contains(out, "linked") {
 		t.Fatal("existing certificate not reported:\n" + out)
 	}
 	sum := sha256.Sum256(der)
@@ -230,7 +242,9 @@ func TestCertificateCommands(t *testing.T) {
 	if out := n.run(0, "certificate", "show", "--issuer", "shop.example.com", "--serial", "1"); !strings.Contains(out, id) {
 		t.Fatal("certificate show by issuer and serial:\n" + out)
 	}
-	n.run(1, "certificate", "delete", id[:12])
+	if _, diag := n.runBoth(1, "certificate", "delete", id[:12]); !strings.Contains(diag, "--unlink") {
+		t.Fatal("linked delete names --unlink:\n" + diag)
+	}
 	n.run(0, "certificate", "disable", id[:12])
 	if out := n.run(0, "certificate", "list", "--pending"); !strings.Contains(out, "disabled") {
 		t.Fatal("disabled certificate not pending destroy:\n" + out)
@@ -240,52 +254,29 @@ func TestCertificateCommands(t *testing.T) {
 
 func TestDomainCommands(t *testing.T) {
 	n := newGroup9Node(t)
-	n.run(2, "--tenant", "", "domain", "add", "co.kr")
-	n.run(0, "--tenant", "", "domain", "add", "Shop.Example.com")
-	n.run(1, "--tenant", "", "domain", "add", "shop.example.com")
-	n.run(0, "--tenant", "", "domain", "add", "예시.한국")
+	// Domains are ingress tree points: sfcli ingress domain adds them,
+	// sfcli domain reads them.
+	n.run(2, "domain", "add", "shop.example.com")
+	n.run(0, "--tenant", "", "ingress", "domain", "add", "shop.example.com")
+	n.run(0, "--tenant", "", "ingress", "domain", "add", "shop.example.org", "--owner", "shop")
 	out := n.run(0, "--tenant", "", "domain", "list")
-	if !strings.Contains(out, "shop.example.com") || !strings.Contains(out, "예시.한국") || !strings.Contains(out, "xn--vv4b11d.xn--3e0b707e") {
+	if !strings.Contains(out, "shop.example.com") || !strings.Contains(out, "(cluster)") || !strings.Contains(out, "shop.example.org") {
 		t.Fatal("domain list:\n" + out)
 	}
-	n.run(0, "--tenant", "", "domain", "remove", "shop.example.com")
-	n.run(1, "--tenant", "", "domain", "remove", "shop.example.com")
-	if out = n.run(0, "--tenant", "", "domain", "list", "-o", "json"); strings.Contains(out, "shop.example.com") || !strings.Contains(out, `"added_by"`) {
-		t.Fatal("domain list after remove:\n" + out)
-	}
-	// Owners: an explicit --tenant names the owner on add and assign.
-	n.run(0, "domain", "add", "shop.example.org")
-	n.run(0, "--tenant", "", "domain", "add", "example.org")
-	n.run(1, "--tenant", "", "domain", "add", "api.shop.example.org")
-	n.run(2, "domain", "remove", "shop.example.org")
-	n.run(2, "domain", "assign", "example.org", "--cluster")
-	if out = n.run(0, "domain", "list"); !strings.Contains(out, "shop.example.org") || strings.Contains(out, "example.com") {
+	if out = n.run(0, "domain", "list", "-o", "json"); strings.Contains(out, "shop.example.com") || !strings.Contains(out, "shop.example.org") {
 		t.Fatal("tenant domain list:\n" + out)
 	}
-	if out = n.run(0, "--tenant", "", "domain", "list"); !strings.Contains(out, "(cluster)") || !strings.Contains(out, "shop ") {
-		t.Fatal("owner column:\n" + out)
+	n.run(0, "--tenant", "", "ingress", "domain", "remove", "shop.example.com")
+	if out = n.run(0, "--tenant", "", "domain", "list", "-o", "json"); strings.Contains(out, "shop.example.com") {
+		t.Fatal("domain list after remove:\n" + out)
 	}
-	n.run(0, "--tenant", "", "domain", "assign", "shop.example.org", "--cluster")
-	n.run(1, "--tenant", "", "domain", "assign", "shop.example.org", "--cluster")
-	n.run(0, "domain", "assign", "shop.example.org")
-	if out = n.run(0, "domain", "list", "-o", "json"); !strings.Contains(out, `"tenant": "shop"`) && !strings.Contains(out, `"tenant":"shop"`) {
-		t.Fatal("assigned owner:\n" + out)
-	}
-	// Host requests under a cluster-level domain.
-	n.run(0, "--tenant", "", "domain", "add", "example.net")
-	n.run(2, "domain", "requests", "approve", "shop", "bad host")
-	n.run(0, "domain", "requests", "approve", "shop", "WWW.example.net")
-	n.run(1, "domain", "requests", "approve", "shop", "www.example.net")
-	if out = n.run(0, "--tenant", "", "domain", "requests", "list"); !strings.Contains(out, "www.example.net") || !strings.Contains(out, "open") {
+	n.run(2, "domain", "requests", "approve", "shop", "www.example.net")
+	if out = n.run(0, "--tenant", "", "domain", "requests", "list", "-o", "json"); strings.TrimSpace(out) != "[]" {
 		t.Fatal("requests list:\n" + out)
 	}
-	n.run(0, "domain", "requests", "revoke", "shop", "www.example.net")
 	n.run(2, "--tenant", "", "domain", "certificates")
 	if out = n.run(0, "domain", "certificates", "-o", "json"); strings.TrimSpace(out) != "[]" {
 		t.Fatal("tenant certificates:\n" + out)
-	}
-	if out = n.run(0, "domain", "requests", "list", "-o", "json"); strings.Contains(out, "www.example.net") {
-		t.Fatal("revoked decision still listed:\n" + out)
 	}
 }
 

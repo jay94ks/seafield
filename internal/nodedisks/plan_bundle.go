@@ -30,6 +30,9 @@ type BundlePlan struct {
 	Old string
 	// Fuse are the fuse members (bundle), each with its chunk directory.
 	Fuse []BundleMemberRecord
+	// Rejoin: a fuse replace-member whose new partition is the old one,
+	// attached again; the running server takes its chunks back.
+	Rejoin bool
 }
 
 // FuseDir is a fuse bundle's chunk directory on a member mounted at mount.
@@ -294,7 +297,7 @@ func FuseMemberBusy(op control.NodeDiskOp, plan Plan, bundles []BundleRecord) er
 			if m.UUID == "" {
 				continue
 			}
-			if plan.Part.UUID == m.UUID || op.UUID == m.UUID {
+			if plan.Part.UUID == m.UUID || op.UUID == m.UUID || plan.Record != nil && plan.Record.UUID == m.UUID {
 				return refuse("busy", op.Part+" holds bundle "+b.Name+"; unbundle it first")
 			}
 			if plan.Whole || op.Part == op.Disk {
@@ -324,7 +327,7 @@ func checkFuseReplace(op control.NodeDiskOp, plan BundlePlan, inventory observab
 		if m.UUID == op.Old.UUID {
 			old = &plan.Record.Members[i]
 		}
-		if m.UUID == op.New.UUID {
+		if m.UUID == op.New.UUID && op.New.UUID != op.Old.UUID {
 			return BundlePlan{}, refuse("busy", op.New.Part+" is already in bundle "+op.Bundle)
 		}
 	}
@@ -336,6 +339,14 @@ func checkFuseReplace(op control.NodeDiskOp, plan BundlePlan, inventory observab
 	}
 	if plan.Current == nil || plan.Current.State == "missing" {
 		return BundlePlan{}, refuse("busy", "bundle "+op.Bundle+" is not running; it must be up to fill the new member")
+	}
+	if op.New.UUID == op.Old.UUID {
+		// The same partition, attached again: it takes its place back.
+		if plan.Current.State == "ok" {
+			return BundlePlan{}, refuse("busy", op.New.Part+" is already in bundle "+op.Bundle)
+		}
+		plan.Rejoin, plan.Old = true, old.Part
+		return plan, nil
 	}
 	one := control.NodeDiskOp{Bundle: op.Bundle, Mode: "linear", Allocation: plan.Record.Allocation, Members: []control.NodeDiskMember{{Disk: op.New.Disk, Part: op.New.Part, UUID: op.New.UUID, Bytes: old.Bytes}}}
 	members, err := fuseMembers(one, inventory, records)

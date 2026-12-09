@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"math"
 	"reflect"
 	"strings"
@@ -18,7 +19,7 @@ import (
 
 func testPeer(id string, seed byte, voter bool) (config.Peer, ed25519.PrivateKey) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
-	return config.Peer{ID: id, Key: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:" + map[string]string{"a": "8001", "b": "8002", "c": "8003"}[id], Voter: voter}, key
+	return config.Peer{ID: id, Name: nodeid.Name(id), Key: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:" + map[string]string{"a": "8001", "b": "8002", "c": "8003", "b2": "8004", "x": "8005"}[id], Voter: voter}, key
 }
 func memberKey(key ed25519.PrivateKey) [32]byte {
 	var full [32]byte
@@ -110,7 +111,7 @@ func TestMemberJoinInstallationAndExplicitPromotion(t *testing.T) {
 	n, err = d.Promote("b", e.Revision)
 	d = checked(t, n, err)
 	e, _ = d.Entry("b")
-	if e.Job.Pending.Target != peerResource(config.Peer{ID: b.ID, Key: b.Key, Endpoint: b.Endpoint, Voter: true}) || e.Job.Pending.ID != 2 || e.Peer.Voter || !d.MemberKey(memberKey(bk)) {
+	if e.Job.Pending.Target != peerResource(config.Peer{ID: b.ID, Name: b.Name, Key: b.Key, Endpoint: b.Endpoint, Voter: true}) || e.Job.Pending.ID != 2 || e.Peer.Voter || !d.MemberKey(memberKey(bk)) {
 		t.Fatal("promotion changed native state or lost authority")
 	}
 	d = dispatch(t, d, "b", ak, 15)

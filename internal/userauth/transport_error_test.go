@@ -40,3 +40,17 @@ func TestTransportDiagnosticPreservesCauseAndDelivery(t *testing.T) {
 		t.Fatal("authorization outcome reclassified", got)
 	}
 }
+
+func TestDialToAnotherKeyNamesContextTrust(t *testing.T) {
+	cause := fmt.Errorf("private-value: %w", &sfcp.PeerUnreachableError{Peer: "n1", Err: fmt.Errorf("%w: closed", sfcp.ErrPeerKeyChanged)})
+	err := &Error{Code: "transport", Phase: sfcp.NotSent, Cause: cause, stage: "dial"}
+	message := err.Error()
+	if strings.Contains(message, "private-value") || !strings.Contains(message, "'sfcli context trust NAME'") ||
+		!strings.Contains(message, "--forget NODE") || !errors.Is(err, sfcp.ErrPeerKeyChanged) || err.Phase != sfcp.NotSent {
+		t.Fatalf("key change message: %s", message)
+	}
+	// The same cause after sending is a transport failure like any other.
+	if got := (&Error{Code: "transport", Phase: sfcp.Unknown, Cause: cause, stage: "receive"}).Error(); !strings.Contains(got, "cause=key-changed") {
+		t.Fatal(got)
+	}
+}

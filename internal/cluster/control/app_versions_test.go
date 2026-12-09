@@ -117,3 +117,37 @@ func TestLegacyAppOriginalIsExplicitlyUnavailable(t *testing.T) {
 		t.Fatal("reconstructed YAML substituted for original", err)
 	}
 }
+
+// A full version history lets its oldest version go so the next deploy is
+// accepted (근본 수정 6); before, the 129th deploy of an app failed.
+func TestAppVersionHistoryKeepsNewestWhenFull(t *testing.T) {
+	f := managedDNSTaskCoreFixture(t)
+	raw := []byte("name: source-view\nservices:\n  web:\n    image: docker.io/library/php@sha256:" + string(bytes.Repeat([]byte{'a'}, 64)) + "\n    cpus: '0.1'\n    mem_limit: 16m\n    networks: {lan: {ipv4_address: 10.80.1.9}}\n    x-sfc: {node: node-a}\nnetworks:\n  lan: {external: true, name: services}\n")
+	acceptSourceVersion(t, f, "run-full", raw)
+	apps, _ := f.p.Apps(f.s)
+	entry := apps.entries[appKey("tenant", "source-view")]
+	if len(entry.Versions) != 1 {
+		t.Fatal("versions after first accept", len(entry.Versions))
+	}
+	model := entry.Versions[0]
+	entry.Versions = nil
+	for i := 1; i <= maxAppVersions; i++ {
+		v := model
+		v.Revision, v.Operation = uint64(i), fmt.Sprintf("old-%d", i)
+		entry.Versions = append(entry.Versions, v)
+	}
+	entry.LastVersion = maxAppVersions
+	next, err := captureAppVersion(entry)
+	if err != nil {
+		t.Fatal("capture into a full history", err)
+	}
+	if len(next.Versions) != maxAppVersions || next.Versions[0].Revision != 2 || next.Versions[maxAppVersions-1].Revision != maxAppVersions+1 || next.Versions[maxAppVersions-1].Operation != "run-full" {
+		t.Fatalf("history after capture: %d versions, first %d, last %d %s", len(next.Versions), next.Versions[0].Revision, next.Versions[len(next.Versions)-1].Revision, next.Versions[len(next.Versions)-1].Operation)
+	}
+	if why := appVersionsRefusal(next); why != "" {
+		t.Fatal("pruned history is invalid", why)
+	}
+	if entry.Versions[0].Revision != 1 {
+		t.Fatal("capture changed the old history array")
+	}
+}

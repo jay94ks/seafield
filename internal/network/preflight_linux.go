@@ -24,12 +24,12 @@ func (m *Manager) CheckBridgeSpace(ctx context.Context, prefixes []netip.Prefix)
 	if len(prefixes) == 0 {
 		return ErrPolicy
 	}
-	items, err := m.driver.Engine.API.NetworkList(ctx, client.NetworkListOptions{})
+	items, err := m.driver.Engine.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		return err
 	}
 	for _, item := range items.Items {
-		got, err := m.driver.Engine.API.NetworkInspect(ctx, item.ID, client.NetworkInspectOptions{})
+		got, err := m.driver.Engine.NetworkInspect(ctx, item.ID)
 		if err != nil {
 			return err
 		}

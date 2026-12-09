@@ -47,6 +47,10 @@ that was added but never joined, use 'sfcli node add NODE --replace'.`,
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			d, err := readNodes(ctx, s)
 			cancel()
@@ -55,23 +59,23 @@ that was added but never joined, use 'sfcli node add NODE --replace'.`,
 			}
 			e, ok := d.entry(node)
 			if !ok {
-				return fmt.Errorf("no node %s", node)
+				return fmt.Errorf("no node %s", shown)
 			}
 			if e.Phase == membership.Invited {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s has not joined yet; register it again with 'sfcli node add %s --replace --endpoint %s ...'", node, node, endpoint)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s has not joined yet; register it again with 'sfcli node add %s --replace --endpoint %s ...'", shown, shown, endpoint)}
 			}
 			if !membership.FullMember(e) {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s is %s; wait until it has joined", node, e.Phase)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s is %s; wait until it has joined", shown, e.Phase)}
 			}
 			if e.Job.Pending != nil {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s has a membership change in progress (%s); try again when it ends", node, e.Phase)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s has a membership change in progress (%s); try again when it ends", shown, e.Phase)}
 			}
 			if e.Peer.Endpoint == endpoint {
-				fmt.Fprintf(c.Err, "%s is already at %s\n", node, endpoint)
+				fmt.Fprintf(c.Err, "%s is already at %s\n", shown, endpoint)
 				return nil
 			}
-			fmt.Fprintf(c.Err, "%s: %s -> %s\n", node, e.Peer.Endpoint, endpoint)
-			if err := g.apply(c, s, change{Summary: "node set-endpoint " + node + " " + endpoint, ID: f.id.Get(), Action: "set-node-endpoint",
+			fmt.Fprintf(c.Err, "%s: %s -> %s\n", shown, e.Peer.Endpoint, endpoint)
+			if err := g.apply(c, s, change{Summary: "node set-endpoint " + shown + " " + endpoint, ID: f.id.Get(), Action: "set-node-endpoint",
 				Expected: f.expect(e.Revision), Payload: control.NodeEndpointChange{ID: node, Endpoint: endpoint}}, false); err != nil {
 				return err
 			}

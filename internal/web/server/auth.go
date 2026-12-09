@@ -16,11 +16,15 @@ type credentialChallengeReq struct {
 	Username   string `json:"username"`
 	Method     string `json:"method"` // password or token
 	Credential string `json:"credential,omitempty"`
+	// Extend: get a new sfcd session for the cookie's login instead of a
+	// new login (the extend button). Username may be left out.
+	Extend bool `json:"extend,omitempty"`
 }
 
 type keyChallengeReq struct {
 	Username  string `json:"username"`
 	PublicKey string `json:"publicKey"` // hex, 32 bytes
+	Extend    bool   `json:"extend,omitempty"`
 }
 
 type credentialLoginReq struct {
@@ -46,6 +50,10 @@ func (s *Server) handleCredentialChallenge(w http.ResponseWriter, r *http.Reques
 	case "token":
 		method = sfc.MethodToken
 	}
+	extend, ok := s.extendTarget(w, r, req.Extend, &req.Username)
+	if !ok {
+		return
+	}
 	if req.Username == "" || method == "" {
 		writeError(w, http.StatusBadRequest, "bad-request", "username and method (password or token) are required")
 		return
@@ -63,7 +71,7 @@ func (s *Server) handleCredentialChallenge(w http.ResponseWriter, r *http.Reques
 		s.writeBackendError(w, nil, err)
 		return
 	}
-	p := &pendingLogin{method: req.Method, username: req.Username, ticket: t, conn: conn}
+	p := &pendingLogin{method: req.Method, username: req.Username, ticket: t, conn: conn, extend: extend}
 	s.sessions.addPending(p)
 	writeJSON(w, http.StatusOK, map[string]any{"ticketId": p.id, "deadline": rfc3339(p.deadline)})
 }
@@ -108,6 +116,10 @@ func (s *Server) handleKeyChallenge(w http.ResponseWriter, r *http.Request) {
 		writeKeyLoginOff(w)
 		return
 	}
+	extend, ok := s.extendTarget(w, r, req.Extend, &req.Username)
+	if !ok {
+		return
+	}
 	raw, err := hex.DecodeString(req.PublicKey)
 	if err != nil || len(raw) != 32 || req.Username == "" {
 		writeError(w, http.StatusBadRequest, "bad-request", "username and a 32-byte hex publicKey are required")
@@ -129,7 +141,7 @@ func (s *Server) handleKeyChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proof := sfc.NewKeyProof(t)
-	p := &pendingLogin{method: "key", username: req.Username, ticket: t, proof: proof, conn: conn}
+	p := &pendingLogin{method: "key", username: req.Username, ticket: t, proof: proof, conn: conn, extend: extend}
 	s.sessions.addPending(p)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ticketId": p.id,
@@ -188,7 +200,7 @@ func (s *Server) handleKeyLogin(w http.ResponseWriter, r *http.Request) {
 	// R02: the issued session still needs the user key's approval. The
 	// daemon keeps the session and the connection; the browser only signs.
 	a := sfc.NewSessionApproval(sess, p.ticket.UserKey)
-	next := &pendingLogin{method: "key", username: p.username, approve: true, session: sess, approval: a, conn: p.conn}
+	next := &pendingLogin{method: "key", username: p.username, approve: true, session: sess, approval: a, conn: p.conn, extend: p.extend}
 	s.sessions.addPending(next)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"approve":       true,
@@ -237,6 +249,38 @@ func (s *Server) handleKeyApprove(w http.ResponseWriter, r *http.Request) {
 	s.finishLogin(w, r, p, sess)
 }
 
+// extendTarget returns the cookie login an extend challenge is for (its
+// hash), filling in its username. ok false: the answer is written.
+func (s *Server) extendTarget(w http.ResponseWriter, r *http.Request, extend bool, username *string) (string, bool) {
+	if !extend {
+		return "", true
+	}
+	ws := s.cookieSession(r)
+	if ws == nil {
+		writeError(w, http.StatusUnauthorized, "session-expired", "the login to extend has ended; log in again")
+		return "", false
+	}
+	if ws.method == methodRecovery {
+		writeRecoveryOnly(w)
+		return "", false
+	}
+	if *username != "" && *username != ws.user.Username {
+		writeError(w, http.StatusBadRequest, "bad-request", "extend: username is not the login's user")
+		return "", false
+	}
+	*username = ws.user.Username
+	return ws.hash, true
+}
+
+// cookieSession is the request's live login, counted as activity.
+func (s *Server) cookieSession(r *http.Request) *webSession {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return nil
+	}
+	return s.sessions.lookup(c.Value, true)
+}
+
 func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, p *pendingLogin, sess sfc.Session) {
 	ctx, cancel := s.callCtx(r)
 	defer cancel()
@@ -244,6 +288,10 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, p *pendingL
 	if err != nil {
 		p.conn.Close()
 		s.writeBackendError(w, nil, err)
+		return
+	}
+	if p.extend != "" {
+		s.finishExtend(w, r, p, who, sess)
 		return
 	}
 	u := sessionUser{ID: who.User.ID, Username: who.User.Username, SystemAdmin: who.User.SystemAdmin}
@@ -257,17 +305,52 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, p *pendingL
 		writeError(w, http.StatusInternalServerError, "internal", "could not record the session")
 		return
 	}
+	s.setCookie(w, r, id, ws.expiry())
+	s.log.Info("login", "user", u.Username, "method", p.method)
+	s.writeSessionView(w, r, ws)
+}
+
+// finishExtend moves the cookie's login onto the new sfcd session: the
+// same cookie, a later expiry. The login's change watch follows at once;
+// streams opened before stay on the old session until it ends.
+func (s *Server) finishExtend(w http.ResponseWriter, r *http.Request, p *pendingLogin, who sfc.Whoami, sess sfc.Session) {
+	ws := s.cookieSession(r)
+	if ws == nil || ws.hash != p.extend {
+		p.conn.Close()
+		writeError(w, http.StatusUnauthorized, "session-expired", "the login to extend has ended; log in again")
+		return
+	}
+	id := who.User.ID
+	if id == "" {
+		id = sess.User
+	}
+	if id != ws.user.ID {
+		p.conn.Close()
+		writeError(w, http.StatusForbidden, "extend-other-user", "the credential is another user's; extend needs the login's own")
+		return
+	}
+	expiresAt, err := s.sessions.extend(ws, p.conn, time.Unix(sess.ExpiresAt, 0))
+	if err != nil {
+		s.log.Error("store session extend", "err", err)
+	}
+	s.renewLive(ws)
+	c, _ := r.Cookie(cookieName)
+	s.setCookie(w, r, c.Value, expiresAt)
+	s.log.Info("login extended", "user", ws.user.Username, "method", p.method)
+	s.writeSessionView(w, r, ws)
+}
+
+// setCookie sends the login cookie.
+func (s *Server) setCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
-		Value:    id,
+		Value:    value,
 		Path:     "/",
-		Expires:  ws.expiresAt,
+		Expires:  expires,
 		HttpOnly: true,
 		Secure:   s.requestHTTPS(r),
 		SameSite: http.SameSiteStrictMode,
 	})
-	s.log.Info("login", "user", u.Username, "method", p.method)
-	s.writeSessionView(w, r, ws)
 }
 
 // POST /api/v1/auth/logout
@@ -302,6 +385,10 @@ func (s *Server) authed(h func(http.ResponseWriter, *http.Request, *webSession))
 			writeError(w, http.StatusUnauthorized, "session-expired", "log in again")
 			return
 		}
+		if !recoveryAllowed(ws, r) {
+			writeRecoveryOnly(w)
+			return
+		}
 		h(w, r, ws)
 	}
 }
@@ -331,7 +418,8 @@ func (s *Server) writeSessionView(w http.ResponseWriter, r *http.Request, ws *we
 	var tenants []sfc.TenantView
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		var err error
-		if who, err = c.Whoami(ctx); err != nil {
+		if who, err = c.Whoami(ctx); err != nil || ws.method == methodRecovery {
+			// a recovery session reads only its own account
 			return err
 		}
 		tenants, err = c.Tenants(ctx)
@@ -347,7 +435,10 @@ func (s *Server) writeSessionView(w http.ResponseWriter, r *http.Request, ws *we
 		return
 	}
 	cluster := sessionCluster{ID: hex.EncodeToString(who.Session.Cluster[:]), DisplayName: name.DisplayName, Revision: name.Revision}
-	writeJSON(w, http.StatusOK, camel{sessionView{User: who.User, Tenants: tenants, ExpiresAt: rfc3339(ws.expiresAt), Method: ws.method, RootRevision: who.RootRevision, Cluster: cluster}})
+	if tenants == nil {
+		tenants = []sfc.TenantView{}
+	}
+	writeJSON(w, http.StatusOK, camel{sessionView{User: who.User, Tenants: tenants, ExpiresAt: rfc3339(ws.expiry()), Method: ws.method, RootRevision: who.RootRevision, Cluster: cluster}})
 }
 
 // GET /api/v1/auth/session

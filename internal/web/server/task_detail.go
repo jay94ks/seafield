@@ -21,8 +21,55 @@ import (
 // GET …/task → the applied settings with drift (task-detail).
 func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (sfc.TaskDetail, error) {
-		return c.TaskDetail(ctx, r.PathValue("t"), selectionOf(r))
+		d, err := c.TaskDetail(ctx, r.PathValue("t"), selectionOf(r))
+		if err != nil {
+			return d, err
+		}
+		d.ImageFreshness = taskFreshness(ctx, c, r.PathValue("t"), d)
+		return d, nil
 	})
+}
+
+// taskFreshness is the image digest state of d's row in `tasks`; a failed
+// or empty read leaves it unknown (the detail itself still answers).
+func taskFreshness(ctx context.Context, c sfc.Conn, tenant string, d sfc.TaskDetail) sfc.ImageFreshness {
+	app := d.Selection.App
+	if d.Selection.Standalone != "" {
+		app = d.Selection.Standalone
+	}
+	// The row with the same Task key and generation (a replacement keeps
+	// the key under a new generation); without a key (a standalone), the
+	// only row of the same service and generation on that node.
+	var same []sfc.ImageFreshness
+	after := ""
+	for range 20 {
+		p, err := c.Tasks(ctx, sfc.TaskFilter{Tenant: tenant, App: app, Node: d.Node}, after)
+		if err != nil {
+			return sfc.ImageFreshness{}
+		}
+		for _, t := range p.Items {
+			if d.Selection.Standalone == "" && t.Service != d.Selection.Service {
+				continue
+			}
+			if t.Generation != d.Generation {
+				continue
+			}
+			if d.Selection.Instance != "" && t.Instance == d.Selection.Instance {
+				return t.ImageFreshness
+			}
+			if d.Selection.Instance == "" {
+				same = append(same, t.ImageFreshness)
+			}
+		}
+		if p.Next == "" {
+			break
+		}
+		after = p.Next
+	}
+	if len(same) == 1 {
+		return same[0]
+	}
+	return sfc.ImageFreshness{}
 }
 
 // GET …/task/history?limit= → {selection, exits, checks} (newest first).

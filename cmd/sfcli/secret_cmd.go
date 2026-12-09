@@ -46,6 +46,8 @@ secrets be approved.`,
 			secretSelectionCommand(g, "revoke", "Stop new uses of a group or secret", "vault-revoke"),
 			secretSelectionCommand(g, "retire", "Remove a revoked group or secret that nothing uses", "vault-retire"),
 			secretUsagesCommand(g),
+			secretResolveCommand(g),
+			secretPurgeCommand(g),
 			secretWriteCommand(g),
 			secretApprovalCommand(g),
 			secretProfileCommand(g),
@@ -55,7 +57,10 @@ secrets be approved.`,
 }
 
 // vaultScope is --all: the cluster's Vault tree instead of the tenant's.
-type vaultScope struct{ all bool }
+type vaultScope struct {
+	all bool
+	app string // --app, on the commands that register it
+}
 
 func (v *vaultScope) register(fs *flag.FlagSet) {
 	fs.BoolVar(&v.all, "all", false, "the cluster's Vault tree (system administrator)")
@@ -63,6 +68,9 @@ func (v *vaultScope) register(fs *flag.FlagSet) {
 
 // realm is the Vault realm: the tenant, or "" for the cluster.
 func (v vaultScope) realm(g *globals, s *session) (string, error) {
+	if err := v.checkApp(); err != nil {
+		return "", err
+	}
 	if v.all {
 		if g.tenant != "" {
 			return "", cli.Usagef("--all and --tenant cannot be used together")
@@ -152,6 +160,9 @@ func (g *globals) vaultObject(c *cli.Context, s *session, realm, id string) (vau
 // secretSession checks the words first, then opens the session and picks the
 // realm.
 func (g *globals) secretSession(c *cli.Context, v vaultScope) (*session, string, error) {
+	if err := v.checkApp(); err != nil {
+		return nil, "", err
+	}
 	s, err := g.open(c)
 	if err != nil {
 		return nil, "", err
@@ -193,12 +204,29 @@ func (g *globals) vaultChange(c *cli.Context, s *session, f *changeFlags, impact
 	return g.syncChange(c, s, f, summary, action, expected, payload)
 }
 
+// alreadyCreated reports a group or secret that already exists as asked
+// (done, so a setup script can run again), or an error when the name is
+// taken by something else. The server would refuse either as a changed
+// record (lab 2026-12-03).
+func alreadyCreated(c *cli.Context, t vaultTree, id, parent string, kind secrets.Kind, same func(secrets.Object) bool) (bool, error) {
+	o, ok := t.object(id)
+	if !ok {
+		return false, nil
+	}
+	if o.Kind != kind || o.Parent != parent || o.Status == secrets.Retired || same != nil && !same(o) {
+		return true, cli.ExitError{Code: 3, Err: fmt.Errorf("%s already exists as a %s under %s (%s); choose another name", id, o.Kind, o.Parent, o.Status)}
+	}
+	fmt.Fprintf(c.Out, "%s %s already exists under %s\n", kind, id, parent)
+	return true, nil
+}
+
 func secretListCommand(g *globals) *cli.Command {
 	var v vaultScope
 	return &cli.Command{
 		Name:  "list",
 		Short: "List the groups and secrets of the Vault tree",
-		Flags: v.register,
+		Long:  `Lists the whole tree. With --app it lists only the app's own scope.`,
+		Flags: v.registerApp,
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 0 {
 				return cli.Usagef("list takes no arguments")
@@ -220,6 +248,12 @@ func secretListCommand(g *globals) *cli.Command {
 					objects = append(objects, *r.Object)
 				}
 			}
+			if v.app != "" {
+				objects = []secrets.Object{}
+				if scope, live := t.appScope(v.app); live {
+					objects = t.scopeObjects(scope)
+				}
+			}
 			return cli.Print(c.Out, g.output.Format(), objects, func() cli.Rows {
 				rows := cli.Rows{Header: []string{"name", "kind", "parent", "status", "keys", "pending-write"}}
 				for _, o := range objects {
@@ -237,7 +271,7 @@ func secretShowCommand(g *globals) *cli.Command {
 		Name:  "show",
 		Args:  "NAME",
 		Short: "Show one group or secret",
-		Flags: v.register,
+		Flags: v.registerApp,
 		Run: func(c *cli.Context, args []string) error {
 			if err := secretArgs(args, 1, "show needs one group or secret name"); err != nil {
 				return err
@@ -247,7 +281,7 @@ func secretShowCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
-			_, o, err := g.vaultObject(c, s, realm, args[0])
+			_, o, err := g.vaultEntry(c, s, realm, v, args[0])
 			if err != nil {
 				return err
 			}
@@ -273,6 +307,18 @@ func secretInitCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			// A tree that already exists is said so, not refused as a
+			// changed record (lab 2026-12-03: a setup script run again).
+			ctx, cancel := g.Deadline(c)
+			t, readErr := readVaultTree(ctx, s, realm)
+			cancel()
+			if readErr == nil && t.tree != 0 {
+				if root, ok := t.object(args[0]); ok && root.Parent == "" && root.Kind == secrets.Group {
+					fmt.Fprintf(c.Out, "the Vault tree of %s already exists with root group %s\n", realmName(realm), args[0])
+					return nil
+				}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("the Vault tree of %s already exists with another root group", realmName(realm))}
+			}
 			return g.vaultChange(c, s, &f, fmt.Sprintf("Create the Vault tree of %s with root group %s.", realmName(realm), args[0]),
 				"secret init "+args[0]+scopeSummary(realm), "vault-init", 0, control.VaultRealm{Realm: realm, Root: args[0]})
 		},
@@ -301,9 +347,9 @@ values/shop/db under prefix values/shop); --key names each value in it. The
 values are written later with 'sfcli secret put'. Only the writer node knows
 its prefix: a path outside it makes 'put' end as notapplied, writing nothing.`,
 		Flags: func(fs *flag.FlagSet) {
-			v.register(fs)
+			v.registerApp(fs)
 			f.register(fs, false, true)
-			fs.StringVar(&parent, "parent", "", "the `group` it goes under")
+			fs.StringVar(&parent, "parent", "", "the `group` it goes under (with --app: default the app's scope)")
 			fs.StringVar(&profile, "profile", "", "writer `profile` that stores its values (default: the only external one, else builtin)")
 			fs.StringVar(&object, "object", "", "`path` of the object in the external Vault (not for builtin)")
 			fs.Var(&keys, "key", "value `name` in the object (repeat)")
@@ -312,7 +358,7 @@ its prefix: a path outside it makes 'put' end as notapplied, writing nothing.`,
 			if err := secretArgs(args, 1, "create needs one secret name"); err != nil {
 				return err
 			}
-			if err := validSecretID("group", parent); err != nil {
+			if err := validSecretID("group", parent); err != nil && (v.app == "" || parent != "") {
 				return cli.Usagef("create needs --parent GROUP")
 			}
 			if len(keys) == 0 {
@@ -342,9 +388,23 @@ its prefix: a path outside it makes 'put' end as notapplied, writing nothing.`,
 			}
 			sorted := slices.Clone([]string(keys))
 			slices.Sort(sorted)
-			payload := control.VaultObject{Realm: realm, Object: secrets.Object{ID: args[0], Parent: parent, Kind: secrets.Secret, Reference: secrets.Reference{Profile: profile, Object: object, Keys: sorted}}}
-			return g.vaultChange(c, s, &f, fmt.Sprintf("Add secret %s under %s in %s, with keys %s.", args[0], parent, realmName(realm), strings.Join(sorted, ", ")),
-				"secret create "+args[0]+scopeSummary(realm), "vault-create", t.tree, payload)
+			id, err := v.objectID(t, args[0])
+			if err != nil {
+				return err
+			}
+			under, err := v.createParent(t, parent)
+			if err != nil {
+				return err
+			}
+			if done, err := alreadyCreated(c, t, id, under, secrets.Secret, func(o secrets.Object) bool {
+				// A builtin secret is stored under its own name as object.
+				return slices.Equal(o.Reference.Keys, sorted) && (profile == "" || o.Reference.Profile == profile) && (object == "" || o.Reference.Object == object)
+			}); done || err != nil {
+				return err
+			}
+			payload := control.VaultObject{Realm: realm, Object: secrets.Object{ID: id, Parent: under, Kind: secrets.Secret, Reference: secrets.Reference{Profile: profile, Object: object, Keys: sorted}}}
+			return g.vaultChange(c, s, &f, fmt.Sprintf("Add secret %s under %s in %s, with keys %s.", id, under, realmName(realm), strings.Join(sorted, ", ")),
+				"secret create "+args[0]+v.summary(realm), "vault-create", t.tree, payload)
 		},
 	}
 }
@@ -372,15 +432,15 @@ func secretGroupCreateCommand(g *globals) *cli.Command {
 		Args:  "NAME",
 		Short: "Add a group",
 		Flags: func(fs *flag.FlagSet) {
-			v.register(fs)
+			v.registerApp(fs)
 			f.register(fs, false, true)
-			fs.StringVar(&parent, "parent", "", "the `group` it goes under")
+			fs.StringVar(&parent, "parent", "", "the `group` it goes under (with --app: default the app's scope)")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			if err := secretArgs(args, 1, "group create needs one group name"); err != nil {
 				return err
 			}
-			if validSecretID("group", parent) != nil {
+			if validSecretID("group", parent) != nil && (v.app == "" || parent != "") {
 				return cli.Usagef("group create needs --parent GROUP")
 			}
 			s, realm, err := g.secretSession(c, v)
@@ -394,9 +454,20 @@ func secretGroupCreateCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			return g.vaultChange(c, s, &f, fmt.Sprintf("Add group %s under %s in %s.", args[0], parent, realmName(realm)),
-				"secret group create "+args[0]+scopeSummary(realm), "vault-create", t.tree,
-				control.VaultObject{Realm: realm, Object: secrets.Object{ID: args[0], Parent: parent, Kind: secrets.Group}})
+			id, err := v.objectID(t, args[0])
+			if err != nil {
+				return err
+			}
+			under, err := v.createParent(t, parent)
+			if err != nil {
+				return err
+			}
+			if done, err := alreadyCreated(c, t, id, under, secrets.Group, nil); done || err != nil {
+				return err
+			}
+			return g.vaultChange(c, s, &f, fmt.Sprintf("Add group %s under %s in %s.", id, under, realmName(realm)),
+				"secret group create "+args[0]+v.summary(realm), "vault-create", t.tree,
+				control.VaultObject{Realm: realm, Object: secrets.Object{ID: id, Parent: under, Kind: secrets.Group}})
 		},
 	}
 }
@@ -645,7 +716,7 @@ func secretSelectionCommand(g *globals, name, short, action string) *cli.Command
 		Name:  name,
 		Args:  "NAME",
 		Short: short,
-		Flags: func(fs *flag.FlagSet) { v.register(fs); f.register(fs, false, true) },
+		Flags: func(fs *flag.FlagSet) { v.registerApp(fs); f.register(fs, false, true) },
 		Run: func(c *cli.Context, args []string) error {
 			if err := secretArgs(args, 1, name+" needs one group or secret name"); err != nil {
 				return err
@@ -655,13 +726,13 @@ func secretSelectionCommand(g *globals, name, short, action string) *cli.Command
 				return err
 			}
 			defer s.Close()
-			_, o, err := g.vaultObject(c, s, realm, args[0])
+			_, o, err := g.vaultEntry(c, s, realm, v, args[0])
 			if err != nil {
 				return err
 			}
-			impact := fmt.Sprintf("Revoke %s %s: nothing new may use it; running apps keep what they have until they stop.", o.Kind, args[0])
+			impact := fmt.Sprintf("Revoke %s %s: nothing new may use it; running apps keep what they have until they stop.", o.Kind, o.ID)
 			if name == "retire" {
-				impact = fmt.Sprintf("Remove %s %s from the tree.", o.Kind, args[0])
+				impact = fmt.Sprintf("Remove %s %s from the tree.", o.Kind, o.ID)
 				switch {
 				case o.Kind == secrets.Secret && o.Reference.Profile == secrets.BuiltinProfile:
 					impact += " Its builtin values are deleted from the voters once no running app uses them."
@@ -669,7 +740,7 @@ func secretSelectionCommand(g *globals, name, short, action string) *cli.Command
 					impact += " The external Vault object is not deleted."
 				}
 			}
-			return g.vaultChange(c, s, &f, impact, "secret "+name+" "+args[0]+scopeSummary(realm), action, o.Revision, control.VaultSelection{Realm: realm, ID: args[0]})
+			return g.vaultChange(c, s, &f, impact, "secret "+name+" "+args[0]+v.summary(realm), action, o.Revision, control.VaultSelection{Realm: realm, ID: o.ID})
 		},
 	}
 }
@@ -680,7 +751,7 @@ func secretUsagesCommand(g *globals) *cli.Command {
 		Name:  "usages",
 		Args:  "NAME",
 		Short: "List the apps and services that use a group or secret",
-		Flags: v.register,
+		Flags: v.registerApp,
 		Run: func(c *cli.Context, args []string) error {
 			if err := secretArgs(args, 1, "usages needs one group or secret name"); err != nil {
 				return err
@@ -690,8 +761,16 @@ func secretUsagesCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			name := args[0]
+			if v.app != "" {
+				_, o, err := g.vaultEntry(c, s, realm, v, name)
+				if err != nil {
+					return err
+				}
+				name = o.ID
+			}
 			ctx, cancel := g.Deadline(c)
-			rows, err := readPublicRows(ctx, s, "vault-usages", realm, control.PublicReadQuery{Name: args[0]})
+			rows, err := readPublicRows(ctx, s, "vault-usages", realm, control.PublicReadQuery{Name: name})
 			cancel()
 			if err != nil {
 				return err
@@ -827,6 +906,11 @@ func secretProfileCommand(g *globals) *cli.Command {
 					return err
 				}
 				defer s.Close()
+				if id, err := g.node(c, s, node); err != nil {
+					return err
+				} else {
+					node = id
+				}
 				ctx, cancel := g.Deadline(c)
 				defer cancel()
 				key, err := memberKey(ctx, s, node)
@@ -906,6 +990,11 @@ func secretIssuerCommand(g *globals) *cli.Command {
 
 // memberKey is the cluster key of a node.
 func memberKey(ctx context.Context, s *session, node string) ([32]byte, error) {
+	ref := node
+	node, err := s.nodeID(ctx, node)
+	if err != nil {
+		return [32]byte{}, err
+	}
 	after := ""
 	for range 256 {
 		reply, err := s.Client.MemberPage(ctx, s.Target, s.Stored.Session, after)
@@ -922,7 +1011,7 @@ func memberKey(ctx context.Context, s *session, node string) ([32]byte, error) {
 		}
 		after = reply.Next
 	}
-	return [32]byte{}, fmt.Errorf("no node %s in the cluster", node)
+	return [32]byte{}, fmt.Errorf("no node %s in the cluster", ref)
 }
 
 // stringList is a repeatable option.

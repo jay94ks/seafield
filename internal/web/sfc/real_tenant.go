@@ -150,6 +150,14 @@ func (c *realConn) CallService(ctx context.Context, tenant string, q servicecall
 	})
 }
 
+// TrialLifecycle runs source once as a lifecycle check of a running Task of
+// the service; nothing is recorded (`lifecycle-trial`).
+func (c *realConn) TrialLifecycle(ctx context.Context, q api.LifecycleTrialQuery, source []byte) (api.LifecycleTrialResult, error) {
+	return realCall(ctx, c, api.LifecycleTrialMethod.Name, func(u userauth.Client, s access.Session) (api.LifecycleTrialResult, error) {
+		return u.TrialLifecycle(ctx, c.peer, s, q, source)
+	})
+}
+
 func (c *realConn) TaskRestartPlan(ctx context.Context, tenant string, q control.TaskRestartQuery) (control.TaskRestartPlan, error) {
 	reply, err := realCall(ctx, c, "task-restart-plan", func(u userauth.Client, s access.Session) (api.TaskRestartPlanReply, error) {
 		return u.PlanTaskRestart(ctx, c.peer, s, tenant, q)

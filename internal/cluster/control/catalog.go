@@ -152,101 +152,6 @@ func (p Policy) ValidateStage(before, after state.State, command state.Command) 
 	return stage, err
 }
 
-func (p Policy) validateStage(before, after state.State, command state.Command) (string, error) {
-	if _, err := p.NodeShells(after); err != nil {
-		return "node-shells", err
-	}
-	if _, err := p.Certificates(after); err != nil {
-		return "certificates", err
-	}
-	if _, err := p.IngressManagement(after); err != nil {
-		return "ingress", err
-	}
-	if err := p.validateImageBuildState(before, after); err != nil {
-		return "image-builds", err
-	}
-	if _, err := p.RegistryMaintenanceJobs(after); err != nil {
-		return "registry-maintenance", err
-	}
-	if _, err := p.ImageCacheJobs(after); err != nil {
-		return "image-cache", err
-	}
-	if _, err := p.TunnelReconnections(after); err != nil {
-		return "tunnels", err
-	}
-	if _, err := p.Compactions(after); err != nil {
-		return "compactions", err
-	}
-	if _, err := p.Catalog(after); err != nil {
-		return "catalog", err
-	}
-	if err := p.validateTenantRetirements(after); err != nil {
-		return "tenant-retirements", err
-	}
-	if _, err := p.Members(after); err != nil {
-		return "members", err
-	}
-	resources, err := p.Resources(after)
-	if err != nil {
-		return "resources", err
-	}
-	volumes, err := p.Volumes(after)
-	if err != nil {
-		return "volumes", err
-	}
-	registries, err := p.Registries(after)
-	if err != nil {
-		return "registries", err
-	}
-	if _, err := p.ExternalRegistries(after); err != nil {
-		return "external-registries", err
-	}
-	if err = p.validateRegistryRefs(registries, volumes, resources); err != nil {
-		return "registry-refs", err
-	}
-	roots, err := p.NodeStorage(after)
-	if err != nil {
-		return "node-storage", err
-	}
-	if err = p.validateFixedVolumes(roots, volumes); err != nil {
-		return "fixed-volumes", err
-	}
-	vault, err := p.Vault(after)
-	if err != nil {
-		return "vault", err
-	}
-	apps, err := p.readOnlyApps(after)
-	if err != nil {
-		return "apps", err
-	}
-	// These views all belong to this exact immutable candidate. Reusing
-	// their checked decodes avoids reparsing every app history for each
-	// invariant without caching across states or skipping any check.
-	projection, err := p.projectResources(after, resources, apps, volumes)
-	if err != nil {
-		return "resource-projection", err
-	}
-	if err := p.validateAppCommands(after, apps, command); err != nil {
-		return "app-commands", err
-	}
-	if err := p.validateManagedTaskDNS(after, projection, command); err != nil {
-		return "task-dns", err
-	}
-	checkers, checkerErr := p.Lifecycles(after)
-	if checkerErr != nil || validateCheckerBindings(apps, checkers) != nil {
-		return "checkers", ErrCatalog
-	}
-	if err := p.validateAppBindings(apps, vault, volumes); err != nil {
-		return "app-bindings", err
-	}
-	if err := p.validateMoveTargetUploads(volumes, apps); err != nil {
-		return "move-uploads", err
-	}
-	if _, err = p.Storage(after); err != nil {
-		return "storage", err
-	}
-	return "", nil
-}
 func (p Policy) checkpoint(s state.State, c access.Catalog) (map[string][]byte, state.Code) {
 	writes, code := p.catalogRowWrites(s, c)
 	if code != state.Applied {
@@ -325,6 +230,9 @@ func (p Policy) reduceCatalog(s state.State, command state.Command) (map[string]
 	if err != nil {
 		return nil, state.Invalid
 	}
+	// The 0.1.0 baseline account rules (buildinfo.Baseline): every catalog
+	// entry turns them on, in the same write as its change.
+	c = c.WithCredentialRevisions().WithRecoveryCards().WithTrustPrefixes().WithCompatTokens().WithCompatPairs().WithCompatFederation()
 	if strings.HasPrefix(command.Actor, "user/") {
 		op, err := p.Operation(c, command, false)
 		if err != nil || p.authorizeChange(s, c, op) != nil {
@@ -370,6 +278,18 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 		if err == nil {
 			c, err = c.SetNodeCLI(change.Principal, change.Expected, v.DisableNodeCLIOperation)
 		}
+	case ClockSkewAction:
+		var v ClockSkewChange
+		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
+			return nil, state.Forbidden
+		}
+		c, err = c.SetClockSkew(change.Principal, change.Expected, v.Seconds)
+	case AccessPolicyAction:
+		var v access.AccessPolicyChange
+		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
+			return nil, state.Forbidden
+		}
+		c, err = c.SetAccessPolicy(change.Principal, change.Expected, v)
 	case "enroll":
 		var u access.User
 		if change.Principal != "" || change.Expected != 0 || canonical(change.Payload, &u) != nil {
@@ -381,13 +301,24 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 		if canonical(change.Payload, &v) != nil {
 			return nil, state.Invalid
 		}
+		if len(origin) == 1 && origin[0] != nil && access.IsRecoverySession(origin[0].Session) {
+			// A recovery session adds its own key, one at most.
+			if err = c.RecoveryAdditionAllowed(change.Principal, access.PrivateKey); err != nil || v.User != change.Principal || v.RecoveryCard != nil {
+				return nil, state.Forbidden
+			}
+		}
 		c, err = c.AddCredential(change.Principal, p.Cluster, change.Expected, v)
 	case "disable-credential":
 		var v access.CredentialDisable
 		if canonical(change.Payload, &v) != nil {
 			return nil, state.Invalid
 		}
-		c, err = c.DisableCredential(change.Principal, change.Expected, v)
+		if len(origin) == 1 && origin[0] != nil && access.IsRecoverySession(origin[0].Session) {
+			// A card's recovery session turns off its own lost methods.
+			c, err = c.DisableRecoveredCredential(change.Principal, change.Expected, v)
+		} else {
+			c, err = c.DisableCredential(change.Principal, change.Expected, v)
+		}
 	case "volume-file-grant", "volume-file-revoke":
 		var g access.VolumeFileFolderGrant
 		if canonical(change.Payload, &g) != nil {
@@ -402,6 +333,16 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 			return nil, state.ConditionFailed
 		}
 		c, err = c.SetVolumeFileGrant(change.Principal, change.Expected, g, change.Action == "volume-file-revoke")
+	case DeleteUserAction:
+		var v access.UserDelete
+		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
+			// Only a signed operation of a session deletes an account.
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.DeleteUser(change.Principal, v.User, change.Expected)
 	case "put-user":
 		var u access.User
 		if canonical(change.Payload, &u) != nil {
@@ -418,7 +359,49 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 		if key != ([32]byte{}) {
 			return nil, state.Forbidden
 		}
-		c, err = p.installInitialCredential(s, c, change)
+		recovery := len(origin) == 1 && origin[0] != nil && access.IsRecoverySession(origin[0].Session)
+		c, err = p.installInitialCredential(s, c, change, recovery)
+	case SetCompatPasswordAction:
+		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
+			return nil, state.Forbidden
+		}
+		c, err = p.installCompatPassword(s, c, change, origin[0].At)
+	case AddCompatTokenAction:
+		var v access.CompatTokenChange
+		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.AddCompatToken(change.Principal, change.Expected, origin[0].At, v)
+	case AddCompatFederationAction:
+		var v access.CompatFederationChange
+		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.AddCompatFederation(change.Principal, change.Expected, origin[0].At, v)
+	case ChangeCompatFederationKeysAction:
+		var v access.CompatFederationKeys
+		if key != ([32]byte{}) {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.ChangeCompatFederationKeys(change.Principal, change.Expected, v)
+	case DeleteCompatCredentialAction:
+		var v access.CompatCredentialDelete
+		if key != ([32]byte{}) {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.DeleteCompatCredential(change.Principal, change.Expected, v)
 	case "create-tenant":
 		var v TenantID
 		if canonical(change.Payload, &v) != nil {
@@ -485,6 +468,18 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 	default:
 		return nil, state.Invalid
 	}
+	switch {
+	case errors.Is(err, access.ErrUserEnabled):
+		return nil, state.UserEnabled
+	case errors.Is(err, access.ErrUserIDRetired):
+		return nil, state.UserIDRetired
+	case errors.Is(err, access.ErrTombstonesFull):
+		return nil, state.AccountTombstonesFull
+	case errors.Is(err, access.ErrCompatTokensFull):
+		return nil, state.CompatTokensFull
+	case errors.Is(err, access.ErrCompatFederationFull):
+		return nil, state.CompatFederationFull
+	}
 	if errors.Is(err, access.ErrDenied) {
 		return nil, state.Forbidden
 	}
@@ -496,6 +491,14 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 	}
 	if key != ([32]byte{}) && p.nodeShellRawCatalogRevokes(s, beforeCatalog, c) {
 		return nil, state.ConditionFailed
+	}
+	// A card a user change brings (an account's first) must already be
+	// sealed for exactly that account: the whole change is refused, never
+	// the key without its card.
+	for _, v := range c.NewRecoveryCards(beforeCatalog) {
+		if !p.recoveryCardSealed(s, v.User, v.Card) {
+			return nil, state.Forbidden
+		}
 	}
 	writes, code := p.checkpoint(s, c)
 	if code != state.Applied {
@@ -513,6 +516,17 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 	for key, value := range retirementEvidence {
 		writes[key] = value
 	}
+	if change.Action == DeleteUserAction {
+		var v access.UserDelete
+		_ = canonical(change.Payload, &v)
+		gone, goneCode := p.deletedUserCredentials(s, v.User)
+		if goneCode != state.Applied {
+			return nil, goneCode
+		}
+		for key, value := range gone {
+			writes[key] = value
+		}
+	}
 	return writes, code
 }
 
@@ -522,18 +536,58 @@ var catalogBook = Book{
 	// Actions are the ones applyChange reduces; an unbooked action still
 	// defaults to this root (CommandKey) and applyChange refuses it.
 	Actions: []string{
-		"set-node-cli-policy", "enroll", "add-credential", "disable-credential", "volume-file-grant",
+		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
 		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant",
 		"begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "set-membership", "set-trust",
-		"revoke-session",
+		"revoke-session", SetCompatPasswordAction, DeleteCompatCredentialAction, AddCompatTokenAction, AddCompatFederationAction, ChangeCompatFederationKeysAction, DeleteUserAction,
 	},
 	AdmitReport: Policy.admitCatalogReport,
 	ReportOnly:  true,
-	Reduce:      byKind(map[state.CommandKind]reducer{state.ModuleReport: Policy.reduceTenantRetirementReport, state.Module: Policy.reduceCatalog}),
+	Events:      catalogEvents,
+	Reduce:      byKind(map[state.CommandKind]reducer{state.ModuleReport: Policy.reduceCatalogReport, state.Module: Policy.reduceCatalog}),
+}
+
+// reduceCatalogReport applies a node report on the catalog: a recovery
+// card report or a tenant retirement report.
+func (p Policy) reduceCatalogReport(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
+	if isCompatRefreshReport(cmd.Value) {
+		return p.reduceCompatRefreshReport(s, cmd)
+	}
+	if isRecoveryReport(cmd.Value) {
+		return p.reduceRecoveryReport(s, cmd)
+	}
+	return p.reduceTenantRetirementReport(s, cmd)
 }
 
 // admitCatalogReport admits a node report on CatalogKey before it is proposed.
 func (p Policy) admitCatalogReport(s state.State, cmd state.Command) error {
+	if isCompatRefreshReport(cmd.Value) {
+		// Only its shape, signature and reporter: whether the rotation
+		// applies is the reducer's, so a refresh that is neither current
+		// nor previous gets its typed result (CompatRefreshUnknown).
+		var r CompatRefreshReport
+		_ = canonical([]byte(cmd.Value), &r)
+		resolved, err := p.ResolveCompatRefreshReport(s, r.Reporter, []byte(cmd.Value))
+		if err != nil {
+			return err
+		}
+		if resolved != cmd {
+			return ErrCatalog
+		}
+		return nil
+	}
+	if isRecoveryReport(cmd.Value) {
+		var r RecoveryReport
+		_ = canonical([]byte(cmd.Value), &r)
+		resolved, err := p.ResolveRecoveryReport(s, r.Reporter, []byte(cmd.Value))
+		if err != nil {
+			return err
+		}
+		if resolved != cmd {
+			return ErrCatalog
+		}
+		return nil
+	}
 	var report TenantRetirementReport
 	if canonical([]byte(cmd.Value), &report) != nil {
 		return ErrCatalog

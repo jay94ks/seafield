@@ -26,7 +26,7 @@ func signedCDDecision(t *testing.T, f *backupCoreFixture, action, id string, str
 	raw, _ := json.Marshal(q)
 	op := UserOperation{Schema: 1, Session: f.session, At: 10, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: f.s.Object(AppsKey).Revision, Reason: &OperationReason{Text: "release review", IncidentID: "gate-1"}, Change: Change{Schema: 1, Principal: f.session.User, Action: action, Expected: entry.Delivery.Revision(), Payload: raw}}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

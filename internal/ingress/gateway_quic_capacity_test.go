@@ -5,7 +5,6 @@ package ingress
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,67 +18,41 @@ import (
 	"github.com/quic-go/quic-go/http3"
 )
 
-// Both paths use actual UDP/QUIC/TLS, HTTP/3 multiplexing and the product
-// Manager/dependency boundary. Handshake SNI stays on app A while authority
-// selects app B in the same tenant; a new request is not a new connection.
+// Actual UDP/QUIC/TLS, HTTP/3 multiplexing and the product Manager/dependency
+// boundary. One connection's requests reach two apps through tree slots of
+// one host; each app is charged once per connection, not per request.
 func TestActualHTTP3SelectedAppConnectionCapacityAndCloseReturn(t *testing.T) {
-	for _, handoff := range []bool{false, true} {
-		name := "shared-listener"
-		if handoff {
-			name = "existing-direct-connection-handoff"
-		}
+	for _, name := range []string{"shared-listener"} {
 		t.Run(name, func(t *testing.T) {
-			var ctx context.Context
-			var m *Manager
-			var address, primaryKey, backend string
-			var roots *x509.CertPool
-			var becomeShared func()
-			if handoff {
-				f := newTLSHandoffFixture(t, true)
-				ctx, m, address, primaryKey, roots = f.ctx, f.manager, f.address, f.key, f.roots
-				backend = backendURL(f.legacy.Services[0].Backends[0]).String()
-				becomeShared = func() {
-					next := f.sharedSpec()
-					if err := m.Reconcile(ctx, primaryKey, 2, 1, &next); err != nil {
-						t.Fatal("exact direct-to-shared handoff", err)
-					}
-					f.assertOriginalPhysical(t, true)
-				}
-			} else {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
-				t.Cleanup(cancel)
-				service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "backend "+r.URL.Path) }))
-				t.Cleanup(service.Close)
-				backend = service.URL
-				certificate, trust := ingressCertificate(t)
-				roots = trust.RootCAs
-				var err error
-				m, err = openWithCertificates(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{}, certificate)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					if err := m.Close(); err != nil {
-						t.Error(err)
-					}
-				})
-				endpoint := netip.MustParseAddrPort(ingressPort(t))
-				address = endpoint.String()
-				if err := m.ConfigureGateways(GatewayConfiguration{Local: Gateway{Enabled: true, Addresses: []netip.Addr{endpoint.Addr()}, Ports: []uint16{endpoint.Port()}, AllowedSources: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Listeners: []Listener{{ID: "web", Address: address, TLS: true, HTTP3: true}}}}, nil); err != nil {
-					t.Fatal(err)
-				}
-				primaryKey = "ingress/app/tenant-a/primary/http"
-				becomeShared = func() {}
-			}
-			if err := m.SetTenantPolicy("tenant-a", HostPolicy{LocalHosts: []string{"example.test", "new.test"}}); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			t.Cleanup(cancel)
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "backend "+r.URL.Path) }))
+			t.Cleanup(service.Close)
+			backend := service.URL
+			certificate, trust := ingressCertificate(t)
+			roots := trust.RootCAs
+			m, err := openWithCertificates(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{}, certificate)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if !handoff {
-				primary := sharedTestSpec("tenant-a", "primary", "example.test", backend)
-				if err := m.Reconcile(ctx, primaryKey, 1, 1, &primary); err != nil {
-					t.Fatal(err)
+			t.Cleanup(func() {
+				if err := m.Close(); err != nil {
+					t.Error(err)
 				}
+			})
+			endpoint := netip.MustParseAddrPort(ingressPort(t))
+			address := endpoint.String()
+			if err := m.ConfigureGateways(GatewayConfiguration{Local: Gateway{Enabled: true, Addresses: []netip.Addr{endpoint.Addr()}, Ports: []uint16{endpoint.Port()}, AllowedSources: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Listeners: []Listener{{ID: "web", Address: address, TLS: true, HTTP3: true}}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			primaryKey := "ingress/app/tenant-a/primary/http"
+			primary := sharedTestSpec("tenant-a", "primary", "example.test", backend)
+			secondary := sharedTestSpec("tenant-a", "secondary", "example.test", backend)
+			secondary.Routes[0].Prefix = "/b"
+			secondary.MaxConnections = 1
+			routeSpecsViaTree(t, m, []uint16{endpoint.Port()}, primary, secondary)
+			if err := m.Reconcile(ctx, primaryKey, 1, 1, &primary); err != nil {
+				t.Fatal(err)
 			}
 			wait := func(label string, condition func() bool) {
 				t.Helper()
@@ -129,13 +102,8 @@ func TestActualHTTP3SelectedAppConnectionCapacityAndCloseReturn(t *testing.T) {
 				}
 			}
 			first, firstTransport, firstDials := newClient()
-			// In the handoff case this request fixes the original connection's
-			// direct admission BEFORE its socket/handler becomes shared.
 			request(first, "example.test", "/before", http.StatusOK)
-			becomeShared()
 			secondaryKey := "ingress/app/tenant-a/secondary/http"
-			secondary := sharedTestSpec("tenant-a", "secondary", "new.test", backend)
-			secondary.MaxConnections = 1
 			if err := m.Reconcile(ctx, secondaryKey, 1, 1, &secondary); err != nil {
 				t.Fatal(err)
 			}
@@ -147,14 +115,14 @@ func TestActualHTTP3SelectedAppConnectionCapacityAndCloseReturn(t *testing.T) {
 				return primaryInstance.connections.Load() == primary && secondaryInstance.connections.Load() == secondary
 			}
 			request(first, "example.test", "/after", http.StatusOK)
-			request(first, "new.test", "/after", http.StatusOK)
-			request(first, "new.test", "/after-again", http.StatusOK)
+			request(first, "example.test", "/b/after", http.StatusOK)
+			request(first, "example.test", "/b/after-again", http.StatusOK)
 			if firstDials.Load() != 1 || !connections(1, 1) {
 				t.Fatal("one native connection was omitted or counted per request", firstDials.Load(), primaryInstance.connections.Load(), secondaryInstance.connections.Load())
 			}
 			second, secondTransport, secondDials := newClient()
 			request(second, "example.test", "/after", http.StatusOK)
-			request(second, "new.test", "/after-rejected", http.StatusServiceUnavailable)
+			request(second, "example.test", "/b/after-rejected", http.StatusServiceUnavailable)
 			if secondDials.Load() != 1 || !connections(2, 1) {
 				t.Fatal("same-tenant authority bypassed selected app capacity", secondDials.Load(), primaryInstance.connections.Load(), secondaryInstance.connections.Load())
 			}
@@ -164,8 +132,8 @@ func TestActualHTTP3SelectedAppConnectionCapacityAndCloseReturn(t *testing.T) {
 				t.Fatal(err)
 			}
 			wait("actual first QUIC close returns every selected app", func() bool { return connections(1, 0) })
-			request(second, "new.test", "/after-return", http.StatusOK)
-			request(second, "new.test", "/after-repeat", http.StatusOK)
+			request(second, "example.test", "/b/after-return", http.StatusOK)
+			request(second, "example.test", "/b/after-repeat", http.StatusOK)
 			if secondDials.Load() != 1 || !connections(1, 1) {
 				t.Fatal("released capacity was not reassigned once on the existing second connection", secondDials.Load(), primaryInstance.connections.Load(), secondaryInstance.connections.Load())
 			}

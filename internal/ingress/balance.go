@@ -252,7 +252,7 @@ func (b *Balancer) AcquireWith(now uint64, p Balance, q Selection) (BackendLease
 	selectIDs := func(filter, avoid bool) {
 		for id, s := range b.backends {
 			v := s.spec
-			if !v.Healthy || v.Draining || v.ObservedAt > now || now-v.ObservedAt > b.maxAge || s.leases.Count() >= v.Capacity || q.Exclude[id] || avoid && q.Avoid[id] {
+			if !v.Healthy || v.Draining || s.leases.Count() >= v.Capacity || q.Exclude[id] || avoid && q.Avoid[id] {
 				continue
 			}
 			if filter && !p.Groups[group].contains(q.Backends[id]) {

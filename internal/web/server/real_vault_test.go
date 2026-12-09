@@ -109,12 +109,23 @@ func TestRealServerVault(t *testing.T) {
 
 	// The tenant Vault: an administrator initializes it, its manager
 	// keeps the objects.
-	c.Change(0, "shop-vault", "vault-init", 0, control.VaultRealm{Realm: "shop", Root: "shop"})
-	realVaultProfiles(t, c, "shop")
 	if code, out := keyLogin(f, "alice", alice.Private); code != 200 {
 		t.Fatalf("alice login: %d %v", code, out)
 	}
 	base := "/api/v1/t/shop/vault"
+	// Before the tree exists a create says so (qa4: not "changed meanwhile").
+	if code, out := f.do("POST", base, map[string]any{"opId": op(), "parent": "shop", "id": "db", "kind": "group"}); code != 409 || errCode(out) != "vault-not-initialized" {
+		t.Fatalf("create before init: %d %v", code, out)
+	}
+	code, out = f.do("POST", base+"/init", map[string]any{"opId": op()})
+	t.Logf("tenant manager init: %d %v", code, out)
+	if opState(t, code, out) != "applied" {
+		t.Fatalf("tenant init: %d %v", code, out)
+	}
+	if code, out := f.do("POST", base+"/init", map[string]any{"opId": op()}); code != 409 || errCode(out) != "exists" {
+		t.Fatalf("tenant init twice: %d %v", code, out)
+	}
+	realVaultProfiles(t, c, "shop")
 	step("POST", base, map[string]any{"opId": op(), "parent": "shop", "id": "db", "kind": "group"})
 	step("POST", base, map[string]any{"opId": op(), "parent": "db", "id": "mysql", "kind": "secret", "profile": "values", "object": "shop/mysql", "keys": []string{"PASSWORD"}})
 	for _, b := range []map[string]any{

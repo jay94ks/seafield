@@ -81,9 +81,9 @@ func TestMaintenancePlanQueuesExactRunAndFencesPushNewReferencesAndDrain(t *test
 	if _, err = f.p.PlanRegistryMaintenance(f.s, f.sessions["manager"], 3, spec.Tenant, q); err == nil {
 		t.Fatal("second original job admitted for same registry")
 	}
-	f.apply("manager", "stop-registry", 1, RegistrySelection{Tenant: spec.Tenant, ID: spec.ID}, state.ConditionFailed)
-	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "drain", SpecRevision: 1, Generation: 1}, state.ConditionFailed)
-	maintenanceReportFixture(t, f, change.Operation, "complete", &RegistryMaintenanceResult{Code: "OK", At: 3000, Native: [32]byte{1}}, state.ConditionFailed)
+	f.apply("manager", "stop-registry", 1, RegistrySelection{Tenant: spec.Tenant, ID: spec.ID}, state.NotMet)
+	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "drain", SpecRevision: 1, Generation: 1}, state.NotMet)
+	maintenanceReportFixture(t, f, change.Operation, "complete", &RegistryMaintenanceResult{Code: "OK", At: 3000, Native: [32]byte{1}}, state.NotMet)
 	maintenanceReportFixture(t, f, change.Operation, "begin", nil, state.Applied)
 	rows, _, err := f.p.RegistryPage(f.s, f.sessions["manager"], 3, spec.Tenant, "")
 	if err != nil || len(rows) != 1 || rows[0].Maintenance == nil || rows[0].Maintenance.PendingOperation != change.Operation || rows[0].Maintenance.PendingState != "running" {

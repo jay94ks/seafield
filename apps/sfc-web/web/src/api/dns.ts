@@ -3,6 +3,7 @@
 // 외부 DNS (UI-54~56). 웹 전용 기능이라 sfcd 계약이 아니라 데몬의 /dns 끝점을 그대로 쓴다.
 // 이름은 도메인 안의 상대 이름이다("@" = 도메인 자신, "*.shop" = 와일드카드).
 import { api } from './client';
+import { tr } from '../i18n';
 
 export interface DnsCapabilities {
   recordTypes: string[];
@@ -172,14 +173,12 @@ export interface DnsImportable {
 const enc = encodeURIComponent;
 const d = (domain: string) => `/dns/domains/${enc(domain)}`;
 
-export const dnsVendors = (s?: AbortSignal) => api.get<{ items: DnsVendor[]; sealReady: boolean }>('/dns/vendors', s);
-export const dnsProviders = (s?: AbortSignal) => api.get<{ items: DnsProvider[] }>('/dns/providers', s).then((r) => r.items ?? []);
-export const addDnsProvider = (body: { vendor: string; name: string; token: string }) => api.post<{ provider: DnsProvider; account: DnsAccount }>('/dns/providers', body);
+export const dnsVendors = (s?: AbortSignal) => api.get<{ items: DnsVendor[] | null }>('/dns/vendors', s).then((r) => ({ items: r.items ?? [] }));
+// 계정을 잇고 키를 바꾸고 끊는 일은 외부 공급자 계정(/system/providers, api/providers.ts)으로 옮겼다(#1139). 여기는 dns 기능을 켠 계정 목록이다
+type RawProvider = Omit<DnsProvider, 'name' | 'tokenHint'> & { name?: string; tokenHint?: string; keyHint?: string };
+export const dnsProviders = (s?: AbortSignal) =>
+  api.get<{ items: RawProvider[] | null }>('/dns/providers', s).then((r) => (r.items ?? []).map(({ name, tokenHint, keyHint, ...p }) => ({ ...p, name: name ?? p.id, tokenHint: keyHint ?? tokenHint ?? '' })));
 export const checkDnsProvider = (id: string) => api.post<{ provider: DnsProvider; account?: DnsAccount }>(`/dns/providers/${enc(id)}/check`);
-export const putDnsToken = (id: string, token: string) => api.put<{ provider: DnsProvider }>(`/dns/providers/${enc(id)}/token`, { token });
-/** 데몬에 아직 없다(요청함). 목업에서만 된다. */
-export const renameDnsProvider = (id: string, name: string) => api.put<{ provider: DnsProvider }>(`/dns/providers/${enc(id)}`, { name });
-export const deleteDnsProvider = (id: string) => api.del<void>(`/dns/providers/${enc(id)}`);
 export const dnsImportable = (id: string, s?: AbortSignal) => api.get<{ items: DnsImportable[] }>(`/dns/providers/${enc(id)}/domains`, s).then((r) => r.items ?? []);
 
 /** 지금 데몬 응답(provider 문자열 + providerName·vendor)도 같은 모양으로 읽는다 */
@@ -259,15 +258,15 @@ export function inRange(name: string, patterns: string[]): boolean {
 
 /** 상대 이름 형식 검사. 비면 오류 문구를 돌려준다. */
 export function nameProblem(name: string, wildcard = true): string | undefined {
-  if (!name) return '이름을 적으세요';
+  if (!name) return tr('이름을 적으세요');
   if (name === '@') return undefined;
   const labels = name.split('.');
   for (const [i, l] of labels.entries()) {
     if (l === '*' && i === 0) {
-      if (!wildcard) return '이 공급자는 와일드카드를 지원하지 않습니다';
+      if (!wildcard) return tr('이 공급자는 와일드카드를 지원하지 않습니다');
       continue;
     }
-    if (!/^[a-z0-9_]([a-z0-9-_]{0,61}[a-z0-9])?$/i.test(l)) return '영문·숫자·-·_ 로 된 이름(점으로 구분)';
+    if (!/^[a-z0-9_]([a-z0-9-_]{0,61}[a-z0-9])?$/i.test(l)) return tr('영문·숫자·-·_ 로 된 이름(점으로 구분)');
   }
   return undefined;
 }
@@ -275,14 +274,14 @@ export function nameProblem(name: string, wildcard = true): string | undefined {
 /** 값 한 줄 → 레코드. MX·SRV는 "우선순위 값". */
 export function parseRecordLine(type: string, line: string): DnsRecord | string {
   const t = line.trim();
-  if (!t) return '빈 값';
+  if (!t) return tr('빈 값');
   if (type === 'MX' || type === 'SRV') {
     const m = /^(\d+)\s+(.+)$/.exec(t);
-    if (!m) return `${type}는 "우선순위 값" 모양입니다(예: 10 mx1.example.com.)`;
+    if (!m) return tr('{type}는 "우선순위 값" 모양입니다(예: 10 mx1.example.com.)', { type: type });
     return { priority: Number(m[1]), content: m[2] };
   }
-  if (type === 'A' && !/^(\d{1,3}\.){3}\d{1,3}$/.test(t)) return 'IPv4 주소가 아닙니다';
-  if (type === 'AAAA' && !/^[0-9a-f:]+$/i.test(t)) return 'IPv6 주소가 아닙니다';
+  if (type === 'A' && !/^(\d{1,3}\.){3}\d{1,3}$/.test(t)) return tr('IPv4 주소가 아닙니다');
+  if (type === 'AAAA' && !/^[0-9a-f:]+$/i.test(t)) return tr('IPv6 주소가 아닙니다');
   return { content: t };
 }
 
@@ -295,22 +294,25 @@ export const VENDOR_LOGO: Record<string, [string, string]> = {
 };
 
 export const DNS_ERROR: Record<string, string> = {
-  'dns-auth-failed': '공급자 인증 실패 · 토큰이 틀렸거나 만료됐습니다',
-  'dns-forbidden': '이 토큰으로는 그 도메인을 다룰 수 없습니다',
-  'dns-not-found': '공급자에 그 도메인이 없습니다',
-  'dns-rate-limited': '공급자 요청 수 초과 · 잠시 뒤 다시 하세요',
-  'dns-invalid': '공급자가 이 변경을 거절했습니다',
-  'dns-conflict': '공급자 쪽에서 충돌했습니다',
-  'dns-unavailable': '공급자에 닿지 못했습니다',
-  'seal-unavailable': '봉인 파일을 쓸 수 없습니다 · 웹 앱 설정에서 봉인 키를 확인하세요',
-  'zone-changed': '계획한 뒤 공급자 쪽에서 레코드가 바뀌었습니다',
-  'zone-elsewhere': '이 도메인의 DNS는 이 공급자에 없습니다',
-  'out-of-range': '배정받은 이름 범위 밖입니다',
-  outside: '클러스터 밖 레코드입니다 · 잠금을 풀어야 바꿀 수 있습니다',
-  'in-use': '쓰고 있어서 지울 수 없습니다',
-  exists: '이미 등록된 도메인입니다',
-  'public-suffix': '공개 접미사라 등록할 수 없습니다',
-  'invalid-domain': '도메인 이름 형식이 아닙니다',
+  'borrow-key-missing': tr('자동 작업 계정의 빌리기 키가 등록돼 있지 않습니다 · 웹 앱 설정 › 자동 작업 계정에서 다시 등록하세요'),
+  'borrow-denied': tr('클러스터가 공급자 키를 빌려 주지 않았습니다 · 빌리기 키의 허용 동작을 확인하세요'),
+  'provider-missing': tr('공급자 계정이 없거나 이 기능이 꺼져 있습니다 · 설정 › 외부 공급자를 확인하세요'),
+  'dns-auth-failed': tr('공급자 인증 실패 · 토큰이 틀렸거나 만료됐습니다'),
+  'dns-forbidden': tr('이 토큰으로는 그 도메인을 다룰 수 없습니다'),
+  'dns-not-found': tr('공급자에 그 도메인이 없습니다'),
+  'dns-rate-limited': tr('공급자 요청 수 초과 · 잠시 뒤 다시 하세요'),
+  'dns-invalid': tr('공급자가 이 변경을 거절했습니다'),
+  'dns-conflict': tr('공급자 쪽에서 충돌했습니다'),
+  'dns-unavailable': tr('공급자에 닿지 못했습니다'),
+  'seal-unavailable': tr('봉인 파일을 쓸 수 없습니다 · 웹 앱 설정에서 봉인 키를 확인하세요'),
+  'zone-changed': tr('계획한 뒤 공급자 쪽에서 레코드가 바뀌었습니다'),
+  'zone-elsewhere': tr('이 도메인의 DNS는 이 공급자에 없습니다'),
+  'out-of-range': tr('배정받은 이름 범위 밖입니다'),
+  outside: tr('클러스터 밖 레코드입니다 · 잠금을 풀어야 바꿀 수 있습니다'),
+  'in-use': tr('쓰고 있어서 지울 수 없습니다'),
+  exists: tr('이미 등록된 도메인입니다'),
+  'public-suffix': tr('공개 접미사라 등록할 수 없습니다'),
+  'invalid-domain': tr('도메인 이름 형식이 아닙니다'),
 };
 
 // ── 도메인에 연결한 노드 (web 몫, 캔버스 ExtDomainDetail '연결된 노드'). 인그레스 수신·주소는 sfcd REQ-22 조회에서 온다 ──

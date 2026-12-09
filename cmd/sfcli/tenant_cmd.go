@@ -142,6 +142,10 @@ func tenantShowCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			// People read servers by name.
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
+			v.Servers = s.nodeNames(ctx, v.Servers)
 			return cli.Print(c.Out, g.output.Format(), v, nil)
 		}),
 	}
@@ -268,9 +272,24 @@ func tenantCreateCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			// Nodes resolve before anything is written: an unknown or not
+			// yet joined node must not leave the tenant half made (lab
+			// 2026-12-07: the tenant was created, set-nodes refused, and a
+			// rerun of create got RECORD_CHANGED).
+			if len(servers) > 0 {
+				ctx, cancel := g.Deadline(c)
+				servers, err = s.nodeIDs(ctx, servers)
+				cancel()
+				if err != nil {
+					return err
+				}
+			}
 			opID := id.Get()
 			fmt.Fprintf(c.Err, "Creating tenant %s (operation %s)\n", tenant, opID)
 			if _, err = g.send(c, s, change{Summary: "tenant create " + tenant, ID: opID, Action: "create-tenant", Expected: 0, Payload: control.TenantID{ID: tenant}}); err != nil {
+				if v, rerr := readTenant(c, g, s, tenant); rerr == nil && v.Revision > 0 {
+					return fmt.Errorf("tenant %s already exists; change its nodes with 'sfcli tenant set %s --nodes NODE,...'", tenant, tenant)
+				}
 				return err
 			}
 			if len(servers) > 0 {
@@ -331,12 +350,19 @@ func tenantSetCommand(g *globals) *cli.Command {
 			if rev != current.Revision {
 				return fmt.Errorf("tenant %s changed: it is at revision %d, not %d", tenant, current.Revision, rev)
 			}
-			delta := control.NodeChangeTo(tenant, current.Servers, servers)
+			// The tenant's servers are ids; what was typed may be names.
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
+			want, err := s.nodeIDs(ctx, servers)
+			if err != nil {
+				return err
+			}
+			delta := control.NodeChangeTo(tenant, current.Servers, want)
 			if len(delta.Add)+len(delta.Remove) == 0 {
-				fmt.Fprintf(c.Out, "tenant %s already uses %s\n", tenant, listOrNone(servers))
+				fmt.Fprintf(c.Out, "tenant %s already uses %s\n", tenant, listOrNone(s.nodeNames(ctx, want)))
 				return nil
 			}
-			fmt.Fprintf(c.Err, "Nodes of %s: %s -> %s\n", tenant, listOrNone(current.Servers), listOrNone(servers))
+			fmt.Fprintf(c.Err, "Nodes of %s: %s -> %s\n", tenant, listOrNone(s.nodeNames(ctx, current.Servers)), listOrNone(s.nodeNames(ctx, want)))
 			if err = g.Prompter(c).Confirm("Change the nodes?"); err != nil {
 				return err
 			}
@@ -625,7 +651,24 @@ type resourcesView struct {
 
 // readResourceView reads every page of a tenant's resources ("" = the
 // cluster-wide view of a system administrator).
+//
+// A change landing between two pages (a node leaving a network while a
+// delete waits) restarts the read from the first page a few times before
+// giving up, so a command waiting on that very change does not stop on it.
 func readResourceView(c *cli.Context, g *globals, s *session, tenant string) (resourcesView, error) {
+	var err error
+	for range 5 {
+		var v resourcesView
+		if v, err = readResourcePages(c, g, s, tenant); !errors.Is(err, errResourcesMoved) {
+			return v, err
+		}
+	}
+	return resourcesView{Tenant: tenant, Items: []control.ResourceEntry{}}, err
+}
+
+var errResourcesMoved = errors.New("resources changed while reading them; try again")
+
+func readResourcePages(c *cli.Context, g *globals, s *session, tenant string) (resourcesView, error) {
 	v := resourcesView{Tenant: tenant, Items: []control.ResourceEntry{}}
 	after := ""
 	for {
@@ -638,7 +681,7 @@ func readResourceView(c *cli.Context, g *globals, s *session, tenant string) (re
 		if after == "" {
 			v.NetworkRevision, v.QuotaRevision = reply.NetworkRevision, reply.QuotaRevision
 		} else if reply.NetworkRevision != v.NetworkRevision || reply.QuotaRevision != v.QuotaRevision {
-			return v, errors.New("resources changed while reading them; try again")
+			return v, errResourcesMoved
 		}
 		v.Items = append(v.Items, reply.Items...)
 		if reply.Next == "" {
@@ -760,6 +803,10 @@ func tenantQuotaSetCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			shown := node
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			limits := func(scope string) (map[string]tenancy.NodeLimit, error) {
 				rows, _, err := readResources(c, g, s, scope)
 				out := map[string]tenancy.NodeLimit{}
@@ -776,7 +823,7 @@ func tenantQuotaSetCommand(g *globals) *cli.Command {
 			}
 			ceiling, ok := global[node]
 			if !ok {
-				return fmt.Errorf("node %s has no node-wide limit to stay under", node)
+				return fmt.Errorf("node %s has no node-wide limit to stay under", shown)
 			}
 			want := uint64(math.Round(cpu * cpuUnit))
 			if want > ceiling.Capacity.CPU || uint64(memory) > ceiling.Capacity.Memory {
@@ -829,14 +876,14 @@ func tenantQuotaSetCommand(g *globals) *cli.Command {
 				return err
 			}
 			if exists {
-				fmt.Fprintf(c.Err, "%s on %s: cpu %s -> %s, memory %s -> %s\n", tenant, node, cores(base.Capacity.CPU), cores(want), cli.Size(base.Capacity.Memory), memory)
+				fmt.Fprintf(c.Err, "%s on %s: cpu %s -> %s, memory %s -> %s\n", tenant, shown, cores(base.Capacity.CPU), cores(want), cli.Size(base.Capacity.Memory), memory)
 			} else {
-				fmt.Fprintf(c.Err, "%s on %s: cpu %s, memory %s (new limit)\n", tenant, node, cores(want), memory)
+				fmt.Fprintf(c.Err, "%s on %s: cpu %s, memory %s (new limit)\n", tenant, shown, cores(want), memory)
 			}
 			if err = g.Prompter(c).Confirm("Set the limit?"); err != nil {
 				return err
 			}
-			summary := fmt.Sprintf("tenant quota set %s %s --cpu %g --memory %s", tenant, node, cpu, memory)
+			summary := fmt.Sprintf("tenant quota set %s %s --cpu %g --memory %s", tenant, shown, cpu, memory)
 			if _, err = g.send(c, s, change{Summary: summary, ID: id.Get(), Action: "set-node-quota", Expected: rev, Payload: v}); err != nil {
 				return err
 			}

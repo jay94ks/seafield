@@ -5,6 +5,7 @@ package control
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -387,7 +388,7 @@ func (p Policy) reduceEgress(s state.State, cmd state.Command) (map[string][]byt
 	}
 	if c.Scope.Tenant != "" {
 		if t, ok := users.Tenant(c.Scope.Tenant); !ok || t.Phase != access.TenantActive {
-			return nil, state.ConditionFailed
+			return state.Refuse("the tenant is not active")
 		}
 	}
 	disk, err := p.egress(s)
@@ -523,7 +524,7 @@ func egressEvents(p Policy, before, after state.State, emit eventEmitter) error 
 	if c.Scope.Tenant == "" {
 		emit("cluster-egress-changed", "cluster", eventlog.Target{}, detail)
 	} else {
-		emit("tenant-egress-changed", c.Scope.Tenant, eventlog.Target{}, detail)
+		emit("tenant-egress-changed", "tenant", eventlog.Target{Tenant: c.Scope.Tenant}, detail)
 	}
 	return nil
 }
@@ -575,6 +576,12 @@ func (v EgressView) Valid() bool {
 	return canonicalRecord(egressLevel(v.Scope), v.Own)
 }
 
+// ErrNoSuchTenant refuses a read that names a tenant the catalog does not
+// have. Only a system administrator who manages the cluster (and so may
+// list every tenant) is told; anyone else gets access.ErrDenied, and
+// ErrNoSuchTenant is that too for code that checks only ErrDenied.
+var ErrNoSuchTenant = fmt.Errorf("no such tenant: %w", access.ErrDenied)
+
 // ReadEgress is one record: the cluster's for anyone signed in, a
 // workspace's for anyone who may read that workspace (its apps are bound by
 // both). With an App it is that app's view for the same readers: its own
@@ -590,11 +597,14 @@ func (p Policy) ReadEgress(s state.State, session access.Session, at int64, q Eg
 		return EgressView{}, err
 	}
 	issuer, tenant := current.Issuer(session.Issuer), q.Scope.Tenant
+	if _, ok := c.Tenant(tenant); tenant != "" && !ok && c.SystemAllowed(session.User) && c.AuthorizeSession(session, p.Cluster, issuer, at, "", access.ManageCluster, "") == nil {
+		return EgressView{}, ErrNoSuchTenant
+	}
 	if q.Scope.Network != "" || egressClusterApp(q.Scope) && !clusterAppName(q.Scope.App) || tenant == "" && c.VerifySession(session, p.Cluster, issuer, at) != nil || tenant != "" && c.AuthorizeSession(session, p.Cluster, issuer, at, tenant, access.Read, "") != nil {
 		return EgressView{}, access.ErrDenied
 	}
 	if _, ok := c.Tenant(tenant); tenant != "" && !ok {
-		return EgressView{}, access.ErrDenied
+		return EgressView{}, ErrNoSuchTenant
 	}
 	book, err := current.Egress(s)
 	if err != nil {

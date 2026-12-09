@@ -4,8 +4,12 @@ package main
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -33,7 +37,7 @@ these commands.`,
 			Short: "Provider accounts",
 			Long:  "Accounts are connected, re-keyed and removed with 'sfcli provider account'; here are only their VPS settings.",
 			Sub:   []*cli.Command{vpsAccountListCommand(g), vpsAccountSetCommand(g), vpsAccountSSHKeyCommand(g)},
-		}, vpsCatalogCommand(g), vpsListCommand(g), vpsCreateCommand(g), vpsStatusCommand(g), vpsSetCapCommand(g), vpsStopCommand(g), vpsStartCommand(g), vpsDeleteCommand(g), vpsOwnedCommand(g)},
+		}, vpsCatalogCommand(g), vpsListCommand(g), vpsCreateCommand(g), vpsStatusCommand(g), vpsSetCapCommand(g), vpsStopCommand(g), vpsStartCommand(g), vpsDeleteCommand(g), vpsLogsCommand(g), vpsOwnedCommand(g)},
 	}
 }
 
@@ -299,7 +303,7 @@ func vpsListCommand(g *globals) *cli.Command {
 			}
 			rows := []vpsServerRow{}
 			for _, v := range page.Servers {
-				rows = append(rows, vpsServerRow{Name: v.Name, Account: v.Account, Phase: v.Phase, Flavor: v.Flavor, CapKRW: v.CapKRW, Voter: v.Voter, InstanceID: v.InstanceID,
+				rows = append(rows, vpsServerRow{Name: string(v.Name), Account: v.Account, Phase: v.Phase, Flavor: v.Flavor, CapKRW: v.CapKRW, Voter: v.Voter, InstanceID: v.InstanceID,
 					PublicIP: v.PublicIP, Failure: v.Failure, CreatedBy: v.CreatedBy, CreatedAt: time.Unix(v.CreatedAt, 0).UTC().Format(time.RFC3339)})
 			}
 			return cli.Print(c.Out, g.output.Format(), rows, func() cli.Rows {
@@ -316,7 +320,6 @@ func vpsListCommand(g *globals) *cli.Command {
 func vpsCreateCommand(g *globals) *cli.Command {
 	var id cli.IDFlag
 	var account, zone, image, flavor, script string
-	var keys listFlag
 	var capKRW int64
 	var capAction string
 	var voter bool
@@ -341,7 +344,6 @@ See 'sfcli vps catalog ACCOUNT' for zone, image, type, key and script IDs.`,
 			fs.StringVar(&image, "image", "", "Linux `IMAGE` ID")
 			fs.StringVar(&flavor, "type", "", "instance `TYPE` ID")
 			fs.StringVar(&script, "script", "", "user `SCRIPT` ID that enrolls over the cluster ingress (default: install over SSH)")
-			fs.Var(&keys, "ssh-key", "provider SSH key `ID` (repeat, up to 4)")
 			fs.Int64Var(&capKRW, "cap", 0, "monthly charge cap in `KRW`")
 			fs.StringVar(&capAction, "cap-action", "stop", "over the cap: `stop` (no drain) or notify")
 			fs.BoolVar(&voter, "voter", false, "promote to voter after it joins (needs --script)")
@@ -355,29 +357,44 @@ See 'sfcli vps catalog ACCOUNT' for zone, image, type, key and script IDs.`,
 			if err != nil {
 				return err
 			}
-			acct, ok := vpsAccountOf(page, account)
+			_, ok := vpsAccountOf(page, account)
 			if !ok {
 				return fmt.Errorf("account %s does not exist", account)
 			}
 			if script == "" && voter {
 				return cli.Usagef("--voter needs --script: a server installed over SSH trusts its host key on first contact and never becomes a voter")
 			}
-			if script == "" {
-				// Installed over SSH: the account key must be on the server.
-				if acct.SSHKeyID == "" {
-					return fmt.Errorf("without --script the server is installed over SSH; register the account SSH key with the provider and run 'sfcli vps account set %s --ssh-key-id ID' first", account)
-				}
-				keys = append(keys, acct.SSHKeyID)
-			}
+			// No vendor SSH key: an SSH install logs in with the login the
+			// provider returns for the new server and adds the cluster key.
 			action, ok := vpsCapAction(capAction)
 			if !ok {
 				return cli.Usagef("--cap-action is stop or notify")
 			}
-			sorted := slices.Clone([]string(keys))
-			slices.Sort(sorted)
-			q := control.VPSServerCreate{Name: args[0], Account: account, Zone: zone, Image: image, Flavor: flavor, Script: script, SSHKeys: slices.Compact(sorted), CapKRW: capKRW, CapAction: action, Voter: voter, Port: uint16(port)}
+			q := control.VPSServerCreate{Name: args[0], Account: account, Zone: zone, Image: image, Flavor: flavor, Script: script, CapKRW: capKRW, CapAction: action, Voter: voter, Port: uint16(port)}
 			if port == 0 || port > 65535 || !q.Valid() {
 				return cli.Usagef("create needs a server name, --account, --zone, --image, --type and --cap (1 to %d KRW); IDs as 'sfcli vps catalog' shows them", control.MaxVPSCapKRW)
+			}
+			// Say why a name is refused before sending (lab 2026-12-02,
+			// iwtest1 after node remove): a member's name is never taken; a
+			// removed node's name only after 'node cleanup' (sfcd checks too).
+			ctx, cancel := g.Deadline(c)
+			nodes, err := readNodes(ctx, s)
+			cancel()
+			if err != nil {
+				return err
+			}
+			if _, gone := nodes.gone(q.Name); gone {
+				ctx, cancel := g.Deadline(c)
+				plan, err := s.Client.NodeCleanupPlan(ctx, s.Target, s.Stored.Session, nodes.id(q.Name))
+				cancel()
+				if err != nil {
+					return err
+				}
+				if !plan.Done {
+					return cli.ExitError{Code: 3, Err: errors.New(strings.Replace(nodeNameNotCleanedText, "NAME", q.Name, 1))}
+				}
+			} else if _, found := nodes.entry(q.Name); found {
+				return fmt.Errorf("%s is already a node of this cluster; choose another name", q.Name)
 			}
 			role := "a non-voter"
 			if voter {
@@ -413,7 +430,7 @@ still creating or installing) is deleted at once.`,
 			if err != nil {
 				return err
 			}
-			i := slices.IndexFunc(page.Servers, func(v control.VPSServer) bool { return v.Name == args[0] })
+			i := slices.IndexFunc(page.Servers, func(v control.VPSServer) bool { return v.Name == nodeid.Name(args[0]) })
 			if i < 0 {
 				return fmt.Errorf("VPS server %s does not exist", args[0])
 			}
@@ -427,12 +444,12 @@ still creating or installing) is deleted at once.`,
 			if err != nil {
 				return err
 			}
-			if vpsStillMember(nodes, v.Name) {
+			if vpsStillMember(nodes, string(v.Name)) {
 				return fmt.Errorf("VPS server %s is in the cluster; run 'sfcli node drain %s' and 'sfcli node remove %s' first", v.Name, v.Name, v.Name)
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
 			impact := fmt.Sprintf("Delete VPS server %s (instance %s, account %s) with the provider. Its disk is deleted and cannot be recovered.", v.Name, cmp.Or(v.InstanceID, "not created yet"), v.Account)
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps delete " + v.Name, Action: "delete-vps-node", Expected: expected,
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: string("vps delete " + v.Name), Action: "delete-vps-node", Expected: expected,
 				Payload: control.VPSServerSelection{Name: v.Name}})
 		}),
 	}
@@ -478,12 +495,12 @@ before stopping, and put it back after start.`,
 			if err != nil {
 				return err
 			}
-			if view, ok := nodes.view(v.Name); !ok || !view.Scheduling.Enabled {
+			if view, ok := nodes.view(string(v.Name)); !ok || !view.Scheduling.Enabled {
 				return fmt.Errorf("VPS server %s is not cordoned; run 'sfcli node cordon %s' and 'sfcli node drain %s' first", v.Name, v.Name, v.Name)
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
 			impact := fmt.Sprintf("Power VPS server %s off after %s. It stays a cordoned member of the cluster. sfc-web takes its address off the Seafield Cluster A/AAAA records of the external domains it is linked to during the wait and puts it back when it runs again; other DNS records are yours to change.", v.Name, wait)
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps stop " + v.Name, Action: "stop-vps-node", Expected: expected,
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: string("vps stop " + v.Name), Action: "stop-vps-node", Expected: expected,
 				Payload: control.VPSServerStop{Name: v.Name, DNSWaitSeconds: int64(wait / time.Second)}})
 		}),
 	}
@@ -521,7 +538,7 @@ address back into your DNS records (not automatic yet).`,
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
 			impact := fmt.Sprintf("Power VPS server %s on again.", v.Name)
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps start " + v.Name, Action: "start-vps-node", Expected: expected,
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: string("vps start " + v.Name), Action: "start-vps-node", Expected: expected,
 				Payload: control.VPSServerSelection{Name: v.Name}})
 		}),
 	}
@@ -597,7 +614,7 @@ server stopped for its cap start again ('sfcli vps start').`,
 			}
 			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
 			impact := fmt.Sprintf("Set VPS server %s's cap to %d KRW (%s): %s", v.Name, q.CapKRW, vpsCapActionName(q.CapAction), vpsCapImpact(q.CapKRW, q.CapAction))
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps set-cap " + v.Name, Action: "set-vps-node-cap", Expected: expected, Payload: q})
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: string("vps set-cap " + v.Name), Action: "set-vps-node-cap", Expected: expected, Payload: q})
 		}),
 	}
 }
@@ -651,12 +668,12 @@ the sum of our own counts.`,
 			}
 			live := map[string]control.VPSServerStatus{}
 			for _, st := range reply.Status.Servers {
-				live[st.Name] = st
+				live[string(st.Name)] = st
 			}
 			out := vpsStatusOutput{Leader: reply.Status.Leader, Servers: []vpsStatusRow{}, Accounts: reply.Status.Accounts}
 			for _, v := range reply.Page.Servers {
-				row := vpsStatusRow{Name: v.Name, Phase: v.Phase, CapKRW: v.CapKRW, CapAction: vpsCapActionName(v.CapAction), CapStop: v.CapStop}
-				if st, ok := live[v.Name]; ok {
+				row := vpsStatusRow{Name: string(v.Name), Phase: v.Phase, CapKRW: v.CapKRW, CapAction: vpsCapActionName(v.CapAction), CapStop: v.CapStop}
+				if st, ok := live[string(v.Name)]; ok {
 					row.SoFarKRW, row.ProjectedKRW, row.BaseSoFarKRW, row.BaseMonthKRW, row.TrafficSoFarKRW, row.TrafficMonthKRW = st.SoFarKRW, st.ProjectedKRW, st.BaseSoFarKRW, st.BaseMonthKRW, st.TrafficSoFarKRW, st.TrafficMonthKRW
 					row.UsedGB, row.ProjectedGB, row.RecentMB, row.Judgeable, row.Over, row.CapBlocked, row.Failure = st.UsedGB, st.ProjectedGB, st.RecentMB, st.Judgeable, st.Over, st.CapBlocked, st.Failure
 					if st.UpdatedAt != 0 {
@@ -690,12 +707,76 @@ the sum of our own counts.`,
 	}
 }
 
+// vpsJoinLogPath is where the leader's SSH join leaves its output on the
+// server (app.vpsJoinLog).
+const vpsJoinLogPath = "/var/log/sfc-join.log"
+
+func vpsLogsCommand(g *globals) *cli.Command {
+	var lines int
+	return &cli.Command{
+		Name:  "logs",
+		Args:  "NAME",
+		Short: "Show the end of a VPS server's sfcd log, read by the leader over SSH",
+		Long: `For a VPS server that is still installing or did not join: the leader logs in
+over SSH the way it sets the server up (the provider's login, its setup key
+or the account key) and returns 'systemctl is-active sfcd', the last
+--lines lines of 'journalctl -u sfcd', the sfcd processes and the end of
+the SSH join's output (/var/log/sfc-join.log: a join runs over SSH, not as
+the service, so the journal does not have it). The login never leaves the leader,
+and nothing on the server is changed. A server that runs as a node can be
+read with 'sfcli node logs' as well. At most 48 KiB of the log's end comes
+back.`,
+		Flags: func(fs *flag.FlagSet) {
+			fs.IntVar(&lines, "lines", control.VPSLogsDefaultLines, fmt.Sprintf("journal lines to read (1 to %d)", control.VPSLogsMaxLines))
+		},
+		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
+			q := control.VPSLogsQuery{Lines: lines}
+			if len(args) == 1 {
+				q.Name = nodeid.Name(args[0])
+			}
+			if len(args) != 1 || !q.Valid() {
+				return cli.Usagef("logs needs one server name and --lines from 1 to %d", control.VPSLogsMaxLines)
+			}
+			// The leader's SSH dial and commands take longer than a read.
+			ctx, cancel := context.WithTimeout(c.Ctx, max(g.timeout, time.Minute))
+			defer cancel()
+			logs, err := s.Client.QueryVPSLogs(ctx, s.Target, s.Stored.Session, q)
+			if err != nil {
+				return err
+			}
+			if f := g.output.Format(); f != cli.Table {
+				return cli.Print(c.Out, f, logs, nil)
+			}
+			note := ""
+			if logs.Truncated {
+				note = fmt.Sprintf(" (only the last %d KiB)", control.VPSLogsMaxBytes>>10)
+			}
+			fmt.Fprintf(c.Out, "# %s (%s), read by %s at %s; sfcd is %s%s\n", logs.Name, logs.Address, logs.Leader, time.Unix(logs.ReadAt, 0).UTC().Format(time.RFC3339), cmp.Or(logs.Active, "unknown"), note)
+			for _, part := range []struct{ title, text string }{{"", logs.Journal}, {"# sfcd processes", logs.Processes}, {"# SSH join output (" + vpsJoinLogPath + ")", logs.JoinLog}} {
+				if part.title != "" {
+					if part.text == "" {
+						continue
+					}
+					fmt.Fprintln(c.Out, part.title)
+				}
+				if _, err := io.WriteString(c.Out, part.text); err != nil {
+					return err
+				}
+				if part.text != "" && !strings.HasSuffix(part.text, "\n") {
+					fmt.Fprintln(c.Out)
+				}
+			}
+			return nil
+		}),
+	}
+}
+
 func vpsServer(c *cli.Context, g *globals, s *session, name string) (control.VPSServer, control.VPSPage, error) {
 	page, err := vpsAccounts(c, g, s)
 	if err != nil {
 		return control.VPSServer{}, page, err
 	}
-	i := slices.IndexFunc(page.Servers, func(v control.VPSServer) bool { return v.Name == name })
+	i := slices.IndexFunc(page.Servers, func(v control.VPSServer) bool { return v.Name == nodeid.Name(name) })
 	if i < 0 {
 		return control.VPSServer{}, page, fmt.Errorf("VPS server %s does not exist", name)
 	}
@@ -722,7 +803,7 @@ func vpsAccountSSHKeyCommand(g *globals) *cli.Command {
 		Short: "Print the account SSH public key to register with the provider",
 		Long: `Register the printed key in the provider console, then give its ID with
 'sfcli vps account set NAME --ssh-key-id ID'. The private half stays sealed
-in the cluster. rotate-key makes a new one.`,
+in the cluster. 'sfcli provider account rotate-key NAME' makes a new one.`,
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 1 || !vps.ValidAccountName(args[0]) {
 				return cli.Usagef("ssh-key needs one account name")
@@ -734,7 +815,7 @@ in the cluster. rotate-key makes a new one.`,
 			for _, a := range page.Accounts {
 				if a.Name == args[0] {
 					if a.SSHPublic == "" {
-						return fmt.Errorf("account %s has no SSH key; run 'sfcli vps account rotate-key %s'", a.Name, a.Name)
+						return fmt.Errorf("account %s has no SSH key; run 'sfcli provider account rotate-key %s'", a.Name, a.Name)
 					}
 					return cli.Print(c.Out, g.output.Format(), map[string]string{"ssh_public_key": a.SSHPublic, "ssh_key_id": a.SSHKeyID}, func() cli.Rows {
 						t := cli.Rows{Header: []string{"ssh public key"}}

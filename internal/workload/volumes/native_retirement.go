@@ -11,7 +11,6 @@ import (
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
-	"github.com/moby/moby/client"
 )
 
 type nativeRetirement struct {
@@ -37,7 +36,7 @@ func (d nativeDriver) Retire(ctx context.Context, key string, op reconcile.Opera
 		}
 		observed = true
 	}
-	got, err := d.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	got, err := d.engine.VolumeInspect(ctx, id.Name)
 	if cerrdefs.IsNotFound(err) {
 		return observed, nil
 	}
@@ -53,10 +52,10 @@ func (d nativeDriver) Retire(ctx context.Context, key string, op reconcile.Opera
 			return false, err
 		}
 	}
-	if _, err = d.engine.API.VolumeRemove(ctx, id.Name, client.VolumeRemoveOptions{}); err != nil {
+	if err = d.engine.VolumeRemove(ctx, id.Name); err != nil {
 		return false, err
 	}
-	if _, err = d.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{}); !cerrdefs.IsNotFound(err) {
+	if _, err = d.engine.VolumeInspect(ctx, id.Name); !cerrdefs.IsNotFound(err) {
 		return false, errors.Join(reconcile.ErrPending, err)
 	}
 	return true, nil

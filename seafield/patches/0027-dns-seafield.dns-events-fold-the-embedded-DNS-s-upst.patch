@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 17:40:01 +0000
-Subject: [PATCH 27/32] dns: seafield.dns events fold the embedded DNS's
+Subject: [PATCH 27/40] dns: seafield.dns events fold the embedded DNS's
  upstream answers
 
 Each answer (or failure) from an upstream is reported per container as

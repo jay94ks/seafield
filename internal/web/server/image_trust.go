@@ -126,9 +126,9 @@ func (q trustRulesReq) rules() ([]access.TrustRule, error) {
 	for _, r := range q {
 		out = append(out, access.TrustRule{Registry: r.Registry, Repository: r.Repository})
 	}
-	rules, err := access.CanonicalTrust(out)
+	rules, err := access.CanonicalTrustRules(out)
 	if err != nil {
-		return nil, invalid("rules: registry host[:port] (lowercase) and repository path or **, no duplicates")
+		return nil, invalid("rules: registry host[:port] (lowercase) and repository path, ** or PATH/**, no duplicates")
 	}
 	if len(rules) == 0 {
 		return nil, nil

@@ -5,10 +5,15 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
+	"github.com/jay94ks/seafield/internal/storage"
 	"golang.org/x/sys/unix"
 )
 
@@ -192,6 +197,134 @@ func (b *Blobs) ReconcileShared(ctx context.Context) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// AttachShared gives an open registry the server's shared store, for a
+// store that opened after the registry (merging turned on later). It
+// refuses another server's store and a second, different store.
+func (b *Blobs) AttachShared(s *SharedBlobs) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s == nil || b.enter(context.Background(), false) != nil || s.owner.Cluster != b.scope.Cluster || s.owner.Node != b.scope.Node {
+		return ErrStorage
+	}
+	if b.shared != nil && b.shared != s {
+		return ErrStorage
+	}
+	b.shared = s
+	return nil
+}
+
+// MergeHolder is one open registry of the server, for PlanMerge.
+type MergeHolder struct {
+	Key   string
+	Blobs *Blobs
+}
+
+// MergeItem is one blob to move into the shared store.
+type MergeItem struct {
+	Digest string
+	Size   int64
+	// Held: the store already keeps the bytes, so sharing takes no room.
+	Held    bool
+	Holders []MergeHolder
+}
+
+// PlanMerge lists the blobs to share (cluster images step 2b-2): held by
+// two or more registries, or by one when the store already keeps the bytes.
+// A registry that cannot list its candidates now is left out. Sorted by
+// digest.
+func PlanMerge(ctx context.Context, holders []MergeHolder, shared *SharedBlobs) []MergeItem {
+	byDigest := map[string]*MergeItem{}
+	for _, h := range holders {
+		candidates, err := h.Blobs.MergeCandidates(ctx)
+		if err != nil {
+			continue
+		}
+		for digest, size := range candidates {
+			item := byDigest[digest]
+			if item == nil {
+				item = &MergeItem{Digest: digest, Size: size}
+				byDigest[digest] = item
+			}
+			if item.Size != size {
+				continue // one digest with two sizes is broken data: leave it
+			}
+			item.Holders = append(item.Holders, h)
+		}
+	}
+	var out []MergeItem
+	for _, item := range byDigest {
+		item.Held = shared.Has(item.Digest)
+		if len(item.Holders) >= 2 || item.Held && len(item.Holders) == 1 {
+			out = append(out, *item)
+		}
+	}
+	slices.SortFunc(out, func(a, b MergeItem) int { return strings.Compare(a.Digest, b.Digest) })
+	return out
+}
+
+// UnshareAll fills every shared blob back into this registry's own objects
+// (cluster images step 3c): a registry stopping for good, whose Volume may
+// next be moved, backed up or archived, must not depend on the server's
+// shared store. It stops at the first blob that does not fit and returns how
+// many it filled.
+func (b *Blobs) UnshareAll(ctx context.Context) (int, error) {
+	digests, err := b.SharedDigests(ctx)
+	if err != nil {
+		return 0, err
+	}
+	sorted := make([]string, 0, len(digests))
+	for digest := range digests {
+		sorted = append(sorted, digest)
+	}
+	slices.Sort(sorted)
+	for i, digest := range sorted {
+		if err = b.Unshare(ctx, digest); err != nil {
+			return i, err
+		}
+	}
+	return len(sorted), nil
+}
+
+// ErrSharedMarkers: a registry's data still names blobs in the server's
+// shared store, so a copy of it alone would be incomplete.
+var ErrSharedMarkers = errors.New("registry data still refers to shared blobs")
+
+// CheckNoSharedMarkers reads a stopped registry's store directory (the
+// "registry" directory of its Volume, the one OpenStore takes) without
+// writing or leaving it, and fails with ErrSharedMarkers while any shared
+// marker is left. It is the cold-export check of registry Volumes (move,
+// backup, archive). A store without a database yet has nothing to fill.
+func CheckNoSharedMarkers(dir *os.Root) error {
+	if dir == nil {
+		return ErrStorage
+	}
+	info, err := dir.Lstat("registry.db")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return ErrStorage
+	}
+	handle, err := dir.Open(".")
+	if err != nil {
+		return ErrStorage
+	}
+	defer handle.Close()
+	// The database is opened by name under the directory descriptor opened
+	// within the root, read-only.
+	db, err := storage.OpenReadOnly(fmt.Sprintf("/proc/self/fd/%d/registry.db", handle.Fd()))
+	if err != nil {
+		return ErrStorage
+	}
+	defer db.Close()
+	sizes, err := db.SizesBounded(sharedPrefix, 1, 1024)
+	if err != nil || len(sizes) != 0 {
+		// More than one marker overflows the bound: still markers.
+		return ErrSharedMarkers
 	}
 	return nil
 }

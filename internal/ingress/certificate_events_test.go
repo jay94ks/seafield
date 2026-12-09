@@ -12,7 +12,8 @@ func TestCertificateEventsReportScopedExpiryMissingAndRecovery(t *testing.T) {
 	now := time.Now().Unix()
 	m := &Manager{node: "node-a", certificateCache: map[string]certificateState{}}
 	route := Route{ID: "shop", Host: "shop.example", Prefix: "/shop", Service: "web", Gateway: "external"}
-	spec := Spec{Tenant: "tenant", App: "app", Listeners: []Listener{{ID: "https", TLS: true}}, Routes: []Route{route}}
+	spec := Spec{Tenant: "tenant", App: "app"}
+	tlsTreeFor(t, m, &spec, route.Host, "other.example")
 	i := &instance{manager: m}
 	var events []Event
 	m.SetEventSink(func(e Event) { events = append(events, e) })

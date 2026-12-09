@@ -14,6 +14,8 @@ app.yaml artifact의 전송 준비는 실행 수락과 구분한다. upload 요�
 
 서비스별 `stop_grace_period`/`stop_signal`은 lifecycle 종료 정책을 따른다. 문자열 grace는 유한0–24시간·초 단위 올림/기본10초이며 signal은 명시 override 또는 원 이미지/SIGTERM 상속이다. 정책은 Task/Process/recipe에 고정해 일반 종료·retirement·Volume 정산에서 함께 사용한다. 원 Stop 전송 표식을 내구 보존하고 timeout 뒤 재전송/강제 삭제로 덮지 않는다. 실제 종료·Volume writer fence는 엔진이 원 native ID로 확인한다.
 
+서비스의 `init: true`는 엔진의 init(tini)을 PID 1로 띄워 좀비 프로세스를 거두고 신호를 전달한다. 기본은 `false`이며 앱 서비스와 단독 컨테이너 모두 받는다. 값을 바꾸면 컨테이너를 새로 만든다(중단 있는 교체). 이미 있는 컨테이너의 Init이 비어 있으면 `false`와 같다. 클러스터 앱은 이 값을 쓰지 않는다. `init: true`를 쓰는 앱은 배치될 노드가 모두 이 칸을 아는 빌드일 때 배포한다.
+
 node 저장 root와 `node-fixed` Volume의 계약은 노드 저장/고정 Volume을 따른다. root는 system admin의 node 관리 명령, fixed Volume은 tenant 관리 명령의 사전 등록, 앱은 external 이름 참조만 사용한다. host path·node/storage 등록을 app.yaml에 넣지 않으며 없는 fixed를 managed 빈 Volume으로 생성하지 않는다.
 
 ## app.yaml: tenant의 이름 있는 앱 묶음
@@ -83,6 +85,8 @@ services:
 Volume이 없는 서비스의 `x-sfc.node`를 바꾼 app.yaml은 기존 plan/upload/up 경로로 제출한다. 원 Task의 정확한 종료·Gone·참조 반환을 확인한 뒤 대상 노드에서 새 세대로 시작하며, 다른 노드의 무관한 Task는 유지한다. 응답 유실/Unknown을 원 종료로 간주하거나 원 native가 살아 있는 동안 같은 singleton을 새 노드에 만들지 않는다.
 
 서비스와 Volume의 배치 노드가 다르거나 기존 managed Volume의 owner를 일반 up으로 바꾸려 하면 `VOLUME_MOVE_REQUIRED`다. node-fixed Volume의 원 노드 변경은 `VOLUME_NOT_MOVABLE`이며, 서비스/Volume 선언 자체의 노드 불일치라면 앞선 배치 검사에서 `VOLUME_MOVE_REQUIRED`가 먼저 나올 수 있다. 복제본 2개 이상의 writer는 `REPLICA_SINGLE_WRITER_FORBIDDEN`, node-fixed 참조는 `REPLICA_FIXED_VOLUME_FORBIDDEN`으로 거부한다.
+
+새 managed Volume은 계획 단계(배포를 받을 때)에서 `x-sfc`의 `uid`·`gid`·`mode`가 빠졌으면 `VOLUME_X_SFC_REQUIRED`(경로에 빠진 키)로, 노드의 Volume 한도 때문이면 `VOLUME_SIZE_REQUIRED`·`VOLUME_LIMIT_MISSING`·`VOLUME_LIMIT_OWNER_CHANGED`·`TARGET_VOLUME_LIMIT_FULL`과 노드 이름으로 거절한다. 한도가 없는 테넌트는 노드 전체 한도를 함께 쓴다. 저장 형식과 FSM 판정은 바뀌지 않는다(되풀이 실행에서는 이 검사를 하지 않는다).
 
 데이터 이관은 [volume move](../cli/volume.md#다른-노드로-옮기기)의 기존 노드 조율을 사용한다. 목표 app.yaml 전체와 원 Volume/operation/plan·기한을 고정하고, 대상 망·입력/Secret 승인·공간 준비를 먼저 확인한다. 이어 source 앱의 cold retirement와 writer fence→복사/검증→owner CAS/Arm→목표 앱의 같은 데이터 활성화→전송 참조 정산을 수행한다. source 앱 전체의 종료 영향을 계획에서 확인해야 하며 별도 CLI 상주 제어 루프는 필요 없다. 원 데이터는 보존하고 명시 삭제 전까지 새 writer와 혼동하지 않는다.
 

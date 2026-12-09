@@ -17,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/schema"
+	"github.com/jay94ks/seafield/internal/wait"
 )
 
 var errDeliverySourceCAS = errors.New("delivery source checkpoint changed")
@@ -86,7 +87,11 @@ func (r *Runtime) deliveryProgress(ctx context.Context, permit control.AppDelive
 		if reply.Committed != nil {
 			code = reply.Committed.Result.Code
 		}
-		logsub.Warnf(logsub.CD, "delivery source report not applied: tenant=%s app=%s action=%s code=%d", permit.Scope.Tenant, permit.Scope.App, progress.Action, code)
+		reason := ""
+		if reply.Committed != nil {
+			reason = reply.Committed.Result.Reason
+		}
+		logsub.Warnf(logsub.CD, "delivery source report not applied: tenant=%s app=%s action=%s code=%d reason=%q", permit.Scope.Tenant, permit.Scope.App, progress.Action, code, reason)
 		return errors.New("delivery source progress not committed")
 	}
 	return nil
@@ -202,83 +207,128 @@ func (r *Runtime) receiveDeliverySource(ctx context.Context, permit control.AppD
 	}
 }
 
+// deliverySourceGap bounds how often the loop re-reads the app book: commits
+// arriving faster than this are coalesced into one pass, and a failed read
+// retries after it.
+const deliverySourceGap = time.Second
+
 // This loop handles source reads only. Accepted app steps/retirement stay on
 // the existing app owner loops; no second deployment executor lives here.
+//
+// It runs only when something can have changed what it would do: a commit
+// (raft-objects), a leader change, or the earliest per-app poll deadline. An
+// idle cluster with no delivery source therefore never decodes the app book.
 func (r *Runtime) deliverySourceLoop() {
 	defer r.wg.Done()
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	sub := r.waits.Watch("delivery-sources", wait.On(wait.Wake, wakeRaftObjects), wait.On(wait.Leader))
+	defer sub.Close()
+	timer := time.NewTimer(0) // first pass right away
+	defer timer.Stop()
 	next := map[string]time.Time{}
+	var last time.Time
 	for {
 		select {
 		case <-r.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-sub.C:
+			sub.Reasons()
+		case <-timer.C:
 		}
-		if !r.Engine().IsLeader() {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Minute)
-		// Scheduling may use a local committed view; the actual source permit
-		// and every progress publication still require a fresh quorum read.
-		v, err := r.Engine().Read(ctx, false)
-		if err != nil {
-			cancel()
-			continue
-		}
-		apps, err := r.controlPolicy.ReadApps(v.State)
-		if err != nil {
-			cancel()
-			continue
-		}
-		records := apps.Records()
-		live := make(map[string]bool, len(records))
-		for _, app := range records {
-			live[app.Tenant+"/"+app.App] = true
-		}
-		for key := range next {
-			if !live[key] {
-				delete(next, key)
+		if gap := deliverySourceGap - time.Since(last); gap > 0 {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-time.After(gap):
 			}
 		}
-		for _, app := range records {
-			key := app.Tenant + "/" + app.App
-			if time.Now().Before(next[key]) {
-				continue
-			}
-			d, exists := apps.Delivery(app.Tenant, app.App)
-			if !exists {
-				continue
-			}
-			policy := d.Policy()
-			next[key] = time.Now().Add(time.Duration(policy.Poll) * time.Second)
-			permit, err := r.deliveryPermit(ctx, app.Tenant, app.App, nil)
-			if err != nil {
-				logsub.Warnf(logsub.CD, "delivery source authority failed: tenant=%s app=%s uncertain=%t cause=%s", app.Tenant, app.App, deliveryReadAuthorityUncertain(err), checkerAuthorityErrorCode(err))
-				_ = handleDeliveryReadAuthorityFailure(err, func() error {
-					if ticket, pending := d.FetchTicket(); pending {
-						return r.deliverySourceFailure(ctx, app.Tenant, app.App, ticket, "policy")
-					}
-					return nil
-				})
-				continue
-			}
-			if permit.Ticket == nil {
-				if err = r.deliveryProgress(ctx, permit, control.AppDeliveryProgress{Action: "fetch"}); err != nil {
-					continue
-				}
-				permit, err = r.deliveryPermit(ctx, app.Tenant, app.App, nil)
-				if err != nil {
-					continue
-				}
-			}
-			if err := r.receiveDeliverySource(ctx, permit); err != nil {
-				logsub.Warnf(logsub.CD, "delivery source receive failed: tenant=%s app=%s cause=%s", app.Tenant, app.App, checkerAuthorityErrorCode(err))
-			}
-			if ctx.Err() != nil {
-				break
+		last = time.Now()
+		due, retry := r.deliverySourcePass(next)
+		switch {
+		case retry:
+			due = last.Add(deliverySourceGap)
+		case due.IsZero():
+			continue // nothing to poll until a commit or leader change
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
 			}
 		}
-		cancel()
+		timer.Reset(max(time.Until(due), 0))
 	}
+}
+
+// deliverySourcePass polls every delivery source whose deadline passed. It
+// returns the earliest remaining deadline (zero for none), or retry when the
+// pass could not finish and must run again soon.
+func (r *Runtime) deliverySourcePass(next map[string]time.Time) (due time.Time, retry bool) {
+	if !r.Engine().IsLeader() {
+		return time.Time{}, false // a Leader wake starts the next pass
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Minute)
+	defer cancel()
+	// Scheduling may use a local committed view; the actual source permit
+	// and every progress publication still require a fresh quorum read.
+	v, err := r.Engine().Read(ctx, false)
+	if err != nil {
+		return time.Time{}, true
+	}
+	apps, err := r.controlPolicy.ReadApps(v.State)
+	if err != nil {
+		return time.Time{}, true
+	}
+	records := apps.Records()
+	sources := make(map[string]bool, len(records))
+	for _, app := range records {
+		if _, exists := apps.Delivery(app.Tenant, app.App); exists {
+			sources[app.Tenant+"/"+app.App] = true
+		}
+	}
+	for key := range next {
+		if !sources[key] {
+			delete(next, key)
+		}
+	}
+	for _, app := range records {
+		key := app.Tenant + "/" + app.App
+		if !sources[key] || time.Now().Before(next[key]) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return time.Time{}, true
+		}
+		d, _ := apps.Delivery(app.Tenant, app.App)
+		policy := d.Policy()
+		next[key] = time.Now().Add(time.Duration(policy.Poll) * time.Second)
+		permit, err := r.deliveryPermit(ctx, app.Tenant, app.App, nil)
+		if err != nil {
+			logsub.Warnf(logsub.CD, "delivery source authority failed: tenant=%s app=%s uncertain=%t cause=%s", app.Tenant, app.App, deliveryReadAuthorityUncertain(err), checkerAuthorityErrorCode(err))
+			_ = handleDeliveryReadAuthorityFailure(err, func() error {
+				if ticket, pending := d.FetchTicket(); pending {
+					return r.deliverySourceFailure(ctx, app.Tenant, app.App, ticket, "policy")
+				}
+				return nil
+			})
+			continue
+		}
+		if permit.Ticket == nil {
+			if err = r.deliveryProgress(ctx, permit, control.AppDeliveryProgress{Action: "fetch"}); err != nil {
+				continue
+			}
+			permit, err = r.deliveryPermit(ctx, app.Tenant, app.App, nil)
+			if err != nil {
+				continue
+			}
+		}
+		if err := r.receiveDeliverySource(ctx, permit); err != nil {
+			logsub.Warnf(logsub.CD, "delivery source receive failed: tenant=%s app=%s cause=%s", app.Tenant, app.App, checkerAuthorityErrorCode(err))
+		}
+	}
+	for _, at := range next {
+		if due.IsZero() || at.Before(due) {
+			due = at
+		}
+	}
+	return due, false
 }

@@ -4,8 +4,9 @@
 // 비밀 값(서명 비밀·토큰·OAuth 로그인)은 남지 않는다. 되살릴 때 받은 새 서명 비밀은 화면에 한 번만 보이고 저장하지 않는다.
 import { api } from './client';
 import type { DOp } from './dto';
+import { tr } from '../i18n';
 
-export type TrashKind = 'webhook' | 'mcp-server' | 'guide' | 'dns-record' | 'cluster-app-route' | 'app';
+export type TrashKind = 'webhook' | 'mcp-server' | 'guide' | 'dns-record' | 'app';
 export interface TrashItem {
   id: string;
   kind: TrashKind | string;
@@ -42,17 +43,16 @@ export const restorePath = (id: string) => `/trash/${enc(id)}/restore`;
 export const restoreTrash = (id: string, b: { name?: string; replace?: boolean }) => api.post<RestoreReply>(restorePath(id), b);
 export const purgeTrash = (id: string) => api.del<void>(`/trash/${enc(id)}`);
 /** sfcd 정의는 opId를 붙여 변경으로 보낸다 */
-export const restoreIsOp = (k: string) => k === 'dns-record' || k === 'cluster-app-route';
+export const restoreIsOp = (k: string) => k === 'dns-record';
 
 export const TRASH_KIND: Record<string, string> = {
-  webhook: '웹훅',
-  'mcp-server': 'MCP 서버 연결',
-  guide: '장애 대응 지침',
-  'dns-record': '망 도메인 이름',
-  'cluster-app-route': '클러스터 앱 경로',
-  app: '앱',
+  webhook: tr('웹훅'),
+  'mcp-server': tr('MCP 서버 연결'),
+  guide: tr('장애 대응 지침'),
+  'dns-record': tr('망 도메인 이름'),
+  app: tr('앱'),
 };
-export const LOST_NAME: Record<string, string> = { secret: '서명 비밀', token: '토큰', login: 'OAuth 로그인' };
+export const LOST_NAME: Record<string, string> = { secret: tr('서명 비밀'), token: tr('토큰'), login: tr('OAuth 로그인') };
 
 /** 남은 기간(일, 올림) */
 export const daysLeft = (expiresAt?: string, now = Date.now()) => (expiresAt ? Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 86400000)) : undefined);

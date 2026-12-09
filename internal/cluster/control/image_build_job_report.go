@@ -311,7 +311,7 @@ func (p Policy) reduceImageBuildJobReport(s state.State, cmd state.Command) (map
 		return nil, state.Invalid
 	}
 	if err != nil || row.OwnerSteps >= 3 {
-		return nil, state.ConditionFailed
+		return refuseErr("the build job report does not apply or its owner steps are spent", err)
 	}
 	row.Run = run
 	row.OwnerSteps++
@@ -331,7 +331,7 @@ func (p Policy) reduceImageBuildJobReport(s state.State, cmd state.Command) (map
 		for _, proof := range r.Secrets {
 			v.Approvals, err = v.Approvals.ReleaseUse(proof)
 			if err != nil {
-				return nil, state.ConditionFailed
+				return refuseErr("the build approval cannot be released", err)
 			}
 		}
 		extra, code := p.vaultCheckpoint(s, v)
@@ -343,7 +343,7 @@ func (p Policy) reduceImageBuildJobReport(s state.State, cmd state.Command) (map
 		}
 	}
 	if !imageBuildRecordBudget(row) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the build job record is too large")
 	}
 	if writeBuildRecord(writes, "job", r.Tenant, r.Job, row) != nil {
 		return nil, state.Invalid

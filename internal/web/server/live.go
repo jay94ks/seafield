@@ -92,6 +92,10 @@ type liveWatch struct {
 	// gap: the sfcd watch broke, so report notices of the break are lost
 	// (only numbered changes resume). Told to the tabs when it is back.
 	gap bool
+	// inner ends the sfcd watch in flight; renew is set when it is ended
+	// because the login moved to a new sfcd session (extend).
+	inner context.CancelFunc
+	renew bool
 
 	// Tenant roles of the login, for deciding who hears of a tenant
 	// incident: read once and shared, forgotten when a tenant record
@@ -425,15 +429,32 @@ func (w *liveWatch) run(ctx context.Context) {
 		from = w.watched
 		w.mu.Unlock()
 		started := time.Now()
-		err := w.ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		ictx, icancel := context.WithCancel(ctx)
+		w.mu.Lock()
+		w.inner = icancel
+		w.mu.Unlock()
+		err := w.ws.do(ictx, func(ctx context.Context, c sfc.Conn) error {
 			_, err := c.WatchChanges(ctx, from, func(b sfc.ChangeBatch) error {
 				w.receive(b)
 				return nil
 			})
 			return err
 		})
+		icancel()
 		if ctx.Err() != nil {
 			return
+		}
+		w.mu.Lock()
+		renew := w.renew
+		w.renew, w.inner = false, nil
+		if renew {
+			// Numbered changes resume from watched on the new session;
+			// report notices of the switch may be lost.
+			w.gap = true
+		}
+		w.mu.Unlock()
+		if renew {
+			continue
 		}
 		w.lost()
 		var e *sfc.Error
@@ -456,6 +477,23 @@ func (w *liveWatch) run(ctx context.Context) {
 		}
 		retry = min(retry*2, liveRetryMax)
 	}
+}
+
+// renewLive moves ws's change watch onto the login's current sfcd
+// session (after an extend). The tabs stay connected.
+func (s *Server) renewLive(ws *webSession) {
+	s.live.mu.Lock()
+	w := s.live.watches[ws]
+	s.live.mu.Unlock()
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.inner != nil {
+		w.renew = true
+		w.inner()
+	}
+	w.mu.Unlock()
 }
 
 // liveState holds the watches by login.

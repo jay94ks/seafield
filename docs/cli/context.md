@@ -18,7 +18,7 @@ sfcli context remove lab
 
 ## 노드 키 확인
 
-`context add`와 `context trust`는 그 주소의 노드에 누구인지 묻고, 노드 공개키의 지문(`SHA256:...`)과 전체 키를 보여 준 뒤 `Trust this node? [y/N]`을 묻는다. 노드 관리자가 알려 준 값(노드에서 `sfcd identity`)과 같을 때만 y를 누른다. 다르면 그 주소에 다른 노드가 끼어 있을 수 있다.
+`context add`와 `context trust`는 그 주소의 노드에 누구인지 묻고, 노드 공개키의 지문(`SHA256:...`)과 전체 키를 보여 준 뒤 `Trust this node? [y/N]`을 묻는다. 노드 관리자가 알려 준 값(노드에서 `sfcd identity show DIR`)과 같을 때만 y를 누른다. 다르면 그 주소에 다른 노드가 끼어 있을 수 있다.
 
 - `-y`는 이 질문에 답하지 않는다. 키 확인은 건너뛸 수 없다.
 - 터미널이 없는 스크립트는 미리 확인한 키를 `--key HEX`(64자리 hex)로 준다. 노드가 다른 키로 답하면 실패한다.

@@ -67,6 +67,45 @@ func (r *Rows) Add(values ...any) {
 	r.Rows = append(r.Rows, row)
 }
 
+// ShowNode, when set, is how a table shows a server id: its name. The
+// cluster keys servers by id; people read names (node-internal-id.md).
+// JSON and YAML keep ids, for scripts.
+var ShowNode func(id string) string
+
+// NodeName is server id as people read it (ShowNode), or id.
+func NodeName(id string) string {
+	if ShowNode == nil || id == "" {
+		return id
+	}
+	return ShowNode(id)
+}
+
+// nodeColumns are the table columns that hold servers, one or several
+// separated by commas.
+var nodeColumns = map[string]bool{"node": true, "nodes": true, "peer": true, "leader": true, "voters": true, "reader": true}
+
+// showNodes puts names in t's server columns.
+func (t *Rows) showNodes() {
+	if ShowNode == nil {
+		return
+	}
+	for col, h := range t.Header {
+		if !nodeColumns[strings.ToLower(h)] {
+			continue
+		}
+		for _, row := range t.Rows {
+			if col >= len(row) || row[col] == "-" {
+				continue
+			}
+			parts := strings.Split(row[col], ",")
+			for i, p := range parts {
+				parts[i] = NodeName(p)
+			}
+			row[col] = strings.Join(parts, ",")
+		}
+	}
+}
+
 // Print writes value in the format. For table it prints rows; when rows is
 // nil the value is shown as yaml, which reads well for a single record.
 func Print(w io.Writer, f Format, value any, rows func() Rows) error {
@@ -82,6 +121,7 @@ func Print(w io.Writer, f Format, value any, rows func() Rows) error {
 		return writeYAML(w, value)
 	}
 	t := rows()
+	t.showNodes()
 	if len(t.Rows) == 0 {
 		_, err := fmt.Fprintln(w, "(none)")
 		return err

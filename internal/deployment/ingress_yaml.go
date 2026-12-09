@@ -3,10 +3,14 @@
 package deployment
 
 import (
-	"strconv"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,46 +34,109 @@ var DefaultIngressRuntime = IngressRuntime{
 	HealthIntervalMS:        int(time.Second / time.Millisecond),
 }
 
-// ingressRouteYAML is one route of x-sfc.ingress.
+// ingressRouteYAML is one line of x-sfc.ingress: an address, its target
+// and the settings of that slot. Secured, protocols, upgrade, error rules
+// and Routable kinds are not app.yaml keys: ports and hosts are shared by
+// every app of the host, so they change only through the tree (sfcli
+// ingress, sfc-web). Unknown keys (the old id and prefix included) are
+// INVALID_FIELD.
 type ingressRouteYAML struct {
-	ID      string           `yaml:"id,omitempty"`
-	Node    string           `yaml:"node"`
-	Host    string           `yaml:"host"`
-	Prefix  string           `yaml:"prefix,omitempty"`
-	Service string           `yaml:"service,omitempty"`
-	Port    uint16           `yaml:"port,omitempty"`
-	Network string           `yaml:"network,omitempty"`
-	Health  string           `yaml:"health,omitempty"`
-	Gateway string           `yaml:"gateway,omitempty"`
+	Host    string   `yaml:"host"`
+	Path    string   `yaml:"path,omitempty"`
+	Ports   []uint16 `yaml:"ports,omitempty,flow"`
+	Aliases []string `yaml:"aliases,omitempty,flow"`
+	Service string   `yaml:"service,omitempty"`
+	Port    uint16   `yaml:"port,omitempty"`
+	Network string   `yaml:"network,omitempty"`
+	Health  string   `yaml:"health,omitempty"`
+	Node    string   `yaml:"node,omitempty"`
+	Gateway string   `yaml:"gateway,omitempty"`
+	// Weight is a pointer only here, so `weight: 0` is refused rather
+	// than read as no weight; the stored line keeps uint32.
+	Weight  *uint32          `yaml:"weight,omitempty"`
 	Balance *ingress.Balance `yaml:"balance,omitempty"`
+	Limits  *routeLimitsYAML `yaml:"limits,omitempty"`
+}
+
+// routeLimitsYAML is a line's `limits` block (yaml-formats.md 3.1): a key
+// not written takes its default.
+type routeLimitsYAML struct {
+	Timeout  string `yaml:"timeout,omitempty"`
+	Idle     string `yaml:"idle,omitempty"`
+	Response string `yaml:"response,omitempty"`
+	Body     string `yaml:"body,omitempty"`
+	Requests int    `yaml:"requests,omitempty"`
+}
+
+// DefaultRouteLimits are the limits of a key a `limits` block leaves out.
+var DefaultRouteLimits = ingress.RouteLimits{TimeoutMS: 30_000, IdleMS: 60_000, ResponseMS: 10_000, BodyBytes: 8 << 20, Requests: 64}
+
+func (l routeLimitsYAML) limits() (*ingress.RouteLimits, error) {
+	out := DefaultRouteLimits
+	for _, d := range []struct {
+		text string
+		ms   *int64
+	}{{l.Timeout, &out.TimeoutMS}, {l.Idle, &out.IdleMS}, {l.Response, &out.ResponseMS}} {
+		if d.text == "" {
+			continue
+		}
+		v, err := time.ParseDuration(d.text)
+		if err != nil || v <= 0 || v%time.Millisecond != 0 {
+			return nil, inputError("INVALID_FIELD", "x-sfc.ingress.limits")
+		}
+		*d.ms = v.Milliseconds()
+	}
+	if l.Body != "" {
+		b, err := byteSize(l.Body)
+		if err != nil || b == 0 || b > ingress.MaxRouteBodyBytes {
+			return nil, inputError("INVALID_FIELD", "x-sfc.ingress.limits")
+		}
+		out.BodyBytes = int64(b)
+	}
+	if l.Requests != 0 {
+		out.Requests = l.Requests
+	}
+	// The tenant ingress limit is checked when planning; here only the
+	// ingress caps.
+	if out.Validate(math.MaxInt32) != nil {
+		return nil, inputError("INVALID_FIELD", "x-sfc.ingress.limits")
+	}
+	return &out, nil
+}
+
+func routeLimitsOf(l *ingress.RouteLimits) *routeLimitsYAML {
+	if l == nil {
+		return nil
+	}
+	ms := func(v int64) string { return (time.Duration(v) * time.Millisecond).String() }
+	body, _ := VolumeSize(l.BodyBytes).MarshalYAML()
+	return &routeLimitsYAML{Timeout: ms(l.TimeoutMS), Idle: ms(l.IdleMS), Response: ms(l.ResponseMS), Body: fmt.Sprint(body), Requests: l.Requests}
+}
+
+// Address is the line's slot address in canonical form (tree.Address
+// rules: host lower case, ports sorted with the default :80 + :443 as
+// none, path clean, `/` when empty).
+func (r IngressRouteDeclaration) Address() (tree.Address, error) {
+	return tree.Address{Host: r.Host, Ports: r.Ports, Path: r.Path}.Normal()
 }
 
 func (i *IngressDeclaration) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 || len(n.Content) > 256 {
 		return inputError("INVALID_INGRESS", "x-sfc.ingress")
 	}
-	var routes []ingressRouteYAML
-	if err := strictNode(n, &routes); err != nil {
+	var lines []ingressRouteYAML
+	if err := strictNode(n, &lines); err != nil {
 		return err
 	}
-	out := IngressDeclaration{Node: routes[0].Node, Runtime: DefaultIngressRuntime, Routes: []IngressRouteDeclaration{}}
-	ids := map[string]bool{}
-	for at, r := range routes {
-		if r.Node != out.Node {
-			return inputError("INGRESS_NODE_MIXED", "x-sfc.ingress")
-		}
-		// An unnamed route is route-N by its place (IngressRoutes).
-		id := r.ID
-		if id == "" {
-			id = "route-" + strconv.Itoa(at+1)
-		} else if !identifier(id) {
-			return inputError("INVALID_INGRESS_ROUTE", "x-sfc.ingress")
-		}
-		if ids[id] {
-			return inputError("INVALID_INGRESS_ROUTE", "x-sfc.ingress")
-		}
-		ids[id] = true
-		gateway := r.Gateway
+	// Node is the first line's server: the app's first listener step
+	// (IngressStepID "http") runs there; each line keeps its own.
+	out := IngressDeclaration{Node: lines[0].Node, Runtime: DefaultIngressRuntime, Routes: []IngressRouteDeclaration{}}
+	aliases := map[string][]string{}
+	slots := map[string]IngressRouteDeclaration{}
+	for _, l := range lines {
+		// Each line is served on its own server (IngressByNode); a line
+		// without one is on the first line's.
+		gateway := l.Gateway
 		switch gateway {
 		case "":
 			gateway = "external"
@@ -77,22 +144,81 @@ func (i *IngressDeclaration) UnmarshalYAML(n *yaml.Node) error {
 		default:
 			return inputError("INVALID_INGRESS_ROUTE", "x-sfc.ingress")
 		}
-		out.Routes = append(out.Routes, IngressRouteDeclaration{ID: r.ID, Host: r.Host, Prefix: r.Prefix, Service: r.Service, Network: r.Network, Port: r.Port, HealthPath: r.Health, Gateway: gateway, Balance: r.Balance})
+		var weight uint32
+		if l.Weight != nil {
+			if *l.Weight == 0 {
+				return IngressWeightRefusal(IngressWeightZero)
+			}
+			weight = *l.Weight
+		}
+		r := IngressRouteDeclaration{Host: l.Host, Path: l.Path, Ports: l.Ports, Aliases: l.Aliases, Service: l.Service, Network: l.Network, Port: l.Port, HealthPath: l.Health,
+			Node: l.Node, Gateway: gateway, Weight: weight, Balance: l.Balance}
+		if l.Limits != nil {
+			limits, err := l.Limits.limits()
+			if err != nil {
+				return err
+			}
+			r.Limits = limits
+		}
+		addr, err := r.Address()
+		if err != nil {
+			return inputError("INVALID_INGRESS_ROUTE", "x-sfc.ingress")
+		}
+		// The stored line is canonical: lower-case host, clean path, ports
+		// sorted with the default group as none.
+		r.Host, r.Ports, r.Path = addr.Host, addr.Ports, addr.Path
+		if len(r.Aliases) == 0 {
+			r.Aliases = nil
+		}
+		if l.Node != "" && !identifier(l.Node) {
+			return inputError("INVALID_INGRESS_ROUTE", "x-sfc.ingress")
+		}
+		for _, a := range l.Aliases {
+			if !identifier(a) {
+				return inputError("INVALID_INGRESS_ROUTE", "x-sfc.ingress")
+			}
+		}
+		// Aliases belong to the host: the lines of a host that write them
+		// write the same set (a line may leave them out).
+		if len(l.Aliases) != 0 {
+			set := slices.Compact(slices.Sorted(slices.Values(l.Aliases)))
+			if prev, ok := aliases[addr.Host]; ok && !slices.Equal(prev, set) {
+				return inputError("INGRESS_HOST_CONFLICT", "x-sfc.ingress")
+			}
+			aliases[addr.Host] = set
+		}
+		// Two lines at one address are two entries of one slot: the slot's
+		// balance and limits must agree.
+		key := addr.String()
+		if prev, ok := slots[key]; ok && (!reflect.DeepEqual(prev.Balance, r.Balance) || !reflect.DeepEqual(prev.Limits, r.Limits)) {
+			return inputError("INVALID_INGRESS_ROUTE", "x-sfc.ingress")
+		}
+		slots[key] = r
+		out.Routes = append(out.Routes, r)
 	}
 	*i = out
 	return nil
 }
 
 func (i IngressDeclaration) MarshalYAML() (any, error) {
-	routes := []ingressRouteYAML{}
+	lines := []ingressRouteYAML{}
 	declared := i.Routes
 	if len(declared) == 0 {
 		declared = IngressRoutes(i) // the older single-host form
 	}
 	for _, r := range declared {
-		routes = append(routes, ingressRouteYAML{ID: r.ID, Node: i.Node, Host: r.Host, Prefix: r.Prefix, Service: r.Service, Port: r.Port, Network: r.Network, Health: r.HealthPath, Gateway: r.Gateway, Balance: r.Balance})
+		var weight *uint32
+		if r.Weight != 0 {
+			weight = &r.Weight
+		}
+		path := r.Path
+		if path == "/" {
+			path = ""
+		}
+		lines = append(lines, ingressRouteYAML{Host: r.Host, Path: path, Ports: r.Ports, Aliases: r.Aliases, Service: r.Service, Port: r.Port, Network: r.Network, Health: r.HealthPath,
+			Node: r.Node, Gateway: r.Gateway, Weight: weight, Balance: r.Balance, Limits: routeLimitsOf(r.Limits)})
 	}
-	return routes, nil
+	return lines, nil
 }
 
 // ingressGateways lists the gateways the routes use ("both" is both).

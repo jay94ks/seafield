@@ -47,8 +47,9 @@ func (r Readiness) MarshalYAML() (any, error) {
 	return readyYAML{HTTP: r.Path, Port: r.Port, Timeout: r.Timeout}, nil
 }
 
-// SecretSources is `secrets.from: [NAME, group/NAME, cluster/NAME,
-// cluster/group/NAME]`. Without "cluster/" the source is in the tenant.
+// SecretSources is `secrets.from: [NAME, group/NAME, app/NAME, tenant/NAME,
+// cluster/NAME, cluster/group/NAME, ...]`. Without a scope the source is looked
+// up app → tenant → cluster when the app is planned (secret_scope.go).
 type SecretSources []Selector
 
 func (s *SecretSources) UnmarshalYAML(n *yaml.Node) error {
@@ -79,9 +80,12 @@ func (s SecretSources) MarshalYAML() (any, error) {
 }
 
 func parseSecretSource(text string) (Selector, bool) {
-	sel := Selector{Scope: "tenant"}
-	if rest, ok := strings.CutPrefix(text, "cluster/"); ok {
-		sel.Scope, text = "cluster", rest
+	sel := Selector{}
+	for _, scope := range []string{SecretScopeApp, SecretScopeTenant, SecretScopeCluster} {
+		if rest, ok := strings.CutPrefix(text, scope+"/"); ok {
+			sel.Scope, text = scope, rest
+			break
+		}
 	}
 	if rest, ok := strings.CutPrefix(text, "group/"); ok {
 		sel.Group = rest
@@ -97,8 +101,8 @@ func (s Selector) String() string {
 	if s.Group != "" {
 		text = "group/" + s.Group
 	}
-	if s.Scope == "cluster" {
-		text = "cluster/" + text
+	if s.Scope != SecretScopeAny {
+		text = s.Scope + "/" + text
 	}
 	return text
 }

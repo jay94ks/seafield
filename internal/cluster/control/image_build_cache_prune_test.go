@@ -11,7 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // Real UserOperation/reducer/checkpoint and source/queue fences. No native
@@ -130,8 +130,8 @@ func TestCachePruneAndNodeImageDeletionFenceEachOtherWithDeletedSourceHistory(t 
 			f.apply("manager", "delete-image-build-job", 3, ImageBuildJobSelection{Tenant: "tenant", ID: plan.Spec.ID}, state.Applied)
 			change := ImageBuildCachePruneChange{Tenant: "tenant", ID: "clear", Node: "node-a", Cache: imagebuild.CacheIdentity(plan.Spec), Filter: imagebuild.CachePruneFilter{Mode: "all"}}
 			id := "sha256:" + strings.Repeat("b", 64)
-			deletion := imagecache.Plan{Schema: 1, Cluster: f.p.Cluster, Owner: plan.Spec.Scope.Root.Key, Boot: [32]byte{1}, Node: "node-a", At: 2500, Index: f.s.Index(), Selection: []string{id}, Images: []imagecache.Image{{ID: id, Bytes: 128, Aliases: []string{plan.Spec.Policy.BuilderImage}}}}
-			deletion.Signature = ed25519.Sign(f.node, imagecache.PlanBytes(deletion))
+			deletion := images.CachePlan{Schema: 1, Cluster: f.p.Cluster, Owner: plan.Spec.Scope.Root.Key, Boot: [32]byte{1}, Node: "node-a", At: 2500, Index: f.s.Index(), Selection: []string{id}, Images: []images.CacheImage{{ID: id, Bytes: 128, Aliases: []string{plan.Spec.Policy.BuilderImage}}}}
+			deletion.Signature = ed25519.Sign(f.node, images.CachePlanBytes(deletion))
 			if !deletion.DeleteReady() {
 				t.Fatal("invalid native image-delete fixture")
 			}
@@ -141,9 +141,9 @@ func TestCachePruneAndNodeImageDeletionFenceEachOtherWithDeletedSourceHistory(t 
 				if err != nil || len(refs) != 1 || !refs[0].Valid() || refs[0].Kind != "image-build-cache-prune" || refs[0].Operation != "clear" || refs[0].Image != plan.Spec.Policy.BuilderImage {
 					t.Fatal("deleted source lost pending maintenance image", refs, err)
 				}
-				f.apply("admin", "prune-node-images", 0, imagecache.Change{Operation: "delete-builder", Plan: deletion}, state.ConditionFailed)
+				f.apply("admin", "prune-node-images", 0, images.CacheChange{Operation: "delete-builder", Plan: deletion}, state.ConditionFailed)
 			} else {
-				f.apply("admin", "prune-node-images", 0, imagecache.Change{Operation: "delete-builder", Plan: deletion}, state.Applied)
+				f.apply("admin", "prune-node-images", 0, images.CacheChange{Operation: "delete-builder", Plan: deletion}, state.Applied)
 				f.apply("manager", ImageBuildCachePruneAction, 0, change, state.ConditionFailed)
 			}
 		})

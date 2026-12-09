@@ -29,6 +29,8 @@ type Stored struct {
 	Tenant       string
 	Self         *identity.Identity
 	Pending      *control.UserOperation
+	// LoginKey is the wallet key of a private-key login, when it was one.
+	LoginKey string
 }
 
 func (Stored) MarshalJSON() ([]byte, error) { return nil, ErrPrivateState }
@@ -299,7 +301,7 @@ func Load(home string, c Client) (Stored, error) {
 		valid = valid && op.Session.User == record.Session.User && op.SelfLogout() && op.VerifyOriginal(c.Cluster) == nil
 	}
 	if !valid {
-		expired := record.Pending == nil && c.expired(record.Session)
+		expired := record.Pending == nil && c.expired(record.Session) || !c.trustsIssuer(record.Session) && c.stale(record.Session)
 		clear(self.Private)
 		if expired {
 			return Stored{}, ErrSessionExpired

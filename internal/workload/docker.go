@@ -30,10 +30,12 @@ import (
 )
 
 type ContainerSpec struct {
-	Ports            []PublishedPort                `json:",omitempty"`
-	Writable         bool                           `json:",omitempty"`
-	TTY              bool                           `json:",omitempty"`
-	StdinOpen        bool                           `json:",omitempty"`
+	Ports     []PublishedPort `json:",omitempty"`
+	Writable  bool            `json:",omitempty"`
+	TTY       bool            `json:",omitempty"`
+	StdinOpen bool            `json:",omitempty"`
+	// Init runs the engine's init as PID 1 (HostConfig.Init).
+	Init             bool                           `json:",omitempty"`
 	ResourceKeys     []lifecycle.IdentityTransition `json:",omitempty"`
 	BridgeOwner      string                         `json:",omitempty"`
 	Schema           uint8
@@ -67,6 +69,87 @@ type ContainerSpec struct {
 	// SecretSocketTarget (secret_socket.go). The socket's approval is not
 	// part of the spec: renewing it leaves the container as it is.
 	SecretSocket bool `json:",omitempty"`
+	// Created holds the settings the container was created with once a
+	// same-generation update changed them in place (Z2, TaskRecipeSettings).
+	// The native identity and the engine's own stop config stay those.
+	Created *CreatedSettings `json:",omitempty"`
+}
+
+// CreatedSettings are a Task container's settings that change in place:
+// resource limits (engine update), stop values (passed by sfcd when it
+// stops the container), its readiness probe (run by sfcd), and its
+// healthcheck and log rotation limits (engine running update, purpose 41).
+// A nil Healthcheck or Logging was not recorded (a Created from before they
+// changed in place): the spec's own value stands for it.
+type CreatedSettings struct {
+	Memory, NanoCPU int64
+	Stop            *engine.StopPolicy      `json:",omitempty"`
+	Readiness       *HTTPReadiness          `json:",omitempty"`
+	Healthcheck     *container.HealthConfig `json:",omitempty"`
+	Logging         *LogPolicy              `json:",omitempty"`
+}
+
+// Settings are s's current in-place settings.
+func (s ContainerSpec) Settings() CreatedSettings {
+	c := CreatedSettings{Memory: s.Memory, NanoCPU: s.NanoCPU, Stop: s.Stop, Readiness: s.Readiness, Logging: s.Logging.Clone()}
+	if s.Process != nil {
+		c.Healthcheck = cloneHealth(s.Process.Healthcheck)
+	}
+	return c
+}
+
+// withSettings is s with c's settings; a nil Healthcheck or Logging keeps
+// s's own.
+func (s ContainerSpec) withSettings(c CreatedSettings) ContainerSpec {
+	s.Memory, s.NanoCPU, s.Stop, s.Readiness = c.Memory, c.NanoCPU, c.Stop, c.Readiness
+	if c.Healthcheck != nil && s.Process != nil {
+		p := *s.Process
+		p.Healthcheck = cloneHealth(c.Healthcheck)
+		s.Process = &p
+	}
+	if c.Logging != nil {
+		s.Logging = c.Logging.Clone()
+	}
+	return s
+}
+
+// creation is s as the container was created: its in-place settings back to
+// Created. Without Created it is s.
+func (s ContainerSpec) creation() ContainerSpec {
+	if s.Created == nil {
+		return s
+	}
+	c := s.withSettings(*s.Created)
+	c.Created = nil
+	return c
+}
+
+// WithSettings is s with new in-place settings, keeping what it was
+// created with in Created.
+func (s ContainerSpec) WithSettings(next CreatedSettings) ContainerSpec {
+	current := s.Settings()
+	if s.Created == nil {
+		s.Created = &current
+	} else if s.Created.Healthcheck == nil || s.Created.Logging == nil {
+		// A Created from before healthcheck and logging changed in place
+		// (#1560) did not record them; they never changed since, so s's own
+		// values are still the creation ones. Record them before next
+		// replaces them, or the native identity would follow next.
+		c := *s.Created
+		if c.Healthcheck == nil {
+			c.Healthcheck = current.Healthcheck
+		}
+		if c.Logging == nil {
+			c.Logging = current.Logging
+		}
+		s.Created = &c
+	}
+	created := s.Created
+	s = s.withSettings(next)
+	if reflect.DeepEqual(s.Settings(), s.withSettings(*created).Settings()) {
+		s.Created = nil
+	}
+	return s
 }
 
 // ImageSources: the registry could not be reached, or it no longer has the
@@ -173,6 +256,9 @@ func DecodeContainer(value string) (ContainerSpec, error) {
 	if s.Stop != nil && (s.Process == nil || s.Stop.Validate() != nil) {
 		return s, engine.ErrStopPolicy
 	}
+	if c := s.Created; c != nil && (c.Memory < 0 || c.Memory != 0 && c.Memory < 16<<20 || c.NanoCPU < 0 || c.Stop != nil && (s.Process == nil || c.Stop.Validate() != nil) || c.Healthcheck != nil && (s.Process == nil || ValidateHealthcheck(c.Healthcheck) != nil || len(c.Healthcheck.Test) == 0) || c.Logging != nil && c.Logging.Validate() != nil) {
+		return s, ErrPlacement
+	}
 	if _, err = engine.StopPolicyFromSpec(value); err != nil {
 		return s, err
 	}
@@ -232,8 +318,12 @@ type DockerDriver struct {
 	startCheckpoint *reconcile.EffectCheckpoint
 	saveStart       func([]byte) error
 	// previous is the Applied resource a same-generation Apply changes in
-	// place (only its extra network attachments differ), else nil.
+	// place (only its extra network attachments or its in-place settings
+	// differ), else nil.
 	previous *reconcile.Resource
+	// UpdateRunning changes a running container's healthcheck and log
+	// rotation limits in place. nil: Engine.UpdateRunning (sfed purpose 41).
+	UpdateRunning func(context.Context, string, engine.RunningUpdate) (engine.RunningUpdateResult, error)
 }
 
 // TaskAuthority checks current app admission immediately before a new Create
@@ -384,7 +474,7 @@ func (d *DockerDriver) options(ctx context.Context, s ContainerSpec, id engine.I
 	}
 	config.ExposedPorts = exposed
 	config.Tty, config.OpenStdin = s.TTY, s.StdinOpen
-	host := &container.HostConfig{Mounts: mounts, Tmpfs: tmpfsMounts(s.Tmpfs), NetworkMode: container.NetworkMode(l.NetworkID), ReadonlyRootfs: !s.Writable, RestartPolicy: container.RestartPolicy{Name: "no"}, CapDrop: s.capDrop(), SecurityOpt: s.securityOpt(), Resources: container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU}}
+	host := &container.HostConfig{Mounts: mounts, Tmpfs: tmpfsMounts(s.Tmpfs), NetworkMode: container.NetworkMode(l.NetworkID), ReadonlyRootfs: !s.Writable, RestartPolicy: container.RestartPolicy{Name: "no"}, Init: initFlag(s.Init), CapDrop: s.capDrop(), SecurityOpt: s.securityOpt(), Resources: container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU}}
 	host.PortBindings = published
 	if s.Logging != nil {
 		if err := s.Logging.Validate(); err != nil {
@@ -422,7 +512,7 @@ func (d *DockerDriver) matchContainer(ctx context.Context, got container.Inspect
 	} else if got.Config != nil && (!reflect.DeepEqual(got.Config.Cmd, command) || !reflect.DeepEqual(got.Config.Env, env)) {
 		return false
 	}
-	if got.Config == nil || got.HostConfig == nil || got.State == nil || got.NetworkSettings == nil || !id.Matches(got.Name, got.Config.Labels) || got.ID == "" || got.Config.Image != image || got.HostConfig.Memory != s.Memory || got.HostConfig.NanoCPUs != s.NanoCPU || got.HostConfig.ReadonlyRootfs == s.Writable || got.Config.Tty != s.TTY || got.Config.OpenStdin != s.StdinOpen || got.HostConfig.Privileged || got.HostConfig.NetworkMode != container.NetworkMode(networkID) || len(got.HostConfig.Binds) != 0 || !matchResolvedTaskMounts(got, files, len(s.Volumes)+len(s.RemoteVolumes), volumeMounts) || !matchTmpfs(got, s.Tmpfs) {
+	if got.Config == nil || got.HostConfig == nil || got.State == nil || got.NetworkSettings == nil || !id.Matches(got.Name, got.Config.Labels) || got.ID == "" || got.Config.Image != image || got.HostConfig.Memory != s.Memory || got.HostConfig.NanoCPUs != s.NanoCPU || got.HostConfig.ReadonlyRootfs == s.Writable || got.Config.Tty != s.TTY || got.Config.OpenStdin != s.StdinOpen || hostInit(got.HostConfig) != s.Init || got.HostConfig.Privileged || got.HostConfig.NetworkMode != container.NetworkMode(networkID) || len(got.HostConfig.Binds) != 0 || !matchResolvedTaskMounts(got, files, len(s.Volumes)+len(s.RemoteVolumes), volumeMounts) || !matchTmpfs(got, s.Tmpfs) {
 		return false
 	}
 	if !matchPublishedPorts(s.Ports, got) {
@@ -465,7 +555,7 @@ func (d *DockerDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	_, err = d.Engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	_, err = d.Engine.ContainerInspect(ctx, id.Name)
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return reconcile.EffectUnknown, err
 	}
@@ -550,7 +640,7 @@ func (d *DockerDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 				return reconcile.EffectUnknown, err
 			}
 		} else {
-			if _, err = d.Engine.API.ContainerCreate(ctx, options); err != nil {
+			if _, err = d.Engine.ContainerCreate(ctx, options); err != nil {
 				return reconcile.EffectUnknown, err
 			}
 		}
@@ -622,7 +712,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	got, err := d.Engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	got, err := d.Engine.ContainerInspect(ctx, id.Name)
 	if cerrdefs.IsNotFound(err) {
 		if op.Kind == reconcile.Remove {
 			// Inspect found no container: its remote mounts may go.
@@ -667,6 +757,12 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 		if syncErr != nil {
 			return reconcile.EffectUnknown, syncErr
 		}
+		if synced, syncErr = d.syncResources(ctx, s, id, op.Target, synced); syncErr != nil {
+			return reconcile.EffectUnknown, syncErr
+		}
+		if synced, syncErr = d.syncRunning(ctx, s, id, op.Target, synced); syncErr != nil {
+			return reconcile.EffectUnknown, syncErr
+		}
 		got.Container = synced
 	}
 	var l []network.BridgeLease
@@ -709,7 +805,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 			return reconcile.EffectUnknown, err
 		}
 	}
-	if !got.Container.State.Running && !exited && !engine.ContainerStartable(got.Container.State) {
+	if !got.Container.State.Running && !exited && !engine.ContainerStartable(got.Container.State) && !engine.ContainerStartFailed(got.Container.State) {
 		return reconcile.EffectUnknown, reconcile.ErrPending
 	}
 	if !got.Container.State.Running && !exited {
@@ -736,7 +832,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 		if e = d.Volumes.ActivateAll(ctx, refs); e != nil {
 			return reconcile.EffectUnknown, e
 		}
-		got, err = d.Engine.API.ContainerInspect(ctx, got.Container.ID, client.ContainerInspectOptions{})
+		got, err = d.Engine.ContainerInspect(ctx, got.Container.ID)
 		if err != nil {
 			return reconcile.EffectUnknown, err
 		}
@@ -754,16 +850,22 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 	if !got.Container.State.Running && len(s.Volumes) == 0 {
 		// Only the fresh A2 call can sync this original Start witness. A
 		// restored Created state cannot prove a previous Start did not run.
-		if err = d.dispatchStart(op, got.Container.ID); err != nil {
-			return reconcile.EffectUnknown, err
+		// A witnessed Start the Engine refused before any run (it kept the
+		// error, no start time) is that proof: the same Start goes again
+		// under the same witness.
+		again := engine.ContainerStartFailed(got.Container.State) && d.startCheckpoint != nil && d.startIdentity(op, got.Container.ID) == nil
+		if !again {
+			if err = d.dispatchStart(op, got.Container.ID); err != nil {
+				return reconcile.EffectUnknown, err
+			}
 		}
 		if err = ctx.Err(); err != nil {
 			return reconcile.EffectUnknown, err
 		}
-		if _, err = d.Engine.API.ContainerStart(ctx, got.Container.ID, client.ContainerStartOptions{}); err != nil {
+		if err = d.Engine.ContainerStart(ctx, got.Container.ID); err != nil {
 			return reconcile.EffectUnknown, err
 		}
-		got, err = d.Engine.API.ContainerInspect(ctx, got.Container.ID, client.ContainerInspectOptions{})
+		got, err = d.Engine.ContainerInspect(ctx, got.Container.ID)
 		if err != nil {
 			return reconcile.EffectUnknown, err
 		}
@@ -796,7 +898,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 		if routeErr != nil || !ready {
 			return reconcile.EffectUnknown, errors.Join(routeErr, engine.ErrOwnership)
 		}
-		fresh, e := d.Engine.API.ContainerInspect(ctx, got.Container.ID, client.ContainerInspectOptions{})
+		fresh, e := d.Engine.ContainerInspect(ctx, got.Container.ID)
 		if e != nil {
 			return reconcile.EffectUnknown, e
 		}
@@ -812,6 +914,14 @@ type Manager struct {
 	journal   *reconcile.Journal
 	driver    *DockerDriver
 	logs      LogReader
+	// opened is when this process opened the manager; sent holds, under
+	// controlMu, the requested controls whose Stop/Start this process sent
+	// (checker_control.go orphanedSent).
+	opened time.Time
+	sent   map[string]bool
+	// held is, under controlMu, the last reason logged for each sent
+	// control that stays held (checker_control.go holdSent).
+	held map[string]string
 }
 
 func OpenManager(path string, c *engine.Client, n BridgeProvider) (*Manager, error) {
@@ -835,7 +945,7 @@ func OpenManagerWithResources(path string, c *engine.Client, n BridgeProvider, i
 	if len(authorities) == 1 {
 		driver.Authority = authorities[0]
 	}
-	return &Manager{journal: j, driver: driver}, nil
+	return &Manager{journal: j, driver: driver, opened: time.Now(), sent: map[string]bool{}}, nil
 }
 
 // OpenManagerWithImageAuthority wires managed Task auth at construction; no
@@ -925,7 +1035,7 @@ func (m *Manager) Step(ctx context.Context, key string) error {
 	}
 	driver := *m.driver
 	driver.startCheckpoint = before.Checkpoint
-	if applied, next := before.State.Applied, before.State.Desired.Resource; inPlaceAttachments(applied, next) {
+	if applied, next := before.State.Applied, before.State.Desired.Resource; inPlaceAttachments(applied, next) || inPlaceSettings(applied, next) {
 		driver.previous = &applied
 	}
 	if err := m.journal.Step(ctx, key, &driver); err != nil {
@@ -1087,7 +1197,7 @@ func (m *Manager) statusRecord(ctx context.Context, key string, r reconcile.Reco
 	}
 	stage = "container"
 	at = time.Now()
-	got, err := m.driver.Engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	got, err := m.driver.Engine.ContainerInspect(ctx, id.Name)
 	containerTime = time.Since(at)
 	if err != nil {
 		return ContainerStatus{}, err
@@ -1128,6 +1238,10 @@ func (m *Manager) statusRecord(ctx context.Context, key string, r reconcile.Reco
 	status.LogDriver = got.Container.HostConfig.LogConfig.Type
 	stage = "complete"
 	fact := containerops.TaskFact{Name: strings.TrimPrefix(got.Container.Name, "/"), Image: got.Container.Image, State: "unknown"}
+	if run := s.RunImage(); containerops.ValidImageDigest(run) {
+		// The applied record is the spec this container was made from.
+		fact.ImageDigest = run
+	}
 	// matchContainer already proved the original network attachments. The
 	// endpoints' own inspected IDs, independently of process Running, prove
 	// whether every attachment currently has a native endpoint.
@@ -1160,8 +1274,10 @@ func (m *Manager) statusRecord(ctx context.Context, key string, r reconcile.Reco
 	}
 	status.TaskFact = &fact
 	status.StartedAt = got.Container.State.StartedAt
-	status.Startable = engine.ContainerStartable(state) || !state.Running && !state.Paused && !state.Restarting && !state.Dead && state.Pid == 0 && state.Error == "" && state.Status == container.StateExited
 	status.Exit = engine.ObserveContainerExit(got.Container.State)
+	// An exited run can be started again, also after a failed Start left
+	// State.Error behind (only a successful Start clears it).
+	status.Startable = engine.ContainerStartable(state) || !state.Running && !state.Paused && !state.Restarting && !state.Dead && state.Pid == 0 && state.Status == container.StateExited
 	status.ProcessReady = containerProcessReady(state)
 	status.Ready = status.ProcessReady
 	if s.Process != nil && s.Process.Healthcheck != nil && len(s.Process.Healthcheck.Test) > 0 && s.Process.Healthcheck.Test[0] != "NONE" {
@@ -1184,3 +1300,15 @@ func (m *Manager) Close() error {
 	defer m.controlMu.Unlock()
 	return m.journal.Close()
 }
+
+// initFlag is HostConfig.Init for a Task: set only when the Task asks for
+// it, so a container made before the field existed still compares equal.
+func initFlag(on bool) *bool {
+	if !on {
+		return nil
+	}
+	return &on
+}
+
+// hostInit is whether the container runs the engine's init (nil is off).
+func hostInit(h *container.HostConfig) bool { return h.Init != nil && *h.Init }

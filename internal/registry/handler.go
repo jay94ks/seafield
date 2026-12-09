@@ -3,7 +3,9 @@
 package registry
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -84,9 +86,19 @@ func (m *checkedManifests) PutManifest(ctx context.Context, repo, target, digest
 	return m.Metadata.putManifest(ctx, repo, target, digest, data, m.blobs)
 }
 
+// descriptorHash accepts a sha256 descriptor without foreign URLs. Embedded
+// data (the OCI empty config of Docker's attestation manifests) must be the
+// exact bytes it names; the blob itself must still be in the registry.
 func descriptorHash(d v1.Descriptor) bool {
 	raw, err := hex.DecodeString(d.Digest.Hex)
-	return err == nil && len(raw) == 32 && hex.EncodeToString(raw) == d.Digest.Hex && d.Digest.Algorithm == "sha256" && d.Size >= 0 && d.MediaType != "" && len(d.URLs) == 0 && len(d.Data) == 0
+	if err != nil || len(raw) != 32 || hex.EncodeToString(raw) != d.Digest.Hex || d.Digest.Algorithm != "sha256" || d.Size < 0 || d.MediaType == "" || len(d.URLs) != 0 {
+		return false
+	}
+	if len(d.Data) == 0 {
+		return true
+	}
+	sum := sha256.Sum256(d.Data)
+	return int64(len(d.Data)) == d.Size && bytes.Equal(sum[:], raw)
 }
 
 func (m *checkedManifests) blobDescriptor(ctx context.Context, repo string, d v1.Descriptor) error {
@@ -107,11 +119,25 @@ func (m *checkedManifests) blobDescriptor(ctx context.Context, repo string, d v1
 }
 
 func (m *checkedManifests) childDescriptor(ctx context.Context, repo string, d v1.Descriptor) error {
+	return m.manifestDescriptor(ctx, repo, d, false)
+}
+
+// subjectDescriptor checks a referrer's subject. OCI lets a referrer arrive
+// before its subject (Docker pushes the attestation manifest first), so a
+// missing subject is accepted; one that is present must match.
+func (m *checkedManifests) subjectDescriptor(ctx context.Context, repo string, d v1.Descriptor) error {
+	return m.manifestDescriptor(ctx, repo, d, true)
+}
+
+func (m *checkedManifests) manifestDescriptor(ctx context.Context, repo string, d v1.Descriptor, mayBeMissing bool) error {
 	if !descriptorHash(d) || !d.MediaType.IsImage() && !d.MediaType.IsIndex() {
 		return oci.ErrManifestInvalid
 	}
 	data, err := m.GetManifest(ctx, repo, d.Digest.String())
 	if errors.Is(err, oci.ErrNotFound) || errors.Is(err, oci.ErrNameUnknown) {
+		if mayBeMissing {
+			return nil
+		}
 		return oci.ErrBlobUnknown
 	}
 	if err != nil {
@@ -139,7 +165,7 @@ func (m *checkedManifests) check(ctx context.Context, repo string, data oci.Mani
 			}
 		}
 		if image.Subject != nil {
-			return m.childDescriptor(ctx, repo, *image.Subject)
+			return m.subjectDescriptor(ctx, repo, *image.Subject)
 		}
 		return nil
 	}
@@ -154,7 +180,7 @@ func (m *checkedManifests) check(ctx context.Context, repo string, data oci.Mani
 			}
 		}
 		if index.Subject != nil {
-			return m.childDescriptor(ctx, repo, *index.Subject)
+			return m.subjectDescriptor(ctx, repo, *index.Subject)
 		}
 		return nil
 	}

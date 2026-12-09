@@ -10,6 +10,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -37,6 +38,7 @@ func OpenRoots(path string, cluster [32]byte, node string, key ed25519.PrivateKe
 	if err != nil {
 		return nil, err
 	}
+	j.LogAs(logsub.Volume)
 	m := &RootManager{journal: j, cluster: cluster, node: node, private: bytes.Clone(key), public: [32]byte(key.Public().(ed25519.PublicKey))}
 	// An unrelated resource or foreign node journal cannot be adopted just
 	// because a path supplied by a caller happens to contain valid JSON.

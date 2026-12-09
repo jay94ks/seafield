@@ -43,13 +43,13 @@ var (
 	bucketACMEOrders  = []byte("acme-orders")
 	bucketSaOrigins   = []byte("standalone-origins")
 
-	allBuckets = [][]byte{bucketMeta, bucketOps, bucketOpsByState, bucketSessions, bucketArchived, bucketGraphLayout, bucketPrefs,
+	allBuckets = [][]byte{bucketMeta, bucketDeployRollouts, bucketOps, bucketOpsByState, bucketSessions, bucketArchived, bucketGraphLayout, bucketPrefs,
 		bucketSettings, bucketAudit, bucketNotify, bucketNotifyPrefs,
 		bucketDNSProv, bucketDNSDomains, bucketDNSManaged, bucketDNSHistory, bucketDNSServers, bucketACMEAuto,
 		bucketACMECerts, bucketACMEOrders, bucketSaOrigins,
 		bucketAIConfig, bucketAICatalog, bucketAIUsage, bucketAIAudit, bucketAIConversations, bucketAIProposals,
 		bucketIncidents, bucketIncidentPolicy, bucketGuides, bucketWebhooks, bucketWebhookLinks, bucketWebhookDeliveries, bucketWebhookCDChecks,
-		bucketMCPServers, bucketWebhookCDCheckHistory, bucketTrash, bucketVPSDNS, bucketOwnedVPSWarn, bucketProviderWarn}
+		bucketMCPServers, bucketWebhookCDCheckHistory, bucketTrash, bucketVPSDNS, bucketOwnedVPSWarn, bucketProviderWarn, bucketOpsAlerts, bucketOpsAlertMeta, bucketVaultPublic, bucketFirewallPresets, bucketDNSPublish}
 
 	keySchema = []byte("schema")
 )

@@ -8,7 +8,7 @@ import (
 	"os"
 	"sort"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 )
 
 // Purpose 35 EngineVolume op structs (seafield/docs/sfcd-socket.md,
@@ -16,46 +16,46 @@ import (
 // names and types are part of the contract. Op fields carry no omitempty.
 type (
 	VolumeMountQ struct {
-		engineops.Request
+		engine.Request
 		Name, MountID, ContainerID string
 	}
 	VolumeMountA struct {
-		engineops.Reply
+		engine.Reply
 		ReadOnly bool
 		Dev, Ino uint64
 	}
 	VolumeUnmountQ struct {
-		engineops.Request
+		engine.Request
 		Name, MountID string
 	}
-	VolumeUnmountA struct{ engineops.Reply }
+	VolumeUnmountA struct{ engine.Reply }
 	VolumeCreateQ  struct {
-		engineops.Request
+		engine.Request
 		Name string
 		Opts map[string]string
 	}
 	VolumeCreateA struct {
-		engineops.Reply
+		engine.Reply
 		Name string
 	}
 	VolumeGetQ struct {
-		engineops.Request
+		engine.Request
 		Name string
 	}
 	VolumeGetA struct {
-		engineops.Reply
+		engine.Reply
 		Name, Status string
 	}
-	VolumeListQ struct{ engineops.Request }
+	VolumeListQ struct{ engine.Request }
 	VolumeListA struct {
-		engineops.Reply
+		engine.Reply
 		Volumes []string
 	}
 	VolumeRemoveQ struct {
-		engineops.Request
+		engine.Request
 		Name string
 	}
-	VolumeRemoveA struct{ engineops.Reply }
+	VolumeRemoveA struct{ engine.Reply }
 )
 
 // Nothing here changes a journal or activation record: sfcd creates, pins
@@ -64,28 +64,28 @@ type (
 
 func engineName(name string) error {
 	if name == "" || len(name) > 512 {
-		return engineops.Refuse(engineops.Invalid, nil)
+		return engine.OpsRefuse(engine.OpsInvalid, nil)
 	}
 	return nil
 }
 
 func engineMountID(id string) error {
 	if id == "" || len(id) > 128 {
-		return engineops.Refuse(engineops.Invalid, nil)
+		return engine.OpsRefuse(engine.OpsInvalid, nil)
 	}
 	return nil
 }
 
 func (s *Activations) EngineVolumeMount(ctx context.Context, q VolumeMountQ) (VolumeMountA, []*os.File, error) {
 	if err := errors.Join(engineName(q.Name), engineMountID(q.MountID)); err != nil {
-		return VolumeMountA{}, nil, engineops.Refuse(engineops.Invalid, nil)
+		return VolumeMountA{}, nil, engine.OpsRefuse(engine.OpsInvalid, nil)
 	}
 	m, h, err := s.EngineMount(ctx, q.Name, q.ContainerID)
 	switch {
 	case errors.Is(err, ErrEngineNotOwner):
-		return VolumeMountA{}, nil, engineops.Refuse(engineops.NotOwner, err)
+		return VolumeMountA{}, nil, engine.OpsRefuse(engine.OpsNotOwner, err)
 	case err != nil:
-		return VolumeMountA{}, nil, engineops.Refuse(engineops.NotReady, err)
+		return VolumeMountA{}, nil, engine.OpsRefuse(engine.OpsNotReady, err)
 	}
 	f := h.Release()
 	return VolumeMountA{ReadOnly: m.ReadOnly, Dev: m.Dev, Ino: m.Ino}, []*os.File{f}, nil
@@ -95,7 +95,7 @@ func (s *Activations) EngineVolumeMount(ctx context.Context, q VolumeMountQ) (Vo
 // closure, so there is nothing to undo here.
 func (s *Activations) EngineVolumeUnmount(_ context.Context, q VolumeUnmountQ) (VolumeUnmountA, []*os.File, error) {
 	if err := errors.Join(engineName(q.Name), engineMountID(q.MountID)); err != nil {
-		return VolumeUnmountA{}, nil, engineops.Refuse(engineops.Invalid, nil)
+		return VolumeUnmountA{}, nil, engine.OpsRefuse(engine.OpsInvalid, nil)
 	}
 	return VolumeUnmountA{}, nil, nil
 }
@@ -104,10 +104,10 @@ func (s *Activations) EngineVolumeUnmount(_ context.Context, q VolumeUnmountQ) (
 // volumes, so `docker volume create sfc-…` is refused.
 func (s *Activations) EngineVolumeCreate(_ context.Context, q VolumeCreateQ) (VolumeCreateA, []*os.File, error) {
 	if err := engineName(q.Name); err != nil || q.Opts == nil {
-		return VolumeCreateA{}, nil, engineops.Refuse(engineops.Invalid, nil)
+		return VolumeCreateA{}, nil, engine.OpsRefuse(engine.OpsInvalid, nil)
 	}
 	if !s.engineVolumeKnown(q.Name) {
-		return VolumeCreateA{}, nil, engineops.Refuse(engineops.NotOwner, nil)
+		return VolumeCreateA{}, nil, engine.OpsRefuse(engine.OpsNotOwner, nil)
 	}
 	return VolumeCreateA{Name: q.Name}, nil, nil
 }
@@ -117,7 +117,7 @@ func (s *Activations) EngineVolumeGet(_ context.Context, q VolumeGetQ) (VolumeGe
 		return VolumeGetA{}, nil, err
 	}
 	if !s.engineVolumeKnown(q.Name) {
-		return VolumeGetA{}, nil, engineops.Refuse(engineops.NotFound, nil)
+		return VolumeGetA{}, nil, engine.OpsRefuse(engine.OpsNotFound, nil)
 	}
 	return VolumeGetA{Name: q.Name, Status: "ready"}, nil, nil
 }
@@ -132,9 +132,9 @@ func (s *Activations) EngineVolumeRemove(_ context.Context, q VolumeRemoveQ) (Vo
 		return VolumeRemoveA{}, nil, err
 	}
 	if !s.engineVolumeKnown(q.Name) {
-		return VolumeRemoveA{}, nil, engineops.Refuse(engineops.NotFound, nil)
+		return VolumeRemoveA{}, nil, engine.OpsRefuse(engine.OpsNotFound, nil)
 	}
-	return VolumeRemoveA{}, nil, engineops.Refuse(engineops.Refused, nil)
+	return VolumeRemoveA{}, nil, engine.OpsRefuse(engine.OpsRefused, nil)
 }
 
 func (s *Activations) engineVolumeKnown(name string) bool {

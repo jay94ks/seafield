@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/registry"
+	"github.com/jay94ks/seafield/internal/registryroute"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/workload"
 )
@@ -57,9 +59,39 @@ type registryRow struct {
 	registryView
 	Status string         `json:"status"`
 	Limits registryLimits `json:"limits"`
-	// IngressDefaults are the ingress card's starting limits: an empty
-	// field of PUT …/ingress takes these (control.DefaultRegistryIngress).
+	// IngressDefaults are the starting limits of the registry's
+	// registry/forward:v1 node in the ingress tree (an unset group takes
+	// these; registryroute.DefaultLimits).
 	IngressDefaults registryIngressLimits `json:"ingressDefaults"`
+	// Tenants: on the cluster page, how many tenants use this registry.
+	Tenants *tenantsOn `json:"tenants,omitempty"`
+}
+
+// tenantsOn is the cluster page's "M of N tenants on" for a cluster
+// registry: Total is every tenant, Enabled those that did not turn it off
+// (PATCH registry-sources). Which tenants is not shown.
+type tenantsOn struct {
+	Enabled int `json:"enabled"`
+	Total   int `json:"total"`
+}
+
+// clusterTenantsOn is tenantsOn for the cluster page (tenant ""); a
+// tenant page has none.
+func clusterTenantsOn(ctx context.Context, c sfc.Conn, tenant string) (func(off int) *tenantsOn, error) {
+	if tenant != "" {
+		return func(int) *tenantsOn { return nil }, nil
+	}
+	all, err := c.Tenants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(off int) *tenantsOn { return &tenantsOn{Enabled: max(0, len(all)-off), Total: len(all)} }, nil
+}
+
+// registryIngressLimits is the registry node's two limit groups.
+type registryIngressLimits struct {
+	Limits     ingress.RouteLimits `json:"limits"`
+	BlobLimits ingress.RouteLimits `json:"blobLimits"`
 }
 
 type registriesPage struct {
@@ -69,24 +101,30 @@ type registriesPage struct {
 
 // GET /t/{t}/registries?after= → {items:[{tenant, id, name, endpoint,
 // revision, generation, active, repositories, node, address, certificate,
-// volume, enabled, deleted, draining, observedAt, status, limits, ingress?,
-// ingressRevision, ingressDefaults, cluster?, disabled?}], next, revision,
+// volume, enabled, deleted, draining, observedAt, status, limits,
+// ingressDefaults, cluster?, disabled?}], next, revision,
 // sourcesRevision, asOf}. A tenant page lists the cluster built-in
 // registries first (cluster: true, read-only there; disabled when the
 // tenant turned them off with PATCH registry-sources "builtin/<ID>").
 // GET /cluster/registries is the cluster page (system administrator):
-// only the cluster rows, sourcesRevision 0.
+// only the cluster rows, sourcesRevision 0, each with
+// tenants:{enabled, total}.
 func (s *Server) handleRegistries(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (registriesPage, error) {
-		p, err := c.Registries(ctx, r.PathValue("t"), r.URL.Query().Get("after"))
+		tenant := r.PathValue("t")
+		p, err := c.Registries(ctx, tenant, r.URL.Query().Get("after"))
+		if err != nil {
+			return registriesPage{}, err
+		}
+		on, err := clusterTenantsOn(ctx, c, tenant)
 		if err != nil {
 			return registriesPage{}, err
 		}
 		rows := []registryRow{}
 		for _, r := range p.Items {
 			v := registryViewOf(r)
-			d := control.DefaultRegistryIngress(v.Spec, "", "")
-			rows = append(rows, registryRow{v, v.status(), limitsOf(v.Spec), registryIngressLimits{Limits: d.Limits, BlobLimits: d.BlobLimits}})
+			small, blob := registryroute.DefaultLimits(v.Spec.Blobs.BlobBytes)
+			rows = append(rows, registryRow{v, v.status(), limitsOf(v.Spec), registryIngressLimits{Limits: small, BlobLimits: blob}, on(r.TenantsOff)})
 		}
 		return registriesPage{s.page(rows, p.Next, p.RootRevision), p.SourcesRevision}, nil
 	})

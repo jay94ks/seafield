@@ -40,7 +40,7 @@ func cleanupControlIssuer(t *testing.T, f *backupCoreFixture) (ed25519.PrivateKe
 		}
 		d = next
 	}
-	peer := config.Peer{ID: "node-control", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:8999"}
+	peer := config.Peer{ID: "node-control", Name: "node-control", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:8999"}
 	advance(d.Invite(peer, "cleanup-control", nil))
 	entry, _ := d.Entry(peer.ID)
 	advance(d.Dispatch(peer.ID, entry.Revision, entry.Job.Pending.ID, base, f.p.TrustRoot))
@@ -213,7 +213,7 @@ func TestNodeClosureCannotEraseLiveSharedWriterAndCleanupStillWorks(t *testing.T
 	node, _ = topology.Node("node-a")
 	claim := lifecycle.Proof{Cluster: f.p.Cluster, Node: "node-a", Operation: node.Pending.ID, Generation: node.Generation, Revision: node.Pending.Revision, ConfigurationIndex: c.Index, Closed: true}
 	claim.Signature = ed25519.Sign(f.node, lifecycle.ProofBytes(claim))
-	nodeCoreReport(t, f, MemberReport{Action: "node-proof", Node: "node-a", Expected: d.Revision, Proof: &claim}, state.ConditionFailed)
+	nodeCoreReport(t, f, MemberReport{Action: "node-proof", Node: "node-a", Expected: d.Revision, Proof: &claim}, state.NotMet)
 	f.apply("new-writer-denied", "acquire-volume", f.core().Revision(), VolumeAcquire{Scope: f.scope, Consumer: "new-writer", Generation: 10, Writable: true}, state.Forbidden)
 	original := f.core().Consumers()[0]
 	closed := volumes.Gone{Scope: f.scope, Consumer: original, Stopped: true, MountsGone: true}
@@ -287,7 +287,7 @@ func TestNodeRestoreKeepsOriginalSignedIntentAndNeedsCurrentAdminGrant(t *testin
 	payload, _ := json.Marshal(NodeLifecycleChange{ID: "node-a", Operation: "restore-a", Epoch: topology.Epoch()})
 	op := UserOperation{Schema: 1, Session: session, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: "renew-restore", RootRevision: f.s.Object(MembersKey).Revision, Change: Change{Schema: 1, Action: "resume-node-operation", Principal: second.ID, Expected: status.Node.Revision, Payload: payload}}
 	op.Signature = ed25519.Sign(secondKey, OperationBytes(op))
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

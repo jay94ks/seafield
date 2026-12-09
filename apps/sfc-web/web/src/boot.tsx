@@ -7,11 +7,14 @@ import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import { AuthProvider } from './auth/session';
 import { ToastProvider } from './components/Toast';
 import { App } from './App';
+import { CrashScreen } from './components/CrashScreen';
 
 // 데이터 라우터: 화면 안의 <Routes>는 그대로 두고, useBlocker(나가기 확인)를 쓰려고 바깥만 바꾼다.
 const router = createBrowserRouter([
   {
     path: '*',
+    // 화면을 그리다 던진 오류는 전체 화면 오류(④)로 받는다
+    errorElement: <CrashScreen />,
     element: (
       <AuthProvider>
         <ToastProvider>

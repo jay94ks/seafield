@@ -182,11 +182,11 @@ func verifyManagedTenantIsolation(t *testing.T, ctx context.Context, r *Runtime,
 		t.Fatal(err)
 	}
 	change("second-network", "create-tun-network", resources.Networks.Revision(), tenancy.TUNDefinition{Tenant: "second", Name: "second-services", Members: []tenancy.TUNNode{{Node: "node-a", Pools: []tenancy.Subnet{{ID: "pool", Prefix: second, Gateway: second.Addr().Next(), MTU: 1280}}}}})
-	certificates, err := p.Certificates(read().State)
+	book, err := p.IngressTree(read().State)
 	if err != nil {
 		t.Fatal(err)
 	}
-	change("second-domain", "add-domain", certificates.Revision, control.DomainChange{Name: "second.test", Tenant: "second"})
+	changeTreeDomain(t, control.IngressTreeViewOf(book, control.IngressClusterScope), change, "second-domain", "second.test", "second")
 	document := []byte(fmt.Sprintf(`name: second
 x-sfc:
  ingress:
@@ -380,7 +380,7 @@ networks:
 		t.Fatal("primary actual Ingress")
 	}
 	// Trust the public chain the store serves for the host.
-	certificates, err = p.Certificates(read().State)
+	certificates, err := p.Certificates(read().State)
 	if err != nil {
 		t.Fatal(err)
 	}

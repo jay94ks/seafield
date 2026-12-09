@@ -9,7 +9,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -121,13 +121,13 @@ func (p Policy) PlanRegistryCatalogue(s state.State, session access.Session, at 
 			if err != nil {
 				return RegistryCatalogueRead{}, err
 			}
-			sameAuthority := []imagesource.Definition{}
+			sameAuthority := []images.SourceDefinition{}
 			for _, definition := range definitions {
 				if definition.Spec.Authority == target.Authority {
 					sameAuthority = append(sameAuthority, definition)
 				}
 			}
-			slices.SortFunc(sameAuthority, func(a, b imagesource.Definition) int {
+			slices.SortFunc(sameAuthority, func(a, b images.SourceDefinition) int {
 				if a.Spec.ID < b.Spec.ID {
 					return -1
 				}

@@ -10,8 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/v1/random"
-	"github.com/jay94ks/seafield/internal/engineimage"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -57,7 +56,7 @@ func TestEngineImageAnswersATicketedBlobFromAnOffset(t *testing.T) {
 		}
 		return info, io.NopCloser(bytes.NewReader(body[offset:])), nil
 	}
-	r := &Runtime{engineImages: engineimage.New()}
+	r := &Runtime{engineImages: engine.NewImageTickets()}
 	table, err := r.newEngineOps()
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +71,7 @@ func TestEngineImageAnswersATicketedBlobFromAnOffset(t *testing.T) {
 		fill(&q.OpID)
 		fill(&q.BootID)
 		body, _ := json.Marshal(q)
-		a := table.Serve(context.Background(), engineops.Image, body)
+		a := table.Serve(context.Background(), engine.OpsImage, body)
 		var reply engineImageReply
 		if err := json.Unmarshal(a.Body, &reply); err != nil {
 			t.Fatal(err)
@@ -85,26 +84,26 @@ func TestEngineImageAnswersATicketedBlobFromAnOffset(t *testing.T) {
 		return reply, got
 	}
 	reply, got := ask("blob", "registry.example/team/app", ld.String(), 10)
-	if reply.Result != engineops.Applied || reply.Size != int64(len(layer)) || !bytes.Equal(got, layer[10:]) {
+	if reply.Result != engine.OpsApplied || reply.Size != int64(len(layer)) || !bytes.Equal(got, layer[10:]) {
 		t.Fatalf("blob = %+v, %d bytes", reply, len(got))
 	}
-	if reply, got = ask("manifest", "registry.example/team/app", md.String(), 0); reply.Result != engineops.Applied || !bytes.Equal(got, raw) || reply.ContentType != string(mt) {
+	if reply, got = ask("manifest", "registry.example/team/app", md.String(), 0); reply.Result != engine.OpsApplied || !bytes.Equal(got, raw) || reply.ContentType != string(mt) {
 		t.Fatalf("manifest = %+v", reply)
 	}
 	for _, c := range []struct{ op, repo, digest, reason string }{
-		{"blob", "registry.example/other", ld.String(), engineops.Refused},
-		{"manifest", "registry.example/team/app", ld.String(), engineops.NotFound},
-		{"blob", "registry.example/team/app", "sha256:" + string(bytes.Repeat([]byte("0"), 64)), engineops.NotFound},
+		{"blob", "registry.example/other", ld.String(), engine.OpsRefused},
+		{"manifest", "registry.example/team/app", ld.String(), engine.OpsNotFound},
+		{"blob", "registry.example/team/app", "sha256:" + string(bytes.Repeat([]byte("0"), 64)), engine.OpsNotFound},
 	} {
-		if reply, got := ask(c.op, c.repo, c.digest, 0); reply.Result != engineops.NotApplied || reply.Reason != c.reason || got != nil {
+		if reply, got := ask(c.op, c.repo, c.digest, 0); reply.Result != engine.OpsNotApplied || reply.Reason != c.reason || got != nil {
 			t.Fatalf("%+v = %+v", c, reply)
 		}
 	}
-	if reply, _ := ask("blob", "registry.example/team/app", ld.String(), uint64(len(layer))+1); reply.Reason != engineops.Invalid {
+	if reply, _ := ask("blob", "registry.example/team/app", ld.String(), uint64(len(layer))+1); reply.Reason != engine.OpsInvalid {
 		t.Fatalf("past end = %+v", reply)
 	}
 	release()
-	if reply, _ := ask("blob", "registry.example/team/app", ld.String(), 0); reply.Reason != engineops.Refused {
+	if reply, _ := ask("blob", "registry.example/team/app", ld.String(), 0); reply.Reason != engine.OpsRefused {
 		t.Fatalf("after release = %+v", reply)
 	}
 }

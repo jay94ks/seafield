@@ -77,12 +77,20 @@ type buildSecretFile struct {
 	Key    string `yaml:"key"`
 }
 
-// buildSecretSource reads a source into its Vault realm and Secret name.
-func buildSecretSource(tenant, source string) (realm, secret string) {
+// buildSecretSource reads a source into its Vault realm and Secret name. A
+// build has no app, so app/NAME is refused (ok false); tenant/NAME is the
+// tenant's, like NAME.
+func buildSecretSource(tenant, source string) (realm, secret string, ok bool) {
 	if rest, ok := strings.CutPrefix(source, "cluster/"); ok {
-		return "", rest
+		return "", rest, true
 	}
-	return tenant, source
+	if strings.HasPrefix(source, "app/") {
+		return "", "", false
+	}
+	if rest, ok := strings.CutPrefix(source, "tenant/"); ok {
+		return tenant, rest, true
+	}
+	return tenant, source, true
 }
 
 // buildSecretSourceOf is the file form of a realm and Secret; ok is false for
@@ -98,7 +106,7 @@ func buildSecretSourceOf(tenant, realm, secret string) (string, bool) {
 }
 
 func contextFileOf(sp imagebuild.ContextSpec) buildContextFile {
-	f := buildContextFile{Version: 1, Kind: sp.Kind, Node: sp.Root.Node, Dockerfile: sp.Dockerfile, Args: sp.Arguments, Repository: sp.Repository, Tags: sp.Tags, Platforms: sp.Platforms}
+	f := buildContextFile{Version: 1, Kind: sp.Kind, Node: cli.NodeName(sp.Root.Node), Dockerfile: sp.Dockerfile, Args: sp.Arguments, Repository: sp.Repository, Tags: sp.Tags, Platforms: sp.Platforms}
 	for _, m := range sp.Secrets {
 		source, ok := buildSecretSourceOf(sp.Tenant, m.Realm, m.Secret)
 		if !ok {
@@ -327,9 +335,13 @@ one (after asking). The file (see docs/cli/build.md):
 			if len(sp.Platforms) == 0 {
 				sp.Platforms = pol.Spec.Platforms
 			}
+			want, err := s.nodeID(ctx, f.Node)
+			if err != nil {
+				return cli.Usagef("%s: %v", file, err)
+			}
 			found := false
 			for _, n := range pol.Spec.Nodes {
-				if n.Node == f.Node {
+				if n.Node == want {
 					sp.Root, found = n.Root, true
 				}
 			}
@@ -337,7 +349,10 @@ one (after asking). The file (see docs/cli/build.md):
 				return cli.Usagef("%s: node %q is not a node of the build policy", file, f.Node)
 			}
 			for _, m := range f.Secrets {
-				realm, secret := buildSecretSource(tenant, m.Source)
+				realm, secret, ok := buildSecretSource(tenant, m.Source)
+				if !ok {
+					return cli.Usagef("%s: secret %s: a build has no app, so app/... is not a build secret; use NAME, tenant/NAME or cluster/NAME", file, m.ID)
+				}
 				sp.Secrets = append(sp.Secrets, imagebuild.SecretMount{ID: m.ID, Realm: realm, Secret: secret, Key: m.Key})
 			}
 			if x := f.Git; x != nil {

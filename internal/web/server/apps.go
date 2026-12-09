@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -32,6 +33,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, ws *web
 		if d.Nodes, err = nodeSummaries(ctx, c, tenant); err != nil {
 			return d, err
 		}
+		d.Nodes = slices.DeleteFunc(d.Nodes, func(n summaryView) bool { return nodeLeft(n.State) })
 		if tenant != "" {
 			p, err := c.Apps(ctx, tenant, "")
 			if err != nil {

@@ -90,6 +90,11 @@ type providerKeyInput struct {
 	SecretKey string `json:"secretKey,omitempty"`
 }
 
+// providerRequestID is the RequestID of the put-provider-account an opId
+// sends: sfcd takes a sealed key only into the write it was sealed for
+// (SealedCredential.Request), so the seal and the signed change name it.
+func providerRequestID(opID string) string { return "provider-" + opID }
+
 func (k providerKeyInput) credential(vendor, op, account string) (userauth.ProviderCredentialInput, error) {
 	in := userauth.ProviderCredentialInput{Request: op, Account: account, Vendor: vendor}
 	if len(k.Token) > 256 || len(k.AccessKey) > 256 || len(k.SecretKey) > 256 {
@@ -186,7 +191,7 @@ func (s *Server) handleProviderAdd(w http.ResponseWriter, r *http.Request, ws *w
 		} else if req.Email != "" || req.AgreeTOS {
 			return "", nil, 0, "", invalid("email and agreeTos are for ACME accounts")
 		}
-		in, err := req.providerKeyInput.credential(req.Vendor, req.OpID, req.Name)
+		in, err := req.providerKeyInput.credential(req.Vendor, providerRequestID(req.OpID), req.Name)
 		if err != nil {
 			return "", nil, 0, "", err
 		}
@@ -210,7 +215,7 @@ func (s *Server) handleProviderAdd(w http.ResponseWriter, r *http.Request, ws *w
 			return "", nil, 0, "", err
 		}
 		put.Credential = &sealed
-		return sfc.ActionPutProviderAccount, put, reply.RootRevision, "provider-account/" + req.Name, nil
+		return sfc.ActionPutProviderAccount, requestPayload{put, in.Request}, reply.Page.Revision, "provider-account/" + req.Name, nil
 	})
 }
 
@@ -242,7 +247,7 @@ func (s *Server) handleProviderRotate(w http.ResponseWriter, r *http.Request, ws
 		if !ok {
 			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such account"}
 		}
-		in, err := req.providerKeyInput.credential(old.Vendor, req.OpID, name)
+		in, err := req.providerKeyInput.credential(old.Vendor, providerRequestID(req.OpID), name)
 		if err != nil {
 			return "", nil, 0, "", err
 		}
@@ -267,7 +272,7 @@ func (s *Server) handleProviderRotate(w http.ResponseWriter, r *http.Request, ws
 			return "", nil, 0, "", err
 		}
 		put.Credential = &sealed
-		return sfc.ActionPutProviderAccount, put, expectedOr(req.Expected, reply.RootRevision), "provider-account/" + name, nil
+		return sfc.ActionPutProviderAccount, requestPayload{put, in.Request}, expectedOr(req.Expected, reply.Page.Revision), "provider-account/" + name, nil
 	})
 }
 
@@ -319,7 +324,7 @@ func (s *Server) handleProviderSet(w http.ResponseWriter, r *http.Request, ws *w
 		if slices.Equal(put.Features, old.Features) && put.TokenExpires == old.TokenExpires {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the account already has these values"}
 		}
-		return sfc.ActionPutProviderAccount, put, expectedOr(req.Expected, reply.RootRevision), "provider-account/" + name, nil
+		return sfc.ActionPutProviderAccount, put, expectedOr(req.Expected, reply.Page.Revision), "provider-account/" + name, nil
 	})
 }
 
@@ -350,7 +355,7 @@ func (s *Server) handleProviderRemove(w http.ResponseWriter, r *http.Request, ws
 		if err := providerServersInUse(ctx, c, old, nil); err != nil {
 			return "", nil, 0, "", err
 		}
-		return sfc.ActionRemoveProviderAccount, control.ProviderAccountSelection{Name: name}, expectedOr(req.Expected, reply.RootRevision), "provider-account/" + name, nil
+		return sfc.ActionRemoveProviderAccount, control.ProviderAccountSelection{Name: name}, expectedOr(req.Expected, reply.Page.Revision), "provider-account/" + name, nil
 	})
 }
 

@@ -61,6 +61,15 @@ type networkFile struct {
 	// Toggles: network options by name (tenancy.NetworkToggles), true or
 	// false. One the file does not name keeps its current value.
 	Toggles map[string]bool `yaml:"toggles,omitempty"`
+	// PacketQueue: the network's own packet queue on every member, below
+	// the node and tenant limits. {} clears it; a file without the key
+	// keeps the current one.
+	PacketQueue *packetQueueFile `yaml:"packet_queue,omitempty"`
+}
+
+type packetQueueFile struct {
+	Packets int    `yaml:"packets,omitempty"`
+	Bytes   string `yaml:"bytes,omitempty"`
 }
 
 type memberFile struct {
@@ -83,6 +92,10 @@ type networkSpec struct {
 	DNS     *dnsFile
 	MTUSet  bool                           // the file names mtu; otherwise an update may keep the current one (keepMTU)
 	Toggles map[tenancy.NetworkToggle]bool // the toggles the file names
+	// PacketQueueSet: the file names packet_queue; PacketQueue is then its
+	// value (nil: cleared with {}). Otherwise an update keeps the current one.
+	PacketQueueSet bool
+	PacketQueue    *tenancy.PacketQueue
 }
 
 // defaultMTU is the MTU of a one-server network, which has no tunnel.
@@ -160,6 +173,16 @@ func parseNetworkFile(raw []byte) (networkSpec, error) {
 		}
 		spec.Toggles[t] = on
 	}
+	if q := f.PacketQueue; q != nil {
+		spec.PacketQueueSet = true
+		if q.Packets != 0 || q.Bytes != "" {
+			size, err := cli.ParseSize(q.Bytes)
+			if q.Packets < 1 || q.Packets > 65536 || q.Bytes == "" || err != nil || size < 1 || size > 64<<20 {
+				return bad("packet_queue: give both packets (1..65536) and bytes (1B..64MiB), such as {packets: 1024, bytes: 2MiB}; {} clears it")
+			}
+			spec.PacketQueue = &tenancy.PacketQueue{Packets: q.Packets, Bytes: int(size)}
+		}
+	}
 	nodes := make([]string, 0, len(f.Members))
 	for node := range f.Members {
 		nodes = append(nodes, node)
@@ -228,9 +251,36 @@ func upstream(text string) (netip.AddrPort, error) {
 }
 
 // definition is the server's form of the spec. pools keeps the current
-// pool ID of a member that stays.
-func (n networkSpec) definition(tenant string, pools map[string]string, current []tenancy.NetworkToggle) tenancy.TUNDefinition {
-	d := tenancy.TUNDefinition{Tenant: tenant, Name: n.Name, Members: []tenancy.TUNNode{}, GatewayMode: network.ManagedGatewayMode, Toggles: n.toggles(current)}
+// pool ID of a member that stays; queue is the current packet_queue, kept
+// when the file does not name one.
+// resolveNodes gives each member by server id, as the cluster records it
+// (devel/design/node-internal-id.md): network.yaml names servers as people
+// do, and every step compares the file's members with the record's.
+func (n *networkSpec) resolveNodes(c *cli.Context, g *globals, s *session) error {
+	ctx, cancel := g.Deadline(c)
+	defer cancel()
+	seen := map[string]string{}
+	for i := range n.Members {
+		ref := n.Members[i].Node
+		id, err := s.nodeID(ctx, ref)
+		if err != nil {
+			return fmt.Errorf("network file: members.%s: %w", ref, err)
+		}
+		if other, dup := seen[id]; dup {
+			return fmt.Errorf("network file: members %s and %s are the same node", other, ref)
+		}
+		seen[id] = ref
+		n.Members[i].Node = id
+	}
+	sort.Slice(n.Members, func(i, j int) bool { return n.Members[i].Node < n.Members[j].Node })
+	return nil
+}
+
+func (n networkSpec) definition(tenant string, pools map[string]string, current []tenancy.NetworkToggle, queue *tenancy.PacketQueue) tenancy.TUNDefinition {
+	if n.PacketQueueSet {
+		queue = n.PacketQueue
+	}
+	d := tenancy.TUNDefinition{Tenant: tenant, Name: n.Name, Members: []tenancy.TUNNode{}, GatewayMode: network.ManagedGatewayMode, Toggles: n.toggles(current), PacketQueue: queue}
 	for _, m := range n.Members {
 		m.Pools = slices.Clone(m.Pools)
 		if id, ok := pools[m.Node]; ok {
@@ -261,6 +311,9 @@ func (n networkSpec) toggles(current []tenancy.NetworkToggle) []tenancy.NetworkT
 type netMember struct {
 	Source tenancy.Network
 	Change *control.NetworkChangeStatus
+	// Queue is the packet queue the member's server opens (lowest of the
+	// node, tenant and network settings); nil when sfcd did not report one.
+	Queue *network.PacketLimits
 }
 
 // netState is a network read from the tenant's resources.
@@ -277,6 +330,37 @@ func (v *netState) toggles() []tenancy.NetworkToggle {
 		return nil
 	}
 	return v.Members[0].Source.Toggles
+}
+
+// packetQueue is the network's own packet_queue now (nil: none).
+func (v *netState) packetQueue() *tenancy.PacketQueue {
+	if len(v.Members) == 0 {
+		return nil
+	}
+	return v.Members[0].Source.PacketQueue
+}
+
+// packetQueueStep sets the packet_queue the file names when it differs from
+// the current one. No step while a server changes.
+func packetQueueStep(v *netState, want *networkSpec) (netStep, bool) {
+	if !want.PacketQueueSet || len(v.Members) == 0 {
+		return netStep{}, false
+	}
+	for _, m := range v.Members {
+		if m.phase() != "" || m.Source.Draining {
+			return netStep{}, false
+		}
+	}
+	cur, next := v.packetQueue(), want.PacketQueue
+	if cur == nil && next == nil || cur != nil && next != nil && *cur == *next {
+		return netStep{}, false
+	}
+	label := "clear the packet queue setting"
+	if next != nil {
+		label = fmt.Sprintf("set the packet queue to %d packets, %s", next.Packets, cli.Size(next.Bytes))
+	}
+	return netStep{Label: label, Key: fmt.Sprintf("q%d", v.Networks), Action: "set-network-packet-queue", Expected: v.Networks,
+		Payload: control.NetworkPacketQueueSet{Tenant: v.Tenant, Name: v.Name, PacketQueue: next}}, true
 }
 
 // toggleStep sets the first toggle the file changes whose new value the
@@ -335,7 +419,7 @@ func groupNetworks(rows []control.ResourceEntry, networks uint64) []*netState {
 			byName[key] = v
 			out = append(out, v)
 		}
-		v.Members = append(v.Members, netMember{Source: *e.Network, Change: e.Change})
+		v.Members = append(v.Members, netMember{Source: *e.Network, Change: e.Change, Queue: e.PacketQueue})
 		if e.DNS != nil {
 			v.DNS = e.DNS
 		}
@@ -491,6 +575,9 @@ func nextNetworkStep(v *netState, want *networkSpec) (netStep, error) {
 		if step, ok := toggleStep(v, want); ok {
 			return step, nil
 		}
+		if step, ok := packetQueueStep(v, want); ok {
+			return step, nil
+		}
 	}
 	if want != nil && sameTopology(v, want) {
 		if p, changed := wantDNS(v.DNS, want.DNS); changed {
@@ -576,7 +663,7 @@ func nextNetworkStep(v *netState, want *networkSpec) (netStep, error) {
 	target := tenancy.TUNDefinition{Tenant: v.Tenant, Name: v.Name, Members: []tenancy.TUNNode{}}
 	label := "remove the network"
 	if want != nil {
-		target, label = want.definition(v.Tenant, pools, v.toggles()), "apply the new nodes"
+		target, label = want.definition(v.Tenant, pools, v.toggles(), v.packetQueue()), "apply the new nodes"
 	}
 	return netStep{Label: label, Key: key, Action: "reconfigure-tun-network", Expected: v.Networks,
 		Payload: control.NetworkReconfigure{Target: target, Members: versions}}, nil
@@ -618,7 +705,7 @@ func leaveStep(v *netState, m *netMember) netStep {
 		return netStep{Label: "stop new use on " + m.Source.Node, Key: fmt.Sprintf("d%s-%d", m.Source.Node, m.Source.Revision), Action: "drain-network", Expected: m.Source.Revision,
 			Payload: control.NetworkSelection{Tenant: v.Tenant, ID: m.Source.ID}}
 	}
-	return netStep{Label: "remove " + m.Source.Node, Leaving: m}
+	return netStep{Label: "remove " + cli.NodeName(m.Source.Node), Leaving: m}
 }
 
 func memberStep(v *netState, want *networkSpec) (netStep, bool) {
@@ -671,7 +758,7 @@ func memberStep(v *netState, want *networkSpec) (netStep, bool) {
 	}
 	if len(joining) > 0 {
 		w := joining[0]
-		return netStep{Label: "add " + w.Node, Key: fmt.Sprintf("j%s-%d", w.Node, v.Networks), Action: "join-tun-network", Expected: v.Networks,
+		return netStep{Label: "add " + cli.NodeName(w.Node), Key: fmt.Sprintf("j%s-%d", w.Node, v.Networks), Action: "join-tun-network", Expected: v.Networks,
 			Payload: control.NetworkJoin{Tenant: v.Tenant, Name: v.Name, Member: w}}, true
 	}
 	return leave(leaving[0]), true
@@ -735,10 +822,13 @@ func applyNetwork(c *cli.Context, g *globals, s *session, opID, tenant, name str
 			// The server sends its own leave; this only waits for it.
 			_, detail, err := readClosure(c, g, s, step.Leaving)
 			if err != nil {
+				if networkMoved(c, g, s, tenant, name, want, step.Key) {
+					continue
+				}
 				return cli.Accepted, "", err
 			}
 			if detail == "" {
-				detail = "waiting for " + step.Leaving.Source.Node + " to leave"
+				detail = "waiting for " + cli.NodeName(step.Leaving.Source.Node) + " to leave"
 			}
 			if detail != waiting {
 				waiting = detail
@@ -758,6 +848,9 @@ func applyNetwork(c *cli.Context, g *globals, s *session, opID, tenant, name str
 		if step.Closure != nil {
 			closure, detail, err := readClosure(c, g, s, step.Closure)
 			if err != nil {
+				if networkMoved(c, g, s, tenant, name, want, step.Key) {
+					continue
+				}
 				return cli.Accepted, "", err
 			}
 			if closure == nil {
@@ -788,6 +881,22 @@ func applyNetwork(c *cli.Context, g *globals, s *session, opID, tenant, name str
 			return cli.Accepted, "", err
 		}
 	}
+}
+
+// networkMoved reports a closure read that was refused only because the
+// network moved under it: the owner's record changed while it was observed
+// (a member left, or the last node removed the network). The loop then reads
+// the network again instead of stopping a delete that is going fine.
+func networkMoved(c *cli.Context, g *globals, s *session, tenant, name string, want *networkSpec, key string) bool {
+	v, err := readNetwork(c, g, s, tenant, name)
+	if err != nil {
+		return false
+	}
+	if v == nil {
+		return want == nil
+	}
+	next, err := nextNetworkStep(v, want)
+	return err == nil && next.Key != key
 }
 
 type netMode int
@@ -883,16 +992,30 @@ type networkView struct {
 	DNS         *networkDNSView     `json:"dns,omitempty"`
 	// Toggles: every known toggle of a TUN network and whether it is on.
 	Toggles map[string]bool `json:"toggles,omitempty"`
+	// PacketQueue is the network's own packet_queue (none: the node and
+	// tenant limits alone); each member shows the queue it gets.
+	PacketQueue *packetQueueView `json:"packet_queue,omitempty"`
+}
+
+type packetQueueView struct {
+	Packets int    `json:"packets"`
+	Bytes   string `json:"bytes"`
 }
 
 type networkMemberView struct {
-	Node     string `json:"node"`
+	Node string `json:"node"`
+	// NodeName is the server's name when the cluster knows one; node is
+	// its id (devel/design/node-internal-id.md).
+	NodeName string `json:"node_name,omitempty"`
 	Subnet   string `json:"subnet"`
 	Gateway  string `json:"gateway,omitempty"`
 	Dynamic  string `json:"dynamic,omitempty"`
 	Tunnel   string `json:"tunnel,omitempty"`
 	Revision uint64 `json:"revision"`
 	Change   string `json:"change,omitempty"` // reserved, draining or fenced
+	// PacketQueue is the queue this member's TUN gets: the lowest of the
+	// node-wide limit, the tenant's limit and the network's packet_queue.
+	PacketQueue *packetQueueView `json:"packet_queue,omitempty"`
 }
 
 type networkDNSView struct {
@@ -911,6 +1034,9 @@ func (v *netState) view() networkView {
 	for _, t := range tenancy.NetworkToggles() {
 		out.Toggles[string(t)] = slices.Contains(v.toggles(), t)
 	}
+	if q := v.packetQueue(); q != nil {
+		out.PacketQueue = &packetQueueView{Packets: q.Packets, Bytes: cli.Size(q.Bytes).String()}
+	}
 	if len(v.Members) > 0 && len(v.Members[0].Source.Pools) > 0 {
 		out.MTU = v.Members[0].Source.Pools[0].MTU
 		if len(v.Members) > 1 {
@@ -919,6 +1045,12 @@ func (v *netState) view() networkView {
 	}
 	for _, m := range v.Members {
 		mv := networkMemberView{Node: m.Source.Node, Revision: m.Source.Revision, Change: string(m.phase())}
+		if name := cli.NodeName(m.Source.Node); name != m.Source.Node {
+			mv.NodeName = name
+		}
+		if m.Queue != nil {
+			mv.PacketQueue = &packetQueueView{Packets: m.Queue.QueuePackets, Bytes: cli.Size(m.Queue.QueueBytes).String()}
+		}
 		if len(m.Source.Pools) > 0 {
 			p := m.Source.Pools[0]
 			mv.Subnet, mv.Gateway = p.Prefix.String(), p.Gateway.String()
@@ -1015,6 +1147,9 @@ func networkCreateCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if err = spec.resolveNodes(c, g, s); err != nil {
+				return err
+			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
 				return err
@@ -1034,7 +1169,7 @@ func networkCreateCommand(g *globals) *cli.Command {
 				return err
 			}
 			opID := id.Get()
-			if _, err = g.send(c, s, change{Summary: "network create " + spec.Name, ID: opID, Action: "create-tun-network", Expected: networks, Payload: spec.definition(tenant, nil, nil)}); err != nil {
+			if _, err = g.send(c, s, change{Summary: "network create " + spec.Name, ID: opID, Action: "create-tun-network", Expected: networks, Payload: spec.definition(tenant, nil, nil, nil)}); err != nil {
 				return err
 			}
 			if spec.DNS != nil {
@@ -1087,6 +1222,9 @@ interrupted, continue with 'sfcli op resume ID'.`,
 				return err
 			}
 			defer s.Close()
+			if err = spec.resolveNodes(c, g, s); err != nil {
+				return err
+			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
 				return err
@@ -1241,6 +1379,11 @@ func init() {
 				return "", "", err
 			}
 			defer s.Close()
+			if want != nil {
+				if err = want.resolveNodes(c, g, s); err != nil {
+					return "", "", err
+				}
+			}
 			mode := netShow
 			if resume {
 				mode = netWait

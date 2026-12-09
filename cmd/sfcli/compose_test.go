@@ -9,7 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -108,12 +108,7 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 		t.Fatal(err)
 	}
 	defer clear(key.Private)
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-a", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "state"), filepath.Join(root, "node-key")
@@ -382,7 +377,7 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 		t.Fatal("scope denial must happen before submission", reply.Code, reply.Result, err)
 	}
 	original := apply(accept, state.Applied)
-	command, _ := accept.Command()
+	command, _ := accept.SignedCommand()
 	if rights, _, _, ok := view().Principal(command.Actor); ok && rights != 0 {
 		t.Fatal("app admission granted legacy mutation rights")
 	}

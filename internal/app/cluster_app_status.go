@@ -206,18 +206,18 @@ func withClusterAppLive(row observability.ClusterApp, v clusterAppLive) observab
 // network module is off). A reconcile problem wins over the container: an
 // old container may still run while its image is gone.
 func (r *Runtime) clusterAppLiveState(ctx context.Context, app string) (clusterAppLive, bool) {
-	if r.clusterApps == nil {
+	if r.clusterApps.owner == nil {
 		return clusterAppLive{}, false
 	}
 	var v clusterAppLive
-	v.State, v.Reason = r.clusterAppProblems.get(app)
-	if node, refused := r.clusterAppProblems.refusedBy(app); refused {
+	v.State, v.Reason = r.clusterApps.problems.get(app)
+	if node, refused := r.clusterApps.problems.refusedBy(app); refused {
 		v.State, v.Reason, v.RunningOn = "refused", "already-running", node
 		return v, true
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	st, ok, err := r.clusterApps.Status(ctx, app)
+	st, ok, err := r.clusterApps.owner.Status(ctx, app)
 	switch {
 	case err != nil:
 		if v.State == "" {

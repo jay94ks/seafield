@@ -39,7 +39,10 @@ func (v Volumes) originalHolds(s state.State) (map[string]volumeStorageHold, err
 		if e.CapacityBytes > 1<<40 {
 			return nil, ErrCatalog
 		}
-		if !e.State.Deleted() {
+		// A cluster image store is no tenant's original volume: the default
+		// root's limit holds it (imagesRootAdmits), and it starts with no
+		// reservation, which an original limit would refuse.
+		if !e.State.Deleted() && !e.State.Scope().ClusterImages() {
 			holds[key] = volumeStorageHold{e.Native.Spec.Scope.Tenant, e.Native.Spec.Node, e.Native.Spec.NodeKey, e.CapacityBytes}
 		}
 	}
@@ -181,7 +184,11 @@ func (v Volumes) originalAdmissionCode(s state.State, tenant, node string, owner
 		if err != nil {
 			return ""
 		}
-		for _, limit := range []VolumeBackupLimit{v.backupLimits[backupLimitKey("", node)], v.backupLimits[backupLimitKey(tenant, node)]} {
+		limits := []VolumeBackupLimit{v.backupLimits[backupLimitKey("", node)]}
+		if t, own := v.tenantOriginal(tenant, node); own {
+			limits = append(limits, t)
+		}
+		for _, limit := range limits {
 			var used uint64
 			var count uint32
 			for _, h := range holds {
@@ -197,23 +204,58 @@ func (v Volumes) originalAdmissionCode(s state.State, tenant, node string, owner
 		return ""
 	}
 	g, gok := v.backupLimits[backupLimitKey("", node)]
-	t, tok := v.backupLimits[backupLimitKey(tenant, node)]
-	if !gok || !tok || g.Original == nil || t.Original == nil {
+	if bytes == 0 || !gok || g.Original == nil {
 		return "TARGET_VOLUME_LIMIT_MISSING"
 	}
 	return "TARGET_VOLUME_LIMIT_OWNER_CHANGED"
 }
 
-// New reservations require BOTH the current node and tenant policy. Legacy
-// requests with no reservation may only use nodes with no original policy at
-// either level. Enabling a policy never turns an unknown old volume into zero.
+// intakeCode is the plan's answer for a new app Volume of bytes on node: ""
+// when it fits, else a symbolic code naming the missing size or limit, or a
+// full limit. It reads the same limits the later steps check.
+func (v Volumes) intakeCode(s state.State, tenant, node string, owner [32]byte, bytes uint64) string {
+	if !v.admitOriginal(tenant, node, owner, bytes) {
+		return state.RejectionReason(v.originalAdmissionRefusal(tenant, node, owner, bytes))
+	}
+	return v.originalAdmissionCode(s, tenant, node, owner, bytes)
+}
+
+// New reservations need the node's original policy, and the tenant's too
+// when the tenant has its own row on that node. A tenant without its own row
+// shares the node-wide limit, as tenant quotas do (#1210). Legacy requests
+// with no reservation may only use nodes with no original policy at either
+// level. Enabling a policy never turns an unknown old volume into zero.
 func (v Volumes) admitOriginal(tenant, node string, owner [32]byte, bytes uint64) bool {
 	g, gok := v.backupLimits[backupLimitKey("", node)]
-	t, tok := v.backupLimits[backupLimitKey(tenant, node)]
+	t, own := v.tenantOriginal(tenant, node)
 	if bytes == 0 {
-		return g.Original == nil && t.Original == nil
+		return g.Original == nil && !own
 	}
-	return bytes <= 1<<40 && gok && tok && g.Owner == owner && t.Owner == owner && g.Original != nil && t.Original != nil
+	return bytes <= 1<<40 && gok && g.Owner == owner && g.Original != nil && (!own || t.Owner == owner)
+}
+
+// tenantOriginal is the tenant's own original policy on node, when it has
+// one; a row without Original sets no volume limit.
+func (v Volumes) tenantOriginal(tenant, node string) (VolumeBackupLimit, bool) {
+	t, ok := v.backupLimits[backupLimitKey(tenant, node)]
+	return t, ok && t.Original != nil
+}
+
+// originalAdmissionRefusal is the typed refusal for a reservation
+// admitOriginal denies: a Volume without a size where a limit exists, a size
+// over 1 TiB (a malformed request, not a missing limit), no node-wide policy,
+// or a policy whose node key changed since it was set.
+func (v Volumes) originalAdmissionRefusal(tenant, node string, owner [32]byte, bytes uint64) state.Code {
+	g, gok := v.backupLimits[backupLimitKey("", node)]
+	switch {
+	case bytes == 0:
+		return state.VolumeSizeRequired
+	case bytes > 1<<40:
+		return state.Invalid
+	case !gok || g.Original == nil:
+		return state.VolumeLimitMissing
+	}
+	return state.VolumeLimitOwnerChanged
 }
 
 func (p Policy) reduceVolumeCapacity(s state.State, v Volumes, op UserOperation) (map[string][]byte, state.Code) {

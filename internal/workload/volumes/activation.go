@@ -20,7 +20,6 @@ import (
 	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/client"
 )
 
 var ErrActivation = errors.New("original volume activation unavailable or unsettled")
@@ -297,7 +296,7 @@ func (s *Activations) container(ctx context.Context, r Activation, nativeID stri
 	if lookup == "" {
 		lookup = id.Name
 	}
-	got, err := s.client.API.ContainerInspect(ctx, lookup, client.ContainerInspectOptions{})
+	got, err := s.client.ContainerInspect(ctx, lookup)
 	if err != nil {
 		return got.Container, err
 	}
@@ -437,7 +436,7 @@ func (s *Activations) Gone(ctx context.Context, r Activation, private ed25519.Pr
 		return Gone{}, ErrActivation
 	}
 	if b.NativeID != "" {
-		if _, err = s.client.API.ContainerInspect(ctx, b.NativeID, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
+		if _, err = s.client.ContainerInspect(ctx, b.NativeID); !cerrdefs.IsNotFound(err) {
 			return Gone{}, errors.Join(ErrActivation, err)
 		}
 	}

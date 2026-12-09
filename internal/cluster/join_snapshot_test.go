@@ -7,8 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,12 +29,7 @@ import (
 // invitation/installation/promotion has its own actual multi-node test.
 func TestRealManagedJoiningReplicationInstallsDirectorySnapshot(t *testing.T) {
 	f := newControlBoundary(t, func(f *controlBoundary) {
-		socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		address := socket.LocalAddr().String()
-		_ = socket.Close()
+		address := sfcptest.Port(t)
 		peer := f.peers[sfcp.Identity(f.node.Public)]
 		peer.Endpoint = address
 		f.peers[peer.Key] = peer
@@ -89,7 +84,7 @@ func TestRealManagedJoiningReplicationInstallsDirectorySnapshot(t *testing.T) {
 	_ = json.Unmarshal(raw, &change)
 	operation := control.UserOperation{Schema: 1, Session: session, At: 2, Epoch: 1, RequestID: "invite-snapshot", Change: change}
 	operation.Signature = ed25519.Sign(f.client.Private, control.OperationBytes(operation))
-	cmd, err := operation.Command()
+	cmd, err := operation.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

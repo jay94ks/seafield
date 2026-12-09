@@ -45,6 +45,7 @@ version: 1
 id: $NAME
 data: /var/lib/sfc
 listen: "$(h X-Sfc-Endpoint)"
+bind: "0.0.0.0:$(h X-Sfc-Endpoint | sed 's/.*://')"
 dial: false
 YAML
 sfcd --config /etc/sfc/node.yaml join --cluster "$(h X-Sfc-Cluster)" \

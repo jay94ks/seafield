@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { tr } from '../i18n';
 
 // 망 › 도메인 이름의 직접 더한 이름(A·AAAA·CNAME·TXT·MX·SRV·CAA). PATCH …/dns/records로 읽은 revision 기준의 변경분(remove·add)만 보낸다.
 // 규칙(docs/reference/web-api/50-network-dns-names.md): value는 zone 파일 형식 한 줄이고 sfcd가 정규형(miekg/dns 출력)으로 바꿔 둔다.
@@ -7,23 +8,23 @@
 
 export type RecordType = 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX' | 'SRV' | 'CAA';
 export const RECORD_TYPES: [RecordType, string, string][] = [
-  ['A', 'A · IPv4 주소', '주소'],
-  ['AAAA', 'AAAA · IPv6 주소', '주소'],
-  ['CNAME', 'CNAME · 다른 이름으로', '하나만 · 같은 이름에 다른 종류 못 둠'],
-  ['TXT', 'TXT · 글', '따옴표 문자열 · 전체 1024바이트'],
-  ['MX', 'MX · 메일 서버', '우선순위 + 노드 이름'],
-  ['SRV', 'SRV · 서비스 위치', '우선순위 · 가중치 · 포트 · 대상'],
-  ['CAA', 'CAA · 인증서 발급 허용', '플래그 0·128 · 태그 · 값 255바이트'],
+  ['A', tr('A · IPv4 주소'), tr('주소')],
+  ['AAAA', tr('AAAA · IPv6 주소'), tr('주소')],
+  ['CNAME', tr('CNAME · 다른 이름으로'), tr('하나만 · 같은 이름에 다른 종류 못 둠')],
+  ['TXT', tr('TXT · 글'), tr('따옴표 문자열 · 전체 1024바이트')],
+  ['MX', tr('MX · 메일 서버'), tr('우선순위 + 노드 이름')],
+  ['SRV', tr('SRV · 서비스 위치'), tr('우선순위 · 가중치 · 포트 · 대상')],
+  ['CAA', tr('CAA · 인증서 발급 허용'), tr('플래그 0·128 · 태그 · 값 255바이트')],
 ];
 /** 종류별 값 칸 이름(한 줄의 칸 순서) */
 export const VALUE_COLS: Record<RecordType, string[]> = {
-  A: ['주소'],
-  AAAA: ['주소'],
-  CNAME: ['대상 이름'],
-  TXT: ['값'],
-  MX: ['우선순위', '메일 서버'],
-  SRV: ['우선순위', '가중치', '포트', '대상'],
-  CAA: ['태그', '값', '플래그'],
+  A: [tr('주소')],
+  AAAA: [tr('주소')],
+  CNAME: [tr('대상 이름')],
+  TXT: [tr('값')],
+  MX: [tr('우선순위'), tr('메일 서버')],
+  SRV: [tr('우선순위'), tr('가중치'), tr('포트'), tr('대상')],
+  CAA: [tr('태그'), tr('값'), tr('플래그')],
 };
 export const MAX_SET = 8;
 export const MAX_RECORDS = 64;
@@ -196,44 +197,44 @@ export function composeValue(type: RecordType, parts: string[]): { value?: strin
   const [a = '', b = '', c = '', d = ''] = parts.map((x) => x.trim());
   switch (type) {
     case 'A':
-      return IPV4.test(a) && a !== '0.0.0.0' && a !== '255.255.255.255' && !/^2(2[4-9]|3\d)\./.test(a) ? { value: a } : { error: `IPv4 주소가 아닙니다(0.0.0.0·멀티캐스트 제외): ${a}` };
+      return IPV4.test(a) && a !== '0.0.0.0' && a !== '255.255.255.255' && !/^2(2[4-9]|3\d)\./.test(a) ? { value: a } : { error: tr('IPv4 주소가 아닙니다(0.0.0.0·멀티캐스트 제외): {a}', { a: a }) };
     case 'AAAA': {
       const v = ipv6(a);
-      return v && !v6bad(v) ? { value: v } : { error: `IPv6 주소가 아닙니다(::·멀티캐스트·IPv4 매핑 제외): ${a}` };
+      return v && !v6bad(v) ? { value: v } : { error: tr('IPv6 주소가 아닙니다(::·멀티캐스트·IPv4 매핑 제외): {a}', { a: a }) };
     }
     case 'CNAME': {
       const v = target(a);
-      return v ? { value: v } : { error: '대상은 example.org처럼 전체 이름으로 씁니다.' };
+      return v ? { value: v } : { error: tr('대상은 example.org처럼 전체 이름으로 씁니다.') };
     }
     case 'MX': {
       const p = u16(a);
       const h = target(b);
-      if (p === undefined) return { error: '우선순위는 0–65535입니다.' };
-      return h ? { value: `${p} ${h}` } : { error: '메일 서버는 mail.example.org처럼 전체 이름으로 씁니다.' };
+      if (p === undefined) return { error: tr('우선순위는 0–65535입니다.') };
+      return h ? { value: `${p} ${h}` } : { error: tr('메일 서버는 mail.example.org처럼 전체 이름으로 씁니다.') };
     }
     case 'SRV': {
       const [p, w, port] = [u16(a), u16(b), u16(c)];
       const h = target(d);
-      if (p === undefined || w === undefined || port === undefined) return { error: '우선순위·가중치·포트는 0–65535입니다.' };
-      return h ? { value: `${p} ${w} ${port} ${h}` } : { error: '대상은 db.example.org처럼 전체 이름으로 씁니다.' };
+      if (p === undefined || w === undefined || port === undefined) return { error: tr('우선순위·가중치·포트는 0–65535입니다.') };
+      return h ? { value: `${p} ${w} ${port} ${h}` } : { error: tr('대상은 db.example.org처럼 전체 이름으로 씁니다.') };
     }
     case 'CAA': {
       const tag = a.toLowerCase();
       const flag = c === '' ? 0 : /^\d+$/.test(c) ? Number(c) : -1;
-      if (!['issue', 'issuewild', 'iodef'].includes(tag)) return { error: '태그는 issue · issuewild · iodef 중 하나입니다.' };
-      if (flag !== 0 && flag !== 128) return { error: '플래그는 0이나 128입니다.' };
+      if (!['issue', 'issuewild', 'iodef'].includes(tag)) return { error: tr('태그는 issue · issuewild · iodef 중 하나입니다.') };
+      if (flag !== 0 && flag !== 128) return { error: tr('플래그는 0이나 128입니다.') };
       const raw = b.startsWith('"') ? unquoteAll(b) : [utf8.encode(b)];
-      if (!raw || raw.length !== 1) return { error: '값은 따옴표 없이 하나만 씁니다.' };
-      if (raw[0].length > 255) return { error: 'CAA 값은 255바이트까지입니다.' };
+      if (!raw || raw.length !== 1) return { error: tr('값은 따옴표 없이 하나만 씁니다.') };
+      if (raw[0].length > 255) return { error: tr('CAA 값은 255바이트까지입니다.') };
       return { value: `${flag} ${tag} ${quote(raw[0])}` };
     }
     case 'TXT': {
       const raw = a.startsWith('"') ? unquoteAll(a) : [utf8.encode(a)];
-      if (!raw) return { error: '따옴표 문자열은 "a" "b"처럼 씁니다.' };
+      if (!raw) return { error: tr('따옴표 문자열은 "a" "b"처럼 씁니다.') };
       const cs = raw.flatMap(chunks);
-      if (cs.length > 16) return { error: '조각이 16개를 넘습니다(255바이트 조각).' };
+      if (cs.length > 16) return { error: tr('조각이 16개를 넘습니다(255바이트 조각).') };
       const value = cs.map(quote).join(' ');
-      if (value.length > 1024) return { error: '값이 너무 깁니다(전체 1024바이트까지, 한글 한 글자는 저장 형식으로 12바이트).' };
+      if (value.length > 1024) return { error: tr('값이 너무 깁니다(전체 1024바이트까지, 한글 한 글자는 저장 형식으로 12바이트).') };
       return { value };
     }
   }
@@ -323,20 +324,20 @@ export function checkSpec(spec: RecordSpec, ctx: { zone: string; net: string; ot
   const z = nodot(ctx.zone);
   const out: SpecCheck = { values: [] };
   const n = nameOf(spec.name, z);
-  if (n.outside) out.name = `${ctx.net}의 도메인 영역(${z}) 안의 이름만 더할 수 있습니다`;
-  else if (n.rel === 'ns') out.name = `ns.${z}는 이름 확인 서버가 쓰는 이름이라 더할 수 없습니다`;
-  else if (n.rel && !hostOk(n.rel)) out.name = '이름은 www나 _ldap._tcp처럼 영문 소문자·숫자·-·_로 씁니다.';
+  if (n.outside) out.name = tr('{net}의 도메인 영역({z}) 안의 이름만 더할 수 있습니다', { net: ctx.net, z: z });
+  else if (n.rel === 'ns') out.name = tr('ns.{z}는 이름 확인 서버가 쓰는 이름이라 더할 수 없습니다', { z: z });
+  else if (n.rel && !hostOk(n.rel)) out.name = tr('이름은 www나 _ldap._tcp처럼 영문 소문자·숫자·-·_로 씁니다.');
   else out.rel = n.rel;
   if (out.rel !== undefined) {
     const full = fullName(out.rel, z);
     const same = ctx.editing && ctx.editing.name === out.rel && ctx.editing.type === spec.type;
     const at = ctx.others.filter((g) => g.name === out.rel);
-    if (spec.type === 'CNAME' && out.rel === '') out.type = `도메인 영역 자체(${z})에는 CNAME을 둘 수 없습니다`;
-    else if (spec.type === 'CNAME' && at.some((g) => g.type !== 'CNAME')) out.type = `${full}에 이미 ${TYPE_JOIN(at.filter((g) => g.type !== 'CNAME').map((g) => g.type))}가 있어 CNAME을 둘 수 없습니다`;
-    else if (spec.type !== 'CNAME' && at.some((g) => g.type === 'CNAME')) out.type = `${full}에 이미 CNAME이 있어 ${spec.type}를 둘 수 없습니다`;
-    else if (at.some((g) => g.type === spec.type)) out.type = `${full}에 이미 ${spec.type}가 있습니다. 그 줄을 고쳐 값을 더하세요`;
+    if (spec.type === 'CNAME' && out.rel === '') out.type = tr('도메인 영역 자체({z})에는 CNAME을 둘 수 없습니다', { z: z });
+    else if (spec.type === 'CNAME' && at.some((g) => g.type !== 'CNAME')) out.type = tr('{full}에 이미 {TYPE_JOIN}가 있어 CNAME을 둘 수 없습니다', { full: full, TYPE_JOIN: TYPE_JOIN(at.filter((g) => g.type !== 'CNAME').map((g) => g.type)) });
+    else if (spec.type !== 'CNAME' && at.some((g) => g.type === 'CNAME')) out.type = tr('{full}에 이미 CNAME이 있어 {type}를 둘 수 없습니다', { full: full, type: spec.type });
+    else if (at.some((g) => g.type === spec.type)) out.type = tr('{full}에 이미 {type}가 있습니다. 그 줄을 고쳐 값을 더하세요', { full: full, type: spec.type });
     const kept = ctx.editing && ctx.editing.name === out.rel;
-    if (!same && !kept && ctx.appNames.includes(out.rel)) out.name = `앱 서비스가 이미 쓰는 이름입니다: ${full}`;
+    if (!same && !kept && ctx.appNames.includes(out.rel)) out.name = tr('앱 서비스가 이미 쓰는 이름입니다: {full}', { full: full });
   }
   const filled = spec.rows.filter((r) => r.some((x) => x.trim()));
   const errs: string[] = [];
@@ -346,14 +347,14 @@ export function checkSpec(spec: RecordSpec, ctx: { zone: string; net: string; ot
     else if (c.error) errs.push(c.error);
   }
   out.values = [...new Set(out.values)];
-  if (!filled.length) errs.push(spec.type === 'CNAME' ? '대상 이름을 적으세요.' : '값을 하나 이상 적으세요.');
-  if (spec.type === 'CNAME' && filled.length > 1) errs.push('CNAME은 대상 하나만 둡니다.');
-  if (filled.length > MAX_SET) errs.push(`한 이름·종류에 값은 ${MAX_SET}개까지입니다.`);
+  if (!filled.length) errs.push(spec.type === 'CNAME' ? tr('대상 이름을 적으세요.') : tr('값을 하나 이상 적으세요.'));
+  if (spec.type === 'CNAME' && filled.length > 1) errs.push(tr('CNAME은 대상 하나만 둡니다.'));
+  if (filled.length > MAX_SET) errs.push(tr('한 이름·종류에 값은 {MAX_SET}개까지입니다.', { MAX_SET: MAX_SET }));
   if (errs.length) out.value = [...new Set(errs)];
   const t = spec.ttl.trim();
   if (t) {
     if (/^\d+$/.test(t) && Number(t) >= 1 && Number(t) <= 3600) out.ttl = Number(t);
-    else out.ttlError = 'TTL은 1–3600초입니다.';
+    else out.ttlError = tr('TTL은 1–3600초입니다.');
   }
   return out;
 }

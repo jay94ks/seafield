@@ -66,7 +66,7 @@ func (c *providerKeyCache) sweep(now time.Time, revision uint64) {
 
 // Errors of providerKey, mapped by writeProviderKeyError.
 var (
-	errBorrowMissing   = errors.New("the web automation account has no borrow key registered")
+	errBorrowMissing   = errors.New("the web automation account or its borrow key is not set up: create and register it in 설정 › 자동 작업 계정 (/system/automation)")
 	errProviderMissing = errors.New("no such provider account with this feature")
 )
 

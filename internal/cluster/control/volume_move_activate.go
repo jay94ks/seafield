@@ -12,7 +12,10 @@ import (
 // Owner publication, Arm, and the original Inventory's target execution are
 // one FSM candidate. A failed plan/claim transition publishes none of them.
 func (p Policy) activateMoveApp(s state.State, v Volumes, j VolumeMove) (map[string][]byte, state.Code) {
-	writes, code, _ := p.activateMoveAppReason(s, v, j)
+	writes, code, why := p.activateMoveAppReason(s, v, j)
+	if code == state.ConditionFailed && why != "" {
+		return state.Refuse("the volume move cannot activate the app: " + why)
+	}
 	return writes, code
 }
 
@@ -90,7 +93,7 @@ func (p Policy) activateMoveAppReason(s state.State, v Volumes, j VolumeMove) (m
 	}
 	entryKey := appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App)
 	entry := a.entries[entryKey]
-	command, err := j.Origin.Command()
+	command, err := EntryCommand(j.Origin)
 	if err != nil {
 		return nil, state.Invalid, "ORIGIN_COMMAND"
 	}

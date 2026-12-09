@@ -92,10 +92,16 @@ func (p Policy) Members(s state.State) (membership.Directory, error) {
 		return membership.New(p.Cluster, p.Genesis)
 	}
 	checked := p.membersKey(raw, revision)
+	if d, ok := decodedMembers.get(checked); ok {
+		// The same bytes, revision and policy as the last full decode: hand
+		// out a copy, so callers still own what they change.
+		return d, nil
+	}
 	if checkedMembers.has(checked) {
 		// The same bytes passed every check below under this policy before;
 		// only the decode is repeated, so callers still own their copy.
 		if d, err := membership.DecodeChecked(raw); err == nil {
+			decodedMembers.put(checked, d)
 			return d, nil
 		}
 	}
@@ -107,7 +113,37 @@ func (p Policy) Members(s state.State) (membership.Directory, error) {
 		return membership.Directory{}, err
 	}
 	checkedMembers.add(checked)
+	decodedMembers.put(checked, d)
 	return d, nil
+}
+
+// decodedMembers keeps the last checked directory Members decoded, under
+// the same key as checkedMembers (the bytes, their revision and the
+// policy). Every pass of every loop reads the directory, and decoding it
+// again was the largest idle cost left. It holds one entry: the current
+// view is what callers read. Get and put copy (Directory.Clone).
+var decodedMembers = &membersMemo{}
+
+type membersMemo struct {
+	mu  sync.Mutex
+	key [32]byte
+	d   membership.Directory
+	ok  bool
+}
+
+func (m *membersMemo) get(key [32]byte) (membership.Directory, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.ok || m.key != key {
+		return membership.Directory{}, false
+	}
+	return m.d.Clone(), true
+}
+
+func (m *membersMemo) put(key [32]byte, d membership.Directory) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.key, m.d, m.ok = key, d.Clone(), true
 }
 
 // membersKey names one members checkpoint under this policy: the bytes,
@@ -227,13 +263,18 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 		return p.beginNodeDrain(s, op, cmd)
 	case "invite-node":
 		var target NodeInvitation
-		if op.Change.Expected != 0 || canonical(op.Change.Payload, &target) != nil {
+		// The client picks the new server's id: a random nodeid, never one
+		// given before (Invite checks); Name is how people refer to it. A
+		// name-shaped id with no name (a test's fixed id) names itself.
+		if op.Change.Expected != 0 || canonical(op.Change.Payload, &target) != nil || !lifecycle.ValidID(target.Peer.ID) || target.Peer.Name != "" && !config.ValidNodeName(string(target.Peer.Name)) {
 			return nil, state.Invalid
 		}
 		r, rerr := p.Resources(s)
 		if rerr != nil {
 			return nil, state.Invalid
 		}
+		// A server that left keeps its id and records; its name is free at
+		// once (devel/design/node-internal-id.md).
 		d, err = d.Invite(target.Peer, target.JoinID, r.Networks.TunnelAddressesInUse())
 	case "cancel-node-invite":
 		var target NodeSelection

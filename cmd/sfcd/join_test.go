@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +20,7 @@ import (
 	"github.com/jay94ks/seafield/internal/app"
 	"github.com/jay94ks/seafield/internal/bootstrap"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -42,12 +43,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 	defer clear(admin.Private)
 	vacant := func() string {
 		t.Helper()
-		p, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := p.LocalAddr().String()
-		_ = p.Close()
+		a := sfcptest.Port(t)
 		return a
 	}
 	c := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
@@ -91,7 +87,8 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(targetKey.Private)
-	target := config.Peer{ID: "target", Key: targetKey.Actor(), Endpoint: vacant()}
+	// A client picks the new server's id; its name is how people call it.
+	target := config.Peer{ID: nodeid.Derive(clusterID, "test/target").String(), Name: "target", Key: targetKey.Actor(), Endpoint: vacant()}
 	raw, _ := control.ChangeBytes("invite-node", "admin", 0, control.NodeInvitation{Peer: target, JoinID: "join-target"})
 	var ch control.Change
 	_ = json.Unmarshal(raw, &ch)
@@ -112,7 +109,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 	if err = os.WriteFile(invFile, invitation, 0600); err != nil {
 		t.Fatal(err)
 	}
-	nodeText := fmt.Sprintf("version: 1\nid: target\ndata: target-state\nlisten: '%s'\n", target.Endpoint)
+	nodeText := fmt.Sprintf("version: 1\nname: target\ndata: target-state\nlisten: '%s'\n", target.Endpoint)
 	if err = os.WriteFile(nodeFile, []byte(nodeText), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +184,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(lostKey.Private)
-	lost := config.Peer{ID: "lost-target", Key: lostKey.Actor(), Endpoint: vacant()}
+	lost := config.Peer{ID: nodeid.Derive(clusterID, "test/lost-target").String(), Name: "lost-target", Key: lostKey.Actor(), Endpoint: vacant()}
 	raw, _ = control.ChangeBytes("invite-node", "admin", 0, control.NodeInvitation{Peer: lost, JoinID: "join-lost"})
 	_ = json.Unmarshal(raw, &ch)
 	op, err = client.Prepare(ctx, peer, session, "invite-lost", ch)
@@ -207,7 +204,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 	if err = os.WriteFile(invFile, invitation, 0600); err != nil {
 		t.Fatal(err)
 	}
-	lostText := strings.NewReplacer("id: target", "id: lost-target", "target-state", "lost-state", target.Endpoint, lost.Endpoint).Replace(nodeText)
+	lostText := strings.NewReplacer("name: target", "name: lost-target", "target-state", "lost-state", target.Endpoint, lost.Endpoint).Replace(nodeText)
 	if err = os.WriteFile(nodeFile, []byte(lostText), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +260,9 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 		}
 		entry, ok := directory.Entry(lost.ID)
 		if ok && entry.Phase == "ready" {
-			index = current.State.Index()
+			// The join's own effect is the members book; other books (reports,
+			// liveness) may commit meanwhile and must not fail the test.
+			index = current.State.Object(control.MembersKey).Revision
 			break
 		}
 		select {
@@ -285,7 +284,7 @@ func TestManagedJoinCLIOriginalAckPinsAndSameRoot(t *testing.T) {
 		t.Fatal("unobserved ACK reply replaced original proof", err)
 	}
 	view, err = source.Engine().Read(ctx, true)
-	if err != nil || view.State.Index() != index {
+	if err != nil || view.State.Object(control.MembersKey).Revision != index {
 		t.Fatal("lost ACK resume repeated effect", err)
 	}
 	t.Log("actual install ACK committed but its reply was unread/cancelled; same DB/original ACK and CLI resume produced zero new shared effects")

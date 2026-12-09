@@ -16,6 +16,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/web/dns"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
@@ -27,7 +28,8 @@ import (
 // assignments (store.DNSDomain). A registered domain without a connection
 // has provider null; its records cannot be read or changed here, and its
 // certificates are issued by HTTP-01 only. Registering and removing a
-// domain are add-domain / remove-domain, signed by the logged-in user.
+// domain are ingress-tree-change domain-add / domain-remove (cluster
+// scope), signed by the logged-in user.
 
 // clusterDomainView is one row of GET /dns/domains (src/api/dns.ts DnsDomain).
 type clusterDomainView struct {
@@ -53,13 +55,17 @@ type domainProviderView struct {
 // clusterDomains is what one read of the store gives the domain screens.
 type clusterDomains struct {
 	Revision uint64
-	Domains  []certstore.Domain
+	Domains  []clusterDomain // the ingress tree's domain points, sorted
 	Certs    []certstore.PublicEntry
 	Names    map[string]string // user ID → username
 }
 
+// clusterDomain is one domain point of the ingress tree: Tenant is its
+// owner, empty for a cluster-level domain.
+type clusterDomain struct{ Name, Tenant string }
+
 func (c *clusterDomains) has(name string) bool {
-	return slices.ContainsFunc(c.Domains, func(d certstore.Domain) bool { return d.Name == name })
+	return slices.ContainsFunc(c.Domains, func(d clusterDomain) bool { return d.Name == name })
 }
 
 // linked returns the hosts and certificate IDs linked under domain.
@@ -86,7 +92,7 @@ func (c *clusterDomains) linkedIDs() map[string]bool {
 	return out
 }
 
-// readClusterDomains reads the domain list (first store page) and every
+// readClusterDomains reads the domain points of the ingress tree and every
 // certificate, as the caller's session (system administrators only).
 func readClusterDomains(ctx context.Context, c sfc.Conn, withNames bool) (*clusterDomains, error) {
 	for try := 0; ; try++ {
@@ -105,7 +111,11 @@ func readClusterDomains(ctx context.Context, c sfc.Conn, withNames bool) (*clust
 		if again.Revision != p.Revision && try+1 < certMaxTries {
 			continue
 		}
-		out := &clusterDomains{Revision: again.Revision, Domains: again.Domains, Certs: certs}
+		v, err := c.IngressTree(ctx, control.IngressClusterScope)
+		if err != nil {
+			return nil, err
+		}
+		out := &clusterDomains{Revision: again.Revision, Domains: treeDomains(v.View.Tree), Certs: certs}
 		if withNames {
 			out.Names = usernames(ctx, c)
 		}
@@ -132,12 +142,8 @@ func (s *Server) domainRow(cd *clusterDomains, name string, conn *store.DNSDomai
 		v.Unicode = u
 	}
 	if cd != nil {
-		if i := slices.IndexFunc(cd.Domains, func(d certstore.Domain) bool { return d.Name == name }); i >= 0 {
-			d := cd.Domains[i]
-			v.Registered, v.AddedBy, v.AddedAt = true, d.AddedBy, rfc(d.AddedAt)
-			if n := cd.Names[d.AddedBy]; n != "" {
-				v.AddedBy = n
-			}
+		if cd.has(name) {
+			v.Registered = true
 		}
 		hosts, certs := cd.linked(name)
 		v.Hosts, v.Certificates = len(hosts), len(certs)
@@ -234,11 +240,23 @@ func normalizeDomainInput(raw string) (string, error) {
 	return "", &httpErr{http.StatusUnprocessableEntity, "invalid-domain", "not a registrable domain name or IP address"}
 }
 
-// domainChange sends add-domain or remove-domain for name at revision as
-// the caller and maps a change that did not apply.
-func (s *Server) domainChange(ctx context.Context, c sfc.Conn, ws *webSession, action, name string, revision uint64) error {
-	raw, _ := json.Marshal(control.DomainChange{Name: name})
-	ch := sfc.Change{Schema: 1, Action: action, Principal: ws.user.ID, Expected: revision, Payload: raw}
+// domainChange adds (add) or removes the cluster-level domain point name in
+// the ingress tree as the caller (ingress-tree-change domain-add /
+// domain-remove at the cluster scope root) and maps a change that did not
+// apply.
+func (s *Server) domainChange(ctx context.Context, c sfc.Conn, ws *webSession, add bool, name string) error {
+	read, err := c.IngressTree(ctx, control.IngressClusterScope)
+	if err != nil {
+		return err
+	}
+	op := tree.Op{Op: tree.OpDomainRemove, Address: name}
+	if add {
+		op.Op = tree.OpDomainAdd
+		op.Value, _ = json.Marshal(tree.DomainValue{Owner: tree.Owner{Kind: tree.OwnerCluster}})
+	}
+	action := sfc.ActionIngressTreeChange
+	raw, _ := json.Marshal(control.IngressTreeChange{Scope: control.IngressClusterScope, Ops: []tree.Op{op}})
+	ch := sfc.Change{Schema: 1, Action: action, Principal: ws.user.ID, Expected: read.View.Roots[control.IngressClusterScope], Payload: raw}
 	who, err := c.Whoami(ctx)
 	if err != nil {
 		return err
@@ -259,6 +277,23 @@ func (s *Server) domainChange(ctx context.Context, c sfc.Conn, ws *webSession, a
 	return &httpErr{http.StatusServiceUnavailable, "unknown", "sfcd did not answer; operation " + o.ID + " keeps the signed original, read its result"}
 }
 
+// lookupDomain reads one domain of the provider account: only that one
+// when the provider can, else from the whole list.
+func lookupDomain(ctx context.Context, prov dns.Provider, domain string) (dns.Domain, bool, error) {
+	if l, ok := prov.(dns.DomainLookup); ok {
+		return l.LookupDomain(ctx, domain)
+	}
+	ds, err := prov.ListDomains(ctx)
+	if err != nil {
+		return dns.Domain{}, false, err
+	}
+	i := slices.IndexFunc(ds, func(d dns.Domain) bool { return d.Name == domain })
+	if i < 0 {
+		return dns.Domain{}, false, nil
+	}
+	return ds[i], true, nil
+}
+
 // checkProviderZone checks that provider p serves domain's zone and returns
 // the provider's minimum TTL. It writes the error itself.
 func (s *Server) checkProviderZone(w http.ResponseWriter, r *http.Request, p *store.DNSProvider, domain string) (minTTL int, ok bool) {
@@ -268,17 +303,16 @@ func (s *Server) checkProviderZone(w http.ResponseWriter, r *http.Request, p *st
 	}
 	ctx, cancel := s.dnsCtx(r)
 	defer cancel()
-	ds, err := prov.ListDomains(ctx)
+	d, found, err := lookupDomain(ctx, prov, domain)
 	if err != nil {
 		writeDNSError(w, err)
 		return 0, false
 	}
-	i := slices.IndexFunc(ds, func(d dns.Domain) bool { return d.Name == domain })
-	if i < 0 {
+	if !found {
 		writeError(w, http.StatusNotFound, "missing", "the provider account has no such domain")
 		return 0, false
 	}
-	if !ds[i].HasZone {
+	if !d.HasZone {
 		writeError(w, http.StatusConflict, "zone-elsewhere", "this domain's DNS is not served by this provider")
 		return 0, false
 	}
@@ -290,8 +324,8 @@ func (s *Server) checkProviderZone(w http.ResponseWriter, r *http.Request, p *st
 }
 
 // POST /dns/domains {domain, provider?, defaultTtl?, assignments?} → 201
-// {domain, linked}. The domain is registered in the cluster list (add-domain
-// as the caller) when it is not there yet; with provider the connection is
+// {domain, linked}. The domain is registered in the cluster list (tree
+// domain-add as the caller) when it is not there yet; with provider the connection is
 // saved too. linked counts the certificates that gained a link.
 func (s *Server) handleDNSAddDomain(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
@@ -356,7 +390,7 @@ func (s *Server) handleDNSAddDomain(w http.ResponseWriter, r *http.Request, ws *
 			after = before
 			return nil
 		}
-		if err := s.domainChange(ctx, c, ws, sfc.ActionAddDomain, name, before.Revision); err != nil {
+		if err := s.domainChange(ctx, c, ws, true, name); err != nil {
 			return err
 		}
 		after, err = readClusterDomains(ctx, c, true)
@@ -395,7 +429,7 @@ func (s *Server) handleDNSAddDomain(w http.ResponseWriter, r *http.Request, ws *
 }
 
 // DELETE /dns/domains/{domain} → {unlinkedHosts, unlinkedCertificates}.
-// remove-domain as the caller (never refused for links: certificates under
+// tree domain-remove as the caller (never refused for links: certificates under
 // it only lose them) and the web connection is dropped. Records at the
 // provider stay.
 func (s *Server) handleDNSDeleteDomain(w http.ResponseWriter, r *http.Request, ws *webSession) {
@@ -423,7 +457,7 @@ func (s *Server) handleDNSDeleteDomain(w http.ResponseWriter, r *http.Request, w
 			after = before
 			return nil
 		}
-		if err := s.domainChange(ctx, c, ws, sfc.ActionRemoveDomain, name, before.Revision); err != nil {
+		if err := s.domainChange(ctx, c, ws, false, name); err != nil {
 			return err
 		}
 		after, err = readClusterDomains(ctx, c, false)
@@ -571,8 +605,8 @@ func (s *Server) handleDNSDeleteDomainProvider(w http.ResponseWriter, r *http.Re
 func registeredDomains(ctx context.Context, ws *webSession) map[string]bool {
 	out := map[string]bool{}
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
-		p, err := c.QueryCertificates(ctx, control.CertificateQuery{})
-		for _, d := range p.Domains {
+		v, err := c.IngressTree(ctx, control.IngressClusterScope)
+		for _, d := range treeDomains(v.View.Tree) {
 			out[d.Name] = true
 		}
 		return err
@@ -583,16 +617,44 @@ func registeredDomains(ctx context.Context, ws *webSession) map[string]bool {
 	return out
 }
 
-// orderDomains reads the registered cluster domain names as ws for an ACME
-// preflight.
+// orderDomains reads the registered domain names (the ingress tree's
+// domain points) as ws for an ACME preflight.
 func (s *Server) orderDomains(ctx context.Context, ws *webSession) ([]string, error) {
 	var out []string
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
-		p, err := c.QueryCertificates(ctx, control.CertificateQuery{})
-		for _, d := range p.Domains {
-			out = append(out, d.Name)
-		}
+		v, err := c.IngressTree(ctx, control.IngressClusterScope)
+		out = ingressDomains(v.View.Tree)
 		return err
 	})
 	return out, err
+}
+
+// acmeResponderSet reads, as ws, whether the cluster has an HTTP-01
+// responder address: ingress forwards the challenge path only there.
+func acmeResponderSet(ctx context.Context, ws *webSession) (bool, error) {
+	set := false
+	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		p, err := c.QueryCertificates(ctx, control.CertificateQuery{})
+		set = p.ACMEResponder != nil && p.ACMEResponder.Address != ""
+		return err
+	})
+	return set, err
+}
+
+// treeDomains lists the domain points of t, sorted by name.
+func treeDomains(t tree.Tree) []clusterDomain {
+	var out []clusterDomain
+	for _, id := range sortedIDs(t.Points) {
+		p := t.Points[id]
+		if p.Kind != tree.PointHost || !p.Domain {
+			continue
+		}
+		d := clusterDomain{Name: p.Address.Host}
+		if p.Owner.Kind == tree.OwnerTenant {
+			d.Tenant = p.Owner.Tenant
+		}
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b clusterDomain) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }

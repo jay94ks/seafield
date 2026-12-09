@@ -192,11 +192,11 @@ func (p Policy) reduceCompactions(s state.State, cmd state.Command) (map[string]
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if c.Full() {
-		return nil, state.ConditionFailed
+	if !c.makeRoom() {
+		return state.Refuse("the compaction records are full of jobs still running")
 	}
 	if _, exists := c.Record(q.Operation); exists {
-		return nil, state.ConditionFailed
+		return state.Refuse("a compaction of that operation exists")
 	}
 	plan, err := p.PlanCompact(s, op.Session, op.At, q.Selection)
 	if err != nil || plan.Target != q.Target {
@@ -209,7 +209,7 @@ func (p Policy) reduceCompactions(s state.State, cmd state.Command) (map[string]
 			}
 			for _, next := range plan.Nodes {
 				if next.Key == n.Key {
-					return nil, state.ConditionFailed
+					return state.Refuse("another compaction holds a selected node")
 				}
 			}
 		}
@@ -234,7 +234,7 @@ func (p Policy) reduceCompactions(s state.State, cmd state.Command) (map[string]
 		}
 	}
 	if reserved > 4<<20 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the compaction records are too large")
 	}
 
 	return p.compactCheckpoint(s, c)

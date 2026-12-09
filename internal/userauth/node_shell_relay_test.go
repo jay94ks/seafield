@@ -115,7 +115,7 @@ func TestNodeShellActualServicesRelayOriginalToCurrentRemoteOwner(t *testing.T) 
 	v := f.read()
 	op := control.UserOperation{Schema: 1, Session: f.session, At: now, Epoch: v.State.ModuleEpoch(), RootRevision: v.State.Object(control.NodeShellKey).Revision, RequestID: "shell-relay-original", Change: change}
 	op.Signature = ed25519.Sign(f.user.Private, control.OperationBytes(op))
-	original, err := op.Command()
+	original, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

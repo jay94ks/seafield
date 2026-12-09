@@ -23,9 +23,11 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/logsub"
 )
 
 // VPS enrollment over the cluster's own ingress (devel/design/vps-nodes.md
@@ -70,6 +72,7 @@ version: 1
 id: $NAME
 data: /var/lib/sfc
 listen: "$(h X-Sfc-Endpoint)"
+bind: "0.0.0.0:$(h X-Sfc-Endpoint | sed 's/.*://')"
 dial: false
 YAML
 sfcd --config /etc/sfc/node.yaml join --cluster "$(h X-Sfc-Cluster)" \
@@ -119,17 +122,23 @@ func (r *Runtime) serveNodeEnroll(w http.ResponseWriter, req *http.Request, sour
 // vpsTarget is what installing a server needs, whether the cluster created
 // the VPS (control.VPSServer) or the operator owns it (control.OwnedVPS).
 type vpsTarget struct {
-	Name, Account, PublicIP, Endpoint, JoinID string
-	Build                                     *control.VPSBuild
-	Invitation                                *membership.Invitation
+	// Node is the id of the server it is or becomes.
+	Name, Node, Account, PublicIP, Endpoint, JoinID string
+	// Managed servers carry what picks the SSH login (vpsLoginFor).
+	Managed    bool
+	InstanceID string
+	SSHKeys    []string
+	Build      *control.VPSBuild
+	Invitation *membership.Invitation
 }
 
-func managedTarget(v control.VPSServer) vpsTarget {
-	return vpsTarget{Name: v.Name, Account: v.Account, PublicIP: v.PublicIP, Endpoint: v.Endpoint(), JoinID: v.JoinID(), Build: v.Build, Invitation: v.Invitation}
+func managedTarget(cluster [32]byte, v control.VPSServer) vpsTarget {
+	return vpsTarget{Name: string(v.Name), Node: v.NodeID(cluster), Account: v.Account, PublicIP: v.PublicIP, Endpoint: v.Endpoint(), JoinID: v.JoinID(), Build: v.Build, Invitation: v.Invitation,
+		Managed: true, InstanceID: v.InstanceID, SSHKeys: v.SSHKeys}
 }
 
-func ownedTarget(v control.OwnedVPS) vpsTarget {
-	return vpsTarget{Name: v.Name, Account: v.Account, PublicIP: v.PublicIP, Endpoint: v.Endpoint(), JoinID: v.JoinID(), Build: v.Build, Invitation: v.Invitation}
+func ownedTarget(cluster [32]byte, v control.OwnedVPS) vpsTarget {
+	return vpsTarget{Name: string(v.Name), Node: v.NodeID(cluster), Account: v.Account, PublicIP: v.PublicIP, Endpoint: v.Endpoint(), JoinID: v.JoinID(), Build: v.Build, Invitation: v.Invitation}
 }
 
 // enrollingVPS finds the installing server name that source may act for:
@@ -141,19 +150,19 @@ func (r *Runtime) enrollingVPS(ctx context.Context, name string, source netip.Ad
 		return cluster.View{}, vpsTarget{}, false
 	}
 	if catalog, err := r.controlPolicy.VPS(v.State); err == nil {
-		if server, ok := catalog.Server(name); ok && server.Phase == control.VPSInstalling && server.PublicIP == source.String() {
-			return v, managedTarget(server), true
+		if server, ok := catalog.Server(nodeid.Name(name)); ok && server.Phase == control.VPSInstalling && server.PublicIP == source.String() {
+			return v, managedTarget(r.controlPolicy.Cluster, server), true
 		}
 	}
 	owned, err := r.controlPolicy.OwnedVPS(v.State)
 	if err != nil {
 		return cluster.View{}, vpsTarget{}, false
 	}
-	server, ok := owned.Server(name)
+	server, ok := owned.Server(nodeid.Name(name))
 	if !ok || server.Phase != control.OwnedInstalling || server.Install == control.OwnedInstallExisting || server.PublicIP == "" || server.PublicIP != source.String() {
 		return cluster.View{}, vpsTarget{}, false
 	}
-	return v, ownedTarget(server), true
+	return v, ownedTarget(r.controlPolicy.Cluster, server), true
 }
 
 // serveVPSScript hands the install script to the installing server that
@@ -249,15 +258,18 @@ func (r *Runtime) serveVPSEnroll(ctx context.Context, w http.ResponseWriter, req
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Sfc-Cluster", hex.EncodeToString(inv.Cluster[:]))
 		w.Header().Set("X-Sfc-Source-Public-Key", hex.EncodeToString(sourceKey[:]))
-		w.Header().Set("X-Sfc-Node", inv.Target.ID)
+		w.Header().Set("X-Sfc-Node", string(inv.Target.Name))
 		w.Header().Set("X-Sfc-Endpoint", inv.Target.Endpoint)
 		_, _ = w.Write(raw)
 	case vpsEnrollWait:
 		vpsEnrollPending(w) // invited; the leader signs the invitation next
 	case vpsEnrollReport:
 		report := control.MemberReport{Action: "vps-enroll", Node: server.Name, Expected: members.Revision, Source: server.PublicIP,
-			Peer: config.Peer{ID: server.Name, Key: q.Key, Endpoint: server.Endpoint}}
-		if err := r.memberReport(ctx, view, report); err != nil && !errors.Is(err, errMemberReportStale) {
+			Peer: vpsEnrollPeer(server.Name, q.Key, server.Endpoint)}
+		err := r.memberReport(ctx, view, report)
+		if errors.Is(err, errMemberReportNotMet) {
+			logsub.Warnf(logsub.Members, "members: vps-enroll of %s refused: %v", server.Name, err)
+		} else if err != nil && !errors.Is(err, errMemberReportStale) {
 			http.Error(w, "try again", http.StatusServiceUnavailable)
 			return
 		}
@@ -283,7 +295,7 @@ func vpsEnrollStep(server vpsTarget, members membership.Directory, key string) v
 		}
 		return vpsEnrollDone
 	}
-	if e, exists := members.Entry(server.Name); exists {
+	if e, exists := vpsMember(members, server.Node); exists {
 		if e.Peer.Key != key {
 			return vpsEnrollConflict
 		}
@@ -300,7 +312,7 @@ func vpsEnrollPending(w http.ResponseWriter) {
 // vpsInvitation signs the join invitation of an enrolled VPS server. Only a
 // voter that is a full member can; the shape is the node-invitation query's.
 func (r *Runtime) vpsInvitation(v cluster.View, d membership.Directory, server vpsTarget) (*membership.Invitation, bool) {
-	target, ok := d.Entry(server.Name)
+	target, ok := d.Entry(server.Node)
 	if !ok || target.Phase != membership.Invited || target.JoinID != server.JoinID {
 		return nil, false
 	}

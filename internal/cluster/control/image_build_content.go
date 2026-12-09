@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -134,7 +133,7 @@ func (p Policy) ImageBuildContentRead(s state.State, session access.Session, at 
 		return ImageBuildContentRead{}, err
 	}
 	root, ok := roots.Root(u.Scope.Root.Node, u.Scope.Root.ID)
-	if !ok || root.Reference(p.Cluster) != u.Scope.Root || !slices.Contains(root.Definition.Tenants, tenant) {
+	if !ok || root.Reference(p.Cluster) != u.Scope.Root || !root.Definition.Allows(tenant) {
 		return ImageBuildContentRead{}, access.ErrDenied
 	}
 	read := ImageBuildContentRead{Session: session, Tenant: tenant, Query: q, After: after, Scope: u.Scope, Seal: v.Fact, Epoch: s.ModuleEpoch()}

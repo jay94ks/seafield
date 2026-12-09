@@ -84,6 +84,9 @@ func (s *Server) handleAddNodeStorage(w http.ResponseWriter, r *http.Request, ws
 			return "", nil, 0, "", invalid("allTenants and tenants cannot be used together")
 		}
 		d := nodestorage.Definition{Node: node, ID: req.ID, Path: req.Path, Tenants: tenants, AllTenants: req.AllTenants, CapacityBytes: req.CapacityBytes}
+		if err := storageConflict(ctx, c, d); err != nil {
+			return "", nil, 0, "", err
+		}
 		return sfc.ActionAddNodeStorage, d, 0, "storage/" + node + "/" + req.ID, nil
 	})
 }
@@ -526,4 +529,41 @@ type storageSpaceView struct {
 	Free          uint64 `json:"free"`
 	Available     uint64 `json:"available"`
 	ObservedIndex uint64 `json:"observedIndex"`
+	// Problem: why the node could not use the root at its last check
+	// (path-missing, not-directory, symlink, permission-denied,
+	// unsupported-filesystem, identity-changed, check-failed); the sizes
+	// are then 0. Node memory only: empty for a moment after its restart.
+	Problem *storageProblemView `json:"problem,omitempty"`
+}
+
+type storageProblemView struct {
+	Code string `json:"code"`
+	At   string `json:"at"`
+}
+
+// storageConflict refuses a root sfcd would refuse for its name or path
+// (nodestorage.AddConflict, the rule Add applies; sfcd reports it only as a
+// changed record, RECORD_CHANGED on control/node-storage). Same-filesystem
+// aliases (bind mounts, links) are still sfcd's to find.
+func storageConflict(ctx context.Context, c sfc.Conn, d nodestorage.Definition) error {
+	var roots []nodestorage.Root
+	after := ""
+	for {
+		p, err := c.NodeStorage(ctx, d.Node, after)
+		if err != nil {
+			return err
+		}
+		roots = append(roots, p.Items...)
+		if p.Next == "" || p.Next <= after {
+			break
+		}
+		after = p.Next
+	}
+	switch code, r := nodestorage.AddConflict(roots, d); code {
+	case "NODE_STORAGE_NAME_TAKEN":
+		return invalidCode("storage-name-taken", "the node already has a storage root named "+r.Definition.ID)
+	case "NODE_STORAGE_OVERLAP":
+		return invalidCode("storage-path-overlaps", "path overlaps the storage root "+r.Definition.ID+" ("+r.Definition.Path+"): roots cannot contain each other")
+	}
+	return nil
 }

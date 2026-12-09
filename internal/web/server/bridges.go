@@ -58,6 +58,15 @@ func tenantBridges(ctx context.Context, c sfc.Conn, tenant string) ([]sfc.Bridge
 	}
 }
 
+// memberSources are a network's member rows.
+func memberSources(n *sfc.Network) []tenancy.Network {
+	out := make([]tenancy.Network, 0, len(n.Members))
+	for _, m := range n.Members {
+		out = append(out, m.Source)
+	}
+	return out
+}
+
 var bridgeDirections = []string{string(tenancy.BridgeBoth), string(tenancy.BridgeAToB), string(tenancy.BridgeBToA)}
 
 // POST /t/{t}/bridges {opId, name, network, peer:{tenant?, network},
@@ -140,6 +149,12 @@ func (s *Server) handleBridgeCreate(w http.ResponseWriter, r *http.Request, ws *
 			if changing(peer) {
 				return "", nil, 0, "", &httpErr{http.StatusConflict, "network-changing", "finish the change on " + req.Peer.Network + " first"}
 			}
+			// The same plan check as sfcli: a bridge whose packets would
+			// not fit between its servers is refused. Another tenant's
+			// members are not visible here; its approval checks.
+			if mtu := tenancy.CheckBridgeMTU(memberSources(own), memberSources(peer)); !mtu.Carries() {
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "bridge-mtu", "the bridge would carry no packets: " + mtu.Reason()}
+			}
 		}
 		bridges, _, err := tenantBridges(ctx, c, tenant)
 		if err != nil {
@@ -189,6 +204,9 @@ func (s *Server) handleBridgeSelect(action string) func(http.ResponseWriter, *ht
 				if action == sfc.ActionApproveVirtualBridge {
 					if b.Phase != string(tenancy.BridgePending) || b.B.Tenant != tenant {
 						return "", nil, 0, "", &httpErr{http.StatusConflict, "already-approved", "this tenant has nothing to approve on the bridge"}
+					}
+					if b.MTUReason != "" {
+						return "", nil, 0, "", &httpErr{http.StatusConflict, "bridge-mtu", "the bridge would carry no packets: " + b.MTUReason}
 					}
 				}
 				return action, control.BridgeSelection{Tenant: tenant, Owner: owner, ID: name}, expectedOr(req.Expected, b.Revision), "bridge/" + name, nil

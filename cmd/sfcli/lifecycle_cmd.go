@@ -485,6 +485,11 @@ func lifecycleCheckCommand(g *globals) *cli.Command {
 			if _, err := rand.Read(upload[:]); err != nil {
 				return err
 			}
+			if id, err := g.node(c, s, node); err != nil {
+				return err
+			} else {
+				node = id
+			}
 			ctx, cancel := g.Deadline(c)
 			result, err := s.Client.StageLifecycleSource(ctx, s.Target, s.Stored.Session, node, d, upload, data)
 			cancel()

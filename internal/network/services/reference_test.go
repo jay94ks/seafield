@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -404,5 +406,53 @@ func TestReferencesClosureCannotCrossOwnerTargetEpochOrLifetime(t *testing.T) {
 	}
 	if _, e = d.f.a.ReleaseStatic(target, AddressOwnerClose{}, 231); e == nil {
 		t.Fatal("unsigned native absence")
+	}
+}
+
+// A refused authority names the failing check for the log, here a fence
+// whose required set lost an owner, while Encode keeps the bare ErrLease
+// (lab 2026-12-07: retire-addresses said only "address, time or revision
+// conflict").
+func TestValidationDetailNamesTheFailingFence(t *testing.T) {
+	a, _ := twoDNSOwners(t)
+	target, _ := a.f.a.book.Allocation("web-four")
+	var e error
+	a.f.a, e = a.f.a.BeginStaticRetirement(a.f.c, a.f.n, "admin", a.f.a.Revision(), target, 200)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if detail := a.f.a.ValidationDetail(); detail != "" {
+		t.Fatal("a valid authority has a detail", detail)
+	}
+	bad, e := a.f.a.clone()
+	if e != nil {
+		t.Fatal(e)
+	}
+	f, _ := bad.AddressRetirement(target)
+	f.Required = f.Required[:1]
+	bad.references.Fences[f.ID] = f
+	if _, e = bad.Encode(); e != ErrLease {
+		t.Fatal("Encode did not keep the bare refusal", e)
+	}
+	detail := bad.ValidationDetail()
+	if !strings.Contains(detail, "fence") || !strings.Contains(detail, target.Endpoint) || !strings.Contains(detail, "not required") {
+		t.Fatal("detail does not name the fence", detail)
+	}
+}
+
+// A source on a server whose id starts with a digit is a valid reference
+// source (lab 2026-12-07: b5b/b3's address fence on jay4 8e6b69b6b33a1cf8
+// was refused, and its app down never finished).
+func TestReferenceSourceOnServerIDStartingWithDigit(t *testing.T) {
+	cluster := [32]byte{1}
+	s := Source{Cluster: cluster, Tenant: "b5b", Network: "n3", Pool: "p", Node: "8e6b69b6b33a1cf8", Owner: [32]byte{2}, NetworkGeneration: 1, Prefix: netip.MustParsePrefix("198.19.52.0/28"), Gateway: netip.MustParseAddr("198.19.52.1"), MTU: 1280}
+	if !validReferenceSource(s, cluster) {
+		t.Fatal("a server id starting with a digit was refused")
+	}
+	for _, bad := range []string{"", "8E6B69B6B33A1CF8", "8e6b69b6b33a1cf", "-node"} {
+		s.Node = bad
+		if validReferenceSource(s, cluster) {
+			t.Fatal("a malformed server field was accepted", bad)
+		}
 	}
 }

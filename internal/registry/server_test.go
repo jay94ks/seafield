@@ -149,7 +149,22 @@ func TestRegistryTokenScopeNormalizesOnlySameRepository(t *testing.T) {
 			t.Fatal(scope, err)
 		}
 	}
+	// Docker asks for pull on its mount sources next to the pushed
+	// repository; the token covers only the pushed one.
 	for _, input := range [][]string{
+		{"repository:team/app:pull,push", "repository:team/base:pull"},
+		{"repository:team/base:pull", "repository:team/app:push", "repository:team/app:pull"},
+	} {
+		scope, err := tokenScope(input)
+		if err != nil || scope != "repository:team/app:pull,push" {
+			t.Fatal("mount source", input, scope, err)
+		}
+	}
+	for _, input := range [][]string{
+		{"repository:team/app:pull", "repository:team/base:pull"},
+		{"repository:team/app:push", "repository:team/base:push"},
+		{"repository:team/app:push", "registry:catalog:*"},
+		{"repository:team/app:push", ""},
 		{"repository:team/app:pull", "registry:catalog:*"},
 		{"repository:team/app:pull", ""},
 		{"repository:team/app:pull", "repository:team/app:delete"},
@@ -334,4 +349,61 @@ func TestRegistryServerReplacesCertificateForNewHandshakes(t *testing.T) {
 		t.Fatal("new handshake does not use the renewed pair", err)
 	}
 	_ = conn.Close()
+}
+
+// A push that asks to mount a blob from another repository gets a token for
+// the pushed repository only, and its mount request starts a normal upload.
+func TestRegistryCrossRepositoryMountFallsBackToUpload(t *testing.T) {
+	spec, certificate, client := serverFixture(t)
+	var scope atomic.Value
+	var query atomic.Value
+	auth := Authorization{
+		Check: func(_ context.Context, token string, p Permission) error {
+			if token != "push-access" || p.Repository != "team/app" {
+				return ErrForbidden
+			}
+			return nil
+		},
+		Token: func(_ context.Context, q TokenRequest) (TokenResponse, error) {
+			scope.Store(q.Scope)
+			return TokenResponse{Token: "push-access", ExpiresIn: 30, IssuedAt: time.Now().UTC().Format(time.RFC3339)}, nil
+		},
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query.Store(r.URL.RawQuery)
+		w.WriteHeader(http.StatusAccepted)
+	})
+	server, err := OpenServer(context.Background(), [32]byte{1}, spec, certificate, handler, auth, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close(context.Background()) })
+	q, _ := http.NewRequest("GET", "https://"+spec.Authority+"/token?service="+url.QueryEscape(spec.Authority)+"&scope="+url.QueryEscape("repository:team/app:pull,push")+"&scope="+url.QueryEscape("repository:team/base:pull"), nil)
+	q.SetBasicAuth("alice", "fixture-login")
+	resp, err := client.Do(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || scope.Load() != "repository:team/app:pull,push" {
+		t.Fatal("token with a mount source", resp.StatusCode, scope.Load())
+	}
+	post := func(path string) int {
+		q, _ := http.NewRequest("POST", "https://"+spec.Authority+path, nil)
+		q.Header.Set("Authorization", "Bearer push-access")
+		resp, err := client.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	if code := post("/v2/team/app/blobs/uploads/?mount=" + digest + "&from=team/base"); code != 202 || query.Load() != "" {
+		t.Fatal("mount did not become an upload", code, query.Load())
+	}
+	query.Store("unchanged")
+	if code := post("/v2/team/app/blobs/uploads/?mount=" + digest + "&mount=" + digest); code != 400 || query.Load() != "unchanged" {
+		t.Fatal("repeated mount accepted", code)
+	}
 }

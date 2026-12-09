@@ -50,7 +50,7 @@ func (n *NativeJobs) createNativeContainer(ctx context.Context, identity engine.
 	if lookup == "" {
 		lookup = identity.Name
 	}
-	got, err := n.docker.API.ContainerInspect(ctx, lookup, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, lookup)
 	if cerrdefs.IsNotFound(err) {
 		if r.CreateSent {
 			return reconcile.ErrPending
@@ -106,7 +106,7 @@ func (n *NativeJobs) createNativeContainer(ctx context.Context, identity engine.
 		if err := save(*r); err != nil {
 			return err
 		}
-		got, err = n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+		got, err = n.docker.ContainerInspect(ctx, r.NativeID)
 	}
 	if err != nil {
 		return nativeFailure(ctx)
@@ -127,7 +127,7 @@ func (n *NativeJobs) startNativeContainer(ctx context.Context, identity engine.I
 		return err
 	}
 	defer api.Close()
-	got, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
 		return nativeFailure(ctx)
 	}
@@ -160,7 +160,7 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 		if !r.CreateSent || r.CreateNotSent {
 			return nil
 		}
-		got, err := n.docker.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+		got, err := n.docker.ContainerInspect(ctx, id.Name)
 		if cerrdefs.IsNotFound(err) {
 			return reconcile.ErrPending
 		}
@@ -178,7 +178,7 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 	if r.Removed || r.Waited {
 		return nil
 	}
-	got, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if cerrdefs.IsNotFound(err) {
 		r.AbsentObserved, r.Removed = true, true
 		return save(*r)
@@ -200,13 +200,13 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 			return nativeFailure(ctx)
 		}
 	}
-	wait := n.docker.API.ContainerWait(ctx, r.NativeID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	wait := n.docker.ContainerWait(ctx, r.NativeID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 	select {
 	case result, ok := <-wait.Result:
 		if !ok || result.Error != nil {
 			return ErrStorage
 		}
-		got, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+		got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 		if err != nil {
 			return nativeFailure(ctx)
 		}
@@ -232,7 +232,7 @@ func (n *NativeJobs) removeNativeContainer(ctx context.Context, id engine.Identi
 	if r.NativeID == "" || !r.Waited {
 		return reconcile.ErrPending
 	}
-	got, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if cerrdefs.IsNotFound(err) {
 		r.AbsentObserved, r.Removed = true, true
 		return save(*r)
@@ -250,10 +250,10 @@ func (n *NativeJobs) removeNativeContainer(ctx context.Context, id engine.Identi
 	if err := save(*r); err != nil {
 		return err
 	}
-	if _, err := n.docker.API.ContainerRemove(ctx, r.NativeID, client.ContainerRemoveOptions{}); err != nil {
+	if err := n.docker.ContainerRemove(ctx, r.NativeID, client.ContainerRemoveOptions{}); err != nil {
 		return nativeFailure(ctx)
 	}
-	if _, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
+	if _, err := n.docker.ContainerInspect(ctx, r.NativeID); !cerrdefs.IsNotFound(err) {
 		return reconcile.ErrPending
 	}
 	r.Removed = true

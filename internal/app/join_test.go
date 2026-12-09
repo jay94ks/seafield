@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -115,12 +115,7 @@ func testRealManagedJoin(t *testing.T, streamPlan bool, scenario ...string) {
 	}
 	vacant := func() string {
 		t.Helper()
-		p, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := p.LocalAddr().String()
-		_ = p.Close()
+		a := sfcptest.Port(t)
 		return a
 	}
 	nodeConfig := func(id string) config.Node {
@@ -344,7 +339,7 @@ func testRealManagedJoin(t *testing.T, streamPlan bool, scenario ...string) {
 			return
 		}
 		if len(scenario) > 0 && scenario[0] == "lifecycle-editor" {
-			verifyLifecycleEditorRemoteProvider(t, ctx, a, runtime, client, source, session, policy, submit, root)
+			verifyLifecycleEditorRemoteProvider(t, ctx, a, runtime, client, source, session, policy, submit, wait, root)
 			return
 		}
 		if len(scenario) > 0 && scenario[0] == "task-measurement-identity" {
@@ -415,6 +410,7 @@ func testRealManagedJoin(t *testing.T, streamPlan bool, scenario ...string) {
 		}
 		if len(scenario) > 0 && scenario[0] == "raft-events" {
 			verifyRaftEventIdentity(t, ctx, a, client, session, source, wait)
+			verifyLeaderRaftStatusThroughFollower(t, ctx, a, runtime, client, fresh, n.peer, wait)
 			return
 		}
 		if nativeObservations {

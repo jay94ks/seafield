@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/peercred"
 	"github.com/jay94ks/seafield/internal/sfev"
@@ -80,23 +81,46 @@ func TestSocketLogValuesKeepWhatTheAppHolds(t *testing.T) {
 // renewals and a reopened endpoint, and starts over for a new container.
 func TestSocketHistoryKeepsEveryValueOfTheContainer(t *testing.T) {
 	r := &Runtime{}
-	r.recordServed("task", "c1", 1, map[string]string{"K": "v1"})
-	r.recordServed("task", "c1", 2, map[string]string{"K": "v2"})
-	r.recordServed("task", "c1", 2, map[string]string{"K": "v2"})
+	r.recordServed("task", "c1", time.Time{}, 1, map[string]string{"K": "v1"})
+	r.recordServed("task", "c1", time.Time{}, 2, map[string]string{"K": "v2"})
+	r.recordServed("task", "c1", time.Time{}, 2, map[string]string{"K": "v2"})
 	h := r.secretSockets.served["task"]
 	if h.first != 1 || len(h.values) != 2 || h.values["K"] != "v1" || h.values["K #2"] != "v2" {
 		t.Fatal("history lost a value", h)
 	}
-	r.recordServed("task", "c2", 1, map[string]string{"K": "v3"})
+	r.recordServed("task", "c2", time.Time{}, 1, map[string]string{"K": "v3"})
 	if h := r.secretSockets.served["task"]; len(h.values) != 1 || h.values["K"] != "v3" {
 		t.Fatal("a new container inherited the old one's values", h)
 	}
-	r.recordServed("late", "c1", 3, map[string]string{"K": "v"})
+	r.recordServed("late", "c1", sfcdStarted.Add(-time.Minute), 3, map[string]string{"K": "v"})
 	if _, err := r.secretSocketLogValues(context.Background(), "late"); !errors.Is(err, errSocketHistory) {
 		t.Fatal("history begun after a renewal still masked the logs", err)
 	}
 	r.retainSecretSockets(map[string]bool{"task": true})
 	if _, ok := r.secretSockets.served["late"]; ok {
 		t.Fatal("history of a task gone from this server kept")
+	}
+}
+
+// A container created after this sfcd started was only ever served by it,
+// so its history is complete even when the first value it got was a
+// renewal's (its first fetch failed); an older one needs generation 1.
+func TestSocketHistoryCompleteForContainersThisSfcdCreated(t *testing.T) {
+	before, after := sfcdStarted.Add(-time.Minute), sfcdStarted.Add(time.Second)
+	for _, c := range []struct {
+		created time.Time
+		first   uint64
+		want    bool
+	}{
+		{after, 2, true},
+		{after, 0, true},
+		{before, 1, true},
+		{before, 2, false},
+		{time.Time{}, 3, false},
+		{time.Time{}, 0, false},
+	} {
+		if got := socketHistoryComplete(c.created, c.first); got != c.want {
+			t.Errorf("created %v first %d: complete %v, want %v", c.created, c.first, got, c.want)
+		}
 	}
 }

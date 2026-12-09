@@ -571,13 +571,7 @@ func (s *Server) handleAppIngress(w http.ResponseWriter, r *http.Request, ws *we
 					"task": e.Backend, "reason": reason, "ms": float64(e.DurationMS), "source": e.Source})
 			}
 		}
-		// The history is extra: without it the screen still shows the rest.
-		bh, err := balanceHistory(ctx, lang, c, tenant, app)
-		if err != nil {
-			s.log.Warn("ingress balance history", "err", err, "tenant", tenant, "app", app)
-			bh = []map[string]any{}
-		}
-		out = map[string]any{"instance": instanceShape(m, mt, d.blocks), "metrics": metrics, "errors": errs, "balanceHistory": bh}
+		out = map[string]any{"instance": instanceShape(m, mt, d.blocks), "metrics": metrics, "errors": errs}
 		return nil
 	})
 	if err != nil {
@@ -884,6 +878,11 @@ func (s *Server) handleCreateIngressBlock(w http.ResponseWriter, r *http.Request
 		}
 		if p.Bits() == 0 {
 			writeError(w, http.StatusUnprocessableEntity, "invalid", "scope.sources: 0.0.0.0/0 and ::/0 are refused; block the app instead")
+			return
+		}
+		if b.Tenant == "" {
+			// sfcd keeps a source block per tenant (its apps, or all of them)
+			writeError(w, http.StatusUnprocessableEntity, "source-needs-tenant", "scope.tenant: a source block covers one tenant's apps; pick the tenant (all its apps) or an app")
 			return
 		}
 		b.Scope, b.Source = "source", p.Masked().String()

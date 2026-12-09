@@ -160,7 +160,10 @@ type IncidentOption struct {
 
 // PutIncident stores an incident.
 func (s *Store) PutIncident(in *Incident) (err error) {
-	defer func() { s.changed(err, Change{Kind: "incident", Tenant: in.Tenant, ID: in.ID}) }()
+	defer func() {
+		s.changed(err, Change{Kind: "incident", Tenant: in.Tenant, ID: in.ID})
+		s.approvalChanged(err, in)
+	}()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketIncidents), []byte(in.ID), in)
 	})
@@ -194,10 +197,20 @@ func (s *Store) UpdateIncident(id string, fn func(in *Incident) error) (*Inciden
 		return putJSON(b, []byte(id), &out)
 	})
 	s.changed(err, Change{Kind: "incident", Tenant: out.Tenant, ID: id})
+	s.approvalChanged(err, &out)
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// approvalChanged tells the approvals list about an incident that asks or
+// asked for approval (the incident-action item).
+func (s *Store) approvalChanged(err error, in *Incident) {
+	switch in.Decision.Kind {
+	case "pending", "approved", "rejected", "expired":
+		s.changed(err, Change{Kind: "approval", Tenant: in.Tenant, ID: "incident-action/" + in.ID})
+	}
 }
 
 // ListIncidents returns every incident, newest first.
@@ -400,6 +413,13 @@ type IncidentWatcher struct {
 	State string               `json:"state"`
 	At    time.Time            `json:"at,omitzero"`
 	Error string               `json:"error,omitempty"`
+	// ReadAt: when events were last read through (kept over a cursor
+	// reset or a stop, unlike Since): operations alerts take the events
+	// after it, so a gap in reading does not lose an alert.
+	ReadAt time.Time `json:"readAt,omitzero"`
+	// GapAt: the last round whose events passed a source gap (some
+	// events may be missing).
+	GapAt time.Time `json:"gapAt,omitzero"`
 }
 
 // IncidentSignal is one event the rules still count.

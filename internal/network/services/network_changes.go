@@ -5,6 +5,7 @@ package services
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -194,36 +195,62 @@ func (a Authority) RetireNetwork(c access.Catalog, n tenancy.Networks, actor str
 }
 
 func (a Authority) validateArchives() error {
-	if len(a.archives) > maxRecords {
+	if a.archivesWhy() != "" {
 		return ErrLease
+	}
+	return nil
+}
+
+// archivesWhy names the first archive check that fails, or "". The words
+// are for a log only: validateArchives keeps the bare ErrLease.
+func (a Authority) archivesWhy() string {
+	if len(a.archives) > maxRecords {
+		return "too many archives"
 	}
 	for key, v := range a.archives {
 		n, p := v.Network, v.Closed
-		if key != retiredNetworkKey(n) || n.Generation == 0 || v.ChangeGeneration != n.PendingChange || n.Revision < n.Generation || !n.Draining || v.Revision == 0 || v.Revision > a.revision || v.At < 0 || v.At > a.at || len(n.Pools) < 1 || len(n.Pools) > 16 || p.Cluster != a.cluster || p.Tenant != n.Tenant || p.Network != n.ID || p.Node != n.Node || p.Owner != n.Owner || p.Generation != n.Generation || p.Revision != n.Revision || !p.NativeGone || p.PendingEndpoints != 0 || p.PendingFlows != 0 || p.PendingPins != 0 || !ed25519.Verify(ed25519.PublicKey(p.Owner[:]), tenancy.NetworkClosureBytes(p), p.Signature) {
-			return ErrLease
+		at := "archive " + key + ": "
+		switch {
+		case key != retiredNetworkKey(n):
+			return at + "key does not match the network"
+		case n.Generation == 0 || n.Revision < n.Generation || !n.Draining:
+			return at + "network generation, revision or draining"
+		case v.ChangeGeneration != n.PendingChange:
+			return at + "change generation differs from the pending change"
+		case v.Revision == 0 || v.Revision > a.revision:
+			return fmt.Sprintf("%sarchive revision %d outside 1..%d", at, v.Revision, a.revision)
+		case v.At < 0 || v.At > a.at:
+			return fmt.Sprintf("%sarchive time %d outside 0..%d", at, v.At, a.at)
+		case len(n.Pools) < 1 || len(n.Pools) > 16:
+			return at + "pool count"
+		case p.Cluster != a.cluster || p.Tenant != n.Tenant || p.Network != n.ID || p.Node != n.Node || p.Owner != n.Owner || p.Generation != n.Generation || p.Revision != n.Revision:
+			return at + "closure does not name this network generation"
+		case !p.NativeGone || p.PendingEndpoints != 0 || p.PendingFlows != 0 || p.PendingPins != 0:
+			return at + "closure is not settled"
+		case !ed25519.Verify(ed25519.PublicKey(p.Owner[:]), tenancy.NetworkClosureBytes(p), p.Signature):
+			return at + "closure signature"
+		case len(v.Services) != 0 || len(v.Clients) != 0 || len(v.Leases) != 0:
+			return at + "services, clients or leases left"
 		}
-		if len(v.Services) != 0 || len(v.Clients) != 0 || len(v.Leases) != 0 {
-			return ErrLease
-		}
-		if validateRetiredSources(a.cluster, v) != nil {
-			return ErrLease
+		if why := retiredSourcesWhy(a.cluster, v); why != "" {
+			return at + why
 		}
 		book, e := network.NewBook(1)
 		if e != nil {
-			return ErrLease
+			return at + "book: " + e.Error()
 		}
 		for i, p := range n.Pools {
 			if !id(p.ID) || i > 0 && p.ID <= n.Pools[i-1].ID {
-				return ErrLease
+				return at + "pool " + p.ID + " id or order"
 			}
 			book, e = book.AddPool(network.Pool{ID: serviceKey(n.Tenant, n.ID) + "/" + p.ID, Network: serviceKey(n.Tenant, n.ID), Owner: poolOwner(Source{Owner: n.Owner}), Prefix: p.Prefix, Gateway: p.Gateway, MTU: p.MTU, IPAM: p.IPAM, Draining: true})
 			if e != nil {
-				return ErrLease
+				return at + "pool " + p.ID + ": " + e.Error()
 			}
 		}
 		if _, e = network.Restore(book.Checkpoint()); e != nil {
-			return ErrLease
+			return at + "pools do not restore: " + e.Error()
 		}
 	}
-	return nil
+	return ""
 }

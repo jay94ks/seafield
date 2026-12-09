@@ -6,6 +6,8 @@ package server
 // for the fields and R19 for the rules.
 var aiToolsApp = []aiToolDef{
 	{Name: "app_tasks", Desc: "Containers (tasks) of one app.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/tasks", Props: afterQ},
+	{Name: "app_secrets", Desc: "An app's own secret scope: short names, kinds, key names and status. Never values.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/vault/apps/{app}"},
+	{Name: "app_secret_resolve", Desc: "Where an unscoped secret (or group) reference of an app is found, app → tenant → cluster, and why. Never values.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/vault/apps/{app}/resolve", Props: map[string]any{"secret": str("secret name"), "group": str("group name (instead of secret)")}},
 	{Name: "app_operation", Desc: "One app operation's progress and result.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/operations/{id}"},
 	{Name: "app_source", Desc: "The running app.yaml of an app (secret-like values masked).", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/source", Props: map[string]any{"version": integer("app version (default: current)")}},
 	{Name: "app_revisions", Desc: "Version history of an app.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/revisions", Props: afterQ},

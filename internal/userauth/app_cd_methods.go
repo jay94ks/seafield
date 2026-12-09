@@ -52,7 +52,7 @@ var (
 		}
 		field, err := s.Policy.AppDeliveryField(view.State, c, session.User, q.Tenant, q.Field)
 		if err != nil {
-			return control.AppCDField{}, "denied"
+			return control.AppCDField{}, planCode(err)
 		}
 		return field, "ok"
 	})
@@ -88,7 +88,7 @@ var (
 		}
 		registration, err := s.Policy.AppDeliveryApprovalRegistration(view.State, session, time.Now().Unix(), q.Tenant, q.Approval)
 		if err != nil {
-			return control.AppCDApprovalRegistration{}, "denied"
+			return control.AppCDApprovalRegistration{}, planCode(err)
 		}
 		return registration, "ok"
 	})
@@ -146,7 +146,7 @@ var (
 		if _, code := s.authorize(view, session, q.Tenant, access.Deploy, false); code != "ok" {
 			return control.AppPlanPart{}, code
 		}
-		part, err := s.Policy.PlanApp(view.State, session, time.Now().Unix(), q.Tenant, q.Plan)
+		part, err := s.Policy.PlanAppWith(view.State, session, time.Now().Unix(), q.Tenant, q.Plan, s.appPlanOptions())
 		if err != nil {
 			return control.AppPlanPart{}, planRefusal(err)
 		}
@@ -160,7 +160,7 @@ func (s Service) standalonePage(view cluster.View, session access.Session, tenan
 	}
 	rows, next, err := s.Policy.StandalonePage(view.State, session, time.Now().Unix(), tenant, name, after)
 	if err != nil {
-		return api.StandalonesPage{}, "denied"
+		return api.StandalonesPage{}, planCode(err)
 	}
 	return api.StandalonesPage{Items: rows, Next: next, RootRevision: view.State.Object(control.AppsKey).Revision, ModuleEpoch: max(view.State.ModuleEpoch(), 1)}, "ok"
 }

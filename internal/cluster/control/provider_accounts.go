@@ -4,6 +4,7 @@ package control
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -384,12 +385,12 @@ func (p Policy) reduceProviderAccounts(s state.State, cmd state.Command) (map[st
 		}
 		old, exists := c.Account(q.Name)
 		if exists && old.Vendor != q.Vendor {
-			return nil, state.ConditionFailed
+			return state.Refuse("the account exists with another vendor")
 		}
 		a := old
 		if !exists {
 			if q.Credential == nil || len(c.Accounts) >= MaxProviderAccounts {
-				return nil, state.ConditionFailed
+				return state.Refuse(providerAddBlocker(q.Credential == nil))
 			}
 			a = ProviderAccount{Name: q.Name, Vendor: q.Vendor, AddedBy: op.Session.User, AddedAt: op.At}
 		}
@@ -403,7 +404,7 @@ func (p Policy) reduceProviderAccounts(s state.State, cmd state.Command) (map[st
 				return nil, state.Invalid
 			}
 			if used {
-				return nil, state.ConditionFailed
+				return state.Refuse("a feature being turned off is still in use: " + string(f))
 			}
 		}
 		if q.Credential != nil {
@@ -436,7 +437,7 @@ func (p Policy) reduceProviderAccounts(s state.State, cmd state.Command) (map[st
 		}
 		a, exists := c.Account(q.Name)
 		if !exists {
-			return nil, state.ConditionFailed
+			return state.Refuse("no provider account of that name")
 		}
 		for _, f := range a.Features {
 			used, err := p.providerFeatureInUse(s, c, q.Name, f)
@@ -444,7 +445,7 @@ func (p Policy) reduceProviderAccounts(s state.State, cmd state.Command) (map[st
 				return nil, state.Invalid
 			}
 			if used {
-				return nil, state.ConditionFailed
+				return state.Refuse("the account's feature is still in use: " + string(f))
 			}
 		}
 		c.Accounts = slices.DeleteFunc(c.Accounts, func(x ProviderAccount) bool { return x.Name == q.Name })
@@ -463,11 +464,11 @@ func (p Policy) reduceProviderAccounts(s state.State, cmd state.Command) (map[st
 		}
 		a, ok := c.Account(q.Account)
 		if !ok || !a.Has(q.Feature) {
-			return nil, state.ConditionFailed
+			return state.Refuse("no provider account of that name with that feature")
 		}
 		if i < 0 {
 			if len(c.Uses) >= maxProviderUses {
-				return nil, state.ConditionFailed
+				return state.Refuse("the provider uses list is full")
 			}
 			c.Uses = append(c.Uses, q)
 			slices.SortFunc(c.Uses, compareProviderUse)
@@ -495,4 +496,12 @@ var providerAccountsBook = Book{
 	Key:     ProviderAccountsKey,
 	Actions: []string{PutProviderAccountAction, RemoveProviderAccountAction, MarkProviderUseAction, UnmarkProviderUseAction},
 	Reduce:  Policy.reduceProviderAccounts,
+}
+
+// providerAddBlocker says why a new provider account may not be added.
+func providerAddBlocker(noCredential bool) string {
+	if noCredential {
+		return "a new provider account needs a credential"
+	}
+	return fmt.Sprintf("the cluster already has %d provider accounts", MaxProviderAccounts)
 }

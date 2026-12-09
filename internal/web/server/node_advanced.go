@@ -174,7 +174,7 @@ func (s *Server) handleNodeDrainPlan(w http.ResponseWriter, r *http.Request, ws 
 
 // drainToken: what a drain plan says, without when it was read.
 func drainToken(p control.NodeDrainPlan) string {
-	p.At, p.Digest, p.RootRevision, p.Index = 0, [32]byte{}, 0, 0
+	p.At, p.Digest, p.RootRevision, p.Index, p.AppsRoot = 0, [32]byte{}, 0, 0, 0
 	return planToken(p)
 }
 

@@ -51,7 +51,7 @@ func TestSystemNetworkFollowsTheServersOwnReports(t *testing.T) {
 	// a server cannot report for another
 	systemReport(t, f, b, "node-a", "use", true, networks().Revision(), nil, state.Forbidden)
 	// joining before anyone uses it
-	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.ConditionFailed)
+	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.NotMet)
 
 	systemReport(t, f, f.node, "node-a", "use", true, networks().Revision(), nil, state.Applied)
 	n := networks()
@@ -70,12 +70,12 @@ func TestSystemNetworkFollowsTheServersOwnReports(t *testing.T) {
 	systemReport(t, f, f.node, "node-a", "use", true, networks().Revision(), nil, state.ConditionFailed)
 
 	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.Applied)
-	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.ConditionFailed)
+	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.NotMet)
 	if members = networks().SystemMembers(); len(members) != 2 || members[1].Pools[0].Prefix.String() != "10.254.2.0/24" {
 		t.Fatalf("members: %+v", members)
 	}
 	// nobody drains while a server still uses it
-	systemReport(t, f, b, "node-b", "drain", false, members[1].Revision, nil, state.ConditionFailed)
+	systemReport(t, f, b, "node-b", "drain", false, members[1].Revision, nil, state.NotMet)
 	systemReport(t, f, f.node, "node-a", "use", false, networks().Revision(), nil, state.Applied)
 	if users := networks().SystemPolicy().Users; len(users) != 0 {
 		t.Fatal("users after off", users)
@@ -118,7 +118,7 @@ func TestSystemNetworkFollowsTheServersOwnReports(t *testing.T) {
 		p.Signature = ed25519.Sign(b, tenancy.NetworkClosureBytes(p))
 		if m.Node == "node-a" {
 			// another server's signature is refused
-			systemReport(t, f, k, m.Node, "leave", false, m.Revision, &p, state.ConditionFailed)
+			systemReport(t, f, k, m.Node, "leave", false, m.Revision, &p, state.NotMet)
 			p.Signature = ed25519.Sign(k, tenancy.NetworkClosureBytes(p))
 		}
 		systemReport(t, f, k, m.Node, "leave", false, m.Revision, &p, state.Applied)
@@ -330,7 +330,7 @@ func TestIsolatingMemberDrainsTheUsedSystemNetwork(t *testing.T) {
 	// (A work server keeps it while node-a uses it: the test above. The
 	// same refused report would replay its receipt, so it is not sent here.)
 	// the server that uses it does not drain it
-	systemReport(t, f, f.node, "node-a", "drain", false, member("node-a").Revision, nil, state.ConditionFailed)
+	systemReport(t, f, f.node, "node-a", "drain", false, member("node-a").Revision, nil, state.NotMet)
 	isolate("node-b", "isolate-member")
 	systemReport(t, f, b, "node-b", "drain", false, member("node-b").Revision, nil, state.Applied)
 	if !member("node-b").Draining || member("node-a").Draining {

@@ -6,6 +6,7 @@ import type { RawResponse } from '../client';
 import type { VpsAccount, VpsServer, VpsServerStatus, VpsAccountStatus, VpsOffer, VpsDnsPlan } from '../vps';
 import { IWINV_TIERS } from '../vps';
 import * as fx from './fixtures';
+import { addProviderSource } from './providers';
 
 type Applied = { code: number; errorCode?: string } | void;
 interface Ctx {
@@ -64,6 +65,11 @@ function later(name: string, ms: number, f: (s: VpsServer) => void) {
     }
   }, ms);
 }
+
+addProviderSource({
+  rev: () => st.revision,
+  list: () => st.accounts.map((a) => ({ name: a.name, vendor: a.vendor, features: ['vps-managed'], keyHint: a.keyHint ?? '', sshPublic: a.sshPublic, uses: st.servers.filter((s) => s.account === a.name).map((s) => ({ account: a.name, feature: 'vps-managed', owner: 'sfcd', ref: s.name })), addedBy: a.addedBy, addedAt: a.addedAt, updatedBy: a.updatedBy, updatedAt: a.updatedAt })),
+});
 
 export function registerVps({ on, ok, err, user, submit }: Ctx) {
   const admin = () => user().systemAdmin;

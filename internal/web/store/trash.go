@@ -20,11 +20,10 @@ var bucketTrash = []byte("trash")
 
 // Trash kinds.
 const (
-	TrashWebhook         = "webhook"
-	TrashMCPServer       = "mcp-server"
-	TrashGuide           = "guide"
-	TrashDNSRecord       = "dns-record"
-	TrashClusterAppRoute = "cluster-app-route"
+	TrashWebhook   = "webhook"
+	TrashMCPServer = "mcp-server"
+	TrashGuide     = "guide"
+	TrashDNSRecord = "dns-record"
 )
 
 // TrashItem is one deleted definition.
@@ -66,13 +65,6 @@ type TrashGuideData struct {
 type TrashDNSRecordData struct {
 	Network string          `json:"network"`
 	Record  json.RawMessage `json:"record"`
-}
-
-// TrashClusterAppRouteData: a cluster app's whole route declaration
-// (deployment.IngressDeclaration).
-type TrashClusterAppRouteData struct {
-	App     string          `json:"app"`
-	Ingress json.RawMessage `json:"ingress"`
 }
 
 // PutTrash stores an item; an item with the same ID is replaced.

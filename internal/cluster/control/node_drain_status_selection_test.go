@@ -7,6 +7,8 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -150,5 +152,53 @@ func TestNodeDrainStatusValidationDoesNotRelaxPlanOrDrain(t *testing.T) {
 	status, err := f.p.NodeDrainStatus(f.s, f.sessions["admin"], 2, NodeDrainQuery{Node: "node-a"})
 	if err != nil || status.Operation != plan.Operation || status.State != "Succeeded" || status.Total != 0 || status.Moved != 0 || status.Blocked != 0 {
 		t.Fatal("status did not resolve the actual reducer's empty drain", status, err)
+	}
+}
+
+// A drain plan names what it moves, not where it was read: an unrelated
+// committed entry between the read and the drain leaves it exact.
+func TestNodeDrainPlanSurvivesUnrelatedEntries(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	plan, err := f.p.PlanNodeDrain(f.s, f.sessions["admin"], 2, NodeDrainQuery{Node: "node-a", Operation: "after-other-entry"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.s.Index()
+	f.apply("admin", "create-tenant", 0, TenantID{ID: "unrelated"}, state.Applied)
+	if f.s.Index() == before {
+		t.Fatal("no entry between the read and the drain")
+	}
+	again, err := f.p.PlanNodeDrain(f.s, f.sessions["admin"], 2, NodeDrainQuery{Node: "node-a", Operation: "after-other-entry"})
+	if err != nil || again.Digest != plan.Digest || again.Index == plan.Index {
+		t.Fatal("digest follows the read point", err)
+	}
+	f.apply("admin", "drain-node", plan.Expected, NodeDrainChange{At: plan.At, ID: plan.Node, Operation: plan.Operation, AppsRoot: plan.AppsRoot, Plan: plan.Digest, Jobs: plan.Jobs}, state.Applied)
+}
+
+func TestFinishedDrainsKeepRecentHistoryAndActiveRows(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	nodeDrainStatusRecord(t, f, "old-active", "Draining")
+	for i := range 10 {
+		nodeDrainStatusRecord(t, f, fmt.Sprintf("done-%02d", i), []string{"Succeeded", "Partial"}[i%2])
+	}
+	d, err := f.p.Members(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps, err := f.p.Apps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A new drain of node-a keeps 7 finished rows beside itself.
+	if got := f.p.finishedDrains(f.s, apps, d, "node-a"); !slices.Equal(got, []string{"done-02", "done-01", "done-00"}) {
+		t.Fatal("drain of the same server", got)
+	}
+	// Another server's drain leaves node-a its newest 8.
+	if got := f.p.finishedDrains(f.s, apps, d, "node-b"); !slices.Equal(got, []string{"done-01", "done-00"}) {
+		t.Fatal("drain of another server", got)
+	}
+	n, err := d.ForgetDrains(f.p.finishedDrains(f.s, apps, d, "node-a"))
+	if err != nil || len(n.Drains) != 8 || n.Drains[0].Operation != "old-active" {
+		t.Fatal("forget finished drains", err, n.Drains)
 	}
 }

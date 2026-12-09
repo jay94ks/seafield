@@ -84,3 +84,21 @@ func TestLoginChallengeDoesNotRetryUncertainOrCredentialFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A not-leader reply goes to the named leader when the context pins it, and
+// otherwise to another pinned node, so a leader outside the context does not
+// end a login; every pinned node is asked at most once.
+func TestLoginRedirectTriesOtherPinnedNodes(t *testing.T) {
+	c := Client{Peers: []sfcp.Peer{{ID: "jay2"}, {ID: "jay3"}, {ID: "jay4"}}}
+	tried := map[string]bool{"jay2": true}
+	if next, ok := c.redirectTarget("jay4", tried); !ok || next.ID != "jay4" {
+		t.Fatal("pinned leader", next, ok)
+	}
+	if next, ok := c.redirectTarget("jay1", tried); !ok || next.ID != "jay3" {
+		t.Fatal("leader outside the context", next, ok)
+	}
+	tried["jay3"], tried["jay4"] = true, true
+	if _, ok := c.redirectTarget("jay1", tried); ok {
+		t.Fatal("redirect loops")
+	}
+}

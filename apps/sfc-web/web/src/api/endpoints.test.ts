@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { mergeNodes, parseDiff, putUserPayload, scopeDelta, toNotification, toSession, toTask, toUser, withAutomationKey } from './endpoints';
+import { mergeNodes, parseDiff, putUserPayload, scopeDelta, toNotification, toSession, toTask, toUser, withAutomationKey, automationKeyAdds } from './endpoints';
 import { auditChange } from '../pages/Audit';
 import { lineDiff } from '../lib/diff';
 
@@ -10,6 +10,15 @@ describe('계약 DTO → 화면 모델', () => {
     const s = toSession({ user: { id: 'u', username: 'a', revision: 1, systemAdmin: false }, tenants: [], expiresAt: 'x', method: 'private-key' });
     expect(s.method).toBe('key');
     expect(s.rootRevision).toBe(0);
+  });
+
+  it('세션: 클러스터 이름은 표시 이름, 없거나 비면 ID 앞 8자 (#1133)', () => {
+    const base = { user: { id: 'u', username: 'a', revision: 1, systemAdmin: false }, tenants: [], expiresAt: 'x', method: 'password' as const };
+    const id = '50651b78db350693c913ce235a0d532c9d81b5bbf27868f77deb8c3dfc700694';
+    expect(toSession({ ...base, cluster: { id, revision: 0 } }).cluster).toEqual({ id, name: '50651b78', displayName: undefined, revision: 0 });
+    expect(toSession({ ...base, cluster: { id, displayName: '', revision: 2 } }).cluster.name).toBe('50651b78');
+    expect(toSession({ ...base, cluster: { id, displayName: 'home-lab', revision: 3 } }).cluster.name).toBe('home-lab');
+    expect(toSession(base).cluster.name).toBe('');
   });
 
   it('노드: 가입 대기는 관측보다 가입 정보가 우선', () => {
@@ -59,6 +68,16 @@ describe('계약 DTO → 화면 모델', () => {
     expect(withAutomationKey(u, '01'.repeat(32))).toEqual({ id: 'web-auto-2', payload: { User: 'u', Credential: { ID: 'web-auto-2', Method: 'private-key', PublicKey: new Array(32).fill(1) } } });
     expect(withAutomationKey(u, '02'.repeat(32))).toBeUndefined();
   });
+
+  it('빌리기 키는 Operations와 함께 따로 더한다', () => {
+    const u = { id: 'u', username: 'a', revision: 3, enabled: true, systemAdmin: false, credentials: [] };
+    const adds = automationKeyAdds(u, { configured: true, sealReady: true, publicKey: '01'.repeat(32), borrowPublicKey: '03'.repeat(32), borrowOperations: ['borrow-provider-key', 'provider-accounts'] });
+    expect(adds.map((a) => [a.id, a.borrow])).toEqual([['web-auto', false], ['web-borrow', true]]);
+    expect((adds[1].payload as { Operations?: string[] }).Operations).toEqual(['borrow-provider-key', 'provider-accounts']);
+    expect(adds[1].payload.Credential).not.toHaveProperty('Operations');
+    const has = { ...u, credentials: [{ id: 'web-auto', method: 'private-key', publicKey: '01'.repeat(32), enabled: true }] };
+    expect(automationKeyAdds(has, { configured: true, sealReady: true, publicKey: '01'.repeat(32), borrowPublicKey: '03'.repeat(32), borrowOperations: ['borrow-provider-key'] }).map((a) => a.id)).toEqual(['web-borrow']);
+  });
 });
 
 describe('알림 · 설정 변경 기록', () => {
@@ -74,12 +93,21 @@ describe('알림 · 설정 변경 기록', () => {
   it('기록: 바뀐 키만 전 → 후', () => {
     expect(auditChange({ a: 1, b: 2 }, { a: 1, b: 3 })).toEqual(['b: 2 → 3']);
     expect(auditChange(undefined, undefined)).toEqual([]);
-    expect(auditChange(undefined, { bytes: 5 })).toEqual(['없음 → {"bytes":5}']);
+    expect(auditChange(undefined, { bytes: 77824 })).toEqual(['크기: 76.0 KiB']);
+    expect(auditChange({ notificationRetentionDays: 90 }, { notificationRetentionDays: 180 })).toEqual(['확인한 알림 보관(일): 90 → 180']);
   });
 });
 
 describe('줄 diff', () => {
   it('바뀐 줄만 +/-', () => {
     expect(lineDiff('a\nb\n', 'a\nc\n').map((l) => l.op + l.text)).toEqual([' a', '-b', '+c']);
+  });
+});
+
+describe('nodeChange (검수 5회차 #1)', () => {
+  it('빈 Add·Remove는 빼고 보낸다', async () => {
+    const { nodeChange } = await import('../pages/Tenants');
+    expect(nodeChange('shop', ['a'], ['a', 'b'])).toEqual({ Tenant: 'shop', Add: ['b'] });
+    expect(nodeChange('shop', ['a', 'b'], ['a'])).toEqual({ Tenant: 'shop', Remove: ['b'] });
   });
 });

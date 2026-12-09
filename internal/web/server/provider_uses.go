@@ -51,7 +51,7 @@ func (s *Server) providerUse(ctx context.Context, c sfc.Conn, ws *webSession, ma
 			return nil
 		}
 		raw, _ := json.Marshal(u)
-		ch := sfc.Change{Schema: 1, Action: action, Principal: ws.user.ID, Expected: reply.RootRevision, Payload: raw}
+		ch := sfc.Change{Schema: 1, Action: action, Principal: ws.user.ID, Expected: reply.Page.Revision, Payload: raw}
 		who, err := c.Whoami(ctx)
 		if err != nil {
 			return err

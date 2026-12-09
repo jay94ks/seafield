@@ -30,8 +30,10 @@ func (b incidentBuild) call(route string, body map[string]any, note string, kv .
 }
 
 func buildRestartTask(_ *Server, _ context.Context, b incidentBuild) (*store.IncidentAction, store.Phrase) {
-	parts := strings.Split(b.sig.Target, "/")
-	if len(parts) != 4 || parts[0] != b.in.Tenant || parts[1] != b.in.App {
+	// tenant/app/service/task: sfcd's task is its whole key
+	// (workload/task/<tenant>/<app>/<service>), slashes and all.
+	parts := strings.SplitN(b.sig.Target, "/", 4)
+	if len(parts) != 4 || parts[0] != b.in.Tenant || parts[1] != b.in.App || parts[2] == "" || parts[3] == "" {
 		return nil, ph("incident-skip.no-task")
 	}
 	return b.call(routeTaskRestart, map[string]any{"service": parts[2], "instance": parts[3]}, parts[2]+"/"+parts[3],

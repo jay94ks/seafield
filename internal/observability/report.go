@@ -593,7 +593,13 @@ func FilesystemID(node, filesystem string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func Fresh(at, now uint64) bool { return at != 0 && access.FreshMillis(at, now, MaxAge) }
+func Fresh(at, now uint64) bool { return FreshWithin(at, now, access.ClockSkew()) }
+
+// FreshWithin is Fresh with an explicit clock skew window in seconds, for
+// the FSM (control.Policy.ClockSkew).
+func FreshWithin(at, now uint64, skew int64) bool {
+	return at != 0 && skew >= 0 && access.FreshMillisWithin(at, now, MaxAge, uint64(skew))
+}
 
 // validFeatureNames: at most 64 distinct lowercase written names
 // (group-set-vN[-postfix], buildinfo), each 1-64 bytes of a-z, 0-9 and '-'.

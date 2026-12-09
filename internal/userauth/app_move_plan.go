@@ -16,7 +16,7 @@ import (
 
 func (s Service) appPlanArtifact(ctx context.Context, view cluster.View, session access.Session, tenant string, r control.AppPlanRequest) ([]byte, error) {
 	if r.Move == nil {
-		return s.Policy.AppPlanArtifact(view.State, session, time.Now().Unix(), tenant, r)
+		return s.Policy.AppPlanArtifactWith(view.State, session, time.Now().Unix(), tenant, r, s.appPlanOptions())
 	}
 	if s.VolumeMoveObserver == nil {
 		return nil, sfcp.ErrAdmission

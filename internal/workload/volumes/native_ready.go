@@ -126,7 +126,7 @@ func (m *NativeManager) CheckIdle(ctx context.Context, ready NativeReady) error 
 	if err != nil || owner != ready.Owner || scope != ready.Spec.Scope {
 		return errors.Join(ErrNativeVolume, err)
 	}
-	containers, err := m.driver.engine.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("volume", ready.Owner.Native)})
+	containers, err := m.driver.engine.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("volume", ready.Owner.Native)})
 	if err != nil || len(containers.Items) != 0 {
 		return errors.Join(ErrNativeVolume, err)
 	}

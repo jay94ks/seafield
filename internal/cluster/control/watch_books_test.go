@@ -12,7 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/ingress"
 )
 
-// The certificate book names each certificate and domain; a write moves the
+// The certificate book names each certificate; a write moves the
 // book's root revision, and the diff names only what changed.
 func TestWatchRecordsCertificateBook(t *testing.T) {
 	f := newNodeStorageFixture(t)
@@ -38,18 +38,6 @@ func TestWatchRecordsCertificateBook(t *testing.T) {
 	if len(got) != 1 || got[0].WatchKey != (WatchKey{Kind: "certificate", Tenant: "", Name: v.Metadata.ID.String()}) {
 		t.Fatal("certificate refs", got)
 	}
-	c, _ := f.p.Certificates(f.s)
-	f.apply("admin", "add-domain", c.Revision, DomainChange{Name: "shop.example"}, state.Applied)
-	two, _ := read()
-	got = WatchDiff(one, two)
-	// The new domain links the certificate, so both change.
-	names := map[WatchKey]bool{}
-	for _, r := range got {
-		names[r.WatchKey] = true
-	}
-	if !names[WatchKey{Kind: "domain", Tenant: "", Name: "shop.example"}] {
-		t.Fatal("domain refs", got)
-	}
 }
 
 // A prefix book's revision stays when none of its rows moves.
@@ -67,10 +55,8 @@ func TestWatchBookRevisionPrefix(t *testing.T) {
 func TestIngressWatchRecordNames(t *testing.T) {
 	b := IngressManagement{
 		Blocks:              []IngressBlockRecord{{Block: ingress.Block{ID: "x", Tenant: "a"}, Revision: 1}},
-		Balances:            []IngressBalanceRecord{{IngressBalanceChange: IngressBalanceChange{Tenant: "a", App: "web", Route: "r"}}},
 		Drains:              []IngressDrainRecord{{IngressDrainChange: IngressDrainChange{Tenant: "a", App: "web", Node: "n1"}}},
 		NodeGatewaysRecords: []NodeGatewaysRecord{{Node: "n1"}},
-		ClusterAppRoutes:    []ClusterAppRouteRecord{{App: "sfc-web"}},
 		History:             []IngressHistoryRecord{{Tenant: "a", Order: 1}, {Tenant: "a", Order: 2}},
 	}
 	out := WatchRecords{}
@@ -78,8 +64,8 @@ func TestIngressWatchRecordNames(t *testing.T) {
 		t.Fatal("watch records failed")
 	}
 	want := []WatchKey{
-		{Kind: "ingress", Tenant: "a", Name: "block/x"}, {Kind: "ingress", Tenant: "a", Name: "balance/web/r"},
-		{Kind: "ingress", Tenant: "a", Name: "drain/web/n1"}, {Kind: "ingress", Tenant: "", Name: "gateway/n1"}, {Kind: "ingress", Tenant: "", Name: "cluster-app-route/sfc-web"}, {Kind: "ingress", Tenant: "a", Name: "history"},
+		{Kind: "ingress", Tenant: "a", Name: "block/x"},
+		{Kind: "ingress", Tenant: "a", Name: "drain/web/n1"}, {Kind: "ingress", Tenant: "", Name: "gateway/n1"}, {Kind: "ingress", Tenant: "a", Name: "history"},
 	}
 	if len(out) != len(want) {
 		t.Fatal("records", out)

@@ -70,6 +70,9 @@ type sharedBlob struct {
 	Refs []string `json:",omitempty"`
 	// Unreferenced is when the last reference was released (Unix ms).
 	Unreferenced uint64 `json:",omitempty"`
+	// Discarding: the discard step started removing the file. Opening the
+	// store finishes it; nothing refers to the blob any more.
+	Discarding bool `json:",omitempty"`
 }
 
 const (
@@ -155,6 +158,14 @@ func (s *SharedBlobs) recover(ctx context.Context) error {
 		}
 		s.blobs[v.Digest] = v
 	}
+	for digest, v := range s.blobs {
+		if v.Discarding {
+			if err := s.finishDiscard(v); err != nil {
+				return err
+			}
+			delete(s.blobs, digest)
+		}
+	}
 	names, err := s.names("blobs")
 	if err != nil {
 		return err
@@ -189,7 +200,7 @@ func (s *SharedBlobs) validRecord(v sharedBlob) bool {
 	if _, err := blobPath(v.Digest); err != nil || v.Schema != 1 || v.Size < 0 || len(v.Refs) > s.limits.Refs || !slices.IsSorted(v.Refs) || len(slices.Compact(slices.Clone(v.Refs))) != len(v.Refs) {
 		return false
 	}
-	return len(v.Refs) == 0 && v.Unreferenced != 0 || len(v.Refs) > 0 && v.Unreferenced == 0
+	return len(v.Refs) == 0 && v.Unreferenced != 0 || len(v.Refs) > 0 && v.Unreferenced == 0 && !v.Discarding
 }
 
 func isSharedTemp(name string) bool {
@@ -433,4 +444,129 @@ func (s *SharedBlobs) Close() error {
 		err = errors.Join(err, s.lock.Close())
 	}
 	return err
+}
+
+// Bytes is the size of every blob the store keeps, referenced or not: what
+// its reservation must cover.
+func (s *SharedBlobs) Bytes() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int64
+	for _, v := range s.blobs {
+		n += v.Size
+	}
+	return n
+}
+
+// Has reports whether the store keeps digest's bytes.
+func (s *SharedBlobs) Has(digest string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.blobs[digest]
+	return ok
+}
+
+// ReleaseGone drops every reference of a registry that keep does not name:
+// registries deleted from the server (cluster images step 2b-2). Their
+// markers went with their data, so nothing reads through those references.
+// It returns how many references it released.
+func (s *SharedBlobs) ReleaseGone(ctx context.Context, keep func(owner string) bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx == nil || ctx.Err() != nil || s.closed {
+		return 0, ErrStorage
+	}
+	digests := make([]string, 0, len(s.blobs))
+	for digest := range s.blobs {
+		digests = append(digests, digest)
+	}
+	slices.Sort(digests)
+	released := 0
+	for _, digest := range digests {
+		v := s.blobs[digest]
+		refs := slices.DeleteFunc(slices.Clone(v.Refs), func(ref string) bool { return !keep(ref) })
+		if len(refs) == len(v.Refs) {
+			continue
+		}
+		released += len(v.Refs) - len(refs)
+		v.Refs = refs
+		if len(v.Refs) == 0 {
+			v.Refs = nil
+			v.Unreferenced = uint64(time.Now().UnixMilli())
+		}
+		if err := s.write(v); err != nil {
+			return released, err
+		}
+	}
+	return released, nil
+}
+
+// DiscardGrace is how long a blob no registry refers to stays before the
+// discard step removes it (Jay 2026-11-28: 7 days). A digest pushed again
+// within it only gets its references back.
+const DiscardGrace = 7 * 24 * time.Hour
+
+// DiscardResult is what one discard removed.
+type DiscardResult struct {
+	Blobs int
+	Bytes int64
+}
+
+// Discard removes the blobs no registry refers to whose last reference was
+// released at least grace before now (cluster images step 3). grace 0 is
+// the operator's "now" and removes every unreferenced blob; a referenced
+// blob is never touched. With digests, only those are considered.
+// Each removal writes Discarding, removes the file and then the record, so
+// a crash between is finished by the next open.
+func (s *SharedBlobs) Discard(ctx context.Context, now time.Time, grace time.Duration, digests []string) (DiscardResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out DiscardResult
+	if ctx == nil || ctx.Err() != nil || s.closed || grace < 0 {
+		return out, ErrStorage
+	}
+	if digests == nil {
+		for digest := range s.blobs {
+			digests = append(digests, digest)
+		}
+	}
+	slices.Sort(digests)
+	digests = slices.Compact(digests)
+	due := uint64(now.Add(-grace).UnixMilli())
+	for _, digest := range digests {
+		if ctx.Err() != nil {
+			return out, ErrStorage
+		}
+		v, known := s.blobs[digest]
+		if !known || len(v.Refs) != 0 || v.Unreferenced == 0 || v.Unreferenced > due {
+			continue
+		}
+		v.Discarding = true
+		if err := s.write(v); err != nil {
+			return out, err
+		}
+		if err := s.finishDiscard(v); err != nil {
+			return out, err
+		}
+		delete(s.blobs, digest)
+		out.Blobs++
+		out.Bytes += v.Size
+	}
+	return out, nil
+}
+
+// finishDiscard removes a discarding blob's file, if still there, and then
+// its record.
+func (s *SharedBlobs) finishDiscard(v sharedBlob) error {
+	path, err := blobPath(v.Digest)
+	if err != nil {
+		return ErrStorage
+	}
+	if err = s.root.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ErrStorage
+	}
+	if s.syncDir("blobs") != nil || s.db.Write(map[string][]byte{sharedBlobPrefix + v.Digest: nil}) != nil {
+		return ErrStorage
+	}
+	return nil
 }

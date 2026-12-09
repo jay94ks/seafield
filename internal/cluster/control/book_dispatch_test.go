@@ -106,8 +106,20 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if command.Key == TenantRegistrySourcesKey {
 		return p.reduceTenantRegistrySources(s, command)
 	}
+	if command.Key == ImageMergeKey {
+		return p.reduceImageMerge(s, command)
+	}
 	if command.Key == IngressTreeKey {
 		return p.reduceIngressTree(s, command)
+	}
+	if command.Key == IngressAppliedKey {
+		return p.reduceIngressApplied(s, command)
+	}
+	if command.Key == BackupStoresKey {
+		return p.reduceBackupStores(s, command)
+	}
+	if command.Key == DNSRecordsKey {
+		return p.reduceDNSRecords(s, command)
 	}
 	if command.Kind != state.Module || command.Key != CatalogKey {
 		return nil, state.Invalid
@@ -122,7 +134,7 @@ func TestBookDispatchKeepsLegacyVerdicts(t *testing.T) {
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{101}, 32))
 	var key [32]byte
 	copy(key[:], private.Public().(ed25519.PublicKey))
-	p := Policy{Cluster: [32]byte{31}, BootstrapKey: key, TrustRoot: key, Genesis: config.Peer{ID: "source", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:7443", Voter: true}}
+	p := Policy{Cluster: [32]byte{31}, BootstrapKey: key, TrustRoot: key, Genesis: config.Peer{ID: "source", Name: "source", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:7443", Voter: true}}
 	s, err := state.New("admin")
 	if err != nil {
 		t.Fatal(err)

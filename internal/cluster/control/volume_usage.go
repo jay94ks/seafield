@@ -5,6 +5,7 @@ package control
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -25,6 +26,15 @@ func sameVolumeNative(a, b volumes.NativeReady) bool {
 
 // VolumeNative runs against the supplied committed view. Its adapter obtains
 // a fresh quorum view before and after collecting the node-local observation.
+// ErrNoSuchVolume and ErrVolumeOwnerNotReady are access.ErrDenied with the
+// reason, returned only after the session was allowed to read the tenant:
+// the volume does not exist (or was deleted), or its owner server is not
+// the current member that holds it.
+var (
+	ErrNoSuchVolume        = fmt.Errorf("no such volume: %w", access.ErrDenied)
+	ErrVolumeOwnerNotReady = fmt.Errorf("volume owner is not ready: %w", access.ErrDenied)
+)
+
 func (p Policy) VolumeNative(s state.State, session access.Session, at int64, tenant string, q VolumeSelector) (volumes.NativeReady, error) {
 	policy, err := p.Current(s)
 	if err != nil {
@@ -41,12 +51,12 @@ func (p Policy) VolumeNative(s state.State, session access.Session, at int64, te
 	}
 	e, ok := v.entries[tenant+"/"+q.App+"/"+q.ID]
 	if !ok || e.State.Deleted() {
-		return volumes.NativeReady{}, access.ErrDenied
+		return volumes.NativeReady{}, ErrNoSuchVolume
 	}
 	owner, _ := e.State.Owner()
 	current, err := p.nodeOwner(s, owner.Node)
 	if err != nil || !p.ownsResource(s, current, owner.Key) || e.Native.Owner != owner {
-		return volumes.NativeReady{}, access.ErrDenied
+		return volumes.NativeReady{}, ErrVolumeOwnerNotReady
 	}
 	return e.Native, nil
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"io"
 	"net"
 	"net/http"
@@ -373,7 +374,7 @@ func promoteManagedFaultProvider(t *testing.T, ctx context.Context, a, b *Runtim
 			voters++
 		}
 	}
-	if err != nil || voters != 2 || len(a.vaultBackends) != 0 || len(b.vaultBackends) != 2 {
+	if err != nil || voters != 2 || len(a.vault.backends) != 0 || len(b.vault.backends) != 2 {
 		t.Fatal("actual N2/provider boundary", voters, err)
 	}
 }
@@ -401,12 +402,7 @@ func prepareManagedHandoffControlAtReady(t *testing.T, ctx context.Context, root
 			wantVoters++
 		}
 	}
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = nodeID, address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "control-"+suffix+"-state"), filepath.Join(root, "control-"+suffix+"-key")
@@ -467,7 +463,7 @@ func prepareManagedHandoffControlAtReady(t *testing.T, ctx context.Context, root
 			voters++
 		}
 	}
-	if err != nil || voters != wantVoters || len(installed.Configuration.Servers) != len(before.Configuration.Servers)+1 || len(r.vaultBackends) != 0 {
+	if err != nil || voters != wantVoters || len(installed.Configuration.Servers) != len(before.Configuration.Servers)+1 || len(r.vault.backends) != 0 {
 		t.Fatal("actual added handoff voter configuration", voters, "want", wantVoters, err)
 	}
 	return r
@@ -631,7 +627,7 @@ func verifyManagedCreateReplyFault(t *testing.T, ctx context.Context, f *managed
 	if resumed, err := (*b).ResumeInstallation(ctx); err != nil || (*b).Identity.Public != providerKey || !reflect.DeepEqual(resumed.Ack, ack) {
 		t.Fatal("same provider identity/ACK", err)
 	}
-	if len((*a).vaultBackends) != 0 || len((*b).vaultBackends) != 2 {
+	if len((*a).vault.backends) != 0 || len((*b).vault.backends) != 2 {
 		t.Fatal("provider credentials moved to consumer")
 	}
 	again, err := (*a).workload.View(key)

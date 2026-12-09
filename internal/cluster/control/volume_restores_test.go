@@ -107,7 +107,7 @@ func commitRestoreReport(t *testing.T, f *backupCoreFixture, r VolumeRestoreRepo
 
 func TestVolumeRestoreAtomicStagingReservationAndBackupHold(t *testing.T) {
 	f, q := restoreCore(t)
-	f.apply("restore-no-budget", "begin-volume-restore", 2, q, state.ConditionFailed)
+	f.apply("restore-no-budget", "begin-volume-restore", 2, q, state.NotMet)
 	if len(f.view().Restores()) != 0 {
 		t.Fatal("partial restore reservation")
 	}
@@ -121,15 +121,15 @@ func TestVolumeRestoreAtomicStagingReservationAndBackupHold(t *testing.T) {
 	if _, ok := f.view().Native(q.Target.Scope.Tenant, q.Target.Scope.App, q.Target.Scope.ID); ok {
 		t.Fatal("unverified staging exposed to app")
 	}
-	f.apply("backup-delete-held", "delete-volume-backup", 2, q.Backup, state.ConditionFailed)
-	f.apply("staging-adopt", "create-volume", 0, restoreReady(t, f, q.Target), state.ConditionFailed)
+	f.apply("backup-delete-held", "delete-volume-backup", 2, q.Backup, state.NotMet)
+	f.apply("staging-adopt", "create-volume", 0, restoreReady(t, f, q.Target), state.NotMet)
 	other := q
 	other.ID = "other"
 	other.Target.Scope.ID = "other"
 	other.Target.Materialization = "r-other"
 	f.apply("parallel-source", "begin-volume-restore", 2, other, state.ConditionFailed)
 	limit := f.view().backupLimits[backupLimitKey("", "node-a")]
-	f.apply("staging-shrink", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Node: "node-a", Bytes: 1 << 20, Count: 2}, state.ConditionFailed)
+	f.apply("staging-shrink", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Node: "node-a", Bytes: 1 << 20, Count: 2}, state.NotMet)
 	store := f.view()
 	copy, _ := store.Restore(selection)
 	copy.Staging[0] = 'x'
@@ -194,7 +194,7 @@ func TestVolumeRestorePublishesOnlyVerifiedTargetAndOriginalReplay(t *testing.T)
 		t.Fatal("restored target depends on deleted source backup", err)
 	}
 	limit := f.view().backupLimits[backupLimitKey("", "node-a")]
-	f.apply("published-target-budget-held", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Node: "node-a", Bytes: 1 << 20, Count: 2}, state.ConditionFailed)
+	f.apply("published-target-budget-held", "set-volume-backup-limit", limit.Revision, VolumeBackupLimit{Node: "node-a", Bytes: 1 << 20, Count: 2}, state.NotMet)
 }
 
 func TestVolumeRestoreCancelClosesOriginalAfterRevocation(t *testing.T) {
@@ -216,11 +216,11 @@ func TestVolumeRestoreCancelClosesOriginalAfterRevocation(t *testing.T) {
 		t.Fatal("original cleanup denied", err)
 	}
 	late := restoreReport(t, f, q, "restored")
-	commitRestoreReport(t, f, late, state.ConditionFailed)
+	commitRestoreReport(t, f, late, state.NotMet)
 	if _, ok := f.view().Native("tenant", "app", "restored"); ok {
 		t.Fatal("cancel race published target")
 	}
-	f.apply("backup-delete-still-held", "delete-volume-backup", 2, q.Backup, state.ConditionFailed)
+	f.apply("backup-delete-still-held", "delete-volume-backup", 2, q.Backup, state.NotMet)
 	r := restoreReport(t, f, q, "cancelled")
 	bad := r
 	bad.ArtifactReturned = false
@@ -255,7 +255,7 @@ func TestVolumeRestoreSharedBudgetAndTargetSlotAdmission(t *testing.T) {
 	other.ID = "other"
 	other.Target.Materialization = "r-other"
 	other.Target.Scope.ID = "other"
-	f.apply("restore-stage-limit", "begin-volume-restore", 2, other, state.ConditionFailed)
+	f.apply("restore-stage-limit", "begin-volume-restore", 2, other, state.NotMet)
 	if len(f.view().Restores()) != 1 {
 		t.Fatal("partial second staging reservation")
 	}

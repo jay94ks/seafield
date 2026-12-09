@@ -7,12 +7,12 @@ import (
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // CheckRegistrySources reuses the same selection core for a frozen preparation.
 // Revocation/new reference cannot borrow an older approval under the same ID.
-func (b Blueprint) CheckRegistrySources(definitions []imagesource.Definition) error {
+func (b Blueprint) CheckRegistrySources(definitions []images.SourceDefinition) error {
 	current := Blueprint{d: blueprintRecord{Tenant: b.d.Tenant}}
 	if err := current.freezeRegistrySources(b.d.Input, definitions); err != nil {
 		return err
@@ -23,7 +23,7 @@ func (b Blueprint) CheckRegistrySources(definitions []imagesource.Definition) er
 	return nil
 }
 
-func (b *Blueprint) freezeRegistrySources(input Compose, definitions []imagesource.Definition) error {
+func (b *Blueprint) freezeRegistrySources(input Compose, definitions []images.SourceDefinition) error {
 	if len(definitions) == 0 {
 		return nil
 	}
@@ -32,7 +32,7 @@ func (b *Blueprint) freezeRegistrySources(input Compose, definitions []imagesour
 		if err != nil {
 			return inputError("INVALID_IMAGE", name)
 		}
-		spec, err := imagesource.Select(definitions, b.d.Tenant, image)
+		spec, err := images.SelectSource(definitions, b.d.Tenant, image)
 		if err != nil {
 			return inputError("REGISTRY_SOURCE_UNAVAILABLE", name)
 		}

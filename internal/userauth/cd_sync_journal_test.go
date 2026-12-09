@@ -24,7 +24,7 @@ func TestCDSyncJournalPreservesTargetStrictModeAndRejectedReceipt(t *testing.T) 
 		op.Change.Action, op.Change.Expected = "sync-app", 17
 		op.Change.Payload, _ = json.Marshal(q)
 		op.Signature = ed25519.Sign(c.Self.Private, control.OperationBytes(op))
-		command, err := op.Command()
+		command, err := op.SignedCommand()
 		if err != nil || (command.Kind == state.ModuleAppCAS) != targetMode {
 			t.Fatal("original mode", err)
 		}

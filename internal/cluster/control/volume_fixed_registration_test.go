@@ -171,7 +171,7 @@ func TestFixedRegistrationReservesExistingSelectionAndNeverOverwritesNativeFact(
 	if j.Spec.FixedDigest != hex.EncodeToString(digest[:]) {
 		t.Fatal("accepted selection not frozen before discovery")
 	}
-	f.apply("manager", "delete-volume", core.Revision(), q.Scope, state.ConditionFailed)
+	f.apply("manager", "delete-volume", core.Revision(), q.Scope, state.NotMet)
 }
 
 func TestFixedUnregisterRetainsOriginalHistoryAndRequiresHigherGeneration(t *testing.T) {
@@ -215,7 +215,7 @@ func TestFixedUnregisterRetainsOriginalHistoryAndRequiresHigherGeneration(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.report(NodeStorageReport{Action: "closed", Expected: root.Revision, Closed: &closure}, f.node, state.ConditionFailed)
+	f.report(NodeStorageReport{Action: "closed", Expected: root.Revision, Closed: &closure}, f.node, state.NotMet)
 	f.apply("manager", "cancel-volume-create", 1, next.Scope, state.Applied)
 	if _, err := f.p.VolumeCreatePermit(f.s, f.p.TrustRoot, next.Scope); err != nil {
 		t.Fatal("Drain prevented original cleanup", err)
@@ -223,7 +223,7 @@ func TestFixedUnregisterRetainsOriginalHistoryAndRequiresHigherGeneration(t *tes
 	gone := f.fixedGone(f.creation(next.Scope))
 	f.creationReport(next.Scope, false, nil, &gone, state.Applied)
 	n, replayed, err := state.ApplyAdmitted(f.s, f.s.Index()+1, originalCommand, f.p.Validate, f.p.Reduce, f.p.AdmitModule)
-	if err != nil || replayed.Code != state.ConditionFailed {
+	if err != nil || replayed.Code != state.NotMet {
 		t.Fatal("old closure request lost its original rejection", replayed.Code, err)
 	}
 	f.s = n
@@ -240,5 +240,24 @@ func TestFixedUnregisterRetainsOriginalHistoryAndRequiresHigherGeneration(t *tes
 	}
 	if f.creation(q.Scope).Phase != "Unregistered" || f.creation(next.Scope).Phase != "Cancelled" {
 		t.Fatal("Snapshot/root removal lost terminal generation floors/history")
+	}
+}
+
+// A fixed Volume registered on the node's default storage root (all tenants,
+// no tenant list) reserves, is permitted to its node and reaches Ready.
+func TestFixedRegistrationOnDefaultRoot(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	root := f.imagesDefaultRoot()
+	for _, tenant := range []string{"", "tenant"} {
+		f.apply("admin", "set-node-quota", 0, tenancy.NodeLimit{Tenant: tenant, Node: "node-a", Owner: f.p.TrustRoot, Capacity: workload.Resources{CPU: 100, Memory: 1 << 20}, Networks: 1, MaxConsumers: 4}, state.Applied)
+	}
+	q := VolumeFixedRegister{Scope: volumes.Scope{Cluster: f.p.Cluster, Tenant: "tenant", ID: "database", Generation: 1}, Node: "node-a", Storage: nodestorage.DefaultRootID, RootGeneration: root.Generation, Path: root.Definition.Path + "/database", QuotaMode: "observe"}
+	f.apply("manager", "register-fixed-volume", 0, q, state.Applied)
+	j := f.creation(q.Scope)
+	if j.Fixed == nil || j.Fixed.Root.Root.ID != nodestorage.DefaultRootID || j.Phase != "Reserved" {
+		t.Fatal("default root registration", j.Phase, j.Fixed)
+	}
+	if _, err := f.p.VolumeCreatePermit(f.s, f.p.TrustRoot, q.Scope); err != nil {
+		t.Fatal("default root permit refused to its own node", err)
 	}
 }

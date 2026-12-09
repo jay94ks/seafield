@@ -32,6 +32,9 @@ type AppOperationView struct {
 	// Unknown lists, for a current deploy, the steps whose send is Unknown;
 	// resume-app-step resends one of them.
 	Unknown []deployment.UnknownStep `json:",omitempty"`
+	// TagMoved lists, for a current deploy, the kept services whose image
+	// tag moved: re-created (IMAGE_TAG_MOVED), or kept with Refused.
+	TagMoved []deployment.TagMove `json:",omitempty"`
 }
 
 func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRequest) (AppOperationView, error) {
@@ -71,6 +74,7 @@ func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRe
 			out.Waiting = e.Waiting(uint64(time.Now().Unix()), 8)
 			out.Failures = e.Failures(8)
 			out.Unknown = e.UnknownSteps()
+			out.TagMoved = e.TagMoves()
 		}
 	}
 	return out, nil

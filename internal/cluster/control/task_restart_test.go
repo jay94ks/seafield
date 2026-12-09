@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -41,7 +43,7 @@ func acceptRestartCore(t *testing.T, f *backupCoreFixture, plan TaskRestartPlan)
 	raw, _ := json.Marshal(q)
 	op := UserOperation{Schema: 1, Session: f.session, At: 10, Epoch: f.s.ModuleEpoch(), RequestID: "restart-web", RootRevision: f.s.Object(AppsKey).Revision, Change: Change{Schema: 1, Principal: "admin", Action: "restart-task", Expected: plan.InventoryRevision, Payload: raw}}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +114,9 @@ func TestUserTaskRestartPinsNativeAndPreservesOriginalAcrossHealthReports(t *tes
 	if err != nil || !permit.Allowed {
 		t.Fatal("current accepted grant", err)
 	}
-	if _, err = f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection); err == nil {
-		t.Fatal("concurrent restart admitted")
+	var busy *TaskControlRefusal
+	if _, err = f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection); !errors.As(err, &busy) || busy.Check != TaskControlBusy || busy.Operation != "restart-web" || !errors.Is(err, access.ErrConflict) {
+		t.Fatal("concurrent restart admitted or not named", err)
 	}
 	applyRestartCore(t, f, original, state.Applied) // retained result, no new target
 	// Owner-signed new instance with a user reference needs the committed receipt.
@@ -165,7 +168,7 @@ func TestUserTaskRestartPinsNativeAndPreservesOriginalAcrossHealthReports(t *tes
 		t.Fatal("original authorized instance not published")
 	}
 	// A terminal owner receipt cannot regress and a restore validates the same grant.
-	applyRestartCore(t, f, restartReportCore(t, f, row, initial), state.ConditionFailed)
+	applyRestartCore(t, f, restartReportCore(t, f, row, initial), state.NotMet)
 	encoded, err := state.Encode(f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -184,8 +187,9 @@ func restartRequestCore(row TaskRestartRecord) TaskRestartPermitRequest {
 }
 func TestUserTaskRestartPlanRejectsStaleFactAndUnregisteredNativeChange(t *testing.T) {
 	f, o, selection := restartCoreFixture(t)
-	if _, err := f.p.PlanTaskRestart(expireAll(t, f.p, f.s, f.node, 41), f.session, 41, "tenant", selection); err == nil {
-		t.Fatal("stale fact accepted")
+	var stale *TaskControlRefusal
+	if _, err := f.p.PlanTaskRestart(expireAll(t, f.p, f.s, f.node, 41), f.session, 41, "tenant", selection); !errors.As(err, &stale) || stale.Check != TaskControlNotObserved || !errors.Is(err, containerops.ErrTarget) {
+		t.Fatal("stale fact accepted or not named", err)
 	}
 	selection.Instance = "foreign-native"
 	if _, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection); err == nil {

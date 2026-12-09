@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { NodeName } from '../lib/nodeNames';
 import { useEffect, useMemo, useState } from 'react';
 import YAML from 'yaml';
 import { Link } from 'react-router-dom';
 import { enc } from '../api/client';
 import { appPath, plan as fetchPlan } from '../api/endpoints';
-import type { PlanReply } from '../api/types';
+import type { PlanIngressSlot, PlanIngressTarget, PlanReply } from '../api/types';
 import { Badge, Card, type Tone } from '../components/ui';
 import { ErrorBand } from '../components/states';
 import { DiffView, yamlCheck } from '../components/Code';
@@ -13,7 +14,7 @@ import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { ApprovalPrompt } from './VaultApproval';
 import { acmePathHits, hitRows } from '../lib/acmePath';
 import { sha256Hex } from '../lib/cryptoCompat';
-import { APPLY_WAY, applySummary, applyWay, interruptionText } from '../lib/planChanges';
+import { APPLY_WAY, applySummary, applyWay, initChanges, interruptionText } from '../lib/planChanges';
 import { tr } from '../i18n';
 
 export type FlowStep = 1 | 2 | 3 | 4;
@@ -69,6 +70,7 @@ export function DeployFlow({
   gitWarning,
   deployment,
   currentVersion,
+  before,
 }: {
   tenant: string;
   yaml: string;
@@ -77,6 +79,8 @@ export function DeployFlow({
   gitWarning?: boolean;
   deployment?: string;
   currentVersion?: number;
+  /** 실행 중 app.yaml. 있으면 init처럼 컨테이너를 새로 만드는 설정 변경을 미리보기에 따로 알린다 */
+  before?: string;
 }) {
   const [plan, setPlan] = useState<PlanReply>();
   const [planFor, setPlanFor] = useState<string>();
@@ -104,6 +108,7 @@ export function DeployFlow({
     }
   }, [yaml]);
   const tenantMismatch = dropped.length > 0;
+  const initChanged = useMemo(() => initChanges(before, yaml), [before, yaml]);
   const acmeHits = useMemo(() => acmePathHits(yaml), [yaml]);
   const acmeWarn = acmeHits.length > 0 && (
     <div className="note wa small">
@@ -157,10 +162,15 @@ export function DeployFlow({
               <b>{plan.app}</b>
               {deployment ? tr(' · 배포 구성 {deployment}', { deployment }) : ''}
             </span>
-            <Badge tone="ok">{tr('추가')}{' '}{plan.counts.add}</Badge>
-            <Badge tone="wa">{tr('변경')}{' '}{plan.counts.change}</Badge>
-            {plan.counts.remove > 0 && <Badge tone="er">{tr('제거')}{' '}{plan.counts.remove}</Badge>}
-            <Badge tone="un">{tr('유지')}{' '}{plan.counts.keep}</Badge>
+            {/* 항목별 미리보기(changes)가 오면 데몬은 서비스 수를 세지 않는다(모두 0). 그때 요약은 아래 바뀌는 항목이 맡는다 */}
+            {plan.changes.length === 0 && (
+              <>
+                <Badge tone="ok">{tr('추가')}{' '}{plan.counts.add}</Badge>
+                <Badge tone="wa">{tr('변경')}{' '}{plan.counts.change}</Badge>
+                {plan.counts.remove > 0 && <Badge tone="er">{tr('제거')}{' '}{plan.counts.remove}</Badge>}
+                <Badge tone="un">{tr('유지')}{' '}{plan.counts.keep}</Badge>
+              </>
+            )}
           </div>
           {plan.services.length > 0 && (
             <div className="table-wrap">
@@ -177,7 +187,7 @@ export function DeployFlow({
                   {plan.services.map((sv) => (
                     <tr key={sv.name}>
                       <td>{sv.name}</td>
-                      <td>{sv.node || '—'}</td>
+                      <td>{sv.node ? <NodeName id={sv.node} /> : '—'}</td>
                       <td>
                         <code title={sv.image}>{sv.image.replace(/@sha256:(.{8}).*/, '@sha256:$1…')}</code>
                       </td>
@@ -191,6 +201,13 @@ export function DeployFlow({
             </div>
           )}
           {plan.changes.length > 0 ? <PlanChanges plan={plan} /> : plan.diff.length > 0 ? <DiffView lines={plan.diff} /> : <span className="small muted">{tr('원문 차이를 받지 못했습니다.')}</span>}
+          {initChanged.length > 0 && (
+            <div className="note wa small">
+              <Badge tone={APPLY_WAY.interrupt[0]}>{tr('컨테이너 새로 만듦')}</Badge>{' '}
+              {tr('init 프로세스 설정이 바뀌는 서비스: {s}. 실행 중인 컨테이너를 고칠 수 없어 새로 만들어 교체합니다. 다른 노드에 받아 줄 복제본이 없으면 교체하는 동안 멈춥니다(위 적용 방식 참고).', { s: initChanged.join(', ') })}
+            </div>
+          )}
+          <PlanIngress plan={plan} tenant={tenant} />
           {acmeWarn}
           {gitWarning && <div className="note wa small">{tr('자동 배포(Git) 앱입니다. 여기서 바꾸면 Git과 달라집니다.')}</div>}
           {rootServices(yaml).length > 0 && (
@@ -288,6 +305,70 @@ export function PlanChanges({ plan }: { plan: PlanReply }) {
         </div>
       )}
       {plan.changes.some((c) => c.interruption) && <div className="note wa small">{tr('끊김 있음 항목은 교체하는 동안 그 서비스가 잠시 멈춥니다. 데이터를 지키는 쪽이 무중단보다 먼저입니다.')}</div>}
+    </div>
+  );
+}
+
+const SLOT_CHANGE: Record<PlanIngressSlot['change'], [Tone, () => string]> = { add: ['ok', () => tr('더함')], change: ['wa', () => tr('바뀜')], remove: ['er', () => tr('지움')] };
+const slotAddress = (s: PlanIngressSlot) => `${s.host}${s.ports.length ? `:${s.ports.join(',')}` : ''}${s.path}`;
+const slotTargets = (es: PlanIngressTarget[]) =>
+  es.length ? es.map((e) => `${e.service ?? e.name}${e.port ? `:${e.port}` : ''}${e.weight ? ` ×${e.weight}` : ''}${e.off ? ` (${tr('꺼짐')})` : ''}`).join(', ') : '—';
+
+/** 배포가 바꾸는 인그레스 트리 slot과 승인을 기다리는 host (#1206, app-plan-stream waitingHosts·ingressSlots) */
+export function PlanIngress({ plan, tenant }: { plan: PlanReply; tenant: string }) {
+  if (!plan.ingressSlots.length && !plan.waitingHosts.length) return null;
+  const manual = plan.ingressSlots.filter((s) => s.manual);
+  return (
+    <div className="col" style={{ gap: 8 }}>
+      {plan.ingressSlots.length > 0 && (
+        <>
+          <b className="small">{tr('인그레스 변경')}</b>
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>{tr('주소')}</th>
+                  <th>{tr('변경')}</th>
+                  <th>{tr('지금')}</th>
+                  <th>{tr('배포 뒤')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plan.ingressSlots.map((s) => (
+                  <tr key={`${s.change}-${slotAddress(s)}`}>
+                    <td>
+                      <code>{slotAddress(s)}</code>
+                    </td>
+                    <td>
+                      <Badge tone={SLOT_CHANGE[s.change][0]}>{SLOT_CHANGE[s.change][1]()}</Badge>
+                      {s.manual && (
+                        <>
+                          {' '}
+                          <Badge tone="er">{tr('손으로 만든 slot')}</Badge>
+                        </>
+                      )}
+                    </td>
+                    <td className="small">{slotTargets(s.before)}</td>
+                    <td className="small">{s.change === 'remove' ? '—' : slotTargets(s.entries)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {manual.length > 0 && (
+        <div className="note er small">
+          {tr('{a}에 손으로 만든 인그레스 slot이 있어 배포가 INGRESS_MANUAL_CONFLICT로 멈춥니다. 인그레스 트리에서 그 slot을 지우거나 앱의 주소를 바꾼 뒤 다시 검사하세요.', { a: manual.map(slotAddress).join(', ') })}{' '}
+          <Link to="/c/ingress?tab=tree">{tr('인그레스 트리 열기')}</Link>
+        </div>
+      )}
+      {plan.waitingHosts.length > 0 && (
+        <div className="note wa small">
+          {tr('승인을 기다리는 주소: {h}. 배포는 되지만 시스템 관리자가 승인하기 전에는 이 주소로 트래픽이 오지 않습니다.', { h: plan.waitingHosts.join(', ') })}{' '}
+          <Link to={`/t/${encodeURIComponent(tenant)}/approvals`}>{tr('승인 대기 보기')}</Link>
+        </div>
+      )}
     </div>
   );
 }

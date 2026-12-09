@@ -46,6 +46,13 @@ func TestRealServerNodeStorage(t *testing.T) {
 	if !slices.Equal(d.Tenants, []string{"payments", "shop"}) || d.Node != "node-0" || d.CapacityBytes != 8<<30 || d.Path != nvme {
 		t.Fatalf("payload: %+v", d)
 	}
+	// a path inside (or around) an existing root is named, not "version changed"
+	for _, p := range []string{filepath.Join(nvme, "inner"), dir} {
+		code, out = f.do("POST", "/api/v1/nodes/node-0/storage", map[string]any{"opId": op(), "id": "inner", "path": p, "allTenants": true})
+		if code != 422 || out["error"].(map[string]any)["code"] != "storage-path-overlaps" {
+			t.Fatalf("overlap %s: %d %v", p, code, out)
+		}
+	}
 	// node-0 attests the root
 	var row map[string]any
 	c.Wait("root attested", func() bool {
@@ -73,8 +80,8 @@ func TestRealServerNodeStorage(t *testing.T) {
 			t.Fatalf("bad %v: %d %v", b, code, out)
 		}
 	}
-	// a path inside another root on the node fails in sfcd
-	if code, out := f.do("POST", "/api/v1/nodes/node-0/storage", map[string]any{"opId": op(), "id": "inner", "path": filepath.Join(nvme, "a")}); opState(t, code, out) != "failed" {
+	// a path inside another root on the node is named by the web before sfcd
+	if code, out := f.do("POST", "/api/v1/nodes/node-0/storage", map[string]any{"opId": op(), "id": "inner", "path": filepath.Join(nvme, "a")}); code != 422 {
 		t.Fatalf("nested: %d %v", code, out)
 	}
 

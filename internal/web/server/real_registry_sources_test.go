@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // A tenant turns a cluster external registry off and back on through the
@@ -21,7 +21,7 @@ func TestRealServerTenantRegistrySources(t *testing.T) {
 	f, c := newRealFixture(t, ctx, 1)
 	op := realOpID()
 	c.Change(0, "shop", "create-tenant", 0, map[string]any{"ID": "shop"})
-	c.Change(0, "hub-put", "put-external-registry", 0, control.ExternalRegistryPut{Spec: imagesource.Source{ID: "hub", Authority: "registry.example.com", Repository: "**", Enabled: true, Auth: "none"}})
+	c.Change(0, "hub-put", "put-external-registry", 0, control.ExternalRegistryPut{Spec: images.Source{ID: "hub", Authority: "registry.example.com", Repository: "**", Enabled: true, Auth: "none"}})
 	if code, out := keyLogin(f, "admin", c.Admin.Private); code != 200 {
 		t.Fatalf("admin login: %d %v", code, out)
 	}
@@ -42,6 +42,19 @@ func TestRealServerTenantRegistrySources(t *testing.T) {
 		t.Fatalf("disable: %d %v", code, out)
 	}
 	c.Wait("source off", func() bool { _, row := list(); return row["disabled"] == true })
+	// the cluster page counts the tenants that still use it
+	c.Wait("cluster count", func() bool {
+		_, out := f.do("GET", "/api/v1/cluster/external-registries", nil)
+		items, _ := out["items"].([]any)
+		if len(items) != 1 {
+			return false
+		}
+		on, _ := items[0].(map[string]any)["tenants"].(map[string]any)
+		return on != nil && on["enabled"] == float64(0) && on["total"] == float64(1)
+	})
+	if _, row := list(); row["tenants"] != nil {
+		t.Fatalf("tenant page has tenants: %v", row)
+	}
 	page, _ = list()
 	if page["sourcesRevision"] == float64(0) {
 		t.Fatalf("revision after disable: %v", page)

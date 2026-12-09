@@ -134,8 +134,8 @@ func (c *fakeConn) applyVaultObject(op UserOperation, actor string, next uint64)
 	return nil
 }
 
-// applyVaultInit creates a Vault tree: in the fake only the cluster Vault
-// (tenant trees exist from the fixture). Expected 0; system administrators.
+// applyVaultInit creates a Vault tree: the cluster Vault, or a tenant's
+// that has none yet (the fixture's tenants with rows have theirs). Expected 0; system administrators.
 func (c *fakeConn) applyVaultInit(op UserOperation, actor string, next uint64) error {
 	w := c.f.w
 	var q control.VaultRealm
@@ -146,7 +146,13 @@ func (c *fakeConn) applyVaultInit(op UserOperation, actor string, next uint64) e
 		if !w.canManage(actor, q.Realm) {
 			return errForbidden
 		}
-		return errCAS // the fixture's tenant trees already exist
+		// The fixture's tenant trees exist; a tenant without rows or a
+		// tree revision has none yet (its root group is the tenant).
+		if op.Change.Expected != 0 || w.vaultRev[q.Realm] != 0 || slices.ContainsFunc(w.vault, func(v VaultView) bool { return v.Realm == q.Realm }) {
+			return errCAS
+		}
+		w.vaultRev[q.Realm] = next
+		return nil
 	}
 	if !w.admin(actor) {
 		return errForbidden

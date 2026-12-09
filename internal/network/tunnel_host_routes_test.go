@@ -222,6 +222,31 @@ func TestRealBoundaryTunnelHostRoutes(t *testing.T) {
 	lone.Routes, lone.HostRoutes, lone.HostSources = []netip.Prefix{}, nil, nil
 	step(lone, 3)
 	step(joined, 4)
+	// A host rule removed behind the owner's back (lab jay2 2026-12-06) is
+	// restored by the next Step, not reported as a mismatch every pass.
+	rules, err := hostRules(joined)
+	if err != nil || len(rules) == 0 {
+		t.Fatal("host rules", rules, err)
+	}
+	if err = netlink.RuleDel(&rules[0]); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; ; i++ {
+		err := m.Step(ctx, key)
+		if err == nil {
+			break
+		}
+		if i == 3 {
+			t.Fatal("lost host rule not restored", err)
+		}
+	}
+	link, err := netlink.LinkByName(id.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact, err := inspectHostRoutes(link, joined); err != nil || !exact {
+		t.Fatal("host rule not restored", err)
+	}
 	if err := m.Desired(key, 5, 1, nil, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -296,5 +321,13 @@ func TestCommittedLayoutUndoesLocalHostRoutesByteForByte(t *testing.T) {
 	}
 	if got, want := encodeTunnel(t, committed.CommittedLayout()), encodeTunnel(t, committed); got != want {
 		t.Fatal("a committed spec changed", got)
+	}
+}
+
+// A host table that differs from the spec is drift the restored Apply
+// repairs, and still an ownership mismatch for kernelReadbackOnly.
+func TestHostTableDifferenceIsRepairableDrift(t *testing.T) {
+	if !errors.Is(errHostRoutesDiffer, errTunnelDrift) || !errors.Is(errHostRoutesDiffer, ErrKernelOwnership) {
+		t.Fatal(errHostRoutesDiffer)
 	}
 }

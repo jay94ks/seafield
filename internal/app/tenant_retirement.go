@@ -183,8 +183,8 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 	if err := add(r.tenantImageBuildInputActivity(tenant)); err != nil {
 		return activity, err
 	}
-	if r.vaultApprovals != nil {
-		count, err := tenantPendingJournal(r.vaultApprovals.Keys(), r.vaultApprovals.Read, func(raw string) (bool, error) {
+	if r.vault.approvals != nil {
+		count, err := tenantPendingJournal(r.vault.approvals.Keys(), r.vault.approvals.Read, func(raw string) (bool, error) {
 			command, err := state.DecodeCommand([]byte(raw))
 			if err != nil {
 				return false, err
@@ -257,7 +257,7 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 	// List errors are Unknown; objects from another tenant are left untouched.
 	if r.docker != nil {
 		filters := client.Filters{}.Add("label", "org.sfc.owner="+r.docker.Owner)
-		containers, err := r.docker.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+		containers, err := r.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
 		if err != nil {
 			return activity, err
 		}
@@ -266,7 +266,7 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 				activity.Resources++
 			}
 		}
-		networks, err := r.docker.API.NetworkList(ctx, client.NetworkListOptions{Filters: filters})
+		networks, err := r.docker.NetworkList(ctx, client.NetworkListOptions{Filters: filters})
 		if err != nil {
 			return activity, err
 		}
@@ -329,10 +329,10 @@ func (r *Runtime) observeTenantRetirement(ctx context.Context, tenant string) er
 		return nil
 	}
 	defer r.inputLife.Unlock()
-	if !r.vaultApprovalLife.TryLock() {
+	if !r.vault.approvalLife.TryLock() {
 		return nil
 	}
-	defer r.vaultApprovalLife.Unlock()
+	defer r.vault.approvalLife.Unlock()
 	if !r.life.TryLock() {
 		return nil
 	}

@@ -196,7 +196,7 @@ func TestRealServerPlanAndDeploy(t *testing.T) {
 	c.Wait("deploy succeeded", func() bool {
 		_, out = f.do("GET", "/api/v1/t/shop/apps", nil)
 		app := out["items"].([]any)[0].(map[string]any)
-		return app["operation"].(map[string]any)["status"] == "Succeeded" && app["health"] == "Healthy"
+		return app["operation"].(map[string]any)["status"] == "Succeeded" && app["health"] == "healthy"
 	})
 	if pulls := c.Nodes[1].Engine.Pulls(); len(pulls) != 1 || pulls[0] != image {
 		t.Fatalf("pulls on node-1: %v", pulls)
@@ -230,5 +230,43 @@ func TestRealServerPlanAndDeploy(t *testing.T) {
 	code, out = f.do("GET", "/api/v1/t/shop/apps/web/task/logs"+q+"&limit=10", nil)
 	if lines := fmt.Sprint(out["lines"]); code != 200 || !strings.Contains(lines, "stream:stdout text:listening on 10.199.0.10:8080") {
 		t.Fatalf("task logs: %d %v", code, out)
+	}
+	// A second deploy of the same app (X12 W1.4: every deploy after the
+	// first failed its begin-app CAS).
+	doc2 := strings.Replace(doc, "mem_limit: 16m", "mem_limit: 32m", 1)
+	code, out = f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": op(), "yaml": doc2, "deployment": "prod"})
+	if state := opState(t, code, out); state != "applied" {
+		t.Fatalf("redeploy: %s %d %v", state, code, out)
+	}
+	c.Wait("redeploy settled", func() bool {
+		_, out = f.do("GET", "/api/v1/t/shop/apps", nil)
+		app := out["items"].([]any)[0].(map[string]any)
+		return app["operation"].(map[string]any)["status"] == "Succeeded"
+	})
+	_, out = f.do("GET", "/api/v1/t/shop/apps", nil)
+	app := out["items"].([]any)[0].(map[string]any)
+	code, out = f.do("POST", "/api/v1/t/shop/apps/web/down", map[string]any{"opId": op(), "action": "down-app", "principal": "u-admin", "expected": app["revision"], "payload": control.AppDown{Tenant: "shop", App: "web", Operation: app["operation"].(map[string]any)["id"].(string)}})
+	if state := opState(t, code, out); state != "applied" {
+		t.Fatalf("down: %s %d %v", state, code, out)
+	}
+	c.Wait("app down", func() bool {
+		_, out = f.do("GET", "/api/v1/t/shop/apps", nil)
+		items := out["items"].([]any)
+		return len(items) == 1 && items[0].(map[string]any)["operation"].(map[string]any)["status"] == "Retired"
+	})
+	t.Logf("retired: %v", out)
+	code, out = f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": op(), "yaml": doc, "deployment": "prod"})
+	if state := opState(t, code, out); state != "applied" {
+		t.Fatalf("deploy after down: %s %d %v", state, code, out)
+	}
+	// Right away again, over the deployment that has not settled (lab
+	// #1477 check): the web names it as sfcli does, not "result-1".
+	code, out = f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": op(), "yaml": doc2, "deployment": "prod"})
+	if state := opState(t, code, out); state != "applied" {
+		o := out["op"].(map[string]any)
+		if o["errorCode"] != "earlier-deployment-unsettled" || o["blocker"] == nil {
+			t.Fatalf("deploy over an unsettled one: %s %d %v", state, code, out)
+		}
+		t.Logf("blocked: %v", o["blocker"])
 	}
 }

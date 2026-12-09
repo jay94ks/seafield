@@ -290,15 +290,19 @@ func (p Policy) reduceImageBuildCacheAutomatic(s state.State, cmd state.Command)
 	}
 	raw, err := json.Marshal(row)
 	if err != nil || len(raw) > 48<<10 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the cache prune record is too large")
+	}
+	writes := map[string][]byte{}
+	if err := writeCachePruneRecord(writes, row); err != nil {
+		return state.Refuse("the cache prune record cannot be stored")
+	}
+	if !b.makeRoom(writes) {
+		return state.Refuse("the build records are full of builds still running or in use")
 	}
 	root, err := b.root(p.Cluster)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the build records are too large")
 	}
-	writes := map[string][]byte{ImageBuildKey: root}
-	if err := writeCachePruneRecord(writes, row); err != nil {
-		return nil, state.ConditionFailed
-	}
+	writes[ImageBuildKey] = root
 	return writes, state.Applied
 }

@@ -36,18 +36,18 @@ type vaultBackend struct {
 
 func vaultBackendKey(realm, profile string) string { return realm + "/" + profile }
 func (r *Runtime) openVaults(c config.Node) error {
-	r.vaultBackends = map[string]*vaultBackend{}
+	r.vault.backends = map[string]*vaultBackend{}
 	store, err := secrets.OpenBuiltinStore(filepath.Join(c.Node.StateDir, "vault", "builtin.db"), secrets.BuiltinStoreLimit)
 	if err != nil {
 		return err
 	}
-	r.builtinValues = store
+	r.vault.builtin = store
 	if len(c.Vaults) > 64 {
 		return errors.New("managed local Vault installation required")
 	}
 	for _, local := range c.Vaults {
 		key := vaultBackendKey(local.Realm, local.Profile)
-		if r.vaultBackends[key] != nil || !local.Values && !local.Verifiers || strings.HasPrefix(local.Prefix, "system/credentials") {
+		if r.vault.backends[key] != nil || !local.Values && !local.Verifiers || strings.HasPrefix(local.Prefix, "system/credentials") {
 			return errors.New("invalid or duplicate local Vault role/scope")
 		}
 		if local.Mode == "local-file" {
@@ -58,7 +58,7 @@ func (r *Runtime) openVaults(c config.Node) error {
 			if err != nil {
 				return secrets.ErrProvider
 			}
-			r.vaultBackends[key] = &vaultBackend{config: local, provider: provider}
+			r.vault.backends[key] = &vaultBackend{config: local, provider: provider}
 			continue
 		}
 		if local.Mode != "" && local.Mode != "vault" || local.Root != "" {
@@ -78,7 +78,7 @@ func (r *Runtime) openVaults(c config.Node) error {
 			provider.Close()
 			return err
 		}
-		r.vaultBackends[key] = &vaultBackend{config: local, provider: provider, verifier: provider, writer: writer}
+		r.vault.backends[key] = &vaultBackend{config: local, provider: provider, verifier: provider, writer: writer}
 	}
 	return nil
 }
@@ -118,10 +118,10 @@ func (r *Runtime) writeVault(ctx context.Context, session access.Session, q user
 		logsub.Infof(logsub.Vault, "vault write %s/%s: daemon is stopping", q.Realm, q.ID)
 		return secrets.WriteObservation{}, secrets.ErrProvider
 	}
-	backend := r.vaultBackends[vaultBackendKey(q.Realm, permit.Record.Request.Profile)]
+	backend := r.vault.backends[vaultBackendKey(q.Realm, permit.Record.Request.Profile)]
 	if backend == nil || backend.writer == nil || permit.Record.Request.Kind == secrets.ValueWrite && !backend.config.Values || permit.Record.Request.Kind == secrets.VerifierWrite && !backend.config.Verifiers {
-		configured := make([]string, 0, len(r.vaultBackends))
-		for k := range r.vaultBackends {
+		configured := make([]string, 0, len(r.vault.backends))
+		for k := range r.vault.backends {
 			configured = append(configured, k)
 		}
 		logsub.Infof(logsub.Vault, "vault write %s/%s: no local Vault backend %q for this %s write (configured: %v)", q.Realm, q.ID, vaultBackendKey(q.Realm, permit.Record.Request.Profile), permit.Record.Request.Kind, configured)

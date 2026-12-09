@@ -35,7 +35,7 @@ func fetchComposePlanSources(ctx context.Context, c userauth.Client, target sfcp
 	if _, err := (cliprofile.Selection{Tenant: tenant}).CheckTenant("", document.Sfc.Tenant, true); err != nil {
 		return nil, err
 	}
-	request := control.AppPlanRequest{Standalone: o.standalone, Document: raw, Project: o.project.value, Deployment: o.deployment.value, Node: o.node.value, Diff: o.method == "diff", Force: o.force}
+	request := control.AppPlanRequest{Standalone: o.standalone, Document: raw, Project: o.project.value, Deployment: o.deployment.value, Node: o.node.value, Diff: o.method == "diff"}
 	request.CheckerSources = facts
 	artifact, err := c.StreamAppPlan(ctx, target, stored.Session, tenant, request)
 	if err != nil {
@@ -303,7 +303,7 @@ func composeOriginalResult(intent userauth.ComposeIntent, operation *control.App
 	if err != nil {
 		return failure(diagnostic, err, 4)
 	}
-	command, err := accept.Operation.Command()
+	command, err := accept.Operation.SignedCommand()
 	if err != nil || operation.Tenant != intent.Scope.Tenant || operation.App != intent.Scope.App || operation.ID != intent.ID || operation.Operation.ID != intent.ID || operation.Deployment != intent.Scope.Deployment || operation.Operation.Plan != intent.Digest || operation.Operation.Epoch != intent.Epoch || operation.Operation.Submitter != command.Actor || accept.Result == nil || accept.Result.Code != state.Applied {
 		return failure(diagnostic, errors.New("original operation does not match frozen intent/accept receipt"), 4)
 	}

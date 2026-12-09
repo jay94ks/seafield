@@ -192,7 +192,7 @@ func TestRouteNativePersistFailureAndUnsyncedCoreSendNothing(t *testing.T) {
 	if err := owner.reports.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.runRouteDriver(t.Context(), ref, &record, core, *core.Journal().Pending, driver, true, false); err == nil || !owner.routeStoreFailed {
+	if err := owner.runRouteDriver(t.Context(), ref, &record, core, *core.Journal().Pending, driver, true, false); err == nil || !owner.routes.storeFailed {
 		t.Fatal("native marker persistence failure left owner writable")
 	}
 	if driver.executed != 0 || driver.recovered != 0 || record.NativeStarted {

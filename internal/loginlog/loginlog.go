@@ -76,7 +76,7 @@ type Record struct {
 	User       string
 	Username   string
 	OK         bool
-	// Reason of a failure: "denied" or "throttled".
+	// Reason of a failure, one of Reasons.
 	Reason     string        `json:",omitempty"`
 	Method     access.Method `json:",omitempty"`
 	Credential string        `json:",omitempty"`
@@ -84,6 +84,10 @@ type Record struct {
 	Session         string `json:",omitempty"`
 	ExpiresAt       int64  `json:",omitempty"`
 	AccountRevision uint64 `json:",omitempty"`
+	// CredentialRevision is the session's CredentialRevision (0 before
+	// per-credential revisions), so a listing drops a session whose
+	// credential changed.
+	CredentialRevision uint64 `json:",omitempty"`
 	// Source is the connection this node saw (a peer address or a local
 	// unix-uid). Client is the client's own report.
 	Source string `json:",omitempty"`
@@ -98,7 +102,7 @@ func (r Record) Valid() bool {
 	if r.OK {
 		return r.Reason == "" && r.Session != "" && r.Count == 1
 	}
-	return (r.Reason == "denied" || r.Reason == "throttled") && r.Session == "" && r.ExpiresAt == 0
+	return slices.Contains(Reasons, r.Reason) && r.Session == "" && r.ExpiresAt == 0
 }
 
 // Cursor orders records newest first: by At, then Node, then ID, all
@@ -321,3 +325,9 @@ func Merge(pages []Page, limit int) Page {
 	out.Missing = slices.Compact(out.Missing)
 	return out
 }
+
+// Reasons a failed login is recorded with: "denied" (anything before the
+// proof held, the account and credential unknown or not matching),
+// "throttled", and the refusals after the proof (user account contract (1),
+// "거절 코드").
+var Reasons = []string{"denied", "throttled", "user-disabled", "credential-suspended", "credential-expired"}

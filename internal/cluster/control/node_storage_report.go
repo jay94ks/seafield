@@ -112,13 +112,22 @@ func (p Policy) reduceNodeStorageReport(s state.State, cmd state.Command) (map[s
 	if r.Default != nil {
 		// RegisterDefault refuses a node that ever had a default root, so an
 		// operator's removal is not undone by a restart or rejoin.
+		// A root registered under another key replaces only a root of an
+		// earlier server of the node name. The same server under a rotated
+		// key (the old key is still its own) keeps its root.
+		if old, held := roots.Root(r.Default.Node, r.Default.ID); held && p.ownsResource(s, r.Reporter, old.Definition.Key) && old.Definition.Key != r.Default.Key {
+			return state.Refuse("the default root is held by another key of this node")
+		}
 		if roots, err = roots.RegisterDefault(*r.Default); err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the default root cannot register", err)
 		}
 		return p.nodeStorageCheckpoint(s, roots)
 	}
 	root, ok := roots.Root(ref.Node, ref.ID)
-	if !ok || root.Revision != r.Expected || root.Reference(p.Cluster) != ref {
+	if !ok || root.Reference(p.Cluster) != ref {
+		return state.Refuse("the storage this report names is no longer in the book")
+	}
+	if root.Revision != r.Expected {
 		return nil, state.ConditionFailed
 	}
 	if r.Ready != nil {
@@ -129,12 +138,15 @@ func (p Policy) reduceNodeStorageReport(s state.State, cmd state.Command) (map[s
 			return nil, state.Invalid
 		}
 		if registeredOnRoot(v, ref) != 0 {
-			return nil, state.ConditionFailed
+			return state.Refuse("volumes are still registered on the storage")
 		}
 		roots, err = roots.ObserveClosed(*r.Closed, r.Reporter)
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		if r.Ready != nil {
+			return state.Refuse("the storage is draining or its directory does not match the first registration")
+		}
+		return state.Refuse("the storage is not draining")
 	}
 	// Repeated native facts may be semantically unchanged. The existing
 	// committed root bytes stay stable; the FSM still records the request.

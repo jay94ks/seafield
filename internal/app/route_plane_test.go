@@ -81,19 +81,19 @@ func TestRoutePacketBarrierDistinguishesNoReaderFromUnjoinedStop(t *testing.T) {
 
 func TestRoutePacketGateExpiryDoesNotWaitForOwnerControlLock(t *testing.T) {
 	r := &Runtime{}
-	r.routeMu.Lock()
+	r.routes.mu.Lock()
 	gate := r.routeGate([32]byte{1})
 	gate.view.Store(&routePacketView{until: time.Now().Add(-time.Second)})
 	done := make(chan bool, 1)
 	go func() { done <- gate.Allows([32]byte{2}, nil) }()
 	select {
 	case allowed := <-done:
-		r.routeMu.Unlock()
+		r.routes.mu.Unlock()
 		if allowed {
 			t.Fatal("expired quorum read view admitted a packet")
 		}
 	case <-time.After(time.Second):
-		r.routeMu.Unlock()
+		r.routes.mu.Unlock()
 		t.Fatal("readonly packet gate waited for owner control/native IO")
 	}
 }

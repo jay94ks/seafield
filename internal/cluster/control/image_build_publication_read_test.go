@@ -122,7 +122,7 @@ func TestRegistryOriginalBuildHoldEndsOnlyAfterActualJobClosure(t *testing.T) {
 	// Native closure facts are injected, as in the existing registry core
 	// fixture. Even otherwise valid facts cannot bypass a live original job.
 	gone, budget := registryClosureFixture(f, draining.Run)
-	registryReportFixture(t, f, RegistryReport{Tenant: "tenant", ID: plan.Spec.Policy.Registry, Action: "closed", SpecRevision: run.SpecRevision, Generation: run.Generation, Gone: gone, Budget: budget}, state.ConditionFailed)
+	registryReportFixture(t, f, RegistryReport{Tenant: "tenant", ID: plan.Spec.Policy.Registry, Action: "closed", SpecRevision: run.SpecRevision, Generation: run.Generation, Gone: gone, Budget: budget}, state.NotMet)
 	closure := buildJobClosure(f, plan.Spec, "BUILD_FAILED")
 	buildJobReportFixture(t, f, ImageBuildJobReport{Job: plan.Spec.ID, Action: "complete", Closure: &closure}, state.Applied)
 	if held, err := f.p.RegistryImageBuildsPending(f.s, run); err != nil || held {

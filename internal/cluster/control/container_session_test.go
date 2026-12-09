@@ -51,6 +51,24 @@ func TestContainerSessionPermitNeedsUserIntentAndExactLiveOwner(t *testing.T) {
 			t.Fatal("unbound exec admitted", mutation)
 		}
 	}
+	// A renewed login of the same credential and key carries the stream on;
+	// one of another key does not, and the renewal still has to verify.
+	renewed := f.session
+	renewed.ID, renewed.ExpiresAt = "renewed", f.session.ExpiresAt+600
+	renewed.Signature = ed25519.Sign(f.node, access.SessionBytes(renewed))
+	if _, err = f.p.ContainerSessionPermit(f.s, target.Owner, ContainerSessionPermit{Session: renewed, Original: f.session, Intent: i}, 11); err != nil {
+		t.Fatal("renewed login lost its stream", err)
+	}
+	otherKey := renewed
+	otherKey.Key = [32]byte{42}
+	otherKey.Signature = ed25519.Sign(f.node, access.SessionBytes(otherKey))
+	forged := renewed
+	forged.Signature = nil
+	for _, bad := range []access.Session{otherKey, forged} {
+		if _, err = f.p.ContainerSessionPermit(f.s, target.Owner, ContainerSessionPermit{Session: bad, Original: f.session, Intent: i}, 11); err == nil {
+			t.Fatal("a session that is not a renewal carried the stream", bad.Key)
+		}
+	}
 	readOnly := f.session
 	readOnly.Scopes = []access.Scope{{Tenant: "tenant", Actions: []access.Action{access.Read}}}
 	readOnly.Signature = ed25519.Sign(f.node, access.SessionBytes(readOnly))

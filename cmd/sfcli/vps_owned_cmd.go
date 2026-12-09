@@ -5,6 +5,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 	"strings"
@@ -109,7 +110,7 @@ func vpsOwnedListCommand(g *globals) *cli.Command {
 			}
 			rows := []ownedVPSRow{}
 			for _, v := range r.Page.Servers {
-				rows = append(rows, ownedVPSRow{Name: v.Name, Account: v.Account, InstanceID: v.InstanceID, Install: v.Install, Voter: v.Voter, Protect: v.Protect, Phase: v.Phase, Failure: v.Failure, Held: v.Limit != nil,
+				rows = append(rows, ownedVPSRow{Name: string(v.Name), Account: v.Account, InstanceID: v.InstanceID, Install: v.Install, Voter: v.Voter, Protect: v.Protect, Phase: v.Phase, Failure: v.Failure, Held: v.Limit != nil,
 					AttachedBy: v.AttachedBy, AttachedAt: time.Unix(v.AttachedAt, 0).UTC().Format(time.RFC3339)})
 			}
 			return cli.Print(c.Out, g.output.Format(), rows, func() cli.Rows {
@@ -221,8 +222,8 @@ The VPS itself is not changed, bought or renewed.`,
 				control.OwnedInstallExisting: "sfcd already runs there; nothing is installed.",
 			}[install]
 			impact := fmt.Sprintf("Attach VPS %s of account %s as server %s. %s %s The VPS is not bought, renewed or deleted by the cluster.", instance, account, name, how, ownedProtectImpact(mode))
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps owned attach " + name, Action: control.AttachOwnedVPSAction, Expected: r.RootRevision,
-				Payload: control.OwnedVPSAttach{Name: name, Account: account, InstanceID: instance, Install: install, Voter: voter, Port: sfcp, Protect: mode}})
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps owned attach " + name, Action: control.AttachOwnedVPSAction, Expected: r.Page.Revision,
+				Payload: control.OwnedVPSAttach{Name: nodeid.Name(name), Account: account, InstanceID: instance, Install: install, Voter: voter, Port: sfcp, Protect: mode}})
 		}),
 	}
 }
@@ -257,7 +258,7 @@ func vpsOwnedSetCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			i := slices.IndexFunc(r.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == args[0] })
+			i := slices.IndexFunc(r.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == nodeid.Name(args[0]) })
 			if i < 0 {
 				return fmt.Errorf("owned VPS %s is not attached", args[0])
 			}
@@ -271,9 +272,9 @@ func vpsOwnedSetCommand(g *globals) *cli.Command {
 			if restore {
 				impact = strings.TrimSpace(impact + " Send user traffic to it again now; the provider may slow it down until the month ends, and it is not held again this month.")
 			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return r.RootRevision, nil })
+			expected, _ := revision.Resolve(func() (uint64, error) { return r.Page.Revision, nil })
 			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps owned set " + args[0], Action: control.SetOwnedVPSAction, Expected: expected,
-				Payload: control.OwnedVPSSet{Name: args[0], Protect: mode, Restore: restore}})
+				Payload: control.OwnedVPSSet{Name: nodeid.Name(args[0]), Protect: mode, Restore: restore}})
 		}),
 	}
 }
@@ -301,14 +302,14 @@ cluster until 'sfcli node drain NAME' and 'sfcli node remove NAME'.`,
 			if err != nil {
 				return err
 			}
-			i := slices.IndexFunc(r.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == args[0] })
+			i := slices.IndexFunc(r.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == nodeid.Name(args[0]) })
 			if i < 0 {
 				return fmt.Errorf("owned VPS %s is not attached", args[0])
 			}
 			v := r.Page.Servers[i]
-			expected, _ := revision.Resolve(func() (uint64, error) { return r.RootRevision, nil })
+			expected, _ := revision.Resolve(func() (uint64, error) { return r.Page.Revision, nil })
 			impact := fmt.Sprintf("Forget owned VPS %s (instance %s, account %s). The VPS and its subscription stay at the provider.", v.Name, v.InstanceID, v.Account)
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vps owned detach " + v.Name, Action: control.DetachOwnedVPSAction, Expected: expected,
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: string("vps owned detach " + v.Name), Action: control.DetachOwnedVPSAction, Expected: expected,
 				Payload: control.OwnedVPSSelection{Name: v.Name}})
 		}),
 	}
@@ -338,7 +339,7 @@ shown; renew in the provider's panel.`,
 			held := map[string]string{}
 			for _, v := range r.Page.Servers {
 				if v.Limit != nil {
-					held[v.Name] = "held (" + v.Limit.Mode + ")"
+					held[string(v.Name)] = "held (" + v.Limit.Mode + ")"
 				}
 			}
 			return cli.Print(c.Out, g.output.Format(), st, func() cli.Rows {
@@ -354,7 +355,7 @@ shown; renew in the provider's panel.`,
 					if v.Currency != "" {
 						renew = fmt.Sprintf("%d.%02d %s", v.RenewalCost/100, v.RenewalCost%100, v.Currency)
 					}
-					t.Add(v.Name, fmt.Sprintf("%d / %d", v.UsedMB, v.MonthMB), out, ends, renew, cmpOr(held[v.Name], "normal"), v.Failure)
+					t.Add(v.Name, fmt.Sprintf("%d / %d", v.UsedMB, v.MonthMB), out, ends, renew, cmpOr(held[string(v.Name)], "normal"), v.Failure)
 				}
 				return t
 			})

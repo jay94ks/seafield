@@ -85,7 +85,7 @@ func (s Service) handleNodeShell(ctx context.Context, conn *sfcp.Session, stream
 	if err != nil || !q.valid() || envelope.Session == nil {
 		return respond("forbidden")
 	}
-	binding, err := s.binding(conn, frame.Kind, envelope)
+	binding, err := s.streamBinding(conn, frame.Kind, envelope)
 	if err != nil || binding.key != envelope.Session.Key || envelope.Relay != nil && envelope.Relay.ServiceCall != nil {
 		return respond("forbidden")
 	}
@@ -153,6 +153,7 @@ func (s Service) handleNodeShell(ctx context.Context, conn *sfcp.Session, stream
 	if err != nil {
 		return err
 	}
+	channel.renewal = s.streamRenewal(*envelope.Session)
 	defer channel.releaseContext()
 	return serveNodeShell(channel, native)
 }
@@ -338,6 +339,7 @@ func (s Service) forwardNodeShell(ctx context.Context, conn *sfcp.Session, strea
 	if err != nil {
 		return err
 	}
+	local.renewal, local.passRenew = s.streamRenewal(*envelope.Session), true
 	defer local.releaseContext()
 	done := make(chan error, 2)
 	pump := func(from, to *NodeShellChannel) {

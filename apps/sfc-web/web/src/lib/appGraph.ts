@@ -7,6 +7,7 @@
  */
 import { portText } from './ports';
 import YAML, { isMap, type Document, type YAMLMap } from 'yaml';
+import { tr } from '../i18n';
 
 export type NodeKind = 'service' | 'network' | 'volume' | 'secret' | 'ingress';
 export type EdgeKind = 'network' | 'volume' | 'secret' | 'depends' | 'route';
@@ -345,35 +346,35 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
   const firstNode = g.edges.find((e) => e.kind === 'route' && e.props.node)?.props.node;
   for (const n of g.nodes) {
     if (n.kind === 'service') {
-      if (!/^[a-z0-9][a-z0-9_.-]*$/.test(n.name)) out.push({ node: n.id, level: 'error', text: `서비스 이름 '${n.name}'은 소문자·숫자·-_.만 씁니다.` });
-      if (names.has(n.name)) out.push({ node: n.id, level: 'error', text: `서비스 이름 '${n.name}'이 겹칩니다.` });
+      if (!/^[a-z0-9][a-z0-9_.-]*$/.test(n.name)) out.push({ node: n.id, level: 'error', text: tr('서비스 이름 \'{name}\'은 소문자·숫자·-_.만 씁니다.', { name: n.name }) });
+      if (names.has(n.name)) out.push({ node: n.id, level: 'error', text: tr('서비스 이름 \'{name}\'이 겹칩니다.', { name: n.name }) });
       names.add(n.name);
-      if (!n.service?.image) out.push({ node: n.id, level: 'error', text: `${n.name}: 이미지가 없습니다.` });
+      if (!n.service?.image) out.push({ node: n.id, level: 'error', text: tr('{name}: 이미지가 없습니다.', { name: n.name }) });
     }
     const pool = choices && (n.kind === 'network' ? choices.networks : n.kind === 'volume' ? choices.volumes : n.kind === 'secret' ? choices.secrets : undefined);
-    if (pool && pool.length && !pool.includes(n.name)) out.push({ node: n.id, level: 'warning', text: `테넌트에 '${n.name}'이 없습니다. 먼저 공유 자원에서 만들어야 합니다.` });
-    if (n.kind !== 'service' && n.kind !== 'ingress' && !g.edges.some((e) => e.to === n.id)) out.push({ node: n.id, level: 'warning', text: `${n.name}: 아무 서비스도 쓰지 않습니다.` });
+    if (pool && pool.length && !pool.includes(n.name)) out.push({ node: n.id, level: 'warning', text: tr('테넌트에 \'{name}\'이 없습니다. 먼저 공유 자원에서 만들어야 합니다.', { name: n.name }) });
+    if (n.kind !== 'service' && n.kind !== 'ingress' && !g.edges.some((e) => e.to === n.id)) out.push({ node: n.id, level: 'warning', text: tr('{name}: 아무 서비스도 쓰지 않습니다.', { name: n.name }) });
   }
   for (const e of g.edges) {
     const from = byId.get(e.from);
     const to = byId.get(e.to);
     if (!from || !to) continue;
-    if (e.kind === 'volume' && !e.props.target?.startsWith('/')) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name} → ${to.name}: 마운트 경로는 /로 시작해야 합니다.` });
-    if (e.kind === 'volume' && !e.props.readOnly && (from.service?.replicas ?? 1) > 1) out.push({ edge: e.id, node: from.id, level: 'warning', text: `${from.name}: 복제본이 ${from.service?.replicas}개인데 ${to.name}을 쓰기로 붙였습니다. 단일 쓰기 저장소면 배치가 막힙니다.` });
-    if (e.kind === 'secret' && e.props.mode === 'file+env' && !e.props.envName) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name} → ${to.name}: 경로 변수 이름이 없습니다.` });
-    if (e.kind === 'depends' && e.from === e.to) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}: 자기 자신을 기다릴 수 없습니다.` });
-    if (e.kind === 'route' && !e.props.node) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}${e.props.path ?? ''}: 이 경로를 열 노드를 고르세요.` });
+    if (e.kind === 'volume' && !e.props.target?.startsWith('/')) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name} → {name2}: 마운트 경로는 /로 시작해야 합니다.', { name: from.name, name2: to.name }) });
+    if (e.kind === 'volume' && !e.props.readOnly && (from.service?.replicas ?? 1) > 1) out.push({ edge: e.id, node: from.id, level: 'warning', text: tr('{name}: 복제본이 {replicas}개인데 {name2}을 쓰기로 붙였습니다. 단일 쓰기 저장소면 배치가 막힙니다.', { name: from.name, replicas: from.service?.replicas, name2: to.name }) });
+    if (e.kind === 'secret' && e.props.mode === 'file+env' && !e.props.envName) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name} → {name2}: 경로 변수 이름이 없습니다.', { name: from.name, name2: to.name }) });
+    if (e.kind === 'depends' && e.from === e.to) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name}: 자기 자신을 기다릴 수 없습니다.', { name: from.name }) });
+    if (e.kind === 'route' && !e.props.node) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name}{v}: 이 경로를 열 노드를 고르세요.', { name: from.name, v: e.props.path ?? '' }) });
     // 한 앱의 route는 모두 같은 노드(#910 INGRESS_NODE_MIXED): 첫 route의 노드와 다르면 막는다
-    if (e.kind === 'route' && e.props.node && firstNode && e.props.node !== firstNode) out.push({ edge: e.id, node: from.id, level: 'error', text: `${from.name}${e.props.path ?? ''}: 한 앱의 경로는 모두 같은 노드에서 엽니다(다른 경로는 ${firstNode}).` });
+    if (e.kind === 'route' && e.props.node && firstNode && e.props.node !== firstNode) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name}{v}: 한 앱의 경로는 모두 같은 노드에서 엽니다(다른 경로는 {firstNode}).', { name: from.name, v: e.props.path ?? '', firstNode: firstNode }) });
     if (e.kind === 'route' && e.props.port && to.service && !to.service.ports.some((p) => p.split(':').pop()?.split('/')[0] === e.props.port)) {
-      out.push({ edge: e.id, node: to.id, level: 'warning', text: `${from.name}${e.props.path ?? ''} → ${to.name}:${e.props.port}: 서비스가 이 포트를 열지 않았습니다.` });
+      out.push({ edge: e.id, node: to.id, level: 'warning', text: tr('{name}{v} → {name2}:{port}: 서비스가 이 포트를 열지 않았습니다.', { name: from.name, v: e.props.path ?? '', name2: to.name, port: e.props.port }) });
     }
   }
   // 경로 변수 이름이 환경 변수와 겹치면 막는다(설계 UI-39).
   for (const n of g.nodes.filter((x) => x.kind === 'service')) {
     const envs = g.edges.filter((e) => e.from === n.id && e.kind === 'secret' && e.props.mode === 'file+env' && e.props.envName).map((e) => e.props.envName!);
     const dup = envs.find((x, i) => envs.indexOf(x) !== i);
-    if (dup) out.push({ node: n.id, level: 'error', text: `${n.name}: 경로 변수 ${dup}가 두 번 쓰였습니다.` });
+    if (dup) out.push({ node: n.id, level: 'error', text: tr('{name}: 경로 변수 {dup}가 두 번 쓰였습니다.', { name: n.name, dup: dup }) });
   }
   // 시작 순서 고리
   const deps = new Map<string, string[]>();
@@ -388,7 +389,7 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
     return false;
   };
   for (const id of deps.keys()) if (visit(id)) {
-    out.push({ node: id, level: 'error', text: '시작 순서(depends_on)가 고리를 이룹니다.' });
+    out.push({ node: id, level: 'error', text: tr('시작 순서(depends_on)가 고리를 이룹니다.') });
     break;
   }
   return out;

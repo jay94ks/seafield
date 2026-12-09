@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"sync"
 
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -109,6 +110,15 @@ func (d Directory) keepTopology(t lifecycle.Topology) (Directory, error) {
 		n.Runtime = &RuntimeState{}
 	}
 	n.Runtime.Topology = raw
+	// A drain ends with its node: a server that left the cluster keeps no
+	// drain rows (the app work they started is tracked by each app).
+	n.Drains = slices.DeleteFunc(n.Drains, func(row Drain) bool {
+		_, gone := n.gonePhaseIn(t, row.Node)
+		return gone
+	})
+	if len(n.Drains) == 0 {
+		n.Drains = nil
+	}
 	return n, nil
 }
 
@@ -415,7 +425,10 @@ func (d Directory) validateRuntime(joinDispatched int) error {
 	active := joinDispatched
 	for i, op := range d.Runtime.Operations {
 		node, exists := t.Node(op.Node)
-		if !exists || op.Generation != node.Generation || op.Epoch == 0 || op.Epoch > t.Epoch() || !lifecycle.ValidID(op.ID) || len(op.Origin) == 0 || len(op.Origin) > 64<<10 || !json.Valid(op.Origin) || i > 0 && d.Runtime.Operations[i-1].ID >= op.ID {
+		if !exists || op.Generation != node.Generation {
+			return ErrMember
+		}
+		if op.Epoch == 0 || op.Epoch > t.Epoch() || !lifecycle.ValidID(op.ID) || len(op.Origin) == 0 || len(op.Origin) > 64<<10 || !json.Valid(op.Origin) || i > 0 && d.Runtime.Operations[i-1].ID >= op.ID {
 			return ErrMember
 		}
 		if len(op.Authorization) > 64<<10 || op.Authorization != nil && !json.Valid(op.Authorization) {
@@ -555,4 +568,50 @@ func (d Directory) mustConfigurationIndex() uint64 {
 		return 0
 	}
 	return t.Configuration().Index
+}
+
+// checkTopology answers a read-only key check (MemberKey, WorkKey,
+// ReplicationKey), which every loop of every server runs, against the
+// topology. It remembers the last decoded topologies by their exact bytes.
+// The remembered value never leaves this file: answer only reads it and
+// returns a bool. Code that needs a Topology value uses Topology(), which
+// decodes a fresh copy. A topology that fails to decode answers false.
+func (d Directory) checkTopology(answer func(lifecycle.Topology) bool) bool {
+	if d.Runtime == nil {
+		return false
+	}
+	return decodedTopologies.check(d.Runtime.Topology, answer)
+}
+
+var decodedTopologies = &topologyMemo{}
+
+type topologyMemo struct {
+	mu   sync.Mutex
+	rows [2]topologyRow
+	next int
+}
+
+type topologyRow struct {
+	raw []byte
+	t   lifecycle.Topology
+}
+
+func (m *topologyMemo) check(raw []byte, answer func(lifecycle.Topology) bool) bool {
+	m.mu.Lock()
+	for _, row := range m.rows {
+		if row.raw != nil && bytes.Equal(row.raw, raw) {
+			m.mu.Unlock()
+			return answer(row.t)
+		}
+	}
+	m.mu.Unlock()
+	t, err := lifecycle.Decode(raw)
+	if err != nil {
+		return false // failures are never kept
+	}
+	m.mu.Lock()
+	m.rows[m.next] = topologyRow{raw: bytes.Clone(raw), t: t}
+	m.next = (m.next + 1) % len(m.rows)
+	m.mu.Unlock()
+	return answer(t)
 }

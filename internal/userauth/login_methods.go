@@ -13,6 +13,9 @@ var (
 	_ = defineSessionless(api.LoginMethod)
 	_ = defineSessionless(api.CredentialChallengeMethod)
 	_ = defineSessionless(api.CredentialLoginMethod)
+	_ = defineSessionless(api.RecoveryChallengeMethod)
+	_ = defineSessionless(api.RecoveryAnswerMethod)
+	_ = defineSessionless(api.RecoveryApproveMethod)
 )
 
 // sessionlessRequest is a request for m with Params p.

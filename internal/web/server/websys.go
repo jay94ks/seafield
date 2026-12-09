@@ -26,7 +26,7 @@ import (
 
 const (
 	defaultAuditDays  = 365
-	defaultNotifyDays = 90
+	defaultNotifyDays = 7 // after a notification is read
 	defaultHookDays   = 30
 	defaultMCPDays    = 90
 	maxRestore        = 512 << 20
@@ -102,6 +102,9 @@ func (s *Server) prune() {
 	_ = s.opt.Store.PruneSessions(now.Add(-days(v.OpRetentionDays)))
 	if _, err := s.opt.Store.PruneAudit(now.Add(-days(v.AuditRetentionDays))); err != nil {
 		s.log.Error("prune audit", "err", err)
+	}
+	if _, err := s.opt.Store.PruneOpsAlerts(now.Add(-days(v.NotificationRetentionDays))); err != nil {
+		s.log.Error("prune ops alerts", "err", err)
 	}
 	if _, err := s.opt.Store.PruneNotifications(now.Add(-days(v.NotificationRetentionDays))); err != nil {
 		s.log.Error("prune notifications", "err", err)
@@ -334,7 +337,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request, ws *webSes
 	if !s.requireAdmin(w, r, ws) {
 		return
 	}
-	name := "sfc-web-" + s.now().UTC().Format("20060102-150405") + ".db"
+	name := "sfc-web-" + s.now().UTC().Format("20060102T150405Z") + ".db"
 	// Size and content come from the same read transaction, so a write
 	// committed meanwhile cannot make the length disagree with the body.
 	_, err := s.opt.Store.Backup(func(size int64) io.Writer {

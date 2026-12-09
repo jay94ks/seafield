@@ -32,6 +32,7 @@ func TestACMEChallengeGoesToResponderAheadOfAppRoutes(t *testing.T) {
 	}
 	defer m.Close()
 	key := "ingress/app/a"
+	serveDirect(t, m, &s)
 	if err = m.Reconcile(ctx, key, 1, 1, &s); err != nil {
 		t.Fatal(err)
 	}

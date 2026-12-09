@@ -57,8 +57,8 @@ func testManagedRouteFaults(t *testing.T, ctx context.Context, a *Runtime, root,
 	}
 	load := func() (routeOwnerRecord, services.RouteRuntime) {
 		t.Helper()
-		a.routeMu.Lock()
-		defer a.routeMu.Unlock()
+		a.routes.mu.Lock()
+		defer a.routes.mu.Unlock()
 		record, found, err := a.loadRouteOwner(ref)
 		if err != nil || !found {
 			t.Fatal("original route fault owner", err)
@@ -70,9 +70,9 @@ func testManagedRouteFaults(t *testing.T, ctx context.Context, a *Runtime, root,
 		return record, core
 	}
 	packet := routeFaultReply(tuple)
-	a.routeMu.Lock()
+	a.routes.mu.Lock()
 	gate := a.routeGate(ref.ID)
-	a.routeMu.Unlock()
+	a.routes.mu.Unlock()
 	oldBinding, ok := gate.PacketBinding(peer.Local.Owner, packet)
 	if !ok {
 		t.Fatal("actual original bilateral reply binding missing")
@@ -144,7 +144,7 @@ func testManagedRouteFaults(t *testing.T, ctx context.Context, a *Runtime, root,
 			t.Fatal("actual route instance missing")
 		}
 		instance.mu.Lock()
-		path := instance.paths[peer.Local.Owner]
+		path := instance.paths[pathKey{owner: peer.Local.Owner}]
 		instance.mu.Unlock()
 		plane := instance.serving.Load()
 		if plane == nil || path.Session == nil {
@@ -166,8 +166,8 @@ func testManagedRouteFaults(t *testing.T, ctx context.Context, a *Runtime, root,
 	// Freeze only the owner's existing effect lock. The actual immutable gate
 	// must expire on wall time and reject WITHOUT waiting for that lock.
 	func() {
-		a.routeMu.Lock()
-		defer a.routeMu.Unlock()
+		a.routes.mu.Lock()
+		defer a.routes.mu.Unlock()
 		view := gate.view.Load()
 		if view == nil {
 			t.Fatal("current route view missing before expiry")

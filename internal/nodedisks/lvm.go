@@ -116,6 +116,10 @@ func (l LVM) Remove(ctx context.Context, bundle string, devs []string, missing b
 // copy to the new member then starts from the remaining ones.
 func (l LVM) Replace(ctx context.Context, bundle, old, new string) error {
 	vg := observability.LVMBundleVG(bundle)
+	// A member that came back still carries lvm's missing flag, and
+	// lvconvert refuses a group with such a member ("PVs are missing").
+	// Best effort: when it fails, lvconvert's own error says why.
+	_, _ = l.restoreMissing(ctx, vg)
 	if _, err := l.Run(ctx, "pvcreate", "-ff", "-y", new); err != nil {
 		return err
 	}
@@ -144,6 +148,64 @@ func (l LVM) Replace(ctx context.Context, bundle, old, new string) error {
 func (l LVM) Activate(ctx context.Context, bundle string) error {
 	_, err := l.Run(ctx, "vgchange", "-ay", "--activationmode", "degraded", observability.LVMBundleVG(bundle))
 	return err
+}
+
+// pvFlaggedMissing: lvm still marks the physical volume missing though its
+// device is there again (pv_attr's third letter 'm').
+func pvFlaggedMissing(pv map[string]string) bool {
+	attr := pv["pv_attr"]
+	return pv["pv_missing"] == "" && len(attr) >= 3 && attr[2] == 'm' && strings.HasPrefix(pv["pv_name"], "/dev/")
+}
+
+// lvNeedsRefresh: the logical volume's health letter (lv_attr's ninth)
+// says a leg is partial or needs a refresh.
+func lvNeedsRefresh(lv map[string]string) bool {
+	attr := lv["lv_attr"]
+	return len(attr) >= 9 && (attr[8] == 'p' || attr[8] == 'r')
+}
+
+// restoreMissing takes back every member of vg whose disk returned after
+// lvm marked it missing. It says how many it took back.
+func (l LVM) restoreMissing(ctx context.Context, vg string) (int, error) {
+	_, _ = l.Run(ctx, "pvscan", "--cache") // see disks that came back
+	pvs, err := l.report(ctx, "pvs", "pv_name,vg_name,pv_attr,pv_missing")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, pv := range pvs {
+		if pv["vg_name"] == vg && pvFlaggedMissing(pv) {
+			if _, err := l.Run(ctx, "vgextend", "--restoremissing", vg, pv["pv_name"]); err != nil {
+				return n, err
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+// Rejoin takes back a mirror member whose disk was pulled and attached
+// again: lvm's missing flag is cleared and the stale leg is refreshed, so
+// the copy to it starts. It says whether it changed anything.
+func (l LVM) Rejoin(ctx context.Context, bundle string) (bool, error) {
+	vg := observability.LVMBundleVG(bundle)
+	n, err := l.restoreMissing(ctx, vg)
+	if err != nil {
+		return n > 0, err
+	}
+	lvs, err := l.report(ctx, "lvs", "vg_name,lv_name,lv_attr")
+	if err != nil {
+		return n > 0, err
+	}
+	for _, lv := range lvs {
+		if lv["vg_name"] == vg && lv["lv_name"] == observability.LVMBundleLV && (n > 0 || lvNeedsRefresh(lv)) {
+			if _, err := l.Run(ctx, "lvchange", "--refresh", lvmLV(bundle)); err != nil {
+				return n > 0, err
+			}
+			return true, nil
+		}
+	}
+	return n > 0, nil
 }
 
 type lvmReport struct {
@@ -230,7 +292,7 @@ func (l LVM) Bundles(ctx context.Context, records []BundleRecord, devices observ
 	var lvs, pvs []map[string]string
 	if want {
 		lvs, _ = l.report(ctx, "lvs", "vg_name,lv_name,lv_size,sync_percent,vg_tags,lv_attr")
-		pvs, _ = l.report(ctx, "pvs", "pv_name,vg_name,pv_uuid,dev_size,pv_missing")
+		pvs, _ = l.report(ctx, "pvs", "pv_name,vg_name,pv_uuid,dev_size,pv_missing,pv_attr")
 	}
 	for _, r := range records {
 		if r.Backend != "lvm" {
@@ -243,9 +305,10 @@ func (l LVM) Bundles(ctx context.Context, records []BundleRecord, devices observ
 				b.Device, b.Size = d.Name, d.Size
 			}
 		}
-		sync := 100.0
+		sync, partial := 100.0, false
 		for _, lv := range lvs {
 			if lv["vg_name"] == vg && lv["lv_name"] == observability.LVMBundleLV && strings.Contains(lv["vg_tags"], LVMTag) {
+				partial = lvNeedsRefresh(lv)
 				if n, err := strconv.ParseUint(lv["lv_size"], 10, 64); err == nil && b.Size == 0 {
 					b.Size = n
 				}
@@ -261,7 +324,7 @@ func (l LVM) Bundles(ctx context.Context, records []BundleRecord, devices observ
 				// The PV UUID finds a member whose kernel name moved; without
 				// one (it could not be read after create) the name is used.
 				same := m.PVUUID != "" && pv["pv_uuid"] == m.PVUUID || m.PVUUID == "" && pv["pv_name"] == "/dev/"+m.Disk
-				if pv["vg_name"] == vg && same && pv["pv_missing"] == "" {
+				if pv["vg_name"] == vg && same && pv["pv_missing"] == "" && !pvFlaggedMissing(pv) {
 					member.State = "ok"
 					if name, found := strings.CutPrefix(pv["pv_name"], "/dev/"); found && !strings.Contains(name, "/") {
 						member.Disk = name
@@ -270,6 +333,7 @@ func (l LVM) Bundles(ctx context.Context, records []BundleRecord, devices observ
 			}
 			if member.State == "missing" {
 				missing++
+				locateMissing(&member, m, devices)
 			} else if m.Syncing && sync < 100 {
 				member.State = "syncing"
 			}
@@ -282,6 +346,8 @@ func (l LVM) Bundles(ctx context.Context, records []BundleRecord, devices observ
 			b.State = "degraded"
 		case sync < 100:
 			b.State, b.SyncPercent = "syncing", uint8(sync)
+		case partial:
+			b.State = "degraded" // a leg is stale until it is refreshed
 		}
 		if b.Device == "" && b.State != "missing" && len(lvs) == 0 {
 			b.State = "missing" // lvm could not be read and the device is not active
@@ -290,6 +356,22 @@ func (l LVM) Bundles(ctx context.Context, records []BundleRecord, devices observ
 	}
 	slices.SortFunc(out, func(a, b observability.BlockBundle) int { return strings.Compare(a.Name, b.Name) })
 	return out
+}
+
+// locateMissing names a missing member by the disk that has its serial or
+// WWN now, or flags that its recorded name belongs to another disk.
+func locateMissing(member *observability.BundleMember, m BundleMemberRecord, devices observability.Devices) {
+	for _, d := range devices.Disks {
+		if m.Serial != "" && d.Serial == m.Serial || m.WWN != "" && d.WWN == m.WWN {
+			member.Disk = d.Name
+			return
+		}
+	}
+	for _, d := range devices.Disks {
+		if d.Name == m.Disk {
+			member.NameReused = true
+		}
+	}
 }
 
 // PVUUIDs maps each device path to its physical volume UUID.

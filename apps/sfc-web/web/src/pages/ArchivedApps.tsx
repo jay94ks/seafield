@@ -16,15 +16,20 @@ import { Menu } from '../components/Menu';
 import { MutationError } from '../components/OpPanel';
 import { Refresh } from '../components/Refresh';
 import { StepsDialog, type Step } from '../components/StepsDialog';
+import { appSecrets, appSecretsPath } from '../api/appSecrets';
 import { Empty, ErrorBand, Load, errorLine } from '../components/states';
 import { useToast } from '../components/Toast';
 import { Badge, HelpBox, OpBadge, PageHeader } from '../components/ui';
 import { fmtBytes, fmtDate } from '../lib/format';
+import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { archivedLive } from '../lib/liveTopics';
 import { ARCHIVE_BUSY, ARCHIVE_PHASE, archiveFailure, archiveIdProblem, canArchive, currentArchive, restoreState } from './archiveText';
 import { DeployTabs, NoTenant } from './Deploy';
+import { Pick } from '../components/Selector';
+import { ROOT_KIND, rootItem } from '../lib/pickSources';
 import { tr } from '../i18n';
+import { NodeName } from '../lib/nodeNames';
 
 /** 남은 데이터 저장소 한 줄 */
 export interface VolLine {
@@ -150,7 +155,7 @@ export function ArchivedAppsPage() {
 
   return (
     <>
-      <PageHeader title={tr('배포')} ids="UI-36 · UI-37" actions={<Refresh q={q} poll={false} />} />
+      <PageHeader title={tr('앱')} ids="UI-36 · UI-37" actions={<Refresh q={q} poll={false} />} />
       <DeployTabs archivedCount={data?.rows.length} />
       <HelpBox terms={tr('보관된 앱 (웹 UI가 저장한 내린 앱의 정의, 클러스터에는 없음) · 데이터 보관 (내린 앱의 데이터 저장소를 압축·봉인해 같은 노드의 보관 위치에 두고 원래 자리를 비움) · 보관 위치 (보관본을 두는 저장 경로) · 다시 올리기 (보관된 데이터를 먼저 되살린 뒤 보관된 app.yaml로 새로 배포) · 완전 삭제 (보관된 정의를 지움, 되돌릴 수 없음)')}>
         <b>{tr('이 탭은')}</b> {' '}{tr('내린 앱의 정의(app.yaml)와 남은 데이터를 보관하는 곳입니다. 앱을 내리면 클러스터에서는 정의가 지워지지만, 웹 UI가 내리기 직전의 app.yaml을 따로 저장해 둡니다. 남은 데이터 저장소는 원래 노드의 원래 자리에 그대로 남고, ‘데이터 보관’을 누르면 압축·봉인해 보관 위치로 옮기고 원래 자리를 비웁니다. 여기서 다시 올리거나, 더 필요 없으면 완전 삭제합니다.')}</HelpBox>
@@ -231,12 +236,14 @@ export function ArchivedAppsPage() {
       {restoreOf && <RestoreDialog tenant={tenant} row={live(restoreOf)!} onClose={() => setRestoreOf(undefined)} onRefresh={q.refresh} onDeploy={(r) => (setRestoreOf(undefined), void reup(r))} />}
       {purgeOf && (
         <PurgeDialog
+          tenant={tenant}
           row={live(purgeOf)!}
           onClose={() => setPurgeOf(undefined)}
-          onConfirm={(withData) => {
+          onConfirm={(withData, secrets) => {
             const r = live(purgeOf)!;
             setPurgeOf(undefined);
-            const steps = withData ? purgeVolumeSteps(tenant, r) : [];
+            // 앱 범위 비밀값은 정의보다 먼저 폐기한다(web-api 64). 실패하면 정의는 남아 다시 할 수 있다
+            const steps = [...(withData ? purgeVolumeSteps(tenant, r) : []), ...(secrets ? [appSecretsPurgeStep(tenant, r.app)] : [])];
             if (steps.length === 0) void purgeDefinition(r);
             else setPurgeSteps({ row: r, steps });
           }}
@@ -247,7 +254,7 @@ export function ArchivedAppsPage() {
           title={tr('{app} 완전 삭제', { app: purgeSteps.row.app })}
           steps={purgeSteps.steps}
           action={tr('남은 데이터 지우고 완전 삭제')}
-          intro={<p className="small">{tr('남은 데이터를 먼저 지운 뒤 보관된 정의를 지웁니다. 데이터 저장소 삭제는 클러스터 작업으로 따로 제출되고 작업 기록에 남습니다.')}</p>}
+          intro={<p className="small">{tr('남은 데이터와 앱 비밀값을 먼저 지운 뒤 보관된 정의를 지웁니다. 데이터 저장소 삭제와 비밀값 폐기는 클러스터 작업으로 따로 제출되고 작업 기록에 남습니다.')}</p>}
           onClose={() => (setPurgeSteps(undefined), q.refresh())}
           onDone={() => {
             const r = purgeSteps.row;
@@ -391,7 +398,7 @@ export function VolumeLine({ line: l, archiveTitle, canDeploy, onArchive, onCanc
         </div>
         {a.phase === 'Archived' && (
           <span className="small muted">
-            {tr('보관 위치')}{' '}{a.node} · {a.store}
+            {tr('보관 위치')}{' '}<NodeName id={a.node} /> · {a.store}
           </span>
         )}
         {a.phase === 'Archived' && a.failure && <span className="small er-text">{tr('되살리지 못했습니다:')}{' '}{archiveFailure(a.failure).text}</span>}
@@ -445,11 +452,12 @@ function YamlDrawer({ tenant, row, onClose }: { tenant: string; row: Row; onClos
 }
 
 /** 그 노드의 보관 위치 후보. '' = 노드 기본(그 노드의 기본 보관 위치, 없으면 default) */
-function storeOptions(roots: StorageRoot[], node: string) {
+/** 보관 위치 칸: 비우면 노드 기본(none), 고를 수 있는 것은 같은 노드의 다른 저장 경로 */
+function storeChoices(roots: StorageRoot[], node: string) {
   const mine = roots.filter((r) => r.node === node && usableRoot(r));
   const def = mine.find((r) => r.archiveDefault);
-  const defLabel = def ? tr('노드 기본 · {name} (기본 보관 위치)', { name: def.name }) : mine.some((r) => r.name === 'default') ? tr('노드 기본 · default 저장 경로') : tr('노드 기본');
-  return [{ value: '', label: defLabel }, ...mine.filter((r) => r !== def).map((r) => ({ value: r.name, label: `${r.name} · ${r.path}` }))];
+  const none = def ? tr('노드 기본 · {name} (기본 보관 위치)', { name: def.name }) : mine.some((r) => r.name === 'default') ? tr('노드 기본 · default 저장 경로') : tr('노드 기본');
+  return { none, items: mine.filter((r) => r !== def).map((r) => rootItem(r)) };
 }
 
 function useSend() {
@@ -480,7 +488,7 @@ function useSend() {
 
 function ArchiveDialog({ tenant, row, line, roots, onClose, onDone }: { tenant: string; row: Row; line: VolLine; roots: StorageRoot[]; onClose: () => void; onDone: () => void }) {
   const node = line.vol?.node ?? '';
-  const opts = useMemo(() => storeOptions(roots, node), [roots, node]);
+  const opts = useMemo(() => storeChoices(roots, node), [roots, node]);
   const [store, setStore] = useState('');
   const [compress, setCompress] = useState(true);
   const [id, setId] = useState('');
@@ -511,13 +519,7 @@ function ArchiveDialog({ tenant, row, line, roots, onClose, onDone }: { tenant: 
         {tr('내린 앱')}{' '}{row.app}{tr('의 데이터 저장소')}{' '}<code>{line.name}</code> ({node}, {fmtBytes(line.vol?.usedBytes)}{tr(')를 압축·봉인해 보관 위치에 두고, 다시 읽어 확인한 뒤 원래 자리를 비웁니다.')}</p>
       <label className="field">
         <span>{tr('보관 위치 (')}{node}{tr('의 저장 경로)')}</span>
-        <select value={store} onChange={(e) => setStore(e.target.value)}>
-          {opts.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+        <Pick kind={ROOT_KIND} items={opts.items} none={opts.none} value={store} onChange={setStore} where={tr('보관 시작 › 보관 위치')} />
         <span className="hint">{tr('노드 기본은 그 노드의 기본 보관 위치, 없으면 같은 노드의 default 저장 경로입니다. 같은 노드의 저장 경로만 고를 수 있습니다. 압축하면 줄어든 만큼 공간이 빕니다.')}</span>
       </label>
       <label className="check" style={{ alignItems: 'flex-start' }}>
@@ -599,13 +601,10 @@ function ArchiveAllDialog({ tenant, row, roots, onClose, onDone }: { tenant: str
               <td>{l.vol?.node}</td>
               <td>{fmtBytes(l.vol?.usedBytes)}</td>
               <td>
-                <select aria-label={tr('{name} 보관 위치', { name: l.name })} value={stores[l.name] ?? ''} onChange={(e) => setStores({ ...stores, [l.name]: e.target.value })}>
-                  {storeOptions(roots, l.vol?.node ?? '').map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
+                {(() => {
+                  const c = storeChoices(roots, l.vol?.node ?? '');
+                  return <Pick kind={ROOT_KIND} ariaLabel={tr('{name} 보관 위치', { name: l.name })} items={c.items} none={c.none} value={stores[l.name] ?? ''} onChange={(v) => setStores({ ...stores, [l.name]: v })} where={tr('{name} 보관 위치', { name: l.name })} />;
+                })()}
               </td>
             </tr>
           ))}
@@ -724,14 +723,34 @@ function RestoreDialog({ tenant, row, onClose, onRefresh, onDeploy }: { tenant: 
   );
 }
 
-function PurgeDialog({ row, onClose, onConfirm }: { row: Row; onClose: () => void; onConfirm: (withData: boolean) => void }) {
+/** 앱 범위 비밀값 폐기(부모 op app-secrets-purge). 한 요청에 64개까지라 continue면 같은 opId로 잇는다 */
+export function appSecretsPurgeStep(tenant: string, app: string): Step {
+  return {
+    key: 'app-secrets',
+    label: tr('앱 비밀값 폐기 (apps/{app})', { app }),
+    send: async (opId) => {
+      let r = await sendOp(`${appSecretsPath(tenant, app)}/purge`, {}, 'POST', opId);
+      for (let i = 0; i < 50 && r.op.state === 'running' && r.op.errorCode === 'continue'; i++) r = await sendOp(`${appSecretsPath(tenant, app)}/purge`, {}, 'POST', opId);
+      return r;
+    },
+  };
+}
+
+function PurgeDialog({ tenant, row, onClose, onConfirm }: { tenant: string; row: Row; onClose: () => void; onConfirm: (withData: boolean, secrets: boolean) => void }) {
   const left = row.lines.filter((l) => !l.gone);
+  // 이 앱의 비밀값(앱 범위)도 함께 폐기한다(캔버스 TenantAppSecrets '보관함에서 완전 삭제')
+  const sq = usePoll((s) => appSecrets(tenant, row.app, s).catch(() => undefined), [tenant, row.app]);
+  const secrets = (sq.data?.items ?? []).filter((x) => x.kind === 'object');
+  const hasScope = !!sq.data?.group;
   const [withData, setWithData] = useState(false);
   const blocked = withData && left.some((l) => l.archive && ['Clearing', 'Restoring'].includes(l.archive.phase));
   const desc = left.map((l) => (l.archive?.phase === 'Archived' ? tr('{name} 보관본 {p1}', { name: l.name, p1: fmtBytes(l.archive.dataBytes) }) : l.vol?.usedBytes !== undefined ? `${l.name} ${fmtBytes(l.vol.usedBytes)}` : l.name)).join(' · ');
   return (
-    <ConfirmDialog title={tr('{app}을(를) 완전히 삭제할까요?', { app: row.app })} target={row.app} actionLabel={tr('완전 삭제')} blocked={blocked} onClose={onClose} onConfirm={() => onConfirm(withData && left.length > 0)}>
+    <ConfirmDialog title={tr('{app} 버전 {v}{p1} 완전히 삭제할까요?', { app: row.app, v: row.version, p1: eulReul(String(row.version)) })} target={row.app} actionLabel={tr('완전 삭제')} blocked={blocked || sq.loading} onClose={onClose} onConfirm={() => onConfirm(withData && left.length > 0, hasScope)}>
       <p>{tr('보관된 정의를 지웁니다. 되돌릴 수 없고, 이후 이 앱은 다시 올릴 수 없습니다.')}</p>
+      {/* 같은 이름의 보관본이 여럿일 수 있어 어느 것인지 밝힌다(qa4) */}
+      <p className="small muted">{tr('버전 {v} · 내린 때 {at} · {digest}', { v: row.version, at: fmtDate(row.downAt), digest: row.digest ? row.digest.replace(/^sha256:/, '').slice(0, 12) : '—' })}</p>
+      {hasScope && <div className="note wa small">{secrets.length ? tr('이 앱의 비밀값 {n}개({names})도 함께 폐기합니다. 되돌릴 수 없습니다.', { n: secrets.length, names: secrets.map((x) => x.name).join(', ') }) : tr('이 앱의 비밀값 범위(apps/{app})도 함께 폐기합니다.', { app: row.app })}</div>}
       {left.length > 0 && (
         <label className="check" style={{ alignItems: 'flex-start' }}>
           <input type="checkbox" checked={withData} onChange={(e) => setWithData(e.target.checked)} />

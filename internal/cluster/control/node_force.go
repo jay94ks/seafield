@@ -65,6 +65,17 @@ func (p Policy) PlanNodeForceRemoval(s state.State, session access.Session, at i
 	out.Removable = false
 	return out, nil
 }
+
+// forceProbeFresh judges the probe's finish time (the voter's clock) against
+// the signing time of the request (the CLI computer's clock). Two machines'
+// clocks are compared, so the cluster's clock skew window applies in both
+// directions (devel/design/clock-skew.md): a request signed up to skew
+// seconds "before" the probe finished is the same moment, and a probe stays
+// usable for 30 seconds, or skew when that is longer.
+func forceProbeFresh(at, finished, skew int64) bool {
+	return at >= finished-skew && at-finished <= max(30, skew)
+}
+
 func (p Policy) CheckNodeForceProbe(s state.State, q NodeForceChange, expected uint64, at int64) state.Code {
 	probe := q.Probe
 	d, err := p.Members(s)
@@ -79,7 +90,7 @@ func (p Policy) CheckNodeForceProbe(s state.State, q NodeForceChange, expected u
 	if err != nil {
 		return state.Invalid
 	}
-	if !probe.Valid() || probe.Cluster != p.Cluster || probe.Node != q.ID || probe.Operation != q.Operation || probe.Target != target || probe.Expected != expected || probe.Epoch != q.Epoch || probe.RootRevision != s.Object(MembersKey).Revision || at < probe.FinishedAt || at-probe.FinishedAt > 30 {
+	if !probe.Valid() || probe.Cluster != p.Cluster || probe.Node != q.ID || probe.Operation != q.Operation || probe.Target != target || probe.Expected != expected || probe.Epoch != q.Epoch || probe.RootRevision != s.Object(MembersKey).Revision || !forceProbeFresh(at, probe.FinishedAt, p.ClockSkew(s)) {
 		return state.ConditionFailed
 	}
 	topology, err := d.Topology()

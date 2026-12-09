@@ -197,11 +197,6 @@ const history: IngressEvent[] = [
   { at: ago(5 * 3600), what: '도메인 shop.example.com 정책 바꿈', by: 'alice', action: 'set-ingress-host-policy', request: 'web-hp-1', tenant: 'shop' },
   { at: ago(26 * 3600), what: '노드 node-b 게이트웨이 바꿈', by: 'alice', action: 'set-node-gateways', request: 'web-gw-b1', node: 'node-b', gateway: 'external' },
 ];
-const balanceHistory: IngressEvent[] = [
-  { at: ago(2 * 86400), what: '조건 3 추가 · 나머지 10% → canary', by: 'alice', route: 'r-shop-root' },
-  { at: ago(4 * 86400), what: '가중치 web-1 1 → 2', by: 'bob', route: 'r-shop-root' },
-  { at: ago(20 * 86400), what: 'least-request → round-robin', by: 'alice', route: 'r-shop-root' },
-];
 
 function applyBlocks() {
   for (const i of instances)
@@ -254,6 +249,28 @@ export function registerIngress(ctx: Ctx) {
       observedAt: ago(5),
     };
     return reply(v);
+  });
+  // web-api 72 건강하지 않은 backend. 목업: node-b의 shop/php-shop 하나가 down이고, 즉시 검사하면 살아난다
+  let healthDown = true;
+  const health = (checked?: number) => {
+    const at = Date.now() - 40_000;
+    const items = healthDown ? [{ node: 'node-b', key: 'shop/php-shop', tenant: 'shop', app: 'php-shop', service: 'web', backend: '10.0.0.5:80', generation: 3, at, recheckAt: at + 180_000 }] : [];
+    const seen = items.filter((i) => (i.tenant ? mine(i.tenant) : admin()));
+    return {
+      items: seen,
+      nodes: [
+        { node: 'node-a', down: 0, ...(checked !== undefined ? { checked: 0 } : {}) },
+        { node: 'node-b', down: seen.length, ...(checked !== undefined ? { checked } : {}) },
+        { node: 'node-c', down: 0, unavailable: true },
+      ],
+      ...(checked !== undefined ? { checked } : {}),
+    };
+  };
+  on('GET', '/ingress/health', () => reply(health()));
+  on('POST', '/ingress/health/check', () => {
+    const n = healthDown ? 1 : 0;
+    healthDown = false;
+    return reply(health(n));
   });
   on('GET', '/ingress/blocks', () => {
     sweep();
@@ -361,36 +378,10 @@ export function registerIngress(ctx: Ctx) {
         { at: ago(92), status: 503, method: 'GET', path: '/admin/login', task: 'web-1', reason: '⛔ 긴급 차단', ms: 0, source: '198.51.100.x' },
         { at: ago(250), status: 504, method: 'GET', path: '/report/2025', task: 'web-1', reason: 'request-deadline 30s', ms: 30000, source: '192.0.2.x' },
       ],
-      balanceHistory,
     };
     return reply(d);
   });
-  // 분배 방식·비우기·게이트웨이는 작업(op)이다(데몬 #174 계약). 값 검사는 sfcd 몫이라 목업은 큰 것만 본다.
-  const RULE_KINDS = ['header', 'cookie', 'query', 'method', 'source', 'percent'];
-  on('PUT', '/t/:t/apps/:a/ingress/balance', (m, body) => {
-    if (badOp(body.opId)) return err(400, 'bad-request', 'opId는 소문자 UUID v4여야 합니다.');
-    if (!(admin() || ctx.canWrite(m[0]))) return err(403, 'denied', '이 테넌트의 배포 권한이 필요합니다.');
-    const ins = instances.find((i) => i.tenant === m[0] && i.app === m[1]);
-    const r = ins?.routes.find((x) => x.id === body.route);
-    if (!ins || !r) return err(404, 'not-found', '없는 경로 규칙입니다.');
-    const cur = r.balance;
-    // 관리 분배 record revision이 expected(처음 0). 다르면 op failed(CAS)
-    if (Number(body.revision ?? 0) !== (r.balanceRevision ?? 0)) return reply(opFail(body.opId, 'set-ingress-balance', `ingress/${m[0]}/${m[1]}/${r.id}`));
-    const nb = body.balance as Balance;
-    if (!Number.isInteger(nb.retry) || nb.retry < 0 || nb.retry > 8) return err(422, 'invalid', 'balance.retry: 0~8 정수');
-    if (Number((nb as { perTaskLimit?: number }).perTaskLimit ?? 0) !== 0) return err(422, 'invalid', 'balance.perTaskLimit는 sfcd에 없습니다.');
-    if (typeof nb.locality !== 'boolean') return err(422, 'invalid', 'balance.locality: bool');
-    if ((nb.rules ?? []).some((x) => !RULE_KINDS.includes(x.kind) || !x.group)) return err(422, 'invalid', 'balance.rules');
-    if ('actual' in nb) return err(400, 'bad-request', 'unknown field balance.actual');
-    const what = cur && cur.method !== nb.method ? `${cur.method} → ${nb.method}` : nb.weights && JSON.stringify(nb.weights) !== JSON.stringify(cur?.weights) ? `가중치 ${Object.entries(nb.weights).map(([k, v]) => `${k} ${v}`).join(', ')}` : '분배 설정 바꿈';
-    r.balance = { ...nb, groups: cur?.groups, actual: cur?.actual };
-    r.balanceRevision = (r.balanceRevision ?? 0) + 1;
-    if (nb.weights) for (const be of r.backends) if (nb.weights[be.task] !== undefined) be.weight = nb.weights[be.task];
-    const at = new Date().toISOString();
-    balanceHistory.unshift({ at, what, by: ctx.me().username, route: r.id });
-    history.unshift({ request: `web-${Date.now().toString(36)}`, at, what: `${m[1]} 분배 방식 · ${what}`, by: ctx.me().username, action: 'set-ingress-balance', tenant: m[0], app: m[1], route: r.id, previous: cur, detail: nb });
-    return reply(opOk(body.opId, 'set-ingress-balance', `ingress/${m[0]}/${m[1]}/${r.id}`));
-  });
+  // 비우기·게이트웨이는 작업(op)이다(데몬 #174 계약). 값 검사는 sfcd 몫이라 목업은 큰 것만 본다. 분배 가중치 PUT은 #1244에서 없어졌다.
   const drain = (on: boolean) => (m: string[], body: Record<string, unknown>) => {
     if (badOp(body?.opId)) return err(400, 'bad-request', 'opId는 소문자 UUID v4여야 합니다.');
     if (!(admin() || ctx.canWrite(m[0]))) return err(403, 'denied', '이 테넌트의 배포 권한이 필요합니다.');

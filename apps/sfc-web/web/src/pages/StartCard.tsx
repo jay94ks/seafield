@@ -10,6 +10,7 @@ import type { DashboardView } from '../api/types';
 import { useSession } from '../auth/session';
 import { applyPrefs, loadPrefs, prefHideStart, savePrefs } from '../lib/uiPrefs';
 import { useToast } from '../components/Toast';
+import { tr } from '../i18n';
 
 interface Step {
   done: boolean;
@@ -30,12 +31,12 @@ export function startSteps(v: Pick<DashboardView, 'nodes' | 'apps'>, f: Facts): 
   const ready = v.nodes.filter((n) => n.phase === 'ready');
   const voters = v.nodes.filter((n) => n.voter).length;
   return [
-    { done: ready.length > 0, title: `노드 ${v.nodes.length}대 · 투표 노드 ${voters}`, sub: ready.length ? '클러스터가 준비됐습니다' : '준비된 노드가 아직 없습니다', to: '/servers', action: '노드' },
-    { done: !!f.key, title: '관리자 키 등록', sub: f.key ?? '이 브라우저에 키를 만들어 내 계정에 등록', to: '/account', action: '키 만들기' },
-    { done: (f.tenants ?? 0) > 0, title: '테넌트 만들기', sub: '앱·망·데이터 저장소를 묶는 단위', to: '/system/tenants?new=1', action: '만들기' },
-    { done: (f.networks ?? 0) > 0, title: '망 만들기', sub: '앱이 서로를 이름으로 찾는 망', to: '/shared/networks', action: '망' },
-    { done: v.apps.length > 0, title: '첫 앱 배포', sub: 'app.yaml 올리기 또는 폼', to: '/deploy/new', action: '배포' },
-    { done: (f.hosts ?? 0) > 0, title: '인그레스 열기', sub: '도메인 연결 · 인증서 · 경로', to: '/shared/ingress', action: '인그레스' },
+    { done: ready.length > 0, title: tr('노드 {length}대 · 투표 노드 {voters}', { length: v.nodes.length, voters: voters }), sub: ready.length ? tr('클러스터가 준비됐습니다') : tr('준비된 노드가 아직 없습니다'), to: '/servers', action: tr('노드') },
+    { done: !!f.key, title: tr('관리자 키 등록'), sub: f.key ?? tr('이 브라우저에 키를 만들어 내 계정에 등록'), to: '/account', action: tr('키 만들기') },
+    { done: (f.tenants ?? 0) > 0, title: tr('테넌트 만들기'), sub: tr('앱·망·데이터 저장소를 묶는 단위'), to: '/system/tenants?new=1', action: tr('만들기') },
+    { done: (f.networks ?? 0) > 0, title: tr('망 만들기'), sub: tr('앱이 서로를 이름으로 찾는 망'), to: '/shared/networks', action: tr('망') },
+    { done: v.apps.length > 0, title: tr('첫 앱 배포'), sub: tr('app.yaml 올리기 또는 폼'), to: '/deploy/new', action: tr('배포') },
+    { done: (f.hosts ?? 0) > 0, title: tr('인그레스 열기'), sub: tr('도메인 연결 · 인증서 · 경로'), to: '/shared/ingress', action: tr('인그레스') },
   ];
 }
 
@@ -81,25 +82,27 @@ export function StartCard({ v }: { v: DashboardView }) {
     setHidden(true);
     try {
       applyPrefs(await savePrefs({ hideStart: true }));
-      toast('시작하기 카드를 숨겼습니다. 내 계정 › 화면 설정에서 다시 켤 수 있습니다.');
+      toast(tr('시작하기 카드를 숨겼습니다. 내 계정 › 화면 설정에서 다시 켤 수 있습니다.'));
     } catch {
-      toast('숨긴 상태를 저장하지 못했습니다. 이 화면에서만 숨깁니다.', 'er');
+      toast(tr('숨긴 상태를 저장하지 못했습니다. 이 화면에서만 숨깁니다.'), 'er');
     }
   };
   return (
-    <section className="card start-card" aria-label="시작하기">
+    <section className="card start-card" aria-label={tr('시작하기')}>
       <div className="row between">
         <b style={{ fontSize: 16 }}>
-          시작하기 · {done}/{steps.length}
+          
+          {tr('시작하기 ·')} {done}/{steps.length}
         </b>
         <button type="button" className="linkish small muted" onClick={() => void hide()}>
-          숨기기
+          
+          {tr('숨기기')}
         </button>
       </div>
       <div>
         {steps.map((x, i) => (
           <div key={x.title} className="start-step">
-            <i className={x.done ? 'done' : ''} aria-label={x.done ? '끝남' : '아직'} />
+            <i className={x.done ? 'done' : ''} aria-label={x.done ? tr('끝남') : tr('아직')} />
             <span>
               <b>{x.title}</b>
               <span className="muted small" style={{ display: 'block' }}>
@@ -114,7 +117,7 @@ export function StartCard({ v }: { v: DashboardView }) {
           </div>
         ))}
       </div>
-      <span className="small muted">시스템 관리자에게만 보이고, 끝나거나 숨기면 대시보드에서 사라집니다(내 계정 › 화면 설정에서 다시 켬). 사용자 초대는 테넌트를 만든 뒤 권합니다.</span>
+      <span className="small muted">{tr('시스템 관리자에게만 보이고, 끝나거나 숨기면 대시보드에서 사라집니다(내 계정 › 화면 설정에서 다시 켬). 사용자 초대는 테넌트를 만든 뒤 권합니다.')}</span>
     </section>
   );
 }

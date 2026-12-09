@@ -74,7 +74,7 @@ func (w *ownedWatch) status(leader string) control.OwnedVPSStatus {
 	for _, st := range w.rows {
 		out.Servers = append(out.Servers, st)
 	}
-	slices.SortFunc(out.Servers, func(a, b control.OwnedVPSServerStatus) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out.Servers, func(a, b control.OwnedVPSServerStatus) int { return strings.Compare(string(a.Name), string(b.Name)) })
 	return out
 }
 
@@ -144,7 +144,7 @@ func (r *Runtime) ownedWatchRound(ctx context.Context, w *ownedWatch, now time.T
 		if server.Phase != control.OwnedRunning {
 			continue
 		}
-		running[server.Name] = true
+		running[string(server.Name)] = true
 		account, ok := accounts.Account(server.Account)
 		if !ok {
 			continue
@@ -182,9 +182,9 @@ func (r *Runtime) ownedRead(ctx context.Context, w *ownedWatch, account control.
 	none := control.OwnedVPSReport{Server: server.Name}
 	fail := func(err error) (control.OwnedVPSReport, error) {
 		w.mu.Lock()
-		st := w.rows[server.Name]
+		st := w.rows[string(server.Name)]
 		st.Name, st.Failure, st.FailureAt = server.Name, vpsFailureCode(err), now.Unix()
-		w.rows[server.Name] = st
+		w.rows[string(server.Name)] = st
 		w.mu.Unlock()
 		return none, err
 	}
@@ -196,8 +196,8 @@ func (r *Runtime) ownedRead(ctx context.Context, w *ownedWatch, account control.
 	if vps.KindOf(err) == vps.KindNotFound {
 		// Twice in a row: the subscription ended and the VM is gone.
 		w.mu.Lock()
-		w.notFound[server.Name]++
-		gone := w.notFound[server.Name] >= 2
+		w.notFound[string(server.Name)]++
+		gone := w.notFound[string(server.Name)] >= 2
 		w.mu.Unlock()
 		if gone {
 			return control.OwnedVPSReport{Server: server.Name, Action: control.OwnedExpired}, nil
@@ -216,13 +216,13 @@ func (r *Runtime) ownedRead(ctx context.Context, w *ownedWatch, account control.
 	reading := ownedReading{at: now, month: month, usedMB: traffic.TotalMB, monthMB: inst.IncludedGB * 1024}
 
 	w.mu.Lock()
-	delete(w.notFound, server.Name)
-	prev, hadPrev := w.prev[server.Name]
-	w.prev[server.Name] = reading
-	st := w.rows[server.Name]
-	subDue := now.Sub(w.subAt[server.Name]) >= ownedSubscription
+	delete(w.notFound, string(server.Name))
+	prev, hadPrev := w.prev[string(server.Name)]
+	w.prev[string(server.Name)] = reading
+	st := w.rows[string(server.Name)]
+	subDue := now.Sub(w.subAt[string(server.Name)]) >= ownedSubscription
 	if subDue {
-		w.subAt[server.Name] = now
+		w.subAt[string(server.Name)] = now
 	}
 	w.mu.Unlock()
 
@@ -245,7 +245,7 @@ func (r *Runtime) ownedRead(ctx context.Context, w *ownedWatch, account control.
 	st.Name, st.UpdatedAt, st.UsedMB, st.MonthMB, st.ReachAt, st.Failure, st.FailureAt = server.Name, now.Unix(), reading.usedMB, reading.monthMB, reach, "", 0
 	st.Plan, st.Zone, st.Image, st.InstanceStatus = inst.Flavor, inst.Zone, inst.Image, string(inst.Status)
 	w.mu.Lock()
-	w.rows[server.Name] = st
+	w.rows[string(server.Name)] = st
 	w.mu.Unlock()
 	return control.OwnedVPSReport{Server: server.Name, Action: action, Limit: limit}, nil
 }

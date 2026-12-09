@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import { nodeName } from './nodeNames';
+import { tr } from '../i18n';
 
 /** IPv4 CIDR 도우미(망 만들기 칸 검사·추천). 최종 판단은 sfcd가 한다. */
 export interface Cidr {
@@ -39,18 +41,18 @@ export function hostIn(c: Cidr, addr: string): boolean {
 
 /** 시스템 망(sfc-system)이 쓰는 대역. 사용자 망의 CIDR·터널 주소는 이 안에 둘 수 없다 */
 export const SYSTEM_CIDR: Cidr = { base: ((10 << 24) | (254 << 16)) >>> 0, bits: 16 };
-export const SYSTEM_TEXT = '10.254.0.0/16은 시스템 망(sfc-system)이 쓰는 대역이라 쓸 수 없습니다';
+export const SYSTEM_TEXT = tr('10.254.0.0/16은 시스템 망(sfc-system)이 쓰는 대역이라 쓸 수 없습니다');
 export const inSystem = (c: Cidr) => overlaps(c, SYSTEM_CIDR);
 
 /** 망 칸에 대한 문제. 없으면 undefined */
 export function cidrProblem(text: string, taken: { name: string; node?: string; cidr: string }[]): string | undefined {
   const c = parseCidr(text);
-  if (!c) return '10.40.2.0/24 같은 IPv4 망 주소를 적어 주세요(호스트 비트는 0).';
-  if (c.bits > 29) return '/29보다 좁은 망은 만들 수 없습니다.';
+  if (!c) return tr('10.40.2.0/24 같은 IPv4 망 주소를 적어 주세요(호스트 비트는 0).');
+  if (c.bits > 29) return tr('/29보다 좁은 망은 만들 수 없습니다.');
   if (inSystem(c)) return SYSTEM_TEXT;
   for (const t of taken) {
     const o = parseCidr(t.cidr);
-    if (o && overlaps(c, o)) return `${t.name}${t.node ? `(${t.node})` : ''}의 ${t.cidr}와 겹칩니다`;
+    if (o && overlaps(c, o)) return tr('{name}{v}의 {cidr}와 겹칩니다', { name: t.name, v: t.node ? `(${nodeName(t.node)})` : '', cidr: t.cidr });
   }
   return undefined;
 }
@@ -63,4 +65,24 @@ export function suggestCidr(taken: string[]): string {
     if (!inSystem(c) && !used.some((u) => overlaps(c, u))) return cidrText(c);
   }
   return '10.41.0.0/24';
+}
+
+/** 빈 대역 후보(주소 고르기 ④): 10.40.0.0부터 크기마다 차례로, 겹치는 것은 이름과 함께 */
+export function cidrCandidates(taken: { name: string; cidr: string }[], bits: number, want = 4): { cidr: string; taken?: string; note?: string }[] {
+  const used = taken.map((t) => ({ t, c: parseCidr(t.cidr) })).filter((x): x is { t: { name: string; cidr: string }; c: Cidr } => !!x.c);
+  const out: { cidr: string; taken?: string; note?: string }[] = [];
+  const step = 2 ** (32 - bits);
+  let free = 0;
+  for (let base = ((10 << 24) | (40 << 16)) >>> 0; base < 0x0b000000 && free < want && out.length < 12; base += step) {
+    const c = { base: base >>> 0, bits };
+    if (inSystem(c)) continue;
+    const hit = used.find((u) => overlaps(c, u.c));
+    if (hit) {
+      if (!out.some((o) => o.taken === hit.t.name)) out.push({ cidr: cidrText(c), taken: hit.t.name, note: tr('{cidr}와 겹침', { cidr: hit.t.cidr }) });
+      continue;
+    }
+    out.push({ cidr: cidrText(c), note: tr('비어 있음 · 이 테넌트 망과 겹치지 않음') });
+    free++;
+  }
+  return out;
 }

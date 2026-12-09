@@ -29,6 +29,10 @@ func TestInPlaceTaskUpdateCollects(t *testing.T) {
 	before := f.s.Object(task)
 	apps, _ := f.p.Apps(f.s)
 	digest := apps.sources[0].Digest
+	running := AppBindingRequest{Task: deployment.ObjectRef{Key: task, Generation: before.Generation, Revision: before.Revision}, Digest: digest}
+	if f.p.AppSocketSuperseded(f.s, running) {
+		t.Fatal("the running task's request reads as superseded")
+	}
 	e, _ := apps.Execution("tenant", app)
 	raw, _ := e.Blueprint().Encode()
 	var record struct{ Input deployment.Compose }
@@ -63,6 +67,11 @@ func TestInPlaceTaskUpdateCollects(t *testing.T) {
 	managedDNSTaskCoreProgress(t, f, app, "prepare", network, nil)
 	inPlaceObserve(t, f, app, network)
 	managedDNSTaskCoreSubmit(t, f, app, task, false, state.Applied)
+	// The redeploy applied the task's new revision; the running socket's
+	// request is superseded (a pending renewal), not withdrawn.
+	if !f.p.AppSocketSuperseded(f.s, running) {
+		t.Fatal("an in-place update's applied task does not supersede the running request")
+	}
 	managedDNSTaskCoreProgress(t, f, app, "collect", task, nil)
 	after := f.s.Object(task)
 	if after.Generation != before.Generation || after.Revision <= before.Revision {

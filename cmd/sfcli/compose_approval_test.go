@@ -10,8 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -121,12 +121,7 @@ func testRealComposeGroups(t *testing.T, unknown bool, secretCLI ...bool) {
 		t.Fatal(err)
 	}
 	defer clear(admin.Private)
-	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := socket.LocalAddr().String()
-	_ = socket.Close()
+	address := sfcptest.Port(t)
 	tokenFile := filepath.Join(root, "provider-token")
 	if err = os.WriteFile(tokenFile, []byte(vault.Admin), 0600); err != nil {
 		t.Fatal(err)

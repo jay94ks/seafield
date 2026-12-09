@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,12 +35,7 @@ func TestBuiltinSecretWriteOnSingleVoter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(admin.Private)
-	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := socket.LocalAddr().String()
-	_ = socket.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-a", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "state"), filepath.Join(root, "node")
@@ -122,7 +117,7 @@ func TestBuiltinSecretWriteOnSingleVoter(t *testing.T) {
 	tenant, _ := catalog.Tenant("tenant")
 	apply("nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a"}), state.Applied)
 	apply("init", "vault-init", 0, control.VaultRealm{Realm: "tenant", Root: "root"}, state.Applied)
-	apply("bad-object", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "runtime", Parent: "root", Kind: secrets.Secret, Reference: secrets.Reference{Profile: secrets.BuiltinProfile, Object: "elsewhere", Keys: []string{"key"}}}}, state.ConditionFailed)
+	apply("bad-object", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "runtime", Parent: "root", Kind: secrets.Secret, Reference: secrets.Reference{Profile: secrets.BuiltinProfile, Object: "elsewhere", Keys: []string{"key"}}}}, state.NotMet)
 	apply("secret", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "runtime", Parent: "root", Kind: secrets.Secret, Reference: secrets.Reference{Keys: []string{"key"}}}}, state.Applied)
 	plan, err := user.PlanVaultWrite(ctx, peer, session, control.VaultWritePlanRequest{Realm: "tenant", ID: "first", Object: "runtime", Kind: secrets.ValueWrite, Keys: []string{"key"}})
 	if err != nil || plan.Request.Profile != secrets.BuiltinProfile || plan.Request.ProviderObject != "runtime" {

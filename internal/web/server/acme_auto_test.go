@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/certstore"
-	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -46,13 +45,6 @@ func TestACMEAutoIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	var scanAs func(tenant string, hosts ...string)
-	var iv *ingressView
-	if err := withAdminConn(t, fake, func(c sfc.Conn) (err error) { iv, err = ingressRead(t.Context(), c, control.IngressQuery{}); return }); err != nil {
-		t.Fatal(err)
-	}
-	if hs := acmeWatchedHosts(iv); len(hs) == 0 || hs[0].listen == "" {
-		t.Fatalf("watched hosts: %v", hs)
-	}
 	scan := func(hosts ...string) { scanAs("shop", hosts...) }
 	scanAs = func(tenant string, hosts ...string) {
 		a, _ := f.store.GetACMEAuto()
@@ -189,9 +181,24 @@ func TestACMEAutoIssueHTTP01(t *testing.T) {
 		t.Fatalf("responder address not set: %v", out["waiting"])
 	}
 	cl.responder = true
+	setACMEResponder(t, f)
 	scan(cl, "app.other.org")
 	c, err := f.store.GetACMECert("app-other-org")
 	if err != nil || c.Fingerprint == "" || ca.Issued() != 1 {
 		t.Fatalf("HTTP-01 auto issue: %+v %v issued=%d", c, err, ca.Issued())
+	}
+	// HTTP-01 only: the DNS steps are skipped, not shown as done.
+	_, out := f.do("GET", "/api/v1/acme/certs/app-other-org", nil)
+	steps := map[string]string{}
+	for _, st := range lastOrder(out)["steps"].([]any) {
+		m := st.(map[string]any)
+		steps[m["name"].(string)] = m["state"].(string)
+	}
+	if steps["txt"] != "skipped" || steps["propagation"] != "skipped" || steps["cleanup"] != "skipped" || steps["validate"] != "done" {
+		t.Fatalf("steps: %v", steps)
+	}
+	// Issued automatically: the place stays for renewals.
+	if !acmePlaced(t, f, "app.other.org") {
+		t.Fatal("HTTP-01 place not kept for an automatic certificate")
 	}
 }

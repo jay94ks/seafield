@@ -35,6 +35,7 @@ var _ = define(api.NodeDiagnosticsMethod, true, func(ctx context.Context, s Serv
 	// (devel/design/diagnostics.md "읽기 권한").
 	read, err := s.Policy.ReadNodeDiagnostics(view.State, session, time.Now().Unix(), q.Node, control.NodeReadDiagnostics)
 	if err != nil {
+		diagnosticsRefusal(ctx, s, view, session, q.Node)
 		return control.NodeDiagnosticsBundle{}, "denied"
 	}
 	read.CPUProfileSeconds = q.CPUProfileSeconds

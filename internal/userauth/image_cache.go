@@ -12,7 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -26,44 +26,45 @@ var (
 	// ImageCachePlanMethod asks the server for its cached images and plans
 	// their removal (system administrator). The plan is checked again on a
 	// fresh view so no image in use counts fewer references than committed.
-	_ = define(api.ImageCachePlanMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageCachePlanQuery) (imagecache.Plan, string) {
+	_ = define(api.ImageCachePlanMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageCachePlanQuery) (images.CachePlan, string) {
 		if !s.mayManageCluster(view, session) {
-			return imagecache.Plan{}, "denied"
+			return images.CachePlan{}, "denied"
 		}
 		if s.ImageCachePlanner == nil {
-			return imagecache.Plan{}, "unavailable"
+			return images.CachePlan{}, "unavailable"
 		}
 		d, err := s.Policy.Members(view.State)
 		if err != nil {
-			return imagecache.Plan{}, "unavailable"
+			return images.CachePlan{}, "unavailable"
 		}
 		entry, ok := d.Entry(q.Query.Node)
 		owner, err := identity.ParseKey(entry.CurrentPeer().Key)
 		if !ok || err != nil || !d.MemberKey(owner) {
-			return imagecache.Plan{}, "denied"
+			notMember(ctx, control.ErrNotFullMember, q.Query.Node)
+			return images.CachePlan{}, "denied"
 		}
 		read := control.ImageCacheRead{Owner: owner, Index: view.State.Index(), Session: session, Query: q.Query}
 		if _, err = s.Policy.ImageCacheReadPermit(view.State, owner, time.Now().Unix(), read); err != nil {
-			return imagecache.Plan{}, "denied"
+			return images.CachePlan{}, "denied"
 		}
 		plan, err := s.ImageCachePlanner(ctx, read)
 		if err != nil {
-			return imagecache.Plan{}, errorCode(err)
+			return images.CachePlan{}, errorCode(err)
 		}
 		if !plan.Valid() || plan.Cluster != s.Policy.Cluster || plan.Owner != owner || plan.Node != read.Query.Node {
-			return imagecache.Plan{}, "unavailable"
+			return images.CachePlan{}, "unavailable"
 		}
 		current, err := s.Engine.Read(ctx, true)
 		if err != nil || current.Local {
-			return imagecache.Plan{}, "unavailable"
+			return images.CachePlan{}, "unavailable"
 		}
 		read.Images = plan.Images
 		permit, err := s.Policy.ImageCacheReadPermit(current.State, owner, time.Now().Unix(), read)
 		if err != nil {
-			return imagecache.Plan{}, errorCode(err)
+			return images.CachePlan{}, errorCode(err)
 		}
 		if !sharedReferencesHeld(plan.Images, permit.References) {
-			return imagecache.Plan{}, "conflict"
+			return images.CachePlan{}, "conflict"
 		}
 		return plan, "ok"
 	})
@@ -72,7 +73,7 @@ var (
 		if !s.mayManageCluster(view, session) {
 			return control.ImageCacheStatus{}, "denied"
 		}
-		status, err := s.Policy.ImageCacheStatus(view.State, session, time.Now().Unix(), imagecache.Query{Operation: q.Operation})
+		status, err := s.Policy.ImageCacheStatus(view.State, session, time.Now().Unix(), images.CacheQuery{Operation: q.Operation})
 		if err != nil {
 			return control.ImageCacheStatus{}, errorCode(err)
 		}
@@ -84,7 +85,7 @@ var (
 // shared references committed now. The owner adds its node-private
 // workload references (running tasks of this node) on top of the shared
 // count, so an image in use counts more there, never fewer.
-func sharedReferencesHeld(images []imagecache.Image, shared []uint64) bool {
+func sharedReferencesHeld(images []images.CacheImage, shared []uint64) bool {
 	if len(images) != len(shared) {
 		return false
 	}
@@ -96,19 +97,19 @@ func sharedReferencesHeld(images []imagecache.Image, shared []uint64) bool {
 	return true
 }
 
-func (c Client) PlanImageCache(ctx context.Context, peer sfcp.Peer, session access.Session, q imagecache.Query) (imagecache.Plan, error) {
+func (c Client) PlanImageCache(ctx context.Context, peer sfcp.Peer, session access.Session, q images.CacheQuery) (images.CachePlan, error) {
 	p, err := call(ctx, c, peer, session, api.ImageCachePlanMethod, api.ImageCachePlanQuery{Query: q})
 	if err != nil {
-		return imagecache.Plan{}, err
+		return images.CachePlan{}, err
 	}
 	ids := slices.Clone(q.Images)
 	slices.Sort(ids)
-	if !p.Valid() || p.Cluster != c.Cluster || p.Node != q.Node || !slices.Equal(ids, p.Selection) {
-		return imagecache.Plan{}, sfcp.ErrFrame
+	if !p.Valid() || p.Cluster != c.Cluster || !sameNode(p.Node, q.Node) || !slices.Equal(ids, p.Selection) {
+		return images.CachePlan{}, sfcp.ErrFrame
 	}
 	for _, image := range p.Images {
 		if image.ID <= q.After {
-			return imagecache.Plan{}, sfcp.ErrFrame
+			return images.CachePlan{}, sfcp.ErrFrame
 		}
 	}
 	return p, nil

@@ -13,8 +13,4 @@ const (
 	// ActionSetACMEResponder takes control.ACMEResponderChange; Expected is
 	// the store revision.
 	ActionSetACMEResponder = "set-acme-responder"
-	// ActionAddDomain and ActionRemoveDomain take control.DomainChange;
-	// Expected is the store revision.
-	ActionAddDomain    = "add-domain"
-	ActionRemoveDomain = "remove-domain"
 )

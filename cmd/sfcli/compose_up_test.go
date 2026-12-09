@@ -180,7 +180,7 @@ func verifyComposeCreateTargetCLI(t *testing.T, ctx context.Context, home, root 
 	if err != nil || accepted.Result == nil || accepted.Result.Code != state.Applied {
 		t.Fatal("actual target create not accepted", err)
 	}
-	command, err := accepted.Operation.Command()
+	command, err := accepted.Operation.SignedCommand()
 	if err != nil || command.Kind != state.ModuleAppCAS {
 		t.Fatal("signed new create used strict global root", err)
 	}

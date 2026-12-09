@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 // This source connects the existing real N3 fixture. The target sfcd stops;
@@ -126,6 +127,21 @@ func verifyRuntimeForceRemoval(t *testing.T, ctx context.Context, controls []*Ru
 	actual, err := leader.Engine().InstalledConfiguration(ctx, true)
 	if err != nil || len(actual.Configuration.Servers) != 2 {
 		t.Fatal("actual forced native membership", actual, err)
+	}
+	// Status views stop waiting for the retired server (lab jay1,
+	// 2026-12-01): no "waiting", no stale row, its phase as the role.
+	status, err := user.RaftStatus(ctx, peerFor(leader), session)
+	if err != nil {
+		t.Fatal("raft status after retirement", err)
+	}
+	for _, row := range status.Nodes {
+		if row.Node == id && (row.Role != string(lifecycle.Retired) || row.Waiting || row.Stale) {
+			t.Fatal("retired server still shown as a waiting or stale member", row)
+		}
+	}
+	summary, err := user.NodeSummary(ctx, peerFor(leader), session, api.NodeObservationQuery{Node: id})
+	if err != nil || len(summary.Nodes) != 1 || summary.Nodes[0].State != string(lifecycle.Retired) || summary.Nodes[0].Waiting || summary.Nodes[0].Stale || summary.Nodes[0].Ready {
+		t.Fatal("retired server summary", summary, err)
 	}
 	retained, err := user.Result(ctx, peerFor(leader), session, rejectedOp)
 	if err != nil || retained.Result == nil || *retained.Result != *rejected.Result {

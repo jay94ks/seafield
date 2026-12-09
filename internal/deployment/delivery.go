@@ -100,7 +100,7 @@ func (d Delivery) Revision() uint64 { return d.d.Revision }
 // no pending native command. Idle candidates and historical selections do not
 // themselves pin the request ledger.
 func (d Delivery) Quiescent() bool {
-	return d.d.Fetch == nil && d.d.Transition == nil && (Inventory{d.d.Inventory}).Quiescent()
+	return d.d.Fetch == nil && d.d.Transition == nil && (Inventory{d: d.d.Inventory}).Quiescent()
 }
 
 func (d Delivery) Candidate() ([32]byte, bool) {
@@ -113,7 +113,7 @@ func (d Delivery) Inventory() Inventory {
 	raw, _ := json.Marshal(d.d.Inventory)
 	var i inventoryRecord
 	_ = json.Unmarshal(raw, &i)
-	return Inventory{i}
+	return Inventory{d: i}
 }
 func (d Delivery) clone() (Delivery, error) {
 	if d.d.Schema != 1 || d.d.Revision == ^uint64(0) {
@@ -142,7 +142,10 @@ func (d Delivery) baseScope(c access.Catalog, ctx PlanningContext) bool {
 // Accepted original work and the last valid artifact survive a source change;
 // only a fresh result from the new registration can start a new operation.
 func (d Delivery) Configure(expected, policyRevision uint64, c access.Catalog, ctx PlanningContext, actor string, policy DeliveryDeclaration) (Delivery, error) {
-	if expected != d.Revision() || policyRevision != d.d.PolicyRevision || d.d.PolicyRevision == ^uint64(0) || !d.scope(c, ctx) || c.Authorize(actor, d.d.Inventory.Tenant, access.ManageCD, "") != nil {
+	if expected != d.Revision() || policyRevision != d.d.PolicyRevision {
+		return d, inputError("REVISION_CONFLICT", "delivery")
+	}
+	if d.d.PolicyRevision == ^uint64(0) || !d.scope(c, ctx) || c.Authorize(actor, d.d.Inventory.Tenant, access.ManageCD, "") != nil {
 		return d, ErrInputs
 	}
 	var artifact deliveryArtifact
@@ -334,7 +337,7 @@ func (d Delivery) compile(c access.Catalog, ctx PlanningContext, a deliveryArtif
 		if err != nil {
 			return deliveryCandidate{}, errors.Join(ErrInputs, err)
 		}
-		if !(Inventory{d.d.Inventory}).scope(b) {
+		if !(Inventory{d: d.d.Inventory}).scope(b) {
 			return deliveryCandidate{}, ErrInputs
 		}
 		out := deliveryCandidate{Artifact: a, Plan: b.d, PolicyRevision: d.d.PolicyRevision, InventoryRevision: d.d.Inventory.Revision}
@@ -368,7 +371,7 @@ func (d Delivery) compile(c access.Catalog, ctx PlanningContext, a deliveryArtif
 	if err != nil {
 		return deliveryCandidate{}, errors.Join(ErrInputs, err)
 	}
-	if !(Inventory{d.d.Inventory}).scope(b) {
+	if !(Inventory{d: d.d.Inventory}).scope(b) {
 		return deliveryCandidate{}, ErrInputs
 	}
 	out := deliveryCandidate{Artifact: a, Plan: b.d, PolicyRevision: d.d.PolicyRevision, InventoryRevision: d.d.Inventory.Revision}
@@ -506,7 +509,7 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 	}
 	for _, step := range b.Steps() {
 		if index := a.claim(step.Key); replacement == nil && index >= 0 && !a.d.Claims[index].Removed && !deliveryDesiredMatches(step, b, ctx) {
-			if IngressRuntimeUpdate(a.d.Claims[index], step) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkAttach(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) {
+			if IngressRuntimeUpdate(a.d.Claims[index], step) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkRuntimeUpdate(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) || TaskSettingsRuntimeUpdate(a.d.Claims[index], step) {
 				continue
 			}
 			switch step.Kind {

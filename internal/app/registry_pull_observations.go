@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/engine"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/storage"
 )
 
-func (r *Runtime) registryPullAuth(auth engine.RegistryAuth, source imagesource.Source) engine.RegistryAuth {
+func (r *Runtime) registryPullAuth(auth engine.RegistryAuth, source images.Source) engine.RegistryAuth {
 	return auth.WithPullObserver(func(outcome registryclient.PullOutcome) {
 		// Do not use the caller's expired I/O context to discard a completed result.
 		// Close waits for managed work before closing this existing report DB.
@@ -30,7 +30,7 @@ func (r *Runtime) registryPullAuth(auth engine.RegistryAuth, source imagesource.
 	})
 }
 
-func (r *Runtime) recordRegistryPull(ctx context.Context, source imagesource.Source, outcome registryclient.PullOutcome) error {
+func (r *Runtime) recordRegistryPull(ctx context.Context, source images.Source, outcome registryclient.PullOutcome) error {
 	if !outcome.Valid() || r.reports == nil || source.Validate() != nil {
 		return observability.ErrReport
 	}

@@ -23,7 +23,7 @@ func TestConfigureAppCDDoesNotAttachAPolicy(t *testing.T) {
 	a, _ := f.p.Apps(f.s)
 	revision := a.entries[appKey("tenant", "plain-app")].Inventory.Revision()
 	policy := cdTestPolicy("manual")
-	f.apply("attach", "configure-app-cd", revision, AppCDChange{Tenant: "tenant", App: "plain-app", Policy: &policy}, state.ConditionFailed)
+	f.apply("attach", "configure-app-cd", revision, AppCDChange{Tenant: "tenant", App: "plain-app", Policy: &policy}, state.NotMet)
 }
 
 func cdTestPolicy(mode string) deployment.DeliveryDeclaration {
@@ -102,7 +102,7 @@ func TestDeployWithCDBlockChangesOnlyThePolicy(t *testing.T) {
 func TestDeployWithoutCDBlockNeedsDisableCD(t *testing.T) {
 	f, _ := fieldCASFixture(t) // the Git execution finished, so a deploy may replace it
 	q, revision := uploadSourceApp(t, f, "plain", func(c *deployment.Compose) { c.Sfc.Delivery = nil })
-	f.apply("plain-begin", "begin-app", revision, q, state.ConditionFailed)
+	f.apply("plain-begin", "begin-app", revision, q, state.NotMet)
 	apps, _ := f.p.Apps(f.s)
 	if _, on := apps.Delivery("tenant", "source-app"); !on {
 		t.Fatal("refused deploy turned CD off")

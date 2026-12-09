@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/schema"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/tests/enginefixture"
 	"io"
@@ -79,14 +80,7 @@ func testDaemonDesiredDocker(t *testing.T, quorum, withIngress bool) {
 	}
 	addresses := make([]string, len(names))
 	for i := range addresses {
-		socket, e := net.ListenPacket("udp4", "127.0.0.1:0")
-		if e != nil {
-			t.Fatal(e)
-		}
-		addresses[i] = socket.LocalAddr().String()
-		if e = socket.Close(); e != nil {
-			t.Fatal(e)
-		}
+		addresses[i] = sfcptest.Port(t)
 	}
 	owner := desired.Owner(clusterID, keys[0].Public)
 	t.Logf("nativeOwner=%s cluster=%x CIDR=%s; a=nonvoter/modules b=voter/report receiver", owner, clusterID, prefix)

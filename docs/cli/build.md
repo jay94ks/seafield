@@ -100,9 +100,9 @@ kind draft 컨텍스트는 파일을 노드에서 바로 고친 뒤 얼려(freez
 
 | 명령 | 하는 일 |
 |---|---|
-| `sfcli build run CONTEXT [VERSION] [--logs] [--no-wait] [--group-password-fd REALM/GROUP=FD ...]` | 버전(기본 최신) 하나를 빌드하고 끝날 때까지 기다린다. 빌드 이름은 작업 ID다. 보호된 Vault 비밀을 쓰면 Group 비밀번호를 터미널에서 묻거나 `--group-password-fd`로 읽는다. 컨텍스트의 노드가 빌드하지 않는다고 새로 보고했으면(`node list`의 `build` 칸) 시작하지 않고 `build-disabled`로 끝난다 |
+| `sfcli build run CONTEXT [VERSION] [--logs] [--no-wait] [--group-password-fd REALM/GROUP=FD ...]` | 버전(기본 최신) 하나를 빌드하고 끝날 때까지 기다린다. 빌드 이름은 작업 ID다. 보호된 Vault 비밀을 쓰면 Group 비밀번호를 터미널에서 묻거나 `--group-password-fd`로 읽는다. 컨텍스트의 노드가 빌드하지 않는다고 새로 보고했으면(`node list`의 `build` 칸) 시작하지 않고 `build-disabled`로 끝난다. 시작할 수 없으면 `conflict (코드)`와 할 일을 한 줄로 보여 준다: `BUILD_REGISTRY_STOPPED`(정책의 저장소가 멈춤, 빌드는 그 저장소로 올리므로 먼저 `sfcli registry start`), `BUILD_REGISTRY_NOT_STARTED`(아직 serving 전), `BUILD_REGISTRY_UNKNOWN`, `BUILD_JOB_EXISTS`(같은 `--id`), `BUILD_CONTEXT_GONE`, `BUILD_POLICY_MISSING`, `BUILD_BUILDER_IMAGE_HELD`(빌드 노드 이미지 캐시에서 builder 이미지를 지우는 중), `BUILD_QUEUE_FULL`(끝나지 않은 빌드 128개), `BUILD_TAG_MAINTENANCE`(쓸 태그에 이미지 삭제·GC 대기) |
 | `sfcli build list [CONTEXT]` | 빌드 목록, 최신부터 |
-| `sfcli build show BUILD` | 빌드 하나의 상태와 결과 이미지. 실패한 빌드는 코드 뒤 괄호에 빌드 노드가 본 원인 한 줄을 보여 준다(예: `failed: SOURCE_FETCH (…)`, URL의 사용자 정보·쿼리는 지운다). `queued`에서 시작하지 못하는 빌드는 그 이유를 보여 준다: 할당량 부족(노드 전체나 테넌트 할당량에 빌드 정책의 CPU·메모리가 남지 않았거나 테넌트 할당량이 그 노드에 없음), 동시 빌드 수가 다 참, 같은 빌드 캐시 정리 중, 빌드 노드 시계가 뒤처짐 |
+| `sfcli build show BUILD` | 빌드 하나의 상태와 결과 이미지. 실패한 빌드는 코드 뒤 괄호에 빌드 노드가 본 원인 한 줄을 보여 준다(예: `failed: SOURCE_FETCH (…)`, URL의 사용자 정보·쿼리는 지운다). base 이미지를 다른 노드의 외부 원천 reader로 받다 실패하면 원인에 그 reader 노드와 답을 적고, 막힌 단계는 그 노드의 sfcd 로그(`sfcli logs --node NODE --sfcd --sub build`)에 남는다. `queued`에서 시작하지 못하는 빌드는 그 이유를 보여 준다: 할당량 부족(노드 전체나 테넌트 할당량에 빌드 정책의 CPU·메모리가 남지 않았거나 테넌트 할당량이 그 노드에 없음), 동시 빌드 수가 다 참, 같은 빌드 캐시 정리 중, 빌드 노드 시계가 뒤처짐 |
 | `sfcli build logs BUILD [-f] [--tail]` | 빌드 출력. `-f`는 끝날 때까지 계속 읽는다. 실패한 빌드는 실패한 단계를 `# failed 단계 (exit code N)`로 보여 주고, 그 단계의 출력이 바로 위에 있다. 빌드 노드의 sfcd 로그에는 `queued`에서 기다리는 이유가 바뀔 때마다 한 줄씩 남는다 |
 | `sfcli build cancel BUILD` | 대기 중이거나 도는 빌드를 취소한다 |
 | `sfcli build delete BUILD` | 끝난 빌드의 기록을 지운다 |

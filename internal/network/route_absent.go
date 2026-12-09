@@ -5,6 +5,7 @@ package network
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -28,7 +29,7 @@ func (d *TunnelDriver) RouteAbsent(ctx context.Context, key string, resource rec
 		return false, err
 	}
 	if _, held := d.files[key]; held {
-		return false, ErrKernelOwnership
+		return false, fmt.Errorf("%w: TUN %s: its file is still held", ErrKernelOwnership, id.name)
 	}
 	outcome, err := d.inspect(s, id, reconcile.Remove)
 	if err != nil || outcome != reconcile.EffectApplied {
@@ -45,7 +46,7 @@ func (d *TunnelDriver) RouteAbsent(ctx context.Context, key string, resource rec
 	filter := routeConntrackFilter{spec: s}
 	for _, flow := range flows {
 		if filter.MatchConntrackFlow(flow) {
-			return false, ErrKernelOwnership
+			return false, fmt.Errorf("%w: TUN %s: route flow %s is left", ErrKernelOwnership, id.name, flow.String())
 		}
 	}
 	outcome, err = d.inspect(s, id, reconcile.Remove)

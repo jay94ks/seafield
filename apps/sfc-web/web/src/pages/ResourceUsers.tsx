@@ -8,35 +8,37 @@ import { Load } from '../components/states';
 import { Dialog } from '../components/Dialog';
 import { usePoll } from '../lib/usePoll';
 import { eulReul } from '../lib/josa';
+import { tr } from '../i18n';
 
-const who = (u: DResourceUser) => (u.kind === 'standalone' ? (u.standalone ?? '?') : u.kind === 'volume-operation' ? (u.consumer ?? '작업') : `${u.app ?? '?'} / ${u.service ?? '?'}`);
+const who = (u: DResourceUser) => (u.kind === 'standalone' ? (u.standalone ?? '?') : u.kind === 'volume-operation' ? (u.consumer ?? tr('작업')) : `${u.app ?? '?'} / ${u.service ?? '?'}`);
 
 export function ResourceUsersDialog({ tenant, kind, name, app, onClose }: { tenant: string; kind: 'network' | 'volume'; name: string; app?: string; onClose: () => void }) {
   const q = usePoll((s) => (kind === 'network' ? networkUsers(tenant, name, s) : volumeUsers(tenant, name, app, s)), [tenant, kind, name, app]);
   return (
     <Dialog
-      title={`${name}${eulReul(name)} 쓰는 앱`}
+      title={tr('{name}{eulReul} 쓰는 앱', { name: name, eulReul: eulReul(name) })}
       onClose={onClose}
       footer={
         <button type="button" className="btn primary" onClick={onClose}>
-          닫기
+          
+          {tr('닫기')}
         </button>
       }
     >
-      <Load q={q} what="쓰는 곳을 불러오지 못했습니다">
+      <Load q={q} what={tr('쓰는 곳을 불러오지 못했습니다')}>
         {(d) =>
           d.users.length === 0 ? (
-            <p className="muted">이 {kind === 'network' ? '망' : '데이터 저장소'}을 쓰는 앱이나 단독 컨테이너가 없습니다.</p>
+            <p className="muted">{tr('이')} {kind === 'network' ? tr('망') : tr('데이터 저장소')}{tr('을 쓰는 앱이나 단독 컨테이너가 없습니다.')}</p>
           ) : (
             <>
               <div className="table-wrap">
                 <table className="tbl">
                   <thead>
                     <tr>
-                      <th>앱 / 서비스</th>
-                      <th>노드</th>
-                      {kind === 'volume' && <th>쓰기</th>}
-                      <th>상태</th>
+                      <th>{tr('앱 / 서비스')}</th>
+                      <th>{tr('노드')}</th>
+                      {kind === 'volume' && <th>{tr('쓰기')}</th>}
+                      <th>{tr('상태')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -44,13 +46,13 @@ export function ResourceUsersDialog({ tenant, kind, name, app, onClose }: { tena
                       <tr key={i}>
                         <td>
                           {who(u)}
-                          {u.kind === 'standalone' && <span className="muted"> (단독 컨테이너)</span>}
-                          {u.kind === 'volume-operation' && <span className="muted"> (백업·옮기기가 읽는 중)</span>}
-                          {(u.selection?.length ?? 0) > 1 && <span className="small muted"> · 컨테이너 {u.selection!.length}개</span>}
+                          {u.kind === 'standalone' && <span className="muted">  {tr('(단독 컨테이너)')}</span>}
+                          {u.kind === 'volume-operation' && <span className="muted">  {tr('(백업·옮기기가 읽는 중)')}</span>}
+                          {(u.selection?.length ?? 0) > 1 && <span className="small muted">  {tr('· 컨테이너')} {u.selection!.length}{tr('개')}</span>}
                         </td>
                         <td>{u.node ?? '—'}</td>
-                        {kind === 'volume' && <td>{u.readOnly ? '읽기' : '쓰기'}</td>}
-                        <td>{u.attached ? <Badge tone="ok">붙어 있음</Badge> : <Badge tone="un">붙지 않음</Badge>}</td>
+                        {kind === 'volume' && <td>{u.readOnly ? tr('읽기') : tr('쓰기')}</td>}
+                        <td>{u.attached ? <Badge tone="ok">{tr('붙어 있음')}</Badge> : <Badge tone="un">{tr('붙지 않음')}</Badge>}</td>
                       </tr>
                     ))}
                   </tbody>

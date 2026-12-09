@@ -328,3 +328,21 @@ func Open(v Certificate, key []byte) (tls.Certificate, error) {
 	}
 	return pair, nil
 }
+
+// OpenMaterial is Open that returns the chain and the PEM private key, for
+// `sfcli certificate export` from a cluster backup. The caller clears it.
+func OpenMaterial(v Certificate, key []byte) (Material, error) {
+	if _, err := Open(v, key); err != nil {
+		return Material{}, err
+	}
+	aead, err := keyAEAD(key)
+	if err != nil {
+		return Material{}, ErrCertificate
+	}
+	n := aead.NonceSize()
+	plain, err := aead.Open(nil, v.SealedKey[:n], v.SealedKey[n:], keyAAD(v.Cluster, v.Metadata.ID))
+	if err != nil {
+		return Material{}, ErrCertificate
+	}
+	return Material{Chain: bytes.Clone(v.Chain), Key: plain}, nil
+}

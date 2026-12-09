@@ -16,6 +16,7 @@ import { usePoll } from '../lib/usePoll';
 import { when } from './WebBackup';
 import { networkStateLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 const STATE: Record<string, [string, Tone]> = { up: [tr('연결됨'), 'ok'], degraded: [tr('불안정'), 'wa'], down: [tr('끊김'), 'er'], pending: [tr('연결 준비 중'), 'un'] };
 const stateBadge = (st: string) => {
@@ -102,8 +103,8 @@ const RESULT: Record<string, string> = { reconnected: tr('다시 연결했습니
 const hms = (ms: number) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 function ReconnectStatus({ r, error }: { r?: DTunnelReconnect; error?: unknown }) {
   if (!r) return error !== undefined ? <ErrorBand error={error} what={tr('다시 연결 진행을 읽지 못했습니다')} /> : <span className="small muted">{tr('접수됨 · 진행을 읽는 중…')}</span>;
-  if (r.state === 'queued') return <span className="small muted">{tr('접수됨 · {a}에서 차례를 기다리는 중', { a: r.node })}</span>;
-  if (r.state === 'running') return <span className="small muted">{r.node}{tr('가 {a}에 다시 연결하는 중…', { a: r.peer })}</span>;
+  if (r.state === 'queued') return <span className="small muted">{tr('접수됨 · {a}에서 차례를 기다리는 중', { a: nodeName(r.node) })}</span>;
+  if (r.state === 'running') return <span className="small muted"><NodeName id={r.node} />{tr('가 {a}에 다시 연결하는 중…', { a: r.peer })}</span>;
   const ok = r.state === 'done' && r.result !== 'failed';
   if (!ok)
     return (

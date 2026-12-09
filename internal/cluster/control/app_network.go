@@ -225,7 +225,7 @@ func (p Policy) reduceAppDNS(s state.State, r AppProgress, apps Apps, entry appE
 	}
 	group, err := appDNSProjection(s, e, projection, r.Key)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the app's DNS projection does not build", err)
 	}
 	return p.publishDNSGroup(s, c, projection, entry.Origin.Session.User, apps, group)
 }
@@ -244,10 +244,10 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 	}
 	index := slices.IndexFunc(n.Groups, func(old appDNSGroup) bool { return dnsGroupKey(old) == dnsGroupKey(group) })
 	if index >= 0 && n.Groups[index].Digest == group.Digest {
-		return nil, state.ConditionFailed
+		return nil, state.ConditionFailed // already current: the projector re-reads (app_dns_projection.go)
 	}
 	if n.Revision == ^uint64(0) || index < 0 && len(n.Groups) >= 1024 || index >= 0 && n.Groups[index].Serial == ^uint32(0) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the network authority or its DNS groups are full")
 	}
 	n.Revision++
 	group.Source, group.Serial = n.Revision, 1
@@ -256,12 +256,12 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 	}
 	n.Authority, err = n.Authority.SyncPools(projection.Resources.Networks)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the address pools cannot sync", err)
 	}
 	book := projection.Addresses.Checkpoint()
 	n.Authority, err = n.Authority.ResizeAddresses(book.Capacity)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the addresses cannot resize", err)
 	}
 	pools := map[string]network.Pool{}
 	for _, pool := range book.Pools {
@@ -270,7 +270,7 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 	for _, allocation := range book.Allocations {
 		n.Authority, err = n.Authority.WithCommittedStaticAllocation(allocation, pools[allocation.Pool].Network)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("a committed static allocation does not apply", err)
 		}
 	}
 	for i := range group.Owners {
@@ -289,7 +289,7 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 		var ref services.ReferenceConsumer
 		n.Authority, ref, err = n.Authority.GrantDNSInstance(c, projection.Resources.Networks, actor, n.Authority.DNSReferenceGeneration(group.Tenant, row.Config.ID, source), row.Config)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the DNS instance cannot be granted", err)
 		}
 		row.Reference = ref.ID
 	}

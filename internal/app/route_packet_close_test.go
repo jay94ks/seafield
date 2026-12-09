@@ -55,7 +55,7 @@ func TestRoutePacketCloseDBFailureRetainsOriginalFenceAndResumesExactEvidence(t 
 	if err := owner.reports.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.saveRouteCore(&record, ref, candidate); err == nil || !owner.routeStoreFailed || !bytes.Equal(record.Core, before) {
+	if err := owner.saveRouteCore(&record, ref, candidate); err == nil || !owner.routes.storeFailed || !bytes.Equal(record.Core, before) {
 		t.Fatal("failed packet close write published or replaced original fence", err)
 	}
 	owner = routeNativeTestOwner(t, path)

@@ -4,6 +4,7 @@
 // 포맷·마운트·마운트 풀기·기록 지우기는 이 노드의 sfcd가 실행하고 Raft를 거치지 않는다.
 // 같은 opId를 다시 보내면 처음 결과를 돌려주므로, 답을 못 받은 요청만 같은 opId로 다시 보낸다.
 // 저장 경로 등록만 기존 POST /nodes/{node}/storage(합의)다.
+import { nodeName } from '../lib/nodeNames';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, newOpId } from '../api/client';
@@ -16,30 +17,31 @@ import { Field } from '../components/ui';
 import { fmtBytes } from '../lib/format';
 import { BundleDialog, ReplaceDialog, UnbundleDialog } from './DiskBundles';
 import { diskNameError, MOUNT_BASE, mountPathError, rootIdFor, rootsUnder, shortUuid, type DiskDlg } from './NodeDisks';
+import { tr } from '../i18n';
+import { eulReul } from '../lib/josa';
 
 /** 클러스터가 거절한 이유 (NodeDiskCodes) */
 export const DISK_CODE: Record<string, string> = {
-  'system-disk': '시스템 디스크입니다. 노드에 직접 접속해 수작업으로 하세요',
-  busy: '마운트돼 있거나 스왑·LVM·RAID·암호화 장치가 쓰고 있습니다',
-  'storage-root': '그 위에 저장 경로가 있습니다. 저장 경로 탭에서 먼저 비우고 빼 주세요',
-  changed: '화면을 본 뒤 디스크가 바뀌었습니다',
-  'not-found': '그 디스크나 파티션이 지금 없습니다',
-  'not-ext4': 'ext4만 마운트할 수 있습니다',
-  'mount-path': '마운트 위치를 쓸 수 없습니다(다른 마운트 안이거나 비어 있지 않은 디렉터리)',
-  'not-managed': 'Seafield Cluster가 마운트한 것이 아닙니다. 노드에서 직접 푸세요',
-  'in-use': '열린 파일이 있어 풀지 못했습니다',
-  'operation-conflict': '같은 작업 ID가 다른 요청에 쓰였습니다. 다시 해 주세요',
-  tool: 'mkfs.ext4가 실패했거나 노드에 없습니다',
-  io: '장치를 읽거나 쓰지 못했습니다',
-  interrupted: 'sfcd가 작업 중에 멈췄습니다',
+  'system-disk': tr('시스템 디스크입니다. 노드에 직접 접속해 수작업으로 하세요'),
+  busy: tr('마운트돼 있거나 스왑·LVM·RAID·암호화 장치가 쓰고 있습니다'),
+  'storage-root': tr('그 위에 저장 경로가 있습니다. 저장 경로 탭에서 먼저 비우고 빼 주세요'),
+  changed: tr('화면을 본 뒤 디스크가 바뀌었습니다'),
+  'not-found': tr('그 디스크나 파티션이 지금 없습니다'),
+  'not-ext4': tr('ext4만 마운트할 수 있습니다'),
+  'mount-path': tr('마운트 위치를 쓸 수 없습니다(다른 마운트 안이거나 비어 있지 않은 디렉터리)'),
+  'not-managed': tr('Seafield Cluster가 마운트한 것이 아닙니다. 노드에서 직접 푸세요'),
+  'in-use': tr('열린 파일이 있어 풀지 못했습니다'),
+  'operation-conflict': tr('같은 작업 ID가 다른 요청에 쓰였습니다. 다시 해 주세요'),
+  tool: tr('mkfs.ext4가 실패했거나 노드에 없습니다'),
+  io: tr('장치를 읽거나 쓰지 못했습니다'),
+  interrupted: tr('sfcd가 작업 중에 멈췄습니다'),
 };
-const ACTION_TEXT: Record<DDiskOp['action'], string> = { format: '포맷', mount: '마운트', unmount: '마운트 풀기', forget: '기록 지우기', 'prepare-storage': '저장 경로 준비', bundle: '디스크 묶기', unbundle: '묶음 풀기', 'replace-member': '구성원 교체' };
+const ACTION_TEXT: Record<DDiskOp['action'], string> = { format: tr('포맷'), mount: tr('마운트'), unmount: tr('마운트 풀기'), forget: tr('기록 지우기'), 'prepare-storage': tr('저장 경로 준비'), bundle: tr('디스크 묶기'), unbundle: tr('묶음 풀기'), 'replace-member': tr('구성원 교체') };
 /** 받침이 있으면 을, 없으면 를 */
-const eul = (w: string) => ((w.charCodeAt(w.length - 1) - 0xac00) % 28 ? '을' : '를');
 /** 실패한 디스크 작업 한 줄 */
 export function diskOpText(o: DDiskOp): string {
-  const why = DISK_CODE[o.code ?? ''] ?? o.error ?? o.code ?? '알 수 없는 이유';
-  return `${o.bundle ?? o.disk ?? ''} ${ACTION_TEXT[o.action]}${eul(ACTION_TEXT[o.action])} 거절했습니다: ${why}${o.code === 'interrupted' && o.step ? ` (마지막 단계: ${o.step})` : ''}.`;
+  const why = DISK_CODE[o.code ?? ''] ?? o.error ?? o.code ?? tr('알 수 없는 이유');
+  return tr('{v} {v2}{eul} 거절했습니다: {why}{v3}.', { v: o.bundle ?? o.disk ?? '', v2: ACTION_TEXT[o.action], eul: eulReul(ACTION_TEXT[o.action]), why: why, v3: o.code === 'interrupted' && o.step ? tr(' (마지막 단계: {step})', { step: o.step }) : '' });
 }
 
 type Fail = { op?: DDiskOp; error?: unknown };
@@ -98,9 +100,11 @@ export function FailBand({ fail, onReload }: { fail?: Fail; onReload: () => void
         {fail.op.code === 'changed' && (
           <>
             {' '}
-            다시 읽고 확인해 주세요.{' '}
+            
+            {tr('다시 읽고 확인해 주세요.')}{' '}
             <button type="button" className="btn sm" onClick={onReload}>
-              다시 읽기
+              
+              {tr('다시 읽기')}
             </button>
           </>
         )}
@@ -109,7 +113,7 @@ export function FailBand({ fail, onReload }: { fail?: Fail; onReload: () => void
   return (
     <>
       <MutationError error={fail.error} />
-      {uncertain(fail.error) && <div className="note small">답을 받지 못했습니다. 다시 누르면 같은 작업 ID로 물어 결과를 이어서 봅니다(두 번 실행하지 않습니다).</div>}
+      {uncertain(fail.error) && <div className="note small">{tr('답을 받지 못했습니다. 다시 누르면 같은 작업 ID로 물어 결과를 이어서 봅니다(두 번 실행하지 않습니다).')}</div>}
     </>
   );
 }
@@ -117,12 +121,12 @@ export function FailBand({ fail, onReload }: { fail?: Fail; onReload: () => void
 export type StepState = 'wait' | 'run' | 'done' | 'fail';
 export function Steps({ rows }: { rows: { label: ReactNode; state: StepState; detail?: ReactNode }[] }) {
   return (
-    <div className="steps-list" aria-label="진행">
+    <div className="steps-list" aria-label={tr('진행')}>
       {rows.map((r, i) => (
         <div key={i}>
           <i className={r.state === 'done' ? 'ok' : r.state === 'run' ? 'pr' : r.state === 'fail' ? 'er' : ''} />
           <span>{r.label}</span>
-          <span className="muted">{r.detail ?? (r.state === 'run' ? '진행 중' : '')}</span>
+          <span className="muted">{r.detail ?? (r.state === 'run' ? tr('진행 중') : '')}</span>
         </div>
       ))}
     </div>
@@ -138,13 +142,13 @@ export function useTicker(on: boolean) {
     return () => clearInterval(t);
   }, [on]);
 }
-export const elapsed = (from?: number) => (from ? `진행 중 · ${Math.max(0, Math.round((Date.now() - from) / 1000))}초` : '진행 중');
+export const elapsed = (from?: number) => (from ? tr('진행 중 · {v}초', { v: Math.max(0, Math.round((Date.now() - from) / 1000)) }) : tr('진행 중'));
 
 function RootCheck({ on, set, disabled, id }: { on: boolean; set: (v: boolean) => void; disabled: boolean; id: string }) {
   return (
-    <Field label="저장 경로" group hint={on ? `ID ${id || '—'} · 모든 테넌트 · 용량 한도 없음 (등록은 클러스터 합의로 남습니다)` : '나중에 ‘여기에 저장 경로 만들기…’로 만들 수 있습니다'}>
+    <Field label={tr('저장 경로')} group hint={on ? tr('ID {v} · 모든 테넌트 · 용량 한도 없음 (등록은 클러스터 합의로 남습니다)', { v: id || '—' }) : tr('나중에 ‘여기에 저장 경로 만들기…’로 만들 수 있습니다')}>
       <label className="check">
-        <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} /> 이 자리를 저장 경로로 등록
+        <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} />  {tr('이 자리를 저장 경로로 등록')}
       </label>
     </Field>
   );
@@ -201,7 +205,7 @@ function FormatDialog({ node, disk, reformat, dev, roots, onClose, onChanged, on
   const [seen] = useState(dev.observedAt);
   const f = useFlow(node, disk.name, onChanged);
   const mountPath = pathTouched ? path : name ? `${MOUNT_BASE}/${name}` : '';
-  const nameErr = name && !f.started ? diskNameError(name) ?? (root && roots.some((r) => r.name === name) ? '이 노드에 같은 저장 경로 ID가 있습니다' : undefined) : undefined;
+  const nameErr = name && !f.started ? diskNameError(name) ?? (root && roots.some((r) => r.name === name) ? tr('이 노드에 같은 저장 경로 ID가 있습니다') : undefined) : undefined;
   const pathErr = mountPath && f.mnt?.state !== 'done' ? mountPathError(mountPath, dev) : undefined;
   const formatted = f.fmt?.state === 'done';
   const ready = !!name && !nameErr && !!mountPath && !pathErr && typed === disk.name && !f.busy;
@@ -218,36 +222,37 @@ function FormatDialog({ node, disk, reformat, dev, roots, onClose, onChanged, on
     });
   return (
     <Dialog
-      title={`${node} · ${disk.name} ${reformat ? '다시 포맷하고 마운트' : '포맷하고 마운트'}`}
+      title={`${nodeName(node)} · ${disk.name} ${reformat ? tr('다시 포맷하고 마운트') : tr('포맷하고 마운트')}`}
       onClose={onClose}
       width={560}
       danger={reformat}
       footer={
         done ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              {f.started ? '닫기' : '취소'}
+              {f.started ? tr('닫기') : tr('취소')}
             </button>
             <button type="button" className={reformat ? 'btn danger solid' : 'btn primary'} disabled={!ready} onClick={send}>
-              {f.busy ? '진행 중…' : f.started ? '이어서 하기' : reformat ? '지우고 포맷' : '포맷하고 마운트'}
+              {f.busy ? tr('진행 중…') : f.started ? tr('이어서 하기') : reformat ? tr('지우고 포맷') : tr('포맷하고 마운트')}
             </button>
           </>
         )
       }
     >
-      {reformat && <div className="bn err small">이 디스크의 데이터가 모두 지워집니다. 파티션 표부터 새로 만듭니다.</div>}
+      {reformat && <div className="bn err small">{tr('이 디스크의 데이터가 모두 지워집니다. 파티션 표부터 새로 만듭니다.')}</div>}
       {reformat && parts.length > 0 && (
         <table className="tbl">
           <thead>
             <tr>
-              <th>파티션</th>
-              <th>형식 · label</th>
-              <th>크기</th>
-              <th>사용</th>
+              <th>{tr('파티션')}</th>
+              <th>{tr('형식 · label')}</th>
+              <th>{tr('크기')}</th>
+              <th>{tr('사용')}</th>
             </tr>
           </thead>
           <tbody>
@@ -266,43 +271,43 @@ function FormatDialog({ node, disk, reformat, dev, roots, onClose, onChanged, on
         </table>
       )}
       <div className="kv small">
-        <span className="muted">디스크</span>
+        <span className="muted">{tr('디스크')}</span>
         <span>
           <b className="mono">{disk.name}</b> · {meta}
         </span>
         {!reformat && (
           <>
-            <span className="muted">지금</span>
-            <span>파일시스템 서명 없음 (빈 디스크)</span>
+            <span className="muted">{tr('지금')}</span>
+            <span>{tr('파일시스템 서명 없음 (빈 디스크)')}</span>
           </>
         )}
-        <span className="muted">본 시각</span>
-        <span>{new Date(seen * 1000).toLocaleTimeString('en-GB')} · 이 사이 디스크가 바뀌면 클러스터가 거절합니다</span>
+        <span className="muted">{tr('본 시각')}</span>
+        <span>{new Date(seen * 1000).toLocaleTimeString('en-GB')}  {tr('· 이 사이 디스크가 바뀌면 클러스터가 거절합니다')}</span>
       </div>
-      <Field label="이름" error={nameErr} hint="마운트 위치와 저장 경로 이름에 씁니다 (파일시스템 label)">
+      <Field label={tr('이름')} error={nameErr} hint={tr('마운트 위치와 저장 경로 이름에 씁니다 (파일시스템 label)')}>
         <input className="mono" value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="fast1" disabled={f.started} autoComplete="off" />
       </Field>
-      <Field label="마운트 위치" error={pathErr} hint={`기본은 ${MOUNT_BASE}/<이름>. 다른 절대 경로도 됩니다(시스템 경로·다른 마운트 안은 안 됨)`}>
+      <Field label={tr('마운트 위치')} error={pathErr} hint={tr('기본은 {MOUNT_BASE}/<이름>. 다른 절대 경로도 됩니다(시스템 경로·다른 마운트 안은 안 됨)', { MOUNT_BASE: MOUNT_BASE })}>
         <input className="mono" value={mountPath} onChange={(e) => (setPath(e.target.value.trim()), setPathTouched(true))} placeholder={`${MOUNT_BASE}/fast1`} disabled={f.busy || f.mnt?.state === 'done'} />
       </Field>
-      <div className="note small">GPT 파티션 표를 새로 만들고 파티션 하나를 ext4로 포맷합니다. fstab은 바꾸지 않고, 노드를 켤 때 sfcd가 이 자리에 다시 마운트합니다.</div>
+      <div className="note small">{tr('GPT 파티션 표를 새로 만들고 파티션 하나를 ext4로 포맷합니다. fstab은 바꾸지 않고, 노드를 켤 때 sfcd가 이 자리에 다시 마운트합니다.')}</div>
       <RootCheck on={root} set={setRoot} disabled={f.busy || f.rootState === 'done'} id={name} />
       {!f.started && (
-        <Field label="확인을 위해 디스크 이름을 입력하세요" hint={reformat ? '모델·serial이 맞는지 한 번 더 보세요' : undefined}>
+        <Field label={tr('확인을 위해 디스크 이름을 입력하세요')} hint={reformat ? tr('모델·serial이 맞는지 한 번 더 보세요') : undefined}>
           <input className="mono" value={typed} onChange={(e) => setTyped(e.target.value.trim())} placeholder={disk.name} autoComplete="off" spellCheck={false} />
         </Field>
       )}
       {f.started && (
         <Steps
           rows={[
-            { label: '파티션 표 만들기 (GPT)', state: f.stepOf(f.fmt, false, (o) => o.step === 'partition') },
-            { label: 'ext4로 포맷', state: f.fmt?.step === 'partition' && f.fmt.state === 'running' ? 'wait' : f.stepOf(f.fmt, !!f.fail && !f.fmt), detail: f.fmt?.state === 'running' && f.fmt.step !== 'partition' ? elapsed(f.at.format) : undefined },
-            { label: '마운트하고 로컬 기록에 남기기', state: f.stepOf(f.mnt, !!f.fail && formatted && !f.mnt), detail: f.mnt?.mountPath ? <span className="mono">{f.mnt.mountPath}</span> : undefined },
-            ...(root ? [{ label: `저장 경로 ${name} 등록`, state: f.rootState }] : []),
+            { label: tr('파티션 표 만들기 (GPT)'), state: f.stepOf(f.fmt, false, (o) => o.step === 'partition') },
+            { label: tr('ext4로 포맷'), state: f.fmt?.step === 'partition' && f.fmt.state === 'running' ? 'wait' : f.stepOf(f.fmt, !!f.fail && !f.fmt), detail: f.fmt?.state === 'running' && f.fmt.step !== 'partition' ? elapsed(f.at.format) : undefined },
+            { label: tr('마운트하고 로컬 기록에 남기기'), state: f.stepOf(f.mnt, !!f.fail && formatted && !f.mnt), detail: f.mnt?.mountPath ? <span className="mono">{f.mnt.mountPath}</span> : undefined },
+            ...(root ? [{ label: tr('저장 경로 {name} 등록', { name: name }), state: f.rootState }] : []),
           ]}
         />
       )}
-      {f.started && <span className="small muted">작업 기록에도 남습니다. 끊겨도 같은 작업 ID로 이어서 결과를 봅니다.</span>}
+      {f.started && <span className="small muted">{tr('작업 기록에도 남습니다. 끊겨도 같은 작업 ID로 이어서 결과를 봅니다.')}</span>}
       <FailBand fail={f.fail} onReload={onReload} />
       <MutationError error={f.m.error} />
       {f.m.op && f.rootState !== 'done' && <OpPanel op={f.m.op} onChange={(o) => (f.m.setOp(o), o.state === 'applied' && onChanged())} />}
@@ -316,52 +321,53 @@ function MountDialog({ node, disk, part, dev, roots, onClose, onChanged, onReloa
   const f = useFlow(node, disk.name, onChanged);
   const id = rootIdFor(path, part.name);
   const pathErr = f.mnt?.state !== 'done' ? mountPathError(path, dev) : undefined;
-  const idErr = root && !f.m.op && roots.some((r) => r.name === id) ? `이 노드에 같은 저장 경로 ID(${id})가 있습니다. 마운트 위치 끝 이름을 바꿔 주세요` : undefined;
+  const idErr = root && !f.m.op && roots.some((r) => r.name === id) ? tr('이 노드에 같은 저장 경로 ID({id})가 있습니다. 마운트 위치 끝 이름을 바꿔 주세요', { id: id }) : undefined;
   const done = f.finished({ format: false, root });
   return (
     <Dialog
-      title={`${node} · ${part.name} 마운트`}
+      title={tr('{node} · {name} 마운트', { node: nodeName(node), name: part.name })}
       onClose={onClose}
       width={560}
       footer={
         done ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              {f.started ? '닫기' : '취소'}
+              {f.started ? tr('닫기') : tr('취소')}
             </button>
             <button type="button" className="btn primary" disabled={!!pathErr || !!idErr || f.busy} onClick={() => void f.go({ mount: { part: part.name, uuid: part.uuid }, mountPath: path, root: root ? id : undefined })}>
-              {f.busy ? '진행 중…' : f.started ? '이어서 하기' : '마운트'}
+              {f.busy ? tr('진행 중…') : f.started ? tr('이어서 하기') : tr('마운트')}
             </button>
           </>
         )
       }
     >
       <div className="kv small">
-        <span className="muted">파일시스템</span>
+        <span className="muted">{tr('파일시스템')}</span>
         <span>
           {part.fsType}
           {part.label ? ` · label ${part.label}` : ''} · UUID <span className="mono">{shortUuid(part.uuid ?? '')}</span>
         </span>
-        <span className="muted">크기 · 사용</span>
+        <span className="muted">{tr('크기 · 사용')}</span>
         <span>
           {fmtBytes(part.size)}
           {part.space ? ` · ${fmtBytes(part.space.used)}` : ''}
         </span>
       </div>
-      <Field label="마운트 위치" error={pathErr ?? idErr} hint="비어 있거나 없는 곳만">
+      <Field label={tr('마운트 위치')} error={pathErr ?? idErr} hint={tr('비어 있거나 없는 곳만')}>
         <input className="mono" value={path} onChange={(e) => setPath(e.target.value.trim())} disabled={f.busy || f.mnt?.state === 'done'} />
       </Field>
       <RootCheck on={root} set={setRoot} disabled={f.busy || f.rootState === 'done'} id={id} />
-      <div className="note small">ext4만 마운트할 수 있습니다. 데이터는 그대로 둡니다. fstab은 바꾸지 않고, 노드를 켤 때 sfcd가 이 자리에 다시 마운트합니다.</div>
+      <div className="note small">{tr('ext4만 마운트할 수 있습니다. 데이터는 그대로 둡니다. fstab은 바꾸지 않고, 노드를 켤 때 sfcd가 이 자리에 다시 마운트합니다.')}</div>
       {f.started && (
         <Steps
           rows={[
-            { label: '마운트하고 로컬 기록에 남기기', state: f.stepOf(f.mnt, !!f.fail && !f.mnt) },
-            ...(root ? [{ label: `저장 경로 ${id} 등록`, state: f.rootState }] : []),
+            { label: tr('마운트하고 로컬 기록에 남기기'), state: f.stepOf(f.mnt, !!f.fail && !f.mnt) },
+            ...(root ? [{ label: tr('저장 경로 {id} 등록', { id: id }), state: f.rootState }] : []),
           ]}
         />
       )}
@@ -387,12 +393,14 @@ function OneShot({ node, disk, action, body, title, label, danger, children, onC
       footer={
         done ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button
               type="button"
@@ -403,14 +411,14 @@ function OneShot({ node, disk, action, body, title, label, danger, children, onC
                 void r.run(action, body, setOp).then((o) => (setBusy(false), o?.state === 'done' && onChanged()));
               }}
             >
-              {busy ? '보내는 중…' : label}
+              {busy ? tr('보내는 중…') : label}
             </button>
           </>
         )
       }
     >
       {children}
-      {done && <div className="bn ok small">{action === 'unmount' ? `마운트를 풀었습니다${op?.mountPath ? ` (${op.mountPath})` : ''}.` : '기록을 지웠습니다.'}</div>}
+      {done && <div className="bn ok small">{action === 'unmount' ? tr('마운트를 풀었습니다{v}.', { v: op?.mountPath ? ` (${op.mountPath})` : '' }) : tr('기록을 지웠습니다.')}</div>}
       <FailBand fail={r.fail} onReload={onReload} />
     </Dialog>
   );
@@ -422,54 +430,59 @@ function BlockedDialog({ dlg, roots, onClose }: { dlg: Extract<DiskDlg, { kind: 
       const v = roots.find((r) => r.name === id)?.volumes;
       return [
         <>
-          저장 경로 <b>{id}</b>
-          {v !== undefined ? ` (데이터 저장소 ${v}개)` : ''}
+          
+          {tr('저장 경로')} <b>{id}</b>
+          {v !== undefined ? tr(' (데이터 저장소 {v}개)', { v: v }) : ''}
         </>,
         <>
-          <Link to="../storage">저장 경로 탭</Link>에서 {v ? '비우고 빼기' : '빼기'}
+          <Link to="../storage">{tr('저장 경로 탭')}</Link>{tr('에서')} {v ? tr('비우고 빼기') : tr('빼기')}
         </>,
       ];
     }),
     ...dlg.runtime.map((m): [ReactNode, ReactNode] => [
       <>
-        엔진 저장 위치 <span className="mono">{m}</span>
+        
+        {tr('엔진 저장 위치')} <span className="mono">{m}</span>
       </>,
-      '노드에 직접 접속해 옮기기',
+      tr('노드에 직접 접속해 옮기기'),
     ]),
     ...dlg.fuse.map((b): [ReactNode, ReactNode] => [
       <>
-        묶음 <b>{b}</b>의 조각 파일 (FUSE)
+        
+        {tr('묶음')} <b>{b}</b>{tr('의 조각 파일 (FUSE)')}
       </>,
-      `묶음 ${b}를 먼저 풀기`,
+      tr('묶음 {b}를 먼저 풀기', { b: b }),
     ]),
     ...(dlg.fstab
       ? [
           [
             <>
-              운영자가 직접 마운트함 (fstab) <span className="mono">{dlg.path}</span>
+              
+              {tr('운영자가 직접 마운트함 (fstab)')} <span className="mono">{dlg.path}</span>
             </>,
-            'Seafield Cluster가 마운트한 것만 풀 수 있습니다. 노드에 직접 접속해 푸세요',
+            tr('Seafield Cluster가 마운트한 것만 풀 수 있습니다. 노드에 직접 접속해 푸세요'),
           ] as [ReactNode, ReactNode],
         ]
       : []),
   ];
   return (
     <Dialog
-      title={`${dlg.disk.name} 마운트를 풀 수 없습니다`}
+      title={tr('{name} 마운트를 풀 수 없습니다', { name: dlg.disk.name })}
       onClose={onClose}
       width={560}
       footer={
         <button type="button" className="btn primary" onClick={onClose}>
-          닫기
+          
+          {tr('닫기')}
         </button>
       }
     >
-      <span>아래를 먼저 정리해야 합니다.</span>
+      <span>{tr('아래를 먼저 정리해야 합니다.')}</span>
       <table className="tbl">
         <thead>
           <tr>
-            <th>그 위에 있는 것</th>
-            <th>할 일</th>
+            <th>{tr('그 위에 있는 것')}</th>
+            <th>{tr('할 일')}</th>
           </tr>
         </thead>
         <tbody>
@@ -498,16 +511,16 @@ export function DiskActionDialog({ node, dlg, dev, roots, onClose, onChanged }: 
       return <BlockedDialog dlg={dlg} roots={roots} onClose={onClose} />;
     case 'unmount':
       return (
-        <OneShot {...p} disk={dlg.disk.name} action="unmount" body={{ part: dlg.part.name }} title={`${dlg.disk.name} 마운트를 풀까요?`} label="마운트 풀기">
+        <OneShot {...p} disk={dlg.disk.name} action="unmount" body={{ part: dlg.part.name }} title={tr('{name} 마운트를 풀까요?', { name: dlg.disk.name })} label={tr('마운트 풀기')}>
           <div className="kv small">
-            <span className="muted">마운트 지점</span>
+            <span className="muted">{tr('마운트 지점')}</span>
             <span>
-              <span className="mono">{dlg.path}</span> (Seafield Cluster가 마운트함)
+              <span className="mono">{dlg.path}</span>  {tr('(Seafield Cluster가 마운트함)')}
             </span>
-            <span className="muted">그 위</span>
-            <span>저장 경로·엔진 저장 위치 없음</span>
+            <span className="muted">{tr('그 위')}</span>
+            <span>{tr('저장 경로·엔진 저장 위치 없음')}</span>
           </div>
-          <div className="note small">풀면 sfcd의 로컬 마운트 기록도 지워 노드를 켤 때 다시 마운트하지 않습니다. 디스크의 데이터는 그대로 남습니다.</div>
+          <div className="note small">{tr('풀면 sfcd의 로컬 마운트 기록도 지워 노드를 켤 때 다시 마운트하지 않습니다. 디스크의 데이터는 그대로 남습니다.')}</div>
         </OneShot>
       );
     case 'forget':
@@ -524,10 +537,11 @@ export function DiskActionDialog({ node, dlg, dev, roots, onClose, onChanged }: 
 function ForgetBody({ rec, roots, ...p }: { node: string; rec: DDiskRecord; roots: StorageRoot[]; onClose: () => void; onChanged: () => void; onReload: () => void }) {
   const on = rootsUnder(roots, rec.path);
   return (
-    <OneShot {...p} disk={rec.disk} action="forget" body={{ part: rec.part, uuid: rec.uuid }} title={`${rec.disk} 기록을 지울까요?`} label="기록 지우기" danger>
+    <OneShot {...p} disk={rec.disk} action="forget" body={{ part: rec.part, uuid: rec.uuid }} title={tr('{disk} 기록을 지울까요?', { disk: rec.disk })} label={tr('기록 지우기')} danger>
       <span>
-        sfcd의 로컬 마운트 기록에서 {rec.disk}(UUID <span className="mono">{shortUuid(rec.uuid)}</span> → <span className="mono">{rec.path}</span>)를 지웁니다.
-        {on.length > 0 && ` 그 위 저장 경로 ${on.map((r) => r.name).join(', ')}는 그대로 남아 ‘준비 안 됨’입니다.`} 디스크를 다시 연결해도 저절로 마운트하지 않습니다.
+        
+        {tr('sfcd의 로컬 마운트 기록에서')} {rec.disk}(UUID <span className="mono">{shortUuid(rec.uuid)}</span> → <span className="mono">{rec.path}</span>{tr(')를 지웁니다.')}
+        {on.length > 0 && tr(' 그 위 저장 경로 {v}는 그대로 남아 ‘준비 안 됨’입니다.', { v: on.map((r) => r.name).join(', ') })}  {tr('디스크를 다시 연결해도 저절로 마운트하지 않습니다.')}
       </span>
     </OneShot>
   );

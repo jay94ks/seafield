@@ -4,7 +4,6 @@ package server
 
 import (
 	"encoding/hex"
-	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/registry"
@@ -29,15 +28,6 @@ type registryView struct {
 	// ObservedAt: the node's report that the current spec serves
 	// (control.RegistryObservation.At, Unix ms); 0 = no observation.
 	ObservedAt int64 `json:",omitempty"`
-	// Ingress is the registry's mapping on a node's ingress gateway
-	// (set-registry-ingress, web only); IngressRevision is its Expected,
-	// apart from Revision.
-	Ingress         *control.RegistryIngress `json:",omitempty"`
-	IngressRevision uint64
-	// IngressProblem is why the mapped node could not open the route
-	// (REGISTRY_INGRESS_UNREACHABLE or REGISTRY_INGRESS_TLS_REQUIRED). It
-	// is shown only while it is about the current mapping.
-	IngressProblem *registryIngressProblemView `json:",omitempty"`
 	// Cluster: a cluster built-in registry (Spec.Tenant ""), listed
 	// read-only on a tenant page; Disabled: that tenant turned it off
 	// (registry-sources "builtin/<ID>").
@@ -48,21 +38,12 @@ type registryView struct {
 	Spec registry.Specification `json:"-"`
 }
 
-type registryIngressProblemView struct {
-	Node string `json:"node"`
-	Code string `json:"code"`
-	At   string `json:"at"`
-}
-
 func registryViewOf(r control.RegistryView) registryView {
 	s := r.Spec
 	v := registryView{Tenant: s.Tenant, ID: s.ID, Name: s.ID, Endpoint: s.Authority, Revision: r.Revision, Generation: r.Generation,
 		Active: r.Active, Node: s.Node, Address: s.Address, Volume: s.Volume.ID, Enabled: s.Enabled,
 		Deleted: r.Deleted, Draining: r.Draining, Maintenance: r.Maintenance, Spec: s,
-		Ingress: r.Ingress, IngressRevision: r.IngressRevision, Cluster: s.Tenant == "", Disabled: r.Disabled}
-	if p := r.IngressProblem; p != nil && r.Ingress != nil && p.IngressRevision == r.IngressRevision && p.Code != "" {
-		v.IngressProblem = &registryIngressProblemView{Node: p.Node, Code: p.Code, At: time.Unix(p.At, 0).UTC().Format(time.RFC3339)}
-	}
+		Cluster: s.Tenant == "", Disabled: r.Disabled}
 	if r.Observation != nil {
 		v.ObservedAt = r.Observation.At
 		if r.Observation.Certificate != ([32]byte{}) {

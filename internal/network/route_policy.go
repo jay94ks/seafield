@@ -99,6 +99,7 @@ func (s TunnelSpec) Clone() TunnelSpec {
 	s.Routes = slices.Clone(s.Routes)
 	s.HostRoutes = slices.Clone(s.HostRoutes)
 	s.HostSources = slices.Clone(s.HostSources)
+	s.BridgeRoutes = slices.Clone(s.BridgeRoutes)
 	s.Lifecycle.Proof = slices.Clone(s.Lifecycle.Proof)
 	if s.RoutePolicy != nil {
 		policy := *s.RoutePolicy

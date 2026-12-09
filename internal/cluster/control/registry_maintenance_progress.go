@@ -97,17 +97,17 @@ func (p Policy) reduceRegistryMaintenanceReport(s state.State, cmd state.Command
 		}
 		if report.Action == "begin" {
 			if row.State != "queued" {
-				return nil, state.ConditionFailed
+				return state.Refuse("the maintenance job is not queued")
 			}
 			row.State = "running"
 		} else if report.Action == "uncertain" {
 			if row.State != "running" || row.Change.External == nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the maintenance job is not a running external job")
 			}
 			row.State = "unknown"
 		} else {
 			if row.State != "running" && row.State != "unknown" {
-				return nil, state.ConditionFailed
+				return state.Refuse("the maintenance job is not running")
 			}
 			row.Result = report.Result
 			row.State = "failed"
@@ -120,7 +120,7 @@ func (p Policy) reduceRegistryMaintenanceReport(s state.State, cmd state.Command
 		jobs.Records[i] = row
 		return p.registryMaintenanceCheckpoint(s, jobs)
 	}
-	return nil, state.ConditionFailed
+	return state.Refuse("no registry maintenance job of that ID")
 }
 
 type RegistryMaintenanceWorkRequest struct {

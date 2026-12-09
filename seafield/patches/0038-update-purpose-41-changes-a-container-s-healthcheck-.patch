@@ -1,0 +1,570 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Wed, 2 Dec 2026 05:56:55 +0000
+Subject: [PATCH 38/40] update: purpose 41 changes a container's healthcheck
+ and log rotation limits in place
+
+sfcd sends op update with a container and a new healthcheck and/or new
+max-size and max-file for a local or json-file log. The values are kept in
+the container's config (inspect shows them) and applied to a running
+container at once: health checks restart with the new settings (NONE turns
+them off), and the log rotates by the new limits from the next write,
+removing rotated files beyond a smaller max-file. Another driver or other
+log options are refused as invalid: those need a new container.
+
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index 0ce9916..09cea79 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -24,6 +24,7 @@
+ 	"github.com/docker/go-connections/tlsconfig"
+ 	"github.com/moby/buildkit/session"
+ 	"github.com/moby/buildkit/util/tracing/detect"
++	containertypes "github.com/moby/moby/api/types/container"
+ 	"github.com/moby/moby/v2/daemon"
+ 	buildbackend "github.com/moby/moby/v2/daemon/builder/backend"
+ 	"github.com/moby/moby/v2/daemon/command/debug"
+@@ -39,6 +40,7 @@
+ 	"github.com/moby/moby/v2/daemon/listeners"
+ 	dopts "github.com/moby/moby/v2/daemon/pkg/opts"
+ 	"github.com/moby/moby/v2/daemon/pkg/plugin"
++	"github.com/moby/moby/v2/daemon/seafield/ctrupdate"
+ 	"github.com/moby/moby/v2/daemon/seafield/debuglog"
+ 	"github.com/moby/moby/v2/daemon/seafield/dnsevents"
+ 	"github.com/moby/moby/v2/daemon/seafield/dnsup"
+@@ -382,6 +384,13 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 		}
+ 		return d.SeafieldSetUpstreams(ctx, ref, s)
+ 	}))
++	sfcdClient.Handle(sfcd.Update, ctrupdate.Serve(func(ctx context.Context, ref string, u ctrupdate.Update) (*containertypes.HealthConfig, containertypes.LogConfig, error) {
++		d := upDaemon.Load()
++		if d == nil {
++			return nil, containertypes.LogConfig{}, errors.New("engine is starting")
++		}
++		return d.SeafieldUpdate(ctx, ref, u)
++	}))
+ 	sfcdClient.OnConnect(func() {
+ 		if d := upDaemon.Load(); d != nil {
+ 			restartBlocked(sessionCtx, d)
+diff --git a/daemon/logger/jsonfilelog/limits_seafield.go b/daemon/logger/jsonfilelog/limits_seafield.go
+new file mode 100644
+index 0000000..9065dc1
+--- /dev/null
++++ b/daemon/logger/jsonfilelog/limits_seafield.go
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package jsonfilelog
++
++import (
++	"errors"
++	"strconv"
++
++	"github.com/docker/go-units"
++)
++
++// SetLimits applies max-size and max-file from cfg (the container's whole
++// log config) to the running log, read as New reads them (Seafield purpose
++// 41).
++func (l *JSONFileLogger) SetLimits(cfg map[string]string) error {
++	capval := int64(-1)
++	if v, ok := cfg["max-size"]; ok {
++		var err error
++		if capval, err = units.FromHumanSize(v); err != nil {
++			return err
++		}
++		if capval <= 0 {
++			return errors.New("max-size must be a positive number")
++		}
++	}
++	maxFiles := 1
++	if v, ok := cfg["max-file"]; ok {
++		var err error
++		if maxFiles, err = strconv.Atoi(v); err != nil {
++			return err
++		}
++		if maxFiles < 1 {
++			return errors.New("max-file cannot be less than 1")
++		}
++	}
++	return l.writer.SetLimits(capval, maxFiles)
++}
+diff --git a/daemon/logger/local/limits_seafield.go b/daemon/logger/local/limits_seafield.go
+new file mode 100644
+index 0000000..b4724af
+--- /dev/null
++++ b/daemon/logger/local/limits_seafield.go
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package local
++
++// SetLimits applies max-size and max-file from cfg (the container's whole
++// log config) to the running log, read as New reads them (Seafield purpose
++// 41).
++func (d *driver) SetLimits(cfg map[string]string) error {
++	c, err := newConfig(cfg)
++	if err != nil {
++		return err
++	}
++	return d.logfile.SetLimits(c.MaxFileSize, c.MaxFileCount)
++}
+diff --git a/daemon/logger/loggerutils/logfile_seafield.go b/daemon/logger/loggerutils/logfile_seafield.go
+new file mode 100644
+index 0000000..c26f604
+--- /dev/null
++++ b/daemon/logger/loggerutils/logfile_seafield.go
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package loggerutils
++
++import (
++	"errors"
++	"fmt"
++	"os"
++)
++
++// LimitSetter is a log driver whose rotation limits change while it runs
++// (Seafield purpose 41). cfg is the container's whole log config after the
++// change; the driver reads its limits from it as it does when it starts.
++type LimitSetter interface {
++	SetLimits(cfg map[string]string) error
++}
++
++// SetLimits changes the size at which the file rotates and how many files
++// are kept, from the next write on. When fewer files are kept than before,
++// the rotated files beyond the new count are removed now.
++func (w *LogFile) SetLimits(capacity int64, maxFiles int) error {
++	if capacity == 0 || capacity < -1 || maxFiles < 1 {
++		return errors.New("invalid log limits")
++	}
++	if w.compress && (maxFiles < 2 || capacity == -1) {
++		return errors.New("compress needs max-file of 2 or more and a max-size")
++	}
++	// The order rotate takes them in: mu (WriteLogEntry), rotateMu, fsopMu.
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	w.rotateMu.Lock()
++	defer w.rotateMu.Unlock()
++	w.fsopMu.Lock()
++	defer w.fsopMu.Unlock()
++	old := w.maxFiles
++	w.capacity, w.maxFiles = capacity, maxFiles
++	if w.f == nil {
++		return nil
++	}
++	name := w.f.Name()
++	for i := maxFiles; i < old; i++ {
++		for _, ext := range []string{"", ".gz"} {
++			p := fmt.Sprintf("%s.%d%s", name, i, ext)
++			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
++				return err
++			}
++		}
++	}
++	return nil
++}
+diff --git a/daemon/logger/loggerutils/logfile_seafield_test.go b/daemon/logger/loggerutils/logfile_seafield_test.go
+new file mode 100644
+index 0000000..0a0b77e
+--- /dev/null
++++ b/daemon/logger/loggerutils/logfile_seafield_test.go
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package loggerutils
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestSetLimits(t *testing.T) {
++	dir := t.TempDir()
++	name := filepath.Join(dir, "c.log")
++	w, err := NewLogFile(name, 10, 4, false, nil, 0o640, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer w.Close()
++	write := func(n int) {
++		t.Helper()
++		for i := 0; i < n; i++ {
++			if err := w.WriteLogEntry(time.Now(), []byte("0123456789\n")); err != nil {
++				t.Fatal(err)
++			}
++		}
++	}
++	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
++	write(5)
++	if !exists(name+".3") || exists(name+".4") {
++		t.Fatal("four files before the change")
++	}
++	if err = w.SetLimits(10, 2); err != nil {
++		t.Fatal(err)
++	}
++	if exists(name+".2") || exists(name+".3") || !exists(name+".1") {
++		t.Fatal("files beyond the new count go at once")
++	}
++	write(3)
++	if exists(name+".2") || w.MaxFiles() != 2 {
++		t.Fatal("rotation keeps the new count")
++	}
++	if err = w.SetLimits(1000, 2); err != nil {
++		t.Fatal(err)
++	}
++	before, _ := os.ReadFile(name + ".1")
++	write(3)
++	if after, _ := os.ReadFile(name + ".1"); string(before) != string(after) {
++		t.Fatal("a bigger max-size stops rotating at the old size")
++	}
++	for _, bad := range [][2]int64{{0, 2}, {-2, 2}, {10, 0}} {
++		if w.SetLimits(bad[0], int(bad[1])) == nil {
++			t.Fatal(bad)
++		}
++	}
++}
+diff --git a/daemon/logger/ring_seafield.go b/daemon/logger/ring_seafield.go
+new file mode 100644
+index 0000000..a9a3829
+--- /dev/null
++++ b/daemon/logger/ring_seafield.go
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package logger
++
++// Unwrap returns the driver the ring buffers for (Seafield purpose 41
++// reaches the driver's rotation limits through it).
++func (r *ringLogger) Unwrap() Logger { return r.l }
+diff --git a/daemon/seafield/ctrupdate/ctrupdate.go b/daemon/seafield/ctrupdate/ctrupdate.go
+new file mode 100644
+index 0000000..e70f13a
+--- /dev/null
++++ b/daemon/seafield/ctrupdate/ctrupdate.go
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: Apache-2.0
++
++// Package ctrupdate serves purpose 41: sfcd changes a container's
++// healthcheck, or the rotation limits of its local or json-file log, in
++// place, without replacing it. The new values are kept in the container's
++// config (inspect shows them) and take effect at once on a running
++// container: its health checks restart with the new settings, and its log
++// rotates by the new max-size and max-file from the next write. The
++// cluster's copy of the bodies is internal/engine (running_update.go).
++package ctrupdate
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"strconv"
++	"time"
++
++	"github.com/docker/go-units"
++	containertypes "github.com/moby/moby/api/types/container"
++	"github.com/moby/moby/v2/daemon/seafield/sfcd"
++)
++
++// Op is the one op of purpose 41.
++const Op = "update"
++
++// LogKeys are the log options an update may change; anything else about
++// logging (driver, compress, ...) needs a new container.
++var LogKeys = []string{"max-size", "max-file"}
++
++// LogDrivers are the drivers whose rotation limits change in place.
++var LogDrivers = []string{"local", "json-file"}
++
++// UpdateQ is op "update". A nil Healthcheck or LogOpts leaves that part as
++// it is. Healthcheck {Test: ["NONE"]} turns checks off.
++type UpdateQ struct {
++	sfcd.Request
++	Container   string
++	Healthcheck *containertypes.HealthConfig
++	LogOpts     map[string]string
++}
++
++// UpdateA is its answer: the container's values after the update.
++type UpdateA struct {
++	sfcd.Reply
++	Healthcheck *containertypes.HealthConfig
++	LogConfig   containertypes.LogConfig
++}
++
++// Update is a validated request.
++type Update struct {
++	Healthcheck *containertypes.HealthConfig
++	LogOpts     map[string]string
++}
++
++// Validate checks q's shape; the container's driver is checked by Apply.
++func (q UpdateQ) Validate() (Update, error) {
++	if q.Op != Op || q.Container == "" {
++		return Update{}, errors.New("update needs a container")
++	}
++	if q.Healthcheck == nil && q.LogOpts == nil {
++		return Update{}, errors.New("update changes nothing")
++	}
++	if h := q.Healthcheck; h != nil {
++		if err := ValidateHealth(h); err != nil {
++			return Update{}, err
++		}
++	}
++	for k, v := range q.LogOpts {
++		switch k {
++		case "max-size":
++			if n, err := units.FromHumanSize(v); err != nil || n <= 0 {
++				return Update{}, fmt.Errorf("max-size %q is not a positive size", v)
++			}
++		case "max-file":
++			if n, err := strconv.Atoi(v); err != nil || n < 1 {
++				return Update{}, fmt.Errorf("max-file %q is not a count of 1 or more", v)
++			}
++		default:
++			return Update{}, fmt.Errorf("log option %q cannot change in place", k)
++		}
++	}
++	return Update{Healthcheck: q.Healthcheck, LogOpts: q.LogOpts}, nil
++}
++
++// ValidateHealth applies the Engine API's container-create rules.
++func ValidateHealth(h *containertypes.HealthConfig) error {
++	if len(h.Test) == 0 {
++		return errors.New("healthcheck test is empty; use [\"NONE\"] to turn checks off")
++	}
++	switch h.Test[0] {
++	case "NONE":
++		if len(h.Test) != 1 {
++			return errors.New("healthcheck NONE takes no command")
++		}
++	case "CMD", "CMD-SHELL":
++		if len(h.Test) < 2 {
++			return fmt.Errorf("healthcheck %s needs a command", h.Test[0])
++		}
++	default:
++		return fmt.Errorf("healthcheck test %q is not NONE, CMD or CMD-SHELL", h.Test[0])
++	}
++	for name, d := range map[string]time.Duration{"interval": h.Interval, "timeout": h.Timeout, "start period": h.StartPeriod, "start interval": h.StartInterval} {
++		if d != 0 && d < containertypes.MinimumDuration {
++			return fmt.Errorf("healthcheck %s must be at least %v", name, containertypes.MinimumDuration)
++		}
++	}
++	if h.Retries < 0 {
++		return errors.New("healthcheck retries must not be negative")
++	}
++	return nil
++}
++
++// Errors Apply returns.
++var (
++	ErrNotFound = errors.New("no such container")
++	// ErrNotInPlace: the change needs a new container (another driver).
++	ErrNotInPlace = errors.New("this change needs a new container")
++)
++
++// Apply updates the container ref names and returns its values after.
++type Apply func(ctx context.Context, ref string, u Update) (*containertypes.HealthConfig, containertypes.LogConfig, error)
++
++// Serve answers purpose 41.
++func Serve(apply Apply) sfcd.Handler {
++	return func(ctx context.Context, st *sfcd.Stream, req sfcd.Request, body []byte) error {
++		refuse := func(reason string) error {
++			return st.Answer(&UpdateA{Reply: sfcd.Reply{OpID: req.OpID, Result: sfcd.NotApplied, Reason: reason}})
++		}
++		var q UpdateQ
++		dec := json.NewDecoder(bytes.NewReader(body))
++		dec.DisallowUnknownFields()
++		if dec.Decode(&q) != nil {
++			return refuse(sfcd.Invalid)
++		}
++		u, err := q.Validate()
++		if err != nil {
++			return refuse(sfcd.Invalid)
++		}
++		h, lc, err := apply(ctx, q.Container, u)
++		switch {
++		case errors.Is(err, ErrNotFound):
++			return refuse(sfcd.NotFound)
++		case errors.Is(err, ErrNotInPlace):
++			return refuse(sfcd.Invalid)
++		case err != nil:
++			return refuse(sfcd.Refused)
++		}
++		return st.Answer(&UpdateA{Reply: sfcd.Reply{OpID: req.OpID, Result: sfcd.Applied}, Healthcheck: h, LogConfig: lc})
++	}
++}
+diff --git a/daemon/seafield/ctrupdate/ctrupdate_test.go b/daemon/seafield/ctrupdate/ctrupdate_test.go
+new file mode 100644
+index 0000000..7bf3951
+--- /dev/null
++++ b/daemon/seafield/ctrupdate/ctrupdate_test.go
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package ctrupdate
++
++import (
++	"testing"
++	"time"
++
++	containertypes "github.com/moby/moby/api/types/container"
++	"github.com/moby/moby/v2/daemon/seafield/sfcd"
++)
++
++func TestValidate(t *testing.T) {
++	q := func(h *containertypes.HealthConfig, l map[string]string) UpdateQ {
++		return UpdateQ{Request: sfcd.Request{Schema: 1, Op: Op}, Container: "c", Healthcheck: h, LogOpts: l}
++	}
++	for _, ok := range []UpdateQ{
++		q(&containertypes.HealthConfig{Test: []string{"CMD-SHELL", "true"}, Interval: time.Second, Retries: 3}, nil),
++		q(&containertypes.HealthConfig{Test: []string{"NONE"}}, nil),
++		q(nil, map[string]string{"max-size": "10m", "max-file": "3"}),
++	} {
++		if _, err := ok.Validate(); err != nil {
++			t.Fatal(ok, err)
++		}
++	}
++	for _, bad := range []UpdateQ{
++		q(nil, nil),
++		q(&containertypes.HealthConfig{}, nil),
++		q(&containertypes.HealthConfig{Test: []string{"NONE", "x"}}, nil),
++		q(&containertypes.HealthConfig{Test: []string{"CMD"}}, nil),
++		q(&containertypes.HealthConfig{Test: []string{"SHELL", "x"}}, nil),
++		q(&containertypes.HealthConfig{Test: []string{"CMD", "x"}, Interval: time.Microsecond}, nil),
++		q(&containertypes.HealthConfig{Test: []string{"CMD", "x"}, Retries: -1}, nil),
++		q(nil, map[string]string{"compress": "true"}),
++		q(nil, map[string]string{"max-size": "0"}),
++		q(nil, map[string]string{"max-file": "0"}),
++		{Request: sfcd.Request{Op: Op}, LogOpts: map[string]string{"max-file": "2"}},
++		{Request: sfcd.Request{Op: "set"}, Container: "c", LogOpts: map[string]string{"max-file": "2"}},
++	} {
++		if _, err := bad.Validate(); err == nil {
++			t.Fatal(bad)
++		}
++	}
++}
+diff --git a/daemon/seafield/sfcd/client.go b/daemon/seafield/sfcd/client.go
+index de7bfad..b147614 100644
+--- a/daemon/seafield/sfcd/client.go
++++ b/daemon/seafield/sfcd/client.go
+@@ -42,6 +42,7 @@
+ 	Exec     wire.Purpose = 38
+ 	DNS      wire.Purpose = 39
+ 	Debug    wire.Purpose = 40
++	Update   wire.Purpose = 41
+ 	KindReq  uint8        = 1
+ 	KindResp uint8        = 2
+ 	KindData uint8        = 4
+@@ -70,7 +71,7 @@
+ 
+ // Rules is the engine's frame table; sfcd keeps the same one.
+ var Rules = wire.Rules(func(p wire.Purpose, kind uint8) (wire.Rule, bool) {
+-	if p < Events || p > Debug {
++	if p < Events || p > Update {
+ 		return wire.Rule{}, false
+ 	}
+ 	switch {
+diff --git a/daemon/seafield_update.go b/daemon/seafield_update.go
+new file mode 100644
+index 0000000..cc61041
+--- /dev/null
++++ b/daemon/seafield_update.go
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package daemon
++
++import (
++	"context"
++	"fmt"
++	"maps"
++	"slices"
++
++	"github.com/containerd/log"
++	containertypes "github.com/moby/moby/api/types/container"
++	"github.com/moby/moby/api/types/events"
++	"github.com/moby/moby/v2/daemon/logger"
++	"github.com/moby/moby/v2/daemon/logger/loggerutils"
++	"github.com/moby/moby/v2/daemon/seafield/ctrupdate"
++)
++
++// SeafieldUpdate serves purpose 41: change ref's healthcheck and/or the
++// rotation limits of its local or json-file log in place, keep them in its
++// config, and apply them to the running container. It returns the values
++// after the update.
++func (daemon *Daemon) SeafieldUpdate(ctx context.Context, ref string, u ctrupdate.Update) (*containertypes.HealthConfig, containertypes.LogConfig, error) {
++	ctr, err := daemon.GetContainer(ref)
++	if err != nil {
++		return nil, containertypes.LogConfig{}, ctrupdate.ErrNotFound
++	}
++	ctr.Lock()
++	defer ctr.Unlock()
++	if ctr.RemovalInProgress || ctr.Dead {
++		return nil, containertypes.LogConfig{}, ctrupdate.ErrNotFound
++	}
++	running := ctr.State.Running
++	if u.LogOpts != nil {
++		lc := ctr.HostConfig.LogConfig
++		if !slices.Contains(ctrupdate.LogDrivers, lc.Type) {
++			return nil, containertypes.LogConfig{}, fmt.Errorf("%w: log driver %q", ctrupdate.ErrNotInPlace, lc.Type)
++		}
++		cfg := maps.Clone(lc.Config)
++		if cfg == nil {
++			cfg = map[string]string{}
++		}
++		maps.Copy(cfg, u.LogOpts)
++		if err := logger.ValidateLogOpts(lc.Type, cfg); err != nil {
++			return nil, containertypes.LogConfig{}, fmt.Errorf("%w: %v", ctrupdate.ErrNotInPlace, err)
++		}
++		if running && ctr.LogDriver != nil {
++			s, ok := limitSetter(ctr.LogDriver)
++			if !ok {
++				return nil, containertypes.LogConfig{}, fmt.Errorf("%w: the running log cannot change its limits", ctrupdate.ErrNotInPlace)
++			}
++			if err := s.SetLimits(cfg); err != nil {
++				return nil, containertypes.LogConfig{}, err
++			}
++		}
++		ctr.HostConfig.LogConfig.Config = cfg
++	}
++	if u.Healthcheck != nil {
++		h := *u.Healthcheck
++		h.Test = slices.Clone(h.Test)
++		ctr.Config.Healthcheck = &h
++		if running {
++			daemon.stopHealthchecks(ctr)
++			if getProbe(ctr) == nil {
++				ctr.State.Health = nil
++			} else {
++				daemon.initHealthMonitor(ctr)
++			}
++		}
++	}
++	if err := ctr.CheckpointTo(context.WithoutCancel(ctx), daemon.containersReplica); err != nil {
++		return nil, containertypes.LogConfig{}, err
++	}
++	daemon.LogContainerEvent(ctr, events.ActionUpdate)
++	log.G(ctx).WithFields(log.Fields{"container": ctr.ID, "healthcheck": u.Healthcheck != nil, "log": u.LogOpts}).Debug("seafield: container updated in place")
++	return ctr.Config.Healthcheck, ctr.HostConfig.LogConfig, nil
++}
++
++// limitSetter finds the driver under l whose rotation limits can change.
++func limitSetter(l logger.Logger) (loggerutils.LimitSetter, bool) {
++	for l != nil {
++		if s, ok := l.(loggerutils.LimitSetter); ok {
++			return s, true
++		}
++		w, ok := l.(interface{ Unwrap() logger.Logger })
++		if !ok {
++			return nil, false
++		}
++		l = w.Unwrap()
++	}
++	return nil, false
++}

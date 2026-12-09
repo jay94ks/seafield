@@ -22,13 +22,16 @@ type InitialIntent struct {
 	Request    credentials.InitialRequest
 	Dispatched bool
 	Fact       *credentials.InitialFact `json:",omitempty"`
+	// RecoveryCard is the account's first card (recovery-card-new), kept
+	// before the provider step so a resumed publication still carries it.
+	RecoveryCard *access.Credential `json:",omitempty"`
 }
 
 func initialIntentName(id string) string { return "initial-" + operationName(id) }
 
 func readInitialIntent(root *os.Root, c Client, session access.Session, id string) (InitialIntent, error) {
 	var r InitialIntent
-	if id == "" || readPrivate(root, initialIntentName(id), &r) != nil || r.Schema != 1 || r.ID != id || r.Profile != c.JournalProfile() || r.User != session.User || !r.Request.Valid() || r.Request.Cluster != c.Cluster || r.Fact != nil && (!r.Dispatched || !r.Fact.Verify() || r.Fact.Request != r.Request) {
+	if id == "" || readPrivate(root, initialIntentName(id), &r) != nil || r.Schema != 1 || r.ID != id || r.Profile != c.JournalProfile() || r.User != session.User || !r.Request.Valid() || r.Request.Cluster != c.Cluster || r.Fact != nil && (!r.Dispatched || !r.Fact.Verify() || r.Fact.Request != r.Request || !sameCard(r.Fact.RecoveryCard, r.RecoveryCard)) {
 		return InitialIntent{}, ErrPrivateState
 	}
 	return r, nil
@@ -107,11 +110,31 @@ func MarkInitialDispatch(home string, c Client, session access.Session, id strin
 	})
 }
 
+// AttachInitialCard keeps the account's first recovery card with the
+// intent, before the provider step; the fact recorded later carries it.
+func AttachInitialCard(home string, c Client, session access.Session, id string, card access.Credential) error {
+	return updateInitialIntent(home, c, session, id, func(r *InitialIntent) error {
+		if r.Dispatched || r.RecoveryCard != nil || card.Method != access.RecoveryCard || card.Recovery == nil || r.Request.Method != access.Password {
+			return ErrPrivateState
+		}
+		r.RecoveryCard = &card
+		return nil
+	})
+}
+
+func sameCard(a, b *access.Credential) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
 func RecordInitialFact(home string, c Client, session access.Session, id string, fact credentials.InitialFact) error {
 	return updateInitialIntent(home, c, session, id, func(r *InitialIntent) error {
 		if !r.Dispatched || !fact.Verify() || fact.Request != r.Request {
 			return ErrPrivateState
 		}
+		fact.RecoveryCard = r.RecoveryCard
 		r.Fact = &fact
 		return nil
 	})

@@ -27,3 +27,19 @@ func Decode[T any](b []byte) (T, error) {
 	}
 	return value, nil
 }
+
+// DecodeLenient decodes one JSON value and ignores fields T does not know.
+// It is only for diagnostic replies a server relays from another, possibly
+// newer, server (devel/design/diagnostics.md C5); state, commands and
+// requests keep Decode.
+func DecodeLenient[T any](b []byte) (T, error) {
+	var value T
+	d := json.NewDecoder(bytes.NewReader(b))
+	if err := d.Decode(&value); err != nil {
+		return value, err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return value, errors.New("trailing value")
+	}
+	return value, nil
+}

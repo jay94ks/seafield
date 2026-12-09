@@ -208,7 +208,16 @@ func (s *Session) Resize(cols, rows uint16) error {
 	if cols == 0 || rows == 0 {
 		return ErrSession
 	}
-	return s.ssh.WindowChange(int(rows), int(cols))
+	if err := s.ssh.WindowChange(int(rows), int(cols)); err != nil {
+		return err
+	}
+	// window-change asks for no reply, and an SSH server may handle channel
+	// requests apart from channel data, so input sent right after could
+	// reach the shell before the new size. A request that wants a reply
+	// comes back only after the server handled the ones before it; its
+	// answer (servers refuse an unknown name) does not matter.
+	_, err := s.ssh.SendRequest("size-sync@seafield", true, nil)
+	return err
 }
 
 func (s *Session) Wait() (Exit, error) {

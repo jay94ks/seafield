@@ -36,7 +36,11 @@ func userCommand(g *globals) *cli.Command {
 			userListCommand(g),
 			userShowCommand(g),
 			userCreateCommand(g),
+			userOnOffCommand(g, false),
+			userOnOffCommand(g, true),
+			userDeleteCommand(g),
 			userKeyCommand(g),
+			userCompatCommand(g),
 			userIssueCommand(g, access.Password),
 			userIssueCommand(g, access.Token),
 			userRevokeSessionCommand(g),
@@ -191,6 +195,15 @@ log in yet; add one with 'user key add', 'user issue-password' or
 				return err
 			}
 			defer s.Close()
+			if u.ID == username {
+				// A deleted account's ID is never given again: take a new one.
+				ctx, cancel := g.Deadline(c)
+				plan, err := s.Client.UserDeletePlan(ctx, s.Target, s.Stored.Session, u.ID)
+				cancel()
+				if err == nil && plan.Code == control.CodeUserIDRetired {
+					u.ID = "u" + cli.NewID()[1:]
+				}
+			}
 			summary := "user create " + username
 			if admin {
 				summary += " --admin"
@@ -215,19 +228,24 @@ func userKeyCommand(g *globals) *cli.Command {
 func userKeyAddCommand(g *globals) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
-	var publicKey, operations string
+	var publicKey, operations, cardOut string
 	return &cli.Command{
 		Name:  "add",
 		Args:  "USER KEY --public-key HEX",
 		Short: "Add a login key to an account",
 		Long: `Add a login key named KEY to an account. Every session of the account
 ends: the user logs in again. --operations limits what the key may do to
-the listed server actions; the user's roles still apply.`,
+the listed server actions; the user's roles still apply.
+
+When this is the account's first key or password, a recovery card comes
+with it: it is written to --card-out (default recovery-card-SERIAL.png and
+.md here) before the key is added. Hand it to the user.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "change only if the account is still at this `revision`")
 			fs.StringVar(&publicKey, "public-key", "", "Ed25519 public `key` in hex")
 			fs.StringVar(&operations, "operations", "", "only these server `actions`, separated by commas")
+			fs.StringVar(&cardOut, "card-out", "", "write a first recovery card to this `file` (.png or .md)")
 		},
 		Run: guard(func(c *cli.Context, args []string) error {
 			if len(args) != 2 || !cliprofile.ValidUsername(args[0]) || !lifecycle.ValidID(args[1]) {
@@ -246,8 +264,19 @@ the listed server actions; the user's roles still apply.`,
 			}
 			// A system administrator adds the key without a proof, to any
 			// account its own included.
-			return changeUser(c, g, &id, &revision, args[0], "user key add "+args[0]+" "+args[1], func(_ *session, u access.User) (string, any, error) {
+			if err = checkCardOut(cardOut); err != nil {
+				return err
+			}
+			return changeUserThen(c, g, &id, &revision, args[0], "user key add "+args[0]+" "+args[1], func(_ *session, u access.User) (string, any, error) {
 				return "add-credential", access.CredentialAddition{User: u.ID, Credential: access.CredentialKey{ID: args[1], Method: access.PrivateKey, PublicKey: key}, Operations: ops}, nil
+			}, func(s *session, u access.User, payload any) (any, error) {
+				card, err := firstCard(c, g, s, u, cardOut)
+				if err != nil || card == nil {
+					return payload, err
+				}
+				v := payload.(access.CredentialAddition)
+				v.RecoveryCard = card
+				return v, nil
 			})
 		}),
 	}
@@ -259,7 +288,7 @@ func userKeyDisableCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "disable",
 		Args:  "USER KEY",
-		Short: "Disable a login key; every session of the account ends",
+		Short: "Disable a login key; its sessions end (every session of the account before per-credential revisions)",
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "change only if the account is still at this `revision`")
@@ -278,6 +307,12 @@ func userKeyDisableCommand(g *globals) *cli.Command {
 // changeUser sends the account change edit makes from the current account
 // (its action and payload), at the account's revision, after confirmation.
 func changeUser(c *cli.Context, g *globals, id *cli.IDFlag, revision *cli.RevisionFlag, username, summary string, edit func(*session, access.User) (string, any, error)) error {
+	return changeUserThen(c, g, id, revision, username, summary, edit, nil)
+}
+
+// changeUserThen is changeUser; finish, when set, completes the payload
+// after the confirmation (a first recovery card is made only then).
+func changeUserThen(c *cli.Context, g *globals, id *cli.IDFlag, revision *cli.RevisionFlag, username, summary string, edit func(*session, access.User) (string, any, error), finish func(*session, access.User, any) (any, error)) error {
 	s, err := openSession(g, c)
 	if err != nil {
 		return err
@@ -298,6 +333,11 @@ func changeUser(c *cli.Context, g *globals, id *cli.IDFlag, revision *cli.Revisi
 	fmt.Fprintf(c.Err, "Every session of %s will end; they log in again.\n", username)
 	if err = g.Prompter(c).Confirm("Change " + username + "?"); err != nil {
 		return err
+	}
+	if finish != nil {
+		if payload, err = finish(s, u, payload); err != nil {
+			return err
+		}
 	}
 	if _, err = g.send(c, s, change{Summary: summary, ID: id.Get(), Action: action, Expected: rev, Payload: payload}); err != nil {
 		return err
@@ -437,7 +477,7 @@ func userRevokeSessionCommand(g *globals) *cli.Command {
 func userIssueCommand(g *globals, method access.Method) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
-	var name, profile, node, out, expires string
+	var name, profile, node, out, expires, cardOut string
 	cmd := &cli.Command{
 		Name:  "issue-password",
 		Args:  "USER [--profile PROFILE]",
@@ -448,6 +488,9 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 			fs.StringVar(&name, "name", string(method), "`name` of the credential on the account")
 			fs.StringVar(&profile, "profile", "", "credential provider `profile`: builtin (the cluster's own store) or the external Vault installed on the node (default: that Vault if installed, else builtin)")
 			fs.StringVar(&node, "node", "", "`node` that stores it; for builtin a voter (default: the one you are connected to)")
+			if method == access.Password {
+				fs.StringVar(&cardOut, "card-out", "", "write a first recovery card to this `file` (.png or .md); it comes with the account's first password or key")
+			}
 			if method == access.Token {
 				fs.StringVar(&out, "out", "", "write the token to this new `file` (mode 0600)")
 				fs.StringVar(&expires, "expires", "24h", "how long the token logs in: `1h`, 24h or 7d")
@@ -464,6 +507,9 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 		}
 		if !lifecycle.ValidID(name) || profile != "" && !lifecycle.ValidID(profile) || node != "" && !lifecycle.ValidID(node) {
 			return cli.Usagef("--name, --profile and --node must be valid names")
+		}
+		if err = checkCardOut(cardOut); err != nil {
+			return err
 		}
 		var tokenFile *os.File
 		var seconds int64
@@ -493,9 +539,13 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 		defer s.Close()
 		owner := s.Target
 		if node != "" {
+			id, err := g.node(c, s, node)
+			if err != nil {
+				return err
+			}
 			found := false
 			for _, p := range s.Client.Peers {
-				if p.ID == node {
+				if p.ID == id {
 					owner, found = p, true
 				}
 			}
@@ -533,6 +583,19 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 		}
 		if _, err = userauth.StageInitialIntent(s.Home, s.Client, s.Stored.Session, opID, r); err != nil {
 			return err
+		}
+		if method == access.Password {
+			// The administrator who sets the first password gets the
+			// first card too, and hands both over.
+			card, err := firstCard(c, g, s, u, cardOut)
+			if err != nil {
+				return err
+			}
+			if card != nil {
+				if err = userauth.AttachInitialCard(s.Home, s.Client, s.Stored.Session, opID, *card); err != nil {
+					return err
+				}
+			}
 		}
 		token, err := issueInitial(c, g, s, opID, summary, password)
 		defer clear(token)
@@ -633,6 +696,7 @@ func issueInitial(c *cli.Context, g *globals, s *session, opID, summary string, 
 			clear(token)
 			return nil, err
 		}
+		fact.RecoveryCard = intent.RecoveryCard
 	}
 	_, err = g.send(c, s, change{Kind: "user-issue", Summary: summary, ID: opID, Action: "issue-initial-credential", Expected: intent.Request.ExpectedUserRevision, Payload: *fact})
 	if err != nil {

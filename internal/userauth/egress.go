@@ -4,6 +4,7 @@ package userauth
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -13,8 +14,11 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
-var _ = define(api.EgressMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q control.EgressQuery) (control.EgressView, string) {
+var _ = define(api.EgressMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.EgressQuery) (control.EgressView, string) {
 	v, err := s.Policy.ReadEgress(view.State, session, time.Now().Unix(), q)
+	if errors.Is(err, control.ErrNoSuchTenant) {
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "this tenant does not exist (sfcli tenant create)", Target: &api.RefusalTarget{Kind: "tenant", Name: q.Scope.Tenant}})
+	}
 	if err != nil {
 		return control.EgressView{}, "denied"
 	}

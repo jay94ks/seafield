@@ -231,7 +231,7 @@ func TestE7ActualCLIInterruptAndKillPreserveOriginalWireOperation(t *testing.T) 
 			<-child.done
 			t.Fatal(err)
 		}
-		command, err := original.Operation.Command()
+		command, err := original.Operation.SignedCommand()
 		if err != nil {
 			t.Fatal(err)
 		}

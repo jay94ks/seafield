@@ -256,7 +256,7 @@ func withGatewayNodes(ctx context.Context, c sfc.Conn, v *ingressView) (map[stri
 	var missing []string
 	err := eachMember(ctx, c, func(m memberView, _ sfc.MembersPage) bool {
 		switch m.Phase {
-		case sfc.NodePhasePending, sfc.NodePhaseRemoved:
+		case sfc.NodePhasePending, sfc.NodePhaseRemoved, sfc.NodePhaseRetired:
 			return true
 		case sfc.NodePhaseIsolated:
 			isolated[m.ID] = true

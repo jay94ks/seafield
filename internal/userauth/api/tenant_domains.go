@@ -3,7 +3,6 @@
 package api
 
 import (
-	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 )
@@ -13,11 +12,11 @@ type TenantDomainsQuery struct{ Tenant string }
 
 func (q TenantDomainsQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) }
 
-// TenantDomainsReply is the reply of tenant-domains: the domains the tenant
-// owns now (control.DomainTenant) at the certificate store revision.
+// TenantDomainsReply is the reply of tenant-domains: the domain points the
+// tenant owns in the ingress tree, sorted, at the tree revision.
 type TenantDomainsReply struct {
 	Revision     uint64
-	Domains      []certstore.Domain `json:",omitempty"`
+	Domains      []string `json:",omitempty"`
 	RootRevision uint64
 }
 
@@ -35,8 +34,9 @@ type HostRequestsQuery struct {
 
 func (q HostRequestsQuery) Valid() bool { return q.Tenant == "" || lifecycle.ValidID(q.Tenant) }
 
-// HostRequestsReply lists them at the certificate store revision, which the
-// approve/deny/revoke changes compare against.
+// HostRequestsReply lists the Pending tenant host points at the ingress tree
+// revision; each request carries the scope root revision its decision
+// (ingress-tree-change domain-approve/domain-reject) compares against.
 type HostRequestsReply struct {
 	Revision     uint64
 	Requests     []control.HostRequest `json:",omitempty"`

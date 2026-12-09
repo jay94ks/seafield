@@ -85,6 +85,22 @@ func (m *Manager) expireCertificateCache() {
 		m.certificateCache[key] = state
 	}
 }
+
+// pruneCertificates drops the cached key pairs of names this node no
+// longer serves (X8 step 8: a gateway taken out of a host's Placement
+// kept its key in memory until expiry). A name served again loads anew
+// through the Placement-checked key read.
+func (m *Manager) pruneCertificates(serves func(string) bool) {
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
+	for key, state := range m.certificateCache {
+		if !serves(key) {
+			clear(state.pairs)
+			delete(m.certificateCache, key)
+		}
+	}
+}
+
 func (m *Manager) cachedCertificateVersions(key string) ([]CertificateVersion, bool) {
 	m.certMu.Lock()
 	defer m.certMu.Unlock()
@@ -100,6 +116,11 @@ func (m *Manager) cachedCertificateVersions(key string) ([]CertificateVersion, b
 	}
 	return append([]CertificateVersion(nil), prior.pairs...), true
 }
+
+// certificateLoadWait bounds one certificate load: after a restart a
+// non-voter's key read waits for a voter until the mesh is back.
+var certificateLoadWait = 30 * time.Second
+
 func (m *Manager) certificateVersions(ctx context.Context, name string) ([]CertificateVersion, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -114,6 +135,68 @@ func (m *Manager) certificateVersions(ctx context.Context, name string) ([]Certi
 		}
 		return pairs, nil
 	}
+	// A pair checked within certificateStaleServe keeps serving while
+	// its recheck runs in the background. The recheck reads the leader's
+	// current view and waits for this node to apply up to it; on a
+	// non-voter during a deploy's Raft burst that took seconds, and every
+	// handshake waited behind it (lab 2026-12-08, x8app: twelve 10s hangs
+	// that never reached the proxy). A withdrawal still lands at the
+	// recheck's end.
+	if pairs, ok := m.staleCertificateVersions(key); ok {
+		m.recheckCertificate(key, name)
+		return pairs, nil
+	}
+	return m.loadCertificateVersions(ctx, key, name)
+}
+
+// certificateStaleServe is how long after its last good check a pair may
+// serve while the next check is still running.
+var certificateStaleServe = 30 * time.Second
+
+// staleCertificateVersions returns the cached pairs of key when they were
+// checked within certificateStaleServe and are not expired.
+func (m *Manager) staleCertificateVersions(key string) ([]CertificateVersion, bool) {
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
+	prior := m.certificateCache[key]
+	now := time.Now()
+	if prior.checkedAt == 0 || len(prior.pairs) == 0 || prior.lastError != "" && prior.lastError != "certificate-load-failed" || now.UnixMilli()-prior.loadedAt >= certificateStaleServe.Milliseconds() {
+		return nil, false
+	}
+	valid := []CertificateVersion{}
+	for _, pair := range prior.pairs {
+		if now.Unix() < pair.NotAfter {
+			valid = append(valid, pair)
+		}
+	}
+	return valid, len(valid) != 0
+}
+
+// recheckCertificate starts one background load of key unless one runs.
+func (m *Manager) recheckCertificate(key, name string) {
+	m.certMu.Lock()
+	if m.certRechecks == nil {
+		m.certRechecks = map[string]bool{}
+	}
+	if m.certRechecks[key] || m.ctx == nil || m.ctx.Err() != nil {
+		m.certMu.Unlock()
+		return
+	}
+	m.certRechecks[key] = true
+	m.certMu.Unlock()
+	go func() {
+		defer func() {
+			m.certMu.Lock()
+			delete(m.certRechecks, key)
+			m.certMu.Unlock()
+		}()
+		_, _ = m.loadCertificateVersions(m.ctx, key, name)
+	}()
+}
+
+// loadCertificateVersions loads key's pairs from the source, one load at
+// a time, and records the result in the cache.
+func (m *Manager) loadCertificateVersions(ctx context.Context, key, name string) ([]CertificateVersion, error) {
 	m.certLoadMu.Lock()
 	defer m.certLoadMu.Unlock()
 	if pairs, hit := m.cachedCertificateVersions(key); hit {
@@ -131,7 +214,11 @@ func (m *Manager) certificateVersions(ctx context.Context, name string) ([]Certi
 	if source == nil {
 		err = ErrRoute
 	} else {
-		pairs, err = source(ctx, name, previous)
+		// One load at a time (certLoadMu): bound it, so a key read that
+		// cannot reach a voter does not hold every other handshake.
+		loadCtx, cancel := context.WithTimeout(ctx, certificateLoadWait)
+		pairs, err = source(loadCtx, name, previous)
+		cancel()
 	}
 	now := time.Now()
 	if err == nil {
@@ -225,11 +312,24 @@ func keyFamily(leaf *x509.Certificate) string {
 
 // dynamicCertificateConfig selects by SNI host only. admit, when set,
 // refuses a host before any certificate is loaded.
-func (m *Manager) dynamicCertificateConfig(admit func(string) error) *tls.Config {
+func (m *Manager) dynamicCertificateConfig(admit func(*tls.ClientHelloInfo, string) error) *tls.Config {
 	return &tls.Config{SessionTicketsDisabled: true, MinVersion: tls.VersionTLS13, NextProtos: []string{"h2", "http/1.1"}, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		// Right after a restart the tree wait (admit) and the first key
+		// read (a non-voter asks a voter, once the mesh is back) can take
+		// longer than the handshake deadline the server set on the
+		// connection (ReadHeaderTimeout). The rest of a handshake that
+		// waited gets its own deadline, or the client loses the
+		// connection the moment the key arrives (lab 2026-12-06: 13s on
+		// the tree, 17s and 26s on the key).
+		started := time.Now()
+		defer func() {
+			if time.Since(started) > time.Second && hello.Conn != nil {
+				_ = hello.Conn.SetDeadline(time.Now().Add(gatewayHandshakeTimeout))
+			}
+		}()
 		name := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
 		if admit != nil {
-			if err := admit(name); err != nil {
+			if err := admit(hello, name); err != nil {
 				return nil, err
 			}
 		}
@@ -254,8 +354,8 @@ func (m *Manager) certificateObservations(s Spec) []CertificateObservation {
 	m.expireCertificateCache()
 	// Gateway state is read before certMu; the two locks are never nested.
 	tlsRoutes := []Route{}
-	for _, r := range s.Routes {
-		if m.routeServesTLS(s, r) {
+	for _, r := range m.treeRoutes(s) {
+		if m.routeServesTLS(r) {
 			tlsRoutes = append(tlsRoutes, r)
 		}
 	}
@@ -296,21 +396,14 @@ func (m *Manager) certificateObservations(s Spec) []CertificateObservation {
 	return out
 }
 
-// Plain HTTP shared listeners do not consume certificates and must not emit
-// missing-certificate events just because their app uses a shared socket.
-func (m *Manager) routeServesTLS(s Spec, route Route) bool {
-	for _, listener := range s.Listeners {
-		if listener.Shared != "" {
-			m.gatewayMu.Lock()
-			g := m.gateways[listener.Shared]
-			enabled := g != nil && g.definition.TLS && gatewayIncludes(route.Gateway, g.kind)
-			m.gatewayMu.Unlock()
-			if enabled {
-				return true
-			}
-			continue
-		}
-		if listener.TLS {
+// routeServesTLS reports whether a TLS gateway here serves the route's
+// host: plain HTTP listeners consume no certificate and must not emit
+// missing-certificate events.
+func (m *Manager) routeServesTLS(route Route) bool {
+	m.gatewayMu.Lock()
+	defer m.gatewayMu.Unlock()
+	for _, g := range m.gateways {
+		if g.definition.TLS && g.treeKnowsHost(route.Host) {
 			return true
 		}
 	}

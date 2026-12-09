@@ -46,7 +46,7 @@ func (b Blueprint) Rebase(policy access.Catalog, ctx PlanningContext) (Blueprint
 	if err != nil {
 		return Blueprint{}, err
 	}
-	current.d.Document = b.OriginalDocument()
+	current = b.keepOriginal(current)
 	if !validBlueprintDocument(current) || !sameDeliveryIntent(b, current) {
 		return Blueprint{}, inputError("PLAN_CONFLICT", "rebase")
 	}
@@ -134,7 +134,7 @@ func (b Blueprint) ValidateVolumeMove(policy access.Catalog, ctx PlanningContext
 	if err != nil {
 		return err
 	}
-	current.d.Document = b.OriginalDocument()
+	current = b.keepOriginal(current)
 	if !validBlueprintDocument(current) || !sameDeliveryIntent(b, current) {
 		return inputError("PLAN_CONFLICT", "move")
 	}

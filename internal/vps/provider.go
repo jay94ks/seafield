@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -53,6 +54,17 @@ func (e *Error) Error() string {
 		return "vps provider: " + string(e.Kind)
 	}
 	return fmt.Sprintf("vps provider: %s (%s)", e.Kind, e.Code)
+}
+
+// PathID is a vendor's ID as one URL path segment. Vendor IDs are kept
+// and sent exactly as the vendor gave them: no prefix, character or length
+// rules of ours (Jay 2026-12-02). The only refusals are what cannot be one
+// path segment at all: empty, "." and "..". Everything else is escaped.
+func PathID(id string) (string, bool) {
+	if id == "" || id == "." || id == ".." {
+		return "", false
+	}
+	return url.PathEscape(id), true
 }
 
 // KindOf returns err's Kind, or "" when err is not a provider error.
@@ -212,13 +224,23 @@ type CreateRequest struct {
 // Instance is one VPS as the vendor reports it.
 type Instance struct {
 	ID, Name string
-	// Description is the vendor's memo field. sfcd writes its creation tag
-	// there so a new leader can find an instance it never saw created.
+	// Description is the vendor's memo field, when the vendor returns it
+	// (iwinv's API does not by default). Never used to find an instance.
 	Description string
 	Status      Status
-	Zone        string
-	Flavor      string
-	PublicIPv4  string // "" until assigned
+	// VendorStatus is the vendor's own status word, for diagnostics.
+	VendorStatus string `json:",omitempty"`
+	Zone         string
+	Flavor       string
+	PublicIPv4   string // "" until assigned
+	// DefaultUser and DefaultPassword are the login the vendor made on a
+	// new server (iwinv default_account), when it returns one. Kept in
+	// memory for one SSH install only: never stored, logged or encoded.
+	DefaultUser     string `json:"-"`
+	DefaultPassword string `json:"-"`
+	// Keys are the top-level field names the vendor's detail read sent,
+	// names only, for diagnostics (which fields a default answer holds).
+	Keys []string
 	// IncludedGB is the vendor's free traffic allowance per TrafficPeriod
 	// ("MONTH" or "DAY"); 0 when none is reported. A daily allowance adds
 	// up over the month to at most IncludedMaxGB (0 = no ceiling).

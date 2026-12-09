@@ -73,6 +73,7 @@ cd %{sfc_src}
 /usr/share/man/man8/sfcd.8*
 %dir /usr/lib/sfc
 /usr/lib/sfc/bin
+/usr/share/sfc/static
 /usr/lib/systemd/system/sfcd.service
 /usr/lib/systemd/system/sfed.service
 

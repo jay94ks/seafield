@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
+	"slices"
 
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/network"
@@ -32,9 +34,10 @@ func TaskIdentityResource(r reconcile.Resource) reconcile.Resource {
 // taskIdentity is TaskIdentityResource over an already decoded spec, for
 // callers inside DecodeContainer's own validation.
 func taskIdentity(r reconcile.Resource, s ContainerSpec) reconcile.Resource {
-	if len(s.Attachments) == 0 {
+	if len(s.Attachments) == 0 && s.Created == nil {
 		return r
 	}
+	s = s.creation()
 	s.Attachments = nil
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -50,7 +53,99 @@ func taskIdentity(r reconcile.Resource, s ContainerSpec) reconcile.Resource {
 // everything else are part of the identity and so equal. Tasks with Volumes
 // keep their per-operation activation and are replaced instead.
 func (d *DockerDriver) InPlace(applied, target reconcile.Resource) bool {
-	return inPlaceAttachments(applied, target)
+	return inPlaceAttachments(applied, target) || inPlaceSettings(applied, target)
+}
+
+// inPlaceSettings: the same generation of one Task whose only difference is
+// its in-place settings (ContainerSpec.Created): the same container is
+// updated (syncResources); stop values and readiness are sfcd's own.
+func inPlaceSettings(applied, target reconcile.Resource) bool {
+	if !applied.Present || !target.Present || applied.Generation != target.Generation || applied.Spec == target.Spec {
+		return false
+	}
+	a, errA := DecodeContainer(applied.Spec)
+	b, errB := DecodeContainer(target.Spec)
+	if errA != nil || errB != nil || b.Created == nil && a.Created == nil || !reflect.DeepEqual(a.Attachments, b.Attachments) {
+		return false
+	}
+	return TaskIdentityResource(applied).Spec == TaskIdentityResource(target).Spec
+}
+
+// syncResources brings a running container's resource limits to s with the
+// engine's update. Memory below what the container uses fails; the Task
+// then waits with that error instead of being replaced.
+//
+// Only an in-place settings Apply (previous) updates: a change and a return
+// to the created values alike (the latter has no Created left). Otherwise
+// matchContainer decides.
+func (d *DockerDriver) syncResources(ctx context.Context, s ContainerSpec, id engine.Identity, target reconcile.Resource, got container.InspectResponse) (container.InspectResponse, error) {
+	if got.HostConfig == nil || got.HostConfig.Memory == s.Memory && got.HostConfig.NanoCPUs == s.NanoCPU {
+		return got, nil
+	}
+	if d.previous == nil || !inPlaceSettings(*d.previous, target) {
+		return got, nil
+	}
+	r := container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU, MemorySwap: -1}
+	if s.Memory > 0 {
+		// The engine's default for a container created with a limit.
+		r.MemorySwap = 2 * s.Memory
+	}
+	if _, err := d.Engine.API.ContainerUpdate(ctx, got.ID, client.ContainerUpdateOptions{Resources: &r}); err != nil {
+		return got, fmt.Errorf("update %s resources in place: %w", id.Name, err)
+	}
+	updated, err := d.Engine.ContainerInspect(ctx, id.Name)
+	if err != nil {
+		return got, err
+	}
+	return updated.Container, nil
+}
+
+// syncRunning brings a running container's healthcheck and log rotation
+// limits to s with the engine's running update (sfed purpose 41), like
+// syncResources only for an in-place settings Apply. An engine without that
+// update, or one that refuses it, leaves the container as it is and the Task
+// waits with that reason; it is not replaced behind the user's back.
+func (d *DockerDriver) syncRunning(ctx context.Context, s ContainerSpec, id engine.Identity, target reconcile.Resource, got container.InspectResponse) (container.InspectResponse, error) {
+	if got.Config == nil || got.HostConfig == nil || d.previous == nil || !inPlaceSettings(*d.previous, target) {
+		return got, nil
+	}
+	var u engine.RunningUpdate
+	if s.Process != nil && s.Process.Healthcheck != nil && !reflect.DeepEqual(got.Config.Healthcheck, s.Process.Healthcheck) {
+		u.Healthcheck = cloneHealth(s.Process.Healthcheck)
+	}
+	if s.Logging != nil && !s.Logging.Matches(got.HostConfig.LogConfig) {
+		if got.HostConfig.LogConfig.Type != s.Logging.Driver {
+			return got, fmt.Errorf("update %s logging in place: driver %q cannot change on a running container", id.Name, s.Logging.Driver)
+		}
+		u.LogOpts = map[string]string{}
+		for key, value := range s.Logging.Options {
+			if got.HostConfig.LogConfig.Config[key] == value {
+				continue
+			}
+			if !slices.Contains(engine.RunningLogKeys, key) {
+				return got, fmt.Errorf("update %s logging in place: option %q cannot change on a running container", id.Name, key)
+			}
+			u.LogOpts[key] = value
+		}
+	}
+	if u.Healthcheck == nil && len(u.LogOpts) == 0 {
+		return got, nil
+	}
+	if len(u.LogOpts) == 0 {
+		u.LogOpts = nil
+	}
+	update := d.UpdateRunning
+	if update == nil {
+		update = d.Engine.UpdateRunning
+	}
+	if _, err := update(ctx, got.ID, u); err != nil {
+		return got, fmt.Errorf("update %s healthcheck or log rotation in place: %w", id.Name, err)
+	}
+	updated, err := d.Engine.ContainerInspect(ctx, id.Name)
+	if err != nil {
+		return got, err
+	}
+	return updated.Container, nil
 }
 
 func inPlaceAttachments(applied, target reconcile.Resource) bool {
@@ -111,7 +206,7 @@ func (d *DockerDriver) syncAttachments(ctx context.Context, s ContainerSpec, id 
 		if err = ctx.Err(); err != nil {
 			return got, err
 		}
-		if _, err = d.Engine.API.NetworkConnect(ctx, leases[i].NetworkID, client.NetworkConnectOptions{Container: got.ID, EndpointConfig: &dockernet.EndpointSettings{IPAMConfig: ipam}}); err != nil {
+		if err = d.Engine.NetworkConnect(ctx, leases[i].NetworkID, client.NetworkConnectOptions{Container: got.ID, EndpointConfig: &dockernet.EndpointSettings{IPAMConfig: ipam}}); err != nil {
 			return got, err
 		}
 		changed = true
@@ -141,7 +236,7 @@ func (d *DockerDriver) syncAttachments(ctx context.Context, s ContainerSpec, id 
 			continue
 		}
 		if taskEndpoint(got.NetworkSettings, lease) != nil {
-			if _, err = d.Engine.API.NetworkDisconnect(ctx, lease.NetworkID, client.NetworkDisconnectOptions{Container: got.ID}); err != nil {
+			if err = d.Engine.NetworkDisconnect(ctx, lease.NetworkID, client.NetworkDisconnectOptions{Container: got.ID}); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -157,7 +252,7 @@ func (d *DockerDriver) syncAttachments(ctx context.Context, s ContainerSpec, id 
 	if !changed {
 		return got, nil
 	}
-	fresh, err := d.Engine.API.ContainerInspect(ctx, got.ID, client.ContainerInspectOptions{})
+	fresh, err := d.Engine.ContainerInspect(ctx, got.ID)
 	return fresh.Container, err
 }
 
@@ -205,4 +300,56 @@ func (m *Manager) AttachmentClosed(ctx context.Context, key string, generation u
 	}
 	_, held := record.Consumers[containerConsumer(id)]
 	return !held, nil
+}
+
+// AddressDetached reports whether address, a fixed address of an extra
+// attachment that an in-place Apply detached, is off this Task's container
+// at generation: the settled Applied target of that generation no longer
+// carries it and no engine endpoint of the container holds it, neither as
+// its IPAM request nor as its live address. It is the owner's witness for
+// releasing that address while the Task itself keeps running (Z1), where
+// AttachmentClosed needs the detached Bridge lease the owner may not know.
+func (m *Manager) AddressDetached(ctx context.Context, key string, generation uint64, address netip.Addr) (bool, error) {
+	if ctx == nil || generation == 0 || !address.IsValid() {
+		return false, ErrPlacement
+	}
+	before, err := m.journal.Read(key)
+	if err != nil {
+		return false, err
+	}
+	if before.State.Pending != nil || !before.State.Applied.Present || before.State.Applied.Generation != generation || before.State.Applied != before.State.Desired.Resource {
+		return false, nil
+	}
+	s, err := DecodeContainer(before.State.Applied.Spec)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range s.Networks() {
+		if a.IPv4 == address || a.IPv6 == address {
+			return false, nil
+		}
+	}
+	native, _, err := m.NetworkIdentity(ctx, key, generation)
+	if err != nil {
+		return false, err
+	}
+	got, err := m.driver.Engine.ContainerInspect(ctx, native)
+	if err != nil {
+		return false, err
+	}
+	if got.Container.NetworkSettings != nil {
+		for _, e := range got.Container.NetworkSettings.Networks {
+			if e == nil {
+				continue
+			}
+			if e.IPAddress == address || e.GlobalIPv6Address == address || e.IPAMConfig != nil && (e.IPAMConfig.IPv4Address == address || e.IPAMConfig.IPv6Address == address) {
+				return false, nil
+			}
+		}
+	}
+	after, err := m.journal.Read(key)
+	if err != nil || !sameProbeTask(before, after) || ctx.Err() != nil {
+		return false, errors.Join(reconcile.ErrPending, err, ctx.Err())
+	}
+	return true, nil
 }

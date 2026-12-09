@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
 )
@@ -82,6 +83,19 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, ws *webSes
 			if plan.App == "" {
 				return &httpErr{http.StatusUnprocessableEntity, "invalid", "the plan names no app"}
 			}
+			// An app.yaml that names no deployment (and no deployment
+			// asked for): sfcd's plan picked it (the app's current one,
+			// else the app name), as the CLI takes it. Upload and
+			// begin-app need it named.
+			dep := req.Deployment
+			if dep == "" {
+				// The fake's plan artifact is no blueprint: the app name,
+				// sfcd's own default for a new app.
+				dep = plan.App
+				if bp, err := deployment.DecodeBlueprint(plan.Data); err == nil && bp.Scope().Deployment != "" {
+					dep = bp.Scope().Deployment
+				}
+			}
 			now := s.now()
 			// The upload is sfcd's planned artifact (the blueprint the
 			// plan stream returned), as the CLI uploads it.
@@ -91,7 +105,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, ws *webSes
 			}
 			parent = &store.Op{ID: req.OpID, User: ws.user.ID, Username: ws.user.Username, Action: "deploy", Tenant: tenant, Target: plan.App,
 				Digest: dg, State: store.OpRunning, SubmittedAt: now, UpdatedAt: now,
-				Deploy: &store.DeployJob{Tenant: tenant, App: plan.App, Deployment: req.Deployment, Node: req.Node, UploadID: "web-" + req.OpID,
+				Deploy: &store.DeployJob{Tenant: tenant, App: plan.App, Deployment: dep, Node: req.Node, UploadID: "web-" + req.OpID,
 					Document: art, Digest: hex.EncodeToString(plan.Digest[:]), Parts: (len(art) + sfc.AppPartBytes - 1) / sfc.AppPartBytes}}
 			existing, err := s.opt.Store.CreateOp(parent)
 			if err != nil {
@@ -184,6 +198,9 @@ func (s *Server) runDeploy(ctx context.Context, c sfc.Conn, ws *webSession, pare
 			parent.State, parent.ErrorCode = child.State, child.ErrorCode
 			if parent.ErrorCode == "" && child.Result != nil {
 				parent.ErrorCode = fmt.Sprintf("result-%d", child.Result.Code)
+				if b := s.deployBlocker(ctx, c, j, child); b != nil {
+					parent.ErrorCode, j.Blocker = "earlier-deployment-unsettled", b
+				}
 			}
 			parent.Result = child.Result
 			return nil
@@ -202,6 +219,14 @@ func (s *Server) runDeploy(ctx context.Context, c sfc.Conn, ws *webSession, pare
 		}
 	}
 	parent.State, parent.ErrorCode = store.OpApplied, ""
+	if parent.Action == "deploy" && j.Move == nil && j.Standalone == nil && j.Local == nil && j.Rollout == nil {
+		// sfcd took begin-app; the app operation goes on (Applying,
+		// Verifying). "배포 완료" waits for it (rolloutPoll).
+		j.Rollout = &store.DeployRollout{State: rolloutApplying, CheckedAt: s.now()}
+		if err := s.opt.Store.PutPendingRollout(&store.PendingRollout{User: parent.User, Op: parent.ID, Tenant: j.Tenant, App: j.App, Upload: j.UploadID, Since: s.now()}); err != nil {
+			s.log.Error("deploy rollout", "err", err, "op", parent.ID)
+		}
+	}
 	return nil
 }
 
@@ -236,12 +261,19 @@ func (s *Server) deployChange(ctx context.Context, c sfc.Conn, ws *webSession, j
 		raw := append([]byte(nil), j.Standalone.Begin...)
 		return sfc.Change{Schema: 1, Action: sfc.ActionStandaloneUp, Principal: ws.user.ID, Expected: j.Standalone.Expected, Payload: raw}, nil
 	default:
-		rev, err := s.appRevision(ctx, c, j.Tenant, j.App)
+		cur, found, err := s.appState(ctx, c, j.Tenant, j.App)
 		if err != nil {
 			return sfc.Change{}, err
 		}
-		action, expected = sfc.ActionBeginApp, rev
-		payload = control.AppBegin{Tenant: j.Tenant, App: j.App, Deployment: j.Deployment, Upload: j.UploadID, Operation: j.UploadID, Prune: prune, DefaultNode: j.Node}
+		begin := control.AppBegin{Tenant: j.Tenant, App: j.App, Deployment: j.Deployment, Upload: j.UploadID, Operation: j.UploadID, Prune: prune, DefaultNode: j.Node}
+		action = sfc.ActionBeginApp
+		if found {
+			// An app sfcd still holds, also one that is down (Retired):
+			// its revision, with the begin target as sfcli sends it so a
+			// health refresh in between does not fail the CAS.
+			expected, begin.Target = cur.Revision, cur.BeginTarget
+		}
+		payload = begin
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -271,24 +303,50 @@ func (s *Server) uploadRevision(ctx context.Context, c sfc.Conn, j *store.Deploy
 }
 
 // appRevision is the current AppView.Revision (0 for a new app).
-func (s *Server) appRevision(ctx context.Context, c sfc.Conn, tenant, app string) (uint64, error) {
+func (s *Server) appState(ctx context.Context, c sfc.Conn, tenant, app string) (sfc.AppView, bool, error) {
 	after := ""
 	for {
 		p, err := c.Apps(ctx, tenant, after)
 		if err != nil {
-			return 0, err
+			return sfc.AppView{}, false, err
 		}
 		for _, a := range p.Items {
 			if a.App == app {
-				if a.Retiring {
-					return 0, nil
-				}
-				return a.Revision, nil
+				return a, true, nil
 			}
 		}
 		if p.Next == "" {
-			return 0, nil
+			return sfc.AppView{}, false, nil
 		}
 		after = p.Next
 	}
+}
+
+// deployBlocker: when begin-app failed its condition (ConditionFailed, or
+// NotMet since sfcd states the reason) because the app's
+// earlier deployment has not settled (still Applying or Verifying), that
+// deployment, as sfcli says it ("earlier deployment … still has steps in
+// flight"); nil otherwise.
+func (s *Server) deployBlocker(ctx context.Context, c sfc.Conn, j *store.DeployJob, child *store.Op) *store.DeployBlocker {
+	if j.Step != j.Parts+1 || j.Move != nil || j.Local != nil || child.Result == nil || (child.Result.Code != int(sfc.ResultConditionFailed) && child.Result.Code != int(sfc.ResultNotMet)) {
+		return nil
+	}
+	cur, found, err := s.appState(ctx, c, j.Tenant, j.App)
+	if err != nil || !found || cur.Retiring || cur.Operation.ID == "" || cur.Operation.ID == j.UploadID {
+		return nil
+	}
+	if st := cur.Operation.Status; st == "Succeeded" || st == "Closed" {
+		return nil
+	}
+	return &store.DeployBlocker{Operation: cur.Operation.ID, Status: cur.Operation.Status}
+}
+
+// appRevision is a live app's revision, 0 when there is none or it is
+// being retired.
+func (s *Server) appRevision(ctx context.Context, c sfc.Conn, tenant, app string) (uint64, error) {
+	a, found, err := s.appState(ctx, c, tenant, app)
+	if err != nil || !found || a.Retiring {
+		return 0, err
+	}
+	return a.Revision, nil
 }

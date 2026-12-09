@@ -13,8 +13,9 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/secrets"
+	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // sfcli registry external: approved external image sources (Docker Hub, a
@@ -210,14 +211,14 @@ values (sfcli secret): --secret names the secret, --username-key and
 			if err != nil {
 				return err
 			}
-			spec := imagesource.Source{Tenant: tenant, ID: name, Authority: authority, Repository: repository, Enabled: !disabled, Auth: auth}
+			spec := images.Source{Tenant: tenant, ID: name, Authority: authority, Repository: repository, Enabled: !disabled, Auth: auth}
 			if secret != "" {
 				realm, sid := secretRef(secret, tenant)
-				spec.Credential = &imagesource.Credential{Realm: realm, ID: sid, UsernameKey: userKey, PasswordKey: passKey}
+				spec.Credential = &images.SourceCredential{Realm: realm, ID: sid, UsernameKey: userKey, PasswordKey: passKey}
 			}
 			if ca != "" {
 				realm, sid := secretRef(ca, tenant)
-				spec.CA = &imagesource.CertificateAuthority{Realm: realm, ID: sid, Key: caKey}
+				spec.CA = &images.SourceCertificateAuthority{Realm: realm, ID: sid, Key: caKey}
 			}
 			if spec.Validate() != nil {
 				return cli.Usagef("invalid source: --authority host[:port], --repository a path, prefix/** or **, --auth none|password|token, and --secret only (and always) with password or token")
@@ -308,6 +309,15 @@ func bindApprovals(c *cli.Context, g *globals, s *session, origin control.UserOp
 // bindBlocker says why a bind cannot start, from what the user can read,
 // before the server answers a bare "denied".
 func bindBlocker(ctx context.Context, s *session, tenant, name, node string) error {
+	shown := node
+	// An unknown name is reported after the source's own state.
+	node, err := s.nodeID(ctx, node)
+	if errors.Is(err, userauth.ErrNoNode) {
+		node, err = shown, nil
+	}
+	if err != nil {
+		return err
+	}
 	row, err := findExternalRow(ctx, s, tenant, name)
 	if err != nil {
 		return err
@@ -318,20 +328,20 @@ func bindBlocker(ctx context.Context, s *session, tenant, name, node string) err
 	case !row.Spec.Enabled:
 		return fmt.Errorf("source %s is switched off; add it again without --disabled first", name)
 	case row.Reader != nil && row.Reader.Draining:
-		return fmt.Errorf("source %s is still stopping its reader on %s; bind again once 'sfcli registry external list' shows no reader", name, row.Reader.Node)
+		return fmt.Errorf("source %s is still stopping its reader on %s; bind again once 'sfcli registry external list' shows no reader", name, s.nodeName(ctx, row.Reader.Node))
 	case row.Reader != nil && row.Reader.Node == node:
-		return fmt.Errorf("source %s already reads through %s", name, node)
+		return fmt.Errorf("source %s already reads through %s", name, shown)
 	case row.Reader != nil:
-		return fmt.Errorf("source %s already reads through %s, and a source has one reader; run 'sfcli registry external unbind %s' first", name, row.Reader.Node, name)
+		return fmt.Errorf("source %s already reads through %s, and a source has one reader; run 'sfcli registry external unbind %s' first", name, s.nodeName(ctx, row.Reader.Node), name)
 	}
 	// The node list may need more rights than the bind; skip it if unreadable.
 	if d, err := readNodes(ctx, s); err == nil {
 		v, ok := d.view(node)
 		if !ok {
-			return fmt.Errorf("no node %s in the cluster", node)
+			return fmt.Errorf("no node %s in the cluster", shown)
 		}
 		if !v.AdmitsWork {
-			return fmt.Errorf("node %s does not take work now (phase %s); see 'sfcli node show %s'", node, v.Node.Phase, node)
+			return fmt.Errorf("node %s does not take work now (phase %s); see 'sfcli node show %s'", shown, v.Node.Phase, shown)
 		}
 	}
 	return nil

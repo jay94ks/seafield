@@ -159,7 +159,7 @@ func (s Service) planStreamView(ctx context.Context, binding userBinding, reques
 	}
 	c, err := s.Policy.Catalog(view.State)
 	if err != nil {
-		return s, view, Reply{Schema: 1, Code: "denied"}
+		return s, view, Reply{Schema: 1, Code: "unavailable"}
 	}
 	if !s.nodeRequestAllowed(view.State, c, request, envelope) {
 		return s, view, Reply{Schema: 1, Code: "denied"}

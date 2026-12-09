@@ -16,7 +16,7 @@ func (d Delivery) validCandidate(c deliveryCandidate) bool {
 	if c.OverrideRevision > d.d.OverrideRevision || !validOverrideSet(c.Overrides, c.OverrideRevision) || checkOverrideOwners(b, c.Overrides) != nil {
 		return false
 	}
-	if c.ID != candidateID(c) || c.PolicyRevision == 0 || c.PolicyRevision > d.d.PolicyRevision || c.InventoryRevision == 0 || c.InventoryRevision > d.d.Inventory.Revision || !(Inventory{d.d.Inventory}).scope(b) || c.Plan.Actor != d.d.Principal {
+	if c.ID != candidateID(c) || c.PolicyRevision == 0 || c.PolicyRevision > d.d.PolicyRevision || c.InventoryRevision == 0 || c.InventoryRevision > d.d.Inventory.Revision || !(Inventory{d: d.d.Inventory}).scope(b) || c.Plan.Actor != d.d.Principal {
 		return false
 	}
 	raw, err := b.Encode()
@@ -69,7 +69,7 @@ func (d Delivery) validate() error {
 	// Validation only reads private immutable records. Public getters return
 	// owned deep copies for external consumers; making those copies here
 	// repeatedly must not compete with Raft heartbeat processing.
-	inventory := Inventory{r.Inventory}
+	inventory := Inventory{d: r.Inventory}
 	if !d.validDecisions() || !validOverrideSet(r.Overrides, r.OverrideRevision) || !validApprovers(r.Approvers) {
 		return ErrInputs
 	}

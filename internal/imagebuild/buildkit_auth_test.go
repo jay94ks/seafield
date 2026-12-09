@@ -57,6 +57,9 @@ func TestBuildKitAuthSessionSelectsFrozenRepositoryAndNeverReturnsBasicSecrets(t
 	if err != nil || credential.Username != "" || credential.Secret != "" || fetches != 0 || !provider.SourceFailed() {
 		t.Fatal("host-only request disclosed source credentials", err)
 	}
+	if !strings.Contains(provider.SourceReason(), "basic credentials") {
+		t.Fatal("source failure lost its reason", provider.SourceReason())
+	}
 	salt, payload := []byte(strings.Repeat("s", 32)), []byte(strings.Repeat("p", 32))
 	authority, err := provider.GetTokenAuthority(context.Background(), &auth.GetTokenAuthorityRequest{Host: "registry.example", Salt: salt})
 	if err != nil || len(authority.PublicKey) != ed25519.PublicKeySize {
@@ -130,5 +133,28 @@ func TestBuildKitAuthForwardsCompleteMergedScopeAndChecksPermissionAfterExchange
 	bad.Scopes = []string{"repository:team/one:pull", "repository:team/other:pull"}
 	if token, err := provider.FetchToken(context.Background(), bad); token != nil || status.Code(err) != codes.PermissionDenied || fetches != 2 {
 		t.Fatal("unfrozen merged scope reached credential exchange", err, fetches)
+	}
+}
+
+// A failed token fetch keeps the first reason (the reader node's answer),
+// not the registry's body.
+func TestBuildKitAuthKeepsTheFirstSourceReason(t *testing.T) {
+	spec, _ := testJobSpec(t)
+	inputs := []FrozenSource{{Source: Source{Reference: "registry.example/team/one:latest", Platform: "linux/amd64", Kind: "from", Line: 1}, Image: "registry.example/team/one@sha256:" + strings.Repeat("a", 64)}}
+	provider, err := NewBuildKitPullAuth(spec, inputs, func(context.Context) error { return nil }, func(context.Context, []Source, registryclient.PullTokenChallenge) (registryclient.PullToken, error) {
+		return registryclient.PullToken{}, errors.New("reader node jay2 refused (denied)")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	request := &auth.FetchTokenRequest{Host: "registry.example", Realm: "https://registry.example/token", Service: "registry", Scopes: []string{"repository:team/one:pull"}}
+	for range 2 {
+		if _, err := provider.FetchToken(context.Background(), request); status.Code(err) != codes.Unavailable {
+			t.Fatal(err)
+		}
+	}
+	if got := provider.SourceReason(); !provider.SourceFailed() || got != "base image token for registry.example: reader node jay2 refused (denied)" {
+		t.Fatal(got)
 	}
 }

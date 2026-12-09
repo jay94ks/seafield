@@ -13,7 +13,8 @@
 
 [English README](README.md)
 
-> **상태: 초기 미리보기(MVP).** 1.0 전에는 명령, 파일 형식, 통신 규약이 릴리스 사이에 이전 방법 없이 바뀔 수 있습니다.
+> **상태: 0.1.0, 첫 공개 릴리스.** 버전은 `major.minor.build`입니다. 클러스터 통신 규약이나 저장 데이터의 호환은 major가
+> 오를 때만 깨질 수 있고, 같은 major 안의 minor와 build는 클러스터를 다시 만들지 않고 노드를 한 대씩 바꿔 올립니다.
 
 ## 기능
 
@@ -34,7 +35,8 @@
 
 ## 시작하기
 
-준비물: Linux(amd64, arm64), 앱을 돌릴 서버에는 Docker Engine 28.0 이상, 서버 사이 UDP 7443.
+준비물: Linux(amd64, arm64. 시험한 대상은 Ubuntu LTS), 서버 사이 UDP 7443. 컨테이너는 `sfcd` 패키지에 함께 든
+Seafield 엔진(`sfed`)이 실행하므로 Docker는 필요 없습니다. 설치 패키지(.deb)는 최신 릴리스에서 받습니다.
 
 단일 서버 클러스터를 만들고 서버를 더하고 빼는 전체 순서는 [docs/quick.md](docs/quick.md)에 있습니다.
 PHP + MySQL 예제 앱은 [docs/examples](docs/examples/README.md)에 있습니다.
@@ -43,7 +45,7 @@ PHP + MySQL 예제 앱은 [docs/examples](docs/examples/README.md)에 있습니�
 
 ```sh
 git clone https://github.com/jay94ks/seafield.git
-cd sfcd
+cd seafield
 make            # bin/sfcd, bin/sfcli, bin/sfc-web(웹 UI 포함)
 make test       # 단위 시험
 ```

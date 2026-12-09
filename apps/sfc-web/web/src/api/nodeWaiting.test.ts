@@ -70,3 +70,16 @@ describe('맞추기 실패 원인(#1038)', () => {
     expect(mergeNodes([m], [{ ...s, failureCauses: [{ step: 'managed' }] }])[0].failureCauses).toBeUndefined();
   });
 });
+
+describe('제거된 노드 (qa4: sfcd가 요약에 계속 줌)', () => {
+  const s: DNodeSummary = { node: 'jay1', status: 'retired', state: 'retired', containers: 0, observedAt: 1 };
+  it('state retired·removed면 retired', () => {
+    expect(fromSummary(s).retired).toBe(true);
+    expect(fromSummary({ ...s, state: 'removed', status: 'removed' }).retired).toBe(true);
+    expect(fromSummary({ ...s, state: 'ready', status: 'ready' }).retired).toBeUndefined();
+  });
+  it('가입 정보가 retired여도 retired', () => {
+    expect(mergeNodes([{ id: 'jay1', phase: 'retired', voter: false } as DMember], [])[0].retired).toBe(true);
+    expect(mergeNodes([{ id: 'jay2', phase: 'active', voter: true } as DMember], [])[0].retired).toBeUndefined();
+  });
+});

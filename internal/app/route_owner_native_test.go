@@ -360,8 +360,8 @@ func testManagedCrossTenantRoutes(t *testing.T, ctx context.Context, a *Runtime,
 				delivered, dropped := a.Mesh.PacketCounts()
 				t.Log("actual route packet counts", delivered, dropped)
 				failure := map[string]any{"command": command, "exec": created.ID, "container": native, "exit": result.ExitCode, "want": want, "stdout": stdout.String(), "stderr": stderr.String(), "output_error": fmt.Sprint(outputErr), "local_packets_delivered": delivered, "local_packets_dropped": dropped}
-				failure["admission"] = a.routeAdmission.Load()
-				failure["admission_error"] = a.routeAdmissionError.Load()
+				failure["admission"] = a.routes.admission.Load()
+				failure["admission_error"] = a.routes.admissionError.Load()
 				for node := 0; node < 2; node++ {
 					for name, args := range map[string][]string{"link": {"ip", "-s", "-d", "-j", "link"}, "rule": {"ip", "-j", "rule"}, "routes": {"ip", "-j", "route", "show", "table", "all"}, "nft": {"nft", "-j", "list", "ruleset"}, "conntrack": {"conntrack", "-L", "-o", "extended"}, "netstat": {"cat", "/proc/net/netstat", "/proc/net/snmp"}} {
 						raw, readErr := run(node, nil, args...)
@@ -520,12 +520,12 @@ func testManagedCrossTenantRoutes(t *testing.T, ctx context.Context, a *Runtime,
 			t.Fatal("actual app allocations missing from shared Book")
 		}
 		tuple := services.RouteTuple{Source: sourceAllocation, Destination: destinationAllocation, SourcePort: uint16(route.sourcePort), DestinationPort: uint16(route.port), Protocol: route.number}
-		a.routeMu.Lock()
+		a.routes.mu.Lock()
 		record, found, loadErr := a.loadRouteOwner(ref)
 		core, decodeErr := services.DecodeRouteRuntime(record.Core)
 		flow, exists := core.OriginalFlow(tuple)
 		claim, claimErr := a.storedRouteFlowReceipt(ref, flow)
-		a.routeMu.Unlock()
+		a.routes.mu.Unlock()
 		if loadErr != nil || decodeErr != nil || claimErr != nil || !found || !exists {
 			t.Fatal("actual original route flow was not durable", loadErr, decodeErr, claimErr)
 		}
@@ -822,8 +822,8 @@ func testManagedCrossTenantRoutes(t *testing.T, ctx context.Context, a *Runtime,
 		probe(2, "udp", inputs[0].address, 53100, 40014, 1)
 		for _, original := range flows {
 			wait("product normal flow collection "+original.ref.Name, func() bool {
-				a.routeMu.Lock()
-				defer a.routeMu.Unlock()
+				a.routes.mu.Lock()
+				defer a.routes.mu.Unlock()
 				record, found, err := a.loadRouteOwner(original.ref)
 				if err != nil || !found {
 					return false

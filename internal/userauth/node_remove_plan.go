@@ -47,11 +47,12 @@ func (c Client) NodeDemotePlan(ctx context.Context, peer sfcp.Peer, session acce
 }
 
 var (
-	_ = define(api.NodeRemovePlanMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeQuery) (control.NodeRemovePlan, string) {
+	_ = define(api.NodeRemovePlanMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.NodeQuery) (control.NodeRemovePlan, string) {
 		if !s.manageCluster(view, session) {
 			return control.NodeRemovePlan{}, "denied"
 		}
 		plan, err := s.Policy.PlanNodeRemoval(view.State, session, time.Now().Unix(), q.Node)
+		notMember(ctx, err, q.Node)
 		return plan, planCode(err)
 	})
 	_ = define(api.NodeDemotePlanMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeQuery) (control.NodeVotingPlan, string) {
@@ -63,6 +64,10 @@ var (
 	})
 )
 
+// planCode maps a Policy read error: ErrDenied and ErrInvalid both answer
+// "denied", because an invalid that comes from a target the session cannot
+// see would tell it the target exists; any other error is a state this
+// server could not read ("unavailable").
 func planCode(err error) string {
 	switch {
 	case err == nil:

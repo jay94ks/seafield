@@ -190,6 +190,7 @@ func (s *Server) handleCordon(action string) func(http.ResponseWriter, *http.Req
 			if m == nil {
 				return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such node"}
 			}
+			node = m.ID // a name in the URL acts on its server's id
 			if req.Expected == 0 && m.Cordoned == (action == sfc.ActionCordonNode) {
 				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node is already in that state"}
 			}

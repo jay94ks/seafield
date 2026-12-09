@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +65,9 @@ func structuralSnapshotWrites(t *testing.T, s state.State, writes map[string][]b
 	return next
 }
 
-func TestPermitAppsStructuralReuseComparesWholeCurrentInput(t *testing.T) {
+// The structural recheck follows its declared inputs (catalog and volumes):
+// a change elsewhere reuses the last success, a change there rechecks.
+func TestPermitAppsStructuralReuseFollowsItsInputs(t *testing.T) {
 	f, _, q := permitDecodeFixture(t)
 	permitAppsDecoded.Store(nil)
 	if _, err := f.p.ReadApps(f.s); err != nil {
@@ -75,7 +78,8 @@ func TestPermitAppsStructuralReuseComparesWholeCurrentInput(t *testing.T) {
 	if _, err := f.p.ReadApps(f.s); err != nil || decoded.current.Load() != original {
 		t.Fatal("identical structural input was not reused", err)
 	}
-	// Equal ordinals are not identities: both forks start at the same state.
+	// A rebuilt tree (a decoded snapshot) has new marks: it rechecks, and
+	// equal ordinals are not identities.
 	key := q.Task.Key
 	originalValue := f.s.Object(key).Value
 	a := structuralSnapshotWrites(t, f.s, map[string][]byte{key: []byte(originalValue + " ")})
@@ -86,12 +90,26 @@ func TestPermitAppsStructuralReuseComparesWholeCurrentInput(t *testing.T) {
 	if _, err := f.p.ReadApps(a); err != nil {
 		t.Fatal(err)
 	}
-	first := decoded.current.Load()
-	if _, err := f.p.ReadApps(b); err != nil || decoded.current.Load() == first || decoded.current.Load().objects[key].Value != originalValue+"  " {
-		t.Fatal("same-index different bytes reused structural success", err)
+	if _, err := f.p.ReadApps(b); err != nil || decoded.current.Load() == original {
+		t.Fatal("a rebuilt tree reused structural success", err)
+	}
+	// A committed write outside the inputs keeps their marks: reused.
+	rebuilt := decoded.current.Load()
+	outside := state.Command{Kind: state.Module, Actor: "anchor", Epoch: b.ModuleEpoch(), RequestID: "outside-inputs", Key: "control/zz-outside", Value: "x"}
+	c, result, err := state.ApplyReduced(b, b.Index()+1, outside, nil, func(state.State, state.Command) (map[string][]byte, state.Code) {
+		return map[string][]byte{"control/zz-outside": []byte("x")}, state.Applied
+	})
+	if err != nil || result.Code != state.Applied || c.ObjectsID() == b.ObjectsID() {
+		t.Fatal("outside write", result, err)
+	}
+	if _, err := f.p.ReadApps(c); err != nil || decoded.current.Load() != rebuilt {
+		t.Fatal("a write outside the inputs rechecked", err)
 	}
 	good := decoded.current.Load()
 	bad := structuralSnapshotWrites(t, b, map[string][]byte{CatalogKey: []byte(b.Object(CatalogKey).Value + " ")})
+	if !strings.HasPrefix(CatalogKey, "control/access") {
+		t.Fatal("the catalog book moved out of the declared inputs")
+	}
 	if _, err := f.p.ReadApps(bad); err == nil || decoded.current.Load() != good {
 		t.Fatal("changed Catalog bypassed validation or poisoned last success")
 	}

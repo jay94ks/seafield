@@ -316,9 +316,13 @@ func TestReservationOnDefaultLimitDecodes(t *testing.T) {
 	if _, err = stored.WithServerDefaults(map[string][32]byte{"node-a": public(f.b)}).Encode(); err == nil {
 		t.Fatal("reservation under another server key encoded")
 	}
-	// a tenant limit is still required at decode
-	bad := bytes.Replace(raw, []byte(`"Tenant":"first","Node":"node-a","Owner"`), []byte(`"Tenant":"other","Node":"node-a","Owner"`), 1)
-	if _, err = DecodeQuotas(bad); err == nil {
-		t.Fatal("decoded a reservation without its tenant limit")
+	// a tenant with no limit of its own shares the node-wide one
+	shared := bytes.Replace(raw, []byte(`"Tenant":"first","Node":"node-a","Owner"`), []byte(`"Tenant":"other","Node":"node-a","Owner"`), 1)
+	other, err := DecodeQuotas(shared)
+	if err != nil {
+		t.Fatal("a reservation on the shared node-wide limit does not decode:", err)
+	}
+	if _, err = other.WithServerDefaults(map[string][32]byte{"node-a": owner}).Encode(); err != nil {
+		t.Fatal(err)
 	}
 }

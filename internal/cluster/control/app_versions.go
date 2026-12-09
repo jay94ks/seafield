@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 
@@ -42,6 +43,9 @@ type AppRevisionView struct {
 
 type AppFieldOverlay = deployment.AppFieldOverlay
 
+// maxAppVersions is how many versions one app's history keeps.
+const maxAppVersions = 128
+
 type appVersion struct {
 	AppRevisionView
 	Body      []byte            `json:",omitempty"`
@@ -74,8 +78,14 @@ func captureAppVersion(entry appEntry) (appEntry, error) {
 			return entry, nil
 		}
 	}
-	if entry.LastVersion == math.MaxUint64 || len(entry.Versions) >= 128 {
+	if entry.LastVersion == math.MaxUint64 {
 		return entry, ErrCatalog
+	}
+	// The history keeps the newest maxAppVersions versions: the oldest goes
+	// so the next deploy is never refused for a full history (근본 수정 6).
+	// The version being captured is newer than all of them.
+	if n := len(entry.Versions) - maxAppVersions + 1; n > 0 {
+		entry.Versions = slices.Clone(entry.Versions[n:])
 	}
 	blueprint := execution.Blueprint()
 	scope := blueprint.Scope()
@@ -123,57 +133,76 @@ func captureAppVersion(entry appEntry) (appEntry, error) {
 	return entry, nil
 }
 
-func validAppVersions(entry appEntry) bool {
-	if len(entry.Versions) > 128 {
-		return false
+func validAppVersions(entry appEntry) bool { return appVersionsRefusal(entry) == "" }
+
+// appVersionsRefusal names the first check the app's version history fails,
+// with the version's revision; it is "" when the history is valid.
+func appVersionsRefusal(entry appEntry) string {
+	if len(entry.Versions) > maxAppVersions {
+		return fmt.Sprintf("TOO_MANY(%d)", len(entry.Versions))
 	}
 	scope := entry.Inventory.Scope()
 	previous := uint64(0)
 	operations := map[string]bool{}
 	for _, v := range entry.Versions {
-		if v.Revision == 0 || v.Revision <= previous || v.Revision > entry.LastVersion || v.Tenant != scope.Tenant || v.App != scope.App || v.Deployment != scope.Deployment || v.Plan == ([32]byte{}) || !lifecycle.ValidID(v.SubmittedBy) || !lifecycle.ValidID(v.Operation) || operations[v.Operation] || v.CompletedAt != 0 && v.CompletedAt < v.AcceptedAt || len(v.Overlays) > 128 {
-			return false
+		at := func(code string) string { return fmt.Sprintf("%s(revision=%d)", code, v.Revision) }
+		switch {
+		case v.Revision == 0 || v.Revision <= previous || v.Revision > entry.LastVersion:
+			return at("REVISION_ORDER")
+		case v.Tenant != scope.Tenant || v.App != scope.App || v.Deployment != scope.Deployment:
+			return at("SCOPE")
+		case v.Plan == ([32]byte{}) || !lifecycle.ValidID(v.SubmittedBy) || !lifecycle.ValidID(v.Operation):
+			return at("IDENTITY")
+		case operations[v.Operation]:
+			return at("OPERATION_REPEATED")
+		case v.CompletedAt != 0 && v.CompletedAt < v.AcceptedAt:
+			return fmt.Sprintf("COMPLETED_BEFORE_ACCEPTED(revision=%d accepted=%d completed=%d)", v.Revision, v.AcceptedAt, v.CompletedAt)
+		case len(v.Overlays) > 128:
+			return at("TOO_MANY_OVERLAYS")
 		}
 		switch v.Status {
 		case "Planned", "Applying", "Verifying", "Unknown", "Paused", "Failed", "Succeeded", "Stopping", "Closed", "Retired":
 		default:
-			return false
+			return at("STATUS")
 		}
 		if v.Source != "upload" && v.Source != "cd" && v.Source != "move" || v.Source != "cd" && v.Automatic || v.Commit != "" && (len(v.Commit) != 40 || !lowerHex(v.Commit)) {
-			return false
+			return at("SOURCE")
 		}
 		if v.OriginalRetained {
 			if len(v.Body) == 0 || len(v.Body) > deployment.ArtifactMaxBytes || v.Length != len(v.Body) || v.Digest != sha256.Sum256(v.Body) {
-				return false
+				return at("BODY")
 			}
 		} else if len(v.Body) != 0 || v.Length != 0 || v.Digest != ([32]byte{}) || len(v.Overlays) != 0 {
-			return false
+			return at("BODY")
 		}
 		if len(v.Overlays) == 0 {
 			if v.OverlayLength != 0 || v.OverlayDigest != ([32]byte{}) {
-				return false
+				return at("OVERLAYS")
 			}
 		} else {
 			raw, _ := json.Marshal(v.Overlays)
 			if len(raw) > deployment.ArtifactMaxBytes || v.OverlayLength != len(raw) || v.OverlayDigest != sha256.Sum256(raw) {
-				return false
+				return at("OVERLAYS")
 			}
 		}
 		for _, overlay := range v.Overlays {
 			if !deployment.AllowedAppOverride(overlay.Path) || !json.Valid(overlay.Value) || overlay.Revision == 0 || !lifecycle.ValidID(overlay.Actor) {
-				return false
+				return at("OVERLAYS")
 			}
 		}
 		if len(v.LocalBody) == 0 {
 			if v.LocalRevision != 0 || v.LocalActor != "" || v.LocalDigest != ([32]byte{}) || v.LocalLength != 0 {
-				return false
+				return at("LOCAL_BODY")
 			}
 		} else if !v.OriginalRetained || v.LocalRevision == 0 || !lifecycle.ValidID(v.LocalActor) || len(v.LocalBody) > deployment.ArtifactMaxBytes || v.LocalLength != len(v.LocalBody) || v.LocalDigest != sha256.Sum256(v.LocalBody) {
-			return false
+			return at("LOCAL_BODY")
 		}
 		previous, operations[v.Operation] = v.Revision, true
 	}
-	return len(entry.Versions) == 0 || previous == entry.LastVersion
+	if len(entry.Versions) != 0 && previous != entry.LastVersion {
+		return fmt.Sprintf("LAST_VERSION(last=%d newest=%d)", entry.LastVersion, previous)
+	}
+	return ""
 }
 
 func lowerHex(text string) bool {

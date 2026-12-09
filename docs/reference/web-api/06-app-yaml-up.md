@@ -3,9 +3,12 @@
 `POST /t/{t}/apps/deploy` `{opId, yaml, digest?, deployment?, node?, prune?}` → `{op}`
 
 - `digest`는 yaml의 SHA-256 hex다. 미리보기 뒤 yaml이 바뀌었으면 409 `digest-mismatch`.
+- `deployment`를 비우고 app.yaml에도 `x-sfc.deployment`가 없으면 sfcd 계획이 고른 것(그 앱의 지금 deployment, 없으면 앱 이름)을 쓴다. CLI와 같다.
 - 데몬이 계획으로 앱 이름을 확인한 뒤 `begin-app-upload` → `put-app-part`(조각마다) → `begin-app`을 차례로 보낸다. 단계마다 별도 원 operation(id `<opId>.<n>`, `parent`=opId)으로 **저장한 뒤 보낸다**. 업로드 ID는 `web-<opId>`.
-- 묶음 op: `action:"deploy"`, `target`=앱, `step`(다음 단계)/`steps`(전체). state는 모든 단계 적용 시 `applied`, 단계가 실패/거부되면 그 상태, 단계 결과가 불명이면 `unknown`(`errorCode:"step-unknown"`).
+- 묶음 op: `action:"deploy"`, `target`=앱, `step`(다음 단계)/`steps`(전체). state는 모든 단계 적용 시 `applied`, 단계가 실패/거부되면 그 상태, 단계 결과가 불명이면 `unknown`(`errorCode:"step-unknown"`). 앱의 앞 배포가 아직 끝나지 않아(Applying·Verifying 등) begin-app이 거절되면 `errorCode:"earlier-deployment-unsettled"`이고 `blocker:{operation, status}`(그 앞 배포의 ID와 상태)가 붙는다. 화면은 "앞 배포 <operation>이 아직 <status>예요. 끝나기를 기다리거나 앱을 내린 뒤 다시 배포하세요"처럼 알린다(sfcli와 같은 안내).
+- `applied`는 sfcd가 begin-app을 받았다는 뜻이고, 앱 작업은 그 뒤에도 Applying·Verifying으로 이어진다. 그래서 일반 배포 op에는 `rollout:{state, status, checkedAt}`이 붙는다. `state`는 `applying`(아직 진행), `succeeded`, `failed`, `superseded`(뒤 배포가 앱을 가져감), `gone`(앱이 내려감), `unknown`(일주일 동안 읽지 못함)이고 `status`는 sfcd 작업 상태 그대로다. 웹 감시(30초)가 앱을 읽어 정하고, "배포 완료" 알림(`deploy-done`)은 `succeeded`일 때, `failed`면 "배포 실패"(`deploy-failed`, 오류)를 보낸다. 화면은 `applied` + `rollout.state: applying`을 "적용 중"으로 보여야 한다(완료가 아님). 자동화 계정이 없으면 감시가 읽지 못해 `applying`에 머문다.
 - **이어 하기**: 같은 opId·같은 내용으로 다시 보내면 다음 단계부터 이어 간다(새로고침 뒤 이어 올리기). 불명 단계는 `POST /ops/<opId>.<n>/result`로 먼저 정산한다. 묶음 op 자체에는 result/resume이 없다(409 `job`). 업로드가 사라졌으면 409 `upload-missing`.
+- **태그가 옮겨진 서비스** (image-tags 5단계, 설계): 끝난 배포 묶음 op(`step`=`steps`, 단독 컨테이너·볼륨 옮기기·로컬 서비스 묶음 제외)를 `GET /ops/{id}`로 읽으면, 데몬이 sfcd `app-operation`(operation = 업로드 ID)을 물어 `tagMoved:[{service, from, to, refused?}]`를 싣는다. `service`는 앱 안 서비스 인스턴스(`web`, `web/2`), `from`은 돌던 컨테이너의 digest, `to`는 이번 배포가 해석한 digest(둘 다 `repo@sha256:…`). `refused`가 없으면 다시 만들었고(사유 `IMAGE_TAG_MOVED`), 있으면 재계획 전체를 막은 계획 코드(`ROLLING_DEPENDENCY_CONFLICT`, `ROLLING_RETAINED_PRODUCER`, `ORIGINAL_OPERATION_PENDING` 등, 코드가 없으면 `TRANSITION_REQUIRED`)로 모든 줄에 같고 돌던 컨테이너가 그대로다(배포 실패 아님). sfcd는 그 배포가 앱의 지금 배포일 때만 채운다. 클러스터 전체에 기능 `app-task-image-digest` v2가 켜지기 전, 옮겨진 서비스가 없을 때, sfcd를 읽지 못했을 때는 칸이 없다. 목록(`GET /ops`)에는 싣지 않는다.
 - 올리는 것은 yaml이 아니라 sfcd가 계획에서 돌려준 산출물(blueprint)이다. CLI와 같다. 산출물이 digest와 맞지 않으면 502 `plan-invalid`.
 
 ### 비밀번호 묶음 승인 (UI-72)

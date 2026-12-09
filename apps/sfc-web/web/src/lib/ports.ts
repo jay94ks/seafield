@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { tr } from '../i18n';
 
 // 서비스 ports 한 줄을 짧은 글 모양으로 바꾼다(docs/architecture/app-and-cluster-spec.md '서비스의 호스트 포트 직접 공개').
 // 짧은 모양 "127.0.0.1:18080:8080/tcp"는 그대로, 긴 모양 {target, published, host_ip, protocol}은 같은 뜻의 짧은 글로.
@@ -50,5 +51,5 @@ export function parsePort(text: string): PortParts | undefined {
 /** 미리 보기 '노드에 공개' 칸 글 */
 export function publishText(p: PortParts): string {
   const host = p.host ? (p.host.includes(':') ? `[${p.host}]` : p.host) : '';
-  return p.published ? `${host ? `${host}:` : ''}${p.published}` : `${host ? `${host} · ` : ''}노드가 고름`;
+  return p.published ? `${host ? `${host}:` : ''}${p.published}` : tr('{v}노드가 고름', { v: host ? `${host} · ` : '' });
 }

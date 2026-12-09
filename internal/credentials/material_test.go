@@ -146,8 +146,10 @@ func TestProtectedReferenceAndAmbiguousCredentialSelection(t *testing.T) {
 	if c, err := Select(u, access.Password, ""); err != nil || c.ID != "first" {
 		t.Fatal(c, err)
 	}
+	// A turned-off account is still selected: Backend.Verify refuses it
+	// with ErrUserDisabled once the secret matched.
 	u.Enabled = false
-	if _, err := Select(u, access.Password, "first"); err == nil {
-		t.Fatal("disabled account")
+	if c, err := Select(u, access.Password, "first"); err != nil || c.ID != "first" {
+		t.Fatal("turned-off account", c, err)
 	}
 }

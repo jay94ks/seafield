@@ -27,8 +27,10 @@ export interface DSession {
   user: DUserView;
   tenants: DTenantView[];
   expiresAt: string;
-  method: 'password' | 'token' | 'key' | 'private-key';
+  method: 'password' | 'token' | 'key' | 'private-key' | 'recovery';
   rootRevision?: number;
+  /** 클러스터 ID(64자 hex)와 웹이 가진 표시 이름(#1133). 바꾸기는 PUT /system/cluster-name */
+  cluster?: { id: string; displayName?: string; revision: number };
 }
 
 /** sfcd userauth.Ticket(camel). [32]byte는 hex, 시각은 Unix 초. */
@@ -65,10 +67,15 @@ export interface DOwnCredentials extends DUserRecord {
   accountRevision: number;
   /** 클러스터 ID(64자 hex). 본인 add-credential 증명 바이트에 들어간다(#642) */
   clusterId?: string;
+  /** 키·비밀번호·카드를 가진 적이 있는지. false거나 없으면 첫 수단과 함께 복구 카드를 받는다 (web-api 65) */
+  primarySeen?: boolean;
 }
 
 export interface DMember {
+  /** 노드 내부 id(16자리 16진수). 화면에는 name을 보인다 */
   id: string;
+  /** 사람이 부르는 노드 이름 */
+  name?: string;
   key: string;
   endpoint: string;
   /** 노드 고정 주소(10.254.240.0/20, sfcd가 정함, TUN 망 터널 주소로 씀). 없으면 빠진다(#584) */
@@ -187,7 +194,10 @@ export interface DForwardBlock {
   chain: string;
 }
 export interface DNodeSummary {
+  /** 노드 내부 id */
   node: string;
+  /** 노드 이름(화면 표시) */
+  name?: string;
   /** 클러스터 전체 보기에서만: 다른 방화벽이 컨테이너·TUN 연결을 막을 수 있는 곳 */
   forwardBlocks?: DForwardBlock[];
   /** 이 노드가 지금 빌드할 수 있는지(#693). reason은 enabled=false일 때만: ENGINE_BUILD_OFF · WORKLOAD_OFF · UNKNOWN */
@@ -390,7 +400,8 @@ export interface DDiskBundle {
   device?: string;
   state: 'ok' | 'degraded' | 'missing' | 'syncing' | string;
   syncPercent?: number;
-  members: { disk: string; part?: string; serial?: string; wwn?: string; size?: number; state: 'ok' | 'missing' | 'syncing' | string }[] | null;
+  /** nameReused: 빠진 구성원의 기록된 디스크 이름을 지금 다른 디스크가 쓴다 (#1344) */
+  members: { disk: string; part?: string; serial?: string; wwn?: string; size?: number; state: 'ok' | 'missing' | 'syncing' | string; nameReused?: boolean }[] | null;
 }
 export interface DDiskRecord {
   uuid: string;
@@ -409,6 +420,57 @@ export interface DFirewallRule {
   /** 출처 prefix. 비면 모든 곳 */
   from: string[];
   comment?: string;
+  /** 클러스터 규칙만: 노드가 덮을 수 없음(판정 순서 2번) */
+  required?: boolean;
+}
+/** 클러스터 방화벽 (cluster-firewall, GET/POST /firewall, 시스템 관리자). id는 c1, c2, … */
+/** 백업 저장소 (GET /backup-stores, devel/design/backup-stores.md). 0.1.0은 node-path만, s3는 0.1.1 */
+export interface DBackupStoreKind {
+  kind: 'node-path' | 's3';
+  available: boolean;
+  since?: string;
+}
+export interface DBackupStore {
+  /** NODE/NAME */
+  id: string;
+  node: string;
+  name: string;
+  kind: 'node-path' | 's3';
+  /** 시스템 관리자에게만. 비면 노드 기본 백업 디렉터리 */
+  path?: string;
+  default: boolean;
+  /** 기본 저장소가 아직 Book에 기록되지 않았으면 false (모든 테넌트 · 보존 개수 없음) */
+  recorded: boolean;
+  allTenants: boolean;
+  tenants: string[];
+  /** 데이터 저장소마다 남길 백업 개수. 0이면 모두 */
+  keep: number;
+  backups: number;
+  bytes: number;
+  revision: number;
+  /** 이 저장소에 파일이 남은 백업의 데이터 저장소 (시스템 관리자 읽기에만) */
+  users: DBackupStoreUser[];
+}
+export interface DBackupStoreUser {
+  tenant: string;
+  app: string;
+  volume: string;
+  backups: number;
+  bytes: number;
+  /** 가장 최근 백업을 시작한 유닉스 초 */
+  last: number;
+}
+export interface DBackupStores {
+  revision: number;
+  admin: boolean;
+  kinds: DBackupStoreKind[];
+  stores: DBackupStore[];
+}
+export interface DClusterFirewall {
+  revision: number;
+  policy: 'return' | 'drop';
+  rules: DFirewallRule[];
+  maxRules?: number;
 }
 export interface DFirewallLocked {
   name: string;
@@ -420,7 +482,8 @@ export interface DFirewall {
   node: string;
   managed: boolean;
   revision: number;
-  policy?: 'return' | 'drop';
+  /** inherit = 클러스터 값 따름 (#762) */
+  policy?: 'inherit' | 'return' | 'drop';
   rules: DFirewallRule[];
   maxRules?: number;
   locked: DFirewallLocked[];
@@ -432,12 +495,17 @@ export interface DFirewall {
   forwardBlocks?: DForwardBlock[];
   applied: boolean;
   applyError?: string;
+  /** 지금 걸린 정책 (policy inherit면 클러스터 값, #762) */
+  effective?: 'return' | 'drop';
+  /** 이 노드가 적용 중인 클러스터 값 */
+  cluster?: { revision: number; policy: 'return' | 'drop'; rules: DFirewallRule[] };
 }
 export interface DFirewallDelta {
   add?: DFirewallRule[];
   update?: DFirewallRule[];
   delete?: string[];
-  policy?: 'return' | 'drop';
+  /** 노드만 inherit(클러스터 값 따름)을 받는다 */
+  policy?: 'inherit' | 'return' | 'drop';
 }
 export interface DFirewallChange {
   operation: string;
@@ -521,6 +589,8 @@ export interface DRaftStatus {
   voters?: number;
   quorum?: number;
   respondingVoters?: number;
+  /** sfcd의 과반 판단. follower에서 respondingVoters는 자신과 리더만 셈 */
+  quorumHeld?: boolean;
   stale: boolean;
   servers: DRaftServer[] | null;
   lastSnapshotIndex?: number;
@@ -541,10 +611,27 @@ export interface DCredential {
   createdAt?: string;
   createdBy?: string;
   lastUsedAt?: string;
-  expiresAt?: string;
+  expiresAt?: string | number;
   /** 토큰 끝 4자리 */
   tail?: string;
   approvalKey?: boolean;
+  /** method recovery-card 줄만 (web-api 65). 칸 값은 어디에도 없다 */
+  /** /users/{u}(시스템 관리자)는 serial 전체와 Unix 초 issuedAt. 화면은 앞 4자만 보인다 */
+  recovery?: { serialPrefix?: string; serial?: string; issuedAt: string | number; failures?: number; locked?: boolean } | null;
+  /** method compat-password 줄만 (#1356 외부 도구용 비밀번호). expiresAt은 이 줄에서 Unix 초(0·없음 = 만료 없음) */
+  purposes?: string[] | null;
+  tenants?: string[] | null;
+  cluster?: boolean;
+  readOnly?: boolean;
+  revision?: number;
+  /** method compat-token 줄만: bearer | pair, pair의 refresh 만료(Unix 초 또는 ISO), 꺼진 까닭 */
+  tokenFormat?: string;
+  refreshExpiresAt?: string | number;
+  /** 꺼진 까닭: refresh-reused = 이미 쓴 refresh가 다시 쓰여 도난 의심으로 꺼짐 */
+  disabledReason?: string;
+  disabledAt?: string | number;
+  /** method compat-federation 줄만 (외부 JWT 교환 규칙, sfcd #1474). 키는 공개 부분만 */
+  federation?: { issuer: string; audience: string; claims?: { name: string; value: string; prefix?: boolean }[] | null; keys?: { kid: string; alg: string; jwk?: unknown }[] | null; maxAccessSeconds?: number } | null;
 }
 export interface DUserRecord {
   id: string;
@@ -591,7 +678,7 @@ export interface DTenantRetirement {
 export interface DResourceEntry {
   key: string;
   tenant: string;
-  network?: { name: string; kind: 'bridge' | 'tun'; cidr: string; nodes: string[] | null; revision: number; dns?: { zone: string; enabled: boolean; revision: number; upstreamMode?: 'follow' | 'own' | string; upstreams?: string[] | null; ttl?: number; negativeTtl?: number; reverse?: boolean; resolver?: string }; members?: DNetworkMember[] | null; toggles?: string[] | null; apps?: number; standalones?: number };
+  network?: { name: string; kind: 'bridge' | 'tun'; cidr: string; nodes: string[] | null; revision: number; dns?: { zone: string; enabled: boolean; revision: number; upstreamMode?: 'follow' | 'own' | string; upstreams?: string[] | null; ttl?: number; negativeTtl?: number; reverse?: boolean; resolver?: string }; members?: DNetworkMember[] | null; toggles?: string[] | null; apps?: number; standalones?: number; packetQueue?: { packets: number; bytes: number } };
   route?: { host: string; path: string; app: string; service: string; port: number; revision: number };
   limit?: { node: string; cpus: number; memoryBytes: number; maxContainers: number; revision: number; nodeCpus?: number; nodeMemoryBytes?: number };
   /** 가상 브릿지 (UI-5D, #704). state는 이 테넌트 기준 */
@@ -656,7 +743,19 @@ export interface DDashboard {
   asOf: string;
 }
 
-export interface DTask {
+/** 태그 이미지의 digest 상태 (devel/design/image-tags.md ‘웹 응답 필드’, 5단계). 값이 없으면 화면에 보이지 않는다 */
+export interface DImageFreshness {
+  /** 컨테이너를 만들 때 쓴 digest */
+  imageDigest?: string;
+  /** 지금 태그가 가리키는 digest(마지막 해석) */
+  imageLatest?: string;
+  /** imageDigest와 imageLatest가 다름: 같은 app.yaml로 다시 배포하면 재생성 */
+  imageUpdate?: boolean;
+  /** 저장소에 묻지 못해 노드의 로컬 사본으로 만든 경우 */
+  imageSource?: 'registry-unreachable' | 'registry-missing';
+}
+
+export interface DTask extends DImageFreshness {
   tenant: string;
   app: string;
   service: string;
@@ -703,6 +802,24 @@ export interface DAppPlan {
   diff?: string;
   /** diff:true면 바뀐 항목을 sfcd 순서로(Z9, #932). interruption은 교체 동안 서비스가 멈추는 까닭의 sfcd 코드 */
   changes?: DPlanChange[] | null;
+  /** diff:true: 클러스터 도메인 아래에서 아직 승인을 기다리는 route host(배포는 되지만 승인 전에는 트래픽이 없다, #1206) */
+  waitingHosts?: string[] | null;
+  /** diff:true: 배포가 더하거나 바꾸거나 지우는 인그레스 트리 slot(sfcd AppDiff.IngressSlots). 바뀌지 않은 slot은 없다 */
+  ingressSlots?: DIngressSlotChange[] | null;
+}
+export interface DIngressSlotEntry {
+  id: string;
+  off?: boolean;
+  weight?: number;
+  target: { kind: string; tenant?: string; name: string; service?: string; port?: number; network?: string };
+}
+export interface DIngressSlotChange {
+  change: 'add' | 'change' | 'remove';
+  address: { host: string; ports?: number[] | null; path: string };
+  entries?: DIngressSlotEntry[] | null;
+  before?: DIngressSlotEntry[] | null;
+  /** 그 주소에 손으로 만든 slot이 있어 배포가 INGRESS_MANUAL_CONFLICT로 멈춘다 */
+  manual?: boolean;
 }
 export interface DPlanChange {
   /** Create · Keep · Replace · RuntimeUpdate · MoveRequired · Remove */
@@ -777,6 +894,10 @@ export interface DVolumeBackup {
   /** 데몬은 유닉스 초(int64). 화면용으로는 endpoints가 ISO 문자열로 바꾼다 */
   createdAt: number | string;
   failure?: string;
+  /** 백업 저장소 이름 (그 노드의). 없으면 default */
+  store?: string;
+  /** "retention": 저장소 보존 개수로 지워짐 */
+  deletedBy?: string;
 }
 /** 복원 행. phase: Reserved/Cancelling/Restored/Cancelled */
 export interface DVolumeRestore {
@@ -924,7 +1045,6 @@ export interface DLifecycleVersion {
   /** 원본 sha256 hex */
   digest: string;
   length: number;
-  modules: { path: string; version: string }[] | null;
 }
 /** 상태 검사 스크립트(이름 하나, 버전 묶음). GET /t/{t}/lifecycle-scripts 의 L */
 export interface DLifecycle {
@@ -965,10 +1085,9 @@ export interface DLifecyclePolicy {
   tenant: string;
   revision: number;
   enabled: boolean;
-  build: { nodes: string[] | null; targets: string[] | null; image: string; toolchain: string; maxJobs: number; nanoCPU: number; memoryBytes: number; workspaceBytes: number; artifactBytes: number; timeoutMS: number };
-  execution: { maxConcurrent: number; timeoutMS: number; nanoCPU: number; memoryBytes: number; maxPIDs: number; outputBytes: number; probeBytes: number; capabilities: string[] | null };
-  resolver: { allowPackages: string[] | null; denyPackages: string[] | null; modules: { path: string; version: string; digest: string; length: number }[] | null; sourceCacheBytes: number };
-  compiledCacheBytes: number;
+  /** 원문 최대 크기 1 B~256 KiB */
+  sourceBytes: number;
+  execution: { maxConcurrent: number; timeoutMS: number; memoryBytes: number; outputBytes: number; probeBytes: number; capabilities: string[] | null };
 }
 
 export interface DRegistryLimits {
@@ -984,6 +1103,8 @@ export interface DRegistryLimits {
 export type RegistryStatus = 'serving' | 'pending' | 'draining' | 'stopping' | 'stopped' | 'deleted';
 export interface DRegistry {
   tenant: string;
+  /** 클러스터 화면(GET /cluster/registries) 행만: 모든 테넌트 수와 끄지 않은 테넌트 수(#1231) */
+  tenants?: { enabled: number; total: number };
   id: string;
   name: string;
   /** TLS authority (host[:port]) */
@@ -1007,14 +1128,20 @@ export interface DRegistry {
   limits?: DRegistryLimits;
   /** 정리 작업 요약(#242) */
   maintenance?: DRegistryMaintenance;
-  /** 인그레스 맵핑(UI-80I, set-registry-ingress). 없으면 꺼짐 */
-  ingress?: DRegistryIngress | null;
-  /** 인그레스 변경의 expected(revision과 따로) */
-  ingressRevision?: number;
-  /** 카드의 처음 값(빈 칸은 이 값) */
+  /** 트리 registry/forward:v1 자리 Config의 기본 한도(#1178) */
   ingressDefaults?: { limits: DRouteLimits; blobLimits: DRouteLimits };
-  /** 맵핑된 노드가 route를 열지 못한 까닭(#1080) */
-  ingressProblem?: { node: string; code: string; at: string };
+  /** 클러스터 내장 저장소(tenant 빈 값, #1146). 테넌트 목록에서는 읽기만 하고 켜고 끄기만 한다 */
+  cluster?: boolean;
+  /** 이 테넌트가 끈 클러스터 저장소 */
+  disabled?: boolean;
+}
+/** 클러스터 저장소 전용 Volume (GET /cluster/registries/{id}/volume, #1148) */
+export interface DClusterRegistryVolume {
+  name: string;
+  node: string;
+  phase: string;
+  capacityBytes?: number;
+  revision: number;
 }
 export interface DRouteLimits {
   timeoutMS: number;
@@ -1022,35 +1149,6 @@ export interface DRouteLimits {
   responseMS: number;
   bodyBytes: number;
   requests: number;
-}
-export interface DRegistryIngress {
-  node: string;
-  gateway: 'external' | 'local' | string;
-  limits: DRouteLimits;
-  blobLimits: DRouteLimits;
-}
-/** GET /t/{t}/registries/{id}/ingress: 카드의 실시간 부분 */
-export interface DRegistryIngressLive {
-  ingress: DRegistryIngress | null;
-  ingressRevision: number;
-  ingressProblem?: { node: string; code: string; at: string };
-  route: {
-    node: string;
-    ready: boolean;
-    draining: boolean;
-    generation: number;
-    error?: string;
-    listeners: { id: string; address: string; tls: boolean }[];
-    observedAt?: string;
-    connections?: number;
-    requests?: number;
-    failures?: Record<string, number>;
-    windowSeconds?: number;
-  } | null;
-  errors: { at: string; status: number; method: string; path: string; reason: string; ms: number; source: string }[];
-  limits: { node: string; maxRequests: number; bufferBytes: number; routeRequests: number } | null;
-  /** 시스템 관리자에게만 */
-  gateways?: { node: string; external: { enabled: boolean; tlsPorts: number[] }; local: { enabled: boolean; tlsPorts: number[] } }[];
 }
 /** GET /t/{t}/image-trust */
 export interface DTrustUse {
@@ -1080,6 +1178,8 @@ export interface DImageTrust {
 
 export interface DOp {
   id: string;
+  /** 일반 배포 op의 앱 작업 (web-api 06, #1519) */
+  rollout?: import('./types').DeployRollout | null;
   requestId?: string;
   /** 한 묶음으로 보낸 변경의 표시용 ID(UUID v4) */
   batch?: string;
@@ -1090,8 +1190,12 @@ export interface DOp {
   target?: string;
   state: 'applied' | 'failed' | 'rejected' | 'unknown' | 'pending' | 'running';
   errorCode?: string;
+  /** rejected일 때 sfcd가 준 거절 이유 코드(04-operation.md, 예: FEATURE_UNAVAILABLE) */
+  refusal?: string;
   resultFound?: boolean;
   resultCode?: number;
+  /** resultCode 51(NotMet)일 때 sfcd가 남긴 이유 영어 문장(200바이트 이하). 그대로 보여 준다(04-operation.md) */
+  resultReason?: string;
   index?: number;
   revision?: number;
   submittedAt: string;
@@ -1107,6 +1211,10 @@ export interface DOp {
   revert?: 'here' | 'link' | 'no';
   /** 이 op가 되돌린 op */
   revertOf?: string;
+  /** 같은 app.yaml 재배포에서 태그가 옮겨져 다시 만든 서비스(IMAGE_TAG_MOVED, image-tags 5단계). service는 앱 안 서비스 인스턴스(web · web/2), from·to는 repo@sha256:…, refused면 다시 만들지 못한 까닭 코드 */
+  tagMoved?: { service: string; from: string; to: string; refused?: string }[] | null;
+  /** 앞 배포가 아직 끝나지 않아 거절됨(errorCode earlier-deployment-unsettled): 그 앞 배포 ID·상태 (web-api 06) */
+  blocker?: { operation: string; status: string } | null;
 }
 export interface DGroupApproval {
   realm: string;
@@ -1277,6 +1385,8 @@ export interface DStandalone {
   operation?: string;
   /** 앱 서비스 설정을 가져와 만들었을 때 그 출처(웹 서버가 bbolt에 보관, applied된 up에서만). CLI로 만든 것은 없음 */
   importedFrom?: { app: string; deployment?: string; service: string; items: string[]; by: string; at: number };
+  /** 영구 단독 컨테이너의 자동 배포 상태(앱 apps[].cd와 같은 모양, #1160). 없으면 빠진다 */
+  cd?: DAppView['cd'];
 }
 export interface DStandalonePlan {
   name: string;
@@ -1320,6 +1430,8 @@ export interface DNetworkMember {
   resolver?: string;
   /** 이 노드의 관리 DNS 반영 상태(#625). ready는 지금 정책 revision을 반영했는지, 모르면 없음 */
   dns?: { state: string; ready?: boolean; resolvers?: string[] | null };
+  /** 이 노드가 실제로 쓰는 패킷 큐(노드 한도 · 테넌트 한도 · 망 설정 중 가장 낮은 값, 31-ui-50-51.md) */
+  packetQueue?: { queuePackets: number; queueBytes: number };
 }
 /** GET /t/{t}/networks/{name}/change */
 export interface DNetworkChange {
@@ -1624,6 +1736,8 @@ export interface DRegistryCARef {
 /** 외부 저장소 정의(source) 행 (sfcd 실제 계약, #232). 시각은 Unix 초 */
 export interface DExternalRegistry {
   id: string;
+  /** 클러스터 화면(GET /cluster/external-registries) 행만: 모든 테넌트 수와 쓰는 테넌트 수(#1231) */
+  tenants?: { enabled: number; total: number };
   authority: string;
   /** 정확한 경로, prefix/**, ** 중 하나 */
   repository: string;
@@ -1909,7 +2023,7 @@ export interface DTaskPort {
   /** 노드 포트로 공개한 실제 바인딩(Docker inspect PortBindings, 노드가 고른 포트도 실제 값). 데몬 계약 요청 중 */
   published?: { hostIp?: string; hostPort: string }[];
 }
-export interface DTaskDetail {
+export interface DTaskDetail extends DImageFreshness {
   selection: DTaskSelection;
   node: string;
   name: string;
@@ -2208,4 +2322,19 @@ export interface DFailureCause {
   task?: string;
   /** 기다리는 다른 노드 */
   node?: string;
+}
+
+/** 앱·단독 컨테이너 기록 줄(web-api 04 #1137). source web = 웹으로 보낸 작업(모든 사용자), sfcd = 웹 작업이 없는 sfcd 앱 revision(CLI·자동 배포) */
+export interface DHistoryOp {
+  id: string;
+  source: 'web' | 'sfcd';
+  action: string;
+  state: string;
+  submitter?: string;
+  /** RFC 3339 */
+  submittedAt: string;
+  target?: string;
+  /** 그 작업이 만든 앱 revision */
+  version?: number;
+  result?: { code?: string };
 }

@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"github.com/jay94ks/seafield/internal/firewall"
+	"github.com/jay94ks/seafield/internal/recoverycard"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"slices"
 	"sort"
@@ -19,8 +20,10 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/loginlog"
 	"github.com/jay94ks/seafield/internal/secrets"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
@@ -87,6 +90,10 @@ func (f *Fake) SetPageSize(n int) { f.mu.Lock(); f.pageSize = max(1, n); f.mu.Un
 // SetLedgerBusy makes rotate-ledger fail as sfcd does while work is in
 // progress (storageQuiescent false).
 func (f *Fake) SetLedgerBusy(busy bool) { f.mu.Lock(); f.w.ledgerBusy = busy; f.mu.Unlock() }
+
+// SetNextTagMoved makes the next deployed app operation report moves
+// (image-tags stage 5).
+func (f *Fake) SetNextTagMoved(moves []TagMove) { f.mu.Lock(); f.w.nextTagMoved = moves; f.mu.Unlock() }
 
 func (f *Fake) SetQuorum(ok bool) { f.mu.Lock(); f.quorum = ok; f.mu.Unlock() }
 
@@ -183,6 +190,7 @@ type fakeConn struct {
 	reconnects int // R03: idle disconnections the Conn dialed again after
 	// loginKey: the user key of the current key login (ApproveSession)
 	loginKey [32]byte
+	recovery *fakeRecovery // the pending recovery question
 }
 
 // begin runs the common per-exchange checks with f.mu held.
@@ -457,7 +465,9 @@ func (c *fakeConn) issue(u *fakeUser, t Ticket) Session {
 type fakeUser struct {
 	rec    User
 	secret string
-	token  string // REQ-27 one-time token (fake only)
+	compat map[string]string  // compat passwords by credential ID
+	token  string             // REQ-27 one-time token (fake only)
+	card   *recoverycard.Card // the values of the account's recovery card
 }
 
 type fakeApp struct {
@@ -491,47 +501,62 @@ type world struct {
 	issuer  ed25519.PrivateKey
 	root    uint64
 	// keyRoots: root revision per control.CommandKey (fake_roots.go).
-	keyRoots    map[string]uint64
-	seedRoot    uint64
+	keyRoots map[string]uint64
+	seedRoot uint64
+	// ingressTree: the control/ingress-tree book (fake_ingress_tree.go).
+	ingressTree control.IngressTreeState
+	dnsRecords  control.DNSRecords
 	strictRoots bool
 
-	users       map[string]*fakeUser
-	invites     map[string]fakeInvite // staged by IssueInvite, by operation
-	logins      []loginlog.Record     // newest first (LoginRecords)
-	tenants     map[string]map[string]Role
-	tenantRev   map[string]uint64
-	tenantNodes map[string][]string
-	revoked     map[string]bool
-	nodeCLI     NodeCLIPolicy
+	users        map[string]*fakeUser
+	invites      map[string]fakeInvite     // staged by IssueInvite, by operation
+	sealedCards  map[string]fakeSealedCard // RecoveryCardNew, by credential ID
+	compat       map[string]fakeCompat     // StageCompatPassword, by operation
+	accessPolicy access.AccessPolicy       // set-access-policy
+	nextTagMoved []TagMove                 // SetNextTagMoved
+	logins       []loginlog.Record         // newest first (LoginRecords)
+	tenants      map[string]map[string]Role
+	tenantRev    map[string]uint64
+	tenantNodes  map[string][]string
+	revoked      map[string]bool
+	nodeCLI      NodeCLIPolicy
 
 	// REQ-17 external registry logins, REQ-19 builds.
-	extSeed      []FixtureExternalRegistry
-	loginResult  map[string]string
-	ext          extRealState // real REQ-17 (fake_external_registries_real.go)
-	mnt          maintState   // real REQ-18 jobs (fake_registry_maintenance.go)
-	build        buildState
-	tasksState   map[string]*taskState             // REQ-20 per task
-	logStoreDown map[string]bool                   // log-store servers that do not answer (fake_log_clear.go)
-	svc          *serviceCalls                     // REQ-24
-	probe        *cdProbeState                     // REQ-56
-	tunJobs      tunnelJobs                        // RQ4 tunnel-reconnect jobs (real shape)
-	diskOps      map[string]control.NodeDiskResult // node-disk journal, node/operation
-	firewalls    map[string]*fakeFirewall          // node-firewall per node
-	clusterFW    *firewall.State                   // set-cluster-firewall; nil: never changed
-	shell        *shellState                       // REQ-67 server shell
-	nodeImages   map[string]map[string]fixtureNodeImage
-	imageJobs    map[string]ImageCacheStatus   // prune-node-images jobs by operation
-	volFiles     map[string]map[string]volFile // REQ-28 tenant/volume → path
-	volGrants    []VolumeFileGrant
-	volGrantMeta map[string]volGrantMeta // REQ-49 by grantKey
-	volJobs      map[string]*volFileJob  // REQ-28 real, by control.VolumeFileID
+	extSeed        []FixtureExternalRegistry
+	loginResult    map[string]string
+	approvalItems  map[string][]control.Approval // SetApprovals, by scope
+	ext            extRealState                  // real REQ-17 (fake_external_registries_real.go)
+	mnt            maintState                    // real REQ-18 jobs (fake_registry_maintenance.go)
+	build          buildState
+	tasksState     map[string]*taskState                // REQ-20 per task
+	logStoreDown   map[string]bool                      // log-store servers that do not answer (fake_log_clear.go)
+	svc            *serviceCalls                        // REQ-24
+	probe          *cdProbeState                        // REQ-56
+	tunJobs        tunnelJobs                           // RQ4 tunnel-reconnect jobs (real shape)
+	diskOps        map[string]control.NodeDiskResult    // node-disk journal, node/operation
+	firewalls      map[string]*fakeFirewall             // node-firewall per node
+	clusterFW      *firewall.State                      // set-cluster-firewall; nil: never changed
+	imageMerge     control.ImageMerge                   // set-image-merge
+	clusterImages  map[string]control.ClusterImagesPage // SetClusterImages, by node
+	slotHolds      map[string][]ingress.SlotHold        // ingress-slot-hold, by node
+	backendDown    map[string][]ingress.BackendDown     // ingress-health, by node
+	lifecycleTrial *api.LifecycleTrialResult            // SetLifecycleTrial; nil: pass
+	shell          *shellState                          // REQ-67 server shell
+	nodeImages     map[string]map[string]fixtureNodeImage
+	imageJobs      map[string]ImageCacheStatus   // prune-node-images jobs by operation
+	volFiles       map[string]map[string]volFile // REQ-28 tenant/volume → path
+	volGrants      []VolumeFileGrant
+	volGrantMeta   map[string]volGrantMeta // REQ-49 by grantKey
+	volJobs        map[string]*volFileJob  // REQ-28 real, by control.VolumeFileID
 
-	members     []FixtureMember
-	summaries   []FixtureNodeSummary
-	disks       []FixtureDisk
-	links       []FixtureLink
-	raft        FixtureRaft
-	nodeStorage []FixtureStorageRoot
+	members []FixtureMember
+	// backupStores: the recorded backup stores (control/backup-stores).
+	backupStores control.BackupStores
+	summaries    []FixtureNodeSummary
+	disks        []FixtureDisk
+	links        []FixtureLink
+	raft         FixtureRaft
+	nodeStorage  []FixtureStorageRoot
 	// observeLimit: REQ-53 FixtureNodeSummary.ObserveLimitSeconds.
 	observeLimit int64
 	resources    []ResourceEntry
@@ -590,7 +615,6 @@ type world struct {
 	compactJobs  map[string]*FixtureRaftCompaction // raft-compact jobs by Operation
 
 	standalones                       map[string]*standaloneEntry // tenant/name
-	standaloneRoutes                  map[string][]string         // tenant/name → ingress route IDs (ingress-only plans)
 	saMineMax, saTenantMax, saNodeMax int
 	saControls                        map[string]control.TaskRestartStatus // REQ-29 tenant/name/operation
 

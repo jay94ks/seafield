@@ -126,6 +126,27 @@ func TestRealBoundaryLatestReadsDoNotGrowRaftLog(t *testing.T) {
 	if since.IsZero() || len(got) != 2 || got["read-barrier"] != 1 || got["mutate network/…"] != 2 {
 		t.Fatal("leader write counts", writes)
 	}
+	// A latest read that waits on its quorum while leadership moves ends
+	// soon, with the view or an error, never at its context: the wait wakes
+	// on acks, on the leader change and at confirmRecheck (#1218 review).
+	done := make(chan time.Duration, 50)
+	go func() {
+		for range 50 {
+			start := time.Now()
+			rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+			_, _ = leader.Read(rctx, true)
+			rcancel()
+			done <- time.Since(start)
+		}
+	}()
+	if err := leader.raft.LeadershipTransfer().Error(); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if d := <-done; d > 5*time.Second {
+			t.Fatal("latest read stayed through a leadership change for", d)
+		}
+	}
 }
 
 func TestWriteLabelKeepsOnlySymbolicActions(t *testing.T) {

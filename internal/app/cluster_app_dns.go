@@ -14,8 +14,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/clusterapp"
-	"github.com/jay94ks/seafield/internal/enginedns"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/network"
@@ -125,15 +124,15 @@ func (d *clusterAppDNS) forget() {
 }
 
 // clusterAppUpstreams is the cluster level's list on this server, whose
-// own resolvers are host: at most enginedns.MaxServers, in order.
+// own resolvers are host: at most engine.DNSMaxServers, in order.
 func (r *Runtime) clusterAppUpstreams(v cluster.View, host []netip.AddrPort) ([]string, error) {
 	eff, err := r.controlPolicy.EffectiveDNSUpstreams(v.State, netpolicy.Scope{})
 	if err != nil {
 		return nil, err
 	}
 	list := eff.Resolve(host)
-	if len(list) > enginedns.MaxServers {
-		list = list[:enginedns.MaxServers]
+	if len(list) > engine.DNSMaxServers {
+		list = list[:engine.DNSMaxServers]
 	}
 	out := make([]string, 0, len(list))
 	for _, ap := range list {
@@ -151,7 +150,7 @@ var errEngineRefused = errors.New("engine refused set-upstreams")
 // the engine's own resolvers.
 func (r *Runtime) startClusterAppDNS(ctx context.Context, app, container string) error {
 	if err := r.setClusterAppDNS(ctx, app, container); err != nil && ctx.Err() == nil {
-		r.clusterAppDNS.failed(err)
+		r.clusterApps.dns.failed(err)
 		logsub.For(logsub.Engine).Warn("engine: could not set a cluster app's DNS upstreams; it starts on the engine's own resolvers", "app", app, "err", err)
 	}
 	return ctx.Err()
@@ -160,7 +159,7 @@ func (r *Runtime) startClusterAppDNS(ctx context.Context, app, container string)
 // setClusterAppDNS gives container the list sfcd last computed. With no
 // engine session (plain Docker) or no list yet it does nothing.
 func (r *Runtime) setClusterAppDNS(ctx context.Context, app, container string) error {
-	servers, known := r.clusterAppDNS.want()
+	servers, known := r.clusterApps.dns.want()
 	if !known || r.Mesh == nil {
 		return nil
 	}
@@ -171,7 +170,7 @@ func (r *Runtime) setClusterAppDNS(ctx context.Context, app, container string) e
 	if err := r.sendEngineUpstreams(ctx, s, container, servers); err != nil {
 		return err
 	}
-	r.clusterAppDNS.accepted(container, servers)
+	r.clusterApps.dns.accepted(container, servers)
 	return nil
 }
 
@@ -179,9 +178,9 @@ func (r *Runtime) setClusterAppDNS(ctx context.Context, app, container string) e
 func (r *Runtime) sendEngineUpstreams(ctx context.Context, s *sfcp.EngineSession, container string, servers []string) error {
 	ctx, cancel := context.WithTimeout(ctx, engineDebugTimeout)
 	defer cancel()
-	q := enginedns.SetUpstreams{Request: engineRequest("set-upstreams"), Container: container, Mode: enginedns.Servers, Servers: servers}
+	q := engine.DNSSetUpstreams{Request: engineRequest("set-upstreams"), Container: container, Mode: engine.DNSServers, Servers: servers}
 	if len(servers) == 0 {
-		q.Mode, q.Servers = enginedns.None, []string{}
+		q.Mode, q.Servers = engine.DNSNone, []string{}
 	}
 	if _, err := q.Validate(); err != nil {
 		return err
@@ -197,11 +196,11 @@ func (r *Runtime) sendEngineUpstreams(ctx context.Context, s *sfcp.EngineSession
 	if len(reply.Fields) != 1 {
 		return errors.New("engine set-upstreams: bad answer")
 	}
-	var a enginedns.UpstreamsSet
+	var a engine.DNSUpstreamsSet
 	if err = json.Unmarshal(reply.Fields[0].Value, &a); err != nil {
 		return err
 	}
-	if a.Schema == 1 && a.OpID == q.OpID && a.Result == engineops.NotApplied {
+	if a.Schema == 1 && a.OpID == q.OpID && a.Result == engine.OpsNotApplied {
 		return fmt.Errorf("%w: %s", errEngineRefused, a.Reason)
 	}
 	return checkEngineReply(a.Reply, q.OpID)
@@ -211,7 +210,7 @@ func (r *Runtime) sendEngineUpstreams(ctx context.Context, s *sfcp.EngineSession
 // running cluster app container that does not have it yet. A failure is
 // logged and tried again on the next pass.
 func (r *Runtime) reconcileClusterAppDNS(ctx context.Context, v cluster.View) error {
-	if r.clusterApps == nil {
+	if r.clusterApps.owner == nil {
 		return nil
 	}
 	servers, err := r.clusterAppUpstreams(v, hostResolvers())
@@ -219,7 +218,7 @@ func (r *Runtime) reconcileClusterAppDNS(ctx context.Context, v cluster.View) er
 		return err
 	}
 	servers = r.routeClusterAppDNS(v, servers)
-	r.clusterAppDNS.update(servers)
+	r.clusterApps.dns.update(servers)
 	r.refreshClusterAppDNS(ctx)
 	return nil
 }
@@ -228,17 +227,17 @@ func (r *Runtime) reconcileClusterAppDNS(ctx context.Context, v cluster.View) er
 // not accepted it, when the list or the engine changed. A container that
 // starts later gets it before its start (Owner.SetDNS).
 func (r *Runtime) refreshClusterAppDNS(ctx context.Context) {
-	servers, known := r.clusterAppDNS.want()
-	if !known || r.clusterApps == nil || !r.clusterAppDNS.take() {
+	servers, known := r.clusterApps.dns.want()
+	if !known || r.clusterApps.owner == nil || !r.clusterApps.dns.take() {
 		return
 	}
-	for _, app := range r.clusterApps.Apps() {
-		id, ok := r.clusterApps.Running(ctx, app)
-		if !ok || r.clusterAppDNS.current(id, servers) {
+	for _, app := range r.clusterApps.owner.Apps() {
+		id, ok := r.clusterApps.owner.Running(ctx, app)
+		if !ok || r.clusterApps.dns.current(id, servers) {
 			continue
 		}
 		if err := r.setClusterAppDNS(ctx, app, id); err != nil {
-			r.clusterAppDNS.failed(err)
+			r.clusterApps.dns.failed(err)
 			if ctx.Err() == nil {
 				logsub.For(logsub.Engine).Warn("engine: could not set a cluster app's DNS upstreams", "app", app, "err", err)
 			}
@@ -249,7 +248,7 @@ func (r *Runtime) refreshClusterAppDNS(ctx context.Context) {
 // clusterAppDNSOnEngine makes the next pass send every running container
 // its list again: a new engine session may be a new engine.
 func (r *Runtime) clusterAppDNSOnEngine() {
-	r.clusterAppDNS.forget()
+	r.clusterApps.dns.forget()
 	r.wakeModules()
 }
 
@@ -259,21 +258,21 @@ func (r *Runtime) clusterAppDNSOnEngine() {
 // upstreams themselves. If the resolver cannot listen the web asks the
 // upstreams; a domain then opens only what sfcd's own lookups found.
 func (r *Runtime) routeClusterAppDNS(v cluster.View, servers []string) []string {
-	if r.clusterAppResolver == nil {
+	if r.clusterApps.resolver == nil {
 		return servers
 	}
 	listen, pools := r.systemBridgeResolver(v)
 	var ups []netip.AddrPort
 	for _, s := range servers {
-		if ap, err := enginedns.ParseServer(s); err == nil {
+		if ap, err := engine.DNSParseServer(s); err == nil {
 			ups = append(ups, ap)
 		}
 	}
 	if !listen.IsValid() || len(ups) == 0 || !r.clusterAppHasDomains(v) {
-		r.clusterAppResolver.set(netip.AddrPort{}, nil, nil)
+		r.clusterApps.resolver.set(netip.AddrPort{}, nil, nil)
 		return servers
 	}
-	if !r.clusterAppResolver.set(listen, pools, ups) {
+	if !r.clusterApps.resolver.set(listen, pools, ups) {
 		return servers
 	}
 	return []string{listen.String()}

@@ -18,7 +18,6 @@ import (
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/client"
 )
 
 // ObserveContainerDetail verifies immutable ownership without demanding native
@@ -146,6 +145,7 @@ func containerDetail(s ContainerSpec, id engine.Identity, got container.InspectR
 	}
 	drift(d.Name != id.Name, "name")
 	drift(h.ReadonlyRootfs == s.Writable, "read_only_rootfs")
+	drift(hostInit(h) != s.Init, "init")
 	drift(h.Privileged, "privileged")
 	drift(h.Memory != s.Memory, "memory")
 	drift(h.NanoCPUs != s.NanoCPU, "cpus")
@@ -401,7 +401,7 @@ func (m *Manager) inspectDetailNative(ctx context.Context, target containerops.T
 		native = id.Name
 	}
 	observedAt := time.Now().UTC()
-	got, err := m.driver.Engine.API.ContainerInspect(ctx, native, client.ContainerInspectOptions{})
+	got, err := m.driver.Engine.ContainerInspect(ctx, native)
 	if err != nil {
 		return detailInspection{}, err
 	}
@@ -433,4 +433,33 @@ func (m *Manager) ContainerDetailIdentity(ctx context.Context, target containero
 		return containerops.Target{}, "", engine.ErrOwnership
 	}
 	return inspection.target, driver, nil
+}
+
+// NativeDetail is the same allowlisted projection for a container sfcd
+// owns without a Task recipe (a cluster app's): no declaration to compare,
+// so it has no drift. Environment shows names only, mounts never show host
+// paths, and every network the container joined is listed.
+func NativeDetail(got container.InspectResponse) (containerops.ContainerDetail, error) {
+	filter, err := containerops.NewRedactor(io.Discard, nil)
+	if err != nil {
+		return containerops.ContainerDetail{}, err
+	}
+	defer filter.Destroy()
+	allowed := map[string]bool{}
+	if got.NetworkSettings != nil {
+		for _, n := range got.NetworkSettings.Networks {
+			if n != nil {
+				allowed[n.NetworkID] = true
+			}
+		}
+	}
+	d, err := containerDetail(ContainerSpec{}, engine.Identity{Name: strings.TrimPrefix(got.Name, "/")}, got, nil, nil, allowed, nil, containerops.DetailDeclaration{}, filter)
+	if err != nil {
+		return d, err
+	}
+	d.Drift = nil
+	for i := range d.Environment {
+		d.Environment[i].Drift, d.Environment[i].Value = false, nil
+	}
+	return d, nil
 }

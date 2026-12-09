@@ -73,7 +73,7 @@ func verifyComposeHistoryCLI(t *testing.T, ctx context.Context, root string, cal
 		t.Fatal(err)
 	}
 	after, ok := a.Inventory("tenant", "app")
-	cmd, _ := origin.Command()
+	cmd, _ := origin.SignedCommand()
 	if !ok || !after.OperationExpired(cmd.Actor, cmd.Epoch) || after.Revision() != before.Revision()+1 || !reflect.DeepEqual(before.Claims(), after.Claims()) {
 		t.Fatal("floor/claims/identity changed")
 	}

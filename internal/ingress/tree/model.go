@@ -46,6 +46,13 @@ type Owner struct {
 	App    string `json:",omitempty"`
 }
 
+// HostRequest is a Pending host's asker: the user and the signed
+// operation time (unix seconds).
+type HostRequest struct {
+	By string
+	At int64
+}
+
 // Point is an explicit mappable: a registered domain, a delegation, a pin,
 // or any mappable with its own settings. A point never merges away. Kind
 // host addresses a host (Address.Ports and Path unused), port a host and
@@ -64,19 +71,35 @@ type Point struct {
 	// Pending is a tenant's request for a host under a cluster domain,
 	// waiting for a cluster manager; nothing under it is served.
 	Pending bool `json:",omitempty"`
+	// Request is who asked for a Pending host and when (the approval
+	// queue shows both); it goes when the host is approved.
+	Request *HostRequest `json:",omitempty"`
 	// Off is the voted state (Enabled false); kept inverted so the zero
 	// value is on.
-	Off          bool            `json:",omitempty"`
-	Placement    []Place         `json:",omitempty"`
-	Certificates []CertSelector  `json:",omitempty"`
-	Aliases      []string        `json:",omitempty"`
-	Ports        []Port          `json:",omitempty"`
-	Routable     *RoutableRef    `json:",omitempty"`
-	Errors       []ErrorRule     `json:",omitempty"`
-	Disabled     *Disabled       `json:",omitempty"`
-	Auto         *Auto           `json:",omitempty"`
-	Revision     uint64          `json:",omitempty"`
-	Extra        json.RawMessage `json:",omitempty"`
+	Off bool `json:",omitempty"`
+	// Placement names where the mappable runs (placement-set, cluster
+	// managers only); empty runs it on every ingress node. With one, only
+	// the named nodes hold its TLS key.
+	Placement    []Place        `json:",omitempty"`
+	Certificates []CertSelector `json:",omitempty"`
+	Aliases      []string       `json:",omitempty"`
+	Ports        []Port         `json:",omitempty"`
+	Routable     *RoutableRef   `json:",omitempty"`
+	Errors       []ErrorRule    `json:",omitempty"`
+	// MinimalErrors (a port mappable, minimal-errors-set) answers every
+	// 4xx/5xx of the apps under it with the Seafield error page for that
+	// status instead of the app's own body; an error rule that matches
+	// still wins.
+	MinimalErrors bool      `json:",omitempty"`
+	Disabled      *Disabled `json:",omitempty"`
+	Auto          *Auto     `json:",omitempty"`
+	Revision      uint64    `json:",omitempty"`
+	// Since is the tree revision a Domain point was added at: its
+	// generation, which binds its DNS records (control/dns-records). Only
+	// a domain-add of an actor with StampSince writes it (always, 0.1.0
+	// baseline); 0 means none was stamped.
+	Since uint64          `json:",omitempty"`
+	Extra json.RawMessage `json:",omitempty"`
 }
 
 // Slot kinds (what a slot holds).
@@ -103,12 +126,16 @@ type Slot struct {
 	Entries  []Entry         `json:",omitempty"`
 	Rotation *Rotation       `json:",omitempty"`
 	Limits   json.RawMessage `json:",omitempty"`
-	Static   *Static         `json:",omitempty"`
-	Redirect *Redirect       `json:",omitempty"`
-	Errors   []ErrorRule     `json:",omitempty"`
-	Disabled *Disabled       `json:",omitempty"`
-	Auto     *Auto           `json:",omitempty"`
-	Revision uint64          `json:",omitempty"`
+	// Recheck (seconds) is how long a down backend of this slot's targets
+	// waits for its recheck: 0 is the default (180), else 10–300 (Jay
+	// 2026-12-01). A target several slots name takes the shortest.
+	Recheck  uint16      `json:",omitempty"`
+	Static   *Static     `json:",omitempty"`
+	Redirect *Redirect   `json:",omitempty"`
+	Errors   []ErrorRule `json:",omitempty"`
+	Disabled *Disabled   `json:",omitempty"`
+	Auto     *Auto       `json:",omitempty"`
+	Revision uint64      `json:",omitempty"`
 }
 
 // Entry is one target of a load-balancing slot.
@@ -166,7 +193,11 @@ type Redirect struct {
 	KeepQuery bool `json:",omitempty"`
 }
 
-// ErrorRule hands a failed request to another slot: Match is upstream
+// ErrorTargetSeafield is the reserved error rule target that answers with
+// the Seafield error page for the status (a type branch's Status first).
+const ErrorTargetSeafield = "@seafield"
+
+// ErrorRule hands a failed request to another slot (or ErrorTargetSeafield): Match is upstream
 // statuses (`403`, `5xx`, `500-504`) or ingress failures (`upstream-dial`,
 // `timeout`, `no-target`, `disabled`, `limit`); Types picks by media type
 // before To.

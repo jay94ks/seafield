@@ -6,13 +6,13 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +20,10 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
+
+	"github.com/jay94ks/seafield/internal/errorpage"
+	"github.com/jay94ks/seafield/internal/fdstore"
+	"github.com/jay94ks/seafield/internal/logsub"
 )
 
 type GatewayConfiguration struct {
@@ -33,37 +37,18 @@ type Gateway struct {
 	AllowedSources []netip.Prefix `yaml:"sources,omitempty"`
 	Listeners      []Listener     `yaml:"listeners"`
 }
-type HostPolicy struct {
-	ExternalAllowed           bool
-	ExternalHosts, LocalHosts []string
-}
+
+// gatewayBinding is the instance and Spec that one tree target resolved to.
 type gatewayBinding struct {
 	instance *instance
 	spec     Spec
-	table    Table
-}
-type gatewayOwnedRoute struct {
-	binding gatewayBinding
-	route   Route
-}
-type gatewaySnapshot struct {
-	table  Table
-	owners map[string]gatewayOwnedRoute
-	// shared holds every owner of a host+prefix that apps of one tenant
-	// route together (`app deploy --force`), keyed by the table route that
-	// stands for them; requests rotate across them.
-	shared map[string][]gatewayOwnedRoute
-	next   atomic.Uint64
 }
 type sharedGateway struct {
-	inherited            *ownedHTTPListener
-	snapshot             atomic.Pointer[gatewaySnapshot]
 	mu                   sync.RWMutex
 	manager              *Manager
 	kind                 string
 	definition           Listener
 	allowed              []netip.Prefix
-	bindings             map[string]gatewayBinding
 	listener             net.Listener
 	packet               net.PacketConn
 	server               *http.Server
@@ -77,18 +62,30 @@ type sharedGateway struct {
 	rejectionsThisSecond uint64
 }
 
+// Validate reports the first problem of c; the error is ErrRoute with the
+// gateway and field that is wrong, so a person can fix gateways.yaml.
 func (c GatewayConfiguration) Validate() error {
 	addresses := map[netip.Addr]bool{}
 	listeners := map[string]bool{}
 	ports := map[string]bool{}
-	for _, g := range []Gateway{c.External, c.Local} {
+	for _, side := range []struct {
+		name string
+		g    Gateway
+	}{{"external", c.External}, {"local", c.Local}} {
+		g := side.g
+		bad := func(format string, args ...any) error {
+			return fmt.Errorf("%w: %s: %s", ErrRoute, side.name, fmt.Sprintf(format, args...))
+		}
 		if len(g.Addresses) > 64 || len(g.Ports) > 64 || len(g.Listeners) > 64 || len(g.AllowedSources) > 256 {
-			return ErrRoute
+			return bad("at most 64 addresses, 64 ports, 64 listeners and 256 sources")
 		}
 		local := map[netip.Addr]bool{}
 		for _, a := range g.Addresses {
-			if !a.IsValid() || a.IsUnspecified() || a.IsMulticast() || a.Is4In6() || a.Zone() != "" || addresses[a] {
-				return ErrRoute
+			if !a.IsValid() || a.IsUnspecified() || a.IsMulticast() || a.Is4In6() || a.Zone() != "" {
+				return bad("address %s is not a usable unicast address", a)
+			}
+			if addresses[a] {
+				return bad("address %s is listed twice (or in both gateways)", a)
 			}
 			addresses[a] = true
 			local[a] = true
@@ -96,25 +93,47 @@ func (c GatewayConfiguration) Validate() error {
 		allowedPorts := map[uint16]bool{}
 		for _, p := range g.Ports {
 			if p == 0 || allowedPorts[p] {
-				return ErrRoute
+				return bad("port %d is zero or listed twice", p)
 			}
 			allowedPorts[p] = true
 		}
 		for _, p := range g.AllowedSources {
 			if !p.IsValid() || p != p.Masked() || p.Addr().Is4In6() {
-				return ErrRoute
+				return bad("source %s is not a network prefix (write it like 10.0.0.0/8)", p)
 			}
 		}
 		for _, l := range g.Listeners {
 			a, e := netip.ParseAddrPort(l.Address)
-			if e != nil || !local[a.Addr()] || !allowedPorts[a.Port()] || l.ID == "" || listeners[l.ID] || l.Shared != "" || l.HTTP3 && !l.TLS || ports[l.Address] {
-				return ErrRoute
+			switch {
+			case l.ID == "":
+				return bad("a listener has no id")
+			case e != nil:
+				return bad("listener %s: address %q is not ADDRESS:PORT", l.ID, l.Address)
+			case !local[a.Addr()]:
+				return bad("listener %s: %s is not one of the gateway's addresses", l.ID, a.Addr())
+			case !allowedPorts[a.Port()]:
+				return bad("listener %s: port %d is not one of the gateway's ports", l.ID, a.Port())
+			case listeners[l.ID]:
+				return bad("listener id %s is used twice", l.ID)
+			case l.Shared != "":
+				return bad("listener %s: shared is not set in gateways.yaml", l.ID)
+			case l.HTTP3 && !l.TLS:
+				return bad("listener %s: http3 needs tls", l.ID)
+			case ports[l.Address]:
+				return bad("listener %s: %s is used by another listener", l.ID, l.Address)
 			}
 			listeners[l.ID] = true
 			ports[l.Address] = true
 		}
-		if g.Enabled && (len(g.Addresses) == 0 || len(g.Ports) == 0 || len(g.Listeners) == 0) {
-			return ErrRoute
+		if g.Enabled {
+			switch {
+			case len(g.Addresses) == 0:
+				return bad("enabled needs addresses")
+			case len(g.Ports) == 0:
+				return bad("enabled needs ports")
+			case len(g.Listeners) == 0:
+				return bad("enabled needs listeners")
+			}
 		}
 	}
 	return nil
@@ -164,204 +183,102 @@ func (m *Manager) ConfigureGateways(c GatewayConfiguration, clusterAddresses []n
 			}
 		}
 		for _, l := range g.Listeners {
-			m.gateways[l.ID] = &sharedGateway{manager: m, kind: pair.kind, definition: l, allowed: sources, bindings: map[string]gatewayBinding{}}
+			m.gateways[l.ID] = &sharedGateway{manager: m, kind: pair.kind, definition: l, allowed: sources}
 		}
 	}
+	// Sockets an earlier sfcd kept stay until the configuration this node
+	// serves is known (settleGatewaySocketsLocked): node.yaml may name no
+	// gateway while the cluster's record for this node names them.
 	return nil
 }
-func (m *Manager) SetTenantPolicy(tenant string, policy HostPolicy) error {
-	if tenant == "" || len(policy.ExternalHosts) > maxPolicyHosts || len(policy.LocalHosts) > maxPolicyHosts {
-		return ErrRoute
-	}
-	for _, pattern := range append(append([]string(nil), policy.ExternalHosts...), policy.LocalHosts...) {
-		if pattern != "*" {
-			v := strings.TrimPrefix(pattern, "*.")
-			if _, ok := host(v); !ok {
-				return ErrRoute
-			}
-		}
-	}
+
+// SettleGateways drops the sockets an earlier sfcd kept for listeners
+// this node does not have, for a node the cluster has no gateway record
+// for (node.yaml decides). UpdateGateways does the same for the cluster's.
+func (m *Manager) SettleGateways() {
 	m.gatewayMu.Lock()
 	defer m.gatewayMu.Unlock()
-	if m.hostPolicies == nil {
-		m.hostPolicies = map[string]HostPolicy{}
-	}
-	m.hostPolicies[tenant] = policy
+	m.settleGatewaySocketsLocked()
+}
+
+// settleGatewaySocketsLocked drops every kept gateway socket the current
+// gateways do not name: it would queue connections nobody accepts. It
+// runs once the configuration this node serves is known, never at Open:
+// there, before the cluster's record was applied, it dropped the sockets
+// the record was about to listen on, which closed them and reset the
+// connections that waited through the restart (lab 2026-12-06 13:42 KST).
+func (m *Manager) settleGatewaySocketsLocked() {
+	wanted := map[string]bool{}
 	for _, g := range m.gateways {
-		g.mu.Lock()
-		g.rebuildLocked()
-		g.mu.Unlock()
+		for _, name := range g.storeNames() {
+			wanted[name] = true
+		}
 	}
-	return nil
+	for _, g := range m.gatewayRetirements {
+		for _, name := range g.storeNames() {
+			wanted[name] = true
+		}
+	}
+	fdstore.ForgetUnused(gatewayStorePrefix, wanted)
 }
 
-// maxPolicyHosts bounds one tenant's host list: its domains (each as the
-// name and "*.name") and its approved hosts.
-const maxPolicyHosts = 2048
+// gatewayStorePrefix names the gateway sockets in the service manager's
+// store (internal/fdstore).
+const gatewayStorePrefix = "sfc-ingress"
 
-func hostAllowed(name string, allowed []string) bool {
-	for _, pattern := range allowed {
-		if pattern == "*" || name == pattern || strings.HasPrefix(pattern, "*.") && strings.HasSuffix(name, pattern[1:]) {
-			return true
-		}
+func (g *sharedGateway) family() string {
+	if a, _ := netip.ParseAddrPort(g.definition.Address); a.Addr().Is6() {
+		return "6"
 	}
-	return false
-}
-func gatewayIncludes(rule, kind string) bool {
-	return rule == "both" || rule == kind || rule == "" && kind == "local"
+	return "4"
 }
 
-// Called with the instance lock. A shared snapshot keeps original route IDs
-// and delegates to that instance's durable backend lease path.
-func (m *Manager) attachShared(i *instance, s Spec, l Listener) error {
-	m.gatewayMu.Lock()
-	defer m.gatewayMu.Unlock()
-	g := m.gateways[l.Shared]
-	if g == nil {
-		return errors.New("shared ingress listener unavailable")
-	}
-	policy, ok := m.hostPolicies[s.Tenant]
-	if !ok {
-		return errors.New("ingress host assignment missing")
-	}
-	routes := []Route{}
-	for _, r := range s.Routes {
-		if !gatewayIncludes(r.Gateway, g.kind) {
-			continue
-		}
-		// A route whose host the tenant may not serve here (a host waiting
-		// for approval, a domain taken away) stays closed; the app's other
-		// routes still open.
-		if g.kind == "external" && !policy.ExternalAllowed {
-			continue
-		}
-		allowed := policy.LocalHosts
-		if g.kind == "external" {
-			allowed = policy.ExternalHosts
-		}
-		// "*" is a system administrator's route (SystemWildcard), never
-		// part of a tenant's host list.
-		if r.Host == "*" && !s.SystemWildcard || r.Host != "*" && !hostAllowed(r.Host, allowed) {
-			continue
-		}
-		routes = append(routes, r)
-	}
-	if len(routes) == 0 {
-		return nil
-	}
-	table, e := NewTable(routes)
-	if e != nil {
-		return e
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for key, binding := range g.bindings {
-		if key == i.key {
-			continue
-		}
-		for _, existing := range binding.table.routes {
-			for _, wanted := range table.routes {
-				if existing.Host == wanted.Host && existing.Prefix == wanted.Prefix {
-					return errors.New("INGRESS_ROUTE_CONFLICT")
-				}
-			}
-		}
-	}
-	if g.listener == nil {
-		if e = g.startLocked(); e != nil {
-			g.failure = "listener-bind-failed"
-			g.manager.emit(Event{Kind: "ingress-listener-down", Gateway: g.kind})
-			return e
-		}
-		g.manager.emit(Event{Kind: "ingress-listener-up", Gateway: g.kind})
-	}
-	g.bindings[i.key] = gatewayBinding{instance: i, spec: s, table: table}
-	g.rebuildLocked()
-	i.addresses[l.ID] = g.definition.Address
-	return nil
+func (g *sharedGateway) storeName(network string) string {
+	return fdstore.ListenName(gatewayStorePrefix, network, g.definition.Address)
 }
-func (m *Manager) detachShared(key string) {
-	m.gatewayMu.Lock()
-	defer m.gatewayMu.Unlock()
-	for _, g := range m.gateways {
-		g.mu.Lock()
-		delete(g.bindings, key)
-		g.rebuildLocked()
-		empty := len(g.bindings) == 0
-		g.mu.Unlock()
-		if empty {
-			g.stop()
-		}
+
+// storeNames are the store names of the gateway's sockets: TCP, and UDP
+// with HTTP/3.
+func (g *sharedGateway) storeNames() []string {
+	out := []string{g.storeName("tcp" + g.family())}
+	if g.definition.HTTP3 {
+		out = append(out, g.storeName("udp"+g.family()))
+	}
+	return out
+}
+
+// forgetSockets drops the gateway's stored sockets: it is closed for good,
+// not for an sfcd restart.
+func (g *sharedGateway) forgetSockets() {
+	for _, name := range g.storeNames() {
+		fdstore.Forget(name)
 	}
 }
 
-// Called only while manager.gatewayMu and g.mu protect a configuration change.
-// Invalid/revoked entries are absent in the newly published immutable view.
-func (g *sharedGateway) rebuildLocked() {
-	routes := []Route{}
-	owners := map[string]gatewayOwnedRoute{}
-	shared := map[string][]gatewayOwnedRoute{}
-	first := map[string]string{} // host+prefix -> table route ID
-	keys := make([]string, 0, len(g.bindings))
-	for key := range g.bindings {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		b := g.bindings[key]
-		if b.instance != nil && b.instance.controlDraining.Load() {
-			continue
-		}
-		for _, r := range b.table.routes {
-			if !g.manager.bindingAllowed(b.spec, r.Route, g.kind) {
-				continue
-			}
-			owned := gatewayOwnedRoute{b, r.Route}
-			pattern := r.Host + "\x00" + r.Prefix
-			if id, ok := first[pattern]; ok {
-				if len(shared[id]) == 0 {
-					shared[id] = []gatewayOwnedRoute{owners[id]}
-				}
-				shared[id] = append(shared[id], owned)
-				continue
-			}
-			route := r.Route
-			route.ID = key + "\x00" + r.ID
-			first[pattern] = route.ID
-			routes = append(routes, route)
-			owners[route.ID] = owned
-		}
-	}
-	table, err := NewTable(routes)
-	if err != nil {
-		g.snapshot.Store(&gatewaySnapshot{owners: map[string]gatewayOwnedRoute{}})
-		return
-	}
-	g.snapshot.Store(&gatewaySnapshot{table: table, owners: owners, shared: shared})
+// ServerName is the Server header of every ingress response, the ingress
+// server's watermark (Jay 2026-11-30). It replaces a backend's own.
+const ServerName = "seafield"
+
+// serverHeaderWriter sets Server on the response head, after a proxy has
+// copied the backend's headers. Unwrap keeps flush, hijack and deadlines
+// reachable through http.ResponseController.
+type serverHeaderWriter struct{ http.ResponseWriter }
+
+func (s serverHeaderWriter) WriteHeader(code int) {
+	s.Header().Set("Server", ServerName)
+	s.ResponseWriter.WriteHeader(code)
 }
-func (g *sharedGateway) selected(name, path string) (gatewayBinding, Route, error) {
-	snapshot := g.snapshot.Load()
-	if snapshot == nil {
-		return gatewayBinding{}, Route{}, ErrRoute
-	}
-	route, err := snapshot.table.Match(name, path)
-	if err != nil {
-		return gatewayBinding{}, Route{}, err
-	}
-	if all := snapshot.shared[route.ID]; len(all) > 0 {
-		owned := all[(snapshot.next.Add(1)-1)%uint64(len(all))]
-		return owned.binding, owned.route, nil
-	}
-	owned, ok := snapshot.owners[route.ID]
-	if !ok {
-		return gatewayBinding{}, Route{}, ErrRoute
-	}
-	return owned.binding, owned.route, nil
+
+func (s serverHeaderWriter) Write(b []byte) (int, error) {
+	s.Header().Set("Server", ServerName)
+	return s.ResponseWriter.Write(b)
 }
+
+func (s serverHeaderWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 func (g *sharedGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Connections accepted before an exact legacy handoff did not pass the
-	// new listener gate. Apply that gate to their subsequent requests too.
+	w.Header().Set("Server", ServerName)
+	w = serverHeaderWriter{w}
 	if addr, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !g.sourceAllowed(net.TCPAddrFromAddrPort(addr)) {
 		g.rejectSource()
 		blockResponse(w, r, Block{Response: "reset"})
@@ -369,94 +286,71 @@ func (g *sharedGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	name, e := requestHost(r)
 	if e != nil {
-		http.Error(w, "invalid authority", 400)
+		errorpage.Error(w, r, "invalid authority", 400)
 		return
 	}
-	binding, route, e := g.selected(name, r.URL.Path)
-	if e != nil {
-		g.unmatched.Add(1)
-		http.NotFound(w, r)
+	// /.seafield/ is Seafield's own path on every host: the error pages'
+	// pictures, never passed to an app.
+	if errorpage.ServeAsset(w, r) {
 		return
 	}
-	if r.TLS != nil {
-		sni, valid := host(r.TLS.ServerName)
-		if !valid {
-			http.Error(w, "unknown TLS authority", 421)
-			return
-		}
-		if sni != name {
-			tlsBinding, _, err := g.selectedHost(sni)
-			if err != nil || tlsBinding.spec.Tenant != binding.spec.Tenant {
-				http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
-				return
-			}
-		}
-	}
-	if conn, ok := r.Context().Value(gatewayConnectionKey{}).(*gatewayConn); ok && !conn.assign(binding.instance, binding.spec.MaxConnections) {
-		http.Error(w, "ingress connection capacity", 503)
+	g.manager.waitTreeReady(r.Context())
+	if g.serveTree(w, r, name) {
 		return
 	}
-	ctx := context.WithValue(r.Context(), gatewayRequestKey{}, gatewayRequest{Gateway: g.kind, Route: route.ID})
-	binding.instance.ServeHTTP(w, r.WithContext(ctx))
-}
-func (g *sharedGateway) selectedHost(name string) (gatewayBinding, Route, error) {
-	snapshot := g.snapshot.Load()
-	if snapshot == nil {
-		return gatewayBinding{}, Route{}, ErrRoute
-	}
-	route, err := snapshot.table.Host(name)
-	if err != nil {
-		return gatewayBinding{}, Route{}, err
-	}
-	owned, ok := snapshot.owners[route.ID]
-	if !ok {
-		return gatewayBinding{}, Route{}, ErrRoute
-	}
-	return owned.binding, owned.route, nil
+	// The ingress tree is the only route: a host it does not know here
+	// has none.
+	g.unmatched.Add(1)
+	errorpage.Error(w, r, "404 page not found", http.StatusNotFound)
 }
 
-func (m *Manager) bindingAllowed(s Spec, r Route, kind string) bool {
-	policy, ok := m.hostPolicies[s.Tenant]
-	if !ok {
-		return false
-	}
-	if r.Host == "*" {
-		return s.SystemWildcard
-	}
-	if kind == "external" {
-		return policy.ExternalAllowed && hostAllowed(r.Host, policy.ExternalHosts)
-	}
-	return hostAllowed(r.Host, policy.LocalHosts)
+func gatewayIncludes(rule, kind string) bool {
+	return rule == "both" || rule == kind || rule == "" && kind == "local"
 }
 
 type gatewayRequestKey struct{}
-type gatewayRequest struct{ Gateway, Route string }
+type gatewayRequest struct {
+	Gateway, Route string
+	// Tree is the route the ingress tree chose (tree_router.go); the
+	// instance serves it without matching its own table.
+	Tree *Route
+	// Failure, when set, receives the instance's own failure kind before
+	// it answers (event.Failure), for the tree's error rules.
+	Failure *string
+}
 
 func (g *sharedGateway) startLocked() error {
-	a, _ := netip.ParseAddrPort(g.definition.Address)
-	family := "4"
-	if a.Addr().Is6() {
-		family = "6"
-	}
-	listener, e := net.Listen("tcp"+family, g.definition.Address)
+	family := g.family()
+	// The sockets outlive an sfcd restart in the service manager's store,
+	// so connections wait in the kernel instead of being refused while sfcd
+	// is down (근본 수정 2).
+	listener, kept, e := fdstore.ListenKept(g.storeName("tcp"+family), "tcp"+family, g.definition.Address)
 	if e != nil {
 		return e
 	}
+	// When a restarted sfcd takes connections again (tools/swap-timeline).
+	// "kept" shows the restart kept the socket and its queued connections;
+	// "new" after a restart means the service manager dropped the store
+	// (FileDescriptorStorePreserve needs systemd 254 or later).
+	socket := "new socket"
+	if kept {
+		socket = "kept from the previous sfcd"
+	}
+	logsub.Infof(logsub.Ingress, "ingress: gateway listening on %s (%s)", g.definition.Address, socket)
 	var config *tls.Config
 	if g.definition.TLS {
-		config = g.manager.dynamicCertificateConfig(func(name string) error {
-			binding, _, e := g.selectedHost(name)
-			if e != nil {
+		config = g.manager.dynamicCertificateConfig(func(hello *tls.ClientHelloInfo, name string) error {
+			// Right after a restart the tree may not be in yet: wait
+			// for it rather than fail the handshake (tree_ready.go).
+			g.manager.waitTreeReady(hello.Context())
+			if !g.treeKnowsHost(name) {
 				g.unmatched.Add(1)
-				return e
-			}
-			if binding.spec.Tenant == "" {
 				return ErrRoute
 			}
 			return nil
 		})
 	}
-	server := &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 64 << 10, TLSConfig: config, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return g.manager.ctx }, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+	server := &http.Server{Handler: g, ReadHeaderTimeout: gatewayHandshakeTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 64 << 10, TLSConfig: config, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return g.manager.ctx }, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		if tlsConn, ok := c.(*tls.Conn); ok {
 			c = tlsConn.NetConn()
 		}
@@ -474,7 +368,7 @@ func (g *sharedGateway) startLocked() error {
 	var packet net.PacketConn
 	var qs *http3.Server
 	if g.definition.HTTP3 {
-		packet, e = net.ListenPacket("udp"+family, g.definition.Address)
+		packet, e = fdstore.ListenPacket(g.storeName("udp"+family), "udp"+family, g.definition.Address)
 		if e != nil {
 			listener.Close()
 			return e
@@ -533,10 +427,6 @@ func (g *sharedGateway) stop() {
 		_ = packet.Close()
 	}
 	g.workers.Wait()
-	if g.inherited != nil {
-		g.inherited.workers.Wait()
-		g.inherited = nil
-	}
 	if listener != nil {
 		g.manager.emit(Event{Kind: "ingress-listener-down", Gateway: g.kind})
 	}
@@ -562,6 +452,10 @@ func (g *sharedGateway) sourceAllowed(address net.Addr) bool {
 	}
 	return false
 }
+
+// gatewayHandshakeTimeout is the server's ReadHeaderTimeout, which also
+// bounds the TLS handshake.
+var gatewayHandshakeTimeout = 10 * time.Second
 
 type gatewayListener struct {
 	net.Listener
@@ -694,7 +588,8 @@ type SharedGatewayObservation struct {
 	Ready                       bool
 	SourceRejected              uint64
 	Unmatched                   uint64
-	Hosts                       []SharedHostObservation
+	// Hosts is no longer filled: the ingress tree read lists the hosts.
+	Hosts []SharedHostObservation
 }
 type SharedHostObservation struct{ Host, Prefix, Tenant, App string }
 
@@ -705,87 +600,26 @@ func (m *Manager) Gateways() []SharedGatewayObservation {
 	for _, g := range m.gateways {
 		g.mu.RLock()
 		row := SharedGatewayObservation{ID: g.definition.ID, Gateway: g.kind, Address: g.definition.Address, HTTP3: g.definition.HTTP3, Error: g.failure, SourceRejected: g.sourceRejected.Load(), Unmatched: g.unmatched.Load(), Ready: g.listener != nil && g.failure == ""}
-		for _, b := range g.bindings {
-			for _, r := range b.table.routes {
-				row.Hosts = append(row.Hosts, SharedHostObservation{Host: r.Host, Prefix: r.Prefix, Tenant: b.spec.Tenant, App: b.spec.App})
-			}
-		}
 		g.mu.RUnlock()
-		sort.Slice(row.Hosts, func(i, j int) bool {
-			return row.Hosts[i].Host+row.Hosts[i].Prefix < row.Hosts[j].Host+row.Hosts[j].Prefix
-		})
 		out = append(out, row)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-// listenerGateway classifies legacy sockets without assigning them new shared
-// ownership or forbidding existing unclassified installation addresses.
-func (m *Manager) listenerGateway(address string) string {
-	endpoint, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return "unclassified"
-	}
-	m.gatewayMu.Lock()
-	defer m.gatewayMu.Unlock()
-	if kind := m.gatewayClasses[endpoint.Addr()]; kind != "" {
-		return kind
-	}
-	return "unclassified"
-}
-
-func (m *Manager) sharedFailure(key string, s Spec) string {
-	m.gatewayMu.Lock()
-	defer m.gatewayMu.Unlock()
-	for _, listener := range s.Listeners {
-		if listener.Shared == "" {
-			continue
-		}
-		g := m.gateways[listener.Shared]
-		if g == nil {
-			return "gateway-unavailable"
-		}
-		g.mu.RLock()
-		_, bound := g.bindings[key]
-		failed := bound && (g.listener == nil || g.failure != "")
-		g.mu.RUnlock()
-		if failed {
-			return "gateway-listener-down"
-		}
-	}
-	return ""
-}
-
+// quicContext admits a QUIC connection from an allowed source. Its
+// instances are assigned per request, as on TCP.
 func (g *sharedGateway) quicContext(ctx context.Context, c *quic.Conn) context.Context {
 	if !g.sourceAllowed(c.RemoteAddr()) {
 		g.rejectSource()
 		c.CloseWithError(0, "source rejected")
 		return ctx
 	}
-	binding, _, err := g.selectedHost(c.ConnectionState().TLS.ServerName)
-	if err != nil {
+	if !g.treeKnowsHost(c.ConnectionState().TLS.ServerName) {
 		c.CloseWithError(0, "unknown ingress authority")
 		return ctx
 	}
-	return quicOwnerContext(ctx, c, binding.instance, binding.spec.MaxConnections)
-}
-
-type handoffPacketConn struct {
-	net.PacketConn
-	owned *ownedHTTPListener
-}
-
-func (c *handoffPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	for {
-		n, a, err := c.PacketConn.ReadFrom(p)
-		if err != nil {
-			return n, a, err
-		}
-		g := c.owned.gateway.Load()
-		if g == nil || g.sourceAllowed(a) {
-			return n, a, nil
-		}
-		g.rejectSource()
-	}
+	owned := &gatewayConn{}
+	context.AfterFunc(c.Context(), owned.release)
+	return context.WithValue(ctx, gatewayConnectionKey{}, owned)
 }

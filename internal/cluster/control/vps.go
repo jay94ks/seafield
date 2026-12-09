@@ -7,12 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"math"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -179,13 +183,13 @@ func vpsAccountList(accounts ProviderAccountsCatalog, c VPSCatalog) VPSAccountLi
 }
 
 // VPSServerSelection is delete-vps-node's payload.
-type VPSServerSelection struct{ Name string }
+type VPSServerSelection struct{ Name nodeid.Name }
 
 // VPSServerStop is stop-vps-node's payload: DNSWaitSeconds is how long the
 // leader waits after DNS is taken off (the record TTL) before shutting the
 // instance down.
 type VPSServerStop struct {
-	Name           string
+	Name           nodeid.Name
 	DNSWaitSeconds int64
 }
 
@@ -198,7 +202,7 @@ const VPSCapDNSWait = 300
 // VPSServerCap is set-vps-node-cap's payload: the new monthly cap in KRW
 // and what the leader does when it is crossed.
 type VPSServerCap struct {
-	Name      string
+	Name      nodeid.Name
 	CapKRW    int64
 	CapAction string `json:",omitempty"`
 }
@@ -256,6 +260,51 @@ type VPSQuery struct {
 	Offer *VPSOfferQuery `json:",omitempty"`
 	// Status asks for the leader's live cost watch (devel/design/vps-nodes.md §7).
 	Status bool `json:",omitempty"`
+	// Logs asks the leader to read a server's sfcd log over SSH.
+	Logs *VPSLogsQuery `json:",omitempty"`
+}
+
+// VPSLogsQuery asks the leader to read the last Lines lines of sfcd's
+// journal on the VPS server Name (managed or owned) over SSH, with the
+// login it uses to set the server up, so a server that is still installing
+// or failed to join can be looked at without the provider's console (Jay
+// 2026-12-05 20:16 KST). The login itself never leaves the leader.
+type VPSLogsQuery struct {
+	Name  nodeid.Name
+	Lines int
+}
+
+// Log read bounds: a reply carries at most VPSLogsMaxBytes of the log's end.
+const (
+	VPSLogsDefaultLines = 200
+	VPSLogsMaxLines     = 1000
+	VPSLogsMaxBytes     = 48 << 10
+	VPSJoinLogMaxBytes  = 16 << 10
+)
+
+// Valid reports whether q names a server and a line count in bounds.
+func (q VPSLogsQuery) Valid() bool {
+	return lifecycle.ValidID(string(q.Name)) && q.Lines >= 1 && q.Lines <= VPSLogsMaxLines
+}
+
+// VPSLogs is what the leader read from a server: sfcd's unit state and the
+// end of its journal, cut to VPSLogsMaxBytes (Truncated).
+type VPSLogs struct {
+	Name      nodeid.Name
+	Leader    string
+	Address   string
+	ReadAt    int64
+	Active    string
+	Journal   string
+	Truncated bool `json:",omitempty"`
+	// Processes is 'pgrep -a sfcd' (a join still running shows here), and
+	// JoinLog the end of the SSH joins' output file (at most
+	// VPSJoinLogMaxBytes).
+	Processes string `json:",omitempty"`
+	JoinLog   string `json:",omitempty"`
+	// Error, when set, is why the leader could not read the log (no such
+	// server, no login, SSH refused); the rest is then empty.
+	Error string `json:",omitempty"`
 }
 
 // VPSStatus is the leader's cost watch, kept in its memory only: a new
@@ -268,7 +317,7 @@ type VPSStatus struct {
 
 // VPSServerStatus is one running server's month as the leader last read it.
 type VPSServerStatus struct {
-	Name                       string
+	Name                       nodeid.Name
 	UpdatedAt                  int64
 	CapKRW                     int64
 	SoFarKRW, ProjectedKRW     int64
@@ -355,12 +404,12 @@ func (q VPSOfferQuery) Valid() bool {
 			return false
 		}
 		for _, x := range xs {
-			if !vpsVendorID.MatchString(x) {
+			if !validVendorID(x) {
 				return false
 			}
 		}
 	}
-	return vps.ValidAccountName(q.Account) && (q.Zone == "" || vpsVendorID.MatchString(q.Zone)) &&
+	return vps.ValidAccountName(q.Account) && (q.Zone == "" || validVendorID(q.Zone)) &&
 		min(f.MinVCPU, f.MaxVCPU, f.MinGPU, f.MaxGPU) >= 0 && min(f.MinMemoryMiB, f.MaxMemoryMiB, f.MinDiskGB, f.MaxDiskGB) >= 0
 }
 
@@ -392,7 +441,7 @@ func (c VPSCatalog) validate(cluster [32]byte) error {
 	last := ""
 	for _, a := range c.Settings {
 		if !vps.ValidAccountName(a.Name) || a.Name <= last || a.OverageKRWPerGB < 0 || a.OverageKRWPerGB > MaxOverageKRWPerGB || !a.Guard.valid() ||
-			(a.SSHKeyID == "") != (a.SSHPublic == "") || a.SSHKeyID != "" && !vpsVendorID.MatchString(a.SSHKeyID) || len(a.SSHPublic) > 256 || strings.ContainsAny(a.SSHPublic, "\r\n") {
+			(a.SSHKeyID == "") != (a.SSHPublic == "") || a.SSHKeyID != "" && !validVendorID(a.SSHKeyID) || len(a.SSHPublic) > 256 || strings.ContainsAny(a.SSHPublic, "\r\n") {
 			return ErrCatalog
 		}
 		last = a.Name
@@ -400,14 +449,14 @@ func (c VPSCatalog) validate(cluster [32]byte) error {
 	if len(c.Servers) > maxVPSServers {
 		return ErrCatalog
 	}
-	last = ""
+	var lastName nodeid.Name
 	for _, v := range c.Servers {
 		// The server's account is in another book: create-vps-node checks
 		// it, and remove-provider-account refuses while servers use it.
-		if !v.valid() || v.Name <= last {
+		if !v.valid() || v.Name <= lastName {
 			return ErrCatalog
 		}
-		last = v.Name
+		last = string(v.Name)
 	}
 	return nil
 }
@@ -492,7 +541,7 @@ func (p Policy) reduceVPS(s state.State, cmd state.Command) (map[string][]byte, 
 	case SetVPSAccountAction:
 		var q VPSAccountSet
 		if canonical(op.Change.Payload, &q) != nil || !vps.ValidAccountName(q.Name) || q.OverageKRWPerGB < 0 || q.OverageKRWPerGB > MaxOverageKRWPerGB || !q.Guard.valid() ||
-			q.SSHKeyID != "" && !vpsVendorID.MatchString(q.SSHKeyID) {
+			q.SSHKeyID != "" && !validVendorID(q.SSHKeyID) {
 			return nil, state.Invalid
 		}
 		accounts, err := p.ProviderAccounts(s)
@@ -501,7 +550,7 @@ func (p Policy) reduceVPS(s state.State, cmd state.Command) (map[string][]byte, 
 		}
 		a, ok := vpsAccountList(accounts, c).Account(q.Name)
 		if !ok {
-			return nil, state.ConditionFailed
+			return state.Refuse("no VPS account of that name")
 		}
 		// An Owned vendor bills a fixed subscription with no overage, and its
 		// traffic is protected per server, not by the account guard.
@@ -522,12 +571,12 @@ func (p Policy) reduceVPS(s state.State, cmd state.Command) (map[string][]byte, 
 		}
 	case "delete-vps-node":
 		var q VPSServerSelection
-		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) {
+		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(string(q.Name)) {
 			return nil, state.Invalid
 		}
 		i := slices.IndexFunc(c.Servers, func(v VPSServer) bool { return v.Name == q.Name })
 		if i < 0 || c.Servers[i].Phase == VPSDeleting {
-			return nil, state.ConditionFailed
+			return state.Refuse(refuseVPSGone)
 		}
 		members, err := p.Members(s)
 		if err != nil {
@@ -535,48 +584,49 @@ func (p Policy) reduceVPS(s state.State, cmd state.Command) (map[string][]byte, 
 		}
 		// A server that joined leaves through 'sfcli node drain' and
 		// 'sfcli node remove' first; one that never joined goes at once.
-		if e, ok := members.Entry(q.Name); ok && e.Phase != membership.Invited && !members.Gone(q.Name) {
-			return nil, state.ConditionFailed
+		id := c.Servers[i].NodeID(p.Cluster)
+		if e, ok := members.Entry(id); ok && e.Phase != membership.Invited && !members.Gone(id) {
+			return state.Refuse("the server joined the cluster; drain and remove its node first")
 		}
 		c.Servers[i].Phase, c.Servers[i].PhaseAt, c.Servers[i].DeleteRequest = VPSDeleting, max(op.At, c.Servers[i].PhaseAt), op.RequestID
 	case "stop-vps-node":
 		var q VPSServerStop
-		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) || q.DNSWaitSeconds < 0 || q.DNSWaitSeconds > MaxVPSDNSWait {
+		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(string(q.Name)) || q.DNSWaitSeconds < 0 || q.DNSWaitSeconds > MaxVPSDNSWait {
 			return nil, state.Invalid
 		}
 		i := slices.IndexFunc(c.Servers, func(v VPSServer) bool { return v.Name == q.Name })
 		if i < 0 || c.Servers[i].Phase != VPSRunning {
-			return nil, state.ConditionFailed
+			return state.Refuse("no running VPS server of that name")
 		}
-		if code := p.vpsStoppable(s, q.Name); code != state.Applied {
-			return nil, code
+		if w, code := p.vpsStoppable(s, c.Servers[i].NodeID(p.Cluster)); code != state.Applied {
+			return w, code
 		}
 		v := &c.Servers[i]
 		v.Phase, v.PhaseAt, v.PowerRequest = VPSStopping, max(op.At, v.PhaseAt), op.RequestID
 		v.StopAfter = v.PhaseAt + q.DNSWaitSeconds
 	case "start-vps-node":
 		var q VPSServerSelection
-		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) {
+		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(string(q.Name)) {
 			return nil, state.Invalid
 		}
 		i := slices.IndexFunc(c.Servers, func(v VPSServer) bool { return v.Name == q.Name })
 		if i < 0 || c.Servers[i].Phase != VPSStopped && c.Servers[i].Phase != VPSCapped {
-			return nil, state.ConditionFailed
+			return state.Refuse("no stopped VPS server of that name")
 		}
 		v := &c.Servers[i]
 		// A server stopped for its cap needs a higher cap (or a new month).
 		if v.Phase == VPSCapped && !v.CapStop.Cleared(op.At, v.CapKRW) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the server stopped at its traffic cap; raise the cap or wait for the next month")
 		}
 		v.Phase, v.PhaseAt, v.PowerRequest = VPSStarting, max(op.At, v.PhaseAt), op.RequestID
 	case "set-vps-node-cap":
 		var q VPSServerCap
-		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) || q.CapKRW <= 0 || q.CapKRW > MaxVPSCapKRW {
+		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(string(q.Name)) || q.CapKRW <= 0 || q.CapKRW > MaxVPSCapKRW {
 			return nil, state.Invalid
 		}
 		i := slices.IndexFunc(c.Servers, func(v VPSServer) bool { return v.Name == q.Name })
 		if i < 0 || c.Servers[i].Phase == VPSDeleting {
-			return nil, state.ConditionFailed
+			return state.Refuse(refuseVPSGone)
 		}
 		if !validVPSCapAction(q.CapAction) {
 			return nil, state.Invalid
@@ -601,32 +651,38 @@ func (p Policy) reduceVPS(s state.State, cmd state.Command) (map[string][]byte, 
 		// Owned vendor's instances are attached, never bought (Jay
 		// 2026-11-28 14:02 KST).
 		if !ok || len(c.Servers) >= maxVPSServers || !managedVendor(account.Vendor) || !provider.Has(ProviderVPSManaged) {
-			return nil, state.ConditionFailed
+			return state.Refuse(vpsCreateBlocker(ok, len(c.Servers), account.Vendor, provider))
 		}
 		if owned, err := p.OwnedVPS(s); err != nil {
 			return nil, state.Invalid
-		} else if _, taken := owned.Server(q.Name); taken {
-			return nil, state.ConditionFailed
+		} else if _, taken := owned.Server(nodeid.Name(q.Name)); taken {
+			return state.Refuse(refuseVPSNameTaken)
 		}
-		// Without a user script the leader installs over SSH with the
-		// account key, so the vendor must put that key on the server.
-		if q.Script == "" && (account.SSHKeyID == "" || !slices.Contains(q.SSHKeys, account.SSHKeyID)) {
-			return nil, state.ConditionFailed
+		// New servers name no vendor SSH key (Jay 2026-12-02 20:51 KST).
+		if len(q.SSHKeys) != 0 {
+			return nil, state.Invalid
 		}
+		// Without a user script the leader installs over SSH: with the
+		// account key when the vendor puts it on the server, otherwise with
+		// the login the vendor returns for the new server (default_account,
+		// Jay 2026-12-02), so no key is required here.
 		// An SSH install trusts the new host key on first contact, so
 		// whoever answered could be promoted: SSH servers never vote.
 		if q.Script == "" && q.Voter {
 			return nil, state.Invalid
 		}
-		if _, taken := members.Entry(q.Name); taken || q.Name == p.Genesis.ID {
-			return nil, state.ConditionFailed
+		// The name is free unless a server that has not left holds it; a
+		// removed server keeps its id and records
+		// (devel/design/node-internal-id.md).
+		if _, taken := members.Live(nodeid.Name(q.Name)); taken {
+			return state.Refuse(refuseVPSNameTaken)
 		}
-		if _, taken := c.Server(q.Name); taken {
-			return nil, state.ConditionFailed
+		if _, taken := c.Server(nodeid.Name(q.Name)); taken {
+			return state.Refuse(refuseVPSNameTaken)
 		}
-		c.Servers = append(c.Servers, VPSServer{Name: q.Name, Account: q.Account, Zone: q.Zone, Image: q.Image, Flavor: q.Flavor, Script: q.Script, SSHKeys: q.SSHKeys,
+		c.Servers = append(c.Servers, VPSServer{Name: nodeid.Name(q.Name), Account: q.Account, Zone: q.Zone, Image: q.Image, Flavor: q.Flavor, Script: q.Script, SSHKeys: q.SSHKeys,
 			CapKRW: q.CapKRW, CapAction: q.CapAction, Voter: q.Voter, Port: q.Port, Request: op.RequestID, CreatedBy: op.Session.User, CreatedAt: op.At, Phase: VPSCreating, PhaseAt: op.At})
-		slices.SortFunc(c.Servers, func(x, y VPSServer) int { return strings.Compare(x.Name, y.Name) })
+		slices.SortFunc(c.Servers, func(x, y VPSServer) int { return strings.Compare(string(x.Name), string(y.Name)) })
 	default:
 		return nil, state.Invalid
 	}
@@ -656,6 +712,10 @@ const (
 	// VPSCreateSent is a vps-report action, not a phase: the leader is
 	// about to send the one Create this server gets.
 	VPSCreateSent = "create-sent"
+	// VPSInstanceCreated is a vps-report action: the Create answered this
+	// instance ID (or, its reply lost, the one instance found for it), so
+	// the creating record holds it from now on and is read by it.
+	VPSInstanceCreated = "instance-created"
 	// VPSInvited is a vps-report action: the leader signed the invitation
 	// of the key the server enrolled with.
 	VPSInvited = "invited"
@@ -669,10 +729,11 @@ const MaxVPSCapKRW = 100_000_000
 // VPSServer is one VPS server the cluster created or is creating. Its
 // member entry (once enrolled) has the same ID as Name.
 type VPSServer struct {
-	Name, Account, Zone, Image, Flavor string
-	Script                             string   `json:",omitempty"`
-	SSHKeys                            []string `json:",omitempty"`
-	CapKRW                             int64
+	Name                         nodeid.Name
+	Account, Zone, Image, Flavor string
+	Script                       string   `json:",omitempty"`
+	SSHKeys                      []string `json:",omitempty"`
+	CapKRW                       int64
 	// CapAction is what the leader does over the cap: "" stops the
 	// server (no drain), "notify" only shows it.
 	CapAction string `json:",omitempty"`
@@ -732,25 +793,25 @@ func (v VPSServer) Endpoint() string {
 	return netip.AddrPortFrom(a, v.Port).String()
 }
 
-// vpsStoppable reports whether member name may be powered off: a cordoned
+// vpsStoppable reports whether member id may be powered off: a cordoned
 // full member whose latest drain finished with every task moved, and, for
 // a voter, one whose absence still leaves the cluster a failure to spare.
-func (p Policy) vpsStoppable(s state.State, name string) state.Code {
+func (p Policy) vpsStoppable(s state.State, id string) (map[string][]byte, state.Code) {
 	d, err := p.Members(s)
 	if err != nil {
-		return state.Invalid
+		return nil, state.Invalid
 	}
-	e, ok := d.Entry(name)
-	if !ok || !membership.FullMember(e) || d.Gone(name) || !d.Cordon(name).Enabled {
-		return state.ConditionFailed
+	e, ok := d.Entry(id)
+	if !ok || !membership.FullMember(e) || d.Gone(id) || !d.Cordon(id).Enabled {
+		return state.Refuse("the server's node is not a cordoned full member; cordon and drain it first")
 	}
 	apps, err := p.Apps(s)
 	if err != nil {
-		return state.Invalid
+		return nil, state.Invalid
 	}
 	drained := false
 	for i := len(d.Drains) - 1; i >= 0; i-- {
-		if d.Drains[i].Node != name {
+		if d.Drains[i].Node != id {
 			continue
 		}
 		status, err := p.nodeDrainStatus(s, apps, d.Drains[i])
@@ -758,30 +819,30 @@ func (p Policy) vpsStoppable(s state.State, name string) state.Code {
 		break
 	}
 	if !drained {
-		return state.ConditionFailed
+		return state.Refuse("the server's node has no finished drain")
 	}
-	return p.vpsVoterSpare(s, name)
+	return p.vpsVoterSpare(s, id)
 }
 
-// vpsVoterSpare reports whether member name may be powered off as far as
+// vpsVoterSpare reports whether member id may be powered off as far as
 // the quorum goes (VPSVoterSpare).
-func (p Policy) vpsVoterSpare(s state.State, name string) state.Code {
+func (p Policy) vpsVoterSpare(s state.State, id string) (map[string][]byte, state.Code) {
 	d, err := p.Members(s)
 	if err != nil {
-		return state.Invalid
+		return nil, state.Invalid
 	}
-	if !VPSVoterSpare(d, name) {
-		return state.ConditionFailed
+	if !VPSVoterSpare(d, id) {
+		return state.Refuse("powering the server off would leave the voters no failure to spare")
 	}
-	return state.Applied
+	return nil, state.Applied
 }
 
 // VPSVoterSpare is the quorum rule for powering a VPS server off: a
 // non-voter always, a voter only if the rest of the voters still survive
 // one more failure. An unknown member is false. The leader's cost watch
 // uses it too, so it does not send a cap stop it knows is refused.
-func VPSVoterSpare(d membership.Directory, name string) bool {
-	e, ok := d.Entry(name)
+func VPSVoterSpare(d membership.Directory, id string) bool {
+	e, ok := d.Entry(id)
 	if !ok {
 		return false
 	}
@@ -800,18 +861,55 @@ func VPSVoterSpare(d membership.Directory, name string) bool {
 // vpsJoinAllowed refuses a join dispatch for a VPS invitation whose server
 // is no longer installing (for example being deleted).
 func (p Policy) vpsJoinAllowed(s state.State, e membership.Entry) bool {
+	return p.vpsJoinBlocker(s, e) == ""
+}
+
+// vpsJoinBlocker says why vpsJoinAllowed refuses e ("" when it does not).
+func (p Policy) vpsJoinBlocker(s state.State, e membership.Entry) string {
 	if e.Phase == membership.Invited && strings.HasPrefix(e.JoinID, "owned-") {
-		return p.ownedJoinAllowed(s, e)
+		return p.ownedJoinBlocker(s, e)
 	}
 	if e.Phase != membership.Invited || !strings.HasPrefix(e.JoinID, "vps-") {
-		return true
+		return ""
 	}
 	c, err := p.VPS(s)
 	if err != nil {
-		return false
+		return "read the VPS catalog"
 	}
-	v, ok := c.Server(e.Peer.ID)
-	return ok && v.Phase == VPSInstalling && v.JoinID() == e.JoinID
+	// The catalog is by server name; the entry's id is the node id derived
+	// from the join (lab iwtest1 2026-12-05: looking the id up as a name
+	// refused every VPS join's dispatch as ConditionFailed).
+	v, ok := c.Server(e.Peer.Name)
+	switch {
+	case !ok:
+		return fmt.Sprintf("no VPS server %q", e.Peer.Name)
+	case v.Phase != VPSInstalling:
+		return fmt.Sprintf("VPS server %s is %s, not installing", v.Name, v.Phase)
+	case v.JoinID() != e.JoinID:
+		return fmt.Sprintf("VPS server %s joins as %s, the entry as %s", v.Name, v.JoinID(), e.JoinID)
+	case v.NodeID(p.Cluster) != e.Peer.ID:
+		return fmt.Sprintf("VPS server %s is node %s, the entry %s", v.Name, v.NodeID(p.Cluster), e.Peer.ID)
+	}
+	return ""
+}
+
+// MemberDispatchBlocker says why a "dispatch" member report for node would
+// be refused now ("" when it would not), from the same checks as the
+// reducer. For the leader's log and the joiner's error.
+func (p Policy) MemberDispatchBlocker(s state.State, node string, expected, jobID, index uint64, reporter [32]byte) string {
+	d, err := p.Members(s)
+	if err != nil {
+		return "read the members"
+	}
+	if entry, ok := d.Entry(node); ok {
+		if entry.Voting != nil && p.CheckVotingEffect(s, node) != nil {
+			return "the voting change is not allowed now"
+		}
+		if why := p.vpsJoinBlocker(s, entry); why != "" {
+			return why
+		}
+	}
+	return d.DispatchBlocker(node, expected, jobID, index, reporter)
 }
 
 // vpsEnrollServer checks a vps-enroll report against the server record:
@@ -822,7 +920,7 @@ func (p Policy) vpsEnrollServer(s state.State, r MemberReport) (VPSServer, error
 	if err != nil {
 		return VPSServer{}, err
 	}
-	v, ok := c.Server(r.Node)
+	v, ok := c.Server(nodeid.Name(r.Node)) // vps-enroll: Node is the name
 	if !ok || v.Phase != VPSInstalling || v.Invitation != nil || v.Build == nil || r.Source == "" || r.Source != v.PublicIP || r.Peer.Endpoint != v.Endpoint() {
 		return VPSServer{}, ErrCatalog
 	}
@@ -842,6 +940,14 @@ func (p Policy) vpsEnrollJoinID(s state.State, r MemberReport) (string, error) {
 	return v.JoinID(), nil
 }
 
+// NodeID is the id of the server this VPS enrolls as: the invite derives
+// it from the join id (nodeid.Derive), so a VPS record finds its server
+// without keeping the id, and never finds an earlier server of the same
+// name.
+func (v VPSServer) NodeID(cluster [32]byte) string {
+	return nodeid.Derive(cluster, v.JoinID()).String()
+}
+
 // Tag is the description the instance is created with, so that a new
 // leader finds an instance whose creation result it never saw.
 func (v VPSServer) Tag(cluster [32]byte) string {
@@ -859,20 +965,37 @@ type VPSServerCreate struct {
 	Port                               uint16
 }
 
-var vpsVendorID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+// validVendorID accepts a vendor's ID (instance, zone, image, flavor,
+// script, SSH key) as the vendor gives it: no prefix or character-set
+// rules of ours (Jay 2026-12-02). Only what is unsafe to store and log is
+// refused: empty, over 1 KiB, invalid UTF-8 or control characters (tech
+// lead 2026-12-02). The adapter escapes it where it goes into a URL
+// (vps.PathID).
+func validVendorID(s string) bool {
+	return s != "" && len(s) <= 1024 && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// maxVPSSSHKeys bounds the vendor SSH keys a stored server record may
+// name (records written before 2026-12-02 named up to 4). New servers name
+// none: create-vps-node refuses any (Jay 2026-12-02 20:51 KST), the leader
+// logs in with the login the vendor returns (default_account) and adds the
+// cluster key itself. The bound stays on stored records so a replayed old
+// command is judged as before.
+const maxVPSSSHKeys = 4
+
 var vpsFailure = regexp.MustCompile(`^[A-Z][A-Z_]{0,31}$`)
 
 // Valid reports whether q is a well-formed create-vps-node payload.
 func (q VPSServerCreate) Valid() bool { return q.valid() }
 
 func (q VPSServerCreate) valid() bool {
-	if !lifecycle.ValidID(q.Name) || q.Name == "genesis" || !vps.ValidAccountName(q.Account) || !vpsVendorID.MatchString(q.Zone) || !vpsVendorID.MatchString(q.Image) || !vpsVendorID.MatchString(q.Flavor) ||
-		q.Script != "" && !vpsVendorID.MatchString(q.Script) || len(q.SSHKeys) > 4 || q.CapKRW <= 0 || q.CapKRW > MaxVPSCapKRW || !validVPSCapAction(q.CapAction) || q.Port == 0 {
+	if !lifecycle.ValidID(q.Name) || q.Name == "genesis" || !vps.ValidAccountName(q.Account) || !validVendorID(q.Zone) || !validVendorID(q.Image) || !validVendorID(q.Flavor) ||
+		q.Script != "" && !validVendorID(q.Script) || len(q.SSHKeys) > maxVPSSSHKeys || q.CapKRW <= 0 || q.CapKRW > MaxVPSCapKRW || !validVPSCapAction(q.CapAction) || q.Port == 0 {
 		return false
 	}
 	last := ""
 	for _, k := range q.SSHKeys {
-		if !vpsVendorID.MatchString(k) || k <= last {
+		if !validVendorID(k) || k <= last {
 			return false
 		}
 		last = k
@@ -881,7 +1004,7 @@ func (q VPSServerCreate) valid() bool {
 }
 
 func (v VPSServer) valid() bool {
-	q := VPSServerCreate{Name: v.Name, Account: v.Account, Zone: v.Zone, Image: v.Image, Flavor: v.Flavor, Script: v.Script, SSHKeys: v.SSHKeys, CapKRW: v.CapKRW, CapAction: v.CapAction, Voter: v.Voter, Port: v.Port}
+	q := VPSServerCreate{Name: string(v.Name), Account: v.Account, Zone: v.Zone, Image: v.Image, Flavor: v.Flavor, Script: v.Script, SSHKeys: v.SSHKeys, CapKRW: v.CapKRW, CapAction: v.CapAction, Voter: v.Voter, Port: v.Port}
 	if !q.valid() || v.Request == "" || len(v.Request) > 128 || !validVPSUser(v.CreatedBy) || v.CreatedAt <= 0 || v.PhaseAt < v.CreatedAt || v.CreateSentAt != 0 && v.CreateSentAt < v.CreatedAt {
 		return false
 	}
@@ -890,7 +1013,8 @@ func (v VPSServer) valid() bool {
 	}
 	switch v.Phase {
 	case VPSCreating:
-		return v.InstanceID == "" && v.PublicIP == "" && v.Failure == "" && v.DeleteRequest == ""
+		// the instance ID only after create-sent (instance-created)
+		return (v.InstanceID == "" || v.CreateSentAt != 0 && validVendorID(v.InstanceID)) && v.PublicIP == "" && v.Failure == "" && v.DeleteRequest == ""
 	case VPSInstalling:
 		return validVPSInstance(v.InstanceID, v.PublicIP) && v.Failure == "" && v.DeleteRequest == ""
 	case VPSRunning:
@@ -898,9 +1022,9 @@ func (v VPSServer) valid() bool {
 	case VPSStopping, VPSStopped, VPSStarting, VPSCapped:
 		return validVPSInstance(v.InstanceID, v.PublicIP) && v.Failure == "" && v.Invitation != nil && v.DeleteRequest == "" && v.PowerRequest != "" && len(v.PowerRequest) <= 128 && v.StopAfter >= v.CreatedAt
 	case VPSDeleting:
-		return v.DeleteRequest != "" && len(v.DeleteRequest) <= 128 && (v.InstanceID == "" || vpsVendorID.MatchString(v.InstanceID)) && (v.PublicIP == "" || validVPSAddress(v.PublicIP)) && (v.Failure == "" || vpsFailure.MatchString(v.Failure))
+		return v.DeleteRequest != "" && len(v.DeleteRequest) <= 128 && (v.InstanceID == "" || validVendorID(v.InstanceID)) && (v.PublicIP == "" || validVPSAddress(v.PublicIP)) && (v.Failure == "" || vpsFailure.MatchString(v.Failure))
 	case VPSFailed:
-		return vpsFailure.MatchString(v.Failure) && v.DeleteRequest == "" && (v.InstanceID == "" || vpsVendorID.MatchString(v.InstanceID)) && (v.PublicIP == "" || validVPSAddress(v.PublicIP))
+		return vpsFailure.MatchString(v.Failure) && v.DeleteRequest == "" && (v.InstanceID == "" || validVendorID(v.InstanceID)) && (v.PublicIP == "" || validVPSAddress(v.PublicIP))
 	}
 	return false
 }
@@ -912,10 +1036,10 @@ func validVPSAddress(ip string) bool {
 	return err == nil && a.Is4() && a.String() == ip && a.IsGlobalUnicast() && !a.IsPrivate()
 }
 
-func validVPSInstance(id, ip string) bool { return vpsVendorID.MatchString(id) && validVPSAddress(ip) }
+func validVPSInstance(id, ip string) bool { return validVendorID(id) && validVPSAddress(ip) }
 
 // Server returns the VPS server named name.
-func (c VPSCatalog) Server(name string) (VPSServer, bool) {
+func (c VPSCatalog) Server(name nodeid.Name) (VPSServer, bool) {
 	i := slices.IndexFunc(c.Servers, func(v VPSServer) bool { return v.Name == name })
 	if i < 0 {
 		return VPSServer{}, false
@@ -928,7 +1052,8 @@ func (c VPSCatalog) Server(name string) (VPSServer, bool) {
 type VPSReport struct {
 	Schema              uint8
 	Cluster, Reporter   [32]byte
-	Server, Action      string
+	Server              nodeid.Name
+	Action              string
 	InstanceID          string                 `json:",omitempty"`
 	PublicIP            string                 `json:",omitempty"`
 	Failure             string                 `json:",omitempty"`
@@ -987,12 +1112,16 @@ func (p Policy) vpsReport(s state.State, cmd state.Command) (VPSReport, error) {
 		if r.Invitation == nil || r.Invitation.Verify(p.Cluster, r.Reporter) != nil || r.InstanceID != "" || r.PublicIP != "" || r.Failure != "" {
 			return r, ErrCatalog
 		}
+	case VPSInstanceCreated:
+		if !validVendorID(r.InstanceID) || r.PublicIP != "" || r.Failure != "" {
+			return r, ErrCatalog
+		}
 	case VPSInstalling:
 		if !validVPSInstance(r.InstanceID, r.PublicIP) || r.Failure != "" || r.Build == nil || !r.Build.valid() {
 			return r, ErrCatalog
 		}
 	case VPSFailed:
-		if !vpsFailure.MatchString(r.Failure) || r.InstanceID != "" && !vpsVendorID.MatchString(r.InstanceID) || r.PublicIP != "" {
+		if !vpsFailure.MatchString(r.Failure) || r.InstanceID != "" && !validVendorID(r.InstanceID) || r.PublicIP != "" {
 			return r, ErrCatalog
 		}
 	default:
@@ -1038,24 +1167,31 @@ func (p Policy) reduceVPSReport(s state.State, cmd state.Command) (map[string][]
 		want = VPSStarting
 	}
 	if i < 0 || c.Servers[i].Phase != want || r.Action == VPSInvited && c.Servers[i].Invitation != nil || r.Action == VPSRunning && c.Servers[i].Invitation == nil {
-		return nil, state.ConditionFailed
+		return state.Refuse(vpsPhaseRefusal(c, i, r.Action, want))
 	}
 	v := c.Servers[i]
 	at := max(int64(r.At), v.CreatedAt)
 	switch r.Action {
 	case VPSCreateSent:
 		if v.CreateSentAt != 0 {
-			return nil, state.ConditionFailed
+			return state.Refuse("the create request was already sent")
 		}
 		v.CreateSentAt = at
+	case VPSInstanceCreated:
+		// after create-sent; the same ID again is a no-op, a different one
+		// is refused, and never an ID another record holds
+		if v.CreateSentAt == 0 || v.InstanceID != "" && v.InstanceID != r.InstanceID || v.InstanceID == "" && slices.ContainsFunc(c.Servers, func(x VPSServer) bool { return x.InstanceID == r.InstanceID }) {
+			return state.Refuse("the instance ID does not match the server or another server holds it")
+		}
+		v.InstanceID = r.InstanceID
 	case VPSInvited:
 		members, err := p.Members(s)
 		if err != nil {
 			return nil, state.Invalid
 		}
-		e, ok := members.Entry(v.Name)
+		e, ok := members.Entry(v.NodeID(p.Cluster))
 		if !ok || e.Phase != membership.Invited || e.JoinID != v.JoinID() || e.Peer != r.Invitation.Target || e.Peer.Endpoint != v.Endpoint() || r.Invitation.JoinID != e.JoinID {
-			return nil, state.ConditionFailed
+			return state.Refuse("the member entry is not this server's invitation")
 		}
 		v.Invitation = r.Invitation
 	case VPSRunning:
@@ -1064,9 +1200,9 @@ func (p Policy) reduceVPSReport(s state.State, cmd state.Command) (map[string][]
 		if err != nil {
 			return nil, state.Invalid
 		}
-		e, ok := members.Entry(v.Name)
-		if !ok || !membership.FullMember(e) || e.JoinID != v.JoinID() || e.CurrentPeer().Key != v.Invitation.Target.Key || members.Gone(v.Name) {
-			return nil, state.ConditionFailed
+		e, ok := members.Entry(v.NodeID(p.Cluster))
+		if !ok || !membership.FullMember(e) || e.JoinID != v.JoinID() || e.CurrentPeer().Key != v.Invitation.Target.Key || members.Gone(v.NodeID(p.Cluster)) {
+			return state.Refuse("the server's node is not a full member with the invited key yet")
 		}
 		v.Phase, v.PhaseAt = VPSRunning, max(at, v.PhaseAt)
 	case VPSDeleted:
@@ -1076,17 +1212,17 @@ func (p Policy) reduceVPSReport(s state.State, cmd state.Command) (map[string][]
 		// The cap the leader judged against must be the cap now, and a
 		// voter may go only with a failure to spare.
 		if r.Cap.CapKRW != v.CapKRW || at != r.Cap.At || v.CapAction != VPSCapStopAction {
-			return nil, state.ConditionFailed
+			return state.Refuse("the traffic cap or its action changed since it was judged")
 		}
-		if code := p.vpsVoterSpare(s, v.Name); code != state.Applied {
-			return nil, code
+		if w, code := p.vpsVoterSpare(s, v.NodeID(p.Cluster)); code != state.Applied {
+			return w, code
 		}
 		stop := *r.Cap
 		v.Phase, v.PhaseAt, v.CapStop, v.PowerRequest = VPSStopping, max(at, v.PhaseAt), &stop, stop.request()
 		v.StopAfter = v.PhaseAt + VPSCapDNSWait
 	case VPSStopped:
 		if at < v.StopAfter {
-			return nil, state.ConditionFailed // DNS wait not over
+			return state.Refuse("the DNS wait before stopping is not over")
 		}
 		v.Phase, v.PhaseAt = VPSStopped, max(at, v.PhaseAt)
 		if v.CapStop != nil && v.PowerRequest == v.CapStop.request() {
@@ -1095,7 +1231,15 @@ func (p Policy) reduceVPSReport(s state.State, cmd state.Command) (map[string][]
 	case VPSStarted:
 		v.Phase, v.PhaseAt = VPSRunning, max(at, v.PhaseAt)
 	default:
-		v.Phase, v.PhaseAt, v.InstanceID, v.PublicIP, v.Failure, v.Build = r.Action, at, r.InstanceID, r.PublicIP, r.Failure, r.Build
+		// installing or failed: a recorded instance ID stays the one
+		if v.InstanceID != "" && r.InstanceID != "" && r.InstanceID != v.InstanceID {
+			return state.Refuse("the server already has another instance ID")
+		}
+		id := r.InstanceID
+		if id == "" {
+			id = v.InstanceID
+		}
+		v.Phase, v.PhaseAt, v.InstanceID, v.PublicIP, v.Failure, v.Build = r.Action, at, id, r.PublicIP, r.Failure, r.Build
 	}
 	c.Servers[i] = v
 	return p.writeVPS(s, c)
@@ -1132,4 +1276,38 @@ var vpsBook = Book{
 		return err
 	},
 	ReportOnly: true,
+}
+
+// NotMet reasons for VPS changes (root problem 4·5).
+const (
+	refuseVPSGone      = "no VPS server of that name, or it is being deleted"
+	refuseVPSNameTaken = "the name is taken by a VPS server, an owned server or a live node"
+)
+
+// vpsCreateBlocker says why create-vps-node may not buy a server.
+func vpsCreateBlocker(account bool, servers int, vendor string, provider ProviderAccount) string {
+	switch {
+	case !account:
+		return "no VPS account of that name"
+	case servers >= maxVPSServers:
+		return fmt.Sprintf("the cluster already has %d VPS servers", maxVPSServers)
+	case !managedVendor(vendor) || !provider.Has(ProviderVPSManaged):
+		return "the account's vendor does not let the cluster create servers"
+	}
+	return "the account cannot create a server now"
+}
+
+// vpsPhaseRefusal says why a VPS report does not fit the server's phase.
+func vpsPhaseRefusal(c VPSCatalog, i int, action, want string) string {
+	if i < 0 {
+		return refuseVPSGone
+	}
+	v := c.Servers[i]
+	if v.Phase != want {
+		return fmt.Sprintf("VPS server %s is %s; %s needs %s", v.Name, v.Phase, action, want)
+	}
+	if v.Invitation != nil {
+		return fmt.Sprintf("VPS server %s was already invited", v.Name)
+	}
+	return fmt.Sprintf("VPS server %s has no invitation yet", v.Name)
 }

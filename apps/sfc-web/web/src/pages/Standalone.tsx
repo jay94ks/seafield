@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { NodeName, nodeName } from '../lib/nodeNames';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { enc } from '../api/client';
-import { appPath, containerPath, containersAll, networks, standaloneGet, standaloneList, standaloneTask } from '../api/endpoints';
+import { appPath, containerPath, containersAll, networks, standaloneBasePath, standaloneGet, standaloneList, standaloneTask } from '../api/endpoints';
+import { Drawer } from '../components/Drawer';
+import { HistoryOps } from './HistoryOps';
 import type { DContainerRow } from '../api/dto';
 import type { StandaloneView } from '../api/types';
 import { useAuth, useTenantRole } from '../auth/session';
@@ -22,8 +25,12 @@ import { NoTenant } from './Deploy';
 import { usePhone } from '../lib/viewport';
 import { ApprovalPrompt } from './VaultApproval';
 import { MCards, MWideNote, useReadOnlyTop } from '../mobile/ReadOnly';
-import { appsLive, networksLive } from '../lib/liveTopics';
+import { StandaloneCdCard } from './AppCd';
+import { appsLive, networksLive, opsLive, standaloneLive } from '../lib/liveTopics';
+import { Pick } from '../components/Selector';
+import { NETWORK_KIND, NODE_KIND, idItems, networkItems, useNodeItems } from '../lib/pickSources';
 import { tr } from '../i18n';
+import { eulReul, iGa } from '../lib/josa';
 
 const NEED = tr('배포 권한 필요');
 type Filter = 'all' | 'temp' | 'fixed' | 'ended';
@@ -101,7 +108,7 @@ function MStandalone() {
   const [scope, setScope] = useState<'mine' | 'all'>('mine');
   const [filter, setFilter] = useState<Filter>('all');
   const [logs, setLogs] = useState<StandaloneView>();
-  const q = usePoll((sig) => (tenant ? standaloneList(tenant, scope === 'all', sig) : Promise.resolve(undefined)), [tenant, scope], 0, appsLive(tenant));
+  const q = usePoll((sig) => (tenant ? standaloneList(tenant, scope === 'all', sig) : Promise.resolve(undefined)), [tenant, scope], 0, standaloneLive(tenant));
   useTick(15_000);
   useReadOnlyTop(tr('단독 컨테이너'), tenant ? tr('테넌트 {tenant}', { tenant }) : undefined, tr('만들기·터미널·고정·끝내기는 넓은 화면에서'), [tenant]);
   if (!tenant) return <NoTenant />;
@@ -142,7 +149,7 @@ function MStandalone() {
                   <span className="mono" style={{ fontSize: 12 }}>
                     {middle(x.image, 24, 14)}
                   </span>,
-                  `${x.node || '—'} · ${modeText(x)}`,
+                  `${x.node ? nodeName(x.node) : '—'} · ${modeText(x)}`,
                 ],
                 meta:
                   x.lifetime === 'fixed'
@@ -172,7 +179,8 @@ function DesktopStandalone() {
   const [selName, setSelName] = useState<string>();
   const [dlg, setDlg] = useState<Dlg>();
   const [console_, setConsole] = useState<{ s: StandaloneView; tab: 'logs' | 'exec' }>();
-  const q = usePoll((sig) => (tenant ? standaloneList(tenant, scope === 'all', sig) : Promise.resolve(undefined)), [tenant, scope], 0, appsLive(tenant));
+  const [history, setHistory] = useState<StandaloneView>();
+  const q = usePoll((sig) => (tenant ? standaloneList(tenant, scope === 'all', sig) : Promise.resolve(undefined)), [tenant, scope], 0, standaloneLive(tenant));
   const [showAll, setShowAll] = useState(loadShowAll);
   const [reread, setReread] = useState(0);
   const toggleAll = (on: boolean) => (setShowAll(on), saveShowAll(on));
@@ -214,6 +222,14 @@ function DesktopStandalone() {
     ];
   };
 
+  // 임시 범위는 '모든 컨테이너 보기'에서도 같은 값을 쓴다(all=1)
+  const scopeSelect = (
+    <select value={scope} onChange={(e) => setScope(e.target.value as 'mine' | 'all')} aria-label={tr('임시 범위')} style={{ width: 'auto' }}>
+      <option value="mine">{tr('임시: 내 것만')}</option>
+      <option value="all" disabled={!isManager}>
+        {tr('테넌트 전체 (관리자)')}</option>
+    </select>
+  );
   if (!tenant) return <NoTenant />;
   return (
     <>
@@ -239,7 +255,7 @@ function DesktopStandalone() {
         <span className="small muted">{tr('켜면 앱에 속한 컨테이너도 함께 나옵니다')}</span>
       </label>
       {showAll ? (
-        <AllContainers tenant={tenant} wide={scope === 'all'} reread={reread} standalone={all} menuFor={menuFor} sel={sel?.name} onSelect={setSelName} onOpen={(s) => setConsole({ s, tab: 'logs' })} />
+        <AllContainers tenant={tenant} wide={scope === 'all'} scopeSelect={scopeSelect} reread={reread} standalone={all} menuFor={menuFor} sel={sel?.name} onSelect={setSelName} onOpen={(s) => setConsole({ s, tab: 'logs' })} />
       ) : (
       <Card>
         <div className="row" style={{ gap: 8 }}>
@@ -254,11 +270,7 @@ function DesktopStandalone() {
               ['ended', counts.ended ? tr('끝남 {ended}', { ended: counts.ended }) : tr('끝남')],
             ]}
           />
-          <select value={scope} onChange={(e) => setScope(e.target.value as 'mine' | 'all')} aria-label={tr('임시 범위')} style={{ width: 'auto' }}>
-            <option value="mine">{tr('임시: 내 것만')}</option>
-            <option value="all" disabled={!isManager}>
-              {tr('테넌트 전체 (관리자)')}</option>
-          </select>
+          {scopeSelect}
           <input type="search" placeholder={tr('이름·이미지 찾기')} value={find} onChange={(e) => setFind(e.target.value)} style={{ flex: '1 1 200px' }} aria-label={tr('이름·이미지 찾기')} />
           <span className="small muted">{tr('30초마다 ·')}{' '}{q.asOf ? tr('{p0} 기준', { p0: hhmmss(q.asOf) }) : tr('읽는 중')}</span>
         </div>
@@ -312,7 +324,7 @@ function DesktopStandalone() {
                         <td className="mono el" style={{ maxWidth: 320 }} title={s.image}>
                           {s.image}
                         </td>
-                        <td>{s.node || tr('노드가 고름')}</td>
+                        <td>{s.node ? <NodeName id={s.node} /> : tr('노드가 고름')}</td>
                         <td>
                           <LifetimeCell s={s} />
                         </td>
@@ -331,7 +343,7 @@ function DesktopStandalone() {
             )
           }
         </Load>
-        <span className="small muted">{tr('어느 앱에도 속하지 않고 테넌트에 속합니다. 앱 목록·앱 내리기·자동 배포와 관계없고, 테넌트 자원 한도에는 잡힙니다. 끝난 임시는 기록만 1시간 보입니다.')}</span>
+        <span className="small muted">{tr('어느 앱에도 속하지 않고 테넌트에 속합니다. 앱 목록·앱 내리기와 관계없고, 테넌트 자원 한도에는 잡힙니다. 자동 배포는 고정 컨테이너만 정의 파일의 x-sfc.cd로 켭니다. 끝난 임시는 기록만 1시간 보입니다.')}</span>
       </Card>
       )}
       {sel && (
@@ -343,7 +355,14 @@ function DesktopStandalone() {
           onDialog={(kind) => setDlg({ kind, s: sel })}
           onEdit={() => editPath(sel)}
           onChanged={() => q.refresh()}
+          onHistory={() => setHistory(sel)}
         />
+      )}
+      {sel && sel.lifetime === 'fixed' && sel.cd && sel.state !== 'removed' && <StandaloneCdCard tenant={tenant} name={sel.name} onDone={() => q.refresh()} />}
+      {history && (
+        <Drawer title={tr('{name} 기록', { name: history.name })} onClose={() => setHistory(undefined)}>
+          <HistoryOps base={standaloneBasePath(tenant, history.name)} live={{ match: (r) => standaloneLive(tenant).match(r) || opsLive.match(r) }} />
+        </Drawer>
       )}
       {console_ && <ContainerConsole task={standaloneTask(console_.s)} canExec={canDeploy && !outputOnly(console_.s)} initial={console_.tab} onClose={() => (setConsole(undefined), q.refresh())} />}
       {dlg?.kind === 'quick' && <QuickShellDialog tenant={tenant} onClose={close} onOpened={(s) => (close(), setSelName(s.name), setConsole({ s, tab: 'exec' }))} />}
@@ -409,9 +428,9 @@ function RowState({ c }: { c: DContainerRow }) {
 }
 
 /** 테넌트 › 컨테이너 · 모든 컨테이너 보기 (캔버스 v2 TenantContainersAll) */
-function AllContainers({ tenant, wide, reread, standalone, menuFor, sel, onSelect, onOpen }: { tenant: string; wide: boolean; reread: number; standalone: StandaloneView[]; menuFor: (s: StandaloneView) => MenuItem[]; sel?: string; onSelect: (name: string) => void; onOpen: (s: StandaloneView) => void }) {
+function AllContainers({ tenant, wide, scopeSelect, reread, standalone, menuFor, sel, onSelect, onOpen }: { tenant: string; wide: boolean; scopeSelect: ReactNode; reread: number; standalone: StandaloneView[]; menuFor: (s: StandaloneView) => MenuItem[]; sel?: string; onSelect: (name: string) => void; onOpen: (s: StandaloneView) => void }) {
   const navigate = useNavigate();
-  const q = usePoll((sig) => containersAll(tenant, wide, sig), [tenant, wide, reread], 0, appsLive(tenant));
+  const q = usePoll((sig) => containersAll(tenant, wide, sig), [tenant, wide, reread], 0, { match: (r) => appsLive(tenant).match(r) || standaloneLive(tenant).match(r) });
   const [kind, setKind] = useState<Kind>('');
   const [app, setApp] = useState('');
   const [find, setFind] = useState('');
@@ -426,7 +445,7 @@ function AllContainers({ tenant, wide, reread, standalone, menuFor, sel, onSelec
     if (kind === 'standalone' && c.kind === 'app') return false;
     if (kind === 'app' && c.kind !== 'app') return false;
     if (kind === 'problem' && !isProblem(c)) return false;
-    return !f || `${label(c)} ${c.image} ${c.node} ${c.app ?? ''} ${c.service ?? ''}`.toLowerCase().includes(f);
+    return !f || `${label(c)} ${c.image} ${c.node} ${nodeName(c.node)} ${c.app ?? ''} ${c.service ?? ''}`.toLowerCase().includes(f);
   });
   const saOf = (c: DContainerRow) => (c.kind === 'app' ? undefined : standalone.find((s) => s.name === c.name && s.state !== 'removed'));
   const detail = (c: DContainerRow) => containerPath(tenant, c.app ?? '', c.service ?? '', c.name);
@@ -463,6 +482,7 @@ function AllContainers({ tenant, wide, reread, standalone, menuFor, sel, onSelec
             </option>
           ))}
         </select>
+        {scopeSelect}
         <span className="small muted">{q.asOf ? tr('{p0} 기준', { p0: hhmmss(q.asOf) }) : tr('읽는 중')}</span>
       </div>
       <Card title={tr('컨테이너 ({n})', { n: rows.length })}>
@@ -518,7 +538,7 @@ function AllContainers({ tenant, wide, reread, standalone, menuFor, sel, onSelec
                           <td className="mono el" style={{ maxWidth: 300 }} title={c.image}>
                             {c.image}
                           </td>
-                          <td>{c.node || '—'}</td>
+                          <td>{c.node ? <NodeName id={c.node} /> : '—'}</td>
                           <td>
                             <RowState c={c} />
                           </td>
@@ -543,7 +563,7 @@ function AllContainers({ tenant, wide, reread, standalone, menuFor, sel, onSelec
 }
 
 /** 고른 단독 컨테이너 요약 카드(캔버스 UI-3E 아래 카드) */
-function Summary({ s, me, canDeploy, onConsole, onDialog, onEdit, onChanged }: { s: StandaloneView; me: string; canDeploy: boolean; onConsole: (tab: 'logs' | 'exec') => void; onDialog: (k: 'pin' | 'end' | 'remove' | 'restart' | 'stop' | 'start' | 'yaml') => void; onEdit: () => void; onChanged: () => void }) {
+function Summary({ s, me, canDeploy, onConsole, onDialog, onEdit, onChanged, onHistory }: { s: StandaloneView; me: string; canDeploy: boolean; onConsole: (tab: 'logs' | 'exec') => void; onDialog: (k: 'pin' | 'end' | 'remove' | 'restart' | 'stop' | 'start' | 'yaml') => void; onEdit: () => void; onChanged: () => void; onHistory: () => void }) {
   const parsed = useMemo(() => standaloneFromYaml(s.yaml), [s.yaml]);
   const f = 'form' in parsed ? parsed.form : undefined;
   const dis = canDeploy ? undefined : NEED;
@@ -555,8 +575,8 @@ function Summary({ s, me, canDeploy, onConsole, onDialog, onEdit, onChanged }: {
     [tr('만든 사람'), `${s.ownerName} · ${s.createdAt ? fmtTime(s.createdAt) : '—'}`],
     [tr('작업 ID'), s.operation ? <OpId id={s.operation} /> : '—'],
     [tr('이미지'), <span className="mono">{s.image.replace(/@sha256:[0-9a-f]{64}$/, '')}{s.digest ? ` · ${middle(s.digest, 11, 4)}` : ''}</span>],
-    [tr('노드'), s.node || tr('노드가 고름')],
-    [tr('방식'), s.mode === 'shell' ? tr('쉘 · {p0} · TTY', { p0: f?.command || '/bin/sh' }) : tr('엔트리포인트{p0}{p1}', { p0: f?.command ? ` · ${f.command}` : tr(' · 이미지 기본값'), p1: f?.tty ? ' · TTY' : '' })],
+    [tr('노드'), s.node ? nodeName(s.node) : tr('노드가 고름')],
+    [tr('방식'), (s.mode === 'shell' ? tr('쉘 · {p0} · TTY', { p0: f?.command || '/bin/sh' }) : tr('엔트리포인트{p0}{p1}', { p0: f?.command ? ` · ${f.command}` : tr(' · 이미지 기본값'), p1: f?.tty ? ' · TTY' : '' })) + (f?.init ? ' · init' : '')],
     [tr('망 · 포트'), f ? `${f.networks.map((n) => tr('{name} · 별칭 {p1}', { name: n.name, p1: n.alias || s.name })).join(', ') || tr('없음')} · ${f.ports.length ? f.ports.map((p) => `${p.port}/${p.proto}`).join(', ') : tr('포트 없음')}` : '—'],
     [tr('인그레스'), f?.routes.length ? f.routes.map((r) => `${r.host}${r.path}`).join(', ') : tr('없음')],
     [tr('데이터 저장소'), f?.volumes.length ? f.volumes.map((v) => `${v.name} · ${v.readOnly ? tr('읽기 전용') : tr('읽기·쓰기')}`).join(', ') : tr('없음')],
@@ -564,6 +584,7 @@ function Summary({ s, me, canDeploy, onConsole, onDialog, onEdit, onChanged }: {
     [tr('상태 검사'), f?.health === 'cmd' ? tr('명령 {healthCmd} · {healthInterval}', { healthCmd: f.healthCmd, healthInterval: f.healthInterval }) : f?.health === 'http' ? `HTTP ${f.healthUrl} · ${f.healthInterval}` : s.lifetime === 'temp' ? tr('없음 (임시)') : tr('없음')],
     [tr('자원 상한'), f && (f.cpus || f.memory) ? `${f.cpus ? `CPU ${f.cpus}` : ''}${f.cpus && f.memory ? ' · ' : ''}${f.memory ? tr('메모리 {memory}', { memory: f.memory }) : ''}` : tr('테넌트 기본')],
     [tr('수명'), s.lifetime === 'temp' ? tr('{p0} · 끊긴 뒤 유예 {p1}', { p0: f ? (f.ttl === '1h' ? tr('1시간') : f.ttl) : '', p1: fmtDur(s.graceSeconds ?? 600) }) : tr('지울 때까지 · {p0}', { p0: RESTART_LABEL[s.restartPolicy ?? 'on-failure'] })],
+    ...(s.cd ? ([[tr('자동 배포'), <span>{s.cd.paused ? tr('일시정지') : tr('켜짐')} · <code className="break-any">{s.cd.repository}</code> · {s.cd.branch}</span>]] as [string, ReactNode][]) : []),
     [tr('가져온 설정'), s.importedFrom ? `${s.importedFrom.app} / ${s.importedFrom.service} · ${s.importedFrom.items.map((k) => IMPORT_ITEM_LABEL[k as keyof typeof IMPORT_ITEM_LABEL] ?? k).join(', ')}${s.importedFrom.at ? ` · ${fmtTime(s.importedFrom.at)}` : ''}` : '—'],
     [
       tr('정의'),
@@ -592,6 +613,8 @@ function Summary({ s, me, canDeploy, onConsole, onDialog, onEdit, onChanged }: {
               {tr('터미널 열기')}</button>
             <button type="button" className="btn" onClick={() => onConsole('logs')}>
               {tr('자세히 (개요·로그·자원·상태 검사)')}</button>
+            <button type="button" className="btn" onClick={onHistory}>
+              {tr('기록')}</button>
             <ExtendMenu s={s} disabled={dis} onDone={onChanged} />
             <button type="button" className="btn primary" disabled={!!dis} title={dis} onClick={() => onDialog('pin')}>
               {tr('📌 고정으로 바꾸기…')}</button>
@@ -604,6 +627,8 @@ function Summary({ s, me, canDeploy, onConsole, onDialog, onEdit, onChanged }: {
               {tr('자세히 (개요·로그·자원·상태 검사·이벤트)')}</button>
             <button type="button" className="btn" disabled={!!dis || s.state !== 'running'} title={dis} onClick={() => onConsole('exec')}>
               {tr('터미널 열기 (exec)')}</button>
+            <button type="button" className="btn" onClick={onHistory}>
+              {tr('기록')}</button>
             <button type="button" className="btn" disabled={!!dis} title={dis} onClick={onEdit}>
               {tr('정의 고치기…')}</button>
             <button type="button" className="btn" disabled={!!dis} title={dis} onClick={() => onDialog('restart')}>
@@ -632,7 +657,7 @@ function Summary({ s, me, canDeploy, onConsole, onDialog, onEdit, onChanged }: {
       {s.lifetime === 'fixed' && (s.state === 'restarting' || s.restarts >= 5) && (
         <div className="note er small row between">
           <span>
-            {tr('{name}이(가) {n}번 다시 시작됐습니다', { name: s.name, n: s.restarts ?? 0 })}{s.exitCode !== undefined ? tr('(종료 코드 {exitCode})', { exitCode: s.exitCode }) : ''}{tr('. 로그를 확인하거나 멈추세요.')}</span>
+            {tr('{name}{p} {n}번 다시 시작됐습니다', { name: s.name, n: s.restarts ?? 0, p: iGa(s.name) })}{s.exitCode !== undefined ? tr('(종료 코드 {exitCode})', { exitCode: s.exitCode }) : ''}{tr('. 로그를 확인하거나 멈추세요.')}</span>
           <span className="row">
             <button type="button" className="btn sm" onClick={() => onConsole('logs')}>
               {tr('로그 보기')}</button>
@@ -782,10 +807,10 @@ function PinDialog({ s, onClose, onRenamed }: { s: StandaloneView; onClose: () =
 const saPath = (s: StandaloneView, verb: 'pin' | 'remove' | 'extend' | 'stop' | 'start' | 'restart') => `/t/${enc(s.tenant)}/standalone/${enc(s.name)}/${verb}`;
 
 const SIMPLE = {
-  end: { action: 'remove', title: (n: string) => `${n}를 끝낼까요?`, label: '끝내기', danger: true, body: '컨테이너를 멈추고 쓰기 계층까지 지웁니다. 안에서 만든 파일은 남지 않습니다. 남기려면 먼저 ‘고정으로 바꾸기’를 하세요.' },
-  restart: { action: 'restart', title: (n: string) => `${n}을(를) 다시 시작할까요?`, label: '다시 시작', danger: false, body: '같은 정의로 컨테이너를 멈췄다가 다시 띄웁니다. 쓰기 계층은 남습니다. 연결된 터미널은 끊깁니다.' },
-  stop: { action: 'stop', title: (n: string) => `${n}를 멈출까요?`, label: '멈추기', danger: false, body: '컨테이너를 멈추고 남겨 둡니다. 재시작 정책과 상관없이 ‘시작’을 누를 때까지 멈춰 있습니다.' },
-  start: { action: 'start', title: (n: string) => `${n}을(를) 시작할까요?`, label: '시작', danger: false, body: '멈춘 컨테이너를 같은 정의로 다시 띄웁니다. 쓰기 계층은 그대로입니다.' },
+  end: { action: 'remove', title: (n: string) => tr('{n}를 끝낼까요?', { n: n }), label: tr('끝내기'), danger: true, body: tr('컨테이너를 멈추고 쓰기 계층까지 지웁니다. 안에서 만든 파일은 남지 않습니다. 남기려면 먼저 ‘고정으로 바꾸기’를 하세요.') },
+  restart: { action: 'restart', title: (n: string) => tr('{n}{p} 다시 시작할까요?', { n: n, p: eulReul(n) }), label: tr('다시 시작'), danger: false, body: tr('같은 정의로 컨테이너를 멈췄다가 다시 띄웁니다. 쓰기 계층은 남습니다. 연결된 터미널은 끊깁니다.') },
+  stop: { action: 'stop', title: (n: string) => tr('{n}를 멈출까요?', { n: n }), label: tr('멈추기'), danger: false, body: tr('컨테이너를 멈추고 남겨 둡니다. 재시작 정책과 상관없이 ‘시작’을 누를 때까지 멈춰 있습니다.') },
+  start: { action: 'start', title: (n: string) => tr('{n}{p} 시작할까요?', { n: n, p: eulReul(n) }), label: tr('시작'), danger: false, body: tr('멈춘 컨테이너를 같은 정의로 다시 띄웁니다. 쓰기 계층은 그대로입니다.') },
 } as const;
 
 function SimpleOpDialog({ kind, s, onClose }: { kind: keyof typeof SIMPLE; s: StandaloneView; onClose: () => void }) {
@@ -831,7 +856,7 @@ function RemoveDialog({ s, onClose }: { s: StandaloneView; onClose: () => void }
     );
   return (
     <ConfirmDialog
-      title={tr('{name}을(를) 지울까요?', { name: s.name })}
+      title={tr('{name}{p} 지울까요?', { name: s.name, p: eulReul(s.name) })}
       target={s.name}
       actionLabel={tr('지우기')}
       busy={m.busy}
@@ -889,6 +914,7 @@ function YamlDrawer({ s, onClose }: { s: StandaloneView; onClose: () => void }) 
 function QuickShellDialog({ tenant, onClose, onOpened }: { tenant: string; onClose: () => void; onOpened: (s: StandaloneView) => void }) {
   const m = useMutation();
   const nets = usePoll((sig) => networks(tenant, sig), [tenant], 0, networksLive(tenant));
+  const nodeQ = useNodeItems(tenant);
   const [image, setImage] = useState('docker.io/library/busybox:1.36');
   const [net, setNet] = useState('');
   const [node, setNode] = useState('');
@@ -937,26 +963,22 @@ function QuickShellDialog({ tenant, onClose, onOpened }: { tenant: string; onClo
           <ImageInput tenant={tenant} value={image} onChange={setImage} />
           <small className="muted">{tr('이미지 고르기 다이얼로그(목록·직접 입력·최근 사용)를 엽니다')}</small>
         </div>
-        <label className="field">
+        <div className="field" role="group" aria-label={tr('망')}>
           <span>{tr('망')}</span>
-          <select value={net} onChange={(e) => setNet(e.target.value)}>
-            <option value="">{tr('망 없음')}</option>
-            {(nets.data?.items ?? []).map((n) => (
-              <option key={n.name} value={n.name}>
-                {n.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
+          <Pick kind={NETWORK_KIND} items={nets.data ? networkItems(nets.data.items) : undefined} loading={nets.loading} value={net} onChange={setNet} none={tr('망 없음')} where={tr('임시 쉘 › 망')} />
+        </div>
+        <div className="field" role="group" aria-label={tr('노드')}>
           <span>{tr('노드')}</span>
-          <select value={node} onChange={(e) => setNode(e.target.value)}>
-            <option value="">{tr('노드가 고름')}</option>
-            {[...new Set((nets.data?.items ?? []).flatMap((n) => n.nodes ?? []))].map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-        </label>
+          <Pick
+            kind={NODE_KIND}
+            items={!net ? nodeQ.items : nets.data && idItems(nets.data.items.find((n) => n.name === net)?.nodes ?? [], nodeQ.items)}
+            loading={nets.loading || nodeQ.loading}
+            value={node}
+            onChange={setNode}
+            none={tr('노드가 고름')}
+            where={tr('임시 쉘 › 노드')}
+          />
+        </div>
         <p className="small muted">{tr('명령 /bin/sh · 수명 1시간 · 끊긴 뒤 유예 10분 · 데이터 저장소·비밀값 없음. 더 고치려면 ‘새로 실행’을 쓰세요.')}</p>
       </div>
       {waiting && <p className="small muted">{tr('컨테이너가 뜨기를 기다리는 중…')}</p>}

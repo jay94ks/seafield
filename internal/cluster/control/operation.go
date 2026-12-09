@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/sigverify"
 )
 
 // UserOperation is immutable across transmission, relay and result recovery.
@@ -59,14 +60,34 @@ func (op UserOperation) VerifyOriginal(cluster [32]byte) error {
 	if op.Reason != nil && !op.Reason.Valid() {
 		return access.ErrDenied
 	}
-	if op.Schema != 1 || op.Epoch == 0 || op.RequestID == "" || op.Change.Schema != 1 || op.Change.Action == "enroll" || op.Change.Principal != op.Session.User || op.Session.Schema != 1 || op.Session.User == "" || cluster == ([32]byte{}) || op.Session.Cluster != cluster || op.Session.Key == ([32]byte{}) || op.Session.Issuer == ([32]byte{}) || op.Session.IssuedAt < 0 || op.At < op.Session.IssuedAt || op.At >= op.Session.ExpiresAt || op.Session.ExpiresAt-op.Session.IssuedAt > access.MaxSessionSeconds || !ed25519.Verify(ed25519.PublicKey(op.Session.Issuer[:]), access.SessionBytes(op.Session), op.Session.Signature) || !ed25519.Verify(ed25519.PublicKey(op.Session.Key[:]), OperationBytes(op), op.Signature) {
+	if op.Schema != 1 || op.Epoch == 0 || op.RequestID == "" || op.Change.Schema != 1 || op.Change.Action == "enroll" || op.Change.Principal != op.Session.User || op.Session.Schema != 1 || op.Session.User == "" || cluster == ([32]byte{}) || op.Session.Cluster != cluster || op.Session.Key == ([32]byte{}) || op.Session.Issuer == ([32]byte{}) || op.Session.IssuedAt < 0 || op.At < op.Session.IssuedAt || op.At >= op.Session.ExpiresAt || op.Session.ExpiresAt-op.Session.IssuedAt > access.MaxSessionSeconds || !sigverify.Ed25519(ed25519.PublicKey(op.Session.Issuer[:]), access.SessionBytes(op.Session), op.Session.Signature) || !sigverify.Ed25519(ed25519.PublicKey(op.Session.Key[:]), OperationBytes(op), op.Signature) {
 		return access.ErrDenied
 	}
-	_, err := op.Command()
+	_, err := op.SignedCommand()
 	return err
 }
 
-func (op UserOperation) Command() (state.Command, error) {
+// EntryCommand is the Raft entry sfcd writes for op: its signed command
+// plus the X10 features it uses (CommandFeatures), which sit outside the
+// signature. Code that rebuilds a stored operation's entry, to find its
+// result or read its actor and epoch, uses this and never SignedCommand, so
+// the entry digest matches the one that was applied.
+func EntryCommand(op UserOperation) (state.Command, error) {
+	cmd, err := op.SignedCommand()
+	if err != nil {
+		return cmd, err
+	}
+	if cmd.Features, err = commandFeatures(op); err != nil {
+		return state.Command{}, err
+	}
+	return cmd, nil
+}
+
+// SignedCommand is the command the user signed, without the X10 features
+// sfcd adds. It checks an operation's shape (its kind, key and actor) and
+// is what Operation compares; finding a stored operation's entry or result
+// takes EntryCommand (TestRebuiltCommandsUseEntryCommand).
+func (op UserOperation) SignedCommand() (state.Command, error) {
 	if op.Reason != nil && !op.Reason.Valid() {
 		return state.Command{}, access.ErrInvalid
 	}
@@ -169,8 +190,12 @@ func (p Policy) Operation(c access.Catalog, command state.Command, receiptOnly b
 	if canonical([]byte(command.Value), &op) != nil || op.VerifyOriginal(p.Cluster) != nil {
 		return op, access.ErrDenied
 	}
-	want, err := op.Command()
-	if err != nil || want != command || !ed25519.Verify(ed25519.PublicKey(op.Session.Key[:]), OperationBytes(op), op.Signature) {
+	want, err := op.SignedCommand()
+	// X10: sfcd writes the features an operation uses into its entry,
+	// outside the user's signature (userauth); each reducer checks the
+	// ones its change needs.
+	want.Features = command.Features
+	if err != nil || want != command || !sigverify.Ed25519(ed25519.PublicKey(op.Session.Key[:]), OperationBytes(op), op.Signature) {
 		return op, access.ErrDenied
 	}
 	if receiptOnly && selfLogout(op) {
@@ -265,7 +290,9 @@ func (p Policy) authorizeChange(s state.State, c access.Catalog, op UserOperatio
 			return access.ErrInvalid
 		}
 		return p.InitialCredentialAllowed(s, op.Session, op.At, fact.Request)
-	case "put-user", "set-account-scope", "create-tenant", "begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "rotate-ledger", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
+	case SetCompatPasswordAction, DeleteCompatCredentialAction, AddCompatTokenAction, AddCompatFederationAction, ChangeCompatFederationKeysAction:
+		return p.authorizeCompat(c, op)
+	case "put-user", DeleteUserAction, "set-account-scope", ClockSkewAction, AccessPolicyAction, "create-tenant", "begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "rotate-ledger", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
 	case "set-membership":
 		var v access.Membership
 		if canonical(op.Change.Payload, &v) != nil {

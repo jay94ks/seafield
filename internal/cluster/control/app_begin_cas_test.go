@@ -76,7 +76,7 @@ func signedBeginCAS(t *testing.T, f *backupCoreFixture, id string, expected, roo
 	}
 	op := UserOperation{Schema: 1, Session: f.session, At: 11, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: root, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

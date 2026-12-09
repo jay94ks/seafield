@@ -32,7 +32,7 @@ func originalLimit(t *testing.T, f *backupCoreFixture, tenant string, bytes uint
 }
 func TestVolumeOriginalBudgetRequiresMappingAndBothPolicies(t *testing.T) {
 	f, q := createCore(t)
-	originalLimit(t, f, "", 96, 2, state.ConditionFailed) // an unknown original is not empty
+	originalLimit(t, f, "", 96, 2, state.NotMet) // an unknown original is not empty
 	native, _ := f.view().Native("tenant", "app", "data")
 	bad := VolumeCapacity{Scope: f.scope, Native: [32]byte{1}, Bytes: 64}
 	f.apply("bad-mapping", "set-volume-capacity", f.core().Revision(), bad, state.ConditionFailed)
@@ -42,25 +42,26 @@ func TestVolumeOriginalBudgetRequiresMappingAndBothPolicies(t *testing.T) {
 		t.Fatal("mapping changed owner-signed native identity")
 	}
 	q.CapacityBytes = 32
-	f.apply("unconfigured", "begin-volume-create", 0, q, state.ConditionFailed)
+	f.apply("unconfigured", "begin-volume-create", 0, q, state.VolumeLimitMissing)
 	originalLimit(t, f, "", 96, 2, state.Applied)
-	f.apply("half-policy", "begin-volume-create", 0, q, state.ConditionFailed)
+	// A tenant without its own row shares the node-wide limit (#1210 rule).
+	f.apply("shared-node-limit", "begin-volume-create", 0, q, state.Applied)
 	originalLimit(t, f, "tenant", 96, 2, state.Applied)
 	zero := q
 	zero.CapacityBytes = 0
-	f.apply("missing-reservation", "begin-volume-create", 0, zero, state.ConditionFailed)
+	zero.Scope.ID = "unsized"
+	f.apply("missing-reservation", "begin-volume-create", 0, zero, state.VolumeSizeRequired)
 	scope := q.Scope
 	scope.ID = "raw"
-	f.apply("raw-unbudgeted", "create-volume", 0, volumeFact(t, scope, "node-a", f.node), state.ConditionFailed)
-	f.apply("budgeted-create", "begin-volume-create", 0, q, state.Applied)
-	originalLimit(t, f, "", 95, 2, state.ConditionFailed)
-	originalLimit(t, f, "tenant", 96, 1, state.ConditionFailed)
+	f.apply("raw-unbudgeted", "create-volume", 0, volumeFact(t, scope, "node-a", f.node), state.NotMet)
+	originalLimit(t, f, "", 95, 2, state.NotMet)
+	originalLimit(t, f, "tenant", 96, 1, state.NotMet)
 	old := f.view().backupLimits[backupLimitKey("", "node-a")]
 	drop := old
 	drop.Owner = [32]byte{}
 	drop.Revision = 0
 	drop.Original = nil
-	f.apply("drop-original-policy", "set-volume-backup-limit", old.Revision, drop, state.ConditionFailed)
+	f.apply("drop-original-policy", "set-volume-backup-limit", old.Revision, drop, state.NotMet)
 	page := f.view().BackupLimits()
 	page[0].Original.Bytes = 0
 	if f.view().backupLimits[backupLimitKey("", "node-a")].Original.Bytes != 96 {
@@ -95,7 +96,7 @@ func TestVolumeOriginalBudgetHeldThroughReadyAndCancellation(t *testing.T) {
 	}
 	next := q
 	next.Scope.ID = "other"
-	f.apply("competition", "begin-volume-create", 0, next, state.ConditionFailed)
+	f.apply("competition", "begin-volume-create", 0, next, state.NotMet)
 	// Mapping is monotone, independent of caller's reused state revision.
 	f.apply("shrink-mapping", "set-volume-capacity", f.core().Revision(), VolumeCapacity{Scope: f.scope, Native: VolumeNativeDigest(f.view().entries[volumeKey(f.scope)].Native), Bytes: 1}, state.ConditionFailed)
 	// A separate allocation can be cancelled only after positive Gone.
@@ -105,7 +106,7 @@ func TestVolumeOriginalBudgetHeldThroughReadyAndCancellation(t *testing.T) {
 	f.apply("reserve-cancel", "begin-volume-create", 0, next, state.Applied)
 	j, _ := f.view().Creation(next.Scope)
 	f.apply("cancel-pending", "cancel-volume-create", 1, next.Scope, state.Applied)
-	originalLimit(t, f, "", 96, 2, state.ConditionFailed)
+	originalLimit(t, f, "", 96, 2, state.NotMet)
 	owner, err := restoreTargetOwner(j.Spec)
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +125,7 @@ func TestVolumeOriginalBudgetRestorationRetainsStagingAndSource(t *testing.T) {
 		originalLimit(t, f, tenant, 65536+q.MaxBytes, 2, state.Applied)
 	}
 	f.apply("restore-capacity", "begin-volume-restore", 2, q, state.Applied)
-	originalLimit(t, f, "", 65536, 1, state.ConditionFailed)
+	originalLimit(t, f, "", 65536, 1, state.NotMet)
 	commitRestoreReport(t, f, restoreReport(t, f, q, "restored"), state.Applied)
 	if f.view().entries[volumeKey(q.Target.Scope)].CapacityBytes != q.MaxBytes {
 		t.Fatal("published target lost original bytes")
@@ -135,7 +136,7 @@ func TestVolumeOriginalBudgetRestorationRetainsStagingAndSource(t *testing.T) {
 	old.Revision = 0
 	old.StagingBytes = 0
 	old.StagingCount = 0
-	f.apply("staging-still-held", "set-volume-backup-limit", rev, old, state.ConditionFailed)
+	f.apply("staging-still-held", "set-volume-backup-limit", rev, old, state.NotMet)
 	holds, err := f.view().originalHolds(f.s)
 	if err != nil || len(holds) != 2 {
 		t.Fatal("Ready double counted or dropped source", holds, err)

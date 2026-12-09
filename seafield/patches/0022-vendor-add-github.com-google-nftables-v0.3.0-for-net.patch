@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 14:02:39 +0000
-Subject: [PATCH 22/32] vendor: add github.com/google/nftables v0.3.0 for
+Subject: [PATCH 22/40] vendor: add github.com/google/nftables v0.3.0 for
  netlink nftables without the nft executable
 
 

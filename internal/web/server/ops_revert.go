@@ -208,35 +208,6 @@ var revertSpecs = map[string]revSpec{
 			return action, q, nil
 		},
 	},
-	// A cluster app's routes: put sets the whole declaration, remove takes
-	// it away, so a revert is a put of the declaration before or a remove.
-	sfc.ActionPutClusterAppRoute:    clusterAppRouteSpec,
-	sfc.ActionRemoveClusterAppRoute: clusterAppRouteSpec,
-}
-
-var clusterAppRouteSpec = revSpec{
-	fields: valueFields("Ingress"),
-	read: func(ctx context.Context, c sfc.Conn, key basePayload) (any, uint64, error) {
-		app := key.str("App")
-		v, err := clusterAppRoute(ctx, c, app)
-		if err != nil {
-			return nil, 0, err
-		}
-		if v.Removed || v.Revision == 0 {
-			return map[string]any{"App": app, "Ingress": nil}, v.Revision, nil
-		}
-		return control.ClusterAppRouteChange{App: app, Ingress: v.Ingress}, v.Revision, nil
-	},
-	after: func(before, sent map[string]any) map[string]any {
-		out := map[string]any{"App": before["App"], "Ingress": sent["Ingress"]} // a remove sends no Ingress
-		return out
-	},
-	send: func(_ string, want, _ map[string]any) (string, any, error) {
-		if want["Ingress"] == nil {
-			return sfc.ActionRemoveClusterAppRoute, control.ClusterAppRouteSelection{App: strOf(want["App"])}, nil
-		}
-		return sfc.ActionPutClusterAppRoute, want, nil
-	},
 }
 
 // accountScopeAfter applies the sent change to the ceiling before it.

@@ -69,8 +69,13 @@ func (r realClient) Dial(ctx context.Context) (Conn, error) {
 		clear(self.Private)
 		return nil, fail("dial", CodeTransport, err.Error())
 	}
-	return &realConn{c: userauth.Client{Cluster: r.cfg.Cluster, Self: self, Mesh: mesh, Peers: []sfcp.Peer{peer}}, peer: peer}, nil
+	return &realConn{c: userauth.Client{Cluster: r.cfg.Cluster, Self: self, Mesh: mesh, Peers: []sfcp.Peer{peer}, SessionLifetime: WebSessionSeconds}, peer: peer}, nil
 }
+
+// WebSessionSeconds is the session length sfc-web asks at login (user
+// account contract (1), "길이와 연장"): 30 minutes, renewed only with the
+// extend button. A cluster without account-session-renew-v1 gives an hour.
+const WebSessionSeconds = 1800
 
 // realConn is one login. The transport keeps the Unix connection for up to
 // 30 s idle and dials again after; the Session is bound to the session key
@@ -89,7 +94,8 @@ type realConn struct {
 	ticket   *Ticket
 	selected sfcp.Peer // the ticket's issuer
 	session  *Session
-	loginKey [32]byte // the user key of the current key login
+	loginKey [32]byte        // the user key of the current key login
+	recovery *RecoveryTicket // the pending recovery question (selected asked it)
 }
 
 func (c *realConn) Close() error {
@@ -160,7 +166,24 @@ func realError(method string, err error) error {
 	var e *userauth.Error
 	if errors.As(err, &e) {
 		out := &Error{Code: Code(e.Code), Method: method}
+		if e.Refusal != nil {
+			out.Refusal = e.Refusal.Code
+			if e.Refusal.Code == api.RefuseProviderRefused {
+				// the vendor's code and what to do (a refused address names
+				// the address to allow); never a key or a response body
+				out.Detail = e.Refusal.Reason
+			}
+		}
+		if e.Code == "unavailable" {
+			var input *deployment.InputError
+			if errors.As(e.Cause, &input) {
+				out.InputCode = input.Code // PROVIDER_IP_DENIED, PROVIDER_AUTH, ...
+			}
+		}
 		switch e.Code {
+		case "CURSOR_EXPIRED":
+			// sfcd's events method names it so (userauth eventQuery)
+			out.Code = CodeCursorExpired
 		case "transport":
 			out.Code = CodeTransport
 			if e.Phase != sfcp.NotSent {
@@ -309,7 +332,7 @@ func (c *realConn) Whoami(ctx context.Context) (Whoami, error) {
 	if err != nil {
 		return Whoami{}, realError(m, err)
 	}
-	return Whoami{User: reply.User, RootRevision: reply.Roots[control.CatalogKey], LedgerRootRevision: reply.Roots[control.StorageKey], LedgerEpoch: reply.ModuleEpoch, Session: s, Roots: reply.Roots}, nil
+	return Whoami{User: reply.User, RootRevision: reply.Roots[control.CatalogKey], LedgerRootRevision: reply.Roots[control.StorageKey], LedgerEpoch: reply.ModuleEpoch, Session: s, Roots: reply.Roots, Access: reply.Access}, nil
 }
 
 func (c *realConn) Tenants(ctx context.Context) ([]TenantView, error) {

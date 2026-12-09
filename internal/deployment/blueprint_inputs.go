@@ -137,8 +137,10 @@ func resolveSelectors(c Compose, tenant string, selectors []Selector) []Source {
 		if selector.Group != "" {
 			id = selector.Group
 		}
-		if selector.Scope == "cluster" {
+		if selector.Scope == SecretScopeCluster {
 			realm = ""
+		} else if selector.Scope == SecretScopeApp {
+			// pinned to the app-scope object's ID in the tenant tree
 		} else if v := c.Sfc.Vault; v != nil {
 			if selector.Secret != "" {
 				if o, ok := v.Tree.Secrets[id]; ok {
@@ -332,7 +334,7 @@ func (b Blueprint) ValidateCurrent(policy access.Catalog, ctx PlanningContext) e
 	if e != nil {
 		return e
 	}
-	current.d.Document = b.OriginalDocument()
+	current = b.keepOriginal(current)
 	if !validBlueprintDocument(current) || current.Digest() != b.Digest() {
 		return inputError("PLAN_CONFLICT", "plan")
 	}

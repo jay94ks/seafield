@@ -87,9 +87,24 @@ func TestClusterImagesStoreLifecycle(t *testing.T) {
 	limit := uint64(4 << 20)
 	f.apply("admin", "set-node-storage-policy", root.Revision, NodeStoragePolicy{Node: "node-a", ID: nodestorage.DefaultRootID, CapacityBytes: &limit}, state.Applied)
 	root, _ = f.defaultRoot()
+	// Only a server with merging on makes its store; the node is told why.
+	if why := f.p.ClusterImagesReadyRefusal(f.s, scope, ready, 2<<20); why != "image merging is off for node-a" {
+		t.Fatal("refusal reason", why)
+	}
+	f.imagesReport(VolumeImagesReport{Action: "ready", Scope: scope, CapacityBytes: 2 << 20, Ready: &ready}, f.node, state.ConditionFailed)
+	f.apply("admin", ImageMergeAction, 0, ImageMergeChange{Node: "node-a", Enabled: true}, state.Applied)
 	// The limit was set after the fact was signed; the attestation stays.
 	f.imagesReport(VolumeImagesReport{Action: "ready", Scope: scope, CapacityBytes: 8 << 20, Ready: &ready}, f.node, state.ConditionFailed)
+	if why := f.p.ClusterImagesReadyRefusal(f.s, scope, ready, 8<<20); why != "the storage root node-a/default has no room left" {
+		t.Fatal("refusal reason", why)
+	}
+	if why := f.p.ClusterImagesReadyRefusal(f.s, scope, ready, 0); why != "" {
+		t.Fatal("an empty store is refused", why)
+	}
 	f.imagesReport(VolumeImagesReport{Action: "ready", Scope: scope, CapacityBytes: 1 << 20, Ready: &ready}, f.node, state.Applied)
+	if why := f.p.ClusterImagesReadyRefusal(f.s, scope, ready, 0); why != "the book already has "+scope.Key() {
+		t.Fatal("refusal reason", why)
+	}
 	e, ok := f.imagesStore(scope)
 	if !ok || e.CapacityBytes != 1<<20 || !e.State.Scope().ClusterImages() {
 		t.Fatal("store missing", ok, e.CapacityBytes)
@@ -104,6 +119,10 @@ func TestClusterImagesStoreLifecycle(t *testing.T) {
 
 	// Grow only, within the root limit.
 	f.imagesReport(VolumeImagesReport{Action: "resize", Scope: scope, CapacityBytes: 5 << 20}, f.node, state.ConditionFailed)
+	// Off stops growth; the store stays.
+	f.apply("admin", ImageMergeAction, 1, ImageMergeChange{Node: "node-a"}, state.Applied)
+	f.imagesReport(VolumeImagesReport{Action: "resize", Scope: scope, CapacityBytes: 2 << 20}, f.node, state.ConditionFailed)
+	f.apply("admin", ImageMergeAction, 2, ImageMergeChange{Node: "node-a", Enabled: true}, state.Applied)
 	f.imagesReport(VolumeImagesReport{Action: "resize", Scope: scope, CapacityBytes: 1 << 20}, f.node, state.ConditionFailed)
 	f.imagesReport(VolumeImagesReport{Action: "resize", Scope: scope, CapacityBytes: 3 << 20}, f.node, state.Applied)
 	if e, _ = f.imagesStore(scope); e.CapacityBytes != 3<<20 {
@@ -120,4 +139,39 @@ func TestClusterImagesStoreLifecycle(t *testing.T) {
 		t.Fatal("store not removed")
 	}
 	f.imagesReport(VolumeImagesReport{Action: "removed", Scope: scope, Gone: &gone}, f.node, state.ConditionFailed)
+}
+
+// The node reports its store ready with no reservation; a default root with
+// a capacity limit takes it, and the first merge asks for room.
+func TestClusterImagesStoreStartsEmptyOnALimitedRoot(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	root := f.imagesDefaultRoot()
+	scope := volumes.Scope{Cluster: f.p.Cluster, Images: "node-a", ID: "blobs", Generation: 1}
+	ready := f.imagesReady(root, scope)
+	limit := uint64(4 << 20)
+	f.apply("admin", "set-node-storage-policy", root.Revision, NodeStoragePolicy{Node: "node-a", ID: nodestorage.DefaultRootID, CapacityBytes: &limit}, state.Applied)
+	f.apply("admin", ImageMergeAction, 0, ImageMergeChange{Node: "node-a", Enabled: true}, state.Applied)
+	f.imagesReport(VolumeImagesReport{Action: "ready", Scope: scope, Ready: &ready}, f.node, state.Applied)
+	if e, ok := f.imagesStore(scope); !ok || e.CapacityBytes != 0 {
+		t.Fatal("empty store", ok, e.CapacityBytes)
+	}
+	f.imagesReport(VolumeImagesReport{Action: "resize", Scope: scope, CapacityBytes: 8 << 20}, f.node, state.ConditionFailed)
+	f.imagesReport(VolumeImagesReport{Action: "resize", Scope: scope, CapacityBytes: 2 << 20}, f.node, state.Applied)
+}
+
+// A server with an original-storage limit still makes its store: the store
+// is no tenant's original volume and starts with no reservation.
+func TestClusterImagesStoreUnderAnOriginalLimit(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	root := f.imagesDefaultRoot()
+	scope := volumes.Scope{Cluster: f.p.Cluster, Images: "node-a", ID: "blobs", Generation: 1}
+	ready := f.imagesReady(root, scope)
+	f.apply("admin", "set-volume-backup-limit", 0, VolumeBackupLimit{Node: "node-a", Bytes: 64 << 20, Count: 8, StagingBytes: 64 << 20, StagingCount: 2, Original: &OriginalVolumeLimit{Bytes: 64 << 20, Count: 8}}, state.Applied)
+	f.apply("admin", ImageMergeAction, 0, ImageMergeChange{Node: "node-a", Enabled: true}, state.Applied)
+	if why := f.p.ClusterImagesReadyRefusal(f.s, scope, ready, 0); why != "" {
+		t.Fatal("refusal reason", why)
+	}
+	f.imagesReport(VolumeImagesReport{Action: "ready", Scope: scope, Ready: &ready}, f.node, state.Applied)
+	// Growing it is the root's business, not the original limit's.
+	f.imagesReport(VolumeImagesReport{Action: "resize", Scope: scope, CapacityBytes: 256 << 20}, f.node, state.Applied)
 }

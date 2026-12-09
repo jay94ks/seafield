@@ -18,8 +18,9 @@ volumes and secrets, and keeps them running.
 
 [한국어 README](README.ko.md)
 
-> **Status: early preview (MVP).** Interfaces, file formats and wire protocols may change between releases
-> without a migration path until 1.0.
+> **Status: 0.1.0, first public release.** Versions are `major.minor.build`. Only a new major version may break
+> compatibility of the cluster protocol or stored data; minor versions and builds within one major upgrade in
+> place, node by node, without re-creating the cluster.
 
 ## Features
 
@@ -43,11 +44,12 @@ volumes and secrets, and keeps them running.
 
 ## Quick start
 
-Requirements: Linux (amd64 or arm64), Docker Engine 28.0 or newer on servers that run apps, and UDP port 7443
-open between servers.
+Requirements: Linux (amd64 or arm64; Ubuntu LTS is the tested target) and UDP port 7443 open between servers.
+Containers run on the Seafield engine (`sfed`), which ships inside the `sfcd` package; Docker is not needed.
 
 ```sh
-# Download sfcli and sfcd from the latest release, then:
+# Download the .deb packages for your architecture from the latest release, then:
+sudo apt install ./sfcli_0.1.0_amd64.deb ./sfcd_0.1.0_amd64.deb
 sfcli identity create /etc/sfc/admin-identity
 sfcd --config /etc/sfc/node.yaml check
 ```
@@ -72,7 +74,7 @@ Documentation is written in Korean for now.
 
 ```sh
 git clone https://github.com/jay94ks/seafield.git
-cd sfcd
+cd seafield
 make            # builds bin/sfcd, bin/sfcli, bin/sfc-web (with the web UI)
 make test       # unit tests
 ```

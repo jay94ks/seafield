@@ -10,20 +10,20 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
-func signedCachePlanCore(t *testing.T, f *backupCoreFixture, alias string) imagecache.Plan {
+func signedCachePlanCore(t *testing.T, f *backupCoreFixture, alias string) images.CachePlan {
 	t.Helper()
 	id := "sha256:" + strings.Repeat("b", 64)
-	p := imagecache.Plan{Schema: 1, Cluster: f.p.Cluster, Owner: f.p.TrustRoot, Boot: [32]byte{1}, Node: "node-a", At: 2500, Index: f.s.Index(), Selection: []string{id}, Images: []imagecache.Image{{ID: id, Bytes: 128, Aliases: []string{alias}}}}
-	p.Signature = ed25519.Sign(f.node, imagecache.PlanBytes(p))
+	p := images.CachePlan{Schema: 1, Cluster: f.p.Cluster, Owner: f.p.TrustRoot, Boot: [32]byte{1}, Node: "node-a", At: 2500, Index: f.s.Index(), Selection: []string{id}, Images: []images.CacheImage{{ID: id, Bytes: 128, Aliases: []string{alias}}}}
+	p.Signature = ed25519.Sign(f.node, images.CachePlanBytes(p))
 	if !p.DeleteReady() {
 		t.Fatal("invalid signed unused fixture plan")
 	}
 	return p
 }
-func cacheReportCore(t *testing.T, f *backupCoreFixture, id, action string, part *imagecache.Part, want state.Code) {
+func cacheReportCore(t *testing.T, f *backupCoreFixture, id, action string, part *images.CachePart, want state.Code) {
 	t.Helper()
 	jobs, err := f.p.ImageCacheJobs(f.s)
 	if err != nil {
@@ -48,7 +48,7 @@ func TestCacheOriginalReservationsBlockNewAliasesAndSettleExactOwnerResults(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, _ := managedDNSChange(t, f, "cache-original", "prune-node-images", 0, imagecache.Change{Operation: "cache-42", Plan: plan}, state.Applied)
+	cmd, _ := managedDNSChange(t, f, "cache-original", "prune-node-images", 0, images.CacheChange{Operation: "cache-42", Plan: plan}, state.Applied)
 	pending, err := f.p.NodeActivity(f.s, plan.Owner)
 	if err != nil || pending.Resources != before.Resources+1 {
 		t.Fatal("pending cache missing from owner closure", err)
@@ -59,12 +59,12 @@ func TestCacheOriginalReservationsBlockNewAliasesAndSettleExactOwnerResults(t *t
 	if f.p.imageCacheAvailable(f.s, "node-b", "proof:latest") != nil {
 		t.Fatal("node cache fenced another node's independent Engine")
 	}
-	managedDNSChange(t, f, "cache-overlap", "prune-node-images", 0, imagecache.Change{Operation: "cache-overlap", Plan: plan}, state.ConditionFailed)
+	managedDNSChange(t, f, "cache-overlap", "prune-node-images", 0, images.CacheChange{Operation: "cache-overlap", Plan: plan}, state.NotMet)
 	cacheReportCore(t, f, "cache-42", "begin", nil, state.Applied)
-	part := imagecache.Part{ID: plan.Images[0].ID, State: "already-absent", At: 3000}
+	part := images.CachePart{ID: plan.Images[0].ID, State: "already-absent", At: 3000}
 	cacheReportCore(t, f, "cache-42", "item", &part, state.Applied)
 	applyRestartCore(t, f, cmd, state.Applied)
-	status, err := f.p.ImageCacheStatus(f.s, f.session, 3, imagecache.Query{Operation: "cache-42"})
+	status, err := f.p.ImageCacheStatus(f.s, f.session, 3, images.CacheQuery{Operation: "cache-42"})
 	if err != nil || status.State != "done" || len(status.Parts) != 1 || status.Parts[0].State != "already-absent" {
 		t.Fatal("original outcome not preserved", err)
 	}
@@ -103,14 +103,14 @@ func TestCacheProtectsAcceptedTaskBeforeContainerExistsAndCurrentCredentialRevoc
 	}
 	alias := "docker.io/library/php@sha256:" + strings.Repeat("a", 64)
 	plan := signedCachePlanCore(t, f, alias)
-	managedDNSChange(t, f, "cache-desired", "prune-node-images", 0, imagecache.Change{Operation: "cache-protected", Plan: plan}, state.ConditionFailed)
-	permit, err := f.p.ImageCacheReadPermit(f.s, plan.Owner, 2, ImageCacheRead{Owner: plan.Owner, Index: f.s.Index(), Session: f.session, Query: imagecache.Query{Node: "node-a", Images: plan.Selection}, Images: plan.Images})
+	managedDNSChange(t, f, "cache-desired", "prune-node-images", 0, images.CacheChange{Operation: "cache-protected", Plan: plan}, state.ConditionFailed)
+	permit, err := f.p.ImageCacheReadPermit(f.s, plan.Owner, 2, ImageCacheRead{Owner: plan.Owner, Index: f.s.Index(), Session: f.session, Query: images.CacheQuery{Node: "node-a", Images: plan.Selection}, Images: plan.Images})
 	if err != nil || len(permit.References) != 1 || permit.References[0] == 0 {
 		t.Fatal("unmaterialized accepted Task not counted", err)
 	}
 	g := newBackupCore(t)
 	unused := signedCachePlanCore(t, g, "docker.io/library/unused:latest")
-	managedDNSChange(t, g, "cache-revoke-original", "prune-node-images", 0, imagecache.Change{Operation: "cache-revoked", Plan: unused}, state.Applied)
+	managedDNSChange(t, g, "cache-revoke-original", "prune-node-images", 0, images.CacheChange{Operation: "cache-revoked", Plan: unused}, state.Applied)
 	restricted := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{164}, ed25519.SeedSize))
 	g.replaceOwnKey("key", "restricted", [32]byte(restricted.Public().(ed25519.PublicKey)), []string{"cordon-node"})
 	work, err := g.p.ImageCacheWork(g.s, unused.Owner, ImageCacheWorkRequest{Operation: "cache-revoked"})
@@ -118,6 +118,6 @@ func TestCacheProtectsAcceptedTaskBeforeContainerExistsAndCurrentCredentialRevoc
 		t.Fatal("revoked credential authorized deletion", err)
 	}
 	cacheReportCore(t, g, "cache-revoked", "begin", nil, state.Applied)
-	part := imagecache.Part{ID: unused.Images[0].ID, State: "failed", Code: "authority-revoked", At: 3000}
+	part := images.CachePart{ID: unused.Images[0].ID, State: "failed", Code: "authority-revoked", At: 3000}
 	cacheReportCore(t, g, "cache-revoked", "item", &part, state.Applied)
 }

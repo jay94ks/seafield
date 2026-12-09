@@ -45,6 +45,57 @@ func registryName(s string) bool {
 	return true
 }
 func CanonicalTrust(rules []TrustRule) ([]TrustRule, error) {
+	return canonicalTrust(rules, false)
+}
+
+// CanonicalTrustRules is CanonicalTrust that also takes path prefix rules
+// (PREFIX/**, TrustPrefix): a tenant's image sources once an entry naming
+// image-trust-prefix-v1 wrote one, and the stored catalog.
+func CanonicalTrustRules(rules []TrustRule) ([]TrustRule, error) {
+	return canonicalTrust(rules, true)
+}
+
+// TrustPrefix reports whether r is a path prefix rule (PREFIX/**), which
+// only image-trust-prefix-v1 writes.
+func TrustPrefix(r TrustRule) bool {
+	return r.Repository != "**" && strings.HasSuffix(r.Repository, "/**")
+}
+
+// ValidRepositoryPattern is the repository pattern rule shared by tenant
+// trust and external registry sources (imagesource): an exact repository,
+// ** for every repository of registry, or PREFIX/** for every repository
+// under the path PREFIX (an exact repository).
+func ValidRepositoryPattern(registry, pattern string) bool {
+	repository := strings.TrimSuffix(pattern, "/**")
+	if repository == "**" {
+		return true
+	}
+	n, err := reference.WithName(registry + "/" + repository)
+	return err == nil && reference.Domain(n) == registry && reference.Path(n) == repository
+}
+
+// MatchRepository matches repository against a pattern
+// (ValidRepositoryPattern) by whole path segments: vt/** matches vt/a and
+// vt/a/b, not vtx/a or vt. It returns the specificity: an exact
+// repository beats a longer prefix, a prefix beats a shorter one, and **
+// is the least.
+func MatchRepository(pattern, repository string) (int, bool) {
+	if pattern == repository {
+		return len(pattern)*2 + 2, true
+	}
+	if pattern == "**" {
+		return 1, true
+	}
+	if strings.HasSuffix(pattern, "/**") {
+		prefix := strings.TrimSuffix(pattern, "**")
+		if strings.HasPrefix(repository, prefix) {
+			return len(prefix) * 2, true
+		}
+	}
+	return 0, false
+}
+
+func canonicalTrust(rules []TrustRule, prefixes bool) ([]TrustRule, error) {
 	if len(rules) > 256 {
 		return nil, ErrInvalid
 	}
@@ -53,11 +104,8 @@ func CanonicalTrust(rules []TrustRule) ([]TrustRule, error) {
 		if !registryName(r.Registry) || r.Registry == "index.docker.io" {
 			return nil, ErrInvalid
 		}
-		if r.Repository != "**" {
-			n, err := reference.WithName(r.Registry + "/" + r.Repository)
-			if err != nil || reference.Domain(n) != r.Registry || reference.Path(n) != r.Repository {
-				return nil, ErrInvalid
-			}
+		if TrustPrefix(r) && (!prefixes || r.Repository == "**/**") || !ValidRepositoryPattern(r.Registry, r.Repository) {
+			return nil, ErrInvalid
 		}
 	}
 	slices.SortFunc(rules, func(a, b TrustRule) int {
@@ -190,12 +238,27 @@ func (c Catalog) CheckImageRepositoryTrust(tenant, authority, repository string)
 	return ErrDenied
 }
 
-// MatchImageTrust reports the same exact-repository or ** rule used by create.
+// MatchImageTrust reports the rule used by create: the most specific
+// (MatchRepository) of an exact repository, a path prefix and **. The rule
+// returned is for display only: verdicts use the bool, so a stored or
+// deciding use of the rule would be an X10 verdict change.
 func MatchImageTrust(rules []TrustRule, authority, repository string) (TrustRule, bool) {
+	var best TrustRule
+	score := 0
 	for _, r := range rules {
-		if r.Registry == authority && (r.Repository == "**" || r.Repository == repository) {
-			return r, true
+		if r.Registry != authority {
+			continue
+		}
+		if n, ok := MatchRepository(r.Repository, repository); ok && n > score {
+			best, score = r, n
 		}
 	}
-	return TrustRule{}, false
+	return best, score > 0
+}
+
+// WithTrustPrefixes lets ChangeTrust add path prefix rules, for the entry
+// that names image-trust-prefix-v1. It changes no record and is not stored.
+func (c Catalog) WithTrustPrefixes() Catalog {
+	c.trustPrefixes = true
+	return c
 }

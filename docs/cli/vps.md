@@ -27,8 +27,10 @@
 | `vps stop NAME [--dns-wait 5m] [--if-revision R]` | VPS 서버 끄기(클러스터에는 cordon된 채 남음) |
 | `vps start NAME [--if-revision R]` | 끈 VPS 서버 다시 켜기 |
 | `vps delete NAME [--if-revision R]` | VPS 서버와 공급자 인스턴스 삭제(되돌릴 수 없음) |
+| `vps logs NAME [--lines 200]` | 리더가 SSH로 읽은 그 서버의 sfcd 상태와 로그 끝부분(설치 중이거나 가입하지 못한 서버 조사용) |
 
 - `catalog`는 접속한 투표 서버가 공급자 API를 바로 읽는다. 요금은 부가세 포함이다. 기본으로 리눅스 이미지와 테스트가 아닌 타입만 보이고, `--all`이면 모두 보인다. 지금 재고가 없는 존은 `(out of stock)`으로 표시한다.
+- iwinv API 키에는 허용 IP(CIDR)를 반드시 등록해야 한다(2026-12-01부터). 공급자는 투표 서버가 부르고(감시·만들기·지우기는 리더, `catalog`는 접속한 투표 서버), 리더는 어느 투표 서버든 될 수 있으므로 **모든 투표 서버의 공인 IP**를 넣는다. 빠진 주소에서 부르면 `unavailable PROVIDER_IP_DENIED (PROVIDER_REFUSED: iwinv refused the call (CHECK_IP): ... add 203.0.113.7/32 to the key's allowed IPs ...)`처럼, iwinv가 본 그 서버의 주소가 함께 보인다. 키 자체를 거부하면 `PROVIDER_AUTH`, 닿지 못하면 `PROVIDER_UNREACHABLE`이다.
 - `create`는 공급자에게 바로 요금이 나가는 작업이다. 리더가 서버를 만들고(`creating`), 공인 IP가 붙으면 `installing`, 가입을 마치면 `running`이 된다. 30분 안에 실행되지 않거나 공급자가 거절하면 `failed`와 그 이유가 남는다. 실패한 VPS가 공급자에 남아 있으면 요금이 계속 나갈 수 있으니 `vps delete`로 지운다.
 - 리더는 공급자에게 만들기를 보내기 전에 "보냄"을 클러스터에 먼저 기록하고, 만들기는 서버마다 딱 한 번만 보낸다. 공급자 메모 칸에 이 작업의 태그를 쓰고, 그 뒤로는 태그로 찾기만 한다. 공급자 목록이 늦거나 응답을 잃거나 리더가 바뀌어도 VPS가 두 대 생기지 않는다. 보낸 뒤 30분 안에 나타나지 않으면 `failed`(`TIMEOUT`)로 끝난다.
 - 외부 접속 경로가 있으면 VPS의 사용자 스크립트가 `.well-known` 경로로 리더와 같은 sfcd를 받고 가입한다: [VPS 서버 자동 가입](../reference/vps-enroll.md).
@@ -46,6 +48,7 @@
 - sfc-web이 돌고 있으면 `stopping`을 보고 그 서버가 '연결된 서버'인 외부 도메인의 Seafield Cluster A·AAAA 레코드에서 그 주소를 잠시 빼고, 다시 `running`이 되면 되돌린다([웹 API](../reference/web-api/54-vps.md#중지할-때-dns-웹이-하는-임시-변경)). 그 서버 주소만 있는 레코드는 남기고, 그 밖의 DNS 레코드는 직접 고친다. `--dns-wait`는 그 레코드의 TTL보다 길게 준다.
 - `start`를 하면 `starting`이 되고, 리더가 켠 뒤 실행 중인 것을 확인하면 `running`이 된다. 그다음 `sfcli node uncordon NAME`으로 작업을 다시 받게 한다.
 - 리더는 공급자 상태를 먼저 읽고, 끄기·켜기는 2분에 한 번까지만 보낸다. 공급자 작업이 도는 동안에는 다시 보내지 않는다.
+- `logs`는 설치 중이거나 가입하지 못한 서버를 공급자 콘솔 없이 살펴보는 명령이다. 리더가 그 서버를 설치할 때와 같은 로그인(리더가 둔 설정 키, 없으면 공급자가 준 로그인, 보유 VPS는 계정 SSH 키)으로 SSH에 접속해 `systemctl is-active sfcd`와 `journalctl -u sfcd`의 마지막 `--lines`줄(1–1000, 최대 48 KiB), sfcd 프로세스 목록, SSH로 돌린 가입의 출력 파일 `/var/log/sfc-join.log` 끝부분(최대 16 KiB)을 읽어 돌려준다. 가입(`sfcd join`)은 서비스가 아니라 SSH 명령으로 돌기 때문에 서비스 로그(journal)에는 남지 않고 이 파일에 남는다. 로그인 정보는 리더 밖으로 나가지 않고, 서버에서는 아무것도 바꾸지 않는다. 시스템 관리자만 쓸 수 있고, 리더 로그에 누가 읽었는지 남는다. 접속하지 못하면 `unavailable PROVIDER_REFUSED (vps logs: ssh: ...)`처럼 이유가 보인다. `-o json`이면 상태·로그를 JSON으로 받는다.
 
 ## 보유 VPS (Hostinger)
 

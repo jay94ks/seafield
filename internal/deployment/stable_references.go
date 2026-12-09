@@ -17,7 +17,8 @@ import (
 //   - a DNS service, for the Tasks that depend on it: they point to a stable
 //     service lifetime/address, not to every TTL/view revision;
 //   - a Task whose next goal changes only aliases (taskAliasOnly), only
-//     its sfev.sock source revisions (taskSocketOnly) or only attaches
+//     its sfev.sock source revisions (taskSocketOnly), only running-container
+//     settings (taskSettingsOnly) or only attaches
 //     networks (taskNetworkGoalChange), for its inputs and the
 //     Tasks that depend on it: the container and its projected files stay,
 //     so they need not follow its new revision.
@@ -55,7 +56,7 @@ func annotateStable(b *Blueprint, ctx PlanningContext) {
 					continue
 				}
 			case producer.Kind == "task":
-				if c, attach := taskNetworkGoalChange(g, producer); !bytes.Equal(g.Config, producer.Goal) && !taskAliasOnly(g, producer) && (!taskSocketOnly(g, producer) || !bytes.Equal(goal(g.Activation), goal(producer.Activation))) && (!attach || c.detaches) {
+				if _, attach := taskNetworkGoalChange(g, producer); !bytes.Equal(g.Config, producer.Goal) && !taskAliasOnly(g, producer) && !taskSettingsOnly(g, producer) && (!taskSocketOnly(g, producer) || !bytes.Equal(goal(g.Activation), goal(producer.Activation))) && !attach {
 					continue
 				}
 			default:

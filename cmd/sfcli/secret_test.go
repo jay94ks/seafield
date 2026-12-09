@@ -53,6 +53,12 @@ func TestSecretCommandLineErrorsBeforeLogin(t *testing.T) {
 		{"secret", "approvals", "revoke"},
 		{"secret", "write", "abandon"},
 		{"secret", "nope"},
+		{"secret", "list", "--app", "shop", "--all"},
+		{"secret", "show", "db", "--app", "Bad"},
+		{"secret", "purge"},
+		{"secret", "purge", "extra", "--app", "shop"},
+		{"secret", "resolve", "db"},
+		{"secret", "resolve", "--app", "shop"},
 	} {
 		var out, diagnostic bytes.Buffer
 		if code := run(args, &out, &diagnostic); code != 2 {
@@ -285,6 +291,39 @@ func testSecretManagementCLI(t *testing.T, f secretManagementFixture) {
 	checkValue(private)
 	secret(0, "", "revoke", "cli-data", "--tenant", "tenant")
 	secret(0, "", "retire", "cli-data", "--tenant", "tenant")
+	// App scope (S4): short names under --app, resolution order, and purge.
+	secret(0, "", "group", "create", "cfg", "--app", "shop", "--tenant", "tenant")
+	secret(0, "", "create", "db", "--app", "shop", "--tenant", "tenant", "--parent", "cfg", "--profile", "values", "--object", "tenant/shop-db", "--key", "k")
+	secret(0, "", "group", "create", "db", "--parent", "root", "--tenant", "tenant")
+	if list := string(secret(0, "", "list", "--app", "shop", "--tenant", "tenant")); !strings.Contains(list, "a1--shop--db") || strings.Contains(list, "cli-group") {
+		t.Fatal("app list", list)
+	}
+	var app secrets.Object
+	if err := json.Unmarshal(secret(0, "", "show", "db", "--app", "shop", "--tenant", "tenant", "-o", "json"), &app); err != nil || app.ID != "a1--shop--db" || app.Parent != "a1--shop--cfg" {
+		t.Fatal("app show", app, err)
+	}
+	var found []resolvedName
+	if err := json.Unmarshal(secret(0, "", "resolve", "db", "--app", "shop", "--tenant", "tenant", "-o", "json"), &found); err != nil || len(found) < 2 || found[0].Scope != "app" || !found[0].Used || found[1].Scope != "tenant" || found[1].Used {
+		t.Fatal("resolve", found, err)
+	}
+	if err := json.Unmarshal(secret(0, "", "resolve", "db", "--app", "other", "--tenant", "tenant", "-o", "json"), &found); err != nil || found[0].Scope != "tenant" {
+		t.Fatal("resolve for another app", found, err)
+	}
+	secret(1, "", "resolve", "nothing", "--app", "shop", "--tenant", "tenant")
+	secret(0, "", "purge", "--app", "shop", "--tenant", "tenant", "--dry-run")
+	secret(0, "", "show", "db", "--app", "shop", "--tenant", "tenant")
+	secret(0, "", "purge", "--app", "shop", "--tenant", "tenant")
+	secret(1, "", "show", "db", "--app", "shop", "--tenant", "tenant")
+	if o, ok := f.current().Trees["tenant"].Object("a1--shop"); !ok || o.Status != secrets.Retired {
+		t.Fatal("purged scope", o.Status)
+	}
+	secret(0, "", "purge", "--app", "shop", "--tenant", "tenant") // nothing left
+	// A new scope for the same app takes the next gen.
+	secret(0, "", "group", "create", "cfg", "--app", "shop", "--tenant", "tenant")
+	if err := json.Unmarshal(secret(0, "", "show", "cfg", "--app", "shop", "--tenant", "tenant", "-o", "json"), &app); err != nil || app.ID != "a2--shop--cfg" {
+		t.Fatal("next gen", app, err)
+	}
+	secret(0, "", "purge", "--app", "shop", "--tenant", "tenant")
 	shared, _ := state.Encode(f.read())
 	for _, v := range [][]byte{private, updated, password} {
 		if bytes.Contains(shared, v) {

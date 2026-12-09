@@ -11,11 +11,12 @@ func (r Request) checkerArtifactRequest() bool {
 }
 
 func (r Request) credentialRequest() bool {
-	return r.Method == api.CredentialChallengeMethod.Name || r.Method == api.CredentialLoginMethod.Name
+	return r.Method == api.CredentialChallengeMethod.Name || r.Method == api.CredentialLoginMethod.Name ||
+		r.Method == api.RecoveryChallengeMethod.Name || r.Method == api.RecoveryAnswerMethod.Name || r.Method == api.RecoveryApproveMethod.Name
 }
 
 func (r Request) validCredentialFields(envelope Envelope, kind uint8) bool {
-	if r.initialCredentialRequest() {
+	if r.initialCredentialRequest() || r.compatPasswordRequest() || r.Method == api.RecoveryCardNewMethod.Name {
 		return kind == 1 && envelope.Session != nil && envelope.Relay == nil
 	}
 	if r.credentialRequest() {

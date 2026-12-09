@@ -84,7 +84,9 @@ func NetworkConsumers(scope AppScope, steps []Step) ([]NetworkConsumerDemand, er
 				}
 				found := false
 				for _, taskKey := range s.Identity {
-					instance, err := ReplicaInstanceForKey(scope.Tenant, scope.App, taskKey)
+					// A followed Task is a replica instance or a singleton
+					// kept on its node; both name their node in the step.
+					instance, err := followedInstance(scope, taskKey, byKey[taskKey])
 					if err != nil {
 						return nil, ErrInputs
 					}
@@ -219,4 +221,21 @@ func NetworkConsumers(scope AppScope, steps []Step) ([]NetworkConsumerDemand, er
 
 func (b Blueprint) NetworkConsumers() ([]NetworkConsumerDemand, error) {
 	return NetworkConsumers(b.Scope(), b.Steps())
+}
+
+// followedInstance is the instance of a Task an ingress listener follows.
+// A replica names its node in its key; a singleton is read from its step.
+func followedInstance(scope AppScope, key string, task Step) (TaskInstance, error) {
+	if instance, err := ReplicaInstanceForKey(scope.Tenant, scope.App, key); err == nil {
+		return instance, nil
+	}
+	var config ComposeService
+	if task.Kind != "task" || task.Key != key || json.Unmarshal(task.Goal, &config) != nil {
+		return TaskInstance{}, ErrInputs
+	}
+	instance, err := TaskInstanceForKey(scope.Tenant, scope.App, task.Key, config)
+	if err != nil || instance.Node != task.Node {
+		return TaskInstance{}, ErrInputs
+	}
+	return instance, nil
 }

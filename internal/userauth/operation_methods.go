@@ -37,9 +37,9 @@ func operationMethod(r Request) (string, control.UserOperation, bool) {
 // operationAdmit lets a member that runs no workloads take an operation
 // whose receipt it already holds (its original stays queryable), or one
 // whose action only winds work down (operationIngressAction).
-func operationAdmit(_ Service, view state.State, p api.OperationParams) bool {
-	if command, err := p.Operation.Command(); err == nil {
-		if _, known := view.LookupResult(command); known {
+func operationAdmit(s Service, view state.State, p api.OperationParams) bool {
+	if command, err := control.EntryCommand(p.Operation); err == nil {
+		if _, known := s.Policy.LookupOperationResult(view, p.Operation, command); known {
 			return true
 		}
 	}
@@ -49,13 +49,13 @@ func operationAdmit(_ Service, view state.State, p api.OperationParams) bool {
 // ingressActions only stop, drain, retire, cancel or recover work, so an
 // isolated or ingress-only server may still take them.
 var ingressActions = []string{
-	"close-node-shell", "begin-tenant-retirement", "finish-tenant-retirement", "drain-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations",
+	"close-node-shell", "revoke-node-key", "begin-tenant-retirement", "finish-tenant-retirement", "drain-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations",
 	"down-app", "resume-app-retirement", "resume-app-step", "pause-app-cd", "abandon-app-sync", "rotate-app-history",
 	"drain-network", "leave-tun-network", "fence-network-change", "cancel-network-change", "withdraw-route", "drain-reservation", "release-reservation",
 	"cancel-volume-create", "unregister-fixed-volume", "delete-volume", "delete-retained-volume", "cancel-volume-backup", "delete-volume-backup", "cancel-volume-restore", "cancel-volume-move", "release-volume",
 	"cancel-image-build", "delete-image-build-job", "delete-build-version", "abort-build-zip-upload", "delete-build-context", "delete-image-build-policy", "stop-registry", "delete-registry", "drain-node-storage", "remove-node-storage",
 	"vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-revoke", "vault-retire", "vault-revoke-approval", "vault-rotate-writes",
-	"retire-lifecycle-script", "delete-lifecycle-script", "disable-credential", "revoke-session", "rotate-ledger", "cluster-backup",
+	"retire-lifecycle-script", "delete-lifecycle-script", "disable-credential", control.DeleteCompatCredentialAction, "revoke-session", "rotate-ledger", "cluster-backup",
 	// Explicit evacuation uses the same signed move, owner fence and active
 	// target checks; it grants no general deployment admission.
 	"begin-volume-move", "commit-volume-move",

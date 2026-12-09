@@ -177,7 +177,7 @@ func (p Policy) PlanTunnelReconnect(s state.State, session access.Session, at in
 			latest = &own
 		}
 	}
-	if latest == nil || !latest.Valid() || latest.Cluster != p.Cluster || !tunnelObservationFresh(latest.At, at) || latest.Link.State != "down" || latest.Index > s.Index() {
+	if latest == nil || !latest.Valid() || latest.Cluster != p.Cluster || !tunnelObservationFresh(latest.At, at, p.ClockSkew(s)) || latest.Link.State != "down" || latest.Index > s.Index() {
 		return out, access.ErrConflict
 	}
 	out = TunnelPlan{Schema: 1, Cluster: p.Cluster, Node: q.Node, Peer: q.Peer, Owner: latest.Key, PeerKey: peerKey, Endpoint: entry.Peer.Endpoint, PairID: observability.PairID(q.Node, q.Peer), Observation: *latest}
@@ -210,7 +210,7 @@ func (p Policy) reduceTunnelReconnect(s state.State, cmd state.Command) (map[str
 	if canonical(op.Change.Payload, &q) != nil || !q.Valid() || q.Plan.Cluster != p.Cluster || op.Change.Expected != 0 {
 		return nil, state.Invalid
 	}
-	if p.currentTunnel(s, q.Plan) != nil || !tunnelObservationFresh(q.Plan.Observation.At, op.At) || q.Plan.Observation.Index > s.Index() {
+	if p.currentTunnel(s, q.Plan) != nil || !tunnelObservationFresh(q.Plan.Observation.At, op.At, p.ClockSkew(s)) || q.Plan.Observation.Index > s.Index() {
 		return nil, state.ConditionFailed
 	}
 	jobs, err := p.TunnelReconnections(s)
@@ -221,14 +221,14 @@ func (p Policy) reduceTunnelReconnect(s state.State, cmd state.Command) (map[str
 	next := TunnelRecord{Origin: op, Operation: q.Operation, Plan: q.Plan, Revision: 1, At: uint64(op.At), State: "queued"}
 	busy := func(row TunnelRecord) bool { return row.Plan.PairID == q.Plan.PairID }
 	reserve := func(TunnelRecord) int { return 6 << 10 }
-	if code := jobs.Begin(next, busy, reserve); code != state.Applied {
-		return nil, code
+	if code, why := jobs.Begin(next, busy, reserve); code != state.Applied {
+		return state.Refuse(why)
 	}
 	return p.tunnelCheckpoint(s, jobs)
 }
 
-func tunnelObservationFresh(observed uint64, at int64) bool {
-	return at > 0 && uint64(at) <= (^uint64(0)-999)/1000 && observability.Fresh(observed, uint64(at)*1000+999)
+func tunnelObservationFresh(observed uint64, at, skew int64) bool {
+	return at > 0 && uint64(at) <= (^uint64(0)-999)/1000 && observability.FreshWithin(observed, uint64(at)*1000+999, skew)
 }
 
 // tunnelReconnectBook is the TunnelReconnectKey Raft book (see book.go).

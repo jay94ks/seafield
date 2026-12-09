@@ -60,3 +60,31 @@ func TestParkMovesOnlyTheAppliedGeneration(t *testing.T) {
 		t.Fatal("parked a parked record")
 	}
 }
+
+func TestForgetParkedKeepsARunningOriginal(t *testing.T) {
+	f := makeStartFixture(t)
+	m, err := OpenManager(filepath.Join(t.TempDir(), "workload.db"), f.engine, f.bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx := context.Background()
+	if gone, err := m.ForgetParked(ctx, "task", 1); err != nil || !gone {
+		t.Fatal("a missing parked record is gone", gone, err)
+	}
+	if err = m.Desired("task", 1, 1, &f.spec, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.journal.Step(ctx, "task", readProbeAppliedFixture{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Park("task", 1); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := m.ForgetParked(ctx, "task", 1); err != nil || gone {
+		t.Fatal("forgot a running original", gone, err)
+	}
+	if _, err = m.Parked("task", 1); err != nil {
+		t.Fatal("running original dropped", err)
+	}
+}

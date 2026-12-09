@@ -238,7 +238,7 @@ func (f *volumeFileWireFixture) change(action string, expected uint64, value any
 	f.serial++
 	op := control.UserOperation{Schema: 1, Session: f.session, At: time.Now().Unix(), Epoch: v.State.ModuleEpoch(), RootRevision: v.State.Object(control.CommandKey(action)).Revision, RequestID: fmt.Sprintf("file-wire-%d", f.serial), Change: change}
 	op.Signature = ed25519.Sign(f.user.Private, control.OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -325,6 +325,10 @@ func TestVolumeFileActualFollowerOwnerQuorumAndCurrentUserGates(t *testing.T) {
 				}
 				if (mode == "pre-io-denied" || mode == "prefix-not-received" || mode == "node-relay-without-user-proof") && (calls.Load() != 0 || received.Len() != 0) {
 					t.Fatal("I/O entered before current prefix/authority", mode, calls.Load(), received.Len())
+				}
+				// Lost authority is not explained (refusal-reasons-todo.md rule 1).
+				if refused := (*Error)(nil); mode == "pre-io-denied" && errors.As(err, &refused) && refused.Refusal != nil {
+					t.Fatal("reason after lost authority", refused.Refusal)
 				}
 				if mode == "mid-io-revoked" && received.Len() > 24<<10 {
 					t.Fatal("revoked stream consumed another chunk")

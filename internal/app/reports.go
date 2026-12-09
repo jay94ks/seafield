@@ -137,7 +137,7 @@ func (r *Runtime) collectReport(ctx context.Context) (workload.Report, error) {
 	if r.docker == nil {
 		return report, nil
 	}
-	info, err := r.docker.API.Info(ctx, client.InfoOptions{})
+	info, err := r.docker.Info(ctx)
 	if err != nil || info.Info.NCPU <= 0 || info.Info.MemTotal <= 0 {
 		report.Node.Ready = false
 		return report, nil
@@ -145,14 +145,14 @@ func (r *Runtime) collectReport(ctx context.Context) (workload.Report, error) {
 	n.Capacity.CPU = min(n.Capacity.CPU, uint64(info.Info.NCPU)*1_000_000_000)
 	n.Capacity.Memory = min(n.Capacity.Memory, uint64(info.Info.MemTotal))
 	filters := client.Filters{}.Add("label", "org.sfc.owner="+r.owner)
-	listed, err := r.docker.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+	listed, err := r.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
 	if err != nil {
 		n.Ready = false
 		report.Node = n
 		return report, nil
 	}
 	for _, item := range listed.Items {
-		actual, e := r.docker.API.ContainerInspect(ctx, item.ID, client.ContainerInspectOptions{})
+		actual, e := r.docker.ContainerInspect(ctx, item.ID)
 		if e != nil || actual.Container.HostConfig == nil {
 			n.Ready = false
 			continue

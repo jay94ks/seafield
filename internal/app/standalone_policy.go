@@ -56,6 +56,26 @@ func (r *Runtime) standaloneConnectionCount(task string) int {
 	defer r.standaloneMu.Unlock()
 	return r.standaloneConnections[task]
 }
+
+// standaloneConnectionsChanged reports whether the stored connection count
+// or last disconnect differs from this node's. Only a change is reported:
+// the earlier 10-second refresh of ConnectionAt while nothing changed was a
+// Raft write every 10s per standalone container (lab 2026-11-30: every idle
+// commit was control/apps connections), and nothing reads ConnectionAt but
+// the reducer's own ordering check.
+func standaloneConnectionsChanged(m control.StandaloneMetadata, count int, disconnectedAt int64) bool {
+	return m.Connections != count || disconnectedAt > m.DisconnectedAt
+}
+
+// standaloneDisconnectedAt is when w's instance last lost its last
+// connection here, or 0. Caller holds standaloneMu.
+func (r *Runtime) standaloneDisconnectedAt(w control.StandaloneWork) int64 {
+	if w.Target == nil {
+		return 0
+	}
+	return r.standaloneDisconnected[w.Target.Instance]
+}
+
 func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View, apps control.Apps) (bool, error) {
 	r.standaloneMu.Lock()
 	defer r.standaloneMu.Unlock()
@@ -76,14 +96,18 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 				action, reason = "expire", "exited"
 			} else if count == 0 && m.Connections == 0 && m.DisconnectedAt > 0 && now-m.DisconnectedAt >= m.GraceSeconds {
 				action, reason = "expire", "disconnected"
-			} else if m.Connections != count || w.Target != nil && r.standaloneDisconnected[w.Target.Instance] > m.DisconnectedAt || m.ConnectionAt == 0 || now-m.ConnectionAt >= 10 {
+			} else if standaloneConnectionsChanged(m, count, r.standaloneDisconnectedAt(w)) {
 				action = "connections"
 			}
 		} else if m.Desired == "running" && w.Exited && (m.Restart == "always" || m.Restart == "on-failure" && w.ExitCode != 0) && w.Target != nil && !apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
 			// The reducer rechecks the original accepted grant and rejects duplicate
 			// instance controls. Current root/Volume fences are checked before Start.
 			action = "restart"
-		} else if m.Lifetime == "fixed" && (m.Connections != count || w.Target != nil && r.standaloneDisconnected[w.Target.Instance] > m.DisconnectedAt || m.ConnectionAt == 0 || now-m.ConnectionAt >= 10) {
+		} else if m.Lifetime == "fixed" && m.Desired == "running" && w.Exited && w.Target != nil && r.stoppedByEngine(w.Target.NativeID) && !apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
+			// It was running when the engine stopped: start it again by its
+			// last state, whatever its restart policy (engine_stopped.go).
+			action, reason = "restart", "engine-stopped"
+		} else if m.Lifetime == "fixed" && standaloneConnectionsChanged(m, count, r.standaloneDisconnectedAt(w)) {
 			action = "connections"
 		}
 		if action == "" {

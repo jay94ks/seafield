@@ -61,6 +61,7 @@ func (r *Runtime) reconcileVolumeMoveTargets(ctx context.Context, view cluster.V
 
 func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view cluster.View, registry control.Volumes) error {
 	if r.volume.backups == nil {
+		noteVolumeWork(ctx)
 		return nil
 	}
 	var failed error
@@ -68,6 +69,7 @@ func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view clu
 		if job.Binding.Target.Key != r.Identity.Public {
 			continue
 		}
+		noteVolumeWork(ctx)
 		_, move, ok := registry.Move(job.Selection())
 		if ok && (move.Phase == volumes.Verified || move.Phase == volumes.OwnerCommitted) && job.App != nil && job.App.Target != nil && r.workload != nil && r.network != nil {
 			if r.reportHeld(job.Binding.ID, time.Now()) {

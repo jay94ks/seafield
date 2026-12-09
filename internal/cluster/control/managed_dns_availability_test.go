@@ -50,6 +50,22 @@ func TestManagedDNSReplicaServingAvailabilityPreservesNameAndAddressOwnership(t 
 	if err != nil || len(unavailable) != 0 {
 		t.Fatal("fresh healthy owners excluded", err, unavailable)
 	}
+	// Surge: the same endpoint also names its original's older generation.
+	// Exactly one of the two serves: the successor while it is available.
+	surged := config
+	for _, n := range config.Names {
+		if n.Endpoint == second+"/lan/0" {
+			surged.Names = append(append([]services.DNSName(nil), config.Names...), services.DNSName{Name: n.Name, Endpoint: n.Endpoint, Generation: n.Generation - 1})
+			break
+		}
+	}
+	if len(surged.Names) != len(config.Names)+1 {
+		t.Fatal("surge fixture missing")
+	}
+	unavailable, err = f.p.AppDNSUnavailable(f.s, surged, 10)
+	if err != nil || len(unavailable) != 1 || unavailable[0].Endpoint != second+"/lan/0" || unavailable[0].Generation != surged.Names[len(surged.Names)-1].Generation {
+		t.Fatal("available successor did not take over from its original", err, unavailable)
+	}
 	e, _ := apps.Execution("tenant", app)
 	stage, _ := e.Stage(second)
 	o := *stage.Observation
@@ -60,6 +76,10 @@ func TestManagedDNSReplicaServingAvailabilityPreservesNameAndAddressOwnership(t 
 	unavailable, err = f.p.AppDNSUnavailable(f.s, config, 10)
 	if err != nil || len(unavailable) != 1 || unavailable[0].Endpoint != second+"/lan/0" {
 		t.Fatal("failed replica hid the healthy peer or remained serving", err, unavailable)
+	}
+	unavailable, err = f.p.AppDNSUnavailable(f.s, surged, 10)
+	if err != nil || len(unavailable) != 1 || unavailable[0].Endpoint != second+"/lan/0" || unavailable[0].Generation == surged.Names[len(surged.Names)-1].Generation {
+		t.Fatal("original stopped serving before its successor was available", err, unavailable)
 	}
 	apps, _ = f.p.Apps(f.s)
 	after, _ := json.Marshal(apps.network.Groups)

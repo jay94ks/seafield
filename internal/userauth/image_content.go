@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 const imageContentChunk = sfcp.ChunkSize
@@ -40,6 +42,9 @@ type ImageContentReply struct {
 	Schema uint8
 	Code   string
 	Info   *registryclient.ContentInfo `json:",omitempty"`
+	// Refusal says why a refusing reply refused, when the session may know
+	// (imageContentRefusal).
+	Refusal *api.Refusal `json:",omitempty"`
 }
 
 func (r ImageContentReply) valid(q registryclient.ContentQuery) bool {
@@ -47,11 +52,11 @@ func (r ImageContentReply) valid(q registryclient.ContentQuery) bool {
 		return false
 	}
 	if r.Code == "ready" || r.Code == "ok" {
-		return r.Info != nil && r.Info.Valid(q)
+		return r.Info != nil && r.Info.Valid(q) && r.Refusal == nil
 	}
 	switch r.Code {
 	case "denied", "unavailable", "unsupported", "invalid", "target-changed":
-		return r.Info == nil
+		return r.Info == nil && (r.Refusal == nil || r.Refusal.Valid())
 	}
 	return false
 }
@@ -115,7 +120,7 @@ func (s Service) handleImageContent(base context.Context, conn *sfcp.Session, st
 	if err != nil || !q.valid(time.Now().Unix()) || envelope.Session == nil || q.ExpiresAt > envelope.Session.ExpiresAt {
 		return respond("denied")
 	}
-	binding, err := s.binding(conn, frame.Kind, envelope)
+	binding, err := s.streamBinding(conn, frame.Kind, envelope)
 	if err != nil || binding.key != envelope.Session.Key {
 		return respond("denied")
 	}
@@ -133,7 +138,12 @@ func (s Service) handleImageContent(base context.Context, conn *sfcp.Session, st
 		return respond("denied")
 	}
 	read, err := policy.PlanImageContent(view.State, *envelope.Session, time.Now().Unix(), q.Tenant, q.Query, s.Self.Public)
-	if err != nil || read.Resolve.Target.Code != "" {
+	if err == nil && read.Resolve.Target.Code != "" {
+		// The session may read the tenant's images: say why this one
+		// cannot be read.
+		return imageContentReply(stream, frame, header, ImageContentReply{Code: "denied", Refusal: imageContentRefusal(q.Tenant, read.Resolve.Target)})
+	}
+	if err != nil {
 		return respond("denied")
 	}
 	ctx, cancel := context.WithDeadline(base, time.Unix(q.ExpiresAt, 0))
@@ -409,7 +419,7 @@ func (c Client) imageContentTransfer(base context.Context, peer sfcp.Peer, reque
 			if streamEOF(stream) != nil {
 				return info, sfcp.ErrFrame
 			}
-			return info, &Error{Code: reply.Code, Phase: sfcp.Completed}
+			return info, &Error{Code: reply.Code, Phase: sfcp.Completed, Refusal: reply.Refusal}
 		}
 		if !ready || *reply.Info != info || offset != info.Bytes || "sha256:"+hex.EncodeToString(hash.Sum(nil)) != info.Digest || streamEOF(stream) != nil {
 			return info, sfcp.ErrFrame
@@ -445,4 +455,25 @@ func (s Service) forwardImageContent(ctx context.Context, stream sfcp.Stream, fr
 		return imageContentReply(stream, frame, header, ImageContentReply{Code: code})
 	}
 	return imageContentReply(stream, frame, header, ImageContentReply{Code: "ok", Info: &info})
+}
+
+// imageContentRefusal explains a resolved image whose source cannot serve
+// it, for a session already allowed to read the tenant's images: SOURCE_OFF
+// for a source turned off or removed (waiting does not clear it),
+// NOT_RUNNING for one not ready or not running yet.
+func imageContentRefusal(tenant string, t control.ImageResolveTarget) *api.Refusal {
+	r := &api.Refusal{Code: api.RefuseNotRunning, Target: &api.RefusalTarget{Tenant: tenant, Kind: "image", Name: t.Normalized}}
+	switch t.Code {
+	case "SOURCE_DISABLED":
+		r.Code, r.Reason = api.RefuseSourceOff, "the image's source "+t.Source+" is turned off for this tenant; an administrator must turn it on again"
+	case "SOURCE_REVOKED":
+		r.Code, r.Reason = api.RefuseSourceOff, "the image's source "+t.Source+" was removed or disabled; an administrator must add or enable it again"
+	case "SOURCE_NOT_READY":
+		r.Reason = "the image's source " + t.Source + " is not ready on any server yet; wait and try again"
+	case "UNAVAILABLE":
+		r.Reason = "the registry " + t.Source + " that holds this image is not running (stopped, starting, or draining)"
+	default:
+		return nil
+	}
+	return r
 }

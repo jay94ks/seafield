@@ -11,7 +11,7 @@ import (
 // AttachRetained is local startup wiring for installed identity history. The
 // original manager keeps its native journal and exact consumer generations.
 func (m *Manager) AttachRetained(other *Manager) error {
-	if m == nil || other == nil || m == other || m.driver.Engine == nil || other.driver.Engine == nil || m.driver.Engine.Owner == other.driver.Engine.Owner || m.driver.Engine.API.DaemonHost() != other.driver.Engine.API.DaemonHost() {
+	if m == nil || other == nil || m == other || m.driver.Engine == nil || other.driver.Engine == nil || m.driver.Engine.Owner == other.driver.Engine.Owner || m.driver.Engine.DaemonHost() != other.driver.Engine.DaemonHost() {
 		return engine.ErrOwnership
 	}
 	m.admitMu.Lock()
@@ -48,6 +48,30 @@ func (m *Manager) Retained(owner string) *Manager {
 	m.admitMu.Lock()
 	defer m.admitMu.Unlock()
 	return m.retained[owner]
+}
+
+// Holder is the manager whose journal holds key: this one, or a retained
+// earlier owner's (a Bridge an earlier key of this server made before node
+// rotate-key stays in that key's journal). Nil when none does.
+func (m *Manager) Holder(key string) *Manager {
+	if m == nil {
+		return nil
+	}
+	if _, err := m.journal.Read(key); err == nil {
+		return m
+	}
+	m.admitMu.Lock()
+	retained := make([]*Manager, 0, len(m.retained))
+	for _, other := range m.retained {
+		retained = append(retained, other)
+	}
+	m.admitMu.Unlock()
+	for _, other := range retained {
+		if _, err := other.journal.Read(key); err == nil {
+			return other
+		}
+	}
+	return nil
 }
 
 type consumerOwnerGroup struct {

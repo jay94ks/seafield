@@ -111,7 +111,7 @@ func (g *globals) sfcdLogs(c *cli.Context, s *session, t logsTarget, follow bool
 	printed := 0
 	enc := json.NewEncoder(c.Out)
 	for {
-		page, err := s.Client.NodeSfcdLogs(ctx, s.Target, s.Stored.Session, q)
+		page, err := s.Client.NodeSfcdLogs(ctx, s.Target, s.fresh(ctx).Session, q)
 		if err != nil {
 			if follow && ctx.Err() != nil {
 				return nil

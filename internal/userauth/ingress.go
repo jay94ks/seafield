@@ -51,7 +51,7 @@ func (c Client) Ingresses(ctx context.Context, peer sfcp.Peer, session access.Se
 		return control.IngressPage{}, sfcp.ErrFrame
 	}
 	for _, row := range page.Mappings {
-		if row.Key == "" || row.Generation == 0 || q.Node != "" && row.Node != q.Node || q.Tenant != "" && row.Tenant != q.Tenant || q.App != "" && row.App != q.App || q.Key != "" && row.Key != q.Key {
+		if row.Key == "" || row.Generation == 0 || q.Node != "" && !sameNode(row.Node, q.Node) || q.Tenant != "" && row.Tenant != q.Tenant || q.App != "" && row.App != q.App || q.Key != "" && row.Key != q.Key {
 			return control.IngressPage{}, sfcp.ErrFrame
 		}
 	}

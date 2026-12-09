@@ -33,6 +33,17 @@ func inviteRow(t *testing.T, f *fixture, user string) map[string]any {
 	return nil
 }
 
+func loginStateRow(t *testing.T, f *fixture, user string) any {
+	t.Helper()
+	_, out := f.do("GET", "/api/v1/users", nil)
+	for _, x := range out["items"].([]any) {
+		if row := x.(map[string]any); row["username"] == user {
+			return row["loginState"]
+		}
+	}
+	return nil
+}
+
 func TestFakeInviteLink(t *testing.T) {
 	f, fake := newFakeFixture(t)
 	n := 0
@@ -46,6 +57,12 @@ func TestFakeInviteLink(t *testing.T) {
 		"payload": map[string]any{"ID": "u-carol", "Username": "carol", "Enabled": true}})
 	if opState(t, code, out) != "applied" {
 		t.Fatalf("put-user: %d %v", code, out)
+	}
+	if st := loginStateRow(t, f, "carol"); st != "no-login" {
+		t.Fatalf("new account login state: %v", st)
+	}
+	if st := loginStateRow(t, f, "admin"); st != "active" {
+		t.Fatalf("admin login state: %v", st)
 	}
 	if code, out := f.do("POST", "/api/v1/users/carol/invites", map[string]any{"opId": op(), "expires": "2h"}); code != 400 {
 		t.Fatalf("bad expiry: %d %v", code, out)
@@ -63,6 +80,9 @@ func TestFakeInviteLink(t *testing.T) {
 	}
 	if inv := inviteRow(t, f, "carol"); inv == nil || inv["state"] != "active" {
 		t.Fatalf("invite row: %v", inv)
+	}
+	if st := loginStateRow(t, f, "carol"); st != "invited" {
+		t.Fatalf("invited login state: %v", st)
 	}
 	// one enabled invitation at a time
 	if code, out := f.do("POST", "/api/v1/users/carol/invites", map[string]any{"opId": op(), "expires": "1h"}); opState(t, code, out) == "applied" || out["link"] != nil {
@@ -184,5 +204,15 @@ func TestFakeInviteLink(t *testing.T) {
 	f.hc.Jar = anon
 	if code, out := f.do("POST", "/api/v1/login/invite/open", map[string]any{"username": "carol", "code": link[strings.Index(link, "#")+1:]}); code != 410 || errCode(out) != "invite-invalid" {
 		t.Fatalf("expired open: %d %v", code, out)
+	}
+}
+
+// A missing account reads as 404 user-not-found for a system
+// administrator (sfcd answers it as denied).
+func TestUserMissingForAdmin(t *testing.T) {
+	f, _ := newFakeFixture(t)
+	fakeLogin(t, f, "admin")
+	if code, out := f.do("GET", "/api/v1/users/sfc-web-auto", nil); code != 404 || errCode(out) != "user-not-found" {
+		t.Fatalf("missing: %d %v", code, out)
 	}
 }

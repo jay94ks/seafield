@@ -3,6 +3,7 @@
 package control
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -13,7 +14,13 @@ import (
 )
 
 // NodeSfcdLogsMaxBytes bounds the log lines in one NodeSfcdLogsPage.
-const NodeSfcdLogsMaxBytes = 256 << 10
+const NodeSfcdLogsMaxBytes = 96 << 10
+
+// NodeSfcdLogsEncodedBytes bounds one NodeSfcdLogsPage as JSON. The page
+// travels in one SFCP User reply frame (128 KiB with the reply around it),
+// and JSON escapes a log line's quotes and <>& again, up to six bytes for
+// one, so the encoded size is what is bounded, not only the line bytes.
+const NodeSfcdLogsEncodedBytes = 100 << 10
 
 // NodeSfcdLogsQuery reads one server's sfcd log ring
 // (devel/design/diagnostics.md C1): the lines sfcd keeps in memory only,
@@ -118,7 +125,40 @@ func NodeSfcdLogsPageOf(node string, p logsub.Page) NodeSfcdLogsPage {
 		}
 		out.Lines = append(out.Lines, line)
 	}
+	fitEncoded(&out)
 	return out
+}
+
+// fitEncoded drops lines from the end of p, or cuts a lone line shorter,
+// until p as JSON is at most NodeSfcdLogsEncodedBytes. A dropped line is
+// left for the next page (More, Next before it).
+func fitEncoded(p *NodeSfcdLogsPage) {
+	empty := *p
+	empty.Lines = []NodeSfcdLogLine{}
+	base, _ := json.Marshal(empty)
+	size := len(base)
+	for i, line := range p.Lines {
+		raw, _ := json.Marshal(line)
+		if size+len(raw)+1 <= NodeSfcdLogsEncodedBytes {
+			size += len(raw) + 1
+			continue
+		}
+		if i > 0 {
+			p.Lines, p.Next, p.More = p.Lines[:i], p.Lines[i-1].Seq, true
+			return
+		}
+		// One line alone is too long once escaped: keep a shorter start.
+		for size+len(raw)+1 > NodeSfcdLogsEncodedBytes && len(line.Line) > 0 {
+			n := len(line.Line) / 2
+			for n > 0 && !utf8.RuneStart(line.Line[n]) {
+				n--
+			}
+			line.Line, line.Cut = line.Line[:n], true
+			raw, _ = json.Marshal(line)
+		}
+		p.Lines[0] = line
+		size += len(raw) + 1
+	}
 }
 
 func (p NodeSfcdLogsPage) Valid(q NodeSfcdLogsQuery) bool {

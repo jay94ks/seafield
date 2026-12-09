@@ -8,13 +8,22 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 )
 
-var ErrPolicy = errors.New("secret policy or revision conflict")
+var ErrPolicy = errors.New("the secret policy does not allow this change")
+
+// ErrNoObject: the change names a secret or group the tree does not have.
+var ErrNoObject = fmt.Errorf("%w: no secret or group of that ID", ErrPolicy)
+
+// ErrWriteEpoch: the change was prepared in another write epoch (the
+// writes were rotated since).
+var ErrWriteEpoch = fmt.Errorf("%w: the writes were rotated to another epoch", ErrPolicy)
 
 const maxObjects = 4096
 const maxDepth = 32
@@ -83,6 +92,10 @@ func (t Tree) Cluster() [32]byte { return t.cluster }
 func (t Tree) Realm() string     { return t.tenant }
 
 func identifier(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -239,11 +252,17 @@ func (t Tree) Create(c access.Catalog, actor string, expected uint64, o Object) 
 	if _, ok := t.objects[o.ID]; ok {
 		return t, access.ErrConflict
 	}
-	parent, ok := t.objects[o.Parent]
-	if !ok || parent.Kind != Group || parent.Status != Active {
+	scope, fresh, err := t.createScope(o)
+	if err != nil {
+		return t, err
+	}
+	if fresh && len(t.objects)+2 >= maxObjects {
 		return t, ErrPolicy
 	}
-	var err error
+	parent, ok := t.objects[o.Parent]
+	if !fresh && (!ok || parent.Kind != Group || parent.Status != Active) {
+		return t, ErrPolicy
+	}
 	o.ACL, err = canonicalACL(o.ACL)
 	if err != nil || len(o.ACL.TenantGrants) != 0 || o.ACL.RegistryShared {
 		return t, ErrPolicy
@@ -279,6 +298,10 @@ func (t Tree) Create(c access.Catalog, actor string, expected uint64, o Object) 
 	if o.Kind == Secret && o.Reference.Revision == 0 {
 		o.Status = ReferencePending
 	}
+	if fresh {
+		n.openAppScope(scope)
+		parent = n.objects[o.Parent]
+	}
 	n.objects[o.ID] = ownObject(o)
 	parent = ownObject(parent)
 	parent.Entries = append(parent.Entries, o.ID)
@@ -294,7 +317,10 @@ func (t Tree) SetACL(c access.Catalog, actor, id string, expected uint64, a ACL)
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	a, err := canonicalACL(a)
@@ -326,7 +352,10 @@ func (t Tree) ChangeACL(c access.Catalog, actor, id string, expected uint64, add
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	add, err := canonicalACL(add)
@@ -376,7 +405,10 @@ func (t Tree) Reorder(c access.Catalog, actor, id string, expected uint64, entry
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if o.Kind != Group || o.Status != Active || entry == "" || entry == after {
@@ -409,12 +441,18 @@ func (t Tree) Move(c access.Catalog, actor, id, parent string, expected uint64) 
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	p, ok := t.objects[parent]
 	if !ok || p.Kind != Group || p.Status != Active || o.Status != Active || id == t.root || o.Parent == parent {
 		return t, ErrPolicy
+	}
+	if err := t.moveScope(id, parent); err != nil {
+		return t, err
 	}
 	n, err := t.clone()
 	if err != nil {
@@ -453,7 +491,10 @@ func (t Tree) PublishReference(c access.Catalog, actor, id string, expected uint
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if o.Kind != Secret || o.Status != Active && o.Status != ReferencePending || o.PendingWrite != "" {
@@ -481,7 +522,10 @@ func (t Tree) BeginPasswordChange(c access.Catalog, actor, id, change string, ex
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if o.Kind != Group || o.Status != Active || o.PendingWrite != "" || !identifier(change) {
@@ -507,7 +551,10 @@ func (t Tree) SetRegistryShared(c access.Catalog, actor, id string, expected uin
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if t.tenant != "" || o.Kind != Group || o.Status != Active || o.ACL.RegistryShared == shared {
@@ -530,7 +577,10 @@ func (t Tree) SetApprovalAge(c access.Catalog, actor, id string, expected uint64
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if o.Kind != Group || o.Status != Active || seconds < 0 {
@@ -555,7 +605,10 @@ func (t Tree) ActivatePassword(c access.Catalog, actor, id, change, ref string, 
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if o.Kind != Group || o.Status != PasswordPending || o.PendingWrite != "" || change != o.PasswordChange || protected && !identifier(ref) || !protected && ref != "" {
@@ -585,11 +638,17 @@ func (t Tree) Revoke(c access.Catalog, actor, id string, expected uint64) (Tree,
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if o.Status == Retired || id == t.root {
 		return t, ErrPolicy
+	}
+	if id == AppsGroup && o.Parent == t.root {
+		return t, ErrAppScope
 	}
 	if o.Status == Revoking {
 		return t, nil

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // REQ-17 in sfcd's real shape: list, put/delete with the record Revision,
@@ -70,8 +70,8 @@ func TestExternalRegistryReal(t *testing.T) {
 	}
 
 	// put a new source: Expected 0, then the record Revision.
-	spec := imagesource.Source{Tenant: "shop", ID: "ghcr", Authority: "ghcr.io", Repository: "shop-org/**", Enabled: true, Auth: "token",
-		Credential: &imagesource.Credential{Realm: "shop", ID: "mysql", UsernameKey: "MYSQL_PASSWORD", PasswordKey: "MYSQL_ROOT_PASSWORD"}}
+	spec := images.Source{Tenant: "shop", ID: "ghcr", Authority: "ghcr.io", Repository: "shop-org/**", Enabled: true, Auth: "token",
+		Credential: &images.SourceCredential{Realm: "shop", ID: "mysql", UsernameKey: "MYSQL_PASSWORD", PasswordKey: "MYSQL_ROOT_PASSWORD"}}
 	if _, res := submit(t, bob, ActionPutExternalRegistry, 0, control.ExternalRegistryPut{Spec: spec}, rootFor(t, bob, ActionPutExternalRegistry)); res.Code != ResultForbidden {
 		t.Fatalf("reader put %v", res.Code)
 	}

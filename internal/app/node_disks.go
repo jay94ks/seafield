@@ -29,7 +29,6 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/jay94ks/seafield/internal/userauth"
-	"github.com/moby/moby/client"
 )
 
 // nodeDiskRuntime keeps this server's disk operations and mount records in
@@ -51,6 +50,9 @@ type nodeDiskRuntime struct {
 	// retries and diskSet space failed bundle activations (wmu).
 	retries map[string]activationRetry
 	diskSet string
+	// rejoined: the diskSet each lvm bundle last looked for returned
+	// members at (wmu).
+	rejoined map[string]string
 }
 
 type nodeDiskJournal struct {
@@ -240,7 +242,7 @@ func (r *Runtime) dockerRoot(ctx context.Context) string {
 	if r.docker == nil {
 		return ""
 	}
-	info, err := r.docker.API.Info(ctx, client.InfoOptions{})
+	info, err := r.docker.Info(ctx)
 	if err != nil {
 		return ""
 	}
@@ -411,11 +413,23 @@ func (r *Runtime) runNodeDisk(ctx context.Context, d *nodeDiskRuntime, j nodeDis
 		}
 		j.Result.RootPath = plan.RootPath
 	case "forget":
+		forgetGone(plan, inventory)
 		if err := step("record", map[string][]byte{"mount/" + plan.Record.UUID: nil}); err != nil {
 			return fail(err)
 		}
 		j.Result.UUID, j.Result.MountPath = plan.Record.UUID, plan.Path
 	case "unmount":
+		if plan.Gone {
+			if err := step("unmount", nil); err != nil {
+				return fail(err)
+			}
+			forgetGone(plan, inventory)
+			if err := step("record", map[string][]byte{"mount/" + plan.Record.UUID: nil}); err != nil {
+				return fail(err)
+			}
+			j.Result.UUID, j.Result.MountPath = plan.Record.UUID, plan.Path
+			break
+		}
 		if err := step("unmount", nil); err != nil {
 			return fail(err)
 		}
@@ -423,6 +437,10 @@ func (r *Runtime) runNodeDisk(ctx context.Context, d *nodeDiskRuntime, j nodeDis
 			if err := nodedisks.Unmount(plan.Path); err != nil {
 				return fail(err)
 			}
+		} else {
+			// The disk came back but the path still holds the mount of
+			// its old, vanished device.
+			forgetGone(plan, inventory)
 		}
 		if err := step("record", map[string][]byte{"mount/" + plan.Record.UUID: nil}); err != nil {
 			return fail(err)
@@ -437,8 +455,22 @@ func (r *Runtime) runNodeDisk(ctx context.Context, d *nodeDiskRuntime, j nodeDis
 	return j.Result
 }
 
-// recordNodeDiskEvent leaves who changed which disk in the signed event log.
+// forgetGone lets go of the mount a pulled disk left at the record's path
+// (an ext4 mount whose device is no longer there).
+func forgetGone(plan nodedisks.Plan, inventory observability.Devices) {
+	if nodedisks.DeadMount(plan.Path, inventory) {
+		logsub.Infof(logsub.Volume, "node disk dead mount detached: uuid=%s path=%s", plan.Record.UUID, plan.Path)
+		detachMount(plan.Path)
+	}
+}
+
+// recordNodeDiskEvent leaves who changed which disk in the signed event log,
+// and has the device inventory measured again at once, so the listing shows
+// the new filesystem UUID before the next mount is asked for.
 func (r *Runtime) recordNodeDiskEvent(result control.NodeDiskResult) {
+	if o := r.obsTopics; o != nil {
+		o.measureNow()
+	}
 	if r.events == nil {
 		return
 	}
@@ -469,12 +501,22 @@ func (r *Runtime) reconcileNodeDisks(ctx context.Context) error {
 	}
 	defer d.mu.Unlock()
 	records, err := d.records()
-	if err != nil || len(records) == 0 {
+	if err != nil {
+		return err
+	}
+	orphans, err := d.orphanPVs()
+	if err != nil || len(records) == 0 && len(orphans) == 0 {
 		return err
 	}
 	inventory, err := r.diskInventory(ctx)
 	if err != nil {
 		return nil // the observation loop logs inventory failures
+	}
+	if len(orphans) > 0 {
+		d.clearOrphanPVs(ctx, orphans, inventory)
+	}
+	if len(records) == 0 {
+		return nil
 	}
 	// Plain disks first: a fuse bundle's members are among them. Then the
 	// bundles are turned on and the filesystems on them mounted.
@@ -514,6 +556,17 @@ func (r *Runtime) mountNodeDiskRecords(d *nodeDiskRuntime, records []nodedisks.R
 		case disk.Class == "system" || target.Filesystem != "ext4":
 			reason = "not-an-additional-ext4-disk"
 		}
+		if target != nil && reason == "" && (rec.Disk != disk.Name || rec.Part != target.Name) {
+			// The kernel gave the disk another name (pulled and attached
+			// again): keep the record's names current, so unmount and
+			// forget find it by the names shown.
+			rec.Disk, rec.Part = disk.Name, target.Name
+			if rec.Valid() {
+				if err := d.db.Write(map[string][]byte{"mount/" + rec.UUID: diskJSON(rec)}); err != nil {
+					logsub.Warnf(logsub.Volume, "node disk journal: uuid=%s error=%v", rec.UUID, err)
+				}
+			}
+		}
 		if target != nil && reason == "" {
 			mounted := false
 			for _, m := range target.Mounts {
@@ -522,6 +575,12 @@ func (r *Runtime) mountNodeDiskRecords(d *nodeDiskRuntime, records []nodedisks.R
 			if mounted {
 				d.warn(rec, "")
 				continue
+			}
+			if nodedisks.DeadMount(rec.Path, inventory) {
+				// The disk was pulled while mounted and came back: let go of
+				// the old mount so the disk can be mounted there again.
+				logsub.Infof(logsub.Volume, "node disk dead mount detached: uuid=%s path=%s", rec.UUID, rec.Path)
+				detachMount(rec.Path)
 			}
 			if target.Busy() {
 				reason = "mounted-elsewhere"

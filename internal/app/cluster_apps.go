@@ -5,19 +5,21 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/clusterapp"
 	"github.com/jay94ks/seafield/internal/config"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/tenancy"
@@ -33,6 +35,13 @@ func CheckClusterApps(c config.Node) error {
 		}
 	}
 	if web := c.ClusterApps.Web; web != nil && web.Enabled && web.SealKeyFile != "" {
+		uid := web.UID
+		if uid == 0 {
+			uid = clusterapp.DefaultUID
+		}
+		if err := ensureSealKey(web.SealKeyFile, uid); err != nil {
+			return fmt.Errorf("cluster app web: seal key file: %w", err)
+		}
 		if _, err := readSealKey(web.SealKeyFile); err != nil {
 			return fmt.Errorf("cluster app web: seal key file: %w", err)
 		}
@@ -111,11 +120,14 @@ func (r *Runtime) openClusterApps(c config.Node) error {
 		return err
 	}
 	owner.SetDNS(r.startClusterAppDNS)
-	r.clusterApps, r.clusterAppStateDir, r.clusterAppImages = owner, c.Node.StateDir, map[string]loadedClusterAppImage{}
-	r.clusterAppNAT, r.egress = network.SetClusterApps, network.SetEgress
+	if r.clusterApps.stateDir == "" {
+		r.clusterApps.stateDir = c.Node.StateDir
+	}
+	r.clusterApps.owner, r.clusterApps.images = owner, map[string]loadedClusterAppImage{}
+	r.clusterApps.nat, r.egress = network.SetClusterApps, network.SetEgress
 	r.egressDomains = newEgressDomains(network.SetEgress)
 	r.egressDomains.failed = r.egressLookupFailed
-	r.clusterAppResolver = &clusterAppResolver{observe: r.egressDomains.Observe, exchange: services.ExchangeDNSUpstream}
+	r.clusterApps.resolver = &clusterAppResolver{observe: r.egressDomains.Observe, exchange: services.ExchangeDNSUpstream}
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
@@ -140,11 +152,16 @@ func (r *Runtime) reconcileClusterApps(ctx context.Context, v cluster.View) erro
 	// the server that runs it; any other server keeps no forward.
 	var forwards []network.ClusterAppForward
 	if cluster, ok := network.ClusterAppAddress(clusterapp.Web); ok && target.IsValid() {
-		forwards = append(forwards, network.ClusterAppForward{Cluster: cluster, Pool: target.Addr(), In: r.systemTunnelDevice(v)})
+		in := r.systemTunnelDevice(v)
+		forward := network.ClusterAppForward{Cluster: cluster, Pool: target.Addr(), In: in}
+		if in != "" {
+			forward.To = r.clusterAppRegistryServices(v)
+		}
+		forwards = append(forwards, forward)
 	}
-	if r.clusterAppNAT != nil {
-		if nerr := r.clusterAppNAT(forwards); nerr != nil {
-			r.clusterAppProblems.set(clusterapp.Web, "failed", "address-unavailable")
+	if r.clusterApps.nat != nil {
+		if nerr := r.clusterApps.nat(forwards); nerr != nil {
+			r.clusterApps.problems.set(clusterapp.Web, "failed", "address-unavailable")
 			err = errors.Join(err, fmt.Errorf("cluster app address: %w", errClusterAppAddress))
 		}
 	}
@@ -153,11 +170,19 @@ func (r *Runtime) reconcileClusterApps(ctx context.Context, v cluster.View) erro
 	}
 	listen := ""
 	if web := r.installation.config.ClusterApps.Web; web != nil && web.Enabled && target.IsValid() {
-		listen = clusterAppListen(r.installation.config.Node.Listen, web.Port)
+		listen = clusterAppListen(r.installation.config.BindAddress(), web.Port)
 	}
-	if perr := r.webPort.set(listen, target); perr != nil {
-		r.clusterAppProblems.set(clusterapp.Web, "failed", "port-unavailable")
+	if perr := r.clusterApps.webPort.set(listen, target); perr != nil {
+		r.clusterApps.problems.set(clusterapp.Web, "failed", "port-unavailable")
 		err = errors.Join(err, fmt.Errorf("cluster app web port: %w", errClusterAppPort))
+	}
+	direct := ""
+	if web := r.installation.config.ClusterApps.Web; web != nil && web.Enabled && target.IsValid() {
+		direct = webDirectSocket(r.installation.config.Node.ManagementSocket)
+	}
+	if derr := r.clusterApps.webDirect.set(direct, target); derr != nil {
+		// Only the SSH way in is lost; the app itself runs.
+		logsub.Warnf(logsub.Web, "cluster app web: direct socket %s: %v", direct, derr)
 	}
 	return err
 }
@@ -185,12 +210,12 @@ func (r *Runtime) systemTunnelDevice(v cluster.View) string {
 // reconcileWeb keeps the web container and gives where it listens once
 // this server runs it.
 func (r *Runtime) reconcileWeb(ctx context.Context, v cluster.View) (netip.AddrPort, error) {
-	if r.clusterApps == nil || r.installation == nil {
+	if r.clusterApps.owner == nil || r.installation == nil {
 		return netip.AddrPort{}, nil
 	}
 	web := r.installation.config.ClusterApps.Web
 	if web == nil || !web.Enabled {
-		return netip.AddrPort{}, r.clusterApps.Set(ctx, clusterapp.Web, nil)
+		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
 	}
 	resources, err := r.controlPolicy.Resources(v.State)
 	if err != nil {
@@ -210,32 +235,32 @@ func (r *Runtime) reconcileWeb(ctx context.Context, v cluster.View) (netip.AddrP
 		// Not joined yet (reconcileSystemNetwork joins), or leaving. A
 		// join the cluster would refuse shows its reason meanwhile.
 		if block := r.systemNetwork.blocked(); block != "" {
-			r.clusterAppProblems.set(clusterapp.Web, "starting", block)
+			r.clusterApps.problems.set(clusterapp.Web, "starting", block)
 		} else {
-			r.clusterAppProblems.set(clusterapp.Web, "", "")
+			r.clusterApps.problems.set(clusterapp.Web, "", "")
 		}
-		return netip.AddrPort{}, r.clusterApps.Set(ctx, clusterapp.Web, nil)
+		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
 	}
-	if _, refused := r.clusterAppProblems.refusedBy(clusterapp.Web); refused {
-		r.clusterAppProblems.set(clusterapp.Web, "", "")
-		return netip.AddrPort{}, r.clusterApps.Set(ctx, clusterapp.Web, nil)
+	if _, refused := r.clusterApps.problems.refusedBy(clusterapp.Web); refused {
+		r.clusterApps.problems.set(clusterapp.Web, "", "")
+		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
 	}
 	runner, addr, ok := resources.Networks.ClusterAppPoolAddress(clusterapp.Web, r.controlPolicy.SystemNetworkUsers(v.State, resources.Networks))
 	if !ok || runner != node {
 		// not claimed yet (claimClusterApps), or about to be refused
-		r.clusterAppProblems.set(clusterapp.Web, "", "")
-		return netip.AddrPort{}, r.clusterApps.Set(ctx, clusterapp.Web, nil)
+		r.clusterApps.problems.set(clusterapp.Web, "", "")
+		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
 	}
 	spec, err := r.webSpec(ctx, *web, key, o.Generation, addr, *member)
 	if err == nil {
-		err = r.clusterApps.Set(ctx, clusterapp.Web, &spec)
+		err = r.clusterApps.owner.Set(ctx, clusterapp.Web, &spec)
 		if errors.Is(err, clusterapp.ErrImageNotFound) {
 			// The Engine lost the image: pull it again next pass.
-			delete(r.clusterAppImages, clusterapp.Web)
+			delete(r.clusterApps.images, clusterapp.Web)
 		}
 	}
 	state, reason := clusterAppOutcome(err)
-	r.clusterAppProblems.set(clusterapp.Web, state, reason)
+	r.clusterApps.problems.set(clusterapp.Web, state, reason)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
@@ -251,17 +276,17 @@ func (r *Runtime) webSpec(ctx context.Context, web config.ClusterAppWeb, bridge 
 		return clusterapp.ContainerSpec{}, fmt.Errorf("cluster app web: %w", err)
 	}
 	pin := bundle.Release.Digest
-	loaded := r.clusterAppImages[clusterapp.Web]
+	loaded := r.clusterApps.images[clusterapp.Web]
 	if loaded.digest != pin || loaded.id == "" {
 		id, err := r.pullClusterAppImage(ctx, clusterapp.Web, bundle)
 		if err != nil {
 			return clusterapp.ContainerSpec{}, fmt.Errorf("cluster app web: %w: %w", errClusterAppImageLoad, err)
 		}
 		loaded = loadedClusterAppImage{digest: pin, id: id}
-		r.clusterAppImages[clusterapp.Web] = loaded
+		r.clusterApps.images[clusterapp.Web] = loaded
 	}
 	id := loaded.id
-	dir := clusterAppDir(r.clusterAppStateDir, clusterapp.Web)
+	dir := clusterAppDir(r.clusterApps.stateDir, clusterapp.Web)
 	data := filepath.Join(dir, "data")
 	uid := web.UID
 	if uid == 0 {
@@ -271,6 +296,10 @@ func (r *Runtime) webSpec(ctx context.Context, web config.ClusterAppWeb, bridge 
 		return clusterapp.ContainerSpec{}, err
 	}
 	cluster := r.controlPolicy.Cluster
+	webAddress, ok := network.ClusterAppAddress(clusterapp.Web)
+	if !ok {
+		return clusterapp.ContainerSpec{}, errors.New("cluster app web: no cluster address")
+	}
 	s := clusterapp.ContainerSpec{
 		Schema: 1, App: clusterapp.Web, Image: id, Digest: pin, Bridge: bridge, BridgeGeneration: generation, Address: addr,
 		User: strconv.FormatUint(uint64(uid), 10) + ":" + strconv.FormatUint(uint64(uid), 10),
@@ -282,11 +311,14 @@ func (r *Runtime) webSpec(ctx context.Context, web config.ClusterAppWeb, bridge 
 			"-data-dir", webContainerDataDir,
 			"-listen", ":" + strconv.Itoa(int(clusterapp.WebPort)),
 			"-acme-listen", ":" + strconv.Itoa(int(clusterapp.WebACMEPort)),
+			// ingress dials the responder at web's cluster address, wherever
+			// web runs; web fills it into the cluster setting itself
+			"-acme-advertise", netip.AddrPortFrom(webAddress, clusterapp.WebACMEPort).String(),
 			"-direct-listen", ":" + strconv.Itoa(int(clusterapp.WebDirectPort)),
 		},
 		Env: []string{"SFC_WEB_TRUSTED_PROXIES=" + trustedProxies(member)},
 		Binds: []clusterapp.Bind{
-			{Source: clusterapp.RunDir(r.clusterAppStateDir, clusterapp.Web), Target: clusterapp.ContainerRunDir},
+			{Source: clusterapp.RunDir(r.clusterApps.stateDir, clusterapp.Web), Target: clusterapp.ContainerRunDir},
 			{Source: data, Target: webContainerDataDir},
 		},
 	}
@@ -365,6 +397,48 @@ func ownedCopy(src, dst string, uid int) error {
 	return err
 }
 
+// ensureSealKey makes the seal key file named in node.yaml when it is not
+// there yet: 32 random bytes as hex, 0400, owned by the web container's
+// UID (lab X9 2026-12-05: re-init made it by hand). An existing file is
+// never replaced; a lost key stays lost (sfc-web then reports wrong-key and
+// the sealed files are kept).
+func ensureSealKey(path string, uid uint32) error {
+	if _, err := os.Lstat(path); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return err
+	}
+	tmp := path + ".new"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(hex.EncodeToString(key[:]) + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chown(tmp, int(uid), int(uid))
+	}
+	if err == nil {
+		err = os.Link(tmp, path) // never over a file made meanwhile
+	}
+	_ = os.Remove(tmp)
+	if err != nil {
+		return err
+	}
+	logsub.Warnf(logsub.Web, "cluster app web: made a new seal key at %s; back it up, sealed settings need it", path)
+	return nil
+}
+
 // readSealKey reads node.yaml's seal key file: a regular, non-empty file of
 // at most 64KiB.
 func readSealKey(path string) ([]byte, error) {
@@ -378,13 +452,19 @@ func readSealKey(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// shutdownClusterApps removes the cluster app containers when sfcd stops.
+// shutdownClusterApps closes what this sfcd provides to the cluster app
+// containers when it stops: the web port, direct socket, DNS and NAT. The
+// containers keep running, so a restart or an upgrade does not take the web
+// down for the whole time sfcd is away: the next sfcd keeps the container
+// when its spec is the same, and replaces it only after the new image is
+// loaded (reconcileWeb). Removing them is engine-stop's job.
 func (r *Runtime) shutdownClusterApps() error {
-	r.webPort.close()
-	r.clusterAppResolver.close()
+	r.clusterApps.webPort.close()
+	r.clusterApps.webDirect.close()
+	r.clusterApps.resolver.close()
 	var nat error
-	if r.clusterAppNAT != nil {
-		nat = r.clusterAppNAT(nil)
+	if r.clusterApps.nat != nil {
+		nat = r.clusterApps.nat(nil)
 	}
 	if r.egressDomains != nil {
 		// No plans: later DNS answers open nothing, and the table goes.
@@ -392,10 +472,46 @@ func (r *Runtime) shutdownClusterApps() error {
 	} else if r.egress != nil {
 		nat = errors.Join(nat, r.egress(nil))
 	}
-	if r.clusterApps == nil {
+	if r.clusterApps.owner == nil {
 		return nat
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return errors.Join(nat, r.clusterApps.Shutdown(ctx), r.clusterApps.Close())
+	return errors.Join(nat, r.clusterApps.owner.Close())
+}
+
+// clusterAppRegistryServices are the managed registries the web connects to
+// directly (tech lead 2026-12-01): each enabled registry's owner server
+// address and listen port, for a registry that another server owns. The web
+// verifies TLS with the registry's authority name, as ingress re-encryption
+// does. One on this server is not reached over the sfc-system TUN.
+func (r *Runtime) clusterAppRegistryServices(v cluster.View) []netip.AddrPort {
+	registries, err := r.controlPolicy.Registries(v.State)
+	if err != nil {
+		return nil
+	}
+	members, err := r.controlPolicy.Members(v.State)
+	if err != nil {
+		return nil
+	}
+	servers := members.ServerAddresses()
+	if r.installation == nil {
+		return nil
+	}
+	self := r.installation.record.Root.Self.ID
+	var out []netip.AddrPort
+	for _, e := range registries.Entries() {
+		listen, err := netip.ParseAddrPort(e.Spec.Address)
+		server, known := servers[e.Spec.Node]
+		if e.Deleted || !e.Spec.Enabled || e.Spec.Node == self || err != nil || !known || !network.ValidServerAddress(server) {
+			continue
+		}
+		to := netip.AddrPortFrom(server, listen.Port())
+		if !slices.Contains(out, to) {
+			out = append(out, to)
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.AddrPort) int { return a.Compare(b) })
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
 }

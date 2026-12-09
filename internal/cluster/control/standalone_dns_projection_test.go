@@ -50,7 +50,7 @@ func standaloneDNSProjectionFixture(t *testing.T, aliases string, dns bool) (*ba
 		t.Fatal(err)
 	}
 	inventory, err := deployment.NewInventory(f.p.Cluster, "tenant", scope, "deploy")
-	command, commandErr := entry.Origin.Command()
+	command, commandErr := entry.Origin.SignedCommand()
 	if err == nil && commandErr == nil {
 		inventory, err = inventory.Begin(inventory.Revision(), catalog, ctx, b, "run-standalone", command.Actor, command.Epoch, false)
 	}
@@ -147,7 +147,7 @@ func TestStandaloneManagedDNSDefaultNameSurvivesPinAndKeptTaskSource(t *testing.
 	}
 	pin := UserOperation{Schema: 1, Session: f.session, At: 11, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "standalone-dns-pin", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-pin", Expected: entry.Standalone.Revision, Payload: pinPayload}}
 	pin.Signature = ed25519.Sign(f.admin, OperationBytes(pin))
-	pinCommand, err := pin.Command()
+	pinCommand, err := pin.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestStandaloneManagedDNSDefaultNameSurvivesPinAndKeptTaskSource(t *testing.
 	payload, _ := json.Marshal(AppBegin{Standalone: &StandaloneDefinition{Name: "kept", Lifetime: "fixed", Mode: "shell", Restart: "on-failure"}, Tenant: "tenant", App: scope, Deployment: "deploy", Upload: "mock-keep-upload", Operation: "run-keep"})
 	origin := UserOperation{Schema: 1, Session: f.session, At: 12, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "standalone-dns-keep", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-up", Payload: payload}}
 	origin.Signature = ed25519.Sign(f.admin, OperationBytes(origin))
-	accepted, err := origin.Command()
+	accepted, err := origin.SignedCommand()
 	if err == nil {
 		entry.Inventory, err = entry.Inventory.Begin(entry.Inventory.Revision(), catalog, ctx, b, "run-keep", accepted.Actor, accepted.Epoch, false)
 	}

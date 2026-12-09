@@ -30,6 +30,10 @@ type FakeCA struct {
 	HTTPGet func(ctx context.Context, host, token string) (string, error)
 	// Lifetime of issued certificates (default 90 days).
 	Lifetime time.Duration
+	// ReuseAuthorizations: a name the same account validated before gets
+	// no challenge in a later order, as a real CA keeps an authorization
+	// valid for a while.
+	ReuseAuthorizations bool
 
 	mu       sync.Mutex
 	root     *x509.Certificate
@@ -41,6 +45,7 @@ type FakeCA struct {
 	seq      int
 	failNext error
 	issued   int
+	valid    map[string]bool // account + "\x00" + name, validated (ReuseAuthorizations)
 }
 
 type fakeOrder struct {
@@ -136,6 +141,9 @@ func (f *FakeCA) NewOrder(ctx context.Context, key crypto.Signer, account string
 	o := Order{URL: fmt.Sprintf("fake://acme/order/%d", f.seq), Names: slices.Clone(names)}
 	fo := &fakeOrder{account: account, tokens: map[string]string{}}
 	for i, n := range names {
+		if f.ReuseAuthorizations && f.valid[account+"\x00"+n] {
+			continue
+		}
 		tok := fmt.Sprintf("tok-%d-%d", f.seq, i)
 		url := fmt.Sprintf("%s/chall/%d", o.URL, i)
 		if pick(method, n) == HTTP01 {
@@ -201,6 +209,12 @@ func (f *FakeCA) Validate(ctx context.Context, key crypto.Signer, account string
 	}
 	f.mu.Lock()
 	fo.valid = true
+	if f.valid == nil {
+		f.valid = map[string]bool{}
+	}
+	for _, c := range fo.o.Challenges {
+		f.valid[account+"\x00"+c.Name] = true
+	}
 	f.mu.Unlock()
 	return nil
 }

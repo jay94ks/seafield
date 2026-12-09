@@ -135,7 +135,7 @@ func (q DraftRequest) Authorize(scope DraftScope, session access.Session, now in
 	} else {
 		subject = q.Edit.Digest()
 	}
-	if p.Schema != 1 || p.Scope != scope.Digest() || p.Edit != subject || p.Nonce == ([32]byte{}) || p.At <= 0 || !access.NotAhead(p.At, now) || p.At > math.MaxInt64-120 || p.ExpiresAt <= now-access.MaxClockSkewSeconds || p.ExpiresAt > p.At+120 || p.ExpiresAt > session.ExpiresAt || len(p.Signature) != ed25519.SignatureSize || !ed25519.Verify(session.Key[:], DraftProofBytes(*p), p.Signature) {
+	if p.Schema != 1 || p.Scope != scope.Digest() || p.Edit != subject || p.Nonce == ([32]byte{}) || p.At <= 0 || !access.NotAhead(p.At, now) || p.At > math.MaxInt64-120 || p.ExpiresAt <= now-access.ClockSkew() || p.ExpiresAt > p.At+120 || p.ExpiresAt > session.ExpiresAt || len(p.Signature) != ed25519.SignatureSize || !ed25519.Verify(session.Key[:], DraftProofBytes(*p), p.Signature) {
 		return ErrInvalid
 	}
 	return nil

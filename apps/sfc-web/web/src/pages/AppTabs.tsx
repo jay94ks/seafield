@@ -12,8 +12,10 @@ import { Load } from '../components/states';
 import { Menu } from '../components/Menu';
 import { usePoll } from '../lib/usePoll';
 import { ingressLive } from '../lib/liveTopics';
+import { TargetSlotsCard } from './IngressTree';
 import { AppEgressBody } from './NetworkEgress';
 import { tr } from '../i18n';
+import { NodeName } from '../lib/nodeNames';
 
 const enc = encodeURIComponent;
 
@@ -64,7 +66,7 @@ export function AppIngressTab({ a }: { a: AppView }) {
         const cols: Column<Row>[] = [
           { key: 'host', header: tr('host · 경로'), value: (x) => `${x.r.host}${x.r.prefix}`, render: (x) => <span className="mono">{x.r.host} {x.r.prefix || '/'}</span> },
           { key: 'svc', header: tr('서비스 · 포트'), value: (x) => x.r.service ?? '', render: (x) => (x.r.redirect ? <span className="muted">→ {x.r.redirect}</span> : <span className="mono">{x.r.service ?? '—'}{x.r.servicePort ? ` :${x.r.servicePort}` : ''}</span>) },
-          { key: 'gw', header: tr('게이트웨이'), value: (x) => x.r.gateway, render: (x) => <span title={GW_NAME[x.r.gateway]}>{x.r.gateway} · {x.inst.node}</span> },
+          { key: 'gw', header: tr('게이트웨이'), value: (x) => x.r.gateway, render: (x) => <span title={GW_NAME[x.r.gateway]}>{x.r.gateway} · <NodeName id={x.inst.node} /></span> },
           {
             key: 'state',
             header: tr('상태'),
@@ -107,6 +109,7 @@ export function AppIngressTab({ a }: { a: AppView }) {
           }
         return (
           <>
+            <TargetSlotsCard tenant={a.tenant} kind="app" name={a.app} editTo={`/t/${enc(a.tenant)}/apps/${enc(a.app)}/edit`} />
             <span className="small muted">{tr('이 앱으로 들어오는 인그레스 경로입니다. 경로는 앱 정의(app.yaml)의 x-sfc.ingress에 저장되고, 더하거나 고치면 새 버전으로 배포됩니다.')}</span>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               {chipBtn('', tr('전체'), rows.length)}
@@ -132,7 +135,7 @@ export function AppIngressTab({ a }: { a: AppView }) {
                     {[...backends.values()].map((b) => (
                       <tr key={b.task}>
                         <td className="mono">{b.task}</td>
-                        <td>{b.node}</td>
+                        <td><NodeName id={b.node} /></td>
                         <td>{b.blocked ? <Badge tone="er">{tr('차단됨')}</Badge> : b.ok ? <Badge tone="ok">{tr('받음')}</Badge> : <Badge tone="wa" title={b.error}>{tr('빠짐 · 상태 검사 실패')}</Badge>}</td>
                       </tr>
                     ))}

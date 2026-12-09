@@ -324,7 +324,7 @@ func (c *fakeConn) applyNodeOpsReal(op UserOperation, actor string, next uint64)
 		if i < 0 || q.Operation == "" || q.At <= 0 || q.At > op.At || op.At-q.At > 30 {
 			return true, errors.New("payload")
 		}
-		if ch.Expected != w.members[i].Revision || q.AppsRoot != w.keyRoot(control.AppsKey) {
+		if ch.Expected != w.members[i].Revision {
 			return true, errCAS
 		}
 		p := w.realDrainPlan(control.NodeDrainQuery{Node: q.ID, Operation: q.Operation}, q.At)

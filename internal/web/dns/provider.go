@@ -166,6 +166,12 @@ type Provider interface {
 	Apply(ctx context.Context, domain string, c ChangeSet) (ApplyResult, error)
 }
 
+// DomainLookup reads one domain of the account as ListDomains would,
+// without reading every other domain's details (false: not in the account).
+type DomainLookup interface {
+	LookupDomain(ctx context.Context, name string) (Domain, bool, error)
+}
+
 // Validator checks a change before it is applied (Capabilities.Validate).
 type Validator interface {
 	Validate(ctx context.Context, domain string, c ChangeSet) ([]Problem, error)

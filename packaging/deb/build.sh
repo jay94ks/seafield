@@ -4,7 +4,8 @@
 # deb/build.sh BUILD VERSION ARCH OUTDIR [WEB_BUNDLE]: the sfcli, sfcd and
 # sfc-web-image .deb files from build.sh's BUILD, with dpkg-deb, then lintian.
 # Runs inside the packaging/deb image with the source tree as the working
-# directory. Without WEB_BUNDLE there is no sfc-web-image package.
+# directory. Without WEB_BUNDLE there is no sfc-web-image package. Outside
+# that image it needs dpkg-deb, and lintian unless SFC_LINTIAN=0.
 set -euo pipefail
 build=${1:?usage: deb/build.sh BUILD VERSION ARCH OUTDIR [WEB_BUNDLE]}
 version=${2:?}
@@ -81,7 +82,12 @@ COPY
 	echo "deb/build.sh: $deb"
 done
 
-# lintian: no error and no warning.
+# lintian: no error and no warning. SFC_LINTIAN=0 skips it for a local build
+# on a machine without lintian (a lab build); releases always run it.
+if [ "${SFC_LINTIAN:-1}" = 0 ]; then
+	echo "deb/build.sh: lintian skipped (SFC_LINTIAN=0)" >&2
+	exit 0
+fi
 for p in "${parts[@]}"; do
 	lintian --fail-on error,warning "$outdir/${p}_${version}_${arch}.deb"
 done

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/eventbus"
@@ -56,9 +55,7 @@ type alarmTopics struct {
 	topics *sfcp.Topics
 	bus    *eventbus.Bus
 	cache  *topiclast.Cache
-
-	mu   sync.Mutex
-	subs map[string]map[sfcp.Interest]struct{} // peer ID -> its alm subscriptions here
+	topicSubs
 }
 
 // startAlarmTopics attaches the alm family to the mesh and keeps alm/#
@@ -69,7 +66,7 @@ func (r *Runtime) startAlarmTopics(self string) error {
 	if err := t.ReserveTopic(sfcp.TopicFamilyAlarm, sfcp.TopicACL{TTL: alarmTopicTTL}); err != nil {
 		return err
 	}
-	a := newAlarmTopics(self, t, r.bus, r.dialAlarms)
+	a := newAlarmTopics(self, t, r.bus, r.dialMember)
 	r.Mesh.OnPeerConnected(func(p sfcp.Peer) {
 		a.cache.PeerUp(p.ID)
 		// A member that joined after the last refresh is subscribed to
@@ -87,34 +84,12 @@ func (r *Runtime) startAlarmTopics(self string) error {
 }
 
 func newAlarmTopics(self string, t *sfcp.Topics, bus *eventbus.Bus, dial topiclast.Dialer) *alarmTopics {
-	a := &alarmTopics{self: self, topics: t, bus: bus, subs: map[string]map[sfcp.Interest]struct{}{}}
-	t.OnInterest(a.noteInterest)
+	a := &alarmTopics{self: self, topics: t, bus: bus, topicSubs: topicSubs{family: sfcp.TopicFamilyAlarm}}
+	t.OnInterest(a.note)
 	// Alarms are events, not values: accept keeps nothing.
 	a.cache = topiclast.NewCache(dial, topiclast.CacheOptions{Accept: a.accept})
 	a.cache.Want(alarmAll, false)
 	return a
-}
-
-// noteInterest tracks the alm subscriptions other servers hold here.
-func (a *alarmTopics) noteInterest(i sfcp.Interest) {
-	if i.Pattern != sfcp.TopicFamilyAlarm && !strings.HasPrefix(i.Pattern, sfcp.TopicFamilyAlarm+"/") {
-		return
-	}
-	added := i.Added
-	i.Added = true
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if added {
-		if a.subs[i.PeerID] == nil {
-			a.subs[i.PeerID] = map[sfcp.Interest]struct{}{}
-		}
-		a.subs[i.PeerID][i] = struct{}{}
-		return
-	}
-	delete(a.subs[i.PeerID], i)
-	if len(a.subs[i.PeerID]) == 0 {
-		delete(a.subs, i.PeerID)
-	}
 }
 
 // alarmTopicName is e's topic on the channel: alm/<server>/<name>.
@@ -145,36 +120,9 @@ func (a *alarmTopics) send(e eventbus.Event) error {
 	if err != nil {
 		return err
 	}
-	topic := alarmTopicName(a.self, e.Topic)
-	a.mu.Lock()
-	var targets [][]sfcp.Interest
-	for peer, subs := range a.subs {
-		if peer == a.self || !alarmReaches(e.Scope, peer) {
-			continue
-		}
-		var list []sfcp.Interest
-		for i := range subs {
-			list = append(list, i)
-		}
-		targets = append(targets, list)
-	}
-	a.mu.Unlock()
-	var errs []error
-	for _, list := range targets {
-		// One delivery per server: the first of its subscriptions that
-		// still matches takes it.
-		for _, i := range list {
-			err := a.topics.PublishTo(i, topic, raw, sfcp.PublishOptions{TTL: alarmTopicTTL})
-			if errors.Is(err, sfcp.ErrTopicGone) {
-				continue
-			}
-			if err != nil {
-				errs = append(errs, err)
-			}
-			break
-		}
-	}
-	return errors.Join(errs...)
+	return a.deliver(a.topics, a.self, alarmTopicName(a.self, e.Topic), raw, alarmTopicTTL, func(peer string) bool {
+		return alarmReaches(e.Scope, peer)
+	})
 }
 
 // accept publishes an alarm another member sent, under that member's node
@@ -193,31 +141,4 @@ func (a *alarmTopics) accept(m sfcp.Message, _ []byte, _ bool) bool {
 		a.bus.Publish(e)
 	}
 	return false
-}
-
-// dialAlarms opens an alm subscription to the member called peer, over an
-// existing session only (like dialObservations).
-func (r *Runtime) dialAlarms(ctx context.Context, peer string, o sfcp.SubscribeOptions) (topiclast.Sub, []uint8, error) {
-	key, ok := r.observationPeerKey(peer)
-	if !ok {
-		return nil, nil, sfcp.ErrAdmission
-	}
-	p, ok := r.Mesh.Peer(sfcp.Identity(key))
-	if !ok {
-		return nil, nil, sfcp.ErrAdmission
-	}
-	if !r.Mesh.Connected(sfcp.Identity(key)) {
-		return nil, nil, errObservationPeerDown
-	}
-	call, stop := context.WithTimeout(ctx, 2*time.Second)
-	defer stop()
-	s, err := r.Mesh.Dial(call, p)
-	if err != nil {
-		return nil, nil, err
-	}
-	sub, results, err := r.almTopics.topics.Subscribe(ctx, s, o)
-	if err != nil {
-		return nil, nil, err
-	}
-	return sub, results, nil
 }

@@ -8,8 +8,13 @@ import "strings"
 // signed inside the existing deployment Observation; it grants no control,
 // replacement, cleanup, native Gone or Volume fence permission.
 type TaskFact struct {
-	Name            string
-	Image           string `json:",omitempty"`
+	Name  string
+	Image string `json:",omitempty"`
+	// ImageDigest is the reference (repo@sha256:…) the container was made
+	// from: the deploy's resolution of its tag, this server's own copy, or
+	// the digest app.yaml named (0.1.0 baseline: the entry names no
+	// feature).
+	ImageDigest     string `json:",omitempty"`
 	State           string
 	RestartCount    uint64
 	LastCheck       *TaskCheck `json:",omitempty"`
@@ -24,6 +29,9 @@ type TaskCheck struct {
 
 func (f TaskFact) Valid(at uint64) bool {
 	if len(f.Name) > 256 || strings.ContainsAny(f.Name, "\x00\r\n") || len(f.Image) > 2048 || strings.ContainsAny(f.Image, "\x00\r\n") {
+		return false
+	}
+	if f.ImageDigest != "" && !ValidImageDigest(f.ImageDigest) {
 		return false
 	}
 	switch f.State {
@@ -52,4 +60,10 @@ func (f TaskFact) Clone() TaskFact {
 		f.LastCheck = &c
 	}
 	return f
+}
+
+// ValidImageDigest reports whether ref is repo@sha256:<64 lowercase hex>.
+func ValidImageDigest(ref string) bool {
+	repo, digest, ok := strings.Cut(ref, "@sha256:")
+	return ok && repo != "" && len(ref) <= 1024 && !strings.ContainsAny(ref, "\x00\r\n ") && len(digest) == 64 && strings.Trim(digest, "0123456789abcdef") == ""
 }

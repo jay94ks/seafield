@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"net/netip"
 	"time"
@@ -39,7 +40,7 @@ func ownedBusy(p control.Policy, s state.State) bool {
 	return false
 }
 
-func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Time, hostKeys map[string][]byte) error {
+func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Time, mem *vpsSSHMemory) error {
 	local, err := r.Engine().Read(ctx, false)
 	if err != nil || !ownedBusy(r.controlPolicy, local.State) {
 		return err
@@ -65,7 +66,7 @@ func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Tim
 		if server.Phase != control.OwnedInstalling {
 			continue
 		}
-		t := ownedTarget(server)
+		t := ownedTarget(r.controlPolicy.Cluster, server)
 		if server.Install != control.OwnedInstallExisting && vpsJoined(t, members) {
 			return r.reportOwnedVPS(ctx, v.State, control.OwnedVPSReport{Server: server.Name, Action: control.OwnedJoined})
 		}
@@ -92,12 +93,12 @@ func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Tim
 		if server.Install != control.OwnedInstallSSH {
 			continue // the operator runs the install command
 		}
-		entry, entered := members.Entry(server.Name)
+		entry, entered := vpsMember(members, server.NodeID(r.controlPolicy.Cluster))
 		pending := !entered || server.Invitation != nil && entry.Phase == membership.Invited
-		if !pending || now.Before(sshTried[server.Name]) {
+		if !pending || now.Before(sshTried[string(server.Name)]) {
 			continue
 		}
-		sshTried[server.Name] = now.Add(vpsSSHRetry)
+		sshTried[string(server.Name)] = now.Add(vpsSSHRetry)
 		if !entered {
 			// The account key must be on the VM before the first SSH.
 			if err := r.attachOwnedSSHKey(ctx, account, server); err != nil {
@@ -105,8 +106,11 @@ func (r *Runtime) ownedVPSStep(ctx context.Context, sshTried map[string]time.Tim
 				return nil
 			}
 		}
-		if err := r.vpsSSHStep(ctx, v, account, t, entered, hostKeys); err != nil {
-			logsub.Warnf(logsub.Members, "owned-vps: ssh install of %s failed: %v", server.Name, err)
+		if err := r.vpsSSHStep(ctx, v, account, t, entered, mem); err != nil {
+			var settling *vpsSettlingError
+			if !errors.As(err, &settling) {
+				logsub.Warnf(logsub.Members, "owned-vps: ssh install of %s failed: %v", server.Name, err)
+			}
 		}
 		return nil
 	}
@@ -122,7 +126,7 @@ func (r *Runtime) ownedProvider(account control.VPSAccount) (vps.OwnedProvider, 
 	if err != nil {
 		return nil, err
 	}
-	return vendor.NewOwned(cred, r.vpsEnv), nil
+	return vendor.NewOwned(cred, r.vps.env), nil
 }
 
 // checkOwnedVPS reads the attached instance once: it must run and have a
@@ -168,7 +172,7 @@ func ownedCheckFailure(inst vps.Instance, members membership.Directory, server c
 		return "NO_PUBLIC_IP"
 	}
 	if server.Install == control.OwnedInstallExisting {
-		e, ok := members.Entry(server.Name)
+		e, ok := vpsMember(members, server.NodeID(members.Cluster))
 		ap, err := netip.ParseAddrPort(e.CurrentPeer().Endpoint)
 		if !ok || !membership.FullMember(e) || err != nil || ap.Addr().Unmap() != ip {
 			return "IP_MISMATCH"

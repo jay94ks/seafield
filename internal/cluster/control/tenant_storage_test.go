@@ -113,7 +113,7 @@ func TestTenantStorageSelectedReferenceFeedsBuildPolicyAndPreservesRootFences(t 
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{77}, 32))
 	defer clear(private)
 	key := [32]byte(private.Public().(ed25519.PublicKey))
-	peer := config.Peer{ID: "node-b", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:8002"}
+	peer := config.Peer{ID: "node-b", Name: "node-b", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:8002"}
 	directory, err := f.p.Members(f.s)
 	if err != nil {
 		t.Fatal(err)

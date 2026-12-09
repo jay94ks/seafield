@@ -47,7 +47,10 @@ var (
 	// it out with build-disabled.
 	_ = define(api.ImageBuildJobPlanMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.ImageBuildJobPlanQuery) (control.ImageBuildJobPlan, string) {
 		c, err := s.Policy.Catalog(view.State)
-		if err != nil || c.OperationAllowed(session, "begin-image-build") != nil || !s.mayRegistry(view, session, q.Tenant) {
+		if err != nil {
+			return control.ImageBuildJobPlan{}, "unavailable"
+		}
+		if c.OperationAllowed(session, "begin-image-build") != nil || !s.mayRegistry(view, session, q.Tenant) {
 			return control.ImageBuildJobPlan{}, "denied"
 		}
 		now := time.Now().Unix()
@@ -59,6 +62,10 @@ var (
 		}
 		if errors.Is(err, control.ErrBuildDisabled) {
 			return control.ImageBuildJobPlan{}, "build-disabled"
+		}
+		var conflict *control.BuildPlanConflict
+		if errors.As(err, &conflict) {
+			return control.ImageBuildJobPlan{}, refuse("conflict", conflict.Code)
 		}
 		if err != nil {
 			return control.ImageBuildJobPlan{}, imageBuildCode(err)

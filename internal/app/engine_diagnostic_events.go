@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineevents"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -109,12 +109,12 @@ var errDockerEventOwnerBudget = errors.New("diagnostic native owner budget reach
 // engine feed's own cursor orders and deduplicates records, so this keeps
 // no position of its own; a gap or a new engine boot is recorded as a
 // collection gap, because events in between may be lost.
-func (r *Runtime) diagnosticEvents() engineevents.Handler {
+func (r *Runtime) diagnosticEvents() engine.EventsHandler {
 	boot, bootAt := diagnosticBoot()
-	return engineevents.Handler{
+	return engine.EventsHandler{
 		Name:  "diagnostic",
 		Wants: r.diagnosticContainerEvent,
-		Handle: func(ctx context.Context, rec engineevents.Record) error {
+		Handle: func(ctx context.Context, rec engine.EventsRecord) error {
 			return r.applyDockerEvent(ctx, rec.Event, boot, bootAt)
 		},
 		Rescan: func(context.Context) error {

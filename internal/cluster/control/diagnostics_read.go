@@ -209,20 +209,23 @@ func (p Policy) reduceDiagnosticsRead(s state.State, cmd state.Command) (map[str
 	}
 	for _, g := range d.Grant {
 		if u, ok := users.User(g.User); !ok || !u.Enabled {
-			return nil, state.ConditionFailed
+			return state.Refuse("a listed user does not exist or is disabled")
 		}
 	}
 	current, _, err := p.diagnosticsReads(s)
 	if err != nil {
 		return nil, state.Invalid
 	}
+	if op.Change.Expected != current.Revision {
+		return nil, state.ConditionFailed
+	}
 	next, err := current.Apply(op.Change.Expected, d)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the diagnostics grants cannot change", err)
 	}
 	raw, err := json.Marshal(diagnosticsReadCheckpoint{Schema: 1, Cluster: p.Cluster, Book: next, Last: DiagnosticsReadChange{Origin: op, From: current.Revision, To: next.Revision}})
 	if err != nil || len(raw) > 1<<20 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the diagnostics grants are too large")
 	}
 	return writeCheckpoint(s, DiagnosticsReadKey, p.Cluster, p.TrustRoot, next.Revision, raw)
 }

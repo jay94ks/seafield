@@ -3,7 +3,7 @@
 // 휴대폰 로그인 (캔버스 UI-M2). 방식과 문구는 데스크톱 로그인(UI-01)과 같다.
 // 개인키는 브라우저마다 따로라서, 휴대폰에서 처음 쓰면 비밀번호로 들어와 이 브라우저용 키를 등록한다.
 import { useEffect, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { API_MODE, api } from '../api/client';
 import { myCredentials } from '../api/endpoints';
 import { useSession } from '../auth/session';
@@ -35,7 +35,7 @@ export function deviceLabel(ua = typeof navigator === 'undefined' ? '' : navigat
   return `${dev}-${br}`;
 }
 
-export function MLogin({ onDone }: { onDone: () => void }) {
+export function MLogin({ onDone, reason, username }: { onDone: () => void; reason?: string; username?: string }) {
   return (
     <div className="m-login">
       <div className="m-login-head">
@@ -45,7 +45,15 @@ export function MLogin({ onDone }: { onDone: () => void }) {
         <b>Seafield Cluster</b>
         <span className="muted">{tr('관리 웹 · 로그인')}</span>
       </div>
-      <LoginForm phone onDone={onDone} />
+      {reason && (
+        <div className="note wa small" role="alert">
+          {reason}
+        </div>
+      )}
+      <LoginForm phone initialUser={username} onDone={onDone} />
+      <Link to="/login/recover" className="m-link">
+        {tr('로그인 수단을 잃었어요')}
+      </Link>
       <span className="muted small">{tr('최초 관리자 등록은 넓은 화면에서 · CLI:')}{' '}<code>sfcli enroll-admin</code></span>
       <LangPicker />
       {API_MODE === 'mock' && (

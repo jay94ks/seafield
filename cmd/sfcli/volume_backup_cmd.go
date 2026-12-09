@@ -90,18 +90,21 @@ func volumeBackupCreateCommand(g *globals) *cli.Command {
 	var name string
 	var maxSize cli.Size
 	var maxEntries uint
+	var store string
 	return &cli.Command{
 		Name:  "create",
 		Args:  "APP/VOLUME",
 		Short: "Back up a volume",
 		Long: `Copies the volume's files into a backup on the same node. --max-size
 reserves space for the copy, including archive overhead; the backup fails
-if the files do not fit.`,
+if the files do not fit. --store keeps it in another backup store of that
+node (sfcli backup-store list --tenant T); the default is NODE/default.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, true, true)
 			fs.StringVar(&name, "name", "", "backup `name` (default: b-DATE-TIME)")
 			fs.Var(&maxSize, "max-size", "space to reserve for the copy, such as 10GiB (1KiB..1TiB)")
 			fs.UintVar(&maxEntries, "max-entries", 100000, "most files and directories to copy (1..100000)")
+			fs.StringVar(&store, "store", "", "backup store `NAME` on the volume's node (default: default)")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			ref, err := volumeArg(args, 1, "backup create needs one volume name APP/VOLUME", true)
@@ -113,6 +116,12 @@ if the files do not fit.`,
 			}
 			if err = backupName("backup", name); err != nil {
 				return err
+			}
+			if store == control.DefaultBackupStore {
+				store = ""
+			}
+			if store != "" && (!lifecycle.ValidID(store) || len(store) > 63) {
+				return cli.Usagef("--store is a store name on the volume's node, such as disk2")
 			}
 			if maxSize < 1024 || maxSize > 1<<40 || maxEntries == 0 || maxEntries > 100000 {
 				return cli.Usagef("--max-size (1KiB..1TiB) is required; --max-entries is 1..100000")
@@ -129,8 +138,12 @@ if the files do not fit.`,
 				return err
 			}
 			source := reply.Source
-			q := control.VolumeBackupBegin{Scope: source.Scope, ID: name, MaxBytes: uint64(maxSize), MaxEntries: uint32(maxEntries), Compatibility: source.Compatibility}
-			ok, err := g.confirm(c, &f, fmt.Sprintf("Back up volume %s as %s (up to %s, %d files).", ref, name, maxSize, maxEntries))
+			q := control.VolumeBackupBegin{Scope: source.Scope, ID: name, MaxBytes: uint64(maxSize), MaxEntries: uint32(maxEntries), Compatibility: source.Compatibility, Store: store}
+			where := "default"
+			if store != "" {
+				where = store
+			}
+			ok, err := g.confirm(c, &f, fmt.Sprintf("Back up volume %s as %s into store %s (up to %s, %d files).", ref, name, where, maxSize, maxEntries))
 			if !ok || err != nil {
 				return err
 			}
@@ -174,13 +187,21 @@ func volumeBackupListCommand(g *globals) *cli.Command {
 				}
 			}
 			return cli.Print(c.Out, g.output.Format(), list, func() cli.Rows {
-				t := cli.Rows{Header: []string{"volume", "backup", "node", "phase", "size", "max-size"}}
+				t := cli.Rows{Header: []string{"volume", "backup", "store", "phase", "size", "max-size"}}
 				for _, b := range list {
 					size := ""
 					if b.Receipt != nil {
 						size = cli.Size(b.Receipt.Bytes).String()
 					}
-					t.Add(volumeName(b.Scope), b.ID, b.Node, b.Phase, size, volumeSizeText(b.MaxBytes))
+					store := b.Store
+					if store == "" {
+						store = control.DefaultBackupStore
+					}
+					phase := b.Phase
+					if b.DeletedBy != "" {
+						phase += " (" + b.DeletedBy + ")"
+					}
+					t.Add(volumeName(b.Scope), b.ID, b.Node+"/"+store, phase, size, volumeSizeText(b.MaxBytes))
 				}
 				return t
 			})
@@ -286,6 +307,11 @@ func volumeBackupLimitsCommand(g *globals) *cli.Command {
 					return err
 				}
 			}
+			if id, err := g.node(c, s, node); err != nil {
+				return err
+			} else {
+				node = id
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			rows, err := readPublicRows(ctx, s, "volume-backup-limits", tenant, control.PublicReadQuery{Node: node})
@@ -299,9 +325,14 @@ func volumeBackupLimitsCommand(g *globals) *cli.Command {
 				}
 			}
 			return cli.Print(c.Out, g.output.Format(), limits, func() cli.Rows {
-				t := cli.Rows{Header: []string{"tenant", "node", "used", "limit", "backups", "max-backups"}}
+				t := cli.Rows{Header: []string{"tenant", "node", "used", "limit", "backups", "max-backups", "volume-space", "volumes"}}
 				for _, l := range limits {
-					t.Add(l.Tenant, l.Node, cli.Size(l.UsedBytes), volumeSizeText(l.Bytes), l.UsedCount, l.Count)
+					space, count := volumeLimitText(l)
+					who := l.Tenant
+					if who == "" {
+						who = "(node-wide)"
+					}
+					t.Add(who, l.Node, cli.Size(l.UsedBytes), volumeSizeText(l.Bytes), l.UsedCount, l.Count, space, count)
 				}
 				return t
 			})
@@ -519,4 +550,16 @@ func volumeRestoreCancelCommand(g *globals, f *changeFlags) *cli.Command {
 			return g.volumeChange(c, s, f, "volume restore cancel "+j.ID, "cancel-volume-restore", j.Revision, epoch, control.VolumeRestoreSelection{Backup: j.Backup, ID: j.ID})
 		},
 	}
+}
+
+// volumeLimitText is a row's volume limit: its own, or "node-wide" when a
+// tenant without its own shares the node's, or "-" when there is none.
+func volumeLimitText(l control.PublicBackupLimit) (space, count string) {
+	switch {
+	case l.Original != nil:
+		return cli.Size(l.Original.Bytes).String(), fmt.Sprint(l.Original.Count)
+	case l.Tenant != "" && l.GlobalOriginal:
+		return "node-wide", "node-wide"
+	}
+	return "-", "-"
 }

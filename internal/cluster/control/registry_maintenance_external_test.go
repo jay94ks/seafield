@@ -9,7 +9,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 func maintenanceSourceFixture(t *testing.T) (*nodeStorageFixture, RegistryMaintenanceQuery) {
@@ -19,7 +19,7 @@ func maintenanceSourceFixture(t *testing.T) (*nodeStorageFixture, RegistryMainte
 	session.Scopes[0].Actions = append(session.Scopes[0].Actions, access.Deploy)
 	session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 	f.sessions["manager"] = session
-	spec := imagesource.Source{Tenant: "tenant", ID: "private", Authority: "external.example", Repository: "team/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "private", Authority: "external.example", Repository: "team/**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{Spec: spec}, state.Applied)
 	bind, err := f.p.PlanExternalRegistryBind(f.s, session, 2, "tenant", spec.ID, "node-a")
 	if err != nil {
@@ -130,10 +130,10 @@ func TestExternalMaintenanceCurrentSpecificityReadSetAndScopeAreFrozen(t *testin
 	copy := *changed.External
 	changed.External = &copy
 	changed.External.ReadSet[0] ^= 1
-	f.apply("manager", q.Action, plan.Expected, changed, state.ConditionFailed)
-	narrow := imagesource.Source{Tenant: "tenant", ID: "narrow", Authority: "external.example", Repository: "team/app", Enabled: true, Auth: "none"}
+	f.apply("manager", q.Action, plan.Expected, changed, state.NotMet)
+	narrow := images.Source{Tenant: "tenant", ID: "narrow", Authority: "external.example", Repository: "team/app", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{Spec: narrow}, state.Applied)
-	f.apply("manager", q.Action, plan.Expected, change, state.ConditionFailed)
+	f.apply("manager", q.Action, plan.Expected, change, state.NotMet)
 	if _, err = f.p.PlanRegistryMaintenance(f.s, f.sessions["manager"], 3, "tenant", q); err == nil {
 		t.Fatal("broader source deleted through a newly narrower definition")
 	}
@@ -150,7 +150,7 @@ func TestExternalUnknownTargetCannotBeBypassedWithNewNarrowerSourceID(t *testing
 	f.apply("manager", q.Action, plan.Expected, change, state.Applied)
 	maintenanceReportFixture(t, f, change.Operation, "begin", nil, state.Applied)
 	maintenanceReportFixture(t, f, change.Operation, "uncertain", nil, state.Applied)
-	narrow := imagesource.Source{Tenant: "tenant", ID: "narrow", Authority: "external.example", Repository: "team/app", Enabled: true, Auth: "none"}
+	narrow := images.Source{Tenant: "tenant", ID: "narrow", Authority: "external.example", Repository: "team/app", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{Spec: narrow}, state.Applied)
 	bind, err := f.p.PlanExternalRegistryBind(f.s, f.sessions["manager"], 3, "tenant", narrow.ID, "node-a")
 	if err != nil {
@@ -166,5 +166,5 @@ func TestExternalUnknownTargetCannotBeBypassedWithNewNarrowerSourceID(t *testing
 		t.Fatal(err)
 	}
 	replacement := RegistryMaintenanceChange{Tenant: "tenant", Operation: "not-a-new-image-lifetime", Repository: q.Repository, Reference: q.Reference, Digest: q.Digest, External: &target}
-	f.apply("manager", q.Action, target.Revision, replacement, state.ConditionFailed)
+	f.apply("manager", q.Action, target.Revision, replacement, state.NotMet)
 }

@@ -151,7 +151,7 @@ func TestPublicUsagesRetainNestedOriginalDependenciesUntilSignedClosure(t *testi
 	f, second := acquire(t, f, use, "original-second", 2)
 	assertUses := func(want int) {
 		t.Helper()
-		for _, id := range []string{"app", "common", "runtime"} {
+		for _, id := range []string{"stack", "common", "runtime"} {
 			object, _ := f.t.Object(id)
 			rows := f.a.PublicUsages(f.t, id)
 			if len(rows) != want || f.a.LiveReferences(f.t, id, object.Generation) != want {

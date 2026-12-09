@@ -305,13 +305,13 @@ func (s *Server) vpsDNSPoll(ctx context.Context, ws *webSession) {
 	servers := map[string]control.VPSServer{}
 	why := map[string]vpsDNSWhy{}
 	for _, v := range page.Servers {
-		servers[v.Name], why[v.Name] = v, vpsDNSStop
+		servers[string(v.Name)], why[string(v.Name)] = v, vpsDNSStop
 	}
 	var rows []control.VPSServer
 	rows = append(rows, page.Servers...)
 	for _, o := range owned.Page.Servers {
 		v, active := ownedDNSServer(o)
-		servers[v.Name], why[v.Name] = v, vpsDNSLimit // a failed one keeps its holds until detached
+		servers[string(v.Name)], why[string(v.Name)] = v, vpsDNSLimit // a failed one keeps its holds until detached
 		if active {
 			rows = append(rows, v)
 		}
@@ -325,9 +325,9 @@ func (s *Server) vpsDNSPoll(ctx context.Context, ws *webSession) {
 					return
 				}
 			}
-			s.vpsDNSWithdrawServer(ctx, ws, v, nodes[v.Name], held[v.Name], why[v.Name])
-		case v.Phase == control.VPSRunning && len(held[v.Name]) > 0:
-			s.vpsDNSRestoreServer(ctx, ws, v, held[v.Name], why[v.Name])
+			s.vpsDNSWithdrawServer(ctx, ws, v, nodes[string(v.Name)], held[string(v.Name)], why[string(v.Name)])
+		case v.Phase == control.VPSRunning && len(held[string(v.Name)]) > 0:
+			s.vpsDNSRestoreServer(ctx, ws, v, held[string(v.Name)], why[string(v.Name)])
 		}
 	}
 	for name, hs := range held {
@@ -348,7 +348,7 @@ func (s *Server) vpsDNSPoll(ctx context.Context, ws *webSession) {
 }
 
 func (s *Server) vpsDNSWithdrawServer(ctx context.Context, ws *webSession, v control.VPSServer, n dnsNode, held map[string]*store.VPSDNSHold, why vpsDNSWhy) {
-	domains, err := s.vpsDNSDomains(ctx, v.Name, func(domain string) bool { return held[domain] == nil || held[domain].Request != v.PowerRequest })
+	domains, err := s.vpsDNSDomains(ctx, string(v.Name), func(domain string) bool { return held[domain] == nil || held[domain].Request != v.PowerRequest })
 	if err != nil {
 		s.log.Error("vps dns: domains", "err", err)
 		return
@@ -357,7 +357,7 @@ func (s *Server) vpsDNSWithdrawServer(ctx context.Context, ws *webSession, v con
 		if dom.err != "" {
 			continue
 		}
-		p := vpsDNSPlanDomain(dom.d, dom.z, dom.managed, v.Name, vpsDNSAddresses(dom.row, n, v.PublicIP))
+		p := vpsDNSPlanDomain(dom.d, dom.z, dom.managed, string(v.Name), vpsDNSAddresses(dom.row, n, v.PublicIP))
 		p.hold.At, p.hold.Request = s.now(), v.PowerRequest
 		if old := held[dom.d.Domain]; old != nil {
 			// left from an earlier stop: still to put back, or not put back
@@ -369,12 +369,12 @@ func (s *Server) vpsDNSWithdrawServer(ctx context.Context, ws *webSession, v con
 			}
 		}
 		if len(p.upsert) > 0 {
-			id, err := s.vpsDNSApply(ctx, ws, dom, p.upsert, why.out+v.Name)
+			id, err := s.vpsDNSApply(ctx, ws, dom, p.upsert, why.out+string(v.Name))
 			if err != nil {
-				if !s.vpsDNSFailed(v.Name + "\x00" + dom.d.Domain) {
+				if !s.vpsDNSFailed(string(v.Name) + "\x00" + dom.d.Domain) {
 					continue
 				}
-				s.notify(&store.Notification{User: dom.row.By, Kind: NotifyOpFailed, Severity: "error", Text: notice(why.failed, map[string]string{"domain": dom.d.Domain, "vps": v.Name, "kind": string(dns.KindOf(err))}, why.failed+".body"),
+				s.notify(&store.Notification{User: dom.row.By, Kind: NotifyOpFailed, Severity: "error", Text: notice(why.failed, map[string]string{"domain": dom.d.Domain, "vps": string(v.Name), "kind": string(dns.KindOf(err))}, why.failed+".body"),
 					Link: "/dns/" + dom.d.Domain})
 				continue
 			}
@@ -384,7 +384,7 @@ func (s *Server) vpsDNSWithdrawServer(ctx context.Context, ws *webSession, v con
 			s.log.Error("vps dns: hold", "err", err)
 			continue
 		}
-		body := notice(why.withdrawn, map[string]string{"domain": dom.d.Domain, "vps": v.Name, "sets": itoa(len(p.hold.Sets)), "kept": itoa(len(p.hold.Kept))},
+		body := notice(why.withdrawn, map[string]string{"domain": dom.d.Domain, "vps": string(v.Name), "sets": itoa(len(p.hold.Sets)), "kept": itoa(len(p.hold.Kept))},
 			append([]string{why.withdrawn + ".body"}, bodyIf(len(p.hold.Kept) > 0, "vps-stopped.kept")...)...)
 		if len(p.hold.Sets)+len(p.hold.Kept) > 0 {
 			s.notify(&store.Notification{User: dom.row.By, Kind: NotifyVPSDNS, Severity: "info", Text: body, Link: why.link})
@@ -427,7 +427,7 @@ func (s *Server) vpsDNSRestoreServer(ctx context.Context, ws *webSession, v cont
 	if !s.vpsDNSReady(ctx, v, held) {
 		return // the next round checks again
 	}
-	domains, err := s.vpsDNSDomains(ctx, v.Name, func(domain string) bool { return held[domain] != nil && len(held[domain].Sets) > 0 })
+	domains, err := s.vpsDNSDomains(ctx, string(v.Name), func(domain string) bool { return held[domain] != nil && len(held[domain].Sets) > 0 })
 	if err != nil {
 		s.log.Error("vps dns: domains", "err", err)
 		return
@@ -439,14 +439,14 @@ func (s *Server) vpsDNSRestoreServer(ctx context.Context, ws *webSession, v cont
 	for domain, h := range held {
 		if len(h.Sets) == 0 {
 			if len(h.Blocked) == 0 {
-				_ = s.opt.Store.DeleteVPSDNSHold(v.Name, domain)
+				_ = s.opt.Store.DeleteVPSDNSHold(string(v.Name), domain)
 			}
 			continue
 		}
 		dom, ok := byName[domain]
 		if !ok {
 			// unlinked meanwhile: nothing to put back.
-			_ = s.opt.Store.DeleteVPSDNSHold(v.Name, domain)
+			_ = s.opt.Store.DeleteVPSDNSHold(string(v.Name), domain)
 			continue
 		}
 		if dom.err != "" {
@@ -468,12 +468,12 @@ func (s *Server) vpsDNSRestoreServer(ctx context.Context, ws *webSession, v cont
 			upsert = append(upsert, back)
 		}
 		if len(upsert) > 0 {
-			if _, err := s.vpsDNSApply(ctx, ws, dom, upsert, why.back+v.Name); err != nil {
+			if _, err := s.vpsDNSApply(ctx, ws, dom, upsert, why.back+string(v.Name)); err != nil {
 				continue // the hold stays; try again next round
 			}
 		}
 		if len(blocked) == 0 {
-			_ = s.opt.Store.DeleteVPSDNSHold(v.Name, domain)
+			_ = s.opt.Store.DeleteVPSDNSHold(string(v.Name), domain)
 			continue
 		}
 		h.Sets, h.Blocked = nil, blocked
@@ -482,7 +482,7 @@ func (s *Server) vpsDNSRestoreServer(ctx context.Context, ws *webSession, v cont
 		for _, b := range blocked {
 			names = append(names, b.Name+" "+b.Type)
 		}
-		s.notify(&store.Notification{User: dom.row.By, Kind: NotifyVPSDNS, Severity: "warning", Action: true, Text: notice(why.blocked, map[string]string{"domain": domain, "vps": v.Name, "records": strings.Join(names, ", ")}, why.blocked+".body"),
+		s.notify(&store.Notification{User: dom.row.By, Kind: NotifyVPSDNS, Severity: "warning", Action: true, Text: notice(why.blocked, map[string]string{"domain": domain, "vps": string(v.Name), "records": strings.Join(names, ", ")}, why.blocked+".body"),
 			Link: "/dns/" + domain})
 	}
 }
@@ -568,21 +568,27 @@ func (s *Server) handleVPSDNSPlan(w http.ResponseWriter, r *http.Request, ws *we
 		return
 	}
 	rows := []vpsDNSRow{}
-	wait := 0
+	wait, waits := 0, false
 	for _, d := range domains {
 		if d.err != "" {
+			waits = true // the provider could not be read: keep the default wait
 			rows = append(rows, vpsDNSRow{Domain: d.d.Domain, Outcome: "manual", Value: strings.Join(vpsDNSAddresses(d.row, nodes[name], v.PublicIP), ", ")})
 			continue
 		}
 		p := vpsDNSPlanDomain(d.d, d.z, d.managed, name, vpsDNSAddresses(d.row, nodes[name], v.PublicIP))
 		for _, row := range p.rows {
-			if row.Outcome == "withdraw" && row.TTL > wait {
-				wait = row.TTL
+			if row.Outcome == "withdraw" {
+				waits = true
+				wait = max(wait, row.TTL)
 			}
 		}
 		rows = append(rows, p.rows...)
 	}
-	if wait == 0 {
+	// No record points at the server: nothing is taken out, so nothing
+	// to wait for (lab 2026-12-02, iwtest1 waited 300s with no record).
+	if !waits {
+		wait = 0
+	} else if wait == 0 {
 		wait = control.VPSCapDNSWait
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rows": rows, "waitSeconds": min(wait, control.MaxVPSDNSWait), "dnsAuto": s.vpsDNSAuto()})

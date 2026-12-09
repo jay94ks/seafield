@@ -25,7 +25,7 @@ sfcli volume unregister files
 - `create`: `--mode`(기본 0750), `--generation`(기본 1), `--size`(예약할 공간)를 더 받는다. UID와 GID는 0이 아닌 값을 직접 정한다.
 - `delete`: 볼륨과 데이터를 지운다. 아직 만들어지는 중이면 만들기를 취소한다. 서비스가 쓰는 동안은 노드가 거절한다.
 - `delete 앱/볼륨 --retained 이동ID`: 이동이 끝난 뒤 원래 노드에 남은 옛 사본만 지운다. 볼륨은 그대로다.
-- `register`는 `sfcli node storage`로 등록한 저장 위치 안의 디렉터리를 볼륨으로 올린다. 파일은 그 자리에 있고, `unregister`도 파일을 지우지 않는다. `--root-generation`을 주지 않으면 테넌트의 저장 위치 목록(`sfcli node storage list`)에서 그 저장 위치의 지금 세대를 읽어 쓴다. 그 사이 저장 위치가 다시 등록됐으면 노드가 거절한다.
+- `register`는 `sfcli node storage`로 등록한 저장 위치 안의 디렉터리를 볼륨으로 올린다. 파일은 그 자리에 있고, `unregister`도 파일을 지우지 않는다. `--root-generation`을 주지 않으면 테넌트의 저장 위치 목록(`sfcli node storage list`)에서 그 저장 위치의 지금 세대를 읽어 쓴다. 그 사이 저장 위치가 다시 등록됐으면 노드가 거절한다. 등록이 `Reserved`나 `Creating`에서 멈추면 `sfcli volume unregister 볼륨`(또는 `volume delete`)이 만들기를 취소한다. 취소한 generation은 다시 쓰지 않으니 더 큰 `--generation`으로 다시 등록한다.
 
 **받음과 끝남은 다르다.** 노드가 변경을 받으면 `accepted`이고, 실제 노드에서 디렉터리를 만들거나 지우고 확인을 받아야 `done`이다. 명령은 끝날 때까지 기다리며 단계를 보여 준다. `--no-wait`이면 받은 뒤 바로 돌아오고, 나중에 `sfcli op show ID`로 확인한다.
 
@@ -46,6 +46,8 @@ sfcli volume restore cancel r-20261125-010000
 ```
 
 - `backup create`는 `--name`(기본 `b-날짜-시각`, UTC), `--max-entries`(기본 100000)를 더 받는다. `--max-size`는 사본에 잡아 둘 공간이고 꼭 적어야 한다.
+- `backup create --store 이름`은 볼륨이 있는 노드의 다른 [백업 저장소](backup-store.md)에 백업을 둔다. 주지 않으면 그 노드의 `default` 저장소(노드의 기본 백업 디렉터리)다. 저장소에 보존 개수(`keep`)가 있으면 새 백업이 끝날 때 같은 볼륨의 오래된 백업부터 지워지고, `backup list`에 `Deleting (retention)`으로 보인다. 복원 중인 백업은 지우지 않는다.
+- 고른 저장소의 디렉터리를 그 노드가 만들거나 쓸 수 없으면 백업은 `backup-store-unavailable`로 실패한다.
 - 백업은 볼륨 파일을 그대로 묶은 사본이다. **DB 덤프가 아니다.** 볼륨을 쓰던 컨테이너가 정상으로 멈춘 상태여야 받는다(노드가 확인한다). 정상의 뜻은 이동과 같다. 종료 코드 0이거나, sfc가 보낸 정지 신호로 끝난 경우(SIGTERM이면 143)다.
 - 복원은 **언제나 새 볼륨**(`--to`)에 한다. 원래 볼륨을 덮어쓰지 않는다. 새 볼륨은 백업과 같은 노드에 생기고, 앱의 app.yaml에서 새 이름을 가리키게 바꿔 배포해야 쓰인다. `--size`는 새 볼륨의 예약 크기이고 `--max-size`보다 작을 수 없다.
 - 복원이 끝나면 파일이 확인된 상태다. 그 안의 DB가 정상으로 뜨는지는 앱을 띄워 봐야 안다.
@@ -60,7 +62,8 @@ sfcli volume resize shop/data --size 20GiB
 
 - 한 노드에서 백업이 쓸 공간은 클러스터 전체(`--all`) 한도와 테넌트 한도가 둘 다 있어야 쓸 수 있다. 한도가 없으면 백업을 받지 않는다.
 - `limits set`에서 빠진 옵션은 지금 값을 그대로 둔다. `--staging-*`은 진행 중인 백업·복원이 잠깐 쓰는 공간이다.
-- `--volume-size`와 `--volumes`는 그 노드의 볼륨들이 예약할 공간과 개수를 묶는다. 한 번 정하면 없앨 수 없고 값만 바꿀 수 있다. 0은 새 예약을 막는다. 노드에 볼륨 예산이 생기면 그 노드의 `volume create`에는 `--size`가 꼭 있어야 하고, `--size`를 쓰려면 테넌트 예산(`--tenant`)과 클러스터 예산(`--all`)이 둘 다 있어야 한다. 빠진 것이 있으면 CLI가 보내기 전에 알려 준다.
+- `--volume-size`와 `--volumes`는 그 노드의 볼륨들이 예약할 공간과 개수를 묶는다. `--all`로 정하면 노드 전체 한도이고, `--tenant`로 정하면 그 테넌트만의 한도다. 자기 한도가 없는 테넌트는 노드 전체 한도를 나눠 쓴다. 테넌트 한도는 `--no-volume-limit`로 없앨 수 있고, 노드 전체 한도는 한 번 정하면 값만 바꿀 수 있다. 0은 새 예약을 막는다. 노드 전체 한도가 생기면 그 노드의 `volume create`에는 `--size`가 꼭 있어야 한다.
+- `limits` 표의 `volume-space`·`volumes` 칸은 그 행의 볼륨 한도다. 테넌트 행에 자기 한도가 없고 노드 전체 한도가 있으면 `node-wide`, 둘 다 없으면 `-`이다. 테넌트 행의 `GlobalPresent`·`GlobalOriginal`(JSON)은 노드 전체 행이 있는지를 말할 뿐, 그 테넌트의 값이 아니다.
 - `resize`는 볼륨의 예약 크기를 늘린다. 줄이지는 못한다. 예약은 클러스터가 세는 값이지 파일시스템 quota가 아니다.
 
 ## 다른 노드로 옮기기
@@ -73,7 +76,7 @@ sfcli volume move --plan move.json
 app.yaml에서 볼륨의 노드를 바꾼 뒤 `move`를 쓴다. 앱을 멈추고, 볼륨을 새 노드로 복사하고, app.yaml대로 다시 배포한다. 복사는 앱이 정상 종료했을 때만 시작한다. 정상 종료란 스스로 종료 코드 0으로 끝났거나, sfc가 보낸 정지 신호로 유예 시간 안에 끝난 경우다(예: SIGTERM이면 143). 유예가 지나 강제 종료(137)됐거나 OOM이면 복사하지 않는다. 옛 사본은 원래 노드에 남는다. 확인한 뒤 `volume delete 앱/볼륨 --retained 이동ID`로 지운다.
 
 - `--dry-run --save-plan 파일`로 계획을 먼저 보고 저장한 뒤, `--plan 파일`로 바로 그 계획을 실행한다. 계획에는 끝나는 시각이 있고, 지나면 다시 만든다.
-- 새 노드에 볼륨 예산이 있으면 볼륨의 예약 크기를 거기서 다시 잡는다. 테넌트 한도와 클러스터 한도(`--all`) 중 하나라도 없으면 계획이 `TARGET_VOLUME_LIMIT_MISSING`, 남은 공간이나 개수가 모자라면 `TARGET_VOLUME_LIMIT_FULL`, 한도를 정한 뒤 노드 키가 바뀌었으면 `TARGET_VOLUME_LIMIT_OWNER_CHANGED`로 멈추고, CLI가 `volume backup limits --node 노드 set --volume-size … --volumes …`를 안내한다.
+- 새 노드에 볼륨 예산이 있으면 볼륨의 예약 크기를 거기서 다시 잡는다. 노드 전체 한도(`--all`)가 없으면 계획이 `TARGET_VOLUME_LIMIT_MISSING`, 노드 전체나 테넌트 자기 한도에 남은 공간이나 개수가 모자라면 `TARGET_VOLUME_LIMIT_FULL`, 한도를 정한 뒤 노드 키가 바뀌었으면 `TARGET_VOLUME_LIMIT_OWNER_CHANGED`로 멈추고, CLI가 `volume backup limits --node 노드 set --volume-size … --volumes …`를 안내한다.
 - 복사하는 동안 원래 노드의 백업 공간(`--max-size`, `--max-backups`)과 새 노드의 진행 중 공간(`--staging-size`, `--staging-backups`)도 이동 크기(`--max-size`)만큼 잡는다. 둘 다 테넌트 한도와 클러스터 한도(`--all`)가 있어야 한다. 모자라면 계획이 `SOURCE_BACKUP_LIMIT_TENANT|_CLUSTER` 또는 `TARGET_STAGING_LIMIT_TENANT|_CLUSTER`로 멈춘다.
 - `--transfer-timeout`(기본 15m, 1s–24h)은 복사가 걸려도 되는 가장 긴 시간이다. 늘려 주지 않는다.
 - 계획의 `StoragePreflight`는 새 노드의 남은 공간을 잰 값이다. `State`는 `available`(충분), `insufficient`(모자람), `stale`(오래된 값), `unknown`(모름) 중 하나다. 모름을 0이나 충분으로 읽지 않는다. 이 값은 공간을 잡아 두지 않으며, 새 노드가 준비할 때 다시 확인한다.
@@ -119,7 +122,7 @@ sfcli volume files revoke shop/data conf/ bob
 sfcli volume files grants [shop/data]
 ```
 
-컨테이너 없이 파일 하나씩 옮긴다. 경로는 볼륨 안의 상대 경로이고 디렉터리는 `/`로 끝난다. 테넌트 관리자가 아니면 그 디렉터리의 권한(`grant`)이 있어야 한다. 파일 내용은 작업 기록에 남지 않는다. `ls`에 디렉터리를 주지 않거나 `/`를 주면 볼륨 맨 위를 보여 준다. 읽기(`ls`·`get`)는 서비스가 볼륨에 쓰는 중에도 된다(그 서비스가 쓰는 도중의 파일은 덜 쓴 내용일 수 있다). 바꾸기(`put`·`rm`)는 읽기 전용이라도 볼륨을 붙인 서비스가 있으면 거절하고, 명령은 "volume … is in use"로 끝난다. 읽기가 도는 동안에는 새 쓰기 서비스가 볼륨을 붙이지 못한다. 자세한 제약은 [볼륨 파일](../reference/volume-files.md)에 있다.
+컨테이너 없이 파일 하나씩 옮긴다. 경로는 볼륨 안의 상대 경로이고 디렉터리는 `/`로 끝난다. 테넌트 관리자가 아니면 그 디렉터리의 권한(`grant`)이 있어야 한다. 파일 내용은 작업 기록에 남지 않는다. `ls`에 디렉터리를 주지 않거나 `/`를 주면 볼륨 맨 위를 보여 준다(맨 위는 디렉터리 권한(`grant`)만 가진 사용자에게는 보이지 않는다). 읽기(`ls`·`get`)는 서비스가 볼륨에 쓰는 중에도 된다(그 서비스가 쓰는 도중의 파일은 덜 쓴 내용일 수 있다). 바꾸기(`put`·`rm`)는 읽기 전용이라도 볼륨을 붙인 서비스가 있으면 거절하고, 명령은 "volume … is in use"로 끝난다. 읽기가 도는 동안에는 새 쓰기 서비스가 볼륨을 붙이지 못한다. 자세한 제약은 [볼륨 파일](../reference/volume-files.md)에 있다.
 
 ## 종료 코드
 

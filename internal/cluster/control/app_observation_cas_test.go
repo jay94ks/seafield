@@ -78,7 +78,9 @@ func TestAppObservationCASMergesOtherStageFactsWithoutRebasingOriginal(t *testin
 				}
 				return
 			}
-			want := state.ConditionFailed
+			// A report for another operation or generation does not hold
+			// at this state: NotMet with its reason (root problem 4·5).
+			want := state.NotMet
 			if variant == "future" {
 				want = state.Invalid
 			}

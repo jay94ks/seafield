@@ -261,21 +261,32 @@ func DeleteFile(root *os.Root, name string) error {
 // budgets. Every result is a regular, single-linked file; internal staging and
 // symlinks are excluded. Cursor ordering is lexical, never an OS directory offset.
 func ListFiles(ctx context.Context, root *os.Root, prefix, after string) ([]FileEntry, string, error) {
-	if !access.ValidVolumeFilePath(prefix, true) || !strings.HasSuffix(prefix, "/") || after != "" && (!access.ValidVolumeFilePath(after, false) || !strings.HasPrefix(after, prefix)) {
+	if !access.ValidVolumeFileListPath(prefix) || prefix != "" && !strings.HasSuffix(prefix, "/") || after != "" && (!access.ValidVolumeFilePath(after, false) || !strings.HasPrefix(after, prefix)) {
 		return nil, "", ErrFilePath
 	}
 	dir := strings.TrimSuffix(prefix, "/")
-	parent, leaf, err := fileParent(root, dir, false)
-	if err != nil {
-		return nil, "", err
+	var first *os.File
+	if dir == "" {
+		// The volume root.
+		f, err := root.Open(".")
+		if err != nil {
+			return nil, "", err
+		}
+		first = f
+	} else {
+		parent, leaf, err := fileParent(root, dir, false)
+		if err != nil {
+			return nil, "", err
+		}
+		defer parent.Close()
+		fd, err := unix.Openat2(int(parent.Fd()), leaf, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
+		if err != nil {
+			return nil, "", err
+		}
+		first = os.NewFile(uintptr(fd), "volume-file-list")
 	}
-	defer parent.Close()
-	fd, err := unix.Openat2(int(parent.Fd()), leaf, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
-	if err != nil {
-		return nil, "", err
-	}
-	first := os.NewFile(uintptr(fd), "volume-file-list")
 	defer first.Close()
+	var err error
 	var out []FileEntry
 	seen := 0
 	var walk func(*os.File, string, int) error

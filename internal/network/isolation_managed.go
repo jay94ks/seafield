@@ -90,12 +90,13 @@ func isolationManagedTraffic(s IsolationSpec, bridge IsolationBridge, outgoing b
 				rules = append(rules, append(rule, &expr.Verdict{Kind: expr.VerdictReturn}))
 			}
 		}
-		for _, peer := range s.Tunnels {
+		for index, peer := range s.Tunnels {
 			if peer.Tenant != bridge.Tenant {
 				continue
 			}
-			for _, prefix := range peer.Prefixes {
-				rule := append(iface(expr.MetaKeyOIFNAME, peer.Device), address(prefix, true)...)
+			for _, v6 := range []bool{false, true} {
+				rule := append(iface(expr.MetaKeyOIFNAME, peer.Device), familyAddress(v6, true)...)
+				rule = append(rule, setLookup(isolationSetName("tun", index, v6), false))
 				rules = append(rules, append(rule, &expr.Verdict{Kind: expr.VerdictReturn}))
 			}
 		}
@@ -109,12 +110,13 @@ func isolationManagedTraffic(s IsolationSpec, bridge IsolationBridge, outgoing b
 				rules = append(rules, append(rule, &expr.Verdict{Kind: expr.VerdictReturn}))
 			}
 		}
-		for _, peer := range s.Tunnels {
+		for index, peer := range s.Tunnels {
 			if peer.Tenant != bridge.Tenant {
 				continue
 			}
-			for _, prefix := range peer.Prefixes {
-				rule := append(iface(expr.MetaKeyIIFNAME, peer.Device), address(prefix, false)...)
+			for _, v6 := range []bool{false, true} {
+				rule := append(iface(expr.MetaKeyIIFNAME, peer.Device), familyAddress(v6, false)...)
+				rule = append(rule, setLookup(isolationSetName("tun", index, v6), false))
 				rules = append(rules, append(rule, &expr.Verdict{Kind: expr.VerdictReturn}))
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"io"
 	"net"
 	"os"
@@ -44,14 +45,7 @@ func TestU0UnixUserAuthOriginalOperationAndSameDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { clear(admin.Private) })
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	if err := probe.Close(); err != nil {
-		t.Fatal(err)
-	}
+	address := sfcptest.Port(t)
 	c := config.Node{Version: 1, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	c.Node.ID, c.Node.Listen, c.Node.IdentityDir, c.Node.StateDir = "node", address, filepath.Join(root, "node-key"), filepath.Join(root, "state")
 	c.Node.ManagementSocket = filepath.Join(root, "management.sock")

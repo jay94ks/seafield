@@ -10,7 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 func resolveTrust(t *testing.T, f *nodeStorageFixture, rules []access.TrustRule) {
@@ -68,7 +68,7 @@ func TestImageResolveReadUsesDeploymentTrustAndRetainsSourceRevocation(t *testin
 	if err != nil || read.Target.Code != "" || read.Target.Kind != "unknown" || read.Target.Owner != owner || !read.Target.Trust.Trusted {
 		t.Fatal("trusted anonymous source", read.Target, err)
 	}
-	spec := imagesource.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	read, err = f.p.PlanImageResolve(f.s, readOnly, 2, "tenant", q, owner)
 	if err != nil || read.Target.Code != "SOURCE_NOT_READY" || read.Target.Kind != "external" || read.Target.Source != "private" {

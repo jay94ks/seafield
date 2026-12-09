@@ -159,6 +159,10 @@ func (s *Store) pruneInventory(ctx context.Context, authority string) (registryc
 	}
 	witnessed := map[string]bool{}
 	edges := map[string]registryclient.PruneEdge{}
+	stored := map[string]bool{}
+	for _, image := range meta {
+		stored[image.Repository+"@"+image.Digest] = true
+	}
 	for key, image := range meta {
 		v := data[key]
 		blobs, err := directManifestBlobs(v)
@@ -188,7 +192,8 @@ func (s *Store) pruneInventory(ctx context.Context, authority string) (registryc
 			for _, child := range index.Manifests {
 				add(child.Digest.String())
 			}
-			if index.Subject != nil {
+			// A referrer may name a subject that was never pushed.
+			if index.Subject != nil && stored[image.Repository+"@"+index.Subject.Digest.String()] {
 				add(index.Subject.Digest.String())
 			}
 		} else {
@@ -196,7 +201,7 @@ func (s *Store) pruneInventory(ctx context.Context, authority string) (registryc
 			if err != nil {
 				return in, ErrStorage
 			}
-			if manifest.Subject != nil {
+			if manifest.Subject != nil && stored[image.Repository+"@"+manifest.Subject.Digest.String()] {
 				add(manifest.Subject.Digest.String())
 			}
 		}

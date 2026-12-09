@@ -223,9 +223,9 @@ export const locale = (): string => (lang === 'en' ? 'en-US' : 'ko-KR');
  * 화면 글. 한국어 원문을 키로 쓰고 {name} 자리에 값을 넣는다.
  * 영어 묶음에 없는 키는 한국어 그대로(빌드 검사 scripts/check-i18n.mjs가 빠진 키를 막는다).
  */
-export function tr(ko: string, vars?: Record<string, string | number>): string {
+export function tr(ko: string, vars?: Record<string, string | number | boolean | null | undefined>): string {
   const s = (lang === 'en' && dict?.[ko]) || ko;
-  return vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s;
+  return vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k] ?? '') : m)) : s;
 }
 
 /** 시험용: 묶음을 직접 넣고 언어를 바꾼다 */

@@ -53,10 +53,17 @@ type backupView struct {
 	Revision, Bytes                      uint64
 	CreatedAt                            int64
 	Failure                              string `json:",omitempty"`
+	// Store is the backup store on Node ("default" for the node's own);
+	// DeletedBy is "retention" when the store's keep count deleted it.
+	Store     string
+	DeletedBy string `json:",omitempty"`
 }
 
 func backupRow(b control.VolumeBackupView) backupView {
-	out := backupView{Key: b.Key, Tenant: b.Scope.Tenant, Volume: b.Scope.ID, ID: b.ID, Node: b.Node, Phase: b.Phase, Revision: b.Revision, CreatedAt: b.CreatedAt, Failure: b.Failure}
+	out := backupView{Key: b.Key, Tenant: b.Scope.Tenant, Volume: b.Scope.ID, ID: b.ID, Node: b.Node, Phase: b.Phase, Revision: b.Revision, CreatedAt: b.CreatedAt, Failure: b.Failure, Store: b.Store, DeletedBy: b.DeletedBy}
+	if out.Store == "" {
+		out.Store = control.DefaultBackupStore
+	}
 	if b.Receipt != nil {
 		out.Bytes = b.Receipt.Bytes
 	}
@@ -189,8 +196,10 @@ func (s *Server) volumeStep(w http.ResponseWriter, r *http.Request, ws *webSessi
 	})
 }
 
-// POST /t/{t}/volumes/{name}/backups {opId, app?, id?, maxBytes?, maxEntries?}
-// → begin-volume-backup (app data stores only). id defaults to "b-" + opId;
+// POST /t/{t}/volumes/{name}/backups {opId, app?, id?, maxBytes?, maxEntries?, store?}
+// → begin-volume-backup (app data stores only). store is a backup store
+// name on the volume's node (GET /backup-stores?tenant=T), default its
+// "default" store. id defaults to "b-" + opId;
 // maxBytes (staging reservation) to the capacity, else twice the used
 // bytes, at least 1 GiB, at most 1 TiB.
 func (s *Server) handleVolumeBackup(w http.ResponseWriter, r *http.Request, ws *webSession) {
@@ -200,11 +209,19 @@ func (s *Server) handleVolumeBackup(w http.ResponseWriter, r *http.Request, ws *
 		ID         string `json:"id,omitempty"`
 		MaxBytes   uint64 `json:"maxBytes,omitempty"`
 		MaxEntries uint32 `json:"maxEntries,omitempty"`
+		Store      string `json:"store,omitempty"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
 	s.volumeStep(w, r, ws, req.OpID, req.App, req, func(ctx context.Context, c sfc.Conn, v volumeView) (string, any, uint64, error) {
+		store := req.Store
+		if store == control.DefaultBackupStore {
+			store = ""
+		}
+		if store != "" && !storageIDRE.MatchString(store) {
+			return "", nil, 0, invalid("store: a backup store name on the volume's node")
+		}
 		if v.App == "" {
 			return "", nil, 0, &httpErr{http.StatusConflict, "no-app", "sfcd backs up only data stores that belong to an app"}
 		}
@@ -233,7 +250,7 @@ func (s *Server) handleVolumeBackup(w http.ResponseWriter, r *http.Request, ws *
 		if err != nil {
 			return "", nil, 0, err
 		}
-		q := control.VolumeBackupBegin{Scope: src.Source.Scope, ID: id, MaxBytes: maxBytes, MaxEntries: entries, Compatibility: src.Source.Compatibility}
+		q := control.VolumeBackupBegin{Scope: src.Source.Scope, ID: id, MaxBytes: maxBytes, MaxEntries: entries, Compatibility: src.Source.Compatibility, Store: store}
 		return sfc.ActionBeginVolumeBackup, q, src.VolumeRevision, nil
 	})
 }

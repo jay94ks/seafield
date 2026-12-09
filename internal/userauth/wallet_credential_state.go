@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cliprofile"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/wallet"
 )
 
@@ -127,4 +128,39 @@ func (s *CredentialStore) settleLogout(c Client, op control.UserOperation, resul
 	// A settled current logout removes this account from candidates. Its key and
 	// signed provenance remain; another account or a newer login is never erased.
 	return s.writeRecord(c, raw, r)
+}
+
+// CloseStale is logout for a stored login that no node can act on any
+// more: its session expired, or this context no longer trusts the node
+// that issued it. Nothing is sent; the record is closed like a settled
+// logout, so the account is no longer a candidate and its key and signed
+// provenance remain. It returns the account's username. A usable or
+// damaged record is refused.
+func (s *CredentialStore) CloseStale(c Client, username string) (string, error) {
+	if s == nil || !s.ready || s.disk == nil {
+		return "", wallet.ErrWallet
+	}
+	accounts, err := s.Accounts(c)
+	if err != nil {
+		return "", err
+	}
+	account, err := SelectAccount(accounts, c.Cluster, c.Profile(), username)
+	if err != nil {
+		return "", err
+	}
+	c.Username = account.Username
+	r, raw, err := s.record(c)
+	if err != nil {
+		return "", err
+	}
+	defer clear(raw)
+	c.Self = &identity.Identity{Public: r.Session.Key}
+	if !c.stale(r.Session) {
+		return "", ErrPrivateState
+	}
+	r.Pending, r.Closed = nil, true
+	if err := s.writeRecord(c, raw, r); err != nil {
+		return "", err
+	}
+	return account.Username, nil
 }

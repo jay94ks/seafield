@@ -87,6 +87,9 @@ type ImageBuildVersionRecord struct {
 	Origin                  UserOperation
 	DeletedBy               *UserOperation `json:",omitempty"`
 	Commit                  string         `json:",omitempty"`
+	// Retired is a delete the catalog made itself to stay under its
+	// limit (image_build_room.go); DeletedBy is then nil.
+	Retired bool `json:",omitempty"`
 }
 type ImageBuildCatalog struct {
 	Policies    []ImageBuildPolicyRecord
@@ -287,7 +290,7 @@ func writeBuildRecord(writes map[string][]byte, kind, tenant, id string, value a
 	return nil
 }
 func (b ImageBuildCatalog) root(cluster [32]byte) ([]byte, error) {
-	if len(b.Policies)+len(b.Contexts)+len(b.Uploads)+len(b.Versions)+len(b.Jobs)+len(b.CachePrunes) > maxImageBuildRecords {
+	if b.records() > maxImageBuildRecords {
 		return nil, ErrCatalog
 	}
 	return json.Marshal(imageBuildRoot{Schema: 1, Cluster: cluster, Policies: uint32(len(b.Policies)), Contexts: uint32(len(b.Contexts)), Uploads: uint32(len(b.Uploads)), Versions: uint32(len(b.Versions)), Jobs: uint32(len(b.Jobs)), CachePrunes: uint32(len(b.CachePrunes))})

@@ -155,8 +155,8 @@ func (d *BridgeDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	api := d.Engine.API
-	got, err := api.NetworkInspect(ctx, id.Name, client.NetworkInspectOptions{})
+	api := d.Engine
+	got, err := api.NetworkInspect(ctx, id.Name)
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return reconcile.EffectUnknown, err
 	}
@@ -170,7 +170,7 @@ func (d *BridgeDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 		if len(got.Network.Containers) != 0 {
 			return reconcile.EffectUnknown, errors.New("bridge still has Engine endpoints")
 		}
-		if _, err = api.NetworkRemove(ctx, got.Network.ID, client.NetworkRemoveOptions{}); err != nil {
+		if err = api.NetworkRemove(ctx, got.Network.ID); err != nil {
 			return reconcile.EffectUnknown, err
 		}
 	} else if op.Kind == reconcile.Apply {
@@ -217,7 +217,7 @@ func (d *BridgeDriver) Inspect(ctx context.Context, key string, op reconcile.Ope
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	got, err := d.Engine.API.NetworkInspect(ctx, id.Name, client.NetworkInspectOptions{})
+	got, err := d.Engine.NetworkInspect(ctx, id.Name)
 	if cerrdefs.IsNotFound(err) {
 		if op.Kind == reconcile.Remove {
 			// The sfc driver removes the device before the engine drops

@@ -36,4 +36,15 @@ func TestNodeAdvancedRoutes(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/nodes/node-c/force-remove", map[string]any{"opId": op(), "plan": fp["plan"], "operation": fp["operation"]}); opState(t, code, out) != "applied" || node("node-c")["phase"] != "removed" && node("node-c") != nil {
 		t.Fatalf("force remove: %d %v", code, out)
 	}
+	// A VPS server may take the removed node's name (sfcd decides on its
+	// cleanup); a current node's name is refused here.
+	vps := func(name string) map[string]any {
+		return map[string]any{"opId": op(), "name": name, "account": "main", "zone": "KR1", "image": "ubuntu-2404", "flavor": "ss1-c2m4", "script": "sfc-enroll", "capKRW": 30000}
+	}
+	if code, out := f.do("POST", "/api/v1/system/vps/servers", vps("node-c")); opState(t, code, out) != "applied" {
+		t.Fatalf("VPS with a removed node's name: %d %v", code, out)
+	}
+	if code, out := f.do("POST", "/api/v1/system/vps/servers", vps("node-a")); code != 409 || errCode(out) != "name-taken" {
+		t.Fatalf("VPS with a current node's name: %d %v", code, out)
+	}
 }

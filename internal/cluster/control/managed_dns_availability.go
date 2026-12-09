@@ -28,6 +28,15 @@ func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now 
 	}
 	byApp := map[string]map[string]taskProjection{}
 	seen := map[services.DNSAddressReference]bool{}
+	// A surged Task has two generations of one endpoint (surgeServingNames).
+	newest := map[string]uint64{}
+	pairs := map[string]bool{}
+	for _, name := range config.Names {
+		if g, found := newest[name.Endpoint]; found && g != name.Generation {
+			pairs[name.Endpoint] = true
+		}
+		newest[name.Endpoint] = max(newest[name.Endpoint], name.Generation)
+	}
 	var unavailable []services.DNSAddressReference
 	for _, name := range config.Names {
 		parts := strings.Split(name.Endpoint, "/")
@@ -57,7 +66,16 @@ func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now 
 		available := false
 		if exists && json.Unmarshal(row.goal.Config, &service) == nil {
 			instance, identityErr := deployment.TaskInstanceForKey(config.Tenant, app, key, service)
-			available = identityErr == nil && instance.Ordinal != 0 && instance.Node == row.goal.Node && row.ref.Generation == name.Generation && taskCandidateAvailable(s, row, now, members.WorkKey(p.currentResourceKey(s, row.goal.Owner, true)))
+			if pairs[name.Endpoint] {
+				// Serve the original until its successor is available, then
+				// only the successor; never both.
+				successor := identityErr == nil && instance.Node == row.goal.Node && row.ref.Generation == newest[name.Endpoint] && taskCandidateAvailable(s, row, now, members.WorkKey(p.currentResourceKey(s, row.goal.Owner, true)))
+				available = successor == (name.Generation == newest[name.Endpoint])
+			} else {
+				available = identityErr == nil && instance.Ordinal != 0 && instance.Node == row.goal.Node && row.ref.Generation == name.Generation && taskCandidateAvailable(s, row, now, members.WorkKey(p.currentResourceKey(s, row.goal.Owner, true)))
+			}
+		} else if pairs[name.Endpoint] {
+			available = name.Generation != newest[name.Endpoint]
 		}
 		ref := services.DNSAddressReference{Endpoint: name.Endpoint, Generation: name.Generation}
 		if !available && !seen[ref] {

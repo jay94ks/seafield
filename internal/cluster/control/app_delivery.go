@@ -23,6 +23,7 @@ type AppDeliveryInput struct {
 }
 
 type AppDeliveryProgress struct {
+	Type                              string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema                            uint8
 	Kind                              string
 	Cluster, Reporter                 [32]byte
@@ -39,12 +40,16 @@ type AppDeliveryProgress struct {
 	Signature                         []byte
 }
 
+func (AppDeliveryProgress) reportType() string { return "app-delivery" }
+
 func AppDeliveryProgressBytes(r AppDeliveryProgress) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	b, _ := json.Marshal(r)
 	return append([]byte("sfc-app-delivery-progress-1\x00"), b...)
 }
 func (r AppDeliveryProgress) Command() (state.Command, error) {
+	r.Type = r.reportType()
 	target := ""
 	if r.TargetCAS {
 		target = state.AppDeliveryTarget
@@ -57,10 +62,6 @@ func (r AppDeliveryProgress) Command() (state.Command, error) {
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
-}
-func appDeliveryReportValue(raw []byte) bool {
-	var kind struct{ Kind string }
-	return json.Unmarshal(raw, &kind) == nil && kind.Kind == "app-delivery"
 }
 func (p Policy) appDeliveryProgress(s state.State, cmd state.Command) (AppDeliveryProgress, error) {
 	var r AppDeliveryProgress
@@ -227,7 +228,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 	key := appKey(r.Tenant, r.App)
 	entry, exists := a.entries[key]
 	if !exists || entry.Delivery == nil || r.Expected > entry.Delivery.Revision() || r.At < uint64(entry.Origin.At) {
-		return nil, state.ConditionFailed
+		return state.Refuse("no delivery for the app, or the report is from a later revision or before the app's origin")
 	}
 	if r.Target != nil {
 		wanted := appSyncTarget(entry)
@@ -245,7 +246,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 	ticket, pending := d.FetchTicket()
 	sourceAction := r.Action == "input" || r.Action == "part" || r.Action == "received" || r.Action == "source-error"
 	if sourceAction && (!pending || r.Ticket == nil || *r.Ticket != ticket) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the report does not carry the pending fetch ticket")
 	}
 	var c access.Catalog
 	var ctx deployment.PlanningContext
@@ -267,7 +268,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 	case "auto-sync", "replan", "continue":
 		work, workErr := p.AppDeliverySyncWork(s, r.Reporter, AppDeliveryWorkRequest{Tenant: r.Tenant, App: r.App, At: r.At, TargetCAS: r.Target != nil})
 		if workErr != nil || work.Action != r.Action || r.Action == "auto-sync" && (work.Choice == nil || r.Choice == nil || *work.Choice != *r.Choice) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the delivery's sync work now is not this action")
 		}
 		if r.Action == "auto-sync" {
 			entry, err = p.acceptCDSync(s, entry, *r.Choice, nil, &r, false)
@@ -282,24 +283,24 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 			entry, err = p.continueCDSync(s, entry, r.At)
 		}
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the delivery cannot sync", err)
 		}
 		a.entries[key] = entry
 		return p.appsCheckpoint(s, a, r.At)
 	case "fetch":
 		if entry.DeliveryInput != nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("a delivery input is already in progress")
 		}
 		d, _, err = d.Fetch(d.Revision(), c, ctx)
 	case "input":
 		b := r.Begin
 		scope := entry.Inventory.Scope()
 		if entry.DeliveryInput != nil || len(a.uploads) >= maxAppUploads || *r.Ticket != r.Input.Ticket || r.Input.Upload != b.ID || b.Tenant != scope.Tenant || b.App != scope.App || b.Deployment != scope.Deployment || uint64(b.Length) > d.Policy().Limits.Bytes {
-			return nil, state.ConditionFailed
+			return state.Refuse("the delivery input does not match the fetch ticket or the app, or the uploads are full")
 		}
 		u, createErr := deployment.NewUpload(b.Tenant, b.App, b.Deployment, d.Principal(), b.ID, b.Length, b.Digest)
 		if createErr != nil || slices.ContainsFunc(a.uploads, func(old deployment.Upload) bool { return uploadKey(old) == uploadKey(u) }) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the delivery upload cannot be created or already exists")
 		}
 		a.uploads = append(slices.Clone(a.uploads), u)
 		owned := *r.Input
@@ -307,17 +308,17 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 	case "part":
 		index := inputIndex()
 		if index < 0 || r.Part.Tenant != r.Tenant || r.Part.ID != entry.DeliveryInput.Upload {
-			return nil, state.ConditionFailed
+			return state.Refuse("no delivery input part for that upload")
 		}
 		a.uploads[index], err = a.uploads[index].Add(r.Part.Index, r.Part.Data)
 	case "received":
 		index := inputIndex()
 		if index < 0 {
-			return nil, state.ConditionFailed
+			return state.Refuse("no delivery input upload")
 		}
 		raw, completeErr := a.uploads[index].Complete()
 		if completeErr != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the delivery input is not complete", completeErr)
 		}
 		input, restoreErr := deployment.RestoreFetchedDeliveryInput(ticket, entry.DeliveryInput.Commit, d.Policy().Source.Path, raw, int64(d.Policy().Limits.Bytes))
 		if restoreErr != nil {
@@ -346,7 +347,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 		}
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the delivery refused the report", err)
 	}
 	entry.Delivery = &d
 	if validateAppDelivery(entry, a.uploads) != nil {

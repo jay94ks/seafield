@@ -19,6 +19,7 @@ func moduleActor(actor string) bool {
 }
 
 func (s State) ModuleEpoch() uint64 {
+	s.readOther(ReadEpoch)
 	if s.window == nil {
 		return 1
 	}
@@ -26,6 +27,7 @@ func (s State) ModuleEpoch() uint64 {
 }
 
 func (s State) ModuleWindowRevision() uint64 {
+	s.readOther(ReadEpoch)
 	if s.window == nil {
 		return 0
 	}
@@ -36,6 +38,7 @@ func (s State) ModuleWindowRevision() uint64 {
 // Retired module actors still have the namespace floor after their principal
 // row was reclaimed. Legacy actors retain their individual epoch contract.
 func (s State) LedgerEpoch(actor string) (uint64, bool) {
+	s.readOther(ReadPrincipals)
 	p, known := s.principals[actor]
 	if moduleActor(actor) && (!known || p.Rights == 0) {
 		return s.ModuleEpoch(), true
@@ -45,6 +48,7 @@ func (s State) LedgerEpoch(actor string) (uint64, bool) {
 
 // ModuleExpired describes the retention window, not an original effect's result.
 func (s State) ModuleExpired(c Command) bool {
+	s.readOther(ReadResults)
 	return (c.Kind == Module || c.Kind == ModuleReport || c.Kind == ModuleUpload || c.Kind == ModuleAppDown || c.Kind == ModuleWindow || c.Kind == Mutate) && moduleActor(c.Actor) && c.Epoch != s.ModuleEpoch() || s.reportExpired(c)
 }
 

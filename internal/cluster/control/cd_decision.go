@@ -85,7 +85,7 @@ func (p Policy) reduceCDDecision(s state.State, a Apps, op UserOperation) (map[s
 	}
 	ctx, err := p.AppPlanning(s, entry.Delivery.Principal(), q.Tenant)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the app cannot be planned", err)
 	}
 	scope := entry.Inventory.Scope()
 	ctx.Actor = entry.Delivery.Principal()
@@ -97,7 +97,7 @@ func (p Policy) reduceCDDecision(s state.State, a Apps, op UserOperation) (map[s
 	d := *entry.Delivery
 	d, err = d.RebaseCandidate(d.Revision(), users, ctx)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the candidate cannot be rebased", err)
 	}
 	current, ok := d.CandidateSelection()
 	if !ok || current.Artifact != selected.Artifact || current.Intent != selected.Intent || current.Commit != selected.Commit {
@@ -113,7 +113,7 @@ func (p Policy) reduceCDDecision(s state.State, a Apps, op UserOperation) (map[s
 		d, err = d.Reject(d.Revision(), users, ctx, op.Session.User, current.Candidate, reason)
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the candidate decision cannot apply", err)
 	}
 	entry.Delivery = &d
 	entry.CDDecision = &AppCDDecision{Origin: op, Selection: selected}

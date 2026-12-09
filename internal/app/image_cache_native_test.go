@@ -16,7 +16,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/tests/enginefixture"
@@ -35,7 +35,7 @@ func verifyImageCacheUserNative(t *testing.T, ctx context.Context, r *Runtime, r
 		t.Fatal("original Task image detail", err)
 	}
 	originalID := original.Container.Detail.ImageID
-	protected, err := c.PlanImageCache(ctx, peer, session, imagecache.Query{Node: peer.ID, Images: []string{originalID}})
+	protected, err := c.PlanImageCache(ctx, peer, session, images.CacheQuery{Node: peer.ID, Images: []string{originalID}})
 	if err != nil || len(protected.Images) != 1 || protected.DeleteReady() || protected.Images[0].Containers == 0 || protected.Images[0].References == 0 {
 		t.Fatal("actual live Task image not protected", err)
 	}
@@ -47,7 +47,7 @@ func verifyImageCacheUserNative(t *testing.T, ctx context.Context, r *Runtime, r
 	if err != nil {
 		t.Fatal("owned stopped cache consumer", err)
 	}
-	stopped, err := c.PlanImageCache(ctx, peer, session, imagecache.Query{Node: peer.ID, Images: []string{f.Image}})
+	stopped, err := c.PlanImageCache(ctx, peer, session, images.CacheQuery{Node: peer.ID, Images: []string{f.Image}})
 	if err != nil || len(stopped.Images) == 0 || stopped.DeleteReady() || stopped.Images[0].Containers == 0 {
 		t.Fatal("stopped non-Task container was not protected", err)
 	}
@@ -62,7 +62,7 @@ func verifyImageCacheUserNative(t *testing.T, ctx context.Context, r *Runtime, r
 		}
 		return out
 	}
-	var plan imagecache.Plan
+	var plan images.CachePlan
 	if json.Unmarshal(run("node", "cache", "plan", peer.ID, "--images", f.Image), &plan) != nil || !plan.DeleteReady() || plan.Images[0].ID != f.Image {
 		t.Fatal("unused owned image plan invalid")
 	}

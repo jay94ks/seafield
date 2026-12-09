@@ -80,6 +80,17 @@ func (b Book) AllocationOf(endpoint string, generation uint64) (Allocation, bool
 	}
 	return Allocation{}, false
 }
+
+// Older is endpoint's allocation of a generation older than generation, held
+// while a surged original still runs beside its successor.
+func (b Book) Older(endpoint string, generation uint64) (Allocation, bool) {
+	for _, a := range []Allocation{b.allocations[endpoint], b.previous[endpoint]} {
+		if a.Endpoint == endpoint && a.Generation != 0 && a.Generation < generation {
+			return a, true
+		}
+	}
+	return Allocation{}, false
+}
 func (b Book) Pool(id string) (Pool, bool) { p, ok := b.pools[id]; return p, ok }
 
 // each calls f for every allocation, newest generations first.

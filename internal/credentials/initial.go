@@ -72,6 +72,10 @@ func (r InitialRequest) CredentialRecord() access.Credential {
 type InitialFact struct {
 	Request   InitialRequest
 	Signature []byte
+	// RecoveryCard is the account's first recovery card, sealed by a voter
+	// (recovery-card-new), when Request is its first password. The owner
+	// does not sign it: the FSM checks the sealed record instead.
+	RecoveryCard *access.Credential `json:",omitempty"`
 }
 
 func initialFactBytes(r InitialRequest) []byte {

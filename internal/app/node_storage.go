@@ -28,6 +28,13 @@ func (r *Runtime) observeNodeStorageSpace(ctx context.Context, root nodestorage.
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 	work, err := r.nodeStoragePermit(ctx, root)
+	ref := root.Reference(r.controlPolicy.Cluster)
+	if err == nil && work.Root.Attestation == nil && !work.Root.Draining && work.Root.Closed == nil {
+		// Not registered yet: say why, when the last check failed.
+		if p, ok := r.storageProblem(ref); ok {
+			return nodestorage.Space{Root: ref, Problem: &p}, nil
+		}
+	}
 	if err != nil || work.Root.Revision != root.Revision || work.Root.Draining || work.Root.Attestation == nil || work.Root.Closed != nil {
 		return nodestorage.Space{}, errors.Join(nodestorage.ErrStorage, err)
 	}
@@ -43,13 +50,33 @@ func (r *Runtime) observeNodeStorageSpace(ctx context.Context, root nodestorage.
 	}
 	r.life.RUnlock()
 	if err != nil {
-		return nodestorage.Space{}, err
+		p := r.noteStorageProblem(ref, err)
+		return nodestorage.Space{Root: ref, Problem: &p}, nil
 	}
+	r.clearStorageProblem(ref)
 	current, err := r.nodeStoragePermit(ctx, root)
 	if err != nil || current.Root.Revision != root.Revision || current.Root.Draining || current.Root.Closed != nil {
 		return nodestorage.Space{}, errors.Join(nodestorage.ErrStorage, err)
 	}
 	return value, nil
+}
+
+func (r *Runtime) storageProblem(ref nodestorage.Reference) (nodestorage.Problem, bool) {
+	v, ok := r.storageProblems.Load(nodestorage.RootNativeKey(ref))
+	if !ok {
+		return nodestorage.Problem{}, false
+	}
+	return v.(nodestorage.Problem), true
+}
+
+func (r *Runtime) noteStorageProblem(ref nodestorage.Reference, err error) nodestorage.Problem {
+	p := nodestorage.Problem{Code: nodestorage.ProblemCode(err), At: time.Now().Unix()}
+	r.storageProblems.Store(nodestorage.RootNativeKey(ref), p)
+	return p
+}
+
+func (r *Runtime) clearStorageProblem(ref nodestorage.Reference) {
+	r.storageProblems.Delete(nodestorage.RootNativeKey(ref))
 }
 
 func (r *Runtime) nodeStorageSpace(ctx context.Context, root nodestorage.Root) (nodestorage.Space, error) {
@@ -119,7 +146,9 @@ func (r *Runtime) registerDefaultStorage(ctx context.Context, roots nodestorage.
 	if r.defaultStorageDone || r.defaultStorage == "" || self == "" {
 		return nil
 	}
-	if _, ok := roots.Root(self, nodestorage.DefaultRootID); ok || roots.Registered(self, nodestorage.DefaultRootID) {
+	// A default root of an earlier server of this name (another key) is not
+	// this node's: it registers its own.
+	if root, ok := roots.Root(self, nodestorage.DefaultRootID); ok && root.Definition.Key == r.commandIdentity().Public || !ok && roots.Registered(self, nodestorage.DefaultRootID) {
 		r.defaultStorageDone = true
 		return nil
 	}
@@ -189,16 +218,21 @@ func (r *Runtime) reconcileNodeStorage(ctx context.Context, view cluster.View) e
 		}
 		work, e := r.nodeStoragePermit(ctx, root)
 		if e == nil {
-			e = r.nodeRoots.Desired(work.Root)
-		}
-		if e == nil {
-			e = r.nodeRoots.Step(ctx, key)
+			// Only the node's own directory checks are a root problem; a
+			// failed leader read is not.
+			if e = r.nodeRoots.Desired(work.Root); e == nil {
+				e = r.nodeRoots.Step(ctx, key)
+			}
+			if e != nil {
+				r.noteStorageProblem(root.Reference(r.controlPolicy.Cluster), e)
+			}
 		}
 		if e != nil {
 			failed = errors.Join(failed, fmt.Errorf("node storage %s: %w", key, e))
 			continue
 		}
 		if !work.Root.Draining && work.Root.Attestation != nil || work.Root.Closed != nil {
+			r.clearStorageProblem(root.Reference(r.controlPolicy.Cluster))
 			continue
 		}
 		// Revalidate current policy after native inspection/settlement. A
@@ -219,7 +253,10 @@ func (r *Runtime) reconcileNodeStorage(ctx context.Context, view cluster.View) e
 			failed = errors.Join(failed, e)
 		} else if work.Root.Attestation == nil {
 			fact, e := r.nodeRoots.Fact(ctx, work.Root)
-			if e == nil {
+			if e != nil {
+				r.noteStorageProblem(root.Reference(r.controlPolicy.Cluster), e)
+			} else {
+				r.clearStorageProblem(root.Reference(r.controlPolicy.Cluster))
 				e = r.publishNodeStorage(ctx, work, control.NodeStorageReport{Action: "registered", Ready: &fact})
 			}
 			failed = errors.Join(failed, e)

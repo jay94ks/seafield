@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 04:06:54 +0000
-Subject: [PATCH 21/32] gzip: never use external unpigz/igzip; containerd
+Subject: [PATCH 21/40] gzip: never use external unpigz/igzip; containerd
  caches the helper path and pulls break when pigz is removed
 
 

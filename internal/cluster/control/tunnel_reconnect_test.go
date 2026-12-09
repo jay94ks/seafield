@@ -24,7 +24,7 @@ func tunnelCoreFixture(t *testing.T) (*backupCoreFixture, TunnelPlan) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := config.Peer{ID: "node-b", Key: hex.EncodeToString(b.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8002"}
+	peer := config.Peer{ID: "node-b", Name: "node-b", Key: hex.EncodeToString(b.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8002"}
 	d, err = d.Invite(peer, "tunnel-join-b", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestTunnelReconnectPinsOriginalPairGrantAndOwnerProgressWithoutNewNodeAutho
 	if f.p.storageQuiescent(f.s) {
 		t.Fatal("pending original ledger reclaimed")
 	}
-	managedDNSChange(t, f, "tunnel-other", "reconnect-tunnel", 0, TunnelChange{Operation: "same-pair-race", Plan: plan}, state.ConditionFailed)
+	managedDNSChange(t, f, "tunnel-other", "reconnect-tunnel", 0, TunnelChange{Operation: "same-pair-race", Plan: plan}, state.NotMet)
 	work, err := f.p.TunnelWork(f.s, plan.Owner, TunnelWorkRequest{Operation: "restore-link"})
 	if err != nil || !work.Allowed || work.Plan.Target != plan.Target {
 		t.Fatal("current original work", err)
@@ -139,7 +139,7 @@ func TestTunnelReconnectRevocationCancelsOnlyUnsentAndPlanRequiresFreshAuthentic
 	if _, err := f.p.PlanTunnelReconnect(f.s, clipped, 2, q, []observability.Report{plan.Observation}); err == nil {
 		t.Fatal("tenant read gained repair")
 	}
-	if _, err := f.p.PlanTunnelReconnect(f.s, f.session, 200+access.MaxClockSkewSeconds, q, []observability.Report{plan.Observation}); err == nil {
+	if _, err := f.p.PlanTunnelReconnect(f.s, f.session, 200+access.ClockSkewDefaultSeconds, q, []observability.Report{plan.Observation}); err == nil {
 		t.Fatal("stale down planned")
 	}
 	forged := plan.Observation
@@ -148,7 +148,7 @@ func TestTunnelReconnectRevocationCancelsOnlyUnsentAndPlanRequiresFreshAuthentic
 	if _, err := f.p.PlanTunnelReconnect(f.s, f.session, 2, q, []observability.Report{forged}); err == nil {
 		t.Fatal("forged down planned")
 	}
-	if !tunnelObservationFresh(2500, 2) || tunnelObservationFresh(3000+access.MaxClockSkewSeconds*1000, 2) {
+	if !tunnelObservationFresh(2500, 2, access.ClockSkewDefaultSeconds) || tunnelObservationFresh(3000+access.ClockSkewDefaultSeconds*1000, 2, access.ClockSkewDefaultSeconds) {
 		t.Fatal("mixed ms/sec freshness boundary")
 	}
 	managedDNSChange(t, f, "revoke-original", "reconnect-tunnel", 0, TunnelChange{Operation: "revoked-link", Plan: plan}, state.Applied)

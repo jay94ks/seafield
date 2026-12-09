@@ -30,7 +30,7 @@ func TestSecretSocketKeyIsAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := c.Services["web"].Sfc.Socket
-	if len(got) != 2 || got[0].Group != "common" || got[1].Secret != "overrides" || got[0].Scope != "tenant" {
+	if len(got) != 2 || got[0].Group != "common" || got[1].Secret != "overrides" || got[0].Scope != "" {
 		t.Fatalf("socket = %+v", got)
 	}
 }

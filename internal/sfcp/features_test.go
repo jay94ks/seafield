@@ -201,3 +201,104 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A restarted node accepts connections before it has read its membership,
+// so a member's session can start as a non-member's. The cluster set still
+// counts that member's announced features, and the member counts as
+// connected (and later lost) once a purpose admission names it a member,
+// without the member reconnecting (lab 2026-12-02: a restarted leader saw
+// no cluster features).
+func TestRestartedNodeCountsMembersThatConnectedBeforeMembership(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	transit := buildinfo.MustFeatures(buildinfo.NetworkTransitV1)
+	a, err := identity.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := identity.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := Peer{ID: "jay3", Policy: Policy{Key: Identity(a.Public), Member: true, Report: true}}
+	// Before membership is loaded the restarted node knows the key only
+	// as some authenticated peer.
+	early := Peer{ID: "early", Policy: Policy{Key: Identity(a.Public)}}
+	loaded := false
+	peers := map[Identity]Peer{Identity(b.Public): {ID: "leader", Policy: Policy{Key: Identity(b.Public), Member: true, Respond: true}}}
+	var mu sync.RWMutex
+	lookup := func(key Identity) (Peer, bool) {
+		mu.RLock()
+		defer mu.RUnlock()
+		if key == Identity(a.Public) {
+			if loaded {
+				return member, true
+			}
+			return early, true
+		}
+		p, ok := peers[key]
+		return p, ok
+	}
+	restarted, err := NewTransport(b, [32]byte{1}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	restarted.own = transit
+	var connected, lost []string
+	restarted.OnPeerConnected(func(p Peer) { mu.Lock(); connected = append(connected, p.ID); mu.Unlock() })
+	restarted.OnPeerLost(func(p Peer) { mu.Lock(); lost = append(lost, p.ID); mu.Unlock() })
+	if err = restarted.OnReport(func(context.Context, *Session, uint8, []byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err = restarted.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	target := peers[Identity(b.Public)]
+	target.Endpoint = restarted.Addr().String()
+	senderPeers := map[Identity]Peer{target.Key: target, member.Key: member}
+	sender, err := NewTransport(a, [32]byte{1}, func(key Identity) (Peer, bool) { p, ok := senderPeers[key]; return p, ok })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	sender.own = transit
+	s, err := sender.Dial(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { _, live := restarted.PeerFeatures(Identity(a.Public)); return live })
+
+	// Membership loads; the session is the one from before.
+	mu.Lock()
+	loaded = true
+	mu.Unlock()
+	members := []Identity{Identity(a.Public), Identity(b.Public)}
+	if got := restarted.ClusterFeatures(members); got != transit {
+		t.Fatal("member connected before membership counted as empty", got)
+	}
+	mu.RLock()
+	before := len(connected)
+	mu.RUnlock()
+	if before != 0 {
+		t.Fatal("connected before any admission named it a member")
+	}
+	// Its next admitted frame names it a member: connected once, by its ID.
+	for range 2 {
+		if err = s.Report(ctx, KindEventBatch, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { mu.RLock(); defer mu.RUnlock(); return len(connected) == 1 })
+	sender.Close()
+	waitFor(t, func() bool { mu.RLock(); defer mu.RUnlock(); return len(lost) == 1 })
+	mu.RLock()
+	defer mu.RUnlock()
+	if len(connected) != 1 || connected[0] != "jay3" || lost[0] != "jay3" {
+		t.Fatal("member events", connected, lost)
+	}
+	// Away, it keeps the set its session announced.
+	if got := restarted.ClusterFeatures(members); got != transit {
+		t.Fatal("away member's last set", got)
+	}
+}

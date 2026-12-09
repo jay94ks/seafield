@@ -20,13 +20,14 @@ import { Badge, Field, HelpBox, PageHeader } from '../components/ui';
 import { ago, fmtTime as shortTime } from '../lib/format';
 import { usePoll } from '../lib/usePoll';
 import { IncidentTabs } from './Incidents';
+import { OpsAlertHooksCard } from './OpsAlertHooks';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import { appLive, appsLive, deliveriesLive, kindsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 
 type Filter = 'all' | HookKind;
-const POINT_SHORT: Record<WebhookLink['point'], string> = { incident: tr('장애'), cd: tr('배포'), ingress: tr('인그레스') };
+const POINT_SHORT: Record<WebhookLink['point'], string> = { incident: tr('장애'), cd: tr('배포'), ingress: tr('인그레스'), alerts: tr('경보') };
 const sec = (ms: number) => tr('{p0}초', { p0: (ms / 1000).toFixed(1) });
 const linkText = (l: WebhookLink) => (l.label && l.label.includes(':') ? l.label : `${POINT_SHORT[l.point]}: ${l.label ?? ([l.scope.tenant, l.scope.app, l.scope.gateway].filter(Boolean).join('/') || tr('전체'))}`);
 function signText(w: Webhook): string {
@@ -115,7 +116,7 @@ function DesktopHooks() {
   return (
     <>
       <PageHeader
-        title={tr('장애 대응')}
+        title={tr('자동화')}
         ids="UI-BB"
         actions={
           <button type="button" className="btn primary" disabled={!canAdd} title={canAdd ? undefined : tr('테넌트 관리자 이상 권한이 필요합니다')} onClick={() => setAdding(true)}>
@@ -144,6 +145,7 @@ function DesktopHooks() {
       <Load q={q} rows={5} what={tr('웹훅 목록을 불러오지 못했습니다')}>
         {(d) => <Body hooks={d.items} links={lq.data?.items ?? []} onChange={refresh} />}
       </Load>
+      {session.user.systemAdmin && q.data && <OpsAlertHooksCard hooks={q.data.items} links={lq.data?.items ?? []} admin onChange={refresh} />}
       {adding && <AddDialog onClose={() => setAdding(false)} onSaved={refresh} />}
     </>
   );
@@ -637,7 +639,7 @@ function AddDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
   };
   const steps = (
     <div className="steps-list">
-      {(['종류', '보내는 곳 · 서명', '시험'] as const).map((l, i) => (
+      {([tr('종류'), tr('보내는 곳 · 서명'), tr('시험')] as const).map((l, i) => (
         <div key={l}>
           <i className={i + 1 < step ? 'ok' : i + 1 === step ? 'pr' : ''} />
           <span>{l}</span>

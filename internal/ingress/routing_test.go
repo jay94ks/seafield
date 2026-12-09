@@ -50,8 +50,9 @@ func TestWeightedHealthSelectionAndUserPreservingDrain(t *testing.T) {
 	if counts["a"] != 2 || counts["b"] != 6 {
 		t.Fatal("weights", counts)
 	}
-	if _, err := b.Acquire(111); err == nil {
-		t.Fatal("stale health used")
+	// Health does not go stale by age (triggered checks, 2026-12-01).
+	if l, err := b.Acquire(111); err != nil || b.Release(l) != nil {
+		t.Fatal("health expired by age", err)
 	}
 	l, err := b.Acquire(100)
 	if err != nil {

@@ -55,6 +55,8 @@
 
 `resources` 망 행에는 `DNS:{Revision,Policy,Resolvers,Ready?,State}`가 붙는다. Policy는 Enabled/Reverse/Zone/ClientZone/TTL/NegativeTTL/Transports/Upstreams와 MaxQueries/MaxCacheEntries/MaxResponseBytes/MaxConnections/RequestTimeoutMS, 직접 더한 레코드 Records(Name/Type/Value/TTL, A·AAAA·CNAME·TXT·MX·SRV·CAA) 전체다. Revision은 configure-network-dns에 사용할 source CAS다. Resolvers는 현재 원 DNS owner가 실제 socket·동일 source/applied/observed revision을 확인한 주소:53만 반환한다. desired Gateway 주소로 Ready를 만들지 않으며 미기동·실패·접속 불가 시 주소 목록은 비고 Ready/State로 구분한다. 원 instance가 이미 종료된 뒤 비활성 정책 revision만 바뀐 경우에도 정책은 읽히며, 새 revision의 native 관측이 없으면 Ready를 생략하고 Resolvers를 비운다. 정책 비활성화만으로 실제 종료를 증명하지 않는다. 한 페이지의 owner 조회에는 2초의 공통 진단 예산을 사용하고 끝에 현재 권한·원 source를 한 번 재검사한다.
 
+`resources` 브릿지 행(`bridge/<만든 tenant>/<ID>`)에는 읽기 전용 `BridgeMTU:{A,B,Crosses,Need}`가 붙는다. A·B는 두 망의 MTU(member가 없으면 0)이고, 주소는 없다. Crosses는 두 망 member가 한 서버에만 있지 않다는 뜻이다. Need는 그때 서버 사이 TUN 경로가 요구하는 서버 망 MTU(`sfcp.TUNUnderlayMTU(큰 MTU)`)이고, 넘지 않으면 0이다. Need가 1500을 넘으면 그 브릿지는 패킷을 나르지 못한다. sfcli와 웹은 이 값으로 approve를 거절하고 list에 이유를 보인다(`tenancy.CheckBridgeMTU`, devel/design/virtual-bridge.md 6). 저장하지 않고 커밋된 망에서 매번 계산한다.
+
 ## 선택·노드·이벤트
 
 `select-tenant`는 `Data:{User,Tenant,Revision,AllowedNodes}`를 반환한다. `tenants`의 `Data.Tenants` 행에도 AllowedNodes가 있으며 현재 Read·허용 node와 교차한 목록이다. 원 catalog slice를 외부에서 수정할 수 없다.

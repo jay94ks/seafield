@@ -21,7 +21,7 @@ func (c Client) NodeDrainPlan(ctx context.Context, peer sfcp.Peer, session acces
 	if err != nil {
 		return control.NodeDrainPlan{}, err
 	}
-	if plan.Node != q.Node || plan.Operation != q.Operation {
+	if !sameNode(plan.Node, q.Node) || plan.Operation != q.Operation {
 		return control.NodeDrainPlan{}, sfcp.ErrAdmission
 	}
 	return plan, nil
@@ -35,7 +35,7 @@ func (c Client) NodeDrainStatus(ctx context.Context, peer sfcp.Peer, session acc
 	if err != nil {
 		return control.NodeDrainStatus{}, err
 	}
-	if status.Node != q.Node || !(control.NodeDrainQuery{Node: status.Node, Operation: status.Operation}).Valid() || q.Operation != "" && status.Operation != q.Operation {
+	if !sameNode(status.Node, q.Node) || !(control.NodeDrainQuery{Node: status.Node, Operation: status.Operation}).Valid() || q.Operation != "" && status.Operation != q.Operation {
 		return control.NodeDrainStatus{}, sfcp.ErrAdmission
 	}
 	return status, nil
@@ -54,6 +54,7 @@ var (
 			plan, err = s.Policy.PlanNodeDrain(view.State, session, time.Now().Unix(), q)
 		}
 		if err != nil {
+			notMember(ctx, err, q.Node)
 			return control.NodeDrainPlan{}, "denied"
 		}
 		return plan, "ok"

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -65,15 +66,43 @@ type inventoryRecord struct {
 // the same FSM transaction as its commands/results; it is not a replication
 // protocol or a copy of node-local journals/data. Old operations are summarized
 // only after their exact commands/results have become durable owned claims.
-type Inventory struct{ d inventoryRecord }
+//
+// An Inventory is an immutable value: every change works on clone() (or a
+// new value) and never writes the receiver's maps or slices in place.
+// control's decode memo (decodeInventoryOnce) shares one decoded Inventory
+// between FSM applies, so an in-place change would make nodes' states
+// diverge.
+type Inventory struct {
+	d inventoryRecord
+	// raw is the canonical encoding d was decoded from (DecodeInventory), or
+	// nil. Every change works on clone(), which leaves it nil, so a set raw
+	// is always Encode's output for d: Encode returns it instead of
+	// marshalling the whole record again (a reduction encodes every app's
+	// Inventory on each entry; lab 2026-12-09: 4% of vps1 sfcd CPU).
+	raw []byte
+}
 
 func NewInventory(cluster [32]byte, tenant, app, deployment string) (Inventory, error) {
 	if cluster == ([32]byte{}) || !identifier(tenant) || !identifier(app) || !identifier(deployment) {
 		return Inventory{}, ErrInputs
 	}
-	return Inventory{inventoryRecord{Schema: 1, Cluster: cluster, Tenant: tenant, App: app, Deployment: deployment, Revision: 1}}, nil
+	return Inventory{d: inventoryRecord{Schema: 1, Cluster: cluster, Tenant: tenant, App: app, Deployment: deployment, Revision: 1}}, nil
 }
 func (a Inventory) Revision() uint64 { return a.d.Revision }
+
+// ViewKey names the records that Claims and Execution read. Every change
+// clones the record (clone), so two Inventories with the same key share the
+// same unchanged claims and execution, and a view made from one holds for
+// the other. A different key says nothing; make the view again.
+type ViewKey struct {
+	active *executionRecord
+	claims *Claim
+	n      int
+}
+
+func (a Inventory) ViewKey() ViewKey {
+	return ViewKey{a.d.Active, unsafe.SliceData(a.d.Claims), len(a.d.Claims)}
+}
 func (a Inventory) clone() (Inventory, error) {
 	if a.d.Schema != 1 || a.d.Revision == ^uint64(0) {
 		return a, ErrInputs
@@ -87,7 +116,7 @@ func (a Inventory) clone() (Inventory, error) {
 		return a, ErrInputs
 	}
 	d.Revision++
-	return Inventory{d}, nil
+	return Inventory{d: d}, nil
 }
 func (a Inventory) Claims() []Claim {
 	raw, _ := json.Marshal(a.d.Claims)
@@ -129,6 +158,14 @@ func sameConfig(claim Claim, step Step) bool {
 // A source fetch/parser error supplies no Blueprint and must never call this
 // method with a synthetic empty application.
 func (a Inventory) Changes(b Blueprint, prune bool) ([]Change, error) {
+	return a.changes(b, prune, nil)
+}
+
+// changes is Changes where the Tasks in moved (key → its IMAGE_TAG_MOVED
+// reason) are replaced although their config is kept: the deploy resolved
+// their tag to another digest than the one their container runs
+// (tag_replan.go).
+func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]Change, error) {
 	if !a.scope(b) {
 		return nil, ErrInputs
 	}
@@ -142,7 +179,9 @@ func (a Inventory) Changes(b Blueprint, prune bool) ([]Change, error) {
 			old := a.d.Claims[i]
 			change.Current = ObjectRef{s.Key, old.Result.Revision, old.Result.Generation}
 			if !old.Removed {
-				if sameConfig(old, s) {
+				if reason, ok := moved[s.Key]; ok && sameConfig(old, s) {
+					change.Action, change.Reason = "Replace", reason
+				} else if sameConfig(old, s) {
 					change.Action = "Keep"
 				} else {
 					change.Action = "Replace"
@@ -156,13 +195,20 @@ func (a Inventory) Changes(b Blueprint, prune bool) ([]Change, error) {
 							change.Action = "RuntimeUpdate"
 							change.Reason = "only network aliases changed: same container, managed DNS names follow"
 						}
+						if TaskSettingsRuntimeUpdate(old, s) {
+							change.Action = "RuntimeUpdate"
+							change.Reason = "only resource limits, stop grace period, readiness or labels changed: applied to the running container"
+						}
 						if TaskSecretSocketRuntimeUpdate(old, s) {
 							change.Action = "RuntimeUpdate"
 							change.Reason = "only sfev.sock secret revisions changed: grant renewed on the running container"
 						}
-						if c, ok := taskNetworkChange(old, s); ok && !c.detaches {
+						if c, ok := taskNetworkChange(old, s); ok {
 							change.Action = "RuntimeUpdate"
 							change.Reason = "only networks attached: same container, engine network connect"
+							if c.detaches {
+								change.Reason = "only networks attached or detached: same container, engine network connect/disconnect"
+							}
 							attached[s.Key] = c
 						}
 						switch s.Kind {
@@ -194,6 +240,11 @@ func (a Inventory) Changes(b Blueprint, prune bool) ([]Change, error) {
 			_ = json.Unmarshal([]byte(old.Command.Value), &g)
 			stale := false
 			for _, ref := range g.Dependencies {
+				// The steps of a network detached in place are no longer
+				// this Task's; the engine disconnects it from them.
+				if out[i].Action == "RuntimeUpdate" && attached[step.Key].step(ref.Key) {
+					continue
+				}
 				if producer, ok := next[ref.Key]; !ok || producer.Base != ref || !producer.BasePresent {
 					if !ok || !stableReference(step, producer, ref) {
 						stale = true
@@ -250,10 +301,18 @@ func (a Inventory) Begin(expected uint64, c access.Catalog, ctx PlanningContext,
 // BeginDeploy is Begin for an explicit user deploy (begin-app). It also
 // replaces an edited Task kept alone on its node (DeployReplacementPlan).
 func (a Inventory) BeginDeploy(expected uint64, c access.Catalog, ctx PlanningContext, b Blueprint, id, submitter string, epoch uint64, prune bool) (Inventory, error) {
-	return a.begin(expected, c, ctx, b, id, submitter, epoch, prune, nil, true)
+	n, err := a.begin(expected, c, ctx, b, id, submitter, epoch, prune, nil, true)
+	if err != nil || n.d.Revision == a.d.Revision || !ctx.Features[FeatureTagReplan] {
+		return n, err
+	}
+	return a.holdForTags(n, c, ctx, b, id, submitter, epoch, prune)
 }
 
 func (a Inventory) begin(expected uint64, c access.Catalog, ctx PlanningContext, b Blueprint, id, submitter string, epoch uint64, prune bool, moved []volumes.Binding, edits bool) (Inventory, error) {
+	return a.beginWith(expected, c, ctx, b, id, submitter, epoch, prune, moved, edits, nil)
+}
+
+func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningContext, b Blueprint, id, submitter string, epoch uint64, prune bool, moved []volumes.Binding, edits bool, tags map[string]string) (Inventory, error) {
 	if expected != a.d.Revision || !a.scope(b) || a.d.Stopping || a.d.Retirement != nil || len(a.d.History) >= 127 || epoch < a.d.MinEpoch[submitter] {
 		return a, ErrInputs
 	}
@@ -271,7 +330,7 @@ func (a Inventory) begin(expected uint64, c access.Catalog, ctx PlanningContext,
 			return a, inputError("ORIGINAL_OPERATION_PENDING", old.d.Operation)
 		}
 	}
-	changes, err := a.Changes(b, prune)
+	changes, err := a.changes(b, prune, tags)
 	if err != nil {
 		return a, err
 	}
@@ -281,7 +340,7 @@ func (a Inventory) begin(expected uint64, c access.Catalog, ctx PlanningContext,
 				return a, inputError("TRANSITION_REQUIRED", change.Key)
 			}
 		}
-		plan, err := a.replacementPlan(b, prune, edits, ctx.Features[FeatureTaskSurge])
+		plan, err := a.replacementPlanWith(b, prune, edits, ctx.Features[FeatureTaskSurge], tags)
 		if err != nil {
 			return a, err
 		}
@@ -405,6 +464,11 @@ func progress(old, next Execution) bool {
 		replayed := prior.Replay != nil && !prior.Replay.Dispatched && s.Replay != nil && s.Replay.Dispatched && s.Replay.Request == prior.Replay.Request
 		if prior.Journal.Pending != nil && prior.Journal.Pending.Phase >= reconcile.Dispatched && s.Journal.Pending != nil && s.Journal.Pending.Phase < prior.Journal.Pending.Phase && !replayed {
 			return false
+		}
+		// Preparing a held target drops the original's fact (Prepare): the
+		// target's own observations start over.
+		if prior.Held() && s.Command != nil && s.Observation == nil {
+			continue
 		}
 		if prior.Observation != nil && (s.Observation == nil || s.Observation.Sequence < prior.Observation.Sequence || s.Observation.Sequence == prior.Observation.Sequence && !sameOrExpired(*prior.Observation, *s.Observation)) {
 			return false

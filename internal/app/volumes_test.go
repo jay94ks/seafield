@@ -7,7 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -45,12 +45,7 @@ func TestRealManagedVolumePermitQuorumCurrentPolicyAndSameDB(t *testing.T) {
 	adminKey, bobKey := key("admin"), key("bob")
 	configuration := func(id string) config.Node {
 		t.Helper()
-		p, e := net.ListenPacket("udp4", "127.0.0.1:0")
-		if e != nil {
-			t.Fatal(e)
-		}
-		address := p.LocalAddr().String()
-		_ = p.Close()
+		address := sfcptest.Port(t)
 		c := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 		c.Node.ID, c.Node.Listen = id, address
 		c.Node.StateDir, c.Node.IdentityDir = filepath.Join(root, id+"-state"), filepath.Join(root, id+"-key")

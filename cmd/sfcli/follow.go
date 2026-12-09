@@ -31,9 +31,13 @@ func (e errStillRunning) Error() string {
 // progress line on stderr and keeping the op index up to date. poll gets a
 // context bounded by --timeout for one read. Ctrl-C stops waiting, not the
 // work.
-func (g *globals) follow(c *cli.Context, id string, poll func(c *cli.Context) (cli.State, string, error)) (cli.State, string, error) {
+func (g *globals) follow(c *cli.Context, s *session, id string, poll func(c *cli.Context) (cli.State, string, error)) (cli.State, string, error) {
 	last := ""
+	var run transientRun
 	for {
+		ctx, cancel := g.Deadline(c)
+		s.fresh(ctx)
+		cancel()
 		st, line, err := poll(c)
 		if err != nil {
 			if c.Ctx.Err() != nil {
@@ -41,7 +45,7 @@ func (g *globals) follow(c *cli.Context, id string, poll func(c *cli.Context) (c
 			}
 			// A leader change refuses or loses one read; the work goes on on
 			// the server, so read again after a pause.
-			if !transient(err) {
+			if !run.again(err) {
 				return "", "", err
 			}
 			if !pauseFor(c.Ctx, transientPause) {
@@ -49,6 +53,7 @@ func (g *globals) follow(c *cli.Context, id string, poll func(c *cli.Context) (c
 			}
 			continue
 		}
+		run = transientRun{}
 		if line != last {
 			fmt.Fprintf(c.Err, "%s: %s\n", id, line)
 			last = line

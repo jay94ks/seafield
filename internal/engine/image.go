@@ -10,7 +10,6 @@ import (
 	"github.com/distribution/reference"
 	"github.com/moby/moby/client"
 
-	"github.com/jay94ks/seafield/internal/engineimage"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -106,7 +105,7 @@ func (c *Client) pullTicketed(ctx context.Context, root string, auth RegistryAut
 	if c.Images == nil {
 		return ErrOwnership
 	}
-	var open engineimage.Opener
+	var open ImageOpener
 	if auth.open != nil {
 		open = auth.open
 	} else if auth.source != nil {
@@ -143,7 +142,7 @@ func (c *Client) pullTicketed(ctx context.Context, root string, auth RegistryAut
 // ImageWithAuth it reads no registry: the ticket is IssueClusterApp over
 // open, held only while the engine pulls. A ref already present is only
 // inspected.
-func (c *Client) PullClusterApp(ctx context.Context, ref string, open engineimage.Opener) (client.ImageInspectResult, error) {
+func (c *Client) PullClusterApp(ctx context.Context, ref string, open ImageOpener) (client.ImageInspectResult, error) {
 	if c.Images == nil || open == nil {
 		return client.ImageInspectResult{}, ErrOwnership
 	}

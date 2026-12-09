@@ -10,7 +10,7 @@ import (
 	"github.com/jay94ks/seafield/internal/network/services"
 )
 
-// Caller holds routeMu after the outside-lock reader stop/join. A previously
+// Caller holds routes.mu after the outside-lock reader stop/join. A previously
 // signed closure is permanent for this fenced instance and is never replaced
 // by an empty digest or a new boot's newly invented packet history.
 func (r *Runtime) closeRoutePackets(ctx context.Context, ref services.ReferenceConsumer, record *routeOwnerRecord, core services.RouteRuntime) (services.RouteRuntime, error) {

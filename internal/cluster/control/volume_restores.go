@@ -61,6 +61,7 @@ type VolumeRestore struct {
 	Report   *VolumeRestoreReport `json:",omitempty"`
 }
 type VolumeRestoreReport struct {
+	Type                                                    string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation                                               string // restore, to separate node facts in the same namespace
 	Schema                                                  uint8
 	Selection                                               VolumeRestoreSelection
@@ -74,14 +75,13 @@ type VolumeRestoreReport struct {
 	Signature                                               []byte
 }
 
+func (VolumeRestoreReport) reportType() string { return "volume-restore" }
+
 func VolumeRestoreReportBytes(r VolumeRestoreReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-restore-report-1\x00"), raw...)
-}
-func restoreReportValue(raw []byte) bool {
-	var tag struct{ Operation string }
-	return json.Unmarshal(raw, &tag) == nil && tag.Operation == "restore"
 }
 func restoreKey(q VolumeRestoreSelection) string {
 	return backupKey(q.Backup.Scope, q.Backup.ID) + "/" + q.ID
@@ -281,34 +281,34 @@ func (p Policy) reduceRestoreChange(s state.State, c access.Catalog, v Volumes, 
 		return nil, state.Invalid
 	}
 	if q.Target.Kind != "" || q.Target.Scope.TenantManaged() || q.Backup.Scope.TenantManaged() {
-		return nil, state.ConditionFailed
+		return state.Refuse("a restore target or backup is tenant-managed or names a kind")
 	}
 	selection := VolumeRestoreSelection{Backup: q.Backup, ID: q.ID}
 	if _, ok := v.restores[restoreKey(selection)]; ok {
-		return nil, state.ConditionFailed
+		return state.Refuse("a restore of that ID exists")
 	}
 	backup, ok := v.Backup(q.Backup.Scope, q.Backup.ID)
 	if !ok || backup.Phase != "Ready" || backup.Revision != change.Expected || backup.Receipt == nil || v.backupRestoring(q.Backup) || !v.restoreTargetAvailable(q.Target.Scope) {
 		return nil, state.ConditionFailed
 	}
 	if _, ok := v.entries[volumeKey(q.Target.Scope)]; ok {
-		return nil, state.ConditionFailed
+		return state.Refuse("a volume already exists at the restore target")
 	}
 	if v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volumes are full")
 	}
 	if s.Object(deployment.ResourceKey("volume", q.Target.Scope.Tenant, q.Target.Scope.App, q.Target.Scope.ID)).Present {
-		return nil, state.ConditionFailed
+		return state.Refuse("an app's volume claim holds the target")
 	}
 	if q.Target.Node != backup.Binding.Source.Owner.Node || q.Target.NodeKey != backup.Binding.Source.Owner.Key || q.Target.UID != backup.Binding.Source.Spec.UID || q.Target.GID != backup.Binding.Source.Spec.GID || q.Target.Mode != backup.Binding.Source.Spec.Mode || q.MaxBytes < restoreNeed(*backup.Receipt) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the restore target's node, key, owner or mode is not the backup's")
 	}
 	key, err := p.workNodeOwner(s, q.Target.Node)
 	if err != nil || key != q.Target.NodeKey || c.Authorize(change.Principal, q.Target.Scope.Tenant, access.ManageVolumes, q.Target.Node) != nil {
 		return nil, state.Forbidden
 	}
 	if !v.admitOriginal(q.Target.Scope.Tenant, q.Target.Node, q.Target.NodeKey, q.CapacityBytes) || q.CapacityBytes != 0 && q.CapacityBytes < q.MaxBytes {
-		return nil, state.ConditionFailed
+		return state.Refuse("the target's capacity is not admitted on the node")
 	}
 	owner, err := restoreTargetOwner(q.Target)
 	if err != nil {
@@ -320,7 +320,7 @@ func (p Policy) reduceRestoreChange(s state.State, c access.Catalog, v Volumes, 
 	}
 	stage, consumer, err := stage.Acquire(c, change.Principal, stage.Revision(), "r-"+q.ID, 1, true)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the staging volume cannot be acquired", err)
 	}
 	raw, err := stage.Encode()
 	if err != nil {
@@ -329,7 +329,7 @@ func (p Policy) reduceRestoreChange(s state.State, c access.Catalog, v Volumes, 
 	b := VolumeRestoreBinding{Schema: 1, ID: q.ID, Principal: change.Principal, Backup: q.Backup, BackupBinding: backup.Binding.Digest(), Receipt: *backup.Receipt, Compatibility: backup.Binding.Compatibility, Target: q.Target, Consumer: consumer, MaxBytes: q.MaxBytes, CapacityBytes: q.CapacityBytes, Origin: op}
 	v.restores[restoreKey(selection)] = VolumeRestore{Binding: b, Revision: 1, Phase: "Reserved", Staging: raw}
 	if !v.restoreBudgetsOK() {
-		return nil, state.ConditionFailed
+		return state.Refuse("the restore budgets would be exceeded")
 	}
 	return p.volumeCheckpoint(s, v)
 }
@@ -371,6 +371,11 @@ func (p Policy) ResolveVolumeRestoreReport(s state.State, caller [32]byte, raw [
 		return state.Command{}, access.ErrDenied
 	}
 	caller = j.Binding.Target.NodeKey
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
+	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(caller[:]), Epoch: r.Epoch, Key: VolumesKey, Expected: r.RootRevision, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = p.restoreReport(s, cmd)
@@ -395,14 +400,14 @@ func (p Policy) reduceRestoreReport(s state.State, cmd state.Command) (map[strin
 	}
 	stage, err = stage.Release(r.Closed)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the staging consumer cannot be released", err)
 	}
 	if r.Kind == "restored" {
 		if j.Phase == "Cancelling" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the restore is being cancelled")
 		} // cancellation keeps the unpublished target
 		if _, exists := v.entries[volumeKey(j.Binding.Target.Scope)]; exists || len(v.entries) >= maxVolumes {
-			return nil, state.ConditionFailed
+			return state.Refuse("a volume already exists at the target, or the volumes are full")
 		}
 		v.entries[volumeKey(j.Binding.Target.Scope)] = registeredVolume{Native: *r.Target, State: stage, CapacityBytes: j.Binding.CapacityBytes}
 		j.Phase = "Restored"

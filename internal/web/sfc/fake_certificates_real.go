@@ -60,7 +60,7 @@ func (w *world) sealCertificate(user, request string, at int64, chain, key []byt
 // expireRealCertificates removes expired certificates, as the voter report
 // does.
 func (w *world) expireRealCertificates(now int64) {
-	next, removed, err := w.creal.cat.Expire(now)
+	next, removed, err := w.certCatalog().Expire(now)
 	if err == nil && len(removed) > 0 {
 		w.creal.cat = next
 		w.bumpKey(control.CertificatesKey)
@@ -89,7 +89,7 @@ func (c *fakeConn) QueryCertificates(ctx context.Context, q control.CertificateQ
 	w := c.f.w
 	now := c.f.now().Unix()
 	w.expireRealCertificates(now)
-	cat := w.creal.cat
+	cat := w.certCatalog()
 	out := control.CertificatePage{Revision: cat.Revision}
 	if q.ID != "" {
 		id, _ := certstore.ParseID(q.ID)
@@ -117,7 +117,7 @@ func (c *fakeConn) QueryCertificates(ctx context.Context, q control.CertificateQ
 		}
 		after = tail
 	} else {
-		out.Domains, out.ACMEResponder = cat.Domains, cat.ACMEResponder
+		out.ACMEResponder = cat.ACMEResponder
 	}
 	for _, row := range cat.Public(now) {
 		if row.Metadata.ID.String() <= after {
@@ -193,11 +193,11 @@ func (c *fakeConn) applyRealCertificate(op UserOperation, actor string) error {
 	}
 	w.expireRealCertificates(op.At)
 	ch := op.Change
-	if ch.Expected != 0 && ch.Action != ActionSetACMEResponder && ch.Action != ActionAddDomain && ch.Action != ActionRemoveDomain {
+	if ch.Expected != 0 && ch.Action != ActionSetACMEResponder {
 		return errors.New("expected")
 	}
 	var err error
-	cat := w.creal.cat
+	cat := w.certCatalog()
 	switch ch.Action {
 	case ActionSetACMEResponder:
 		var q control.ACMEResponderChange
@@ -205,19 +205,6 @@ func (c *fakeConn) applyRealCertificate(op UserOperation, actor string) error {
 			return errors.New("payload")
 		}
 		cat, err = cat.SetACMEResponder(q.Address, op.Session.User, ch.Expected, op.At)
-	case ActionAddDomain, ActionRemoveDomain:
-		var q control.DomainChange
-		if decodePayload(ch.Payload, &q) != nil {
-			return errors.New("payload")
-		}
-		if n, ok := certstore.NormalizeDomain(q.Name); !ok || n != q.Name {
-			return errors.New("payload")
-		}
-		if ch.Action == ActionAddDomain {
-			cat, err = cat.AddDomain(q.Name, op.Session.User, ch.Expected, op.At)
-		} else {
-			cat, err = cat.RemoveDomain(q.Name, ch.Expected)
-		}
 	case ActionPutCertificate:
 		var q control.CertificatePut
 		if decodePayload(ch.Payload, &q) != nil || q.Certificate.Cluster != w.cluster || q.Certificate.Metadata.UploadedBy != op.Session.User || q.Certificate.Request != op.RequestID {

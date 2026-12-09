@@ -22,7 +22,6 @@ import (
 	bksecrets "github.com/moby/buildkit/session/secrets"
 	"github.com/moby/buildkit/session/secrets/secretsprovider"
 	spb "github.com/moby/buildkit/sourcepolicy/pb"
-	"github.com/moby/moby/client"
 	"github.com/tonistiigi/fsutil"
 )
 
@@ -146,7 +145,7 @@ func (n *NativeJobs) StartSolve(ctx context.Context, spec JobSpec, auth *BuildKi
 	if err != nil {
 		return fail(err)
 	}
-	got, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
 		return fail(nativeFailure(ctx))
 	}

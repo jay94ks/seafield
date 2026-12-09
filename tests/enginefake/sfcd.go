@@ -14,8 +14,7 @@ import (
 
 	"github.com/moby/moby/api/types/events"
 
-	"github.com/jay94ks/seafield/internal/engineevents"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/logstore"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/pkg/sfcp/enginemux"
@@ -53,6 +52,9 @@ func (e *Engine) ConnectSFCD(socket string) {
 				continue
 			}
 			s := enginemux.Client(c)
+			e.mu.Lock()
+			e.sfcd = s
+			e.mu.Unlock()
 			stop := context.AfterFunc(ctx, func() { _ = s.Close() })
 			for {
 				st, err := s.Accept()
@@ -63,6 +65,11 @@ func (e *Engine) ConnectSFCD(socket string) {
 			}
 			stop()
 			_ = s.Close()
+			e.mu.Lock()
+			if e.sfcd == s {
+				e.sfcd = nil
+			}
+			e.mu.Unlock()
 		}
 	}()
 }
@@ -75,13 +82,20 @@ func (e *Engine) serveSFCD(ctx context.Context, st *enginemux.Stream) {
 		return
 	}
 	body := f.Fields[0].Value
-	var req engineops.Request
+	var req engine.Request
 	if json.Unmarshal(body, &req) != nil {
 		return
 	}
 	switch f.Purpose {
 	case sfcp.EngineEvents:
-		var q engineevents.Subscribe
+		var q engine.EventsSubscribe
+		if json.Unmarshal(body, &q) == nil && q.Op == "head" {
+			e.mu.Lock()
+			boot, last := e.boot, uint64(len(e.feed))
+			e.mu.Unlock()
+			e.answer(st, f.Purpose, engine.EventsHeadAnswer{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied}, Boot: boot, Last: last})
+			return
+		}
 		if json.Unmarshal(body, &q) != nil || q.Op != "subscribe" {
 			e.refuse(st, f.Purpose, req.OpID)
 			return
@@ -89,7 +103,7 @@ func (e *Engine) serveSFCD(ctx context.Context, st *enginemux.Stream) {
 		e.serveEvents(ctx, st, q)
 	case sfcp.EngineLog:
 		var q struct {
-			engineops.Request
+			engine.Request
 			Container string
 			After     uint64
 			MaxBytes  int
@@ -101,7 +115,7 @@ func (e *Engine) serveSFCD(ctx context.Context, st *enginemux.Stream) {
 		e.serveBulk(st, body, q.OpID, q.Container, q.After, q.MaxBytes)
 	case sfcp.EngineLogAck:
 		var q struct {
-			engineops.Request
+			engine.Request
 			Container string
 			Upto      uint64
 		}
@@ -116,13 +130,13 @@ func (e *Engine) serveSFCD(ctx context.Context, st *enginemux.Stream) {
 		}
 		e.mu.Unlock()
 		if c == nil {
-			e.answer(st, f.Purpose, engineops.Reply{OpID: q.OpID, Result: engineops.NotApplied, Reason: engineops.NotFound})
+			e.answer(st, f.Purpose, engine.Reply{OpID: q.OpID, Result: engine.OpsNotApplied, Reason: engine.OpsNotFound})
 			return
 		}
-		e.answer(st, f.Purpose, engineops.Reply{OpID: q.OpID, Result: engineops.Applied})
+		e.answer(st, f.Purpose, engine.Reply{OpID: q.OpID, Result: engine.OpsApplied})
 	case sfcp.EngineExec:
 		var q struct {
-			engineops.Request
+			engine.Request
 			ExecID string
 		}
 		dec := json.NewDecoder(bytes.NewReader(body))
@@ -132,19 +146,22 @@ func (e *Engine) serveSFCD(ctx context.Context, st *enginemux.Stream) {
 			return
 		}
 		result, reason := e.killExec(q.ExecID)
-		if result != engineops.Applied {
-			e.answer(st, f.Purpose, engineops.Reply{OpID: q.OpID, Result: result, Reason: reason})
+		if result != engine.OpsApplied {
+			e.answer(st, f.Purpose, engine.Reply{OpID: q.OpID, Result: result, Reason: reason})
 			return
 		}
 		e.answer(st, f.Purpose, struct {
-			engineops.Reply
+			engine.Reply
 			Tree string `json:",omitempty"`
-		}{engineops.Reply{OpID: q.OpID, Result: engineops.Applied}, "ended"})
-	case sfcp.EngineDNS, sfcp.EngineDebug:
+		}{engine.Reply{OpID: q.OpID, Result: engine.OpsApplied}, "ended"})
+	case sfcp.EngineDNS, sfcp.EngineDebug, sfcp.EngineUpdate:
 		var a any
-		if f.Purpose == sfcp.EngineDNS {
+		switch f.Purpose {
+		case sfcp.EngineDNS:
 			a = e.dnsOp(body)
-		} else {
+		case sfcp.EngineUpdate:
+			a = e.updateOp(body)
+		default:
 			a = e.debugOp(req.Op, body)
 		}
 		if a == nil {
@@ -166,21 +183,32 @@ func (e *Engine) answer(st *enginemux.Stream, p wire.Purpose, v any) {
 }
 
 func (e *Engine) refuse(st *enginemux.Stream, p wire.Purpose, opID string) {
-	e.answer(st, p, engineops.Reply{Schema: 1, OpID: opID, Result: engineops.NotApplied, Reason: engineops.Invalid})
+	e.answer(st, p, engine.Reply{Schema: 1, OpID: opID, Result: engine.OpsNotApplied, Reason: engine.OpsInvalid})
 }
 
 // serveEvents answers a subscription and pushes the feed after q.After, and
 // every event emitted later, until the stream or the fake ends.
-func (e *Engine) serveEvents(ctx context.Context, st *enginemux.Stream, q engineevents.Subscribe) {
+func (e *Engine) serveEvents(ctx context.Context, st *enginemux.Stream, q engine.EventsSubscribe) {
 	e.mu.Lock()
 	boot, last := e.boot, uint64(len(e.feed))
 	e.mu.Unlock()
-	e.answer(st, sfcp.EngineEvents, engineevents.Subscribed{Reply: engineops.Reply{Schema: 1, OpID: q.OpID, Result: engineops.Applied}, Boot: boot, Last: last})
+	e.answer(st, sfcp.EngineEvents, engine.EventsSubscribed{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied}, Boot: boot, Last: last})
 	after := min(q.After, last)
 	for ctx.Err() == nil {
 		e.mu.Lock()
-		pending, wake := e.feed[after:], e.feedWake
+		gone := e.feedGone
+		pending, wake := e.feed[max(after, gone):], e.feedWake
 		e.mu.Unlock()
+		if after < gone {
+			// Records the engine trimmed: say so once and go on after them,
+			// as sfed's feed reports a Gap.
+			b := engine.EventsBatch{Boot: boot, Gap: &engine.EventsRange{From: after + 1, To: gone}, Records: []engine.EventsRecord{}}
+			if !e.push(st, b) {
+				return
+			}
+			after = gone
+			continue
+		}
 		if len(pending) == 0 {
 			select {
 			case <-wake:
@@ -190,19 +218,35 @@ func (e *Engine) serveEvents(ctx context.Context, st *enginemux.Stream, q engine
 			continue
 		}
 		pending = pending[:min(len(pending), 200)]
-		b := engineevents.Batch{Boot: boot}
+		b := engine.EventsBatch{Boot: boot}
 		for i, ev := range pending {
-			b.Records = append(b.Records, engineevents.Record{Seq: after + uint64(i) + 1, Boot: boot, Event: ev})
+			b.Records = append(b.Records, engine.EventsRecord{Seq: after + uint64(i) + 1, Boot: boot, Event: ev})
 		}
-		raw, err := json.Marshal(b)
-		if err != nil {
-			return
-		}
-		if engineCodec.WriteFrame(st, wire.Frame{Purpose: sfcp.EngineEvents, Kind: 16, Request: st.ID(), Fields: []wire.Field{{Tag: 1, Required: true, Value: raw}}}) != nil {
+		if !e.push(st, b) {
 			return
 		}
 		after += uint64(len(pending))
 	}
+}
+
+// push sends one kind 16 batch.
+func (e *Engine) push(st *enginemux.Stream, b engine.EventsBatch) bool {
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return false
+	}
+	return engineCodec.WriteFrame(st, wire.Frame{Purpose: sfcp.EngineEvents, Kind: 16, Request: st.ID(), Fields: []wire.Field{{Tag: 1, Required: true, Value: raw}}}) == nil
+}
+
+// DropEvents trims the feed's records up to seq upto, as sfed's feed drops
+// its oldest records: a reader after them gets a Gap and should read the
+// current state again.
+func (e *Engine) DropEvents(upto uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.feedGone = max(e.feedGone, min(upto, uint64(len(e.feed))))
+	close(e.feedWake)
+	e.feedWake = make(chan struct{})
 }
 
 // serveBulk answers one bulk of queued lines after `after` (at least one,
@@ -212,7 +256,7 @@ func (e *Engine) serveBulk(st *enginemux.Stream, request []byte, opID, ref strin
 	c := e.lookupContainer(ref)
 	if c == nil {
 		e.mu.Unlock()
-		e.answer(st, sfcp.EngineLog, engineops.Reply{Schema: 1, OpID: opID, Result: engineops.NotApplied, Reason: engineops.NotFound})
+		e.answer(st, sfcp.EngineLog, engine.Reply{Schema: 1, OpID: opID, Result: engine.OpsNotApplied, Reason: engine.OpsNotFound})
 		return
 	}
 	var body []byte
@@ -234,14 +278,14 @@ func (e *Engine) serveBulk(st *enginemux.Stream, request []byte, opID, ref strin
 	live := c.State.Running
 	e.mu.Unlock()
 	type reply struct {
-		engineops.Reply
+		engine.Reply
 		Count       int
 		First, Last uint64
-		Gap         *engineevents.Range
+		Gap         *engine.EventsRange
 		Live        bool
 		Size        int
 	}
-	e.answer(st, sfcp.EngineLog, reply{Reply: engineops.Reply{Schema: 1, OpID: opID, Result: engineops.Applied}, Count: count, First: first, Last: last, Live: live, Size: len(body)})
+	e.answer(st, sfcp.EngineLog, reply{Reply: engine.Reply{Schema: 1, OpID: opID, Result: engine.OpsApplied}, Count: count, First: first, Last: last, Live: live, Size: len(body)})
 	header := sha256.Sum256(request)
 	var off uint64
 	for r := bytes.NewReader(body); r.Len() > 0; {

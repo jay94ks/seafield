@@ -35,6 +35,10 @@ func Alive(pidfd int) error {
 	}
 	fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
 	n, err := unix.Poll(fds, 0)
+	for errors.Is(err, unix.EINTR) {
+		// A Go runtime signal, not an answer: ask again.
+		n, err = unix.Poll(fds, 0)
+	}
 	if err != nil {
 		return errors.Join(ErrIdentity, err)
 	}

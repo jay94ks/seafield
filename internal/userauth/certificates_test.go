@@ -125,6 +125,22 @@ func TestCertificatePutSignedNotBeforeUpload(t *testing.T) {
 	if at := operationTime(control.Change{Action: "begin-image-build", Payload: start}, 1_000_000); at != 1_000_007 {
 		t.Fatal("behind the build plan", at)
 	}
+	// lab 2026-11-30: an empty-node drain and a first gateways set were
+	// refused invalid when the CLI clock was behind the plan/evidence time.
+	drain, err := json.Marshal(control.NodeDrainChange{At: 1_000_004, ID: "jay3", Operation: "op"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := operationTime(control.Change{Action: "drain-node", Payload: drain}, 1_000_000); at != 1_000_004 {
+		t.Fatal("behind the drain plan", at)
+	}
+	gateways, err := json.Marshal(control.NodeGatewaysChange{Node: "vps1", Evidence: &control.NodeGatewaysEvidence{At: 1_000_003}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := operationTime(control.Change{Action: "set-node-gateways", Payload: gateways}, 1_000_000); at != 1_000_003 {
+		t.Fatal("behind the gateway evidence", at)
+	}
 	if at := operationTime(control.Change{Action: "add-domain", Payload: payload}, 1_000_000); at != 1_000_000 {
 		t.Fatal("other action", at)
 	}
@@ -135,7 +151,7 @@ func TestCertificatePutSignedNotBeforeUpload(t *testing.T) {
 // being refused for good as signed before its session.
 func TestOperationSignedNotBeforeSession(t *testing.T) {
 	_, c, session, _ := journalFixture(t)
-	raw, _ := control.ChangeBytes("add-domain", session.User, 1, control.DomainChange{Name: "example.com"})
+	raw, _ := control.ChangeBytes("set-acme-responder", session.User, 1, control.ACMEResponderChange{Address: "10.0.0.5:8402"})
 	var change control.Change
 	_ = json.Unmarshal(raw, &change)
 	at := signingTime(change, session, session.IssuedAt-5)

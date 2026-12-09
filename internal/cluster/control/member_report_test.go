@@ -22,8 +22,8 @@ func TestInstalledAckRelayRequiresCurrentControlAndTargetProof(t *testing.T) {
 		copy(p[:], k.Public().(ed25519.PublicKey))
 		return p
 	}
-	genesis := config.Peer{ID: "source", Key: hex.EncodeToString(a.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8001", Voter: true}
-	target := config.Peer{ID: "target", Key: hex.EncodeToString(b.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8002"}
+	genesis := config.Peer{ID: "source", Name: "source", Key: hex.EncodeToString(a.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8001", Voter: true}
+	target := config.Peer{ID: "target", Name: "target", Key: hex.EncodeToString(b.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:8002"}
 	p := Policy{Cluster: [32]byte{71}, BootstrapKey: [32]byte{72}, TrustRoot: public(a), Genesis: genesis}
 	d, _ := membership.New(p.Cluster, genesis)
 	d, _ = d.Invite(target, "join-target", nil)
@@ -58,11 +58,11 @@ func TestInstalledAckRelayRequiresCurrentControlAndTargetProof(t *testing.T) {
 		{"installed control relay", a, nil, state.Applied},
 		{"target direct report", b, nil, state.Applied},
 		{"unapproved relay", foreign, nil, state.Forbidden},
-		{"wrong target signature", a, func(ack *membership.Ack) { ack.Signature = ed25519.Sign(a, membership.AckBytes(*ack)) }, state.ConditionFailed},
+		{"wrong target signature", a, func(ack *membership.Ack) { ack.Signature = ed25519.Sign(a, membership.AckBytes(*ack)) }, state.NotMet},
 		{"foreign cluster", a, func(ack *membership.Ack) {
 			ack.Cluster = [32]byte{99}
 			ack.Signature = ed25519.Sign(b, membership.AckBytes(*ack))
-		}, state.ConditionFailed},
+		}, state.NotMet},
 		{"wrong target", a, func(ack *membership.Ack) {
 			ack.Node = "other"
 			ack.Signature = ed25519.Sign(b, membership.AckBytes(*ack))

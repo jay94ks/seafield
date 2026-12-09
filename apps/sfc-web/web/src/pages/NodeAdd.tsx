@@ -3,6 +3,7 @@
 // 노드 › 노드 추가 마법사 (UI-13, 캔버스 NodeAdd · NodeAddIx). 시스템 관리자 전용.
 // 계약: docs/reference/web-api.md "노드 추가 (UI-13)". 가입 명부·초대 서명·승인 판단은 sfcd가 맡고 웹은 아무것도 저장하지 않는다.
 // 진행 단계는 GET /nodes 행의 join(invited → learner → ready → promoting → active)에서 읽는다. 창을 닫았다가 다시 열어도 이어진다.
+import { nodeName } from '../lib/nodeNames';
 import { useState, type ReactNode } from 'react';
 import { API_MODE, ApiError, api, apiUrl } from '../api/client';
 import { invitationPath, invitationSummary, nodesOverview } from '../api/endpoints';
@@ -117,7 +118,7 @@ export function AddServerWizard({ initial, onClose }: { initial?: string; onClos
       a.click();
     }
     setGot(true);
-    toast(tr('{node} 초대 파일을 내려받았습니다. 웹은 보관하지 않으며, 다시 받으면 같은 내용입니다.', { node }));
+    toast(tr('{node} 초대 파일을 내려받았습니다. 웹은 보관하지 않으며, 다시 받으면 같은 내용입니다.', { node: nodeName(node) }));
   };
   const copyInvite = async () => {
     if (!node) return;
@@ -151,13 +152,13 @@ export function AddServerWizard({ initial, onClose }: { initial?: string; onClos
               {tr('나중에 이어 하기')}</button>
           )}
           <button type="button" className="btn primary" onClick={() => (inProgress ? setLeaving(true) : onClose())}>
-            {tr('닫기')}</button>
+            {inProgress ? tr('닫기') : tr('취소')}</button>
         </>
       }
     >
       <div className="col" style={{ gap: 18 }}>
         <Step n={1} done={s2 || ok} title={tr('새 노드에서 노드 신원 만들기')} where={tr('새 노드{p0}', { p0: id ? ` (${id})` : '' })}>
-          <Cmd text="sfcli identity create /var/lib/sfc/identity" who={id || undefined} />
+          <Cmd text="sfcd identity create /var/lib/sfc/identity" who={id || undefined} />
           <span className="muted small">{tr('출력된 64자리 공개키 HEX를 아래 칸에 붙여 넣으세요. 개인키는 새 노드에 그대로 둡니다.')}</span>
         </Step>
         <Step n={2} done={s2} title={tr('가입 승인 (투표권 없음)')} where={tr('웹에서 · 시스템 관리자')}>
@@ -189,7 +190,7 @@ export function AddServerWizard({ initial, onClose }: { initial?: string; onClos
                   {m.busy ? tr('보내는 중…') : tr('가입 승인')}
                 </button>
               </div>
-              <Cmd text={`sfcli node add ${f.id || tr('<이름>')} \\\n  --endpoint ${f.endpoint || '<host:port>'} \\\n  --public-key ${f.key || tr('<공개키>')} \\\n  --join-id ${joinId || tr('<가입 ID>')}`} />
+              <Cmd text={`sfcli node add ${f.id || tr('<이름>')} \\\n  --endpoint ${f.endpoint || '<host:port>'} \\\n  --public-key ${f.key || tr('<공개키>')} \\\n  --id ${joinId || tr('<가입 ID>')}`} />
               {m.error !== undefined && (m.error instanceof ApiError && m.error.code === 'exists' ? <div className="note er small">{tr('이미 쓰는 이름·공개키·접속 주소·가입 ID입니다. 다른 값을 고르세요.')}</div> : <MutationError error={m.error} />)}
               {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && done())} />}
             </>
@@ -205,7 +206,7 @@ export function AddServerWizard({ initial, onClose }: { initial?: string; onClos
           </div>
           <span className="muted small">
             {tr('초대 파일은 그대로 새 노드의')}{' '}<span className="mono">/etc/sfc/{file}</span>{tr('로 옮깁니다. 내용을 고치거나 설명을 덧붙이지 마세요.')}</span>
-          <Cmd text={`sfcli node invitation ${id || tr('<이름>')} > ${file}`} />
+          <Cmd text={`sfcli node invite ${id || tr('<이름>')} --out ${file}`} />
         </Step>
         <Step n={4} done={past('learner')} title={tr('새 노드에서 가입하고 실행')} where={tr('새 노드{p0}', { p0: id ? ` (${id})` : '' })}>
           <Cmd

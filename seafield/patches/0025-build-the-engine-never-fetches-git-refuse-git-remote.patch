@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 15:16:57 +0000
-Subject: [PATCH 25/32] build: the engine never fetches git; refuse git remote
+Subject: [PATCH 25/40] build: the engine never fetches git; refuse git remote
  contexts and Dockerfile ADD of a git URL
 
 Both paths ran the git executable on the host and went around sfcd's

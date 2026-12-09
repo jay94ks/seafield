@@ -13,5 +13,5 @@ COPY --from=go /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
-		binutils ca-certificates gcc git libc6-dev libseccomp-dev linux-libc-dev make pkg-config python3 \
+		binutils ca-certificates cmake gcc git libc6-dev libseccomp-dev linux-libc-dev make pkg-config python3 \
 	&& rm -rf /var/lib/apt/lists/*

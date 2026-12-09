@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,12 +31,7 @@ func verifyRealVaultReplacementWriter(t *testing.T, ctx context.Context, root st
 	if !ok || w.Status() != "Unknown" || w.Writer.Key != original.Identity.Public || puts.Load() != 1 {
 		t.Fatal("original real provider Unknown")
 	}
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-b", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "replacement-state"), filepath.Join(root, "replacement-key")

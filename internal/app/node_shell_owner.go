@@ -260,12 +260,19 @@ func (r *Runtime) advanceNodeShellReadiness(ctx context.Context, view nodeShellO
 	}
 	var sequence uint64 = 1
 	var last int64
+	recorded := false
 	for _, ready := range view.Book.Readiness {
 		if ready.Node == m.node {
 			sequence, last = ready.Sequence+1, ready.At
+			recorded = ready.Ready == m.prepared && ready.Sudo == allowSudo && ready.PolicyRevision == view.Book.Policy.Revision
 		}
 	}
-	if m.prepared && m.preparedRevision == view.Book.Policy.Revision && time.Now().Unix()-last < 10 {
+	// A recorded report this process made for the current policy is
+	// refreshed every 10s, ready or not. A not-ready node used to report on
+	// every pass, and each report is a write to the node shell book that
+	// wakes the next pass (lab 2026-12-06: the book moved several times a
+	// second, so node key approvals sent at the read revision were refused).
+	if recorded && m.preparedRevision == view.Book.Policy.Revision && time.Now().Unix()-last < 10 {
 		return nil
 	}
 	ready := m.native.Prepare(ctx, allowSudo)

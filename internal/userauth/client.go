@@ -13,12 +13,14 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"math"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -28,16 +30,30 @@ type Error struct {
 	Code  string
 	Phase sfcp.Phase
 	Cause error
-	stage string
+	// Refusal is the server's reason, when it sent one.
+	Refusal *api.Refusal
+	stage   string
 }
 
 func (e *Error) Error() string {
+	if e.Code == "transport" && e.stage == "dial" && errors.Is(e.Cause, sfcp.ErrPeerKeyChanged) {
+		// Only the key differs: say what to do instead of a bare "closed".
+		return "user request: the node answered with another key than this context trusts; " +
+			"if it rotated its key or was reinstalled, forget the old key with " +
+			"'sfcli context trust NAME --forget NODE' and trust the new one with 'sfcli context trust NAME'"
+	}
 	if e.Code == "transport" && e.stage != "" {
 		return fmt.Sprintf("user request: transport (stage=%s cause=%s phase=%d)", e.stage, transportCause(e.Cause), e.Phase)
 	}
 	var input *deployment.InputError
-	if e.Code == "invalid" && errors.As(e.Cause, &input) && validInputCode(input.Code) {
-		return "user request: invalid (" + input.Code + ")"
+	if (e.Code == "invalid" || e.Code == "conflict") && errors.As(e.Cause, &input) && validInputCode(input.Code) {
+		return "user request: " + e.Code + " (" + input.Code + ")"
+	}
+	if e.Code == "unavailable" && e.Refusal != nil && errors.As(e.Cause, &input) && validInputCode(input.Code) {
+		return "user request: " + e.Code + " " + input.Code + " (" + e.Refusal.Text() + ")"
+	}
+	if e.Refusal != nil {
+		return "user request: " + e.Code + " (" + e.Refusal.Text() + ")"
 	}
 	return "user request: " + e.Code
 }
@@ -82,6 +98,11 @@ type Client struct {
 	// TrustIssuer records a session issuer that a pinned node vouched for
 	// when it relayed a login (see KeyLogin); nil refuses such a login.
 	TrustIssuer func(sfcp.Peer) error
+	// SessionLifetime is the session length in seconds a login asks for
+	// (sfcli 300, sfc-web 1800; access.SessionLifetime cuts it). 0 asks
+	// none and gets MaxSessionSeconds, as does a cluster without
+	// account-session-renew-v1.
+	SessionLifetime int64
 }
 
 func (c Client) exchange(ctx context.Context, target sfcp.Peer, makeEnvelope func(*sfcp.Session) (Envelope, error), redirect bool) (Reply, sfcp.Peer, error) {
@@ -96,7 +117,9 @@ func (c Client) exchangePurpose(ctx context.Context, target sfcp.Peer, makeEnvel
 		return Reply{}, target, sfcp.ErrAdmission
 	}
 	retried := false
-	for attempt := 0; attempt < 2; attempt++ {
+	// tried: peers that answered not-leader, so a redirect never loops.
+	tried := map[string]bool{}
+	for attempt := 0; attempt < 2+len(c.Peers); attempt++ {
 		conn, err := c.Mesh.Dial(ctx, target)
 		if err != nil {
 			return Reply{}, target, &Error{Code: "transport", Phase: sfcp.NotSent, Cause: err, stage: "dial"}
@@ -152,22 +175,45 @@ func (c Client) exchangePurpose(ctx context.Context, target sfcp.Peer, makeEnvel
 		if reply.Code == "ok" {
 			return reply, target, nil
 		}
-		if reply.Code == "not-leader" && redirect && attempt == 0 && reply.Leader != "" && reply.Leader != target.ID {
-			found := false
-			for _, peer := range c.Peers {
-				if peer.ID == reply.Leader {
-					target, found = peer, true
-					break
-				}
-			}
-			if found {
+		if reply.Code == "not-leader" && redirect {
+			// Go to the named leader when the context pins it; otherwise to
+			// another pinned node, which may serve the login itself (any
+			// voter holding the record), so a leader the context does not
+			// know does not end the login. Nothing secret is sent before a
+			// ticket, so asking another pinned node is safe.
+			tried[target.ID] = true
+			if next, ok := c.redirectTarget(reply.Leader, tried); ok {
+				target = next
 				continue
 			}
 		}
 		phase := lifetime.Abandon().Phase()
-		return reply, target, &Error{Code: reply.Code, Phase: phase, Cause: appPlanInputCause(reply)}
+		var why *api.Refusal
+		if reply.Refusal != nil && reply.Refusal.Valid() {
+			why = reply.Refusal
+		}
+		return reply, target, &Error{Code: reply.Code, Phase: phase, Cause: appPlanInputCause(reply), Refusal: why}
 	}
 	return Reply{}, target, errors.New("user leader redirect exhausted")
+}
+
+// redirectTarget picks the next pinned node after a not-leader reply: the
+// named leader when pinned and not yet tried, else the first untried pinned
+// node.
+func (c Client) redirectTarget(leader string, tried map[string]bool) (sfcp.Peer, bool) {
+	if leader != "" && !tried[leader] {
+		for _, peer := range c.Peers {
+			if peer.ID == leader {
+				return peer, true
+			}
+		}
+	}
+	for _, peer := range c.Peers {
+		if !tried[peer.ID] {
+			return peer, true
+		}
+	}
+	return sfcp.Peer{}, false
 }
 
 // Prepare obtains a current root CAS, then signs ONE immutable intent. The
@@ -187,7 +233,11 @@ func (c Client) Prepare(ctx context.Context, target sfcp.Peer, session access.Se
 			return control.UserOperation{}, err
 		}
 		if page.GatewayCheckError != "" {
-			return control.UserOperation{}, &Error{Code: "invalid", Cause: access.ErrInvalid}
+			why := page.GatewayCheckError
+			if len(why) > 400 {
+				why = why[:400]
+			}
+			return control.UserOperation{}, fmt.Errorf("node %s refused the gateway settings: %s: %w", q.Node, why, &Error{Code: "invalid", Cause: access.ErrInvalid})
 		}
 		if page.GatewayEvidence == nil {
 			return control.UserOperation{}, sfcp.ErrAdmission
@@ -195,12 +245,61 @@ func (c Client) Prepare(ctx context.Context, target sfcp.Peer, session access.Se
 		q.Evidence = page.GatewayEvidence
 		change.Payload, _ = json.Marshal(q)
 	}
+	// People name nodes; the signed change holds their ids (N3).
+	change, err := c.resolveChangeNodes(ctx, target, session, change)
+	if err != nil {
+		return control.UserOperation{}, err
+	}
+	return c.prepareResolved(ctx, target, session, id, change)
+}
+
+func (c Client) prepareResolved(ctx context.Context, target sfcp.Peer, session access.Session, id string, change control.Change) (control.UserOperation, error) {
 	key := control.CommandKey(change.Action)
+	before := time.Now()
 	view, err := c.Whoami(ctx, target, session)
 	if err != nil {
 		return control.UserOperation{}, err
 	}
+	if err := checkClock(view, before, time.Now()); err != nil {
+		return control.UserOperation{}, err
+	}
 	return c.prepareOperation(session, id, change, view.ModuleEpoch, view.Root(key), signingTime(change, session, time.Now().Unix()))
+}
+
+// ClockSkewError: this computer's clock and the cluster's differ by more
+// than the cluster's clock skew window (devel/design/clock-skew.md), so
+// nothing is signed. Skew is the cluster's clock minus this computer's.
+type ClockSkewError struct {
+	Skew   time.Duration
+	Window time.Duration
+}
+
+func (e *ClockSkewError) Error() string {
+	d, dir := e.Skew, "behind"
+	if d < 0 {
+		d, dir = -d, "ahead of"
+	}
+	return fmt.Sprintf("clock skew: this computer's clock is %s %s the cluster's, and the cluster allows %s; fix this computer's clock (NTP) and try again", d.Round(time.Second), dir, e.Window)
+}
+
+// checkClock compares the server time a Whoami reply carries with this
+// computer's clock read just before the request (sent) and just after the
+// reply (received): the server's time lies between them, so only a
+// difference beyond the window plus the round trip is reported. An old
+// server sends no time and is not checked.
+func checkClock(view api.WhoamiReply, sent, received time.Time) error {
+	if view.Now <= 0 || !access.ValidClockSkew(view.ClockSkew) {
+		return nil
+	}
+	access.SetProcessClockSkew(view.ClockSkew)
+	server, window := time.UnixMilli(view.Now), time.Duration(view.ClockSkew)*time.Second
+	switch {
+	case server.Sub(received) > window:
+		return &ClockSkewError{Skew: server.Sub(received), Window: window}
+	case sent.Sub(server) > window:
+		return &ClockSkewError{Skew: server.Sub(sent), Window: window}
+	}
+	return nil
 }
 
 // signingTime is the time Prepare signs an operation at: operationTime, but
@@ -215,9 +314,9 @@ func signingTime(change control.Change, session access.Session, now int64) int64
 // operationTime is the time an operation is signed at. Some payloads carry
 // a time a server stamped with its own clock (a sealed certificate's
 // UploadedAt, a build plan's At, a frozen draft's or saved Git plan's
-// CreatedAt), and sfcd refuses the operation when it is signed before that
+// CreatedAt, a node drain plan's At, gateway evidence's At), and sfcd refuses the operation when it is signed before that
 // time. This computer's clock may be a few seconds behind the servers (an
-// unsynced admin PC or WSL, see access.MaxClockSkewSeconds), so such an
+// unsynced admin PC or WSL, see access.ClockSkew()), so such an
 // operation is never signed before the stamped time.
 func operationTime(change control.Change, now int64) int64 {
 	var stamped uint64
@@ -241,6 +340,16 @@ func operationTime(change control.Change, now int64) int64 {
 		var q control.ImageBuildGitPublish
 		if json.Unmarshal(change.Payload, &q) == nil {
 			stamped = q.Saved.Plan.CreatedAt
+		}
+	case "drain-node":
+		var q control.NodeDrainChange
+		if json.Unmarshal(change.Payload, &q) == nil && q.At > 0 {
+			stamped = uint64(q.At)
+		}
+	case "set-node-gateways":
+		var q control.NodeGatewaysChange
+		if json.Unmarshal(change.Payload, &q) == nil && q.Evidence != nil && q.Evidence.At > 0 {
+			stamped = uint64(q.Evidence.At)
 		}
 	}
 	if stamped > uint64(now) && stamped <= math.MaxInt64 {
@@ -268,7 +377,7 @@ func (c Client) prepareOperation(session access.Session, id string, change contr
 		return control.UserOperation{}, sfcp.ErrAdmission
 	}
 	op.Signature = ed25519.Sign(c.Self.Private, control.OperationBytes(op))
-	_, err := op.Command()
+	_, err := op.SignedCommand()
 	return op, err
 }
 
@@ -386,15 +495,52 @@ func (c Client) expired(session access.Session) bool {
 	return session.ExpiresAt <= time.Now().Unix() && c.verifyAt(session, session.ExpiresAt-1) == nil
 }
 
+// trustsIssuer reports whether this context still trusts the node that
+// issued session.
+func (c Client) trustsIssuer(session access.Session) bool {
+	for _, peer := range c.Peers {
+		if [32]byte(peer.Key) == session.Issuer {
+			return true
+		}
+	}
+	return false
+}
+
+// issuedBySelf is c also trusting the node that issued session: it checks
+// only that a stored session is intact and was signed by its own issuer.
+// It never authorizes a request; Verify still needs a trusted issuer.
+func (c Client) issuedBySelf(session access.Session) Client {
+	if c.trustsIssuer(session) {
+		return c
+	}
+	c.Peers = append(slices.Clone(c.Peers), sfcp.Peer{Policy: sfcp.Policy{Key: sfcp.Identity(session.Issuer)}})
+	return c
+}
+
+// stale reports a stored session that can no longer be used but is not
+// damaged: its time passed, or this context no longer trusts the node
+// that issued it (the node rotated its key or was reinstalled and was
+// trusted again, or was forgotten). Login replaces it; logout only
+// closes it locally.
+func (c Client) stale(session access.Session) bool {
+	if c.expired(session) {
+		return true
+	}
+	if c.trustsIssuer(session) {
+		return false
+	}
+	own := c.issuedBySelf(session)
+	return own.Verify(session) == nil || own.expired(session)
+}
+
 func (c Client) verifyAt(session access.Session, now int64) error {
 	if c.Self == nil || c.Cluster == ([32]byte{}) {
 		return sfcp.ErrAdmission
 	}
-	trusted := false
-	for _, peer := range c.Peers {
-		trusted = trusted || [32]byte(peer.Key) == session.Issuer
-	}
-	if !trusted || session.Schema != 1 || session.Cluster != c.Cluster || session.Key != c.Self.Public || session.IssuerEpoch != 1 || session.IssuedAt > now+access.MaxClockSkewSeconds || session.ExpiresAt <= now || session.ExpiresAt-session.IssuedAt > access.MaxSessionSeconds || session.ExpiresAt <= session.IssuedAt || !ed25519.Verify(ed25519.PublicKey(session.Issuer[:]), access.SessionBytes(session), session.Signature) {
+	trusted := c.trustsIssuer(session)
+	// This computer does not know the cluster's window before it asks
+	// (Prepare checks it), so it takes the widest one a cluster may set.
+	if !trusted || session.Schema != 1 || session.Cluster != c.Cluster || session.Key != c.Self.Public || session.IssuerEpoch != 1 || session.IssuedAt > now+access.ClockSkewMaxSeconds || session.ExpiresAt <= now || session.ExpiresAt-session.IssuedAt > access.MaxSessionSeconds || session.ExpiresAt <= session.IssuedAt || !ed25519.Verify(ed25519.PublicKey(session.Issuer[:]), access.SessionBytes(session), session.Signature) {
 		return sfcp.ErrAdmission
 	}
 	if session.Approval != nil && session.Approval.VerifyBinding(session) != nil {
@@ -425,7 +571,7 @@ func (e *UntrustedSourceError) Is(target error) bool { return target == sfcp.Err
 // or else a member that members (the pinned node's member list) shows as a
 // full voting member with the same key and address.
 func (c Client) verifyNodeInvitation(inv membership.Invitation, node string, members []membership.Entry) error {
-	if inv.Target.ID != node {
+	if inv.Target.ID != node && string(config.PeerName(inv.Target)) != node {
 		return sfcp.ErrAdmission
 	}
 	var source [32]byte

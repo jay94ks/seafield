@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 )
 
 func TestClusterOwnedScopeShape(t *testing.T) {
@@ -41,5 +42,32 @@ func TestClusterImagesScopeShape(t *testing.T) {
 	}
 	if authorizeScope(access.Catalog{}, "admin", s, "node-a") == nil {
 		t.Fatal("a person may act on an image store")
+	}
+}
+
+// The default storage root lists no tenants (AllTenants), and a fixed Volume
+// registered on it must still open: the owner's root check once used the
+// Tenants list and left such a registration in Creating forever.
+func TestFixedRootUsableOnDefaultRoot(t *testing.T) {
+	cluster, key := [32]byte{1}, [32]byte{2}
+	def := nodestorage.DefaultDefinition("node-a", key, "/var/lib/sfc-storage")
+	root := nodestorage.Root{Definition: def, Generation: 5, Attestation: &nodestorage.RootFact{Schema: 1}}
+	ref := root.Reference(cluster)
+	if !fixedRootUsable(root, cluster, ref, "vt") {
+		t.Fatal("default (all tenants) root refused a tenant")
+	}
+	listed := root
+	listed.Definition = nodestorage.Definition{Node: "node-a", Key: key, ID: "lab", Path: "/srv/lab", Tenants: []string{"vt"}}
+	if !fixedRootUsable(listed, cluster, listed.Reference(cluster), "vt") || fixedRootUsable(listed, cluster, listed.Reference(cluster), "other") {
+		t.Fatal("listed root policy changed")
+	}
+	closed := root
+	closed.Draining = true
+	if fixedRootUsable(closed, cluster, ref, "vt") {
+		t.Fatal("draining root usable")
+	}
+	root.Attestation = nil
+	if fixedRootUsable(root, cluster, ref, "vt") {
+		t.Fatal("unattested root usable")
 	}
 }

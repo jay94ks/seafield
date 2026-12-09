@@ -9,7 +9,7 @@ import (
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/firewall"
 	"github.com/jay94ks/seafield/internal/imagebuild"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/tenancy"
@@ -35,9 +35,26 @@ func normalizedPayload[T any](raw []byte) (json.RawMessage, error) {
 	return b, err
 }
 
+// inputLimit is the largest change document an action takes: an app part
+// carries a binary chunk, an ingress tree change a delta of up to 256 ops
+// (static bodies included), a dns record its txt slots; everything else is ordinary metadata.
+func inputLimit(action string) int {
+	switch action {
+	case "put-app-part":
+		return 48 << 10
+	case IngressTreeChangeAction, IngressSlotControlAction, IngressACMEAction:
+		return 64 << 10
+	case DNSRecordAddAction, DNSRecordSetAction, DNSSlotAddAction, DNSSlotSetAction:
+		// A record of long txt slots; a record whose slots pass 64KiB
+		// together is built by slot-add after a smaller record-add.
+		return 64 << 10
+	}
+	return 32 << 10
+}
+
 func InputChange(raw []byte, principal string) (Change, error) {
-	d, err := schema.InputLimit[ChangeDocument](raw, 48<<10)
-	if err != nil || d.Schema != 1 || principal == "" || len(raw) > 32<<10 && d.Action != "put-app-part" {
+	d, err := schema.InputLimit[ChangeDocument](raw, 64<<10)
+	if err != nil || d.Schema != 1 || principal == "" || len(raw) > inputLimit(d.Action) {
 		return Change{}, schema.ErrInput
 	}
 	if !explicitFields(d.Action, d.Payload) {
@@ -55,6 +72,19 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[NodeShellOpen](d.Payload)
 	case "close-node-shell":
 		payload, err = normalizedPayload[NodeShellClose](d.Payload)
+	case "request-node-key":
+		var q NodeKeyRequest
+		if q, err = schema.Input[NodeKeyRequest](d.Payload); err == nil {
+			// Stored as "type base64": the node adds its own name.
+			if public, _, ok := NormalizeNodeKey(q.PublicKey); ok {
+				q.PublicKey = public
+				payload, err = json.Marshal(q)
+			} else {
+				err = schema.ErrInput
+			}
+		}
+	case "approve-node-key", "deny-node-key", "extend-node-key", "revoke-node-key":
+		payload, err = normalizedPayload[NodeKeySelection](d.Payload)
 	case ImageBuildCachePruneAction:
 		payload, err = normalizedPayload[ImageBuildCachePruneChange](d.Payload)
 	case "begin-image-build":
@@ -99,8 +129,6 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[RegistryPut](d.Payload)
 	case "start-registry", "stop-registry", "delete-registry":
 		payload, err = normalizedPayload[RegistrySelection](d.Payload)
-	case "set-registry-ingress":
-		payload, err = normalizedPayload[RegistryIngressSet](d.Payload)
 	case "set-lifecycle-policy":
 		payload, err = normalizedPayload[checker.TenantPolicy](d.Payload)
 	case "put-lifecycle-script":
@@ -174,7 +202,7 @@ func InputChange(raw []byte, principal string) (Change, error) {
 	case "rotate-app-history":
 		payload, err = normalizedPayload[AppHistorySelection](d.Payload)
 	case "prune-node-images":
-		payload, err = normalizedPayload[imagecache.Change](d.Payload)
+		payload, err = normalizedPayload[images.CacheChange](d.Payload)
 	case "set-cluster-firewall":
 		payload, err = normalizedPayload[firewall.Delta](d.Payload)
 	case "set-diagnostics-read":
@@ -185,10 +213,30 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[EgressChange](d.Payload)
 	case "set-tenant-registry-sources":
 		payload, err = normalizedPayload[TenantRegistrySourcesChange](d.Payload)
+	case "set-image-merge":
+		payload, err = normalizedPayload[ImageMergeChange](d.Payload)
+	case AddBackupStoreAction:
+		payload, err = normalizedPayload[BackupStoreAdd](d.Payload)
+	case SetBackupStoreAction:
+		payload, err = normalizedPayload[BackupStoreSet](d.Payload)
+	case RemoveBackupStoreAction:
+		payload, err = normalizedPayload[BackupStoreSelection](d.Payload)
 	case DNSUpstreamsAction:
 		payload, err = normalizedPayload[DNSUpstreamsChange](d.Payload)
+	case "ingress-tree-change", "ingress-slot-control", "ingress-acme-reserve":
+		var v IngressTreeChange
+		if v, err = schema.InputLimit[IngressTreeChange](d.Payload, 64<<10); err == nil {
+			payload, err = json.Marshal(v)
+		}
+	case DNSRecordAddAction, DNSRecordSetAction, DNSRecordRemoveAction, DNSSlotAddAction, DNSSlotSetAction, DNSSlotRemoveAction, DNSRecordsClearAction:
+		var v DNSRecordsChange
+		if v, err = schema.InputLimit[DNSRecordsChange](d.Payload, 64<<10); err == nil {
+			payload, err = json.Marshal(v)
+		}
 	case "reconnect-tunnel":
 		payload, err = normalizedPayload[TunnelChange](d.Payload)
+	case NodeCleanupAction:
+		payload, err = normalizedPayload[NodeCleanupChange](d.Payload)
 	case "raft-compact":
 		payload, err = normalizedPayload[CompactChange](d.Payload)
 	case "cluster-backup":
@@ -255,12 +303,28 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[access.VolumeFileFolderGrant](d.Payload)
 	case "put-user":
 		payload, err = normalizedPayload[access.User](d.Payload)
+	case "delete-user": // DeleteUserAction
+		payload, err = normalizedPayload[access.UserDelete](d.Payload)
 	case "set-account-scope":
 		payload, err = normalizedPayload[access.AccountScope](d.Payload)
 	case "issue-initial-credential":
 		payload, err = normalizedPayload[credentials.InitialFact](d.Payload)
+	case "set-compat-password": // SetCompatPasswordAction
+		payload, err = normalizedPayload[credentials.CompatFact](d.Payload)
+	case "delete-compat-credential": // DeleteCompatCredentialAction
+		payload, err = normalizedPayload[access.CompatCredentialDelete](d.Payload)
+	case "add-compat-token": // AddCompatTokenAction
+		payload, err = normalizedPayload[access.CompatTokenChange](d.Payload)
+	case "add-compat-federation": // AddCompatFederationAction
+		payload, err = normalizedPayload[access.CompatFederationChange](d.Payload)
+	case "change-compat-federation-keys": // ChangeCompatFederationKeysAction
+		payload, err = normalizedPayload[access.CompatFederationKeys](d.Payload)
 	case "set-node-cli-policy":
 		payload, err = normalizedPayload[NodeCLIChange](d.Payload)
+	case "set-access-policy": // AccessPolicyAction
+		payload, err = normalizedPayload[access.AccessPolicyChange](d.Payload)
+	case "set-clock-skew": // ClockSkewAction
+		payload, err = normalizedPayload[ClockSkewChange](d.Payload)
 	case "create-tenant":
 		payload, err = normalizedPayload[TenantID](d.Payload)
 	case "begin-tenant-retirement", "finish-tenant-retirement":
@@ -305,6 +369,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[NetworkJoin](d.Payload)
 	case "set-network-toggle":
 		payload, err = normalizedPayload[NetworkToggleSet](d.Payload)
+	case "set-network-packet-queue":
+		payload, err = normalizedPayload[NetworkPacketQueueSet](d.Payload)
 	case "plan-network-change":
 		payload, err = normalizedPayload[NetworkChangePlan](d.Payload)
 	case "propose-route":
@@ -331,10 +397,6 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[tenancy.NetworkClosure](d.Payload)
 	case "rotate-ledger":
 		payload, err = normalizedPayload[LedgerWindow](d.Payload)
-	case "put-cluster-app-route":
-		payload, err = normalizedPayload[ClusterAppRouteChange](d.Payload)
-	case "remove-cluster-app-route":
-		payload, err = normalizedPayload[ClusterAppRouteSelection](d.Payload)
 	default:
 		return Change{}, schema.ErrInput
 	}

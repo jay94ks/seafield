@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -36,16 +37,20 @@ func nodeCommand(g *globals) *cli.Command {
 			nodeLifecycleCommand(g, "isolate"),
 			nodeLifecycleCommand(g, "restore"),
 			nodeRemoveCommand(g),
+			nodeCleanupCommand(g),
 			nodeRenewCommand(g),
 			nodeRotateKeyCommand(g),
 			nodeSetEndpointCommand(g),
 			nodeDiagnosticsCommand(g),
+			nodeInspectCommand(g),
 			nodeLogsCommand(g),
 			nodeDisksCommand(g),
 			nodeFirewallCommandTree(g),
 			nodeTenantsCommand(g),
 			nodeShellCommandTree(g),
+			nodeKeyCommandTree(g),
 			nodeImagesCommand(g),
+			nodeImageMergeCommand(g),
 			nodeStorageCommandTree(g),
 			nodeQuotaCommandTree(g),
 			nodeRootCommandTree(g),
@@ -76,7 +81,39 @@ type nodeDirectory struct {
 	Nodes              []membership.NodeView `json:"nodes"`
 }
 
+// nodeLabel is how a node is shown: its name, or its id when it has none.
+func nodeLabel(name, id string) string {
+	if name == "" {
+		return id
+	}
+	return name
+}
+
+// id is the server a person's ref names: the live server of that name,
+// else a server with that id, else the latest server of that name that
+// left (membership.Directory.Resolve). The ref itself when none matches.
+func (d nodeDirectory) id(ref string) string {
+	for _, e := range d.Members {
+		if _, gone := d.goneID(e.Peer.ID); string(e.Peer.Name) == ref && !gone {
+			return e.Peer.ID
+		}
+	}
+	for _, e := range d.Members {
+		if e.Peer.ID == ref {
+			return ref
+		}
+	}
+	id, latest := ref, uint64(0)
+	for _, e := range d.Members {
+		if string(e.Peer.Name) == ref && e.Revision >= latest {
+			id, latest = e.Peer.ID, e.Revision
+		}
+	}
+	return id
+}
+
 func (d nodeDirectory) entry(node string) (membership.Entry, bool) {
+	node = d.id(node)
 	for _, e := range d.Members {
 		if e.Peer.ID == node {
 			return e, true
@@ -85,9 +122,32 @@ func (d nodeDirectory) entry(node string) (membership.Entry, bool) {
 	return membership.Entry{}, false
 }
 
+// gone reports a server removed from the cluster: its lifecycle is
+// removing, removed, retiring or retired. Its member record stays (0.1.0
+// never frees the name), but it is no longer a member or voter.
+func (d nodeDirectory) gone(node string) (lifecycle.Phase, bool) {
+	return d.goneID(d.id(node))
+}
+
+func (d nodeDirectory) goneID(id string) (lifecycle.Phase, bool) {
+	v, ok := d.viewID(id)
+	if !ok {
+		return "", false
+	}
+	switch v.Node.Phase {
+	case lifecycle.Removing, lifecycle.Removed, lifecycle.Retiring, lifecycle.Retired:
+		return v.Node.Phase, true
+	}
+	return "", false
+}
+
 func (d nodeDirectory) view(node string) (membership.NodeView, bool) {
+	return d.viewID(d.id(node))
+}
+
+func (d nodeDirectory) viewID(id string) (membership.NodeView, bool) {
 	for _, v := range d.Nodes {
-		if v.Node.Member.ID == node {
+		if v.Node.Member.ID == id {
 			return v, true
 		}
 	}
@@ -211,7 +271,7 @@ and lifecycle state.`,
 							}
 							state += ")"
 						}
-						t.Add(n.Node, state, n.Ready, scheduling(n.Scheduling), n.Stale, buildText(n.Build))
+						t.Add(nodeLabel("", n.Node), state, n.Ready, scheduling(n.Scheduling), n.Stale, buildText(n.Build))
 					}
 					return t
 				})
@@ -228,7 +288,12 @@ and lifecycle state.`,
 					if v.Node.Pending != nil {
 						pending = string(v.Node.Pending.Action) + " " + v.Node.Pending.ID
 					}
-					t.Add(e.Peer.ID, e.Phase, voterText(e.Peer.Voter), v.Node.Phase, scheduling(v.Scheduling), pending, e.Peer.Endpoint)
+					member, voter := string(e.Phase), voterText(e.Peer.Voter)
+					if phase, gone := d.gone(e.Peer.ID); gone {
+						// Removed: its member record is kept, not its membership.
+						member, voter = string(phase), "-"
+					}
+					t.Add(nodeLabel(string(e.Peer.Name), e.Peer.ID), member, voter, v.Node.Phase, scheduling(v.Scheduling), pending, e.Peer.Endpoint)
 				}
 				return t
 			})
@@ -257,6 +322,9 @@ func nodeSummaries(ctx context.Context, s *session, tenant, node string) ([]cont
 // nodeDetail is `node show`: the directory row, the lifecycle view and the
 // last observation of one server.
 type nodeDetail struct {
+	// State is set for a removed server, first, so its kept member record
+	// is not read as a member: "retired: removed from the cluster ...".
+	State     string                   `json:"state,omitempty"`
 	Member    membership.Entry         `json:"member"`
 	Lifecycle *membership.NodeView     `json:"lifecycle,omitempty"`
 	Summary   *control.NodeSummaryView `json:"summary,omitempty"`
@@ -277,6 +345,10 @@ func nodeShowCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			d, err := readNodes(ctx, s)
@@ -285,11 +357,15 @@ func nodeShowCommand(g *globals) *cli.Command {
 			}
 			e, ok := d.entry(node)
 			if !ok {
-				return fmt.Errorf("no node %s", node)
+				return fmt.Errorf("no node %s", shown)
 			}
 			out := nodeDetail{Member: e}
 			if v, ok := d.view(node); ok {
 				out.Lifecycle = &v
+			}
+			if phase, gone := d.gone(node); gone {
+				out.State = string(phase) + ": removed from the cluster; not a member or voter any more (the record is kept; the name can be used again after 'sfcli node cleanup')"
+				out.Member.Peer.Voter = false
 			}
 			if nodes, err := nodeSummaries(ctx, s, "", node); err == nil && len(nodes) == 1 {
 				out.Summary = &nodes[0]
@@ -300,7 +376,7 @@ func nodeShowCommand(g *globals) *cli.Command {
 }
 
 func nodeDiagnosticsCommand(g *globals) *cli.Command {
-	var file string
+	var file, dir string
 	var cpuProfile time.Duration
 	return &cli.Command{
 		Name:  "diagnostics",
@@ -308,6 +384,7 @@ func nodeDiagnosticsCommand(g *globals) *cli.Command {
 		Short: "Save a diagnostics bundle (tar.gz, no secrets) of a node",
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "out", "", "write the bundle to this new `file` (default NODE-diagnostics.tar.gz)")
+			fs.StringVar(&dir, "dir", "", "save the bundle and every inspect topic the node answers into this new `directory` (DIR/<topic>.json, DIR/index.json)")
 			fs.DurationVar(&cpuProfile, "cpu-profile", 0, "also record a CPU profile of the node's sfcd for this `duration` (up to 20s; adds it to the request deadline)")
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -318,6 +395,19 @@ func nodeDiagnosticsCommand(g *globals) *cli.Command {
 			if cpuProfile < 0 || cpuProfile > control.NodeDiagnosticsMaxCPUProfileSeconds*time.Second {
 				return cli.Usagef("--cpu-profile must be between 0 and 20s")
 			}
+			if file != "" && dir != "" {
+				return cli.Usagef("give --out or --dir, not both")
+			}
+			if dir != "" {
+				dir = filepath.Clean(dir)
+				if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+					return err
+				}
+				if err := os.Mkdir(dir, 0o700); err != nil { // a new directory: never mix two collections
+					return err
+				}
+				file = filepath.Join(dir, node+"-diagnostics.tar.gz")
+			}
 			if file == "" {
 				file = node + "-diagnostics.tar.gz"
 			}
@@ -326,6 +416,9 @@ func nodeDiagnosticsCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(c.Ctx, g.timeout+cpuProfile)
 			defer cancel()
 			bundle, err := s.Client.NodeDiagnostics(ctx, s.Target, s.Stored.Session, node, cpuProfile)
@@ -345,6 +438,12 @@ func nodeDiagnosticsCommand(g *globals) *cli.Command {
 			}
 			bundle.Data = nil
 			fmt.Fprintf(c.Err, "saved %s\n", file)
+			if dir != "" {
+				if err := saveInspectTopics(ctx, s, node, dir, bundle); err != nil {
+					return err
+				}
+				fmt.Fprintf(c.Err, "saved %s\n", filepath.Join(dir, "index.json"))
+			}
 			return cli.Print(c.Out, g.output.Format(), bundle, nil)
 		},
 	}
@@ -373,6 +472,9 @@ func nodeDisksCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			tenant := ""
 			if !all {
 				if tenant, err = g.Tenant(s, true); err != nil {
@@ -429,6 +531,9 @@ func nodeTenantsCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			usage := []control.NodeUsageView{}

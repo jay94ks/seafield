@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -101,108 +102,130 @@ func (r *Runtime) taskRestartRead(key string, input []byte, v cluster.View) ([]b
 	return json.Marshal(permit)
 }
 
+// taskRestartName names one restart request in a step error.
+func taskRestartName(row control.TaskRestartRecord) string {
+	q := restartRequest(row)
+	return "task restart " + q.Tenant + "/" + q.App + "/" + q.Operation
+}
+
 func (r *Runtime) advanceTaskRestarts(ctx context.Context, apps control.Apps) error {
 	if r.workload == nil || r.reports == nil {
 		return nil
 	}
 	r.checkers.runMu.Lock()
 	defer r.checkers.runMu.Unlock()
+	var recordErrs []error
 	for _, row := range apps.TaskRestarts(r.Identity.Public) {
-		// A pre-existing checker call/control settles before explicit user control;
-		// new checker runs are held while this accepted request is pending.
-		rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
-		if err != nil {
-			return err
-		}
-		busy := false
-		for _, raw := range rows {
-			p, err := schema.Decode[checkerObservation](raw)
-			if err != nil || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil {
-				return checker.ErrContract
-			}
-			if p.Task.Key == row.Plan.Container.Instance && (p.Checkpoint.Active != nil || p.Control != nil && !p.Control.Terminal()) {
-				busy = true
-				break
-			}
-		}
-		if busy {
-			continue
-		}
-		initial, err := row.InitialControl()
-		if err != nil {
-			return err
-		}
-		receipt, err := r.readTaskRestartReceipt(initial)
-		if err != nil {
-			return err
-		}
-		if row.Control != nil && !row.Control.CanAdvanceTo(receipt.Control) {
-			return checker.ErrContract
-		}
-		if _, err = r.taskRestartPermit(ctx, row); err != nil {
-			return err
-		}
-		// Persist identity before inspection/effects. Revocation is handled inside
-		// the shared core so an unsent Volume start reservation is also canceled.
-		if err = r.saveTaskRestartReceipt(receipt); err != nil {
-			return err
-		}
-		runErr := r.workload.ControlContainerAction(ctx, receipt.Control, true, func(next checker.ContainerControl) error {
-			if !receipt.Control.CanAdvanceTo(next) {
-				return checker.ErrContract
-			}
-			updated := receipt
-			updated.Control = next
-			if err := r.saveTaskRestartReceipt(updated); err != nil {
-				return err
-			}
-			receipt = updated
-			return nil
-		}, func(callctx context.Context) error {
-			ok, err := r.taskRestartPermit(callctx, row)
+		if err := func() error {
+			// A pre-existing checker call/control settles before explicit user control;
+			// new checker runs are held while this accepted request is pending.
+			rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
 			if err != nil {
 				return err
 			}
-			if !ok {
-				return sfcp.ErrAdmission
+			busy := false
+			for _, raw := range rows {
+				p, err := schema.Decode[checkerObservation](raw)
+				if err != nil || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil {
+					return checker.ErrContract
+				}
+				if p.Task.Key == row.Plan.Container.Instance && (p.Checkpoint.Active != nil || p.Control != nil && !p.Control.Terminal()) {
+					busy = true
+					break
+				}
 			}
-			return nil
-		})
-		if row.Control == nil || *row.Control != receipt.Control {
-			current, err := r.Engine().Read(ctx, false)
+			if busy {
+				return nil
+			}
+			initial, err := row.InitialControl()
 			if err != nil {
 				return err
 			}
-			latest, err := r.controlPolicy.ReadApps(current.State)
+			receipt, err := r.readTaskRestartReceipt(initial)
 			if err != nil {
 				return err
 			}
-			q := restartRequest(row)
-			saved, ok := latest.TaskRestart(q.Tenant, q.App, q.Operation)
-			if !ok {
+			if row.Control != nil && !row.Control.CanAdvanceTo(receipt.Control) {
 				return checker.ErrContract
 			}
-			if saved.Control == nil || *saved.Control != receipt.Control {
-				report := control.TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Tenant: q.Tenant, App: q.App, Operation: q.Operation, Expected: saved.Revision, RootRevision: current.State.Object(control.AppsKey).Revision, Epoch: current.State.ModuleEpoch(), At: uint64(time.Now().Unix()), Control: receipt.Control}
-				report.Signature = r.sign(control.TaskRestartReportBytes(report))
-				raw, _ := json.Marshal(report)
-				reply, err := r.appCall(ctx, "task-restart-report", raw)
+			if _, err = r.taskRestartPermit(ctx, row); err != nil {
+				return err
+			}
+			// Persist identity before inspection/effects. Revocation is handled inside
+			// the shared core so an unsent Volume start reservation is also canceled.
+			if err = r.saveTaskRestartReceipt(receipt); err != nil {
+				return err
+			}
+			runErr := r.workload.ControlContainerAction(ctx, receipt.Control, true, func(next checker.ContainerControl) error {
+				if !receipt.Control.CanAdvanceTo(next) {
+					return checker.ErrContract
+				}
+				updated := receipt
+				updated.Control = next
+				if err := r.saveTaskRestartReceipt(updated); err != nil {
+					return err
+				}
+				receipt = updated
+				return nil
+			}, func(callctx context.Context) error {
+				ok, err := r.taskRestartPermit(callctx, row)
+				if err != nil {
+					// The leader could not answer (no session, a leader
+					// change, a view not yet replicated): only an answered
+					// refusal cancels; the next managed pass asks again.
+					return errors.Join(reconcile.ErrPending, err)
+				}
+				if !ok {
+					// Said apart from no answer, so a canceled restart's log
+					// tells which one it was.
+					return fmt.Errorf("%w: the leader refused this restart", sfcp.ErrAdmission)
+				}
+				return nil
+			})
+			if row.Control == nil || *row.Control != receipt.Control {
+				current, err := r.Engine().Read(ctx, false)
 				if err != nil {
 					return err
 				}
-				if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
-					return reconcile.ErrPending
+				latest, err := r.controlPolicy.ReadApps(current.State)
+				if err != nil {
+					return err
+				}
+				q := restartRequest(row)
+				saved, ok := latest.TaskRestart(q.Tenant, q.App, q.Operation)
+				if !ok {
+					return checker.ErrContract
+				}
+				if saved.Control == nil || *saved.Control != receipt.Control {
+					report := control.TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Tenant: q.Tenant, App: q.App, Operation: q.Operation, Expected: saved.Revision, RootRevision: current.State.Object(control.AppsKey).Revision, Epoch: current.State.ModuleEpoch(), At: uint64(time.Now().Unix()), Control: receipt.Control}
+					report.Signature = r.sign(control.TaskRestartReportBytes(report))
+					raw, _ := json.Marshal(report)
+					reply, err := r.appCall(ctx, "task-restart-report", raw)
+					if err != nil {
+						return err
+					}
+					if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
+						return reconcile.ErrPending
+					}
 				}
 			}
-		}
-		if runErr != nil && receipt.Control.Phase == checker.ControlCanceled {
-			// A canceled restart may leave the container stopped (its Start
-			// was refused): say why, once, instead of ending silently.
-			logsub.Warnf(logsub.Engine, "task restart %s canceled: %v", row.Plan.Container.Instance, runErr)
-		}
-		if runErr != nil && !receipt.Control.Terminal() && !errors.Is(runErr, reconcile.ErrPending) {
-			return runErr
+			if receipt.Control.Phase == checker.ControlCanceled && (row.Control == nil || row.Control.Phase != checker.ControlCanceled) {
+				// A canceled restart may leave the container stopped (its Start
+				// was refused): say why, once, instead of ending silently.
+				why := "the container changed, the task is no longer current, or a sent request was settled"
+				if runErr != nil {
+					why = runErr.Error()
+				}
+				logsub.Warnf(logsub.Engine, "task restart %s canceled: %s", row.Plan.Container.Instance, why)
+			}
+			if runErr != nil && !receipt.Control.Terminal() && !errors.Is(runErr, reconcile.ErrPending) {
+				return runErr
+			}
+
+			return nil
+		}(); err != nil {
+			recordErrs = append(recordErrs, fmt.Errorf("%s: %w", taskRestartName(row), err))
 		}
 	}
-	return nil
+	return errors.Join(recordErrs...)
 }

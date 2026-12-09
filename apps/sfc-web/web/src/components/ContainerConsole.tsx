@@ -7,6 +7,7 @@ import { Dialog } from './Dialog';
 import { Badge, Segmented, Tile, type Tone } from './ui';
 import { fmtBytes, hhmmss } from '../lib/format';
 import { tr } from '../i18n';
+import { NodeName } from '../lib/nodeNames';
 
 const TerminalPane = lazy(() => import('./TerminalPane'));
 
@@ -55,7 +56,7 @@ export function StatusLine({ phase, target, endCode, onReconnect, extra }: { pha
         <Badge tone={tone}>{label}</Badge>
         {target && (
           <span className="muted">
-            {target.node} {' '}{tr('· 세대')}{' '}{target.generation}
+            <NodeName id={target.node} /> {' '}{tr('· 세대')}{' '}{target.generation}
             {target.startedAt ? tr(' · 시작 {p0}', { p0: hhmmss(target.startedAt) }) : ''}
           </span>
         )}
@@ -293,7 +294,7 @@ export function ContainerConsole({ task, canExec, onClose, initial = 'logs' }: {
         />
         <span className="muted small">
           {task.tenant} · {task.standalone ? tr('단독 컨테이너 · ') : ''}
-          {task.node}
+          <NodeName id={task.node} />
         </span>
       </div>
       {tab === 'logs' && <LogsPane task={task} />}

@@ -23,6 +23,8 @@ type Budget struct {
 	users, sources map[string]attemptRate
 	last           time.Time
 	active         chan struct{}
+	// recovery bounds unauthenticated recovery Raft writes: 30 a minute.
+	recovery *rate.Limiter
 }
 
 // userBurst is how many attempts an account may make at once on one node.
@@ -43,7 +45,7 @@ func (b *Budget) Left(username string, now time.Time) int {
 }
 
 func NewBudget() *Budget {
-	return &Budget{global: rate.NewLimiter(20, 20), users: map[string]attemptRate{}, sources: map[string]attemptRate{}, active: make(chan struct{}, 1)}
+	return &Budget{global: rate.NewLimiter(20, 20), users: map[string]attemptRate{}, sources: map[string]attemptRate{}, active: make(chan struct{}, 1), recovery: rate.NewLimiter(rate.Every(2*time.Second), 30)}
 }
 
 func (b *Budget) Begin(ctx context.Context, username, source string, now time.Time) (func(), error) {
@@ -102,4 +104,15 @@ func (b *Budget) Begin(ctx context.Context, username, source string, now time.Ti
 	}
 	var once sync.Once
 	return func() { once.Do(func() { <-b.active }) }, nil
+}
+
+// recoveryWrite takes one unauthenticated recovery write from this node's
+// allowance.
+func (b *Budget) recoveryWrite(now time.Time) bool {
+	if b == nil || now.IsZero() {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.recovery.AllowN(now, 1)
 }

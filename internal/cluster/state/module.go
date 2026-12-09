@@ -93,6 +93,21 @@ func certificateUserOperation(c Command) bool {
 	return c.Kind == Module && c.Key == "control/certificates" && strings.HasPrefix(c.Actor, "user/")
 }
 
+// ingressTreeUserOperation: the same for the ingress tree. A change names
+// its scope's root revision (Roots[scope]) or, for slot control, the slot's
+// own revision in Change.Expected, and the reducer checks that. The book is
+// shared by every tenant and by Auto syncs, so its root moves often; a root
+// read before an unrelated write must not fail the change.
+func ingressTreeUserOperation(c Command) bool {
+	return c.Kind == Module && c.Key == "control/ingress-tree" && strings.HasPrefix(c.Actor, "user/")
+}
+
+// ingressAppliedReport: a node's ingress-applied report writes only its own
+// row, forward only (control/ingress_applied.go), so it carries no root.
+func ingressAppliedReport(c Command) bool {
+	return c.Kind == ModuleReport && c.Key == "control/ingress-applied" && strings.HasPrefix(c.Actor, "node/")
+}
+
 func applyModule(before, candidate State, index uint64, c Command, validate Validator, reduce Reducer, admitPatch ModulePatchAuthorizer) (State, Result) {
 	n, r, _ := applyModuleStage(before, candidate, index, c, validate, reduce, admitPatch)
 	return n, r
@@ -114,7 +129,7 @@ func applyModuleStage(before, candidate State, index uint64, c Command, validate
 	if reduce == nil || !strings.HasPrefix(c.Key, "control/") || len(c.Key) <= len("control/") || len(c.Key) > 512 || !utf8.ValidString(c.Key) || c.Delete || c.Target != "" && !scopedAppReport(c) || c.Rights != 0 || len(c.Value) > 64<<10 {
 		return candidate, result, "command"
 	}
-	if c.Expected != old.Revision && (c.Kind != ModuleUpload && c.Kind != ModuleAppDown && !scopedAppReport(c) && !nodeShellUserOperation(c) && !catalogUserOperation(c) && !certificateUserOperation(c) || c.Expected > old.Revision) {
+	if c.Expected != old.Revision && (c.Kind != ModuleUpload && c.Kind != ModuleAppDown && !scopedAppReport(c) && !nodeShellUserOperation(c) && !catalogUserOperation(c) && !certificateUserOperation(c) && !ingressTreeUserOperation(c) && !ingressAppliedReport(c) || c.Expected > old.Revision) {
 		result.Code = ConditionFailed
 		return candidate, result, "cas"
 	}
@@ -123,6 +138,9 @@ func applyModuleStage(before, candidate State, index uint64, c Command, validate
 		if code == Forbidden || code == ConditionFailed || RejectionReason(code) != "" {
 			result.Code = code
 			result.Reason = RejectionReason(code)
+		}
+		if code == NotMet {
+			result.Code, result.Reason = NotMet, refusalReason(writes)
 		}
 		return candidate, result, "reduce"
 	}

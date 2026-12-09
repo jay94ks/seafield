@@ -50,9 +50,9 @@ func TestDiagnosticsReadReduce(t *testing.T) {
 	if err != nil || b.Revision != 1 || !b.Allows("admin", "node-a") {
 		t.Fatalf("book = %+v, %v", b, err)
 	}
-	f.apply("diag-again", DiagnosticsReadAction, 1, DiagnosticsReadDelta{Grant: []DiagnosticsReadGrant{{User: "admin", Nodes: []string{"node-a"}}}}, state.ConditionFailed)
+	f.apply("diag-again", DiagnosticsReadAction, 1, DiagnosticsReadDelta{Grant: []DiagnosticsReadGrant{{User: "admin", Nodes: []string{"node-a"}}}}, state.NotMet)
 	f.apply("diag-stale", DiagnosticsReadAction, 0, DiagnosticsReadDelta{Revoke: []DiagnosticsReadGrant{{User: "admin", Nodes: []string{"node-a"}}}}, state.ConditionFailed)
-	f.apply("diag-nobody", DiagnosticsReadAction, 1, DiagnosticsReadDelta{Grant: []DiagnosticsReadGrant{{User: "nobody", Nodes: []string{"node-a"}}}}, state.ConditionFailed)
+	f.apply("diag-nobody", DiagnosticsReadAction, 1, DiagnosticsReadDelta{Grant: []DiagnosticsReadGrant{{User: "nobody", Nodes: []string{"node-a"}}}}, state.NotMet)
 	f.apply("diag-revoke", DiagnosticsReadAction, 1, DiagnosticsReadDelta{Revoke: []DiagnosticsReadGrant{{User: "admin", Nodes: []string{"node-a"}}}}, state.Applied)
 	if b, _ = f.p.DiagnosticsReads(f.s); b.Revision != 2 || len(b.Grants) != 0 {
 		t.Fatalf("after revoke = %+v", b)

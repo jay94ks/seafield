@@ -66,7 +66,7 @@ func (m *Manager) observeContainer(ctx context.Context, target containerops.Targ
 		return out, engine.ErrOwnership
 	}
 	out = containerops.Result{Schema: 1, Kind: q.Kind, Target: actual, ObservedAt: time.Now().UTC(), LogDriver: before.Status.LogDriver}
-	api := m.driver.Engine.API
+	api := m.driver.Engine
 	switch q.Kind {
 	case "logs":
 		values, e := m.logRedactionValues(ctx, target)
@@ -74,7 +74,7 @@ func (m *Manager) observeContainer(ctx context.Context, target containerops.Targ
 			return containerops.Result{}, e
 		}
 		defer destroyLogValues(values)
-		inspected, e := api.ContainerInspect(ctx, actual.NativeID, client.ContainerInspectOptions{})
+		inspected, e := api.ContainerInspect(ctx, actual.NativeID)
 		if e != nil {
 			return out, e
 		}

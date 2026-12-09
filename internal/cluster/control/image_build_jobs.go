@@ -46,6 +46,9 @@ type ImageBuildJobRecord struct {
 	Grants      []secrets.Grant               `json:",omitempty"`
 	Sources     []ImageBuildSourceBinding     `json:",omitempty"`
 	Automatic   *ImageBuildAutomaticGitReport `json:",omitempty"`
+	// Retired is a delete the catalog made itself to stay under its
+	// limit (image_build_room.go); DeletedBy is then nil.
+	Retired bool `json:",omitempty"`
 }
 type ImageBuildJobView struct {
 	ID, Context, Node, User, Phase        string
@@ -121,13 +124,16 @@ func (p Policy) ImageBuildJobPlan(s state.State, session access.Session, at int6
 // definition, whose origin and current capabilities the caller has checked.
 func (p Policy) planImageBuildJob(s state.State, c access.Catalog, b ImageBuildCatalog, session access.Session, at, acceptedAt int64, tenant string, q ImageBuildJobQuery) (ImageBuildJobPlan, error) {
 	if _, exists := b.Job(tenant, q.ID); exists {
-		return ImageBuildJobPlan{}, access.ErrConflict
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanJobExists)
 	}
 	ctx, ok := b.Context(tenant, q.Context)
 	policy, hasPolicy := b.Policy(tenant)
 	v, hasVersion := b.Version(tenant, q.Version)
-	if !ok || ctx.Deleted || !hasPolicy || policy.Deleted || !hasVersion || v.Deleted || v.Context != q.Context || !ctx.Spec.Under(policy.Spec) {
-		return ImageBuildJobPlan{}, access.ErrConflict
+	switch {
+	case !ok || ctx.Deleted || !hasVersion || v.Deleted || v.Context != q.Context:
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanContextGone)
+	case !hasPolicy || policy.Deleted || !ctx.Spec.Under(policy.Spec):
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanNoPolicy)
 	}
 	u, ok := b.Upload(tenant, v.Upload)
 	var rootError error
@@ -144,14 +150,19 @@ func (p Policy) planImageBuildJob(s state.State, c access.Catalog, b ImageBuildC
 		return ImageBuildJobPlan{}, err
 	}
 	registry, ok := registries.Entry(tenant, policy.Spec.Registry)
-	if !ok || registry.Deleted || !registry.Spec.Enabled || registry.Generation == 0 {
-		return ImageBuildJobPlan{}, access.ErrConflict
+	switch {
+	case !ok || registry.Deleted:
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanRegistryUnknown)
+	case !registry.Spec.Enabled:
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanRegistryStopped)
+	case registry.Generation == 0:
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanRegistryNotStarted)
 	}
 	if _, err := c.CheckImageRefTrust(tenant, policy.Spec.BuilderImage); err != nil {
 		return ImageBuildJobPlan{}, access.ErrDenied
 	}
 	if p.imageCacheAvailable(s, ctx.Spec.Root.Node, policy.Spec.BuilderImage) != nil {
-		return ImageBuildJobPlan{}, access.ErrConflict
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanBuilderImageHeld)
 	}
 	queued := 0
 	for _, r := range b.Jobs {
@@ -160,7 +171,7 @@ func (p Policy) planImageBuildJob(s state.State, c access.Catalog, b ImageBuildC
 		}
 	}
 	if queued >= 128 {
-		return ImageBuildJobPlan{}, access.ErrConflict
+		return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanQueueFull)
 	}
 	context := ctx.Spec.Own()
 	context.Dockerfile = u.Scope.Dockerfile
@@ -170,7 +181,7 @@ func (p Policy) planImageBuildJob(s state.State, c access.Catalog, b ImageBuildC
 	}
 	for _, tag := range mustJobTags(spec) {
 		if p.registryMaintenanceImageAvailable(s, tag) != nil {
-			return ImageBuildJobPlan{}, access.ErrConflict
+			return ImageBuildJobPlan{}, buildPlanConflict(BuildPlanTagMaintenance)
 		}
 	}
 	raw, err := json.Marshal(spec)
@@ -263,7 +274,7 @@ func validateImageBuildJob(r ImageBuildJobRecord, cluster [32]byte) error {
 			return ErrCatalog
 		}
 	}
-	if r.Run.Cancel != (r.CancelledBy != nil) || r.Run.Revision != 1+uint64(r.OwnerSteps)+cancelStep || (r.Progress == nil) != (r.OwnerSteps == 0) || r.Deleted != (r.DeletedBy != nil) {
+	if r.Run.Cancel != (r.CancelledBy != nil) || r.Run.Revision != 1+uint64(r.OwnerSteps)+cancelStep || (r.Progress == nil) != (r.OwnerSteps == 0) || r.Deleted != (r.DeletedBy != nil || r.Retired) || r.Retired && (r.DeletedBy != nil || !r.Run.Terminal()) {
 		return ErrCatalog
 	}
 	if r.OwnerSteps == 0 && r.Run.Phase != "queued" {
@@ -319,3 +330,26 @@ func validateImageBuildJob(r ImageBuildJobRecord, cluster [32]byte) error {
 	}
 	return nil
 }
+
+// The reasons a build cannot be planned now (the user reply's input code
+// with "conflict"; sfcli says what to do).
+const (
+	BuildPlanJobExists          = "BUILD_JOB_EXISTS"
+	BuildPlanContextGone        = "BUILD_CONTEXT_GONE"
+	BuildPlanNoPolicy           = "BUILD_POLICY_MISSING"
+	BuildPlanRegistryUnknown    = "BUILD_REGISTRY_UNKNOWN"
+	BuildPlanRegistryStopped    = "BUILD_REGISTRY_STOPPED"
+	BuildPlanRegistryNotStarted = "BUILD_REGISTRY_NOT_STARTED"
+	BuildPlanBuilderImageHeld   = "BUILD_BUILDER_IMAGE_HELD"
+	BuildPlanQueueFull          = "BUILD_QUEUE_FULL"
+	BuildPlanTagMaintenance     = "BUILD_TAG_MAINTENANCE"
+)
+
+// BuildPlanConflict is a plan refusal with its reason; it is
+// access.ErrConflict.
+type BuildPlanConflict struct{ Code string }
+
+func (e *BuildPlanConflict) Error() string        { return "build plan conflict: " + e.Code }
+func (e *BuildPlanConflict) Is(target error) bool { return target == access.ErrConflict }
+
+func buildPlanConflict(code string) error { return &BuildPlanConflict{Code: code} }

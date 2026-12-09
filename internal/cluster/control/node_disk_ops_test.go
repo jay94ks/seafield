@@ -99,3 +99,20 @@ func TestNodeDiskOpShapeAndSystemAdminOnly(t *testing.T) {
 		t.Fatal("tenant session changed a disk", err)
 	}
 }
+
+func TestNodeDiskOpIDAcceptsUUIDv4(t *testing.T) {
+	for _, id := range []string{"0f8c1a2e-5b7d-4c3e-9a1b-2c3d4e5f6a7b", "op-1", "9"} {
+		if !ValidNodeDiskOpID(id) {
+			t.Fatalf("%q refused", id)
+		}
+		op := NodeDiskOp{Operation: id, Node: "node-a", Action: "status"}
+		if !op.Valid() {
+			t.Fatalf("status op with %q refused", id)
+		}
+	}
+	for _, id := range []string{"", "-a", "A1", "a_b", "0f8c1a2e-5b7d-4c3e-9a1b-2c3d4e5f6a7b-0f8c1a2e-5b7d-4c3e-9a1b-2c3d"} {
+		if ValidNodeDiskOpID(id) {
+			t.Fatalf("%q accepted", id)
+		}
+	}
+}

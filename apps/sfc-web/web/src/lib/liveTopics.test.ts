@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
 import type { LiveRef } from './live';
-import { acmeCertLive, appLive, appsLive, certLive, certStoreLive, clusterAppRoutesLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, networkDnsLive, networksLive, notificationsLive, opsLive, patchList, registriesLive, serverLive, serversLive, volumesLive } from './liveTopics';
+import { acmeCertLive, appLive, appsLive, certLive, certStoreLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, ingressTreeLive, networkDnsLive, networksLive, notificationsLive, opsLive, patchList, registriesLive, serverLive, serversLive, standaloneLive, volumesLive } from './liveTopics';
 
 type Row = { id: string; v: number };
 
@@ -81,6 +81,17 @@ describe('tenant resource topics', () => {
   });
 });
 
+describe('standalone topic', () => {
+  it('wakes on the tenant-only standalone ref and app-less container notices', () => {
+    expect(standaloneLive('t').match({ kind: 'standalone', tenant: 't', name: '' })).toBe(true);
+    expect(standaloneLive('t').match({ kind: 'standalone', tenant: 'u', name: '' })).toBe(false);
+    expect(standaloneLive('t').match({ kind: 'engine.container', tenant: 't', name: 'n1', container: 'c1' })).toBe(true);
+    expect(standaloneLive('t').match({ kind: 'engine.container', tenant: 't', app: 'web', name: 'n1', container: 'c1' })).toBe(false);
+    expect(standaloneLive('t').match({ kind: 'app', tenant: 't', name: 'web' })).toBe(false);
+    expect(standaloneLive(undefined).match({ kind: 'standalone', tenant: 't', name: '' })).toBe(false);
+  });
+});
+
 describe('engine notices', () => {
   it('reach the server and the app of the container', () => {
     const e = { kind: 'engine.container', name: 'n1', tenant: 't', app: 'web', container: 'c1', reasons: 'die,start' };
@@ -107,7 +118,9 @@ describe('cluster book topics', () => {
     expect(t.match({ kind: 'app', tenant: 'a', name: 'web' })).toBe(true);
     expect(ingressHistoryLive.match({ kind: 'ingress', tenant: 'a', name: 'history' })).toBe(true);
     expect(ingressHistoryLive.match({ kind: 'ingress', tenant: 'a', name: 'block/x' })).toBe(false);
-    expect(clusterAppRoutesLive.match({ kind: 'ingress', name: 'cluster-app-route/web' })).toBe(true);
+    expect(ingressTreeLive.match({ kind: 'ingress-slot', tenant: 'a', name: 's-1' })).toBe(true);
+    expect(ingressTreeLive.match({ kind: 'ingress-point', name: 'm-1' })).toBe(true);
+    expect(ingressTreeLive.match({ kind: 'ingress', name: 'history' })).toBe(false);
   });
   it('network DNS follows its network and that tenant\'s apps', () => {
     const t = networkDnsLive('a', 'n1');

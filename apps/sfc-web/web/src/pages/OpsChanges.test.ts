@@ -20,4 +20,10 @@ describe('관리 변경 › 보낸 요청', () => {
     const [x] = groupRequests([op('a', 'r9', 0, 'rejected')]);
     expect(requestState(x)).toMatchObject({ key: 'rejected', label: '거부' });
   });
+  it('배포가 applied여도 앱 작업이 applying이면 적용 중, failed면 배포 실패 (web-api 06)', () => {
+    const d = (rollout: OpView['rollout']): OpView => ({ ...op('d', 'r5', 0, 'applied'), action: 'deploy', rollout });
+    expect(requestState(groupRequests([d({ state: 'applying', status: 'Applying' })])[0])).toMatchObject({ key: 'progress', label: '적용 중' });
+    expect(requestState(groupRequests([d({ state: 'failed', status: 'Failed' })])[0])).toMatchObject({ key: 'rejected', label: '배포 실패' });
+    expect(requestState(groupRequests([d({ state: 'succeeded' })])[0])).toMatchObject({ key: 'applied' });
+  });
 });

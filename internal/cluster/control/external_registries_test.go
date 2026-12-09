@@ -10,26 +10,26 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 func TestExternalRegistryCASRetainsRevocationAndReopensFromSameCheckpoint(t *testing.T) {
 	f, _ := registryFixture(t)
-	spec := imagesource.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	image, err := access.PinImage("ghcr.io/team/app@sha256:" + strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
 	selected, err := f.p.ExternalRegistryForImage(f.s, "tenant", image)
-	if err != nil || selected == nil || !imagesource.Equal(*selected, spec) {
+	if err != nil || selected == nil || !images.EqualSource(*selected, spec) {
 		t.Fatal("missing exact source", err)
 	}
 	if selected, err = f.p.ExternalRegistryForImage(f.s, "foreign", image); err != nil || selected != nil {
 		t.Fatal("foreign credential selected", err)
 	}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.ConditionFailed)
-	narrow := imagesource.Own(spec)
+	narrow := images.OwnSource(spec)
 	narrow.ID = "team"
 	narrow.Repository = "team/**"
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{narrow}, state.Applied)
@@ -37,9 +37,9 @@ func TestExternalRegistryCASRetainsRevocationAndReopensFromSameCheckpoint(t *tes
 	if _, err = f.p.ExternalRegistryForImage(f.s, "tenant", image); err == nil {
 		t.Fatal("deleted narrow credential fell back to broad source")
 	}
-	changed := imagesource.Own(narrow)
+	changed := images.OwnSource(narrow)
 	changed.Authority = "other.example"
-	f.apply("manager", "put-external-registry", 2, ExternalRegistryPut{changed}, state.ConditionFailed)
+	f.apply("manager", "put-external-registry", 2, ExternalRegistryPut{changed}, state.NotMet)
 	raw, err := state.Encode(f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -76,35 +76,35 @@ func TestExternalRegistryCASRetainsRevocationAndReopensFromSameCheckpoint(t *tes
 
 func TestExternalRegistryRejectsManagedAuthorityAndDuplicateSelector(t *testing.T) {
 	f, managed := registryFixture(t)
-	spec := imagesource.Source{Tenant: "tenant", ID: "external", Authority: managed.Authority, Repository: "**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "external", Authority: managed.Authority, Repository: "**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
-	f.apply("manager", "put-registry", 0, RegistryPut{managed}, state.ConditionFailed)
+	f.apply("manager", "put-registry", 0, RegistryPut{managed}, state.NotMet)
 	f.apply("manager", "delete-external-registry", 1, RegistrySelection{Tenant: "tenant", ID: "external"}, state.Applied)
-	f.apply("manager", "put-registry", 0, RegistryPut{managed}, state.ConditionFailed)
-	other := imagesource.Own(spec)
+	f.apply("manager", "put-registry", 0, RegistryPut{managed}, state.NotMet)
+	other := images.OwnSource(spec)
 	other.ID = "duplicate"
-	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{other}, state.ConditionFailed)
+	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{other}, state.NotMet)
 	f2, managed2 := registryFixture(t)
 	f2.apply("manager", "put-registry", 0, RegistryPut{managed2}, state.Applied)
-	f2.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.ConditionFailed)
+	f2.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.NotMet)
 }
 
 func TestExternalRegistrySelectionSharesActualAppPermitAndBlocksRevokedPull(t *testing.T) {
 	f, q, owner := registryImageTaskFixture(t)
 	f.session.Scopes[0].Actions = append(f.session.Scopes[0].Actions, access.ManageRegistry)
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
-	spec := imagesource.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "none"}
 	originalTask, originalApps := f.s.Object(q.Task.Key), f.s.Object(AppsKey)
 	managedDNSChange(t, f, "external-registry-definition", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	permit, err := f.p.RegistryImagePermit(f.s, owner, q)
-	if err != nil || permit.Registry != nil || permit.External == nil || !imagesource.Equal(*permit.External, spec) {
+	if err != nil || permit.Registry != nil || permit.External == nil || !images.EqualSource(*permit.External, spec) {
 		t.Fatal("actual app permit did not select scoped reference", err)
 	}
 	if f.s.Object(q.Task.Key) != originalTask || f.s.Object(AppsKey) != originalApps {
 		t.Fatal("registry definition rewrote original task/binding")
 	}
 	spec.Auth = "password"
-	spec.Credential = &imagesource.Credential{Realm: "tenant", ID: "registry-login", UsernameKey: "username", PasswordKey: "password"}
+	spec.Credential = &images.SourceCredential{Realm: "tenant", ID: "registry-login", UsernameKey: "username", PasswordKey: "password"}
 	managedDNSChange(t, f, "external-registry-protected", "put-external-registry", 1, ExternalRegistryPut{spec}, state.Applied)
 	if _, err = f.p.RegistryImagePermit(f.s, owner, q); err == nil {
 		t.Fatal("old task borrowed a newly configured unapproved secret")
@@ -137,7 +137,7 @@ func TestExternalRegistryManagementInputRejectsSecretValuesAndMissingEnabled(t *
 
 func TestExternalRegistryReducerPreservesCredentialActionCeiling(t *testing.T) {
 	f, _ := registryFixture(t)
-	spec := imagesource.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	c, err := f.p.Catalog(f.s)
 	if err != nil {
@@ -156,7 +156,7 @@ func TestExternalRegistryReducerPreservesCredentialActionCeiling(t *testing.T) {
 	u, _ = c.User("manager")
 	session := f.sessions["manager"]
 	session.ID = "restricted-manager"
-	session.AccountRevision = u.Revision
+	session.AccountRevision = c.AuthRevision(u)
 	session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 	f.sessions["manager"] = session
 	f.apply("manager", "delete-external-registry", 1, RegistrySelection{Tenant: "tenant", ID: "private"}, state.Forbidden)
@@ -165,7 +165,7 @@ func TestExternalRegistryReducerPreservesCredentialActionCeiling(t *testing.T) {
 
 func TestClusterExternalRegistryNeedsManageClusterAndIsSharedReadOnly(t *testing.T) {
 	f, _ := registryFixture(t)
-	spec := imagesource.Source{ID: "mirror", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
+	spec := images.Source{ID: "mirror", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Forbidden)
 	f.apply("admin", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	image, err := access.PinImage("ghcr.io/team/app@sha256:" + strings.Repeat("a", 64))
@@ -187,7 +187,7 @@ func TestClusterExternalRegistryNeedsManageClusterAndIsSharedReadOnly(t *testing
 		t.Fatal("cluster page", rows, err)
 	}
 	// The workspace's own source for the same authority wins.
-	own := imagesource.Source{Tenant: "tenant", ID: "own", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
+	own := images.Source{Tenant: "tenant", ID: "own", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{own}, state.Applied)
 	if selected, err = f.p.ExternalRegistryForImage(f.s, "tenant", image); err != nil || selected == nil || selected.ID != "own" {
 		t.Fatal("cluster source beat the workspace source", selected, err)

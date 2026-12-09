@@ -15,15 +15,15 @@ func TestNodeShellRefusalCodesKeepOriginalNumbersAndDeterministicReasons(t *test
 	for _, tc := range []struct {
 		code   Code
 		reason string
-	}{{NodeShellDisabled, "node-shell-disabled"}, {NodeShellNotReady, "node-shell-not-ready"}, {NodeShellLimit, "limit"}, {NodeShellUnreachable, "node-unreachable"}, {NetworkSystemRange, "system-range-overlap"}, {BridgeExists, "bridge-exists"}, {BridgePeerClosed, "peer-closed"}, {NetworkChanging, "network-changing"}, {BridgeAttached, "bridge-attached"}, {IngressLimitExceeded, "INGRESS_LIMIT_EXCEEDED"}, {RegistryAuthorityInUse, "REGISTRY_AUTHORITY_IN_USE"}, {RegistryPortInUse, "REGISTRY_PORT_IN_USE"}, {VolumeInUse, "VOLUME_IN_USE"}} {
+	}{{NodeShellDisabled, "node-shell-disabled"}, {NodeShellNotReady, "node-shell-not-ready"}, {NodeShellLimit, "limit"}, {NodeShellUnreachable, "node-unreachable"}, {NetworkSystemRange, "system-range-overlap"}, {BridgeExists, "bridge-exists"}, {BridgePeerClosed, "peer-closed"}, {NetworkChanging, "network-changing"}, {BridgeAttached, "bridge-attached"}, {IngressLimitExceeded, "INGRESS_LIMIT_EXCEEDED"}, {RegistryAuthorityInUse, "REGISTRY_AUTHORITY_IN_USE"}, {RegistryPortInUse, "REGISTRY_PORT_IN_USE"}, {VolumeInUse, "VOLUME_IN_USE"}, {TenantQuotaMissing, "TENANT_QUOTA_MISSING"}, {NetworkLimitReached, "NETWORK_LIMIT_REACHED"}, {PacketQueueOverLimit, "PACKET_QUEUE_OVER_LIMIT"}, {VolumeSizeRequired, "VOLUME_SIZE_REQUIRED"}, {VolumeLimitMissing, "VOLUME_LIMIT_MISSING"}, {VolumeLimitOwnerChanged, "VOLUME_LIMIT_OWNER_CHANGED"}, {SecretNameReserved, "SECRET_NAME_RESERVED"}, {SecretAppScope, "SECRET_APP_SCOPE"}, {UserEnabled, "USER_ENABLED"}, {UserIDRetired, "USER_ID_RETIRED"}, {AccountTombstonesFull, "ACCOUNT_TOMBSTONES_FULL"}, {BackupStorePathReserved, "BACKUP_STORE_PATH_RESERVED"}, {BackupStoreInUse, "BACKUP_STORE_IN_USE"}, {TaskIdentityChanged, "TASK_IDENTITY_CHANGED"}, {TaskNotDesiredRunning, "TASK_NOT_DESIRED_RUNNING"}, {TaskRestartPending, "TASK_RESTART_PENDING"}, {CompatTokensFull, "COMPAT_TOKENS_FULL"}, {CompatRefreshUnknown, "COMPAT_REFRESH_UNKNOWN"}, {CompatFederationFull, "COMPAT_FEDERATION_FULL"}, {RegistryVolumeNotReady, "REGISTRY_VOLUME_NOT_READY"}, {NodeNameNotCleaned, "NODE_NAME_NOT_CLEANED"}} {
 		if RejectionReason(tc.code) != tc.reason || !(Result{Code: tc.code, Reason: tc.reason}).ValidReason() || (Result{Code: tc.code}).ValidReason() || (Result{Code: ConditionFailed, Reason: tc.reason}).ValidReason() {
 			t.Fatal("shell refusal reason was not fixed to its durable code", tc)
 		}
 	}
-	if NetworkSystemRange != 21 || BridgeAttached != 25 || IngressLimitExceeded != 26 || RegistryAuthorityInUse != 27 || RegistryPortInUse != 28 || VolumeInUse != 29 {
+	if NetworkSystemRange != 21 || BridgeAttached != 25 || IngressLimitExceeded != 26 || RegistryAuthorityInUse != 27 || RegistryPortInUse != 28 || VolumeInUse != 29 || NetworkLimitReached != 31 || PacketQueueOverLimit != 32 || VolumeLimitOwnerChanged != 35 || SecretNameReserved != 36 || SecretAppScope != 37 || UserEnabled != 38 || UserIDRetired != 39 || AccountTombstonesFull != 40 || BackupStorePathReserved != 41 || BackupStoreInUse != 42 || TaskIdentityChanged != 43 || TaskNotDesiredRunning != 44 || TaskRestartPending != 45 || CompatTokensFull != 46 || CompatRefreshUnknown != 47 || CompatFederationFull != 48 || RegistryVolumeNotReady != 49 || NodeNameNotCleaned != 50 {
 		t.Fatal("the system range refusal was not appended")
 	}
-	if ValidResultCode(VolumeInUse+1) || (Result{Code: VolumeInUse + 1}).ValidReason() {
+	if NotMet != NodeNameNotCleaned+1 || ValidResultCode(NotMet+1) || (Result{Code: CompatFederationFull + 1}).ValidReason() {
 		t.Fatal("unknown future result code accepted")
 	}
 }

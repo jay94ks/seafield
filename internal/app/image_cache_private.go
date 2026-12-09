@@ -5,7 +5,7 @@ package app
 import (
 	"errors"
 
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/workload"
 )
@@ -14,8 +14,8 @@ import (
 // Callers serialize recipe resolution+Desired publication with imageUseMu;
 // neither an absent RepoDigest nor a withdrawn public goal settles that recipe.
 func (r *Runtime) privateImageReferences(id string) (uint64, error) {
-	if !imagecache.ValidID(id) {
-		return 0, imagecache.ErrPlan
+	if !images.ValidCacheID(id) {
+		return 0, images.ErrCachePlan
 	}
 	if r.workload == nil {
 		return 0, nil
@@ -53,7 +53,7 @@ func journalImageReferences(record reconcile.Record, id string) (bool, error) {
 		if spec.Process != nil && spec.Process.ImageID == id {
 			return true, nil
 		}
-		if imagecache.ValidID(spec.Image) && spec.Image == id {
+		if images.ValidCacheID(spec.Image) && spec.Image == id {
 			return true, nil
 		}
 	}

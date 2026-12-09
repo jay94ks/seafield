@@ -4,6 +4,7 @@ package control
 
 import (
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"regexp"
 	"slices"
 	"strings"
@@ -63,8 +64,11 @@ var ownedInstanceID = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 // OwnedVPS is one attached owned VPS.
 type OwnedVPS struct {
-	// Name is the server (node) ID it is or becomes.
-	Name       string
+	// Name is the server name it is or becomes.
+	Name nodeid.Name
+	// Node is the id of the existing server it binds (install existing);
+	// a new server's id is derived from the join id (NodeID).
+	Node       string `json:",omitempty"`
 	Account    string
 	InstanceID string
 	Install    string
@@ -138,7 +142,7 @@ func (v OwnedVPS) valid() bool {
 	protect := v.Protect == OwnedProtectExclude || v.Protect == OwnedProtectLowWeight
 	phase := v.Phase == OwnedInstalling || v.Phase == OwnedRunning || v.Phase == OwnedFailed
 	existing := v.Install == OwnedInstallExisting
-	return lifecycle.ValidID(v.Name) && v.Name != "genesis" && vps.ValidAccountName(v.Account) && ownedInstanceID.MatchString(v.InstanceID) &&
+	return lifecycle.ValidID(string(v.Name)) && v.Name != "genesis" && vps.ValidAccountName(v.Account) && ownedInstanceID.MatchString(v.InstanceID) &&
 		install && protect && phase && (!v.Voter || v.Install == OwnedInstallManual) &&
 		(v.Port == 0) == existing && (v.PublicIP == "" || validVPSAddress(v.PublicIP)) &&
 		(v.Build == nil || !existing && v.PublicIP != "" && v.Build.valid()) && (v.Invitation == nil || v.Build != nil) &&
@@ -161,7 +165,7 @@ func (c OwnedVPSCatalog) validate(cluster [32]byte) error {
 	if c.Schema != 1 || c.Cluster != cluster || c.Revision == 0 || len(c.Servers) > maxOwnedVPSServers {
 		return ErrCatalog
 	}
-	last := ""
+	var last nodeid.Name
 	instances := map[[2]string]bool{}
 	for _, v := range c.Servers {
 		key := [2]string{v.Account, v.InstanceID}
@@ -175,7 +179,7 @@ func (c OwnedVPSCatalog) validate(cluster [32]byte) error {
 }
 
 // Server returns the owned VPS named name.
-func (c OwnedVPSCatalog) Server(name string) (OwnedVPS, bool) {
+func (c OwnedVPSCatalog) Server(name nodeid.Name) (OwnedVPS, bool) {
 	i := slices.IndexFunc(c.Servers, func(v OwnedVPS) bool { return v.Name == name })
 	if i < 0 {
 		return OwnedVPS{}, false
@@ -183,14 +187,14 @@ func (c OwnedVPSCatalog) Server(name string) (OwnedVPS, bool) {
 	return c.Servers[i], true
 }
 
-// TrafficHolds maps each owned VPS under a traffic hold to the hold's mode
-// (OwnedProtectExclude or OwnedProtectLowWeight). Ingress reads it from the
-// committed catalog, so every gateway changes together (§4).
-func (c OwnedVPSCatalog) TrafficHolds() map[string]string {
+// TrafficHolds maps the node id of each owned VPS under a traffic hold to
+// the hold's mode (OwnedProtectExclude or OwnedProtectLowWeight). Ingress
+// reads it from the committed catalog, so every gateway changes together (§4).
+func (c OwnedVPSCatalog) TrafficHolds(cluster [32]byte) map[string]string {
 	holds := map[string]string{}
 	for _, v := range c.Servers {
 		if v.Limit != nil && v.Phase == OwnedRunning {
-			holds[v.Name] = v.Limit.Mode
+			holds[v.NodeID(cluster)] = v.Limit.Mode
 		}
 	}
 	return holds
@@ -198,7 +202,7 @@ func (c OwnedVPSCatalog) TrafficHolds() map[string]string {
 
 // OwnedVPSAttach is attach-owned-vps's payload. Protect "" is exclude.
 type OwnedVPSAttach struct {
-	Name       string
+	Name       nodeid.Name
 	Account    string
 	InstanceID string
 	Install    string
@@ -210,13 +214,13 @@ type OwnedVPSAttach struct {
 // OwnedVPSSelection is detach-owned-vps's payload. Detaching removes only
 // the record: the VPS keeps running at the vendor, and a joined server
 // leaves the cluster through node remove.
-type OwnedVPSSelection struct{ Name string }
+type OwnedVPSSelection struct{ Name nodeid.Name }
 
 // OwnedVPSSet is set-owned-vps's payload: the protection mode, and/or
 // Restore to end a traffic hold now (the leader then leaves the server be
 // until next month).
 type OwnedVPSSet struct {
-	Name    string
+	Name    nodeid.Name
 	Protect string `json:",omitempty"`
 	Restore bool   `json:",omitempty"`
 }
@@ -273,22 +277,22 @@ func (p Policy) reduceOwnedVPS(s state.State, cmd state.Command) (map[string][]b
 		return p.attachOwnedVPS(s, c, op)
 	case DetachOwnedVPSAction:
 		var q OwnedVPSSelection
-		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) {
+		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(string(q.Name)) {
 			return nil, state.Invalid
 		}
 		if _, ok := c.Server(q.Name); !ok {
-			return nil, state.ConditionFailed
+			return state.Refuse("no owned server of that name")
 		}
 		c.Servers = slices.DeleteFunc(c.Servers, func(v OwnedVPS) bool { return v.Name == q.Name })
 	case SetOwnedVPSAction:
 		var q OwnedVPSSet
-		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) || q.Protect == "" && !q.Restore ||
+		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(string(q.Name)) || q.Protect == "" && !q.Restore ||
 			q.Protect != "" && q.Protect != OwnedProtectExclude && q.Protect != OwnedProtectLowWeight {
 			return nil, state.Invalid
 		}
 		i := slices.IndexFunc(c.Servers, func(v OwnedVPS) bool { return v.Name == q.Name })
 		if i < 0 || q.Restore && c.Servers[i].Limit == nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("no owned server of that name, or it has no traffic hold to end")
 		}
 		v := &c.Servers[i]
 		at := max(op.At, v.UpdatedAt)
@@ -307,7 +311,7 @@ func (p Policy) reduceOwnedVPS(s state.State, cmd state.Command) (map[string][]b
 
 func (p Policy) attachOwnedVPS(s state.State, c OwnedVPSCatalog, op UserOperation) (map[string][]byte, state.Code) {
 	var q OwnedVPSAttach
-	if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Name) || !vps.ValidAccountName(q.Account) || !ownedInstanceID.MatchString(q.InstanceID) {
+	if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(string(q.Name)) || !vps.ValidAccountName(q.Account) || !ownedInstanceID.MatchString(q.InstanceID) {
 		return nil, state.Invalid
 	}
 	if q.Protect == "" {
@@ -315,7 +319,7 @@ func (p Policy) attachOwnedVPS(s state.State, c OwnedVPSCatalog, op UserOperatio
 	}
 	// Every attach starts installing: the leader first reads the instance
 	// from the vendor (owned-vps-report checked).
-	v := OwnedVPS{Name: q.Name, Account: q.Account, InstanceID: q.InstanceID, Install: q.Install, Voter: q.Voter, Port: q.Port, Protect: q.Protect,
+	v := OwnedVPS{Name: nodeid.Name(q.Name), Account: q.Account, InstanceID: q.InstanceID, Install: q.Install, Voter: q.Voter, Port: q.Port, Protect: q.Protect,
 		Phase: OwnedInstalling, Request: op.RequestID, AttachedBy: op.Session.User, AttachedAt: op.At, UpdatedBy: op.Session.User, UpdatedAt: op.At}
 	if !v.valid() {
 		return nil, state.Invalid
@@ -331,30 +335,33 @@ func (p Policy) attachOwnedVPS(s state.State, c OwnedVPSCatalog, op UserOperatio
 	account, ok := vpsAccountList(providers, managed).Account(q.Account)
 	provider, _ := providers.Account(q.Account)
 	if !ok || !ownedVendor(account.Vendor) || !provider.Has(ProviderVPSOwned) || len(c.Servers) >= maxOwnedVPSServers {
-		return nil, state.ConditionFailed
+		return state.Refuse("no owned-VPS account of that name, or the cluster has its most owned servers")
 	}
 	// An SSH install puts the account key on the VPS, so the account must
 	// have one.
 	if v.Install == OwnedInstallSSH && account.Credential.SSHPublic == "" {
-		return nil, state.ConditionFailed
+		return state.Refuse("an SSH install needs the account to have an SSH key")
 	}
 	if slices.ContainsFunc(c.Servers, func(x OwnedVPS) bool {
 		return x.Name == q.Name || x.Account == q.Account && x.InstanceID == q.InstanceID
 	}) || slices.ContainsFunc(managed.Servers, func(x VPSServer) bool { return x.Name == q.Name }) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the name or the instance is already attached")
 	}
 	members, err := p.Members(s)
 	if err != nil {
 		return nil, state.Invalid
 	}
-	// existing binds a server that already joined; the other two make a new
-	// one, so the name must be free (and not a removed server's).
-	_, member := members.Entry(q.Name)
-	if member != (v.Install == OwnedInstallExisting) || v.Install != OwnedInstallExisting && members.Gone(q.Name) {
-		return nil, state.ConditionFailed
+	// existing binds a server that already joined (by its id); the other
+	// two make a new one, so no server that has not left holds the name.
+	id, member := members.Live(nodeid.Name(q.Name))
+	if member != (v.Install == OwnedInstallExisting) {
+		return state.Refuse("an existing install needs a live node of that name, and a new one needs a free name")
+	}
+	if member {
+		v.Node = id
 	}
 	c.Servers = append(c.Servers, v)
-	slices.SortFunc(c.Servers, func(x, y OwnedVPS) int { return strings.Compare(x.Name, y.Name) })
+	slices.SortFunc(c.Servers, func(x, y OwnedVPS) int { return strings.Compare(string(x.Name), string(y.Name)) })
 	return p.writeOwnedVPS(s, c)
 }
 

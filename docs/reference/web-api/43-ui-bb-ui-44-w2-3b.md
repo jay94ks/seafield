@@ -26,6 +26,7 @@ sfc-web이 사건·자동 배포·인그레스 이벤트를 보내고 판단을 
   - 테넌트 웹훅은 그 테넌트 안에서만 연결한다. 클러스터 범위 연결과 클러스터 웹훅 연결은 시스템 관리자만 한다.
   - `incident` 이벤트: `opened`, `approval-required`, `auto-run`, `approved`, `rejected`, `expired`, `recovered`, `closed`. 판단 웹훅은 이벤트 없이 연결하고, 범위마다 하나다.
   - `ingress` 연결은 게이트웨이 범위 `scope:{gateway: external|local}`(시스템 관리자) 또는 앱 범위 `scope:{tenant, app, route?}`(그 테넌트 manager)다. 게이트웨이 이벤트는 `down`, `tls-rejects`, `source-rejects`, `error-rate`, `blocked`(테넌트 없는 차단), `certificate-expiring`, `limit-90`, `recovered`(= `recover: true`)이고, 앱·경로 이벤트는 `error-rate`, `latency`, `no-backends`, `probe-failed`, `cert`, `blocked`, `balance-fallback`이다. 범위에 맞지 않는 이벤트는 422.
+  - `alerts` 연결(운영 경보, notify만): [63-ops-alerts.md](63-ops-alerts.md).
   - `threshold`(error-rate는 5xx %, latency는 p95 ms)와 `minutes`(0~60, 그만큼 이어져야 보냄)는 error-rate나 latency에만 쓰고, 둘을 한 연결에 같이 고르면 threshold를 줄 수 없다. `recover: true`면 보낸 알림의 회복도 보낸다. `group: true`면 같은 대상의 같은 이벤트는 10분에 한 번만 보낸다. `condition`은 웹이 만든 한 줄(예: "5xx 2% 넘게 3분", 영어 "5xx over 2% for 3 min")이다. 화면 응답에서는 읽는 사람의 언어로, 웹훅 본문에서는 아래 웹훅 언어로 만든다.
 - 웹훅이 보내는 사람용 글(slack·teams `text`, pagerduty `summary`, ingress 본문의 `condition`)은 웹훅을 만든 계정의 기본 언어(`prefs.language`)로, 없으면 영어로 만든다. 받는 쪽에 읽는 사람이 없어서다. 그 밖의 본문 값(이벤트 이름, 코드, 판단 웹훅 후보의 `note`)은 언어를 따르지 않는다. 판단 웹훅 후보의 `note`는 전처럼 한국어다.
 - 화면에 보이는 웹 문구(자동 배포 확인의 `reason`, 보낸 기록의 `reason`, 시험의 `steps`, pre-sync 연결을 만들 때의 422 `cd-mode` 메시지)는 읽는 사람의 언어로 만든다([알림](21-ui-c0.md)과 같은 순서). 웹훅이 보낸 `reason`과 오류 문구는 그대로 둔다. 이미 저장된 확인의 한국어 `reason`도 그대로다.

@@ -18,13 +18,18 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
 
 const CertificatesKey = "control/certificates"
 
 // CertificateSelection is the payload of delete-certificate and
-// disable-certificate.
-type CertificateSelection struct{ ID certstore.ID }
+// disable-certificate. Unlink (delete-certificate only) deletes a linked certificate too: its hosts move to
+// the next best certificate, or have none.
+type CertificateSelection struct {
+	ID     certstore.ID
+	Unlink bool `json:",omitempty"`
+}
 
 // CertificateQuery reads the store list in ID order, or one certificate with
 // its public chain when ID is set. After is "<revision>:<last ID>".
@@ -49,48 +54,10 @@ type CertificatePage struct {
 	Certificates []certstore.PublicEntry `json:",omitempty"`
 	// Chain is the public chain PEM of the one certificate an ID query read.
 	Chain []byte `json:",omitempty"`
-	// Domains is the whole cluster domain list, on the first page only.
-	Domains []certstore.Domain `json:",omitempty"`
-	// DeletedOwners names the Domains owners whose tenant no longer exists
-	// or is deleted: those domains count as cluster-level (DomainTenant)
-	// until an administrator assigns them again. First page only.
-	DeletedOwners []string `json:",omitempty"`
 	// ACMEResponder is the HTTP-01 responder setting, on the first page only.
 	ACMEResponder *certstore.ACMEResponder `json:",omitempty"`
 }
 type CertificatePut struct{ Certificate certstore.Certificate }
-
-// DomainChange is the payload of add-domain, assign-domain and
-// remove-domain. Name is the normalized A-label (certstore.NormalizeDomain).
-// Tenant is the owner tenant on add-domain and assign-domain; empty is a
-// cluster-level domain. remove-domain carries no Tenant.
-type DomainChange struct {
-	Name   string
-	Tenant string `json:",omitempty"`
-}
-
-// DomainTenant is the tenant that owns d now: its Tenant while that tenant
-// exists and is not deleted, else empty (cluster-level). A retired tenant's
-// domains go back to cluster level without a write.
-func DomainTenant(users access.Catalog, d certstore.Domain) string {
-	if d.Tenant == "" {
-		return ""
-	}
-	if t, ok := users.Tenant(d.Tenant); !ok || t.Phase == access.TenantDeleted {
-		return ""
-	}
-	return d.Tenant
-}
-
-// domainOwnerUsable says whether a domain may be given to tenant now: an
-// existing, enabled, active tenant, or cluster level.
-func domainOwnerUsable(users access.Catalog, tenant string) bool {
-	if tenant == "" {
-		return true
-	}
-	t, ok := users.Tenant(tenant)
-	return ok && t.Enabled && t.Phase == access.TenantActive
-}
 
 // ACMEResponderChange is the payload of set-acme-responder: a canonical
 // IP:port (certstore.NormalizeResponder), or empty to clear it.
@@ -104,12 +71,29 @@ func (p Policy) Certificates(s state.State) (certstore.Catalog, error) {
 		return c, err
 	}
 	if raw == nil {
-		return c, nil
+		return p.withTreeDomains(s, c)
 	}
 	if canonical(raw, &c) != nil || c.Cluster != p.Cluster || c.Revision != revision || c.Validate() != nil {
 		return c, ErrCatalog
 	}
-	return c, nil
+	return p.withTreeDomains(s, c)
+}
+
+// withTreeDomains gives the catalog the registered domains: the ingress
+// tree's domain points. Certificates link only to hosts inside one.
+func (p Policy) withTreeDomains(s state.State, c certstore.Catalog) (certstore.Catalog, error) {
+	book, err := p.IngressTree(s)
+	if err != nil {
+		return c, err
+	}
+	var names []string
+	for _, pt := range book.Tree.Points {
+		if pt.Domain {
+			names = append(names, pt.Address.Host)
+		}
+	}
+	slices.Sort(names)
+	return c.WithDomains(names), nil
 }
 func (p Policy) CertificateAllowed(s state.State, session access.Session, at int64, action string) error {
 	p, err := p.Current(s)
@@ -161,17 +145,7 @@ func (p Policy) CertificatePage(s state.State, session access.Session, at int64,
 		}
 		after = tail
 	} else {
-		out.Domains, out.ACMEResponder = c.Domains, c.ACMEResponder
-		users, err := p.Catalog(s)
-		if err != nil {
-			return CertificatePage{}, err
-		}
-		for _, d := range c.Domains {
-			if d.Tenant != "" && DomainTenant(users, d) == "" && !slices.Contains(out.DeletedOwners, d.Tenant) {
-				out.DeletedOwners = append(out.DeletedOwners, d.Tenant)
-			}
-		}
-		slices.Sort(out.DeletedOwners)
+		out.ACMEResponder = c.ACMEResponder
 	}
 	for _, row := range c.Public(at) {
 		if row.Metadata.ID.String() <= after {
@@ -226,70 +200,20 @@ func (p Policy) reduceCertificates(s state.State, cmd state.Command) (map[string
 		}
 		c, err = c.Put(q.Certificate, op.At)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the certificate cannot be stored", err)
 		}
 	case "delete-certificate", "disable-certificate":
 		var q CertificateSelection
-		if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 || q.ID == (certstore.ID{}) {
+		if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 || q.ID == (certstore.ID{}) || (q.Unlink && op.Change.Action != "delete-certificate") {
 			return nil, state.Invalid
 		}
-		if op.Change.Action == "delete-certificate" {
+		switch {
+		case q.Unlink:
+			c, err = c.DeleteLinked(q.ID)
+		case op.Change.Action == "delete-certificate":
 			c, err = c.Delete(q.ID, op.At)
-		} else {
-			c, err = c.Disable(q.ID, op.Session.User, op.At)
-		}
-		if err != nil {
-			return nil, state.ConditionFailed
-		}
-	case "add-domain", "assign-domain", "remove-domain":
-		var q DomainChange
-		if canonical(op.Change.Payload, &q) != nil {
-			return nil, state.Invalid
-		}
-		if n, ok := certstore.NormalizeDomain(q.Name); !ok || n != q.Name || op.Change.Action == "remove-domain" && q.Tenant != "" {
-			return nil, state.Invalid
-		}
-		if !domainOwnerUsable(users, q.Tenant) {
-			return nil, state.ConditionFailed
-		}
-		if op.Change.Action != "remove-domain" {
-			if taken, err := p.domainInUseElsewhere(s, c, q.Name, q.Tenant); err != nil {
-				return nil, state.Invalid
-			} else if taken {
-				return nil, state.ConditionFailed
-			}
-		}
-		switch op.Change.Action {
-		case "add-domain":
-			c, err = c.AddOwnedDomain(q.Name, q.Tenant, op.Session.User, op.Change.Expected, op.At)
-		case "assign-domain":
-			c, err = c.AssignDomain(q.Name, q.Tenant, op.Change.Expected)
 		default:
-			c, err = c.RemoveDomain(q.Name, op.Change.Expected)
-		}
-		if err != nil {
-			return nil, state.ConditionFailed
-		}
-	case "approve-ingress-host", "deny-ingress-host", "revoke-ingress-host":
-		var q HostDecision
-		if canonical(op.Change.Payload, &q) != nil || !validID(q.Tenant) {
-			return nil, state.Invalid
-		}
-		if n, ok := certstore.NormalizeRouteHost(q.Host); !ok || n != q.Host {
-			return nil, state.Invalid
-		}
-		if op.Change.Action == "revoke-ingress-host" {
-			c, err = c.RevokeHost(q.Tenant, q.Host, op.Change.Expected)
-		} else {
-			approve := op.Change.Action == "approve-ingress-host"
-			if !p.decideHostAllowed(s, c, users, q, approve) {
-				return nil, state.ConditionFailed
-			}
-			decision := certstore.GrantDenied
-			if approve {
-				decision = certstore.GrantApproved
-			}
-			c, err = c.DecideHost(q.Tenant, q.Host, decision, op.Session.User, op.Change.Expected, op.At)
+			c, err = c.Disable(q.ID, op.Session.User, op.At)
 		}
 		if err != nil {
 			return nil, state.ConditionFailed
@@ -315,18 +239,12 @@ func (p Policy) reduceCertificates(s state.State, cmd state.Command) (map[string
 	return writeCheckpoint(s, CertificatesKey, p.Cluster, p.TrustRoot, c.Revision, raw)
 }
 
-// certificateSpecUses reports whether an ingress spec serves TLS for host: a
-// TLS listener, or a shared listener (whose node gateway may serve TLS), and
-// a route covering host. Certificates are chosen by host only.
-func certificateSpecUses(spec ingress.Spec, host string) bool {
-	tls := slices.ContainsFunc(spec.Listeners, func(l ingress.Listener) bool { return l.TLS || l.Shared != "" })
-	return tls && slices.ContainsFunc(spec.Routes, func(r ingress.Route) bool { return certstore.MatchHost(r.Host, host) > 0 })
-}
-
 // CertificateMaterialRead asks a holder for the key of one stored
 // certificate (ID, pinned by its digest) for a host the consumer serves.
-// The consumer serves it either through an ingress goal (Source) or as the
-// owner of a registry run whose authority is that host (Registry).
+// The consumer serves it either as an ingress node of the committed tree
+// (no Source, no Registry) or as the owner of a registry run whose
+// authority is that host (Registry). Source is no longer used and must be
+// zero (R2).
 type CertificateMaterialRead struct {
 	Schema                         uint8
 	Cluster, Consumer, Certificate [32]byte
@@ -385,13 +303,47 @@ func (p Policy) CertificateMaterial(s state.State, caller [32]byte, q Certificat
 		}
 		return selected, nil
 	}
-	projection, err := p.ProjectResources(s)
+	if q.Source != (deployment.ObjectRef{}) {
+		return certstore.Certificate{}, access.ErrDenied
+	}
+	// An ingress node reads the key only for a host it opens TLS for
+	// (tree.View.CertificateHolder, the same Placement judgment the
+	// runtime answers by): the committed tree answers host on a Secured
+	// port, and the Placement there names this node, or with no Placement
+	// one of its enabled gateways in its committed NodeGateways record
+	// listens on that port. A node.yaml-only gateway gets no key unless
+	// the Placement names its node.
+	members, err = p.Members(s)
 	if err != nil {
 		return certstore.Certificate{}, err
 	}
-	goal, ok := projection.Goals[q.Source.Key]
-	object := s.Object(q.Source.Key)
-	if !ok || !object.Present || object.Revision != q.Source.Revision || object.Generation != q.Source.Generation || goal.Goal.Owner != q.Consumer || !p.ownsResource(s, caller, goal.Goal.Owner) || goal.Ingress == nil || !certificateSpecUses(*goal.Ingress, q.Host) {
+	node := ""
+	for _, e := range members.Entries {
+		if p.resourceNodeOwner(s, e.Peer.ID, q.Consumer, true) {
+			node = e.Peer.ID
+			break
+		}
+	}
+	if node == "" {
+		return certstore.Certificate{}, access.ErrDenied
+	}
+	management, err := p.IngressManagement(s)
+	if err != nil {
+		return certstore.Certificate{}, err
+	}
+	gateways := map[string][]uint16{}
+	if r, ok := management.NodeGateways(node); ok {
+		for kind, g := range map[string]ingress.Gateway{"external": r.Configuration.External, "local": r.Configuration.Local} {
+			if g.Enabled {
+				gateways[kind] = g.Ports
+			}
+		}
+	}
+	book, err := p.IngressTree(s)
+	if err != nil {
+		return certstore.Certificate{}, err
+	}
+	if !tree.Build(book.Tree).CertificateHolder(q.Host, node, gateways) {
 		return certstore.Certificate{}, access.ErrDenied
 	}
 	return selected, nil
@@ -454,7 +406,7 @@ func (p Policy) reduceCertificateExpiry(s state.State, cmd state.Command) (map[s
 	}
 	c, expired, err := c.Expire(int64(r.At))
 	if err != nil || len(expired) == 0 {
-		return nil, state.ConditionFailed
+		return state.Refuse("no certificate has expired")
 	}
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -467,9 +419,7 @@ func (p Policy) reduceCertificateExpiry(s state.State, cmd state.Command) (map[s
 var certificatesBook = Book{
 	Key: CertificatesKey,
 	Actions: []string{
-		"put-certificate", "delete-certificate", "disable-certificate", "add-domain", "assign-domain",
-		"remove-domain", "approve-ingress-host", "deny-ingress-host", "revoke-ingress-host",
-		"set-acme-responder",
+		"put-certificate", "delete-certificate", "disable-certificate", "set-acme-responder",
 	},
 	Authorize:   catalogScope(Policy.authorizeCertificate),
 	AdmitReport: Policy.admitCertificatesReport,

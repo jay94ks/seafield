@@ -161,3 +161,55 @@ func TestBridgeCreateWithEngineHooksIsClassifiedByWhatTheEngineReached(t *testin
 		})
 	}
 }
+
+// After node rotate-key the Bridge an earlier key made keeps that key's
+// hooks. A container of the current key joins it when LocalOwner says the
+// owner is this server's (the lease check still decides); a stranger's
+// container does not. Knows tells the runtime which hooks made a network.
+func TestEngineHookJoinFromAnotherKeyOfThisServer(t *testing.T) {
+	h, s, op, id := hookFixture(t)
+	done, _ := h.Expect("bridge/system", op, s, id)
+	a := h.Create(hookCreateRequest(id, s, "op1"))
+	if c := h.Created(EngineCreated{EngineEnvelope: EngineEnvelope{OpID: "op1c", BootID: "boot"}, ID: "net1", Name: id.Name, Labels: id.Labels, Bridge: a.Bridge, MTU: 1280, Gateway: []netip.Addr{s.Pools[0].Gateway}}); c.Result != EngineApplied || done() != hookConfirmed {
+		t.Fatal(c)
+	}
+	if !h.Knows("net1") || h.Knows("net2") || (*EngineHooks)(nil).Knows("net1") {
+		t.Fatal("Knows")
+	}
+	h.Admit = func(EngineAdmit) error { return nil }
+	join := func(op, owner string) EngineAnswer {
+		return h.Join(EngineJoin{EngineEnvelope: EngineEnvelope{OpID: op, BootID: "boot"}, ID: "net1", ContainerName: "web", ContainerLabels: map[string]string{"org.sfc.owner": owner}})
+	}
+	if a := join("j1", "new-key"); a.Code != EngineNotOwner {
+		t.Fatal("another owner joined without LocalOwner", a)
+	}
+	h.LocalOwner = func(owner string) bool { return owner == "new-key" }
+	if a := join("j2", "new-key"); !a.Allow {
+		t.Fatal("this server's current key refused", a)
+	}
+	if a := join("j3", "stranger"); a.Code != EngineNotOwner {
+		t.Fatal("a stranger joined", a)
+	}
+}
+
+// The Engine drops a network an earlier identity left: the delete answer is
+// Applied for a label no live key of this server holds, and still not-owner
+// for one another live key made.
+func TestEngineDeleteOfAnEarlierIdentitysNetwork(t *testing.T) {
+	h := &EngineHooks{Owner: "cluster/current", LocalOwner: func(o string) bool { return o == "cluster/historic" }}
+	del := func(owner string) EngineAnswer {
+		return h.Delete(EngineDelete{EngineEnvelope: EngineEnvelope{OpID: "delete:" + owner}, ID: "id-" + owner, Name: "n", Labels: map[string]string{"org.sfc.owner": owner}})
+	}
+	if a := del("cluster/earlier"); a.Result != EngineApplied {
+		t.Fatal("an earlier identity's network is not dropped", a)
+	}
+	if a := del("cluster/historic"); a.Result == EngineApplied {
+		t.Fatal("another live key's network was answered here", a)
+	}
+	if a := del(""); a.Result == EngineApplied {
+		t.Fatal("a network without an owner was answered", a)
+	}
+	if a := del("cluster/current"); a.Result != EngineApplied {
+		t.Fatal("the current key's network", a)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -62,7 +63,7 @@ type NodeDrainChange struct {
 	At            int64
 	ID, Operation string
 	LeaveBlocked  bool
-	AppsRoot      uint64
+	AppsRoot      uint64 // where the plan was read; informational, not compared
 	Plan          [32]byte
 	Jobs          []NodeDrainJob
 }
@@ -81,8 +82,14 @@ func drainAppOperation(operation, tenant, app string) string {
 	digest := sha256.Sum256([]byte(operation + "\x00" + tenant + "\x00" + app))
 	return "drain-" + hex.EncodeToString(digest[:12])
 }
+
+// drainPlanDigest is what a drain plan says: its tasks, jobs and blockers,
+// not where it was read. The Raft index and record roots move with every
+// unrelated report, so binding them refused a drain whose content was
+// still exact; a job whose app changed still differs in its own content.
 func drainPlanDigest(plan NodeDrainPlan) [32]byte {
 	plan.Digest = [32]byte{}
+	plan.Index, plan.RootRevision, plan.AppsRoot = 0, 0, 0
 	raw, _ := json.Marshal(plan)
 	return sha256.Sum256(append([]byte("sfc-node-drain-plan-1\x00"), raw...))
 }
@@ -115,6 +122,10 @@ func (p Policy) nodeDrainPlan(s state.State, session access.Session, at int64, q
 	if err != nil {
 		return out, err
 	}
+	// The plan begins each app's next operation on its own entries map so a
+	// later app plans against the earlier ones. apps is borrowed (it may be
+	// the shared decoded book), so that map must be this plan's own copy.
+	apps.entries = maps.Clone(apps.entries)
 	c, err := p.Catalog(s)
 	if err != nil {
 		return out, err
@@ -431,7 +442,7 @@ func (p Policy) beginNodeDrain(s state.State, op UserOperation, cmd state.Comman
 	}
 	rawJobs, _ := json.Marshal(q.Jobs)
 	plannedJobs, _ := json.Marshal(plan.Jobs)
-	if q.AppsRoot != plan.AppsRoot || q.Plan != plan.Digest || op.Change.Expected != plan.Expected || string(rawJobs) != string(plannedJobs) {
+	if q.Plan != plan.Digest || op.Change.Expected != plan.Expected || string(rawJobs) != string(plannedJobs) {
 		return nil, state.ConditionFailed
 	}
 	if !q.LeaveBlocked && len(plan.Blockers) > 0 {
@@ -453,7 +464,7 @@ func (p Policy) beginNodeDrain(s state.State, op UserOperation, cmd state.Comman
 		entry := apps.entries[key]
 		execution, found := entry.Inventory.Execution()
 		if !found {
-			return nil, state.ConditionFailed
+			return state.Refuse("the app has no execution")
 		}
 		ctx, err := p.appPlanningFromApps(s, op.Session.User, job.Tenant, apps)
 		if err != nil {
@@ -477,21 +488,21 @@ func (p Policy) beginNodeDrain(s state.State, op UserOperation, cmd state.Comman
 			}
 			identity, e := appExecutionOrigin(entry.Origin, entry.Sync, entry.Inventory.Scope())
 			if e != nil {
-				return nil, state.ConditionFailed
+				return refuseErr("the app's execution origin is not usable", e)
 			}
 			delivery, e := entry.Delivery.StartRelocated(entry.Delivery.Revision(), c, ctx, target, op.Session.User, job.Operation, identity.Submitter, cmd.Epoch)
 			if e != nil {
-				return nil, state.ConditionFailed
+				return refuseErr("the app's delivery cannot relocate", e)
 			}
 			selected, ok := delivery.Selection()
 			if !ok {
-				return nil, state.ConditionFailed
+				return state.Refuse("the relocated delivery has no selection")
 			}
 			choice := AppDeliveryChoice{Operation: selected.Operation, Candidate: selected.Candidate, Registration: appRegistrationDigest(entry.Origin)}
 			proof := syncFromChoice(choice, selected, cmd.Epoch, &op, nil)
 			proof.Local = ownLocalGrant(entry.Local)
 			if proof.verify(entry.Origin, entry.Inventory.Scope()) != nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the relocated delivery's proof does not verify")
 			}
 			entry.Delivery, entry.Inventory, entry.Sync = &delivery, delivery.Inventory(), proof
 		} else {
@@ -513,6 +524,9 @@ func (p Policy) beginNodeDrain(s state.State, op UserOperation, cmd state.Comman
 	}
 	d, err := p.Members(s)
 	if err != nil {
+		return nil, state.Invalid
+	}
+	if d, err = d.ForgetDrains(p.finishedDrains(s, apps, d, q.ID)); err != nil {
 		return nil, state.Invalid
 	}
 	origin, _ := json.Marshal(op)
@@ -570,6 +584,57 @@ func (p Policy) NodeDrainStatus(s state.State, session access.Session, at int64,
 		return *latest, nil
 	}
 	return NodeDrainStatus{}, ErrNoNodeDrain
+}
+
+// drainHistoryPerNode is how many finished drains of one server stay
+// readable by operation (NodeDrainStatus) once newer drains begin.
+const drainHistoryPerNode = 8
+
+// finishedDrains picks the finished drain rows a new drain of node may drop
+// so they never use up the directory's 128 rows. A row is finished when no
+// volume move is left to start and its status is Succeeded or Partial;
+// rows still Draining always stay. Each server keeps its newest
+// drainHistoryPerNode finished rows. If 128 rows would still remain, the
+// oldest finished rows go first, except the newest row of a cordoned
+// server, which the VPS stop check reads.
+func (p Policy) finishedDrains(s state.State, apps Apps, d membership.Directory, node string) []string {
+	finished := make([]bool, len(d.Drains))
+	kept := map[string]int{}
+	newest := map[string]int{}
+	for i, row := range d.Drains {
+		newest[row.Node] = i
+	}
+	var drop []string
+	for i := len(d.Drains) - 1; i >= 0; i-- {
+		row := d.Drains[i]
+		if row.Pending > 0 {
+			continue
+		}
+		status, err := p.nodeDrainStatus(s, apps, row)
+		if err != nil || status.State != "Succeeded" && status.State != "Partial" {
+			continue
+		}
+		finished[i] = true
+		limit := drainHistoryPerNode
+		if row.Node == node {
+			limit-- // the new drain takes one place
+		}
+		if kept[row.Node] < limit {
+			kept[row.Node]++
+			continue
+		}
+		finished[i] = false
+		drop = append(drop, row.Operation)
+	}
+	for i, row := range d.Drains {
+		if len(d.Drains)-len(drop) < 128 {
+			break
+		}
+		if finished[i] && !(newest[row.Node] == i && d.Cordon(row.Node).Enabled && row.Node != node) {
+			drop = append(drop, row.Operation)
+		}
+	}
+	return drop
 }
 
 // ErrNoNodeDrain: the server has no drain (or none with that operation).

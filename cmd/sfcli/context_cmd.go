@@ -196,7 +196,7 @@ func contextAddCommand(g *globals) *cli.Command {
 		Long: `ENDPOINT is sfcp://HOST:PORT, unix:///PATH or /PATH; the default is
 unix:///run/sfcdp.sock. The CLI asks the node who it is and shows its key
 fingerprint; type yes only if it matches what the node's administrator
-gives you ('sfcd identity' on the node). With --key the key is compared
+gives you ('sfcd identity show DIR' on the node). With --key the key is compared
 instead, so no question is asked. -y does not skip this check.
 
 --user and --tenant set the context's default user and tenant. The first
@@ -465,7 +465,7 @@ func confirmNode(g *globals, c *cli.Context, endpoint cliprofile.Endpoint, key s
 	}
 	hexKey := hex.EncodeToString(peer.Key[:])
 	fmt.Fprintf(c.Err, "Endpoint:  %s\nCluster:   %x\nNode:      %s\nNode key:  %s\n           %s\n", endpoint.URI, peer.Cluster, peer.ID, fingerprint(hexKey), hexKey)
-	fmt.Fprintln(c.Err, "Check this key with the node's administrator ('sfcd identity' on the node).")
+	fmt.Fprintln(c.Err, "Check this key with the node's administrator ('sfcd identity show DIR' on the node).")
 	p := g.Prompter(c)
 	p.Yes = false
 	if err := p.Confirm("Trust this node?"); err != nil {

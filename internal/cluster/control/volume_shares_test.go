@@ -27,7 +27,7 @@ func TestVolumeRemoteSettingRevisionAndDelta(t *testing.T) {
 	if _, ok := shares().Share(f.scope); ok {
 		t.Fatal("share before any change")
 	}
-	f.apply("remote-off-missing", "set-volume-remote", 0, VolumeRemoteChange{Volume: f.scope, Mode: VolumeRemoteOff}, state.ConditionFailed)
+	f.apply("remote-off-missing", "set-volume-remote", 0, VolumeRemoteChange{Volume: f.scope, Mode: VolumeRemoteOff}, state.NotMet)
 	f.apply("remote-bad-mode", "set-volume-remote", 0, VolumeRemoteChange{Volume: f.scope, Mode: "everyone"}, state.Invalid)
 	stale := f.scope
 	stale.Generation++
@@ -45,7 +45,7 @@ func TestVolumeRemoteSettingRevisionAndDelta(t *testing.T) {
 		t.Fatal("share applies to another generation")
 	}
 	f.apply("remote-stale-view", "set-volume-remote", 0, VolumeRemoteChange{Volume: f.scope, Mode: VolumeRemoteShared}, state.ConditionFailed)
-	f.apply("remote-same", "set-volume-remote", 1, VolumeRemoteChange{Volume: f.scope, Mode: VolumeRemoteSingleWriter}, state.ConditionFailed)
+	f.apply("remote-same", "set-volume-remote", 1, VolumeRemoteChange{Volume: f.scope, Mode: VolumeRemoteSingleWriter}, state.NotMet)
 	f.apply("remote-shared", "set-volume-remote", 1, VolumeRemoteChange{Volume: f.scope, Mode: VolumeRemoteShared}, state.Applied)
 	if r, _ := shares().Share(f.scope); r.Mode != VolumeRemoteShared || r.Revision != 2 {
 		t.Fatalf("share after change = %+v", r)

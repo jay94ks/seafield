@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,14 +47,7 @@ func newRealNode(t *testing.T, ctx context.Context) *realNode {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	if err = probe.Close(); err != nil {
-		t.Fatal(err)
-	}
+	address := sfcptest.Port(t)
 	admin, err := identity.Ephemeral()
 	if err != nil {
 		t.Fatal(err)
@@ -545,5 +538,15 @@ func TestRealCDShapes(t *testing.T) {
 	if !slices.Equal(d.Added, []string{"db"}) || !slices.Equal(d.Removed, []string{"old"}) || len(d.Services) != 1 ||
 		d.Services[0].Service != "web" || string(d.Services[0].Fields[0].Before) != `"a"` || d.Services[0].Fields[0].After != nil {
 		t.Fatalf("%+v", d)
+	}
+}
+
+// sfcd's events method names an expired cursor CURSOR_EXPIRED; the web
+// resets on CodeCursorExpired (lab 2026-11-30: the watcher stayed blind).
+func TestRealErrorCursorExpired(t *testing.T) {
+	err := realError("events", &userauth.Error{Code: "CURSOR_EXPIRED"})
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeCursorExpired {
+		t.Fatalf("%v", err)
 	}
 }

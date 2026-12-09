@@ -35,6 +35,7 @@
 | 22 | change-watch | duplex | 1 (128KiB), 2 (128KiB) | 32 | ○ | ○ |
 | 24 | volume-fs | unary | 1 (136KiB), 2 (136KiB) | 64 (16) |  |  |
 | 26 | topic | duplex | 1 (65600B), 2 (1KiB), 7 (65600B), 16 (65600B), 17 (65600B), 18 (65600B), 19 (64B), 20 (64B) | 한도 없음 |  | ○ |
+| 27 | node-key | unary | 1 (4KiB), 2 (4KiB) | 8 (4) |  |  |
 <!-- purposes:end -->
 
 ## purpose마다
@@ -64,6 +65,7 @@
 | 21 vault-value | `app/vault_builtin.go` | Member(handler가 voter 확인) | [VaultValue](rules/32-vault-value.md) |
 | 22 change-watch | `userauth/change_watch.go` | UserAuth, Respond | [변경 watch](../../reference/change-watch.md) |
 | 24 volume-fs | `volumeshare` | Member(handler가 consumer binding 확인) | 연산 하나가 스트림 하나, 데이터는 확장 tag 128 |
+| 27 node-key | `app/node_key.go` | Member | 노드가 지금 넣어 둔 노드 키(넣음 여부, 지문, 만료)를 답한다. 넣기·지우기는 노드가 커밋된 view로 스스로 한다(노드 키) |
 | 26 topic | `internal/sfcp/topics.go` | Member(handler가 가족 ACL 확인) | [Topic 채널](05-reports.md#topic-채널) |
 
 23은 비어 있다. 25는 경유 세션(Transit, 0.1.1)용으로 예약돼 있어 이 빌드에서는 모르는 purpose로 거절된다.

@@ -68,7 +68,7 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 	if lookup == "" {
 		lookup = id.Name
 	}
-	got, err := d.Engine.API.ContainerInspect(ctx, lookup, client.ContainerInspectOptions{})
+	got, err := d.Engine.ContainerInspect(ctx, lookup)
 	if cerrdefs.IsNotFound(err) {
 		if len(s.Volumes) > 0 {
 			if err = d.retireVolumes(ctx, s, key, op); err != nil {
@@ -142,17 +142,17 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 			return false, err
 		}
 	}
-	observed, err := d.Engine.API.ContainerInspect(ctx, proof.NativeID, client.ContainerInspectOptions{})
+	observed, err := d.Engine.ContainerInspect(ctx, proof.NativeID)
 	if err != nil || !d.matchContainer(ctx, observed.Container, s, id, lease, inputs.Files) || observed.Container.ID != proof.NativeID {
 		return false, errors.Join(reconcile.ErrPending, err)
 	}
 	if observed.Container.State.Running || observed.Container.State.Paused || observed.Container.State.Restarting {
 		return false, reconcile.ErrPending
 	}
-	if _, err = d.Engine.API.ContainerRemove(ctx, proof.NativeID, client.ContainerRemoveOptions{}); err != nil {
+	if err = d.Engine.ContainerRemove(ctx, proof.NativeID, client.ContainerRemoveOptions{}); err != nil {
 		return false, err
 	}
-	if _, err = d.Engine.API.ContainerInspect(ctx, proof.NativeID, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
+	if _, err = d.Engine.ContainerInspect(ctx, proof.NativeID); !cerrdefs.IsNotFound(err) {
 		return false, errors.Join(reconcile.ErrPending, err)
 	}
 	_, err = d.release(ctx, s, id, key, op.Target.Generation)

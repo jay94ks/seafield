@@ -91,6 +91,24 @@ type Bridges interface {
 	ReturnConsumer(string, string, uint64) error
 }
 
+// bridgeHolder is network.Manager's lookup of the journal that holds a
+// Bridge: its own, or a retained earlier owner's.
+type bridgeHolder interface {
+	Holder(key string) *network.Manager
+}
+
+// bridgesFor is the Bridge owner whose journal holds s.Bridge. After node
+// rotate-key the sfc-system Bridge stays in the earlier key's journal
+// while the cluster app runs in the current key's runtime.
+func (d *driver) bridgesFor(s ContainerSpec) Bridges {
+	if h, ok := d.bridges.(bridgeHolder); ok {
+		if m := h.Holder(s.Bridge); m != nil {
+			return m
+		}
+	}
+	return d.bridges
+}
+
 // Owner keeps cluster app containers on this node: one journal entry per node
 // app in state_dir/cluster-apps/journal.db, the same Apply/Remove journal the
 // other native owners use. It creates, starts, replaces and removes the
@@ -113,6 +131,7 @@ func OpenOwner(path string, c *engine.Client, bridges Bridges) (*Owner, error) {
 	if err != nil {
 		return nil, err
 	}
+	j.LogAs(logsub.Engine)
 	return &Owner{journal: j, driver: &driver{engine: c, bridges: bridges}}, nil
 }
 
@@ -127,7 +146,7 @@ func (o *Owner) SetDNS(f func(ctx context.Context, app, container string) error)
 // Running is the ID of app's container while the Engine runs it, the one
 // with this owner's cluster app label.
 func (o *Owner) Running(ctx context.Context, app string) (string, bool) {
-	got, err := o.driver.engine.API.ContainerInspect(ctx, ContainerName(app), client.ContainerInspectOptions{})
+	got, err := o.driver.engine.ContainerInspect(ctx, ContainerName(app))
 	c := got.Container
 	if err != nil || c.Config == nil || c.State == nil || !c.State.Running || c.Config.Labels["org.sfc.cluster-app"] != app || c.ID == "" {
 		return "", false
@@ -135,8 +154,10 @@ func (o *Owner) Running(ctx context.Context, app string) (string, bool) {
 	return c.ID, true
 }
 
-// Close closes the journal. It leaves containers as they are; Shutdown
-// removes them first.
+// Close closes the journal. It leaves containers as they are: a cluster
+// app keeps running while sfcd restarts, like a user app, and the next
+// sfcd takes it over from the same journal (same spec: kept; changed spec:
+// replaced once the new image is ready, Z10).
 func (o *Owner) Close() error { return o.journal.Close() }
 
 // Apps lists the cluster apps that have a journal entry.
@@ -228,7 +249,7 @@ func (o *Owner) revive(ctx context.Context, app string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	got, err := o.driver.engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	got, err := o.driver.engine.ContainerInspect(ctx, id.Name)
 	if cerrdefs.IsNotFound(err) {
 		return nil // RestoreApplied plans the repair
 	}
@@ -255,7 +276,7 @@ func (o *Owner) revive(ctx context.Context, app string, now time.Time) error {
 		o.revives.failed(app, now)
 		return err
 	}
-	if _, err = o.driver.engine.API.ContainerStart(ctx, got.Container.ID, client.ContainerStartOptions{}); err != nil {
+	if err = o.driver.engine.ContainerStart(ctx, got.Container.ID); err != nil {
 		o.revives.failed(app, now)
 		return fmt.Errorf("cluster app %s: start after %s: %w", app, reason, err)
 	}
@@ -359,16 +380,6 @@ func (b *reviveBook) stats(app string) (int, string) {
 	return r.count, r.reason
 }
 
-// Shutdown removes every cluster app container, returning its Bridge lease.
-// The data directories stay.
-func (o *Owner) Shutdown(ctx context.Context) error {
-	var failed error
-	for _, app := range o.Apps() {
-		failed = errors.Join(failed, o.Set(ctx, app, nil))
-	}
-	return failed
-}
-
 // Status is what the Engine shows for a cluster app container right now.
 type Status struct {
 	ID, State string
@@ -383,7 +394,7 @@ type Status struct {
 
 // Status inspects app's container. ok is false while there is none.
 func (o *Owner) Status(ctx context.Context, app string) (Status, bool, error) {
-	got, err := o.driver.engine.API.ContainerInspect(ctx, ContainerName(app), client.ContainerInspectOptions{})
+	got, err := o.driver.engine.ContainerInspect(ctx, ContainerName(app))
 	if cerrdefs.IsNotFound(err) {
 		return Status{}, false, nil
 	}
@@ -411,6 +422,46 @@ type driver struct {
 	// dns, when set, gives the container its embedded DNS upstreams
 	// (engine purpose 39) before each start (SetDNS).
 	dns func(ctx context.Context, app, container string) error
+
+	// starting holds the container an Apply or Recover is starting, by
+	// journal key. The journal step holds the entry's lock across the
+	// start, and the Engine's start asks Joining before it returns:
+	// Joining answers from here, not from the journal, or it waits out
+	// the start's client timeout (lab 2026-12-03: sfc-web started 30s
+	// late on every rolling replacement of its server).
+	mu       sync.Mutex
+	starting map[string]startingContainer
+}
+
+type startingContainer struct {
+	spec ContainerSpec
+	id   engine.Identity
+}
+
+// start starts container, the Apply of s and id under key, with Joining
+// able to admit it while the journal step holds the entry.
+func (d *driver) start(ctx context.Context, key string, s ContainerSpec, id engine.Identity, container string) error {
+	d.mu.Lock()
+	if d.starting == nil {
+		d.starting = map[string]startingContainer{}
+	}
+	d.starting[key] = startingContainer{spec: s, id: id}
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.starting, key)
+		d.mu.Unlock()
+	}()
+	return d.engine.ContainerStart(ctx, container)
+}
+
+// startingAdmits reports whether the container being started under key is
+// this one at address.
+func (d *driver) startingAdmits(key, name string, labels map[string]string, address netip.Addr) bool {
+	d.mu.Lock()
+	c, ok := d.starting[key]
+	d.mu.Unlock()
+	return ok && c.id.Matches(name, labels) && address == c.spec.Address
 }
 
 // beforeStart sets the container's DNS upstreams, so its first lookup
@@ -453,7 +504,7 @@ func (d *driver) Execute(ctx context.Context, key string, op reconcile.Operation
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	_, err = d.engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	_, err = d.engine.ContainerInspect(ctx, id.Name)
 	if err == nil {
 		return d.Recover(ctx, key, op)
 	}
@@ -468,7 +519,7 @@ func (d *driver) Execute(ctx context.Context, key string, op reconcile.Operation
 			return d.Recover(ctx, key, op)
 		}
 	}
-	if returnErr := d.bridges.ReturnConsumer(s.Bridge, consumer(id), s.BridgeGeneration); returnErr != nil {
+	if returnErr := d.bridgesFor(s).ReturnConsumer(s.Bridge, consumer(id), s.BridgeGeneration); returnErr != nil {
 		return reconcile.EffectUnknown, errors.Join(err, returnErr)
 	}
 	return reconcile.EffectNotApplied, err
@@ -477,7 +528,7 @@ func (d *driver) Execute(ctx context.Context, key string, op reconcile.Operation
 // imageReady: the Engine holds exactly image (an image ID). A lost image
 // (docker rmi) is ErrImageNotFound; the caller loads it again.
 func (d *driver) imageReady(ctx context.Context, image string) error {
-	got, err := d.engine.API.ImageInspect(ctx, image)
+	got, err := d.engine.ImageInspect(ctx, image)
 	switch {
 	case cerrdefs.IsNotFound(err):
 		return errors.Join(ErrImageNotFound, err)
@@ -493,7 +544,7 @@ var errNotCreated = errors.New("cluster app container not created")
 // create borrows the Bridge (the same lease again on a retry) and creates the
 // container. A failure that reached the Engine's create is not errNotCreated.
 func (d *driver) create(ctx context.Context, s ContainerSpec, id engine.Identity) error {
-	lease, err := d.bridges.Acquire(ctx, s.Bridge, consumer(id), s.BridgeGeneration)
+	lease, err := d.bridgesFor(s).Acquire(ctx, s.Bridge, consumer(id), s.BridgeGeneration)
 	if err != nil {
 		return errors.Join(errNotCreated, err)
 	}
@@ -509,9 +560,16 @@ func (d *driver) create(ctx context.Context, s ContainerSpec, id engine.Identity
 	// The fixed address inside this server's pool: every server knows it
 	// without a report.
 	networking := &dockernet.NetworkingConfig{EndpointsConfig: map[string]*dockernet.EndpointSettings{lease.NetworkID: {IPAMConfig: &dockernet.EndpointIPAMConfig{IPv4Address: s.Address}}}}
-	_, err = d.engine.API.ContainerCreate(ctx, client.ContainerCreateOptions{Name: id.Name, Config: config, HostConfig: host, NetworkingConfig: networking})
+	_, err = d.engine.ContainerCreate(ctx, client.ContainerCreateOptions{Name: id.Name, Config: config, HostConfig: host, NetworkingConfig: networking})
 	if cerrdefs.IsConflict(err) {
 		return nil // the name exists; Recover checks whose it is
+	}
+	if cerrdefs.IsInvalidArgument(err) {
+		// The Engine refused the create itself (a bind source that does not
+		// exist, as in a spec written with an older state dir): it checks
+		// the settings before it keeps any container, so nothing of this
+		// Apply exists and the operation can end not applied.
+		return errors.Join(errNotCreated, err)
 	}
 	return err
 }
@@ -531,17 +589,29 @@ func (d *driver) Recover(ctx context.Context, key string, op reconcile.Operation
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	got, err := d.engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	got, err := d.engine.ContainerInspect(ctx, id.Name)
 	if cerrdefs.IsNotFound(err) {
-		if err = d.create(ctx, s, id); err != nil {
+		if err = d.create(ctx, s, id); errors.Is(err, errNotCreated) {
+			// No container holds the name and this create stopped before
+			// the Engine (the Bridge lease refused, as while its member
+			// drains): nothing of this Apply exists, so the operation ends
+			// not applied instead of staying recovery-required. An earlier
+			// attempt's create is not in flight: one key runs one operation
+			// at a time, and a create sent before a restart has finished.
+			if returnErr := d.bridgesFor(s).ReturnConsumer(s.Bridge, consumer(id), s.BridgeGeneration); returnErr != nil {
+				return reconcile.EffectUnknown, errors.Join(err, returnErr)
+			}
+			return reconcile.EffectNotApplied, err
+		}
+		if err != nil {
 			return reconcile.EffectUnknown, err
 		}
-		got, err = d.engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+		got, err = d.engine.ContainerInspect(ctx, id.Name)
 	}
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	lease, err := d.bridges.InspectConsumer(ctx, s.Bridge, consumer(id), s.BridgeGeneration)
+	lease, err := d.bridgesFor(s).InspectConsumer(ctx, s.Bridge, consumer(id), s.BridgeGeneration)
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
@@ -552,7 +622,7 @@ func (d *driver) Recover(ctx context.Context, key string, op reconcile.Operation
 		if err = d.beforeStart(ctx, s.App, got.Container.ID); err != nil {
 			return reconcile.EffectUnknown, err
 		}
-		if _, err = d.engine.API.ContainerStart(ctx, got.Container.ID, client.ContainerStartOptions{}); err != nil {
+		if err = d.start(ctx, key, s, id, got.Container.ID); err != nil {
 			return reconcile.EffectUnknown, err
 		}
 	}
@@ -586,7 +656,7 @@ func (d *driver) remove(ctx context.Context, key string, op reconcile.Operation)
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	got, err := d.engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	got, err := d.engine.ContainerInspect(ctx, id.Name)
 	switch {
 	case cerrdefs.IsNotFound(err):
 	case err != nil:
@@ -600,11 +670,11 @@ func (d *driver) remove(ctx context.Context, key string, op reconcile.Operation)
 				return reconcile.EffectUnknown, err
 			}
 		}
-		if _, err = d.engine.API.ContainerRemove(ctx, got.Container.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		if err = d.engine.ContainerRemove(ctx, got.Container.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			return reconcile.EffectUnknown, err
 		}
 	}
-	if err = d.bridges.ReturnConsumer(s.Bridge, consumer(id), s.BridgeGeneration); err != nil {
+	if err = d.bridgesFor(s).ReturnConsumer(s.Bridge, consumer(id), s.BridgeGeneration); err != nil {
 		return reconcile.EffectUnknown, err
 	}
 	return reconcile.EffectApplied, nil
@@ -615,7 +685,7 @@ func (d *driver) AppliedAbsent(ctx context.Context, key string, applied reconcil
 	if _, _, err := d.parameters(key, applied); err != nil {
 		return false, err
 	}
-	_, err := d.engine.API.ContainerInspect(ctx, ContainerName(strings.TrimPrefix(key, "cluster-app/")), client.ContainerInspectOptions{})
+	_, err := d.engine.ContainerInspect(ctx, ContainerName(strings.TrimPrefix(key, "cluster-app/")))
 	if cerrdefs.IsNotFound(err) {
 		return true, nil
 	}
@@ -637,6 +707,9 @@ func (o *Owner) Joining(name string, labels map[string]string, addresses []netip
 		return true, false
 	}
 	key := journalKey(app)
+	if o.driver.startingAdmits(key, name, labels, addresses[0].Addr()) {
+		return true, true
+	}
 	r, err := o.journal.Read(key)
 	if err != nil {
 		return true, false

@@ -10,8 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagecache"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -26,7 +25,7 @@ func (q ImageUsageQuery) Canonical() (ImageUsageQuery, error) {
 	}
 	q.Refs = slices.Clone(q.Refs)
 	for i, ref := range q.Refs {
-		if imagecache.ValidID(ref) {
+		if images.ValidCacheID(ref) {
 			continue
 		}
 		name, _, _, err := registryclient.Normalize(ref)
@@ -72,7 +71,7 @@ func (q ImageUsageQuery) Match(row ImageReference) string {
 // repository: usage reads show it as "repository-unknown", but a tag holds no
 // digest, so it never protects one from deletion.
 func (row ImageReference) sameRepositoryTag(ref string) bool {
-	if row.Unknown || imagecache.ValidID(ref) {
+	if row.Unknown || images.ValidCacheID(ref) {
 		return false
 	}
 	_, ar, ap, err := registryclient.Normalize(row.Image)
@@ -96,7 +95,7 @@ func (row ImageReference) MatchImage(ref string) string {
 	if row.Unknown {
 		return "unknown"
 	}
-	if imagecache.ValidID(ref) {
+	if images.ValidCacheID(ref) {
 		image, err := access.PinImage(row.Image)
 		if err == nil && image.Digest == ref {
 			return "digest"
@@ -175,13 +174,13 @@ func (p Policy) ImageUsages(s state.State, session access.Session, at int64, ten
 	if _, ok := c.Tenant(tenant); !ok || !validID(tenant) {
 		return ImageUsagesPage{}, access.ErrDenied
 	}
-	var definitions []imagesource.Definition
+	var definitions []images.SourceDefinition
 	if q.ExternalSource != "" {
 		definitions, err = p.externalRegistryDefinitions(s, tenant)
 		if err != nil {
 			return ImageUsagesPage{}, err
 		}
-		if !slices.ContainsFunc(definitions, func(v imagesource.Definition) bool { return v.Spec.ID == q.ExternalSource }) {
+		if !slices.ContainsFunc(definitions, func(v images.SourceDefinition) bool { return v.Spec.ID == q.ExternalSource }) {
 			return ImageUsagesPage{}, access.ErrDenied
 		}
 	}
@@ -203,7 +202,7 @@ func (p Policy) ImageUsages(s state.State, session access.Session, at int64, ten
 				}
 				image = access.Image{Registry: authority, Repository: repo}
 			}
-			selected, err := imagesource.Lookup(definitions, tenant, image)
+			selected, err := images.LookupSource(definitions, tenant, image)
 			if err != nil {
 				return ImageUsagesPage{}, err
 			}

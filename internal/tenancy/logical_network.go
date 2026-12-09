@@ -25,6 +25,9 @@ type TUNDefinition struct {
 	// Toggles are the options to turn on (NetworkToggle). ToggleLocal needs
 	// exactly one member.
 	Toggles []NetworkToggle `json:",omitempty"`
+	// PacketQueue is the network's own packet queue (network yaml
+	// packet_queue), at most the node and tenant limits on every member.
+	PacketQueue *PacketQueue `json:",omitempty"`
 }
 
 type TUNNode struct {
@@ -158,7 +161,8 @@ func (n Networks) CreateSystemTUN(quotas Quotas, expected uint64, d TUNDefinitio
 		return n, ErrPolicy
 	}
 	// Every work server is a member, so the system network is never local.
-	if len(d.Toggles) != 0 {
+	// Its queue is the node limits'.
+	if len(d.Toggles) != 0 || d.PacketQueue != nil {
 		return n, ErrPolicy
 	}
 	return n.createTUN(quotas, expected, d, func(v Network, q Networks) error {
@@ -179,7 +183,7 @@ func (n Networks) createTUN(quotas Quotas, expected uint64, d TUNDefinition, adm
 		}
 	}
 	toggles, ok := sortedToggles(d.Toggles)
-	if !ok {
+	if !ok || !d.PacketQueue.valid() {
 		return n, ErrPolicy
 	}
 	q, err := n.clone()
@@ -190,7 +194,7 @@ func (n Networks) createTUN(quotas Quotas, expected uint64, d TUNDefinition, adm
 		if member.Addresses, ok = q.fillTunnel(member); !ok {
 			return n, ErrPolicy
 		}
-		v := Network{Tenant: d.Tenant, ID: logicalMemberID(d.Tenant, d.Name, member.Node), Node: member.Node, Owner: member.Owner, Logical: d.Name, Pools: slices.Clone(member.Pools), TunnelAddresses: slices.Clone(member.Addresses), Generation: q.revision, Revision: q.revision, GatewayMode: d.GatewayMode, System: d.System, Toggles: slices.Clone(toggles)}
+		v := Network{Tenant: d.Tenant, ID: logicalMemberID(d.Tenant, d.Name, member.Node), Node: member.Node, Owner: member.Owner, Logical: d.Name, Pools: slices.Clone(member.Pools), TunnelAddresses: slices.Clone(member.Addresses), Generation: q.revision, Revision: q.revision, GatewayMode: d.GatewayMode, System: d.System, Toggles: slices.Clone(toggles), PacketQueue: clonePacketQueue(d.PacketQueue)}
 		slices.SortFunc(v.Pools, func(a, b Subnet) int { return strings.Compare(a.ID, b.ID) })
 		slices.SortFunc(v.TunnelAddresses, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
 		if !validNetwork(v) || q.reservedOverlap(v, "") {
@@ -200,6 +204,9 @@ func (n Networks) createTUN(quotas Quotas, expected uint64, d TUNDefinition, adm
 			return n, access.ErrConflict
 		}
 		if err = admit(v, q); err != nil {
+			return n, err
+		}
+		if err = quotas.admitPacketQueue(v, d.PacketQueue); err != nil {
 			return n, err
 		}
 		q.networks[key(v.Tenant, v.ID)] = ownNetwork(v)
@@ -361,7 +368,7 @@ func (n Networks) joinTUN(quotas Quotas, expected uint64, tenant, name string, m
 	if member.Addresses, filled = q.fillTunnel(member); !filled {
 		return n, ErrPolicy
 	}
-	v := Network{Tenant: tenant, ID: logicalMemberID(tenant, name, member.Node), Node: member.Node, Owner: member.Owner, Logical: name, Pools: slices.Clone(member.Pools), TunnelAddresses: slices.Clone(member.Addresses), Generation: q.revision, Revision: q.revision, GatewayMode: first.GatewayMode, System: first.System, Toggles: slices.Clone(first.Toggles)}
+	v := Network{Tenant: tenant, ID: logicalMemberID(tenant, name, member.Node), Node: member.Node, Owner: member.Owner, Logical: name, Pools: slices.Clone(member.Pools), TunnelAddresses: slices.Clone(member.Addresses), Generation: q.revision, Revision: q.revision, GatewayMode: first.GatewayMode, System: first.System, Toggles: slices.Clone(first.Toggles), PacketQueue: clonePacketQueue(first.PacketQueue)}
 	slices.SortFunc(v.Pools, func(a, b Subnet) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(v.TunnelAddresses, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
 	if !validNetwork(v) || v.Pools[0].MTU != first.Pools[0].MTU || q.reservedOverlap(v, "") {
@@ -371,6 +378,11 @@ func (n Networks) joinTUN(quotas Quotas, expected uint64, tenant, name string, m
 		return n, access.ErrConflict
 	}
 	if err = admit(v, q); err != nil {
+		return n, err
+	}
+	// The joiner takes the network's queue setting; its own server's
+	// limits must allow it too.
+	if err = quotas.admitPacketQueue(v, v.PacketQueue); err != nil {
 		return n, err
 	}
 	q.networks[key(v.Tenant, v.ID)] = ownNetwork(v)

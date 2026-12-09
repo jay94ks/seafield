@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"math"
 	"net/netip"
 	"slices"
@@ -43,7 +45,8 @@ const (
 type OwnedVPSReport struct {
 	Schema              uint8
 	Cluster, Reporter   [32]byte
-	Server, Action      string
+	Server              nodeid.Name
+	Action              string
 	PublicIP            string                 `json:",omitempty"` // checked
 	Build               *VPSBuild              `json:",omitempty"` // checked (ssh, manual)
 	Invitation          *membership.Invitation `json:",omitempty"` // invited
@@ -72,6 +75,14 @@ func (r OwnedVPSReport) Command() (state.Command, error) {
 }
 
 // JoinID is the membership join ID of the server's invitation.
+// NodeID is the id of the server this record is or becomes.
+func (v OwnedVPS) NodeID(cluster [32]byte) string {
+	if v.Node != "" {
+		return v.Node
+	}
+	return nodeid.Derive(cluster, v.JoinID()).String()
+}
+
 func (v OwnedVPS) JoinID() string {
 	sum := sha256.Sum256([]byte("sfc-owned-vps-join\x00" + v.Request))
 	return "owned-" + hex.EncodeToString(sum[:12])
@@ -151,18 +162,18 @@ func (p Policy) reduceOwnedVPSReport(s state.State, cmd state.Command) (map[stri
 	}
 	i := slices.IndexFunc(c.Servers, func(v OwnedVPS) bool { return v.Name == r.Server })
 	if i < 0 {
-		return nil, state.ConditionFailed
+		return state.Refuse("no owned server of that name")
 	}
 	v := &c.Servers[i]
 	switch r.Action {
 	case OwnedLimiting, OwnedRestoredReport, OwnedExpired:
 		if v.Phase != OwnedRunning {
-			return nil, state.ConditionFailed
+			return state.Refuse("the owned server is not running")
 		}
 		return p.reduceOwnedRunning(s, c, v, r)
 	}
 	if v.Phase != OwnedInstalling {
-		return nil, state.ConditionFailed
+		return state.Refuse("the owned server is not installing")
 	}
 	members, err := p.Members(s)
 	if err != nil {
@@ -173,28 +184,28 @@ func (p Policy) reduceOwnedVPSReport(s state.State, cmd state.Command) (map[stri
 	case OwnedChecked:
 		// Checked once; existing servers need no build, the others do.
 		if v.PublicIP != "" || (r.Build == nil) != (v.Install == OwnedInstallExisting) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the owned server was already checked, or the build does not fit its install")
 		}
 		v.PublicIP, v.Build = r.PublicIP, r.Build
 		if v.Install == OwnedInstallExisting {
 			// sfcd already runs there: the member's endpoint must be the
 			// instance's address, or this is some other server.
-			e, ok := members.Entry(v.Name)
-			if !ok || !membership.FullMember(e) || members.Gone(v.Name) || !sameHost(e.CurrentPeer().Endpoint, r.PublicIP) {
-				return nil, state.ConditionFailed
+			e, ok := members.Entry(v.NodeID(p.Cluster))
+			if !ok || !membership.FullMember(e) || members.Gone(v.NodeID(p.Cluster)) || !sameHost(e.CurrentPeer().Endpoint, r.PublicIP) {
+				return state.Refuse("no full member of this server's node at the checked address")
 			}
 			v.Phase = OwnedRunning
 		}
 	case OwnedInvited:
-		e, ok := members.Entry(v.Name)
+		e, ok := members.Entry(v.NodeID(p.Cluster))
 		if v.Build == nil || v.Invitation != nil || !ok || e.Phase != membership.Invited || e.JoinID != v.JoinID() || e.Peer != r.Invitation.Target || e.Peer.Endpoint != v.Endpoint() || r.Invitation.JoinID != e.JoinID {
-			return nil, state.ConditionFailed
+			return state.Refuse("the member entry is not this server's invitation")
 		}
 		v.Invitation = r.Invitation
 	case OwnedJoined:
-		e, ok := members.Entry(v.Name)
-		if v.Invitation == nil || !ok || !membership.FullMember(e) || e.JoinID != v.JoinID() || e.CurrentPeer().Key != v.Invitation.Target.Key || members.Gone(v.Name) {
-			return nil, state.ConditionFailed
+		e, ok := members.Entry(v.NodeID(p.Cluster))
+		if v.Invitation == nil || !ok || !membership.FullMember(e) || e.JoinID != v.JoinID() || e.CurrentPeer().Key != v.Invitation.Target.Key || members.Gone(v.NodeID(p.Cluster)) {
+			return state.Refuse("the server's node is not a full member with the invited key yet")
 		}
 		v.Phase = OwnedRunning
 	case OwnedFailedReport:
@@ -213,7 +224,7 @@ func (p Policy) reduceOwnedRunning(s state.State, c OwnedVPSCatalog, v *OwnedVPS
 		// One hold at a time, in the mode chosen now, and none in a month
 		// an operator already ended one.
 		if v.Limit != nil || r.Limit.Mode != v.Protect || v.Restored != nil && v.Restored.By != "" && v.Restored.Month == r.Limit.Month {
-			return nil, state.ConditionFailed
+			return state.Refuse("the server already has a traffic hold, the mode changed, or an operator ended one this month")
 		}
 		l := *r.Limit
 		v.Limit = &l
@@ -221,7 +232,7 @@ func (p Policy) reduceOwnedRunning(s state.State, c OwnedVPSCatalog, v *OwnedVPS
 		// The leader ends a hold only once its month is over.
 		month := OwnedMonthOf(time.Unix(int64(r.At), 0))
 		if v.Limit == nil || v.Limit.Month >= month {
-			return nil, state.ConditionFailed
+			return state.Refuse("the server has no traffic hold from an earlier month")
 		}
 		v.Restored, v.Limit = &OwnedRestore{At: at, Month: month}, nil
 	case OwnedExpired:
@@ -245,22 +256,34 @@ func (p Policy) ownedEnrollServer(s state.State, r MemberReport) (OwnedVPS, erro
 	if err != nil {
 		return OwnedVPS{}, err
 	}
-	v, ok := c.Server(r.Node)
+	v, ok := c.Server(nodeid.Name(r.Node)) // owned enroll: Node is the name
 	if !ok || v.Phase != OwnedInstalling || v.Install == OwnedInstallExisting || v.Invitation != nil || v.Build == nil || r.Source == "" || r.Source != v.PublicIP || r.Peer.Endpoint != v.Endpoint() {
 		return OwnedVPS{}, ErrCatalog
 	}
 	return v, nil
 }
 
-// ownedJoinAllowed refuses a join dispatch for an owned invitation whose
-// server is no longer installing (detached or failed).
-func (p Policy) ownedJoinAllowed(s state.State, e membership.Entry) bool {
+// ownedJoinBlocker says why a join dispatch for an owned invitation is
+// refused ("" when it is not): its server is no longer installing
+// (detached or failed).
+func (p Policy) ownedJoinBlocker(s state.State, e membership.Entry) string {
 	c, err := p.OwnedVPS(s)
 	if err != nil {
-		return false
+		return "read the owned VPS catalog"
 	}
-	v, ok := c.Server(e.Peer.ID)
-	return ok && v.Phase == OwnedInstalling && v.JoinID() == e.JoinID
+	// By server name, as vpsJoinBlocker: the entry's id is the node id.
+	v, ok := c.Server(e.Peer.Name)
+	switch {
+	case !ok:
+		return fmt.Sprintf("no owned VPS server %q", e.Peer.Name)
+	case v.Phase != OwnedInstalling:
+		return fmt.Sprintf("owned VPS server %s is %s, not installing", v.Name, v.Phase)
+	case v.JoinID() != e.JoinID:
+		return fmt.Sprintf("owned VPS server %s joins as %s, the entry as %s", v.Name, v.JoinID(), e.JoinID)
+	case v.NodeID(p.Cluster) != e.Peer.ID:
+		return fmt.Sprintf("owned VPS server %s is node %s, the entry %s", v.Name, v.NodeID(p.Cluster), e.Peer.ID)
+	}
+	return ""
 }
 
 // OwnedVPSStatus is the leader's memory of the owned VPS servers it reads
@@ -273,7 +296,7 @@ type OwnedVPSStatus struct {
 
 // OwnedVPSServerStatus is one running owned VPS as last read.
 type OwnedVPSServerStatus struct {
-	Name      string
+	Name      nodeid.Name
 	UpdatedAt int64
 	// UsedMB and MonthMB are this month's traffic and allowance (vendor
 	// units); ReachAt is when the use reaches the allowance at the latest

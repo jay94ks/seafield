@@ -32,6 +32,9 @@ type netw struct {
 	Endpoints        map[string]endpoint // by container ID
 	// HostLink is the kernel bridge made for this network (Host).
 	HostLink string
+	// Bridge and MTU are what sfcd named in the create hook (sfc driver).
+	Bridge string
+	MTU    int
 }
 
 type endpoint struct {
@@ -199,9 +202,30 @@ func (e *Engine) networkCreate(w http.ResponseWriter, r *http.Request, _ []strin
 			}
 		}
 	}
+	if n.Driver == sfcDriver {
+		if err := e.hookNetworkCreate(n); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		for _, other := range e.networks {
+			if other.Name == n.Name {
+				writeError(w, http.StatusConflict, "network with name "+n.Name+" already exists")
+				return
+			}
+		}
+	}
 	if e.host && (n.Driver == "bridge" || n.Driver == sfcDriver) {
 		if err := e.createBridgeLink(n); err != nil {
 			writeError(w, http.StatusInternalServerError, "bridge link: "+err.Error())
+			return
+		}
+	}
+	if n.Driver == sfcDriver {
+		if err := e.hookNetworkCreated(n); err != nil {
+			// sfed undoes the create: the device goes and sfcd hears delete.
+			e.deleteBridgeLink(n)
+			_ = e.hookNetworkDelete(n)
+			writeError(w, http.StatusInternalServerError, "sfc network created: "+err.Error())
 			return
 		}
 	}
@@ -239,6 +263,12 @@ func (e *Engine) networkRemove(w http.ResponseWriter, _ *http.Request, a []strin
 		return
 	}
 	e.deleteBridgeLink(n)
+	if n.Driver == sfcDriver {
+		if err := e.hookNetworkDelete(n); err != nil {
+			writeError(w, http.StatusForbidden, "error while removing network: "+err.Error())
+			return
+		}
+	}
 	delete(e.networks, n.ID)
 	e.emit("network", "destroy", n.ID, map[string]string{"name": n.Name, "type": n.Driver})
 	w.WriteHeader(http.StatusNoContent)
@@ -265,7 +295,14 @@ func (e *Engine) networkConnect(w http.ResponseWriter, r *http.Request, a []stri
 		writeError(w, http.StatusInternalServerError, "container link: "+err.Error())
 		return
 	}
-	e.emit("network", "connect", n.ID, map[string]string{"container": c.ID, "name": n.Name, "type": n.Driver})
+	if c.State.Running {
+		if err := e.hookJoin(c, []string{n.Name}); err != nil {
+			e.detach(c, n)
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+	}
+	e.emit("network", "connect", n.ID, networkAttrs(c, n))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -282,8 +319,11 @@ func (e *Engine) networkDisconnect(w http.ResponseWriter, r *http.Request, a []s
 		writeError(w, http.StatusNotFound, "no such network or container")
 		return
 	}
+	if c.State.Running {
+		e.hookLeave(c, []string{n.Name})
+	}
 	e.detach(c, n)
-	e.emit("network", "disconnect", n.ID, map[string]string{"container": c.ID, "name": n.Name, "type": n.Driver})
+	e.emit("network", "disconnect", n.ID, networkAttrs(c, n))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -315,7 +355,7 @@ func (e *Engine) Mountpoints(labels map[string]string) map[string]string {
 		for k, want := range labels {
 			match = match && v.Labels[k] == want
 		}
-		if match {
+		if match && v.Mountpoint != "" {
 			out[v.Name] = v.Mountpoint
 		}
 	}
@@ -411,6 +451,19 @@ func (e *Engine) volumeCreate(w http.ResponseWriter, r *http.Request, _ []string
 		writeJSON(w, http.StatusCreated, v.view())
 		return
 	}
+	if req.Driver == sfcVolumeDriver {
+		if req.Name == "" {
+			writeError(w, http.StatusBadRequest, "create: an sfc volume needs a name")
+			return
+		}
+		v, err := e.createSFCVolume(req.Name, req.Labels, req.DriverOpts)
+		if err != nil {
+			writeError(w, refusalStatus(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, v.view())
+		return
+	}
 	v, err := e.createVolume(req.Name, req.Driver, req.Labels, req.DriverOpts)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -440,6 +493,14 @@ func (e *Engine) volumeRemove(w http.ResponseWriter, r *http.Request, a []string
 	}
 	if e.volumeRefs(v.Name) > 0 {
 		writeError(w, http.StatusConflict, "remove "+v.Name+": volume is in use")
+		return
+	}
+	if v.Driver == sfcVolumeDriver {
+		if err := e.removeSFCVolume(v); err != nil {
+			writeError(w, refusalStatus(err), err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	e.removeVolume(v)
@@ -699,8 +760,10 @@ func (e *Engine) AddImage(cfg dockerspec.DockerOCIImage, refs ...string) string 
 	return id
 }
 
-// imagePull serves POST /images/create?fromImage=…&tag=… from the images a
-// test published with Publish (the fake reaches no registry).
+// imagePull serves POST /images/create?fromImage=…&tag=… as sfed does
+// (patch 0017): only repository@sha256:… is pulled, and its content comes
+// from sfcd over purpose 37, from the ticket sfcd issued before asking.
+// Without a session or a ticket the pull fails.
 func (e *Engine) imagePull(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	from, tag := q.Get("fromImage"), q.Get("tag")
@@ -709,31 +772,26 @@ func (e *Engine) imagePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref := from
-	switch {
-	case strings.HasPrefix(tag, "sha256:"):
+	if strings.HasPrefix(tag, "sha256:") {
 		ref = from + "@" + tag
-	case tag != "":
-		ref = from + ":" + tag
 	}
-	ref = normalRef(ref)
-	e.mu.Lock()
-	remote, ok := e.remote[ref]
-	if !ok && strings.HasPrefix(ref, "docker.io/") {
-		remote, ok = e.remote[strings.TrimPrefix(ref, "docker.io/")]
-	}
-	if ok {
-		e.pulls = append(e.pulls, ref)
-	}
-	e.mu.Unlock()
-	if !ok {
-		writeError(w, http.StatusNotFound, "manifest for "+ref+" not found: manifest unknown")
+	if !strings.Contains(ref, "@sha256:") {
+		writeError(w, http.StatusBadRequest, "pull needs name@sha256")
 		return
 	}
-	id := e.AddImage(remote, ref)
+	cfg, err := e.fetchImage(r.Context(), ref)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "manifest for "+ref+" not found: "+err.Error())
+		return
+	}
+	e.mu.Lock()
+	e.pulls = append(e.pulls, ref)
+	e.mu.Unlock()
+	id := e.AddImage(cfg, ref)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	enc := json.NewEncoder(w)
-	_ = enc.Encode(map[string]string{"status": "Pulling from " + stripTag(strings.Split(ref, "@")[0])})
+	_ = enc.Encode(map[string]string{"status": "Pulling from " + strings.Split(ref, "@")[0]})
 	_ = enc.Encode(map[string]string{"status": "Digest: " + digestPart(ref)})
 	_ = enc.Encode(map[string]string{"status": "Status: Downloaded newer image for " + ref, "id": id})
 }
@@ -756,4 +814,17 @@ func (e *Engine) Pulls() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]string(nil), e.pulls...)
+}
+
+// networkAttrs is a network connect or disconnect event's attributes: the
+// container, the network's name and driver, and the container's org.sfc.*
+// labels, as sfed patch 0036 sends them (EN4).
+func networkAttrs(c *ctr, n *netw) map[string]string {
+	attrs := map[string]string{"container": c.ID, "name": n.Name, "type": n.Driver}
+	for k, v := range c.Config.Labels {
+		if strings.HasPrefix(k, "org.sfc.") {
+			attrs[k] = v
+		}
+	}
+	return attrs
 }

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/storage"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	raft "github.com/hashicorp/raft"
 )
@@ -74,6 +76,48 @@ type fsm struct {
 	admitPatch    state.ModulePatchAuthorizer
 	changes       chan struct{}
 	readView      atomic.Pointer[fsmReadView]
+	counts        applyCounts
+	replay        replayTiming
+}
+
+// replayTiming says where a restart's replay to the durable checkpoint
+// spent its time: until it is reached the node refuses peer requests
+// (InstallConfiguration), which holds its TUN paths and ingress backends.
+type replayTiming struct {
+	opened, restoreStart, restoreEnd, firstApply time.Time
+	applied                                      int
+	logged                                       bool
+	// inApply is the wall time spent inside Apply for replayed entries,
+	// slowest the longest one: a slow replay with little time in Apply
+	// waited for entries to commit, not for the CPU.
+	inApply, slowest time.Duration
+	slowestIndex     uint64
+	cpuAtOpen        time.Duration
+	// logLast is the last index of the local Raft log at open: below the
+	// checkpoint, the rest comes from the leader one entry per RPC
+	// (MaxAppendEntries = 1).
+	logLast uint64
+}
+
+// replayLogged: a replay slower than this is logged with its parts.
+const replayLogged = 2 * time.Second
+
+func (t *replayTiming) note(position uint64) {
+	if t.logged || t.opened.IsZero() {
+		return
+	}
+	t.logged = true
+	took := time.Since(t.opened)
+	if took < replayLogged {
+		return
+	}
+	at := func(m time.Time) string {
+		if m.IsZero() {
+			return "never"
+		}
+		return "+" + m.Sub(t.opened).Round(10*time.Millisecond).String()
+	}
+	logsub.Infof(logsub.Raft, "FSM replay reached the durable checkpoint %d after %s: snapshot restore %s to %s, first log applied %s, %d log entries replayed, %s inside Apply (slowest %s at %d), process CPU %s, local log last %d at open", position, took.Round(time.Millisecond), at(t.restoreStart), at(t.restoreEnd), at(t.firstApply), t.applied, t.inApply.Round(time.Millisecond), t.slowest.Round(time.Millisecond), t.slowestIndex, processCPUUsed(t.cpuAtOpen).Round(time.Millisecond), t.logLast)
 }
 
 func newFSM(db *storage.DB, logs raft.LogStore, cluster, admin string, validate state.Validator) (*fsm, error) {
@@ -102,6 +146,11 @@ func newFSM(db *storage.DB, logs raft.LogStore, cluster, admin string, validate 
 		return nil, err
 	}
 	f.ready = false
+	f.replay.opened = time.Now()
+	f.replay.cpuAtOpen = processCPUTime()
+	if logs != nil {
+		f.replay.logLast, _ = logs.LastIndex()
+	}
 	if validate != nil {
 		if err = validate(f.published, f.published, state.Command{}); err != nil {
 			return nil, err
@@ -164,8 +213,15 @@ func (f *fsm) publish() error {
 		}
 		f.dirty = state.NewChanges()
 		f.ready = true
+		f.replay.note(f.position)
 		f.published = f.work
+		// Readiness is part of the read view: wake readers as a publish
+		// does, so a waiter on replay readiness (the leader's configuration
+		// publication) sees it now, not at the next unrelated apply.
+		previousChanges := f.changes
+		f.changes = make(chan struct{})
 		f.publishReadView()
+		close(previousChanges)
 		return nil
 	}
 	r, err := f.record(writes)
@@ -197,6 +253,16 @@ func (f *fsm) publish() error {
 func (f *fsm) Apply(log *raft.Log) any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !f.ready && f.failed == nil {
+		started := time.Now()
+		defer func() {
+			took := time.Since(started)
+			f.replay.inApply += took
+			if took > f.replay.slowest {
+				f.replay.slowest, f.replay.slowestIndex = took, log.Index
+			}
+		}()
+	}
 	if f.failed != nil {
 		return application{Err: f.failed}
 	}
@@ -220,6 +286,14 @@ func (f *fsm) Apply(log *raft.Log) any {
 	}
 	if f.project != nil && log.Index > f.durable.RaftIndex {
 		f.pendingEvents, f.pendingEventError = f.project(f.work, n, command, result)
+	}
+	if log.Index > f.durable.RaftIndex {
+		defer logApplyCounts(f.counts.add(command, time.Now()))
+	} else if !f.ready {
+		if f.replay.firstApply.IsZero() {
+			f.replay.firstApply = time.Now()
+		}
+		f.replay.applied++
 	}
 	f.work = n
 	f.dirty.Add(n)

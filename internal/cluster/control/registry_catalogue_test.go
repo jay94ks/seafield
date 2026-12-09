@@ -8,7 +8,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 func TestRegistryCatalogueReusesApprovedReaderAndInvalidatesNarrowerSource(t *testing.T) {
@@ -17,7 +17,7 @@ func TestRegistryCatalogueReusesApprovedReaderAndInvalidatesNarrowerSource(t *te
 	session.Scopes[0].Actions = append(session.Scopes[0].Actions, access.Deploy)
 	session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 	f.sessions["manager"] = session
-	spec := imagesource.Source{Tenant: "tenant", ID: "source", Authority: "registry.example", Repository: "team/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "source", Authority: "registry.example", Repository: "team/**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	bind, err := f.p.PlanExternalRegistryBind(f.s, session, 2, "tenant", "source", "node-a")
 	if err != nil {

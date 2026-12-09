@@ -41,20 +41,29 @@ func ownRetiredSources(sources []RetiredNativeSource) []RetiredNativeSource {
 }
 
 func validateRetiredSources(cluster [32]byte, archive RetiredNetwork) error {
+	if retiredSourcesWhy(cluster, archive) != "" {
+		return ErrLease
+	}
+	return nil
+}
+
+// retiredSourcesWhy names the first failed check of an archive's retired
+// sources, or "".
+func retiredSourcesWhy(cluster [32]byte, archive RetiredNetwork) string {
 	// A member that left alone (LeaveTUN) has no change record: its own
 	// closure is the archive's Closed proof, checked by validateArchives.
 	if len(archive.Sources) > 2 || len(archive.Sources) != 0 && (archive.Change == nil && archive.ChangeGeneration != 0 || archive.Sources[0].Bridge == nil) {
-		return ErrLease
+		return "sources: source count or change shape"
 	}
 	if archive.Change != nil {
 		change := archive.Change
 		if change.CheckRetired(cluster, archive.Network) != nil || change.SourceClosed == nil || change.Generation != archive.ChangeGeneration {
-			return ErrLease
+			return "sources: change does not match the retired network"
 		}
 		a, _ := json.Marshal(change.SourceClosed)
 		b, _ := json.Marshal(archive.Closed)
 		if !bytes.Equal(a, b) {
-			return ErrLease
+			return "sources: change closure differs from the archive closure"
 		}
 	}
 	owner := hex.EncodeToString(cluster[:]) + "/" + hex.EncodeToString(archive.Network.Owner[:])
@@ -62,30 +71,30 @@ func validateRetiredSources(cluster [32]byte, archive RetiredNetwork) error {
 	for _, source := range archive.Sources {
 		identity, err := tenancy.ParseSourceIdentity(source.Key)
 		if err != nil || source.Key <= last || source.Generation == 0 || source.Revision < source.Generation || identity.Tenant != archive.Network.Tenant || identity.Network != archive.Network.Logical || identity.Node != archive.Network.Node || (source.Bridge == nil) == (source.Tunnel == nil) {
-			return ErrLease
+			return "sources: source key, generation or identity"
 		}
 		last = source.Key
 		if source.Bridge != nil {
 			raw, _ := json.Marshal(source.Bridge)
 			b, err := network.DecodeBridge(string(raw))
 			if err != nil || identity.Kind != "bridge" || b.Owner != owner || b.Network != archive.Network.ID || b.Lifecycle.Drain || len(b.Pools) != len(archive.Network.Pools) {
-				return ErrLease
+				return "sources: bridge source spec"
 			}
 			for i, pool := range archive.Network.Pools {
 				p := b.Pools[i]
 				if p.ID != archive.Network.ID+"/"+pool.ID || p.Prefix != pool.Prefix || p.Gateway != pool.Gateway || p.MTU != pool.MTU || p.IPAM != pool.IPAM {
-					return ErrLease
+					return "sources: bridge pool"
 				}
 			}
 		} else {
 			raw, _ := json.Marshal(source.Tunnel)
 			t, err := network.DecodeTunnel(string(raw))
 			if err != nil || identity.Kind != "tun" || t.Owner != owner || t.Network != tenancy.PacketNamespace(archive.Network.Tenant, archive.Network.Logical) || t.MTU != archive.Network.Pools[0].MTU || t.Lifecycle.Drain || !slices.Equal(t.Addresses, archive.Network.TunnelAddresses) {
-				return ErrLease
+				return "sources: tunnel source spec"
 			}
 		}
 	}
-	return nil
+	return ""
 }
 
 // RetiredNetworks returns owned historical metadata for local journal recovery.
@@ -184,6 +193,45 @@ func (a Authority) leaveTUN(n tenancy.Networks, p tenancy.NetworkClosure, source
 		return a, n, ErrLease
 	}
 	q.archives[retiredNetworkKey(v)] = ownRetiredNetwork(archive)
+	if q, err = q.SyncPools(next); err != nil {
+		return a, n, err
+	}
+	if _, err = q.Encode(); err != nil {
+		return a, n, err
+	}
+	return q, next, nil
+}
+
+// AbandonMember drops the address pools of a member whose server left the
+// cluster for good (node cleanup) and retires the member with abandon
+// (tenancy Networks.Abandon). There is no closure to archive: the member
+// must hold no allocation or reference, and the caller records its sources
+// as abandoned, never as closed.
+func (a Authority) AbandonMember(n tenancy.Networks, v tenancy.Network, abandon func() (tenancy.Networks, error)) (Authority, tenancy.Networks, error) {
+	if current, live := n.Network(v.Tenant, v.ID); !live || current.Owner != v.Owner || current.Generation != v.Generation || n.Cluster() != a.cluster || !a.networkQuiescent(v) {
+		return a, n, ErrLease
+	}
+	next, err := abandon()
+	if err != nil {
+		return a, n, err
+	}
+	q, err := a.CompactReferences()
+	if err != nil {
+		return a, n, err
+	}
+	for _, p := range v.Pools {
+		pool := serviceKey(v.Tenant, v.ID) + "/" + p.ID
+		owner := poolOwner(Source{Owner: v.Owner})
+		if _, exists := q.book.Pool(pool); !exists {
+			continue
+		}
+		if q.book, err = q.book.DrainPool(pool, owner); err != nil {
+			return a, n, ErrLease
+		}
+		if q.book, err = q.book.RemovePool(pool, owner); err != nil {
+			return a, n, ErrLease
+		}
+	}
 	if q, err = q.SyncPools(next); err != nil {
 		return a, n, err
 	}

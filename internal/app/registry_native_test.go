@@ -435,7 +435,7 @@ func (f *managedRegistryNative) prepare(t *testing.T, ctx context.Context, owner
 	f.prepareCLI(t, ctx, root, p.Cluster, peer)
 	ip, _ := netip.ParseAddrPort(f.address)
 	f.cli(nil, "domain", "add", ip.Addr().String())
-	f.cli(nil, "certificate", "put", "--chain", f.certFile, "--key", f.keyFile, "--id", "registry-certificate")
+	f.cli(nil, "certificate", "import", "--chain", f.certFile, "--key", f.keyFile, "--id", "registry-certificate")
 	scope := volumes.Scope{Cluster: p.Cluster, Tenant: "tenant", Registry: "private", ID: "images", Generation: 1}
 	public["RegistryScope"] = scope
 	save()

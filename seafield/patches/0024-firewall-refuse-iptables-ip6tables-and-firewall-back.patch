@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 14:19:34 +0000
-Subject: [PATCH 24/32] firewall: refuse iptables, ip6tables and
+Subject: [PATCH 24/40] firewall: refuse iptables, ip6tables and
  firewall-backend; the engine never runs the iptables, ip6tables or nft
  executables
 

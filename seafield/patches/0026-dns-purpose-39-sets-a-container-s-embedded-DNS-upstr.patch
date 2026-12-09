@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 17:37:06 +0000
-Subject: [PATCH 26/32] dns: purpose 39 sets a container's embedded DNS
+Subject: [PATCH 26/40] dns: purpose 39 sets a container's embedded DNS
  upstreams (mode default, servers, none; ip:port; up to 8)
 
 sfcd sends set-upstreams after creating a container and before starting

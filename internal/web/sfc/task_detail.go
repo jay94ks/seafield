@@ -40,6 +40,8 @@ type TaskDetail struct {
 	// (paths like "services.web.image").
 	Drift      []string `json:",omitempty"`
 	ObservedAt int64
+	// ImageFreshness: from the task's row in `tasks` (the web fills it).
+	ImageFreshness
 }
 
 // TaskEnv: Value only for a plain app.yaml value; Secret = "secret:<object>/<key>".

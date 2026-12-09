@@ -181,8 +181,11 @@ func (s Service) streamLifecycleSource(ctx context.Context, conn *sfcp.Session, 
 // too) and the lifecycle-source operation.
 var _ = define(api.LifecycleSourceMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.LifecycleSourceQuery) (checker.SourcePage, string) {
 	c, err := s.Policy.Catalog(view.State)
+	if err != nil {
+		return checker.SourcePage{}, "unavailable"
+	}
 	now := time.Now().Unix()
-	if err != nil || c.AuthorizeSessionCleanup(session, s.Policy.Cluster, s.Policy.Issuer(session.Issuer), now, q.Tenant, access.ManageServices) != nil || c.OperationAllowed(session, "lifecycle-source") != nil {
+	if c.AuthorizeSessionCleanup(session, s.Policy.Cluster, s.Policy.Issuer(session.Issuer), now, q.Tenant, access.ManageServices) != nil || c.OperationAllowed(session, "lifecycle-source") != nil {
 		return checker.SourcePage{}, "denied"
 	}
 	if s.LifecycleSourceReader == nil {

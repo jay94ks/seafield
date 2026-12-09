@@ -64,7 +64,7 @@ func TestInputPayloadsMatchInputChange(t *testing.T) {
 	}
 }
 
-var constants = map[string]string{"ImageBuildCachePruneAction": ImageBuildCachePruneAction, "RegistryPruneAction": RegistryPruneAction, "DNSUpstreamsAction": DNSUpstreamsAction}
+var constants = map[string]string{"NodeCleanupAction": NodeCleanupAction, "ImageBuildCachePruneAction": ImageBuildCachePruneAction, "RegistryPruneAction": RegistryPruneAction, "DNSUpstreamsAction": DNSUpstreamsAction, "AddBackupStoreAction": AddBackupStoreAction, "SetBackupStoreAction": SetBackupStoreAction, "RemoveBackupStoreAction": RemoveBackupStoreAction, "DNSRecordAddAction": DNSRecordAddAction, "DNSRecordSetAction": DNSRecordSetAction, "DNSRecordRemoveAction": DNSRecordRemoveAction, "DNSSlotAddAction": DNSSlotAddAction, "DNSSlotSetAction": DNSSlotSetAction, "DNSSlotRemoveAction": DNSSlotRemoveAction, "DNSRecordsClearAction": DNSRecordsClearAction}
 
 // The described fields are the JSON keys the payload type has.
 func TestInputActionsDescribePayloads(t *testing.T) {

@@ -8,10 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/reconcile"
-	"github.com/moby/moby/client"
 )
 
 // sfev.sock place (design: devel/proposals/sfev-sock.md). A container whose
@@ -152,6 +152,10 @@ type SecretSocketAnchor struct {
 	PID            int
 	Dir            string
 	Generation     uint64
+	// Created is when the engine created the container (zero if it did
+	// not say); a container created after sfcd started was only ever
+	// served by this process.
+	Created time.Time
 }
 
 // SecretSocketAnchor reads key's Applied container. ok is false when the
@@ -173,7 +177,7 @@ func (m *Manager) SecretSocketAnchor(ctx context.Context, key string) (SecretSoc
 	if err != nil {
 		return SecretSocketAnchor{}, false, err
 	}
-	got, err := m.driver.Engine.API.ContainerInspect(ctx, id.Name, client.ContainerInspectOptions{})
+	got, err := m.driver.Engine.ContainerInspect(ctx, id.Name)
 	if err != nil {
 		return SecretSocketAnchor{}, false, err
 	}
@@ -184,5 +188,6 @@ func (m *Manager) SecretSocketAnchor(ctx context.Context, key string) (SecretSoc
 	if !containerProcessReady(c.State) || c.State.Pid <= 0 {
 		return SecretSocketAnchor{}, false, nil
 	}
-	return SecretSocketAnchor{Name: id.Name, NativeID: c.ID, PID: c.State.Pid, Dir: dir, Generation: r.State.Applied.Generation}, true, nil
+	created, _ := time.Parse(time.RFC3339Nano, c.Created)
+	return SecretSocketAnchor{Name: id.Name, NativeID: c.ID, PID: c.State.Pid, Dir: dir, Generation: r.State.Applied.Generation, Created: created}, true, nil
 }

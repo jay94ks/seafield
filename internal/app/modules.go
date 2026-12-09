@@ -7,14 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/bootstrap"
 	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/eventlog"
-	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/loginlog"
 	"github.com/jay94ks/seafield/internal/logsub"
@@ -23,8 +24,8 @@ import (
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
+	"github.com/jay94ks/seafield/internal/wait"
 	"github.com/jay94ks/seafield/internal/workload"
-	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 	"net"
 	"net/netip"
@@ -62,11 +63,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 	r.logins, _ = loginlog.Open(r.reports, c.Node.ID)
 	r.mu.Unlock()
 	r.openUpstreamDNSLog(c.Node.ID)
-	if r.checkers.sourceBudget == nil {
-		r.checkers.sourceBudget = &checker.SourceCacheBudget{}
-	}
-	r.checkers.sources, err = checker.OpenSourcesInCacheBudget(r.reports, r.controlPolicy.Cluster, r.Identity.Private, r.checkers.sourceBudget)
-	if err != nil {
+	if err = r.openCheckerSources(); err != nil {
 		return err
 	}
 
@@ -107,6 +104,14 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		// Every image the engine pulls is read by sfcd under a ticket
 		// (purpose 37); the engine reaches no registry itself.
 		r.docker.Images, r.docker.Anonymous = r.engineImages, c.AnonymousImages
+		// In-place container updates (purpose 41) go over the engine session.
+		r.docker.BootID = sfcdBoot
+		r.docker.Session = func() (*sfcp.EngineSession, bool) {
+			if r.Mesh == nil {
+				return nil, false
+			}
+			return r.Mesh.Engine()
+		}
 
 		r.network, err = network.OpenManagerWithAdmission(filepath.Join(c.Node.StateDir, "network", "journal.db"), r.docker, r.networkConsumerBudget, r.networkBridgeProtection)
 
@@ -116,7 +121,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		// Answers for the engine's sfc network driver: the Bridge driver
 		// registers each create with it, and the engine asks it at every
 		// step (purpose 36).
-		r.engineNetwork = &network.EngineHooks{Owner: r.owner, Admit: r.engineNetworkAdmit}
+		r.engineNetwork = &network.EngineHooks{Owner: r.owner, Admit: r.engineNetworkAdmit, LocalOwner: r.localEngineOwner}
 		r.network.UseEngineHooks(r.engineNetwork)
 		r.tunnel, err = openTunnelRuntime(r, filepath.Join(c.Node.StateDir, "network", "tunnel.db"))
 		if err != nil {
@@ -142,15 +147,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = r.openSharedVolumes(c.Node.StateDir); err != nil {
 			return err
 		}
-		r.volume.backups, err = openBackupArtifacts(filepath.Join(c.Node.StateDir, "workload", "backups"), r.controlPolicy.Cluster, r.Identity.Public, runtimeBackupBackend{r}, runtimeMoveBackend{r})
-		if err != nil {
-			return err
-		}
-		r.volume.restores, err = reconcile.OpenJournal(filepath.Join(c.Node.StateDir, "workload", "restores.db"))
-		if err != nil {
-			return err
-		}
-		if err = r.validateRestoreJournal(); err != nil {
+		if err = r.openVolumeBackups(c.Node.StateDir); err != nil {
 			return err
 		}
 		store, e := r.appProjectionStore()
@@ -182,11 +179,8 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 			}
 		}
 	}
-	if r.workload != nil {
-		r.imageBuild.native, err = imagebuild.OpenNativeJobs(r.reports, r.docker, r.imageBuildAuthority)
-		if err != nil {
-			return err
-		}
+	if err = r.openImageBuild(); err != nil {
+		return err
 	}
 	if err = r.openClusterApps(c); err != nil {
 		return err
@@ -264,21 +258,14 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 	return r.startModuleLoops(c, peers)
 }
 func (r *Runtime) startModuleLoops(c config.Node, peers map[sfcp.Identity]sfcp.Peer) error {
-	if r.imageBuild.native != nil {
-		r.wg.Add(1)
-		go func() { defer r.wg.Done(); r.imageBuildLoop() }()
-	}
+	r.startImageBuild()
 	r.wg.Add(1)
 	go func() { defer r.wg.Done(); r.moduleLoop() }()
-	if r.volume.backups != nil {
-		r.wg.Add(1)
-		go func() { defer r.wg.Done(); r.volumeBackupLoop() }()
-	}
+	r.startVolumeBackups()
 	if !r.historicalOwner {
 		r.wg.Add(1)
 		go func() { defer r.wg.Done(); r.managedObservationLoop() }()
-		r.wg.Add(1)
-		go func() { defer r.wg.Done(); r.managedEventLoop() }()
+		r.managedEventLoop()
 	}
 	return nil
 }
@@ -290,32 +277,273 @@ func (r *Runtime) wakeReport() {
 	}
 }
 
+// moduleLoop runs the reconciliation steps on wait.Loop (module-event-loop.md
+// E2): a step runs when the committed objects changed, on a wake, on its
+// engine, peer or leader reasons, at its own deadline or drift, or at the
+// safety pass. Idle, nothing runs but deadlines and drift; before E2 every
+// step ran every 2 seconds.
 func (r *Runtime) moduleLoop() {
-	var last uint64
-	first, retry := true, false
-	var problem passProblem
-	for {
-		changed := r.Engine().Changes()
-		view, err := r.Engine().Read(r.ctx, false)
-		reconciled := false
-		if err == nil && (first || retry || view.State.Index() != last || r.tenantRetirementPending(view.State) || r.tunnel != nil || r.ingress != nil || len(r.registry.records) != 0 || r.network != nil || r.checkers.sources != nil && !time.Now().Before(r.checkers.cacheNext)) {
-			err = r.reconcileModules(view)
-			reconciled = true
-			last = view.State.Index()
-			first = false
-			retry = err != nil
-			r.mu.Lock()
-			r.setModuleErrorLocked(err, time.Now())
-			r.mu.Unlock()
-			problem.observe(err, time.Now())
-			r.wakeReport()
+	loop := r.moduleStepLoop()
+	r.addWaitLoop(loop)
+	go func() {
+		for {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-r.moduleWake:
+				r.waits.Notify(wait.Wake, wakeModulesKey)
+			}
 		}
-		ok, woken := waitModulePassOrWake(r.ctx, changed, r.moduleWake, reconciled, 2*time.Second)
-		if !ok {
-			return
+	}()
+	loop.Run(r.ctx)
+}
+
+// wakeModulesKey is the Wake key of wakeModules; wakeRouteGates is sent
+// when a new route gate appears (route_gate.go).
+const (
+	wakeModulesKey = "modules"
+	wakeRouteGates = "route-gates"
+)
+
+// Module step drift (module-event-loop.md 4, 9.1). managedEvery bounds the
+// managed step: an owner renews an unchanged observation within half the
+// leader's 30s window (app_renewal.go), so the step runs at least every 10s.
+const (
+	moduleDrift      = time.Minute
+	lifecycleDrift   = 15 * time.Second
+	managedEvery     = 10 * time.Second
+	retirementsEvery = 2 * time.Second
+)
+
+// moduleStep is one row of the module step table.
+type moduleStep struct {
+	name string
+	// on adds reasons to the common ones (raft-objects, wake, leader).
+	on []wait.Source
+	// books, when set, replaces the raft-objects wake: the step wakes only
+	// when one of these books (the key or any record under it) moves
+	// (module-event-loop.md E3). Every committed key the step reads must lie
+	// in one; TestMain checks that over every test of the package. A step
+	// that reads the whole tree, or whose reads no test covers well, keeps
+	// raft-objects.
+	books []string
+	// engineDrift steps follow this node's containers through engine
+	// events; their drift only catches a missed event. A drift-only run is
+	// skipped when the engine's feed head shows none was missed (EN1).
+	engineDrift bool
+	drift       time.Duration
+	// gated steps wait while ingress blocks are not applied: before E2 a
+	// blocks failure ended the pass before them.
+	gated bool
+	run   func(ctx context.Context) (wait.Result, error)
+}
+
+// moduleStepLoop builds the step table in the order reconcileModules ran it.
+func (r *Runtime) moduleStepLoop() *wait.Loop {
+	view := func(ctx context.Context) (cluster.View, error) { return r.Engine().Read(ctx, false) }
+	plain := func(f func(context.Context, cluster.View) error) func(context.Context) (wait.Result, error) {
+		return func(ctx context.Context) (wait.Result, error) {
+			v, err := view(ctx)
+			if err != nil {
+				return wait.Result{}, err
+			}
+			return wait.Result{}, f(ctx, v)
 		}
-		retry = retry || woken
 	}
+	engine := []wait.Source{wait.On(wait.Engine)}
+	peers := []wait.Source{wait.On(wait.Contact)}
+	var blocks struct {
+		sync.Mutex
+		err error
+	}
+	steps := []moduleStep{
+		// Every time check outside the FSM reads access.ClockSkew(): keep it
+		// at the committed window (devel/design/clock-skew.md).
+		{name: "clock-skew", books: []string{control.CatalogKey}, drift: moduleDrift, run: plain(func(_ context.Context, v cluster.View) error {
+			access.SetProcessClockSkew(r.controlPolicy.ClockSkew(v.State))
+			return nil
+		})},
+		{name: "certificates", books: []string{control.CertificatesKey, control.IngressTreeKey, control.CatalogKey}, drift: moduleDrift, run: plain(r.reconcileCertificates)},
+		{name: "ingress-blocks", drift: moduleDrift, run: func(ctx context.Context) (wait.Result, error) {
+			v, err := view(ctx)
+			if err == nil {
+				err = r.applyIngressBlocks(ctx, v)
+			}
+			blocks.Lock()
+			blocks.err = err
+			blocks.Unlock()
+			return wait.Result{}, err
+		}},
+		{name: "checker-preparation", drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error {
+			r.cancelStaleCheckerPreparation(v)
+			return nil
+		})},
+		{name: "route-gates", on: []wait.Source{wait.On(wait.Wake, wakeRouteGates)}, drift: moduleDrift, gated: true, run: func(ctx context.Context) (wait.Result, error) {
+			v, err := view(ctx)
+			if err != nil {
+				return wait.Result{}, err
+			}
+			err = r.refreshExistingRouteGates(v)
+			return wait.Result{Next: r.routeGatesDue(time.Now())}, err
+		}},
+		{name: "image-build-artifacts", books: imageBuildBooks, drift: moduleDrift, gated: true, run: plain(r.reconcileImageBuildArtifacts)},
+		{name: "image-build-drafts", books: imageBuildBooks, drift: moduleDrift, gated: true, run: plain(r.reconcileImageBuildDraftFiles)},
+		{name: "node-disks", drift: moduleDrift, gated: true, run: plain(func(ctx context.Context, _ cluster.View) error { return r.reconcileNodeDisks(ctx) })},
+		{name: "node-firewall", drift: moduleDrift, gated: true, run: plain(r.reconcileNodeFirewall)},
+		{name: "dns-upstream-log", books: []string{control.DNSUpstreamsKey}, drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error { return r.reconcileUpstreamDNSLog(v) })},
+		{name: "root-containers", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileRootContainers)},
+		{name: "node-storage", drift: moduleDrift, gated: true, run: plain(r.reconcileNodeStorage)},
+		{name: "managed", on: append(engine, peers...), gated: true, run: func(ctx context.Context) (wait.Result, error) {
+			next := wait.Result{Next: time.Now().Add(managedEvery)}
+			v, err := view(ctx)
+			if err != nil {
+				return next, err
+			}
+			return next, r.reconcileManaged(v)
+		}},
+		{name: "system-network", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileSystemNetwork)},
+		{name: "bridge-closures", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileBridgeClosures)},
+		{name: "network-leaves", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileNetworkLeaves)},
+		{name: "cluster-apps", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterApps)},
+		{name: "cluster-app-ingress", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterAppIngress)},
+		{name: "cluster-images", drift: moduleDrift, gated: true, run: plain(r.reconcileClusterImages)},
+		{name: "registries", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileRegistries)},
+		{name: "registry-routes", drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error { return r.reconcileRegistryRoutes(v) })},
+		{name: "ingress-tree", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileIngressTree)},
+		{name: "ingress-tree-auto", drift: moduleDrift, gated: true, run: plain(r.reconcileIngressTreeAuto)},
+		{name: "ingress-routable-advance", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileIngressRoutableAdvance)},
+		{name: "external-registry-readers", drift: moduleDrift, gated: true, run: plain(r.reconcileExternalRegistryReaders)},
+		{name: "checker-cache", books: []string{control.LifecycleKey, control.CatalogKey, control.MembersKey}, drift: moduleDrift, gated: true, run: func(context.Context) (wait.Result, error) {
+			err := r.collectCheckerCache()
+			return wait.Result{Next: r.checkers.cacheNext}, err
+		}},
+		{name: "node-lifecycle", on: peers, drift: lifecycleDrift, gated: true, run: func(ctx context.Context) (wait.Result, error) {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			v, err := view(ctx)
+			if err != nil {
+				return wait.Result{}, err
+			}
+			return wait.Result{}, r.reconcileNodeLifecycle(ctx, v)
+		}},
+		{name: "tenant-retirements", drift: moduleDrift, gated: true, run: func(ctx context.Context) (wait.Result, error) {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			v, err := view(ctx)
+			if err != nil {
+				return wait.Result{}, err
+			}
+			err = r.reconcileTenantRetirements(ctx, v)
+			var res wait.Result
+			if r.tenantRetirementPending(v.State) {
+				// A retirement in progress is followed closely, as before E2.
+				res.Next = time.Now().Add(retirementsEvery)
+			}
+			return res, err
+		}},
+	}
+	watch := newPassWatch(nil, nil)
+	errs := &moduleErrors{steps: make([]error, len(steps))}
+	loop := &wait.Loop{Name: "modules", Hub: r.waits, Problem: func(step string, err error) {
+		// The step name is the entry name; drop the passStep prefix.
+		var s *stepError
+		if errors.As(err, &s) && s.name == step {
+			err = s.err
+		}
+		r.problems.observe(logsub.Engine, "modules", step, err)
+	}}
+	for i, s := range steps {
+		on := append([]wait.Source{wait.On(wait.Wake, wakeRaftObjects, wakeModulesKey), wait.On(wait.Leader)}, s.on...)
+		if s.books != nil {
+			on = append([]wait.Source{wait.On(wait.Wake, wakeModulesKey), wait.On(wait.Books, bookWakeKeys(s.books)...), wait.On(wait.Leader)}, s.on...)
+		}
+		run := s.run
+		gated := s.gated
+		engineDrift := s.engineDrift
+		loop.Steps = append(loop.Steps, wait.Step{Name: s.name, On: on, Drift: s.drift, Run: func(ctx context.Context) (wait.Result, error) {
+			if gated {
+				blocks.Lock()
+				held := blocks.err
+				blocks.Unlock()
+				if held != nil {
+					// Look again shortly; the blocks step backs off on its own.
+					// The step's last real error stays in the module error.
+					return wait.Result{Next: time.Now().Add(blocksHeldRecheck)}, nil
+				}
+			}
+			// Only a run whose one reason is the drift: never the first
+			// pass, a safety pass, an engine reconnect or any event. Nor a
+			// step whose last run failed: the drift pass is its retry.
+			if engineDrift && r.skipEngineDrift(ctx, steps[i].name) {
+				return wait.Result{Skipped: true}, nil
+			}
+			watch.enter(steps[i].name)
+			var res wait.Result
+			var err error
+			runModuleStep(steps[i].name, func() { res, err = run(ctx) })
+			watch.enter("")
+			err = passStep(steps[i].name, err)
+			errs.set(i, err)
+			return res, err
+		}})
+	}
+	loop.AfterPass = func() {
+		err := errs.joined()
+		r.mu.Lock()
+		r.setModuleErrorLocked(err, time.Now())
+		r.mu.Unlock()
+		r.wakeReport()
+	}
+	go func() {
+		<-r.ctx.Done()
+		watch.done()
+	}()
+	return loop
+}
+
+// routeGatesDue is when the route gates must be published again: a gate
+// view ends routeFlowPermitDuration after it is published, so with any gate
+// the step runs again at half of that. With none it has no deadline.
+func (r *Runtime) routeGatesDue(now time.Time) time.Time {
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
+	if len(r.routes.gates) == 0 {
+		return time.Time{}
+	}
+	return now.Add(routeFlowPermitDuration / 2)
+}
+
+// blocksHeldRecheck is how soon a step held by ingress blocks looks again.
+const blocksHeldRecheck = 2 * time.Second
+
+// moduleErrors is each step's last error, joined in step order for the
+// module error (failedSteps) and the pass problem log. The lifecycle step
+// goes first: the joined text is cut when logged, and a stuck isolation
+// must not hide behind other steps' errors.
+type moduleErrors struct {
+	mu    sync.Mutex
+	steps []error
+}
+
+func (e *moduleErrors) set(i int, err error) {
+	e.mu.Lock()
+	e.steps[i] = err
+	e.mu.Unlock()
+}
+
+func (e *moduleErrors) joined() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var first, rest []error
+	for _, err := range e.steps {
+		var s *stepError
+		if errors.As(err, &s) && s.name == "node-lifecycle" {
+			first = append(first, err)
+		} else if err != nil {
+			rest = append(rest, err)
+		}
+	}
+	return errors.Join(append(first, rest...)...)
 }
 
 // wakeModules asks for a reconciliation pass now, as an engine event (a
@@ -324,41 +552,6 @@ func (r *Runtime) wakeModules() {
 	select {
 	case r.moduleWake <- struct{}{}:
 	default:
-	}
-}
-
-// passProblem logs a failed reconciliation pass when its cause changes,
-// again every stillFailingEvery while the same cause stays, and once when it
-// clears. Without it a Task that cannot resolve or pull its image waits with
-// nothing in the log; logging only on change left a long stall as one line
-// at its start (R18 F7). Registry errors are already sanitized codes.
-type passProblem struct {
-	text          string
-	since, logged time.Time
-}
-
-const stillFailingEvery = 10 * time.Minute
-
-func (p *passProblem) observe(err error, now time.Time) {
-	switch {
-	case err == nil && p.text != "":
-		logsub.Infof(logsub.Engine, "reconciliation recovered after %s", now.Sub(p.since).Round(time.Second))
-		*p = passProblem{}
-	case err == nil:
-	case err.Error() != p.text:
-		text := err.Error()
-		if len(text) > 2048 {
-			text = text[:2048] + "..."
-		}
-		logsub.Warnf(logsub.Engine, "reconciliation failed, retrying: %s", text)
-		*p = passProblem{text: err.Error(), since: now, logged: now}
-	case now.Sub(p.logged) >= stillFailingEvery:
-		text := p.text
-		if len(text) > 2048 {
-			text = text[:2048] + "..."
-		}
-		logsub.Warnf(logsub.Engine, "reconciliation still failing since %s (%s): %s", p.since.UTC().Format(time.RFC3339), now.Sub(p.since).Round(time.Second), text)
-		p.logged = now
 	}
 }
 
@@ -390,55 +583,6 @@ func waitModulePassOrWake(ctx context.Context, changed, wake <-chan struct{}, re
 	case <-wake:
 		return ctx.Err() == nil, true
 	}
-}
-
-// The immutable source is staged before any effect. Each manager owns the
-// journal/native operation; this composition only orders dependency progress.
-func (r *Runtime) reconcileModules(view cluster.View) error {
-	stage := newPassWatch()
-	defer stage.done()
-	stage.enter("certificates")
-	certificateFailed := passStep("certificates", r.reconcileCertificates(r.ctx, view))
-	stage.enter("ingress-blocks")
-	if err := r.applyIngressBlocks(r.ctx, view); err != nil {
-		return passStep("ingress-blocks", err)
-	}
-	r.cancelStaleCheckerPreparation(view)
-	var failed error
-	for _, step := range []struct {
-		name string
-		run  func() error
-	}{
-		{"route-gates", func() error { return r.refreshExistingRouteGates(view) }},
-		{"image-build-artifacts", func() error { return r.reconcileImageBuildArtifacts(r.ctx, view) }},
-		{"image-build-drafts", func() error { return r.reconcileImageBuildDraftFiles(r.ctx, view) }},
-		{"node-disks", func() error { return r.reconcileNodeDisks(r.ctx) }},
-		{"node-firewall", func() error { return r.reconcileNodeFirewall(r.ctx, view) }},
-		{"dns-upstream-log", func() error { return r.reconcileUpstreamDNSLog(view) }},
-		{"root-containers", func() error { return r.reconcileRootContainers(r.ctx, view) }},
-		{"node-storage", func() error { return r.reconcileNodeStorage(r.ctx, view) }},
-		{"managed", func() error { return r.reconcileManaged(view) }},
-		{"system-network", func() error { return r.reconcileSystemNetwork(r.ctx, view) }},
-		{"bridge-closures", func() error { return r.reconcileBridgeClosures(r.ctx, view) }},
-		{"network-leaves", func() error { return r.reconcileNetworkLeaves(r.ctx, view) }},
-		{"cluster-apps", func() error { return r.reconcileClusterApps(r.ctx, view) }},
-		{"cluster-app-ingress", func() error { return r.reconcileClusterAppIngress(r.ctx, view) }},
-		{"registries", func() error { return r.reconcileRegistries(r.ctx, view) }},
-		{"registry-ingress", func() error { return r.reconcileRegistryIngress(r.ctx, view) }},
-		{"external-registry-readers", func() error { return r.reconcileExternalRegistryReaders(r.ctx, view) }},
-		{"checker-cache", r.collectCheckerCache},
-	} {
-		stage.enter(step.name)
-		failed = errors.Join(failed, passStep(step.name, step.run()))
-	}
-	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
-	defer cancel()
-	stage.enter("node-lifecycle")
-	lifecycleFailed := passStep("node-lifecycle", r.reconcileNodeLifecycle(ctx, view))
-	stage.enter("tenant-retirements")
-	// The lifecycle step goes first: the joined text is cut when logged, and a
-	// stuck isolation must not hide behind other steps' errors.
-	return errors.Join(lifecycleFailed, certificateFailed, failed, passStep("tenant-retirements", r.reconcileTenantRetirements(ctx, view)))
 }
 
 // passStep names the reconciliation step a failure came from, so the daemon
@@ -498,15 +642,21 @@ func (r *Runtime) setModuleErrorLocked(err error, now time.Time) {
 // passWatch logs a reconciliation stage that runs longer than a minute, and
 // again every minute while it stays there. A pass stuck in one stage would
 // otherwise leave the daemon log silent while app steps wait forever.
+//
+// It also records each stage's time and the pass reasons for topic waits
+// (module-event-loop.md E1). rec may be nil.
 type passWatch struct {
 	mu    sync.Mutex
 	name  string
 	since time.Time
 	stop  chan struct{}
+	rec   *wait.Record
+	why   []string
+	err   error // the current stage's error, set by fail
 }
 
-func newPassWatch() *passWatch {
-	w := &passWatch{since: time.Now(), stop: make(chan struct{})}
+func newPassWatch(rec *wait.Record, why []string) *passWatch {
+	w := &passWatch{since: time.Now(), stop: make(chan struct{}), rec: rec, why: why}
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -519,7 +669,7 @@ func newPassWatch() *passWatch {
 				w.mu.Lock()
 				name, since := w.name, w.since
 				w.mu.Unlock()
-				if elapsed := time.Since(since); elapsed >= time.Minute {
+				if elapsed := time.Since(since); name != "" && elapsed >= time.Minute {
 					logsub.Infof(logsub.Engine, "reconciliation pass still in stage %s after %s", name, elapsed.Round(time.Second))
 					if elapsed >= 3*time.Minute && !dumped {
 						// Stacks name code locations only, never values.
@@ -535,12 +685,34 @@ func newPassWatch() *passWatch {
 }
 
 func (w *passWatch) enter(name string) {
+	now := time.Now()
 	w.mu.Lock()
-	w.name, w.since = name, time.Now()
+	w.finishLocked(now)
+	w.name, w.since, w.err = name, now, nil
 	w.mu.Unlock()
 }
 
-func (w *passWatch) done() { close(w.stop) }
+// fail notes the current stage's error (err may be nil) and returns it.
+func (w *passWatch) fail(err error) error {
+	w.mu.Lock()
+	w.err = err
+	w.mu.Unlock()
+	return err
+}
+
+func (w *passWatch) finishLocked(now time.Time) {
+	if w.rec != nil && w.name != "" {
+		w.rec.Ran(w.name, w.why, w.since, now.Sub(w.since), w.err)
+	}
+}
+
+func (w *passWatch) done() {
+	w.mu.Lock()
+	w.finishLocked(time.Now())
+	w.name = ""
+	w.mu.Unlock()
+	close(w.stop)
+}
 
 func settled(r reconcile.Record) bool {
 	return r.State.Pending == nil && r.State.Applied == r.State.Desired.Resource && !r.State.Stopped
@@ -560,6 +732,15 @@ func waitedPeers(err error) (peers []string, only bool) {
 		case interface{ Unwrap() []error }:
 			for _, x := range e.Unwrap() {
 				walk(x)
+			}
+		case *tunnelPeerWait:
+			// A TUN path that time alone opens waits for that server only.
+			if !e.transient() || !lifecycle.ValidID(e.node) {
+				only = false
+				return
+			}
+			if !slices.Contains(peers, e.node) {
+				peers = append(peers, e.node)
 			}
 		default:
 			if errors.As(err, &unreachable) && lifecycle.ValidID(unreachable.Peer) {

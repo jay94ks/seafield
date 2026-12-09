@@ -255,6 +255,7 @@ func (r *Runtime) reconcileVolumeRestores(ctx context.Context, registry control.
 		if job.Binding.Target.NodeKey != r.Identity.Public || job.Phase != "Reserved" && job.Phase != "Cancelling" {
 			continue
 		}
+		noteVolumeWork(ctx)
 		if err := r.stepVolumeRestore(ctx, job); err != nil {
 			failed = errors.Join(failed, err)
 		}

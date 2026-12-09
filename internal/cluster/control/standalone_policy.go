@@ -22,6 +22,7 @@ import (
 // StandalonePolicyReport is the exact owner's observation against the original
 // accepted policy. It is never a replacement user login or a new down request.
 type StandalonePolicyReport struct {
+	Type                              string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema                            uint8
 	Kind, Action, Tenant, App, Reason string
 	Cluster, Reporter, Registration   [32]byte
@@ -34,6 +35,8 @@ type StandalonePolicyReport struct {
 	ResourceOwner                     *[32]byte `json:",omitempty"`
 }
 
+func (StandalonePolicyReport) reportType() string { return "standalone-policy" }
+
 func (q StandalonePolicyReport) resourceOwner() [32]byte {
 	if q.ResourceOwner != nil {
 		return *q.ResourceOwner
@@ -42,11 +45,13 @@ func (q StandalonePolicyReport) resourceOwner() [32]byte {
 }
 
 func StandalonePolicyBytes(q StandalonePolicyReport) []byte {
+	q.Type = q.reportType()
 	q.Signature = nil
 	raw, _ := json.Marshal(q)
 	return append([]byte("sfc-standalone-policy-1\x00"), raw...)
 }
 func (q StandalonePolicyReport) Command() (state.Command, error) {
+	q.Type = q.reportType()
 	raw, err := json.Marshal(q)
 	if err != nil {
 		return state.Command{}, err
@@ -55,10 +60,6 @@ func (q StandalonePolicyReport) Command() (state.Command, error) {
 	c.RequestID = state.ReportRequestID(c)
 	_, err = state.EncodeCommand(c)
 	return c, err
-}
-func standalonePolicyValue(raw []byte) bool {
-	var q struct{ Kind string }
-	return json.Unmarshal(raw, &q) == nil && q.Kind == "standalone-policy"
 }
 func (p Policy) standalonePolicyReport(s state.State, cmd state.Command) (StandalonePolicyReport, error) {
 	var q StandalonePolicyReport
@@ -110,7 +111,7 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 		return nil, state.ConditionFailed
 	}
 	if _, retiring := e.Inventory.Retirement(); retiring {
-		return nil, state.ConditionFailed
+		return state.Refuse("the app is retiring")
 	}
 	m := *e.Standalone
 	switch q.Action {
@@ -119,7 +120,7 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 			return nil, state.Invalid
 		}
 		if m.Connections == q.Connections && m.ConnectionAt == q.At {
-			return nil, state.ConditionFailed
+			return state.Refuse("the connection count is already recorded")
 		}
 		if q.Connections == 0 {
 			if q.DisconnectedAt > 0 {
@@ -134,7 +135,7 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 		m.ConnectionAt = q.At
 	case "expire":
 		if m.Lifetime != "temp" || q.Connections != 0 {
-			return nil, state.ConditionFailed
+			return state.Refuse("only a temporary app with no connections can expire")
 		}
 		allowed := q.Reason == "ttl" && q.At >= m.ExpiresAt || q.Reason == "disconnected" && m.Connections == 0 && m.DisconnectedAt > 0 && q.At-m.DisconnectedAt >= m.GraceSeconds
 		if q.Reason == "exited" {
@@ -145,20 +146,20 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 			}
 		}
 		if !allowed {
-			return nil, state.ConditionFailed
+			return state.Refuse("the app's policy does not allow it to expire now")
 		}
 		// Acceptance of temp included this bounded removal policy. Revocation can
 		// prevent starts, but cannot make its original native/data references leak.
 		e.Inventory, err = e.Inventory.RetireAcceptedPolicy(e.Inventory.Revision(), e.Origin.Session.User, standalonePolicyID(q), cmd.Actor, cmd.Epoch)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the app cannot retire", err)
 		}
 		m.Cleanup = &q
 		m.Desired = "stopped"
 		m.Connections = 0
 	case "restart":
-		if m.Lifetime != "fixed" || m.Desired != "running" || m.Restart == "no" || q.Connections != 0 || q.Reason != "" {
-			return nil, state.ConditionFailed
+		if !standaloneRestartAllowed(m, q) {
+			return state.Refuse("the app's policy does not allow a restart now")
 		}
 		return p.beginStandalonePolicyRestart(s, a, e, q)
 	default:
@@ -178,7 +179,7 @@ func (p Policy) reduceStandaloneRemove(s state.State, a Apps, c access.Catalog, 
 	if !ok || !standaloneActor(c, e, op.Session.User) || !standaloneChangeMatches(e, op, q) || e.Standalone.Cleanup != nil || e.Down != nil {
 		return nil, state.ConditionFailed
 	}
-	cmd, err := op.Command()
+	cmd, err := EntryCommand(op)
 	if err != nil {
 		return nil, state.Invalid
 	}
@@ -186,14 +187,14 @@ func (p Policy) reduceStandaloneRemove(s state.State, a Apps, c access.Catalog, 
 		// A fixed progressive app's CD ends with it. A source step still
 		// in flight must settle first, as for an app's CD change.
 		if !e.Delivery.Quiescent() || e.PendingSync != nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("the app's CD or source step has not settled")
 		}
 		a, e = clearDeliveryInput(a, e)
 		e.Delivery, e.CDDecision, e.Sync = nil, nil, nil
 	}
 	e.Inventory, err = e.Inventory.Retire(e.Inventory.Revision(), c, op.Session.User, q.Operation, cmd.Actor, cmd.Epoch, nil, true)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the app cannot retire", err)
 	}
 	m := *e.Standalone
 	m.Revision++
@@ -281,7 +282,7 @@ func (p Policy) validateStandaloneDown(e appEntry) error {
 		return ErrCatalog
 	}
 	if r, ok := e.Inventory.Retirement(); ok {
-		cmd, err := op.Command()
+		cmd, err := EntryCommand(op)
 		if err != nil || !r.Down || r.ID != q.Operation || r.Actor != op.Session.User || r.Submitter != cmd.Actor || r.Epoch != cmd.Epoch {
 			return ErrCatalog
 		}
@@ -292,6 +293,9 @@ func (p Policy) validateStandaloneDown(e appEntry) error {
 }
 
 func (r TaskRestartRecord) Operation() string {
+	if r.AppPolicy != nil {
+		return appTaskPolicyID(*r.AppPolicy)
+	}
 	if r.Policy != nil {
 		d := sha256.Sum256(StandalonePolicyBytes(*r.Policy))
 		return "standalone-restart-" + hex.EncodeToString(d[:16])
@@ -301,6 +305,14 @@ func (r TaskRestartRecord) Operation() string {
 	return q.Operation
 }
 func (r TaskRestartRecord) RequestDigest() [32]byte {
+	if r.AppPolicy != nil {
+		raw, _ := json.Marshal(struct {
+			Origin UserOperation
+			Policy AppTaskPolicyReport
+			Target [32]byte
+		}{r.Origin, *r.AppPolicy, r.Plan.Target})
+		return sha256.Sum256(append([]byte("sfc-app-task-policy-control-1\x00"), raw...))
+	}
 	if r.Policy == nil {
 		return taskRestartRequest(r.Origin)
 	}
@@ -319,10 +331,32 @@ func validStandalonePolicyRestart(r TaskRestartRecord, scope deployment.AppScope
 	initial, err := r.InitialControl()
 	return err == nil && (r.Control == nil || initial.CanAdvanceTo(*r.Control))
 }
+
+// standaloneRestartAllowed gates a "restart" policy report. Reason "" follows
+// the restart policy ("no" never). "engine-stopped": the owner saw the engine
+// stop while the instance ran (its last state, Jay 2026-11-29 16:19 KST), so
+// it starts again whatever the policy.
+func standaloneRestartAllowed(m StandaloneMetadata, q StandalonePolicyReport) bool {
+	if m.Lifetime != "fixed" || m.Desired != "running" || q.Connections != 0 {
+		return false
+	}
+	switch q.Reason {
+	case "":
+		return m.Restart != "no"
+	case "engine-stopped":
+		return true
+	}
+	return false
+}
+
 func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, q StandalonePolicyReport) (map[string][]byte, state.Code) {
 	e = pruneStandalonePolicyRestarts(e)
-	if pendingTaskRestarts(e) || len(e.TaskRestarts) >= 128 {
-		return nil, state.ConditionFailed
+	if pendingTaskRestarts(e) {
+		return state.Refuse("a task restart is pending")
+	}
+	var room bool
+	if e, room = makeTaskRestartRoom(e); !room {
+		return state.Refuse("the task restarts are full")
 	}
 	c, err := p.Catalog(s)
 	if err != nil || c.OperationAllowed(standalonePolicyOrigin(e).Session, standalonePolicyOrigin(e).Change.Action) != nil || c.AuthorizeAccepted(standalonePolicyOrigin(e).Session, p.Cluster, standalonePolicyOrigin(e).At, q.Tenant, access.Deploy, e.Standalone.Node) != nil {
@@ -335,16 +369,16 @@ func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, 
 		}
 	}
 	if selected == nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the app has no running task on that node")
 	}
 	t := *selected
 	claim, ok := a.Claim(q.Tenant, q.App, deployment.ObjectRef{Key: t.Instance, Generation: t.Generation, Revision: t.Revision})
-	if !ok || claim.Observation == nil || claim.Observation.Exit == nil || claim.Observation.Released || claim.Observation.OwnerBoot == "" || !claim.Observation.Live(uint64(q.At)) || e.Standalone.Restart == "on-failure" && claim.Observation.Exit.Code == 0 {
-		return nil, state.ConditionFailed
+	if !ok || claim.Observation == nil || claim.Observation.Exit == nil || claim.Observation.Released || claim.Observation.OwnerBoot == "" || !claim.Observation.Live(uint64(q.At)) || q.Reason == "" && e.Standalone.Restart == "on-failure" && claim.Observation.Exit.Code == 0 {
+		return state.Refuse("the task has not exited, or its exit does not call for a restart")
 	}
 	for _, old := range e.TaskRestarts {
 		if old.Policy != nil && old.Plan.Container.Instance == t.Instance && old.Plan.Container.StartedAt == t.StartedAt {
-			return nil, state.ConditionFailed
+			return state.Refuse("the task was already restarted for that exit")
 		}
 	}
 	var goal deployment.GoalCommand
@@ -411,7 +445,7 @@ func pruneStandalonePolicyRestarts(e appEntry) appEntry {
 	}
 	e.TaskRestarts = slices.DeleteFunc(slices.Clone(e.TaskRestarts), func(r TaskRestartRecord) bool {
 		before, err := time.Parse(time.RFC3339Nano, r.Plan.Container.StartedAt)
-		return err == nil && r.Policy != nil && r.Control != nil && r.Control.Terminal() && !needed[r.Operation()] && current[r.Plan.Container.Instance] > before.UnixNano()
+		return err == nil && (r.Policy != nil || r.AppPolicy != nil) && r.Control != nil && r.Control.Terminal() && !needed[r.Operation()] && current[r.Plan.Container.Instance] > before.UnixNano()
 	})
 	return e
 }

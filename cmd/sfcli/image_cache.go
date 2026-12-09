@@ -12,7 +12,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 func init() { followKind("node-images", followImages) }
@@ -34,10 +34,13 @@ func nodeImagesCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
-			images := []imagecache.Image{}
-			q := imagecache.Query{Node: node}
+			cached := []images.CacheImage{}
+			q := images.CacheQuery{Node: node}
 			for pages := 0; ; pages++ {
 				if pages == 256 {
 					return errors.New("too many image pages")
@@ -46,14 +49,14 @@ func nodeImagesCommand(g *globals) *cli.Command {
 				if err != nil {
 					return err
 				}
-				images = append(images, plan.Images...)
+				cached = append(cached, plan.Images...)
 				if q.After = plan.Next; q.After == "" {
 					break
 				}
 			}
-			return cli.Print(c.Out, g.output.Format(), images, func() cli.Rows {
+			return cli.Print(c.Out, g.output.Format(), cached, func() cli.Rows {
 				t := cli.Rows{Header: []string{"id", "names", "size", "containers", "used by"}}
-				for _, i := range images {
+				for _, i := range cached {
 					t.Add(i.ID, strings.Join(i.Aliases, ","), cli.Size(max(0, i.Bytes)), i.Containers, i.References)
 				}
 				return t
@@ -81,7 +84,7 @@ func nodeImagesDeleteCommand(g *globals) *cli.Command {
 			}
 			ids := slices.Clone(args[1:])
 			slices.Sort(ids)
-			if !imagecache.ValidSelection(ids, true) {
+			if !images.ValidCacheSelection(ids, true) {
 				return cli.Usagef("give 1 to 8 different full sha256:... image IDs")
 			}
 			id := f.id.Get()
@@ -90,9 +93,13 @@ func nodeImagesDeleteCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
-			plan, err := s.Client.PlanImageCache(ctx, s.Target, s.Stored.Session, imagecache.Query{Node: node, Images: ids})
+			plan, err := s.Client.PlanImageCache(ctx, s.Target, s.Stored.Session, images.CacheQuery{Node: node, Images: ids})
 			if err != nil {
 				return err
 			}
@@ -105,11 +112,11 @@ func nodeImagesDeleteCommand(g *globals) *cli.Command {
 			if f.dryRun {
 				return nil
 			}
-			if err := g.Prompter(c).Confirm(fmt.Sprintf("Delete %d images from %s?", len(ids), node)); err != nil {
+			if err := g.Prompter(c).Confirm(fmt.Sprintf("Delete %d images from %s?", len(ids), shown)); err != nil {
 				return err
 			}
-			return g.apply(c, s, change{Kind: "node-images", Async: true, Summary: fmt.Sprintf("node images delete %s (%d images)", node, len(ids)), ID: id,
-				Action: "prune-node-images", Payload: imagecache.Change{Operation: id, Plan: plan}}, f.noWait)
+			return g.apply(c, s, change{Kind: "node-images", Async: true, Summary: fmt.Sprintf("node images delete %s (%d images)", shown, len(ids)), ID: id,
+				Action: "prune-node-images", Payload: images.CacheChange{Operation: id, Plan: plan}}, f.noWait)
 		},
 	}
 }

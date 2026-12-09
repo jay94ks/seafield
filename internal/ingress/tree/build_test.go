@@ -102,3 +102,83 @@ func TestSplitAndMerge(t *testing.T) {
 		t.Fatalf("self fallback: %q", m.Slot)
 	}
 }
+
+// A certificate key goes only to a node that serves the host on a
+// secured port: with no Placement, a committed gateway listening on 443 of
+// the default group; with a Placement, a node it names (even a node.yaml
+// gateway the cluster has no record of). The runtime answers by the same
+// Placed judgment.
+func TestCertificateHolderAndPlacement(t *testing.T) {
+	tr := Tree{Points: map[string]Point{}, Slots: map[string]Slot{}}
+	for _, h := range []string{"shop.example.com", "plain.example.com", "placed.example.com"} {
+		d := Address{Host: h}
+		tr.Points[PointID(PointHost, d)] = Point{ID: PointID(PointHost, d), Kind: PointHost, Address: d, Domain: true}
+	}
+	placed := Address{Host: "placed.example.com"}
+	p := tr.Points[PointID(PointHost, placed)]
+	p.Placement = []Place{{Node: "jay2", Gateway: "external"}}
+	tr.Points[p.ID] = p
+	put(t, tr, "shop.example.com/", "web")
+	put(t, tr, "plain.example.com:8080/", "web")
+	put(t, tr, "placed.example.com/", "web")
+	v := Build(tr)
+	tls := map[string][]uint16{"external": {80, 443}}
+	for _, c := range []struct {
+		host, node string
+		gateways   map[string][]uint16
+		want       bool
+	}{
+		{"shop.example.com", "vps1", tls, true},
+		{"shop.example.com", "vps1", nil, false},                                   // no gateway
+		{"shop.example.com", "vps1", map[string][]uint16{"external": {80}}, false}, // port mismatch
+		{"plain.example.com", "vps1", map[string][]uint16{"local": {8080}}, false}, // not secured
+		{"other.example.com", "vps1", tls, false},
+		{"placed.example.com", "vps1", tls, false}, // outside the Placement
+		{"placed.example.com", "jay2", nil, true},  // named node, node.yaml gateway
+	} {
+		if v.CertificateHolder(c.host, c.node, c.gateways) != c.want {
+			t.Error(c)
+		}
+	}
+	m := v.Match("placed.example.com", 443, "/")
+	if !v.Placed(m, "jay2", "external") || v.Placed(m, "jay2", "local") || v.Placed(m, "vps1", "external") || !v.Placed(v.Match("shop.example.com", 443, "/"), "vps1", "local") {
+		t.Fatal("runtime placement judgment")
+	}
+}
+
+// /.seafield is Seafield's own static path: Apply refuses an op at or
+// under it for an actor with ReserveSeafield (every entry, 0.1.0
+// baseline), while addresses and stored trees with it stay valid
+// (older builds accepted them).
+func TestSeafieldPathReserved(t *testing.T) {
+	admin := Actor{Owner: Owner{Kind: OwnerCluster}, Admin: true}
+	base, err := Apply(Tree{}, admin, []Op{{Op: OpDomainAdd, Address: "a.test", Value: []byte(`{}`)}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := func(addr string) []Op {
+		return []Op{{Op: OpSlotAdd, Address: addr, Value: []byte(`{"Kind":"static","Static":{"Status":200,"ContentType":"text/plain","Body":"eA=="}}`)}}
+	}
+	reserve := admin
+	reserve.ReserveSeafield = true
+	for _, s := range []string{"a.test/.seafield", "a.test/.seafield/", "a.test/.seafield/img", "a.test:443/.seafield/x/y"} {
+		if _, err := ParseAddress(s); err != nil {
+			t.Fatal("address no longer parses", s, err)
+		}
+		if _, err := Apply(base.Tree, reserve, slot(s), 2); CodeOf(err) != CodeMappableReserved {
+			t.Fatal("slot under /.seafield accepted", s, err)
+		}
+		r, err := Apply(base.Tree, admin, slot(s), 2)
+		if err != nil {
+			t.Fatal("older entry no longer applies", s, err)
+		}
+		if err = Validate(r.Tree); err != nil {
+			t.Fatal("stored tree no longer valid", s, err)
+		}
+	}
+	for _, s := range []string{"a.test/.seafieldx", "a.test/x/.seafield"} {
+		if _, err := Apply(base.Tree, reserve, slot(s), 2); err != nil {
+			t.Fatal(s, err)
+		}
+	}
+}

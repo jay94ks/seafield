@@ -75,13 +75,15 @@ var (
 		}
 		return access.PublicUserOf(u), "ok"
 	})
-	_ = define(api.UserCredentialsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.UserCredentialsQuery) (access.User, string) {
+	_ = define(api.UserCredentialsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.UserCredentialsQuery) (access.User, string) {
 		c, ok := s.systemAdmin(view, session)
 		if !ok {
 			return access.User{}, "denied"
 		}
 		u, exists := c.Username(q.Username)
 		if !exists {
+			// Only a system administrator reaches here, who may list users.
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "no user has this name (sfcli user list)", Target: &api.RefusalTarget{Kind: "user", Name: q.Username}})
 			return access.User{}, "denied"
 		}
 		return u, "ok"

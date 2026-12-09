@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sun, 29 Nov 2026 15:42:31 +0000
+Subject: [PATCH 35/40] eventfeed: the writer sleeps until there is something
+ to store
+
+It woke every 50ms to look for pending records, 20 wakeups a second on an
+idle engine (0.4% CPU idle against upstream's 0.01% in the cloud). Appends
+and Close already signal wake, which holds one signal, so the timer only
+cost CPU.
+
+diff --git a/daemon/seafield/eventfeed/feed.go b/daemon/seafield/eventfeed/feed.go
+index 6c9dc70..78bc7c3 100644
+--- a/daemon/seafield/eventfeed/feed.go
++++ b/daemon/seafield/eventfeed/feed.go
+@@ -34,9 +34,8 @@ type Record struct {
+ 
+ // Limits on what the feed keeps on disk. The oldest records go first.
+ const (
+-	keepRecords   = 200_000
+-	flushInterval = 50 * time.Millisecond
+-	maxPending    = 65_536
++	keepRecords = 200_000
++	maxPending  = 65_536
+ )
+ 
+ var bucket = []byte("events")
+@@ -132,8 +131,9 @@ func (f *Feed) Add(ev eventtypes.Message) {
+ 
+ func (f *Feed) writer() {
+ 	defer close(f.done)
+-	t := time.NewTimer(flushInterval)
+-	defer t.Stop()
++	// wake has room for one signal, so an append or Close that happens
++	// while a batch is being stored is never lost: the writer sleeps until
++	// there is something to store and wakes no one while the engine is idle.
+ 	for {
+ 		f.mu.Lock()
+ 		batch := f.pending
+@@ -146,11 +146,7 @@ func (f *Feed) writer() {
+ 		if closed {
+ 			return
+ 		}
+-		select {
+-		case <-f.wake:
+-		case <-t.C:
+-		}
+-		t.Reset(flushInterval)
++		<-f.wake
+ 	}
+ }
+ 

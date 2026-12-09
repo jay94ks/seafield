@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -78,6 +79,13 @@ func TestNodeShellActualWireOriginalBindingHalfCloseResizeAndClosedActor(t *test
 					if e != nil {
 						return e
 					}
+					channel.renewal = func(raw []byte) (access.Session, error) {
+						next, err := schema.Decode[access.Session](raw)
+						if err != nil || !access.RenewalOf(next, session) {
+							return access.Session{}, access.ErrDenied
+						}
+						return next, nil
+					}
 					defer channel.releaseContext()
 					for _, kind := range []string{"stdin", "resize", "half-close"} {
 						r, e := channel.Receive()
@@ -87,6 +95,10 @@ func TestNodeShellActualWireOriginalBindingHalfCloseResizeAndClosedActor(t *test
 						if r.Kind != kind || kind == "stdin" && string(r.Data) != "private input" || kind == "resize" && (r.Cols != 120 || r.Rows != 40) {
 							return errors.New("original input/resize/half-close changed")
 						}
+					}
+					// The renew record between them moved the deadline unseen.
+					if deadline, _ := channel.Context().Deadline(); deadline.Unix() != session.ExpiresAt+600 {
+						return errors.New("renewal did not move the shell deadline")
 					}
 					if e = channel.Send(sfcp.NodeShellRecord{Kind: "stdout", Data: []byte("output after half-close")}); e != nil {
 						return e
@@ -113,9 +125,16 @@ func TestNodeShellActualWireOriginalBindingHalfCloseResizeAndClosedActor(t *test
 			if metadata.SessionID != "original-shell" || metadata.Node != "node-b" {
 				t.Fatal("ready metadata replaced original")
 			}
-			for _, r := range []sfcp.NodeShellRecord{{Kind: "stdin", Data: []byte("private input")}, {Kind: "resize", Cols: 120, Rows: 40}, {Kind: "half-close"}} {
+			renewed := session
+			renewed.ID, renewed.ExpiresAt = "s-renewed", session.ExpiresAt+600
+			for i, r := range []sfcp.NodeShellRecord{{Kind: "stdin", Data: []byte("private input")}, {Kind: "resize", Cols: 120, Rows: 40}, {Kind: "half-close"}} {
 				if err = channel.Send(r); err != nil {
 					t.Fatal(err)
+				}
+				if i == 0 {
+					if err = channel.Renew(renewed); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			output, err := channel.Receive()

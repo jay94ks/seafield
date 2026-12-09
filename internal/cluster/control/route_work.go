@@ -68,10 +68,12 @@ func (p Policy) RouteTransportAllowed(s state.State, local, remote [32]byte) boo
 	if err != nil || !members.WorkKey(local) || !members.WorkKey(remote) {
 		return false
 	}
-	projection, err := p.ProjectResources(s)
-	if err != nil || projection.NetworkAuthority == nil {
+	// Borrowed: routeWork only reads the projection of this same state.
+	borrowed, err := p.readOnlyProjection(s)
+	if err != nil || borrowed.NetworkAuthority == nil {
 		return false
 	}
+	projection := *borrowed
 	for _, ref := range projection.NetworkAuthority.RouteReferences() {
 		if !members.OwnsResource(local, ref.Local.Owner) || ref.Closed != nil || ref.RouteClosed != nil {
 			continue
@@ -112,7 +114,7 @@ func (p Policy) routeWork(s state.State, caller [32]byte, request RouteWorkReque
 	scoped, sok := projection.Resources.Quotas.Limit(ref.Local.Tenant, ref.Local.Node)
 	if gok && sok && projection.Resources.Quotas.SameOwner(ref.Local.Node, global.Owner, ref.Local.Owner) && projection.Resources.Quotas.SameOwner(ref.Local.Node, scoped.Owner, ref.Local.Owner) {
 		work.MaxConsumers = min(global.MaxConsumers, scoped.MaxConsumers)
-		work.Packets = network.PacketLimits{QueuePackets: min(global.PacketQueuePackets, scoped.PacketQueuePackets), QueueBytes: min(global.PacketQueueBytes, scoped.PacketQueueBytes)}
+		work.Packets = tenancy.PacketQueueLimits(global, scoped, nil)
 	}
 	policy, current := projection.Resources.Networks.Route(ref.Route.Policy.Source.Tenant, ref.Route.Policy.ID)
 	work.Retiring = current && policy.Generation == ref.Route.Policy.Generation && policy.Phase == tenancy.Revoking

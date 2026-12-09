@@ -42,3 +42,24 @@ func verifyRaftEventIdentity(t *testing.T, ctx context.Context, r *Runtime, c us
 		return false
 	})
 }
+
+// verifyLeaderRaftStatusThroughFollower: a client that knows only the
+// follower still reads the leader's view (leader-raft-status is forwarded),
+// while raft-status stays the follower's own.
+func verifyLeaderRaftStatusThroughFollower(t *testing.T, ctx context.Context, leader, follower *Runtime, c userauth.Client, session access.Session, peer sfcp.Peer, wait func(string, func() bool)) {
+	t.Helper()
+	wait("leader view through a follower", func() bool {
+		if !leader.Engine().IsLeader() || follower.Engine().IsLeader() {
+			return false
+		}
+		status, err := c.LeaderRaftStatusPage(ctx, peer, session, "")
+		if err != nil || status.ObservedBy != leader.Engine().ObservedNodeID() {
+			return false
+		}
+		own, err := c.RaftStatus(ctx, peer, session)
+		if err != nil || own.ObservedBy != follower.Engine().ObservedNodeID() {
+			t.Fatal("raft-status must stay the follower's own view", own.ObservedBy, err)
+		}
+		return true
+	})
+}

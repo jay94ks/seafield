@@ -185,7 +185,7 @@ func TestAutomaticGitMissingSecretDoesNotPublishVersionOrJob(t *testing.T) {
 	if f.s.Object(ImageBuildKey) != before || f.s.Object(VaultKey) != vaultBefore {
 		t.Fatal("admission preview mutated source or Vault")
 	}
-	applyAutomaticGitReport(t, f, report, state.ConditionFailed)
+	applyAutomaticGitReport(t, f, report, state.NotMet)
 	book, _ := f.p.ImageBuilds(f.s)
 	if f.s.Object(ImageBuildKey) != before || f.s.Object(VaultKey) != vaultBefore || len(book.Uploads) != 0 || len(book.Versions) != 0 || len(book.Jobs) != 0 {
 		t.Fatal("Secret failure left an archive/version/job/usage fragment")

@@ -8,7 +8,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/identity"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 const ImageCacheKey = "control/image-cache"
@@ -16,10 +16,10 @@ const ImageCacheKey = "control/image-cache"
 type ImageCacheRecord struct {
 	Origin       UserOperation
 	Operation    string
-	Plan         imagecache.Plan
+	Plan         images.CachePlan
 	State        string
 	Revision, At uint64
-	Parts        []imagecache.Part
+	Parts        []images.CachePart
 }
 
 // ImageCacheJobs is the ImageCacheKey node job book.
@@ -35,7 +35,7 @@ func (p Policy) ImageCacheJobs(s state.State) (ImageCacheJobs, error) {
 	}
 	seen := map[string]bool{}
 	for _, r := range out.Records {
-		var change imagecache.Change
+		var change images.CacheChange
 		if r.Origin.VerifyOriginal(p.Cluster) != nil || r.Origin.Change.Action != "prune-node-images" || canonical(r.Origin.Change.Payload, &change) != nil || !change.Valid() || r.Operation != change.Operation || !r.Plan.DeleteReady() || r.Plan.Digest() != change.Plan.Digest() || r.Plan.Cluster != p.Cluster || r.Revision == 0 || r.At < uint64(r.Origin.At) || seen[r.Operation] || len(r.Parts) > len(r.Plan.Images) {
 			return out, ErrCatalog
 		}
@@ -117,7 +117,7 @@ func (p Policy) reduceImageCache(s state.State, cmd state.Command) (map[string][
 	if err != nil || op.Change.Action != "prune-node-images" || p.imageCacheAuthorized(s, op.Session, op.At, false) != nil {
 		return nil, state.Forbidden
 	}
-	var change imagecache.Change
+	var change images.CacheChange
 	if canonical(op.Change.Payload, &change) != nil || !change.Valid() || change.Plan.Cluster != p.Cluster || op.Change.Expected != 0 {
 		return nil, state.Invalid
 	}
@@ -142,8 +142,8 @@ func (p Policy) reduceImageCache(s state.State, cmd state.Command) (map[string][
 	next := ImageCacheRecord{Origin: op, Operation: change.Operation, Plan: plan, State: "queued", Revision: 1, At: uint64(op.At)}
 	busy := func(row ImageCacheRecord) bool { return row.Plan.Owner == plan.Owner }
 	reserve := func(row ImageCacheRecord) int { return (len(row.Plan.Images) - len(row.Parts)) * (4 << 10) }
-	if code := jobs.Begin(next, busy, reserve); code != state.Applied {
-		return nil, code
+	if code, why := jobs.Begin(next, busy, reserve); code != state.Applied {
+		return state.Refuse(why)
 	}
 	return p.imageCacheCheckpoint(s, jobs)
 }

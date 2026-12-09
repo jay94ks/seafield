@@ -209,3 +209,73 @@ func TestComposeWaitFollowsReplacementWaveOfItsOwnOperation(t *testing.T) {
 		t.Fatal("foreign replacement wave followed", code)
 	}
 }
+
+func TestComposeWaitShowsHealthReasonAndStopsOnExitedTask(t *testing.T) {
+	o, err := parseComposeOptions([]string{"wait", "-p", "web", "--operation", "original"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := composeExitedGrace
+	composeExitedGrace = 400 * time.Millisecond
+	defer func() { composeExitedGrace = saved }()
+	exit := 2
+	for _, tc := range []struct {
+		name   string
+		reason deployment.HealthReason
+		want   string
+		min    int
+	}{
+		{"exited", deployment.HealthReason{Code: deployment.HealthTaskExited, Name: "api", Node: "jay2", Exit: &exit}, "service api on node jay2 exited with code 2", 2},
+		{"failed", deployment.HealthReason{Code: deployment.HealthTaskFailed, Name: "api", Node: "jay3", Failure: "IMAGE_PULL"}, "service api on node jay3 cannot start: IMAGE_PULL", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			calls := 0
+			observe := func(context.Context) (control.AppView, bool, error) {
+				calls++
+				r := tc.reason
+				return control.AppView{Operation: deployment.OperationSummary{ID: "original", Status: "Applying"}, Health: "Unhealthy", HealthReason: &r}, true, nil
+			}
+			var diagnostic bytes.Buffer
+			if code := waitComposeOperation(ctx, o, "tenant", observe, io.Discard, &diagnostic); code != composeStuckExit || calls < tc.min {
+				t.Fatal("wait did not stop on the task", code, calls, diagnostic.String())
+			}
+			text := diagnostic.String()
+			if strings.Count(text, "waiting: ") != 1 || !strings.Contains(text, tc.want) || !strings.Contains(text, "sfcli app logs web api") || strings.Contains(text, "deadline/cancellation") {
+				t.Fatal("reason or hint missing", text)
+			}
+		})
+	}
+}
+
+func TestComposeWaitKeepsWaitingWhenExitedTaskRecovers(t *testing.T) {
+	o, err := parseComposeOptions([]string{"wait", "-p", "web", "--operation", "original"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := composeExitedGrace
+	composeExitedGrace = 600 * time.Millisecond
+	defer func() { composeExitedGrace = saved }()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	exit := 1
+	calls := 0
+	observe := func(context.Context) (control.AppView, bool, error) {
+		calls++
+		switch {
+		case calls <= 2:
+			return control.AppView{Operation: deployment.OperationSummary{ID: "original", Status: "Applying"}, Health: "Unhealthy", HealthReason: &deployment.HealthReason{Code: deployment.HealthTaskExited, Name: "api", Exit: &exit}}, true, nil
+		case calls <= 4:
+			return control.AppView{Operation: deployment.OperationSummary{ID: "original", Status: "Applying"}, Health: "Unhealthy", HealthReason: &deployment.HealthReason{Code: deployment.HealthStepPending, Name: "api"}}, true, nil
+		}
+		return control.AppView{Operation: deployment.OperationSummary{ID: "original", Status: "Succeeded"}, Health: "Healthy", ObservedAt: 1, ObservationMaxAge: control.AppObservationMaxAge}, true, nil
+	}
+	var diagnostic bytes.Buffer
+	if code := waitComposeOperation(ctx, o, "tenant", observe, io.Discard, &diagnostic); code != 0 {
+		t.Fatal("a restarted task stopped the wait", code, diagnostic.String())
+	}
+	if strings.Count(diagnostic.String(), "waiting: ") != 2 {
+		t.Fatal("each reason change is printed once", diagnostic.String())
+	}
+}

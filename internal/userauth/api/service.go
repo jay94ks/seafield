@@ -17,6 +17,10 @@ type Ticket struct {
 	Signature                             []byte
 	AuthMethod                            access.Method `json:",omitempty"`
 	VerifierRef                           string        `json:",omitempty"`
+	// Lifetime is the session length the issuer granted the login, in
+	// seconds (access.SessionLifetime of the asked value); 0 when the login
+	// asked none, which is MaxSessionSeconds.
+	Lifetime int64 `json:",omitempty"`
 }
 
 type UserView struct {

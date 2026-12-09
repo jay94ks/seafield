@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -118,7 +119,7 @@ func (r *Runtime) maintenanceStore(run control.RegistryRunRef) (*registry.Store,
 		_ = directory.Close()
 		return nil, err
 	}
-	store, err := registry.OpenStore(r.ctx, filepath.Join(directory.Path(), "registry"), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs)
+	store, err := registry.OpenStoreShared(r.ctx, filepath.Join(directory.Path(), "registry"), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs, r.sharedImages())
 	if err != nil {
 		_ = directory.Close()
 		return nil, err
@@ -333,32 +334,35 @@ func (r *Runtime) runRegistryMaintenance(id string) {
 	}
 	r.finishRegistryMaintenance(ctx, work, local)
 }
-func (r *Runtime) advanceRegistryMaintenance(ctx context.Context) {
+
+// advanceRegistryMaintenance starts this node's next pending maintenance
+// job. It reports whether one is pending (a write fence may still be
+// counting down), so the member loop follows it.
+func (r *Runtime) advanceRegistryMaintenance(ctx context.Context, view cluster.View) bool {
 	if r.reports == nil || ctx.Err() != nil {
-		return
-	}
-	view, err := r.Engine().Read(ctx, false)
-	if err != nil {
-		return
+		return false
 	}
 	jobs, err := r.controlPolicy.RegistryMaintenanceJobs(view.State)
 	if err != nil {
-		return
+		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.registry.maintenanceBusy {
-		return
-	}
+	pending := false
 	for n := 0; n < len(jobs.Records); n++ {
 		index := (r.registry.maintenanceCursor + n) % len(jobs.Records)
 		row := jobs.Records[index]
 		if row.Change.OwnerKey() == r.Identity.Public && row.Pending() && row.State != "unknown" {
+			pending = true
+			if r.registry.maintenanceBusy {
+				break
+			}
 			r.registry.maintenanceCursor = (index + 1) % len(jobs.Records)
 			r.registry.maintenanceBusy = true
 			r.wg.Add(1)
 			go r.runRegistryMaintenance(row.Change.Operation)
-			return
+			break
 		}
 	}
+	return pending
 }

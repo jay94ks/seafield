@@ -26,7 +26,7 @@ func TestRestoreDeletionReturnsStagingReservationOnlyAfterOriginalGone(t *testin
 		old := f.view().backupLimits[backupLimitKey("", "node-a")]
 		f.apply(id, "set-volume-backup-limit", old.Revision, VolumeBackupLimit{Node: "node-a", Bytes: old.Bytes, Count: old.Count}, want)
 	}
-	shrink("before-original-gone", state.ConditionFailed)
+	shrink("before-original-gone", state.NotMet)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
 	work, err := f.p.VolumeDeletePermit(f.s, owner, q.Target.Scope)
 	if err != nil {

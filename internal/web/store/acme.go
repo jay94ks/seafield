@@ -17,19 +17,22 @@ import (
 
 // ACMECert is a certificate definition and its current public state.
 type ACMECert struct {
-	Name        string    `json:"name"` // the definition's own name (the store has no names)
-	Names       []string  `json:"names"`
-	Account     string    `json:"account"` // the provider account (acme feature)
-	KeyTypes    []string  `json:"keyTypes"`
-	AutoRenew   bool      `json:"autoRenew"`
-	Fingerprint string    `json:"fingerprint,omitempty"`
-	KeyType     string    `json:"keyType,omitempty"`
-	Issuer      string    `json:"issuer,omitempty"`
-	NotBefore   time.Time `json:"notBefore,omitzero"`
-	NotAfter    time.Time `json:"notAfter,omitzero"`
-	ChainPEM    string    `json:"-"` // public chain, served by its own endpoint
-	NextRenew   time.Time `json:"nextRenew,omitzero"`
-	NextTry     time.Time `json:"nextTry,omitzero"` // retry after a failed renewal
+	Name     string   `json:"name"` // the definition's own name (the store has no names)
+	Names    []string `json:"names"`
+	Account  string   `json:"account"` // the provider account (acme feature)
+	KeyTypes []string `json:"keyTypes"`
+	// Methods: the validation method an administrator chose for a name
+	// ("dns-01" or "http-01"); a name not in it is chosen automatically.
+	Methods     map[string]string `json:"methods,omitempty"`
+	AutoRenew   bool              `json:"autoRenew"`
+	Fingerprint string            `json:"fingerprint,omitempty"`
+	KeyType     string            `json:"keyType,omitempty"`
+	Issuer      string            `json:"issuer,omitempty"`
+	NotBefore   time.Time         `json:"notBefore,omitzero"`
+	NotAfter    time.Time         `json:"notAfter,omitzero"`
+	ChainPEM    string            `json:"-"` // public chain, served by its own endpoint
+	NextRenew   time.Time         `json:"nextRenew,omitzero"`
+	NextTry     time.Time         `json:"nextTry,omitzero"` // retry after a failed renewal
 	// RenewBlocked: when the owner was told that renewal must be done by
 	// hand (no delegated account, REQ-9). Once per renewal period.
 	RenewBlocked time.Time `json:"renewBlocked,omitzero"`

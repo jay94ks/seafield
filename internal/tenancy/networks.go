@@ -12,15 +12,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/network"
 )
 
 var ErrPolicy = errors.New("tenant network policy, ownership or revision conflict")
+
+// ErrNoQuota and ErrNetworkLimit say why a network member was not admitted
+// on a node: the tenant (or the node) has no limit there, or the limit's
+// network count is used up. Both are ErrPolicy.
+var (
+	ErrNoQuota      = fmt.Errorf("%w: no limit on this node", ErrPolicy)
+	ErrNetworkLimit = fmt.Errorf("%w: network limit reached on this node", ErrPolicy)
+)
 
 const (
 	maxNetworks = 4096
@@ -53,6 +63,9 @@ type Network struct {
 	// Toggles are the network's options that are on (NetworkToggle, sorted),
 	// the same on every member of a TUN network.
 	Toggles []NetworkToggle `json:",omitempty"`
+	// PacketQueue is the network's own packet queue setting (nil: none),
+	// the same on every member; SetPacketQueue changes it in place.
+	PacketQueue *PacketQueue `json:",omitempty"`
 }
 
 // SystemNetwork is the name of the cluster-owned TUN network all cluster apps
@@ -101,6 +114,10 @@ func New(cluster [32]byte) (Networks, error) {
 	return Networks{cluster: cluster, networks: map[string]Network{}, routes: map[string]Route{}, changes: map[string]NetworkChange{}, bridges: map[string]VirtualBridge{}}, nil
 }
 func validID(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -116,6 +133,7 @@ func ownNetwork(n Network) Network {
 	n.Pools = slices.Clone(n.Pools)
 	n.TunnelAddresses = slices.Clone(n.TunnelAddresses)
 	n.Toggles = slices.Clone(n.Toggles)
+	n.PacketQueue = clonePacketQueue(n.PacketQueue)
 	return n
 }
 func (n Networks) Revision() uint64  { return n.revision }
@@ -213,7 +231,7 @@ func (n Networks) AddressPlan(capacity int) (network.Book, error) {
 	return b, nil
 }
 func validNetwork(v Network) bool {
-	if !validScope(v) || !validID(v.ID) || !validID(v.Node) || v.Owner == ([32]byte{}) || v.Generation == 0 || v.Revision < v.Generation || len(v.Pools) < 1 || len(v.Pools) > maxPools || v.GatewayMode != "" && (v.GatewayMode != network.ManagedGatewayMode || v.Logical == "") {
+	if !validScope(v) || !validID(v.ID) || !validID(v.Node) || v.Owner == ([32]byte{}) || v.Generation == 0 || v.Revision < v.Generation || len(v.Pools) < 1 || len(v.Pools) > maxPools || v.GatewayMode != "" && (v.GatewayMode != network.ManagedGatewayMode || v.Logical == "") || !v.PacketQueue.valid() || v.PacketQueue != nil && (v.Logical == "" || v.System) {
 		return false
 	}
 	for i, p := range v.Pools {
@@ -518,4 +536,34 @@ func Decode(b []byte) (Networks, error) {
 		return Networks{}, ErrPolicy
 	}
 	return n, nil
+}
+
+// Abandon removes one member of a server that left the cluster for good
+// (node cleanup). It is not a closure: nothing proves the member's native
+// sources are gone, so the caller records them as abandoned. Only a member
+// with no change in progress and no route is abandoned; a member that would
+// leave a bridge without its network is refused (ErrBridgeAttached).
+func (n Networks) Abandon(tenant, id string, owner [32]byte) (Networks, error) {
+	v, ok := n.networks[key(tenant, id)]
+	if !ok || v.Owner != owner || owner == ([32]byte{}) {
+		return n, ErrPolicy
+	}
+	if ch, exists := n.changes[key(tenant, id)]; exists && changeActive(ch) || v.PendingChange != 0 {
+		return n, ErrPolicy
+	}
+	for _, r := range n.routes {
+		if r.Source.Tenant == v.Tenant && r.Source.Network == v.ID || r.Destination.Tenant == v.Tenant && r.Destination.Network == v.ID {
+			return n, ErrPolicy
+		}
+	}
+	if n.lastMemberBridged(v) {
+		return n, ErrBridgeAttached
+	}
+	q, err := n.clone()
+	if err != nil {
+		return n, err
+	}
+	delete(q.networks, key(v.Tenant, v.ID))
+	q.settleBridges()
+	return q, nil
 }

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
@@ -114,12 +112,6 @@ func (s *Server) trashFromOp(o *store.Op) {
 			s.putTrash(o.User, o.Username, store.TrashDNSRecord, strOf(sent["Tenant"]), strOf(rec["Name"])+" "+strOf(rec["Type"]), o.ID,
 				o.ID+"-"+strconv.Itoa(i), store.TrashDNSRecordData{Network: network, Record: mustJSON(rec)})
 		}
-	case sfc.ActionRemoveClusterAppRoute:
-		if ing := before["Ingress"]; ing != nil {
-			app := strOf(before["App"])
-			s.putTrash(o.User, o.Username, store.TrashClusterAppRoute, "", deployment.ClusterAppPrefix+app, o.ID, o.ID,
-				store.TrashClusterAppRouteData{App: app, Ingress: mustJSON(ing)})
-		}
 	}
 }
 
@@ -176,12 +168,6 @@ func trashViewOf(it *store.TrashItem) trashView {
 		var rec services.DNSRecord
 		_ = json.Unmarshal(d.Record, &rec)
 		v.Detail = map[string]any{"network": d.Network, "name": rec.Name, "type": rec.Type, "value": rec.Value, "ttl": rec.TTL}
-	case store.TrashClusterAppRoute:
-		var d store.TrashClusterAppRouteData
-		_ = json.Unmarshal(it.Data, &d)
-		var ing deployment.IngressDeclaration
-		_ = json.Unmarshal(d.Ingress, &ing)
-		v.Detail = map[string]any{"app": d.App, "file": clusterAppRouteFile(d.App, ing)}
 	}
 	return v
 }
@@ -302,8 +288,6 @@ func (s *Server) handleRestoreTrash(w http.ResponseWriter, r *http.Request, ws *
 		s.restoreGuide(w, ws, it, req.Replace)
 	case store.TrashDNSRecord:
 		s.restoreDNSRecord(w, r, ws, it, req.OpID, req.Name, req.Replace)
-	case store.TrashClusterAppRoute:
-		s.restoreClusterAppRoute(w, r, ws, it, req.OpID, req.Replace)
 	default:
 		writeError(w, http.StatusUnprocessableEntity, "unsupported", "this kind is not restored here")
 	}
@@ -500,28 +484,5 @@ func (s *Server) restoreDNSRecord(w http.ResponseWriter, r *http.Request, ws *we
 		p.Records = records
 		def := services.ManagedDNSDefinition{Schema: 1, Tenant: it.Tenant, Network: d.Network, Policy: p}
 		return sfc.ActionConfigureNetworkDNS, opPayload{payload: def, tenant: it.Tenant, restores: it.ID}, n.DNS.Revision, d.Network, nil
-	})
-}
-
-func (s *Server) restoreClusterAppRoute(w http.ResponseWriter, r *http.Request, ws *webSession, it *store.TrashItem, opID string, replace bool) {
-	var d store.TrashClusterAppRouteData
-	var ing deployment.IngressDeclaration
-	if json.Unmarshal(it.Data, &d) != nil || json.Unmarshal(d.Ingress, &ing) != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "bad deleted routes")
-		return
-	}
-	body := struct {
-		ID      string
-		Replace bool
-	}{it.ID, replace}
-	s.sharedCreate(w, r, ws, opID, body, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		v, err := clusterAppRoute(ctx, c, d.App)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		if !v.Removed && v.Revision != 0 && !replace {
-			return "", nil, 0, "", exists("routes", clusterAppRouteOf(v))
-		}
-		return sfc.ActionPutClusterAppRoute, opPayload{payload: control.ClusterAppRouteChange{App: d.App, Ingress: ing}, restores: it.ID}, v.Revision, deployment.ClusterAppPrefix + d.App, nil
 	})
 }

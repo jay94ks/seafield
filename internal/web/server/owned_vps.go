@@ -5,14 +5,14 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
-	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -48,9 +48,9 @@ func (s *Server) handleOwnedVPS(w http.ResponseWriter, r *http.Request, ws *webS
 	if err == nil {
 		// Optional: without the ingress page the screen asks for the host.
 		_ = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
-			p, e := ingressPaged(ctx, c, control.IngressQuery{Part: "cluster-app-routes"})
+			v, e := c.IngressTree(ctx, control.IngressClusterScope)
 			if e == nil {
-				hosts = ownedEnrollHosts(p.ClusterAppRoutes)
+				hosts = ownedEnrollHosts(v.View.Tree)
 			}
 			return e
 		})
@@ -68,9 +68,9 @@ func (s *Server) handleOwnedVPS(w http.ResponseWriter, r *http.Request, ws *webS
 	}
 	steps := map[string]int{}
 	for _, v := range p.Servers {
-		steps[v.Name] = ownedInstallStep(v)
+		steps[string(v.Name)] = ownedInstallStep(v)
 	}
-	out := map[string]any{"revision": reply.RootRevision, "accounts": camel{p.Accounts}, "servers": camel{p.Servers}, "installSteps": steps, "enrollHosts": hosts, "status": nil}
+	out := map[string]any{"revision": reply.Page.Revision, "accounts": camel{p.Accounts}, "servers": camel{p.Servers}, "installSteps": steps, "enrollHosts": hosts, "status": nil}
 	if reply.Status != nil {
 		out["status"] = camel{*reply.Status}
 	}
@@ -99,22 +99,20 @@ func ownedInstallStep(v control.OwnedVPS) int {
 }
 
 // ownedEnrollHosts are hosts a new server can fetch the install script
-// from: exact hosts of cluster app routes on the external gateway. The
-// enroll path answers on HTTPS for any host the ingress serves
-// (ingress.NodeEnrollPath), ahead of the app's own routes.
-func ownedEnrollHosts(routes []control.ClusterAppRouteView) []string {
+// from: the exact hosts of cluster ingress slots that send to a cluster
+// app on a secured port. The enroll path answers on HTTPS for any host the
+// ingress serves (ingress.NodeEnrollPath), ahead of the app's own routes.
+func ownedEnrollHosts(t tree.Tree) []string {
 	seen := map[string]bool{}
 	out := []string{}
-	for _, v := range routes {
-		if v.Revision == 0 || v.Removed {
+	for _, sl := range t.Slots {
+		h := sl.Address.Host
+		if sl.Owner.Kind != tree.OwnerCluster || sl.Off || sl.Internal || tree.IsPattern(h) || seen[h] || !securedGroup(t, sl.Address) ||
+			!slices.ContainsFunc(sl.Entries, func(e tree.Entry) bool { return e.Target.Kind == tree.TargetClusterApp }) {
 			continue
 		}
-		for _, r := range deployment.IngressRoutes(v.Ingress) {
-			if (r.Gateway == "external" || r.Gateway == "both") && r.Host != "" && !strings.ContainsAny(r.Host, "*") && !seen[r.Host] {
-				seen[r.Host] = true
-				out = append(out, r.Host)
-			}
-		}
+		seen[h] = true
+		out = append(out, h)
 	}
 	slices.Sort(out)
 	return out
@@ -205,8 +203,8 @@ func (s *Server) handleOwnedVPSAttach(w http.ResponseWriter, r *http.Request, ws
 		if _, ok := ownedAccountOf(reply.Page, req.Account); !ok {
 			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such owned-VPS account"}
 		}
-		return sfc.ActionAttachOwnedVPS, control.OwnedVPSAttach{Name: req.Name, Account: req.Account, InstanceID: req.InstanceID, Install: req.Install, Voter: req.Voter, Port: req.Port, Protect: req.Protect},
-			expectedOr(req.Expected, reply.RootRevision), "owned-vps/" + req.Name, nil
+		return sfc.ActionAttachOwnedVPS, control.OwnedVPSAttach{Name: nodeid.Name(req.Name), Account: req.Account, InstanceID: req.InstanceID, Install: req.Install, Voter: req.Voter, Port: req.Port, Protect: req.Protect},
+			expectedOr(req.Expected, reply.Page.Revision), "owned-vps/" + req.Name, nil
 	})
 }
 
@@ -232,14 +230,14 @@ func (s *Server) handleOwnedVPSSet(w http.ResponseWriter, r *http.Request, ws *w
 		if err != nil {
 			return "", nil, 0, "", err
 		}
-		i := slices.IndexFunc(reply.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == name })
+		i := slices.IndexFunc(reply.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == nodeid.Name(name) })
 		if i < 0 {
 			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such owned VPS"}
 		}
 		if req.Restore && reply.Page.Servers[i].Limit == nil {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-limited", "the node's traffic is not held"}
 		}
-		return sfc.ActionSetOwnedVPS, control.OwnedVPSSet{Name: name, Protect: req.Protect, Restore: req.Restore}, expectedOr(req.Expected, reply.RootRevision), "owned-vps/" + name, nil
+		return sfc.ActionSetOwnedVPS, control.OwnedVPSSet{Name: nodeid.Name(name), Protect: req.Protect, Restore: req.Restore}, expectedOr(req.Expected, reply.Page.Revision), "owned-vps/" + name, nil
 	})
 }
 
@@ -259,9 +257,9 @@ func (s *Server) handleOwnedVPSDetach(w http.ResponseWriter, r *http.Request, ws
 		if err != nil {
 			return "", nil, 0, "", err
 		}
-		if !slices.ContainsFunc(reply.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == name }) {
+		if !slices.ContainsFunc(reply.Page.Servers, func(v control.OwnedVPS) bool { return v.Name == nodeid.Name(name) }) {
 			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such owned VPS"}
 		}
-		return sfc.ActionDetachOwnedVPS, control.OwnedVPSSelection{Name: name}, expectedOr(req.Expected, reply.RootRevision), "owned-vps/" + name, nil
+		return sfc.ActionDetachOwnedVPS, control.OwnedVPSSelection{Name: nodeid.Name(name)}, expectedOr(req.Expected, reply.Page.Revision), "owned-vps/" + name, nil
 	})
 }

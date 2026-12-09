@@ -12,7 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -30,7 +30,7 @@ func buildBoundSourceFixture(t *testing.T) (*nodeStorageFixture, ImageBuildJobPl
 	tenant, _ := c.Tenant("tenant")
 	rules := append(slices.Clone(tenant.ImageSources), access.TrustRule{Registry: "ghcr.io", Repository: "**"})
 	resolveTrust(t, f, rules)
-	spec := imagesource.Source{Tenant: "tenant", ID: "source-reader", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "source-reader", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{Spec: spec}, state.Applied)
 	bind, err := f.p.PlanExternalRegistryBind(f.s, session, 2, "tenant", spec.ID, "node-a")
 	if err != nil {

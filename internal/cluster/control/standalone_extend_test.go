@@ -75,7 +75,7 @@ func standaloneExtendIntent(t *testing.T, f *backupCoreFixture, scope, id string
 	_ = json.Unmarshal(raw, &change)
 	op := UserOperation{Schema: 1, Session: f.session, At: at, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "standalone/extend/" + id, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestStandaloneExtensionRejectsLifecycleScopeAndStaleManagement(t *testing.T
 				_ = json.Unmarshal(raw, &change)
 				op := UserOperation{Schema: 1, Session: f.session, At: 3002, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "fixed-extension", Change: change}
 				op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-				command, err := op.Command()
+				command, err := op.SignedCommand()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -195,6 +195,9 @@ func TestStandaloneExtensionRejectsLifecycleScopeAndStaleManagement(t *testing.T
 			var q StandaloneExtendChange
 			_ = json.Unmarshal(op.Change.Payload, &q)
 			want := state.ConditionFailed
+			if mode == "expired" || mode == "cap" || mode == "shorten" {
+				want = state.NotMet // the extension does not fit the policy
+			}
 			switch mode {
 			case "expired":
 				op.At = 3602
@@ -226,7 +229,7 @@ func TestStandaloneExtensionRejectsLifecycleScopeAndStaleManagement(t *testing.T
 			}
 			op.Change.Payload, _ = json.Marshal(q)
 			op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-			command, err := op.Command()
+			command, err := op.SignedCommand()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -246,7 +249,7 @@ func TestStandaloneExtensionRejectsLifecycleScopeAndStaleManagement(t *testing.T
 				_ = json.Unmarshal([]byte(remove.Value), &earlier)
 				earlier.At = 3001
 				earlier.Signature = ed25519.Sign(f.admin, OperationBytes(earlier))
-				remove, err = earlier.Command()
+				remove, err = earlier.SignedCommand()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -258,7 +261,7 @@ func TestStandaloneExtensionRejectsLifecycleScopeAndStaleManagement(t *testing.T
 				payload, _ := json.Marshal(StandaloneChange{Tenant: "tenant", Name: "debug", Operation: "pin-first", Target: &q.Target})
 				pin := UserOperation{Schema: 1, Session: f.session, At: 3001, Epoch: f.s.ModuleEpoch(), RootRevision: op.RootRevision, RequestID: "pin-first", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-pin", Expected: op.Change.Expected, Payload: payload}}
 				pin.Signature = ed25519.Sign(f.admin, OperationBytes(pin))
-				first, err := pin.Command()
+				first, err := pin.SignedCommand()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -334,7 +337,7 @@ func TestStandaloneExtensionKeepsOriginalResultAndProofAfterLaterExtensionAndPin
 	payload, _ := json.Marshal(StandaloneChange{Tenant: "tenant", Name: "debug", NewName: "kept", Operation: "pin-after-extension", Target: &target})
 	pin := UserOperation{Schema: 1, Session: f.session, At: 3200, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "pin-after-extension", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-pin", Expected: entry.Standalone.Revision, Payload: payload}}
 	pin.Signature = ed25519.Sign(f.admin, OperationBytes(pin))
-	pinCommand, err := pin.Command()
+	pinCommand, err := pin.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +485,7 @@ func TestStandaloneExtensionAbsentFieldPreservesLegacyMetadataAndTargetBytes(t *
 		}
 		op.Change.Payload, _ = json.Marshal(q)
 		op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-		if _, err := op.Command(); err == nil {
+		if _, err := op.SignedCommand(); err == nil {
 			t.Fatal("new extension admitted missing signed identity/mode", mutation)
 		}
 	}
@@ -508,7 +511,7 @@ func TestStandaloneExtensionTotalLifetimeCapIsEnforcedByFSM(t *testing.T) {
 			t.Fatal("full lifetime lost original numeric remaining bound", plan, err)
 		}
 		before := f.s.Object(AppsKey)
-		applyDownCAS(t, f, command, state.ConditionFailed)
+		applyDownCAS(t, f, command, state.NotMet)
 		if f.s.Object(AppsKey) != before {
 			t.Fatal("over-cap/unchanged extension changed state")
 		}

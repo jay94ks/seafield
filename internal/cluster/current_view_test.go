@@ -92,7 +92,7 @@ func verifyCurrentViewSDK(t *testing.T, ctx context.Context, nodes []realNode, l
 		sequence++
 		op := control.UserOperation{Schema: 1, Session: session, At: time.Now().Unix(), Epoch: view.State.ModuleEpoch(), RequestID: fmt.Sprintf("current-view-%d", sequence), RootRevision: view.State.Object(control.CommandKey(action)).Revision, Change: input}
 		op.Signature = ed25519.Sign(admin.Private, control.OperationBytes(op))
-		cmd, err := op.Command()
+		cmd, err := op.SignedCommand()
 		if err != nil {
 			t.Fatal(err)
 		}

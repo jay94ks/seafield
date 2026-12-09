@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 )
@@ -186,7 +188,8 @@ func (p Policy) memberReport(s state.State, cmd state.Command) (MemberReport, er
 			return r, ErrCatalog
 		}
 	case "vps-enroll":
-		if r.Expected != d.Revision || r.JobID != 0 || r.ConfigurationIndex != 0 || r.Ack != nil || r.Peer.ID != r.Node || r.Peer.Voter || !d.MemberKey(r.Reporter) {
+		// r.Node is the VPS server's name; Invite gives the id.
+		if r.Expected != d.Revision || r.JobID != 0 || r.ConfigurationIndex != 0 || r.Ack != nil || r.Peer.ID != "" || string(r.Peer.Name) != r.Node || r.Peer.Voter || !d.MemberKey(r.Reporter) {
 			return r, ErrCatalog
 		}
 		if _, err := p.vpsEnrollJoinID(s, r); err != nil {
@@ -242,17 +245,15 @@ func (p Policy) reduceMemberReport(s state.State, d membership.Directory, cmd st
 	case "restored":
 		res, rerr := p.Resources(s)
 		if rerr != nil {
-			return nil, state.ConditionFailed
+			return state.Refuse(refuseMemberResources)
 		}
 		d, err = d.RestoreCluster(*r.Restore, r.Peer, res.Networks.TunnelAddressesInUse())
 	case "node-proof":
 		if r.Proof.Ready && p.CheckNodeEffect(s, r.Proof.Operation) != nil {
 			return nil, state.Forbidden
 		}
-		owner, ownerErr := p.nodeOwner(s, r.Node)
-		activity, activityErr := p.NodeActivity(s, owner)
-		if ownerErr != nil || activityErr != nil || !activity.Empty() {
-			return nil, state.ConditionFailed
+		if why := p.nodeBusy(s, r.Node); why != "" {
+			return state.Refuse(why)
 		}
 		d, err = d.ObserveNode(*r.Proof)
 	case "remove-dispatch":
@@ -261,10 +262,8 @@ func (p Policy) reduceMemberReport(s state.State, d membership.Directory, cmd st
 		}
 		operation, _ := d.NodeOperation(r.Operation)
 		if operation.Action != lifecycle.ForceRemove {
-			owner, ownerErr := p.nodeOwner(s, r.Node)
-			activity, activityErr := p.NodeActivity(s, owner)
-			if ownerErr != nil || activityErr != nil || !activity.Empty() {
-				return nil, state.ConditionFailed
+			if why := p.nodeBusy(s, r.Node); why != "" {
+				return state.Refuse(why)
 			}
 		}
 		d, err = d.DispatchRemoval(r.Operation, r.Expected, r.ConfigurationIndex, r.Reporter)
@@ -274,8 +273,10 @@ func (p Policy) reduceMemberReport(s state.State, d membership.Directory, cmd st
 		if entry, ok := d.Entry(r.Node); ok && entry.Voting != nil && p.CheckVotingEffect(s, r.Node) != nil {
 			return nil, state.Forbidden
 		}
-		if entry, ok := d.Entry(r.Node); ok && !p.vpsJoinAllowed(s, entry) {
-			return nil, state.ConditionFailed
+		if entry, ok := d.Entry(r.Node); ok {
+			if why := p.vpsJoinBlocker(s, entry); why != "" {
+				return state.Refuse(why)
+			}
 		}
 		d, err = d.Dispatch(r.Node, r.Expected, r.JobID, r.ConfigurationIndex, r.Reporter)
 	case "unknown":
@@ -293,16 +294,56 @@ func (p Policy) reduceMemberReport(s state.State, d membership.Directory, cmd st
 		// the server record came from; the reporter only attests the
 		// source address.
 		joinID, verr := p.vpsEnrollJoinID(s, r)
-		res, rerr := p.Resources(s)
-		if verr != nil || rerr != nil {
-			return nil, state.ConditionFailed
+		if verr != nil {
+			return state.Refuse("no installing VPS server matches the enrolling node and its address")
 		}
-		d, err = d.Invite(r.Peer, joinID, res.Networks.TunnelAddressesInUse())
+		res, rerr := p.Resources(s)
+		if rerr != nil {
+			return state.Refuse(refuseMemberResources)
+		}
+		// A VPS server's id is derived from its join id, so its record finds
+		// it (VPSServer.NodeID, OwnedVPS.NodeID).
+		peer := r.Peer
+		peer.ID = nodeid.Derive(p.Cluster, joinID).String()
+		d, err = d.Invite(peer, joinID, res.Networks.TunnelAddressesInUse())
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse(p.memberRefusal(s, r, err))
 	}
 	return p.memberCheckpoint(s, d)
+}
+
+// refuseMemberResources: the resource books a member change also reads
+// do not decode at this state.
+const refuseMemberResources = "the cluster resources do not read at this state"
+
+// nodeBusy says why node still has work that keeps it ("" when none).
+func (p Policy) nodeBusy(s state.State, node string) string {
+	owner, err := p.nodeOwner(s, node)
+	if err != nil {
+		return "the node is not a member with a current key"
+	}
+	activity, err := p.NodeActivity(s, owner)
+	if err != nil {
+		return "the node's work does not read at this state"
+	}
+	if activity.Empty() {
+		return ""
+	}
+	return fmt.Sprintf("the node still has work: %d resources, %d flows, %d writers, %d leases, %d CD jobs", activity.Resources, activity.Flows, activity.Writers, activity.Leases, activity.CDJobs)
+}
+
+// memberRefusal is the NotMet reason for a member report the directory
+// refused (root problem 4, lab iwtest1 2026-12-05: every refusal read as
+// "the member directory changed"). It is read from the state the report
+// was judged on, so every replica stores the same words.
+func (p Policy) memberRefusal(s state.State, r MemberReport, err error) string {
+	if r.Action == "dispatch" {
+		if why := p.MemberDispatchBlocker(s, r.Node, r.Expected, r.JobID, r.ConfigurationIndex, r.Reporter); why != "" {
+			return why
+		}
+	}
+	return fmt.Sprintf("member %s of %s does not apply: %v", r.Action, r.Node, err)
 }
 
 func mustCurrentPeer(e membership.Entry) [32]byte {

@@ -72,3 +72,21 @@ func TestTaskFactEndpointEvidencePreservesUnknownLegacyBytesAndClone(t *testing.
 		t.Fatal("positive missing evidence rejected")
 	}
 }
+
+func TestTaskFactImageDigestIsADigestReferenceOrAbsent(t *testing.T) {
+	f := TaskFact{Name: "owned", State: "running", ImageDigest: "registry.example/vt/tagt@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	if !f.Valid(10) {
+		t.Fatal("instance digest rejected")
+	}
+	raw, _ := json.Marshal(TaskFact{Name: "owned", State: "running"})
+	if bytes.Contains(raw, []byte("ImageDigest")) {
+		t.Fatalf("absent digest is written: %s", raw)
+	}
+	for _, bad := range []string{"registry.example/vt/tagt:v1", "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "registry.example/vt/tagt@sha256:ABC", "registry.example/vt/tagt@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0", "a b@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
+		g := f
+		g.ImageDigest = bad
+		if g.Valid(10) {
+			t.Fatalf("%q accepted as an instance digest", bad)
+		}
+	}
+}

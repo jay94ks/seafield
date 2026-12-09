@@ -5,6 +5,8 @@ package provlog
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -111,6 +113,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.s.Classify != nil && resp.StatusCode >= 400 {
 		e.Kind = t.s.Classify(resp.StatusCode, respBody)
 	}
+	if resp.StatusCode >= 400 && e.Error == "" {
+		e.Error = failText(resp.StatusCode, respBody)
+	}
 	t.l.Add(e)
 	return resp, nil
 }
@@ -189,3 +194,19 @@ func Truncate(s string, n int) string {
 }
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
+
+// failText names a failed answer for the log: the status and, when the
+// body is JSON with a message, that message (never left empty).
+func failText(status int, body []byte) string {
+	out := fmt.Sprintf("HTTP %d %s", status, http.StatusText(status))
+	var m struct {
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if json.Unmarshal(body, &m) == nil {
+		if msg := strings.TrimSpace(m.Message + " " + m.Detail); msg != "" {
+			out += ": " + Truncate(Scrub(msg), 300)
+		}
+	}
+	return out
+}

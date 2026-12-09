@@ -667,3 +667,38 @@ func TestAppInputsSnapshotsAreMetadataAndRevalidateCurrentSelection(t *testing.T
 		t.Fatal("stale selection erased original writer")
 	}
 }
+
+// A node cleanup returns a removed server's secret uses and volume pins
+// without its signature, and the result equals the one the signed closure
+// gives: the leases go, the volume record and its data stay.
+func TestAppInputsAbandonedReleaseEqualsSignedClosure(t *testing.T) {
+	f := makeFixture(t)
+	n := f.db()
+	f.approveAll(n)
+	r := f.reserve(n)
+	b := r.Bindings[0]
+	signed, e := f.bindings.Release(f.bindings.Revision(), b, f.a, f.v, f.closure(b))
+	if e != nil {
+		t.Fatal(e)
+	}
+	abandoned, e := f.bindings.ReleaseAbandoned(f.bindings.Revision(), b, f.a, f.v)
+	if e != nil {
+		t.Fatal(e)
+	}
+	want, _ := signed.Approvals.Encode()
+	got, _ := abandoned.Approvals.Encode()
+	if !bytes.Equal(want, got) {
+		t.Fatal("abandoned release differs from the signed closure in Secret leases")
+	}
+	key := n.Volumes[0].Key
+	if len(abandoned.Volumes[key].Consumers()) != 0 || !abandoned.Volumes[key].RetainsData() || abandoned.Volumes[key].Revision() != signed.Volumes[key].Revision() {
+		t.Fatal("volume pin not returned, or the volume record changed")
+	}
+	if abandoned.Inventory.Owns(b) {
+		t.Fatal("binding still live")
+	}
+	// A volume of another scope is never touched by this release.
+	if _, e = f.bindings.ReleaseAbandoned(f.bindings.Revision()+1, b, f.a, f.v); e == nil {
+		t.Fatal("stale inventory accepted")
+	}
+}

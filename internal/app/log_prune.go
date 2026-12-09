@@ -22,17 +22,9 @@ const logPruneTick = 10 * time.Minute
 // while the store is over its limit. Logs of containers that still exist
 // are never pruned here.
 func (r *Runtime) logPruneLoop() {
-	defer r.wg.Done()
-	ticker := time.NewTicker(logPruneTick)
-	defer ticker.Stop()
-	for {
+	r.goLoop("log-prune", logPruneTick, nil, loopRunFirst, func() {
 		r.pruneLogs()
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	})
 }
 
 func (r *Runtime) pruneLogs() {
@@ -92,7 +84,7 @@ func (r *Runtime) markGoneLogs(ctx context.Context) error {
 	if r.logs == nil || r.docker == nil {
 		return nil
 	}
-	listed, err := r.docker.API.ContainerList(ctx, client.ContainerListOptions{All: true})
+	listed, err := r.docker.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return err
 	}

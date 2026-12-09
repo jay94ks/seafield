@@ -50,7 +50,7 @@ func (s *Server) ownedWarnPoll(ctx context.Context, ws *webSession) {
 func (s *Server) ownedWarn(now time.Time, servers []control.OwnedVPS, status []control.OwnedVPSServerStatus) {
 	attached := map[string]control.OwnedVPS{}
 	for _, v := range servers {
-		attached[v.Name] = v
+		attached[string(v.Name)] = v
 	}
 	if warns, err := s.opt.Store.ListOwnedVPSWarns(); err == nil {
 		for _, w := range warns {
@@ -60,7 +60,7 @@ func (s *Server) ownedWarn(now time.Time, servers []control.OwnedVPS, status []c
 		}
 	}
 	for _, st := range status {
-		v, ok := attached[st.Name]
+		v, ok := attached[string(st.Name)]
 		if !ok || st.ExpiresAt == 0 {
 			continue
 		}
@@ -69,11 +69,11 @@ func (s *Server) ownedWarn(now time.Time, servers []control.OwnedVPS, status []c
 		if days == 0 {
 			continue
 		}
-		w, err := s.opt.Store.GetOwnedVPSWarn(st.Name)
+		w, err := s.opt.Store.GetOwnedVPSWarn(string(st.Name))
 		if err == nil && w.ExpiresAt == st.ExpiresAt && w.Days <= days {
 			continue // already told at this threshold or a nearer one
 		}
-		if err = s.opt.Store.PutOwnedVPSWarn(&store.OwnedVPSWarn{Server: st.Name, ExpiresAt: st.ExpiresAt, Days: days}); err != nil {
+		if err = s.opt.Store.PutOwnedVPSWarn(&store.OwnedVPSWarn{Server: string(st.Name), ExpiresAt: st.ExpiresAt, Days: days}); err != nil {
 			s.log.Error("owned vps: notice state", "err", err)
 			continue
 		}
@@ -104,5 +104,5 @@ func ownedWarnNotice(v control.OwnedVPS, st control.OwnedVPSServerStatus, days i
 		body = append(body, "owned-subscription.voter")
 	}
 	return &store.Notification{User: v.AttachedBy, Kind: NotifyVPSSubscription, Severity: severity, Action: true,
-		Text: notice("owned-subscription", map[string]string{"vps": v.Name, "days": strconv.Itoa(days), "end": end}, body...), Link: "/nodes/owned-vps"}
+		Text: notice("owned-subscription", map[string]string{"vps": string(v.Name), "days": strconv.Itoa(days), "end": end}, body...), Link: "/nodes/owned-vps"}
 }

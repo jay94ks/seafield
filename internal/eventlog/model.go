@@ -71,7 +71,8 @@ type Event struct {
 func ValidKind(kind string) bool {
 	return slices.Contains([]string{"node-shell-opened", "node-shell-closed", "node-shell-denied", "standalone-extended", "task-restarted", "task-exited", "probe-failed", "node-unreachable", "node-resource-low", "tunnel-down", "tunnel-up", "registry-stopped", "quorum-degraded", "cert-expiring", "event-source-gap",
 		"cd-candidate-created", "cd-approval-required", "cd-approved", "cd-rejected", "cd-sync-started", "cd-sync-succeeded", "cd-sync-failed", "cd-drift-detected", "cd-paused", "cd-resumed", "cd-rolled-back",
-		"raft-compact-started", "raft-compact-completed", "node-cache-cleaned", "tunnel-reconnected", "task-restart-requested", "node-cordoned", "node-uncordoned", "cert-expired", "ingress-blocked", "ingress-unblocked", "ingress-backends-empty", "ingress-backends-restored", "ingress-listener-down", "ingress-listener-up", "ingress-certificate-missing", "ingress-source-rejected-spike", "node-disk-formatted", "node-disk-mounted", "node-disk-unmounted", "node-disk-failed", "node-disk-storage-prepared", "node-disk-bundled", "node-disk-unbundled", "node-disk-member-replaced", "node-firewall-changed", "node-firewall-failed", "container-logs-cleared", "cluster-firewall-changed", "provider-key-lent"}, kind)
+		"raft-compact-started", "raft-compact-completed", "node-cache-cleaned", "tunnel-reconnected", "node-cleaned-up", "task-restart-requested", "node-cordoned", "node-uncordoned", "cert-expired", "ingress-blocked", "ingress-unblocked", "ingress-backends-empty", "ingress-backends-restored", "ingress-backend-down", "ingress-backend-up", "ingress-listener-down", "ingress-listener-up", "ingress-certificate-missing", "ingress-source-rejected-spike", "node-disk-formatted", "node-disk-mounted", "node-disk-unmounted", "node-disk-failed", "node-disk-storage-prepared", "node-disk-bundled", "node-disk-unbundled", "node-disk-member-replaced", "node-firewall-changed", "node-firewall-failed", "container-logs-cleared", "cluster-firewall-changed", "provider-key-lent", "ingress-slot-held", "ingress-slot-resumed",
+		"ingress-tree-changed", "cluster-egress-changed", "tenant-egress-changed", "dns-upstreams-changed", "diagnostics-read-changed", "image-merge-changed", "root-grants-changed", "tenant-registry-sources-changed", "user-deleted", "backup-stores-changed", "dns-records-changed"}, kind)
 }
 func text(s string, max int) bool { return len(s) <= max && !strings.ContainsAny(s, "\x00\r\n") }
 func digest(s string) bool {
@@ -223,6 +224,10 @@ type Page struct {
 	Items            []Item
 	Cursor           string
 	More, Incomplete bool
+	// Gap: the records this page walked past include a source gap
+	// (event-source-gap), shown or not, so events may be missing between
+	// the previous cursor and this one. The cursor stays valid.
+	Gap bool `json:",omitempty"`
 }
 
 type ReceiptQuery struct {

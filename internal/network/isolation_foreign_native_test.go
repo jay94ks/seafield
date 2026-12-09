@@ -12,7 +12,8 @@ import (
 )
 
 // A re-initialized cluster gives this server a new owner; the earlier
-// owner's isolation table is removed, this owner's and other tables stay.
+// owner's isolation table is removed, this owner's, a retained (earlier node
+// key) owner's and other tables stay.
 // Guarded like the other native nft tests: an owned network namespace only.
 func TestRealBoundaryRemoveForeignIsolationKeepsOwnAndOtherTables(t *testing.T) {
 	host := os.Getenv("SFC_KERNEL_HOST_NETNS")
@@ -23,15 +24,15 @@ func TestRealBoundaryRemoveForeignIsolationKeepsOwnAndOtherTables(t *testing.T) 
 	if err != nil || current == host || os.Geteuid() != 0 {
 		t.Fatal("refuse unowned/host nft mutation", err)
 	}
-	owner, earlier := engine.Owner([32]byte{1}, [32]byte{2}), engine.Owner([32]byte{3}, [32]byte{2})
+	owner, earlier, retained := engine.Owner([32]byte{1}, [32]byte{2}), engine.Owner([32]byte{3}, [32]byte{2}), engine.Owner([32]byte{1}, [32]byte{4})
 	c := &nftables.Conn{}
-	for _, name := range []string{isolationTable(owner), isolationTable(earlier), "sfc_cluster_apps_test", "other"} {
+	for _, name := range []string{isolationTable(owner), isolationTable(earlier), isolationTable(retained), "sfc_cluster_apps_test", "other"} {
 		c.AddTable(&nftables.Table{Name: name, Family: nftables.TableFamilyINet})
 	}
 	if err = c.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := RemoveForeignIsolation(owner)
+	removed, err := RemoveForeignIsolation(owner, retained)
 	if err != nil || !slices.Equal(removed, []string{isolationTable(earlier)}) {
 		t.Fatal(removed, err)
 	}
@@ -44,12 +45,12 @@ func TestRealBoundaryRemoveForeignIsolationKeepsOwnAndOtherTables(t *testing.T) 
 		names = append(names, table.Name)
 	}
 	slices.Sort(names)
-	want := []string{"other", isolationTable(owner), "sfc_cluster_apps_test"}
+	want := []string{"other", isolationTable(owner), isolationTable(retained), "sfc_cluster_apps_test"}
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Fatal(names)
 	}
-	if removed, err = RemoveForeignIsolation(owner); err != nil || removed != nil {
+	if removed, err = RemoveForeignIsolation(owner, retained); err != nil || removed != nil {
 		t.Fatal("second pass", removed, err)
 	}
 }

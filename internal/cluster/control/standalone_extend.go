@@ -106,11 +106,11 @@ func (p Policy) reduceStandaloneExtension(s state.State, a Apps, c access.Catalo
 		return nil, state.ConditionFailed
 	}
 	if _, retiring := entry.Inventory.Retirement(); retiring {
-		return nil, state.ConditionFailed
+		return state.Refuse("the app is retiring")
 	}
 	plan, err := PlanStandaloneExtension(q.CreatedAt, q.PreviousExpiresAt, op.At, q.TTLSeconds)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the extension does not fit the policy", err)
 	}
 	m.ExpiresAt = plan.ProposedExpiresAt
 	m.Revision++
@@ -162,7 +162,7 @@ func (p Policy) CheckStandaloneExtensionSubmission(s state.State, op UserOperati
 		return err
 	}
 	p = current
-	cmd, err := op.Command()
+	cmd, err := EntryCommand(op)
 	if err != nil || op.VerifyOriginal(p.Cluster) != nil {
 		return access.ErrDenied
 	}

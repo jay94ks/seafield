@@ -17,38 +17,40 @@ import { MutationError, OpPanel, casFailed, useMutation } from '../components/Op
 import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { matchRule } from '../lib/trust';
+import { tr } from '../i18n';
 
-const NEED = '이 테넌트의 관리 권한이 필요합니다';
+const NEED = tr('이 테넌트의 관리 권한이 필요합니다');
 type Rule = { registry: string; repository: string };
 const key = (r: Rule) => `${r.registry}/${r.repository}`;
 
-export const ORIGIN: Record<string, string> = { default: '기본값 (새 테넌트)', builtin: '내장 저장소', direct: '직접 추가', external: '외부 저장소 등록과 함께 추가' };
-export const PULL: Record<string, string> = { 'registry-credential': '내장', anonymous: '익명 받기' };
+export const ORIGIN: Record<string, string> = { default: tr('기본값 (새 테넌트)'), builtin: tr('내장 저장소'), direct: tr('직접 추가'), external: tr('외부 저장소 등록과 함께 추가') };
+export const PULL: Record<string, string> = { 'registry-credential': tr('내장'), anonymous: tr('익명 받기') };
 
-const useLabel = (u: TrustUse) => (u.app ? `${u.app}${u.service ? `/${u.service}` : ''}` : `단독 ${u.standalone}`);
-const appsOf = (us: TrustUse[]) => [...new Set(us.map((u) => u.app ?? `단독 ${u.standalone}`))];
+const useLabel = (u: TrustUse) => (u.app ? `${u.app}${u.service ? `/${u.service}` : ''}` : tr('단독 {standalone}', { standalone: u.standalone }));
+const appsOf = (us: TrustUse[]) => [...new Set(us.map((u) => u.app ?? tr('단독 {standalone}', { standalone: u.standalone })))];
 
 export function TrustTab() {
   const { tenant, canDeploy } = useTenantRole();
   const q = usePoll((s) => imageTrust(tenant, s), [tenant]);
   const [dlg, setDlg] = useState<{ kind: 'add' } | { kind: 'edit' | 'remove' | 'uses'; r: TrustRule }>();
-  if (q.error && noEndpoint(q.error)) return <Empty title="서버 기능 대기">웹 서버에 신뢰 출처 끝점이 아직 없습니다.</Empty>;
+  if (q.error && noEndpoint(q.error)) return <Empty title={tr('서버 기능 대기')}>{tr('웹 서버에 신뢰 출처 끝점이 아직 없습니다.')}</Empty>;
   return (
     <>
-      <HelpBox terms="신뢰 출처 (image trust) · 경로 (repository, ** = 그 저장소 전부)">
-        <b>이 화면은</b> 이 테넌트의 앱과 빌드가 쓸 수 있는 이미지 출처를 정합니다. 여기 없는 저장소·경로의 이미지는 배포와 빌드(FROM)에서 모두 거부됩니다. 새 테넌트는 Docker Hub만 들어 있습니다.
+      <HelpBox terms={tr('신뢰 출처 (image trust) · 경로 (repository, ** = 그 저장소 전부)')}>
+        <b>{tr('이 화면은')}</b>  {tr('이 테넌트의 앱과 빌드가 쓸 수 있는 이미지 출처를 정합니다. 여기 없는 저장소·경로의 이미지는 배포와 빌드(FROM)에서 모두 거부됩니다. 새 테넌트는 Docker Hub만 들어 있습니다.')}
       </HelpBox>
-      <Load q={q} what="신뢰 출처를 읽지 못했습니다">
+      <Load q={q} what={tr('신뢰 출처를 읽지 못했습니다')}>
         {(v) => (
           <>
             <Card
-              title="신뢰 출처"
+              title={tr('신뢰 출처')}
               actions={
                 <>
                   <span className="small muted">rev {v.revision}</span>
                   <Refresh q={q} poll={false} />
                   <button type="button" className="btn primary" disabled={!canDeploy} title={canDeploy ? undefined : NEED} onClick={() => setDlg({ kind: 'add' })}>
-                    ＋ 신뢰 출처 추가
+                    
+                    {tr('＋ 신뢰 출처 추가')}
                   </button>
                 </>
               }
@@ -57,11 +59,11 @@ export function TrustTab() {
                 <table className="tbl">
                   <thead>
                     <tr>
-                      <th>저장소 주소</th>
-                      <th>경로</th>
-                      <th>어디서 왔나</th>
-                      <th>받기 방식</th>
-                      <th aria-label="작업" />
+                      <th>{tr('저장소 주소')}</th>
+                      <th>{tr('경로')}</th>
+                      <th>{tr('어디서 왔나')}</th>
+                      <th>{tr('받기 방식')}</th>
+                      <th aria-label={tr('작업')} />
                     </tr>
                   </thead>
                   <tbody>
@@ -72,8 +74,9 @@ export function TrustTab() {
                         <td>
                           {ORIGIN[r.origin] ?? r.origin}
                           <div className="small muted">
-                            쓰는 곳 {r.uses.length}
-                            {r.only ? ` · 이 출처만 허용 ${r.only}` : ''}
+                            
+                            {tr('쓰는 곳')} {r.uses.length}
+                            {r.only ? tr(' · 이 출처만 허용 {only}', { only: r.only }) : ''}
                           </div>
                         </td>
                         <td>
@@ -81,14 +84,14 @@ export function TrustTab() {
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           <Menu
-                            label={`${key(r)} 작업`}
+                            label={tr('{key} 작업', { key: key(r) })}
                             button="⋯"
                             items={[
-                              { label: '경로 바꾸기', onSelect: () => setDlg({ kind: 'edit', r }), disabledReason: canDeploy ? undefined : NEED },
-                              { label: '맞는 이미지 보기', disabledReason: '이미지 목록 뒤에 켜짐' },
-                              { label: '쓰는 앱 보기', onSelect: () => setDlg({ kind: 'uses', r }), hint: String(r.uses.length) },
+                              { label: tr('경로 바꾸기'), onSelect: () => setDlg({ kind: 'edit', r }), disabledReason: canDeploy ? undefined : NEED },
+                              { label: tr('맞는 이미지 보기'), disabledReason: tr('이미지 목록 뒤에 켜짐') },
+                              { label: tr('쓰는 앱 보기'), onSelect: () => setDlg({ kind: 'uses', r }), hint: String(r.uses.length) },
                               { label: '', sep: true },
-                              { label: '빼기…', danger: true, onSelect: () => setDlg({ kind: 'remove', r }), disabledReason: canDeploy ? undefined : NEED },
+                              { label: tr('빼기…'), danger: true, onSelect: () => setDlg({ kind: 'remove', r }), disabledReason: canDeploy ? undefined : NEED },
                             ]}
                           />
                         </td>
@@ -97,23 +100,24 @@ export function TrustTab() {
                     {!v.rules.length && (
                       <tr>
                         <td colSpan={5} className="muted">
-                          신뢰 출처가 없습니다. 이 테넌트는 어떤 이미지도 받을 수 없습니다.
+                          
+                          {tr('신뢰 출처가 없습니다. 이 테넌트는 어떤 이미지도 받을 수 없습니다.')}
                         </td>
                       </tr>
                     )}
                   </tbody>
                 </table>
               </div>
-              <span className="small muted">항목을 빼면 이미 실행 중인 컨테이너는 그대로지만, 그 출처 이미지를 다시 받아야 하는 재시작·이동·배포는 막히고 해당 앱에 '신뢰 출처 아님' 경고가 붙습니다. 빼기 전에 영향받는 앱 목록을 보여 줍니다. 로그인이 필요한 외부 저장소는 외부 저장소 탭에서 등록합니다.</span>
+              <span className="small muted">{tr('항목을 빼면 이미 실행 중인 컨테이너는 그대로지만, 그 출처 이미지를 다시 받아야 하는 재시작·이동·배포는 막히고 해당 앱에 \'신뢰 출처 아님\' 경고가 붙습니다. 빼기 전에 영향받는 앱 목록을 보여 줍니다. 로그인이 필요한 외부 저장소는 외부 저장소 탭에서 등록합니다.')}</span>
             </Card>
             {v.untrusted.length > 0 && (
-              <Card title="신뢰 출처 아님" actions={<Badge tone="wa">{v.untrusted.length}</Badge>}>
-                <span className="small">지금 어느 출처도 허용하지 않는 이미지를 쓰는 곳입니다. 다음 재시작·이동·배포 때 막힙니다.</span>
+              <Card title={tr('신뢰 출처 아님')} actions={<Badge tone="wa">{v.untrusted.length}</Badge>}>
+                <span className="small">{tr('지금 어느 출처도 허용하지 않는 이미지를 쓰는 곳입니다. 다음 재시작·이동·배포 때 막힙니다.')}</span>
                 <UseList uses={v.untrusted} />
               </Card>
             )}
             {dlg?.kind === 'uses' && (
-              <Dialog title={`${key(dlg.r)}를 쓰는 곳`} onClose={() => setDlg(undefined)} footer={<button type="button" className="btn" onClick={() => setDlg(undefined)}>닫기</button>}>
+              <Dialog title={tr('{key}를 쓰는 곳', { key: key(dlg.r) })} onClose={() => setDlg(undefined)} footer={<button type="button" className="btn" onClick={() => setDlg(undefined)}>{tr('닫기')}</button>}>
                 <UseList uses={dlg.r.uses} only={dlg.r.index} />
               </Dialog>
             )}
@@ -127,15 +131,15 @@ export function TrustTab() {
 }
 
 function UseList({ uses, only }: { uses: TrustUse[]; only?: number }) {
-  if (!uses.length) return <span className="small muted">없음</span>;
+  if (!uses.length) return <span className="small muted">{tr('없음')}</span>;
   return (
     <div className="table-wrap">
       <table className="tbl">
         <thead>
           <tr>
-            <th>쓰는 곳</th>
-            <th>이미지</th>
-            {only !== undefined && <th>다른 출처</th>}
+            <th>{tr('쓰는 곳')}</th>
+            <th>{tr('이미지')}</th>
+            {only !== undefined && <th>{tr('다른 출처')}</th>}
           </tr>
         </thead>
         <tbody>
@@ -143,7 +147,7 @@ function UseList({ uses, only }: { uses: TrustUse[]; only?: number }) {
             <tr key={`${useLabel(u)}/${u.image}`}>
               <td>{useLabel(u)}</td>
               <td className="mono small break-any">{u.image}</td>
-              {only !== undefined && <td className="small">{u.rules.filter((i) => i !== only).length ? '있음' : <span style={{ color: 'var(--wa)' }}>없음 (빼면 막힘)</span>}</td>}
+              {only !== undefined && <td className="small">{u.rules.filter((i) => i !== only).length ? tr('있음') : <span style={{ color: 'var(--wa)' }}>{tr('없음 (빼면 막힘)')}</span>}</td>}
             </tr>
           ))}
         </tbody>
@@ -188,15 +192,17 @@ const RULE_RE = { registry: /^[a-z0-9.-]+(:\d{1,5})?$/, repository: /^(\*\*|[a-z
 function SaveFooter({ m, finished, label, disabled, onClose, onSend, danger }: { m: ReturnType<typeof useMutation>; finished: boolean; label: string; disabled: boolean; onClose: () => void; onSend: () => void; danger?: boolean }) {
   return finished ? (
     <button type="button" className="btn primary" onClick={onClose}>
-      닫기
+      
+      {tr('닫기')}
     </button>
   ) : (
     <>
       <button type="button" className="btn" onClick={onClose}>
-        취소
+        
+        {tr('취소')}
       </button>
       <button type="button" className={danger ? 'btn danger solid' : 'btn primary'} disabled={m.busy || disabled} onClick={onSend}>
-        {m.busy ? '보내는 중…' : label}
+        {m.busy ? tr('보내는 중…') : label}
       </button>
     </>
   );
@@ -206,7 +212,7 @@ function OpResult({ m, onDone }: { m: ReturnType<typeof useMutation>; onDone: ()
     <>
       {m.error !== undefined && <MutationError error={m.error} />}
       {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && onDone())} />}
-      {casFailed(m.op) && <div className="note wa small">그사이 다른 사람이 신뢰 출처를 바꿨습니다. 창을 닫고 새로 읽은 뒤 다시 하세요.</div>}
+      {casFailed(m.op) && <div className="note wa small">{tr('그사이 다른 사람이 신뢰 출처를 바꿨습니다. 창을 닫고 새로 읽은 뒤 다시 하세요.')}</div>}
     </>
   );
 }
@@ -233,7 +239,7 @@ function RuleDialog({ tenant, v, edit, onClose, onDone }: { tenant: string; v: I
   const finished = m.op?.state === 'applied';
   if (next)
     return (
-      <Dialog title="신뢰 출처 변경" onClose={onClose} footer={<SaveFooter m={m} finished={finished} label="저장 (set-trust)" disabled={!!edit && !affected.affected && !affected.error} onClose={onClose} onSend={() => void send()} />}>
+      <Dialog title={tr('신뢰 출처 변경')} onClose={onClose} footer={<SaveFooter m={m} finished={finished} label={tr('저장 (set-trust)')} disabled={!!edit && !affected.affected && !affected.error} onClose={onClose} onSend={() => void send()} />}>
         <div className="col" style={{ gap: 12 }}>
           <DiffView
             lines={[
@@ -241,7 +247,7 @@ function RuleDialog({ tenant, v, edit, onClose, onDone }: { tenant: string; v: I
               ...next.filter((y) => !before.some((x) => key(x) === key(y))).map((y) => ({ op: '+' as const, text: key(y) })),
             ]}
           />
-          {edit && affected.affected && affected.affected.length > 0 && <div className="note wa small">이 변경으로 신뢰를 잃는 곳 {affected.affected.length}개: {appsOf(affected.affected).join(', ')}. 새 패턴이 다시 허용하는지는 저장 뒤 목록에서 확인하세요.</div>}
+          {edit && affected.affected && affected.affected.length > 0 && <div className="note wa small">{tr('이 변경으로 신뢰를 잃는 곳')} {affected.affected.length}{tr('개:')} {appsOf(affected.affected).join(', ')}{tr('. 새 패턴이 다시 허용하는지는 저장 뒤 목록에서 확인하세요.')}</div>}
           {affected.error !== undefined && <MutationError error={affected.error} />}
           <OpResult m={m} onDone={onDone} />
         </div>
@@ -249,34 +255,37 @@ function RuleDialog({ tenant, v, edit, onClose, onDone }: { tenant: string; v: I
     );
   return (
     <Dialog
-      title={edit ? `${key(edit)} 경로 바꾸기` : '신뢰 출처 추가'}
+      title={edit ? tr('{key} 경로 바꾸기', { key: key(edit) }) : tr('신뢰 출처 추가')}
       onClose={onClose}
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
-            취소
+            
+            {tr('취소')}
           </button>
           <button type="button" className="btn primary" disabled={!ok} onClick={() => setReview(edit ? before.map((x) => (key(x) === key(edit) ? r : x)) : [...before, r])}>
-            변경 검토
+            
+            {tr('변경 검토')}
           </button>
         </>
       }
     >
       <div className="col" style={{ gap: 12 }}>
-        <Field label="저장소 주소" hint="소문자 host[:포트]. Docker Hub는 docker.io" error={regBad ? '소문자 host[:포트]' : undefined}>
+        <Field label={tr('저장소 주소')} hint={tr('소문자 host[:포트]. Docker Hub는 docker.io')} error={regBad ? tr('소문자 host[:포트]') : undefined}>
           <input className="mono" value={registry} onChange={(e) => setRegistry(e.target.value)} placeholder="quay.io" spellCheck={false} autoComplete="off" />
         </Field>
-        <Field label="경로" hint="** = 그 저장소 전부, 아니면 정확한 경로 하나" error={repoBad ? '소문자 경로 하나 또는 **' : dup ? '이미 있는 출처입니다' : undefined}>
+        <Field label={tr('경로')} hint={tr('** = 그 저장소 전부, 아니면 정확한 경로 하나')} error={repoBad ? tr('소문자 경로 하나 또는 **') : dup ? tr('이미 있는 출처입니다') : undefined}>
           <input className="mono" value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="prometheus/node-exporter" spellCheck={false} autoComplete="off" />
         </Field>
-        <Field label="받기 방식">
+        <Field label={tr('받기 방식')}>
           <select disabled value="anonymous">
-            <option value="anonymous">익명 받기 (로그인이 필요하면 외부 저장소로 등록)</option>
+            <option value="anonymous">{tr('익명 받기 (로그인이 필요하면 외부 저장소로 등록)')}</option>
           </select>
         </Field>
         {ok && (
           <div className="note small">
-            이 출처에 맞는 지금 쓰는 이미지: {matching.length}개{matching.length ? ` (${appsOf(matching).slice(0, 4).join(' · ')})` : ''}
+            
+            {tr('이 출처에 맞는 지금 쓰는 이미지:')} {matching.length}{tr('개')}{matching.length ? ` (${appsOf(matching).slice(0, 4).join(' · ')})` : ''}
           </div>
         )}
       </div>
@@ -297,27 +306,29 @@ function RemoveDialog({ tenant, v, r, onClose, onDone }: { tenant: string; v: Im
   const finished = m.op?.state === 'applied';
   return (
     <Dialog
-      title={`${key(r)}${eulReul(r.repository)} 뺄까요?`}
+      title={tr('{key}{eulReul} 뺄까요?', { key: key(r), eulReul: eulReul(r.repository) })}
       danger
       onClose={onClose}
-      footer={<SaveFooter m={m} finished={finished} label="빼기" danger disabled={(!affected.affected && affected.error === undefined) || (hit.length > 0 && typed !== r.registry)} onClose={onClose} onSend={() => void send()} />}
+      footer={<SaveFooter m={m} finished={finished} label={tr('빼기')} danger disabled={(!affected.affected && affected.error === undefined) || (hit.length > 0 && typed !== r.registry)} onClose={onClose} onSend={() => void send()} />}
     >
       <div className="col" style={{ gap: 12 }}>
-        {!affected.affected && affected.error === undefined && <span className="small muted">영향받는 곳을 계산하는 중…</span>}
+        {!affected.affected && affected.error === undefined && <span className="small muted">{tr('영향받는 곳을 계산하는 중…')}</span>}
         {affected.error !== undefined && <MutationError error={affected.error} />}
         {affected.affected &&
           (hit.length ? (
             <>
               <div>
-                이 출처 이미지를 쓰는 {appsOf(hit).length}곳({appsOf(hit).slice(0, 3).join(', ')}
-                {appsOf(hit).length > 3 ? ' 등' : ''})이 다음 재시작·이동·배포 때 막힙니다. 빌드의 FROM {r.registry}/… 도 막힙니다.
+                
+                {tr('이 출처 이미지를 쓰는')} {appsOf(hit).length}{tr('곳(')}{appsOf(hit).slice(0, 3).join(', ')}
+                {appsOf(hit).length > 3 ? tr(' 등') : ''}{tr(')이 다음 재시작·이동·배포 때 막힙니다. 빌드의 FROM')} {r.registry}{tr('/… 도 막힙니다.')}
               </div>
               <UseList uses={hit} />
               <Field
                 label={
                   <>
-                    확인하려면 <b className="mono">{r.registry}</b>
-                    {eulReul(r.registry)} 입력하세요
+                    
+                    {tr('확인하려면')} <b className="mono">{r.registry}</b>
+                    {eulReul(r.registry)}  {tr('입력하세요')}
                   </>
                 }
               >
@@ -325,7 +336,7 @@ function RemoveDialog({ tenant, v, r, onClose, onDone }: { tenant: string; v: Im
               </Field>
             </>
           ) : (
-            <div>이 출처만으로 허용되는 지금의 이미지는 없습니다. 빼도 지금 쓰는 곳은 막히지 않습니다.</div>
+            <div>{tr('이 출처만으로 허용되는 지금의 이미지는 없습니다. 빼도 지금 쓰는 곳은 막히지 않습니다.')}</div>
           ))}
         <OpResult m={m} onDone={onDone} />
       </div>

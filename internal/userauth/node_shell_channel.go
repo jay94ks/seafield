@@ -4,17 +4,19 @@ package userauth
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
 // NodeShellChannel serializes bounded records on one authenticated original
 // intent. Receive has one owner; Send may be shared by output/heartbeat.
 type NodeShellChannel struct {
-	ctx            context.Context
+	ctx            *sessionContext
 	cancel         context.CancelFunc
 	stop           func() bool
 	stopped        chan struct{}
@@ -27,6 +29,9 @@ type NodeShellChannel struct {
 	sent, received sfcp.NodeShellFlow
 	release        sync.Once
 	receiveStopped atomic.Bool
+	// renewal and passRenew are as in ContainerChannel.
+	renewal   func(raw []byte) (access.Session, error)
+	passRenew bool
 }
 
 func newNodeShellChannel(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, request uint64, intent [32]byte, expires int64, client bool) (*NodeShellChannel, error) {
@@ -34,13 +39,13 @@ func newNodeShellChannel(ctx context.Context, conn *sfcp.Session, stream sfcp.St
 	if !ok || intent == ([32]byte{}) {
 		return nil, sfcp.ErrAdmission
 	}
-	ctx, cancel := context.WithDeadline(ctx, time.Unix(expires, 0))
-	c := &NodeShellChannel{ctx: ctx, cancel: cancel, conn: conn, stream: duplex, request: request, intent: intent, client: client, stopped: make(chan struct{}), sent: sfcp.NodeShellFlow{}, received: sfcp.NodeShellFlow{}}
+	clock, cancel := withSessionDeadline(ctx, time.Unix(expires, 0))
+	c := &NodeShellChannel{ctx: clock, cancel: cancel, conn: conn, stream: duplex, request: request, intent: intent, client: client, stopped: make(chan struct{}), sent: sfcp.NodeShellFlow{}, received: sfcp.NodeShellFlow{}}
 	if err := stream.SetDeadline(time.Time{}); err != nil {
 		cancel()
 		return nil, err
 	}
-	c.stop = context.AfterFunc(ctx, func() { stream.CancelRead(1); stream.CancelWrite(1); close(c.stopped) })
+	c.stop = context.AfterFunc(clock, func() { stream.CancelRead(1); stream.CancelWrite(1); close(c.stopped) })
 	return c, nil
 }
 
@@ -71,7 +76,29 @@ func (c *NodeShellChannel) Receive() (sfcp.NodeShellRecord, error) {
 		return zero, err
 	}
 	c.received = next
+	if r.Kind == "renew" && !c.client {
+		if c.renewal == nil {
+			return zero, sfcp.ErrAdmission
+		}
+		session, err := c.renewal(r.Data)
+		if err != nil || !c.ctx.Extend(time.Unix(session.ExpiresAt, 0)) {
+			return zero, sfcp.ErrAdmission
+		}
+		if !c.passRenew {
+			return c.Receive()
+		}
+	}
 	return r, nil
+}
+
+// Renew sends session, the renewed login of this channel's session, so the
+// server keeps the shell open until its expiry (as ContainerChannel.Renew).
+func (c *NodeShellChannel) Renew(session access.Session) error {
+	raw, err := json.Marshal(session)
+	if err != nil {
+		return err
+	}
+	return c.Send(sfcp.NodeShellRecord{Kind: "renew", Data: raw})
 }
 func (c *NodeShellChannel) Send(r sfcp.NodeShellRecord) error {
 	c.sendMu.Lock()
@@ -96,6 +123,12 @@ func (c *NodeShellChannel) Send(r sfcp.NodeShellRecord) error {
 		return err
 	}
 	c.sent = next
+	if r.Kind == "renew" {
+		var session access.Session
+		if json.Unmarshal(r.Data, &session) == nil {
+			c.ctx.Extend(time.Unix(session.ExpiresAt, 0))
+		}
+	}
 	return nil
 }
 

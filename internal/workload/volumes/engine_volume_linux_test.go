@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"golang.org/x/sys/unix"
@@ -61,7 +61,7 @@ func TestEngineVolumeOps(t *testing.T) {
 	app := f.ref.Consumer.Owner.Native // a Docker-managed app volume, never an engine volume
 	c := strings.Repeat("a", 64)
 	reason := func(e error) string {
-		var r *engineops.Refusal
+		var r *engine.OpsRefusal
 		if errors.As(e, &r) {
 			return r.Reason
 		}
@@ -77,20 +77,20 @@ func TestEngineVolumeOps(t *testing.T) {
 		}
 	}
 	_, fs, e := s.EngineVolumeMount(ctx, VolumeMountQ{Name: app, MountID: "m", ContainerID: c})
-	check("mount app", e, engineops.NotOwner)
+	check("mount app", e, engine.OpsNotOwner)
 	if fs != nil {
 		t.Fatal("refused mount returned files")
 	}
 	_, _, e = s.EngineVolumeMount(ctx, VolumeMountQ{Name: app, ContainerID: c})
-	check("mount without id", e, engineops.Invalid)
+	check("mount without id", e, engine.OpsInvalid)
 	_, _, e = s.EngineVolumeCreate(ctx, VolumeCreateQ{Name: "sfc-fixed-nope", Opts: map[string]string{}})
-	check("create foreign", e, engineops.NotOwner)
+	check("create foreign", e, engine.OpsNotOwner)
 	_, _, e = s.EngineVolumeCreate(ctx, VolumeCreateQ{Name: "sfc-fixed-nope"})
-	check("create null opts", e, engineops.Invalid)
+	check("create null opts", e, engine.OpsInvalid)
 	_, _, e = s.EngineVolumeGet(ctx, VolumeGetQ{Name: app})
-	check("get app", e, engineops.NotFound)
+	check("get app", e, engine.OpsNotFound)
 	_, _, e = s.EngineVolumeRemove(ctx, VolumeRemoveQ{Name: "sfc-fixed-nope"})
-	check("remove foreign", e, engineops.NotFound)
+	check("remove foreign", e, engine.OpsNotFound)
 	_, _, e = s.EngineVolumeUnmount(ctx, VolumeUnmountQ{Name: app, MountID: "m"})
 	check("unmount", e, "")
 	l, _, e := s.EngineVolumeList(ctx, VolumeListQ{})
@@ -156,7 +156,7 @@ func TestEngineMountAnswersTheHeldDirectory(t *testing.T) {
 		if got, _, e := s.EngineVolumeGet(context.Background(), VolumeGetQ{Name: owner.Native}); e != nil || got.Status != "ready" || got.Name != owner.Native {
 			t.Fatal("get op", got, e)
 		}
-		if got, _, e := s.EngineVolumeRemove(context.Background(), VolumeRemoveQ{Name: owner.Native}); !strings.Contains(fmt.Sprint(e), engineops.Refused) {
+		if got, _, e := s.EngineVolumeRemove(context.Background(), VolumeRemoveQ{Name: owner.Native}); !strings.Contains(fmt.Sprint(e), engine.OpsRefused) {
 			t.Fatal("remove op", got, e)
 		}
 		if got, _, _ := s.EngineVolumeList(context.Background(), VolumeListQ{}); len(got.Volumes) != 1 || got.Volumes[0] != owner.Native {
@@ -203,7 +203,7 @@ func TestEngineMountAnswersTheHeldDirectory(t *testing.T) {
 	}
 	s.engineSource = func(context.Context, NativeLease) (*nodestorage.DirectoryHandle, error) { return nil, ErrNativeVolume }
 	put(binding("c1", true, 7))
-	if _, fs, e := s.EngineVolumeMount(context.Background(), VolumeMountQ{Name: owner.Native, MountID: "m", ContainerID: container}); !strings.Contains(fmt.Sprint(e), engineops.NotReady) || fs != nil {
+	if _, fs, e := s.EngineVolumeMount(context.Background(), VolumeMountQ{Name: owner.Native, MountID: "m", ContainerID: container}); !strings.Contains(fmt.Sprint(e), engine.OpsNotReady) || fs != nil {
 		t.Fatal("moving volume", e)
 	}
 }

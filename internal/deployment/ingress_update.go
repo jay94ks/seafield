@@ -46,7 +46,7 @@ func IngressRuntimeUpdate(claim Claim, step Step) bool {
 		i.Balance = nil
 		i.Routes = append([]IngressRouteDeclaration(nil), i.Routes...)
 		for at := range i.Routes {
-			i.Routes[at].Host, i.Routes[at].Prefix, i.Routes[at].Gateway = "", "", ""
+			i.Routes[at].Host, i.Routes[at].Path, i.Routes[at].Gateway = "", "", ""
 			i.Routes[at].Balance = nil
 		}
 		return i

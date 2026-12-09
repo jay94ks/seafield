@@ -278,7 +278,7 @@ export function registerIncidents(ctx: Ctx) {
     const items = all.filter((x) => (!scope || x.scope === scope) && (!dec || x.decision.kind === dec) && (!t || x.tenant === t) && (!a || x.app === a) && (!text || `${x.id} ${x.app ?? ''} ${x.node ?? ''} ${x.signal} ${x.mitigation}`.toLowerCase().includes(text)));
     const limit = Math.min(100, Number(qs.get('limit') ?? 20) || 20);
     const from = Number(qs.get('cursor') ?? 0) || 0;
-    return ok({ items: items.slice(from, from + limit).map(row), cursor: from + limit < items.length ? String(from + limit) : undefined, total: items.length, pending: all.filter((x) => x.decision.kind === 'pending').length, level: ctx.me().systemAdmin ? (pol.stopped ? 'off' : pol.level) : null, stopped: pol.stopped, watcher: automation().configured ? { state: 'running', at: new Date().toISOString() } : { state: 'no-automation', at: new Date().toISOString() } });
+    return ok({ items: items.slice(from, from + limit).map(row), cursor: from + limit < items.length ? String(from + limit) : undefined, total: items.length, pending: all.filter((x) => x.decision.kind === 'pending').length, level: ctx.me().systemAdmin ? (pol.stopped ? 'off' : pol.level) : null, stopped: pol.stopped, watcher: automation().configured ? { state: 'running', at: new Date().toISOString(), gapAt: new Date(Date.now() - 3 * 3600_000).toISOString() } : { state: 'no-automation', at: new Date().toISOString() } });
   });
   on('GET', '/incidents/policy', () => {
     if (!ctx.me().systemAdmin) return err(403, 'denied', '시스템 관리자 권한이 필요합니다.');

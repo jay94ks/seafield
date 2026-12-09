@@ -28,6 +28,14 @@ import (
 
 type InputError struct{ Code, Path string }
 
+// Is makes a PLAN_CONFLICT (the state moved after the plan was made from
+// it) or a REVISION_CONFLICT (an expected revision is not the current one)
+// a lost revision race to the FSM: the planner reads again and plans
+// anew (root problem 4·5). Every other code is a condition at this state.
+func (e *InputError) Is(target error) bool {
+	return target == access.ErrConflict && (e.Code == "PLAN_CONFLICT" || e.Code == "REVISION_CONFLICT")
+}
+
 // normalizeNetPolicy keeps x-sfc.dns and x-sfc.egress in netpolicy's
 // canonical text. A refused entry is INVALID_FIELD; the path carries the
 // netpolicy code and the entry (devel/proposals/netpolicy-common.md).
@@ -235,7 +243,7 @@ func relativeFile(s string) bool {
 	return s != "" && !path.IsAbs(s) && path.Clean(s) == s && s != ".." && !strings.HasPrefix(s, "../") && !strings.ContainsAny(s, "\\\x00\r\n") && len(s) <= 256
 }
 func validSelector(s Selector) bool {
-	return (s.Secret != "") != (s.Group != "") && (s.Secret == "" || identifier(s.Secret)) && (s.Group == "" || identifier(s.Group)) && (s.Scope == "tenant" || s.Scope == "cluster")
+	return (s.Secret != "") != (s.Group != "") && (s.Secret == "" || identifier(s.Secret)) && (s.Group == "" || identifier(s.Group)) && (s.Scope == SecretScopeAny || s.Scope == SecretScopeApp || s.Scope == SecretScopeTenant || s.Scope == SecretScopeCluster)
 }
 func sortedStrings(v []string) []string { v = slices.Clone(v); slices.Sort(v); return v }
 func (c *Compose) normalize() error {
@@ -309,18 +317,8 @@ func (c *Compose) normalize() error {
 			}
 			s.Secrets[i] = p
 		}
-		for i, r := range s.Sfc.Sources {
-			if r.Scope == "" {
-				r.Scope = "tenant"
-			}
-			s.Sfc.Sources[i] = r
-		}
-		for i, r := range s.Sfc.Socket {
-			if r.Scope == "" {
-				r.Scope = "tenant"
-			}
-			s.Sfc.Socket[i] = r
-		}
+		// Unscoped sources and socket selectors stay unscoped: planning pins
+		// them (pinSecretScopes).
 		c.Services[name] = s
 	}
 	for name, v := range c.Volumes {

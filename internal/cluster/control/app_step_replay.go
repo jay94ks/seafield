@@ -18,15 +18,18 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 		return nil, state.Invalid
 	}
 	entry, found := a.entries[appKey(q.Tenant, q.App)]
-	if !found || entry.Inventory.Revision() != op.Change.Expected {
+	if !found {
+		return state.Refuse("no app of that name")
+	}
+	if entry.Inventory.Revision() != op.Change.Expected {
 		return nil, state.ConditionFailed
 	}
 	if _, retiring := entry.Inventory.Retirement(); retiring {
-		return nil, state.ConditionFailed
+		return state.Refuse("the app is retiring")
 	}
 	e, ok := entry.Inventory.Execution()
 	if !ok || e.ActiveOperation() != q.Operation {
-		return nil, state.ConditionFailed
+		return state.Refuse("the replay is for another operation than the app's active one")
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
@@ -37,10 +40,10 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 	}
 	e, err = e.AuthorizeReplay(e.Revision(), q.Key, op.RequestID, q.Command, s)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the replay is not authorized", err)
 	}
 	if entry.Inventory, err = p.advanceAppInventory(s, entry.Inventory, e); err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the inventory cannot advance", err)
 	}
 	a.entries[appKey(q.Tenant, q.App)] = entry
 	return p.appsCheckpoint(s, a, uint64(op.At))

@@ -43,7 +43,7 @@ func TestNodeObservationSignatureAndOneSourceRemainMeasurementsOnly(t *testing.T
 			t.Fatal("mutated/mixed source observation accepted")
 		}
 	}
-	if Fresh(1001+access.MaxClockSkewSeconds*1000, 1000) || !Fresh(1001, 1000) || Fresh(0, 1000) || Fresh(1000, 1000+MaxAge+1) || !Fresh(1000, 1000+MaxAge) {
+	if Fresh(1001+access.ClockSkewDefaultSeconds*1000, 1000) || !Fresh(1001, 1000) || Fresh(0, 1000) || Fresh(1000, 1000+MaxAge+1) || !Fresh(1000, 1000+MaxAge) {
 		t.Fatal("future/missing/stale observation promoted")
 	}
 }

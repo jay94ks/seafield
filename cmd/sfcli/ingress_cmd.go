@@ -41,9 +41,14 @@ listeners, load balancing and drains on top of the app's routes.`,
 			ingressUnblockCommand(g),
 			ingressExtendCommand(g),
 			ingressGatewaysCommand(g),
-			ingressBalanceCommand(g),
 			ingressDrainCommand(g, "drain"),
 			ingressDrainCommand(g, "undrain"),
+			ingressTreeCommand(g),
+			ingressSlotCommand(g),
+			ingressDomainCommand(g),
+			ingressPortCommand(g),
+			ingressPlacementCommand(g),
+			ingressRegistryCommand(g),
 		},
 	}
 }
@@ -195,7 +200,7 @@ func ingressHistoryCommand(g *globals) *cli.Command {
 	var scope ingressScope
 	return &cli.Command{
 		Name:  "history",
-		Short: "Show recent gateway, balance and drain changes",
+		Short: "Show recent gateway and drain changes",
 		Flags: func(fs *flag.FlagSet) { scope.register(fs, true) },
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 {
@@ -336,7 +341,16 @@ The reason (--reason) is shown with the block. A block ID is never reused.`,
 				block.ExpiresAt = uint64(time.Now().Add(lifetime).Unix())
 			}
 			switch block.Scope {
-			case "node", "gateway", "host":
+			case "node", "gateway":
+			case "host":
+				// A host block belongs to the tenant (--tenant or the
+				// context's), where it is listed and removed; with no
+				// tenant it is the cluster's (system administrator).
+				tenant, err := g.Tenant(s, false)
+				if err != nil {
+					return err
+				}
+				block.Tenant = tenant
 			default:
 				tenant, err := g.Tenant(s, true)
 				if err != nil {
@@ -442,30 +456,6 @@ type gatewaysFile struct {
 	Local    *ingress.Gateway `yaml:"local,omitempty"`
 }
 
-// balanceFile is balance.yaml: `version: 1` and one route balance, in the
-// same shape as an app.yaml route's `balance`.
-type balanceFile struct{ ingress.Balance }
-
-func (f *balanceFile) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind != yaml.MappingNode {
-		return errors.New("balance.yaml must be a mapping")
-	}
-	rest := *n
-	rest.Content = nil
-	version := ""
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if n.Content[i].Value == "version" {
-			version = n.Content[i+1].Value
-			continue
-		}
-		rest.Content = append(rest.Content, n.Content[i], n.Content[i+1])
-	}
-	if version != "1" {
-		return errors.New("balance.yaml needs version: 1")
-	}
-	return rest.Decode(&f.Balance)
-}
-
 func decodeYAMLFile(c *cli.Context, path string, limit int, v any) error {
 	raw, err := readInputFile(c, path, limit)
 	if err != nil {
@@ -515,12 +505,16 @@ func ingressGatewaysCommand(g *globals) *cli.Command {
 					if err != nil {
 						return err
 					}
+					if node, err = g.node(c, s, node); err != nil {
+						return err
+					}
+					shown := g.nodeShown(c, s, node)
 					view, found, err := read(c, s, node)
 					if err != nil {
 						return err
 					}
 					if !found {
-						return fmt.Errorf("no gateway settings for node %q", node)
+						return fmt.Errorf("no gateway settings for node %q", shown)
 					}
 					if g.output.Format() != cli.Table {
 						return cli.Print(c.Out, g.output.Format(), view, nil)
@@ -550,6 +544,9 @@ of the file keeps its settings. Addresses must be real addresses of NODE.`,
 					if err != nil {
 						return err
 					}
+					if node, err = g.node(c, s, node); err != nil {
+						return err
+					}
 					if file == "" {
 						return cli.Usagef("set needs -f gateways.yaml")
 					}
@@ -574,74 +571,10 @@ of the file keeps its settings. Addresses must be real addresses of NODE.`,
 						return 0, nil
 					})
 					opID := id.Get()
-					return g.sendAndPrint(c, s, fmt.Sprintf("Replace the gateway listeners of node %s. Apps served on them may be cut off.", node), change{ID: opID, Summary: "ingress gateways set " + node, Action: "set-node-gateways", Expected: expected, Payload: control.NodeGatewaysChange{Node: node, External: f.External, Local: f.Local}})
+					return g.sendAndPrint(c, s, fmt.Sprintf("Replace the gateway listeners of node %s. Apps served on them may be cut off.", g.nodeShown(c, s, node)), change{ID: opID, Summary: "ingress gateways set " + g.nodeShown(c, s, node), Action: "set-node-gateways", Expected: expected, Payload: control.NodeGatewaysChange{Node: node, External: f.External, Local: f.Local}})
 				}),
 			},
 		},
-	}
-}
-
-func ingressBalanceCommand(g *globals) *cli.Command {
-	var file string
-	var id cli.IDFlag
-	var revision cli.RevisionFlag
-	return &cli.Command{
-		Name:  "balance",
-		Args:  "APP ROUTE",
-		Short: "Set how a route spreads requests over its backends",
-		Long: `Replaces the load balancing of one route with balance.yaml, for example:
-  version: 1
-  method: weighted
-  weights: {v1: 90, v2: 10}
-The app.yaml route keeps its own setting; this one wins until changed.`,
-		Flags: func(fs *flag.FlagSet) {
-			fs.StringVar(&file, "f", "", "balance.yaml `file`")
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.Var(&revision, "if-revision", "only if the route's balance is still at this `revision`")
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			if len(args) != 2 || !lifecycle.ValidID(args[0]) || args[1] == "" {
-				return cli.Usagef("balance needs APP and ROUTE")
-			}
-			if file == "" {
-				return cli.Usagef("balance needs -f balance.yaml")
-			}
-			var f balanceFile
-			if err := decodeYAMLFile(c, file, 32<<10, &f); err != nil {
-				return err
-			}
-			b := f.Balance
-			if err := b.Validate(); err != nil {
-				return fmt.Errorf("%s: %w", file, err)
-			}
-			tenant, err := g.Tenant(s, true)
-			if err != nil {
-				return err
-			}
-			app, route := args[0], args[1]
-			found := false
-			var current, epoch uint64
-			err = ingressPages(c, g, s, control.IngressQuery{Tenant: tenant, App: app, Part: "mappings"}, func(p control.IngressPage) uint32 {
-				epoch = p.Epoch
-				for _, m := range p.Mappings {
-					for _, r := range m.Spec.Routes {
-						if r.ID == route {
-							found, current = true, max(current, r.BalanceRevision)
-						}
-					}
-				}
-				return 0
-			})
-			if err != nil {
-				return err
-			}
-			if !found {
-				return fmt.Errorf("app %s has no ingress route %q", app, route)
-			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return current, nil })
-			opID := id.Get()
-			return g.sendAndPrint(c, s, fmt.Sprintf("Change the load balancing of route %s of app %s.", route, app), change{ID: opID, Summary: "ingress balance " + app + " " + route, Action: "set-ingress-balance", Expected: expected, Epoch: epoch, Payload: control.IngressBalanceChange{Tenant: tenant, App: app, Route: route, Balance: b}})
-		}),
 	}
 }
 
@@ -697,6 +630,10 @@ func ingressDrainCommand(g *globals, verb string) *cli.Command {
 				return err
 			}
 			app := args[0]
+			shown := node
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			expected, err := revision.Resolve(func() (uint64, error) { return drainRevision(c, g, s, tenant, app, node) })
 			if err != nil {
 				return err
@@ -704,7 +641,7 @@ func ingressDrainCommand(g *globals, verb string) *cli.Command {
 			drain := control.IngressDrainChange{Tenant: tenant, App: app, Node: node}
 			where := "every node"
 			if node != "" {
-				where = "node " + node
+				where = "node " + shown
 			}
 			impact := fmt.Sprintf("Send requests to app %s on %s again.", app, where)
 			summary := "ingress undrain " + app
@@ -714,7 +651,7 @@ func ingressDrainCommand(g *globals, verb string) *cli.Command {
 				summary = "ingress drain " + app
 			}
 			if node != "" {
-				summary += " --node " + node
+				summary += " --node " + shown
 			}
 			opID := id.Get()
 			return g.sendAndPrint(c, s, impact, change{ID: opID, Summary: summary, Action: verb + "-ingress", Expected: expected, Payload: drain})

@@ -197,6 +197,15 @@ func runUserWithAccount(args []string, cfg config.Client, home, peerID string, t
 		client.Self = stored.Self
 		client.Username = stored.Username
 	}
+	if method == "logout" && !resumeOriginal && errors.Is(err, userauth.ErrSessionExpired) && client.Credentials != nil {
+		// No node can revoke a session that expired or that a node this
+		// context no longer trusts issued (its key changed); close it here.
+		username, closeErr := client.Credentials.CloseStale(client, account.User)
+		if closeErr != nil {
+			return userFailure(diagnostic, closeErr)
+		}
+		return userOutput(out, diagnostic, map[string]any{"schema": 1, "status": "logged-out-locally", "username": username})
+	}
 	if err != nil {
 		return userFailure(diagnostic, err)
 	}
@@ -210,6 +219,10 @@ func runUserWithAccount(args []string, cfg config.Client, home, peerID string, t
 		return failure(diagnostic, err, 1)
 	}
 	defer client.Mesh.Close()
+	client.SessionLifetime = userauth.CLISessionSeconds
+	if !login && !enroll && method != "logout" {
+		renewStored(context.Background(), timeout, &client, target, &stored)
+	}
 	if method == "compose" {
 		options, parseErr := parseComposeDefaults(args[1:], io.Discard, account.Target)
 		if parseErr == nil && composeStreaming(options) {
@@ -255,7 +268,14 @@ func runUserWithAccount(args []string, cfg config.Client, home, peerID string, t
 			var public [32]byte
 			copy(public[:], key.Public().(ed25519.PublicKey))
 			intent := control.Enrollment{Schema: 1, RequestID: requestID, User: access.User{ID: userID, Username: username, Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: public, Enabled: true}}}}
+			// Right after init the cluster may still be electing its first
+			// leader. The enrollment is the same signed intent each time and
+			// the server answers a committed one from its result, so asking
+			// again while the refusal is transient never enrolls twice.
 			reply, err := client.Enroll(ctx, target, intent, key)
+			for transient(err) && pauseFor(ctx, transientPause) {
+				reply, err = client.Enroll(ctx, target, intent, key)
+			}
 			if err != nil {
 				return userFailure(diagnostic, err)
 			}
@@ -269,7 +289,16 @@ func runUserWithAccount(args []string, cfg config.Client, home, peerID string, t
 			return code
 		}
 		var session access.Session
-		if loginMethod == access.PrivateKey {
+		// A login asks a short session only from a cluster that renews it
+		// (password, token, or a wallet key sfcli logs in with again); a
+		// key file it cannot reopen keeps the longest.
+		client.SessionLifetime = 0
+		if (loginMethod != access.PrivateKey || keyName != "") && client.CanRenew(ctx, target) {
+			client.SessionLifetime = userauth.CLISessionSeconds
+		}
+		if loginMethod == access.PrivateKey && keyName != "" {
+			session, err = client.Credentials.LoginWalletKey(ctx, client, target, username, keyName)
+		} else if loginMethod == access.PrivateKey {
 			session, err = client.Credentials.LoginPrivate(ctx, client, target, username, key)
 		} else {
 			if account.NoInput && !passwordStdin && !tokenStdin {
@@ -381,6 +410,18 @@ func userFailure(out io.Writer, err error) int {
 	}
 	if errors.As(err, &remote) && remote.Code == "denied" {
 		return failure(out, err, 3)
+	}
+	// Refusals once the key, password or token held (user account
+	// contract (1), "거절 코드").
+	if errors.As(err, &remote) {
+		switch remote.Code {
+		case "user-disabled":
+			return failure(out, errors.New("login refused: this account is turned off; ask a cluster admin to turn it on"), 3)
+		case "credential-suspended":
+			return failure(out, errors.New("login refused: this key, password or token is turned off for the account; log in with another one or ask an admin to turn it on"), 3)
+		case "credential-expired":
+			return failure(out, errors.New("login refused: this token has expired; ask for a new one"), 3)
+		}
 	}
 	if errors.As(err, &remote) && remote.Code == "credential-write-unknown" {
 		return failure(out, err, 4)

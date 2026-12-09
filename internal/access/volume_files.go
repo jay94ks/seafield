@@ -34,6 +34,14 @@ func ValidVolumeFilePath(name string, prefix bool) bool {
 	return true
 }
 
+// ValidVolumeFileListPath is a directory a list may name: a normal directory
+// prefix, or "" for the volume root. The root is never inside a folder grant
+// (a grant prefix is a non-empty directory), so only full volume managers can
+// list it.
+func ValidVolumeFileListPath(name string) bool {
+	return name == "" || ValidVolumeFilePath(name, true)
+}
+
 func validVolumeFileGrants(grants []VolumeFileGrant) bool {
 	if len(grants) > 64 {
 		return false
@@ -80,7 +88,7 @@ func equalVolumeFileGrants(a, b []VolumeFileGrant) bool {
 // operation ceiling. Credential and approval ceilings narrow both ordinary
 // manager authority and a current manager-issued folder grant.
 func (c Catalog) AuthorizeVolumeFile(s Session, cluster [32]byte, issuer Issuer, at int64, tenant, app, volume, name, operation, node string) error {
-	if !identifier(volume) || app != "" && !identifier(app) || !ValidVolumeFilePath(name, operation == "volume-file-list") || c.VerifySession(s, cluster, issuer, at) != nil || c.OperationAllowed(s, operation) != nil {
+	if !identifier(volume) || app != "" && !identifier(app) || !(operation == "volume-file-list" && ValidVolumeFileListPath(name) || operation != "volume-file-list" && ValidVolumeFilePath(name, false)) || c.VerifySession(s, cluster, issuer, at) != nil || c.OperationAllowed(s, operation) != nil {
 		return ErrDenied
 	}
 	u, ok := c.users[s.User]

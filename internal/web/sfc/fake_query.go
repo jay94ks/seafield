@@ -70,7 +70,7 @@ func (c *fakeConn) Whoami(ctx context.Context) (Whoami, error) {
 	defer c.unlock()
 	u := c.f.w.users[user].rec
 	return Whoami{User: UserView{ID: u.ID, Username: u.Username, Revision: u.Revision, SystemAdmin: u.SystemAdmin},
-		RootRevision: c.f.w.catalogRoot(), LedgerRootRevision: c.f.w.keyRoot(control.StorageKey), LedgerEpoch: c.f.w.ledgerEpoch, Session: *c.session, Roots: c.f.w.rootsView()}, nil
+		RootRevision: c.f.w.catalogRoot(), LedgerRootRevision: c.f.w.keyRoot(control.StorageKey), LedgerEpoch: c.f.w.ledgerEpoch, Session: *c.session, Roots: c.f.w.rootsView(), Access: &c.f.w.accessPolicy}, nil
 }
 
 func (c *fakeConn) Tenants(ctx context.Context) ([]TenantView, error) {
@@ -495,6 +495,9 @@ func (c *fakeConn) NodeStorageSpace(ctx context.Context, node, id string) (Stora
 		return StorageSpace{}, fail(m, CodeMissing, "")
 	}
 	r := w.nodeStorage[i]
+	if r.Problem != "" {
+		return StorageSpace{Space: nodestorage.Space{Root: w.storageRef(r), Problem: &nodestorage.Problem{Code: r.Problem, At: c.f.now().Unix()}}, ObservedIndex: w.root}, nil
+	}
 	for _, d := range w.disks {
 		if d.Node == node && d.StorageRootID == id {
 			return StorageSpace{Space: nodestorage.Space{Root: w.storageRef(r), Directory: storageDirectory(r), Total: d.Total, Free: d.Free, Available: d.Free}, ObservedIndex: w.root}, nil
@@ -739,6 +742,7 @@ func raftStatusOf(r FixtureRaft, now uint64) RaftStatus {
 	slices.SortFunc(st.Nodes, func(a, b RaftNodeStatus) int { return strings.Compare(a.Node, b.Node) })
 	st.Quorum = st.Voters/2 + 1
 	st.Stale = r.Stale || r.Leader == "" || st.RespondingVoters < st.Quorum
+	st.QuorumHeld = !st.Stale
 	for _, e := range r.Elections {
 		st.Elections = append(st.Elections, cluster.ElectionObservation{Term: e.Term, Leader: e.Leader, Role: "leader", ElectedAt: ms(e.At), ObservedAt: ms(e.At), Reason: e.Reason})
 	}
@@ -777,6 +781,9 @@ func (c *fakeConn) Events(ctx context.Context, q EventQuery) (EventsPage, error)
 	}
 	p := EventsPage{Schema: 1, Items: []EventItem{}, Cursor: cursorOf(w.evSeq)}
 	for _, e := range w.events {
+		if e.Cursor > since && e.Kind == "event-source-gap" && len(p.Items) < limit {
+			p.Gap = true // as sfcd: a page that walks past a source gap says so, whatever the filter
+		}
 		if e.Cursor <= since || q.Tenant != "" && e.Tenant != q.Tenant || q.App != "" && e.App != q.App || q.Node != "" && e.Node != q.Node || q.Kind != "" && e.Kind != q.Kind {
 			continue
 		}
@@ -800,6 +807,13 @@ func eventItem(e FixtureEvent) EventItem {
 		it.Target.Service, it.Target.Task = parts[2], parts[3]
 	} else if node, fs, ok := strings.Cut(e.Target, ":"); ok && node == e.Node && e.Tenant == "" {
 		it.Target.FilesystemID = fs
+	}
+	if e.Kind == "node-resource-low" {
+		// sfcd's disk-low names the filesystem; memory-low does not
+		it.Detail.Resource = "memory"
+		if it.Target.FilesystemID != "" {
+			it.Detail.Resource = "disk"
+		}
 	}
 	if cd := e.CD; cd != nil {
 		d := &it.Detail
@@ -1019,6 +1033,7 @@ func (c *fakeConn) AppOperation(ctx context.Context, tenant, app, id string) (Ap
 	}
 	op := *a.ops[id]
 	op.Steps = append([]string(nil), op.Steps...)
+	op.TagMoved = append([]TagMove(nil), op.TagMoved...)
 	return op, nil
 }
 
@@ -1044,16 +1059,6 @@ func (c *fakeConn) AppUploads(ctx context.Context, tenant, after string) (Page[A
 
 func (c *fakeConn) AppPlan(ctx context.Context, req AppPlanRequest) (AppPlan, error) {
 	const m = "app-plan-stream"
-	if req.Ingress != nil && req.Standalone != nil {
-		if err := c.appRead(ctx, m, req.Tenant); err != nil {
-			return AppPlan{}, err
-		}
-		defer c.unlock()
-		if !c.f.w.canManage(c.session.User, req.Tenant) {
-			return AppPlan{}, fail(m, CodeDenied, "deploy permission required")
-		}
-		return c.f.w.standaloneIngressPlan(c.session.User, req)
-	}
 	if len(req.Document) == 0 || len(req.Document) > 4<<20 {
 		return AppPlan{}, &Error{Code: CodeInvalid, Method: m, InputCode: "APP_DOCUMENT_SIZE"}
 	}
@@ -1220,4 +1225,16 @@ func (c *fakeConn) ContainerObserve(ctx context.Context, tenant string, q Contai
 		return ContainerResult{}, fail(m, CodeInvalid, "kind")
 	}
 	return r, nil
+}
+
+// SetStorageProblem makes node-storage-space of node/id answer the node's
+// failed check code instead of a measurement ("" clears it).
+func (f *Fake) SetStorageProblem(node, id, code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.w.nodeStorage {
+		if r := &f.w.nodeStorage[i]; r.Node == node && r.ID == id {
+			r.Problem = code
+		}
+	}
 }

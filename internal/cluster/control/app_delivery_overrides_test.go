@@ -40,7 +40,7 @@ func TestCDOverrideRejectsUnownedTaskAndRequiresCurrentSessionCDGrant(t *testing
 	a, _ := f.p.Apps(f.s)
 	d, _ := a.Delivery("tenant", "source-app")
 	q := AppOverrideChange{Tenant: "tenant", App: "source-app", Path: []string{"services", "web", "cpus"}, Value: []byte(`"0.1"`), Refs: []deployment.ObjectRef{{Key: deployment.ResourceKey("task", "tenant", "source-app", "web"), Revision: 1, Generation: 1}}}
-	f.apply("unowned-field", "override-app", d.Revision(), q, state.ConditionFailed)
+	f.apply("unowned-field", "override-app", d.Revision(), q, state.NotMet)
 	q.Path = []string{"networks", "lan", "x-sfc", "mtu"}
 	f.apply("management-field", "override-app", d.Revision(), q, state.Invalid)
 	q.Path = []string{"services", "web", "cpus"}

@@ -66,11 +66,13 @@ func (r *Runtime) readModule(ctx context.Context, method, key string, input []by
 func init() {
 	defineNodeRead((*Runtime).nodeReadVpsStatus, false, "vps-status")
 	defineNodeRead((*Runtime).nodeReadOwnedVPSStatus, false, "owned-vps-status")
+	defineNodeRead((*Runtime).nodeReadVPSLogs, false, "vps-logs")
 	defineNodeRead((*Runtime).nodeReadOwnedVPSInstances, false, "owned-vps-instances")
 	defineNodeRead((*Runtime).nodeReadNodeShellOwnerView, false, "node-shell-owner-view")
 	defineNodeRead((*Runtime).nodeReadNodeShellPermit, false, "node-shell-permit")
 	defineNodeRead((*Runtime).nodeReadNodeIdentityActivation, false, "node-identity-activation")
 	defineNodeRead((*Runtime).nodeReadServiceCallPermit, false, "service-call-permit")
+	defineNodeRead((*Runtime).nodeReadLifecycleTrialPermit, false, "lifecycle-trial-permit")
 	defineNodeRead((*Runtime).nodeReadLifecycleSourceVersionPermit, false, "lifecycle-source-version-permit", "lifecycle-source-version-owner")
 	defineNodeRead((*Runtime).nodeReadNodeDiagnosticsPermit, false, "node-diagnostics-permit", "node-diagnostics-owner")
 	defineNodeRead((*Runtime).nodeReadNodeDisk, false, "node-disk-permit", "node-disk-owner")
@@ -106,7 +108,7 @@ func (r *Runtime) nodeReadOwnedVPSStatus(ctx context.Context, method, key string
 	if !r.Engine().IsLeader() {
 		return nil, sfcp.ErrAdmission
 	}
-	return json.Marshal(r.vpsWatcher.owned.status(r.installation.record.Root.Self.ID))
+	return json.Marshal(r.vps.watcher.owned.status(r.installation.record.Root.Self.ID))
 }
 
 func (r *Runtime) nodeReadNodeShellOwnerView(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {

@@ -25,17 +25,17 @@ func TestOperationReasonIsSignedOwnedDisplayMetadataAndNeverApproval(t *testing.
 	if op.VerifyOriginal(f.p.Cluster) != nil {
 		t.Fatal("signed reason rejected")
 	}
-	original, _ := op.Command()
+	original, _ := op.SignedCommand()
 	op.Reason.IncidentID = "incident-2"
 	if op.VerifyOriginal(f.p.Cluster) == nil {
 		t.Fatal("reason changed outside immutable signature")
 	}
-	if changed, _ := op.Command(); changed == original {
+	if changed, _ := op.SignedCommand(); changed == original {
 		t.Fatal("ledger identity did not bind reason")
 	}
 	for _, reason := range []OperationReason{{Text: strings.Repeat("a", 513)}, {IncidentID: "bad\nlabel"}, {ApprovedBy: "not an account id"}} {
 		op.Reason = &reason
-		if _, e = op.Command(); e == nil {
+		if _, e = op.SignedCommand(); e == nil {
 			t.Fatal("unbounded/invalid reason allowed")
 		}
 	}

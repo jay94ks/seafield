@@ -108,7 +108,7 @@ func CheckJavaScript(ctx context.Context, source []byte, limit int) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var checkErr error
-	err := withJavaScript(ctx, 32<<20, io.Discard, func(c *qjs.Context) error {
+	err := withJavaScript(ctx, "", 0, 32<<20, io.Discard, func(c *qjs.Context) error {
 		if _, err := c.Compile(jsScriptName, qjs.Code(string(source)), qjs.TypeModule()); err != nil {
 			checkErr = javaScriptSyntax(err)
 		}
@@ -220,11 +220,19 @@ const (
 // withJavaScript runs f on a fresh runtime with a memory limit and the
 // bounded output writer, and turns every panic of the binding (a closed
 // module after the deadline, exit) into an error.
-func withJavaScript(ctx context.Context, memory int64, output io.Writer, f func(*qjs.Context) error) (err error) {
+// withJavaScript runs f in a fresh runtime once the node's JavaScript budget
+// has room for it (js_budget.go); tenant and max (its MaxConcurrent) are ""
+// and 0 for a run no tenant owns.
+func withJavaScript(ctx context.Context, tenant string, max int, memory int64, output io.Writer, f func(*qjs.Context) error) (err error) {
 	root, err := javaScriptRoot()
 	if err != nil {
 		return err
 	}
+	release, err := nodeJavaScript.acquire(ctx, tenant, max, memory)
+	if err != nil {
+		return err
+	}
+	defer release()
 	defer func() {
 		if recover() != nil {
 			err = errors.Join(ErrJavaScript, ctx.Err())
@@ -378,7 +386,7 @@ func evaluateJavaScript(ctx context.Context, source []byte, request contract.Req
 		return unknown("invalid-check"), ErrJavaScript
 	}
 	var raw string
-	runErr := withJavaScript(ctx, execution.MemoryBytes, output, func(c *qjs.Context) error {
+	runErr := withJavaScript(ctx, request.Tenant, execution.MaxConcurrent, execution.MemoryBytes, output, func(c *qjs.Context) error {
 		c.SetFunc("__sfc_probe", func(this *qjs.This) (*qjs.Value, error) {
 			args := this.Args()
 			if len(args) != 2 || !args[0].IsString() || !args[1].IsString() {
@@ -428,6 +436,9 @@ func evaluateJavaScript(ctx context.Context, source []byte, request contract.Req
 		raw = value.String()
 		return nil
 	})
+	if errors.Is(runErr, ErrJavaScriptBusy) {
+		return unknown("check-busy"), errors.Join(ErrJavaScript, runErr)
+	}
 	if ctx.Err() != nil {
 		return unknown("deadline-expired"), errors.Join(ErrJavaScript, ctx.Err())
 	}

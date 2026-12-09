@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/storage"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Driver must recover the EXACT original operation. Absence after a timeout is
@@ -90,6 +92,8 @@ type Journal struct {
 	db      *storage.DB
 	entries map[string]*journalEntry
 	closed  bool
+	// sub names the feature whose debug lines Step writes (LogAs).
+	sub atomic.Value // logsub.Sub
 }
 
 func OpenJournal(path string) (*Journal, error) {
@@ -114,6 +118,7 @@ func OpenJournal(path string) (*Journal, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	registerJournal(j, path)
 	return j, nil
 }
 
@@ -367,7 +372,15 @@ func inPlace(driver Driver, applied Resource, op *Operation) bool {
 
 // Step executes a newly persisted dispatch once. Restored/uncertain dispatches
 // are inspected, never automatically resubmitted under a new operation ID.
-func (j *Journal) Step(ctx context.Context, key string, driver Driver) error {
+func (j *Journal) Step(ctx context.Context, key string, driver Driver) (err error) {
+	if sub := j.logSub(); sub != logsub.None && logsub.DebugOn(sub) {
+		before, _ := j.Read(key)
+		defer func() { j.debugStep(sub, key, before, err) }()
+	}
+	return j.step(ctx, key, driver)
+}
+
+func (j *Journal) step(ctx context.Context, key string, driver Driver) error {
 	if driver == nil {
 		return ErrOperation
 	}
@@ -730,6 +743,7 @@ func (j *Journal) Close() error {
 		return nil
 	}
 	j.closed = true
+	unregisterJournal(j)
 	return j.db.Close()
 }
 

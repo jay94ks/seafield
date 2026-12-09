@@ -109,7 +109,7 @@ func TestImageBuildChunkSizeRestoreAndReceiptCannotDivergeFromOriginalBegin(t *t
 		part := buildTestPart(t, f, begin.Upload, 0, bytes.Repeat([]byte{1}, 17))
 		part.Receipt.Scope = changed.Scope.Hash()
 		part.Receipt.Signature = ed25519.Sign(f.node, imagebuild.PartReceiptBytes(part.Receipt))
-		f.apply("manager", "put-build-zip-part", 1, part, state.ConditionFailed)
+		f.apply("manager", "put-build-zip-part", 1, part, state.NotMet)
 	}
 	for _, size := range []uint32{1, imagebuild.PartBytes, imagebuild.UploadPartBytes + 1} {
 		q := ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "invalid", Length: 17, Digest: [32]byte{1}, ExpiresAt: 1000, ChunkBytes: size}

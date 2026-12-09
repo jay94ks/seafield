@@ -416,3 +416,54 @@ func TestDefaultRootAllTenantsCapacityAndStickyRemoval(t *testing.T) {
 		t.Fatal("removed default root registered again")
 	}
 }
+
+// A new server that took a removed one's node name registers its own default
+// root: it replaces the old server's under a new generation, so references to
+// the old generation stop matching.
+func TestDefaultRootOfAnEarlierServerIsReplaced(t *testing.T) {
+	f := newRootFixture(t)
+	d := DefaultDefinition("node-a", f.definition.Key, "/var/lib/sfc-storage")
+	b, err := f.book.RegisterDefault(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := b.Root("node-a", DefaultRootID)
+	d2 := DefaultDefinition("node-a", [32]byte{9, 9}, "/var/lib/sfc-storage")
+	n, err := b.RegisterDefault(d2)
+	if err != nil {
+		t.Fatal("the new server cannot register its default root", err)
+	}
+	root, ok := n.Root("node-a", DefaultRootID)
+	if !ok || root.Definition.Key != d2.Key || root.Generation <= old.Generation || root.Reference(n.cluster) == old.Reference(b.cluster) {
+		t.Fatalf("not replaced: %+v", root)
+	}
+	if _, err = n.RegisterDefault(d2); err == nil {
+		t.Fatal("the same server registered twice")
+	}
+	if decoded, err := Decode(rootBytes(t, n)); err != nil || !bytes.Equal(rootBytes(t, decoded), rootBytes(t, n)) {
+		t.Fatal("replaced catalog does not round-trip", err)
+	}
+}
+
+func TestAddConflictNamesWhatAddRefuses(t *testing.T) {
+	f := observedRoot(t)
+	for p, want := range map[string]string{"/mnt/hdd": "NODE_STORAGE_OVERLAP", "/mnt/hdd/inside": "NODE_STORAGE_OVERLAP", "/mnt": "NODE_STORAGE_OVERLAP", "/srv/other": ""} {
+		d := f.definition
+		d.ID = "other"
+		d.Path = p
+		code, with := AddConflict(f.book.Roots(), d)
+		_, err := f.book.Add(f.users, "admin", 0, d)
+		if code != want || (code == "") != (err == nil) || code != "" && with.Definition.ID != "hdd" {
+			t.Fatal("conflict", p, code, with.Definition.ID, err)
+		}
+	}
+	d := f.definition
+	d.Path = "/srv/again"
+	if code, _ := AddConflict(f.book.Roots(), d); code != "NODE_STORAGE_NAME_TAKEN" {
+		t.Fatal("same name not named", code)
+	}
+	d.Node = "node-b"
+	if code, _ := AddConflict(f.book.Roots(), d); code != "" {
+		t.Fatal("another node's root conflicted", code)
+	}
+}

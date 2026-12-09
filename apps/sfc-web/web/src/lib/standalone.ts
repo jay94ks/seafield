@@ -66,6 +66,8 @@ export interface StandaloneForm {
   mode: RunMode;
   /** 엔트리포인트에서 TTY를 붙일지(쉘은 항상) */
   tty: boolean;
+  /** compose init(#1233): 엔진의 init(tini)을 PID 1로. 기본 false, 바꾸면 컨테이너를 새로 만든다 */
+  init: boolean;
   /** 쉘이면 실행 뒤 바로 터미널 */
   openTerminal: boolean;
   image: string;
@@ -118,6 +120,7 @@ export const emptyStandalone = (): StandaloneForm => ({
   restart: 'on-failure',
   mode: 'entrypoint',
   tty: false,
+  init: false,
   openTerminal: true,
   image: '',
   node: '',
@@ -203,6 +206,7 @@ export function standaloneToObject(f: StandaloneForm): Record<string, unknown> {
     if (cmd.length) doc.command = cmd;
     if (f.tty) Object.assign(doc, { tty: true, stdin_open: true });
   }
+  if (f.init) doc.init = true;
   const env = f.env.filter((e) => e.key);
   if (env.length) doc.environment = Object.fromEntries(env.map((e) => [e.key, e.value]));
   if (f.workdir) doc.working_dir = f.workdir;
@@ -256,7 +260,7 @@ export function standaloneToYaml(f: StandaloneForm, original?: string): string {
 
 /** route 목록 항목 → 폼 행 (gateway 기본 external) */
 const routeOf = (r: Record<string, unknown>): SaRoute => ({ node: String(r.node ?? ''), host: String(r.host ?? ''), path: String(r.prefix ?? '/'), port: r.port ? String(r.port) : '', gateway: r.gateway === 'local' ? 'local' : 'external' });
-const FORM_KEYS = new Set(['name', 'lifetime', 'restart', 'ttl', 'grace', 'mode', 'image', 'command', 'environment', 'working_dir', 'user', 'networks', 'ports', 'secrets', 'volumes', 'healthcheck', 'logging', 'cpus', 'mem_limit', 'deploy', 'x-sfc', 'tty', 'stdin_open']);
+const FORM_KEYS = new Set(['name', 'lifetime', 'restart', 'ttl', 'grace', 'mode', 'image', 'command', 'environment', 'working_dir', 'user', 'networks', 'ports', 'secrets', 'volumes', 'healthcheck', 'logging', 'cpus', 'mem_limit', 'deploy', 'x-sfc', 'tty', 'stdin_open', 'init']);
 
 /** 원문 → 폼. 문법이 틀리면 error(줄 번호). 폼에 없는 칸 이름은 lost. */
 export function standaloneFromYaml(text: string): { form: StandaloneForm; lost: string[] } | { error: string; line?: number } {
@@ -276,6 +280,7 @@ export function standaloneFromYaml(text: string): { form: StandaloneForm; lost: 
   f.grace = String(d.grace ?? '10m');
   f.mode = d.mode === 'shell' ? 'shell' : 'entrypoint';
   f.tty = f.mode === 'entrypoint' && d.tty === true;
+  f.init = d.init === true;
   f.image = typeof d.image === 'string' ? d.image : '';
   f.node = String(d['x-sfc']?.node ?? '');
   f.command = Array.isArray(d.command) ? d.command.map((c: unknown) => (/\s/.test(String(c)) ? `"${c}"` : String(c))).join(' ') : typeof d.command === 'string' ? d.command : '';

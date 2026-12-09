@@ -30,7 +30,7 @@ func TestP0ManagedNetworkTypedTransactionSourceScopeAndNativePermit(t *testing.T
 	raw, _ := json.Marshal(d)
 	op := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: "named-network", RootRevision: f.s.Object(ResourcesKey).Revision, Change: Change{Schema: 1, Principal: "admin", Action: "create-tun-network", Expected: 0, Payload: raw}}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

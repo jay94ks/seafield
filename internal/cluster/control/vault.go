@@ -309,11 +309,23 @@ func (p Policy) authorizeVault(s state.State, c access.Catalog, op UserOperation
 	}
 	return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, realm, action, "")
 }
-func vaultFailure(err error) state.Code {
-	if errors.Is(err, access.ErrDenied) {
-		return state.Forbidden
+
+// vaultFailure answers a refused vault change. Only a lost revision race
+// (access.ErrConflict: the tree, object or approvals moved since the read)
+// is ConditionFailed; anything else the tree refuses does not hold at this
+// state and says why (root problem 4·5).
+func vaultFailure(err error) (map[string][]byte, state.Code) {
+	switch {
+	case errors.Is(err, access.ErrDenied):
+		return nil, state.Forbidden
+	case errors.Is(err, secrets.ErrReservedName):
+		return nil, state.SecretNameReserved
+	case errors.Is(err, secrets.ErrAppScope):
+		return nil, state.SecretAppScope
+	case errors.Is(err, access.ErrConflict):
+		return nil, state.ConditionFailed
 	}
-	return state.ConditionFailed
+	return state.Refuse("the vault refused the change: " + err.Error())
 }
 func (p Policy) reduceVault(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	if cmd.Kind != state.Module || cmd.Key != VaultKey || !strings.HasPrefix(cmd.Actor, "user/") {
@@ -346,8 +358,11 @@ func (p Policy) reduceVault(s state.State, cmd state.Command) (map[string][]byte
 		if canonical(change.Payload, &x) != nil {
 			return nil, state.Invalid
 		}
-		if exists || change.Expected != 0 || len(v.Trees) >= 256 {
-			return nil, state.ConditionFailed
+		if exists || change.Expected != 0 {
+			return state.Refuse("the realm already has a vault tree")
+		}
+		if len(v.Trees) >= 256 {
+			return state.Refuse("the vault already has 256 realm trees")
 		}
 		if realm != "" {
 			if c.Authorize(change.Principal, realm, access.ManageSecrets, "") != nil {
@@ -368,7 +383,7 @@ func (p Policy) reduceVault(s state.State, cmd state.Command) (map[string][]byte
 		}
 		v.Approvals, err = v.Approvals.SetIssuer(c, change.Principal, change.Expected, x.Key, x.Enabled)
 		if err != nil {
-			return nil, vaultFailure(err)
+			return vaultFailure(err)
 		}
 		return p.vaultCheckpoint(s, v)
 	} else if change.Action == "vault-revoke-approval" {
@@ -378,12 +393,12 @@ func (p Policy) reduceVault(s state.State, cmd state.Command) (map[string][]byte
 		}
 		v.Approvals, err = v.Approvals.Revoke(c, change.Principal, x.ID, change.Expected)
 		if err != nil {
-			return nil, vaultFailure(err)
+			return vaultFailure(err)
 		}
 		return p.vaultCheckpoint(s, v)
 	} else {
 		if !exists {
-			return nil, state.ConditionFailed
+			return state.Refuse("the realm has no vault tree; initialise it first")
 		}
 		switch change.Action {
 		case "vault-create":
@@ -492,7 +507,7 @@ func (p Policy) reduceVault(s state.State, cmd state.Command) (map[string][]byte
 		}
 	}
 	if err != nil {
-		return nil, vaultFailure(err)
+		return vaultFailure(err)
 	}
 	v.Trees[realm] = tree
 	return p.vaultCheckpoint(s, v)

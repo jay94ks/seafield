@@ -25,7 +25,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/deployment"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -114,7 +114,7 @@ func prepareExternalRegistryAppNative(t *testing.T, ctx context.Context, r *Runt
 		sources = append(sources, struct{ id, authority, repository, username, password string }{"external-unsupported", remote.Registry, "unsupported", "USER_B", "PASS_B"})
 	}
 	for _, selected := range sources {
-		spec := imagesource.Source{Tenant: "tenant", ID: selected.id, Authority: selected.authority, Repository: selected.repository, Enabled: true, Auth: "password", Credential: &imagesource.Credential{Realm: "tenant", ID: "registry-auth", UsernameKey: selected.username, PasswordKey: selected.password}, CA: &imagesource.CertificateAuthority{Realm: "tenant", ID: "registry-auth", Key: "CA"}}
+		spec := images.Source{Tenant: "tenant", ID: selected.id, Authority: selected.authority, Repository: selected.repository, Enabled: true, Auth: "password", Credential: &images.SourceCredential{Realm: "tenant", ID: "registry-auth", UsernameKey: selected.username, PasswordKey: selected.password}, CA: &images.SourceCertificateAuthority{Realm: "tenant", ID: "registry-auth", Key: "CA"}}
 		change(selected.id+"-put", "put-external-registry", 0, control.ExternalRegistryPut{Spec: spec})
 		f.cli.bindExternalNative(t, root, selected.id, selected.id+"-bind")
 		entries, err := p.ExternalRegistries(read().State)

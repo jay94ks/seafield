@@ -248,7 +248,7 @@ func (e *Engine) executeManagement(ctx context.Context, caller sfcp.Identity, r 
 		command, err := e.commandModule(r.Method, hex.EncodeToString(caller[:]), r.Input, v)
 		if err != nil {
 			reply.Code = ReplyDenied
-			reply.Message = "current app command denied"
+			reply.Message = "current app command denied: " + err.Error()
 			break
 		}
 		committed, err := e.Submit(ctx, command)

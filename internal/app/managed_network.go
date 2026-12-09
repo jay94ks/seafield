@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,78 +49,92 @@ func (r *Runtime) reconcileManagedNetworkBridges(ctx context.Context, v cluster.
 			keys[key] = true
 		}
 	}
+	var recordErrs []error
 	for _, key := range desired.Sorted(keys) {
-		row, exists := projection.ManagedSources[key]
-		if !exists || row.Bridge == nil || row.Network.Owner != r.Identity.Public {
-			return fmt.Errorf("local managed bridge %s has no exact committed source", key)
-		}
-		o := v.State.Object(key)
-		spec := *row.Bridge
-		spec.Lifecycle = schema.Lifecycle{}
-		record, err := r.network.View(key)
-		known := slices.Contains(r.network.Keys(), key)
-		if known && err != nil {
-			return err
-		}
-		if row.Closed != nil {
-			if !known || o.Present || record.State.Pending != nil || record.State.Applied.Present || record.State.Desired.Present || len(record.Consumers) != 0 || record.State.GenerationFloor != o.Generation {
-				return errors.New("fenced managed Bridge lost its original terminal journal")
+		if err := func() error {
+			row, exists := projection.ManagedSources[key]
+			if exists && row.Bridge != nil && row.Network.Owner != r.Identity.Public && r.ownsPhysically(row.Network.Owner) {
+				return r.retireSupersededBridge(ctx, key, v.State.Object(key))
 			}
-			if err := r.network.Desired(key, o.Revision, o.Generation, nil, record.Capacity); err != nil {
+			if !exists || row.Bridge == nil || row.Network.Owner != r.Identity.Public {
+				owner := "none"
+				if exists {
+					owner = shortKey(row.Network.Owner)
+				}
+				return fmt.Errorf("local managed bridge %s has no exact committed source (committed owner %s, this owner %s)", key, owner, shortKey(r.Identity.Public))
+			}
+			o := v.State.Object(key)
+			spec := *row.Bridge
+			spec.Lifecycle = schema.Lifecycle{}
+			record, err := r.network.View(key)
+			known := slices.Contains(r.network.Keys(), key)
+			if known && err != nil {
 				return err
 			}
-			gone, err := r.network.Gone(ctx, key, o.Revision, o.Generation, spec)
-			if err != nil || !gone {
-				return errors.Join(err, errors.New("fenced managed Bridge native is not Gone"))
+			if row.Closed != nil {
+				if !known || o.Present || record.State.Pending != nil || record.State.Applied.Present || record.State.Desired.Present || len(record.Consumers) != 0 || record.State.GenerationFloor != o.Generation {
+					return errors.New("fenced managed Bridge lost its original terminal journal")
+				}
+				if err := r.network.Desired(key, o.Revision, o.Generation, nil, record.Capacity); err != nil {
+					return err
+				}
+				gone, err := r.network.Gone(ctx, key, o.Revision, o.Generation, spec)
+				if err != nil || !gone {
+					return errors.Join(err, errors.New("fenced managed Bridge native is not Gone"))
+				}
+				return nil
 			}
-			continue
-		}
-		capacity := record.Capacity
-		if !row.Network.Draining && (!known || record.State.Pending == nil && !record.State.Applied.Present || record.State.Pending != nil && record.State.Pending.Phase == reconcile.Prepared) {
-			request, _ := json.Marshal(control.NativeRequest{Source: deployment.ObjectRef{Key: key, Revision: o.Revision, Generation: o.Generation}})
-			reply, err := r.appCall(ctx, "app-native-permit", request)
-			if err != nil {
+			capacity := record.Capacity
+			if !row.Network.Draining && (!known || record.State.Pending == nil && !record.State.Applied.Present || record.State.Pending != nil && record.State.Pending.Phase == reconcile.Prepared) {
+				request, _ := json.Marshal(control.NativeRequest{Source: deployment.ObjectRef{Key: key, Revision: o.Revision, Generation: o.Generation}})
+				reply, err := r.appCall(ctx, "app-native-permit", request)
+				if err != nil {
+					return err
+				}
+				permit, err := schema.Decode[control.NativePermit](reply.Data)
+				raw, _ := json.Marshal(spec)
+				if err != nil || permit.Source.Key != key || permit.Source.Generation != o.Generation || permit.Source.Revision != o.Revision || permit.Owner != r.Identity.Public || permit.Kind != "bridge" || permit.Spec != sha256.Sum256(raw) || permit.MaxConsumers < 1 {
+					return errors.New("managed bridge permit/source mismatch")
+				}
+				capacity = permit.MaxConsumers
+			} else if !row.Network.Draining {
+				// Applied Bridges also reflect current policy shrink. This local
+				// view is diagnostic/staging input; every fresh Acquire separately
+				// obtains a current quorum permit and syncs its capacity with the pin.
+				global, gok := projection.Resources.Quotas.Limit("", row.Network.Node)
+				scoped, sok := projection.Resources.Quotas.Limit(row.Network.Tenant, row.Network.Node)
+				if gok && sok && global.Owner == r.Identity.Public && scoped.Owner == r.Identity.Public && min(global.MaxConsumers, scoped.MaxConsumers) > 0 {
+					capacity = min(global.MaxConsumers, scoped.MaxConsumers)
+				}
+			}
+			if capacity < 1 {
+				if !row.Network.Draining || known {
+					return errors.New("managed bridge needs committed positive consumer policy")
+				}
+				// Drained before this server built it: record the terminal
+				// state so the bridge can be proven Gone and the member closed.
+				capacity = 1
+			}
+			active := &spec
+			if row.Network.Draining {
+				active = nil
+			}
+			if err = r.network.Desired(key, o.Revision, o.Generation, active, capacity); err != nil {
 				return err
 			}
-			permit, err := schema.Decode[control.NativePermit](reply.Data)
-			raw, _ := json.Marshal(spec)
-			if err != nil || permit.Source.Key != key || permit.Source.Generation != o.Generation || permit.Source.Revision != o.Revision || permit.Owner != r.Identity.Public || permit.Kind != "bridge" || permit.Spec != sha256.Sum256(raw) || permit.MaxConsumers < 1 {
-				return errors.New("managed bridge permit/source mismatch")
+			if err = r.network.Step(ctx, key); err != nil {
+				if row.Network.Draining && errors.Is(err, reconcile.ErrPending) {
+					return nil // Original pins must be returned by their own cleanup.
+				}
+				return err
 			}
-			capacity = permit.MaxConsumers
-		} else if !row.Network.Draining {
-			// Applied Bridges also reflect current policy shrink. This local
-			// view is diagnostic/staging input; every fresh Acquire separately
-			// obtains a current quorum permit and syncs its capacity with the pin.
-			global, gok := projection.Resources.Quotas.Limit("", row.Network.Node)
-			scoped, sok := projection.Resources.Quotas.Limit(row.Network.Tenant, row.Network.Node)
-			if gok && sok && global.Owner == r.Identity.Public && scoped.Owner == r.Identity.Public && min(global.MaxConsumers, scoped.MaxConsumers) > 0 {
-				capacity = min(global.MaxConsumers, scoped.MaxConsumers)
-			}
-		}
-		if capacity < 1 {
-			if !row.Network.Draining || known {
-				return errors.New("managed bridge needs committed positive consumer policy")
-			}
-			// Drained before this server built it: record the terminal
-			// state so the bridge can be proven Gone and the member closed.
-			capacity = 1
-		}
-		active := &spec
-		if row.Network.Draining {
-			active = nil
-		}
-		if err = r.network.Desired(key, o.Revision, o.Generation, active, capacity); err != nil {
-			return err
-		}
-		if err = r.network.Step(ctx, key); err != nil {
-			if row.Network.Draining && errors.Is(err, reconcile.ErrPending) {
-				continue // Original pins must be returned by their own cleanup.
-			}
-			return err
+
+			return nil
+		}(); err != nil {
+			recordErrs = append(recordErrs, fmt.Errorf("managed Bridge %s: %w", key, err))
 		}
 	}
-	return r.reconcileClosedManagedTunnels(ctx, v, projection)
+	return errors.Join(errors.Join(recordErrs...), r.reconcileClosedManagedTunnels(ctx, v, projection))
 }
 
 // Closed sources retain their original terminal journal after membership
@@ -335,7 +350,7 @@ func (r *Runtime) acquireAppNetworkReference(ctx context.Context, v cluster.View
 		if _, err = r.tunnel.manager.BorrowDependency(ctx, tun.Key, consumer, tun.Generation); err != nil {
 			return "", err
 		}
-		if err = r.tunnel.Ready(tun.Key); err != nil {
+		if err = r.tunnel.Serving(tun.Key); err != nil {
 			return "", err
 		}
 	}
@@ -376,4 +391,48 @@ func (r *Runtime) releaseAppNetworkReference(ctx context.Context, claim deployme
 		return nil
 	}
 	return err
+}
+
+// ownsPhysically: key is another owner this same sfcd runs (the current key
+// or an earlier key of this server), never this one.
+func (r *Runtime) ownsPhysically(key [32]byte) bool {
+	for _, o := range r.physicalOwners() {
+		if o != r && o.Identity != nil && o.Identity.Public == key {
+			return true
+		}
+	}
+	return false
+}
+
+func shortKey(k [32]byte) string { return hex.EncodeToString(k[len(k)-4:]) }
+
+// retireSupersededBridge retires this owner's record of a source that the
+// same server now holds under another of its keys. A node whose key rotated
+// leaves the system network and joins it again under the new key, and the
+// same source key then names the new owner's Bridge (lab 2026-12-01, jay2:
+// "sfc-system/jay2 has no exact committed source" stopped the earlier key's
+// owner pass before its TUNs, and they stayed without carrier). This
+// owner's own Bridge (its own device name) is removed like a drained one; a
+// finished record is left as it is. Pins still held wait for their own
+// cleanup, as for a drain.
+func (r *Runtime) retireSupersededBridge(ctx context.Context, key string, o state.Object) error {
+	record, err := r.network.View(key)
+	if err != nil {
+		return err
+	}
+	if supersededBridgeDone(record) {
+		return nil
+	}
+	if err = r.network.Desired(key, o.Revision, o.Generation, nil, max(record.Capacity, 1)); err != nil {
+		return fmt.Errorf("retire superseded bridge record: %w", err)
+	}
+	if err = r.network.Step(ctx, key); err != nil && !errors.Is(err, reconcile.ErrPending) {
+		return err
+	}
+	return nil
+}
+
+// supersededBridgeDone: the record holds no Bridge and nothing is in flight.
+func supersededBridgeDone(record reconcile.Record) bool {
+	return record.State.Pending == nil && !record.State.Applied.Present && !record.State.Desired.Present
 }

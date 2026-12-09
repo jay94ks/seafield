@@ -4,10 +4,10 @@ package userauth
 
 import (
 	"context"
-	"github.com/jay94ks/seafield/internal/buildinfo"
-	"github.com/jay94ks/seafield/internal/userauth/api"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 func localServerVersion() api.ServerVersion {
@@ -28,4 +28,12 @@ func (c Client) ServerVersion(ctx context.Context, target sfcp.Peer) (api.Server
 		return api.ServerVersion{}, sfcp.ErrAdmission
 	}
 	return v, nil
+}
+
+// loginLifetime is the Lifetime a login challenge to target carries.
+func (c Client) loginLifetime(ctx context.Context, target sfcp.Peer) int64 {
+	if c.SessionLifetime == 0 {
+		return 0
+	}
+	return c.SessionLifetime
 }

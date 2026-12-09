@@ -21,7 +21,7 @@ registry·이미지·빌드 명령(`sfcli registry`, `sfcli image`, `sfcli build
 
 `manage tasks [--app NAME] [--node NODE] [--after CURSOR]`는 선택한 tenant의 Task를 조회한다. `--all-tenants`는 현재 읽기 권한이 있는 tenant 전체에 같은 필터를 적용한다. [Task 행·페이지 계약](../reference/task-observability.md)을 따른다.
 
-`manage node-summary|node-disks|mesh-links [--node NODE] [--after CURSOR] [--system]`는 선택 tenant의 허용 범위를 조회하며 `--system`은 관리자 전체 조회를 명시한다. `node disks [NODE]`·`mesh links`는 같은 코어의 별칭이다. `manage node-tenant-usage --node NODE [--after CURSOR]`는 관리자용 tenant 사용량 페이지다. `raft-status [--after CURSOR]`는 로컬 마지막 적용 정책으로 인증하여 quorum 없이 진단만 반환한다. [노드 관측 API](../reference/node-observations.md)를 따른다.
+`manage node-summary|node-disks|mesh-links [--node NODE] [--after CURSOR] [--system]`는 선택 tenant의 허용 범위를 조회하며 `--system`은 관리자 전체 조회를 명시한다. `node disks [NODE]`·`mesh links`는 같은 코어의 별칭이다. `manage node-tenant-usage --node NODE [--after CURSOR]`는 관리자용 tenant 사용량 페이지다. `raft-status [--after CURSOR]`는 로컬 마지막 적용 정책으로 인증하여 quorum 없이 진단만 반환한다. `cluster status`는 `leader-raft-status`로 접속한 노드를 거쳐 리더의 보기를 받고, 리더가 답하지 못하면 접속한 노드의 `raft-status`를 보여 준다. [노드 관측 API](../reference/node-observations.md)를 따른다.
 
 `manage app-source --app NAME [--deployment ID] [--revision VERSION] [--section source|local-services|overlays] [--raw]`는 선택 tenant의 원문을 읽는다. `--raw`는 전체 분할 입력과 digest를 확인한 뒤 원 바이트만 출력한다. `manage app-revisions --app NAME [--deployment ID] [--after CURSOR]`는 보존 버전을 읽는다. [버전·권한·한도](../reference/app-source.md)를 따른다.
 

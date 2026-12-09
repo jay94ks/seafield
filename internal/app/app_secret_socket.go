@@ -50,11 +50,23 @@ type secretSockets struct {
 // the task leaves this server. Never written anywhere.
 type socketHistory struct {
 	native string
-	// first is the lowest socket generation recorded; complete when it is 1
-	// (a binding's first). After an sfcd restart that followed a renewal,
-	// earlier values are unknown and the logs are refused.
+	// created is the container's creation time (zero if unknown).
+	created time.Time
+	// first is the lowest socket generation recorded.
 	first  uint64
 	values map[string]string // label -> value
+}
+
+// sfcdStarted is when this sfcd process started: a container created
+// later was only ever served by it, so its history is complete.
+var sfcdStarted = time.Now()
+
+// socketHistoryComplete reports whether everything a container created at
+// created was given over its socket is known: it was created after this
+// sfcd started, or the history reaches the binding's first generation.
+// Otherwise (an sfcd restart after a renewal) its logs are refused.
+func socketHistoryComplete(created time.Time, first uint64) bool {
+	return created.After(sfcdStarted) || (first != 0 && first <= 1)
 }
 
 func (h *socketHistory) add(generation uint64, values map[string]string) {
@@ -99,6 +111,8 @@ type secretSocket struct {
 	// anchorDoubt: the pidfd said ended while the engine said running
 	// (logged once).
 	anchorDoubt bool
+	// created is the container's creation time.
+	created time.Time
 }
 
 // errSocketHistory: the container was given values this sfcd never saw
@@ -107,7 +121,7 @@ var errSocketHistory = errors.New("secret socket values given before this sfcd s
 
 // recordServed adds values given to task key's container native at socket
 // generation to its history, starting over for a new container.
-func (r *Runtime) recordServed(key, native string, generation uint64, values map[string]string) {
+func (r *Runtime) recordServed(key, native string, created time.Time, generation uint64, values map[string]string) {
 	r.secretSockets.mu.Lock()
 	defer r.secretSockets.mu.Unlock()
 	if r.secretSockets.served == nil {
@@ -115,7 +129,7 @@ func (r *Runtime) recordServed(key, native string, generation uint64, values map
 	}
 	h := r.secretSockets.served[key]
 	if h == nil || h.native != native {
-		h = &socketHistory{native: native, values: map[string]string{}}
+		h = &socketHistory{native: native, created: created, values: map[string]string{}}
 		r.secretSockets.served[key] = h
 	}
 	h.add(generation, values)
@@ -167,7 +181,7 @@ func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request cont
 		logsub.Infof(logsub.Vault, "secret socket %s: container changed while pinning it", key)
 		return
 	}
-	s := &secretSocket{anchor: process, native: anchor.NativeID, pid: anchor.PID, request: request, generation: generation}
+	s := &secretSocket{anchor: process, native: anchor.NativeID, pid: anchor.PID, request: request, generation: generation, created: anchor.Created}
 	endpoint, err := sfev.Open(sfev.Config{
 		Name:   anchor.Name,
 		Dir:    anchor.Dir,
@@ -180,7 +194,7 @@ func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request cont
 			r.secretSockets.mu.Unlock()
 			snap, err := r.secretSocketValues(ctx, current)
 			if err == nil {
-				r.recordServed(key, s.native, generation, snap.Values)
+				r.recordServed(key, s.native, s.created, generation, snap.Values)
 			}
 			return snap, err
 		},
@@ -202,6 +216,7 @@ func (r *Runtime) syncSecretSocket(ctx context.Context, key string, request cont
 	start := !r.secretSockets.running
 	r.secretSockets.running = true
 	r.secretSockets.mu.Unlock()
+	logsub.Infof(logsub.Vault, "secret socket %s open: container %.12s, init pid %d", key, anchor.NativeID, anchor.PID)
 	if start {
 		go r.secretSocketLoop()
 	}
@@ -353,11 +368,11 @@ func (r *Runtime) localSocketReadSet(s state.State, request control.AppBindingRe
 	permit, err := r.controlPolicy.AppBindingPermit(s, r.commandIdentity().Public, request)
 	if err == nil {
 		if permit.SocketReadSet == ([32]byte{}) {
-			return [32]byte{}, !r.controlPolicy.AppSocketRevisionChanged(s, request)
+			return [32]byte{}, !r.controlPolicy.AppSocketRevisionChanged(s, request) && !r.controlPolicy.AppSocketSuperseded(s, request)
 		}
 		return permit.SocketReadSet, false
 	}
-	if r.controlPolicy.AppBindingRevisionChanged(s, request) {
+	if r.controlPolicy.AppBindingRevisionChanged(s, request) || r.controlPolicy.AppSocketSuperseded(s, request) {
 		return [32]byte{}, false
 	}
 	return [32]byte{}, errors.Is(err, access.ErrDenied)
@@ -372,12 +387,14 @@ func (r *Runtime) secretSocketValues(ctx context.Context, request control.AppBin
 	if err != nil {
 		return sfev.Snapshot{}, r.secretSocketRefusal(ctx, request, err)
 	}
-	v, err := r.Engine().Read(ctx, false)
+	// The permit's command may not be applied here yet; the read set
+	// below must be judged on a view that includes it.
+	v, err := r.Engine().ReadAtLeast(ctx, permit.CommandIndex)
 	if err != nil {
 		return sfev.Snapshot{}, err
 	}
 	if permit.SocketReadSet == ([32]byte{}) {
-		if r.controlPolicy.AppSocketRevisionChanged(v.State, request) {
+		if r.controlPolicy.AppSocketRevisionChanged(v.State, request) || r.controlPolicy.AppSocketSuperseded(v.State, request) {
 			return sfev.Snapshot{}, errSocketPending
 		}
 		return sfev.Snapshot{}, sfev.ErrDenied
@@ -453,7 +470,7 @@ func (r *Runtime) secretSocketRefusal(ctx context.Context, request control.AppBi
 	if err != nil {
 		return errors.Join(cause, err)
 	}
-	if r.controlPolicy.AppBindingRevisionChanged(v.State, request) || r.controlPolicy.AppSocketRevisionChanged(v.State, request) {
+	if r.controlPolicy.AppBindingRevisionChanged(v.State, request) || r.controlPolicy.AppSocketRevisionChanged(v.State, request) || r.controlPolicy.AppSocketSuperseded(v.State, request) {
 		return errSocketPending
 	}
 	if _, err := r.controlPolicy.AppBindingPermit(v.State, r.commandIdentity().Public, request); errors.Is(err, access.ErrDenied) {
@@ -482,16 +499,25 @@ func (r *Runtime) secretSocketLogValues(ctx context.Context, key string) (map[st
 	r.secretSockets.mu.Lock()
 	var request control.AppBindingRequest
 	generation := uint64(0)
-	if s := r.secretSockets.open[key]; s != nil {
-		request, generation = s.request, s.generation
-	}
+	var created time.Time
+	open := false
 	h := r.secretSockets.served[key]
+	if s := r.secretSockets.open[key]; s != nil {
+		request, generation, created, open = s.request, s.generation, s.created, true
+		if h != nil && h.native != s.native {
+			h = nil // an earlier container's, not yet replaced
+		}
+	}
 	var served map[string]string
+	first := uint64(0)
 	if h != nil {
-		served = maps.Clone(h.values)
+		served, first = maps.Clone(h.values), h.first
+		if !open {
+			created = h.created
+		}
 	}
 	r.secretSockets.mu.Unlock()
-	if h != nil && h.first > 1 {
+	if h != nil && !socketHistoryComplete(created, first) {
 		return nil, errSocketHistory
 	}
 	if request.Task.Key == "" {
@@ -526,8 +552,15 @@ func (r *Runtime) secretSocketLogValues(ctx context.Context, key string) (map[st
 	}
 	// Renewed before this sfcd served it: what the container was given
 	// earlier is unknown, so its logs cannot be masked.
-	if h == nil && generation > 1 {
-		return nil, errSocketHistory
+	if h == nil && generation > 1 && !created.After(sfcdStarted) {
+		if !open {
+			if anchor, ok, err := r.workload.SecretSocketAnchor(ctx, key); err == nil && ok {
+				created = anchor.Created
+			}
+		}
+		if !created.After(sfcdStarted) {
+			return nil, errSocketHistory
+		}
 	}
 	snap, err := r.secretSocketValues(ctx, request)
 	return socketLogValues(served, snap.Values, err)

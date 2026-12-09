@@ -9,6 +9,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/servicecall"
@@ -55,6 +56,13 @@ type Conn interface {
 	// key's registration on each request. Password/token logins have no
 	// approval.
 	ApproveSession(ctx context.Context, a SessionApproval) (Session, error)
+	// RecoveryChallenge: `recovery-challenge` on a fresh Conn (a voter
+	// answers; others are skipped). Every refusal is CodeDenied.
+	RecoveryChallenge(ctx context.Context, username string) (RecoveryTicket, error)
+	// RecoveryAnswer: `recovery-answer` on the Conn that asked. It is sent
+	// once and never retried. A right answer leaves the Conn holding the
+	// recovery session (Scope recover, 600 s).
+	RecoveryAnswer(ctx context.Context, t RecoveryTicket, serial string, answers RecoveryAnswers) (RecoveryResult, error)
 	// Session returns the current login, if any.
 	Session() (Session, bool)
 	Close() error
@@ -67,10 +75,21 @@ type Conn interface {
 	// UserCredentials: `user-credentials` (typed Data, system
 	// admin).
 	UserCredentials(ctx context.Context, username string) (User, error)
+	// UserDeletePlan: user-delete-plan for an account ID (system administrator).
+	UserDeletePlan(ctx context.Context, user string) (UserDeletePlan, error)
 	// IssueInvite: the provider step of an invitation's single-use token
 	// (system admin); the caller submits ActionIssueInitialCredential with
 	// its Fact (invite.go).
 	IssueInvite(ctx context.Context, username string, seconds int64) (InviteIssue, error)
+	// RecoveryCardNew: `recovery-card-new` for user (an account ID) on the
+	// voter that issued this login: a first card, sealed and shown once.
+	RecoveryCardNew(ctx context.Context, user string) (FirstRecoveryCard, error)
+	// StageOwnPassword: the provider step of a new password for the
+	// session's own account (a recovery session's new password).
+	StageOwnPassword(ctx context.Context, password []byte) (StagedPassword, error)
+	// StageCompatPassword: compat-password-stage (observe once if the
+	// reply is lost) for the caller's own compat password.
+	StageCompatPassword(ctx context.Context, q CompatStage, password []byte) (credentials.CompatFact, error)
 	// OwnCredentials: `my-credentials` (typed Data) — the
 	// caller's own public User record for "내 계정". Revision is the account
 	// revision add/disable expect.
@@ -166,6 +185,10 @@ type Conn interface {
 	VaultWriter
 	VaultApprover
 	Lifecycles(ctx context.Context, tenant, after string) (api.LifecyclesPage, error)
+	// TrialLifecycle: `lifecycle-trial`, ManageServices. Runs source once as
+	// a lifecycle check of a running Task of the service; nothing is
+	// recorded and the result triggers nothing.
+	TrialLifecycle(ctx context.Context, q api.LifecycleTrialQuery, source []byte) (api.LifecycleTrialResult, error)
 	// REQ-39/40 in the real shape (docs/reference/lifecycle-sources.md,
 	// ManageServices): the original nonzero upload ID is the caller's and
 	// is kept across retries; node "" lets sfcd pick (keep the reply Node
@@ -302,6 +325,41 @@ type Conn interface {
 	// cluster firewall every managed server applies under its own; changes
 	// are the signed action set-cluster-firewall (revision + delta).
 	ClusterFirewall(ctx context.Context) (control.ClusterFirewallView, error)
+	// BackupStores: `backup-stores`. Every store for a system admin, or
+	// with Tenant the stores that tenant's Volume managers may choose;
+	// changes are the signed add-/set-/remove-backup-store (book revision).
+	BackupStores(ctx context.Context, q control.BackupStoresQuery) (control.BackupStoresView, error)
+	// ImageMerge: `image-merge`, system admin. The servers that merge
+	// identical image blobs of their registries into their cluster image
+	// store; changes are the signed action set-image-merge (book revision).
+	ImageMerge(ctx context.Context) (control.ImageMergeView, error)
+	// IngressSlotHold: `ingress-slot-hold`. Stop or resume one ingress
+	// tree slot (or one entry of it) on one node, or list that node's
+	// holds; sfcd relays it to that node, no Raft. Who may: a cluster
+	// manager for any slot, a tenant's route manager for its slots. A
+	// refusal is the result's Code, not an error.
+	IngressSlotHold(ctx context.Context, op control.IngressSlotHold) (control.IngressSlotHoldResult, error)
+	// IngressHealth: `ingress-health`. One node's down backends (list)
+	// or check them at once (check); sfcd relays it to that node, no
+	// Raft. list needs a cluster manager or the tenant's Read, check its
+	// ManageRoutes; rows the session may not see are left out. A node
+	// without an ingress answers Code INGRESS_HEALTH_UNAVAILABLE.
+	IngressHealth(ctx context.Context, op control.IngressHealth) (control.IngressHealthResult, error)
+	// ClusterImages: `cluster-images`, ManageCluster. One page (500 by
+	// digest) of one server's shared image blobs with the store's totals;
+	// Code "no-store" when the server has none. Which tenant or repository
+	// refers to a blob is never given.
+	ClusterImages(ctx context.Context, q control.ClusterImagesQuery) (control.ClusterImagesPage, error)
+	// DiscardClusterImages: `cluster-images-discard`, system admin too.
+	// Removes now the server's unreferenced shared blobs (the listed ones,
+	// or all when Digests is empty); a referenced blob is never touched.
+	DiscardClusterImages(ctx context.Context, d control.ClusterImagesDiscard) (control.ClusterImagesDiscarded, error)
+	// Approvals: `approvals`. One page of sfcd's approval items
+	// (devel/design/approvals.md §6): with no Tenant the cluster-level
+	// items (system administrators only), with Tenant that tenant's.
+	// A decision is the item's own Approve or Deny command, signed with
+	// the item's Revision as Expected.
+	Approvals(ctx context.Context, q api.ApprovalsQuery) (api.ApprovalsPage, error)
 	// DNSUpstreams: `dns-upstreams`. One upstream DNS level (the cluster,
 	// a tenant, or an app of a tenant) with what it inherits and the
 	// effective list; Editable is sfcd's answer. Changes are the signed
@@ -338,6 +396,19 @@ type Conn interface {
 	// ServerVersion: REQ-48 (mock) `server-version`, the connected sfcd's
 	// build and SFCP Protocol; needs no login.
 	ServerVersion(ctx context.Context) (ServerVersion, error)
+	// Ingress tree (devel/design/ingress-mappable-slots.md): IngressTree is
+	// `ingress-tree` {Scope} (control.IngressClusterScope "-" for a cluster
+	// manager, a tenant ID for its Read); PlanIngressTree is
+	// `ingress-tree-plan`, the change applied without committing it. A tree
+	// refusal is IngressTreePlan.Code (INGRESS_*), not an error.
+	IngressTree(ctx context.Context, scope string) (IngressTreeRead, error)
+	PlanIngressTree(ctx context.Context, action string, change control.IngressTreeChange, expected uint64) (IngressTreePlan, error)
+	// Domain records (devel/design/dns-records.md): DNSRecords is
+	// `dns-records` {Domain} (domain "" lists the readable documents);
+	// PlanDNSRecords is `dns-records-plan`, the change judged without
+	// committing it. A DNS_* refusal is DNSRecordsPlan.Code, not an error.
+	DNSRecords(ctx context.Context, domain string) (DNSRecordsRead, error)
+	PlanDNSRecords(ctx context.Context, action string, change control.DNSRecordsChange, expected uint64) (DNSRecordsPlan, error)
 	// CallService: REQ-24/55 `service-call` (docs/reference/
 	// service-diagnostics.md), one POST from inside the tenant network to
 	// an app service port (tenant manager or system admin; call-service).
@@ -347,7 +418,7 @@ type Conn interface {
 	// REQ-17 (mock) external registry logins: rows hold vault references
 	// only (tenant Read); the login test returns a code (ManageRegistry).
 	// REQ-17 in sfcd's real shape (docs/reference/external-registries.md,
-	// as userauth.Client). put-external-registry {Spec imagesource.Source}
+	// as userauth.Client). put-external-registry {Spec images.Source}
 	// and delete/unbind {Tenant, ID} take Expected = the record Revision;
 	// bind-external-registry sends PlanExternalRegistryBind's Selection with
 	// its Expected, after the vault Group approvals of its Uses
@@ -583,8 +654,12 @@ const (
 	ActionStartRegistry  = "start-registry"
 	ActionStopRegistry   = "stop-registry"
 	ActionDeleteRegistry = "delete-registry"
-	// control.RegistryIngressSet; Expected is the entry's IngressRevision.
-	ActionSetRegistryIngress = control.SetRegistryIngressAction
+
+	// Ingress tree (control.IngressTreeChange): Expected is the scope root
+	// (change) or the slot revision (slot control).
+	ActionIngressTreeChange  = control.IngressTreeChangeAction
+	ActionIngressSlotControl = control.IngressSlotControlAction
+	ActionIngressACME        = control.IngressACMEAction
 
 	// CD (control.AppCDChange / AppOverrideChange).
 	ActionSyncApp         = "sync-app"

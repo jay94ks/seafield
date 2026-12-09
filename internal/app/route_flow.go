@@ -39,7 +39,7 @@ type routeFlowReply struct {
 	PacketReady bool                         `json:",omitempty"`
 }
 
-// The caller holds routeMu. Reading back the original DB record precedes the
+// The caller holds routes.mu. Reading back the original DB record precedes the
 // publication signature, including when saveRouteCore had no changed bytes.
 func (r *Runtime) storedRouteFlowReceipt(ref services.ReferenceConsumer, flow services.RouteFlow) (services.RouteFlowReceipt, error) {
 	if r.Identity == nil || r.Identity.Public != ref.Local.Owner {
@@ -130,8 +130,8 @@ func (r *Runtime) observeRouteFlowForAdmission(ctx context.Context, caller [32]b
 		return nil, sfcp.ErrAdmission
 	}
 	until := time.Now().Add(routeFlowPermitDuration)
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
 	// This preliminary committed snapshot authorizes no effect or response. It
 	// selects the original journal/native to READ. The request obtains its own
 	// fresh quorum after those reads, before any flow write/signature/gate update.

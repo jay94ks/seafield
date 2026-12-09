@@ -26,7 +26,7 @@ func (a routeAdmissionAuthority) allows(ctx context.Context, owner [32]byte, ind
 		a.work.Reference.Local.Owner == owner && sameRouteWorkPermission(a.work, current)
 }
 
-// Caller holds routeMu. A current committed readback may only narrow/reject
+// Caller holds routes.mu. A current committed readback may only narrow/reject
 // the SAME request's fresh authority; it cannot renew its floor or deadline.
 func (r *Runtime) readRouteAdmissionAuthority(ctx context.Context, admission routeAdmissionAuthority, caller [32]byte) (cluster.View, control.ResourceProjection, control.RouteWork, error) {
 	var projection control.ResourceProjection

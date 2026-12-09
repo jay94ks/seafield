@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -16,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 type ContainerSessionRequest struct {
@@ -34,6 +36,9 @@ type ContainerSessionReply struct {
 	Supported bool
 	Target    *containerops.Target     `json:",omitempty"`
 	Status    *containerops.ExecStatus `json:",omitempty"`
+	// Refusal says why a "denied" or "unavailable" reply refused, when the
+	// session may know (containerTargetRefusal).
+	Refusal *api.Refusal `json:",omitempty"`
 }
 
 func (r ContainerSessionReply) valid() bool {
@@ -42,10 +47,13 @@ func (r ContainerSessionReply) valid() bool {
 	}
 	switch r.Code {
 	case "ready":
-		return r.Supported && r.Target != nil && r.Target.Valid() && r.Status == nil
+		return r.Supported && r.Target != nil && r.Target.Valid() && r.Status == nil && r.Refusal == nil
 	case "ok":
-		return r.Supported && !(r.Target != nil && r.Status != nil)
+		return r.Supported && !(r.Target != nil && r.Status != nil) && r.Refusal == nil
 	case "denied", "unavailable", "target-changed", "unsupported", "conflict":
+		if r.Refusal != nil && !r.Refusal.Valid() {
+			return false
+		}
 		return !r.Supported && r.Target == nil && r.Status == nil
 	}
 	return false
@@ -105,7 +113,7 @@ func (s Service) handleContainerSession(ctx context.Context, conn *sfcp.Session,
 	if err != nil || !q.valid() || envelope.Session == nil {
 		return respond("denied")
 	}
-	binding, err := s.binding(conn, frame.Kind, envelope)
+	binding, err := s.streamBinding(conn, frame.Kind, envelope)
 	if err != nil || binding.key != envelope.Session.Key {
 		return respond("denied")
 	}
@@ -139,6 +147,9 @@ func (s Service) handleContainerSession(ctx context.Context, conn *sfcp.Session,
 		}
 		if q.Method == "resolve" {
 			target, err := s.ContainerPlanner(admit, control.ContainerSessionPlan{Session: *envelope.Session, Tenant: q.Tenant, Selection: q.Selection, Spec: *q.Spec})
+			if why := containerTargetRefusal(err, q.Tenant, q.Selection); why != nil {
+				return containerSessionReply(stream, frame, digest, ContainerSessionReply{Code: "unavailable", Refusal: why})
+			}
 			if err != nil {
 				return respond("denied")
 			}
@@ -155,6 +166,10 @@ func (s Service) handleContainerSession(ctx context.Context, conn *sfcp.Session,
 			return s.forwardContainerSession(ctx, conn, stream, frame, digest, envelope, binding, q)
 		}
 		status, err := s.ContainerExecObserver(admit, *envelope.Session, *q.Intent)
+		var expired *containerops.ExecRecordExpiredError
+		if errors.As(err, &expired) {
+			return containerSessionReply(stream, frame, digest, ContainerSessionReply{Code: "unavailable", Refusal: &api.Refusal{Code: containerops.ExecRecordExpired, Reason: expired.Error()}})
+		}
 		if err != nil {
 			return respond("unavailable")
 		}
@@ -181,7 +196,9 @@ func (s Service) handleContainerSession(ctx context.Context, conn *sfcp.Session,
 	}
 	owner, err := s.resourceOwner(v.State, i.Target.Node, i.Target.Owner)
 	if err != nil {
-		return respond("denied")
+		// The planner above allowed this session on the target: say that
+		// its server is the reason.
+		return containerSessionReply(stream, frame, digest, ContainerSessionReply{Code: "denied", Refusal: containerOwnerRefusal(q.Tenant, i.Target.Node)})
 	}
 	if owner != s.Self.Public {
 		return s.forwardContainerSession(ctx, conn, stream, frame, digest, envelope, binding, q)
@@ -193,6 +210,7 @@ func (s Service) handleContainerSession(ctx context.Context, conn *sfcp.Session,
 	if err != nil {
 		return err
 	}
+	channel.renewal = s.streamRenewal(*envelope.Session)
 	defer channel.releaseContext()
 	return s.ContainerRunner(channel.Context(), *envelope.Session, i, channel)
 }
@@ -273,7 +291,7 @@ func (c Client) containerSessionExchange(ctx context.Context, peer sfcp.Peer, re
 			return nil, reply, err
 		}
 		if reply.Code != "ok" {
-			return nil, reply, &Error{Code: reply.Code, Phase: sfcp.Completed}
+			return nil, reply, &Error{Code: reply.Code, Phase: sfcp.Completed, Refusal: reply.Refusal}
 		}
 		return nil, reply, nil
 	}
@@ -324,4 +342,10 @@ func (c Client) ContainerExecStatus(ctx context.Context, peer sfcp.Peer, session
 		return containerops.ExecStatus{}, sfcp.ErrFrame
 	}
 	return *reply.Status, nil
+}
+
+// containerOwnerRefusal explains an open whose target's server is not a
+// current member, to a session the planner allowed on that target.
+func containerOwnerRefusal(tenant, node string) *api.Refusal {
+	return &api.Refusal{Code: api.RefuseNotRunning, Reason: "the server that runs this container is not a current member now; check sfcli node list", Target: &api.RefusalTarget{Tenant: tenant, Kind: "node", Name: node}}
 }

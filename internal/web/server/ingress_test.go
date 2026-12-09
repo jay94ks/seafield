@@ -49,6 +49,10 @@ func TestIngressScreens(t *testing.T) {
 		"response": 503, "reason": "x"}); code != 422 {
 		t.Fatalf("all sources: %d %v", code, out)
 	}
+	if code, out := f.do("POST", "/api/v1/ingress/blocks", map[string]any{"opId": op(), "scope": map[string]any{"kind": "source", "sources": []string{"192.0.2.10/32"}},
+		"response": 403, "reason": "x"}); code != 422 || errCode(out) != "source-needs-tenant" {
+		t.Fatalf("source without tenant: %d %v", code, out)
+	}
 	rs := map[string]any{"kind": "route", "tenant": "shop", "app": "php-shop", "node": "node-a", "host": route["host"], "prefix": route["prefix"]}
 	for _, bad := range []map[string]any{{"minutes": -5}, {"untilMidnight": true}, {"until": "2000-01-01T00:00:00+09:00"}, {"until": "tomorrow"}} {
 		body := map[string]any{"opId": op(), "scope": rs, "response": 503, "reason": "x"}
@@ -151,30 +155,15 @@ func TestIngressSettings(t *testing.T) {
 		t.Fatalf("stale gateways: %v", out)
 	}
 
-	bal := map[string]any{"method": "hash", "hashKey": "cookie:session", "retry": 1, "fallback": "default",
-		"rules": []map[string]any{{"kind": "header", "name": "x-canary", "op": "equals", "value": "1", "group": "track=canary"}}}
-	if code, out := f.do("PUT", "/api/v1/t/shop/apps/php-shop/ingress/balance", map[string]any{"opId": op(), "route": "shop-root",
-		"balance": map[string]any{"method": "fastest"}}); code != 422 {
-		t.Fatalf("bad balance: %d %v", code, out)
-	}
-	code, out = f.do("PUT", "/api/v1/t/shop/apps/php-shop/ingress/balance", map[string]any{"opId": op(), "route": "shop-root", "balance": bal})
-	if opState(t, code, out) != "applied" {
-		t.Fatalf("balance: %d %v", code, out)
-	}
-	_, app := f.do("GET", "/api/v1/t/shop/apps/php-shop/ingress", nil)
-	if bh := app["balanceHistory"].([]any); len(bh) != 1 || !strings.Contains(fmt.Sprint(bh[0].(map[string]any)["what"]), "→ hash") || bh[0].(map[string]any)["route"] != "shop-root" {
-		t.Fatalf("balanceHistory: %v", bh)
-	}
-	inst := app["instance"].(map[string]any)
-	if rt := inst["routes"].([]any)[0].(map[string]any); rt["balanceRevision"] != float64(1) || rt["originalBalance"] == nil || rt["balance"].(map[string]any)["method"] != "hash" {
-		t.Fatalf("route balance: %v", rt)
+	if code, _ := f.do("PUT", "/api/v1/t/shop/apps/php-shop/ingress/balance", map[string]any{"opId": op(), "route": "shop-root"}); code != 404 {
+		t.Fatalf("balance is a tree slot now: %d", code)
 	}
 
 	code, out = f.do("POST", "/api/v1/t/shop/apps/php-shop/ingress/drain", map[string]any{"opId": op(), "drainSeconds": 60})
 	if opState(t, code, out) != "applied" {
 		t.Fatalf("drain: %d %v", code, out)
 	}
-	_, app = f.do("GET", "/api/v1/t/shop/apps/php-shop/ingress", nil)
+	_, app := f.do("GET", "/api/v1/t/shop/apps/php-shop/ingress", nil)
 	if inst := app["instance"].(map[string]any); inst["drainRevision"] != float64(1) || inst["drainDeadline"] == nil || inst["draining"] != true {
 		t.Fatalf("drained: %v", inst)
 	}
@@ -188,10 +177,10 @@ func TestIngressSettings(t *testing.T) {
 	for _, it := range h["items"].([]any) {
 		acts = append(acts, it.(map[string]any)["action"].(string))
 	}
-	if s := strings.Join(acts, ","); !strings.HasPrefix(s, "undrain-ingress,drain-ingress,set-ingress-balance,set-node-gateways") {
+	if s := strings.Join(acts, ","); !strings.HasPrefix(s, "undrain-ingress,drain-ingress,set-node-gateways") {
 		t.Fatalf("history: %s", s)
 	}
-	if first := h["items"].([]any)[3].(map[string]any); first["by"] != "admin" || first["request"] == "" || first["detail"] == nil {
+	if first := h["items"].([]any)[2].(map[string]any); first["by"] != "admin" || first["request"] == "" || first["detail"] == nil {
 		t.Fatalf("history row: %v", first)
 	}
 	if code, _ := f.do("GET", "/api/v1/ingress/history?app=php-shop", nil); code != 400 {

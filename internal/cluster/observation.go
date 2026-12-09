@@ -103,10 +103,44 @@ func (e *Engine) observeRaft() error {
 				}
 				e.observations.events = next
 				e.observations.mu.Unlock()
+				e.signalLeaderChange()
+				if hook := e.leaderHook.Load(); hook != nil {
+					(*hook)()
+				}
 			}
 		}
 	}()
 	return nil
+}
+
+// leaderChanged is closed at the next SDK role or leader change.
+func (e *Engine) leaderChanged() <-chan struct{} {
+	e.leaderSignalMu.Lock()
+	defer e.leaderSignalMu.Unlock()
+	if e.leaderSignal == nil {
+		e.leaderSignal = make(chan struct{})
+	}
+	return e.leaderSignal
+}
+
+func (e *Engine) signalLeaderChange() {
+	e.leaderSignalMu.Lock()
+	if e.leaderSignal != nil {
+		close(e.leaderSignal)
+		e.leaderSignal = nil
+	}
+	e.leaderSignalMu.Unlock()
+}
+
+// OnLeaderChange sets f to run after each SDK role or leader change. f
+// must not block (it runs on the observer goroutine); the observer itself
+// may drop changes, so a waiter still bounds its wait (event-wait W2).
+func (e *Engine) OnLeaderChange(f func()) {
+	if f == nil {
+		e.leaderHook.Store(nil)
+		return
+	}
+	e.leaderHook.Store(&f)
 }
 
 func (e *Engine) ElectionObservations() ([]ElectionObservation, uint64) {

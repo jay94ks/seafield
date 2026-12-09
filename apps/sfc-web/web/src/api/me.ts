@@ -3,6 +3,7 @@
 // 내 계정 › 열린 세션 · 최근 로그인 (docs/reference/web-api/48-own-logins.md, 49-own-sessions.md).
 // 기록은 각 노드(sfcd)가 남기고 답하는 노드가 합친다. 답하지 않은 노드는 missing.
 import { api, q } from './client';
+import { tr } from '../i18n';
 
 export interface OwnLogin {
   at: string;
@@ -47,7 +48,7 @@ export const ownLogins = (after?: string, signal?: AbortSignal) =>
 export const ownSessions = (signal?: AbortSignal) => api.get<{ items: OwnSession[] | null; missing?: string[] | null }>('/me/sessions', signal).then((r) => ({ items: r.items ?? [], missing: r.missing ?? [] }));
 export const sessionPath = (id: string) => `/me/sessions/${encodeURIComponent(id)}`;
 
-export const LOGIN_METHOD: Record<string, string> = { password: '비밀번호', token: 'API 토큰', 'private-key': '개인키', key: '개인키' };
+export const LOGIN_METHOD: Record<string, string> = { password: tr('비밀번호'), token: tr('API 토큰'), 'private-key': tr('개인키'), key: tr('개인키') };
 
 /** user agent → 'Chrome · Windows' · 'sfcli CLI'. 모르면 그대로 짧게 */
 export function clientText(ua?: string): string {

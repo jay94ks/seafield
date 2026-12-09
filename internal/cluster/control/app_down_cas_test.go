@@ -39,7 +39,7 @@ func signedDownCAS(t *testing.T, f *backupCoreFixture, id string, expected, root
 	}
 	op := UserOperation{Schema: 1, Session: f.session, At: 11, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: root, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	c, err := op.Command()
+	c, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestAppDownCASPreservesTargetAcrossObservationAndUnrelatedRoot(t *testing.T
 	payload.Operation = "replacement-down"
 	conflict.Change.Payload, _ = json.Marshal(payload)
 	conflict.Signature = ed25519.Sign(f.admin, OperationBytes(conflict))
-	changed, err := conflict.Command()
+	changed, err := conflict.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,11 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
+	"gopkg.in/yaml.v3"
 )
 
 // Standalone containers (REQ-29, UI-3E·3F). sfcd owns the definition,
@@ -38,14 +42,11 @@ type standaloneView struct {
 	Owner          string `json:"owner"`
 	OwnerName      string `json:"ownerName,omitempty"`
 	Revision       uint64 `json:"revision"`
-	// WorkloadRevision: expected of PATCH .../ingress.
+	// WorkloadRevision: the container's inventory revision.
 	WorkloadRevision uint64 `json:"workloadRevision"`
 	// CD: a kept standalone's automatic deployment (the apps[].cd shape),
 	// handled under /t/{t}/standalone/{name}/cd.
-	CD *sfc.AppCD `json:"cd,omitempty"`
-	// Routes: the definition's x-sfc.ingress routes, each with its id
-	// (route-N by place when the document names none).
-	Routes       []standaloneRouteView  `json:"routes"`
+	CD           *sfc.AppCD             `json:"cd,omitempty"`
 	Generation   uint64                 `json:"generation"`
 	YAML         string                 `json:"yaml"`
 	CreatedAt    int64                  `json:"createdAt"`
@@ -148,7 +149,7 @@ func viewStandalone(v sfc.StandaloneView, names map[string]string) standaloneVie
 	return standaloneView{Name: v.Name, Tenant: v.Tenant, Lifetime: v.Lifetime, Mode: v.Mode, Image: v.Image, Node: v.Node, State: v.State,
 		ExitCode: v.ExitCode, Restarts: v.Restarts, RestartPolicy: v.RestartPolicy, ExpiresAt: v.ExpiresAt, GraceSeconds: v.GraceSeconds,
 		DisconnectedAt: v.DisconnectedAt, Connections: v.Connections, Owner: v.Owner, OwnerName: names[v.Owner], Revision: v.Revision,
-		WorkloadRevision: v.WorkloadRevision, CD: v.CD, Routes: standaloneRoutes(v.Document),
+		WorkloadRevision: v.WorkloadRevision, CD: v.CD,
 		Generation: v.Generation, YAML: string(v.Document), CreatedAt: v.CreatedAt, EndedAt: v.EndedAt, ObservedAt: v.ObservedAt, Selection: v.Selection}
 }
 
@@ -183,4 +184,37 @@ func (s *Server) handleStandaloneGet(w http.ResponseWriter, r *http.Request, ws 
 		}
 		return map[string]any{"item": s.viewStandalone(v, ownerNames(ctx, c, ws, tenant))}, nil
 	})
+}
+
+// standaloneRouteView is one x-sfc.ingress line of a standalone definition,
+// read only (the routes tab moves to the ingress tree read, web daemon D.4).
+// ID is the line's place (route-N); Prefix carries the line's path.
+type standaloneRouteView struct {
+	ID      string           `json:"id"`
+	Node    string           `json:"node"`
+	Host    string           `json:"host"`
+	Prefix  string           `json:"prefix,omitempty"`
+	Service string           `json:"service,omitempty"`
+	Port    uint16           `json:"port,omitempty"`
+	Network string           `json:"network,omitempty"`
+	Health  string           `json:"health,omitempty"`
+	Gateway string           `json:"gateway,omitempty"`
+	Balance *ingress.Balance `json:"balance,omitempty"`
+}
+
+func standaloneRoutes(doc []byte) []standaloneRouteView {
+	var d struct {
+		X struct {
+			Ingress *deployment.IngressDeclaration `yaml:"ingress"`
+		} `yaml:"x-sfc"`
+	}
+	out := []standaloneRouteView{}
+	if yaml.Unmarshal(doc, &d) != nil || d.X.Ingress == nil {
+		return out
+	}
+	for i, r := range d.X.Ingress.Routes {
+		out = append(out, standaloneRouteView{ID: "route-" + strconv.Itoa(i+1), Node: r.Node, Host: r.Host, Prefix: r.Path, Service: r.Service, Port: r.Port,
+			Network: r.Network, Health: r.HealthPath, Gateway: r.Gateway, Balance: r.Balance})
+	}
+	return out
 }

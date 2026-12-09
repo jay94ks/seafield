@@ -37,25 +37,45 @@ const (
 
 type incidentWatch struct {
 	running atomic.Bool
-	mu      sync.Mutex // ws, last
+	mu      sync.Mutex // ws, last, started
 	ws      *webSession
 	last    time.Time
+	started time.Time // the running round's start
 }
+
+// incidentRoundLimit bounds one round: an sfcd call that never answers
+// ends the round instead of stopping the watcher (and so the alerts).
+const incidentRoundLimit = 2 * time.Minute
 
 // incidentTick starts a watch round when one is due and none is running.
 func (s *Server) incidentTick(ctx context.Context) {
 	s.watch.mu.Lock()
-	due := s.now().Sub(s.watch.last) >= incidentWatchEvery
+	now := s.now()
+	due := now.Sub(s.watch.last) >= incidentWatchEvery
 	if due {
-		s.watch.last = s.now()
+		s.watch.last = now
 	}
+	started := s.watch.started
 	s.watch.mu.Unlock()
-	if !due || !s.watch.running.CompareAndSwap(false, true) {
+	if !due {
 		return
 	}
+	if !s.watch.running.CompareAndSwap(false, true) {
+		// A round that does not end reads no events: as blind as a
+		// watcher that does not run.
+		if now.Sub(started) >= opsAlertBlindAfter {
+			s.opsAlertBlind(ctx, "stuck")
+		}
+		return
+	}
+	s.watch.mu.Lock()
+	s.watch.started = now
+	s.watch.mu.Unlock()
 	go func() {
 		defer s.watch.running.Store(false)
-		s.watchOnce(ctx)
+		rctx, cancel := context.WithTimeout(ctx, incidentRoundLimit)
+		defer cancel()
+		s.watchOnce(rctx)
 	}()
 }
 
@@ -99,25 +119,39 @@ func (s *Server) watchOnce(ctx context.Context) {
 		return
 	}
 	read := false // events were read this round: the reading goes on
+	var ws *webSession
+	notAdmin := false
 	save := func(state, msg string) {
 		if state != "running" && !(state == "stopped" && read) {
 			st.Since = nil
+			if st.State != state || st.Error != msg {
+				s.log.Warn("incident watcher", "state", state, "error", msg)
+			}
 		}
 		st.State, st.Error, st.At = state, msg, now
 		if err := s.opt.Store.PutIncidentWatcher(st); err != nil {
 			s.log.Error("incident watcher", "err", err)
 		}
+		// Operations alerts read the same events: "stopped" with the
+		// events read is the incident response off, not a blind watcher.
+		alerts := state
+		if state == "stopped" && read {
+			alerts = "running"
+		}
+		if notAdmin && alerts == "running" {
+			// Cluster and other tenants' events stay out of sight: the
+			// alerts cannot be trusted to see a node go down.
+			alerts = "not-admin"
+		}
+		s.opsAlertWatch(ctx, ws, alerts)
 	}
-	// CD and ingress webhooks need the events even with incident response
-	// off.
+	// Operations alerts (ops_alerts.go) need the events always, so the
+	// rounds run with incident response off too; CD and ingress webhooks
+	// and the ACME responder ride on them.
 	incidentsOff := cluster.Level == incidentOff
-	if incidentsOff && !s.cdHooksActive() && !s.ingressHooksActive() && !s.acmeAutoActive() {
-		s.dropWatchSession()
-		save("stopped", "")
-		return
-	}
-	ws, err := s.watchSession(ctx)
+	ws, err = s.watchSession(ctx)
 	if err != nil {
+		ws = nil
 		code := automationErrorCode(err)
 		state := "login-failed"
 		if code == ErrAutomationMissing {
@@ -130,6 +164,7 @@ func (s *Server) watchOnce(ctx context.Context) {
 	// only on events after it (not on a backlog after a first read, a
 	// cursor reset or a stop).
 	watched := maps.Clone(st.Since)
+	readAt := st.ReadAt
 	events, err := s.readIncidentEvents(ctx, ws, st)
 	var se *sfc.Error
 	if errors.As(err, &se) && (se.Code == sfc.CodeSessionExpired || se.Code == sfc.CodeClosed) {
@@ -151,10 +186,14 @@ func (s *Server) watchOnce(ctx context.Context) {
 			return
 		}
 		s.dropWatchSession()
+		if st.State != "login-failed" {
+			s.log.Warn("incident watcher: events", "err", err)
+		}
 		save("login-failed", automationErrorCode(err))
 		return
 	}
 	read = true
+	st.ReadAt = now
 	cut := now.Add(-incidentRecentKeep)
 	keep := func(x store.IncidentSignal) bool {
 		if incidentRules[x.Kind].Scope == "app" {
@@ -169,9 +208,18 @@ func (s *Server) watchOnce(ctx context.Context) {
 		}
 	}
 	st.Recent = recent
+	notAdmin = !ws.user.SystemAdmin
 	for _, e := range events {
-		if at := time.Unix(e.Time, 0); at.After(cut) && freshEvent(watched, e.Tenant, at) {
-			s.ingressEvent(e)
+		if at := time.Unix(e.Time, 0); at.After(cut) {
+			fresh := freshEvent(watched, e.Tenant, at)
+			if fresh {
+				s.ingressEvent(e)
+			}
+			// Alerts also take what came after the last read when the
+			// reading broke (a cursor reset, a login that failed).
+			if fresh || !readAt.IsZero() && !at.Before(readAt.Truncate(time.Second)) {
+				s.opsAlertEvent(ctx, ws, e)
+			}
 		}
 		if strings.HasPrefix(e.Kind, "cd-") {
 			if at := time.Unix(e.Time, 0); at.After(cut) && freshEvent(watched, e.Tenant, at) {
@@ -206,10 +254,14 @@ func (s *Server) watchOnce(ctx context.Context) {
 	s.ingressPoll(ctx, ws)
 	s.ingressDue(now)
 	s.acmeAutoPoll(ctx, ws)
+	s.dnsTreePoll(ctx, ws)
+	s.clusterRecordsPoll(ctx, ws)
+	s.rolloutPoll(ctx, ws)
 	s.acmeResponderSync(ctx, ws)
 	s.vpsDNSPoll(ctx, ws)
 	s.ownedWarnPoll(ctx, ws)
 	s.providerWarnPoll(ctx, ws)
+	s.opsAlertCheck(ctx, ws)
 	if incidentsOff {
 		save("stopped", "")
 		return
@@ -286,6 +338,14 @@ func (s *Server) readIncidentEvents(ctx context.Context, ws *webSession, st *sto
 				}
 				for _, it := range p.Items {
 					out = append(out, eventOf(it))
+				}
+				if p.Gap {
+					// One gap can show on two pages (and so two rounds):
+					// one note for it.
+					if s.now().Sub(st.GapAt) > 2*incidentWatchEvery {
+						s.log.Warn("incident watcher: events may be missing (source gap)", "scope", t)
+					}
+					st.GapAt = s.now()
 				}
 				cur = p.Cursor
 				if !p.More {
@@ -446,6 +506,12 @@ func (s *Server) buildIncidentAction(ctx context.Context, ws *webSession, a *inc
 // hours and under the hourly limits → run now as the automation account;
 // high → refused; otherwise ask a person.
 func (s *Server) decideIncident(ctx context.Context, ws *webSession, in *store.Incident, cluster *store.IncidentPolicy, app *store.AppIncidentPolicy, now time.Time, v incidentVerdict) {
+	// The AI steps before this took time and stamped their rows with the
+	// clock then: the decision's rows come after them, not at the round's
+	// start.
+	if t := s.now(); t.After(now) {
+		now = t
+	}
 	if len(in.Candidates) == 0 {
 		note := ph("incident.no-candidates")
 		in.Decision = store.IncidentDecision{Kind: decisionNone, At: now, NoteText: &note}

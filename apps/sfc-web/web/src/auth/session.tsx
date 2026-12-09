@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, apiEvents, ApiError, markBackground } from '../api/client';
 import { refreshAll } from '../lib/usePoll';
+import { subscribeLive } from '../lib/live';
 import type { CredentialChallengeReply, CredentialMethod, SessionView } from '../api/types';
 import type { DKeyChallenge, DKeyLoginReply, DSession } from '../api/dto';
 import { toSession } from '../api/endpoints';
@@ -10,6 +11,7 @@ import { clearAllDrafts } from '../lib/drafts';
 import { decodeBase64, forgetKey, sign, unlockKey, type StoredKey } from './keystore';
 import { clearAccountLang } from '../i18n';
 import { checkApproval } from './approval';
+import { tr } from '../i18n';
 
 interface AuthState {
   session: SessionView | null;
@@ -18,12 +20,15 @@ interface AuthState {
   expired: boolean;
   /** sfcd 연결이 끊긴 상태. 끊긴 동안 스스로 다시 묻고, 되면 저절로 풀린다 */
   disconnected: boolean;
+  /** 끊긴 뒤 다시 물어본 횟수(실패한 것). 다시 이어지면 0 */
+  retries: number;
   tenant: string;
   setTenant: (t: string) => void;
   refresh: () => Promise<void>;
-  loginCredential: (username: string, method: CredentialMethod, secret: string) => Promise<void>;
+  /** extend: 지금 로그인을 연장한다(쿠키를 그대로 두고 challenge에 extend:true, web-api 03) */
+  loginCredential: (username: string, method: CredentialMethod, secret: string, extend?: boolean) => Promise<void>;
   /** username은 이번에 로그인할 사용자. 같은 키를 여러 사용자가 쓸 수 있어 키에 적힌 이름과 다를 수 있다. */
-  loginKey: (key: StoredKey, passphrase: string, username: string) => Promise<void>;
+  loginKey: (key: StoredKey, passphrase: string, username: string, extend?: boolean) => Promise<void>;
   logout: () => Promise<void>;
   /** '다시 확인': 기다리지 않고 지금 sfcd 연결을 묻는다. 되면 풀고 화면을 다시 읽는다 */
   clearDisconnected: () => void;
@@ -97,11 +102,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  // 클러스터 표시 이름이 바뀌면 모든 로그인에게 온다: 세션을 다시 읽는다 (web-api 56 cluster-name)
+  useEffect(() => subscribeLive({ match: (r) => r.kind === 'cluster-name', onRefs: () => void refresh(), onResync: () => void refresh() }), [refresh]);
+
   // sfcd 연결이 끊기면(disconnected) 세션 조회로 다시 묻는다. /auth/session은 sfcd를 거치므로 되면 연결이 돌아온 것이다.
   // 돌아오면 띠를 내리고 모든 화면을 한 번 다시 읽는다. 새로고침하지 않아도 된다.
   const [recheck, setRecheck] = useState(0);
+  const [retries, setRetries] = useState(0);
   useEffect(() => {
-    if (!disconnected) return;
+    if (!disconnected) {
+      setRetries(0);
+      return;
+    }
     let tries = 0;
     let stop = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -117,6 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (stop || (e as Error).name === 'AbortError') return;
         // 세션이 끝났으면 재로그인 다이얼로그가 맡는다
         if (e instanceof ApiError && e.status === 401) return;
+        setRetries((n) => n + 1);
         timer = setTimeout(probe, recheckDelay(++tries));
       }
     };
@@ -152,36 +165,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(t);
   }, [session]);
 
+  // 같은 브라우저의 다른 탭: 한 탭에서 로그인을 연장(다시 로그인)하면 쿠키가 같으니 다른 탭도 세션을 다시 읽어 띠를 닫는다
+  const chan = useRef<BroadcastChannel>();
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    // 채널은 이 effect에서 만들고 같은 effect에서 닫는다 (StrictMode에서 두 번 돌아도 닫힌 채널을 쓰지 않게)
+    const c = new BroadcastChannel('sfc.session');
+    c.onmessage = (e) => {
+      if (e.data === 'renewed') void refresh();
+    };
+    chan.current = c;
+    return () => {
+      if (chan.current === c) chan.current = undefined;
+      c.close();
+    };
+  }, [refresh]);
+  const renewed = useCallback(() => {
+    try {
+      chan.current?.postMessage('renewed');
+    } catch {
+      /* 다른 탭은 다음 조회 때 맞춘다 */
+    }
+  }, []);
+
   const loginCredential = useCallback(
-    async (username: string, method: CredentialMethod, secret: string) => {
+    async (username: string, method: CredentialMethod, secret: string, extend = false) => {
       // 확인 문구(ticket)는 sfcd 연결에 묶여 있고 연결은 30초 쉬면 닫힌다. 입력을 다 받은 뒤 곧바로 잇는다.
-      const ch = await api.post<CredentialChallengeReply>('/auth/credential/challenge', { username, method });
+      const ch = await api.post<CredentialChallengeReply>('/auth/credential/challenge', extend ? { username, method, extend: true } : { username, method });
       adopt(toSession(await api.post<DSession>('/auth/credential/login', { ticketId: ch.ticketId, secret })));
       setSessionKey(undefined);
+      renewed();
     },
-    [adopt],
+    [adopt, renewed],
   );
 
   const loginKey = useCallback(
-    async (key: StoredKey, passphrase: string, username: string) => {
+    async (key: StoredKey, passphrase: string, username: string, extend = false) => {
       // 키를 먼저 풀어 둔다. 확인 문구를 받은 뒤에는 곧바로 서명해 보낸다(연결 30초 제한).
       const priv = await unlockKey(key, passphrase);
       try {
-        const ch = await api.post<DKeyChallenge>('/auth/key/challenge', { username, publicKey: key.publicKey });
+        const ch = await api.post<DKeyChallenge>('/auth/key/challenge', extend ? { username, publicKey: key.publicKey, extend: true } : { username, publicKey: key.publicKey });
         // 서명 전에 확인 문구가 고른 계정·키의 것인지 본다.
-        if (ch.ticket.username !== username) throw new Error('웹 서버가 다른 계정의 확인 문구를 보냈습니다. 서명하지 않았습니다.');
-        if (ch.ticket.userKey && ch.ticket.userKey.toLowerCase() !== key.publicKey.toLowerCase()) throw new Error('웹 서버가 다른 키의 확인 문구를 보냈습니다. 서명하지 않았습니다.');
-        if (ch.ticket.deadline * 1000 <= Date.now()) throw new Error('확인 문구가 이미 만료됐습니다.');
+        if (ch.ticket.username !== username) throw new Error(tr('웹 서버가 다른 계정의 확인 문구를 보냈습니다. 서명하지 않았습니다.'));
+        if (ch.ticket.userKey && ch.ticket.userKey.toLowerCase() !== key.publicKey.toLowerCase()) throw new Error(tr('웹 서버가 다른 키의 확인 문구를 보냈습니다. 서명하지 않았습니다.'));
+        if (ch.ticket.deadline * 1000 <= Date.now()) throw new Error(tr('확인 문구가 이미 만료됐습니다.'));
         // 서명할 원문이 로그인 증명 도메인(sfc-user-key-proof-1\0)인지 본다. 다른 용도의 바이트에는 서명하지 않는다.
         const proof = decodeBase64(ch.proof);
         const domain = new TextEncoder().encode('sfc-user-key-proof-1\0');
-        if (proof.length <= domain.length || domain.some((b, i) => proof[i] !== b)) throw new Error('웹 서버가 로그인 증명이 아닌 바이트에 서명을 요청했습니다. 서명하지 않았습니다.');
+        if (proof.length <= domain.length || domain.some((b, i) => proof[i] !== b)) throw new Error(tr('웹 서버가 로그인 증명이 아닌 바이트에 서명을 요청했습니다. 서명하지 않았습니다.'));
         const signature = await sign(priv, proof);
         const r = await api.post<DKeyLoginReply | DSession>('/auth/key/login', { ticketId: ch.ticketId, signature });
         // 예전 데몬은 여기서 바로 세션을 준다
         if (!('approve' in r && r.approve)) {
           adopt(toSession(r as DSession));
           setSessionKey(key.publicKey.toLowerCase());
+          renewed();
           return;
         }
         // R02: 발급된 세션을 이 키로 승인한다. 승인 도메인이고 내 키·이 세션의 것인지 본 뒤에만 서명한다.
@@ -190,11 +228,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const approveSig = await sign(priv, approval);
         adopt(toSession(await api.post<DSession>('/auth/key/approve', { ticketId: r.ticketId, signature: approveSig })));
         setSessionKey(key.publicKey.toLowerCase());
+        renewed();
       } finally {
         forgetKey(priv);
       }
     },
-    [adopt],
+    [adopt, renewed],
   );
 
   const logout = useCallback(async () => {
@@ -229,6 +268,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loading,
       expired,
       disconnected,
+      retries,
       tenant,
       setTenant,
       refresh,
@@ -237,21 +277,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       clearDisconnected,
     }),
-    [session, loading, expired, disconnected, tenant, setTenant, refresh, loginCredential, loginKey, logout, clearDisconnected],
+    [session, loading, expired, disconnected, retries, tenant, setTenant, refresh, loginCredential, loginKey, logout, clearDisconnected],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
 export function useAuth(): AuthState {
   const v = useContext(Ctx);
-  if (!v) throw new Error('AuthProvider 밖에서 useAuth를 불렀습니다.');
+  if (!v) throw new Error(tr('AuthProvider 밖에서 useAuth를 불렀습니다.'));
   return v;
 }
 
 /** 로그인된 화면에서만 쓴다. */
 export function useSession(): SessionView {
   const { session } = useAuth();
-  if (!session) throw new Error('로그인되지 않았습니다.');
+  if (!session) throw new Error(tr('로그인되지 않았습니다.'));
   return session;
 }
 

@@ -5,11 +5,17 @@ package control
 import (
 	"bytes"
 	"encoding/json"
+
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 )
 
 // validID reports whether s is a lower-case name: a letter, then letters,
 // digits or '-', at most 63 bytes.
 func validID(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}

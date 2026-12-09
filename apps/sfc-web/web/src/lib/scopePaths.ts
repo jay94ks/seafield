@@ -53,6 +53,8 @@ const RULES: Rule[] = [
   { v1: '/system/ops', v2: '/t/{T}/log', exact: true },
   { v1: '/system/ops', v2: '/t/{T}/log', v2admin: '/c/log' },
   { v1: '/system/audit', v2: '/c/log/web', exact: true, alias: true },
+  { v1: '/system/providers', v2: '/c/settings/providers' },
+  { v1: '/system/access', v2: '/c/settings/access' },
   { v1: '/system/ai', v2: '/c/settings/ai' },
   { v1: '/system/web', v2: '/c/settings', exact: true },
 ];
@@ -62,8 +64,10 @@ const V2_ONLY: Rule[] = [
   { v1: '/', v2: '/c', exact: true },
   { v1: '/', v2: '/t/{T}', exact: true },
   { v1: '/shared/networks/egress', v2: '/c/policy', exact: true },
+  { v1: '/shared/networks/upstreams', v2: '/c/policy/upstreams', exact: true },
   { v1: '/system/web', v2: '/c/backup', exact: true },
-  { v1: '/system/ops/changes', v2: '/c/log', exact: true },
+  // 클러스터 메뉴 '기록'은 내 작업부터 연다(검수 5회차 #9; 예전엔 관리 변경의 '변경 만들기'부터 열렸다)
+  { v1: '/system/ops', v2: '/c/log', exact: true },
 ];
 
 const segs = (p: string) => p.split('/').filter(Boolean);
@@ -156,3 +160,6 @@ export function switchTenantPath(pathname: string, to: string): string {
   const section = s[0] === 't' && s[2] ? `/${s[2]}` : '';
   return `/t/${encodeURIComponent(to)}${section}`;
 }
+
+/** 위쪽 범위 메뉴를 여는 사건(오류 화면 '없는 테넌트'의 '범위 바꾸기' 단추) */
+export const OPEN_SCOPE_EVENT = 'sfc:open-scope';

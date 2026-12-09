@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -26,6 +27,13 @@ type IsolationBridge struct {
 	Tenant, Device string
 	Prefixes       []netip.Prefix `json:",omitempty"`
 	Managed        bool           `json:",omitempty"`
+	// Network is everything of its tenant the Bridge's own network holds:
+	// its pools here and the other members' pools its TUN reaches. Another
+	// network of the same tenant is dropped like another tenant's, unless an
+	// open virtual bridge or a route lets it through (virtual-bridge.md 1:
+	// networks are apart without a bridge; lab B5 2026-12-07: a2↔a3 on one
+	// server). Empty (a spec written before it) keeps the tenant-wide rule.
+	Network []netip.Prefix `json:",omitempty"`
 }
 type IsolationTunnel struct {
 	Tenant, Device string
@@ -45,6 +53,7 @@ type IsolationSpec struct {
 	Bridges  []IsolationBridge
 	Routes   []IsolationRoute
 	Tunnels  []IsolationTunnel `json:",omitempty"`
+	Across   []IsolationAcross `json:",omitempty"`
 }
 
 func nativeDevice(name, prefix string) bool {
@@ -81,7 +90,7 @@ func NormalizeIsolation(s IsolationSpec) (IsolationSpec, error) {
 		}
 		for _, prior := range s.Prefixes[:i] {
 			if p.Tenant != prior.Tenant && p.Prefix.Overlaps(prior.Prefix) {
-				return s, ErrPolicy
+				return s, fmt.Errorf("%w: %s of tenant %s overlaps %s of tenant %s", ErrPolicy, p.Prefix, p.Tenant, prior.Prefix, prior.Tenant)
 			}
 		}
 	}
@@ -90,11 +99,25 @@ func NormalizeIsolation(s IsolationSpec) (IsolationSpec, error) {
 		var err error
 		s.Bridges[i].Prefixes, err = isolationPrefixes(s.Prefixes, s.Bridges[i].Tenant, s.Bridges[i].Prefixes)
 		if err != nil || s.Bridges[i].Managed && len(s.Bridges[i].Prefixes) == 0 {
+			return s, fmt.Errorf("%w: Bridge %s of tenant %s: prefixes %v are not its tenant's", ErrPolicy, s.Bridges[i].Device, s.Bridges[i].Tenant, s.Bridges[i].Prefixes)
+		}
+	}
+	for i := range s.Bridges {
+		b := &s.Bridges[i]
+		if len(b.Network) > 4096 {
 			return s, ErrPolicy
+		}
+		b.Network = slices.Clone(b.Network)
+		slices.SortFunc(b.Network, func(x, y netip.Prefix) int { return strings.Compare(x.String(), y.String()) })
+		b.Network = slices.Compact(b.Network)
+		for _, prefix := range b.Network {
+			if !prefix.IsValid() || prefix != prefix.Masked() || prefix.Bits() == 0 {
+				return s, ErrPolicy
+			}
 		}
 	}
 	s.Bridges = slices.CompactFunc(s.Bridges, func(a, b IsolationBridge) bool {
-		return a.Tenant == b.Tenant && a.Device == b.Device && a.Managed == b.Managed && slices.Equal(a.Prefixes, b.Prefixes)
+		return a.Tenant == b.Tenant && a.Device == b.Device && a.Managed == b.Managed && slices.Equal(a.Prefixes, b.Prefixes) && slices.Equal(a.Network, b.Network)
 	})
 	for i, b := range s.Bridges {
 		if b.Tenant == "" || !nativeDevice(b.Device, "md") || i > 0 && s.Bridges[i-1].Device == b.Device {
@@ -111,7 +134,7 @@ func NormalizeIsolation(s IsolationSpec) (IsolationSpec, error) {
 		t.Prefixes, err = isolationPrefixes(s.Prefixes, t.Tenant, t.Prefixes)
 		// A lone member's TUN has no routes: no prefix is allowed through it.
 		if err != nil || t.Tenant == "" || !nativeDevice(t.Device, "mt") {
-			return s, ErrPolicy
+			return s, fmt.Errorf("%w: TUN %s of tenant %s: prefixes %v are not its tenant's", ErrPolicy, t.Device, t.Tenant, t.Prefixes)
 		}
 	}
 	// A TUN device's name comes from its key and generation, not its route
@@ -178,6 +201,11 @@ func NormalizeIsolation(s IsolationSpec) (IsolationSpec, error) {
 			return s, ErrPolicy
 		}
 	}
+	across, err := normalizeIsolationAcross(s)
+	if err != nil {
+		return s, err
+	}
+	s.Across = across
 	return s, nil
 }
 
@@ -197,6 +225,10 @@ func DecodeIsolation(raw string) (IsolationSpec, error) {
 	return s, nil
 }
 
+// IsolationTableName is the nft table (inet family) that holds the tenant
+// isolation of owner, for messages and logs.
+func IsolationTableName(owner string) string { return isolationTable(owner) }
+
 func isolationTable(owner string) string {
 	h := sha256.Sum256([]byte("sfc-isolation-1\x00" + owner))
 	return "sfc_i_" + hex.EncodeToString(h[:16])
@@ -206,8 +238,8 @@ func IsolationExists(owner string) (bool, error) {
 	if _, err := NormalizeIsolation(IsolationSpec{Schema: 1, Owner: owner}); err != nil {
 		return false, err
 	}
-	c := &nftables.Conn{}
-	tables, err := c.ListTablesOfFamily(nftables.TableFamilyINet)
+	c := nftConn()
+	tables, err := nftRetry(func() ([]*nftables.Table, error) { return c.ListTablesOfFamily(nftables.TableFamilyINet) })
 	if err != nil {
 		return false, err
 	}
@@ -221,23 +253,32 @@ func IsolationExists(owner string) (bool, error) {
 
 // RemoveForeignIsolation deletes the inet sfc_i_ tables that belong to
 // another owner: what a cluster this server was in before (a re-initialized
-// cluster or a new node key) left behind. Only sfcd writes sfc_ tables and a
-// server runs one sfcd, so such a table has no owner left to remove it, and
-// its forward and input chains would keep dropping traffic of bridges that
-// no longer exist under the old names. It returns the names removed.
-func RemoveForeignIsolation(owner string) ([]string, error) {
-	if _, err := NormalizeIsolation(IsolationSpec{Schema: 1, Owner: owner}); err != nil {
-		return nil, err
+// cluster) left behind. Only sfcd writes sfc_ tables and a server runs one
+// sfcd, so such a table has no owner left to remove it, and its forward and
+// input chains would keep dropping traffic of bridges that no longer exist
+// under the old names. It returns the names removed.
+//
+// retained are the owners this sfcd still runs besides owner: the earlier
+// node keys whose original tasks stay (historical owners). Their tables are
+// kept. Lab 2026-12-01: jay2 got a new node key, the new owner's first
+// isolation removed the old key's table, and the old key's owner then failed
+// its readback on every pass.
+func RemoveForeignIsolation(owner string, retained ...string) ([]string, error) {
+	keep := map[string]bool{}
+	for _, o := range append([]string{owner}, retained...) {
+		if _, err := NormalizeIsolation(IsolationSpec{Schema: 1, Owner: o}); err != nil {
+			return nil, err
+		}
+		keep[isolationTable(o)] = true
 	}
-	c := &nftables.Conn{}
-	tables, err := c.ListTablesOfFamily(nftables.TableFamilyINet)
+	c := nftConn()
+	tables, err := nftRetry(func() ([]*nftables.Table, error) { return c.ListTablesOfFamily(nftables.TableFamilyINet) })
 	if err != nil {
 		return nil, err
 	}
-	mine := isolationTable(owner)
 	var removed []string
 	for _, table := range tables {
-		if strings.HasPrefix(table.Name, "sfc_i_") && table.Name != mine {
+		if strings.HasPrefix(table.Name, "sfc_i_") && !keep[table.Name] {
 			c.DelTable(table)
 			removed = append(removed, table.Name)
 		}
@@ -253,10 +294,15 @@ func RemoveForeignIsolation(owner string) ([]string, error) {
 
 func isolationRules(s IsolationSpec) tunnelFirewall {
 	table := &nftables.Table{Name: isolationTable(s.Owner), Family: nftables.TableFamilyINet}
-	f := tunnelFirewall{table: table, rules: map[string][]*nftables.Rule{}}
-	raw, _ := json.Marshal(s)
-	hash := sha256.Sum256(raw)
-	alias := []byte("sfc-isolation-1:" + hex.EncodeToString(hash[:]))
+	f := tunnelFirewall{table: table, rules: map[string][]*nftables.Rule{}, sets: isolationSets(s, table)}
+	alias := isolationShapeAlias(s)
+	tenants := isolationTenants(s)
+	tenantIndex := func(tenant string) int { return slices.Index(tenants, tenant) }
+	// foreign matches an address of another tenant than the one with own
+	// set index: in every tenant's set, not in its own.
+	foreign := func(own int, v6, destination bool, verdict expr.Any) []expr.Any {
+		return append(familyAddress(v6, destination), setLookup(isolationSetName("all", -1, v6), false), setLookup(isolationSetName("own", own, v6), true), verdict)
+	}
 	accept := nftables.ChainPolicyAccept
 	priority := nftables.ChainPriority(-10)
 	input := &nftables.Chain{Name: "input", Table: table, Type: nftables.ChainTypeFilter, Hooknum: nftables.ChainHookInput, Priority: &priority, Policy: &accept}
@@ -327,11 +373,24 @@ func isolationRules(s IsolationSpec) tunnelFirewall {
 					add(chain, rule...)
 				}
 			}
-			for _, prefix := range s.Prefixes {
-				if prefix.Tenant == b.Tenant {
-					continue
+			// An open virtual bridge's exceptions come before the other
+			// tenants' prefixes are dropped (virtual-bridge.md 6 nft).
+			for _, across := range s.Across {
+				if across.Bridge == b.Device {
+					for _, rule := range isolationAcrossRules(across, out, iface, prefixMatch) {
+						add(chain, rule...)
+					}
 				}
-				add(chain, append(prefixMatch(prefix.Prefix, out), &expr.Verdict{Kind: expr.VerdictDrop})...)
+			}
+			// Its tenant's other networks go the same way as other tenants.
+			if len(b.Network) > 0 {
+				for _, v6 := range []bool{false, true} {
+					rule := append(familyAddress(v6, out), setLookup(isolationSetName("own", tenantIndex(b.Tenant), v6), false), setLookup(isolationSetName("net", index, v6), true), &expr.Verdict{Kind: expr.VerdictDrop})
+					add(chain, rule...)
+				}
+			}
+			for _, v6 := range []bool{false, true} {
+				add(chain, foreign(tenantIndex(b.Tenant), v6, out, &expr.Verdict{Kind: expr.VerdictDrop})...)
 			}
 			if b.Managed {
 				for _, rule := range isolationManagedTraffic(s, b, out, iface, prefixMatch) {
@@ -358,19 +417,11 @@ func isolationRules(s IsolationSpec) tunnelFirewall {
 	// Local gateway/DNS addresses take INPUT rather than FORWARD. Aggregate
 	// by tenant so multiple local Bridges cannot veto each other's exact TUN
 	// exception, while a foreign source on an ordinary TUN is still denied.
-	var tenants []string
-	for _, b := range s.Bridges {
-		tenants = append(tenants, b.Tenant)
-	}
-	slices.Sort(tenants)
-	tenants = slices.Compact(tenants)
 	for index, tenant := range tenants {
 		chain := &nftables.Chain{Name: fmtIsolationChain("host_", index), Table: table}
 		f.chains = append(f.chains, chain)
-		for _, p := range s.Prefixes {
-			if p.Tenant == tenant {
-				add(input, append(prefixMatch(p.Prefix, true), &expr.Verdict{Kind: expr.VerdictJump, Chain: chain.Name})...)
-			}
+		for _, v6 := range []bool{false, true} {
+			add(input, append(familyAddress(v6, true), setLookup(isolationSetName("own", index, v6), false), &expr.Verdict{Kind: expr.VerdictJump, Chain: chain.Name})...)
 		}
 		for _, route := range s.Routes {
 			local := false
@@ -384,10 +435,8 @@ func isolationRules(s IsolationSpec) tunnelFirewall {
 				add(chain, append(iface(expr.MetaKeyIIFNAME, route.Device), match...)...)
 			}
 		}
-		for _, p := range s.Prefixes {
-			if p.Tenant != tenant {
-				add(chain, append(prefixMatch(p.Prefix, false), &expr.Verdict{Kind: expr.VerdictDrop})...)
-			}
+		for _, v6 := range []bool{false, true} {
+			add(chain, foreign(index, v6, false, &expr.Verdict{Kind: expr.VerdictDrop})...)
 		}
 		add(chain, &expr.Verdict{Kind: expr.VerdictReturn})
 	}
@@ -403,17 +452,35 @@ func fmtIsolationChain(prefix string, index int) string {
 }
 
 // InspectIsolation only reads this exact owner's table; it neither repairs an
-// absent table nor treats a foreign definition as an applied policy.
+// absent table nor treats a foreign definition as an applied policy. A table
+// sfcd wrote for exactly s in the per-prefix layout (before the sets) counts
+// as present: it enforces the same spec, and the next change replaces it.
 func InspectIsolation(s IsolationSpec) (bool, error) {
 	if err := canonicalIsolation(s); err != nil {
 		return false, err
 	}
-	_, table, err := lookupOwnedFirewall(isolationRules(s))
+	_, table, _, err := lookupIsolation(s)
 	return table != nil, err
 }
 
+// lookupIsolation finds owner's table as written for s: in the set layout,
+// or (legacy true) in the per-prefix one.
+func lookupIsolation(s IsolationSpec) (*nftables.Conn, *nftables.Table, bool, error) {
+	c, table, err := lookupOwnedFirewall(isolationRules(s))
+	if err == nil {
+		return c, table, false, nil
+	}
+	if lc, lt, ok := lookupLegacyIsolation(s); ok {
+		return lc, lt, true, nil
+	}
+	return nil, nil, false, err
+}
+
 // ApplyIsolation atomically replaces only the exact original/target table.
-// create is false for recovery of an already dispatched operation.
+// create is false for recovery of an already dispatched operation. When
+// only prefixes changed (the same Bridges, TUNs and exceptions), it adds and
+// deletes set elements in one batch and keeps the rules; otherwise it
+// replaces the table in one batch.
 func ApplyIsolation(ctx context.Context, previous *IsolationSpec, target IsolationSpec, create bool) error {
 	if err := canonicalIsolation(target); err != nil {
 		return err
@@ -423,33 +490,47 @@ func ApplyIsolation(ctx context.Context, previous *IsolationSpec, target Isolati
 			return err
 		}
 		if previous.Owner != target.Owner {
-			return ErrKernelOwnership
+			return fmt.Errorf("%w: isolation owner %s, previous %s", ErrKernelOwnership, target.Owner, previous.Owner)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	want := isolationRules(target)
-	c, table, err := lookupOwnedFirewall(want)
-	if err == nil && table != nil {
+	c, table, legacy, err := lookupIsolation(target)
+	if err == nil && table != nil && !legacy {
 		return nil
 	}
 	if err != nil {
 		if previous == nil {
 			return err
 		}
-		c, table, err = lookupOwnedFirewall(isolationRules(*previous))
+		c, table, legacy, err = lookupIsolation(*previous)
 		if err != nil {
 			return err
 		}
+		if table != nil && !legacy && bytes.Equal(isolationShapeAlias(*previous), isolationShapeAlias(target)) {
+			return applyIsolationSets(c, isolationRules(*previous), want, target)
+		}
 	}
 	if table == nil && (!create || previous != nil) {
-		return ErrKernelOwnership
+		return fmt.Errorf("%w: isolation table of %s is missing (create %v, previous %v)", ErrKernelOwnership, target.Owner, create, previous != nil)
 	}
+	return replaceIsolation(c, table, want, target)
+}
+
+// replaceIsolation deletes table (if any) and makes want, in one batch: one
+// kernel transaction, so no packet sees the chains empty.
+func replaceIsolation(c *nftables.Conn, table *nftables.Table, want tunnelFirewall, target IsolationSpec) error {
 	if table != nil {
 		c.DelTable(table)
 	}
 	c.AddTable(want.table)
+	for _, set := range want.sets {
+		if err := c.AddSet(set.set, set.elements); err != nil {
+			return err
+		}
+	}
 	for _, chain := range want.chains {
 		c.AddChain(chain)
 	}
@@ -460,9 +541,61 @@ func ApplyIsolation(ctx context.Context, previous *IsolationSpec, target Isolati
 			c.AddRule(rule)
 		}
 	}
-	if err := c.Flush(); err != nil {
+	if err := flushNFT(c); err != nil {
 		return err
 	}
+	return readbackIsolation(target)
+}
+
+// UpgradeIsolation replaces owner's table written for applied in the
+// per-prefix layout (before the sets) by the set layout, in one transaction,
+// on the first pass after an upgrade. It reports whether it replaced one; a
+// table already in the set layout, or none, is left as it is.
+func UpgradeIsolation(ctx context.Context, applied IsolationSpec) (bool, error) {
+	if err := canonicalIsolation(applied); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if _, _, err := lookupOwnedFirewall(isolationRules(applied)); err == nil {
+		return false, nil
+	}
+	c, table, ok := lookupLegacyIsolation(applied)
+	if !ok {
+		return false, nil
+	}
+	return true, replaceIsolation(c, table, isolationRules(applied), applied)
+}
+
+// applyIsolationSets moves the set elements from old to want in one batch
+// (one kernel transaction): the rules stay.
+func applyIsolationSets(c *nftables.Conn, old, want tunnelFirewall, target IsolationSpec) error {
+	changed := false
+	for i, set := range want.sets {
+		remove, add := elementDelta(old.sets[i].elements, set.elements)
+		if len(remove) != 0 {
+			if err := c.SetDeleteElements(set.set, remove); err != nil {
+				return err
+			}
+			changed = true
+		}
+		if len(add) != 0 {
+			if err := c.SetAddElements(set.set, add); err != nil {
+				return err
+			}
+			changed = true
+		}
+	}
+	if changed {
+		if err := flushNFT(c); err != nil {
+			return err
+		}
+	}
+	return readbackIsolation(target)
+}
+
+func readbackIsolation(target IsolationSpec) error {
 	present, err := InspectIsolation(target)
 	if !present {
 		return errors.Join(err, ErrKernelOwnership)
@@ -477,12 +610,12 @@ func RemoveIsolation(ctx context.Context, original IsolationSpec) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	c, table, err := lookupOwnedFirewall(isolationRules(original))
+	c, table, _, err := lookupIsolation(original)
 	if err != nil || table == nil {
 		return err
 	}
 	c.DelTable(table)
-	if err := c.Flush(); err != nil {
+	if err := flushNFT(c); err != nil {
 		return err
 	}
 	present, err := InspectIsolation(original)

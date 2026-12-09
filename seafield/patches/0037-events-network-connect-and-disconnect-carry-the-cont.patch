@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Mon, 30 Nov 2026 00:19:12 +0000
+Subject: [PATCH 37/40] events: network connect and disconnect carry the
+ container's org.sfc labels
+
+Container events already carry all container labels. Network connect and
+disconnect named only the container ID, so sfcd had to inspect the
+container to know which tenant, app and task it was (EN4). They now also
+carry the container's org.sfc.* labels; other labels stay out.
+
+diff --git a/daemon/container_operations.go b/daemon/container_operations.go
+index 300ed31..7d252d5 100644
+--- a/daemon/container_operations.go
++++ b/daemon/container_operations.go
+@@ -841,7 +841,7 @@ func (daemon *Daemon) connectToNetwork(ctx context.Context, cfg *config.Config,
+ 
+ 	ctr.NetworkSettings.Ports = getPortMapInfo(sb)
+ 
+-	daemon.LogNetworkEventWithAttributes(n, events.ActionConnect, map[string]string{"container": ctr.ID})
++	daemon.LogNetworkEventWithAttributes(n, events.ActionConnect, seafieldNetworkAttrs(ctr))
+ 	metrics.NetworkActions.WithValues("connect").UpdateSince(start)
+ 	return nil
+ }
+@@ -941,9 +941,7 @@ func (daemon *Daemon) tryDetachContainerFromClusterNetwork(network *libnetwork.N
+ 			}
+ 		}
+ 	}
+-	daemon.LogNetworkEventWithAttributes(network, events.ActionDisconnect, map[string]string{
+-		"container": ctr.ID,
+-	})
++	daemon.LogNetworkEventWithAttributes(network, events.ActionDisconnect, seafieldNetworkAttrs(ctr))
+ }
+ 
+ // normalizeNetMode checks whether the network mode references a network by a partial ID. In that case, it replaces the
+diff --git a/daemon/seafield_netevents.go b/daemon/seafield_netevents.go
+new file mode 100644
+index 0000000..6756a80
+--- /dev/null
++++ b/daemon/seafield_netevents.go
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package daemon
++
++import (
++	"strings"
++
++	"github.com/moby/moby/v2/daemon/container"
++)
++
++// seafieldNetworkAttrs is the attribute set of a network connect or
++// disconnect event for ctr: upstream's "container" plus every org.sfc.*
++// label sfcd put on the container, so sfcd can tell which tenant, app and
++// task the event belongs to without inspecting the container.
++func seafieldNetworkAttrs(ctr *container.Container) map[string]string {
++	attrs := map[string]string{"container": ctr.ID}
++	if ctr.Config != nil {
++		for k, v := range ctr.Config.Labels {
++			if strings.HasPrefix(k, "org.sfc.") {
++				attrs[k] = v
++			}
++		}
++	}
++	return attrs
++}
+diff --git a/daemon/seafield_netevents_test.go b/daemon/seafield_netevents_test.go
+new file mode 100644
+index 0000000..23b1029
+--- /dev/null
++++ b/daemon/seafield_netevents_test.go
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package daemon
++
++import (
++	"testing"
++
++	containertypes "github.com/moby/moby/api/types/container"
++	"github.com/moby/moby/v2/daemon/container"
++	"gotest.tools/v3/assert"
++	is "gotest.tools/v3/assert/cmp"
++)
++
++func TestSeafieldNetworkAttrs(t *testing.T) {
++	ctr := &container.Container{ID: "c1", Config: &containertypes.Config{Labels: map[string]string{
++		"org.sfc.owner": "o1", "org.sfc.key": "t/app/task", "other": "x",
++	}}}
++	assert.Check(t, is.DeepEqual(seafieldNetworkAttrs(ctr), map[string]string{
++		"container": "c1", "org.sfc.owner": "o1", "org.sfc.key": "t/app/task",
++	}))
++	assert.Check(t, is.DeepEqual(seafieldNetworkAttrs(&container.Container{ID: "c2"}), map[string]string{"container": "c2"}))
++}

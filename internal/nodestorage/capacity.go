@@ -14,6 +14,9 @@ type Space struct {
 	Root                   Reference
 	Directory              Directory
 	Total, Free, Available uint64
+	// Problem, when set, says why the owner could not measure the root; the
+	// other fields are then empty.
+	Problem *Problem `json:",omitempty"`
 }
 type Capacity struct {
 	Node                   string

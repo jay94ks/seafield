@@ -19,6 +19,12 @@ const (
 	CodeExpired          Code = "expired"
 	CodeLedgerFull       Code = "ledger-full"
 	CodeNotSessionIssuer Code = "not-session-issuer"
+	// Login and extend refusals after the proof (account contract): the
+	// account is turned off, or the credential is suspended or past its
+	// expiry. Before the proof every refusal is CodeDenied.
+	CodeUserDisabled        Code = "user-disabled"
+	CodeCredentialSuspended Code = "credential-suspended"
+	CodeCredentialExpired   Code = "credential-expired"
 	// CodeCursorExpired: REQ-10 events cursor older than retention.
 	CodeCursorExpired Code = "cursor-expired"
 
@@ -44,6 +50,9 @@ type Error struct {
 	InputCode string
 	Leader    string
 	Detail    string
+	// Refusal is sfcd's refusal reason code, when it sent one
+	// (userauth api.Refusal.Code, e.g. FEATURE_UNAVAILABLE).
+	Refusal string
 }
 
 func (e *Error) Error() string {

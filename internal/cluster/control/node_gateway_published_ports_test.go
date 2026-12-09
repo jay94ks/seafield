@@ -160,7 +160,7 @@ func TestNodeGatewayHostPortsCommittedProjectionRejectsConflictingUpdateAndResto
 		}
 		op := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: f.s.Object(IngressManagementKey).Revision, Change: change}
 		op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-		command, err := op.Command()
+		command, err := op.SignedCommand()
 		if err != nil {
 			t.Fatal(err)
 		}

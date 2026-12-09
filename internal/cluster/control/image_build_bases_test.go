@@ -11,7 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -95,7 +95,7 @@ func TestBuildBaseSelectionKeepsSourceReaderApprovalAndNeverFallsBackAfterRevoca
 	tenant, _ := c.Tenant("tenant")
 	rules := append(slices.Clone(tenant.ImageSources), access.TrustRule{Registry: "ghcr.io", Repository: "**"})
 	resolveTrust(t, f, rules)
-	spec := imagesource.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{Spec: spec}, state.Applied)
 	unready, err := f.p.ImageBuildBaseRead(f.s, owner, q)
 	if err != nil || unready.Target.Code != "SOURCE_NOT_READY" || unready.Target.Kind != "external" {

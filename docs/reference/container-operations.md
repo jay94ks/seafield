@@ -100,7 +100,7 @@ exec는 현재 tenant Read와 Deploy가 모두 필요하다. `APP SERVICE -- arg
 
 CLI는 사용자 profile에 원 ID/서명·정확한 Task/native ID/StartedAt를 저장한 뒤 제출하고 owner는 기존 private DB에 Create 전 marker·ExecID·Start 전 marker·수락/실제 종료를 저장한다. 첫 실행은 알려진 실제0–255 exit를 CLI 종료 코드로 돌려준다. 출력 EOF 뒤에도 살아 있거나 exit가 불명이면 코드4와 원 status 조회 안내를 반환한다. 같은 ID의 exec를 반복하면 새 대상을 선택하거나 Create/Attach하지 않고 원 상태 JSON을 조회한다. 명령/서비스가 다르면 충돌 오류다. exec-status도 원 기록이 필요하며 현재 같은 계정으로 인증한다. 새 로그인/원 profile archive 선택이 원 서명/대상을 바꾸지 않는다. status 조회 자체의 성공 코드는0이며 프로세스의 ExitCode는 JSON에서 확인한다.
 
-원 기록은 노드당4096개, 로컬 profile/user당256개로 제한한다. 가득 차면 새 exec를 거부하며 불명/완료 기록을 몰래 지워 새 실행을 허용하지 않는다. 기존 원 상태 조회는 계속 제공한다. argv도 민감할 수 있으므로 원 intent는 private journal/owner DB에 두고 공개 status에는 인자를 돌려주지 않는다.
+원 기록은 노드당4096개, 로컬 profile/user당256개로 제한한다. 노드는 끝난(finished) 기록만 지운다. 끝난 뒤 24시간이 지나면 다음 exec 때 지우고, 4096개가 차면 가장 먼저 끝난 기록부터 바로 지워 자리를 만든다. 진행 중이거나 결과를 모르는 기록은 지우지 않는다. 그런 기록만으로 차 있으면 새 exec를 `EXEC_RECORDS_FULL`(진행 중인 exec 수 포함)로 거부하고 CLI는 3으로 끝난다. 지운 기록의 ID를 조회하면 `EXEC_RECORD_EXPIRED`와 원 종료 코드로 답한다(끝난 뒤 30일까지). 기록이 지워진 ID는 새 exec에 다시 쓸 수 있다. 남은 원 상태 조회는 계속 제공한다. argv도 민감할 수 있으므로 원 intent는 private journal/owner DB에 두고 공개 status에는 인자를 돌려주지 않는다.
 
 연결 단절·Ctrl-C/사용자 취소·권한 회수/만료·daemon 종료는 I/O를 닫는다. 실제 프로세스가 계속 살아 있을 수 있으며 전체 컨테이너 kill이나 자동 재접속/재Attach/새 exec로 정산하지 않는다. raw TTY의 Ctrl-C는 native terminal로 전달되고, 비TTY의 CLI signal 취소는 접속 종료다. 원 상태의 Running 생략은 관측 불가, ExitCode 생략은 종료 미확정이다. finished는 과거에 확인한 실제 결과이며 현재 컨테이너 생존을 보장하지 않는다. 원 Task 교체 뒤에도 status는 원 ExecID만 조회한다.
 

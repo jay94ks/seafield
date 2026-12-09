@@ -81,6 +81,7 @@ func (p Policy) CheckObservationRenewal(s state.State, r AppProgress, now uint64
 // no supplied commit result or replacement execution. Every transition consumes
 // the original Execution/Inventory and the same authoritative A1 ledger.
 type AppProgress struct {
+	Type                                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema                              uint8
 	Cluster, Reporter                   [32]byte
 	Tenant, App, Operation, Key, Action string
@@ -106,6 +107,8 @@ type AppProgress struct {
 	Images []deployment.ImageResolution `json:",omitempty"`
 }
 
+func (AppProgress) reportType() string { return "app-progress" }
+
 // StageDigest is the digest a member puts in a stage report planned on s.
 func (p Policy) StageDigest(s state.State, tenant, app, key string) string {
 	a, err := p.readOnlyApps(s)
@@ -130,11 +133,13 @@ func StageReport(action string) bool {
 }
 
 func AppProgressBytes(r AppProgress) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	b, _ := json.Marshal(r)
 	return append([]byte("sfc-app-progress-1\x00"), b...)
 }
 func (r AppProgress) Command() (state.Command, error) {
+	r.Type = r.reportType()
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return state.Command{}, err
@@ -315,7 +320,7 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 	}
 	entry, ok := a.entries[appKey(r.Tenant, r.App)]
 	if !ok || r.Expected > entry.Inventory.Revision() {
-		return nil, state.ConditionFailed
+		return state.Refuse("no app of that name, or the report is from a later revision")
 	}
 	// An observation is checked by its sequence and a stage report by its
 	// stage record. Only whole-app transitions need the exact app revision.
@@ -336,7 +341,7 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 	}
 	e, ok := entry.Inventory.Execution()
 	if !ok || e.ActiveOperation() != r.Operation || r.At < uint64(entry.Origin.At) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the report is for another operation than the app's active one")
 	}
 	if r.Action == "bind-inputs" || r.Action == "release-inputs" || r.Action == "settle-socket" {
 		return p.reduceAppBinding(s, r, a, entry, e)
@@ -359,7 +364,7 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 		}
 		updated, err := entry.Inventory.AdvanceReplacement(entry.Inventory.Revision(), c, r.At)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the replacement cannot advance", err)
 		}
 		entry.Inventory = updated
 		a.entries[appKey(r.Tenant, r.App)] = entry
@@ -375,32 +380,55 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 	}
 	switch r.Action {
 	case "resolve-images":
-		e, err = e.ResolveImages(e.Revision(), r.Images)
+		if !e.TagHeld() {
+			e, err = e.ResolveImages(e.Revision(), r.Images)
+			break
+		}
+		// A begin-app holding for its tags is planned again, with the
+		// submitter's planning inputs as at Begin, when a kept Task's tag
+		// moved (deployment.ResolveDeployImages).
+		ctx, planErr := p.AppPlanning(s, entry.Origin.Change.Principal, r.Tenant)
+		if planErr != nil {
+			e, err = e.ResolveImages(e.Revision(), r.Images)
+			break
+		}
+		scope := e.Scope()
+		ctx.Project, ctx.Deployment, ctx.DefaultNode = scope.App, scope.Deployment, e.Blueprint().CDDefaultNode()
+		replanned, next, replanErr := entry.Inventory.ResolveDeployImages(c, ctx, r.Images)
+		if replanErr != nil {
+			return appRefusal("the images cannot be resolved", replanErr)
+		}
+		if next == nil {
+			entry.Inventory = replanned
+			a.entries[appKey(r.Tenant, r.App)] = entry
+			return p.appsCheckpoint(s, a, r.At)
+		}
+		e = *next
 	case "prepare":
 		e, _, err = e.Prepare(c, e.Revision(), r.Key, s.Object(r.Key), r.At)
 	case "send":
 		stage, ok := e.Stage(r.Key)
 		if !ok || !stage.Sendable() {
-			return nil, state.ConditionFailed
+			return state.Refuse("the stage is not sendable")
 		}
 		e, _, err = e.Send(c, e.Revision(), r.Key, r.At)
 	case "unknown":
 		stage, ok := e.Stage(r.Key)
 		if !ok || stage.Command == nil || stage.Journal.Pending == nil || stage.Journal.Pending.Phase != reconcile.Dispatched {
-			return nil, state.ConditionFailed
+			return state.Refuse("the stage has no dispatched command pending")
 		}
 		if _, found := s.LookupResult(*stage.Command); found {
-			return nil, state.ConditionFailed
+			return state.Refuse("the stage's command already has a result")
 		}
 		e, err = e.Unknown(e.Revision(), r.Key)
 	case "collect":
 		stage, ok := e.Stage(r.Key)
 		if !ok || stage.Command == nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("the stage has no command")
 		}
 		result, found := s.LookupResult(*stage.Command)
 		if !found {
-			return nil, state.ConditionFailed
+			return state.Refuse("the stage's command has no result yet")
 		}
 		e, err = e.Commit(e.Revision(), r.Key, *stage.Command, result)
 	case "expire-observation":
@@ -414,16 +442,16 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 			// An in-place Task update is done only once bind-inputs carried
 			// its binding to the new position; a later Begin replaces the
 			// execution that proves the older one.
-			return nil, state.ConditionFailed
+			return state.Refuse("the task's inputs are not bound to the new position yet")
 		}
 		e, err = e.Finish(e.Revision(), r.At)
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the execution refused the report", err)
 	}
 	entry.Inventory, err = p.advanceAppInventory(s, entry.Inventory, e)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the inventory cannot advance", err)
 	}
 	a.entries[appKey(r.Tenant, r.App)] = entry
 	return p.appsCheckpoint(s, a, r.At)
@@ -470,8 +498,8 @@ func (p Policy) AdmitAppMutation(s state.State, cmd state.Command) bool {
 		if !ok || e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" || e.Status() == "Succeeded" {
 			continue
 		}
-		stage, ok := e.Stage(cmd.Key)
-		if !ok || stage.Command == nil || *stage.Command != cmd || stage.Result != nil || stage.Journal.Pending == nil || stage.Journal.Pending.Phase != reconcile.Dispatched && stage.Journal.Pending.Phase != reconcile.RecoveryRequired {
+		stage, ok := e.StageCommand(cmd.Key)
+		if !ok || stage.Command == nil || *stage.Command != cmd || stage.Result != nil || !stage.HasPending || stage.Pending != reconcile.Dispatched && stage.Pending != reconcile.RecoveryRequired {
 			continue
 		}
 		return p.authorizeAppStep(s, c, entry, e, cmd.Key) == nil
@@ -488,7 +516,7 @@ func (p Policy) validateAppCommands(s state.State, a Apps, current state.Command
 		e, ok := entry.Inventory.Execution()
 		if ok {
 			for _, step := range e.Steps() {
-				stage, _ := e.Stage(step.Key)
+				stage, _ := e.StageCommand(step.Key)
 				if stage.Command == nil {
 					continue
 				}
@@ -509,15 +537,17 @@ func (p Policy) validateAppCommands(s state.State, a Apps, current state.Command
 						return invariantFailure("step-result-stale")
 					}
 				} else {
+					// A surge target (Renew) gives the present object a new
+					// generation, like a create; any other present base keeps it.
 					base, present, known := e.PreparationBase(step.Key)
-					if !known || current != cmd || o.Revision != s.Index() || stage.Journal.Pending == nil || (stage.Journal.Pending.Phase != reconcile.Dispatched && stage.Journal.Pending.Phase != reconcile.RecoveryRequired) || cmd.Expected != base.Revision || o.Revision <= cmd.Expected || present && o.Generation != base.Generation || !present && o.Generation != o.Revision {
+					if !known || current != cmd || o.Revision != s.Index() || !stage.HasPending || (stage.Pending != reconcile.Dispatched && stage.Pending != reconcile.RecoveryRequired) || cmd.Expected != base.Revision || o.Revision <= cmd.Expected || present && !cmd.Renew && o.Generation != base.Generation || (!present || cmd.Renew) && o.Generation != o.Revision {
 						return invariantFailure("step-unrecorded")
 					}
 				}
 				bound[cmd.Key] = true
 			}
 		}
-		for _, claim := range entry.Inventory.Claims() {
+		for _, claim := range entry.readClaims() {
 			o := s.Object(claim.Step.Key)
 			if o.Present && o.Value == claim.Command.Value && o.Revision == claim.Result.Revision && o.Generation == claim.Result.Generation && claim.Result.Code == state.Applied {
 				bound[claim.Step.Key] = true

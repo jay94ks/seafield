@@ -15,8 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineevents"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/logstore"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/moby/moby/api/types/events"
@@ -27,21 +26,21 @@ import (
 // (seafield/docs/sfcd-socket.md "op 구조체").
 type (
 	engineLogBulk struct {
-		engineops.Request
+		engine.Request
 		Container string
 		After     uint64
 		MaxBytes  int
 	}
 	engineLogBulkReply struct {
-		engineops.Reply
+		engine.Reply
 		Count       int
 		First, Last uint64
-		Gap         *engineevents.Range
+		Gap         *engine.EventsRange
 		Live        bool
 		Size        int
 	}
 	engineLogAck struct {
-		engineops.Request
+		engine.Request
 		Container string
 		Upto      uint64
 	}
@@ -72,8 +71,8 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func engineRequest(op string) engineops.Request {
-	return engineops.Request{Schema: 1, Op: op, OpID: op + ":" + randomHex(16), BootID: sfcdBoot}
+func engineRequest(op string) engine.Request {
+	return engine.Request{Schema: 1, Op: op, OpID: op + ":" + randomHex(16), BootID: sfcdBoot}
 }
 
 func engineRequestFrame(p sfcp.Purpose, v any) (sfcp.Frame, []byte, error) {
@@ -84,11 +83,11 @@ func engineRequestFrame(p sfcp.Purpose, v any) (sfcp.Frame, []byte, error) {
 	return sfcp.Frame{Purpose: p, Kind: 1, Fields: []sfcp.Field{{Tag: 1, Required: true, Value: body}}}, body, nil
 }
 
-func checkEngineReply(r engineops.Reply, opID string) error {
+func checkEngineReply(r engine.Reply, opID string) error {
 	switch {
 	case r.Schema != 1 || r.OpID != opID:
 		return errors.New("engine answer does not match the request")
-	case r.Result != engineops.Applied:
+	case r.Result != engine.OpsApplied:
 		return fmt.Errorf("engine answered %s %s", r.Result, r.Reason)
 	}
 	return nil
@@ -180,7 +179,7 @@ func (e engineLogs) Ack(ctx context.Context, container string, upto uint64) erro
 	if len(reply.Fields) != 1 {
 		return errors.New("engine log ack: bad answer")
 	}
-	var a engineops.Reply
+	var a engine.Reply
 	if err = json.Unmarshal(reply.Fields[0].Value, &a); err != nil {
 		return err
 	}
@@ -203,14 +202,14 @@ func logMeta(id string, attrs map[string]string) logstore.Meta {
 // engineLogHandler moves each container's log from the engine queue into
 // the store when the engine says lines are waiting (seafield.logs), and
 // takes every queue once after an engine reboot or a feed gap.
-func (r *Runtime) engineLogHandler() engineevents.Handler {
+func (r *Runtime) engineLogHandler() engine.EventsHandler {
 	e := engineLogs{r: r}
-	return engineevents.Handler{
+	return engine.EventsHandler{
 		Name: "logs",
 		Wants: func(m events.Message) bool {
 			return m.Type == events.ContainerEventType && (m.Action == "seafield.logs" || m.Action == events.ActionDestroy)
 		},
-		Handle: func(ctx context.Context, rec engineevents.Record) error {
+		Handle: func(ctx context.Context, rec engine.EventsRecord) error {
 			if r.logs == nil {
 				return nil
 			}
@@ -229,7 +228,7 @@ func (r *Runtime) engineLogHandler() engineevents.Handler {
 			if r.logs == nil || r.docker == nil {
 				return nil
 			}
-			listed, err := r.docker.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "org.sfc.owner="+r.docker.Owner)})
+			listed, err := r.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "org.sfc.owner="+r.docker.Owner)})
 			if err != nil {
 				return err
 			}

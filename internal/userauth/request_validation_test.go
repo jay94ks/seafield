@@ -85,9 +85,12 @@ func TestRequestValidationRejectsBeforeBindingAndClearsCredentialEnvelope(t *tes
 		r       Request
 		e       Envelope
 		private bool
+		code    string
 	}{
-		{r: Request{Method: "whoami", Params: []byte(`{"After":"foreign"}`)}},
-		{r: Request{Method: "credential-login", Params: []byte(`{"Ticket":{"AuthMethod":"password"},"Secret":"cHJpdmF0ZS1wYXNzd29yZA=="}`)}, e: Envelope{Session: &access.Session{}}, private: true},
+		// Params that do not decode as the method's request: a format error,
+		// answered before any state read or signature check.
+		{r: Request{Method: "whoami", Params: []byte(`{"After":"foreign"}`)}, code: "invalid"},
+		{r: Request{Method: "credential-login", Params: []byte(`{"Ticket":{"AuthMethod":"password"},"Secret":"cHJpdmF0ZS1wYXNzd29yZA=="}`)}, e: Envelope{Session: &access.Session{}}, private: true, code: "invalid"},
 	} {
 		tc.r.Schema = 1
 		tc.r.Nonce = [32]byte{1}
@@ -101,8 +104,8 @@ func TestRequestValidationRejectsBeforeBindingAndClearsCredentialEnvelope(t *tes
 		}
 		response, err := sfcp.ReadFrame(stream, sfcp.MaxBody)
 		var reply Reply
-		if err != nil || json.Unmarshal(response.Fields[0].Value, &reply) != nil || reply.Code != "denied" || response.Request != 55 {
-			t.Fatal("invalid request crossed guard", err)
+		if err != nil || json.Unmarshal(response.Fields[0].Value, &reply) != nil || reply.Code != tc.code || response.Request != 55 {
+			t.Fatal("invalid request crossed guard", err, reply.Code)
 		}
 		if tc.private && !bytes.Equal(raw, make([]byte, len(raw))) {
 			t.Fatal("credential envelope was not cleared")

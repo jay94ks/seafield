@@ -72,7 +72,7 @@ func verifyManagedSecretFiles(t *testing.T, ctx context.Context, r *Runtime, cfg
 	for _, v := range value.Values {
 		clear(v)
 	}
-	backend := r.vaultBackends["tenant/values"]
+	backend := r.vault.backends["tenant/values"]
 	if backend.writer != nil || backend.verifier != nil || backend.config.Mode != "local-file" {
 		t.Fatal("read-only file source gained Vault writer")
 	}

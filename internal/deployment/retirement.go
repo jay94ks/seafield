@@ -27,6 +27,11 @@ type retirementTarget struct {
 	// already holds the new generation. It closes on the owner's Gone
 	// signature alone (SupersededGone), without Drain/Proof/Delete.
 	Superseded bool `json:",omitempty"`
+	// Abandoned: the node cleanup book revision that let this original go
+	// in place of the owner's Gone signature (its server left the cluster
+	// for good). The control book checks the cleanup record; the inventory
+	// only keeps the two exclusive.
+	Abandoned uint64 `json:",omitempty"`
 }
 type retirementRecord struct {
 	KeepExecution        bool `json:",omitempty"`
@@ -53,7 +58,8 @@ type RetirementTarget struct {
 	Gone                 []byte
 	Retained             *RetainReceipt
 	Closed               bool
-	Superseded           bool `json:",omitempty"`
+	Superseded           bool   `json:",omitempty"`
+	Abandoned            uint64 `json:",omitempty"`
 }
 
 // Preserves separates an unselected running native from a wave's exact stop
@@ -64,6 +70,23 @@ func (r RetirementView) Preserves(key string) bool {
 	}
 	for _, target := range r.Targets {
 		if target.Original.Step.Key == key {
+			return false
+		}
+	}
+	return true
+}
+
+// Drains reports whether a listener drains generation of the followed Task
+// key while this wave retires: every backend of a stopped Task, but of a
+// surged Task only its original. The new generation already holds the
+// object and serves (lab 2026-12-07: x8app w4's new generation was drained
+// with its original, and the listener refused to serve it after the wave).
+func (r RetirementView) Drains(key string, generation uint64) bool {
+	if r.Preserves(key) {
+		return false
+	}
+	for _, target := range r.Targets {
+		if target.Original.Step.Key == key && target.Superseded && target.Original.Result.Generation != generation {
 			return false
 		}
 	}
@@ -333,7 +356,7 @@ func (a Inventory) retireAuthorized(expected uint64, c access.Catalog, actor, id
 	n.d.Stopping = true
 	if e, ok := n.Execution(); ok && e.Status() != "Succeeded" && e.Status() != "Closed" {
 		if keepExecution {
-			if down || e.d.Replacement == nil || e.d.Replacement.Phase != "retiring" || id != e.replacementRetirementID() || e.d.Submitter != submitter || e.d.Epoch != epoch || a.pendingSubmission() {
+			if down || !e.d.Replacement.is(phaseRetiring) || id != e.replacementRetirementID() || e.d.Submitter != submitter || e.d.Epoch != epoch || a.pendingSubmission() {
 				return a, ErrInputs
 			}
 		} else {
@@ -478,7 +501,7 @@ func (a Inventory) SettleRemoval(expected uint64, key, phase string, shared stat
 		t.Closed = true
 		i := n.claim(key)
 		n.d.Claims[i].Removed = true
-		n.d.Claims[i].Removal = &RemovalProof{ID: n.d.Retirement.ID, Revision: n.d.Retirement.Revision, Drain: t.Drain, Proof: t.Proof, Delete: t.Delete, Gone: bytes.Clone(t.Gone)}
+		n.d.Claims[i].Removal = &RemovalProof{ID: n.d.Retirement.ID, Revision: n.d.Retirement.Revision, Drain: t.Drain, Proof: t.Proof, Delete: t.Delete, Gone: bytes.Clone(t.Gone), Abandoned: t.Abandoned}
 	}
 	return n, nil
 }
@@ -492,7 +515,7 @@ func (a Inventory) Gone(expected uint64, key string, signature []byte) (Inventor
 		return a, ErrInputs
 	}
 	t := a.d.Retirement.Targets[j]
-	if t.Drain == nil || t.Drain.Result == nil || t.Drain.Result.Code != state.Applied || t.Proof != nil {
+	if t.Drain == nil || t.Drain.Result == nil || t.Drain.Result.Code != state.Applied || t.Proof != nil || t.Abandoned != 0 {
 		return a, ErrInputs
 	}
 	var g GoalCommand
@@ -513,6 +536,58 @@ func (a Inventory) Gone(expected uint64, key string, signature []byte) (Inventor
 	n.d.Retirement.Targets[j].Gone = bytes.Clone(signature)
 	return n, nil
 }
+
+// Abandon stands a node cleanup (book revision cleanup) for the owner's Gone
+// of a drained original whose server left the cluster for good: it can no
+// longer sign. Nothing native is claimed closed; the record only stops
+// waiting. The caller (control) has checked the cleanup record names this
+// exact key and generation. A drained original goes straight to Delete (no
+// Proof write: there is no signature to carry); a surged original closes.
+func (a Inventory) Abandon(expected uint64, key string, cleanup uint64) (Inventory, error) {
+	j := a.target(key)
+	if expected != a.d.Revision || j < 0 || cleanup == 0 || !a.canRetire(key) {
+		return a, ErrInputs
+	}
+	t := a.d.Retirement.Targets[j]
+	if t.Original.Step.Owner == ([32]byte{}) || t.Closed || len(t.Gone) != 0 || t.Abandoned != 0 || t.Proof != nil {
+		return a, ErrInputs
+	}
+	n, err := a.clone()
+	if err != nil {
+		return a, err
+	}
+	target := &n.d.Retirement.Targets[j]
+	target.Abandoned = cleanup
+	if t.Original.Step.Retain {
+		// Retained data (a volume) is never deleted and needs no receipt of
+		// the owner that can no longer sign: the target only stops waiting.
+		if t.Drain != nil || t.Delete != nil || t.Retained != nil || t.Superseded {
+			return a, ErrInputs
+		}
+		target.Closed = true
+		i := n.claim(key)
+		n.d.Claims[i].Retained = true
+		return n, nil
+	}
+	if t.Superseded {
+		target.Closed = true
+		i := n.claim(key)
+		n.d.Claims[i].Removed = true
+		n.d.Claims[i].Removal = &RemovalProof{ID: n.d.Retirement.ID, Revision: n.d.Retirement.Revision, Superseded: true, Abandoned: cleanup}
+		return n, nil
+	}
+	if t.Drain == nil || t.Drain.Result == nil || t.Drain.Result.Code != state.Applied {
+		return a, ErrInputs
+	}
+	cmd := retireCommand(*n.d.Retirement, t.Original, "delete", "", t.Drain.Result.Revision, true)
+	m, err := newMutation(cmd, n.d.Revision)
+	if err != nil {
+		return a, err
+	}
+	target.Delete = &m
+	return n, nil
+}
+
 func (a Inventory) Retained(expected uint64, key string, o *RetainReceipt) (Inventory, error) {
 	j := a.target(key)
 	if expected != a.d.Revision || j < 0 || !a.canRetire(key) {
@@ -597,4 +672,6 @@ type RemovalProof struct {
 	Drain, Proof, Delete *Mutation
 	Gone                 []byte
 	Superseded           bool `json:",omitempty"`
+	// Abandoned: the node cleanup book revision that stood for Gone.
+	Abandoned uint64 `json:",omitempty"`
 }

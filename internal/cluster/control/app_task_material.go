@@ -48,7 +48,7 @@ func (p Policy) AppTaskMaterial(s state.State, task deployment.ObjectRef) (deplo
 		}
 		m.Volumes = append(m.Volumes, row.Native)
 	}
-	if _, err = p.ProjectResources(s); err != nil {
+	if _, err = p.readOnlyProjection(s); err != nil {
 		return m, err
 	}
 	var service deployment.ComposeService

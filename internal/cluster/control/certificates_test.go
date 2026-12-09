@@ -13,12 +13,15 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
 
 func controlCertificate(t *testing.T, f *nodeStorageFixture, serial int64, request string) certstore.Certificate {
@@ -70,18 +73,31 @@ func TestCertificateManagementIsSystemAdminOnlyAndLinksFollowDomains(t *testing.
 	again := v
 	again.Request = fmt.Sprintf("user-%d", f.next+1)
 	again.Signature = ed25519.Sign(f.node, certstore.CertificateBytes(again))
-	f.apply("admin", "put-certificate", 0, CertificatePut{again}, state.ConditionFailed)
-	f.apply("admin", "add-domain", 1, DomainChange{Name: "shop.example"}, state.Applied)
+	f.apply("admin", "put-certificate", 0, CertificatePut{again}, state.NotMet)
+	treeDomain(t, f, "shop.example", "")
 	newer := controlCertificate(t, f, 2, fmt.Sprintf("user-%d", f.next+1))
 	f.apply("admin", "put-certificate", 0, CertificatePut{newer}, state.Applied)
 	c, _ := f.p.Certificates(f.s)
 	if got := c.LookupHost("shop.example", 3); len(got) != 1 || got[0].Metadata.ID != newer.Metadata.ID {
 		t.Fatal("later NotAfter did not take the link")
 	}
-	f.apply("admin", "delete-certificate", 0, CertificateSelection{newer.Metadata.ID}, state.ConditionFailed)
-	f.apply("admin", "disable-certificate", 0, CertificateSelection{newer.Metadata.ID}, state.Applied)
-	f.apply("admin", "delete-certificate", 0, CertificateSelection{newer.Metadata.ID}, state.Applied)
-	f.apply("admin", "delete-certificate", 0, CertificateSelection{v.Metadata.ID}, state.ConditionFailed)
+	f.apply("admin", "delete-certificate", 0, CertificateSelection{ID: newer.Metadata.ID}, state.ConditionFailed)
+	f.apply("admin", "disable-certificate", 0, CertificateSelection{ID: newer.Metadata.ID}, state.Applied)
+	f.apply("admin", "delete-certificate", 0, CertificateSelection{ID: newer.Metadata.ID}, state.Applied)
+	f.apply("admin", "delete-certificate", 0, CertificateSelection{ID: v.Metadata.ID}, state.ConditionFailed)
+	// Unlink deletes a linked certificate; only delete-certificate takes
+	// it, and it names no feature (0.1.0 baseline).
+	unlink := CertificateSelection{ID: v.Metadata.ID, Unlink: true}
+	if used, err := f.p.CommandFeatures(UserOperation{Change: Change{Action: "delete-certificate", Payload: mustJSON(t, unlink)}}, state.State{}, buildinfo.Own); err != nil || !used.Empty() {
+		t.Fatal("unlink features", used, err)
+	}
+	f.apply("admin", "disable-certificate", 0, unlink, state.Invalid)
+	f.apply("admin", "delete-certificate", 0, unlink, state.Applied)
+	if c, _ = f.p.Certificates(f.s); len(c.LookupHost("shop.example", 3)) != 0 || len(c.Certificates) != 0 {
+		t.Fatal("unlinked delete left the certificate or its link")
+	}
+	v = controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
+	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
 	// A key's ceiling is fixed when it is added: sign in with a put-only key.
 	u, _ := f.users.User("admin")
 	putOnly := [32]byte(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{202}, ed25519.SeedSize)).Public().(ed25519.PublicKey))
@@ -155,21 +171,40 @@ func TestCertificateExpiryRequiresCurrentControlAndPurgesPayloadFromCurrentSnaps
 		t.Fatal("user key became system expiry reporter")
 	}
 }
-func TestDomainListIsSystemAdminOnlyAndOnTheFirstCertificatePage(t *testing.T) {
-	f := newNodeStorageFixture(t)
-	f.apply("manager", "add-domain", 0, DomainChange{Name: "shop.example"}, state.Forbidden)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "Shop.example"}, state.Invalid)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "co.kr"}, state.Invalid)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "shop.example"}, state.Applied)
-	f.apply("admin", "add-domain", 1, DomainChange{Name: "shop.example"}, state.ConditionFailed)
-	page, err := f.p.CertificatePage(f.s, f.sessions["admin"], 3, CertificateQuery{})
-	if err != nil || page.Revision != 1 || len(page.Domains) != 1 || page.Domains[0].Name != "shop.example" || page.Domains[0].AddedBy != "admin" {
-		t.Fatal("domain list missing", page, err)
+
+// treeDomain adds name as a domain point of the ingress tree, owned by
+// tenant (cluster-level when empty).
+func treeDomain(t *testing.T, f *nodeStorageFixture, name, tenant string) {
+	t.Helper()
+	owner := tree.Owner{Kind: tree.OwnerCluster}
+	if tenant != "" {
+		owner = tree.Owner{Kind: tree.OwnerTenant, Tenant: tenant}
 	}
-	f.apply("admin", "remove-domain", 0, DomainChange{Name: "shop.example"}, state.ConditionFailed)
-	f.apply("admin", "remove-domain", 1, DomainChange{Name: "shop.example"}, state.Applied)
-	if c, err := f.p.Certificates(f.s); err != nil || len(c.Domains) != 0 {
-		t.Fatal("domain not removed", err)
+	book, err := f.p.IngressTree(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.apply("admin", IngressTreeChangeAction, book.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpDomainAdd, name, tree.DomainValue{Owner: owner})}}, state.Applied)
+}
+
+// The certificate store's registered domains are the ingress tree's domain
+// points (P3-b): add-domain and the other store domain actions are gone.
+func TestCertificateDomainsAreTreeDomainPoints(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	f.apply("admin", "add-domain", 0, json.RawMessage(`{"Name":"shop.example"}`), state.Forbidden)
+	treeDomain(t, f, "shop.example", "")
+	treeDomain(t, f, "team.example", "tenant")
+	c, err := f.p.Certificates(f.s)
+	if err != nil || !slices.Equal(c.Domains(), []string{"shop.example", "team.example"}) || c.Revision != 0 {
+		t.Fatal("domains", c.Domains(), c.Revision, err)
+	}
+	if got, _, err := f.p.TenantDomains(f.s, "tenant"); err != nil || !slices.Equal(got, []string{"team.example"}) {
+		t.Fatal("tenant domains", got, err)
+	}
+	book, _ := f.p.IngressTree(f.s)
+	f.apply("admin", IngressTreeChangeAction, book.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpDomainRemove, "shop.example", nil)}}, state.Applied)
+	if c, err := f.p.Certificates(f.s); err != nil || !slices.Equal(c.Domains(), []string{"team.example"}) {
+		t.Fatal("domain not removed", c.Domains(), err)
 	}
 }
 
@@ -191,57 +226,20 @@ func TestACMEResponderIsSystemAdminOnlyAndOnTheFirstPage(t *testing.T) {
 	}
 }
 
-func TestDomainOwnerTenantAndNesting(t *testing.T) {
-	f := newNodeStorageFixture(t)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "shop.example", Tenant: "missing"}, state.ConditionFailed)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "shop.example", Tenant: "Tenant"}, state.ConditionFailed)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "example.com"}, state.Applied)
-	// A tenant domain may sit under a cluster-level one.
-	f.apply("admin", "add-domain", 1, DomainChange{Name: "shop.example.com", Tenant: "tenant"}, state.Applied)
-	// A cluster-level domain never sits under a tenant domain.
-	f.apply("admin", "add-domain", 2, DomainChange{Name: "api.shop.example.com"}, state.ConditionFailed)
-	f.apply("admin", "add-domain", 2, DomainChange{Name: "api.shop.example.com", Tenant: "tenant"}, state.Applied)
-	f.apply("manager", "assign-domain", 3, DomainChange{Name: "example.com", Tenant: "tenant"}, state.Forbidden)
-	f.apply("admin", "assign-domain", 3, DomainChange{Name: "example.com", Tenant: "tenant"}, state.Applied)
-	// Same owner again is a conflict, cluster level returns it.
-	f.apply("admin", "assign-domain", 4, DomainChange{Name: "example.com", Tenant: "tenant"}, state.ConditionFailed)
-	f.apply("admin", "assign-domain", 4, DomainChange{Name: "example.com"}, state.Applied)
-	f.apply("admin", "remove-domain", 5, DomainChange{Name: "example.com", Tenant: "tenant"}, state.Invalid)
-	c, err := f.p.Certificates(f.s)
-	if err != nil || c.Revision != 5 {
-		t.Fatal(c.Revision, err)
-	}
-	if d, ok := c.DomainOwner("www.api.shop.example.com"); !ok || d.Name != "api.shop.example.com" || d.Tenant != "tenant" {
-		t.Fatal("owner", d, ok)
-	}
-	if d, ok := c.DomainOwner("cdn.example.com"); !ok || d.Tenant != "" {
-		t.Fatal("cluster owner", d, ok)
-	}
-	users, _ := f.p.Catalog(f.s)
-	if d, _ := c.Domain("shop.example.com"); DomainTenant(users, d) != "tenant" {
-		t.Fatal("tenant owner lost")
-	}
-	if DomainTenant(users, certstore.Domain{Name: "x.example", Tenant: "gone"}) != "" {
-		t.Fatal("unknown tenant kept ownership")
-	}
-	// A live owner is not reported as deleted on the list page.
-	if page, err := f.p.CertificatePage(f.s, f.sessions["admin"], 3, CertificateQuery{}); err != nil || len(page.Domains) == 0 || len(page.DeletedOwners) != 0 {
-		t.Fatal("deleted owners", page.DeletedOwners, err)
-	}
-}
-
 // A tenant sees certificates linked to its own hosts only, without chain or
 // key material.
 func TestTenantCertificatesShowOnlyItsLinks(t *testing.T) {
 	f := newNodeStorageFixture(t)
 	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
 	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
-	f.apply("admin", "add-domain", 1, DomainChange{Name: "shop.example"}, state.Applied)
+	treeDomain(t, f, "shop.example", "")
 	rows, revision, err := f.p.TenantCertificates(f.s, "tenant", 3)
-	if err != nil || revision != 2 || len(rows) != 0 {
+	if err != nil || revision != 1 || len(rows) != 0 {
 		t.Fatal("cluster-level domain certificate shown to a tenant", rows, err)
 	}
-	f.apply("admin", "assign-domain", 2, DomainChange{Name: "shop.example", Tenant: "tenant"}, state.Applied)
+	book, _ := f.p.IngressTree(f.s)
+	f.apply("admin", IngressTreeChangeAction, book.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpDomainRemove, "shop.example", nil)}}, state.Applied)
+	treeDomain(t, f, "shop.example", "tenant")
 	rows, _, err = f.p.TenantCertificates(f.s, "tenant", 3)
 	if err != nil || len(rows) != 1 || rows[0].ID != v.Metadata.ID || len(rows[0].Links) == 0 || rows[0].Links[0].Host != "shop.example" || rows[0].NotAfter != 101 {
 		t.Fatal("own domain certificate", rows, err)
@@ -253,4 +251,13 @@ func TestTenantCertificatesShowOnlyItsLinks(t *testing.T) {
 	if rows, _, _ := f.p.TenantCertificates(f.s, "other", 3); len(rows) != 0 {
 		t.Fatal("another tenant saw the certificate")
 	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

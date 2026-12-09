@@ -40,6 +40,11 @@ type ResourceProjection struct {
 	// Owned read-only projection of the SAME stored Authority plus committed
 	// static holds. It is not another checkpoint or a native permission.
 	NetworkAuthority *services.Authority `json:"-"`
+	// RunningOriginals are the committed objects of Task originals whose
+	// native may still run next to the newer generation their Task object
+	// now holds (a surge), by Task key. A derived view for the packet
+	// plane, never a reservation.
+	RunningOriginals map[string]state.Object `json:"-"`
 }
 
 func (p Policy) ProjectResources(s state.State) (ResourceProjection, error) {
@@ -347,6 +352,7 @@ func (p Policy) projectResources(s state.State, base Resources, apps Apps, volum
 		return result, err
 	}
 	result.ManagedDNSConsumers = managedDNSConsumerDemand(result, apps, sources)
+	result.RunningOriginals = runningOriginals(objects, apps)
 	if err = admitMoveConsumers(result); err != nil {
 		return result, err
 	}
@@ -378,6 +384,20 @@ func projectStaticAddress(book network.Book, authority *services.Authority, endp
 }
 func hasSource(g deployment.GoalCommand, key string, o state.Object) bool {
 	return o.Present && o.Generation > 0 && slices.Contains(g.Dependencies, deployment.ObjectRef{Key: key, Revision: o.Revision, Generation: o.Generation})
+}
+
+// runningOriginals are the originals of every app whose Task object already
+// holds a newer generation (deployment.Inventory.RunningOriginals).
+func runningOriginals(objects map[string]state.Object, apps Apps) map[string]state.Object {
+	out := map[string]state.Object{}
+	for _, k := range slices.Sorted(maps.Keys(apps.entries)) {
+		for key, o := range apps.entries[k].Inventory.RunningOriginals() {
+			if now := objects[key]; now.Present && now.Generation > o.Generation {
+				out[key] = o
+			}
+		}
+	}
+	return out
 }
 
 // supersededReservations holds the need of each surged original that still

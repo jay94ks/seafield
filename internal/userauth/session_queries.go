@@ -22,7 +22,7 @@ var whoamiRoots = []string{
 	control.CertificatesKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey, control.IngressManagementKey, control.CompactKey,
 	control.ClusterBackupKey, control.TunnelReconnectKey, control.MembersKey, control.NodeShellKey, control.DNSUpstreamsKey,
 	control.DiagnosticsReadKey, control.RootGrantsKey, control.EgressKey, control.TenantRegistrySourcesKey,
-	control.ClusterFirewallKey, control.VolumeSharesKey, control.IngressTreeKey,
+	control.ClusterFirewallKey, control.VolumeSharesKey, control.ImageMergeKey, control.IngressTreeKey, control.BackupStoresKey, control.DNSRecordsKey, control.NodeCleanupsKey,
 }
 
 // rootsOf reads each book's root revision from the one committed view; it
@@ -77,11 +77,11 @@ func (s Service) sessionUser(view cluster.View, session access.Session) (access.
 
 var (
 	_ = define(api.WhoamiMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (api.WhoamiReply, string) {
-		_, user, ok := s.sessionUser(view, session)
+		c, user, ok := s.sessionUser(view, session)
 		if !ok {
 			return api.WhoamiReply{}, "denied"
 		}
-		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view)}, "ok"
+		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view), Now: time.Now().UnixMilli(), ClockSkew: c.ClockSkew(), ClockRevision: c.Clock().Revision, Access: new(c.Access())}, "ok"
 	})
 	_ = define(api.TenantsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (api.TenantsReply, string) {
 		c, user, ok := s.sessionUser(view, session)

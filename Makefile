@@ -5,10 +5,16 @@
 #   make test       unit tests
 #   make lint       gofmt, go vet, SPDX headers, documentation links
 #   make dist       packages, notices, SBOM and checksums in dist/
-#   make packages   deb, rpm and tar.gz for GOARCH in dist/, built in Docker
-#                   from packaging/ (sfcd, sfcli, Seafield Engine with its own
+#   make candidate  a whole release candidate for GOARCH in one command:
+#                   signed sfc-web bundle, deb, tar.gz, notices, SBOM,
+#                   FEATURES, signed binary manifest, SHA256SUMS and
+#                   SHA256SUMS.sig (needs SFC_RELEASE_KEY;
+#                   VERSION=v0.1.0-rc.1 for a candidate)
+#   make packages   deb and tar.gz for GOARCH in dist/, built in Docker from
+#                   packaging/ (sfcd, sfcli, Seafield Engine with its own
 #                   containerd and runc; sfc-web-image when dist/ holds the
-#                   web bundle from make webbundle)
+#                   web bundle from make webbundle), and the unsigned binary
+#                   manifest sfc-binaries_<VERSION>_<GOOS>_<GOARCH>.json
 #   make featurenotes  feature-set table for the release notes in
 #                   dist/FEATURES.md (PREV=<previous release's FEATURES.txt>)
 #   make webbundle  signed sfc-web cluster app image bundle in dist/ (needs
@@ -26,6 +32,11 @@ GO      := CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go
 WEB     := apps/sfc-web/web
 BINS    := sfcd sfcli sfc-web
 PREFIX  ?= /usr/local
+# How a signature is checked after signing: against the keys built into sfcd
+# (a real release), or SFC_VERIFY='-pub test.pub' for a dry run signed with a
+# test key from tools/clusterapp-bundle keygen.
+SFC_VERIFY ?= -builtin
+SELF    := $(firstword $(MAKEFILE_LIST))
 # Agent guide for the sfcli CLI. `sfcli --help` looks next to the executable,
 # then at <bin>/../share/sfc/SKILL.md (see docs/cli/README.md).
 SKILL   := cmd/sfcli/SKILL.md
@@ -35,13 +46,20 @@ SKILL   := cmd/sfcli/SKILL.md
 PKGVERSION = $(shell echo '$(VERSION:v%=%)' | sed -E -e 's/^([^0-9])/0.0.0~dev.\1/' -e 's/-/~/g')
 PKGBUILD   := dist/pkg-$(GOARCH)
 WEBIMAGE   ?= $(wildcard dist/sfc-web-image_$(VERSION)_$(GOOS)_$(GOARCH).tar.gz)
+# The digest of every binary the packages install, which the release key
+# signs (devel/design/install-packages.md 7).
+BINMANIFEST = dist/sfc-binaries_$(VERSION)_$(GOOS)_$(GOARCH).json
 # Extra docker flags for a network that needs them (a proxy, --network host).
 PKGDOCKERFLAGS ?=
+# Pinned upstream sources (Moby, containerd, runc) are fetched once per
+# commit into SFC_SOURCE_CACHE and reused (tools/pinned-clone.sh).
+SFC_SOURCE_CACHE ?= $(HOME)/.cache/sfc-sources
 PKGRUN      = docker run --rm $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) --user $$(id -u):$$(id -g) \
               -e HOME=/tmp -e SOURCE_DATE_EPOCH=$$(git log -1 --format=%ct) \
+              -e SFC_SOURCE_CACHE=/sfc-sources -v $(SFC_SOURCE_CACHE):/sfc-sources \
               -v $(CURDIR):/src -w /src
 
-.PHONY: all build ui test lint notices sbom dist packages featurenotes webbundle install clean
+.PHONY: all build ui test lint notices sbom dist candidate packages featurenotes webbundle install clean
 
 all: build
 
@@ -85,23 +103,40 @@ sbom: packages
 	syft dir:$(PKGBUILD)/bin -o spdx-json=dist/sfc_$(VERSION)_$(GOOS)_$(GOARCH).spdx.json
 
 dist: packages sbom
-	cd dist && sha256sum *.deb *.rpm *.tar.gz *.spdx.json > SHA256SUMS
+	cd dist && sha256sum *.deb *.tar.gz *.spdx.json sfc-binaries_*.json > SHA256SUMS
+
+# The files the release workflow publishes, for one GOARCH, from a clean
+# dist/: the web bundle first so every package carries it, then dist (notices,
+# packages, SBOM), the feature table, and the signed checksums. Nothing is
+# tagged or uploaded (devel/design/install-packages.md 7).
+candidate:
+	@test -n "$$SFC_RELEASE_KEY" || { echo "make candidate: SFC_RELEASE_KEY is not set" >&2; exit 2; }
+	rm -rf dist
+	$(MAKE) -f $(SELF) webbundle
+	$(MAKE) -f $(SELF) dist featurenotes
+	go run ./tools/clusterapp-bundle sign-file -key-env SFC_RELEASE_KEY -file $(BINMANIFEST)
+	go run ./tools/clusterapp-bundle verify-file $(SFC_VERIFY) -file $(BINMANIFEST)
+	cd dist && sha256sum *.deb *.tar.gz *.spdx.json FEATURES.txt sfc-binaries_*.json sfc-binaries_*.json.sig > SHA256SUMS
+	go run ./tools/clusterapp-bundle sign-file -key-env SFC_RELEASE_KEY -file dist/SHA256SUMS
+	go run ./tools/clusterapp-bundle verify-file $(SFC_VERIFY) -file dist/SHA256SUMS
+	cd dist && sha256sum -c --quiet SHA256SUMS
+	@echo "make candidate: dist/ holds $(VERSION) for $(GOOS)/$(GOARCH)"
 
 # Every binary is built inside packaging/builder, then packaged inside
-# packaging/deb and packaging/rpm; only the package files come out
+# packaging/deb; only the package files come out
 # (devel/design/install-packages.md 2). THIRD_PARTY_NOTICES (make notices)
-# goes into each package with the engine's notices.
+# goes into each package with the engine's notices. 0.1.0 ships deb and
+# tar.gz only; packaging/rpm is kept for a later release (Jay 2026-12-09).
 packages: notices
 	docker build $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) -q -t sfc-pkg-builder packaging/builder
 	docker build $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) -q -t sfc-pkg-deb packaging/deb
-	docker build $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) -q -t sfc-pkg-rpm packaging/rpm
 	rm -rf dist/pkg-$(GOARCH)
-	mkdir -p $(PKGBUILD)
+	mkdir -p $(PKGBUILD) $(SFC_SOURCE_CACHE)
 	cp dist/THIRD_PARTY_NOTICES $(PKGBUILD)/
 	$(PKGRUN) sfc-pkg-builder packaging/build.sh $(PKGBUILD) $(VERSION)
 	$(PKGRUN) sfc-pkg-deb packaging/deb/build.sh $(PKGBUILD) $(PKGVERSION) $(GOARCH) dist $(WEBIMAGE)
-	$(PKGRUN) sfc-pkg-rpm packaging/rpm/build.sh $(PKGBUILD) $(PKGVERSION) $(GOARCH) dist $(WEBIMAGE)
 	$(PKGRUN) sfc-pkg-deb packaging/tar.sh $(PKGBUILD) $(VERSION) $(GOARCH) dist $(WEBIMAGE)
+	go run ./tools/clusterapp-bundle binaries -version $(VERSION) -arch $(GOARCH) -dir $(PKGBUILD)/bin -out $(BINMANIFEST)
 
 # Every release announces its feature-set changes and version ranges in a
 # table (devel/design/upgrades.md 3-1). FEATURES.txt is this build's names,
@@ -123,7 +158,7 @@ webbundle:
 	  --provenance=false --sbom=false -o type=oci,dest=dist/sfc-web.oci.tar .
 	tar -xf dist/sfc-web.oci.tar -C dist/images/sfc-web && rm dist/sfc-web.oci.tar
 	go run ./tools/clusterapp-bundle sign -key-env SFC_RELEASE_KEY -app web -version $(VERSION:v%=%) -bundle dist/images/sfc-web
-	go run ./tools/clusterapp-bundle verify -builtin -app web -bundle dist/images/sfc-web
+	go run ./tools/clusterapp-bundle verify $(SFC_VERIFY) -app web -bundle dist/images/sfc-web
 	tar -C dist/images -czf dist/sfc-web-image_$(VERSION)_$(GOOS)_$(GOARCH).tar.gz sfc-web
 	rm -rf dist/images
 

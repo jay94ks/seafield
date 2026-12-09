@@ -61,6 +61,9 @@ export const serversLive: LiveTopic<never> = { match: (r) => SERVER_KINDS.has(r.
 export const serverLive = (id: string | undefined): LiveTopic<never> => ({ match: (r) => SERVER_KINDS.has(r.kind) && !!id && r.name === id });
 /** 대시보드: 보이는 것이 거의 모든 것을 모아 만든 값이라 내 작업 기록·알림 말고는 다 다시 읽는다 */
 export const dashboardLive: LiveTopic<never> = { match: (r) => r.kind !== 'op' && r.kind !== 'notification' };
+/** 홈 대시보드 요약 (GET /home, web-api 59): 이 ref가 오면 요약을 다시 읽는다 */
+const HOME_KINDS = new Set(['node', 'node-observation', 'app', 'tenant', 'engine.container', 'ingress', 'certificate', 'vps', 'notification']);
+export const homeLive: LiveTopic<never> = { match: (r) => HOME_KINDS.has(r.kind) };
 
 // 테넌트 자원. 앱은 앱 기록과 그 앱 작업의 노드 관측(상태가 바뀜)으로 다시 읽는다.
 const appObs = (r: LiveRef, tenant: string, app?: string) =>
@@ -68,6 +71,13 @@ const appObs = (r: LiveRef, tenant: string, app?: string) =>
 
 /** 테넌트의 앱 목록 */
 export const appsLive = (tenant: string | undefined): LiveTopic<never> => ({ match: (r) => !!tenant && ((r.kind === 'app' && r.tenant === tenant) || appObs(r, tenant)) });
+/**
+ * 테넌트의 단독 컨테이너(목록·상세·CD). 웹이 sfcd 안의 범위 이름을 숨겨 이름 없이 테넌트만 온다(web-api 56).
+ * 단독 컨테이너의 엔진 사건에는 app이 없다
+ */
+export const standaloneLive = (tenant: string | undefined): LiveTopic<never> => ({
+  match: (r) => !!tenant && r.tenant === tenant && (r.kind === 'standalone' || ((r.kind === 'node-observation' || r.kind === 'engine.container') && !r.app)),
+});
 /** 앱 하나(상세·작업·버전) */
 export const appLive = (tenant: string | undefined, app: string | undefined): LiveTopic<never> => ({ match: (r) => !!tenant && !!app && ((r.kind === 'app' && r.tenant === tenant && r.name === app) || appObs(r, tenant, app)) });
 /** 테넌트의 데이터 저장소 */
@@ -81,7 +91,7 @@ export const kindsLive = (...kinds: string[]): LiveTopic<never> => ({ match: (r)
 export const deliveriesLive = (webhook: string | undefined): LiveTopic<never> => ({ match: (r) => r.kind === 'webhook-delivery' && !!webhook && r.name === webhook });
 
 // 클러스터 기록(sfcd 책)에서 오는 종류. ingress 이름은 그 부분: block/<id>, host-policy, balance/…, drain/…,
-// gateway/<노드>, cluster-app-route/<앱>, history. 앱 매핑은 앱 기록이 바뀌면 같이 바뀐다.
+// gateway/<노드>, history. 앱 매핑은 앱 기록이 바뀌면 같이 바뀐다.
 
 /** 테넌트의 내장 Registry 목록·상세 (정리 작업 포함) */
 export const registriesLive = (tenant: string | undefined): LiveTopic<never> => ({
@@ -94,10 +104,10 @@ const ingressRef = (r: LiveRef, tenant?: string) =>
  * 주기를 남기고(measured), 설정이 바뀌면 바로 다시 읽는다.
  */
 export const ingressLive = (tenant?: string): LiveTopic<never> => ({ match: (r) => ingressRef(r, tenant), measured: true });
+/** 인그레스 트리 기록(mappable·slot)이 바뀌면 */
+export const ingressTreeLive: LiveTopic<never> = { match: (r) => r.kind === 'ingress-point' || r.kind === 'ingress-slot' };
 /** 공개 변경 이력 (새 기록이 붙으면 history가 바뀐다) */
 export const ingressHistoryLive: LiveTopic<never> = { match: (r) => r.kind === 'ingress' && r.name === 'history' };
-/** 클러스터 앱(sfc-web) 공개 경로 */
-export const clusterAppRoutesLive: LiveTopic<never> = { match: (r) => r.kind === 'ingress' && r.name.startsWith('cluster-app-route/') };
 /** 망 하나의 관리 DNS 이름: DNS 설정과, 이름이 되는 그 테넌트 앱. 노드마다 반영 상태는 잰 값이라 주기를 남긴다 */
 export const networkDnsLive = (tenant: string | undefined, network: string | undefined): LiveTopic<never> => ({
   measured: true,
@@ -112,6 +122,9 @@ export const domainListLive: LiveTopic<never> = { match: (r) => r.kind === 'doma
 /** 도메인 하나: 그 행·관리 표시·변경 이력·노드 연결. 레코드 값은 DNS 업체가 가진 것이라 오지 않는다 */
 export const domainLive = (domain: string | undefined): LiveTopic<never> => ({ match: (r) => !!domain && r.name === domain && (r.kind === 'dns-domain' || r.kind === 'domain') });
 /** DNS 업체 연결 */
+/** 도메인 레코드 기록·게시 상태 (web-api 71) */
+export const dnsRecordsLive = (domain: string | undefined): LiveTopic<never> => ({ match: (r) => !!domain && r.kind === 'dns-records' && r.name === domain });
+
 export const dnsProvidersLive: LiveTopic<never> = { match: (r) => r.kind === 'dns-provider' };
 /** ACME 인증서(발급 정의·주문)와 계정. 발급 상태는 인증서 저장소 쪽도 본다 */
 export const acmeLive: LiveTopic<never> = { match: (r) => r.kind === 'acme-cert' || r.kind === 'acme-account' || r.kind === 'certificate' };
@@ -167,3 +180,11 @@ export const auditLive = (tenant: string | undefined): LiveTopic<never> => ({ ma
 export const dnsUpstreamLive = (tenant?: string): LiveTopic<never> => ({
   match: (r) => r.kind === 'node-observation' && (r.source === 'dns-upstream' || !!r.source?.startsWith('dns-upstream/')) && (!tenant || r.tenant === tenant),
 });
+
+/** 승인 대기 (GET /approvals, 62-approvals.md 실시간): 웹 항목은 ref approval, sfcd 항목은 그 기록의 ref(host-grant · network · app)로 다시 읽는다 */
+export const approvalsLive: LiveTopic<never> = { match: (r) => ['approval', 'host-grant', 'network', 'app', 'incident', 'bridge'].includes(r.kind) };
+
+/** 운영 경보 (GET /ops-alerts). 열림·풀림마다 시스템 관리자에게 알림도 가서, 알림 바뀜에도 다시 읽는다 */
+export const opsAlertsLive: LiveTopic<never> = { match: (r) => r.kind === 'ops-alert' || r.kind === 'notification' };
+/** 인그레스 backend 건강 상태 (web-api 72): sfcd가 ingress-backend-down·up을 진단 기록으로 남기면 다시 읽는다. 시간마다 읽지 않는다 */
+export const ingressHealthLive: LiveTopic<never> = { match: (r) => r.kind === 'diagnostic' };

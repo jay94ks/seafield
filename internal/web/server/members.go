@@ -5,7 +5,9 @@ package server
 import (
 	"context"
 
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -19,7 +21,10 @@ import (
 // entry's while joining), joinRevision the entry's (promote-node), and
 // scheduling.revision the cordon's (cordon / uncordon).
 type memberView struct {
+	// ID is the server's internal id (16 hex digits); Name is how people
+	// refer to it, and what the screens show.
 	ID       string
+	Name     string
 	Key      string
 	Endpoint string
 	// SystemAddress: the server's fixed address (10.254.240.0/20), set by
@@ -57,7 +62,7 @@ type memberIdentity struct {
 }
 
 func newMemberView(e membership.Entry, v *membership.NodeView) memberView {
-	m := memberView{ID: e.Peer.ID, Key: e.CurrentPeer().Key, Endpoint: e.Peer.Endpoint, JoinID: e.JoinID, Revision: e.Revision, JoinRevision: e.Revision,
+	m := memberView{ID: e.Peer.ID, Name: string(config.PeerName(e.Peer)), Key: e.CurrentPeer().Key, Endpoint: e.Peer.Endpoint, JoinID: e.JoinID, Revision: e.Revision, JoinRevision: e.Revision,
 		Phase: sfc.NodePhasePending, Voter: e.Peer.Voter, Join: string(e.Phase)}
 	if e.Address.IsValid() {
 		m.SystemAddress = e.Address.String()
@@ -116,18 +121,26 @@ func eachMember(ctx context.Context, c sfc.Conn, fn func(memberView, sfc.Members
 	return nil
 }
 
-// findMemberEpoch: the server's row (nil when there is none) and the node
-// operation epoch of the members page it came from (remove-node's Epoch).
-func findMemberEpoch(ctx context.Context, c sfc.Conn, id string) (*memberView, uint64, error) {
-	var found *memberView
-	var epoch uint64
+// findMemberEpoch: the row of the server ref names (nil when there is
+// none) and the node operation epoch of the members page it came from
+// (remove-node's Epoch). ref is its id, else the name of a server that has
+// not left: a URL names a server as people do.
+func findMemberEpoch(ctx context.Context, c sfc.Conn, ref string) (*memberView, uint64, error) {
+	var found, named *memberView
+	var epoch, namedEpoch uint64
 	err := eachMember(ctx, c, func(m memberView, p sfc.MembersPage) bool {
-		if m.ID == id {
+		if m.ID == ref {
 			found, epoch = &m, p.NodeOperationEpoch
 			return false
 		}
+		if m.Name == ref && m.Phase != string(lifecycle.Removed) && m.Phase != string(lifecycle.Retired) {
+			named, namedEpoch = &m, p.NodeOperationEpoch
+		}
 		return true
 	})
+	if found == nil && err == nil {
+		found, epoch = named, namedEpoch
+	}
 	return found, epoch, err
 }
 

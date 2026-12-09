@@ -13,6 +13,9 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -184,14 +187,50 @@ func (s Service) typedQuery(ctx context.Context, view cluster.View, c access.Cat
 	}
 	session := *envelope.Session
 	policy := s.Policy.Issuer(session.Issuer)
-	if session.Key != binding.key || c.VerifySession(session, s.Policy.Cluster, policy, time.Now().Unix()) != nil || access.VerifyRequest(session, binding.challenge, envelope.Body, envelope.Signature) != nil {
+	now := time.Now().Unix()
+	if session.Key != binding.key || access.VerifyRequest(session, binding.challenge, envelope.Body, envelope.Signature) != nil {
+		denied.Refusal = &api.Refusal{Code: api.RefuseRequestSignature, Reason: "the request is not signed by this login's key"}
+		record(r.Method, "", denied.Code, denied.Refusal)
 		return denied
 	}
-	p, _ := rule.decode(r.Params)
+	if c.VerifySession(session, s.Policy.Cluster, policy, now) != nil {
+		denied.Refusal = sessionRefusal(c, session, s.Policy.Cluster, policy, now)
+		record(r.Method, "", denied.Code, denied.Refusal)
+		return denied
+	}
+	// A query names nodes as people do; the handler reads ids (N3). A name
+	// with no server stays as it is, and the handler answers for it.
+	// The directory is read only for a reference not already in id form.
+	params := r.Params
+	var members *membership.Directory
+	if resolved, err := control.ResolveNodeRefsJSON(params, func(ref string) (string, error) {
+		if nodeid.Text(ref) {
+			return ref, nil
+		}
+		if members == nil {
+			d, err := s.Policy.Members(view.State)
+			if err != nil {
+				return ref, nil
+			}
+			members = &d
+		}
+		if id, ok := members.Resolve(ref); ok {
+			return id, nil
+		}
+		return ref, nil
+	}); err == nil {
+		params = resolved
+	}
+	p, ok := rule.decode(params)
+	if !ok {
+		return denied
+	}
+	ctx, why := withRefusals(ctx)
 	result, code := rule.run(ctx, s, view, session, p)
 	if code != "ok" {
 		code, input, _ := cutRefusal(code)
-		return Reply{Schema: 1, Code: code, InputCode: input}
+		record(r.Method, session.User, code, why.r)
+		return Reply{Schema: 1, Code: code, InputCode: input, Refusal: why.r}
 	}
 	data, err := json.Marshal(result)
 	if err != nil {

@@ -18,6 +18,7 @@ func (r *Runtime) consumeImageBuildSDK(ctx, jobctx context.Context, spec imagebu
 	native := r.imageBuild.native
 	var solve *imagebuild.NativeSolveSession
 	var auth *imagebuild.BuildKitPullAuth
+	sourceReason := "" // kept past closeSession for the SOURCE_FETCH result
 	var filter *containerops.Redactor
 	var writer *imagebuild.LogWriter
 	closeSession := func() error {
@@ -34,6 +35,9 @@ func (r *Runtime) consumeImageBuildSDK(ctx, jobctx context.Context, spec imagebu
 			solve = nil
 		}
 		if auth != nil {
+			if why := auth.SourceReason(); why != "" {
+				sourceReason = why
+			}
 			auth.Close()
 			auth = nil
 		}
@@ -162,7 +166,14 @@ func (r *Runtime) consumeImageBuildSDK(ctx, jobctx context.Context, spec imagebu
 				if code == "" {
 					code = "BUILD_FAILED"
 				}
-				return r.finishImageBuild(ctx, spec, imageBuildBlockedResult(work, code))
+				result := imageBuildBlockedResult(work, code)
+				if code == "SOURCE_FETCH" {
+					if auth != nil && auth.SourceReason() != "" {
+						sourceReason = auth.SourceReason()
+					}
+					result.Reason = sourceReason
+				}
+				return r.finishImageBuild(ctx, spec, result)
 			}
 			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			err = native.StopSDK(stopCtx, spec)

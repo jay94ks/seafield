@@ -115,29 +115,12 @@ func prepareIngressOperationsNative(t *testing.T, ctx context.Context, r *Runtim
 	badGateway.Listeners = []ingress.Listener{{ID: "rq13-external", Address: "192.0.2.231:443"}}
 	badGateway.Ports = []uint16{443}
 	call(1, "ingress", "set-gateways", write("rq13-unowned-gateway", control.NodeGatewaysChange{Node: "node-a", External: &badGateway}), "--cluster-scope", "--expected-revision", "1", "--request-id", "rq13-unowned-gateway")
-	route := original.Spec.Routes[0].ID
-	balance := control.IngressBalanceChange{Tenant: "tenant", App: "app", Route: route, Balance: ingress.Balance{Method: "hash", Key: "cookie:session"}}
-	balanceFile := write("rq13-balance", balance)
-	call(0, "ingress", "balance", balanceFile, "--tenant", "tenant", "--expected-revision", "0", "--request-id", "rq13-balance")
 	mapping := func() control.IngressMapping {
 		page, e := user.Ingresses(ctx, peer, session, q)
 		if e != nil || len(page.Mappings) != 1 {
 			t.Fatal("original ingress mapping unavailable", e)
 		}
 		return page.Mappings[0]
-	}
-	wait("effective route policy reaches original runtime", func() bool {
-		row := mapping()
-		book, e := p.IngressManagement(read().State)
-		return e == nil && row.Runtime != nil && row.Runtime.ControlRevision == book.Revision && row.Spec.Routes[0].BalanceRevision == 1 && row.Spec.Routes[0].Balance != nil && row.Spec.Routes[0].Balance.Method == "hash"
-	})
-	call(3, "ingress", "balance", balanceFile, "--tenant", "tenant", "--expected-revision", "0", "--request-id", "rq13-stale-balance")
-	invalidBalance := balance
-	invalidBalance.Balance = ingress.Balance{Method: "invalid"}
-	rejected := call(3, "ingress", "balance", write("rq13-invalid-balance", invalidBalance), "--tenant", "tenant", "--expected-revision", "1", "--request-id", "rq13-invalid-balance")
-	var invalid state.Code
-	if json.Unmarshal(rejected["Code"], &invalid) != nil || invalid != state.Invalid {
-		t.Fatal("invalid balance lacked meaningful Invalid code")
 	}
 	drain := control.IngressDrainChange{Tenant: "tenant", App: "app", Node: "node-a"}
 	drainFile := write("rq13-drain", drain)
@@ -158,8 +141,8 @@ func prepareIngressOperationsNative(t *testing.T, ctx context.Context, r *Runtim
 	call(0, "ingress", "unblock", block.ID, "--tenant", "tenant", "--expected-revision", "1", "--request-id", "rq13-unblock")
 	var history control.IngressPage
 	raw, _ := json.Marshal(call(0, "ingress", "history", "--tenant", "tenant", "--app", "app"))
-	if json.Unmarshal(raw, &history) != nil || len(history.History) != 5 {
-		t.Fatal("scope history omitted accepted balance/drain/block originals")
+	if json.Unmarshal(raw, &history) != nil || len(history.History) != 4 {
+		t.Fatal("scope history omitted accepted drain/block originals")
 	}
 	for _, row := range history.History {
 		if row.Tenant != "tenant" || row.App != "app" || row.Action == "set-node-gateways" {
@@ -181,7 +164,7 @@ func prepareIngressOperationsNative(t *testing.T, ctx context.Context, r *Runtim
 	if _, err = user.Ingresses(ctx, peer, viewer, control.IngressQuery{Part: "gateways", Node: "node-a"}); err == nil {
 		t.Fatal("viewer read system gateway configuration")
 	}
-	payload, _ := control.ChangeBytes("set-ingress-balance", viewer.User, 1, balance)
+	payload, _ := control.ChangeBytes("drain-ingress", viewer.User, 2, drain)
 	var changeInput control.Change
 	_ = json.Unmarshal(payload, &changeInput)
 	denied, err := user.Prepare(ctx, peer, viewer, "rq13-viewer-denied", changeInput)
@@ -190,7 +173,7 @@ func prepareIngressOperationsNative(t *testing.T, ctx context.Context, r *Runtim
 	}
 	reply, err := user.Operation(ctx, peer, denied, false)
 	if err == nil && (reply.Result == nil || reply.Result.Code != state.Forbidden) {
-		t.Fatal("viewer changed route balance")
+		t.Fatal("viewer drained the app")
 	}
 	// Keep the original signed evidence and accepted ID for result-only replay.
 	before := gatewayPage().NodeGateways[0]

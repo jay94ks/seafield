@@ -77,6 +77,7 @@ const (
 	ResultForbidden       = state.Forbidden
 	ResultExpired         = state.Expired
 	ResultLedgerFull      = state.LedgerFull
+	ResultNotMet          = state.NotMet
 )
 
 // SignedOp is the canonical JSON of the original signed UserOperation. The

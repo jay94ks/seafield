@@ -20,7 +20,7 @@ func TestIngressRetryUsesAnotherBackendOnlyForSafeMethodDialFailure(t *testing.T
 		name, method string
 		closeFirst   bool
 		status, good int
-	}{{"get-dial", "GET", true, 200, 1}, {"head-dial", "HEAD", true, 200, 1}, {"post-dial", "POST", true, 502, 0}, {"response-502", "GET", false, 502, 0}} {
+	}{{"get-dial", "GET", true, 200, 1}, {"head-dial", "HEAD", true, 200, 1}, {"post-dial", "POST", true, 503, 0}, {"response-502", "GET", false, 502, 0}} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -49,9 +49,6 @@ func TestIngressRetryUsesAnotherBackendOnlyForSafeMethodDialFailure(t *testing.T
 			if err = m.ConfigureGateways(GatewayConfiguration{Local: Gateway{Enabled: true, Addresses: []netip.Addr{address.Addr()}, Ports: []uint16{address.Port()}, AllowedSources: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Listeners: []Listener{{ID: "web", Address: address.String()}}}}, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err = m.SetTenantPolicy("tenant", HostPolicy{LocalHosts: []string{"app.test"}}); err != nil {
-				t.Fatal(err)
-			}
 			spec := sharedTestSpec("tenant", "app", "app.test", bad.URL)
 			spec.HealthIntervalMS = 30000 // Observe real Ready once before closing the first socket.
 			spec.Services[0].Backends[0].ID = "a"
@@ -61,6 +58,7 @@ func TestIngressRetryUsesAnotherBackendOnlyForSafeMethodDialFailure(t *testing.T
 			second.ID, second.Task, second.Address, second.Port = "b", "task/second", endpoint.Addr(), endpoint.Port()
 			spec.Services[0].Backends = append(spec.Services[0].Backends, second)
 			spec.Routes[0].Balance = &Balance{Retry: 1}
+			routeSpecsViaTree(t, m, []uint16{address.Port()}, spec)
 			if err = m.Reconcile(ctx, "app", 1, 1, &spec); err != nil {
 				t.Fatal(err)
 			}

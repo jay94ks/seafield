@@ -8,8 +8,10 @@
 # manager reaches the network. Each run also checks that the host's base
 # packages are exactly the same before and after (X23): ours never remove or
 # install anything else.
-#   deb: ubuntu:24.04, ubuntu:26.04, debian:trixie   rpm: fedora:43, rockylinux:10
+#   deb: ubuntu:24.04, ubuntu:26.04, debian:trixie
 #   tar.gz: ubuntu:24.04, extracted into /usr/local
+#   rpm: fedora:43, rockylinux:10, only with SFC_TEST_RPM=1 (0.1.0 ships no
+#   rpm; packaging/rpm waits for a later release)
 set -euo pipefail
 dist=$(cd "${1:?usage: test.sh DIST OLD NEW ARCH}" && pwd)
 old=${2:?}
@@ -28,10 +30,12 @@ for img in ubuntu:24.04 ubuntu:26.04 debian:trixie-slim; do
 	echo "== deb on $img"
 	run "$img" bash /t.sh deb
 done
-for img in fedora:43 rockylinux/rockylinux:10; do
-	echo "== rpm on $img"
-	run "$img" bash /t.sh rpm
-done
+if [ "${SFC_TEST_RPM:-0}" = 1 ]; then
+	for img in fedora:43 rockylinux/rockylinux:10; do
+		echo "== rpm on $img"
+		run "$img" bash /t.sh rpm
+	done
+fi
 echo "== tar.gz on ubuntu:24.04"
 run ubuntu:24.04 bash /t.sh tar
 echo "test.sh: all passed"

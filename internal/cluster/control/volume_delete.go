@@ -23,6 +23,7 @@ type VolumeDeleteWork struct {
 }
 
 type VolumeDeleteReport struct {
+	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation           string
 	Schema              uint8
 	Epoch, RootRevision uint64
@@ -31,10 +32,7 @@ type VolumeDeleteReport struct {
 	Retained            string `json:",omitempty"`
 }
 
-func volumeDeleteReportValue(raw []byte) bool {
-	var value struct{ Operation string }
-	return json.Unmarshal(raw, &value) == nil && value.Operation == "delete"
-}
+func (VolumeDeleteReport) reportType() string { return "volume-delete" }
 
 func (p Policy) validateVolumeDeletions(v Volumes) error {
 	for _, entry := range v.entries {
@@ -70,13 +68,16 @@ func (p Policy) reduceVolumeDelete(s state.State, c access.Catalog, v Volumes, o
 	}
 	entry, ok := v.entries[volumeKey(scope)]
 	if !ok || entry.State.Scope() != scope {
-		return nil, state.ConditionFailed
+		return state.Refuse("no volume exists at that scope")
 	}
 	if entry.State.Fixed() != (op.Change.Action == "unregister-fixed-volume") {
-		return nil, state.ConditionFailed
+		return state.Refuse("the action does not match whether the volume is node-fixed")
 	}
 	if !p.closedAppVolume(s, entry) {
 		return nil, state.VolumeInUse
+	}
+	if entry.State.Revision() != op.Change.Expected {
+		return nil, state.ConditionFailed
 	}
 	var err error
 	if entry.State.Fixed() {
@@ -85,7 +86,7 @@ func (p Policy) reduceVolumeDelete(s state.State, c access.Catalog, v Volumes, o
 		entry.State, err = entry.State.BeginDelete(c, op.Session.User, op.Change.Expected)
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the volume cannot begin deletion", err)
 	}
 	entry.DeleteIntent = &op
 	v.entries[volumeKey(scope)] = entry
@@ -170,6 +171,11 @@ func (p Policy) ResolveVolumeDeleteReport(s state.State, caller [32]byte, raw []
 	if err != nil || !p.ownsResource(s, caller, r.Proof.Owner.Key) {
 		return state.Command{}, access.ErrDenied
 	}
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
+	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Proof.Owner.Key[:]), Epoch: r.Epoch, Key: VolumesKey, Expected: r.RootRevision, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = p.volumeDeleteReport(s, cmd)
@@ -193,13 +199,13 @@ func (p Policy) reduceVolumeDeleteReport(s state.State, cmd state.Command) (map[
 		e.State, err = e.State.CompleteRetainedDelete(r.Retained, r.Proof)
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the volume deletion cannot complete", err)
 	}
 	v.entries[key] = e
 	if e.State.Fixed() && e.State.Deleted() && r.Retained == "" {
 		if job, ok := v.creations[creationKey(e.State.Scope())]; ok {
 			if job.Fixed == nil || job.Phase != "Ready" || job.Revision != 3 || e.DeleteIntent == nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the fixed volume creation is not ready to unregister")
 			}
 			proof := r.Proof
 			job.Gone, job.Unregister, job.Phase, job.Revision = &proof, e.DeleteIntent, "Unregistered", 4

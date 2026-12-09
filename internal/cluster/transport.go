@@ -30,8 +30,11 @@ type rpcEnvelope struct {
 }
 type PeerResolver func(raft.ServerID, raft.ServerAddress) (sfcp.Peer, bool)
 type raftTransport struct {
-	replication                        map[string]ReplicationObservation
-	acks                               map[raft.ServerID]appendAck
+	replication map[string]ReplicationObservation
+	acks        map[raft.ServerID]appendAck
+	// ackSignal is closed and replaced whenever acks moves, so a quorum
+	// wait wakes on the ack itself instead of polling (event-wait W-b).
+	ackSignal                          chan struct{}
 	mesh                               *sfcp.Transport
 	address                            raft.ServerAddress
 	resolve                            PeerResolver
@@ -113,6 +116,10 @@ func (t *raftTransport) AppendEntries(id raft.ServerID, addr raft.ServerAddress,
 		}
 		if old := t.acks[id]; a.Term > old.term || a.Term == old.term && started.After(old.sent) {
 			t.acks[id] = appendAck{term: a.Term, sent: started}
+			if t.ackSignal != nil {
+				close(t.ackSignal)
+				t.ackSignal = nil
+			}
 		}
 		t.mu.Unlock()
 	}
@@ -125,6 +132,17 @@ func (t *raftTransport) AppendEntries(id raft.ServerID, addr raft.ServerAddress,
 type appendAck struct {
 	term uint64
 	sent time.Time
+}
+
+// ackChanged is closed at the next ack change. Take it before reading
+// ackedSince, so an ack between the read and the wait still wakes.
+func (t *raftTransport) ackChanged() <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ackSignal == nil {
+		t.ackSignal = make(chan struct{})
+	}
+	return t.ackSignal
 }
 
 // ackedSince reports whether id accepted an AppendEntries of term that was

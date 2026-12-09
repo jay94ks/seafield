@@ -4,6 +4,7 @@ package config
 
 import (
 	"errors"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"path/filepath"
 
 	"gopkg.in/yaml.v3"
@@ -13,11 +14,16 @@ import (
 // Node keeps the older Go fields; node and file translate between them.
 type nodeFile struct {
 	Version int    `yaml:"version"`
-	ID      string `yaml:"id"`
+	Name    string `yaml:"name,omitempty"`
+	// ID is the older key for name, still read (never written).
+	ID string `yaml:"id,omitempty"`
 	// Data is the state directory itself; the server identity is
 	// data/identity and the default storage root its sibling data-storage.
 	Data   string `yaml:"data"`
 	Listen string `yaml:"listen"`
+	// Bind is the address this server opens instead of listen (its
+	// public endpoint); empty: listen.
+	Bind   string `yaml:"bind,omitempty"`
 	Socket string `yaml:"socket,omitempty"`
 	// Dial false: never dial other nodes, only use sessions they open.
 	Dial *bool `yaml:"dial,omitempty"`
@@ -44,7 +50,10 @@ const IdentityDirName = "identity"
 func (f nodeFile) node() (Node, error) {
 	var c Node
 	c.Version = f.Version
-	c.Node.ID, c.Node.StateDir, c.Node.Listen, c.Node.ManagementSocket = f.ID, f.Data, f.Listen, f.Socket
+	if f.Name != "" && f.ID != "" {
+		return c, errors.New("node.yaml has both name and id (the older key for name): keep name")
+	}
+	c.Node.Name, c.Node.StateDir, c.Node.Listen, c.Node.Bind, c.Node.ManagementSocket = nodeid.Name(f.Name+f.ID), f.Data, f.Listen, f.Bind, f.Socket
 	if f.Data != "" {
 		c.Node.IdentityDir = filepath.Join(f.Data, IdentityDirName)
 	}
@@ -74,7 +83,7 @@ func (f nodeFile) node() (Node, error) {
 // file is the node.yaml shape of c. IdentityDir is not written: it is
 // always data/identity.
 func (c Node) file() (nodeFile, error) {
-	f := nodeFile{Version: c.Version, ID: c.Node.ID, Data: c.Node.StateDir, Listen: c.Node.Listen, Socket: c.Node.ManagementSocket}
+	f := nodeFile{Version: c.Version, Name: string(c.Node.Name), Data: c.Node.StateDir, Listen: c.Node.Listen, Bind: c.Node.Bind, Socket: c.Node.ManagementSocket}
 	if cs := c.Containers; cs.Enabled || c.Modules["workload"].Enabled || len(cs.Root) > 0 {
 		cs.Enabled = cs.Enabled || c.Modules["workload"].Enabled
 		f.Containers = &cs

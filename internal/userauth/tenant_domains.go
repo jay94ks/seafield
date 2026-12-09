@@ -22,21 +22,11 @@ var _ = define(api.TenantDomainsMethod, true, func(_ context.Context, s Service,
 	if !s.mayAny(view, session, q.Tenant, access.Read, access.Deploy, access.ManageRoutes) {
 		return api.TenantDomainsReply{}, "denied"
 	}
-	users, err := s.Policy.Catalog(view.State)
+	domains, revision, err := s.Policy.TenantDomains(view.State, q.Tenant)
 	if err != nil {
 		return api.TenantDomainsReply{}, "unavailable"
 	}
-	c, err := s.Policy.Certificates(view.State)
-	if err != nil {
-		return api.TenantDomainsReply{}, "unavailable"
-	}
-	out := api.TenantDomainsReply{Revision: c.Revision, RootRevision: view.State.Object(control.CertificatesKey).Revision}
-	for _, d := range c.TenantDomains(q.Tenant) {
-		if control.DomainTenant(users, d) == q.Tenant {
-			out.Domains = append(out.Domains, d)
-		}
-	}
-	return out, "ok"
+	return api.TenantDomainsReply{Revision: revision, Domains: domains, RootRevision: view.State.Object(control.IngressTreeKey).Revision}, "ok"
 })
 
 func (c Client) QueryTenantDomains(ctx context.Context, target sfcp.Peer, session access.Session, tenant string) (api.TenantDomainsReply, error) {
@@ -55,7 +45,7 @@ var _ = define(api.HostRequestsMethod, true, func(_ context.Context, s Service, 
 	if err != nil {
 		return api.HostRequestsReply{}, "unavailable"
 	}
-	return api.HostRequestsReply{Revision: revision, Requests: rows, RootRevision: view.State.Object(control.CertificatesKey).Revision}, "ok"
+	return api.HostRequestsReply{Revision: revision, Requests: rows, RootRevision: view.State.Object(control.IngressTreeKey).Revision}, "ok"
 })
 
 func (c Client) QueryHostRequests(ctx context.Context, target sfcp.Peer, session access.Session, tenant string) (api.HostRequestsReply, error) {

@@ -21,10 +21,12 @@ RestartPreventExitStatus=70
 KillSignal=SIGTERM
 TimeoutStopSec=120
 LimitNOFILE=1048576
-# Shared Volume mounts of other servers survive an sfcd restart through the
-# systemd fd store (internal/fdstore, two fds per remote mount).
+# Shared Volume mounts of other servers and the ingress gateway sockets
+# survive an sfcd restart through the systemd fd store (internal/fdstore:
+# two fds per remote mount, one per gateway TCP or UDP socket). New
+# connections wait in the kernel until the next sfcd takes the socket.
 NotifyAccess=main
-FileDescriptorStoreMax=256
+FileDescriptorStoreMax=512
 FileDescriptorStorePreserve=yes
 
 [Install]

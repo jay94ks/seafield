@@ -31,3 +31,11 @@
 0030-root-refuse-UID-0-CapAdd-privileged-and-missing-no-n.patch
 0031-helpers-never-run-modprobe-warn-instead-no-GPU-devic.patch
 0032-volumes-keep-sfc-volumes-the-engine-asks-about-befor.patch
+0033-events-die-says-seafield.stopped-by-shutdown-or-rest.patch
+0034-init-look-for-sfe-init-the-tini-the-sfcd-package-shi.patch
+0035-eventfeed-the-writer-sleeps-until-there-is-something.patch
+0036-events-purpose-32-op-head-answers-the-feed-s-boot-an.patch
+0037-events-network-connect-and-disconnect-carry-the-cont.patch
+0038-update-purpose-41-changes-a-container-s-healthcheck-.patch
+0039-sfcd-wait-only-for-the-first-dial-before-restore-not.patch
+0040-network-a-restored-network-that-loses-a-shared-addre.patch

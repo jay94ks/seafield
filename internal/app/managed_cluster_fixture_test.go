@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"github.com/jay94ks/seafield/internal/userauth/api"
-	"net"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -61,12 +61,7 @@ func newManagedMembers(t *testing.T, ctx context.Context, root string, admin *id
 		}
 	})
 	nodeConfig := func(id string) config.Node {
-		probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		address := probe.LocalAddr().String()
-		_ = probe.Close()
+		address := sfcptest.Port(t)
 		c := config.Node{Version: 1, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 		c.Node.ID, c.Node.Listen = id, address
 		c.Node.StateDir, c.Node.IdentityDir = filepath.Join(root, id+"-state"), filepath.Join(root, id)

@@ -11,7 +11,6 @@ import (
 	"syscall"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
-	"github.com/moby/moby/client"
 	"golang.org/x/sys/unix"
 )
 
@@ -96,7 +95,7 @@ func (m *NativeManager) OpenDataDirectory(ctx context.Context, l NativeLease) (r
 		}
 		fixedStat = st
 	} else {
-		got, e := m.driver.engine.API.VolumeInspect(ctx, owner.Native, client.VolumeInspectOptions{})
+		got, e := m.driver.engine.VolumeInspect(ctx, owner.Native)
 		if e != nil {
 			return nil, e
 		}

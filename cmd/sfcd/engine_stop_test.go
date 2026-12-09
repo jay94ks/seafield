@@ -151,3 +151,58 @@ func TestEngineShim(t *testing.T) {
 		}
 	}
 }
+
+func TestClearRuncStates(t *testing.T) {
+	root := t.TempDir()
+	id := func(c string) string { return strings.Repeat(c, 64) }
+	state := func(rt, ns, name, body string) string {
+		dir := filepath.Join(root, rt, ns, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	gone := state("runtime-runc", "moby", id("a"), `{"init_process_pid":4242,"init_process_start":7}`)
+	running := state("runtime-runc", "moby", id("b"), `{"init_process_pid":99,"init_process_start":8}`)
+	unreadable := state("runtime-runc", "moby", id("c"), "")
+	other := state("runtime-runc", "moby", "not-a-container", `{"init_process_pid":4242}`)
+	outside := state("containerd", "daemon", id("d"), `{"init_process_pid":4242}`)
+	if got := runcStates(root); len(got) != 3 || got[id("a")][0] != gone || got[id("b")][0] != running {
+		t.Fatalf("runc states: %v", got)
+	}
+	alive := func(pid int, start uint64) bool { return pid == 99 && start == 8 }
+	n, kept := clearRuncStates(root, alive)
+	if n != 2 || !reflect.DeepEqual(kept, []string{running}) {
+		t.Fatalf("cleared %d kept %v", n, kept)
+	}
+	for _, dir := range []string{gone, unreadable} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s left: %v", dir, err)
+		}
+	}
+	for _, dir := range []string{running, other, outside} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("%s removed: %v", dir, err)
+		}
+	}
+}
+
+func TestProcAlive(t *testing.T) {
+	proc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proc, "7"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Field 22 (starttime) is 12345; the name holds a space and a paren.
+	stat := "7 (runc init) x) S 1 7 7 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 12345 1000 10\n"
+	if err := os.WriteFile(filepath.Join(proc, "7", "stat"), []byte(stat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !procAlive(proc, 7, 12345) || !procAlive(proc, 7, 0) || procAlive(proc, 7, 54321) || procAlive(proc, 8, 12345) {
+		t.Fatal("procAlive")
+	}
+}

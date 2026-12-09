@@ -30,6 +30,7 @@ type BuildKitPullAuth struct {
 	seed                 [32]byte
 	closed               bool
 	failed               atomic.Bool
+	reason               atomic.Pointer[string]
 	contentStorageFailed atomic.Bool
 	inputs               []FrozenSource
 	authorize            func(context.Context) error
@@ -53,8 +54,25 @@ func (a *BuildKitPullAuth) contentFailure(err error) {
 	if errors.Is(err, ErrStorage) {
 		a.contentStorageFailed.Store(true)
 	} else {
-		a.failed.Store(true)
+		a.fail("base image content: " + err.Error())
 	}
+}
+
+// fail marks the solve's source as failed and keeps the first reason.
+func (a *BuildKitPullAuth) fail(reason string) {
+	a.failed.Store(true)
+	r := ResultReason(reason)
+	a.reason.CompareAndSwap(nil, &r)
+}
+
+// SourceReason is why the first source fetch failed ("" when none did);
+// it is JobResult.Reason for SOURCE_FETCH. It names the step and the reader
+// node's answer, never a registry response body.
+func (a *BuildKitPullAuth) SourceReason() string {
+	if r := a.reason.Load(); r != nil {
+		return *r
+	}
+	return ""
 }
 
 // NewBuildKitPullAuth uses the adopted BuildKit session protocol. It reads no
@@ -103,7 +121,7 @@ func (a *BuildKitPullAuth) Credentials(ctx context.Context, request *auth.Creden
 	}
 	// The pinned daemon uses token authority for bearer auth. A host-only
 	// basic challenge cannot receive repository-scoped source secrets here.
-	a.failed.Store(true)
+	a.fail("base image registry " + request.Host + " asked for basic credentials; only token authentication is supported")
 	return &auth.CredentialsResponse{}, nil
 }
 
@@ -116,12 +134,16 @@ func (a *BuildKitPullAuth) FetchToken(ctx context.Context, request *auth.FetchTo
 	challenge := registryclient.PullTokenChallenge{Host: request.Host, Realm: request.Realm, Service: request.Service, Scopes: slices.Clone(request.Scopes)}
 	sources, err := SelectPullSources(a.inputs, challenge)
 	if err != nil {
-		a.failed.Store(true)
+		a.fail("base image registry " + request.Host + " asked for a scope no approved source covers")
 		return nil, status.Error(codes.PermissionDenied, "image build source unavailable")
 	}
 	token, err := a.fetch(ctx, sources, challenge)
 	if err != nil || !token.Valid() || time.Now().Unix() >= token.IssuedAt+token.ExpiresIn {
-		a.failed.Store(true)
+		why := "expired or invalid token"
+		if err != nil {
+			why = err.Error()
+		}
+		a.fail("base image token for " + request.Host + ": " + why)
 		return nil, status.Error(codes.Unavailable, "image build source authentication unavailable")
 	}
 	if a.authorize(ctx) != nil {

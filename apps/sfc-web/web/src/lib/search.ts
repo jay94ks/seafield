@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { tr } from '../i18n';
 
 // 전체 찾기(Ctrl K, 캔버스 v224 StartSearch UI-10A): 기존 목록 API로 모은 항목에서 이름으로 찾는다.
 // 내 권한으로 읽을 수 있는 목록만 모으므로 결과도 그 범위다.
@@ -35,7 +36,7 @@ export function searchHits(hits: Hit[], q: string, limit = 30): Hit[] {
     .filter((x): x is { h: Hit; rank: number } => !!x)
     .sort((a, b) => a.rank - b.rank || ORDER.indexOf(a.h.kind) - ORDER.indexOf(b.h.kind) || (a.h.label < b.h.label ? -1 : a.h.label > b.h.label ? 1 : 0));
   const out = scored.map((x) => x.h);
-  if (OP_ID.test(s) && s.length >= 8) out.unshift({ kind: '작업 ID', label: s, sub: '작업 기록에서 보기', to: `/system/ops?focus=${encodeURIComponent(s)}` });
+  if (OP_ID.test(s) && s.length >= 8) out.unshift({ kind: '작업 ID', label: s, sub: tr('작업 기록에서 보기'), to: `/system/ops?focus=${encodeURIComponent(s)}` });
   // 같은 곳을 가리키는 같은 이름은 하나만
   const seen = new Set<string>();
   return out.filter((h) => {

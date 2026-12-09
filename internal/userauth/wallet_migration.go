@@ -53,8 +53,10 @@ func (m SessionMigration) ExpectedSource() [32]byte { return m.source }
 // originalSessionRecord checks only immutable provenance at the original issue
 // time. Expiry/revocation never licenses dropping the original recovery record;
 // current authorization remains the responsibility of the normal user handler.
+// The issuer needs only to have signed it: a record whose issuer this context
+// no longer trusts still reads, so login can replace it and logout close it.
 func originalSessionMetadata(c Client, profile [32]byte, session access.Session, tenant string, pending *control.UserOperation) error {
-	if profile != c.Profile() || !safeID(session.User) || tenant != "" && !safeID(tenant) || session.IssuedAt < 0 || c.verifyAt(session, session.IssuedAt) != nil {
+	if profile != c.Profile() || !safeID(session.User) || tenant != "" && !safeID(tenant) || session.IssuedAt < 0 || c.issuedBySelf(session).verifyAt(session, session.IssuedAt) != nil {
 		return ErrPrivateState
 	}
 	if pending != nil && (pending.Session.User != session.User || !pending.SelfLogout() || pending.VerifyOriginal(c.Cluster) != nil) {

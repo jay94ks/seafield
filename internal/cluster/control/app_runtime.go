@@ -59,6 +59,18 @@ func (p Policy) ResolveAppCommand(s state.State, method string, caller [32]byte,
 		return cmd, err
 	}
 
+	if method == "app-task-policy-report" {
+		var q AppTaskPolicyReport
+		if canonical(raw, &q) != nil || q.Reporter != caller {
+			return state.Command{}, ErrCatalog
+		}
+		cmd, err := q.Command()
+		if err != nil {
+			return cmd, err
+		}
+		_, err = p.appTaskPolicyReport(s, cmd)
+		return cmd, err
+	}
 	if method == "task-restart-report" {
 		r, err := schema.Decode[TaskRestartReport](raw)
 		if err != nil || r.Reporter != caller {

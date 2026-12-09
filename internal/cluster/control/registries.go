@@ -46,6 +46,10 @@ type RegistryClosure struct {
 	Run    RegistryRun
 	Gone   volumes.Gone
 	Budget tenancy.ReservationClosure
+	// Abandoned: the node cleanup book revision that closed the run in place
+	// of its owner's signatures (its server left the cluster for good).
+	// Gone and Budget are empty then.
+	Abandoned uint64 `json:",omitempty"`
 }
 type RegistryEntry struct {
 	Spec                        registry.Specification
@@ -53,15 +57,8 @@ type RegistryEntry struct {
 	DataOwner                   [32]byte
 	Initial, Definition, Origin UserOperation
 	Deleted                     bool
-	// Ingress maps the registry on a node's gateway (set-registry-ingress).
-	// IngressRevision counts its changes apart from Revision, which
-	// restarts the registry.
-	Ingress         *RegistryIngress `json:",omitempty"`
-	IngressRevision uint64           `json:",omitempty"`
-	// IngressProblem is why the mapped node could not open the route.
-	IngressProblem *RegistryIngressProblem `json:",omitempty"`
-	Active         *RegistryRun            `json:",omitempty"`
-	Closed         *RegistryClosure        `json:",omitempty"`
+	Active                      *RegistryRun     `json:",omitempty"`
+	Closed                      *RegistryClosure `json:",omitempty"`
 }
 type Registries struct {
 	Revision uint64
@@ -155,10 +152,14 @@ func (p Policy) Registries(s state.State) (Registries, error) {
 		if closed := entry.Closed; closed != nil {
 			run := closed.Run
 			proof := closed.Budget
-			if !p.validRegistryRun(run, entry) || run.Generation > entry.Generation || entry.Active != nil && run.Generation >= entry.Active.Generation || !run.Draining || closed.Gone.Scope != run.Spec.Volume || closed.Gone.Consumer != run.Consumer || !closed.Gone.Stopped || !closed.Gone.MountsGone || !ed25519.Verify(run.Owner[:], volumes.GoneBytes(closed.Gone), closed.Gone.Signature) {
+			if closed.Abandoned != 0 {
+				if !p.validRegistryRun(run, entry) || run.Generation > entry.Generation || entry.Active != nil && run.Generation >= entry.Active.Generation || !run.Draining || closed.Gone.Signature != nil || closed.Budget.Signature != nil {
+					return result, ErrCatalog
+				}
+			} else if !p.validRegistryRun(run, entry) || run.Generation > entry.Generation || entry.Active != nil && run.Generation >= entry.Active.Generation || !run.Draining || closed.Gone.Scope != run.Spec.Volume || closed.Gone.Consumer != run.Consumer || !closed.Gone.Stopped || !closed.Gone.MountsGone || !ed25519.Verify(run.Owner[:], volumes.GoneBytes(closed.Gone), closed.Gone.Signature) {
 				return result, ErrCatalog
 			}
-			if proof.Schema != 1 || proof.Cluster != p.Cluster || proof.Owner != run.Owner || proof.Node != run.Spec.Node || proof.Key != run.Budget.Key || proof.Generation != run.Budget.Generation || proof.DrainRevision != run.Budget.Revision || !proof.NativeGone || proof.PendingNative != 0 || proof.PendingRefs != 0 || proof.PendingWriters != 0 || !ed25519.Verify(run.Owner[:], tenancy.ReservationClosureBytes(proof), proof.Signature) {
+			if closed.Abandoned == 0 && (proof.Schema != 1 || proof.Cluster != p.Cluster || proof.Owner != run.Owner || proof.Node != run.Spec.Node || proof.Key != run.Budget.Key || proof.Generation != run.Budget.Generation || proof.DrainRevision != run.Budget.Revision || !proof.NativeGone || proof.PendingNative != 0 || proof.PendingRefs != 0 || proof.PendingWriters != 0 || !ed25519.Verify(run.Owner[:], tenancy.ReservationClosureBytes(proof), proof.Signature)) {
 				return result, ErrCatalog
 			}
 		}
@@ -210,8 +211,8 @@ func (p Policy) registryDefinition(spec registry.Specification, revision uint64,
 		return false
 	}
 	if origin.Change.Action == "put-registry" {
-		a, aerr := definition.Command()
-		b, berr := origin.Command()
+		a, aerr := EntryCommand(definition)
+		b, berr := EntryCommand(origin)
 		return aerr == nil && berr == nil && a == b
 	}
 	var start RegistrySelection
@@ -274,7 +275,7 @@ func (p Policy) registryCheckpoint(s state.State, book Registries) (map[string][
 		return nil, state.Invalid
 	}
 	if externalRegistryScopes(external, book) != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the registry scopes overlap an external registry")
 	}
 	book.Revision++
 	raw, err := json.Marshal(registryCheckpoint{1, p.Cluster, book.Revision, book.Entries()})
@@ -361,17 +362,6 @@ func (p Policy) authorizeRegistryChange(c access.Catalog, session access.Session
 	var selection RegistrySelection
 	node := ""
 	cleanup := change.Action == "stop-registry" || change.Action == "delete-registry"
-	if change.Action == SetRegistryIngressAction {
-		var q RegistryIngressSet
-		if canonical(change.Payload, &q) != nil || !validRegistryOwner(q.Tenant) || q.ID == "" || q.Ingress != nil && !q.Ingress.valid() {
-			return access.ErrInvalid
-		}
-		// Clearing a mapping only stops traffic, like stop-registry.
-		if q.Ingress == nil {
-			return p.authorizeRegistryOwner(c, session, at, q.Tenant, access.ManageRegistry, "", true)
-		}
-		return p.authorizeRegistryOwner(c, session, at, q.Tenant, access.ManageRegistry, q.Ingress.Node, false)
-	}
 	if change.Action == "put-registry" {
 		var q RegistryPut
 		if canonical(change.Payload, &q) != nil || q.Spec.Validate(p.Cluster) != nil {
@@ -435,13 +425,7 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 	}
 	var spec registry.Specification
 	var selection RegistrySelection
-	var ingressSet RegistryIngressSet
-	if op.Change.Action == SetRegistryIngressAction {
-		if canonical(op.Change.Payload, &ingressSet) != nil {
-			return nil, state.Invalid
-		}
-		selection = RegistrySelection{ingressSet.Tenant, ingressSet.ID}
-	} else if op.Change.Action == "put-registry" {
+	if op.Change.Action == "put-registry" {
 		var q RegistryPut
 		if canonical(op.Change.Payload, &q) != nil {
 			return nil, state.Invalid
@@ -455,23 +439,15 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 	}
 	key := selection.Tenant + "/" + selection.ID
 	if held, err := p.RegistryMaintenancePending(s, selection.Tenant, selection.ID); err != nil || held {
-		return nil, state.ConditionFailed
+		return state.Refuse("registry maintenance is pending")
 	}
 	entry, exists := book.entries[key]
-	if op.Change.Action == SetRegistryIngressAction {
-		if !exists {
-			return nil, state.ConditionFailed
-		}
-		next, code := p.reduceRegistryIngress(s, entry, ingressSet, op.Change.Expected)
-		if code != state.Applied {
-			return nil, code
-		}
-		book.entries[key] = next
-		return p.registryCheckpoint(s, book)
-	}
 	if op.Change.Action == "put-registry" && !exists {
-		if op.Change.Expected != 0 || len(book.entries) >= maxRegistries {
+		if op.Change.Expected != 0 {
 			return nil, state.ConditionFailed
+		}
+		if len(book.entries) >= maxRegistries {
+			return state.Refuse("the registries are full")
 		}
 		owner, err := p.nodeOwner(s, spec.Node)
 		if err != nil {
@@ -479,7 +455,10 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 		}
 		entry = RegistryEntry{Spec: spec, Revision: 1, DataOwner: owner, Initial: op, Definition: op, Origin: op}
 	} else {
-		if !exists || entry.Deleted || entry.Revision != op.Change.Expected {
+		if !exists || entry.Deleted {
+			return state.Refuse("no such registry")
+		}
+		if entry.Revision != op.Change.Expected {
 			return nil, state.ConditionFailed
 		}
 		switch op.Change.Action {
@@ -497,10 +476,9 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 			entry.Spec.Enabled = false
 		case "delete-registry":
 			if entry.Spec.Enabled || entry.Active != nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the registry is enabled or still running")
 			}
 			entry.Deleted = true
-			entry.Ingress, entry.IngressProblem = nil, nil
 		default:
 			return nil, state.Invalid
 		}
@@ -516,8 +494,11 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 		}
 		row, volumeErr := p.registryVolume(v, entry.Spec)
 		owner, _ := row.State.Owner()
+		if volumeErr != nil && !exists && v.volumeCreating(entry.Spec.Volume) {
+			return nil, state.RegistryVolumeNotReady
+		}
 		if volumeErr != nil || !exists && owner.Node != entry.Spec.Node {
-			return nil, state.ConditionFailed
+			return state.Refuse("the registry volume is not usable on that node")
 		}
 		if entry.Spec.Enabled {
 			if p.registryEnabledAllowed(s, users, op.Session, op.At, entry.Spec) != nil {
@@ -537,14 +518,14 @@ type RegistryView struct {
 	Deleted, Draining    bool
 	Active               bool                        `json:",omitempty"`
 	Observation          *RegistryObservation        `json:",omitempty"`
-	Ingress              *RegistryIngress            `json:",omitempty"`
-	IngressRevision      uint64                      `json:",omitempty"`
-	IngressProblem       *RegistryIngressProblem     `json:",omitempty"`
 	StartProblem         *RegistryStartProblem       `json:",omitempty"`
 	Maintenance          *RegistryMaintenanceSummary `json:",omitempty"`
 	// Disabled: on a workspace page, a cluster built-in registry that
 	// workspace turned off (set-tenant-registry-sources "builtin/<id>").
 	Disabled bool `json:",omitempty"`
+	// TenantsOff: on the cluster page, how many workspaces turned this
+	// cluster built-in registry off.
+	TenantsOff int `json:",omitempty"`
 }
 
 func (p Policy) RegistryPage(s state.State, session access.Session, now int64, tenant, after string) ([]RegistryView, string, error) {
@@ -572,10 +553,13 @@ func (p Policy) RegistryPage(s state.State, session access.Session, now int64, t
 		return nil, "", err
 	}
 	off := TenantRegistrySources{}
+	var counts map[string]int
 	if tenant != "" {
 		if off, err = p.TenantRegistrySources(s, tenant); err != nil {
 			return nil, "", err
 		}
+	} else if counts, err = p.TenantsOff(s); err != nil {
+		return nil, "", err
 	}
 	var rows []RegistryView
 	for _, entry := range book.Entries() {
@@ -591,6 +575,7 @@ func (p Policy) RegistryPage(s state.State, session access.Session, now int64, t
 		view := registryPublicView(entry)
 		view.Maintenance = RegistryMaintenanceSummaryOf(jobs, entry.Spec.Tenant, entry.Spec.ID)
 		view.Disabled = cluster && off.Off(ClusterSourceBuiltin+entry.Spec.ID)
+		view.TenantsOff = counts[ClusterSourceBuiltin+entry.Spec.ID]
 		rows = append(rows, view)
 	}
 	return rows, "", nil
@@ -600,7 +585,7 @@ func (p Policy) RegistryPage(s state.State, session access.Session, now int64, t
 var registriesBook = Book{
 	Key: RegistriesKey,
 	Actions: []string{
-		"put-registry", "start-registry", "stop-registry", "delete-registry", "set-registry-ingress",
+		"put-registry", "start-registry", "stop-registry", "delete-registry",
 	},
 	Authorize:   catalogScope(Policy.authorizeRegistry),
 	AdmitReport: Policy.admitRegistriesReport,

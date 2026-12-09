@@ -21,6 +21,33 @@ type PublicCredential struct {
 	Label       string   `json:",omitempty"`
 	Operations  []string `json:",omitempty"`
 	OneTime     bool     `json:",omitempty"`
+	// The compat scope of a compat password (compat_credentials.go).
+	Purposes  []string `json:",omitempty"`
+	Tenants   []string `json:",omitempty"`
+	Cluster   bool     `json:",omitempty"`
+	ReadOnly  bool     `json:",omitempty"`
+	ExpiresAt int64    `json:",omitempty"`
+	Revision  uint64   `json:",omitempty"`
+	// TokenFormat is a compat token's format; its digest is not shown.
+	TokenFormat string `json:",omitempty"`
+	// A pair token's refresh expiry, and why the cluster turned it off.
+	RefreshExpiresAt int64  `json:",omitempty"`
+	DisabledReason   string `json:",omitempty"`
+	DisabledAt       int64  `json:",omitempty"`
+	// Federation is a compat-federation credential's rule (public keys
+	// and claim rules only).
+	Federation *FederationRule `json:",omitempty"`
+	// Recovery is a recovery card's public state (account-recovery-cards-v1).
+	Recovery *PublicRecovery `json:",omitempty"`
+}
+
+// PublicRecovery shows a card without what recovery types: only the
+// serial's first four characters (recoverycard.ShortSerial).
+type PublicRecovery struct {
+	SerialPrefix string
+	IssuedAt     int64
+	Failures     uint8
+	Locked       bool
 }
 
 // Preserve the same nil/empty distinction as the stored credential without
@@ -43,6 +70,9 @@ type PublicUser struct {
 	Credentials          []PublicCredential
 	AutomationOnly       bool     `json:",omitempty"`
 	Operations           []string `json:",omitempty"`
+	// PrimarySeen: the account has had a key, a password or a recovery
+	// card, so a first card is no longer offered (recovery_cards.go).
+	PrimarySeen bool `json:",omitempty"`
 }
 
 type TenantMember struct {
@@ -98,9 +128,11 @@ func (p catalogCursor) encode() string {
 
 // PublicUserOf returns only an owned public projection, never verifier references.
 func PublicUserOf(u User) PublicUser {
-	row := PublicUser{ID: u.ID, Username: u.Username, Revision: u.Revision, Enabled: u.Enabled, SystemAdmin: u.SystemAdmin, AutomationOnly: u.AutomationOnly, Operations: slices.Clone(u.Operations)}
+	row := PublicUser{ID: u.ID, Username: u.Username, Revision: u.Revision, Enabled: u.Enabled, SystemAdmin: u.SystemAdmin, AutomationOnly: u.AutomationOnly, Operations: slices.Clone(u.Operations), PrimarySeen: u.PrimarySeen}
 	for _, v := range u.Credentials {
-		row.Credentials = append(row.Credentials, PublicCredential{ID: v.ID, Method: v.Method, PublicKey: v.PublicKey, Enabled: v.Enabled, Label: v.Label, Operations: slices.Clone(v.Operations), OneTime: v.OneTime, VolumeFiles: ownVolumeFileGrants(v.VolumeFiles)})
+		row.Credentials = append(row.Credentials, PublicCredential{ID: v.ID, Method: v.Method, PublicKey: v.PublicKey, Enabled: v.Enabled, Label: v.Label, Operations: slices.Clone(v.Operations), OneTime: v.OneTime, VolumeFiles: ownVolumeFileGrants(v.VolumeFiles),
+			Purposes: slices.Clone(v.Purposes), Tenants: slices.Clone(v.Tenants), Cluster: v.Cluster, ReadOnly: v.ReadOnly, ExpiresAt: v.ExpiresAt, Revision: compatRevision(v), TokenFormat: v.TokenFormat,
+			RefreshExpiresAt: v.RefreshExpiresAt, DisabledReason: v.DisabledReason, DisabledAt: v.DisabledAt, Federation: cloneFederation(v.Federation), Recovery: publicRecovery(v.Recovery)})
 	}
 	slices.SortFunc(row.Credentials, func(a, b PublicCredential) int { return strings.Compare(a.ID, b.ID) })
 	return row
@@ -207,4 +239,24 @@ func (c Catalog) VerifierReferenced(ref string) bool {
 		}
 	}
 	return false
+}
+
+// compatRevision shows a compat password's revision ("바꾼 시각" in a
+// listing); other credentials keep their old public form.
+func compatRevision(v Credential) uint64 {
+	if !compatMethod(v.Method) {
+		return 0
+	}
+	return v.Revision
+}
+
+func publicRecovery(r *RecoveryState) *PublicRecovery {
+	if r == nil {
+		return nil
+	}
+	prefix := r.Serial
+	if len(prefix) > 4 {
+		prefix = prefix[:4]
+	}
+	return &PublicRecovery{SerialPrefix: prefix, IssuedAt: r.IssuedAt, Failures: r.Failures, Locked: r.Locked}
 }

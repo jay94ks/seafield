@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -31,6 +32,9 @@ type backupArtifactBackend interface {
 	Authorize(context.Context, control.VolumeBackupBinding, bool) error
 	Source(context.Context, control.VolumeBackupBinding) (volumes.ColdSource, error)
 	Export(context.Context, control.VolumeBackupBinding, *os.File) (volumes.ArchiveReceipt, error)
+	// CheckShared refuses (volumes.ErrSharedBlobs) a registry Volume that
+	// still refers to shared image blobs, before any copy work is recorded.
+	CheckShared(context.Context, control.VolumeBackupBinding) error
 	CloseReader(context.Context, control.VolumeBackupBinding) error
 }
 
@@ -50,8 +54,16 @@ type backupArtifacts struct {
 	backend       backupArtifactBackend
 	moveBackend   moveArtifactBackend
 	closed        bool
-	syncFile      func(*os.File) error
-	writeBytes    func(*os.File, []byte) (int, error)
+	// stores are the opened node-path backup stores by path
+	// (volume_backup_stores.go); stateDir is sfcd's own state directory,
+	// which no store may be in.
+	stores   map[string]*backupStoreRoot
+	stateDir string
+	// reserved reports whether a store path overlaps one of this node's
+	// storage roots; nil reserves none.
+	reserved   func(string) (bool, error)
+	syncFile   func(*os.File) error
+	writeBytes func(*os.File, []byte) (int, error)
 }
 
 func backupArtifactName(b control.VolumeBackupBinding) string {
@@ -126,7 +138,7 @@ func openBackupArtifacts(path string, cluster, node [32]byte, backend backupArti
 	if err != nil || e != nil || canonical != path || !backupPrivate(info, true) {
 		return nil, errBackupArtifact
 	}
-	m := &backupArtifacts{cluster: cluster, node: node, backend: backend, syncFile: (*os.File).Sync, writeBytes: (*os.File).Write}
+	m := &backupArtifacts{cluster: cluster, node: node, backend: backend, syncFile: (*os.File).Sync, writeBytes: (*os.File).Write, stores: map[string]*backupStoreRoot{}, stateDir: filepath.Dir(filepath.Dir(path))}
 	if len(moves) == 1 {
 		m.moveBackend = moves[0]
 	}
@@ -142,43 +154,13 @@ func openBackupArtifacts(path string, cluster, node [32]byte, backend backupArti
 	if m.root, err = os.OpenRoot(path); err != nil {
 		return nil, err
 	}
-	header, _ := json.Marshal(struct {
-		Schema        uint8
-		Cluster, Node [32]byte
-	}{1, cluster, node})
-	if _, err = m.root.Lstat("owner.json"); os.IsNotExist(err) {
-		// A missing owner cannot adopt an existing journal or artifact root.
-		dir, e := m.root.Open(".")
-		if e != nil {
-			return nil, e
-		}
-		names, e := dir.Readdirnames(3)
-		_ = dir.Close()
-		if e != nil && !errors.Is(e, io.EOF) || len(names) != 1 || names[0] != "node.lock" {
-			return nil, errBackupArtifact
-		}
-		if err = m.writeFile(m.root, "owner.json", header); err != nil {
-			return nil, err
-		}
-		if err = m.syncDirectory(m.root); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
-		return nil, err
-	}
-	raw, err := backupRead(m.root, "owner.json", 4096)
-	if err != nil || !bytes.Equal(raw, header) {
-		return nil, errBackupArtifact
-	}
-	if err = m.syncOwnedFile(m.root, "owner.json"); err != nil {
-		return nil, err
-	}
-	if err = m.syncDirectory(m.root); err != nil {
+	if err = m.adoptOwner(m.root); err != nil {
 		return nil, err
 	}
 	if m.journal, err = reconcile.OpenJournal(filepath.Join(path, "journal.db")); err != nil {
 		return nil, err
 	}
+	m.journal.LogAs(logsub.Volume)
 	for _, key := range m.journal.Keys() {
 		r, err := m.journal.Read(key)
 		if err != nil {
@@ -220,6 +202,44 @@ func openBackupArtifacts(path string, cluster, node [32]byte, backend backupArti
 	return m, nil
 }
 
+// adoptOwner checks that root belongs to this cluster and node (owner.json),
+// writing owner.json into a root that holds only its lock. A missing owner
+// cannot adopt an existing journal or artifact root.
+func (m *backupArtifacts) adoptOwner(root *os.Root) error {
+	header, _ := json.Marshal(struct {
+		Schema        uint8
+		Cluster, Node [32]byte
+	}{1, m.cluster, m.node})
+	_, err := root.Lstat("owner.json")
+	if os.IsNotExist(err) {
+		dir, e := root.Open(".")
+		if e != nil {
+			return e
+		}
+		names, e := dir.Readdirnames(3)
+		_ = dir.Close()
+		if e != nil && !errors.Is(e, io.EOF) || len(names) != 1 || names[0] != "node.lock" {
+			return errBackupArtifact
+		}
+		if err = m.writeFile(root, "owner.json", header); err != nil {
+			return err
+		}
+		if err = m.syncDirectory(root); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	raw, err := backupRead(root, "owner.json", 4096)
+	if err != nil || !bytes.Equal(raw, header) {
+		return errBackupArtifact
+	}
+	if err = m.syncOwnedFile(root, "owner.json"); err != nil {
+		return err
+	}
+	return m.syncDirectory(root)
+}
+
 func (m *backupArtifacts) binding(key string, resource reconcile.Resource) (control.VolumeBackupBinding, error) {
 	b, err := schema.Decode[control.VolumeBackupBinding]([]byte(resource.Spec))
 	if err != nil || !resource.Present || resource.Generation != 1 || b.Schema != 1 || b.Scope.Cluster != m.cluster || b.Source.Owner.Key != m.node || b.Source.Verify() != nil || b.Source.Spec.Scope != b.Scope || b.Origin.VerifyOriginal(m.cluster) != nil || backupArtifactKey(b) != key {
@@ -230,14 +250,18 @@ func (m *backupArtifacts) binding(key string, resource reconcile.Resource) (cont
 
 func (m *backupArtifacts) directory(b control.VolumeBackupBinding) (*os.Root, error) {
 	name := backupArtifactName(b)
-	before, err := m.root.Lstat(name)
+	base, err := m.base(b)
+	if err != nil {
+		return nil, err
+	}
+	before, err := base.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
 	if !backupPrivate(before, true) {
 		return nil, errBackupArtifact
 	}
-	dir, err := m.root.OpenRoot(name)
+	dir, err := base.OpenRoot(name)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +378,11 @@ func (m *backupArtifacts) syncCompletion(ctx context.Context, b control.VolumeBa
 	if err = m.syncDirectory(dir); err != nil {
 		return err
 	}
-	return m.syncDirectory(m.root)
+	base, err := m.base(b)
+	if err != nil {
+		return err
+	}
+	return m.syncDirectory(base)
 }
 
 // Step never automatically repeats a dispatched copy. Recovery may inspect a
@@ -393,6 +421,17 @@ func (m *backupArtifacts) Step(ctx context.Context, job control.VolumeBackup) (*
 		proof = r.Checkpoint.Data
 		if e := m.checkDirectoryIdentity(b, proof); e != nil && !os.IsNotExist(e) {
 			return nil, e
+		}
+	}
+	if missing && !cleanup {
+		// Cluster images step 3c: refuse before the journal records a copy,
+		// so a refusal leaves nothing to settle.
+		if err := m.backend.CheckShared(ctx, b); err != nil {
+			return nil, err
+		}
+		// A store this node cannot use fails the backup before any copy.
+		if err := m.storeUsable(b); err != nil {
+			return nil, err
 		}
 	}
 	driver := backupCheckpointDriver{backupArtifactDriver{m: m, cleanup: cleanup, proof: proof}}
@@ -521,10 +560,14 @@ func (d backupArtifactDriver) execute(ctx context.Context, key string, op reconc
 		return reconcile.EffectUnknown, err
 	}
 	name := backupArtifactName(b)
-	if err = d.m.root.Mkdir(name, 0700); err != nil {
+	base, err := d.m.base(b)
+	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	dir, err := d.m.root.OpenRoot(name)
+	if err = base.Mkdir(name, 0700); err != nil {
+		return reconcile.EffectUnknown, err
+	}
+	dir, err := base.OpenRoot(name)
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
@@ -544,7 +587,7 @@ func (d backupArtifactDriver) execute(ctx context.Context, key string, op reconc
 		err = d.m.syncDirectory(dir)
 	}
 	if err == nil {
-		err = d.m.syncDirectory(d.m.root)
+		err = d.m.syncDirectory(base)
 	}
 	if err != nil {
 		return reconcile.EffectUnknown, err
@@ -622,7 +665,11 @@ func (m *backupArtifacts) remove(ctx context.Context, b control.VolumeBackupBind
 	if os.IsNotExist(err) {
 		// With the original local worker stopped there can be no late file
 		// create. This is closure of local I/O, not external RPC absence.
-		return m.syncDirectory(m.root)
+		base, e := m.base(b)
+		if e != nil {
+			return e
+		}
+		return m.syncDirectory(base)
 	}
 	if err != nil {
 		if len(proof) != 0 {
@@ -672,6 +719,7 @@ func (m *backupArtifacts) Close() error {
 	if m.root != nil {
 		err = errors.Join(err, m.root.Close())
 	}
+	err = errors.Join(err, m.closeStores())
 	if m.lock != nil {
 		err = errors.Join(err, m.lock.Close())
 	}

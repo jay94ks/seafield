@@ -232,10 +232,10 @@ func (p Policy) Volumes(s state.State) (Volumes, error) {
 }
 func (p Policy) volumeCheckpoint(s state.State, v Volumes) (map[string][]byte, state.Code) {
 	if p.validateVolumeDeletions(v) != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the change would leave a volume deletion invalid")
 	}
 	if v.validateOriginalStorage(s) != nil || p.validateMoves(v) != nil || !v.copyBudgetsOK() || p.validateArchives(v) != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the change would leave the volumes' storage, moves, budgets or archives inconsistent")
 	}
 	if v.Revision == ^uint64(0) || v.volumeReservations() > maxVolumes || v.volumeMetadataSlots() > maxVolumes {
 		return nil, state.Invalid
@@ -411,34 +411,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		if cmd.Kind != state.ModuleReport {
 			return nil, state.Forbidden
 		}
-		if volumeFileReportValue([]byte(cmd.Value)) {
-			return p.reduceVolumeFileReport(s, cmd)
-		}
-		if volumeMoveReportValue([]byte(cmd.Value)) {
-			return p.reduceVolumeMoveReport(s, cmd)
-		}
-		if volumeCreateReportValue([]byte(cmd.Value)) {
-			return p.reduceVolumeCreateReport(s, cmd)
-		}
-		if volumeImagesReportValue([]byte(cmd.Value)) {
-			return p.reduceVolumeImagesReport(s, cmd)
-		}
-		if volumeDeleteReportValue([]byte(cmd.Value)) {
-			return p.reduceVolumeDeleteReport(s, cmd)
-		}
-		if volumeRemoteFenceReportValue([]byte(cmd.Value)) {
-			return p.reduceVolumeRemoteFenceReport(s, cmd)
-		}
-		if restoreReportValue([]byte(cmd.Value)) {
-			return p.reduceRestoreReport(s, cmd)
-		}
-		if volumeArchiveReportValue([]byte(cmd.Value)) {
-			return p.reduceArchiveReport(s, cmd)
-		}
-		if volumeArchiveKeyReportValue([]byte(cmd.Value)) {
-			return p.reduceArchiveKeyReport(s, cmd)
-		}
-		return p.reduceBackupReport(s, cmd)
+		return reduceReport(volumesReports, p, s, cmd)
 	}
 	if cmd.Kind != state.Module || !strings.HasPrefix(cmd.Actor, "user/") {
 		return nil, state.Forbidden
@@ -485,7 +458,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		return p.reduceArchiveChange(s, c, v, op)
 	}
 	if strings.Contains(change.Action, "volume-backup") {
-		return p.reduceBackupChange(s, c, v, op)
+		return p.reduceBackupChange(s, c, v, op, cmd.Features)
 	}
 	if change.Action == "create-volume" {
 		var ready volumes.NativeReady
@@ -494,7 +467,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		}
 		key := volumeKey(ready.Spec.Scope)
 		if !v.restoreTargetAvailable(ready.Spec.Scope) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the target scope is not available")
 		}
 		if _, exists := v.entries[key]; exists || change.Expected != 0 || v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes {
 			return nil, state.ConditionFailed
@@ -508,7 +481,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 			return nil, state.Forbidden
 		}
 		if !v.admitOriginal(ready.Spec.Scope.Tenant, ready.Spec.Node, ready.Spec.NodeKey, 0) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the volume's capacity is not admitted on the node")
 		}
 		v.entries[key] = registeredVolume{Native: ready, State: core}
 		return p.volumeCheckpoint(s, v)
@@ -536,7 +509,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		return nil, state.ConditionFailed
 	}
 	if v.Archived(scope) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume is archived")
 	}
 	if change.Action == "acquire-volume" {
 		if err := p.canUseFixedVolume(s, c, change.Principal, entry); err != nil {
@@ -550,7 +523,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		var consumer volumes.Consumer
 		entry.State, consumer, err = entry.State.Acquire(c, change.Principal, change.Expected, acquire.Consumer, acquire.Generation, acquire.Writable)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the volume cannot be acquired", err)
 		}
 		found := false
 		for _, g := range entry.Grants {
@@ -575,7 +548,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		}
 		entry.State, err = entry.State.Release(gone)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the consumer cannot be released", err)
 		}
 		entry.Grants = slices.DeleteFunc(entry.Grants, func(g volumeGrant) bool { return g.Consumer == gone.Consumer })
 	}
@@ -771,42 +744,5 @@ var volumesBook = Book{
 
 // admitVolumesReport admits a node report on VolumesKey before it is proposed.
 func (p Policy) admitVolumesReport(s state.State, cmd state.Command) error {
-	if volumeFileReportValue([]byte(cmd.Value)) {
-		_, err := p.volumeFileReport(s, cmd)
-		return err
-	}
-	if volumeMoveReportValue([]byte(cmd.Value)) {
-		_, err := p.volumeMoveReport(s, cmd)
-		return err
-	}
-	if volumeCreateReportValue([]byte(cmd.Value)) {
-		_, err := p.volumeCreateReport(s, cmd)
-		return err
-	}
-	if volumeImagesReportValue([]byte(cmd.Value)) {
-		_, err := p.volumeImagesReport(s, cmd)
-		return err
-	}
-	if volumeDeleteReportValue([]byte(cmd.Value)) {
-		_, err := p.volumeDeleteReport(s, cmd)
-		return err
-	}
-	if volumeRemoteFenceReportValue([]byte(cmd.Value)) {
-		_, err := p.volumeRemoteFenceReport(s, cmd)
-		return err
-	}
-	if restoreReportValue([]byte(cmd.Value)) {
-		_, err := p.restoreReport(s, cmd)
-		return err
-	}
-	if volumeArchiveReportValue([]byte(cmd.Value)) {
-		_, err := p.archiveReport(s, cmd)
-		return err
-	}
-	if volumeArchiveKeyReportValue([]byte(cmd.Value)) {
-		_, err := p.archiveKeyReport(s, cmd)
-		return err
-	}
-	_, err := p.backupReport(s, cmd)
-	return err
+	return admitReport(volumesReports, p, s, cmd)
 }

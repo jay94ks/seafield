@@ -4,13 +4,16 @@ package control
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/registry"
+	"github.com/jay94ks/seafield/internal/registryroute"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -79,7 +82,7 @@ func TestClusterRegistryServesWorkspacesUntilTurnedOff(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(rows, func(v RegistryView) bool { return v.Spec.Tenant == "" && v.Spec.ID == spec.ID && !v.Disabled }) {
 		t.Fatal("workspace page lacks the cluster registry", rows, err)
 	}
-	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant", Disable: []string{"builtin/none"}}, state.ConditionFailed)
+	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant", Disable: []string{"builtin/none"}}, state.NotMet)
 	f.apply("manager", TenantRegistrySourcesAction, 0, TenantRegistrySourcesChange{Tenant: "tenant", Disable: []string{ClusterSourceBuiltin + spec.ID}}, state.Applied)
 	read, err = f.p.PlanImageResolve(f.s, f.sessions["manager"], 3, "tenant", q, owner)
 	if err != nil || read.Target.Kind != "managed" || read.Target.Code != "SOURCE_DISABLED" || read.Target.Managed != nil {
@@ -91,6 +94,10 @@ func TestClusterRegistryServesWorkspacesUntilTurnedOff(t *testing.T) {
 	rows, _, _ = f.p.RegistryPage(f.s, f.sessions["manager"], 3, "tenant", "")
 	if !slices.ContainsFunc(rows, func(v RegistryView) bool { return v.Spec.ID == spec.ID && v.Disabled }) {
 		t.Fatal("page does not show the registry as off", rows)
+	}
+	rows, _, _ = f.p.RegistryPage(f.s, f.sessions["admin"], 3, "", "")
+	if !slices.ContainsFunc(rows, func(v RegistryView) bool { return v.Spec.ID == spec.ID && v.TenantsOff == 1 && !v.Disabled }) {
+		t.Fatal("cluster page does not count the workspace that turned it off", rows)
 	}
 	if f.p.ClusterRegistryAllowed(mustCatalog(t, f), f.sessions["manager"], "push", 3) == nil {
 		t.Fatal("a workspace manager may push to the cluster registry")
@@ -106,9 +113,37 @@ func mustCatalog(t *testing.T, f *nodeStorageFixture) access.Catalog {
 	return c
 }
 
-func TestClusterRegistryHasNoIngressMappingYet(t *testing.T) {
+// The cluster's registry goes into the ingress tree as a registry/forward
+// node at its authority: host and port of the authority, the port secured,
+// under the cluster scope.
+func TestClusterRegistryPlaceInIngressTree(t *testing.T) {
 	f, spec := clusterRegistryFixture(t)
 	f.apply("admin", "put-registry", 0, RegistryPut{spec}, state.Applied)
-	ingress := DefaultRegistryIngress(spec, "node-a", "external")
-	f.apply("admin", "set-registry-ingress", 0, RegistryIngressSet{ID: spec.ID, Ingress: &ingress}, state.Forbidden)
+	op := func(name, address string, v any) tree.Op {
+		raw, _ := json.Marshal(v)
+		return tree.Op{Op: name, Address: address, Value: raw}
+	}
+	place := func(id string) *tree.RoutableRef {
+		raw, _ := json.Marshal(registryroute.Config{Registry: id})
+		return &tree.RoutableRef{Kind: registryroute.Kind.String(), Resolved: registryroute.Kind.String(), Config: raw}
+	}
+	change := func(expected uint64, want state.Code, ops ...tree.Op) {
+		t.Helper()
+		f.apply("admin", IngressTreeChangeAction, expected, IngressTreeChange{Scope: IngressClusterScope, Ops: ops}, want)
+	}
+	change(0, state.Applied, op(tree.OpDomainAdd, "example.test", tree.DomainValue{Owner: tree.Owner{Kind: tree.OwnerCluster}}))
+	// Not the authority's port, an unsecured port, another host, a path, an
+	// unknown registry: refused.
+	change(1, state.ConditionFailed, op(tree.OpRoutableSet, "images.example.test", tree.RoutableValue{Kind: tree.PointHost, Routable: place(spec.ID)}))
+	change(1, state.ConditionFailed, op(tree.OpRoutableSet, "images.example.test:5443", tree.RoutableValue{Kind: tree.PointPort, Routable: place(spec.ID)}))
+	secured := op(tree.OpPortAdd, "images.example.test:5443", tree.PortValue{Ports: []tree.Port{{Number: 5443, Secured: true}}})
+	change(1, state.ConditionFailed, secured, op(tree.OpRoutableSet, "other.example.test:5443", tree.RoutableValue{Kind: tree.PointPort, Routable: place(spec.ID)}))
+	change(1, state.ConditionFailed, secured, op(tree.OpRoutableSet, "images.example.test:5443/v2", tree.RoutableValue{Kind: tree.PointPath, Routable: place(spec.ID)}))
+	change(1, state.ConditionFailed, secured, op(tree.OpRoutableSet, "images.example.test:5443", tree.RoutableValue{Kind: tree.PointPort, Routable: place("missing")}))
+	change(1, state.Applied, secured, op(tree.OpRoutableSet, "images.example.test:5443", tree.RoutableValue{Kind: tree.PointPort, Routable: place(spec.ID)}))
+	b, _ := f.p.IngressTree(f.s)
+	pt, ok := b.Tree.Points[tree.PointID(tree.PointPort, tree.Address{Host: "images.example.test", Ports: []uint16{5443}, Path: "/"})]
+	if !ok || pt.Routable == nil || pt.Routable.Resolved != registryroute.Kind.String() {
+		t.Fatal("place", pt)
+	}
 }

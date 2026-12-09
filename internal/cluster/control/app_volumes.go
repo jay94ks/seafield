@@ -96,7 +96,7 @@ func (p Policy) AppVolumeMaterial(s state.State, source deployment.ObjectRef) (A
 func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry appEntry, e deployment.Execution) (map[string][]byte, state.Code) {
 	stage, ok := e.Stage(r.Key)
 	if !ok || stage.Result == nil || stage.Result.Code != state.Applied || stage.Command == nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume stage has no applied command")
 	}
 	source := deployment.ObjectRef{Key: r.Key, Generation: stage.Result.Generation, Revision: stage.Result.Revision}
 	if _, err := p.NativePermit(s, r.Reporter, NativeRequest{Source: source}); err != nil {
@@ -104,7 +104,7 @@ func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry
 	}
 	material, err := p.AppVolumeMaterial(s, source)
 	if err != nil || r.Volume.Verify() != nil || r.Volume.Spec != material.Spec || r.Volume.Generation != material.Generation || !p.ownsResource(s, r.Reporter, r.Volume.Spec.NodeKey) || r.Observation.Native != r.Volume.Owner.Native || !r.Observation.Applied || r.Observation.Released {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume report does not match the volume's material, owner or observation")
 	}
 	v, err := p.Volumes(s)
 	if err != nil {
@@ -116,11 +116,11 @@ func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry
 		left, _ := json.Marshal(v.entries[key].Native)
 		right, _ := json.Marshal(r.Volume)
 		if !bytes.Equal(left, right) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the volume is already recorded with another native identity")
 		}
 	} else {
 		if v.volumeReservations() >= maxVolumes {
-			return nil, state.ConditionFailed
+			return state.Refuse("the cluster has its most volumes")
 		}
 		c, err := p.Catalog(s)
 		if err != nil {
@@ -138,11 +138,11 @@ func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry
 	}
 	e, err = e.Observe(e.Revision(), *r.Observation, r.At)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the execution refused the observation", err)
 	}
 	entry.Inventory, err = p.advanceAppInventory(s, entry.Inventory, e)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the inventory cannot advance", err)
 	}
 	a.entries[appKey(r.Tenant, r.App)] = entry
 	writes, code := p.appsCheckpoint(s, a, r.At)

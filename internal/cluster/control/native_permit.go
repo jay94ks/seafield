@@ -136,7 +136,7 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	}
 	if goal.Ingress != nil {
 		var declared deployment.IngressDeclaration
-		if json.Unmarshal(goal.Goal.Config, &declared) != nil || p.admitIngressDeclaration(s, goal.Goal.Tenant, entry.Origin.Session.User, declared) != nil {
+		if json.Unmarshal(goal.Goal.Config, &declared) != nil {
 			return NativePermit{}, access.ErrDenied
 		}
 		if err := admitIngressConsumers(projected, goal); err != nil {
@@ -220,7 +220,7 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	if goal.Tunnel != nil {
 		spec := *goal.Tunnel
 		spec.Lifecycle = schema.Lifecycle{}
-		limits, err := checkPacketLimits(goal.Goal.Tenant, goal.Goal.Node, global, scoped, spec.MTU)
+		limits, err := checkPacketLimits(goal.Goal.Tenant, goal.Goal.Node, global, scoped, nil, spec.MTU)
 		if err != nil {
 			return NativePermit{}, err
 		}

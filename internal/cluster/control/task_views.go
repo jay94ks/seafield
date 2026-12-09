@@ -56,6 +56,45 @@ type TaskView struct {
 	EndpointPresent                        *bool                   `json:",omitempty"`
 	ObservedAt, ObservationMaxAge          uint64
 	Resources                              []TaskResource
+	// Image freshness (devel/design/image-tags.md, 웹 응답 필드):
+	// ImageDigest is the digest the container was made from, as its owner
+	// reported it (app-task-image-digest-v1). For a service naming a tag,
+	// ImageLatest is the digest the app's last deploy resolved the tag to,
+	// ImageUpdate says the two differ (deploying the same app.yaml again
+	// re-creates it), and ImageSource says the deploy could not ask the
+	// registry and servers used their own copy.
+	ImageDigest string `json:",omitempty"`
+	ImageLatest string `json:",omitempty"`
+	ImageUpdate bool   `json:",omitempty"`
+	ImageSource string `json:",omitempty"`
+}
+
+// imageSources names a local-copy resolution code for ImageSource.
+var imageSources = map[string]string{"UNREACHABLE": "registry-unreachable", "NOT_FOUND": "registry-missing"}
+
+// imageFreshness fills row's ImageLatest, ImageUpdate and ImageSource from
+// the app's last deploy resolution of the tag its service names.
+func imageFreshness(row *TaskView, image string, i deployment.Inventory) {
+	e, ok := i.Execution()
+	if ok {
+		freshness(row, image, e.Image)
+	}
+}
+
+func freshness(row *TaskView, image string, resolved func(tag string) (deployment.ImageResolution, bool)) {
+	tag, ok := deployment.TagReference(image)
+	if !ok {
+		return
+	}
+	r, ok := resolved(tag)
+	switch {
+	case !ok:
+	case r.Digest != "":
+		row.ImageLatest = r.Digest
+		row.ImageUpdate = row.ImageDigest != "" && row.ImageDigest != r.Digest
+	case deployment.LocalCopyAllowed(r.Code):
+		row.ImageSource = imageSources[r.Code]
+	}
 }
 
 type TasksPage struct {
@@ -212,6 +251,9 @@ func (p Policy) TaskPage(s state.State, session access.Session, at int64, q Task
 				if fact.TaskFact != nil && fact.TaskFact.Image != "" {
 					row.ImageID = fact.TaskFact.Image
 				}
+				if fact.TaskFact != nil && fact.TaskFact.ImageDigest != "" {
+					row.ImageDigest = fact.TaskFact.ImageDigest
+				}
 				if fact.StartedAt > 0 {
 					row.StartedAt = time.Unix(0, fact.StartedAt).UTC().Format(time.RFC3339Nano)
 				}
@@ -243,11 +285,17 @@ func (p Policy) TaskPage(s state.State, session access.Session, at int64, q Task
 					}
 				}
 			}
+			// The node's current key publishes measurements (checked above);
+			// a Task kept from before a node key rotation is still owned by
+			// the key it was made with.
 			if report, ok := measurements[goal.Node+"\x00"+candidate.ref.Key]; ok {
 				measured := report.Task
-				if report.Key == goal.Owner && measured.Tenant == scope.Tenant && measured.App == scope.App && measured.Deployment == scope.Deployment && measured.Generation == candidate.ref.Generation && measured.Revision == candidate.ref.Revision && (row.Container == "" || row.Container == measured.Native) && report.At/1000 >= row.ObservedAt {
+				if (report.Key == goal.Owner || directory.ResourceKeyForNode(goal.Node, goal.Owner)) && measured.Tenant == scope.Tenant && measured.App == scope.App && measured.Deployment == scope.Deployment && measured.Generation == candidate.ref.Generation && measured.Revision == candidate.ref.Revision && (row.Container == "" || row.Container == measured.Native) && report.At/1000 >= row.ObservedAt {
 					row.ObservedAt = report.At / 1000
 					row.Container, row.ContainerName, row.ImageID, row.StartedAt = measured.Native, measured.Fact.Name, measured.Fact.Image, measured.StartedAt
+					if measured.Fact.ImageDigest != "" {
+						row.ImageDigest = measured.Fact.ImageDigest
+					}
 					row.Observed, row.RestartCount, row.LastCheck, row.ExitCode, row.EndpointPresent = "unknown", nil, nil, nil, nil
 					if report.At <= uint64(at)*1000+999 && uint64(at)*1000+999-report.At <= AppObservationMaxAge*1000 {
 						row.Observed = measured.Fact.State
@@ -269,6 +317,7 @@ func (p Policy) TaskPage(s state.State, session access.Session, at int64, q Task
 					}
 				}
 			}
+			imageFreshness(&row, service.Image, entry.Inventory)
 			// Projection contains only logical public references, never Config,
 			// environment, provider paths, credential or fetched Secret values.
 			for alias := range service.Networks {

@@ -68,7 +68,7 @@ func (p Policy) projectPublishedPorts(s state.State, result *ResourceProjection,
 	slices.Sort(keys)
 	for _, key := range keys {
 		entry := apps.entries[key]
-		for _, claim := range entry.Inventory.Claims() {
+		for _, claim := range entry.readClaims() {
 			if !claim.Removed {
 				if err := step(claim.Step); err != nil {
 					return err
@@ -79,7 +79,8 @@ func (p Policy) projectPublishedPorts(s state.State, result *ResourceProjection,
 			continue
 		}
 		if execution, ok := entry.Inventory.Execution(); ok && execution.Status() != "Closed" {
-			if err := plan(execution.Blueprint()); err != nil {
+			blueprint, _ := entry.readPlan()
+			if err := plan(blueprint); err != nil {
 				return err
 			}
 		}

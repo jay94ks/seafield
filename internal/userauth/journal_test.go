@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -226,8 +227,8 @@ func TestManagementJournalBoundedWindowAndConfirmedOnlyPruning(t *testing.T) {
 			}
 		}
 	}
-	if _, err := StageOperation(home, c, journalOperation(t, c, s, "overflow")); err == nil {
-		t.Fatal("unbounded private journal")
+	if _, err := StageOperation(home, c, journalOperation(t, c, s, "overflow")); !errors.Is(err, ErrOperationJournalFull) || !errors.Is(err, ErrPrivateState) || !strings.Contains(err.Error(), "rotate-ledger") {
+		t.Fatal("full journal not named", err)
 	}
 	rotate := journalOperation(t, c, s, "window")
 	rotate.Change.Action = "rotate-ledger"

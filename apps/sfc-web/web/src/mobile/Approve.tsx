@@ -5,9 +5,10 @@ import type { ReactNode } from 'react';
 import { useSession } from '../auth/session';
 import { Sheet } from './Sheet';
 import { useOffline } from './MobileShell';
+import { tr } from '../i18n';
 
 export type ImpactLevel = 'low' | 'medium' | 'high';
-export const IMPACT_KO: Record<ImpactLevel, string> = { low: '낮음', medium: '보통', high: '높음' };
+export const IMPACT_KO: Record<ImpactLevel, string> = { low: tr('낮음'), medium: tr('보통'), high: tr('높음') };
 /** 영향이 보통 이상이면 휴대폰에서 확인 시트를 한 번 더 띄운다 (데스크톱은 그대로) */
 export const needsConfirm = (impact?: ImpactLevel) => impact !== 'low';
 
@@ -15,8 +16,8 @@ export function ApproveBar({
   note,
   onReject,
   onApprove,
-  approveLabel = '승인하고 실행',
-  rejectLabel = '반려',
+  approveLabel = tr('승인하고 실행'),
+  rejectLabel = tr('반려'),
   disabled,
   busy,
   extra,
@@ -34,7 +35,7 @@ export function ApproveBar({
   const offline = useOffline();
   return (
     <div className="m-stick">
-      {(note || offline) && <div className="m-stick-note">{offline ? '연결이 돌아오면 승인할 수 있습니다' : note}</div>}
+      {(note || offline) && <div className="m-stick-note">{offline ? tr('연결이 돌아오면 승인할 수 있습니다') : note}</div>}
       <div className="mbar" style={note || offline ? { borderTop: 0 } : undefined}>
         {onReject && (
           <button type="button" className="mbtn fl dng" disabled={busy || offline} onClick={onReject}>
@@ -43,7 +44,7 @@ export function ApproveBar({
         )}
         {extra}
         <button type="button" className="mbtn fl pri" disabled={disabled || busy || offline} onClick={onApprove}>
-          {busy ? '보내는 중…' : approveLabel}
+          {busy ? tr('보내는 중…') : approveLabel}
         </button>
       </div>
     </div>
@@ -56,8 +57,8 @@ export function ConfirmApproveSheet({
   onClose,
   onConfirm,
   busy,
-  title = '승인하고 실행할까요?',
-  action = '승인하고 실행',
+  title = tr('승인하고 실행할까요?'),
+  action = tr('승인하고 실행'),
 }: {
   what: ReactNode;
   impact: ImpactLevel;
@@ -75,23 +76,24 @@ export function ConfirmApproveSheet({
       footer={
         <>
           <button type="button" className="mbtn" onClick={onClose} disabled={busy}>
-            취소
+            
+            {tr('취소')}
           </button>
           <button type="button" className="mbtn pri" onClick={onConfirm} disabled={busy}>
-            {busy ? '보내는 중…' : action}
+            {busy ? tr('보내는 중…') : action}
           </button>
         </>
       }
     >
       <dl className="mkv">
-        <dt>작업</dt>
+        <dt>{tr('작업')}</dt>
         <dd>{what}</dd>
-        <dt>영향</dt>
+        <dt>{tr('영향')}</dt>
         <dd>{IMPACT_KO[impact]}</dd>
-        <dt>서명</dt>
-        <dd>{session.user.username} · 세션 키</dd>
+        <dt>{tr('서명')}</dt>
+        <dd>{session.user.username}  {tr('· 세션 키')}</dd>
       </dl>
-      <div className="bn info">한 번 더 묻는 것은 영향이 ‘보통’ 이상이라서입니다. 낮음이면 바로 실행합니다.</div>
+      <div className="bn info">{tr('한 번 더 묻는 것은 영향이 ‘보통’ 이상이라서입니다. 낮음이면 바로 실행합니다.')}</div>
     </Sheet>
   );
 }

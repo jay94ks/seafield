@@ -8,13 +8,17 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/certstore"
+	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
 
 // FixtureCertificate seeds store certificates; each ValidDays item is one
@@ -90,12 +94,16 @@ func (w *world) seedCertificates(f Fixture) {
 		}
 	}
 	base := seedCertCache.base
+	// The fixture's domains are cluster-level domain points of the fake's
+	// ingress tree; the store's registered domains follow the tree.
 	for _, d := range f.Domains {
-		cat, err := w.creal.cat.AddDomain(d, "admin", w.creal.cat.Revision, base.Add(-90*24*time.Hour).Unix())
+		raw, _ := json.Marshal(tree.DomainValue{Owner: tree.Owner{Kind: tree.OwnerCluster}})
+		book := w.ingressBook()
+		next, err := control.ApplyIngressBook(book, control.IngressTreeChangeAction, control.IngressTreeChange{Scope: control.IngressClusterScope, Ops: []tree.Op{{Op: tree.OpDomainAdd, Address: d, Value: raw}}}, book.Roots[control.IngressClusterScope], "admin", base.Add(-90*24*time.Hour).Unix())
 		if err != nil {
 			panic(err)
 		}
-		w.creal.cat = cat
+		w.ingressTree = next
 	}
 	for _, fc := range f.Certificates {
 		uploader := fc.UploadedBy
@@ -119,7 +127,7 @@ func (w *world) seedCertificates(f Fixture) {
 				seedCertCache.m[k] = sc
 			}
 			w.root++
-			cat, err := w.creal.cat.Put(sc.real, sc.real.Metadata.UploadedAt)
+			cat, err := w.certCatalog().Put(sc.real, sc.real.Metadata.UploadedAt)
 			if err != nil {
 				panic(err)
 			}
@@ -137,7 +145,7 @@ func (w *world) seedCertificates(f Fixture) {
 func (w *world) loadRealCertificates(now int64) {
 	for i := range w.ingressCerts {
 		o := &w.ingressCerts[i]
-		got := w.creal.cat.LookupHost(o.Host, now)
+		got := w.certCatalog().LookupHost(o.Host, now)
 		if len(got) == 0 {
 			o.Fingerprint, o.NotAfter, o.Missing = [32]byte{}, 0, true
 			continue
@@ -148,4 +156,17 @@ func (w *world) loadRealCertificates(now int64) {
 		}
 		o.Fingerprint, o.NotAfter, o.LastError, o.Missing = m.ID, m.NotAfter, "", false
 	}
+}
+
+// certCatalog is the fake's certificate store with the fake tree's domain
+// points as its registered domains (sfcd's Policy.Certificates).
+func (w *world) certCatalog() certstore.Catalog {
+	var names []string
+	for _, p := range w.ingressBook().Tree.Points {
+		if p.Kind == tree.PointHost && p.Domain {
+			names = append(names, p.Address.Host)
+		}
+	}
+	slices.Sort(names)
+	return w.creal.cat.WithDomains(names)
 }

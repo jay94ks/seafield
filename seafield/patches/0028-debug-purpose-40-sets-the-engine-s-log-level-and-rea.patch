@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 17:42:18 +0000
-Subject: [PATCH 28/32] debug: purpose 40 sets the engine's log level and reads
+Subject: [PATCH 28/40] debug: purpose 40 sets the engine's log level and reads
  its own log ring
 
 sfcd sends log-level from node.yaml diagnostics.debug on its start and

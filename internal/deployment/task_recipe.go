@@ -23,6 +23,7 @@ import (
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
+	"github.com/moby/moby/api/types/container"
 )
 
 // TaskMaterial is public, original committed metadata supplied by the app
@@ -80,7 +81,7 @@ func (b Blueprint) taskRecipe(service string, m TaskMaterial, owner string) (Com
 	if err != nil || cpu > math.MaxInt64 {
 		return s, workload.ContainerSpec{}, workload.ErrProcess
 	}
-	result := workload.ContainerSpec{ResourceKeys: lifecycle.OwnIdentityTransitions(n.ResourceKeys), Writable: (s.Standalone || s.RootMode()) && s.ReadOnly != nil && !*s.ReadOnly, TTY: s.TTY, StdinOpen: s.StdinOpen, Schema: 1, Node: owner, Image: s.Image, Memory: int64(memory), NanoCPU: int64(cpu), Bridge: m.Network.Key, BridgeGeneration: m.Network.Generation}
+	result := workload.ContainerSpec{ResourceKeys: lifecycle.OwnIdentityTransitions(n.ResourceKeys), Writable: (s.Standalone || s.RootMode()) && s.ReadOnly != nil && !*s.ReadOnly, TTY: s.TTY, StdinOpen: s.StdinOpen, Init: s.Init, Schema: 1, Node: owner, Image: s.Image, Memory: int64(memory), NanoCPU: int64(cpu), Bridge: m.Network.Key, BridgeGeneration: m.Network.Generation}
 	result.SecretSocket = want.Socket != nil
 	result.Logging = s.Logging.Clone()
 	result.Ports = slices.Clone(s.Ports)
@@ -389,6 +390,12 @@ func (e Execution) ResolveTask(ctx context.Context, service string, material Tas
 
 // MatchesTaskRecipe checks the immutable public recipe without image/network
 // effects. A recovered native journal keeps its ORIGINAL resolved image config.
+//
+// A container made from a tag keeps the digest it was made from
+// (devel/design/image-tags.md): a later deploy that leaves the Task as it is
+// (same generation: unchanged, or updated in place) may have resolved the
+// tag to another digest, and the running container still matches its
+// recipe. Only a container of another repository does not.
 func (e Execution) MatchesTaskRecipe(service string, material TaskMaterial, spec workload.ContainerSpec) bool {
 	if old, held := e.heldExecution(ResourceKey("task", e.d.Plan.Tenant, e.d.Plan.App, service)); held {
 		return old.MatchesTaskRecipe(service, material, spec)
@@ -400,7 +407,8 @@ func (e Execution) MatchesTaskRecipe(service string, material TaskMaterial, spec
 	actual := spec
 	actual.Process = nil
 	actual.Pull = false
-	if actual.ImageDigest != "" && !e.TagAllows(actual.Image, actual.ImageDigest) {
+	actual.Created = nil // settings changed in place keep what they were created with
+	if actual.ImageDigest != "" && !e.recipeImageAllowed(actual.Image, actual.ImageDigest) {
 		return false
 	}
 	actual.ImageDigest, actual.ImageSource = "", ""
@@ -411,9 +419,10 @@ func (e Execution) MatchesTaskRecipe(service string, material TaskMaterial, spec
 
 // TaskRecipeAttached is spec, a running same-generation Task's recipe, with
 // the extra network attachments this deploy plans for it, when that is its
-// only difference from the plan's recipe (TaskNetworkAttach). The image and
-// everything else stay those of spec, so the driver connects the new
-// networks to the same container (workload DockerDriver.InPlace).
+// only difference from the plan's recipe (TaskNetworkRuntimeUpdate). The
+// image and everything else stay those of spec, so the driver connects the
+// new networks to, and disconnects the detached ones from, the same
+// container (workload DockerDriver.InPlace).
 func (e Execution) TaskRecipeAttached(service string, material TaskMaterial, spec workload.ContainerSpec) (workload.ContainerSpec, bool) {
 	if _, held := e.heldExecution(ResourceKey("task", e.d.Plan.Tenant, e.d.Plan.App, service)); held {
 		return spec, false
@@ -424,6 +433,39 @@ func (e Execution) TaskRecipeAttached(service string, material TaskMaterial, spe
 	}
 	next := spec
 	next.Attachments = slices.Clone(expected.Attachments)
+	if e.MatchesTaskRecipe(service, material, next) {
+		return next, true
+	}
+	return spec, false
+}
+
+// TaskRecipeSettings is spec, a running same-generation Task's recipe, with
+// the running-container settings this deploy plans for it (resource limits,
+// stop values, readiness, healthcheck, log rotation;
+// TaskSettingsRuntimeUpdate), when those are its only differences from the
+// plan's recipe. imageHealth is the healthcheck of spec's image itself, which
+// a declared healthcheck is merged over. The image, the rest of the process
+// and everything else stay those of spec; the driver updates the same
+// container in place.
+func (e Execution) TaskRecipeSettings(service string, material TaskMaterial, spec workload.ContainerSpec, imageHealth *container.HealthConfig) (workload.ContainerSpec, bool) {
+	if _, held := e.heldExecution(ResourceKey("task", e.d.Plan.Tenant, e.d.Plan.App, service)); held {
+		return spec, false
+	}
+	s, expected, err := (Blueprint{e.d.Plan}).taskRecipe(service, material, spec.Node)
+	if err != nil || spec.Process == nil {
+		return spec, false
+	}
+	settings := workload.CreatedSettings{Memory: expected.Memory, NanoCPU: expected.NanoCPU, Stop: expected.Stop, Readiness: expected.Readiness, Logging: expected.Logging.Clone()}
+	if s.Healthcheck != nil {
+		// Like at creation (resolveProcess): the declared healthcheck over
+		// the image's own, which imageHealth is.
+		declared, err := s.Healthcheck.dockerConfig()
+		if err != nil {
+			return spec, false
+		}
+		settings.Healthcheck = workload.MergeHealthcheck(imageHealth, declared)
+	}
+	next := spec.WithSettings(settings)
 	if e.MatchesTaskRecipe(service, material, next) {
 		return next, true
 	}

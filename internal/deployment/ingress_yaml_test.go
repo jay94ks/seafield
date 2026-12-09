@@ -3,6 +3,7 @@
 package deployment
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -10,19 +11,30 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestIngressYAMLIsARouteList(t *testing.T) {
-	const list = `- {node: node-b, host: shop.example.com, service: web, port: 8080, health: /readyz}
-- {id: admin, node: node-b, host: shop.example.com, prefix: /admin, service: web, port: 8080, gateway: local}
+func TestIngressYAMLIsALineList(t *testing.T) {
+	const list = `- {node: node-b, host: Shop.Example.com, service: web, port: 8080, health: /readyz, aliases: [www]}
+- {node: node-b, host: shop.example.com, path: /admin/, ports: [8443], service: web, port: 8080, gateway: local, weight: 90, limits: {timeout: 5s, body: 1MiB}}
+- {node: node-b, host: shop.example.com, path: /admin, ports: [8443], service: web-next, port: 8080, gateway: local, weight: 10, limits: {timeout: 5s, body: 1MiB}}
 `
 	var d IngressDeclaration
 	if err := yaml.Unmarshal([]byte(list), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Node != "node-b" || d.Runtime != DefaultIngressRuntime || len(d.Listeners) != 0 || len(d.Routes) != 2 {
+	if d.Node != "node-b" || d.Runtime != DefaultIngressRuntime || len(d.Listeners) != 0 || len(d.Routes) != 3 {
 		t.Fatalf("parse: %+v", d)
 	}
+	r := d.Routes[1]
+	if r.Node != "node-b" || r.Weight != 90 || r.Gateway != "local" || r.Limits == nil || r.Limits.TimeoutMS != 5000 || r.Limits.BodyBytes != 1<<20 || r.Limits.IdleMS != DefaultRouteLimits.IdleMS || r.Limits.Requests != 64 {
+		t.Fatalf("line 2: %+v %+v", r, r.Limits)
+	}
+	for i, want := range []string{"shop.example.com", "shop.example.com:8443/admin", "shop.example.com:8443/admin"} {
+		a, err := d.Routes[i].Address()
+		if err != nil || a.String() != want {
+			t.Fatalf("address %d: %v %v", i, a, err)
+		}
+	}
 	routes := IngressRoutes(d)
-	if routes[0].ID != "route-1" || routes[0].Gateway != "external" || routes[0].HealthPath != "/readyz" || routes[1].ID != "admin" || routes[1].Gateway != "local" || routes[1].HealthPath != "/" {
+	if routes[0].ID != "route-1" || routes[0].Gateway != "external" || routes[0].HealthPath != "/readyz" || routes[1].ID != "route-2" || routes[1].HealthPath != "/" {
 		t.Fatalf("routes: %+v", routes)
 	}
 	raw, err := yaml.Marshal(d)
@@ -30,22 +42,41 @@ func TestIngressYAMLIsARouteList(t *testing.T) {
 		t.Fatal(err)
 	}
 	var again IngressDeclaration
-	if err := yaml.Unmarshal(raw, &again); err != nil || len(again.Routes) != 2 || again.Routes[0] != d.Routes[0] || again.Routes[1] != d.Routes[1] {
+	if err := yaml.Unmarshal(raw, &again); err != nil || !reflect.DeepEqual(again.Routes, d.Routes) {
 		t.Fatalf("round trip:\n%s%+v %v", raw, again, err)
 	}
-	for name, bad := range map[string]string{
-		"object":       "node: node-b\nhost: a.example.com\n",
-		"empty":        "[]\n",
-		"mixed nodes":  list + "- {node: node-a, host: b.example.com, service: web, port: 8080}\n",
-		"both":         strings.Replace(list, "gateway: local", "gateway: both", 1),
-		"bad id":       strings.Replace(list, "id: admin", "id: Admin", 1),
-		"duplicate id": strings.Replace(list, "id: admin", "id: route-1", 1),
-		"runtime":      strings.Replace(list, "health: /readyz", "health: /readyz, runtime: {max_requests: 1}", 1),
-		"listeners":    strings.Replace(list, "health: /readyz", "health: /readyz, listeners: []", 1),
+	if strings.Contains(string(raw), "id:") || strings.Contains(string(raw), "prefix") {
+		t.Fatalf("old keys written:\n%s", raw)
+	}
+	// Lines may name different servers: each keeps its own.
+	var mixed IngressDeclaration
+	if err := yaml.Unmarshal([]byte(list+"- {node: node-a, host: b.example.com, service: web, port: 8080}\n"), &mixed); err != nil || mixed.Routes[len(mixed.Routes)-1].Node != "node-a" || mixed.Node != mixed.Routes[0].Node || mixed.Node == "node-a" {
+		t.Fatal("lines on two servers", mixed, err)
+	}
+	for name, bad := range map[string]struct{ doc, code string }{
+		"object":     {"node: node-b\nhost: a.example.com\n", "INVALID_INGRESS"},
+		"empty":      {"[]\n", "INVALID_INGRESS"},
+		"both":       {strings.Replace(list, "gateway: local", "gateway: both", 1), "INVALID_INGRESS_ROUTE"},
+		"id":         {strings.Replace(list, "health: /readyz", "health: /readyz, id: admin", 1), "INVALID_FIELD"},
+		"prefix":     {strings.Replace(list, "path: /admin/", "prefix: /admin", 1), "INVALID_FIELD"},
+		"secured":    {strings.Replace(list, "health: /readyz", "health: /readyz, secured: true", 1), "INVALID_FIELD"},
+		"protocols":  {strings.Replace(list, "health: /readyz", "health: /readyz, protocols: [h2]", 1), "INVALID_FIELD"},
+		"upgrade":    {strings.Replace(list, "health: /readyz", "health: /readyz, upgrade: true", 1), "INVALID_FIELD"},
+		"kind":       {strings.Replace(list, "health: /readyz", "health: /readyz, kind: registry/forward", 1), "INVALID_FIELD"},
+		"runtime":    {strings.Replace(list, "health: /readyz", "health: /readyz, runtime: {max_requests: 1}", 1), "INVALID_FIELD"},
+		"listeners":  {strings.Replace(list, "health: /readyz", "health: /readyz, listeners: []", 1), "INVALID_FIELD"},
+		"limit key":  {strings.Replace(list, "body: 1MiB}}", "body: 1MiB, connections: 3}}", 1), "INVALID_FIELD"},
+		"limit time": {strings.Replace(list, "timeout: 5s, body: 1MiB}}", "timeout: soon, body: 1MiB}}", 1), "INVALID_FIELD"},
+		"idle<resp":  {strings.Replace(list, "timeout: 5s, body: 1MiB}}", "idle: 2s, response: 3s}}", 1), "INVALID_FIELD"},
+		"host":       {strings.Replace(list, "host: Shop.Example.com", "host: shop_example", 1), "INVALID_INGRESS_ROUTE"},
+		"path":       {strings.Replace(list, "path: /admin/", "path: admin", 1), "INVALID_INGRESS_ROUTE"},
+		"aliases":    {strings.Replace(list, "gateway: local, weight: 90", "gateway: local, weight: 90, aliases: [api]", 1), "INGRESS_HOST_CONFLICT"},
+		"balance":    {strings.Replace(list, "weight: 10,", "weight: 10, balance: {method: weighted},", 1), "INVALID_INGRESS_ROUTE"},
+		"limits":     {strings.Replace(list, "weight: 10, limits: {timeout: 5s", "weight: 10, limits: {timeout: 6s", 1), "INVALID_INGRESS_ROUTE"},
 	} {
 		var d IngressDeclaration
-		if err := yaml.Unmarshal([]byte(bad), &d); err == nil {
-			t.Errorf("%s: accepted", name)
+		if err := yaml.Unmarshal([]byte(bad.doc), &d); err == nil || !strings.Contains(err.Error(), bad.code) {
+			t.Errorf("%s: %v, want %s", name, err, bad.code)
 		}
 	}
 }

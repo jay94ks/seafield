@@ -77,7 +77,22 @@ func verifyRuntimeNodeLifecycle(t *testing.T, ctx context.Context, controls []*R
 		}
 		entry, found := d.Entry(demotedID)
 		topology, err := d.Topology()
-		return found && err == nil && entry.Phase == membership.Ready && !entry.Peer.Voter && entry.Job.Pending == nil && topology.Configuration().Voters() == 2 && d.MemberKey(demoted.Identity.Public) && d.WorkKey(demoted.Identity.Public)
+		if !found || err != nil || entry.Phase != membership.Ready || entry.Peer.Voter || entry.Job.Pending != nil || topology.Configuration().Voters() != 2 || !d.MemberKey(demoted.Identity.Public) || !d.WorkKey(demoted.Identity.Public) {
+			return false
+		}
+		// The demoted node decides from its own committed view whether it
+		// issues a login or relays it. Until that view holds the demotion it
+		// still answers the challenge itself, and the proof it then relays
+		// names an issuer the leader is not.
+		view, err := demoted.Engine().Read(ctx, false)
+		if err != nil {
+			return false
+		}
+		own, err := policy.Members(view.State)
+		if err != nil {
+			return false
+		}
+		return !own.VoterKey(demoted.Identity.Public) && own.MemberKey(demoted.Identity.Public)
 	})
 	leaderBefore, d, _ = current()
 	entry, _ = d.Entry(demotedID)
@@ -168,7 +183,7 @@ func verifyRuntimeNodeLifecycle(t *testing.T, ctx context.Context, controls []*R
 	if !errors.As(err, &denied) || denied.Code != "denied" {
 		t.Fatal("isolated actual ingress accepted new management work", err)
 	}
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

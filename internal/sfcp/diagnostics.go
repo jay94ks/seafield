@@ -23,6 +23,7 @@ func TransportErrorCause(err error) string {
 		err  error
 		name string
 	}{
+		{ErrPeerKeyChanged, "key-changed"},
 		{context.DeadlineExceeded, "deadline"},
 		{context.Canceled, "canceled"},
 		{os.ErrDeadlineExceeded, "io-deadline"},
@@ -103,6 +104,16 @@ func idleUnixClose(stream *localStream, err error) bool {
 }
 
 func (t *Transport) serverFailure(network, stage string, peer Identity, frame Frame, err error) {
+	t.serverFailureExtra(network, stage, peer, frame, "", err)
+}
+
+// serverFailureOp is serverFailure for an engine-socket request whose op
+// names a registered handler (a local constant), so the line says which op.
+func (t *Transport) serverFailureOp(network, stage string, frame Frame, op string, err error) {
+	t.serverFailureExtra(network, stage, Identity{}, frame, " op="+op, err)
+}
+
+func (t *Transport) serverFailureExtra(network, stage string, peer Identity, frame Frame, extra string, err error) {
 	if err == nil || t.ctx.Err() != nil {
 		return
 	}
@@ -131,6 +142,10 @@ func (t *Transport) serverFailure(network, stage string, peer Identity, frame Fr
 	if errors.As(err, &step) {
 		stage += "/path-" + step.step
 	}
-	logsub.Warnf(logsub.SFCP, "SFCP server failure: transport=%s stage=%s cause=%s peer=%s purpose=%d kind=%d request=%d",
-		network, stage, serverFailureCause(err), key, frame.Purpose, frame.Kind, frame.Request)
+	why := ""
+	if reason := AdmissionReason(err); reason != "" {
+		why = " why=" + reason // a fixed Admit* constant
+	}
+	logsub.Warnf(logsub.SFCP, "SFCP server failure: transport=%s stage=%s cause=%s peer=%s purpose=%d kind=%d request=%d%s%s",
+		network, stage, serverFailureCause(err), key, frame.Purpose, frame.Kind, frame.Request, extra, why)
 }

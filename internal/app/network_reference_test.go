@@ -128,9 +128,43 @@ func TestHeldNetworkReferenceNeedsMissingDependencyAdmissionAndExactPeerRows(t *
 		o := changed[key]
 		o.Revision++
 		changed[key] = o
-		if held, err := heldAppNetworkReference(cluster, ref, "original", changed, bridge, tunnel); err == nil || held {
-			t.Fatal("inspection adopted another original/peer source", key, err)
+		held, err := heldAppNetworkReference(cluster, ref, "original", changed, bridge, tunnel)
+		// The Bridge is held exactly. The own TUN moves in place when
+		// another server joins or leaves; without its pin it is not held,
+		// and the ordinary permission borrows it again by generation.
+		if key == ref.Source.Key && (err == nil || held) || key != ref.Source.Key && held {
+			t.Fatal("inspection adopted another original source", key, held, err)
 		}
+	}
+}
+
+// Another server joining or leaving rewrites the own TUN in place (a new
+// revision, same generation) and changes only its own rows. Once the TUN
+// record has the new revision the reference is still held; until then it
+// waits (virtual-bridge B5, tech lead A 2026-12-07).
+func TestHeldNetworkReferenceSurvivesAnotherServerJoiningOrLeaving(t *testing.T) {
+	cluster, ref, objects, bridge, tunnel := heldReferenceFixture(t, true)
+	peer := (tenancy.SourceIdentity{Kind: "tun", Tenant: "tenant", Network: "services", Node: "node-b"}).Key()
+	ref.ManagedSources = append(ref.ManagedSources, deployment.NetworkSourceRef{Source: deployment.ObjectRef{Key: peer, Generation: 40, Revision: 41}, Spec: [32]byte{1}})
+	objects[peer] = state.Object{Present: true, Generation: 40, Revision: 41, Value: "peer"}
+	tun, _ := ref.LocalTunnel()
+	moved := maps.Clone(objects)
+	o := moved[tun.Key]
+	o.Revision += 5
+	moved[tun.Key] = o
+	delete(moved, peer) // the peer left
+	if held, err := heldAppNetworkReference(cluster, ref, "original", moved, bridge, tunnel); !errors.Is(err, reconcile.ErrPending) || held {
+		t.Fatal("a TUN record behind its source was held", held, err)
+	}
+	caught := *tunnel
+	caught.State.Desired.Revision = o.Revision
+	if held, err := heldAppNetworkReference(cluster, ref, "original", moved, bridge, &caught); err != nil || !held {
+		t.Fatal("another server's change broke the reference", held, err)
+	}
+	o.Generation++
+	moved[tun.Key] = o
+	if held, err := heldAppNetworkReference(cluster, ref, "original", moved, bridge, &caught); err == nil || held {
+		t.Fatal("a replaced TUN was held", held, err)
 	}
 }
 

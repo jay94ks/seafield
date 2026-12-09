@@ -4,8 +4,10 @@ package control
 
 import (
 	"crypto/sha256"
+	"errors"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
@@ -21,6 +23,14 @@ func TestVolumeFileWorkRechecksCurrentAuthorityWithoutReturningOriginalWriter(t 
 	if current, err := f.p.VolumeFileWork(f.s, job.Native.Owner.Key, f.session, job.ID, 3); err != nil || current.ID != job.ID || current.Consumer != job.Consumer {
 		t.Fatal("current exact owner could not consume original", err)
 	}
+	// Nothing explains a job that can run; another job ID is not the
+	// session's to learn about.
+	if err := f.p.VolumeFileExplain(f.s, f.session, job.ID, 3); err != nil {
+		t.Fatal("explained a runnable job", err)
+	}
+	if err := f.p.VolumeFileExplain(f.s, f.session, "another-original", 3); !errors.Is(err, access.ErrDenied) || errors.Is(err, ErrVolumeFileChanged) || errors.Is(err, ErrVolumeOwnerNotReady) {
+		t.Fatal("explained a missing job", err)
+	}
 	if _, err := f.p.VolumeFileWork(f.s, [32]byte{99}, f.session, job.ID, 3); err == nil {
 		t.Fatal("different native owner admitted")
 	}
@@ -35,6 +45,9 @@ func TestVolumeFileWorkRechecksCurrentAuthorityWithoutReturningOriginalWriter(t 
 	f.apply("change-original-user", "put-user", expected, accountFields(u), state.Applied)
 	if _, err := f.p.VolumeFileWork(f.s, job.Native.Owner.Key, f.session, job.ID, 3); err == nil {
 		t.Fatal("old user revision authorized further file I/O")
+	}
+	if err := f.p.VolumeFileExplain(f.s, f.session, job.ID, 3); !errors.Is(err, access.ErrDenied) || errors.Is(err, ErrVolumeFileChanged) || errors.Is(err, ErrVolumeOwnerNotReady) {
+		t.Fatal("explained a job to a session that lost authority", err)
 	}
 	// Revoking future consumption does not manufacture a native close or
 	// replace the accepted operation. Its writer remains until signed Gone.

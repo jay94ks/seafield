@@ -8,7 +8,7 @@ import "testing"
 // without its frame rules, sender rules and limits fails here, not at run
 // time.
 func TestPurposeTableComplete(t *testing.T) {
-	defined := []Purpose{VolumeFS, Topic}
+	defined := []Purpose{VolumeFS, Topic, NodeKey}
 	for p := Handshake; p <= ChangeWatch; p++ {
 		defined = append(defined, p)
 	}
@@ -71,7 +71,7 @@ func TestPerPeerStreamShare(t *testing.T) {
 
 // The table's stream limits are the ones Transport used before S1.
 func TestPurposeLimitsUnchanged(t *testing.T) {
-	want := map[Purpose]int{NodeShell: 64, Management: 16, Raft: 32, Snapshot: 2, Observation: 8, PathControl: 8, User: 16, Membership: 8, SecretInput: 8, SecretFetch: 4, VolumeTransfer: 1, CheckerArtifact: 2, CheckerProbe: 2, ContainerSession: 8, CertificateMaterial: 2, VolumeFile: 2, ClusterBackup: 1, VaultValue: 4, ImageContent: 2, ChangeWatch: 32, VolumeFS: 64}
+	want := map[Purpose]int{NodeShell: 64, Management: 16, Raft: 32, Snapshot: 2, Observation: 8, PathControl: 8, User: 16, Membership: 8, SecretInput: 8, SecretFetch: 4, VolumeTransfer: 1, CheckerArtifact: 2, CheckerProbe: 2, ContainerSession: 8, CertificateMaterial: 2, VolumeFile: 2, ClusterBackup: 1, VaultValue: 4, ImageContent: 2, ChangeWatch: 32, VolumeFS: 64, NodeKey: 8}
 	got := newPurposeLimits()
 	if len(got) != len(want) {
 		t.Fatalf("limits = %d purposes, want %d", len(got), len(want))

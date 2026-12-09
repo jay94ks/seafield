@@ -12,11 +12,28 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-func (r *Runtime) containerSessionRead(_ context.Context, method, key string, input []byte, v cluster.View) ([]byte, error) {
+// containerSessionRead answers a member's container-session plan or permit
+// on the leader. The member only sees "current app read denied", so a
+// refusal is logged here with its reason (lab 2026-12-07: exec failed now
+// and then and passed on retry, and no log said which check refused).
+func (r *Runtime) containerSessionRead(ctx context.Context, method, key string, input []byte, v cluster.View) ([]byte, error) {
+	out, err := r.containerSessionAnswer(ctx, method, key, input, v)
+	if err != nil {
+		caller := key
+		if len(caller) > 16 {
+			caller = caller[len(caller)-8:]
+		}
+		logsub.For(logsub.Engine).Info("container session refused", "method", method, "caller", caller, "index", v.State.Index(), "err", err)
+	}
+	return out, err
+}
+
+func (r *Runtime) containerSessionAnswer(_ context.Context, method, key string, input []byte, v cluster.View) ([]byte, error) {
 	if v.Local {
 		return nil, sfcp.ErrAdmission
 	}
@@ -115,7 +132,7 @@ func (r *Runtime) containerExecStatus(ctx context.Context, current access.Sessio
 
 func (r *Runtime) containerExecStatusLocked(ctx context.Context, current access.Session, intent containerops.SessionIntent) (containerops.ExecStatus, error) {
 	var out containerops.ExecStatus
-	row, err := r.userExecRecord(intent)
+	row, err := r.userExecStatusRecord(intent)
 	if err != nil {
 		return out, err
 	}

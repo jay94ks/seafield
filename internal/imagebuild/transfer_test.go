@@ -44,7 +44,7 @@ func TestPartProofSurvivesRelayWithoutAllowingDifferentBytesOrCreator(t *testing
 	if q.Authorize(scope, otherUser, 101) == nil {
 		t.Fatal("proof moved to another account")
 	}
-	if q.Authorize(scope, session, 200+access.MaxClockSkewSeconds) == nil {
+	if q.Authorize(scope, session, 200+access.ClockSkewDefaultSeconds) == nil {
 		t.Fatal("expired proof accepted")
 	}
 	if (Transfer{Upload: scope.Upload, Kind: "seal", Expected: 1, Data: data}).Valid() {

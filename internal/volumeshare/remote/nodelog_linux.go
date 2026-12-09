@@ -5,6 +5,7 @@ package remote
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/volumeshare/front/mount"
 	"github.com/jay94ks/seafield/internal/volumeshare/fuse"
 	"golang.org/x/sys/unix"
@@ -68,10 +68,10 @@ func openNodeLog(base string, s fuse.Session) (*nodeLog, error) {
 }
 
 func (l *nodeLog) store() {
-	if !fdstore.Available() {
+	if !fdstore.FDStoreAvailable() {
 		return
 	}
-	if err := fdstore.Store(logName(l.base, l.gen), l.fd); err != nil {
+	if err := fdstore.StoreFD(logName(l.base, l.gen), l.fd); err != nil {
 		logsub.Warnf(logsub.Volume, "shared volume %s: node log not kept across restarts: %v", l.base, err)
 		return
 	}
@@ -150,7 +150,7 @@ func (l *nodeLog) compact() {
 	}
 	l.store()
 	if wasStored {
-		_ = fdstore.Remove(logName(l.base, oldGen))
+		_ = fdstore.RemoveFD(logName(l.base, oldGen))
 	}
 	unix.Close(old)
 }
@@ -207,7 +207,7 @@ func (l *nodeLog) close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.stored {
-		_ = fdstore.Remove(logName(l.base, l.gen))
+		_ = fdstore.RemoveFD(logName(l.base, l.gen))
 	}
 	unix.Close(l.fd)
 	l.failed = true
@@ -266,7 +266,7 @@ func parseNodeLog(base string, gen uint64, f *os.File) (*nodeLog, error) {
 func inheritedLog(base string) (*nodeLog, error) {
 	prefix := base + ".n"
 	var best uint64
-	for _, name := range fdstore.Names() {
+	for _, name := range fdstore.FDNames() {
 		if g, err := strconv.ParseUint(strings.TrimPrefix(name, prefix), 10, 64); strings.HasPrefix(name, prefix) && err == nil && g > best {
 			best = g
 		}
@@ -276,19 +276,19 @@ func inheritedLog(base string) (*nodeLog, error) {
 	}
 	var l *nodeLog
 	var err error
-	for _, name := range fdstore.Names() {
+	for _, name := range fdstore.FDNames() {
 		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		g, _ := strconv.ParseUint(strings.TrimPrefix(name, prefix), 10, 64)
-		for _, f := range fdstore.Take(name) {
+		for _, f := range fdstore.TakeFD(name) {
 			if g == best && l == nil && err == nil {
 				l, err = parseNodeLog(base, g, f)
 			}
 			_ = f.Close()
 		}
 		if g != best {
-			_ = fdstore.Remove(name)
+			_ = fdstore.RemoveFD(name)
 		}
 	}
 	return l, err

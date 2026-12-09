@@ -200,7 +200,7 @@ func (f *ChangeFeed) Run(ctx context.Context) {
 // same gate as the query that reads that record.
 func changeWatchAllowed(c access.Catalog, session access.Session, cluster [32]byte, issuer access.Issuer, now int64, ref control.WatchRef) bool {
 	switch ref.Kind {
-	case "app", "volume", "network", "ingress", "dns":
+	case "app", "volume", "network", "ingress", "dns", "ingress-point", "ingress-slot", "dns-records":
 		if ref.Tenant == "" {
 			return c.AuthorizeSession(session, cluster, issuer, now, "", access.ManageCluster, "") == nil
 		}
@@ -339,10 +339,15 @@ func (s Service) handleChangeWatch(base context.Context, conn *sfcp.Session, str
 	reply := func(code string) error {
 		return writeChangeWatchReply(stream, frame.Request, header, ChangeWatchReply{Code: code})
 	}
-	if decodeErr != nil || !q.valid() || envelope.Session == nil || envelope.Relay != nil || s.Changes == nil {
+	// A request that does not decode or is out of range is a format error,
+	// answered before the session or the state is looked at.
+	if decodeErr != nil || !q.valid() {
+		return reply("invalid")
+	}
+	if envelope.Session == nil || envelope.Relay != nil || s.Changes == nil {
 		return reply("denied")
 	}
-	binding, err := s.binding(conn, frame.Kind, envelope)
+	binding, err := s.streamBinding(conn, frame.Kind, envelope)
 	if err != nil || binding.key != envelope.Session.Key {
 		return reply("denied")
 	}
@@ -353,24 +358,35 @@ func (s Service) handleChangeWatch(base context.Context, conn *sfcp.Session, str
 	defer stop()
 	// Every frame re-reads the catalog: a revoked session, a removed
 	// membership or a disabled account stops or narrows the watch at once.
-	gate := func() (access.Catalog, control.Policy, bool) {
+	// A state this server cannot read ends the watch "unavailable" (the
+	// reader connects again); anything about the session ends it "denied".
+	gate := func() (access.Catalog, control.Policy, string) {
 		view, err := s.Engine.Read(ctx, false)
-		if err != nil || s.Enabled != nil && !s.Enabled(view.State) {
-			return access.Catalog{}, control.Policy{}, false
+		if err != nil {
+			return access.Catalog{}, control.Policy{}, "unavailable"
+		}
+		if s.Enabled != nil && !s.Enabled(view.State) {
+			return access.Catalog{}, control.Policy{}, "denied"
 		}
 		policy, err := s.Policy.Current(view.State)
 		if err != nil {
-			return access.Catalog{}, policy, false
+			return access.Catalog{}, policy, "unavailable"
 		}
 		c, err := policy.Catalog(view.State)
-		if err != nil || c.VerifySession(session, policy.Cluster, policy.Issuer(session.Issuer), time.Now().Unix()) != nil {
-			return c, policy, false
+		if err != nil {
+			return c, policy, "unavailable"
 		}
-		return c, policy, true
+		if c.VerifySession(session, policy.Cluster, policy.Issuer(session.Issuer), time.Now().Unix()) != nil {
+			return c, policy, "denied"
+		}
+		return c, policy, "ok"
 	}
-	c, policy, ok := gate()
-	if !ok || access.VerifyRequest(session, binding.challenge, envelope.Body, envelope.Signature) != nil {
-		return reply("denied")
+	c, policy, code := gate()
+	if code == "ok" && access.VerifyRequest(session, binding.challenge, envelope.Body, envelope.Signature) != nil {
+		code = "denied"
+	}
+	if code != "ok" {
+		return reply(code)
 	}
 	s.Policy = policy
 	if !s.workIngressAllowed(mustLocalState(ctx, s), envelope) {
@@ -394,9 +410,8 @@ func (s Service) handleChangeWatch(base context.Context, conn *sfcp.Session, str
 		if !known {
 			resync, refs = true, nil
 		}
-		c, policy, ok = gate()
-		if !ok {
-			return reply("denied")
+		if c, policy, code = gate(); code != "ok" {
+			return reply(code)
 		}
 		now := time.Now().Unix()
 		issuer := policy.Issuer(session.Issuer)
@@ -425,9 +440,9 @@ func (s Service) handleChangeWatch(base context.Context, conn *sfcp.Session, str
 		case <-wake:
 			timer.Stop()
 		case b := <-events:
-			if c, policy, ok = gate(); !ok {
+			if c, policy, code = gate(); code != "ok" {
 				timer.Stop()
-				return reply("denied")
+				return reply(code)
 			}
 			now, issuer := time.Now().Unix(), policy.Issuer(session.Issuer)
 			shown := b.events[:0:0]

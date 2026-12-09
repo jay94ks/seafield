@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError } from '../api/client';
 import type { Loaded } from '../lib/usePoll';
 import { hhmmss } from '../lib/format';
+import { ERROR_TEXT } from '../lib/reasonText';
 import { tr } from '../i18n';
 
 export function Skeleton({ rows = 4 }: { rows?: number }) {
@@ -29,6 +30,10 @@ export function Empty({ kind = 'first', title, children, action }: { kind?: 'fir
 
 const CODE_TEXT: Record<string, string> = {
   denied: tr('권한이 없거나 대상이 없습니다'),
+  'fixed-path-outside-root': tr('그 경로는 고른 저장 경로 밖입니다. 저장 경로 아래 하위 경로를 적으세요'),
+  'fixed-path-not-absolute': tr('저장 경로를 읽을 수 없어 전체 경로(/로 시작)를 적어야 합니다'),
+  'registry-unreachable': tr('저장소에 닿지 못했습니다. 저장소 앱이 도는 노드가 정상인지 확인하세요'),
+  'vault-not-initialized': tr('이 테넌트의 보관함이 아직 없습니다. 데이터 › 보관함에서 \'보관함 만들기\'로 먼저 만드세요'),
   'key-login-disabled': tr('이 웹 앱은 개인 키 로그인을 꺼 두었습니다. 비밀번호나 토큰으로 로그인하세요'),
   invalid: tr('입력이 맞지 않습니다'),
   rejected: tr('sfcd가 실행 전에 거절했습니다'),
@@ -90,7 +95,9 @@ const INPUT_CODE_TEXT: Record<string, string> = {
 export function errorText(e: unknown): { code: string; title: string; message: string } {
   if (e instanceof ApiError) {
     const input = e.code === 'invalid' && e.body.inputCode ? INPUT_CODE_TEXT[e.body.inputCode] : undefined;
-    return { code: e.code, title: input ?? CODE_TEXT[e.code] ?? tr('요청을 처리하지 못했습니다'), message: e.body.message ?? '' };
+    // sfcd 까닭 코드(대문자)를 데몬이 HTTP 오류로 바로 주면 op 까닭과 같은 문장(qa4: POST /t/{t}/volumes 422 VOLUME_LIMIT_MISSING)
+    const reason = /^[A-Z][A-Z0-9_]+$/.test(e.code) ? ERROR_TEXT[e.code] : undefined;
+    return { code: e.code, title: input ?? CODE_TEXT[e.code] ?? reason ?? tr('요청을 처리하지 못했습니다'), message: e.body.message ?? '' };
   }
   const m = (e as Error)?.message ?? String(e);
   // 화면이 직접 '없음'을 알린 경우(예: 이 앱이 없거나 볼 권한이 없음)는 화면 오류가 아니라 사실 그대로 보인다.

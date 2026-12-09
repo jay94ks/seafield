@@ -31,6 +31,9 @@ type CredentialAddition struct {
 	VolumeFiles []VolumeFileGrant `json:",omitempty"`
 	Challenge   [32]byte
 	Proof       []byte
+	// RecoveryCard is the account's first recovery card, sealed by a voter
+	// (recovery-card-new), when this is its first key (recovery_cards.go).
+	RecoveryCard *Credential `json:",omitempty"`
 }
 
 // CredentialDisable turns off one login method. The account itself may turn
@@ -65,7 +68,9 @@ func (c Catalog) AuthorizeCredentialManagement(s Session, cluster [32]byte, issu
 	for _, scope := range s.Scopes {
 		if scope.Tenant == "*" {
 			for _, action := range scope.Actions {
-				if action == ManageCredentials {
+				// A recovery session (a card's) manages only its own
+				// credentials: this is all it can do.
+				if action == ManageCredentials || action == Recover {
 					return nil
 				}
 			}
@@ -104,7 +109,12 @@ func (c Catalog) AddCredential(actor string, cluster [32]byte, expected uint64, 
 	if slices.ContainsFunc(u.Credentials, func(o Credential) bool { return o.ID == v.ID || o.Method == PrivateKey && o.PublicKey == v.PublicKey }) {
 		return c, ErrConflict
 	}
+	old := u
 	u.Credentials = append(ownCredentials(u.Credentials), Credential{ID: v.ID, Method: PrivateKey, PublicKey: v.PublicKey, Enabled: true, Label: change.Label, Operations: slices.Clone(change.Operations), VolumeFiles: slices.Clone(change.VolumeFiles)})
+	u, err := c.withFirstCard(old, u, change.RecoveryCard)
+	if err != nil {
+		return c, err
+	}
 	u.Revision = 0
 	return c.replaceUser(expected, u)
 }

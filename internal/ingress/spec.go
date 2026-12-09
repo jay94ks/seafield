@@ -3,10 +3,8 @@
 package ingress
 
 import (
-	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/schema"
 	"net/netip"
-	"strconv"
 )
 
 // Certificate is an installation-local reference; private bytes never enter
@@ -38,7 +36,15 @@ type Service struct {
 	ID       string
 	Backends []BackendSpec
 	Balance  *Balance `json:",omitempty"`
+	// Source is the app service and port this Service was resolved from
+	// (tree targets find their Service by it).
+	Source *ServiceSource `json:",omitempty"`
 }
+
+// Spec is one app's backend pool on this node. Listeners and Routes are no
+// longer read: the ingress tree routes every request (tree_router.go), and
+// the gateways own the sockets. They stay only until the cluster-app route
+// file and the ingress management book drop them (R2).
 type Spec struct {
 	DynamicBackends                                                            bool   `json:",omitempty"`
 	BindingRevision                                                            uint64 `json:",omitempty"`
@@ -57,37 +63,14 @@ type Spec struct {
 
 func DecodeSpec(value string) (Spec, error) {
 	s, err := schema.Decode[Spec]([]byte(value))
-	if err != nil || s.Schema != 1 || s.Owner == "" || !s.Lifecycle.Valid() || len(s.Listeners) == 0 || len(s.Listeners) > 64 || len(s.Routes) == 0 || len(s.Routes) > 256 || len(s.Services) == 0 || len(s.Services) > 128 || ValidateLimits(s) != nil {
+	if err != nil || s.Schema != 1 || s.Owner == "" || !s.Lifecycle.Valid() || len(s.Listeners) > 64 || len(s.Routes) > 256 || len(s.Services) == 0 || len(s.Services) > 128 || ValidateLimits(s) != nil {
 		return s, ErrRoute
 	}
 	if s.DynamicBackends != (s.BindingRevision != 0) {
 		return s, ErrRoute
 	}
-	ports, _ := network.NewPorts(128)
-	ids := map[string]bool{}
-	for _, l := range s.Listeners {
-		if l.Shared != "" {
-			if l.ID == "" || ids[l.ID] || l.Address != "" || l.TLS || l.HTTP3 || !tokenName(l.Shared) {
-				return s, ErrRoute
-			}
-			ids[l.ID] = true
-			continue
-		}
-		a, e := netip.ParseAddrPort(l.Address)
-		if e != nil || l.Address != a.String() || a.Port() == 0 || a.Addr().Zone() != "" || a.Addr().Is4In6() || a.Addr().IsMulticast() || l.ID == "" || len(l.ID) > 128 || ids[l.ID] || l.HTTP3 && !l.TLS {
-			return s, ErrRoute
-		}
-		ids[l.ID] = true
-		for _, proto := range []uint8{6, 17} {
-			if proto == 17 && !l.HTTP3 {
-				continue
-			}
-			ports, e = ports.Reserve(network.Listener{ID: l.ID + "/" + strconv.Itoa(int(proto)), Owner: s.Owner, Generation: 1, Address: a.Addr(), Protocol: proto, Port: a.Port()})
-			if e != nil {
-				return s, ErrRoute
-			}
-		}
-	}
+	// Listeners and Routes are unread (the tree routes, shared gateways
+	// listen): a stale goal row may name anything and fails nothing.
 	services := map[string]bool{}
 	backendIDs := map[string]bool{}
 	backends := 0
@@ -122,16 +105,6 @@ func DecodeSpec(value string) (Spec, error) {
 	}
 	if backends > 1024 {
 		return s, ErrRoute
-	}
-	for _, r := range s.Routes {
-		if !services[r.Service] || r.Gateway != "" && r.Gateway != "local" && r.Gateway != "external" && r.Gateway != "both" || r.Balance != nil && r.Balance.Validate() != nil || r.Limits != nil && r.Limits.Validate(s.MaxRequests) != nil || r.BlobLimits != nil && (r.Limits == nil || r.BlobLimits.Validate(s.MaxRequests) != nil) {
-			return s, ErrRoute
-		}
-	}
-	for _, gateway := range []string{"local", "external"} {
-		if _, err = routeTable(s.Routes, gateway); err != nil {
-			return s, err
-		}
 	}
 	return s, nil
 }

@@ -459,7 +459,7 @@ func (p Policy) quiesceMoveApp(s state.State, j VolumeMove) (map[string][]byte, 
 	if err != nil {
 		return nil, state.Invalid
 	}
-	cmd, err := j.Origin.Command()
+	cmd, err := EntryCommand(j.Origin)
 	if err != nil {
 		return nil, state.Invalid
 	}

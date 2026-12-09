@@ -86,6 +86,9 @@ func quote(s string) string { return "\"" + s + "\"" }
 // server's memory.
 type Levels struct {
 	debug [17]atomic.Bool
+	// deep is node.yaml diagnostics.enabled: deep diagnostic reads (the
+	// network, nftables, conntrack ... inspect topics) are allowed.
+	deep atomic.Bool
 
 	mu      sync.Mutex
 	changed chan struct{}
@@ -107,6 +110,12 @@ func (l *Levels) Set(debug []Sub) {
 	}
 	l.mu.Unlock()
 }
+
+// SetDeep records node.yaml diagnostics.enabled (start and reload).
+func (l *Levels) SetDeep(on bool) { l.deep.Store(on) }
+
+// Deep reports whether node.yaml diagnostics.enabled allows deep reads.
+func (l *Levels) Deep() bool { return l.deep.Load() }
 
 // Changed is closed by the next Set (a reload), for a watcher that passes
 // a level on, such as sfcd sending the engine's level to sfed.
@@ -153,12 +162,15 @@ var (
 	defaultG  *Log
 )
 
-// SetDefault makes g the process log that Default and For return.
+// SetDefault makes g the process log that Default and For return. nil
+// forgets it (tests), leaving slog's default logger as it is.
 func SetDefault(g *Log) {
 	defaultMu.Lock()
 	defaultG = g
 	defaultMu.Unlock()
-	slog.SetDefault(g.Logger)
+	if g != nil {
+		slog.SetDefault(g.Logger)
+	}
 }
 
 // For is the process log's logger for sub; before SetDefault it is
@@ -186,6 +198,13 @@ func Infof(sub Sub, format string, args ...any) { For(sub).Info(fmt.Sprintf(form
 
 // Warnf is Infof at warn: something failed or is stuck.
 func Warnf(sub Sub, format string, args ...any) { For(sub).Warn(fmt.Sprintf(format, args...)) }
+
+// DebugOn reports whether sub logs at debug now, so a caller can skip
+// building a debug line's arguments. Before SetDefault it is false.
+func DebugOn(sub Sub) bool {
+	g := Default()
+	return g != nil && g.Levels.Debug(sub)
+}
 
 // Debugf is Infof at debug, kept only when node.yaml diagnostics.debug
 // names sub. Arguments are formatted only then.

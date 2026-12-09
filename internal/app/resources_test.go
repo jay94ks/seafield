@@ -7,8 +7,8 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"github.com/jay94ks/seafield/internal/userauth/api"
-	"net"
 	"net/netip"
 	"path/filepath"
 	"reflect"
@@ -45,12 +45,7 @@ func TestRealManagedResourceAuthorityQuotasCIDRAndSameDB(t *testing.T) {
 		return v
 	}
 	adminKey, aliceKey, bobKey := makeIdentity("admin"), makeIdentity("alice"), makeIdentity("bob")
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-a", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "state"), filepath.Join(root, "node-key")

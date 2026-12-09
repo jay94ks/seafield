@@ -39,8 +39,14 @@ var noOffer = []string{
 	"vault-prepare-write", "vault-dispatch-write", "vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-rotate-writes", "vault-commit-approval",
 	"volume-file-put", "volume-file-list", "volume-file-get", "volume-file-delete",
 	"open-node-shell", "issue-initial-credential", "release-reservation",
+	// The cleanup signs the key of the plan `sfcli node cleanup` reads first.
+	"cleanup-node",
+	// The web ACME automation writes the HTTP-01 place itself.
+	"ingress-acme-reserve",
 	// The backup key is used only in the CLI (backup design D2-b).
 	"cluster-backup",
+	// Only the web certificate automation reserves the ACME path.
+	"ingress-acme-reserve",
 }
 
 // zeroBase: creates, checked against Expected 0.
@@ -58,18 +64,18 @@ func actionCategory(action, key string) string {
 			return "tenants"
 		}
 		return "users"
-	case "members", "storage", "raft-maintenance", "cluster-backups", "tunnel-reconnects", "node-storage", "firewall", "diagnostics-read", "root-grants":
+	case "members", "storage", "raft-maintenance", "node-cleanups", "cluster-backups", "tunnel-reconnects", "node-storage", "firewall", "diagnostics-read", "root-grants":
 		return "nodes"
 	case "resources":
 		if action == "set-node-quota" || strings.HasSuffix(action, "reservation") || action == "reserve-task" {
 			return "reservations"
 		}
 		return "networks"
-	case "volumes", "volume-shares":
+	case "volumes", "volume-shares", "backup-stores":
 		return "storage"
 	case "apps":
 		return "apps"
-	case "registries", "external-registries", "tenant-registry-sources", "registry-maintenance", "image-cache":
+	case "registries", "external-registries", "tenant-registry-sources", "registry-maintenance", "image-cache", "image-merge":
 		return "registry"
 	case "image-builds":
 		return "builds"
@@ -81,7 +87,7 @@ func actionCategory(action, key string) string {
 		return "shell"
 	case "certificates":
 		return "certificates"
-	case "ingress-management":
+	case "ingress-management", "ingress-tree", "dns-records":
 		return "ingress"
 	case "dns-upstreams", "egress":
 		return "networks"
@@ -133,12 +139,23 @@ var baseReaders = map[string]baseReader{
 	"disable-credential": userBase("User"),
 	"add-credential":     userBase("User"), // a system administrator's addition: no proof
 	"revoke-session":     userBase("User"),
+	"delete-user":        userBase("User"),
 	"set-cluster-firewall": func(ctx context.Context, c sfc.Conn, _ basePayload) (opBase, error) {
 		v, err := c.ClusterFirewall(ctx)
 		if err != nil {
 			return opBase{}, err
 		}
 		return opBase{Expected: v.Firewall.Revision, Found: true, Current: newClusterFirewallView(v.Firewall)}, nil
+	},
+	"add-backup-store":    backupStoresBase,
+	"set-backup-store":    backupStoresBase,
+	"remove-backup-store": backupStoresBase,
+	"set-image-merge": func(ctx context.Context, c sfc.Conn, _ basePayload) (opBase, error) {
+		v, err := c.ImageMerge(ctx)
+		if err != nil {
+			return opBase{}, err
+		}
+		return opBase{Expected: v.Book.Revision, Found: true, Current: newImageMergeView(v.Book)}, nil
 	},
 	"set-membership": func(ctx context.Context, c sfc.Conn, p basePayload) (opBase, error) {
 		tenant, user := p.str("Tenant"), p.str("User")
@@ -162,12 +179,13 @@ var baseReaders = map[string]baseReader{
 			return true, e.Limit.Revision
 		})
 	},
-	"set-node-shell-policy": nodeShellBase,
-	"set-node-shell-node":   nodeShellBase,
-	"set-node-shell-grant":  nodeShellBase,
-	"create-tun-network":    networksBase,
-	"join-tun-network":      networksBase,
-	"set-network-toggle":    networksBase,
+	"set-node-shell-policy":    nodeShellBase,
+	"set-node-shell-node":      nodeShellBase,
+	"set-node-shell-grant":     nodeShellBase,
+	"create-tun-network":       networksBase,
+	"join-tun-network":         networksBase,
+	"set-network-toggle":       networksBase,
+	"set-network-packet-queue": networksBase,
 	"drain-network": func(ctx context.Context, c sfc.Conn, p basePayload) (opBase, error) {
 		tenant, id := p.str("Tenant"), p.str("ID")
 		return findBase(resourcePages(ctx, c, tenant, nil), func(e sfc.ResourceEntry) (bool, uint64) {

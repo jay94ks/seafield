@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"net/netip"
@@ -66,6 +67,13 @@ func id(s string) bool {
 	}
 	return true
 }
+
+// node is a server field: a server id (devel/design/node-internal-id.md,
+// 16 hex digits that may start with a digit) or a name-shaped id. Since the
+// re-init that keyed nodes by id, id alone refused every source on a server
+// whose id starts with a digit (lab 2026-12-07: b5b/b3's down was refused
+// on jay4 8e6b69b6b33a1cf8 at its address fence).
+func node(s string) bool { return nodeid.Text(s) || id(s) }
 
 func serviceKey(tenant, name string) string   { return tenant + "/" + name }
 func fullPool(s Source) string                { return s.Tenant + "/" + s.Network + "/" + s.Pool }
@@ -264,6 +272,36 @@ func (a Authority) ReleaseStatic(alloc network.Allocation, proof AddressOwnerClo
 	v := proof
 	v.Signature = slices.Clone(v.Signature)
 	f.OwnerClose = &v
+	q.references.Fences[f.ID] = f
+	q.at = max(q.at, now)
+	return q, nil
+}
+
+// ReleaseAbandoned releases an allocation whose owner left the cluster for
+// good: a node cleanup (book revision cleanup, checked by the caller against
+// the exact task key and generation) stands for the owner's close, and for
+// the consumer closes of the servers abandoned reports true for. Consumers
+// of servers still in the cluster must still have closed. Nothing native is
+// claimed closed.
+func (a Authority) ReleaseAbandoned(alloc network.Allocation, cleanup uint64, abandoned func(owner [32]byte) bool, now int64) (Authority, error) {
+	if strings.HasPrefix(alloc.Endpoint, "dhcp/") || cleanup == 0 {
+		return a, ErrLease
+	}
+	f, exists := a.AddressRetirement(alloc)
+	if !exists || f.ReclaimedRevision != 0 || !a.referencesSettledExcept(f, abandoned) {
+		return a, ErrLease
+	}
+	book, err := a.book.Release(alloc)
+	if err != nil {
+		return a, ErrLease
+	}
+	q, err := a.clone()
+	if err != nil {
+		return a, err
+	}
+	q.book = book
+	f.ReclaimedRevision = q.revision
+	f.OwnerClose, f.Abandoned = nil, cleanup
 	q.references.Fences[f.ID] = f
 	q.at = max(q.at, now)
 	return q, nil

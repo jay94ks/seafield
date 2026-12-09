@@ -5,6 +5,7 @@
 import { api } from './client';
 import type { TrashRef } from './trash';
 import type { Impact } from './incidents';
+import { tr } from '../i18n';
 
 export type ToolKind = 'read' | 'change' | 'notify';
 export type ToolIncident = 'off' | 'diagnose' | 'notify' | 'propose-approve' | 'propose-auto';
@@ -72,35 +73,35 @@ export const deleteMcp = (name: string, confirmName: string) => api.del<{ trash?
 export const testMcpTool = (name: string, tool: string, incident: string) => api.post<{ steps: { label: string; detail?: string }[]; result: string }>(`/system/mcp/${enc(name)}/tools/${enc(tool)}/test`, { incident });
 
 export const MCP_NAME_RE = /^[a-z][a-z0-9-]{0,30}$/;
-export const KIND_NAME: Record<ToolKind, string> = { read: '읽기', change: '바꾸기', notify: '알림' };
-export const USE_NAME: Record<ToolIncident, string> = { off: '안 씀', diagnose: '진단에 바로 씀', notify: '알림에 씀', 'propose-approve': '조치 후보 · 항상 승인', 'propose-auto': '조치 후보 · 낮은 영향이면 자동' };
+export const KIND_NAME: Record<ToolKind, string> = { read: tr('읽기'), change: tr('바꾸기'), notify: tr('알림') };
+export const USE_NAME: Record<ToolIncident, string> = { off: tr('안 씀'), diagnose: tr('진단에 바로 씀'), notify: tr('알림에 씀'), 'propose-approve': tr('조치 후보 · 항상 승인'), 'propose-auto': tr('조치 후보 · 낮은 영향이면 자동') };
 export const USE_NOTE: Record<ToolIncident, string> = {
-  off: '장애 대응은 이 도구를 모름',
-  diagnose: '읽기 도구만 고를 수 있음',
-  notify: '사건 알림을 보낼 때 바로 호출, 내용은 사건 요약 틀',
-  'propose-approve': '승인 카드로만 실행',
-  'propose-auto': '앱 정책이 “낮은 영향 자동”이고 영향 평가가 낮음일 때만',
+  off: tr('장애 대응은 이 도구를 모름'),
+  diagnose: tr('읽기 도구만 고를 수 있음'),
+  notify: tr('사건 알림을 보낼 때 바로 호출, 내용은 사건 요약 틀'),
+  'propose-approve': tr('승인 카드로만 실행'),
+  'propose-auto': tr('앱 정책이 “낮은 영향 자동”이고 영향 평가가 낮음일 때만'),
 };
 /** kind incident일 때 value: 사건의 어느 칸으로 채울지 (데몬 #162) */
 export const INCIDENT_FIELDS: [string, string, string][] = [
-  ['id', '사건 ID', 'inc-0412'],
-  ['tenant', '테넌트', 'shop'],
-  ['app', '앱', 'php-shop'],
-  ['node', '노드', 'node-b'],
-  ['target', '대상', 'php-shop-worker-1'],
-  ['signal', '신호', '재시작 반복'],
-  ['title', '제목', '…'],
+  ['id', tr('사건 ID'), 'inc-0412'],
+  ['tenant', tr('테넌트'), 'shop'],
+  ['app', tr('앱'), 'php-shop'],
+  ['node', tr('노드'), 'node-b'],
+  ['target', tr('대상'), 'php-shop-worker-1'],
+  ['signal', tr('신호'), tr('재시작 반복')],
+  ['title', tr('제목'), '…'],
 ];
-export const RULE_NAME: Record<InputRule['kind'], string> = { max: '최대값', incident: '사건에서 채움', template: '틀', fixed: '고정' };
+export const RULE_NAME: Record<InputRule['kind'], string> = { max: tr('최대값'), incident: tr('사건에서 채움'), template: tr('틀'), fixed: tr('고정') };
 /** propose-auto 저장 전에 빠진 칸 (데몬 422 auto-incomplete와 같은 규칙) */
 export function autoMissing(t: McpTool, a?: ToolAuto): string[] {
-  if (!a) return ['영향 등급 하한', '입력 제한', '한도', '되돌리기'];
+  if (!a) return [tr('영향 등급 하한'), tr('입력 제한'), tr('한도'), tr('되돌리기')];
   const out: string[] = [];
-  if (!a.floor) out.push('영향 등급 하한');
+  if (!a.floor) out.push(tr('영향 등급 하한'));
   const args = t.args?.map((x) => x.name) ?? Object.keys(a.inputs);
-  if (!args.length || args.some((n) => !a.inputs[n])) out.push('입력 제한');
-  if (!(a.perIncident >= 1) || !(a.perDay >= 1)) out.push('한도');
-  if (!a.revert.tool && !a.revert.irreversible) out.push('되돌리기');
-  if (a.revert.irreversible && a.floor === 'low') out.push('되돌릴 수 없으면 하한 보통 이상');
+  if (!args.length || args.some((n) => !a.inputs[n])) out.push(tr('입력 제한'));
+  if (!(a.perIncident >= 1) || !(a.perDay >= 1)) out.push(tr('한도'));
+  if (!a.revert.tool && !a.revert.irreversible) out.push(tr('되돌리기'));
+  if (a.revert.irreversible && a.floor === 'low') out.push(tr('되돌릴 수 없으면 하한 보통 이상'));
   return out;
 }

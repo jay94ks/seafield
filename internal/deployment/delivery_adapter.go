@@ -192,7 +192,7 @@ func newDelivery(b Blueprint, i Inventory, catalog access.Catalog, principal str
 // the exact A1 result/owner observation/removal, then calls this storage bridge.
 // Only Delivery.Start/ContinueTransition may select a different execution.
 func (d Delivery) FollowInventory(expected uint64, i Inventory) (Delivery, error) {
-	if expected != d.Revision() || i.Scope() != (Inventory{d.d.Inventory}).Scope() || i.Revision() < d.d.Inventory.Revision || i.validate() != nil {
+	if expected != d.Revision() || i.Scope() != (Inventory{d: d.d.Inventory}).Scope() || i.Revision() < d.d.Inventory.Revision || i.validate() != nil {
 		return d, ErrInputs
 	}
 	if bytes.Equal(goal(i.d), goal(d.d.Inventory)) {

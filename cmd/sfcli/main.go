@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/identity"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -101,6 +102,9 @@ func runLegacy(args []string, out, diagnostic io.Writer) int {
 		return 0
 	}
 	if len(args) == 3 && args[0] == "identity" && args[1] == "create" {
+		if strings.HasPrefix(args[2], "-") {
+			return failure(diagnostic, errors.New("identity create needs a directory, not an option (usage: sfcli identity create DIR)"), 2)
+		}
 		if clusterName.set || tenantName.set || userName.set || accountPassword.set || noInput {
 			return failure(diagnostic, cliprofile.ErrSelection, 2)
 		}

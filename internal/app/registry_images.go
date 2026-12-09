@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -13,7 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/engine"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -56,7 +57,7 @@ func (r *Runtime) appRegistryImagePermit(ctx context.Context, task deployment.Ob
 }
 
 func sameRegistryImageAuthority(a, b control.RegistryImagePermit) bool {
-	if a.Subject != b.Subject || a.Epoch != b.Epoch || (a.Registry == nil) != (b.Registry == nil) || a.Registry != nil && *a.Registry != *b.Registry || (a.External == nil) != (b.External == nil) || a.External != nil && !imagesource.Equal(*a.External, *b.External) {
+	if a.Subject != b.Subject || a.Epoch != b.Epoch || (a.Registry == nil) != (b.Registry == nil) || a.Registry != nil && *a.Registry != *b.Registry || (a.External == nil) != (b.External == nil) || a.External != nil && !images.EqualSource(*a.External, *b.External) {
 		return false
 	}
 	x, xe := json.Marshal(a.ExternalInputs)
@@ -88,7 +89,32 @@ func (r *Runtime) appRegistryImageAuth(ctx context.Context, task deployment.Obje
 	}
 	secret := credential.Bytes()
 	defer clear(secret)
-	return engine.NewRegistryAuth(spec.Authority, r.managedRegistryAddress(ctx, spec), registry.TaskUsername, secret)
+	return engine.NewRegistryAuthTrusting(spec.Authority, r.managedRegistryAddress(ctx, spec), registry.TaskUsername, secret, r.managedRegistryCertificates(ctx, spec))
+}
+
+// managedRegistryCertificates is the leaf certificate (PEM) of each current
+// cluster store certificate for spec's host: the ones its owner serves
+// (registryCertificate). sfcd trusts exactly those besides the system CAs,
+// so a registry on a private CA (lab: CN=lab test CA) pulls like one on a
+// public CA. Nil when the store has none or cannot be read.
+func (r *Runtime) managedRegistryCertificates(ctx context.Context, spec registry.Specification) []byte {
+	view, err := r.currentView(ctx)
+	if err != nil {
+		return nil
+	}
+	catalog, err := r.controlPolicy.Certificates(view.State)
+	if err != nil {
+		return nil
+	}
+	var out []byte
+	for _, v := range catalog.LookupHost(control.RegistryHost(spec.Authority), time.Now().Unix()) {
+		block, _ := pem.Decode(v.Chain)
+		if block == nil || block.Type != "CERTIFICATE" {
+			continue
+		}
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes})...)
+	}
+	return out
 }
 
 func (r *Runtime) appTaskImageAuthority(ctx context.Context, key string, op reconcile.Operation) (engine.RegistryAuth, error) {

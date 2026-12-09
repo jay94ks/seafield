@@ -25,15 +25,23 @@ type Bridge struct {
 	Phase                string // pending / open / closing
 	Approvals            []RouteApproval
 	Generation, Revision uint64
-	Raw                  tenancy.VirtualBridge `json:"-"`
+	// MTU says whether the bridge's packets fit between its servers
+	// (sfcd's read-only tenancy.BridgeMTU; nil from an older sfcd), and
+	// MTUReason why not ("" when they fit).
+	MTU       *tenancy.BridgeMTU    `json:",omitempty"`
+	MTUReason string                `json:",omitempty"`
+	Raw       tenancy.VirtualBridge `json:"-"`
 }
 type BridgeEnd struct{ Tenant, Network string }
 
-// BridgeView converts a sfcd bridge row.
-func BridgeView(b tenancy.VirtualBridge) Bridge {
+// BridgeView converts a sfcd bridge row and its read-only MTU check.
+func BridgeView(b tenancy.VirtualBridge, mtu *tenancy.BridgeMTU) Bridge {
 	v := Bridge{Kind: "bridge", Owner: b.A.Tenant, Name: b.ID, A: BridgeEnd{b.A.Tenant, b.A.Network}, B: BridgeEnd{b.B.Tenant, b.B.Network},
 		Direction: string(b.Direction), Protocol: "all", Ports: []RoutePorts{}, Phase: string(b.Phase), Approvals: []RouteApproval{},
-		Generation: b.Generation, Revision: b.Revision, Raw: b}
+		Generation: b.Generation, Revision: b.Revision, MTU: mtu, Raw: b}
+	if mtu != nil {
+		v.MTUReason = mtu.Reason()
+	}
 	switch b.Protocol {
 	case 6:
 		v.Protocol = "tcp"

@@ -5,6 +5,7 @@ package network
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 
@@ -64,7 +65,7 @@ func (d *TunnelDriver) QuiesceRoute(ctx context.Context, key string, resource re
 		return linkErr
 	}
 	if linkErr == nil && !ownTunnel(link, id) {
-		return ErrKernelOwnership
+		return fmt.Errorf("%w: %s", ErrKernelOwnership, notOwnTunnel(link, id))
 	}
 	if _, _, err := inspectRouteSelector(s, link); err != nil {
 		return err
@@ -78,7 +79,7 @@ func (d *TunnelDriver) QuiesceRoute(ctx context.Context, key string, resource re
 			return err
 		}
 	} else if linkErr == nil {
-		return ErrKernelOwnership // A live device lost its original policy.
+		return fmt.Errorf("%w: TUN %s is up but its firewall table is gone", ErrKernelOwnership, id.name) // A live device lost its original policy.
 	}
 	family := netlink.InetFamily(netlink.FAMILY_V6)
 	if s.RoutePolicy.Source.Addr().Is4() {
@@ -97,7 +98,7 @@ func (d *TunnelDriver) QuiesceRoute(ctx context.Context, key string, resource re
 	}
 	for _, flow := range flows {
 		if filter.MatchConntrackFlow(flow) {
-			return ErrKernelOwnership
+			return fmt.Errorf("%w: TUN %s: route flow %s is left", ErrKernelOwnership, id.name, flow.String())
 		}
 	}
 	if table != nil {

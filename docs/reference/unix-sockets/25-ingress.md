@@ -13,7 +13,7 @@ Unix TLS의 User purpose8은 `ingresses`, `certificates`를 받는다. 네트워
 
 User `ingresses`의 Part에는 `gateways`, `history`도 있다. gateways는 Node를 필수로 지정한 시스템 조회이며 `NodeGateways:[{Node,Source,Revision,AppliedRevision,Configuration,Error?,LocalAddresses?}]`를 반환한다. history는 tenant/app/node·현재 권한을 검사한 `History:[{At,Actor,Action,Request,Tenant,App,Node,Route,Gateway,Detail,Previous}]`와 `Next`를 반환한다. 원 Session·서명 원문은 이 공개 행에 포함하지 않는다.
 
-같은 User `submit/result/resume`의 Change.Action은 `set-node-gateways`(Node,External?,Local?,SDK가 붙이는 Evidence), `set-ingress-balance`(Tenant,App,Route,Balance), `drain-ingress/undrain-ingress`(Tenant,App,Node?,DrainSeconds?)를 지원한다. gateway는 현재 system-admin·owner preflight, 나머지는 현재 tenant Network 관리 권한·record CAS와 원 operation을 유지한다. payload와 세부 필드는 [Ingress 운영](../ingress-management.md#gateway분배drain-변경과-공개-이력)을 따른다. frame/record/EOF 규격은 기존 User purpose8과 같다.
+같은 User `submit/result/resume`의 Change.Action은 `set-node-gateways`(Node,External?,Local?,SDK가 붙이는 Evidence), `drain-ingress/undrain-ingress`(Tenant,App,Node?,DrainSeconds?)를 지원한다. gateway는 현재 system-admin·owner preflight, 나머지는 현재 tenant Network 관리 권한·record CAS와 원 operation을 유지한다. payload와 세부 필드는 [Ingress 운영](../ingress-management.md#gateway분배drain-변경과-공개-이력)을 따른다. route 분배는 인그레스 트리 slot의 entry·`Rotation`이다. frame/record/EOF 규격은 기존 User purpose8과 같다.
 
 `Ingress.BlockRevision`은 현재 차단 정책 book의 목표 revision이고 `Ingress.Mappings[].Runtime.BlockRevision`은 owner가 실제 설치한 같은 단위의 revision이다. 저장 root CAS인 `Ingress.RootRevision`이나 블록별 `Revision`과 비교하지 않는다. 확정 해제 뒤 Runtime이 유효하면 목표 이상은 적용됨, 미만은 대기이며 Runtime 부재/관측 오류는 관측 불가다. 목표에서 제거된 ID가 필터되어 보이지 않아도 이 값이 원 해제 revision에 도달하기 전에는 해제 적용 완료가 아니다. 노드별 실제 관측과 Raft 목표를 구분한다.
 

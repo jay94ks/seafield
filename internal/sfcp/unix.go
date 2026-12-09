@@ -465,6 +465,8 @@ func (t *Transport) serveUnix(connection *localConnection) {
 		t.serverFailure("unix", stage, Identity{}, Frame{}, err)
 		return
 	}
+	debugSession("started", s, nil)
+	defer debugSession("ended", s, nil)
 	for {
 		if err := connection.conn.SetDeadline(time.Now().Add(localManagementTimeout)); err != nil {
 			t.serverFailure("unix", "deadline", s.peer.Key, Frame{}, err)
@@ -518,7 +520,10 @@ func (t *Transport) handleUnix(ctx context.Context, s *Session, stream *localStr
 		t.serverFailure("unix", "dispatch", s.peer.Key, first, ErrAdmission)
 		return ErrAdmission
 	}
-	if err := h(ctx, s, stream, first); err != nil {
+	started := time.Now()
+	err := h(ctx, s, stream, first)
+	debugServed("unix", s.peer.Key, first, time.Since(started), err)
+	if err != nil {
 		t.serverFailure("unix", "handler", s.peer.Key, first, err)
 		return err
 	}
@@ -536,7 +541,7 @@ func (t *Transport) handleUnix(ctx context.Context, s *Session, stream *localStr
 		t.serverFailure("unix", "receive-eof", s.peer.Key, first, cause)
 		return ErrFrame
 	}
-	err := stream.Close()
+	err = stream.Close()
 	t.serverFailure("unix", "send-eof", s.peer.Key, first, err)
 	return err
 }

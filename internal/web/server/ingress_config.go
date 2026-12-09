@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -216,173 +215,6 @@ func (s *Server) handlePutGateways(w http.ResponseWriter, r *http.Request, ws *w
 	})
 }
 
-type balanceRule struct {
-	ID      string `json:"id,omitempty"`
-	Kind    string `json:"kind"`
-	Name    string `json:"name,omitempty"`
-	Op      string `json:"op,omitempty"`
-	Value   string `json:"value,omitempty"`
-	Percent int    `json:"percent,omitempty"`
-	Key     string `json:"key,omitempty"`
-	Group   string `json:"group"`
-}
-
-type balanceGroup struct {
-	Labels   map[string]string `json:"labels"`
-	Version  string            `json:"version"`
-	Backends []string          `json:"backends"`
-}
-
-type balanceReq struct {
-	Method           string                  `json:"method"`
-	HashKey          string                  `json:"hashKey"`
-	Locality         bool                    `json:"locality"`
-	SlowStartSeconds int                     `json:"slowStartSeconds"`
-	Retry            int                     `json:"retry"`
-	PerTaskLimit     int                     `json:"perTaskLimit"`
-	Weights          map[string]int          `json:"weights"`
-	Rules            []balanceRule           `json:"rules"`
-	Groups           map[string]balanceGroup `json:"groups"`
-	Fallback         string                  `json:"fallback"`
-}
-
-// balance: the request as sfcd's ingress.Balance (balanceShape's inverse).
-// Each rule is one condition; sfcd's Validate is the last word.
-func (b *balanceReq) balance() (ingress.Balance, string) {
-	out := ingress.Balance{Method: b.Method, Key: b.HashKey, SlowStartSeconds: b.SlowStartSeconds, Retry: b.Retry, Weights: b.Weights, Fallback: b.Fallback}
-	if b.PerTaskLimit != 0 {
-		return out, "balance.perTaskLimit: sfcd has no per-task limit"
-	}
-	if b.Locality {
-		out.Locality = "same-node"
-	}
-	if len(b.Groups) > 0 {
-		out.Groups = map[string]ingress.BackendGroup{}
-		for name, g := range b.Groups {
-			out.Groups[name] = ingress.BackendGroup{Labels: g.Labels, Version: g.Version, Backends: g.Backends}
-		}
-	}
-	for i, m := range b.Rules {
-		c := ingress.BalanceCondition{ID: m.ID, Group: m.Group}
-		if _, ok := out.Groups[m.Group]; !ok {
-			// "key=value": a group of the backends with that label
-			if k, val, cut := strings.Cut(m.Group, "="); cut && k != "" && val != "" {
-				id := groupID(k + "-" + val)
-				if out.Groups == nil {
-					out.Groups = map[string]ingress.BackendGroup{}
-				}
-				out.Groups[id] = ingress.BackendGroup{Labels: map[string]string{k: val}}
-				c.Group = id
-			}
-		}
-		if c.ID == "" {
-			c.ID = fmt.Sprintf("rule-%d", i+1)
-		}
-		vm := ingress.ValueMatch{}
-		switch m.Op {
-		case "equals":
-			v := m.Value
-			vm.Equal = &v
-		case "prefix":
-			v := m.Value
-			vm.Prefix = &v
-		case "present", "":
-			vm.Present = true
-		default:
-			return out, "balance.rules.op: equals, prefix or present"
-		}
-		switch m.Kind {
-		case "header":
-			c.Headers = map[string]ingress.ValueMatch{m.Name: vm}
-		case "cookie":
-			c.Cookies = map[string]ingress.ValueMatch{m.Name: vm}
-		case "query":
-			c.Query = map[string]ingress.ValueMatch{m.Name: vm}
-		case "method":
-			c.Methods = strings.Split(strings.ToUpper(m.Value), ",")
-		case "source":
-			pr, err := netip.ParsePrefix(m.Value)
-			if err != nil {
-				return out, "balance.rules: source value is a CIDR"
-			}
-			c.Sources = []netip.Prefix{pr}
-		case "percent":
-			p := m.Percent
-			c.Percent, c.Key = &p, m.Key
-		default:
-			return out, "balance.rules: kind header, cookie, query, method, source or percent"
-		}
-		out.Match = append(out.Match, c)
-	}
-	if err := out.Validate(); err != nil {
-		return out, "balance: " + err.Error()
-	}
-	return out, ""
-}
-
-// groupID: a label as a group name (letters, digits, - . _).
-func groupID(s string) string {
-	b := []byte(s)
-	for i, ch := range b {
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '.' || ch == '_') {
-			b[i] = '-'
-		}
-	}
-	if len(b) > 64 {
-		b = b[:64]
-	}
-	return string(b)
-}
-
-// PUT /t/{t}/apps/{app}/ingress/balance {opId, route, revision?, balance} →
-// {op} (set-ingress-balance). Expected = the route's balanceRevision (0 =
-// still the app's own declaration), default the current one.
-func (s *Server) handlePutIngressBalance(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID     string     `json:"opId"`
-		Route    string     `json:"route"`
-		Revision *uint64    `json:"revision"`
-		Balance  balanceReq `json:"balance"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	if !safeParamRE.MatchString(req.Route) {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "route: the route id")
-		return
-	}
-	b, msg := req.Balance.balance()
-	if msg != "" {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", msg)
-		return
-	}
-	tenant, app := r.PathValue("t"), r.PathValue("app")
-	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		expected := uint64(0)
-		if req.Revision != nil {
-			expected = *req.Revision
-		} else {
-			found := false
-			d, err := readIngress(ctx, c, control.IngressQuery{Tenant: tenant, App: app}, false)
-			if err != nil {
-				return "", nil, 0, "", err
-			}
-			for _, m := range d.iv.Mappings {
-				for _, rt := range m.Spec.Routes {
-					if rt.ID == req.Route {
-						expected, found = max(expected, rt.BalanceRevision), true
-					}
-				}
-			}
-			if !found {
-				return "", nil, 0, "", invalid("route: not a route of this app")
-			}
-		}
-		return sfc.ActionSetIngressBalance, control.IngressBalanceChange{Tenant: tenant, App: app, Route: req.Route, Balance: b}, expected,
-			"app/" + app + "/ingress/" + req.Route, nil
-	})
-}
-
 // drainRevision: the revision of the (tenant, app, node) drain record.
 // sfcd does not show records by key (a mapping's DrainRevision is the
 // record that wins there, app-wide or the node's), so it is the number of
@@ -460,11 +292,6 @@ func historyValue(action string, raw []byte) any {
 		if json.Unmarshal(raw, &c) == nil {
 			return gatewayConfigShape(c)
 		}
-	case sfc.ActionSetIngressBalance:
-		var b ingress.Balance
-		if json.Unmarshal(raw, &b) == nil {
-			return balanceShape(&b)
-		}
 	case sfc.ActionDrainIngress, sfc.ActionUndrainIngress:
 		var d struct {
 			Draining, LastMapping  bool
@@ -529,16 +356,7 @@ func ingressHistoryView(lang string, e control.IngressHistoryView, names map[str
 	if p := historyValue(e.Action, e.Previous); p != nil {
 		v["previous"] = p
 	}
-	if e.Action == sfc.ActionSetIngressBalance {
-		var now, before ingress.Balance
-		if json.Unmarshal(e.Detail, &now) == nil {
-			from := text(lang, "ingress-history.app-declared", nil)
-			if len(e.Previous) > 0 && string(e.Previous) != "null" && json.Unmarshal(e.Previous, &before) == nil {
-				from = methodOr(before.Method)
-			}
-			v["what"] = what + ": " + from + " → " + methodOr(now.Method)
-		}
-	}
+
 	return v
 }
 
@@ -573,29 +391,4 @@ func (s *Server) handleIngressHistory(w http.ResponseWriter, r *http.Request, ws
 		}
 		return map[string]any{"items": items, "next": p.Next}, nil
 	})
-}
-
-// balanceHistory: the app's balance changes on the newest history pages,
-// newest first ({at, what, by, route}).
-func balanceHistory(ctx context.Context, lang string, c sfc.Conn, tenant, app string) ([]map[string]any, error) {
-	q := control.IngressQuery{Tenant: tenant, App: app, Part: "history"}
-	out := []map[string]any{}
-	names := usernames(ctx, c)
-	for range 8 {
-		p, err := c.QueryIngresses(ctx, q)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range p.History {
-			if e.Action == sfc.ActionSetIngressBalance {
-				v := ingressHistoryView(lang, e, names)
-				out = append(out, map[string]any{"at": v["at"], "what": v["what"], "by": v["by"], "route": e.Route})
-			}
-		}
-		if p.Next == "" {
-			break
-		}
-		q.After = p.Next
-	}
-	return out, nil
 }

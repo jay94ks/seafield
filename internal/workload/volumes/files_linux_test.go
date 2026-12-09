@@ -63,6 +63,11 @@ func TestVolumeFileAtomicPublicationAndDelegatedPathBoundary(t *testing.T) {
 	if err != nil || next != "" || len(rows) != 1 || rows[0].Path != name {
 		t.Fatal("list", rows, next, err)
 	}
+	// "" is the volume root: it lists the same file by its full path.
+	rows, next, err = ListFiles(ctx, root, "", "")
+	if err != nil || next != "" || len(rows) != 1 || rows[0].Path != name {
+		t.Fatal("list root", rows, next, err)
+	}
 	if err = DeleteFile(root, name); err != nil {
 		t.Fatal(err)
 	}

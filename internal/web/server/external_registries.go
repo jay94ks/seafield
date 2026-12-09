@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
@@ -44,21 +44,23 @@ type registryPullView struct {
 }
 
 type externalRegistryView struct {
-	ID         string                            `json:"id"`
-	Authority  string                            `json:"authority"`
-	Repository string                            `json:"repository"`
-	Enabled    bool                              `json:"enabled"`
-	Auth       string                            `json:"auth"`
-	Credential *imagesource.Credential           `json:"credential,omitempty"`
-	CA         *imagesource.CertificateAuthority `json:"ca,omitempty"`
-	Revision   uint64                            `json:"revision"`
-	Deleted    bool                              `json:"deleted"`
+	ID         string                             `json:"id"`
+	Authority  string                             `json:"authority"`
+	Repository string                             `json:"repository"`
+	Enabled    bool                               `json:"enabled"`
+	Auth       string                             `json:"auth"`
+	Credential *images.SourceCredential           `json:"credential,omitempty"`
+	CA         *images.SourceCertificateAuthority `json:"ca,omitempty"`
+	Revision   uint64                             `json:"revision"`
+	Deleted    bool                               `json:"deleted"`
 	// Cluster: a cluster-owned source this tenant may use (read-only
 	// here); Disabled: this tenant turned it off (PATCH registry-sources).
 	Cluster  bool                `json:"cluster"`
 	Disabled bool                `json:"disabled"`
 	Reader   *registryReaderView `json:"reader,omitempty"`
 	Pulls    []registryPullView  `json:"pulls"`
+	// Tenants: on the cluster page, how many tenants use this source.
+	Tenants *tenantsOn `json:"tenants,omitempty"`
 }
 
 // externalSources reads every page of `external-registries`, again from
@@ -103,7 +105,9 @@ func findExternalSource(ctx context.Context, c sfc.Conn, tenant, id string) (*co
 	if err != nil {
 		return nil, err
 	}
-	i := slices.IndexFunc(rows, func(x control.ExternalRegistryView) bool { return x.Spec.ID == id })
+	// A tenant page also lists the cluster sources: only the tenant's own
+	// row of that ID counts.
+	i := slices.IndexFunc(rows, func(x control.ExternalRegistryView) bool { return x.Spec.ID == id && x.Spec.Tenant == tenant })
 	if i < 0 {
 		return nil, nil
 	}
@@ -167,7 +171,9 @@ type externalRegistriesPage struct {
 // asOf}: every source (deleted ones whose reader still drains too) with its
 // reader and the latest real pull per server; the cluster sources the
 // tenant may use come first (cluster: true, disabled when it turned them
-// off). sourcesRevision is the expected of PATCH registry-sources.
+// off). sourcesRevision is the expected of PATCH registry-sources. On the
+// cluster page (GET /cluster/external-registries) a cluster source has
+// tenants:{enabled, total}.
 func (s *Server) handleExternalRegistries(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	tenant := r.PathValue("t")
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (externalRegistriesPage, error) {
@@ -175,13 +181,24 @@ func (s *Server) handleExternalRegistries(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return externalRegistriesPage{}, err
 		}
-		pulls, err := registryPulls(ctx, c, tenant)
+		// Pulls are a tenant's; the cluster page has none.
+		var pulls []control.RegistryPullView
+		if tenant != "" {
+			if pulls, err = registryPulls(ctx, c, tenant); err != nil {
+				return externalRegistriesPage{}, err
+			}
+		}
+		on, err := clusterTenantsOn(ctx, c, tenant)
 		if err != nil {
 			return externalRegistriesPage{}, err
 		}
 		items := make([]externalRegistryView, 0, len(rows))
 		for _, x := range rows {
-			items = append(items, viewExternalSource(x, pulls))
+			v := viewExternalSource(x, pulls)
+			if v.Cluster {
+				v.Tenants = on(x.TenantsOff)
+			}
+			items = append(items, v)
 		}
 		return externalRegistriesPage{s.page(items, "", root), sources}, nil
 	})
@@ -352,21 +369,21 @@ func (s *Server) handleTestExternalRegistry(w http.ResponseWriter, r *http.Reque
 // the bound reader: bind again afterwards.
 func (s *Server) handlePutExternalRegistry(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
-		OpID       string                            `json:"opId"`
-		Authority  string                            `json:"authority"`
-		Repository string                            `json:"repository"`
-		Enabled    *bool                             `json:"enabled,omitempty"`
-		Auth       string                            `json:"auth"`
-		Credential *imagesource.Credential           `json:"credential,omitempty"`
-		CA         *imagesource.CertificateAuthority `json:"ca,omitempty"`
-		Expected   uint64                            `json:"expected,omitempty"`
+		OpID       string                             `json:"opId"`
+		Authority  string                             `json:"authority"`
+		Repository string                             `json:"repository"`
+		Enabled    *bool                              `json:"enabled,omitempty"`
+		Auth       string                             `json:"auth"`
+		Credential *images.SourceCredential           `json:"credential,omitempty"`
+		CA         *images.SourceCertificateAuthority `json:"ca,omitempty"`
+		Expected   uint64                             `json:"expected,omitempty"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
 	tenant, id := r.PathValue("t"), r.PathValue("id")
 	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		spec := imagesource.Source{Tenant: tenant, ID: id, Authority: req.Authority, Repository: req.Repository, Enabled: req.Enabled == nil || *req.Enabled,
+		spec := images.Source{Tenant: tenant, ID: id, Authority: req.Authority, Repository: req.Repository, Enabled: req.Enabled == nil || *req.Enabled,
 			Auth: req.Auth, Credential: req.Credential, CA: req.CA}
 		if spec.Repository == "" {
 			spec.Repository = "**"

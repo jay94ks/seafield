@@ -10,7 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/workload"
 )
 
@@ -46,7 +46,7 @@ func (row ImageReference) Valid() bool {
 	if row.Unknown {
 		return row.Kind == "app-previous-unknown" && row.Image == "" && row.App != "" && row.Version > 0
 	}
-	ref, err := imagecache.CanonicalReference(row.Image)
+	ref, err := images.CanonicalCacheReference(row.Image)
 	if err != nil || ref != row.Image {
 		return false
 	}
@@ -74,7 +74,7 @@ func (p Policy) ImageReferences(s state.State, tenant, node string) ([]ImageRefe
 			rows[row.ID] = row
 			return nil
 		}
-		ref, err := imagecache.CanonicalReference(row.Image)
+		ref, err := images.CanonicalCacheReference(row.Image)
 		if err != nil {
 			return err
 		}

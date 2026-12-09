@@ -199,7 +199,7 @@ func (p Policy) reduceRootGrant(s state.State, cmd state.Command) (map[string][]
 	for _, g := range d.Grant {
 		for _, t := range g.Tenants {
 			if _, ok := users.Tenant(t); !ok {
-				return nil, state.ConditionFailed
+				return state.Refuse("a listed tenant does not exist")
 			}
 		}
 	}
@@ -207,13 +207,16 @@ func (p Policy) reduceRootGrant(s state.State, cmd state.Command) (map[string][]
 	if err != nil {
 		return nil, state.Invalid
 	}
+	if op.Change.Expected != current.Revision {
+		return nil, state.ConditionFailed
+	}
 	next, err := current.Apply(op.Change.Expected, d)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the root grants cannot change", err)
 	}
 	raw, err := json.Marshal(rootGrantCheckpoint{Schema: 1, Cluster: p.Cluster, Book: next, Last: RootGrantChange{Origin: op, From: current.Revision, To: next.Revision}})
 	if err != nil || len(raw) > 1<<20 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the root grants are too large")
 	}
 	return writeCheckpoint(s, RootGrantsKey, p.Cluster, p.TrustRoot, next.Revision, raw)
 }

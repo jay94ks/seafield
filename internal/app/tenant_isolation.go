@@ -9,6 +9,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/jay94ks/seafield/internal/logsub"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -17,6 +24,7 @@ import (
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/storage"
+	"github.com/jay94ks/seafield/internal/tenancy"
 )
 
 type isolationRecord struct {
@@ -91,9 +99,15 @@ func (r *Runtime) isolationSharedHash(v cluster.View, projection control.Resourc
 // prefixes: its routes and addresses, except server addresses. Every TUN
 // network on a server uses the server's own address and routes to its
 // peers' addresses, so those are no tenant's.
+//
+// A bridge route (BridgeRoutes) is the other network's pool, reached across
+// an open virtual bridge: it is that network's tenant's, never this one's,
+// and its exception is the bridge's own (isolationAcross). Counting it here
+// claimed another tenant's pool for this tenant, and a cross-tenant bridge
+// stopped the whole isolation with ErrPolicy (lab B5 2026-12-07, jay4).
 func tunnelTenantPrefixes(tenant string, tunnel network.TunnelSpec) []network.TenantPrefix {
 	var out []network.TenantPrefix
-	for _, prefix := range append(tunnel.Clone().Routes, tunnel.Addresses...) {
+	for _, prefix := range append(withoutBridgeRoutes(tunnel.Clone().Routes, tunnel), tunnel.Addresses...) {
 		if !network.SharedServerPrefix(prefix) {
 			out = append(out, network.TenantPrefix{Tenant: tenant, Prefix: prefix})
 		}
@@ -101,18 +115,110 @@ func tunnelTenantPrefixes(tenant string, tunnel network.TunnelSpec) []network.Te
 	return out
 }
 
+// withoutBridgeRoutes leaves the TUN's bridge routes out of prefixes. A
+// journal written by either layout (bridge routes in Routes, #1668, or in
+// HostRoutes) names them in BridgeRoutes.
+func withoutBridgeRoutes(prefixes []netip.Prefix, tunnel network.TunnelSpec) []netip.Prefix {
+	return slices.DeleteFunc(prefixes, func(p netip.Prefix) bool { return slices.Contains(tunnel.BridgeRoutes, p) })
+}
+
+// isolationAcross are the exceptions an open virtual bridge needs in this
+// server's isolation (virtual-bridge.md 6 nft): for each of its managed
+// Bridges in a bridged network, the other network's pools its TUN routes,
+// with what each side may start. A server in both networks reaches the
+// other one through its own Bridge and TUN there.
+func (r *Runtime) isolationAcross(v cluster.View, projection control.ResourceProjection, tunnels map[string]string, bridges map[string][]string) ([]network.IsolationAcross, error) {
+	if len(projection.Resources.Networks.OpenBridgePackets()) == 0 {
+		return nil, nil
+	}
+	views, err := managedTunnelViews(r.controlPolicy.Cluster, v.State, projection)
+	if err != nil {
+		return nil, err
+	}
+	var out []network.IsolationAcross
+	for namespace, local := range bridges {
+		view := views[namespace]
+		skip := view.localAcross(r.owner)
+		type key struct{ network, via string }
+		entries := map[key]*network.IsolationAcross{}
+		var order []key
+		add := func(peer acrossPeer, via string, prefixes []netip.Prefix) {
+			if via == "" || len(prefixes) == 0 {
+				return
+			}
+			k := key{peer.Network, via}
+			a := entries[k]
+			if a == nil {
+				a = &network.IsolationAcross{Tunnel: via, Start: peer.Side.Start, Accept: peer.Side.Accept, Protocol: peer.Side.Protocol, Ports: peer.Side.Ports}
+				entries[k] = a
+				order = append(order, k)
+			}
+			a.Prefixes = append(a.Prefixes, prefixes...)
+		}
+		for _, peer := range view.Across {
+			switch {
+			case !skip[peer.Network]:
+				// through this network's TUN
+				if peer.Owner != r.owner {
+					add(peer, tunnels[namespace], peer.Prefixes)
+				}
+			case peer.Owner == r.owner:
+				// a server in both: its own Bridge in the other network
+				for _, bridge := range bridges[peer.Network] {
+					add(peer, bridge, peer.Prefixes)
+				}
+			default:
+				// a server in both: the other network's TUN
+				add(peer, tunnels[peer.Network], peer.Prefixes)
+			}
+		}
+		for _, k := range order {
+			for _, bridge := range local {
+				a := *entries[k]
+				a.Bridge = bridge
+				a.Prefixes = slices.Clone(a.Prefixes)
+				out = append(out, a)
+			}
+		}
+	}
+	return out, nil
+}
+
+// unreadableTunnels remembers the journal records already reported, so a
+// record that stays unreadable is logged once, not on every pass.
+var unreadableTunnels sync.Map
+
+func warnUnreadableTunnel(key string, generation uint64, err error) {
+	if _, seen := unreadableTunnels.LoadOrStore(fmt.Sprintf("%s@%d", key, generation), true); !seen {
+		logsub.Warnf(logsub.Network, "isolation: TUN journal record %s (generation %d) cannot be read by this build, left out of the isolation; the other TUNs keep theirs: %v", key, generation, err)
+	}
+}
+
 func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.ResourceProjection, includeOriginal bool) (network.IsolationSpec, error) {
 	spec := network.IsolationSpec{Schema: 1, Owner: r.owner}
 	if r.Identity == nil {
 		return spec, network.ErrPolicy
 	}
+	// Each Bridge and TUN's own network (isolationNetworkOf), so a Bridge
+	// can be told its whole network: its members' committed pools, the
+	// pools of its network's Bridges here and what its network's TUNs reach
+	// (IsolationBridge.Network).
+	bridgeNetwork, networkPrefixes := map[string]string{}, map[string][]netip.Prefix{}
 	for _, definition := range projection.Resources.Networks.AllNetworks() {
+		identity := "managed/" + definition.Scope() + "/" + definition.Logical
 		for _, pool := range definition.Pools {
 			spec.Prefixes = append(spec.Prefixes, network.TenantPrefix{Tenant: definition.Scope(), Prefix: pool.Prefix})
+			if definition.Logical != "" {
+				networkPrefixes[identity] = append(networkPrefixes[identity], pool.Prefix)
+			}
 		}
 		// A tunnel address is the server's address, shared by every network
 		// on the server inside each network's own namespace: no tenant's.
 	}
+	// The committed pools are every tenant's base: no one tenant's fault
+	// (ContainIsolation).
+	base := len(spec.Prefixes)
+	previous := r.appliedIsolation()
 	addBridge := func(tenant, key string, generation uint64, native reconcile.Resource) error {
 		bridge, err := network.DecodeBridge(native.Spec)
 		if err != nil || bridge.Owner != r.owner || generation == 0 || tenant == "" {
@@ -127,6 +233,9 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 			spec.Prefixes = append(spec.Prefixes, network.TenantPrefix{Tenant: tenant, Prefix: pool.Prefix})
 			binding.Prefixes = append(binding.Prefixes, pool.Prefix)
 		}
+		identity := isolationNetworkOf(tenant, key)
+		bridgeNetwork[device] = identity
+		networkPrefixes[identity] = append(networkPrefixes[identity], binding.Prefixes...)
 		spec.Bridges = append(spec.Bridges, binding)
 		return nil
 	}
@@ -150,18 +259,28 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 		if err != nil {
 			return err
 		}
-		spec.Tunnels = append(spec.Tunnels, network.IsolationTunnel{Tenant: tenant, Device: device, Prefixes: tunnel.Overlay()})
+		spec.Tunnels = append(spec.Tunnels, network.IsolationTunnel{Tenant: tenant, Device: device, Prefixes: withoutBridgeRoutes(tunnel.Overlay(), tunnel)})
+		identity := isolationNetworkOf(tenant, key)
+		networkPrefixes[identity] = append(networkPrefixes[identity], spec.Tunnels[len(spec.Tunnels)-1].Prefixes...)
 		spec.Prefixes = append(spec.Prefixes, tunnelTenantPrefixes(tenant, tunnel)...)
 		return nil
 	}
+	// This server's managed TUN and Bridges per packet network: an open
+	// virtual bridge's exceptions join them (isolationAcross).
+	localTunnels, localBridges := map[string]string{}, map[string][]string{}
 	for key, source := range projection.ManagedSources {
+		namespace := tenancy.PacketNamespace(source.Network.Tenant, source.Network.Logical)
 		if source.Tunnel != nil && source.Network.Owner == r.Identity.Public && source.Closed == nil && !source.Network.Draining {
 			tunnel := source.Tunnel.Clone()
 			tunnel.Lifecycle = schema.Lifecycle{}
 			raw, _ := json.Marshal(tunnel)
 			object := v.State.Object(key)
+			before := len(spec.Tunnels)
 			if err := addTunnel(source.Network.Scope(), key, reconcile.Resource{Generation: object.Generation, Present: true, Spec: string(raw)}); err != nil {
 				return spec, err
+			}
+			if len(spec.Tunnels) > before {
+				localTunnels[namespace] = spec.Tunnels[len(spec.Tunnels)-1].Device
 			}
 		}
 		if source.Bridge == nil || source.Network.Owner != r.Identity.Public || source.Closed != nil || source.Network.Draining {
@@ -172,7 +291,20 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 		if err := addDesired(source.Network.Scope(), key, bridge); err != nil {
 			return spec, err
 		}
+		if b := spec.Bridges[len(spec.Bridges)-1]; b.Managed {
+			localBridges[namespace] = append(localBridges[namespace], b.Device)
+		}
 	}
+	across, acrossErr := r.isolationAcross(v, projection, localTunnels, localBridges)
+	if acrossErr != nil {
+		// The open bridges' view failed: keep the across exceptions last
+		// applied, add none (the closed side), and go on for the rest.
+		across = nil
+		if previous != nil {
+			across = previous.Across
+		}
+	}
+	spec.Across = across
 	for key, goal := range projection.Goals {
 		if goal.Bridge != nil && goal.Goal.Owner == r.Identity.Public && !goal.Bridge.Lifecycle.Drain {
 			if err := addDesired(goal.Goal.Tenant, key, *goal.Bridge); err != nil {
@@ -210,10 +342,20 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 				resources = append(resources, row.State.Pending.Target)
 			}
 			for _, native := range resources {
-				if native.Present {
-					if err := addTunnel(tenant, key, native); err != nil {
-						return spec, err
-					}
+				if !native.Present {
+					continue
+				}
+				if _, err := network.DecodeTunnel(native.Spec); err != nil {
+					// A journal record this build cannot read (lab
+					// 2026-12-07: #1668-layout records stopped jay4's whole
+					// isolation, sfc-system with it). Only this record is
+					// left out and reported; every other TUN keeps its
+					// isolation, and the record is never a removal target.
+					warnUnreadableTunnel(key, native.Generation, err)
+					continue
+				}
+				if err := addTunnel(tenant, key, native); err != nil {
+					return spec, err
 				}
 			}
 		}
@@ -267,7 +409,92 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 			spec.Routes = append(spec.Routes, network.IsolationRoute{Device: device, Policy: *work.Tunnel.RoutePolicy})
 		}
 	}
-	return network.NormalizeIsolation(spec)
+	withBridgeNetworks(&spec, bridgeNetwork, networkPrefixes)
+	contained, faults, err := network.ContainIsolation(spec, base, previous)
+	if acrossErr != nil {
+		faults = append(faults, network.IsolationFault{Tenant: "(open bridges)", Err: acrossErr})
+	}
+	if includeOriginal {
+		r.isolationFaults = faults
+		for _, f := range faults {
+			warnIsolationFault(f)
+		}
+	}
+	return contained, err
+}
+
+// isolationNetworkOf names the network a Bridge or TUN source belongs to,
+// from its key alone, so desired sources and journal records agree: a
+// managed member is its tenant's logical network; an app Bridge or TUN is
+// its app network (tenant/app/alias, any server). Any other key is a
+// network of its own.
+func isolationNetworkOf(tenant, key string) string {
+	if id, err := tenancy.ParseSourceIdentity(key); err == nil {
+		return "managed/" + tenant + "/" + id.Network
+	}
+	for _, prefix := range []string{"network/bridge/", "network/tun/"} {
+		if rest, ok := strings.CutPrefix(key, prefix); ok {
+			if i := strings.LastIndex(rest, "/"); i > 0 {
+				return "app/" + tenant + "/" + rest[:i]
+			}
+		}
+	}
+	return "key/" + key
+}
+
+// withBridgeNetworks fills each Bridge's Network: what its network holds of
+// its own tenant (a prefix of another tenant, or a server address, is no
+// network's here; those have their own rules).
+func withBridgeNetworks(spec *network.IsolationSpec, bridgeNetwork map[string]string, networkPrefixes map[string][]netip.Prefix) {
+	for i := range spec.Bridges {
+		b := &spec.Bridges[i]
+		b.Network = nil
+		for _, prefix := range networkPrefixes[bridgeNetwork[b.Device]] {
+			if slices.ContainsFunc(spec.Prefixes, func(p network.TenantPrefix) bool {
+				return p.Tenant == b.Tenant && p.Prefix.Bits() <= prefix.Bits() && p.Prefix.Contains(prefix.Addr())
+			}) {
+				b.Network = append(b.Network, prefix)
+			}
+		}
+		if len(b.Network) == 0 {
+			b.Network = slices.Clone(b.Prefixes)
+		}
+	}
+}
+
+// appliedIsolation is the isolation spec last applied in this kernel boot,
+// or nil: what a tenant kept closed keeps (ContainIsolation).
+func (r *Runtime) appliedIsolation() *network.IsolationSpec {
+	if r.reports == nil || r.isolationFailed {
+		return nil
+	}
+	boot, err := services.NativeBootID()
+	if err != nil {
+		return nil
+	}
+	raw, err := r.reports.GetBounded(isolationRecordKey(boot), 100<<20)
+	if err != nil {
+		return nil
+	}
+	record, err := decodeIsolationRecord(raw, r.owner, boot)
+	if err != nil || !record.State.Applied.Present {
+		return nil
+	}
+	applied, err := network.DecodeIsolation(record.State.Applied.Spec)
+	if err != nil {
+		return nil
+	}
+	return &applied
+}
+
+// isolationFaultsSeen remembers the faults already logged, so one that
+// stays is logged once, not on every pass. Each pass still reports it.
+var isolationFaultsSeen sync.Map
+
+func warnIsolationFault(f network.IsolationFault) {
+	if _, seen := isolationFaultsSeen.LoadOrStore(f.Error(), true); !seen {
+		logsub.Warnf(logsub.Network, "isolation: %v; the other tenants and sfc-system keep theirs", f)
+	}
 }
 
 // isolationDesired stamps the wanted spec with a revision past the journal's.
@@ -314,7 +541,8 @@ func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, 
 		// No journal for this boot: the first isolation this owner
 		// programs. An earlier cluster's table (re-init, new node key)
 		// would still drop traffic on the old bridge names.
-		if _, err := network.RemoveForeignIsolation(r.owner); err != nil {
+		// The earlier node keys this sfcd still runs keep their tables.
+		if _, err := network.RemoveForeignIsolation(r.owner, r.retainedIsolationOwners()...); err != nil {
 			return err
 		}
 		if present, err := network.IsolationExists(r.owner); err != nil || present {
@@ -368,11 +596,12 @@ func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, 
 			if err != nil {
 				return err
 			}
-			present, err := network.InspectIsolation(applied)
-			if err != nil || !present {
-				return errors.Join(err, network.ErrKernelOwnership)
+			if upgraded, err := network.UpgradeIsolation(ctx, applied); err != nil {
+				return fmt.Errorf("tenant isolation table %s: replacing the per-prefix layout: %w", network.IsolationTableName(applied.Owner), err)
+			} else if upgraded {
+				logsub.Infof(logsub.Network, "tenant isolation table %s: replaced the per-prefix layout by the set layout (same isolation)", network.IsolationTableName(applied.Owner))
 			}
-			return nil
+			return repairIsolation(ctx, applied, network.InspectIsolation, network.ApplyIsolation)
 		}
 		if err := r.saveIsolation(record); err != nil {
 			return err
@@ -404,7 +633,10 @@ func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, 
 			}
 			previous = &old
 		}
-		effectErr = network.ApplyIsolation(ctx, previous, target, first)
+		effectErr = repairPendingIsolation(ctx, previous, network.IsolationExists, network.InspectIsolation, network.ApplyIsolation)
+		if effectErr == nil {
+			effectErr = network.ApplyIsolation(ctx, previous, target, first)
+		}
 	}
 	outcome := reconcile.EffectApplied
 	if effectErr != nil {
@@ -454,11 +686,68 @@ func (r *Runtime) tenantIsolationReady(v cluster.View, projection control.Resour
 	if record.State.Pending != nil || !record.State.Applied.Present || record.State.Applied != record.State.Desired.Resource || record.State.Applied.Spec != string(wanted) {
 		return reconcile.ErrPending
 	}
-	present, err := network.InspectIsolation(spec)
-	if err != nil || !present {
-		return errors.Join(err, network.ErrKernelOwnership)
+	return isolationPresent(spec, network.InspectIsolation)
+}
+
+// isolationPresent checks that the kernel holds the isolation table of
+// spec, and says which table is wrong or missing when it does not.
+func isolationPresent(spec network.IsolationSpec, inspect func(network.IsolationSpec) (bool, error)) error {
+	present, err := inspect(spec)
+	if err != nil {
+		return fmt.Errorf("tenant isolation table %s: %w", network.IsolationTableName(spec.Owner), errors.Join(err, network.ErrKernelOwnership))
+	}
+	if !present {
+		return fmt.Errorf("%w: tenant isolation table %s is missing", network.ErrKernelOwnership, network.IsolationTableName(spec.Owner))
 	}
 	return nil
+}
+
+// repairIsolation checks the applied isolation on a pass with nothing to
+// apply. A table that is gone (someone deleted it, or a firewall tool
+// flushed the ruleset) is made again from the applied spec: it is this
+// owner's own table, and without it no tenant is isolated (lab
+// 2026-12-01: the pass failed on it for an hour and stopped every app on
+// the node). A table that is there but differs is still refused.
+func repairIsolation(ctx context.Context, applied network.IsolationSpec, inspect func(network.IsolationSpec) (bool, error), apply func(context.Context, *network.IsolationSpec, network.IsolationSpec, bool) error) error {
+	present, err := inspect(applied)
+	if err != nil || present {
+		return isolationPresent(applied, func(network.IsolationSpec) (bool, error) { return present, err })
+	}
+	name := network.IsolationTableName(applied.Owner)
+	logsub.Warnf(logsub.Network, "tenant isolation table %s was missing; making it again from the applied isolation", name)
+	if err := apply(ctx, nil, applied, true); err != nil {
+		return fmt.Errorf("%w: tenant isolation table %s is missing and could not be made again: %v", network.ErrKernelOwnership, name, err)
+	}
+	return isolationPresent(applied, inspect)
+}
+
+// repairPendingIsolation runs before an Apply of an owner whose table is
+// gone entirely. ApplyIsolation replaces a table in one nft batch, so its own
+// effect never leaves the table missing: something else removed it. The
+// applied spec (previous) is made again first, exactly as repairIsolation
+// does, and the Apply then replaces it as usual. Without it a retry with
+// create false fails on every pass (lab 2026-12-01, jay2).
+func repairPendingIsolation(ctx context.Context, previous *network.IsolationSpec, exists func(string) (bool, error), inspect func(network.IsolationSpec) (bool, error), apply func(context.Context, *network.IsolationSpec, network.IsolationSpec, bool) error) error {
+	if previous == nil {
+		return nil
+	}
+	present, err := exists(previous.Owner)
+	if err != nil || present {
+		return err
+	}
+	return repairIsolation(ctx, *previous, inspect, apply)
+}
+
+// retainedIsolationOwners are the owners of the other native owners this
+// sfcd runs (the current key and the earlier node keys), never this one.
+func (r *Runtime) retainedIsolationOwners() []string {
+	var owners []string
+	for _, o := range r.physicalOwners() {
+		if o.owner != "" && o.owner != r.owner {
+			owners = append(owners, o.owner)
+		}
+	}
+	return owners
 }
 
 // Manager's consumer callback must never reenter Manager/View. Its read-set
@@ -486,6 +775,16 @@ func (r *Runtime) tenantIsolationAdmissionReady(v cluster.View, projection contr
 	if err != nil {
 		return err
 	}
+	return isolationAdmission(record, source, network.InspectIsolation)
+}
+
+// isolationAdmission admits a new network consumer only when the record has
+// applied the current isolation AND the kernel holds exactly that table now
+// (inspect reads it back: table, chains and every rule). A record that says
+// applied is not enough: while the table is gone or differs, no container of
+// any tenant joins a network on this server (fail-closed), even when the
+// owner pass failed and the workloads run anyway (reconcileManagedPass).
+func isolationAdmission(record isolationRecord, source [32]byte, inspect func(network.IsolationSpec) (bool, error)) error {
 	if record.Source != source || record.State.Pending != nil || !record.State.Applied.Present || record.State.Applied != record.State.Desired.Resource {
 		return reconcile.ErrPending
 	}
@@ -493,9 +792,5 @@ func (r *Runtime) tenantIsolationAdmissionReady(v cluster.View, projection contr
 	if err != nil {
 		return err
 	}
-	present, err := network.InspectIsolation(spec)
-	if err != nil || !present {
-		return errors.Join(err, network.ErrKernelOwnership)
-	}
-	return nil
+	return isolationPresent(spec, inspect)
 }

@@ -25,21 +25,15 @@ networks:
 
 앱 down/prune는 앱 컨테이너·listener·서비스 등록과 빌린 자원의 사용 참조를 정산한다. 마지막 앱이 종료되어도 관리 망 자체를 자동 삭제하지 않는다. 관리 망 삭제는 별도 요청으로 Drain한 뒤 원 주소 예약/query/flow·사용 참조·native 종료를 확인한다. Group/공유 Volume도 같은 소유권 원칙을 적용하며 앱 전용 Volume의 실제 데이터는 retain/명시 삭제 규칙을 따른다.
 
-lifecycle의 내장/스크립트 실행·tenant compiler/cache·원 참조 경계는 D6 명세를 따른다. 선언 parser의 shape/scope/DAG 검사와 실제 수락·소비 경계를 구분한다. lifecycle 배포는 실제 inline staging/준비와 runner capability 연결 전까지 명시 거부하며 원 내부 source 사실을 앱에서 주입할 수 없다.
+lifecycle의 내장 검사와 JavaScript 검사 실행(sfcd 안 QuickJS WASM, 노드 전체 동시 실행·메모리 예산 안)·원 참조 경계는 D6 명세를 따른다. 선언 parser의 shape/scope/DAG 검사와 실제 수락·소비 경계를 구분한다. lifecycle 배포는 실제 inline staging/준비와 runner capability 연결 전까지 명시 거부하며 원 내부 source 사실을 앱에서 주입할 수 없다.
 
-compiler의 sealed manifest·로컬 scratch·산출물 report는 원 내구 build job의 하위 자료다. 컨테이너 entrypoint가 새 job/tenant 정책을 생성하거나 cache 공유 pin을 자체 수락하지 않는다. 부모 job owner가 현재 정책·실제 Docker 자원/종료·artifact read-back과 원 pin 정산을 책임진다. 스크립트 Probe FD도 해당 run의 로컬 위임이며 복사한 Request/결과만으로 다른 Task/native 자원 권한을 얻지 않는다.
+스크립트 Probe FD는 해당 run의 로컬 위임이며 복사한 Request/결과만으로 다른 Task/native 자원 권한을 얻지 않는다.
 
 원격 native Probe의 하위 실행은 대상 node가 기존 observations DB의 `checker/remote/`에서 소유한다. coordinator의 원 Task/run/call·consumer 키와 대상 provider/native에 고정하며 원문 argv/응답을 공유 상태에 넣지 않는다. 한 call의 I/O 종료는 그 대상의 정확한 reader만 반환하고 다른 call의 pin을 반환하지 않는다. 수신 기록·exec closure와 송신 원 Active/Binding 정산은 별개이며 단절 뒤 새 call로 대체하지 않는다. 기록 없는 복구도 no-effect tombstone을 저장하여 늦은 실행과 순서를 정한다. target owner는 기존 workload SDK·실제 종료/Gone으로 원 exec를 정산하며 스크립트가 Task/Volume/컨테이너 제어 권한을 소유하지 않는다.
 
 송신 node는 원 checker observation의 RemoteCalls에 provider/Binding·현재 policy·원 call/header/hash·sent/closed를 저장한다. 원 Run/Request는 같은 Active/Last를 참조하며 raw typed payload/출력을 복제하지 않는다. local exec/remote callback이 같은 checkpoint lock으로 저장하고, 미정산 원격 호출이 있으면 Finish·binding 교체·원 shared usage 반환을 금지한다. 클라이언트 I/O가 끝났다는 이유로 provider exec를 종료 처리하지 않는다. 명시 down과 local reader 반환은 진행할 수 있으며 provider의 원 closure를 확인한 뒤 같은 Active를 unknown으로 정산한다. 원격 native exec의 receipt는 provider namespace가, 송신 receipt와 상위 앱/script 사용 참조는 원 coordinator가 소유한다.
 
-앱/script 사용 참조 반환의 서명 주체는 원 Task owner다. 실제 native Gone 뒤 같은 Task의 checker 실행/Probe 정산·Machine retirement를 저장해야 하며 prepared/dispatched·미정산 제어가 남은 상태에서 공유 pin을 반환하지 않는다. 미정산 제어는 Gone 확인 뒤 canceled로 보존하고 원 run/결과·재시작 receipt·세대/sequence floor를 삭제하지 않는다. named 등록 tombstone과 source/compiled cache bytes의 실제 회수는 별개다. native exec의 원 call/Target·payload hash·exec ID/전송 상태는 같은 node checker observation 소유다. read pin 반환은 클라이언트 I/O 종료만 뜻하며 미정산 exec를 삭제하지 않는다. 원 Active를 유지한 채 기존 down이 native를 제거할 수 있어야 하고 공유 사용 참조 반환은 exec 정산 뒤의 closure만 소비한다.
-
-build job과 source/policy pin은 같은 lifecycle checkpoint의 원 app use/compile=true Task에 귀속한다. live build가 있으면 앱 use도 반환하지 않는다. 원 builder의 서명된 journal/미생성 확정 또는 실제 종료·제거 증거로만 job을 closed로 바꾸며 정책 철회/timeout은 반환 근거가 아니다. 공유 catalog의 원 job ID/closure 이력과 node의 실제 journal/workspace/cache 소유권은 구분하고, closed 기록으로 새 compiler를 자동 생성하지 않는다.
-
-node compiler owner는 기존 observations DB와 sfcd의 전용 state root를 사용한다. input/output은 원 job, Go cache는 tenant/image/toolchain/target별 보존 자원이다. Create/Start의 내구 전송 표식·원 native ID와 output/cache 정산을 보존하고, 취소 시 원 native 정리를 새 Start 승인·현재 source 파일/SDK 검사와 분리한다. quorum 부재라도 원 컨테이너의 종료/제거는 가능하며 shared pin은 확정 전 반환하지 않는다. collector의 확인 없이 산출물 참조를 삭제하거나 다른 tenant의 cache를 채택하지 않는다.
-
-compiled build provenance는 원 builder, local cache 사실은 실제 저장 node, job collection/진단은 원 node job owner의 책임이다. 수신 node는 builder 서명을 보존하며 앱은 이름/source/recipe의 사용 참조만 갖는다. binary/서명/진단은 node observations DB에 저장하고 shared Raft에는 원 job/선택/closure만 둔다. cached fact·부분 성공/종료 receipt는 실행 grant나 앱 Ready가 아니다. cache pruning·원 build 이력 회수는 실제 소비 pin과 원 참조의 정산을 먼저 확인해야 한다.
+앱/script 사용 참조 반환의 서명 주체는 원 Task owner다. 실제 native Gone 뒤 같은 Task의 checker 실행/Probe 정산·Machine retirement를 저장해야 하며 prepared/dispatched·미정산 제어가 남은 상태에서 공유 pin을 반환하지 않는다. 미정산 제어는 Gone 확인 뒤 canceled로 보존하고 원 run/결과·재시작 receipt·세대/sequence floor를 삭제하지 않는다. named 등록 tombstone과 source bytes의 실제 회수는 별개다. native exec의 원 call/Target·payload hash·exec ID/전송 상태는 같은 node checker observation 소유다. read pin 반환은 클라이언트 I/O 종료만 뜻하며 미정산 exec를 삭제하지 않는다. 원 Active를 유지한 채 기존 down이 native를 제거할 수 있어야 하고 공유 사용 참조 반환은 exec 정산 뒤의 closure만 소비한다.
 
 Volume 이관 취소는 원 operation의 양쪽 정산 증거를 관리한다. source retirement/reader/fence 전의 미변경 취소는 실제 native/gate와 공유 이력을 대조한 source 서명·실제 target Gone/전송 정산 뒤 원 writer/consumer·owner revision을 보존한다. 이미 종료/fence를 시작한 취소는 기존 원 참조를 정산하고 새 owner revision/Task 세대로 명시 재개한다. 미변경 취소를 위해 앱을 종료하거나, 취소 완료로 기존 Volume 데이터를 삭제하지 않는다. 새 Target 생성·복원과 취소는 같은 소유 worker를 join하며 Unknown/미반환 pin/legacy reader 이력을 보존한다.
 

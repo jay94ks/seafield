@@ -13,6 +13,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/observability"
 )
@@ -42,7 +43,9 @@ type NodeSummaryView struct {
 	Scheduling             membership.CordonView
 	ObserveLimitSeconds    uint64
 	Node, State            string
-	Ready, Stale           bool
+	// Name is how people refer to Node (an id): what screens show.
+	Name         string `json:",omitempty"`
+	Ready, Stale bool
 	// Waiting: the server did not answer this query in time; the row
 	// shows what was stored before ("대기 중").
 	Waiting bool `json:",omitempty"`
@@ -318,8 +321,18 @@ func (p Policy) nodeTenantUsage(s state.State, node string, reports map[string]o
 		}
 		rows[u.Tenant] = row
 	}
+	catalog, err := p.Catalog(s)
+	if err != nil {
+		return nil, err
+	}
 	keys := make([]string, 0, len(rows))
-	for key := range rows {
+	for key, row := range rows {
+		// A deleted tenant's leftover limit or old report is not usage: the
+		// row goes once nothing is reserved and nothing fresh is reported.
+		// Fresh usage of a deleted tenant stays visible.
+		if _, live := catalog.Tenant(key); !live && key != tenant && row.Stale && row.ReservedCPU == 0 && row.ReservedMemory == 0 {
+			continue
+		}
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
@@ -347,7 +360,7 @@ func (p Policy) NodeSummary(s state.State, session access.Session, at int64, ten
 		if !a.nodes[id] || node != "" && id != node {
 			continue
 		}
-		row := NodeSummaryView{Node: id, State: "unknown", Stale: true, ObservationMaxAge: observability.MaxAge, ObserveLimitSeconds: observability.MaxAge / 1000}
+		row := NodeSummaryView{Node: id, Name: string(config.PeerName(entry.Peer)), State: "unknown", Stale: true, ObservationMaxAge: observability.MaxAge, ObserveLimitSeconds: observability.MaxAge / 1000}
 		if !membership.FullMember(entry) {
 			row.State = "pending"
 		}
@@ -392,7 +405,11 @@ func (p Policy) NodeSummary(s state.State, session access.Session, at int64, ten
 				row.State = "unready"
 			}
 		}
-		if work && (row.ObservedAt == 0 || row.Stale) {
+		if phase, gone := a.members.GonePhase(id); gone {
+			// Removed or retired: no report is expected any more, so the
+			// row is its phase, never stale, ready or unreachable.
+			row.State, row.Stale, row.Ready, row.AdmitsWork = string(phase), false, false, false
+		} else if work && (row.ObservedAt == 0 || row.Stale) {
 			row.State = "unreachable"
 		}
 		usage, err := a.policy.nodeTenantUsage(s, id, selected[id], tenant, now)

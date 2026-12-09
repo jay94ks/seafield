@@ -110,8 +110,8 @@ func (r *Runtime) nodeLocalActivitySources(ctx context.Context) (activity lifecy
 			return activity, sources, err
 		}
 	}
-	if r.vaultApprovals != nil {
-		if err := add("vault-approvals")(nodeJournalActivity(r.vaultApprovals.Keys(), r.vaultApprovals.Read, true)); err != nil {
+	if r.vault.approvals != nil {
+		if err := add("vault-approvals")(nodeJournalActivity(r.vault.approvals.Keys(), r.vault.approvals.Read, true)); err != nil {
 			return activity, sources, err
 		}
 	}
@@ -190,11 +190,11 @@ func (r *Runtime) nodeLocalActivitySources(ctx context.Context) (activity lifecy
 	// not represented by a terminal local journal. Error is unknown, not empty.
 	if r.docker != nil {
 		filters := client.Filters{}.Add("label", "org.sfc.owner="+r.docker.Owner)
-		containers, err := r.docker.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+		containers, err := r.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
 		if err != nil {
 			return activity, sources, err
 		}
-		networks, err := r.docker.API.NetworkList(ctx, client.NetworkListOptions{Filters: filters})
+		networks, err := r.docker.NetworkList(ctx, client.NetworkListOptions{Filters: filters})
 		if err != nil {
 			return activity, sources, err
 		}
@@ -242,10 +242,10 @@ func (r *Runtime) retainedOwnerActivity(ctx context.Context) (lifecycle.Activity
 		return lifecycle.Activity{Leases: 1}, nil
 	}
 	defer r.inputLife.Unlock()
-	if !r.vaultApprovalLife.TryLock() {
+	if !r.vault.approvalLife.TryLock() {
 		return lifecycle.Activity{Leases: 1}, nil
 	}
-	defer r.vaultApprovalLife.Unlock()
+	defer r.vault.approvalLife.Unlock()
 	if !r.life.TryLock() {
 		return lifecycle.Activity{Leases: 1}, nil
 	}

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { tr } from '../i18n';
 
 // 인증서 자동화 경로 검사 (canvas v176 YamlDeployIx): app.yaml의 인그레스 경로가 /.well-known/acme-challenge/이거나
 // 그 아래이면 경고만 한다. 인그레스가 이 경로를 언제나 웹 앱의 HTTP 확인 응답기로 보내므로 그 경로 규칙은 무시된다.
@@ -38,4 +39,4 @@ export function acmePathHits(yaml: string): AcmePathHit[] {
   return out;
 }
 
-export const hitRows = (h: AcmePathHit) => (h.from === h.to ? `${h.to}행` : `${h.from}–${h.to}행`);
+export const hitRows = (h: AcmePathHit) => (h.from === h.to ? tr('{to}행', { to: h.to }) : tr('{from}–{to}행', { from: h.from, to: h.to }));

@@ -120,3 +120,20 @@ func TestMergeOrdersAcrossNodes(t *testing.T) {
 		t.Fatal("control character accepted")
 	}
 }
+
+func TestRefusalReasonsAfterTheProof(t *testing.T) {
+	s := openStore(t, "node-a")
+	now := time.Unix(1_800_000_000, 0)
+	for _, reason := range []string{"user-disabled", "credential-suspended", "credential-expired"} {
+		f := failure("u1", "10.0.0.9")
+		f.Reason = reason
+		if err := s.Add(f, now); err != nil {
+			t.Fatal(reason, err)
+		}
+	}
+	f := failure("u1", "10.0.0.9")
+	f.Reason = "no-such-reason"
+	if err := s.Add(f, now); err == nil {
+		t.Fatal("unknown reason stored")
+	}
+}

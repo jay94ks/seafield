@@ -14,18 +14,23 @@ import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { usePoll } from '../lib/usePoll';
 import { fmtBytes, fmtTime } from '../lib/format';
 import { ApprovalPrompt } from './VaultApproval';
+import { Pick, type SelItem } from '../components/Selector';
+import { NODE_KIND } from '../lib/pickSources';
+import { PHASE as NODE_PHASE } from '../components/ui';
+import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 type Plan = Omit<DVolumeMovePlan, 'services'> & { services: NonNullable<DVolumeMovePlan['services']> };
 
 const ERR: Record<string, string> = {
-  'no-app': '앱에 딸린 데이터 저장소만 옮길 수 있습니다.',
-  moving: '이미 옮기는 중입니다. 끝나거나 취소한 뒤에 다시 하세요.',
-  'app-not-running': '앱이 내려가 있어 옮길 수 없습니다. 앱을 다시 올린 뒤 하세요.',
-  'digest-mismatch': '계획한 뒤에 앱 정의가 바뀌었습니다. 다시 계획하세요.',
-  'plan-invalid': '클러스터가 준 계획이 요청과 맞지 않습니다. 다시 계획하세요.',
-  'not-moving': '지금 옮기는 중이 아닙니다. 새로 읽어 주세요.',
-  'not-retained': '이 원본은 이미 지우는 중이거나 없어졌습니다.',
-  ambiguous: '같은 이름의 데이터 저장소가 여러 앱에 있습니다. 새로 읽은 뒤 다시 하세요.',
+  'no-app': tr('앱에 딸린 데이터 저장소만 옮길 수 있습니다.'),
+  moving: tr('이미 옮기는 중입니다. 끝나거나 취소한 뒤에 다시 하세요.'),
+  'app-not-running': tr('앱이 내려가 있어 옮길 수 없습니다. 앱을 다시 올린 뒤 하세요.'),
+  'digest-mismatch': tr('계획한 뒤에 앱 정의가 바뀌었습니다. 다시 계획하세요.'),
+  'plan-invalid': tr('클러스터가 준 계획이 요청과 맞지 않습니다. 다시 계획하세요.'),
+  'not-moving': tr('지금 옮기는 중이 아닙니다. 새로 읽어 주세요.'),
+  'not-retained': tr('이 원본은 이미 지우는 중이거나 없어졌습니다.'),
+  ambiguous: tr('같은 이름의 데이터 저장소가 여러 앱에 있습니다. 새로 읽은 뒤 다시 하세요.'),
 };
 const Err = ({ e }: { e: unknown }) => {
   if (e === undefined) return null;
@@ -36,8 +41,8 @@ const appOf = (v: VolumeView) => (v.app ? { app: v.app } : {});
 
 /** 이관을 시작할 수 없는 까닭. 없으면 undefined */
 export function moveBlocked(v: VolumeView, canDeploy: boolean): string | undefined {
-  if (v.kind === 'fixed' && !v.app) return '고정 데이터 저장소는 옮길 수 없습니다';
-  if (!canDeploy) return '테넌트 관리자 권한 필요';
+  if (v.kind === 'fixed' && !v.app) return tr('고정 데이터 저장소는 옮길 수 없습니다');
+  if (!canDeploy) return tr('테넌트 관리자 권한 필요');
   if (!v.app) return ERR['no-app'];
   if (v.movePhase) return ERR.moving;
   return undefined;
@@ -47,18 +52,18 @@ export function moveBlocked(v: VolumeView, canDeploy: boolean): string | undefin
 const COPYING = ['Prepared', 'SourceFenced', 'Copying', 'Verified'];
 const APPLYING = ['OwnerCommitted', 'Activating', 'Active', 'Completed'];
 const PHASE: Record<string, string> = {
-  Prepared: '접수됨 · 노드 준비',
-  SourceFenced: '쓰기 멈춤',
-  Copying: '전송 중',
-  Verified: '전송 확인',
-  OwnerCommitted: '새 노드로 확정',
-  Activating: '새 노드에서 시작',
-  Active: '새 노드에서 실행',
-  Completed: '끝남',
-  Cancelling: '취소하는 중',
-  Cancelled: '취소됨',
+  Prepared: tr('접수됨 · 노드 준비'),
+  SourceFenced: tr('쓰기 멈춤'),
+  Copying: tr('전송 중'),
+  Verified: tr('전송 확인'),
+  OwnerCommitted: tr('새 노드로 확정'),
+  Activating: tr('새 노드에서 시작'),
+  Active: tr('새 노드에서 실행'),
+  Completed: tr('끝남'),
+  Cancelling: tr('취소하는 중'),
+  Cancelled: tr('취소됨'),
 };
-const RETAINED: Record<string, [string, 'wa' | 'pr' | 'un']> = { retained: ['보존됨', 'wa'], deleting: ['지우는 중', 'pr'], removed: ['지움', 'un'] };
+const RETAINED: Record<string, [string, 'wa' | 'pr' | 'un']> = { retained: [tr('보존됨'), 'wa'], deleting: [tr('지우는 중'), 'pr'], removed: [tr('지움'), 'un'] };
 
 /** UI-64 · 이관 카드. 진행 단계, 이관 취소, 남긴 원본 지우기 */
 export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant: string; v: VolumeView; canDeploy: boolean; onRefresh: () => void; onStart: () => void }) {
@@ -70,36 +75,41 @@ export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant:
   const retained = v.retained.filter((r) => r.state !== 'removed');
   const blocked = moveBlocked(v, canDeploy);
   return (
-    <Card title="이관">
+    <Card title={tr('이관')}>
       {p ? (
         <ol style={{ margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: '22px' }}>
           <li style={cls(true, false)}>
-            계획: {v.node ?? '—'} → {v.targetNode ?? '—'}
+            
+            {tr('계획:')} {v.node ?? '—'} → {v.targetNode ?? '—'}
             {v.moveId && <span className="mono muted"> · {v.moveId}</span>}
           </li>
           <li style={cls(committed, COPYING.includes(p) || p === 'Cancelling')} className={committed || COPYING.includes(p) || p === 'Cancelling' ? undefined : 'muted'}>
-            쓰기 멈춤 · 사용 중지 확인 · 전송 중{COPYING.includes(p) || p === 'Cancelling' ? ` (${PHASE[p] ?? p})` : ''}
+            
+            {tr('쓰기 멈춤 · 사용 중지 확인 · 전송 중')}{COPYING.includes(p) || p === 'Cancelling' ? ` (${PHASE[p] ?? p})` : ''}
           </li>
           <li style={cls(false, committed)} className={committed ? undefined : 'muted'}>
-            적용{committed ? ` (${PHASE[p] ?? p})` : ''}
+            
+            {tr('적용')}{committed ? ` (${PHASE[p] ?? p})` : ''}
           </li>
-          <li className="muted">원본은 원래 노드에 보존 · 원본 삭제(별도 확인)</li>
+          <li className="muted">{tr('원본은 원래 노드에 보존 · 원본 삭제(별도 확인)')}</li>
         </ol>
       ) : (
         <p className="small muted" style={{ margin: 0 }}>
-          진행 중인 이관이 없습니다.
+          
+          {tr('진행 중인 이관이 없습니다.')}
         </p>
       )}
       {retained.length > 0 && (
         <div className="col" style={{ gap: 6 }}>
-          <span className="small muted">이관이 남긴 원본입니다. 직접 지울 때까지 남습니다.</span>
+          <span className="small muted">{tr('이관이 남긴 원본입니다. 직접 지울 때까지 남습니다.')}</span>
           {retained.map((r) => (
             <div key={r.moveID} className="row" style={{ justifyContent: 'space-between' }}>
               <span>
-                {r.node} <span className="mono muted">{r.moveID}</span> <Badge tone={RETAINED[r.state]?.[1] ?? 'un'}>{RETAINED[r.state]?.[0] ?? r.state}</Badge>
+                <NodeName id={r.node} /> <span className="mono muted">{r.moveID}</span> <Badge tone={RETAINED[r.state]?.[1] ?? 'un'}>{RETAINED[r.state]?.[0] ?? r.state}</Badge>
               </span>
-              <button type="button" className="btn sm danger" disabled={!canDeploy || r.state !== 'retained'} title={canDeploy ? undefined : '테넌트 관리자 권한 필요'} onClick={() => setDel(r)}>
-                원본 삭제
+              <button type="button" className="btn sm danger" disabled={!canDeploy || r.state !== 'retained'} title={canDeploy ? undefined : tr('테넌트 관리자 권한 필요')} onClick={() => setDel(r)}>
+                
+                {tr('원본 삭제')}
               </button>
             </div>
           ))}
@@ -107,15 +117,18 @@ export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant:
       )}
       <div className="row" style={{ gap: 8 }}>
         <button type="button" className="btn" onClick={onRefresh}>
-          결과 조회
+          
+          {tr('결과 조회')}
         </button>
         {p ? (
-          <button type="button" className="btn danger" disabled={!canDeploy || committed || p === 'Cancelling'} title={committed ? '새 노드로 확정한 뒤에는 취소할 수 없습니다' : !canDeploy ? '테넌트 관리자 권한 필요' : undefined} onClick={() => setCancel(true)}>
-            이관 취소
+          <button type="button" className="btn danger" disabled={!canDeploy || committed || p === 'Cancelling'} title={committed ? tr('새 노드로 확정한 뒤에는 취소할 수 없습니다') : !canDeploy ? tr('테넌트 관리자 권한 필요') : undefined} onClick={() => setCancel(true)}>
+            
+            {tr('이관 취소')}
           </button>
         ) : (
           <button type="button" className="btn" disabled={!!blocked} title={blocked} onClick={onStart}>
-            이관…
+            
+            {tr('이관…')}
           </button>
         )}
       </div>
@@ -161,30 +174,32 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
   const sent = !!m.op;
   return (
     <Dialog
-      title={`${v.name} 이관`}
+      title={tr('{name} 이관', { name: v.name })}
       width={560}
       onClose={onClose}
       footer={
         sent ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : plan ? (
           <>
             <button type="button" className="btn" onClick={stale ? replan : onClose}>
-              {stale ? '다시 계획' : '취소'}
+              {stale ? tr('다시 계획') : tr('취소')}
             </button>
             <button type="button" className="btn danger solid" disabled={m.busy || stale} onClick={() => void start()}>
-              {m.busy ? '보내는 중…' : '이관 시작'}
+              {m.busy ? tr('보내는 중…') : tr('이관 시작')}
             </button>
           </>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn primary" disabled={!target || planning} onClick={() => void makePlan()}>
-              {planning ? '계획하는 중…' : '이관 계획'}
+              {planning ? tr('계획하는 중…') : tr('이관 계획')}
             </button>
           </>
         )
@@ -193,43 +208,44 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
       <div className="col" style={{ gap: 12 }}>
         {!plan ? (
           <>
-            <Field label="옮길 노드" hint={`지금 노드: ${v.node ?? '—'}`}>
-              <select value={target} onChange={(e) => setNode(e.target.value)} disabled={!nodes.length}>
-                {!nodes.length && <option value="">{dash.data ? '옮길 수 있는 다른 노드가 없습니다' : '불러오는 중…'}</option>}
-                {nodes.map((n) => (
-                  <option key={n.id} value={n.id} disabled={n.phase !== 'ready'}>
-                    {n.id}
-                    {n.disk ? ` (여유 ${fmtBytes(n.disk.total - n.disk.used)})` : ''}
-                    {n.phase !== 'ready' ? ` · ${n.phase === 'joining' ? '가입 대기' : n.phase === 'isolated' ? '격리' : n.phase === 'isolating' ? '격리 중' : n.phase === 'restoring' ? '복귀 중' : '쓸 수 없음'}` : ''}
-                  </option>
-                ))}
-              </select>
+            <Field label={tr('옮길 노드')} hint={tr('지금 노드: {v}', { v: v.node ?? '—' })} group>
+              <Pick
+                kind={NODE_KIND}
+                items={dash.data ? nodes.map((n): SelItem => ({ id: n.id, badges: [{ tone: (NODE_PHASE[n.phase] ?? NODE_PHASE.unknown)[0], text: (NODE_PHASE[n.phase] ?? NODE_PHASE.unknown)[1] }], meta: n.disk ? tr('여유 {fmtBytes}', { fmtBytes: fmtBytes(n.disk.total - n.disk.used) }) : undefined, disabled: n.phase !== 'ready' ? tr('준비되지 않은 노드') : undefined })) : undefined}
+                loading={dash.loading}
+                value={target}
+                onChange={setNode}
+                placeholder={dash.data && !nodes.length ? tr('옮길 수 있는 다른 노드가 없습니다') : undefined}
+                where={tr('데이터 저장소 옮기기 › 옮길 노드')}
+              />
             </Field>
             <div className="note">
-              옮기는 동안 {v.writer ? `쓰기 앱 ${v.writer}` : '이 데이터 저장소를 쓰는 앱'}가 멈춥니다.
+              
+              {tr('옮기는 동안')} {v.writer ? tr('쓰기 앱 {writer}', { writer: v.writer }) : tr('이 데이터 저장소를 쓰는 앱')}{tr('가 멈춥니다.')}
             </div>
             <div className="kv2">
-              <span className="muted">원본</span>
-              <span>이관 뒤 원래 노드에 보존 · 직접 지울 때까지 남습니다</span>
+              <span className="muted">{tr('원본')}</span>
+              <span>{tr('이관 뒤 원래 노드에 보존 · 직접 지울 때까지 남습니다')}</span>
             </div>
             <Err e={planErr} />
           </>
         ) : (
           <>
             <div className="kv2">
-              <span className="muted">옮기기</span>
+              <span className="muted">{tr('옮기기')}</span>
               <span>
                 {plan.from} → <b>{plan.to}</b>
               </span>
-              <span className="muted">크기</span>
+              <span className="muted">{tr('크기')}</span>
               <span>
-                용량 {fmtBytes(plan.capacityBytes)} · 옮길 자료 상한 {fmtBytes(plan.maxBytes)}
+                
+                {tr('용량')} {fmtBytes(plan.capacityBytes)}  {tr('· 옮길 자료 상한')} {fmtBytes(plan.maxBytes)}
               </span>
-              <span className="muted">복사 마감</span>
+              <span className="muted">{tr('복사 마감')}</span>
               <span>{fmtTime(plan.expiresAt)}</span>
-              <span className="muted">앱</span>
+              <span className="muted">{tr('앱')}</span>
               <span>
-                {plan.app} {plan.cd && <Badge tone="wa">자동 배포 중</Badge>}
+                {plan.app} {plan.cd && <Badge tone="wa">{tr('자동 배포 중')}</Badge>}
               </span>
             </div>
             {plan.services.length > 0 && (
@@ -237,17 +253,17 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
                 <table className="tbl">
                   <thead>
                     <tr>
-                      <th>서비스</th>
-                      <th>노드</th>
-                      <th>변화</th>
+                      <th>{tr('서비스')}</th>
+                      <th>{tr('노드')}</th>
+                      <th>{tr('변화')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {plan.services.map((s) => (
                       <tr key={s.name}>
                         <td>{s.name}</td>
-                        <td>{s.node || '—'}</td>
-                        <td>{{ add: '추가', update: '변경', remove: '삭제', keep: '유지' }[s.change] ?? s.change}</td>
+                        <td>{s.node ? <NodeName id={s.node} /> : '—'}</td>
+                        <td>{{ add: tr('추가'), update: tr('변경'), remove: tr('삭제'), keep: tr('유지') }[s.change] ?? s.change}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -255,15 +271,16 @@ export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { t
               </div>
             )}
             <div className="note wa">
-              데이터를 {plan.to}로 옮기는 동안 {v.writer ?? '쓰는 앱'}가 멈춥니다. 실패하거나 취소하면 원래 노드의 데이터로 다시 시작합니다.
+              
+              {tr('데이터를')} {plan.to}{tr('로 옮기는 동안')} {v.writer ?? tr('쓰는 앱')}{tr('가 멈춥니다. 실패하거나 취소하면 원래 노드의 데이터로 다시 시작합니다.')}
             </div>
-            {plan.cd && <span className="small muted">자동 배포 앱이라 CD를 등록한 사람이 묶음 사용을 승인합니다.</span>}
+            {plan.cd && <span className="small muted">{tr('자동 배포 앱이라 CD를 등록한 사람이 묶음 사용을 승인합니다.')}</span>}
             <Err e={m.error} />
             {m.op && (
               <>
                 <OpPanel op={m.op} onChange={(o) => (m.setOp(o), onDone())} onContinue={m.again} />
                 <ApprovalPrompt tenant={tenant} op={m.op} onOp={m.setOp} />
-                {m.op.state === 'applied' && <div className="note ok small">접수했습니다. 노드들이 복사를 시작합니다. 진행은 이관 카드에서 봅니다.</div>}
+                {m.op.state === 'applied' && <div className="note ok small">{tr('접수했습니다. 노드들이 복사를 시작합니다. 진행은 이관 카드에서 봅니다.')}</div>}
               </>
             )}
           </>
@@ -282,29 +299,31 @@ function CancelMoveDialog({ tenant, v, onClose, onDone }: { tenant: string; v: V
   };
   return (
     <Dialog
-      title="이관을 취소할까요?"
+      title={tr('이관을 취소할까요?')}
       danger
       width={420}
       onClose={onClose}
       footer={
         m.op?.state === 'applied' ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn danger solid" disabled={m.busy} onClick={() => void send()}>
-              {m.busy ? '보내는 중…' : '이관 취소'}
+              {m.busy ? tr('보내는 중…') : tr('이관 취소')}
             </button>
           </>
         )
       }
     >
       <div className="col" style={{ gap: 12 }}>
-        <div>전송을 멈추고 원본으로 쓰기 앱을 다시 시작합니다. 받은 쪽 일부 데이터는 지웁니다.</div>
+        <div>{tr('전송을 멈추고 원본으로 쓰기 앱을 다시 시작합니다. 받은 쪽 일부 데이터는 지웁니다.')}</div>
         <Err e={m.error} />
         {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && onDone())} />}
       </div>
@@ -321,22 +340,24 @@ function RetainedDeleteDialog({ tenant, v, r, onClose, onDone }: { tenant: strin
   };
   return (
     <Dialog
-      title={`${r.node}의 원본을 지울까요?`}
+      title={tr('{node}의 원본을 지울까요?', { node: nodeName(r.node) })}
       danger
       width={420}
       onClose={onClose}
       footer={
         m.op?.state === 'applied' ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn danger solid" disabled={m.busy} onClick={() => void send()}>
-              {m.busy ? '보내는 중…' : '삭제'}
+              {m.busy ? tr('보내는 중…') : tr('삭제')}
             </button>
           </>
         )
@@ -344,7 +365,8 @@ function RetainedDeleteDialog({ tenant, v, r, onClose, onDone }: { tenant: strin
     >
       <div className="col" style={{ gap: 12 }}>
         <div>
-          이관({r.moveID})이 {r.node}에 남긴 {v.name} 원본을 지웁니다. 되돌릴 수 없습니다.
+          
+          {tr('이관(')}{r.moveID}{tr(')이')} <NodeName id={r.node} />{tr('에 남긴')} {v.name}  {tr('원본을 지웁니다. 되돌릴 수 없습니다.')}
         </div>
         <Err e={m.error} />
         {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && onDone())} />}

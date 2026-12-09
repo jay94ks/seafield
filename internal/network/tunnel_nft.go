@@ -5,6 +5,7 @@ package network
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/google/nftables"
@@ -16,6 +17,9 @@ type tunnelFirewall struct {
 	table  *nftables.Table
 	chains []*nftables.Chain
 	rules  map[string][]*nftables.Rule
+	// sets are the table's named sets with their elements (the isolation
+	// table's; a TUN table has none).
+	sets []nftSet
 }
 
 func tunnelRules(s TunnelSpec, id tunnelIdentity) tunnelFirewall {
@@ -105,7 +109,19 @@ func routeChain(name string) bool { return name == "from" || name == "to" }
 // route chains as long as every rule carries this owner's alias. It proves the
 // table is this tunnel's own before its route rules are rewritten in place.
 func lookupOwnedFirewallRoutes(want tunnelFirewall, anyRoutes bool) (*nftables.Conn, *nftables.Table, error) {
-	c := &nftables.Conn{}
+	type found struct {
+		c *nftables.Conn
+		t *nftables.Table
+	}
+	f, err := nftRetry(func() (found, error) {
+		c, t, err := lookupOwnedFirewallOnce(want, anyRoutes)
+		return found{c, t}, err
+	})
+	return f.c, f.t, err
+}
+
+func lookupOwnedFirewallOnce(want tunnelFirewall, anyRoutes bool) (*nftables.Conn, *nftables.Table, error) {
+	c := nftConn()
 	tables, err := c.ListTablesOfFamily(want.table.Family)
 	if err != nil {
 		return nil, nil, err
@@ -114,7 +130,7 @@ func lookupOwnedFirewallRoutes(want tunnelFirewall, anyRoutes bool) (*nftables.C
 	for _, t := range tables {
 		if t.Name == want.table.Name {
 			if table != nil || t.Flags != 0 {
-				return nil, nil, ErrKernelOwnership
+				return nil, nil, fmt.Errorf("%w: nft table %s: duplicate or flags %d", ErrKernelOwnership, t.Name, t.Flags)
 			}
 			table = t
 		}
@@ -122,12 +138,8 @@ func lookupOwnedFirewallRoutes(want tunnelFirewall, anyRoutes bool) (*nftables.C
 	if table == nil {
 		return c, nil, nil
 	}
-	sets, err := c.GetSets(table)
-	if err != nil {
+	if err := checkOwnedSets(c, table, want.sets); err != nil {
 		return nil, nil, err
-	}
-	if len(sets) != 0 {
-		return nil, nil, ErrKernelOwnership
 	}
 	chains, err := c.ListChains()
 	if err != nil {
@@ -146,7 +158,7 @@ func lookupOwnedFirewallRoutes(want tunnelFirewall, anyRoutes bool) (*nftables.C
 			}
 		}
 		if expected == nil || expected.Type != got.Type || expected.Device != got.Device || !reflect.DeepEqual(expected.Hooknum, got.Hooknum) || !reflect.DeepEqual(expected.Priority, got.Priority) || !reflect.DeepEqual(expected.Policy, got.Policy) {
-			return nil, nil, ErrKernelOwnership
+			return nil, nil, fmt.Errorf("%w: nft table %s: chain %s is foreign or differs (device %q)", ErrKernelOwnership, table.Name, got.Name, got.Device)
 		}
 		rules, err := c.GetRules(table, got)
 		if err != nil {
@@ -156,23 +168,23 @@ func lookupOwnedFirewallRoutes(want tunnelFirewall, anyRoutes bool) (*nftables.C
 			alias := want.rules[got.Name][0].UserData
 			for _, r := range rules {
 				if !bytes.Equal(r.UserData, alias) {
-					return nil, nil, ErrKernelOwnership
+					return nil, nil, fmt.Errorf("%w: nft table %s chain %s: rule %d is not this owner's", ErrKernelOwnership, table.Name, got.Name, r.Handle)
 				}
 			}
 			continue
 		}
 		if len(rules) != len(want.rules[got.Name]) {
-			return nil, nil, ErrKernelOwnership
+			return nil, nil, fmt.Errorf("%w: nft table %s chain %s: %d rules, want %d", ErrKernelOwnership, table.Name, got.Name, len(rules), len(want.rules[got.Name]))
 		}
 		for i, r := range rules {
 			expected := want.rules[got.Name][i]
 			if !bytes.Equal(r.UserData, expected.UserData) || !reflect.DeepEqual(r.Exprs, expected.Exprs) {
-				return nil, nil, ErrKernelOwnership
+				return nil, nil, fmt.Errorf("%w: nft table %s chain %s: rule %d differs", ErrKernelOwnership, table.Name, got.Name, i)
 			}
 		}
 	}
 	if count != len(want.chains) {
-		return nil, nil, ErrKernelOwnership
+		return nil, nil, fmt.Errorf("%w: nft table %s: %d chains, want %d", ErrKernelOwnership, table.Name, count, len(want.chains))
 	}
 	return c, table, nil
 }
@@ -197,7 +209,7 @@ func ensureTunnelFirewall(s TunnelSpec, id tunnelIdentity) error {
 			c.AddRule(rule)
 		}
 	}
-	if err := c.Flush(); err != nil {
+	if err := flushNFT(c); err != nil {
 		return err
 	}
 	present, err := inspectTunnelFirewall(s, id)
@@ -225,7 +237,7 @@ func rewriteTunnelRouteRules(s TunnelSpec, id tunnelIdentity) error {
 			c.AddRule(rule)
 		}
 	}
-	if err = c.Flush(); err != nil {
+	if err = flushNFT(c); err != nil {
 		return err
 	}
 	present, err := inspectTunnelFirewall(s, id)
@@ -241,7 +253,13 @@ func removeTunnelFirewall(s TunnelSpec, id tunnelIdentity) error {
 		return err
 	}
 	c.DelTable(t)
-	return c.Flush()
+	if err = flushNFT(c); err != nil {
+		return err
+	}
+	if _, t, err = lookupTunnelFirewallEither(s, id); err == nil && t != nil {
+		err = ErrKernelOwnership
+	}
+	return err
 }
 
 func lookupTunnelFirewallEither(s TunnelSpec, id tunnelIdentity) (*nftables.Conn, *nftables.Table, error) {
@@ -285,7 +303,7 @@ func fenceTunnelFirewall(s TunnelSpec, id tunnelIdentity) error {
 			c.AddRule(rule)
 		}
 	}
-	if err := c.Flush(); err != nil {
+	if err := flushNFT(c); err != nil {
 		return err
 	}
 	_, table, err = lookupTunnelFirewallMode(s, id, true)

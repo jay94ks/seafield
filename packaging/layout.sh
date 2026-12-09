@@ -44,7 +44,7 @@ sfcli)
 	;;
 sfcd)
 	install -d -m 0755 "$root/lib/sfc/bin" "$root/bin"
-	for b in sfcd sfed sfe-runc containerd containerd-shim-runc-v2 runc; do
+	for b in sfcd sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc; do
 		install -m 0755 "$build/bin/$b" "$root/lib/sfc/bin/$b"
 	done
 	ln -sfn ../lib/sfc/bin/sfcd "$root/bin/sfcd"
@@ -59,6 +59,10 @@ sfcd)
 		sed "s|@LIBDIR@|$lib|g" "$here/systemd/$u.service.in" >"$units/$u.service"
 		chmod 0644 "$units/$u.service"
 	done
+	# The ingress error pages' pictures, served as cacheable files.
+	# PREFIX/share/sfc/static mirrors the /.seafield/ path (js, img, fnt, css).
+	install -d -m 0755 "$root/share/sfc/static/img"
+	install -m 0644 internal/errorpage/goddess.webp internal/errorpage/http/*.webp "$root/share/sfc/static/img/"
 	install -d -m 0755 "$root/share/doc/sfcd/examples"
 	install -m 0644 configs/node.managed.example.yaml configs/node.join.example.yaml "$root/share/doc/sfcd/examples/"
 	cat "$build/THIRD_PARTY_NOTICES" "$build/ENGINE_NOTICES" >"$build/sfcd-notices"
@@ -72,6 +76,9 @@ sfc-web-image)
 	tar -xzf "$web" -C "$root/lib/sfc/images" --no-same-owner
 	[ -f "$root/lib/sfc/images/sfc-web/sfc-release.sig" ] || { echo "layout.sh: $web holds no signed sfc-web bundle" >&2; exit 3; }
 	find "$root/lib/sfc/images" -type d -exec chmod 0755 {} + -o -type f -exec chmod 0644 {} +
+	# The OCI export stamps its files 1970-01-01, which lintian rejects
+	# (package-contains-ancient-file); use the build's source date instead.
+	find "$root/lib/sfc/images" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" {} +
 	doc sfc-web-image LICENSE NOTICE "$build/THIRD_PARTY_NOTICES"
 	;;
 *)

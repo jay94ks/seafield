@@ -45,7 +45,7 @@ func TestDraftResultUsesCurrentPermissionAndOriginalReadProofAcrossConfiguration
 			t.Fatal("read-only/replaced actor gained source result access")
 		}
 		bad = call
-		bad.At = 100 + access.MaxClockSkewSeconds
+		bad.At = 100 + access.ClockSkewDefaultSeconds
 		if _, err := f.p.ImageBuildDraftWork(f.s, bad); err == nil {
 			t.Fatal("expired result proof accepted")
 		}

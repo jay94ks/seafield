@@ -3,11 +3,13 @@
 package sfc
 
 import (
+	"github.com/jay94ks/seafield/internal/access"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/registry"
@@ -57,6 +59,9 @@ type Whoami struct {
 	// reports 1 then). rotate-ledger's Expected.
 	LedgerEpoch uint64
 	Session     Session
+	// Access is the cluster's token lifetime policy (set-access-policy);
+	// nil when sfcd is older than it.
+	Access *access.AccessPolicy `json:",omitempty"`
 }
 
 // RootFor: the root revision to sign action with (Roots by
@@ -78,6 +83,7 @@ const (
 	NodePhaseIsolated  = "isolated"
 	NodePhasePending   = "pending"
 	NodePhaseRemoved   = "removed"
+	NodePhaseRetired   = "retired"
 )
 
 // FixtureMember: the fake's seed server, one membership entry plus its
@@ -184,6 +190,9 @@ type FixtureStorageRoot struct {
 	Attested, Closed bool
 	// ArchiveDefault: the node's default Volume archive location.
 	ArchiveDefault bool
+	// Problem: the node's last failed check of the root (node-storage-space
+	// answers it instead of a measurement), e.g. "path-missing".
+	Problem string
 }
 
 // StorageSpace: `node-storage-space` — the node's signed-off space sample
@@ -275,6 +284,10 @@ type Network struct {
 	// Toggles: the TUN network's toggles that are on (tenancy.NetworkToggle,
 	// e.g. "local": kept on one server). set-network-toggle changes them.
 	Toggles []tenancy.NetworkToggle `json:",omitempty"`
+	// PacketQueue: the TUN network's own packet queue setting (network
+	// yaml packet_queue), nil when none; set-network-packet-queue changes
+	// it. Each member's PacketQueue is the queue its server opens.
+	PacketQueue *tenancy.PacketQueue `json:",omitempty"`
 	// Apps / Standalones: how many apps and standalone containers use it
 	// (REQ-35 mock, filled on read; NetworkUsers lists them).
 	Apps        int `json:",omitempty"`
@@ -296,6 +309,10 @@ type NetworkMember struct {
 	Generation, Revision uint64
 	Draining             bool
 	Change               *NetworkChange `json:",omitempty"`
+	// PacketQueue is the queue this member's TUN gets: the lowest of the
+	// node-wide limit, the tenant's and the network's setting (read only;
+	// nil when the server has no limit that allows it).
+	PacketQueue *network.PacketLimits `json:",omitempty"`
 	// Source is the row itself; the daemon builds change payloads from it.
 	Source tenancy.Network `json:"-"`
 }
@@ -424,6 +441,9 @@ type AppView struct {
 	ObservedAt   uint64                   `json:",omitempty"`
 	Retiring     bool                     `json:",omitempty"`
 	CD           *AppCD                   `json:",omitempty"`
+	// BeginTarget is sfcd's CAS target for a begin-app over this app
+	// (AppBegin.Target, as sfcli sends it); nil when there is none.
+	BeginTarget *[32]byte `json:"-"`
 }
 type AppCD struct {
 	Revision   uint64
@@ -478,6 +498,18 @@ type AppOperation struct {
 	StartedAt       int64
 	CompletedAt     int64
 	Steps           []string
+	// TagMoved: services of the current begin-app whose tag now names a
+	// different digest than the running container (image-tags stage 5).
+	TagMoved []TagMove `json:",omitempty"`
+}
+
+// TagMove is one service instance (web, web/2) whose tag moved: From is
+// the running container's repo@sha256:…, To the digest this deploy
+// resolved. Refused is the plan code that kept the running containers
+// (the same on every move of the deploy); "" means they were recreated.
+type TagMove struct {
+	Service, From, To string
+	Refused           string `json:",omitempty"`
 }
 
 // AppUploadView: `app-uploads`.
@@ -527,12 +559,6 @@ type AppPlanRequest struct {
 	// then a compose document with exactly one service; AppPlan.App is
 	// the internal scope to upload under.
 	Standalone *control.StandaloneDefinition `json:",omitempty"`
-	// Ingress plans the accepted standalone definition of Standalone.Name
-	// with only its x-sfc.ingress routes changed (sfcd #1125), at the
-	// container's inventory revision Expected (StandaloneView.WorkloadRevision).
-	// Document, Project, Deployment and Node stay empty.
-	Ingress  *deployment.IngressRouteDelta `json:",omitempty"`
-	Expected uint64                        `json:",omitempty"`
 }
 
 // AppPlan: the decoded plan. Data is the full plan bytes (all parts joined and
@@ -545,8 +571,14 @@ type AppPlan struct {
 	Services []PlannedService
 	Diff     string `json:",omitempty"`
 	// Changes: the diff as rows (AppPlanRequest.Diff), in sfcd's order.
-	Changes []PlanChange         `json:",omitempty"`
-	Move    *control.AppMovePlan `json:",omitempty"`
+	Changes []PlanChange `json:",omitempty"`
+	// WaitingHosts and IngressSlots (AppPlanRequest.Diff): the route hosts
+	// under cluster domains still waiting for approval, and the ingress
+	// tree slots the deploy adds, changes or removes, as sfcd's diff has
+	// them.
+	WaitingHosts []string                       `json:",omitempty"`
+	IngressSlots []control.AppIngressSlotChange `json:",omitempty"`
+	Move         *control.AppMovePlan           `json:",omitempty"`
 	// Standalone: the standalone plan summary when the request had
 	// AppPlanRequest.Standalone (impact, limits, changes).
 	Standalone *StandalonePlan `json:",omitempty"`
@@ -591,6 +623,21 @@ type Task struct {
 	StartedAt  int64 `json:",omitempty"`
 	ObservedAt int64
 	LastCheck  string `json:",omitempty"`
+	ImageFreshness
+}
+
+// ImageFreshness is a tagged image's digest state (image-tags stage 5,
+// devel/design/image-tags.md 웹 응답 필드): ImageDigest is the digest the
+// container was made from, ImageLatest the digest the app's last deploy
+// resolved the tag to, ImageUpdate says they differ (deploying the same
+// app.yaml again re-creates it), ImageSource is "registry-unreachable" or
+// "registry-missing" when servers used their own copy. Empty fields are
+// unknown (an older sfcd, a digest reference, no report yet).
+type ImageFreshness struct {
+	ImageDigest string `json:",omitempty"`
+	ImageLatest string `json:",omitempty"`
+	ImageUpdate bool   `json:",omitempty"`
+	ImageSource string `json:",omitempty"`
 }
 
 // TaskFilter selects tasks; empty fields match all within the caller's scope.
@@ -662,16 +709,12 @@ type FixtureRegistry struct {
 	ObservedAt int64 `json:",omitempty"`
 	// Maintenance: REQ-18 list summary (pending job, last GC).
 	Maintenance *control.RegistryMaintenanceSummary `json:",omitempty"`
-	// Ingress and IngressRevision: set-registry-ingress.
-	Ingress         *control.RegistryIngress `json:",omitempty"`
-	IngressRevision uint64                   `json:",omitempty"`
-	Spec            registry.Specification   `json:"-"`
+	Spec        registry.Specification              `json:"-"`
 }
 
 // view is the row in sfcd's real shape.
 func (r FixtureRegistry) view() control.RegistryView {
-	v := control.RegistryView{Spec: r.Spec, Revision: r.Revision, Generation: r.Generation, Deleted: r.Deleted, Draining: r.Draining, Active: r.Active, Maintenance: r.Maintenance,
-		Ingress: r.Ingress, IngressRevision: r.IngressRevision}
+	v := control.RegistryView{Spec: r.Spec, Revision: r.Revision, Generation: r.Generation, Deleted: r.Deleted, Draining: r.Draining, Active: r.Active, Maintenance: r.Maintenance}
 	if r.ObservedAt != 0 {
 		v.Observation = &control.RegistryObservation{At: r.ObservedAt}
 	}

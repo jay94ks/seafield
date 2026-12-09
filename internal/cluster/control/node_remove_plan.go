@@ -78,6 +78,10 @@ func (p Policy) PlanNodeRemoval(s state.State, session access.Session, at int64,
 
 // nodeRemovalPlan is shared by the query and the actual removal reducer. It
 // projects retained refs and never treats an empty/shared census as native Gone.
+// ErrNotFullMember is access.ErrDenied for a plan that names a server that
+// is not an installed (full) member; only a cluster administrator gets it.
+var ErrNotFullMember = fmt.Errorf("not an installed member: %w", access.ErrDenied)
+
 func (p Policy) nodeRemovalPlan(s state.State, node string) (NodeRemovePlan, error) {
 	out := NodeRemovePlan{Schema: 1, Node: node, RootRevision: s.Object(MembersKey).Revision, Index: s.Index(), Blockers: []NodeBlocker{}, Tasks: []NodePlanTask{}, Storage: []NodePlanStorage{}}
 	d, err := p.Members(s)
@@ -86,7 +90,7 @@ func (p Policy) nodeRemovalPlan(s state.State, node string) (NodeRemovePlan, err
 	}
 	entry, exists := d.Entry(node)
 	if !exists || !membership.FullMember(entry) {
-		return out, access.ErrDenied
+		return out, ErrNotFullMember
 	}
 	owner, err := identity.ParseKey(entry.CurrentPeer().Key)
 	if err != nil {

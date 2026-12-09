@@ -71,8 +71,13 @@ docs/reference/events.md.`,
 			page := eventlog.Page{Schema: 1, Items: []eventlog.Item{}}
 			header := true
 			for {
+				if id, err := g.node(c, s, node); err != nil {
+					return err
+				} else {
+					node = id
+				}
 				ctx, cancel := g.Deadline(c)
-				next, err := s.Client.EventsPage(ctx, s.Target, s.Stored.Session, q)
+				next, err := s.Client.EventsPage(ctx, s.Target, s.fresh(ctx).Session, q)
 				cancel()
 				if err != nil {
 					var remote *userauth.Error

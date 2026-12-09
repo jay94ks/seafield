@@ -6,59 +6,86 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/json"
+
+	"github.com/jay94ks/seafield/internal/sigverify"
 )
 
 const ManageCluster Action = "cluster"
 const MaxSessionSeconds int64 = 3600
 
-// MaxClockSkewSeconds is how far ahead of this machine's clock a time signed
-// on another machine (a session's issue time, a request's time) may be.
-// An unsynced admin PC or WSL drifts by tens of seconds after sleep, so the
-// allowance is in minutes. Two minutes keeps it small next to what it
-// protects: a session lives at most MaxSessionSeconds (1 hour) and a signed
-// submit at most 5 minutes old, and every operation is still deduplicated
-// by its ID, so a time signed ahead never makes a second change. A signed
-// time from further in the future is still refused.
-const MaxClockSkewSeconds = 120
+// MinSessionSeconds is the shortest session a login may ask for.
+const MinSessionSeconds int64 = 60
+
+// SessionLifetime is the length of a session whose login asked for
+// requested seconds (user account contract (1), "길이와 연장"): 0 (an old
+// client) is MaxSessionSeconds, anything else is cut to
+// MinSessionSeconds–MaxSessionSeconds. sfc-web asks 1800, sfcli 300.
+func SessionLifetime(requested int64) int64 {
+	switch {
+	case requested == 0 || requested > MaxSessionSeconds:
+		return MaxSessionSeconds
+	case requested < MinSessionSeconds:
+		return MinSessionSeconds
+	}
+	return requested
+}
 
 // Recent is for the replay window of a signed request (a submit, a
 // credential, an approval, a proof): it reports whether a signed time at
-// (seconds) from another machine is at most maxAge old and at most MaxClockSkewSeconds ahead of now. The other
-// machine's clock may as well be behind this one, so the age allows the same
-// skew on top of maxAge. A time ahead of now has age 0: it never wraps an
-// unsigned now-at.
+// (seconds) from another machine is at most maxAge old and at most
+// ClockSkew() ahead of now. The other machine's clock may as well be behind
+// this one, so the age allows the same skew on top of maxAge. A time ahead
+// of now has age 0: it never wraps an unsigned now-at.
 func Recent[T ~int64 | ~uint64](at, now, maxAge T) bool {
-	return NotAhead(at, now) && (at >= now || now-at <= maxAge+MaxClockSkewSeconds)
+	return RecentWithin(at, now, maxAge, T(ClockSkew()))
+}
+
+// RecentWithin is Recent with an explicit window, for the FSM (the
+// committed catalog's ClockSkew).
+func RecentWithin[T ~int64 | ~uint64](at, now, maxAge, skew T) bool {
+	return NotAheadWithin(at, now, skew) && (at >= now || now-at <= maxAge+skew)
 }
 
 // Fresh reports whether a time at (seconds) another machine stamped on an
 // observation (a report, a sample, a probe result) is at most maxAge old and
-// at most MaxClockSkewSeconds ahead of now. Unlike Recent it adds no skew to
-// the age: a liveness or freshness limit stays what it says, so a silent
-// node or a dead backend is not kept for another two minutes.
+// at most ClockSkew() ahead of now. Unlike Recent it adds no skew to the
+// age: a liveness or freshness limit stays what it says, so a silent node
+// or a dead backend is not kept for another minute.
 func Fresh[T ~int64 | ~uint64](at, now, maxAge T) bool {
 	return NotAhead(at, now) && (at >= now || now-at <= maxAge)
 }
 
 // FreshMillis is Fresh for times in milliseconds.
 func FreshMillis[T ~int64 | ~uint64](at, now, maxAge T) bool {
-	return NotAheadMillis(at, now) && (at >= now || now-at <= maxAge)
+	return FreshMillisWithin(at, now, maxAge, T(ClockSkew()))
+}
+
+// FreshMillisWithin is FreshMillis with an explicit window in seconds.
+func FreshMillisWithin[T ~int64 | ~uint64](at, now, maxAge, skew T) bool {
+	return NotAheadWithin(at, now, skew*1000) && (at >= now || now-at <= maxAge)
 }
 
 // NotAhead reports whether a time at (seconds) another machine stamped is
-// at most MaxClockSkewSeconds ahead of now.
+// at most ClockSkew() ahead of now.
 func NotAhead[T ~int64 | ~uint64](at, now T) bool {
-	return at <= now+MaxClockSkewSeconds
+	return NotAheadWithin(at, now, T(ClockSkew()))
+}
+
+// NotAheadWithin reports whether at is at most skew ahead of now (both in
+// the same unit).
+func NotAheadWithin[T ~int64 | ~uint64](at, now, skew T) bool {
+	return at <= now+skew
 }
 
 // RecentMillis is Recent for times in milliseconds.
 func RecentMillis[T ~int64 | ~uint64](at, now, maxAge T) bool {
-	return NotAheadMillis(at, now) && (at >= now || now-at <= maxAge+MaxClockSkewSeconds*1000)
+	skew := T(ClockSkew()) * 1000
+	return NotAheadWithin(at, now, skew) && (at >= now || now-at <= maxAge+skew)
 }
 
 // NotAheadMillis is NotAhead for times in milliseconds.
 func NotAheadMillis[T ~int64 | ~uint64](at, now T) bool {
-	return at <= now+MaxClockSkewSeconds*1000
+	return NotAheadWithin(at, now, T(ClockSkew())*1000)
 }
 
 type Revocation struct {
@@ -75,7 +102,7 @@ func (c Catalog) RevokeSession(actor, user, id string, expectedAccount uint64) (
 	if !known || !a.Enabled || !exists || actor != user && !c.SystemAllowed(actor) {
 		return c, ErrDenied
 	}
-	if u.Revision != expectedAccount {
+	if c.authRevision(u) != expectedAccount {
 		return c, ErrConflict
 	}
 	if !identifier(id) {
@@ -92,7 +119,7 @@ func (c Catalog) RevokeSession(actor, user, id string, expectedAccount uint64) (
 	if err != nil {
 		return c, err
 	}
-	n.revocations[k] = Revocation{User: user, Session: id, AccountRevision: u.Revision, Revision: n.revision}
+	n.revocations[k] = Revocation{User: user, Session: id, AccountRevision: n.authRevision(u), Revision: n.revision}
 	return n, nil
 }
 
@@ -115,13 +142,21 @@ func KeyProofBytes(p KeyProof) []byte {
 // It proves the registered USER key; it grants no node/member permissions.
 func (c Catalog) VerifyKeyProof(p KeyProof, cluster, challenge [32]byte, now int64) error {
 	u, ok := c.users[p.User]
-	if !ok || !u.Enabled || p.Schema != 1 || p.Username != u.Username || p.Cluster != cluster || cluster == ([32]byte{}) || p.Challenge != challenge || challenge == ([32]byte{}) || p.SessionKey == ([32]byte{}) || now < 0 || p.Deadline <= now || p.Deadline-now > 300 {
+	if !ok || p.Schema != 1 || p.Username != u.Username || p.Cluster != cluster || cluster == ([32]byte{}) || p.Challenge != challenge || challenge == ([32]byte{}) || p.SessionKey == ([32]byte{}) || now < 0 || p.Deadline <= now || p.Deadline-now > 300 {
 		return ErrDenied
 	}
 	for _, credential := range u.Credentials {
-		if credential.ID == p.Credential && credential.Enabled && credential.Method == PrivateKey && ed25519.Verify(ed25519.PublicKey(credential.PublicKey[:]), KeyProofBytes(p), p.Signature) {
-			return nil
+		if credential.ID != p.Credential || credential.Method != PrivateKey || !ed25519.Verify(ed25519.PublicKey(credential.PublicKey[:]), KeyProofBytes(p), p.Signature) {
+			continue
 		}
+		// The proof holds: only now does the refusal say why.
+		switch {
+		case !u.Enabled:
+			return ErrUserDisabled
+		case !credential.Enabled:
+			return ErrCredentialSuspended
+		}
+		return nil
 	}
 	return ErrDenied
 }
@@ -148,6 +183,44 @@ type Session struct {
 	Scopes              []Scope
 	Signature           []byte
 	Approval            *SessionApproval `json:",omitempty"`
+	// CredentialRevision is the Revision of Credential when the session
+	// was issued (per-credential revisions on; 0 before, and never sent
+	// then, so an old node's signature bytes stay the same).
+	CredentialRevision uint64 `json:",omitempty"`
+	// AuthAt is when the secret of a password or token session was
+	// entered; a renewed session keeps it, so the chain ends at
+	// AuthAt+RefreshSeconds (RenewLimit). CredentialExpiresAt is a token
+	// session's own token expiry, which no renewal passes. Both are omitted
+	// when zero.
+	AuthAt              int64 `json:",omitempty"`
+	CredentialExpiresAt int64 `json:",omitempty"`
+}
+
+// RenewalOf reports whether next is a later login of original's own
+// (session-renew, or a private-key login again with the same session key):
+// the same cluster, user, credential and session key. A stream original
+// opened may go on under next; next is still verified on its own.
+func RenewalOf(next, original Session) bool {
+	return next.Cluster == original.Cluster && next.User == original.User && next.Credential == original.Credential && next.Key == original.Key && next.ID != original.ID
+}
+
+// DefaultRefreshSeconds is how long after its login a password or token
+// session can still be renewed (user account contract (1), refresh 1 day).
+const DefaultRefreshSeconds int64 = 86400
+
+// RenewLimit is the last time a session renewed from s may run to: its
+// login time (AuthAt, else IssuedAt for a session issued before renewal)
+// plus refresh seconds, and never past its token's expiry.
+func RenewLimit(s Session, refresh int64) int64 {
+	at := s.AuthAt
+	if at == 0 {
+		at = s.IssuedAt
+	}
+	limit := at + refresh
+	if s.CredentialExpiresAt != 0 && s.CredentialExpiresAt < limit {
+		limit = s.CredentialExpiresAt
+	}
+	return limit
 }
 
 func SessionBytes(s Session) []byte {
@@ -162,7 +235,7 @@ func SessionBytes(s Session) []byte {
 }
 func allowedScopeAction(a Action) bool {
 	switch a {
-	case Read, CallService, ManageNetwork, Deploy, ManageSecrets, ManageVolumes, ManageRoutes, ManageServices, ManageCD, ManageRegistry, ManageTrust, ManageMembers, ManageCluster, ManageCredentials, NodeShell:
+	case Read, CallService, ManageNetwork, Deploy, ManageSecrets, ManageVolumes, ManageRoutes, ManageServices, ManageCD, ManageRegistry, ManageTrust, ManageMembers, ManageCluster, ManageCredentials, NodeShell, Recover:
 		return true
 	}
 	return false
@@ -180,7 +253,7 @@ func validScopes(scopes []Scope) bool {
 		// Recognized, unique actions are bounded by the vocabulary itself.
 		actions := map[Action]bool{}
 		for _, a := range s.Actions {
-			if !allowedScopeAction(a) || actions[a] || (a == ManageCluster || a == ManageCredentials || a == NodeShell) && s.Tenant != "*" {
+			if !allowedScopeAction(a) || actions[a] || (a == ManageCluster || a == ManageCredentials || a == NodeShell || a == Recover) && s.Tenant != "*" {
 				return false
 			}
 			actions[a] = true
@@ -219,21 +292,19 @@ func (c Catalog) verifySession(s Session, cluster [32]byte, issuer Issuer, now i
 	if _, revoked := c.revocations[memberKey(s.User, s.ID)]; revoked && !logoutReceipt {
 		return ErrDenied
 	}
-	if !ok || !u.Enabled || u.Revision != s.AccountRevision || s.Schema != 1 || !identifier(s.ID) || s.Cluster != cluster || cluster == ([32]byte{}) || s.Key == ([32]byte{}) || !issuer.Enabled || issuer.Key == ([32]byte{}) || s.Issuer != issuer.Key || issuer.Epoch == 0 || s.IssuerEpoch != issuer.Epoch || now < 0 || s.IssuedAt < 0 || s.IssuedAt > now+MaxClockSkewSeconds || s.ExpiresAt <= now || s.ExpiresAt <= s.IssuedAt || s.ExpiresAt-s.IssuedAt > MaxSessionSeconds || !validScopes(s.Scopes) || !ed25519.Verify(ed25519.PublicKey(issuer.Key[:]), SessionBytes(s), s.Signature) {
+	if !ok || !u.Enabled || s.Schema != 1 || !identifier(s.ID) || s.Cluster != cluster || cluster == ([32]byte{}) || s.Key == ([32]byte{}) || !issuer.Enabled || issuer.Key == ([32]byte{}) || s.Issuer != issuer.Key || issuer.Epoch == 0 || s.IssuerEpoch != issuer.Epoch || now < 0 || s.IssuedAt < 0 || s.IssuedAt > now+c.ClockSkew() || s.ExpiresAt <= now || s.ExpiresAt <= s.IssuedAt || s.ExpiresAt-s.IssuedAt > MaxSessionSeconds || !validScopes(s.Scopes) || !sigverify.Ed25519(ed25519.PublicKey(issuer.Key[:]), SessionBytes(s), s.Signature) {
 		return ErrDenied
 	}
-	for _, v := range u.Credentials {
-		if v.ID == s.Credential && v.Enabled {
-			if currentRequest && c.nodeCLI.DisableNodeCLIOperation && c.VerifyManagementApproval(s) != nil {
-				return ErrDenied
-			}
-			if !(currentRequest && c.nodeCLI.DisableNodeCLIOperation) && s.Approval != nil && c.VerifySessionApproval(s) != nil {
-				return ErrDenied
-			}
-			return nil
-		}
+	if v, ok := c.sessionCredential(u, s.Credential, s.AccountRevision, s.CredentialRevision); !ok || !recoverySessionShape(s, v) {
+		return ErrDenied
 	}
-	return ErrDenied
+	if currentRequest && c.nodeCLI.DisableNodeCLIOperation && c.VerifyManagementApproval(s) != nil {
+		return ErrDenied
+	}
+	if !(currentRequest && c.nodeCLI.DisableNodeCLIOperation) && s.Approval != nil && c.VerifySessionApproval(s) != nil {
+		return ErrDenied
+	}
+	return nil
 }
 
 // AuthorizeSession intersects signed credential scopes with current tenant roles
@@ -327,18 +398,15 @@ func VerifyRequest(session Session, challenge [32]byte, body, signature []byte) 
 }
 
 // SessionLive reports whether a session known only by its login record (its
-// user, ID, credential and account revision) may still be in use: not
-// revoked, the account enabled at that revision, the credential enabled. It
-// sees no signature, so it lists sessions; it never authorizes one.
-func (c Catalog) SessionLive(user, id, credential string, accountRevision uint64) bool {
+// user, ID, credential, account and credential revisions) may still be in
+// use: not revoked, the account enabled at that revision, the credential
+// enabled and unchanged. It sees no signature, so it lists sessions; it
+// never authorizes one.
+func (c Catalog) SessionLive(user, id, credential string, accountRevision, credentialRevision uint64) bool {
 	u, ok := c.users[user]
-	if _, revoked := c.revocations[memberKey(user, id)]; revoked || !ok || !u.Enabled || u.Revision != accountRevision {
+	if _, revoked := c.revocations[memberKey(user, id)]; revoked || !ok || !u.Enabled {
 		return false
 	}
-	for _, v := range u.Credentials {
-		if v.ID == credential && v.Enabled {
-			return true
-		}
-	}
-	return false
+	_, live := c.sessionCredential(u, credential, accountRevision, credentialRevision)
+	return live
 }

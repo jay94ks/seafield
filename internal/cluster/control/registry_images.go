@@ -10,8 +10,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
-	"github.com/jay94ks/seafield/internal/imagecache"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
@@ -26,7 +25,7 @@ type RegistryImageRequest struct {
 type RegistryImagePermit struct {
 	Subject        registry.TaskSubject
 	Registry       *registry.Specification `json:",omitempty"`
-	External       *imagesource.Source     `json:",omitempty"`
+	External       *images.Source          `json:",omitempty"`
 	ExternalInputs *RegistryImageInputs    `json:",omitempty"`
 	Index, Epoch   uint64
 }
@@ -47,14 +46,20 @@ func (p Policy) RegistryImagePermit(s state.State, caller [32]byte, q RegistryIm
 	}
 	permit, err := p.AppBindingPermit(s, caller, q.AppBindingRequest)
 	if err != nil {
-		return RegistryImagePermit{}, err
+		// Prepare before stopping (Z3): a stop-first replacement retires
+		// the original first, which closes its binding to new work. Only a
+		// pull of the image this deploy plans for the same Task stays open.
+		permit, err = p.retiringPrefetchPermit(s, caller, q)
+		if err != nil {
+			return RegistryImagePermit{}, err
+		}
 	}
 	binding, err := deployment.DecodeBinding(permit.Binding)
 	if err != nil {
 		return RegistryImagePermit{}, access.ErrDenied
 	}
 	needs := binding.Needs()
-	if q.ConfigID != "" && (!imagecache.ValidID(q.ConfigID) || p.imageCacheAvailable(s, needs.Use.Node, q.ConfigID) != nil) {
+	if q.ConfigID != "" && (!images.ValidCacheID(q.ConfigID) || p.imageCacheAvailable(s, needs.Use.Node, q.ConfigID) != nil) {
 		return RegistryImagePermit{}, access.ErrDenied
 	}
 	var goal deployment.GoalCommand
@@ -70,12 +75,27 @@ func (p Policy) RegistryImagePermit(s state.State, caller [32]byte, q RegistryIm
 	requested, requestErr := access.PinImage(q.Image)
 	if imageErr != nil && requestErr == nil {
 		// A tag: the deploy's resolution (or the server's own copy when the
-		// deploy could not resolve it) names the digest.
+		// deploy could not resolve it) names the digest, or the Task's
+		// container was made from an earlier image of that repository and a
+		// redeploy kept it (lab tagt: its restart was denied after v1 moved).
 		apps, err := p.readOnlyApps(s)
 		if err != nil {
 			return RegistryImagePermit{}, err
 		}
-		if e, ok := apps.Execution(goal.Tenant, goal.App); ok && e.TagAllows(service.Image, requested.Reference) {
+		if e, ok := apps.Execution(goal.Tenant, goal.App); ok && e.TaskImageAllowed(service.Image, requested.Reference) {
+			original, imageErr = requested, nil
+		}
+	}
+	if requestErr == nil && (imageErr != nil || original != requested) {
+		// Prepare before stopping (devel/design/zero-downtime-apply.md Z3):
+		// while this Task's original still runs, its node may pull the image
+		// the active deploy plans for the same Task, under the original's
+		// binding, so a stop-first replacement does not stop it first.
+		apps, err := p.readOnlyApps(s)
+		if err != nil {
+			return RegistryImagePermit{}, err
+		}
+		if plannedTaskImage(apps, goal, q.Task.Key, caller, requested.Reference) {
 			original, imageErr = requested, nil
 		}
 	}
@@ -142,7 +162,7 @@ func (p Policy) RegistryImagePermit(s state.State, caller [32]byte, q RegistryIm
 			}
 			fingerprint, err := json.Marshal(struct {
 				Subject registry.TaskSubject
-				Source  imagesource.Source
+				Source  images.Source
 				Reads   []AppInputRead
 			}{out.Subject, *external, reads})
 			if err != nil {
@@ -177,7 +197,7 @@ func (p Policy) RegistryImagePermit(s state.State, caller [32]byte, q RegistryIm
 
 // Shared exact leaf/key selection for Task authentication and source service
 // authentication. Neither caller may turn a group into arbitrary value reads.
-func registrySourceReadInputs(spec imagesource.Source, reads []AppInputRead) ([]RegistryImageInput, error) {
+func registrySourceReadInputs(spec images.Source, reads []AppInputRead) ([]RegistryImageInput, error) {
 	var entries []RegistryImageInput
 	for _, ref := range spec.References() {
 		found := false
@@ -208,4 +228,56 @@ func registrySourceReadInputs(spec imagesource.Source, reads []AppInputRead) ([]
 		}
 	}
 	return entries, nil
+}
+
+// plannedTaskImage reports whether the active deploy of goal's app plans
+// image for the Task key on caller's node.
+func plannedTaskImage(apps Apps, goal deployment.GoalCommand, key string, caller [32]byte, image string) bool {
+	e, ok := apps.Execution(goal.Tenant, goal.App)
+	if !ok {
+		return false
+	}
+	for _, step := range e.Steps() {
+		if step.Kind != "task" || step.Key != key || step.Owner != caller {
+			continue
+		}
+		var service deployment.ComposeService
+		if json.Unmarshal(step.Goal, &service) != nil {
+			return false
+		}
+		if pinned, err := access.PinImage(service.Image); err == nil {
+			return pinned.Reference == image
+		}
+		return e.TaskImageAllowed(service.Image, image)
+	}
+	return false
+}
+
+// retiringPrefetchPermit is the binding permit of a Task whose original is
+// being retired by its app's active replacement, for pulling exactly the image
+// that deploy plans for it on caller's node.
+func (p Policy) retiringPrefetchPermit(s state.State, caller [32]byte, q RegistryImageRequest) (AppBindingPermit, error) {
+	members, err := p.Members(s)
+	if err != nil || !members.WorkKey(caller) {
+		return AppBindingPermit{}, access.ErrDenied
+	}
+	apps, err := p.readOnlyApps(s)
+	if err != nil {
+		return AppBindingPermit{}, err
+	}
+	var goal deployment.GoalCommand
+	var service deployment.ComposeService
+	if canonical([]byte(s.Object(q.Task.Key).Value), &goal) != nil || goal.Kind != "task" || goal.Owner != caller || json.Unmarshal(goal.Config, &service) != nil {
+		return AppBindingPermit{}, access.ErrDenied
+	}
+	requested, err := access.PinImage(q.Image)
+	if current, currentErr := access.PinImage(service.Image); err != nil || currentErr == nil && current == requested || !plannedTaskImage(apps, goal, q.Task.Key, caller, requested.Reference) {
+		return AppBindingPermit{}, access.ErrDenied
+	}
+	entry := apps.entries[appKey(goal.Tenant, goal.App)]
+	e, active := entry.Inventory.Execution()
+	if _, replacing := e.Replacement(); !active || !replacing || e.Status() != "Applying" && e.Status() != "Planned" {
+		return AppBindingPermit{}, access.ErrDenied
+	}
+	return p.appBindingPermitFromApps(s, caller, q.AppBindingRequest, apps, true)
 }

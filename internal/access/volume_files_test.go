@@ -41,6 +41,14 @@ func TestVolumeFileCredentialDelegationIsOwnedAndCannotEscapePrefixOrVolume(t *t
 			t.Fatal("delegated operation refused", operation)
 		}
 	}
+	// The volume root is no folder grant's directory: a grant holder cannot
+	// list it, while a manager (full authority) can.
+	if c.AuthorizeVolumeFile(session, key(1), issuer, 100, "tenant", "", "backups", "", "volume-file-list", "") == nil {
+		t.Fatal("folder grant listed the volume root")
+	}
+	if !ValidVolumeFileListPath("") || !ValidVolumeFileListPath("a/") || ValidVolumeFileListPath("/") || ValidVolumeFileListPath("../") {
+		t.Fatal("list path validity")
+	}
 	for _, q := range []struct{ tenant, app, volume, path, op string }{{"tenant", "", "other", "sfc-web-backups/a", "volume-file-put"}, {"tenant", "app", "backups", "sfc-web-backups/a", "volume-file-put"}, {"tenant", "", "backups", "sfc-web-backups-other/a", "volume-file-put"}, {"tenant", "", "backups", "sfc-web-backups/../other", "volume-file-delete"}, {"tenant", "", "backups", "sfc-web-backups", "volume-file-list"}, {"other", "", "backups", "sfc-web-backups/a", "volume-file-get"}} {
 		if c.AuthorizeVolumeFile(session, key(1), issuer, 100, q.tenant, q.app, q.volume, q.path, q.op, "") == nil {
 			t.Fatal("delegation escaped", q)

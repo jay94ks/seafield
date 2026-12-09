@@ -56,10 +56,13 @@ func TestPublicBackupLimitOriginalSurvivesReadModifyCASWithoutAuthorityAlias(t *
 		if current.Revision != row.Revision+1 || current.Bytes != row.Bytes+1024 || current.Original == nil || *current.Original != *limit.Original {
 			t.Fatal("public read could not preserve original budget on CAS", current)
 		}
-		// An omitted policy still cannot erase an established original reservation.
-		omitted := payload(current)
-		omitted.Original = nil
-		f.apply("original-omitted-"+tenant, "set-volume-backup-limit", current.Revision, omitted, state.ConditionFailed)
+		// An omitted policy cannot erase the node-wide original reservation
+		// (a tenant's own may be removed, checked below).
+		if tenant == "" {
+			omitted := payload(current)
+			omitted.Original = nil
+			f.apply("original-omitted-"+tenant, "set-volume-backup-limit", current.Revision, omitted, state.NotMet)
+		}
 		// Rejection receipts advance state; compare the authoritative budget itself.
 		fresh := read(tenant, f.session)
 		if fresh.Revision != current.Revision || fresh.Original == nil || *fresh.Original != *limit.Original {
@@ -85,5 +88,17 @@ func TestPublicBackupLimitOriginalSurvivesReadModifyCASWithoutAuthorityAlias(t *
 		if _, err := f.p.PublicRead(f.s, limited, 10, "volume-backup-limits", tenant, query, ""); !errors.Is(err, access.ErrDenied) {
 			t.Fatal("tenant reader revealed another scope", tenant, err)
 		}
+	}
+	// A tenant's own volume limit may be removed: the tenant then shares
+	// the node-wide one, which stays.
+	own := read("tenant", f.session)
+	cleared := payload(own)
+	cleared.Original = nil
+	f.apply("original-cleared-tenant", "set-volume-backup-limit", own.Revision, cleared, state.Applied)
+	if row := read("tenant", f.session); row.Original != nil || !row.GlobalOriginal {
+		t.Fatal("tenant original not removed or node-wide lost", row)
+	}
+	if row := read("", f.session); row.Original == nil || row.Original.Bytes != 524288 {
+		t.Fatal("node-wide original changed", row)
 	}
 }

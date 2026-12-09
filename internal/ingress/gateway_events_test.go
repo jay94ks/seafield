@@ -39,10 +39,8 @@ func TestSharedGatewayListenerAndSourceEventsRetainNodeScope(t *testing.T) {
 	if err = m.ConfigureGateways(configuration, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.SetTenantPolicy("tenant", HostPolicy{LocalHosts: []string{"app.test"}}); err != nil {
-		t.Fatal(err)
-	}
 	spec := sharedTestSpec("tenant", "app", "app.test", backend.URL)
+	routeSpecsViaTree(t, m, []uint16{address.Port()}, spec)
 	if err = m.Reconcile(ctx, "app", 1, 1, &spec); err != nil {
 		t.Fatal(err)
 	}
@@ -113,15 +111,13 @@ func TestBothGatewaySourceBlockReportsApplicationAndCutsOriginalRequest(t *testi
 	if err = m.ConfigureGateways(configuration, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.SetTenantPolicy("tenant", HostPolicy{ExternalAllowed: true, ExternalHosts: []string{"app.test"}, LocalHosts: []string{"app.test"}}); err != nil {
-		t.Fatal(err)
-	}
 	if err = m.SetBlocks(1, "node-a", nil, uint64(time.Now().Unix())); err != nil {
 		t.Fatal(err)
 	}
 	spec := sharedTestSpec("tenant", "app", "app.test", backend.URL)
 	spec.Listeners = []Listener{{ID: "outside", Shared: "external"}, {ID: "inside", Shared: "local"}}
 	spec.Routes[0].Gateway = "both"
+	routeSpecsViaTree(t, m, []uint16{address.Port()}, spec)
 	if err = m.Reconcile(ctx, "app", 1, 1, &spec); err != nil {
 		t.Fatal(err)
 	}

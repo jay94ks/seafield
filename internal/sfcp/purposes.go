@@ -247,6 +247,12 @@ var purposes = map[Purpose]purposeSpec{
 		1: {fields: []int{-1, 32}, budget: VolumeFSData + 8<<10, allow: byMember},
 		2: {fields: []int{-1, 32}, budget: VolumeFSData + 8<<10, allow: byMember},
 	}, limit: 64, perPeer: 16},
+	// NodeKey status (devel/design/node-key.md): a member asks what node
+	// key the serving node holds; the reply is a few short fields.
+	NodeKey: {name: "node-key", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(nodeKeyBudget, byMember),
+		KindResponse: envelope(nodeKeyBudget, byMember),
+	}, limit: 8, perPeer: 4},
 	// Subscribe/publish (devel/design/sfcp-topics.md): one long-lived stream
 	// per subscription, with no stream limit (Jay 2026-11-28 10:27 KST); the
 	// handler bounds queues, patterns and held messages per stream. Messages ride tag 1 of kind 16 (optional extension

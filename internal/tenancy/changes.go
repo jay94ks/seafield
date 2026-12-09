@@ -249,6 +249,9 @@ func (n Networks) planChange(c access.Catalog, actor, tenant, id, request string
 	if target.Toggles == nil {
 		target.Toggles = slices.Clone(original.Toggles)
 	}
+	// It keeps the packet queue setting too; only SetPacketQueue changes
+	// it, and that refuses a member with a change in progress.
+	target.PacketQueue = clonePacketQueue(original.PacketQueue)
 	slices.SortFunc(target.Pools, func(a, b Subnet) int { return strings.Compare(a.ID, b.ID) })
 	initial := old.Target
 	if len(old.Previous) > 0 {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/web/sfc"
@@ -49,7 +50,8 @@ func (s *Server) handleInviteNode(w http.ResponseWriter, r *http.Request, ws *we
 		}
 		taken := false
 		if err := eachMember(ctx, c, func(m memberView, _ sfc.MembersPage) bool {
-			taken = m.ID == req.ID || m.Key == req.PublicKey || m.Endpoint == req.Endpoint || m.JoinID == req.JoinID
+			left := m.Phase == string(lifecycle.Removed) || m.Phase == string(lifecycle.Retired)
+			taken = m.Name == req.ID && !left || m.Key == req.PublicKey || m.Endpoint == req.Endpoint || m.JoinID == req.JoinID
 			return !taken
 		}); err != nil {
 			return "", nil, 0, "", err
@@ -57,7 +59,7 @@ func (s *Server) handleInviteNode(w http.ResponseWriter, r *http.Request, ws *we
 		if taken {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "a node with this ID, key, endpoint or join ID is already in the cluster"}
 		}
-		return sfc.ActionInviteNode, sfc.NodeInvite{Peer: config.Peer{ID: req.ID, Key: req.PublicKey, Endpoint: req.Endpoint}, JoinID: req.JoinID}, 0, "node/" + req.ID, nil
+		return sfc.ActionInviteNode, sfc.NodeInvite{Peer: config.Peer{ID: nodeid.Derive([32]byte{}, "invite/"+req.JoinID).String(), Name: nodeid.Name(req.ID), Key: req.PublicKey, Endpoint: req.Endpoint}, JoinID: req.JoinID}, 0, "node/" + req.ID, nil
 	})
 }
 
@@ -78,7 +80,7 @@ func (s *Server) handleNodeInvitation(w http.ResponseWriter, r *http.Request, ws
 		if err != nil {
 			return err
 		}
-		if inv.Target.ID != node {
+		if inv.Target.ID != node && string(config.PeerName(inv.Target)) != node {
 			return &httpErr{http.StatusBadGateway, "invitation-invalid", "the invitation is for another node"}
 		}
 		raw, err = inv.Encode()
@@ -115,7 +117,7 @@ func (s *Server) handleNodeInvitationSummary(w http.ResponseWriter, r *http.Requ
 		if err != nil {
 			return nil, err
 		}
-		if inv.Target.ID != node {
+		if inv.Target.ID != node && string(config.PeerName(inv.Target)) != node {
 			return nil, &httpErr{http.StatusBadGateway, "invitation-invalid", "the invitation is for another node"}
 		}
 		if _, err := inv.Encode(); err != nil {
@@ -146,6 +148,7 @@ func (s *Server) handlePromoteNode(w http.ResponseWriter, r *http.Request, ws *w
 		if m == nil {
 			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such node"}
 		}
+		node = m.ID // a name in the URL acts on its server's id
 		if req.Expected == 0 && m.Join != sfc.JoinReady {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-ready", "the node has not finished joining (join: " + m.Join + ")"}
 		}

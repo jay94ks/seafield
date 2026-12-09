@@ -6,6 +6,7 @@ import { api, ApiError, newOpId } from '../api/client';
 import type { DOp } from '../api/dto';
 import { putZipChunk, zipUpload, zipUploadsPath, type ZipUploadView } from '../api/endpoints';
 import { sha256Hex } from './cryptoCompat';
+import { tr } from '../i18n';
 
 export const ZIP_CHUNK_MAX = 500 * 1024 * 1024;
 export type ZipSaved = { upload: string; name: string; bytes: number; modified: number; digest: string; sent: number; finishOpId?: string };
@@ -55,7 +56,7 @@ export async function chunkedZip(o: { tenant: string; ctx: string; file: File; o
       r = await api.post<{ op: DOp }>(`/ops/${encodeURIComponent(o.opId)}/result`);
     }
     // 시작이 적용되기 전에는 다음 단계로 넘어가면 안 되므로 결과 모름은 오류로 올린다(다시 하면 같은 opId)
-    if (['pending', 'running', 'unknown'].includes(r.op.state)) throw new Error('업로드 시작 결과를 아직 모릅니다. 다시 시도하면 같은 작업으로 이어 갑니다.');
+    if (['pending', 'running', 'unknown'].includes(r.op.state)) throw new Error(tr('업로드 시작 결과를 아직 모릅니다. 다시 시도하면 같은 작업으로 이어 갑니다.'));
     if (r.op.state !== 'applied') return r;
     saved = { upload: `web-${o.opId}`, name: file.name, bytes: file.size, modified: file.lastModified, digest, sent: 0 };
     store(tenant, ctx, saved);
@@ -67,7 +68,7 @@ export async function chunkedZip(o: { tenant: string; ctx: string; file: File; o
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
       store(tenant, ctx, undefined);
-      throw new Error('이어 올릴 업로드가 노드에 없습니다(끝났거나 취소됨). 다시 저장하면 처음부터 올립니다.');
+      throw new Error(tr('이어 올릴 업로드가 노드에 없습니다(끝났거나 취소됨). 다시 저장하면 처음부터 올립니다.'));
     }
     throw e;
   }
@@ -101,7 +102,7 @@ export async function chunkedZip(o: { tenant: string; ctx: string; file: File; o
                 continue;
               }
               store(tenant, ctx, undefined);
-              throw new Error('그 사이 컨텍스트나 빌드 설정이 바뀌었거나 업로드가 만료됐습니다. 다시 저장하면 처음부터 올립니다.');
+              throw new Error(tr('그 사이 컨텍스트나 빌드 설정이 바뀌었거나 업로드가 만료됐습니다. 다시 저장하면 처음부터 올립니다.'));
             }
             // 그 밖의 4xx(길이·digest·없는 업로드)는 다시 보내도 같다. 503 storage-unavailable 등 5xx는 잠깐 뒤 다시
             if (k >= 2 || (e instanceof ApiError && e.status >= 400 && e.status < 500)) throw e;
@@ -125,7 +126,7 @@ export async function chunkedZip(o: { tenant: string; ctx: string; file: File; o
     // 422 part-refused: 다 받았지만 컨텍스트 zip이 아니다(경로·Dockerfile 없음·풀면 너무 큼). 같은 파일로는 다시 해도 같다
     if (e instanceof ApiError && e.status === 422 && e.code === 'part-refused') {
       store(tenant, ctx, undefined);
-      throw new Error('올린 zip을 빌드 컨텍스트로 쓸 수 없습니다(바깥을 가리키는 경로, Dockerfile 없음, 또는 풀면 빌드 입력 한도보다 큼). zip을 고쳐 다시 올리세요.');
+      throw new Error(tr('올린 zip을 빌드 컨텍스트로 쓸 수 없습니다(바깥을 가리키는 경로, Dockerfile 없음, 또는 풀면 빌드 입력 한도보다 큼). zip을 고쳐 다시 올리세요.'));
     }
     throw e;
   }

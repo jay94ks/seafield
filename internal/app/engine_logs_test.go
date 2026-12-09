@@ -12,8 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineevents"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/moby/moby/api/types/events"
@@ -40,21 +39,21 @@ func TestReadLogBulk(t *testing.T) {
 	req := []byte(`{"Schema":1,"Op":"bulk"}`)
 	h := sha256.Sum256(req)
 	answer := func(size int, result string) sfcp.Frame {
-		raw, _ := json.Marshal(engineLogBulkReply{Reply: engineops.Reply{Schema: 1, OpID: "bulk:1", Result: result}, Count: 2, First: 5, Last: 6, Size: size})
+		raw, _ := json.Marshal(engineLogBulkReply{Reply: engine.Reply{Schema: 1, OpID: "bulk:1", Result: result}, Count: 2, First: 5, Last: 6, Size: size})
 		return sfcp.Frame{Purpose: sfcp.EngineLog, Kind: 2, Fields: []sfcp.Field{{Tag: 1, Value: raw}}}
 	}
-	q := frameQueue{answer(5, engineops.Applied), logChunk(0, []byte("abc"), h[:]), logChunk(3, []byte("de"), h[:])}
+	q := frameQueue{answer(5, engine.OpsApplied), logChunk(0, []byte("abc"), h[:]), logChunk(3, []byte("de"), h[:])}
 	b, err := readLogBulk(&q, req, "bulk:1")
 	if err != nil || string(b.Body) != "abcde" || b.Count != 2 || b.First != 5 || b.Last != 6 {
 		t.Fatal(b, err)
 	}
 	bad := map[string]frameQueue{
-		"other op":     {answer(0, engineops.Applied)},
-		"not applied":  {answer(0, engineops.NotApplied)},
-		"gap offset":   {answer(5, engineops.Applied), logChunk(1, []byte("abcde"), h[:])},
-		"other digest": {answer(3, engineops.Applied), logChunk(0, []byte("abc"), make([]byte, 32))},
-		"short":        {answer(5, engineops.Applied), logChunk(0, []byte("abc"), h[:])},
-		"too long":     {answer(2, engineops.Applied), logChunk(0, []byte("abc"), h[:])},
+		"other op":     {answer(0, engine.OpsApplied)},
+		"not applied":  {answer(0, engine.OpsNotApplied)},
+		"gap offset":   {answer(5, engine.OpsApplied), logChunk(1, []byte("abcde"), h[:])},
+		"other digest": {answer(3, engine.OpsApplied), logChunk(0, []byte("abc"), make([]byte, 32))},
+		"short":        {answer(5, engine.OpsApplied), logChunk(0, []byte("abc"), h[:])},
+		"too long":     {answer(2, engine.OpsApplied), logChunk(0, []byte("abc"), h[:])},
 	}
 	for name, q := range bad {
 		id := "bulk:1"
@@ -87,13 +86,13 @@ func TestEngineBusGathersPerContainer(t *testing.T) {
 	h := b.handler()
 	attrs := map[string]string{"org.sfc.key": "workload/task/t1/shop/web"}
 	for _, a := range []events.Action{"start", "seafield.logs", "health_status: healthy", "start"} {
-		_ = h.Handle(context.Background(), engineevents.Record{Boot: "b1", Event: events.Message{Type: events.ContainerEventType, Action: a, Actor: events.Actor{ID: "c1", Attributes: attrs}}})
+		_ = h.Handle(context.Background(), engine.EventsRecord{Boot: "b1", Event: events.Message{Type: events.ContainerEventType, Action: a, Actor: events.Actor{ID: "c1", Attributes: attrs}}})
 	}
 	e := <-got
 	if e.Topic != eventbus.TopicEngine || e.Kind != eventbus.KindEngineContainer || e.Node != "n1" || e.Tenant != "t1" || e.App != "shop" || e.Container != "c1" || !slices.Equal(e.Reasons, []string{"start", "health"}) {
 		t.Fatal(e)
 	}
-	_ = h.Handle(context.Background(), engineevents.Record{Boot: "b2", Event: events.Message{Type: events.ImageEventType, Action: "pull"}})
+	_ = h.Handle(context.Background(), engine.EventsRecord{Boot: "b2", Event: events.Message{Type: events.ImageEventType, Action: "pull"}})
 	if e := <-got; e.Kind != eventbus.KindEngineNode || !slices.Equal(e.Reasons, []string{"boot"}) {
 		t.Fatal(e)
 	}

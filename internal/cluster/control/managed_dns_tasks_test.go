@@ -63,7 +63,7 @@ func managedDNSTaskCoreBegin(t *testing.T, f *backupCoreFixture, app, address, a
 	payload, _ := json.Marshal(AppBegin{Tenant: "tenant", App: app, Deployment: "deploy", Upload: "mock-upload", Operation: "run-" + app})
 	origin := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "accept-" + app, Change: Change{Schema: 1, Principal: "admin", Action: "begin-app", Payload: payload}}
 	origin.Signature = ed25519.Sign(f.admin, OperationBytes(origin))
-	command, err := origin.Command()
+	command, err := origin.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,7 +22,7 @@ func (c Client) NodeForceRemovePlan(ctx context.Context, peer sfcp.Peer, session
 	if err != nil {
 		return control.NodeForcePlan{}, err
 	}
-	if plan.Node != q.Node || plan.Operation != q.Operation || plan.Schema != 1 {
+	if !sameNode(plan.Node, q.Node) || plan.Operation != q.Operation || plan.Schema != 1 {
 		return control.NodeForcePlan{}, sfcp.ErrAdmission
 	}
 	return plan, nil

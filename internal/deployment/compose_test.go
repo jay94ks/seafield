@@ -4,6 +4,7 @@ package deployment
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"net/netip"
@@ -462,5 +463,59 @@ func TestComposeKeepsImageTagsUnpinned(t *testing.T) {
 	var ie *InputError
 	if _, err = ParseCompose([]byte(bad)); !errors.As(err, &ie) || ie.Code != "INVALID_IMAGE" {
 		t.Fatal("bad reference", err)
+	}
+}
+
+// A node name taken by a new server (another key, a newer generation) plans
+// the same app anew: every step on the node is owned by the new key.
+func TestBlueprintPlansARejoinedNodeNameWithTheNewKey(t *testing.T) {
+	f := makeFixture(t)
+	c := smallCompose(t)
+	old := contextFor(t, f)
+	before, e := Compile(c, f.c, old)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, next, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := contextFor(t, f)
+	n := ctx.Nodes["node-a"]
+	n.Key, n.Generation, n.Revision = public(next), 40, 41
+	ctx.Nodes["node-a"] = n
+	after, e := Compile(c, f.c, ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	seen := 0
+	for key, step := range stepMap(after) {
+		if step.Node != "node-a" {
+			continue
+		}
+		seen++
+		if step.Owner != public(next) || stepMap(before)[key].Owner == step.Owner {
+			t.Fatal("step not owned by the new key", key)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no step on the rejoined node")
+	}
+}
+
+// The volume of a removed server stays with its old key: the same app is
+// refused (VOLUME_MOVE_REQUIRED) until the data is adopted or moved.
+func TestBlueprintKeepsAVolumeOfARemovedServerStranded(t *testing.T) {
+	f := makeFixture(t)
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := contextFor(t, f)
+	n := ctx.Nodes["node-b"]
+	n.Key, n.Generation, n.Revision = public(key), 40, 41
+	ctx.Nodes["node-b"] = n
+	if _, e := Compile(smallCompose(t), f.c, ctx); e == nil || !strings.Contains(e.Error(), "VOLUME_MOVE_REQUIRED") {
+		t.Fatal("the old server's volume was taken over silently", e)
 	}
 }

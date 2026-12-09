@@ -18,15 +18,17 @@ import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import { appsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { useUserNames } from '../lib/userNames';
 
+/** 앱 화면 묶음의 탭 (캔버스 v2 화면 지도: 앱 · 보관함 · 상태 검사 규칙). 새 앱 배포는 탭이 아니라 주 행동 단추 */
 export function DeployTabs({ archivedCount }: { archivedCount?: number }) {
   return (
     <Tabs
-      label={tr('배포 탭')}
+      label={tr('앱 탭')}
       items={[
-        { to: '/deploy', label: tr('배포된 앱') },
-        { to: '/deploy/new', label: tr('새 앱 배포'), end: false },
-        { to: '/deploy/archived', label: tr('보관된 앱{p0}', { p0: archivedCount ? ` (${archivedCount})` : '' }) },
+        { to: '/deploy', label: tr('앱') },
+        { to: '/deploy/archived', label: tr('보관함{p0}', { p0: archivedCount ? ` (${archivedCount})` : '' }) },
+        { to: '/shared/lifecycle', label: tr('상태 검사 규칙') },
       ]}
     />
   );
@@ -36,18 +38,20 @@ export function NoTenant() {
   return <Empty kind="scope" title={tr('테넌트를 고르세요')}>{tr('상단 바에서 테넌트를 고르면 그 테넌트의 앱이 보입니다. 접근할 수 있는 테넌트가 없으면 관리자에게 요청하세요.')}</Empty>;
 }
 
-function LastOp({ a }: { a: AppView }) {
+type Who = (id: string | undefined) => string | undefined;
+
+function LastOp({ a, who }: { a: AppView; who: Who }) {
   if (!a.lastOp) return <>{tr('최근 작업 없음')}</>;
   const tone = a.lastOp.failed ? 'er' : a.health === 'progressing' ? 'pr' : 'ok';
   return (
     <>
-      <Badge tone={tone}>{a.lastOp.status || '—'}</Badge> {a.lastOp.submitter ?? ''}
+      <Badge tone={tone}>{a.lastOp.status || '—'}</Badge> {who(a.lastOp.submitter) ?? ''}
       {a.lastOp.at ? ` · ${ago(a.lastOp.at)}` : ''}
     </>
   );
 }
 
-function AppCard({ a }: { a: AppView }) {
+function AppCard({ a, who }: { a: AppView; who: Who }) {
   return (
     <Link to={appPath(a.tenant, a.app)} className="card" style={{ textDecoration: 'none', color: 'inherit', padding: '16px 18px' }}>
       <div className="row between">
@@ -60,7 +64,7 @@ function AppCard({ a }: { a: AppView }) {
       </span>
       {a.observedAt && <span className="small muted">{tr('마지막 관측')}{' '}{ago(a.observedAt)}</span>}
       <div className="row small muted" style={{ borderTop: '1px solid var(--line-2)', paddingTop: 8 }}>
-        <LastOp a={a} />
+        <LastOp a={a} who={who} />
         {a.cd && <Badge tone="tag">{tr('자동 배포')}{a.cd.paused ? tr(' · 멈춤') : ''}</Badge>}
       </div>
     </Link>
@@ -138,6 +142,7 @@ export function DeployedAppsPage() {
 
 function DesktopDeployedApps() {
   const { tenant, canDeploy } = useTenantRole();
+  const who = useUserNames(tenant);
   const navigate = useNavigate();
   const [view, setView] = useState<'cards' | 'table'>('cards');
   const apps = usePoll((s) => (tenant ? fetchApps(tenant, s) : Promise.resolve(emptyPage<AppView>())), [tenant], DEFAULT_POLL_MS, appsLive(tenant));
@@ -145,7 +150,7 @@ function DesktopDeployedApps() {
   return (
     <>
       <PageHeader
-        title={tr('배포')}
+        title={tr('앱')}
         ids="UI-30 · UI-32"
         actions={
           <>
@@ -185,7 +190,7 @@ function DesktopDeployedApps() {
                 {view === 'cards' ? (
                   <div className="grid-3">
                     {p.items.map((a) => (
-                      <AppCard key={a.app} a={a} />
+                      <AppCard key={a.app} a={a} who={who} />
                     ))}
                   </div>
                 ) : (
@@ -200,7 +205,7 @@ function DesktopDeployedApps() {
                       { key: 'h', header: tr('상태'), value: (a) => a.health, render: (a) => <HealthBadge health={a.health} reason={a.reason} /> },
                       { key: 'rev', header: tr('버전'), value: (a) => a.revision, render: (a) => a.revision },
                       { key: 'obs', header: tr('마지막 관측'), value: (a) => a.observedAt ?? '', render: (a) => (a.observedAt ? ago(a.observedAt) : '—') },
-                      { key: 'op', header: tr('최근 작업'), render: (a) => <LastOp a={a} /> },
+                      { key: 'op', header: tr('최근 작업'), render: (a) => <LastOp a={a} who={who} /> },
                       { key: 'cd', header: tr('자동 배포'), value: (a) => (a.cd ? 1 : 0), render: (a) => (a.cd ? `${a.cd.branch} · ${a.cd.mode}` : '—') },
                     ]}
                   />

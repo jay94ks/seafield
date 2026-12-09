@@ -60,6 +60,13 @@ func TestClusterRegistries(t *testing.T) {
 	if len(items) != 1 || items[0].(map[string]any)["id"] != "mirror" || items[0].(map[string]any)["status"] != "serving" {
 		t.Fatalf("cluster page: %v", items)
 	}
+	// "M of N tenants on": no tenant turned mirror off in the fake
+	if on, _ := items[0].(map[string]any)["tenants"].(map[string]any); on == nil || on["total"] == float64(0) || on["enabled"] != on["total"] {
+		t.Fatalf("cluster page tenants: %v", items[0])
+	}
+	if r := list("/api/v1/t/shop/registries")[0].(map[string]any); r["tenants"] != nil {
+		t.Fatalf("tenant page tenants: %v", r)
+	}
 	row := func() map[string]any { return list("/api/v1/cluster/registries")[0].(map[string]any) } // mirror sorts first
 	lim := row()["limits"].(map[string]any)
 	lim["maxRequests"] = 8
@@ -123,6 +130,19 @@ func TestClusterRegistries(t *testing.T) {
 	}
 	if r := row(); r["status"] != "deleted" {
 		t.Fatalf("deleted: %v", r)
+	}
+	// The registry's own Volume: none for mirror (404); other's goes after
+	// the registry is deleted.
+	if code, out := f.do("DELETE", "/api/v1/cluster/registries/nope/volume", map[string]any{"opId": op()}); code != 404 {
+		t.Fatalf("no volume delete: %d %v", code, out)
+	}
+	for _, verb := range []string{"stop", "delete"} {
+		if code, out := f.do("POST", "/api/v1/cluster/registries/other/"+verb, map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+			t.Fatalf("other %s: %d %v", verb, code, out)
+		}
+	}
+	if code, out := f.do("DELETE", "/api/v1/cluster/registries/other/volume", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+		t.Fatalf("volume delete: %d %v", code, out)
 	}
 	// A deleted cluster registry leaves the tenant pages.
 	for _, it := range list("/api/v1/t/shop/registries") {

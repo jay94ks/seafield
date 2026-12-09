@@ -179,7 +179,7 @@ func TestInitialCredentialActualVaultManagedRaftAndUserLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal("actual first password login", err)
 	}
-	addition, err := c.NewCredentialAddition(userSession, "browser", "new browser", browser.Private)
+	addition, err := c.NewCredentialAddition(userSession, userSession.AccountRevision, "browser", "new browser", browser.Private)
 	if err != nil {
 		t.Fatal(err)
 	}

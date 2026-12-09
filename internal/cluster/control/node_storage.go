@@ -4,6 +4,7 @@ package control
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -76,13 +77,16 @@ func (p Policy) NodeStoragePermit(s state.State, caller [32]byte, q NodeStorageS
 		return NodeStorageWork{}, err
 	}
 	r, ok := roots.Root(q.Node, q.ID)
-	if !ok && q.ID == nodestorage.DefaultRootID {
+	// A default root of an earlier server of this node name is stranded: the
+	// new server may register its own (nodestorage RegisterDefault).
+	stranded := ok && q.ID == nodestorage.DefaultRootID && !p.ownsResource(s, caller, r.Definition.Key)
+	if (!ok || stranded) && q.ID == nodestorage.DefaultRootID {
 		// The default root is the only one a node registers itself. Answer
 		// whether it may still do so; a removed default stays removed.
 		if active, err := p.workNodeOwner(s, q.Node); err != nil || active != caller {
 			return NodeStorageWork{}, access.ErrDenied
 		}
-		return NodeStorageWork{Epoch: s.ModuleEpoch(), RootRevision: s.Object(NodeStorageKey).Revision, Index: s.Index(), Unregistered: !roots.Registered(q.Node, q.ID)}, nil
+		return NodeStorageWork{Epoch: s.ModuleEpoch(), RootRevision: s.Object(NodeStorageKey).Revision, Index: s.Index(), Unregistered: stranded || !roots.Registered(q.Node, q.ID)}, nil
 	}
 	current, err := p.nodeOwner(s, q.Node)
 	if !ok || err != nil || current != caller || !p.ownsResource(s, caller, r.Definition.Key) {
@@ -95,6 +99,15 @@ func (p Policy) NodeStoragePermit(s state.State, caller [32]byte, q NodeStorageS
 	}
 	return NodeStorageWork{Root: r, Epoch: s.ModuleEpoch(), RootRevision: s.Object(NodeStorageKey).Revision, Index: s.Index()}, nil
 }
+
+// ErrNoSuchStorageRoot and ErrStorageRootNotReady are access.ErrDenied
+// with the reason, returned only to a cluster administrator: the storage
+// root is not registered, or its server does not hold it now (not a
+// member, or the root is draining or closed).
+var (
+	ErrNoSuchStorageRoot   = fmt.Errorf("no such storage root: %w", access.ErrDenied)
+	ErrStorageRootNotReady = fmt.Errorf("storage root is not ready: %w", access.ErrDenied)
+)
 
 func (p Policy) NodeStorageRead(s state.State, session access.Session, now int64, q NodeStorageSelection) (nodestorage.Root, error) {
 	p, err := p.Current(s)
@@ -113,9 +126,14 @@ func (p Policy) NodeStorageRead(s state.State, session access.Session, now int64
 		return nodestorage.Root{}, err
 	}
 	root, ok := roots.Root(q.Node, q.ID)
+	if !ok {
+		return nodestorage.Root{}, ErrNoSuchStorageRoot
+	}
 	key, err := p.nodeOwner(s, q.Node)
-	if !ok || err != nil || !p.ownsResource(s, key, root.Definition.Key) || root.Draining || root.Closed != nil || root.Attestation == nil {
-		return nodestorage.Root{}, access.ErrDenied
+	// A root not yet registered (no Attestation) may be read too: the owner
+	// then answers only why registration fails (nodestorage.Problem).
+	if err != nil || !p.ownsResource(s, key, root.Definition.Key) || root.Draining || root.Closed != nil {
+		return nodestorage.Root{}, ErrStorageRootNotReady
 	}
 	return root, nil
 }
@@ -369,7 +387,7 @@ func (p Policy) reduceNodeStorage(s state.State, cmd state.Command) (map[string]
 		}
 		root, ok := roots.Root(q.Node, q.ID)
 		if !ok {
-			return nil, state.ConditionFailed
+			return state.Refuse(refuseNoStorage)
 		}
 		reserved, e := reservedOnRoot(v, root.Reference(p.Cluster))
 		if e != nil {
@@ -389,16 +407,31 @@ func (p Policy) reduceNodeStorage(s state.State, cmd state.Command) (map[string]
 		}
 		root, ok := roots.Root(q.Node, q.ID)
 		if !ok {
+			return state.Refuse(refuseNoStorage)
+		}
+		if root.Revision != op.Change.Expected {
 			return nil, state.ConditionFailed
 		}
 		if op.Change.Action == "drain-node-storage" {
+			if root.Draining {
+				return state.Refuse("the storage is already draining")
+			}
 			roots, err = roots.Drain(c, op.Session.User, q.Node, q.ID, op.Change.Expected)
 		} else {
 			builds, buildErr := p.ImageBuilds(s)
 			if buildErr != nil {
 				return nil, state.Invalid
 			}
-			roots, err = roots.Remove(c, op.Session.User, q.Node, q.ID, op.Change.Expected, registeredOnRoot(v, root.Reference(p.Cluster))+builds.RootReferences(root.Reference(p.Cluster)))
+			users := registeredOnRoot(v, root.Reference(p.Cluster)) + builds.RootReferences(root.Reference(p.Cluster))
+			switch {
+			case !root.Draining:
+				return state.Refuse("the storage is not draining; drain it first")
+			case root.Closed == nil:
+				return state.Refuse("the storage is draining but its node has not reported it closed yet")
+			case users != 0:
+				return state.Refuse("volumes or image builds still use the storage")
+			}
+			roots, err = roots.Remove(c, op.Session.User, q.Node, q.ID, op.Change.Expected, users)
 		}
 	default:
 		return nil, state.Invalid
@@ -408,6 +441,9 @@ func (p Policy) reduceNodeStorage(s state.State, cmd state.Command) (map[string]
 	}
 	return p.nodeStorageCheckpoint(s, roots)
 }
+
+// refuseNoStorage is NotMet for a node storage that is not in the book.
+const refuseNoStorage = "that node has no storage of that name"
 
 // nodeStorageBook is the NodeStorageKey book (books.go).
 var nodeStorageBook = Book{

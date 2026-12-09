@@ -16,6 +16,7 @@ import (
 // Apps root equality. Epoch/replay floors remain unchanged.
 // Dispatch remains unchanged across any envelope refresh or owner restart.
 type RouteDispatchReport struct {
+	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema              uint8
 	Kind                string
 	Cluster, Reporter   [32]byte
@@ -24,13 +25,17 @@ type RouteDispatchReport struct {
 	Signature           []byte
 }
 
+func (RouteDispatchReport) reportType() string { return "route-dispatch" }
+
 func RouteDispatchReportBytes(r RouteDispatchReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-route-dispatch-report-1\x00"), raw...)
 }
 
 func (r RouteDispatchReport) Command() (state.Command, error) {
+	r.Type = r.reportType()
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return state.Command{}, err
@@ -40,11 +45,6 @@ func (r RouteDispatchReport) Command() (state.Command, error) {
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
-}
-
-func routeDispatchReportValue(raw []byte) bool {
-	var head struct{ Kind string }
-	return json.Unmarshal(raw, &head) == nil && head.Kind == "route-dispatch"
 }
 
 func (p Policy) routeDispatchReport(s state.State, cmd state.Command) (RouteDispatchReport, error) {

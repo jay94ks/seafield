@@ -154,3 +154,22 @@ func TestStopUsesDeclaredBudgetOnSameEngineWithoutOrdinaryRPCCap(t *testing.T) {
 		t.Fatal("cancelled SDK request/server handler leaked", ctx.Err())
 	}
 }
+
+// Z2: a grace period changed in place is what sfcd stops with; the engine
+// keeps, and ownership checks, the one the container was created with.
+func TestStopPolicyMatchesTheCreatedGraceAfterAnInPlaceChange(t *testing.T) {
+	created := 10
+	cfg := &container.Config{StopTimeout: &created}
+	raw := `{"Schema":1,"Stop":{"GraceSeconds":30,"Signal":""},"Created":{"Memory":0,"NanoCPU":0,"Stop":{"GraceSeconds":10,"Signal":""}}}`
+	p, err := MatchStopPolicy(raw, cfg)
+	if err != nil || p.GraceSeconds != 30 {
+		t.Fatal("in-place grace not used or created grace refused", p, err)
+	}
+	other := 20
+	if _, err = MatchStopPolicy(raw, &container.Config{StopTimeout: &other}); err == nil {
+		t.Fatal("a container created with another grace matched")
+	}
+	if p, err = MatchStopPolicy(`{"Schema":1,"Stop":{"GraceSeconds":30,"Signal":""},"Created":{"Memory":0,"NanoCPU":0}}`, &container.Config{}); err != nil || p.GraceSeconds != 30 {
+		t.Fatal("default created grace refused", err)
+	}
+}

@@ -42,24 +42,23 @@ func (r *Runtime) nodeJobKinds() []nodeJobKind {
 
 // startJobs starts, for each job kind that is not already running, the
 // first operation v says this node should run.
-func (r *Runtime) startJobs(v cluster.View) {
+func (r *Runtime) startJobs(v cluster.View) (pending bool) {
 	for _, kind := range r.nodeJobKinds() {
 		if ops := kind.pending(v); len(ops) > 0 {
+			pending = true
 			r.startJob(kind.job, ops[0], kind.run)
 		}
 	}
+	return pending
 }
 
-// advanceNodeJobs reads committed state once and starts the pending jobs.
-func (r *Runtime) advanceNodeJobs(ctx context.Context) {
+// advanceNodeJobs starts the pending jobs of view. It reports whether any
+// job is pending, so the member loop follows it.
+func (r *Runtime) advanceNodeJobs(ctx context.Context, v cluster.View) bool {
 	if r.reports == nil || ctx.Err() != nil {
-		return
+		return false
 	}
-	v, err := r.Engine().Read(ctx, false)
-	if err != nil {
-		return
-	}
-	r.startJobs(v)
+	return r.startJobs(v)
 }
 
 // startJob runs run(op) in the background unless a run of j is already in

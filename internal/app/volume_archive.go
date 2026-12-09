@@ -145,6 +145,7 @@ func (r *Runtime) reconcileVolumeArchives(ctx context.Context, view cluster.View
 		default:
 			continue
 		}
+		noteVolumeWork(ctx)
 		failed = errors.Join(failed, r.stepVolumeArchive(ctx, view, j))
 		if ctx.Err() != nil {
 			break
@@ -161,6 +162,8 @@ func (r *Runtime) reportArchiveKey(ctx context.Context, view cluster.View, regis
 	if err != nil || !members.VoterKey(r.Identity.Public) {
 		return nil
 	}
+	// The master key reaches this voter outside Raft: keep looking.
+	noteVolumeWork(ctx)
 	recipient, err := r.archiveRecipient()
 	if err != nil {
 		return nil // this voter has not received the master key yet
@@ -474,6 +477,11 @@ func (r *Runtime) packArchive(ctx context.Context, view cluster.View, j control.
 	var key []byte
 	o := b.Options()
 	err = r.nativeVolumes.WithCold(ctx, b.Source, b.Consumer, authorize, o, func(root *os.Root) error {
+		// A registry Volume must not depend on the server's shared image
+		// store (cluster images step 3c).
+		if e := volumes.CheckSharedRoot(b.Source.Spec.Scope, root); e != nil {
+			return errors.Join(e, archiveFailure("registry-shared-blobs"))
+		}
 		bounded := &boundWriter{w: out, left: b.Bound()}
 		var e error
 		m, key, e = pack.PackKey(ctx, root, bounded, o, pack.Params{ID: b.ID, Scope: b.Scope, Compression: b.Compression, Recipients: b.Recipients[:]})

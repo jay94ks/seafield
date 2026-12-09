@@ -229,3 +229,107 @@ func TestMarkFillBeforeOpen(t *testing.T) {
 		t.Fatal("filled member", err)
 	}
 }
+
+// A member disk is pulled while the bundle runs and attached again: the
+// running server opens its chunks again and fills the whole copy.
+func TestMirrorRejoinWhileRunning(t *testing.T) {
+	s := spec(t, "mirror", 2, 2*sfcimg.RegionSize)
+	if err := Create(s, false); err != nil {
+		t.Fatal(err)
+	}
+	gone := s.Copies[1][1]
+	moved := filepath.Join(t.TempDir(), "kept")
+	if err := os.Rename(filepath.Join(gone.Dir, gone.File), moved); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if n, err := d.Rejoin(); n != 0 || err == nil {
+		t.Fatal("rejoined a copy whose chunk is still gone", n, err)
+	}
+	data := bytes.Repeat([]byte("rejoin!!"), sfcimg.RegionSize/8)
+	if _, err := d.WriteAt(data, 3*sfcimg.RegionSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(moved, filepath.Join(gone.Dir, gone.File)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.Rejoin(); n != 1 || err != nil {
+		t.Fatal("rejoin", n, err)
+	}
+	if st := d.Status(); st.State != "syncing" || st.Copies[1].State != "syncing" || st.SyncPercent != 0 {
+		t.Fatalf("whole copy marked %+v", st)
+	}
+	d.Resync(make(chan struct{}))
+	if st := d.Status(); st.State != "ok" {
+		t.Fatalf("after resync %+v", st)
+	}
+	// Copy 2 alone holds the data now.
+	d.mu.Lock()
+	d.copies[0].ok = false
+	d.mu.Unlock()
+	got := make([]byte, len(data))
+	if _, err := d.ReadAt(got, 3*sfcimg.RegionSize); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("copy 2 after rejoin", err)
+	}
+}
+
+// A grow copy filled by a resync stays sparse: zero regions the source
+// never wrote are not written to it.
+func TestResyncKeepsGrowSparse(t *testing.T) {
+	s := spec(t, "mirror", 2, 4*sfcimg.RegionSize)
+	if err := Create(s, true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.WriteAt(bytes.Repeat([]byte{5}, sfcimg.RegionSize), 2*sfcimg.RegionSize); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	for r := uint64(0); r*sfcimg.RegionSize < d.size; r++ {
+		d.copies[1].dirty[r] = true
+	}
+	d.mu.Unlock()
+	d.Resync(make(chan struct{}))
+	alloc := uint64(0)
+	for _, ch := range d.copies[1].chunks {
+		alloc += ch.img.Allocated()
+	}
+	if alloc != sfcimg.RegionSize {
+		t.Fatal("resync allocated", alloc)
+	}
+}
+
+// A linear bundle takes a spec that only renames members, and refuses one
+// that moves a chunk.
+func TestLinearTakesRenamedMembers(t *testing.T) {
+	s := spec(t, "linear", 1, 2*sfcimg.RegionSize)
+	if err := Create(s, true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	next := Spec{Schema: s.Schema, Bundle: s.Bundle, ID: s.ID, Mode: s.Mode, Copies: [][]ChunkSpec{append([]ChunkSpec(nil), s.Copies[0]...)}}
+	next.Copies[0][0].Disk, next.Copies[0][0].Part = "sdx", "sdx1"
+	if err := d.Replace(next); err != nil {
+		t.Fatal("rename", err)
+	}
+	if st := d.Status(); st.Spec != SpecDigest(next) || st.Copies[0].Disks[0] != "sdx1" {
+		t.Fatalf("status %+v", st)
+	}
+	moved := Spec{Schema: s.Schema, Bundle: s.Bundle, ID: s.ID, Mode: s.Mode, Copies: [][]ChunkSpec{append([]ChunkSpec(nil), next.Copies[0]...)}}
+	moved.Copies[0][1].Dir = t.TempDir()
+	if err := d.Replace(moved); err == nil {
+		t.Fatal("moved a linear chunk")
+	}
+}

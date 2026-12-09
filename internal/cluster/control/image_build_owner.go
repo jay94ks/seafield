@@ -122,7 +122,7 @@ func (p Policy) imageBuildOwnerReport(s state.State, cmd state.Command) (ImageBu
 			return r, work, access.ErrDenied
 		}
 	case "part":
-		if !validBuildPartProgress(r, work.Upload.Scope) || work.Upload.Closed {
+		if !validBuildPartProgress(r, work.Upload.Scope, p.ClockSkew(s)) || work.Upload.Closed {
 			return r, work, access.ErrDenied
 		}
 		users, err := p.Catalog(s)

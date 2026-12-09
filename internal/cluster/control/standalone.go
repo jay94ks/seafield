@@ -222,12 +222,12 @@ func (p Policy) reduceStandalonePin(s state.State, a Apps, op UserOperation) (ma
 	}
 	if q.NewName != "" && q.NewName != q.Name {
 		if _, _, exists := a.standalone(q.Tenant, q.NewName); exists {
-			return nil, state.ConditionFailed
+			return state.Refuse("an app of the new name exists")
 		}
 	}
 	m := *e.Standalone
 	if m.ExpiresAt <= op.At {
-		return nil, state.ConditionFailed
+		return state.Refuse("the app has expired")
 	}
 	m.Lifetime = "fixed"
 	m.ExpiresAt, m.GraceSeconds, m.DisconnectedAt = 0, 0, 0

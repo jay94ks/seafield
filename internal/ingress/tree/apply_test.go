@@ -84,12 +84,21 @@ func TestManualConflictAndRemoval(t *testing.T) {
 func TestDomainRequest(t *testing.T) {
 	tr := must(t, Tree{}, admin, Op{Op: OpDomainAdd, Address: "corp.com"})
 	refused(t, tr, team, CodeNotOwner, Op{Op: OpSlotAdd, Address: "shop.corp.com/", Value: val(t, lb("x"))})
-	tr = must(t, tr, team, Op{Op: OpDomainRequest, Address: "shop.corp.com"})
+	asker := team
+	asker.User, asker.At = "kim", 1700000000
+	tr = must(t, tr, asker, Op{Op: OpDomainRequest, Address: "shop.corp.com"})
+	host := tr.Points[PointID(PointHost, addr(t, "shop.corp.com"))]
+	if host.Request == nil || host.Request.By != "kim" || host.Request.At != 1700000000 {
+		t.Fatalf("request not recorded: %+v", host.Request)
+	}
 	refused(t, tr, team, CodeNotOwner, Op{Op: OpSlotAdd, Address: "shop.corp.com/", Value: val(t, lb("x"))})
 	if m := Build(tr).Match("shop.corp.com", 443, "/"); m.Slot != "" {
 		t.Fatal("pending host served")
 	}
 	tr = must(t, tr, admin, Op{Op: OpDomainApprove, Address: "shop.corp.com"})
+	if tr.Points[PointID(PointHost, addr(t, "shop.corp.com"))].Request != nil {
+		t.Fatal("request kept after approval")
+	}
 	tr = must(t, tr, team, Op{Op: OpSlotAdd, Address: "shop.corp.com/", Value: val(t, lb("x"))})
 	if m := Build(tr).Match("shop.corp.com", 443, "/a"); m.Slot == "" {
 		t.Fatal("approved host not served")

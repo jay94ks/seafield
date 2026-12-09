@@ -13,7 +13,10 @@ import (
 )
 
 const userExecPrefix = "user-exec/"
-const maxUserExecRecords = 4096
+
+// maxUserExecRecords is a variable only so tests can fill the store.
+var maxUserExecRecords = 4096
+
 const maxUserExecRecordBytes = 128 << 10
 
 type userExecRecord struct {
@@ -53,7 +56,10 @@ func (r *Runtime) loadUserExec(i containerops.SessionIntent) (userExecRecord, er
 	return row, nil
 }
 
-func (r *Runtime) saveUserExec(row userExecRecord) error {
+// saveUserExec stores row; prev is the receipt it replaces, if any. A
+// receipt that becomes finished also writes its finish marker
+// (container_exec_retention.go) in the same commit.
+func (r *Runtime) saveUserExec(row userExecRecord, prev *containerops.ExecReceipt) error {
 	if r.validateUserExec(row) != nil || r.reports == nil || r.userExecStoreFailed {
 		return containerops.ErrSession
 	}
@@ -61,7 +67,15 @@ func (r *Runtime) saveUserExec(row userExecRecord) error {
 	if err != nil || len(raw) > maxUserExecRecordBytes {
 		return containerops.ErrSession
 	}
-	if err = r.reports.Write(map[string][]byte{userExecKey(row.Intent): raw}); err != nil {
+	values := map[string][]byte{userExecKey(row.Intent): raw}
+	if row.Receipt.Phase == containerops.ExecFinished && (prev == nil || prev.Phase != containerops.ExecFinished) {
+		key, marker, err := userExecDoneMarker(row, userExecNow())
+		if err != nil {
+			return containerops.ErrSession
+		}
+		values[key] = marker
+	}
+	if err = r.reports.Write(values); err != nil {
 		r.userExecStoreFailed = true
 		return err
 	}
@@ -78,14 +92,14 @@ func (r *Runtime) reserveUserExec(original access.Session, intent containerops.S
 	if !errors.Is(err, storage.ErrMissing) {
 		return receipt, false, err
 	}
-	// Bound metadata independently of argv/output. No unresolved record is
-	// silently evicted; a full owner store explicitly refuses a new exec.
-	sizes, err := r.reports.SizesBounded(userExecPrefix, maxUserExecRecords, maxUserExecRecords*512)
-	if err != nil || len(sizes) >= maxUserExecRecords {
-		return receipt, false, containerops.ErrLimit
+	// Bound metadata independently of argv/output. Finished records leave
+	// after a day, or oldest first when the store is full; no unresolved
+	// record is evicted, so a store full of them refuses a new exec.
+	if err = r.makeUserExecRoom(userExecNow()); err != nil {
+		return receipt, false, err
 	}
 	row = userExecRecord{Schema: 1, Original: original, Intent: intent, Receipt: receipt}
-	if err = r.saveUserExec(row); err != nil {
+	if err = r.saveUserExec(row, nil); err != nil {
 		return receipt, false, err
 	}
 	return receipt, true, nil
@@ -109,8 +123,9 @@ func (r *Runtime) updateUserExec(intent containerops.SessionIntent, next contain
 		}
 		return containerops.ErrSession
 	}
+	prev := row.Receipt
 	row.Receipt = next
-	return r.saveUserExec(row)
+	return r.saveUserExec(row, &prev)
 }
 
 func (r *Runtime) userExecIOFacts(intent containerops.SessionIntent, stdin, output, detached bool) (containerops.ExecReceipt, error) {
@@ -127,8 +142,9 @@ func (r *Runtime) userExecIOFacts(intent containerops.SessionIntent, stdin, outp
 	if !next.CanFollow(row.Receipt) {
 		return row.Receipt, containerops.ErrSession
 	}
+	prev := row.Receipt
 	row.Receipt = next
-	return next, r.saveUserExec(row)
+	return next, r.saveUserExec(row, &prev)
 }
 
 func (r *Runtime) userExecRecord(intent containerops.SessionIntent) (userExecRecord, error) {

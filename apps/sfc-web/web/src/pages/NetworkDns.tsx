@@ -24,6 +24,7 @@ import { checkUpstream, coveringDeny, DEFAULT_PORT, dnsUpstreams, SERVER, splitE
 import { NET_NEED, NetFrame, useNetLists } from './NetFrame';
 import { networkDnsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { NodeName } from '../lib/nodeNames';
 
 /** 지우는 중: 변경 계획 없이 비우는 노드가 있음 */
 const deleting = (n: NetworkView) => n.members.some((x) => x.draining && !x.phase);
@@ -77,7 +78,7 @@ export function NetworkDnsPage() {
       actions={<span className="muted" style={{ fontSize: 13 }}>{tr('망마다 따로 설정')}</span>}
       help={
         <HelpBox terms={tr('도메인 영역 (zone) · 이름 확인 서버 (resolver) · 외부 이름 확인 서버 (forwarder) · 캐시 TTL 상한 (cache max TTL)')}>
-          <b>{tr('이 화면은')}</b> {' '}{tr('망 안에서 앱이 서로를 이름으로 찾는 도메인 이름(DNS)을 망마다 설정합니다. 앱 서비스는')}{' '}<span className="mono">{tr('서비스.앱.도메인 영역')}</span> {' '}{tr('이름을 저절로 얻습니다. 망 밖 이름은 외부 이름 확인 서버로 넘깁니다(기본은 테넌트 설정을 따르고, 망마다 직접 정할 수도 있음 · 단계 설정은 외부 이름 확인 서버 탭). 인터넷에 공개하는 도메인은 여기가 아니라 시스템 › 외부 도메인에서 다룹니다.')}</HelpBox>
+          <b>{tr('이 화면은')}</b> {' '}{tr('망 안에서 앱이 서로를 이름으로 찾는 도메인 이름(DNS)을 망마다 설정합니다. 앱 서비스는')}{' '}<span className="mono">{tr('서비스.앱.도메인 영역')}</span> {' '}{tr('이름을 저절로 얻습니다. 망 밖 이름은 외부 이름 확인 서버로 넘깁니다(기본은 테넌트 설정을 따르고, 망마다 직접 정할 수도 있음 · 단계 설정은 외부 이름 확인 서버 탭). 인터넷에 공개하는 도메인은 여기가 아니라 클러스터 › 도메인·인증서에서 다룹니다.')}</HelpBox>
       }
     >
       <Load q={nq} what={tr('망을 불러오지 못했습니다')}>
@@ -254,7 +255,7 @@ function NamesCard({ tenant, net }: { tenant: string; net: NetworkView }) {
                     {r.servers.map((x, i) => (
                       <span key={x.node}>
                         {i ? ' · ' : ''}
-                        <span className="mono">{x.node}</span> <span className={x.state === 'unreachable' ? 'er' : x.ready === false || x.state === 'not-ready' ? 'muted' : ''}>{x.ready === false && x.state === 'ready' ? tr('이전 설정') : (SERVER_STATE[x.state] ?? x.state)}</span>
+                        <span className="mono"><NodeName id={x.node} /></span> <span className={x.state === 'unreachable' ? 'er' : x.ready === false || x.state === 'not-ready' ? 'muted' : ''}>{x.ready === false && x.state === 'ready' ? tr('이전 설정') : (SERVER_STATE[x.state] ?? x.state)}</span>
                       </span>
                     ))}
                   </span>

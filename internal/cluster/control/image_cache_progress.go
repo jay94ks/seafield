@@ -10,7 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 type ImageCacheReport struct {
@@ -18,7 +18,7 @@ type ImageCacheReport struct {
 	Cluster, Owner                    [32]byte
 	Operation, Action                 string
 	Expected, RootRevision, Epoch, At uint64
-	Part                              *imagecache.Part `json:",omitempty"`
+	Part                              *images.CachePart `json:",omitempty"`
 	Signature                         []byte
 }
 
@@ -130,8 +130,8 @@ type ImageCacheWork struct {
 	Cluster, Owner                       [32]byte
 	Operation, State                     string
 	Revision, RootRevision, Epoch, Index uint64
-	Plan                                 imagecache.Plan
-	Parts                                []imagecache.Part
+	Plan                                 images.CachePlan
+	Parts                                []images.CachePart
 	References                           []uint64
 	Allowed                              bool
 }
@@ -165,8 +165,8 @@ type ImageCacheRead struct {
 	Owner   [32]byte
 	Index   uint64
 	Session access.Session
-	Query   imagecache.Query
-	Images  []imagecache.Image
+	Query   images.CacheQuery
+	Images  []images.CacheImage
 }
 type ImageCachePermit struct {
 	Node         string
@@ -181,7 +181,7 @@ func (p Policy) ImageCacheReadPermit(s state.State, caller [32]byte, at int64, q
 	if err != nil {
 		return out, err
 	}
-	if q.Owner != caller || q.Index == 0 || s.Index() < q.Index || !q.Query.Valid(true) || len(q.Images) > imagecache.MaxImages || p.currentImageCacheOwner(s, q.Query.Node, caller) != nil || p.imageCacheAuthorized(s, q.Session, at, false) != nil {
+	if q.Owner != caller || q.Index == 0 || s.Index() < q.Index || !q.Query.Valid(true) || len(q.Images) > images.CacheMaxImages || p.currentImageCacheOwner(s, q.Query.Node, caller) != nil || p.imageCacheAuthorized(s, q.Session, at, false) != nil {
 		return out, access.ErrDenied
 	}
 	refs, err := p.imageCacheReferences(s, q.Query.Node)
@@ -202,12 +202,12 @@ type ImageCacheStatus struct {
 	Schema                     uint8
 	Operation, User, State     string
 	Revision, RootRevision, At uint64
-	Plan                       imagecache.Plan
-	Parts                      []imagecache.Part
+	Plan                       images.CachePlan
+	Parts                      []images.CachePart
 	Reason                     *OperationReason `json:",omitempty"`
 }
 
-func (p Policy) ImageCacheStatus(s state.State, session access.Session, at int64, q imagecache.Query) (ImageCacheStatus, error) {
+func (p Policy) ImageCacheStatus(s state.State, session access.Session, at int64, q images.CacheQuery) (ImageCacheStatus, error) {
 	var out ImageCacheStatus
 	if !q.Valid(false) {
 		return out, access.ErrInvalid

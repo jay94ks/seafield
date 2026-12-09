@@ -6,7 +6,9 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRelatedControlPatchHasExplicitAuthorityAndOneAtomicReceipt(t *testing.T) {
@@ -163,5 +165,36 @@ func TestModuleActorAdmissionNeverGrantsLegacyRights(t *testing.T) {
 	_, _, _, created := limited.Principal(c.Actor)
 	if err != nil || denied.Code != Forbidden || created || limited.ReceiptCount() != 0 {
 		t.Fatal("module actor budget bypassed", denied, err)
+	}
+}
+
+// A reducer's Refuse is NotMet with its reason, kept in the request ledger
+// like any result, and never mistaken for a lost revision race.
+func TestRefuseIsNotMetWithReason(t *testing.T) {
+	s, _ := New("admin")
+	c := Command{Kind: Module, Actor: "admin", Epoch: 1, RequestID: "refuse", Key: "control/apps", Value: "typed"}
+	reduce := func(State, Command) (map[string][]byte, Code) { return Refuse("the root is not closed yet") }
+	n, r, e := ApplyTransactional(s, 1, c, nil, reduce, nil, nil, nil)
+	if e != nil || r.Code != NotMet || r.Reason != "the root is not closed yet" || !r.ValidReason() || r.Code.Retryable() || n.Object(c.Key).Present {
+		t.Fatal("refusal", r, e)
+	}
+	_, again, e := ApplyTransactional(n, 2, c, nil, nil, nil, nil, nil)
+	if e != nil || again != r {
+		t.Fatal("replayed refusal", again, e)
+	}
+	long := func(State, Command) (map[string][]byte, Code) { return Refuse(strings.Repeat("é", MaxRefusalReason)) }
+	c.RequestID = "long"
+	_, r, _ = ApplyTransactional(s, 1, c, nil, long, nil, nil, nil)
+	if len(r.Reason) > MaxRefusalReason || !utf8.ValidString(r.Reason) || !r.ValidReason() {
+		t.Fatal("long reason", len(r.Reason))
+	}
+	bare := func(State, Command) (map[string][]byte, Code) { return nil, NotMet }
+	c.RequestID = "bare"
+	_, r, _ = ApplyTransactional(s, 1, c, nil, bare, nil, nil, nil)
+	if r.Code != NotMet || r.Reason == "" {
+		t.Fatal("NotMet without a reason", r)
+	}
+	if !ConditionFailed.Retryable() || NotMet.Retryable() {
+		t.Fatal("retryable")
 	}
 }

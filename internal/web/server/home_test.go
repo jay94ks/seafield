@@ -88,3 +88,25 @@ func TestHomeSummaryAdmin(t *testing.T) {
 		t.Fatalf("admin tiles: %v (errors %v)", cluster, out["errors"])
 	}
 }
+
+// previousLogin is the caller's last successful login before this
+// session's: none on a first login, the earlier one after a second.
+func TestHomePreviousLogin(t *testing.T) {
+	f, _ := newFakeFixture(t)
+	fakeLogin(t, f, "alice")
+	if _, out := f.do("GET", "/api/v1/home", nil); out["previousLogin"] != nil {
+		t.Fatalf("first login has a previous one: %v", out["previousLogin"])
+	}
+	_, first := f.do("GET", "/api/v1/me/sessions", nil)
+	firstAt := first["items"].([]any)[0].(map[string]any)["at"].(string)
+	fakeLogin(t, f, "alice")
+	code, out := f.do("GET", "/api/v1/home", nil)
+	p, _ := out["previousLogin"].(map[string]any)
+	if code != 200 || p == nil || p["address"] != "127.0.0.1" || p["method"] != "password" || p["node"] != "node-a" {
+		t.Fatalf("previous login: %d %v", code, out["previousLogin"])
+	}
+	at, _ := time.Parse(time.RFC3339Nano, firstAt)
+	if int64(p["at"].(float64)) != at.Unix() {
+		t.Fatalf("previous login is not the first session: %v vs %s", p, firstAt)
+	}
+}

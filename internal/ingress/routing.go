@@ -245,6 +245,22 @@ func (b *Balancer) Update(s Backend) error {
 		delete(b.backends, s.ID)
 		ok = false
 	}
+	if s.Draining && (ok && s.Generation < old.spec.Generation || !ok && s.Generation <= b.floors[s.ID]) {
+		// An older generation listed again only to drain (a surge original
+		// the view had already let go, or one listed under another source)
+		// never serves: it retires beside the current one with no pins,
+		// instead of failing the whole listener on the floor.
+		if len(b.backends)+len(b.retiring) >= 1024 {
+			return ErrRoute
+		}
+		l, err := reconcile.NewLeases(s.Generation, s.Capacity)
+		if err != nil {
+			return err
+		}
+		l.Drain()
+		b.retiring[retireKey(s.ID, s.Generation)] = &backendState{spec: s, leases: l, healthySince: s.ObservedAt}
+		return nil
+	}
 	if ok {
 		if old.spec.Generation != s.Generation || old.spec.Capacity != s.Capacity || s.ObservedAt < old.spec.ObservedAt || old.spec.Draining && !s.Draining {
 			return ErrRoute

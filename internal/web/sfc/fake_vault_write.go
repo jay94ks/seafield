@@ -204,6 +204,10 @@ func (c *fakeConn) applyVaultWrite(op UserOperation, actor string, next uint64) 
 		}
 		fw.status = "Published"
 		w.vault[i].Revision = next
+		if fw.req.Kind == secrets.ValueWrite && w.vault[i].Kind == "object" {
+			// sfcd publishes the written keys as the Secret's keys
+			w.vault[i].Keys = slices.Clone(fw.req.Keys)
+		}
 		if fw.req.Kind == secrets.VerifierWrite {
 			w.vault[i].Protected = true
 			if fw.verifier != nil {

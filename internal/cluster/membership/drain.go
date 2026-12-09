@@ -110,3 +110,25 @@ func (d Directory) StartDrainMove(node, operation, child string) (Directory, err
 	}
 	return d, ErrMember
 }
+
+// ForgetDrains drops finished drain rows by operation so they stop using up
+// the 128 rows. Only rows with no volume move left to start (Pending == 0)
+// may go; the control layer decides which of those are finished.
+func (d Directory) ForgetDrains(operations []string) (Directory, error) {
+	if len(operations) == 0 {
+		return d, nil
+	}
+	if !d.writable() {
+		return d, ErrMember
+	}
+	n := clone(d)
+	for _, operation := range operations {
+		i := slices.IndexFunc(n.Drains, func(row Drain) bool { return row.Operation == operation })
+		if i < 0 || n.Drains[i].Pending > 0 {
+			return d, ErrMember
+		}
+		n.Drains = slices.Delete(n.Drains, i, i+1)
+	}
+	n.Revision++
+	return n, n.Validate()
+}

@@ -351,7 +351,7 @@ func verifyAutomaticMoveTarget(t *testing.T, ctx context.Context, source, target
 		}
 		binding, bound := a.Binding(deployment.ObjectRef{Key: key, Generation: stage.Result.Generation, Revision: stage.Result.Revision})
 		origin, retained := a.BindingSource(binding.Digest())
-		registeredCommand, err := registration.Command()
+		registeredCommand, err := registration.SignedCommand()
 		if err != nil || !bound || !retained || origin.Sync == nil || origin.Sync.User == nil || origin.Sync.User.Change.Action != "begin-volume-move" || !bytes.Equal(control.OperationBytes(*origin.Sync.User), control.OperationBytes(job.Origin)) || !bytes.Equal(origin.Sync.User.Signature, job.Origin.Signature) || binding.Needs().Use.RequesterKey != registration.Session.Key || stage.Command.Actor != registeredCommand.Actor {
 			t.Fatal("actual moved Task lost separate move proof/original execution and Group subject", err)
 		}

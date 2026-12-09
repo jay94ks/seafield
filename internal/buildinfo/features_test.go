@@ -34,9 +34,6 @@ func TestFeatureTableIsComplete(t *testing.T) {
 	if _, ok := NewFeatures(Table()...); !ok {
 		t.Fatal("table is not a valid set")
 	}
-	if !Own.Empty() {
-		t.Fatal("the 0.1.0 baseline announces no features", Own)
-	}
 	for _, f := range Own.List() {
 		if !f.Known() {
 			t.Fatalf("Own has %v outside the table", f)
@@ -52,7 +49,7 @@ func TestFeatureCodeAndNames(t *testing.T) {
 	if f.String() != "network-transit-v2-preview" || NetworkTransitV1.String() != "network-transit-v1" {
 		t.Fatal(f.String(), NetworkTransitV1.String())
 	}
-	if (Feature{7, 3, 1, ""}).String() != "g7-s3-v1" || (Feature{GroupNetwork, 9, 4, ""}).String() != "network-s9-v4" {
+	if (Feature{200, 3, 1, ""}).String() != "g200-s3-v1" || (Feature{GroupNetwork, 9, 4, ""}).String() != "network-s9-v4" {
 		t.Fatal("numbered names")
 	}
 	for _, c := range []struct {
@@ -63,7 +60,7 @@ func TestFeatureCodeAndNames(t *testing.T) {
 		{"network-transit-v1", NetworkTransitV1, true},
 		{"network-transit-v1-preview", Feature{1, 1, 1, "preview"}, true},
 		{"network-transit-v65535", Feature{1, 1, 65535, ""}, true},
-		{"g7-s3-v12", Feature{7, 3, 12, ""}, true},
+		{"g200-s3-v12", Feature{200, 3, 12, ""}, true},
 		{"network-s9-v4", Feature{1, 9, 4, ""}, true},
 		{"network-transit-v1-mainline", NetworkTransitV1, true},
 		{"network-transit-v65536", Feature{}, false},

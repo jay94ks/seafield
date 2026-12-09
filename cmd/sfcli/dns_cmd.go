@@ -98,6 +98,11 @@ the cluster view (every tenant and the cluster apps; a cluster reader);
 			if !q.Valid() {
 				return cli.Usagef("--node or --tenant is too long")
 			}
+			if id, err := g.node(c, s, node); err != nil {
+				return err
+			} else {
+				node = id
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			v, err := s.Client.DNSUpstreamStatus(ctx, s.Target, s.Stored.Session, q)

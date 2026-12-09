@@ -25,19 +25,20 @@ import (
 type WatchKey struct {
 	// Kind is "app", "volume", "network", "node", "tenant", "registry",
 	// "registry-maintenance" (a built-in registry's GC and prune jobs, named
-	// by the registry ID), "ingress", "dns", "certificate", "domain", "provider-account",
-	// "host-grant" (a route host decision, named "<tenant>/<host>") or
-	// "acme-responder".
+	// by the registry ID), "ingress", "dns", "certificate", "provider-account",
+	// "acme-responder", or "ingress-point" / "ingress-slot" (an ingress
+	// tree record, named by its ID; Tenant is the owner's, "" for a
+	// cluster record).
 	Kind string
 	// Tenant is the owning tenant, "" for a cluster record (a node, a
 	// member of the system network).
 	Tenant string `json:",omitempty"`
 	// Name is the record's own name in that query: the app name, the
 	// volume key, the network ID, the node ID, the tenant ID, the registry
-	// ID, the network ID of a managed DNS, the certificate ID, the domain.
+	// ID, the network ID of a managed DNS, the certificate ID.
 	// An ingress record is named by its part: "block/<id>",
-	// "balance/<app>/<route>", "drain/<app>/<node>", "gateway/<node>",
-	// "cluster-app-route/<app>" or "history".
+	// "drain/<app>/<node>", "gateway/<node>" or "history". Domains and
+	// host requests are ingress-point records.
 	Name string
 	// User is the owner of a per-user record (a node shell session): it
 	// and cluster managers hear of it.
@@ -56,7 +57,7 @@ type WatchRecords map[WatchKey][32]byte
 
 // WatchBooks is every book a change watch follows, by its root key. Managed
 // DNS is one row per network under services.ManagedDNSPrefix.
-var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, CertificatesKey, ProviderAccountsKey, VPSKey, NodeShellKey, services.ManagedDNSPrefix}
+var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, IngressTreeKey, DNSRecordsKey, CertificatesKey, ProviderAccountsKey, VPSKey, NodeShellKey, services.ManagedDNSPrefix}
 
 // WatchBookRevision is the root row revision of book: it moves with every
 // write to the book, so an unchanged revision means unchanged records. A
@@ -214,6 +215,31 @@ func (p Policy) WatchRecords(s state.State, book string) (WatchRecords, error) {
 		if !b.watchRecords(out) {
 			return nil, ErrCatalog
 		}
+	case IngressTreeKey:
+		b, err := p.IngressTree(s)
+		if err != nil {
+			return nil, err
+		}
+		for id, pt := range b.Tree.Points {
+			if !out.add(WatchKey{Kind: "ingress-point", Tenant: pt.Owner.Tenant, Name: id}, pt) {
+				return nil, ErrCatalog
+			}
+		}
+		for id, sl := range b.Tree.Slots {
+			if !out.add(WatchKey{Kind: "ingress-slot", Tenant: sl.Owner.Tenant, Name: id}, sl) {
+				return nil, ErrCatalog
+			}
+		}
+	case DNSRecordsKey:
+		b, err := p.DNSRecords(s)
+		if err != nil {
+			return nil, err
+		}
+		for name, d := range b.Docs {
+			if !out.add(WatchKey{Kind: "dns-records", Tenant: d.Owner.Tenant, Name: name}, d) {
+				return nil, ErrCatalog
+			}
+		}
 	case CertificatesKey:
 		c, err := p.Certificates(s)
 		if err != nil {
@@ -221,16 +247,6 @@ func (p Policy) WatchRecords(s state.State, book string) (WatchRecords, error) {
 		}
 		for _, e := range c.Certificates {
 			if !out.add(WatchKey{Kind: "certificate", Tenant: "", Name: e.Certificate.Metadata.ID.String()}, e) {
-				return nil, ErrCatalog
-			}
-		}
-		for _, d := range c.Domains {
-			if !out.add(WatchKey{Kind: "domain", Tenant: "", Name: d.Name}, d) {
-				return nil, ErrCatalog
-			}
-		}
-		for _, g := range c.Grants {
-			if !out.add(WatchKey{Kind: "host-grant", Tenant: g.Tenant, Name: g.Tenant + "/" + g.Host}, g) {
 				return nil, ErrCatalog
 			}
 		}
@@ -258,7 +274,7 @@ func (p Policy) WatchRecords(s state.State, book string) (WatchRecords, error) {
 			}
 		}
 		for _, x := range v.Servers {
-			if !out.add(WatchKey{Kind: "vps", Name: "server/" + x.Name}, x) {
+			if !out.add(WatchKey{Kind: "vps", Name: string("server/" + x.Name)}, x) {
 				return nil, ErrCatalog
 			}
 		}
@@ -306,17 +322,11 @@ func (b IngressManagement) watchRecords(out WatchRecords) bool {
 	for _, r := range b.Blocks {
 		add(r.Block.Tenant, "block/"+r.Block.ID, r)
 	}
-	for _, r := range b.Balances {
-		add(r.Tenant, "balance/"+r.App+"/"+r.Route, r)
-	}
 	for _, r := range b.Drains {
 		add(r.Tenant, "drain/"+r.App+"/"+r.Node, r)
 	}
 	for _, r := range b.NodeGatewaysRecords {
 		add("", "gateway/"+r.Node, r)
-	}
-	for _, r := range b.ClusterAppRoutes {
-		add("", "cluster-app-route/"+r.App, r)
 	}
 	for _, r := range b.History {
 		add(r.Tenant, "history", r)

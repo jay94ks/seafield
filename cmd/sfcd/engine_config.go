@@ -9,7 +9,6 @@ import (
 	"io"
 
 	"github.com/jay94ks/seafield/internal/config"
-	"github.com/jay94ks/seafield/internal/engineconf"
 )
 
 // runEngineConfig writes this server's engine daemon.json from node.yaml
@@ -18,7 +17,7 @@ import (
 func runEngineConfig(args []string, file string, out, diagnostic io.Writer) int {
 	f := flag.NewFlagSet("engine-config", flag.ContinueOnError)
 	f.SetOutput(diagnostic)
-	output := f.String("output", engineconf.DefaultPath, "where to write daemon.json, or - for standard output")
+	output := f.String("output", config.EngineDaemonPath, "where to write daemon.json, or - for standard output")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -33,7 +32,7 @@ func runEngineConfig(args []string, file string, out, diagnostic io.Writer) int 
 		return fail(diagnostic, err, 2)
 	}
 	if *output == "-" {
-		b, err := engineconf.Render(c.Engine, len(c.Containers.Root) > 0)
+		b, err := config.RenderEngineDaemon(c.Engine, len(c.Containers.Root) > 0)
 		if err != nil {
 			return fail(diagnostic, err, 2)
 		}
@@ -43,7 +42,7 @@ func runEngineConfig(args []string, file string, out, diagnostic io.Writer) int 
 		}
 		return 0
 	}
-	changed, err := engineconf.Write(*output, c.Engine, len(c.Containers.Root) > 0)
+	changed, err := config.WriteEngineDaemon(*output, c.Engine, len(c.Containers.Root) > 0)
 	if err != nil {
 		return fail(diagnostic, err, 1)
 	}

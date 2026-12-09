@@ -16,6 +16,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/nodestorage"
@@ -26,6 +27,12 @@ import (
 // commands, which read the current context and SFC_WALLET_PASSWORD_FILE.
 func newCLICluster(t *testing.T, ctx context.Context) (*managedNode, func(want int, args ...string) (string, string)) {
 	t.Helper()
+	return newNamedCLICluster(t, ctx, "node-a", "")
+}
+
+// newNamedCLICluster is newCLICluster on a server whose id and name differ.
+func newNamedCLICluster(t *testing.T, ctx context.Context, id, name string) (*managedNode, func(want int, args ...string) (string, string)) {
+	t.Helper()
 	root, home := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	invoke, _ := fixtureWallet(t, home)
@@ -34,7 +41,7 @@ func newCLICluster(t *testing.T, ctx context.Context) (*managedNode, func(want i
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { clear(admin.Private) })
-	m := newManagedNode(t, ctx, root, "node-a", admin)
+	m := newNamedManagedNode(t, ctx, root, id, name, admin)
 	m.EnrollAdmin(access.User{ID: "sys", Username: "operator", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: admin.Public, Enabled: true}}})
 	m.SaveContext(home, "lab", "operator")
 	profile := filepath.Join(root, "client.yaml")
@@ -117,8 +124,14 @@ func TestNodeAndClusterCommandsAgainstManagedCluster(t *testing.T) {
 	defer clear(joining.Private)
 	sfcli(2, "node", "add", "node-b", "--endpoint", "127.0.0.1:7444", "--public-key", "nothex")
 	sfcli(0, "node", "add", "node-b", "--endpoint", "127.0.0.1:7444", "--public-key", joining.Actor(), "--id", "add-node-b")
+	// A member is never registered again, with or without --replace.
+	for _, extra := range [][]string{nil, {"--replace"}} {
+		if _, errOut := sfcli(3, append([]string{"node", "add", "node-a", "--endpoint", "127.0.0.1:7445", "--public-key", joining.Actor()}, extra...)...); !strings.Contains(errOut, "already a member") || strings.Contains(errOut, "--replace") {
+			t.Fatal("member re-add", errOut)
+		}
+	}
 	out, _ = sfcli(0, "node", "invite", "node-b")
-	if inv, err := membership.DecodeInvitation([]byte(out)); err != nil || inv.Target.ID != "node-b" || inv.JoinID != "add-node-b" {
+	if inv, err := membership.DecodeInvitation([]byte(out)); err != nil || inv.Target.Name != "node-b" || !nodeid.Text(inv.Target.ID) || inv.JoinID != "add-node-b" {
 		t.Fatal("invitation", err, out)
 	}
 
@@ -128,10 +141,22 @@ func TestNodeAndClusterCommandsAgainstManagedCluster(t *testing.T) {
 	}
 	dirPath := t.TempDir()
 	sfcli(0, "node", "storage", "add", "node-a", "data", "--path", dirPath, "--tenants", "shop")
-	out, _ = sfcli(0, "node", "storage", "show", "node-a", "data", "-o", "json")
+	// The node's one-time attestation raises the root's revision. Wait for
+	// it, so the set commands below do not race it and get "revision
+	// differs" when tests run in parallel.
 	var root nodestorage.Root
-	if err := json.Unmarshal([]byte(out), &root); err != nil || root.Definition.Path != dirPath || len(root.Definition.Tenants) != 1 {
-		t.Fatal("storage show", err, out)
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		out, _ = sfcli(0, "node", "storage", "show", "node-a", "data", "-o", "json")
+		root = nodestorage.Root{}
+		if err := json.Unmarshal([]byte(out), &root); err != nil || root.Definition.Path != dirPath || len(root.Definition.Tenants) != 1 {
+			t.Fatal("storage show", err, out)
+		}
+		if root.Attestation != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("storage root was never attested", out)
+		}
 	}
 	sfcli(0, "node", "storage", "set", "node-a", "data", "--remove-tenants", "shop", "--capacity", "4GiB")
 	out, _ = sfcli(0, "node", "storage", "list", "--all", "-o", "json")
@@ -159,8 +184,9 @@ func TestNodeAndClusterCommandsAgainstManagedCluster(t *testing.T) {
 	}
 
 	// Events show the cordon. The node moves committed events into its event
-	// log every two seconds, so the event may come a little after the change.
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+	// log every two seconds, so the event may come a little after the change
+	// (later on a loaded machine running several test binaries at once).
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		if out, _ = sfcli(0, "events", "--all", "--kind", "node-cordoned", "-o", "json"); strings.Contains(out, "node-cordoned") {
 			break
 		}

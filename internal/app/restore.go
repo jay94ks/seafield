@@ -100,14 +100,12 @@ type Restored struct {
 // member of the backup is retired, and the master key is sealed to this
 // server's identity. A repeated call with the same request resumes.
 func Restore(ctx context.Context, c config.Node, b *RestoreBackup, requestID string, now time.Time) (Restored, error) {
-	if _, exists := b.directory.Entry(c.Node.ID); exists {
-		return Restored{}, fmt.Errorf("%w: the backup already has a server named %s; give this server a new name", cluster.ErrRestorePlan, c.Node.ID)
-	}
 	m := b.Manifest
 	record, err := bootstrap.PrepareRestore(c, bootstrap.Policy{Cluster: m.Cluster, Admin: m.Admin, TrustRoot: m.TrustRoot, Genesis: m.Genesis}, requestID)
 	if err != nil {
 		return Restored{}, err
 	}
+	c.Node.ID = record.Root.Self.ID
 	if record.Root.Installed.Index == 0 {
 		if err = planRestore(c, record, b, requestID, now); err != nil {
 			return Restored{}, err

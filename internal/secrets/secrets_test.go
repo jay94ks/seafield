@@ -83,16 +83,16 @@ func makeFixture(t *testing.T) fixture {
 	f.a, err = f.a.SetIssuer(c, "admin", f.a.Revision(), public(f.issuer), true)
 	f.a = mustBook(t, f.a, err)
 	for _, o := range []Object{
-		{ID: "app", Parent: "root", Kind: Group}, {ID: "common", Parent: "app", Kind: Group}, {ID: "db-admin", Parent: "app", Kind: Group, ACL: ACL{Services: []string{"db"}}},
+		{ID: "stack", Parent: "root", Kind: Group}, {ID: "common", Parent: "stack", Kind: Group}, {ID: "db-admin", Parent: "stack", Kind: Group, ACL: ACL{Services: []string{"db"}}},
 		{ID: "defaults", Parent: "root", Kind: Secret, Reference: Reference{Profile: "vault", Object: "tenant/defaults", Revision: 1, Keys: []string{"DB_HOST", "EMPTY", "Mixed"}}},
 		{ID: "runtime", Parent: "common", Kind: Secret, Reference: Reference{Profile: "vault", Object: "tenant/runtime", Revision: 1, Keys: []string{"DB_HOST", "DB_PASSWORD"}}},
-		{ID: "overrides", Parent: "app", Kind: Secret, Reference: Reference{Profile: "vault", Object: "tenant/overrides", Revision: 1, Keys: []string{"DB_HOST"}}},
+		{ID: "overrides", Parent: "stack", Kind: Secret, Reference: Reference{Profile: "vault", Object: "tenant/overrides", Revision: 1, Keys: []string{"DB_HOST"}}},
 		{ID: "root-password", Parent: "db-admin", Kind: Secret, Reference: Reference{Profile: "vault", Object: "tenant/root-password", Revision: 1, Keys: []string{"MYSQL_ROOT_PASSWORD"}}},
 	} {
 		f.t, err = f.t.Create(c, "alice", f.t.Revision(), o)
 		f.t = mustTree(t, f.t, err)
 	}
-	for _, id := range []string{"app", "common", "db-admin"} {
+	for _, id := range []string{"stack", "common", "db-admin"} {
 		f = protect(t, f, id)
 	}
 	return f
@@ -218,14 +218,14 @@ func TestSecretSourcesOrderedMergeChecksOverwrittenAncestors(t *testing.T) {
 func TestSecretSelectionDoesNotExposeRestrictedChildOrForeignRealm(t *testing.T) {
 	f := makeFixture(t)
 	u := web(f)
-	u.Sources = []string{"app"}
+	u.Sources = []string{"stack"}
 	if _, err := f.t.Plan(f.c, []Use{u}); err != access.ErrDenied {
 		t.Fatal("restricted child skipped", err)
 	}
 	u = web(f)
 	u.Sources = []string{"runtime"}
 	p := plan(t, f, u)
-	if len(p.Required) != 2 || p.Required[0].Group != "app" || p.Required[1].Group != "common" {
+	if len(p.Required) != 2 || p.Required[0].Group != "common" || p.Required[1].Group != "stack" {
 		t.Fatal("direct leaf bypassed ancestors")
 	}
 	u.Tenant = "other"
@@ -254,8 +254,8 @@ func TestSecretSelectionDoesNotExposeRestrictedChildOrForeignRealm(t *testing.T)
 func TestSecretTreeMovesReorderCyclesAndPendingSnapshot(t *testing.T) {
 	f := makeFixture(t)
 	before := encodedTree(t, f.t)
-	o, _ := f.t.Object("app")
-	n, err := f.t.Move(f.c, "alice", "app", "common", o.Revision)
+	o, _ := f.t.Object("stack")
+	n, err := f.t.Move(f.c, "alice", "stack", "common", o.Revision)
 	if err == nil || !bytes.Equal(before, encodedTree(t, n)) {
 		t.Fatal("cycle changed state")
 	}

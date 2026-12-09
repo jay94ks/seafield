@@ -102,8 +102,9 @@ func childImage(t *testing.T) []byte {
 }
 
 // TestRealBoundaryClusterAppContainerLifecycle runs on a real local Engine:
-// create and start, repair after docker rm, replace on a spec change, and
-// remove on shutdown, leaving no container or Bridge lease behind.
+// create and start, repair after docker rm, replace on a spec change, keep
+// the container across an owner restart, and remove it, leaving no
+// container or Bridge lease behind.
 func TestRealBoundaryClusterAppContainerLifecycle(t *testing.T) {
 	if os.Getenv("SFC_CLUSTERAPP_NATIVE") != "1" || os.Geteuid() != 0 {
 		t.Skip("set SFC_CLUSTERAPP_NATIVE=1 and run as root with a disposable local Engine at /var/run/docker.sock (CGO_ENABLED=0)")
@@ -156,11 +157,12 @@ func TestRealBoundaryClusterAppContainerLifecycle(t *testing.T) {
 	})
 	bridges := &fakeBridges{id: net.ID, name: "sfc-clusterapp-test", consumers: map[string]bool{}}
 	data := t.TempDir()
-	o, err := OpenOwner(filepath.Join(t.TempDir(), "journal.db"), c, bridges)
+	journal := filepath.Join(t.TempDir(), "journal.db")
+	o, err := OpenOwner(journal, c, bridges)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer o.Close()
+	defer func() { o.Close() }()
 
 	spec := ContainerSpec{Schema: 1, App: Web, Image: loaded.ID, Digest: digest.String(), Bridge: "bridge/key", BridgeGeneration: 3, Address: address, User: "10001:10001", Cmd: []string{"-listen", ":8080"}, Env: []string{"A=1"}, Binds: []Bind{{Source: data, Target: "/data"}}}
 	running := func(step string) Status {
@@ -231,14 +233,29 @@ func TestRealBoundaryClusterAppContainerLifecycle(t *testing.T) {
 		t.Fatal("old generation still holds its Bridge lease", held)
 	}
 
-	if err = o.Shutdown(ctx); err != nil {
+	// sfcd stops and starts again: the container keeps running, and the
+	// next owner on the same journal keeps it for the same spec.
+	if err = o.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if kept := running("after close"); kept.ID != replaced.ID {
+		t.Fatal("close took the container down")
+	}
+	if o, err = OpenOwner(journal, c, bridges); err != nil {
+		t.Fatal(err)
+	}
+	if err = o.Set(ctx, Web, &next); err != nil || running("reopen").ID != replaced.ID {
+		t.Fatal("restart replaced an unchanged container", err)
+	}
+
+	if err = o.Set(ctx, Web, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := o.Status(ctx, Web); ok || err != nil {
-		t.Fatal("container left after shutdown", err)
+		t.Fatal("container left after removal", err)
 	}
 	if held := bridges.held(); len(held) != 0 {
-		t.Fatal("lease left after shutdown", held)
+		t.Fatal("lease left after removal", held)
 	}
 
 	// docker rmi: the next Set says the image is gone, so sfcd loads it again.

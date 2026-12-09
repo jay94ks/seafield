@@ -164,12 +164,37 @@ type homeError struct {
 	Message string `json:"message,omitempty"`
 }
 
+// homePreviousLogin: the caller's last successful login before the one
+// this session came from, shown on the board for security.
+type homePreviousLogin struct {
+	At      int64  `json:"at"`
+	Address string `json:"address"`
+	Client  string `json:"client,omitempty"`
+	Method  string `json:"method"`
+	Node    string `json:"node"`
+}
+
 type homeView struct {
-	Cluster homeCluster  `json:"cluster"`
-	Tenants []homeTenant `json:"tenants"`
-	Alarms  *homeAlarms  `json:"alarms"`
-	Errors  []homeError  `json:"errors"`
-	AsOf    string       `json:"asOf"`
+	Cluster       homeCluster        `json:"cluster"`
+	Tenants       []homeTenant       `json:"tenants"`
+	Alarms        *homeAlarms        `json:"alarms"`
+	PreviousLogin *homePreviousLogin `json:"previousLogin"`
+	Errors        []homeError        `json:"errors"`
+	AsOf          string             `json:"asOf"`
+}
+
+// homePreviousLoginOf picks, from the newest page of the caller's login
+// records, the newest successful one that is not this session's. Older
+// than one page counts as none.
+func homePreviousLoginOf(p sfc.LoginPage, current string) *homePreviousLogin {
+	for _, x := range p.Items {
+		if !x.OK || x.Session == "" || x.Session == current {
+			continue
+		}
+		l := loginRowOf(x)
+		return &homePreviousLogin{At: x.At / 1000, Address: l.Address, Client: l.Client, Method: l.Method, Node: l.Node}
+	}
+	return nil
 }
 
 func homeState(problem bool) string {
@@ -268,6 +293,9 @@ func homeNodeTiles(rows []summaryView, admin bool) (*homeNodes, *homeResources) 
 	res := &homeResources{}
 	cpuSum, cpuN := 0.0, 0
 	for _, n := range rows {
+		if nodeLeft(n.State) {
+			continue // a removed node is not counted (qa4: retired jay1 in 4 / 6)
+		}
 		if n.State == "ready" {
 			ready++
 		} else {
@@ -297,7 +325,7 @@ func homeNodeTiles(rows []summaryView, admin bool) (*homeNodes, *homeResources) 
 	}
 	nodes := &homeNodes{State: homeState(warnings > 0)}
 	if admin {
-		total := len(rows)
+		total := res.Nodes
 		nodes.Ready, nodes.Total, nodes.Warnings, nodes.FirstReason = &ready, &total, &warnings, first
 	}
 	return nodes, res
@@ -306,7 +334,7 @@ func homeNodeTiles(rows []summaryView, admin bool) (*homeNodes, *homeResources) 
 func homeConsensusTile(st sfc.RaftStatus, admin bool, now time.Time) *homeConsensus {
 	v := newRaftView(st)
 	stale := v.Stale || v.ObservedAt == 0 || now.Unix()-v.ObservedAt > homeConsensusStale
-	out := &homeConsensus{State: homeState(v.RespondingVoters < v.Quorum || stale)}
+	out := &homeConsensus{State: homeState(!v.QuorumHeld || stale)}
 	if admin {
 		out.Responding, out.Voters, out.Leader, out.AppliedAt = &v.RespondingVoters, &v.Voters, v.Leader, v.ObservedAt
 	}
@@ -394,7 +422,7 @@ func homeVPSTile(st control.VPSStatus, admin bool) *homeVPS {
 			problem = true
 		}
 		if top == nil || p > top.Percent {
-			top = &homeVPSTop{Name: v.Name, Percent: p}
+			top = &homeVPSTop{Name: string(v.Name), Percent: p}
 		}
 	}
 	out := &homeVPS{State: homeState(problem)}
@@ -466,10 +494,7 @@ func homeTenantCard(ctx context.Context, c sfc.Conn, t sfc.TenantView, names map
 	out.Usage = usage
 	out.State = homeState(out.Problems > 0)
 	if last != nil {
-		by := last.Operation.Submitter
-		if n := names[by]; n != "" {
-			by = n
-		}
+		by := submitterName(names, last.Operation.Submitter)
 		out.LastChange = &homeChange{What: last.App, Version: last.Revision, Kind: "deploy", Status: last.Operation.Status,
 			Failed: last.Operation.Failed, At: int64(last.Operation.CompletedAt), By: by}
 	}
@@ -642,6 +667,14 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request, ws *webSessi
 				card = homeTenant{ID: t.ID, Role: string(t.Role), State: "problem"}
 			}
 			h.Tenants = append(h.Tenants, card)
+		}
+		if p, err := c.LoginRecords(ctx, ""); err != nil {
+			if err := fail("previousLogin", err); err != nil {
+				return h, err
+			}
+		} else {
+			me, _ := c.Session()
+			h.PreviousLogin = homePreviousLoginOf(p, me.ID)
 		}
 		if a, err := s.homeAlarmsFor(ws.user.ID, lang, now); err != nil {
 			h.Errors = append(h.Errors, homeError{Section: "alarms", Code: "internal", Message: err.Error()})

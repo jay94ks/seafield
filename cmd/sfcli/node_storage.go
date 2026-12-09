@@ -129,6 +129,9 @@ func nodeStorageListCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			if all {
@@ -193,6 +196,10 @@ func nodeStorageShowCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			// NODE may be a name: the storage pages and records hold ids.
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			l, err := readStorage(ctx, s, node)
@@ -227,6 +234,9 @@ func nodeStorageSpaceCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			l, err := readStorage(ctx, s, node)
@@ -238,14 +248,20 @@ func nodeStorageSpaceCommand(g *globals) *cli.Command {
 				if root.Closed != nil {
 					continue
 				}
-				if root.Attestation == nil || root.Draining {
+				if root.Draining {
 					return fmt.Errorf("storage %s/%s is %s; space needs every directory ready", root.Definition.Node, root.Definition.ID, storageState(root))
 				}
 				reply, err := s.Client.NodeStorageSpace(ctx, s.Target, s.Stored.Session, control.NodeStorageSelection{Node: root.Definition.Node, ID: root.Definition.ID})
+				if err != nil && root.Attestation == nil {
+					return fmt.Errorf("storage %s/%s is %s; space needs every directory ready", root.Definition.Node, root.Definition.ID, storageState(root))
+				}
 				if err != nil {
 					return err
 				}
-				if reply.Revision != l.Revision || reply.RootRevision != l.RootRevision || reply.Space.Root != root.Reference(s.Client.Cluster) || !reply.Space.Directory.MatchesOriginal(root.Attestation.Directory) {
+				if p := reply.Space.Problem; p != nil {
+					return fmt.Errorf("storage %s/%s on %s cannot be read: %s (%s)", root.Definition.Node, root.Definition.ID, root.Definition.Node, p.Code, storageProblemText(p.Code))
+				}
+				if root.Attestation == nil || reply.Revision != l.Revision || reply.RootRevision != l.RootRevision || reply.Space.Root != root.Reference(s.Client.Cluster) || !reply.Space.Directory.MatchesOriginal(root.Attestation.Directory) {
 					return errors.New("storage changed while space was read; try again")
 				}
 				samples = append(samples, reply.Space)
@@ -257,6 +273,25 @@ func nodeStorageSpaceCommand(g *globals) *cli.Command {
 			return cli.Print(c.Out, g.output.Format(), pools, nil)
 		},
 	}
+}
+
+// storageProblemText is one line for a nodestorage Problem code.
+func storageProblemText(code string) string {
+	switch code {
+	case nodestorage.ProblemPathMissing:
+		return "the directory does not exist on the node; create it or remove this storage"
+	case nodestorage.ProblemNotDirectory:
+		return "the path is a file, not a directory"
+	case nodestorage.ProblemSymlink:
+		return "the path goes through a symbolic link or another filesystem; give the real directory"
+	case nodestorage.ProblemPermission:
+		return "sfcd may not open the directory"
+	case nodestorage.ProblemUnsupported:
+		return "the filesystem is not supported (ext4 is)"
+	case nodestorage.ProblemChanged:
+		return "the directory is not the one that was registered (replaced or remounted)"
+	}
+	return "the node's check failed; see 'sfcli node logs NODE'"
 }
 
 // storageTenants parses --tenants a,b into a sorted unique list.
@@ -339,6 +374,25 @@ func nodeStorageAddCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			// NODE may be a name: the storage pages and records hold ids.
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			// The cluster refuses a clash only as a changed record; say why
+			// before sending (lab 2026-12-02: a directory inside default).
+			ctx, cancel := g.Deadline(c)
+			current, err := readStorage(ctx, s, node)
+			cancel()
+			if err != nil {
+				return err
+			}
+			definition := nodestorage.Definition{Node: node, ID: name, Path: path}
+			switch code, other := nodestorage.AddConflict(current.Roots, definition); code {
+			case "NODE_STORAGE_NAME_TAKEN":
+				return fmt.Errorf("%s: node %s already has storage %s (%s)", code, node, name, other.Definition.Path)
+			case "NODE_STORAGE_OVERLAP":
+				return fmt.Errorf("%s: %s overlaps storage %s (%s) on node %s; storage directories cannot be inside one another", code, path, other.Definition.ID, other.Definition.Path, node)
+			}
 			return g.apply(c, s, change{Summary: "node storage add " + node + " " + name, ID: f.id.Get(), Action: "add-node-storage",
 				Payload: nodestorage.Definition{Node: node, ID: name, Path: path, Tenants: list, AllTenants: allTenants, CapacityBytes: limit}}, false)
 		},
@@ -403,6 +457,11 @@ what its fixed volumes already reserve is refused.`,
 				return err
 			}
 			defer s.Close()
+			// NODE may be a name: the storage pages and records hold ids.
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			q.Node = node
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			l, err := readStorage(ctx, s, node)
@@ -445,6 +504,10 @@ directory cannot be the default, and draining one clears it.`,
 				return err
 			}
 			defer s.Close()
+			// NODE may be a name: the storage pages and records hold ids.
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			l, err := readStorage(ctx, s, node)
@@ -482,6 +545,10 @@ func nodeStorageSelectCommand(g *globals, verb, short, action string) *cli.Comma
 				return err
 			}
 			defer s.Close()
+			// NODE may be a name: the storage pages and records hold ids.
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			l, err := readStorage(ctx, s, node)

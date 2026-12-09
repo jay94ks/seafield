@@ -32,7 +32,7 @@ type routeAdmissionPhase struct {
 	ElapsedMillis int64
 }
 
-// Peer IO is deliberately outside routeMu. Two nodes may simultaneously read
+// Peer IO is deliberately outside routes.mu. Two nodes may simultaneously read
 // and confirm each other's original owner records without taking both locks.
 func (r *Runtime) callRouteFlow(ctx context.Context, peer services.ReferenceConsumer, request routeFlowRequest) (routeFlowReply, error) {
 	raw, err := json.Marshal(request)
@@ -89,9 +89,9 @@ func (r *Runtime) admitRoutePacket(ctx context.Context, reference [32]byte, pack
 		value := &routeAdmissionObservation{Reference: reference, Stage: stage, StartedAt: started.UnixNano(), ElapsedMillis: time.Since(started).Milliseconds(), Phases: append([]routeAdmissionPhase(nil), phases...)}
 		if cause != nil {
 			value.Error = cause.Error()
-			r.routeAdmissionError.Store(value)
+			r.routes.admissionError.Store(value)
 		}
-		r.routeAdmission.Store(value)
+		r.routes.admission.Store(value)
 	}
 	phase := func(name string) {
 		stage = name
@@ -137,10 +137,10 @@ func (r *Runtime) admitRoutePacket(ctx context.Context, reference [32]byte, pack
 		}
 		return schema.Decode[routeFlowReply](raw)
 	}
-	r.routeMu.Lock()
+	r.routes.mu.Lock()
 	gate := r.routeGate(reference)
 	localFirst := gate.localRefreshFirst(r.Identity.Public, packet)
-	r.routeMu.Unlock()
+	r.routes.mu.Unlock()
 	sourceSide := work.Reference.Route.Side == work.Reference.Route.Policy.Source.Tenant
 	var local, peer routeFlowReply
 	var peerErr error
@@ -206,8 +206,8 @@ func (r *Runtime) admitRoutePacket(ctx context.Context, reference [32]byte, pack
 		return errors.New("destination omitted its original flow receipt")
 	}
 	phase("source-authority")
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
 	view, projection, current, err := r.readRouteAdmissionAuthority(ctx, authority, peerWire)
 	if err != nil {
 		return err
@@ -242,8 +242,8 @@ func (r *Runtime) admitRoutePacket(ctx context.Context, reference [32]byte, pack
 }
 
 func (r *Runtime) prepareRouteFlow(ctx context.Context, authority routeAdmissionAuthority, peerOwner [32]byte, peer, local services.RouteNativeProof, packet []byte) (services.RouteFlow, services.RouteFlowReceipt, error) {
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
 	var flow services.RouteFlow
 	var receipt services.RouteFlowReceipt
 	view, projection, work, err := r.readRouteAdmissionAuthority(ctx, authority, peerOwner)

@@ -11,8 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/enginedns"
-	"github.com/jay94ks/seafield/internal/engineevents"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -49,15 +48,15 @@ func TestUpstreamDNSEventsKeepPlacedResults(t *testing.T) {
 	r := &Runtime{upstreamLog: store}
 	h := r.upstreamDNSEvents()
 	ev := func(key, result string) events.Message {
-		attrs := enginedns.Result{Upstream: "1.1.1.1:53", Result: result, RTTms: 5, Count: 2}.Attributes()
+		attrs := engine.DNSResult{Upstream: "1.1.1.1:53", Result: result, RTTms: 5, Count: 2}.Attributes()
 		attrs["org.sfc.key"] = key
-		return events.Message{Type: events.ContainerEventType, Action: enginedns.Action, Actor: events.Actor{ID: "c1", Attributes: attrs}}
+		return events.Message{Type: events.ContainerEventType, Action: engine.DNSAction, Actor: events.Actor{ID: "c1", Attributes: attrs}}
 	}
-	for _, m := range []events.Message{ev("workload/task/shop/api/web", enginedns.Timeout), ev("unknown", enginedns.Timeout)} {
+	for _, m := range []events.Message{ev("workload/task/shop/api/web", engine.DNSTimeout), ev("unknown", engine.DNSTimeout)} {
 		if !h.Wants(m) {
 			t.Fatal("handler must want seafield.dns")
 		}
-		if err := h.Handle(t.Context(), engineevents.Record{Event: m}); err != nil {
+		if err := h.Handle(t.Context(), engine.EventsRecord{Event: m}); err != nil {
 			t.Fatal(err)
 		}
 	}

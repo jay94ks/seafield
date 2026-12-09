@@ -89,6 +89,7 @@ func (p Policy) moveResourceReads(s state.State, j VolumeMove) ([]VolumeMoveReso
 		}
 		return add(VolumeMoveResourceRead{Key: source.Key, Kind: kind, Node: node, Owner: owner, Source: source, Spec: spec})
 	}
+	var objects map[string]state.Object
 	for _, step := range b.Steps() {
 		if step.Owner == ([32]byte{}) {
 			continue
@@ -107,7 +108,14 @@ func (p Policy) moveResourceReads(s state.State, j VolumeMove) ([]VolumeMoveReso
 			if err := addNative("native-bridge", ref.Node, ref.Owner, ref.Source, ref.Spec); err != nil {
 				return nil, err
 			}
-			for _, dependency := range ref.ManagedSources {
+			if objects == nil {
+				objects = s.Objects("")
+			}
+			held, err := ref.HeldSources(objects)
+			if err != nil {
+				return nil, ErrCatalog
+			}
+			for _, dependency := range held {
 				identity, e := tenancy.ParseSourceIdentity(dependency.Source.Key)
 				managed, found := projection.ManagedSources[dependency.Source.Key]
 				if e != nil || !found || managed.Network.Tenant != b.Scope().Tenant || managed.Network.Node != identity.Node {

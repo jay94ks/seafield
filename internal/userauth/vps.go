@@ -3,8 +3,12 @@
 package userauth
 
 import (
+	"errors"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"github.com/jay94ks/seafield/internal/vps"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"context"
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -59,6 +63,11 @@ var _ = define(api.VPSMethod, true, func(ctx context.Context, s Service, view cl
 			return api.VPSReply{}, "unavailable"
 		}
 		offer, err := s.VPSOfferReader(ctx, session, *q.Offer)
+		var refused *vps.Refused
+		if errors.As(err, &refused) {
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseProviderRefused, Reason: clipReason(refused.Reason)})
+			return api.VPSReply{}, refuse("unavailable", refused.Class)
+		}
 		if err != nil {
 			return api.VPSReply{}, "unavailable"
 		}
@@ -74,5 +83,49 @@ var _ = define(api.VPSMethod, true, func(ctx context.Context, s Service, view cl
 		}
 		reply.Status = &status
 	}
+	if q.Logs != nil {
+		if !q.Logs.Valid() {
+			return api.VPSReply{}, "invalid"
+		}
+		if s.VPSLogsReader == nil {
+			return api.VPSReply{}, "unavailable"
+		}
+		logs, err := s.VPSLogsReader(ctx, session.User, *q.Logs)
+		if err != nil {
+			return api.VPSReply{}, "unavailable"
+		}
+		if logs.Error != "" {
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseProviderRefused, Reason: clipReason("vps logs: " + logs.Error)})
+			return api.VPSReply{}, "unavailable"
+		}
+		reply.Logs = &logs
+	}
 	return reply, "ok"
 })
+
+// QueryVPSLogs asks target to have the leader read a VPS server's sfcd log
+// over SSH (system administrators).
+func (c Client) QueryVPSLogs(ctx context.Context, target sfcp.Peer, session access.Session, q control.VPSLogsQuery) (control.VPSLogs, error) {
+	if !q.Valid() {
+		return control.VPSLogs{}, sfcp.ErrAdmission
+	}
+	r, err := call(ctx, c, target, session, api.VPSMethod, control.VPSQuery{Logs: &q})
+	if err != nil {
+		return control.VPSLogs{}, err
+	}
+	if r.Logs == nil || r.Logs.Name != q.Name {
+		return control.VPSLogs{}, sfcp.ErrFrame
+	}
+	return *r.Logs, nil
+}
+
+// clipReason keeps a refusal reason within api.MaxRefusalReason bytes, on
+// one line.
+func clipReason(s string) string {
+	s = strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+	for len(s) > api.MaxRefusalReason {
+		_, n := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-n]
+	}
+	return s
+}

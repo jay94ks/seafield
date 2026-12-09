@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -19,6 +20,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 )
 
 type managedInstallation struct {
@@ -35,9 +37,12 @@ type Initialized struct {
 // Initialize performs a real N1/Q1 init. The local lifecycle intent precedes
 // the first Raft bootstrap; no user/tenant/network/app is created implicitly.
 func Initialize(ctx context.Context, c config.Node, admin [32]byte, operation string) (Initialized, error) {
-	if _, err := bootstrap.PrepareInit(c, admin, operation); err != nil {
+	prepared, err := bootstrap.PrepareInit(c, admin, operation)
+	if err != nil {
 		return Initialized{}, err
 	}
+	// The id is the cluster's, given by the install record.
+	c.Node.ID = prepared.Root.Self.ID
 	r, err := Open(c)
 	if err != nil {
 		return Initialized{}, err
@@ -77,11 +82,25 @@ func (r *Runtime) InstallConfiguration(ctx context.Context) (bootstrap.Record, e
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	var lastWait error = cluster.ErrRecovering
+	// A restarted node refuses peer requests until this proof (SFCP
+	// starting), which holds its TUN paths, key reads and ingress
+	// backends: say how long it took and what it waited for.
+	started := time.Now()
+	waits := startupWaits{}
 	interrupted := func() error {
 		return fmt.Errorf("configuration installation waiting for %v: %w", lastWait, ctx.Err())
 	}
 	for {
 		installed, err := r.Engine().InstalledConfiguration(ctx, r.installation.record.Root.Intent == lifecycle.Init && r.installation.record.Root.Installed.Index == 0)
+		if err == nil {
+			// A start that restores the stop snapshot has no log suffix to
+			// replay, so its FSM is ready before any leader contact. Keep
+			// "started" meaning a leader is known, as replay used to imply:
+			// a write right after start must not race the election.
+			if _, leader := r.Engine().Leader(); leader == "" {
+				err = fmt.Errorf("%w: no leader known yet", cluster.ErrRecovering)
+			}
+		}
 		if err == nil {
 			view, directory, readErr := r.members(ctx, false)
 			if readErr != nil {
@@ -126,6 +145,9 @@ func (r *Runtime) InstallConfiguration(ctx context.Context) (bootstrap.Record, e
 					record, err := bootstrap.Install(r.installation.config, configuration, installed.AppliedIndex)
 					if err == nil {
 						r.Mesh.SetStarting(false)
+						if took := time.Since(started); took >= startupWaitLogged {
+							logsub.Infof(logsub.Engine, "configuration installation proven after %s (peer requests were refused until now); waited for: %s", took.Round(time.Millisecond), waits.summary(started))
+						}
 					}
 					return record, err
 				}
@@ -134,10 +156,22 @@ func (r *Runtime) InstallConfiguration(ctx context.Context) (bootstrap.Record, e
 		if ctx.Err() != nil {
 			return bootstrap.Record{}, interrupted()
 		}
+		if errors.Is(err, raft.ErrRaftShutdown) {
+			// The FSM stopped Raft while it replayed (an entry that uses a
+			// feature this build lacks, upgrades.md 3-4): say that, not
+			// "raft is already shutdown". The failure follows the shutdown.
+			select {
+			case fatal := <-r.Engine().Failure():
+				return bootstrap.Record{}, fatal
+			case <-time.After(10 * time.Second):
+			case <-ctx.Done():
+			}
+		}
 		if !errors.Is(err, cluster.ErrRecovering) && !errors.Is(err, raft.ErrNotLeader) && !errors.Is(err, raft.ErrLeadershipLost) {
 			return bootstrap.Record{}, err
 		}
 		lastWait = err
+		waits.note(err)
 		select {
 		case <-ctx.Done():
 			return bootstrap.Record{}, interrupted()
@@ -221,4 +255,54 @@ func installationIdentityReady(root lifecycle.Root, directory membership.Directo
 		return errors.New("configuration installation identity lineage mismatch")
 	}
 	return nil
+}
+
+// startupWaitLogged: a configuration installation proof slower than this
+// is logged with what it waited for.
+const startupWaitLogged = 2 * time.Second
+
+// startupWaits keeps, per kind of wait (its text with numbers dropped),
+// when it was first and last seen.
+type startupWaits struct {
+	order []string
+	first map[string]time.Time
+	last  map[string]time.Time
+}
+
+func (w *startupWaits) note(err error) {
+	if err == nil {
+		return
+	}
+	key := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return -1
+		}
+		return r
+	}, err.Error())
+	if len(key) > 200 {
+		key = key[:200]
+	}
+	now := time.Now()
+	if w.first == nil {
+		w.first, w.last = map[string]time.Time{}, map[string]time.Time{}
+	}
+	if _, seen := w.first[key]; !seen {
+		if len(w.order) >= 8 {
+			return
+		}
+		w.order = append(w.order, key)
+		w.first[key] = now
+	}
+	w.last[key] = now
+}
+
+func (w *startupWaits) summary(started time.Time) string {
+	if len(w.order) == 0 {
+		return "nothing (one slow read)"
+	}
+	parts := make([]string, 0, len(w.order))
+	for _, key := range w.order {
+		parts = append(parts, fmt.Sprintf("%q from +%s to +%s", key, w.first[key].Sub(started).Round(10*time.Millisecond), w.last[key].Sub(started).Round(10*time.Millisecond)))
+	}
+	return strings.Join(parts, "; ")
 }

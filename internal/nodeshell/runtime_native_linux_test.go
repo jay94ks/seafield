@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -145,12 +145,8 @@ func nodeShellRuntimeNativeAssertions(t *testing.T, ctx context.Context) {
 		keys[name] = key
 		defer clear(key.Private)
 	}
-	packet, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint := packet.LocalAddr().String()
-	_ = packet.Close()
+	endpoint := sfcptest.Port(t)
+	var err error
 	nodeConfig := filepath.Join(root, "node.yaml")
 	configText := fmt.Sprintf("version: 1\nid: node-a\nlisten: '%s'\ndata: %s/state\nsocket: %s/sfcdp.sock\n", endpoint, root, root)
 	if err = os.WriteFile(nodeConfig, []byte(configText), 0600); err != nil {

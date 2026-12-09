@@ -2,11 +2,11 @@
 
 // 범위 주소(/c/…, /t/{테넌트}/…)를 화면 상태와 잇는다 (캔버스 v2 Shell).
 import { createContext, useCallback, useContext, useEffect } from 'react';
-import { Link, Navigate, Outlet, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth, useSession } from '../auth/session';
-import { isV1Path, toV1, toV2 } from '../lib/scopePaths';
-import { PageHeader } from '../components/ui';
-import { Empty } from '../components/states';
+import { isV1Path, OPEN_SCOPE_EVENT, toV1, toV2 } from '../lib/scopePaths';
+import { ErrorScreen } from '../components/ErrorScreen';
+import http404 from '../assets/brand/http/404.webp';
 import { tr } from '../i18n';
 
 /** 지금 주소를 v1 주소로. 화면 안에서 "지금 어느 탭인가"를 v1 주소로 판단하는 곳에 쓴다 */
@@ -30,7 +30,7 @@ export function TenantScope() {
   useEffect(() => {
     if (allowed && want && want !== tenant) setTenant(want);
   }, [allowed, want, tenant, setTenant]);
-  if (!allowed) return <Nothing title={tr('없는 테넌트')} what={tr('이 테넌트가 없거나 구성원이 아닙니다.')} />;
+  if (!allowed) return <NoTenant name={want} />;
   if (want !== tenant) return null;
   return <Outlet />;
 }
@@ -60,14 +60,68 @@ export function NodesHome({ full, shell }: { full: JSX.Element; shell: JSX.Eleme
   return useShellOnly() ? shell : full;
 }
 
-function Nothing({ title, what }: { title: string; what: string }) {
+// 오류 화면 ① ② ③ (캔버스 v2 '공통 · 오류 화면'). 위쪽 막대와 왼쪽 메뉴는 그대로 두고 본문 자리에 그린다.
+
+/** ① 없는 화면 */
+function NotFound({ path }: { path: string }) {
+  const navigate = useNavigate();
   return (
-    <>
-      <PageHeader title={title} />
-      <Empty kind="scope" title={title} action={<Link to="/" className="btn sm">{tr('대시보드로')}</Link>}>
-        {what}
-      </Empty>
-    </>
+    <ErrorScreen
+      code="404"
+      image={http404}
+      title={tr('없는 화면이에요')}
+      why={path}
+      actions={
+        <>
+          <Link to="/" className="btn primary">{tr('대시보드로')}</Link>
+          <button type="button" className="btn" onClick={() => navigate(-1)}>{tr('뒤로')}</button>
+        </>
+      }
+    >
+      {tr('주소가 바뀌었거나 지워진 화면입니다. 왼쪽 메뉴에서 찾거나 대시보드로 가세요.')}
+    </ErrorScreen>
+  );
+}
+
+/** ② 없는 테넌트. 없음과 권한 없음을 같은 문구로 보여 이름이 있는지 알리지 않는다 */
+function NoTenant({ name }: { name: string }) {
+  const session = useSession();
+  // 위쪽 범위 메뉴는 고를 것이 있을 때만 열린다(TopBar ScopeButton과 같은 조건)
+  const shellOnly = useShellOnly();
+  const canPick = session.user.systemAdmin || shellOnly || session.tenants.length > 1;
+  return (
+    <ErrorScreen
+      code="404"
+      image={http404}
+      title={tr('테넌트 ‘{name}’을 열 수 없어요', { name })}
+      why={`/t/${name}`}
+      actions={
+        <>
+          {canPick && (
+            <button type="button" className="btn primary" onClick={() => window.dispatchEvent(new Event(OPEN_SCOPE_EVENT))}>
+              {tr('범위 바꾸기')}
+            </button>
+          )}
+          <Link to="/" className={canPick ? 'btn' : 'btn primary'}>{tr('대시보드로')}</Link>
+        </>
+      }
+    >
+      {tr('없는 테넌트이거나 볼 권한이 없습니다. 위쪽 범위 버튼에서 다른 테넌트를 고르세요.')}
+    </ErrorScreen>
+  );
+}
+
+/** ③ 속한 테넌트 없음. 코드 없이 그림과 안내만, 테넌트 만들기는 시스템 관리자에게만 */
+function NoTenants() {
+  const session = useSession();
+  return (
+    <ErrorScreen
+      title={tr('아직 속한 테넌트가 없어요')}
+      size={180}
+      actions={session.user.systemAdmin ? <Link to="/c/tenants" className="btn primary">{tr('클러스터 › 테넌트 만들기')}</Link> : undefined}
+    >
+      {tr('테넌트 관리자에게 구성원으로 넣어 달라고 요청하세요.')}
+    </ErrorScreen>
   );
 }
 
@@ -75,10 +129,17 @@ function Nothing({ title, what }: { title: string; what: string }) {
 export function V1Redirect() {
   const loc = useLocation();
   const { tenant, session } = useAuth();
+  // 웹 데몬 알림이 작업을 /ops/{id}로 가리킨다(검수 5회차 #4). 작업 기록에서 그 줄을 연다.
+  const op = /^\/ops\/([^/]+)\/?$/.exec(loc.pathname);
+  if (op) {
+    const admin = !!session?.user.systemAdmin;
+    const to = tenant ? toV2('/system/ops', { tenant, admin }) : admin ? '/c/log' : undefined;
+    if (to) return <Navigate to={`${to}?focus=${encodeURIComponent(decodeURIComponent(op[1]))}`} state={loc.state} replace />;
+  }
   if (isV1Path(loc.pathname)) {
     const to = toV2(loc.pathname, { tenant, admin: !!session?.user.systemAdmin });
     if (to) return <Navigate to={to + loc.search + loc.hash} state={loc.state} replace />;
-    return <Nothing title={tr('테넌트가 없습니다')} what={tr('이 화면은 테넌트 안에서 엽니다. 테넌트 구성원이 되면 볼 수 있습니다.')} />;
+    return <NoTenants />;
   }
-  return <Nothing title={tr('없는 화면')} what={tr('주소를 확인해 주세요.')} />;
+  return <NotFound path={loc.pathname} />;
 }

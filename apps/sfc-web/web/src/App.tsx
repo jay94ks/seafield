@@ -6,6 +6,9 @@ import { AppShell } from './layout/AppShell';
 import { LoginPage } from './pages/Login';
 import { LoginInvitePage } from './pages/LoginInvite';
 import { DashboardPage } from './pages/Dashboard';
+import { HomePage } from './pages/Home';
+import { usePhone } from './lib/viewport';
+import { MHome } from './mobile/MHome';
 import { AccountPage } from './pages/Account';
 import { ServersPage, ConsensusPage } from './pages/Servers';
 import { ClusterAppsPage } from './pages/ClusterApps';
@@ -22,6 +25,9 @@ import { AppContainerPage } from './pages/AppContainer';
 import { AppDetailPage } from './pages/AppDetail';
 import { IncidentPolicyPage, IncidentsPage } from './pages/Incidents';
 import { IncidentGuidePage } from './pages/IncidentGuide';
+import { AutoDeployRoute } from './pages/AutoDeploy';
+import { ClusterFirewallPage } from './pages/ClusterPolicy';
+import { BackupStoresPage, WebBackupPage } from './pages/ClusterBackup';
 import { IncidentHooksPage } from './pages/IncidentHooks';
 import { NetworkRoutesPage, NetworksPage, VolumesPage } from './pages/Shared';
 import { NetworkBridgesPage } from './pages/Bridges';
@@ -29,6 +35,7 @@ import { NetworkDnsPage } from './pages/NetworkDns';
 import { NetworkUpstreamsPage } from './pages/NetworkUpstreams';
 import { NetworkUpstreamFailuresPage } from './pages/NetworkUpstreamStatus';
 import { NetworkEgressPage } from './pages/NetworkEgress';
+import { ClusterExternalRegistriesPage, ClusterRegistriesPage, ClusterSharedImagesPage } from './pages/ClusterRegistries';
 import { VaultPage } from './pages/Vault';
 import { LifecyclePage } from './pages/Lifecycle';
 import { NetworkChangePage } from './pages/NetworkChange';
@@ -40,6 +47,8 @@ import { OpsChangesPage } from './pages/OpsChanges';
 import { OperationsPage } from './pages/Operations';
 import { NotificationsPage, NotifyPrefsPage } from './pages/Notifications';
 import { WebSettingsPage } from './pages/WebSettings';
+import { ProvidersPage } from './pages/Providers';
+import { AccessPolicyPage } from './pages/AccessPolicy';
 import { AuditPage } from './pages/Audit';
 import { OpsTrashPage } from './pages/OpsTrash';
 import { ClusterScope, NodesHome, TenantScope, V1Redirect } from './layout/Scope';
@@ -52,14 +61,22 @@ import { CertDetailPage } from './pages/CertDetail';
 import { AiSettingsPage } from './pages/AiSettings';
 import { AiMcpPage } from './pages/AiMcp';
 import { CoordinatorListPage, CoordinatorPage } from './pages/CoordinatorFull';
-import { MoreGroupPage, MorePage } from './mobile/More';
+import { ApprovalsPage } from './pages/Approvals';
 import { MKeySetupPage } from './mobile/MLogin';
+import { RecoverPage } from './pages/Recover';
+
+/** 홈: 넓은 화면은 홈 대시보드, 휴대폰은 MHome */
+function HomeIndex() {
+  return usePhone() ? <MHome /> : <HomePage />;
+}
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { session, loading } = useAuth();
   const loc = useLocation();
   if (loading) return null;
   if (!session) return <Navigate to="/login" replace state={{ from: loc.pathname + loc.search }} />;
+  // 복구 로그인은 새 수단을 정하는 화면 밖으로 가지 않는다 (web-api 65)
+  if (session.method === 'recovery') return <Navigate to="/login/recover" replace />;
   return children;
 }
 
@@ -68,6 +85,7 @@ export function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/login/invite" element={<LoginInvitePage />} />
+      <Route path="/login/recover" element={<RecoverPage />} />
       <Route
         path="/login/key"
         element={
@@ -83,14 +101,15 @@ export function App() {
           </RequireAuth>
         }
       >
-        <Route index element={<DashboardPage />} />
+        {/* 로그인 직후 첫 화면: 홈 대시보드(캔버스 v2 HomeDashboard). 휴대폰은 MHome */}
+        <Route index element={<HomeIndex />} />
         <Route path="account" element={<AccountPage />} />
         <Route path="account/notify" element={<NotifyPrefsPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="coordinator" element={<CoordinatorPage />} />
         <Route path="coordinator/list" element={<CoordinatorListPage />} />
-        <Route path="more" element={<MorePage />} />
-        <Route path="more/:group" element={<MoreGroupPage />} />
+        {/* 옛 휴대폰 '더보기' 탭은 메뉴 서랍으로 바뀌었다 (캔버스 UI-M0 v2) */}
+        <Route path="more/*" element={<Navigate to="/" replace />} />
 
         {/* 클러스터 범위 (캔버스 v2 Shell · Map) */}
         <Route path="c" element={<ClusterScope />}>
@@ -107,17 +126,28 @@ export function App() {
           <Route path="domains/certs" element={<CertsPage />} />
           <Route path="domains/certs/:name" element={<CertDetailPage />} />
           <Route path="domains/:domain/*" element={<DomainDetailPage />} />
+          <Route path="images" element={<ClusterRegistriesPage />} />
+          <Route path="images/shared" element={<ClusterSharedImagesPage />} />
+          <Route path="images/external" element={<ClusterExternalRegistriesPage />} />
           <Route path="policy" element={<NetworkEgressPage />} />
-          <Route path="backup" element={<WebSettingsPage />} />
+          <Route path="policy/upstreams" element={<NetworkUpstreamsPage />} />
+          <Route path="policy/firewall" element={<ClusterFirewallPage />} />
+          <Route path="backup" element={<BackupStoresPage />} />
+          <Route path="backup/web" element={<WebBackupPage />} />
           <Route path="users" element={<UsersPage />} />
+          {/* 클러스터 기록 탭: 관리 변경 · 내 작업 · 전체 · 웹 설정 변경 · 지운 것 (캔버스 v39 Map). 기본은 관리 변경 */}
           <Route path="log" element={<Navigate to="changes" replace />} />
+          <Route path="log/mine" element={<OperationsPage />} />
           <Route path="log/changes" element={<OpsChangesPage />} />
           <Route path="log/web" element={<AuditPage />} />
           <Route path="log/trash" element={<OpsTrashPage />} />
           <Route path="log/resources" element={<OpsResourcesPage />} />
+          <Route path="approvals" element={<ApprovalsPage />} />
           <Route path="settings" element={<WebSettingsPage />} />
           <Route path="settings/ai" element={<AiSettingsPage />} />
           <Route path="settings/ai/mcp" element={<AiMcpPage />} />
+          <Route path="settings/providers" element={<ProvidersPage />} />
+          <Route path="settings/access" element={<AccessPolicyPage />} />
         </Route>
 
         {/* 테넌트 범위 */}
@@ -132,6 +162,8 @@ export function App() {
           <Route path="containers" element={<StandalonePage />} />
           <Route path="containers/-/new" element={<StandaloneNewPage />} />
           <Route path="automation" element={<IncidentsPage />} />
+          <Route path="automation/cd" element={<AutoDeployRoute />} />
+          <Route path="automation/cd/:app" element={<AutoDeployRoute />} />
           <Route path="automation/policy" element={<IncidentPolicyPage />} />
           <Route path="automation/guide" element={<IncidentGuidePage />} />
           <Route path="automation/hooks" element={<IncidentHooksPage />} />
@@ -154,6 +186,7 @@ export function App() {
           <Route path="log/resources" element={<OpsResourcesPage />} />
           <Route path="log/web" element={<AuditPage />} />
           <Route path="log/trash" element={<OpsTrashPage />} />
+          <Route path="approvals" element={<ApprovalsPage />} />
           <Route path="settings/*" element={<TenantDetailPage />} />
         </Route>
 

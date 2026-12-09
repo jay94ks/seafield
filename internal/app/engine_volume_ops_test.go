@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 	"golang.org/x/sys/unix"
 )
@@ -30,7 +30,7 @@ func (f *fakeRemoteVolumes) EngineUnmounted(name, mountID string) {
 func (f *fakeRemoteVolumes) EngineVolumeNames() []string { return []string{"sfc-share-a"} }
 
 func reasonOf(err error) string {
-	var r *engineops.Refusal
+	var r *engine.OpsRefusal
 	if errors.As(err, &r) {
 		return r.Reason
 	}
@@ -57,17 +57,17 @@ func TestRemoteVolumeEngineOps(t *testing.T) {
 		t.Fatal("handed fd is not the mount root", err)
 	}
 	_ = files[0].Close()
-	if _, files, err = r.engineVolumeMount(ctx, volumes.VolumeMountQ{Name: "sfc-share-a", MountID: "m1", ContainerID: "other"}); reasonOf(err) != engineops.NotReady || files != nil {
+	if _, files, err = r.engineVolumeMount(ctx, volumes.VolumeMountQ{Name: "sfc-share-a", MountID: "m1", ContainerID: "other"}); reasonOf(err) != engine.OpsNotReady || files != nil {
 		// No local store yet, and not a consumer of the remote volume.
 		t.Fatal("foreign container before start", err)
 	}
 	remote.err = errors.New("peer gone")
-	if _, _, err = r.engineVolumeMount(ctx, volumes.VolumeMountQ{Name: "sfc-share-a", MountID: "m1", ContainerID: "c1"}); reasonOf(err) != engineops.NotReady {
+	if _, _, err = r.engineVolumeMount(ctx, volumes.VolumeMountQ{Name: "sfc-share-a", MountID: "m1", ContainerID: "c1"}); reasonOf(err) != engine.OpsNotReady {
 		t.Fatal("unreachable remote", err)
 	}
 	remote.err = nil
 	remote.dir = remote.dir + "/missing" // RootFD fails after the hold: it must be released
-	if _, _, err = r.engineVolumeMount(ctx, volumes.VolumeMountQ{Name: "sfc-share-a", MountID: "m2", ContainerID: "c1"}); reasonOf(err) != engineops.NotReady || len(remote.unmounted) != 1 || remote.unmounted[0] != "sfc-share-a/m2" {
+	if _, _, err = r.engineVolumeMount(ctx, volumes.VolumeMountQ{Name: "sfc-share-a", MountID: "m2", ContainerID: "c1"}); reasonOf(err) != engine.OpsNotReady || len(remote.unmounted) != 1 || remote.unmounted[0] != "sfc-share-a/m2" {
 		t.Fatal("hold not released after RootFD failure", err, remote.unmounted)
 	}
 	remote.unmounted = nil
@@ -77,7 +77,7 @@ func TestRemoteVolumeEngineOps(t *testing.T) {
 	if c, _, err := r.engineVolumeCreate(ctx, volumes.VolumeCreateQ{Name: "sfc-share-a", Opts: map[string]string{}}); err != nil || c.Name != "sfc-share-a" {
 		t.Fatal("create", c, err)
 	}
-	if _, _, err := r.engineVolumeRemove(ctx, volumes.VolumeRemoveQ{Name: "sfc-share-a"}); reasonOf(err) != engineops.Refused {
+	if _, _, err := r.engineVolumeRemove(ctx, volumes.VolumeRemoveQ{Name: "sfc-share-a"}); reasonOf(err) != engine.OpsRefused {
 		t.Fatal("remove", err)
 	}
 	if l, _, err := r.engineVolumeList(ctx, volumes.VolumeListQ{}); err != nil || len(l.Volumes) != 1 {

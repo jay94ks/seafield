@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/reconcile"
 )
@@ -54,5 +55,32 @@ func TestAppTaskRecipeResolvedOnlyAfterWholeRetirement(t *testing.T) {
 				t.Fatal("recipe selection rewrote original journal")
 			}
 		})
+	}
+}
+
+func TestSurgeTargetSkipsItsRunningOriginalRecord(t *testing.T) {
+	applied := reconcile.Resource{Present: true, Generation: 10, Spec: "original"}
+	running := reconcile.Record{State: reconcile.State{Desired: reconcile.Desired{Revision: 10, Resource: applied}, Applied: applied, LastID: 1, GenerationFloor: 10}}
+	previous := &deployment.Claim{Result: state.Result{Code: state.Applied, Generation: 10, Revision: 10}}
+	surge := deployment.StageRecord{Key: "workload/task/tenant/app/web", Command: &state.Command{Renew: true}, Previous: previous}
+	if !surgeOriginalRecord(surge, running) {
+		t.Fatal("surge target judged its running original as its own recipe")
+	}
+	if _, err := appTaskRecipeState(running, deployment.ObjectRef{Key: surge.Key, Generation: 11, Revision: 11}); err == nil {
+		t.Fatal("the original record must still refuse an ordinary new generation")
+	}
+	for name, stage := range map[string]deployment.StageRecord{
+		"not renewed": {Key: surge.Key, Command: &state.Command{}, Previous: previous},
+		"no original": {Key: surge.Key, Command: &state.Command{Renew: true}},
+		"removed":     {Key: surge.Key, Command: &state.Command{Renew: true}, Previous: &deployment.Claim{Removed: true, Result: previous.Result}},
+	} {
+		if surgeOriginalRecord(stage, running) {
+			t.Fatal(name)
+		}
+	}
+	pending := running
+	pending.State.Pending = &reconcile.Operation{ID: 2, Kind: reconcile.Apply, Target: applied}
+	if surgeOriginalRecord(surge, pending) {
+		t.Fatal("an unsettled original was skipped")
 	}
 }

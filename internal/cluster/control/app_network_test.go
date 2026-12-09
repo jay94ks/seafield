@@ -178,7 +178,7 @@ func testRealAppDNSProjection(t *testing.T, archived bool) {
 	origin.Change.Expected = 0
 	origin.Change.Payload, _ = json.Marshal(AppBegin{Tenant: "tenant", App: "app", Deployment: "deploy", Upload: "fixture", Operation: "operation"})
 	origin.Signature = ed25519.Sign(private, OperationBytes(origin))
-	command, _ := origin.Command()
+	command, _ := origin.SignedCommand()
 	inventory, _ := deployment.NewInventory(p.Cluster, "tenant", "app", "deploy")
 	inventory, err = inventory.Begin(inventory.Revision(), c, planning, blueprint, "operation", command.Actor, 1, false)
 	if err != nil {

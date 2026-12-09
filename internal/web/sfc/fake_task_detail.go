@@ -454,3 +454,15 @@ func (f *Fake) SetTaskDrift(tenant, app, service, instance string, fields []stri
 	_, st := f.taskFor(tenant, app, service, instance)
 	st.drift = slices.Clone(fields)
 }
+
+// SetTaskImage gives every task of an app this image digest state (the
+// fake has no registry; image-tags stage 5 tests).
+func (f *Fake) SetTaskImage(tenant, app string, v ImageFreshness) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if a := f.w.apps[tenant+"/"+app]; a != nil {
+		for i := range a.tasks {
+			a.tasks[i].ImageFreshness = v
+		}
+	}
+}

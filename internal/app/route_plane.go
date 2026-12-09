@@ -34,7 +34,7 @@ func (t *tunnelRuntime) routeInstance(id [32]byte, name string) (*tunnelInstance
 	}
 	i := t.routes[id]
 	if i == nil {
-		i = &tunnelInstance{r: t.r, network: name, paths: map[[32]byte]tunnelPath{}}
+		i = &tunnelInstance{r: t.r, network: name, paths: map[pathKey]tunnelPath{}}
 		t.routes[id] = i
 	} else if i.network != name {
 		return nil, network.ErrPolicy
@@ -60,7 +60,7 @@ func (t *tunnelRuntime) routePacketReady(id [32]byte) bool {
 	return plane != nil && plane.PathReady()
 }
 
-// The caller already synced/published the denying flow gate under routeMu.
+// The caller already synced/published the denying flow gate under routes.mu.
 // No instance/serving plane means no packet IO in this exclusive DB owner;
 // an in-progress Stop must finish before its reader flag can prove closure.
 func (t *tunnelRuntime) routePacketBarrier(ctx context.Context, id [32]byte) error {
@@ -144,7 +144,7 @@ func routePacketPolicy(work control.RouteWork, authority services.Authority) (ne
 	return network.NewPacketPolicy(endpoints)
 }
 
-// Called outside routeMu: Stop must join a reader that may be waiting to enter
+// Called outside routes.mu: Stop must join a reader that may be waiting to enter
 // its original owner. Native removal remains blocked until this join finishes.
 func (t *tunnelRuntime) stopRetiringRoutePlanes(v cluster.View) error {
 	t.mu.Lock()
@@ -158,7 +158,7 @@ func (t *tunnelRuntime) stopRetiringRoutePlanes(v cluster.View) error {
 		work, err := t.r.controlPolicy.RouteWork(v.State, t.r.commandIdentity().Public, control.RouteWorkRequest{Reference: id})
 		ready := err == nil && work.PrepareAllowed
 		if ready {
-			t.r.routeMu.Lock()
+			t.r.routes.mu.Lock()
 			record, found, readErr := t.r.loadRouteOwner(work.Reference)
 			if readErr == nil && found {
 				core, decodeErr := services.DecodeRouteRuntime(record.Core)
@@ -166,7 +166,7 @@ func (t *tunnelRuntime) stopRetiringRoutePlanes(v cluster.View) error {
 			} else {
 				ready = false
 			}
-			t.r.routeMu.Unlock()
+			t.r.routes.mu.Unlock()
 		}
 		if ready {
 			continue
@@ -207,15 +207,15 @@ func (t *tunnelRuntime) reconcileRoutePlanes(v cluster.View, projection control.
 func (t *tunnelRuntime) reconcileRoutePlane(v cluster.View, projection control.ResourceProjection, work control.RouteWork, i *tunnelInstance) error {
 	r := t.r
 	ref := work.Reference
-	r.routeMu.Lock()
+	r.routes.mu.Lock()
 	record, found, err := r.loadRouteOwner(ref)
 	if err != nil || !found || !record.NativeStarted || record.BridgeReturned || record.Report != nil || record.Retirement != nil {
-		r.routeMu.Unlock()
+		r.routes.mu.Unlock()
 		return errTunnelPending
 	}
 	core, err := services.DecodeRouteRuntime(record.Core)
 	if err != nil || core.Journal().Pending != nil || !core.Journal().Desired.Present || !core.Journal().Applied.Present {
-		r.routeMu.Unlock()
+		r.routes.mu.Unlock()
 		return errTunnelPending
 	}
 	gate := r.routeGate(ref.ID)
@@ -224,7 +224,7 @@ func (t *tunnelRuntime) reconcileRoutePlane(v cluster.View, projection control.R
 	if err == nil {
 		io, err = r.nativeRouteDriver().PacketIO(ref.RouteNativeKey(), reconcile.Resource{Generation: ref.Generation, Present: true, Spec: string(raw)})
 	}
-	r.routeMu.Unlock()
+	r.routes.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -257,7 +257,7 @@ func (t *tunnelRuntime) reconcileRoutePlane(v cluster.View, projection control.R
 			return err
 		}
 		pub := work.Peer.Local.Owner
-		path, known := i.paths[pub]
+		path, known := i.paths[pathKey{owner: pub}]
 		if known {
 			route, routeErr := currentRoute(path.Session, work.Tunnel, mtu)
 			known = routeErr == nil && route == path.route && path.scope == string(scope) && [32]byte(path.Session.Peer().Key) == peerWire && path.Session.PathCurrent(path.Path)
@@ -296,7 +296,7 @@ func (t *tunnelRuntime) reconcileRoutePlane(v cluster.View, projection control.R
 				return err
 			}
 			path = tunnelPath{PacketPeer: network.PacketPeer{WireKey: peerWire, Session: session, Path: pair}, route: route, scope: string(scope)}
-			i.paths[pub] = path
+			i.paths[pathKey{owner: pub}] = path
 		}
 		path.WireKey = peerWire
 		plan.Peers[pub] = path.PacketPeer

@@ -35,6 +35,7 @@ var _ = define(api.NodeSfcdLogsMethod, true, func(ctx context.Context, s Service
 	}
 	read, err := s.Policy.ReadNodeDiagnostics(view.State, session, time.Now().Unix(), q.Node, control.NodeReadDiagnostics)
 	if err != nil {
+		diagnosticsRefusal(ctx, s, view, session, q.Node)
 		return control.NodeSfcdLogsPage{}, "denied"
 	}
 	if s.NodeSfcdLogs == nil {

@@ -248,6 +248,28 @@ func (b Bindings) Release(expected uint64, bound Binding, a secrets.Approvals, v
 	return r, nil
 }
 
+// ReleaseAbandoned is Release for a binding whose server left the cluster
+// for good (a node cleanup let it go): no owner signature, only the leases go.
+func (b Bindings) ReleaseAbandoned(expected uint64, bound Binding, a secrets.Approvals, v map[string]volumes.State) (Reservation, error) {
+	if expected != b.revision {
+		return Reservation{}, access.ErrConflict
+	}
+	if !b.Owns(bound) {
+		return Reservation{}, ErrInputs
+	}
+	r, e := bound.releaseAbandoned(a, v)
+	if e != nil {
+		return Reservation{}, e
+	}
+	n, e := b.clone()
+	if e != nil {
+		return Reservation{}, e
+	}
+	delete(n.live, bindingKey(bound.d.Needs))
+	r.Inventory = n
+	return r, nil
+}
+
 type bindingFloor struct {
 	Key        string
 	Generation uint64

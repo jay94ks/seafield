@@ -9,8 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"github.com/jay94ks/seafield/internal/userauth/api"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,12 +47,7 @@ func TestRealManagedEnrollmentCLIAndSameRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(wrongKey.Private)
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	c := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	c.Node.ID, c.Node.Listen = "node-a", address
 	c.Node.StateDir, c.Node.IdentityDir = filepath.Join(root, "state"), filepath.Join(root, "node-key")

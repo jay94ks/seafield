@@ -183,7 +183,7 @@ func TestNodeApprovalRecoveryRequiresOriginalAppliedReceiptAndOperationSelector(
 				}
 				origin.Change.Payload = payload
 			}
-			command, err := origin.Command()
+			command, err := origin.SignedCommand()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -259,7 +259,7 @@ func TestWorkIngressAdmitsLikeTheBorrowedName(t *testing.T) {
 // and the old shape with Request.Operation is refused.
 func TestOperationMethodsAreTyped(t *testing.T) {
 	op := control.UserOperation{Schema: 1, Change: control.Change{Schema: 1, Action: "create-tenant", Principal: "admin", Payload: json.RawMessage(`{}`)}, RequestID: "r", Epoch: 1}
-	if _, err := op.Command(); err != nil {
+	if _, err := op.SignedCommand(); err != nil {
 		t.Skip("fixture operation does not encode", err)
 	}
 	params, _ := json.Marshal(api.OperationParams{Operation: op})

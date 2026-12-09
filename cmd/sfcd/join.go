@@ -76,6 +76,9 @@ func runJoin(args []string, globalConfig string, out, diagnostic io.Writer) int 
 	if err = runtime.Close(); err != nil {
 		return fail(diagnostic, err, 1)
 	}
-	self, _ := record.Root.Installed.Member(c.Node.ID)
-	return printInit(out, diagnostic, map[string]any{"schema": 1, "status": "Joined", "node": c.Node.ID, "cluster": cluster.value, "join_id": record.Root.Operation, "voter": self.Voter, "voters": record.Root.Installed.Voters(), "quorum": record.Root.Installed.Quorum(), "configuration_index": record.Root.Installed.Index, "applied_index": record.Root.AppliedIndex})
+	// The id comes with the invitation (node.yaml names the server only;
+	// E4 rerun 2026-12-08: "node" was empty).
+	id := record.Root.Self.ID
+	self, _ := record.Root.Installed.Member(id)
+	return printInit(out, diagnostic, map[string]any{"schema": 1, "status": "Joined", "node": id, "node_name": c.Node.Name, "cluster": cluster.value, "join_id": record.Root.Operation, "voter": self.Voter, "voters": record.Root.Installed.Voters(), "quorum": record.Root.Installed.Quorum(), "configuration_index": record.Root.Installed.Index, "applied_index": record.Root.AppliedIndex})
 }

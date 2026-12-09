@@ -38,7 +38,7 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 	}))
 	defer backend.Close()
 	addr := netip.MustParseAddrPort(strings.TrimPrefix(backend.URL, "http://"))
-	s := Spec{Schema: 1, Owner: "owner", Listeners: []Listener{{ID: "http", Address: ingressPort(t)}}, Routes: []Route{{ID: "r", Host: "*", Prefix: "/", Service: "api"}}, Services: []Service{{ID: "api", Backends: []BackendSpec{{ID: "a", Task: "workload/task/a", Network: "net", Generation: 1, Address: addr.Addr(), Port: addr.Port(), Weight: 1, Capacity: 1, HealthPath: "/health"}}}}, MaxRequests: 1, MaxConnections: 4, MaxHeaderBytes: 1024, BufferBytes: 64 << 10, MaxBodyBytes: 1024, RequestTimeoutMS: 1000, DialTimeoutMS: 100, ResponseHeaderTimeoutMS: 20, HealthIntervalMS: 50}
+	s := Spec{Schema: 1, Owner: "owner", Listeners: []Listener{{ID: "http", Address: ingressPort(t)}}, Routes: []Route{{ID: "r", Host: "app.test", Prefix: "/", Service: "api"}}, Services: []Service{{ID: "api", Backends: []BackendSpec{{ID: "a", Task: "workload/task/a", Network: "net", Generation: 1, Address: addr.Addr(), Port: addr.Port(), Weight: 1, Capacity: 1, HealthPath: "/health"}}}}, MaxRequests: 1, MaxConnections: 4, MaxHeaderBytes: 1024, BufferBytes: 64 << 10, MaxBodyBytes: 1024, RequestTimeoutMS: 1000, DialTimeoutMS: 100, ResponseHeaderTimeoutMS: 20, HealthIntervalMS: 50}
 	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{})
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +49,7 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 		}
 	}()
 	const key = "ingress/app/a"
+	serveDirect(t, m, &s)
 	if err := m.Reconcile(ctx, key, 1, 1, &s); err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +74,7 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.Host = "app.test"
 	response, err := c.Do(r)
 	if err != nil {
 		t.Fatal(err)
@@ -99,54 +101,30 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
+	// A check that times out is a failure like any other (2026-12-01:
+	// checks are triggered, nothing goes stale by age): the backend is
+	// down and the owner unpoisoned.
 	healthMode.Store(2)
-	var firstFailure uint64
-	var originalAt uint64
 	for {
 		o, err := m.Observe(key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if o.HealthFailures > 0 {
-			firstFailure = o.HealthFailures
-			m.mu.Lock()
-			i := m.instances[key]
-			i.mu.Lock()
-			old := i.record.Balances["api"].Backends[0].Spec
-			i.mu.Unlock()
-			m.mu.Unlock()
-			if !old.Healthy || o.LastHealthFailure != "upstream-timeout" {
-				t.Fatal("timeout erased observed success", o)
-			}
-			originalAt = old.ObservedAt
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("unknown health not observed", ctx.Err())
-		case <-time.After(time.Millisecond):
-		}
-	}
-	for {
-		o, err := m.Observe(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if o.HealthFailures > firstFailure && !o.Ready {
+		if o.HealthFailures > 0 && !o.Ready {
 			m.mu.Lock()
 			i := m.instances[key]
 			i.mu.Lock()
 			now := i.record.Balances["api"].Backends[0].Spec
 			i.mu.Unlock()
 			m.mu.Unlock()
-			if now.ObservedAt != originalAt || o.Error != "" {
-				t.Fatal("unknown renewed timestamp or poisoned owner", o)
+			if now.Healthy || o.LastHealthFailure != "upstream-timeout" || o.Error != "" {
+				t.Fatal("timeout not a failure, or poisoned owner", o)
 			}
 			break
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("unknown health never expired", ctx.Err())
+			t.Fatal("timeout never observed", ctx.Err())
 		case <-time.After(time.Millisecond):
 		}
 	}

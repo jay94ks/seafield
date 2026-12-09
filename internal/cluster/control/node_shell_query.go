@@ -266,6 +266,13 @@ func (p Policy) authorizeNodeShell(s state.State, c access.Catalog, op UserOpera
 	if c.OperationAllowed(op.Session, op.Change.Action) != nil {
 		return access.ErrDenied
 	}
+	if nodeKeyAction(op.Change.Action) {
+		b, err := p.NodeShells(s)
+		if err != nil {
+			return access.ErrDenied
+		}
+		return p.authorizeNodeKey(c, b, op)
+	}
 	if op.Change.Action == "open-node-shell" {
 		var q NodeShellOpen
 		b, err := p.NodeShells(s)

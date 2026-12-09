@@ -3,8 +3,10 @@
 package control
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
@@ -32,8 +34,16 @@ func TestNodeRemovalPlanAndDurableRejectionUseSameCode(t *testing.T) {
 	if !found || result != original {
 		t.Fatal("original reason was lost or re-evaluated", result, original)
 	}
-	if _, err = f.p.PlanNodeRemoval(f.s, f.sessions["manager"], 2, "node-a"); err == nil {
-		t.Fatal("tenant manager read global removal plan")
+	if _, err = f.p.PlanNodeRemoval(f.s, f.sessions["manager"], 2, "node-a"); err == nil || errors.Is(err, ErrNotFullMember) {
+		t.Fatal("tenant manager read global removal plan", err)
+	}
+	// A server that is not a member is named so to the administrator, and
+	// it is still access.ErrDenied.
+	if _, err = f.p.PlanNodeRemoval(f.s, f.sessions["admin"], 2, "node-z"); !errors.Is(err, ErrNotFullMember) || !errors.Is(err, access.ErrDenied) {
+		t.Fatal("removal plan of a non-member", err)
+	}
+	if _, err = f.p.PlanNodeRemoval(f.s, f.sessions["manager"], 2, "node-z"); errors.Is(err, ErrNotFullMember) {
+		t.Fatal("non-member told to a tenant manager", err)
 	}
 }
 

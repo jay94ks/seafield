@@ -8,6 +8,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/jay94ks/seafield/internal/errorpage"
 )
 
 const notBuilt = `<!doctype html><meta charset="utf-8"><title>Seafield Cluster</title><p>The web UI is not built into this binary. Build apps/sfc-web/web and copy dist to apps/sfc-web/ui/dist, or run with -static-dir.</p>`
@@ -36,7 +38,7 @@ func (s *Server) static() http.Handler {
 			// Only a missing build asset is a real 404. Any other path is a
 			// client route, even with a dot in it (/system/domains/example.com).
 			if strings.HasPrefix(name, "assets/") {
-				http.NotFound(w, r)
+				errorpage.ErrorHome(w, r, "404 page not found", http.StatusNotFound)
 				return
 			}
 			name = "index.html"

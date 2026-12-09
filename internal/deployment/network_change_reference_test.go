@@ -75,7 +75,7 @@ func TestNetworkReferenceCandidatePreservesOnlyTheExactAcceptedSource(t *testing
 	}
 }
 
-func TestManagedNetworkCandidateStopsGroupAdmissionAndRetainsAllOriginalPeers(t *testing.T) {
+func TestManagedNetworkCandidateStopsGroupAdmissionAndHoldsOnlyItsOwnShare(t *testing.T) {
 	f, c, ctx := managedNetworkFixture(t)
 	b, err := CompileApp(c, f.c, ctx)
 	if err != nil {
@@ -105,14 +105,26 @@ func TestManagedNetworkCandidateStopsGroupAdmissionAndRetainsAllOriginalPeers(t 
 		if ref.CheckRetained(ctx) != nil || ref.Check(ctx) == nil {
 			t.Fatal("local/remote candidate lost retained/fresh distinction", ref.Node)
 		}
+		tun, _ := ref.LocalTunnel()
 		for _, frozen := range ref.ManagedSources {
-			changed := ctx
-			changed.Current = maps.Clone(ctx.Current)
-			o := changed.Current[frozen.Source.Key]
-			o.Revision++
-			changed.Current[frozen.Source.Key] = o
-			if ref.CheckRetained(changed) == nil {
-				t.Fatal("retained reference ignored changed peer", frozen.Source.Key)
+			for _, field := range []string{"revision", "generation"} {
+				changed := ctx
+				changed.Current = maps.Clone(ctx.Current)
+				o := changed.Current[frozen.Source.Key]
+				o.Revision++
+				if field == "generation" {
+					o.Generation = o.Revision
+				}
+				changed.Current[frozen.Source.Key] = o
+				// An accepted reference holds its own Bridge exactly and its
+				// own TUN by generation: another server joining or leaving
+				// rewrites that TUN's routes in place (a new revision) and
+				// changes only its own rows (virtual-bridge B5, tech lead A
+				// 2026-12-07). A replaced source (new generation) is new.
+				own := frozen.Source.Key == ref.Source.Key || frozen.Source.Key == tun.Key && field == "generation"
+				if err := ref.CheckRetained(changed); own != (err != nil) {
+					t.Fatal("retained reference: own", own, frozen.Source.Key, field, err)
+				}
 			}
 		}
 	}
@@ -123,9 +135,11 @@ func TestManagedNetworkCandidateStopsGroupAdmissionAndRetainsAllOriginalPeers(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only the reference on the draining member's own server is broken;
+	// the other server's reference holds its own share.
 	for _, ref := range refs {
-		if ref.CheckRetained(ctx) == nil {
-			t.Fatal("retained validation bypassed group Drain", ref.Node)
+		if own := ref.Network == original.ID; own != (ref.CheckRetained(ctx) != nil) {
+			t.Fatal("retained validation and a member's Drain", ref.Node, own)
 		}
 	}
 }

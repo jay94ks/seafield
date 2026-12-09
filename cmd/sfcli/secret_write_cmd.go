@@ -603,7 +603,7 @@ the writer node is never sent again. Running put again with the same --id
 continues that write with its original values; the values given then are
 not used.`,
 		Flags: func(fs *flag.FlagSet) {
-			v.register(fs)
+			v.registerApp(fs)
 			f.register(fs, false, true)
 			fs.Var(&files, "file", "read the value of `KEY=PATH` from a file (repeat)")
 		},
@@ -625,7 +625,7 @@ not used.`,
 				return err
 			}
 			defer s.Close()
-			_, o, err := g.vaultObject(c, s, realm, args[0])
+			_, o, err := g.vaultEntry(c, s, realm, v, args[0])
 			if err != nil {
 				return err
 			}
@@ -641,10 +641,10 @@ not used.`,
 					return cli.Usagef("secret %s has no key %s (it has %s)", args[0], k, strings.Join(o.Reference.Keys, ", "))
 				}
 			}
-			q := control.VaultWritePlanRequest{Object: args[0], Kind: secrets.ValueWrite, Keys: keys}
+			q := control.VaultWritePlanRequest{Object: o.ID, Kind: secrets.ValueWrite, Keys: keys}
 			return g.startSecretWrite(c, s, &f, realm, q,
-				fmt.Sprintf("Write %s of secret %s in %s.", strings.Join(keys, ", "), args[0], realmName(realm)),
-				"secret put "+args[0]+" "+strings.Join(keys, " ")+scopeSummary(realm),
+				fmt.Sprintf("Write %s of secret %s in %s.", strings.Join(keys, ", "), o.ID, realmName(realm)),
+				"secret put "+args[0]+" "+strings.Join(keys, " ")+v.summary(realm),
 				func(r secrets.WriteRequest) (map[string][]byte, error) { return g.secretValues(c, files, r) })
 		},
 	}

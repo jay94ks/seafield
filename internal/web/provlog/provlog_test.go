@@ -225,3 +225,14 @@ func TestTruncate(t *testing.T) {
 		t.Fatalf("%q", s)
 	}
 }
+
+// A failed answer always has error text: the status, and the vendor's
+// message when the body carries one.
+func TestFailText(t *testing.T) {
+	if got := failText(404, []byte(`{"message":"Zone not found"}`)); got != "HTTP 404 Not Found: Zone not found" {
+		t.Fatal(got)
+	}
+	if got := failText(502, []byte("<html>")); got != "HTTP 502 Bad Gateway" {
+		t.Fatal(got)
+	}
+}

@@ -13,15 +13,12 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
-	"github.com/jay94ks/seafield/internal/clusterapp"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/desired"
 	"github.com/jay94ks/seafield/internal/engine"
-	"github.com/jay94ks/seafield/internal/engineevents"
-	"github.com/jay94ks/seafield/internal/engineimage"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -33,8 +30,6 @@ import (
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/observability"
-	"github.com/jay94ks/seafield/internal/reconcile"
-	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/servicecall"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -42,7 +37,7 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/volumeshare"
 	"github.com/jay94ks/seafield/internal/volumeshare/remote"
-	"github.com/jay94ks/seafield/internal/vps"
+	"github.com/jay94ks/seafield/internal/wait"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 	"path/filepath"
@@ -54,20 +49,20 @@ import (
 )
 
 type Runtime struct {
-	// vpsEnv reaches VPS provider APIs; tests point it at a fake.
-	vpsEnv     vps.Env
-	vpsWatcher *vpsWatch
-	vpsTX      *vpsTXRecorder // this server's own traffic history
+	vps vpsState // vps_state.go
 	// engineImages holds the pull tickets purpose 37 answers from.
-	engineImages           *engineimage.Tickets
-	serviceCallLimit       servicecall.Limiter
-	cdProbeLimit           servicecall.Limiter
-	serviceCAs             map[string]*x509.CertPool
-	moduleStart            func() error
-	parentRuntime          *Runtime
-	nativeRoot             string
-	controlIdentity        *identity.Identity
-	historicalOwner        bool
+	engineImages     *engine.ImageTickets
+	serviceCallLimit servicecall.Limiter
+	cdProbeLimit     servicecall.Limiter
+	serviceCAs       map[string]*x509.CertPool
+	moduleStart      func() error
+	parentRuntime    *Runtime
+	nativeRoot       string
+	controlIdentity  *identity.Identity
+	historicalOwner  bool
+	// foreignDevicesSwept: this process removed the idle sfc devices of
+	// earlier identities once (sweepForeignDevices).
+	foreignDevicesSwept    bool
 	nativeOwnerMu          sync.RWMutex
 	nativeOwners           []*Runtime
 	identityRestart        chan struct{}
@@ -79,8 +74,16 @@ type Runtime struct {
 	compactJob             nodeJob
 	deployImageJob         nodeJob // deploy_images.go
 	imageTags              *imageTagCopies
-	engineEvents           *engineevents.Consumer
+	engineEvents           *engine.EventsConsumer
+	engineFeed             atomic.Pointer[engineFeedMark] // EN1, engine_quiet.go
+	waits                  *wait.Hub                      // waits.go
+	waitLoopsMu            sync.Mutex
+	waitLoops              []waitStatus
+	problems               problems // problems.go: failing loop steps
 	engineFollowMu         sync.Mutex
+	engineStoppedMu        sync.Mutex
+	engineStopped          *engineStoppedLog // containers the engine stopped (engine_stopped.go)
+	engineStopListDir      string            // node state dir where sfcd engine-stop leaves its list
 	logPages               containerops.ReadPages
 	observationMu          sync.Mutex
 	observationCPU         observability.CPUCounter
@@ -103,6 +106,7 @@ type Runtime struct {
 	controlPolicy          control.Policy
 	owner                  string
 	docker                 *engine.Client
+	prefetched             sync.Map // Z3 images tried before a stop (prefetchPlannedImage)
 	network                *network.Manager
 	engineNetwork          *network.EngineHooks // answers the engine's sfc network driver (purpose 36)
 	dns                    *services.DNSOwner
@@ -113,9 +117,12 @@ type Runtime struct {
 	networkEnabled         bool
 	workload               *workload.Manager
 	ingress                *ingress.Manager
-	registry               registryOwner   // registry_owner.go
-	imageBuild             imageBuildState // image_build_state.go
-	imageUseMu             sync.Mutex      // recipe resolution/publication versus cache removal
+	ingressTree            ingressTreeRun
+	registry               registryOwner        // registry_owner.go
+	images                 clusterImages        // cluster_images.go
+	imageBuild             imageBuildState      // image_build_state.go
+	imageUseMu             sync.Mutex           // recipe resolution/publication versus cache removal
+	appPendingSince        map[string]time.Time // app_workload.go appPendingQuiet; under imageUseMu
 	externalReaderMu       sync.Mutex
 	externalReaders        map[string]*externalReaderSlot
 	reports                *storage.DB
@@ -132,15 +139,10 @@ type Runtime struct {
 	standaloneDisconnected map[string]int64
 	userExecMu             sync.Mutex
 	userExecStoreFailed    bool
-	routeMu                sync.Mutex
-	routeStoreFailed       bool
-	routeDriver            *network.TunnelDriver
-	routeGates             map[[32]byte]*routePacketGate
-	routeAdmission         atomic.Pointer[routeAdmissionObservation]
-	routeAdmissionError    atomic.Pointer[routeAdmissionObservation]
-	routeFlowCloseCursor   uint64 // Scheduling only; no resource or admission authority.
+	routes                 routeState // route_state.go
 	isolationMu            sync.Mutex
 	isolationFailed        bool
+	isolationFaults        []network.IsolationFault
 	checkers               checkerState // checker_state.go
 	reportMu               sync.Mutex
 	bus                    *eventbus.Bus // report/alarm notices, see Events
@@ -157,6 +159,7 @@ type Runtime struct {
 	topics                 *sfcp.Topics                   // Topic channel (purpose 26), see Topics
 	obsTopics              *observationTopics             // obs family on the Topic channel; nil without a mesh
 	almTopics              *alarmTopics                   // alm family on the Topic channel; nil without a mesh
+	engTopics              *engineTopics                  // eng family (container starts); nil without a mesh
 	obsPeersMu             sync.Mutex
 	obsPeers               map[string][32]byte           // full members other than this server, by ID
 	observationPublished   map[string]observationSentAt  // reportMu: stored report id -> last event's content digest and time
@@ -169,16 +172,9 @@ type Runtime struct {
 	deliverySourceActive   atomic.Int64
 	gitCredentials         map[string]config.GitCredential
 	installation           *managedInstallation
-	memberMu               sync.Mutex
+	member                 memberState // member_state.go
 	credentials            *credentials.Backend
-	vaultBackends          map[string]*vaultBackend
-	builtinValues          *secrets.BuiltinStore
-	builtinUpkeepAt        time.Time
-	builtinUpkeepCounts    string // last logged value/holding counts
-	builtinUpkeepWhy       string // last reason upkeep stopped early, "" when it ran through
-	vaultApprovalLife      sync.RWMutex
-	vaultApprovals         *reconcile.Journal
-	vaultApprovalBudget    *credentials.Budget
+	vault                  vaultState // vault_state.go
 	inputLife              sync.RWMutex
 	inputMu                sync.Mutex
 	secretSockets          secretSockets // sfev.sock endpoints (app_secret_socket.go)
@@ -186,6 +182,7 @@ type Runtime struct {
 	nativeVolumes          *volumes.NativeManager
 	fixedVolumes           *volumes.FixedManager
 	nodeRoots              *nodestorage.RootManager
+	storageProblems        sync.Map // RootNativeKey → nodestorage.Problem, the last failed check
 	activations            *volumes.Activations
 	volume                 volumeState        // volume_state.go
 	remoteVolumes          remoteVolumeMounts // nil until shared volumes are served on this node
@@ -197,14 +194,13 @@ type Runtime struct {
 	// ownerWaits: collect reports held after a rejection, and managed TUN
 	// sources that only wait for an unreachable peer, in the current
 	// managed pass; the pass goes on to other apps and reports them last.
-	ownerWaits         error
-	nodeShell          *nodeShellRuntime
-	nodeDisks          *nodeDiskRuntime
-	nodeFirewall       *nodeFirewallRuntime
-	forwardBlocks      forwardBlockWatch
-	clusterApps        *clusterapp.Owner
-	clusterAppDNS      clusterAppDNS
-	clusterAppStateDir string
+	ownerWaits    error
+	nodeShell     *nodeShellRuntime
+	nodeKey       *nodeKeyRuntime
+	nodeDisks     *nodeDiskRuntime
+	nodeFirewall  *nodeFirewallRuntime
+	forwardBlocks forwardBlockWatch
+	clusterApps   clusterAppsState // cluster_apps_state.go
 	// logs is the central container log store (engine log queue → here).
 	logs *logstore.Store
 	// logsPolicy is node.yaml logs (limit, keep) for the log store.
@@ -222,20 +218,12 @@ type Runtime struct {
 	rootSwept          bool
 	defaultStorageNext time.Time
 	defaultStorageDone bool
-	clusterAppImages   map[string]loadedClusterAppImage        // cluster app -> loaded Engine image; reconcile pass only
-	clusterAppProblems clusterAppProblems                      // last reconcile problem per cluster app, for the host report
-	webPort            clusterAppPort                          // node.yaml cluster_apps.web.port
-	clusterAppNAT      func([]network.ClusterAppForward) error // network.SetClusterApps on a real server
-	egress             func([]network.EgressSource) error      // network.SetEgress on a real server
-	egressDomains      *egressDomains                          // domain cache in front of egress on a real server
-	clusterAppResolver *clusterAppResolver                     // cluster apps' DNS when their egress list has domains
-	networkLeaves      networkLeaveProblem                     // last refused workspace network leave, logged once
-	systemNetwork      systemNetworkProblem                    // why this server is not on the system network yet, for the log and host report
-	// joinSeeds are the current members a joining node learned from its
-	// pinned source before its own state replicated (see addJoinSeeds).
-	joinSeeds    map[sfcp.Identity]sfcp.Peer
-	lookupCaches []*peerLookupCache
-	recovery     recoveryState // `sfcd recover` result the cluster has not recorded yet
+	egress             func([]network.EgressSource) error // network.SetEgress on a real server
+	egressDomains      *egressDomains                     // domain cache in front of egress on a real server
+	networkLeaves      networkLeaveProblem                // last refused workspace network leave, logged once
+	systemNetwork      systemNetworkProblem               // why this server is not on the system network yet, for the log and host report
+	lookupCaches       []*peerLookupCache
+	recovery           recoveryState // `sfcd recover` result the cluster has not recorded yet
 }
 
 func Open(c config.Node) (*Runtime, error) {
@@ -277,7 +265,7 @@ func Open(c config.Node) (*Runtime, error) {
 	if own, ok := peers[key]; !ok || own.ID != c.Node.ID {
 		return nil, errors.New("local identity does not match approved node ID")
 	}
-	r := &Runtime{bus: eventbus.New(), Identity: self, controlIdentity: self, identityRestart: make(chan struct{}), networkEnabled: c.Modules["network"].Enabled, vpsWatcher: newVPSWatch(), vpsTX: newVPSTXRecorder(c.Node.StateDir), imageTags: newImageTagCopies(c.Node.StateDir), engineImages: engineimage.New()}
+	r := &Runtime{bus: eventbus.New(), waits: wait.NewHub(), Identity: self, controlIdentity: self, identityRestart: make(chan struct{}), networkEnabled: c.Modules["network"].Enabled, vps: vpsState{watcher: newVPSWatch(), tx: newVPSTXRecorder(c.Node.StateDir)}, imageTags: newImageTagCopies(c.Node.StateDir), engineImages: engine.NewImageTickets()}
 
 	r.installation = &managedInstallation{config: original, record: installation}
 
@@ -399,19 +387,23 @@ func Open(c config.Node) (*Runtime, error) {
 	if err = r.startAlarmTopics(c.Node.ID); err != nil {
 		return nil, err
 	}
+	if err = r.startEngineTopics(c.Node.ID); err != nil {
+		return nil, err
+	}
 	r.Mesh.SetStarting(true)
 	r.Mesh.SetInboundOnly(c.Node.InboundOnly)
 	if err = r.Mesh.EnableDiscovery(c.Node.ID); err != nil {
 		return nil, err
 	}
-	if err = listenWhenAddressReady(r.ctx, c.Node.Listen, r.Mesh.Listen); err != nil {
+	if err = listenNodeAddress(r.ctx, c.BindAddress(), c.Node.Bind != "", r.Mesh.Listen); err != nil {
 		return nil, err
 	}
+	var raftPeers raftMembers
 	resolve := func(id raft.ServerID, address raft.ServerAddress) (sfcp.Peer, bool) {
 
 		if engine := r.Engine(); engine != nil {
 			if view, err := engine.Read(context.Background(), false); err == nil {
-				if directory, err := managedCatalog.Members(view.State); err == nil {
+				if directory, err := raftPeers.directory(view.State, managedCatalog.Members); err == nil {
 					if entry, found := directory.Entry(string(id)); found && entry.EndpointMatches(string(address)) {
 						full, _ := identity.ParseKey(entry.CurrentPeer().Key)
 						return lookupPurpose(sfcp.Identity(full), sfcp.Raft)
@@ -443,6 +435,9 @@ func Open(c config.Node) (*Runtime, error) {
 		r.mu.Lock()
 		r.engine = engine
 		r.mu.Unlock()
+		engine.OnLeaderChange(func() { r.waits.Notify(wait.Leader) })
+		// A leadership won before the hook was set is not observed again.
+		r.waits.Notify(wait.Leader)
 	}
 
 	options.Bootstrap = installation.Root.Intent == "init" && installation.Root.Installed.Index == 0
@@ -484,6 +479,11 @@ func Open(c config.Node) (*Runtime, error) {
 	r.mu.Lock()
 	r.engine = engine
 	r.mu.Unlock()
+	engine.OnLeaderChange(func() { r.waits.Notify(wait.Leader) })
+	// A leadership won before the hook was set is not observed again.
+	r.waits.Notify(wait.Leader)
+	r.Mesh.OnPeerConnected(func(p sfcp.Peer) { r.waits.Notify(wait.Contact, p.ID) })
+	r.Mesh.OnPeerLost(func(p sfcp.Peer) { r.waits.Notify(wait.Contact, p.ID) })
 
 	if err = r.serveAppInputFetch(); err != nil {
 		return nil, err
@@ -499,14 +499,16 @@ func Open(c config.Node) (*Runtime, error) {
 	}
 
 	r.nativeRoot = nativeConfig.Node.StateDir
+	r.engineStopListDir = original.Node.StateDir
 	r.defaultStorage, r.defaultStorageNode = defaultStoragePath(original.Node.StateDir), c.Node.ID
+	r.clusterApps.stateDir = original.Node.StateDir
 	r.rootPolicy, r.rootNode = c.Containers, c.Node.ID
 	// Before openModules: its loops read r.nodeDisks without a lock.
 	if err = r.openNodeDisks(original.Node.StateDir); err != nil {
 		return nil, err
 	}
 	// Before the modules: the saved rules are back before anything listens.
-	if err = r.openNodeFirewall(r.ctx, original.Node.StateDir, c.Node.ID, c.Node.Listen, c.Firewall); err != nil {
+	if err = r.openNodeFirewall(r.ctx, original.Node.StateDir, c.Node.ID, c.BindAddress(), c.Firewall); err != nil {
 		return nil, err
 	}
 	if err = r.openModules(nativeConfig, peers); err != nil {
@@ -520,6 +522,7 @@ func Open(c config.Node) (*Runtime, error) {
 	if err = r.openNodeShell(c.Node.ID, original.Node.StateDir, c.NodeShell); err != nil {
 		return nil, err
 	}
+	r.startNodeKey(c.Node.ID)
 	if err = r.openServiceCalls(c); err != nil {
 		return nil, err
 	}
@@ -549,7 +552,7 @@ func Open(c config.Node) (*Runtime, error) {
 			external.Close()
 			return nil, err
 		}
-		service := userauth.Service{Engine: engine, Mesh: r.Mesh, Self: self, Policy: catalog, Credentials: r.credentials, Enabled: engine.ModuleEnabledAt}
+		service := userauth.Service{Engine: engine, Mesh: r.Mesh, Self: self, Policy: catalog, Credentials: r.credentials, Enabled: engine.ModuleEnabledAt, RecoveryReporter: r.recoveryReport}
 
 		changes := &userauth.ChangeFeed{Engine: engine, Policy: catalog}
 		go changes.Run(r.ctx)
@@ -563,11 +566,17 @@ func Open(c config.Node) (*Runtime, error) {
 		service.NodeForceProbe = r.nodeForceProbe
 		service.NodeDiagnostics = r.nodeDiagnostics
 		service.NodeLogs = r.nodeLogs
+		service.ClusterImages = r.clusterImagesQuery
 		service.NodeSfcdLogs = r.nodeSfcdLogs
+		service.NodeInspect = r.nodeInspect
+		service.NodeKeyStatus = r.nodeKeyStatus
 		service.NodeDiskChanger = r.nodeDiskChange
 		service.LogsClearer = r.clearLogs
 		service.StoredLogsReader = r.storedLogs
 		service.NodeFirewall = r.nodeFirewallRequest
+		service.IngressSlotHold = r.ingressSlotHold
+		service.IngressSlotHoldPeer = r.ingressSlotHoldPeer
+		service.IngressHealth = r.ingressHealth
 		service.VaultWriter = r.writeVault
 		service.VaultApprover = r.approveVault
 		service.CertificateWriter = r.writeCertificate
@@ -575,11 +584,13 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ProviderKeyLender = r.lendProviderKey
 		service.VPSOfferReader = r.readVPSOffer
 		service.VPSStatusReader = r.readVPSStatus
+		service.VPSLogsReader = r.readVPSLogs
 		service.OwnedVPSStatusReader = r.readOwnedVPSStatus
 		service.OwnedVPSInstancesReader = r.readOwnedVPSInstances
 		service.ClusterBackupMaster = r.certificateMaster
 		service.IngressObserver = r.readIngresses
 		service.ServiceCaller = r.callService
+		service.LifecycleTrial = r.trialLifecycle
 		service.ServiceCallLimiter = &r.serviceCallLimit
 		service.CDProber = r.probeCD
 		service.ContainerObserver = r.containerObservation
@@ -629,6 +640,9 @@ func Open(c config.Node) (*Runtime, error) {
 	if err = r.serveCertificateMaterial(); err != nil {
 		return nil, err
 	}
+	if err = r.serveNodeKey(); err != nil {
+		return nil, err
+	}
 	if err = r.serveVaultValue(); err != nil {
 		return nil, err
 	}
@@ -636,17 +650,15 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	r.wg.Add(1)
-	go r.memberLoop()
+	go r.bookWakeLoop()
 	r.wg.Add(1)
-	go r.meshLinkLoop()
+	go r.memberLoop()
+	r.meshLinkLoop()
 	r.wg.Add(1)
 	go r.deliverySourceLoop()
-	r.wg.Add(1)
-	go r.vpsLoop()
-	r.wg.Add(1)
-	go r.vpsTrafficLoop()
-	r.wg.Add(1)
-	go r.logPruneLoop()
+	r.vpsLoop()
+	r.vpsTrafficLoop()
+	r.logPruneLoop()
 
 	ok = true
 	return r, nil
@@ -657,6 +669,12 @@ func (r *Runtime) Close() error {
 		started := time.Now()
 		phase := func(name string) {
 			logsub.Infof(logsub.Diag, "runtime shutdown: stage=%s elapsed=%s", name, time.Since(started))
+		}
+		if r.ingress != nil {
+			// Requests in flight finish while their context is live; new
+			// connections queue in the fd store for the next sfcd.
+			phase("ingress-drain")
+			r.ingress.DrainGateways()
 		}
 		phase("cancel")
 		if r.cancel != nil {
@@ -683,19 +701,17 @@ func (r *Runtime) Close() error {
 		r.closeErr = errors.Join(r.closeErr, r.imageBuild.shutdownError)
 		phase("registry-owners")
 		r.closeErr = errors.Join(r.closeErr, r.closeRegistryOwners(context.Background()))
+		r.closeErr = errors.Join(r.closeErr, r.closeClusterImages())
 		phase("input-lock")
 		r.inputLife.Lock()
 		defer r.inputLife.Unlock()
 		phase("vault-approval-lock")
-		r.vaultApprovalLife.Lock()
-		defer r.vaultApprovalLife.Unlock()
+		r.vault.approvalLife.Lock()
+		defer r.vault.approvalLife.Unlock()
 		phase("module-lock")
 		r.life.Lock()
 		r.closed = true
-		r.imageBuild.mu.Lock()
-		r.closeErr = errors.Join(r.closeErr, r.imageBuild.tree.Close())
-		r.imageBuild.tree = nil
-		r.imageBuild.mu.Unlock()
+		r.closeErr = errors.Join(r.closeErr, r.closeImageBuildContent())
 		r.logPages.Clear()
 		phase("cluster-apps")
 		r.closeErr = errors.Join(r.closeErr, r.shutdownClusterApps())
@@ -712,21 +728,18 @@ func (r *Runtime) Close() error {
 			r.closeErr = errors.Join(r.closeErr, r.tunnel.Close())
 		}
 		phase("routes")
-		r.routeMu.Lock()
-		if r.routeDriver != nil {
-			r.closeErr = errors.Join(r.closeErr, r.routeDriver.Close())
+		r.routes.mu.Lock()
+		if r.routes.driver != nil {
+			r.closeErr = errors.Join(r.closeErr, r.routes.driver.Close())
 		}
-		r.routeMu.Unlock()
+		r.routes.mu.Unlock()
 		if r.workload != nil {
 			phase("workload")
 			r.closeErr = errors.Join(r.closeErr, r.workload.Close())
 		}
 		if r.volume.backups != nil {
 			phase("backup-artifacts")
-			if r.volume.restores != nil {
-				r.closeErr = errors.Join(r.closeErr, r.volume.restores.Close())
-			}
-			r.closeErr = errors.Join(r.closeErr, r.volume.backups.Close())
+			r.closeErr = errors.Join(r.closeErr, r.closeVolumeBackups())
 		}
 		if r.sharedHome != nil {
 			phase("shared-volumes")
@@ -777,25 +790,23 @@ func (r *Runtime) Close() error {
 		}
 		if r.reports != nil {
 			phase("checker-reports")
-			if r.checkers.sources != nil {
-				r.closeErr = errors.Join(r.closeErr, r.checkers.sources.Close())
-			}
+			r.closeErr = errors.Join(r.closeErr, r.closeCheckerSources())
 			r.closeErr = errors.Join(r.closeErr, r.reports.Close())
 		}
 		phase("vault-backends")
 		if !r.historicalOwner {
-			for _, backend := range r.vaultBackends {
+			for _, backend := range r.vault.backends {
 				if backend.writer != nil {
 					r.closeErr = errors.Join(r.closeErr, backend.writer.Close())
 				}
 				backend.provider.Close()
 			}
-			if r.builtinValues != nil {
-				r.closeErr = errors.Join(r.closeErr, r.builtinValues.Close())
+			if r.vault.builtin != nil {
+				r.closeErr = errors.Join(r.closeErr, r.vault.builtin.Close())
 			}
 		}
-		if r.vaultApprovals != nil {
-			r.closeErr = errors.Join(r.closeErr, r.vaultApprovals.Close())
+		if r.vault.approvals != nil {
+			r.closeErr = errors.Join(r.closeErr, r.vault.approvals.Close())
 		}
 		r.life.Unlock()
 		if e := r.Engine(); e != nil && !r.historicalOwner {

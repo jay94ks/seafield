@@ -1,70 +1,83 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { TENANT_KIND, useTenantItems } from '../lib/pickSources';
+import { Pick } from '../components/Selector';
 import { useState } from 'react';
 import { usePhone } from '../lib/viewport';
 import { MHome } from '../mobile/MHome';
 import { Link } from 'react-router-dom';
-import { appPath, dashboard } from '../api/endpoints';
+import { appPath, dashboard, opsList } from '../api/endpoints';
+import { useScope } from '../layout/TopBar';
+import { opsLive } from '../lib/liveTopics';
 import type { AttentionItem, NodeView } from '../api/types';
 import { useAuth, useSession } from '../auth/session';
-import { Badge, HealthBadge, HelpBox, PageHeader, PhaseBadge, Tile, UsageBar, type Tone , cpuStealText, CPU_STEAL_TIP} from '../components/ui';
+import { Badge, OpBadge, HealthBadge, HelpBox, PageHeader, PhaseBadge, Tile, UsageBar, type Tone , cpuStealText, CPU_STEAL_TIP} from '../components/ui';
 import { Load } from '../components/states';
 import { Refresh } from '../components/Refresh';
 import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { ago, fmtBytes, fmtTime, pct } from '../lib/format';
 import { StartCard } from './StartCard';
 import { dashboardLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 export const ATTN: Record<AttentionItem['kind'], [Tone, string]> = {
-  approval: ['wa', '승인 대기'],
-  problem: ['er', '오류'],
-  disk: ['wa', '디스크'],
-  'unknown-op': ['un', '결과 불명'],
-  progress: ['pr', '진행 중'],
-  incident: ['er', '사건'],
-  'ingress-block': ['wa', '인그레스 차단'],
-  cert: ['wa', '인증서'],
-  webhook: ['un', '웹훅'],
+  approval: ['wa', tr('승인 대기')],
+  problem: ['er', tr('오류')],
+  disk: ['wa', tr('디스크')],
+  'unknown-op': ['un', tr('결과 불명')],
+  progress: ['pr', tr('진행 중')],
+  incident: ['er', tr('사건')],
+  'ingress-block': ['wa', tr('인그레스 차단')],
+  cert: ['wa', tr('인증서')],
+  webhook: ['un', tr('웹훅')],
 };
 
 export function NodeCard({ n, admin }: { n: NodeView; admin: boolean }) {
-  const role = n.leader ? '리더' : n.voter ? '투표 노드' : '투표권 없음';
+  const role = n.leader ? tr('리더') : n.voter ? tr('투표 노드') : tr('투표권 없음');
   return (
     <section className="card" style={{ padding: '16px 18px' }}>
       <div className="row between">
         <span className="row">
           {admin ? (
             <Link to={`/servers/${n.id}`} style={{ fontSize: 16, fontWeight: 600 }}>
-              {n.id}
+              <NodeName id={n.id} />
             </Link>
           ) : (
-            <b style={{ fontSize: 16 }}>{n.id}</b>
+            <b style={{ fontSize: 16 }}><NodeName id={n.id} /></b>
           )}
           {!n.roleUnknown && <Badge tone="tag">{role}</Badge>}
         </span>
         <span className="row">
-          {n.stale && <Badge tone="wa">오래된 관측</Badge>}
+          {n.stale && <Badge tone="wa">{tr('오래된 관측')}</Badge>}
           <PhaseBadge phase={n.phase} reason={n.phaseReason} />
         </span>
       </div>
       {n.endpoint && <span className="small muted break-any">{n.endpoint}</span>}
       <div className="col" style={{ gap: 8 }}>
         <UsageBar label="CPU" used={n.cpuPercent} total={n.cpuPercent === undefined ? undefined : 100} text={n.cpuPercent === undefined ? '—' : `${Math.round(n.cpuPercent)}%`} sub={cpuStealText(n.cpuStealPercent)} subTitle={CPU_STEAL_TIP} />
-        <UsageBar label="메모리" used={n.memory?.used} total={n.memory?.total} text={n.memory ? `${fmtBytes(n.memory.used)} / ${fmtBytes(n.memory.total)}` : n.memUsed !== undefined ? `${fmtBytes(n.memUsed)} 사용` : '—'} />
-        <UsageBar label="디스크" used={n.disk?.used} total={n.disk?.total} text={n.disk ? `${pct(n.disk.used, n.disk.total)}% · ${fmtBytes(n.disk.total - n.disk.used)} 남음` : '—'} />
+        <UsageBar label={tr('메모리')} used={n.memory?.used} total={n.memory?.total} text={n.memory ? `${fmtBytes(n.memory.used)} / ${fmtBytes(n.memory.total)}` : n.memUsed !== undefined ? tr('{fmtBytes} 사용', { fmtBytes: fmtBytes(n.memUsed) }) : '—'} />
+        <UsageBar label={tr('디스크')} used={n.disk?.used} total={n.disk?.total} text={n.disk ? tr('{pct}% · {fmtBytes} 남음', { pct: pct(n.disk.used, n.disk.total), fmtBytes: fmtBytes(n.disk.total - n.disk.used) }) : '—'} />
       </div>
       <div className="row between small" style={{ borderTop: '1px solid var(--line-2)', paddingTop: 10 }}>
         {n.containers !== undefined ? (
           <span>
-            컨테이너 <b>{n.containers}</b>개
+            
+            {tr('컨테이너')} <b>{n.containers}</b>{tr('개')}
           </span>
         ) : (
-          <span className="muted">관측 정보 없음</span>
+          <span className="muted">{tr('관측 정보 없음')}</span>
         )}
-        {n.observedAt && <span className="muted">마지막 보고 {ago(n.observedAt)}</span>}
+        {n.observedAt && <span className="muted">{tr('마지막 보고')} {ago(n.observedAt)}</span>}
       </div>
     </section>
   );
+}
+
+/** 클러스터 개요의 테넌트 필터 (Selector ⑧): 시스템 관리자는 모든 테넌트 */
+function TenantFilter({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const t = useTenantItems();
+  return <Pick kind={TENANT_KIND} items={t.items} loading={t.loading} value={value} onChange={onChange} none={tr('전체')} where={tr('클러스터 › 개요 › 테넌트 필터')} />;
 }
 
 export function DashboardPage() {
@@ -76,36 +89,33 @@ function DesktopDashboard() {
   const { tenant } = useAuth();
   const admin = session.user.systemAdmin;
   const [filter, setFilter] = useState<string>(admin ? '' : tenant);
-  const scopeTenant = admin ? filter : tenant;
+  // 테넌트 범위(/t/…)면 그 테넌트의 홈, 클러스터 범위면 개요 (캔버스 v2 화면 지도)
+  const sc = useScope();
+  const inTenant = sc?.kind === 'tenant';
+  const scopeTenant = inTenant ? sc.tenant : admin ? filter : tenant;
   const [sort, setSort] = useState<'name' | 'problem' | 'usage'>('name');
   const d = usePoll((s) => dashboard(scopeTenant || undefined, s), [scopeTenant], DEFAULT_POLL_MS, dashboardLive);
 
   return (
     <>
-      <PageHeader title="대시보드" ids={`UI-10 · ${admin ? '시스템 관리자 보기' : '테넌트 보기'}`} actions={<Refresh q={d} />} />
-      <HelpBox terms="노드 (node) · 리더 (leader) · 투표 노드 (voter) · 투표권 없음 (non-voter) · 컨테이너 (Task)">
-        <b>이 화면은</b> 클러스터의 노드 현황을 한눈에 보여 줍니다. 보이는 범위는 로그인한 사용자의 권한을 따릅니다. 시스템 관리자는 모든 노드와 모든 테넌트를, 일반 사용자는 자기 테넌트에 허용된 노드와 그 테넌트의 컨테이너만 봅니다.
+      <PageHeader title={inTenant ? tr('홈') : tr('개요')} ids={`UI-10 · ${inTenant ? tr('테넌트 사용자 보기') : tr('시스템 관리자 보기')}`} actions={<Refresh q={d} />} />
+      <HelpBox terms={tr('노드 (node) · 리더 (leader) · 투표 노드 (voter) · 투표권 없음 (non-voter) · 컨테이너 (Task)')}>
+        <b>{tr('이 화면은')}</b>  {tr('클러스터의 노드 현황을 한눈에 보여 줍니다. 보이는 범위는 로그인한 사용자의 권한을 따릅니다. 시스템 관리자는 모든 노드와 모든 테넌트를, 일반 사용자는 자기 테넌트에 허용된 노드와 그 테넌트의 컨테이너만 봅니다.')}
       </HelpBox>
       <div className="row card" style={{ padding: '10px 14px', flexDirection: 'row' }}>
-        <b>보기 범위</b>
-        <Badge tone="ok">{d.data?.scope === 'cluster' ? '클러스터 전체' : `테넌트 ${scopeTenant || tenant}`}</Badge>
-        <span className="muted small">{admin ? '시스템 관리자 권한' : '선택한 테넌트의 허용 노드와 그 몫만'}</span>
+        <b>{tr('보기 범위')}</b>
+        <Badge tone="ok">{d.data?.scope === 'cluster' ? tr('클러스터 전체') : tr('테넌트 {v}', { v: scopeTenant || tenant })}</Badge>
+        <span className="muted small">{admin ? tr('시스템 관리자 권한') : tr('선택한 테넌트의 허용 노드와 그 몫만')}</span>
         <span className="grow" />
-        {admin && (
-          <label className="row small">
-            테넌트 필터
-            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="">전체</option>
-              {session.tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.id}
-                </option>
-              ))}
-            </select>
-          </label>
+        {admin && !inTenant && (
+          <span className="row small">
+            
+            {tr('테넌트 필터')}
+            <TenantFilter value={filter} onChange={setFilter} />
+          </span>
         )}
       </div>
-      <Load q={d} what="대시보드를 불러오지 못했습니다" rows={8}>
+      <Load q={d} what={tr('대시보드를 불러오지 못했습니다')} rows={8}>
         {(v) => {
           const ready = v.nodes.filter((n) => n.phase === 'ready').length;
           const joining = v.nodes.filter((n) => n.phase === 'joining');
@@ -119,23 +129,24 @@ function DesktopDashboard() {
             <>
               {!scopeTenant && <StartCard v={v} />}
               <div className="grid tiles">
-                <Tile label="노드" value={`${ready} / ${v.nodes.length} 준비됨`} sub={joining.length ? `가입 대기 ${joining.length} (${joining.map((n) => n.id).join(', ')})` : notReady ? `준비 안 됨 ${notReady}` : '모두 준비됨'} />
-                <Tile label="컨테이너" value={`${containers}개`} sub="보이는 노드의 합" />
-                <Tile label="앱" value={v.apps.length} sub={`정상 ${count('healthy')} · 진행 중 ${count('progressing')} · 일부 오류 ${count('degraded')} · 오류 ${count('unhealthy')}${count('unknown') ? ` · 확인 불가 ${count('unknown')}` : ''}`} />
-                <Tile label="주의" value={`${v.attention.length}건`} tone={v.attention.length ? 'wa' : 'ok'} sub={v.attention.length ? '아래 목록 참고' : '지금 주의할 것 없음'} />
+                <Tile label={inTenant ? tr('허용 노드') : tr('노드')} value={tr('{ready} / {length} 준비됨', { ready: ready, length: v.nodes.length })} sub={joining.length ? tr('가입 대기 {length} ({v})', { length: joining.length, v: joining.map((n) => n.name ?? n.id).join(', ') }) : notReady ? tr('준비 안 됨 {notReady}', { notReady: notReady }) : tr('모두 준비됨')} />
+                <Tile label={tr('컨테이너')} value={tr('{containers}개', { containers: containers })} sub={tr('보이는 노드의 합')} />
+                <Tile label={tr('앱')} value={v.apps.length} sub={tr('정상 {count} · 진행 중 {count2} · 일부 오류 {count3} · 오류 {count4}{v}', { count: count('healthy'), count2: count('progressing'), count3: count('degraded'), count4: count('unhealthy'), v: count('unknown') ? tr(' · 확인 불가 {count}', { count: count('unknown') }) : '' })} />
+                <Tile label={tr('주의')} value={tr('{length}건', { length: v.attention.length })} tone={v.attention.length ? 'wa' : 'ok'} sub={v.attention.length ? (inTenant ? tr('위쪽 알림에서 봅니다') : tr('아래 목록 참고')) : tr('지금 주의할 것 없음')} />
               </div>
               <section className="col">
                 <div className="row between">
-                  <h2 style={{ fontSize: 17 }}>노드 현황</h2>
+                  <h2 style={{ fontSize: 17 }}>{scopeTenant ? tr('허용 노드 현황') : tr('노드 현황')}</h2>
                   <span className="row">
-                    <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label="정렬">
-                      <option value="name">정렬: 이름</option>
-                      <option value="problem">정렬: 오류 많은 순</option>
-                      <option value="usage">정렬: 사용률 높은 순</option>
+                    <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label={tr('정렬')}>
+                      <option value="name">{tr('정렬: 이름')}</option>
+                      <option value="problem">{tr('정렬: 오류 많은 순')}</option>
+                      <option value="usage">{tr('정렬: 사용률 높은 순')}</option>
                     </select>
                     {admin && (
                       <Link className="btn" to="/servers">
-                        노드 관리
+                        
+                        {tr('노드 관리')}
                       </Link>
                     )}
                   </span>
@@ -147,15 +158,18 @@ function DesktopDashboard() {
                 </div>
               </section>
               <div className="grid-2">
+                {inTenant && <TenantOpsCard tenant={scopeTenant} />}
+                {!inTenant && (
                 <section className="card">
                   <div className="card-head">
-                    <h2>주의가 필요한 것</h2>
+                    <h2>{tr('주의가 필요한 것')}</h2>
                     <Link to="/notifications" className="small">
-                      알림 모두 보기
+                      
+                      {tr('알림 모두 보기')}
                     </Link>
                   </div>
                   {v.attention.length === 0 ? (
-                    <span className="muted small">지금 주의할 것이 없습니다.</span>
+                    <span className="muted small">{tr('지금 주의할 것이 없습니다.')}</span>
                   ) : (
                     <div className="table-wrap">
                       <table className="tbl">
@@ -178,24 +192,25 @@ function DesktopDashboard() {
                     </div>
                   )}
                 </section>
+                )}
                 <section className="card">
                   <div className="card-head">
-                    <h2>앱 상태</h2>
-                    <Link to="/deploy" className="small">
-                      배포된 앱
+                    <h2>{tr('앱 상태')}</h2>
+                    <Link to={inTenant ? `/t/${encodeURIComponent(scopeTenant)}/apps` : '/deploy'} className="small">
+                      {tr('앱 목록')}
                     </Link>
                   </div>
                   {v.apps.length === 0 ? (
-                    <span className="muted small">아직 배포된 앱이 없습니다.</span>
+                    <span className="muted small">{tr('아직 배포된 앱이 없습니다.')}</span>
                   ) : (
                     <div className="table-wrap">
                       <table className="tbl">
                         <thead>
                           <tr>
-                            <th>앱</th>
-                            <th>테넌트</th>
-                            <th>상태</th>
-                            <th>버전</th>
+                            <th>{tr('앱')}</th>
+                            <th>{tr('테넌트')}</th>
+                            <th>{tr('상태')}</th>
+                            <th>{tr('버전')}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -222,5 +237,51 @@ function DesktopDashboard() {
         }}
       </Load>
     </>
+  );
+}
+
+/** 테넌트 홈: 그 테넌트의 진행 중 · 최근 작업 (캔버스 v2 TenantHome ‘{t}의 진행 중 작업’) */
+function TenantOpsCard({ tenant }: { tenant: string }) {
+  const q = usePoll((s) => opsList(undefined, s), [], DEFAULT_POLL_MS, opsLive);
+  const rows = (q.data ?? [])
+    .filter((o) => o.tenant === tenant)
+    .sort((a, b) => Number(b.state === 'pending' || b.state === 'running') - Number(a.state === 'pending' || a.state === 'running') || b.submittedAt.localeCompare(a.submittedAt))
+    .slice(0, 6);
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>{tr('{t}의 진행 중 작업', { t: tenant })}</h2>
+        <Link to={`/t/${encodeURIComponent(tenant)}/log`} className="small">
+          {tr('작업 기록')}
+        </Link>
+      </div>
+      <Load q={q} what={tr('작업을 불러오지 못했습니다')} rows={3}>
+        {() =>
+          rows.length === 0 ? (
+            <span className="muted small">{tr('이 테넌트에서 내가 보낸 작업이 아직 없습니다.')}</span>
+          ) : (
+            <div className="table-wrap">
+              <table className="tbl">
+                <tbody>
+                  {rows.map((o) => (
+                    <tr key={o.id}>
+                      <td style={{ width: 110 }}>
+                        <OpBadge state={o.state} rollout={o.rollout} />
+                      </td>
+                      <td className="wrap">
+                        <Link to={`/t/${encodeURIComponent(tenant)}/log?focus=${encodeURIComponent(o.id)}`}>{o.target ? `${nodeName(o.target)} · ${o.action}` : o.action}</Link>
+                      </td>
+                      <td className="muted" style={{ width: 80 }}>
+                        {fmtTime(o.submittedAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </Load>
+    </section>
   );
 }

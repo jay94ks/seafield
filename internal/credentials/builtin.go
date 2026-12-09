@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
-	"github.com/jay94ks/seafield/internal/sealed"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
@@ -27,7 +26,7 @@ const BuiltinProfile = "builtin"
 const BuiltinInfo = "sfc/credential/v1"
 
 // MaxBuiltinSealed bounds one sealed record (nonce, material, tag).
-const MaxBuiltinSealed = MaxMaterial + sealed.Overhead
+const MaxBuiltinSealed = MaxMaterial + secrets.SealOverhead
 
 // ErrBuiltinUnavailable means this node cannot open builtin records: it is
 // not a current voter holding the master key.
@@ -68,8 +67,8 @@ func (r BuiltinRecord) Valid(cluster [32]byte) bool {
 	ref, err := Reference(r.Reference)
 	return err == nil && r.Schema == 1 && r.Cluster == cluster && cluster != ([32]byte{}) && ref.Profile == BuiltinProfile && strings.HasPrefix(ref.Object, "system/credentials/") && ref.Revision == 1 &&
 		r.ID == BuiltinID(r.Reference) && validHex32(r.Receipt) && identifier(r.User) && identifier(r.Credential) &&
-		(r.Method == access.Password || r.Method == access.Token) && r.At > 0 && r.At <= 1<<62 && r.Sealer != ([32]byte{}) &&
-		len(r.Sealed) > sealed.Overhead && len(r.Sealed) <= MaxBuiltinSealed
+		(r.Method == access.Password || r.Method == access.Token || r.Method == access.RecoveryCard) && r.At > 0 && r.At <= 1<<62 && r.Sealer != ([32]byte{}) &&
+		len(r.Sealed) > secrets.SealOverhead && len(r.Sealed) <= MaxBuiltinSealed
 }
 
 func builtinAAD(r BuiltinRecord) []byte {
@@ -95,7 +94,7 @@ func SealBuiltin(master []byte, r BuiltinRecord, material []byte) (BuiltinRecord
 		return BuiltinRecord{}, err
 	}
 	r.Consumed = false
-	if r.Sealed, err = sealed.Seal(master, salt, BuiltinInfo, material, builtinAAD(r)); err != nil {
+	if r.Sealed, err = secrets.SealRecord(master, salt, BuiltinInfo, material, builtinAAD(r)); err != nil {
 		return BuiltinRecord{}, ErrDenied
 	}
 	if !r.Valid(r.Cluster) {
@@ -113,7 +112,7 @@ func OpenBuiltin(master []byte, r BuiltinRecord) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := sealed.Open(master, salt, BuiltinInfo, r.Sealed, builtinAAD(r))
+	out, err := secrets.OpenRecord(master, salt, BuiltinInfo, r.Sealed, builtinAAD(r))
 	if err != nil {
 		return nil, ErrDenied
 	}

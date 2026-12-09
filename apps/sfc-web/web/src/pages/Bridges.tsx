@@ -3,6 +3,7 @@
 // 가상 브릿지 (UI-5D, 캔버스 NetworkBridges · NetworksIx). 망 두 개를 통째로 잇는다.
 // 계약: docs/reference/web-api/46-ui-5d.md (#704). 행은 resources의 bridge/<만든 테넌트>/<이름>,
 // state는 이 테넌트 기준(open / closing / waiting-me / waiting-peer). 상대 테넌트 망은 이름만 보인다.
+import { nodeName } from '../lib/nodeNames';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError } from '../api/client';
@@ -16,6 +17,8 @@ import { eulReul, gwaWa, iGa } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { NET_NEED, NetFrame, useNetLists } from './NetFrame';
 import { parsePorts } from './Routes';
+import { Pick, type SelItem } from '../components/Selector';
+import { NETWORK_KIND, networkItems } from '../lib/pickSources';
 import { tr } from '../i18n';
 
 type End = BridgeView['a'];
@@ -58,7 +61,7 @@ function EndCell({ e, tenant, nets }: { e: End; tenant: string; nets: NetworkVie
   const mine = e.tenant === tenant;
   const n = mine ? nets.find((x) => x.name === e.network) : undefined;
   const members = n ? (n.members.length ? n.members.map((m) => ({ node: m.node, cidr: m.cidr })) : n.nodes.map((node) => ({ node, cidr: n.cidr }))) : [];
-  const sub = !mine ? tr('다른 테넌트 · 망 이름만 보임') : !members.length ? tr('이 테넌트') : members.length === 1 ? `${members[0].node} · ${members[0].cidr}` : tr('{p0} · 주소 묶음 {length}개', { p0: members.map((m) => m.node).join(', '), length: members.length });
+  const sub = !mine ? tr('다른 테넌트 · 망 이름만 보임') : !members.length ? tr('이 테넌트') : members.length === 1 ? `${nodeName(members[0].node)} · ${members[0].cidr}` : tr('{p0} · 주소 묶음 {length}개', { p0: members.map((m) => nodeName(m.node)).join(', '), length: members.length });
   return (
     <span className="col" style={{ gap: 2 }}>
       <span className="mono">
@@ -268,7 +271,7 @@ export function NetworkBridgesPage() {
                       {deleting && <span className="small muted"> {' '}{tr('지우는 중')}</span>}
                     </td>
                     <td className="small">
-                      {members.length === 1 ? `${members[0].node} · ${members[0].cidr}` : tr('{p0} · 주소 묶음 {length}개', { p0: members.map((m) => m.node).join(', '), length: members.length })}
+                      {members.length === 1 ? `${nodeName(members[0].node)} · ${members[0].cidr}` : tr('{p0} · 주소 묶음 {length}개', { p0: members.map((m) => nodeName(m.node)).join(', '), length: members.length })}
                       {waiting ? tr(' · 다른 테넌트 브릿지 {waiting}개(승인 대기)', { waiting }) : ''}
                     </td>
                     <td>
@@ -355,10 +358,6 @@ function BridgeCreateDialog({ tenant, nets, bridges, onClose, onDone }: { tenant
   const ctx = { net, peer: peerText || tr('상대 망'), peerTenant: pt, existing: existing?.name };
   const apiErr = m.error instanceof ApiError ? createErrText(m.error.code, ctx) : undefined;
   const opErr = m.op?.errorCode && m.op.state !== 'applied' ? createErrText(m.op.errorCode, ctx) : undefined;
-  const ownNet = (n: NetworkView) => {
-    const ms = n.members.length ? n.members : n.nodes.map((node) => ({ node }));
-    return `${n.name} · ${ms.map((x) => x.node).join(', ')}`;
-  };
   return (
     <Dialog
       title={tr('가상 브릿지 만들기')}
@@ -381,14 +380,7 @@ function BridgeCreateDialog({ tenant, nets, bridges, onClose, onDone }: { tenant
         <input className="mono" value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="net-cache" disabled={!!m.op} />
       </Field>
       <Field label={tr('이 테넌트의 망')}>
-        <select value={net} onChange={(e) => (setNet(e.target.value), same && peerNet === e.target.value && setPeerNet(''))} disabled={!!m.op}>
-          {usable.length === 0 && <option value="">{tr('망이 없습니다')}</option>}
-          {usable.map((n) => (
-            <option key={n.key} value={n.name}>
-              {ownNet(n)}
-            </option>
-          ))}
-        </select>
+        <Pick kind={NETWORK_KIND} items={networkItems(usable)} value={net} onChange={(v) => (setNet(v), same && peerNet === v && setPeerNet(''))} disabled={!!m.op} placeholder={usable.length === 0 ? tr('망이 없습니다') : undefined} where={tr('가상 브릿지 › 이 테넌트의 망')} />
       </Field>
       <Field label={tr('잇는 망의 테넌트')} error={ptErr}>
         <input className="mono" list="bridge-peer-tenant" value={pt} onChange={(e) => (setPt(e.target.value.trim()), setPeerNet(''))} disabled={!!m.op} />
@@ -414,14 +406,16 @@ function BridgeCreateDialog({ tenant, nets, bridges, onClose, onDone }: { tenant
         {typed ? (
           <input className="mono" value={peerNet} onChange={(e) => setPeerNet(e.target.value.trim())} placeholder="cache-net" disabled={!!m.op} />
         ) : (
-          <select value={peerNet} onChange={(e) => setPeerNet(e.target.value)} disabled={!!m.op || !ptOk}>
-            <option value="">{peerList.length ? tr('고르세요') : tr('고를 망이 없습니다')}</option>
-            {peerList.map((n) => (
-              <option key={n.key} value={n.name}>
-                {n.view ? ownNet(n.view) : n.name}
-              </option>
-            ))}
-          </select>
+          <Pick
+            kind={NETWORK_KIND}
+            items={!same && ptOk && !pq.data ? undefined : peerList.map((n): SelItem => (n.view ? networkItems([n.view])[0] : { id: n.name }))}
+            loading={pq.loading}
+            value={peerNet}
+            onChange={setPeerNet}
+            disabled={!!m.op || !ptOk}
+            placeholder={peerList.length ? undefined : tr('고를 망이 없습니다')}
+            where={tr('가상 브릿지 › 잇는 망')}
+          />
         )}
       </Field>
       <Field label={tr('방향')} group>

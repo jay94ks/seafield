@@ -16,7 +16,7 @@ import (
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 
-	"github.com/jay94ks/seafield/internal/engineimage"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -29,7 +29,7 @@ const (
 // anonymous pull (config.Node.AnonymousImages): the root manifest has the
 // published digest and one config blob, the image's config, and no layers.
 // Only the published digest is a stand-in; the config blob's is real.
-func (e *Engine) Source(authority string) (engineimage.Opener, error) {
+func (e *Engine) Source(authority string) (engine.ImageOpener, error) {
 	return source(authority, func(_ context.Context, ref string) (dockerspec.DockerOCIImage, bool, error) {
 		cfg, ok := e.published(ref)
 		return cfg, ok, nil
@@ -38,13 +38,13 @@ func (e *Engine) Source(authority string) (engineimage.Opener, error) {
 
 // SourceAt is Source for a node in another process: it reads what was
 // Published from the engine serving endpoint.
-func SourceAt(endpoint string) func(string) (engineimage.Opener, error) {
+func SourceAt(endpoint string) func(string) (engine.ImageOpener, error) {
 	socket := strings.TrimPrefix(endpoint, "unix://")
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", socket)
 	}}}
-	return func(authority string) (engineimage.Opener, error) {
+	return func(authority string) (engine.ImageOpener, error) {
 		return source(authority, func(ctx context.Context, ref string) (dockerspec.DockerOCIImage, bool, error) {
 			var cfg dockerspec.DockerOCIImage
 			req, err := http.NewRequestWithContext(ctx, "GET", "http://engine/enginefake/published?ref="+url.QueryEscape(ref), nil)
@@ -86,7 +86,7 @@ func (e *Engine) servePublished(w http.ResponseWriter, r *http.Request, _ []stri
 	writeJSON(w, http.StatusOK, cfg)
 }
 
-func source(authority string, lookup func(context.Context, string) (dockerspec.DockerOCIImage, bool, error)) engineimage.Opener {
+func source(authority string, lookup func(context.Context, string) (dockerspec.DockerOCIImage, bool, error)) engine.ImageOpener {
 	return func(ctx context.Context, q registryclient.GraphContentQuery, offset int64) (registryclient.ContentInfo, io.ReadCloser, error) {
 		name, digest, ok := strings.Cut(q.Root, "@")
 		if !ok || len(q.Path) != 0 || offset != 0 || !strings.HasPrefix(name, authority+"/") {

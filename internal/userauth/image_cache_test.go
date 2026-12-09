@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 func TestImageCacheQueryCannotMixTenantNodeOrCursorAuthority(t *testing.T) {
-	q := imagecache.Query{Node: "node-a", Images: []string{"sha256:" + strings.Repeat("a", 64)}}
+	q := images.CacheQuery{Node: "node-a", Images: []string{"sha256:" + strings.Repeat("a", 64)}}
 	if !(api.ImageCachePlanQuery{Query: q}).Valid() || !(api.ImageCacheStatusQuery{Operation: "original-1"}).Valid() {
 		t.Fatal("typed cache query rejected")
 	}
-	if (api.ImageCachePlanQuery{Query: imagecache.Query{Operation: "original-1"}}).Valid() || (api.ImageCacheStatusQuery{}).Valid() {
+	if (api.ImageCachePlanQuery{Query: images.CacheQuery{Operation: "original-1"}}).Valid() || (api.ImageCacheStatusQuery{}).Valid() {
 		t.Fatal("cache plan and status selections mixed")
 	}
 	for _, raw := range []string{`{"Query":{"Node":"node-a"},"Tenant":"team"}`, `{"Operation":"original-1","Node":"node-a"}`} {
@@ -31,7 +31,7 @@ func TestImageCacheQueryCannotMixTenantNodeOrCursorAuthority(t *testing.T) {
 // A server listing its images adds the references of its own running
 // tasks to the shared count; that is not a conflict. Fewer is.
 func TestImageCacheListingKeepsPrivateReferences(t *testing.T) {
-	images := []imagecache.Image{{References: 3}, {References: 0}}
+	images := []images.CacheImage{{References: 3}, {References: 0}}
 	if !sharedReferencesHeld(images, []uint64{1, 0}) {
 		t.Fatal("private references of a running task were a conflict")
 	}

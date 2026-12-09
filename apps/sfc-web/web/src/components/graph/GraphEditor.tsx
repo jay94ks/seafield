@@ -14,6 +14,10 @@ import { Presets, ReactPlugin, type ReactArea2D, type RenderEmit } from 'rete-re
 import { autoLayout, checkGraph, edgeId, edgeKindFor, graphToYaml, nodeId, yamlToGraph, type AppGraph, type EdgeKind, type GEdge, type GNode, type NodeKind } from '../../lib/appGraph';
 import { Field } from '../ui';
 import { PortsField } from '../PortsField';
+import { Pick } from '../Selector';
+import { NODE_KIND, idItems } from '../../lib/pickSources';
+import { tr } from '../../i18n';
+import { nodeName } from '../../lib/nodeNames';
 
 // ── Rete 스킴 ──
 
@@ -37,30 +41,30 @@ class Link extends ClassicPreset.Connection<Block, Block> {
 type Schemes = GetSchemes<Block, Link>;
 type AreaExtra = ReactArea2D<Schemes>;
 
-const KIND_LABEL: Record<NodeKind, string> = { service: '서비스', network: '망', volume: '데이터 저장소', secret: '비밀값', ingress: '인그레스' };
+const KIND_LABEL: Record<NodeKind, string> = { service: tr('서비스'), network: tr('망'), volume: tr('데이터 저장소'), secret: tr('비밀값'), ingress: tr('인그레스') };
 const KIND_COLOR: Record<NodeKind, string> = { service: '#3b6fd8', network: '#2e9b5f', volume: '#b7791f', secret: '#9b4dca', ingress: '#178a9a' };
 const EDGE_COLOR: Record<EdgeKind, string> = { network: '#2e9b5f', volume: '#b7791f', secret: '#9b4dca', depends: '#8a94a6', route: '#178a9a' };
-const EDGE_LABEL: Record<EdgeKind, string> = { network: '망 연결', volume: '마운트', secret: '비밀값 공급', depends: '시작 순서', route: '인그레스 경로' };
+const EDGE_LABEL: Record<EdgeKind, string> = { network: tr('망 연결'), volume: tr('마운트'), secret: tr('비밀값 공급'), depends: tr('시작 순서'), route: tr('인그레스 경로') };
 /** 나가는 연결점: 블록 종류별 */
 const OUTPUTS: Partial<Record<NodeKind, { key: string; label: string; to: NodeKind }[]>> = {
   service: [
-    { key: 'network', label: '망', to: 'network' },
-    { key: 'volume', label: '저장소', to: 'volume' },
-    { key: 'secret', label: '비밀값', to: 'secret' },
-    { key: 'depends', label: '먼저 띄울 서비스', to: 'service' },
+    { key: 'network', label: tr('망'), to: 'network' },
+    { key: 'volume', label: tr('저장소'), to: 'volume' },
+    { key: 'secret', label: tr('비밀값'), to: 'secret' },
+    { key: 'depends', label: tr('먼저 띄울 서비스'), to: 'service' },
   ],
-  ingress: [{ key: 'route', label: '경로 → 서비스', to: 'service' }],
+  ingress: [{ key: 'route', label: tr('경로 → 서비스'), to: 'service' }],
 };
-const INPUT_LABEL: Record<NodeKind, string | undefined> = { service: '쓰는 쪽', network: '쓰는 서비스', volume: '쓰는 서비스', secret: '쓰는 서비스', ingress: undefined };
+const INPUT_LABEL: Record<NodeKind, string | undefined> = { service: tr('쓰는 쪽'), network: tr('쓰는 서비스'), volume: tr('쓰는 서비스'), secret: tr('쓰는 서비스'), ingress: undefined };
 
 function summaryOf(n: GNode, g: AppGraph): string {
   if (n.kind === 'service') {
     const s = n.service!;
-    return [s.image || '이미지 없음', s.replicas > 1 ? `복제본 ${s.replicas}` : '', s.node ? `노드 ${s.node}` : ''].filter(Boolean).join(' · ');
+    return [s.image || tr('이미지 없음'), s.replicas > 1 ? tr('복제본 {replicas}', { replicas: s.replicas }) : '', s.node ? tr('노드 {node}', { node: nodeName(s.node) }) : ''].filter(Boolean).join(' · ');
   }
   const users = g.edges.filter((e) => e.to === n.id).length;
-  if (n.kind === 'ingress') return `경로 ${g.edges.filter((e) => e.from === n.id).length}개`;
-  return users ? `서비스 ${users}개가 씀` : '쓰는 서비스 없음';
+  if (n.kind === 'ingress') return tr('경로 {length}개', { length: g.edges.filter((e) => e.from === n.id).length });
+  return users ? tr('서비스 {users}개가 씀', { users: users }) : tr('쓰는 서비스 없음');
 }
 
 function makeBlock(n: GNode, g: AppGraph): Block {
@@ -228,15 +232,15 @@ export default function GraphEditor({
         const want = OUTPUTS[from.kind]?.find((o) => o.key === c.sourceOutput);
         const kind = edgeKindFor(from.kind, to.kind);
         if (!want || want.to !== to.kind || !kind) {
-          setNotice(`${KIND_LABEL[from.kind]}의 '${want?.label ?? c.sourceOutput}' 연결점은 ${want ? KIND_LABEL[want.to] : '이 블록'}에만 이을 수 있습니다.`);
+          setNotice(tr('{v}의 \'{v2}\' 연결점은 {v3}에만 이을 수 있습니다.', { v: KIND_LABEL[from.kind], v2: want?.label ?? c.sourceOutput, v3: want ? KIND_LABEL[want.to] : tr('이 블록') }));
           return undefined;
         }
         if (from.gid === to.gid) {
-          setNotice('자기 자신에게는 이을 수 없습니다.');
+          setNotice(tr('자기 자신에게는 이을 수 없습니다.'));
           return undefined;
         }
         if (g.edges.some((e) => e.from === from.gid && e.to === to.gid && e.kind === kind && kind !== 'route' && kind !== 'volume')) {
-          setNotice('이미 이어져 있습니다.');
+          setNotice(tr('이미 이어져 있습니다.'));
           return undefined;
         }
         return ctx;
@@ -379,7 +383,7 @@ export default function GraphEditor({
     if (!g || !name) return;
     const id = nodeId(kind, name);
     if (g.nodes.some((n) => n.id === id)) {
-      setNotice(`이미 '${name}' 블록이 있습니다.`);
+      setNotice(tr('이미 \'{name}\' 블록이 있습니다.', { name: name }));
       return;
     }
     const n: GNode = kind === 'service' ? { id, kind, name, key: undefined, service: { image: '', replicas: 1, ports: [], node: '' } } : { id, kind, name };
@@ -454,30 +458,34 @@ export default function GraphEditor({
       <div className="graph-toolbar row">
         <AddMenu disabled={readOnly || !graph} choices={choices} graph={graph} onAdd={(k, n) => void addNode(k, n)} />
         <button type="button" className="btn sm" disabled={readOnly || (!sel.node && !sel.edge)} onClick={() => void removeSelected()}>
-          고른 것 지우기
+          
+          {tr('고른 것 지우기')}
         </button>
         <span className="grow" />
         <button type="button" className="btn sm" onClick={() => void arrange()} disabled={!graph}>
-          자동 정렬
+          
+          {tr('자동 정렬')}
         </button>
         <button type="button" className="btn sm" onClick={fit}>
-          화면에 맞추기
+          
+          {tr('화면에 맞추기')}
         </button>
         <button type="button" className="btn sm" onClick={() => void toggleFull()}>
-          {full ? '전체 화면 끝내기' : '전체 화면'}
+          {full ? tr('전체 화면 끝내기') : tr('전체 화면')}
         </button>
       </div>
-      {parseError && <div className="note er small">app.yaml을 읽지 못해 그래프를 바꾸지 않았습니다: {parseError}</div>}
+      {parseError && <div className="note er small">{tr('app.yaml을 읽지 못해 그래프를 바꾸지 않았습니다:')} {parseError}</div>}
       {notice && (
         <div className="note wa small row between">
           <span>{notice}</span>
           <button type="button" className="btn ghost sm" onClick={() => setNotice(undefined)}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         </div>
       )}
       <div className="graph-body">
-        <div ref={host} className="graph-canvas" aria-label="앱 그래프" />
+        <div ref={host} className="graph-canvas" aria-label={tr('앱 그래프')} />
         <aside className="graph-side">
           {selNode ? (
             <NodePanel key={selNode.id} n={selNode} graph={graph!} choices={choices} readOnly={readOnly} onChange={(p) => updateNode(selNode.id, p)} />
@@ -485,9 +493,9 @@ export default function GraphEditor({
             <EdgePanel key={selEdge.id} e={selEdge} graph={graph!} nodes={choices.nodes} readOnly={readOnly} onChange={(p) => updateEdge(selEdge.id, p)} />
           ) : (
             <div className="small muted">
-              <p style={{ marginTop: 0 }}>블록이나 선을 누르면 속성을 고칩니다.</p>
-              <p>선은 블록 오른쪽 연결점에서 끌어 다른 블록 왼쪽에 놓습니다. 서비스 → 망·저장소·비밀값·먼저 띄울 서비스, 인그레스 → 서비스만 이을 수 있습니다.</p>
-              <p>망·데이터 저장소·비밀값은 테넌트에 이미 있는 것을 이름으로 고릅니다. app.yaml에서 새로 만들지 않습니다.</p>
+              <p style={{ marginTop: 0 }}>{tr('블록이나 선을 누르면 속성을 고칩니다.')}</p>
+              <p>{tr('선은 블록 오른쪽 연결점에서 끌어 다른 블록 왼쪽에 놓습니다. 서비스 → 망·저장소·비밀값·먼저 띄울 서비스, 인그레스 → 서비스만 이을 수 있습니다.')}</p>
+              <p>{tr('망·데이터 저장소·비밀값은 테넌트에 이미 있는 것을 이름으로 고릅니다. app.yaml에서 새로 만들지 않습니다.')}</p>
             </div>
           )}
           <Issues issues={issues} onPick={(i) => setSel(i.edge ? { edge: i.edge } : { node: i.node })} />
@@ -509,7 +517,7 @@ function AddMenu({ disabled, choices, graph, onAdd }: { disabled: boolean; choic
   };
   return (
     <span className="row" style={{ gap: 6 }}>
-      <select value={kind} disabled={disabled} onChange={(e) => (setKind(e.target.value as NodeKind), setName(''))} aria-label="더할 블록 종류">
+      <select value={kind} disabled={disabled} onChange={(e) => (setKind(e.target.value as NodeKind), setName(''))} aria-label={tr('더할 블록 종류')}>
         {(Object.keys(KIND_LABEL) as NodeKind[]).map((k) => (
           <option key={k} value={k}>
             {KIND_LABEL[k]}
@@ -517,17 +525,18 @@ function AddMenu({ disabled, choices, graph, onAdd }: { disabled: boolean; choic
         ))}
       </select>
       {free ? (
-        <select value={name} disabled={disabled} onChange={(e) => setName(e.target.value)} aria-label="공유 자원 이름">
-          <option value="">{free.length ? '이름 고르기' : '고를 것이 없습니다'}</option>
+        <select value={name} disabled={disabled} onChange={(e) => setName(e.target.value)} aria-label={tr('공유 자원 이름')}>
+          <option value="">{free.length ? tr('이름 고르기') : tr('고를 것이 없습니다')}</option>
           {free.map((n) => (
             <option key={n}>{n}</option>
           ))}
         </select>
       ) : (
-        <input value={name} disabled={disabled} placeholder={kind === 'service' ? '서비스 이름' : '호스트 이름'} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} style={{ width: 150 }} />
+        <input value={name} disabled={disabled} placeholder={kind === 'service' ? tr('서비스 이름') : tr('호스트 이름')} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} style={{ width: 150 }} />
       )}
       <button type="button" className="btn sm" disabled={disabled || !name.trim()} onClick={add}>
-        블록 더하기
+        
+        {tr('블록 더하기')}
       </button>
     </span>
   );
@@ -546,43 +555,40 @@ function NodePanel({ n, graph, choices, readOnly, onChange }: { n: GNode; graph:
       </div>
       {n.kind === 'service' && s && (
         <>
-          <Field label="이름">
+          <Field label={tr('이름')}>
             <input defaultValue={n.name} disabled={readOnly} onBlur={(e) => e.target.value.trim() && e.target.value !== n.name && onChange((x) => ({ ...x, name: e.target.value.trim(), id: nodeId('service', e.target.value.trim()) }))} />
           </Field>
-          <Field label="이미지" hint="저장소/이름:태그. 컨테이너를 만들 때 digest가 정해집니다">
+          <Field label={tr('이미지')} hint={tr('저장소/이름:태그. 컨테이너를 만들 때 digest가 정해집니다')}>
             <input value={s.image} disabled={readOnly} onChange={(e) => onChange((x) => ({ ...x, service: { ...x.service!, image: e.target.value } }))} />
           </Field>
           <div className="row" style={{ flexWrap: 'nowrap' }}>
-            <Field label="복제본">
+            <Field label={tr('복제본')}>
               <input type="number" min={1} max={64} value={s.replicas} disabled={readOnly} onChange={(e) => onChange((x) => ({ ...x, service: { ...x.service!, replicas: Math.max(1, Number(e.target.value) || 1) } }))} style={{ width: 70 }} />
             </Field>
-            <Field label="노드">
-              <select value={s.node} disabled={readOnly} onChange={(e) => onChange((x) => ({ ...x, service: { ...x.service!, node: e.target.value } }))}>
-                <option value="">자동</option>
-                {[...new Set([...choices.nodes, ...(s.node ? [s.node] : [])])].map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </select>
+            <Field label={tr('노드')}>
+              <Pick kind={NODE_KIND} items={idItems([...new Set([...choices.nodes, ...(s.node ? [s.node] : [])])])} value={s.node} readOnly={readOnly} onChange={(node) => onChange((x) => ({ ...x, service: { ...x.service!, node } }))} none={tr('자동')} where={tr('그래프 › 서비스 노드')} />
             </Field>
           </div>
           <GraphPorts key={n.id} ports={s.ports} readOnly={readOnly} onCommit={(ports) => onChange((x) => ({ ...x, service: { ...x.service!, ports } }))} />
           <p className="small muted" style={{ margin: 0 }}>
-            환경 변수·명령·상태 검사 등 다른 칸은 app.yaml에서 고칩니다. 그래프는 건드리지 않고 그대로 둡니다.
+            
+            {tr('환경 변수·명령·상태 검사 등 다른 칸은 app.yaml에서 고칩니다. 그래프는 건드리지 않고 그대로 둡니다.')}
           </p>
         </>
       )}
       {n.kind === 'ingress' && (
-        <Field label="호스트 이름">
+        <Field label={tr('호스트 이름')}>
           <input defaultValue={n.name} disabled={readOnly} onBlur={(e) => e.target.value.trim() && e.target.value !== n.name && onChange((x) => ({ ...x, name: e.target.value.trim(), id: nodeId('ingress', e.target.value.trim()) }))} />
         </Field>
       )}
-      {(n.kind === 'network' || n.kind === 'volume' || n.kind === 'secret') && <p className="small muted" style={{ margin: 0 }}>테넌트의 공유 자원입니다. 이름으로만 참조하고 여기서 만들거나 지우지 않습니다.</p>}
+      {(n.kind === 'network' || n.kind === 'volume' || n.kind === 'secret') && <p className="small muted" style={{ margin: 0 }}>{tr('테넌트의 공유 자원입니다. 이름으로만 참조하고 여기서 만들거나 지우지 않습니다.')}</p>}
       <div>
         <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>
-          연결 {links.length}개
+          
+          {tr('연결')} {links.length}{tr('개')}
         </div>
         {links.length === 0 ? (
-          <span className="small muted">없음</span>
+          <span className="small muted">{tr('없음')}</span>
         ) : (
           <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
             {links.map((e) => (
@@ -609,39 +615,41 @@ function EdgePanel({ e, graph, nodes, readOnly, onChange }: { e: GEdge; graph: A
         {EDGE_LABEL[e.kind]}: {from.name} → {to.name}
       </b>
       {e.kind === 'network' && (
-        <Field label="별칭" hint="이 망에서 이 서비스를 부를 다른 이름. 비우면 서비스 이름만">
+        <Field label={tr('별칭')} hint={tr('이 망에서 이 서비스를 부를 다른 이름. 비우면 서비스 이름만')}>
           <input value={p.alias ?? ''} disabled={readOnly} onChange={(x) => onChange({ alias: x.target.value })} />
         </Field>
       )}
       {e.kind === 'volume' && (
         <>
-          <Field label="마운트 경로">
+          <Field label={tr('마운트 경로')}>
             <input value={p.target ?? ''} disabled={readOnly} onChange={(x) => onChange({ target: x.target.value })} />
           </Field>
           <label className="row small">
-            <input type="checkbox" checked={!!p.readOnly} disabled={readOnly} onChange={(x) => onChange({ readOnly: x.target.checked })} /> 읽기 전용
+            <input type="checkbox" checked={!!p.readOnly} disabled={readOnly} onChange={(x) => onChange({ readOnly: x.target.checked })} />  {tr('읽기 전용')}
           </label>
         </>
       )}
       {e.kind === 'secret' && (
         <>
-          <Field label="공급 방식">
+          <Field label={tr('공급 방식')}>
             <select value={p.mode ?? 'file'} disabled={readOnly} onChange={(x) => onChange({ mode: x.target.value as 'file' | 'file+env', envName: x.target.value === 'file+env' ? p.envName || `${to.name.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}_FILE` : '' })}>
-              <option value="file">파일로 넣기</option>
-              <option value="file+env">파일 + 경로 변수</option>
+              <option value="file">{tr('파일로 넣기')}</option>
+              <option value="file+env">{tr('파일 + 경로 변수')}</option>
               <option value="env" disabled>
-                환경 변수 값으로 넣기
+                
+                {tr('환경 변수 값으로 넣기')}
               </option>
               <option value="path" disabled>
-                지정 경로에 파일
+                
+                {tr('지정 경로에 파일')}
               </option>
             </select>
           </Field>
-          <Field label="파일 이름" hint={`비우면 /run/secrets/${to.name}`}>
+          <Field label={tr('파일 이름')} hint={tr('비우면 /run/secrets/{name}', { name: to.name })}>
             <input value={p.target ?? ''} disabled={readOnly} onChange={(x) => onChange({ target: x.target.value || undefined })} />
           </Field>
           {p.mode === 'file+env' && (
-            <Field label="경로 변수 이름" hint="이 환경 변수에 파일 경로가 들어갑니다">
+            <Field label={tr('경로 변수 이름')} hint={tr('이 환경 변수에 파일 경로가 들어갑니다')}>
               <input value={p.envName ?? ''} disabled={readOnly} onChange={(x) => onChange({ envName: x.target.value })} />
             </Field>
           )}
@@ -649,41 +657,35 @@ function EdgePanel({ e, graph, nodes, readOnly, onChange }: { e: GEdge; graph: A
       )}
       {e.kind === 'route' && (
         <>
-          <Field label="경로(앞부분)">
+          <Field label={tr('경로(앞부분)')}>
             <input value={p.path ?? '/'} disabled={readOnly} onChange={(x) => onChange({ path: x.target.value })} />
           </Field>
-          <Field label="서비스 포트">
+          <Field label={tr('서비스 포트')}>
             <input value={p.port ?? ''} disabled={readOnly} onChange={(x) => onChange({ port: x.target.value })} style={{ width: 100 }} />
           </Field>
-          <Field label="여는 노드" hint="이 경로를 받는 게이트웨이가 있는 노드">
-            <select value={p.node ?? ''} disabled={readOnly} onChange={(x) => onChange({ node: x.target.value })}>
-              <option value="">고르세요</option>
-              {[...new Set([...nodes, ...(p.node ? [p.node] : [])])].map((x) => (
-                <option key={x} value={x}>
-                  {x}
-                </option>
-              ))}
-            </select>
+          <Field label={tr('여는 노드')} hint={tr('이 경로를 받는 게이트웨이가 있는 노드')}>
+            <Pick kind={NODE_KIND} items={idItems([...new Set([...nodes, ...(p.node ? [p.node] : [])])])} value={p.node ?? ''} readOnly={readOnly} onChange={(node) => onChange({ node })} where={tr('그래프 › 여는 노드')} />
           </Field>
-          <Field label="게이트웨이">
+          <Field label={tr('게이트웨이')}>
             <select value={p.gateway ?? 'external'} disabled={readOnly} onChange={(x) => onChange({ gateway: x.target.value as 'local' | 'external' })}>
-              <option value="external">외부망</option>
-              <option value="local">로컬망</option>
+              <option value="external">{tr('외부망')}</option>
+              <option value="local">{tr('로컬망')}</option>
             </select>
           </Field>
         </>
       )}
-      {e.kind === 'depends' && <p className="small muted" style={{ margin: 0 }}>{to.name}을 먼저 띄운 뒤 {from.name}을 띄웁니다.</p>}
+      {e.kind === 'depends' && <p className="small muted" style={{ margin: 0 }}>{to.name}{tr('을 먼저 띄운 뒤')} {from.name}{tr('을 띄웁니다.')}</p>}
     </div>
   );
 }
 
 function Issues({ issues, onPick }: { issues: ReturnType<typeof checkGraph>; onPick: (i: ReturnType<typeof checkGraph>[number]) => void }) {
-  if (!issues.length) return <div className="small" style={{ color: 'var(--ok)', marginTop: 12 }}>검사: 문제 없음</div>;
+  if (!issues.length) return <div className="small" style={{ color: 'var(--ok)', marginTop: 12 }}>{tr('검사: 문제 없음')}</div>;
   return (
     <div style={{ marginTop: 12 }}>
       <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>
-        검사 {issues.length}건
+        
+        {tr('검사')} {issues.length}{tr('건')}
       </div>
       <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
         {issues.map((i, k) => (

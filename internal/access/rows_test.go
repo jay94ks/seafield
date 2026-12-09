@@ -26,6 +26,16 @@ func TestCatalogRows(t *testing.T) {
 			return must(t, n, err)
 		},
 		func(c Catalog) Catalog { return member(t, c, "first", "alice", Viewer, false) },
+		func(c Catalog) Catalog {
+			u := user("alice", false)
+			u.Enabled = false
+			return put(t, c, "admin", u)
+		},
+		func(c Catalog) Catalog {
+			u, _ := c.User("alice")
+			n, err := c.DeleteUser("admin", "alice", u.Revision)
+			return must(t, n, err)
+		},
 	}
 	c := enrolled(t)
 	check := func(c Catalog) {

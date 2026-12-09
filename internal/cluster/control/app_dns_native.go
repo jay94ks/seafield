@@ -47,6 +47,7 @@ func (p Policy) AppDNSMaterial(s state.State, owner [32]byte, tenant, id string,
 			// NetworkDNS made an owned Authority above. The checked Apps view
 			// is borrowed and must not escape through the returned material.
 			material.Authority = a
+			material.Config.Names = surgeServingNames(a, material.Config.Names)
 			return material, row, err
 		}
 		projection, err := p.projectResourcesFromApps(s, apps)
@@ -102,6 +103,7 @@ func (p Policy) AppDNSMaterial(s state.State, owner [32]byte, tenant, id string,
 				}
 			}
 		}
+		material.Config.Names = surgeServingNames(a, material.Config.Names)
 		return material, row, nil
 	}
 	return services.DNSOwnerPolicy{}, AppDNSOwner{}, ErrCatalog

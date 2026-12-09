@@ -4,6 +4,7 @@ package control
 
 import (
 	"crypto/ed25519"
+	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -35,13 +36,15 @@ func validRetirementReport(r AppProgress) bool {
 	case "retire-dns":
 		return r.Key != "" && p.Phase == "" && len(p.Gone) == 0 && p.Retained == nil
 	case "retire-addresses":
-		return r.Key != "" && (p.Phase == "fence" && len(p.Addresses) == 0 || p.Phase == "release" && len(p.Addresses) > 0 && len(p.Addresses) <= 16) && len(p.Gone) == 0 && p.Retained == nil
+		return r.Key != "" && (p.Phase == "fence" && len(p.Addresses) == 0 || p.Phase == "abandon" && len(p.Addresses) == 0 || p.Phase == "release" && len(p.Addresses) > 0 && len(p.Addresses) <= 16) && len(p.Gone) == 0 && p.Retained == nil
 	case "retire-send", "retire-unknown", "retire-collect":
 		return r.Key != "" && (p.Phase == "drain" || p.Phase == "proof" || p.Phase == "delete") && len(p.Gone) == 0 && p.Retained == nil
 	case "retire-gone":
 		return r.Key != "" && p.Phase == "" && len(p.Gone) == ed25519.SignatureSize && p.Retained == nil
 	case "retire-retain":
 		return r.Key != "" && p.Phase == "" && len(p.Gone) == 0 && p.Retained != nil
+	case "retire-abandoned":
+		return r.Key != "" && p.Phase == "" && len(p.Gone) == 0 && p.Retained == nil
 	case "retire-finish":
 		return r.Key == "" && p.Phase == "" && len(p.Gone) == 0 && p.Retained == nil
 	}
@@ -59,7 +62,7 @@ func (p Policy) validateAppDownTarget(i deployment.Inventory, origin UserOperati
 		return nil
 	}
 	var down AppDown
-	cmd, err := op.Command()
+	cmd, err := EntryCommand(*op)
 	scope := i.Scope()
 	expected := op.Change.Expected
 	if op.Change.Action == "begin-volume-move" || op.Change.Action == "drain-node" {
@@ -169,8 +172,10 @@ func (a Apps) Inventory(tenant, app string) (deployment.Inventory, bool) {
 	if !ok {
 		return deployment.Inventory{}, false
 	}
-	raw, _ := entry.Inventory.Encode()
-	i, err := deployment.DecodeInventory(raw)
+	// entry.Inventory was checked when Apps was decoded from these committed
+	// bytes; an owned copy is enough. Validating it again on every call was a
+	// large share of idle sfcd CPU (two full validations per call).
+	i, err := entry.Inventory.Copy()
 	return i, err == nil
 }
 func (a Apps) Claim(tenant, app string, ref deployment.ObjectRef) (deployment.Claim, bool) {
@@ -214,7 +219,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 		acceptedAt = entry.PendingSync.Member.At
 	}
 	if !ok || retirement.ID != r.Operation || entry.Down == nil && entry.PendingSync == nil && !validStandaloneCleanup(entry) && !retirement.KeepExecution || r.At < acceptedAt {
-		return nil, state.ConditionFailed
+		return state.Refuse("the report is not for the app's current retirement")
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
@@ -224,6 +229,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 		return nil, state.Forbidden
 	}
 	i := entry.Inventory
+	var extra map[string][]byte
 	switch r.Action {
 	case "retire-dns":
 		return p.retireAppDNS(s, r, a, entry)
@@ -232,7 +238,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 	case "retire-send":
 		if m, found := i.Removal(r.Key, r.Retire.Phase); found && m.Journal.Pending != nil && m.Journal.Pending.Phase == reconcile.RecoveryRequired {
 			if _, committed := s.LookupResult(m.Command); committed {
-				return nil, state.ConditionFailed
+				return state.Refuse("the removal's command already has a result")
 			}
 		}
 		if validStandaloneCleanup(entry) {
@@ -243,10 +249,10 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 	case "retire-unknown":
 		m, ok := i.Removal(r.Key, r.Retire.Phase)
 		if !ok || m.Journal.Pending == nil || m.Journal.Pending.Phase != reconcile.Dispatched {
-			return nil, state.ConditionFailed
+			return state.Refuse("the removal has no dispatched command pending")
 		}
 		if _, found := s.LookupResult(m.Command); found {
-			return nil, state.ConditionFailed
+			return state.Refuse("the removal's command already has a result")
 		}
 		i, err = i.UnknownRemoval(i.Revision(), r.Key, r.Retire.Phase)
 	case "retire-collect":
@@ -269,13 +275,67 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 			if superseded && (source.Task.Key == r.Key && source.Task.Generation != generation || source.Inputs.Key == r.Key && source.Inputs.Generation != generation) {
 				continue
 			}
-			return nil, state.ConditionFailed
+			return state.Refuse("a binding source of the task still needs it")
 		}
 		if superseded {
 			i, err = i.SupersededGone(i.Revision(), r.Key, r.Retire.Gone)
 		} else {
 			i, err = i.Gone(i.Revision(), r.Key, r.Retire.Gone)
 		}
+		if err == nil {
+			a, err = p.closeAppNetwork(s, r, a, entry)
+		}
+	case "retire-abandoned":
+		// The owner left the cluster for good (node remove --force) and a
+		// node cleanup let this exact original go: it stands for the Gone
+		// the owner can no longer sign. Live bindings still hold it open.
+		members, membersErr := p.Members(s)
+		if membersErr != nil || !members.WorkKey(r.Reporter) {
+			return nil, state.Forbidden
+		}
+		target, ok := retirementTarget(i, r.Key)
+		if !ok {
+			return state.Refuse("no retirement target for that key")
+		}
+		cleanup, at, abandoned := p.abandonedBy(s, r.Key, target.Original.Result.Generation)
+		if !abandoned || members.WorkKey(cleanup.Key) || members.MemberKey(target.Original.Step.Owner) {
+			return state.Refuse("the target is not abandoned by a removed node")
+		}
+		// The original's input binding lets go with it: its secret uses,
+		// volume pins and lifecycle checker are returned without the
+		// owner's signature (the leases only; provider values and volume
+		// data stay for an explicit adopt).
+		for _, b := range a.bindings.Live() {
+			source, ok := a.BindingSource(b.Digest())
+			if !ok || !(source.Task.Key == r.Key && source.Task.Generation == target.Original.Result.Generation || source.Inputs.Key == r.Key && source.Inputs.Generation == target.Original.Result.Generation) {
+				continue
+			}
+			more, code := p.releaseBindingAbandoned(s, &a, b)
+			if code != state.Applied {
+				return nil, code
+			}
+			if extra == nil {
+				extra = map[string][]byte{}
+			}
+			for k, v := range more {
+				extra[k] = v
+			}
+		}
+		if target.Original.Step.Retain && target.Original.Step.Kind == "volume" {
+			// The data stays with the Volume (only an explicit adopt moves it);
+			// the lease the task held was returned above, so none may remain.
+			v, e := p.Volumes(s)
+			if e != nil {
+				return nil, state.Invalid
+			}
+			id := r.Key[strings.LastIndex(r.Key, "/")+1:]
+			row, exists := v.entries[r.Tenant+"/"+r.App+"/"+id]
+			// A Volume that was never made or is gone leaves no data to keep.
+			if exists && len(row.State.Consumers()) != 0 {
+				return state.Refuse("the volume still has consumers")
+			}
+		}
+		i, err = i.Abandon(i.Revision(), r.Key, at)
 		if err == nil {
 			a, err = p.closeAppNetwork(s, r, a, entry)
 		}
@@ -289,7 +349,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 				id := r.Key[strings.LastIndex(r.Key, "/")+1:]
 				row, exists := v.entries[r.Tenant+"/"+r.App+"/"+id]
 				if !exists || len(row.State.Consumers()) != 0 || row.Native.Owner.Native != r.Retire.Retained.Native {
-					return nil, state.ConditionFailed
+					return state.Refuse("the retained volume is gone, still has consumers, or has another native owner")
 				}
 			}
 		}
@@ -299,13 +359,13 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 			if target.Original.Step.Kind == "task" && target.Closed {
 				allocations, err := a.NetworkRetirementAllocations(r.Tenant, r.App, target.Original.Step.Key)
 				if err != nil || len(allocations) != 0 {
-					return nil, state.ConditionFailed
+					return state.Refuse("the task still has network allocations")
 				}
 			}
 		}
 		for _, b := range a.bindings.Live() {
 			if b.Needs().Use.Tenant == r.Tenant && b.Needs().Use.App == r.App && !preserveRetirementBinding(s, a, entry, retirement, b) {
-				return nil, state.ConditionFailed
+				return state.Refuse("a live binding of the app still needs retiring")
 			}
 		}
 		if entry.Delivery != nil && !retirement.KeepExecution {
@@ -322,11 +382,93 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 		return nil, state.Forbidden
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the retirement refused the report", err)
 	}
 	entry.Inventory = i
 	a.entries[appKey(r.Tenant, r.App)] = entry
-	return p.appsCheckpoint(s, a, r.At)
+	writes, code := p.appsCheckpoint(s, a, r.At)
+	if code != state.Applied || len(extra) == 0 {
+		return writes, code
+	}
+	for k, v := range extra {
+		if _, exists := writes[k]; exists {
+			return nil, state.Invalid
+		}
+		writes[k] = v
+	}
+	return writes, state.Applied
+}
+
+// releaseBindingAbandoned returns the leases of an original's binding whose
+// owner left the cluster for good, and the checkpoints they touch (vault,
+// volumes, lifecycle). It removes the binding and its source from a.
+func (p Policy) releaseBindingAbandoned(s state.State, a *Apps, b deployment.Binding) (map[string][]byte, state.Code) {
+	vault, err := p.Vault(s)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	registry, err := p.Volumes(s)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	checkers, err := p.Lifecycles(s)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	released, err := a.bindings.ReleaseAbandoned(a.bindings.Revision(), b, vault.Approvals, volumeStates(registry))
+	if err != nil {
+		return appRefusal("the abandoned binding cannot be released", err)
+	}
+	out := map[string][]byte{}
+	merge := func(values map[string][]byte, code state.Code) bool {
+		if code != state.Applied {
+			return false
+		}
+		for k, v := range values {
+			out[k] = v
+		}
+		return true
+	}
+	if use, has := CheckerBindingUse(b); has {
+		before := checkers.Revision()
+		if checkers, err = checkers.Release(use); err != nil {
+			return appRefusal("the checker binding cannot be released", err)
+		}
+		if checkers.Revision() != before && !merge(p.lifecycleCheckpoint(s, checkers)) {
+			return nil, state.Invalid
+		}
+	}
+	if released.Approvals.Revision() != vault.Approvals.Revision() {
+		vault.Approvals = released.Approvals
+		if !merge(p.vaultCheckpoint(s, vault)) {
+			return nil, state.Invalid
+		}
+	}
+	changed := false
+	for key, next := range released.Volumes {
+		row := registry.entries[key]
+		if row.State.Revision() == next.Revision() {
+			continue
+		}
+		changed = true
+		row.State = next
+		var grants []volumeGrant
+		for _, consumer := range next.Consumers() {
+			if i := slices.IndexFunc(row.Grants, func(g volumeGrant) bool { return g.Consumer == consumer }); i >= 0 {
+				grants = append(grants, row.Grants[i])
+			} else {
+				return nil, state.Invalid
+			}
+		}
+		row.Grants = grants
+		registry.entries[key] = row
+	}
+	if changed && !merge(p.volumeCheckpoint(s, registry)) {
+		return nil, state.Invalid
+	}
+	a.bindings = released.Inventory
+	a.sources = slices.DeleteFunc(slices.Clone(a.sources), func(row AppBindingSource) bool { return row.Digest == b.Digest() })
+	return out, state.Applied
 }
 
 // Partial CD retirement closes only its selected resources. Unchanged Tasks
@@ -354,7 +496,8 @@ func preserveRetirementBinding(s state.State, a Apps, entry appEntry, retirement
 			return false
 		}
 		for _, target := range retirement.Targets {
-			if target.Original.Step.Key == ref.Key {
+			// A surged original's successor keeps its own binding.
+			if target.Original.Step.Key == ref.Key && !(target.Superseded && ref.Generation != target.Original.Result.Generation) {
 				return false
 			}
 		}

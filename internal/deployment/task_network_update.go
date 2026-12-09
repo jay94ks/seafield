@@ -30,14 +30,6 @@ func TaskNetworkRuntimeUpdate(claim Claim, step Step) bool {
 	return ok
 }
 
-// TaskNetworkAttach is TaskNetworkRuntimeUpdate that only attaches networks:
-// every original network stays. Detaching in place waits for the address
-// release of the detached attachment (AttachmentClosed), so it is replaced.
-func TaskNetworkAttach(claim Claim, step Step) bool {
-	c, ok := taskNetworkChange(claim, step)
-	return ok && !c.detaches
-}
-
 // taskNetworkChanges is what an in-place network update changes.
 type taskNetworkChanges struct {
 	tenant, app, node string

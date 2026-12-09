@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -161,31 +162,37 @@ func (r *Runtime) meshPeers(ctx context.Context) (out []sfcp.Peer, skipped map[s
 }
 
 func (r *Runtime) meshLinkLoop() {
-	defer r.wg.Done()
 	var links meshLinks
 	skippedLogged := map[string]string{}
 	wantedLogged, inboundLogged := "", false
-	tick := time.NewTicker(meshLinkTick)
-	defer tick.Stop()
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-tick.C:
+	// The debug tick line is written when it changes or every 30 ticks, so
+	// an idle node does not fill the ring with the same line every second.
+	tickLogged, tickQuiet := "", 0
+	r.goLoop("mesh-links", meshLinkTick, nil, loopAfterTick, func() {
+		if !logsub.DebugOn(logsub.SFCP) {
+			// The first tick after debug is switched on always writes
+			// its line, even when nothing changed since it was last on.
+			tickLogged, tickQuiet = "", 0
 		}
 		if r.Mesh.InboundOnly() {
+			if logsub.DebugOn(logsub.SFCP) {
+				if tickQuiet++; tickLogged == "" || tickQuiet >= 30 {
+					logsub.Debugf(logsub.SFCP, "SFCP mesh tick: inbound-only, dials no peer")
+					tickLogged, tickQuiet = "inbound-only", 0
+				}
+			}
 			if !inboundLogged {
 				logsub.Infof(logsub.SFCP, "SFCP mesh: this node is inbound-only and dials no peer")
 				inboundLogged = true
 			}
-			continue
+			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, meshLinkTick)
 		wanted, skipped := r.meshPeers(ctx)
 		cancel()
 		for id, reason := range skipped {
 			if skippedLogged[id] != reason {
-				logsub.Infof(logsub.SFCP, "SFCP mesh does not dial member %s: %s", id, reason)
+				logsub.Infof(logsub.SFCP, "SFCP mesh does not dial member %s: %s", nodeid.Label(id), reason)
 			}
 		}
 		if reason, unreadable := skipped["*"]; unreadable {
@@ -197,14 +204,28 @@ func (r *Runtime) meshLinkLoop() {
 		// it changes: a peer it never dials and never logs about is visible.
 		var view []string
 		for _, p := range wanted {
-			view = append(view, fmt.Sprintf("%s=%t", p.ID, r.Mesh.Connected(p.Key)))
+			view = append(view, fmt.Sprintf("%s=%t", nodeid.Label(p.ID), r.Mesh.Connected(p.Key)))
 		}
 		slices.Sort(view)
 		if summary := strings.Join(view, " "); summary != wantedLogged && skipped["*"] == "" {
 			logsub.Infof(logsub.SFCP, "SFCP mesh peers (connected): %s", summary)
 			wantedLogged = summary
 		}
-		for _, peer := range links.due(time.Now(), wanted, r.Mesh.Connected) {
+		due := links.due(time.Now(), wanted, r.Mesh.Connected)
+		if logsub.DebugOn(logsub.SFCP) {
+			connected := 0
+			for _, p := range wanted {
+				if r.Mesh.Connected(p.Key) {
+					connected++
+				}
+			}
+			line := fmt.Sprintf("SFCP mesh tick: wanted=%d connected=%d dialing=%d skipped=%d", len(wanted), connected, len(due), len(skipped))
+			if tickQuiet++; line != tickLogged || tickQuiet >= 30 {
+				logsub.Debugf(logsub.SFCP, "%s", line)
+				tickLogged, tickQuiet = line, 0
+			}
+		}
+		for _, peer := range due {
 			r.wg.Add(1)
 			go func() {
 				defer r.wg.Done()
@@ -221,5 +242,5 @@ func (r *Runtime) meshLinkLoop() {
 				links.done(time.Now(), peer.Key, err == nil)
 			}()
 		}
-	}
+	})
 }

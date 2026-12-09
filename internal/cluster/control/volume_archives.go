@@ -100,6 +100,7 @@ type VolumeArchive struct {
 // unrestored (Failure), and failed (Failure), cancelled, restored, discarded,
 // which close the consumer (Closed).
 type VolumeArchiveReport struct {
+	Type                          string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation                     string
 	Schema                        uint8
 	Scope                         volumes.Scope
@@ -114,7 +115,10 @@ type VolumeArchiveReport struct {
 	Signature                     []byte
 }
 
+func (VolumeArchiveReport) reportType() string { return "volume-archive" }
+
 func VolumeArchiveReportBytes(r VolumeArchiveReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-archive-report-1\x00"), raw...)
@@ -122,6 +126,7 @@ func VolumeArchiveReportBytes(r VolumeArchiveReport) []byte {
 
 // VolumeArchiveKeyReport is a voter's report of the cluster archive key.
 type VolumeArchiveKeyReport struct {
+	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation           string
 	Schema              uint8
 	Cluster, Reporter   [32]byte
@@ -130,13 +135,17 @@ type VolumeArchiveKeyReport struct {
 	Signature           []byte
 }
 
+func (VolumeArchiveKeyReport) reportType() string { return "volume-archive-key" }
+
 func VolumeArchiveKeyReportBytes(r VolumeArchiveKeyReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-archive-key-1\x00"), raw...)
 }
 
 func (r VolumeArchiveKeyReport) Command() (state.Command, error) {
+	r.Type = r.reportType()
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return state.Command{}, err
@@ -146,13 +155,6 @@ func (r VolumeArchiveKeyReport) Command() (state.Command, error) {
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
 }
-
-func operationValue(raw []byte, want string) bool {
-	var value struct{ Operation string }
-	return json.Unmarshal(raw, &value) == nil && value.Operation == want
-}
-func volumeArchiveReportValue(raw []byte) bool    { return operationValue(raw, "archive") }
-func volumeArchiveKeyReportValue(raw []byte) bool { return operationValue(raw, "archive-key") }
 
 func isArchiveAction(action string) bool {
 	switch action {
@@ -385,17 +387,17 @@ func (p Policy) reduceArchiveChange(s state.State, c access.Catalog, v Volumes, 
 	switch change.Action {
 	case "cancel-volume-archive":
 		if j.Phase != "Packing" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the archive is not packing")
 		}
 		j.Phase = "Cancelling"
 	case "unarchive-volume":
 		if j.Phase != "Archived" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the archive is not archived")
 		}
 		j.Phase, j.Restore = "Restoring", &op
 	case "discard-volume-archive":
 		if j.Phase != "Archived" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the archive is not archived")
 		}
 		j.Phase = "Discarding"
 	default:
@@ -414,7 +416,7 @@ func (p Policy) beginArchive(s state.State, c access.Catalog, v Volumes, op User
 	}
 	keys := v.archiveKeys
 	if keys.Cluster == ([32]byte{}) || keys.Admin == ([32]byte{}) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the archive keys are not set yet")
 	}
 	vk := volumeKey(q.Scope)
 	e, ok := v.entries[vk]
@@ -422,10 +424,10 @@ func (p Policy) beginArchive(s state.State, c access.Catalog, v Volumes, op User
 		return nil, state.ConditionFailed
 	}
 	if _, held := v.activeArchive(vk); held || v.movingVolume(vk) || v.backupHolds(vk) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume is being archived, moved or backed up")
 	}
 	if !p.closedAppVolume(s, e) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume's app is not closed")
 	}
 	// Drop this Volume's finished records so a Volume archived again and
 	// again does not fill the bound.
@@ -436,7 +438,7 @@ func (p Policy) beginArchive(s state.State, c access.Catalog, v Volumes, op User
 	}
 	key := backupKey(q.Scope, q.ID)
 	if _, ok := v.archives[key]; ok || len(v.archives) >= maxVolumeArchives {
-		return nil, state.ConditionFailed
+		return state.Refuse("an archive of that ID exists, or the archives are full")
 	}
 	owner, err := p.workNodeOwner(s, e.Native.Spec.Node)
 	if err != nil || !p.ownsResource(s, owner, e.Native.Owner.Key) {
@@ -448,23 +450,23 @@ func (p Policy) beginArchive(s state.State, c access.Catalog, v Volumes, op User
 	}
 	found, ok := archiveRoot(roots, e.Native.Owner.Node, q.Root)
 	if !ok {
-		return nil, state.ConditionFailed
+		return state.Refuse("no archive storage root of that name on the volume's node")
 	}
 	root, err := roots.CanUse(c, change.Principal, q.Scope.Tenant, found.Definition.Node, found.Definition.ID, found.Generation)
 	if err != nil || root.Definition.Key != e.Native.Owner.Key {
-		return nil, state.ConditionFailed
+		return state.Refuse("the storage root cannot be used for the volume")
 	}
 	ref := root.Reference(p.Cluster)
 	if !rootAdmits(root, v, ref, archiveBound(q.MaxBytes)) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the storage root has no room for the archive")
 	}
 	next, consumer, err := e.State.Acquire(c, change.Principal, change.Expected, "a-"+q.ID, 1, true)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the volume cannot be acquired", err)
 	}
 	binding := VolumeArchiveBinding{Schema: 1, Scope: q.Scope, ID: q.ID, Principal: change.Principal, Source: e.Native, Consumer: consumer, Root: ref, Compression: q.Compression, MaxBytes: q.MaxBytes, MaxEntries: q.MaxEntries, Recipients: [2][32]byte{keys.Cluster, keys.Admin}, Origin: op}
 	if !validArchiveBinding(binding) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the archive binding is not valid")
 	}
 	v.archives[key] = VolumeArchive{Revision: 1, Phase: "Packing", Binding: binding}
 	e.State = next
@@ -527,6 +529,11 @@ func (p Policy) ResolveVolumeArchiveReport(s state.State, caller [32]byte, raw [
 		return state.Command{}, access.ErrDenied
 	}
 	key := j.Binding.Source.Owner.Key
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
+	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(key[:]), Epoch: r.Epoch, Key: VolumesKey, Expected: r.RootRevision, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = p.archiveReport(s, cmd)
@@ -549,13 +556,13 @@ func (p Policy) reduceArchiveReport(s state.State, cmd state.Command) (map[strin
 	}
 	from := map[string][]string{"packed": {"Packing"}, "cleared": {"Clearing"}, "unrestored": {"Restoring"}, "failed": {"Packing", "Cancelling"}, "cancelled": {"Cancelling"}, "restored": {"Restoring"}, "discarded": {"Discarding"}}
 	if !slices.Contains(from[r.Kind], j.Phase) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the archive is not in a phase this report can follow")
 	}
 	if r.Closed != nil {
 		e := v.entries[volumeKey(r.Scope)]
 		e.State, err = e.State.Release(*r.Closed)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the volume consumer cannot be released", err)
 		}
 		e.Grants = slices.DeleteFunc(e.Grants, func(g volumeGrant) bool { return g.Consumer == j.Binding.Consumer })
 		v.entries[volumeKey(r.Scope)] = e
@@ -625,7 +632,7 @@ func (p Policy) reduceArchiveKeyReport(s state.State, cmd state.Command) (map[st
 	// The key is fixed by the master key: the first report sets it, a
 	// different one is refused.
 	if v.archiveKeys.Cluster != ([32]byte{}) || v.archiveKeys.Revision == ^uint64(0) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the archive key is already set")
 	}
 	v.archiveKeys.Cluster = r.Key
 	v.archiveKeys.Revision++

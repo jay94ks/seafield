@@ -36,7 +36,7 @@ func standaloneLogsFixture(t *testing.T, lifetime, raw string) (*backupCoreFixtu
 	payload, _ := json.Marshal(AppBegin{Standalone: &d, Tenant: "tenant", App: scope.App, Deployment: "deploy", Upload: "mock-upload", Operation: "run-standalone"})
 	origin := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "standalone-original", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-up", Payload: payload}}
 	origin.Signature = ed25519.Sign(f.admin, OperationBytes(origin))
-	cmd, err := origin.Command()
+	cmd, err := origin.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

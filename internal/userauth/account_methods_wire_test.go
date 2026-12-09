@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 // The account methods over the fixture's real loopback SFCP and SDK Raft:
@@ -41,8 +42,9 @@ func TestAccountMethodsActualWire(t *testing.T) {
 	if err != nil || u.ID != "admin" || len(u.Credentials) == 0 {
 		t.Fatal("user-credentials", err)
 	}
-	if _, err := f.client.UserCredentials(f.ctx, peer, session, "nobody"); err == nil {
-		t.Fatal("unknown user")
+	var missing *Error
+	if _, err := f.client.UserCredentials(f.ctx, peer, session, "nobody"); !errors.As(err, &missing) || missing.Refusal == nil || missing.Refusal.Code != api.RefuseNotFound {
+		t.Fatal("unknown user", err)
 	}
 	if p, err := f.client.NodeCLIPolicy(f.ctx, peer, session); err != nil || p.DisableNodeCLIOperation {
 		t.Fatal("node-cli-policy", err)
@@ -66,6 +68,9 @@ func TestAccountMethodsActualWire(t *testing.T) {
 	}
 	if _, err := f.client.UserCredentials(f.ctx, peer, narrow, "admin"); err == nil {
 		t.Fatal("user-credentials beyond scope")
+	}
+	if _, err := f.client.UserCredentials(f.ctx, peer, narrow, "nobody"); !errors.As(err, &missing) || missing.Refusal != nil {
+		t.Fatal("a missing user told beyond scope", err)
 	}
 	if _, err := f.client.NodeCLIPolicy(f.ctx, peer, narrow); err == nil {
 		t.Fatal("node-cli-policy beyond scope")

@@ -5,8 +5,10 @@ package control
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
@@ -36,7 +38,15 @@ func TestVolumeCreatingViewIsNotNativeReadinessAndRedactsAcceptedSession(t *test
 			t.Fatal("private creation metadata leaked", secret)
 		}
 	}
-	if _, err := f.p.VolumeNative(f.s, f.session, 2, "tenant", VolumeSelector{App: "app", ID: "created"}); err == nil {
-		t.Fatal("pending creation supplied native identity")
+	if _, err := f.p.VolumeNative(f.s, f.session, 2, "tenant", VolumeSelector{App: "app", ID: "created"}); err == nil || !errors.Is(err, access.ErrDenied) {
+		t.Fatal("pending creation supplied native identity", err)
+	}
+	// A reader of the tenant learns that a volume is missing; it is still
+	// access.ErrDenied for code that checks only that.
+	if _, err := f.p.VolumeNative(f.s, f.session, 2, "tenant", VolumeSelector{App: "app", ID: "missing"}); !errors.Is(err, ErrNoSuchVolume) || !errors.Is(err, access.ErrDenied) {
+		t.Fatal("missing volume", err)
+	}
+	if _, err := f.p.VolumeNative(f.s, f.session, 2, "other", VolumeSelector{App: "app", ID: "missing"}); errors.Is(err, ErrNoSuchVolume) || !errors.Is(err, access.ErrDenied) {
+		t.Fatal("missing volume in a tenant the session may not read", err)
 	}
 }

@@ -251,7 +251,21 @@ export function registerWebhooks(ctx: Ctx) {
       links.push(l);
       return ok(l, 201);
     }
-    if (b.point !== 'cd') return err(422, 'invalid', '목업은 point=cd·ingress만 받습니다.');
+    if (b.point === 'alerts') {
+      // web-api 63: notify 웹훅만, events는 경보 이름. 목업은 범위 없는 연결(시스템 관리자)만 받는다
+      if (!ctx.me().systemAdmin) return err(403, 'denied', '목업은 시스템 관리자의 클러스터 연결만 받습니다.');
+      const w = find(String(b.webhook));
+      if (!w) return err(404, 'not-found', '없는 웹훅입니다.');
+      if (w.role !== 'notify') return err(422, 'invalid', '운영 경보에는 알림 웹훅만 연결합니다.');
+      const events = Array.isArray(b.events) ? b.events.map(String) : [];
+      const allowed = ['node-down', 'quorum-degraded', 'disk-low', 'memory-low', 'certificate-expiring', 'certificate-expired', 'alerts-blind'];
+      if (!events.length || events.some((e) => !allowed.includes(e))) return err(422, 'invalid', '경보 이름을 하나 이상 고르세요.');
+      if (links.some((x) => x.point === 'alerts' && x.webhook === w.name)) return err(409, 'exists', '이미 연결돼 있습니다.');
+      const l: WebhookLink = { id: `l-${Math.random().toString(16).slice(2, 8)}`, point: 'alerts', scope: {}, events, webhook: w.name, role: 'notify', revision: 1, label: '운영 경보 · 클러스터' };
+      links.push(l);
+      return ok(l, 201);
+    }
+    if (b.point !== 'cd') return err(422, 'invalid', '목업은 point=cd·ingress·alerts만 받습니다.');
     const sc = (b.scope ?? {}) as { tenant?: string; app?: string };
     const tenant = String(sc.tenant ?? '');
     const app = String(sc.app ?? '');

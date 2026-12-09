@@ -2,7 +2,7 @@
 
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
-import { useState, type ReactNode } from 'react';
+import { cloneElement, isValidElement, useId, useState, type ReactElement, type ReactNode } from 'react';
 import type { Health, NodePhase, OpState } from '../api/types';
 import { middle, pct } from '../lib/format';
 import { API_MODE } from '../api/client';
@@ -46,12 +46,17 @@ const OPSTATE: Record<OpState, [Tone, string]> = {
   pending: ['pr', tr('진행 중')],
   running: ['pr', tr('실행 중(터미널)')],
 };
-export function OpBadge({ state }: { state: OpState }) {
-  const [tone, label] = OPSTATE[state] ?? OPSTATE.unknown;
+/** 배포는 applied여도 앱 작업이 이어진다(web-api 06): applying은 '적용 중', failed는 '배포 실패' */
+const ROLLOUT_BADGE: Record<string, [Tone, string]> = {
+  applying: ['pr', tr('적용 중')],
+  failed: ['er', tr('배포 실패')],
+};
+export function OpBadge({ state, rollout }: { state: OpState; rollout?: { state: string } | null }) {
+  const [tone, label] = (state === 'applied' && rollout && ROLLOUT_BADGE[rollout.state]) || (OPSTATE[state] ?? OPSTATE.unknown);
   return <Badge tone={tone}>{label}</Badge>;
 }
 
-const PHASE: Record<NodePhase, [Tone, string]> = {
+export const PHASE: Record<NodePhase, [Tone, string]> = {
   ready: ['ok', tr('준비됨')],
   joining: ['un', tr('가입 대기')],
   isolating: ['pr', tr('격리 중')],
@@ -88,9 +93,9 @@ export function ScreenIds({ ids }: { ids?: string }) {
 }
 
 export function PageHeader({ title, ids, actions, crumbs, after, sub }: { title: ReactNode; ids?: string; actions?: ReactNode; crumbs?: ReactNode; after?: ReactNode; sub?: ReactNode }) {
-  // 휴대폰에서는 제목이 위쪽 막대로 가고 단추만 남긴다
+  // 휴대폰에서는 경로·제목을 틀의 화면 머리가 그리고(캔버스 UI-M0 v2), 여기는 배지·단추만 남긴다
   const phone = usePhone();
-  useMobileTop(phone ? { title } : undefined, [phone, typeof title === 'string' ? title : ''], 'auto');
+  useMobileTop(phone ? { title, crumb: crumbs } : undefined, [phone, typeof title === 'string' ? title : ''], 'auto');
   if (phone) return after || actions ? <div className="row m-acts">{after}{actions}</div> : null;
   return (
     <>
@@ -236,7 +241,18 @@ export function KV({ items }: { items: [ReactNode, ReactNode][] }) {
 
 /** group: 안에 버튼·여러 칸이 있으면 label 대신 묶음(div role=group)으로 둔다(버튼 이름이 칸 이름으로 덮이지 않게). */
 export function Field({ label, hint, error, children, group }: { label: ReactNode; hint?: ReactNode; error?: ReactNode; children: ReactNode; group?: boolean }) {
-  const tail = error ? <span className="error">{error}</span> : hint ? <span className="hint">{hint}</span> : null;
+  const uid = useId();
+  const tail = error ? <span className="error" id={`${uid}-d`}>{error}</span> : hint ? <span className="hint" id={`${uid}-d`}>{hint}</span> : null;
+  // 칸 하나만 감쌀 때는 이름을 라벨 낱말로만 잇고(힌트·오류가 이름에 섞이지 않게) 오류를 aria-invalid로 알린다(검수 5회차 #11).
+  const one = !group && isValidElement(children) && typeof children.type === 'string' && ['input', 'select', 'textarea'].includes(children.type);
+  const props = one ? ((children as ReactElement).props as Record<string, unknown>) : {};
+  const field = one
+    ? cloneElement(children as ReactElement<Record<string, unknown>>, {
+        ...(props['aria-label'] || props['aria-labelledby'] ? {} : { 'aria-labelledby': `${uid}-l` }),
+        ...(tail && !props['aria-describedby'] ? { 'aria-describedby': `${uid}-d` } : {}),
+        ...(error && props['aria-invalid'] === undefined ? { 'aria-invalid': true } : {}),
+      })
+    : children;
   if (group)
     return (
       <div className="field" role="group" aria-label={typeof label === 'string' ? label : undefined}>
@@ -247,8 +263,8 @@ export function Field({ label, hint, error, children, group }: { label: ReactNod
     );
   return (
     <label className="field">
-      {label}
-      {children}
+      {one ? <span id={`${uid}-l`}>{label}</span> : label}
+      {field}
       {tail}
     </label>
   );

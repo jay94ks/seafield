@@ -16,6 +16,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -146,7 +147,7 @@ func (d nativeDriver) inspect(ctx context.Context, key string, op reconcile.Oper
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	got, err := d.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	got, err := d.engine.VolumeInspect(ctx, id.Name)
 	if cerrdefs.IsNotFound(err) {
 		if op.Kind == reconcile.Remove {
 			return reconcile.EffectApplied, nil
@@ -172,7 +173,7 @@ func (d nativeDriver) Execute(ctx context.Context, key string, op reconcile.Oper
 	if err != nil {
 		return reconcile.EffectNotApplied, err
 	}
-	got, err := d.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	got, err := d.engine.VolumeInspect(ctx, id.Name)
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		if op.Kind == reconcile.Apply {
 			return reconcile.EffectNotApplied, err
@@ -191,7 +192,7 @@ func (d nativeDriver) Execute(ctx context.Context, key string, op reconcile.Oper
 		if cerrdefs.IsNotFound(err) {
 			return reconcile.EffectApplied, nil
 		}
-		if _, err = d.engine.API.VolumeRemove(ctx, id.Name, client.VolumeRemoveOptions{}); err != nil {
+		if err = d.engine.VolumeRemove(ctx, id.Name); err != nil {
 			return reconcile.EffectUnknown, err
 		}
 		return d.inspect(ctx, key, op, false)
@@ -200,7 +201,7 @@ func (d nativeDriver) Execute(ctx context.Context, key string, op reconcile.Oper
 		if err = ctx.Err(); err != nil {
 			return reconcile.EffectNotApplied, err
 		}
-		if _, err = d.engine.API.VolumeCreate(ctx, client.VolumeCreateOptions{Name: id.Name, Driver: "local", Labels: id.Labels}); err != nil {
+		if _, err = d.engine.VolumeCreate(ctx, client.VolumeCreateOptions{Name: id.Name, Driver: "local", Labels: id.Labels}); err != nil {
 			return reconcile.EffectUnknown, err
 		}
 	}
@@ -241,6 +242,7 @@ func OpenNative(path string, c *engine.Client) (*NativeManager, error) {
 	if err != nil {
 		return nil, err
 	}
+	j.LogAs(logsub.Volume)
 	m := &NativeManager{journal: j, driver: nativeDriver{c}, archiveIO: systemArchiveFiles()}
 	for _, key := range j.Keys() {
 		r, e := j.Read(key)

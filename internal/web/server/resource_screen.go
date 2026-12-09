@@ -111,6 +111,10 @@ func resourceEntries(rows []control.ResourceEntry) []sfc.ResourceEntry {
 			}
 			n := out[i].Network
 			member := sfc.NetworkMember{Node: src.Node, ID: src.ID, Generation: src.Generation, Revision: src.Revision, Draining: src.Draining, Source: src}
+			if e.PacketQueue != nil {
+				q := *e.PacketQueue
+				member.PacketQueue = &q
+			}
 			if len(src.Pools) > 0 {
 				member.CIDR = src.Pools[0].Prefix.String()
 			}
@@ -136,6 +140,10 @@ func resourceEntries(rows []control.ResourceEntry) []sfc.ResourceEntry {
 			}
 			n.Members = append(n.Members, member)
 			n.Toggles = slices.Clone(src.Toggles)
+			if src.PacketQueue != nil {
+				q := *src.PacketQueue
+				n.PacketQueue = &q
+			}
 			n.Revision = max(n.Revision, src.Revision)
 			if e.DNS != nil {
 				// one policy for the network; Resolvers are every member's
@@ -155,7 +163,7 @@ func resourceEntries(rows []control.ResourceEntry) []sfc.ResourceEntry {
 			r := sfc.RouteView(*e.Route, names)
 			out = append(out, sfc.ResourceEntry{Key: "route/" + e.Route.Source.Tenant + "/" + e.Route.ID, Tenant: e.Route.Source.Tenant, Route: &r})
 		case e.Bridge != nil:
-			b := sfc.BridgeView(*e.Bridge)
+			b := sfc.BridgeView(*e.Bridge, e.BridgeMTU)
 			out = append(out, sfc.ResourceEntry{Key: "bridge/" + b.Owner + "/" + b.Name, Tenant: b.Owner, Bridge: &b})
 		}
 	}

@@ -12,8 +12,8 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/desired"
 	"github.com/jay94ks/seafield/internal/ingress"
 )
@@ -33,14 +33,12 @@ type IngressBlockRecord struct {
 }
 type IngressManagement struct {
 	NodeGatewaysRecords []NodeGatewaysRecord   `json:",omitempty"`
-	Balances            []IngressBalanceRecord `json:",omitempty"`
 	Drains              []IngressDrainRecord   `json:",omitempty"`
 	History             []IngressHistoryRecord `json:",omitempty"`
 	Schema              uint8
 	Cluster             [32]byte
 	Revision            uint64
 	Blocks              []IngressBlockRecord
-	ClusterAppRoutes    []ClusterAppRouteRecord `json:",omitempty"`
 }
 
 func (p Policy) IngressManagement(s state.State) (IngressManagement, error) {
@@ -49,7 +47,7 @@ func (p Policy) IngressManagement(s state.State) (IngressManagement, error) {
 	if err != nil || raw == nil {
 		return out, err
 	}
-	if canonical(raw, &out) != nil || out.Schema != 1 || out.Cluster != p.Cluster || out.Revision != revision || len(out.Blocks) > 4096 || !validateIngressOperations(out) || !validClusterAppRouteRecords(out) {
+	if canonical(raw, &out) != nil || out.Schema != 1 || out.Cluster != p.Cluster || out.Revision != revision || len(out.Blocks) > 4096 || !validateIngressOperations(out) {
 		return out, ErrCatalog
 	}
 	seen := map[string]bool{}
@@ -112,9 +110,6 @@ func (p Policy) ingressBlockAuthorized(s state.State, c access.Catalog, op UserO
 	}
 	if c.OperationAllowed(op.Session, op.Change.Action) != nil {
 		return access.ErrDenied
-	}
-	if clusterAppRouteAction(op.Change.Action) {
-		return p.authorizeClusterAppRoute(c, op)
 	}
 	var b ingress.Block
 	if op.Change.Action == "ingress-block" {
@@ -181,7 +176,24 @@ func (p Policy) ingressBlockAuthorized(s state.State, c access.Catalog, op UserO
 	}
 	return nil
 }
-func (p Policy) ingressBlockTarget(s state.State, b ingress.Block) error {
+
+// treeHost reports whether host is under a domain of the ingress tree.
+func (p Policy) treeHost(s state.State, host string) bool {
+	book, err := p.IngressTree(s)
+	if err != nil {
+		return false
+	}
+	for _, pt := range book.Tree.Points {
+		if pt.Domain && certstore.DomainCovers(pt.Address.Host, host) {
+			return true
+		}
+	}
+	return false
+}
+
+// ingressBlockTarget checks that b names something that exists. With
+// treeHosts (always, 0.1.0 baseline) a host block may name a host of the tree.
+func (p Policy) ingressBlockTarget(s state.State, b ingress.Block, treeHosts bool) error {
 	if b.Scope == "gateway" {
 		return nil
 	}
@@ -197,6 +209,9 @@ func (p Policy) ingressBlockTarget(s state.State, b ingress.Block) error {
 		return access.ErrInvalid
 	}
 	if b.Scope == "tenant" {
+		return nil
+	}
+	if b.Scope == "host" && treeHosts && p.treeHost(s, b.Host) {
 		return nil
 	}
 	if b.Scope == "source" {
@@ -270,34 +285,32 @@ func (p Policy) reduceIngressManagement(s state.State, cmd state.Command) (map[s
 		return nil, state.Invalid
 	}
 	if len(book.History) >= 4096 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the ingress history is full")
 	}
 	before := book
 	before.Blocks = slices.Clone(book.Blocks)
-	before.ClusterAppRoutes = slices.Clone(book.ClusterAppRoutes)
 	if extendedIngressAction(op.Change.Action) {
 		history, code := p.reduceIngressOperation(s, &book, op)
 		if code != state.Applied {
 			return nil, code
 		}
 		book.History = append(slices.Clone(book.History), history)
-	} else if clusterAppRouteAction(op.Change.Action) {
-		if code := p.reduceClusterAppRoute(s, &book, op); code != state.Applied {
-			return nil, code
-		}
 	} else if op.Change.Action == "ingress-block" {
 		var q IngressBlockChange
-		if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 || len(book.Blocks) >= 4096 {
+		if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 {
 			return nil, state.ConditionFailed
+		}
+		if len(book.Blocks) >= 4096 {
+			return state.Refuse("the ingress blocks are full")
 		}
 		q.Block.Actor, q.Block.CreatedAt = op.Session.User, uint64(op.At)
 		for _, r := range book.Blocks {
 			if r.Block.ID == q.Block.ID {
-				return nil, state.ConditionFailed
+				return state.Refuse("a block of that ID exists")
 			}
 		}
-		if p.ingressBlockTarget(s, q.Block) != nil {
-			return nil, state.ConditionFailed
+		if p.ingressBlockTarget(s, q.Block, q.Block.Scope == "host") != nil {
+			return state.Refuse("the block target is not valid")
 		}
 		book.Blocks = append(book.Blocks, IngressBlockRecord{Block: q.Block, Revision: 1, Origin: op, Last: op})
 	} else {
@@ -312,7 +325,10 @@ func (p Policy) reduceIngressManagement(s state.State, cmd state.Command) (map[s
 				continue
 			}
 			found = true
-			if r.Removed || r.Revision != op.Change.Expected || r.Revision == math.MaxUint64 {
+			if r.Removed {
+				return state.Refuse("the block is removed")
+			}
+			if r.Revision != op.Change.Expected || r.Revision == math.MaxUint64 {
 				return nil, state.ConditionFailed
 			}
 			switch op.Change.Action {
@@ -323,7 +339,7 @@ func (p Policy) reduceIngressManagement(s state.State, cmd state.Command) (map[s
 				r.Removed = true
 			case "ingress-block-extend":
 				if r.Block.ExpiresAt == 0 || q.ExpiresAt > math.MaxInt64 || q.ExpiresAt <= uint64(op.At) || q.ExpiresAt <= r.Block.ExpiresAt {
-					return nil, state.ConditionFailed
+					return state.Refuse("the new expiry is not later than the current one")
 				}
 				r.Block.ExpiresAt = q.ExpiresAt
 			default:
@@ -333,17 +349,12 @@ func (p Policy) reduceIngressManagement(s state.State, cmd state.Command) (map[s
 			r.Last = op
 		}
 		if !found {
-			return nil, state.ConditionFailed
+			return state.Refuse("no block of that ID")
 		}
 	}
 	if !extendedIngressAction(op.Change.Action) {
 		h := IngressHistoryRecord{Order: book.Revision + 1, Origin: op, Detail: slices.Clone(op.Change.Payload)}
-		if clusterAppRouteAction(op.Change.Action) {
-			h.App = deployment.ClusterAppPrefix + clusterAppRouteApp(op)
-			if old, found := before.ClusterAppRoute(clusterAppRouteApp(op)); found {
-				h.Previous, _ = json.Marshal(old.Ingress)
-			}
-		} else {
+		{
 			for _, r := range book.Blocks {
 				if r.Last.RequestID == op.RequestID {
 					h.Tenant, h.App, h.Node, h.Route, h.Gateway = r.Block.Tenant, r.Block.App, r.Block.Node, r.Block.Route, r.Block.Gateway
@@ -392,7 +403,7 @@ type IngressQuery struct {
 }
 
 func (q IngressQuery) Valid() bool {
-	return (q.Part == "" || q.Part == "mappings" || q.Part == "metrics" || q.Part == "errors" || q.Part == "blocks" || q.Part == "gateways" || q.Part == "history" || q.Part == "cluster-app-routes") && validIngressGatewayCheck(q) && q.Offset <= 4096 && len(q.After) <= 512 && (q.Node == "" || validID(q.Node)) && (q.Tenant == "" || validID(q.Tenant)) && (q.App == "" || validID(q.App)) && len(q.Key) <= 512
+	return (q.Part == "" || q.Part == "mappings" || q.Part == "metrics" || q.Part == "errors" || q.Part == "blocks" || q.Part == "gateways" || q.Part == "history") && validIngressGatewayCheck(q) && q.Offset <= 4096 && len(q.After) <= 512 && (q.Node == "" || validID(q.Node)) && (q.Tenant == "" || validID(q.Tenant)) && (q.App == "" || validID(q.App)) && len(q.Key) <= 512
 }
 
 type IngressBlockView struct {
@@ -447,7 +458,6 @@ type IngressPage struct {
 	History                    []IngressHistoryView  `json:",omitempty"`
 	System                     bool                  `json:"-"`
 	SummaryRefs                []IngressSummaryRef   `json:"-"`
-	ClusterAppRoutes           []ClusterAppRouteView `json:",omitempty"`
 	Schema                     uint8
 	Index, Epoch, RootRevision uint64
 	BlockRevision              uint64 // committed policy book target; compare with owner Runtime.BlockRevision
@@ -532,13 +542,6 @@ func (p Policy) IngressPage(s state.State, session access.Session, at int64, q I
 		out.History, out.Next, err = book.historyPage(q, ingressHistoryBasis(c.Revision(), session, q), visible)
 		return out, err
 	}
-	if q.Part == "cluster-app-routes" {
-		if !system || q.Node != "" || q.Tenant != "" || q.App != "" {
-			return out, access.ErrDenied
-		}
-		out.ClusterAppRoutes = book.clusterAppRouteViews()
-		return out, nil
-	}
 	if q.Part == "gateways" {
 		if !system || q.Node == "" || q.Tenant != "" || q.App != "" {
 			return out, access.ErrDenied
@@ -571,7 +574,7 @@ func (p Policy) IngressPage(s state.State, session access.Session, at int64, q I
 			return b.Block.Node
 		}())) && (q.Tenant == "" || b.Block.Tenant == q.Tenant) && (q.Node == "" || b.Block.Node == "" || b.Block.Node == q.Node) {
 			view := ingressBlockView(b, at)
-			view.TargetMissing = ingressBlockTargetMissing(b.Block, projection)
+			view.TargetMissing = p.blockTargetMissing(s, b.Block, projection)
 			out.Blocks = append(out.Blocks, view)
 		}
 	}
@@ -590,7 +593,7 @@ func (p Policy) IngressPage(s state.State, session access.Session, at int64, q I
 		for _, b := range book.Blocks {
 			if !b.Removed && ingressBlockMaps(b.Block, row) {
 				view := ingressBlockView(b, at)
-				view.TargetMissing = ingressBlockTargetMissing(b.Block, projection)
+				view.TargetMissing = p.blockTargetMissing(s, b.Block, projection)
 				row.Blocks = append(row.Blocks, view)
 			}
 		}
@@ -732,6 +735,16 @@ func ingressBlockMaps(b ingress.Block, row IngressMapping) bool {
 	return true
 }
 
+// blockTargetMissing is ingressBlockTargetMissing, with a host block on
+// a host of the ingress tree counted as present (X8 step 9: since P3-b the
+// Spec carries no routes, so every host block read "target missing").
+func (p Policy) blockTargetMissing(s state.State, b ingress.Block, projection ResourceProjection) bool {
+	if b.Scope == "host" && p.treeHost(s, b.Host) {
+		return false
+	}
+	return ingressBlockTargetMissing(b, projection)
+}
+
 func ingressBlockTargetMissing(b ingress.Block, projection ResourceProjection) bool {
 	if b.Scope == "node" || b.Scope == "tenant" || b.Scope == "source" || b.Scope == "gateway" {
 		return false
@@ -752,8 +765,8 @@ func ingressBlockTargetMissing(b ingress.Block, projection ResourceProjection) b
 var ingressManagementBook = Book{
 	Key: IngressManagementKey,
 	Actions: []string{
-		"set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress", "ingress-block",
-		"ingress-unblock", "ingress-block-extend", "put-cluster-app-route", "remove-cluster-app-route",
+		"set-node-gateways", "drain-ingress", "undrain-ingress", "ingress-block",
+		"ingress-unblock", "ingress-block-extend",
 	},
 	Authorize: Policy.ingressBlockAuthorized,
 	Events:    ingressManagementEvents,

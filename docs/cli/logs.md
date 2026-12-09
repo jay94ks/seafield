@@ -50,7 +50,7 @@ sfcli logs --node jay2 --sfcd --sub network --level debug -f   # jay2 sfcd의 �
 | `--since TIME\|DURATION` | RFC3339 시각이나 지금부터 거슬러 간 시간(`15m`, `2h`) 이후의 줄만 |
 | `--cursor`, `--max-bytes`, `-f` | 위 공통 옵션과 같다. `-f`는 1초마다 새 줄을 묻는다 |
 
-`--tail`, `--until`, `--stdout`, `--stderr`, `--timestamps`는 쓰지 않는다. 처음 읽기는 sfcd가 아직 가진 가장 오래된 줄부터 출력한다. 표 출력은 줄마다 `시각 수준 기능 메시지 키=값...`이고, `-o json`은 쪽마다 JSON 한 줄(`Lines`의 `Line`은 sfcd가 남긴 JSON 원문, 이어 읽을 `Next`)이다. 읽기 전에 ring에서 밀려난 줄이 있으면 stderr에 알린다. 한 줄이 한 쪽(256KiB)보다 길면 앞부분만 오고(`Cut`), 표 출력은 그 줄 끝에 `(cut: ...)`을 붙인다.
+`--tail`, `--until`, `--stdout`, `--stderr`, `--timestamps`는 쓰지 않는다. 처음 읽기는 sfcd가 아직 가진 가장 오래된 줄부터 출력한다. 표 출력은 줄마다 `시각 수준 기능 메시지 키=값...`이고, `-o json`은 쪽마다 JSON 한 줄(`Lines`의 `Line`은 sfcd가 남긴 JSON 원문, 이어 읽을 `Next`)이다. 읽기 전에 ring에서 밀려난 줄이 있으면 stderr에 알린다. 한 줄이 한 쪽(줄 96KiB, JSON으로 100KiB)보다 길면 앞부분만 오고(`Cut`), 표 출력은 그 줄 끝에 `(cut: ...)`을 붙인다.
 
 ## 별칭
 

@@ -9,7 +9,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // Submitted mutations contain GoalCommand; Blueprint.Step.Goal contains only
@@ -20,7 +20,7 @@ func cacheGoalImage(raw []byte) (string, error) {
 	if json.Unmarshal(raw, &goal) != nil || goal.Schema != 1 || goal.Kind != "task" || json.Unmarshal(goal.Config, &service) != nil {
 		return "", ErrCatalog
 	}
-	return imagecache.CanonicalReference(service.Image)
+	return images.CanonicalCacheReference(service.Image)
 }
 
 // Include accepted but not yet materialized tasks and unremoved older claims.
@@ -52,7 +52,7 @@ func (p Policy) imageCacheReferences(s state.State, node string) ([]string, erro
 	}
 	return result, nil
 }
-func cacheReferenceCount(image imagecache.Image, refs []string) uint64 {
+func cacheReferenceCount(image images.CacheImage, refs []string) uint64 {
 	var count uint64
 	for _, ref := range refs {
 		if image.Matches(ref) {
@@ -93,7 +93,7 @@ func (p Policy) imageCacheBlueprintAvailable(s state.State, plan deployment.Blue
 		if json.Unmarshal(step.Goal, &service) != nil {
 			return ErrCatalog
 		}
-		ref, err := imagecache.CanonicalReference(service.Image)
+		ref, err := images.CanonicalCacheReference(service.Image)
 		if err != nil {
 			return err
 		}

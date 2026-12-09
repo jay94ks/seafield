@@ -14,9 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/enginedns"
-	"github.com/jay94ks/seafield/internal/engineevents"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/pkg/sfcp/enginemux"
@@ -97,7 +95,7 @@ func TestSendEngineUpstreams(t *testing.T) {
 	if err != nil || tr.AllowEnginePeer(exe) != nil {
 		t.Fatal("allow test engine", err)
 	}
-	table, err := engineops.NewTable()
+	table, err := engine.NewOpsTable()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,14 +108,14 @@ func TestSendEngineUpstreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := enginemux.Client(c)
-	defer engine.Close()
+	eng := enginemux.Client(c)
+	defer eng.Close()
 	// sfcd opens the subscription; a log-level call may come first
 	// (OnEngine sends it on its own goroutine), and is left unanswered.
 	var st *enginemux.Stream
 	var f wire.Frame
 	for {
-		if st, err = engine.Accept(); err != nil {
+		if st, err = eng.Accept(); err != nil {
 			t.Fatal(err)
 		}
 		if f, err = fakeEngineCodec.ReadFrame(st, 64<<10); err != nil {
@@ -127,9 +125,9 @@ func TestSendEngineUpstreams(t *testing.T) {
 			break
 		}
 	}
-	var sub engineevents.Subscribe
+	var sub engine.EventsSubscribe
 	_ = json.Unmarshal(f.Fields[0].Value, &sub)
-	if err = fakeEngineCodec.WriteFrame(st, fakeEngineFrame(t, st, sfcp.EngineEvents, 2, engineevents.Subscribed{Reply: engineops.Reply{Schema: 1, OpID: sub.OpID, Result: engineops.Applied}, Boot: "b1"})); err != nil {
+	if err = fakeEngineCodec.WriteFrame(st, fakeEngineFrame(t, st, sfcp.EngineEvents, 2, engine.EventsSubscribed{Reply: engine.Reply{Schema: 1, OpID: sub.OpID, Result: engine.OpsApplied}, Boot: "b1"})); err != nil {
 		t.Fatal(err)
 	}
 	session, ok := tr.Engine()
@@ -140,12 +138,12 @@ func TestSendEngineUpstreams(t *testing.T) {
 		t.Fatal("no engine session")
 	}
 	// answer serves one set-upstreams with result and returns its request.
-	answer := func(result string) <-chan enginedns.SetUpstreams {
-		got := make(chan enginedns.SetUpstreams, 1)
+	answer := func(result string) <-chan engine.DNSSetUpstreams {
+		got := make(chan engine.DNSSetUpstreams, 1)
 		go func() {
 			defer close(got)
 			for {
-				q, err := engine.Accept()
+				q, err := eng.Accept()
 				if err != nil {
 					return
 				}
@@ -153,11 +151,11 @@ func TestSendEngineUpstreams(t *testing.T) {
 				if err != nil || f.Purpose != sfcp.EngineDNS {
 					continue // a log-level request or the like
 				}
-				var req enginedns.SetUpstreams
+				var req engine.DNSSetUpstreams
 				_ = json.Unmarshal(f.Fields[0].Value, &req)
-				a := enginedns.UpstreamsSet{Reply: engineops.Reply{Schema: 1, OpID: req.OpID, Result: result}, Mode: req.Mode, Servers: req.Servers}
-				if result != engineops.Applied {
-					a.Reason = engineops.NotFound
+				a := engine.DNSUpstreamsSet{Reply: engine.Reply{Schema: 1, OpID: req.OpID, Result: result}, Mode: req.Mode, Servers: req.Servers}
+				if result != engine.OpsApplied {
+					a.Reason = engine.OpsNotFound
 				}
 				_ = fakeEngineCodec.WriteFrame(q, fakeEngineFrame(t, q, sfcp.EngineDNS, 2, a))
 				got <- req
@@ -169,8 +167,8 @@ func TestSendEngineUpstreams(t *testing.T) {
 	for _, tc := range []struct {
 		servers []string
 		mode    string
-	}{{[]string{"9.9.9.9:53", "1.1.1.1:53"}, enginedns.Servers}, {nil, enginedns.None}} {
-		got := answer(engineops.Applied)
+	}{{[]string{"9.9.9.9:53", "1.1.1.1:53"}, engine.DNSServers}, {nil, engine.DNSNone}} {
+		got := answer(engine.OpsApplied)
 		if err = r.sendEngineUpstreams(ctx, session, "c1", tc.servers); err != nil {
 			t.Fatal(tc.mode, err)
 		}
@@ -179,7 +177,7 @@ func TestSendEngineUpstreams(t *testing.T) {
 			t.Fatalf("%s request %+v", tc.mode, q)
 		}
 	}
-	got := answer(engineops.NotApplied)
+	got := answer(engine.OpsNotApplied)
 	if err = r.sendEngineUpstreams(ctx, session, "gone", []string{"9.9.9.9:53"}); !errors.Is(err, errEngineRefused) {
 		t.Fatal("a refused set-upstreams is errEngineRefused", err)
 	}

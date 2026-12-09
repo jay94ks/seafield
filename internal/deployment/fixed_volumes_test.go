@@ -55,6 +55,9 @@ func fixedAppFixture(t *testing.T) (*fixture, Compose, PlanningContext, volumes.
 
 func TestFixedAppBorrowsOriginalRegistrationThroughExistingBindingAndTaskRecipe(t *testing.T) {
 	f, input, ctx, ready := fixedAppFixture(t)
+	db := input.Services["db"]
+	db.Init = true
+	input.Services["db"] = db
 	b, err := Compile(input, f.c, ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +107,9 @@ func TestFixedAppBorrowsOriginalRegistrationThroughExistingBindingAndTaskRecipe(
 	nativeDigest := needs.FixedVolumes[ready.Spec.Scope.Key()].Native
 	if err != nil || len(task.Volumes) != 1 || task.Volumes[0].Scope != ready.Spec.Scope || task.Volumes[0].NativeKey != volumes.NativeKey(ready.Spec) || task.Volumes[0].NativeBinding != hex.EncodeToString(nativeDigest[:]) {
 		t.Fatal("fixed native provenance lost in Task recipe", err)
+	}
+	if !task.Init {
+		t.Fatal("init: true lost in Task recipe")
 	}
 	for _, step := range b.Steps() {
 		if step.Key == ResourceKey("task", "tenant", "php-mysql", "db") {

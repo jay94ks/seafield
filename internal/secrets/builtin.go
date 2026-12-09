@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/sigverify"
 )
 
 // BuiltinProfile is the write profile every tree has: values and group
@@ -52,7 +53,7 @@ func HolderBytes(p WriteObservation, voter [32]byte) []byte {
 // reporter and holders are current voters, and a majority of them, is the
 // control policy's check: the tree does not know the membership.
 func validBuiltinObservation(w WriteRecord, p WriteObservation) bool {
-	if p.Observer != (WriteProfile{}) || p.Reporter == ([32]byte{}) || !ed25519.Verify(ed25519.PublicKey(p.Reporter[:]), WriteObservationBytes(p), p.Signature) {
+	if p.Observer != (WriteProfile{}) || p.Reporter == ([32]byte{}) || !sigverify.Ed25519(ed25519.PublicKey(p.Reporter[:]), WriteObservationBytes(p), p.Signature) {
 		return false
 	}
 	if p.Outcome != reconcile.EffectApplied {
@@ -66,7 +67,7 @@ func validBuiltinObservation(w WriteRecord, p WriteObservation) bool {
 		if i > 0 && slices.Compare(p.Holders[i-1].Voter[:], h.Voter[:]) >= 0 {
 			return false
 		}
-		if !ed25519.Verify(ed25519.PublicKey(h.Voter[:]), HolderBytes(p, h.Voter), h.Signature) {
+		if !sigverify.Ed25519(ed25519.PublicKey(h.Voter[:]), HolderBytes(p, h.Voter), h.Signature) {
 			return false
 		}
 		reporter = reporter || h.Voter == p.Reporter

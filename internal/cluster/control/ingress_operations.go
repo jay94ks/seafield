@@ -67,15 +67,6 @@ type NodeGatewaysView struct {
 	// for this reply only (never stored): what a gateway can listen on.
 	LocalAddresses []ingress.LocalAddress `json:",omitempty"`
 }
-type IngressBalanceChange struct {
-	Tenant, App, Route string
-	Balance            ingress.Balance
-}
-type IngressBalanceRecord struct {
-	IngressBalanceChange
-	Revision uint64
-	Origin   UserOperation
-}
 type IngressDrainChange struct {
 	Tenant, App, Node string
 	DrainSeconds      uint64 `json:",omitempty"`
@@ -101,7 +92,7 @@ type IngressHistoryView struct {
 
 func extendedIngressAction(action string) bool {
 	switch action {
-	case "set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress":
+	case "set-node-gateways", "drain-ingress", "undrain-ingress":
 		return true
 	}
 	return false
@@ -113,14 +104,6 @@ func (b IngressManagement) NodeGateways(node string) (NodeGatewaysRecord, bool) 
 		}
 	}
 	return NodeGatewaysRecord{}, false
-}
-func (b IngressManagement) Balance(tenant, app, route string) (IngressBalanceRecord, bool) {
-	for _, r := range b.Balances {
-		if r.Tenant == tenant && r.App == app && r.Route == route {
-			return r, true
-		}
-	}
-	return IngressBalanceRecord{}, false
 }
 func (b IngressManagement) Drain(tenant, app, node string) (IngressDrainRecord, bool) {
 	var out IngressDrainRecord
@@ -151,13 +134,7 @@ func (p Policy) authorizeIngressOperation(s state.State, c access.Catalog, op Us
 		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
 	}
 	var tenant, app, node string
-	if op.Change.Action == "set-ingress-balance" {
-		var q IngressBalanceChange
-		if canonical(op.Change.Payload, &q) != nil {
-			return access.ErrInvalid
-		}
-		tenant, app = q.Tenant, q.App
-	} else {
+	{
 		var q IngressDrainChange
 		if canonical(op.Change.Payload, &q) != nil {
 			return access.ErrInvalid
@@ -234,62 +211,6 @@ func (p Policy) reduceIngressOperation(s state.State, book *IngressManagement, o
 		h.Node = q.Node
 		h.Detail, _ = json.Marshal(next.Configuration)
 		h.Previous, _ = json.Marshal(q.Evidence.Previous)
-	case "set-ingress-balance":
-		var q IngressBalanceChange
-		if canonical(op.Change.Payload, &q) != nil || !validID(q.Route) || q.Balance.Validate() != nil {
-			return h, state.Invalid
-		}
-		projection, err := p.ProjectResources(s)
-		if err != nil {
-			return h, state.Invalid
-		}
-		found := false
-		var previous *ingress.Balance
-		for _, g := range projection.Goals {
-			if g.Ingress == nil || g.Goal.Tenant != q.Tenant || g.Goal.App != q.App {
-				continue
-			}
-			for _, route := range g.Ingress.Routes {
-				if route.ID == q.Route {
-					found = true
-					previous = route.Balance
-					candidate := *g.Ingress
-					candidate.Routes = slices.Clone(candidate.Routes)
-					for i := range candidate.Routes {
-						if candidate.Routes[i].ID == q.Route {
-							candidate.Routes[i].Balance = &q.Balance
-						}
-					}
-					if _, err = ingress.DecodeSpec(jsonString(candidate)); err != nil {
-						return h, state.Invalid
-					}
-				}
-			}
-		}
-		if !found {
-			return h, state.Invalid
-		}
-		old, exists := book.Balance(q.Tenant, q.App, q.Route)
-		if exists {
-			previous = &old.Balance
-		}
-		if exists && old.Revision != op.Change.Expected || !exists && op.Change.Expected != 0 || op.Change.Expected == math.MaxUint64 {
-			return h, state.ConditionFailed
-		}
-		row := IngressBalanceRecord{q, op.Change.Expected + 1, op}
-		if exists {
-			for i := range book.Balances {
-				r := book.Balances[i]
-				if r.Tenant == q.Tenant && r.App == q.App && r.Route == q.Route {
-					book.Balances[i] = row
-				}
-			}
-		} else {
-			book.Balances = append(book.Balances, row)
-		}
-		h.Tenant, h.App, h.Route = q.Tenant, q.App, q.Route
-		h.Detail, _ = json.Marshal(q.Balance)
-		h.Previous, _ = json.Marshal(previous)
 	case "drain-ingress", "undrain-ingress":
 		var q IngressDrainChange
 		if canonical(op.Change.Payload, &q) != nil || q.DrainSeconds > 3600 || op.Change.Action == "undrain-ingress" && q.DrainSeconds != 0 {
@@ -362,14 +283,6 @@ func validateIngressOperations(b IngressManagement) bool {
 		}
 		seen["g/"+r.Node] = true
 	}
-	for _, r := range b.Balances {
-		var q IngressBalanceChange
-		k := "b/" + r.Tenant + "/" + r.App + "/" + r.Route
-		if seen[k] || r.Revision == 0 || r.Balance.Validate() != nil || r.Origin.VerifyOriginal(b.Cluster) != nil || r.Origin.Change.Action != "set-ingress-balance" || r.Origin.Change.Expected+1 != r.Revision || canonical(r.Origin.Change.Payload, &q) != nil || !buildJSONEqual(q, r.IngressBalanceChange) {
-			return false
-		}
-		seen[k] = true
-	}
 	for _, r := range b.Drains {
 		var q IngressDrainChange
 		k := "d/" + r.Tenant + "/" + r.App + "/" + r.Node
@@ -385,7 +298,7 @@ func validateIngressOperations(b IngressManagement) bool {
 		}
 		order = h.Order
 	}
-	return len(b.History) <= 4096 && len(b.NodeGatewaysRecords) <= 256 && len(b.Balances) <= 4096 && len(b.Drains) <= 4096
+	return len(b.History) <= 4096 && len(b.NodeGatewaysRecords) <= 256 && len(b.Drains) <= 4096
 }
 
 type ingressHistoryCursor struct {
@@ -434,15 +347,6 @@ func (b IngressManagement) historyPage(q IngressQuery, scope [32]byte, visible f
 }
 
 func (b IngressManagement) ApplyMapping(row *IngressMapping) {
-	row.Spec.Routes = slices.Clone(row.Spec.Routes)
-	for i := range row.Spec.Routes {
-		route := &row.Spec.Routes[i]
-		if r, ok := b.Balance(row.Tenant, row.App, route.ID); ok {
-			route.OriginalBalance = route.Balance
-			route.Balance = &r.Balance
-			route.BalanceRevision = r.Revision
-		}
-	}
 	if r, ok := b.Drain(row.Tenant, row.App, row.Node); ok {
 		row.DrainRevision, row.DrainStartedAt, row.DrainDeadline, row.LastMapping = r.Revision, r.StartedAt, r.Deadline, r.LastMapping
 		row.Draining = row.Draining || r.Draining
@@ -450,9 +354,6 @@ func (b IngressManagement) ApplyMapping(row *IngressMapping) {
 }
 func (b IngressManagement) Controls(node string) []ingress.RuntimeControl {
 	var out []ingress.RuntimeControl
-	for _, r := range b.Balances {
-		out = append(out, ingress.RuntimeControl{Tenant: r.Tenant, App: r.App, Route: r.Route, Balance: &r.Balance, Revision: r.Revision})
-	}
 	// Multiple matching drain scopes are resolved by the latest original intent.
 	for _, r := range b.Drains {
 		out = append(out, ingress.RuntimeControl{Tenant: r.Tenant, App: r.App, Node: r.Node, Revision: r.Order, Drain: &ingress.ControlDrain{Revision: r.Order, Draining: r.Draining, StartedAt: r.StartedAt, Deadline: r.Deadline}})
@@ -477,24 +378,12 @@ func validIngressHistoryScope(h IngressHistoryRecord) bool {
 			return false
 		}
 		node = q.Node
-	case "set-ingress-balance":
-		var q IngressBalanceChange
-		if canonical(h.Origin.Change.Payload, &q) != nil {
-			return false
-		}
-		tenant, app, route = q.Tenant, q.App, q.Route
 	case "drain-ingress", "undrain-ingress":
 		var q IngressDrainChange
 		if canonical(h.Origin.Change.Payload, &q) != nil {
 			return false
 		}
 		tenant, app, node = q.Tenant, q.App, q.Node
-	case "put-cluster-app-route", "remove-cluster-app-route":
-		var q ClusterAppRouteSelection
-		if json.Unmarshal(h.Origin.Change.Payload, &q) != nil {
-			return false
-		}
-		app = deployment.ClusterAppPrefix + q.App
 	case "ingress-block", "ingress-unblock", "ingress-block-extend":
 		var block ingress.Block
 		if json.Unmarshal(h.Detail, &block) != nil || !block.Valid() {

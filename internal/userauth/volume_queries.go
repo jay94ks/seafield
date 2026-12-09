@@ -160,6 +160,7 @@ var (
 		}
 		ready, err := s.Policy.VolumeNative(view.State, session, time.Now().Unix(), q.Tenant, q.Volume)
 		if err != nil {
+			volumeRefusal(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeUsageReply{}, "denied"
 		}
 		value, err := s.VolumeObserver(ctx, ready)
@@ -178,6 +179,7 @@ var (
 		a, _ := json.Marshal(ready)
 		b, _ := json.Marshal(current)
 		if err != nil || !bytes.Equal(a, b) {
+			volumeChanged(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeUsageReply{}, "denied"
 		}
 		return api.VolumeUsageReply{Usage: value, Index: latest.State.Index(), RootRevision: latest.State.Object(control.VolumesKey).Revision}, "ok"
@@ -194,11 +196,12 @@ var (
 		}
 		ready, err := s.Policy.VolumeNative(view.State, session, time.Now().Unix(), q.Tenant, q.Volume)
 		if err != nil {
+			volumeRefusal(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeBackupSourceReply{}, "denied"
 		}
 		registry, err := s.Policy.Volumes(view.State)
 		if err != nil {
-			return api.VolumeBackupSourceReply{}, "denied"
+			return api.VolumeBackupSourceReply{}, "unavailable"
 		}
 		before, ok := registry.Volume(ready.Spec.Scope)
 		if !ok {
@@ -214,18 +217,20 @@ var (
 		}
 		policy, err := s.Policy.Current(latest.State)
 		if err != nil {
-			return api.VolumeBackupSourceReply{}, "denied"
+			return api.VolumeBackupSourceReply{}, "unavailable"
 		}
 		current, err := policy.VolumeNative(latest.State, session, time.Now().Unix(), q.Tenant, q.Volume)
 		if err != nil || !value.Matches(current) {
+			volumeChanged(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeBackupSourceReply{}, "denied"
 		}
 		registry, err = policy.Volumes(latest.State)
 		if err != nil {
-			return api.VolumeBackupSourceReply{}, "denied"
+			return api.VolumeBackupSourceReply{}, "unavailable"
 		}
 		after, ok := registry.Volume(current.Spec.Scope)
 		if !ok || after.Revision() != before.Revision() {
+			volumeChanged(ctx, nil, q.Tenant, q.Volume)
 			return api.VolumeBackupSourceReply{}, "denied"
 		}
 		return api.VolumeBackupSourceReply{Source: value, VolumeRevision: after.Revision(), ModuleEpoch: latest.State.ModuleEpoch(), RootRevision: latest.State.Object(control.VolumesKey).Revision, Index: latest.State.Index()}, "ok"
@@ -252,3 +257,25 @@ var (
 		return status, "ok"
 	})
 )
+
+// volumeRefusal explains a VolumeNative refusal that came after the session
+// was allowed to read the tenant: the volume is missing, or its owner server
+// is not ready. Any other error (permission) gets no reason.
+func volumeRefusal(ctx context.Context, err error, tenant string, v control.VolumeSelector) {
+	target := &api.RefusalTarget{Tenant: tenant, Kind: "volume", Name: v.App + "/" + v.ID}
+	switch {
+	case errors.Is(err, control.ErrNoSuchVolume):
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "this volume does not exist (sfcli volume list)", Target: target})
+	case errors.Is(err, control.ErrVolumeOwnerNotReady):
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotRunning, Reason: "the server that holds this volume is not ready (not a current member, or its volume is not placed yet); check sfcli node list", Target: target})
+	}
+}
+
+// volumeChanged explains a measurement the owner answered for a volume that
+// changed (or went away) by the newer read the answer is checked against.
+func volumeChanged(ctx context.Context, err error, tenant string, v control.VolumeSelector) {
+	if err != nil && !errors.Is(err, control.ErrNoSuchVolume) && !errors.Is(err, control.ErrVolumeOwnerNotReady) {
+		return // permission at the newer read: no reason
+	}
+	refuseBecause(ctx, api.Refusal{Code: api.RefuseRecordChanged, Reason: "the volume changed while it was measured; ask again", Target: &api.RefusalTarget{Tenant: tenant, Kind: "volume", Name: v.App + "/" + v.ID}})
+}

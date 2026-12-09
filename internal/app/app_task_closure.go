@@ -64,11 +64,17 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 		if gone, err := r.workload.ParkedGone(ctx, request.Task.Key, request.Task.Generation); err != nil || !gone {
 			return stopped, proof, deployment.ErrInputs
 		}
-	} else {
-		row, err := r.workload.View(request.Task.Key)
-		if err != nil {
-			return stopped, proof, err
+	} else if row, err := r.workload.View(request.Task.Key); err != nil {
+		return stopped, proof, err
+	} else if successor := row.State.Desired.Present && row.State.Desired.Generation > request.Task.Generation || row.State.Applied.Present && row.State.Applied.Generation > request.Task.Generation; successor {
+		// A surged original whose parked record was already dropped once it
+		// was gone (supersededGone): its successor holds the Task key, so
+		// only the absence of the original's own generation counts (lab
+		// 2026-12-02: the closure read the successor and refused forever).
+		if gone, err := r.workload.GenerationGone(ctx, request.Task.Key, request.Task.Generation); err != nil || !gone {
+			return stopped, proof, deployment.ErrInputs
 		}
+	} else {
 		if row.State.Desired.Revision <= request.Task.Revision {
 			return stopped, proof, deployment.ErrInputs
 		}

@@ -5,6 +5,7 @@
 // API 토큰은 보낼 때만 쓰고 화면 상태·초안·주소 어디에도 남기지 않는다. 시각은 Unix 초, 대역폭은 MB.
 import { api } from './client';
 import type { VpsAccount } from './vps';
+import { tr } from '../i18n';
 
 export type OwnedInstall = 'ssh' | 'manual' | 'existing';
 export type OwnedProtect = 'exclude' | 'low-weight';
@@ -65,7 +66,7 @@ export interface OwnedView {
   servers: OwnedServer[];
   /** 노드 이름 → 1–4, 0 = 실패 */
   installSteps: Record<string, number>;
-  /** 직접 설치 명령의 CLUSTER_HOST 후보: 외부 게이트웨이의 클러스터 앱 경로 호스트(와일드카드 제외, 정렬) (#997) */
+  /** 직접 설치 명령의 CLUSTER_HOST 후보: 클러스터 인그레스 트리에서 클러스터 앱으로 보내는 secured 자리의 호스트(패턴 제외, 정렬) (#997, #1173) */
   enrollHosts: string[];
   status: { leader: string; servers: OwnedServerStatus[] } | null;
   statusError?: string;
@@ -110,24 +111,24 @@ export const OWNED = {
 };
 
 export const OWNED_ERROR: Record<string, string> = {
-  'in-use': '붙은 노드가 있어 지울 수 없습니다. 노드를 먼저 클러스터에서 빼세요.',
-  'not-limited': '지금은 보류 중이 아닙니다.',
-  exists: '같은 이름이 이미 있습니다.',
-  'not-found': '찾을 수 없습니다. 이미 지워졌을 수 있습니다.',
+  'in-use': tr('붙은 노드가 있어 지울 수 없습니다. 노드를 먼저 클러스터에서 빼세요.'),
+  'not-limited': tr('지금은 보류 중이 아닙니다.'),
+  exists: tr('같은 이름이 이미 있습니다.'),
+  'not-found': tr('찾을 수 없습니다. 이미 지워졌을 수 있습니다.'),
 };
 
 export const OWNED_FAILURE: Record<string, string> = {
-  EXPIRED: '구독이 끝나 VPS가 사라짐',
-  INSTANCE_NOT_FOUND: 'Hostinger에 그 VPS가 없음',
-  NOT_RUNNING: 'VPS가 켜져 있지 않음',
-  NO_PUBLIC_IP: 'VPS에 공인 IP가 없음',
-  IP_MISMATCH: '가입 요청 주소가 VPS IP와 다름',
-  TIMEOUT: '30분 안에 가입하지 않음',
+  EXPIRED: tr('구독이 끝나 VPS가 사라짐'),
+  INSTANCE_NOT_FOUND: tr('Hostinger에 그 VPS가 없음'),
+  NOT_RUNNING: tr('VPS가 켜져 있지 않음'),
+  NO_PUBLIC_IP: tr('VPS에 공인 IP가 없음'),
+  IP_MISMATCH: tr('가입 요청 주소가 VPS IP와 다름'),
+  TIMEOUT: tr('30분 안에 가입하지 않음'),
 };
 export const failureText = (f?: string) => (f ? OWNED_FAILURE[f] ?? f : '');
 
-export const INSTALL_TEXT: Record<string, string> = { ssh: 'SSH 자동 설치', manual: '직접 설치', existing: '이미 가입한 노드에 묶기' };
-export const PROTECT_TEXT: Record<string, string> = { exclude: '잠시 빼기', 'low-weight': '낮은 비중' };
+export const INSTALL_TEXT: Record<string, string> = { ssh: tr('SSH 자동 설치'), manual: tr('직접 설치'), existing: tr('이미 가입한 노드에 묶기') };
+export const PROTECT_TEXT: Record<string, string> = { exclude: tr('잠시 빼기'), 'low-weight': tr('낮은 비중') };
 
 /** 붙일 수 있는 운영체제: Ubuntu 24.04·26.04 LTS (sfcd도 붙일 때 거절한다) */
 export const supportedImage = (image: string) => /ubuntu[\s-]*(24|26)\.?04/i.test(image);

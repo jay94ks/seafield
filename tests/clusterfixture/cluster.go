@@ -12,6 +12,7 @@ package clusterfixture
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
@@ -50,6 +51,21 @@ type Node struct {
 	// Runtime is then nil.
 	child *exec.Cmd
 	stdin io.Closer
+	// without are the features a child node's build leaves out (Without):
+	// it stands in for an older build of the same major.
+	without []string
+}
+
+// Without makes child node id run as a build without the named features
+// (an older build of the same major, devel/design/upgrades.md 3-8). Only
+// NewIsolated children run a build of their own; node-0 is the test.
+// Test only: no sfcd build imports this package.
+func Without(id string, features ...string) Option {
+	return func(n *Node) {
+		if n.ID == id {
+			n.without = features
+		}
+	}
 }
 
 // Cluster is an initialized managed cluster: node-0 ran init, the others
@@ -118,7 +134,16 @@ func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opt
 	t.Cleanup(func() {
 		for _, n := range c.Nodes {
 			if n.Runtime != nil {
+				// In the package's own namespace (Main), the devices this
+				// node's journals made go once it stops; a node of another
+				// cluster running at once keeps its own. In a shared
+				// namespace nothing is touched.
+				var made []string
+				if inOwnNamespace() {
+					made = n.Runtime.NetworkDevices()
+				}
 				_ = n.Runtime.Close()
+				removeLinks(made)
 			}
 			if n.child != nil {
 				stopChild(n)
@@ -199,6 +224,11 @@ func (c *Cluster) Prepare(id string) (*Node, config.Peer) {
 func (c *Cluster) Join(n *Node, inv membership.Invitation) {
 	c.t.Helper()
 	var err error
+	// A server added by name (sfcli or the web) gets an id of the
+	// cluster's: the fixture's fixed name-shaped id gives way to it.
+	if inv.Target.ID != n.Config.Node.ID && string(inv.Target.Name) == n.Config.Node.ID {
+		n.Config.Node.Name, n.Config.Node.ID = inv.Target.Name, ""
+	}
 	if n.Runtime, _, err = app.Join(c.ctx, n.Config, inv, c.ID, c.Nodes[0].Runtime.Identity.Public); err != nil {
 		c.t.Fatal("join", n.ID, err)
 	}
@@ -317,15 +347,10 @@ func (c *Cluster) Change(i int, id, action string, expected uint64, payload any)
 		if attempt > 0 {
 			request = fmt.Sprintf("%s-%d", id, attempt)
 		}
-		op, err := c.client.Prepare(c.ctx, c.Peer(i), c.session, request, change)
+		reply, err := c.submit(i, request, change)
 		if err != nil {
-			c.t.Fatal("prepare", action, err)
+			c.t.Fatal("change", request, action, err)
 		}
-		var reply api.OperationReply
-		c.Wait("change "+action, func() bool {
-			reply, err = c.client.Operation(c.ctx, c.Peer(i), op, false)
-			return err == nil && reply.Result != nil
-		})
 		if reply.Result.Code == state.Applied {
 			return
 		}
@@ -333,6 +358,46 @@ func (c *Cluster) Change(i int, id, action string, expected uint64, payload any)
 			c.t.Fatal("change", request, action, reply.Result)
 		}
 	}
+}
+
+// Try is Change once, without retrying: it returns the request's error (a
+// *userauth.Error carries the server's refusal) or the applied result's
+// code, for tests that expect a refusal.
+func (c *Cluster) Try(i int, id, action string, expected uint64, payload any) (state.Code, error) {
+	c.t.Helper()
+	raw, err := control.ChangeBytes(action, "u-admin", expected, payload)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var change control.Change
+	if err = json.Unmarshal(raw, &change); err != nil {
+		c.t.Fatal(err)
+	}
+	reply, err := c.submit(i, id, change)
+	if err != nil {
+		return 0, err
+	}
+	return reply.Result.Code, nil
+}
+
+// submit prepares change through node i and waits for its result. A
+// refusal (an error with a code the server decided) ends the wait.
+func (c *Cluster) submit(i int, request string, change control.Change) (api.OperationReply, error) {
+	c.t.Helper()
+	op, err := c.client.Prepare(c.ctx, c.Peer(i), c.session, request, change)
+	if err != nil {
+		return api.OperationReply{}, err
+	}
+	var reply api.OperationReply
+	c.Wait("change "+change.Action, func() bool {
+		reply, err = c.client.Operation(c.ctx, c.Peer(i), op, false)
+		var ue *userauth.Error
+		if errors.As(err, &ue) && ue.Code != "unknown" && ue.Code != "unavailable" {
+			return true
+		}
+		return err == nil && reply.Result != nil
+	})
+	return reply, err
 }
 
 // State is node-0's latest committed state (for expected revisions).

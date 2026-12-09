@@ -2,8 +2,21 @@
 
 All notable changes to Seafield Cluster are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/). Before 1.0, minor versions may break compatibility.
+[Semantic Versioning](https://semver.org/). Only a major version may break compatibility of the cluster protocol or
+stored data; minor versions and builds within one major stay compatible, and
+nodes of different builds in one cluster agree on the features they share.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-09
 
-- First public preview.
+First public release.
+
+- Packages: `.deb` and `.tar.gz` for linux/amd64 and linux/arm64. `sfcd` bundles the Seafield engine (`sfed`) with
+  its containerd and runc, so servers need no Docker. Signed `SHA256SUMS` and a signed manifest of the installed
+  binaries' digests come with every release.
+- Cluster: Raft control plane over SFCP (authenticated QUIC), joining, removing and re-keying nodes, node-by-node
+  upgrades within a major version, cluster backup and restore.
+- Apps: Compose-style `app.yaml`, multi-node placement, rolling and surge redeploys, volumes, app/tenant/cluster
+  scoped secrets, built-in registry and image builds.
+- Networking: overlay networks between servers, virtual bridges between networks, per-app egress allowlists,
+  in-network DNS, and an HTTP ingress with automatic certificates.
+- Tenants, users, roles, approvals and quotas; the `sfcli` command line and the `sfc-web` web UI.

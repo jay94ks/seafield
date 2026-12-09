@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 13:10:45 +0000
+Subject: [PATCH 40/40] network: a restored network that loses a shared address
+ pool never frees or uses it
+
+Two stored networks can name the same pool (an older network whose pool
+was lost, and a newer one created over the freed range). Restore replays
+pools in random (map) order and only one can hold it; upstream keeps the
+loser's pool ID, so deleting the loser releases the winner's pool and the
+winner can no longer attach containers. Replay in a fixed order (networks
+with endpoints first, then the newest), and remember the losers: their
+delete releases nothing, they take no endpoints (Conflict), and inspect
+shows no subnet under Status.IPAM.
+
+diff --git a/daemon/libnetwork/controller.go b/daemon/libnetwork/controller.go
+index 3380999..73445d4 100644
+--- a/daemon/libnetwork/controller.go
++++ b/daemon/libnetwork/controller.go
+@@ -769,6 +769,7 @@ func (c *Controller) reservePools() {
+ 		return
+ 	}
+ 
++	restoreOrder(networks) // Seafield: deterministic, see pool_seafield.go
+ 	for _, n := range networks {
+ 		if n.configOnly {
+ 			continue
+@@ -779,6 +780,10 @@ func (c *Controller) reservePools() {
+ 		// Reserve pools
+ 		if err := n.ipamAllocate(); err != nil {
+ 			log.G(context.TODO()).Warnf("Failed to allocate ipam pool(s) for network %q (%s): %v", n.Name(), n.ID(), err)
++			// Seafield: its stored pool IDs may be another network's now;
++			// never release or allocate from them.
++			markPoolLost(n, err)
++			continue
+ 		}
+ 		// Reserve existing endpoints' addresses
+ 		ipam, _, err := n.controller.getIPAMDriver(n.ipamType)
+diff --git a/daemon/libnetwork/network.go b/daemon/libnetwork/network.go
+index c20f689..a78f734 100644
+--- a/daemon/libnetwork/network.go
++++ b/daemon/libnetwork/network.go
+@@ -1169,6 +1169,9 @@ func (n *Network) CreateEndpoint(ctx context.Context, name string, options ...En
+ 	if n.ConfigOnly() {
+ 		return nil, types.ForbiddenErrorf("cannot create endpoint on configuration-only network")
+ 	}
++	if err := poolLostErr(n); err != nil {
++		return nil, err // Seafield: pool_seafield.go
++	}
+ 
+ 	if _, err = n.EndpointByName(name); err == nil {
+ 		return nil, types.ForbiddenErrorf("endpoint with name %s already exists in network %s", name, n.Name())
+@@ -1625,6 +1628,11 @@ func (n *Network) ipamRelease() {
+ 	if n.hasSpecialDriver() {
+ 		return
+ 	}
++	if poolLostErr(n) != nil {
++		// Seafield: the pool is another network's (pool_seafield.go).
++		forgetPoolLost(n)
++		return
++	}
+ 	ipam, _, err := n.controller.getIPAMDriver(n.ipamType)
+ 	if err != nil {
+ 		log.G(context.TODO()).Warnf("Failed to retrieve ipam driver to release address pool(s) on delete of network %s (%s): %v", n.Name(), n.ID(), err)
+@@ -2184,6 +2192,9 @@ func (n *Network) IPAMStatus(ctx context.Context) (network.IPAMStatus, error) {
+ 	if !ok {
+ 		return status, nil
+ 	}
++	if err := poolLostErr(n); err != nil {
++		return status, err // Seafield: no subnet in Status (pool_seafield.go)
++	}
+ 
+ 	var errs []error
+ 	info4, info6 := n.IpamInfo()
+diff --git a/daemon/libnetwork/pool_seafield.go b/daemon/libnetwork/pool_seafield.go
+new file mode 100644
+index 0000000..5557d56
+--- /dev/null
++++ b/daemon/libnetwork/pool_seafield.go
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package libnetwork
++
++import (
++	"cmp"
++	"fmt"
++	"slices"
++	"sync"
++
++	"github.com/moby/moby/v2/errdefs"
++)
++
++// Seafield: two stored networks can name the same address pool (a network
++// whose pool was lost and a newer one created over the freed range). At
++// restore only one of them can hold the pool. The loser keeps the same pool
++// ID in its stored IPAM info, so upstream would later release the winner's
++// pool when the loser is deleted, and would hand the loser's endpoints
++// addresses from the winner's pool. Seafield remembers the losers in memory:
++// their delete releases nothing, they take no endpoints, and their IPAM
++// status reports the pool as not held.
++
++var poolLost sync.Map // network ID -> error
++
++func markPoolLost(n *Network, err error) {
++	poolLost.Store(n.ID(), err)
++}
++
++// poolLostErr is the reason n holds no address pool, or nil.
++func poolLostErr(n *Network) error {
++	if v, ok := poolLost.Load(n.ID()); ok {
++		return errdefs.Conflict(fmt.Errorf("network %s (%s) holds no address pool: %v", n.Name(), n.ID(), v))
++	}
++	return nil
++}
++
++func forgetPoolLost(n *Network) { poolLost.Delete(n.ID()) }
++
++// restoreOrder sorts networks for pool replay: networks with endpoints
++// first, then the newest. An empty, older network is the one that loses a
++// shared pool. The store's own order is random (a map).
++func restoreOrder(nl []*Network) {
++	eps := make(map[*Network]int, len(nl))
++	for _, n := range nl {
++		if l, err := n.getEndpointsFromStore(); err == nil {
++			eps[n] = len(l)
++		}
++	}
++	slices.SortStableFunc(nl, func(a, b *Network) int {
++		if c := boolCmp(eps[b] > 0, eps[a] > 0); c != 0 {
++			return c
++		}
++		if c := b.created.Compare(a.created); c != 0 {
++			return c
++		}
++		return cmp.Compare(a.id, b.id)
++	})
++}
++
++func boolCmp(a, b bool) int {
++	switch {
++	case a == b:
++		return 0
++	case a:
++		return 1
++	}
++	return -1
++}
+diff --git a/daemon/libnetwork/pool_seafield_test.go b/daemon/libnetwork/pool_seafield_test.go
+new file mode 100644
+index 0000000..d2a0e2a
+--- /dev/null
++++ b/daemon/libnetwork/pool_seafield_test.go
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package libnetwork
++
++import (
++	"errors"
++	"testing"
++)
++
++func TestPoolLost(t *testing.T) {
++	n := &Network{id: "lost-test", name: "orphan"}
++	if poolLostErr(n) != nil {
++		t.Fatal("not lost yet")
++	}
++	markPoolLost(n, errors.New("Pool overlaps"))
++	if err := poolLostErr(n); err == nil {
++		t.Fatal("lost")
++	}
++	forgetPoolLost(n)
++	if poolLostErr(n) != nil {
++		t.Fatal("forgotten")
++	}
++}

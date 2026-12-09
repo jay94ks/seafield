@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"net"
 	"net/http"
@@ -156,15 +157,10 @@ func runRealVolumeOwnerBoundary(t *testing.T, withBackups, automatic, withRestor
 	adminKey, readerKey := key("admin"), key("reader")
 	configuration := func(id, endpoint string) config.Node {
 		t.Helper()
-		p, e := net.ListenPacket("udp4", "127.0.0.1:0")
-		if e != nil {
-			t.Fatal(e)
-		}
-		address := p.LocalAddr().String()
-		_ = p.Close()
+		address := sfcptest.Port(t)
 		raw := fmt.Sprintf("version: 1\nid: %s\nlisten: %q\ndata: %q\ncontainers: {enabled: %t}\n", id, address, filepath.Join(root, id+"-state"), endpoint != "")
 		name := filepath.Join(root, id+".yaml")
-		if e = os.WriteFile(name, []byte(raw), 0600); e != nil {
+		if e := os.WriteFile(name, []byte(raw), 0600); e != nil {
 			t.Fatal(e)
 		}
 		cfg, e := loadTestNode(name)

@@ -141,7 +141,7 @@ func acceptedNodeApproval(view state.State, origin *control.UserOperation, selec
 	if origin == nil {
 		return false
 	}
-	command, err := origin.Command()
+	command, err := origin.SignedCommand()
 	if err != nil {
 		return false
 	}

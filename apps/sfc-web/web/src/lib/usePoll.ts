@@ -4,12 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { markBackground } from '../api/client';
 import { prefPollMs } from './uiPrefs';
 import { liveAvailable, subscribeLive, type LiveRef } from './live';
+import { tr } from '../i18n';
+import { useNodeName } from './nodeNames';
 
 export const POLL_CHOICES = [
-  { ms: 30_000, label: '30초' },
-  { ms: 60_000, label: '1분' },
-  { ms: 300_000, label: '5분' },
-  { ms: 0, label: '멈춤' },
+  { ms: 30_000, label: tr('30초') },
+  { ms: 60_000, label: tr('1분') },
+  { ms: 300_000, label: tr('5분') },
+  { ms: 0, label: tr('멈춤') },
 ] as const;
 export const DEFAULT_POLL_MS = 30_000;
 /** 휴대폰 틀에서 끌어 내리기·다시 열기·다시 연결 때 보이는 모든 조회를 바로 다시 읽게 하는 신호 (UI-M7) */
@@ -55,6 +57,7 @@ export interface Loaded<T> {
 export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unknown[], initialInterval = 0, live?: LiveTopic<T>): Loaded<T> {
   // 실시간 주제가 있으면 주기는 없다(목업 계층에는 소켓이 없어 예전처럼 주기로 읽는다)
   if (live && !live.measured && liveAvailable()) initialInterval = 0;
+  useNodeName(); // 노드 이름이 늦게 알려져도 글 속 이름(nodeName)이 바뀌어 다시 그린다
   const [data, setData] = useState<T>();
   const [error, setError] = useState<unknown>();
   const [loading, setLoading] = useState(true);

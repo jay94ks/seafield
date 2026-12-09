@@ -81,7 +81,7 @@ func TestImageBuildUploadCASVersionAtomicityAndCreator(t *testing.T) {
 	data := bytes.Repeat([]byte{9}, imagebuild.PartBytes+5)
 	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "upload-one", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
 	last := buildTestPart(t, f, "upload-one", 1, data[imagebuild.PartBytes:])
-	f.apply("admin", "put-build-zip-part", 1, last, state.ConditionFailed)
+	f.apply("admin", "put-build-zip-part", 1, last, state.NotMet)
 	f.apply("manager", "put-build-zip-part", 1, last, state.Applied)
 	page, err := f.p.ImageBuildPage(f.s, f.sessions["manager"], 2, "tenant", ImageBuildQuery{Part: "missing", Upload: "upload-one"}, "")
 	if err != nil || len(page.Missing) != 1 || page.Missing[0] != 0 || page.UploadRevision != 2 {
@@ -91,10 +91,10 @@ func TestImageBuildUploadCASVersionAtomicityAndCreator(t *testing.T) {
 		t.Fatal("another account reads creator-only progress")
 	}
 	seal := buildTestSeal(t, f, "upload-one")
-	f.apply("manager", "upload-build-zip", 2, ImageBuildZIPConsume{Tenant: "tenant", ID: "source", Upload: "upload-one", Fact: seal}, state.ConditionFailed)
+	f.apply("manager", "upload-build-zip", 2, ImageBuildZIPConsume{Tenant: "tenant", ID: "source", Upload: "upload-one", Fact: seal}, state.NotMet)
 	first := buildTestPart(t, f, "upload-one", 0, data[:imagebuild.PartBytes])
 	f.apply("manager", "put-build-zip-part", 2, first, state.Applied)
-	f.apply("manager", "upload-build-zip", 3, ImageBuildZIPConsume{Tenant: "tenant", ID: "other", Upload: "upload-one", Fact: seal}, state.ConditionFailed)
+	f.apply("manager", "upload-build-zip", 3, ImageBuildZIPConsume{Tenant: "tenant", ID: "other", Upload: "upload-one", Fact: seal}, state.NotMet)
 	f.apply("manager", "upload-build-zip", 3, ImageBuildZIPConsume{Tenant: "tenant", ID: "source", Upload: "upload-one", Fact: seal}, state.Applied)
 	b, err := f.p.ImageBuilds(f.s)
 	if err != nil {
@@ -137,7 +137,7 @@ func TestImageBuildPartCASIgnoresUnrelatedRootChangeOnly(t *testing.T) {
 	payload, _ := json.Marshal(part)
 	op := UserOperation{Schema: 1, Session: f.sessions["manager"], At: 2, Epoch: f.s.ModuleEpoch(), RequestID: "parallel-part", RootRevision: f.s.Object(ImageBuildKey).Revision, Change: Change{Schema: 1, Principal: "manager", Action: "put-build-zip-part", Expected: 1, Payload: payload}}
 	op.Signature = ed25519.Sign(f.manager, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil || cmd.Kind != state.ModuleUpload {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestImageBuildScopeChangesBlockPartButAllowOriginalAbort(t *testing.T) {
 	part := buildTestPart(t, f, "changed", 0, data)
 	spec.Dockerfile = "other/Dockerfile"
 	f.apply("manager", "put-build-context", 1, ImageBuildContextPut{spec}, state.Applied)
-	f.apply("manager", "put-build-zip-part", 1, part, state.ConditionFailed)
+	f.apply("manager", "put-build-zip-part", 1, part, state.NotMet)
 	f.apply("manager", "abort-build-zip-upload", 1, ImageBuildUploadSelection{"tenant", "changed"}, state.Applied)
 	b, err := f.p.ImageBuilds(f.s)
 	if err != nil {

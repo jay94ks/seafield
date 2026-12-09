@@ -15,6 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
@@ -32,9 +33,17 @@ type ResourceEntry struct {
 	RouteNames *RouteNames    `json:",omitempty"`
 	// Bridge is a virtual bridge (key "bridge/<A tenant>/<ID>"). Both sides'
 	// tenants see it; it names the peer network, never its addresses.
-	Bridge      *tenancy.VirtualBridge `json:",omitempty"`
-	Change      *NetworkChangeStatus   `json:",omitempty"`
-	Reservation *tenancy.Reservation   `json:",omitempty"`
+	Bridge *tenancy.VirtualBridge `json:",omitempty"`
+	// BridgeMTU says whether the bridge's packets fit between its servers
+	// (both networks' MTU, never their addresses). Read only, never stored.
+	BridgeMTU *tenancy.BridgeMTU   `json:",omitempty"`
+	Change    *NetworkChangeStatus `json:",omitempty"`
+	// PacketQueue is a TUN network member's packet queue as its server
+	// opens it: the lowest of the node-wide limit, the tenant's limit and
+	// the network's own packet_queue (tenancy.Quotas.PacketLimits). Nil when
+	// the server has no limit that allows it. Read only, never stored.
+	PacketQueue *network.PacketLimits `json:",omitempty"`
+	Reservation *tenancy.Reservation  `json:",omitempty"`
 	// System is the system network setting (key "system"). A tenant's page
 	// carries only its range; the every-tenant page (tenant "") also its
 	// users. Its members are Network rows of tenant "".
@@ -90,6 +99,11 @@ func (r Resources) Page(c access.Catalog, actor, tenant, after string, authoriti
 		}
 		v := network
 		entry := ResourceEntry{Key: "network/" + v.Tenant + "/" + v.ID, Network: &v}
+		if !v.System {
+			if limits, ok := r.Quotas.PacketLimits(v.Tenant, v.Node, v.Owner, v.PacketQueue); ok {
+				entry.PacketQueue = &limits
+			}
+		}
 		if change, ok := r.Networks.Change(v.Tenant, v.ID); ok {
 			entry.Change = &NetworkChangeStatus{ID: change.ID, Generation: change.Generation, Revision: change.Revision, TargetRevision: change.TargetRevision, Phase: change.Phase, Target: change.Target, Native: tenancy.CandidateNativeID(change), MetadataOnly: change.MetadataOnly}
 		}
@@ -114,7 +128,8 @@ func (r Resources) Page(c access.Catalog, actor, tenant, after string, authoriti
 			continue
 		}
 		v := bridge
-		entries = append(entries, ResourceEntry{Key: "bridge/" + v.A.Tenant + "/" + v.ID, Bridge: &v})
+		mtu := r.Networks.BridgeMTU(v)
+		entries = append(entries, ResourceEntry{Key: "bridge/" + v.A.Tenant + "/" + v.ID, Bridge: &v, BridgeMTU: &mtu})
 	}
 	for _, reservation := range r.Quotas.Reservations() {
 		if !allowed(reservation.Tenant) {
@@ -178,6 +193,12 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 	}
 	result.Planned = projection.MoveHolds
 	result.HostPorts = projection.HostPorts
+	result.NodeNames = map[string]string{}
+	for _, e := range d.Entries {
+		if e.Peer.Name != "" && !d.Gone(e.Peer.ID) {
+			result.NodeNames[string(e.Peer.Name)] = e.Peer.ID
+		}
+	}
 	for _, e := range d.Entries {
 		if !membership.FullMember(e) || c.Authorize(actor, tenant, access.Read, e.Peer.ID) != nil {
 			continue

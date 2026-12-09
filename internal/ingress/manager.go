@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/storage"
+	"net/http"
 	"net/netip"
 	"slices"
 	"sort"
@@ -56,6 +57,8 @@ type BackendObservation struct {
 	Generation, Revision uint64
 }
 type Manager struct {
+	// health is the node's shared check state (health_hub.go).
+	health                  healthHub
 	trafficHolds            atomic.Pointer[map[string]string]
 	controls                []RuntimeControl
 	controlRevision         uint64
@@ -74,19 +77,34 @@ type Manager struct {
 	closed                  bool
 	certMu                  sync.Mutex
 	certLoadMu              sync.Mutex
-	certificateSource       CertificateSource
-	certificateCache        map[string]certificateState
-	backendTrust            backendTrust
-	gatewayMu               sync.Mutex
-	gateways                map[string]*sharedGateway
-	hostPolicies            map[string]HostPolicy
-	gatewayClasses          map[netip.Addr]string
-	management              *Management
-	node                    string
-	eventMu                 sync.Mutex
-	eventSink               func(Event)
-	acme                    atomic.Pointer[acmeForward]
-	enroll                  atomic.Pointer[nodeEnroll]
+	// certRechecks are the hosts whose background recheck runs (certMu).
+	certRechecks      map[string]bool
+	certificateSource CertificateSource
+	certificateCache  map[string]certificateState
+	backendTrust      backendTrust
+	gatewayMu         sync.Mutex
+	gateways          map[string]*sharedGateway
+	gatewayClasses    map[netip.Addr]string
+	management        *Management
+	node              string
+	eventMu           sync.Mutex
+	eventSink         func(Event)
+	acme              atomic.Pointer[acmeForward]
+	enroll            atomic.Pointer[nodeEnroll]
+	tree              atomic.Pointer[treeRouter]
+	treeOpen          atomic.Bool
+	// treeReadyCh closes on the first installed and open tree (tree_ready.go).
+	treeReadyMu sync.Mutex
+	treeReadyCh chan struct{}
+	// openedAt starts the one wait for the first tree (tree_ready.go).
+	openedAt time.Time
+	treeApps atomic.Pointer[map[string]gatewayBinding]
+	// self is this node's name (SetBlocks), read lock-free by the tree's
+	// Placement judgment; empty until known.
+	self               atomic.Pointer[string]
+	slotHolds          atomic.Pointer[map[string]SlotHold]
+	routableMu         sync.Mutex
+	routableTransports map[string]*http.Transport
 }
 
 func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error) {
@@ -97,7 +115,7 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{db: db, ctx: ctx, deps: deps, instances: map[string]*instance{}, management: NewManagement(), gateways: map[string]*sharedGateway{}, hostPolicies: map[string]HostPolicy{}}
+	m := &Manager{db: db, ctx: ctx, deps: deps, instances: map[string]*instance{}, management: NewManagement(), gateways: map[string]*sharedGateway{}, openedAt: time.Now()}
 	rows, err := db.Scan("instance/")
 	if err == nil {
 		for key, b := range rows {
@@ -167,10 +185,14 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 			m.instances[name] = i
 		}
 	}
+	if err == nil {
+		err = m.loadSlotHolds()
+	}
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+	m.refreshTreeAppsLocked()
 	return m, nil
 }
 func validateRecord(r instanceRecord) error {
@@ -197,17 +219,42 @@ func validateRecord(r instanceRecord) error {
 	}
 	return nil
 }
+
+// sourceRefusal says why Reconcile refuses source s over the kept record
+// old, "" when it does not.
+func sourceRefusal(old instanceRecord, revision, generation uint64, s Spec, dynamic, annotations bool) string {
+	switch {
+	case revision < old.Revision:
+		return fmt.Sprintf("revision %d is older than the kept %d", revision, old.Revision)
+	case generation < old.Generation:
+		return fmt.Sprintf("generation %d is older than the kept %d", generation, old.Generation)
+	case revision == old.Revision && marshal(s) != marshal(old.Spec) && !dynamic && !annotations:
+		return fmt.Sprintf("revision %d changed its source", revision)
+	case generation == old.Generation && nativeSpec(s) != nativeSpec(old.Spec):
+		if s.Owner != old.Spec.Owner {
+			return fmt.Sprintf("generation %d changed its owner", generation)
+		}
+		return fmt.Sprintf("generation %d changed its native source", generation)
+	case generation == old.Generation && old.Spec.Lifecycle.Drain && !s.Lifecycle.Drain:
+		return fmt.Sprintf("generation %d drains and cannot serve again", generation)
+	case generation > old.Generation && !old.Gone:
+		return fmt.Sprintf("generation %d before the kept %d is gone", generation, old.Generation)
+	}
+	return ""
+}
+
 func marshal(v any) string { b, _ := json.Marshal(v); return string(b) }
 func nativeSpec(s Spec) string {
 	s.Lifecycle.Proof = nil
 	s.Lifecycle.Drain = false
 	s.Lifecycle.Nonce = [16]byte{}
 	s.Tenant, s.App = "", ""
-	s.SystemWildcard = false // derived route authority, not a physical listener setting
-	s.Routes = nil           // route-only changes atomically replace the table, not sockets
+	s.SystemWildcard = false         // derived route authority, not a physical listener setting
+	s.Listeners, s.Routes = nil, nil // unread: the tree routes, shared gateways listen
 	s.Services = append([]Service(nil), s.Services...)
 	for at := range s.Services {
 		s.Services[at].Balance = nil
+		s.Services[at].Source = nil
 		s.Services[at].Backends = append([]BackendSpec(nil), s.Services[at].Backends...)
 		for b := range s.Services[at].Backends {
 			s.Services[at].Backends[b].Node = ""
@@ -250,6 +297,7 @@ func newRecord(revision, generation uint64, s Spec) (instanceRecord, error) {
 func (m *Manager) Reconcile(ctx context.Context, key string, revision, generation uint64, s *Spec) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.refreshTreeAppsLocked()
 	if m.closed || key == "" || len(key) > 512 || revision == 0 || generation == 0 {
 		return ErrRoute
 	}
@@ -277,12 +325,11 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 	if i != nil {
 		i.mu.Lock()
 		old := i.record
-		handoff := generation == old.Generation && m.canHandoffLocked(i, *s)
 		dynamic := s.DynamicBackends && old.Spec.DynamicBackends && generation == old.Generation && nativeSpec(*s) == nativeSpec(old.Spec) && !old.Spec.Lifecycle.Drain && !s.Lifecycle.Drain
 		annotations := generation == old.Generation && annotationSpec(*s) == annotationSpec(old.Spec)
-		if revision < old.Revision || generation < old.Generation || revision == old.Revision && marshal(*s) != marshal(old.Spec) && !dynamic && !annotations || generation == old.Generation && (!handoff && nativeSpec(*s) != nativeSpec(old.Spec) || old.Spec.Lifecycle.Drain && !s.Lifecycle.Drain) || generation > old.Generation && !old.Gone {
+		if reason := sourceRefusal(old, revision, generation, *s, dynamic, annotations); reason != "" {
 			i.mu.Unlock()
-			return ErrRoute
+			return fmt.Errorf("%w: %s %s", ErrRoute, key, reason)
 		}
 		i.mu.Unlock()
 		if dynamic {
@@ -320,8 +367,6 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 			m.instances[key] = i
 		}
 	} else if revision != i.record.Revision || annotationSpec(*s) == annotationSpec(i.record.Spec) && marshal(*s) != marshal(i.record.Spec) {
-		original := i.record.Spec
-		handoff := generation == i.record.Generation && m.canHandoffLocked(i, *s)
 		r := i.copyRecord()
 		r.Revision = revision
 		if s.DynamicBackends && s.Lifecycle.Drain {
@@ -348,14 +393,6 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 			i.mu.Unlock()
 			return err
 		}
-		if handoff {
-			if err := m.handoffLocked(i, original); err != nil {
-				i.failed = err
-				i.mu.Unlock()
-				return err
-			}
-		}
-		i.table, _ = routeTable(r.Spec.Routes, "local")
 	}
 	err = i.retryReturns()
 	if i.record.Gone {
@@ -399,14 +436,16 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 		}
 		return nil
 	}
-	for _, svc := range s.Services {
-		for _, b := range svc.Backends {
-			if err = m.deps.Acquire(ctx, b, backendConsumer(key, generation, *s, b)); err != nil {
-				return err
-			}
-		}
+	// Each backend on its own: one whose path is not open yet does not
+	// keep the others from serving (backend_acquire.go).
+	acquired := m.acquireBackends(ctx, i, generation, *s)
+	if err = i.start(); err != nil {
+		return err
 	}
-	return i.start()
+	if acquired != nil {
+		return errors.Join(ErrBackendsPending, acquired)
+	}
+	return nil
 }
 func (m *Manager) Observe(key string) (Observation, error) {
 	m.mu.Lock()
@@ -421,12 +460,8 @@ func (m *Manager) Observe(key string) (Observation, error) {
 	o.Started = i.started
 	o.ProxyFailures, o.LastProxyFailure, o.LastProxyFailureMS = i.proxyFailures, i.lastProxyFailure, i.lastProxyFailureMS
 	o.HealthFailures, o.LastHealthFailure, o.LastHealthFailureMS = i.healthFailures, i.lastHealthFailure, i.lastHealthFailureMS
-	for k, v := range i.addresses {
-		o.Listeners[k] = v
-	}
 	o.Draining = o.Draining || i.controlDraining.Load()
 	o.Ready = i.started && !o.Draining && i.failed == nil
-	now := uint64(time.Now().UnixMilli())
 	type taskEvidence struct {
 		row                   BackendObservation
 		available, allDrained bool
@@ -438,7 +473,7 @@ func (m *Manager) Observe(key string) (Observation, error) {
 		healthy := false
 		for _, b := range j.Backends {
 			declared, exists := backendByID(i.record.Spec, b.Spec.ID, b.Spec.Generation)
-			available := exists && !declared.Suspended && b.Spec.Healthy && !b.Spec.Draining && b.Spec.ObservedAt <= now && now-b.Spec.ObservedAt <= j.MaxAge
+			available := exists && !declared.Suspended && b.Spec.Healthy && !b.Spec.Draining
 			healthy = healthy || available
 			if exists && i.record.Spec.DynamicBackends {
 				row := BackendObservation{Task: declared.Task, Generation: declared.Generation, Revision: declared.Revision}
@@ -472,10 +507,6 @@ func (m *Manager) Observe(key string) (Observation, error) {
 	if i.failed != nil {
 		o.Error = i.failed.Error()
 	}
-	if failure := m.sharedFailure(key, i.record.Spec); failure != "" {
-		o.Error = failure
-		o.Ready = false
-	}
 	o.Certificates = m.certificateObservations(i.record.Spec)
 	return o, nil
 }
@@ -490,6 +521,7 @@ func (m *Manager) Keys() []string {
 	return out
 }
 func (m *Manager) Close() error {
+	m.DrainGateways()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -510,6 +542,44 @@ func (m *Manager) Close() error {
 		g.stop()
 	}
 	return errors.Join(err, m.db.Close())
+}
+
+// gatewayDrainWait bounds how long Close lets the gateways' requests in
+// flight finish (lab 2026-12-06 11:53: a request on the stopping sfcd got
+// "connection reset" from the hard close). The listening sockets stay in
+// the systemd fd store, so new connections queue for the next sfcd.
+var gatewayDrainWait = 10 * time.Second
+
+// DrainGateways stops the gateways from accepting and waits, at most
+// gatewayDrainWait, for their requests in flight. Close runs it before the
+// instances stop; the app runtime runs it first of all, before it cancels
+// the context those requests run under (lab 2026-12-06 12:24 KST: a
+// request on the stopping sfcd still got "connection reset" because the
+// runtime cancelled first and reached ingress.Close only much later). A
+// second call does nothing.
+func (m *Manager) DrainGateways() {
+	m.gatewayMu.Lock()
+	gateways := make([]*sharedGateway, 0, len(m.gateways))
+	for _, g := range m.gateways {
+		gateways = append(gateways, g)
+	}
+	m.gatewayMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), gatewayDrainWait)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, g := range gateways {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			g.mu.Lock()
+			listening := g.listener != nil
+			g.mu.Unlock()
+			if g.drain(ctx) == nil && listening {
+				g.manager.emit(Event{Kind: "ingress-listener-down", Gateway: g.kind})
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // Endpoint is one transport port the ingress on this node listens on.

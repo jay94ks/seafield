@@ -304,7 +304,7 @@ func TestVolumeHelpEveryCommand(t *testing.T) {
 }
 
 // Once a server has volume budgets, create and register need --size, and a
-// --size needs both the tenant and the cluster budget. The CLI says so before sending
+// --size needs the node-wide budget (the tenant's own is optional). The CLI says so before sending
 // instead of the server's bare "revision differs".
 func TestVolumeCreateFollowsVolumeBudgets(t *testing.T) {
 	n := newCLINode(t, "shop")
@@ -319,12 +319,12 @@ func TestVolumeCreateFollowsVolumeBudgets(t *testing.T) {
 			t.Fatalf("sfcli %s: exit %d\n%s", strings.Join(args, " "), code, diagnostic.String())
 		}
 	}
-	expectRefusal(append(sized, "--id", "c1"), "tenant shop has no volume budget on node")
-	expectRefusal(append(registerSized, "--id", "r1"), "tenant shop has no volume budget on node")
+	expectRefusal(append(sized, "--id", "c1"), "no node-wide volume budget")
+	expectRefusal(append(registerSized, "--id", "r1"), "no node-wide volume budget")
 	n.run(0, "volume", "backup", "limits", "set", "--tenant", "shop", "--node", "node", "--max-size", "1GiB", "--max-backups", "4", "--volume-size", "2GiB", "--volumes", "4", "-y", "--id", "budget-tenant")
-	expectRefusal(append(sized, "--id", "c2"), "no cluster volume budget")
+	expectRefusal(append(sized, "--id", "c2"), "no node-wide volume budget")
 	expectRefusal(append(base, "--id", "c3"), "needs --size")
-	expectRefusal(append(registerSized, "--id", "r2"), "no cluster volume budget")
+	expectRefusal(append(registerSized, "--id", "r2"), "no node-wide volume budget")
 	expectRefusal(append(register, "--id", "r3"), "needs --size")
 	n.run(0, "volume", "backup", "limits", "set", "--all", "--node", "node", "--max-size", "1GiB", "--max-backups", "4", "--volume-size", "4GiB", "--volumes", "8", "-y", "--id", "budget-cluster")
 	n.run(0, append(sized, "--id", "c4")...)
@@ -333,5 +333,21 @@ func TestVolumeCreateFollowsVolumeBudgets(t *testing.T) {
 	}
 	if ops := n.ops(); len(ops) != 3 {
 		t.Fatalf("refused creates were recorded: %+v", ops)
+	}
+}
+
+// A tenant without its own budget shares the node-wide one: a sized volume
+// goes through and an unsized one needs --size.
+func TestVolumeCreateSharesNodeBudget(t *testing.T) {
+	n := newCLINode(t, "shop")
+	base := []string{"volume", "create", "shop/a", "--tenant", "shop", "--node", "node", "--uid", "10001", "--gid", "10001", "-y", "--no-wait"}
+	n.run(0, "volume", "backup", "limits", "set", "--all", "--node", "node", "--max-size", "1GiB", "--max-backups", "4", "--volume-size", "4GiB", "--volumes", "8", "-y", "--id", "budget-cluster")
+	var out, diagnostic bytes.Buffer
+	if code := run(append(append([]string{}, base...), "--id", "c1"), &out, &diagnostic); code != 1 || !strings.Contains(diagnostic.String(), "needs --size") {
+		t.Fatalf("unsized under a node-wide budget: exit %d\n%s", code, diagnostic.String())
+	}
+	n.run(0, append(append([]string{}, base...), "--size", "256MiB", "--id", "c2")...)
+	if op := n.op("c2"); op.State == cli.Failed {
+		t.Fatalf("sized create under the shared node budget: %+v", op)
 	}
 }

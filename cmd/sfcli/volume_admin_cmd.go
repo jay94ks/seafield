@@ -35,13 +35,16 @@ func volumeBackupLimitsSetCommand(g *globals, nodeFlag *string, allFlag *bool) *
 	var f changeFlags
 	var maxSize, stagingSize, volumeSize cli.Size
 	var maxBackups, stagingBackups, volumeCount uint
+	var noVolumeLimit bool
 	return &cli.Command{
 		Name:  "set",
 		Short: "Set the backup space of one node (system administrator)",
 		Long: `Sets how much backup space the tenant (or, with --all, the whole cluster)
 may reserve on the node given with --node. Options left out keep their current value.
 --volume-size and --volumes also limit the space new volumes reserve on
-that node; once set they cannot be removed, only changed.`,
+that node. A tenant without its own volume limit shares the node-wide one
+(set with --all); --no-volume-limit removes a tenant's own. The node-wide
+volume limit cannot be removed once set, only changed.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, false, true)
 			fs.Var(&maxSize, "max-size", "backup space, such as 100GiB")
@@ -50,6 +53,7 @@ that node; once set they cannot be removed, only changed.`,
 			fs.UintVar(&stagingBackups, "staging-backups", 0, "backups and restores in progress at once")
 			fs.Var(&volumeSize, "volume-size", "space all volumes on the node may reserve")
 			fs.UintVar(&volumeCount, "volumes", 0, "number of volumes on the node")
+			fs.BoolVar(&noVolumeLimit, "no-volume-limit", false, "remove the tenant's own volume limit; it then shares the node-wide one")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 0 {
@@ -67,11 +71,17 @@ that node; once set they cannot be removed, only changed.`,
 			if volumeCount > 1<<20 {
 				return cli.Usagef("--volumes is too large")
 			}
+			if noVolumeLimit && (all || set["volume-size"] || set["volumes"]) {
+				return cli.Usagef("--no-volume-limit is for one tenant's limit and goes without --volume-size, --volumes and --all")
+			}
 			s, err := g.open(c)
 			if err != nil {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			tenant := ""
 			if !all {
 				if tenant, err = g.Tenant(s, true); err != nil {
@@ -116,13 +126,21 @@ that node; once set they cannot be removed, only changed.`,
 				}
 				limit.Original = &o
 			}
+			if noVolumeLimit {
+				limit.Original = nil
+			}
 			who := "tenant " + tenant
 			if tenant == "" {
 				who = "the cluster"
 			}
 			impact := fmt.Sprintf("Set backup space for %s on %s: %s in %d backups, %s in %d at once while in progress.", who, node, cli.Size(limit.Bytes), limit.Count, cli.Size(limit.StagingBytes), limit.StagingCount)
-			if limit.Original != nil {
-				impact += fmt.Sprintf(" Volumes: %s in %d.", cli.Size(limit.Original.Bytes), limit.Original.Count)
+			switch {
+			case limit.Original != nil && tenant == "":
+				impact += fmt.Sprintf(" Volumes of all tenants on the node: %s in %d.", cli.Size(limit.Original.Bytes), limit.Original.Count)
+			case limit.Original != nil:
+				impact += fmt.Sprintf(" Volumes of tenant %s on the node: %s in %d.", tenant, cli.Size(limit.Original.Bytes), limit.Original.Count)
+			case old.Original != nil:
+				impact += " Tenant " + tenant + " no longer has its own volume limit; it shares the node-wide one."
 			}
 			ok, err := g.confirm(c, &f, impact)
 			if !ok || err != nil {

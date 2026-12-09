@@ -73,6 +73,8 @@ export interface Watcher {
   state: 'running' | 'stopped' | 'no-automation' | 'login-failed' | 'cursor-expired';
   at?: string;
   error?: string;
+  /** 감시가 읽은 이벤트가 마지막으로 sfcd의 기록 누락을 지난 때 (web-api 39). 그때 이벤트가 빠졌을 수 있다 */
+  gapAt?: string;
 }
 export interface IncidentList {
   items: IncidentRow[];

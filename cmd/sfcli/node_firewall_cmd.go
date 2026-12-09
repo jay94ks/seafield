@@ -58,7 +58,7 @@ func firewallNow(c *cli.Context, g *globals, s *session, node string) (*control.
 		return nil, fmt.Errorf("%s: %s", r.Code, r.Error)
 	}
 	if r.View == nil || !r.View.Managed {
-		return nil, fmt.Errorf("sfcd does not control the firewall of %s; set firewall.managed: true in its node.yaml and restart sfcd there", node)
+		return nil, fmt.Errorf("sfcd does not control the firewall of %s; set firewall.managed: true in its node.yaml and restart sfcd there", g.nodeShown(c, s, node))
 	}
 	return r.View, nil
 }
@@ -78,7 +78,7 @@ func firewallChange(c *cli.Context, g *globals, s *session, id cli.IDFlag, node 
 		if r.View != nil {
 			now = r.View.Revision
 		}
-		return fmt.Errorf("the firewall of %s changed (now revision %d); look at it again with: sfcli node firewall show %s", node, now, node)
+		return fmt.Errorf("the firewall of %s changed (now revision %d); look at it again with: sfcli node firewall show %s", g.nodeShown(c, s, node), now, g.nodeShown(c, s, node))
 	default:
 		return fmt.Errorf("%s: %s", r.Code, r.Error)
 	}
@@ -109,6 +109,10 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			r, err := firewallCall(c, g, s, control.NodeFirewallOp{Node: node, Action: "show"})
 			if err != nil {
 				return err
@@ -125,7 +129,7 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 					}
 				}
 				if v == nil || !v.Managed {
-					rows.Add("-", "-", "not controlled", "node.yaml firewall.managed is off on "+node)
+					rows.Add("-", "-", "not controlled", "node.yaml firewall.managed is off on "+shown)
 					return rows
 				}
 				policy := firewallPolicyText(v.Policy)
@@ -246,6 +250,9 @@ func nodeFirewallRuleCommand(g *globals, action string) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			proto, ports, err := parseFirewallProto(args[1])
 			if err != nil {
 				return err
@@ -293,6 +300,10 @@ func nodeFirewallUpdateCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			if anywhere && len(from) > 0 {
 				return cli.Usagef("--from and --from-anywhere do not go together")
 			}
@@ -305,7 +316,7 @@ func nodeFirewallUpdateCommand(g *globals) *cli.Command {
 			}
 			rule, ok := findFirewallRule(v, args[1])
 			if !ok {
-				return fmt.Errorf("%s has no firewall rule %s", node, args[1])
+				return fmt.Errorf("%s has no firewall rule %s", shown, args[1])
 			}
 			if c.Set("action") {
 				rule.Action = action
@@ -344,6 +355,9 @@ func nodeFirewallRemoveCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			v, err := firewallNow(c, g, s, node)
 			if err != nil {
 				return err
@@ -368,12 +382,16 @@ func nodeFirewallPolicyCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			v, err := firewallNow(c, g, s, node)
 			if err != nil {
 				return err
 			}
 			if v.Policy == args[1] {
-				fmt.Fprintf(c.Out, "the policy of %s is already %s\n", node, args[1])
+				fmt.Fprintf(c.Out, "the policy of %s is already %s\n", shown, args[1])
 				return nil
 			}
 			cluster := firewall.NewCluster()
@@ -387,7 +405,7 @@ func nodeFirewallPolicyCommand(g *globals) *cli.Command {
 					allows = allows || r.Action == "allow"
 				}
 				if !allows {
-					fmt.Fprintf(c.Err, "%s has no allow rule: with drop only the locked rules (SFCP, firewall.open, ingress) stay open.\n", node)
+					fmt.Fprintf(c.Err, "%s has no allow rule: with drop only the locked rules (SFCP, firewall.open, ingress) stay open.\n", shown)
 					if err := g.Prompter(c).Confirm("Drop everything else?"); err != nil {
 						return err
 					}
@@ -412,6 +430,10 @@ func nodeFirewallLogCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			r, err := firewallCall(c, g, s, control.NodeFirewallOp{Node: node, Action: "log", After: before})
 			if err != nil {
 				return err
@@ -420,7 +442,7 @@ func nodeFirewallLogCommand(g *globals) *cli.Command {
 				return fmt.Errorf("%s: %s", r.Code, r.Error)
 			}
 			if r.View != nil && !r.View.Managed {
-				return errors.New("sfcd does not control the firewall of " + node)
+				return errors.New("sfcd does not control the firewall of " + shown)
 			}
 			return cli.Print(c.Out, g.output.Format(), r, func() cli.Rows {
 				rows := cli.Rows{Header: []string{"revision", "at", "user", "change"}}

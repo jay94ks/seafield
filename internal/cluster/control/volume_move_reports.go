@@ -15,6 +15,7 @@ import (
 )
 
 type VolumeMoveReport struct {
+	Type                          string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation                     string // move, distinct from backup/restore in the same root
 	Schema                        uint8
 	Selection                     VolumeMoveSelection
@@ -35,14 +36,13 @@ type VolumeMoveReport struct {
 	Signature                     []byte
 }
 
+func (VolumeMoveReport) reportType() string { return "volume-move" }
+
 func VolumeMoveReportBytes(r VolumeMoveReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-move-report-1\x00"), raw...)
-}
-func volumeMoveReportValue(raw []byte) bool {
-	var tag struct{ Operation string }
-	return json.Unmarshal(raw, &tag) == nil && tag.Operation == "move"
 }
 func (p Policy) volumeMoveReport(s state.State, cmd state.Command) (VolumeMoveReport, error) {
 	r, err := schema.Decode[VolumeMoveReport]([]byte(cmd.Value))
@@ -149,6 +149,11 @@ func (p Policy) ResolveVolumeMoveReport(s state.State, caller [32]byte, raw []by
 		return state.Command{}, access.ErrDenied
 	}
 	caller = owner.Key
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
+	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(caller[:]), Epoch: r.Epoch, Key: VolumesKey, Expected: r.RootRevision, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = p.volumeMoveReport(s, cmd)

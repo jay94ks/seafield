@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/storage"
 )
@@ -52,6 +53,7 @@ func OpenWriter(path string, provider *Vault) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
+	j.LogAs(logsub.Vault)
 	return &Writer{j, provider}, nil
 }
 func (m *Writer) Close() error { return m.journal.Close() }

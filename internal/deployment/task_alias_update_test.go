@@ -41,6 +41,10 @@ func TestTaskAliasRuntimeUpdateAcceptsOnlyAliasChanges(t *testing.T) {
 		"switch network": func(s *ComposeService) {
 			s.Networks = map[string]Attachment{"back": {IPv4: "10.1.0.5", Aliases: []string{"web"}}}
 		},
+		"init": func(s *ComposeService) {
+			s.Init = true
+			s.Networks = map[string]Attachment{"front": {IPv4: "10.1.0.5", Aliases: []string{"www"}}}
+		},
 		"image": func(s *ComposeService) {
 			s.Image = "img@sha256:" + strings.Repeat("b", 64)
 			s.Networks = map[string]Attachment{"front": {IPv4: "10.1.0.5"}}

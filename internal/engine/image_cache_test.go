@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/moby/moby/client"
 )
 
@@ -70,8 +70,8 @@ func TestCacheSDKPreservesNativeAndDesiredReferencesAndUnknownDispatch(t *testin
 			}
 			defer api.Close()
 			c := &Client{API: api, Owner: "owned-fixture"}
-			original := imagecache.Image{ID: id, Bytes: 128, Aliases: []string{"docker.io/library/proof:latest"}}
-			part, known, err := c.RemoveCachedImage(context.Background(), original, func(context.Context, imagecache.Image) (uint64, error) {
+			original := images.CacheImage{ID: id, Bytes: 128, Aliases: []string{"docker.io/library/proof:latest"}}
+			part, known, err := c.RemoveCachedImage(context.Background(), original, func(context.Context, images.CacheImage) (uint64, error) {
 				if scenario == "desired" {
 					return 1, nil
 				}

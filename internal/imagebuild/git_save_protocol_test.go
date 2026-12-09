@@ -81,7 +81,7 @@ func TestGitSaveUserProofFixesSourceIdentityScopeAndLifetimeThroughRelay(t *test
 			t.Fatal("relay/node key replaced fixed user source input")
 		}
 	}
-	if q.Authorize(session, 200+access.MaxClockSkewSeconds) == nil {
+	if q.Authorize(session, 200+access.ClockSkewDefaultSeconds) == nil {
 		t.Fatal("expired short proof accepted")
 	}
 	q.Proof.At, q.Proof.ExpiresAt, q.Proof.Nonce = 201, 250, [32]byte{2}

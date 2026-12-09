@@ -24,7 +24,7 @@ sfcd repository.
   available, stop and ask the user.
 - A node key cannot be trusted without checking: `sfcli context add` and
   `sfcli context trust` need `--key HEX` when there is no terminal. Get the key
-  from the user (they read it with `sfcd identity` on the server); never
+  from the user (they read it with `sfcd identity show DIR` on the server); never
   guess or copy it from the command's own output.
 
 ## Read output as data

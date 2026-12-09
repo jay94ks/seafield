@@ -3,6 +3,7 @@
 // 이 변경 되돌리기 (UI-A4, 캔버스 v226 OpsRevert). 계약: docs/reference/web-api/52-ops-revert.md
 // 계획을 읽어 원 작업이 바꾼 칸만 보이고, 그 뒤 누가 또 바꾼 칸(changedSince)은 기본으로 끈다.
 // 보낼 때는 계획의 expected(지금 revision)와 고른 칸 이름만 보낸다. 고르지 않은 칸은 지금 값 그대로다.
+import { nodeName } from '../lib/nodeNames';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { appPath } from '../api/endpoints';
@@ -85,7 +86,7 @@ export function RevertDialog({ op, onClose, onDone }: { op: OpView; onClose: () 
     </>
   );
   return (
-    <Dialog title={tr('{short} 되돌리기{p1}', { short, p1: plan?.target ? ` · ${plan.target}` : op.target ? ` · ${op.target}` : '' })} width={moved.length ? 720 : 560} onClose={onClose} footer={footer}>
+    <Dialog title={tr('{short} 되돌리기{p1}', { short, p1: plan?.target ? ` · ${plan.target}` : op.target ? ` · ${nodeName(op.target)}` : '' })} width={moved.length ? 720 : 560} onClose={onClose} footer={footer}>
       {loadErr !== undefined && <ErrorBand error={loadErr} what={tr('되돌릴 내용을 읽지 못했습니다')} />}
       {!plan && loadErr === undefined && <span className="small muted">{tr('지금 값을 읽는 중…')}</span>}
       {plan && (

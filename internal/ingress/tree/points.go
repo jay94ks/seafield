@@ -3,6 +3,7 @@
 package tree
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -91,6 +92,57 @@ func (a *applier) pointOp(op Op) error {
 		} else {
 			a.setPoint(*p)
 		}
+	case OpMinimalErrors:
+		v, err := decode[MinimalErrorsValue](op)
+		if err != nil {
+			return err
+		}
+		p, err := a.pointAt(op.Address, PointPort, v.On)
+		if err != nil {
+			return err
+		}
+		if err := a.writePoint(*p); err != nil {
+			return err
+		}
+		if _, known := a.t.Points[p.ID]; !known {
+			p.Pinned = false // the toggle alone does not pin the mappable
+		}
+		p.MinimalErrors = v.On
+		if bare(*p) {
+			a.dropPoint(p.ID)
+		} else {
+			a.setPoint(*p)
+		}
+	case OpPlacementSet:
+		v, err := decode[PlacementValue](op)
+		if err != nil {
+			return err
+		}
+		if !a.actor.Admin && !a.actor.System {
+			return refuse(CodeNotOwner, op.Address, "only a cluster manager places the ingress")
+		}
+		if err := validPlacement(v.Placement); err != nil {
+			return refuse(CodePlacementInvalid, op.Address, "%v", err)
+		}
+		p, err := a.pointAt(op.Address, v.Kind, len(v.Placement) > 0)
+		if err != nil {
+			return err
+		}
+		if err := a.writePoint(*p); err != nil {
+			return err
+		}
+		if _, known := a.t.Points[p.ID]; !known {
+			p.Pinned = false // a placement alone does not pin the mappable
+		}
+		p.Placement = slices.Clone(v.Placement)
+		if len(p.Placement) == 0 {
+			p.Placement = nil
+		}
+		if bare(*p) {
+			a.dropPoint(p.ID)
+		} else {
+			a.setPoint(*p)
+		}
 	case OpDelegate:
 		v, err := decode[DelegateValue](op)
 		if err != nil {
@@ -173,7 +225,7 @@ func (a *applier) pointOp(op Op) error {
 
 // bare reports whether a point carries nothing but its existence.
 func bare(p Point) bool {
-	return !p.Domain && !p.Pinned && !p.Reserved && !p.Pending && !p.Off && p.Placement == nil && p.Certificates == nil && p.Aliases == nil &&
+	return !p.Domain && !p.Pinned && !p.Reserved && !p.Pending && !p.Off && !p.MinimalErrors && p.Placement == nil && p.Certificates == nil && p.Aliases == nil &&
 		p.Ports == nil && p.Routable == nil && p.Errors == nil && p.Disabled == nil
 }
 
@@ -207,7 +259,11 @@ func (a *applier) domainOp(op Op) error {
 			_ = o
 			return refuse(CodeHostConflict, op.Address, "under a registered domain: request or delegate it")
 		}
-		a.setPoint(Point{ID: id, Kind: PointHost, Address: host, Owner: v.Owner, Domain: true})
+		p := Point{ID: id, Kind: PointHost, Address: host, Owner: v.Owner, Domain: true}
+		if a.actor.StampSince {
+			p.Since = a.revision
+		}
+		a.setPoint(p)
 	case OpDomainRemove:
 		if !a.actor.Admin {
 			return refuse(CodeNotOwner, op.Address, "only a cluster manager removes a domain")
@@ -240,7 +296,11 @@ func (a *applier) domainOp(op Op) error {
 		if o.Kind != OwnerCluster {
 			return refuse(CodeHostConflict, op.Address, "owned by tenant %s", o.Tenant)
 		}
-		a.setPoint(Point{ID: id, Kind: PointHost, Address: host, Owner: a.actor.Owner, Pending: true})
+		p := Point{ID: id, Kind: PointHost, Address: host, Owner: a.actor.Owner, Pending: true}
+		if a.actor.User != "" {
+			p.Request = &HostRequest{By: a.actor.User, At: a.actor.At}
+		}
+		a.setPoint(p)
 	case OpDomainApprove, OpDomainReject:
 		if !a.actor.Admin {
 			return refuse(CodeNotOwner, op.Address, "only a cluster manager decides")
@@ -252,8 +312,51 @@ func (a *applier) domainOp(op Op) error {
 			a.dropPoint(id)
 			return nil
 		}
-		cur.Pending = false
+		cur.Pending, cur.Request = false, nil
 		a.setPoint(cur)
 	}
 	return nil
+}
+
+// MaxPlaces is the most Places one mappable names.
+const MaxPlaces = 64
+
+// validPlacement checks a Placement: at most MaxPlaces distinct Places,
+// each naming a node ID and/or a gateway kind (external or local); a
+// Place naming neither would mean "everywhere", which is no Placement.
+func validPlacement(places []Place) error {
+	if len(places) > MaxPlaces {
+		return fmt.Errorf("at most %d places", MaxPlaces)
+	}
+	seen := map[Place]bool{}
+	for _, p := range places {
+		if p.Node == "" && p.Gateway == "" {
+			return fmt.Errorf("a place names a node or a gateway")
+		}
+		if p.Node != "" && !validNodeID(p.Node) {
+			return fmt.Errorf("node %q", p.Node)
+		}
+		if p.Gateway != "" && p.Gateway != "external" && p.Gateway != "local" {
+			return fmt.Errorf("gateway %q: external or local", p.Gateway)
+		}
+		if seen[p] {
+			return fmt.Errorf("place %s/%s twice", p.Node, p.Gateway)
+		}
+		seen[p] = true
+	}
+	return nil
+}
+
+// validNodeID is a node ID's shape: 1 to 63 of a-z, 0-9 and '-', not
+// starting or ending with '-'.
+func validNodeID(s string) bool {
+	if len(s) == 0 || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }

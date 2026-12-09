@@ -6,10 +6,11 @@
 //   + User·Credential.ID·Method·Label 각각 [uint64 LE 길이 + UTF-8] + 새 공개키 32 + Challenge 32
 // Challenge는 브라우저가 만든 32바이트이고, 재사용은 계정 revision CAS가 막는다.
 import { sign, type UnlockedKey } from './keystore';
+import { tr } from '../i18n';
 
 const utf8 = new TextEncoder();
 const fromHex = (h: string): Uint8Array => {
-  if (!/^([0-9a-f]{2})*$/i.test(h)) throw new Error('hex가 아닙니다');
+  if (!/^([0-9a-f]{2})*$/i.test(h)) throw new Error(tr('hex가 아닙니다'));
   return Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
 };
 const u64 = (n: number) => {
@@ -31,7 +32,7 @@ export interface CredentialAddition {
 export function credentialAdditionBytes(clusterId: string, revision: number, c: CredentialAddition): Uint8Array {
   const cluster = fromHex(clusterId);
   const pub = fromHex(c.publicKey);
-  if (cluster.length !== 32 || pub.length !== 32 || c.challenge.length !== 32) throw new Error('클러스터 ID·공개키·challenge는 32바이트입니다');
+  if (cluster.length !== 32 || pub.length !== 32 || c.challenge.length !== 32) throw new Error(tr('클러스터 ID·공개키·challenge는 32바이트입니다'));
   const parts: Uint8Array[] = [utf8.encode('sfc-self-credential-addition-1\0'), cluster, u64(revision)];
   for (const v of [c.user, c.id, c.method, c.label ?? '']) {
     const b = utf8.encode(v);

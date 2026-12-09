@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/wallet"
 
 	"github.com/hashicorp/raft"
 )
@@ -61,6 +62,12 @@ func TestCatalogQueriesActualRaftUnixAndQUIC(t *testing.T) {
 		keys[name] = key
 		defer clear(key.Private)
 	}
+	// The session key of a wallet login (not an account).
+	walletSelf, err := identity.Ephemeral()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys["wallet-session"] = walletSelf
 	clusterID := [32]byte{201}
 	peer := sfcp.Peer{ID: "node", Policy: sfcp.Policy{Key: sfcp.Identity(node.Public), Member: true, Read: true, Respond: true}}
 	lookup := func(key sfcp.Identity) (sfcp.Peer, bool) {
@@ -166,6 +173,21 @@ func TestCatalogQueriesActualRaftUnixAndQUIC(t *testing.T) {
 					t.Fatal("actual login", name, err)
 				}
 				clients[name], sessions[name] = c, s
+				if s.ExpiresAt-s.IssuedAt != access.MaxSessionSeconds {
+					t.Fatal("a login asking no Lifetime", s.ExpiresAt-s.IssuedAt)
+				}
+				// A login asking a Lifetime gets it, cut to 60s–1h.
+				for asked, want := range map[int64]int64{300: 300, 5: access.MinSessionSeconds} {
+					short := c
+					short.SessionLifetime = asked
+					s, err := short.Login(ctx, target, name, keys[name].Private)
+					if err != nil || s.ExpiresAt-s.IssuedAt != want {
+						t.Fatal("login Lifetime", asked, s.ExpiresAt-s.IssuedAt, err)
+					}
+				}
+			}
+			if network == "unix" {
+				walletKeyRelogin(t, ctx, clusterID, target, keys["wallet-session"], keys["admin"], func(key sfcp.Identity) (sfcp.Peer, bool) { return target, key == target.Key })
 			}
 			reply, err := clients["admin"].Users(ctx, target, sessions["admin"], "")
 			if err != nil || len(reply.Users) != 3 || reply.Revision == 0 {
@@ -235,5 +257,73 @@ func TestCatalogQueriesActualRaftUnixAndQUIC(t *testing.T) {
 				t.Fatal("membership restore", changed.Code, err)
 			}
 		})
+	}
+}
+
+// walletKeyRelogin logs admin in with a wallet key, then renews the session
+// by logging in again with that key and the same session key: the new
+// session is a renewal of the old one and the wallet keeps the key name.
+func walletKeyRelogin(t *testing.T, ctx context.Context, clusterID [32]byte, target sfcp.Peer, self, account *identity.Identity, lookup func(sfcp.Identity) (sfcp.Peer, bool)) {
+	t.Helper()
+	home := t.TempDir()
+	password := []byte("wallet-key-relogin")
+	disk, err := wallet.OpenDisk(home, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := wallet.Entry{Name: "admin-key"}
+	copy(entry.Seed[:], account.Private.Seed())
+	if err = disk.Init(password); err == nil {
+		_, err = disk.Put(entry)
+	}
+	if err == nil {
+		err = disk.Save(password)
+	}
+	if closeErr := disk.Close(); err != nil || closeErr != nil {
+		t.Fatal("wallet", err, closeErr)
+	}
+	store, err := OpenCredentials(home, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	mesh, err := sfcp.NewTransport(self, clusterID, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mesh.Close()
+	c := Client{Mesh: mesh, Self: self, Cluster: clusterID, Peers: []sfcp.Peer{target}, Credentials: store, SessionLifetime: CLISessionSeconds}
+	first, err := store.LoginWalletKey(ctx, c, target, "admin", "admin-key")
+	if err != nil {
+		t.Fatal("wallet key login", err)
+	}
+	stored, err := Load(home, Client{Cluster: clusterID, Peers: []sfcp.Peer{target}, Credentials: store, Username: "admin"})
+	if err != nil || stored.LoginKey != "admin-key" || stored.Session.ID != first.ID || !Renewable(stored) {
+		t.Fatal("wallet login record", stored.LoginKey, err)
+	}
+	c.Username = "admin"
+	next, err := c.renewStored(ctx, target, stored)
+	if err != nil || next.Session.ID == first.ID || !access.RenewalOf(next.Session, first) || next.Session.Key != self.Public {
+		t.Fatal("login again with the wallet key", err)
+	}
+	again, err := Load(home, Client{Cluster: clusterID, Peers: []sfcp.Peer{target}, Credentials: store, Username: "admin"})
+	if err != nil || again.Session.ID != next.Session.ID || again.LoginKey != "admin-key" {
+		t.Fatal("renewed record lost the session or its key", err)
+	}
+	// A long wait renews only near the expiry: a fresh session is kept, one
+	// expiring within the minute is renewed (a deploy waiting past 5 minutes).
+	if kept, err := c.RenewNearExpiry(ctx, target, again); err != nil || kept.Session.ID != again.Session.ID {
+		t.Fatal("fresh session renewed by a wait", err)
+	}
+	ending := again
+	ending.Session.ExpiresAt = time.Now().Unix() + 30
+	if renewed, err := c.RenewNearExpiry(ctx, target, ending); err != nil || renewed.Session.ID == again.Session.ID || renewed.Session.ExpiresAt <= ending.Session.ExpiresAt {
+		t.Fatal("a session about to expire was not renewed", err)
+	}
+	// A wallet key that is gone names itself and the way out.
+	gone := again
+	gone.LoginKey = "removed-key"
+	if _, err = c.renewStored(ctx, target, gone); err == nil || !strings.Contains(err.Error(), `wallet key "removed-key"`) || !strings.Contains(err.Error(), "sfcli login") {
+		t.Fatal("relogin failure", err)
 	}
 }

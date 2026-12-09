@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineevents"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/moby/moby/api/types/events"
 )
@@ -81,10 +81,10 @@ func (b *engineBus) engine(reason string) {
 // handler publishes container notices, "boot" when the feed's boot changes
 // and "lag" whenever every engine view must be read again (a new boot or
 // lost events). "build" waits for engine build events.
-func (b *engineBus) handler() engineevents.Handler {
-	return engineevents.Handler{
+func (b *engineBus) handler() engine.EventsHandler {
+	return engine.EventsHandler{
 		Name: "bus",
-		Handle: func(_ context.Context, rec engineevents.Record) error {
+		Handle: func(_ context.Context, rec engine.EventsRecord) error {
 			b.mu.Lock()
 			rebooted := b.boot != "" && rec.Boot != b.boot
 			b.boot = rec.Boot

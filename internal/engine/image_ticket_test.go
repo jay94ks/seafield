@@ -25,7 +25,6 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/jay94ks/seafield/internal/engineimage"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -61,12 +60,12 @@ func TestImagePullGoesThroughATicketOnly(t *testing.T) {
 	repo := authority + "/team/app"
 	root := repo + "@" + digest.String()
 
-	tickets := engineimage.New()
+	tickets := NewImageTickets()
 	var loaded atomic.Bool
 	var pulls atomic.Int32
 	pulled := make(chan string, 4)
 	read := func(op, d string, offset int64) ([]byte, error) {
-		_, body, err := tickets.Serve(ctx, engineimage.Query{Op: op, Repository: repo, Digest: d, Offset: offset})
+		_, body, err := tickets.Serve(ctx, ImageQuery{Op: op, Repository: repo, Digest: d, Offset: offset})
 		if err != nil {
 			return nil, err
 		}
@@ -168,7 +167,7 @@ func TestImagePullGoesThroughATicketOnly(t *testing.T) {
 		t.Fatal("pull outcome", outcomes)
 	}
 	// The ticket ended with the pull.
-	if _, _, err = tickets.Serve(ctx, engineimage.Query{Op: "manifest", Repository: repo, Digest: digest.String()}); !errors.Is(err, engineimage.ErrRefused) {
+	if _, _, err = tickets.Serve(ctx, ImageQuery{Op: "manifest", Repository: repo, Digest: digest.String()}); !errors.Is(err, ErrImageRefused) {
 		t.Fatal("ticket outlived its pull", err)
 	}
 	if _, err = c.ImageWithAuth(ctx, root, true, auth()); err != nil || pulls.Load() != 1 {

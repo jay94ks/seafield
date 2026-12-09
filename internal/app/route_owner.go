@@ -51,7 +51,7 @@ func sameRouteDispatch(a, b services.RouteDispatch) bool {
 }
 
 func (r *Runtime) loadRouteOwner(ref services.ReferenceConsumer) (routeOwnerRecord, bool, error) {
-	if r.reports == nil || r.routeStoreFailed {
+	if r.reports == nil || r.routes.storeFailed {
 		return routeOwnerRecord{}, false, errors.New("original route owner store requires reopening")
 	}
 	raw, err := r.reports.GetBounded(routeOwnerKey(ref.ID), 33<<20)
@@ -143,7 +143,7 @@ func decodeRouteOwner(raw []byte, ref services.ReferenceConsumer) (routeOwnerRec
 }
 
 func (r *Runtime) saveRouteOwner(record routeOwnerRecord, ref services.ReferenceConsumer) error {
-	if r.reports == nil || r.routeStoreFailed {
+	if r.reports == nil || r.routes.storeFailed {
 		return errors.New("original route owner store requires reopening")
 	}
 	raw, err := json.Marshal(record)
@@ -194,8 +194,8 @@ func (r *Runtime) saveRouteOwner(record routeOwnerRecord, ref services.Reference
 }
 
 func (r *Runtime) failRouteStore() {
-	r.routeStoreFailed = true
-	for _, gate := range r.routeGates {
+	r.routes.storeFailed = true
+	for _, gate := range r.routes.gates {
 		gate.view.Store(nil)
 	}
 }
@@ -232,8 +232,8 @@ func (r *Runtime) settleCommittedRouteClosure(ref services.ReferenceConsumer) (b
 	if r.Identity == nil || ref.Local.Owner != r.Identity.Public || services.ValidateRouteRetirement(ref, *ref.Closed, *ref.RouteClosed) != nil {
 		return false, errors.New("closed route lost its original owned paired receipt")
 	}
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
 	record, known, err := r.loadRouteOwner(ref)
 	if err != nil {
 		return false, err
@@ -250,14 +250,14 @@ func (r *Runtime) settleCommittedRouteClosure(ref services.ReferenceConsumer) (b
 	return true, nil
 }
 
-// Each original owner transition remains serialized. Releasing routeMu between
+// Each original owner transition remains serialized. Releasing routes.mu between
 // owners prevents unrelated native/SDK work from monopolizing packet admission.
 // stop preserves the scan's original early return after a report submission.
 func (r *Runtime) prepareRouteOwner(ctx context.Context, ref services.ReferenceConsumer) (stop bool, err error) {
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
 	permitUntil := time.Now().Add(routeFlowPermitDuration)
-	if r.reports == nil || r.routeStoreFailed {
+	if r.reports == nil || r.routes.storeFailed {
 		return true, errors.New("original route owner store requires reopening")
 	}
 	view, projection, work, err := r.readRouteWork(ctx, control.RouteWorkRequest{Reference: ref.ID, At: time.Now().Unix()})

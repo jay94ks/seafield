@@ -225,9 +225,11 @@ const (
 
 // PutAIProposal stores a proposal.
 func (s *Store) PutAIProposal(p *AIProposal) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	err := s.db.Update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketAIProposals), key(p.User, p.ID), p)
 	})
+	s.changed(err, Change{Kind: "approval", User: p.User, ID: "ai-change/" + p.ID})
+	return err
 }
 
 // GetAIProposal returns one of the user's proposals.
@@ -255,6 +257,7 @@ func (s *Store) UpdateAIProposal(user, id string, fn func(p *AIProposal) error) 
 		}
 		return putJSON(b, key(user, id), &out)
 	})
+	s.changed(err, Change{Kind: "approval", User: user, ID: "ai-change/" + id})
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +279,26 @@ func (s *Store) ListAIProposals(user, conversation string) ([]*AIProposal, error
 			if row.Conversation == conversation {
 				out = append(out, &row)
 			}
+		}
+		return nil
+	})
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, err
+}
+
+// ListUserAIProposals is every proposal of user, oldest first (the approvals
+// list gathers them across conversations).
+func (s *Store) ListUserAIProposals(user string) ([]*AIProposal, error) {
+	var out []*AIProposal
+	err := s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(bucketAIProposals).Cursor()
+		p := prefix(user)
+		for k, v := c.Seek(p); k != nil && bytes.HasPrefix(k, p); k, v = c.Next() {
+			var row AIProposal
+			if err := json.Unmarshal(v, &row); err != nil {
+				return err
+			}
+			out = append(out, &row)
 		}
 		return nil
 	})

@@ -97,6 +97,19 @@ func TestAliasOnlyRedeployUpdatesTasksInPlace(t *testing.T) {
 func attachFixture(t *testing.T) *inventoryFixture {
 	t.Helper()
 	return redeployedFixtureIn(t, func(f *fixture, input *Compose, ctx *PlanningContext) {
+		attachSetup(t, f, input, ctx, true)
+	}, func(input *Compose) {
+		web := input.Services["web"]
+		web.Networks["extra"] = Attachment{}
+		input.Services["web"] = web
+	}, nil)
+}
+
+// attachSetup declares a second TUN network "extra" (unused) and puts web
+// as one Task on node-a.
+func attachSetup(t *testing.T, f *fixture, input *Compose, ctx *PlanningContext, dns bool) {
+	t.Helper()
+	{
 		quotas, _ := tenancy.NewQuotas(f.cluster)
 		for _, scope := range []string{"", "tenant"} {
 			for _, node := range []string{"node-a", "node-b"} {
@@ -127,18 +140,14 @@ func attachFixture(t *testing.T) *inventoryFixture {
 			raw, _ = json.Marshal(row.Tunnel)
 			ctx.Current[row.TunnelKey] = state.Object{Present: true, Revision: 52, Generation: 48, Value: string(raw)}
 		}
-		source := services.ManagedDNSSource{Schema: 1, Cluster: f.cluster, Principal: "alice", Definition: services.ManagedDNSDefinition{Schema: 1, Tenant: "tenant", Network: d.Name, Policy: services.ManagedDNSPolicy{Enabled: true, Zone: "extra.sfc.test."}}}
+		source := services.ManagedDNSSource{Schema: 1, Cluster: f.cluster, Principal: "alice", Definition: services.ManagedDNSDefinition{Schema: 1, Tenant: "tenant", Network: d.Name, Policy: services.ManagedDNSPolicy{Enabled: dns, Zone: "extra.sfc.test."}}}
 		raw, _ := json.Marshal(source)
 		ctx.Current[services.ManagedDNSKey("tenant", d.Name)] = state.Object{Present: true, Generation: 61, Revision: 63, Value: string(raw)}
 		input.Networks["extra"] = ComposeNetwork{External: true, Name: d.Name}
 		web := input.Services["web"]
 		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
 		input.Services["web"] = web
-	}, func(input *Compose) {
-		web := input.Services["web"]
-		web.Networks["extra"] = Attachment{}
-		input.Services["web"] = web
-	}, nil)
+	}
 }
 
 // Attaching a network keeps the web container: its Tasks mutate under the

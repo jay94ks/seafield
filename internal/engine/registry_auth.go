@@ -7,7 +7,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/jay94ks/seafield/internal/engineimage"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -19,7 +18,7 @@ import (
 type RegistryAuth struct {
 	authority   string
 	source      *registryclient.Access
-	open        engineimage.Opener
+	open        ImageOpener
 	observePull func(registryclient.PullOutcome)
 }
 
@@ -32,15 +31,22 @@ func (RegistryAuth) MarshalJSON() ([]byte, error) { return nil, ErrOwnership }
 // address, when set, is the registry server's IP:port the cluster knows;
 // connections go there instead of looking the authority up in DNS.
 func NewRegistryAuth(authority, address, username string, password []byte) (RegistryAuth, error) {
+	return NewRegistryAuthTrusting(authority, address, username, password, nil)
+}
+
+// NewRegistryAuthTrusting is NewRegistryAuth that also trusts the PEM
+// certificates in trusted (a managed registry's own certificate from the
+// cluster store, which may come from a private CA).
+func NewRegistryAuthTrusting(authority, address, username string, password, trusted []byte) (RegistryAuth, error) {
 	if authority == "" || strings.ContainsAny(authority, "/@?#\\ \t\r\n") || username == "" || len(password) == 0 {
 		return RegistryAuth{}, ErrOwnership
 	}
 	var a *registryclient.Access
 	var err error
 	if address != "" {
-		a, err = registryclient.NewAt(authority, address, []byte(username), password, nil)
+		a, err = registryclient.NewAt(authority, address, []byte(username), password, trusted)
 	} else {
-		a, err = registryclient.New(authority, []byte(username), password, nil)
+		a, err = registryclient.New(authority, []byte(username), password, trusted)
 	}
 	if err != nil {
 		return RegistryAuth{}, ErrOwnership
@@ -61,7 +67,7 @@ func NewExternalRegistryAuth(authority string, username, password, ca []byte) (R
 // NewOpenerAuth reads a pinned image through open, a source sfcd already
 // authorized for this one pull (for example a build's frozen builder image
 // read through its source's owner). The engine still sees no credential.
-func NewOpenerAuth(authority string, open engineimage.Opener) (RegistryAuth, error) {
+func NewOpenerAuth(authority string, open ImageOpener) (RegistryAuth, error) {
 	if authority == "" || strings.ContainsAny(authority, "/@?#\\ \t\r\n") || open == nil {
 		return RegistryAuth{}, ErrOwnership
 	}

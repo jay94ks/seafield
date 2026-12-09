@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 
-	"github.com/jay94ks/seafield/internal/cluster/recovery"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
@@ -98,7 +97,7 @@ func ReadSnapshot(cluster [32]byte, source io.Reader) (SnapshotPoint, state.Stat
 	if _, err := io.ReadFull(source, configuration); err != nil {
 		return SnapshotPoint{}, state.State{}, err
 	}
-	meta := recovery.Metadata{Schema: 1, Index: binary.LittleEndian.Uint64(header[56:64]), Term: binary.LittleEndian.Uint64(header[48:56]), Size: int(dataSize)}
+	meta := RecoveryMetadata{Schema: 1, Index: binary.LittleEndian.Uint64(header[56:64]), Term: binary.LittleEndian.Uint64(header[48:56]), Size: int(dataSize)}
 	copy(meta.Configuration[:], header[76:108])
 	copy(meta.Digest[:], header[108:140])
 	if meta.Configuration != sha256Sum(configuration) {
@@ -110,7 +109,7 @@ func ReadSnapshot(cluster [32]byte, source io.Reader) (SnapshotPoint, state.Stat
 			return SnapshotPoint{}, state.State{}, errors.New("invalid snapshot configuration index")
 		}
 	}
-	verified, err := recovery.Verify(meta, source)
+	verified, err := RecoveryVerify(meta, source)
 	if err != nil {
 		return SnapshotPoint{}, state.State{}, err
 	}

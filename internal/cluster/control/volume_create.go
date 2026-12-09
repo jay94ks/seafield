@@ -52,6 +52,7 @@ type VolumeCreateWork struct {
 }
 
 type VolumeCreateReport struct {
+	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation           string
 	Schema              uint8
 	Scope               volumes.Scope
@@ -64,15 +65,13 @@ type VolumeCreateReport struct {
 	Gone                *volumes.NativeRemoved `json:",omitempty"`
 }
 
+func (VolumeCreateReport) reportType() string { return "volume-create" }
+
 func creationKey(s volumes.Scope) string {
 	return volumeKey(s) + "/" + strconv.FormatUint(s.Generation, 10)
 }
 func creationPending(phase string) bool {
 	return phase == "Reserved" || phase == "Creating" || phase == "Cancelling"
-}
-func volumeCreateReportValue(raw []byte) bool {
-	var q struct{ Operation string }
-	return json.Unmarshal(raw, &q) == nil && q.Operation == "create"
 }
 func ownCreation(c VolumeCreation) VolumeCreation {
 	raw, _ := json.Marshal(c)
@@ -113,6 +112,20 @@ func (v Volumes) volumeMetadataSlots() int {
 		}
 	}
 	return len(keys)
+}
+
+// volumeCreating tells whether scope's Volume is still being created, so
+// it has no catalog row yet.
+func (v Volumes) volumeCreating(scope volumes.Scope) bool {
+	if _, ok := v.entries[volumeKey(scope)]; ok {
+		return false
+	}
+	for _, j := range v.creations {
+		if volumeKey(j.Spec.Scope) == volumeKey(scope) && creationPending(j.Phase) {
+			return true
+		}
+	}
+	return false
 }
 
 func (v Volumes) creationTargetAvailable(scope volumes.Scope) bool {
@@ -236,13 +249,13 @@ func (p Policy) reduceVolumeCreate(s state.State, c access.Catalog, v Volumes, o
 	}
 	appClaim := q.Scope.App != "" && s.Object(deployment.ResourceKey("volume", q.Scope.Tenant, q.Scope.App, q.Scope.ID)).Present
 	if !v.restoreTargetAvailable(q.Scope) || v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes || len(v.entries) >= maxVolumes || appClaim {
-		return nil, state.ConditionFailed
+		return state.Refuse("the scope is not available, an app claims it, or the volumes are full")
 	}
 	if _, exists := v.entries[volumeKey(q.Scope)]; exists {
-		return nil, state.ConditionFailed
+		return state.Refuse("a volume already exists at that scope")
 	}
 	if !v.admitOriginal(q.Scope.Tenant, q.Node, owner, q.CapacityBytes) {
-		return nil, state.ConditionFailed
+		return nil, v.originalAdmissionRefusal(q.Scope.Tenant, q.Node, owner, q.CapacityBytes)
 	}
 	capacity, err := p.createCapacity(s, spec)
 	if err != nil {
@@ -305,6 +318,7 @@ func (p Policy) VolumeCreatePermit(s state.State, caller [32]byte, scope volumes
 }
 
 func VolumeCreateReportBytes(r VolumeCreateReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-create-report-1\x00"), raw...)
@@ -357,6 +371,11 @@ func (p Policy) ResolveVolumeCreateReport(s state.State, caller [32]byte, raw []
 		return state.Command{}, access.ErrDenied
 	}
 	caller = j.Spec.NodeKey
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
+	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(caller[:]), Epoch: r.Epoch, Expected: r.RootRevision, Key: VolumesKey, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = p.volumeCreateReport(s, cmd)
@@ -378,7 +397,7 @@ func (p Policy) reduceVolumeCreateReport(s state.State, cmd state.Command) (map[
 	}
 	if r.Prepared {
 		if j.Phase != "Reserved" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the creation is not reserved")
 		}
 		if _, err := p.VolumeCreatePermit(s, p.resourceCallerForNode(s, j.Spec.Node, j.Spec.NodeKey), r.Scope); err != nil {
 			return nil, state.Forbidden
@@ -386,7 +405,7 @@ func (p Policy) reduceVolumeCreateReport(s state.State, cmd state.Command) (map[
 		j.Preparation, j.Phase, j.Revision = &r, "Creating", 2
 	} else if r.Ready != nil {
 		if j.Phase != "Creating" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the creation is not creating")
 		}
 		work, err := p.VolumeCreatePermit(s, p.resourceCallerForNode(s, j.Spec.Node, j.Spec.NodeKey), r.Scope)
 		if err != nil {
@@ -405,7 +424,7 @@ func (p Policy) reduceVolumeCreateReport(s state.State, cmd state.Command) (map[
 			return nil, state.Forbidden
 		}
 		if old, exists := v.entries[volumeKey(r.Scope)]; exists && (j.Fixed == nil || !old.State.Deleted() || old.State.Scope().Generation >= r.Scope.Generation) {
-			return nil, state.ConditionFailed
+			return state.Refuse("a volume still exists at that scope")
 		}
 		bytes, err := creationBytes(j)
 		if err != nil {
@@ -415,7 +434,7 @@ func (p Policy) reduceVolumeCreateReport(s state.State, cmd state.Command) (map[
 		j.Ready, j.Phase, j.Revision = r.Ready, "Ready", 3
 	} else {
 		if j.Phase != "Cancelling" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the creation is not being cancelled")
 		}
 		j.Gone, j.Phase, j.Revision = r.Gone, "Cancelled", j.Revision+1
 	}

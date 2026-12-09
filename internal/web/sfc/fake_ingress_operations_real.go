@@ -13,7 +13,6 @@ import (
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/ingress"
 )
 
@@ -65,7 +64,7 @@ func (b *ingressRealState) nodeGateways(node string) (control.NodeGatewaysRecord
 }
 
 func (b *ingressRealState) management() control.IngressManagement {
-	return control.IngressManagement{Schema: 1, Revision: b.revision, NodeGatewaysRecords: b.gateways, Balances: b.balances, Drains: b.drains}
+	return control.IngressManagement{Schema: 1, Revision: b.revision, NodeGatewaysRecords: b.gateways, Drains: b.drains}
 }
 
 // fileGateways: the node's file configuration (the seeded gateways). An
@@ -224,46 +223,6 @@ func (c *fakeConn) applyIngressOperation(op UserOperation, actor string) error {
 		h.Detail, _ = json.Marshal(next.Configuration)
 		h.Previous, _ = json.Marshal(e.Previous)
 
-	case ActionSetIngressBalance:
-		var q control.IngressBalanceChange
-		if decodePayload(ch.Payload, &q) != nil || q.Tenant == "" || q.App == "" || q.Route == "" || q.Balance.Validate() != nil {
-			return errors.New("payload")
-		}
-		if !w.canManage(actor, q.Tenant) {
-			return errForbidden
-		}
-		found := false
-		for _, in := range w.ing.instances {
-			if in.Tenant == q.Tenant && in.App == q.App && slices.ContainsFunc(in.Routes, func(r IngressRoute) bool { return r.ID == q.Route }) {
-				found = true
-			}
-		}
-		if !found {
-			return errors.New("no such route")
-		}
-		var previous *ingress.Balance
-		i := slices.IndexFunc(book.balances, func(r control.IngressBalanceRecord) bool {
-			return r.Tenant == q.Tenant && r.App == q.App && r.Route == q.Route
-		})
-		revision := uint64(0)
-		if i >= 0 {
-			revision = book.balances[i].Revision
-			p := book.balances[i].Balance
-			previous = &p
-		}
-		if ch.Expected != revision || revision == math.MaxUint64 {
-			return errCAS
-		}
-		row := control.IngressBalanceRecord{IngressBalanceChange: q, Revision: revision + 1, Origin: op}
-		if i >= 0 {
-			book.balances[i] = row
-		} else {
-			book.balances = append(book.balances, row)
-		}
-		h.Tenant, h.App, h.Route = q.Tenant, q.App, q.Route
-		h.Detail, _ = json.Marshal(q.Balance)
-		h.Previous, _ = json.Marshal(previous)
-
 	case ActionDrainIngress, ActionUndrainIngress:
 		var q control.IngressDrainChange
 		if decodePayload(ch.Payload, &q) != nil || q.Tenant == "" || q.App == "" || q.DrainSeconds > 3600 || ch.Action == ActionUndrainIngress && q.DrainSeconds != 0 {
@@ -328,40 +287,6 @@ func (c *fakeConn) applyIngressOperation(op UserOperation, actor string) error {
 			Draining, LastMapping  bool
 			DrainSeconds, Deadline uint64
 		}{row.Draining, row.LastMapping, row.DrainSeconds, row.Deadline})
-	case ActionPutClusterAppRoute, ActionRemoveClusterAppRoute:
-		if !w.admin(actor) {
-			return errForbidden
-		}
-		var q control.ClusterAppRouteChange
-		if decodePayload(ch.Payload, &q) != nil {
-			return errors.New("payload")
-		}
-		if _, ok := deployment.ClusterAppName(deployment.ClusterAppPrefix + q.App); !ok || ch.Action == ActionPutClusterAppRoute && deployment.ValidateClusterAppIngress(q.Ingress) != nil {
-			return errors.New("payload")
-		}
-		i := slices.IndexFunc(book.clusterApps, func(r control.ClusterAppRouteView) bool { return r.App == q.App })
-		var current control.ClusterAppRouteView
-		if i >= 0 {
-			current = book.clusterApps[i]
-			h.Previous, _ = json.Marshal(current.Ingress)
-		}
-		if ch.Expected != current.Revision || current.Revision == math.MaxUint64 {
-			return errCAS
-		}
-		next := control.ClusterAppRouteView{App: q.App, Revision: current.Revision + 1, Ingress: q.Ingress}
-		if ch.Action == ActionRemoveClusterAppRoute {
-			if i < 0 || current.Removed {
-				return errCAS
-			}
-			next.Ingress, next.Removed = current.Ingress, true
-		}
-		if i >= 0 {
-			book.clusterApps[i] = next
-		} else {
-			book.clusterApps = append(book.clusterApps, next)
-		}
-		h.App, h.Node = deployment.ClusterAppPrefix+q.App, next.Ingress.Node
-		h.Detail, _ = json.Marshal(next.Ingress)
 	default:
 		return errors.New("action")
 	}

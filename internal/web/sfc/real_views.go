@@ -52,10 +52,11 @@ func (c *realConn) Apps(ctx context.Context, tenant, after string) (Page[AppView
 }
 
 // appView is the screen form of an apps row: the CD view is flattened to
-// the source, sync mode and commits the screen shows.
+// the source, sync mode and commits the screen shows. Health is sfcd's
+// Healthy / Degraded / Unknown in the screen's lower case.
 func appView(a control.AppView) AppView {
 	v := AppView{Tenant: a.Tenant, App: a.App, Deployment: a.Deployment, Revision: a.Revision, Operation: a.Operation,
-		Claims: a.Claims, Health: a.Health, HealthReason: a.HealthReason, ObservedAt: a.ObservedAt, Retiring: a.Retirement != nil}
+		Claims: a.Claims, Health: strings.ToLower(a.Health), HealthReason: a.HealthReason, ObservedAt: a.ObservedAt, Retiring: a.Retirement != nil, BeginTarget: a.BeginTarget}
 	if a.CD != nil {
 		v.CD = appCD(*a.CD)
 	}
@@ -111,8 +112,14 @@ func (c *realConn) appOperation(ctx context.Context, m, tenant string, q control
 	if v.Standalone != "" {
 		app = v.Standalone
 	}
-	return AppOperation{Tenant: v.Tenant, App: app, ID: v.ID, Status: v.Operation.Status, Failed: v.Operation.Failed,
-		Submitter: v.Operation.Submitter, CompletedAt: int64(v.Operation.CompletedAt), Steps: append([]string{}, v.Waiting...)}, nil
+	out := AppOperation{Tenant: v.Tenant, App: app, ID: v.ID, Status: v.Operation.Status, Failed: v.Operation.Failed,
+		Submitter: v.Operation.Submitter, CompletedAt: int64(v.Operation.CompletedAt), Steps: append([]string{}, v.Waiting...)}
+	// TagMove.Key is the Task resource key workload/task/<tenant>/<app>/<instance>.
+	prefix := "workload/task/" + v.Tenant + "/" + app + "/"
+	for _, m := range v.TagMoved {
+		out.TagMoved = append(out.TagMoved, TagMove{Service: strings.TrimPrefix(m.Key, prefix), From: m.From, To: m.To, Refused: m.Refused})
+	}
+	return out, nil
 }
 
 func (c *realConn) AppSource(ctx context.Context, tenant, app string, version uint64) (AppSource, error) {
@@ -222,7 +229,8 @@ func taskView(t control.TaskView) Task {
 		app = t.Standalone
 	}
 	v := Task{Tenant: t.Tenant, App: app, Standalone: t.Standalone != "", Service: t.Service, Instance: t.TaskID, Node: t.Node, Image: t.Image, Generation: t.Generation,
-		Desired: t.Desired, Observed: t.Observed, Health: "none", ObservedAt: int64(t.ObservedAt)}
+		Desired: t.Desired, Observed: t.Observed, Health: "none", ObservedAt: int64(t.ObservedAt),
+		ImageFreshness: ImageFreshness{ImageDigest: t.ImageDigest, ImageLatest: t.ImageLatest, ImageUpdate: t.ImageUpdate, ImageSource: t.ImageSource}}
 	if t.RestartCount != nil {
 		v.Restarts = int(*t.RestartCount)
 	}
@@ -264,7 +272,7 @@ func planChanges(changes []deployment.Change) ([]PlanChange, string) {
 // AppPlan.Standalone stays nil.
 func (c *realConn) AppPlan(ctx context.Context, req AppPlanRequest) (AppPlan, error) {
 	const m = "app-plan-stream"
-	q := control.AppPlanRequest{Document: req.Document, Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, Force: req.Force, Move: req.Move, Standalone: req.Standalone, Ingress: req.Ingress, Expected: req.Expected}
+	q := control.AppPlanRequest{Document: req.Document, Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, Move: req.Move, Standalone: req.Standalone}
 	raw, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) ([]byte, error) {
 		return u.StreamAppPlan(ctx, c.peer, s, req.Tenant, q)
 	})
@@ -286,6 +294,7 @@ func (c *realConn) AppPlan(ctx context.Context, req AppPlanRequest) (AppPlan, er
 		}
 		out.App = d.App
 		out.Changes, out.Diff = planChanges(d.Changes)
+		out.WaitingHosts, out.IngressSlots = d.WaitingHosts, d.IngressSlots
 	default:
 		b, err := deployment.DecodeBlueprint(raw)
 		if err != nil || req.Standalone != nil && b.CheckStandaloneInput() != nil {

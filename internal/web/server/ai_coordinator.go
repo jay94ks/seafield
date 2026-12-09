@@ -595,6 +595,9 @@ func (s *Server) handleAIMessage(w http.ResponseWriter, r *http.Request, ws *web
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// Send the headers now: the first event can wait on the model for
+	// longer than a proxy waits for a response (the ingress answered 502).
+	fl.Flush()
 	ev := &aiSSE{w: w, fl: fl}
 	t := &aiTurn{s: s, ws: ws, ev: ev, cfg: cfg, cats: s.aiCatalogs(), lc: lc, conv: conv, text: req.Text, tc: req.Context, chips: req.Chips, ex: newAIExcluder(cfg.Data.ExcludeTenants)}
 	t.run(ctx)

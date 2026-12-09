@@ -20,7 +20,7 @@ import (
 func TestPreparedIdentityRestartSelectorPreservesOriginalNativeBytes(t *testing.T) {
 	root := t.TempDir()
 	c := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{}}
-	c.Node.ID = "node-a"
+	c.Node.Name = "node-a"
 	c.Node.Listen = "127.0.0.1:43123"
 	c.Node.StateDir = filepath.Join(root, "state")
 	c.Node.IdentityDir = filepath.Join(root, "identity")

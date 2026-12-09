@@ -32,7 +32,7 @@ func (r *Runtime) nodeSfcdLogs(ctx context.Context, read control.NodeSfcdLogsRea
 	if err != nil {
 		return control.NodeSfcdLogsPage{}, err
 	}
-	page, err := schema.Decode[control.NodeSfcdLogsPage](reply.Data)
+	page, err := schema.DecodeLenient[control.NodeSfcdLogsPage](reply.Data)
 	if err != nil || !page.Valid(read.Query) {
 		return page, sfcp.ErrAdmission
 	}

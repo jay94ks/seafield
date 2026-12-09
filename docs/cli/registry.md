@@ -23,7 +23,7 @@
 
 ### ingress에 맵핑하기
 
-registry를 노드의 ingress 게이트웨이(external·local)에 맵핑하면, 클러스터 밖의 `docker login`·`push`·`pull`이 그 노드의 게이트웨이 주소로 들어온다. 맵핑은 웹 UI의 registry 화면에서만 바꾼다(sfcli 명령은 없다). 설계는 registry를 ingress에 맵핑하기에 있다.
+클러스터 밖의 `docker login`·`push`·`pull`은 인그레스 트리의 registry 자리(`registry/forward:v1`)로 들어온다. 자리는 registry `Authority`의 host·포트(secured)·경로 `/` 전체에만 둘 수 있다. `sfcli ingress registry set AUTHORITY --registry ID`로 둔다([sfcli ingress](ingress.md)). 형식은 [registry 동작](../reference/registry-actions.md)의 "ingress 자리", 설계는 인그레스 트리에 있다.
 
 - host는 `--authority`의 host, 경로는 전부다. ingress가 TLS를 클러스터 인증서로 끝내고 owner 노드의 registry로 다시 TLS를 열어, registry가 낸 인증서가 보관함의 그 host 인증서와 같은지 확인한다. 토큰은 지금처럼 registry가 낸다.
 - `--authority`의 포트는 `--address`의 포트와 달라도 된다. 맵핑한 registry는 보통 `--authority registry.shop.test`(게이트웨이의 443)로 만들고 owner 노드에서는 다른 포트에 듣게 한다. 맵핑하지 않았다면 바깥에서 그 포트로 닿을 길(포트 전달 등)이 따로 있어야 한다.
@@ -37,10 +37,15 @@ registry를 노드의 ingress 게이트웨이(external·local)에 맵핑하면, 
 
 ```sh
 sfcli registry create shop-registry --volume registry-data --authority registry.shop.test:5443
+sfcli ingress registry set registry.shop.test:5443 --registry shop-registry   # 5443을 secured로 하고 registry 자리를 둔다
 sfcli registry login shop-registry --repository shop/web --push | \
-  docker login registry.shop.test:5443 --username "$(sfcli whoami)" --password-stdin
+  docker login registry.shop.test:5443 --username admin --password-stdin
 sfcli registry prune shop-registry --older-than 720h --keep 5 --dry-run
 ```
+
+`--username`에는 로그인한 사용자 이름(`sfcli whoami`의 `user` 줄)을 쓴다. `sfcli whoami`는 표를 찍으므로 그대로 `$(…)`에 넣으면 안 된다. 스크립트에서는 `sfcli whoami -o json | jq -r .username`으로 이름만 꺼낸다.
+
+Docker 29의 기본 `docker build`는 provenance 증명 manifest(플랫폼 `unknown/unknown`)가 든 OCI index를 만든다. 내장 registry는 이를 그대로 받으므로 `--provenance=false`는 필요 없다.
 
 ### 이미지 내보내기·가져오기
 

@@ -220,7 +220,8 @@ func (w *world) deploy(tenant, name string, doc []byte, submitter, operation str
 	app.view.ObservedAt = uint64(at)
 	app.view.Claims = len(d.Services)
 	app.ops[operation] = &AppOperation{Tenant: tenant, App: name, ID: operation, Status: "succeeded", Submitter: submitter, StartedAt: at, CompletedAt: at,
-		Steps: []string{"plan", "reserve", "pull", "start", "health"}}
+		Steps: []string{"plan", "reserve", "pull", "start", "health"}, TagMoved: w.nextTagMoved}
+	w.nextTagMoved = nil
 
 	gen := version
 	app.tasks = nil

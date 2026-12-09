@@ -41,6 +41,10 @@ login 옵션:
 - `--credential ID`: 같은 종류의 자격이 여러 개일 때 고른다.
 - `--approve-with KEY`: 비밀번호·토큰 session을 등록된 wallet 키로 함께 승인한다. 독립 승인을 요구하는 클러스터의 관리 명령에 필요하다. 권한 범위는 넓어지지 않는다.
 
+session이 만료됐거나, 그 session을 발급한 노드 키를 context가 더는 신뢰하지 않으면(노드가 키를 바꿨거나 다시 설치됨) 저장된 session은 만료로 본다. 이때 `login`은 새 session으로 바꾸고, `logout`은 노드에 묻지 않고 이 컴퓨터의 기록만 닫는다(`"status": "logged-out-locally"`).
+
+context의 노드가 키를 바꾸면 모든 명령이 "the node answered with another key than this context trusts"로 실패한다. 키를 확인한 뒤 `sfcli context trust NAME --forget NODE`로 옛 키를 지우고 `sfcli context trust NAME`으로 새 키를 신뢰한다.
+
 한 클러스터에 여러 계정으로 로그인해 둘 수 있다. 그때는 명령마다 `--user`로 고른다. 최근 로그인한 계정을 저절로 고르지 않는다.
 
 ## enroll

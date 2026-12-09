@@ -5,8 +5,13 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -45,49 +50,45 @@ func (r *Runtime) vpsCredential(account control.VPSAccount) (vps.Credential, err
 }
 
 func (r *Runtime) vpsLoop() {
-	defer r.wg.Done()
-	ticker := time.NewTicker(vpsTick)
-	defer ticker.Stop()
 	sshTried := map[string]time.Time{} // SSH work is paced in memory only
-	hostKeys := map[string][]byte{}    // SSH host keys seen on first contact
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	mem := r.vps.sshMemory()           // SSH host keys and setup keys, this leader only
+	r.goLoop("vps", vpsTick, nil, loopAfterTick, func() {
 		if !r.Engine().IsLeader() {
-			r.vpsWatcher.reset()
-			continue
+			r.vps.watcher.reset()
+			return
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Minute)
-		if err := r.vpsStep(ctx, sshTried, hostKeys); err != nil {
+		// Long enough for one SSH step (vpsSSHTimeout, which holds a join
+		// of up to vpsJoinTimeout): a shorter round cut every join at the
+		// same moment its own timeout would have reported why.
+		ctx, cancel := context.WithTimeout(r.ctx, vpsSSHTimeout+time.Minute)
+		if err := r.vpsStep(ctx, sshTried, mem); err != nil {
 			logsub.Warnf(logsub.Members, "vps: %s", vpsLogCause(err))
 		}
-		if err := r.ownedVPSStep(ctx, sshTried, hostKeys); err != nil {
+		if err := r.ownedVPSStep(ctx, sshTried, mem); err != nil {
 			logsub.Warnf(logsub.Members, "owned-vps: step failed: %s", vpsLogCause(err))
 		}
-		if local, err := r.Engine().Read(ctx, false); err == nil && ownedRunningAny(r.controlPolicy, local.State) && r.vpsWatcher.owned.due(time.Now()) {
-			if err := r.ownedWatchRound(ctx, r.vpsWatcher.owned, time.Now()); err != nil {
+		sweepSetupKeys(ctx, mem, sshTried, time.Now(), dialVPSShell)
+		if local, err := r.Engine().Read(ctx, false); err == nil && ownedRunningAny(r.controlPolicy, local.State) && r.vps.watcher.owned.due(time.Now()) {
+			if err := r.ownedWatchRound(ctx, r.vps.watcher.owned, time.Now()); err != nil {
 				logsub.Warnf(logsub.Members, "owned-vps: watch failed: %s", vpsLogCause(err))
 			}
 		}
 		// The cost watch needs the provider only while a server runs.
-		if local, err := r.Engine().Read(ctx, false); err == nil && vpsRunningAny(r.controlPolicy, local.State) && r.vpsWatcher.due(time.Now()) {
-			if err := r.vpsWatchRound(ctx, r.vpsWatcher, time.Now()); err != nil {
+		if local, err := r.Engine().Read(ctx, false); err == nil && vpsRunningAny(r.controlPolicy, local.State) && r.vps.watcher.due(time.Now()) {
+			if err := r.vpsWatchRound(ctx, r.vps.watcher, time.Now()); err != nil {
 				logsub.Warnf(logsub.Members, "vps: watch: %s", vpsLogCause(err))
 			}
 		}
-		if local, err := r.Engine().Read(ctx, false); err == nil && vpsRunningAny(r.controlPolicy, local.State) && r.vpsWatcher.guardDue(time.Now()) {
-			if err := r.vpsGuardRound(ctx, r.vpsWatcher, time.Now()); err != nil {
+		if local, err := r.Engine().Read(ctx, false); err == nil && vpsRunningAny(r.controlPolicy, local.State) && r.vps.watcher.guardDue(time.Now()) {
+			if err := r.vpsGuardRound(ctx, r.vps.watcher, time.Now()); err != nil {
 				logsub.Warnf(logsub.Members, "vps: guard: %s", vpsLogCause(err))
 			}
 		}
 		cancel()
-	}
+	})
 }
 
-func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, hostKeys map[string][]byte) error {
+func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, mem *vpsSSHMemory) error {
 	// An idle cluster costs no quorum read: the local view says whether any
 	// server needs the provider at all.
 	local, err := r.Engine().Read(ctx, false)
@@ -111,22 +112,30 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, ho
 		return err
 	}
 	for _, server := range catalog.Servers {
-		if server.Phase == control.VPSInstalling && vpsJoined(managedTarget(server), members) {
-			return r.reportVPS(ctx, v.State, server.Name, vpsOutcome{Action: control.VPSRunning})
+		if server.Phase == control.VPSInstalling && vpsJoined(managedTarget(r.controlPolicy.Cluster, server), members) {
+			return r.reportVPS(ctx, v.State, string(server.Name), vpsOutcome{Action: control.VPSRunning})
 		}
 		if server.Phase == control.VPSInstalling {
 			if server.Invitation == nil {
 				// Enrolled (ingress or SSH): sign its invitation once.
-				if inv, ok := r.vpsInvitation(v, members, managedTarget(server)); ok {
-					return r.reportVPS(ctx, v.State, server.Name, vpsOutcome{Action: control.VPSInvited, Invitation: inv})
+				if inv, ok := r.vpsInvitation(v, members, managedTarget(r.controlPolicy.Cluster, server)); ok {
+					return r.reportVPS(ctx, v.State, string(server.Name), vpsOutcome{Action: control.VPSInvited, Invitation: inv})
 				}
 			}
-			entry, entered := members.Entry(server.Name)
-			if vpsSSHPending(server, entry, entered) && time.Now().After(sshTried[server.Name]) {
-				sshTried[server.Name] = time.Now().Add(vpsSSHRetry)
+			entry, entered := vpsMember(members, server.NodeID(r.controlPolicy.Cluster))
+			if vpsSSHPending(server, entry, entered) && time.Now().After(sshTried[string(server.Name)]) {
+				sshTried[string(server.Name)] = time.Now().Add(vpsSSHRetry)
 				account, _ := vpsAccounts.Account(server.Account)
-				if err := r.vpsSSHStep(ctx, v, account, managedTarget(server), entered, hostKeys); err != nil {
-					logsub.Warnf(logsub.Members, "vps: ssh install of %s: %v", server.Name, err)
+				if err := r.vpsSSHStep(ctx, v, account, managedTarget(r.controlPolicy.Cluster, server), entered, mem); err != nil {
+					var settling *vpsSettlingError
+					if errors.As(err, &settling) {
+						sshTried[string(server.Name)] = settling.At
+						if note := err.Error(); r.vps.noteChanged("settle/"+string(server.Name), note) {
+							logsub.Infof(logsub.Members, "vps: %s: %s", server.Name, note)
+						}
+					} else {
+						logsub.Warnf(logsub.Members, "vps: ssh install of %s: %v", server.Name, err)
+					}
 				}
 				return nil
 			}
@@ -139,37 +148,43 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, ho
 			continue // the DNS wait is not over
 		}
 		account, ok := vpsAccounts.Account(server.Account)
-		if !ok {
-			continue
-		}
-		vendor, ok := vps.LookupManaged(account.Vendor)
-		if !ok {
+		vendor, known := vps.LookupManaged(account.Vendor)
+		if !ok || !known {
+			if r.vps.noteChanged("account/"+string(server.Name), server.Account) {
+				logsub.Warnf(logsub.Members, "vps: %s: %s: no account %q with a managed vendor; nothing is sent", server.Name, server.Phase, server.Account)
+			}
 			continue
 		}
 		cred, err := r.vpsCredential(account)
 		if err != nil {
 			return err
 		}
-		p := vendor.New(cred, r.vpsEnv)
-		tag := server.Tag(r.controlPolicy.Cluster)
+		p := vendor.New(cred, r.vps.env)
 		if server.Phase == control.VPSStopping || server.Phase == control.VPSStarting {
 			key := "power/" + server.Name
-			outcome, sent := powerVPS(ctx, p, server, time.Now().After(sshTried[key]))
+			outcome, sent := powerVPS(ctx, p, server, time.Now().After(sshTried[string(key)]))
 			if sent {
-				sshTried[key] = time.Now().Add(vpsPowerRetry)
+				sshTried[string(key)] = time.Now().Add(vpsPowerRetry)
 			}
 			if outcome.Action != "" {
-				return r.reportVPS(ctx, v.State, server.Name, outcome)
+				return r.reportVPS(ctx, v.State, string(server.Name), outcome)
 			}
 			continue
 		}
 		if server.Phase == control.VPSDeleting {
-			if outcome := deleteVPSInstance(ctx, p, server, tag, time.Now()); outcome.Action != "" {
-				return r.reportVPS(ctx, v.State, server.Name, outcome)
+			outcome := deleteVPSInstance(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)))
+			if outcome.Note != "" && r.vps.noteChanged("delete/"+string(server.Name), outcome.Note) {
+				logsub.Warnf(logsub.Members, "vps: %s: still deleting: %s", server.Name, outcome.Note)
+			}
+			if outcome.Action != "" {
+				return r.reportVPS(ctx, v.State, string(server.Name), outcome)
 			}
 			continue
 		}
-		outcome := lookupVPSCreate(ctx, p, server, tag, time.Now())
+		outcome := lookupVPSCreate(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)))
+		if outcome.Note != "" && r.vps.noteChanged(vpsCreatedKey(server), outcome.Note) {
+			logsub.Infof(logsub.Members, "vps: %s: still creating: %s", server.Name, outcome.Note)
+		}
 		if outcome.Action == "" {
 			continue
 		}
@@ -181,18 +196,23 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, ho
 			}
 			outcome.Build = &build
 		}
-		if err := r.reportVPS(ctx, v.State, server.Name, outcome); err != nil {
+		if err := r.reportVPS(ctx, v.State, string(server.Name), outcome); err != nil {
 			return err
 		}
 		if outcome.Action == control.VPSCreateSent {
 			// Committed first, so this is the only create this server
 			// ever gets, whatever happens to the reply or the leader.
-			if failed := sendVPSCreate(ctx, p, server, tag); failed.Action != "" {
+			id, failed := sendVPSCreate(ctx, p, server, server.Tag(r.controlPolicy.Cluster))
+			if id != "" {
+				r.vps.rememberCreated(vpsCreatedKey(server), id)
+				logsub.Infof(logsub.Members, "vps: %s: created instance %s", server.Name, id)
+			}
+			if failed.Action != "" {
 				after, err := r.currentView(ctx)
 				if err != nil {
 					return err
 				}
-				return r.reportVPS(ctx, after.State, server.Name, failed)
+				return r.reportVPS(ctx, after.State, string(server.Name), failed)
 			}
 		}
 		return nil // the root revision moved; the next tick reads it again
@@ -210,10 +230,10 @@ func vpsBusy(p control.Policy, s state.State) bool {
 		return false
 	}
 	for _, server := range catalog.Servers {
-		if server.Phase == control.VPSCreating || server.Phase == control.VPSDeleting || server.Phase == control.VPSStopping || server.Phase == control.VPSStarting || server.Phase == control.VPSInstalling && vpsJoined(managedTarget(server), members) {
+		if server.Phase == control.VPSCreating || server.Phase == control.VPSDeleting || server.Phase == control.VPSStopping || server.Phase == control.VPSStarting || server.Phase == control.VPSInstalling && vpsJoined(managedTarget(p.Cluster, server), members) {
 			return true
 		}
-		e, ok := members.Entry(server.Name)
+		e, ok := vpsMember(members, server.NodeID(p.Cluster))
 		if ok && server.Phase == control.VPSInstalling && server.Invitation == nil && e.Phase == membership.Invited || vpsSSHPending(server, e, ok) {
 			return true
 		}
@@ -228,7 +248,7 @@ func (r *Runtime) reportVPS(ctx context.Context, s state.State, server string, o
 		c.At, c.Month = now, vps.MonthOf(time.Unix(now, 0))
 		o.Cap = &c
 	}
-	report := control.VPSReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Server: server, Action: o.Action,
+	report := control.VPSReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Server: nodeid.Name(server), Action: o.Action,
 		InstanceID: o.InstanceID, PublicIP: o.PublicIP, Failure: o.Failure, Build: o.Build, Invitation: o.Invitation, Cap: o.Cap, RootRevision: s.Object(control.VPSKey).Revision, Epoch: s.ModuleEpoch(), At: uint64(now)}
 	report.Signature = r.sign(control.VPSReportBytes(report))
 	raw, err := json.Marshal(report)
@@ -246,58 +266,111 @@ type vpsOutcome struct {
 	Build                                 *control.VPSBuild
 	Invitation                            *membership.Invitation
 	Cap                                   *control.VPSCapStop // capped: the leader fills At and Month
+	// Note says why a creating server did not move (logged when it
+	// changes; never reported).
+	Note string
 }
 
 // lookupVPSCreate moves one creating server forward by reading the
-// provider only. When no instance carries the tag and no create was ever
-// sent, it asks for create-sent: that report is committed before the one
-// and only Create (sendVPSCreate), so a slow list, a create whose reply was
-// lost, or a new leader can never make a second billed instance. After it,
-// an instance that does not show up is waited for until the deadline.
-func lookupVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, tag string, now time.Time) vpsOutcome {
+// provider only. With no create sent it asks for create-sent: that report
+// is committed before the one and only Create (sendVPSCreate), so a slow
+// vendor, a create whose reply was lost, or a new leader can never make a
+// second billed instance.
+//
+// The instance is handled by the vendor's instance ID alone (iwinv
+// instance_id, INSTANCE-...: the ID every instance call takes;
+// devel/design/vps-nodes.md §1). It is the ID the Create answered: known
+// holds it in this leader's memory until instance-created puts it on the
+// record, and from then on the instance is read by the record's ID. No
+// name, zone or description is ever used to find an instance. A Create
+// whose answer was lost leaves no ID: the record fails with TIMEOUT at the
+// deadline and the leader's log says to check the vendor console.
+func lookupVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string) vpsOutcome {
 	since := server.CreatedAt
 	if server.CreateSentAt != 0 {
 		since = server.CreateSentAt
 	}
 	late := now.Sub(time.Unix(since, 0)) > vpsCreateTimeout
-	instances, err := p.Instances(ctx)
-	if err != nil {
-		if late && server.CreateSentAt == 0 {
+	if server.CreateSentAt == 0 {
+		if late {
 			return vpsOutcome{Action: control.VPSFailed, Failure: "TIMEOUT"}
 		}
-		return vpsCreateError(err, "")
-	}
-	for _, in := range instances {
-		if in.Description != tag {
-			continue
-		}
-		switch {
-		case in.Status == vps.StatusActive && in.PublicIPv4 != "":
-			return vpsOutcome{Action: control.VPSInstalling, InstanceID: in.ID, PublicIP: in.PublicIPv4}
-		case in.Status == vps.StatusError:
-			return vpsOutcome{Action: control.VPSFailed, InstanceID: in.ID, Failure: "INSTANCE_ERROR"}
-		case late:
-			return vpsOutcome{Action: control.VPSFailed, InstanceID: in.ID, Failure: "TIMEOUT"}
-		}
-		return vpsOutcome{}
-	}
-	switch {
-	case late:
-		return vpsOutcome{Action: control.VPSFailed, Failure: "TIMEOUT"}
-	case server.CreateSentAt == 0:
 		return vpsOutcome{Action: control.VPSCreateSent}
 	}
-	return vpsOutcome{} // sent; the vendor list may still be catching up
+	id := server.InstanceID
+	if id == "" && known != "" && !slices.Contains(taken, known) {
+		return vpsOutcome{Action: control.VPSInstanceCreated, InstanceID: known}
+	}
+	if id == "" {
+		if late {
+			logsub.Warnf(logsub.Members, "vps: %s: no instance ID came back from the create (its answer was lost); check the vendor console for an instance named %s in %s", server.Name, server.Name, server.Zone)
+			return vpsOutcome{Action: control.VPSFailed, Failure: "TIMEOUT"}
+		}
+		return vpsOutcome{} // the Create may still be answering on this leader
+	}
+	in, err := p.Instance(ctx, id)
+	switch {
+	case err == nil:
+		out := vpsCreateProgress(in, late)
+		if out.Action == "" {
+			out.Note = fmt.Sprintf("instance %s: status %s, public IPv4 %t, fields %s", id, in.Status, in.PublicIPv4 != "", strings.Join(in.Keys, ","))
+		}
+		return out
+	case late:
+		return vpsOutcome{Action: control.VPSFailed, InstanceID: id, Failure: "TIMEOUT"}
+	case vps.KindOf(err) == vps.KindNotFound:
+		return vpsOutcome{Note: fmt.Sprintf("instance %s: not found by its ID yet", id)}
+	}
+	out := vpsCreateError(err, id)
+	if out.Action == "" {
+		out.Note = fmt.Sprintf("instance %s: read failed: %s", id, vpsReadCause(err))
+	}
+	return out
+}
+
+// vpsCreateProgress is the outcome for our instance in: installing once it
+// is active with an address, failed on a vendor error or past the deadline.
+func vpsCreateProgress(in vps.Instance, late bool) vpsOutcome {
+	switch {
+	case in.Status == vps.StatusActive && in.PublicIPv4 != "":
+		return vpsOutcome{Action: control.VPSInstalling, InstanceID: in.ID, PublicIP: in.PublicIPv4}
+	case in.Status == vps.StatusError:
+		return vpsOutcome{Action: control.VPSFailed, InstanceID: in.ID, Failure: "INSTANCE_ERROR"}
+	case late:
+		return vpsOutcome{Action: control.VPSFailed, InstanceID: in.ID, Failure: "TIMEOUT"}
+	}
+	return vpsOutcome{}
+}
+
+// vpsCreatedKey names one creation of server for vpsState.created (a
+// record deleted and made again under the same name is another key).
+func vpsCreatedKey(server control.VPSServer) string {
+	return string(server.Name) + "@" + strconv.FormatInt(server.CreatedAt, 10)
+}
+
+// vpsTakenIDs is the instance IDs the records other than name hold.
+func vpsTakenIDs(c control.VPSCatalog, name string) []string {
+	var out []string
+	for _, v := range c.Servers {
+		if v.Name != nodeid.Name(name) && v.InstanceID != "" {
+			out = append(out, v.InstanceID)
+		}
+	}
+	return out
 }
 
 // sendVPSCreate sends the single Create after create-sent is committed. A
-// refusal is a failure; an unknown result is settled by lookups.
-func sendVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, tag string) vpsOutcome {
-	_, err := p.Create(ctx, vps.CreateRequest{Name: server.Name, Description: tag, Zone: server.Zone, Image: server.Image, Flavor: server.Flavor, SSHKeys: server.SSHKeys, Script: server.Script})
+// refusal is a failure; an unknown result is settled by lookups. It returns
+// the instance ID the vendor answered ("" when the answer was lost).
+// The tag goes into the description for a person reading the vendor
+// console; iwinv's API never returns it, so the instance ID is the only
+// link sfcd uses.
+func sendVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, tag string) (string, vpsOutcome) {
+	in, err := p.Create(ctx, vps.CreateRequest{Name: string(server.Name), Description: tag, Zone: server.Zone, Image: server.Image, Flavor: server.Flavor, SSHKeys: server.SSHKeys, Script: server.Script})
 	if err == nil {
-		return vpsOutcome{}
+		return in.ID, vpsOutcome{}
 	}
-	return vpsCreateError(err, "")
+	return "", vpsCreateError(err, "")
 }
 
 // vpsPowerRetry paces Shutdown and Start: a vendor job takes a while and
@@ -309,17 +382,15 @@ const vpsPowerRetry = 2 * time.Minute
 // report; otherwise it asks the vendor, at most once per vpsPowerRetry
 // (mayAsk), and reports sent so the caller paces the next request.
 func powerVPS(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, mayAsk bool) (outcome vpsOutcome, sent bool) {
-	instances, err := p.Instances(ctx)
+	in, err := p.Instance(ctx, server.InstanceID)
+	if vps.KindOf(err) == vps.KindNotFound {
+		logsub.Infof(logsub.Members, "vps: %s: instance %s is not at the provider; delete the server with 'sfcli vps delete'", server.Name, server.InstanceID)
+	}
 	if err != nil {
 		return vpsOutcome{}, false
 	}
-	i := slices.IndexFunc(instances, func(in vps.Instance) bool { return in.ID == server.InstanceID })
-	if i < 0 {
-		logsub.Infof(logsub.Members, "vps: %s: instance %s is not at the provider; delete the server with 'sfcli vps delete'", server.Name, server.InstanceID)
-		return vpsOutcome{}, false
-	}
 	stopping := server.Phase == control.VPSStopping
-	switch status := instances[i].Status; {
+	switch status := in.Status; {
 	case stopping && status == vps.StatusOff:
 		return vpsOutcome{Action: control.VPSStopped}, false
 	case !stopping && status == vps.StatusActive:
@@ -335,46 +406,76 @@ func powerVPS(ctx context.Context, p vps.ManagedProvider, server control.VPSServ
 	return vpsOutcome{}, true
 }
 
+// vpsMembers is what vpsMember reads of membership.Directory.
+type vpsMembers interface {
+	Entry(id string) (membership.Entry, bool)
+	Gone(id string) bool
+}
+
+// vpsMember is the member entry of a VPS server's id, if it is a server of
+// this cluster now. A removed node's kept record is not (lab 2026-12-02: a
+// new iwtest1 never got its SSH install because the removed iwtest1's
+// ready entry counted as joined); with node ids a new server never shares
+// the old one's id, and the check stays as a guard.
+func vpsMember(members vpsMembers, id string) (membership.Entry, bool) {
+	e, ok := members.Entry(id)
+	if !ok || members.Gone(id) {
+		return membership.Entry{}, false
+	}
+	return e, true
+}
+
 // vpsJoined reports whether an installing server's invited key is a full
 // member now, so the server moves to running.
 func vpsJoined(server vpsTarget, members membership.Directory) bool {
 	if server.Invitation == nil {
 		return false
 	}
-	e, ok := members.Entry(server.Name)
-	return ok && membership.FullMember(e) && e.JoinID == server.JoinID && e.CurrentPeer().Key == server.Invitation.Target.Key && !members.Gone(server.Name)
+	e, ok := members.Entry(server.Node)
+	return ok && membership.FullMember(e) && e.JoinID == server.JoinID && e.CurrentPeer().Key == server.Invitation.Target.Key && !members.Gone(server.Node)
 }
 
-// deleteVPSInstance deletes a deleting server's instance. Once the vendor
-// accepted the delete (or has no such instance) the record goes. With no
-// known instance ID the instance is found by its tag; if a Create was sent
-// and nothing carries the tag yet, the record stays until the create
-// timeout, so a late instance is still found and deleted.
-func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, tag string, now time.Time) vpsOutcome {
+// deleteVPSInstance deletes a deleting server's instance by its instance
+// ID. Once the vendor accepted the delete (or has no such instance) the
+// record goes. A record with no instance ID never had a Create, or its
+// Create reply was lost and the creating lookup never found the instance:
+// it is not searched for by name here (a delete is final, and a person's
+// same-named instance must stay), so after the create timeout the record
+// goes with a warning to check the vendor console.
+func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string) vpsOutcome {
 	id := server.InstanceID
+	if id == "" && known != "" && !slices.Contains(taken, known) {
+		id = known // Create answered it, but the delete came before instance-created
+	}
 	if id == "" {
 		if server.CreateSentAt == 0 {
 			return vpsOutcome{Action: control.VPSDeleted} // no Create was ever sent
 		}
-		instances, err := p.Instances(ctx)
-		if err != nil {
-			return vpsOutcome{}
+		if now.Sub(time.Unix(server.CreateSentAt, 0)) <= vpsCreateTimeout {
+			return vpsOutcome{} // a late instance may still get its ID recorded
 		}
-		for _, in := range instances {
-			if in.Description == tag {
-				id = in.ID
-				break
-			}
-		}
-		if id == "" {
-			if now.Sub(time.Unix(server.CreateSentAt, 0)) > vpsCreateTimeout {
-				return vpsOutcome{Action: control.VPSDeleted}
-			}
-			return vpsOutcome{}
-		}
+		logsub.Warnf(logsub.Members, "vps: %s: deleted without an instance ID (the create reply was lost); check the vendor console for an instance named %s in %s", server.Name, server.Name, server.Zone)
+		return vpsOutcome{Action: control.VPSDeleted}
 	}
 	if err := p.Delete(ctx, id); err != nil && vps.KindOf(err) != vps.KindNotFound {
-		return vpsOutcome{} // tried again on the next tick
+		// iwinv answers DELETED_OR_WORKING_INSTANCE (BUSY) both for an
+		// instance at work and for one already gone; the detail read
+		// tells them apart (gone = no such instance).
+		in, rerr := p.Instance(ctx, id)
+		if vps.KindOf(rerr) == vps.KindNotFound {
+			// Said once: if a live instance were ever read back without
+			// this ID, it would keep billing with no record left.
+			logsub.Infof(logsub.Members, "vps: %s: delete %s answered %s; detail read did not return this instance; record removed (check the vendor console if it is still listed)", server.Name, id, vpsReadCause(err))
+			return vpsOutcome{Action: control.VPSDeleted}
+		}
+		// Tried again on the next tick; the note says why, once per change.
+		note := "delete " + id + ": " + vpsReadCause(err) + "; detail read: "
+		if rerr != nil {
+			note += vpsReadCause(rerr)
+		} else {
+			note += "status " + string(in.Status) + " (vendor " + strconv.Quote(in.VendorStatus) + ", fields " + strings.Join(in.Keys, ",") + ")"
+		}
+		return vpsOutcome{Note: note}
 	}
 	return vpsOutcome{Action: control.VPSDeleted}
 }
@@ -388,6 +489,15 @@ func vpsCreateError(err error, instance string) vpsOutcome {
 	default:
 		return vpsOutcome{Action: control.VPSFailed, InstanceID: instance, Failure: string(kind)}
 	}
+}
+
+// vpsReadCause names a provider read failure: kind and vendor code only.
+func vpsReadCause(err error) string {
+	var e *vps.Error
+	if errors.As(err, &e) {
+		return e.Error()
+	}
+	return "transport"
 }
 
 func vpsLogCause(err error) string {

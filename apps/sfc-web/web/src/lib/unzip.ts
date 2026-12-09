@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { tr } from '../i18n';
 
 /**
  * 브라우저에서 zip을 풀어 파일 목록으로 바꾼다. 웹 서버로는 풀린 파일만 간다.
@@ -33,16 +34,16 @@ export async function unzip(buf: ArrayBuffer, maxFile: number): Promise<UnzipRes
       break;
     }
   }
-  if (eocd < 0) throw new Error('zip 파일이 아닙니다');
+  if (eocd < 0) throw new Error(tr('zip 파일이 아닙니다'));
   const count = v.getUint16(eocd + 10, true);
   let p = v.getUint32(eocd + 16, true);
-  if (count === 0xffff || p === 0xffffffff) throw new Error('zip64는 받지 않습니다. 더 작게 묶어 주세요');
-  if (count > MAX_ENTRIES) throw new Error(`항목이 ${count}개입니다. 한 번에 ${MAX_ENTRIES}개까지 풉니다`);
+  if (count === 0xffff || p === 0xffffffff) throw new Error(tr('zip64는 받지 않습니다. 더 작게 묶어 주세요'));
+  if (count > MAX_ENTRIES) throw new Error(tr('항목이 {count}개입니다. 한 번에 {MAX_ENTRIES}개까지 풉니다', { count: count, MAX_ENTRIES: MAX_ENTRIES }));
   const dec = new TextDecoder();
   const files: UnzipEntry[] = [];
   const skipped: string[] = [];
   for (let n = 0; n < count; n++) {
-    if (v.getUint32(p, true) !== 0x02014b50) throw new Error('zip 목차가 깨졌습니다');
+    if (v.getUint32(p, true) !== 0x02014b50) throw new Error(tr('zip 목차가 깨졌습니다'));
     const flags = v.getUint16(p + 8, true);
     const method = v.getUint16(p + 10, true);
     const csize = v.getUint32(p + 20, true);
@@ -58,25 +59,25 @@ export async function unzip(buf: ArrayBuffer, maxFile: number): Promise<UnzipRes
     if (name.startsWith('__MACOSX/') || name.endsWith('/.DS_Store') || name === '.DS_Store') continue;
     const type = (attr >>> 16) & 0xf000;
     if (type && type !== 0x8000) {
-      skipped.push(`${name}: 링크·장치 항목이라 뺍니다`);
+      skipped.push(tr('{name}: 링크·장치 항목이라 뺍니다', { name: name }));
       continue;
     }
     if (flags & 1) {
-      skipped.push(`${name}: 암호가 걸린 항목이라 뺍니다`);
+      skipped.push(tr('{name}: 암호가 걸린 항목이라 뺍니다', { name: name }));
       continue;
     }
     if (usize > maxFile) {
-      skipped.push(`${name}: 파일 하나가 너무 큽니다`);
+      skipped.push(tr('{name}: 파일 하나가 너무 큽니다', { name: name }));
       continue;
     }
-    if (v.getUint32(off, true) !== 0x04034b50) throw new Error(`${name}: zip 항목이 깨졌습니다`);
+    if (v.getUint32(off, true) !== 0x04034b50) throw new Error(tr('{name}: zip 항목이 깨졌습니다', { name: name }));
     const start = off + 30 + v.getUint16(off + 26, true) + v.getUint16(off + 28, true);
     const raw = u8.subarray(start, start + csize);
     let data: Uint8Array;
     if (method === 0) data = raw.slice();
     else if (method === 8) data = await inflate(raw);
     else {
-      skipped.push(`${name}: 풀 수 없는 압축 방식(${method})입니다`);
+      skipped.push(tr('{name}: 풀 수 없는 압축 방식({method})입니다', { name: name, method: method }));
       continue;
     }
     files.push({ path: name, data });

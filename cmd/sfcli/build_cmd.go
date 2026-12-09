@@ -21,6 +21,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/userauth"
@@ -377,7 +378,7 @@ scripts.`,
 				return fmt.Errorf("the context's node does not build (its engine has builds off, or its workload module is off); 'sfcli node list' shows each node's build column: %w", err)
 			}
 			if err != nil {
-				return err
+				return buildPlanError(err)
 			}
 			ch := change{Kind: "build-run", Summary: fmt.Sprintf("build run %s %d", args[0], v.Number), ID: job, Action: "begin-image-build", Epoch: plan.Epoch, Payload: plan.Change, Async: true}
 			ch.Before = func(origin control.UserOperation) error { return buildApprovals(c, g, s, origin, false, passwords) }
@@ -394,7 +395,7 @@ scripts.`,
 					return err
 				}
 			}
-			_, line, err := g.follow(c, job, func(c *cli.Context) (cli.State, string, error) {
+			_, line, err := g.follow(c, s, job, func(c *cli.Context) (cli.State, string, error) {
 				return buildProgress(c, g, s, tenant, job)
 			})
 			if err != nil {
@@ -412,7 +413,7 @@ func followLogs(c *cli.Context, g *globals, s *session, tenant, job string, tail
 	after := ""
 	for {
 		ctx, cancel := g.Deadline(c)
-		page, err := s.Client.ImageBuildLogs(ctx, s.Target, s.Stored.Session, tenant, imagebuild.LogQuery{Job: job, MaxBytes: imagebuild.MaxLogPageBytes, Tail: tail && after == ""}, after)
+		page, err := s.Client.ImageBuildLogs(ctx, s.Target, s.fresh(ctx).Session, tenant, imagebuild.LogQuery{Job: job, MaxBytes: imagebuild.MaxLogPageBytes, Tail: tail && after == ""}, after)
 		cancel()
 		if err != nil {
 			if c.Ctx.Err() != nil {
@@ -565,6 +566,10 @@ func cacheSize(r control.ImageBuildCacheInventoryRow) string {
 }
 
 func readCaches(ctx context.Context, s *session, tenant, context, node string) ([]control.ImageBuildCacheInventoryRow, uint64, error) {
+	node, err := s.nodeID(ctx, node)
+	if err != nil {
+		return nil, 0, err
+	}
 	p, err := buildPart(ctx, s, tenant, control.ImageBuildQuery{Part: "caches", ID: context, Node: node})
 	if err != nil {
 		return nil, 0, err
@@ -627,6 +632,9 @@ func buildCacheShowCommand(g *globals) *cli.Command {
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
+				return err
+			}
+			if node, err = g.node(c, s, node); err != nil {
 				return err
 			}
 			var entries []imagebuild.CacheEntry
@@ -818,7 +826,7 @@ only the named entries of one --cache.`,
 			}
 			var failed error
 			for _, opID := range ids {
-				_, line, err := g.follow(c, opID, func(c *cli.Context) (cli.State, string, error) {
+				_, line, err := g.follow(c, s, opID, func(c *cli.Context) (cli.State, string, error) {
 					return cachePruneProgress(c, g, s, tenant, opID)
 				})
 				var running errStillRunning
@@ -909,7 +917,7 @@ func policyFileOf(p imagebuild.Policy) buildPolicyFile {
 		CPUs: float64(p.CPUMillis) / 1000, Memory: cli.Size(max(p.MemoryBytes, 0)).String(), Workspace: cli.Size(max(p.WorkspaceBytes, 0)).String(),
 		Cache: cli.Size(max(p.CacheBytes, 0)).String(), Registry: p.Registry, Platforms: p.Platforms, Builder: p.BuilderImage}
 	for _, n := range p.Nodes {
-		f.Nodes[n.Node] = n.Root.ID
+		f.Nodes[cli.NodeName(n.Node)] = n.Root.ID // set -f reads names back
 	}
 	f.Cleanup.Threshold, f.Cleanup.Unused = strconv.Itoa(int(p.Cleanup.HighWaterPercent))+"%", strconv.Itoa(int(p.Cleanup.UnusedDays))+"d"
 	return f
@@ -1048,7 +1056,8 @@ func buildPolicySetCommand(g *globals) *cli.Command {
 				if err != nil {
 					return err
 				}
-				spec.Nodes = append(spec.Nodes, imagebuild.NodeRoot{Node: node, Root: ref})
+				// The file names the server; the policy keys it by id, as the root does.
+				spec.Nodes = append(spec.Nodes, imagebuild.NodeRoot{Node: ref.Node, Root: ref})
 			}
 			// A tag stays a tag: each build resolves and pulls it for that
 			// build only, and the policy never pins a digest.
@@ -1111,6 +1120,10 @@ func mapKeys(m map[string]string) func(func(string) bool) {
 // storageRoot finds the storage root reference for a policy server: the
 // current policy's when it is the same root, else the tenant storage row.
 func storageRoot(ctx context.Context, s *session, tenant string, cur *control.ImageBuildPolicyView, node, id string) (nodestorage.Reference, error) {
+	node, err := s.nodeID(ctx, node)
+	if err != nil {
+		return nodestorage.Reference{}, err
+	}
 	if cur != nil {
 		for _, n := range cur.Spec.Nodes {
 			if n.Node == node && n.Root.ID == id {
@@ -1135,4 +1148,28 @@ func storageRoot(ctx context.Context, s *session, tenant string, cur *control.Im
 		after = p.Next
 	}
 	return nodestorage.Reference{}, fmt.Errorf("node %s has no storage root %q this tenant may use (see 'sfcli node storage')", node, id)
+}
+
+// buildPlanText says what to do about each build plan refusal
+// (control.BuildPlan*).
+var buildPlanText = map[string]string{
+	control.BuildPlanJobExists:          "a build with this --id already exists; pick another id",
+	control.BuildPlanContextGone:        "the build context or that version was deleted",
+	control.BuildPlanNoPolicy:           "the tenant has no build policy that covers this context ('sfcli build policy')",
+	control.BuildPlanRegistryUnknown:    "the build policy's registry does not exist",
+	control.BuildPlanRegistryStopped:    "the build policy's registry is stopped; builds push into it, so start it first ('sfcli registry start')",
+	control.BuildPlanRegistryNotStarted: "the build policy's registry has not started yet; wait until 'sfcli registry show' says serving",
+	control.BuildPlanBuilderImageHeld:   "the builder image is being removed from the build node's image cache; try again after that ends",
+	control.BuildPlanQueueFull:          "the tenant already has 128 unfinished builds; wait for some to end or cancel them",
+	control.BuildPlanTagMaintenance:     "an image delete or GC is pending on a tag this build would write; try again after it ends",
+}
+
+func buildPlanError(err error) error {
+	var input *deployment.InputError
+	if remote := (*userauth.Error)(nil); errors.As(err, &remote) && remote.Code == "conflict" && errors.As(err, &input) {
+		if text, ok := buildPlanText[input.Code]; ok {
+			return fmt.Errorf("%s: %w", text, err)
+		}
+	}
+	return err
 }

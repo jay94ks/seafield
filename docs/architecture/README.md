@@ -8,6 +8,7 @@
 | [app.yaml과 tenant 설정](app-and-cluster-spec.md) | 앱 입력과 tenant별 관리 입력의 책임 |
 | [자원표](resource-ownership.md) | 생성·관리·참조·삭제 주체 |
 | [명령 대상표](command-targets.md) | 실제 명령의 대상·인증·효과·재개 |
+| [CLI와 리더](cli-and-leader.md) | 리더가 옮겨도 클라이언트가 흔들리지 않는 규칙 |
 | [Raft와 SFCP](raft-and-sfcp.md) | Raft에 쓰는 것과 SFCP로 보내는 것, 노드 보고 method 분류 |
 
 상태 전이의 원리는 [주요 알고리즘](../algorithms/README.md), 기능별 실제 동작은 [메커니즘](../mechanisms/README.md), 프로토콜은 [SFCP](../protocol/sfcp.md)에서 설명한다.

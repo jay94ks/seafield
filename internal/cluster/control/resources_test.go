@@ -18,7 +18,7 @@ import (
 
 func TestResourceCheckpointLargeTypedRestoreAndTenantAuthority(t *testing.T) {
 	owner, anchor := [32]byte{81}, [32]byte{82}
-	p := Policy{Cluster: [32]byte{71}, BootstrapKey: anchor, TrustRoot: owner, Genesis: config.Peer{ID: "node-a", Key: hex.EncodeToString(owner[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
+	p := Policy{Cluster: [32]byte{71}, BootstrapKey: anchor, TrustRoot: owner, Genesis: config.Peer{ID: "node-a", Name: "node-a", Key: hex.EncodeToString(owner[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
 	catalog, _ := access.New(anchor)
 	catalog, err := catalog.Enroll(anchor, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: anchor, Enabled: true}}})
 	if err != nil {

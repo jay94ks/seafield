@@ -55,6 +55,25 @@ func (a Authority) validate() error {
 	}
 	return nil
 }
+
+// ValidationDetail names why a would not encode, for a person reading a log
+// only (Encode's errors stay the bare ones), or "" when it would.
+func (a Authority) ValidationDetail() string {
+	if _, err := a.Encode(); err == nil {
+		return ""
+	} else if detail := network.RestoreDetail(a.book.Checkpoint()); detail != "" {
+		return "address book: " + detail
+	} else if why := a.archivesWhy(); why != "" {
+		return why
+	} else if a.validate() != nil {
+		return "authority time, cluster or a dhcp/ allocation"
+	} else if _, why := a.referencesSnapshotWhy(); why != "" {
+		return why
+	} else {
+		return err.Error()
+	}
+}
+
 func (a Authority) Encode() ([]byte, error) {
 	if e := a.validateArchives(); e != nil {
 		return nil, e

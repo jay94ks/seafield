@@ -26,7 +26,6 @@ type RegistryReport struct {
 	Observation                                          *RegistryObservation        `json:",omitempty"`
 	Gone                                                 *volumes.Gone               `json:",omitempty"`
 	Budget                                               *tenancy.ReservationClosure `json:",omitempty"`
-	IngressProblem                                       *RegistryIngressProblem     `json:",omitempty"`
 	StartProblem                                         *RegistryStartProblem       `json:",omitempty"`
 	Signature                                            []byte
 }
@@ -59,14 +58,10 @@ func (p Policy) registryReport(s state.State, c state.Command) (RegistryReport, 
 	if err != nil || !d.MemberKey(r.Reporter) {
 		return r, access.ErrDenied
 	}
-	if r.IngressProblem != nil && r.Action != "ingress-problem" && r.Action != "ingress-ok" || r.StartProblem != nil && r.Action != "start-problem" {
+	if r.StartProblem != nil && r.Action != "start-problem" {
 		return r, ErrCatalog
 	}
 	switch r.Action {
-	case "ingress-problem", "ingress-ok":
-		if r.IngressProblem == nil || r.Observation != nil || r.Gone != nil || r.Budget != nil || !r.IngressProblem.valid(r.At) || (r.IngressProblem.Code == "") != (r.Action == "ingress-ok") {
-			return r, ErrCatalog
-		}
 	case "start-problem":
 		if r.StartProblem == nil || r.Observation != nil || r.Gone != nil || r.Budget != nil || !r.StartProblem.valid(r.At) {
 			return r, ErrCatalog
@@ -162,8 +157,8 @@ type RegistryWorkEntry struct {
 }
 
 func (run RegistryRun) Reference() RegistryRunRef {
-	definition, _ := run.Definition.Command()
-	origin, _ := run.Origin.Command()
+	definition, _ := EntryCommand(run.Definition)
+	origin, _ := EntryCommand(run.Origin)
 	var ready *RegistryObservation
 	if run.Ready != nil {
 		copy := *run.Ready
@@ -302,14 +297,6 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 	if !exists {
 		return nil, state.Invalid
 	}
-	if r.IngressProblem != nil {
-		next, code := p.reduceRegistryIngressReport(s, entry, r)
-		if code != state.Applied {
-			return nil, code
-		}
-		book.entries[next.Spec.Key()] = next
-		return p.registryCheckpoint(s, book)
-	}
 	users, err := p.Catalog(s)
 	if err != nil {
 		return nil, state.Invalid
@@ -329,7 +316,7 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 		}
 		row, e := p.registryVolume(v, entry.Spec)
 		if e != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the registry volume is not usable", e)
 		}
 		volumeOwner, _ := row.State.Owner()
 		if volumeOwner.Key != r.Reporter {
@@ -341,18 +328,18 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 		if e = p.registryReserveQuota(s, entry, owner); errors.Is(e, ErrCatalog) {
 			return nil, state.Invalid
 		} else if e != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the registry budget cannot be reserved", e)
 		}
 		var consumer volumes.Consumer
 		row.State, consumer, e = row.State.Acquire(users, entry.Origin.Session.User, row.State.Revision(), registryConsumer(p.Cluster, r.Tenant, r.ID), r.Generation, true)
 		if e != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the registry volume cannot be acquired", e)
 		}
 		row.Grants = append(row.Grants, volumeGrant{consumer, entry.Origin.Session.User})
 		v.entries[volumeKey(entry.Spec.Volume)] = row
 		resources.Quotas, e = resources.Quotas.ReserveRegistry(users, entry.Origin.Session.User, resources.Quotas.Revision(), tenancy.Reservation{Key: entry.Spec.BudgetKey(), Tenant: r.Tenant, Node: entry.Spec.Node, Owner: owner, Need: entry.Spec.Budget})
 		if e != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the registry quota cannot be reserved", e)
 		}
 		budget, _ := resources.Quotas.Reservation(entry.Spec.BudgetKey())
 		entry.Generation = r.Generation
@@ -365,10 +352,10 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 		switch r.Action {
 		case "start-problem":
 			if run.Draining || run.Ready != nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the registry is draining or ready")
 			}
 			if old := run.StartProblem; old != nil && (old.Code == r.StartProblem.Code || old.At > r.StartProblem.At) {
-				return nil, state.ConditionFailed
+				return state.Refuse("the start problem is already recorded or newer")
 			}
 			run.StartProblem = r.StartProblem
 		case "serving":
@@ -377,26 +364,26 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 			}
 			row, ok := v.entries[volumeKey(run.Spec.Volume)]
 			if !ok || row.State.CheckActivation(run.Consumer) != nil || p.canUseFixedVolume(s, users, run.Principal, row) != nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the registry volume is not active for the run or cannot be used")
 			}
 			if run.Ready != nil && r.At < run.Ready.At {
-				return nil, state.ConditionFailed
+				return state.Refuse("the ready report is older than the recorded one")
 			}
 			run.Ready = r.Observation
 			run.StartProblem = nil
 		case "drain":
 			if held, err := p.RegistryMaintenancePending(s, entry.Spec.Tenant, entry.Spec.ID); err != nil || held {
-				return nil, state.ConditionFailed
+				return state.Refuse("registry maintenance is pending")
 			}
 			resources.Quotas, err = resources.Quotas.DrainRegistryOwner(run.Budget.Key, run.Owner, run.Budget.Generation)
 			if err != nil {
-				return nil, state.ConditionFailed
+				return refuseErr("the registry owner cannot drain", err)
 			}
 			run.Budget, _ = resources.Quotas.Reservation(run.Budget.Key)
 			run.Draining = true
 		case "closed":
 			if held, err := p.RegistryImageBuildsPending(s, run.Reference()); err != nil || held {
-				return nil, state.ConditionFailed
+				return state.Refuse("image builds still use the registry")
 			}
 			if !run.Draining || r.Gone.Scope != run.Spec.Volume || r.Gone.Consumer != run.Consumer || r.Budget.Key != run.Budget.Key || r.Budget.Generation != run.Budget.Generation {
 				return nil, state.Forbidden
@@ -407,13 +394,13 @@ func (p Policy) reduceRegistryReport(s state.State, cmd state.Command) (map[stri
 			}
 			row.State, err = row.State.Release(*r.Gone)
 			if err != nil {
-				return nil, state.ConditionFailed
+				return refuseErr("the registry volume cannot be released", err)
 			}
 			row.Grants = slices.DeleteFunc(row.Grants, func(g volumeGrant) bool { return g.Consumer == run.Consumer })
 			v.entries[volumeKey(run.Spec.Volume)] = row
 			resources.Quotas, err = resources.Quotas.ReleaseRegistryOwner(*r.Budget)
 			if err != nil {
-				return nil, state.ConditionFailed
+				return refuseErr("the registry owner cannot be released", err)
 			}
 			entry.Closed = &RegistryClosure{Run: *run, Gone: *r.Gone, Budget: *r.Budget}
 			entry.Active = nil

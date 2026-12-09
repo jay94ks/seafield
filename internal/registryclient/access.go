@@ -66,6 +66,15 @@ func Sanitize(err error) error {
 	if strings.Contains(err.Error(), "server gave HTTP response to HTTPS client") {
 		return &Error{Code: "PLAIN_HTTP"}
 	}
+	// A certificate that does not verify (unknown CA, wrong name, expired)
+	// is the trust, not the network: name it.
+	var verify *tls.CertificateVerificationError
+	var unknown x509.UnknownAuthorityError
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	if errors.As(err, &verify) || errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid) {
+		return &Error{Code: "INVALID_CA"}
+	}
 	// The SDK's localhost ping can join an HTTPS dial failure with our
 	// deliberate rejection of its HTTP fallback. Preserve the actual network
 	// failure instead of letting that secondary AUTH_SCOPE hide it.

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/vishvananda/netlink"
@@ -23,6 +24,14 @@ import (
 )
 
 var ErrKernelOwnership = errors.New("TUN, route or nft ownership/readback mismatch")
+
+// errTunnelDrift marks a readback mismatch where an owned TUN is still this
+// owner's but one of its own pieces (an address, route, host rule or route,
+// selector, nft table, MTU or up flag) is missing or left over. Apply writes
+// every piece again, so AppliedAbsent plans that repair instead of failing
+// every pass: a host rule lost behind sfcd's back (lab jay2 2026-12-06,
+// "0 rule(s), want 1") kept the managed pass failing after each restart.
+var errTunnelDrift = errors.New("owned piece drifted")
 
 // TunnelSpec is committed input, not a set of host defaults. Addresses are
 // explicit local addresses; Routes are remote overlay prefixes through TUN.
@@ -41,8 +50,12 @@ type TunnelSpec struct {
 	Routes         []netip.Prefix
 	HostRoutes     []netip.Prefix `json:",omitempty"`
 	HostSources    []netip.Prefix `json:",omitempty"`
-	Lifecycle      schema.Lifecycle
-	RoutePolicy    *PacketRoutePolicy `json:",omitempty"`
+	// BridgeRoutes are the Routes this server added for an open virtual
+	// bridge (WithBridgeRoutes): the other network's pools. Local layout
+	// only, like HostRoutes; the committed source never has them.
+	BridgeRoutes []netip.Prefix `json:",omitempty"`
+	Lifecycle    schema.Lifecycle
+	RoutePolicy  *PacketRoutePolicy `json:",omitempty"`
 }
 
 func DecodeTunnel(value string) (TunnelSpec, error) {
@@ -53,7 +66,7 @@ func DecodeTunnel(value string) (TunnelSpec, error) {
 	if s.RoutePolicy != nil && !s.RoutePolicy.valid(s) {
 		return s, ErrPolicy
 	}
-	if !validHostRoutes(s) {
+	if !validHostRoutes(s) || !validBridgeRoutes(s) {
 		return s, ErrPolicy
 	}
 	for _, list := range [][]netip.Prefix{s.Addresses, s.Routes} {
@@ -126,11 +139,18 @@ func TunnelDeviceName(key string, generation uint64, spec TunnelSpec) (string, e
 func (d *TunnelDriver) parameters(key string, op reconcile.Operation) (TunnelSpec, tunnelIdentity, error) {
 	s, err := DecodeTunnel(op.Target.Spec)
 	if err != nil || d.Owner == "" || s.Owner != d.Owner || key == "" || len(key) > 512 || op.Target.Generation == 0 || !op.Target.Present {
-		return s, tunnelIdentity{}, ErrKernelOwnership
+		return s, tunnelIdentity{}, fmt.Errorf("%w: TUN %s: spec not this owner's or not present (decode %v)", ErrKernelOwnership, key, err)
 	}
-	name := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", d.Owner, key, op.Target.Generation)))
 	full := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%s", d.Owner, key, op.Target.Generation, stableTunnelSpec(s))))
-	return s, tunnelIdentity{fmt.Sprintf("mt%x", name[:6]), fmt.Sprintf("sfc-tun-1:%x", full), fmt.Sprintf("sfc_%x", full)}, nil
+	return s, tunnelIdentity{tunnelLinkName(d.Owner, key, op.Target.Generation), fmt.Sprintf("sfc-tun-1:%x", full), fmt.Sprintf("sfc_%x", full)}, nil
+}
+
+// tunnelLinkName is the TUN device name: the owner, key and generation only,
+// never the spec, so a record whose spec this build cannot decode still
+// names its device.
+func tunnelLinkName(owner, key string, generation uint64) string {
+	name := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", owner, key, generation)))
+	return fmt.Sprintf("mt%x", name[:6])
 }
 
 // stableTunnelSpec is the part of a spec that names its native identity.
@@ -142,7 +162,7 @@ func stableTunnelSpec(s TunnelSpec) string {
 	if s.RoutePolicy == nil {
 		s.Routes = nil
 	}
-	s.HostRoutes, s.HostSources = nil, nil
+	s.HostRoutes, s.HostSources, s.BridgeRoutes = nil, nil, nil
 	raw, _ := json.Marshal(s)
 	return string(raw)
 }
@@ -162,6 +182,15 @@ func missingLink(err error) bool {
 func ownTunnel(link netlink.Link, id tunnelIdentity) bool {
 	tun, ok := link.(*netlink.Tuntap)
 	return ok && tun.Mode == netlink.TUNTAP_MODE_TUN && !tun.NonPersist && link.Attrs().Name == id.name && link.Attrs().Alias == id.alias
+}
+
+// notOwnTunnel says why link is not the TUN id names, for the log.
+func notOwnTunnel(link netlink.Link, id tunnelIdentity) string {
+	tun, ok := link.(*netlink.Tuntap)
+	if !ok {
+		return fmt.Sprintf("device %s is a %s, not a TUN", link.Attrs().Name, link.Type())
+	}
+	return fmt.Sprintf("TUN %s: mode %d, non-persist %v, alias %q want %q", link.Attrs().Name, tun.Mode, tun.NonPersist, link.Attrs().Alias, id.alias)
 }
 func prefixNet(p netip.Prefix) *net.IPNet {
 	return &net.IPNet{IP: net.IP(p.Addr().AsSlice()), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
@@ -190,7 +219,7 @@ func routeState(link netlink.Link, p netip.Prefix, s TunnelSpec) (bool, error) {
 		}
 	}
 	if len(routes) > 1 {
-		return false, ErrKernelOwnership
+		return false, fmt.Errorf("%w: route %s: %d routes in table %d, want one", ErrKernelOwnership, p, len(routes), want.Table)
 	}
 	return len(routes) == 1, nil
 }
@@ -213,14 +242,14 @@ func staleTunnelRoutes(link netlink.Link, s TunnelSpec) ([]netlink.Route, error)
 		p, ok := netip.AddrFromSlice(r.Dst.IP)
 		ones, _ := r.Dst.Mask.Size()
 		if !ok {
-			return nil, ErrKernelOwnership
+			return nil, fmt.Errorf("%w: %s: route %s has no address", ErrKernelOwnership, link.Attrs().Name, r.String())
 		}
 		prefix := netip.PrefixFrom(p.Unmap(), ones)
 		if slices.Contains(s.Routes, prefix) {
 			continue
 		}
 		if !sameRoute(r, routeFor(link, prefix, s)) {
-			return nil, ErrKernelOwnership
+			return nil, fmt.Errorf("%w: %s: foreign route %s in table %d", ErrKernelOwnership, link.Attrs().Name, r.String(), routeTable(s))
 		}
 		stale = append(stale, r)
 	}
@@ -245,7 +274,7 @@ func pruneTunnelRoutes(link netlink.Link, s TunnelSpec) error {
 func (d *TunnelDriver) attach(key string, id tunnelIdentity, fresh bool) error {
 	if old, ok := d.files[key]; ok {
 		if old.identity != id {
-			return ErrKernelOwnership
+			return fmt.Errorf("%w: TUN %s: held file is %s, want %s", ErrKernelOwnership, key, old.identity.name, id.name)
 		}
 		return nil
 	}
@@ -261,7 +290,7 @@ func (d *TunnelDriver) attach(key string, id tunnelIdentity, fresh bool) error {
 		for _, f := range tun.Fds {
 			_ = f.Close()
 		}
-		return ErrKernelOwnership
+		return fmt.Errorf("%w: TUN %s: %d queues opened, want 1", ErrKernelOwnership, id.name, len(tun.Fds))
 	}
 	if d.files == nil {
 		d.files = make(map[string]tunnelFile)
@@ -339,14 +368,14 @@ func (d *TunnelDriver) run(ctx context.Context, key string, op reconcile.Operati
 		return reconcile.EffectUnknown, err
 	}
 	if err == nil && !ownTunnel(link, id) {
-		return reconcile.EffectUnknown, ErrKernelOwnership
+		return reconcile.EffectUnknown, fmt.Errorf("%w: %s", ErrKernelOwnership, notOwnTunnel(link, id))
 	}
 	selectorRule, selectorGuard, selectorErr := inspectRouteSelector(s, link)
 	if selectorErr != nil {
 		return reconcile.EffectUnknown, selectorErr
 	}
 	if create && op.Kind == reconcile.Apply && link == nil && (selectorRule || selectorGuard) {
-		return reconcile.EffectUnknown, ErrKernelOwnership
+		return reconcile.EffectUnknown, fmt.Errorf("%w: TUN %s is missing but its route selector rule (%v) or guard (%v) is left", ErrKernelOwnership, id.name, selectorRule, selectorGuard)
 	}
 	if op.Kind == reconcile.Remove {
 		if _, _, firewallErr := lookupTunnelFirewallEither(s, id); firewallErr != nil {
@@ -372,7 +401,7 @@ func (d *TunnelDriver) run(ctx context.Context, key string, op reconcile.Operati
 					found = found || sameRoute(r, hostRouteFor(link, p, s))
 				}
 				if !found {
-					return reconcile.EffectUnknown, ErrKernelOwnership
+					return reconcile.EffectUnknown, fmt.Errorf("%w: %s: foreign route %s before removal", ErrKernelOwnership, id.name, r.String())
 				}
 			}
 			if err = netlink.LinkDel(link); err != nil {
@@ -487,16 +516,25 @@ func (d *TunnelDriver) inspect(s TunnelSpec, id tunnelIdentity, kind reconcile.K
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
-	if !ownTunnel(link, id) || link.Attrs().MTU != s.MTU || link.Attrs().Flags&net.FlagUp == 0 || kind != reconcile.Apply {
-		return reconcile.EffectUnknown, ErrKernelOwnership
+	if !ownTunnel(link, id) {
+		return reconcile.EffectUnknown, fmt.Errorf("%w: %s", ErrKernelOwnership, notOwnTunnel(link, id))
+	}
+	if kind != reconcile.Apply {
+		return reconcile.EffectUnknown, fmt.Errorf("%w: TUN %s: operation %v", ErrKernelOwnership, id.name, kind)
+	}
+	if link.Attrs().MTU != s.MTU || link.Attrs().Flags&net.FlagUp == 0 {
+		return reconcile.EffectUnknown, fmt.Errorf("%w: %w: TUN %s: mtu %d want %d, up %v", ErrKernelOwnership, errTunnelDrift, id.name, link.Attrs().MTU, s.MTU, link.Attrs().Flags&net.FlagUp != 0)
 	}
 	if hasRouteSelector(s) {
 		if err := routeSourceValidation(s, id, false); err != nil {
 			return reconcile.EffectUnknown, err
 		}
 		rule, guard, selectorErr := inspectRouteSelector(s, link)
-		if selectorErr != nil || !rule || !guard {
+		if selectorErr != nil {
 			return reconcile.EffectUnknown, errors.Join(selectorErr, ErrKernelOwnership)
+		}
+		if !rule || !guard {
+			return reconcile.EffectUnknown, fmt.Errorf("%w: %w: TUN %s: route selector rule %v, guard %v", ErrKernelOwnership, errTunnelDrift, id.name, rule, guard)
 		}
 	}
 	addresses, err := netlink.AddrList(link, netlink.FAMILY_ALL)
@@ -509,7 +547,7 @@ func (d *TunnelDriver) inspect(s TunnelSpec, id tunnelIdentity, kind reconcile.K
 			found = found || a.IPNet.String() == prefixNet(p).String()
 		}
 		if !found {
-			return reconcile.EffectUnknown, ErrKernelOwnership
+			return reconcile.EffectUnknown, fmt.Errorf("%w: %w: TUN %s: address %s missing", ErrKernelOwnership, errTunnelDrift, id.name, p)
 		}
 	}
 	for _, a := range addresses {
@@ -518,24 +556,38 @@ func (d *TunnelDriver) inspect(s TunnelSpec, id tunnelIdentity, kind reconcile.K
 			found = found || a.IPNet.String() == prefixNet(p).String()
 		}
 		if !found {
-			return reconcile.EffectUnknown, ErrKernelOwnership
+			return reconcile.EffectUnknown, fmt.Errorf("%w: TUN %s: foreign address %s", ErrKernelOwnership, id.name, a.IPNet)
 		}
 	}
+	// Each readback failure says what differs: a bare mismatch after a
+	// restart left the lab guessing which part of the TUN was off.
 	for _, p := range s.Routes {
 		present, err := routeState(link, p, s)
-		if err != nil || !present {
+		if err != nil {
 			return reconcile.EffectUnknown, errors.Join(err, ErrKernelOwnership)
 		}
+		if !present {
+			return reconcile.EffectUnknown, fmt.Errorf("%w: %w: TUN %s: route %s missing from table %d", ErrKernelOwnership, errTunnelDrift, id.name, p, routeTable(s))
+		}
 	}
-	if stale, err := staleTunnelRoutes(link, s); err != nil || len(stale) != 0 {
+	stale, err := staleTunnelRoutes(link, s)
+	if err != nil {
 		return reconcile.EffectUnknown, errors.Join(err, ErrKernelOwnership)
 	}
-	if exact, err := inspectHostRoutes(link, s); err != nil || !exact {
+	if len(stale) != 0 {
+		return reconcile.EffectUnknown, fmt.Errorf("%w: %w: TUN %s: %d route(s) the spec no longer has, first %s", ErrKernelOwnership, errTunnelDrift, id.name, len(stale), stale[0].Dst)
+	}
+	if err = hostRoutesDiffer(link, s); errors.Is(err, errHostRoutesDiffer) {
+		return reconcile.EffectUnknown, fmt.Errorf("TUN %s: %w", id.name, err)
+	} else if err != nil {
 		return reconcile.EffectUnknown, errors.Join(err, ErrKernelOwnership)
 	}
 	present, err := inspectTunnelFirewall(s, id)
-	if err != nil || !present {
+	if err != nil {
 		return reconcile.EffectUnknown, errors.Join(err, ErrKernelOwnership)
+	}
+	if !present {
+		return reconcile.EffectUnknown, fmt.Errorf("%w: %w: TUN %s: nft table %s missing", ErrKernelOwnership, errTunnelDrift, id.name, id.table)
 	}
 	return reconcile.EffectApplied, nil
 }
@@ -558,11 +610,19 @@ func (d *TunnelDriver) AppliedAbsent(ctx context.Context, key string, resource r
 	link, err := netlink.LinkByName(id.name)
 	if err == nil {
 		if !ownTunnel(link, id) {
-			return false, ErrKernelOwnership
+			return false, fmt.Errorf("%w: %s", ErrKernelOwnership, notOwnTunnel(link, id))
 		}
 		outcome, err := d.inspect(s, id, reconcile.Apply)
+		if errors.Is(err, errTunnelDrift) {
+			// Still this owner's TUN with one of its own pieces gone or
+			// left over: the applied effect is (partly) lost, and the
+			// restored Apply writes every piece again. Foreign state
+			// stays an error.
+			logsub.Warnf(logsub.Network, "TUN %s: restoring the applied state: %v", id.name, err)
+			return true, nil
+		}
 		if err != nil || outcome != reconcile.EffectApplied {
-			return false, errors.Join(err, ErrKernelOwnership)
+			return false, errors.Join(err, fmt.Errorf("%w: TUN %s: inspect outcome %v", ErrKernelOwnership, id.name, outcome))
 		}
 		return false, nil
 	}
@@ -570,11 +630,20 @@ func (d *TunnelDriver) AppliedAbsent(ctx context.Context, key string, resource r
 		return false, err
 	}
 	if _, held := d.files[key]; held {
-		return false, ErrKernelOwnership
+		return false, fmt.Errorf("%w: TUN %s: device gone while its file is held", ErrKernelOwnership, id.name)
 	}
 	outcome, err := d.inspect(s, id, reconcile.Remove)
 	if err != nil || outcome != reconcile.EffectApplied {
-		return false, errors.Join(err, ErrKernelOwnership)
+		// The device is gone but its own nft table or host rules stay:
+		// the device was deleted behind sfcd's back (an operator's ip link
+		// del, or lab 2026-12-07 a start-up sweep). That is drift of an
+		// applied TUN like a lost host rule: the restored Apply makes the
+		// device again and keeps its own leftovers. Anything foreign, and
+		// a route policy's selector, stays an error.
+		if s.RoutePolicy != nil || !ownTunnelLeftovers(s, id) {
+			return false, errors.Join(err, ErrKernelOwnership)
+		}
+		logsub.Warnf(logsub.Network, "TUN %s: the device is gone while its own firewall or rules stay; restoring the applied state", id.name)
 	}
 	for _, prefix := range s.Routes {
 		rows, err := netlink.RouteListFiltered(netlink.FAMILY_ALL, &netlink.Route{Dst: prefixNet(prefix), Table: routeTable(s)}, netlink.RT_FILTER_DST|netlink.RT_FILTER_TABLE)
@@ -583,6 +652,20 @@ func (d *TunnelDriver) AppliedAbsent(ctx context.Context, key string, resource r
 		}
 	}
 	return true, ctx.Err()
+}
+
+// ownTunnelLeftovers: what a TUN leaves when only its device is deleted (its
+// nft table, its host rules) is exactly this owner's, and no route selector
+// remains.
+func ownTunnelLeftovers(s TunnelSpec, id tunnelIdentity) bool {
+	if _, _, err := lookupTunnelFirewallEither(s, id); err != nil {
+		return false
+	}
+	if _, err := hostRules(s); err != nil {
+		return false
+	}
+	rule, guard, err := inspectRouteSelector(s, nil)
+	return err == nil && !rule && !guard
 }
 
 func (d *TunnelDriver) PacketIO(key string, r reconcile.Resource) (PacketIO, error) {
@@ -645,6 +728,7 @@ func openTunnelManager(path, owner string, admission *Manager) (*TunnelManager, 
 	if err != nil {
 		return nil, err
 	}
+	j.LogAs(logsub.Network)
 	if admission != nil {
 		if err := admission.enrolTunnel(j, owner); err != nil {
 			_ = j.Close()
@@ -671,7 +755,8 @@ func (m *TunnelManager) Desired(key string, revision, generation uint64, spec *T
 
 // Relayout moves an already recorded Desired (and its pending Apply) to a
 // new local layout of the same committed input: same device identity, same
-// overlay prefixes, only routes moved between the main and host tables. A
+// committed overlay prefixes, only routes moved between the main and host
+// tables or an open virtual bridge's routes added or removed. A
 // server upgraded onto LocalHostRoutes keeps its journal this way instead of
 // refusing the same revision with a different spec.
 func (m *TunnelManager) Relayout(key string, revision, generation uint64, spec TunnelSpec) (bool, error) {
@@ -685,7 +770,9 @@ func (m *TunnelManager) Relayout(key string, revision, generation uint64, spec T
 	return m.journal.Relayout(key, revision, generation, string(b), func(old, next string) bool {
 		a, errA := DecodeTunnel(old)
 		c, errC := DecodeTunnel(next)
-		return errA == nil && errC == nil && a.RoutePolicy == nil && c.RoutePolicy == nil && stableTunnelSpec(a) == stableTunnelSpec(c) && slices.Equal(a.Overlay(), c.Overlay())
+		// the same committed input: only the local layout (host tables,
+		// an open virtual bridge's routes) differs
+		return errA == nil && errC == nil && a.RoutePolicy == nil && c.RoutePolicy == nil && stableTunnelSpec(a) == stableTunnelSpec(c) && slices.Equal(a.CommittedLayout().Overlay(), c.CommittedLayout().Overlay())
 	})
 }
 

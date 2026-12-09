@@ -37,7 +37,7 @@ func TestProviderAccountsFeaturesAndSealing(t *testing.T) {
 	put(0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderVPSOwned, ProviderDNS}, Credential: providerCredential(t, f, "hs", token)}, state.Invalid)
 	put(0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: nil, Credential: providerCredential(t, f, "hs", token)}, state.Invalid)
 	put(0, ProviderAccountPut{Name: "hs", Vendor: "nope", Features: []string{ProviderDNS}, Credential: providerCredential(t, f, "hs", token)}, state.Invalid)
-	put(0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}}, state.ConditionFailed) // a new account needs a key
+	put(0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}}, state.NotMet) // a new account needs a key
 	// A key sealed by a non-voter is refused.
 	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "hs")
 	bySomeone, _ := vps.Seal(f.p.Cluster, "hs", fmt.Sprintf("user-%d", f.next+1), token, key, f.manager)
@@ -70,7 +70,7 @@ func TestProviderAccountsFeaturesAndSealing(t *testing.T) {
 	put(1, ProviderAccountPut{Name: "le", Vendor: "letsencrypt", Features: []string{ProviderACME}, Credential: providerCredential(t, f, "le", acme), ACME: &ProviderACMEInfo{Email: "ops@example.com", AgreedAt: 5}}, state.Applied)
 	put(2, ProviderAccountPut{Name: "le", Vendor: "letsencrypt", Features: []string{ProviderACME}, ACME: &ProviderACMEInfo{Email: "ops@example.com", AccountURL: "http://acme.example/acct/1", AgreedAt: 5}}, state.Invalid)
 	put(2, ProviderAccountPut{Name: "le", Vendor: "letsencrypt", Features: []string{ProviderACME}, ACME: &ProviderACMEInfo{Email: "ops@example.com", AccountURL: "https://acme.example/acct/1", AgreedAt: 5}}, state.Applied)
-	put(3, ProviderAccountPut{Name: "le", Vendor: "letsencrypt-staging", Features: []string{ProviderACME}}, state.ConditionFailed) // the vendor never changes
+	put(3, ProviderAccountPut{Name: "le", Vendor: "letsencrypt-staging", Features: []string{ProviderACME}}, state.NotMet) // the vendor never changes
 	c, _ := f.p.ProviderAccounts(f.s)
 	a, _ := c.Account("le")
 	k, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "le")
@@ -89,7 +89,7 @@ func TestProviderAccountsWebUsesGuardRemoval(t *testing.T) {
 	f.apply("admin", MarkProviderUseAction, 1, bad, state.Invalid)
 	bad = use
 	bad.Account = "nope"
-	f.apply("admin", MarkProviderUseAction, 1, bad, state.ConditionFailed)
+	f.apply("admin", MarkProviderUseAction, 1, bad, state.NotMet)
 	f.apply("admin", MarkProviderUseAction, 1, use, state.Applied)
 	f.apply("admin", MarkProviderUseAction, 2, use, state.Applied) // marking again is a no-op
 	c, _ := f.p.ProviderAccounts(f.s)
@@ -97,15 +97,15 @@ func TestProviderAccountsWebUsesGuardRemoval(t *testing.T) {
 		t.Fatal("uses", c.Uses)
 	}
 	// The feature cannot be turned off, nor the account removed, while used.
-	f.apply("admin", PutProviderAccountAction, 3, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderVPSOwned}}, state.ConditionFailed)
-	f.apply("admin", RemoveProviderAccountAction, 3, ProviderAccountSelection{Name: "hs"}, state.ConditionFailed)
+	f.apply("admin", PutProviderAccountAction, 3, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderVPSOwned}}, state.NotMet)
+	f.apply("admin", RemoveProviderAccountAction, 3, ProviderAccountSelection{Name: "hs"}, state.NotMet)
 	// An owned server holds vps-owned the same way.
 	f.apply("admin", AttachOwnedVPSAction, 0, OwnedVPSAttach{Name: "edge-1", Account: "hs", InstanceID: "101", Install: OwnedInstallManual, Port: 8010}, state.Applied)
-	f.apply("admin", PutProviderAccountAction, 3, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}}, state.ConditionFailed)
+	f.apply("admin", PutProviderAccountAction, 3, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}}, state.NotMet)
 	f.apply("admin", UnmarkProviderUseAction, 3, use, state.Applied)
 	f.apply("admin", UnmarkProviderUseAction, 4, use, state.Applied) // idempotent
 	f.apply("admin", PutProviderAccountAction, 5, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderVPSOwned}}, state.Applied)
-	f.apply("admin", RemoveProviderAccountAction, 6, ProviderAccountSelection{Name: "hs"}, state.ConditionFailed)
+	f.apply("admin", RemoveProviderAccountAction, 6, ProviderAccountSelection{Name: "hs"}, state.NotMet)
 	f.apply("admin", DetachOwnedVPSAction, 1, OwnedVPSSelection{Name: "edge-1"}, state.Applied)
 	f.apply("admin", RemoveProviderAccountAction, 6, ProviderAccountSelection{Name: "hs"}, state.Applied)
 	if c, _ := f.p.ProviderAccounts(f.s); len(c.Accounts) != 0 || c.Revision != 7 {
@@ -119,7 +119,7 @@ func TestProviderAccountsLimit(t *testing.T) {
 		name := fmt.Sprintf("a%d", i)
 		f.apply("admin", PutProviderAccountAction, uint64(i), ProviderAccountPut{Name: name, Vendor: "iwinv", Features: []string{ProviderVPSManaged}, Credential: providerCredential(t, f, name, vps.Credential{AccessKey: "K"})}, state.Applied)
 	}
-	f.apply("admin", PutProviderAccountAction, MaxProviderAccounts, ProviderAccountPut{Name: "extra", Vendor: "iwinv", Features: []string{ProviderVPSManaged}, Credential: providerCredential(t, f, "extra", vps.Credential{AccessKey: "K"})}, state.ConditionFailed)
+	f.apply("admin", PutProviderAccountAction, MaxProviderAccounts, ProviderAccountPut{Name: "extra", Vendor: "iwinv", Features: []string{ProviderVPSManaged}, Credential: providerCredential(t, f, "extra", vps.Credential{AccessKey: "K"})}, state.NotMet)
 }
 
 func TestProviderKeyBorrowNeedsAnExplicitCredential(t *testing.T) {

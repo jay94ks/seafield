@@ -45,8 +45,8 @@ func (p Policy) authorizeBridgeChange(c access.Catalog, op UserOperation) error 
 	return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, access.ManageNetwork, "")
 }
 
-// changeBridge applies the three bridge actions. None has a native effect
-// yet: an open bridge carries no packets until the packet plan follows it.
+// changeBridge applies the three bridge actions. The packet plan follows the
+// open bridges (tenancy.Networks.OpenBridgePackets).
 func (p Policy) changeBridge(c access.Catalog, r Resources, op UserOperation) (tenancy.Networks, error) {
 	change := op.Change
 	if change.Action == "create-virtual-bridge" {

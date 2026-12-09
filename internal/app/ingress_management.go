@@ -27,31 +27,18 @@ func (r *Runtime) applyIngressBlocks(ctx context.Context, v cluster.View) error 
 	if err != nil {
 		return err
 	}
-	users, err := r.controlPolicy.Catalog(v.State)
-	if err != nil {
-		return err
-	}
+	// Tenant hosts are the ingress tree's host points (tree_router.go).
 	certificates, err := r.controlPolicy.Certificates(v.State)
 	if err != nil {
-		return err
-	}
-	// Tenant hosts come from domain owners and approved hosts
-	// (devel/design/tenant-domains.md).
-	for _, tenant := range users.Tenants() {
-		if err = r.ingress.SetTenantPolicy(tenant.ID, control.TenantHostPolicy(certificates, users, tenant.ID)); err != nil {
-			return err
-		}
-	}
-	if err = r.ingress.SetTenantPolicy(deployment.ClusterAppTenant, book.ClusterAppHostPolicy()); err != nil {
 		return err
 	}
 	responder := ""
 	if certificates.ACMEResponder != nil {
 		responder = certificates.ACMEResponder.Address
 	}
-	domains := slices.Clone(certificates.Domains)
+	domains := certificates.Domains()
 	covers := func(host string) bool {
-		return slices.ContainsFunc(domains, func(d certstore.Domain) bool { return certstore.DomainCovers(d.Name, host) })
+		return slices.ContainsFunc(domains, func(d string) bool { return certstore.DomainCovers(d, host) })
 	}
 	if err = r.ingress.SetACMEResponder(responder, covers); err != nil {
 		return err
@@ -66,10 +53,13 @@ func (r *Runtime) applyIngressBlocks(ctx context.Context, v cluster.View) error 
 	if err != nil {
 		return err
 	}
-	r.ingress.SetTrafficHolds(owned.TrafficHolds())
+	r.ingress.SetTrafficHolds(owned.TrafficHolds(r.controlPolicy.Cluster))
 	if gateways, found := book.NodeGateways(r.Engine().ObservedNodeID()); found {
 		return r.ingress.UpdateGateways(ctx, gateways.Configuration, gateways.Revision)
 	}
+	// No cluster record: node.yaml's gateways are the ones this node
+	// serves, so sockets kept for others can go now.
+	r.ingress.SettleGateways()
 	return nil
 }
 
@@ -105,8 +95,14 @@ func (r *Runtime) observeIngressOwner(ctx context.Context, read control.IngressR
 		}
 		if check := read.Query.Check; check != nil {
 			desired := control.MergeNodeGateways(gateway.Configuration, check.External, check.Local)
-			if ingress.ValidateLocalGateways(desired) != nil {
-				page.GatewayCheckError = "Invalid: INGRESS_ADDRESS_OR_CONFIGURATION_INVALID"
+			if err := ingress.ValidateLocalGateways(desired); err != nil {
+				// Say which gateway and field is wrong (lab R1: a bare
+				// "invalid" left the person guessing).
+				why := err.Error()
+				if len(why) > 300 {
+					why = why[:300]
+				}
+				page.GatewayCheckError = "Invalid: INGRESS_ADDRESS_OR_CONFIGURATION_INVALID: " + why
 				return page, nil
 			}
 			evidence := control.NodeGatewaysEvidence{Cluster: r.controlPolicy.Cluster, Reporter: r.Identity.Public, Node: check.Node, Request: check.Request, User: read.Session.User, Key: read.Session.Key, Epoch: view.State.ModuleEpoch(), Expected: check.Expected, At: time.Now().Unix(), Previous: ingress.NormalizeGatewayConfiguration(gateway.Configuration), Configuration: desired}
@@ -303,7 +299,7 @@ func (r *Runtime) readIngresses(ctx context.Context, read control.IngressRead) (
 	if err != nil {
 		return page, err
 	}
-	if read.Query.Part == "history" || read.Query.Part == "cluster-app-routes" {
+	if read.Query.Part == "history" {
 		return page, nil
 	}
 	if len(page.Mappings) == 0 && read.Query.Node != "" && len(page.Nodes) == 1 {

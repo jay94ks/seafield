@@ -90,7 +90,6 @@ blocks 조회는 원 Revision/Removed/Active/TargetMissing을 보여 준다. `--
 |---|---|---|
 | `ingress gateways show NODE` | `ingresses` / `gateways` | 현재 시스템 관리자. 파일/클러스터 목표와 실제 적용 revision·오류 |
 | `ingress gateways set NODE -f gateways.yaml` | `set-node-gateways` | `{Node,External?,Local?}`. 하나 이상 지정, `Evidence`는 사용자가 입력하지 않음 |
-| `ingress balance APP ROUTE -f balance.yaml` | `set-ingress-balance` | `{Tenant,App,Route,Balance}`. 해당 tenant의 현재 Network 관리 권한 |
 | `ingress drain\|undrain APP [--node NODE] [--grace 30s]` | `drain-ingress` / `undrain-ingress` | `{Tenant,App,Node?,DrainSeconds?}`. node 생략은 앱 전체 |
 | `ingress history [--app APP] [--node NODE] [--all]` | `ingresses` / `history` | 현재 Read 범위의 공개 변경 이력 |
 

@@ -321,34 +321,61 @@ func (h *hostinger) ListDomains(ctx context.Context) ([]Domain, error) {
 		if d.Domain == "" {
 			continue
 		}
-		name := strings.ToLower(strings.TrimSuffix(d.Domain, "."))
-		dom := Domain{Name: name}
-		if d.Status == "active" {
-			var det struct {
-				NameServers map[string]string `json:"name_servers"`
-			}
-			if err := h.call(ctx, "DomainNameServers", http.MethodGet, "/api/domains/v1/portfolio/"+url.PathEscape(name), nil, &det); err != nil {
-				return nil, err
-			}
-			dom.HasZone = len(det.NameServers) > 0
-			var ns []string
-			for _, v := range det.NameServers {
-				if v == "" {
-					continue
-				}
-				ns = append(ns, v)
-				if !hostingerNS.MatchString(v) {
-					dom.HasZone = false
-				}
-			}
-			sort.Strings(ns)
-			h.log.Add(provlog.Entry{Provider: "dns:hostinger", Conn: h.conn, Op: "ListDomains", Msg: "zone check",
-				Attrs: map[string]string{"domain": name, "status": d.Status, "nameservers": strings.Join(ns, ","), "hasZone": strconv.FormatBool(dom.HasZone)}})
+		dom, err := h.domainOf(ctx, "ListDomains", d)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, dom)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// LookupDomain is ListDomains for one domain: the portfolio once, and the
+// name servers of that domain only.
+func (h *hostinger) LookupDomain(ctx context.Context, name string) (Domain, bool, error) {
+	ds, err := h.portfolio(ctx, "LookupDomain")
+	if err != nil {
+		return Domain{}, false, err
+	}
+	for _, d := range ds {
+		if strings.ToLower(strings.TrimSuffix(d.Domain, ".")) == name {
+			dom, err := h.domainOf(ctx, "LookupDomain", d)
+			return dom, err == nil, err
+		}
+	}
+	return Domain{}, false, nil
+}
+
+// domainOf reads an active domain's name servers to tell whether its zone
+// is here.
+func (h *hostinger) domainOf(ctx context.Context, op string, d hostingerDomain) (Domain, error) {
+	name := strings.ToLower(strings.TrimSuffix(d.Domain, "."))
+	dom := Domain{Name: name}
+	if d.Status != "active" {
+		return dom, nil
+	}
+	var det struct {
+		NameServers map[string]string `json:"name_servers"`
+	}
+	if err := h.call(ctx, "DomainNameServers", http.MethodGet, "/api/domains/v1/portfolio/"+url.PathEscape(name), nil, &det); err != nil {
+		return Domain{}, err
+	}
+	dom.HasZone = len(det.NameServers) > 0
+	var ns []string
+	for _, v := range det.NameServers {
+		if v == "" {
+			continue
+		}
+		ns = append(ns, v)
+		if !hostingerNS.MatchString(v) {
+			dom.HasZone = false
+		}
+	}
+	sort.Strings(ns)
+	h.log.Add(provlog.Entry{Provider: "dns:hostinger", Conn: h.conn, Op: op, Msg: "zone check",
+		Attrs: map[string]string{"domain": name, "status": d.Status, "nameservers": strings.Join(ns, ","), "hasZone": strconv.FormatBool(dom.HasZone)}})
+	return dom, nil
 }
 
 type hostingerRecord struct {

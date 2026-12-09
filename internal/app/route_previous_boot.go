@@ -17,7 +17,7 @@ type routeAbsenceReader interface {
 	RouteAbsent(context.Context, string, reconcile.Resource) (bool, error)
 }
 
-// Called under routeMu after syncing the current policy's permanent fence.
+// Called under routes.mu after syncing the current policy's permanent fence.
 // observedBoot is read from the actual kernel by advanceRouteOwner. Tests
 // inject it as an OS fact; no wire/request parameter supplies this evidence.
 func (r *Runtime) retirePreviousBootRoute(ctx context.Context, ref services.ReferenceConsumer, record *routeOwnerRecord, core services.RouteRuntime, observedBoot [32]byte, native routeAbsenceReader) (services.RouteRuntime, error) {

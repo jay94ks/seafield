@@ -202,8 +202,16 @@ func TestCheckpointGroupsLargeCollections(t *testing.T) {
 	if err != nil || result.Code != state.Applied {
 		t.Fatal(result, err)
 	}
+	storedRefsRead.put(state.ObjectsMark{}, AppsKey, nil) // forget
 	if got, _, err := readCheckpoint(s, AppsKey, p.Cluster, p.TrustRoot); err != nil || !bytes.Equal(got, raw) {
 		t.Fatal("grouped round trip", err)
+	}
+	// The checked read filled the refs a reduction of this state asks for,
+	// with the same set the walk without record blobs finds.
+	read, ok := storedRefsRead.get(s.ObjectsMark(AppsKey), AppsKey)
+	walked, err := storedRefsUncached(s, AppsKey)
+	if !ok || err != nil || len(walked) < 3 || !maps.Equal(read, walked) {
+		t.Fatal("refs from the grouped read", ok, err, len(read), len(walked))
 	}
 	next := book(1000, true)
 	writes, code = writeCheckpoint(s, AppsKey, p.Cluster, p.TrustRoot, 2, next)

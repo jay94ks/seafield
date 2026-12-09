@@ -34,6 +34,9 @@ type ctr struct {
 	// dnsMode and dnsServers are the embedded DNS upstreams (purpose 39).
 	dnsMode    string
 	dnsServers []string
+	// mountIDs are the IDs sfed gives each volume mount at create, by
+	// target; Mount and Unmount of an sfc volume carry them.
+	mountIDs map[string]string
 }
 
 // LogLine is one line of a container's output.
@@ -121,7 +124,23 @@ func (e *Engine) containerCreate(w http.ResponseWriter, r *http.Request, _ []str
 		return
 	}
 	mergeImageConfig(req.Config, img)
+	mountIDs := map[string]string{}
 	for _, m := range req.HostConfig.Mounts {
+		if e.sfcMount(m) {
+			var labels, opts map[string]string
+			if m.VolumeOptions != nil {
+				labels = m.VolumeOptions.Labels
+				if m.VolumeOptions.DriverConfig != nil {
+					opts = m.VolumeOptions.DriverConfig.Options
+				}
+			}
+			if _, err := e.createSFCVolume(m.Source, labels, opts); err != nil {
+				writeError(w, refusalStatus(err), err.Error())
+				return
+			}
+			mountIDs[m.Target] = newID()
+			continue
+		}
 		if m.Type == mount.TypeVolume && m.Source != "" && e.volumes[m.Source] == nil {
 			if _, err := e.createVolume(m.Source, "local", nil, nil); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
@@ -129,11 +148,16 @@ func (e *Engine) containerCreate(w http.ResponseWriter, r *http.Request, _ []str
 			}
 		}
 	}
+	// Asking sfcd released e.mu; the name may be taken meanwhile.
+	if len(mountIDs) > 0 && name != "" && e.lookupContainer(name) != nil && e.lookupContainer(name).Name == "/"+name {
+		writeError(w, http.StatusConflict, fmt.Sprintf("Conflict. The container name %q is already in use", "/"+name))
+		return
+	}
 	id := newID()
 	if name == "" {
 		name = id[:12]
 	}
-	c := &ctr{ID: id, Name: "/" + name, Created: time.Now().UTC(), Config: req.Config, HostConfig: req.HostConfig, State: container.State{Status: container.StateCreated}, Networks: map[string]*apinetwork.EndpointSettings{}}
+	c := &ctr{ID: id, Name: "/" + name, Created: time.Now().UTC(), Config: req.Config, HostConfig: req.HostConfig, State: container.State{Status: container.StateCreated}, Networks: map[string]*apinetwork.EndpointSettings{}, mountIDs: mountIDs}
 	mode := string(req.HostConfig.NetworkMode)
 	if req.NetworkingConfig != nil {
 		for n, s := range req.NetworkingConfig.EndpointsConfig {
@@ -238,7 +262,7 @@ func (e *Engine) mountsOf(c *ctr) []container.MountPoint {
 		if m.Type == mount.TypeVolume {
 			mp.Name, mp.Driver = m.Source, "local"
 			if v := e.volumes[m.Source]; v != nil {
-				mp.Source = v.Mountpoint
+				mp.Source, mp.Driver = v.Mountpoint, v.Driver
 			}
 		}
 		out = append(out, mp)
@@ -315,12 +339,38 @@ func (e *Engine) run(c *ctr) error {
 		}
 		pid = c.sandbox.pid()
 	}
+	if err := e.mountSFCVolumes(c); err != nil {
+		e.stopSandbox(c)
+		return err
+	}
+	if err := e.hookJoin(c, nil); err != nil {
+		e.unmountSFCVolumes(c)
+		e.stopSandbox(c)
+		return err
+	}
 	c.State = container.State{Status: container.StateRunning, Running: true, Pid: pid, StartedAt: stamp(time.Now()), FinishedAt: "0001-01-01T00:00:00Z"}
 	if c.Config.Healthcheck != nil && len(c.Config.Healthcheck.Test) > 0 && c.Config.Healthcheck.Test[0] != "NONE" {
 		c.State.Health = &container.Health{Status: container.Healthy}
 	}
+	// sfed connects the container's networks before it reports start, and
+	// disconnects them after die (network events carry its org.sfc.* labels).
+	e.emitNetworks(c, "connect")
 	e.emit("container", "start", c.ID, c.attributes())
 	return nil
+}
+
+// emitNetworks emits one network event per network c is on, by name.
+func (e *Engine) emitNetworks(c *ctr, action string) {
+	names := make([]string, 0, len(c.Networks))
+	for name := range c.Networks {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if n := e.lookupNetwork(name); n != nil {
+			e.emit("network", action, n.ID, networkAttrs(c, n))
+		}
+	}
 }
 
 // exit marks c exited with code. The caller holds e.mu.
@@ -329,13 +379,16 @@ func (e *Engine) exit(c *ctr, code int, oom bool) {
 		return
 	}
 	e.endExecs(c)
+	e.hookLeave(c, nil)
 	e.stopSandbox(c)
+	e.unmountSFCVolumes(c)
 	c.State.Status, c.State.Running, c.State.Paused, c.State.Pid = container.StateExited, false, false, 0
 	c.State.ExitCode, c.State.OOMKilled, c.State.FinishedAt = code, oom, stamp(time.Now())
 	c.State.Health = nil
 	attrs := c.attributes()
 	attrs["exitCode"] = strconv.Itoa(code)
 	e.emit("container", "die", c.ID, attrs)
+	e.emitNetworks(c, "disconnect")
 	for _, ch := range c.waiters {
 		close(ch)
 	}
@@ -663,6 +716,45 @@ func (e *Engine) SetHealth(ref string, status container.HealthStatus) error {
 	}
 	c.State.Health = &container.Health{Status: status}
 	e.emit("container", "health_status: "+string(status), c.ID, c.attributes())
+	return nil
+}
+
+// Memory emits seafield.memory for a running container as sfed's cgroup
+// monitor does (patch 0005) when memory.events counters rise: changed names
+// the counters that rose (low, high, max, oom, oom_kill, oom_group_kill)
+// and counters holds every counter's value now.
+func (e *Engine) Memory(ref string, changed []string, counters map[string]uint64) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.lookupContainer(ref)
+	if c == nil || !c.State.Running || len(changed) == 0 {
+		return fmt.Errorf("no running container %s or nothing changed", ref)
+	}
+	attrs := c.attributes()
+	attrs["changed"] = strings.Join(changed, ",")
+	for k, v := range counters {
+		attrs["memory."+k] = strconv.FormatUint(v, 10)
+	}
+	e.emit("container", "seafield.memory", c.ID, attrs)
+	return nil
+}
+
+// Pressure emits seafield.pressure for a running container as sfed's PSI
+// trigger does: resource is cpu, memory or io, and avg holds the
+// some.avg10, some.avg60, full.avg10 and full.avg60 values it read.
+func (e *Engine) Pressure(ref, resource string, avg map[string]string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.lookupContainer(ref)
+	if c == nil || !c.State.Running || resource != "cpu" && resource != "memory" && resource != "io" {
+		return fmt.Errorf("no running container %s or bad resource %q", ref, resource)
+	}
+	attrs := c.attributes()
+	attrs["resource"] = resource
+	for k, v := range avg {
+		attrs[k] = v
+	}
+	e.emit("container", "seafield.pressure", c.ID, attrs)
 	return nil
 }
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 17:53:06 +0000
-Subject: [PATCH 31/32] helpers: never run modprobe (warn instead), no GPU
+Subject: [PATCH 31/40] helpers: never run modprobe (warn instead), no GPU
  device drivers, refuse userns-remap, rootless and storage drivers other than
  overlay2
 

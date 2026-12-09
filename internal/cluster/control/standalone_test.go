@@ -41,7 +41,7 @@ func standaloneCoreFixture(t *testing.T, lifetime string, serviceLines ...string
 	payload, _ := json.Marshal(AppBegin{Standalone: &d, Tenant: "tenant", App: scope.App, Deployment: "deploy", Upload: "mock-upload", Operation: "run-standalone"})
 	origin := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "standalone-original", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-up", Payload: payload}}
 	origin.Signature = ed25519.Sign(f.admin, OperationBytes(origin))
-	cmd, err := origin.Command()
+	cmd, err := origin.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestStandaloneRemoveBeforePreparationClosesOnlyUnsubmittedInventory(t *test
 			payload, _ := json.Marshal(StandaloneChange{Tenant: "tenant", Name: "debug", Operation: "remove-before-prepare"})
 			op := UserOperation{Schema: 1, Session: f.session, At: 20, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "original-remove", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-remove", Expected: 1, Payload: payload}}
 			op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-			cmd, err := op.Command()
+			cmd, err := op.SignedCommand()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -257,7 +257,7 @@ func TestStandaloneRemoveBeforePreparationClosesOnlyUnsubmittedInventory(t *test
 			}
 			want := state.Applied
 			if dispatched {
-				want = state.ConditionFailed
+				want = state.NotMet
 			}
 			applyRestartCore(t, f, cmd, want)
 			a, _ = f.p.Apps(f.s)
@@ -283,7 +283,7 @@ func TestStandalonePinPreservesInventoryAndInternalScope(t *testing.T) {
 	payload, _ := json.Marshal(StandaloneChange{Tenant: "tenant", Name: "debug", NewName: "kept", Operation: "pin-original"})
 	op := UserOperation{Schema: 1, Session: f.session, At: 10, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "pin-request", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-pin", Expected: 1, Payload: payload}}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,8 +16,9 @@ const walk = (d) => {
       continue;
     }
     if (!/\.tsx?$/.test(f) || f.endsWith('.test.ts')) continue;
-    // 주석 속 예시는 뺀다
-    const text = readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    // 주석 속 예시는 뺀다. 문자열은 먼저 건너뛰고(그 속의 /** 등), // 앞이 :이면 주소(https://)라 주석으로 보지 않는다.
+    // JSX 글자 속 https://… 줄 뒤쪽의 tr()도 검사에 들어간다.
+    const text = readFileSync(p, 'utf8').replace(/('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g, (m, str) => str ?? '');
     for (const m of text.matchAll(/\btr\(\s*'((?:\\.|[^'\\])*)'/g)) {
       const key = m[1].replace(/\\(.)/g, (_, c) => (c === 'n' ? '\n' : c));
       if (!used.has(key)) used.set(key, p.slice(root.length));

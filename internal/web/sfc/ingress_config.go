@@ -2,20 +2,14 @@
 
 package sfc
 
-// REQ-62~65 actions: gateway settings, balance changes, instance drain.
+// REQ-62~65 actions: gateway settings, instance drain.
 // Payloads are sfcd's control types (fake_ingress_operations_real.go);
 // the change history is `ingresses` Part history.
 
 const (
-	ActionSetNodeGateways   = "set-node-gateways"
-	ActionSetIngressBalance = "set-ingress-balance"
-	ActionDrainIngress      = "drain-ingress"
-	ActionUndrainIngress    = "undrain-ingress"
-	// Cluster app routes (control.ClusterAppRouteRecord): the web UI's own
-	// ingress routes, a cluster setting with no tenant; Part
-	// "cluster-app-routes" reads them (system administrators).
-	ActionPutClusterAppRoute    = "put-cluster-app-route"
-	ActionRemoveClusterAppRoute = "remove-cluster-app-route"
+	ActionSetNodeGateways = "set-node-gateways"
+	ActionDrainIngress    = "drain-ingress"
+	ActionUndrainIngress  = "undrain-ingress"
 )
 
 // IngressMatch: one REQ-22 F4 condition. Kind header / cookie / query

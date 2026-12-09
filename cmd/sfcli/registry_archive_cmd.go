@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
@@ -40,7 +41,9 @@ func (r *repeated) String() string     { return strings.Join(*r, ",") }
 func (r *repeated) Set(v string) error { *r = append(*r, v); return nil }
 
 // registryCredential asks sfcd for a credential and checks it is for this
-// registry, repository, actions and session, as `registry login` does.
+// registry, repository, actions and session, as `registry login` does. The
+// session is renewed first when it expires within a minute, so a transfer
+// that outlives it gets a credential for the renewed one.
 func registryCredential(ctx context.Context, s *session, tenant, id, repository string, push bool) (authority string, secret []byte, expires int64, err error) {
 	scope := "repository:" + repository + ":pull"
 	if push {
@@ -50,22 +53,23 @@ func registryCredential(ctx context.Context, s *session, tenant, id, repository 
 	if err != nil {
 		return "", nil, 0, cli.Usagef("%q is not a valid repository", repository)
 	}
-	cred, err := s.Client.RegistryCredential(ctx, s.Target, s.Stored.Session, api.RegistryCredentialQuery{Tenant: tenant, ID: id, Repository: repo, Actions: actions})
+	stored := s.fresh(ctx)
+	cred, err := s.Client.RegistryCredential(ctx, s.Target, stored.Session, api.RegistryCredentialQuery{Tenant: tenant, ID: id, Repository: repo, Actions: actions})
 	if err != nil {
 		clear(cred.Credential)
 		return "", nil, 0, err
 	}
-	if err = checkRegistryCredential(s, cred, tenant, id, repo, actions); err != nil {
+	if err = checkRegistryCredential(s, stored, cred, tenant, id, repo, actions); err != nil {
 		clear(cred.Credential)
 		return "", nil, 0, err
 	}
 	return cred.Authority, cred.Credential, cred.ExpiresAt, nil
 }
 
-func checkRegistryCredential(s *session, reply api.RegistryCredential, tenant, id, repo string, actions []string) error {
+func checkRegistryCredential(s *session, stored userauth.Stored, reply api.RegistryCredential, tenant, id, repo string, actions []string) error {
 	grant, err := registry.ParseLogin(string(reply.Credential), time.Now().Unix())
 	trusted := slices.ContainsFunc(s.Client.Peers, func(p sfcp.Peer) bool { return [32]byte(p.Key) == grant.Issuer })
-	if err != nil || !trusted || grant.Cluster != s.Client.Cluster || grant.Tenant != tenant || grant.Registry != id || grant.Repository != repo || !slices.Equal(grant.Actions, actions) || grant.Authority != reply.Authority || grant.Subject.Session == nil || !bytes.Equal(access.SessionBytes(*grant.Subject.Session), access.SessionBytes(s.Stored.Session)) {
+	if err != nil || !trusted || grant.Cluster != s.Client.Cluster || grant.Tenant != tenant || grant.Registry != id || grant.Repository != repo || !slices.Equal(grant.Actions, actions) || grant.Authority != reply.Authority || grant.Subject.Session == nil || !bytes.Equal(access.SessionBytes(*grant.Subject.Session), access.SessionBytes(stored.Session)) {
 		return errors.New("the server sent a password for another registry, repository or session")
 	}
 	return nil
@@ -145,7 +149,10 @@ func (a *repoAuth) AuthorizationContext(context.Context) (*authn.AuthConfig, err
 		clear(a.secret)
 		a.secret, a.expires = secret, expires
 	}
-	return &authn.AuthConfig{Username: a.r.s.Stored.Username, Password: string(a.secret)}, nil
+	a.r.s.mu.Lock()
+	user := a.r.s.Stored.Username
+	a.r.s.mu.Unlock()
+	return &authn.AuthConfig{Username: user, Password: string(a.secret)}, nil
 }
 
 func (r *registryRemote) close() {

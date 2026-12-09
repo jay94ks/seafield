@@ -34,3 +34,17 @@ func TestVPSStillMemberFollowsMembershipNotPhase(t *testing.T) {
 		}
 	}
 }
+
+func TestRemovedNodeIsGone(t *testing.T) {
+	d := func(phase lifecycle.Phase) nodeDirectory {
+		return nodeDirectory{Members: []membership.Entry{{Peer: config.Peer{ID: "jay1", Voter: true}, Phase: membership.Active}}, Nodes: []membership.NodeView{{Node: lifecycle.Node{Member: lifecycle.Member{ID: "jay1"}, Phase: phase}}}}
+	}
+	for phase, want := range map[lifecycle.Phase]bool{lifecycle.Active: false, lifecycle.Isolated: false, lifecycle.Removing: true, lifecycle.Removed: true, lifecycle.Retiring: true, lifecycle.Retired: true} {
+		if got, gone := d(phase).gone("jay1"); gone != want || gone && got != phase {
+			t.Errorf("%s: %v %v", phase, got, gone)
+		}
+	}
+	if _, gone := (nodeDirectory{}).gone("jay1"); gone {
+		t.Fatal("unknown node gone")
+	}
+}

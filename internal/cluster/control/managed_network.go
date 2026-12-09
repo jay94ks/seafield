@@ -71,7 +71,7 @@ func (p Policy) managedNetworkNativePermit(s state.State, caller [32]byte, reque
 		permit.Kind, spec = "bridge", *source.Bridge
 	} else if source.Tunnel != nil {
 		permit.Kind, spec = "tunnel", *source.Tunnel
-		limits, err := checkPacketLimits(n.Tenant, n.Node, global, scoped, source.Tunnel.MTU)
+		limits, err := checkPacketLimits(n.Tenant, n.Node, global, scoped, n.PacketQueue, source.Tunnel.MTU)
 		if err != nil {
 			return NativePermit{}, err
 		}
@@ -325,10 +325,13 @@ func checkNativeLimits(tenant, node string, caller [32]byte, quotas tenancy.Quot
 	return nil
 }
 
-func checkPacketLimits(tenant, node string, global, scoped tenancy.NodeLimit, mtu int) (network.PacketLimits, error) {
-	limits := network.PacketLimits{QueuePackets: min(global.PacketQueuePackets, scoped.PacketQueuePackets), QueueBytes: min(global.PacketQueueBytes, scoped.PacketQueueBytes)}
+func checkPacketLimits(tenant, node string, global, scoped tenancy.NodeLimit, set *tenancy.PacketQueue, mtu int) (network.PacketLimits, error) {
+	limits := tenancy.PacketQueueLimits(global, scoped, set)
 	if limits.QueuePackets >= 1 && limits.QueueBytes >= mtu+120 {
 		return limits, nil
+	}
+	if set != nil && (set.Packets < 1 || set.Bytes < mtu+120) {
+		return limits, catalogReason("network packet queue (%d packets, %d bytes) is below one %d-byte TUN packet", set.Packets, set.Bytes, mtu+120)
 	}
 	if global.PacketQueuePackets < 1 || global.PacketQueueBytes < mtu+120 {
 		return limits, catalogReason("server %s packet queue (%d packets, %d bytes) is below one %d-byte TUN packet", node, global.PacketQueuePackets, global.PacketQueueBytes, mtu+120)

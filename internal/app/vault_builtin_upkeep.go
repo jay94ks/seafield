@@ -27,7 +27,7 @@ const builtinFillsPerTick = 8
 func (r *Runtime) serveBuiltinFetch(ctx context.Context, caller [32]byte, q builtinFetch) ([]byte, error) {
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.reports == nil || r.builtinValues == nil {
+	if r.closed || r.reports == nil || r.vault.builtin == nil {
 		return nil, sfcp.ErrAdmission
 	}
 	view, err := r.physicalOwners()[0].currentView(ctx)
@@ -46,7 +46,7 @@ func (r *Runtime) serveBuiltinFetch(ctx context.Context, caller [32]byte, q buil
 	if !ok || !slices.ContainsFunc(tree.BuiltinHoldings(), func(h secrets.BuiltinHolding) bool { return h.Digest == q.Digest }) {
 		return nil, sfcp.ErrAdmission
 	}
-	v, err := r.builtinValues.Get(q.Digest)
+	v, err := r.vault.builtin.Get(q.Digest)
 	if err != nil || v.Realm != q.Realm {
 		return nil, sfcp.ErrAdmission
 	}
@@ -58,14 +58,14 @@ func (r *Runtime) serveBuiltinFetch(ctx context.Context, caller [32]byte, q buil
 // itself as a holder; every voter deletes values nothing can read any more;
 // a node that stopped being a voter deletes them all.
 func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
-	if r.historicalOwner || r.reports == nil || r.builtinValues == nil || time.Since(r.builtinUpkeepAt) < 30*time.Second {
+	if r.historicalOwner || r.reports == nil || r.vault.builtin == nil || time.Since(r.vault.upkeepAt) < 30*time.Second {
 		return
 	}
-	r.builtinUpkeepAt = time.Now()
+	r.vault.upkeepAt = time.Now()
 	self := r.commandIdentity().Public
 	// Taken before any state is read: a value stored after it (a write
 	// replicated meanwhile, already receipted) is never deleted this tick.
-	mark := r.builtinValues.Mark()
+	mark := r.vault.builtin.Mark()
 	_, local, err := r.members(ctx, false)
 	if err != nil {
 		r.noteBuiltinUpkeep("local members: %v", err)
@@ -73,7 +73,7 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 	}
 	if !local.VoterKey(self) {
 		if certificateNonVoter(local, self) {
-			if n, err := r.builtinValues.Retain(nil, mark); err != nil {
+			if n, err := r.vault.builtin.Retain(nil, mark); err != nil {
 				r.noteBuiltinUpkeep("not a voter; delete local values: %v", err)
 			} else if n > 0 {
 				logsub.Infof(logsub.Vault, "builtin vault: not a voter; deleted %d local values", n)
@@ -110,7 +110,7 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 	for realm, tree := range vault.Trees {
 		for _, h := range tree.BuiltinHoldings() {
 			keep[h.Digest] = true
-			held, listed := r.builtinValues.Has(h.Digest), slices.Contains(h.Holders, self)
+			held, listed := r.vault.builtin.Has(h.Digest), slices.Contains(h.Holders, self)
 			if held && listed || fills >= builtinFillsPerTick {
 				continue
 			}
@@ -128,13 +128,13 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 				keep[w.Observation.Digest] = true
 			}
 			if w.Writer.Builtin() && (w.Status() == "Dispatched" || w.Status() == "Unknown") {
-				if v, err := r.builtinValues.ForWrite(secrets.BuiltinWriteKey(r.controlPolicy.Cluster, realm, w)); err == nil {
+				if v, err := r.vault.builtin.ForWrite(secrets.BuiltinWriteKey(r.controlPolicy.Cluster, realm, w)); err == nil {
 					keep[v.Digest()] = true
 				}
 			}
 		}
 	}
-	n, err := r.builtinValues.Retain(keep, mark)
+	n, err := r.vault.builtin.Retain(keep, mark)
 	if err != nil {
 		r.noteBuiltinUpkeep("delete unread values: %v", err)
 		return
@@ -145,10 +145,10 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 	r.noteBuiltinUpkeep("")
 	// The counts (never values) show from outside whether this voter holds
 	// what the others hold; logged when they change.
-	if count, err := r.builtinValues.Count(); err == nil {
+	if count, err := r.vault.builtin.Count(); err == nil {
 		counts := fmt.Sprintf("%d local values; %d revisions still readable", count, len(keep))
-		if counts != r.builtinUpkeepCounts {
-			r.builtinUpkeepCounts = counts
+		if counts != r.vault.upkeepCounts {
+			r.vault.upkeepCounts = counts
 			logsub.Infof(logsub.Vault, "builtin vault: %s", counts)
 		}
 	}
@@ -161,11 +161,11 @@ func (r *Runtime) noteBuiltinUpkeep(format string, args ...any) {
 	if format != "" {
 		reason = fmt.Sprintf(format, args...)
 	}
-	if reason == r.builtinUpkeepWhy {
+	if reason == r.vault.upkeepWhy {
 		return
 	}
-	previous := r.builtinUpkeepWhy
-	r.builtinUpkeepWhy = reason
+	previous := r.vault.upkeepWhy
+	r.vault.upkeepWhy = reason
 	if reason == "" {
 		logsub.Infof(logsub.Vault, "builtin vault: upkeep runs again (was: %s)", previous)
 		return
@@ -195,7 +195,7 @@ func (r *Runtime) fillBuiltin(ctx context.Context, members membership.Directory,
 		if v.Digest() != h.Digest || v.Cluster != r.controlPolicy.Cluster || v.Realm != realm || v.Kind != h.Kind || v.Object != h.Object || v.Revision != h.Revision {
 			continue
 		}
-		if err = r.builtinValues.Put("held/"+v.StoreKey(), v); err != nil {
+		if err = r.vault.builtin.Put("held/"+v.StoreKey(), v); err != nil {
 			logsub.Warnf(logsub.Vault, "builtin vault: cannot store %s %s/%d: %v", realm, h.Object, h.Revision, err)
 			return false
 		}

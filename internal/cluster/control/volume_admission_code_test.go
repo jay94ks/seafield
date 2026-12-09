@@ -21,8 +21,12 @@ func TestOriginalAdmissionCodeNamesTargetLimit(t *testing.T) {
 		t.Fatal("unreserved volume on a server without limits", code)
 	}
 	v.backupLimits[backupLimitKey("", "node-b")] = VolumeBackupLimit{Node: "node-b", Owner: owner, Original: &OriginalVolumeLimit{Bytes: 4 << 20, Count: 4}}
-	if code := v.originalAdmissionCode(s, "shop", "node-b", owner, 1<<20); code != "TARGET_VOLUME_LIMIT_MISSING" {
+	// A tenant without its own row shares the node-wide limit.
+	if code := v.originalAdmissionCode(s, "shop", "node-b", owner, 1<<20); code != "" {
 		t.Fatal("cluster limit only", code)
+	}
+	if code := v.originalAdmissionCode(s, "shop", "node-b", owner, 5<<20); code != "TARGET_VOLUME_LIMIT_FULL" {
+		t.Fatal("over the shared node limit", code)
 	}
 	v.backupLimits[backupLimitKey("shop", "node-b")] = VolumeBackupLimit{Tenant: "shop", Node: "node-b", Owner: owner, Original: &OriginalVolumeLimit{Bytes: 2 << 20, Count: 4}}
 	if code := v.originalAdmissionCode(s, "shop", "node-b", owner, 1<<20); code != "" {
@@ -69,5 +73,41 @@ func TestCopyBudgetFailureNamesMoveBudget(t *testing.T) {
 	move.bytes = 1 << 20
 	if code := v.copyBudgetFailure(move); code != "SOURCE_BACKUP_LIMIT_TENANT" {
 		t.Fatal("no source tenant limit", code)
+	}
+}
+
+// A size over 1 TiB is a malformed request, not a missing limit.
+func TestOriginalAdmissionRefusalOversizeIsInvalid(t *testing.T) {
+	owner := [32]byte{7}
+	v := Volumes{backupLimits: map[string]VolumeBackupLimit{backupLimitKey("", "node-b"): {Node: "node-b", Owner: owner, Original: &OriginalVolumeLimit{Bytes: 4 << 20, Count: 4}}}}
+	if code := v.originalAdmissionRefusal("shop", "node-b", owner, 1<<40+1); code != state.Invalid {
+		t.Fatal("oversize", code)
+	}
+	if code := v.originalAdmissionRefusal("shop", "node-c", owner, 1<<20); code != state.VolumeLimitMissing {
+		t.Fatal("no node-wide limit", code)
+	}
+}
+
+// The plan's intake answer names the typed refusal for a missing size or
+// limit, and a tenant with no row of its own shares the node-wide limit.
+func TestIntakeCodeTypedAndSharesNodeLimit(t *testing.T) {
+	owner := [32]byte{7}
+	v := Volumes{backupLimits: map[string]VolumeBackupLimit{}}
+	var s state.State
+	if code := v.intakeCode(s, "shop", "node-b", owner, 1<<20); code != "VOLUME_LIMIT_MISSING" {
+		t.Fatal("no limit", code)
+	}
+	v.backupLimits[backupLimitKey("", "node-b")] = VolumeBackupLimit{Node: "node-b", Owner: owner, Original: &OriginalVolumeLimit{Bytes: 4 << 20, Count: 4}}
+	if code := v.intakeCode(s, "shop", "node-b", owner, 0); code != "VOLUME_SIZE_REQUIRED" {
+		t.Fatal("size", code)
+	}
+	if code := v.intakeCode(s, "shop", "node-b", owner, 1<<20); code != "" {
+		t.Fatal("tenant without a row must use the node limit", code)
+	}
+	if code := v.intakeCode(s, "shop", "node-b", owner, 5<<20); code != "TARGET_VOLUME_LIMIT_FULL" {
+		t.Fatal("full", code)
+	}
+	if code := v.intakeCode(s, "shop", "node-b", [32]byte{8}, 1<<20); code != "VOLUME_LIMIT_OWNER_CHANGED" {
+		t.Fatal("owner", code)
 	}
 }

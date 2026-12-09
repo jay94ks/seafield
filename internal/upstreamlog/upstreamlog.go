@@ -30,7 +30,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/enginedns"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/storage"
 	bolt "go.etcd.io/bbolt"
 )
@@ -75,13 +75,13 @@ var (
 // KindOf is the failure kind of an engine result; ok is false for an answer.
 func KindOf(result string) (string, bool) {
 	switch result {
-	case enginedns.Timeout:
+	case engine.DNSTimeout:
 		return Timeout, true
-	case enginedns.Refused:
+	case engine.DNSRefused:
 		return Refused, true
-	case enginedns.ServFail:
+	case engine.DNSServFail:
 		return ServFail, true
-	case enginedns.Error:
+	case engine.DNSError:
 		return Network, true
 	}
 	return "", false
@@ -324,7 +324,7 @@ func (s *Store) SetKeep(keep time.Duration, now time.Time) error {
 // when what a reader would show moved: a new row, an upstream starting or
 // stopping to fail, another failure kind, or a new failure record. Repeats
 // of the same state only count up.
-func (s *Store) Observe(src Source, r enginedns.Result, now time.Time) (changed bool, err error) {
+func (s *Store) Observe(src Source, r engine.DNSResult, now time.Time) (changed bool, err error) {
 	if r.Upstream == "" || len(r.Upstream) > 64 || r.Count < 1 {
 		return false, ErrInvalid
 	}

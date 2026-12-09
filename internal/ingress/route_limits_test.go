@@ -4,7 +4,6 @@ package ingress
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,13 +52,6 @@ func TestRegistryBlobPathAndRouteLimitBounds(t *testing.T) {
 			t.Fatal("limit over the cap accepted", bad)
 		}
 	}
-	s := limitSpec(netip.MustParseAddrPort("127.0.0.1:1"), "127.0.0.1:2")
-	s.Routes[0].Limits = nil
-	s.Routes[0].BlobLimits = &ok
-	raw, _ := json.Marshal(s)
-	if _, err := DecodeSpec(string(raw)); err == nil {
-		t.Fatal("blob limits without route limits accepted")
-	}
 }
 
 func limitSpec(backend netip.AddrPort, listen string) Spec {
@@ -99,6 +91,7 @@ func TestRouteLimitsCutSlowIdleLargeAndConcurrentRequests(t *testing.T) {
 	}
 	defer m.Close()
 	key := "ingress/app/a"
+	serveDirect(t, m, &s)
 	if err = m.Reconcile(ctx, key, 1, 1, &s); err != nil {
 		t.Fatal(err)
 	}
@@ -137,16 +130,10 @@ func TestRouteLimitsCutSlowIdleLargeAndConcurrentRequests(t *testing.T) {
 	if code, body := do("plain.test", "/slow-header", ""); code != 200 || body != "ok" {
 		t.Fatal("route without limits lost the listener default", code, body)
 	}
-	// Blob transfers use the blob budgets on the same route.
-	if code, body := do("limited.test", "/v2/web/blobs/sha256:00", ""); code != 200 || body != "ok" {
-		t.Fatal("blob path did not use the blob budget", code, body)
-	}
-	// Body: 8 bytes on the route, 64 on its blob transfers.
+	// Blob budgets are the registry Routable's now (registryroute); a
+	// tree slot has one Limits. Body: 8 bytes on the route.
 	if code, _ := do("limited.test", "/upload", "0123456789"); code != http.StatusRequestEntityTooLarge {
 		t.Fatal("route body limit not applied", code)
-	}
-	if code, _ := do("limited.test", "/v2/web/blobs/uploads/x", "0123456789"); code != 200 {
-		t.Fatal("blob body limit not applied", code)
 	}
 	// Idle: no byte for 1.5s against a 1s idle limit cuts the response.
 	if _, body := do("limited.test", "/stall", ""); body == "ab" {
@@ -164,7 +151,12 @@ func TestRouteLimitsCutSlowIdleLargeAndConcurrentRequests(t *testing.T) {
 		i := m.instances[key]
 		m.mu.Unlock()
 		i.mu.Lock()
-		held := i.routeRequests["limited"]
+		held := 0
+		for id, n := range i.routeRequests {
+			if strings.HasPrefix(id, "tree/") {
+				held += n
+			}
+		}
 		i.mu.Unlock()
 		if held == 1 {
 			break

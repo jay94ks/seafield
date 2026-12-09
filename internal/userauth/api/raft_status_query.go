@@ -37,11 +37,18 @@ type RaftStatus struct {
 	Voters, Quorum, RespondingVoters                    int
 	ObservedAt, ContactMaxAge                           uint64
 	Stale, LocalLastAppliedAuthorization                bool
-	Local                                               observability.Consensus
-	Nodes                                               []RaftNodeStatus
-	Elections                                           []cluster.ElectionObservation
-	ElectionEventsDropped                               uint64
-	Ledger                                              control.Storage
+	// QuorumHeld: the cluster has a working majority as far as this server
+	// can tell. On the leader it is RespondingVoters >= Quorum. A follower
+	// sees only itself and the leader directly (RespondingVoters <= 2), so
+	// it holds while the leader's heartbeats arrive within ContactMaxAge
+	// this term: a leader that loses its majority steps down within its
+	// lease and stops sending them.
+	QuorumHeld            bool
+	Local                 observability.Consensus
+	Nodes                 []RaftNodeStatus
+	Elections             []cluster.ElectionObservation
+	ElectionEventsDropped uint64
+	Ledger                control.Storage
 	// Writes counts the Raft entries this server appended as leader in the
 	// current term, by kind (R14). Empty on a follower. WritesSince is when
 	// the counts started, Unix milliseconds.
@@ -60,3 +67,10 @@ func (q RaftStatusQuery) Valid() bool { return len(q.After) <= 512 }
 // RaftStatusMethod answers from the server it reaches, without going to the
 // leader: it reports that server's own view of consensus.
 var RaftStatusMethod = Method[RaftStatusQuery, RaftStatus]{Name: "raft-status"}
+
+// LeaderRaftStatusMethod is raft-status answered by the leader: a follower
+// forwards it like any other leader method, so a client sees the leader's
+// view (every voter's contact, Writes) through whichever node it trusts,
+// without knowing where the leader is. It reads with quorum, so when the
+// leader cannot answer the client asks raft-status instead.
+var LeaderRaftStatusMethod = Method[RaftStatusQuery, RaftStatus]{Name: "leader-raft-status"}

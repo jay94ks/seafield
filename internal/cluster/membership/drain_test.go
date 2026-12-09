@@ -21,3 +21,21 @@ func TestDrainKeepsInstalledMembershipAndOriginalSelection(t *testing.T) {
 	n, err = d.BeginDrain("b", "drain-b", d.Cordon("b").Revision, json.RawMessage(`{}`), json.RawMessage(`{}`))
 	assertRejected(t, d, n, err)
 }
+
+func TestForgetDrainsKeepsRowsWithMovesLeft(t *testing.T) {
+	d, _, _ := runtimeMembers(t)
+	origin, plan := json.RawMessage(`{"signed":"original"}`), json.RawMessage(`{"plan":"fixed"}`)
+	n, err := d.BeginDrain("a", "drain-a", 0, origin, plan, 1)
+	d = checked(t, n, err)
+	n, err = d.BeginDrain("b", "drain-b", 0, origin, plan)
+	d = checked(t, n, err)
+	n, err = d.ForgetDrains([]string{"drain-a"})
+	assertRejected(t, d, n, err)
+	n, err = d.ForgetDrains([]string{"missing"})
+	assertRejected(t, d, n, err)
+	n, err = d.ForgetDrains([]string{"drain-b"})
+	d = checked(t, n, err)
+	if len(d.Drains) != 1 || d.Drains[0].Operation != "drain-a" {
+		t.Fatalf("drain rows %+v", d.Drains)
+	}
+}

@@ -54,6 +54,9 @@ type Plan struct {
 	Mounted bool
 	// RootPath: prepare-storage's directory (Path plus the sub path).
 	RootPath string
+	// Gone: unmount or forget of a record whose disk is not there; a mount
+	// it left behind (DeadMount) is let go of lazily.
+	Gone bool
 }
 
 func under(path, base string) bool {
@@ -81,6 +84,9 @@ func Check(op control.NodeDiskOp, inventory observability.Devices, roots []strin
 		}
 	}
 	if !found {
+		if op.Action == "unmount" {
+			return checkGoneUnmount(op, inventory, roots, records)
+		}
 		return Plan{}, refuse("not-found", "no disk "+op.Disk)
 	}
 	d := plan.Disk
@@ -99,6 +105,9 @@ func Check(op control.NodeDiskOp, inventory observability.Devices, roots []strin
 		if p.Name == op.Part {
 			plan.Part, partFound = p, true
 		}
+	}
+	if !partFound && op.Action == "unmount" {
+		return checkGoneUnmount(op, inventory, roots, records)
 	}
 	if !partFound && !(op.Action == "format" && plan.Whole) {
 		return Plan{}, refuse("not-found", "no part "+op.Part)
@@ -274,9 +283,11 @@ func checkMountPoint(path string, p observability.BlockPart, inventory observabi
 // checkForget allows dropping a record only while its disk is absent; a
 // present disk is unmounted instead.
 func checkForget(op control.NodeDiskOp, inventory observability.Devices, roots []string, records []Record) (Plan, error) {
-	var plan Plan
+	// The UUID names the record; the disk and part names it was made with
+	// may since belong to another disk.
+	plan := Plan{Gone: true}
 	for i := range records {
-		if records[i].UUID == op.UUID && records[i].Part == op.Part && records[i].Disk == op.Disk {
+		if records[i].UUID == op.UUID {
 			plan.Record = &records[i]
 		}
 	}
@@ -297,4 +308,24 @@ func checkForget(op control.NodeDiskOp, inventory observability.Devices, roots [
 		}
 	}
 	return plan, nil
+}
+
+// checkGoneUnmount: unmount of a recorded filesystem whose disk was pulled.
+// It drops the record like forget does, and lets go of the dead mount.
+func checkGoneUnmount(op control.NodeDiskOp, inventory observability.Devices, roots []string, records []Record) (Plan, error) {
+	var rec *Record
+	for i := range records {
+		if op.UUID != "" && records[i].UUID == op.UUID || op.UUID == "" && records[i].Disk == op.Disk && records[i].Part == op.Part {
+			rec = &records[i]
+		}
+	}
+	if rec == nil {
+		return Plan{}, refuse("not-found", "no disk "+op.Disk)
+	}
+	if rec.Bundle != "" {
+		return Plan{}, refuse("busy", rec.Path+" is the filesystem of bundle "+rec.Bundle+"; unbundle it instead")
+	}
+	next := op
+	next.UUID, next.Part, next.Disk = rec.UUID, rec.Part, rec.Disk
+	return checkForget(next, inventory, roots, records)
 }

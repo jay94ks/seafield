@@ -39,6 +39,7 @@ const (
 	EngineExec    Purpose = 38 // sfed serves: kill an exec's whole process tree
 	EngineDNS     Purpose = 39 // sfed serves: a container's embedded DNS upstreams
 	EngineDebug   Purpose = 40 // sfed serves: log level for a while, the engine's own log ring
+	EngineUpdate  Purpose = 41 // sfed serves: change a container's healthcheck and log rotation limits in place
 )
 
 // DefaultEngineSocket is where sfcd listens for its engine.
@@ -80,6 +81,7 @@ var enginePurposes = map[Purpose]engineSpec{
 	EngineExec:    {name: "engine-exec", kinds: engineUnary()},
 	EngineDNS:     {name: "engine-dns", kinds: engineUnary()},
 	EngineDebug:   {name: "engine-debug", kinds: engineUnary()},
+	EngineUpdate:  {name: "engine-update", kinds: engineUnary()},
 }
 
 func engineRule(p Purpose, kind uint8) ([]int, int) {
@@ -437,8 +439,12 @@ func (t *Transport) serveEngineStream(e *EngineSession, st EngineStream) {
 	}
 	defer cancel()
 	_ = st.SetReadDeadline(time.Time{})
-	if err := h(ctx, e, st, first, req); err != nil {
-		t.serverFailure("engine", "handler", Identity{}, first, err)
+	started := time.Now()
+	err = h(ctx, e, st, first, req)
+	debugEngine(first, req.Op, time.Since(started), err)
+	if err != nil {
+		// op names a registered handler, so it is a local constant.
+		t.serverFailureOp("engine", "handler", first, req.Op, err)
 		return
 	}
 	served = st.Close() == nil

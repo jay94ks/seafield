@@ -106,6 +106,12 @@ func (v *View) Match(host string, port uint16, path string) Match {
 	m.Port = group
 	pn := v.Nodes[group]
 	m.Chain = append(m.Chain, pn.ID)
+	// A Routable on the port group itself takes the whole path (a
+	// registry at an authority with a port other than 443).
+	if routableNode(pn) {
+		m.Routable, m.Rest = pn.ID, path
+		return m
+	}
 	n = v.Nodes[pn.Path]
 	seg := segments(path)
 	for {
@@ -187,4 +193,75 @@ func (v *View) pathChild(n *Node, rest []string) (string, int) {
 		return n.Wildcard, 0
 	}
 	return "", 0
+}
+
+// Placement is the Placement that holds for a match: the nearest one
+// set on a point of its chain, child to parent; nil when none is set
+// (every ingress node serves it).
+func (v *View) Placement(m Match) []Place {
+	for at := len(m.Chain) - 1; at >= 0; at-- {
+		if n := v.Nodes[m.Chain[at]]; n != nil && n.Point != nil && len(n.Point.Placement) > 0 {
+			return n.Point.Placement
+		}
+	}
+	return nil
+}
+
+// Placed is the one judgment of where a match is served, shared by the
+// ingress runtime (which answers it) and the certificate key read (which
+// hands that node the key): no Placement means every node; otherwise a
+// Place naming the node (or any node) and the gateway (or any gateway).
+// gateway "" stands for a gateway the caller cannot name (a node.yaml
+// gateway the cluster has no record of): the node must be named.
+func (v *View) Placed(m Match, node, gateway string) bool {
+	places := v.Placement(m)
+	if places == nil {
+		return true
+	}
+	for _, p := range places {
+		if (p.Node == "" || p.Node == node) && (p.Gateway == "" || gateway == "" || p.Gateway == gateway) {
+			return true
+		}
+	}
+	return false
+}
+
+// CertificateHolder reports whether node may hold the TLS key for host:
+// the tree answers host on a Secured port, and either the Placement there
+// names the node, or (no Placement) one of the node's committed gateways
+// (kind → ports) listens on that port. A node.yaml gateway the cluster
+// has no record of gets the key only when the Placement names its node.
+func (v *View) CertificateHolder(host, node string, gateways map[string][]uint16) bool {
+	ports := map[uint16]bool{}
+	for _, p := range DefaultPorts {
+		ports[p] = true
+	}
+	for _, n := range v.Nodes {
+		for _, p := range n.Address.Ports {
+			ports[p] = true
+		}
+	}
+	for _, list := range gateways {
+		for _, p := range list {
+			ports[p] = true
+		}
+	}
+	for p := range ports {
+		m := v.Match(host, p, "/")
+		if m.Port == "" || !v.tree.PortSettings(v.Nodes[m.Port].Address, p).Secured {
+			continue
+		}
+		if v.Placement(m) != nil {
+			if v.Placed(m, node, "") {
+				return true
+			}
+			continue
+		}
+		for _, list := range gateways {
+			if slices.Contains(list, p) {
+				return true
+			}
+		}
+	}
+	return false
 }

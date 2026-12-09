@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sun, 29 Nov 2026 11:22:29 +0000
+Subject: [PATCH 34/40] init: look for sfe-init, the tini the sfcd package
+ ships, not docker-init
+
+sfed must not pick up the docker-init of a Docker Engine on the same host
+(/usr/libexec/docker and friends are searched first). The sfcd package
+ships tini as /usr/lib/sfc/bin/sfe-init, which is on sfed.service's PATH.
+Inside the container the init is still /sbin/docker-init.
+
+diff --git a/daemon/config/config_linux.go b/daemon/config/config_linux.go
+index 0b631d0..059f153 100644
+--- a/daemon/config/config_linux.go
++++ b/daemon/config/config_linux.go
+@@ -112,9 +112,15 @@ func (conf *Config) GetInitPath() string {
+ 	if conf.DefaultInitBinary != "" {
+ 		return conf.DefaultInitBinary
+ 	}
+-	return DefaultInitBinary
++	return SeafieldInitBinary
+ }
+ 
++// SeafieldInitBinary is the init the sfcd package ships next to sfed (tini,
++// as upstream's docker-init). It has its own name so that sfed never runs the
++// docker-init of a Docker Engine installed on the same host. Inside the
++// container it is still mounted at /sbin/docker-init.
++const SeafieldInitBinary = "sfe-init"
++
+ // LookupInitPath returns an absolute path to the "docker-init" binary by searching relevant "libexec" directories (per FHS 3.0 & 2.3) followed by PATH
+ func (conf *Config) LookupInitPath() (string, error) {
+ 	return lookupBinPath(conf.GetInitPath())
+diff --git a/daemon/config/config_linux_test.go b/daemon/config/config_linux_test.go
+index abb26f4..5c2c728 100644
+--- a/daemon/config/config_linux_test.go
++++ b/daemon/config/config_linux_test.go
+@@ -214,7 +214,7 @@ func TestUnixGetInitPath(t *testing.T) {
+ 		},
+ 		{
+ 			config:           &Config{},
+-			expectedInitPath: "docker-init",
++			expectedInitPath: "sfe-init",
+ 		},
+ 	}
+ 	for _, tc := range testCases {

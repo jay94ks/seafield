@@ -32,7 +32,9 @@ import { fmtBytes, hhmmss } from '../lib/format';
 import type { RegistryView } from '../api/types';
 import type { RegistryImage } from '../api/endpoints';
 import { appLive, appMeasured, incidentsLive, opsLive, registriesLive } from '../lib/liveTopics';
+import { ImageNotes } from '../lib/imageFresh';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 const LayersDialog = lazy(() => import('./ImageTools').then((m) => ({ default: m.LayersDialog })));
 
@@ -209,7 +211,7 @@ export function AppContainerPage() {
   useMobileTop(
     phone
       ? {
-          title: tab === 'logs' ? tr('{name} · 로그', { name }) : tab === 'res' ? tr('{name} · 자원 사용', { name }) : `${name} @ ${node || '—'}`,
+          title: tab === 'logs' ? tr('{name} · 로그', { name }) : tab === 'res' ? tr('{name} · 자원 사용', { name }) : `${name} @ ${node ? nodeName(node) : '—'}`,
           sub: tab === 'logs' || tab === 'res' ? `${app} · ${node || '—'}` : tr('{app} · 서비스 {service}', { app, service }),
           menu: [
             { label: tr('로그 보기'), onSelect: () => navigate(`${base}/logs`) },
@@ -250,7 +252,7 @@ export function AppContainerPage() {
         title={
           <span className="row" style={{ gap: 10 }}>
             <span className="mono" style={{ fontSize: 24 }}>
-              {name} @ {node || '—'}
+              {name} @ {node ? <NodeName id={node} /> : '—'}
             </span>
           </span>
         }
@@ -266,7 +268,7 @@ export function AppContainerPage() {
             <select aria-label={tr('컨테이너 바꾸기')} title={tr('같은 서비스의 다른 복제본으로 바꿉니다')} value={instance} style={{ width: 'auto', height: 34 }} onChange={(e) => navigate(containerPath(tenant, app, service, e.target.value) + v1.slice(base.length))}>
               {(siblings.length ? siblings : [{ instance, node }]).map((t) => (
                 <option key={t.instance} value={t.instance}>
-                  {service}-{t.instance} @ {t.node}
+                  {service}-{t.instance} @ {nodeName(t.node)}
                 </option>
               ))}
             </select>
@@ -279,7 +281,7 @@ export function AppContainerPage() {
               items={[
                 { label: tr('Docker ID 복사'), onSelect: copyId, disabledReason: d && nativeOf(d) ? undefined : tr('아직 읽지 못했습니다') },
                 { label: tr('원 JSON 보기'), onSelect: () => setRaw(true), disabledReason: d ? undefined : tr('아직 읽지 못했습니다') },
-                { label: tr('노드 {node} 열기', { node }), onSelect: () => navigate(`/servers/${encodeURIComponent(node)}`), disabledReason: node ? undefined : tr('노드를 모릅니다') },
+                { label: tr('노드 {node} 열기', { node: nodeName(node) }), onSelect: () => navigate(`/servers/${encodeURIComponent(node)}`), disabledReason: node ? undefined : tr('노드를 모릅니다') },
                 {
                   label: tr('이미지 레이어 보기'),
                   onSelect: () => setLayers(true),
@@ -487,9 +489,19 @@ function Overview({ r, d, task, hist, revision, base, onRefresh }: { r: TaskRef;
               <span style={{ wordBreak: 'break-all' }}>{d.image}</span>
             </Cell>
             <span>{tr('다이제스트')}</span>
-            <span className="mono" title={d.digest}>
-              {shortDigest(d.digest)}
+            <span className="mono" title={d.imageDigest ?? d.digest}>
+              {shortDigest(d.imageDigest ?? d.digest)}
+              <ImageNotes x={d} />
             </span>
+            {d.imageLatest && (
+              <>
+                <span>{tr('지금 태그')}</span>
+                <span className="mono" title={d.imageLatest}>
+                  {shortDigest(d.imageLatest)}
+                  {d.imageUpdate && <span className="small muted" style={{ fontFamily: 'var(--font)' }}> · {tr('같은 app.yaml로 다시 배포하면 이 서비스를 새로 만듭니다')}</span>}
+                </span>
+              </>
+            )}
             <span>{tr('크기')}</span>
             <span className={size.data && 'bytes' in size.data ? '' : 'muted'}>
               {size.data ? ('bytes' in size.data ? tr('{p0} · 레이어 {layers}개 (압축)', { p0: fmtBytes(size.data.bytes), layers: size.data.layers ?? '' }) : tr('바깥 저장소 이미지라 모름')) : size.error ? tr('읽지 못함') : tr('읽는 중…')}
@@ -625,7 +637,7 @@ function Overview({ r, d, task, hist, revision, base, onRefresh }: { r: TaskRef;
                 <Cell d={d} keys={DRIFT_KEYS.ports} mono>
                   {published.join(', ')}{' '}
                   <span className="small muted" style={{ fontFamily: 'var(--font)' }}>
-                    {d.node} {' '}{tr('· 실제 설정에서 확인')}</span>
+                    <NodeName id={d.node} /> {' '}{tr('· 실제 설정에서 확인')}</span>
                 </Cell>
               </>
             )}
@@ -1540,7 +1552,7 @@ export function LogClearDialog({ r, nativeID, onClose, onDone }: { r: TaskRef; n
               <tbody>
                 {res.nodes.map((n) => (
                   <tr key={n.node}>
-                    <td>{n.node}</td>
+                    <td><NodeName id={n.node} /></td>
                     <td>
                       <Badge tone={(CLEAR_CODE[n.code] ?? [n.code, 'un'])[1]}>{(CLEAR_CODE[n.code] ?? [n.code])[0]}</Badge>
                     </td>
@@ -1603,7 +1615,7 @@ export function LogClearDialog({ r, nativeID, onClose, onDone }: { r: TaskRef; n
                 <tbody>
                   {rows.map((l) => (
                     <tr key={`${l.node}/${l.container}`}>
-                      <td>{l.node}</td>
+                      <td><NodeName id={l.node} /></td>
                       <td>
                         {shortName(l)}
                         {l.key && l.key === key && l.container !== nativeID ? <span className="muted"> {' '}{tr('· 지워짐')}</span> : l.container === nativeID ? <span className="muted"> {' '}{tr('· 지금')}</span> : null}
@@ -1622,7 +1634,7 @@ export function LogClearDialog({ r, nativeID, onClose, onDone }: { r: TaskRef; n
               </table>
             </div>
           )}
-          {down.length > 0 && <div className="note wa small">{down.map((n) => `${n.node}(${(CLEAR_CODE[n.code] ?? [n.code])[0]})`).join(', ')}{tr('의 목록은 읽지 못했습니다. 지우기는 그 노드에도 보내지만, 닿지 않으면 남습니다.')}</div>}
+          {down.length > 0 && <div className="note wa small">{down.map((n) => `${nodeName(n.node)}(${(CLEAR_CODE[n.code] ?? [n.code])[0]})`).join(', ')}{tr('의 목록은 읽지 못했습니다. 지우기는 그 노드에도 보내지만, 닿지 않으면 남습니다.')}</div>}
           <span className="small">
             {rows.length ? tr('합계 {p0}줄 · {p1}. ', { p0: lines.toLocaleString(), p1: fmtBytes(size) }) : ''}{tr('지운 로그는 되살릴 수 없습니다.')}{r.standalone ? '' : tr(' 외부로 보낸 로그는 남습니다.')}
           </span>

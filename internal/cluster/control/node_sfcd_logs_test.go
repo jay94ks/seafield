@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/logsub"
@@ -69,5 +70,27 @@ func TestNodeSfcdLogsQuery(t *testing.T) {
 	page.Lines[1].Seq = 1
 	if page.Valid(good) {
 		t.Fatal("unordered page accepted")
+	}
+}
+
+// JSON escapes <>& to six bytes each, so a page is bounded by its encoded
+// size: later lines wait for the next page, a lone line is cut shorter.
+func TestNodeSfcdLogsPageFitsEncoded(t *testing.T) {
+	q := NodeSfcdLogsQuery{Node: "node-a"}
+	ring := logsub.NewRing(4 << 20)
+	for i := 0; i < 10; i++ {
+		ring.Write([]byte(`{"msg":"` + strings.Repeat("<", 9<<10) + `"}`))
+	}
+	p := NodeSfcdLogsPageOf("node-a", ring.Read(q.RingQuery()))
+	raw, _ := json.Marshal(p)
+	if !p.Valid(q) || len(raw) > NodeSfcdLogsEncodedBytes || !p.More || len(p.Lines) == 0 || p.Next != p.Lines[len(p.Lines)-1].Seq {
+		t.Fatalf("page of %d lines, %d bytes, more %v, next %d", len(p.Lines), len(raw), p.More, p.Next)
+	}
+	lone := logsub.NewRing(4 << 20)
+	lone.Write([]byte(`{"msg":"` + strings.Repeat("&", 90<<10) + `"}`))
+	p = NodeSfcdLogsPageOf("node-a", lone.Read(q.RingQuery()))
+	raw, _ = json.Marshal(p)
+	if !p.Valid(q) || len(raw) > NodeSfcdLogsEncodedBytes || len(p.Lines) != 1 || !p.Lines[0].Cut {
+		t.Fatalf("lone line: %d bytes, cut %v", len(raw), len(p.Lines) == 1 && p.Lines[0].Cut)
 	}
 }

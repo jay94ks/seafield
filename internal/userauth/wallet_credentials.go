@@ -74,6 +74,9 @@ type loginCredential struct {
 	Pending           *control.UserOperation `json:",omitempty"`
 	Closed            bool                   `json:",omitempty"`
 	Legacy            [32]byte               `json:",omitempty"`
+	// LoginKey names the wallet key a private-key login used, so the
+	// session renews by logging in again with it (userauth.RenewStored).
+	LoginKey string `json:",omitempty"`
 }
 
 func loginRecordName(cluster, profile [32]byte, username string) string {
@@ -88,7 +91,7 @@ func sessionProofName(key [32]byte) string { return "session-" + hex.EncodeToStr
 
 func decodeLogin(c Client, name string, raw []byte) (loginCredential, bool, error) {
 	var r loginCredential
-	if len(raw) > wallet.MaxRecordBytes || strict(raw, &r) != nil || r.Schema != 1 || r.Cluster == [32]byte{} || r.Profile == [32]byte{} || !cliprofile.ValidUsername(r.Username) || name != loginRecordName(r.Cluster, r.Profile, r.Username) || r.WalletKey != sessionProofName(r.Session.Key) || r.Closed && r.Pending != nil {
+	if len(raw) > wallet.MaxRecordBytes || strict(raw, &r) != nil || r.Schema != 1 || r.Cluster == [32]byte{} || r.Profile == [32]byte{} || !cliprofile.ValidUsername(r.Username) || name != loginRecordName(r.Cluster, r.Profile, r.Username) || r.WalletKey != sessionProofName(r.Session.Key) || r.Closed && r.Pending != nil || r.LoginKey != "" && !cliprofile.ValidKeyName(r.LoginKey) || r.LoginKey == r.WalletKey {
 		return loginCredential{}, false, ErrPrivateState
 	}
 	if r.Cluster != c.Cluster || r.Profile != c.Profile() {
@@ -194,20 +197,35 @@ func (s *CredentialStore) Load(c Client, username string) (Stored, error) {
 		valid = valid && r.Pending.Session.User == r.Session.User && r.Pending.SelfLogout() && r.Pending.VerifyOriginal(c.Cluster) == nil
 	}
 	if !valid {
-		expired := r.Pending == nil && c.expired(r.Session)
+		expired := r.Pending == nil && c.expired(r.Session) || !c.trustsIssuer(r.Session) && c.stale(r.Session)
 		clear(self.Private)
 		if expired {
 			return Stored{}, ErrSessionExpired
 		}
 		return Stored{}, ErrPrivateState
 	}
-	return Stored{Username: r.Username, Session: r.Session, Tenant: r.Tenant, Self: self, Pending: r.Pending}, nil
+	return Stored{Username: r.Username, Session: r.Session, Tenant: r.Tenant, Self: self, Pending: r.Pending, LoginKey: r.LoginKey}, nil
 }
 
 // LoginPrivate/PasswordOrToken store only a successful protocol login's account,
 // issued session and proof key. Input passwords/tokens are not needed afterwards
 // and are not used to silently repeat authentication on expiry or disconnect.
 func (s *CredentialStore) LoginPrivate(ctx context.Context, c Client, peer sfcp.Peer, username string, key ed25519.PrivateKey) (access.Session, error) {
+	return s.loginPrivate(ctx, c, peer, username, key, "")
+}
+
+// LoginWalletKey is LoginPrivate with the wallet key keyName, which the
+// login record keeps so the session renews by logging in again with it.
+func (s *CredentialStore) LoginWalletKey(ctx context.Context, c Client, peer sfcp.Peer, username, keyName string) (access.Session, error) {
+	key, err := s.PrivateKey(keyName)
+	if err != nil {
+		return access.Session{}, err
+	}
+	defer clear(key)
+	return s.loginPrivate(ctx, c, peer, username, key, keyName)
+}
+
+func (s *CredentialStore) loginPrivate(ctx context.Context, c Client, peer sfcp.Peer, username string, key ed25519.PrivateKey, keyName string) (access.Session, error) {
 	if s == nil || !s.ready || !cliprofile.ValidUsername(username) {
 		return access.Session{}, ErrPrivateState
 	}
@@ -231,7 +249,7 @@ func (s *CredentialStore) LoginPrivate(ctx context.Context, c Client, peer sfcp.
 		return access.Session{}, err
 	}
 	c.Peers = append(slices.Clone(c.Peers), vouched...)
-	if err := s.activate(c, username, session); err != nil {
+	if err := s.activateAt(c, username, session, time.Now().Unix(), keyName); err != nil {
 		return access.Session{}, err
 	}
 	return session, nil
@@ -276,12 +294,14 @@ func (s *CredentialStore) passwordOrToken(ctx context.Context, c Client, peer sf
 }
 
 func (s *CredentialStore) activate(c Client, username string, session access.Session) error {
-	return s.activateAt(c, username, session, time.Now().Unix())
+	return s.activateAt(c, username, session, time.Now().Unix(), "")
 }
 
 // Historical import is used only after a current same-user authentication has
 // been checked by preserveOriginalLegacy. This does not authorize an old grant.
-func (s *CredentialStore) activateAt(c Client, username string, session access.Session, at int64) error {
+// loginKey is the wallet key of a private-key login (LoginWalletKey); ""
+// keeps the record's own when session renews it with the same session key.
+func (s *CredentialStore) activateAt(c Client, username string, session access.Session, at int64, loginKey string) error {
 	if s == nil || !s.ready || c.Self == nil || len(c.Self.Private) != ed25519.PrivateKeySize || c.verifyAt(session, at) != nil || !safeID(session.User) || !cliprofile.ValidUsername(username) {
 		return ErrPrivateState
 	}
@@ -290,7 +310,7 @@ func (s *CredentialStore) activateAt(c Client, username string, session access.S
 		return err
 	}
 	name := loginRecordName(c.Cluster, c.Profile(), username)
-	r := loginCredential{Schema: 1, Cluster: c.Cluster, Profile: c.Profile(), Username: username, Session: session, WalletKey: sessionProofName(session.Key)}
+	r := loginCredential{Schema: 1, Cluster: c.Cluster, Profile: c.Profile(), Username: username, Session: session, WalletKey: sessionProofName(session.Key), LoginKey: loginKey}
 	var expected *[32]byte
 	previous, err := s.disk.Record(name)
 	defer clear(previous)
@@ -299,6 +319,11 @@ func (s *CredentialStore) activateAt(c Client, username string, session access.S
 		if err != nil || !match {
 			return ErrPrivateState
 		}
+		if old.Pending != nil && !c.trustsIssuer(old.Session) {
+			// No node this context trusts can settle a logout of a session
+			// its old key issued; the new login replaces it.
+			old.Pending = nil
+		}
 		if old.Pending != nil {
 			if old.Session.User != session.User || sameSession(old.Session, session) {
 				return ErrPrivateState
@@ -306,6 +331,9 @@ func (s *CredentialStore) activateAt(c Client, username string, session access.S
 			r.Pending = old.Pending
 		}
 		r.Tenant = old.Tenant
+		if loginKey == "" && old.Session.Key == session.Key && old.Session.User == session.User {
+			r.LoginKey = old.LoginKey
+		}
 		if old.Session.User == session.User {
 			r.Legacy = old.Legacy
 		}

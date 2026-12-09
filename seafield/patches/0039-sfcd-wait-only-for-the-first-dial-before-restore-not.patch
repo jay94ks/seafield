@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 09:37:31 +0000
+Subject: [PATCH 39/40] sfcd: wait only for the first dial before restore, not
+ 30s for a session
+
+sfcd opens its engine socket only after the engine answers _ping, so an
+engine that waits for the session while both start together stalls both
+(sfcd timed out after 30s and restarted). Wait for the outcome of the
+first dial instead: an sfcd already running is up at once, one still
+starting is not listening and the engine goes on; restartBlocked starts
+the containers that failed once the session is up.
+
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index 09cea79..896caf1 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -398,11 +398,13 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 	})
+ 	sfcdClient.Start(sessionCtx)
+ 	// Containers restored below join sfc networks and mount sfc volumes
+-	// through sfcd: give it a moment to be there (restartBlocked retries
+-	// the ones that still failed once it is).
+-	waitCtx, cancelWait := context.WithTimeout(ctx, sfcdWait)
+-	if err := sfcdClient.Wait(waitCtx); err != nil {
+-		log.G(ctx).Warn("seafield: sfcd is not up yet; containers that need it start once it is")
++	// through sfcd. When sfcd is already running the first dial brings the
++	// session up at once; when it is still starting it is not listening yet
++	// (it opens the engine socket only after the engine answers), so do not
++	// wait for it: restartBlocked starts the ones that failed once it is up.
++	waitCtx, cancelWait := context.WithTimeout(ctx, sfcdFirstDial)
++	if !sfcdClient.WaitFirstDial(waitCtx) {
++		log.G(ctx).Info("seafield: sfcd is not up yet; containers that need it start once it is")
+ 	}
+ 	cancelWait()
+ 
+diff --git a/daemon/command/seafield_restart.go b/daemon/command/seafield_restart.go
+index 6a3674a..3097b14 100644
+--- a/daemon/command/seafield_restart.go
++++ b/daemon/command/seafield_restart.go
+@@ -10,9 +10,10 @@
+ 	"github.com/moby/moby/v2/daemon"
+ )
+ 
+-// sfcdWait is how long the engine waits for its sfcd session before it
+-// restores containers.
+-const sfcdWait = 30 * time.Second
++// sfcdFirstDial bounds the wait for the first dial to sfcd before the
++// engine restores containers. The dial answers in milliseconds either way;
++// this only guards against a socket that accepts and then hangs.
++const sfcdFirstDial = 5 * time.Second
+ 
+ // restartBlocked starts again, with a short backoff, the containers that
+ // upstream restore tried to start once and failed: a restart policy of
+diff --git a/daemon/seafield/sfcd/client.go b/daemon/seafield/sfcd/client.go
+index b147614..11e9d33 100644
+--- a/daemon/seafield/sfcd/client.go
++++ b/daemon/seafield/sfcd/client.go
+@@ -146,6 +146,8 @@ type Client struct {
+ 	up       chan struct{} // closed while sess is set
+ 	handlers map[wire.Purpose]Handler
+ 	onUp     []func()
++	tried    chan struct{} // closed once the first dial has an outcome
++	once     sync.Once
+ 
+ 	connect func(ctx context.Context) (net.Conn, error) // tests
+ }
+@@ -164,7 +166,7 @@ func Socket() string {
+ func New(path string, allowed []string) *Client {
+ 	var b [8]byte
+ 	_, _ = rand.Read(b[:])
+-	return &Client{path: path, allowed: allowed, boot: hex.EncodeToString(b[:]), up: make(chan struct{}), handlers: map[wire.Purpose]Handler{}}
++	return &Client{path: path, allowed: allowed, boot: hex.EncodeToString(b[:]), up: make(chan struct{}), tried: make(chan struct{}), handlers: map[wire.Purpose]Handler{}}
+ }
+ 
+ // BootID changes every time the engine starts.
+@@ -192,6 +194,7 @@ func (c *Client) run(ctx context.Context) {
+ 	for ctx.Err() == nil {
+ 		s, err := c.dial(ctx)
+ 		if err != nil {
++			c.once.Do(func() { close(c.tried) })
+ 			log.G(ctx).WithError(err).Debug("seafield: sfcd session not up")
+ 			select {
+ 			case <-time.After(backoff):
+@@ -207,6 +210,7 @@ func (c *Client) run(ctx context.Context) {
+ 		close(c.up)
+ 		hooks := append([]func(){}, c.onUp...)
+ 		c.mu.Unlock()
++		c.once.Do(func() { close(c.tried) })
+ 		log.G(ctx).Info("seafield: sfcd session up")
+ 		for _, f := range hooks {
+ 			go f()
+@@ -268,6 +272,19 @@ func (c *Client) Wait(ctx context.Context) error {
+ 	return err
+ }
+ 
++// WaitFirstDial waits for the outcome of the first dial and reports
++// whether a session is up: true when sfcd was already listening, false at
++// once when it was not (no socket, refused) or when ctx ends first. It never
++// waits for an sfcd that is still starting: sfcd opens its engine socket
++// only after the engine answers, so waiting for it here would stall both.
++func (c *Client) WaitFirstDial(ctx context.Context) bool {
++	select {
++	case <-c.tried:
++	case <-ctx.Done():
++	}
++	return c.Connected()
++}
++
+ // Connected reports whether a session is up now.
+ func (c *Client) Connected() bool {
+ 	c.mu.Lock()
+diff --git a/daemon/seafield/sfcd/client_test.go b/daemon/seafield/sfcd/client_test.go
+index 3345d06..8abc81d 100644
+--- a/daemon/seafield/sfcd/client_test.go
++++ b/daemon/seafield/sfcd/client_test.go
+@@ -11,6 +11,7 @@
+ 	"io"
+ 	"net"
+ 	"os"
++	"path/filepath"
+ 	"syscall"
+ 	"testing"
+ 	"time"
+@@ -201,3 +202,25 @@ func TestServeFromSfcd(t *testing.T) {
+ 		t.Fatalf("chunks %q", data)
+ 	}
+ }
++
++// WaitFirstDial answers at once from the first dial: up when sfcd listens,
++// not up (without waiting for a later dial) when nothing listens yet.
++func TestWaitFirstDial(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	c, _ := pair(t)
++	if !c.WaitFirstDial(ctx) {
++		t.Fatal("a listening sfcd is up after the first dial")
++	}
++	absent := New(filepath.Join(t.TempDir(), "sfcd.sock"), nil)
++	runCtx, stop := context.WithCancel(context.Background())
++	defer stop()
++	absent.Start(runCtx)
++	start := time.Now()
++	if absent.WaitFirstDial(ctx) {
++		t.Fatal("no socket is not up")
++	}
++	if d := time.Since(start); d > time.Second {
++		t.Fatalf("no socket waited %v", d)
++	}
++}

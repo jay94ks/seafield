@@ -36,3 +36,13 @@ func TestShortOwnerKeepsTheEnd(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A removed server keeps its stranded TUN source but has no current work
+// key: it is no peer, so it never holds the servers that stay.
+func TestCurrentPeersLeaveOutRemovedServers(t *testing.T) {
+	wires := map[string][32]byte{"node/a": {1}, "node/c": {3}}
+	got := currentPeers([]string{"node/a", "node/b", "node/c"}, wires)
+	if len(got) != 2 || got[0] != "node/a" || got[1] != "node/c" {
+		t.Fatalf("peers = %v", got)
+	}
+}

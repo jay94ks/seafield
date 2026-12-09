@@ -69,6 +69,11 @@ type executionRecord struct {
 	// Images: the deploy's tag resolutions (execution_images.go), nil until
 	// resolved.
 	Images []ImageResolution `json:",omitempty"`
+	// TagHold: a begin-app deploy holding every step until its tags are
+	// resolved, to re-plan the Tasks whose tag moved (tag_replan.go).
+	TagHold *tagHold `json:",omitempty"`
+	// TagMoved: the Tasks the deploy replaced because their tag moved.
+	TagMoved []TagMove `json:",omitempty"`
 }
 
 // Execution shares an immutable private record with read-only Inventory views.
@@ -120,6 +125,41 @@ func (e Execution) Stage(key string) (StageRecord, bool) {
 	var s StageRecord
 	_ = json.Unmarshal(raw, &s)
 	return s, true
+}
+
+// StageCommand is the part of a stage record that binds it to its command:
+// copies only, so a reader cannot change the execution it came from.
+type StageCommand struct {
+	Command *state.Command
+	Result  *state.Result
+	// Pending is the pending operation's phase; HasPending says whether
+	// there is one.
+	Pending    reconcile.Phase
+	HasPending bool
+}
+
+// StageCommand reads key's command binding without the JSON copy Stage
+// makes of the whole record (state validation reads every step of every
+// app on each entry).
+func (e Execution) StageCommand(key string) (StageCommand, bool) {
+	i := e.index(key)
+	if i < 0 {
+		return StageCommand{}, false
+	}
+	r := e.d.Stages[i]
+	var out StageCommand
+	if r.Command != nil {
+		c := *r.Command
+		out.Command = &c
+	}
+	if r.Result != nil {
+		res := *r.Result
+		out.Result = &res
+	}
+	if r.Journal.Pending != nil {
+		out.Pending, out.HasPending = r.Journal.Pending.Phase, true
+	}
+	return out, true
 }
 
 // StageDigest names the stage record a member planned a stage report
@@ -336,6 +376,24 @@ func (e Execution) commandValue(i int) (string, error) {
 // Prepare freezes exact actor/epoch/request/key/CAS/value after dependencies
 // have committed and met their distinct native gates. Persist the candidate
 // BEFORE Send. A repeated prepare returns the original command unchanged.
+// PrepareRefusal names Prepare's first bare ErrInputs check that key fails
+// (the checks with their own codes report those), or "".
+func (e Execution) PrepareRefusal(key string) string {
+	switch {
+	case e.index(key) < 0:
+		return "NO_STAGE"
+	case e.d.Closed:
+		return "CLOSED"
+	case e.d.Stopping:
+		return "STOPPING"
+	case e.d.Paused:
+		return "PAUSED"
+	case e.d.CompletedAt != 0:
+		return "COMPLETED"
+	}
+	return ""
+}
+
 func (e Execution) Prepare(c access.Catalog, expected uint64, key string, base state.Object, now uint64) (Execution, state.Command, error) {
 	i := e.index(key)
 	if i < 0 || expected != e.d.Revision || e.d.Closed || e.d.Stopping || e.d.Paused || e.d.CompletedAt != 0 {
@@ -361,7 +419,7 @@ func (e Execution) Prepare(c access.Catalog, expected uint64, key string, base s
 	if err != nil {
 		return e, state.Command{}, err
 	}
-	if r := e.d.Replacement; r != nil && (r.Phase == "retiring" || r.Phase == phaseSurging && !e.surgeTask(i)) && (!base.Present || base.Value != value) {
+	if r := e.d.Replacement; r != nil && (r.is(phaseRetiring) || r.is(phaseSurging) && !e.surgeTask(i)) && (!base.Present || base.Value != value) {
 		return e, state.Command{}, inputError("REPLACEMENT_WAVE_PENDING", key)
 	}
 	if e.replacementFutureNode(i) && (!base.Present || base.Value != value) {
@@ -376,6 +434,15 @@ func (e Execution) Prepare(c access.Catalog, expected uint64, key string, base s
 		return e, state.Command{}, err
 	}
 	n.d.Stages[i].Command = &cmd
+	if e.d.Stages[i].Held() {
+		// The held stage's observation was the running original's. Once the
+		// target has a command the stage is no longer held, so that fact
+		// would name a target that is not Applied (OBSERVATION_STAGE_NOT_APPLIED)
+		// and every later advance was refused. A surge target reaches here
+		// with its original still running and observed; a closed wave already
+		// dropped it (FinishRetirement).
+		n.d.Stages[i].Observation = nil
+	}
 	if !cmd.Renew && base.Present && base.Value == value && base.Revision > 0 && base.Generation > 0 {
 		n.d.Stages[i].Noop = true
 		n.d.Stages[i].Result = &state.Result{Code: state.Applied, Index: base.Revision, Revision: base.Revision, Generation: base.Generation}
@@ -602,65 +669,71 @@ func (e Execution) validObservation(i int, o Observation) bool {
 // planDigest belongs to the exact plan already validated by the caller in
 // this same call; it is neither a cached authority nor an observation shortcut.
 func (e Execution) validObservationForPlan(i int, o Observation, planDigest [32]byte) bool {
+	return e.observationRefusal(i, o, planDigest) == ""
+}
+
+// observationRefusal names the first check o fails, or "" when o is a valid
+// owner fact for stage i. It is the one source of validObservationForPlan, so
+// ObserveRefusal can name a refusal without a second copy of the rules.
+func (e Execution) observationRefusal(i int, o Observation, planDigest [32]byte) string {
 	s := e.d.Stages[i]
 	step := e.observationStep(i)
 	if !e.validIngressBackends(i, o) {
-		return false
+		return "INGRESS_BACKENDS"
 	}
 	if s.Held() {
 		if o.AppChecks != nil || o.Released || s.Previous.Native != "" && o.Native != s.Previous.Native {
-			return false
+			return "HELD_STAGE"
 		}
 		s.Command, s.Result = &s.Previous.Command, &s.Previous.Result
 	}
 	if o.TaskFact != nil && (step.Kind != "task" || !o.TaskFact.Valid(o.At) || o.TaskFact.State == "running" && (!o.Applied || o.Stopped || o.Gone || o.Exit != nil) || o.TaskFact.State != "running" && o.Healthy || o.Exit != nil && o.TaskFact.State != "exited") {
-		return false
+		return "TASK_FACT"
 	}
 	if !containerops.ValidLogDriver(o.LogDriver) || o.LogDriver != "" && step.Kind != "task" {
-		return false
+		return "LOG_DRIVER"
 	}
-	if !e.validTaskInstance(i, o) || !e.validFailureObservation(i, o) {
-		return false
+	if !e.validTaskInstance(i, o) {
+		return "TASK_INSTANCE"
+	}
+	if !e.validFailureObservation(i, o) {
+		return "FAILURE"
 	}
 	if !e.d.Stages[i].Held() && !e.validAppChecks(i, o) {
-		return false
+		return "APP_CHECKS"
 	}
-	return step.Owner != ([32]byte{}) && s.Command != nil && s.Result != nil && s.Result.Code == state.Applied && o.Cluster == e.d.Plan.Cluster && o.Plan == planDigest && o.Operation == e.d.Operation && o.Key == s.Key && o.Native != "" && len(o.Native) <= 256 && !strings.ContainsAny(o.Native, "\x00\r\n") && o.Owner == step.Owner && o.Command == state.Digest(*s.Command) && o.Generation == s.Result.Generation && o.Revision == s.Result.Revision && o.Sequence > 0 && o.At > 0 && (!o.Healthy || o.Applied) && validExitObservation(step, o) && (!o.Released || o.Stopped && o.Pins == 0 && (step.Retain && o.Retained && !o.Gone || !step.Retain && o.Gone && !o.Retained)) && ed25519.Verify(ed25519.PublicKey(o.Owner[:]), ObservationBytes(o), o.Signature)
+	switch {
+	case step.Owner == ([32]byte{}) || s.Command == nil || s.Result == nil || s.Result.Code != state.Applied:
+		return "STAGE_NOT_APPLIED"
+	case o.Cluster != e.d.Plan.Cluster || o.Plan != planDigest || o.Operation != e.d.Operation:
+		return "PLAN_OR_OPERATION"
+	case o.Key != s.Key || o.Native == "" || len(o.Native) > 256 || strings.ContainsAny(o.Native, "\x00\r\n"):
+		return "KEY_OR_NATIVE"
+	case o.Owner != step.Owner:
+		return "OWNER"
+	case o.Command != state.Digest(*s.Command) || o.Generation != s.Result.Generation || o.Revision != s.Result.Revision:
+		return "COMMAND_GENERATION"
+	case o.Sequence == 0 || o.At == 0 || o.Healthy && !o.Applied:
+		return "FIELDS"
+	case !validExitObservation(step, o):
+		return "EXIT"
+	case o.Released && !(o.Stopped && o.Pins == 0 && (step.Retain && o.Retained && !o.Gone || !step.Retain && o.Gone && !o.Retained)):
+		return "RELEASE"
+	case !ed25519.Verify(ed25519.PublicKey(o.Owner[:]), ObservationBytes(o), o.Signature):
+		return "SIGNATURE"
+	}
+	return ""
 }
+
 func (e Execution) Observe(expected uint64, o Observation, now uint64) (Execution, error) {
+	why, err := e.observeRefusal(expected, o, now)
+	if err != nil {
+		return e, err
+	}
+	if why == "SAME" {
+		return e, nil
+	}
 	i := e.index(o.Key)
-	if i < 0 || expected != e.d.Revision || o.At > now || o.Expired || !e.validObservation(i, o) {
-		return e, ErrInputs
-	}
-	if o.Applied && !e.d.Stages[i].Held() && !e.activationReady(i) {
-		return e, inputError("ACTIVATION_PENDING", o.Key)
-	}
-	if o.Released && !e.CanRelease(o.Key) {
-		return e, inputError("LIFETIME_PENDING", o.Key)
-	}
-	if old := e.d.Stages[i].Observation; old != nil {
-		if o.Sequence == old.Sequence {
-			if bytes.Equal(goal(o), goal(*old)) {
-				return e, nil
-			}
-			return e, ErrInputs
-		}
-		if o.Sequence < old.Sequence || o.At < old.At || o.Native != old.Native || old.Released && !o.Released {
-			return e, ErrInputs
-		}
-		if !o.Released && !validInstanceTransition(*old, o) {
-			return e, ErrInputs
-		}
-		// Docker's logger is fixed when this native container is created.
-		// Old peers may omit it; once observed it cannot become a different
-		// driver on the same native lifetime. Closure may omit live metadata.
-		if !o.Released && old.LogDriver != "" && o.LogDriver != old.LogDriver {
-			return e, ErrInputs
-		}
-		if !validExitTransition(*old, o) || !validFailureTransition(*old, o) {
-			return e, ErrInputs
-		}
-	}
 	n, err := e.clone()
 	if err != nil {
 		return e, err
@@ -680,6 +753,74 @@ func (e Execution) Observe(expected uint64, o Observation, now uint64) (Executio
 	}
 	n.d.Stages[i].Observation = &o
 	return n, nil
+}
+
+// ObserveRefusal names why Observe refuses o, or "" when it accepts it (or
+// o repeats the stored fact). Result codes carry no reason, so an owner whose
+// observe keeps failing replays this on its local view to log the check.
+func (e Execution) ObserveRefusal(expected uint64, o Observation, now uint64) string {
+	why, err := e.observeRefusal(expected, o, now)
+	if err == nil {
+		return ""
+	}
+	return why
+}
+
+// observeRefusal is Observe's checks: a named reason with the error Observe
+// returns, or "SAME" with a nil error when o repeats the stored fact.
+func (e Execution) observeRefusal(expected uint64, o Observation, now uint64) (string, error) {
+	i := e.index(o.Key)
+	switch {
+	case i < 0:
+		return "NO_STAGE", ErrInputs
+	case expected != e.d.Revision:
+		return "REVISION", ErrInputs
+	case o.At > now:
+		return "AHEAD_OF_REPORT", ErrInputs
+	case o.Expired:
+		return "EXPIRED_FLAG", ErrInputs
+	}
+	if why := e.observationRefusal(i, o, (Blueprint{e.d.Plan}).Digest()); why != "" {
+		return why, ErrInputs
+	}
+	if o.Applied && !e.d.Stages[i].Held() && !e.activationReady(i) {
+		return "ACTIVATION_PENDING", inputError("ACTIVATION_PENDING", o.Key)
+	}
+	if o.Released && !e.CanRelease(o.Key) {
+		return "LIFETIME_PENDING", inputError("LIFETIME_PENDING", o.Key)
+	}
+	old := e.d.Stages[i].Observation
+	if old == nil {
+		return "", nil
+	}
+	if o.Sequence == old.Sequence {
+		if bytes.Equal(goal(o), goal(*old)) {
+			return "SAME", nil
+		}
+		return "SEQUENCE_REUSED", ErrInputs
+	}
+	switch {
+	case o.Sequence < old.Sequence:
+		return "SEQUENCE_BEHIND", ErrInputs
+	case o.At < old.At:
+		return "TIME_BEHIND", ErrInputs
+	case o.Native != old.Native:
+		return "NATIVE_CHANGED", ErrInputs
+	case old.Released && !o.Released:
+		return "RELEASED_BEFORE", ErrInputs
+	case !o.Released && !validInstanceTransition(*old, o):
+		return "INSTANCE_TRANSITION", ErrInputs
+	case !o.Released && old.LogDriver != "" && o.LogDriver != old.LogDriver:
+		// Docker's logger is fixed when this native container is created.
+		// Old peers may omit it; once observed it cannot become a different
+		// driver on the same native lifetime. Closure may omit live metadata.
+		return "LOG_DRIVER_CHANGED", ErrInputs
+	case !validExitTransition(*old, o):
+		return "EXIT_TRANSITION", ErrInputs
+	case !validFailureTransition(*old, o):
+		return "FAILURE_TRANSITION", ErrInputs
+	}
+	return "", nil
 }
 
 // CheckRenewal reports whether o, sent over SFCP instead of Raft, only
@@ -734,7 +875,7 @@ func (e Execution) Pause(c access.Catalog, actor string, expected uint64, paused
 	return n, nil
 }
 func (e Execution) Finish(expected, now uint64) (Execution, error) {
-	if e.d.Replacement != nil && e.d.Replacement.Phase != "complete" {
+	if e.d.Replacement != nil && !e.d.Replacement.is(phaseComplete) {
 		return e, inputError("REPLACEMENT_WAVE_PENDING", "finish")
 	}
 	if expected != e.d.Revision || now == 0 || e.d.Stopping || e.d.Closed || e.d.Paused {

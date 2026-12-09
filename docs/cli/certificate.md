@@ -7,9 +7,10 @@
 | `sfcli certificate list [--host H] [--pending] [--unlinked]` | 인증서 목록. `--host`는 그 호스트를 덮는 인증서만, `--pending`은 `파기 대기`만, `--unlinked`는 `미연결`만 |
 | `sfcli certificate show ID\|HOST` | 인증서 하나. ID는 앞 12자 이상이면 된다. 호스트를 주면 그 호스트에 연결된 인증서(정확한 호스트, 없으면 한 단계 와일드카드) |
 | `sfcli certificate show --issuer DN --serial N` | 발급자 DN(또는 CN)과 일련번호로 찾는다. 일련번호는 16진수이며 콜론을 넣어도 된다 |
-| `sfcli certificate put --chain chain.pem --key key.pem` | 인증서를 올린다. `--key -`는 표준 입력에서 키를 읽는다 |
+| `sfcli certificate import --chain chain.pem --key key.pem` | 인증서를 올린다. `export`가 꺼낸 쌍도 이것으로 다시 올린다. `--key -`는 표준 입력에서 키를 읽는다 |
+| `sfcli certificate export ID --backup FILE --out DIR` | 클러스터 백업 파일에서 인증서와 개인 키를 PEM으로 꺼낸다. 서버가 필요 없다 |
 | `sfcli certificate disable ID` | 인증서의 연결을 모두 뗀다. 키가 샜을 때 쓴다 |
-| `sfcli certificate delete ID` | 인증서를 지운다. `미연결`이나 `파기 대기`만 지울 수 있다 |
+| `sfcli certificate delete ID [--unlink]` | 인증서를 지운다. `미연결`이나 `파기 대기`만 지울 수 있다. `--unlink`를 주면 `연결됨`인 인증서도 연결을 떼고 바로 지운다 |
 
 바꾸는 명령은 `--id ID`를 받는다.
 
@@ -18,15 +19,23 @@
 - 호스트는 leaf의 DNS·IP 이름이다. 둘 다 없으면 Subject CN 하나를 쓴다.
 - 연결은 `(호스트, 키 계열)`마다 하나다. 키 계열은 ECDSA와 RSA다. [도메인 목록](domain.md)에 등록한 도메인 안의 호스트만 연결된다. 같은 호스트·계열의 후보 가운데 지금 유효하고 NotAfter가 가장 늦은 인증서가 연결된다.
 - 상태는 셋이다. `연결됨`은 연결이 하나 이상 있다. `미연결`은 등록한 도메인 안의 호스트가 하나도 없다. `파기 대기`는 등록한 호스트가 있지만 다른 인증서가 연결을 모두 가져갔거나, `disable`한 인증서다.
-- 만료된 인증서는 보관함이 지운다. 그 밖의 삭제는 사람이 `delete`로만 한다. 연결된 인증서의 `delete`는 거절하고 연결된 호스트를 보여 준다.
+- 만료된 인증서는 보관함이 지운다. 그 밖의 삭제는 사람이 `delete`로만 한다. 연결된 인증서의 `delete`는 거절하고 연결된 호스트를 보여 준다. `delete --unlink`는 연결을 모두 떼고 바로 지운다. 떨어진 호스트는 남은 인증서 가운데 가장 나은 것에 다시 연결되고, 없으면 그 호스트의 HTTPS는 거절된다. `disable`과 달리 유출 표시는 남지 않는다.
 
-## put
+## import
 
 체인은 leaf부터 쓴 PEM이다(최대 8KiB). 키는 ECDSA P-256·P-384 또는 2048비트 이상의 RSA다. RSA는 받되 "권장하지 않음"으로 표시한다. Ed25519와 그 밖의 키는 거절한다. 지금 유효하지 않은 인증서도 거절한다.
 
-`put`은 먼저 체인을 이 컴퓨터에서 읽어 ID를 계산한다. 같은 ID가 이미 보관함에 있으면 키를 보내지 않고 그 인증서를 보여 준다. `disable`한 인증서를 다시 쓰려면 지우고 올린다.
+`import`는 먼저 체인을 이 컴퓨터에서 읽어 ID를 계산한다. 같은 ID가 이미 보관함에 있으면 키를 보내지 않고 그 인증서를 보여 준다. `disable`한 인증서를 다시 쓰려면 지우고 올린다.
 
 개인 키는 보호 입력 경로로 노드에 한 번 보내고 이 컴퓨터에 저장하지 않는다. 같은 `--id`로 다시 실행하면 키를 다시 읽지 않고, 노드가 봉인해 둔 결과를 받아 이어 간다. 키를 보내기 전에 끊겼으면 같은 `--id`로 파일을 다시 주면 된다.
+
+## export: 인증서 백업과 꺼내기
+
+개인 키는 클러스터 마스터 키로 봉인되어 있고, 그 마스터 키는 voter와 [클러스터 백업](cluster.md) 파일에만 있다. 그래서 인증서 백업은 `sfcli cluster backup create`로 만든 백업 파일이다. 백업 파일과 백업 키를 클러스터 밖 컴퓨터에 둔다.
+
+`export`는 그 백업 파일을 백업 키(`--backup-key-file` 또는 `--backup-password-file`, 없으면 터미널에서 묻는다)로 열고, ID가 그 값으로 시작하는 인증서 하나를 찾아 `--out` 디렉터리에 `<ID 앞 12자>.chain.pem`과 `<ID 앞 12자>.key.pem`을 mode 0600으로 쓴다. ID는 16진수 8자 이상을 준다. 같은 파일이 이미 있으면 덮어쓰지 않는다. 다시 올릴 때는 `sfcli certificate import --chain … --key …`를 쓴다.
+
+꺼낸 키 파일은 암호화되어 있지 않다. 다 쓰면 지우거나, 백업 키를 두는 곳에만 둔다.
 
 `show`는 체인의 subject들과 연결된 호스트를 보여 준다. 호스트마다 지금 서빙하는 ingress 노드는 웹의 인증서 화면에서 본다.
 

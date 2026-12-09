@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/jay94ks/seafield/internal/app"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/tests/enginefake"
@@ -80,6 +83,37 @@ func Main(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
+}
+
+// inOwnNamespace reports whether Main moved this test process into a
+// network namespace of its own, where nothing but this package's clusters
+// makes links.
+func inOwnNamespace() bool { return os.Getenv(packageEnv) != "" }
+
+// sfcLink reports whether name is an sfc TUN ("mt") or bridge ("md")
+// device as the network modules name them: two letters and 12 hex digits.
+func sfcLink(name string) bool {
+	if len(name) != 14 || name[:2] != "mt" && name[:2] != "md" {
+		return false
+	}
+	_, err := hex.DecodeString(name[2:])
+	return err == nil
+}
+
+// removeLinks deletes the named sfc devices, with their routes. node-0 runs
+// in the test's namespace and, like a real server, leaves its TUNs and
+// bridges in the kernel when it stops; the next cluster of the package (or
+// the next -count round) would find a device of the same network still
+// routing the same prefix and stall on it.
+func removeLinks(names []string) {
+	for _, name := range names {
+		if !sfcLink(name) {
+			continue
+		}
+		if link, err := netlink.LinkByName(name); err == nil {
+			_ = netlink.LinkDel(link)
+		}
+	}
 }
 
 // ownNamespace finishes a new network namespace for this process: private
@@ -202,6 +236,11 @@ type childSpec struct {
 	Invitation              membership.Invitation
 	Cluster                 [32]byte
 	Source                  [32]byte
+	// Without are features this child's build leaves out (Without).
+	Without []string `json:",omitempty"`
+	// Reopen opens the node's existing state, as sfcd does when it starts
+	// again, instead of joining (Restart).
+	Reopen bool `json:",omitempty"`
 }
 
 // childReady is the child's one line on stdout once it serves.
@@ -217,16 +256,47 @@ type childReady struct {
 // bridges there before the node opens; then the node joins and serves.
 func (c *Cluster) startChild(n *Node, i int, inv membership.Invitation) {
 	c.t.Helper()
-	raw, err := json.Marshal(childSpec{Config: n.Config, EngineAPI: n.Config.EngineAPI, EngineSocket: n.Config.EngineSocket, Invitation: inv, Cluster: c.ID, Source: c.Nodes[0].Key})
+	if err := c.runChild(n, i, childSpec{Invitation: inv}); err != nil {
+		c.t.Fatal("child", n.ID, err)
+	}
+}
+
+// Restart stops child node i and starts it again on its state, as a build
+// without the named features (none: the full build). It returns the
+// child's error when it does not come up (a build that refuses the state).
+func (c *Cluster) Restart(i int, without ...string) error {
+	c.t.Helper()
+	n := c.Nodes[i]
+	if n.child == nil {
+		c.t.Fatal("Restart is for NewIsolated children")
+	}
+	stopChild(n)
+	n.child, n.stdin = nil, nil
+	// The old namespace goes with the process; so does its veth, but not
+	// at once.
+	c.Wait("veth of "+n.ID+" gone", func() bool {
+		_, err := netlink.LinkByName(c.net.bridge + "h" + strconv.Itoa(i))
+		return err != nil
+	})
+	n.without = without
+	return c.runChild(n, i, childSpec{Reopen: true})
+}
+
+// runChild starts n as a child process with spec (its config filled in
+// here) and waits for its ready line.
+func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
+	c.t.Helper()
+	spec.Config, spec.EngineAPI, spec.EngineSocket, spec.Cluster, spec.Source, spec.Without = n.Config, n.Config.EngineAPI, n.Config.EngineSocket, c.ID, c.Nodes[0].Key, n.without
+	raw, err := json.Marshal(spec)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	spec := filepath.Join(filepath.Dir(n.Socket), "child.json")
-	if err = os.WriteFile(spec, raw, 0o600); err != nil {
+	file := filepath.Join(filepath.Dir(n.Socket), "child.json")
+	if err = os.WriteFile(file, raw, 0o600); err != nil {
 		c.t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), childEnv+"="+spec)
+	cmd.Env = append(os.Environ(), childEnv+"="+file)
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET | syscall.CLONE_NEWNS, Pdeathsig: syscall.SIGKILL}
 	stdin, err := cmd.StdinPipe()
@@ -238,7 +308,7 @@ func (c *Cluster) startChild(n *Node, i int, inv membership.Invitation) {
 		c.t.Fatal(err)
 	}
 	if err = cmd.Start(); err != nil {
-		c.t.Fatal("child", n.ID, err)
+		return err
 	}
 	n.child, n.stdin = cmd, stdin
 	if err = c.net.connect(cmd.Process.Pid, i); err != nil {
@@ -263,7 +333,9 @@ func (c *Cluster) startChild(n *Node, i int, inv membership.Invitation) {
 	select {
 	case r := <-lines:
 		if r.Error != "" {
-			c.t.Fatal("child", n.ID, r.Error)
+			stopChild(n)
+			n.child, n.stdin = nil, nil
+			return errors.New(r.Error)
 		}
 		n.Key = r.Key
 		if r.Engine != "" {
@@ -273,6 +345,7 @@ func (c *Cluster) startChild(n *Node, i int, inv membership.Invitation) {
 		c.t.Fatal("child", n.ID, c.ctx.Err())
 	}
 	c.register(n)
+	return nil
 }
 
 // stopChild closes the child's stdin (it closes its node and exits) and
@@ -307,6 +380,9 @@ func runChild(spec string) error {
 	}
 	s.Config.EngineAPI, s.Config.EngineSocket = s.EngineAPI, s.EngineSocket
 	s.Config.AnonymousImages = enginefake.SourceAt(s.EngineAPI)
+	if err = leaveOut(s.Without); err != nil {
+		return err
+	}
 	in := bufio.NewReader(os.Stdin)
 	if _, err = in.ReadString('\n'); err != nil {
 		return err
@@ -314,14 +390,23 @@ func runChild(spec string) error {
 	ready := json.NewEncoder(os.Stdout)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer cancel()
-	r, _, err := app.Join(ctx, s.Config, s.Invitation, s.Cluster, s.Source)
+	var r *app.Runtime
+	if s.Reopen {
+		if r, err = app.Open(s.Config); err == nil {
+			if _, err = r.ResumeInstallation(ctx); err != nil {
+				err = errors.Join(err, r.Close())
+			}
+		}
+	} else {
+		r, _, err = app.Join(ctx, s.Config, s.Invitation, s.Cluster, s.Source)
+	}
 	if err == nil {
 		if err = r.Mesh.ListenUnix(s.Config.Node.ManagementSocket); err != nil {
 			_ = r.Close()
 		}
 	}
 	if err != nil {
-		_ = ready.Encode(childReady{Error: "join: " + err.Error()})
+		_ = ready.Encode(childReady{Error: "start: " + err.Error()})
 		return err
 	}
 	engine, _ := listenEngine(r, filepath.Dir(s.Config.Node.ManagementSocket))
@@ -331,4 +416,26 @@ func runChild(spec string) error {
 	}
 	_, _ = in.ReadString('\n') // until the test closes stdin
 	return r.Close()
+}
+
+// leaveOut makes this process a build without the named features. Test
+// only: it runs in a clusterfixture child process (the test binary), and
+// no sfcd build imports tests/clusterfixture, so a production build has no
+// way to change buildinfo.Own.
+func leaveOut(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	var keep []buildinfo.Feature
+	for _, f := range buildinfo.Own.List() {
+		if !slices.Contains(names, f.String()) {
+			keep = append(keep, f)
+		}
+	}
+	own, ok := buildinfo.NewFeatures(keep...)
+	if !ok {
+		return fmt.Errorf("features without %v", names)
+	}
+	buildinfo.Own = own
+	return nil
 }

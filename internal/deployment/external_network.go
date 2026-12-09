@@ -67,6 +67,55 @@ func (r NetworkReference) LocalTunnel() (ObjectRef, bool) {
 	return ObjectRef{}, false
 }
 
+// HeldSources are the managed sources an accepted reference holds, read
+// from objects: its own Bridge exactly as frozen, and its own server's TUN at
+// its current revision. Another server joining or leaving the network
+// rewrites that TUN's route set in place (same generation) and adds or
+// removes that server's own rows; neither is the reference's to hold, so
+// neither breaks it (virtual-bridge B5, tech lead A 2026-12-07). A missing
+// row, a replaced generation or a changed Bridge still does.
+func (r NetworkReference) HeldSources(objects map[string]state.Object) ([]NetworkSourceRef, error) {
+	tun, _ := r.LocalTunnel()
+	var out []NetworkSourceRef
+	for _, source := range r.ManagedSources {
+		if source.Source.Key != r.Source.Key && source.Source.Key != tun.Key {
+			continue // another server's rows: not the reference's own
+		}
+		actual, exists := objects[source.Source.Key]
+		if !exists || !actual.Present || actual.Generation != source.Source.Generation {
+			return nil, ErrInputs
+		}
+		switch source.Source.Key {
+		case r.Source.Key:
+			if actual.Revision != source.Source.Revision || sha256.Sum256([]byte(actual.Value)) != source.Spec {
+				return nil, ErrInputs
+			}
+			out = append(out, source)
+		case tun.Key:
+			out = append(out, NetworkSourceRef{Source: ObjectRef{source.Source.Key, actual.Revision, actual.Generation}, Spec: sha256.Sum256([]byte(actual.Value))})
+		}
+	}
+	return out, nil
+}
+
+// ownShare is the part of a reference an accepted one is held to: the
+// other members' rows and the route set they give are left out, and its
+// own TUN is named by key and generation only (HeldSources).
+func (r NetworkReference) ownShare() NetworkReference {
+	tun, _ := r.LocalTunnel()
+	out := r
+	out.Routes, out.ManagedSources = nil, nil
+	for _, source := range r.ManagedSources {
+		switch source.Source.Key {
+		case r.Source.Key:
+			out.ManagedSources = append(out.ManagedSources, source)
+		case tun.Key:
+			out.ManagedSources = append(out.ManagedSources, NetworkSourceRef{Source: ObjectRef{Key: source.Source.Key, Generation: source.Source.Generation}})
+		}
+	}
+	return out
+}
+
 func scopedBridgeKey(key, tenant string) bool {
 	if source, err := tenancy.ParseSourceIdentity(key); err == nil {
 		return source.Kind == "bridge" && source.Tenant == tenant
@@ -110,10 +159,14 @@ func currentNetworkBinding(ctx PlanningContext, tenant, node, name string) (Netw
 	return found, nil
 }
 func resolveNetworkReference(ctx PlanningContext, tenant, node, name string, binding NetworkBinding) (NetworkReference, error) {
-	return resolveNetworkReferenceFor(ctx, tenant, node, name, binding, nil)
+	return resolveNetworkReferenceFor(ctx, tenant, node, name, binding, nil, false)
 }
 
-func resolveNetworkReferenceFor(ctx PlanningContext, tenant, node, name string, binding NetworkBinding, retained *NetworkReference) (NetworkReference, error) {
+// ownOnly reads only node's own rows: an accepted reference is held to its
+// own share, and another member joining, draining or leaving meanwhile is
+// not its concern (NetworkReference.HeldSources). A new reference reads
+// every row, so a plan never starts on a network that is changing.
+func resolveNetworkReferenceFor(ctx PlanningContext, tenant, node, name string, binding NetworkBinding, retained *NetworkReference, ownOnly bool) (NetworkReference, error) {
 	if binding.NetworkID != name || !scopedBridgeKey(binding.SourceKey, tenant) {
 		return NetworkReference{}, inputError("EXTERNAL_NETWORK_SCOPE", name)
 	}
@@ -177,6 +230,9 @@ func resolveNetworkReferenceFor(ctx PlanningContext, tenant, node, name string, 
 		ref.PacketNetwork = tenancy.PacketNamespace(tenant, n.Logical)
 		local := false
 		for _, row := range rows {
+			if ownOnly && row.Network.Node != node {
+				continue
+			}
 			if row.Network.Draining {
 				return NetworkReference{}, inputError("EXTERNAL_NETWORK_DRAINING", name)
 			}
@@ -205,7 +261,10 @@ func resolveNetworkReferenceFor(ctx PlanningContext, tenant, node, name string, 
 			}
 		}
 		if !local {
-			return NetworkReference{}, inputError("EXTERNAL_NETWORK_NOT_CURRENT", name)
+			// The network is current, but node is not one of its members:
+			// a workload there (an ingress node reaching its backends
+			// included) needs node to join the network first.
+			return NetworkReference{}, inputError("EXTERNAL_NETWORK_NODE_NOT_MEMBER", name+" (node "+node+" must join the network)")
 		}
 	}
 	return ref, nil
@@ -231,12 +290,15 @@ func (r NetworkReference) check(ctx PlanningContext, retained bool) error {
 	if retained {
 		frozen = &r
 	}
-	current, e := resolveNetworkReferenceFor(ctx, r.Tenant, r.Node, name, NetworkBinding{name, r.Source.Key}, frozen)
+	current, e := resolveNetworkReferenceFor(ctx, r.Tenant, r.Node, name, NetworkBinding{name, r.Source.Key}, frozen, true)
 	if e != nil {
 		return e
 	}
-	a, _ := json.Marshal(current)
-	b, _ := json.Marshal(r)
+	// An accepted reference is held to its own share only: the other
+	// members may join or leave meanwhile (HeldSources). A new plan builds
+	// its reference from the current rows, so there both are whole.
+	a, _ := json.Marshal(current.ownShare())
+	b, _ := json.Marshal(r.ownShare())
 	if !bytes.Equal(a, b) {
 		return inputError("EXTERNAL_NETWORK_CHANGED", r.Network)
 	}
@@ -266,11 +328,8 @@ func referenceBridge(cluster [32]byte, ref NetworkReference, objects map[string]
 	if ref.Schema != 1 || !ref.RetainSource || !scopedBridgeKey(ref.Source.Key, ref.Tenant) || !exists || !o.Present || o.Generation != ref.Source.Generation || o.Revision != ref.Source.Revision || sha256.Sum256([]byte(o.Value)) != ref.Spec {
 		return network.BridgeSpec{}, ErrInputs
 	}
-	for _, source := range ref.ManagedSources {
-		actual, exists := objects[source.Source.Key]
-		if !exists || !actual.Present || actual.Generation != source.Source.Generation || actual.Revision != source.Source.Revision || sha256.Sum256([]byte(actual.Value)) != source.Spec {
-			return network.BridgeSpec{}, ErrInputs
-		}
+	if _, err := ref.HeldSources(objects); err != nil {
+		return network.BridgeSpec{}, err
 	}
 	b, err := network.DecodeBridge(o.Value)
 	if err != nil {

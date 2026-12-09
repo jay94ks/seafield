@@ -158,7 +158,7 @@ func TestLocalGrantCASAndTamperingFailClosed(t *testing.T) {
 	_ = json.Unmarshal(raw, &change)
 	op := UserOperation{Schema: 1, Session: f.session, At: 10, Epoch: f.s.ModuleEpoch(), RequestID: "local-cas-original", RootRevision: f.s.Object(AppsKey).Revision, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil || cmd.Kind != state.ModuleAppCAS {
 		t.Fatal("local target did not select scoped CAS", err)
 	}
@@ -203,7 +203,7 @@ func TestLocalEditRequiresCurrentDeployAndExactUploadScope(t *testing.T) {
 	f.apply("wrong-local-scope", "put-app-local-services", entry.Delivery.Revision(), wrong, state.ConditionFailed)
 	wrong = q
 	wrong.Digest[0] ^= 1
-	f.apply("wrong-local-digest", "put-app-local-services", entry.Delivery.Revision(), wrong, state.ConditionFailed)
+	f.apply("wrong-local-digest", "put-app-local-services", entry.Delivery.Revision(), wrong, state.NotMet)
 	session := f.session
 	f.session.Scopes[0].Actions = []access.Action{access.Read}
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))

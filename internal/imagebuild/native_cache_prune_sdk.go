@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/engine"
-	"github.com/moby/moby/client"
 )
 
 // RunCachePrune borrows the original daemon/SDK/FDS through the complete RPC
@@ -39,7 +38,7 @@ func (n *NativeJobs) RunCachePrune(ctx context.Context, s NativeCachePruneSpec, 
 	if err != nil {
 		return fail(err)
 	}
-	got, err := n.docker.API.ContainerInspect(ctx, r.Daemon.Effects.NativeID, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, r.Daemon.Effects.NativeID)
 	if err != nil {
 		return fail(nativeFailure(ctx))
 	}

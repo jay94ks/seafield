@@ -2,6 +2,7 @@
 
 import type { ApiErrorBody } from './types';
 import { randomUUID } from '../lib/cryptoCompat';
+import { tr } from '../i18n';
 
 export const API_MODE: 'mock' | 'real' = import.meta.env.VITE_API === 'real' ? 'real' : 'mock';
 const BASE = '/api/v1';
@@ -57,7 +58,7 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     });
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
-    throw new ApiError(0, { code: 'transport', message: '웹 서버에 연결하지 못했습니다.' });
+    throw new ApiError(0, { code: 'transport', message: tr('웹 서버에 연결하지 못했습니다.') });
   }
   const text = await res.text();
   // 텍스트 응답(파일 내용)은 성공일 때 그대로 넘기고, 오류 본문은 보통처럼 JSON으로 읽는다
@@ -67,7 +68,7 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     try {
       json = JSON.parse(text);
     } catch {
-      json = { error: { code: 'transport', message: '응답을 해석하지 못했습니다.' } };
+      json = { error: { code: 'transport', message: tr('응답을 해석하지 못했습니다.') } };
     }
   }
   return { status: res.status, json };

@@ -50,7 +50,7 @@ func signedFieldCAS(t *testing.T, f *backupCoreFixture, id string, root, expecte
 	}
 	op := UserOperation{Schema: 1, Session: f.session, At: 11, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: root, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	c, err := op.Command()
+	c, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestAppFieldCASSignedModeIsExactAndLegacyBytesStayUnchanged(t *testing.T) {
 	} {
 		bad := op
 		mutate(&bad)
-		if _, err := bad.Command(); err == nil {
+		if _, err := bad.SignedCommand(); err == nil {
 			t.Fatal("forged scoped field mode")
 		}
 	}

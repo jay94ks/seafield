@@ -269,3 +269,37 @@ func TestReleasedPatternDropsItsValues(t *testing.T) {
 	release()
 	eventually(t, "value kept after the pattern went away", func() bool { return len(c.Values("obs/#")) == 0 })
 }
+
+// Subscribed is told once per subscription that opens, not on every pass:
+// a refused dial says nothing, the dial that succeeds says it once.
+func TestSubscribedIsToldWhenASubscriptionOpens(t *testing.T) {
+	w := newWire(t)
+	NewStore(w.pub, StoreOptions{Family: sfcp.TopicFamilyObservation})
+	w.down.Store(true)
+	var mu sync.Mutex
+	var told []string
+	c := NewCache(w.dial, CacheOptions{Linger: time.Minute, RetryMin: time.Hour, RetryMax: time.Hour, Subscribed: func(peer string) {
+		mu.Lock()
+		told = append(told, peer)
+		mu.Unlock()
+	}})
+	t.Cleanup(c.Close)
+	c.SetPeers([]string{"provider"})
+	defer c.Want("obs/+/host", false)()
+	eventually(t, "no dial", func() bool { return w.dials.Load() > 0 })
+	mu.Lock()
+	if len(told) != 0 {
+		t.Fatalf("a refused dial told %v", told)
+	}
+	mu.Unlock()
+	w.down.Store(false)
+	c.PeerUp("provider")
+	eventually(t, "not subscribed", func() bool { return c.Synced("obs/+/host")["provider"] })
+	defer c.Want("obs/+/disk", false)() // a change on the open subscription
+	eventually(t, "change not applied", func() bool { return c.Synced("obs/+/disk")["provider"] })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(told) != 1 || told[0] != "provider" {
+		t.Fatalf("told %v, want one provider", told)
+	}
+}

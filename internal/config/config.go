@@ -9,8 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/cliprofile"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/clusterapp"
-	"github.com/jay94ks/seafield/internal/engineimage"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"io"
@@ -26,10 +27,13 @@ import (
 )
 
 type Peer struct {
-	ID       string `yaml:"id"`
-	Key      string `yaml:"key"`
-	Endpoint string `yaml:"endpoint"`
-	Voter    bool   `yaml:"voter"`
+	// ID is the server's internal id (nodeid text); Name how people refer
+	// to it (devel/design/node-internal-id.md).
+	ID       string      `yaml:"id"`
+	Name     nodeid.Name `yaml:"name,omitempty" json:",omitempty"`
+	Key      string      `yaml:"key"`
+	Endpoint string      `yaml:"endpoint"`
+	Voter    bool        `yaml:"voter"`
 }
 
 // Common is derived from the node's installation record (bootstrap.Effective),
@@ -100,11 +104,22 @@ type Node struct {
 	Version int
 	Common  Common
 	Node    struct {
-		ID string
+		// ID is this server's internal id (nodeid text, 16 hex digits),
+		// read from data/node-id; empty until init or join gives one.
+		// Name is node.yaml name: how people refer to this server.
+		ID   string
+		Name nodeid.Name
 		// StateDir is node.yaml data; IdentityDir is always data/identity.
 		StateDir    string
 		IdentityDir string
-		Listen      string
+		// Listen is the public endpoint other nodes reach this node at
+		// (invitations, join records and their checks use it).
+		Listen string
+		// Bind is the address this server opens, node.yaml bind: an IP
+		// literal and port (0.0.0.0, :: or an address on this server).
+		// Empty: Listen, or every address on its port when Listen is not
+		// on this server (NAT, Jay 2026-12-03 02:30–02:31 KST).
+		Bind string
 		// ManagementSocket is node.yaml socket.
 		ManagementSocket string
 		// InboundOnly: this node never dials other nodes; it uses the
@@ -138,7 +153,7 @@ type Node struct {
 	// AnonymousImages is not a node.yaml setting either: tests set it so an
 	// image pull with no registry login reads a fake source instead of the
 	// image's registry over HTTPS. A server leaves it nil.
-	AnonymousImages func(authority string) (engineimage.Opener, error) `yaml:"-" json:"-"`
+	AnonymousImages func(authority string) (engine.ImageOpener, error) `yaml:"-" json:"-"`
 }
 
 // DefaultEngineAPI is the Seafield engine's (sfed) Engine API socket.
@@ -464,24 +479,27 @@ func LoadNode(path string) (Node, error) {
 		return c, errors.New("configuration version must be 1")
 	}
 	if c.Node.StateDir == "" || c.Node.Listen == "" {
-		return c, errors.New("node.yaml needs id, data and listen")
+		return c, errors.New("node.yaml needs name, data and listen")
 	}
 	if p := c.Node.ManagementSocket; p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || len(p) > 107 || strings.ContainsAny(p, "\x00\r\n\t\\?#%")) {
 		return c, errors.New("socket must be a clean absolute Unix socket path")
 	}
-	if c.Node.ID == "" || len(c.Node.ID) > 63 {
-		return c, errors.New("node requires an ID of at most 63 characters")
-	}
-	for i, ch := range []byte(c.Node.ID) {
-		if !(ch >= 'a' && ch <= 'z' || i > 0 && (ch >= '0' && ch <= '9' || ch == '-')) {
-			return c, errors.New("node ID must start with lowercase letter and contain lowercase letters, digits or hyphens")
-		}
+	if !ValidNodeName(string(c.Node.Name)) {
+		return c, errors.New("node name must be 1 to 63 characters: a lowercase letter, then lowercase letters, digits or hyphens, and not 16 hex digits (a server id's form)")
 	}
 	if err := ValidateCanonicalEndpoint(c.Node.Listen); err != nil {
 		return c, err
 	}
+	if err := validateBind(c.Node.Bind); err != nil {
+		return c, err
+	}
 	c.Node.StateDir = pathFrom(path, c.Node.StateDir)
 	c.Node.IdentityDir = pathFrom(path, c.Node.IdentityDir)
+	id, err := ReadNodeID(c.Node.StateDir)
+	if err != nil {
+		return c, err
+	}
+	c.Node.ID = id
 	if len(c.ServiceCAs) > 64 {
 		return c, errors.New("service CAs require a managed catalog and at most64 tenant bundles")
 	}
@@ -641,4 +659,24 @@ func ResolveClient(file, dir, home, system string) (string, error) {
 		return candidate, nil
 	}
 	return "", os.ErrNotExist
+}
+
+// validateBind checks node.yaml bind: empty, or an IP literal with a port.
+func validateBind(bind string) error {
+	if bind == "" {
+		return nil
+	}
+	ap, err := netip.ParseAddrPort(bind)
+	if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" || ap.String() != bind {
+		return errors.New("bind must be IP:port (an IP literal such as 0.0.0.0:7443 or [::]:7443, no host name)")
+	}
+	return nil
+}
+
+// BindAddress is the address this node opens: bind, else listen.
+func (c Node) BindAddress() string {
+	if c.Node.Bind != "" {
+		return c.Node.Bind
+	}
+	return c.Node.Listen
 }

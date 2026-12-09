@@ -1,5 +1,5 @@
-import { tr } from '../i18n';
 // SPDX-License-Identifier: Apache-2.0
+import { tr } from '../i18n';
 import type { DForwardBlock } from "../api/dto";
 
 /** 다른 방화벽 표가 컨테이너·TUN 망의 전달(forward) 경로를 막을 수 있을 때의 경고. sfcd는 그 표를 바꾸지 않으므로 고치는 법만 보인다 */

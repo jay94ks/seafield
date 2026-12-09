@@ -32,10 +32,66 @@ func EndpointID(cluster [32]byte, network, owner, key string, generation uint64,
 	return [16]byte(h[:16])
 }
 
-type PacketPolicy struct{ byAddress map[netip.Addr]Endpoint }
+// PacketPolicy admits a packet between two endpoints of one network, or
+// between the two networks of an open virtual bridge (virtual-bridge.md 6).
+// A bridge only widens which networks may meet; direction, protocol and
+// ports are the TUN's nft rules, since only conntrack knows a reply.
+type PacketPolicy struct {
+	byAddress map[netip.Addr]Endpoint
+	bridged   map[[2][16]byte]bool
+	members   map[[16]byte]map[[32]byte]bool
+}
 
-func NewPacketPolicy(endpoints []Endpoint) (PacketPolicy, error) {
+// BridgedNetworks is one open virtual bridge's two packet networks.
+type BridgedNetworks [2][16]byte
+
+func bridgePair(a, b [16]byte) [2][16]byte {
+	if string(b[:]) < string(a[:]) {
+		a, b = b, a
+	}
+	return [2][16]byte{a, b}
+}
+
+// reaches: the same network, or the two sides of an open bridge.
+func (p PacketPolicy) reaches(a, b [16]byte) bool {
+	return a == b || p.bridged[bridgePair(a, b)]
+}
+
+// crosses: a packet between a source in one network and a destination in
+// another that network's plane may carry: one of the two is its own, and
+// the other is its own or across an open bridge. A server in both bridged
+// networks sends a packet of its own Bridge in one through its TUN in the
+// other, and takes one for its Bridge there the same way.
+func (p PacketPolicy) crosses(network, source, destination [16]byte) bool {
+	return (source == network || destination == network) && p.reaches(network, source) && p.reaches(network, destination)
+}
+
+// member: owner has an endpoint in network.
+func (p PacketPolicy) member(network [16]byte, owner [32]byte) bool {
+	return p.members[network][owner]
+}
+
+// FrameNetwork names the plane a packet goes to on the receiving server: the
+// destination's network, unless the receiver is a member of this one too
+// (it then takes it on the same plane and its kernel hands it across).
+func (p PacketPolicy) FrameNetwork(network [16]byte, target Endpoint) [16]byte {
+	if target.Network != network && p.member(network, target.Owner) {
+		return network
+	}
+	return target.Network
+}
+
+func NewPacketPolicy(endpoints []Endpoint, bridges ...BridgedNetworks) (PacketPolicy, error) {
 	p := PacketPolicy{byAddress: make(map[netip.Addr]Endpoint, len(endpoints))}
+	for _, b := range bridges {
+		if b[0] == b[1] || b[0] == [16]byte{} || b[1] == [16]byte{} {
+			return PacketPolicy{}, ErrPolicy
+		}
+		if p.bridged == nil {
+			p.bridged = map[[2][16]byte]bool{}
+		}
+		p.bridged[bridgePair(b[0], b[1])] = true
+	}
 	ids := map[[16]byte]bool{}
 	for _, e := range endpoints {
 		if !packetAddress(e.Address) || e.Owner == [32]byte{} || e.Network == [16]byte{} || e.ID == [16]byte{} || ids[e.ID] {
@@ -45,6 +101,13 @@ func NewPacketPolicy(endpoints []Endpoint) (PacketPolicy, error) {
 			return PacketPolicy{}, ErrPolicy
 		}
 		p.byAddress[e.Address], ids[e.ID] = e, true
+		if p.members == nil {
+			p.members = map[[16]byte]map[[32]byte]bool{}
+		}
+		if p.members[e.Network] == nil {
+			p.members[e.Network] = map[[32]byte]bool{}
+		}
+		p.members[e.Network][e.Owner] = true
 	}
 	return p, nil
 }
@@ -140,7 +203,7 @@ func (p PacketPolicy) outbound(local [32]byte, network [16]byte, mtu int, packet
 	src, dst, err := PacketAddresses(packet)
 	a, source := p.byAddress[src]
 	b, target := p.byAddress[dst]
-	if err != nil || mtu < 1280 || len(packet) > mtu || !source || !target || a.Owner != local || (b.Owner == local) != relay || a.Network != network || b.Network != network {
+	if err != nil || mtu < 1280 || len(packet) > mtu || !source || !target || a.Owner != local || (b.Owner == local) != relay || !p.crosses(network, a.Network, b.Network) {
 		return Endpoint{}, ErrPolicy
 	}
 	return b, nil
@@ -157,7 +220,7 @@ func (p PacketPolicy) inbound(local, sender [32]byte, network, endpoint [16]byte
 	src, dst, err := PacketAddresses(packet)
 	a, source := p.byAddress[src]
 	b, target := p.byAddress[dst]
-	if err != nil || mtu < 1280 || len(packet) > mtu || !source || !target || (sender == local) != relay || a.Owner != sender || b.Owner != local || a.Network != network || b.Network != network || b.ID != endpoint {
+	if err != nil || mtu < 1280 || len(packet) > mtu || !source || !target || (sender == local) != relay || a.Owner != sender || b.Owner != local || !p.crosses(network, a.Network, b.Network) || b.ID != endpoint {
 		return ErrPolicy
 	}
 	return nil

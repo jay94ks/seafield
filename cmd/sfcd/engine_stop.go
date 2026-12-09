@@ -3,7 +3,7 @@
 package main
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,16 +12,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/config"
-	"github.com/moby/moby/client"
+	"github.com/jay94ks/seafield/internal/engine"
 	"golang.org/x/sys/unix"
 )
 
-// Engine paths engineconf.Render writes; engine-stop cleans up under them.
+// Engine paths config.RenderEngineDaemon writes; engine-stop cleans up under them.
 const (
 	engineExecRoot = "/run/sfe"
 	engineDataRoot = "/var/lib/sfe"
@@ -60,9 +60,14 @@ func runEngineStop(args []string, file, engineAPI string, out, diagnostic io.Wri
 	if engineAPI == "" {
 		engineAPI = config.DefaultEngineAPI
 	}
-	stopped, err := stopContainers(engineAPI, *timeout)
+	stopped, owned, err := engine.StopAllContainers(engineAPI, *timeout)
 	if err != nil {
 		fmt.Fprintf(diagnostic, "engine-stop: containers not stopped through the engine (%v); killing them\n", err)
+	}
+	// They were running and did not end on their own: sfcd starts the ones
+	// still desired running once the engine is back (app engine_stopped.go).
+	if err := engine.WriteStoppedList(c.Node.StateDir, owned); err != nil {
+		fmt.Fprintf(diagnostic, "engine-stop: stopped containers not recorded (%v); sfcd will not start them again\n", err)
 	}
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
 		if b, err := exec.Command("systemctl", "stop", "sfed.service").CombinedOutput(); err != nil {
@@ -71,48 +76,98 @@ func runEngineStop(args []string, file, engineAPI string, out, diagnostic io.Wri
 	}
 	shims := killEngineShims("/proc", engineExecRoot+"/")
 	ids := engineContainerIDs(filepath.Join(engineDataRoot, "containers"))
+	// A container the engine already lost still has runc state under the
+	// exec root; its cgroup is the engine's too.
+	for id := range runcStates(engineExecRoot) {
+		ids[id] = true
+	}
 	killed := killEngineCgroups(cgroupRoot, ids, 10*time.Second, diagnostic)
 	resetFailedScopes(ids)
 	prefixes := []string{engineExecRoot, engineDataRoot, filepath.Join(c.Node.StateDir, "workload")}
 	unmounted, left := unmountUnder("/proc/self/mountinfo", prefixes, unix.Unmount)
-	fmt.Fprintf(out, "engine-stop: stopped %d containers, killed %d shims and %d cgroups, unmounted %d mounts\n", stopped, shims, killed, unmounted)
 	if len(left) > 0 {
+		fmt.Fprintf(out, "engine-stop: stopped %d containers, killed %d shims and %d cgroups, unmounted %d mounts\n", stopped, shims, killed, unmounted)
 		fmt.Fprintf(diagnostic, "engine-stop: still mounted: %s\n", strings.Join(left, " "))
+		return 1
+	}
+	// Only with nothing mounted under the exec root: runc state of a
+	// container whose process is gone would otherwise make the next
+	// create fail with "container with given ID already exists".
+	cleared, kept := clearRuncStates(engineExecRoot, processAlive)
+	fmt.Fprintf(out, "engine-stop: stopped %d containers, killed %d shims and %d cgroups, unmounted %d mounts, cleared %d runc states\n", stopped, shims, killed, unmounted, cleared)
+	if len(kept) > 0 {
+		fmt.Fprintf(diagnostic, "engine-stop: runc state kept, its process still runs: %s\n", strings.Join(kept, " "))
 		return 1
 	}
 	return 0
 }
 
-// stopContainers stops every running container, in parallel.
-func stopContainers(endpoint string, timeout time.Duration) (int, error) {
-	api, err := client.New(client.WithHost(endpoint), client.WithAPIVersionNegotiation(), client.WithTimeout(timeout+15*time.Second))
-	if err != nil {
-		return 0, err
+// runcStates lists the runc state directories under the engine's exec
+// root by container ID: runtime-<runtime>/<namespace>/<id>, where the
+// engine points runc's --root (runtime-runc/moby/<id> by default).
+func runcStates(execRoot string) map[string][]string {
+	states := map[string][]string{}
+	dirs, _ := filepath.Glob(filepath.Join(execRoot, "runtime-*", "*", "*"))
+	for _, dir := range dirs {
+		id := filepath.Base(dir)
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || len(id) != 64 || strings.Trim(id, "0123456789abcdef") != "" {
+			continue
+		}
+		states[id] = append(states[id], dir)
 	}
-	defer api.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+30*time.Second)
-	defer cancel()
-	listed, err := api.ContainerList(ctx, client.ContainerListOptions{})
-	if err != nil {
-		return 0, err
-	}
-	secs := int(timeout / time.Second)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
+	return states
+}
+
+// clearRuncStates removes each runc state directory whose init process is
+// gone, and reports how many it removed and which it kept because the
+// process still runs. A state it cannot read has no process to keep.
+func clearRuncStates(execRoot string, alive func(pid int, start uint64) bool) (int, []string) {
 	n := 0
-	for _, it := range listed.Items {
-		wg.Add(1)
-		go func(id string) {
-			defer wg.Done()
-			if _, err := api.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &secs}); err == nil {
-				mu.Lock()
-				n++
-				mu.Unlock()
+	var kept []string
+	for _, dirs := range runcStates(execRoot) {
+		for _, dir := range dirs {
+			var st struct {
+				Pid   int    `json:"init_process_pid"`
+				Start uint64 `json:"init_process_start"`
 			}
-		}(it.ID)
+			if b, err := os.ReadFile(filepath.Join(dir, "state.json")); err == nil && json.Unmarshal(b, &st) == nil && st.Pid > 0 && alive(st.Pid, st.Start) {
+				kept = append(kept, dir)
+				continue
+			}
+			if err := os.RemoveAll(dir); err == nil {
+				n++
+			}
+		}
 	}
-	wg.Wait()
-	return n, nil
+	sort.Strings(kept)
+	return n, kept
+}
+
+// processAlive reports whether the process with this PID that started at
+// start (clock ticks since boot, /proc/PID/stat field 22, as runc records
+// it) still runs. A reused PID with another start time is not it.
+func processAlive(pid int, start uint64) bool {
+	return procAlive("/proc", pid, start)
+}
+
+func procAlive(proc string, pid int, start uint64) bool {
+	b, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return false
+	}
+	if start == 0 {
+		return true
+	}
+	// The command name (field 2) may hold spaces; fields after it are plain.
+	i := strings.LastIndexByte(string(b), ')')
+	if i < 0 {
+		return true
+	}
+	fields := strings.Fields(string(b)[i+1:])
+	if len(fields) < 20 {
+		return true
+	}
+	return fields[19] == strconv.FormatUint(start, 10)
 }
 
 // engineContainerIDs lists the containers the engine knows (its

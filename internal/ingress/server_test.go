@@ -153,6 +153,7 @@ func TestRealBoundaryHTTPProtocolsStreamingAndReferences(t *testing.T) {
 		}
 	}()
 	key := "ingress/app/a"
+	serveDirect(t, m, &s)
 	if e = m.Reconcile(ctx, key, 1, 1, &s); e != nil {
 		t.Fatal(e)
 	}
@@ -232,7 +233,7 @@ func TestRealBoundaryHTTPProtocolsStreamingAndReferences(t *testing.T) {
 		return m.management.Snapshot(key, uint64(time.Now().UnixMilli())).Instance.Requests == beforeHints.Instance.Requests+1
 	})
 	afterHints := m.management.Snapshot(key, uint64(time.Now().UnixMilli()))
-	if afterHints.Instance.Responses[0] != beforeHints.Instance.Responses[0]+1 || afterHints.Instance.SentBytes != beforeHints.Instance.SentBytes+uint64(len(hintedBody)) || len(afterHints.Routes) != 1 || afterHints.Routes[0].Responses[0] != beforeHints.Routes[0].Responses[0]+1 || len(afterHints.Backends) != 1 || afterHints.Backends[0].Responses[0] != beforeHints.Backends[0].Responses[0]+1 {
+	if afterHints.Instance.Responses[0] != beforeHints.Instance.Responses[0]+1 || afterHints.Instance.SentBytes != beforeHints.Instance.SentBytes+uint64(len(hintedBody)) || routeOK(afterHints) != routeOK(beforeHints)+1 || len(afterHints.Backends) != 1 || afterHints.Backends[0].Responses[0] != beforeHints.Backends[0].Responses[0]+1 {
 		t.Fatal("early hints were counted instead of the final response", beforeHints, afterHints)
 	}
 	for _, p := range []struct {
@@ -292,6 +293,7 @@ func TestRealBoundaryHTTPProtocolsStreamingAndReferences(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	serveDirect(t, m, &s)
 	if e = m.Reconcile(ctx, key, 1, 1, &s); e != nil {
 		t.Fatal(e)
 	}
@@ -326,6 +328,8 @@ func TestRealBoundaryHTTPProtocolsStreamingAndReferences(t *testing.T) {
 	}
 	denied := request(h1, "http://"+clear, "/ping", ctx, nil)
 	denied.Body.Close()
+	// A draining app leaves the tree's (tenant, app) index: its slot has
+	// no target here and answers as held (503 unless the slot says else).
 	if denied.StatusCode != 503 {
 		t.Fatal("Drain admitted request", denied.StatusCode)
 	}
@@ -371,6 +375,17 @@ func fileCertificateSource(certs ...Certificate) CertificateSource {
 		return out, nil
 	}
 }
+
+// routeOK sums the 2xx responses of every tree slot: each listener port has
+// its own slot, so one Spec serves through several routes.
+func routeOK(m Metrics) uint64 {
+	var n uint64
+	for _, r := range m.Routes {
+		n += r.Responses[0]
+	}
+	return n
+}
+
 func openWithCertificates(ctx context.Context, path string, deps Dependencies, certs ...Certificate) (*Manager, error) {
 	m, err := Open(ctx, path, deps)
 	if err == nil {

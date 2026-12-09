@@ -308,7 +308,7 @@ func (g *globals) volumeMoveState(c *cli.Context, s *session, intent userauth.Co
 		result = reply.Result
 	}
 	if result.Code != state.Applied {
-		st, detail := changeState(*result, false)
+		st, detail := operationState(record.Operation, *result, false)
 		return st, detail, nil
 	}
 	ref := volumeRef{App: intent.Scope.App, ID: intent.Move.Scope.ID}

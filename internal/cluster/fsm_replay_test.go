@@ -137,6 +137,14 @@ func TestFSMReplayDurableFloor(t *testing.T) {
 					if _, index, _, err := f.view(true); err != nil || index != 4 {
 						t.Fatal("matching checkpoint not ready", index, err)
 					}
+					// Readiness is published like a change: a reader waiting on
+					// it wakes now, not at the next apply.
+					select {
+					case <-notification:
+					default:
+						t.Fatal("reaching the checkpoint did not notify")
+					}
+					notification = f.changes
 					if reply := apply(f, 5, 2, command("suffix", "new durable", 2)); reply.Err != nil || reply.Result.Code != state.Applied {
 						t.Fatal(reply)
 					}

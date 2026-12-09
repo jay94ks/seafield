@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/session';
 import { ed25519Supported, importKey, listKeys, shortKey, type StoredKey } from '../auth/keystore';
 import { errorText } from '../components/states';
 import { Dialog } from '../components/Dialog';
 import { Field } from '../components/ui';
-import { API_MODE, api } from '../api/client';
+import { API_MODE, api, ApiError } from '../api/client';
 import { usePhone } from '../lib/viewport';
 import { MLogin, offerKey } from '../mobile/MLogin';
 import { BrandMark } from '../components/BrandMark';
@@ -18,7 +18,7 @@ export type Method = 'key' | 'password' | 'token';
 
 const IMPORT_OPTION = '__import__';
 
-export function LoginForm({ fixedUser, onDone, phone = false }: { fixedUser?: string; onDone: (info: { method: Method; username: string }) => void; phone?: boolean }) {
+export function LoginForm({ fixedUser, initialUser, onDone, onRejected, extend = false, phone = false }: { fixedUser?: string; initialUser?: string; onDone: (info: { method: Method; username: string }) => void; onRejected?: (code: string, method: Method) => boolean; extend?: boolean; phone?: boolean }) {
   const { loginCredential, loginKey } = useAuth();
   const [supported, setSupported] = useState<boolean>();
   const [keys, setKeys] = useState<StoredKey[]>(() => listKeys());
@@ -26,7 +26,7 @@ export function LoginForm({ fixedUser, onDone, phone = false }: { fixedUser?: st
   // 같은 개인키를 여러 사용자가 쓸 수 있으므로 키는 사용자와 따로 고른다. 키에 적힌 이름은 기본값일 뿐이다.
   const usable = keys.filter((k) => k.registered);
   const [method, setMethod] = useState<Method>(usable.length ? 'key' : 'password');
-  const [username, setUsername] = useState(fixedUser ?? '');
+  const [username, setUsername] = useState(fixedUser ?? initialUser ?? '');
   // 계정을 명시적으로 고른다. 최근 키로 자동 선택하지 않는다.
   const [keyId, setKeyId] = useState(() => (fixedUser ? (usable.find((k) => k.username === fixedUser)?.id ?? '') : ''));
   const pickKey = (id: string) => {
@@ -65,13 +65,15 @@ export function LoginForm({ fixedUser, onDone, phone = false }: { fixedUser?: st
         const key = usable.find((k) => k.id === keyId);
         if (!key) throw new Error(tr('이 브라우저의 키를 골라 주세요.'));
         if (!username.trim()) throw new Error(tr('사용자 이름을 넣어 주세요.'));
-        await loginKey(key, secret, username.trim());
+        await loginKey(key, secret, username.trim(), extend);
       } else {
-        await loginCredential(username, method, secret);
+        await loginCredential(username, method, secret, extend);
       }
       setSecret('');
       onDone({ method, username: username.trim() });
     } catch (err) {
+      // 다시 로그인(연장) 중 자격이 거절됐으면 부른 쪽이 로그인 화면으로 보낸다
+      if (err instanceof ApiError && onRejected?.(err.code, method)) return;
       const t = errorText(err);
       setError(t.message || t.title);
     } finally {
@@ -271,13 +273,16 @@ export function LoginPage() {
   const loc = useLocation();
   const phone = usePhone();
   if (loading) return null;
-  const from = (loc.state as { from?: string } | null)?.from ?? '/';
+  const st = loc.state as { from?: string; reason?: string; username?: string } | null;
+  const from = st?.from ?? '/';
+  const reason = rejectReason(st?.reason);
+  if (session?.method === 'recovery') return <Navigate to="/login/recover" replace />;
   if (session) {
     // 휴대폰에서 비밀번호·토큰으로 들어왔고 이 브라우저에 키가 없으면 이 브라우저용 키를 권한다 (UI-M2 ②)
     if (phone && session.method !== 'key' && offerKey(session.user.username)) return <Navigate to="/login/key" state={{ from }} replace />;
     return <Navigate to={from} replace />;
   }
-  if (phone) return <MLogin onDone={() => undefined} />;
+  if (phone) return <MLogin onDone={() => undefined} reason={reason} username={st?.username} />;
   return (
     <div className="login-wrap">
       <section className="login-card" aria-labelledby="login-title">
@@ -290,9 +295,15 @@ export function LoginPage() {
             <span className="muted">{tr('관리 웹 · 로그인')}</span>
           </div>
         </div>
-        <LoginForm onDone={() => navigate(from, { replace: true })} />
+        {reason && (
+          <div className="note wa small" role="alert">
+            {reason}
+          </div>
+        )}
+        <LoginForm initialUser={st?.username} onDone={() => navigate(from, { replace: true })} />
         <div className="row between small" style={{ borderTop: '1px solid var(--line-2)', paddingTop: 14 }}>
           <span className="muted">{tr('최초 관리자 등록은 CLI에서:')}{' '}<code>sfcli enroll-admin</code></span>
+          <Link to="/login/recover" style={{ marginLeft: 'auto' }}>{tr('로그인 수단을 잃었어요')}</Link>
         </div>
         {API_MODE === 'mock' && (
           <div className="note wa small">
@@ -306,9 +317,44 @@ export function LoginPage() {
   );
 }
 
+/** 다시 로그인 중 이 코드가 오면 이 자리에서 다시 시도하지 않고 로그인 화면으로 보낸다 */
+export function relogRejected(code: string, method: string): boolean {
+  if (code === 'user-disabled' || code === 'credential-suspended' || code === 'credential-expired') return true;
+  // 비밀번호·토큰의 denied는 잘못 친 것일 수 있다. 키는 서명이 맞으니 denied면 키가 지워졌다는 뜻이다
+  return code === 'denied' && method === 'key';
+}
+
+/** 로그인 화면으로 보낸 까닭 */
+export function rejectReason(code: string | undefined): string | undefined {
+  switch (code) {
+    case 'user-disabled':
+      return tr('계정이 정지돼 로그인이 끝났습니다. 시스템 관리자에게 문의하세요.');
+    case 'credential-suspended':
+      return tr('이 로그인 수단이 정지돼 로그인이 끝났습니다. 다른 수단으로 로그인하세요.');
+    case 'credential-expired':
+      return tr('이 로그인 수단의 기한이 지나 로그인이 끝났습니다. 다른 수단으로 로그인하세요.');
+    case 'denied':
+      return tr('이 브라우저 키가 계정에서 지워져 로그인이 끝났습니다. 다른 수단으로 로그인하세요.');
+    default:
+      return undefined;
+  }
+}
+
 /** ㉜ 세션 만료: 그 자리에서 다시 로그인하고 하던 입력을 잇는다. */
-export function ReloginDialog({ onLoggedOut, title = tr('세션이 만료됐습니다'), onClose }: { onLoggedOut: () => void; title?: string; onClose?: () => void }) {
+export function ReloginDialog({ onLoggedOut, title = tr('세션이 만료됐습니다'), note, extend = false, onClose, onDone }: { onLoggedOut: () => void; title?: string; note?: string; extend?: boolean; onClose?: () => void; onDone?: () => void }) {
   const { session, logout } = useAuth();
+  const navigate = useNavigate();
+  const loc = useLocation();
+  // 자격이 거절되면(사용자 정지·자격 정지·만료, 키 로그인의 denied = 키가 지워짐) 쓰던 입력을 버리고 로그인 화면으로 보낸다.
+  // 세션 만료·unavailable·틀린 비밀번호는 이 창에서 다시 시도한다 (사용자 계정 계약 세션 절).
+  const rejected = (code: string, method: string) => {
+    if (!relogRejected(code, method)) return false;
+    const from = loc.pathname + loc.search;
+    void logout()
+      .catch(() => undefined)
+      .then(() => navigate('/login', { replace: true, state: { from, reason: code } }));
+    return true;
+  };
   return (
     <Dialog
       title={title}
@@ -319,8 +365,8 @@ export function ReloginDialog({ onLoggedOut, title = tr('세션이 만료됐습�
           {tr('로그아웃')}</button>
       }
     >
-      <p className="small">{tr('세션은 최대 1시간입니다. 다시 로그인하면 보던 화면과 입력이 그대로 이어집니다(비밀값 칸 제외). 진행 중이던 작업은 작업 기록에서 결과를 조회할 수 있습니다.')}</p>
-      <LoginForm fixedUser={session?.user.username} onDone={() => onClose?.()} />
+      <p className="small">{note ?? tr('로그인은 정해진 시간이 지나면 끝납니다. 다시 로그인하면 보던 화면과 입력이 그대로 이어집니다(비밀값 칸 제외). 진행 중이던 작업은 작업 기록에서 결과를 조회할 수 있습니다.')}</p>
+      <LoginForm fixedUser={session?.user.username} onDone={() => (onDone ?? onClose)?.()} onRejected={rejected} extend={extend} />
     </Dialog>
   );
 }

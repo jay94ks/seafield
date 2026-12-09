@@ -202,33 +202,89 @@ func (r *Runtime) reconcileAppDNS(ctx context.Context, v cluster.View, apps cont
 	if !known || len(rows) == 0 {
 		return false, nil
 	}
+	var recordErrs []error
 	for _, row := range rows {
-		if row.Managed != nil {
-			ref, exists := authority.ReferenceConsumer(row.Reference)
-			if !exists {
-				return false, deployment.ErrInputs
-			}
-			if ref.Closed != nil {
-				continue
-			}
-			if err := r.openAppDNS(); err != nil {
-				return false, err
-			}
-			if !row.Config.Enabled {
-				proof, err := r.dnsOwner().Retire(ctx, row.Config.Tenant, row.Config.ID)
-				if errors.Is(err, reconcile.ErrPending) {
-					// TTL completion on this original instance must not starve
-					// another managed server's configuration or app progress.
-					continue
+		changed, err := func() (bool, error) {
+			if row.Managed != nil {
+				ref, exists := authority.ReferenceConsumer(row.Reference)
+				if !exists {
+					return false, deployment.ErrInputs
 				}
-				if err != nil || proof == nil {
-					return false, errors.Join(err, deployment.ErrInputs)
+				if ref.Closed != nil {
+					return false, nil
 				}
-				report, err := r.controlPolicy.ManagedDNSClosure(v.State, r.commandIdentity().Public, *proof, uint64(time.Now().Unix()))
+				if err := r.openAppDNS(); err != nil {
+					return false, err
+				}
+				if !row.Config.Enabled {
+					proof, err := r.dnsOwner().Retire(ctx, row.Config.Tenant, row.Config.ID)
+					if errors.Is(err, reconcile.ErrPending) {
+						// TTL completion on this original instance must not starve
+						// another managed server's configuration or app progress.
+						return false, nil
+					}
+					if err != nil || proof == nil {
+						return false, errors.Join(err, deployment.ErrInputs)
+					}
+					report, err := r.controlPolicy.ManagedDNSClosure(v.State, r.commandIdentity().Public, *proof, uint64(time.Now().Unix()))
+					if err != nil {
+						return false, err
+					}
+					return true, r.sendNetworkDNSProgress(ctx, report)
+				}
+				observed := r.dnsOwner().Status(row.Config.Tenant, row.Config.ID)
+				if !observed.Ready || observed.Settings.Applied != row.Config.Source {
+					if err := r.dnsOwner().Apply(ctx, row.Config.Tenant, row.Config.ID); err != nil {
+						return false, err
+					}
+				}
+				observed, err := r.dnsOwner().Inspect(ctx, row.Config.Tenant, row.Config.ID)
 				if err != nil {
 					return false, err
 				}
-				return true, r.sendNetworkDNSProgress(ctx, report)
+				if !observed.Ready || observed.Stopped || observed.Failed || observed.Settings.Desired != row.Config.Source || observed.Settings.Applied != row.Config.Source || observed.Settings.Observed != row.Config.Source {
+					return false, reconcile.ErrPending
+				}
+				if err := r.dnsOwner().Collect(row.Config.Tenant, row.Config.ID); err != nil {
+					return false, err
+				}
+				if changed, err := r.managedDNSAddressProgress(ctx, v, authority, row); changed || err != nil {
+					return changed, err
+				}
+				// Readiness stays in the real Settings/socket journal. There is
+				// no synthetic app Inventory stage or shared Ready observation.
+				return false, nil
+			}
+			if !row.Config.Enabled {
+				return false, nil
+			}
+			var ownerApp control.AppView
+			var ownerStage deployment.StageRecord
+			found := false
+			for _, app := range apps.Records() {
+				i, ok := apps.Inventory(app.Tenant, app.App)
+				if !ok {
+					continue
+				}
+				if _, retiring := i.Retirement(); retiring {
+					continue
+				}
+				e, ok := i.Execution()
+				if !ok || e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" || e.Status() == "Failed" {
+					continue
+				}
+				stage, ok := e.Stage(row.Source.Key)
+				if !ok || stage.Result == nil || stage.Result.Code != state.Applied {
+					continue
+				}
+				ownerApp, ownerStage, found = app, stage, true
+				break
+			}
+			if !found {
+				return false, nil
+			}
+			if err := r.openAppDNS(); err != nil {
+				return false, err
 			}
 			observed := r.dnsOwner().Status(row.Config.Tenant, row.Config.ID)
 			if !observed.Ready || observed.Settings.Applied != row.Config.Source {
@@ -240,76 +296,29 @@ func (r *Runtime) reconcileAppDNS(ctx context.Context, v cluster.View, apps cont
 			if err != nil {
 				return false, err
 			}
-			if !observed.Ready || observed.Stopped || observed.Failed || observed.Settings.Desired != row.Config.Source || observed.Settings.Applied != row.Config.Source || observed.Settings.Observed != row.Config.Source {
+			if !observed.Ready || observed.Settings.Applied != row.Config.Source || observed.Settings.Observed != row.Config.Source {
 				return false, reconcile.ErrPending
 			}
-			if err := r.dnsOwner().Collect(row.Config.Tenant, row.Config.ID); err != nil {
+			native := appDNSNativeID(row)
+			if r.freshAppObservation(ownerStage, native, false) {
+				return false, nil
+			}
+			o, err := r.appObservation(ownerApp, ownerStage, native, false)
+			if err != nil {
 				return false, err
 			}
-			if changed, err := r.managedDNSAddressProgress(ctx, v, authority, row); changed || err != nil {
-				return changed, err
-			}
-			// Readiness stays in the real Settings/socket journal. There is
-			// no synthetic app Inventory stage or shared Ready observation.
-			continue
-		}
-		if !row.Config.Enabled {
-			continue
-		}
-		var ownerApp control.AppView
-		var ownerStage deployment.StageRecord
-		found := false
-		for _, app := range apps.Records() {
-			i, ok := apps.Inventory(app.Tenant, app.App)
-			if !ok {
-				continue
-			}
-			if _, retiring := i.Retirement(); retiring {
-				continue
-			}
-			e, ok := i.Execution()
-			if !ok || e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" || e.Status() == "Failed" {
-				continue
-			}
-			stage, ok := e.Stage(row.Source.Key)
-			if !ok || stage.Result == nil || stage.Result.Code != state.Applied {
-				continue
-			}
-			ownerApp, ownerStage, found = app, stage, true
-			break
-		}
-		if !found {
-			continue
-		}
-		if err := r.openAppDNS(); err != nil {
-			return false, err
-		}
-		observed := r.dnsOwner().Status(row.Config.Tenant, row.Config.ID)
-		if !observed.Ready || observed.Settings.Applied != row.Config.Source {
-			if err := r.dnsOwner().Apply(ctx, row.Config.Tenant, row.Config.ID); err != nil {
-				return false, err
-			}
-		}
-		observed, err := r.dnsOwner().Inspect(ctx, row.Config.Tenant, row.Config.ID)
+			o.Pins = uint64(observed.Settings.Users)
+			o.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(o))
+			return true, r.appProgress(ctx, v, ownerApp, "observe", row.Source.Key, &o)
+		}()
 		if err != nil {
-			return false, err
+			recordErrs = append(recordErrs, fmt.Errorf("dns %s/%s: %w", row.Config.Tenant, row.Config.ID, err))
 		}
-		if !observed.Ready || observed.Settings.Applied != row.Config.Source || observed.Settings.Observed != row.Config.Source {
-			return false, reconcile.ErrPending
+		if changed {
+			return true, errors.Join(recordErrs...)
 		}
-		native := appDNSNativeID(row)
-		if r.freshAppObservation(ownerStage, native, false) {
-			continue
-		}
-		o, err := r.appObservation(ownerApp, ownerStage, native, false)
-		if err != nil {
-			return false, err
-		}
-		o.Pins = uint64(observed.Settings.Users)
-		o.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(o))
-		return true, r.appProgress(ctx, v, ownerApp, "observe", row.Source.Key, &o)
 	}
-	return false, nil
+	return false, errors.Join(recordErrs...)
 }
 
 func (r *Runtime) managedDNSAddressProgress(ctx context.Context, v cluster.View, authority services.Authority, row control.AppDNSOwner) (bool, error) {
@@ -450,7 +459,7 @@ func (r *Runtime) retireNetworkAddresses(ctx context.Context, v cluster.View, ap
 		// (closedAddressTask in the reducer). While that Task is still being
 		// retired, a fence for its address is always rejected; sending it would
 		// return here first on every pass and starve the Task's own retirement.
-		if !closedAddressTarget(retirement, alloc) {
+		if _, detached := apps.DetachedAddressTask(app.Tenant, app.App, alloc); !detached && !closedAddressTarget(retirement, alloc) {
 			waiting = true
 			continue
 		}
@@ -480,6 +489,14 @@ func (r *Runtime) retireNetworkAddresses(ctx context.Context, v cluster.View, ap
 	}
 	var proofs []services.AddressOwnerClose
 	for _, f := range addresses {
+		if c, detached := apps.DetachedAddressTask(app.Tenant, app.App, f.Target.Allocation); detached {
+			proof, err := r.detachedAddressProof(ctx, v, c, f, boot)
+			if err != nil {
+				return false, err
+			}
+			proofs = append(proofs, proof)
+			continue
+		}
 		var task deployment.RetirementTarget
 		for _, candidate := range retirement.Targets {
 			c := candidate.Original
@@ -512,6 +529,27 @@ func (r *Runtime) retireNetworkAddresses(ctx context.Context, v cluster.View, ap
 		proofs = append(proofs, proof)
 	}
 	return true, r.retirementProgress(ctx, v, app, retirement, "retire-addresses", c.Step.Key, control.AppRetirementProgress{Phase: "release", Addresses: proofs})
+}
+
+// detachedAddressProof closes f, an address of a network that the running
+// Task c detached in place (Z1): the container keeps running, so the proof
+// names its own native and is signed only once its engine endpoint holding
+// the address is gone (workload Manager.AddressDetached).
+func (r *Runtime) detachedAddressProof(ctx context.Context, v cluster.View, c deployment.Claim, f services.ReferenceRetirement, boot [32]byte) (services.AddressOwnerClose, error) {
+	taskOwner, local := r.nativeOwner(c.Step.Owner)
+	members, memberErr := r.controlPolicy.Members(v.State)
+	allocationOwner, ownerErr := identity.ParseKey(f.Target.Allocation.Owner)
+	nativeOwner, nativeLocal := r.nativeOwner(allocationOwner)
+	if taskOwner == nil || !local || taskOwner.workload == nil || memberErr != nil || ownerErr != nil || !nativeLocal || !members.OwnsResource(r.commandIdentity().Public, c.Step.Owner) || !members.OwnsResource(r.commandIdentity().Public, allocationOwner) {
+		return services.AddressOwnerClose{}, deployment.ErrInputs
+	}
+	gone, err := taskOwner.workload.AddressDetached(ctx, c.Step.Key, c.Result.Generation, f.Target.Allocation.Address)
+	if err != nil || !gone {
+		return services.AddressOwnerClose{}, errors.Join(err, deployment.ErrInputs)
+	}
+	proof := services.AddressOwnerClose{Cluster: r.controlPolicy.Cluster, Target: f.ID, Epoch: f.Epoch, Owner: allocationOwner, Boot: boot, At: time.Now().Unix(), Native: c.ClosedNative(), Fenced: true, Stopped: true}
+	proof.Signature = ed25519.Sign(nativeOwner.Identity.Private, services.AddressOwnerCloseBytes(proof))
+	return proof, nil
 }
 
 func (r *Runtime) appBridgeNetworkClosure(v cluster.View, apps control.Apps, c deployment.Claim) (*tenancy.NetworkClosure, error) {

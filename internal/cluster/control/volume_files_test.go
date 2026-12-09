@@ -30,7 +30,7 @@ func TestVolumeFileUsesOriginalWriterReservationAndSignedClosureAfterUserChange(
 	if bytes.Contains(raw, body) {
 		t.Fatal("file content entered shared history")
 	}
-	f.apply("competing-writer", "volume-file-put", f.core().Revision(), q, state.ConditionFailed)
+	f.apply("competing-writer", "volume-file-put", f.core().Revision(), q, state.NotMet)
 	// The plan names the reason instead of letting the change fail like a
 	// stale revision (lab 2026-11-29: a builder held the volume writable).
 	put := VolumeFileQuery{App: f.scope.App, Volume: f.scope.ID, Path: q.Path, Size: q.Size, MaxBytes: q.MaxBytes, Digest: q.Digest, Method: "volume-file-put"}
@@ -90,5 +90,5 @@ func TestVolumeFileReadRunsBesideWriter(t *testing.T) {
 	if n := len(f.core().Consumers()); n != 2 {
 		t.Fatal("reader did not join the writer", n)
 	}
-	f.apply("writer-beside-reader", "volume-file-put", f.core().Revision(), q, state.ConditionFailed)
+	f.apply("writer-beside-reader", "volume-file-put", f.core().Revision(), q, state.NotMet)
 }

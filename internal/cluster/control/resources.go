@@ -267,6 +267,12 @@ func (p Policy) reduceResources(s state.State, cmd state.Command) (map[string][]
 			return nil, state.Invalid
 		}
 		r.Networks, err = r.Networks.SetToggle(c, change.Principal, change.Expected, v.Tenant, v.Name, v.Toggle, v.On)
+	case "set-network-packet-queue":
+		var v NetworkPacketQueueSet
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		r.Networks, err = r.Networks.SetPacketQueue(c, r.Quotas, change.Principal, change.Expected, v.Tenant, v.Name, v.PacketQueue)
 	case "join-tun-network":
 		var join NetworkJoin
 		if canonical(change.Payload, &join) != nil {
@@ -330,6 +336,10 @@ func (p Policy) reduceResources(s state.State, cmd state.Command) (map[string][]
 		}
 		r.Networks, err = r.Networks.Drain(c, change.Principal, selection.Tenant, selection.ID, change.Expected)
 		if err == nil {
+			if app := networkInUse(p.Cluster, s, selection.Tenant, selection.ID); app != "" {
+				v, _ := original.Network(selection.Tenant, selection.ID)
+				return networkInUseRefusal(v, app)
+			}
 			native, err = drainManagedNetworkSources(s, r.Networks, selection.Tenant, selection.ID, cmd)
 		}
 	default:
@@ -343,6 +353,14 @@ func (p Policy) reduceResources(s state.State, cmd state.Command) (map[string][]
 	}
 	if err != nil && systemRangeRefusal(original, change) {
 		return nil, state.NetworkSystemRange
+	}
+	switch {
+	case errors.Is(err, tenancy.ErrNoQuota):
+		return nil, state.TenantQuotaMissing
+	case errors.Is(err, tenancy.ErrNetworkLimit):
+		return nil, state.NetworkLimitReached
+	case errors.Is(err, tenancy.ErrPacketQueueOverLimit):
+		return nil, state.PacketQueueOverLimit
 	}
 	if err != nil {
 		return nil, state.ConditionFailed
@@ -433,6 +451,12 @@ func (p Policy) authorizeResource(s state.State, c access.Catalog, op UserOperat
 			return access.ErrInvalid
 		}
 		tenant, action = v.Tenant, access.ManageNetwork
+	case "set-network-packet-queue":
+		var v NetworkPacketQueueSet
+		if canonical(op.Change.Payload, &v) != nil {
+			return access.ErrInvalid
+		}
+		tenant, action = v.Tenant, access.ManageNetwork
 	case "set-node-quota":
 		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
 	case "reserve-task":
@@ -483,7 +507,7 @@ var resourcesBook = Book{
 	Key: ResourcesKey,
 	Actions: []string{
 		"set-node-quota", "reserve-task", "drain-reservation", "release-reservation",
-		"create-tun-network", "join-tun-network", "leave-tun-network", "set-network-toggle",
+		"create-tun-network", "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue",
 		"configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change",
 		"commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route",
 		"withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge",

@@ -18,4 +18,6 @@
   - 보관함 참조가 없거나 승인이 필요 없으면 바로 보낸다.
 - `POST /t/{t}/external-registries/{id}/unbind` `{opId, expected?}` → `unbind-external-registry {Tenant, ID}`. 읽던 노드가 멈춘다. 읽는 노드가 없거나 이미 멈추는 중이면 409 `not-bound`.
 - `POST /t/{t}/external-registries/{id}/test` `{image?}` → `{id, generation, owner, at, code, image?{normalized, registry, repository, pinned, digest, mediaType, manifestBytes, platforms?}, pull?{manifestDigest, platform, blobs, compressedBytes}}` (`registry-login-test`). op가 아니라 결과만 온다. 연결된 노드가 대신 로그인하고, image가 있으면 그 이미지를 받을 수 있는지(manifest와 레이어 HEAD까지)도 본다. 실제로 내려받거나 실행되는지는 아니다. `code`는 `ok`, `unauthorized`, `denied`, `not-found`, `unsupported`, `unavailable`, `timeout`, `cancelled`, `invalid-credential` 등이다. 연결된 노드가 없으면 409 `not-bound`.
+- 클러스터 외부 저장소(시스템 관리자): `/cluster/external-registries`와 그 아래 `/{id}/users`·`/test`·`PUT`·`DELETE`·`/bind`·`/bind/{opId}/approve`·`/unbind`는 위 테넌트 경로와 같은 본문·응답이고, sfcd에는 tenant ""(클러스터 범위)로 보낸다. 테넌트 페이지의 `cluster: true` 줄이 이것이다. 테넌트 경로의 `PUT`·`DELETE`는 그 테넌트 자기 줄만 찾으므로, 같은 ID의 클러스터 출처가 있어도 그것을 바꾸지 않는다.
+  - 클러스터 화면 목록의 클러스터 행에는 `tenants:{enabled, total}`(그 저장소를 끄지 않은 테넌트 수, 모든 테넌트 수)가 붙는다. 테넌트 화면 행에는 없다.
 

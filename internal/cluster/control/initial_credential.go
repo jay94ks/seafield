@@ -19,7 +19,13 @@ func (p Policy) InitialCredentialAllowed(s state.State, session access.Session, 
 	if err != nil {
 		return err
 	}
-	if users.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, "", access.ManageCluster, "") != nil || users.OperationAllowed(session, "issue-initial-credential") != nil {
+	recovery := access.IsRecoverySession(session)
+	if recovery {
+		// A card's recovery session sets its own account's new password.
+		if users.AuthorizeCredentialManagement(session, p.Cluster, p.Issuer(session.Issuer), at, request.User) != nil || request.Method != access.Password {
+			return access.ErrDenied
+		}
+	} else if users.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, "", access.ManageCluster, "") != nil || users.OperationAllowed(session, "issue-initial-credential") != nil {
 		return access.ErrDenied
 	}
 	members, err := p.Members(s)
@@ -30,7 +36,11 @@ func (p Policy) InitialCredentialAllowed(s state.State, session access.Session, 
 	if !ok || u.Username != request.Username || u.Revision != request.ExpectedUserRevision {
 		return access.ErrConflict
 	}
-	_, err = users.InstallInitialCredential(session.User, u.ID, u.Revision, request.CredentialRecord())
+	if recovery {
+		_, err = users.InstallRecoveredPassword(u.ID, u.Revision, request.CredentialRecord())
+	} else {
+		_, err = users.InstallInitialCredential(session.User, u.ID, u.Revision, request.CredentialRecord(), nil)
+	}
 	return err
 }
 
@@ -51,7 +61,7 @@ func (p Policy) InitialCredentialProfileAllowed(s state.State, session access.Se
 	return nil
 }
 
-func (p Policy) installInitialCredential(s state.State, c access.Catalog, change Change) (access.Catalog, error) {
+func (p Policy) installInitialCredential(s state.State, c access.Catalog, change Change, recovery bool) (access.Catalog, error) {
 	var fact credentials.InitialFact
 	if canonical(change.Payload, &fact) != nil || !fact.Verify() || fact.Request.Cluster != p.Cluster || fact.Request.ExpectedUserRevision != change.Expected {
 		return c, access.ErrInvalid
@@ -67,5 +77,14 @@ func (p Policy) installInitialCredential(s state.State, c access.Catalog, change
 	if !known || u.Username != fact.Request.Username {
 		return c, access.ErrConflict
 	}
-	return c.InstallInitialCredential(change.Principal, u.ID, change.Expected, fact.Request.CredentialRecord())
+	if recovery {
+		if change.Principal != u.ID {
+			return c, access.ErrDenied
+		}
+		if fact.RecoveryCard != nil || c.RecoveryAdditionAllowed(u.ID, access.Password) != nil {
+			return c, access.ErrDenied // the session came from a card; one password
+		}
+		return c.InstallRecoveredPassword(u.ID, change.Expected, fact.Request.CredentialRecord())
+	}
+	return c.InstallInitialCredential(change.Principal, u.ID, change.Expected, fact.Request.CredentialRecord(), fact.RecoveryCard)
 }

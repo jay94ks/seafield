@@ -12,6 +12,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 )
 
 var ErrLifecycle = errors.New("invalid or stale node lifecycle transition")
@@ -58,7 +60,17 @@ func (c Configuration) Validate() error {
 	return nil
 }
 func validID(s string) bool {
-	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
+	if nodeid.Text(s) {
+		return true // a server's internal id (nodeid)
+	}
+	return ValidName(s)
+}
+
+// ValidName is the grammar of names people give: a server's name, an
+// operation id. A name is never in a server id's text form, so the two
+// cannot be confused where either is accepted.
+func ValidName(s string) bool {
+	if nodeid.Text(s) || len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
 	for _, b := range []byte(s) {

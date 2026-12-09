@@ -26,16 +26,29 @@ var _ = define(api.ContainerObserveMethod, true, func(ctx context.Context, s Ser
 	target, err := s.Policy.ContainerTarget(view.State, session, time.Now().Unix(), q.Tenant, q.Query)
 	if err != nil {
 		if errors.Is(err, containerops.ErrTarget) {
+			if why := containerTargetRefusal(err, q.Tenant, q.Query.Selection); why != nil {
+				refuseBecause(ctx, *why)
+			}
 			return api.ContainerObserveReply{}, "unavailable"
 		}
 		return api.ContainerObserveReply{}, "denied"
 	}
 	result, err := s.ContainerObserver(ctx, control.ContainerRead{Session: session, Target: target, Query: q.Query})
-	if err != nil || result.Validate(q.Query, target) != nil {
+	if err != nil {
+		refuseBecause(ctx, ownerUnreachable(target, q, "the server that runs this container could not be asked: "+readFailureKind(err)))
+		return api.ContainerObserveReply{}, "unavailable"
+	}
+	if err = result.Validate(q.Query, target); err != nil {
+		refuseBecause(ctx, ownerUnreachable(target, q, "the server's answer does not match this container"))
 		return api.ContainerObserveReply{}, "unavailable"
 	}
 	latest, err := s.Engine.Read(ctx, true)
 	if err != nil || latest.Local {
+		why := "this server cannot reach the cluster leader to confirm the read"
+		if err != nil {
+			why += ": " + readFailureKind(err)
+		}
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseOwnerUnreachable, Reason: shortReason(why), Wait: &api.RefusalWait{On: "leader"}})
 		return api.ContainerObserveReply{}, "unavailable"
 	}
 	current, err := s.Policy.ContainerTarget(latest.State, session, time.Now().Unix(), q.Tenant, q.Query)
@@ -95,4 +108,30 @@ func (c Client) ObserveContainer(ctx context.Context, peer sfcp.Peer, session ac
 		return api.ContainerObserveReply{}, sfcp.ErrFrame
 	}
 	return reply, nil
+}
+
+// ownerUnreachable explains a container read that reached no usable answer
+// from the container's server, naming that server.
+func ownerUnreachable(target containerops.Target, q api.ContainerObserveQuery, why string) api.Refusal {
+	kind, name := "app", q.Query.Selection.App
+	if q.Query.Selection.Standalone != "" {
+		kind, name = "standalone", q.Query.Selection.Standalone
+	}
+	return api.Refusal{Code: api.RefuseOwnerUnreachable, Reason: shortReason("server " + target.Node + ": " + why), Target: &api.RefusalTarget{Tenant: q.Tenant, Kind: kind, Name: name}}
+}
+
+// readFailureKind names a read failure without its text: a transport error
+// can carry cluster-internal addresses a tenant user must not see.
+func readFailureKind(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, sfcp.ErrAdmission):
+		return "refused by that server"
+	case errors.Is(err, sfcp.ErrFrame):
+		return "malformed answer"
+	}
+	return "transport error"
 }

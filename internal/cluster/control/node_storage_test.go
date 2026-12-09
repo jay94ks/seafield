@@ -7,10 +7,12 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/nodestorage"
@@ -27,6 +29,8 @@ type nodeStorageFixture struct {
 	node, admin, manager ed25519.PrivateKey
 	sessions             map[string]access.Session
 	next                 int
+	// features go into each applied command (X10), as sfcd writes them.
+	features buildinfo.Features
 }
 
 func newNodeStorageFixture(t testing.TB) *nodeStorageFixture {
@@ -34,7 +38,7 @@ func newNodeStorageFixture(t testing.TB) *nodeStorageFixture {
 	key := func(n byte) ed25519.PrivateKey { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{n}, 32)) }
 	f := &nodeStorageFixture{t: t, node: key(101), admin: key(102), manager: key(103), sessions: map[string]access.Session{}}
 	n, a := [32]byte(f.node.Public().(ed25519.PublicKey)), [32]byte(f.admin.Public().(ed25519.PublicKey))
-	f.p = Policy{Cluster: [32]byte{104}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8010", Voter: true}}
+	f.p = Policy{Cluster: [32]byte{104}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Name: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8010", Voter: true}}
 	c, _ := access.New(a)
 	var err error
 	c, err = c.Enroll(a, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: a, Enabled: true}}})
@@ -102,10 +106,11 @@ func (f *nodeStorageFixture) apply(actor, action string, expected uint64, payloa
 		private = f.manager
 	}
 	op.Signature = ed25519.Sign(private, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	cmd.Features = f.features
 	n, r, err := state.ApplyTransactional(f.s, f.s.Index()+1, cmd, f.p.ValidateManaged, f.p.Reduce, f.p.AdmitModule, f.p.AdmitAppMutation, f.p.AdmitAppPatch)
 	if err != nil || r.Code != want {
 		f.t.Fatal(action, r.Code, want, err)
@@ -181,8 +186,11 @@ func TestNodeStorageSharedAuthorityFactsDrainAndSnapshotFloor(t *testing.T) {
 	if _, err := f.p.NodeStoragePermit(f.s, [32]byte(f.manager.Public().(ed25519.PublicKey)), NodeStorageSelection{"node-a", "hdd"}); err == nil {
 		t.Fatal("non-owner key obtained native root permit")
 	}
-	if _, err := f.p.NodeStorageRead(f.s, f.sessions["manager"], 2, NodeStorageSelection{"node-a", "hdd"}); err == nil {
-		t.Fatal("tenant manager obtained host-root observation")
+	if _, err := f.p.NodeStorageRead(f.s, f.sessions["manager"], 2, NodeStorageSelection{"node-a", "hdd"}); err == nil || errors.Is(err, ErrNoSuchStorageRoot) || errors.Is(err, ErrStorageRootNotReady) {
+		t.Fatal("tenant manager obtained host-root observation, or a reason", err)
+	}
+	if _, err := f.p.NodeStorageRead(f.s, f.sessions["admin"], 2, NodeStorageSelection{"node-a", "missing"}); !errors.Is(err, ErrNoSuchStorageRoot) || !errors.Is(err, access.ErrDenied) {
+		t.Fatal("missing root", err)
 	}
 	if _, _, err := f.p.NodeStoragePage(f.s, f.users, "manager", "", ""); err == nil {
 		t.Fatal("tenant manager listed system root paths/ACLs")
@@ -202,10 +210,10 @@ func TestNodeStorageSharedAuthorityFactsDrainAndSnapshotFloor(t *testing.T) {
 		t.Fatal("Snapshot lost original registration")
 	}
 	selection := NodeStorageSelection{"node-a", "hdd"}
-	f.apply("admin", "remove-node-storage", r.Revision, selection, state.ConditionFailed)
+	f.apply("admin", "remove-node-storage", r.Revision, selection, state.NotMet)
 	f.apply("admin", "drain-node-storage", r.Revision, selection, state.Applied)
 	r = f.root()
-	f.apply("admin", "remove-node-storage", r.Revision, selection, state.ConditionFailed)
+	f.apply("admin", "remove-node-storage", r.Revision, selection, state.NotMet)
 	closed := nodestorage.RootClosed{Schema: 1, Root: r.Reference(f.p.Cluster), NoUsers: true, NoPending: true}
 	closed.Signature = ed25519.Sign(f.node, nodestorage.RootClosedBytes(closed))
 	f.report(NodeStorageReport{Action: "closed", Expected: r.Revision, Closed: &closed}, f.node, state.Applied)
@@ -215,7 +223,7 @@ func TestNodeStorageSharedAuthorityFactsDrainAndSnapshotFloor(t *testing.T) {
 	if f.root().Generation <= r.Generation || f.root().Attestation != nil {
 		t.Fatal("same-name registration reused old floor/Ready")
 	}
-	f.report(NodeStorageReport{Action: "closed", Expected: f.root().Revision, Closed: &closed}, f.node, state.ConditionFailed)
+	f.report(NodeStorageReport{Action: "closed", Expected: f.root().Revision, Closed: &closed}, f.node, state.NotMet)
 }
 
 func TestNodeStorageTypedInputRejectsCounterfeitCountsAndUnknownPolicy(t *testing.T) {
@@ -289,8 +297,8 @@ func TestNodeStorageFixedDirectoryCapacityAndCurrentStartPolicy(t *testing.T) {
 	r = f.root()
 	closed := nodestorage.RootClosed{Schema: 1, Root: r.Reference(f.p.Cluster), NoUsers: true, NoPending: true}
 	closed.Signature = ed25519.Sign(f.node, nodestorage.RootClosedBytes(closed))
-	f.report(NodeStorageReport{Action: "closed", Expected: r.Revision, Closed: &closed}, f.node, state.ConditionFailed)
-	f.apply("admin", "remove-node-storage", r.Revision, NodeStorageSelection{"node-a", "hdd"}, state.ConditionFailed)
+	f.report(NodeStorageReport{Action: "closed", Expected: r.Revision, Closed: &closed}, f.node, state.NotMet)
+	f.apply("admin", "remove-node-storage", r.Revision, NodeStorageSelection{"node-a", "hdd"}, state.NotMet)
 	v, err = f.p.Volumes(f.s)
 	after, _ := v.Volume(scope)
 	if err != nil || len(after.Consumers()) != 1 {
@@ -320,7 +328,7 @@ func TestNodeStorageDefaultRootRegisteredOnceByItsNode(t *testing.T) {
 	f.report(NodeStorageReport{Action: "default", Default: &d}, f.manager, state.Forbidden)
 	limited := d
 	limited.CapacityBytes = 1 << 30
-	f.report(NodeStorageReport{Action: "default", Default: &limited}, f.node, state.ConditionFailed)
+	f.report(NodeStorageReport{Action: "default", Default: &limited}, f.node, state.NotMet)
 	other := d
 	other.ID = "other"
 	f.report(NodeStorageReport{Action: "default", Default: &other}, f.node, state.Forbidden)
@@ -329,7 +337,7 @@ func TestNodeStorageDefaultRootRegisteredOnceByItsNode(t *testing.T) {
 	if !ok || !r.Definition.AllTenants || r.Definition.CapacityBytes != 0 || r.Attestation != nil {
 		t.Fatal("default root", r, ok)
 	}
-	f.report(NodeStorageReport{Action: "default", Default: &d}, f.node, state.ConditionFailed)
+	f.report(NodeStorageReport{Action: "default", Default: &d}, f.node, state.NotMet)
 
 	// The operator may limit it and take it away; the node does not bring it back.
 	limit := uint64(10 << 30)
@@ -353,7 +361,7 @@ func TestNodeStorageDefaultRootRegisteredOnceByItsNode(t *testing.T) {
 	if err != nil || work.Unregistered {
 		t.Fatal("removed default root offered again", work, err)
 	}
-	f.report(NodeStorageReport{Action: "default", Default: &d}, f.node, state.ConditionFailed)
+	f.report(NodeStorageReport{Action: "default", Default: &d}, f.node, state.NotMet)
 }
 
 func TestNodeStorageRootCapacityBoundsFixedVolumes(t *testing.T) {

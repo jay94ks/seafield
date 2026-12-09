@@ -15,12 +15,18 @@ import (
 
 // ChallengeQuery asks for a private-key login ticket for Username's key
 // UserKey.
+// Lifetime, when set, is the session length in seconds the login asks for
+// (access.SessionLifetime cuts it); a client sends it only while the
+// cluster has account-session-renew-v1.
 type ChallengeQuery struct {
 	Username string
 	UserKey  [32]byte
+	Lifetime int64 `json:",omitempty"`
 }
 
-func (q ChallengeQuery) Valid() bool { return q.Username != "" && q.UserKey != ([32]byte{}) }
+func (q ChallengeQuery) Valid() bool {
+	return q.Username != "" && q.UserKey != ([32]byte{}) && q.Lifetime >= 0
+}
 
 // KeyLoginQuery sends a ticket's signed key proof.
 type KeyLoginQuery struct {
@@ -32,15 +38,17 @@ type KeyLoginQuery struct {
 func (q KeyLoginQuery) Valid() bool { return q.LoginClient == nil || q.LoginClient.Valid() }
 
 // CredentialChallengeQuery asks for a password or token login ticket.
-// Credential, when set, names one credential of that method.
+// Credential, when set, names one credential of that method; Lifetime is
+// as in ChallengeQuery.
 type CredentialChallengeQuery struct {
 	Username   string
 	AuthMethod access.Method
 	Credential string `json:",omitempty"`
+	Lifetime   int64  `json:",omitempty"`
 }
 
 func (q CredentialChallengeQuery) Valid() bool {
-	return q.Username != "" && (q.AuthMethod == access.Password || q.AuthMethod == access.Token)
+	return q.Username != "" && (q.AuthMethod == access.Password || q.AuthMethod == access.Token) && q.Lifetime >= 0
 }
 
 // CredentialLoginQuery sends the secret for a credential ticket. The
@@ -64,3 +72,17 @@ var LoginMethod = Method[KeyLoginQuery, access.Session]{Name: "login"}
 var CredentialChallengeMethod = Method[CredentialChallengeQuery, Ticket]{Name: "credential-challenge"}
 
 var CredentialLoginMethod = Method[CredentialLoginQuery, access.Session]{Name: "credential-login"}
+
+// SessionRenewQuery asks for a new session in place of the request's own
+// password or token session. It is signed with
+// that session's key; Lifetime is as in ChallengeQuery.
+type SessionRenewQuery struct {
+	Lifetime int64 `json:",omitempty"`
+}
+
+func (q SessionRenewQuery) Valid() bool { return q.Lifetime >= 0 }
+
+// SessionRenewMethod renews a live password or token session: the same
+// user, credential and session key, checked against the current catalog,
+// and never past access.RenewLimit. An ended session needs a new login.
+var SessionRenewMethod = Method[SessionRenewQuery, access.Session]{Name: "session-renew"}

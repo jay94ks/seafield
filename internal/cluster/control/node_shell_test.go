@@ -31,7 +31,7 @@ func nodeShellSessionFor(t *testing.T, f *backupCoreFixture, user string, key ed
 	s.ID = "shell-" + user
 	s.User = user
 	s.Key = [32]byte(key.Public().(ed25519.PublicKey))
-	s.AccountRevision = u.Revision
+	s.AccountRevision = c.AuthRevision(u)
 	s.Scopes = []access.Scope{{Tenant: "*", Actions: actions}}
 	s.Signature = ed25519.Sign(f.node, access.SessionBytes(s))
 	return s
@@ -53,7 +53,7 @@ func nodeShellApplyRoot(t *testing.T, f *backupCoreFixture, session access.Sessi
 	_ = json.Unmarshal(raw, &change)
 	op := UserOperation{Schema: 1, Session: session, At: at, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: root, Change: change}
 	op.Signature = ed25519.Sign(key, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestNodeShellCoreExitIdleNoActorAndNoScreenMetadata(t *testing.T) {
 		nodeShellOwnerReport(t, f, f.node, NodeShellReport{Node: "node-a", Kind: "opened", SessionID: id, At: 3, LastActivity: 3}, state.Applied)
 	}
 	nodeShellOwnerReport(t, f, f.node, NodeShellReport{Node: "node-a", Kind: "closed", SessionID: "natural-exit", At: 4, LastActivity: 3, Reason: "exit"}, state.Applied)
-	nodeShellOwnerReport(t, f, f.node, NodeShellReport{Node: "node-a", Kind: "closed", SessionID: "idle-exit", At: 4, LastActivity: 3, Reason: "idle"}, state.ConditionFailed)
+	nodeShellOwnerReport(t, f, f.node, NodeShellReport{Node: "node-a", Kind: "closed", SessionID: "idle-exit", At: 4, LastActivity: 3, Reason: "idle"}, state.NotMet)
 	nodeShellOwnerReport(t, f, f.node, NodeShellReport{Node: "node-a", Kind: "closed", SessionID: "idle-exit", At: 1803, LastActivity: 3, Reason: "idle"}, state.Applied)
 	b, _ := f.p.NodeShells(f.s)
 	for _, id := range []string{"natural-exit", "idle-exit"} {
@@ -436,7 +436,7 @@ func TestNodeShellCoreCurrentIdentityCanOnlySettleOriginalHistoricalOwner(t *tes
 		t.Fatal("historical owner authenticated a current owner view")
 	}
 	nodeShellOwnerReport(t, f, f.node, NodeShellReport{Node: "node-a", Kind: "closed", SessionID: "identity-shell", At: 4, LastActivity: 3, Reason: "exit"}, state.Forbidden)
-	nodeShellOwnerReport(t, f, nextKey, NodeShellReport{Node: "node-a", Kind: "activity", SessionID: "identity-shell", At: 4, LastActivity: 3}, state.ConditionFailed)
+	nodeShellOwnerReport(t, f, nextKey, NodeShellReport{Node: "node-a", Kind: "activity", SessionID: "identity-shell", At: 4, LastActivity: 3}, state.NotMet)
 	nodeShellOwnerReport(t, f, nextKey, NodeShellReport{Node: "node-a", Kind: "closed", SessionID: "identity-shell", At: 4, LastActivity: 3, Reason: "exit"}, state.Applied)
 	book, err := f.p.NodeShells(f.s)
 	saved, _ := book.Record("identity-shell")

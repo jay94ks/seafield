@@ -10,11 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"slices"
 	"sync"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -65,6 +65,7 @@ func OpenFixed(path string, c *engine.Client, roots *nodestorage.RootManager, cl
 	if err != nil {
 		return nil, err
 	}
+	j.LogAs(logsub.Volume)
 	p, err := openPrivateProjection(filepath.Join(filepath.Dir(path), "mounts"), private)
 	if err != nil {
 		_ = j.Close()
@@ -193,7 +194,7 @@ func (m *FixedManager) openSource(ctx context.Context, key string, d fixedDeclar
 	if err != nil {
 		return nil, nodestorage.RootPin{}, err
 	}
-	if root.Reference(m.cluster) != d.Selection.Root.Root || root.Attestation == nil || root.Draining || root.Closed != nil || !slices.Contains(root.Definition.Tenants, d.Spec.Scope.Tenant) {
+	if !fixedRootUsable(root, m.cluster, d.Selection.Root.Root, d.Spec.Scope.Tenant) {
 		return nil, nodestorage.RootPin{}, ErrNativeVolume
 	}
 	if original != nil {
@@ -224,6 +225,14 @@ func (m *FixedManager) openSource(ctx context.Context, key string, d fixedDeclar
 	return leaf, pin, nil
 }
 
+// fixedRootUsable is the owner's check that the root it pins is still the
+// attested, open root the Volume was registered on, and that its policy lets
+// the tenant use it. The default root lists no tenants (AllTenants), so the
+// check must use Allows, not the Tenants list.
+func fixedRootUsable(root nodestorage.Root, cluster [32]byte, ref nodestorage.Reference, tenant string) bool {
+	return root.Reference(cluster) == ref && root.Attestation != nil && !root.Draining && root.Closed == nil && root.Definition.Allows(tenant)
+}
+
 func (m *FixedManager) returnRoot(d fixedDeclaration, expected *reconcile.Lease) error {
 	pin, ok, err := m.roots.RecordedPin(d.Selection.Root.Root, NativeKey(d.Spec))
 	if err != nil {
@@ -239,12 +248,12 @@ func (m *FixedManager) returnRoot(d fixedDeclaration, expected *reconcile.Lease)
 }
 
 func (m *FixedManager) checkIdle(ctx context.Context, spec NativeSpec) error {
-	listed, err := m.engine.API.ContainerList(ctx, client.ContainerListOptions{All: true})
+	listed, err := m.engine.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return err
 	}
 	for _, summary := range listed.Items {
-		got, err := m.engine.API.ContainerInspect(ctx, summary.ID, client.ContainerInspectOptions{})
+		got, err := m.engine.ContainerInspect(ctx, summary.ID)
 		if cerrdefs.IsNotFound(err) {
 			continue
 		}

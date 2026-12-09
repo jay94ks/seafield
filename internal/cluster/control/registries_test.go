@@ -7,10 +7,13 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
@@ -103,7 +106,7 @@ func TestRegistryReserveDrainClosureAreAtomicAndRetainOriginalVolume(t *testing.
 	if err != nil || len(rows) != 1 || rows[0].Observation != nil {
 		t.Fatal("old readiness survived stop", err)
 	}
-	f.apply("manager", "delete-registry", entry.Revision, RegistrySelection{spec.Tenant, spec.ID}, state.ConditionFailed)
+	f.apply("manager", "delete-registry", entry.Revision, RegistrySelection{spec.Tenant, spec.ID}, state.NotMet)
 	run := *entry.Active
 	gone, budget := registryClosureFixture(f, run.Reference())
 	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "closed", SpecRevision: run.SpecRevision, Generation: run.Generation, Gone: gone, Budget: budget}, state.Forbidden)
@@ -142,7 +145,7 @@ func TestRegistryRejectsOverBudgetUntrustedReportsAndOrphanReferenceWrites(t *te
 	f, spec := registryFixture(t)
 	spec.Budget.CPU = 101
 	f.apply("manager", "put-registry", 0, RegistryPut{spec}, state.Applied)
-	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "reserve", SpecRevision: 1, Generation: 1}, state.ConditionFailed)
+	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "reserve", SpecRevision: 1, Generation: 1}, state.NotMet)
 	entry := registryEntry(t, f, spec)
 	if entry.Active != nil || entry.Generation != 0 {
 		t.Fatal("partial overbudget reservation")
@@ -290,8 +293,8 @@ func TestRegistryWorkCarriesCompactAcceptedReferencesWithoutOriginalUserSessions
 		t.Fatal("missing native/run reference", err)
 	}
 	entry := registryEntry(t, f, spec)
-	definition, _ := entry.Active.Definition.Command()
-	origin, _ := entry.Active.Origin.Command()
+	definition, _ := entry.Active.Definition.SignedCommand()
+	origin, _ := entry.Active.Origin.SignedCommand()
 	if work.Entry.Active.DefinitionDigest != state.Digest(definition) || work.Entry.Active.OriginDigest != state.Digest(origin) {
 		t.Fatal("work changed original accepted reference")
 	}
@@ -306,7 +309,7 @@ func TestRegistryRunOwnerReadsOnlyItsAuthorityCertificate(t *testing.T) {
 	spec.Authority = "shop.example:5443"
 	f.apply("manager", "put-registry", 0, RegistryPut{spec}, state.Applied)
 	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "reserve", SpecRevision: 1, Generation: 1}, state.Applied)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "shop.example"}, state.Applied)
+	treeDomain(t, f, "shop.example", "")
 	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
 	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
@@ -329,6 +332,61 @@ func TestRegistryRunOwnerReadsOnlyItsAuthorityCertificate(t *testing.T) {
 			t.Fatal("registry certificate read accepted", name)
 		}
 	}
+}
+
+// An ingress node reads a certificate key only for a host it opens TLS
+// for: the committed tree serves it on a Secured port and the node's
+// committed gateways listen there, or the Placement names the node.
+func TestIngressNodeReadsCertificateOfTreeHost(t *testing.T) {
+	f, _ := registryFixture(t)
+	treeDomain(t, f, "shop.example", "")
+	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
+	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
+	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
+	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Host: "shop.example", At: 3}
+	read := func(label string, want bool) {
+		t.Helper()
+		got, err := f.p.CertificateMaterial(f.s, owner, q, 3)
+		if want && (err != nil || got.Digest() != v.Digest()) || !want && err == nil {
+			t.Fatal(label, err)
+		}
+	}
+	treeChange := func(revision uint64, ops ...tree.Op) {
+		t.Helper()
+		f.apply("admin", IngressTreeChangeAction, revision, IngressTreeChange{Scope: IngressClusterScope, Ops: ops}, state.Applied)
+	}
+	gateways := func(expected uint64, port uint16) {
+		t.Helper()
+		book, _ := f.p.IngressManagement(f.s)
+		old, _ := book.NodeGateways("node-a")
+		address := netip.MustParseAddr("192.0.2.10")
+		external := ingress.Gateway{Enabled: true, Addresses: []netip.Addr{address}, Ports: []uint16{port}, Listeners: []ingress.Listener{{ID: "web", Address: netip.AddrPortFrom(address, port).String(), TLS: true}}}
+		evidence := NodeGatewaysEvidence{Cluster: f.p.Cluster, Reporter: owner, Node: "node-a", Request: fmt.Sprintf("user-%d", f.next+1), User: "admin", Key: f.sessions["admin"].Key, Epoch: 1, Expected: expected, At: 2, Previous: old.Configuration, Configuration: MergeNodeGateways(old.Configuration, &external, nil)}
+		evidence.Signature = ed25519.Sign(f.node, NodeGatewaysEvidenceBytes(evidence))
+		f.apply("admin", "set-node-gateways", expected, NodeGatewaysChange{Node: "node-a", External: &external, Evidence: &evidence}, state.Applied)
+	}
+	lb := tree.SlotValue{Kind: tree.SlotBalance, Entries: []tree.Entry{{Target: tree.Target{Kind: tree.TargetApp, Tenant: "tenant", Name: "shop", Service: "web", Port: 80}}}}
+	read("tree serves nothing", false)
+	book, _ := f.p.IngressTree(f.s)
+	treeChange(book.Roots[IngressClusterScope], ingressOp(t, tree.OpSlotAdd, "shop.example/", lb))
+	read("no committed gateway", false)
+	gateways(0, 8443)
+	read("gateway port the tree does not serve secured", false)
+	gateways(1, 443)
+	read("committed TLS gateway on the secured port", true)
+	for name, change := range map[string]func(*CertificateMaterialRead){
+		"host":     func(q *CertificateMaterialRead) { q.Host = "www.shop.example" },
+		"consumer": func(q *CertificateMaterialRead) { q.Consumer = [32]byte{9} },
+		"source":   func(q *CertificateMaterialRead) { q.Source.Key = RegistriesKey },
+	} {
+		bad := q
+		change(&bad)
+		if _, err := f.p.CertificateMaterial(f.s, owner, bad, 3); err == nil {
+			t.Fatal("tree certificate read accepted", name)
+		}
+	}
+	// Placement (which no op writes yet) is the shared tree.View.Placed
+	// judgment: TestCertificateHolderAndPlacement covers it.
 }
 
 func TestRegistryHostIsCanonical(t *testing.T) {
@@ -364,4 +422,17 @@ func TestRegistryReservesOnADefaultNodeLimit(t *testing.T) {
 	if used, _ := resources.Quotas.Usage("", "node-a"); used != spec.Budget {
 		t.Fatal("registry not in the node budget", used)
 	}
+}
+
+func TestRegistryPutNamesAVolumeStillBeingCreated(t *testing.T) {
+	f, spec := registryFixture(t)
+	spec.ID = "waiting"
+	spec.Authority = "waiting.example.test:5443"
+	spec.Address = "0.0.0.0:5444"
+	spec.Volume = volumes.Scope{Cluster: f.p.Cluster, Tenant: "tenant", ID: "pending", Generation: 1, Registry: "waiting"}
+	f.apply("manager", "begin-volume-create", 0, VolumeCreate{Scope: spec.Volume, Node: "node-a", UID: 10001, GID: 10001, Mode: 0750, QuotaMode: "observe"}, state.Applied)
+	f.apply("manager", "put-registry", 0, RegistryPut{spec}, state.RegistryVolumeNotReady)
+	other := spec
+	other.Volume.ID = "missing"
+	f.apply("manager", "put-registry", 0, RegistryPut{other}, state.NotMet)
 }

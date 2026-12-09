@@ -72,16 +72,19 @@ func (g *globals) apply(c *cli.Context, s *session, ch change, noWait bool) erro
 	}
 	follow := followers[ch.Kind]
 	last := ""
+	var run transientRun
 	for {
 		ctx, cancel := g.Deadline(c)
+		s.fresh(ctx)
 		st, detail, err := follow(ctx, s, record.Operation)
 		cancel()
 		// A leader change refuses or loses a progress read; the work goes on
-		// on the server, so keep waiting and read again.
-		if err != nil && c.Ctx.Err() == nil && !transient(err) {
+		// on the server, so keep waiting and read again, for a bounded run.
+		if err != nil && c.Ctx.Err() == nil && !run.again(err) {
 			return err
 		}
 		if err == nil {
+			run = transientRun{}
 			if detail != last {
 				fmt.Fprintln(c.Err, detail)
 				last = detail

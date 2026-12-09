@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"math"
 	"os"
@@ -151,27 +152,19 @@ func (t *vpsTXRecorder) history() vpsTrafficHistory {
 
 // vpsTrafficLoop runs on every server; only a running VPS server reports.
 func (r *Runtime) vpsTrafficLoop() {
-	defer r.wg.Done()
-	ticker := time.NewTicker(vpsTrafficEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-ticker.C:
-		}
+	r.goLoop("vps-traffic", vpsTrafficEvery, nil, loopAfterTick, func() {
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		if err := r.vpsTrafficStep(ctx, time.Now()); err != nil && !errors.Is(err, errNotVPSServer) {
 			logsub.Warnf(logsub.Members, "vps: traffic: %s", vpsLogCause(err))
 		}
 		cancel()
-	}
+	})
 }
 
 var errNotVPSServer = errors.New("not a running VPS server")
 
 func (r *Runtime) vpsTrafficStep(ctx context.Context, now time.Time) error {
-	if r.vpsTX == nil {
+	if r.vps.tx == nil {
 		return errNotVPSServer
 	}
 	v, err := r.Engine().Read(ctx, false)
@@ -186,8 +179,15 @@ func (r *Runtime) vpsTrafficStep(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	self := r.installation.record.Root.Self.ID
-	i := slices.IndexFunc(catalog.Servers, func(s control.VPSServer) bool { return s.Name == self && s.Phase == control.VPSRunning })
+	// The VPS catalog is keyed by server name, this node is known by its
+	// id: look its name up in the member directory (before node names
+	// had their own type this compared the id with names and never matched).
+	members, err := r.controlPolicy.Members(v.State)
+	if err != nil {
+		return err
+	}
+	self := members.Name(r.installation.record.Root.Self.ID)
+	i := slices.IndexFunc(catalog.Servers, func(s control.VPSServer) bool { return self != "" && s.Name == self && s.Phase == control.VPSRunning })
 	if i < 0 {
 		return errNotVPSServer
 	}
@@ -202,8 +202,8 @@ func (r *Runtime) vpsTrafficStep(ctx context.Context, now time.Time) error {
 		return err
 	}
 	boot := readBootID()
-	if r.vpsTX.add(boot, counter, now) {
-		if err := r.vpsTX.save(); err != nil {
+	if r.vps.tx.add(boot, counter, now) {
+		if err := r.vps.tx.save(); err != nil {
 			logsub.Warnf(logsub.Members, "vps: traffic history: %v", err)
 		}
 	}
@@ -216,7 +216,7 @@ func (r *Runtime) vpsTrafficStep(ctx context.Context, now time.Time) error {
 	if reply.Code != "ok" || json.Unmarshal(reply.Data, &want) != nil || !want.History {
 		return nil
 	}
-	raw, _ = json.Marshal(r.vpsTX.history())
+	raw, _ = json.Marshal(r.vps.tx.history())
 	_, err = r.appCall(ctx, "vps-traffic-history", raw)
 	return err
 }
@@ -277,17 +277,20 @@ func (r *Runtime) vpsTrafficCaller(key string, v cluster.View) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := ""
+	// The catalog is by server name; the entry's id is the node id.
+	name, id := "", ""
 	for _, e := range members.Entries {
 		if e.CurrentPeer().Key == hex.EncodeToString(k[:]) {
-			name = e.Peer.ID
+			name, id = string(e.Peer.Name), e.Peer.ID
 		}
 	}
 	catalog, err := r.controlPolicy.VPS(v.State)
 	if err != nil {
 		return "", err
 	}
-	if name == "" || !slices.ContainsFunc(catalog.Servers, func(s control.VPSServer) bool { return s.Name == name && s.Phase == control.VPSRunning }) {
+	if name == "" || !slices.ContainsFunc(catalog.Servers, func(s control.VPSServer) bool {
+		return s.Name == nodeid.Name(name) && s.NodeID(r.controlPolicy.Cluster) == id && s.Phase == control.VPSRunning
+	}) {
 		return "", sfcp.ErrAdmission
 	}
 	return name, nil
@@ -302,7 +305,7 @@ func (r *Runtime) nodeReadVpsTraffic(ctx context.Context, method, key string, in
 	if json.Unmarshal(input, &q) != nil || len(q.Boot) > 64 {
 		return nil, sfcp.ErrAdmission
 	}
-	return json.Marshal(vpsTrafficReply{History: r.vpsWatcher.observeTX(name, q.Boot, q.Counter, time.Now())})
+	return json.Marshal(vpsTrafficReply{History: r.vps.watcher.observeTX(name, q.Boot, q.Counter, time.Now())})
 }
 
 func (r *Runtime) nodeReadVpsTrafficHistory(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
@@ -321,7 +324,7 @@ func (r *Runtime) nodeReadVpsTrafficHistory(ctx context.Context, method, key str
 			buckets = append(buckets, vps.TXBucket{Start: time.Unix(q.Start+int64(i)*int64(vps.GuardBucket.Seconds()), 0), Bytes: n})
 		}
 	}
-	r.vpsWatcher.setHistory(name, buckets, time.Now())
+	r.vps.watcher.setHistory(name, buckets, time.Now())
 	return json.Marshal(struct{}{})
 }
 
@@ -363,16 +366,16 @@ func (r *Runtime) vpsGuardRound(ctx context.Context, w *vpsWatch, now time.Time)
 			continue
 		}
 		if g.Soon && server.CapAction == control.VPSCapStopAction {
-			if !control.VPSVoterSpare(members, server.Name) {
-				w.setGuard(server.Name, g, true)
+			if !control.VPSVoterSpare(members, server.NodeID(members.Cluster)) {
+				w.setGuard(string(server.Name), g, true)
 				continue
 			}
-			w.setGuard(server.Name, g, false)
+			w.setGuard(string(server.Name), g, false)
 			stop := vpsOutcome{Action: control.VPSCapped, Cap: &control.VPSCapStop{CapKRW: server.CapKRW, SoFarKRW: st.SoFarKRW,
 				ProjectedKRW: max(st.ProjectedKRW, st.SoFarKRW, server.CapKRW+1), Reason: control.VPSCapTrafficSoon}}
-			return r.reportVPS(ctx, v.State, server.Name, stop)
+			return r.reportVPS(ctx, v.State, string(server.Name), stop)
 		}
-		w.setGuard(server.Name, g, false)
+		w.setGuard(string(server.Name), g, false)
 	}
 	return nil
 }
@@ -382,8 +385,8 @@ func (r *Runtime) vpsGuardRound(ctx context.Context, w *vpsWatch, now time.Time)
 func (w *vpsWatch) judgeGuard(server control.VPSServer, account control.VPSAccount, now time.Time) (control.VPSServerStatus, control.VPSGuardStatus, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	st, ok := w.servers[server.Name]
-	tx := w.tx[server.Name]
+	st, ok := w.servers[string(server.Name)]
+	tx := w.tx[string(server.Name)]
 	if !ok || tx == nil || !tx.anchored || len(tx.points) == 0 {
 		return st, control.VPSGuardStatus{}, false
 	}

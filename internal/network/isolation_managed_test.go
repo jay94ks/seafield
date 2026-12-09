@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/google/nftables/expr"
@@ -220,16 +221,10 @@ func TestManagedIsolationAcceptsALoneTunnelWithNoRoutes(t *testing.T) {
 	if _, err = DecodeIsolation(string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	for index := range s.Bridges {
-		for _, rule := range isolationRules(s).rules[fmtIsolationChain("out_", index)] {
-			for _, e := range rule.Exprs {
-				if m, ok := e.(*expr.Meta); ok && m.Key == expr.MetaKeyOIFNAME {
-					continue
-				}
-				if c, ok := e.(*expr.Cmp); ok && bytes.HasPrefix(c.Data, []byte(s.Tunnels[0].Device)) {
-					t.Fatal("a lone TUN got an allow rule")
-				}
-			}
+	// Its allow rules name its own sets, which hold nothing.
+	for _, set := range isolationRules(s).sets {
+		if strings.HasPrefix(set.set.Name, "tun") && len(set.elements) != 0 {
+			t.Fatal("a lone TUN got an allowed prefix", set.set.Name, set.elements)
 		}
 	}
 }

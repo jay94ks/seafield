@@ -32,6 +32,12 @@ func TestBookHoldsTwoGenerationsOfOneEndpoint(t *testing.T) {
 	if a, ok := b.AllocationOf("task/app/0", 3); !ok || a != old {
 		t.Fatal("original generation lost")
 	}
+	if a, ok := b.Older("task/app/0", 5); !ok || a != old {
+		t.Fatal("successor does not see its surged original", a)
+	}
+	if _, ok := b.Older("task/app/0", 3); ok {
+		t.Fatal("original saw an older generation it does not have (or its successor)")
+	}
 	if _, _, err := b.Reserve("task/app/0", "o", "n", "", 7, netip.Addr{}); err == nil {
 		t.Fatal("third generation held an address")
 	}

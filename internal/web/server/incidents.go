@@ -215,6 +215,9 @@ func (s *Server) watcherView() map[string]any {
 	if st.Error != "" {
 		v["error"] = st.Error
 	}
+	if !st.GapAt.IsZero() {
+		v["gapAt"] = rfc3339(st.GapAt) // a round read past a source gap: events may be missing
+	}
 	return v
 }
 

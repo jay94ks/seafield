@@ -261,6 +261,12 @@ func (c *realConn) ClusterFirewall(ctx context.Context) (control.ClusterFirewall
 	})
 }
 
+func (c *realConn) BackupStores(ctx context.Context, q control.BackupStoresQuery) (control.BackupStoresView, error) {
+	return realCall(ctx, c, "backup-stores", func(u userauth.Client, s access.Session) (control.BackupStoresView, error) {
+		return u.BackupStores(ctx, c.peer, s, q)
+	})
+}
+
 func (c *realConn) DNSUpstreams(ctx context.Context, q control.DNSUpstreamsQuery) (control.DNSUpstreamsView, error) {
 	return realCall(ctx, c, "dns-upstreams", func(u userauth.Client, s access.Session) (control.DNSUpstreamsView, error) {
 		return u.DNSUpstreams(ctx, c.peer, s, q)

@@ -19,7 +19,9 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/recoverycard"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
@@ -28,6 +30,14 @@ var ErrDenied = errors.New("credential authentication unavailable or denied")
 // ErrThrottled is ErrDenied before any check: the node's attempt budget for
 // the account or source is spent (Budget). The secret was not compared.
 var ErrThrottled = fmt.Errorf("%w: too many attempts", ErrDenied)
+
+// The refusals once the secret matched: each is ErrDenied and the access
+// error of the same name, so a login answers with its reason.
+var (
+	ErrUserDisabled        = fmt.Errorf("%w: %w", ErrDenied, access.ErrUserDisabled)
+	ErrCredentialSuspended = fmt.Errorf("%w: %w", ErrDenied, access.ErrCredentialSuspended)
+	ErrCredentialExpired   = fmt.Errorf("%w: %w", ErrDenied, access.ErrCredentialExpired)
+)
 
 const MaxMaterial = 32 << 10
 
@@ -52,6 +62,10 @@ func (Material) Format(s fmt.State, _ rune) {
 }
 
 func identifier(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -103,8 +117,38 @@ func (m Material) valid() bool {
 		return err == nil && r.ExpiresAt == 0 && r.Scopes == nil && !r.OneTime
 	case access.Token:
 		return len(r.Verifier) == 32 && r.ExpiresAt > 0 && access.ValidateScopes(r.Scopes)
+	case access.RecoveryCard:
+		c, err := recoverycard.Open(r.Verifier)
+		c.Destroy()
+		return err == nil && r.ExpiresAt == 0 && r.Scopes == nil && !r.OneTime
 	}
 	return false
+}
+
+// NewRecoveryCard binds a recovery card to its catalog credential. The
+// card's cells and question key are the verifier; they leave the store only
+// to the voter answering a recovery.
+func NewRecoveryCard(cluster [32]byte, user, credential, ref string, card recoverycard.Card) (Material, error) {
+	raw, err := card.Seal()
+	if err != nil {
+		return Material{}, ErrDenied
+	}
+	m := Material{protectedRecord{Schema: 1, Cluster: cluster, User: user, Credential: credential, Method: access.RecoveryCard, Reference: ref, Verifier: raw}}
+	if !m.valid() {
+		clear(raw)
+		return Material{}, ErrDenied
+	}
+	return m, nil
+}
+
+// RecoveryCard opens the card after checking the exact public binding, the
+// way Verify does for a password. The caller destroys the card.
+func (m Material) RecoveryCard(cluster [32]byte, user string, credential access.Credential) (recoverycard.Card, error) {
+	r := m.record
+	if !m.valid() || r.Method != access.RecoveryCard || cluster != r.Cluster || user != r.User || credential.ID != r.Credential || !credential.Enabled || credential.Method != r.Method || credential.OneTime || credential.VerifierRef != r.Reference || credential.PublicKey != ([32]byte{}) {
+		return recoverycard.Card{}, ErrDenied
+	}
+	return recoverycard.Open(r.Verifier)
 }
 
 func NewPassword(cluster [32]byte, user, credential, ref string, password, salt []byte, cost identity.PasswordCost) (Material, error) {
@@ -208,7 +252,7 @@ type Grant struct {
 // adapter may turn this grant into a signed session after re-reading policy.
 func (m Material) Verify(cluster [32]byte, user string, credential access.Credential, presented []byte, now int64) (Grant, error) {
 	r := m.record
-	if !m.valid() || now < 0 || cluster != r.Cluster || user != r.User || credential.ID != r.Credential || !credential.Enabled || credential.Method != r.Method || credential.OneTime != r.OneTime || credential.VerifierRef != r.Reference || credential.PublicKey != ([32]byte{}) {
+	if !m.valid() || now < 0 || cluster != r.Cluster || user != r.User || credential.ID != r.Credential || credential.Method != r.Method || credential.OneTime != r.OneTime || credential.VerifierRef != r.Reference || credential.PublicKey != ([32]byte{}) {
 		return Grant{}, ErrDenied
 	}
 	if r.Method == access.Password {
@@ -216,14 +260,24 @@ func (m Material) Verify(cluster [32]byte, user string, credential access.Creden
 		if err != nil || !v.Verify(presented) {
 			return Grant{}, ErrDenied
 		}
+		if !credential.Enabled {
+			return Grant{}, ErrCredentialSuspended
+		}
 		return Grant{Credential: r.Credential}, nil
 	}
-	if now >= r.ExpiresAt || !canonicalToken(presented) {
+	if !canonicalToken(presented) {
 		return Grant{}, ErrDenied
 	}
 	digest := sha256.Sum256(presented)
 	if subtle.ConstantTimeCompare(digest[:], r.Verifier) != 1 {
 		return Grant{}, ErrDenied
+	}
+	// The secret matched: only now does the refusal say why.
+	switch {
+	case !credential.Enabled:
+		return Grant{}, ErrCredentialSuspended
+	case now >= r.ExpiresAt:
+		return Grant{}, ErrCredentialExpired
 	}
 	return Grant{Credential: r.Credential, ExpiresAt: r.ExpiresAt, Scopes: ownScopes(r.Scopes)}, nil
 }
@@ -231,24 +285,35 @@ func (m Material) Verify(cluster [32]byte, user string, credential access.Creden
 // Select refuses ambiguous credentials rather than reading several providers or
 // performing several expensive password checks for one login attempt.
 func Select(user access.User, method access.Method, id string) (access.Credential, error) {
-	if !user.Enabled || method != access.Password && method != access.Token {
+	if method != access.Password && method != access.Token {
 		return access.Credential{}, ErrDenied
 	}
-	var selected access.Credential
+	// An enabled credential first. With none, the one turned-off match
+	// still logs in far enough to be refused with its reason (Verify); the
+	// account's own Enabled is checked there too, after the secret.
+	pick := func(enabled bool) (access.Credential, error) {
+		var selected access.Credential
+		for _, c := range user.Credentials {
+			if c.Enabled != enabled || c.Method != method || id != "" && id != c.ID {
+				continue
+			}
+			if selected.ID != "" {
+				return access.Credential{}, ErrDenied
+			}
+			if _, err := Reference(c.VerifierRef); err != nil {
+				return access.Credential{}, ErrDenied
+			}
+			selected = c
+		}
+		if selected.ID == "" {
+			return selected, ErrDenied
+		}
+		return selected, nil
+	}
 	for _, c := range user.Credentials {
-		if !c.Enabled || c.Method != method || id != "" && id != c.ID {
-			continue
+		if c.Enabled && c.Method == method && (id == "" || id == c.ID) {
+			return pick(true)
 		}
-		if selected.ID != "" {
-			return access.Credential{}, ErrDenied
-		}
-		if _, err := Reference(c.VerifierRef); err != nil {
-			return access.Credential{}, ErrDenied
-		}
-		selected = c
 	}
-	if selected.ID == "" {
-		return selected, ErrDenied
-	}
-	return selected, nil
+	return pick(false)
 }

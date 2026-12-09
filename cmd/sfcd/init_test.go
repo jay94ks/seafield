@@ -7,7 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,12 +27,7 @@ func TestManagedInitCLIEmptyRootAndOriginalResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(admin.Private)
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	path, profile := filepath.Join(root, "node.yaml"), filepath.Join(root, "client.yaml")
 	text := fmt.Sprintf("version: 1\nid: node-a\ndata: state\nlisten: '%s'\n", address)
 	if err = os.WriteFile(path, []byte(text), 0600); err != nil {

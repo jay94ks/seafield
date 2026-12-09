@@ -41,6 +41,10 @@ never opens another one.`,
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			q.Node = node
 			id := cli.NewID()
 			if _, err := g.send(c, s, change{Summary: "node shell " + node, ID: id, Action: "open-node-shell", Payload: q}); err != nil {
 				return unknown(err)
@@ -55,6 +59,9 @@ never opens another one.`,
 				return err
 			}
 			defer channel.Close()
+			renewing, stopRenew := context.WithCancel(c.Ctx)
+			defer stopRenew()
+			go func() { _ = s.Client.KeepRenewed(renewing, s.Target, s.Stored, channel.Renew) }()
 			fmt.Fprintf(c.Err, "shell %s on %s as %s\r\n", id, metadata.Node, metadata.Account)
 			if code := runNodeShellTerminal(c.Ctx, channel, c.Out, c.Err); code != 0 {
 				return cli.ExitError{Code: code}
@@ -125,6 +132,9 @@ node.`,
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			p, err := shellPolicy(ctx, s)
@@ -238,6 +248,11 @@ func nodeShellSessionsCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if id, err := g.node(c, s, node); err != nil {
+				return err
+			} else {
+				node = id
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			sessions := []control.NodeShellSession{}

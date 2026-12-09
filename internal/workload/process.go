@@ -195,9 +195,10 @@ func ResolveProcess(id string, image *container.Config, overrides ProcessOverrid
 	if err := CheckImageMounts(image.Volumes, overrides.MountTargets); err != nil {
 		return Process{}, err
 	}
-	if image.ArgsEscaped {
-		return Process{}, fmt.Errorf("%w: the image is built for Windows (ArgsEscaped)", ErrProcess)
-	}
+	// ArgsEscaped says nothing about the platform: Docker 29 sets it on a
+	// Linux image whose Dockerfile CMD is in JSON form, and the engine
+	// ignores it on Linux. The platform is the image's os
+	// (ResolveImageProcess refuses anything but linux).
 	p := Process{ImageID: id, Command: slices.Clone(image.Cmd), Entrypoint: slices.Clone(image.Entrypoint), User: image.User, WorkingDir: image.WorkingDir, StopSignal: image.StopSignal, Healthcheck: cloneHealth(image.Healthcheck)}
 	if overrides.Entrypoint != nil {
 		p.Entrypoint = slices.Clone(*overrides.Entrypoint)
@@ -221,28 +222,7 @@ func ResolveProcess(id string, image *container.Config, overrides ProcessOverrid
 		}
 	}
 	if overrides.Healthcheck != nil {
-		h := cloneHealth(overrides.Healthcheck)
-		if old := p.Healthcheck; old != nil {
-			if len(h.Test) == 0 {
-				h.Test = slices.Clone(old.Test)
-			}
-			if h.Interval == 0 {
-				h.Interval = old.Interval
-			}
-			if h.Timeout == 0 {
-				h.Timeout = old.Timeout
-			}
-			if h.StartPeriod == 0 {
-				h.StartPeriod = old.StartPeriod
-			}
-			if h.StartInterval == 0 {
-				h.StartInterval = old.StartInterval
-			}
-			if h.Retries == 0 {
-				h.Retries = old.Retries
-			}
-		}
-		p.Healthcheck = h
+		p.Healthcheck = MergeHealthcheck(p.Healthcheck, overrides.Healthcheck)
 	}
 	values, err := imageEnvironment(image.Env)
 	if err != nil {
@@ -285,4 +265,34 @@ func (p Process) ContainerConfig(labels map[string]string) (*container.Config, e
 		entry = []string{""}
 	}
 	return &container.Config{Image: p.ImageID, Cmd: slices.Clone(p.Command), Entrypoint: entry, Env: slices.Clone(p.Env), User: p.User, WorkingDir: p.WorkingDir, StopSignal: p.StopSignal, Healthcheck: cloneHealth(p.Healthcheck), Labels: maps.Clone(labels)}, nil
+}
+
+// MergeHealthcheck is a declared healthcheck over the image's own: each
+// field left zero takes the image's value (Docker's own inheritance).
+func MergeHealthcheck(image, declared *container.HealthConfig) *container.HealthConfig {
+	if declared == nil {
+		return cloneHealth(image)
+	}
+	h := cloneHealth(declared)
+	if old := image; old != nil {
+		if len(h.Test) == 0 {
+			h.Test = slices.Clone(old.Test)
+		}
+		if h.Interval == 0 {
+			h.Interval = old.Interval
+		}
+		if h.Timeout == 0 {
+			h.Timeout = old.Timeout
+		}
+		if h.StartPeriod == 0 {
+			h.StartPeriod = old.StartPeriod
+		}
+		if h.StartInterval == 0 {
+			h.StartInterval = old.StartInterval
+		}
+		if h.Retries == 0 {
+			h.Retries = old.Retries
+		}
+	}
+	return h
 }

@@ -106,7 +106,7 @@ func TestClosedTaskReturnsOnlyItsOwnAddressesBeforeSharedBorrowRetires(t *testin
 	if _, err := apps.NetworkRetirementAllocations("tenant", "second", first); err == nil {
 		t.Fatal("foreign app obtained the closed Task scope")
 	}
-	report("retire-finish", "", AppRetirementProgress{}, state.ConditionFailed)
+	report("retire-finish", "", AppRetirementProgress{}, state.NotMet)
 	if why := explain(first, AppRetirementProgress{Phase: "fence"}); why != "" {
 		t.Fatal("applicable fence explained as rejected:", why)
 	}
@@ -124,7 +124,7 @@ func TestClosedTaskReturnsOnlyItsOwnAddressesBeforeSharedBorrowRetires(t *testin
 	if why := explain(first, AppRetirementProgress{Phase: "release", Addresses: []services.AddressOwnerClose{bad}}); !strings.HasPrefix(why, "release proof native or owner differs") {
 		t.Fatal("forged release reason:", why)
 	}
-	report("retire-addresses", first, AppRetirementProgress{Phase: "release", Addresses: []services.AddressOwnerClose{bad}}, state.ConditionFailed)
+	report("retire-addresses", first, AppRetirementProgress{Phase: "release", Addresses: []services.AddressOwnerClose{bad}}, state.NotMet)
 	apps, _, _ = view()
 	if current, ok := apps.network.Authority.AddressBook().Allocation(second + "/lan/0"); !ok || current != otherAllocation || f.s.Object(second) != other {
 		t.Fatal("one closed Task disturbed another app's Task/address")

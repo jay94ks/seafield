@@ -130,6 +130,10 @@ func TestInspectDevicesClassifiesSystemAdditionalUnused(t *testing.T) {
 	h.write("sys/block/sdc/size", "4000\n")
 	h.write("sys/block/sdc/dev", "8:32\n")
 	h.image("sdc", ext4Image(0x22, ""))
+	// sdc sits behind a USB bridge: no serial or wwid in sysfs, udev has
+	// them; sdb's sysfs wwid wins over udev's.
+	h.write("run/udev/data/b8:32", "S:disk/by-id/usb-External\nE:ID_SERIAL_SHORT=TMA55C3J06RYUM\nE:ID_WWN=0x5000cca7dec3106c\n")
+	h.write("run/udev/data/b8:16", "E:ID_WWN=0x5111\n")
 	h.write("sys/block/sdd/size", "4000\n")
 	h.write("sys/block/sdd/dev", "8:48\n")
 	h.image("sdd", make([]byte, 4096))
@@ -143,7 +147,7 @@ func TestInspectDevicesClassifiesSystemAdditionalUnused(t *testing.T) {
 		"30 25 0:22 / /run rw - tmpfs tmpfs rw",
 	}, "\n")+"\n")
 	h.write("proc/swaps", "Filename Type Size Used Priority\n")
-	src := deviceSources{Sys: filepath.Join(h.root, "sys"), Dev: filepath.Join(h.root, "dev"), MountInfo: filepath.Join(h.root, "proc/mountinfo"), Swaps: filepath.Join(h.root, "proc/swaps"), Space: func(string) *BlockSpace { return &BlockSpace{Total: 100, Used: 40, Available: 50} }}
+	src := deviceSources{Sys: filepath.Join(h.root, "sys"), Dev: filepath.Join(h.root, "dev"), MountInfo: filepath.Join(h.root, "proc/mountinfo"), Swaps: filepath.Join(h.root, "proc/swaps"), Udev: filepath.Join(h.root, "run/udev/data"), Space: func(string) *BlockSpace { return &BlockSpace{Total: 100, Used: 40, Available: 50} }}
 	d, err := inspectDevices(src)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +162,7 @@ func TestInspectDevicesClassifiesSystemAdditionalUnused(t *testing.T) {
 	if sdb.Class != "additional" || len(sdb.Parts) != 1 || sdb.Parts[0].Number != 0 || sdb.Parts[0].Filesystem != "ext4" || sdb.Parts[0].UUID != "11111111-1111-1111-1111-111111111111" || strings.Join(sdb.Parts[0].Mounts, ",") != "/data,/data/very/deep/bind" || sdb.Parts[0].Space == nil || sdb.WWN != "naa.5000" {
 		t.Fatalf("sdb %+v", sdb)
 	}
-	if sdc.Class != "unused" || len(sdc.Parts) != 1 || sdc.Parts[0].Busy() || sdc.Parts[0].Filesystem != "ext4" {
+	if sdc.Class != "unused" || len(sdc.Parts) != 1 || sdc.Parts[0].Busy() || sdc.Parts[0].Filesystem != "ext4" || sdc.Serial != "TMA55C3J06RYUM" || sdc.WWN != "naa.5000cca7dec3106c" {
 		t.Fatalf("sdc %+v", sdc)
 	}
 	if sdd.Class != "unused" || len(sdd.Parts) != 0 {

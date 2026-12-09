@@ -42,7 +42,7 @@ install_version() { # install_version VERSION
 
 check_files() {
 	local lib=$prefix/lib/sfc
-	for b in sfcd sfed sfe-runc containerd containerd-shim-runc-v2 runc; do
+	for b in sfcd sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc; do
 		[ -x "$lib/bin/$b" ] && [ ! -L "$lib/bin/$b" ] || fail "$lib/bin/$b missing or a link"
 	done
 	[ "$(readlink -f "$prefix/bin/sfcd")" = "$lib/bin/sfcd" ] || fail "$prefix/bin/sfcd does not lead to $lib/bin/sfcd"
@@ -50,6 +50,7 @@ check_files() {
 	local help
 	help=$("$prefix/bin/sfcli" --help 2>&1) || true
 	grep -qF "read $prefix/share/sfc/SKILL.md" <<<"$help" || fail "sfcli --help does not find $prefix/share/sfc/SKILL.md"
+	[ -f "$prefix/share/sfc/static/img/goddess.webp" ] && [ -f "$prefix/share/sfc/static/img/404.webp" ] || fail "error page pictures missing under $prefix/share/sfc/static/img"
 	"$lib/bin/runc" --version >/dev/null || fail "runc does not run"
 	"$lib/bin/containerd" --version >/dev/null || fail "containerd does not run"
 	"$lib/bin/sfed" --version >/dev/null || fail "sfed does not run"

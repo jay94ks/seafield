@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
@@ -556,5 +557,71 @@ func TestNextNetworkStepSetsTogglesAroundServerChanges(t *testing.T) {
 	v.Members[0].Source.Toggles = []tenancy.NetworkToggle{tenancy.ToggleLocal}
 	if step, err = nextNetworkStep(v, local); err != nil || !step.Done && step.Action != "configure-network-dns" {
 		t.Fatal(step, err)
+	}
+}
+
+// packet_queue: both values or {} (clear); a file that names it sets it with
+// set-network-packet-queue, one without it keeps the current one, and show
+// gives both the setting and the queue each server opens.
+func TestNetworkPacketQueue(t *testing.T) {
+	spec := func(queue string) networkSpec {
+		s, err := parseNetworkFile([]byte(strings.Replace(testNetwork, "members:\n", queue+"members:\n", 1)))
+		if err != nil {
+			t.Fatal(queue, err)
+		}
+		return s
+	}
+	for _, bad := range []string{"packet_queue: {packets: 8}\n", "packet_queue: {bytes: 1MiB}\n", "packet_queue: {packets: 0, bytes: 1MiB}\n", "packet_queue: {packets: 8, bytes: 65MiB}\n", "packet_queue: {packets: 70000, bytes: 1MiB}\n", "packet_queue: {packets: 8, bytes: lots}\n", "packet_queue: {packets: 8, bytes: 1MiB, burst: 2}\n"} {
+		if _, err := parseNetworkFile([]byte(strings.Replace(testNetwork, "members:\n", bad+"members:\n", 1))); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	set := spec("packet_queue: {packets: 512, bytes: 1MiB}\n")
+	want := tenancy.PacketQueue{Packets: 512, Bytes: 1 << 20}
+	if !set.PacketQueueSet || set.PacketQueue == nil || *set.PacketQueue != want {
+		t.Fatalf("%+v", set)
+	}
+	if d := set.definition("shop", nil, nil, nil); d.PacketQueue == nil || *d.PacketQueue != want {
+		t.Fatalf("create %+v", d.PacketQueue)
+	}
+	cleared, none := spec("packet_queue: {}\n"), spec("")
+	if !cleared.PacketQueueSet || cleared.PacketQueue != nil || none.PacketQueueSet {
+		t.Fatalf("%+v %+v", cleared, none)
+	}
+	current := &tenancy.PacketQueue{Packets: 64, Bytes: 128 << 10}
+	if d := none.definition("shop", nil, nil, current); d.PacketQueue != current {
+		t.Fatal("a file without packet_queue did not keep the current one")
+	}
+	if d := cleared.definition("shop", nil, nil, current); d.PacketQueue != nil {
+		t.Fatal("{} did not clear packet_queue")
+	}
+
+	w := set.Members[0]
+	v := &netState{Tenant: "shop", Name: "shop-net", Networks: 40, Members: []netMember{{Source: tenancy.Network{Tenant: "shop", ID: "id-a", Node: w.Node, Logical: "shop-net", Revision: 7, Generation: 3, Pools: slices.Clone(w.Pools), PacketQueue: current}}}}
+	step, err := nextNetworkStep(v, &set)
+	if err != nil || step.Action != "set-network-packet-queue" || step.Expected != 40 {
+		t.Fatal(step, err)
+	}
+	if p := step.Payload.(control.NetworkPacketQueueSet); p.Tenant != "shop" || p.Name != "shop-net" || p.PacketQueue == nil || *p.PacketQueue != want {
+		t.Fatalf("%+v", p)
+	}
+	if step, err = nextNetworkStep(v, &cleared); err != nil || step.Action != "set-network-packet-queue" || step.Payload.(control.NetworkPacketQueueSet).PacketQueue != nil {
+		t.Fatal(step, err)
+	}
+	if step, err = nextNetworkStep(v, &none); err != nil || step.Action == "set-network-packet-queue" {
+		t.Fatal("a file without packet_queue changed it", step, err)
+	}
+	v.Members[0].Source.PacketQueue = &want
+	if step, err = nextNetworkStep(v, &set); err != nil || step.Action == "set-network-packet-queue" {
+		t.Fatal("the same packet_queue was set again", step, err)
+	}
+
+	v.Members[0].Queue = &network.PacketLimits{QueuePackets: 256, QueueBytes: 512 << 10}
+	view := v.view()
+	if view.PacketQueue == nil || view.PacketQueue.Packets != 512 || view.PacketQueue.Bytes != cli.Size(1<<20).String() {
+		t.Fatalf("set %+v", view.PacketQueue)
+	}
+	if q := view.Members[0].PacketQueue; q == nil || q.Packets != 256 || q.Bytes != cli.Size(512<<10).String() {
+		t.Fatalf("opens %+v", q)
 	}
 }

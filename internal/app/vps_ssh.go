@@ -4,15 +4,20 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -21,7 +26,10 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
+	"github.com/jay94ks/seafield/internal/expiry"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/vps"
 )
 
 // Installing over SSH (devel/design/vps-nodes.md §4) for servers created
@@ -32,10 +40,249 @@ import (
 // remaining risks); what it could gain is a non-voter join, never a key.
 
 const (
-	vpsSSHUser    = "root"
-	vpsSSHRetry   = 2 * time.Minute
-	vpsSSHTimeout = 3 * time.Minute
+	vpsSSHUser  = "root"
+	vpsSSHRetry = 2 * time.Minute
+	// Automatic setup gets room (Jay 2026-12-03 01:52 KST): the join runs
+	// up to vpsJoinTimeout on the server, inside one SSH step.
+	vpsSSHTimeout  = 8 * time.Minute
+	vpsJoinTimeout = "5m"
+	// vpsSettle is how long a new server is left alone after its public
+	// address is first seen before any SSH (Jay 2026-12-03 01:54 KST: asked
+	// 01:45:45, address read 01:46:41, port 22 refused just after boot).
+	vpsSettle = time.Minute
 )
+
+// vpsSettlingError: the server's address is new; SSH starts at At.
+type vpsSettlingError struct{ At time.Time }
+
+func (e *vpsSettlingError) Error() string {
+	return "new server address; first SSH at " + e.At.UTC().Format(time.RFC3339)
+}
+
+// vpsLogin is how the leader logs in: a private key first, then the login
+// the vendor returned for the new server (memory only, never logged).
+// Setup is the public line of the setup key to put on the server once in.
+type vpsLogin struct {
+	Key            ed25519.PrivateKey
+	Setup          string
+	User, Password string
+}
+
+// The setup key of a Managed server (Jay 2026-12-02 21:16–21:27 KST): one
+// key, under one name, in one place. It is made in this leader's memory,
+// put on the server as the line of root's authorized_keys that ends in
+// vpsSetupKeyName (replacing any line of that name), used for the setup
+// connections, and dropped from the server and from memory before sfcd
+// joins. Nothing else on the server's SSH is touched.
+//
+// The key lives at most vpsSetupKeyLife (Jay 2026-12-02 21:27–21:29 KST)
+// under the common expiry contract, kept by sfcd and not by sshd (whose
+// expiry support differs by version): each setup connection extends it,
+// and once it expires the leader removes the line from the server and
+// forgets the key (sweepSetupKeys).
+const (
+	vpsSetupKeyName = "seafield-setup"
+	vpsSetupKeyFile = "/root/.ssh/authorized_keys"
+	vpsSetupKeyLife = 7 * 24 * time.Hour
+)
+
+// vpsSSHMemory is what one leader keeps about SSH to servers it sets up:
+// the host key seen on first contact and the setup key, both by
+// name/address. Neither is replicated; a new leader starts empty.
+type vpsSSHMemory struct {
+	// mu guards the maps: the vps loop sets servers up while a log read
+	// (vpsServerLogs) borrows a login.
+	mu        sync.Mutex
+	hostKeys  map[string][]byte
+	setupKeys map[string]vpsSetupKey
+	// seen is when this leader first saw each pin (name/address).
+	seen map[string]time.Time
+}
+
+// vpsSetupKey is a setup key, its server's address and its expiry.
+type vpsSetupKey struct {
+	Key     ed25519.PrivateKey
+	Address string
+	Expiry  expiry.Expiry
+}
+
+// kind names the login for a log line, never its secret.
+func (l vpsLogin) kind() string {
+	var ways []string
+	if l.Key != nil {
+		ways = append(ways, "key")
+	}
+	if l.Password != "" {
+		ways = append(ways, "vendor password")
+	}
+	if len(ways) == 0 {
+		return "none"
+	}
+	return strings.Join(ways, "+")
+}
+
+func newVPSSSHMemory() *vpsSSHMemory {
+	return &vpsSSHMemory{hostKeys: map[string][]byte{}, setupKeys: map[string]vpsSetupKey{}, seen: map[string]time.Time{}}
+}
+
+// placedSetupKey returns the setup key this leader put on pin's server
+// while it has not expired.
+func (m *vpsSSHMemory) placedSetupKey(pin string, now time.Time) (ed25519.PrivateKey, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.setupKeys[pin]
+	if !ok || k.Expiry.Expired(now) {
+		return nil, false
+	}
+	return k.Key, true
+}
+
+// setupKey returns the setup key for pin's server at address, extended to
+// now plus its life, or a new one when there is none or it expired (an
+// expired key still waiting for its sweep is replaced on the server by
+// the new line, which has the same name).
+func (m *vpsSSHMemory) setupKey(pin, address string, now time.Time) (ed25519.PrivateKey, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.setupKeys[pin]
+	if e, extended := k.Expiry.Extend(now); ok && extended {
+		k.Expiry = e
+	} else {
+		_, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			return nil, "", err
+		}
+		k = vpsSetupKey{Key: key, Expiry: expiry.New(now, vpsSetupKeyLife)}
+	}
+	k.Address = address
+	line, err := vpsSetupLine(k.Key)
+	if err != nil {
+		return nil, "", err
+	}
+	m.setupKeys[pin] = k
+	return k.Key, line, nil
+}
+
+// expiredSetupKeys returns the pins whose setup keys have expired.
+func (m *vpsSSHMemory) expiredSetupKeys(now time.Time) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var pins []string
+	for pin, k := range m.setupKeys {
+		if k.Expiry.Expired(now) {
+			pins = append(pins, pin)
+		}
+	}
+	slices.Sort(pins)
+	return pins
+}
+
+// firstSeen is when this leader first saw pin, now if it had not.
+func (m *vpsSSHMemory) firstSeen(pin string, now time.Time) time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	first, ok := m.seen[pin]
+	if !ok {
+		first = now
+		m.seen[pin] = first
+	}
+	return first
+}
+
+// hostKey is the host key pinned for pin, nil before first contact.
+func (m *vpsSSHMemory) hostKey(pin string) []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hostKeys[pin]
+}
+
+// pinHostKey keeps key as pin's host key; the first one seen stays.
+func (m *vpsSSHMemory) pinHostKey(pin string, key []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.hostKeys[pin]; !ok && len(key) != 0 {
+		m.hostKeys[pin] = key
+	}
+}
+
+// setupKeyOf is pin's setup key entry, expired or not.
+func (m *vpsSSHMemory) setupKeyOf(pin string) vpsSetupKey {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.setupKeys[pin]
+}
+
+// forgetSetupKey drops pin's setup key.
+func (m *vpsSSHMemory) forgetSetupKey(pin string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.setupKeys, pin)
+}
+
+// vpsSetupSweepGrace is how long after expiry the leader keeps trying to
+// remove a setup key from a server it cannot reach (a deleted instance)
+// before it forgets the key.
+const vpsSetupSweepGrace = 24 * time.Hour
+
+// sweepSetupKeys destroys expired setup keys: it logs in with the key
+// itself, removes the setup line, and forgets the key. A server that does
+// not answer is tried again every vpsSSHRetry until vpsSetupSweepGrace has
+// passed.
+func sweepSetupKeys(ctx context.Context, mem *vpsSSHMemory, tried map[string]time.Time, now time.Time, dial func(context.Context, string, vpsLogin, []byte) (vpsShell, []byte, error)) {
+	for _, pin := range mem.expiredSetupKeys(now) {
+		k := mem.setupKeyOf(pin)
+		if now.Sub(k.Expiry.Until) > vpsSetupSweepGrace {
+			mem.forgetSetupKey(pin)
+			logsub.Warnf(logsub.Members, "vps: setup ssh key for %s expired and its server did not answer; forgotten", pin)
+			continue
+		}
+		if now.Before(tried["setup:"+pin]) {
+			continue
+		}
+		tried["setup:"+pin] = now.Add(vpsSSHRetry)
+		err := func() error {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			sh, _, err := dial(ctx, net.JoinHostPort(k.Address, "22"), vpsLogin{Key: k.Key}, mem.hostKey(pin))
+			if err != nil {
+				return err
+			}
+			defer sh.Close()
+			return vpsDropSetupKey(ctx, sh)
+		}()
+		if err != nil {
+			logsub.Warnf(logsub.Members, "vps: remove expired setup ssh key for %s: %s", pin, vpsLogCause(err))
+			continue
+		}
+		mem.forgetSetupKey(pin)
+		delete(tried, "setup:"+pin)
+	}
+}
+
+// vpsSetupLine is key's authorized_keys line under vpsSetupKeyName.
+func vpsSetupLine(key ed25519.PrivateKey) (string, error) {
+	pub, err := ssh.NewPublicKey(key.Public())
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) + " " + vpsSetupKeyName, nil
+}
+
+// vpsPutSetupKey makes line the one setup key line of root's
+// authorized_keys; the line goes on stdin, never into the command line.
+func vpsPutSetupKey(ctx context.Context, sh vpsShell, line string) error {
+	_, err := sh.Run(ctx, `set -e; umask 077; f=`+vpsSetupKeyFile+`; mkdir -p /root/.ssh; touch "$f"; k=$(cat); `+
+		`{ grep -v ' `+vpsSetupKeyName+`$' "$f" || [ $? -eq 1 ]; printf '%s\n' "$k"; } > "$f.sfc"; mv "$f.sfc" "$f"`, strings.NewReader(line))
+	return err
+}
+
+// vpsDropSetupKey removes the setup key line from root's authorized_keys,
+// leaving every other line as it was.
+func vpsDropSetupKey(ctx context.Context, sh vpsShell) error {
+	_, err := sh.Run(ctx, `set -e; umask 077; f=`+vpsSetupKeyFile+`; [ -f "$f" ] || exit 0; grep -q ' `+vpsSetupKeyName+`$' "$f" || exit 0; `+
+		`{ grep -v ' `+vpsSetupKeyName+`$' "$f" || [ $? -eq 1 ]; } > "$f.sfc"; mv "$f.sfc" "$f"`, nil)
+	return err
+}
 
 // vpsShell runs one command on the server, feeding stdin.
 type vpsShell interface {
@@ -43,30 +290,64 @@ type vpsShell interface {
 	Close() error
 }
 
-type sshShell struct{ c *ssh.Client }
+// sshShell runs commands on a server; out caps each command's stdout
+// (vpsShellOut when 0).
+type sshShell struct {
+	c   *ssh.Client
+	out int
+}
+
+const vpsShellOut = 4 << 10
+
+// withOutputLimit lets sh's commands return up to n bytes of stdout.
+func withOutputLimit(sh vpsShell, n int) vpsShell {
+	if s, ok := sh.(sshShell); ok {
+		s.out = n
+		return s
+	}
+	return sh
+}
 
 // dialVPSShell connects as root. With pinned set (the host key this leader
 // saw on its first contact) any other host key is refused; otherwise the
 // key that answers is trusted and returned for later connections.
-func dialVPSShell(ctx context.Context, address string, key ed25519.PrivateKey, pinned []byte) (vpsShell, []byte, error) {
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		return nil, nil, err
+func dialVPSShell(ctx context.Context, address string, login vpsLogin, pinned []byte) (vpsShell, []byte, error) {
+	user, auth := vpsSSHUser, []ssh.AuthMethod(nil)
+	if login.Key != nil {
+		signer, err := ssh.NewSignerFromKey(login.Key)
+		if err != nil {
+			return nil, nil, err
+		}
+		auth = append(auth, ssh.PublicKeys(signer))
+	}
+	if login.Password != "" {
+		if login.User != "" {
+			user = login.User
+		}
+		auth = append(auth, ssh.Password(login.Password))
+	}
+	if len(auth) == 0 {
+		return nil, nil, fmt.Errorf("no ssh login")
 	}
 	var seen []byte
-	config := &ssh.ClientConfig{User: vpsSSHUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, Timeout: 20 * time.Second,
+	config := &ssh.ClientConfig{User: user, Auth: auth, Timeout: 20 * time.Second,
 		HostKeyCallback: vpsHostKeyCheck(pinned, &seen)}
 	d := net.Dialer{Timeout: 20 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, nil, err
 	}
+	// Everything on the connection ends with ctx: the SSH handshake and
+	// opening a session have no deadline of their own, and a step stuck in
+	// one held the whole VPS loop with no log line (iwtest1 2026-12-05:
+	// nothing after "first SSH at", for minutes).
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
 	c, chans, reqs, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	return sshShell{ssh.NewClient(c, chans, reqs)}, seen, nil
+	return sshShell{c: ssh.NewClient(c, chans, reqs)}, seen, nil
 }
 
 var errVPSHostKey = errors.New("vps: ssh host key changed since first contact")
@@ -145,12 +426,17 @@ func (s sshShell) Run(ctx context.Context, command string, stdin io.Reader) ([]b
 		return nil, err
 	}
 	defer session.Close()
-	var out bytes.Buffer
-	session.Stdin, session.Stdout = stdin, &limitedBuffer{b: &out, n: 4 << 10}
+	var out, diag bytes.Buffer
+	session.Stdin, session.Stdout, session.Stderr = stdin, &limitedBuffer{b: &out, n: cmp.Or(s.out, vpsShellOut)}, &tailBuffer{b: &diag, n: 4 << 10}
 	done := make(chan error, 1)
 	go func() { done <- session.Run(command) }()
 	select {
 	case err = <-done:
+		if err != nil {
+			if tail := vpsStderrTail(diag.Bytes(), 3, 512); tail != "" {
+				err = fmt.Errorf("%w: %s", err, tail)
+			}
+		}
 		return out.Bytes(), err
 	case <-ctx.Done():
 		_ = session.Close()
@@ -159,6 +445,44 @@ func (s sshShell) Run(ctx context.Context, command string, stdin io.Reader) ([]b
 }
 
 func (s sshShell) Close() error { return s.c.Close() }
+
+// vpsStderrTail is the last lines of a failed remote command's stderr as
+// one short log line (lab 2026-12-02: "join: Process exited with status 4"
+// said nothing of why). The commands are sfcd's own; their stderr carries
+// no secrets (the setup key's private half never leaves the leader).
+func vpsStderrTail(raw []byte, keep, limit int) string {
+	var lines []string
+	for _, l := range strings.Split(string(raw), "\n") {
+		if l = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r < ' ' || r == 0x7f {
+				return ' '
+			}
+			return r
+		}, l)); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	tail := []rune(strings.Join(lines[max(0, len(lines)-keep):], " | "))
+	if len(tail) > limit {
+		tail = append([]rune("…"), tail[len(tail)-limit+1:]...)
+	}
+	return string(tail)
+}
+
+// tailBuffer keeps the last n bytes written (a failed command's cause is at
+// the end of its stderr).
+type tailBuffer struct {
+	b *bytes.Buffer
+	n int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b.Write(p)
+	if over := t.b.Len() - t.n; over > 0 {
+		t.b.Next(over)
+	}
+	return len(p), nil
+}
 
 type limitedBuffer struct {
 	b *bytes.Buffer
@@ -176,7 +500,7 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 // public key of the identity there (made once, read again on a retry).
 func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build control.VPSBuild) (string, error) {
 	sum := hex.EncodeToString(build.SHA256[:])
-	install := "set -e; umask 022; mkdir -p /usr/local/bin /etc/sfc /var/lib/sfc; cat > /usr/local/bin/sfcd.new; " +
+	install := "set -e; umask 022; mkdir -p /usr/local/bin /etc/sfc /var/lib/sfc; chmod 700 /var/lib/sfc; cat > /usr/local/bin/sfcd.new; " +
 		"echo '" + sum + "  /usr/local/bin/sfcd.new' | sha256sum -c - >/dev/null; chmod 755 /usr/local/bin/sfcd.new; mv /usr/local/bin/sfcd.new /usr/local/bin/sfcd"
 	if _, err := sh.Run(ctx, install, binary); err != nil {
 		return "", fmt.Errorf("install sfcd: %w", err)
@@ -196,7 +520,14 @@ func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build con
 // listening on its public endpoint; its identity is /var/lib/sfc/identity. The enrollment script in docs/reference/vps-enroll.md
 // writes the same file.
 func vpsNodeYAML(name, endpoint string) string {
-	return "version: 1\nid: " + name + "\ndata: /var/lib/sfc\nlisten: \"" + endpoint + "\"\ndial: false\n"
+	// A VPS's public address is often NAT'd to a private one on the server
+	// (lab 2026-12-03, iwinv): bind every address on the port so sfcd does
+	// not wait 30s at each start for listen to appear (reviewer, #1575).
+	bind := ""
+	if _, port, err := net.SplitHostPort(endpoint); err == nil {
+		bind = "bind: \"0.0.0.0:" + port + "\"\n"
+	}
+	return "version: 1\nname: " + name + "\ndata: /var/lib/sfc\nlisten: \"" + endpoint + "\"\n" + bind + "dial: false\n"
 }
 
 const vpsServiceUnit = `[Unit]
@@ -211,6 +542,9 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 `
+
+// vpsJoinLog is where the server keeps the output of each SSH join.
+const vpsJoinLog = "/var/log/sfc-join.log"
 
 // vpsSSHJoin writes the invitation and node.yaml, joins and starts sfcd.
 func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.Invitation) error {
@@ -227,12 +561,44 @@ func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.I
 			return fmt.Errorf("write %s: %w", path, err)
 		}
 	}
-	join := "set -e; sfcd --config /etc/sfc/node.yaml join --cluster " + hex.EncodeToString(inv.Cluster[:]) + " --source-public-key " + hex.EncodeToString(source[:]) +
-		" --invitation /etc/sfc/invitation.json --timeout 2m; systemctl daemon-reload; systemctl enable --now sfcd"
-	if _, err := sh.Run(ctx, join, nil); err != nil {
-		return fmt.Errorf("join: %w", err)
+	// The join's own output stays on the server in vpsJoinLog ('sfcli vps
+	// logs' shows it): it runs over SSH, not as the unit, so the journal
+	// never has it, and a leader that loses the SSH connection loses its
+	// output (iwtest1 2026-12-05).
+	join := "set -e; touch " + vpsJoinLog + "; chmod 600 " + vpsJoinLog + "; echo \"== $(date -u +%Y-%m-%dT%H:%M:%SZ) sfcd join\" >> " + vpsJoinLog + "; sfcd --config /etc/sfc/node.yaml join --cluster " + hex.EncodeToString(inv.Cluster[:]) + " --source-public-key " + hex.EncodeToString(source[:]) +
+		" --invitation /etc/sfc/invitation.json --timeout " + vpsJoinTimeout + " >> " + vpsJoinLog + " 2>&1 || { rc=$?; tail -n 20 " + vpsJoinLog + " >&2; exit $rc; }; systemctl daemon-reload; systemctl enable --now sfcd; tail -n 3 " + vpsJoinLog
+	logsub.Infof(logsub.Members, "vps: %s: joining over SSH (join id %s, up to %s)", name, inv.JoinID, vpsJoinTimeout)
+	out, err := sh.Run(ctx, join, nil)
+	if err != nil {
+		return fmt.Errorf("join: %w%s", err, vpsFirewallNote(ctx, sh))
 	}
+	// A join that ends well says so too: the lab could not tell whether a
+	// join that left no error ran at all (iwtest1 2026-12-03).
+	logsub.Infof(logsub.Members, "vps: %s: join ran over SSH and sfcd was started: %s", name, vpsStderrTail(out, 3, 512))
 	return nil
+}
+
+// vpsFirewallCommand prints the server's input firewall rules, read only.
+// SFCP is QUIC over UDP: members must reach the server's listen port for it
+// to join (it never dials, dial: false), so a join that times out is most
+// often a firewall (Jay 2026-12-03 01:36 KST).
+const vpsFirewallCommand = `{ nft list chain ip filter INPUT 2>/dev/null || iptables -S INPUT 2>/dev/null; nft list ruleset 2>/dev/null | grep -E 'hook input|policy|udp|7443|drop|reject'; } | head -n 40`
+
+// vpsFirewallNote is the server's input rules for a failed join's error,
+// or nothing when they cannot be read.
+func vpsFirewallNote(ctx context.Context, sh vpsShell) string {
+	// Its own short deadline: the join may have failed because ctx ended.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	out, err := sh.Run(ctx, vpsFirewallCommand, nil)
+	if err != nil {
+		return ""
+	}
+	rules := vpsStderrTail(out, 12, 1024)
+	if rules == "" {
+		return "; server input firewall: no rules"
+	}
+	return "; server input firewall: " + rules
 }
 
 // vpsSSHPending reports SSH work the leader still owes a server.
@@ -251,32 +617,113 @@ func openOwnBinary() (*os.File, error) {
 	return os.Open(path)
 }
 
-// vpsSSHStep does the next SSH step for server: install and enroll, or,
-// once the invitation is signed, join and start.
-func (r *Runtime) vpsSSHStep(ctx context.Context, v cluster.View, account control.VPSAccount, server vpsTarget, entered bool, hostKeys map[string][]byte) error {
-	if account.Name != server.Account || server.Build == nil {
-		return fmt.Errorf("no account or build")
-	}
+// vpsLoginFor picks the login for server: the account SSH key for Owned
+// servers; for Managed servers the setup key this leader put there, if
+// any, and the login the vendor returns with the instance (iwinv
+// default_account, Jay 2026-12-02 20:17 KST), with the setup key to put on
+// the server once in. The password is read fresh for each attempt and
+// only held for it.
+func (r *Runtime) vpsLoginFor(ctx context.Context, account control.VPSAccount, server vpsTarget, mem *vpsSSHMemory, pin string) (vpsLogin, error) {
 	cred, err := r.vpsCredential(account)
 	if err != nil {
-		return fmt.Errorf("open account key")
+		return vpsLogin{}, fmt.Errorf("open account key")
 	}
-	key, ok := cred.SSHSigner()
-	if !ok {
-		return fmt.Errorf("account has no ssh key")
+	if !server.Managed {
+		key, ok := cred.SSHSigner()
+		if !ok {
+			return vpsLogin{}, fmt.Errorf("account has no ssh key")
+		}
+		return vpsLogin{Key: key}, nil
+	}
+	vendor, ok := vps.LookupManaged(account.Vendor)
+	if !ok || server.InstanceID == "" {
+		return vpsLogin{}, fmt.Errorf("no managed vendor or instance ID")
+	}
+	now := time.Now()
+	_, placed := mem.placedSetupKey(pin, now)
+	setup, line, err := mem.setupKey(pin, server.PublicIP, now)
+	if err != nil {
+		return vpsLogin{}, err
+	}
+	in, err := vendor.New(cred, r.vps.env).Instance(ctx, server.InstanceID)
+	if err != nil {
+		if placed {
+			return vpsLogin{Key: setup, Setup: line}, nil
+		}
+		return vpsLogin{}, fmt.Errorf("read instance %s for its login: %s", server.InstanceID, vpsReadCause(err))
+	}
+	login, err := vpsLoginFromInstance(in)
+	if err != nil && !placed {
+		return vpsLogin{}, err
+	}
+	if placed {
+		login.Key = setup
+	}
+	login.Setup = line
+	return login, nil
+}
+
+// vpsLoginFromInstance is the vendor's login for a new server, or why
+// there is none.
+func vpsLoginFromInstance(in vps.Instance) (vpsLogin, error) {
+	if in.DefaultPassword == "" {
+		return vpsLogin{}, fmt.Errorf("instance %s: the vendor returned no default_account password", in.ID)
+	}
+	return vpsLogin{User: in.DefaultUser, Password: in.DefaultPassword}, nil
+}
+
+// vpsSSHStep does the next SSH step for server: install and enroll, or,
+// once the invitation is signed, join and start.
+func (r *Runtime) vpsSSHStep(ctx context.Context, v cluster.View, account control.VPSAccount, server vpsTarget, entered bool, mem *vpsSSHMemory) error {
+	if account.Name != server.Account || server.Build == nil {
+		return fmt.Errorf("no account or build")
 	}
 	ctx, cancel := context.WithTimeout(ctx, vpsSSHTimeout)
 	defer cancel()
 	// Pinned by name and address: a new instance at another address starts over.
 	pin := server.Name + "/" + server.PublicIP
-	sh, seen, err := dialVPSShell(ctx, net.JoinHostPort(server.PublicIP, "22"), key, hostKeys[pin])
+	first := mem.firstSeen(pin, time.Now())
+	if at := first.Add(vpsSettle); time.Now().Before(at) {
+		return &vpsSettlingError{At: at}
+	}
+	login, err := r.vpsLoginFor(ctx, account, server, mem, pin)
+	if err != nil {
+		return err
+	}
+	// Each step says what it is about to do: a step that hung or lost its
+	// connection left no line at all (iwtest1 2026-12-05).
+	step := "install"
+	if entered {
+		step = "join"
+	}
+	logsub.Infof(logsub.Members, "vps: %s: SSH %s step to %s (login: %s)", server.Name, step, server.PublicIP, login.kind())
+	sh, seen, err := dialVPSShell(ctx, net.JoinHostPort(server.PublicIP, "22"), login, mem.hostKey(pin))
 	if err != nil {
 		return err
 	}
 	defer sh.Close()
-	hostKeys[pin] = seen
+	mem.pinHostKey(pin, seen)
 	if entered {
+		// The last setup connection: the setup key leaves the server
+		// before sfcd joins, and a join is only tried once it is gone.
+		if server.Managed {
+			if err := vpsDropSetupKey(ctx, sh); err != nil {
+				return fmt.Errorf("remove the setup ssh key: %w", err)
+			}
+			mem.forgetSetupKey(pin)
+		}
+		if err := vpsProbeUDP(ctx, sh, server.Endpoint); err != nil {
+			return err
+		}
 		return vpsSSHJoin(ctx, sh, server.Name, server.Invitation)
+	}
+	if err := vpsProbeUDP(ctx, sh, server.Endpoint); err != nil {
+		return err
+	}
+	if login.Setup != "" {
+		if err := vpsPutSetupKey(ctx, sh, login.Setup); err != nil {
+			return fmt.Errorf("put the setup ssh key: %w", err)
+		}
 	}
 	own, err := selfBuild()
 	if err != nil || own != *server.Build {
@@ -296,6 +743,89 @@ func (r *Runtime) vpsSSHStep(ctx context.Context, v cluster.View, account contro
 		return err
 	}
 	// The leader itself reached the key over SSH at the server's address.
-	return r.memberReport(ctx, v, control.MemberReport{Action: "vps-enroll", Node: server.Name, Expected: members.Revision, Source: server.PublicIP,
-		Peer: config.Peer{ID: server.Name, Key: public, Endpoint: server.Endpoint}})
+	if err = r.memberReport(ctx, v, control.MemberReport{Action: "vps-enroll", Node: server.Name, Expected: members.Revision, Source: server.PublicIP,
+		Peer: vpsEnrollPeer(server.Name, public, server.Endpoint)}); err != nil {
+		return err
+	}
+	logsub.Infof(logsub.Members, "vps: %s: sfcd installed over SSH; server key %s enrolled", server.Name, public)
+	return nil
+}
+
+// vpsEnrollPeer is the peer a vps-enroll report carries, from the SSH
+// install and the ingress enroll alike: the server's name and key, no id
+// (the cluster derives it from the server's join id; a report that names
+// an id is refused, as every SSH install was after the node id change:
+// lab iwtest1 2026-12-03, "member report rejected: 4").
+func vpsEnrollPeer(name, key, endpoint string) config.Peer {
+	return config.Peer{Name: nodeid.Name(name), Key: key, Endpoint: endpoint}
+}
+
+// vpsProbeCommand listens on UDP port PORT on the server for up to 20
+// seconds and prints the first datagram carrying a probe token (members'
+// QUIC packets can reach the port first: lab iwtest1 2026-12-05); BUSY when the port is taken (sfcd is
+// already there), NOTOOL when neither python3 nor a usable nc is there (an
+// nc that ends at once with nothing, such as netcat-traditional without
+// -p, counts as none: reviewer, #1572).
+const vpsProbeCommand = `p=PORT; if command -v python3 >/dev/null; then python3 -c 'import socket,sys,time
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+try: s.bind(("0.0.0.0",int(sys.argv[1])))
+except OSError: print("BUSY"); sys.exit(0)
+end=time.time()+20
+while True:
+ left=end-time.time()
+ if left<=0: break
+ s.settimeout(left)
+ try: d=s.recv(256)
+ except socket.timeout: break
+ if b"sfc-probe-" in d: print(d.decode("ascii","replace")); break' "$p"; elif command -v nc >/dev/null; then f=$(mktemp); timeout 20 nc -u -l "$p" >"$f" 2>/dev/null; rc=$?; head -c 256 "$f"; [ "$rc" = 124 ] || [ -s "$f" ] || echo NOTOOL; rm -f "$f"; else echo NOTOOL; fi`
+
+// vpsProbeUDP checks, before installing or joining, that a packet from
+// this leader reaches the server's SFCP port (QUIC, UDP): the members dial
+// a VPS, it never dials (Jay 2026-12-03 01:54 KST: check the connection
+// with a listener first). Without a tool on the server it says so once in
+// the log and goes on.
+func vpsProbeUDP(ctx context.Context, sh vpsShell, endpoint string) error {
+	_, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return fmt.Errorf("probe: endpoint %q: %w", endpoint, err)
+	}
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	token := "sfc-probe-" + hex.EncodeToString(nonce[:])
+	type answer struct {
+		out []byte
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		out, err := sh.Run(ctx, strings.Replace(vpsProbeCommand, "PORT", port, 1), nil)
+		done <- answer{out, err}
+	}()
+	conn, err := net.Dial("udp", endpoint)
+	if err != nil {
+		return fmt.Errorf("probe: %w", err)
+	}
+	defer conn.Close()
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		_, _ = conn.Write([]byte(token))
+		select {
+		case a := <-done:
+			out := strings.TrimSpace(string(a.out))
+			switch {
+			case a.err != nil:
+				return fmt.Errorf("probe udp %s: %w", endpoint, a.err)
+			case strings.Contains(out, token), out == "BUSY":
+				return nil
+			case out == "NOTOOL":
+				logsub.Infof(logsub.Members, "vps: probe of udp %s skipped: no python3 or nc on the server", endpoint)
+				return nil
+			}
+			return fmt.Errorf("probe: udp %s from this leader did not reach the server in 20s (firewall or network between them)", endpoint)
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
 }

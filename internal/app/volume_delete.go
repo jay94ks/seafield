@@ -81,6 +81,7 @@ func (r *Runtime) reconcileVolumeDeletions(ctx context.Context, v control.Volume
 		if work.Native.Owner.Key != r.Identity.Public {
 			continue
 		}
+		noteVolumeWork(ctx)
 		err := r.removeOriginalVolume(ctx, work)
 		if err == nil {
 			err = r.publishVolumeDeleted(ctx, work)

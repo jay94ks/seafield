@@ -12,7 +12,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -35,10 +35,10 @@ func (r *Runtime) imageCachePermit(ctx context.Context, read control.ImageCacheR
 	}
 	return permit, nil
 }
-func (r *Runtime) nativeImageCachePlan(ctx context.Context, read control.ImageCacheRead) (imagecache.Plan, error) {
+func (r *Runtime) nativeImageCachePlan(ctx context.Context, read control.ImageCacheRead) (images.CachePlan, error) {
 	r.imageUseMu.Lock()
 	defer r.imageUseMu.Unlock()
-	var out imagecache.Plan
+	var out images.CachePlan
 	if len(r.Identity.Certificate.Certificate) == 0 {
 		return out, sfcp.ErrAdmission
 	}
@@ -71,35 +71,35 @@ func (r *Runtime) nativeImageCachePlan(ctx context.Context, read control.ImageCa
 	}
 	selection := slices.Clone(read.Query.Images)
 	slices.Sort(selection)
-	out = imagecache.Plan{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Boot: sha256.Sum256(r.Identity.Certificate.Certificate[0]), Node: read.Query.Node, At: uint64(time.Now().UnixMilli()), Index: permit.Index, Selection: selection, Images: rows, Next: next}
-	out.Signature = ed25519.Sign(r.Identity.Private, imagecache.PlanBytes(out))
+	out = images.CachePlan{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Boot: sha256.Sum256(r.Identity.Certificate.Certificate[0]), Node: read.Query.Node, At: uint64(time.Now().UnixMilli()), Index: permit.Index, Selection: selection, Images: rows, Next: next}
+	out.Signature = ed25519.Sign(r.Identity.Private, images.CachePlanBytes(out))
 	if !out.Valid() {
-		return imagecache.Plan{}, imagecache.ErrPlan
+		return images.CachePlan{}, images.ErrCachePlan
 	}
 	return out, nil
 }
-func (r *Runtime) imageCachePlan(ctx context.Context, read control.ImageCacheRead) (imagecache.Plan, error) {
+func (r *Runtime) imageCachePlan(ctx context.Context, read control.ImageCacheRead) (images.CachePlan, error) {
 	if _, err := r.Engine().ReadAtLeast(ctx, read.Index); err != nil {
-		return imagecache.Plan{}, err
+		return images.CachePlan{}, err
 	}
 	if read.Owner == r.Identity.Public {
 		return r.nativeImageCachePlan(ctx, read)
 	}
 	peer, ok := r.Mesh.Peer(sfcp.Identity(read.Owner))
 	if !ok || !peer.Member || peer.ID != read.Query.Node {
-		return imagecache.Plan{}, sfcp.ErrAdmission
+		return images.CachePlan{}, sfcp.ErrAdmission
 	}
 	raw, err := json.Marshal(read)
 	if err != nil {
-		return imagecache.Plan{}, err
+		return images.CachePlan{}, err
 	}
 	reply, err := cluster.CallManagement(ctx, r.Mesh, r.Identity, r.controlPolicy.Cluster, peer, cluster.ManagementRequest{Method: "image-cache-native-plan", Input: raw})
 	if err != nil {
-		return imagecache.Plan{}, err
+		return images.CachePlan{}, err
 	}
-	plan, err := schema.Decode[imagecache.Plan](reply.Data)
+	plan, err := schema.Decode[images.CachePlan](reply.Data)
 	if err != nil || !plan.Valid() || plan.Owner != read.Owner || plan.Node != read.Query.Node || plan.Cluster != r.controlPolicy.Cluster {
-		return imagecache.Plan{}, imagecache.ErrPlan
+		return images.CachePlan{}, images.ErrCachePlan
 	}
 	return plan, nil
 }

@@ -20,6 +20,22 @@ const operationLimit = 256
 
 var ErrOperationMissing = errors.New("original management intent not found")
 
+// ErrOperationJournalFull: this login's profile already keeps operationLimit
+// signed operations, the same bound the cluster keeps per actor and module
+// epoch. Only the next epoch frees room: a system admin rotates the ledger,
+// then 'sfcli manage prune' drops the records settled in older epochs.
+// Before it was named (lab 2026-12-08) it read as ErrPrivateState, which
+// says nothing about the cause; errors.Is still matches ErrPrivateState.
+var ErrOperationJournalFull = journalFullError{}
+
+type journalFullError struct{}
+
+func (journalFullError) Error() string {
+	return fmt.Sprintf("this login already keeps %d signed operations on this computer, the limit for one ledger epoch; a system admin rotates the ledger ('sfcli manage apply' with action rotate-ledger, expected = the current module epoch), then 'sfcli manage prune' drops the settled ones", operationLimit)
+}
+
+func (journalFullError) Is(target error) bool { return target == ErrPrivateState }
+
 // OperationRecord is private recovery state. Result records a confirmed past
 // reply; it never authorizes another effect or substitutes for a current read.
 type OperationRecord struct {
@@ -145,12 +161,12 @@ func StageOperation(home string, c Client, op control.UserOperation) (OperationR
 			count++
 		}
 	}
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		return OperationRecord{}, ErrPrivateState
 	}
 	if count >= operationLimit && (count > operationLimit || command.Kind != state.ModuleWindow) {
-		return OperationRecord{}, ErrPrivateState
+		return OperationRecord{}, ErrOperationJournalFull
 	}
 	record := OperationRecord{Schema: 1, Profile: c.JournalProfile(), User: op.Session.User, Operation: op}
 	if err = writePrivate(r, operationName(op.RequestID), operationRecord(record)); err != nil {

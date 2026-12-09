@@ -80,7 +80,7 @@ func runInit(args []string, globalConfig string, out, diagnostic io.Writer) int 
 	if initialized.AwaitingAdmin {
 		status = "AwaitingAdminEnrollment"
 	}
-	return printInit(out, diagnostic, map[string]any{"schema": 1, "status": status, "cluster": hex.EncodeToString(r.Root.Cluster[:]), "trust_root": hex.EncodeToString(r.Root.TrustRoot[:]), "node": r.Root.Self.ID, "node_key": hex.EncodeToString(r.Root.Self.Key[:]), "endpoint": r.Endpoint, "request": r.Root.Operation, "standalone": r.Root.Installed.Standalone(r.Root.Self.ID), "voters": r.Root.Installed.Voters(), "quorum": r.Root.Installed.Quorum(), "configuration_index": r.Root.Installed.Index, "applied_index": r.Root.AppliedIndex, "users": initialized.Users, "tenants": initialized.Tenants})
+	return printInit(out, diagnostic, map[string]any{"schema": 1, "status": status, "cluster": hex.EncodeToString(r.Root.Cluster[:]), "trust_root": hex.EncodeToString(r.Root.TrustRoot[:]), "node": r.Root.Self.ID, "node_name": r.Genesis.Name, "node_key": hex.EncodeToString(r.Root.Self.Key[:]), "endpoint": r.Endpoint, "request": r.Root.Operation, "standalone": r.Root.Installed.Standalone(r.Root.Self.ID), "voters": r.Root.Installed.Voters(), "quorum": r.Root.Installed.Quorum(), "configuration_index": r.Root.Installed.Index, "applied_index": r.Root.AppliedIndex, "users": initialized.Users, "tenants": initialized.Tenants})
 }
 
 func printInit(out, diagnostic io.Writer, value any) int {

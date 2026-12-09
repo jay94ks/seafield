@@ -14,6 +14,9 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
+	"github.com/jay94ks/seafield/internal/sigverify"
 )
 
 var ErrStorage = errors.New("node storage ownership, identity or revision conflict")
@@ -22,6 +25,10 @@ var ErrUnsupported = errors.New("filesystem does not provide a supported stable 
 const maxRoots = 1024
 
 func identifier(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -123,7 +130,7 @@ func RootFactBytes(f RootFact) []byte {
 	return append([]byte("sfc-storage-root-fact-1\x00"), raw...)
 }
 func (f RootFact) Verify() error {
-	if f.Schema != 1 || f.Root.Validate() != nil || f.Directory.Validate() != nil || !ed25519.Verify(ed25519.PublicKey(f.Root.Key[:]), RootFactBytes(f), f.Signature) {
+	if f.Schema != 1 || f.Root.Validate() != nil || f.Directory.Validate() != nil || !sigverify.Ed25519(ed25519.PublicKey(f.Root.Key[:]), RootFactBytes(f), f.Signature) {
 		return ErrStorage
 	}
 	return nil

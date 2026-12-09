@@ -5,7 +5,7 @@
 # the engine's third-party notices into OUT/ENGINE_NOTICES. Runs inside the
 # packaging/builder image with the source tree as the working directory
 # (make packages does that), for the image's own architecture.
-#   OUT/bin: sfcd sfcli sfed sfe-runc containerd containerd-shim-runc-v2 runc
+#   OUT/bin: sfcd sfcli sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc
 set -euo pipefail
 out=${1:?usage: build.sh OUT VERSION}
 version=${2:?usage: build.sh OUT VERSION}
@@ -28,13 +28,9 @@ done
 "$src/seafield/prepare.sh" "$work/seafield"
 "$src/seafield/build.sh" "$work/seafield" "$out/bin/sfed" "${version#v}"
 
-# clone REPO TAG COMMIT DIR: a shallow clone of TAG that must be COMMIT.
-clone() {
-	git -c advice.detachedHead=false clone -q --depth 1 --branch "$2" "$1" "$4"
-	local got
-	got=$(git -C "$4" rev-parse HEAD)
-	[ "$got" = "$3" ] || { echo "build.sh: $1 $2 is $got, versions.env pins $3" >&2; exit 3; }
-}
+# clone REPO TAG COMMIT DIR: TAG, which must be COMMIT, from the local source
+# cache (SFC_SOURCE_CACHE) when it has it.
+clone() { "$src/tools/pinned-clone.sh" "$@"; }
 
 # containerd and its runc shim, static (no cgo), as upstream Moby builds them.
 clone https://github.com/containerd/containerd.git "$CONTAINERD_VERSION" "$CONTAINERD_COMMIT" "$work/containerd"
@@ -45,6 +41,12 @@ cp "$work/containerd/bin/containerd" "$work/containerd/bin/containerd-shim-runc-
 clone https://github.com/opencontainers/runc.git "$RUNC_VERSION" "$RUNC_COMMIT" "$work/runc"
 CGO_ENABLED=1 make -C "$work/runc" RUNC_BUILDTAGS="-libpathrs" static >/dev/null
 cp "$work/runc/runc" "$out/bin/"
+
+# tini as sfe-init: sfed looks it up by that name (patch 0034) so that it never
+# runs a host Docker's docker-init. Static, as upstream's tini-static.
+clone https://github.com/krallin/tini.git "$TINI_VERSION" "$TINI_COMMIT" "$work/tini"
+(cd "$work/tini" && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 . >/dev/null && make tini-static >/dev/null)
+cp "$work/tini/tini-static" "$out/bin/sfe-init"
 
 # The engine's licenses: each project's LICENSE and NOTICE, then every
 # vendored module's, in path order.
@@ -65,10 +67,11 @@ notices() { # notices NAME DIR
 	notices "Seafield Engine (Moby $(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["tag"])' "$src/seafield/upstream.json"), patched)" "$work/seafield"
 	notices "containerd $CONTAINERD_VERSION" "$work/containerd"
 	notices "runc $RUNC_VERSION" "$work/runc"
+	notices "tini $TINI_VERSION (sfe-init)" "$work/tini"
 } >"$out/ENGINE_NOTICES"
 
 # The engine builds keep their symbol tables; packages ship stripped binaries.
-strip "$out/bin/sfed" "$out/bin/sfe-runc" "$out/bin/runc"
+strip "$out/bin/sfed" "$out/bin/sfe-runc" "$out/bin/sfe-init" "$out/bin/runc"
 
 for b in "$out"/bin/*; do
 	if readelf -l "$b" | grep -q 'Requesting program interpreter'; then
@@ -76,7 +79,7 @@ for b in "$out"/bin/*; do
 		exit 4
 	fi
 done
-for b in sfcd sfcli sfed sfe-runc containerd containerd-shim-runc-v2 runc; do
+for b in sfcd sfcli sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc; do
 	[ -x "$out/bin/$b" ] || { echo "build.sh: $b was not built" >&2; exit 5; }
 done
 echo "build.sh: $(ls "$out/bin" | tr '\n' ' ')in $out/bin"

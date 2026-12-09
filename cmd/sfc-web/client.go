@@ -3,13 +3,13 @@
 package main
 
 import (
-	"github.com/jay94ks/seafield/internal/web/config"
+	"github.com/jay94ks/seafield/internal/web/server"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
 // newClient opens the real sfcd adapter for the pinned node behind the
 // socket. The fake adapter in internal/web/sfc is a test double only.
-func newClient(cfg config.Config) (sfc.Client, error) {
+func newClient(cfg server.Config) (sfc.Client, error) {
 	cluster, err := cfg.ClusterKey()
 	if err != nil {
 		return nil, err

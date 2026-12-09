@@ -21,7 +21,7 @@ Reconcile은 확정된 Desired를 현재 Applied·Pending·관측과 비교해 �
 |---|---|
 | 앱의 관리 망·주소·DNS 참조 | 원 Task/consumer의 종료와 주소·query·flow 등 소비 정산 |
 | Volume writer·mount·이관 참조 | 원 컨테이너/효과의 확실한 종료와 fence·전송 결과 |
-| lifecycle source·compiled cache | 활성 사용·업로드·원 build job의 종료/참조 정산 |
+| lifecycle source | 활성 사용·업로드 참조 정산 |
 | tenant/node 종료 | 소유 자원의 실제 종료·원 owner 보고·정책별 보존/해제 |
 
 검사 pass는 컨테이너 Gone이나 Volume fence의 증거를 대신하지 않는다. 영수증 회수와 native 종료도 별개다. 양성 종료/결과가 확인될 때만 해당 내구 참조를 정산한다.

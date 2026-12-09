@@ -20,8 +20,11 @@ func tenantTrustCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "trust",
 		Short: "List and change the image sources a tenant trusts",
-		Long: `A rule is REGISTRY/REPOSITORY, or REGISTRY/** for every repository of a
-registry. Apps of the tenant may only use images that match a rule.`,
+		Long: `A rule is REGISTRY/REPOSITORY, REGISTRY/** for every repository of a
+registry, or REGISTRY/PREFIX/** for every repository under the path PREFIX
+(vt/** matches vt/a and vt/a/b, not vtx/a). Apps of the tenant may only use
+images that match a rule. A PREFIX/** rule needs image-trust-prefix-v1 on
+every member.`,
 		Sub: []*cli.Command{
 			tenantTrustListCommand(g),
 			tenantTrustChangeCommand(g, true),
@@ -33,10 +36,10 @@ registry. Apps of the tenant may only use images that match a rule.`,
 func parseTrustRule(s string) (access.TrustRule, error) {
 	registry, repository, found := strings.Cut(s, "/")
 	if !found || registry == "" || repository == "" {
-		return access.TrustRule{}, cli.Usagef("%q is not REGISTRY/REPOSITORY or REGISTRY/**", s)
+		return access.TrustRule{}, cli.Usagef("%q is not REGISTRY/REPOSITORY, REGISTRY/** or REGISTRY/PREFIX/**", s)
 	}
 	rule := access.TrustRule{Registry: registry, Repository: repository}
-	if _, err := access.CanonicalTrust([]access.TrustRule{rule}); err != nil {
+	if _, err := access.CanonicalTrustRules([]access.TrustRule{rule}); err != nil {
 		return access.TrustRule{}, cli.Usagef("%q is not a valid image source", s)
 	}
 	return rule, nil

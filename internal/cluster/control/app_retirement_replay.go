@@ -31,7 +31,7 @@ func (p Policy) reduceAppRetirementReplay(s state.State, a Apps, op UserOperatio
 	}
 	i, err := entry.Inventory.AuthorizeRemovalReplay(op.Change.Expected, c, op.Session.User, q.Key, q.Phase, op.RequestID, q.Command, s)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the removal replay is not authorized", err)
 	}
 	entry.Inventory = i
 	a.entries[appKey(q.Tenant, q.App)] = entry

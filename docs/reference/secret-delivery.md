@@ -29,7 +29,24 @@ secrets:
     x-sfc: {key: DB_PASSWORD}
 ```
 
-`source`는 top-level `secrets` 별칭이다. `x-sfc.secrets.from`은 순서대로 병합할 Secret/Group 목록이며 마지막 키가 이긴다. 외부 Secret 별칭도 기존 이름 해석·승인 규칙을 따른다. 별칭이나 키가 없으면 다른 값으로 대체하지 않는다.
+`source`는 top-level `secrets` 별칭이다. `x-sfc.secrets.from`은 순서대로 병합할 Secret/Group 목록이며 마지막 키가 이긴다.
+
+## 참조 범위
+
+`x-sfc.secrets.from`과 `x-sfc.secrets.socket`의 항목은 다음 모양으로 쓴다.
+
+| 쓰는 모양 | 찾는 곳 |
+|---|---|
+| `NAME`, `group/NAME` | 앱 → 테넌트 → 클러스터 순서. 처음 이름이 있는 곳 |
+| `app/NAME`, `app/group/NAME` | 이 앱의 범위만 |
+| `tenant/NAME`, `tenant/group/NAME` | 테넌트 트리만 (앱 범위는 빼고) |
+| `cluster/NAME`, `cluster/group/NAME` | 클러스터 공용 트리만 |
+
+- 이름이 있는 곳에서 멈춘다. 그곳의 권한이나 Group 승인이 없으면 배포를 거절하고, 다음 범위로 넘어가지 않는다.
+- 세 곳 다 없으면 `SECRET_NOT_FOUND`로 거절한다. 다른 앱의 범위를 가리키면 `SECRET_APP_SCOPE`로 거절한다.
+- 찾은 범위는 배포에 고정된다. 배포 뒤 위 범위에 같은 이름이 새로 생겨도 돌고 있는 앱은 그대로이고, 다음 배포 때만 바뀐다.
+- `app`, `tenant`, `cluster`, `group`, `apps`는 예약 이름이라 Secret이나 Group 이름으로 쓸 수 없다.
+- 앱의 `x-sfc.vault`가 선언한 별칭 이름은 지금처럼 테넌트 객체를 가리킨다. 외부 Secret 별칭도 기존 이름 해석·승인 규칙을 따른다. 별칭이나 키가 없으면 다른 값으로 대체하지 않는다.
 
 ## 파일
 

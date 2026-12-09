@@ -156,3 +156,21 @@ func (s State) requestCount(actor string) int {
 	s.actorRequests(actor, func(requestKey, receipt) bool { count++; return true })
 	return count
 }
+
+// ObjectsID names the exact immutable object tree of a State. Two States
+// with the same ObjectsID hold the same objects byte for byte: the tree is
+// never changed in place, and every change path-copies to a new root. The
+// reverse does not hold (equal contents may have different IDs), so it is a
+// cache key only, never proof that two States differ.
+type ObjectsID struct{ root *iradix.Tree }
+
+// ObjectsID returns the identity of this State's object tree. While the
+// test-only read tracer is set it returns a new identity on every call, so a
+// memo keyed by it never hits and every caller really reads the keys it
+// depends on (a step's declared books are checked against those reads).
+func (s State) ObjectsID() ObjectsID {
+	if testObjectReads.Load() != nil || s.reads != nil {
+		return ObjectsID{iradix.New()}
+	}
+	return ObjectsID{s.objects.root}
+}

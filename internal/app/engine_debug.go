@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/enginedebug"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -32,7 +32,7 @@ func engineLevel() string {
 func (r *Runtime) setEngineLevel(ctx context.Context, s *sfcp.EngineSession, level string) error {
 	ctx, cancel := context.WithTimeout(ctx, engineDebugTimeout)
 	defer cancel()
-	q := enginedebug.SetLogLevel{Request: engineRequest("log-level"), Level: level}
+	q := engine.DebugSetLogLevel{Request: engineRequest("log-level"), Level: level}
 	f, _, err := engineRequestFrame(sfcp.EngineDebug, q)
 	if err != nil {
 		return err
@@ -44,7 +44,7 @@ func (r *Runtime) setEngineLevel(ctx context.Context, s *sfcp.EngineSession, lev
 	if len(reply.Fields) != 1 {
 		return errors.New("engine log-level: bad answer")
 	}
-	var a enginedebug.LogLevelSet
+	var a engine.DebugLogLevelSet
 	if err = json.Unmarshal(reply.Fields[0].Value, &a); err != nil {
 		return err
 	}

@@ -46,6 +46,13 @@ func (p Policy) Storage(s state.State) (Storage, error) {
 // Future adapters must join their original request references here before their
 // namespaces become eligible. Never infer settlement from missing observation.
 func (p Policy) storageQuiescent(s state.State) bool {
+	return p.storageQuiescentFor(s, false)
+}
+
+// storageQuiescentFor is storageQuiescent; for a rotate-ledger entry
+// (rotation) the state machine's own record of used features
+// (state.FeaturesUsedKey) does not hold the rotation back.
+func (p Policy) storageQuiescentFor(s state.State, rotation bool) bool {
 	if shells, err := p.NodeShells(s); err != nil || !shells.Quiescent() {
 		return false
 	}
@@ -141,7 +148,7 @@ func (p Policy) storageQuiescent(s state.State) bool {
 		return false
 	}
 	for key, object := range s.Objects("") {
-		if !object.Present {
+		if !object.Present || key == state.FeaturesUsedKey && rotation {
 			continue
 		}
 		_, managedSource := projection.ManagedSources[key]
@@ -177,7 +184,7 @@ func (p Policy) reduceStorage(s state.State, cmd state.Command) (map[string][]by
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if op.Change.Expected != storage.Epoch || storage.Epoch == ^uint64(0) || change.NextEpoch != storage.Epoch+1 || !p.storageQuiescent(s) {
+	if op.Change.Expected != storage.Epoch || storage.Epoch == ^uint64(0) || change.NextEpoch != storage.Epoch+1 || !p.storageQuiescentFor(s, true) {
 		return nil, state.ConditionFailed
 	}
 	storage.Epoch = change.NextEpoch

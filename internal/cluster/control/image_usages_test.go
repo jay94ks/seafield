@@ -13,7 +13,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // Real shared planner/reducer/signatures; lifecycle/native success is simulated
@@ -57,7 +57,7 @@ func TestImageUsesAndCacheShareAcceptedClaimsAndPreviousVersionReferences(t *tes
 	}
 	f.session.Scopes[0].Actions = append(f.session.Scopes[0].Actions, access.ManageRegistry)
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
-	spec := imagesource.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "none"}
 	f.apply("uses-source", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	source, err := f.p.ImageUsages(f.s, f.session, 10, "tenant", ImageUsageQuery{ExternalSource: "docker"}, "")
 	if err != nil || len(source.Rows) == 0 {

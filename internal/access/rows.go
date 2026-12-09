@@ -22,6 +22,7 @@ import (
 //	m/<tenant>/<user>       membership
 //	r/<user>/<session>      session revocation
 //	f/<sha256 of grant key> volume file folder grant
+//	d/<user>                deleted account tombstone (delete_user.go)
 //
 // Every row value is the canonical JSON of that one record.
 
@@ -31,6 +32,12 @@ type catalogMeta struct {
 	Revision uint64
 	Anchor   [32]byte
 	NodeCLI  *NodeCLIPolicy `json:",omitempty"`
+	Clock    *ClockPolicy   `json:",omitempty"`
+	Access   *AccessPolicy  `json:",omitempty"`
+	// CredentialRevisions: per-credential revisions are on.
+	CredentialRevisions bool `json:",omitempty"`
+	// RecoveryCards: recovery cards are on.
+	RecoveryCards bool `json:",omitempty"`
 }
 
 func userRow(id string) string             { return "u/" + id }
@@ -53,10 +60,18 @@ func canonicalUser(u User) User {
 }
 
 func (c Catalog) meta() catalogMeta {
-	m := catalogMeta{Schema: 1, Revision: c.revision, Anchor: c.anchor}
+	m := catalogMeta{Schema: 1, Revision: c.revision, Anchor: c.anchor, CredentialRevisions: c.credentialRevisions, RecoveryCards: c.recoveryCards}
 	if c.nodeCLI.Revision != 0 {
 		policy := c.nodeCLI
 		m.NodeCLI = &policy
+	}
+	if c.clock.Revision != 0 {
+		clock := c.clock
+		m.Clock = &clock
+	}
+	if c.access.Revision != 0 {
+		policy := c.access
+		m.Access = &policy
 	}
 	return m
 }
@@ -78,6 +93,9 @@ func (c Catalog) records() map[string]any {
 	}
 	for _, g := range c.volumeFiles {
 		out[volumeFileRow(g)] = g
+	}
+	for _, d := range c.deletedRecords() {
+		out[deletedRow(d.ID)] = d
 	}
 	return out
 }
@@ -129,7 +147,7 @@ func DecodeRows(meta []byte, rows map[string][]byte) (Catalog, error) {
 	if strictJSON(meta, &m) != nil {
 		return Catalog{}, ErrInvalid
 	}
-	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI}
+	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
 	for key, raw := range rows {
 		kind, _, _ := strings.Cut(key, "/")
 		var want string
@@ -164,12 +182,19 @@ func DecodeRows(meta []byte, rows map[string][]byte) (Catalog, error) {
 				return Catalog{}, ErrInvalid
 			}
 			r.VolumeFiles, want = append(r.VolumeFiles, v), volumeFileRow(v)
+		case "d":
+			var v DeletedUser
+			if strictJSON(raw, &v) != nil {
+				return Catalog{}, ErrInvalid
+			}
+			r.DeletedUsers, want = append(r.DeletedUsers, v), deletedRow(v.ID)
 		}
 		if key != want {
 			return Catalog{}, ErrInvalid
 		}
 	}
 	slices.SortFunc(r.VolumeFiles, func(a, b VolumeFileFolderGrant) int { return strings.Compare(a.key(), b.key()) })
+	slices.SortFunc(r.DeletedUsers, func(a, b DeletedUser) int { return strings.Compare(a.ID, b.ID) })
 	c, err := fromRecord(r)
 	if err != nil {
 		return Catalog{}, err
@@ -243,6 +268,13 @@ func (old Catalog) ApplyRows(meta []byte, rows map[string][]byte) (Catalog, erro
 			if err != nil {
 				return Catalog{}, ErrInvalid
 			}
+		case "d":
+			var x DeletedUser
+			err := strictJSON(raw, &x)
+			v, want = x, deletedRow(x.ID)
+			if err != nil {
+				return Catalog{}, ErrInvalid
+			}
 		}
 		if key != want {
 			return Catalog{}, ErrInvalid
@@ -252,7 +284,7 @@ func (old Catalog) ApplyRows(meta []byte, rows map[string][]byte) (Catalog, erro
 		}
 		current[key] = v
 	}
-	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI}
+	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
 	for _, v := range current {
 		switch x := v.(type) {
 		case User:
@@ -265,9 +297,12 @@ func (old Catalog) ApplyRows(meta []byte, rows map[string][]byte) (Catalog, erro
 			r.Revocations = append(r.Revocations, x)
 		case VolumeFileFolderGrant:
 			r.VolumeFiles = append(r.VolumeFiles, x)
+		case DeletedUser:
+			r.DeletedUsers = append(r.DeletedUsers, x)
 		}
 	}
 	slices.SortFunc(r.VolumeFiles, func(a, b VolumeFileFolderGrant) int { return strings.Compare(a.key(), b.key()) })
+	slices.SortFunc(r.DeletedUsers, func(a, b DeletedUser) int { return strings.Compare(a.ID, b.ID) })
 	c, err := fromRecord(r)
 	if err != nil {
 		return Catalog{}, err

@@ -7,6 +7,7 @@ import type { VpsAccount } from '../vps';
 import type { OwnedInstance, OwnedServer, OwnedServerStatus } from '../ownedVps';
 import { supportedImage } from '../ownedVps';
 import * as fx from './fixtures';
+import { addProviderSource } from './providers';
 
 type Applied = { code: number; errorCode?: string } | void;
 interface Ctx {
@@ -56,6 +57,11 @@ function later(name: string, ms: number, f: (s: OwnedServer) => void) {
   }, ms);
 }
 const stepOf = (s: OwnedServer) => (s.phase === 'failed' ? 0 : s.phase === 'running' ? 4 : steps.get(s.name) ?? 1);
+
+addProviderSource({
+  rev: () => st.accountRevision,
+  list: () => st.accounts.map((a) => ({ name: a.name, vendor: a.vendor, features: ['vps-owned'], keyHint: a.keyHint ?? '', sshPublic: a.sshPublic, uses: st.servers.filter((s) => s.account === a.name).map((s) => ({ account: a.name, feature: 'vps-owned', owner: 'sfcd', ref: s.name })), addedBy: a.addedBy, addedAt: a.addedAt, updatedBy: a.updatedBy, updatedAt: a.updatedAt })),
+});
 
 export function registerOwnedVps({ on, ok, err, user, submit }: Ctx) {
   const admin = () => user().systemAdmin;

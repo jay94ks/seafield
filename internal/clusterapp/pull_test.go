@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/v1/random"
-	"github.com/jay94ks/seafield/internal/engineimage"
+	"github.com/jay94ks/seafield/internal/engine"
 )
 
 // The engine pulls a cluster app's image from the verified bundle through
@@ -25,7 +25,7 @@ func TestBundleAnswersTheEnginePull(t *testing.T) {
 	if b.PullRef(Web) != "sfc-cluster-app/web@"+pin.String() {
 		t.Fatal(b.PullRef(Web))
 	}
-	tickets := engineimage.New()
+	tickets := engine.NewImageTickets()
 	release, err := tickets.IssueClusterApp(context.Background(), b.PullRef(Web), b.Open)
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestBundleAnswersTheEnginePull(t *testing.T) {
 	}
 	for digest, op := range digests {
 		for _, offset := range []int64{0, 7} {
-			answer, body, err := tickets.Serve(context.Background(), engineimage.Query{Op: op, Repository: "sfc-cluster-app/web", Digest: digest, Offset: offset})
+			answer, body, err := tickets.Serve(context.Background(), engine.ImageQuery{Op: op, Repository: "sfc-cluster-app/web", Digest: digest, Offset: offset})
 			if err != nil {
 				t.Fatal(op, digest, err)
 			}
@@ -56,16 +56,16 @@ func TestBundleAnswersTheEnginePull(t *testing.T) {
 	}
 	// The ticket matches the normalized name (#710), so the engine's
 	// docker.io spelling is the same repository; another one is not.
-	_, body, err := tickets.Serve(context.Background(), engineimage.Query{Op: "manifest", Repository: "docker.io/sfc-cluster-app/web", Digest: pin.String()})
+	_, body, err := tickets.Serve(context.Background(), engine.ImageQuery{Op: "manifest", Repository: "docker.io/sfc-cluster-app/web", Digest: pin.String()})
 	if err != nil {
 		t.Fatal("normalized spelling refused", err)
 	}
 	body.Close()
-	if _, _, err := tickets.Serve(context.Background(), engineimage.Query{Op: "manifest", Repository: "sfc-cluster-app/other", Digest: pin.String()}); err == nil {
+	if _, _, err := tickets.Serve(context.Background(), engine.ImageQuery{Op: "manifest", Repository: "sfc-cluster-app/other", Digest: pin.String()}); err == nil {
 		t.Fatal("another repository answered")
 	}
 	release()
-	if _, _, err := tickets.Serve(context.Background(), engineimage.Query{Op: "manifest", Repository: "sfc-cluster-app/web", Digest: pin.String()}); err == nil {
+	if _, _, err := tickets.Serve(context.Background(), engine.ImageQuery{Op: "manifest", Repository: "sfc-cluster-app/web", Digest: pin.String()}); err == nil {
 		t.Fatal("answered after release")
 	}
 }

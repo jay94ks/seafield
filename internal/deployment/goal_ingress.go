@@ -69,7 +69,7 @@ func (e Execution) surgeOriginal(key string) (state.Object, bool) {
 
 func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[string]state.Object, surge func(string) (state.Object, bool)) (ingress.Spec, error) {
 	g, err := DecodeGoalResources(cluster, key, o)
-	if err != nil || g.Goal.Kind != "ingress" || key != ResourceKey("ingress", g.Goal.Tenant, g.Goal.App, "http") {
+	if err != nil || g.Goal.Kind != "ingress" || !IngressStepKey(key, g.Goal.Tenant, g.Goal.App, g.Goal.Node) {
 		return ingress.Spec{}, ErrInputs
 	}
 	goal := g.Goal
@@ -124,8 +124,8 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 				return ingress.Spec{}, ErrInputs
 			}
 			if dependency.Goal.Kind == "task" {
-				// Singleton tasks remain exact fixed references when another
-				// declared service follows replica generations. The route below
+				// A Task an older goal pins (written before singletons were
+				// followed) stays an exact fixed reference. The route below
 				// must consume this task before it enters the expected set.
 				continue
 			}
@@ -146,14 +146,20 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 	}
 	s.Owner = engine.Owner(cluster, goal.Owner)
 	s.Tenant, s.App = goal.Tenant, goal.App
-	for n, l := range i.Listeners {
-		s.Listeners = append(s.Listeners, ingress.Listener{ID: "listener-" + strconv.Itoa(n+1), Address: l.Address, TLS: l.TLS, HTTP3: l.HTTP3, Shared: l.Shared})
-	}
+	// The Spec is the app's backend pool: one Service per (service, port)
+	// its ingress lines name. The ingress tree's Auto slots route to them
+	// by Source; the Spec carries no listener or route.
+	served := map[ingress.ServiceSource]bool{}
 	for _, route := range IngressRoutes(i) {
+		source := ingress.ServiceSource{Service: route.Service, Port: route.Port}
+		if served[source] {
+			continue
+		}
+		served[source] = true
 		declaration := ingressForRoute(i, route)
 		serviceID := route.Service
 		if len(i.Routes) > 0 {
-			serviceID = route.ID
+			serviceID = route.Service + ":" + strconv.Itoa(int(route.Port))
 		}
 		var backends []ingress.BackendSpec
 		for _, taskKey := range taskKeys {
@@ -183,7 +189,7 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 				backend.Revision = refs[taskKey].Revision
 			}
 			if len(i.Routes) > 0 {
-				backend.ID = route.ID + "/" + backend.ID
+				backend.ID = serviceID + "/" + backend.ID
 			}
 			backends = append(backends, backend)
 			if surge == nil || !slices.Contains(goal.Follow, taskKey) {
@@ -206,8 +212,7 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 			old.ID, old.Draining = backend.ID, true
 			backends = append(backends, old)
 		}
-		s.Services = append(s.Services, ingress.Service{ID: serviceID, Backends: backends})
-		s.Routes = append(s.Routes, ingress.Route{ID: route.ID, Host: route.Host, Prefix: route.Prefix, Service: serviceID, Gateway: route.Gateway, Balance: route.Balance})
+		s.Services = append(s.Services, ingress.Service{ID: serviceID, Backends: backends, Source: &source})
 	}
 	if len(expected) != len(refs) {
 		return ingress.Spec{}, ErrInputs
@@ -231,7 +236,7 @@ func resolveIngressBackend(cluster [32]byte, goal GoalCommand, i IngressDeclarat
 		return ingress.BackendSpec{}, ErrInputs
 	}
 	instance, err := TaskInstanceForKey(goal.Tenant, goal.App, taskKey, service)
-	if err != nil || instance.Service != i.Backend.Service || following && instance.Ordinal == 0 {
+	if err != nil || instance.Service != i.Backend.Service {
 		return ingress.BackendSpec{}, ErrInputs
 	}
 	expected[taskKey] = true

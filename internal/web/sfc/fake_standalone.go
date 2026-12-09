@@ -556,11 +556,6 @@ func (c *fakeConn) applyStandalone(op UserOperation, actor string, next uint64) 
 		v := &e.view
 		v.Lifetime, v.Mode, v.Image, v.Node, v.RestartPolicy = s.Lifetime, s.Mode, s.Image, s.Node, s.Restart
 		v.Document, v.Revision = doc, next
-		if u := w.uploads[b.Tenant+"/"+b.Upload]; u != nil {
-			if ids, ok := standaloneRouteNote(u.document()); ok {
-				w.setStandaloneRoutes(tenant+"/"+s.Name, ids)
-			}
-		}
 		v.ExpiresAt, v.GraceSeconds = 0, 0
 		if s.Lifetime == LifetimeTemp {
 			v.ExpiresAt, v.GraceSeconds = min(now+int64(s.TTL/time.Second), v.CreatedAt+int64(standaloneMaxLifetime/time.Second)), int(s.Grace/time.Second)

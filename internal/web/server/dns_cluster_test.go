@@ -25,7 +25,7 @@ func TestDNSClusterDomains(t *testing.T) {
 	f, _, _ := dnsFixture(t)
 	fakeLogin(t, f, "admin")
 	rows := domainRows(t, f)
-	if r := rows["shop.example.com"]; r == nil || r["provider"] != nil || r["registered"] != true || r["addedBy"] == "" {
+	if r := rows["shop.example.com"]; r == nil || r["provider"] != nil || r["registered"] != true {
 		t.Fatalf("a registered domain without a provider: %v", rows)
 	}
 	for in, want := range map[string]string{"com": "public-suffix", "co.kr": "public-suffix", "bad domain": "invalid-domain", "*.example.org": "invalid-domain"} {

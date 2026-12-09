@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -37,7 +38,11 @@ type VolumeBackupBegin struct {
 	MaxBytes      uint64
 	MaxEntries    uint32
 	Compatibility [32]byte
+	// Store names a backup store on the Volume's owner node; empty is that
+	// node's default store.
+	Store string `json:",omitempty"`
 }
+
 type VolumeBackupPermitRequest struct {
 	Selection VolumeBackupSelection
 	Cleanup   bool
@@ -56,6 +61,9 @@ type VolumeBackupBinding struct {
 	MaxEntries    uint32
 	Compatibility [32]byte
 	Origin        UserOperation
+	// Store is the chosen store; nil is the owner node's default store, the
+	// node's built-in backup directory.
+	Store *BackupStoreRef `json:",omitempty"`
 }
 
 func (b VolumeBackupBinding) Digest() [32]byte { raw, _ := json.Marshal(b); return sha256.Sum256(raw) }
@@ -70,12 +78,15 @@ type VolumeBackup struct {
 	Receipt    *volumes.ArchiveReceipt `json:",omitempty"`
 	Report     *VolumeBackupReport     `json:",omitempty"`
 	Completion *VolumeBackupReport     `json:",omitempty"`
+	// DeletedBy is "retention" when the store's Keep deleted the backup.
+	DeletedBy string `json:",omitempty"`
 }
 
 // Reports are original owner facts. Only a real producer may assert a clean
 // compatible source, directory sync and FD/native closure. Tests that sign
 // fixtures prove FSM binding, never the underlying native/SQL facts.
 type VolumeBackupReport struct {
+	Type                                                     string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema                                                   uint8
 	Scope                                                    volumes.Scope
 	ID                                                       string
@@ -90,7 +101,10 @@ type VolumeBackupReport struct {
 	Signature                                                []byte
 }
 
+func (VolumeBackupReport) reportType() string { return "volume-backup" }
+
 func VolumeBackupReportBytes(r VolumeBackupReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-backup-report-1\x00"), raw...)
@@ -182,7 +196,10 @@ func validBackupBinding(b VolumeBackupBinding) bool {
 	if canonical(b.Origin.Change.Payload, &requested) != nil || requested.Scope != b.Scope || requested.ID != b.ID || requested.MaxBytes != b.MaxBytes || requested.MaxEntries != b.MaxEntries || requested.Compatibility != b.Compatibility {
 		return false
 	}
-	return true
+	if b.Store == nil {
+		return requested.Store == ""
+	}
+	return requested.Store == b.Store.Name && b.Store.Name != DefaultBackupStore && validBackupStoreName(b.Store.Name) && b.Store.Node == b.Source.Spec.Node && ValidBackupStorePath(b.Store.Path)
 }
 func validBackupReport(r VolumeBackupReport, j VolumeBackup) bool {
 	if r.Schema != 1 || r.Scope != j.Binding.Scope || r.ID != j.Binding.ID || r.Epoch == 0 || r.Revision == 0 || r.Binding != j.Binding.Digest() || r.At < 0 || !ed25519.Verify(ed25519.PublicKey(j.Binding.Source.Owner.Key[:]), VolumeBackupReportBytes(r), r.Signature) {
@@ -229,6 +246,9 @@ func (p Policy) validateBackups(s state.State, c access.Catalog, v Volumes) erro
 			return ErrCatalog
 		}
 
+		if j.DeletedBy != "" && (j.DeletedBy != "retention" || j.Phase != "Deleting" && j.Phase != "Deleted") {
+			return ErrCatalog
+		}
 		revisions := map[string]uint64{"Reserved": 1, "Cancelling": 2, "Ready": 2, "Failed": 2, "Deleting": 3, "Deleted": 4, "Cancelled": 3}
 		if revisions[j.Phase] != j.Revision {
 			return ErrCatalog
@@ -278,7 +298,7 @@ func (p Policy) validateBackups(s state.State, c access.Catalog, v Volumes) erro
 	return nil
 }
 
-func (p Policy) reduceBackupChange(s state.State, c access.Catalog, v Volumes, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceBackupChange(s state.State, c access.Catalog, v Volumes, op UserOperation, features buildinfo.Features) (map[string][]byte, state.Code) {
 	change := op.Change
 	if change.Action == "set-volume-backup-limit" {
 		var limit VolumeBackupLimit
@@ -287,7 +307,7 @@ func (p Policy) reduceBackupChange(s state.State, c access.Catalog, v Volumes, o
 		}
 		if limit.Tenant != "" {
 			if _, ok := c.Tenant(limit.Tenant); !ok {
-				return nil, state.ConditionFailed
+				return state.Refuse("no tenant of that name")
 			}
 		}
 		owner, err := p.nodeOwner(s, limit.Node)
@@ -299,13 +319,15 @@ func (p Policy) reduceBackupChange(s state.State, c access.Catalog, v Volumes, o
 		if old.Revision != change.Expected || old.Revision == ^uint64(0) {
 			return nil, state.ConditionFailed
 		}
-		if old.Original != nil && limit.Original == nil {
-			return nil, state.ConditionFailed
+		// A tenant's own volume limit may be removed: the tenant then shares
+		// the node-wide one (admitOriginal). The node-wide limit only changes.
+		if old.Original != nil && limit.Original == nil && limit.Tenant == "" {
+			return state.Refuse("the node-wide volume backup limit cannot be removed")
 		}
 		limit.Revision, limit.Owner = old.Revision+1, owner
 		v.backupLimits[key] = limit
 		if !v.backupBudgetsOK() || !v.restoreBudgetsOK() {
-			return nil, state.ConditionFailed
+			return state.Refuse("the limits would not cover the backups and restores already reserved")
 		}
 		return p.volumeCheckpoint(s, v)
 	}
@@ -314,13 +336,16 @@ func (p Policy) reduceBackupChange(s state.State, c access.Catalog, v Volumes, o
 		if canonical(change.Payload, &request) != nil || !lifecycle.ValidID(request.ID) || len(request.ID) > 61 || request.MaxBytes < 1024 || request.MaxBytes > 1<<40 || request.MaxEntries == 0 || request.MaxEntries > 100_000 || request.Compatibility == ([32]byte{}) {
 			return nil, state.Invalid
 		}
+		if request.Store != "" && (request.Store == DefaultBackupStore || !validBackupStoreName(request.Store)) {
+			return nil, state.Invalid
+		}
 		e, ok := v.entries[volumeKey(request.Scope)]
 		if !ok || e.State.Scope() != request.Scope || e.State.Revision() != change.Expected || len(v.backups) >= maxVolumeBackups {
 			return nil, state.ConditionFailed
 		}
 		key := backupKey(request.Scope, request.ID)
 		if _, ok := v.backups[key]; ok {
-			return nil, state.ConditionFailed
+			return state.Refuse("a backup of that ID already exists")
 		}
 		owner, err := p.workNodeOwner(s, e.Native.Spec.Node)
 		if err != nil || !p.ownsResource(s, owner, e.Native.Owner.Key) {
@@ -330,20 +355,31 @@ func (p Policy) reduceBackupChange(s state.State, c access.Catalog, v Volumes, o
 		consumerID := "b-" + request.ID
 		for _, held := range e.State.Consumers() {
 			if held.ID == consumerID {
-				return nil, state.ConditionFailed
+				return state.Refuse("the volume already holds a consumer for that backup")
 			}
 		}
 		next, consumer, err := e.State.AcquireCold(c, change.Principal, change.Expected, consumerID, 1)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the volume cannot be acquired", err)
 		}
 		binding := VolumeBackupBinding{Schema: 1, Scope: request.Scope, ID: request.ID, Principal: change.Principal, Source: e.Native, Consumer: consumer, MaxBytes: request.MaxBytes, MaxEntries: request.MaxEntries, Compatibility: request.Compatibility, Origin: op}
+		// The store must exist on the owner node and allow the tenant. The
+		// default store is checked only once the book records it: before
+		// that it allows every tenant, as before the book.
+		store, code := p.backupStoreFor(s, e.Native.Spec.Node, request.Store, request.Scope.Tenant)
+		if code != state.Applied {
+			return nil, code
+		}
+		if request.Store != "" {
+			ref := store.Ref()
+			binding.Store = &ref
+		}
 		if !validBackupBinding(binding) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the backup binding is not valid")
 		}
 		v.backups[key] = VolumeBackup{Revision: 1, Phase: "Reserved", Binding: binding}
 		if !v.backupBudgetsOK() {
-			return nil, state.ConditionFailed
+			return state.Refuse("the backup budgets would be exceeded")
 		}
 		e.State = next
 		e.Grants = append(e.Grants, volumeGrant{Consumer: consumer, Principal: change.Principal})
@@ -362,15 +398,15 @@ func (p Policy) reduceBackupChange(s state.State, c access.Catalog, v Volumes, o
 	switch change.Action {
 	case "cancel-volume-backup":
 		if job.Phase != "Reserved" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the backup is not reserved")
 		}
 		job.Phase = "Cancelling"
 	case "delete-volume-backup":
 		if v.backupRestoring(request) {
-			return nil, state.ConditionFailed
+			return state.Refuse("a restore is reading the backup")
 		}
 		if job.Phase != "Ready" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the backup is not ready")
 		}
 		job.Phase = "Deleting"
 	default:
@@ -419,6 +455,11 @@ func (p Policy) ResolveVolumeBackupReport(s state.State, caller [32]byte, raw []
 		return state.Command{}, access.ErrDenied
 	}
 	caller = job.Binding.Source.Owner.Key
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
+	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(caller[:]), Epoch: r.Epoch, Key: VolumesKey, Expected: r.RootRevision, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = p.backupReport(s, cmd)
@@ -440,17 +481,17 @@ func (p Policy) reduceBackupReport(s state.State, cmd state.Command) (map[string
 	}
 	if r.Kind == "gone" {
 		if j.Phase != "Deleting" {
-			return nil, state.ConditionFailed
+			return state.Refuse("the backup is not being deleted")
 		}
 		j.Phase = "Deleted"
 	} else {
 		if !backupPending(j.Phase) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the backup is not pending")
 		}
 		e := v.entries[volumeKey(r.Scope)]
 		e.State, err = e.State.Release(*r.Closed)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the volume consumer cannot be released", err)
 		}
 		e.Grants = slices.DeleteFunc(e.Grants, func(g volumeGrant) bool { return g.Consumer == j.Binding.Consumer })
 		v.entries[volumeKey(r.Scope)] = e
@@ -463,6 +504,10 @@ func (p Policy) reduceBackupReport(s state.State, cmd state.Command) (map[string
 				j.Phase = "Deleting"
 			} else {
 				j.Phase = "Ready"
+				v.backups[key] = j
+				if code := p.applyBackupRetention(s, &v, j); code != state.Applied {
+					return nil, code
+				}
 			}
 		} else {
 			if j.Phase == "Cancelling" {
@@ -571,6 +616,11 @@ type VolumeBackupView struct {
 	Owner                  [32]byte
 	UID, GID, Mode         uint32
 	CreatedAt              int64 `json:",omitempty"` // Unix seconds the begin-volume-backup original was signed
+	// Store is the backup store on Node the backup is kept in; empty is the
+	// node's default store. DeletedBy is "retention" when the store's Keep
+	// deleted it.
+	Store     string `json:",omitempty"`
+	DeletedBy string `json:",omitempty"`
 }
 
 func (v Volumes) BackupPage(c access.Catalog, actor, tenant, after string) ([]VolumeBackupView, string, error) {
@@ -595,7 +645,87 @@ func (v Volumes) BackupPage(c access.Catalog, actor, tenant, after string) ([]Vo
 		if job.Report != nil {
 			row.Failure = job.Report.Failure
 		}
+		if b.Store != nil {
+			row.Store = b.Store.Name
+		}
+		row.DeletedBy = job.DeletedBy
 		page = append(page, row)
 	}
 	return page, "", nil
+}
+
+// backupStoreFor is the store a new backup of tenant on node goes to: name
+// on node, or node's default for "". A recorded store must allow tenant.
+func (p Policy) backupStoreFor(s state.State, node, name, tenant string) (BackupStore, state.Code) {
+	book, err := p.BackupStores(s)
+	if err != nil {
+		return BackupStore{}, state.Invalid
+	}
+	if name == "" {
+		name = DefaultBackupStore
+	}
+	for _, x := range book.Stores {
+		if x.Node == node && x.Name == name {
+			if !x.Allows(tenant) {
+				return BackupStore{}, state.Forbidden
+			}
+			return ownBackupStore(x), state.Applied
+		}
+	}
+	if name != DefaultBackupStore {
+		return BackupStore{}, state.ConditionFailed
+	}
+	return defaultBackupStore(node), state.Applied
+}
+
+// applyBackupRetention deletes, after ready backup j, the oldest Ready
+// backups of the same Volume in the same store past the store's Keep. Only a
+// recorded store has a Keep, and only an entry naming
+// storage-backup-stores-v1 records one, so earlier entries replay as before.
+// A backup a restore reads is kept.
+func (p Policy) applyBackupRetention(s state.State, v *Volumes, j VolumeBackup) state.Code {
+	book, err := p.BackupStores(s)
+	if err != nil {
+		return state.Invalid
+	}
+	where := backupStoreOf(j.Binding)
+	i := slices.IndexFunc(book.Stores, func(x BackupStore) bool { return x.Node == where[0] && x.Name == where[1] })
+	if i < 0 || book.Stores[i].Keep == 0 {
+		return state.Applied
+	}
+	var ready []string
+	for key, x := range v.backups {
+		if x.Phase == "Ready" && volumeKey(x.Binding.Scope) == volumeKey(j.Binding.Scope) && backupStoreOf(x.Binding) == where {
+			ready = append(ready, key)
+		}
+	}
+	if len(ready) <= int(book.Stores[i].Keep) {
+		return state.Applied
+	}
+	// Oldest first: the Ready report's time, then the key.
+	slices.SortFunc(ready, func(a, b string) int {
+		x, y := v.backups[a].Completion.At, v.backups[b].Completion.At
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	extra := len(ready) - int(book.Stores[i].Keep)
+	for _, key := range ready {
+		if extra == 0 {
+			break
+		}
+		x := v.backups[key]
+		if x.Binding.ID == j.Binding.ID || v.backupRestoring(VolumeBackupSelection{Scope: x.Binding.Scope, ID: x.Binding.ID}) {
+			continue
+		}
+		x.Phase, x.DeletedBy = "Deleting", "retention"
+		x.Revision++
+		v.backups[key] = x
+		extra--
+	}
+	return state.Applied
 }

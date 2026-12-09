@@ -280,36 +280,89 @@ func (s *Store) MarkNotificationsRead(user, id string, at time.Time) (err error)
 	})
 }
 
-// PruneNotifications deletes notifications created before cutoff.
-func (s *Store) PruneNotifications(cutoff time.Time) (int, error) {
-	var users []string
-	_ = s.db.View(func(tx *bolt.Tx) error {
-		c := tx.Bucket(bucketNotify).Cursor()
-		for k, _ := c.First(); k != nil; {
-			u := string(k[:indexNUL(k)])
-			users = append(users, u)
-			k, _ = c.Seek(append(prefix(u)[:len(u)], 1))
+// DeleteNotifications deletes a user's notifications: the one with id
+// (read or not), or every read one when id is "" (Jay 2026-11-30:
+// a delete button deletes right away).
+func (s *Store) DeleteNotifications(user, id string) (n int, err error) {
+	defer func() { s.changed(err, Change{Kind: "notification", User: user, ID: id}) }()
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketNotify)
+		c := b.Cursor()
+		p := prefix(user)
+		var dead [][]byte
+		for k, v := c.Seek(p); k != nil && hasPrefix(k, p); k, v = c.Next() {
+			if id != "" {
+				if lastPart(k) == id {
+					dead = append(dead, append([]byte(nil), k...))
+				}
+				continue
+			}
+			var x Notification
+			if err := jsonUnmarshal(v, &x); err != nil {
+				return err
+			}
+			if !x.ReadAt.IsZero() {
+				dead = append(dead, append([]byte(nil), k...))
+			}
 		}
+		if id != "" && len(dead) == 0 {
+			return ErrNotFound
+		}
+		for _, k := range dead {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
+		}
+		n = len(dead)
 		return nil
 	})
-	total := 0
-	for _, u := range users {
-		n, err := pruneTimeOrdered(s, bucketNotify, prefix(u), cutoff)
-		if err != nil {
-			return total, err
-		}
-		total += n
-	}
-	return total, nil
+	return n, err
 }
 
-func indexNUL(k []byte) int {
-	for i, c := range k {
-		if c == 0 {
-			return i
+// MaxUnreadNotifications bounds a user's unread notifications: past it
+// the oldest unread ones go, so an account that never reads (or reads
+// rarely) cannot grow the database without end.
+const MaxUnreadNotifications = 1000
+
+// PruneNotifications deletes notifications read before cutoff. Unread
+// ones stay until they are read or deleted (Jay 2026-11-30: kept for a
+// while after they are read, then deleted), up to MaxUnreadNotifications
+// per user, oldest first.
+func (s *Store) PruneNotifications(cutoff time.Time) (int, error) {
+	n := 0
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketNotify)
+		var dead [][]byte
+		unread := map[string][][]byte{} // user → keys, oldest first (key order)
+		if err := b.ForEach(func(k, v []byte) error {
+			var x Notification
+			if err := jsonUnmarshal(v, &x); err != nil {
+				return err
+			}
+			switch {
+			case x.ReadAt.IsZero():
+				unread[x.User] = append(unread[x.User], append([]byte(nil), k...))
+			case x.ReadAt.Before(cutoff):
+				dead = append(dead, append([]byte(nil), k...))
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
-	}
-	return len(k)
+		for _, ks := range unread {
+			if len(ks) > MaxUnreadNotifications {
+				dead = append(dead, ks[:len(ks)-MaxUnreadNotifications]...)
+			}
+		}
+		for _, k := range dead {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
+		}
+		n = len(dead)
+		return nil
+	})
+	return n, err
 }
 
 // NotifyPrefs is how a user wants notifications (UI-C0).

@@ -82,7 +82,7 @@ func verifyRealStepReplay(t *testing.T, ctx context.Context, r *Runtime, read fu
 	q := control.AppStepReplay{Tenant: "tenant", App: "app", Operation: execution().ActiveOperation(), Key: key, Command: steps[0].Command}
 	bad := q
 	bad.Command[0]++
-	userOp("bad-step-replay", "resume-app-step", revision(), bad, state.ConditionFailed)
+	userOp("bad-step-replay", "resume-app-step", revision(), bad, state.NotMet)
 	userOp("bad-step-replay-cas", "resume-app-step", revision()-1, q, state.ConditionFailed)
 	userOp("step-replay", "resume-app-step", revision(), q)
 	if !stage().ReplayDue() {
@@ -100,5 +100,5 @@ func verifyRealStepReplay(t *testing.T, ctx context.Context, r *Runtime, read fu
 	if result, found := read().LookupResult(original); !found || result != *s.Result {
 		t.Fatal("original durable receipt lost")
 	}
-	userOp("step-replay-again", "resume-app-step", revision(), q, state.ConditionFailed)
+	userOp("step-replay-again", "resume-app-step", revision(), q, state.NotMet)
 }

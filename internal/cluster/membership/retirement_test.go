@@ -28,6 +28,9 @@ func TestForceRetirementPreservesUnknownAndNeverAssertsNativeClosure(t *testing.
 	if status.Node.Phase != lifecycle.Retiring || status.Node.Closure != nil || status.Node.Retirement == nil || status.AdmitsWork {
 		t.Fatal("logical retirement fabricated native closure")
 	}
+	if _, gone := d.GonePhase("b"); gone {
+		t.Fatal("a retiring server already counted as gone")
+	}
 	if _, err = d.ObserveNode(runtimeNodeProof(t, d, "b", bk)); err == nil {
 		t.Fatal("force removal accepted a synthetic normal closure")
 	}
@@ -52,6 +55,12 @@ func TestForceRetirementPreservesUnknownAndNeverAssertsNativeClosure(t *testing.
 	finished, _ := d.NodeOperation("force-b")
 	if status.Node.Phase != lifecycle.Retired || status.Node.Closure != nil || status.Node.Retirement == nil || finished.Job.Pending != nil || !bytes.Equal(finished.Origin, original.Origin) || d.MemberKey(memberKey(bk)) || d.ReplicationKey(memberKey(bk)) || !d.HistoricalMemberKey(memberKey(bk)) {
 		t.Fatal("retired identity leaked current authority or lost original history")
+	}
+	if phase, gone := d.GonePhase("b"); !gone || phase != lifecycle.Retired || !d.Gone("b") {
+		t.Fatal("a retired server is not gone; status views would still wait for it")
+	}
+	if _, gone := d.GonePhase("a"); gone {
+		t.Fatal("an active server counted as gone")
 	}
 	topology, _ = d.Topology()
 	n, err = d.RotateNodeOperations(topology.Revision(), topology.Epoch())

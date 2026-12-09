@@ -62,11 +62,11 @@ func (r *Runtime) builtinWrite(ctx context.Context, permit control.VaultWritePer
 		// Already settled in Raft: the committed fact is the answer.
 		return *w.Observation, nil
 	}
-	if r.builtinValues == nil {
+	if r.vault.builtin == nil {
 		return sign(secrets.ErrProvider)
 	}
 	writeKey := secrets.BuiltinWriteKey(permit.Cluster, q.Realm, w)
-	v, err := r.builtinValues.ForWrite(writeKey)
+	v, err := r.vault.builtin.ForWrite(writeKey)
 	switch {
 	case err == nil:
 		if !v.Binds(permit.Cluster, q.Realm, w) || v.Sealer != self.Public {
@@ -101,7 +101,7 @@ func (r *Runtime) builtinWrite(ctx context.Context, permit control.VaultWritePer
 			fact.Outcome = reconcile.EffectNotApplied
 			return sign(secrets.ErrProvider)
 		}
-		if err = r.builtinValues.Put(writeKey, v); err != nil {
+		if err = r.vault.builtin.Put(writeKey, v); err != nil {
 			logsub.Warnf(logsub.Vault, "vault write %s/%s: builtin store: %v", q.Realm, q.ID, err)
 			return sign(secrets.ErrProvider)
 		}
@@ -213,7 +213,7 @@ func (r *Runtime) serveVaultValue() error {
 		self := r.commandIdentity()
 		r.life.RLock()
 		defer r.life.RUnlock()
-		if r.closed || r.reports == nil || r.builtinValues == nil || v.Sealer != caller {
+		if r.closed || r.reports == nil || r.vault.builtin == nil || v.Sealer != caller {
 			return nil, sfcp.ErrAdmission
 		}
 		view, err := r.physicalOwners()[0].currentView(ctx)
@@ -236,7 +236,7 @@ func (r *Runtime) serveVaultValue() error {
 		if !ok || w.Status() != "Dispatched" && w.Status() != "Unknown" || !v.Binds(r.controlPolicy.Cluster, v.Realm, w) {
 			return nil, sfcp.ErrAdmission
 		}
-		if err = r.builtinValues.Put(secrets.BuiltinWriteKey(r.controlPolicy.Cluster, v.Realm, w), v); err != nil {
+		if err = r.vault.builtin.Put(secrets.BuiltinWriteKey(r.controlPolicy.Cluster, v.Realm, w), v); err != nil {
 			logsub.Warnf(logsub.Vault, "vault value %s/%s: refused to hold: %v", v.Realm, v.Write, err)
 			return nil, sfcp.ErrAdmission
 		}
@@ -248,10 +248,10 @@ func (r *Runtime) serveVaultValue() error {
 // voter's local store. The caller holds r.life and clears the values.
 func (r *Runtime) openBuiltinLeaf(permit control.AppInputFetchPermit) (secrets.Fetched, error) {
 	h := permit.Builtin
-	if h == nil || r.builtinValues == nil || h.Kind != secrets.ValueWrite || h.Object != permit.Leaf.Reference.Object || h.Revision != permit.Leaf.Reference.Revision {
+	if h == nil || r.vault.builtin == nil || h.Kind != secrets.ValueWrite || h.Object != permit.Leaf.Reference.Object || h.Revision != permit.Leaf.Reference.Revision {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
-	v, err := r.builtinValues.Get(h.Digest)
+	v, err := r.vault.builtin.Get(h.Digest)
 	if err != nil || v.Cluster != r.controlPolicy.Cluster || v.Realm != permit.Realm || v.Kind != secrets.ValueWrite || v.Object != h.Object || v.Revision != h.Revision || !slices.Equal(v.Keys, permit.Leaf.Reference.Keys) {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
@@ -325,7 +325,7 @@ func (r *Runtime) fetchBuiltinLeaf(ctx context.Context, q control.AppInputFetch)
 // openBuiltinVerifier opens a group's builtin password verifier from this
 // voter's local store, by the digest Raft holds for binding.
 func (r *Runtime) openBuiltinVerifier(ctx context.Context, realm string, binding secrets.VerifierBinding) (secrets.Fetched, error) {
-	if r.builtinValues == nil {
+	if r.vault.builtin == nil {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
 	view, err := r.physicalOwners()[0].currentView(ctx)
@@ -340,7 +340,7 @@ func (r *Runtime) openBuiltinVerifier(ctx context.Context, realm string, binding
 	if !ok {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
-	v, err := r.builtinValues.Get(h.Digest)
+	v, err := r.vault.builtin.Get(h.Digest)
 	if err != nil || v.Cluster != r.controlPolicy.Cluster || v.Realm != realm || v.Kind != secrets.VerifierWrite || v.Object != h.Object || v.Revision != h.Revision || v.Receipt != binding.Receipt {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}

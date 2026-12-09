@@ -67,7 +67,10 @@ func (p Policy) TaskRestartPermit(s state.State, caller [32]byte, q TaskRestartP
 		return out, err
 	}
 	out.Allowed = users.OperationAllowed(row.Origin.Session, row.Origin.Change.Action) == nil && users.AuthorizeAccepted(row.Origin.Session, p.Cluster, row.Origin.At, q.Tenant, access.Deploy, t.Node) == nil
-	if row.Policy != nil && (entry.Standalone == nil || entry.Standalone.Lifetime != "fixed" || entry.Standalone.Desired != "running" || entry.Standalone.Restart == "no") {
+	if row.Policy != nil && (entry.Standalone == nil || entry.Standalone.Lifetime != "fixed" || entry.Standalone.Desired != "running" || entry.Standalone.Restart == "no" && row.Policy.Reason != "engine-stopped") {
+		out.Allowed = false
+	}
+	if row.AppPolicy != nil && entry.Standalone != nil {
 		out.Allowed = false
 	}
 	if entry.Standalone != nil && entry.Standalone.Lifetime == "temp" && (q.At <= 0 || q.At >= entry.Standalone.ExpiresAt) {
@@ -77,6 +80,7 @@ func (p Policy) TaskRestartPermit(s state.State, caller [32]byte, q TaskRestartP
 }
 
 type TaskRestartReport struct {
+	Type                              string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema                            uint8
 	Kind                              string
 	Cluster, Reporter                 [32]byte
@@ -86,12 +90,16 @@ type TaskRestartReport struct {
 	Signature                         []byte
 }
 
+func (TaskRestartReport) reportType() string { return "task-restart" }
+
 func TaskRestartReportBytes(r TaskRestartReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-task-restart-report-1\x00"), raw...)
 }
 func (r TaskRestartReport) Command() (state.Command, error) {
+	r.Type = r.reportType()
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return state.Command{}, err
@@ -100,10 +108,6 @@ func (r TaskRestartReport) Command() (state.Command, error) {
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
-}
-func taskRestartReportValue(raw []byte) bool {
-	var v struct{ Kind string }
-	return json.Unmarshal(raw, &v) == nil && v.Kind == "task-restart"
 }
 func (p Policy) taskRestartReport(s state.State, cmd state.Command) (TaskRestartReport, error) {
 	var r TaskRestartReport
@@ -128,7 +132,7 @@ func (p Policy) reduceTaskRestart(s state.State, cmd state.Command) (map[string]
 	}
 	entry, ok := a.entries[appKey(r.Tenant, r.App)]
 	if !ok {
-		return nil, state.ConditionFailed
+		return state.Refuse("no such app")
 	}
 	for i, row := range entry.TaskRestarts {
 		var q TaskRestartChange
@@ -145,10 +149,10 @@ func (p Policy) reduceTaskRestart(s state.State, cmd state.Command) (map[string]
 			before = *row.Control
 		}
 		if !before.CanAdvanceTo(r.Control) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the restart cannot advance to that control")
 		}
 		if before == r.Control && row.Control != nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("the restart control is already recorded")
 		}
 		row.Control = &r.Control
 		row.Revision++
@@ -157,7 +161,7 @@ func (p Policy) reduceTaskRestart(s state.State, cmd state.Command) (map[string]
 		a.entries[appKey(r.Tenant, r.App)] = entry
 		return p.appsCheckpoint(s, a)
 	}
-	return nil, state.ConditionFailed
+	return state.Refuse("no task restart of that ID")
 }
 
 // A user restart proof is accepted only after the corresponding original user

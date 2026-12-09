@@ -48,6 +48,7 @@ func (s *Server) handleNodeLifecycle(action string) func(http.ResponseWriter, *h
 			if m == nil {
 				return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "no such node"}
 			}
+			node = m.ID // a name in the URL acts on its server's id
 			switch {
 			case m.Phase == sfc.NodePhaseRemoved:
 				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node is removed"}

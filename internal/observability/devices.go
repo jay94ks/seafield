@@ -59,6 +59,9 @@ type BundleMember struct {
 	// that, so bundle writes may fail once it fills.
 	Pending  uint64 `json:",omitempty"`
 	SpaceLow bool   `json:",omitempty"`
+	// NameReused: the member is missing and the disk name it was recorded
+	// with now belongs to another disk.
+	NameReused bool `json:",omitempty"`
 }
 
 var (

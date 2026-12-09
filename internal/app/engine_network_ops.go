@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"os"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
@@ -23,20 +23,20 @@ type engineNetworkIPAM struct {
 }
 
 type engineNetworkCreate struct {
-	engineops.Request
+	engine.Request
 	NetworkID, Name string
 	Labels, Options map[string]string
 	IPAM            []engineNetworkIPAM
 }
 
 type engineNetworkCreateReply struct {
-	engineops.Reply
+	engine.Reply
 	Bridge string
 	MTU    int
 }
 
 type engineNetworkCreated struct {
-	engineops.Request
+	engine.Request
 	NetworkID, Name string
 	Labels          map[string]string
 	Bridge          string
@@ -45,13 +45,13 @@ type engineNetworkCreated struct {
 }
 
 type engineNetworkDelete struct {
-	engineops.Request
+	engine.Request
 	NetworkID, Name string
 	Labels          map[string]string
 }
 
 type engineNetworkJoin struct {
-	engineops.Request
+	engine.Request
 	NetworkID, Endpoint, ContainerID, ContainerName string
 	ContainerLabels                                 map[string]string
 	Addresses                                       []string
@@ -63,7 +63,7 @@ type engineNetworkRoute struct {
 }
 
 type engineNetworkJoinReply struct {
-	engineops.Reply
+	engine.Reply
 	Allow   bool
 	MTU     int
 	Routes  []engineNetworkRoute
@@ -71,26 +71,26 @@ type engineNetworkJoinReply struct {
 }
 
 type engineNetworkLeave struct {
-	engineops.Request
+	engine.Request
 	NetworkID, Endpoint, ContainerID string
 	Addresses                        []string
 }
 
 type engineNetworkEmptyReply struct {
-	engineops.Reply
+	engine.Reply
 }
 
-func (r *Runtime) engineNetworkOps() []engineops.Entry {
-	return []engineops.Entry{
-		engineops.Op[engineNetworkCreate, engineNetworkCreateReply](engineops.Network, "create", r.engineNetworkCreate),
-		engineops.Op[engineNetworkCreated, engineNetworkEmptyReply](engineops.Network, "created", r.engineNetworkCreated),
-		engineops.Op[engineNetworkJoin, engineNetworkJoinReply](engineops.Network, "join", r.engineNetworkJoin),
-		engineops.Op[engineNetworkLeave, engineNetworkEmptyReply](engineops.Network, "leave", r.engineNetworkLeave),
-		engineops.Op[engineNetworkDelete, engineNetworkEmptyReply](engineops.Network, "delete", r.engineNetworkDelete),
+func (r *Runtime) engineNetworkOps() []engine.OpsEntry {
+	return []engine.OpsEntry{
+		engine.OpsOp[engineNetworkCreate, engineNetworkCreateReply](engine.OpsNetwork, "create", r.engineNetworkCreate),
+		engine.OpsOp[engineNetworkCreated, engineNetworkEmptyReply](engine.OpsNetwork, "created", r.engineNetworkCreated),
+		engine.OpsOp[engineNetworkJoin, engineNetworkJoinReply](engine.OpsNetwork, "join", r.engineNetworkJoin),
+		engine.OpsOp[engineNetworkLeave, engineNetworkEmptyReply](engine.OpsNetwork, "leave", r.engineNetworkLeave),
+		engine.OpsOp[engineNetworkDelete, engineNetworkEmptyReply](engine.OpsNetwork, "delete", r.engineNetworkDelete),
 	}
 }
 
-func engineEnvelope(q engineops.Request) network.EngineEnvelope {
+func engineEnvelope(q engine.Request) network.EngineEnvelope {
 	return network.EngineEnvelope{OpID: q.OpID, BootID: q.BootID}
 }
 
@@ -101,12 +101,50 @@ func engineAnswer(a network.EngineAnswer) error {
 	case network.EngineApplied:
 		return nil
 	case network.EngineNotApplied:
-		return engineops.Refuse(a.Code, nil)
+		return engine.OpsRefuse(a.Code, nil)
 	}
 	return errors.New("engine network answer unknown")
 }
 
-var errEngineNetworkOff = engineops.Refuse(engineops.NotReady, errors.New("network module is off"))
+// The engine has one purpose-36 session per server, answered here by the
+// current key's runtime. A Bridge an earlier key made (node rotate-key) is
+// that retained owner's: its labels and its engine ID pick that owner's
+// hooks, so its delete is not refused as not-owner and a container joining
+// it is checked against the lease in that owner's journal.
+
+// engineHooksFor is the hooks of the owner a network's labels name, or the
+// current key's.
+func (r *Runtime) engineHooksFor(labels map[string]string) *network.EngineHooks {
+	for _, o := range r.physicalOwners() {
+		if o.engineNetwork != nil && o.owner == labels["org.sfc.owner"] {
+			return o.engineNetwork
+		}
+	}
+	return r.engineNetwork
+}
+
+// engineHooksOf is the hooks of the owner that made the network with this
+// engine ID, or the current key's.
+func (r *Runtime) engineHooksOf(engineID string) *network.EngineHooks {
+	for _, o := range r.physicalOwners() {
+		if o.engineNetwork.Knows(engineID) {
+			return o.engineNetwork
+		}
+	}
+	return r.engineNetwork
+}
+
+// localEngineOwner reports whether owner is one of this server's keys.
+func (r *Runtime) localEngineOwner(owner string) bool {
+	for _, o := range r.physicalOwners() {
+		if o.owner == owner {
+			return true
+		}
+	}
+	return false
+}
+
+var errEngineNetworkOff = engine.OpsRefuse(engine.OpsNotReady, errors.New("network module is off"))
 
 func (r *Runtime) engineNetworkCreate(_ context.Context, q engineNetworkCreate) (engineNetworkCreateReply, []*os.File, error) {
 	if r.engineNetwork == nil {
@@ -117,11 +155,11 @@ func (r *Runtime) engineNetworkCreate(_ context.Context, q engineNetworkCreate) 
 		subnet, err1 := netip.ParsePrefix(p.Subnet)
 		gateway, err2 := engineGateway(p.Gateway)
 		if err1 != nil || err2 != nil {
-			return engineNetworkCreateReply{}, nil, engineops.Refuse(engineops.Invalid, errors.Join(err1, err2))
+			return engineNetworkCreateReply{}, nil, engine.OpsRefuse(engine.OpsInvalid, errors.Join(err1, err2))
 		}
 		in.IPAM = append(in.IPAM, network.EngineIPAM{Subnet: subnet, Gateway: gateway})
 	}
-	a := r.engineNetwork.Create(in)
+	a := r.engineHooksFor(q.Labels).Create(in)
 	if err := engineAnswer(a); err != nil {
 		return engineNetworkCreateReply{}, nil, err
 	}
@@ -145,11 +183,11 @@ func (r *Runtime) engineNetworkCreated(_ context.Context, q engineNetworkCreated
 	for _, g := range q.Gateway {
 		a, err := engineGateway(g)
 		if err != nil {
-			return engineNetworkEmptyReply{}, nil, engineops.Refuse(engineops.Invalid, err)
+			return engineNetworkEmptyReply{}, nil, engine.OpsRefuse(engine.OpsInvalid, err)
 		}
 		in.Gateway = append(in.Gateway, a)
 	}
-	return engineNetworkEmptyReply{}, nil, engineAnswer(r.engineNetwork.Created(in))
+	return engineNetworkEmptyReply{}, nil, engineAnswer(r.engineHooksFor(q.Labels).Created(in))
 }
 
 func (r *Runtime) engineNetworkJoin(_ context.Context, q engineNetworkJoin) (engineNetworkJoinReply, []*os.File, error) {
@@ -160,11 +198,11 @@ func (r *Runtime) engineNetworkJoin(_ context.Context, q engineNetworkJoin) (eng
 	for _, s := range q.Addresses {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
-			return engineNetworkJoinReply{}, nil, engineops.Refuse(engineops.Invalid, err)
+			return engineNetworkJoinReply{}, nil, engine.OpsRefuse(engine.OpsInvalid, err)
 		}
 		in.Addresses = append(in.Addresses, p)
 	}
-	a := r.engineNetwork.Join(in)
+	a := r.engineHooksOf(q.NetworkID).Join(in)
 	if err := engineAnswer(a); err != nil {
 		return engineNetworkJoinReply{}, nil, err
 	}
@@ -182,14 +220,14 @@ func (r *Runtime) engineNetworkLeave(_ context.Context, q engineNetworkLeave) (e
 	if r.engineNetwork == nil {
 		return engineNetworkEmptyReply{}, nil, errEngineNetworkOff
 	}
-	return engineNetworkEmptyReply{}, nil, engineAnswer(r.engineNetwork.Leave(network.EngineLeave{EngineEnvelope: engineEnvelope(q.Request), ID: q.NetworkID, Endpoint: q.Endpoint, ContainerID: q.ContainerID}))
+	return engineNetworkEmptyReply{}, nil, engineAnswer(r.engineHooksOf(q.NetworkID).Leave(network.EngineLeave{EngineEnvelope: engineEnvelope(q.Request), ID: q.NetworkID, Endpoint: q.Endpoint, ContainerID: q.ContainerID}))
 }
 
 func (r *Runtime) engineNetworkDelete(_ context.Context, q engineNetworkDelete) (engineNetworkEmptyReply, []*os.File, error) {
 	if r.engineNetwork == nil {
 		return engineNetworkEmptyReply{}, nil, errEngineNetworkOff
 	}
-	return engineNetworkEmptyReply{}, nil, engineAnswer(r.engineNetwork.Delete(network.EngineDelete{EngineEnvelope: engineEnvelope(q.Request), ID: q.NetworkID, Name: q.Name, Labels: q.Labels}))
+	return engineNetworkEmptyReply{}, nil, engineAnswer(r.engineHooksFor(q.Labels).Delete(network.EngineDelete{EngineEnvelope: engineEnvelope(q.Request), ID: q.NetworkID, Name: q.Name, Labels: q.Labels}))
 }
 
 // engineNetworkAdmit: a container joins a Bridge only with a lease on it.
@@ -202,7 +240,13 @@ func (r *Runtime) engineNetworkAdmit(q network.EngineAdmit) error {
 	// The system bridge carries only cluster apps, and the cluster-app
 	// journal alone says which container and address may join it.
 	if r.installation != nil && q.Key == (tenancy.SourceIdentity{Kind: "bridge", Network: tenancy.SystemNetwork, Node: r.installation.record.Root.Self.ID}).Key() {
-		if allow, handled := r.clusterAppJoin(q.NetworkID, q.ContainerID, q.ContainerName, q.Labels, q.Addresses); handled && allow {
+		// Cluster apps run in the current key's runtime even when an
+		// earlier key holds the system Bridge.
+		apps := r
+		if r.parentRuntime != nil {
+			apps = r.parentRuntime
+		}
+		if allow, handled := apps.clusterAppJoin(q.NetworkID, q.ContainerID, q.ContainerName, q.Labels, q.Addresses); handled && allow {
 			return nil
 		}
 		return errors.New("only the cluster app the journal holds joins the system bridge")

@@ -9,7 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -178,12 +178,7 @@ func TestRealVaultPasswordTokenDynamicControlHandoffAndSameDB(t *testing.T) {
 	}()
 	makeNode := func(id string) *controlNode {
 		t.Helper()
-		probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		address := probe.LocalAddr().String()
-		_ = probe.Close()
+		address := sfcptest.Port(t)
 		c := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 		c.Node.ID, c.Node.Listen = id, address
 		c.Node.StateDir, c.Node.IdentityDir = filepath.Join(root, id, "state"), filepath.Join(root, id, "identity")

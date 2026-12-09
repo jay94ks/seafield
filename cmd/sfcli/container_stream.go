@@ -56,10 +56,19 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 			read, cancel := context.WithTimeout(ctx, containerSetupBudget(ctx))
 			defer cancel()
 			status, err := c.ContainerExecStatus(read, peer, stored.Session, old.Intent)
+			if userauth.ContainerExecExpired(err) {
+				// It finished and the node dropped its record: so does this computer.
+				_ = userauth.ForgetContainerExec(home, c, stored.Session, old.Intent)
+			}
 			if err != nil {
 				return userFailure(diagnostic, err)
 			}
-			return userOutput(out, diagnostic, status)
+			code := userOutput(out, diagnostic, status)
+			if code == 0 {
+				// Shown once with its exit; the record has nothing left to recover.
+				_ = userauth.SettleContainerExec(home, c, stored.Session, old.Intent, status.Receipt)
+			}
+			return code
 		}
 		if o.method == "exec-status" || !errors.Is(err, userauth.ErrOperationMissing) {
 			return failure(diagnostic, err, 2)
@@ -110,7 +119,9 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 		return failure(diagnostic, containerops.ErrSession, 2)
 	}
 	if spec.Kind == "exec" {
-		if _, err = userauth.StageContainerExec(home, c, stored.Session, intent); err != nil {
+		if _, err = userauth.StageContainerExec(home, c, stored.Session, intent); errors.Is(err, userauth.ErrExecJournalFull) {
+			return failure(diagnostic, err, 3)
+		} else if err != nil {
 			return failure(diagnostic, err, 2)
 		}
 		fmt.Fprintf(diagnostic, "exec operation=%s app=%s service=%s node=%s; after disconnection run the same exec with --id %s to see its result\n", id, target.App, target.Service, target.Node, id)
@@ -136,6 +147,13 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 	if spec.Exec != nil && spec.Exec.TTY {
 		windowDone = containerWindow(ctx, os.Stdin, channel)
 	}
+	// A password or token login is renewed a minute before it ends and
+	// the stream moves to the new one, so a long exec outlives it.
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		_ = c.KeepRenewed(ctx, peer, stored, channel.Renew)
+	}()
 	pingDone := make(chan struct{})
 	go func() {
 		defer close(pingDone)
@@ -163,6 +181,7 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 			<-windowDone
 		}
 		<-pingDone
+		<-renewDone
 	}()
 	output := containerOutput{ctx: ctx, writer: out}
 	errorsOut := containerOutput{ctx: ctx, writer: diagnostic}
@@ -194,6 +213,10 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 		case "receipt":
 			receipt = record.Receipt
 		case "error":
+			if full, ok := containerops.ParseExecRecordsFull(record.Code); ok {
+				// Nothing was started: the node could not record the exec.
+				return failure(diagnostic, full, 3)
+			}
 			msg := "container session: " + record.Code + "; native process termination is not implied"
 			if record.Code == "target-changed" {
 				// The node no longer runs the container this session named:
@@ -206,6 +229,8 @@ func runContainerStream(ctx context.Context, o composeOptions, tenant string, c 
 				if receipt == nil || receipt.Phase != containerops.ExecFinished || receipt.ExitCode == nil {
 					return failure(diagnostic, errors.New("container I/O ended; original process is running or its exit is unknown; use exec-status"), 4)
 				}
+				// The exit was seen here, so the local record is no longer needed.
+				_ = userauth.SettleContainerExec(home, c, stored.Session, intent, *receipt)
 				return *receipt.ExitCode
 			}
 			return 0

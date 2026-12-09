@@ -4,6 +4,7 @@ package network
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"reflect"
@@ -42,7 +43,7 @@ func routeSourceValidation(s TunnelSpec, id tunnelIdentity, configure bool) erro
 		value = strings.TrimSpace(string(raw))
 	}
 	if value != "1" {
-		return ErrKernelOwnership
+		return fmt.Errorf("%w: %s is %q, want 1", ErrKernelOwnership, path, value)
 	}
 	return nil
 }
@@ -94,13 +95,13 @@ func inspectRouteSelector(s TunnelSpec, link netlink.Link) (rulePresent, guardPr
 	for _, got := range rules {
 		if got.Table == want.Table {
 			if rulePresent || !reflect.DeepEqual(got, want) {
-				return false, false, ErrKernelOwnership
+				return false, false, fmt.Errorf("%w: route selector table %d: rule %s, want %s", ErrKernelOwnership, want.Table, got.String(), want.String())
 			}
 			rulePresent = true
 			continue
 		}
 		if markedRuleConflicts(got, want) {
-			return false, false, ErrKernelOwnership
+			return false, false, fmt.Errorf("%w: rule %s conflicts with route selector %s", ErrKernelOwnership, got.String(), want.String())
 		}
 	}
 	routes, err := netlink.RouteListFiltered(netlink.FAMILY_ALL, &netlink.Route{Table: want.Table}, netlink.RT_FILTER_TABLE)
@@ -111,13 +112,13 @@ func inspectRouteSelector(s TunnelSpec, link netlink.Link) (rulePresent, guardPr
 	for _, got := range routes {
 		if sameSelectorGuard(got, routeSelectorGuard(s)) {
 			if guardPresent {
-				return false, false, ErrKernelOwnership
+				return false, false, fmt.Errorf("%w: route selector table %d: two guard routes", ErrKernelOwnership, want.Table)
 			}
 			guardPresent = true
 			continue
 		}
 		if link == nil || remotePresent || !sameRoute(got, routeFor(link, s.Routes[0], s)) {
-			return false, false, ErrKernelOwnership
+			return false, false, fmt.Errorf("%w: route selector table %d: foreign route %s", ErrKernelOwnership, want.Table, got.String())
 		}
 		remotePresent = true
 	}

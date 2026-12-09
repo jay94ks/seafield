@@ -18,6 +18,7 @@ import (
 func TestBookActionsKeepCommandKeys(t *testing.T) {
 	want := map[string]string{
 		"set-node-shell-policy": NodeShellKey, "set-node-shell-node": NodeShellKey, "set-node-shell-grant": NodeShellKey, "open-node-shell": NodeShellKey, "close-node-shell": NodeShellKey,
+		"request-node-key": NodeShellKey, "approve-node-key": NodeShellKey, "deny-node-key": NodeShellKey, "extend-node-key": NodeShellKey, "revoke-node-key": NodeShellKey,
 		SetVPSAccountAction: VPSKey, "create-vps-node": VPSKey, "delete-vps-node": VPSKey, "stop-vps-node": VPSKey, "start-vps-node": VPSKey, "set-vps-node-cap": VPSKey,
 		"prune-node-images": ImageCacheKey,
 		"reconnect-tunnel":  TunnelReconnectKey,
@@ -28,11 +29,15 @@ func TestBookActionsKeepCommandKeys(t *testing.T) {
 		"set-cluster-firewall":      ClusterFirewallKey,
 		DiagnosticsReadAction:       DiagnosticsReadKey,
 		RootGrantAction:             RootGrantsKey,
+		NodeCleanupAction:           NodeCleanupsKey,
 		EgressAction:                EgressKey,
 		DNSUpstreamsAction:          DNSUpstreamsKey,
 		TenantRegistrySourcesAction: TenantRegistrySourcesKey,
+		ImageMergeAction:            ImageMergeKey,
 		AttachOwnedVPSAction:        OwnedVPSKey, DetachOwnedVPSAction: OwnedVPSKey, SetOwnedVPSAction: OwnedVPSKey,
 		IngressTreeChangeAction: IngressTreeKey, IngressSlotControlAction: IngressTreeKey, IngressACMEAction: IngressTreeKey,
+		AddBackupStoreAction: BackupStoresKey, SetBackupStoreAction: BackupStoresKey, RemoveBackupStoreAction: BackupStoresKey,
+		DNSRecordAddAction: DNSRecordsKey, DNSRecordSetAction: DNSRecordsKey, DNSRecordRemoveAction: DNSRecordsKey, DNSSlotAddAction: DNSRecordsKey, DNSSlotSetAction: DNSRecordsKey, DNSSlotRemoveAction: DNSRecordsKey, DNSRecordsClearAction: DNSRecordsKey,
 		PutProviderAccountAction: ProviderAccountsKey, RemoveProviderAccountAction: ProviderAccountsKey, MarkProviderUseAction: ProviderAccountsKey, UnmarkProviderUseAction: ProviderAccountsKey,
 	}
 	for action, key := range want {

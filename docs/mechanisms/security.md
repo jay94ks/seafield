@@ -49,6 +49,7 @@ SFCP는 Raft stream을 승인된 구성원·가입 키에만 연다. 그 위에�
 - **새 권한은 없다.** SFCP 승인, 사용자 session 발급, 노드 보고(보고의 Reporter는 인증된 SFCP 상대 키와 같아야 한다), 새 Work·배치는 현재 키만 쓴다(`MemberKey`·`WorkKey`). 역사 키는 승인에서 명시적으로 거절되고, 일반 User TLS 입구로도 넘어가지 않는다.
 - **원 자원 연결만 남는다.** Task·Volume·route 같은 원 자원의 owner 필드는 바꾸지 않는다. 현재 키가 그 원 owner를 이었는지는 서명된 전환 기록(`Entry.Keys`)으로 확인한다(`OwnsResource`·`ResourceKeyForNode`). 과거 서명·snapshot 검증에는 역사 키를 쓴다.
 - **로컬 원 journal.** 노드는 옛 키의 native journal·봉인 저장소를 같은 데몬 안의 역사 owner로 연다. 그 원 자원의 정리 증명·보고 본문은 원 owner 키(옛 키)로 서명될 수 있다. 하지만 클러스터에 들어가는 길은 SFCP 하나이고, 받는 쪽은 인증된 상대가 현재 키이며 그 원 owner를 이었는지(`OwnsResource`)를 먼저 본다.
+- **망 떠나기도 같다.** 회전 전에 가입한 망 멤버(시스템 망 `sfc-system`, 작업 공간 망)의 Owner는 가입한 키로 남는다. 그 멤버가 drain된 뒤 떠날 때 정리 증명(`NetworkClosure`)은 그 키의 역사 owner가 서명하고, 보고(`system-network-report` leave, `network-leave-report`)는 현재 키가 보낸다. 클러스터는 증명의 Owner가 그 노드의 키였는지(`ResourceKeyForNode`)와 보고자가 현재 키인지를 본다. 이런 보고는 X10 기능 `network-rotated-closure-v1`을 항목에 적으므로, 노드는 모든 구성원이 그 기능을 가진 뒤에만 보낸다.
 
 - **`Entry.Peer.Key`는 원 키다.** 회전해도 이 값은 바뀌지 않고, 현재 키는 `Entry.CurrentPeer().Key`(`Entry.Keys` 마지막 전환의 새 키)다. 그래서 노드를 키로 찾거나(자기 자신 찾기, 보고자 확인, 비밀값 봉인 대상, 받는 노드, 격리) 현재 키와 비교하는 코드는 `CurrentPeer()`를 쓰고, 저장된 owner 키가 그 노드의 키였는지 보는 코드는 `ResourceKeyForNode`를 쓴다. `Peer.Key`를 그대로 쓰는 곳은 원 설치·가입 증명(합류 전 단계, 원 설치 기록 대조)과 키 유일성 검사뿐이다.
 - 회전 중 노드가 Activated 뒤 돌아오지 못하면 교체는 끝나지 않는다. 이때 `sfcli node remove --force`는 그 노드의 멈춘 교체를 무시하고 그 행을 Abandoned로 닫는다(#835).

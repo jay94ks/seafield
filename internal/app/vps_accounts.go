@@ -175,7 +175,16 @@ func (r *Runtime) readVPSOffer(ctx context.Context, session access.Session, q co
 	if err != nil {
 		return control.VPSOffer{}, sfcp.ErrAdmission
 	}
-	return readVPSOffer(ctx, vendor.New(cred, r.vpsEnv), q, time.Now())
+	p := vendor.New(cred, r.vps.env)
+	offer, err := readVPSOffer(ctx, p, q, time.Now())
+	if err != nil && vps.KindOf(err) != "" {
+		// the refusal says the vendor's code and, for a refused address,
+		// which address this voter calls from
+		why := vps.Describe(ctx, account.Vendor, p, err) + " (asked from node " + r.installation.record.Root.Self.ID + ")"
+		logsub.Warnf(logsub.Members, "vps account %s catalogue: %s", q.Account, why)
+		return control.VPSOffer{}, &vps.Refused{Class: vps.FailureCode(err), Reason: why, Err: err}
+	}
+	return offer, err
 }
 
 func readVPSOffer(ctx context.Context, p vps.ManagedProvider, q control.VPSOfferQuery, now time.Time) (control.VPSOffer, error) {

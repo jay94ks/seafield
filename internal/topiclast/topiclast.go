@@ -200,6 +200,12 @@ type CacheOptions struct {
 	Accept func(m sfcp.Message, prev []byte, had bool) bool
 	// Changed is told about every accepted value.
 	Changed func(v Value)
+	// Subscribed is told when a subscription to peer opens anew (a first
+	// dial, or again after the stream or session was lost): what peer
+	// published while there was none here is lost, so an events family
+	// can act as if it had heard something (eng: a container there may
+	// have started meanwhile).
+	Subscribed func(peer string)
 	// Retry bounds the wait before dialing a peer again after a failure.
 	RetryMin, RetryMax time.Duration
 	Now                func() time.Time
@@ -614,7 +620,7 @@ func (p *peerSub) run() {
 		}
 
 		var err error
-		resync := false
+		resync, opened := false, false
 		switch {
 		case len(want) == 0:
 			if sub != nil {
@@ -626,7 +632,7 @@ func (p *peerSub) run() {
 			}
 			var s Sub
 			if s, _, err = c.dial(c.ctx, p.id, sfcp.SubscribeOptions{Patterns: keys(want), Push: push}); err == nil {
-				sub, applied, appliedPush = s, want, push
+				sub, applied, appliedPush, opened = s, want, push, true
 				startRead()
 				resync, err = settle(applied)
 			}
@@ -666,6 +672,9 @@ func (p *peerSub) run() {
 		} else if sub != nil {
 			retry = c.opts.RetryMin
 			p.setFailed(false)
+			if opened && c.opts.Subscribed != nil {
+				c.opts.Subscribed(p.id)
+			}
 		}
 
 		var available, done <-chan struct{}

@@ -78,9 +78,6 @@ func (f *Fake) ObserveRegistry(tenant, id string, ok bool) {
 func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 	w := c.f.w
 	ch := op.Change
-	if ch.Action == ActionSetRegistryIngress {
-		return c.applyRegistryIngress(op, actor)
-	}
 	var sel control.RegistrySelection
 	var spec registry.Specification
 	if ch.Action == ActionPutRegistry {
@@ -145,35 +142,5 @@ func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 	}
 	r.Revision++
 	w.syncRegistry(r)
-	return nil
-}
-
-// applyRegistryIngress is control.reduceRegistryIngress: Expected is the
-// entry's IngressRevision; setting the same mapping, clearing none and a
-// node the cluster does not hold fail; Revision and the run stay.
-func (c *fakeConn) applyRegistryIngress(op UserOperation, actor string) error {
-	w := c.f.w
-	var q control.RegistryIngressSet
-	if decodePayload(op.Change.Payload, &q) != nil || q.Tenant == "" || q.ID == "" {
-		return errors.New("payload")
-	}
-	if !w.canManage(actor, q.Tenant) {
-		return errForbidden
-	}
-	i := slices.IndexFunc(w.registries, func(r FixtureRegistry) bool { return r.Tenant == q.Tenant && r.ID == q.ID })
-	if i < 0 || w.registries[i].Deleted || w.registries[i].IngressRevision != op.Change.Expected {
-		return errCAS
-	}
-	r := &w.registries[i]
-	switch {
-	case q.Ingress == nil && r.Ingress == nil:
-		return errCAS
-	case q.Ingress != nil && r.Ingress != nil && *q.Ingress == *r.Ingress:
-		return errCAS
-	case q.Ingress != nil && !slices.ContainsFunc(w.members, func(m FixtureMember) bool { return m.ID == q.Ingress.Node }):
-		return errCAS
-	}
-	r.Ingress = q.Ingress
-	r.IngressRevision++
 	return nil
 }

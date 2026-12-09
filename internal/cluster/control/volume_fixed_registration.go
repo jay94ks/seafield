@@ -107,7 +107,7 @@ func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v V
 		}
 	}
 	if !v.admitOriginal(q.Scope.Tenant, q.Node, key, q.CapacityBytes) {
-		return nil, state.ConditionFailed
+		return nil, v.originalAdmissionRefusal(q.Scope.Tenant, q.Node, key, q.CapacityBytes)
 	}
 	capacity, err := p.createCapacity(s, spec)
 	if err != nil {

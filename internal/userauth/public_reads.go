@@ -51,8 +51,14 @@ func (s Service) publicReadPage(ctx context.Context, view cluster.View, session 
 			current, err := s.Policy.NetworkClosureRead(latest.State, session, time.Now().Unix(), p.Tenant, p.Query.Name)
 			want, _ := json.Marshal(target)
 			got, _ := json.Marshal(current)
-			if err != nil || !bytes.Equal(want, got) {
+			// The member moved while its owner was asked (it left, or the
+			// last node removed the network): the caller's view is stale,
+			// not its permission, so it reads again instead of stopping.
+			if errors.Is(err, access.ErrDenied) {
 				return none, "denied"
+			}
+			if err != nil || !bytes.Equal(want, got) {
+				return none, "conflict"
 			}
 			if observeErr == nil {
 				if status.Closure != nil && !current.VerifyClosure(s.Policy.Cluster, *status.Closure) {

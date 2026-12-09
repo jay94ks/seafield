@@ -13,7 +13,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -149,7 +149,7 @@ func registryServing(r *FixtureRegistry) bool {
 
 func (w *world) extTarget(x *extSource) control.ExternalRegistryMaintenanceTarget {
 	sel := control.ExternalRegistryReadSelection{Tenant: x.spec.Tenant, ID: x.spec.ID, Generation: x.reader.Generation}
-	return control.ExternalRegistryMaintenanceTarget{Selection: sel, Spec: imagesource.Own(x.spec), Node: x.reader.Node, Owner: x.reader.Owner, Revision: x.revision,
+	return control.ExternalRegistryMaintenanceTarget{Selection: sel, Spec: images.OwnSource(x.spec), Node: x.reader.Node, Owner: x.reader.Owner, Revision: x.revision,
 		ReadSet: fakeDigest("external-readset", x.spec.Tenant, x.spec.ID, itoa(x.reader.Generation))}
 }
 
@@ -294,7 +294,7 @@ func (w *world) externalImages(tenant string, x *extSource) []registryclient.Ima
 		if err != nil || authority != x.spec.Authority || strings.Contains(n, "@") {
 			continue
 		}
-		if d, err := imagesource.Lookup(defs, tenant, access.Image{Registry: authority, Repository: repo}); err != nil || d == nil || d.Spec.ID != x.spec.ID {
+		if d, err := images.LookupSource(defs, tenant, access.Image{Registry: authority, Repository: repo}); err != nil || d == nil || d.Spec.ID != x.spec.ID {
 			continue
 		}
 		tag := n[strings.LastIndexByte(n, ':')+1:]
@@ -309,12 +309,12 @@ func (w *world) externalImages(tenant string, x *extSource) []registryclient.Ima
 	return out
 }
 
-func (w *world) extDefinitions(tenant string) []imagesource.Definition {
+func (w *world) extDefinitions(tenant string) []images.SourceDefinition {
 	e := w.extReal()
-	var defs []imagesource.Definition
+	var defs []images.SourceDefinition
 	for _, k := range sortedKeys(e.rows) {
 		if x := e.rows[k]; x.spec.Tenant == tenant {
-			defs = append(defs, imagesource.Definition{Spec: imagesource.Own(x.spec), Deleted: x.deleted})
+			defs = append(defs, images.SourceDefinition{Spec: images.OwnSource(x.spec), Deleted: x.deleted})
 		}
 	}
 	return defs

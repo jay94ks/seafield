@@ -163,6 +163,21 @@ func usernames(ctx context.Context, c sfc.Conn) map[string]string {
 	return out
 }
 
+// submitterName is the user name of an sfcd submitter: a user ID, or the
+// actor form user/<ID> (qa4: the recent work showed user/7e709ea6…). An
+// unknown one stays as sfcd gave it.
+func submitterName(names map[string]string, by string) string {
+	if n := names[by]; n != "" {
+		return n
+	}
+	if id, ok := strings.CutPrefix(by, "user/"); ok {
+		if n := names[id]; n != "" {
+			return n
+		}
+	}
+	return by
+}
+
 func nonNil[T any](s []T) []T {
 	if s == nil {
 		return []T{}
@@ -474,11 +489,11 @@ func (s *Server) handleCertificateCheck(w http.ResponseWriter, r *http.Request, 
 	defer cancel()
 	var catalog certstore.Catalog
 	err = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
-		p, err := c.QueryCertificates(ctx, control.CertificateQuery{})
+		v, err := c.IngressTree(ctx, control.IngressClusterScope)
 		if err != nil {
 			return err
 		}
-		catalog.Domains = p.Domains
+		catalog = catalog.WithDomains(ingressDomains(v.View.Tree))
 		all, err := certAll(ctx, c)
 		for _, e := range all {
 			catalog.Certificates = append(catalog.Certificates, certstore.Entry{Certificate: certstore.Certificate{Metadata: e.Metadata}, DisabledAt: e.DisabledAt, DisabledBy: e.DisabledBy})

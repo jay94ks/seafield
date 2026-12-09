@@ -20,6 +20,7 @@ secret 값과 그룹 비밀번호 검증 값을 두는 곳은 두 가지다.
 | `sfcli secret usages 이름` | 이 그룹이나 secret을 쓰는 앱·서비스 |
 | `sfcli secret write list` | 값·비밀번호 쓰기와 그 상태 |
 | `sfcli secret approvals [--app 앱]` | 앱이 그룹 비밀번호로 받은 승인 |
+| `sfcli secret resolve 이름 --app 앱` | 앱이 범위 없이 적은 이름을 어느 범위에서 가져오는지 |
 
 어떤 명령도 secret 값이나 비밀번호를 보여 주지 않는다.
 
@@ -68,6 +69,26 @@ sfcli secret retire db-password
 - `acl`은 적은 이름만 더하거나 뺀다. 더하기는 `--allow-user`·`--allow-service`·`--deny-user`·`--deny-service`·`--grant-tenant`, 빼기는 같은 이름 앞에 `remove-`를 붙인다(`--remove-deny-user bob`). 이미 있는 이름을 더하거나 없는 이름을 빼면 그사이 바뀐 것으로 보고 실패한다. 서비스는 `앱/서비스`로 적는다. `--grant-tenant`는 `--all`일 때 그 트리를 쓸 테넌트이다.
 - `revoke`는 새로 쓰는 것을 막는다.
 - `retire`는 막아 둔 뒤 아무도 쓰지 않는 그룹이나 secret을 지운다.
+
+## 앱 범위 (`--app`)
+
+앱마다 그 앱만 쓰는 secret을 테넌트 트리의 `apps` 그룹 아래에 둘 수 있다. `--app 앱`을 붙이면 짧은 이름으로 다룬다. 저장되는 ID는 `a<세대>--<앱>--<이름>`이다(예: `a1--shop--db`).
+
+```sh
+sfcli secret group create cfg --app shop
+sfcli secret create db --app shop --parent cfg --key DB_PASSWORD
+sfcli secret put db --app shop --file DB_PASSWORD=./db.txt
+sfcli secret list --app shop
+sfcli secret resolve db --app shop
+sfcli secret purge --app shop
+```
+
+- `--app`은 `list`, `show`, `create`, `group create`, `put`, `usages`, `revoke`, `retire`가 받는다. `--all`과 함께 쓰지 못한다.
+- `create`와 `group create`는 `--parent`를 적지 않으면 앱 범위 바로 아래에 만든다. 앱 범위가 아직 없으면 그 만들기가 범위를 연다. `--parent`도 짧은 이름이다.
+- 다른 앱이나 테넌트의 그룹으로 옮기거나, 범위 밖 이름을 범위 안에 만드는 것은 노드가 거절한다(`SECRET_APP_SCOPE`). `app`, `tenant`, `cluster`, `group`, `apps`와 `a<숫자>--`로 시작하는 이름은 사람이 만들 수 없다(`SECRET_NAME_RESERVED`).
+- `resolve 이름 --app 앱`은 app.yaml이 범위 없이 적은 이름을 어디서 가져오는지 보여 준다. 앱 범위, 테넌트, 클러스터 순서로 찾아 처음 나온 것을 쓰고(`used`), 뒤에 나온 것은 가려진다. 이름만 보이고 값은 보이지 않는다. 클러스터 트리를 읽을 권한이 없으면 그 줄에 그렇게 적는다.
+- `purge --app 앱`은 앱을 완전히 지울 때 그 앱 범위의 그룹과 secret을 모두 막고(`revoke`) 지운다(`retire`). 항목을 그룹보다 먼저, 한 번에 하나씩 보낸다. 확인은 처음에 한 번만 묻는다. 앱이 아직 그 secret을 쓰고 있으면 아무것도 바꾸지 않고 거절한다(종료 코드 3). 내장 vault 값은 쓰는 곳이 없어지면 voter에서 지워진다. **바깥 Vault의 객체는 지우지 않는다.** 중간에 멈췄으면 같은 명령을 다시 실행하면 남은 것부터 이어 간다.
+- 지운 범위는 ID가 묘비로 남는다. 같은 앱 이름으로 다시 만들면 세대가 올라(`a2--shop--…`) 옛 승인이 되살아나지 않는다.
 
 ## 쓰기 노드와 승인 서버 (시스템 관리자)
 

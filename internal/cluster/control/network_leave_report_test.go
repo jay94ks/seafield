@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
 
@@ -102,5 +103,51 @@ func TestNetworkLeaveReportFinishesADrainWithoutTheClient(t *testing.T) {
 		if n.Logical == "edge" {
 			t.Fatal("the network stayed after its last server left")
 		}
+	}
+}
+
+// A network delete drains every member first. The first one to leave must
+// keep the staying member's TUN drained when it rewrites its peer list, or
+// the candidate's resource projection refuses the leave (R2 lab x8-jay3).
+func TestNetworkLeaveKeepsAStayingDrainedMemberDrained(t *testing.T) {
+	f, b, _ := managedDNSProjectionFixture(t)
+	pool := func(prefix, gateway string) []tenancy.Subnet {
+		return []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix(prefix), Gateway: netip.MustParseAddr(gateway), MTU: 1280}}
+	}
+	lone := tenancy.TUNDefinition{Tenant: "tenant", Name: "edge", Members: []tenancy.TUNNode{{Node: "node-a", Pools: pool("10.81.1.0/24", "10.81.1.1")}}}
+	r, _ := f.p.Resources(f.s)
+	managedDNSChange(t, f, "edge-create", "create-tun-network", r.Networks.Revision(), lone, state.Applied)
+	r, _ = f.p.Resources(f.s)
+	managedDNSChange(t, f, "edge-join", "join-tun-network", r.Networks.Revision(), NetworkJoin{Tenant: "tenant", Name: "edge", Member: tenancy.TUNNode{Node: "node-b", Pools: pool("10.81.2.0/24", "10.81.2.1")}}, state.Applied)
+	member := func(node string) tenancy.Network {
+		r, _ := f.p.Resources(f.s)
+		for _, n := range r.Networks.AllNetworks() {
+			if n.Logical == "edge" && n.Node == node {
+				return n
+			}
+		}
+		t.Fatal("no member on", node)
+		return tenancy.Network{}
+	}
+	for _, node := range []string{"node-a", "node-b"} {
+		m := member(node)
+		managedDNSChange(t, f, "edge-drain-"+node, "drain-network", m.Revision, NetworkSelection{Tenant: "tenant", ID: m.ID}, state.Applied)
+	}
+	m := member("node-b")
+	closure := tenancy.NetworkClosure{Cluster: f.p.Cluster, Tenant: "tenant", Network: m.ID, Node: m.Node, Owner: m.Owner, Generation: m.Generation, Revision: m.Revision, NativeGone: true}
+	closure.Signature = ed25519.Sign(b, tenancy.NetworkClosureBytes(closure))
+	rep := NetworkLeaveReport{Schema: 1, Kind: "network-leave", Cluster: f.p.Cluster, Reporter: m.Owner, Expected: m.Revision, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(ResourcesKey).Revision, Closure: closure}
+	rep.Signature = ed25519.Sign(b, NetworkLeaveReportBytes(rep))
+	command, err := rep.Command()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, result, err := state.ApplyTransactional(f.s, f.s.Index()+1, command, f.p.ValidateManaged, f.p.Reduce, f.p.AdmitModule, f.p.AdmitAppMutation, f.p.AdmitAppPatch)
+	if err != nil || result.Code != state.Applied {
+		t.Fatal("leave next to a drained member", result.Code, err)
+	}
+	tun, err := network.DecodeTunnel(next.Object((tenancy.SourceIdentity{Kind: "tun", Tenant: "tenant", Network: "edge", Node: "node-a"}).Key()).Value)
+	if err != nil || !tun.Lifecycle.Drain {
+		t.Fatal("the staying member's TUN lost its drain", err)
 	}
 }

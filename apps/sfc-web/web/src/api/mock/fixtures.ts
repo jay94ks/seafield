@@ -33,15 +33,15 @@ export const retiring: Record<string, D.DTenantRetirement> = {
 };
 
 export const members: D.DMember[] = [
-  { id: 'node-a', systemAddress: '10.254.240.11', key: '3f9a1c0e5b7d22a8e41f09c3b6d5a7e8f1c2b3a4d5e6f708192a3b4c5d6e7f80', endpoint: '10.0.0.11:7443', revision: 31, joinRevision: 4, phase: 'active', voter: true, admitsWork: true, scheduling: { enabled: false, revision: 2 }, join: 'active', identity: { operation: 'rotate-node-a-0911', phase: 'Installed' } },
-  { id: 'node-b', systemAddress: '10.254.240.12', key: 'a01d77e0c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6', endpoint: '10.0.0.12:7443', revision: 30, joinRevision: 5, phase: 'active', voter: true, admitsWork: true, scheduling: { enabled: false, revision: 1 }, join: 'active' },
+  { id: 'node-a', name: 'seoul-a', systemAddress: '10.254.240.11', key: '3f9a1c0e5b7d22a8e41f09c3b6d5a7e8f1c2b3a4d5e6f708192a3b4c5d6e7f80', endpoint: '10.0.0.11:7443', revision: 31, joinRevision: 4, phase: 'active', voter: true, admitsWork: true, scheduling: { enabled: false, revision: 2 }, join: 'active', identity: { operation: 'rotate-node-a-0911', phase: 'Installed' } },
+  { id: 'node-b', name: 'seoul-b', systemAddress: '10.254.240.12', key: 'a01d77e0c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6', endpoint: '10.0.0.12:7443', revision: 30, joinRevision: 5, phase: 'active', voter: true, admitsWork: true, scheduling: { enabled: false, revision: 1 }, join: 'active' },
   { id: 'node-c', systemAddress: '10.254.240.13', key: 'c21b0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c', endpoint: '10.0.0.13:7443', revision: 29, joinRevision: 29, phase: 'pending', voter: false, pendingOperation: 'invite-node-c', join: 'invited' },
 ];
 
 export const summaries: D.DNodeSummary[] = [
-  { node: 'node-a', build: { enabled: true }, status: 'ready', state: 'ready', ready: true, stale: false, role: 'leader', cpuPercent: 42, memUsed: 19.5 * GiB, memTotal: 32 * GiB, diskUsed: 830 * GiB, diskTotal: 1000 * GiB, containers: 11, observedAt: agoSec(4),
+  { node: 'node-a', name: 'seoul-a', build: { enabled: true }, status: 'ready', state: 'ready', ready: true, stale: false, role: 'leader', cpuPercent: 42, memUsed: 19.5 * GiB, memTotal: 32 * GiB, diskUsed: 830 * GiB, diskTotal: 1000 * GiB, containers: 11, observedAt: agoSec(4),
     clusterApps: [{ name: 'web', image: 'sfc/web', version: '0.9.0', ports: [{ name: 'web', port: 8080, protocol: 'tcp' }, { name: 'acme', port: 8081, protocol: 'tcp' }, { name: 'direct', port: 8082, protocol: 'tcp' }], digest: 'sha256:3b7e0c4d9a1f2e3d4c5b6a7980f1e2d3c4b5a6978877665544332211009988d1', state: 'running', address: '10.254.0.11', restarts: 0, control: 'node-config', actions: [] }] },
-  { node: 'node-b', build: { enabled: false, reason: 'ENGINE_BUILD_OFF' }, status: 'ready', state: 'ready', ready: true, stale: false, role: 'voter', cpuPercent: 18, cpuStealPercent: 7.4, memUsed: 23 * GiB, memTotal: 32 * GiB, diskUsed: 400 * GiB, diskTotal: 1000 * GiB, containers: 12, observedAt: agoSec(5),
+  { node: 'node-b', name: 'seoul-b', build: { enabled: false, reason: 'ENGINE_BUILD_OFF' }, status: 'ready', state: 'ready', ready: true, stale: false, role: 'voter', cpuPercent: 18, cpuStealPercent: 7.4, memUsed: 23 * GiB, memTotal: 32 * GiB, diskUsed: 400 * GiB, diskTotal: 1000 * GiB, containers: 12, observedAt: agoSec(5),
     clusterApps: [{ name: 'web', image: 'sfc/web', version: '0.9.0', ports: [], state: 'refused', reason: 'already-running', runningOn: 'node-a', address: '10.254.0.11', restarts: 0, control: 'node-config', actions: [] }] },
   // 데몬 #373: 노드 단계(pending)가 그대로 오고 관측 숫자는 없다
   { node: 'node-c', build: { enabled: false, reason: 'UNKNOWN' }, status: 'pending', state: 'pending', ready: false, stale: true, role: 'non-voter', containers: 0, observedAt: agoSec(40),
@@ -71,7 +71,14 @@ export const tasks: D.DTask[] = [
   task('shop', 'php-shop', 'web', '1', 'node-a', 'running', 'healthy', 7, 2),
   task('shop', 'php-shop', 'web', '2', 'node-b', 'running', 'healthy', 7, 2, 190),
   task('shop', 'php-shop', 'worker', '1', 'node-a', 'running', 'none', 3, 0),
-  task('shop', 'mysql', 'db', '1', 'node-a', 'running', 'healthy', 2, 0),
+  // 태그로 만든 컨테이너: 태그가 다른 digest로 옮겨짐(image-tags 5단계 imageLatest · imageUpdate)
+  {
+    ...task('shop', 'mysql', 'db', '1', 'node-a', 'running', 'healthy', 2, 0),
+    image: 'docker.io/library/mysql:8.4',
+    imageDigest: 'sha256:9c2e41d07a5f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9',
+    imageLatest: 'sha256:4b7e0c1d2a3f4e5d6c7b8a9f0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7f8e9d',
+    imageUpdate: true,
+  },
   task('shop', 'worker-batch', 'worker', '1', 'node-b', 'exited', 'unhealthy', 5, 4, 6, 1),
   task('shop', 'worker-batch', 'worker', '2', 'node-b', 'restarting', 'starting', 5, 5),
   task('internal', 'grafana', 'grafana', '1', 'node-a', 'running', 'healthy', 1, 0),
@@ -84,6 +91,8 @@ export const storageRoots: D.DStorageRoot[] = [
   { node: 'node-a', id: 'default', path: '/var/lib/sfc/volumes', tenants: [], allTenants: true, capacityBytes: 0, generation: 1, revision: 1, draining: false },
   { node: 'node-b', id: 'default', path: '/var/lib/sfc/volumes', tenants: [], allTenants: true, capacityBytes: 0, generation: 1, revision: 1, draining: false },
   { node: 'node-a', id: 'data1', path: '/srv/sfc/data1', tenants: ['shop', 'internal'], generation: 1, revision: 4, draining: false },
+  // 노드가 확인하지 못한 경로(목업 규칙: 경로에 missing이 있으면 space에 path-missing 이유)
+  { node: 'node-a', id: 'old-disk', path: '/mnt/missing/sfc', tenants: ['shop'], generation: 1, revision: 1, draining: false, attested: false },
   { node: 'node-b', id: 'data1', path: '/srv/sfc/data1', tenants: ['shop', 'internal', 'lab'], generation: 1, revision: 3, draining: false },
   { node: 'node-b', id: 'backup', path: '/srv/sfc/backup', tenants: ['shop'], capacityBytes: 200 * 1024 ** 3, generation: 1, revision: 2, draining: false },
   { node: 'node-c', id: 'build-c', path: '/srv/sfc/build-c', tenants: ['shop'], generation: 1, revision: 1, draining: false },
@@ -147,7 +156,7 @@ export const devices: Record<string, D.DNodeDevices> = {
       { name: 'sdi', class: 'bundle-member', bundle: 'pool1', size: 3726 * GiB, model: 'WDC WD40EFRX', serial: 'WD-WCC7K1A2', rotational: true, parts: [] },
     ],
     bundles: [
-      { name: 'pool1', backend: 'lvm', mode: 'mirror', size: 3726 * GiB, device: '/dev/dm-9', state: 'degraded', syncPercent: 0, members: [{ disk: 'sdi', serial: 'WD-WCC7K1A2', size: 3726 * GiB, state: 'ok' }, { disk: 'sdj', serial: 'WD-WCC7K9F3', size: 3726 * GiB, state: 'missing' }] },
+      { name: 'pool1', backend: 'lvm', mode: 'mirror', size: 3726 * GiB, device: '/dev/dm-9', state: 'degraded', syncPercent: 0, members: [{ disk: 'sdi', serial: 'WD-WCC7K1A2', size: 3726 * GiB, state: 'ok' }, { disk: 'sdj', serial: 'WD-WCC7K9F3', size: 3726 * GiB, state: 'missing', nameReused: true }] },
     ],
     recorded: [
       { uuid: 'c3a14f0e-58d2-4b7a-9e10-6a2f8c4d71b5', path: '/var/lib/sfc-disks/fast1', disk: 'sdc', part: 'sdc1' },
@@ -179,6 +188,7 @@ export const raft: D.DRaftStatus = {
   elections: [
     { term: 14, leader: 'node-a', at: agoSec(86400 * 2), reason: '이전 리더 연결 끊김' },
     { term: 13, leader: 'node-b', at: agoSec(86400 * 5), reason: '시작' },
+    { term: 13, leader: '', at: agoSec(86400 * 5 + 1), reason: 'sdk-observation' },
   ],
 };
 
@@ -410,6 +420,11 @@ export const vault: (D.DVault & { tenant: string })[] = [
   vrow('shop', 'db-cred/db-password', 'object', 4, { keys: ['password'], group: 'db-cred', acl: { users: ['alice'], services: ['php-shop/web', 'php-shop/db'], denyUsers: [], denyServices: [] } }),
   vrow('shop', 'db-cred/db-root-password', 'object', 2, { keys: ['password'], group: 'db-cred' }),
   vrow('shop', 'web-runtime-overrides', 'object', 3, { keys: ['FEATURE_FLAGS'] }),
+  // 앱 범위(web-api 64): 테넌트 트리 맨 위 예약 묶음 apps 아래 a<세대>--<앱>
+  vrow('shop', 'apps', 'group', 1),
+  vrow('shop', 'apps/a1--php-shop', 'group', 1, { group: 'apps' }),
+  vrow('shop', 'apps/a1--php-shop/a1--php-shop--web-runtime-overrides', 'object', 2, { keys: ['FEATURE_FLAGS'], group: 'a1--php-shop' }),
+  vrow('shop', 'apps/a1--php-shop/a1--php-shop--session-secret', 'object', 1, { keys: ['value'], group: 'a1--php-shop' }),
   vrow('shop', 'stripe-key', 'object', 1, { keys: ['key'] }),
   vrow('shop', 'ghcr-shop', 'object', 2, { keys: ['username', 'token'] }),
   vrow('shop', 'registry-login', 'group', 1, { protected: true, maxApprovalAge: 7 * 86400 }),
@@ -433,31 +448,28 @@ export const vaultUsages: (D.DVaultUsage & { tenant: string })[] = [
 ];
 
 /** 상태 검사 스크립트(이름별 버전). 원본 글·쓰는 곳은 버전에 둔다(REQ-40·41 흉내) */
-export type MockLcVersion = Omit<D.DLifecycleVersion, 'modules'> & { modules: { path: string; version: string }[]; source: string; uses: D.DLifecycleUse[] };
+export type MockLcVersion = D.DLifecycleVersion & { source: string; uses: D.DLifecycleUse[] };
 export type MockLifecycle = { tenant: string; name: string; recordRevision: number; versions: MockLcVersion[] };
-const goCheck = (body: string) =>
-  `package checker\n\nimport (\n\t"context"\n\n\tlifecycle "github.com/jay94ks/seafield/lifecycle/v1"\n)\n\nfunc Check(ctx context.Context, in lifecycle.Request, probe lifecycle.Probe) (lifecycle.Result, error) {\n${body}\treturn lifecycle.Result{Schema: 1, Status: lifecycle.Pass, Reason: "ok"}, nil\n}\n`;
-const http = (path: string) => goCheck(`\tr, err := probe.Healthz(ctx, lifecycle.HTTPProbe{Service: "web", Path: "${path}", Port: 8080})\n\tif err != nil {\n\t\treturn lifecycle.Result{Schema: 1, Status: lifecycle.Unknown, Reason: "probe-error"}, err\n\t}\n\tif r.StatusCode != 200 {\n\t\treturn lifecycle.Result{Schema: 1, Status: lifecycle.Fail, Reason: "not-ready"}, nil\n\t}\n`);
-const tcp = (svc: string, port: number) => goCheck(`\tr, err := probe.Connect(ctx, lifecycle.TCPProbe{Service: "${svc}", Port: ${port}})\n\tif err != nil || !r.Connected {\n\t\treturn lifecycle.Result{Schema: 1, Status: lifecycle.Fail, Reason: "closed"}, nil\n\t}\n`);
-const lcv = (revision: number, active: boolean, source: string, uses: D.DLifecycleUse[] = [], modules: { path: string; version: string }[] = []): MockLcVersion => ({ revision, active, deleted: false, digest: Array.from(source).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, '0').repeat(8), length: source.length, modules, source, uses });
+const jsCheck = (body: string) => `/// <reference path="lifecycle.d.ts" />\n/** @type {SfcLifecycle.Check} */\nexport default async function check(req, probe) {\n${body}  return { status: "pass" };\n}\n`;
+const http = (path: string) => jsCheck(`  const r = await probe.healthz({ service: "web", port: 8080, path: "${path}", expect: [200] });\n  if (!r.match) return { status: "fail", reason: \`readyz \${r.statusCode}\` };\n  const db = await probe.dependency({ service: "db", condition: "service_healthy" });\n  if (db.status !== "pass") return { status: "unknown", reason: "db-not-ready" };\n`);
+const tcp = (svc: string, port: number) => jsCheck(`  const r = await probe.connect({ service: "${svc}", port: ${port} });\n  if (!r.connected) return { status: "fail", reason: "closed" };\n`);
+const lcv = (revision: number, active: boolean, source: string, uses: D.DLifecycleUse[] = []): MockLcVersion => ({ revision, active, deleted: false, digest: Array.from(source).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, '0').repeat(8), length: source.length, source, uses });
 export const lifecycles: MockLifecycle[] = [
   { tenant: 'shop', name: 'http-ready', recordRevision: 3, versions: [lcv(1, false, http('/')), lcv(3, true, http('/readyz'), [{ revision: 3, kind: 'app-binding', app: 'php-shop', service: 'web', node: 'node-a' }, { revision: 3, kind: 'app-binding', app: 'analytics', service: 'api', node: 'node-b' }])] },
-  { tenant: 'shop', name: 'mysql-ping', recordRevision: 1, versions: [lcv(1, true, tcp('db', 3306), [{ revision: 1, kind: 'app-binding', app: 'php-shop', service: 'db', node: 'node-a' }], [{ path: 'golang.org/x/text', version: 'v0.21.0' }])] },
+  { tenant: 'shop', name: 'mysql-ping', recordRevision: 1, versions: [lcv(1, true, tcp('db', 3306), [{ revision: 1, kind: 'app-binding', app: 'php-shop', service: 'db', node: 'node-a' }])] },
   { tenant: 'shop', name: 'legacy-tcp', recordRevision: 3, versions: [lcv(1, false, tcp('web', 80)), lcv(2, false, tcp('web', 8080))] },
 ];
-const policy = (tenant: string, revision: number, modules: { path: string; version: string; digest: string; length: number }[]): D.DLifecyclePolicy => ({
+const policy = (tenant: string, revision: number, capabilities: string[]): D.DLifecyclePolicy => ({
   tenant,
   revision,
   enabled: true,
-  build: { nodes: [], targets: [], image: '', toolchain: '', maxJobs: 0, nanoCPU: 0, memoryBytes: 0, workspaceBytes: 0, artifactBytes: 0, timeoutMS: 0 },
-  execution: { maxConcurrent: 4, timeoutMS: 5000, nanoCPU: 500_000_000, memoryBytes: 64 << 20, maxPIDs: 32, outputBytes: 65536, probeBytes: 65536, capabilities: ['connect', 'healthz'] },
-  resolver: { allowPackages: [], denyPackages: [], modules, sourceCacheBytes: 16 << 20 },
-  compiledCacheBytes: 0,
+  sourceBytes: 256 << 10,
+  execution: { maxConcurrent: 4, timeoutMS: 30_000, memoryBytes: 32 << 20, outputBytes: 64 << 10, probeBytes: 64 << 10, capabilities },
 });
-export const defaultLifecyclePolicy = (tenant: string) => policy(tenant, 0, []);
+export const defaultLifecyclePolicy = (tenant: string) => policy(tenant, 0, ['connect', 'healthz']);
 /** 상태 검사 정책. 없는 테넌트는 기본값(configured:false) */
 export const lifecyclePolicies: Record<string, D.DLifecyclePolicy> = {
-  shop: policy('shop', 2, [{ path: 'golang.org/x/text', version: 'v0.21.0', digest: 'c02cd1c3d98a41e4c2b246c9bf9492e2f7a149ee4746a4706e629a7a999c2124', length: 1 << 20 }, { path: 'github.com/tidwall/gjson', version: 'v1.18.0', digest: '9d1c5e0c3a7b2f4e8d6a1b0c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f', length: 180_000 }]),
+  shop: policy('shop', 3, ['connect', 'dependency', 'file', 'healthz']),
 };
 
 export const registryLimits = (gib: number): D.DRegistryLimits => ({
@@ -472,7 +484,17 @@ export const registryLimits = (gib: number): D.DRegistryLimits => ({
 export const registries: D.DRegistry[] = [
   { tenant: 'shop', id: 'builtin', name: 'builtin', endpoint: 'registry.shop.internal', revision: 4, generation: 1, active: true, repositories: 2, node: 'node-a', address: '0.0.0.0:443', certificateID: '9c41d2e85f30a7b16c94e0d3f8a2b57e1c06d49a3b8e72f5c1d0a6e94b3f7e07', volume: 'registry-data', enabled: true, observedAt: Date.now() - 5000, status: 'serving', limits: registryLimits(200) },
   { tenant: 'shop', id: 'shop-staging', name: 'shop-staging', endpoint: 'registry-stg.sfc:5000', revision: 2, generation: 1, active: false, repositories: 0, node: 'node-b', address: '0.0.0.0:5000', volume: 'registry-stg-data', enabled: false, status: 'stopped', limits: registryLimits(12) },
+  // 클러스터 내장 저장소(tenant 빈 값, #1146): 테넌트 목록에는 cluster:true로 먼저 실린다
+  { tenant: '', id: 'cluster-main', name: 'cluster-main', endpoint: 'registry.sfc:5000', revision: 3, generation: 1, active: true, repositories: 5, node: 'node-a', address: '0.0.0.0:5000', volume: 'creg-cluster-main', enabled: true, observedAt: Date.now() - 4000, status: 'serving', limits: registryLimits(200) },
+  { tenant: '', id: 'cluster-build', name: 'cluster-build', endpoint: 'build.sfc:5000', revision: 2, generation: 1, active: false, repositories: 0, node: 'node-b', address: '0.0.0.0:5000', volume: 'creg-cluster-build', enabled: false, status: 'stopped', limits: registryLimits(50) },
 ];
+/** 테넌트가 끈 클러스터 저장소(registry-sources builtin/<id>)와 그 revision */
+export const registrySources: Record<string, { revision: number; disabled: string[] }> = { lab: { revision: 2, disabled: ['cluster-main'] } };
+/** 클러스터 저장소 전용 Volume(#1148). readyAt이 지나면 Ready */
+export const clusterRegistryVolumes = new Map<string, { node: string; capacityBytes: number; readyAt: number; revision: number }>([
+  ['cluster-main', { node: 'node-a', capacityBytes: 200 * 2 ** 30, readyAt: 0, revision: 1 }],
+  ['cluster-build', { node: 'node-b', capacityBytes: 50 * 2 ** 30, readyAt: 0, revision: 1 }],
+]);
 
 export const images: (ImageView & { tenant: string })[] = [
   { tenant: 'shop', registry: 'builtin', repo: 'shop/web', tag: 'v14', digest: 'sha256:a1f3b9e07c44d2e8f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8', sizeBytes: 182_000_000, pushedAt: agoIso(800), usedBy: ['php-shop'] },
@@ -501,7 +523,7 @@ export const notifications: D.DNotification[] = [
 export const notifyKinds = ['op-failed', 'op-unknown', 'deploy-done'];
 export const notifyPrefs: D.DNotifyPrefs = { mutedKinds: [], mutedTenants: [], browser: false };
 
-export const webDefaults: D.DWebSettings = { sessionMaxHours: 0, sessionIdleMinutes: 0, opRetentionDays: 90, auditRetentionDays: 365, notificationRetentionDays: 90, allowKeyLogin: true, maxSessionsPerUser: 5, webhookDeliveryRetentionDays: 30, mcpCallRetentionDays: 90, trashRetentionDays: 0 };
+export const webDefaults: D.DWebSettings = { sessionMaxHours: 0, sessionIdleMinutes: 0, opRetentionDays: 90, auditRetentionDays: 365, notificationRetentionDays: 7, allowKeyLogin: true, maxSessionsPerUser: 5, webhookDeliveryRetentionDays: 30, mcpCallRetentionDays: 90, trashRetentionDays: 0 };
 export const webState = {
   settings: { ...webDefaults, sessionIdleMinutes: 60, sessionMaxHours: 12 } as D.DWebSettings,
   restorePending: false,
@@ -563,6 +585,8 @@ export const standalone: MockStandalone[] = [
     ownerName: 'bob',
     revision: 3,
     createdAt: agoSec(9 * 86400),
+    // 영구 단독 컨테이너 자동 배포(#1160): 수동 모드, 후보 하나
+    cd: { revision: 4, repository: 'https://git.shop.example/ops/report-cron.git', branch: 'main', mode: 'manual', paused: false, running: '3b7e1f0c2d9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c', candidate: '8d2c4a1e9f0b3c5d7e6f8a9b0c1d2e3f4a5b6c7d', candidateDigest: ''.padEnd(64, 'c') },
     yaml: `name: report-cron\nlifetime: fixed\nrestart: on-failure\nmode: entrypoint\nimage: registry.shop.internal/shop/worker:v5\ncommand: [/app/report, --every, 1h]\nenvironment:\n  DB_HOST: db\nnetworks: {shop-net: {}}\nhealthcheck: {test: [CMD, /app/report, --ping], interval: 30s}\nlogging: {driver: local, options: {max-size: 10m, max-file: "3"}}\nx-sfc: {node: node-b}\n`,
   }),
   sa({
@@ -707,6 +731,8 @@ export const registryMaint: Record<string, { unref: number; lastGCAt?: number; l
 export type MockExternalRegistry = D.DExternalRegistry & { tenant: string; test: D.LoginTestCode; users: D.DExternalRegistryUse[] };
 const pull = (node: string, code: string, ago: number, stale = false) => ({ node, stage: code === 'ok' ? 'done' : 'manifest', code, completedAt: agoSec(ago), reportedAt: agoSec(ago - 2), stale });
 export const externalRegistries: MockExternalRegistry[] = [
+  // 클러스터 외부 저장소(#1198, tenant ''): 모든 테넌트가 쓰는 공개 미러
+  { tenant: '', id: 'dockerhub-mirror', authority: 'mirror.gcr.io', repository: '**', enabled: true, auth: 'none', revision: 1, deleted: false, pulls: [], test: 'ok', users: [] },
   {
     tenant: 'shop',
     id: 'ghcr',

@@ -4,10 +4,12 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/storage"
 )
 
 // A surge (devel/design/zero-downtime-apply.md) runs two generations of one
@@ -112,4 +114,34 @@ func (m *Manager) ParkedGone(ctx context.Context, key string, generation uint64)
 		return false, nil
 	}
 	return m.driver.Engine.GoneGeneration(ctx, "container", key, generation)
+}
+
+// GenerationGone reports whether no container of key's generation is left in
+// the engine, whichever record holds the key now. A surged original whose
+// parked record was dropped is checked this way next to its successor.
+func (m *Manager) GenerationGone(ctx context.Context, key string, generation uint64) (bool, error) {
+	if generation == 0 {
+		return false, nil
+	}
+	return m.driver.Engine.GoneGeneration(ctx, "container", key, generation)
+}
+
+// ForgetParked drops the parked original generation of key once ParkedGone
+// holds for it, and reports whether it is gone. A missing parked record is
+// gone too: it was dropped before, or never existed on this server.
+func (m *Manager) ForgetParked(ctx context.Context, key string, generation uint64) (bool, error) {
+	m.controlMu.Lock()
+	defer m.controlMu.Unlock()
+	gone, err := m.ParkedGone(ctx, key, generation)
+	if errors.Is(err, storage.ErrMissing) {
+		return true, nil
+	}
+	if err != nil || !gone {
+		return false, err
+	}
+	err = m.journal.Drop(ParkedKey(key, generation), func(r reconcile.Record) bool {
+		s := r.State
+		return s.GenerationFloor == generation && !s.Applied.Present && !s.Desired.Present
+	})
+	return err == nil, err
 }

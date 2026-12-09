@@ -47,7 +47,7 @@ func validNodeShellSessionsPage(page control.NodeShellSessionsPage, q control.No
 	}
 	previous := after
 	for _, row := range page.Sessions {
-		if !lifecycle.ValidID(row.SessionID) || row.SessionID <= previous || q.Node != "" && row.Node != q.Node {
+		if !lifecycle.ValidID(row.SessionID) || row.SessionID <= previous || q.Node != "" && !sameNode(row.Node, q.Node) {
 			return false
 		}
 		if row.State != "queued" && row.State != "opened" && row.State != "closing" && row.State != "closed" || q.State == "open" && row.State == "closed" || q.State == "closed" && row.State != "closed" {

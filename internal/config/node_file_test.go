@@ -52,7 +52,7 @@ cas: [{tenant: default, ca: /etc/sfc/service-ca.pem}]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Node.ID != "node-a" || c.Node.StateDir != "/var/lib/sfc" || c.Node.IdentityDir != "/var/lib/sfc/identity" || c.Node.ManagementSocket != "/run/sfcdp.sock" || !c.Node.InboundOnly {
+	if c.Node.Name != "node-a" || c.Node.ID != "" || c.Node.StateDir != "/var/lib/sfc" || c.Node.IdentityDir != "/var/lib/sfc/identity" || c.Node.ManagementSocket != "/run/sfcdp.sock" || !c.Node.InboundOnly {
 		t.Fatal("node", c.Node)
 	}
 	if !c.Modules["network"].Enabled || !c.Modules["workload"].Enabled || !c.Modules["ingress"].Enabled {

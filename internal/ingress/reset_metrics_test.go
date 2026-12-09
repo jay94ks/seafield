@@ -48,6 +48,7 @@ func TestIngressResetWithoutHTTPStatusIsBlockedFailureAndNeverSuccess(t *testing
 		}
 	}()
 	key := "ingress/app/tenant/app/http"
+	serveDirect(t, manager, &spec)
 	if err := manager.Reconcile(ctx, key, 1, 1, &spec); err != nil {
 		t.Fatal(err)
 	}

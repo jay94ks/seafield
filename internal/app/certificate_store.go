@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +21,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -379,16 +379,14 @@ func (r *Runtime) serveCertificateMaterial() error {
 // advanceCertificateMaster keeps the master key on exactly the current
 // voters: a voter without it asks another voter; a node whose own entry is
 // committed as not a voter, or that was removed, erases it.
-func (r *Runtime) advanceCertificateMaster(ctx context.Context) {
+// It reports an error only when this voter lacks the master and no voter
+// gave it, so the member loop backs off and asks again.
+func (r *Runtime) advanceCertificateMaster(ctx context.Context, view cluster.View, members membership.Directory) error {
 	if r.historicalOwner || r.reports == nil {
-		return
+		return nil
 	}
 	// The local applied state is enough to decide; the voter that answers
 	// checks the current quorum view.
-	view, members, err := r.members(ctx, false)
-	if err != nil {
-		return
-	}
 	self := r.commandIdentity().Public
 	// Presence only: opening the envelope on every loop tick would run the
 	// wallet key derivation each time.
@@ -398,24 +396,24 @@ func (r *Runtime) advanceCertificateMaster(ctx context.Context) {
 	}
 	if members.VoterKey(self) {
 		if has {
-			return
+			return nil
 		}
 		key, err := r.askVoters(ctx, view.State, certificateRequest{Master: &certificateMasterRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Voter: self, At: time.Now().Unix()}}, [32]byte{})
 		if err != nil {
-			return
+			return fmt.Errorf("certificate master: %w", err)
 		}
 		defer clear(key)
-		_ = r.certificateNative().InstallMaster(key)
-		return
+		return r.certificateNative().InstallMaster(key)
 	}
 	if !has || !certificateNonVoter(members, self) {
-		return
+		return nil
 	}
 	for _, owner := range r.physicalOwners() {
 		if owner.reports != nil {
 			_ = owner.certificateNative().EraseMaster()
 		}
 	}
+	return nil
 }
 
 // certificateNonVoter is true only when the committed directory says so
@@ -444,31 +442,12 @@ func (r *Runtime) certificateRead(ctx context.Context, v certstore.Certificate, 
 	if view.Local {
 		return control.CertificateMaterialRead{}, sfcp.ErrAdmission
 	}
-	projection, err := r.controlPolicy.ProjectResources(view.State)
-	if err != nil {
+	// This node serves host as an ingress node of the committed tree.
+	q := control.CertificateMaterialRead{Schema: 2, Cluster: r.controlPolicy.Cluster, Consumer: r.Identity.Public, Certificate: v.Digest(), ID: v.Metadata.ID, Host: host, At: time.Now().Unix()}
+	if _, err := r.controlPolicy.CertificateMaterial(view.State, r.commandIdentity().Public, q, q.At); err == nil {
+		return q, nil
+	} else if !errors.Is(err, access.ErrDenied) {
 		return control.CertificateMaterialRead{}, err
-	}
-	keys := make([]string, 0, len(projection.Goals))
-	for key := range projection.Goals {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	var failure error
-	for _, key := range keys {
-		g := projection.Goals[key]
-		if g.Goal.Owner != r.Identity.Public || g.Ingress == nil {
-			continue
-		}
-		o := view.State.Object(key)
-		q := control.CertificateMaterialRead{Schema: 2, Cluster: r.controlPolicy.Cluster, Consumer: r.Identity.Public, Certificate: v.Digest(), ID: v.Metadata.ID, Host: host, Source: deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}, At: time.Now().Unix()}
-		if _, err := r.controlPolicy.CertificateMaterial(view.State, r.commandIdentity().Public, q, q.At); err == nil {
-			return q, nil
-		} else if !errors.Is(err, access.ErrDenied) {
-			failure = errors.Join(failure, err)
-		}
-	}
-	if failure != nil {
-		return control.CertificateMaterialRead{}, failure
 	}
 	return control.CertificateMaterialRead{}, ingress.ErrCertificateWithdrawn
 }

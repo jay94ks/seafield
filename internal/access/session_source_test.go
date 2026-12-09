@@ -17,9 +17,17 @@ func TestOriginalSessionEvidenceDoesNotBecomeCurrentAuthority(t *testing.T) {
 	if c.VerifySession(s, key(1), issuer, 201) == nil || VerifyOriginalSession(s, key(1), 150) != nil {
 		t.Fatal("historical evidence and current authority conflated")
 	}
-	for _, at := range []int64{99, 200, 201} {
+	// The intent's time is the client's clock and the session's the
+	// issuer's: both ends allow the cluster's clock skew, no more.
+	skew := ClockSkew()
+	for _, at := range []int64{100 - skew - 1, 200 + skew, 200 + skew + 1} {
 		if VerifyOriginalSession(s, key(1), at) == nil {
 			t.Fatal("evidence accepted outside original lifetime", at)
+		}
+	}
+	for _, at := range []int64{99, 100 - skew, 200, 200 + skew - 1} {
+		if VerifyOriginalSession(s, key(1), at) != nil {
+			t.Fatal("client clock within the skew refused", at)
 		}
 	}
 	bad := s

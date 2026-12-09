@@ -10,7 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
@@ -22,7 +22,7 @@ func TestSourceReaderBindDrainOwnerClosureAndSnapshot(t *testing.T) {
 	session.Scopes[0].Actions = append(session.Scopes[0].Actions, access.Deploy)
 	session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 	f.sessions["manager"] = session
-	spec := imagesource.Source{Tenant: "tenant", ID: "source", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	spec := images.Source{Tenant: "tenant", ID: "source", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	plan, err := f.p.PlanExternalRegistryBind(f.s, session, 2, "tenant", "source", "node-a")
 	if err != nil || plan.Expected != 1 || len(plan.Uses) != 0 {
@@ -136,7 +136,7 @@ func TestSourceReaderReservesAndReturnsOriginalVaultUsageAtomically(t *testing.T
 		t.Fatal(code)
 	}
 	f.checkpoint(VaultKey, writes)
-	spec := imagesource.Source{Tenant: "tenant", ID: "source", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "password", Credential: &imagesource.Credential{Realm: "tenant", ID: "login", UsernameKey: "username", PasswordKey: "password"}}
+	spec := images.Source{Tenant: "tenant", ID: "source", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "password", Credential: &images.SourceCredential{Realm: "tenant", ID: "login", UsernameKey: "username", PasswordKey: "password"}}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	plan, err := f.p.PlanExternalRegistryBind(f.s, session, 2, "tenant", "source", "node-a")
 	query := ExternalRegistryBindQuery{ID: "source", Node: "node-a"}
@@ -223,7 +223,7 @@ func TestSourceReaderReservesAndReturnsOriginalVaultUsageAtomically(t *testing.T
 func TestClusterSourceReaderIsBoundByClusterAdminAndServesWorkspaces(t *testing.T) {
 	f, _ := registryFixture(t)
 	admin := f.sessions["admin"]
-	spec := imagesource.Source{ID: "mirror", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	spec := images.Source{ID: "mirror", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
 	f.apply("admin", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	if _, err := f.p.PlanExternalRegistryBind(f.s, f.sessions["manager"], 2, "", "mirror", "node-a"); err == nil {
 		t.Fatal("workspace manager planned a cluster reader")
@@ -282,10 +282,10 @@ func TestClusterSourceWithCredentialsNeedsRegistrySharedGroup(t *testing.T) {
 		t.Fatal(code)
 	}
 	f.checkpoint(VaultKey, writes)
-	spec := imagesource.Source{ID: "mirror", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "password", Credential: &imagesource.Credential{ID: "login", UsernameKey: "username", PasswordKey: "password"}}
+	spec := images.Source{ID: "mirror", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "password", Credential: &images.SourceCredential{ID: "login", UsernameKey: "username", PasswordKey: "password"}}
 	f.apply("admin", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	if early, err := f.p.PlanExternalRegistryBind(f.s, admin, 2, "", "mirror", "node-a"); err == nil {
-		f.apply("admin", "bind-external-registry", early.Expected, early.Selection, state.ConditionFailed)
+		f.apply("admin", "bind-external-registry", early.Expected, early.Selection, state.NotMet)
 	}
 	vault, _ = f.p.Vault(f.s)
 	group, _ := vault.Trees[""].Object("registry")
@@ -297,10 +297,10 @@ func TestClusterSourceWithCredentialsNeedsRegistrySharedGroup(t *testing.T) {
 	session.Scopes[0].Actions = append(session.Scopes[0].Actions, access.Deploy)
 	session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 	f.sessions["manager"] = session
-	steal := imagesource.Source{Tenant: "tenant", ID: "steal", Authority: "attacker.example", Repository: "**", Enabled: true, Auth: "password", Credential: &imagesource.Credential{ID: "login", UsernameKey: "username", PasswordKey: "password"}}
+	steal := images.Source{Tenant: "tenant", ID: "steal", Authority: "attacker.example", Repository: "**", Enabled: true, Auth: "password", Credential: &images.SourceCredential{ID: "login", UsernameKey: "username", PasswordKey: "password"}}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{steal}, state.Applied)
 	if bad, err := f.p.PlanExternalRegistryBind(f.s, session, 2, "tenant", "steal", "node-a"); err == nil {
-		f.apply("manager", "bind-external-registry", bad.Expected, bad.Selection, state.ConditionFailed)
+		f.apply("manager", "bind-external-registry", bad.Expected, bad.Selection, state.NotMet)
 	}
 	plan, err := f.p.PlanExternalRegistryBind(f.s, admin, 2, "", "mirror", "node-a")
 	if err != nil || len(plan.Uses[""]) != 1 || !plan.Uses[""][0].ClusterConsumer() {

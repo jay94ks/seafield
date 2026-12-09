@@ -341,7 +341,7 @@ func (r *Runtime) openRegistryStore(ctx context.Context, row registryOwnerRecord
 		if err = live.directory.Check(); err != nil {
 			return row, err
 		}
-		live.store, err = registry.OpenStore(ctx, filepath.Join(live.directory.Path(), "registry"), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs)
+		live.store, err = registry.OpenStoreShared(ctx, filepath.Join(live.directory.Path(), "registry"), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs, r.sharedImages())
 		if err != nil {
 			return row, err
 		}
@@ -441,6 +441,9 @@ func (r *Runtime) closeRegistryRun(ctx context.Context, work control.RegistryWor
 	row.Phase = "closing"
 	if err := r.saveRegistry(row); err != nil {
 		return err
+	}
+	if !work.Entry.Deleted {
+		r.fillSharedBlobs(ctx, row)
 	}
 	row, err = r.quiesceRegistry(ctx, row)
 	if err != nil {
@@ -644,8 +647,8 @@ func (r *Runtime) closeRegistryOwners(ctx context.Context) error {
 }
 
 // registryOwner is the registry part of the Runtime (R18 S7): this node's
-// owned registry records and sessions, the prune preview stage and the
-// maintenance worker. Its zero value is ready.
+// owned registry records and sessions, the prune preview stage, the
+// maintenance worker and the registry route table. Its zero value is ready.
 type registryOwner struct {
 	mu       sync.Mutex
 	failed   atomic.Bool
@@ -660,4 +663,8 @@ type registryOwner struct {
 	// maintenanceBusy and maintenanceCursor are guarded by Runtime.mu.
 	maintenanceBusy   bool
 	maintenanceCursor int
+
+	// routes is the registry route table (registry_route.go); it is swapped
+	// whole and needs no lock.
+	routes registryRoutes
 }

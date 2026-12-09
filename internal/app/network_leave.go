@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"slices"
 	"sort"
 	"sync"
 
@@ -25,10 +26,10 @@ var errNetworkLeaveRefused = errors.New("network leave report refused")
 // only wait for their native sources to go. A member drained for a planned
 // change is fenced instead, and the system network leaves on its own steps
 // (reconcileSystemNetwork).
-func drainedMembers(networks tenancy.Networks, node string, owner [32]byte) []tenancy.Network {
+func drainedMembers(networks tenancy.Networks, node string, owners ...[32]byte) []tenancy.Network {
 	var out []tenancy.Network
 	for _, m := range networks.AllNetworks() {
-		if m.Node == node && m.Owner == owner && m.Tenant != "" && !m.System && m.Logical != "" && m.Draining && m.PendingChange == 0 {
+		if m.Node == node && slices.Contains(owners, m.Owner) && m.Tenant != "" && !m.System && m.Logical != "" && m.Draining && m.PendingChange == 0 {
 			out = append(out, m)
 		}
 	}
@@ -54,7 +55,13 @@ func (r *Runtime) reconcileNetworkLeaves(ctx context.Context, v cluster.View) er
 	if err != nil {
 		return err
 	}
-	members := drainedMembers(resources.Networks, node, r.Identity.Public)
+	// After node rotate-key a member keeps the key it joined with: its
+	// retained owner signs the closure (closureOwner).
+	var keys [][32]byte
+	for _, owner := range r.physicalOwners() {
+		keys = append(keys, owner.Identity.Public)
+	}
+	members := drainedMembers(resources.Networks, node, keys...)
 	if len(members) == 0 {
 		return nil
 	}
@@ -63,7 +70,11 @@ func (r *Runtime) reconcileNetworkLeaves(ctx context.Context, v cluster.View) er
 		return err
 	}
 	for _, m := range members {
-		closure, err := r.managedNetworkClosure(ctx, v, projection, m)
+		owner, err := r.closureOwner(m)
+		if err != nil {
+			return err
+		}
+		closure, err := owner.managedNetworkClosure(ctx, v, projection, m)
 		if err != nil {
 			return fmt.Errorf("network %s/%s: %w", m.Tenant, m.ID, err)
 		}
@@ -86,14 +97,25 @@ func (r *Runtime) publishNetworkLeave(ctx context.Context, v cluster.View, m ten
 	}
 	switch {
 	case reply.Committed == nil:
-		return errNetworkLeaveRefused
+		return fmt.Errorf("%w: network %s/%s: no committed result (reply %s %s)", errNetworkLeaveRefused, m.Tenant, m.Logical, reply.Code, reply.Message)
 	case reply.Committed.Result.Code == state.ConditionFailed:
 		// Usually the view moved meanwhile and the next pass reads again
 		// (for the last member: its DNS is still on). Said once.
 		r.networkLeaves.refused(m)
 		return nil
 	case reply.Committed.Result.Code != state.Applied:
-		return errNetworkLeaveRefused
+		// Say which result: Forbidden is the report's own check at apply,
+		// Invalid an unreadable policy or root, Expired a report behind the
+		// actor's epoch or report floor.
+		res := reply.Committed.Result
+		why := ""
+		if cmd, err := report.Command(); err == nil {
+			// Replay on this view: the module step refusing it now. A result
+			// at an older index than this view is the retained answer of the
+			// same report sent before.
+			why = r.explainModuleCommand(v.State, cmd)
+		}
+		return fmt.Errorf("%w: network %s/%s result %d %s at index %d, here now %q at index %d (member revision %d, root revision %d, epoch %d)", errNetworkLeaveRefused, m.Tenant, m.Logical, res.Code, res.Reason, res.Index, why, v.State.Index(), report.Expected, report.RootRevision, report.Epoch)
 	}
 	logsub.Infof(logsub.Network, "network %s/%s: this server left (drained, nothing uses it)", m.Tenant, m.Logical)
 	return nil

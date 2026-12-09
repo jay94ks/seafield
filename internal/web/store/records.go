@@ -45,6 +45,20 @@ func (s *Store) EndSession(hash, reason string, at time.Time) error {
 	})
 }
 
+// ExtendSession sets a live session row's new expiry (the login moved
+// onto a new sfcd session).
+func (s *Store) ExtendSession(hash string, expiresAt time.Time) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSessions)
+		var r SessionRow
+		if err := getJSON(b, []byte(hash), &r); err != nil {
+			return err
+		}
+		r.ExpiresAt = expiresAt
+		return putJSON(b, []byte(hash), &r)
+	})
+}
+
 // ListSessions lists session rows of a user ("" for all).
 func (s *Store) ListSessions(user string) ([]*SessionRow, error) {
 	var out []*SessionRow

@@ -208,7 +208,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 		if selection != nil {
 			return b, access.ErrDenied
 		}
-		cmd, err := origin.Command()
+		cmd, err := EntryCommand(*origin)
 		if err != nil || s.ModuleExpired(cmd) {
 			return b, access.ErrDenied
 		}

@@ -15,8 +15,12 @@
 | `cluster backup keygen --out F` | 새 백업 키 파일(32바이트, hex, mode 0600)을 만든다 |
 | `cluster cli-policy` | 노드 자신의 키로 관리 명령을 내는 것을 막았는지 본다 |
 | `cluster cli-policy block\|allow` | 막거나 푼다. 바꿀 때 등록된 사용자 승인 세션이 필요하다 |
+| `cluster access-policy show` | access 토큰(refresh·외부 토큰 교환으로 받는 JWT)과 refresh 토큰의 수명, 기본값인지, 정책 revision |
+| `cluster access-policy set [--access-token-lifetime D] [--refresh-token-lifetime D]` | 준 수명만 바꾼다. D는 초, 기간(`90m`, `24h`), 또는 `default`. access 5분–24시간(기본 1시간), refresh 1시간–30일(기본 1일), refresh는 access보다 짧을 수 없다(바꾼 뒤 결과로 검사). 새 값은 그 뒤에 내주는 토큰부터 쓰고, 이미 나간 토큰은 제 만료까지 간다.(시스템 관리자) |
 
 - `status`는 연결한 노드가 마지막으로 적용한 상태다. quorum 읽기를 기다리지 않으므로 STALE 열을 먼저 본다.
+- 리더에서 본 팔로워 행은 그 노드와 복제 연결이 살아 있고 이번 term의 report가 있으면 STALE이 아니다. 아무도 지켜보지 않는 노드는 report를 5분마다 보내므로 APPLIED 옆의 `(Ns ago)`가 2분을 넘을 수 있다.
+- 클러스터에서 뺀 노드(`node remove`)는 ROLE에 `removed`·`retired`로 나오고, `waiting`이나 STALE로 세지 않는다. 기록만 남은 노드라 기다릴 대상이 아니다. `node list`도 같다.
 - `reconnect`와 `compact`는 계획을 먼저 보여 준다. `--dry-run`은 계획만, `--no-wait`은 접수만 하고 나간다. 끊기면 `sfcli op show ID`.
 - `compact --minimal`은 설정된 보존 개수보다 늘리지 않는다.
 - `backup create`는 먼저 `cluster-backup` 작업(누가, 언제)을 클러스터에 기록하고, 그 작업으로 voter에게서 파일을 받는다. 접속한 노드가 voter가 아니면 리더에게 넘긴다. 백업 키는 이 컴퓨터를 떠나지 않는다.
@@ -65,5 +69,5 @@ sfcli egress deny add *.ads.example --cluster
 
 클러스터 앱(sfc-web, 이름 `web`, `sfc-web`도 받음)은 `--cluster-app NAME`으로 자기 허용 목록을 둔다. 목록이 비어 있으면 공개 주소가 모두 열리고(`show`에 `automatic`), 항목이 하나라도 있으면 그 주소·도메인만 열린다. 앱 목록과 같이 주소 하나와 도메인만 받고 사설 주소와 금지 목록은 받지 않는다. 클러스터 금지 목록은 걸리고 클러스터 허용 목록은 걸리지 않는다. 시스템 관리자가 바꾼다. 도메인은 클러스터 단계 upstream DNS로 sfcd가 풀어 연다.
 
-읽은 revision을 붙여 더할·뺄 항목만 보내므로 그 사이 바뀌었으면 거절된다. 변경은 이벤트 `cluster-egress-changed`, `tenant-egress-changed`로 남는다. 지금은 목록 저장과 편집까지이고, 일반 앱에 실제로 걸리는 것은 app.yaml 키와 도메인 캐시 단계에서 붙는다.
+읽은 revision을 붙여 더할·뺄 항목만 보내므로 그 사이 바뀌었으면 거절된다. 변경은 이벤트 `cluster-egress-changed`, `tenant-egress-changed`로 남는다. 목록은 테넌트 앱 컨테이너마다 노드 커널 규칙으로 걸리고, 도메인 항목은 노드의 도메인 캐시가 푼 주소를 연다.
 

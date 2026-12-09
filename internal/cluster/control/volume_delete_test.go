@@ -15,13 +15,13 @@ func TestVolumeDeleteAuthorityRetainsBackupAndRequiresExactNativeGone(t *testing
 	f := newBackupCore(t)
 	f.limits()
 	f.begin("one", state.Applied)
-	f.apply("busy-delete", "delete-volume", f.core().Revision(), f.scope, state.ConditionFailed)
+	f.apply("busy-delete", "delete-volume", f.core().Revision(), f.scope, state.NotMet)
 	f.commitReport(f.report("one", "ready"), state.Applied)
 	f.apply("delete", "delete-volume", f.core().Revision(), f.scope, state.Applied)
 	if !f.core().Deleting() || f.view().Quiescent() {
 		t.Fatal("deletion not retained as pending work")
 	}
-	f.begin("after-delete", state.ConditionFailed)
+	f.begin("after-delete", state.NotMet)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
 	work, err := f.p.VolumeDeletePermit(f.s, owner, f.scope)
 	if err != nil {

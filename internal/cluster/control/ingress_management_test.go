@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"reflect"
 	"testing"
@@ -142,33 +141,5 @@ func TestIngressBlockFSMOriginalCASPermissionAndRestore(t *testing.T) {
 	restored, err := state.Decode(raw)
 	if err != nil || f.p.Validate(state.State{}, restored, state.Command{}) != nil {
 		t.Fatal("checkpoint lost block evidence", err)
-	}
-}
-
-// Tenant hosts come from domain owners and approved hosts; "*" stays a
-// system administrator's route.
-func TestTenantHostPolicyFollowsDomainsAndApprovals(t *testing.T) {
-	f := newNodeStorageFixture(t)
-	f.apply("admin", "add-domain", 0, DomainChange{Name: "example.com"}, state.Applied)
-	f.apply("admin", "add-domain", 1, DomainChange{Name: "shop.example.com", Tenant: "tenant"}, state.Applied)
-	f.apply("admin", "add-domain", 2, DomainChange{Name: "192.0.2.7", Tenant: "tenant"}, state.Applied)
-	f.apply("admin", "approve-ingress-host", 3, HostDecision{"tenant", "www.example.com"}, state.Applied)
-	f.apply("admin", "deny-ingress-host", 4, HostDecision{"tenant", "cdn.example.com"}, state.Applied)
-	c, _ := f.p.Certificates(f.s)
-	users, _ := f.p.Catalog(f.s)
-	got := TenantHostPolicy(c, users, "tenant")
-	want := []string{"*.shop.example.com", "192.0.2.7", "shop.example.com", "www.example.com"}
-	if !got.ExternalAllowed || !reflect.DeepEqual(got.LocalHosts, want) || !reflect.DeepEqual(got.ExternalHosts, want) {
-		t.Fatal("tenant hosts", got)
-	}
-	if p := TenantHostPolicy(c, users, "missing"); len(p.LocalHosts) != 0 {
-		t.Fatal("unknown tenant hosts", p)
-	}
-	d := deployment.IngressDeclaration{Listeners: []deployment.ListenerDeclaration{{Shared: "web"}}, Host: "*"}
-	if err := f.p.admitIngressDeclaration(f.s, "tenant", "manager", d); err == nil {
-		t.Fatal("a tenant manager routed *")
-	}
-	if err := f.p.admitIngressDeclaration(f.s, "tenant", "admin", d); err != nil {
-		t.Fatal("a system administrator's * route", err)
 	}
 }

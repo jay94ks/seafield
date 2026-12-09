@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/peercred"
@@ -54,6 +55,8 @@ type Endpoint struct {
 	path      string
 	listener  *net.UnixListener
 	verifying chan struct{}
+	// floodNoted: a dropped connection was logged (once per endpoint).
+	floodNoted atomic.Bool
 
 	mu     sync.Mutex
 	slot   *session
@@ -194,7 +197,11 @@ func (e *Endpoint) accept() {
 		select {
 		case e.verifying <- struct{}{}:
 		default:
-			// Too many unidentified connections: drop without a word.
+			// Too many unidentified connections: drop without a word to
+			// the peer.
+			if !e.floodNoted.Swap(true) {
+				e.cfg.Logf("sfev %s: dropping connections: too many waiting to be identified (logged once)", e.cfg.Name)
+			}
 			_ = conn.Close()
 			continue
 		}
@@ -222,7 +229,10 @@ func (e *Endpoint) admit(conn *net.UnixConn) {
 		if !closed {
 			// Another connection holds the slot; it is kept. The refused
 			// one is answered 409 on every stream until VerifyTimeout.
+			e.cfg.Logf("sfev %s: connection refused with 409: another connection is open", e.cfg.Name)
 			refuse(conn)
+		} else {
+			e.cfg.Logf("sfev %s: dropped a connection: socket closing", e.cfg.Name)
 		}
 		_ = conn.Close()
 		return
@@ -231,7 +241,12 @@ func (e *Endpoint) admit(conn *net.UnixConn) {
 	e.slot = s
 	e.mu.Unlock()
 	_ = conn.SetDeadline(time.Time{})
+	e.cfg.Logf("sfev %s: connection from pid %d admitted", e.cfg.Name, peer.PID)
 	s.run()
+	s.mu.Lock()
+	reason := s.endReason
+	s.mu.Unlock()
+	e.cfg.Logf("sfev %s: connection from pid %d ended: %s", e.cfg.Name, peer.PID, reason)
 	e.mu.Lock()
 	if e.slot == s {
 		e.slot = nil
@@ -311,6 +326,8 @@ type session struct {
 	signal   chan struct{}
 	ended    chan struct{}
 	endOnce  sync.Once
+	// endReason is why the connection ended first (logged by admit).
+	endReason string
 	// sent is what the watch last carried, as key → value digest and the
 	// revision, so a later change sends only what differs. No value is kept.
 	sentRevision string
@@ -336,7 +353,7 @@ func (s *session) notify(ev Event) {
 	s.mu.Unlock()
 	if !watching && ev.Kind != Changed {
 		// No watch to speak on: end the connection now.
-		s.end()
+		s.end("event without a watch")
 		return
 	}
 	select {
@@ -345,8 +362,11 @@ func (s *session) notify(ev Event) {
 	}
 }
 
-func (s *session) end() {
+func (s *session) end(reason string) {
 	s.endOnce.Do(func() {
+		s.mu.Lock()
+		s.endReason = reason
+		s.mu.Unlock()
 		close(s.ended)
 		_ = s.conn.Close()
 	})
@@ -354,7 +374,7 @@ func (s *session) end() {
 
 func (s *session) run() {
 	defer s.peer.Close()
-	defer s.end()
+	defer s.end("connection closed")
 	stop := s.watchPeerExit()
 	defer stop()
 	s.mu.Lock()
@@ -386,7 +406,7 @@ func (s *session) watchPeerExit() func() {
 				continue
 			}
 			if err == nil && fds[0].Revents != 0 {
-				s.end()
+				s.end(fmt.Sprintf("peer process ended (poll events %#x)", fds[0].Revents))
 			}
 			return
 		}
@@ -595,7 +615,7 @@ func (s *session) watch(w http.ResponseWriter, r *http.Request) {
 func (s *session) endSoon() {
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		s.end()
+		s.end("last event sent")
 	}()
 }
 

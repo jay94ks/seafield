@@ -36,6 +36,7 @@ private key is sealed by the node; sfcli never stores it.`,
 			certificateListCommand(g),
 			certificateShowCommand(g),
 			certificatePutCommand(g),
+			certificateExportCommand(g),
 			certificateSelectCommand(g, "delete", "Delete an unlinked or pending-destroy certificate"),
 			certificateSelectCommand(g, "disable", "Drop every link of a certificate at once (a leaked key)"),
 		},
@@ -306,8 +307,8 @@ func certificatePutCommand(g *globals) *cli.Command {
 	var chain, key string
 	var id cli.IDFlag
 	return &cli.Command{
-		Name:  "put",
-		Short: "Upload a certificate",
+		Name:  "import",
+		Short: "Upload a certificate and its private key (the pair export writes)",
 		Long: `Uploads a PEM certificate chain and its private key. The store reads the
 hosts from the leaf (DNS and IP names, or the subject CN when there are
 none) and links them. The key is read once and sent through the protected
@@ -321,10 +322,10 @@ uploaded again.`,
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 {
-				return cli.Usagef("put takes no arguments; certificates have no name")
+				return cli.Usagef("import takes no arguments; certificates have no name")
 			}
 			if chain == "" || key == "" || chain == "-" {
-				return cli.Usagef("put needs --chain FILE and --key FILE (or --key -)")
+				return cli.Usagef("import needs --chain FILE and --key FILE (or --key -)")
 			}
 			opID := id.Get()
 			// An upload whose key already went out continues from the
@@ -374,7 +375,7 @@ uploaded again.`,
 			if err := g.Prompter(c).Confirm("Go ahead?"); err != nil {
 				return err
 			}
-			if err := g.Record(s, "certificate-put", "certificate put "+shortID(m.ID), opID); err != nil {
+			if err := g.Record(s, "certificate-put", "certificate import "+shortID(m.ID), opID); err != nil {
 				return err
 			}
 			fmt.Fprintf(c.Err, "Operation %s\n", opID)
@@ -411,7 +412,7 @@ func certificatePut(c *cli.Context, g *globals, s *session, id string, chain, ke
 	intent, err := userauth.LoadCertificateIntent(home, client, session, id)
 	if errors.Is(err, userauth.ErrOperationMissing) {
 		if chain == nil {
-			return nil, fmt.Errorf("operation %s never sent its key; run 'sfcli certificate put' again with --id %s", id, id)
+			return nil, fmt.Errorf("operation %s never sent its key; run 'sfcli certificate import' again with --id %s", id, id)
 		}
 		intent, err = userauth.StageCertificateIntent(home, client, session, userauth.CertificateIntent{ID: id, Owner: [32]byte(s.Target.Key)})
 	}
@@ -434,7 +435,7 @@ func certificatePut(c *cli.Context, g *globals, s *session, id string, chain, ke
 		q := userauth.CertificateInput{Request: id, Recover: intent.Dispatched}
 		if !q.Recover {
 			if chain == nil {
-				return nil, fmt.Errorf("operation %s never sent its key; run 'sfcli certificate put' again with --id %s", id, id)
+				return nil, fmt.Errorf("operation %s never sent its key; run 'sfcli certificate import' again with --id %s", id, id)
 			}
 			q.Chain, q.Key = chain, key
 			if err = userauth.UpdateCertificateIntent(home, client, session, id, nil); err != nil {
@@ -452,17 +453,21 @@ func certificatePut(c *cli.Context, g *globals, s *session, id string, chain, ke
 		}
 		intent.Fact = &v
 	}
-	return g.send(c, s, change{Kind: "certificate-put", Summary: "certificate put " + shortID(intent.Fact.Metadata.ID), ID: id, Action: "put-certificate", Payload: control.CertificatePut{Certificate: *intent.Fact}})
+	return g.send(c, s, change{Kind: "certificate-put", Summary: "certificate import " + shortID(intent.Fact.Metadata.ID), ID: id, Action: "put-certificate", Payload: control.CertificatePut{Certificate: *intent.Fact}})
 }
 
 func certificateSelectCommand(g *globals, verb, short string) *cli.Command {
 	var id cli.IDFlag
+	var unlink bool
 	return &cli.Command{
 		Name:  verb,
 		Args:  "ID",
 		Short: short,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
+			if verb == "delete" {
+				fs.BoolVar(&unlink, "unlink", false, "delete a linked certificate too: its hosts move to the next best certificate, or have none")
+			}
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 1 {
@@ -484,7 +489,10 @@ func certificateSelectCommand(g *globals, verb, short string) *cli.Command {
 				for _, l := range e.Links {
 					hosts = append(hosts, l.Host+" ("+l.Family+")")
 				}
-				return fmt.Errorf("certificate %s is linked to %s; disable it first", short, strings.Join(hosts, ", "))
+				if !unlink {
+					return fmt.Errorf("certificate %s is linked to %s; pass --unlink to delete it anyway, or disable it first", short, strings.Join(hosts, ", "))
+				}
+				impact = fmt.Sprintf("Delete certificate %s and unlink %d hosts (%s). Each moves to the next best certificate, or has none and refuses HTTPS.", short, len(e.Links), strings.Join(hosts, ", "))
 			case verb == "delete" && e.DisabledAt != 0:
 				impact = fmt.Sprintf("Delete certificate %s. It was disabled; uploading the same certificate again after this gives it links again.", short)
 			case verb == "delete":
@@ -494,7 +502,8 @@ func certificateSelectCommand(g *globals, verb, short string) *cli.Command {
 			default:
 				impact = fmt.Sprintf("Disable certificate %s. Its %d links move to the next best certificate, or the hosts have none.", short, len(e.Links))
 			}
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "certificate " + verb + " " + short, Action: verb + "-certificate", Payload: control.CertificateSelection{ID: e.Metadata.ID}})
+			sel := control.CertificateSelection{ID: e.Metadata.ID, Unlink: verb == "delete" && unlink && e.State == certstore.StateLinked}
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "certificate " + verb + " " + short, Action: verb + "-certificate", Payload: sel})
 		}),
 	}
 }

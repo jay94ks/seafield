@@ -30,6 +30,13 @@ var _ = defineLocal(define(api.RaftStatusMethod, true,
 		return s.raftStatus(ctx, view, session, q.After)
 	}))
 
+// LeaderRaftStatusMethod runs the same report on the leader; followers
+// forward it there (service.go), so it always reads with quorum.
+var _ = define(api.LeaderRaftStatusMethod, true,
+	func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.RaftStatusQuery) (api.RaftStatus, string) {
+		return s.raftStatus(ctx, view, session, q.After)
+	})
+
 func (c Client) RaftStatus(ctx context.Context, peer sfcp.Peer, session access.Session) (api.RaftStatus, error) {
 	return c.RaftStatusPage(ctx, peer, session, "")
 }
@@ -40,7 +47,10 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 		return api.RaftStatus{}, "unavailable"
 	}
 	catalog, err := p.Catalog(view.State)
-	if err != nil || catalog.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), time.Now().Unix(), "", access.ManageCluster, "") != nil {
+	if err != nil {
+		return api.RaftStatus{}, "unavailable"
+	}
+	if catalog.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), time.Now().Unix(), "", access.ManageCluster, "") != nil {
 		return api.RaftStatus{}, "denied"
 	}
 	directory, err := p.Members(view.State)
@@ -83,6 +93,9 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 		}
 	}
 	remote := map[string]observability.Report{}
+	// The host fact (build version, features) is its own report, beside
+	// the consensus one; take each node's latest of both.
+	hosts := map[string]observability.Report{}
 	for _, report := range reports {
 		entry, known := directory.Entry(report.Node)
 		key, keyErr := identity.ParseKey(entry.CurrentPeer().Key)
@@ -92,6 +105,11 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 		if report.Consensus != nil && report.Cluster == p.Cluster && report.Valid() {
 			if old, exists := remote[report.Node]; !exists || old.At < report.At {
 				remote[report.Node] = report
+			}
+		}
+		if report.Host != nil && report.Cluster == p.Cluster && report.Valid() {
+			if old, exists := hosts[report.Node]; !exists || old.At < report.At {
+				hosts[report.Node] = report
 			}
 		}
 	}
@@ -106,7 +124,15 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 	}
 	for _, entry := range directory.Entries {
 		row := api.RaftNodeStatus{Node: entry.Peer.ID, Role: "pending", Stale: true, Waiting: slices.Contains(waiting, entry.Peer.ID)}
+		sameTerm := false
 		server, installed := servers[row.Node]
+		if phase, gone := directory.GonePhase(row.Node); gone && !installed {
+			// A removed server keeps its member record only. It is not
+			// waited for and its missing reports are not stale.
+			row.Role, row.Stale, row.Waiting = string(phase), false, false
+			status.Nodes = append(status.Nodes, row)
+			continue
+		}
 		if installed {
 			if server.Suffrage == raft.Voter {
 				row.Role = "follower"
@@ -117,10 +143,8 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 		if report, found := remote[row.Node]; found {
 			fact := report.Consensus
 			row.Term, row.ObservedAt = fact.Term, report.At
-			if report.Host != nil {
-				row.Version, row.Features = report.Host.Version, report.Host.Features
-			}
-			row.Stale = !observability.Fresh(report.At, now) || fact.Term != local.Term
+			sameTerm = fact.Term == local.Term
+			row.Stale = !observability.Fresh(report.At, now) || !sameTerm
 			applied := fact.AppliedIndex
 			row.AppliedIndex = &applied
 			if fact.SnapshotKnown {
@@ -138,6 +162,9 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 			if installed && server.Suffrage == raft.Voter && fact.Role == "candidate" {
 				row.Role = "candidate"
 			}
+		}
+		if report, found := hosts[row.Node]; found {
+			row.Version, row.Features = report.Host.Version, report.Host.Features
 		}
 		if row.Node == s.Engine.ObservedNodeID() {
 			row.Term, row.ObservedAt, row.Stale = local.Term, now, false
@@ -194,12 +221,19 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 						row.Lag = &lag
 					}
 				}
-				row.Stale = row.Stale || !fresh
+				row.Stale = leaderRowStale(fresh, sameTerm)
 			}
 		}
 		status.Nodes = append(status.Nodes, row)
 	}
-	status.Stale = !known || local.Role != "leader" && leaderContact == 0 || status.RespondingVoters < status.Quorum || local.Term != s.Engine.CurrentObservedTerm()
+	sameTerm := local.Term == s.Engine.CurrentObservedTerm()
+	if local.Role == "leader" {
+		status.QuorumHeld = status.RespondingVoters >= status.Quorum
+	} else {
+		status.QuorumHeld = leaderContact != 0
+	}
+	status.QuorumHeld = status.QuorumHeld && known && sameTerm
+	status.Stale = !status.QuorumHeld
 	status.Elections, status.ElectionEventsDropped = s.Engine.ElectionObservations()
 	status.ObservationStorageError = s.Engine.ObservationStorageError()
 	status.Ledger, err = p.Storage(view.State)
@@ -247,4 +281,19 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 
 func (c Client) RaftStatusPage(ctx context.Context, peer sfcp.Peer, session access.Session, after string) (api.RaftStatus, error) {
 	return call(ctx, c, peer, session, api.RaftStatusMethod, api.RaftStatusQuery{After: after})
+}
+
+// LeaderRaftStatusPage asks peer, which forwards to the leader when it is
+// a follower, for a page of the leader's raft-status.
+func (c Client) LeaderRaftStatusPage(ctx context.Context, peer sfcp.Peer, session access.Session, after string) (api.RaftStatus, error) {
+	return call(ctx, c, peer, session, api.LeaderRaftStatusMethod, api.RaftStatusQuery{After: after})
+}
+
+// leaderRowStale: on the leader, a follower row is stale only without live
+// replication contact or without a report from this term. A node reports
+// every 5 minutes while nobody watches it, longer than the report freshness
+// limit, so the report's age alone would mark a healthy follower stale; the
+// leader's contact is the stronger evidence, and APPLIED keeps its own age.
+func leaderRowStale(contactFresh, reportThisTerm bool) bool {
+	return !contactFresh || !reportThisTerm
 }

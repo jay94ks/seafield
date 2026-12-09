@@ -58,7 +58,7 @@ func (r *Runtime) openSharedVolumes(stateDir string) error {
 	// Mounts an earlier sfcd left in the FD store are served again now:
 	// running containers are waiting on them.
 	r.remoteMounts.Resume(r.ctx)
-	go r.sweepSharedVolumes()
+	r.sweepSharedVolumes()
 	return nil
 }
 
@@ -90,28 +90,21 @@ func (r *Runtime) volumeHandleKey(ready volumes.NativeReady) []byte {
 // and forgets released runner records whose consumer Raft has dropped. All
 // only follow committed state; a failed read waits.
 func (r *Runtime) sweepSharedVolumes() {
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-t.C:
-		}
+	r.goLoop("shared-volume-sweep", time.Minute, nil, loopAfterTick, func() {
 		e := r.Engine()
 		if e == nil {
-			continue
+			return
 		}
 		read := time.Now()
 		ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 		v, err := e.Read(ctx, false)
 		cancel()
 		if err != nil {
-			continue
+			return
 		}
 		books, err := r.controlPolicy.Volumes(v.State)
 		if err != nil {
-			continue
+			return
 		}
 		consumers := func(scope volumes.Scope) []volumes.Consumer {
 			s, ok := books.Volume(scope)
@@ -134,7 +127,7 @@ func (r *Runtime) sweepSharedVolumes() {
 		r.remoteMounts.ForgetGone(func(s remote.Spec) bool {
 			return !slices.Contains(consumers(s.Scope), s.Consumer)
 		})
-	}
+	})
 }
 
 // fenceGoneRunners releases the remote consumers of Volumes this node owns

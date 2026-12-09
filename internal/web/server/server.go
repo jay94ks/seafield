@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/errorpage"
 	"github.com/jay94ks/seafield/internal/web/ai"
 	"io"
 	"io/fs"
@@ -90,6 +91,8 @@ type Server struct {
 	acme          acmeRunner
 	acmeAuto      acmeAutoState
 	vpsDNS        vpsDNSState
+	dnsTree       dnsTreeState    // dns_tree_cleanup.go
+	dnsPublish    dnsPublishState // cluster_records_publish.go
 	acmeResponder acmeResponderState
 	acmeHTTP      acmeHTTPState
 	providerKeys  providerKeyCache // provider_keys.go
@@ -100,6 +103,7 @@ type Server struct {
 	backup        autoBackupState
 	aiLive        aiLive // coordinator transcripts (memory only)
 	watch         incidentWatch
+	alerts        opsAlertState
 	hooks         webhookState
 }
 
@@ -163,6 +167,9 @@ func (s *Server) Run(ctx context.Context) {
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
+	if errorpage.ServeAsset(w, r) {
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -265,7 +272,7 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 // statusOf maps a sfcd reply code to an HTTP status.
 func statusOf(code string) int {
 	switch code {
-	case "denied", "not-session-issuer", "forbidden":
+	case "denied", "not-session-issuer", "forbidden", "user-disabled", "credential-suspended", "credential-expired":
 		return http.StatusForbidden
 	case "node-shell-disabled", "node-shell-not-ready", "limit", "build-disabled":
 		return http.StatusConflict

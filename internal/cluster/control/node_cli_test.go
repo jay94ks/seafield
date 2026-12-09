@@ -49,7 +49,7 @@ func TestNodeCLICommittedPolicyRejectsIssuerForgeryAndKeepsOriginalGrant(t *test
 	_ = json.Unmarshal(raw, &change)
 	op := UserOperation{Schema: 1, Session: forged, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: "forged-policy-off", RootRevision: f.s.Object(CatalogKey).Revision, Change: change}
 	op.Signature = ed25519.Sign(f.node, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestNodeCLIRejectsRegisteredNodeKeyAsUserApproval(t *testing.T) {
 	}
 	u, _ := c.User("admin")
 	session := f.sessions["admin"]
-	session.AccountRevision = u.Revision
+	session.AccountRevision = c.AuthRevision(u)
 	session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 	approved, err := access.ApproveSession(session, f.admin)
 	if err != nil {

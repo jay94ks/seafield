@@ -19,8 +19,11 @@ import { DEFAULT_POLL_MS, usePoll } from '../lib/usePoll';
 import { fmtBytes } from '../lib/format';
 import { DeployFlow } from './DeployFlow';
 import { MoveDialog } from './VolumeMove';
+import { Pick } from '../components/Selector';
+import { NODE_KIND, nodeItems } from '../lib/pickSources';
 import { appLive, volumesLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 export interface PlaceService {
   name: string;
@@ -93,15 +96,22 @@ export function PlacementTab({ a, current, services }: { a: AppView; current?: s
                   </td>
                   <td>{r.here || <span className="muted">{tr('노드가 고름')}</span>}</td>
                   <td>
-                    <select aria-label={tr('{name} 옮길 노드', { name: r.name })} value={to[r.name] ?? r.here} disabled={!canDeploy || !!r.pinned} title={r.pinned ? tr('고정 데이터 저장소 {name}를 써서 옮길 수 없습니다', { name: r.pinned.name }) : !canDeploy ? tr('이 테넌트의 배포 권한이 필요합니다') : undefined} onChange={(e) => setTo((x) => ({ ...x, [r.name]: e.target.value }))}>
-                      {!r.here && <option value="">{tr('노드가 고름')}</option>}
-                      {nodes.map((n) => (
-                        <option key={n.id} value={n.id} disabled={n.id !== r.here && n.phase !== 'ready'}>
-                          {n.id}
-                          {n.id === r.here ? tr(' (그대로)') : n.phase === 'joining' ? tr(' (가입 대기)') : n.phase !== 'ready' ? tr(' (쓸 수 없음)') : ''}
-                        </option>
-                      ))}
-                    </select>
+                    {r.pinned || !canDeploy ? (
+                      <span className="muted" title={r.pinned ? tr('고정 데이터 저장소 {name}를 써서 옮길 수 없습니다', { name: r.pinned.name }) : tr('이 테넌트의 배포 권한이 필요합니다')}>
+                        {to[r.name] ?? r.here ?? tr('노드가 고름')}
+                      </span>
+                    ) : (
+                      <Pick
+                        kind={NODE_KIND}
+                        ariaLabel={tr('{name} 옮길 노드', { name: r.name })}
+                        items={dash.data ? nodeItems(nodes, { needReady: true, keep: r.here, tag: (n) => (n.id === r.here ? tr('그대로') : undefined) }) : undefined}
+                        loading={dash.loading}
+                        value={to[r.name] ?? r.here}
+                        onChange={(v) => setTo((x) => ({ ...x, [r.name]: v }))}
+                        none={!r.here ? tr('노드가 고름') : undefined}
+                        where={tr('배치 › {name} 옮길 노드', { name: r.name })}
+                      />
+                    )}
                   </td>
                   <td className="small">{r.single ? <span className="muted">{r.replicas} {' '}{tr('· 늘릴 수 없음 (단일 쓰기 데이터 저장소)')}</span> : r.replicas}</td>
                   <td className="small">
@@ -132,7 +142,7 @@ export function PlacementTab({ a, current, services }: { a: AppView; current?: s
           {nodes.map((n) => (
             <label key={n.id} className="row" style={{ gap: 6 }}>
               <input type="checkbox" disabled />
-              {n.id}
+              <NodeName id={n.id} />
               {n.phase === 'joining' ? tr(' (가입 대기)') : ''}
             </label>
           ))}
@@ -177,7 +187,7 @@ export function PlacementTab({ a, current, services }: { a: AppView; current?: s
               {blocked ? (
                 <div className="note er small">{tr('옮기기 전 검사를 통과하지 못해 새 버전을 올리지 않습니다. 다른 노드를 고르거나 원인을 해결한 뒤 다시 고르세요.')}</div>
               ) : (
-                <DeployFlow tenant={a.tenant} yaml={yaml} canDeploy={canDeploy} deployment={a.deployment} currentVersion={a.revision} gitWarning={!!a.cd} />
+                <DeployFlow tenant={a.tenant} yaml={yaml} canDeploy={canDeploy} deployment={a.deployment} currentVersion={a.revision} gitWarning={!!a.cd} before={current} />
               )}
             </>
           ) : null}
@@ -242,7 +252,7 @@ function RelocCheck({ tenant, app, service, node, onResult }: { tenant: string; 
         ))}
       {c.volumes.map((v) => (
         <span key={v.name} className="small" style={{ color: v.step === 'not-movable' ? 'var(--er)' : 'var(--wa)' }}>
-          {v.step === 'not-movable' ? tr('✕ 데이터 저장소 {name}({kind})는 옮길 수 없습니다', { name: v.name, kind: v.kind }) : tr('! 데이터 저장소 {name} 이동 필요 ({node} → {to})', { name: v.name, node: v.node, to: c.to })}
+          {v.step === 'not-movable' ? tr('✕ 데이터 저장소 {name}({kind})는 옮길 수 없습니다', { name: v.name, kind: v.kind }) : tr('! 데이터 저장소 {name} 이동 필요 ({node} → {to})', { name: v.name, node: nodeName(v.node), to: c.to })}
         </span>
       ))}
       {!c.ok && !bad.length && !stuck.length && <span className="small" style={{ color: 'var(--er)' }}>{tr('✕ 옮길 수 없습니다.')}</span>}

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 
@@ -97,6 +98,8 @@ type bundleMemberView struct {
 	// partition has less free than that.
 	Pending  uint64 `json:"pending,omitempty"`
 	SpaceLow bool   `json:"spaceLow,omitempty"`
+	// NameReused: missing, and the recorded disk name is another disk's now.
+	NameReused bool `json:"nameReused,omitempty"`
 }
 
 type blockDiskView struct {
@@ -168,7 +171,7 @@ func newDevicesView(d *sfc.NodeDevicesView) *devicesView {
 	for _, b := range d.Bundles {
 		row := bundleView{Name: b.Name, Backend: b.Backend, Mode: b.Mode, Size: b.Size, Device: b.Device, State: b.State, SyncPercent: b.SyncPercent, Members: []bundleMemberView{}}
 		for _, m := range b.Members {
-			row.Members = append(row.Members, bundleMemberView{Disk: m.Disk, Part: m.Part, Serial: m.Serial, WWN: m.WWN, Size: m.Size, State: m.State, Pending: m.Pending, SpaceLow: m.SpaceLow})
+			row.Members = append(row.Members, bundleMemberView{Disk: m.Disk, Part: m.Part, Serial: m.Serial, WWN: m.WWN, Size: m.Size, State: m.State, Pending: m.Pending, SpaceLow: m.SpaceLow, NameReused: m.NameReused})
 		}
 		v.Bundles = append(v.Bundles, row)
 	}
@@ -294,7 +297,10 @@ func (s *Server) handleMeshLinks(w http.ResponseWriter, r *http.Request, ws *web
 // and memory/disk totals come from the cluster-wide admin view; a tenant
 // view carries that tenant's memUsed (when reported) and containers.
 type summaryView struct {
+	// Node is the server's internal id; Name is how people refer to it
+	// and what screens show (the id when sfcd sent no name).
 	Node   string `json:"node"`
+	Name   string `json:"name"`
 	Status string `json:"status"`
 	State  string `json:"state"`
 	Ready  bool   `json:"ready"`
@@ -405,7 +411,7 @@ type failureCauseView struct {
 }
 
 func newSummaryView(n sfc.NodeSummaryView) summaryView {
-	v := summaryView{Node: n.Node, Status: n.State, State: n.State, Ready: n.Ready, Stale: n.Stale, Waiting: n.Waiting, ObservedAt: int64(n.ObservedAt / 1000),
+	v := summaryView{Node: n.Node, Name: cmp.Or(n.Name, n.Node), Status: n.State, State: n.State, Ready: n.Ready, Stale: n.Stale, Waiting: n.Waiting, ObservedAt: int64(n.ObservedAt / 1000),
 		ObserveLimitSeconds: n.ObserveLimitSeconds, CordonedBy: n.CordonedBy, CordonedAt: n.CordonedAt, Scheduling: n.Scheduling, Build: buildView{Enabled: n.Build.Enabled, Reason: n.Build.Reason}}
 	if n.State == "unready" {
 		v.Status = "degraded"

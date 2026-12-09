@@ -17,6 +17,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/workload"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
@@ -91,6 +92,10 @@ type Reservation struct {
 }
 
 func identifier(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -678,6 +683,38 @@ type Closure struct {
 // Release settles the original generation as one metadata candidate. Every
 // proof must come from the original owner, and every original pin must match.
 // It does not delete provider values or retained native volume data.
+// releaseAbandoned settles the binding of an original whose server left the
+// cluster for good (a node cleanup let it go): every secret use and volume
+// pin it holds is returned without the owner's signature. Provider values
+// and retained volume data stay; only the leases go.
+func (b Binding) releaseAbandoned(a secrets.Approvals, v map[string]volumes.State) (Reservation, error) {
+	if !validBinding(b) || a.Cluster() != b.d.Cluster {
+		return Reservation{}, ErrInputs
+	}
+	q := Reservation{Approvals: a, Volumes: copyVolumes(v)}
+	for _, g := range b.Grants() {
+		u := g.Use
+		p := secrets.UseGone{Purpose: u.Purpose, Cluster: b.d.Cluster, Realm: g.Realm, Tenant: u.Tenant, App: u.App, Deployment: u.Deployment, Consumer: g.Consumer, Generation: g.Generation, NodeKey: u.NodeKey, Selection: g.Selection, Lifetime: g.Lifetime}
+		var e error
+		q.Approvals, e = q.Approvals.ReleaseUseAbandoned(p)
+		if e != nil {
+			return Reservation{}, e
+		}
+	}
+	for _, pin := range b.d.Pins {
+		s, ok := q.Volumes[pin.Key]
+		if !ok || s.Scope() != pin.Scope {
+			return Reservation{}, ErrInputs
+		}
+		next, e := s.ReleaseAbandoned(pin.Scope, pin.Consumer)
+		if e != nil {
+			return Reservation{}, e
+		}
+		q.Volumes[pin.Key] = next
+	}
+	return q, nil
+}
+
 func (b Binding) release(a secrets.Approvals, v map[string]volumes.State, proof Closure) (Reservation, error) {
 	if !validBinding(b) || a.Cluster() != b.d.Cluster || len(proof.Secrets) != len(b.Grants()) || len(proof.Volumes) != len(b.d.Pins) {
 		return Reservation{}, ErrInputs

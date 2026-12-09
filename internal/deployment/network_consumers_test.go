@@ -65,9 +65,9 @@ func TestNetworkConsumerDemandUsesSameGraphForLocalAndRemoteIngress(t *testing.T
 func TestNetworkConsumersMultipleRoutesPreserveFixedReplicaAndDistinctLeases(t *testing.T) {
 	f, input, ctx := replicaFixture(t)
 	i := &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{
-		{ID: "web", Host: "app.test", Prefix: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"},
-		{ID: "db", Host: "app.test", Prefix: "/db", Service: "db", Network: "app", Port: 3306, HealthPath: "/"},
-		{ID: "audit", Host: "app.test", Prefix: "/audit", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"},
+		{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"},
+		{ID: "db", Host: "app.test", Path: "/db", Service: "db", Network: "app", Port: 3306, HealthPath: "/"},
+		{ID: "audit", Host: "app.test", Path: "/audit", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"},
 	}}
 	input.Sfc.Ingress = i
 	plan, err := CompileApp(input, f.c, ctx)

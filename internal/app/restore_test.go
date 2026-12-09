@@ -5,10 +5,11 @@ package app
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,11 +70,6 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	// server's endpoint is free.
 	fresh := m.nodeConfig("node-9")
 	fresh.Node.Listen = old[0].Node.Listen
-	taken := fresh
-	taken.Node.ID = "node-1"
-	if _, err = Restore(ctx, taken, b, "restore-1", time.Now()); !errors.Is(err, cluster.ErrRestorePlan) {
-		t.Fatal("restore under a backed-up name", err)
-	}
 	// Keep the plan and snapshot as the command writes them, to play back
 	// a start that stopped after storing the restored Raft snapshot.
 	record, err := bootstrap.PrepareRestore(fresh, bootstrap.Policy{Cluster: b.Manifest.Cluster, Admin: b.Manifest.Admin, TrustRoot: b.Manifest.TrustRoot, Genesis: b.Manifest.Genesis}, "restore-1")
@@ -105,6 +101,12 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The stop being modelled came right after the restored snapshot. Restore
+	// above also ran the restored node, and a clean stop snapshots the entries
+	// it committed (Engine.Close): drop those newer snapshots, or the plan
+	// rightly finds Raft state past its own and refuses ("Raft state already
+	// exists", a flake whenever the node committed before it stopped).
+	keepOnlyFirstSnapshot(t, filepath.Join(controlDir, "snapshots"))
 	// A repeated command finds the restore done, and finishes one that
 	// stopped after the restored snapshot.
 	if _, err = Restore(ctx, fresh, b, "restore-1", time.Now()); err != nil || cluster.RestorePending(fresh.Node.StateDir) {
@@ -175,4 +177,38 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	// The cluster grows the usual way.
 	m.AddMember("node-10", true)
 	m.Change(0, "grown", "create-tenant", 0, control.TenantID{ID: "grown"})
+}
+
+// keepOnlyFirstSnapshot removes every Raft snapshot in dir but the one with
+// the lowest index (directory names are term-index-milliseconds).
+func keepOnlyFirstSnapshot(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, lowest := "", uint64(0)
+	for _, entry := range entries {
+		parts := strings.Split(entry.Name(), "-")
+		if !entry.IsDir() || len(parts) != 3 {
+			continue
+		}
+		index, err := strconv.ParseUint(parts[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		if first == "" || index < lowest {
+			first, lowest = entry.Name(), index
+		}
+	}
+	if first == "" {
+		t.Fatal("no restored snapshot")
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != first && strings.Count(entry.Name(), "-") == 2 {
+			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }

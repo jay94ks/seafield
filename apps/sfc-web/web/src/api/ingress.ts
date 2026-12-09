@@ -4,8 +4,10 @@
 // 게이트웨이·분배·비우기·기록은 sfcd 관리 overlay(REQ-62~65, docs/reference/ingress-management.md 'Gateway·분배·drain 변경과 공개 이력').
 // 각 record의 revision을 expected로 보낸다(처음 0). 앱·컨테이너 세대는 바꾸지 않는다.
 // 화면이 바라는 모양: /mnt/project-files/w2/ingress-web-needs.md
+import { nodeName } from '../lib/nodeNames';
 import { ApiError, api, q } from './client';
 import type { DOp } from './dto';
+import { tr } from '../i18n';
 
 export type Gateway = 'external' | 'local';
 /** sfcd가 보여 준 공유 수신 주소 바인딩 하나 */
@@ -105,15 +107,15 @@ export interface Balance {
   groups?: Record<string, { labels?: Record<string, string>; version?: string; backends?: string[] }>;
   actual?: string;
 }
-const OP_NAME: Record<string, string> = { equals: '=', prefix: '로 시작', present: '있음' };
+const OP_NAME: Record<string, string> = { equals: '=', prefix: tr('로 시작'), present: tr('있음') };
 export function ruleText(r: BalanceRule): string {
-  const KIND: Record<BalanceRule['kind'], string> = { header: '헤더', cookie: '쿠키', query: '쿼리', method: 'HTTP 메서드', source: '출발지', percent: '나머지 요청의' };
-  if (r.kind === 'percent') return `나머지 요청의 ${r.percent ?? 0}%`;
+  const KIND: Record<BalanceRule['kind'], string> = { header: tr('헤더'), cookie: tr('쿠키'), query: tr('쿼리'), method: tr('HTTP 메서드'), source: tr('출발지'), percent: tr('나머지 요청의') };
+  if (r.kind === 'percent') return tr('나머지 요청의 {v}%', { v: r.percent ?? 0 });
   if (r.kind === 'method' || r.kind === 'source') return `${KIND[r.kind]} ${r.value ?? ''}`;
   const op = r.op ?? 'equals';
-  return op === 'present' ? `${KIND[r.kind]} ${r.name ?? ''} 있음` : op === 'prefix' ? `${KIND[r.kind]} ${r.name ?? ''}이(가) ${r.value ?? ''}로 시작` : `${KIND[r.kind]} ${r.name ?? ''} ${OP_NAME.equals} ${r.value ?? ''}`;
+  return op === 'present' ? tr('{v} {v2} 있음', { v: KIND[r.kind], v2: r.name ?? '' }) : op === 'prefix' ? tr('{v} {v2}이(가) {v3}로 시작', { v: KIND[r.kind], v2: r.name ?? '', v3: r.value ?? '' }) : `${KIND[r.kind]} ${r.name ?? ''} ${OP_NAME.equals} ${r.value ?? ''}`;
 }
-export const retryText = (n: number) => (n > 0 ? `연결 실패일 때만 다른 컨테이너로 ${n}번 (GET·HEAD만)` : '안 함');
+export const retryText = (n: number) => (n > 0 ? tr('연결 실패일 때만 다른 컨테이너로 {n}번 (GET·HEAD만)', { n: n }) : tr('안 함'));
 export interface IngressRoute {
   id: string;
   gateway: Gateway;
@@ -237,7 +239,6 @@ export interface RouteDetail {
   instance: IngressInstance;
   metrics: { rps: number; concurrent?: [number, number]; connections: [number, number]; codes: string; latency: string; proxyFailures: string; probeFailures?: number; budget?: string; windowSeconds?: number };
   errors: { at: string; status: number; method: string; path: string; task: string; reason: string; ms: number; source: string }[];
-  balanceHistory: IngressEvent[];
 }
 
 /**
@@ -254,7 +255,7 @@ export const ingressBlocks = (signal?: AbortSignal) =>
 export const blockIdOf = (opId: string) => `web-${opId.replace(/-/g, '')}`;
 // 차단 추가·연장·해제는 그 사람의 작업(op)이다. 실패·거절은 오류로 바꾸고, 결과가 불확실하면(네트워크) 같은 opId로 다시 보낸다.
 function opDone(op: DOp): DOp {
-  if (op.state === 'failed' || op.state === 'rejected') throw new ApiError(422, { code: op.errorCode || op.state, message: op.errorCode ? `작업이 ${op.state === 'rejected' ? '거절' : '실패'}했습니다 (${op.errorCode}).` : `작업이 ${op.state === 'rejected' ? '거절' : '실패'}했습니다.` });
+  if (op.state === 'failed' || op.state === 'rejected') throw new ApiError(422, { code: op.errorCode || op.state, message: op.errorCode ? tr('작업이 {v}했습니다 ({errorCode}).', { v: op.state === 'rejected' ? tr('거절') : tr('실패'), errorCode: op.errorCode }) : tr('작업이 {v}했습니다.', { v: op.state === 'rejected' ? tr('거절') : tr('실패') }) });
   return op;
 }
 /** 차단을 만들고, 차단 id(web-…)로 다시 읽어 돌려준다. 아직 목록에 없으면 잠깐 기다렸다 다시 본다. */
@@ -268,14 +269,14 @@ export async function addBlock(b: NewBlock): Promise<IngressBlock> {
     if (hit) return hit;
     await new Promise((r) => setTimeout(r, 600));
   }
-  throw new ApiError(504, { code: 'not-yet', message: '차단 요청은 받았지만 아직 목록에 보이지 않습니다. 잠시 뒤 다시 읽어 주세요.' });
+  throw new ApiError(504, { code: 'not-yet', message: tr('차단 요청은 받았지만 아직 목록에 보이지 않습니다. 잠시 뒤 다시 읽어 주세요.') });
 }
 export const extendBlock = async (id: string, opId: string, minutes: number, revision: number) => opDone((await api.put<{ op: DOp }>(`/ingress/blocks/${encodeURIComponent(id)}`, { opId, minutes, revision })).op);
 export const removeBlock = async (id: string, opId: string) => opDone((await api.del<{ op: DOp }>(`/ingress/blocks/${encodeURIComponent(id)}`, { opId })).op);
 /** 공개 변경 이력: 새것부터 8개씩, next를 after로 이어 읽는다 */
 export const ingressHistory = (signal?: AbortSignal, p: { tenant?: string; app?: string; node?: string; after?: string } = {}) =>
   api.get<{ items: IngressEvent[]; next?: string }>(`/ingress/history${q(p)}`, signal).then((r) => ({ items: r.items ?? [], next: r.next || undefined }));
-// 게이트웨이·분배 방식·비우기는 그 사람의 작업(op)이다(#174). 화면은 useMutation으로 보낸다.
+// 게이트웨이·비우기는 그 사람의 작업(op)이다(#174). 분배 가중치는 #1244부터 인그레스 트리 slot 항목에서 정한다. 화면은 useMutation으로 보낸다.
 export const gatewayPath = (node: string) => `/nodes/${encodeURIComponent(node)}/gateways`;
 /** 노드에 실제로 있는 주소(web-api 55). 응답마다 그 노드가 읽은 값이고, 닿지 못하면 [] */
 export interface LocalAddress {
@@ -295,20 +296,19 @@ export function suggestGatewayAddresses(list: LocalAddress[]): { external?: stri
     local: list.find((a) => a.scope === 'private' && !internalAddress(a))?.address,
   };
 }
-export const balancePath = (tenant: string, app: string) => `/t/${encodeURIComponent(tenant)}/apps/${encodeURIComponent(app)}/ingress/balance`;
 export const drainPath = (tenant: string, app: string) => `/t/${encodeURIComponent(tenant)}/apps/${encodeURIComponent(app)}/ingress/drain`;
 /** 앱이 여러 노드에 있으면 node로 고른다(빼면 첫 매핑). */
 export const ingressApp = (tenant: string, app: string, signal?: AbortSignal, node?: string) => api.get<RouteDetail>(`/t/${encodeURIComponent(tenant)}/apps/${encodeURIComponent(app)}/ingress${q({ node })}`, signal);
 
 /** 수신 주소(listener) 목록: 주소 · HTTP/3 · 오류 */
-export const listenerList = (g: GatewayConf) => g.listeners.map((l) => `${l.address}${l.http3 ? ' (h3)' : ''}${l.error ? ` ✗ ${l.error}` : !l.ready ? ' · 준비 안 됨' : ''}`).join(', ');
+export const listenerList = (g: GatewayConf) => g.listeners.map((l) => `${l.address}${l.http3 ? ' (h3)' : ''}${l.error ? ` ✗ ${l.error}` : !l.ready ? tr(' · 준비 안 됨') : ''}`).join(', ');
 /** 맞는 규칙 없음·출발지 거절 수(시스템 관리자에게만 온다). 없으면 빈 글 */
-export const gwCounters = (g: GatewayConf) => (g.unmatched === undefined && g.sourceRejected === undefined ? '' : `규칙 없음 ${(g.unmatched ?? 0).toLocaleString('ko-KR')} · 출발지 거절 ${(g.sourceRejected ?? 0).toLocaleString('ko-KR')}`);
-export const GW_NAME: Record<Gateway, string> = { external: '외부망', local: '로컬망' };
-export const GW_SHORT: Record<Gateway, string> = { external: '외부', local: '로컬' };
-export const RESP_NAME: Record<IngressBlock['response'], string> = { '503': '503 점검', '403': '403 거부', drop: '연결 끊기' };
-export const BALANCE_NAME: Record<Balance['method'], string> = { 'round-robin': '순환 (라운드 로빈)', 'least-request': '요청 적은 곳 먼저', hash: '같은 사용자 → 같은 컨테이너', random: '무작위 (가중치)' };
-export const BLOCK_KIND_NAME: Record<BlockKind, string> = { route: '경로', host: '도메인', task: '컨테이너', app: '앱', source: '출발지', node: '노드', tenant: '테넌트', gateway: '게이트웨이' };
+export const gwCounters = (g: GatewayConf) => (g.unmatched === undefined && g.sourceRejected === undefined ? '' : tr('규칙 없음 {v} · 출발지 거절 {v2}', { v: (g.unmatched ?? 0).toLocaleString('ko-KR'), v2: (g.sourceRejected ?? 0).toLocaleString('ko-KR') }));
+export const GW_NAME: Record<Gateway, string> = { external: tr('외부망'), local: tr('로컬망') };
+export const GW_SHORT: Record<Gateway, string> = { external: tr('외부'), local: tr('로컬') };
+export const RESP_NAME: Record<IngressBlock['response'], string> = { '503': tr('503 점검'), '403': tr('403 거부'), drop: tr('연결 끊기') };
+export const BALANCE_NAME: Record<Balance['method'], string> = { 'round-robin': tr('순환 (라운드 로빈)'), 'least-request': tr('요청 적은 곳 먼저'), hash: tr('같은 사용자 → 같은 컨테이너'), random: tr('무작위 (가중치)') };
+export const BLOCK_KIND_NAME: Record<BlockKind, string> = { route: tr('경로'), host: tr('도메인'), task: tr('컨테이너'), app: tr('앱'), source: tr('출발지'), node: tr('노드'), tenant: tr('테넌트'), gateway: tr('게이트웨이') };
 /** 0.0.0.0/0, ::/0 같은 모든 출발지 */
 export const allSources = (s: string) => /^(0\.0\.0\.0\/0|::\/0)$/.test(s.trim());
 export const CIDR_RE = /^(\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?|[0-9a-f:]+(\/\d{1,3})?)$/i;
@@ -317,19 +317,19 @@ export function scopeText(s: BlockScope): string {
     case 'route':
       return `${s.host ?? ''} ${s.prefix ?? '/'}`;
     case 'host':
-      return `${s.host} 전체`;
+      return tr('{host} 전체', { host: s.host });
     case 'task':
-      return `컨테이너 ${s.task}${s.node ? ` @ ${s.node}` : ''}`;
+      return tr('컨테이너 {task}{v}', { task: s.task, v: s.node ? ` @ ${nodeName(s.node)}` : '' });
     case 'app':
-      return `${s.tenant}/${s.app} 전체`;
+      return tr('{tenant}/{app} 전체', { tenant: s.tenant, app: s.app });
     case 'source':
-      return `출발지 ${(s.sources ?? []).join(', ')}${s.app ? ` → ${s.app}` : ''}`;
+      return tr('출발지 {v}{v2}', { v: (s.sources ?? []).join(', '), v2: s.app ? ` → ${s.app}` : '' });
     case 'node':
-      return `노드 ${s.node}${s.gateway && s.gateway !== 'all' ? ` ${GW_NAME[s.gateway]}` : ''}`;
+      return tr('노드 {node}{v}', { node: nodeName(s.node), v: s.gateway && s.gateway !== 'all' ? ` ${GW_NAME[s.gateway]}` : '' });
     case 'tenant':
-      return `테넌트 ${s.tenant}`;
+      return tr('테넌트 {tenant}', { tenant: s.tenant });
     case 'gateway':
-      return `${s.gateway && s.gateway !== 'all' ? GW_NAME[s.gateway] : '모든'} 게이트웨이`;
+      return s.gateway && s.gateway !== 'all' ? tr('{v} 게이트웨이', { v: GW_NAME[s.gateway] }) : tr('모든 게이트웨이');
   }
 }
 
@@ -348,7 +348,7 @@ export function domainServers(v: IngressView, domain: string): { nodes: IngressN
 /** 노드 → 그 노드 외부망이 받는 호스트가 속한 도메인 */
 export const nodeDomains = (v: IngressView, node: string, domains: string[]) => domains.filter((d) => v.instances.some((i) => i.node === node && i.routes.some((r) => r.gateway === 'external' && inDomain(r.host, d))));
 /** 인그레스가 켜진 노드의 상태 글 */
-export const nodeIngressState = (n: IngressNode): ['ok' | 'wa' | 'er' | 'un', string] => (n.isolated ? ['wa', '격리됨 · DNS에서 뺌'] : !n.module ? ['un', '인그레스 꺼짐'] : n.external?.state === 'error' ? ['er', '오류'] : n.external?.state === 'listening' ? ['ok', '수신 중'] : ['un', '외부망 꺼짐']);
+export const nodeIngressState = (n: IngressNode): ['ok' | 'wa' | 'er' | 'un', string] => (n.isolated ? ['wa', tr('격리됨 · DNS에서 뺌')] : !n.module ? ['un', tr('인그레스 꺼짐')] : n.external?.state === 'error' ? ['er', tr('오류')] : n.external?.state === 'listening' ? ['ok', tr('수신 중')] : ['un', tr('외부망 꺼짐')]);
 /** 404·405면 데몬에 아직 없는 조회 */
 export const ingressMissing = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 405);
 
@@ -366,17 +366,3 @@ export const hasRouteCert = (r: CertOf) => !!r.certificates?.length;
 /** 경로 규칙 인증서의 오류(인증서 없음 등) */
 export const routeCertError = (r: CertOf) => r.certificates?.find((c) => c.error)?.error;
 
-/** 클러스터 앱(sfc-web) 경로 설정 (PR #614 · docs/reference/web-api/47). 시스템 관리자만, /ingress 매핑 목록에는 없다 */
-export interface ClusterAppRoutes {
-  app: string;
-  /** 다음 변경의 expected. 0 = 한 번도 정하지 않음 */
-  revision: number;
-  removed: boolean;
-  /** 모든 route를 여는 노드(#910: route 파일의 route는 모두 같은 node) */
-  node?: string;
-  routes: { id?: string; host: string; prefix?: string; gateway: 'local' | 'external' }[];
-  /** 고쳐서 다시 보낼 route 파일 원문. 한 번도 정하지 않았으면 없다 */
-  file?: string;
-}
-export const clusterAppRoutesPath = (app = 'web') => `/cluster-apps/${encodeURIComponent(app)}/routes`;
-export const clusterAppRoutes = (signal?: AbortSignal, app = 'web') => api.get<ClusterAppRoutes>(clusterAppRoutesPath(app), signal).then((r) => ({ ...r, routes: r.routes ?? [] }));

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { usePhone } from '../lib/viewport';
 import { MNotifications } from '../mobile/MHome';
 import { Link, Navigate } from 'react-router-dom';
-import { markAllNotificationsRead, markNotificationRead, notifications, notifyPrefs, putNotifyPrefs } from '../api/endpoints';
+import { deleteNotification, deleteReadNotifications, markAllNotificationsRead, markNotificationRead, notifications, notifyPrefs, putNotifyPrefs } from '../api/endpoints';
 import type { DNotifyPrefs } from '../api/dto';
 import type { NotificationView } from '../api/types';
 import { useSession } from '../auth/session';
@@ -16,26 +16,33 @@ import { Refresh } from '../components/Refresh';
 import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { fmtTime } from '../lib/format';
 import { notificationsLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
 
 const SEVERITY: Record<NotificationView['severity'], Tone> = { info: 'tag', warning: 'wa', error: 'er' };
 /** 데몬이 만드는 알림 종류. 모르는 종류는 이름 그대로 보인다. */
 export const KIND_LABEL: Record<string, string> = {
-  'op-failed': '작업 실패',
-  'op-unknown': '결과 불명',
-  'deploy-done': '배포 완료',
+  'op-failed': tr('작업 실패'),
+  'op-unknown': tr('결과 불명'),
+  'deploy-done': tr('배포 완료'),
+  'provider-token': tr('공급자 키 만료'),
+  'ops-alert': tr('운영 경보'),
+  certificate: tr('인증서'),
 };
 const kindLabel = (k: string) => KIND_LABEL[k] ?? k;
 
 /** 휴대폰 '알림 받는 방법' 줄의 이름·설명 (UI-M11 ②). 데몬이 주는 종류만 줄로 만든다 */
 const KIND_ROW: Record<string, [string, string?]> = {
-  'op-failed': ['작업 실패', '내 작업만'],
-  'op-unknown': ['작업 결과 불명', '내 작업만'],
-  'deploy-done': ['배포 완료'],
-  incident: ['사건 · 내 테넌트', '보통 이상'],
-  'cd-result': ['자동 배포 결과', '실패만'],
-  ingress: ['인그레스 차단·장애'],
-  'cert-expiry': ['인증서 만료', '14일 전부터'],
-  'webhook-failed': ['웹훅 전송 실패'],
+  'op-failed': [tr('작업 실패'), tr('내 작업만')],
+  'op-unknown': [tr('작업 결과 불명'), tr('내 작업만')],
+  'deploy-done': [tr('배포 완료')],
+  incident: [tr('사건 · 내 테넌트'), tr('보통 이상')],
+  'cd-result': [tr('자동 배포 결과'), tr('실패만')],
+  ingress: [tr('인그레스 차단·장애')],
+  'cert-expiry': [tr('인증서 만료'), tr('14일 전부터')],
+  'webhook-failed': [tr('웹훅 전송 실패')],
+  'provider-token': [tr('공급자 키 만료'), tr('설정 › 외부 공급자')],
+  'ops-alert': [tr('운영 경보'), tr('노드 끊김 · 합의 · 디스크·메모리 부족. 꺼도 경보를 못 받는 상태는 알립니다')],
+  certificate: [tr('인증서 경보'), tr('route에 쓰는 인증서 만료 임박·만료')],
 };
 
 /** 휴대폰 알림 받는 방법 (UI-M11 ②): 켜고 끄기 줄, 바꾸면 바로 저장하고 실패하면 되돌린다 */
@@ -45,7 +52,7 @@ export function MNotifyPrefs() {
   const q = usePoll((s) => notifyPrefs(s), []);
   const [cur, setCur] = useState<DNotifyPrefs>();
   const [busy, setBusy] = useState(false);
-  useMobileTop({ title: '알림 받는 방법', sub: '계정' }, []);
+  useMobileTop({ title: tr('알림 받는 방법'), sub: tr('계정') }, []);
   const prefs = cur ?? q.data?.prefs;
   const kinds = [...new Set([...(q.data?.kinds ?? Object.keys(KIND_LABEL)), ...(prefs?.mutedKinds ?? [])])];
   const save = async (next: DNotifyPrefs) => {
@@ -57,7 +64,7 @@ export function MNotifyPrefs() {
       setCur(r.prefs);
     } catch (e) {
       setCur(prev);
-      toast(`저장하지 못해 되돌렸습니다: ${errorText(e).message}`, 'er');
+      toast(tr('저장하지 못해 되돌렸습니다: {message}', { message: errorText(e).message }), 'er');
     } finally {
       setBusy(false);
     }
@@ -72,7 +79,7 @@ export function MNotifyPrefs() {
   const browser = async () => {
     if (!prefs) return;
     if (!prefs.browser && perm === 'default') await Notification.requestPermission();
-    if (!prefs.browser && typeof Notification !== 'undefined' && Notification.permission !== 'granted') return toast('브라우저가 알림을 막아 두었습니다. 브라우저 설정에서 허용해 주세요.', 'er');
+    if (!prefs.browser && typeof Notification !== 'undefined' && Notification.permission !== 'granted') return toast(tr('브라우저가 알림을 막아 두었습니다. 브라우저 설정에서 허용해 주세요.'), 'er');
     await save({ ...prefs, browser: !prefs.browser });
   };
   const row = (key: string, name: string, sub: string | undefined, on: boolean, onClick?: () => void) => (
@@ -85,12 +92,12 @@ export function MNotifyPrefs() {
     </button>
   );
   return (
-    <Load q={q} what="알림 설정을 읽지 못했습니다">
+    <Load q={q} what={tr('알림 설정을 읽지 못했습니다')}>
       {() =>
         prefs && (
           <>
             <div className="mc" style={{ gap: 0, paddingTop: 0, paddingBottom: 0 }}>
-              {row('approval', '승인 대기', '장애 대응 · 자동 배포 · 끌 수 없음', true)}
+              {row('approval', tr('승인 대기'), tr('장애 대응 · 자동 배포 · 끌 수 없음'), true)}
               {kinds.map((k) => {
                 const [name, sub] = KIND_ROW[k] ?? [KIND_LABEL[k] ?? k];
                 return row(k, name, sub, !(prefs.mutedKinds ?? []).includes(k), () => void save({ ...prefs, mutedKinds: flip(prefs.mutedKinds, k) }));
@@ -99,7 +106,7 @@ export function MNotifyPrefs() {
             {session.tenants.length > 1 && (
               <>
                 <div className="m-sec">
-                  <span>받을 테넌트</span>
+                  <span>{tr('받을 테넌트')}</span>
                 </div>
                 <div className="mc" style={{ gap: 0, paddingTop: 0, paddingBottom: 0 }}>
                   {session.tenants.map((t) => row(`t-${t.id}`, t.id, undefined, !(prefs.mutedTenants ?? []).includes(t.id), () => void save({ ...prefs, mutedTenants: flip(prefs.mutedTenants, t.id) })))}
@@ -107,10 +114,10 @@ export function MNotifyPrefs() {
               </>
             )}
             <button type="button" className="mbtn" disabled={busy || perm === 'unsupported'} onClick={() => void browser()}>
-              {prefs.browser ? '브라우저 알림 끄기 (이 브라우저)' : '브라우저 알림 켜기 (이 브라우저)'}
+              {prefs.browser ? tr('브라우저 알림 끄기 (이 브라우저)') : tr('브라우저 알림 켜기 (이 브라우저)')}
             </button>
-            {perm === 'denied' && <span className="muted small">이 브라우저에서 알림을 막아 두었습니다.</span>}
-            <div className="bn warn">휴대폰은 브라우저를 내리거나 화면이 꺼지면 브라우저 알림이 오지 않습니다 (웹 푸시 아님). 놓치면 안 되는 알림은 웹훅(장애 대응 › 웹훅)으로 팀 채널에 보내세요.</div>
+            {perm === 'denied' && <span className="muted small">{tr('이 브라우저에서 알림을 막아 두었습니다.')}</span>}
+            <div className="bn warn">{tr('휴대폰은 브라우저를 내리거나 화면이 꺼지면 브라우저 알림이 오지 않습니다 (웹 푸시 아님). 놓치면 안 되는 알림은 웹훅(장애 대응 › 웹훅)으로 팀 채널에 보내세요.')}</div>
           </>
         )
       }
@@ -143,31 +150,36 @@ function DesktopNotifications() {
   return (
     <>
       <PageHeader
-        title="알림"
+        title={tr('알림')}
         ids="UI-C0"
         actions={
           <>
             <Refresh q={q} />
             <button type="button" className="btn" disabled={!q.data?.unread} onClick={() => void act(markAllNotificationsRead)}>
-              모두 읽음
+              
+              {tr('모두 읽음')}
+            </button>
+            <button type="button" className="btn" disabled={!q.data?.items.some((n) => n.read)} onClick={() => void act(deleteReadNotifications)}>
+              
+              {tr('확인한 것 모두 삭제')}
             </button>
           </>
         }
       />
-      <HelpBox terms="결과 불명 작업 (unknown operation)">
-        <b>이 화면은</b> 내가 해야 할 일과 최근 일어난 일을 모아 봅니다. 할 일은 위에 둡니다. 알림은 90일 동안 남고, 원래 기록은 작업 기록에 있습니다.
+      <HelpBox terms={tr('결과 불명 작업 (unknown operation)')}>
+        <b>{tr('이 화면은')}</b>  {tr('내가 해야 할 일과 최근 일어난 일을 모아 봅니다. 할 일은 위에 둡니다. 확인한 알림은 7일 뒤 지워지고(웹 앱 설정에서 바꿈), 확인하지 않은 알림은 사용자마다 1,000개까지 남습니다(넘으면 오래된 것부터 지움). 삭제를 누르면 바로 지워집니다. 원래 기록은 작업 기록에 있습니다.')}
       </HelpBox>
-      {error !== undefined && <ErrorBand error={error} what="알림을 바꾸지 못했습니다" />}
+      {error !== undefined && <ErrorBand error={error} what={tr('알림을 바꾸지 못했습니다')} />}
       <Card
-        title={`알림${q.data ? ` · 읽지 않음 ${q.data.unread}건` : ''}`}
+        title={tr('알림{v}', { v: q.data ? tr(' · 읽지 않음 {unread}건', { unread: q.data.unread }) : '' })}
         actions={
           <Segmented
-            label="보기"
+            label={tr('보기')}
             value={filter}
             onChange={setFilter}
             options={[
-              ['all', '전체'],
-              ['unread', '읽지 않음'],
+              ['all', tr('전체')],
+              ['unread', tr('읽지 않음')],
             ]}
           />
         }
@@ -175,7 +187,7 @@ function DesktopNotifications() {
         <Load q={q}>
           {(d) =>
             d.items.length === 0 ? (
-              <Empty kind={filter === 'unread' ? 'filtered' : 'first'} title={filter === 'unread' ? '읽지 않은 알림이 없습니다' : '알림이 없습니다'} />
+              <Empty kind={filter === 'unread' ? 'filtered' : 'first'} title={filter === 'unread' ? tr('읽지 않은 알림이 없습니다') : tr('알림이 없습니다')} />
             ) : (
               <div className="table-wrap">
                 <table className="tbl">
@@ -189,7 +201,7 @@ function DesktopNotifications() {
                             {n.todo && !n.read && (
                               <>
                                 {' '}
-                                <Badge tone="wa">할 일</Badge>
+                                <Badge tone="wa">{tr('할 일')}</Badge>
                               </>
                             )}
                           </td>
@@ -200,7 +212,7 @@ function DesktopNotifications() {
                           <td className="wrap">
                             {n.link ? (
                               <Link to={n.link} onClick={() => !n.read && void markNotificationRead(n.id).catch(() => undefined)}>
-                                {n.text || '열기'}
+                                {n.text || tr('열기')}
                               </Link>
                             ) : (
                               n.text
@@ -209,12 +221,17 @@ function DesktopNotifications() {
                           <td className="muted" style={{ width: 90 }}>
                             {fmtTime(n.at)}
                           </td>
-                          <td style={{ width: 80 }}>
+                          <td style={{ width: 130, whiteSpace: 'nowrap' }}>
                             {!n.read && (
                               <button type="button" className="btn sm" onClick={() => void act(() => markNotificationRead(n.id))}>
-                                읽음
+                                
+                                {tr('읽음')}
                               </button>
-                            )}
+                            )}{' '}
+                            <button type="button" className="btn sm" onClick={() => void act(() => deleteNotification(n.id))}>
+                              
+                              {tr('삭제')}
+                            </button>
                           </td>
                         </tr>
                       ))}
@@ -273,12 +290,12 @@ export function PrefsCard() {
   const denied = typeof Notification === 'undefined' || Notification.permission === 'denied';
   return (
     <Card
-      title="알림 받기 설정"
+      title={tr('알림 받기 설정')}
       actions={
         <>
-          {saved && <span className="muted small">저장했습니다</span>}
+          {saved && <span className="muted small">{tr('저장했습니다')}</span>}
           <button type="button" className="btn primary" disabled={!draft || saving} onClick={() => void save()}>
-            {saving ? '저장 중…' : '저장'}
+            {saving ? tr('저장 중…') : tr('저장')}
           </button>
         </>
       }
@@ -287,12 +304,13 @@ export function PrefsCard() {
         {() =>
           cur && (
             <div className="form">
-              {error !== undefined && <ErrorBand error={error} what="설정을 저장하지 못했습니다" />}
+              {error !== undefined && <ErrorBand error={error} what={tr('설정을 저장하지 못했습니다')} />}
               <p className="muted small" style={{ margin: 0 }}>
-                끈 종류와 테넌트의 알림은 앞으로 만들지 않습니다. 이미 온 알림은 그대로 둡니다.
+                
+                {tr('끈 종류와 테넌트의 알림은 앞으로 만들지 않습니다. 이미 온 알림은 그대로 둡니다.')}
               </p>
               <fieldset className="row">
-                <legend>받을 종류</legend>
+                <legend>{tr('받을 종류')}</legend>
                 {kinds.map((k) => (
                   <label key={k} className="row small">
                     <input type="checkbox" checked={!(cur.mutedKinds ?? []).includes(k)} onChange={(e) => change({ mutedKinds: toggle(cur.mutedKinds, k, e.target.checked) })} />
@@ -302,7 +320,7 @@ export function PrefsCard() {
               </fieldset>
               {tenants.length > 0 && (
                 <fieldset className="row">
-                  <legend>받을 테넌트</legend>
+                  <legend>{tr('받을 테넌트')}</legend>
                   {tenants.map((t) => (
                     <label key={t} className="row small">
                       <input type="checkbox" checked={!(cur.mutedTenants ?? []).includes(t)} onChange={(e) => change({ mutedTenants: toggle(cur.mutedTenants, t, e.target.checked) })} />
@@ -313,8 +331,9 @@ export function PrefsCard() {
               )}
               <label className="row small">
                 <input type="checkbox" checked={cur.browser} disabled={denied && !cur.browser} onChange={(e) => void askBrowser(e.target.checked)} />
-                이 탭이 열려 있을 때 브라우저 알림 띄우기
-                {denied && <span className="muted">(브라우저에서 알림을 막아 두었습니다)</span>}
+                
+                {tr('이 탭이 열려 있을 때 브라우저 알림 띄우기')}
+                {denied && <span className="muted">{tr('(브라우저에서 알림을 막아 두었습니다)')}</span>}
               </label>
             </div>
           )

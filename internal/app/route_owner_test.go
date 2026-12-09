@@ -212,7 +212,7 @@ func TestRouteOwnerRejectsChangedNonceDependencySubmissionAndFailedStore(t *test
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := runtime.saveRouteOwner(record, ref); err == nil || !runtime.routeStoreFailed {
+	if err := runtime.saveRouteOwner(record, ref); err == nil || !runtime.routes.storeFailed {
 		t.Fatal("write failure left route owner publishable")
 	}
 	if gate.view.Load() != nil {

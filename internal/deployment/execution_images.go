@@ -143,6 +143,9 @@ func (e Execution) ResolveImages(expected uint64, images []ImageResolution) (Exe
 		return e, err
 	}
 	next.d.Images = slices.Clone(images)
+	// A held deploy's previous execution is only needed to plan again
+	// (Inventory.ResolveDeployImages), which reads it from e.
+	next.d.TagHold = nil
 	return next, nil
 }
 
@@ -160,6 +163,9 @@ func validImages(tags []string, images []ImageResolution) bool {
 
 // imagesReady holds back a task step until the deploy has resolved its tag.
 func (e Execution) imagesReady(i int) bool {
+	if e.d.TagHold != nil && e.d.Images == nil {
+		return false
+	}
 	_, image := stepImage(e.d.Plan.Steps[i])
 	return !image || e.d.Images != nil
 }
@@ -191,6 +197,28 @@ func (e Execution) TagAllows(tag, digest string) bool {
 		return r.Digest == digest
 	}
 	return LocalCopyAllowed(r.Code) && strings.Contains(digest, "@sha256:") && repository(digest) == repository(ref)
+}
+
+// TaskImageAllowed is the image rule for a Task's own container: this
+// deploy's resolution of tag, or an image of tag's repository that an earlier
+// deploy made the container from (a kept Task whose tag moved since). The
+// registry permit for a restart uses it like MatchesTaskRecipe does.
+func (e Execution) TaskImageAllowed(tag, digest string) bool {
+	return e.recipeImageAllowed(tag, digest)
+}
+
+// recipeImageAllowed is MatchesTaskRecipe's image rule for a container made
+// from tag with digest: this deploy's resolution (TagAllows), or an image of
+// the same repository that an earlier deploy made the container from.
+func (e Execution) recipeImageAllowed(tag, digest string) bool {
+	return e.TagAllows(tag, digest) || tagInstance(tag, digest)
+}
+
+// tagInstance reports whether digest (repo@sha256:…) is an image of tag's
+// repository: what a container made from tag by an earlier deploy runs.
+func tagInstance(tag, digest string) bool {
+	ref, ok := TagReference(tag)
+	return ok && strings.Contains(digest, "@sha256:") && repository(digest) == repository(ref)
 }
 
 // TaskImage is the image a Task's container is made from when its service

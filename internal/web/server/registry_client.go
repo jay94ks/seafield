@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -46,6 +49,10 @@ type regClient struct {
 	repo  string
 	scope string
 	hc    *http.Client
+	log   *slog.Logger
+	// bound: the registry listens on one address of its own, not on the
+	// owner's SystemAddress.
+	bound bool
 	// login asks sfcd for a credential: username and secret (cleared by
 	// the caller after use).
 	login func(ctx context.Context) (string, []byte, error)
@@ -81,6 +88,10 @@ func (s *Server) registryClient(ctx context.Context, ws *webSession, tenant, id,
 		}
 		return ws.user.Username, cred.Credential, nil
 	}
+	// Where the owner listens, as sfcd reaches it (tech lead 2026-12-01:
+	// the owner's SystemAddress over sfc-system, not the authority's DNS
+	// name, which sfc-web may not resolve or reach).
+	dial, bound := s.registryDialAddress(ctx, ws, tenant, id)
 	// The first credential also tells the address.
 	user, secret, err := login(ctx)
 	if err != nil {
@@ -94,8 +105,9 @@ func (s *Server) registryClient(ctx context.Context, ws *webSession, tenant, id,
 	if rt == nil {
 		rt = http.DefaultTransport
 	}
-	c := &regClient{base: scheme + "://" + authority, repo: repo, scope: "repository:" + repo + ":" + strings.Join(actions, ","),
-		hc: &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, login: login}
+	rt = dialAt(rt, authority, dial)
+	c := &regClient{bound: bound && dial != "", base: scheme + "://" + authority, repo: repo, scope: "repository:" + repo + ":" + strings.Join(actions, ","),
+		hc: &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, log: s.log, login: login}
 	err = c.authenticate(ctx, user, secret)
 	clear(secret)
 	if err != nil {
@@ -111,7 +123,7 @@ func (c *regClient) authenticate(ctx context.Context, user string, secret []byte
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v2/", nil)
 	res, err := c.hc.Do(req)
 	if err != nil {
-		return registryUnreachable(err)
+		return c.unreachable(err)
 	}
 	res.Body.Close()
 	if res.StatusCode == http.StatusOK {
@@ -138,7 +150,7 @@ func (c *regClient) authenticate(ctx context.Context, user string, secret []byte
 	req.SetBasicAuth(user, string(secret))
 	res, err = c.hc.Do(req)
 	if err != nil {
-		return registryUnreachable(err)
+		return c.unreachable(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -212,7 +224,7 @@ func (c *regClient) do(ctx context.Context, method, rawURL string, hdr http.Head
 		c.mu.Unlock()
 		res, err := c.hc.Do(req)
 		if err != nil {
-			return nil, registryUnreachable(err)
+			return nil, c.unreachable(err)
 		}
 		if res.StatusCode != http.StatusUnauthorized || attempt > 0 {
 			return res, nil
@@ -242,6 +254,115 @@ func statusError(res *http.Response, what string) error {
 		return &httpErr{http.StatusNotFound, "not-found", "no such " + what}
 	}
 	return &httpErr{http.StatusBadGateway, "registry", what + ": the registry answered " + res.Status}
+}
+
+// unreachable logs why the registry could not be reached (the dial error
+// names the address; no credential is in it) and answers 502.
+func (c *regClient) unreachable(err error) error {
+	if c.log != nil && !errors.Is(err, context.Canceled) {
+		c.log.Warn("registry unreachable", "base", c.base, "bound", c.bound, "err", err)
+	}
+	if c.bound && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return &httpErr{http.StatusBadGateway, "registry-not-on-system-address", "the registry listens on its own address, not on its node's system address, and the web cannot reach it there"}
+	}
+	return registryUnreachable(err)
+}
+
+// dialAt sends rt's connections for authority to dial instead (an
+// *http.Transport only; others, such as tests' rewriting transports, are
+// kept). TLS still verifies the authority name.
+func dialAt(rt http.RoundTripper, authority, dial string) http.RoundTripper {
+	t, ok := rt.(*http.Transport)
+	if !ok || dial == "" {
+		return rt
+	}
+	target := authorityHostPort(authority)
+	t = t.Clone()
+	var d net.Dialer
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == target {
+			addr = dial
+		}
+		return d.DialContext(ctx, network, addr)
+	}
+	return t
+}
+
+// authorityHostPort is the authority as a dial target (port 443 by
+// default), as registryclient dials it.
+func authorityHostPort(authority string) string {
+	if _, _, err := net.SplitHostPort(authority); err == nil {
+		return authority
+	}
+	return net.JoinHostPort(strings.Trim(authority, "[]"), "443")
+}
+
+// registryDialAddress is where registry id's owner listens: its own
+// listen address when it binds one, else the owner node's SystemAddress
+// with the listen port (sfcd's managedRegistryAddress, over sfc-system).
+// "" when it cannot be told; the client then dials the authority.
+func (s *Server) registryDialAddress(ctx context.Context, ws *webSession, tenant, id string) (addr string, bound bool) {
+	var spec *registry.Specification
+	_ = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		after := ""
+		for range ingressMaxPages {
+			p, err := c.Registries(ctx, tenant, after)
+			if err != nil {
+				return err
+			}
+			for i := range p.Items {
+				if p.Items[i].Spec.ID == id && !p.Items[i].Deleted {
+					spec = &p.Items[i].Spec
+					return nil
+				}
+			}
+			if after = p.Next; after == "" {
+				return nil
+			}
+		}
+		return nil
+	})
+	if spec == nil {
+		return "", false
+	}
+	listen, err := netip.ParseAddrPort(spec.Address)
+	if err != nil {
+		return "", false
+	}
+	if !listen.Addr().IsUnspecified() {
+		return listen.String(), true
+	}
+	sys := s.systemAddress(ctx, ws, spec.Node)
+	if !sys.IsValid() {
+		return "", false
+	}
+	return netip.AddrPortFrom(sys, listen.Port()).String(), false
+}
+
+// systemAddress is node's SystemAddress. A tenant user may not read the
+// member list; the address (only) then comes from the watcher's session.
+func (s *Server) systemAddress(ctx context.Context, ws *webSession, node string) netip.Addr {
+	find := func(ws *webSession) (netip.Addr, error) {
+		var out netip.Addr
+		err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+			return eachMember(ctx, c, func(m memberView, _ sfc.MembersPage) bool {
+				if m.ID == node {
+					out, _ = netip.ParseAddr(m.SystemAddress)
+					return false
+				}
+				return true
+			})
+		})
+		return out, err
+	}
+	a, err := find(ws)
+	if err == nil {
+		return a
+	}
+	if w, werr := s.watchSession(ctx); werr == nil {
+		a, _ = find(w)
+	}
+	return a
 }
 
 func registryUnreachable(err error) error {

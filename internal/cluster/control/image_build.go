@@ -209,8 +209,14 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 			return nil, state.Invalid
 		}
 		v, ok := b.Version(q.Tenant, q.ID)
-		if !ok || v.Deleted || v.Number != op.Change.Expected || b.VersionUsed(q.Tenant, q.ID) {
+		if !ok || v.Deleted {
+			return state.Refuse("no such build version")
+		}
+		if v.Number != op.Change.Expected {
 			return nil, state.ConditionFailed
+		}
+		if b.VersionUsed(q.Tenant, q.ID) {
+			return state.Refuse("the build version is in use")
 		}
 		v.Deleted, v.DeletedBy = true, &op
 		if !put("version", q.Tenant, buildVersionName(q.ID), v) {
@@ -236,22 +242,22 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 		}
 		if op.Change.Action == "delete-image-build-policy" {
 			if !found || r.Deleted {
-				return nil, state.ConditionFailed
+				return state.Refuse("no build policy for the tenant")
 			}
 			for _, ctx := range b.Contexts {
 				if ctx.Spec.Tenant == tenant && !ctx.Deleted {
-					return nil, state.ConditionFailed
+					return state.Refuse("a build context of the tenant remains")
 				}
 			}
 			for _, u := range b.Uploads {
 				if u.Scope.Tenant == tenant && !u.Closed {
-					return nil, state.ConditionFailed
+					return state.Refuse("a build upload of the tenant is open")
 				}
 			}
 			r.Deleted = true
 		} else {
 			if b.storedBytes(tenant) > spec.CacheBytes {
-				return nil, state.ConditionFailed
+				return state.Refuse("the tenant's stored build data exceeds the cache size")
 			}
 			if _, err := c.CheckImageRefTrust(tenant, spec.BuilderImage); err != nil {
 				return nil, state.Forbidden
@@ -262,7 +268,7 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 			}
 			entry, ok := registries.Entry(tenant, spec.Registry)
 			if !ok || entry.Deleted {
-				return nil, state.ConditionFailed
+				return state.Refuse("the build registry is not recorded")
 			}
 			for _, n := range spec.Nodes {
 				if p.buildRootCurrent(s, c, op.Session, op.At, tenant, n.Root) != nil {
@@ -296,29 +302,29 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 		}
 		if op.Change.Action == "delete-build-context" {
 			if !found || r.Deleted {
-				return nil, state.ConditionFailed
+				return state.Refuse("no such build context")
 			}
 			if r.DataGeneration == 0 {
 				r.DataGeneration = r.Revision
 			}
 			for _, u := range b.Uploads {
 				if u.Scope.Tenant == selection.Tenant && u.Scope.Context == selection.ID && !u.Closed {
-					return nil, state.ConditionFailed
+					return state.Refuse("a build upload of the context is open")
 				}
 			}
 			for _, v := range b.Versions {
 				if v.Tenant == selection.Tenant && v.Context == selection.ID && !v.Deleted {
-					return nil, state.ConditionFailed
+					return state.Refuse("a build version of the context remains")
 				}
 			}
 			r.Deleted = true
 		} else {
 			policy, ok := b.Policy(q.Spec.Tenant)
 			if !ok || policy.Deleted || !q.Spec.Under(policy.Spec) || p.buildRootCurrent(s, c, op.Session, op.At, q.Spec.Tenant, q.Spec.Root) != nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the context is not under the tenant's build policy or its root is not current")
 			}
 			if found && (r.Spec.Root != q.Spec.Root || r.Spec.Kind != q.Spec.Kind) {
-				return nil, state.ConditionFailed
+				return state.Refuse("the context's root or kind cannot change")
 			}
 			if !found || r.Deleted {
 				r.DataGeneration = r.Revision + 1
@@ -356,7 +362,7 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 		context, ok := b.Context(q.Tenant, q.Context)
 		policy, hasPolicy := b.Policy(q.Tenant)
 		if !ok || context.Deleted || context.Spec.Kind != "upload" || !hasPolicy || policy.Deleted || !context.Spec.Under(policy.Spec) || p.buildRootCurrent(s, c, op.Session, op.At, q.Tenant, context.Spec.Root) != nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("the build context does not take uploads or its root is not current")
 		}
 		active := 0
 		for _, u := range b.Uploads {
@@ -365,7 +371,7 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 			}
 		}
 		if active >= 16 || q.Length <= 0 || q.Length > imagebuild.MaxZIPBytes || q.Length > policy.Spec.CacheBytes || b.storedBytes(q.Tenant) > policy.Spec.CacheBytes-q.Length {
-			return nil, state.ConditionFailed
+			return state.Refuse("the upload exceeds the build limits or the cache size")
 		}
 		scope := imagebuild.UploadScope{Schema: 1, Cluster: p.Cluster, Tenant: q.Tenant, Context: q.Context, Upload: q.Upload, Creator: op.Session.User, Root: context.Spec.Root, ContextRevision: context.Revision, PolicyRevision: policy.Revision, Length: q.Length, Digest: q.Digest, Dockerfile: context.Spec.Dockerfile, ExpandedLimit: policy.Spec.WorkspaceBytes, ExpiresAt: q.ExpiresAt, ChunkBytes: q.ChunkBytes}
 		u, err := imagebuild.BeginUpload(scope, uint64(op.At))
@@ -393,7 +399,10 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 			tenant, upload = q.Tenant, q.Upload
 		}
 		r, found := b.Upload(tenant, upload)
-		if !found || r.Scope.Creator != op.Session.User || r.Revision != op.Change.Expected || r.Closed {
+		if !found || r.Scope.Creator != op.Session.User || r.Closed {
+			return state.Refuse("no open build upload of this user")
+		}
+		if r.Revision != op.Change.Expected {
 			return nil, state.ConditionFailed
 		}
 		u, err := hydrateBuildUpload(s, r)
@@ -404,7 +413,7 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 			u, err = u.Abort(op.Session.User, op.Change.Expected)
 		} else {
 			if p.currentBuildUpload(s, c, op.Session, op.At, b, r) != nil {
-				return nil, state.ConditionFailed
+				return state.Refuse("the build upload is not current")
 			}
 			if op.Change.Action == "put-build-zip-part" {
 				u, err = u.Put(op.Session.User, op.Change.Expected, uint64(op.At), part.Receipt)
@@ -416,7 +425,7 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 				if err == nil {
 					context, _ := b.Context(tenant, consume.ID)
 					if context.NextVersion == math.MaxUint64 {
-						return nil, state.ConditionFailed
+						return state.Refuse("the context's build versions are exhausted")
 					}
 					context.NextVersion++
 					version := ImageBuildVersionRecord{Tenant: tenant, Context: consume.ID, Upload: upload, Number: context.NextVersion, ID: u.Version, Fact: consume.Fact, Origin: op}
@@ -428,7 +437,7 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 			}
 		}
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the build upload cannot change", err)
 		}
 		if u.Closed {
 			for key, obj := range s.Objects(buildPartPrefix(tenant, upload)) {
@@ -444,9 +453,12 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 	default:
 		return nil, state.Invalid
 	}
+	if !b.makeRoom(writes) {
+		return state.Refuse("the build records are full of builds still running or in use")
+	}
 	raw, err := b.root(p.Cluster)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the build records are too large")
 	}
 	writes[ImageBuildKey] = raw
 	return writes, state.Applied
@@ -474,6 +486,32 @@ func (p Policy) validateImageBuildState(before, after state.State) error {
 	if err := p.validateImageBuildSourceRefs(after, b); err != nil {
 		return err
 	}
+	return p.validateImageBuildChanges(before, after, b)
+}
+
+// imageBuildViews is the part of validateImageBuildState that reads only
+// after (a stage of its own, devel/design/incremental-validation.md 3.1).
+func (p Policy) imageBuildViews(after state.State) (ImageBuildCatalog, error) {
+	b, err := p.ImageBuilds(after)
+	if err != nil {
+		return b, err
+	}
+	if err := p.validateImageBuildSecretRefs(after, b); err != nil {
+		return b, err
+	}
+	return b, p.validateImageBuildSourceRefs(after, b)
+}
+
+// imageBuildChangesTouched says whether any record or slot differs between
+// before and after. When none does, validateImageBuildChanges checks
+// nothing: it only looks at objects that differ.
+func imageBuildChangesTouched(before, after state.State) bool {
+	return before.ObjectsMark(ImageBuildKey+"/records/") != after.ObjectsMark(ImageBuildKey+"/records/") || before.ObjectsMark(ImageBuildKey+"/slots/") != after.ObjectsMark(ImageBuildKey+"/slots/")
+}
+
+// validateImageBuildChanges checks each record and slot that differs from
+// before against the catalog b of after.
+func (p Policy) validateImageBuildChanges(before, after state.State, b ImageBuildCatalog) error {
 	for key, obj := range after.Objects(ImageBuildKey + "/records/") {
 		if !obj.Present || before.Object(key) == obj {
 			continue
@@ -607,7 +645,7 @@ func (p Policy) validateImageBuildState(before, after state.State) error {
 			if !ok || !u.Closed || u.Version != r.ID || u.Scope.Context != r.Context || !r.Fact.Valid(u.Scope) || !validBuildVersionOrigin(r, u, p.Cluster) {
 				return ErrCatalog
 			}
-			if r.Deleted != (r.DeletedBy != nil) {
+			if r.Deleted != (r.DeletedBy != nil || r.Retired) || r.Retired && r.DeletedBy != nil {
 				return ErrCatalog
 			}
 			if r.DeletedBy != nil {

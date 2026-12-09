@@ -10,8 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/jay94ks/seafield/internal/engineimage"
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/sfcp"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,10 +32,15 @@ type Client struct {
 	execIdle  func()
 	// Images holds the pull tickets the engine's image requests (purpose
 	// 37) are answered from. Without it the client pulls nothing.
-	Images *engineimage.Tickets
+	Images *ImageTickets
 	// Anonymous, when set, opens the source of a pull with no registry
 	// login instead of the image's registry (config.Node.AnonymousImages).
-	Anonymous func(authority string) (engineimage.Opener, error)
+	Anonymous func(authority string) (ImageOpener, error)
+	// Session is the engine session for requests sfed serves over the
+	// engine socket (UpdateRunning, purpose 41), and BootID this sfcd's
+	// boot on it. Without a session those requests fail.
+	Session func() (*sfcp.EngineSession, bool)
+	BootID  string
 }
 
 // Open permits only an explicit local UDS. DOCKER_HOST and ambient TLS/env

@@ -17,7 +17,9 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/sigverify"
 )
 
 var ErrVolume = errors.New("volume ownership, pin or migration conflict")
@@ -162,6 +164,10 @@ type snapshot struct {
 }
 
 func identifier(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -486,9 +492,31 @@ func signedBytes(domain string, v any) []byte {
 	b, _ := json.Marshal(v)
 	return append([]byte(domain+"\x00"), b...)
 }
+
+// verify remembers successes (sigverify): every state validation decodes
+// the volumes book and checks each native-ready proof and move signature
+// again, and the same signed rows come back unchanged entry after entry.
 func verify(key [32]byte, b, sig []byte) bool {
-	return ed25519.Verify(ed25519.PublicKey(key[:]), b, sig)
+	return sigverify.Ed25519(ed25519.PublicKey(key[:]), b, sig)
 }
+
+// ReleaseAbandoned returns the lease of a consumer whose server left the
+// cluster for good (a node cleanup let it go): it can no longer sign Gone.
+// Only the lease goes; the Volume record and its data stay for an explicit
+// adopt. A consumer a move is reading through is not released this way.
+func (s State) ReleaseAbandoned(scope Scope, c Consumer) (State, error) {
+	i := s.consumerIndex(c)
+	if i < 0 || scope != s.d.Scope {
+		return s, ErrVolume
+	}
+	for _, move := range s.d.Moves {
+		if move.Binding.MatchesReader(c) {
+			return s, ErrVolume
+		}
+	}
+	return s.drop(i)
+}
+
 func (s State) Release(g Gone) (State, error) {
 	for _, move := range s.d.Moves {
 		if move.Binding.MatchesReader(g.Consumer) {

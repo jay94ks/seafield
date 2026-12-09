@@ -39,7 +39,7 @@ sfcd가 받는 동작 전체를 이름순으로 돌려준다.
 | 동작 | 찾는 칸 | `expected` |
 |---|---|---|
 | `put-user` | `ID` | 사용자 리비전 |
-| `set-account-scope`, `add-credential`, `disable-credential`, `revoke-session` | `User` | 사용자 리비전 |
+| `set-account-scope`, `add-credential`, `disable-credential`, `revoke-session`, `delete-user` | `User` | 사용자 리비전 |
 | `set-membership` | `Tenant`, `User` | 멤버십 리비전(관리자에게 저절로 주어진 멤버십은 없는 것으로 본다) |
 | `set-nodes`, `set-trust` | `Tenant` | 테넌트 리비전 |
 | `set-node-cli-policy`, `set-node-shell-*` | (없음) | 정책 리비전 |

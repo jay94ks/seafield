@@ -147,8 +147,8 @@ func TestFiniteUserRPCConsumesEOFBeforeReplyOrEffects(t *testing.T) {
 				t.Fatal("finite response", err)
 			}
 			var reply Reply
-			if json.Unmarshal(response.Fields[0].Value, &reply) != nil || reply.Code != "denied" {
-				t.Fatal("invalid shape reached binding/effects")
+			if json.Unmarshal(response.Fields[0].Value, &reply) != nil || reply.Code != "invalid" {
+				t.Fatal("invalid shape reached binding/effects", reply.Code)
 			}
 			if err := streamEOF(stream); err != nil {
 				t.Fatal("response EOF", err)

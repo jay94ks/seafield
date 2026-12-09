@@ -3,7 +3,7 @@
 // 브라우저 안 목업 계층. docs/reference/web-api.md(/api/v1)와 같은 경로·DTO 모양·오류를 돌려준다.
 // 실제 성공 근거가 아니다. 화면 개발과 실패 상태 확인용이다.
 import opActionCatalog from './opActions.json';
-import { appYamlOldKeys, ingressListProblem } from './appYamlKeys';
+import { appYamlOldKeys } from './appYamlKeys';
 import YAML from 'yaml';
 import { cidrText, hostIn, inSystem, overlaps, parseCidr, type Cidr } from '../../lib/cidr';
 import type { RawResponse } from '../client';
@@ -14,7 +14,10 @@ import * as fx from './fixtures';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { credentialAdditionBytes } from '../../auth/credentialProof';
 import { randomUUID, sha256Hex } from '../../lib/cryptoCompat';
-import { registerDns } from './dns';
+import { providerOf, registerDns } from './dns';
+import { registerClusterRecords } from './clusterRecords';
+import { registerProviders } from './providers';
+import { registerIngressTree } from './ingressTree';
 import { registerAcme } from './acme';
 import { registerNodeShell } from './nodeShell';
 import { registerBuilds } from './builds';
@@ -22,6 +25,7 @@ import { registerTasks } from './tasks';
 import { registerImageTools } from './imagetools';
 import { registerAi, registerCoordinator } from './ai';
 import { registerIncidents } from './incidents';
+import { registerApprovals } from './approvals';
 import { registerGuides } from './guides';
 import { registerMcp } from './mcp';
 import { cdGateOf, registerWebhooks } from './webhooks';
@@ -33,6 +37,7 @@ import { registerDnsUpstreams } from './dnsUpstreams';
 import { registerEgress } from './egress';
 import { checkUpstream, joinEntry, parseEntry } from '../dnsUpstreams';
 import { registerFirewall } from './firewall';
+import { registerBackupStores } from './backupStores';
 
 // ── 실패 주입 ───────────────────────────────────────────
 
@@ -101,8 +106,97 @@ function saveKeys(k: KeyState) {
 }
 const MOCK_CLUSTER_ID = '6d6f636b'.repeat(8); // 목업 클러스터 ID(64자 hex)
 const accountRevision = (u: fx.MockUser) => u.revision + (loadKeys().bumps[u.id] ?? 0);
+// ── 복구 카드 (web-api 65). 목업은 bob과 dave(잠김)에게 카드가 있다. 값은 이 메모리에만 ──
+interface MockCard { id: string; serial: string; issuedAt: string; values: number[]; failures: number; locked: boolean; enabled: boolean }
+const RC_TRIES = 3;
+const newCard = (): MockCard => {
+  const abc = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const r = crypto.getRandomValues(new Uint8Array(108));
+  return { id: `card-${hex(r.slice(100, 104))}`, serial: [...r.slice(0, 8)].map((b) => abc[b % abc.length]).join(''), issuedAt: new Date().toISOString(), values: [...r.slice(0, 100)], failures: 0, locked: false, enabled: true };
+};
+/** 시험용 bob 카드: 일련번호 T72T068Y, 칸 i = (i*37) & 0xff (카드 표 시험과 같은 값) */
+export const MOCK_BOB_CARD = { serial: 'T72T068Y', values: [...Array(100).keys()].map((i) => (i * 37) & 0xff) };
+const cards = new Map<string, MockCard>([
+  ['u-bob', { id: 'card-bob1', ...MOCK_BOB_CARD, issuedAt: new Date(Date.now() - 20 * 86400_000).toISOString(), failures: 1, locked: false, enabled: true }],
+  ['u-carol', { id: 'card-carol1', serial: 'K4QZ91TB', values: Array(100).fill(0), issuedAt: new Date(Date.now() - 18 * 86400_000).toISOString(), failures: 3, locked: true, enabled: true }],
+]);
+const rcTickets = new Map<string, { user: string; cells: number[]; deadline: number }>();
+/** 카드가 바뀌기 전에는 같은 10칸 */
+const cellsOf = (c: MockCard) => {
+  const out: number[] = [];
+  let x = [...c.serial].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  while (out.length < 10) {
+    x = (x * 1103515245 + 12345) >>> 0;
+    const n = (x >>> 8) % 100;
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+};
+/** 외부 도구용 비밀번호 (#1356). 값은 목업에도 두지 않는다: 줄만 */
+const compatCreds = new Map<string, D.DCredential[]>();
+const compatOfUser = (u: { id: string; username: string }): D.DCredential[] => {
+  if (!compatCreds.has(u.id))
+    compatCreds.set(
+      u.id,
+      u.username === 'alice'
+        ? [
+            { id: 'compat-registry', method: 'compat-password', enabled: true, purposes: ['registry'], tenants: ['internal', 'shop'], revision: 9 },
+            { id: 'compat-s3', method: 'compat-password', enabled: true, purposes: ['s3'], cluster: true, readOnly: true, expiresAt: Math.floor(Date.parse('2027-02-28T00:00:00Z') / 1000), revision: 7 },
+            { id: 'compat-sftp', method: 'compat-password', enabled: true, purposes: ['sftp'], tenants: ['lab'], expiresAt: Math.floor(Date.now() / 1000) + 3 * 86400, revision: 4 },
+          ]
+        : u.username === 'bob'
+          ? [{ id: 'compat-registry', method: 'compat-password', enabled: true, purposes: ['registry'], tenants: ['shop'], revision: 3 }]
+          : [],
+    );
+  return compatCreds.get(u.id)!;
+};
+
+/** 외부 도구용 토큰 (호환 토큰 T1/T2). 원문·digest는 목업에도 두지 않는다: 줄만 */
+const compatTokens = new Map<string, D.DCredential[]>();
+const tokensOfUser = (u: { id: string; username: string }): D.DCredential[] => {
+  if (!compatTokens.has(u.id)) {
+    const now = Math.floor(Date.now() / 1000);
+    compatTokens.set(
+      u.id,
+      u.username === 'alice'
+        ? [
+            { id: 'compat-token-1', method: 'compat-token', enabled: true, label: 'ci-push', tokenFormat: 'bearer', purposes: ['registry'], tenants: ['shop'], expiresAt: now + 80 * 86400, revision: 8 },
+            { id: 'compat-token-2', method: 'compat-token', enabled: true, label: 'backup-sync', tokenFormat: 'pair', purposes: ['s3'], tenants: ['shop'], readOnly: true, expiresAt: now + 10 * 86400, refreshExpiresAt: now + 86400, revision: 6 },
+            { id: 'compat-token-3', method: 'compat-token', enabled: false, label: 'old-sync', tokenFormat: 'pair', purposes: ['sftp'], tenants: ['lab'], refreshExpiresAt: now - 3600, disabledReason: 'refresh-reused', disabledAt: now - 2 * 3600, revision: 5 },
+          ]
+        : [],
+    );
+  }
+  return compatTokens.get(u.id)!;
+};
+/** 외부 JWT 교환 규칙 (compat-federation, sfcd #1474). 공개키는 kid·alg만 둔다 */
+const compatFeds = new Map<string, D.DCredential[]>();
+const fedsOfUser = (u: { id: string; username: string }): D.DCredential[] => {
+  if (!compatFeds.has(u.id)) {
+    compatFeds.set(
+      u.id,
+      u.username === 'alice'
+        ? [
+            { id: 'federation-1', method: 'compat-federation', enabled: true, label: 'gh-deploy', purposes: ['registry'], tenants: ['shop'], revision: 4, federation: { issuer: 'https://token.actions.githubusercontent.com', audience: 'seafield', claims: [{ name: 'sub', value: 'repo:jay94ks/app:', prefix: true }], keys: [{ kid: 'cc413527173d', alg: 'RS256' }, { kid: '1F2AB83404C0', alg: 'RS256' }], maxAccessSeconds: 1800 } },
+            { id: 'federation-2', method: 'compat-federation', enabled: true, label: 'gitlab-ci', purposes: ['registry'], tenants: ['lab'], readOnly: true, revision: 2, federation: { issuer: 'https://gitlab.example.com', audience: 'sfc', claims: [{ name: 'sub', value: 'project_path:ops/infra:ref_type:branch:ref:main' }], keys: [{ kid: 'gl-2026', alg: 'ES256' }] } },
+          ]
+        : [],
+    );
+  }
+  return compatFeds.get(u.id)!;
+};
+/** 접근 수명 (AccessPolicy, web-api 68). 0 = 기본값 */
+const accessPolicyState = { revision: 0, access: 0, refresh: 0 };
+const ACCESS_DEFAULTS = { access: 3600, refresh: 86400 };
+const ACCESS_LIMITS = { access: { min: 300, max: 86400 }, refresh: { min: 3600, max: 2592000 } };
+
 function credentialsOf(u: fx.MockUser): D.DCredential[] {
+  const c = cards.get(u.id);
   return [
+    ...compatOfUser(u),
+    ...tokensOfUser(u),
+    ...fedsOfUser(u),
+    ...(c ? [{ id: c.id, method: 'recovery-card', enabled: c.enabled, recovery: { serialPrefix: c.serial.slice(0, 4), issuedAt: c.issuedAt, failures: c.failures, locked: c.locked } }] : []),
     ...(u.credentials ?? []),
     ...loadKeys()
       .keys.filter((k) => k.user === u.id)
@@ -137,6 +231,8 @@ function requireSession(): { session: MockSession; user: User } {
 export const currentUser = () => loadSession()?.user ?? '';
 const roleIn = (u: User, t: string) => fx.memberships[t]?.[u.id];
 function requireTenant(u: User, t: string, write = false) {
+  // tenant ''는 클러스터 범위(클러스터 외부 저장소 등): 시스템 관리자만
+  if (t === '') return requireAdmin(u);
   if (!(t in fx.memberships)) throw new Halt(err(403, 'denied', '이 테넌트가 없거나 볼 권한이 없습니다.'));
   const r = roleIn(u, t);
   if (!r && !u.systemAdmin) throw new Halt(err(403, 'denied', '이 테넌트가 없거나 볼 권한이 없습니다.'));
@@ -196,12 +292,19 @@ function settle(op: fx.MockOp, r: Applied) {
 const opReply = (op: D.DOp) => ok({ op: publicOp(op) }, op.state === 'unknown' ? 202 : 200);
 const publicOp = (o: D.DOp): D.DOp => {
   const { user: _u, digest: _d, ...rest } = o as fx.MockOp;
-  return { ...rest, revert: revertKind(o) };
+  return { ...rest, revert: revertKind(o), ...(o.action === 'deploy' && o.state === 'applied' && !o.parent ? { rollout: mockRollout(o) } : {}) };
+};
+// 배포 op의 앱 작업(web-api 06, #1519): 목업은 받은 뒤 15초 동안 Applying, 그 뒤 Succeeded. 앱 이름에 stuck이 들면 Verifying에 머문다
+const mockRollout = (o: D.DOp): D.DOp['rollout'] => {
+  const age = Date.now() - Date.parse(o.updatedAt);
+  const checkedAt = nowIso();
+  if (o.target?.includes('stuck')) return { state: 'applying', status: 'Verifying', checkedAt };
+  return age < 15_000 ? { state: 'applying', status: 'Applying', checkedAt } : { state: 'succeeded', status: 'Succeeded', checkedAt };
 };
 // 변경 되돌리기 (UI-A4): 목업은 망 DNS 설정(configure-network-dns)만 보낼 때 대상 기록을 남긴다
 type DnsSnap = { Enabled: boolean; Zone: string; TTL: number; Upstreams: string[]; Records: { Name: string; Type: string; Value: string; TTL?: number }[] };
 const revertRecs = new Map<string, { t: string; n: string; before: DnsSnap; after: DnsSnap }>();
-const IRREVERSIBLE = new Set(['delete-volume', 'discard-volume-archive', 'purge-archived', 'remove-node', 'revoke-session', 'disable-credential', 'vault-destroy', 'prune-images', 'clear-logs']);
+const IRREVERSIBLE = new Set(['delete-volume', 'discard-volume-archive', 'purge-archived', 'remove-node', 'revoke-session', 'disable-credential', 'delete-user', 'vault-destroy', 'prune-images', 'clear-logs']);
 function revertKind(o: D.DOp): D.DOp['revert'] {
   if (o.state !== 'applied' || o.parent) return 'no';
   if (o.action === 'deploy' || o.action === 'down-app') return 'link';
@@ -245,6 +348,8 @@ function pick(p: Payload, key: string): unknown {
   return k === undefined ? undefined : p[k];
 }
 const CAS = { code: 1 };
+/** 지운 계정 ID 묘비 (#1389) */
+const retiredUserIds = new Set<string>();
 const ledgerState = { epoch: 6, revision: 6 };
 const INVALID = { code: 2 };
 const FORBIDDEN = { code: 4 };
@@ -298,10 +403,52 @@ function actionApply(user: User, action: string, expected: number, p: Payload): 
         ledgerState.epoch++;
         ledgerState.revision++;
       };
+    case 'set-access-policy':
+      // 시스템 관리자만, expected = 정책 revision, 바꾼 칸만(0 = 기본값)
+      return () => {
+        if (!user.systemAdmin) return FORBIDDEN;
+        if (expected !== accessPolicyState.revision) return CAS;
+        const a = pick(p, 'access_token_seconds');
+        const r = pick(p, 'refresh_token_seconds');
+        const na = a === undefined ? accessPolicyState.access : Number(a);
+        const nr = r === undefined ? accessPolicyState.refresh : Number(r);
+        const ea = na || ACCESS_DEFAULTS.access;
+        const er = nr || ACCESS_DEFAULTS.refresh;
+        if ((na && (na < ACCESS_LIMITS.access.min || na > ACCESS_LIMITS.access.max)) || (nr && (nr < ACCESS_LIMITS.refresh.min || nr > ACCESS_LIMITS.refresh.max)) || er < ea) return INVALID;
+        Object.assign(accessPolicyState, { access: na, refresh: nr, revision: accessPolicyState.revision + 1 });
+      };
+    case 'delete-compat-credential':
+      // 본인은 자기 것을, 시스템 관리자는 누구의 것이든 회수한다
+      return () => {
+        const own = s('User') === user.id;
+        if (!own && !user.systemAdmin) return FORBIDDEN;
+        const target = fx.users.find((x) => x.id === s('User'));
+        if (!target) return INVALID;
+        if (expected !== accountRevision(target)) return CAS;
+        const list = [compatOfUser(target), tokensOfUser(target), fedsOfUser(target)].find((l) => l.some((c) => c.id === s('Credential')));
+        if (!list) return INVALID;
+        list.splice(list.findIndex((c) => c.id === s('Credential')), 1);
+        const kb = loadKeys();
+        kb.bumps[target.id] = (kb.bumps[target.id] ?? 0) + 1;
+        saveKeys(kb);
+      };
+    case 'delete-user':
+      // #1389: 잠긴 계정만, 자기 계정은 못 지움. ID는 묘비로 남아 다시 쓰지 않는다
+      return () => {
+        if (!user.systemAdmin) return FORBIDDEN;
+        const i = fx.users.findIndex((u) => u.id === s('User'));
+        if (i < 0 || fx.users[i].id === user.id) return INVALID;
+        const old = fx.users[i];
+        if (accountRevision(old) !== expected) return CAS;
+        if (old.enabled) return { code: 2, errorCode: 'USER_ENABLED' };
+        fx.users.splice(i, 1);
+        retiredUserIds.add(old.id);
+      };
     case 'put-user':
       return () => {
         if (!user.systemAdmin) return FORBIDDEN;
         const id = s('ID');
+        if (retiredUserIds.has(id)) return { code: 2, errorCode: 'USER_ID_RETIRED' };
         const old = fx.users.find((u) => u.id === id);
         if ((old ? old.revision : 0) !== expected) return CAS;
         // 있는 계정은 계정 자체의 칸만 바꾼다(sfcd와 같다). 로그인 수단·범위는 다른 동작으로
@@ -356,6 +503,8 @@ function actionApply(user: User, action: string, expected: number, p: Payload): 
         const pk = pick(c, 'PublicKey');
         const bytes = Array.isArray(pk) ? (pk as number[]) : [];
         if (String(pick(c, 'Method')) !== 'private-key' || bytes.length !== 32 || !String(pick(c, 'ID'))) return INVALID;
+        // sfcd처럼 Credential 안의 모르는 칸(Operations 등)은 거절한다. Operations는 payload 맨 위
+        if (Object.keys(c).some((k) => !['ID', 'Method', 'PublicKey'].includes(k))) return INVALID;
         const ks = loadKeys();
         const publicKey = hex(Uint8Array.from(bytes));
         if (credentialsOf(target).some((k) => k.id === pick(c, 'ID') || k.publicKey === publicKey)) return CAS;
@@ -387,13 +536,23 @@ function actionApply(user: User, action: string, expected: number, p: Payload): 
         if (!target) return INVALID;
         if (expected !== accountRevision(target)) return CAS;
         const id = s('Credential');
+        const card = cards.get(target.id);
+        if (card && card.id === id) {
+          // 카드 정지는 본인과 시스템 관리자만 (web-api 65)
+          if (!card.enabled) return CAS;
+          card.enabled = false;
+          const kb = loadKeys();
+          kb.bumps[target.id] = (kb.bumps[target.id] ?? 0) + 1;
+          saveKeys(kb);
+          return;
+        }
         const ks = loadKeys();
         const k = ks.keys.find((x) => x.user === target.id && x.id === id);
         const fixed = target.credentials?.find((c) => c.id === id);
         if (!k && !fixed) return INVALID;
         if (k ? !k.enabled : !fixed!.enabled) return CAS;
-        if (own && !user.systemAdmin && !k && fixed!.method !== 'private-key' && !id.startsWith('invite-')) return INVALID;
-        if (credentialsOf(target).filter((c) => c.enabled).length <= 1) return INVALID; // 마지막 수단은 끌 수 없다
+        if (own && !user.systemAdmin && !k && fixed!.method !== 'private-key' && !id.startsWith('invite-') && loadSession()?.method !== 'recovery') return INVALID;
+        if (credentialsOf(target).filter((c) => c.enabled && c.method !== 'recovery-card').length <= 1) return INVALID; // 마지막 수단은 끌 수 없다(카드는 수단이 아니다)
         if (k) k.enabled = false;
         if (fixed) fixed.enabled = false;
         ks.bumps[target.id] = (ks.bumps[target.id] ?? 0) + 1;
@@ -429,14 +588,26 @@ const on = (method: string, pattern: string, h: Handler) => routes.push([method,
 function sessionView(s: MockSession, u: User): D.DSession {
   return {
     user: { id: u.id, username: u.username, revision: u.revision, systemAdmin: u.systemAdmin },
-    tenants: visibleTenants(u)
+    tenants: (s.method === 'recovery' ? [] : visibleTenants(u))
       .filter((t) => !fx.retiring[t])
       .map((t) => ({ id: t, revision: fx.tenantRev[t] ?? 1, role: roleIn(u, t) ?? 'manager' })),
     expiresAt: s.expiresAt,
     method: s.method,
     rootRevision: ROOT_REVISION,
+    cluster: { id: '50651b78db350693c913ce235a0d532c9d81b5bbf27868f77deb8c3dfc700694', ...(clusterName.displayName ? { displayName: clusterName.displayName } : {}), revision: clusterName.revision },
   };
 }
+const clusterName = { displayName: '', revision: 0 };
+on('PUT', '/system/cluster-name', (_m, body) => {
+  const { user } = requireSession();
+  if (!user.systemAdmin) return err(403, 'forbidden', '');
+  if (Number(body.expected ?? -1) !== clusterName.revision) return err(409, 'conflict', 'the cluster name changed; read it again');
+  const v = String(body.displayName ?? '').trim();
+  if ([...v].length > 40 || /[\u0000-\u001f\u007f]/.test(v)) return invalid('displayName');
+  clusterName.displayName = v;
+  clusterName.revision++;
+  return ok({ ...(v ? { displayName: v } : {}), revision: clusterName.revision, updatedBy: user.username, updatedAt: new Date().toISOString() });
+});
 function startSession(u: User, method: MockSession['method']): RawResponse {
   const s: MockSession = { user: u.id, method, expiresAt: new Date(Date.now() + 3600_000).toISOString() };
   saveSession(s);
@@ -523,10 +694,68 @@ on('POST', '/auth/logout', () => {
   return ok(null, 204);
 });
 
+// 복구 카드 (web-api 65). 거절은 모두 403 denied 하나
+const RC_DENIED = () => err(403, 'denied', '복구할 수 없습니다.');
+on('POST', '/auth/recovery/challenge', (_m, body) => {
+  const u = fx.users.find((x) => x.username === String(body.username ?? '').trim());
+  const c = u && cards.get(u.id);
+  if (!u || !u.enabled || !c || c.locked || !c.enabled) return RC_DENIED();
+  const id = randomUUID();
+  const deadline = Date.now() + 5 * 60_000;
+  const cells = cellsOf(c);
+  rcTickets.set(id, { user: u.id, cells, deadline });
+  return ok({ ticketId: id, cells, deadline: new Date(deadline).toISOString() });
+});
+on('POST', '/auth/recovery/answer', (_m, body) => {
+  const t = rcTickets.get(String(body.ticketId));
+  rcTickets.delete(String(body.ticketId));
+  if (!t || t.deadline < Date.now()) return err(401, 'ticket-expired', '확인 시간이 지났습니다. 처음부터 다시 하세요.');
+  const u = fx.users.find((x) => x.id === t.user)!;
+  const c = cards.get(u.id);
+  if (!c || c.locked || !c.enabled || String(body.serial ?? '').toUpperCase() !== c.serial) return RC_DENIED();
+  const ans = (body.answers ?? []) as number[];
+  if (!Array.isArray(ans) || ans.length !== 10) return err(400, 'bad-request', 'answers: 10 values');
+  if (t.cells.some((n, i) => c.values[n] !== ans[i])) {
+    c.failures++;
+    if (c.failures >= RC_TRIES) c.locked = true;
+    return ok({ matched: false, left: Math.max(0, RC_TRIES - c.failures) });
+  }
+  const next = newCard();
+  cards.set(u.id, next);
+  const s: MockSession = { user: u.id, method: 'recovery', expiresAt: new Date(Date.now() + 600_000).toISOString() };
+  saveSession(s);
+  return ok({ matched: true, card: { serial: next.serial, issuedAt: next.issuedAt, values: next.values }, expiresAt: s.expiresAt, user: { id: u.id, username: u.username } });
+});
+on('POST', '/auth/recovery/password', (_m, body) => {
+  const { session, user } = requireSession();
+  if (session.method !== 'recovery') return err(403, 'recovery-only', 'recovery login only');
+  if (String(body.password ?? '').length < 8) return invalid('password: at least 8');
+  return submit(user, { ...body, target: 'password' }, 'issue-initial-credential', () => {
+    if (Number(body.expected) !== accountRevision(user)) return CAS;
+    user.password = String(body.password);
+    const pw = user.credentials?.find((c) => c.method === 'password');
+    if (pw) pw.enabled = true;
+    else (user.credentials ??= []).push({ id: 'pw', method: 'password', enabled: true });
+    user.revision++;
+  });
+});
+on('POST', '/me/recovery-card', () => {
+  requireSession();
+  // 목업의 계정은 모두 수단을 가진 적이 있다(primarySeen)
+  return RC_DENIED();
+});
+/** 복구 로그인으로 쓸 수 있는 요청 (그 밖은 403 recovery-only) */
+export function recoveryAllows(method: string, path: string, body: Record<string, unknown>): boolean {
+  if (method === 'GET') return path === '/auth/session' || path === '/me/credentials' || path === '/auth/methods' || path.startsWith('/ops/');
+  if (method !== 'POST') return false;
+  if (path === '/ops') return body.action === 'add-credential' || body.action === 'disable-credential';
+  return path === '/auth/recovery/password' || path === '/auth/logout' || path.startsWith('/auth/recovery/') || path.startsWith('/auth/credential/') || path.startsWith('/auth/key/');
+}
+
 // 내 계정
 on('GET', '/me/credentials', () => {
   const { user } = requireSession();
-  const rec: D.DOwnCredentials = { id: user.id, username: user.username, revision: user.revision, enabled: user.enabled, systemAdmin: user.systemAdmin, credentials: credentialsOf(user), accountRevision: accountRevision(user), clusterId: MOCK_CLUSTER_ID };
+  const rec: D.DOwnCredentials = { id: user.id, username: user.username, revision: user.revision, enabled: user.enabled, systemAdmin: user.systemAdmin, credentials: credentialsOf(user), accountRevision: accountRevision(user), clusterId: MOCK_CLUSTER_ID, primarySeen: true };
   return ok(rec);
 });
 // 계정별 화면 설정 JSON (마지막에 쓴 값이 이긴다)
@@ -567,51 +796,6 @@ on('GET', '/me/logins', (_m, _b, query) => {
   const after = query.get('after');
   return ok(after ? { items: [], missing: [] } : { items: all, next: 'p2', missing: ['node-c'], budgetLeft: 4, budgetMax: 5 });
 });
-// 클러스터 앱 경로 (PR #614): 시스템 관리자만. route 파일은 name: cluster-app/web + x-sfc.ingress만
-const webRoutes = {
-  revision: 1,
-  removed: false,
-  // yaml-formats.md 3.1: x-sfc.ingress는 route 목록, 항목마다 node
-  file: `name: cluster-app/web\nx-sfc:\n  ingress:\n    - {node: node-a, host: sfc.example.com, prefix: /, gateway: local}\n`,
-};
-const webRoutesView = () => {
-  const d = YAML.parse(webRoutes.file) as { 'x-sfc'?: { ingress?: Record<string, unknown>[] } };
-  const ing = d['x-sfc']?.ingress ?? [];
-  // #910: 모든 route가 같은 노드라 node는 위에 하나, 이름 없는 route는 route-N, listeners는 비어 있다
-  return { app: 'web', revision: webRoutes.revision, removed: webRoutes.removed, node: ing[0]?.node, listeners: [], routes: ing.map((r, i) => ({ id: r.id ?? `route-${i + 1}`, host: r.host, prefix: r.prefix ?? '/', gateway: r.gateway ?? 'external' })), file: webRoutes.file };
-};
-on('GET', '/cluster-apps/:a/routes', (m) => {
-  requireAdmin(requireSession().user);
-  if (m[0] !== 'web') return err(404, 'not-found', '경로를 받는 클러스터 앱이 아닙니다.');
-  return ok(webRoutesView());
-});
-on('PUT', '/cluster-apps/:a/routes', (m, body) => {
-  const { user } = requireSession();
-  requireAdmin(user);
-  if (m[0] !== 'web') return err(404, 'not-found', '경로를 받는 클러스터 앱이 아닙니다.');
-  const file = String(body.file ?? '');
-  let d: Record<string, unknown>;
-  try {
-    d = YAML.parse(file) as Record<string, unknown>;
-  } catch {
-    return invalid('file: YAML을 읽지 못했습니다');
-  }
-  if (d?.name !== 'cluster-app/web') return invalid('file: name은 cluster-app/web이어야 합니다');
-  if (Object.keys(d).some((k) => k !== 'name' && k !== 'x-sfc')) return invalid('file: x-sfc.ingress만 받습니다');
-  const ing = (d['x-sfc'] as Record<string, unknown> | undefined)?.ingress;
-  if (ing !== undefined && !Array.isArray(ing)) return invalid('file: x-sfc.ingress는 route 목록이어야 합니다');
-  const routes = (ing ?? []) as Record<string, unknown>[];
-  if (routes.some((r) => r && ('service' in r || 'port' in r || 'network' in r || 'health' in r))) return invalid('file: 클러스터 앱 경로에는 backend를 적지 않습니다');
-  const listMsg = ing === undefined ? '' : ingressListProblem(ing, 'file: x-sfc.ingress', ['id', 'node', 'host', 'prefix', 'gateway', 'balance']);
-  if (listMsg) return invalid(listMsg);
-  const expected = Number(body.expected ?? webRoutes.revision);
-  return submit(user, { ...body, target: 'cluster-app/web' }, 'put-cluster-app-route', () => {
-    if (expected !== webRoutes.revision) return CAS;
-    webRoutes.file = file;
-    webRoutes.revision++;
-    webRoutes.removed = false;
-  });
-});
 on('GET', '/prefs', () => ok({ prefs: prefsBy.get(requireSession().user.username) ?? {} }));
 on('PUT', '/prefs', (_m, body) => {
   const { user } = requireSession();
@@ -638,6 +822,53 @@ on('GET', '/dashboard', (_m, _b, query) => {
   const ts = tenant ? [tenant] : visibleTenants(user);
   const d: D.DDashboard = { nodes: fx.summaries.filter((s) => nodes.has(s.node)).map((s) => tenantSummary(s, tenant)), apps: fx.apps.filter((a) => ts.includes(a.tenant)), asOf: nowIso() };
   return ok(d);
+});
+// 홈 대시보드 요약(web-api 59). 목업은 고정값에 픽스처 숫자를 섞는다
+on('GET', '/home', () => {
+  const { user } = requireSession();
+  const admin = !!user.systemAdmin;
+  const sum = fx.summaries;
+  const ready = sum.filter((x) => x.status === 'ready').length;
+  const bad = sum.filter((x) => x.status !== 'ready');
+  const sec = Math.floor(Date.now() / 1000);
+  const mine = Object.keys(fx.memberships).filter((t) => roleIn(user, t)).sort();
+  const tenants = mine.map((t) => {
+    const apps = fx.apps.filter((a) => a.tenant === t && !a.retiring);
+    const tasks = fx.tasks.filter((k) => k.tenant === t);
+    const problems = apps.filter((a) => a.health && a.health !== 'healthy').length + tasks.filter((k) => k.desired === 'running' && k.observed !== 'running').length;
+    const last = apps.filter((a) => a.operation?.completedAt).sort((a, b) => (b.operation.completedAt ?? 0) - (a.operation.completedAt ?? 0))[0];
+    const data = fx.volumes.filter((v) => v.tenant === t).reduce((n, v) => n + (v.capacityBytes ?? 0), 0);
+    return {
+      id: t,
+      role: roleIn(user, t) ?? 'viewer',
+      state: problems ? 'problem' : 'ok',
+      problems,
+      apps: apps.length,
+      containers: tasks.length,
+      usage: t === 'lab' ? { cpu: { used: 0.5, limit: null }, memory: { used: 1.5 * 1024 ** 3, limit: null }, data: { used: data, limit: null } } : { cpu: { used: 4.2, limit: 10 }, memory: { used: 26 * 1024 ** 3, limit: 32 * 1024 ** 3 }, data: { used: data, limit: null } },
+      ...(last ? { lastChange: { what: last.app, version: last.revision, kind: 'deploy', status: last.operation.status, failed: last.operation.failed, at: last.operation.completedAt!, by: last.operation.submitter } } : {}),
+    };
+  });
+  const level = (v: string) => (v === 'error' ? 'danger' : v === 'warning' ? 'warning' : 'info');
+  const recent = fx.notifications.filter((n) => !n.readAt || Date.parse(n.createdAt) > Date.now() - 86400_000).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const items = recent.slice(0, 10).map((n) => ({ id: n.id, level: level(n.severity), scope: n.tenant ? { kind: 'tenant', tenant: n.tenant } : { kind: 'cluster' }, mine: n.action, state: n.readAt ? 'read' : 'new', title: n.title, link: n.link, at: Math.floor(Date.parse(n.createdAt) / 1000) }));
+  const cnt = (f: (n: (typeof recent)[number]) => boolean) => recent.filter(f).length;
+  return ok({
+    cluster: {
+      admin,
+      nodes: admin ? { state: bad.length ? 'problem' : 'ok', ready, total: sum.length, warnings: bad.length, ...(bad[0] ? { firstReason: { node: bad[0].node, reason: bad[0].reason ?? bad[0].status } } : {}) } : { state: bad.length ? 'problem' : 'ok' },
+      consensus: admin ? { state: 'ok', responding: 3, voters: 3, leader: 'node-a', appliedAt: sec - 2 } : { state: 'ok' },
+      resources: { cpuPercent: 38, memUsed: 58 * 1024 ** 3, memTotal: 96 * 1024 ** 3, nodes: sum.length },
+      ingress: { state: 'ok', gatewaysReady: 2, gateways: 2, rps: 52, errorRate: 0.002, blocks: 1 },
+      certificates: { nearest: { name: 'www.shop.example', daysLeft: 6 }, expiringSoon: 1 },
+      vps: admin ? { state: 'ok', top: { name: 'vps1', percent: 62 } } : { state: 'ok' },
+    },
+    tenants,
+    alarms: { items, more: Math.max(0, recent.length - 10), mine: cnt((n) => n.action), counts: { all: recent.length, mine: cnt((n) => n.action), danger: cnt((n) => n.severity === 'error'), warning: cnt((n) => n.severity === 'warning'), info: cnt((n) => n.severity !== 'error' && n.severity !== 'warning') } },
+    previousLogin: { at: sec - 13 * 3600, address: '192.168.1.50', client: 'Mozilla/5.0', method: 'password', node: 'node-a' },
+    errors: [],
+    asOf: nowIso(),
+  });
 });
 on('GET', '/nodes', () => {
   const { user } = requireSession();
@@ -997,9 +1228,18 @@ on('POST', '/nodes/:id/storage', (m, body) => {
     if (fx.storageRoots.some((r) => r.node === node && (r.id === id || r.path === path))) return INVALID;
     const root: D.DStorageRoot = { node, id, path, tenants, generation: 1, revision: 1, draining: false, allTenants: all, capacityBytes: cap, attested: false };
     fx.storageRoots.push(root);
-    // 노드가 경로를 확인하는 데 몇 초 걸리는 것을 흉내 낸다.
-    setTimeout(() => (root.attested = true), 6000);
+    // 노드가 경로를 확인하는 데 몇 초 걸리는 것을 흉내 낸다. 목업 규칙: 경로에 'missing'이 들어가면 확인을 끝내지 못한다(path-missing)
+    if (!path.includes('missing')) setTimeout(() => (root.attested = true), 6000);
   });
+});
+// 05-section node-storage-space: 노드가 마지막 검사에서 그 경로를 쓰지 못한 이유. 이때 크기는 0
+on('GET', '/nodes/:id/storage/:sid/space', (m) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const r = findRoot(m[0], m[1]);
+  if (!r) return err(404, 'not-found', 'no such storage root');
+  const bad = r.path.includes('missing');
+  return ok({ node: r.node, id: r.id, generation: r.generation, total: bad ? 0 : 500e9, free: bad ? 0 : 320e9, available: bad ? 0 : 300e9, observedIndex: 1, ...(bad ? { problem: { code: 'path-missing', at: Math.floor(Date.now() / 1000) - 2 } } : {}) });
 });
 on('PATCH', '/nodes/:id/storage/:sid', (m, body) => {
   const { user } = requireSession();
@@ -1464,13 +1704,28 @@ on('GET', '/cluster/features', () => {
           },
         ],
       },
+      { name: 'ingress', sets: [{ name: 'ingress-tree', versions: [{ name: 'ingress-tree-v1', version: 1, postfix: 'mainline', desc: '인그레스 트리 (최소 오류 페이지 · @seafield 오류 규칙 포함)' }], cluster: 1, behind: [] }] },
+      {
+        name: 'account',
+        sets: [
+          { name: 'account-delete', versions: [{ name: 'account-delete-v1', version: 1, postfix: 'mainline', desc: '잠긴 계정 지우기 (ID 묘비)' }], cluster: 1, behind: [] },
+          {
+            name: 'account-compat-credentials',
+            versions: [
+              { name: 'account-compat-credentials-v1', version: 1, postfix: 'mainline', desc: '외부 도구용 비밀번호 · 접근 수명 · 토큰 (bearer · pair)' },
+            ],
+            cluster: 1,
+            behind: [],
+          },
+        ],
+      },
       { name: 'volume', sets: [{ name: 'volume-share', versions: [{ name: 'volume-share-v1', version: 1, postfix: 'mainline', desc: '여러 노드에서 쓰기 (VolumeFS)' }], cluster: 0, behind: ['node-c'] }] },
     ],
-    cluster: ['network-transit-v1'],
+    cluster: ['network-transit-v1', 'ingress-tree-v1', 'dns-records-v1', 'account-delete-v1', 'account-compat-credentials-v1', 'account-compat-federation-v1'],
     nodes: [
-      { node: 'node-a', major: 0, build: '0.1.2', features: ['network-transit-v1', 'network-transit-v2-preview', 'volume-share-v1'], seen: true, reportedAt: Math.floor(Date.now() / 1000) - 2 },
-      { node: 'node-b', major: 0, build: '0.1.2', features: ['network-transit-v1', 'network-transit-v2-preview', 'volume-share-v1'], seen: false, reportedAt: Math.floor(Date.now() / 1000) - 180 },
-      { node: 'node-c', major: 0, build: '0.1.1', features: ['network-transit-v1'], seen: true, reportedAt: Math.floor(Date.now() / 1000) - 2 },
+      { node: 'node-a', major: 0, build: '0.1.2', features: ['network-transit-v1', 'network-transit-v2-preview', 'volume-share-v1', 'ingress-tree-v1', 'dns-records-v1', 'account-delete-v1', 'account-compat-credentials-v1', 'account-compat-federation-v1'], seen: true, reportedAt: Math.floor(Date.now() / 1000) - 2 },
+      { node: 'node-b', major: 0, build: '0.1.2', features: ['network-transit-v1', 'network-transit-v2-preview', 'volume-share-v1', 'ingress-tree-v1', 'dns-records-v1', 'account-delete-v1', 'account-compat-credentials-v1', 'account-compat-federation-v1'], seen: false, reportedAt: Math.floor(Date.now() / 1000) - 180 },
+      { node: 'node-c', major: 0, build: '0.1.1', features: ['network-transit-v1', 'ingress-tree-v1', 'dns-records-v1', 'account-delete-v1', 'account-compat-credentials-v1', 'account-compat-federation-v1'], seen: true, reportedAt: Math.floor(Date.now() / 1000) - 2 },
     ],
   });
 });
@@ -1646,6 +1901,17 @@ on('GET', '/users/:u', (m) => {
   return ok({ ...rest, credentials: credentialsOf(u), accountRevision: accountRevision(u), invite: inviteOf(u) });
 });
 
+// 계정 지우기 계획 (#1389 확인 창). carol은 단독 컨테이너 2 · 빌드 업로드 5를 남긴다
+on('GET', '/users/:u/delete-plan', (m) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const u = fx.users.find((x) => x.id === m[0] || x.username === m[0]);
+  if (!u) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
+  const leftovers = u.username === 'carol' ? { standalone: 2, buildUploads: 5, buildJobs: 0 } : { standalone: 0, buildUploads: 0, buildJobs: 0 };
+  const code = u.id === user.id ? 'DELETE_SELF' : u.enabled ? 'USER_ENABLED' : retiredUserIds.size >= 4096 ? 'ACCOUNT_TOMBSTONES_FULL' : undefined;
+  return ok({ user: u.id, username: u.username, revision: accountRevision(u), ...(code ? { code } : {}), leftovers: { ...leftovers, total: leftovers.standalone + leftovers.buildUploads + leftovers.buildJobs }, maxTombstones: 4096, tombstones: 812 + retiredUserIds.size });
+});
+
 // 초대 링크 (UI-23A, 51-invite-links.md). 초대는 계정의 한 번 쓰는 자격 증명(invite-<만료>-<8hex>)이고,
 // 코드는 목업 메모리에만 둔다. 만들면 있던 초대를 바꿔 끼운다
 const invites = new Map<string, { code: string; cred: string; exp: number }>();
@@ -1783,6 +2049,184 @@ on('PATCH', '/users/:u/scope', (m, body) => {
   });
 });
 
+// 외부 도구용 비밀번호 정하기·바꾸기 (#1356): 같은 용도를 덮는 것이 하나면 그 자리를 바꾸고, 둘 이상이면 409
+on('POST', '/me/compat-passwords', (_m, body) => {
+  const { user, session } = requireSession();
+  if (session.method === 'recovery') return err(403, 'recovery-only', '복구 로그인에서는 쓸 수 없습니다.');
+  const purposes = Array.isArray(body.purposes) ? body.purposes.map(String) : [];
+  if (!purposes.length || purposes.some((p) => !['registry', 's3', 'sftp', '*'].includes(p)) || (purposes.includes('*') && purposes.length > 1)) return err(422, 'invalid', 'purposes');
+  if (body.cluster && !user.systemAdmin) return err(403, 'denied', 'cluster scope is for system admins');
+  const pw = typeof body.password === 'string' ? body.password : '';
+  if (!body.generate && ([...pw].length < 6 || pw.startsWith('sfr_') || /[\r\n]/.test(pw))) return err(422, 'invalid', 'password');
+  if (!body.generate && pw === (user as { password?: string }).password) return err(422, 'compat-same-as-account', 'same as the account password');
+  if (body.expected !== accountRevision(user)) return err(409, 'stale', 'account changed; read again');
+  if (body.cluster && Array.isArray(body.tenants) && body.tenants.length) return err(400, 'bad-request', 'tenants and cluster together');
+  const list = compatOfUser(user);
+  const all = purposes.includes('*');
+  const over = list.filter((c) => all || (c.purposes ?? []).includes('*') || (c.purposes ?? []).some((p) => purposes.includes(p)));
+  if (over.length > 1) return err(409, 'compat-overlap', 'the purposes cover more than one compat password');
+  if (!over.length && list.length >= 4) return err(422, 'invalid', 'at most 4 compat passwords');
+  const id = over[0]?.id ?? (all ? 'compat-all' : `compat-${[...purposes].sort().join('-')}`);
+  const generated = body.generate ? Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join('').replace(/(.{4})(?=.)/g, '$1-') : undefined;
+  const r = submit(user, { ...body, password: undefined, target: `user/${user.username}` }, 'set-compat-password', () => {
+    if (body.expected !== accountRevision(user)) return CAS;
+    const row: D.DCredential = { id, method: 'compat-password', enabled: true, purposes, ...(body.cluster ? { cluster: true } : { tenants: Array.isArray(body.tenants) && body.tenants.length ? body.tenants.map(String) : ['shop'] }), ...(body.readOnly ? { readOnly: true } : {}), ...(typeof body.expiresIn === 'number' && body.expiresIn > 0 ? { expiresAt: Math.floor(Date.now() / 1000) + body.expiresIn } : {}), revision: accountRevision(user) + 1 };
+    const i = list.findIndex((c) => c.id === id);
+    if (i >= 0) list[i] = row;
+    else list.push(row);
+    const kb = loadKeys();
+    kb.bumps[user.id] = (kb.bumps[user.id] ?? 0) + 1;
+    saveKeys(kb);
+  });
+  const j = r.json as { op?: D.DOp };
+  return j?.op && j.op.state === 'applied' ? ok({ ...j, credential: id, ...(generated ? { password: generated } : {}) }) : r;
+});
+
+// 외부 도구용 토큰 만들기 (호환 토큰 T1/T2). 원문은 응답에서 한 번만, 목업도 저장하지 않는다
+function makeCompatToken(actor: User, target: fx.MockUser, body: Record<string, unknown>, forOther: boolean): RawResponse {
+  const purposes = Array.isArray(body.purposes) ? body.purposes.map(String) : [];
+  if (!purposes.length || purposes.some((p) => !['registry', 's3', 'sftp', '*'].includes(p)) || (purposes.includes('*') && purposes.length > 1)) return err(422, 'invalid', 'purposes');
+  const tenants = Array.isArray(body.tenants) ? body.tenants.map(String) : [];
+  if (body.cluster && tenants.length) return err(400, 'bad-request', 'tenants and cluster together');
+  if (forOther && !body.cluster && !tenants.length) return err(400, 'bad-request', 'scope required when creating for another account');
+  if (body.cluster && !target.systemAdmin) return err(403, 'denied', 'cluster scope is for system admins');
+  if (!target.enabled) return err(422, 'invalid', 'account disabled');
+  if (body.format !== undefined && body.format !== 'bearer' && body.format !== 'pair') return err(400, 'bad-request', 'format: bearer or pair');
+  const format: string = body.format === 'pair' ? 'pair' : 'bearer';
+  const label = typeof body.label === 'string' ? body.label.trim() : '';
+  if ([...label].length > 64 || /[\r\n]/.test(label)) return err(422, 'invalid', 'label');
+  if (body.expected !== accountRevision(target)) return err(409, 'stale', 'account changed; read again');
+  const list = tokensOfUser(target);
+  // 계정당 20개. sfcd는 rejected + refusal COMPAT_TOKENS_FULL
+  if (list.length >= 20) return err(422, 'invalid', 'COMPAT_TOKENS_FULL');
+  const now = Math.floor(Date.now() / 1000);
+  let n = 1;
+  while (list.some((c) => c.id === `compat-token-${n}`)) n++;
+  const id = `compat-token-${n}`;
+  const token = `sfr_${Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join('')}`;
+  const r = submit(actor, { ...body, target: `user/${target.username}` }, 'add-compat-token', () => {
+    if (body.expected !== accountRevision(target)) return CAS;
+    list.push({ id, method: 'compat-token', enabled: true, ...(label ? { label } : {}), tokenFormat: format, purposes, ...(body.cluster ? { cluster: true } : { tenants: tenants.length ? tenants : ['shop'] }), ...(body.readOnly ? { readOnly: true } : {}), ...(typeof body.expiresIn === 'number' && body.expiresIn > 0 ? { expiresAt: now + body.expiresIn } : {}), ...(format === 'pair' ? { refreshExpiresAt: now + 86400 } : {}), revision: accountRevision(target) + 1 });
+    const kb = loadKeys();
+    kb.bumps[target.id] = (kb.bumps[target.id] ?? 0) + 1;
+    saveKeys(kb);
+  });
+  const j = r.json as { op?: D.DOp };
+  return j?.op && j.op.state === 'applied' ? ok({ ...j, credential: id, token }) : r;
+}
+on('POST', '/me/compat-tokens', (_m, body) => {
+  const { user, session } = requireSession();
+  if (session.method === 'recovery') return err(403, 'recovery-only', '복구 로그인에서는 쓸 수 없습니다.');
+  return makeCompatToken(user, user, body, false);
+});
+on('POST', '/users/:u/compat-tokens', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const target = fx.users.find((x) => x.id === m[0] || x.username === m[0]);
+  if (!target) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
+  return makeCompatToken(user, target, body, target.id !== user.id);
+});
+
+// 외부 JWT 교환 규칙 만들기 · 키 바꾸기 (compat-federation). 키는 붙여 넣은 JWK·JWKS에서 kid·alg만 남긴다
+function jwkKeys(text: unknown, kid: unknown): { kid: string; alg: string }[] | RawResponse {
+  let v: Record<string, unknown>;
+  try {
+    v = JSON.parse(String(text));
+  } catch {
+    return err(422, 'invalid-jwk', 'cannot read JWK');
+  }
+  const set = Array.isArray(v.keys);
+  if (set && kid) return err(400, 'bad-request', 'kid with JWKS');
+  const raw = (set ? (v.keys as Record<string, unknown>[]) : [v]).filter((k) => k && typeof k === 'object');
+  if (!raw.length || raw.some((k) => typeof k.kty !== 'string') || raw.some((k) => ['d', 'p', 'q'].some((m) => m in k))) return err(422, 'invalid-jwk', 'not a public key');
+  const out = raw.map((k) => ({ kid: String(k.kid ?? (set ? '' : (kid ?? ''))), alg: String(k.alg ?? (k.kty === 'OKP' ? 'EdDSA' : k.kty === 'EC' ? 'ES256' : 'RS256')) }));
+  if (out.some((k) => !k.kid) || out.some((k) => !['EdDSA', 'ES256', 'RS256'].includes(k.alg))) return err(422, 'invalid-jwk', 'kid or alg');
+  return out;
+}
+function makeFederation(actor: User, target: fx.MockUser, body: Record<string, unknown>, forOther: boolean): RawResponse {
+  const purposes = Array.isArray(body.purposes) ? body.purposes.map(String) : [];
+  if (!purposes.length) return err(422, 'invalid', 'purposes');
+  const tenants = Array.isArray(body.tenants) ? body.tenants.map(String) : [];
+  if (forOther && !body.cluster && !tenants.length) return err(400, 'bad-request', 'scope required');
+  const claims = Array.isArray(body.claims) ? (body.claims as { name: string; value: string; prefix?: boolean }[]) : [];
+  const sub = claims.find((c) => c.name === 'sub');
+  if (!sub || claims.length > 8 || !body.issuer || !body.audience) return err(400, 'bad-request', 'issuer, audience, sub');
+  if (sub.prefix && /^[^:]*:$/.test(sub.value)) return err(422, 'sub-prefix', 'sub prefix too broad');
+  const keys = jwkKeys(body.keys, body.kid);
+  if (!Array.isArray(keys)) return keys;
+  if (body.expected !== accountRevision(target)) return err(409, 'stale', 'account changed; read again');
+  const list = fedsOfUser(target);
+  // 계정당 16개. sfcd는 rejected + refusal COMPAT_FEDERATION_FULL
+  if (list.length >= 16) return err(422, 'invalid', 'COMPAT_FEDERATION_FULL');
+  let n = 1;
+  while (list.some((c) => c.id === `federation-${n}`)) n++;
+  const want = typeof body.name === 'string' ? body.name : '';
+  if (want && list.some((c) => c.id === want)) return err(409, 'name-taken', 'rule id in use');
+  const id = want || `federation-${n}`;
+  const label = typeof body.label === 'string' ? body.label.trim() : '';
+  const now = Math.floor(Date.now() / 1000);
+  const r = submit(actor, { ...body, keys: undefined, target: `user/${target.username}` }, 'add-compat-federation', () => {
+    if (body.expected !== accountRevision(target)) return CAS;
+    list.push({ id, method: 'compat-federation', enabled: true, ...(label ? { label } : {}), purposes, ...(body.cluster ? { cluster: true } : { tenants: tenants.length ? tenants : ['shop'] }), ...(body.readOnly ? { readOnly: true } : {}), ...(typeof body.expiresIn === 'number' && body.expiresIn > 0 ? { expiresAt: now + body.expiresIn } : {}), revision: 1, federation: { issuer: String(body.issuer), audience: String(body.audience), claims, keys, ...(typeof body.maxAccessSeconds === 'number' ? { maxAccessSeconds: body.maxAccessSeconds } : {}) } });
+    const kb = loadKeys();
+    kb.bumps[target.id] = (kb.bumps[target.id] ?? 0) + 1;
+    saveKeys(kb);
+  });
+  const j = r.json as { op?: D.DOp };
+  return j?.op && j.op.state === 'applied' ? ok({ ...j, credential: id }) : r;
+}
+function fedKeys(actor: User, target: fx.MockUser, id: string, body: Record<string, unknown>): RawResponse {
+  const c = fedsOfUser(target).find((x) => x.id === id);
+  if (!c?.federation) return err(404, 'not-found', 'no such federation');
+  if (body.expected !== c.revision) return err(409, 'stale', 'credential changed; read again');
+  const add = body.add ? jwkKeys(body.add, body.kid) : [];
+  if (!Array.isArray(add)) return add;
+  const remove = Array.isArray(body.remove) ? body.remove.map(String) : [];
+  const next = [...(c.federation.keys ?? []).filter((k) => !remove.includes(k.kid)), ...add];
+  if (!next.length) return err(422, 'invalid', 'last key');
+  if (next.length > 8 || new Set(next.map((k) => k.kid)).size !== next.length) return err(422, 'invalid-jwk', 'too many or duplicate kid');
+  return submit(actor, { ...body, add: undefined, target: `user/${target.username}` }, 'set-compat-federation-keys', () => {
+    c.federation!.keys = next;
+    c.revision = (c.revision ?? 0) + 1;
+  });
+}
+on('POST', '/me/compat-federations', (_m, body) => {
+  const { user } = requireSession();
+  return makeFederation(user, user, body, false);
+});
+on('POST', '/users/:u/compat-federations', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const target = fx.users.find((x) => x.id === m[0] || x.username === m[0]);
+  if (!target) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
+  return makeFederation(user, target, body, target.id !== user.id);
+});
+on('POST', '/me/compat-federations/:id/keys', (m, body) => {
+  const { user } = requireSession();
+  return fedKeys(user, user, m[0], body);
+});
+on('POST', '/users/:u/compat-federations/:id/keys', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const target = fx.users.find((x) => x.id === m[0] || x.username === m[0]);
+  if (!target) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
+  return fedKeys(user, target, m[1], body);
+});
+
+// 접근 수명 (AccessPolicy, web-api 68): 로그인한 누구나 읽는다
+on('GET', '/system/access-policy', () => {
+  requireSession();
+  return ok({
+    supported: true,
+    revision: accessPolicyState.revision,
+    accessTokenSeconds: accessPolicyState.access,
+    refreshTokenSeconds: accessPolicyState.refresh,
+    effective: { accessTokenSeconds: accessPolicyState.access || ACCESS_DEFAULTS.access, refreshTokenSeconds: accessPolicyState.refresh || ACCESS_DEFAULTS.refresh },
+    defaults: { accessTokenSeconds: ACCESS_DEFAULTS.access, refreshTokenSeconds: ACCESS_DEFAULTS.refresh },
+    limits: ACCESS_LIMITS,
+  });
+});
+
 // 자동 작업 계정 (REQ-9 웹 데몬). 개인키는 목업에도 두지 않고 공개키만 만든다
 type Automation = { username: string; publicKey: string; fingerprint: string; createdBy: string; createdAt: string; userId?: string; lastCheck?: { at: string; ok: boolean; user?: string; error?: string } };
 let automationState: Automation | undefined;
@@ -1913,7 +2357,7 @@ on('POST', '/t/:t/bridges/:owner/:name/:verb', (m, body) => {
     return { code: 0 };
   });
 });
-tenantGet('networks', (t) => byTenant(fx.resources, t).filter((e) => e.network).map((e) => ({ ...e, network: { ...e.network!, members: netMembers(e.tenant, e.network!).map((x, i) => ({ ...x, resolver: e.network!.dns?.enabled ? x.cidr.replace(/\.\d+\/\d+$/, '.1') : undefined, dns: e.network!.dns?.enabled ? { state: i === 1 && e.network!.dns.revision > 3 ? 'not-ready' : 'ready', ready: !(i === 1 && e.network!.dns.revision > 3), resolvers: [`${x.cidr.replace(/\.\d+\/\d+$/, '.1')}:53`] } : undefined })), ...userCounts(fx.networkUsers[`${e.tenant}/${e.network!.name}`]) } })));
+tenantGet('networks', (t) => byTenant(fx.resources, t).filter((e) => e.network).map((e) => ({ ...e, network: { ...e.network!, ...pqOf(e.tenant, e.network!.name), members: netMembers(e.tenant, e.network!).map((x, i) => ({ ...x, ...pqMember(e.tenant, e.network!.name, i), resolver: e.network!.dns?.enabled ? x.cidr.replace(/\.\d+\/\d+$/, '.1') : undefined, dns: e.network!.dns?.enabled ? { state: i === 1 && e.network!.dns.revision > 3 ? 'not-ready' : 'ready', ready: !(i === 1 && e.network!.dns.revision > 3), resolvers: [`${x.cidr.replace(/\.\d+\/\d+$/, '.1')}:53`] } : undefined })), ...userCounts(fx.networkUsers[`${e.tenant}/${e.network!.name}`]) } })));
 function userCounts(us: D.DResourceUser[] | undefined) {
   const list = us ?? [];
   return { apps: new Set(list.filter((u) => u.kind === 'service').map((u) => u.app)).size, standalones: list.filter((u) => u.kind === 'standalone').length, total: list.length };
@@ -1925,7 +2369,23 @@ on('GET', '/t/:t/networks/:n/users', (m) => {
 });
 tenantGet('volumes', (t) => byTenant(fx.volumes, t));
 tenantGet('volume-backups', (t) => byTenant(fx.volumeBackups, t));
-tenantGet('vault', (t) => strip(byTenant(fx.vault, t)));
+// 테넌트 보관함(#1499): 항목이 하나도 없는 테넌트는 tree가 없다(revision 0). POST /t/{t}/vault/init으로 만든다
+const tenantVaultReady = new Set<string>();
+const tenantVaultHas = (t: string) => tenantVaultReady.has(t) || fx.vault.some((v) => v.tenant === t);
+on('GET', '/t/:t/vault', (m) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  return tenantVaultHas(m[0]) ? ok(page(strip(byTenant(fx.vault, m[0])), 12)) : ok(page([], 0));
+});
+on('POST', '/t/:t/vault/init', (m, body) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  if (tenantVaultHas(m[0])) return err(409, 'exists', 'tenant vault already exists');
+  return submit(user, { ...body, tenant: m[0], target: `vault/${m[0]}` }, 'vault-init', () => {
+    if (!canWrite(user, m[0])) return FORBIDDEN;
+    tenantVaultReady.add(m[0]);
+  });
+});
 // 클러스터 보관함(데몬 #74): 처음에는 없다. POST /vault/init으로 최상위 묶음을 만든다
 let clusterVaultReady = false;
 on('GET', '/vault', () => {
@@ -2051,6 +2511,22 @@ function closureOf(t: string, net: string, mb: D.DNetworkMember): D.DNetworkClos
   return closures[k];
 }
 let networksRev = 120;
+// 망 패킷 큐 (set-network-packet-queue, 31-ui-50-51.md). 목업 노드 한도: 4096개 · 16MiB, 두 번째 노드는 테넌트 한도 1024개 · 4MiB
+const packetQueues = new Map<string, { packets: number; bytes: number }>();
+const PQ_LIMIT = { packets: 65536, bytes: 64 * 1024 * 1024 };
+const PQ_NODE = [
+  { queuePackets: 4096, queueBytes: 16 * 1024 * 1024 },
+  { queuePackets: 1024, queueBytes: 4 * 1024 * 1024 },
+];
+function pqOf(t: string, n: string) {
+  const v = packetQueues.get(`${t}/${n}`);
+  return v ? { packetQueue: v } : {};
+}
+function pqMember(t: string, n: string, i: number) {
+  const lim = PQ_NODE[i % PQ_NODE.length];
+  const v = packetQueues.get(`${t}/${n}`);
+  return { packetQueue: v ? { queuePackets: Math.min(v.packets, lim.queuePackets), queueBytes: Math.min(v.bytes, lim.queueBytes) } : lim };
+}
 function netMembers(t: string, n: NonNullable<D.DResourceEntry['network']>): D.DNetworkMember[] {
   const k = `${t}/${n.name}`;
   if (!netState[k]) {
@@ -2569,6 +3045,8 @@ on('POST', '/t/:t/volumes', (m, body) => {
     const uid = Number(body.uid ?? 0), gid = Number(body.gid ?? 0);
     if (!uid || !gid) return invalid('uid and gid must be non-root');
     if (body.mode && !['0700', '0750', '0770'].includes(String(body.mode))) return invalid('mode: 0700, 0750 or 0770');
+    // 웹 데몬 #1240 사전 검사(목업 규칙): 한도가 있는 저장 경로가 있는 노드는 용량을 요구한다
+    if (!cap && fx.storageRoots.some((r) => r.node === node && r.capacityBytes)) return err(422, 'VOLUME_SIZE_REQUIRED', 'this node has a data store limit; capacityBytes is required');
     return submit(user, { ...body, tenant: t, target: name }, 'begin-volume-create', () => {
       if (!canWrite(user, t)) return FORBIDDEN;
       if (fx.volumes.some((v) => v.tenant === t && v.name === name)) return INVALID;
@@ -2590,7 +3068,8 @@ on('POST', '/t/:t/volumes', (m, body) => {
       // #684: 한도가 있는 저장 경로는 용량을 준 등록만, 예약 합이 한도 안일 때만 받는다
       if (root.capacityBytes) {
         const held = fx.volumes.filter((v) => v.node === root.node && v.storage === root.id).reduce((s, v) => s + (v.capacityBytes ?? 0), 0);
-        if (!cap || held + cap > root.capacityBytes) return INVALID;
+        // #1240: 결과 1에 데몬이 VOLUME_CREATE_REFUSED를 붙인다
+        if (!cap || held + cap > root.capacityBytes) return { code: 1, errorCode: 'VOLUME_CREATE_REFUSED' };
       }
       if (fx.volumes.some((v) => v.tenant === t && v.name === name)) return INVALID;
       fx.volumes.push({ key: `vol/${t}/${name}`, tenant: t, name, kind: 'fixed', node, storage: root.id, revision: 1, consumers: 0, capacityBytes: cap || undefined, usedBytes: 0, usageObservedAt: Date.now(), retain: true });
@@ -2629,7 +3108,44 @@ on('GET', '/t/:t/lifecycles/:n', (m, _b, query) => {
   const hidden = l.name === 'legacy-tcp';
   return ok({ script: view, revision: v.revision, source: hidden ? null : v.source, sourceAvailable: !hidden, usedBy: l.versions.flatMap((x) => x.uses), usedByAvailable: true });
 });
-const lcProvided = new Set<string>();
+// 목업 문법 검사(sfcd QuickJS 흉내): import 거절, default export check, 괄호 짝
+function lcDiags(source: string) {
+  const lines = source.split('\n');
+  const diags: { line: number; column: number; message: string }[] = [];
+  lines.forEach((x, i) => /^\s*import[\s{*"']/.test(x) && diags.push({ line: i + 1, column: x.indexOf('import') + 1, message: 'SyntaxError: import is not accepted yet' }));
+  if (!/export\s+default\s+(async\s+)?function\b/.test(source)) diags.push({ line: 0, column: 0, message: 'export default async function check(req, probe) 가 필요합니다' });
+  lines.forEach((x, i) => {
+    const open = (x.match(/\(/g) ?? []).length;
+    const close = (x.match(/\)/g) ?? []).length;
+    if (open > close && /\breturn\b/.test(x)) diags.push({ line: i + 1, column: x.lastIndexOf('(') + 1, message: "SyntaxError: expected ')'" });
+  });
+  return diags;
+}
+// 36-ui-90-91 POST check·trial. check는 저장 때와 같은 검사, trial은 실행 중 Task에 한 번 돌린 결과만
+on('POST', '/t/:t/lifecycles/check', (m, body) => {
+  lcManager(m);
+  const source = String(body.source ?? '');
+  const limit = lcPolicy(m[0])?.sourceBytes ?? 256 * 1024;
+  const d = lcDiags(source);
+  if (new TextEncoder().encode(source).length > limit) d.unshift({ line: 0, column: 0, message: `source is larger than ${limit} bytes` });
+  return ok({ ok: d.length === 0, diagnostics: d.slice(0, 1) });
+});
+on('POST', '/t/:t/lifecycles/trial', (m, body) => {
+  lcManager(m);
+  const source = String(body.source ?? '');
+  const phase = String(body.phase ?? '');
+  if (!body.app || !body.service || !['startup', 'readiness', 'liveness', 'shutdown'].includes(phase)) return invalid('app, service, a phase (startup, readiness, liveness, shutdown), a source of at most 256 KiB and at most 64 parameters');
+  const d = lcDiags(source);
+  if (d.length) return err(422, 'LIFECYCLE_SOURCE_INVALID', `${d[0].line}:${d[0].column}: ${d[0].message}`);
+  const p = lcPolicy(m[0]);
+  if (!p || !p.enabled) return ok({ status: 'unknown', reason: 'lifecycle-disabled', durationMS: 0, console: '' });
+  const app = fx.apps.find((a) => a.tenant === m[0] && a.app === body.app);
+  if (!app) return ok({ status: 'unknown', reason: 'no-running-task', durationMS: 0, console: '' });
+  // 목업 규칙: 원문에 fail이 들어가면 실패
+  const failed = /\bfail\b/.test(source);
+  const params = Object.entries((body.parameters ?? {}) as Record<string, string>).map(([k, v]) => `${k}=${v}`).join(' ');
+  return ok({ status: failed ? 'fail' : 'pass', ...(failed ? { reason: 'check returned false' } : {}), node: 'node-a', instance: String(body.instance || `${body.service}-1`), durationMS: 42, console: `[${phase}] probe.healthz http://127.0.0.1:8080/healthz → 200\n${params ? `params ${params}\n` : ''}${failed ? 'check: fail' : 'check: ok'}` });
+});
 on('PUT', '/t/:t/lifecycles/:n', (m, body) => {
   const user = lcManager(m);
   const [t, n] = m;
@@ -2637,30 +3153,10 @@ on('PUT', '/t/:t/lifecycles/:n', (m, body) => {
   const p = lcPolicy(t);
   if (!p || !p.enabled) return err(409, 'policy-disabled', 'the lifecycle policy is missing or disabled');
   const source = String(body.source ?? '');
-  const lines = source.split('\n');
-  const diags: { line: number; column: number; message: string }[] = [];
-  if (!/^package checker\b/m.test(source)) diags.push({ line: 1, column: 1, message: 'package checker 가 필요합니다' });
-  if (!/func Check\(ctx context\.Context, \w+ lifecycle\.Request, \w+ lifecycle\.Probe\) \(lifecycle\.Result, error\)/.test(source)) diags.push({ line: 0, column: 0, message: 'func Check(ctx context.Context, in lifecycle.Request, probe lifecycle.Probe) (lifecycle.Result, error) 가 필요합니다' });
-  lines.forEach((x, i) => /lifecycle\.Result\{\s*\}/.test(x) && diags.push({ line: i + 1, column: x.indexOf('lifecycle') + 1, message: 'lifecycle.Result에 Schema·Status가 필요합니다' }));
+  // 목업 문법 검사(sfcd QuickJS 흉내): 크기, import 거절, default export check, 괄호 짝
+  if (new TextEncoder().encode(source).length > p.sourceBytes) return invalid("source: larger than the policy's sourceBytes");
+  const diags = lcDiags(source);
   if (diags.length) return err(422, 'compile-error', 'the script does not compile', { diagnostics: diags });
-  const lockIn = (Array.isArray(body.lock) ? body.lock : []) as { path: string; version: string; zip?: string }[];
-  const allowed = arrOf(p.resolver.modules);
-  if (lockIn.some((x) => !allowed.some((a) => a.path === x.path && a.version === x.version))) return invalid('lock: only modules the policy allows');
-  // 데몬 #315: zip이 있는 모듈은 실행 노드에 먼저 올린다(목업: ZIP 머리 'PK'가 아니면 핀과 다름). 노드에 없는 모듈을 zip 없이 고르면 module-missing.
-  // 목업의 실행 노드는 이미 쓰인 버전의 모듈을 가진 것으로 본다
-  const provided = new Set([...lcProvided, ...byTenant(fx.lifecycles, t).flatMap((x) => x.versions.flatMap((v) => arrOf(v.modules).map((mm) => `${mm.path}@${mm.version}`)))]);
-  for (const x of lockIn.filter((y) => y.zip)) {
-    let head = '';
-    try {
-      head = atob(String(x.zip)).slice(0, 2);
-    } catch {
-      head = '';
-    }
-    if (head !== 'PK') return invalid(`lock: the ZIP of ${x.path}@${x.version} does not match its pin`);
-  }
-  if (lockIn.some((x) => !x.zip && !provided.has(`${x.path}@${x.version}`))) return err(422, 'module-missing', 'a module of the lock is not on the provider server; send its ZIP in lock[].zip');
-  for (const x of lockIn.filter((y) => y.zip)) lcProvided.add(`${x.path}@${x.version}`);
-  const lock = lockIn.map(({ path, version }) => ({ path, version }));
   const l0 = lcFind(t, n);
   const expected = Number(body.expected ?? l0?.recordRevision ?? 0);
   return submit(user, { ...body, tenant: t, target: `lifecycle/${n}` }, 'put-lifecycle-script', () => {
@@ -2669,7 +3165,7 @@ on('PUT', '/t/:t/lifecycles/:n', (m, body) => {
     const rev = expected + 1;
     const cur = l ?? { tenant: t, name: n, recordRevision: 0, versions: [] };
     if (!l) fx.lifecycles.push(cur);
-    cur.versions.push({ revision: rev, active: true, deleted: false, digest: Array.from(source).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, '0').repeat(8), length: source.length, modules: lock, source, uses: [] });
+    cur.versions.push({ revision: rev, active: true, deleted: false, digest: Array.from(source).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, '0').repeat(8), length: source.length, source, uses: [] });
     cur.recordRevision = rev;
     return { code: 0 };
   });
@@ -2709,9 +3205,11 @@ on('PUT', '/t/:t/lifecycle-policy', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const t = m[0];
-  const build = body.build as D.DLifecyclePolicy['build'] | undefined;
-  if (build && arrOf(build.nodes).length && (!build.image || !build.toolchain || !(build.maxJobs >= 1))) return err(422, 'invalid-policy', 'build: a build node needs image, toolchain and maxJobs');
-  if (build && !arrOf(build.nodes).length && (build.image || build.toolchain)) return err(422, 'invalid-policy', 'build: image and toolchain need a build node');
+  const ex = body.execution as D.DLifecyclePolicy['execution'] | undefined;
+  const sb = body.sourceBytes as number | undefined;
+  if (sb !== undefined && !(sb >= 1 && sb <= 256 << 10)) return err(422, 'invalid-policy', 'sourceBytes: 1 byte to 256 KiB');
+  if (ex && !(ex.maxConcurrent >= 1 && ex.maxConcurrent <= 128)) return err(422, 'invalid-policy', 'execution.maxConcurrent: 1 to 128');
+  if (ex && !(arrOf(ex.capabilities).length >= 1)) return err(422, 'invalid-policy', 'execution.capabilities: 1 to 5 of connect, dependency, exec, file, healthz');
   return submit(user, { ...body, tenant: t, target: 'lifecycle-policy' }, 'set-lifecycle-policy', () => {
     if (!canWrite(user, t)) return FORBIDDEN;
     const cur = lcPolicy(t) ?? fx.defaultLifecyclePolicy(t);
@@ -2719,8 +3217,8 @@ on('PUT', '/t/:t/lifecycle-policy', (m, body) => {
     fx.lifecyclePolicies[t] = {
       ...cur,
       ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
-      ...(build ? { build } : {}),
-      ...(typeof body.compiledCacheBytes === 'number' ? { compiledCacheBytes: body.compiledCacheBytes } : {}),
+      ...(sb !== undefined ? { sourceBytes: sb } : {}),
+      ...(ex ? { execution: { ...ex, capabilities: [...arrOf(ex.capabilities)].sort() } } : {}),
       revision: cur.revision + 1,
     };
     return { code: 0 };
@@ -2901,7 +3399,8 @@ on('POST', '/t/:t/volumes/:n/backups', (m, body) => {
   return submit(user, { ...body, tenant: t, target: `volume/${v.name}` }, 'begin-volume-backup', () => {
     if (!canWrite(user, t)) return FORBIDDEN;
     if (fx.volumeBackups.some((b) => b.tenant === t && b.id === id)) return INVALID;
-    const b: D.DVolumeBackup = { key: `${t}/${v.name}/${id}`, tenant: t, volume: v.name, id, node: v.node ?? 'node-a', phase: 'Reserved', revision: 1, bytes: 0, createdAt: Math.floor(Date.now() / 1000) };
+    const store = typeof body.store === 'string' && body.store ? body.store : 'default';
+    const b: D.DVolumeBackup = { key: `${t}/${v.name}/${id}`, tenant: t, volume: v.name, id, node: v.node ?? 'node-a', phase: 'Reserved', revision: 1, bytes: 0, createdAt: Math.floor(Date.now() / 1000), store };
     fx.volumeBackups.push(b);
     setTimeout(() => {
       if (b.phase === 'Reserved') Object.assign(b, { phase: 'Ready', bytes: v.usedBytes ?? 2 ** 30, revision: b.revision + 1 });
@@ -3123,7 +3622,19 @@ const vaultSecretWrite = (path: string, action: string, field: 'values' | 'passw
   on('POST', path, (m, body) => {
     const { user, t } = vaultAuth(m);
     const p = String(body.path ?? '');
-    const v = body[field];
+    // 생성기(web-api 64): 목업은 눈에 띄는 가짜 값을 만들어 입력 값과 함께 쓰고, 값을 보낸 응답에만 싣는다
+    const gen = field === 'values' && body.generate && typeof body.generate === 'object' ? (body.generate as Record<string, { kind?: string }>) : undefined;
+    if (gen && Object.keys(gen).some((k) => k in ((body.values as object) ?? {}))) return err(400, 'bad-request', 'generate: key also has a typed value');
+    const generated = gen ? Object.fromEntries(Object.entries(gen).map(([k, g]) => [k, mockGenerated(String(g?.kind ?? ''))])) : undefined;
+    const v = generated ? { ...((body.values as object) ?? {}), ...Object.fromEntries(Object.entries(generated).map(([k, g]) => [k, g.value])) } : body[field];
+    const withGen = (r: RawResponse) => {
+      if (!generated || (r.json as { op?: D.DOp })?.op?.state !== 'applied') return r;
+      // 웹이 남기는 공개 키(web-api 64 '공개 키 다시 보기'): 이 쓰기에서 생성한 키 쌍만
+      const id = fx.vault.find((x) => x.tenant === t && x.path === p)?.id ?? '';
+      const keep = Object.fromEntries(Object.entries(generated).filter(([, g]) => g.public).map(([k, g]) => [k, { kind: String(gen?.[k]?.kind ?? ''), public: g.public!, at: new Date().toISOString() }]));
+      mockPublic.set(`${t}/${id}`, keep);
+      return ok({ ...(r.json as object), generated }, r.status);
+    };
     const opId = String(body.opId ?? '');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(opId)) return err(400, 'bad-request', 'opId는 소문자 UUID v4여야 합니다.');
     if (!p) return invalid('path is required');
@@ -3144,7 +3655,7 @@ const vaultSecretWrite = (path: string, action: string, field: 'values' | 'passw
       if (cur.state === 'applied' || cur.state === 'failed') return opReply(cur);
       if (cur.errorCode === 'needs-input' && !has) return err(400, 'bad-request', '값을 다시 넣어 보내 주세요.');
       settle(cur, apply()); // needs-input: 값으로 잇기, input-unknown: 값 없이 결과 확인(목업에서는 닿았다고 본다)
-      return opReply(cur);
+      return has ? withGen(opReply(cur)) : opReply(cur);
     }
     if (!has) return err(400, 'bad-request', field === 'values' ? 'values: {key: value}' : 'password is required');
     // 처음 정하는 비밀번호는 검증값 프로필이 있어야 한다(없으면 sfcd가 403).
@@ -3158,8 +3669,23 @@ const vaultSecretWrite = (path: string, action: string, field: 'values' | 'passw
     else if (first === 'mock:input-unknown') Object.assign(op, { state: 'unknown', errorCode: 'input-unknown', step: 2 });
     else if (first === 'mock:not-applied') Object.assign(op, { state: 'failed', errorCode: 'write-not-applied', resultFound: true });
     else settle(op, apply());
-    return opReply(op);
+    return withGen(opReply(op));
   });
+const MOCK_PEM = (label: string) => `-----BEGIN ${label}-----\nMOCK${'A'.repeat(56)}\n-----END ${label}-----\n`;
+function mockGenerated(kind: string): { value: string; public?: string } {
+  if (['ed25519', 'ecdsa', 'rsa'].includes(kind)) return { value: MOCK_PEM('PRIVATE KEY'), public: MOCK_PEM('PUBLIC KEY') };
+  if (kind === 'uuid') return { value: crypto.randomUUID() };
+  return { value: `mock-${kind}-${randHex(8)}` };
+}
+const mockPublic = new Map<string, Record<string, { kind: string; public: string; at: string }>>();
+['/t/:t/vault/public', '/vault/public'].forEach((path) =>
+  on('GET', path, (m, _b, query) => {
+    const { t } = vaultAuth(m);
+    const id = String(query.get('id') ?? '');
+    if (!fx.vault.some((x) => x.tenant === t && x.id === id)) return err(404, 'not-found', 'no such vault object');
+    return ok({ object: id, keys: mockPublic.get(`${t}/${id}`) ?? {} });
+  }),
+);
 for (const base of ['/t/:t/vault', '/vault']) {
   vaultSecretWrite(`${base}/value`, 'vault-value', 'values');
   vaultSecretWrite(`${base}/password`, 'vault-password', 'password');
@@ -3168,6 +3694,7 @@ const vaultCreate: Handler = (m, body) => {
   const { user, t } = vaultAuth(m);
   const realm = t === 'cluster' ? '' : t;
   if (t === 'cluster' && !clusterVaultReady) return err(409, 'not-initialized', 'initialize the cluster vault first');
+  if (t !== 'cluster' && !tenantVaultHas(t)) return err(409, 'vault-not-initialized', 'the tenant vault has no tree yet');
   if (body.realm && body.realm !== realm) return invalid('realm must be this workspace');
   const id = String(body.id ?? '');
   const parent = String(body.parent ?? '');
@@ -3192,6 +3719,96 @@ const vaultCreate: Handler = (m, body) => {
     return { code: 0 };
   });
 };
+
+// 앱 범위 비밀값 (web-api 64). 저장 ID a<세대>--<앱>--<이름>, 목록은 짧은 이름·부모 짧은 이름·가리는 위 범위를 붙인다
+const appScope = (t: string, app: string) => {
+  const re = new RegExp(`^a(\\d+)--${app.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+  const groups = fx.vault.filter((v) => v.tenant === t && v.parent === 'apps' && re.test(v.id ?? ''));
+  const live = groups.find((g) => g.status !== 'retired');
+  const gen = live ? Number(re.exec(live.id ?? '')![1]) : groups.length ? Math.max(...groups.map((g) => Number(re.exec(g.id ?? '')![1]))) + 1 : 1;
+  return { group: live?.id ?? '', gen, prefix: `a${gen}--${app}--` };
+};
+const shortOf = (id: string, prefix: string) => (id.startsWith(prefix) ? id.slice(prefix.length) : '');
+on('GET', '/t/:t/vault/apps/:app', (m) => {
+  const { user } = requireSession();
+  const [t, app] = [m[0], m[1]];
+  requireTenant(user, t);
+  const sc = appScope(t, app);
+  const inScope = sc.group ? [...vaultBelow(t, sc.group)].filter((id) => id !== sc.group) : [];
+  const items = fx.vault
+    .filter((v) => v.tenant === t && inScope.includes(v.id ?? '') && v.status !== 'retired')
+    .map(({ tenant: _t, ...v }) => {
+      const name = shortOf(v.id ?? '', sc.prefix);
+      const shadows = [
+        ...(fx.vault.some((x) => x.tenant === t && x.id === name && x.kind === v.kind && x.status !== 'retired') ? ['tenant'] : []),
+        ...(user.systemAdmin && fx.vault.some((x) => x.tenant === 'cluster' && x.id === name && x.kind === v.kind && x.status !== 'retired') ? ['cluster'] : []),
+      ];
+      return { ...v, name, parentName: v.parent === sc.group ? '' : shortOf(v.parent ?? '', sc.prefix), shadows };
+    });
+  return ok({ app, generation: sc.gen, group: sc.group, status: sc.group ? 'active' : '', items, collection: fx.vault.length });
+});
+on('POST', '/t/:t/vault/apps/:app', (m, body) => {
+  const { user } = requireSession();
+  const [t, app] = [m[0], m[1]];
+  const name = String(body.name ?? '');
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(name) || name.includes('--') || ['app', 'tenant', 'cluster', 'group', 'apps'].includes(name)) return invalid('name');
+  const sc = appScope(t, app);
+  const id = `${sc.prefix}${name}`;
+  if (id.length > 63) return invalid('name: too long');
+  const keys = Array.isArray(body.keys) ? (body.keys as unknown[]).map(String) : [];
+  if (body.kind === 'secret' && !keys.length) return invalid('keys');
+  return submit(user, { ...body, tenant: t, target: id }, 'vault-create', () => {
+    if (!canWrite(user, t)) return FORBIDDEN;
+    if (fx.vault.some((v) => v.tenant === t && v.id === id && v.status !== 'retired')) return INVALID;
+    const acl = { users: [], services: [], denyUsers: [], denyServices: [] };
+    if (!fx.vault.some((v) => v.tenant === t && v.id === 'apps')) fx.vault.push({ tenant: t, realm: t, path: 'apps', kind: 'group', profile: '', keys: [], revision: 1, id: 'apps', parent: t, status: 'active', acl });
+    const gid = `a${sc.gen}--${app}`;
+    if (!sc.group) fx.vault.push({ tenant: t, realm: t, path: `apps/${gid}`, kind: 'group', profile: '', keys: [], revision: 1, id: gid, parent: 'apps', group: 'apps', status: 'active', acl });
+    const pid = body.parent ? `${sc.prefix}${String(body.parent)}` : gid;
+    const pg = fx.vault.find((v) => v.tenant === t && v.id === pid && v.kind === 'group');
+    if (!pg) return INVALID;
+    const base = { tenant: t, realm: t, path: `${pg.path}/${id}`, revision: 1, id, parent: pid, group: pid, status: 'active' as const, acl };
+    if (body.kind === 'group') fx.vault.push({ ...base, kind: 'group', profile: '', keys: [] });
+    else fx.vault.push({ ...base, kind: 'object', profile: String(body.profile || 'file'), keys: [...keys].sort() });
+    return { code: 0 };
+  });
+});
+on('GET', '/t/:t/vault/apps/:app/resolve', (m, _b, query) => {
+  const { user } = requireSession();
+  const [t, app] = [m[0], m[1]];
+  requireTenant(user, t);
+  const group = query.has('group');
+  const name = String(query.get(group ? 'group' : 'secret') ?? '');
+  const kind = group ? 'group' : 'object';
+  const sc = appScope(t, app);
+  const appRow = sc.group ? fx.vault.find((v) => v.tenant === t && v.id === `${sc.prefix}${name}` && v.status !== 'retired') : undefined;
+  const tenRow = fx.vault.find((v) => v.tenant === t && v.id === name && v.status !== 'retired' && !vaultBelow(t, 'apps').has(v.id ?? ''));
+  const cluRow = fx.vault.find((v) => v.tenant === 'cluster' && v.id === name && v.status !== 'retired');
+  const step = (scope: string, row: MockVault | undefined, readable: boolean) => (readable && row ? { scope, id: row.id, found: true, kind: row.kind, status: row.status, readable } : { scope, found: false, readable });
+  const steps = [step('app', appRow, true), step('tenant', tenRow, true), step('cluster', cluRow, user.systemAdmin)];
+  let chosen = '';
+  let code = 'SECRET_NOT_FOUND';
+  for (const s of steps) {
+    if (!s.readable) break;
+    if (s.found) {
+      chosen = s.scope;
+      code = s.kind === kind ? '' : 'SECRET_NOT_FOUND';
+      break;
+    }
+  }
+  return ok({ name, group: group ? name : '', steps, chosen, code });
+});
+on('POST', '/t/:t/vault/apps/:app/purge', (m, body) => {
+  const { user } = requireSession();
+  const [t, app] = [m[0], m[1]];
+  const sc = appScope(t, app);
+  if (sc.group && fx.vaultUsages.some((u) => u.tenant === t && u.live && (u.secrets ?? []).some((x) => vaultBelow(t, sc.group).has(x)))) return err(409, 'in-use', '이 앱 범위를 쓰는 곳이 있습니다.');
+  return submit(user, { ...body, tenant: t, target: `apps/${app}` }, 'app-secrets-purge', () => {
+    if (!canWrite(user, t)) return FORBIDDEN;
+    if (sc.group) for (const id of vaultBelow(t, sc.group)) Object.assign(fx.vault.find((v) => v.tenant === t && v.id === id)!, { status: 'retired' });
+    return { code: 0 };
+  });
+});
 on('POST', '/t/:t/vault', vaultCreate);
 on('POST', '/vault', vaultCreate);
 // 비밀값 객체 정책(UI-70, 데몬 #58). expected 기본은 객체 revision. 상태 판단은 secrets.Tree 규칙을 흉내 낸다.
@@ -3267,70 +3884,181 @@ vaultPolicy('POST', 'retire', 'vault-retire', (o) => (o.status !== 'revoking' ? 
   if (kids || o.pendingWrite || vaultUsing(t, o.id ?? '').some((u) => u.live)) return INVALID;
   o.status = 'retired';
 });
-tenantGet('registries', (t) =>
-  byTenant(fx.registries, t).map((r) => ({ ...r, maintenance: maintSummary(t, r.id), ingress: regIngress.get(`${t}/${r.id}`)?.m, ingressRevision: regIngress.get(`${t}/${r.id}`)?.rev ?? 0, ingressDefaults: ingressDefaults(r) })),
-);
-// 저장소 인그레스 맵핑(UI-80I, web-api 08-ui-80.md). 웹에서만 바꾸고 저장소를 다시 시작하지 않는다. expected는 ingressRevision
-type RouteL = { timeoutMS: number; idleMS: number; responseMS: number; bodyBytes: number; requests: number };
-const regIngress = new Map<string, { rev: number; m?: { node: string; gateway: string; limits: RouteL; blobLimits: RouteL } }>();
+on('GET', '/t/:t/registries', (m) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  const src = fx.registrySources[m[0]] ?? { revision: 0, disabled: [] };
+  const cluster = fx.registries.filter((r) => r.tenant === '' && !r.deleted).map((r) => ({ ...r, cluster: true, ...(src.disabled.includes(r.id) ? { disabled: true } : {}) }));
+  const own = byTenant(fx.registries, m[0]).map((r) => ({ ...r, maintenance: maintSummary(m[0], r.id), ingressDefaults: ingressDefaults(r) }));
+  return ok({ ...page([...cluster, ...own], 12), sourcesRevision: src.revision });
+});
+// 테넌트가 클러스터 저장소를 끄고 켠다(09-sfcd-req-17). 목업은 builtin/<id>만
+on('PATCH', '/t/:t/registry-sources', (m, body) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  const src = (fx.registrySources[m[0]] ??= { revision: 0, disabled: [] });
+  const ids = (k: string) => ((body[k] as string[] | undefined) ?? []).map((x) => x.replace(/^builtin\//, ''));
+  const dis = ids('disable');
+  const en = ids('enable');
+  if (!dis.length && !en.length) return invalid('disable or enable: 1..256');
+  if ([...dis, ...en].some((id) => !fx.registries.some((r) => r.tenant === '' && r.id === id))) return err(404, 'not-found', 'not a cluster registry');
+  const expected = body.expected === undefined ? src.revision : Number(body.expected);
+  return submit(user, { ...body, tenant: m[0], target: 'registry-sources' }, 'set-tenant-registry-sources', () => {
+    if (!canManage(user, m[0])) return FORBIDDEN;
+    if (expected !== src.revision) return CAS;
+    if (dis.some((id) => src.disabled.includes(id)) || en.some((id) => !src.disabled.includes(id))) return INVALID;
+    src.disabled = [...src.disabled.filter((x) => !en.includes(x)), ...dis];
+    src.revision++;
+  });
+});
+// 클러스터 내장 저장소(#1146/#1148): 시스템 관리자만
+const cregFind = (id: string) => fx.registries.find((r) => r.tenant === '' && r.id === id);
+const cvolView = (id: string) => {
+  const v = fx.clusterRegistryVolumes.get(id);
+  return v && { name: `creg-${id}`, node: v.node, phase: Date.now() >= v.readyAt ? 'Ready' : 'Creating', capacityBytes: v.capacityBytes, revision: v.revision };
+};
+on('GET', '/cluster/registries', () => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  // #1231: 클러스터 행에 tenants {enabled, total}. 목업은 끈 테넌트 없이 모두 켠 것으로 본다
+  const total = Object.keys(fx.memberships).length;
+  return ok({ ...page(fx.registries.filter((r) => r.tenant === '').map((r) => ({ ...r, tenants: { enabled: total, total } })), 50), sourcesRevision: 0 });
+});
+on('GET', '/cluster/registries/:id/volume', (m) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const v = cvolView(m[0]);
+  return v ? ok(v) : err(404, 'not-found', 'no volume for this registry');
+});
+on('POST', '/cluster/registries/:id/volume', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  if (fx.clusterRegistryVolumes.has(m[0])) return err(409, 'has-volume', 'this registry already has a volume');
+  if (!body.node) return invalid('node');
+  return submit(user, { ...body, target: `registry/${m[0]}/volume` }, 'begin-volume-create', () => {
+    fx.clusterRegistryVolumes.set(m[0], { node: String(body.node), capacityBytes: Number(body.capacityBytes ?? 50 * 2 ** 30), readyAt: Date.now() + 6000, revision: 1 });
+  });
+});
+// 08-ui-80 DELETE …/volume(delete-volume): 저장소가 지워져 닫힌 뒤에만, 아니면 op conflict
+on('DELETE', '/cluster/registries/:id/volume', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const v = fx.clusterRegistryVolumes.get(m[0]);
+  if (!v) return err(404, 'not-found', 'no volume for this registry');
+  const cur = cregFind(m[0]);
+  return submit(user, { ...body, target: `registry/${m[0]}/volume` }, 'delete-volume', () => {
+    if (cur && !cur.deleted) return CAS;
+    if (Number(body.expected ?? v.revision) !== v.revision) return CAS;
+    fx.clusterRegistryVolumes.delete(m[0]);
+  });
+});
+// 05-section image-merge·set-image-merge: 노드별 켬/끔, 책 revision으로 CAS
+const imageMergeState = { revision: 1, on: new Set<string>() };
+// #1231 공유 이미지: node-a에만 저장소가 있다고 본다. refs 0인 층은 폐기 대기
+const blobHex = (i: number) => `sha256:${(i * 2654435761).toString(16).padStart(8, '0').repeat(8).slice(0, 64)}`;
+const sharedBlobs = new Map<string, { digest: string; size: number; refs: number; unreferenced?: number; discardAt?: number }[]>([
+  ['node-a', Array.from({ length: 12 }, (_, i) => ({ digest: blobHex(i + 1), size: (i + 1) * 7_340_032, refs: i % 4 === 3 ? 0 : (i % 3) + 1, ...(i % 4 === 3 ? { unreferenced: Date.now() - 3_600_000, discardAt: Date.now() + 20 * 3_600_000 } : {}) })).sort((a, b) => a.digest.localeCompare(b.digest))],
+]);
+on('GET', '/cluster/images', (_m, _b, query) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const node = query.get('node') ?? '';
+  if (!node) return invalid('node');
+  const all = sharedBlobs.get(node);
+  const base = { node, merging: imageMergeState.on.has(node) };
+  if (!all) return ok({ ...base, code: 'no-store', items: [], count: 0, unreferenced: 0, storedBytes: 0, savedBytes: 0, reservedBytes: 0 });
+  const after = query.get('after') ?? '';
+  const rest = all.filter((b) => !after || b.digest > after);
+  const items = rest.slice(0, 500);
+  const stored = all.reduce((n, b) => n + b.size, 0);
+  return ok({ ...base, code: 'ok', items, ...(rest.length > 500 ? { next: items[items.length - 1].digest } : {}), count: all.length, unreferenced: all.filter((b) => b.refs === 0).length, storedBytes: stored, savedBytes: all.reduce((n, b) => n + b.size * Math.max(0, b.refs - 1), 0), reservedBytes: 2 * 2 ** 30 });
+});
+on('POST', '/cluster/images/discard', (_m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const node = String(body.node ?? '');
+  const all = sharedBlobs.get(node) ?? [];
+  const want = Array.isArray(body.digests) && body.digests.length ? new Set(body.digests as string[]) : undefined;
+  const gone = all.filter((b) => b.refs === 0 && (!want || want.has(b.digest)));
+  sharedBlobs.set(node, all.filter((b) => !gone.includes(b)));
+  return ok({ node, blobs: gone.length, bytes: gone.reduce((n, b) => n + b.size, 0) });
+});
+on('GET', '/image-merge', () => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  return ok({ revision: imageMergeState.revision, on: [...imageMergeState.on].sort() });
+});
+on('POST', '/nodes/:id/image-merge', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const enabled = body.enabled === true;
+  if (imageMergeState.on.has(m[0]) === enabled) return err(422, 'IMAGE_MERGE_UNCHANGED', 'image merging is already set to that value');
+  return submit(user, { ...body, target: `image-merge/${m[0]}` }, 'set-image-merge', () => {
+    if (Number(body.revision) !== imageMergeState.revision) return CAS;
+    if (enabled) imageMergeState.on.add(m[0]);
+    else imageMergeState.on.delete(m[0]);
+    imageMergeState.revision++;
+  });
+});
+on('PUT', '/cluster/registries/:id', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const id = m[0];
+  const cur = cregFind(id);
+  if (cur?.deleted) return err(409, 'deleted', 'this registry ID was deleted; use another ID');
+  if (!cur) {
+    const v = cvolView(id);
+    if (!v) return err(409, 'no-volume', 'create the registry volume first');
+    if (v.phase !== 'Ready') return err(409, 'volume-not-ready', 'the registry volume is not ready');
+    if (!body.authority) return invalid('authority');
+  }
+  const authority = String(body.authority ?? cur?.endpoint ?? '');
+  const port = /:(\d+)$/.exec(authority)?.[1] ?? '443';
+  const address = String(body.address ?? (cur && !body.authority ? cur.address : `0.0.0.0:${port}`));
+  const expected = Number(body.expected ?? 0) || (cur?.revision ?? 0);
+  return submit(user, { ...body, target: `registry/${id}` }, 'put-registry', () => {
+    if (cur) {
+      if (expected !== cur.revision) return CAS;
+      Object.assign(cur, { endpoint: authority, address, limits: (body.limits as D.DRegistryLimits | undefined) ?? cur.limits, revision: cur.revision + 1, generation: cur.generation + 1 });
+      if (cur.enabled) (cur.status = 'pending'), (cur.observedAt = 0);
+      return;
+    }
+    const v = cvolView(id)!;
+    fx.registries.push({ tenant: '', id, name: id, endpoint: authority, revision: 1, generation: 1, active: false, repositories: 0, node: v.node, address, volume: v.name, enabled: true, status: 'pending', limits: fx.registryLimits(Math.round((v.capacityBytes ?? 50 * 2 ** 30) / 2 ** 30)) });
+  });
+});
+on('POST', '/cluster/registries/:id/credential', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const cur = cregFind(m[0]);
+  if (!cur || cur.deleted) return err(404, 'not-found', 'no such registry');
+  if (!cur.enabled || cur.status === 'stopped') return err(403, 'forbidden', 'registry is stopped');
+  const repository = String(body.repository ?? '');
+  if (!/^[a-z0-9]+([._-][a-z0-9]+)*(\/[a-z0-9]+([._-][a-z0-9]+)*)*$/.test(repository)) return invalid('repository: not a valid repository path');
+  const access = String(body.access ?? 'pull');
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
+  return ok({ registry: m[0], authority: cur.endpoint, username: user.username, token, repository, access: access.split(','), expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() });
+});
+on('POST', '/cluster/registries/:id/(start|stop|delete)', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const [id, act] = m;
+  const cur = cregFind(id);
+  if (!cur) return err(404, 'not-found', 'no such registry');
+  if (act === 'delete' && cur.status !== 'stopped') return err(409, 'not-stopped', 'stop the registry first');
+  const expected = Number(body.expected ?? 0) || cur.revision;
+  return submit(user, { ...body, target: `registry/${id}` }, `${act}-registry`, () => {
+    if (expected !== cur.revision) return CAS;
+    cur.revision++;
+    if (act === 'start') Object.assign(cur, { enabled: true, status: 'pending', active: true });
+    if (act === 'stop') Object.assign(cur, { enabled: false, status: 'stopped', active: false, observedAt: 0 });
+    if (act === 'delete') Object.assign(cur, { deleted: true, status: 'deleted' });
+  });
+});
+// 저장소 인그레스는 트리의 registry/forward:v1 자리다(#1178). 행의 ingressDefaults는 그 자리 Config의 기본 한도
 const ingressDefaults = (r: D.DRegistry) => ({
   limits: { timeoutMS: 30_000, idleMS: 60_000, responseMS: 10_000, bodyBytes: 8 << 20, requests: 64 },
   blobLimits: { timeoutMS: 6 * 3_600_000, idleMS: 120_000, responseMS: 60_000, bodyBytes: Math.min(r.limits?.blobs.blobBytes || 64 * 2 ** 30, 64 * 2 ** 30), requests: 64 },
-});
-regIngress.set('shop/builtin', { rev: 3, m: { node: 'node-b', gateway: 'external', limits: ingressDefaults(fx.registries[0]).limits, blobLimits: ingressDefaults(fx.registries[0]).blobLimits } });
-const GATEWAYS = [
-  { node: 'node-a', external: { enabled: true, tlsPorts: [] as number[] }, local: { enabled: true, tlsPorts: [8443] } },
-  { node: 'node-b', external: { enabled: true, tlsPorts: [443, 5000] }, local: { enabled: false, tlsPorts: [] as number[] } },
-];
-on('GET', '/t/:t/registries/:id/ingress', (m) => {
-  const { user } = requireSession();
-  requireTenant(user, m[0]);
-  const r = regFind(m[0], m[1]);
-  if (!r || r.deleted) return err(404, 'not-found', 'no such registry');
-  const x = regIngress.get(`${m[0]}/${m[1]}`);
-  const route = x?.m && r.status === 'serving'
-    ? { node: x.m.node, ready: true, draining: false, generation: x.rev, listeners: [{ id: 'ext-443', address: '0.0.0.0:443', tls: true }], observedAt: new Date().toISOString(), connections: 3, requests: 41, failures: { 'upstream-dial-timeout': 1 }, windowSeconds: 60 }
-    : null;
-  const errors = route ? [{ at: new Date(Date.now() - 420_000).toISOString(), status: 502, method: 'GET', path: '/v2/shop/web/blobs/sha256:a1f3…', reason: 'upstream-dial-timeout', ms: 10_000, source: '203.0.113.7' }] : [];
-  return ok({ ingress: x?.m ?? null, ingressRevision: x?.rev ?? 0, route, errors, limits: x?.m ? { node: x.m.node, maxRequests: 256, bufferBytes: 16 << 20, routeRequests: 256 } : null, ...(user.systemAdmin ? { gateways: GATEWAYS } : {}) });
-});
-on('PUT', '/t/:t/registries/:id/ingress', (m, body) => {
-  const { user } = requireSession();
-  requireTenant(user, m[0]);
-  const [t, id] = m;
-  const r = regFind(t, id);
-  if (!r || r.deleted) return err(404, 'not-found', 'no such registry');
-  const gw = String(body.gateway ?? '');
-  if (!body.node || (gw !== 'external' && gw !== 'local')) return invalid('node and gateway (external or local) are needed');
-  const d = ingressDefaults(r);
-  const fill = (l: unknown, dd: RouteL): RouteL => Object.fromEntries(Object.entries(dd).map(([k, v]) => [k, Number((l as Record<string, unknown> | undefined)?.[k]) || v])) as RouteL;
-  const next = { node: String(body.node), gateway: gw, limits: fill(body.limits, d.limits), blobLimits: fill(body.blobLimits, d.blobLimits) };
-  for (const l of [next.limits, next.blobLimits])
-    if (l.timeoutMS > 86_400_000 || l.idleMS < 1000 || l.idleMS > 3_600_000 || l.responseMS > 600_000 || l.idleMS < l.responseMS || l.bodyBytes > 64 * 2 ** 30 || l.requests > 1024) return invalid('a limit is out of range');
-  const x = regIngress.get(`${t}/${id}`) ?? { rev: 0 };
-  if (x.m && JSON.stringify(x.m) === JSON.stringify(next)) return err(422, 'unchanged', 'the ingress mapping is already this');
-  const expected = Number(body.expected ?? 0) || x.rev;
-  return submit(user, { ...body, tenant: t, target: `registry/${id}` }, 'set-registry-ingress', () => {
-    if (!canWrite(user, t)) return FORBIDDEN;
-    if (expected !== x.rev) return CAS;
-    if (!GATEWAYS.some((g) => g.node === next.node)) return INVALID;
-    regIngress.set(`${t}/${id}`, { rev: x.rev + 1, m: next });
-  });
-});
-on('DELETE', '/t/:t/registries/:id/ingress', (m, body) => {
-  const { user } = requireSession();
-  requireTenant(user, m[0]);
-  const [t, id] = m;
-  const r = regFind(t, id);
-  if (!r || r.deleted) return err(404, 'not-found', 'no such registry');
-  const x = regIngress.get(`${t}/${id}`);
-  if (!x?.m) return err(409, 'no-ingress', 'this registry has no ingress mapping');
-  const expected = Number(body.expected ?? 0) || x.rev;
-  return submit(user, { ...body, tenant: t, target: `registry/${id}` }, 'set-registry-ingress', () => {
-    if (!canWrite(user, t)) return FORBIDDEN;
-    if (expected !== x.rev) return CAS;
-    regIngress.set(`${t}/${id}`, { rev: x.rev + 1 });
-  });
 });
 // 내장 저장소 정의(web-api.md '내장 저장소 (UI-80)'). 정의 검사·권한은 sfcd 몫이라 목업은 최소만 본다.
 const regFind = (t: string, id: string) => fx.registries.find((r) => r.tenant === t && r.id === id);
@@ -3431,13 +4159,21 @@ on('GET', '/t/:t/registries/:id/images', (m, _b, query) => {
 const extOf = (t: string) => fx.externalRegistries.filter((r) => r.tenant === t);
 const extPublic = ({ tenant: _t, test: _x, users: _u, ...r }: fx.MockExternalRegistry) => r;
 const extFind = (t: string, id: string) => extOf(t).find((x) => x.id === id);
+// 클러스터 외부 저장소(#1198): 같은 처리기를 /cluster/external-registries에도 단다(tenant '' = 시스템 관리자)
+const onExt = (method: string, sub: string, h: Handler) => {
+  on(method, `/t/:t/external-registries${sub}`, h);
+  on(method, `/cluster/external-registries${sub}`, (m, b, q) => h(['', ...m], b, q));
+};
 const EXT_GONE = () => err(404, 'not-found', 'no such external registry');
-on('GET', '/t/:t/external-registries', (m) => {
+onExt('GET', '', (m) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
-  return ok({ items: extOf(m[0]).map(extPublic), next: '', revision: ROOT_REVISION + fx.ops.length, asOf: nowIso() });
+  // #1231: 클러스터 행(tenant '')에는 tenants {enabled, total}, pulls는 늘 빈 목록
+  const total = Object.keys(fx.memberships).length;
+  const rows = extOf(m[0]).map(extPublic).map((r) => (m[0] === '' ? { ...r, pulls: [], tenants: { enabled: total, total } } : r));
+  return ok({ items: rows, next: '', revision: ROOT_REVISION + fx.ops.length, asOf: nowIso() });
 });
-on('GET', '/t/:t/external-registries/:id/users', (m, _b, query) => {
+onExt('GET', '/:id/users', (m, _b, query) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const r = extFind(m[0], m[1]);
@@ -3446,7 +4182,7 @@ on('GET', '/t/:t/external-registries/:id/users', (m, _b, query) => {
   const page = r.users.slice(from, from + 50);
   return ok({ items: page, next: from + 50 < r.users.length ? String(from + 50) : '', asOf: nowIso() });
 });
-on('POST', '/t/:t/external-registries/:id/test', (m, body) => {
+onExt('POST', '/:id/test', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   if (!canWrite(user, m[0])) return err(403, 'forbidden', 'needs registry management permission');
@@ -3468,7 +4204,7 @@ on('POST', '/t/:t/external-registries/:id/test', (m, body) => {
   }
   return ok(res);
 });
-on('PUT', '/t/:t/external-registries/:id', (m, body) => {
+onExt('PUT', '/:id', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const [t, id] = m;
@@ -3492,7 +4228,7 @@ on('PUT', '/t/:t/external-registries/:id', (m, body) => {
     else fx.externalRegistries.push({ tenant: t, id, ...next, revision: 1, pulls: [], test: 'ok', users: [] });
   });
 });
-on('DELETE', '/t/:t/external-registries/:id', (m, body) => {
+onExt('DELETE', '/:id', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const [t, id] = m;
@@ -3511,7 +4247,7 @@ const extBound = (r: fx.MockExternalRegistry, node: string) => () => {
   r.reader = { node, owner: `reader-${node}`, generation: (r.reader?.generation ?? 0) + 1, draining: false };
   r.revision += 1;
 };
-on('POST', '/t/:t/external-registries/:id/bind', (m, body) => {
+onExt('POST', '/:id/bind', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const [t, id] = m;
@@ -3539,7 +4275,7 @@ on('POST', '/t/:t/external-registries/:id/bind', (m, body) => {
   bindWaits.set(opId, { tenant: t, source: id, node, approvals: op.approvals as D.DGroupApproval[], op, go });
   return ok({ op: publicOp(op) }, 202);
 });
-on('POST', '/t/:t/external-registries/:id/bind/:op/approve', (m, body) => {
+onExt('POST', '/:id/bind/:op/approve', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0], true);
   const bad = checkPassword(body);
@@ -3566,7 +4302,7 @@ on('POST', '/t/:t/external-registries/:id/bind/:op/approve', (m, body) => {
   fx.ops.splice(fx.ops.indexOf(w.op), 1);
   return w.go();
 });
-on('POST', '/t/:t/external-registries/:id/unbind', (m, body) => {
+onExt('POST', '/:id/unbind', (m, body) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
   const [t, id] = m;
@@ -3940,6 +4676,31 @@ on('GET', '/t/:t/apps/:a/revisions', async (m) => {
   const rows: D.DAppRevision[] = await Promise.all([...list].reverse().map(async (s) => ({ version: s.version, digest: await sha256hex(s.yaml), submitter: s.submitter, operation: s.operation, status: s.status, acceptedAt: s.acceptedAt })));
   return ok(page(rows));
 });
+// 앱·단독 컨테이너 기록 탭(web-api 04 #1137): 모든 사용자의 웹 작업 + 웹 작업이 없는 sfcd revision
+const usernameOf = (id: string) => fx.users.find((u) => u.id === id)?.username ?? id;
+const historyPage = (rows: { at: string }[], query: URLSearchParams) => {
+  const limit = Math.min(200, Math.max(1, Number(query.get('limit') ?? 50)));
+  const from = Number(query.get('cursor') ?? 0) || 0;
+  const items = [...rows].sort((a, b) => b.at.localeCompare(a.at)).slice(from, from + limit).map(({ at: _a, ...x }) => x);
+  return ok({ items, ...(from + limit < rows.length ? { next: String(from + limit) } : {}) });
+};
+const webHistory = (pred: (o: D.DOp) => boolean) =>
+  fx.ops.filter((o) => !o.parent && pred(o)).map((o) => ({ id: o.id, source: 'web', action: o.action, state: o.state, submitter: usernameOf((o as fx.MockOp).user), submittedAt: o.submittedAt, target: o.target, ...(o.revision && o.action !== 'standalone-up' ? { version: o.revision } : {}), ...(o.resultCode !== undefined ? { result: { code: String(o.resultCode) } } : {}), at: o.submittedAt }));
+on('GET', '/t/:t/apps/:a/ops', (m, _b, query) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  if (!findApp(m[0], m[1])) return err(404, 'not-found', '앱을 찾지 못했습니다.');
+  const web = webHistory((o) => o.tenant === m[0] && (o.target === m[1] || o.target === `app/${m[1]}` || !!o.target?.startsWith(`app/${m[1]}/`)));
+  const seen = new Set(web.map((w) => w.id));
+  const sfcd = (fx.sources[sourceKey(m[0], m[1])] ?? []).filter((x) => !seen.has(x.operation)).map((x) => ({ id: x.operation, source: 'sfcd', action: 'deploy', state: String(x.status).toLowerCase(), submitter: x.submitter, submittedAt: new Date(x.acceptedAt * 1000).toISOString(), version: x.version, at: new Date(x.acceptedAt * 1000).toISOString() }));
+  return historyPage([...web, ...sfcd], query);
+});
+on('GET', '/t/:t/standalone/:n/ops', (m, _b, query) => {
+  const { user } = requireSession();
+  requireTenant(user, m[0]);
+  if (!fx.standalone.some((x) => x.tenant === m[0] && x.name === m[1])) return err(404, 'not-found', '단독 컨테이너를 찾지 못했습니다.');
+  return historyPage(webHistory((o) => o.tenant === m[0] && (o.target === m[1] || o.target === `standalone/${m[1]}`)), query);
+});
 on('GET', '/t/:t/apps/:a/operations/:id', (m) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
@@ -4044,7 +4805,30 @@ on('POST', '/t/:t/apps/plan', async (m, body) => {
         return r;
       })
     : undefined;
-  const plan: D.DAppPlan = { app: p.name, digest: await sha256hex(text), length: new TextEncoder().encode(text).length, services: changes, diff, changes: rows };
+  // #1206 인그레스 slot·승인 대기 host. 목업은 x-sfc.ingress 줄을 실행 중 원문과 견준다. 규칙: host가 manual.로 시작하면 손으로 만든 slot, .example.com으로 끝나면 승인 대기
+  type Ing = { host?: string; prefix?: string; service?: string; port?: number };
+  const ingOf = (y: string): Ing[] => {
+    try {
+      const d = YAML.parse(y) as { 'x-sfc'?: { ingress?: Ing[] } } | null;
+      return (d?.['x-sfc']?.ingress ?? []).filter((r) => r?.host);
+    } catch {
+      return [];
+    }
+  };
+  const addrOf = (r: Ing) => `${r.host}${r.prefix ?? '/'}`;
+  const entryOf = (r: Ing): D.DIngressSlotEntry => ({ id: 'e1', target: { kind: 'app', tenant: m[0], name: p.name, service: r.service, port: r.port } });
+  const now = ingOf(text);
+  const was = ingOf(before);
+  const slots: D.DIngressSlotChange[] = [];
+  for (const r of now) {
+    const o = was.find((w) => addrOf(w) === addrOf(r));
+    const a = { host: String(r.host), path: r.prefix ?? '/' };
+    if (!o) slots.push({ change: 'add', address: a, entries: [entryOf(r)], ...(String(r.host).startsWith('manual.') ? { manual: true } : {}) });
+    else if (o.service !== r.service || o.port !== r.port) slots.push({ change: 'change', address: a, entries: [entryOf(r)], before: [entryOf(o)] });
+  }
+  for (const o of was) if (!now.some((r) => addrOf(r) === addrOf(o))) slots.push({ change: 'remove', address: { host: String(o.host), path: o.prefix ?? '/' }, before: [entryOf(o)] });
+  const waitingHosts = [...new Set(now.map((r) => String(r.host)).filter((h) => h.endsWith('.example.com')))];
+  const plan: D.DAppPlan = { app: p.name, digest: await sha256hex(text), length: new TextEncoder().encode(text).length, services: changes, diff, changes: rows, ...(body.diff ? { ingressSlots: slots, waitingHosts } : {}) };
   return ok(plan);
 });
 
@@ -4327,8 +5111,11 @@ on('POST', '/t/:t/apps/:a/cd/approvals', (m, body) => {
 });
 // 자동 배포 상태·동작·정책·고정값(web-api.md "자동 배포", PR #83). 상태는 앱 목록의 cd에서 시작한다.
 const cdStates = new Map<string, D.DCdState>();
+/** 'sd:<이름>'은 영구 단독 컨테이너의 CD(#1160, 아래 standalone/:n/cd가 이 이름으로 옮겨 부른다) */
+const sdOf = (t: string, a: string) => (a.startsWith('sd:') ? fx.standalone.find((x) => x.tenant === t && x.name === a.slice(3) && x.lifetime === 'fixed' && x.state !== 'removed') : undefined);
 function cdState(t: string, a: string): D.DCdState | undefined {
-  const app = findApp(t, a);
+  const sd = sdOf(t, a);
+  const app = sd ? { cd: sd.cd, health: 'healthy' } : findApp(t, a);
   if (!app?.cd) return undefined;
   const k = `${t}/${a}`;
   let s = cdStates.get(k);
@@ -4362,7 +5149,7 @@ on('GET', '/t/:t/apps/:a/cd', (m) => {
   const s = cdOr404(m[0], m[1]);
   if (isRaw(s)) return s;
   const gate = cdGateOf(m[0], m[1], s.candidate);
-  return ok({ app: m[1], deployment: findApp(m[0], m[1])!.deployment, cd: { ...s, ...gate } });
+  return ok({ app: m[1], deployment: findApp(m[0], m[1])?.deployment ?? '', cd: { ...s, ...gate } });
 });
 on('POST', '/t/:t/apps/:a/cd/(sync|recover|replan|pause|resume|abandon)', (m, body) => {
   const { user } = requireSession();
@@ -4732,7 +5519,33 @@ function saSweep() {
     if ((x.expiresAt && x.expiresAt <= now) || graceOver) saEnd(x);
   }
 }
-const saPublic = (x: fx.MockStandalone): D.DStandalone & { tenant: string } => ({ ...x, generation: x.revision });
+const saPublic = (x: fx.MockStandalone): D.DStandalone & { tenant: string } => {
+  const c = x.cd && cdState(x.tenant, `sd:${x.name}`);
+  return { ...x, generation: x.revision, ...(c ? { cd: { revision: c.revision, repository: c.repository, branch: c.branch, mode: c.mode, paused: c.paused, running: c.running, candidate: c.candidate, candidateDigest: c.candidateDigest } } : {}) };
+};
+// 영구 단독 컨테이너의 CD(web-api 35 #1160): 앱 CD와 같은 처리를 'sd:<이름>'으로 부른다. 정책·override·local·값·묶음 승인·복구는 없다
+const SD_CD = /^(|\/(sync|replan|pause|resume|abandon|candidate\/approve|candidate\/reject|approvers|history|changes))$/;
+for (const method of ['GET', 'POST', 'DELETE'])
+  on(method, '/t/:t/standalone/:n/cd(.*)', async (m, body, query) => {
+    if (!SD_CD.test(m[2])) return err(404, 'not-found', 'no such API endpoint');
+    const x = fx.standalone.find((s) => s.tenant === m[0] && s.name === m[1]);
+    if (!x?.cd || x.lifetime !== 'fixed') return err(404, 'not-cd', 'this standalone is not managed by CD');
+    const path = `/t/${m[0]}/apps/sd:${m[1]}/cd${m[2]}`;
+    for (const [mth, re, h] of routes) {
+      if (mth !== method) continue;
+      const mm = path.match(re);
+      if (!mm) continue;
+      const r = await h(mm.slice(1), body, query);
+      if (r === undefined) continue;
+      const j = r.json as Record<string, unknown> | undefined;
+      if (j && typeof j === 'object' && 'app' in j) {
+        const { app: _a, deployment: _d, ...rest } = j;
+        return { ...r, json: { ...rest, standalone: m[1], ...(m[2] === '/changes' ? { app: '' } : {}) } };
+      }
+      return r;
+    }
+    return err(404, 'not-found', 'no such API endpoint');
+  });
 const durSec = (v: unknown): number | undefined => {
   const t = String(v ?? '').trim();
   if (/^\d+$/.test(t)) return Number(t);
@@ -5112,6 +5925,11 @@ on('POST', '/ops/actions/:a/base', (m, body) => {
       return ok({ expected: 0, found: String(p.ID ?? '') in fx.memberships });
     case 'set-nodes':
       return t in fx.memberships ? ok({ expected: fx.tenantRev[t], found: true, current: { Tenant: t, Add: [], Remove: [] } }) : ok({ expected: 0, found: false });
+    case 'set-network-packet-queue': {
+      const n = String(p.Name ?? '');
+      const has = fx.resources.some((e) => e.tenant === t && e.network?.name === n);
+      return ok({ expected: has ? networksRev : 0, found: has, current: has ? { Tenant: t, Name: n, PacketQueue: packetQueues.get(`${t}/${n}`) ? { Packets: packetQueues.get(`${t}/${n}`)!.packets, Bytes: packetQueues.get(`${t}/${n}`)!.bytes } : null } : undefined });
+    }
     case 'set-membership':
       return t in fx.memberships ? ok({ expected: fx.tenantRev[t], found: true, current: { Tenant: t, Members: fx.memberships[t] } }) : ok({ expected: 0, found: false });
     default: {
@@ -5127,6 +5945,23 @@ on('POST', '/ops', (_m, body) => {
   const { user } = requireSession();
   const action = String(body.action ?? '');
   if (action === 'down-app' || action === 'deploy') return err(400, 'bad-request', `${action}은(는) 전용 끝점으로 보냅니다.`);
+  if (action === 'set-network-packet-queue') {
+    const p = (body.payload ?? {}) as Payload;
+    const t = String(p.Tenant ?? '');
+    const n = String(p.Name ?? '');
+    if (Object.keys(p).some((k) => !['Tenant', 'Name', 'PacketQueue'].includes(k))) return err(400, 'bad-payload', "the payload does not match this action's fields");
+    if (!fx.resources.some((e) => e.tenant === t && e.network?.name === n)) return err(404, 'not-found', 'no such network');
+    const q = p.PacketQueue as { Packets?: unknown; Bytes?: unknown } | null | undefined;
+    if (q !== null && (typeof q !== 'object' || !Number.isInteger(q.Packets) || !Number.isInteger(q.Bytes) || Number(q.Packets) < 1 || Number(q.Bytes) < 1)) return err(422, 'invalid', 'PacketQueue: packets 1–65536 and bytes 1B–64MiB, both or neither');
+    return submit(user, { ...body, tenant: t, target: n }, action, () => {
+      if (!canWrite(user, t)) return FORBIDDEN;
+      if (Number(body.expected ?? -1) !== networksRev) return CAS;
+      if (q && (Number(q.Packets) > PQ_LIMIT.packets || Number(q.Bytes) > PQ_LIMIT.bytes)) return { code: 2, errorCode: 'PACKET_QUEUE_OVER_LIMIT' };
+      if (q) packetQueues.set(`${t}/${n}`, { packets: Number(q.Packets), bytes: Number(q.Bytes) });
+      else packetQueues.delete(`${t}/${n}`);
+      networksRev++;
+    });
+  }
   const known = opAction(action);
   if (known && !payloadFits(known, (body.payload ?? {}) as Record<string, unknown>)) return err(400, 'bad-payload', "the payload does not match this action's fields");
   let a = actionApply(user, action, Number(body.expected ?? 0), (body.payload ?? {}) as Payload);
@@ -5167,6 +6002,17 @@ on('POST', '/ops/:id/(result|resume)', (m) => {
   return ok({ op: publicOp(o) });
 });
 
+// 운영 경보 (X14, web-api 63): 시스템 관리자만. 목업은 고정 세 건(캔버스 OpsAlerts ②)
+const mockOpsAlerts = () => [
+  { key: 'node-down/node-b', kind: 'node-down', scope: 'cluster', title: '노드 node-b 연결 끊김', openedAt: new Date(Date.now() - 2 * 60_000).toISOString(), node: 'node-b', apps: { shop: ['php-shop', 'worker'], internal: ['api'] }, incident: 'inc-0412' },
+  { key: 'disk-low/node-a//var/lib/sfc', kind: 'disk-low', scope: 'cluster', title: 'node-a /var/lib/sfc 남은 공간 7%', openedAt: new Date(Date.now() - 60 * 60_000).toISOString(), node: 'node-a', fs: '/var/lib/sfc' },
+  { key: 'certificate-expiring/shop/web/shop.example.com', kind: 'certificate-expiring', scope: 'app', title: 'shop.example.com 6일 뒤 만료 (route shop/web)', openedAt: new Date(Date.now() - 26 * 3600_000).toISOString(), tenant: 'shop', app: 'web', host: 'shop.example.com' },
+];
+on('GET', '/ops-alerts', () => {
+  requireAdmin(requireSession().user);
+  return ok({ items: mockOpsAlerts() });
+});
+
 // 알림 (UI-C0)
 on('GET', '/notifications', (_m, _b, query) => {
   requireSession();
@@ -5186,6 +6032,24 @@ on('POST', '/notifications/:id/read', (m) => {
   if (!n) return err(404, 'not-found', '알림을 찾지 못했습니다.');
   n.readAt ??= nowIso();
   return ok(null, 204);
+});
+on('DELETE', '/notifications/:id', (m) => {
+  requireSession();
+  const i = fx.notifications.findIndex((x) => x.id === m[0]);
+  if (i < 0) return err(404, 'not-found', '알림을 찾지 못했습니다.');
+  fx.notifications.splice(i, 1);
+  return ok(null, 204);
+});
+on('POST', '/notifications/delete-read', () => {
+  requireSession();
+  let deleted = 0;
+  for (let i = fx.notifications.length - 1; i >= 0; i--) {
+    if (fx.notifications[i].readAt) {
+      fx.notifications.splice(i, 1);
+      deleted++;
+    }
+  }
+  return ok({ deleted });
 });
 on('GET', '/notify-prefs', () => (requireSession(), ok({ prefs: fx.notifyPrefs, kinds: fx.notifyKinds })));
 on('PUT', '/notify-prefs', (_m, body) => {
@@ -5459,7 +6323,19 @@ on('GET', '/audit', (_m, _b, query) => {
 
 // ── 진입점 ──────────────────────────────────────────────
 
+registerProviders({ on, ok, err, user: () => requireSession().user, submit });
+registerIngressTree({
+  on,
+  ok,
+  err,
+  user: () => requireSession().user,
+  submit,
+  canRead: (t) => t in fx.memberships && (requireSession().user.systemAdmin || !!roleIn(requireSession().user, t)),
+  canWrite: (t) => t in fx.memberships && canWrite(requireSession().user, t),
+  registryExists: (t, id) => fx.registries.some((r) => r.tenant === t && r.id === id),
+});
 registerDns({ on, ok, err, user: () => requireSession().user, roleIn: (u, t) => roleIn(u as User, t) });
+registerClusterRecords({ on, ok, err, user: () => requireSession().user, submit: (u, b, a, f) => submit(u as User, b, a, f), provider: providerOf });
 registerAcme({ on, ok, err, user: () => requireSession().user });
 registerNodeShell({ on, ok, err, user: () => requireSession().user, submit });
 registerVps({ on, ok, err, user: () => requireSession().user, submit });
@@ -5480,7 +6356,23 @@ registerEgress({
   submit,
   tenant: (u, t) => (requireTenant(u as User, t), roleIn(u as User, t) === 'manager' || !!u.systemAdmin),
 });
-registerFirewall({ on, ok, err, user: () => requireSession().user });
+registerFirewall({ on, ok, err, user: () => requireSession().user, submit: (body, action, apply) => submit(requireSession().user, body, action, apply) });
+registerBackupStores({
+  on,
+  ok,
+  err,
+  user: () => requireSession().user,
+  submit: (body, action, apply) => submit(requireSession().user, body, action, apply),
+  tenant: (t) => {
+    const u = requireSession().user;
+    return t in fx.memberships && (roleIn(u, t) === 'manager' || !!u.systemAdmin);
+  },
+  tenants: () => Object.keys(fx.memberships),
+  nodes: () =>
+    fx.members
+      .filter((n) => n.phase === 'active')
+      .map((n) => ({ id: n.id, roots: fx.storageRoots.filter((r) => r.node === n.id && !rootGone.has(`${r.node}/${r.id}`)).map((r) => r.path) })),
+});
 registerAi({
   on,
   ok,
@@ -5497,6 +6389,22 @@ registerCoordinator({
   ok,
   err,
   me: () => requireSession().user,
+  submit: (body, action) => submit(requireSession().user, body, action, () => undefined),
+});
+registerApprovals({
+  on,
+  ok,
+  err,
+  me: () => requireSession().user,
+  canRead: (t) => {
+    try {
+      requireTenant(requireSession().user, t);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  canWrite: (t) => canWrite(requireSession().user, t),
   submit: (body, action) => submit(requireSession().user, body, action, () => undefined),
 });
 registerIncidents({
@@ -5535,7 +6443,7 @@ registerTrash({
   sees: (it) => {
     const u = requireSession().user;
     if (u.systemAdmin) return true;
-    if (it.kind === 'mcp-server' || it.kind === 'cluster-app-route') return false;
+    if (it.kind === 'mcp-server') return false;
     return !!it.tenant && visibleTenants(u).includes(it.tenant) && (it.kind === 'dns-record' || canWrite(u, it.tenant));
   },
   extra: () => {
@@ -5625,6 +6533,7 @@ export async function mockFetch(method: string, rawPath: string, body: unknown, 
   });
   const [path, qs] = rawPath.split('?');
   const query = new URLSearchParams(qs ?? '');
+  if (loadSession()?.method === 'recovery' && !recoveryAllows(method, path, (body ?? {}) as Record<string, unknown>)) return err(403, 'recovery-only', 'a recovery login can only set new credentials');
   for (const [mth, re, h] of routes) {
     if (mth !== method) continue;
     const match = path.match(re);

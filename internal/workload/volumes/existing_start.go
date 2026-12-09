@@ -178,6 +178,11 @@ func (s *Activations) StartExisting(ctx context.Context, refs []Activation, nati
 		if errors.Is(err, engine.ErrBindBeforeRequest) {
 			return errors.Join(err, s.settleExistingStarts(rows, reconcile.EffectNotApplied))
 		}
+		if engine.StartRefused(err) {
+			// The engine answered it did not start (e.g. "runc create
+			// failed"): no Start is in flight, so the grant goes now.
+			return errors.Join(ErrStartRefused, err, s.settleExistingStarts(rows, reconcile.EffectNotApplied))
+		}
 		return err
 	}
 	state, err = s.existingStartState(ctx, refs, rows, native)
@@ -188,6 +193,86 @@ func (s *Activations) StartExisting(ctx context.Context, refs []Activation, nati
 		return reconcile.ErrPending
 	}
 	return s.settleExistingStarts(rows, reconcile.EffectApplied)
+}
+
+// ErrStartRefused: the engine answered a lifecycle Start with a refusal; the
+// activation grant is released and the Start will not run.
+var ErrStartRefused = errors.New("volumes: the engine refused the Start")
+
+// AbandonExistingStart releases the activation grant of a sent lifecycle
+// Start whose sender is gone (the caller's orphan rule) once the same native
+// still shows the StartedAt from before the Start and is not running. A
+// changed StartedAt means it did start: RecoverExistingStart settles that.
+// Only a grant held for this Task generation's own consumer is released; a
+// later grant (another generation or lease) is left alone.
+func (s *Activations) AbandonExistingStart(ctx context.Context, refs []Activation, native, before string, generation uint64) error {
+	if ctx == nil || !validNativeID(native) || generation == 0 {
+		return ErrActivation
+	}
+	refs, err := activationBatch(refs)
+	if err != nil {
+		return err
+	}
+	s.life.RLock()
+	defer s.life.RUnlock()
+	rows, unlock, err := s.lockBatch(refs)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	state, err := s.existingStartState(ctx, refs, rows, native)
+	if err != nil {
+		return err
+	}
+	if state.StartedAt != before || state.Running || state.Restarting || state.Pid != 0 {
+		return reconcile.ErrPending
+	}
+	for _, row := range rows {
+		// existingStartState already requires a held Starting to be this
+		// row's consumer; the consumer must also be this Task generation's.
+		if row.r.Consumer.Generation != generation || row.d.Gate.Starting != nil && *row.d.Gate.Starting != row.r.Consumer {
+			return ErrActivation
+		}
+	}
+	return s.settleExistingStarts(rows, reconcile.EffectNotApplied)
+}
+
+// ReleaseLostStart settles, with outcome, the activation grant of a sent
+// lifecycle Start whose bindings no longer describe it (RecoverExistingStart
+// and AbandonExistingStart answer ErrActivation). The caller decides the
+// outcome from the container itself: a new StartedAt (Applied) or its
+// orphan rule (NotApplied). Only a Starting held for this Task generation's
+// own consumer is released; nothing else changes, and none held is fine.
+func (s *Activations) ReleaseLostStart(refs []Activation, generation uint64, outcome reconcile.Outcome) error {
+	if generation == 0 || outcome != reconcile.EffectApplied && outcome != reconcile.EffectNotApplied {
+		return ErrActivation
+	}
+	refs, err := activationBatch(refs)
+	if err != nil {
+		return err
+	}
+	s.life.RLock()
+	defer s.life.RUnlock()
+	rows, unlock, err := s.lockBatchEntries(refs, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	changed := false
+	for i := range rows {
+		row := &rows[i]
+		if row.d.Gate.Starting == nil || *row.d.Gate.Starting != row.r.Consumer || row.r.Consumer.Generation != generation {
+			continue
+		}
+		if row.g, err = row.g.SettleStart(row.r.Consumer, outcome); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveBatch(rows)
 }
 
 // RecoverExistingStart never requests a new permit or sends Start. The same

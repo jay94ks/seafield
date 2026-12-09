@@ -59,12 +59,12 @@ const fp = (s?: RRSet | null) => {
 const k = (name: string, type: string) => `${name}|${type}`;
 
 const providers: (DnsProvider & { token: string })[] = [
-  { id: 'p-hst', vendor: 'hostinger', name: 'hostinger-main', tokenHint: '3f9a', token: 'x', tokenExpires: '2027-05-01T00:00:00Z', account: 'ops@example.com', lastCheck: ago(120), lastCheckOk: true, remaining: 84, resetAt: new Date(Date.now() + 42_000).toISOString(), createdBy: 'alice', createdAt: ago(86400 * 30) },
+  { id: 'hostinger-main', vendor: 'hostinger', name: 'hostinger-main', tokenHint: '3f9a', token: 'x', tokenExpires: '2027-05-01T00:00:00Z', account: 'ops@example.com', lastCheck: ago(120), lastCheckOk: true, remaining: 84, resetAt: new Date(Date.now() + 42_000).toISOString(), createdBy: 'alice', createdAt: ago(86400 * 30) },
 ];
 const domains: DnsDomain[] = [
   {
     domain: 'example.com',
-    provider: { id: 'p-hst', vendor: 'hostinger', name: 'hostinger-main' },
+    provider: { id: 'hostinger-main', vendor: 'hostinger', name: 'hostinger-main' },
     hosts: 4,
     certificates: 3,
     defaultTtl: 300,
@@ -125,6 +125,31 @@ function access(c: Ctx, d: DnsDomain) {
 
 /** 연결된 외부 도메인 이름(인증서 목업이 쓴다) */
 export const zoneNames = () => domains.map((d) => d.domain);
+/** 도메인에 붙은 공급자 계정 이름(레코드 목업이 쓴다) */
+export const providerOf = (domain: string) => domains.find((d) => d.domain === domain)?.provider?.name ?? undefined;
+
+// 외부 공급자 목업(mock/providers.ts)이 dns 기능 계정을 여기 보관함으로 다룬다
+let providerRev = 1;
+const usesOf = (id: string) => domains.filter((d) => d.provider?.id === id).map((d) => ({ account: id, feature: 'dns', owner: 'sfc-web', ref: d.domain }));
+export const dnsAccountSource = {
+  rev: () => providerRev,
+  list: () => providers.map((p) => ({ name: p.id, vendor: p.vendor, features: ['dns'], keyHint: p.tokenHint, tokenExpires: p.tokenExpires ? Math.floor(Date.parse(p.tokenExpires) / 1000) : undefined, uses: usesOf(p.id), addedBy: p.createdBy, addedAt: p.createdAt ? Math.floor(Date.parse(p.createdAt) / 1000) : undefined })),
+  has: (name: string) => providers.some((p) => p.id === name),
+  inUse: (name: string) => usesOf(name).length > 0,
+  add: (name: string, vendor: string, token: string, by: string, expires?: number) => {
+    providers.push({ id: name, vendor, name, tokenHint: token.slice(-4), token, tokenExpires: expires ? new Date(expires * 1000).toISOString() : undefined, account: 'ops@example.com', lastCheck: now(), lastCheckOk: !token.startsWith('bad'), lastError: token.startsWith('bad') ? 'dns-auth-failed' : undefined, remaining: 88, createdBy: by, createdAt: now() });
+    providerRev++;
+  },
+  rotate: (name: string, token: string, expires?: number) => {
+    const p = providers.find((x) => x.id === name)!;
+    Object.assign(p, { token, tokenHint: token.slice(-4), lastCheckOk: !token.startsWith('bad'), lastError: token.startsWith('bad') ? 'dns-auth-failed' : undefined, ...(expires ? { tokenExpires: new Date(expires * 1000).toISOString() } : {}) });
+    providerRev++;
+  },
+  remove: (name: string) => {
+    providers.splice(providers.findIndex((p) => p.id === name), 1);
+    providerRev++;
+  },
+};
 
 export function registerDns(c: Ctx) {
   const { on, ok, err } = c;
@@ -227,7 +252,8 @@ export function registerDns(c: Ctx) {
         throw e;
       }
     };
-  const pub = ({ token: _t, ...p }: DnsProvider & { token: string }): DnsProvider => p;
+  // 데몬 모양(#1139): name·tokenHint 대신 keyHint, 쓰는 곳 uses
+  const listed = ({ token: _t, name: _n, tokenHint, ...p }: DnsProvider & { token: string }) => ({ ...p, keyHint: tokenHint, uses: usesOf(p.id) });
   const domainOf = (name: string) => {
     const d = domains.find((x) => x.domain === name);
     if (!d) throw err(404, 'missing', '등록되지 않은 도메인입니다.');
@@ -250,24 +276,10 @@ export function registerDns(c: Ctx) {
         { id: 'route53', name: 'AWS Route 53', ready: false, note: '어댑터 준비 중', capabilities: CAPS },
         { id: 'rfc2136', name: 'RFC 2136 (사내 DNS)', ready: false, note: '어댑터 준비 중', capabilities: CAPS },
       ],
-      sealReady: true,
     });
   });
-  on('GET', '/dns/providers', wrap(() => (admin(), ok({ items: providers.map(pub) }))));
-  on(
-    'POST',
-    '/dns/providers',
-    wrap((_m, b) => {
-      const u = admin();
-      const token = String(b.token ?? '');
-      if (!b.name || !token) return err(400, 'bad-request', '이름과 토큰이 필요합니다.');
-      if (b.vendor !== 'hostinger') return err(422, 'invalid', '이 공급자 어댑터는 아직 준비 중입니다.');
-      if (token.startsWith('bad')) return err(502, 'dns-auth-failed', '연결 시험 실패', { detail: '401 Unauthorized' });
-      const p = { id: `p-${Date.now().toString(36)}`, vendor: String(b.vendor), name: String(b.name), tokenHint: token.slice(-4), token, tokenExpires: '2027-05-01T00:00:00Z', account: 'ops@example.com', lastCheck: now(), lastCheckOk: true, remaining: 88, createdBy: u.username, createdAt: now() };
-      providers.push(p);
-      return ok({ provider: pub(p), account: { name: 'ops@example.com', domains: owned.hostinger.length, remaining: 88, expiresAt: p.tokenExpires } }, 201);
-    }),
-  );
+  // 계정 연결·키 바꾸기·끊기는 외부 공급자 경로(/system/providers, mock/providers.ts)로 옮겼다(#1139). 연결 ID = 계정 이름
+  on('GET', '/dns/providers', wrap(() => (admin(), ok({ revision: providerRev, items: providers.map(listed) }))));
   const provider = (id: string) => {
     const p = providers.find((x) => x.id === id);
     if (!p) throw err(404, 'missing', '없는 연결입니다.');
@@ -279,46 +291,7 @@ export function registerDns(c: Ctx) {
     wrap((m) => {
       admin();
       const p = provider(m[0]);
-      return check(p) ? ok({ provider: pub(p), account: { name: p.account, domains: 3, remaining: p.remaining, expiresAt: p.tokenExpires } }) : err(502, 'dns-auth-failed', '인증 실패');
-    }),
-  );
-  on(
-    'PUT',
-    '/dns/providers/:id/token',
-    wrap((m, b) => {
-      admin();
-      const p = provider(m[0]);
-      const token = String(b.token ?? '');
-      if (token.startsWith('bad')) return err(502, 'dns-auth-failed', '새 토큰이 시험을 통과하지 못했습니다. 옛 토큰을 그대로 씁니다.');
-      p.token = token;
-      p.tokenHint = token.slice(-4);
-      check(p);
-      return ok({ provider: pub(p) });
-    }),
-  );
-  on(
-    'PUT',
-    '/dns/providers/:id',
-    wrap((m, b) => {
-      admin();
-      const p = provider(m[0]);
-      const name = String(b.name ?? '').trim();
-      if (!name || name.length > 100) return err(422, 'invalid', '이름은 1~100자입니다.');
-      p.name = name;
-      for (const d of domains) if (d.provider?.id === p.id) d.provider = { ...d.provider, name: p.name };
-      return ok({ provider: pub(p) });
-    }),
-  );
-  on(
-    'DELETE',
-    '/dns/providers/:id',
-    wrap((m) => {
-      admin();
-      const p = provider(m[0]);
-      // 연결을 지우면 그 연결을 쓰던 도메인에서 공급자만 떨어진다(도메인은 클러스터 목록에 남음)
-      for (const d of domains) if (d.provider?.id === p.id) d.provider = null;
-      providers.splice(providers.indexOf(p), 1);
-      return { status: 204, json: null };
+      return check(p) ? ok({ provider: listed(p), account: { name: p.account, domains: 3, remaining: p.remaining, expiresAt: p.tokenExpires } }) : err(502, 'dns-auth-failed', '인증 실패');
     }),
   );
   on(

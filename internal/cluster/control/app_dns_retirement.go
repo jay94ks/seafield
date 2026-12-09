@@ -33,7 +33,7 @@ func retirementTarget(i deployment.Inventory, key string) (deployment.Retirement
 func (p Policy) retireAppDNS(s state.State, r AppProgress, a Apps, entry appEntry) (map[string][]byte, state.Code) {
 	t, ok := retirementTarget(entry.Inventory, r.Key)
 	if !ok || a.network == nil || t.Original.Step.Kind != "dns" || !p.ownsResource(s, r.Reporter, t.Original.Step.Owner) || !entry.Inventory.CanRetire(r.Key) || t.Drain == nil || t.Drain.Result == nil || t.Drain.Result.Code != state.Applied || s.Object(r.Key).Value != t.Drain.Command.Value || p.authorizeAppRemoval(s, entry) != nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("the key is not a DNS retirement target this node may retire now")
 	}
 	projection, err := p.ProjectResources(s)
 	if err != nil {
@@ -52,7 +52,7 @@ func (p Policy) retireAppDNS(s state.State, r AppProgress, a Apps, entry appEntr
 			continue
 		}
 		if n.Revision == ^uint64(0) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the network authority is at its last revision")
 		}
 		n.Revision++
 		group.Source = n.Revision
@@ -68,7 +68,7 @@ func (p Policy) retireAppDNS(s state.State, r AppProgress, a Apps, entry appEntr
 			}
 			n.Authority, _, err = n.Authority.GrantDNSInstance(catalog, projection.Resources.Networks, entry.Origin.Session.User, ref.Generation, row.Config)
 			if err != nil {
-				return nil, state.ConditionFailed
+				return appRefusal("the DNS instance cannot be granted", err)
 			}
 			group.Owners[j] = row
 		}
@@ -77,7 +77,7 @@ func (p Policy) retireAppDNS(s state.State, r AppProgress, a Apps, entry appEntr
 		a.network = &n
 		return p.appsCheckpoint(s, a)
 	}
-	return nil, state.ConditionFailed
+	return state.Refuse("no DNS row of the app matches the target")
 }
 
 func bridgeAllocations(a services.Authority, c deployment.Claim) ([]network.Allocation, error) {
@@ -185,6 +185,26 @@ func (a Apps) retirementNetworkAllocations(entry appEntry, c deployment.Claim) (
 			}
 		}
 	}
+	// Z1: a live Task that detached this reference in place still holds its
+	// endpoint addresses on the referenced network until this retirement
+	// releases them (detachedAddressTask).
+	for _, allocation := range a.network.Authority.AddressBook().Checkpoint().Allocations {
+		pool, exists := a.network.Authority.AddressBook().Pool(allocation.Pool)
+		if !exists || pool.Network != tenant+"/"+ref.Network || allocation.Owner != hex.EncodeToString(goal.Owner[:]) {
+			continue
+		}
+		task, detached := detachedAddressTask(entry.Inventory, allocation, goal.Owner)
+		if !detached || task.Step.Node != goal.Node {
+			continue
+		}
+		alias := strings.TrimPrefix(allocation.Endpoint, task.Step.Key+"/")
+		alias = alias[:strings.LastIndex(alias, "/")]
+		if deployment.ResourceKey("network-ref", tenant, app, alias+"/"+goal.Node) == key && !slices.ContainsFunc(out, func(b network.Allocation) bool {
+			return b.Endpoint == allocation.Endpoint && b.Generation == allocation.Generation
+		}) {
+			out = append(out, allocation)
+		}
+	}
 	slices.SortFunc(out, func(a, b network.Allocation) int { return strings.Compare(a.Endpoint, b.Endpoint) })
 	return out, nil
 }
@@ -204,7 +224,15 @@ func closedAddressTask(i deployment.Inventory, a network.Allocation, owner [32]b
 }
 
 func (p Policy) retireAppAddresses(s state.State, r AppProgress, a Apps, entry appEntry) (map[string][]byte, state.Code) {
-	writes, code, _ := p.retireAppAddressesWhy(s, r, a, entry)
+	writes, code, why := p.retireAppAddressesWhy(s, r, a, entry)
+	// The detail is for the reporter's log only: a committed result keeps
+	// the reducer's words, the same in every build.
+	why, _, _ = strings.Cut(why, detailSeparator)
+	if code == state.ConditionFailed && why != "" {
+		// Root problem 4·5: every refusal here is a condition at this
+		// state, never a lost revision race; keep its words.
+		return state.Refuse(why)
+	}
 	return writes, code
 }
 
@@ -231,10 +259,19 @@ func (p Policy) ExplainAddressRetirement(s state.State, r AppProgress) string {
 	if code == state.Applied {
 		return ""
 	}
+	if base, detail, found := strings.Cut(why, detailSeparator); found {
+		why = base
+		if detail != "" {
+			why += ": " + detail
+		}
+	}
 	return why
 }
 
 func (p Policy) retireAppAddressesWhy(s state.State, r AppProgress, a Apps, entry appEntry) (map[string][]byte, state.Code, string) {
+	if r.Retire.Phase == "abandon" {
+		return p.retireAbandonedAddresses(s, r, a, entry)
+	}
 	t, ok := retirementTarget(entry.Inventory, r.Key)
 	closedTask := ok && t.Original.Step.Kind == "task" && t.Closed
 	switch {
@@ -277,10 +314,16 @@ func (p Policy) retireAppAddressesWhy(s state.State, r AppProgress, a Apps, entr
 		}
 		copy(owner[:], raw)
 		original, known := closedAddressTask(entry.Inventory, alloc, owner)
+		if !known {
+			// Z1: a Task that detached this network in place keeps running.
+			if c, detached := detachedAddressTask(entry.Inventory, alloc, owner); detached {
+				original, known = deployment.RetirementTarget{Original: c}, true
+			}
+		}
 		var taskGoal deployment.GoalCommand
 		switch {
 		case !known:
-			return nil, state.ConditionFailed, "no closed task target owns the allocation" + at
+			return nil, state.ConditionFailed, "no closed task target or detached live task owns the allocation" + at
 		case canonical([]byte(original.Original.Command.Value), &taskGoal) != nil:
 			return nil, state.ConditionFailed, "task command is not canonical" + at
 		case !p.taskPacketLineage(s, taskGoal, owner):
@@ -338,6 +381,9 @@ func (p Policy) retireAppAddressesWhy(s state.State, r AppProgress, a Apps, entr
 	}
 	a.network = &n
 	writes, code := p.appsCheckpoint(s, a)
+	if code != state.Applied {
+		return writes, code, "checkpoint rejected" + detailSeparator + p.checkpointDetail(s, a)
+	}
 	return writes, code, "checkpoint rejected"
 }
 
@@ -362,7 +408,14 @@ func (p Policy) closeAppNetwork(s state.State, r AppProgress, a Apps, entry appE
 			return a, ErrCatalog
 		}
 	}
-	if t.Original.Step.Kind == "dns" {
+	if t.Original.Step.Kind == "dns" && t.Abandoned != 0 {
+		// The owner's server left the cluster; its DNS reference has no
+		// live closer. The record is let go with the step, and a consumer
+		// of a server still in the cluster is not exempted anywhere.
+		if r.Retire.DNS != nil {
+			return a, ErrCatalog
+		}
+	} else if t.Original.Step.Kind == "dns" {
 		if r.Retire.DNS == nil || r.Retire.DNS.Target != ([32]byte{}) {
 			return a, ErrCatalog
 		}
@@ -471,4 +524,166 @@ func closedTaskPacketOwner(i deployment.Inventory, c deployment.Claim, allocatio
 		}
 	}
 	return false
+}
+
+// CleanedKey reports whether a key belonged to a removed server that a node
+// cleanup has let go (the app module's leader retires such originals in the
+// owner's place).
+func (p Policy) CleanedKey(s state.State) func([32]byte) bool { return p.cleanedKey(s) }
+
+// cleanedKey reports whether key belonged to a removed server a node cleanup
+// has let go. Nothing but a cleanup record makes a key abandoned.
+func (p Policy) cleanedKey(s state.State) func([32]byte) bool {
+	book, err := p.NodeCleanups(s)
+	if err != nil || len(book.Records) == 0 {
+		return func([32]byte) bool { return false }
+	}
+	gone := map[[32]byte]bool{}
+	for _, rec := range book.Records {
+		if _, _, keys, e := p.goneServer(s, rec.Node); e == nil {
+			for k := range keys {
+				gone[k] = true
+			}
+		}
+	}
+	return func(k [32]byte) bool { return gone[k] }
+}
+
+// retireAbandonedAddresses releases the addresses of a closed task whose
+// server left the cluster for good: the node cleanup that let the task go
+// stands for the owner's close, and for the consumer closes of abandoned
+// servers. A consumer of a server still in the cluster must still have
+// closed. Report phase "abandon", fence and release in one commit.
+func (p Policy) retireAbandonedAddresses(s state.State, r AppProgress, a Apps, entry appEntry) (map[string][]byte, state.Code, string) {
+	t, ok := retirementTarget(entry.Inventory, r.Key)
+	members, err := p.Members(s)
+	switch {
+	case err != nil:
+		return nil, state.Invalid, "members: " + err.Error()
+	case !ok || t.Original.Step.Kind != "task" || !t.Closed || t.Abandoned == 0:
+		return nil, state.ConditionFailed, "target is not a closed abandoned task"
+	case a.network == nil:
+		return nil, state.ConditionFailed, "no network authority"
+	case !members.WorkKey(r.Reporter):
+		return nil, state.ConditionFailed, "reporter does not work in the cluster"
+	case p.authorizeAppRemoval(s, entry) != nil:
+		return nil, state.ConditionFailed, "app removal is not authorized"
+	}
+	if _, at, found := p.abandonedBy(s, r.Key, t.Original.Result.Generation); !found || at != t.Abandoned {
+		return nil, state.ConditionFailed, "no cleanup record lets this task go"
+	}
+	allocations, err := a.NetworkRetirementAllocations(r.Tenant, r.App, r.Key)
+	if err != nil {
+		return nil, state.ConditionFailed, "allocations: " + err.Error()
+	}
+	if len(allocations) == 0 {
+		return nil, state.ConditionFailed, "target has no allocations left"
+	}
+	projection, err := p.ProjectResources(s)
+	if err != nil {
+		return nil, state.Invalid, "projection: " + err.Error()
+	}
+	catalog, err := p.Catalog(s)
+	if err != nil {
+		return nil, state.Invalid, "catalog: " + err.Error()
+	}
+	cleaned := p.cleanedKey(s)
+	n := *a.network
+	for _, alloc := range allocations {
+		if _, fenced := n.Authority.AddressRetirement(alloc); !fenced {
+			n.Authority, err = n.Authority.BeginStaticRetirement(catalog, projection.Resources.Networks, entry.Origin.Session.User, n.Authority.Revision(), alloc, int64(r.At))
+			if err != nil {
+				return nil, state.ConditionFailed, "fence: " + err.Error()
+			}
+		}
+		n.Authority, err = n.Authority.ReleaseAbandoned(alloc, t.Abandoned, cleaned, int64(r.At))
+		if err != nil {
+			return nil, state.ConditionFailed, "release: " + err.Error()
+		}
+	}
+	a.network = &n
+	writes, code := p.appsCheckpoint(s, a)
+	if code != state.Applied {
+		return writes, code, "checkpoint rejected" + detailSeparator + p.checkpointDetail(s, a)
+	}
+	return writes, code, "checkpoint rejected"
+}
+
+// detachedAddressTask is the live Task that an in-place network detach (Z1)
+// left holding allocation: a current claim at the allocation's generation,
+// not a Task retirement target, whose committed goal no longer declares the
+// endpoint's alias. The alias's Bridge or reference must still be a claim
+// of this app on the Task's node, owned by the allocation's owner: the
+// address is released through that network's own retirement.
+func detachedAddressTask(i deployment.Inventory, a network.Allocation, owner [32]byte) (deployment.Claim, bool) {
+	scope := i.Scope()
+	if r, retiring := i.Retirement(); retiring {
+		for _, t := range r.Targets {
+			if t.Original.Step.Kind == "task" && strings.HasPrefix(a.Endpoint, t.Original.Step.Key+"/") {
+				return deployment.Claim{}, false
+			}
+		}
+	}
+	for _, c := range i.Claims() {
+		if c.Removed || c.Retained || c.Step.Kind != "task" || c.Result.Generation != a.Generation || c.Result.Code != state.Applied {
+			continue
+		}
+		suffix, ok := strings.CutPrefix(a.Endpoint, c.Step.Key+"/")
+		parts := strings.Split(suffix, "/")
+		if !ok || len(parts) != 2 || parts[1] != "0" && parts[1] != "1" {
+			continue
+		}
+		var task deployment.GoalCommand
+		var service deployment.ComposeService
+		if canonical([]byte(c.Command.Value), &task) != nil || task.Schema != 1 || task.Cluster != scope.Cluster || task.Kind != "task" || task.Tenant != scope.Tenant || task.App != scope.App || task.Deployment != scope.Deployment || task.Node != c.Step.Node || task.Owner != c.Step.Owner || canonical(task.Config, &service) != nil || !lifecycle.ResourceIdentity(scope.Cluster, task.Node, task.Owner, owner, task.ResourceKeys) {
+			return deployment.Claim{}, false
+		}
+		if _, declared := service.Networks[parts[0]]; declared {
+			return deployment.Claim{}, false
+		}
+		bridgeKey := deployment.ResourceKey("bridge", task.Tenant, task.App, parts[0]+"/"+task.Node)
+		refKey := deployment.ResourceKey("network-ref", task.Tenant, task.App, parts[0]+"/"+task.Node)
+		for _, parent := range i.Claims() {
+			if (parent.Step.Key == bridgeKey || parent.Step.Key == refKey) && !parent.Removed && parent.Step.Owner == owner && parent.Step.Node == task.Node {
+				return c, true
+			}
+		}
+		return deployment.Claim{}, false
+	}
+	return deployment.Claim{}, false
+}
+
+// DetachedAddressTask is detachedAddressTask for the owner node's native
+// collector, so it proves exactly the Task the reducer will check.
+func (a Apps) DetachedAddressTask(tenant, app string, allocation network.Allocation) (deployment.Claim, bool) {
+	entry, exists := a.entries[appKey(tenant, app)]
+	raw, err := hex.DecodeString(allocation.Owner)
+	if !exists || err != nil || len(raw) != 32 {
+		return deployment.Claim{}, false
+	}
+	var owner [32]byte
+	copy(owner[:], raw)
+	return detachedAddressTask(entry.Inventory, allocation, owner)
+}
+
+// detailSeparator splits a refusal's committed words from the detail only
+// ExplainAddressRetirement logs.
+const detailSeparator = "\x00"
+
+// checkpointDetail names why the apps book a would not be stored (lab B5
+// 2026-12-07: a retire-addresses report was rejected for 20 minutes and the
+// reporter could only log "checkpoint rejected"), or "".
+func (p Policy) checkpointDetail(s state.State, a Apps) string {
+	if a.network != nil {
+		if detail := a.network.Authority.ValidationDetail(); detail != "" {
+			return "network authority: " + detail
+		}
+		if _, err := a.network.encode(); err != nil {
+			return "network groups: " + err.Error()
+		}
+	}
+	if _, _, body := p.appsCheckpointBody(s, a, 0); body != "" {
+		return body
+	}
+	return ""
 }

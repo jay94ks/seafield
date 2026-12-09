@@ -34,6 +34,21 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 	if s.Credentials == nil || envelope.Session != nil {
 		return denied
 	}
+	if q, ok := paramsOf(r, api.RecoveryChallengeMethod); ok {
+		if len(envelope.Signature) != 0 {
+			return denied
+		}
+		return s.recoveryChallenge(ctx, c, binding, q, remote)
+	}
+	if q, ok := paramsOf(r, api.RecoveryAnswerMethod); ok {
+		return s.recoveryAnswer(ctx, c, binding, q, envelope, remote)
+	}
+	if q, ok := paramsOf(r, api.RecoveryApproveMethod); ok {
+		if len(envelope.Signature) != 0 {
+			return denied
+		}
+		return s.recoveryApprove(ctx, c, q, remote)
+	}
 	now := time.Now()
 	if q, ok := paramsOf(r, api.CredentialChallengeMethod); ok {
 		if len(envelope.Signature) != 0 {
@@ -57,7 +72,7 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 			}
 			return Reply{Schema: 1, Code: "unavailable"}
 		}
-		t := api.Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: selected.ID, AccountRevision: u.Revision, SessionKey: binding.key, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now.Unix(), Deadline: now.Unix() + 300, AuthMethod: q.AuthMethod, VerifierRef: selected.VerifierRef}
+		t := api.Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: selected.ID, AccountRevision: c.AuthRevision(u), SessionKey: binding.key, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now.Unix(), Deadline: now.Unix() + 300, AuthMethod: q.AuthMethod, VerifierRef: selected.VerifierRef, Lifetime: ticketLifetime(q.Lifetime)}
 		if _, err = rand.Read(t.Nonce[:]); err != nil {
 			return denied
 		}
@@ -74,12 +89,12 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 	reason := "denied"
 	defer func() { s.recordLogin(&q.Ticket, q.LoginClient, remote, reply, reason) }()
 	t := q.Ticket
-	if t.Schema != 1 || t.Cluster != s.Policy.Cluster || t.Issuer != s.Self.Public || t.SessionKey != binding.key || t.UserKey != ([32]byte{}) || t.Challenge != binding.challenge || t.Nonce == ([32]byte{}) || t.IssuedAt > now.Unix() || t.Deadline <= now.Unix() || t.Deadline-t.IssuedAt != 300 || !ed25519.Verify(ed25519.PublicKey(s.Self.Public[:]), ticketBytes(t), t.Signature) {
+	if !validTicket(t) || t.Cluster != s.Policy.Cluster || t.Issuer != s.Self.Public || t.SessionKey != binding.key || t.UserKey != ([32]byte{}) || t.Challenge != binding.challenge || t.IssuedAt > now.Unix() || t.Deadline <= now.Unix() || !ed25519.Verify(ed25519.PublicKey(s.Self.Public[:]), ticketBytes(t), t.Signature) {
 		return denied
 	}
 	u, known := c.User(t.User)
 	selected, err := credentials.Select(u, t.AuthMethod, t.Credential)
-	if !known || err != nil || u.Username != t.Username || u.Revision != t.AccountRevision || selected.VerifierRef != t.VerifierRef {
+	if !known || err != nil || u.Username != t.Username || c.AuthRevision(u) != t.AccountRevision || selected.VerifierRef != t.VerifierRef {
 		return denied
 	}
 	if remote == "" {
@@ -90,7 +105,7 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 		if errors.Is(err, credentials.ErrThrottled) {
 			reason = "throttled"
 		}
-		return denied
+		return loginRefusal(err)
 	}
 	// Provider/KDF work can overlap credential, membership or leader changes.
 	// Only the latest quorum-backed policy may issue a session after that work.
@@ -109,13 +124,23 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 	live, known := current.User(u.ID)
 	check, err := credentials.Select(live, t.AuthMethod, t.Credential)
 	now = time.Now()
-	if !known || err != nil || live.Revision != t.AccountRevision || !check.Equal(selected) || now.Unix() >= t.Deadline {
+	if !known || err != nil || check.ID != selected.ID || now.Unix() >= t.Deadline {
+		return denied
+	}
+	// The secret matched: a change since then that turned the account or
+	// this credential off is refused with its reason.
+	switch {
+	case !live.Enabled:
+		return loginRefusal(access.ErrUserDisabled)
+	case !check.Enabled:
+		return loginRefusal(access.ErrCredentialSuspended)
+	case current.AuthRevision(live) != t.AccountRevision || !check.Equal(selected) || check.Revision != selected.Revision:
 		return denied
 	}
 	if !s.nodeLoginAllowed(view.State, current, live.ID) {
 		return denied
 	}
-	expires := t.IssuedAt + access.MaxSessionSeconds
+	expires := t.IssuedAt + access.SessionLifetime(t.Lifetime)
 	scopes := grant.Scopes
 	if selected.Method == access.Password {
 		scopes = fullUserScopes()
@@ -123,7 +148,8 @@ func (s Service) credential(ctx context.Context, c access.Catalog, binding userB
 	if grant.ExpiresAt != 0 && grant.ExpiresAt < expires {
 		expires = grant.ExpiresAt
 	}
-	session := access.Session{Schema: 1, ID: "s" + hex.EncodeToString(t.Nonce[:16]), Cluster: p.Cluster, User: live.ID, Credential: grant.Credential, AccountRevision: live.Revision, Key: binding.key, Issuer: s.Self.Public, IssuerEpoch: 1, IssuedAt: t.IssuedAt, ExpiresAt: expires, Scopes: scopes}
+	session := access.Session{Schema: 1, ID: "s" + hex.EncodeToString(t.Nonce[:16]), Cluster: p.Cluster, User: live.ID, Credential: grant.Credential, AccountRevision: current.AuthRevision(live), CredentialRevision: current.SessionCredentialRevision(check), Key: binding.key, Issuer: s.Self.Public, IssuerEpoch: 1, IssuedAt: t.IssuedAt, ExpiresAt: expires, Scopes: scopes}
+	session.AuthAt, session.CredentialExpiresAt = s.loginAuthTimes(t.IssuedAt, grant.ExpiresAt)
 	session.Signature = ed25519.Sign(s.Self.Private, access.SessionBytes(session))
 	if current.VerifyAuthenticationSession(session, p.Cluster, p.Issuer(s.Self.Public), now.Unix()) != nil {
 		return denied
@@ -154,7 +180,8 @@ func (c Client) CredentialChallenge(ctx context.Context, target sfcp.Peer, usern
 	if c.Self == nil || method != access.Password && method != access.Token {
 		return api.Ticket{}, target, sfcp.ErrAdmission
 	}
-	body, err := sessionlessRequest(api.CredentialChallengeMethod, api.CredentialChallengeQuery{Username: username, AuthMethod: method, Credential: id})
+	lifetime := c.loginLifetime(ctx, target)
+	body, err := sessionlessRequest(api.CredentialChallengeMethod, api.CredentialChallengeQuery{Username: username, AuthMethod: method, Credential: id, Lifetime: lifetime})
 	if err != nil {
 		return api.Ticket{}, target, err
 	}
@@ -166,7 +193,7 @@ func (c Client) CredentialChallenge(ctx context.Context, target sfcp.Peer, usern
 	if !ok {
 		return api.Ticket{}, selected, sfcp.ErrFrame
 	}
-	if t.Issuer != [32]byte(selected.Key) || t.Cluster != c.Cluster || t.SessionKey != c.Self.Public || t.Username != username || t.AuthMethod != method || id != "" && t.Credential != id || t.UserKey != ([32]byte{}) || !ed25519.Verify(ed25519.PublicKey(t.Issuer[:]), ticketBytes(t), t.Signature) {
+	if t.Issuer != [32]byte(selected.Key) || t.Cluster != c.Cluster || t.SessionKey != c.Self.Public || t.Username != username || t.AuthMethod != method || t.Lifetime != ticketLifetime(lifetime) || id != "" && t.Credential != id || t.UserKey != ([32]byte{}) || !ed25519.Verify(ed25519.PublicKey(t.Issuer[:]), ticketBytes(t), t.Signature) {
 		return api.Ticket{}, selected, sfcp.ErrAdmission
 	}
 	return t, selected, nil

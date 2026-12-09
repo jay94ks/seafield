@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
@@ -89,7 +89,7 @@ type Fixture struct {
 }
 
 type FixtureExternalRegistry struct {
-	Source   imagesource.Source
+	Source   images.Source
 	Bound    string // the reader's server ("" = not bound)
 	PullNode string
 	PullAt   int64
@@ -344,8 +344,8 @@ func DefaultFixture() Fixture {
 		RouteOpen:       []string{"payments/payments-net"},
 		VPS:             DefaultVPSFixture(),
 		ExternalRegistries: []FixtureExternalRegistry{
-			{Source: imagesource.Source{Tenant: "shop", ID: "example", Authority: "registry.example.com", Repository: "shop/**", Enabled: true, Auth: "password",
-				Credential: &imagesource.Credential{Realm: "shop", ID: "example", UsernameKey: "username", PasswordKey: "password"}},
+			{Source: images.Source{Tenant: "shop", ID: "example", Authority: "registry.example.com", Repository: "shop/**", Enabled: true, Auth: "password",
+				Credential: &images.SourceCredential{Realm: "shop", ID: "example", UsernameKey: "username", PasswordKey: "password"}},
 				Bound: "node-a", PullNode: "node-a", PullAt: t - 600},
 		},
 		BuildPolicies: []BuildPolicy{{Tenant: "shop", Revision: 34, Nodes: []string{"node-a"}, Concurrent: 2, TimeoutSeconds: 1800, CPUs: 2,

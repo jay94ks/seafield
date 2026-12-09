@@ -19,7 +19,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/jay94ks/seafield/internal/clusterapp"
 	"github.com/jay94ks/seafield/internal/engine"
-	"github.com/jay94ks/seafield/internal/engineimage"
 )
 
 // The cluster app image reaches the Engine only as a digest pull that
@@ -34,7 +33,7 @@ func TestClusterAppImageIsPulledThroughATicket(t *testing.T) {
 	pin, _ := img.Digest()
 	config, _ := img.ConfigName()
 	bundle := clusterapp.Bundle{Image: img, Release: clusterapp.Release{Digest: pin.String()}}
-	r := &Runtime{engineImages: engineimage.New()}
+	r := &Runtime{engineImages: engine.NewImageTickets()}
 
 	for _, mode := range []string{"ok", "manifest-id", "other-id"} {
 		t.Run(mode, func(t *testing.T) {
@@ -66,7 +65,7 @@ func TestClusterAppImageIsPulledThroughATicket(t *testing.T) {
 					}
 					// While the pull runs, the engine's requests for the
 					// pulled repository are answered.
-					_, body, err := r.engineImages.Serve(q.Context(), engineimage.Query{Op: "manifest", Repository: repository, Digest: pin.String()})
+					_, body, err := r.engineImages.Serve(q.Context(), engine.ImageQuery{Op: "manifest", Repository: repository, Digest: pin.String()})
 					if err != nil {
 						t.Errorf("manifest not served during the pull: %v", err)
 					} else {
@@ -114,7 +113,7 @@ func TestClusterAppImageIsPulledThroughATicket(t *testing.T) {
 			if served.Load() != 1 {
 				t.Fatal("pull did not go through the ticket")
 			}
-			if _, _, err := r.engineImages.Serve(ctx, engineimage.Query{Op: "manifest", Repository: "sfc-cluster-app/web", Digest: pin.String()}); !errors.Is(err, engineimage.ErrRefused) {
+			if _, _, err := r.engineImages.Serve(ctx, engine.ImageQuery{Op: "manifest", Repository: "sfc-cluster-app/web", Digest: pin.String()}); !errors.Is(err, engine.ErrImageRefused) {
 				t.Fatal("ticket outlived the pull", err)
 			}
 		})

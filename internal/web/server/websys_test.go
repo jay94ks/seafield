@@ -238,6 +238,47 @@ func TestNotificationsFromOps(t *testing.T) {
 	if out["prefs"].(map[string]any)["browser"] != true {
 		t.Fatalf("prefs: %v", out)
 	}
+
+	// delete: the read one by the button, then the read ones all at once
+	if code, _ := f.do("DELETE", "/api/v1/notifications/nope", nil); code != 404 {
+		t.Fatalf("delete missing: %d", code)
+	}
+	if code, _ := f.do("DELETE", "/api/v1/notifications/"+n["id"].(string), nil); code != 204 {
+		t.Fatalf("delete: %d", code)
+	}
+	_, out = f.do("GET", "/api/v1/notifications", nil)
+	if len(out["items"].([]any)) != 0 {
+		t.Fatalf("after delete: %v", out)
+	}
+}
+
+func TestNotificationsDeleteRead(t *testing.T) {
+	f, _ := newFakeFixture(t)
+	fakeLogin(t, f, "admin")
+	_, out := f.do("GET", "/api/v1/auth/session", nil)
+	uid := out["user"].(map[string]any)["id"].(string)
+	now := f.srv.now()
+	for _, x := range []struct {
+		id   string
+		read bool
+	}{{"a", true}, {"b", false}, {"c", true}} {
+		n := &store.Notification{ID: x.id, User: uid, Kind: NotifyOpFailed, CreatedAt: now}
+		if x.read {
+			n.ReadAt = now
+		}
+		if err := f.store.PutNotification(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := f.do("POST", "/api/v1/notifications/delete-read", nil)
+	if code != 200 || out["deleted"] != float64(2) {
+		t.Fatalf("delete-read: %d %v", code, out)
+	}
+	_, out = f.do("GET", "/api/v1/notifications", nil)
+	items := out["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["id"] != "b" {
+		t.Fatalf("left: %v", out)
+	}
 }
 
 func TestWebSettingsLoginRules(t *testing.T) {

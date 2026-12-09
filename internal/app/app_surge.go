@@ -6,10 +6,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/storage"
 )
@@ -65,7 +67,7 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 	key, generation := c.Step.Key, c.Result.Generation
 	value, ok := i.SupersededDrain(key)
 	if !ok {
-		return false, deployment.ErrInputs
+		return false, fmt.Errorf("superseded %s generation %d: no drain value: %w", key, generation, deployment.ErrInputs)
 	}
 	switch c.Step.Kind {
 	case "task":
@@ -78,11 +80,16 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 		}
 		if parked {
 			if err = r.workload.RetireParked(ctx, key, v.State.Object(key).Revision, generation); err != nil {
-				return false, err
+				return false, fmt.Errorf("superseded %s generation %d: stopping the parked original: %w", key, generation, err)
 			}
 		}
-		if gone, err := r.supersededGone(ctx, key, generation); err != nil || !gone {
-			return false, errors.Join(deployment.ErrInputs, err)
+		gone, err := r.supersededGone(ctx, key, generation)
+		if err != nil {
+			return false, fmt.Errorf("superseded %s generation %d: %w", key, generation, err)
+		}
+		if !gone {
+			// Still stopping: a wait, not a failure of this node's pass.
+			return false, fmt.Errorf("superseded %s generation %d is still stopping: %w", key, generation, reconcile.ErrPending)
 		}
 		// Without a parked record this server never created the original
 		// (or never started it): nothing of that generation can run.
@@ -90,7 +97,7 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 		if b, exists := apps.Binding(ref); exists {
 			observation, proof, err := r.CollectAppTaskClosure(ctx, control.AppBindingRequest{Task: ref, Digest: b.Digest()})
 			if err != nil {
-				return false, err
+				return false, fmt.Errorf("superseded %s generation %d: input closure: %w", key, generation, err)
 			}
 			report := r.newAppProgress(v, app, "release-inputs", key, &observation)
 			report.Release = &control.AppBindingRelease{Digest: b.Digest(), Proof: proof}
@@ -115,8 +122,11 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 			}
 			gone, err = store.Gone(ref)
 		}
-		if err != nil || !gone {
-			return false, errors.Join(deployment.ErrInputs, err)
+		if err != nil {
+			return false, fmt.Errorf("superseded %s generation %d: input projection: %w", key, generation, err)
+		}
+		if !gone {
+			return false, fmt.Errorf("superseded %s generation %d: input projection is still draining: %w", key, generation, reconcile.ErrPending)
 		}
 	default:
 		return false, deployment.ErrInputs
@@ -127,11 +137,13 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 
 // supersededGone reports whether the surged original generation of key is
 // gone on this server: its parked record is stopped and absent, or there was
-// none because this server never ran it.
+// none because this server never ran it. A gone parked record is dropped
+// here, before Gone is signed: a lost report signs again over the missing
+// record, which still truthfully means nothing of that generation runs.
 func (r *Runtime) supersededGone(ctx context.Context, key string, generation uint64) (bool, error) {
 	parked, err := r.parkedOriginal(key, generation)
 	if err != nil || !parked {
 		return !parked && err == nil, err
 	}
-	return r.workload.ParkedGone(ctx, key, generation)
+	return r.workload.ForgetParked(ctx, key, generation)
 }

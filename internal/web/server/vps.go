@@ -5,10 +5,12 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"net/http"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/vps"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
@@ -63,7 +65,7 @@ func vpsCapActionOf(name string) (string, error) {
 }
 
 func vpsServerViewOf(v control.VPSServer) vpsServerView {
-	return vpsServerView{Name: v.Name, Account: v.Account, Zone: v.Zone, Image: v.Image, Flavor: v.Flavor, Script: v.Script, SSHKeys: v.SSHKeys,
+	return vpsServerView{Name: string(v.Name), Account: v.Account, Zone: v.Zone, Image: v.Image, Flavor: v.Flavor, Script: v.Script, SSHKeys: v.SSHKeys,
 		CapKRW: v.CapKRW, CapAction: vpsCapActionName(v.CapAction), Voter: v.Voter, Port: v.Port, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt,
 		Phase: v.Phase, PhaseAt: v.PhaseAt, StopAfter: v.StopAfter, CapStop: v.CapStop, InstanceID: v.InstanceID, PublicIP: v.PublicIP, Failure: v.Failure,
 		Joining: v.Phase == control.VPSInstalling && v.Invitation != nil}
@@ -103,7 +105,7 @@ func (s *Server) handleVPS(w http.ResponseWriter, r *http.Request, ws *webSessio
 	servers := []vpsServerView{}
 	for _, v := range page.Servers {
 		row := vpsServerViewOf(v)
-		row.DNSHolds = holds[v.Name]
+		row.DNSHolds = holds[string(v.Name)]
 		servers = append(servers, row)
 	}
 	accounts := page.Accounts
@@ -154,7 +156,7 @@ func vpsAccountOf(page control.VPSPage, name string) (control.VPSPublicAccount, 
 }
 
 func vpsServerOf(page control.VPSPage, name string) (control.VPSServer, error) {
-	i := slices.IndexFunc(page.Servers, func(v control.VPSServer) bool { return v.Name == name })
+	i := slices.IndexFunc(page.Servers, func(v control.VPSServer) bool { return v.Name == nodeid.Name(name) })
 	if i < 0 {
 		return control.VPSServer{}, &httpErr{http.StatusNotFound, "not-found", "no such VPS server"}
 	}
@@ -260,16 +262,9 @@ func (s *Server) handleVPSCreate(w http.ResponseWriter, r *http.Request, ws *web
 		if err != nil {
 			return "", nil, 0, "", err
 		}
-		keys := slices.Clone(req.SSHKeys)
-		slices.Sort(keys)
 		port := req.Port
 		if port == 0 {
 			port = 7443
-		}
-		q := control.VPSServerCreate{Name: req.Name, Account: req.Account, Zone: req.Zone, Image: req.Image, Flavor: req.Flavor, Script: req.Script, SSHKeys: slices.Compact(keys),
-			CapKRW: req.CapKRW, CapAction: action, Voter: req.Voter, Port: port}
-		if !q.Valid() {
-			return "", nil, 0, "", invalid("the values do not make a valid VPS server (name, account, zone, image, flavor, capKRW > 0; voter needs a script)")
 		}
 		page, err := c.QueryVPS(ctx)
 		if err != nil {
@@ -278,8 +273,22 @@ func (s *Server) handleVPSCreate(w http.ResponseWriter, r *http.Request, ws *web
 		if _, ok := vpsAccountOf(page, req.Account); !ok {
 			return "", nil, 0, "", invalid("account: no such account")
 		}
+		// No vendor SSH key on new servers (Jay 2026-12-02): sshKeys in the
+		// request is ignored; the leader uses the vendor's login.
+		q := control.VPSServerCreate{Name: req.Name, Account: req.Account, Zone: req.Zone, Image: req.Image, Flavor: req.Flavor, Script: req.Script,
+			CapKRW: req.CapKRW, CapAction: action, Voter: req.Voter, Port: port}
+		if !q.Valid() {
+			return "", nil, 0, "", invalid("the values do not make a valid VPS server (name, account, zone, image, flavor, capKRW > 0; voter needs a script)")
+		}
 		if _, err := vpsServerOf(page, req.Name); err == nil {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "exists", "a VPS server with this name exists"}
+		}
+		// A current node's name is never taken. A removed node's name is
+		// sfcd's call (after 'node cleanup'; NODE_NAME_NOT_CLEANED before).
+		if m, err := findMember(ctx, c, req.Name); err != nil {
+			return "", nil, 0, "", err
+		} else if m != nil && m.Phase != string(lifecycle.Removed) && m.Phase != string(lifecycle.Retired) {
+			return "", nil, 0, "", &httpErr{http.StatusConflict, "name-taken", "a node of this cluster has this name; choose another name"}
 		}
 		return sfc.ActionCreateVPSNode, q, page.Revision, "vps/" + req.Name, nil
 	})
@@ -332,19 +341,19 @@ func (s *Server) handleVPSServer(verb string) func(http.ResponseWriter, *http.Re
 				if req.Expected == 0 && v.Phase != control.VPSRunning {
 					return "", nil, 0, "", &httpErr{http.StatusConflict, "phase", "only a running VPS server can be stopped"}
 				}
-				return sfc.ActionStopVPSNode, control.VPSServerStop{Name: name, DNSWaitSeconds: wait}, expected, target, nil
+				return sfc.ActionStopVPSNode, control.VPSServerStop{Name: nodeid.Name(name), DNSWaitSeconds: wait}, expected, target, nil
 			case "start":
 				if req.Expected == 0 && v.Phase != control.VPSStopped && v.Phase != control.VPSCapped {
 					return "", nil, 0, "", &httpErr{http.StatusConflict, "phase", "only a stopped VPS server can be started"}
 				}
-				return sfc.ActionStartVPSNode, control.VPSServerSelection{Name: name}, expected, target, nil
+				return sfc.ActionStartVPSNode, control.VPSServerSelection{Name: nodeid.Name(name)}, expected, target, nil
 			case "delete":
 				if req.Expected == 0 && v.Phase == control.VPSDeleting {
 					return "", nil, 0, "", &httpErr{http.StatusConflict, "phase", "the VPS server is already being deleted"}
 				}
-				return sfc.ActionDeleteVPSNode, control.VPSServerSelection{Name: name}, expected, target, nil
+				return sfc.ActionDeleteVPSNode, control.VPSServerSelection{Name: nodeid.Name(name)}, expected, target, nil
 			}
-			q := control.VPSServerCap{Name: name, CapKRW: v.CapKRW, CapAction: v.CapAction}
+			q := control.VPSServerCap{Name: nodeid.Name(name), CapKRW: v.CapKRW, CapAction: v.CapAction}
 			if req.CapKRW != 0 {
 				q.CapKRW = req.CapKRW
 			}
@@ -356,7 +365,7 @@ func (s *Server) handleVPSServer(verb string) func(http.ResponseWriter, *http.Re
 			if q.CapKRW <= 0 {
 				return "", nil, 0, "", invalid("capKRW: the monthly cap in KRW")
 			}
-			if q == (control.VPSServerCap{Name: name, CapKRW: v.CapKRW, CapAction: v.CapAction}) {
+			if q == (control.VPSServerCap{Name: nodeid.Name(name), CapKRW: v.CapKRW, CapAction: v.CapAction}) {
 				return "", nil, 0, "", &httpErr{http.StatusConflict, "unchanged", "the node already has this cap"}
 			}
 			return sfc.ActionSetVPSNodeCap, q, expected, target, nil

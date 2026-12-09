@@ -18,7 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/imagebuild"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/tests/registryfixture"
 	"github.com/moby/moby/api/types/container"
 )
@@ -88,7 +88,7 @@ func (f *managedRegistryNative) verifyImageBuildExternalNative(t *testing.T, ctx
 	change("rq6-external-trust", "set-trust", tenant.Revision, control.TrustChange{Tenant: "tenant", Add: []access.TrustRule{access.TrustRule{Registry: external.Registry, Repository: "fixture"}, access.TrustRule{Registry: external.Registry, Repository: "second"}}})
 	expectedReaders := map[string]control.ExternalRegistryReadSelection{}
 	for _, selection := range []struct{ id, repository, auth, user, password string }{{"external-a", "fixture", "password", "USER_A", "PASS_A"}, {"external-b", "second", "token", "USER_B", "PASS_B"}} {
-		source := imagesource.Source{Tenant: "tenant", ID: selection.id, Authority: external.Registry, Repository: selection.repository, Enabled: true, Auth: selection.auth, Credential: &imagesource.Credential{Realm: "tenant", ID: "registry-auth", UsernameKey: selection.user, PasswordKey: selection.password}, CA: &imagesource.CertificateAuthority{Realm: "tenant", ID: "registry-auth", Key: "CA"}}
+		source := images.Source{Tenant: "tenant", ID: selection.id, Authority: external.Registry, Repository: selection.repository, Enabled: true, Auth: selection.auth, Credential: &images.SourceCredential{Realm: "tenant", ID: "registry-auth", UsernameKey: selection.user, PasswordKey: selection.password}, CA: &images.SourceCertificateAuthority{Realm: "tenant", ID: "registry-auth", Key: "CA"}}
 		change("rq6-"+selection.id, "put-external-registry", 0, control.ExternalRegistryPut{Spec: source})
 		f.bindExternalNative(t, root, selection.id, "rq6-"+selection.id+"-bind")
 		entries, err := p.ExternalRegistries(read().State)

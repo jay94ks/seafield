@@ -112,9 +112,10 @@ func verifyComposeStreamCLI(t *testing.T, ctx context.Context, root string, call
 			defer stream.CancelRead(0)
 			defer stream.Close()
 			if mode == "oversize" {
-				// A typed header that fails its own Valid is refused at the
-				// shape check, before any stream path.
-				if ready.Code != "denied" {
+				// A typed header that fails its own Valid is a format error,
+				// answered "invalid" at the shape check before any stream path
+				// or state read.
+				if ready.Code != "invalid" {
 					t.Fatal(ready.Code)
 				}
 				return

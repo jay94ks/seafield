@@ -2,6 +2,7 @@
 
 // 아래 시트 · 동작 시트 (캔버스 UI-M1 ②③). 바깥을 누르거나 아래로 끌면 닫힌다(= 취소).
 import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { tr } from '../i18n';
 
 export function Sheet({
   title,
@@ -24,16 +25,19 @@ export function Sheet({
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y: number; dy: number } | null>(null);
+  // 부모가 그릴 때마다 onClose가 바뀌어도 열 때 한 번만 포커스한다(입력 중 포커스를 빼앗지 않게)
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     ref.current?.querySelector<HTMLElement>('input, select, textarea')?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeRef.current();
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
       prev?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   const start = (e: React.TouchEvent) => {
     drag.current = { y: e.touches[0].clientY, dy: 0 };
   };
@@ -60,7 +64,8 @@ export function Sheet({
             <span id={id}>{title}</span>
             {closeText && (
               <button type="button" className="m-close" onClick={onClose}>
-                닫기
+                
+                {tr('닫기')}
               </button>
             )}
           </header>
@@ -98,7 +103,7 @@ export function ActionSheet({ title, items, onClose }: { title: ReactNode; items
             }}
           >
             {it.label}
-            {(it.wide || it.sub) && <span className="sub">{it.wide ? '넓은 화면에서' : it.sub}</span>}
+            {(it.wide || it.sub) && <span className="sub">{it.wide ? tr('넓은 화면에서') : it.sub}</span>}
           </button>
         ))}
       </div>

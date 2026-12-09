@@ -38,7 +38,7 @@ func checkerFact(f *nodeStorageFixture, private ed25519.PrivateKey, source strin
 }
 
 // Facts here are simulated signed staging metadata. This tests the actual FSM,
-// admission and checkpoint path, not source transfer/Yaegi/compile readiness.
+// admission and checkpoint path, not source transfer or JavaScript readiness.
 func TestCheckerLifecycleSharedCASAndCatalogPinsRetainOriginalReceipts(t *testing.T) {
 	f := newCheckerFixture(t)
 	policy := checkerPolicy()

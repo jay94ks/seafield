@@ -63,6 +63,9 @@ func (t *testConn) CredentialChallenge(ctx context.Context, username string, m s
 }
 
 func (t *testConn) CredentialLogin(ctx context.Context, tk sfc.Ticket, secret []byte) (sfc.Session, error) {
+	if code, ok := strings.CutPrefix(string(secret), "refuse:"); ok {
+		return sfc.Session{}, &sfc.Error{Code: sfc.Code(code), Method: "credential-login"}
+	}
 	if string(secret) != "pw" {
 		return sfc.Session{}, &sfc.Error{Code: sfc.CodeDenied, Method: "credential-login"}
 	}

@@ -45,7 +45,10 @@ type SystemNetworkReport struct {
 	Expected, Epoch   uint64
 	RootRevision      uint64
 	Closure           *tenancy.NetworkClosure `json:",omitempty"`
-	Signature         []byte
+	// KeepDrain (use, run): the members' TUN route rewrite keeps each
+	// member's own lifecycle.
+	KeepDrain bool `json:",omitempty"`
+	Signature []byte
 }
 
 func SystemNetworkReportBytes(r SystemNetworkReport) []byte {
@@ -96,13 +99,13 @@ func (p Policy) systemNetworkReport(s state.State, cmd state.Command) (SystemNet
 			return r, ErrCatalog
 		}
 	case "leave":
-		if r.On || r.Closure == nil || r.Closure.Node != r.Node || r.Closure.Owner != r.Reporter {
+		if r.On || r.Closure == nil || r.Closure.Node != r.Node || !p.closureOwner(s, r.Node, r.Closure.Owner, r.Reporter) {
 			return r, ErrCatalog
 		}
 	default:
 		return r, ErrCatalog
 	}
-	if r.On && r.Action != "use" {
+	if r.On && r.Action != "use" || r.KeepDrain && r.Action != "use" && r.Action != "run" {
 		return r, ErrCatalog
 	}
 	// Joining and starting to use need a current work server; stopping and
@@ -152,7 +155,7 @@ func (p Policy) reduceSystemNetworkReport(s state.State, cmd state.Command) (map
 			res.Networks, native, err = p.createSystemNetwork(s, res, r)
 		} else if err == nil && !r.On {
 			// its cluster apps' addresses stop routing to it
-			native, err = systemTunnelWrites(s, res.Networks)
+			native, err = systemTunnelWrites(s, res.Networks, r.KeepDrain)
 		}
 	case "run":
 		res.Networks, err = res.Networks.ClaimClusterApp(r.Expected, r.Node, r.App, p.SystemNetworkUsers(s, res.Networks))
@@ -161,11 +164,14 @@ func (p Policy) reduceSystemNetworkReport(s state.State, cmd state.Command) (map
 		}
 		if err == nil {
 			// the other members' TUNs route the app's address to it
-			native, err = systemTunnelWrites(s, res.Networks)
+			native, err = systemTunnelWrites(s, res.Networks, r.KeepDrain)
 		}
 	case "join":
-		if _, found := member(); found || len(p.SystemNetworkUsers(s, res.Networks)) == 0 || r.Expected != res.Networks.Revision() {
+		if r.Expected != res.Networks.Revision() {
 			return nil, state.ConditionFailed
+		}
+		if _, found := member(); found || len(p.SystemNetworkUsers(s, res.Networks)) == 0 {
+			return state.Refuse("the node is already a member, or no node uses the system network")
 		}
 		if len(members) == 0 {
 			// used again while the last members were leaving
@@ -186,7 +192,7 @@ func (p Policy) reduceSystemNetworkReport(s state.State, cmd state.Command) (map
 		users := p.SystemNetworkUsers(s, res.Networks)
 		_, workErr := p.workNodeOwner(s, r.Node)
 		if !found || len(users) != 0 && (workErr == nil || slices.Contains(users, r.Node)) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the node is not a member, or a node still uses the network")
 		}
 		res.Networks, err = res.Networks.DrainSystem(r.Node, r.Expected)
 		if err == nil {
@@ -197,7 +203,7 @@ func (p Policy) reduceSystemNetworkReport(s state.State, cmd state.Command) (map
 		// A drained member still leaves when a server uses the network
 		// again meanwhile: its server joins anew afterwards.
 		if m, found := member(); !found || proof.Tenant != "" || proof.Network != m.ID {
-			return nil, state.ConditionFailed
+			return state.Refuse("the drain proof does not match the member")
 		}
 		res.Networks, native, err = p.leaveMember(s, res, proof, r.Expected, func(a services.Authority, sources []services.RetiredNativeSource) (services.Authority, tenancy.Networks, error) {
 			return a.LeaveSystemTUN(res.Networks, proof, sources)
@@ -207,7 +213,7 @@ func (p Policy) reduceSystemNetworkReport(s state.State, cmd state.Command) (map
 		return nil, state.Forbidden
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the system network cannot change", err)
 	}
 	writes, code := p.resourceCheckpoint(s, res)
 	if code != state.Applied {
@@ -222,7 +228,12 @@ func (p Policy) reduceSystemNetworkReport(s state.State, cmd state.Command) (map
 // systemTunnelWrites rewrites the members' TUN sources whose route set
 // changed, in place: a cluster app's address follows the server that runs
 // it (tenancy Networks.ClusterAppHosts). Nothing changes without members.
-func systemTunnelWrites(s state.State, next tenancy.Networks) (map[string][]byte, error) {
+//
+// keepDrain keeps each member's own lifecycle: a draining member stays
+// drained with its new routes. sfcd always sets it on use and run (0.1.0
+// baseline); without it the rewrite takes the row as built, and a draining
+// member's rewrite fails the resource projection.
+func systemTunnelWrites(s state.State, next tenancy.Networks, keepDrain bool) (map[string][]byte, error) {
 	if len(next.SystemMembers()) == 0 {
 		return nil, nil
 	}
@@ -236,7 +247,15 @@ func systemTunnelWrites(s state.State, next tenancy.Networks) (map[string][]byte
 		if row.Tunnel == nil || !o.Present {
 			return nil, ErrCatalog
 		}
-		raw, _ := json.Marshal(row.Tunnel)
+		t := *row.Tunnel
+		if keepDrain {
+			current, err := network.DecodeTunnel(o.Value)
+			if err != nil {
+				return nil, ErrCatalog
+			}
+			t.Lifecycle = current.Lifecycle
+		}
+		raw, _ := json.Marshal(t)
 		if string(raw) != o.Value {
 			writes[row.TunnelKey] = raw
 		}

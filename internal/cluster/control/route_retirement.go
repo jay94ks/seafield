@@ -16,6 +16,7 @@ import (
 // RouteRetirementReport joins the exact original instance and policy closure.
 // It only settles an already revoking policy and cannot grant new authority.
 type RouteRetirementReport struct {
+	Type                                   string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema                                 uint8
 	Kind                                   string
 	Cluster, Reporter                      [32]byte
@@ -27,13 +28,17 @@ type RouteRetirementReport struct {
 	Signature                              []byte
 }
 
+func (RouteRetirementReport) reportType() string { return "route-retirement" }
+
 func RouteRetirementReportBytes(r RouteRetirementReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-route-retirement-report-1\x00"), raw...)
 }
 
 func (r RouteRetirementReport) Command() (state.Command, error) {
+	r.Type = r.reportType()
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return state.Command{}, err
@@ -42,11 +47,6 @@ func (r RouteRetirementReport) Command() (state.Command, error) {
 	command.RequestID = state.ReportRequestID(command)
 	_, err = state.EncodeCommand(command)
 	return command, err
-}
-
-func routeRetirementReportValue(raw []byte) bool {
-	var head struct{ Kind string }
-	return json.Unmarshal(raw, &head) == nil && head.Kind == "route-retirement"
 }
 
 func (p Policy) routeRetirementReport(s state.State, command state.Command) (RouteRetirementReport, error) {
@@ -92,18 +92,18 @@ func (p Policy) reduceRouteRetirement(s state.State, command state.Command) (map
 	}
 	ref, exists := projection.NetworkAuthority.ReferenceConsumer(report.Close.Consumer)
 	if !exists || ref.Route == nil || ref.Native == nil || !p.ownsResource(s, report.Reporter, ref.Local.Owner) || report.Close.Native != ref.RouteNativeKey() || report.NeverDispatched != (ref.Dispatch == nil) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the report does not match the route consumer")
 	}
 	if !report.NeverDispatched {
 		original, _ := json.Marshal(ref.Dispatch)
 		received, _ := json.Marshal(report.Dispatch)
 		if !bytes.Equal(original, received) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the report dispatch does not match the recorded one")
 		}
 	}
 	authority, networks, err := projection.NetworkAuthority.ObserveRouteRetired(projection.Resources.Networks, report.Close, report.Route, report.Close.At)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the route retirement does not apply", err)
 	}
 	writes, err := p.networkTransitionWrites(s, authority, networks, "", "", false)
 	if err != nil {
@@ -118,7 +118,7 @@ func (p Policy) reduceRouteRetirement(s state.State, command state.Command) (map
 		}
 		resources.Networks, err = resources.Networks.ObserveRetired(report.Route)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the network retirement does not apply", err)
 		}
 		resourceWrites, code := p.resourceCheckpoint(s, resources)
 		if code != state.Applied {

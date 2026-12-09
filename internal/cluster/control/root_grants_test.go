@@ -52,9 +52,9 @@ func TestRootGrantReduce(t *testing.T) {
 	if err != nil || b.Revision != 1 || !b.Allows("node-a", tenant) {
 		t.Fatalf("book = %+v, %v", b, err)
 	}
-	f.apply("root-again", RootGrantAction, 1, RootGrantDelta{Grant: []RootGrant{{Node: "node-a", Tenants: []string{tenant}}}}, state.ConditionFailed)
+	f.apply("root-again", RootGrantAction, 1, RootGrantDelta{Grant: []RootGrant{{Node: "node-a", Tenants: []string{tenant}}}}, state.NotMet)
 	f.apply("root-stale", RootGrantAction, 0, RootGrantDelta{Revoke: []RootGrant{{Node: "node-a", Tenants: []string{tenant}}}}, state.ConditionFailed)
-	f.apply("root-nobody", RootGrantAction, 1, RootGrantDelta{Grant: []RootGrant{{Node: "node-a", Tenants: []string{"no-such-tenant"}}}}, state.ConditionFailed)
+	f.apply("root-nobody", RootGrantAction, 1, RootGrantDelta{Grant: []RootGrant{{Node: "node-a", Tenants: []string{"no-such-tenant"}}}}, state.NotMet)
 	f.apply("root-revoke", RootGrantAction, 1, RootGrantDelta{Revoke: []RootGrant{{Node: "node-a", Tenants: []string{tenant}}}}, state.Applied)
 	if b, _ = f.p.RootGrants(f.s); b.Revision != 2 || len(b.Grants) != 0 {
 		t.Fatalf("after revoke = %+v", b)

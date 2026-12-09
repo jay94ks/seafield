@@ -147,7 +147,13 @@ func MatchStopPolicy(raw string, cfg *container.Config) (StopPolicy, error) {
 	if signal == "" && err == nil {
 		signal = "SIGTERM"
 	}
-	if err != nil || signal != p.Signal || cfg.StopTimeout != nil && *cfg.StopTimeout != p.GraceSeconds || cfg.StopTimeout == nil && p.GraceSeconds != DefaultStopGrace {
+	grace := p.GraceSeconds
+	if created, ok := createdStopGrace(raw); ok {
+		// The grace period changed in place: the engine keeps the one the
+		// container was created with, and sfcd passes p's when it stops it.
+		grace = created
+	}
+	if err != nil || signal != p.Signal || cfg.StopTimeout != nil && *cfg.StopTimeout != grace || cfg.StopTimeout == nil && grace != DefaultStopGrace {
 		return StopPolicy{}, ErrStopPolicy
 	}
 	return p, nil
@@ -186,4 +192,24 @@ func CheckStopBudget(ctx context.Context, p StopPolicy) error {
 		return fmt.Errorf("%w (grace=%s)", ErrStopBudget, grace)
 	}
 	return nil
+}
+
+// createdStopGrace is the stop grace period a Task's container was created
+// with when its spec records one changed in place (workload
+// ContainerSpec.Created).
+func createdStopGrace(raw string) (int, bool) {
+	var envelope struct {
+		Created *struct{ Stop json.RawMessage }
+	}
+	if json.Unmarshal([]byte(raw), &envelope) != nil || envelope.Created == nil {
+		return 0, false
+	}
+	if len(envelope.Created.Stop) == 0 || string(envelope.Created.Stop) == "null" {
+		return DefaultStopGrace, true
+	}
+	p, err := schema.Decode[StopPolicy](envelope.Created.Stop)
+	if err != nil || p.Validate() != nil {
+		return 0, false
+	}
+	return p.GraceSeconds, true
 }

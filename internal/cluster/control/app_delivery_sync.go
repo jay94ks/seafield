@@ -100,7 +100,7 @@ func (sync AppDeliverySync) verify(origin UserOperation, scope deployment.AppSco
 }
 func appExecutionOrigin(origin UserOperation, sync *AppDeliverySync, scope deployment.AppScope) (appExecutionIdentity, error) {
 	begin, err := appOriginBegin(origin, scope)
-	cmd, commandErr := origin.Command()
+	cmd, commandErr := EntryCommand(origin)
 	if err != nil || commandErr != nil {
 		return appExecutionIdentity{}, ErrCatalog
 	}
@@ -132,13 +132,6 @@ func (sync AppDeliverySync) rebasesCandidate() bool {
 }
 
 func (p Policy) authorizeCDSelection(s state.State, c access.Catalog, entry appEntry, b deployment.Blueprint, manual *UserOperation, local *AppLocalGrant) error {
-	if err := p.admitIngressBlueprint(s, b); err != nil {
-		return err
-	}
-	// A Git commit never forces a shared route; a person deploys with --force.
-	if err := p.admitIngressRouteOverlap(s, b); err != nil {
-		return err
-	}
 	if err := p.imageCacheBlueprintAvailable(s, b); err != nil {
 		return err
 	}
@@ -361,7 +354,7 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 	key := appKey(q.Tenant, q.App)
 	entry, exists := a.entries[key]
 	if !exists || entry.Delivery == nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("no delivery for the app")
 	}
 	if q.Target != nil {
 		if !AppCDTargetCASAllowed(op.Change) {
@@ -375,7 +368,7 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 	}
 	volumes, err := p.Volumes(s)
 	if err != nil || volumes.appMovePending(q.Tenant, q.App) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volumes do not read, or a volume move for the app is pending")
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
@@ -385,7 +378,7 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 	scope := entry.Inventory.Scope()
 	ctx, err := p.AppPlanning(s, op.Session.User, scope.Tenant)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the tenant's planning context does not read", err)
 	}
 	ctx.Project, ctx.Deployment, ctx.Actor = scope.App, scope.Deployment, d.Principal()
 	if begin, err := appOriginBegin(entry.Origin, scope); err == nil {
@@ -431,19 +424,19 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 		}
 		t, exists := d.Transition()
 		if !exists || t.Mode == deployment.DeliveryDown || entry.PendingSync == nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("no sync transition is pending for the app")
 		}
 		// An explicit current operator may acknowledge already proven closure.
 		// This does not send any remaining removal or replace its original ID.
 		if t.Phase == "retiring" {
 			for _, binding := range a.bindings.Live() {
 				if binding.Needs().Use.Tenant == scope.Tenant && binding.Needs().Use.App == scope.App {
-					return nil, state.ConditionFailed
+					return state.Refuse("a live binding of the app still needs retiring")
 				}
 			}
 			d, err = d.FinishRetirement(d.Revision(), c, op.Session.User)
 			if err != nil {
-				return nil, state.ConditionFailed
+				return appRefusal("the delivery retirement cannot finish", err)
 			}
 		}
 		d, err = d.AbandonTransition(d.Revision(), c, op.Session.User)
@@ -461,7 +454,7 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 		return nil, state.Forbidden
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the delivery refused the sync", err)
 	}
 	a.entries[key] = entry
 	return p.appsCheckpoint(s, a, uint64(op.At))

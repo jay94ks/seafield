@@ -9,7 +9,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
@@ -106,7 +106,7 @@ func (r ImageResolveResult) ValidQuery(q ImageResolveQuery) bool {
 	default:
 		return false
 	}
-	rules, err := access.CanonicalTrust(r.Trust.Rules)
+	rules, err := access.CanonicalTrustRules(r.Trust.Rules)
 	if err != nil || !slices.Equal(rules, r.Trust.Rules) {
 		return false
 	}
@@ -236,7 +236,7 @@ func (p Policy) imageResolveTarget(s state.State, c access.Catalog, at int64, te
 		if err != nil {
 			return ImageResolveTarget{}, err
 		}
-		definition, err := imagesource.Lookup(definitions, tenant, access.Image{Registry: authority, Repository: repo})
+		definition, err := images.LookupSource(definitions, tenant, access.Image{Registry: authority, Repository: repo})
 		if err != nil {
 			return ImageResolveTarget{}, err
 		}

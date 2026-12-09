@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { deltaText, portsError, prefixError, ruleErrors, ruleKey, ruleText } from './firewallRules';
+import { deltaText, FW_PRESETS, portsError, prefixError, presetTag, presetUses, ruleErrors, ruleKey, ruleText } from './firewallRules';
 import { lockedRows } from '../pages/NodeFirewall';
 
 describe('firewall rules (internal/firewall/rules.go와 같은 판정)', () => {
@@ -51,5 +51,28 @@ describe('firewall rules (internal/firewall/rules.go와 같은 판정)', () => {
       ['인그레스 입구', 'tcp/80 · tcp/443'],
       ['future-lock', ''],
     ]);
+  });
+});
+
+describe('presetTag', () => {
+  it('프로토콜·포트가 같은 프리셋 이름표', () => {
+    expect(presetTag({ proto: 'tcp', ports: '443' })).toBe('HTTPS');
+    expect(presetTag({ proto: 'tcp', ports: '22' })).toBe('SSH');
+    expect(presetTag({ proto: 'udp', ports: '53' })).toBe('DNS udp');
+    expect(presetTag({ proto: 'tcp', ports: '8443' })).toBeUndefined();
+    // 잠금 프리셋은 이름표로 쓰지 않는다
+    expect(presetTag({ proto: 'udp', ports: '7443' })).toBeUndefined();
+    expect(FW_PRESETS.find((p) => p.id === 'sfcp')?.rules).toEqual([]);
+  });
+});
+
+describe('presetUses', () => {
+  it('프리셋과 프로토콜·포트가 같은 규칙 수', () => {
+    const web = FW_PRESETS.find((p) => p.id === 'web')!;
+    const sfcp = FW_PRESETS.find((p) => p.id === 'sfcp')!;
+    const rules = [{ proto: 'tcp', ports: '80' }, { proto: 'tcp', ports: '443' }, { proto: 'udp', ports: '443' }, { proto: 'tcp', ports: '22' }, { proto: 'tcp', ports: '443' }] as const;
+    expect(presetUses(web, [...rules])).toBe(4);
+    expect(presetUses(FW_PRESETS.find((p) => p.id === 'ssh')!, [...rules])).toBe(1);
+    expect(presetUses(sfcp, [{ proto: 'udp', ports: '7443' }])).toBe(0);
   });
 });

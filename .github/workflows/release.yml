@@ -34,8 +34,9 @@ jobs:
           name: web-bundle-${{ matrix.goarch }}
           path: dist/sfc-web-image_*.tar.gz
 
-  # deb, rpm and tar.gz per architecture (packaging/, make packages). Each
-  # architecture builds natively on its own runner: runc needs cgo.
+  # deb and tar.gz per architecture (packaging/, make packages), with the
+  # binary manifest the publish job signs. Each architecture builds natively
+  # on its own runner: runc needs cgo.
   packages:
     needs: [web-bundle]
     strategy:
@@ -68,9 +69,9 @@ jobs:
           name: packages-${{ matrix.goarch }}
           path: |
             dist/*.deb
-            dist/*.rpm
             dist/sfc_*.tar.gz
             dist/*.spdx.json
+            dist/sfc-binaries_*.json
             dist/THIRD_PARTY_NOTICES
 
   publish:
@@ -85,8 +86,32 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The feature-set table for the release notes and FEATURES.txt, which
+      # the next release compares against (devel/design/upgrades.md 3-1).
+      # PREV is the previous release's FEATURES.txt when there is one.
+      - name: Feature notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+          if [ -n "$prev" ] && gh release download "$prev" --pattern FEATURES.txt --dir /tmp/prev 2>/dev/null; then
+            make featurenotes VERSION=${GITHUB_REF_NAME} PREV=/tmp/prev/FEATURES.txt
+          else
+            make featurenotes VERSION=${GITHUB_REF_NAME}
+          fi
+      # Each architecture's binary manifest (the digest of every binary the
+      # packages install) signed with the release key like SHA256SUMS
+      # (devel/design/install-packages.md 7).
+      - name: Sign the binary manifests
+        env:
+          SFC_RELEASE_KEY: ${{ secrets.SFC_RELEASE_KEY }}
+        run: |
+          for f in dist/sfc-binaries_*.json; do
+            go run ./tools/clusterapp-bundle sign-file -key-env SFC_RELEASE_KEY -file "$f"
+            go run ./tools/clusterapp-bundle verify-file -builtin -file "$f"
+          done
       - name: Checksums
-        run: cd dist && sha256sum *.deb *.rpm *.tar.gz *.spdx.json > SHA256SUMS
+        run: cd dist && sha256sum *.deb *.tar.gz *.spdx.json FEATURES.txt sfc-binaries_*.json sfc-binaries_*.json.sig > SHA256SUMS
       # SHA256SUMS.sig: the release key's hex Ed25519 signature of SHA256SUMS,
       # checked against the key built into sfcd before anything is published.
       - name: Sign the checksums
@@ -100,11 +125,14 @@ jobs:
           draft: true
           prerelease: ${{ startsWith(github.ref_name, 'v0.') || contains(github.ref_name, '-') }}
           generate_release_notes: true
+          body_path: dist/FEATURES.md
           files: |
             dist/*.deb
-            dist/*.rpm
             dist/*.tar.gz
             dist/*.spdx.json
+            dist/sfc-binaries_*.json
+            dist/sfc-binaries_*.json.sig
             dist/THIRD_PARTY_NOTICES
+            dist/FEATURES.txt
             dist/SHA256SUMS
             dist/SHA256SUMS.sig

@@ -34,8 +34,8 @@ func TestCDMoveProofKeepsRequesterWhileAnotherAdministratorSigns(t *testing.T) {
 		t.Fatal("explicit move required changing source requester", err)
 	}
 	identity, err := appExecutionOrigin(entry.Origin, &proof, entry.Inventory.Scope())
-	old, _ := entry.Origin.Command()
-	operator, _ := origin.Command()
+	old, _ := entry.Origin.SignedCommand()
+	operator, _ := origin.SignedCommand()
 	if err != nil || identity.Submitter != old.Actor || identity.Submitter == operator.Actor {
 		t.Fatal("move signer replaced original execution namespace", identity, err)
 	}

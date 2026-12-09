@@ -22,7 +22,8 @@ import (
 type Relay struct {
 	Node, Target, Caller, Challenge, Connection [32]byte
 	Signature                                   []byte
-	ServiceCall                                 *ServiceCallRelay `json:",omitempty"`
+	ServiceCall                                 *ServiceCallRelay    `json:",omitempty"`
+	LifecycleTrial                              *LifecycleTrialRelay `json:",omitempty"`
 }
 
 type userBinding struct{ key, challenge [32]byte }
@@ -53,6 +54,17 @@ func RelayBytes(cluster [32]byte, envelope Envelope) []byte {
 
 func (s Service) binding(conn *sfcp.Session, kind uint8, envelope Envelope) (userBinding, error) {
 	return s.relayBinding(conn, kind, envelope, false)
+}
+
+// streamBinding is binding for the purposes served outside the method
+// dispatch (change watch, container session, node shell, volume files,
+// image content, cluster backup). None of them is a recovery method, so a
+// card's recovery session is refused here as in the dispatch.
+func (s Service) streamBinding(conn *sfcp.Session, kind uint8, envelope Envelope) (userBinding, error) {
+	if envelope.Session != nil && access.IsRecoverySession(*envelope.Session) {
+		return userBinding{}, sfcp.ErrAdmission
+	}
+	return s.binding(conn, kind, envelope)
 }
 
 // relayBinding is binding that, with login set, also takes a relayed
@@ -120,9 +132,19 @@ func (s Service) forwardLogin(ctx context.Context, view state.State, envelope En
 // forward relays a request to the leader over this node's connection to it
 // (one the leader opened counts too), as caller binding.
 func (s Service) forward(ctx context.Context, envelope Envelope, binding userBinding) Reply {
-	reply := Reply{Schema: 1, Code: "unavailable"}
 	peer, ok := s.Engine.LeaderPeer()
-	if !ok || [32]byte(peer.Key) == s.Self.Public {
+	if !ok {
+		return Reply{Schema: 1, Code: "unavailable"}
+	}
+	return s.forwardTo(ctx, peer, envelope, binding)
+}
+
+// forwardTo relays the user's own signed envelope to peer as caller
+// binding. The peer checks the user's signature against the relayed
+// challenge, so the relaying node cannot change the request.
+func (s Service) forwardTo(ctx context.Context, peer sfcp.Peer, envelope Envelope, binding userBinding) Reply {
+	reply := Reply{Schema: 1, Code: "unavailable"}
+	if [32]byte(peer.Key) == s.Self.Public {
 		return reply
 	}
 	client := Client{Mesh: s.Mesh, Self: s.Self, Cluster: s.Policy.Cluster}

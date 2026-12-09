@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -73,12 +73,7 @@ func newControlBoundary(t *testing.T, configure ...func(*controlBoundary)) *cont
 // managedBoundary pins the node's advertised endpoint and installs the managed
 // catalog policy rooted at the node identity, as init does.
 func managedBoundary(f *controlBoundary) {
-	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	address := socket.LocalAddr().String()
-	_ = socket.Close()
+	address := sfcptest.Port(f.t)
 	peer := f.peers[sfcp.Identity(f.node.Public)]
 	peer.Endpoint = address
 	f.peers[peer.Key] = peer
@@ -106,8 +101,11 @@ func (f *controlBoundary) lookup(key sfcp.Identity) (sfcp.Peer, bool) {
 
 func (f *controlBoundary) start() {
 	f.startUnready()
+	// Ready means a management submit works: leader, and the FSM replay has
+	// reached its durable checkpoint (a local read alone does not wait for
+	// that, so under load a restart answered ErrRecovering).
 	f.wait(func() bool {
-		_, err := f.engine.Read(f.ctx, false)
+		_, err := f.engine.Read(f.ctx, true)
 		return err == nil && f.engine.IsLeader()
 	})
 }
@@ -400,12 +398,7 @@ func TestRealControlCatalogCommitSyncFailurePreservesOriginalOnReplay(t *testing
 
 func TestRealManagedMutationPolicyUpgradePreservesCheckpointAndReceipt(t *testing.T) {
 	f := newControlBoundary(t, func(f *controlBoundary) {
-		p, e := net.ListenPacket("udp4", "127.0.0.1:0")
-		if e != nil {
-			t.Fatal(e)
-		}
-		address := p.LocalAddr().String()
-		_ = p.Close()
+		address := sfcptest.Port(t)
 		peer := f.peers[sfcp.Identity(f.node.Public)]
 		peer.Endpoint = address
 		f.peers[peer.Key] = peer

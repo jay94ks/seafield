@@ -36,6 +36,21 @@ type TenantRetirementStatus struct {
 // histories remain in their original catalogs. Kept Volume/backup bytes remain
 // blockers until their existing explicit delete/unregister contracts settle.
 func (p Policy) tenantInventory(s state.State, tenant string, freeze bool) ([]access.RetirementTarget, error) {
+	if freeze {
+		return p.tenantInventoryUncached(s, tenant, true)
+	}
+	key := tenantInventoryKey{p.ID(), p.Genesis, s.ObjectsID(), s.Index(), s.ModuleEpoch(), tenant}
+	if targets, ok := tenantInventories.get(key); ok {
+		return targets, nil
+	}
+	targets, err := p.tenantInventoryUncached(s, tenant, false)
+	if err == nil {
+		tenantInventories.put(key, targets)
+	}
+	return slices.Clone(targets), err
+}
+
+func (p Policy) tenantInventoryUncached(s state.State, tenant string, freeze bool) ([]access.RetirementTarget, error) {
 	builds, buildErr := p.ImageBuilds(s)
 	if buildErr != nil {
 		return nil, buildErr
@@ -248,7 +263,8 @@ func (p Policy) tenantInventory(s state.State, tenant string, freeze bool) ([]ac
 			add("reservation", reservation.Key, reservation.Node, reservation.Owner, reservation.Generation, false)
 		}
 	}
-	projection, err := p.ProjectResources(s)
+	// Read-only: tenantInventory only lists from it.
+	projection, err := p.readOnlyProjection(s)
 	if err != nil {
 		return nil, err
 	}
@@ -687,7 +703,7 @@ func (p Policy) explainInventoryReads(s state.State) string {
 	note("apps", err)
 	resources, err := p.Resources(s)
 	note("resources", err)
-	_, err = p.ProjectResources(s)
+	_, err = p.readOnlyProjection(s)
 	note("resource-projection", err)
 	_, err = p.ManagedDNS(s)
 	note("dns", err)

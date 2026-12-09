@@ -4,10 +4,12 @@ package userauth
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -15,7 +17,7 @@ import (
 // ContainerChannel serializes bounded records on one authenticated original
 // intent. Receive has one owner; Send may be shared by output/heartbeat.
 type ContainerChannel struct {
-	ctx            context.Context
+	ctx            *sessionContext
 	cancel         context.CancelFunc
 	stop           func() bool
 	stopped        chan struct{}
@@ -28,6 +30,22 @@ type ContainerChannel struct {
 	sent, received containerops.SessionFlow
 	release        sync.Once
 	receiveStopped atomic.Bool
+	// renewal checks a client's renew record on a server channel and
+	// returns the new session's expiry; nil refuses renew records.
+	// passRenew hands checked renew records to the reader too (a relay
+	// forwards them to the next server).
+	renewal   func(raw []byte) (access.Session, error)
+	passRenew bool
+	renewed   atomic.Pointer[access.Session]
+}
+
+// Session is the latest session the client renewed this channel's login
+// to, or original when it renewed none.
+func (c *ContainerChannel) Session(original access.Session) access.Session {
+	if s := c.renewed.Load(); s != nil {
+		return *s
+	}
+	return original
 }
 
 func newContainerChannel(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, request uint64, intent containerops.SessionIntent, expires int64, client bool) (*ContainerChannel, error) {
@@ -35,13 +53,13 @@ func newContainerChannel(ctx context.Context, conn *sfcp.Session, stream sfcp.St
 	if !ok || intent.Validate() != nil {
 		return nil, sfcp.ErrAdmission
 	}
-	ctx, cancel := context.WithDeadline(ctx, time.Unix(expires, 0))
-	c := &ContainerChannel{ctx: ctx, cancel: cancel, conn: conn, stream: duplex, request: request, intent: intent, client: client, stopped: make(chan struct{}), sent: containerops.SessionFlow{Intent: intent.Digest()}, received: containerops.SessionFlow{Intent: intent.Digest()}}
+	clock, cancel := withSessionDeadline(ctx, time.Unix(expires, 0))
+	c := &ContainerChannel{ctx: clock, cancel: cancel, conn: conn, stream: duplex, request: request, intent: intent, client: client, stopped: make(chan struct{}), sent: containerops.SessionFlow{Intent: intent.Digest()}, received: containerops.SessionFlow{Intent: intent.Digest()}}
 	if err := stream.SetDeadline(time.Time{}); err != nil {
 		cancel()
 		return nil, err
 	}
-	c.stop = context.AfterFunc(ctx, func() { stream.CancelRead(1); stream.CancelWrite(1); close(c.stopped) })
+	c.stop = context.AfterFunc(clock, func() { stream.CancelRead(1); stream.CancelWrite(1); close(c.stopped) })
 	return c, nil
 }
 
@@ -72,7 +90,31 @@ func (c *ContainerChannel) Receive() (containerops.SessionRecord, error) {
 		return zero, err
 	}
 	c.received = next
+	if r.Kind == "renew" && !c.client {
+		if c.renewal == nil {
+			return zero, sfcp.ErrAdmission
+		}
+		session, err := c.renewal(r.Data)
+		if err != nil || !c.ctx.Extend(time.Unix(session.ExpiresAt, 0)) {
+			return zero, sfcp.ErrAdmission
+		}
+		c.renewed.Store(&session)
+		if !c.passRenew {
+			return c.Receive()
+		}
+	}
 	return r, nil
+}
+
+// Renew sends session, the renewed login of this channel's session, so the
+// server keeps the stream open until the new session's expiry (0.1.0
+// baseline: every server takes it).
+func (c *ContainerChannel) Renew(session access.Session) error {
+	raw, err := json.Marshal(session)
+	if err != nil {
+		return err
+	}
+	return c.Send(containerops.SessionRecord{Kind: "renew", Data: raw})
 }
 func (c *ContainerChannel) Send(r containerops.SessionRecord) error {
 	c.sendMu.Lock()
@@ -97,6 +139,14 @@ func (c *ContainerChannel) Send(r containerops.SessionRecord) error {
 		return err
 	}
 	c.sent = next
+	if r.Kind == "renew" {
+		// The server ends the stream if it refuses the renewal; this
+		// side's own deadline follows the session it sent.
+		var session access.Session
+		if json.Unmarshal(r.Data, &session) == nil {
+			c.ctx.Extend(time.Unix(session.ExpiresAt, 0))
+		}
+	}
 	return nil
 }
 

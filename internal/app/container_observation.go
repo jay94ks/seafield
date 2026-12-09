@@ -191,8 +191,15 @@ func (r *Runtime) containerObservation(ctx context.Context, read control.Contain
 	if read.Target.Owner == r.Identity.Public {
 		return r.observeContainer(ctx, read)
 	}
-	peer, ok := r.Mesh.Peer(sfcp.Identity(read.Target.Owner))
-	if !ok || !peer.Member || peer.ID != read.Target.Node {
+	// A Task kept from before a node key rotation is owned by a key no
+	// session uses: observe it here when this daemon keeps that owner, else
+	// dial its node's current key (lab jay2: x8app w2 inspect answered
+	// unavailable after the rotation).
+	if _, local := r.nativeOwner(read.Target.Owner); local {
+		return r.observeContainer(ctx, read)
+	}
+	peer, ok := r.resourcePeer(ctx, read.Target.Node, read.Target.Owner)
+	if !ok {
 		return containerops.Result{}, sfcp.ErrAdmission
 	}
 	raw, err := json.Marshal(read)

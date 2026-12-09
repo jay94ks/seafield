@@ -2,6 +2,7 @@
 
 // 코디네이터 패널 (UI-B0·B1, 캔버스 Coordinator · CoordinatorIx)과 넓은 화면(UI-B2)이 함께 쓰는 대화 보기.
 // 코디네이터는 웹 데몬이 로그인한 사용자 권한으로 돌린다. 바꾸는 작업은 제안 카드를 사람이 승인해야 그 사용자의 세션으로 서명·전송된다.
+import { nodeName } from '../lib/nodeNames';
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { toV1 } from '../lib/scopePaths';
@@ -18,6 +19,7 @@ import { errorText } from './states';
 import type { OpView } from '../api/types';
 import { Sheet } from '../mobile/Sheet';
 import { ConfirmApproveSheet, needsConfirm } from '../mobile/Approve';
+import { tr } from '../i18n';
 
 // ── 열림 상태와 지금 대화 ──
 const KEY = 'sfc.coordinator.conversation';
@@ -58,36 +60,36 @@ export function CoordinatorProvider({ children }: { children: ReactNode }) {
 
 // ── 지금 보는 화면 → 맥락 ──
 const SCREENS: [RegExp, string][] = [
-  [/^\/$/, '대시보드'],
-  [/^\/servers/, '노드'],
-  [/^\/deploy/, '배포'],
-  [/^\/standalone/, '단독 컨테이너'],
-  [/^\/images/, '이미지 관리'],
-  [/^\/incidents/, '장애 대응'],
-  [/^\/shared\/networks/, '망 · 연결'],
-  [/^\/shared\/ingress/, '인그레스'],
-  [/^\/shared\/volumes/, '데이터 저장소'],
-  [/^\/shared\/vault/, '비밀값 보관함'],
-  [/^\/shared\/lifecycle/, '상태 검사'],
-  [/^\/system\/tenants/, '테넌트'],
-  [/^\/system\/domains/, '외부 도메인'],
-  [/^\/system\/users/, '사용자'],
-  [/^\/system\/ops/, '작업 기록'],
-  [/^\/system\/audit/, '설정 변경 기록'],
-  [/^\/system\/ai/, 'AI 설정'],
-  [/^\/system\/web/, '웹 앱 설정'],
-  [/^\/notifications/, '알림'],
-  [/^\/account/, '내 계정'],
-  [/^\/coordinator/, '코디네이터'],
+  [/^\/$/, tr('대시보드')],
+  [/^\/servers/, tr('노드')],
+  [/^\/deploy/, tr('배포')],
+  [/^\/standalone/, tr('단독 컨테이너')],
+  [/^\/images/, tr('이미지 관리')],
+  [/^\/incidents/, tr('장애 대응')],
+  [/^\/shared\/networks/, tr('망 · 연결')],
+  [/^\/shared\/ingress/, tr('인그레스')],
+  [/^\/shared\/volumes/, tr('데이터 저장소')],
+  [/^\/shared\/vault/, tr('비밀값 보관함')],
+  [/^\/shared\/lifecycle/, tr('상태 검사')],
+  [/^\/system\/tenants/, tr('테넌트')],
+  [/^\/system\/domains/, tr('외부 도메인')],
+  [/^\/system\/users/, tr('사용자')],
+  [/^\/system\/ops/, tr('작업 기록')],
+  [/^\/system\/audit/, tr('설정 변경 기록')],
+  [/^\/system\/ai/, tr('AI 설정')],
+  [/^\/system\/web/, tr('웹 앱 설정')],
+  [/^\/notifications/, tr('알림')],
+  [/^\/account/, tr('내 계정')],
+  [/^\/coordinator/, tr('코디네이터')],
 ];
 export function screenContext(path: string): AiContext {
-  const name = SCREENS.find(([re]) => re.test(path))?.[1] ?? '화면';
+  const name = SCREENS.find(([re]) => re.test(path))?.[1] ?? tr('화면');
   const seg = path.split('/').filter(Boolean);
   const sel: Record<string, string> = {};
   let label = name;
   if (seg[0] === 'servers' && seg[1] && seg[1] !== 'consensus') {
     sel.node = decodeURIComponent(seg[1]);
-    label = `${name} › ${sel.node}`;
+    label = `${name} › ${nodeName(sel.node)}`;
   } else if (seg[0] === 'deploy' && seg[1] === 'apps' && seg[3]) {
     sel.tenant = decodeURIComponent(seg[2]);
     sel.app = decodeURIComponent(seg[3]);
@@ -96,7 +98,7 @@ export function screenContext(path: string): AiContext {
     if (seg[4] === 'c' && seg[5] && seg[6]) {
       sel.service = decodeURIComponent(seg[5]);
       sel.instance = decodeURIComponent(seg[6]);
-      label = `${label} › 컨테이너 ${sel.service}-${sel.instance}`;
+      label = tr('{label} › 컨테이너 {service}-{instance}', { label: label, service: sel.service, instance: sel.instance });
     }
   } else if (seg[0] === 'incidents' && seg[1]?.startsWith('inc-')) {
     sel.incident = decodeURIComponent(seg[1]);
@@ -114,15 +116,16 @@ export function CoordinatorPanel() {
   const navigate = useNavigate();
   if (!open) return null;
   return (
-    <aside className="coord" aria-label="코디네이터">
+    <aside className="coord" aria-label={tr('코디네이터')}>
       <div className="coord-head">
-        <b style={{ fontSize: 15 }}>✦ 코디네이터</b>
+        <b style={{ fontSize: 15 }}>{tr('✦ 코디네이터')}</b>
         <ModelBadge id={conv} />
         <span className="grow" />
         <button type="button" className="btn sm" onClick={() => navigate('/coordinator')}>
-          대화 목록 · 넓게
+          
+          {tr('대화 목록 · 넓게')}
         </button>
-        <button type="button" className="btn sm" aria-label="코디네이터 닫기" onClick={() => setOpen(false)}>
+        <button type="button" className="btn sm" aria-label={tr('코디네이터 닫기')} onClick={() => setOpen(false)}>
           ✕
         </button>
       </div>
@@ -291,8 +294,9 @@ export function ChatView({
         <div className="mchips m-chat-ctx">
           {ctxPath && (
             <span className="mchip">
-              지금 보는 화면: {ctx.screen}
-              <button type="button" className="x" aria-label="화면 맥락 빼기" onClick={onDropCtx}>
+              
+              {tr('지금 보는 화면:')} {ctx.screen}
+              <button type="button" className="x" aria-label={tr('화면 맥락 빼기')} onClick={onDropCtx}>
                 ✕
               </button>
             </span>
@@ -300,7 +304,7 @@ export function ChatView({
           {(conv?.chips ?? []).map((c, i) => (
             <span key={i} className="mchip">
               {chipLabel(c)}
-              <button type="button" className="x" aria-label={`${chipLabel(c)} 맥락 빼기`} onClick={() => void dropChip(i)}>
+              <button type="button" className="x" aria-label={tr('{chipLabel} 맥락 빼기', { chipLabel: chipLabel(c) })} onClick={() => void dropChip(i)}>
                 ✕
               </button>
             </span>
@@ -310,25 +314,25 @@ export function ChatView({
       )}
       {variant === 'panel' && (
         <div className="coord-ctx">
-          <span className="muted">{session.user.username} 권한으로 동작</span>
+          <span className="muted">{session.user.username}  {tr('권한으로 동작')}</span>
           <span className="muted">·</span>
-          <span className="pillc">지금 보는 화면: {ctx.screen}</span>
+          <span className="pillc">{tr('지금 보는 화면:')} {ctx.screen}</span>
           {(conv?.chips ?? []).map((c, i) => (
             <span key={i} className="pillc">
               {chipLabel(c)}{' '}
-              <button type="button" className="textbtn plain" aria-label={`${chipLabel(c)} 맥락 빼기`} onClick={() => void dropChip(i)}>
+              <button type="button" className="textbtn plain" aria-label={tr('{chipLabel} 맥락 빼기', { chipLabel: chipLabel(c) })} onClick={() => void dropChip(i)}>
                 ✕
               </button>
             </span>
           ))}
-          {tenant && <span className="pillc">테넌트 {tenant}</span>}
+          {tenant && <span className="pillc">{tr('테넌트')} {tenant}</span>}
         </div>
       )}
       <div className={`coord-body ${variant}`} ref={scroller}>
-        {loadErr !== undefined && <div className="note er small">대화를 읽지 못했습니다: {errorText(loadErr).message}</div>}
+        {loadErr !== undefined && <div className="note er small">{tr('대화를 읽지 못했습니다:')} {errorText(loadErr).message}</div>}
         {!msgs.length && !live && (
           <div className="muted small" style={{ padding: '8px 2px' }}>
-            {variant === 'phone' && !ctxPath ? '무엇이든 물어보세요.' : `지금 보는 화면(${ctx.screen})을 맥락으로 묻습니다.`} 코디네이터는 {session.user.username} 권한 안에서 필요한 읽기 도구를 찾아 쓰고, 바꾸는 작업은 승인 카드로만 제안합니다.
+            {variant === 'phone' && !ctxPath ? tr('무엇이든 물어보세요.') : tr('지금 보는 화면({screen})을 맥락으로 묻습니다.', { screen: ctx.screen })}  {tr('코디네이터는')} {session.user.username}  {tr('권한 안에서 필요한 읽기 도구를 찾아 쓰고, 바꾸는 작업은 승인 카드로만 제안합니다.')}
           </div>
         )}
         {msgs.map((m) => (
@@ -346,24 +350,24 @@ function SendError({ e }: { e: unknown }) {
   const code = e instanceof ApiError ? e.code : '';
   const msg =
     code === 'busy'
-      ? '이 대화는 아직 답하는 중입니다. 끝난 뒤 보내세요.'
+      ? tr('이 대화는 아직 답하는 중입니다. 끝난 뒤 보내세요.')
       : code === 'limit-reached' || code === 'daily-limit'
-        ? '오늘 쓸 수 있는 토큰을 다 썼습니다. 내일 다시 쓸 수 있습니다.'
+        ? tr('오늘 쓸 수 있는 토큰을 다 썼습니다. 내일 다시 쓸 수 있습니다.')
         : code === 'no-provider' || code === 'ai-unavailable'
-          ? 'AI 공급자 키가 없거나 응답하지 않습니다. AI 설정을 확인하세요.'
+          ? tr('AI 공급자 키가 없거나 응답하지 않습니다. AI 설정을 확인하세요.')
           : code === 'ai-role-unavailable'
-            ? '코디네이터에 쓸 모델이 정해지지 않았습니다. AI 설정의 역할별 모델을 확인하세요.'
+            ? tr('코디네이터에 쓸 모델이 정해지지 않았습니다. AI 설정의 역할별 모델을 확인하세요.')
             : code === 'ai-budget-exceeded'
-              ? 'AI 사용 한도를 다 썼습니다. AI 설정의 한도를 확인하세요.'
+              ? tr('AI 사용 한도를 다 썼습니다. AI 설정의 한도를 확인하세요.')
               : code === 'tool-limit'
-                ? '한 번에 부를 수 있는 도구 수를 넘어 멈췄습니다. 질문을 나눠서 물어보세요.'
+                ? tr('한 번에 부를 수 있는 도구 수를 넘어 멈췄습니다. 질문을 나눠서 물어보세요.')
                 : code === 'conversation-limit'
-                  ? '이 대화가 너무 길어졌습니다. 새 대화를 열어 이어 주세요.'
+                  ? tr('이 대화가 너무 길어졌습니다. 새 대화를 열어 이어 주세요.')
                   : errorText(e).message;
   return <div className="note er small">! {msg}</div>;
 }
 
-const TOOL_ICON: Record<AiTool['kind'], string> = { find: '🔎 도구 찾음', read: '📖 읽음', propose: '✎ 제안' };
+const TOOL_ICON: Record<AiTool['kind'], string> = { find: tr('🔎 도구 찾음'), read: tr('📖 읽음'), propose: tr('✎ 제안') };
 
 function Message({ m, live, variant, props, onProp, setProp }: { m: AiMessage; live?: boolean; variant: Variant; props: Record<string, AiProposal>; onProp: (id: string) => void; setProp: (p: AiProposal) => void }) {
   const [openTools, setOpenTools] = useState(false);
@@ -373,7 +377,8 @@ function Message({ m, live, variant, props, onProp, setProp }: { m: AiMessage; l
     return (
       <div className="tool">
         <button type="button" className="linkish small" onClick={() => setOpenSum(!openSum)}>
-          ⋯ 여기까지 요약해 이어 감 {openSum ? '▴' : '▾'}
+          
+          {tr('⋯ 여기까지 요약해 이어 감')} {openSum ? '▴' : '▾'}
         </button>
         {openSum && <div className="bub ai">{m.text}</div>}
       </div>
@@ -394,18 +399,19 @@ function Message({ m, live, variant, props, onProp, setProp }: { m: AiMessage; l
           </div>
         ) : variant === 'phone' ? (
           <div className="tool">
-            {[finds && `🔎 도구 찾음${finds > 1 ? ` ${finds}` : ''}`, reads && `📖 읽음 ${reads}`].filter(Boolean).join(' · ')}{' '}
+            {[finds && tr('🔎 도구 찾음{v}', { v: finds > 1 ? ` ${finds}` : '' }), reads && tr('📖 읽음 {reads}', { reads: reads })].filter(Boolean).join(' · ')}{' '}
             <button type="button" className="linkish" onClick={() => setOpenTools(true)}>
-              펼치기
+              
+              {tr('펼치기')}
             </button>
           </div>
         ) : (
           <button type="button" className="tool linkish" onClick={() => setOpenTools(true)}>
-            {[finds && `🔎 도구 찾음 ${finds}`, reads && `📖 읽음 ${reads}`].filter(Boolean).join(' · ')} (요약만 보관)
+            {[finds && tr('🔎 도구 찾음 {finds}', { finds: finds }), reads && tr('📖 읽음 {reads}', { reads: reads })].filter(Boolean).join(' · ')}  {tr('(요약만 보관)')}
           </button>
         ))}
-      {m.fallback && <div className="note info small">메인 모델이 응답하지 않아 예비 모델{m.model ? ` ${m.model}` : ''}로 이어 답했습니다.</div>}
-      {(m.text || live) && <div className="bub ai">{m.text || <span className="muted">생각하는 중…</span>}</div>}
+      {m.fallback && <div className="note info small">{tr('메인 모델이 응답하지 않아 예비 모델')}{m.model ? ` ${m.model}` : ''}{tr('로 이어 답했습니다.')}</div>}
+      {(m.text || live) && <div className="bub ai">{m.text || <span className="muted">{tr('생각하는 중…')}</span>}</div>}
       {(m.proposals ?? []).map((pid) => {
         const p = props[pid];
         if (!p) return null;
@@ -419,7 +425,7 @@ function Message({ m, live, variant, props, onProp, setProp }: { m: AiMessage; l
 
 function ToolLine({ t }: { t: AiTool }) {
   return (
-    <Popover button={<span className="tool">{TOOL_ICON[t.kind]} · {t.summary}</span>} className="textbtn plain" label={`도구 ${t.name}`} width={360}>
+    <Popover button={<span className="tool">{TOOL_ICON[t.kind]} · {t.summary}</span>} className="textbtn plain" label={tr('도구 {name}', { name: t.name })} width={360}>
       {() => (
         <div className="col" style={{ gap: 6, padding: 6, fontSize: 12 }}>
           <b style={{ fontSize: 13 }}>
@@ -432,7 +438,7 @@ function ToolLine({ t }: { t: AiTool }) {
           ) : (
             <span className="mono">{t.name}</span>
           )}
-          <span className="muted">{t.args ? '호출 인자와 결과 요약을 보여 줍니다. 비밀값 인자는 «가림». ' : ''}읽은 원문은 보관하지 않고 요약만 대화에 남깁니다.</span>
+          <span className="muted">{t.args ? tr('호출 인자와 결과 요약을 보여 줍니다. 비밀값 인자는 «가림». ') : ''}{tr('읽은 원문은 보관하지 않고 요약만 대화에 남깁니다.')}</span>
         </div>
       )}
     </Popover>
@@ -440,10 +446,10 @@ function ToolLine({ t }: { t: AiTool }) {
 }
 
 // ── 제안 작업 카드 ──
-const IMPACT: Record<AiProposal['impact'], [Tone, string]> = { low: ['ok', '영향 낮음'], medium: ['wa', '영향 보통'], high: ['er', '영향 높음'] };
+const IMPACT: Record<AiProposal['impact'], [Tone, string]> = { low: ['ok', tr('영향 낮음')], medium: ['wa', tr('영향 보통')], high: ['er', tr('영향 높음')] };
 const opDone = (op?: OpView) => op?.state === 'applied';
 type OpKind = 'done' | 'failed' | 'running' | 'unknown';
-const APPROVED: Record<OpKind, [Tone, string]> = { done: ['ok', '승인됨 · 완료'], failed: ['er', '승인됨 · 실패'], running: ['pr', '승인됨 · 실행 중'], unknown: ['un', '승인됨 · 결과 모름'] };
+const APPROVED: Record<OpKind, [Tone, string]> = { done: ['ok', tr('승인됨 · 완료')], failed: ['er', tr('승인됨 · 실패')], running: ['pr', tr('승인됨 · 실행 중')], unknown: ['un', tr('승인됨 · 결과 모름')] };
 /** 승인된 카드의 작업 상태. GET /ops/{id}로 읽고, 실행 중이면 5초마다 다시 읽는다. 못 읽으면 결과 모름 */
 function useOpState(id?: string): { kind: OpKind; op?: OpView } {
   const [r, setR] = useState<{ kind: OpKind; op?: OpView }>({ kind: 'unknown' });
@@ -476,7 +482,7 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
   const [rejErr, setRejErr] = useState<unknown>();
   // 앞 제안이 승인돼야 누를 수 있다. 그 작업이 아직 끝나지 않았으면 데몬이 409 waiting으로 막는다
   const waiting = !!after && after.state !== 'approved';
-  const title = `제안 작업 ${p.index}/${p.total} · ${p.title}`;
+  const title = tr('제안 작업 {index}/{total} · {title}', { index: p.index, total: p.total, title: p.title });
   const [tone, label] = IMPACT[p.impact];
   const opRes = useOpState(p.state === 'approved' && !m.op ? p.op : undefined);
 
@@ -504,7 +510,7 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
   // 승인·거절·만료가 끝난 카드
   if (p.state !== 'pending' && !m.op) {
     const [t2, l2, cls] =
-      p.state === 'approved' && p.mcp ? (mcpRes ? (mcpRes.ok ? (['ok', '승인됨 · 호출 성공', 'done'] as const) : (['er', '승인됨 · 호출 실패', 'done'] as const)) : (['un', '승인됨 · 결과 모름', 'done'] as const)) : p.state === 'approved' ? ([...APPROVED[opRes.kind], 'done'] as const) : p.state === 'rejected' ? (['un', '거절됨', 'off'] as const) : p.state === 'expired' ? (['un', '만료됨', 'off'] as const) : (['er', '무효', 'off'] as const);
+      p.state === 'approved' && p.mcp ? (mcpRes ? (mcpRes.ok ? (['ok', tr('승인됨 · 호출 성공'), 'done'] as const) : (['er', tr('승인됨 · 호출 실패'), 'done'] as const)) : (['un', tr('승인됨 · 결과 모름'), 'done'] as const)) : p.state === 'approved' ? ([...APPROVED[opRes.kind], 'done'] as const) : p.state === 'rejected' ? (['un', tr('거절됨'), 'off'] as const) : p.state === 'expired' ? (['un', tr('만료됨'), 'off'] as const) : (['er', tr('무효'), 'off'] as const);
     return (
       <div className={`ap ${cls}`}>
         <header>
@@ -515,29 +521,29 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
           <span className="small">
             {p.state === 'approved' && (
               <>
-                {p.decidedBy}가 {fmtTime(p.decidedAt)}에 승인{p.op && <> · 작업 <OpId id={p.op} /></>}
+                {p.decidedBy}{tr('가')} {fmtTime(p.decidedAt)}{tr('에 승인')}{p.op && <>  {tr('· 작업')} <OpId id={p.op} /></>}
                 {p.mcp ? (
                   <>
                     {' '}
-                    · <span className="mono">mcp.{p.mcp.server}.{p.mcp.tool}</span> 호출{mcpRes ? (mcpRes.ok ? ' 성공' : ` 실패${mcpRes.error ? `: ${mcpRes.error}` : ''}`) : ''} · <Link to="/system/ai/mcp">MCP 설정</Link>
+                    · <span className="mono">mcp.{p.mcp.server}.{p.mcp.tool}</span>  {tr('호출')}{mcpRes ? (mcpRes.ok ? tr(' 성공') : tr(' 실패{v}', { v: mcpRes.error ? `: ${mcpRes.error}` : '' })) : ''} · <Link to="/system/ai/mcp">{tr('MCP 설정')}</Link>
                   </>
                 ) : (
                   <>
                     {' '}
-                    · <Link to="/system/ops">작업 기록</Link>
+                    · <Link to="/system/ops">{tr('작업 기록')}</Link>
                   </>
                 )}
-                {!p.mcp && opRes.kind === 'failed' && <span style={{ display: 'block', color: 'var(--er)' }}>작업이 실패했습니다{opRes.op?.errorCode ? ` (${opRes.op.errorCode})` : ''}. 작업 기록에서 원인을 볼 수 있습니다.</span>}
-                {!p.mcp && opRes.kind === 'unknown' && <span className="muted" style={{ display: "block" }}>작업 결과를 아직 읽지 못했습니다(미실행 증거 아님). 작업 기록에서 확인하세요.</span>}
+                {!p.mcp && opRes.kind === 'failed' && <span style={{ display: 'block', color: 'var(--er)' }}>{tr('작업이 실패했습니다')}{opRes.op?.errorCode ? ` (${opRes.op.errorCode})` : ''}{tr('. 작업 기록에서 원인을 볼 수 있습니다.')}</span>}
+                {!p.mcp && opRes.kind === 'unknown' && <span className="muted" style={{ display: "block" }}>{tr('작업 결과를 아직 읽지 못했습니다(미실행 증거 아님). 작업 기록에서 확인하세요.')}</span>}
               </>
             )}
             {p.state === 'rejected' && (
               <>
-                {p.decidedBy}가 {fmtTime(p.decidedAt)}에 거절{p.reason ? ` · 사유: ${p.reason}` : ''}
+                {p.decidedBy}{tr('가')} {fmtTime(p.decidedAt)}{tr('에 거절')}{p.reason ? tr(' · 사유: {reason}', { reason: p.reason }) : ''}
               </>
             )}
-            {p.state === 'expired' && '승인하지 않은 채 10분이 지나 만료됐습니다. 아무것도 실행하지 않았습니다.'}
-            {p.state === 'invalid' && (m.error !== undefined ? '실행이 거절돼 이 제안은 더 쓸 수 없습니다. 코디네이터에게 다시 물어보세요.' : '대상이 바뀌어 이 제안은 더 쓸 수 없습니다. 코디네이터에게 다시 물어보세요.')}
+            {p.state === 'expired' && tr('승인하지 않은 채 10분이 지나 만료됐습니다. 아무것도 실행하지 않았습니다.')}
+            {p.state === 'invalid' && (m.error !== undefined ? tr('실행이 거절돼 이 제안은 더 쓸 수 없습니다. 코디네이터에게 다시 물어보세요.') : tr('대상이 바뀌어 이 제안은 더 쓸 수 없습니다. 코디네이터에게 다시 물어보세요.'))}
           </span>
           {p.state === 'invalid' && m.error !== undefined && <MutationError error={m.error} />}
         </div>
@@ -560,13 +566,13 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
     if (e instanceof ApiError && e.code === 'target-changed') setEdit(undefined);
     }
   };
-  const itemsRow = p.items ? p.preview.findIndex((r) => r.value.startsWith(`${p.items!.length}개`)) : -1;
+  const itemsRow = p.items ? p.preview.findIndex((r) => r.value.startsWith(tr('{length}개', { length: p.items!.length }))) : -1;
   return (
     <div className={`ap${waiting ? ' wait' : ''}`}>
       <header>
         <b>{title}</b>
         <span className="row" style={{ gap: 6 }}>
-          {p.edited && <Badge tone="pr">사용자 수정</Badge>}
+          {p.edited && <Badge tone="pr">{tr('사용자 수정')}</Badge>}
           <Badge tone={tone}>{label}</Badge>
         </span>
       </header>
@@ -574,7 +580,8 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
         {edit ? (
           <div className="col" style={{ gap: 6 }}>
             <span className="small">
-              작업 <span className="mono">{p.tool}</span> · {p.items!.length}개 → <b>{edit.size}개</b>
+              
+              {tr('작업')} <span className="mono">{p.tool}</span> · {p.items!.length}{tr('개 →')} <b>{edit.size}{tr('개')}</b>
             </span>
             <div className="ltbl" style={{ maxHeight: 200, overflowY: 'auto' }}>
               {p.items!.map((it) => (
@@ -594,7 +601,7 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
                 </label>
               ))}
             </div>
-            <span className="muted small">수정한 카드는 ‘사용자 수정’ 표시가 붙고 다시 승인해야 실행됩니다.</span>
+            <span className="muted small">{tr('수정한 카드는 ‘사용자 수정’ 표시가 붙고 다시 승인해야 실행됩니다.')}</span>
             {editErr !== undefined && <div className="note er small">{errorText(editErr).message}</div>}
           </div>
         ) : (
@@ -609,27 +616,29 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
             ))}
             {p.expected !== undefined && p.state === 'pending' && !m.op && (
               <>
-                <dt>기준 버전</dt>
+                <dt>{tr('기준 버전')}</dt>
                 <dd className="mono">
-                  자원 {p.expected} · {until(p.expiresAt).replace(' 후', ' 남음')}
+                  
+                  {tr('자원')} {p.expected} · {until(p.expiresAt).replace(' 후', ' 남음')}
                 </dd>
               </>
             )}
           </dl>
         )}
-        {waiting && <span className="muted small">{after!.index}번이 끝난 뒤 승인할 수 있습니다. {after!.index}번이 실패하거나 결과를 모르면 보내지 않습니다.</span>}
+        {waiting && <span className="muted small">{after!.index}{tr('번이 끝난 뒤 승인할 수 있습니다.')} {after!.index}{tr('번이 실패하거나 결과를 모르면 보내지 않습니다.')}</span>}
         {p.irreversible && !m.op && (
           <label className="field" style={{ fontSize: 12 }}>
-            확인하려면 {p.confirmName} {eulReul(p.confirmName ?? '')} 입력하세요
+            
+            {tr('확인하려면')} {p.confirmName} {eulReul(p.confirmName ?? '')}  {tr('입력하세요')}
             <input className="mono" value={confirm} onChange={(e) => setConfirm(e.target.value.trim())} />
           </label>
         )}
-        {changed && <div className="note wa small">그사이 제안 내용이나 기준 버전이 바뀌었습니다. ‘새로 읽기’로 카드를 다시 읽고 확인한 뒤 승인하세요.</div>}
-        {expired && <div className="note wa small">제안이 만료됐습니다. 아무것도 실행하지 않았습니다.</div>}
-        {notYet && <div className="note wa small">앞 제안의 작업이 아직 끝나지 않았습니다. 끝난 뒤 다시 누르세요.</div>}
+        {changed && <div className="note wa small">{tr('그사이 제안 내용이나 기준 버전이 바뀌었습니다. ‘새로 읽기’로 카드를 다시 읽고 확인한 뒤 승인하세요.')}</div>}
+        {expired && <div className="note wa small">{tr('제안이 만료됐습니다. 아무것도 실행하지 않았습니다.')}</div>}
+        {notYet && <div className="note wa small">{tr('앞 제안의 작업이 아직 끝나지 않았습니다. 끝난 뒤 다시 누르세요.')}</div>}
         {!changed && !expired && !notYet && <MutationError error={m.error} />}
         {m.op && <OpPanel op={m.op} onChange={(o: OpView) => m.setOp(o)} />}
-        {m.op && opDone(m.op) && <span className="small ok-text">✓ {m.op.id} 완료.{p.total > p.index ? ` ${p.index + 1}번 제안을 승인할 수 있습니다.` : ''}</span>}
+        {m.op && opDone(m.op) && <span className="small ok-text">✓ {m.op.id}  {tr('완료.')}{p.total > p.index ? tr(' {v}번 제안을 승인할 수 있습니다.', { v: p.index + 1 }) : ''}</span>}
         {rejErr !== undefined && <div className="note er small">{errorText(rejErr).message}</div>}
       </div>
       {!m.op && (
@@ -637,10 +646,12 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
           {edit ? (
             <>
               <button type="button" className="btn sm" onClick={() => setEdit(undefined)}>
-                취소
+                
+                {tr('취소')}
               </button>
               <button type="button" className="btn sm primary" disabled={!edit.size} onClick={() => void saveEdit()}>
-                고친 내용으로 바꾸기
+                
+                {tr('고친 내용으로 바꾸기')}
               </button>
             </>
           ) : (
@@ -656,11 +667,13 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
               }} />
               {p.diff ? (
                 <button type="button" className="btn sm" onClick={() => setDiff(true)}>
-                  변경점 열기
+                  
+                  {tr('변경점 열기')}
                 </button>
               ) : p.items ? (
                 <button type="button" className="btn sm" onClick={() => setEdit(new Set(p.items!.map((x) => x.name)))}>
-                  수정
+                  
+                  {tr('수정')}
                 </button>
               ) : null}
               <button type="button"
@@ -675,14 +688,14 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
                   void approve();
                 }}
               >
-                {m.busy ? '보내는 중…' : changed ? '새로 읽기' : '승인하고 실행'}
+                {m.busy ? tr('보내는 중…') : changed ? tr('새로 읽기') : tr('승인하고 실행')}
               </button>
             </>
           )}
         </footer>
       )}
       {diff && (
-        <Drawer title={`${p.target} 변경점 · 제안 작업 ${p.index}/${p.total}`} onClose={() => setDiff(false)}>
+        <Drawer title={tr('{target} 변경점 · 제안 작업 {index}/{total}', { target: p.target, index: p.index, total: p.total })} onClose={() => setDiff(false)}>
           <pre className="diff">
             {p.diff!.split('\n').map((l, i) => (
               <div key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'a' : l.startsWith('-') && !l.startsWith('---') ? 'r' : 'c'}>
@@ -698,15 +711,15 @@ function ProposalCard({ p, after, onChanged, setProp }: { p: AiProposal; after?:
 
 function ItemsPop({ p }: { p: AiProposal }) {
   return (
-    <Popover button="목록 보기" className="linkish" label="지울 목록" width={380}>
+    <Popover button={tr('목록 보기')} className="linkish" label={tr('지울 목록')} width={380}>
       {() => (
         <div className="col" style={{ gap: 4, padding: 6, fontSize: 12 }}>
-          <b style={{ fontSize: 13 }}>{p.preview.find((r) => r.value.startsWith(`${p.items!.length}개`))?.label ?? '목록'} {p.items!.length}개</b>
+          <b style={{ fontSize: 13 }}>{p.preview.find((r) => r.value.startsWith(tr('{length}개', { length: p.items!.length })))?.label ?? tr('목록')} {p.items!.length}{tr('개')}</b>
           <div className="gtbl">
             <div className="gr th items">
-              <span>이름</span>
-              <span>크기</span>
-              <span>마지막 사용</span>
+              <span>{tr('이름')}</span>
+              <span>{tr('크기')}</span>
+              <span>{tr('마지막 사용')}</span>
             </div>
             {p.items!.map((it) => (
               <div key={it.name} className="gr items">
@@ -784,18 +797,18 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
   // 요약 한 줄 (UI-M6 ①): 도구 이름은 빼고 앞 세 줄. 셋째 줄부터는 항목 이름을 붙인다 (예: '실행 중 영향 없음')
   const rows = p.preview.filter((r) => !/^[a-z._]+$/.test(r.value)).slice(0, 3);
   const summary = [...rows.map((r, i) => (i < 2 ? r.value : `${r.label} ${r.value.replace(/\s*\(.*\)$/, '')}`)), left].filter(Boolean).join(' · ');
-  const itemsLabel = p.items ? (p.preview.find((r) => r.value.startsWith(`${p.items!.length}개`))?.label ?? '목록') : '';
+  const itemsLabel = p.items ? (p.preview.find((r) => r.value.startsWith(tr('{length}개', { length: p.items!.length })))?.label ?? tr('목록')) : '';
   const notes = (
     <>
-      {changed && <div className="bn warn">그사이 제안 내용이나 기준 버전이 바뀌었습니다. ‘새로 읽기’로 카드를 다시 읽고 확인한 뒤 승인하세요.</div>}
-      {expired && <div className="bn warn">제안이 만료됐습니다. 아무것도 실행하지 않았습니다.</div>}
-      {notYet && <div className="bn warn">앞 제안의 작업이 아직 끝나지 않았습니다. 끝난 뒤 다시 누르세요.</div>}
+      {changed && <div className="bn warn">{tr('그사이 제안 내용이나 기준 버전이 바뀌었습니다. ‘새로 읽기’로 카드를 다시 읽고 확인한 뒤 승인하세요.')}</div>}
+      {expired && <div className="bn warn">{tr('제안이 만료됐습니다. 아무것도 실행하지 않았습니다.')}</div>}
+      {notYet && <div className="bn warn">{tr('앞 제안의 작업이 아직 끝나지 않았습니다. 끝난 뒤 다시 누르세요.')}</div>}
       {!changed && !expired && !notYet && <MutationError error={m.error} />}
       {m.op && <OpPanel op={m.op} onChange={(o: OpView) => m.setOp(o)} />}
       {rejErr !== undefined && <div className="note er small">{errorText(rejErr).message}</div>}
     </>
   );
-  const approveText = m.busy ? '보내는 중…' : changed ? '새로 읽기' : '승인하고 실행';
+  const approveText = m.busy ? tr('보내는 중…') : changed ? tr('새로 읽기') : tr('승인하고 실행');
   return (
     <>
       <div className={`mc${waiting ? '' : ' ap'}`}>
@@ -804,19 +817,21 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
             {p.index}/{p.total} · {p.title}
           </b>
           <span className="row" style={{ gap: 6, flex: 'none' }}>
-            {p.edited && <Badge tone="pr">사용자 수정</Badge>}
+            {p.edited && <Badge tone="pr">{tr('사용자 수정')}</Badge>}
             <Badge tone={tone}>{label}</Badge>
           </span>
         </div>
-        <div className="ln">{waiting ? `${after!.index}번이 끝난 뒤 승인할 수 있습니다.` : summary}</div>
+        <div className="ln">{waiting ? tr('{index}번이 끝난 뒤 승인할 수 있습니다.', { index: after!.index }) : summary}</div>
         {!detail && notes}
         {!waiting && !m.op && (
           <div className="ft">
             <button type="button" className="mbtn sm" onClick={() => setSheet('reject')}>
-              거절
+              
+              {tr('거절')}
             </button>
             <button type="button" className="mbtn sm" onClick={() => setDetail(true)}>
-              자세히
+              
+              {tr('자세히')}
             </button>
             <button type="button" className="mbtn sm pri" disabled={m.busy} onClick={go}>
               {approveText}
@@ -825,13 +840,14 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
         )}
       </div>
       {detail && (
-        <aside className="m-sub" aria-label="제안 작업 자세히">
+        <aside className="m-sub" aria-label={tr('제안 작업 자세히')}>
           <header className="m-top">
-            <button type="button" className="ic" aria-label="뒤로" onClick={() => setDetail(false)}>
+            <button type="button" className="ic" aria-label={tr('뒤로')} onClick={() => setDetail(false)}>
               ‹
             </button>
             <span className="tt">
-              제안 작업 {p.index}/{p.total}
+              
+              {tr('제안 작업')} {p.index}/{p.total}
               <span className="sub">{p.title}</span>
             </span>
           </header>
@@ -840,7 +856,7 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
               <div className="hd">
                 <b>{p.title}</b>
                 <span className="row" style={{ gap: 6, flex: 'none' }}>
-                  {p.edited && <Badge tone="pr">사용자 수정</Badge>}
+                  {p.edited && <Badge tone="pr">{tr('사용자 수정')}</Badge>}
                   <Badge tone={tone}>{label}</Badge>
                 </span>
               </div>
@@ -853,16 +869,17 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
                 ))}
                 {p.expected !== undefined && !m.op && (
                   <>
-                    <dt>기준 버전</dt>
+                    <dt>{tr('기준 버전')}</dt>
                     <dd>
-                      자원 {p.expected}
+                      
+                      {tr('자원')} {p.expected}
                       {left ? ` · ${left}` : ''}
                     </dd>
                   </>
                 )}
               </dl>
             </div>
-            {waiting && <div className="bn info">{after!.index}번이 끝난 뒤 승인할 수 있습니다. {after!.index}번이 실패하거나 결과를 모르면 보내지 않습니다.</div>}
+            {waiting && <div className="bn info">{after!.index}{tr('번이 끝난 뒤 승인할 수 있습니다.')} {after!.index}{tr('번이 실패하거나 결과를 모르면 보내지 않습니다.')}</div>}
             {p.items && (
               <>
                 <div className="m-sec">
@@ -879,7 +896,7 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
                   ))}
                   {!more && p.items.length > 3 && (
                     <button type="button" style={{ color: 'var(--accent)', fontSize: 13 }} onClick={() => setMore(true)}>
-                      {p.items.length - 3}개 더 보기
+                      {p.items.length - 3}{tr('개 더 보기')}
                     </button>
                   )}
                 </div>
@@ -888,10 +905,10 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
             {p.diff && (
               <>
                 <div className="m-sec">
-                  <span>변경점 · {p.target}</span>
+                  <span>{tr('변경점 ·')} {p.target}</span>
                 </div>
                 <details className="m-diff">
-                  <summary>{p.diff.split('\n').filter((l) => /^[+-](?![+-]{2})/.test(l)).length}줄 바뀜 · 펼치기</summary>
+                  <summary>{p.diff.split('\n').filter((l) => /^[+-](?![+-]{2})/.test(l)).length}{tr('줄 바뀜 · 펼치기')}</summary>
                   <pre className="diff">
                     {p.diff.split('\n').map((l, i) => (
                       <div key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'a' : l.startsWith('-') && !l.startsWith('---') ? 'r' : 'c'}>
@@ -900,12 +917,13 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
                     ))}
                   </pre>
                 </details>
-                <div className="muted small">넓게 보려면 넓은 화면에서</div>
+                <div className="muted small">{tr('넓게 보려면 넓은 화면에서')}</div>
               </>
             )}
             {p.irreversible && !m.op && (
               <label className="field">
-                확인하려면 {p.confirmName} {eulReul(p.confirmName ?? '')} 입력하세요
+                
+                {tr('확인하려면')} {p.confirmName} {eulReul(p.confirmName ?? '')}  {tr('입력하세요')}
                 <input className="mono" value={confirm} autoCapitalize="off" autoCorrect="off" onChange={(e) => setConfirm(e.target.value.trim())} />
               </label>
             )}
@@ -914,17 +932,19 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
               <div className="m-stick">
                 <div className="mbar">
                   <button type="button" className="mbtn fl" onClick={() => setSheet('reject')}>
-                    거절
+                    
+                    {tr('거절')}
                   </button>
                   <button
                     type="button"
                     className="mbtn fl"
                     onClick={() => {
-                      compose(`제안 작업 ${p.index}/${p.total} ‘${p.title}’${eulReul(p.title)} 이렇게 고쳐 줘: `);
+                      compose(tr('제안 작업 {index}/{total} ‘{title}’{eulReul} 이렇게 고쳐 줘: ', { index: p.index, total: p.total, title: p.title, eulReul: eulReul(p.title) }));
                       setDetail(false);
                     }}
                   >
-                    수정
+                    
+                    {tr('수정')}
                   </button>
                   <button type="button" className="mbtn fl pri" disabled={m.busy || waiting || (p.irreversible && confirm !== p.confirmName)} onClick={go}>
                     {approveText}
@@ -938,24 +958,26 @@ function MProposalCard({ p, after, onChanged }: { p: AiProposal; after?: AiPropo
       {sheet === 'confirm' && <ConfirmApproveSheet what={p.title} impact={p.impact} busy={m.busy} onClose={() => setSheet(undefined)} onConfirm={() => void approve()} />}
       {sheet === 'reject' && (
         <Sheet
-          title="제안 거절"
+          title={tr('제안 거절')}
           onClose={() => setSheet(undefined)}
           footer={
             <>
               <button type="button" className="mbtn" onClick={() => setSheet(undefined)} disabled={rejBusy}>
-                취소
+                
+                {tr('취소')}
               </button>
               <button type="button" className="mbtn pri" onClick={() => void reject()} disabled={rejBusy}>
-                {rejBusy ? '보내는 중…' : '거절'}
+                {rejBusy ? tr('보내는 중…') : tr('거절')}
               </button>
             </>
           }
         >
           <label className="field">
-            사유 (선택, 코디네이터에게 전달)
+            
+            {tr('사유 (선택, 코디네이터에게 전달)')}
             <input value={reason} maxLength={256} onChange={(e) => setReason(e.target.value)} />
           </label>
-          <span className="muted small">거절한 제안은 대화에 ‘거절됨’으로 남고 코디네이터는 다른 방법을 제안할 수 있습니다.</span>
+          <span className="muted small">{tr('거절한 제안은 대화에 ‘거절됨’으로 남고 코디네이터는 다른 방법을 제안할 수 있습니다.')}</span>
           {rejErr !== undefined && <div className="note er small">{errorText(rejErr).message}</div>}
         </Sheet>
       )}
@@ -967,18 +989,20 @@ function RejectButton({ onReject }: { onReject: (reason: string) => Promise<void
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   return (
-    <Popover button="거절" className="btn sm" label="제안 거절" width={300} align="right">
+    <Popover button={tr('거절')} className="btn sm" label={tr('제안 거절')} width={300} align="right">
       {(close) => (
         <div className="col" style={{ gap: 8, padding: 6 }}>
-          <b style={{ fontSize: 13 }}>제안 거절</b>
+          <b style={{ fontSize: 13 }}>{tr('제안 거절')}</b>
           <label className="field" style={{ fontSize: 12 }}>
-            사유 (선택, 코디네이터에게 전달)
+            
+            {tr('사유 (선택, 코디네이터에게 전달)')}
             <input value={reason} maxLength={256} onChange={(e) => setReason(e.target.value)} />
           </label>
-          <span className="muted small">거절한 제안은 대화에 ‘거절됨’으로 남고 코디네이터는 다른 방법을 제안할 수 있습니다.</span>
+          <span className="muted small">{tr('거절한 제안은 대화에 ‘거절됨’으로 남고 코디네이터는 다른 방법을 제안할 수 있습니다.')}</span>
           <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
             <button type="button" className="btn sm" onClick={close}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button"
               className="btn sm primary"
@@ -990,7 +1014,8 @@ function RejectButton({ onReject }: { onReject: (reason: string) => Promise<void
                 close();
               }}
             >
-              거절
+              
+              {tr('거절')}
             </button>
           </div>
         </div>
@@ -1001,10 +1026,10 @@ function RejectButton({ onReject }: { onReject: (reason: string) => Promise<void
 
 // ── 입력 칸 ──
 const COMMANDS: [string, string][] = [
-  ['/화면', '지금 화면을 다시 맥락으로'],
-  ['/앱', '앱을 맥락에 추가'],
-  ['/새 대화', ''],
-  ['/요약', '지금 대화 요약'],
+  [tr('/화면'), tr('지금 화면을 다시 맥락으로')],
+  [tr('/앱'), tr('앱을 맥락에 추가')],
+  [tr('/새 대화'), ''],
+  [tr('/요약'), tr('지금 대화 요약')],
 ];
 function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew }: { text: string; setText: (s: string) => void; busy: boolean; variant: Variant; ctxPath?: string; onSend: (t: string) => void; onStop: () => void; onNew: () => void }) {
   const loc = useLocation();
@@ -1013,8 +1038,8 @@ function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew
     if (c === '/새 대화') {
       setText('');
       onNew();
-    } else if (c === '/요약') onSend('지금까지 대화를 요약해 줘');
-    else if (c === '/화면') onSend(`지금 화면(${screenContext(toV1(ctxPath ?? loc.pathname)).screen})을 다시 읽어 줘`);
+    } else if (c === '/요약') onSend(tr('지금까지 대화를 요약해 줘'));
+    else if (c === '/화면') onSend(tr('지금 화면({screen})을 다시 읽어 줘', { screen: screenContext(toV1(ctxPath ?? loc.pathname)).screen }));
     else setText('@');
   };
   return (
@@ -1032,9 +1057,9 @@ function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew
       {variant === 'phone' ? (
         <div className="m-inp">
           <input
-            placeholder="메시지 보내기"
+            placeholder={tr('메시지 보내기')}
             value={text}
-            aria-label="코디네이터에게 묻기"
+            aria-label={tr('코디네이터에게 묻기')}
             enterKeyHint="send"
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
@@ -1044,11 +1069,11 @@ function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew
             }}
           />
           {busy ? (
-            <button type="button" className="mbtn" aria-label="멈춤" onClick={onStop}>
+            <button type="button" className="mbtn" aria-label={tr('멈춤')} onClick={onStop}>
               ■
             </button>
           ) : (
-            <button type="button" className="mbtn pri" aria-label="보내기" disabled={!text.trim()} onClick={() => onSend(text)}>
+            <button type="button" className="mbtn pri" aria-label={tr('보내기')} disabled={!text.trim()} onClick={() => onSend(text)}>
               ↑
             </button>
           )}
@@ -1057,9 +1082,9 @@ function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew
       <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
         <input
           className="grow"
-          placeholder={variant === 'full' ? '이어서 묻기' : '무엇이든 물어보세요. @로 앱·노드를 집어 넣을 수 있어요'}
+          placeholder={variant === 'full' ? tr('이어서 묻기') : tr('무엇이든 물어보세요. @로 앱·노드를 집어 넣을 수 있어요')}
           value={text}
-          aria-label="코디네이터에게 묻기"
+          aria-label={tr('코디네이터에게 묻기')}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
@@ -1069,16 +1094,18 @@ function Composer({ text, setText, busy, variant, ctxPath, onSend, onStop, onNew
         />
         {busy ? (
           <button type="button" className="btn" onClick={onStop}>
-            멈춤
+            
+            {tr('멈춤')}
           </button>
         ) : (
           <button type="button" className="btn primary" disabled={!text.trim()} onClick={() => onSend(text)}>
-            보내기
+            
+            {tr('보내기')}
           </button>
         )}
       </div>
       )}
-      {variant === 'panel' && <span className="muted" style={{ fontSize: 11 }}>코디네이터는 읽기만 스스로 하고, 바꾸는 작업은 항상 승인 카드를 거칩니다. 비밀값은 읽지 못합니다.</span>}
+      {variant === 'panel' && <span className="muted" style={{ fontSize: 11 }}>{tr('코디네이터는 읽기만 스스로 하고, 바꾸는 작업은 항상 승인 카드를 거칩니다. 비밀값은 읽지 못합니다.')}</span>}
     </div>
   );
 }

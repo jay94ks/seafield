@@ -131,7 +131,7 @@ func TestBuildContextFileRoundTrip(t *testing.T) {
 		t.Fatalf("read back: %+v %v", back, err)
 	}
 	for i, want := range sp.Secrets {
-		realm, secret := buildSecretSource("shop", back.Secrets[i].Source)
+		realm, secret, _ := buildSecretSource("shop", back.Secrets[i].Source)
 		if realm != want.Realm || secret != want.Secret {
 			t.Fatal("secret source round trip", back.Secrets[i], realm, secret)
 		}

@@ -108,7 +108,7 @@ func TestAppsReadProjectionRechecksCurrentSourceAndCatalog(t *testing.T) {
 	user, _ := catalog.User("admin")
 	user.Revision = 0
 	empty, _ := access.New(f.p.BootstrapKey)
-	empty, err = empty.Enroll(f.p.BootstrapKey, user)
+	empty, err = empty.Enroll(f.p.BootstrapKey, enrollable(user))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,6 +51,7 @@ import { ActionSheet, Sheet } from '../mobile/Sheet';
 import { ApproveBar, ConfirmApproveSheet, needsConfirm } from '../mobile/Approve';
 import { incidentLive, incidentsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { dayTime } from '../lib/format';
 
 const PAGE = 5;
 
@@ -97,19 +98,34 @@ const WATCHER: Record<Exclude<Watcher['state'], 'running'>, string> = {
 };
 
 // ── 머리 · 탭 ──
+/** 자동화 탭 (캔버스 TenantAutoDeploy · TenantIncidents): 자동 배포 · 웹훅 · 장애 대응 · 행동 지침.
+ *  장애 대응 안에는 사건 · 정책 하위 탭이 있다. */
 export function IncidentTabs() {
   const v1 = useV1Path();
-  const fixed = /^\/incidents\/(policy|guide|hooks)/.test(v1);
+  const other = /^\/incidents\/(cd|guide|hooks)(\/|$)/.test(v1);
+  const incident = !other;
   return (
-    <Tabs
-      label={tr('장애 대응')}
-      items={[
-        { to: '/incidents', label: tr('사건'), active: !fixed },
-        { to: '/incidents/policy', label: tr('정책') },
-        { to: '/incidents/guide', label: tr('행동 지침') },
-        { to: '/incidents/hooks', label: tr('웹훅') },
-      ]}
-    />
+    <>
+      <Tabs
+        label={tr('자동화 탭')}
+        items={[
+          { to: '/incidents/cd', label: tr('자동 배포'), end: false },
+          { to: '/incidents/hooks', label: tr('웹훅') },
+          { to: '/incidents', label: tr('장애 대응'), current: incident },
+          { to: '/incidents/guide', label: tr('행동 지침') },
+        ]}
+      />
+      {incident && (
+        <Tabs
+          sub
+          label={tr('장애 대응 탭')}
+          items={[
+            { to: '/incidents', label: tr('사건'), current: !v1.startsWith('/incidents/policy') },
+            { to: '/incidents/policy', label: tr('정책') },
+          ]}
+        />
+      )}
+    </>
   );
 }
 
@@ -138,6 +154,13 @@ const M_DECISIONS: [string, string][] = [
   ['rejected', tr('반려')],
 ];
 
+/** 데몬은 gapAt을 지우지 않는다: 최근 24시간 안의 누락만 알린다 */
+export const recentGap = (at: string | undefined, now = Date.now()) => !!at && now - Date.parse(at) < 24 * 3600_000;
+/** 감시가 기록 누락을 지난 때: 조용한 안내 한 줄 (web-api 39 watcher.gapAt) */
+function GapNote({ at }: { at: string }) {
+  return <div className="small muted">{tr('{at} 무렵 이 구간의 기록이 빠졌을 수 있어요. 그 사이의 장애는 감지하지 못했을 수 있습니다.', { at: dayTime(at) })}</div>;
+}
+
 function MIncidentList() {
   const navigate = useNavigate();
   const [decision, setDecision] = useState('');
@@ -163,6 +186,7 @@ function MIncidentList() {
         </button>
       </div>
       {watcher && watcher.state !== 'running' && <div className="bn warn">{WATCHER[watcher.state]}</div>}
+      {recentGap(watcher?.gapAt) && <GapNote at={watcher!.gapAt!} />}
       <Load q={list} rows={5} what={tr('사건을 불러오지 못했습니다')}>
         {(d) => {
           const rows = [...d.items].sort((a, b) => Number(b.decision.kind === 'pending') - Number(a.decision.kind === 'pending'));
@@ -455,7 +479,7 @@ function incidentLine(x: Incident) {
 /** 영향 평가 자세히 (UI-M8 ②): 하위 화면, 보기만 */
 function MAssessment({ x, onClose }: { x: Incident; onClose: () => void }) {
   const a = x.assessment!;
-  const dataRisk = ({ none: '없음', low: '낮음', high: '높음' } as const)[a.dataRisk as 'none'] ?? a.dataRisk;
+  const dataRisk = ({ none: tr('없음'), low: tr('낮음'), high: tr('높음') } as const)[a.dataRisk as 'none'] ?? a.dataRisk;
   return (
     <aside className="m-sub" aria-label={tr('영향 평가')}>
       <header className="m-top">
@@ -586,11 +610,12 @@ function DesktopIncidents({ id }: { id?: string }) {
   const appr = sel.data?.approval ? sel.data : pendQ.data?.approval ? pendQ.data : undefined;
   return (
     <>
-      <PageHeader title={tr('장애 대응')} ids="UI-B3 · UI-B4" after={level && (list.data?.stopped ? <Badge tone="er">{tr('클러스터: 모두 멈춤')}</Badge> : <Badge tone={level === 'off' ? 'un' : 'ok'}>{tr('클러스터:')}{' '}{LEVEL_NAME[level]}</Badge>)} />
+      <PageHeader title={tr('자동화')} ids="UI-B3 · UI-B4" after={level && (list.data?.stopped ? <Badge tone="er">{tr('클러스터: 모두 멈춤')}</Badge> : <Badge tone={level === 'off' ? 'un' : 'ok'}>{tr('클러스터:')}{' '}{LEVEL_NAME[level]}</Badge>)} />
       <IncidentTabs />
       <HelpBox terms={tr('사건 (incident) · 임시 조치 (mitigation) · 진단 (컨텍스트 A) · 영향 평가 (컨텍스트 B, impact assessment) · 규칙 하한 (rule floor)')}>
         <b>{tr('이 화면은')}</b> {' '}{tr('앱과 클러스터에서 감지한 장애와, 그에 대한 임시 조치를 모아 봅니다. 영향이 낮고 정책이 허용한 조치만 자동으로 실행하고, 보통이면 승인을 요청하며, 높으면 반려합니다. 영향 평가는 진단과 분리된 별도 컨텍스트에서 합니다. 기록은 지우기 전까지 남습니다.')}</HelpBox>
       {watcher && watcher.state !== 'running' && <div className="note wa small">{WATCHER[watcher.state]}{watcher.error ? ` (${watcher.error})` : ''}</div>}
+      {recentGap(watcher?.gapAt) && <GapNote at={watcher!.gapAt!} />}
       <section className="card">
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <Segmented label={tr('범위')} value={scope} options={[['', tr('전체')], ['app', tr('앱')], ['cluster', tr('클러스터')]]} onChange={setScope} />
@@ -888,7 +913,7 @@ function AssessmentCard({ x }: { x: Incident }) {
       <div className="kv2" style={{ gridTemplateColumns: '120px minmax(0,1fr)', fontSize: 12 }}>
         <span className="muted">{tr('평가 결과')}</span>
         <span>
-          <Badge tone={IMPACT_TONE[a.level]}>{IMPACT_NAME[a.level]}</Badge> · {a.reversible ? tr('되돌릴 수 있음') : tr('되돌릴 수 없음')} {' '}{tr('· 영향 범위')}{' '}{a.blast} {' '}{tr('· 데이터 위험')}{' '}{({ none: '없음', low: '낮음', high: '높음' } as const)[a.dataRisk] ?? a.dataRisk} {' '}{tr('· 확신')}{' '}{a.confidence.toFixed(2)}
+          <Badge tone={IMPACT_TONE[a.level]}>{IMPACT_NAME[a.level]}</Badge> · {a.reversible ? tr('되돌릴 수 있음') : tr('되돌릴 수 없음')} {' '}{tr('· 영향 범위')}{' '}{a.blast} {' '}{tr('· 데이터 위험')}{' '}{({ none: tr('없음'), low: tr('낮음'), high: tr('높음') } as const)[a.dataRisk] ?? a.dataRisk} {' '}{tr('· 확신')}{' '}{a.confidence.toFixed(2)}
         </span>
         {!!a.reasons?.length && (
           <>
@@ -1076,7 +1101,7 @@ export function IncidentPolicyPage() {
   if (phone) return <MPolicy q={q} />;
   return (
     <>
-      <PageHeader title={tr('장애 대응')} ids="UI-B5" />
+      <PageHeader title={tr('자동화')} ids="UI-B5" />
       <IncidentTabs />
       <HelpBox terms={tr('끔 · 제안만 (승인 요청만) · 낮은 영향 자동 · 자동 대응 계정 (automation account) · 차단기 (circuit breaker)')}>
         <b>{tr('이 화면은')}</b> {' '}{tr('클러스터 전체의 장애 자동 대응을 정하고 앱별 설정을 한눈에 봅니다. 앱 설정은 각 앱 페이지의 장애 대응 탭에서 바꿉니다. 클러스터가 끔이면 모든 앱이 멈추고, 앱은 클러스터가 허용한 범위 안에서만 자동 실행을 켤 수 있습니다. 자동 실행은 이 기능을 켤 때 만든 자동 대응 계정으로 서명합니다.')}</HelpBox>

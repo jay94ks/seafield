@@ -2,26 +2,28 @@
 
 import { applyPrefs, loadPrefs } from '../lib/uiPrefs';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { API_MODE } from '../api/client';
-import { notifications, notifyPrefs } from '../api/endpoints';
+import { nodesOverview, notifications, notifyPrefs, webSettings } from '../api/endpoints';
 import { useAuth, useSession } from '../auth/session';
 import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { ReloginDialog } from '../pages/Login';
+import { SessionBand } from '../components/SessionBand';
 import { MockBar } from './MockBar';
 import { CoordinatorPanel, CoordinatorProvider } from '../components/Coordinator';
-import { incidents } from '../api/incidents';
 import { nodeShellPolicy } from '../api/nodeShell';
 import { useViewport } from '../lib/viewport';
 import { MobileShell } from '../mobile/MobileShell';
+import { ApprovalCountsProvider } from '../lib/approvalCounts';
 import { MobileTopProvider } from '../mobile/top';
 import { GlobalSearch, useSearchHotkey } from '../components/GlobalSearch';
 import { LiveBand } from '../components/LiveIndicator';
 import { ScopeNav, TopBar } from './TopBar';
 import { ShellOnlyContext } from './Scope';
 import { startLive } from '../lib/live';
-import { incidentsLive, nodeShellLive, notificationsLive } from '../lib/liveTopics';
+import { auditLive, nodeShellLive, notificationsLive, serversLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { DisconnectedScreen } from '../components/DisconnectedScreen';
 
 interface NavItem {
   to: string;
@@ -98,7 +100,9 @@ export function AppShell() {
     <CoordinatorProvider>
       <MobileTopProvider>
         <ShellOnlyProvider>
-          <Shell />
+          <ApprovalCountsProvider>
+            <Shell />
+          </ApprovalCountsProvider>
         </ShellOnlyProvider>
       </MobileTopProvider>
     </CoordinatorProvider>
@@ -129,28 +133,31 @@ function Shell() {
   // 세션이 만료되면 닫고, 그 자리에서 다시 로그인하면 새로 연다
   useEffect(() => (expired ? undefined : startLive()), [session.user.username, expired]);
   const notes = usePoll((s) => notifications(s, true, 20), [session.user.username], DEFAULT_POLL_MS, notificationsLive);
+  // 노드 이름(#1587): 화면 곳곳이 노드 id 대신 이름을 보이도록 노드 목록을 한 번 읽어 둔다(노드가 바뀌면 다시)
+  const { tenant: curTenant } = useAuth();
+  usePoll((s) => (session.user.systemAdmin || curTenant ? nodesOverview(s, session.user.systemAdmin ? undefined : curTenant).catch(() => undefined) : Promise.resolve(undefined)), [session.user.systemAdmin, curTenant], 0, serversLive);
   const unread = notes.data?.unread ?? 0;
   useBrowserNotify(notes.data?.items);
   const vp = useViewport();
   const [finding, setFinding] = useState(false);
   useSearchHotkey(setFinding);
   // 노드 셸 권한만 받은 사람에게 '노드 셸' 메뉴. 허용 노드가 0개면(또는 403) 없다
-  // 아래 탭 '장애 대응' 숫자: 승인 대기 사건 수 (휴대폰 틀에서만 읽는다)
-  const inc = usePoll((s) => (vp === 'phone' ? incidents({ limit: 1 }, s).catch(() => undefined) : Promise.resolve(undefined)), [vp, session.user.username], DEFAULT_POLL_MS, incidentsLive);
 
   if (vp === 'phone')
     return (
       <div className="m-root">
         {API_MODE === 'mock' && <MockBar />}
-        <MobileShell unread={unread} pending={inc.data?.pending ?? 0} onFind={() => setFinding(true)} />
+        <MobileShell unread={unread} onFind={() => setFinding(true)} />
         {finding && <GlobalSearch onClose={() => setFinding(false)} />}
         {expired && <ReloginDialog onLoggedOut={() => navigate('/login')} />}
+        <DisconnectedScreen />
       </div>
     );
 
   return (
     <div className="shell">
       <TopBar unread={unread} onFind={() => setFinding(true)} />
+      <SessionBand />
       {API_MODE === 'mock' && <MockBar />}
       {disconnected && (
         <div className="banner-global" role="alert">
@@ -159,6 +166,7 @@ function Shell() {
         </div>
       )}
       <LiveBand />
+      {session.user.systemAdmin && <RestorePendingBand />}
       <div className="body">
         <ScopeNav />
         <main className="main" id="main">
@@ -170,6 +178,20 @@ function Shell() {
       </div>
       {finding && <GlobalSearch onClose={() => setFinding(false)} />}
       {expired && <ReloginDialog onLoggedOut={() => navigate('/login')} />}
+      <DisconnectedScreen />
+    </div>
+  );
+}
+
+/** 웹 데이터 되살리기가 대기 중이면 모든 시스템 관리자에게 위쪽 띠로 알린다(검수 5회차 #8). 되살리기 준비·취소는 설정 변경 기록에 남아 그 알림으로 다시 읽는다 */
+function RestorePendingBand() {
+  const q = usePoll((s) => webSettings(s).catch(() => undefined), [], 60_000, auditLive(undefined));
+  if (!q.data?.info.restorePending) return null;
+  return (
+    <div className="banner-global" role="status">
+      <b>{tr('웹 데이터 되살리기 대기 중')}</b> {' '}{tr('웹 서버를 다시 시작하면 고른 백업으로 바뀝니다. 그 전까지 바꾼 웹 설정은 되살린 뒤 사라집니다.')}{' '}
+      <Link className="btn sm" to="/c/backup">
+        {tr('웹 백업 열기')}</Link>
     </div>
   );
 }

@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,12 +34,7 @@ func TestRealBoundaryManagedRemoteAppInputs(t *testing.T) {
 
 func prepareRemoteInputProvider(t *testing.T, ctx context.Context, root string, consumer *Runtime, user userauth.Client, source sfcp.Peer, session access.Session, read func() cluster.View, change func(string, string, uint64, any), v *vaultfixture.Vault, native bool, dockerEndpoint string, configure ...func(*config.Node)) *Runtime {
 	t.Helper()
-	u, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := u.LocalAddr().String()
-	_ = u.Close()
+	address := sfcptest.Port(t)
 	path := filepath.Join(root, "provider-node.yaml")
 	doc := fmt.Sprintf("version: 1\nid: node-b\nlisten: %q\ndata: %q\ncontainers: {enabled: false}\n", address, filepath.Join(root, "provider-state"))
 	if native {
@@ -48,7 +43,7 @@ func prepareRemoteInputProvider(t *testing.T, ctx context.Context, root string, 
 			doc = strings.Replace(doc, "'unix:///var/run/docker.sock'", fmt.Sprintf("%q", dockerEndpoint), 1)
 		}
 	}
-	if err = os.WriteFile(path, []byte(doc), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := loadTestNode(path)
@@ -87,7 +82,7 @@ func prepareRemoteInputProvider(t *testing.T, ctx context.Context, root string, 
 			t.Error(err)
 		}
 	})
-	if len(consumer.vaultBackends) != 0 || len(r.vaultBackends) != 2 {
+	if len(consumer.vault.backends) != 0 || len(r.vault.backends) != 2 {
 		t.Fatal("consumer must have no installed Vault credentials")
 	}
 	return r

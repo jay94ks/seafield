@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -293,12 +293,7 @@ func runManagedAppOwnerWithVolumeFileRead(t *testing.T, withWorkload, withVolume
 		t.Fatal(err)
 	}
 	defer clear(adminKey.Private)
-	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := socket.LocalAddr().String()
-	_ = socket.Close()
+	address := sfcptest.Port(t)
 	cfgPath := filepath.Join(root, "node.yaml")
 	document := fmt.Sprintf("version: 1\nid: node-a\nlisten: %q\ndata: %q\ncontainers: {enabled: true}\n", address, filepath.Join(root, "state"))
 	if withWorkload {

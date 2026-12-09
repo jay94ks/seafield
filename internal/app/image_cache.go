@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -24,7 +24,7 @@ import (
 type cacheItemReceipt struct {
 	ID     string
 	Sent   bool
-	Result *imagecache.Part `json:",omitempty"`
+	Result *images.CachePart `json:",omitempty"`
 }
 type cacheReceipt struct {
 	Schema                 uint8
@@ -40,7 +40,7 @@ func cacheReceiptKey(operation string) string {
 func (r *Runtime) saveCacheReceipt(receipt cacheReceipt) error {
 	raw, err := json.Marshal(receipt)
 	if err != nil || len(raw) > 32<<10 {
-		return imagecache.ErrPlan
+		return images.ErrCachePlan
 	}
 	return r.reports.Write(map[string][]byte{cacheReceiptKey(receipt.Operation): raw})
 }
@@ -58,11 +58,11 @@ func (r *Runtime) loadCacheReceipt(work control.ImageCacheWork) (cacheReceipt, e
 	}
 	stored, err := schema.Decode[cacheReceipt](raw)
 	if err != nil || stored.Schema != 1 || stored.Cluster != out.Cluster || stored.Owner != out.Owner || stored.Target != out.Target || stored.Operation != out.Operation || len(stored.Items) != len(out.Items) {
-		return out, imagecache.ErrPlan
+		return out, images.ErrCachePlan
 	}
 	for i, item := range stored.Items {
 		if item.ID != out.Items[i].ID || item.Result != nil && (!item.Result.Valid() || item.Result.ID != item.ID) {
-			return out, imagecache.ErrPlan
+			return out, images.ErrCachePlan
 		}
 	}
 	return stored, nil
@@ -82,7 +82,7 @@ func (r *Runtime) cacheWork(ctx context.Context, operation string) (control.Imag
 	}
 	return work, nil
 }
-func (r *Runtime) cacheReport(ctx context.Context, work control.ImageCacheWork, action string, part *imagecache.Part) error {
+func (r *Runtime) cacheReport(ctx context.Context, work control.ImageCacheWork, action string, part *images.CachePart) error {
 	report := control.ImageCacheReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Operation: work.Operation, Action: action, Expected: work.Revision, RootRevision: work.RootRevision, Epoch: work.Epoch, At: uint64(time.Now().Unix()), Part: part}
 	report.Signature = r.sign(control.ImageCacheReportBytes(report))
 	_, err := r.report(ctx, "image-cache-report", report, errTunnelProgress)
@@ -119,21 +119,21 @@ func (r *Runtime) runImageCache(operation string) {
 				r.life.RUnlock()
 				return
 			}
-			_, inspectErr := r.docker.API.ImageInspect(ctx, item.ID)
+			_, inspectErr := r.docker.ImageInspect(ctx, item.ID)
 			if cerrdefs.IsNotFound(inspectErr) {
-				item.Result = &imagecache.Part{ID: item.ID, State: "already-absent", At: uint64(time.Now().UnixMilli())}
+				item.Result = &images.CachePart{ID: item.ID, State: "already-absent", At: uint64(time.Now().UnixMilli())}
 			}
 			if item.Result == nil && !work.Allowed {
 				if item.Sent {
 					r.life.RUnlock()
 					return
 				}
-				item.Result = &imagecache.Part{ID: item.ID, State: "failed", Code: "authority-revoked", At: uint64(time.Now().UnixMilli())}
+				item.Result = &images.CachePart{ID: item.ID, State: "failed", Code: "authority-revoked", At: uint64(time.Now().UnixMilli())}
 			}
 			if item.Result == nil {
 				wasSent := item.Sent
 				call, cancel := context.WithTimeout(ctx, 30*time.Second)
-				part, known, callErr := r.docker.RemoveCachedImage(call, work.Plan.Images[i], func(call context.Context, current imagecache.Image) (uint64, error) {
+				part, known, callErr := r.docker.RemoveCachedImage(call, work.Plan.Images[i], func(call context.Context, current images.CacheImage) (uint64, error) {
 					fresh, e := r.cacheWork(call, operation)
 					if e != nil {
 						return 0, e

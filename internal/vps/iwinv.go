@@ -391,10 +391,11 @@ func (p *iwinv) Flavors(ctx context.Context, q FlavorQuery) ([]Flavor, error) {
 }
 
 func (p *iwinv) Flavor(ctx context.Context, id string) (Flavor, error) {
-	if id == "" || id == "." || id == ".." || len(id) > 128 || strings.ContainsAny(id, "/?#%\x00") {
+	seg, ok := PathID(id)
+	if !ok {
 		return Flavor{}, &Error{Kind: KindInvalid}
 	}
-	env, err := p.do(ctx, http.MethodGet, "/v1/flavors/"+id, nil, nil)
+	env, err := p.do(ctx, http.MethodGet, "/v1/flavors/"+seg, nil, nil)
 	if KindOf(err) == KindEmpty {
 		return Flavor{}, &Error{Kind: KindNotFound}
 	}
@@ -460,7 +461,11 @@ type iwinvInstance struct {
 		Default *int64  `json:"default"`
 		Period  *string `json:"period"`
 	} `json:"traffic"`
-	Start *string `json:"start_date"`
+	Start          *string `json:"start_date"`
+	DefaultAccount *struct {
+		Username *string `json:"username"`
+		Password *string `json:"password"`
+	} `json:"default_account"`
 }
 
 var kst = time.FixedZone("KST", 9*3600)
@@ -494,8 +499,17 @@ func iwinvAllowance(t *struct {
 // holds at most.
 const iwinvAllowanceDays = 30
 
+// deleted says iwinv keeps the row of an instance that is gone: lab
+// 2026-12-02, iwtest1 read back with every field and status "DONE" after
+// the console showed it deleted and Delete answered
+// DELETED_OR_WORKING_INSTANCE.
+func (r iwinvInstance) deleted() bool { return strings.EqualFold(r.Status, "done") }
+
 func (r iwinvInstance) instance() Instance {
-	in := Instance{ID: r.ID, Name: r.Name, Zone: r.Zone.ID}
+	in := Instance{ID: r.ID, Name: r.Name, Zone: r.Zone.ID, VendorStatus: r.Status}
+	if a := r.DefaultAccount; a != nil && a.Username != nil && a.Password != nil {
+		in.DefaultUser, in.DefaultPassword = *a.Username, *a.Password
+	}
 	if r.Memo != nil {
 		in.Description = *r.Memo
 	}
@@ -541,35 +555,46 @@ func (r iwinvInstance) instance() Instance {
 	return in
 }
 
+// Instances lists the account's instances. iwinv's list answer carries
+// instance_id, name, provide, status and zone only: Description,
+// PublicIPv4 and Flavor stay empty here, and Instance(id) reads them.
+// instance_id (INSTANCE-...) is the one identifier: Create answers it and
+// sfcd records it; every later call uses it. description is a console
+// memo ("서버 설명"), returned only when fields asks for it; sfcd writes its
+// tag there for people only and never finds instances by name or memo.
 func (p *iwinv) Instances(ctx context.Context) ([]Instance, error) {
-	rows, err := list[iwinvInstance](ctx, p, "/v1/instances", nil)
+	rows, err := list[iwinvInstance](ctx, p, "/v1/instances", url.Values{"fields": {iwinvAllFields}})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]Instance, 0, len(rows))
 	for _, r := range rows {
+		if r.deleted() {
+			continue
+		}
 		out = append(out, r.instance())
 	}
 	return out, nil
 }
 
-func validInstanceID(id string) bool {
-	if !strings.HasPrefix(id, "INSTANCE-") || len(id) > 64 {
-		return false
-	}
-	for _, c := range id[len("INSTANCE-"):] {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return len(id) > len("INSTANCE-")
-}
+// iwinvAllFields asks a list or detail read for every item. Without
+// fields iwinv answers instance_id, name, provide, status and zone only:
+// no ip, flavor or traffic. fields is a sum of per-item bits; every bit
+// set returns every item, checked on the lab account 2026-12-02 (1023
+// still leaves out flavor and traffic).
+const iwinvAllFields = "2147483647"
 
 func (p *iwinv) Instance(ctx context.Context, id string) (Instance, error) {
-	if !validInstanceID(id) {
+	seg, ok := PathID(id)
+	if !ok {
 		return Instance{}, &Error{Kind: KindInvalid}
 	}
-	env, err := p.do(ctx, http.MethodGet, "/v1/instances/"+id, nil, nil)
+	env, err := p.do(ctx, http.MethodGet, "/v1/instances/"+seg, url.Values{"fields": {iwinvAllFields}}, nil)
+	if KindOf(err) == KindEmpty {
+		// No such instance: iwinv may answer EMPTY_SET instead of an
+		// empty result (as Flavor does).
+		return Instance{}, &Error{Kind: KindNotFound}
+	}
 	if err != nil {
 		return Instance{}, err
 	}
@@ -577,7 +602,33 @@ func (p *iwinv) Instance(ctx context.Context, id string) (Instance, error) {
 	if err != nil {
 		return Instance{}, err
 	}
-	return r.instance(), nil
+	if r.ID != id || r.deleted() {
+		// Not the instance asked for (an empty or other row: lab
+		// 2026-12-02) or a deleted one: there is no such instance.
+		return Instance{}, &Error{Kind: KindNotFound}
+	}
+	in := r.instance()
+	in.Keys = resultKeys(env.Result)
+	return in, nil
+}
+
+// resultKeys is the sorted top-level field names of a one-item result,
+// names only (values such as default_account.password never leave here).
+func resultKeys(raw json.RawMessage) []string {
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil || len(rows) == 0 {
+		var row map[string]json.RawMessage
+		if json.Unmarshal(raw, &row) != nil {
+			return nil
+		}
+		rows = []map[string]json.RawMessage{row}
+	}
+	keys := make([]string, 0, len(rows[0]))
+	for k := range rows[0] {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (p *iwinv) Create(ctx context.Context, r CreateRequest) (Instance, error) {
@@ -603,23 +654,34 @@ func (p *iwinv) Create(ctx context.Context, r CreateRequest) (Instance, error) {
 	if err != nil {
 		return Instance{}, err
 	}
-	var rows []struct {
+	type created struct {
 		ID     string `json:"instance_id"`
 		Name   string `json:"name"`
 		Zone   string `json:"zone_id"`
 		Flavor string `json:"flavor_id"`
 	}
-	if json.Unmarshal(env.Result, &rows) != nil || len(rows) != 1 || !validInstanceID(rows[0].ID) {
+	// result is a list of the created instances (count 1); a single object
+	// is taken too
+	var rows []created
+	if json.Unmarshal(env.Result, &rows) != nil {
+		var one created
+		if json.Unmarshal(env.Result, &one) != nil {
+			return Instance{}, &Error{Kind: KindProtocol}
+		}
+		rows = []created{one}
+	}
+	if len(rows) != 1 || rows[0].ID == "" {
 		return Instance{}, &Error{Kind: KindProtocol}
 	}
 	return Instance{ID: rows[0].ID, Name: rows[0].Name, Zone: rows[0].Zone, Flavor: rows[0].Flavor, Status: StatusPending}, nil
 }
 
 func (p *iwinv) action(ctx context.Context, method, id, suffix string) error {
-	if !validInstanceID(id) {
+	seg, ok := PathID(id)
+	if !ok {
 		return &Error{Kind: KindInvalid}
 	}
-	_, err := p.do(ctx, method, "/v1/instances/"+id+suffix, nil, nil)
+	_, err := p.do(ctx, method, "/v1/instances/"+seg+suffix, nil, nil)
 	return err
 }
 
@@ -634,11 +696,12 @@ func (p *iwinv) Delete(ctx context.Context, id string) error {
 }
 
 func (p *iwinv) MonthTraffic(ctx context.Context, id string, year, month int) (Traffic, error) {
-	if !validInstanceID(id) || month < 1 || month > 12 || year < 2000 || year > 9999 {
+	seg, ok := PathID(id)
+	if !ok || month < 1 || month > 12 || year < 2000 || year > 9999 {
 		return Traffic{}, &Error{Kind: KindInvalid}
 	}
 	q := url.Values{"year": {strconv.Itoa(year)}, "month": {strconv.Itoa(month)}}
-	env, err := p.do(ctx, http.MethodGet, "/v1/monitoring/traffic/"+id, q, nil)
+	env, err := p.do(ctx, http.MethodGet, "/v1/monitoring/traffic/"+seg, q, nil)
 	if KindOf(err) == KindEmpty {
 		return Traffic{Year: year, Month: month, DailyMB: map[int]int64{}}, nil
 	}

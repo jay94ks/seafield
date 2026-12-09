@@ -12,6 +12,7 @@ import (
 	"errors"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -29,8 +30,9 @@ import (
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/imagebuild"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/loginlog"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/secrets"
@@ -94,8 +96,11 @@ type Reply struct {
 	Schema    uint8
 	Code      string
 	InputCode string `json:",omitempty"`
-	Node      string `json:",omitempty"`
-	RelayedBy string `json:",omitempty"`
+	// Refusal says why a reply is not "ok" (devel/design/diagnostics.md
+	// C2); older clients skip it.
+	Refusal   *api.Refusal `json:",omitempty"`
+	Node      string       `json:",omitempty"`
+	RelayedBy string       `json:",omitempty"`
 	// Leader is where a not-leader reply sends the client, and
 	// SessionIssuer the session issuer a relayed login vouches for. Like
 	// Node and RelayedBy they describe the route, not one method's answer.
@@ -143,6 +148,9 @@ type Service struct {
 	VPSOfferReader func(context.Context, access.Session, control.VPSOfferQuery) (control.VPSOffer, error)
 	// VPSStatusReader reads the leader's live VPS cost watch.
 	VPSStatusReader func(context.Context) (control.VPSStatus, error)
+	// VPSLogsReader asks the leader to read a VPS server's sfcd log over
+	// SSH for user (devel/design/vps-nodes.md §7a).
+	VPSLogsReader func(ctx context.Context, user string, q control.VPSLogsQuery) (control.VPSLogs, error)
 	// OwnedVPSStatusReader reads the leader's owned VPS readings.
 	OwnedVPSStatusReader func(context.Context) (control.OwnedVPSStatus, error)
 	// OwnedVPSInstancesReader asks the leader for an Owned-vendor account's
@@ -150,22 +158,33 @@ type Service struct {
 	OwnedVPSInstancesReader func(context.Context, string) ([]control.OwnedVPSInstance, error)
 	// ClusterBackupMaster returns this voter's cluster master key for a
 	// cluster backup; the caller clears it.
-	ClusterBackupMaster   func() ([]byte, error)
-	IngressObserver       func(context.Context, control.IngressRead) (control.IngressPage, error)
-	ServiceCaller         func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
-	ServiceCallLimiter    *servicecall.Limiter
-	CDProber              func(context.Context, control.CDProbeRead) (deployment.GitProbeResult, error)
-	VolumeFiles           VolumeFileRunner
-	DNSObserver           func(context.Context, control.NetworkDNSTarget) (control.DNSPolicyView, error)
-	NetworkObserver       func(context.Context, control.NetworkReadTarget) (control.NetworkClosureStatus, error)
-	NodeDrainPlanner      func(context.Context, cluster.View, access.Session, int64, control.NodeDrainQuery) (control.NodeDrainPlan, error)
-	NodeDiagnostics       func(context.Context, control.NodeDiagnosticsRead) (control.NodeDiagnosticsBundle, error)
-	NodeLogs              func(context.Context, control.NodeLogsRead) (control.NodeLogsPage, error)
-	NodeSfcdLogs          func(context.Context, control.NodeSfcdLogsRead) (control.NodeSfcdLogsPage, error)
+	ClusterBackupMaster func() ([]byte, error)
+	IngressObserver     func(context.Context, control.IngressRead) (control.IngressPage, error)
+	ServiceCaller       func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
+	// LifecycleTrial runs a trial of a lifecycle script on this node.
+	LifecycleTrial     func(context.Context, control.LifecycleTrialRead, []byte) (checker.TrialResult, error)
+	ServiceCallLimiter *servicecall.Limiter
+	CDProber           func(context.Context, control.CDProbeRead) (deployment.GitProbeResult, error)
+	VolumeFiles        VolumeFileRunner
+	DNSObserver        func(context.Context, control.NetworkDNSTarget) (control.DNSPolicyView, error)
+	NetworkObserver    func(context.Context, control.NetworkReadTarget) (control.NetworkClosureStatus, error)
+	NodeDrainPlanner   func(context.Context, cluster.View, access.Session, int64, control.NodeDrainQuery) (control.NodeDrainPlan, error)
+	NodeDiagnostics    func(context.Context, control.NodeDiagnosticsRead) (control.NodeDiagnosticsBundle, error)
+	NodeLogs           func(context.Context, control.NodeLogsRead) (control.NodeLogsPage, error)
+	// ClusterImages answers a cluster-images read on the store's server:
+	// a ClusterImagesPage for a Query, ClusterImagesDiscarded for a Discard.
+	ClusterImages func(context.Context, control.ClusterImagesRead) (any, error)
+	NodeSfcdLogs  func(context.Context, control.NodeSfcdLogsRead) (control.NodeSfcdLogsPage, error)
+	NodeInspect   func(context.Context, control.NodeInspectRead) (control.NodeInspectReply, error)
+	// NodeKeyStatus asks node (its current owner key) what node key it holds.
+	NodeKeyStatus         func(context.Context, string, [32]byte) (control.NodeKeyStatus, error)
 	NodeDiskChanger       func(context.Context, control.NodeDiskRead) (control.NodeDiskResult, error)
 	LogsClearer           func(context.Context, access.Session, control.LogsClear) ([]control.LogsClearNode, error)
 	StoredLogsReader      func(context.Context, access.Session, control.StoredLogsQuery) ([]control.StoredLogsNode, error)
 	NodeFirewall          func(context.Context, control.NodeFirewallRead) (control.NodeFirewallResult, error)
+	IngressSlotHold       func(context.Context, access.Session, control.IngressSlotHold) (control.IngressSlotHoldResult, error)
+	IngressSlotHoldPeer   func(ctx context.Context, node string) (peer sfcp.Peer, local bool, err error)
+	IngressHealth         func(context.Context, access.Session, control.IngressHealth) (control.IngressHealthResult, error)
 	NodeForceProbe        func(context.Context, cluster.View, control.NodeForcePlan) (lifecycle.RemovalProbe, error)
 	ImageBuildDraft       func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
 	ImageBuildGit         func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
@@ -200,7 +219,7 @@ type Service struct {
 	ContainerPlanner       func(context.Context, control.ContainerSessionPlan) (containerops.Target, error)
 	ContainerRunner        func(context.Context, access.Session, containerops.SessionIntent, *ContainerChannel) error
 	ContainerExecObserver  func(context.Context, access.Session, containerops.SessionIntent) (containerops.ExecStatus, error)
-	ImageCachePlanner      func(context.Context, control.ImageCacheRead) (imagecache.Plan, error)
+	ImageCachePlanner      func(context.Context, control.ImageCacheRead) (images.CachePlan, error)
 	ContainerObserver      func(context.Context, control.ContainerRead) (containerops.Result, error)
 	ImageResolver          func(context.Context, control.ImageResolveRead) (control.ImageResolveResult, error)
 	ExternalRegistryProber func(context.Context, control.ExternalRegistryProbeRead) (json.RawMessage, error)
@@ -210,8 +229,11 @@ type Service struct {
 	Policy                 control.Policy
 	// Optional committed policy gate for an existing static root. No credential
 	// provider or streaming adapter may run before its activation boundary.
-	Enabled               func(state.State) bool
-	Credentials           *credentials.Backend
+	Enabled     func(state.State) bool
+	Credentials *credentials.Backend
+	// RecoveryReporter commits a recovery card report signed by this voter
+	// (recovery-report) and returns its result code.
+	RecoveryReporter      func(context.Context, control.RecoveryReport) (state.Code, error)
 	LifecycleSourceReader func(context.Context, control.LifecycleSourceRead) (checker.SourcePage, error)
 	CheckerSources        SourceArtifacts
 	VaultWriter           func(context.Context, access.Session, SecretRequest) (secrets.WriteObservation, error)
@@ -304,14 +326,18 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 		v.Features, v.ClusterFeatures = buildinfo.Own.Names(), s.Engine.ClusterFeatures().Names()
 		return s.respond(stream, frame, digest, sessionlessReply(v))
 	}
+	// An unknown method, or params that do not decode as its typed request
+	// (schema, unknown fields, lengths, enum values), is a format error. It
+	// is answered before any state read or signature check, so "invalid"
+	// says nothing about the caller, its session or the cluster.
+	if _, typed, ok := request.typedMethod(); !typed || !ok {
+		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
+	}
 	if s.Enabled != nil {
 		local, err := s.Engine.Read(ctx, false)
 		if err != nil || !s.Enabled(local.State) {
 			return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
 		}
-	}
-	if _, typed, ok := request.typedMethod(); !typed || !ok {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
 	}
 	if !request.validCredentialFields(envelope, frame.Kind) {
 		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
@@ -324,13 +350,18 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	if frame.Kind == 3 && request.Method == api.EnrollAdminMethod.Name {
 		return sfcp.ErrAdmission
 	}
+	// A card's recovery session reaches only its own credentials: no read
+	// path that checks only VerifySession lets it see more.
+	if envelope.Session != nil && access.IsRecoverySession(*envelope.Session) && !recoverySessionMethod(request.Method) {
+		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+	}
 
 	local, err := s.Engine.Read(ctx, false)
 	if err != nil {
 		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "unavailable"})
 	}
 	catalog, err := s.Policy.Catalog(local.State)
-	if err == nil && (keyLogin || request.Method == api.CredentialChallengeMethod.Name || request.Method == api.CredentialLoginMethod.Name) && !s.nodeLoginAllowed(local.State, catalog, "") {
+	if err == nil && (keyLogin || credentialRequest) && !s.nodeLoginAllowed(local.State, catalog, "") {
 		// A member that cannot issue sessions (a non-voter, such as a public
 		// gateway that only takes connections) relays a private-key login to
 		// the leader, which issues the session; the user's proof is bound to
@@ -348,6 +379,9 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	if envelope.Relay != nil && envelope.Relay.ServiceCall != nil && request.Method != api.ServiceCallMethod.Name {
 		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
 	}
+	if envelope.Relay != nil && envelope.Relay.LifecycleTrial != nil && request.Method != api.LifecycleTrialMethod.Name {
+		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
+	}
 	// A Git probe consumes credentials installed on this exact provider. It
 	// must never become a leader relay with another node's local profiles.
 	if request.Method == api.CDProbeMethod.Name && envelope.Relay != nil {
@@ -355,6 +389,9 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	}
 	if request.Method == api.ServiceCallMethod.Name {
 		return s.streamServiceCall(ctx, conn, stream, frame, digest, envelope, request, binding)
+	}
+	if request.Method == api.LifecycleTrialMethod.Name {
+		return s.streamLifecycleTrial(ctx, conn, stream, frame, digest, envelope, request, binding)
 	}
 	if request.lifecycleEditorRequest() {
 		return s.streamLifecycleSource(ctx, conn, stream, frame, digest, envelope, request, binding)
@@ -365,6 +402,12 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	if request.initialCredentialRequest() {
 		return s.handleInitialCredential(ctx, conn, stream, frame, digest, envelope, request, binding)
 	}
+	if request.compatPasswordRequest() {
+		return s.handleCompatPassword(ctx, conn, stream, frame, digest, envelope, request, binding)
+	}
+	if request.Method == api.RecoveryCardNewMethod.Name {
+		return s.recoveryCardNew(ctx, stream, frame, digest, envelope, request, binding)
+	}
 	if request.checkerArtifactRequest() {
 		return s.streamCheckerSource(ctx, conn, stream, frame, digest, envelope, request, binding)
 	}
@@ -372,6 +415,16 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	if !request.localMethod() && request.Method != api.CDProbeMethod.Name && !s.Engine.IsLeader() && frame.Kind == 1 && envelope.Session != nil {
 		reply = s.forward(ctx, envelope, binding)
 		return s.respond(stream, frame, digest, reply)
+	}
+	if request.Method == api.IngressSlotHoldMethod.Name && frame.Kind == 1 && envelope.Session != nil {
+		if relayed, ok := s.relayIngressSlotHold(ctx, request, envelope, binding); ok {
+			return s.respond(stream, frame, digest, relayed)
+		}
+	}
+	if request.Method == api.IngressHealthMethod.Name && frame.Kind == 1 && envelope.Session != nil {
+		if relayed, ok := s.relayIngressHealth(ctx, request, envelope, binding); ok {
+			return s.respond(stream, frame, digest, relayed)
+		}
 	}
 	var view cluster.View
 	if request.localMethod() {
@@ -413,6 +466,8 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 				source, _ := conn.CredentialSource()
 				s.recordLogin(&q.Ticket, q.LoginClient, source, reply, "denied")
 			}
+		} else if request.Method == api.SessionRenewMethod.Name {
+			reply = s.renewSession(view, catalog, binding, request, envelope)
 		} else if request.Method == api.CDProbeMethod.Name {
 			if reply = s.execute(catalog, binding, request, envelope); reply.Code == "ok" {
 				reply = s.cdProbeReply(ctx, view, *envelope.Session, request)
@@ -439,13 +494,27 @@ func (s Service) respond(stream sfcp.Stream, frame sfcp.Frame, digest [32]byte, 
 // operationReply answers an operation method: its code, and its
 // OperationReply in Data.
 func (s Service) operationReply(ctx context.Context, view cluster.View, c access.Catalog, binding userBinding, method string, op control.UserOperation, envelope Envelope) Reply {
+	ctx, why := withRefusals(ctx)
 	out, code := s.operation(ctx, view, c, binding, method, op, envelope)
+	if code != "ok" {
+		actor := ""
+		if why.verified {
+			actor = envelope.Session.User
+		}
+		record(method, actor, code, why.r)
+	}
 	addStandaloneExtensionOutcome(&out, op)
+	if code == "ok" && out.Result != nil && out.Result.Code == state.Invalid && control.CommandKey(op.Change.Action) == control.AppsKey {
+		out.Refusal = s.explainAppsInvalid(view, op)
+	}
 	if code == "ok" && out.Result != nil && op.Reason != nil {
 		reason := *op.Reason
 		out.OperationReason = &reason
 	}
 	reply := Reply{Schema: 1, Code: code}
+	if code != "ok" {
+		reply.Refusal = why.r
+	}
 	if out.Code, out.Node, out.RelayedBy = "", "", ""; out != (api.OperationReply{}) {
 		data, err := json.Marshal(out)
 		if err != nil {
@@ -464,21 +533,36 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 	if envelope.Session == nil {
 		return denied()
 	}
-	command, err := op.Command()
+	// The entry as sfcd writes it, features included, so result and resume
+	// find the receipt of an operation that used one.
+	command, err := control.EntryCommand(op)
 	current := *envelope.Session
-	if err != nil || current.User != op.Session.User || current.Key != binding.key || access.VerifyRequest(current, binding.challenge, envelope.Body, envelope.Signature) != nil {
+	if err != nil || current.User != op.Session.User || current.Key != binding.key {
+		return denied()
+	}
+	if access.VerifyRequest(current, binding.challenge, envelope.Body, envelope.Signature) != nil {
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseRequestSignature, Reason: "the request is not signed by this login's key"})
+		return denied()
+	}
+	requestVerified(ctx)
+	sessionDenied := func(session access.Session, now int64) (api.OperationReply, string) {
+		if r := sessionRefusal(c, session, s.Policy.Cluster, s.Policy.Issuer(session.Issuer), now); r != nil {
+			refuseBecause(ctx, *r)
+		}
 		return denied()
 	}
 	if method == api.ResultMethod.Name {
 		if sameSession(current, op.Session) && op.SelfLogout() {
 			_, err = s.Policy.Operation(c, command, true)
 		} else {
-			err = c.VerifySession(current, s.Policy.Cluster, s.Policy.Issuer(current.Issuer), time.Now().Unix())
+			if now := time.Now().Unix(); c.VerifySession(current, s.Policy.Cluster, s.Policy.Issuer(current.Issuer), now) != nil {
+				return sessionDenied(current, now)
+			}
 		}
 		if err != nil || op.VerifyOriginal(s.Policy.Cluster) != nil {
 			return denied()
 		}
-		if result, ok := view.State.LookupResult(command); ok {
+		if result, ok := s.Policy.LookupOperationResult(view.State, op, command); ok {
 			return found(result)
 		}
 		if view.State.ModuleExpired(command) {
@@ -488,10 +572,14 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 	}
 	if method == api.ResumeMethod.Name {
 		now := time.Now().Unix()
-		if op.VerifyOriginal(s.Policy.Cluster) != nil || op.At > now+access.MaxClockSkewSeconds || s.Policy.AuthorizeResume(view.State, c, op, current, now) != nil {
+		if op.At > now+c.ClockSkew() {
+			refuseBecause(ctx, signedAheadRefusal(op.At, now, c.ClockSkew()))
 			return denied()
 		}
-		if result, ok := view.State.LookupResult(command); ok {
+		if op.VerifyOriginal(s.Policy.Cluster) != nil || s.Policy.AuthorizeResume(view.State, c, op, current, now) != nil {
+			return denied()
+		}
+		if result, ok := s.Policy.LookupOperationResult(view.State, op, command); ok {
 			return found(result)
 		}
 		if view.State.ModuleExpired(command) {
@@ -512,17 +600,25 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 		now := time.Now().Unix()
 		// op.At is the signing computer's clock (at least its session's
 		// IssuedAt); allow the same skew as a session's issue time.
-		if !access.Recent(op.At, now, 300) || c.VerifySession(op.Session, s.Policy.Cluster, s.Policy.Issuer(op.Session.Issuer), now) != nil {
+		if !access.RecentWithin(op.At, now, 300, c.ClockSkew()) {
+			if op.At > now {
+				refuseBecause(ctx, signedAheadRefusal(op.At, now, c.ClockSkew()))
+			} else {
+				refuseBecause(ctx, api.Refusal{Code: api.RefuseOperationStale, Reason: "this change was signed more than 5 minutes ago by this server's clock; prepare it again", Skew: (op.At - now) * 1000})
+			}
 			return denied()
+		}
+		if c.VerifySession(op.Session, s.Policy.Cluster, s.Policy.Issuer(op.Session.Issuer), now) != nil {
+			return sessionDenied(op.Session, now)
 		}
 	}
 	if view.State.ModuleExpired(command) {
-		if result, ok := view.State.LookupResult(command); ok {
+		if result, ok := s.Policy.LookupOperationResult(view.State, op, command); ok {
 			return found(result)
 		}
 		return api.OperationReply{}, "expired"
 	}
-	if result, ok := view.State.LookupResult(command); ok {
+	if result, ok := s.Policy.LookupOperationResult(view.State, op, command); ok {
 		return found(result)
 	}
 	if s.Policy.CheckAppSubmission(view.State, op) != nil {
@@ -544,16 +640,36 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 			return api.OperationReply{}, "conflict"
 		}
 	}
-	// X10: the features the operation uses go into its entry, outside the
-	// user's signature; the leader refuses it while a member lacks them.
-	if command.Features, err = s.Policy.CommandFeatures(op); err != nil {
-		return denied()
+	// X10: the command already carries the features the operation's change
+	// uses (control.EntryCommand); CommandFeatures adds the ones that depend
+	// on the state and members now. The leader refuses it while a member
+	// lacks them.
+	if command.Features, err = s.Policy.CommandFeatures(op, view.State, s.Engine.ClusterFeatures()); err != nil {
+		// The change itself names what cannot be used (a Routable kind
+		// this build has no feature for, or a payload its features cannot
+		// be read from): a request error, refused before anything is written.
+		// The session's authorization for this operation (Policy.Operation
+		// above) is already decided, so an unauthorized session never
+		// learns which feature is missing from this answer.
+		if errors.Is(err, control.ErrRoutableFeature) {
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseFeatureUnavailable, Reason: shortReason(err.Error())})
+		}
+		return api.OperationReply{}, "invalid"
 	}
 	committed, err := s.Engine.Submit(ctx, command)
 	if err != nil {
 		if errors.Is(err, cluster.ErrUnknown) {
 			return api.OperationReply{}, "unknown"
 		}
+		if errors.Is(err, cluster.ErrFeatureUnavailable) {
+			// Refused before anything was written, so the outcome is
+			// known (X8 step 9: it read as "not known yet").
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseFeatureUnavailable, Reason: "this change needs " + command.Features.String() + " on every cluster member; upgrade the members that lack it (sfcli cluster upgrade status)", Wait: &api.RefusalWait{On: "feature"}})
+			return api.OperationReply{}, "invalid"
+		}
+		// Nothing was written; say why in the log (X8 step 9 showed only
+		// "unavailable").
+		logsub.Warnf(logsub.Raft, "user operation %s (%s) not submitted: %v", command.RequestID, op.Change.Action, err)
 		return api.OperationReply{}, "unavailable"
 	}
 	if committed.Result.Code == state.Expired {
@@ -561,6 +677,17 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 	}
 	if committed.Result.Code == state.LedgerFull {
 		return api.OperationReply{}, "ledger-full"
+	}
+	// The same signed operation may already be in the ledger with other
+	// features (an earlier submit that named the catalog switch, committed
+	// while this one was on its way): the FSM refuses this entry as a
+	// request conflict, and the answer is that original's result.
+	if committed.Result.Code == state.RequestConflict {
+		if after, err := s.Engine.Read(ctx, false); err == nil {
+			if result, ok := s.Policy.LookupOperationResult(after.State, op, command); ok {
+				return found(result)
+			}
+		}
 	}
 	out, code := found(committed.Result)
 	out.RootRevision = committed.Result.Revision
@@ -592,6 +719,12 @@ func (s Service) execute(c access.Catalog, binding userBinding, r Request, envel
 			return reply
 		}
 		if tenant == "" || c.AuthorizeSession(session, s.Policy.Cluster, policy, now, tenant, action, "") != nil || c.OperationAllowed(session, r.Method) != nil {
+			return reply
+		}
+		return Reply{Schema: 1, Code: "ok"}
+	case api.LifecycleTrialMethod.Name:
+		q, ok := paramsOf(r, api.LifecycleTrialMethod)
+		if !ok || c.AuthorizeSession(session, s.Policy.Cluster, policy, now, q.Tenant, access.ManageServices, "") != nil || c.OperationAllowed(session, r.Method) != nil {
 			return reply
 		}
 		return Reply{Schema: 1, Code: "ok"}
@@ -628,3 +761,28 @@ var ErrPrivateState = errors.New("invalid or unavailable private user session st
 // ErrSessionExpired is a saved login that was valid but has expired. Only
 // a new login renews it; nothing is refreshed silently.
 var ErrSessionExpired = errors.New("your login has expired; run 'sfcli login'")
+
+// explainAppsInvalid names why an apps-book change was found Invalid
+// (control.ExplainAppChange on this server's view) and logs it: the reducer
+// itself says only "invalid".
+func (s Service) explainAppsInvalid(view cluster.View, op control.UserOperation) *api.Refusal {
+	why := control.ExplainAppChange(s.Policy, view.State, op)
+	if why == "" {
+		why = "UNKNOWN"
+	}
+	logsub.Warnf(logsub.CD, "app change %s (%s) invalid: reason=%s", op.Change.Action, op.RequestID, why)
+	// The log names the app; the person is told only the check, since the
+	// failing app may be in a tenant this session cannot read.
+	var codes []string
+	for _, word := range strings.Fields(why) {
+		if !strings.Contains(word, "=") {
+			codes = append(codes, word)
+		}
+	}
+	check := strings.Join(codes, " ")
+	r := api.Refusal{Code: api.RefuseAppsInvalid, Reason: "the apps book fails check " + check + "; the server log names the app", Target: &api.RefusalTarget{Book: control.AppsKey}}
+	if !r.Valid() {
+		r.Reason = ""
+	}
+	return &r
+}

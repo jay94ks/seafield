@@ -27,6 +27,7 @@ import (
 //   - "removed": the node deleted the directory (merging turned off, or
 //     "모두 되돌리기") and signed Gone. The record disappears.
 type VolumeImagesReport struct {
+	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation           string
 	Schema              uint8
 	Action              string
@@ -39,25 +40,21 @@ type VolumeImagesReport struct {
 	Signature           []byte
 }
 
+func (VolumeImagesReport) reportType() string { return "volume-images" }
+
 const volumeImagesOperation = "cluster-images"
 
 // maxImagesBytes bounds one store's reservation (1 PiB).
 const maxImagesBytes = 1 << 50
 
 func VolumeImagesReportBytes(r VolumeImagesReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-images-report-1\x00"), raw...)
 }
 
-func volumeImagesReportValue(raw []byte) bool {
-	var q struct{ Operation string }
-	return json.Unmarshal(raw, &q) == nil && q.Operation == volumeImagesOperation
-}
-
-// imageMergeEnabled is the image merging setting of node. The image·build
-// thread's merge-setting book fills it in; until then every node may merge.
-func (p Policy) imageMergeEnabled(s state.State, node string) bool { return true }
+// imageMergeEnabled (image_merge.go) is the image merging setting of node.
 
 // ResolveVolumeImagesReport authenticates the sending node as the store's
 // server before the report is proposed.
@@ -69,6 +66,11 @@ func (p Policy) ResolveVolumeImagesReport(s state.State, caller [32]byte, raw []
 	current, err := p.nodeOwner(s, r.Scope.Images)
 	if err != nil || current != caller {
 		return state.Command{}, access.ErrDenied
+	}
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
 	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(caller[:]), Epoch: r.Epoch, Expected: r.RootRevision, Key: VolumesKey, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
@@ -124,19 +126,7 @@ func (p Policy) reduceVolumeImagesReport(s state.State, cmd state.Command) (map[
 	entry, exists := v.entries[key]
 	switch r.Action {
 	case "ready":
-		if exists || !p.imageMergeEnabled(s, r.Scope.Images) || v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes || len(v.entries) >= maxVolumes {
-			return nil, state.ConditionFailed
-		}
-		for _, other := range v.entries {
-			if scope := other.State.Scope(); scope.ClusterImages() && scope.Images == r.Scope.Images {
-				// One store per server.
-				return nil, state.ConditionFailed
-			}
-			if other.Native.Fixed != nil && !other.State.Deleted() && other.Native.Spec.Node == r.Ready.Spec.Node && other.Native.Fixed.Directory.Overlaps(r.Ready.Fixed.Directory) {
-				return nil, state.ConditionFailed
-			}
-		}
-		if !p.imagesRootAdmits(s, v, r.Ready.Fixed.Root, r.CapacityBytes) {
+		if exists || p.imagesReadyRefusal(s, v, r.Scope, *r.Ready, r.CapacityBytes) != "" {
 			return nil, state.ConditionFailed
 		}
 		core, err := volumes.NewClusterImages(*r.Ready)
@@ -163,17 +153,116 @@ func (p Policy) reduceVolumeImagesReport(s state.State, cmd state.Command) (map[
 	return p.volumeCheckpoint(s, v)
 }
 
+// ClusterImagesReadyRefusal says why a "ready" report for scope with ready
+// would be refused on s (a condition-failed), or "" when it would apply.
+// The node asks it before sending, so a store that cannot be added is
+// named in its log and costs no Raft entry.
+func (p Policy) ClusterImagesReadyRefusal(s state.State, scope volumes.Scope, ready volumes.NativeReady, capacity uint64) string {
+	v, err := p.Volumes(s)
+	if err != nil {
+		return "the volume book cannot be read"
+	}
+	if _, exists := v.entries[volumeKey(scope)]; exists {
+		return "the book already has " + scope.Key()
+	}
+	if ready.Fixed == nil {
+		return "the report has no directory"
+	}
+	if why := p.imagesReadyRefusal(s, v, scope, ready, capacity); why != "" {
+		return why
+	}
+	// The book with the store must still hold together (volumeCheckpoint).
+	core, err := volumes.NewClusterImages(ready)
+	if err != nil {
+		return "the report is not a valid store"
+	}
+	v.entries[volumeKey(scope)] = registeredVolume{Native: ready, State: core, CapacityBytes: capacity}
+	switch {
+	case p.validateVolumeDeletions(v) != nil:
+		return "the volume book's deletions would not hold"
+	case v.validateOriginalStorage(s) != nil:
+		return "the original-storage limit of " + scope.Images + " would not hold the store"
+	case p.validateMoves(v) != nil:
+		return "the volume book's moves would not hold"
+	case !v.copyBudgetsOK():
+		return "the volume copy budgets would not hold"
+	case p.validateArchives(v) != nil:
+		return "the volume book's archives would not hold"
+	}
+	return ""
+}
+
+// imagesReadyRefusal is the reducer's "ready" check, naming the first
+// condition that fails.
+func (p Policy) imagesReadyRefusal(s state.State, v Volumes, scope volumes.Scope, ready volumes.NativeReady, capacity uint64) string {
+	if !p.imageMergeEnabled(s, scope.Images) {
+		return "image merging is off for " + scope.Images
+	}
+	if v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes || len(v.entries) >= maxVolumes {
+		return "the volume book is full"
+	}
+	for key, other := range v.entries {
+		if o := other.State.Scope(); o.ClusterImages() && o.Images == scope.Images {
+			// One store per server.
+			return scope.Images + " already has the image store " + o.Key()
+		}
+		if other.Native.Fixed != nil && !other.State.Deleted() && other.Native.Spec.Node == ready.Spec.Node && other.Native.Fixed.Directory.Overlaps(ready.Fixed.Directory) {
+			return "the store directory " + ready.Fixed.Path + " overlaps volume " + key + " at " + other.Native.Fixed.Path
+		}
+	}
+	return p.imagesRootRefusal(s, v, ready.Fixed.Root, capacity)
+}
+
 // imagesRootAdmits checks that fact is the current open attestation of the
 // node's default root and that the root's limit takes extra more bytes.
 func (p Policy) imagesRootAdmits(s state.State, v Volumes, fact nodestorage.RootFact, extra uint64) bool {
+	return p.imagesRootRefusal(s, v, fact, extra) == ""
+}
+
+func (p Policy) imagesRootRefusal(s state.State, v Volumes, fact nodestorage.RootFact, extra uint64) string {
 	roots, err := p.NodeStorage(s)
 	if err != nil {
-		return false
+		return "the storage roots cannot be read"
 	}
 	ref := fact.Root
+	name := "the storage root " + ref.Node + "/" + ref.ID
 	root, ok := roots.Root(ref.Node, ref.ID)
-	if !ok || root.Reference(p.Cluster) != ref || root.Attestation == nil || root.Closed != nil || root.Draining || !bytes.Equal(nodestorage.RootFactBytes(*root.Attestation), nodestorage.RootFactBytes(fact)) {
-		return false
+	switch {
+	case !ok || root.Reference(p.Cluster) != ref:
+		return name + " is not the one the report names"
+	case root.Attestation == nil || root.Closed != nil || root.Draining:
+		return name + " is not open"
+	case !bytes.Equal(nodestorage.RootFactBytes(*root.Attestation), nodestorage.RootFactBytes(fact)):
+		return "the report carries an old attestation of " + name
 	}
-	return extra == 0 && root.Definition.CapacityBytes == 0 || extra > 0 && rootAdmits(root, v, ref, extra)
+	// A store starts with no reservation (the first merge asks for room), so
+	// a zero reservation fits any open root, limited or not.
+	if extra != 0 && !rootAdmits(root, v, ref, extra) {
+		return name + " has no room left"
+	}
+	return ""
+}
+
+// ClusterImagesStore is one server's cluster image store as its node reads
+// it from the volume book.
+type ClusterImagesStore struct {
+	Scope         volumes.Scope
+	Native        volumes.NativeReady
+	CapacityBytes uint64
+	Revision      uint64
+}
+
+// ClusterImages is node's cluster image store, when it has one.
+func (v Volumes) ClusterImages(node string) (ClusterImagesStore, bool) {
+	for _, e := range v.entries {
+		if scope := e.State.Scope(); scope.ClusterImages() && scope.Images == node {
+			return ClusterImagesStore{Scope: scope, Native: e.Native, CapacityBytes: e.CapacityBytes, Revision: e.State.Revision()}, true
+		}
+	}
+	return ClusterImagesStore{}, false
+}
+
+// ImageMergeEnabled is whether node merges; an unreadable book is off.
+func (p Policy) ImageMergeEnabled(s state.State, node string) bool {
+	return p.imageMergeEnabled(s, node)
 }

@@ -14,22 +14,25 @@ import (
 // is sfcd's (leader/follower/candidate/non-voter/pending). Index and size
 // fields are absent when the server did not report them.
 type raftView struct {
-	Leader             string           `json:"leader"`
-	ObservedBy         string           `json:"observedBy"`
-	Term               uint64           `json:"term"`
-	CommitIndex        uint64           `json:"commitIndex"`
-	AppliedIndex       uint64           `json:"appliedIndex"`
-	ConfigurationIndex uint64           `json:"configurationIndex"`
-	Voters             int              `json:"voters"`
-	Quorum             int              `json:"quorum"`
-	RespondingVoters   int              `json:"respondingVoters"`
-	Stale              bool             `json:"stale"`
-	Servers            []raftServerView `json:"servers"`
-	LastSnapshotIndex  uint64           `json:"lastSnapshotIndex,omitempty"`
-	LastSnapshotAt     int64            `json:"lastSnapshotAt,omitempty"`
-	Elections          []raftElection   `json:"elections"`
-	ElectionsDropped   uint64           `json:"electionsDropped,omitempty"`
-	ObservedAt         int64            `json:"observedAt"`
+	Leader             string `json:"leader"`
+	ObservedBy         string `json:"observedBy"`
+	Term               uint64 `json:"term"`
+	CommitIndex        uint64 `json:"commitIndex"`
+	AppliedIndex       uint64 `json:"appliedIndex"`
+	ConfigurationIndex uint64 `json:"configurationIndex"`
+	Voters             int    `json:"voters"`
+	Quorum             int    `json:"quorum"`
+	RespondingVoters   int    `json:"respondingVoters"`
+	Stale              bool   `json:"stale"`
+	// QuorumHeld is sfcd's majority verdict (api.RaftStatus.QuorumHeld);
+	// on a follower respondingVoters counts only itself and the leader.
+	QuorumHeld        bool             `json:"quorumHeld"`
+	Servers           []raftServerView `json:"servers"`
+	LastSnapshotIndex uint64           `json:"lastSnapshotIndex,omitempty"`
+	LastSnapshotAt    int64            `json:"lastSnapshotAt,omitempty"`
+	Elections         []raftElection   `json:"elections"`
+	ElectionsDropped  uint64           `json:"electionsDropped,omitempty"`
+	ObservedAt        int64            `json:"observedAt"`
 }
 
 type raftServerView struct {
@@ -55,7 +58,7 @@ type raftElection struct {
 
 func newRaftView(st sfc.RaftStatus) raftView {
 	v := raftView{Leader: st.Leader, ObservedBy: st.ObservedBy, Term: st.Term, CommitIndex: st.CommitIndex, AppliedIndex: st.AppliedIndex,
-		ConfigurationIndex: st.ConfigurationIndex, Voters: st.Voters, Quorum: st.Quorum, RespondingVoters: st.RespondingVoters, Stale: st.Stale,
+		ConfigurationIndex: st.ConfigurationIndex, Voters: st.Voters, Quorum: st.Quorum, RespondingVoters: st.RespondingVoters, Stale: st.Stale, QuorumHeld: st.QuorumHeld,
 		Servers: []raftServerView{}, Elections: []raftElection{}, ElectionsDropped: st.ElectionEventsDropped, ObservedAt: int64(st.ObservedAt / 1000)}
 	if st.Local.SnapshotKnown {
 		v.LastSnapshotIndex, v.LastSnapshotAt = st.Local.SnapshotIndex, int64(st.Local.SnapshotAt/1000)

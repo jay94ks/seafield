@@ -131,12 +131,14 @@ func TestRealServerNodeShell(t *testing.T) {
 		return true
 	})
 	defer conn.Close()
-	recv := func() map[string]any {
+	recv := func(seen string) map[string]any {
 		t.Helper()
 		var m map[string]any
 		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 		if err := websocket.JSON.Receive(conn, &m); err != nil {
-			t.Fatalf("recv: %v", err)
+			// The screen so far tells a lost input from a slow shell
+			// when this fails under load.
+			t.Fatalf("recv: %v (screen so far %q)", err, seen)
 		}
 		return m
 	}
@@ -144,7 +146,7 @@ func TestRealServerNodeShell(t *testing.T) {
 		t.Helper()
 		var b strings.Builder
 		for !strings.Contains(b.String(), until) {
-			m := recv()
+			m := recv(b.String())
 			switch m["type"] {
 			case "stdout":
 				var data []byte
@@ -181,7 +183,7 @@ func TestRealServerNodeShell(t *testing.T) {
 	}
 	_ = websocket.JSON.Send(conn, map[string]any{"type": "stdin", "data": []byte("exit 3\r")})
 	for {
-		if m := recv(); m["type"] == "end" {
+		if m := recv(""); m["type"] == "end" {
 			if m["reason"] != "exit" || m["code"] != float64(3) {
 				t.Fatalf("end: %v", m)
 			}

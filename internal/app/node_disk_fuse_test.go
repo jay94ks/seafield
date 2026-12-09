@@ -3,13 +3,16 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/diskfs"
 	"github.com/jay94ks/seafield/internal/nodedisks"
 	"github.com/jay94ks/seafield/internal/observability"
+	"github.com/jay94ks/seafield/internal/storage"
 )
 
 // The diskfs spec comes from the record alone: copies in number order,
@@ -100,5 +103,93 @@ func TestFuseCopyIndex(t *testing.T) {
 	rec := nodedisks.BundleRecord{Members: []nodedisks.BundleMemberRecord{{Copy: 2}, {Copy: 1}, {Copy: 2}, {Copy: 3}}}
 	if fuseCopyIndex(rec, 1) != 0 || fuseCopyIndex(rec, 2) != 1 || fuseCopyIndex(rec, 3) != 2 || fuseCopyIndex(rec, 4) != -1 {
 		t.Fatal("copy index")
+	}
+}
+
+// An unbundled member that was away is cleared only when the same disk
+// (serial, PV UUID) comes back still labelled; other cases drop the entry.
+func TestOrphanPVEntries(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "mounts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pvs := `{"report":[{"pv":[{"pv_name":"/dev/sdc","vg_name":"sfc-t1","pv_uuid":"pv-other"}]}]}`
+	d := &nodeDiskRuntime{db: db, lvm: nodedisks.LVM{Run: func(_ context.Context, args ...string) ([]byte, error) { return []byte(pvs), nil }}}
+	away := orphanPV{Schema: 1, Bundle: "t1", Serial: "S-AWAY", PVUUID: "pv-a", At: 1}
+	formatted := orphanPV{Schema: 1, Bundle: "t1", Serial: "S-B", PVUUID: "pv-b", At: 1}
+	other := orphanPV{Schema: 1, Bundle: "t1", WWN: "naa.c", PVUUID: "pv-c", At: 1}
+	if err := db.Write(map[string][]byte{away.key(): diskJSON(away), formatted.key(): diskJSON(formatted), other.key(): diskJSON(other)}); err != nil {
+		t.Fatal(err)
+	}
+	inv := observability.Devices{Disks: []observability.BlockDisk{
+		{Name: "sdb", Serial: "S-B", Class: "unused", Parts: []observability.BlockPart{{Name: "sdb1", Filesystem: "ext4"}}},
+		{Name: "sdc", WWN: "naa.c", Class: "unused", Parts: []observability.BlockPart{{Name: "sdc", Filesystem: "LVM2_member"}}},
+	}}
+	orphans, err := d.orphanPVs()
+	if err != nil || len(orphans) != 3 {
+		t.Fatal(orphans, err)
+	}
+	d.clearOrphanPVs(context.Background(), orphans, inv)
+	left, err := d.orphanPVs()
+	if err != nil || len(left) != 1 || left[0].Serial != "S-AWAY" {
+		t.Fatal("left", left, err)
+	}
+}
+
+// A recorded disk that came back under another kernel name keeps its
+// record's names current.
+func TestMountRecordFollowsNewName(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "mounts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	d := &nodeDiskRuntime{db: db, warned: map[string]string{}}
+	rec := nodedisks.Record{Schema: 1, UUID: "u-1", Path: "/var/lib/sfc-disks/sdd1", Disk: "sdd", Part: "sdd1", Serial: "S-1", Operation: "o", At: 1}
+	if err := db.Write(map[string][]byte{"mount/u-1": diskJSON(rec)}); err != nil {
+		t.Fatal(err)
+	}
+	inv := observability.Devices{Disks: []observability.BlockDisk{{Name: "sdb", Serial: "S-1", Class: "additional", Parts: []observability.BlockPart{{Name: "sdb1", Filesystem: "ext4", UUID: "u-1", Mounts: []string{rec.Path}}}}}}
+	(&Runtime{}).mountNodeDiskRecords(d, []nodedisks.Record{rec}, inv)
+	got, err := d.records()
+	if err != nil || len(got) != 1 || got[0].Disk != "sdb" || got[0].Part != "sdb1" {
+		t.Fatal("record", got, err)
+	}
+}
+
+// A fuse member whose partition left the inventory reads missing at once.
+func TestFuseMemberGoneFromInventory(t *testing.T) {
+	rec := nodedisks.BundleRecord{Schema: 1, Name: "sfc-test-not-running", Backend: "fuse", Mode: "mirror", ID: "0102030405060708090a0b0c0d0e0f10", Allocation: "grow", Operation: "o", At: 1, Members: []nodedisks.BundleMemberRecord{
+		{Disk: "sdc", Part: "sdc1", UUID: "u-c", Bytes: 100 << 20, Copy: 1, Dir: t.TempDir()},
+		{Disk: "sdd", Part: "sdd1", UUID: "u-d", Bytes: 100 << 20, Copy: 2, Dir: t.TempDir()},
+	}}
+	inv := observability.Devices{Disks: []observability.BlockDisk{{Name: "sdb", Parts: []observability.BlockPart{{Name: "sdb1", UUID: "u-c"}}}, {Name: "sdd", Parts: []observability.BlockPart{{Name: "sdd1", UUID: "other"}}}}}
+	b := fuseBundles([]nodedisks.BundleRecord{rec}, inv)[0]
+	if m := b.Members[0]; m.Disk != "sdb" || m.Part != "sdb1" || m.NameReused {
+		t.Fatalf("renamed member %+v", m)
+	}
+	if m := b.Members[1]; m.State != "missing" || !m.NameReused {
+		t.Fatalf("gone member %+v", m)
+	}
+}
+
+// A fuse bundle record follows its members' current partition names.
+func TestFuseMembersRenamed(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "mounts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	d := &nodeDiskRuntime{db: db}
+	rec := nodedisks.BundleRecord{Schema: 1, Name: "slow", Backend: "fuse", Mode: "mirror", ID: "0102030405060708090a0b0c0d0e0f10", Allocation: "grow", Operation: "o", At: 1, Members: []nodedisks.BundleMemberRecord{
+		{Disk: "sdc", Part: "sdc1", UUID: "u-c", Bytes: 100 << 20, Copy: 1, Dir: "/srv/c/.sfc-disks/slow"},
+		{Disk: "sdd", Part: "sdd1", UUID: "u-d", Bytes: 100 << 20, Copy: 2, Dir: "/srv/d/.sfc-disks/slow"},
+	}}
+	inv := observability.Devices{Disks: []observability.BlockDisk{{Name: "sdb", Parts: []observability.BlockPart{{Name: "sdb1", UUID: "u-d"}}}}}
+	d.renameFuseMembers(&rec, inv)
+	got, err := d.bundles()
+	if err != nil || len(got) != 1 || got[0].Members[1].Disk != "sdb" || got[0].Members[1].Part != "sdb1" || got[0].Members[0].Disk != "sdc" {
+		t.Fatal("renamed", got, err)
 	}
 }

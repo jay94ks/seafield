@@ -60,6 +60,8 @@ func TestContainerSessionActualWirePreservesHalfCloseAndOutputChannels(t *testin
 			spec := containerops.SessionSpec{Kind: "exec", Exec: &containerops.ExecSpec{Argv: []string{"custom-cli"}, Stdin: true}}
 			intent := containerops.SessionIntent{Schema: 1, Request: "wire-original", User: session.User, Session: access.ExactSessionDigest(session), At: time.Now().Unix(), Target: containerops.Target{Cluster: c.Cluster, Owner: node.Public, Binding: [32]byte{1}, Tenant: "tenant", App: "app", Service: "web", Node: "node-a", Instance: "workload/task/tenant/app/web", Generation: 1, Revision: 1, NativeID: "native-original", StartedAt: "2026-01-01T00:00:00Z"}, Spec: spec}
 			intent.Signature = ed25519.Sign(c.Self.Private, containerops.SessionIntentBytes(intent))
+			renewed := session
+			renewed.ID, renewed.ExpiresAt = "s-renewed", session.ExpiresAt+600
 			finished := make(chan error, 2)
 			bindingService := Service{Mesh: server, Self: node, Policy: control.Policy{Cluster: c.Cluster}}
 			if err = server.OnManagement(sfcp.ContainerSession, func(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame) error {
@@ -91,6 +93,15 @@ func TestContainerSessionActualWirePreservesHalfCloseAndOutputChannels(t *testin
 					if err != nil {
 						return err
 					}
+					// The server checks a renew record (here: only its
+					// binding) and the reader never sees it.
+					channel.renewal = func(raw []byte) (access.Session, error) {
+						next, err := schema.Decode[access.Session](raw)
+						if err != nil || !access.RenewalOf(next, session) {
+							return access.Session{}, access.ErrDenied
+						}
+						return next, nil
+					}
 					defer channel.releaseContext()
 					data, err := channel.Receive()
 					if err != nil || data.Kind != "stdin" || string(data.Data) != "input" {
@@ -99,6 +110,9 @@ func TestContainerSessionActualWirePreservesHalfCloseAndOutputChannels(t *testin
 					eof, err := channel.Receive()
 					if err != nil || eof.Kind != "stdin-eof" {
 						return errors.New("stdin EOF missing")
+					}
+					if deadline, _ := channel.Context().Deadline(); channel.Session(session).ID != renewed.ID || deadline.Unix() != renewed.ExpiresAt {
+						return errors.New("renewal did not move the stream to the renewed session")
 					}
 					for _, record := range []containerops.SessionRecord{{Kind: "stdout", Data: []byte("output-after-eof")}, {Kind: "stderr", Data: []byte("separate-error")}, {Kind: "output-eof"}, {Kind: "end"}} {
 						if err = channel.Send(record); err != nil {
@@ -130,6 +144,12 @@ func TestContainerSessionActualWirePreservesHalfCloseAndOutputChannels(t *testin
 			defer channel.Close()
 			if err = channel.Send(containerops.SessionRecord{Kind: "stdin", Data: []byte("input")}); err != nil {
 				t.Fatal(err)
+			}
+			if err = channel.Renew(renewed); err != nil {
+				t.Fatal(err)
+			}
+			if deadline, _ := channel.Context().Deadline(); deadline.Unix() != renewed.ExpiresAt {
+				t.Fatal("client deadline did not follow the renewal", deadline)
 			}
 			if err = channel.Send(containerops.SessionRecord{Kind: "stdin-eof"}); err != nil {
 				t.Fatal(err)

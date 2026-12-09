@@ -56,12 +56,27 @@ type NodeDiagnosticsBundle struct {
 // NodeDiagnosticsOmissions are the codes Omitted may hold.
 var NodeDiagnosticsOmissions = []string{"events-gap", "events-older", "events-unavailable", "profile-goroutine", "profile-cpu"}
 
+// validOmissions accepts the known codes and, so a newer server's bundle
+// still reaches an older reader (devel/design/diagnostics.md C5), any
+// other short lowercase code: a reader shows what it does not know.
 func validOmissions(codes []string, truncated bool) bool {
-	if len(codes) > len(NodeDiagnosticsOmissions) || len(codes) > 0 && !truncated {
+	if len(codes) > 16 || len(codes) > 0 && !truncated {
 		return false
 	}
 	for i, c := range codes {
-		if !slices.Contains(NodeDiagnosticsOmissions, c) || slices.Contains(codes[:i], c) {
+		if !omissionCode(c) || slices.Contains(codes[:i], c) {
+			return false
+		}
+	}
+	return true
+}
+
+func omissionCode(c string) bool {
+	if c == "" || len(c) > 32 {
+		return false
+	}
+	for _, r := range c {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
 			return false
 		}
 	}

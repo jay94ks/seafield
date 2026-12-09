@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -28,6 +29,7 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 		return 0, nil
 	}
 	var observedFloor uint64
+	var failures error
 	keys := map[string]bool{}
 	for key, g := range p.Goals {
 		if g.Ingress != nil && g.Goal.Owner == r.Identity.Public {
@@ -35,7 +37,7 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 		}
 	}
 	for _, key := range r.ingress.Keys() {
-		if !ingressOwnedElsewhere(key) {
+		if !clusterAppIngressKey(key) {
 			keys[key] = true
 		}
 	}
@@ -66,7 +68,11 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 			raw, _ := json.Marshal(control.NativeRequest{Source: deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}})
 			reply, err := r.appCall(r.ctx, "app-native-permit", raw)
 			if err != nil {
-				return 0, fmt.Errorf("ingress %s current native permit: %w", key, err)
+				// A refused permit (a retiring app) holds this key only: the
+				// other keys, and this one's drain once its goal says so, go
+				// on in the same pass.
+				failures = errors.Join(failures, fmt.Errorf("ingress %s current native permit: %w", key, err))
+				continue
 			}
 			permit, err := schema.Decode[control.NativePermit](reply.Data)
 			if err != nil || permit.Kind != "ingress" || permit.Native != native || permit.Source != (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}) || permit.Owner != r.Identity.Public || permit.Spec != ingress.SpecDigest(spec) {
@@ -74,7 +80,12 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 			}
 		}
 		if err = r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, &spec); err != nil {
-			return 0, fmt.Errorf("ingress %s runtime reconcile: %w", key, err)
+			failures = errors.Join(failures, fmt.Errorf("ingress %s runtime reconcile: %w", key, err))
+			// Serving with some backends still to acquire (their path is
+			// not open yet): bind and report what serves, retry the rest.
+			if !errors.Is(err, ingress.ErrBackendsPending) {
+				continue
+			}
 		}
 		if !spec.Lifecycle.Drain {
 			if err = r.ingress.BindNative(key, o.Generation, native); err != nil {
@@ -98,6 +109,11 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 				continue
 			}
 			backends, drained := ingressReplicaFacts(g.Goal, e, observed)
+			// A Task whose new step is not applied yet still serves; it is
+			// reported once this execution has its result (E4 install test
+			// 2026-12-07: naming it was refused, the refusal stopped the
+			// pass, and the Task never moved).
+			backends = slices.DeleteFunc(backends, func(ref deployment.ObjectRef) bool { return !e.IngressBackendCurrent(ref) })
 			if r.freshAppEvidence(stage, native, observed.Started, observed.Ready) && slices.Equal(stage.Observation.IngressBackends, backends) && slices.Equal(stage.Observation.IngressDrained, drained) {
 				continue
 			}
@@ -112,13 +128,16 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 			observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
 			index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", key, &observation))
 			if err != nil {
-				return 0, err
+				// A refused report holds this listener only: the other
+				// keys, and the Tasks it waits for, go on in the same pass.
+				failures = errors.Join(failures, err)
+				break
 			}
 			observedFloor = max(observedFloor, index)
 			break
 		}
 	}
-	return observedFloor, nil
+	return observedFloor, failures
 }
 
 // The runtime includes fixed and followed service backends. These optional
@@ -147,26 +166,33 @@ func ingressReplicaFacts(goal deployment.GoalCommand, execution deployment.Execu
 }
 
 func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.BackendSpec) (string, uint64, bool, error) {
-	if strings.HasPrefix(b.Task, deployment.ClusterAppPrefix) || strings.HasPrefix(b.Task, registryIngressTask) {
-		// A remote registry owner is reached over sfc-system like a
-		// cluster app on another server.
+	if strings.HasPrefix(b.Task, deployment.ClusterAppPrefix) {
 		return d.clusterAppDependency(ctx, b)
 	}
 	v, err := d.r.Engine().Read(ctx, false)
 	if err != nil {
 		return "", 0, false, err
 	}
-	p, err := d.r.controlPolicy.ProjectResources(v.State)
+	p, err := d.r.controlPolicy.ReadProjection(v.State) // read-only below
 	if err != nil {
 		return "", 0, false, err
 	}
-	g, ok := p.Goals[b.Task]
-	if !ok || g.Goal.Kind != "task" || v.State.Object(b.Task).Generation != b.Generation {
-		return "", 0, false, deployment.ErrInputs
+	projected, ok := p.Goals[b.Task]
+	if !ok || projected.Goal.Kind != "task" {
+		return "", 0, false, fmt.Errorf("%w: backend Task goal missing", deployment.ErrInputs)
 	}
+	goal, original := projected.Goal, false
+	if committed := v.State.Object(b.Task).Generation; committed != b.Generation {
+		// A surge original still serving next to its new generation: its
+		// own goal (addresses, dependencies) is the stage's Previous.
+		if goal, original = d.surgeOriginalGoal(v, projected.Goal, b); !original {
+			return "", 0, false, fmt.Errorf("%w: backend generation %d is neither the committed %d nor its serving surge original", deployment.ErrInputs, b.Generation, committed)
+		}
+	}
+	g := struct{ Goal deployment.GoalCommand }{goal}
 	var service deployment.ComposeService
 	if json.Unmarshal(g.Goal.Config, &service) != nil {
-		return "", 0, false, deployment.ErrInputs
+		return "", 0, false, fmt.Errorf("%w: backend Task service config", deployment.ErrInputs)
 	}
 	for alias, a := range service.Networks {
 		if b.Address.String() != a.IPv4 && b.Address.String() != a.IPv6 {
@@ -175,15 +201,19 @@ func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.Ba
 		refKey := deployment.ResourceKey("network-ref", g.Goal.Tenant, g.Goal.App, alias+"/"+g.Goal.Node)
 		if reference, exists := p.Goals[refKey]; exists {
 			var ref deployment.NetworkReference
-			if json.Unmarshal(reference.Goal.Config, &ref) != nil || !slices.Contains(g.Goal.Dependencies, deployment.ObjectRef{Key: refKey, Revision: v.State.Object(refKey).Revision, Generation: v.State.Object(refKey).Generation}) {
-				return "", 0, false, deployment.ErrInputs
+			current := deployment.ObjectRef{Key: refKey, Revision: v.State.Object(refKey).Revision, Generation: v.State.Object(refKey).Generation}
+			// The original was bound to the reference it started with; the
+			// reference may have moved on since (its own revision only).
+			depends := slices.Contains(g.Goal.Dependencies, current) || original && slices.ContainsFunc(g.Goal.Dependencies, func(r deployment.ObjectRef) bool { return r.Key == refKey })
+			if json.Unmarshal(reference.Goal.Config, &ref) != nil || !depends {
+				return "", 0, false, fmt.Errorf("%w: Task generation %d does not depend on the current %s (generation %d revision %d)", deployment.ErrInputs, b.Generation, refKey, current.Generation, current.Revision)
 			}
 			name := ref.Namespace()
 			if b.Network != name {
 				continue
 			}
 			if _, err := deployment.ReferenceBridge(d.r.controlPolicy.Cluster, ref, v.State.Objects("")); err != nil {
-				return "", 0, false, err
+				return "", 0, false, fmt.Errorf("reference %s source: %w", refKey, err)
 			}
 			if d.r.acceptsResourceOwner(ctx, g.Goal.Node, g.Goal.Owner) {
 				return ref.Source.Key, ref.Source.Generation, true, nil
@@ -193,7 +223,7 @@ func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.Ba
 					return key, v.State.Object(key).Generation, false, nil
 				}
 			}
-			return "", 0, false, deployment.ErrInputs
+			return "", 0, false, fmt.Errorf("%w: no undrained TUN source of network %s on this server", deployment.ErrInputs, b.Network)
 		}
 		if b.Network != g.Goal.Tenant+"/"+g.Goal.App+"/"+alias {
 			continue
@@ -201,8 +231,9 @@ func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.Ba
 		key := deployment.ResourceKey("bridge", g.Goal.Tenant, g.Goal.App, alias+"/"+g.Goal.Node)
 		if d.r.acceptsResourceOwner(ctx, g.Goal.Node, g.Goal.Owner) {
 			o := v.State.Object(key)
-			if !o.Present || !slices.Contains(g.Goal.Dependencies, deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}) {
-				return "", 0, false, deployment.ErrInputs
+			depends := slices.Contains(g.Goal.Dependencies, deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}) || original && slices.ContainsFunc(g.Goal.Dependencies, func(r deployment.ObjectRef) bool { return r.Key == key && r.Generation == o.Generation })
+			if !o.Present || !depends {
+				return "", 0, false, fmt.Errorf("%w: Task generation %d does not depend on the current %s (generation %d revision %d)", deployment.ErrInputs, b.Generation, key, o.Generation, o.Revision)
 			}
 			return key, o.Generation, true, nil
 		}
@@ -212,7 +243,29 @@ func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.Ba
 			}
 		}
 	}
-	return "", 0, false, deployment.ErrInputs
+	return "", 0, false, fmt.Errorf("%w: backend address %s is on none of the Task's networks as %s", deployment.ErrInputs, b.Address, b.Network)
+}
+
+// surgeOriginalGoal is the goal of the surge original that b names, when
+// the app's execution still serves it (IngressBackendCommand).
+func (d ingressDependencies) surgeOriginalGoal(v cluster.View, current deployment.GoalCommand, b ingress.BackendSpec) (deployment.GoalCommand, bool) {
+	apps, err := d.r.controlPolicy.Apps(v.State)
+	if err != nil {
+		return deployment.GoalCommand{}, false
+	}
+	e, ok := apps.Execution(current.Tenant, current.App)
+	if !ok {
+		return deployment.GoalCommand{}, false
+	}
+	command, ok := e.IngressBackendCommand(deployment.ObjectRef{Key: b.Task, Generation: b.Generation, Revision: b.Revision})
+	if !ok || command.Key != b.Task {
+		return deployment.GoalCommand{}, false
+	}
+	var goal deployment.GoalCommand
+	if json.Unmarshal([]byte(command.Value), &goal) != nil || goal.Kind != "task" || goal.Tenant != current.Tenant || goal.App != current.App || goal.Node != current.Node || goal.Owner != current.Owner || goal.Cluster != current.Cluster {
+		return deployment.GoalCommand{}, false
+	}
+	return goal, true
 }
 
 // Select the exact committed dependency's local journal. The current Ingress
@@ -223,7 +276,7 @@ func (d ingressDependencies) dependencyOwner(ctx context.Context, key string, ge
 	if err != nil || !v.State.Object(key).Present || v.State.Object(key).Generation != generation {
 		return nil, deployment.ErrInputs
 	}
-	p, err := d.r.controlPolicy.ProjectResources(v.State)
+	p, err := d.r.controlPolicy.ReadProjection(v.State) // read-only below
 	if err != nil {
 		return nil, err
 	}

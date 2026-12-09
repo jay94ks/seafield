@@ -65,8 +65,9 @@ type Trust struct{ keys []ed25519.PublicKey }
 // public keys. The official release key goes here; its private half signs
 // release manifests and never enters this repository.
 var releaseKeys = []string{
-	// Official release key (Jay 2026-11-27, X16). The private half is the
-	// public repository's SFC_RELEASE_KEY Actions secret.
+	// Official release key (Jay 2026-11-27, X16; kept by Jay's decision
+	// 2026-12-08). The private half is the public repository's
+	// SFC_RELEASE_KEY Actions secret.
 	"74217e280459642c3d18ff6bc66e1f09a04797681cbf4c39131bd6b1df55aa7c",
 }
 

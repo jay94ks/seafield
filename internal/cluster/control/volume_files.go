@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -28,7 +29,10 @@ func isVolumeFileAction(action string) bool {
 	return action == "volume-file-put" || action == "volume-file-get" || action == "volume-file-list" || action == "volume-file-delete"
 }
 func (q VolumeFileChange) Valid(method string) bool {
-	if !isVolumeFileAction(method) || q.Scope.Registry != "" || q.Scope.Generation == 0 || !access.ValidVolumeFilePath(q.Path, method == "volume-file-list") {
+	if !isVolumeFileAction(method) || q.Scope.Registry != "" || q.Scope.Generation == 0 {
+		return false
+	}
+	if method == "volume-file-list" && !access.ValidVolumeFileListPath(q.Path) || method != "volume-file-list" && !access.ValidVolumeFilePath(q.Path, false) {
 		return false
 	}
 	if method == "volume-file-put" {
@@ -40,7 +44,7 @@ func (q VolumeFileChange) Valid(method string) bool {
 	if method == "volume-file-get" {
 		return q.MaxBytes > 0 && q.MaxBytes <= volumes.MaxFileBytes && q.After == ""
 	}
-	return q.MaxBytes == 0 && (method == "volume-file-list" && strings.HasSuffix(q.Path, "/") && (q.After == "" || access.ValidVolumeFilePath(q.After, false) && strings.HasPrefix(q.After, q.Path)) || method == "volume-file-delete" && q.After == "")
+	return q.MaxBytes == 0 && (method == "volume-file-list" && (q.Path == "" || strings.HasSuffix(q.Path, "/")) && (q.After == "" || access.ValidVolumeFilePath(q.After, false) && strings.HasPrefix(q.After, q.Path)) || method == "volume-file-delete" && q.After == "")
 }
 
 type VolumeFileJob struct {
@@ -121,10 +125,10 @@ func (p Policy) reduceVolumeFile(s state.State, c access.Catalog, v Volumes, op 
 	}
 	id := VolumeFileID(op)
 	if _, exists := v.files[id]; exists {
-		return nil, state.ConditionFailed
+		return state.Refuse("a file job of that ID exists")
 	}
 	if len(v.files) >= 256 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume has too many file jobs")
 	}
 	e, ok := v.entries[volumeKey(q.Scope)]
 	if !ok || e.State.Scope() != q.Scope || e.State.Revision() != op.Change.Expected || e.State.Deleted() {
@@ -145,14 +149,14 @@ func (p Policy) reduceVolumeFile(s state.State, c access.Catalog, v Volumes, op 
 		}
 		ref := e.Native.Fixed.Root.Root
 		root, exists := roots.Root(ref.Node, ref.ID)
-		if !exists || root.Reference(p.Cluster) != ref || root.Draining || root.Closed != nil || root.Attestation == nil || !slices.Contains(root.Definition.Tenants, q.Scope.Tenant) {
+		if !exists || root.Reference(p.Cluster) != ref || root.Draining || root.Closed != nil || root.Attestation == nil || !root.Definition.Allows(q.Scope.Tenant) {
 			return nil, state.Forbidden
 		}
 	}
 	var consumer volumes.Consumer
 	e.State, consumer, err = e.State.AcquireFile(c, op.Session, p.Issuer(op.Session.Issuer), op.At, op.Change.Expected, id, 1, q.Path, op.Change.Action)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the volume cannot be acquired for the file", err)
 	}
 	e.Grants = append(e.Grants, volumeGrant{consumer, op.Session.User})
 	v.entries[volumeKey(q.Scope)] = e
@@ -191,7 +195,46 @@ func (p Policy) VolumeFileWork(s state.State, caller [32]byte, session access.Se
 	return j, nil
 }
 
+// ErrVolumeFileChanged is access.ErrDenied when a file job the session may
+// use no longer matches its volume: the volume was replaced or moved, or the
+// job's consumer is no longer active on it.
+var ErrVolumeFileChanged = fmt.Errorf("volume changed since the file job was planned: %w", access.ErrDenied)
+
+// VolumeFileExplain says why file job id cannot run for session now, for
+// a refusal reason: nil when nothing explains it, access.ErrDenied when the
+// session may not learn (the job is missing or not its own, or the file is
+// not allowed), ErrVolumeFileChanged, or ErrVolumeOwnerNotReady when the
+// server that holds the volume is not a current work member.
+func (p Policy) VolumeFileExplain(s state.State, session access.Session, id string, at int64) error {
+	p, err := p.Current(s)
+	if err != nil {
+		return access.ErrDenied
+	}
+	v, err := p.Volumes(s)
+	if err != nil {
+		return access.ErrDenied
+	}
+	j, ok := v.files[id]
+	if !ok || session.User != j.Origin.Session.User {
+		return access.ErrDenied
+	}
+	c, err := p.Catalog(s)
+	q := j.Request
+	if err != nil || c.AuthorizeVolumeFile(session, p.Cluster, p.Issuer(session.Issuer), at, q.Scope.Tenant, q.Scope.App, q.Scope.ID, q.Path, j.Method, j.Native.Owner.Node) != nil {
+		return access.ErrDenied
+	}
+	e, ok := v.entries[volumeKey(q.Scope)]
+	if !ok || !sameVolumeNative(e.Native, j.Native) || j.Phase == "Reserved" && e.State.CheckActivation(j.Consumer) != nil {
+		return ErrVolumeFileChanged
+	}
+	if _, err = p.workNodeOwner(s, j.Native.Owner.Node); err != nil {
+		return ErrVolumeOwnerNotReady
+	}
+	return nil
+}
+
 type VolumeFileReport struct {
+	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema              uint8
 	Operation, ID, Code string
 	Epoch, RootRevision uint64
@@ -201,14 +244,13 @@ type VolumeFileReport struct {
 	Signature           []byte
 }
 
+func (VolumeFileReport) reportType() string { return "volume-file" }
+
 func VolumeFileReportBytes(r VolumeFileReport) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-file-report-1\x00"), raw...)
-}
-func volumeFileReportValue(raw []byte) bool {
-	var h struct{ Operation string }
-	return json.Unmarshal(raw, &h) == nil && h.Operation == "file"
 }
 func (p Policy) volumeFileReport(s state.State, cmd state.Command) (VolumeFileReport, error) {
 	var r VolumeFileReport
@@ -238,6 +280,11 @@ func (p Policy) ResolveVolumeFileReport(s state.State, caller [32]byte, raw []by
 	if err != nil {
 		return state.Command{}, err
 	}
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
+	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(caller[:]), Epoch: r.Epoch, Expected: r.RootRevision, Key: VolumesKey, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = p.volumeFileReport(s, cmd)
@@ -254,12 +301,12 @@ func (p Policy) reduceVolumeFileReport(s state.State, cmd state.Command) (map[st
 	}
 	j := v.files[r.ID]
 	if j.Phase != "Reserved" {
-		return nil, state.ConditionFailed
+		return state.Refuse("the file job is not reserved")
 	}
 	e := v.entries[volumeKey(j.Request.Scope)]
 	e.State, err = e.State.Release(r.Gone)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the file consumer cannot be released", err)
 	}
 	e.Grants = slices.DeleteFunc(e.Grants, func(g volumeGrant) bool { return g.Consumer == j.Consumer })
 	v.entries[volumeKey(j.Request.Scope)] = e

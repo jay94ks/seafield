@@ -53,7 +53,7 @@ func TestStorageWindowPinsRuntimeNodeIntentUntilOriginalClosure(t *testing.T) {
 	if json.Unmarshal(original.Origin, &operation) != nil {
 		t.Fatal("original signed node request")
 	}
-	command, err := operation.Command()
+	command, err := operation.SignedCommand()
 	if err != nil || !f.s.ModuleExpired(command) {
 		t.Fatal("old original request became replayable", err)
 	}
@@ -106,7 +106,7 @@ func TestStorageWindowRejectsUnsettledMembershipAndUnknownNamespaces(t *testing.
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{97}, 32))
 	var key [32]byte
 	copy(key[:], private.Public().(ed25519.PublicKey))
-	p := Policy{Cluster: [32]byte{9}, BootstrapKey: key, TrustRoot: key, Genesis: config.Peer{ID: "source", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:7443", Voter: true}}
+	p := Policy{Cluster: [32]byte{9}, BootstrapKey: key, TrustRoot: key, Genesis: config.Peer{ID: "source", Name: "source", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:7443", Voter: true}}
 	s, _ := state.New("legacy-admin")
 	catalog, _ := access.New(key)
 	catalog, err := catalog.Enroll(key, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: key, Enabled: true}}})
@@ -129,13 +129,13 @@ func TestStorageWindowRejectsUnsettledMembershipAndUnknownNamespaces(t *testing.
 	payload, _ := json.Marshal(LedgerWindow{NextEpoch: 2})
 	op := UserOperation{Schema: 1, Session: session, At: 2, Epoch: 1, RequestID: "rotate", Change: Change{Schema: 1, Principal: "admin", Action: "rotate-ledger", Expected: 1, Payload: payload}}
 	op.Signature = ed25519.Sign(private, OperationBytes(op))
-	cmd, _ := op.Command()
+	cmd, _ := op.SignedCommand()
 	if !p.storageQuiescent(s) {
 		t.Fatal("blank settled catalog cannot rotate")
 	}
 	d, _ := p.Members(s)
 	foreign := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{98}, 32))
-	d, err = d.Invite(config.Peer{ID: "target", Key: hex.EncodeToString(foreign.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:7444"}, "join-target", nil)
+	d, err = d.Invite(config.Peer{ID: "target", Name: "target", Key: hex.EncodeToString(foreign.Public().(ed25519.PublicKey)), Endpoint: "127.0.0.1:7444"}, "join-target", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestStorageWindowRejectsUnsettledMembershipAndUnknownNamespaces(t *testing.
 	}
 	op.Change.Action = "put-user"
 	op.Signature = ed25519.Sign(private, OperationBytes(op))
-	wrong, _ := op.Command()
+	wrong, _ := op.SignedCommand()
 	wrong.Kind, wrong.Key = state.ModuleWindow, StorageKey
 	if _, code := p.Reduce(s, wrong); code == state.Applied {
 		t.Fatal("forged command kind changed window")

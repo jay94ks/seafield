@@ -50,8 +50,8 @@ func TestVolumeCreateReservationCompetesWithRawRestoreAndPublishesExactReady(t *
 	if _, ok := f.view().Native("tenant", "app", "created"); ok || f.view().restoreTargetAvailable(q.Scope) {
 		t.Fatal("pending create exposed as usable or restore target")
 	}
-	f.apply("duplicate", "begin-volume-create", 0, q, state.ConditionFailed)
-	f.apply("raw-bypass", "create-volume", 0, volumeFact(t, q.Scope, "node-a", f.node), state.ConditionFailed)
+	f.apply("duplicate", "begin-volume-create", 0, q, state.NotMet)
+	f.apply("raw-bypass", "create-volume", 0, volumeFact(t, q.Scope, "node-a", f.node), state.NotMet)
 	bad := q
 	bad.Scope.ID = "hard"
 	bad.QuotaMode = "hard"
@@ -103,7 +103,7 @@ func TestVolumeCreateCancelFencesLateReadyAndKeepsGenerationFloor(t *testing.T) 
 	if f.view().volumeReservations() != 1 || !f.view().Quiescent() {
 		t.Fatal("cancel released no reservation or left work active")
 	}
-	f.apply("reused-generation", "begin-volume-create", 0, q, state.ConditionFailed)
+	f.apply("reused-generation", "begin-volume-create", 0, q, state.NotMet)
 	q.Scope.Generation++
 	f.apply("explicit-next-generation", "begin-volume-create", 0, q, state.Applied)
 }

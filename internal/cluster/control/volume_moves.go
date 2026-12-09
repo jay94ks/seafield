@@ -229,7 +229,7 @@ func (p Policy) reduceVolumeMove(s state.State, c access.Catalog, v Volumes, op 
 		}
 		next, err := e.State.CommitOwner(c, op.Change.Principal, j.Binding.ID, op.Change.Expected, q.OwnerRevision)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the owner cannot commit", err)
 		}
 		e.State, e.Native, e.CapacityBytes = next, q.Target, j.CapacityBytes
 		v.entries[volumeKey(q.Selection.Scope)] = e
@@ -247,7 +247,7 @@ func (p Policy) reduceVolumeMove(s state.State, c access.Catalog, v Volumes, op 
 		}
 		next, err := e.State.Cancel(c, op.Change.Principal, j.Binding.ID, op.Change.Expected)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return refuseErr("the move cannot cancel", err)
 		}
 		e.State = next
 		v.entries[volumeKey(q.Scope)] = e
@@ -268,18 +268,18 @@ func (p Policy) beginVolumeMoveJob(s state.State, c access.Catalog, v Volumes, o
 		return nil, state.ConditionFailed
 	}
 	if _, exists := v.moves[moveKey(VolumeMoveSelection{q.Scope, q.ID})]; exists {
-		return nil, state.ConditionFailed
+		return state.Refuse("a move of that ID exists")
 	}
 	if q.App != nil {
 		for _, prior := range v.Moves() {
 			_, move, ok := v.Move(prior.Selection())
 			if ok && movePending(move) && prior.App != nil && prior.Binding.Scope.Tenant == q.Scope.Tenant && prior.Binding.Scope.App == q.Scope.App && !sameDrainGroupOrigin(prior.Origin, op, q.Scope.Tenant, q.Scope.App, prior.Binding.Scope.Tenant, prior.Binding.Scope.App) {
-				return nil, state.ConditionFailed
+				return state.Refuse("another move of the app's drain group is pending")
 			}
 		}
 	}
 	if q.Target.UID != e.Native.Spec.UID || q.Target.GID != e.Native.Spec.GID || q.Target.Mode != e.Native.Spec.Mode {
-		return nil, state.ConditionFailed
+		return state.Refuse("the target's UID, GID or mode is not the volume's")
 	}
 	if err := p.validateMoveAppStart(s, c, op, q); err != nil {
 		return nil, state.Forbidden
@@ -291,7 +291,7 @@ func (p Policy) beginVolumeMoveJob(s state.State, c access.Catalog, v Volumes, o
 		// A pending backup must not be made invalid by freezing its activation.
 		// The original writer may remain while the app controller retires it.
 		if !held.Writable {
-			return nil, state.ConditionFailed
+			return state.Refuse("a read-only consumer still holds the volume")
 		}
 	}
 	for _, owner := range []volumes.Owner{e.Native.Owner, {Node: q.Target.Node, Key: q.Target.NodeKey}} {
@@ -302,11 +302,11 @@ func (p Policy) beginVolumeMoveJob(s state.State, c access.Catalog, v Volumes, o
 	}
 	target, err := restoreTargetOwner(q.Target)
 	if err != nil || !v.admitOriginal(q.Scope.Tenant, q.Target.Node, q.Target.NodeKey, q.CapacityBytes) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the target owner is not valid or its capacity is not admitted")
 	}
 	e.State, err = e.State.Prepare(c, op.Change.Principal, expected, q.OwnerRevision, q.ID, target, q.Compatibility, q.MaxBytes)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return refuseErr("the move cannot be prepared", err)
 	}
 	m, _ := e.State.Move(q.ID)
 	j := VolumeMove{Schema: 1, App: q.App, Binding: m.Binding, Source: e.Native, Target: q.Target, MaxEntries: q.MaxEntries, CapacityBytes: q.CapacityBytes, SourceCapacity: e.CapacityBytes, ExpiresAt: q.ExpiresAt, Origin: op}

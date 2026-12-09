@@ -95,6 +95,20 @@ func (s *Server) handleRevokeInvite(w http.ResponseWriter, r *http.Request, ws *
 	})
 }
 
+// firstCardDue: the account never had a key, a password or a card, so its
+// first key or password comes with a first recovery card.
+func firstCardDue(u sfc.PublicUser) bool {
+	if u.PrimarySeen || u.AutomationOnly {
+		return false
+	}
+	for _, c := range u.Credentials {
+		if c.Method == access.PrivateKey || c.Method == access.Password || c.Method == access.RecoveryCard {
+			return false
+		}
+	}
+	return true
+}
+
 // enabledInvite is the ID of the account's enabled invitation, if any.
 func enabledInvite[C access.Credential | access.PublicCredential](cs []C) string {
 	for _, x := range cs {
@@ -126,6 +140,32 @@ type inviteState struct {
 type userRow struct {
 	publicUserView
 	Invite *inviteState `json:"invite,omitempty"`
+	// LoginState: disabled (the account is off), active (an enabled
+	// credential other than an invitation), invited (only an enabled
+	// invitation) or no-login (nothing enabled: e.g. its invitation was
+	// revoked before it was used).
+	LoginState string `json:"loginState"`
+}
+
+func loginStateOf(enabled bool, cs []access.PublicCredential) string {
+	if !enabled {
+		return "disabled"
+	}
+	invited := false
+	for _, c := range cs {
+		if !c.Enabled {
+			continue
+		}
+		if _, ok := sfc.InviteExpiry(c.ID); ok && c.OneTime && c.Method == access.Token {
+			invited = true
+			continue
+		}
+		return "active"
+	}
+	if invited {
+		return "invited"
+	}
+	return "no-login"
 }
 
 func inviteOf(cs []access.PublicCredential, now time.Time) *inviteState {
@@ -214,17 +254,29 @@ func (s *Server) handleInviteOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := &pendingLogin{method: "invite", username: u.Username, conn: conn, accountRevision: u.Revision, user: u.ID}
-	s.sessions.addPendingFor(p, inviteSessionTTL)
-	keep = true
-	s.log.Info("invite opened", "user", u.Username)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ticket":          p.id,
+	out := map[string]any{
 		"userId":          u.ID,
 		"username":        u.Username,
 		"accountRevision": u.Revision,
 		"clusterId":       hex.EncodeToString(who.Session.Cluster[:]),
-		"expiresAt":       rfc3339(p.deadline),
-	})
+	}
+	// The account's first key comes with its first recovery card: the
+	// values go in this reply only, the card's line waits for finish.
+	if firstCardDue(u) {
+		card, err := conn.RecoveryCardNew(ctx, u.ID)
+		if err == nil {
+			out["card"] = cardView(&card.Card)
+			p.card = &card.Credential
+		} else if !deniedErr(err) {
+			s.log.Warn("invite recovery card", "user", u.Username, "err", err)
+		}
+		card.Card.Destroy()
+	}
+	s.sessions.addPendingFor(p, inviteSessionTTL)
+	keep = true
+	s.log.Info("invite opened", "user", u.Username)
+	out["ticket"], out["expiresAt"] = p.id, rfc3339(p.deadline)
+	writeJSON(w, http.StatusOK, out)
 }
 
 type inviteFinishReq struct {
@@ -263,6 +315,7 @@ func (s *Server) handleInviteFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.conn.Close()
 	add := access.CredentialAddition{User: p.user, Credential: access.CredentialKey{ID: req.Credential.ID, Method: access.PrivateKey, PublicKey: [32]byte(pub)}, Label: req.Label, Challenge: [32]byte(challenge), Proof: proof}
+	add.RecoveryCard = p.card
 	ctx, cancel := s.callCtx(r)
 	defer cancel()
 	raw, _ := json.Marshal(add)

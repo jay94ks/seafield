@@ -28,6 +28,9 @@ type ComposeService struct {
 	WorkingDir string                   `yaml:"working_dir,omitempty" json:",omitempty"`
 	TTY        bool                     `yaml:"tty,omitempty" json:",omitempty"`
 	StdinOpen  bool                     `yaml:"stdin_open,omitempty" json:",omitempty"`
+	// Init runs the engine's init (tini) as PID 1, which reaps zombie
+	// processes and forwards signals.
+	Init bool `yaml:"init,omitempty" json:",omitempty"`
 	// Internal accepted selection. Raw app input cannot specify source facts.
 	LifecycleSources *checker.Selection   `yaml:"-" json:",omitempty"`
 	LifecycleProgram *checker.TaskProgram `yaml:"-" json:",omitempty"`
@@ -289,16 +292,29 @@ type IngressDeclaration struct {
 		HealthPath string `yaml:"health_path"`
 	} `yaml:"backend"`
 }
+
+// IngressRouteDeclaration is one x-sfc.ingress line: an address (Host,
+// Ports, Path), its target (Service, Port, Network, HealthPath) and the
+// settings of that one slot (Weight is the entry weight when two lines share
+// an address; Balance is the slot's Rotation; Limits its request limits).
+// Node and Gateway are its Placement (design: ingress-mappable-slots.md,
+// app.yaml 모양). ID is only the old spec path's route name (route-N by
+// place, IngressRoutes); the file has no id key.
 type IngressRouteDeclaration struct {
-	ID         string           `yaml:"id,omitempty"`
-	Host       string           `yaml:"host"`
-	Prefix     string           `yaml:"prefix,omitempty"`
-	Service    string           `yaml:"service"`
-	Network    string           `yaml:"network,omitempty"`
-	Port       uint16           `yaml:"port,omitempty"`
-	HealthPath string           `yaml:"health_path,omitempty"`
-	Gateway    string           `yaml:"gateway,omitempty"`
-	Balance    *ingress.Balance `yaml:"balance,omitempty"`
+	ID         string               `yaml:"-" json:",omitempty"`
+	Host       string               `yaml:"host"`
+	Path       string               `yaml:"path,omitempty" json:",omitempty"`
+	Ports      []uint16             `yaml:"ports,omitempty" json:",omitempty"`
+	Aliases    []string             `yaml:"aliases,omitempty" json:",omitempty"`
+	Service    string               `yaml:"service"`
+	Network    string               `yaml:"network,omitempty"`
+	Port       uint16               `yaml:"port,omitempty"`
+	HealthPath string               `yaml:"health_path,omitempty"`
+	Node       string               `yaml:"node,omitempty" json:",omitempty"`
+	Gateway    string               `yaml:"gateway,omitempty"`
+	Weight     uint32               `yaml:"weight,omitempty" json:",omitempty"`
+	Balance    *ingress.Balance     `yaml:"balance,omitempty"`
+	Limits     *ingress.RouteLimits `yaml:"limits,omitempty" json:",omitempty"`
 }
 
 // IngressRuntime is explicit per-application demand; node/tenant limits are

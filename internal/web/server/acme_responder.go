@@ -30,6 +30,18 @@ type acmeResponderState struct {
 	mu    sync.Mutex
 	done  bool
 	tried time.Time
+	err   string // why the last attempt did not set it
+}
+
+// acmeResponderPending: an advertised address is not in the cluster
+// setting yet, so watch rounds must run (even with incident response off).
+func (s *Server) acmeResponderPending() bool {
+	if _, ok := certstore.NormalizeResponder(s.opt.ACMEAdvertise); !ok {
+		return false
+	}
+	s.acmeResponder.mu.Lock()
+	defer s.acmeResponder.mu.Unlock()
+	return !s.acmeResponder.done
 }
 
 // acmeResponderSync makes the cluster setting equal to the advertised
@@ -72,21 +84,33 @@ func (s *Server) acmeResponderSync(ctx context.Context, ws *webSession) {
 		if _, err := s.sendStored(ctx, c, o, ch, who.RootFor(sfc.ActionSetACMEResponder)); err != nil {
 			return err
 		}
-		if o.State == store.OpApplied {
-			st.mu.Lock()
-			st.done = true
-			st.mu.Unlock()
+		st.mu.Lock()
+		st.done = o.State == store.OpApplied
+		st.err = ""
+		if !st.done {
+			st.err = "op " + o.ID + " " + string(o.State)
+			if o.ErrorCode != "" {
+				st.err += ": " + o.ErrorCode
+			}
 		}
+		st.mu.Unlock()
 		return nil
 	})
 	if err != nil {
+		st.mu.Lock()
+		st.err = err.Error()
+		st.mu.Unlock()
 		s.log.Warn("acme responder: set", "err", err)
+	} else if st.err != "" {
+		s.log.Warn("acme responder: set", "err", st.err)
 	}
 }
 
-// GET /acme/responder → {address?, setAt?, setBy?, listening, advertised?}.
-// address is the cluster setting; listening says this daemon serves the
-// responder; advertised is the address it fills in.
+// GET /acme/responder → {address?, setAt?, setBy?, listening, advertised?,
+// filling?{triedAt?, error?}}. address is the cluster setting; listening
+// says this daemon serves the responder; advertised is the address it
+// fills in; filling is there while advertised is not set yet (the watch
+// rounds try once a minute as the automation account).
 func (s *Server) handleACMEResponder(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	if !s.requireAdmin(w, r, ws) {
 		return
@@ -105,6 +129,19 @@ func (s *Server) handleACMEResponder(w http.ResponseWriter, r *http.Request, ws 
 	out := map[string]any{"listening": s.opt.ACMEHTTP01}
 	if a, ok := certstore.NormalizeResponder(s.opt.ACMEAdvertise); ok {
 		out["advertised"] = a
+		if page.ACMEResponder == nil || page.ACMEResponder.Address != a {
+			st := &s.acmeResponder
+			st.mu.Lock()
+			fill := map[string]any{}
+			if !st.tried.IsZero() {
+				fill["triedAt"] = rfc3339(st.tried)
+			}
+			if st.err != "" {
+				fill["error"] = st.err
+			}
+			st.mu.Unlock()
+			out["filling"] = fill
+		}
 	}
 	if r := page.ACMEResponder; r != nil {
 		out["address"], out["setBy"], out["setAt"] = r.Address, r.SetBy, time.Unix(r.SetAt, 0).UTC().Format(time.RFC3339)

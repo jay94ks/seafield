@@ -9,8 +9,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-
-	"github.com/jay94ks/seafield/internal/sealed"
 )
 
 // BuiltinInfo separates builtin Secret keys from certificate and credential
@@ -89,7 +87,7 @@ func (v BuiltinValue) Binds(cluster [32]byte, realm string, w WriteRecord) bool 
 	return v.Schema == 1 && cluster != ([32]byte{}) && v.Cluster == cluster && v.Realm == realm && w.Writer.Builtin() && w.Request.Profile == BuiltinProfile &&
 		v.Kind == w.Request.Kind && v.Object == w.Request.ProviderObject && w.Request.ExpectedProviderRevision < 1<<31-1 && v.Revision == w.Request.ExpectedProviderRevision+1 &&
 		slices.Equal(v.Keys, builtinKeys(w)) && v.Write == w.Request.ID && v.Epoch == w.Request.Epoch && v.Receipt == writeReceipt(w) &&
-		v.Sealer != ([32]byte{}) && len(v.Sealed) > sealed.Overhead && len(v.Sealed) <= MaxBuiltinValue
+		v.Sealer != ([32]byte{}) && len(v.Sealed) > SealOverhead && len(v.Sealed) <= MaxBuiltinValue
 }
 
 // SealBuiltinValue seals values for original write w. values must hold
@@ -116,7 +114,7 @@ func SealBuiltinValue(master []byte, cluster [32]byte, realm string, w WriteReco
 	}
 	defer clear(plain)
 	v := BuiltinValue{Schema: 1, Cluster: cluster, Realm: realm, Kind: w.Request.Kind, Object: w.Request.ProviderObject, Revision: w.Request.ExpectedProviderRevision + 1, Keys: keys, Write: w.Request.ID, Epoch: w.Request.Epoch, Receipt: writeReceipt(w), Sealer: sealer}
-	if v.Sealed, err = sealed.Seal(master, v.salt(), BuiltinInfo, plain, v.aad()); err != nil {
+	if v.Sealed, err = SealRecord(master, v.salt(), BuiltinInfo, plain, v.aad()); err != nil {
 		return BuiltinValue{}, ErrBuiltin
 	}
 	if !v.Binds(cluster, realm, w) {
@@ -127,10 +125,10 @@ func SealBuiltinValue(master []byte, cluster [32]byte, realm string, w WriteReco
 
 // OpenBuiltinValue returns the values of v. The caller clears them.
 func OpenBuiltinValue(master []byte, v BuiltinValue) (map[string][]byte, error) {
-	if v.Schema != 1 || len(v.Sealed) <= sealed.Overhead || len(v.Sealed) > MaxBuiltinValue {
+	if v.Schema != 1 || len(v.Sealed) <= SealOverhead || len(v.Sealed) > MaxBuiltinValue {
 		return nil, ErrBuiltin
 	}
-	plain, err := sealed.Open(master, v.salt(), BuiltinInfo, v.Sealed, v.aad())
+	plain, err := OpenRecord(master, v.salt(), BuiltinInfo, v.Sealed, v.aad())
 	if err != nil {
 		return nil, ErrBuiltin
 	}

@@ -59,6 +59,7 @@ func TestRealBoundaryBackendUpdateStreamsRestartAndWholeDrain(t *testing.T) {
 		}
 	})
 	const key = "listener"
+	serveDirect(t, m, &spec)
 	if err := m.Reconcile(ctx, key, 8, 7, &spec); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +147,8 @@ func TestRealBoundaryBackendUpdateStreamsRestartAndWholeDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal("restart lost pending native source", err)
 	}
+	// The runtime installs the gateways and the tree again on start.
+	serveDirect(t, m, &target)
 	o, err = m.Observe(key)
 	if err != nil || o.Started || o.Ready || len(o.Backends) != 0 {
 		t.Fatal("restart reused old health", o, err)
@@ -158,7 +161,7 @@ func TestRealBoundaryBackendUpdateStreamsRestartAndWholeDrain(t *testing.T) {
 		return o.Ready && len(o.Backends) == 2 && o.Backends[0].Generation == 3
 	})
 	o, _ = m.Observe(key)
-	if o.Generation != 7 || o.Revision != 8 || o.Listeners["http"] != spec.Listeners[0].Address || len(deps.held) != 2 {
+	if o.Generation != 7 || o.Revision != 8 || len(deps.held) != 2 {
 		t.Fatal("restart changed listener identity or leaked pin", o)
 	}
 	seen := map[string]bool{}
@@ -200,13 +203,12 @@ func TestRealBoundaryBackendUpdateStreamsRestartAndWholeDrain(t *testing.T) {
 	if err != nil || !o.Gone || o.Started || o.Requests != 0 || len(o.Listeners) != 0 || len(deps.held) != 0 {
 		t.Fatal("whole drain did not settle actual and unknown sources", o, len(deps.held), err)
 	}
-	// Listener declaration changes require a positively closed predecessor.
+	// A new generation requires a positively closed predecessor.
 	cold, err := DecodeSpec(marshal(target))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cold.BindingRevision = 50
-	cold.Listeners[0].Address = ingressPort(t)
 	if err := m.Reconcile(ctx, key, 10, 8, &cold); err != nil {
 		t.Fatal("cold successor after positive closure", err)
 	}

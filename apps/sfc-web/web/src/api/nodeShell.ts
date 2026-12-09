@@ -4,6 +4,7 @@
 // 키 입력과 화면 내용은 어디에도 저장하지 않는다(브라우저 메모리의 터미널 화면뿐).
 import { ApiError, api } from './client';
 import { fromB64, toB64 } from './streams';
+import { tr } from '../i18n';
 
 export type ShellMode = 'inherit' | 'on' | 'off';
 export interface NodeShellNode {
@@ -74,7 +75,7 @@ export const nodeShellSessions = async (signal?: AbortSignal): Promise<NodeShell
 };
 /** 닫기를 보낼 수 있는 상태 */
 export const canCloseSession = (s: NodeShellSession) => s.state === 'queued' || s.state === 'opened';
-export const SESSION_STATE_KO: Record<ShellSessionState, string> = { queued: '여는 중', opened: '열림', closing: '닫는 중', closed: '닫힘' };
+export const SESSION_STATE_KO: Record<ShellSessionState, string> = { queued: tr('여는 중'), opened: tr('열림'), closing: tr('닫는 중'), closed: tr('닫힘') };
 
 export const NODE_SHELL_PATH = '/node-shell';
 export const nodeShellNodePath = (node: string) => `/node-shell/nodes/${encodeURIComponent(node)}`;
@@ -84,7 +85,7 @@ export const nodeShellOpenPath = (node: string, p: { opId: string; cols: number;
   `/nodes/${encodeURIComponent(node)}/shell?${new URLSearchParams({ opId: p.opId, cols: String(p.cols), rows: String(p.rows) })}`;
 
 /** 노드별 셸 설정 이름 */
-export const SHELL_MODE_KO: Record<ShellMode, string> = { inherit: '정책 따르기', on: '이 노드만 켜기', off: '이 노드만 끄기' };
+export const SHELL_MODE_KO: Record<ShellMode, string> = { inherit: tr('정책 따르기'), on: tr('이 노드만 켜기'), off: tr('이 노드만 끄기') };
 
 /** 셸 소켓 이벤트. 'refused'는 소켓이 열리기 전에 끊긴 것(이유는 HTTP라 브라우저가 못 읽는다) */
 export type ShellEvent =
@@ -182,9 +183,9 @@ export async function explainRefusal(node: string, me: string): Promise<{ code: 
 
 /** sfcd NotReady 코드(docs/reference/node-shell.md '노드의 로컬 준비')를 사람 말로. 모르는 값은 그대로 */
 const NOT_READY_KO: Record<string, string> = {
-  'account-unavailable': '전용 계정(sfc-shell)을 준비하지 못했습니다',
-  'key-unavailable': '전용 계정의 로그인 키를 준비하지 못했습니다',
-  'ssh-unavailable': '이 노드의 SSH(127.0.0.1:22)에 접속하지 못했습니다',
-  'sudo-unavailable': 'sudo 설정을 반영하지 못했습니다',
+  'account-unavailable': tr('전용 계정(sfc-shell)을 준비하지 못했습니다'),
+  'key-unavailable': tr('전용 계정의 로그인 키를 준비하지 못했습니다'),
+  'ssh-unavailable': tr('이 노드의 SSH(127.0.0.1:22)에 접속하지 못했습니다'),
+  'sudo-unavailable': tr('sudo 설정을 반영하지 못했습니다'),
 };
 export const notReadyText = (code?: string) => (code ? NOT_READY_KO[code] ?? code : undefined);

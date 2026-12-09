@@ -12,7 +12,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/engine"
-	"github.com/jay94ks/seafield/internal/engineevents"
 	"github.com/jay94ks/seafield/internal/logstore"
 	"github.com/jay94ks/seafield/tests/enginefake"
 
@@ -68,7 +67,7 @@ func TestStoredLogsOfGoneContainers(t *testing.T) {
 	if !h.Wants(ev) {
 		t.Fatal("destroy not wanted")
 	}
-	if err := h.Handle(ctx, engineevents.Record{Event: ev}); err != nil {
+	if err := h.Handle(ctx, engine.EventsRecord{Event: ev}); err != nil {
 		t.Fatal(err)
 	}
 	if in, _ := store.Info(ids["destroyed"]); in.Gone.IsZero() {

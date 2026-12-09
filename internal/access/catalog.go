@@ -8,14 +8,24 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 )
 
 var (
 	ErrInvalid  = errors.New("invalid account or tenant policy")
 	ErrDenied   = errors.New("access denied")
 	ErrConflict = errors.New("policy revision conflict")
+
+	// The refusals of a login whose proof held (user account contract (1),
+	// "거절 코드"). Each is ErrDenied too; before the proof every refusal is
+	// plain ErrDenied, so a refusal never tells whether an account exists.
+	ErrUserDisabled        = fmt.Errorf("%w: the account is turned off", ErrDenied)
+	ErrCredentialSuspended = fmt.Errorf("%w: the credential is turned off", ErrDenied)
+	ErrCredentialExpired   = fmt.Errorf("%w: the credential has expired", ErrDenied)
 )
 
 type Method string
@@ -24,6 +34,17 @@ const (
 	Password   Method = "password"
 	PrivateKey Method = "private-key"
 	Token      Method = "token"
+	// CompatPassword is an external-compat password (external-compat
+	// contract (2)): the cluster username and a password of its own for
+	// tools that cannot log in to the cluster (docker login). It never logs
+	// in to the cluster or renews a session (compat_credentials.go).
+	CompatPassword Method = "compat-password"
+	// CompatToken is an external-compat token (compat_tokens.go): a secret
+	// the requesting client generated, kept here only as its SHA-256.
+	CompatToken Method = "compat-token"
+	// RecoveryCard is an account's recovery card. It never logs in: only
+	// the recovery entrance accepts it, and it opens a recovery session.
+	RecoveryCard Method = "recovery-card"
 )
 
 // Credential contains only public metadata and protected-backend references.
@@ -38,6 +59,41 @@ type Credential struct {
 	Operations  []string          `json:",omitempty"`
 	OneTime     bool              `json:",omitempty"`
 	VolumeFiles []VolumeFileGrant `json:",omitempty"`
+	// Revision is the catalog revision of this credential's last change
+	// (credential-revisions on; 0 before). It moves with this credential
+	// only, so changing one credential never cuts another's sessions.
+	Revision uint64 `json:",omitempty"`
+	// The external-compat scope (compat-password only, compat_credentials.go).
+	// Purposes are the access points it opens ("registry", "s3", "sftp" or
+	// "*" for every one, later ones too). It covers either Tenants or the
+	// cluster (Cluster), never both. ReadOnly allows reading only (registry:
+	// pull). ExpiresAt (Unix seconds, 0 = never) ends it.
+	Purposes  []string `json:",omitempty"`
+	Tenants   []string `json:",omitempty"`
+	Cluster   bool     `json:",omitempty"`
+	ReadOnly  bool     `json:",omitempty"`
+	ExpiresAt int64    `json:",omitempty"`
+	// TokenFormat and TokenDigest describe a compat token (Method
+	// CompatToken only): its format ("bearer") and the lowercase hex
+	// SHA-256 of its secret.
+	TokenFormat string `json:",omitempty"`
+	TokenDigest string `json:",omitempty"`
+	// A pair token's refresh (TokenFormat "pair", compat_pair.go): the
+	// digest it was rotated from (one kept, to tell a retry from a reuse)
+	// and when the current refresh ends.
+	PreviousDigest   string `json:",omitempty"`
+	RefreshExpiresAt int64  `json:",omitempty"`
+	// DisabledReason and DisabledAt say why the cluster itself turned a
+	// compat token off (CompatRefreshReused) and when (the reporting
+	// node's time); only on a turned-off compat token.
+	DisabledReason string `json:",omitempty"`
+	DisabledAt     int64  `json:",omitempty"`
+	// Federation is a compat-federation credential's trust rule
+	// (compat_federation.go; nil for every other credential).
+	Federation *FederationRule `json:",omitempty"`
+	// Recovery is the state of a recovery card (Method RecoveryCard only,
+	// account-recovery-cards-v1; nil for every other credential).
+	Recovery *RecoveryState `json:",omitempty"`
 }
 
 // Nil keeps the original schema1 bytes. An explicit empty ceiling means deny
@@ -63,6 +119,19 @@ type User struct {
 	// of every credential's own ceiling. Nil = no account ceiling. A system
 	// administrator has none, so the installation keeps a usable admin.
 	Operations []string `json:",omitempty"`
+	// AuthRevision is the catalog revision of the account's last change
+	// that touches every session: Username, Enabled, SystemAdmin,
+	// Operations or AutomationOnly (credential-revisions on; 0 before).
+	// Sessions carry it as AccountRevision. Revision still moves with
+	// every change and stays the CAS value.
+	AuthRevision uint64 `json:",omitempty"`
+	// RecoveryRequest is a root-majority card request in progress
+	// (account-recovery-cards-v1; recovery_cards.go).
+	RecoveryRequest *RecoveryRequest `json:",omitempty"`
+	// PrimarySeen: the account has had a private key or a password, or a
+	// recovery card (account-recovery-cards-v1). The FSM sets it and never
+	// clears it; a first card comes only while it is off.
+	PrimarySeen bool `json:",omitempty"`
 }
 type Role string
 
@@ -116,7 +185,30 @@ type Catalog struct {
 	members     map[string]Membership
 	revocations map[string]Revocation
 	nodeCLI     NodeCLIPolicy
+	clock       ClockPolicy
+	access      AccessPolicy
 	nodeKeys    map[[32]byte]bool // borrowed membership context, never checkpointed
+	// credentialRevisions: per-credential revisions are on (X10
+	// account-credential-revisions-v1, credential_revisions.go).
+	credentialRevisions bool
+	// recoveryCards: recovery cards are on (X10 account-recovery-cards-v1,
+	// recovery_cards.go). Needs credentialRevisions.
+	recoveryCards bool
+	// trustPrefixes: ChangeTrust may add a path prefix rule (0.1.0
+	// baseline: set on every catalog entry). Never stored.
+	trustPrefixes bool
+	// compatTokens: a new account never brings a compat password either
+	// (0.1.0 baseline: set on every catalog entry). Never stored.
+	compatTokens bool
+	// compatPairs: a pair token may be added (0.1.0 baseline: set on every
+	// catalog entry). Never stored.
+	compatPairs bool
+	// compatFederation (0.1.0 baseline: set on every catalog entry): the
+	// entry may add or change a compat-federation credential.
+	compatFederation bool
+	// deleted: tombstones of deleted accounts, ID → deleting revision
+	// (delete_user.go).
+	deleted map[string]uint64
 }
 
 func New(anchor [32]byte) (Catalog, error) {
@@ -174,6 +266,10 @@ func (c Catalog) Membership(tenant, user string) (Membership, bool) {
 	return m, ok
 }
 func identifier(s string) bool {
+	// A server id (devel/design/node-internal-id.md) is a valid id too.
+	if nodeid.Text(s) {
+		return true
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -202,11 +298,14 @@ func validUser(u User) bool {
 	// An ordinary account can await its first credential. It cannot log in,
 	// and cannot serve as the installation's usable administrator.
 	if len(u.Credentials) == 0 {
-		return !u.SystemAdmin
+		return !u.SystemAdmin && u.RecoveryRequest == nil
 	}
-	seen, keys, enabled := map[string]bool{}, map[[32]byte]bool{}, 0
+	seen, keys, enabled, cards := map[string]bool{}, map[[32]byte]bool{}, 0, 0
+	if !validCompatCredentials(u.Credentials) {
+		return false
+	}
 	for _, v := range u.Credentials {
-		if !identifier(v.ID) || seen[v.ID] || !validCredentialLabel(v.Label) || !ValidCredentialOperations(v.Operations) || !validVolumeFileGrants(v.VolumeFiles) || !validVolumeFileCredential(v) || v.OneTime && v.Method != Token || u.AutomationOnly && v.Enabled && v.Method != PrivateKey {
+		if !identifier(v.ID) || seen[v.ID] || !validCredentialLabel(v.Label) || !ValidCredentialOperations(v.Operations) || !validVolumeFileGrants(v.VolumeFiles) || !validVolumeFileCredential(v) || v.OneTime && v.Method != Token || u.AutomationOnly && v.Enabled && v.Method != PrivateKey && v.Method != CompatToken {
 			return false
 		}
 		seen[v.ID] = true
@@ -216,16 +315,40 @@ func validUser(u User) bool {
 				return false
 			}
 			keys[v.PublicKey] = true
-		case Password, Token:
+		case CompatToken:
+			if v.PublicKey != ([32]byte{}) || v.VerifierRef != "" || !validTokenFields(v) {
+				return false
+			}
+		case CompatFederation:
+			if v.PublicKey != ([32]byte{}) || v.VerifierRef != "" || !validFederationRule(v.Federation) {
+				return false
+			}
+		case Password, Token, CompatPassword:
 			if v.PublicKey != ([32]byte{}) || len(v.VerifierRef) < 1 || len(v.VerifierRef) > 256 || strings.ContainsAny(v.VerifierRef, "\x00\r\n") {
 				return false
 			}
+		case RecoveryCard:
+			// One card per account, never on an automation account; it is
+			// not a login method, so it does not count below.
+			if cards++; cards > 1 || u.AutomationOnly || !validRecoveryCredential(v) {
+				return false
+			}
+			continue
 		default:
 			return false
 		}
-		if v.Enabled {
+		if v.Recovery != nil || v.Method != CompatFederation && v.Federation != nil || v.Method != CompatToken && (v.TokenFormat != "" || v.TokenDigest != "" || v.PreviousDigest != "" || v.RefreshExpiresAt != 0) || !validDisabledReason(v) {
+			return false
+		}
+		// A compat password or token is no cluster login method.
+		if v.Enabled && !compatMethod(v.Method) {
 			enabled++
 		}
+	}
+	// A card is a way back to the account's other credentials, never the
+	// only thing an account holds.
+	if cards == len(u.Credentials) || !validRecoveryRequest(u.RecoveryRequest) || u.RecoveryRequest != nil && u.AutomationOnly {
+		return false
 	}
 	// Likewise an ordinary account whose every method is off (a revoked
 	// invitation): only an administrator can give it a new one.
@@ -242,6 +365,18 @@ func (c Catalog) clone() (Catalog, error) {
 	n := Catalog{revision: c.revision + 1, anchor: c.anchor, users: map[string]User{}, tenants: map[string]Tenant{}, members: map[string]Membership{}, revocations: map[string]Revocation{}}
 	n.volumeFiles = slices.Clone(c.volumeFiles)
 	n.nodeCLI = c.nodeCLI
+	n.clock = c.clock
+	n.access = c.access
+	n.credentialRevisions = c.credentialRevisions
+	n.recoveryCards = c.recoveryCards
+	n.trustPrefixes = c.trustPrefixes
+	n.compatTokens = c.compatTokens
+	n.compatPairs = c.compatPairs
+	n.compatFederation = c.compatFederation
+	n.deleted = make(map[string]uint64, len(c.deleted)+1)
+	for k, v := range c.deleted {
+		n.deleted[k] = v
+	}
 	// WithNodeKeys owns this immutable context; no transition mutates its map.
 	n.nodeKeys = c.nodeKeys
 	for k, v := range c.users {
@@ -267,17 +402,21 @@ func (c Catalog) Enroll(provenKey [32]byte, u User) (Catalog, error) {
 	if !c.AwaitingAdmin() || provenKey != c.anchor {
 		return c, ErrDenied
 	}
-	if len(c.users) != 0 || !validUser(u) || !u.Enabled || !u.SystemAdmin || u.Revision != 0 {
+	if len(c.users) != 0 || !validUser(u) || !u.Enabled || !u.SystemAdmin || u.Revision != 0 || c.bringsCompat(u) {
 		return c, ErrInvalid
 	}
 	n, err := c.clone()
 	if err != nil {
 		return c, err
 	}
+	if !n.freshRevisions(u) {
+		return c, ErrInvalid
+	}
 	u.Revision = n.revision
 	u.Credentials = ownCredentials(u.Credentials)
 	u.Operations = slices.Clone(u.Operations)
 	slices.Sort(u.Operations)
+	n.stampRevisions(User{}, false, &u)
 	n.users[u.ID] = u
 	n.anchor = [32]byte{}
 	return n, nil
@@ -337,6 +476,9 @@ func (c Catalog) PutUser(actor string, expected uint64, u User) (Catalog, error)
 	}
 	old, exists := c.users[u.ID]
 	if !exists {
+		if c.bringsCompat(u) {
+			return c, ErrInvalid
+		}
 		return c.replaceUser(expected, u)
 	}
 	if old.Revision != expected {
@@ -353,13 +495,28 @@ func (c Catalog) PutUser(actor string, expected uint64, u User) (Catalog, error)
 // replaceUser retains one validation/publication boundary for administrator
 // full-account replacement and strictly scoped self-credential edits.
 func (c Catalog) replaceUser(expected uint64, u User) (Catalog, error) {
-	old := c.users[u.ID]
+	return c.putUser(expected, u, false)
+}
+
+// putUser is replaceUser; recoveryTransition is set only by the recovery
+// card transitions (recovery_cards.go), the one place a card's state, a
+// new card on an account that already had credentials, or a root request
+// may change.
+func (c Catalog) putUser(expected uint64, u User, recoveryTransition bool) (Catalog, error) {
+	old, existed := c.users[u.ID]
 	if expected != old.Revision {
 		return c, ErrConflict
 	}
-	if !validUser(u) || u.Revision != 0 || len(c.users) >= maxRecords && old.ID == "" {
+	if !validUser(u) || u.Revision != 0 || len(c.users) >= maxRecords && old.ID == "" || !existed && !c.freshRevisions(u) || !c.credentialRevisions && !c.freshRevisions(u) || !c.recoveryAllowed(u) {
 		return c, ErrInvalid
 	}
+	if !existed && c.UserIDRetired(u.ID) {
+		return c, ErrUserIDRetired
+	}
+	if !recoveryTransition && !c.recoveryUnchanged(old, existed, u) {
+		return c, ErrDenied
+	}
+	u.PrimarySeen = c.primarySeen(old, u)
 	for id, v := range c.users {
 		if id != u.ID && v.Username == u.Username {
 			return c, ErrConflict
@@ -384,12 +541,15 @@ func (c Catalog) replaceUser(expected uint64, u User) (Catalog, error) {
 	u.Credentials = ownCredentials(u.Credentials)
 	u.Operations = slices.Clone(u.Operations)
 	slices.Sort(u.Operations)
+	n.stampRevisions(old, existed, &u)
 	n.users[u.ID] = u
-	// New account revisions invalidate every prior signed session. Only then is
-	// it safe to reclaim that account's individual revocation tombstones.
-	for id, r := range n.revocations {
-		if r.User == u.ID {
-			delete(n.revocations, id)
+	// A new account (auth) revision invalidates every prior signed session.
+	// Only then is it safe to reclaim that account's revocation tombstones.
+	if !existed || n.authRevision(u) != c.authRevision(old) {
+		for id, r := range n.revocations {
+			if r.User == u.ID {
+				delete(n.revocations, id)
+			}
 		}
 	}
 	if n.ValidateNodeCLI() != nil {
@@ -542,11 +702,18 @@ func (c Catalog) ChangeTrust(actor, tenant string, expected uint64, add, remove 
 	if len(add) == 0 && len(remove) == 0 {
 		return c, ErrInvalid
 	}
-	add, err := CanonicalTrust(add)
+	// An added prefix needs WithTrustPrefixes (image-trust-prefix-v1);
+	// without it this is the strict check an old build made, at the same
+	// point, so the refusal keeps its code.
+	canonicalAdd := CanonicalTrust
+	if c.trustPrefixes {
+		canonicalAdd = CanonicalTrustRules
+	}
+	add, err := canonicalAdd(add)
 	if err != nil {
 		return c, err
 	}
-	remove, err = CanonicalTrust(remove)
+	remove, err = CanonicalTrustRules(remove)
 	if err != nil {
 		return c, err
 	}
@@ -567,7 +734,7 @@ func (c Catalog) ChangeTrust(actor, tenant string, expected uint64, add, remove 
 		}
 		rules = append(rules, r)
 	}
-	if rules, err = CanonicalTrust(rules); err != nil {
+	if rules, err = CanonicalTrustRules(rules); err != nil {
 		return c, err
 	}
 	n, err := c.clone()
@@ -602,13 +769,29 @@ type catalogRecord struct {
 	Members     []Membership
 	Revocations []Revocation
 	NodeCLI     *NodeCLIPolicy `json:",omitempty"`
+	Clock       *ClockPolicy   `json:",omitempty"`
+	Access      *AccessPolicy  `json:",omitempty"`
+	// CredentialRevisions: per-credential revisions are on.
+	CredentialRevisions bool `json:",omitempty"`
+	// RecoveryCards: recovery cards are on.
+	RecoveryCards bool `json:",omitempty"`
+	// DeletedUsers: tombstones of deleted accounts, in ID order.
+	DeletedUsers []DeletedUser `json:",omitempty"`
 }
 
 func (c Catalog) Encode() ([]byte, error) {
-	r := catalogRecord{Schema: 1, Revision: c.revision, Anchor: c.anchor, VolumeFiles: slices.Clone(c.volumeFiles)}
+	r := catalogRecord{Schema: 1, Revision: c.revision, Anchor: c.anchor, VolumeFiles: slices.Clone(c.volumeFiles), CredentialRevisions: c.credentialRevisions, RecoveryCards: c.recoveryCards}
 	if c.nodeCLI.Revision != 0 {
 		policy := c.nodeCLI
 		r.NodeCLI = &policy
+	}
+	if c.clock.Revision != 0 {
+		clock := c.clock
+		r.Clock = &clock
+	}
+	if c.access.Revision != 0 {
+		policy := c.access
+		r.Access = &policy
 	}
 	for _, v := range c.users {
 		v.Credentials = ownCredentials(v.Credentials)
@@ -632,6 +815,9 @@ func (c Catalog) Encode() ([]byte, error) {
 	slices.SortFunc(r.Revocations, func(a, b Revocation) int {
 		return strings.Compare(memberKey(a.User, a.Session), memberKey(b.User, b.Session))
 	})
+	if len(c.deleted) != 0 {
+		r.DeletedUsers = c.deletedRecords()
+	}
 	return json.Marshal(r)
 }
 
@@ -660,17 +846,32 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 	if r.Schema != 1 || len(r.Users) > maxRecords || len(r.Tenants) > maxRecords || len(r.Members) > maxRecords || len(r.Revocations) > maxRecords || len(r.VolumeFiles) > maxRecords {
 		return Catalog{}, ErrInvalid
 	}
-	c := Catalog{revision: r.Revision, anchor: r.Anchor, users: map[string]User{}, tenants: map[string]Tenant{}, members: map[string]Membership{}, revocations: map[string]Revocation{}}
+	c := Catalog{revision: r.Revision, anchor: r.Anchor, users: map[string]User{}, tenants: map[string]Tenant{}, members: map[string]Membership{}, revocations: map[string]Revocation{}, credentialRevisions: r.CredentialRevisions, recoveryCards: r.RecoveryCards}
+	if r.RecoveryCards && !r.CredentialRevisions {
+		return Catalog{}, ErrInvalid
+	}
 	if r.NodeCLI != nil {
 		if r.NodeCLI.Revision == 0 {
 			return Catalog{}, ErrInvalid
 		}
 		c.nodeCLI = *r.NodeCLI
 	}
+	if r.Clock != nil {
+		if r.Clock.Revision == 0 || r.Clock.Revision > r.Revision || !ValidClockSkew(r.Clock.SkewSeconds) {
+			return Catalog{}, ErrInvalid
+		}
+		c.clock = *r.Clock
+	}
+	if r.Access != nil {
+		if r.Access.Revision == 0 || r.Access.Revision > r.Revision || !r.Access.Valid() {
+			return Catalog{}, ErrInvalid
+		}
+		c.access = *r.Access
+	}
 	names := map[string]bool{}
 	admins := 0
 	for _, u := range r.Users {
-		if !validUser(u) || u.Revision == 0 || u.Revision > c.revision || names[u.Username] {
+		if !validUser(u) || u.Revision == 0 || u.Revision > c.revision || names[u.Username] || !c.storedRevisions(u) || !c.recoveryAllowed(u) {
 			return Catalog{}, ErrInvalid
 		}
 		if _, exists := c.users[u.ID]; exists {
@@ -694,7 +895,7 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 				return Catalog{}, ErrInvalid
 			}
 		}
-		trust, err := CanonicalTrust(t.ImageSources)
+		trust, err := CanonicalTrustRules(t.ImageSources)
 		if err != nil || !slices.Equal(trust, t.ImageSources) {
 			return Catalog{}, ErrInvalid
 		}
@@ -715,13 +916,17 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 	for _, v := range r.Revocations {
 		u, exists := c.users[v.User]
 		k := memberKey(v.User, v.Session)
-		if !exists || !identifier(v.Session) || v.AccountRevision != u.Revision || v.Revision == 0 || v.Revision > c.revision {
+		if !exists || !identifier(v.Session) || v.AccountRevision != c.authRevision(u) || v.Revision == 0 || v.Revision > c.revision {
 			return Catalog{}, ErrInvalid
 		}
 		if _, exists := c.revocations[k]; exists {
 			return Catalog{}, ErrInvalid
 		}
 		c.revocations[k] = v
+	}
+	c.deleted = map[string]uint64{}
+	if !slices.IsSortedFunc(r.DeletedUsers, func(a, b DeletedUser) int { return strings.Compare(a.ID, b.ID) }) || c.loadDeleted(r.DeletedUsers) != nil {
+		return Catalog{}, ErrInvalid
 	}
 	lastFile := ""
 	for _, g := range r.VolumeFiles {

@@ -25,13 +25,11 @@ type Catalog struct {
 	Schema       uint8
 	Cluster      [32]byte
 	Revision     uint64
-	Certificates []Entry  `json:",omitempty"`
-	Domains      []Domain `json:",omitempty"`
-	// Grants are the decisions on tenant route hosts under cluster-level
-	// domains (grants.go).
-	Grants []HostGrant `json:",omitempty"`
+	Certificates []Entry `json:",omitempty"`
 	// ACMEResponder is the HTTP-01 responder ingress forwards to.
 	ACMEResponder *ACMEResponder `json:",omitempty"`
+	// domains are the registered domains (WithDomains), not stored.
+	domains []string
 }
 
 // Certificate states (devel/design/certificate-store.md §4).
@@ -58,7 +56,7 @@ type PublicEntry struct {
 
 func New(cluster [32]byte) Catalog { return Catalog{Schema: 2, Cluster: cluster} }
 func (c Catalog) Validate() error {
-	if c.Schema != 2 || c.Cluster == ([32]byte{}) || len(c.Certificates) > MaxEntries || c.validateDomains() != nil || c.validateGrants() != nil || !c.ACMEResponder.valid() {
+	if c.Schema != 2 || c.Cluster == ([32]byte{}) || len(c.Certificates) > MaxEntries || !c.ACMEResponder.valid() {
 		return ErrCertificate
 	}
 	var last ID
@@ -75,6 +73,7 @@ func (c Catalog) Own() Catalog {
 	raw, _ := json.Marshal(c)
 	var own Catalog
 	_ = json.Unmarshal(raw, &own)
+	own.domains = slices.Clone(c.domains)
 	return own
 }
 func (c Catalog) index(id ID) int {
@@ -126,12 +125,21 @@ func (c Catalog) Put(v Certificate, at int64) (Catalog, error) {
 // Delete removes an unlinked or pending-destroy certificate. A linked one is
 // refused with ErrLinked; its links say where it is in use.
 func (c Catalog) Delete(id ID, at int64) (Catalog, error) {
+	if c.Validate() == nil && len(c.LinksOf(id, at)) > 0 {
+		return c, ErrLinked
+	}
+	return c.DeleteLinked(id)
+}
+
+// DeleteLinked removes a certificate whatever its links (delete-certificate
+// with Unlink). Links are derived, so each host it held moves at once to the
+// best remaining certificate of that family, or has none and HTTPS for it
+// is refused. No disabled mark is left; disable-certificate stays the path
+// for a leaked key.
+func (c Catalog) DeleteLinked(id ID) (Catalog, error) {
 	i := c.index(id)
 	if c.Validate() != nil || i < 0 {
 		return c, ErrConflict
-	}
-	if len(c.LinksOf(id, at)) > 0 {
-		return c, ErrLinked
 	}
 	next := c.Own()
 	next.Certificates = slices.Delete(next.Certificates, i, i+1)
@@ -180,8 +188,19 @@ func (c Catalog) Expire(at int64) (Catalog, []Metadata, error) {
 	return next, removed, nil
 }
 
+// WithDomains is the catalog read beside the registered domains: the
+// ingress tree's domain points (control.Policy.Certificates). Certificates
+// link only to hosts inside one. They are not stored here.
+func (c Catalog) WithDomains(names []string) Catalog {
+	c.domains = slices.Clone(names)
+	return c
+}
+
+// Domains are the registered domain names WithDomains gave.
+func (c Catalog) Domains() []string { return slices.Clone(c.domains) }
+
 func (c Catalog) registered(host string) bool {
-	return slices.ContainsFunc(c.Domains, func(d Domain) bool { return DomainCovers(d.Name, host) })
+	return slices.ContainsFunc(c.domains, func(d string) bool { return DomainCovers(d, host) })
 }
 func better(a, b Metadata) bool {
 	if a.NotAfter != b.NotAfter {

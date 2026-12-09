@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -32,6 +33,8 @@ func clusterCommand(g *globals) *cli.Command {
 			clusterCompactCommand(g),
 			clusterBackupCommand(g),
 			clusterCLIPolicyCommand(g),
+			clusterClockSkewCommand(g),
+			clusterAccessPolicyCommand(g),
 			clusterUpgradeCommand(g),
 		},
 	}
@@ -42,8 +45,7 @@ func clusterStatusCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "status",
 		Short: "Show the leader, quorum and each node's replication state (system administrator)",
-		Long: `Shows the consensus state as last applied by the server you are connected
-to. It does not wait for a quorum read; check STALE before trusting a row.
+		Long: `Shows the consensus state as the leader sees it. Check STALE before trusting a row.
 
 LAG is how many log entries the leader has not yet replicated to that
 node. APPLIED of another node comes from its last report; when that
@@ -51,8 +53,12 @@ report is older than a few seconds, its age is shown next to it, so APPLIED
 can trail while LAG is already 0.
 
 With --writes, shows instead what the leader appended to the Raft log in its
-current term, by kind. An idle cluster should add nothing. Only the leader
-counts writes, so the command asks the leader when the context knows it.`,
+current term, by kind. An idle cluster should add nothing.
+
+The connected server forwards the request to the current leader, so the
+context does not need the leader's endpoint and a leader change does not
+matter. When the leader cannot answer, status shows the connected server's
+own view instead and says so; --writes fails, since only the leader counts.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&writes, "writes", false, "show the leader's Raft writes by kind")
 		},
@@ -67,43 +73,31 @@ counts writes, so the command asks the leader when the context knows it.`,
 			defer s.Close()
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
-			status, err := readRaftStatus(ctx, s, s.Target)
-			if err != nil {
-				return err
-			}
-			// A follower sees only itself and the leader, so with more than
-			// three voters its count stays below quorum and reads as Stale.
-			// Only the leader sees every voter's ACKs (and counts writes):
-			// ask it directly when the context knows its endpoint.
-			followerView := status.Leader != "" && status.Leader != status.ObservedBy
+			// The connected server forwards leader-raft-status to the leader,
+			// wherever it is now, so the context never needs the leader's
+			// endpoint. Only the leader sees every voter's ACKs and counts
+			// writes. When the leader cannot answer (no quorum, an election,
+			// a failing leader), plain status is most needed, so it falls
+			// back to the connected server's own view and says why.
+			status, err := readRaftStatus(ctx, s, s.Client.LeaderRaftStatusPage)
 			unreachable := ""
-			if followerView {
-				for _, peer := range s.Client.Peers {
-					if peer.ID != status.Leader {
-						continue
-					}
-					leader, err := readRaftStatus(ctx, s, peer)
-					if err != nil {
-						// Only --writes needs the leader. A plain status is
-						// most needed exactly when the leader cannot be
-						// reached (an old endpoint, a failing leader), so
-						// keep the follower's view and say why.
-						if writes {
-							return fmt.Errorf("ask leader %s: %w", status.Leader, err)
-						}
-						unreachable = fmt.Sprintf("could not reach leader %s: %v; showing follower view", status.Leader, err)
-						break
-					}
-					status, followerView = leader, leader.Leader != leader.ObservedBy
-					break
+			if err != nil {
+				if writes {
+					return fmt.Errorf("ask the leader through %s: %w", cli.NodeName(s.Target.ID), err)
+				}
+				unreachable = fmt.Sprintf("the leader could not answer through %s: %v; showing that server's own view", cli.NodeName(s.Target.ID), err)
+				if status, err = readRaftStatus(ctx, s, s.Client.RaftStatusPage); err != nil {
+					return err
 				}
 			}
+			// The leader can change between the forward and the answer.
+			followerView := status.Leader != "" && status.Leader != status.ObservedBy
 			if writes {
 				if status.Writes == nil && status.Leader != status.ObservedBy {
-					return fmt.Errorf("%s is not the leader and the context has no endpoint for leader %s; add it with 'sfcli context trust'", status.ObservedBy, status.Leader)
+					return fmt.Errorf("%s answered but is no longer the leader (now %s); try again", cli.NodeName(status.ObservedBy), cli.NodeName(status.Leader))
 				}
 				if g.output.Format() == cli.Table && status.WritesSince != 0 {
-					fmt.Fprintf(c.Out, "Leader %s, term %d, since %s\n\n", status.Leader, status.Term, time.UnixMilli(int64(status.WritesSince)).Local().Format("2006-01-02 15:04:05"))
+					fmt.Fprintf(c.Out, "Leader %s, term %d, since %s\n\n", cli.NodeName(status.Leader), status.Term, time.UnixMilli(int64(status.WritesSince)).Local().Format("2006-01-02 15:04:05"))
 				}
 				return cli.Print(c.Out, g.output.Format(), status.Writes, func() cli.Rows {
 					t := cli.Rows{Header: []string{"kind", "count"}}
@@ -115,11 +109,11 @@ counts writes, so the command asks the leader when the context knows it.`,
 			}
 			if g.output.Format() == cli.Table {
 				fmt.Fprintf(c.Out, "Leader: %s  Term: %d  Voters: %d (quorum %d, responding %d)  Committed: %d  Stale: %v\n",
-					status.Leader, status.Term, status.Voters, status.Quorum, status.RespondingVoters, status.CommitIndex, status.Stale)
+					cli.NodeName(status.Leader), status.Term, status.Voters, status.Quorum, status.RespondingVoters, status.CommitIndex, status.Stale)
 				if unreachable != "" {
 					fmt.Fprintln(c.Out, unreachable)
 				} else if followerView {
-					fmt.Fprintf(c.Out, "Observed by follower %s: it sees only itself and the leader; add the leader's endpoint with 'sfcli context trust' for every voter's contact\n", status.ObservedBy)
+					fmt.Fprintf(c.Out, "Observed by follower %s: it sees only itself and the leader\n", cli.NodeName(status.ObservedBy))
 				}
 				if mixed := mixedVersions(status.Nodes); mixed != "" {
 					fmt.Fprintf(c.Out, "Versions are mixed: %s\n", mixed)
@@ -145,16 +139,16 @@ counts writes, so the command asks the leader when the context knows it.`,
 	}
 }
 
-// readRaftStatus reads every page of raft-status from target (the
-// connected server, or the leader when a follower answered).
-func readRaftStatus(ctx context.Context, s *session, target sfcp.Peer) (*api.RaftStatus, error) {
+// readRaftStatus reads every page of a raft-status report through the
+// connected server: read is the leader or the local method.
+func readRaftStatus(ctx context.Context, s *session, read func(context.Context, sfcp.Peer, access.Session, string) (api.RaftStatus, error)) (*api.RaftStatus, error) {
 	var status *api.RaftStatus
 	after := ""
 	for pages := 0; ; pages++ {
 		if pages == 256 {
 			return nil, errors.New("too many status pages")
 		}
-		page, err := s.Client.RaftStatusPage(ctx, target, s.Stored.Session, after)
+		page, err := read(ctx, s.Target, s.Stored.Session, after)
 		if err != nil {
 			return nil, err
 		}
@@ -163,6 +157,11 @@ func readRaftStatus(ctx context.Context, s *session, target sfcp.Peer) (*api.Raf
 		} else {
 			if page.NodesRootRevision != status.NodesRootRevision {
 				return nil, errors.New("the node list changed while it was read; try again")
+			}
+			// A leader change between pages can keep the node list
+			// revision; pages from two observers are never joined.
+			if page.ObservedBy != status.ObservedBy {
+				return nil, errors.New("the leader changed while the status was read; try again")
 			}
 			status.Nodes = append(status.Nodes, page.Nodes...)
 		}
@@ -215,7 +214,7 @@ to let the cluster use it (devel/design/upgrades.md 3-1).`,
 				if err != nil {
 					return err
 				}
-				status, err := readRaftStatus(ctx, s, s.Target)
+				status, err := readRaftStatus(ctx, s, s.Client.RaftStatusPage)
 				if err != nil {
 					return err
 				}
@@ -335,6 +334,11 @@ func clusterMeshCommand(g *globals) *cli.Command {
 					return err
 				}
 			}
+			if id, err := g.node(c, s, node); err != nil {
+				return err
+			} else {
+				node = id
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			links := []control.MeshLinkView{}
@@ -389,7 +393,15 @@ func clusterReconnectCommand(g *globals) *cli.Command {
 			defer s.Close()
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
-			plan, err := s.Client.TunnelReconnectPlan(ctx, s.Target, s.Stored.Session, node, peer)
+			nodeID, err := s.nodeID(ctx, node)
+			if err != nil {
+				return err
+			}
+			peerID, err := s.nodeID(ctx, peer)
+			if err != nil {
+				return err
+			}
+			plan, err := s.Client.TunnelReconnectPlan(ctx, s.Target, s.Stored.Session, nodeID, peerID)
 			if err != nil {
 				return err
 			}
@@ -465,15 +477,22 @@ one node at a time with the current leader last. --minimal keeps only
 			if nodes != "" {
 				sel.Nodes = strings.Split(nodes, ",")
 			}
-			if !sel.Valid() {
-				return cli.Usagef("invalid --nodes or --retain")
-			}
 			id := f.id.Get()
 			s, err := g.open(c)
 			if err != nil {
 				return err
 			}
 			defer s.Close()
+			// --nodes takes names; the selection holds node ids (lab
+			// 2026-12-05: a name was sent as is and refused as a frame).
+			for i, ref := range sel.Nodes {
+				if sel.Nodes[i], err = g.node(c, s, ref); err != nil {
+					return err
+				}
+			}
+			if !sel.Valid() {
+				return cli.Usagef("invalid --nodes or --retain")
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			plan, err := s.Client.CompactPlan(ctx, s.Target, s.Stored.Session, sel)
@@ -482,7 +501,7 @@ one node at a time with the current leader last. --minimal keeps only
 			}
 			names := make([]string, len(plan.Nodes))
 			for i, n := range plan.Nodes {
-				names[i] = n.Node
+				names[i] = g.nodeShown(c, s, n.Node)
 			}
 			fmt.Fprintf(c.Err, "compact %s (%s)\n", strings.Join(names, ", "), plan.Selection.Mode)
 			if f.dryRun {

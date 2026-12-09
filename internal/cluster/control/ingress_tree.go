@@ -49,7 +49,11 @@ type IngressTreeChange struct {
 
 // IngressTreeLast is the last committed change, kept for its event.
 type IngressTreeLast struct {
+	// Origin is the signed change; zero for an Auto sync (Auto is set) and
+	// a routable advance (Advance is set).
 	Origin   UserOperation
+	Auto     *IngressTreeAuto         `json:",omitempty"`
+	Advance  []IngressRoutableAdvance `json:",omitempty"`
 	From, To uint64
 	Changed  []string `json:",omitempty"`
 	Warnings []string `json:",omitempty"`
@@ -63,6 +67,8 @@ type ingressTreeCheckpoint struct {
 	Points   map[string]tree.Point
 	Slots    map[string]tree.Slot
 	Last     *IngressTreeLast `json:",omitempty"`
+	// AutoStatus is the last Auto sync of each app ("tenant/app").
+	AutoStatus map[string]IngressTreeAutoStatus `json:",omitempty"`
 }
 
 // IngressTreeState is the committed book.
@@ -71,6 +77,8 @@ type IngressTreeState struct {
 	Roots    map[string]uint64
 	Tree     tree.Tree
 	Last     *IngressTreeLast
+	// AutoStatus is the last Auto sync of each app ("tenant/app").
+	AutoStatus map[string]IngressTreeAutoStatus
 }
 
 // IngressTree is the committed tree; empty before its first change.
@@ -87,7 +95,7 @@ func (p Policy) IngressTree(s state.State) (IngressTreeState, error) {
 	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision {
 		return IngressTreeState{}, ErrCatalog
 	}
-	if disk.Last != nil && (disk.Last.To > revision || disk.Last.From >= disk.Last.To || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil) {
+	if disk.Last != nil && (disk.Last.To > revision || disk.Last.From >= disk.Last.To || !disk.Last.oneOrigin(p.Cluster)) {
 		return IngressTreeState{}, ErrCatalog
 	}
 	if disk.Roots != nil {
@@ -104,12 +112,34 @@ func (p Policy) IngressTree(s state.State) (IngressTreeState, error) {
 	if tree.Validate(out.Tree) != nil || checkStoredRoutables(out.Tree) != nil {
 		return IngressTreeState{}, ErrCatalog
 	}
-	out.Revision, out.Last = revision, disk.Last
+	for key, st := range disk.AutoStatus {
+		tenant, app, ok := strings.Cut(key, "/")
+		if !ok || !validID(tenant) || !validID(app) || st.AppRevision == 0 || st.Revision > revision || (st.Code == "") == (st.Revision == 0) {
+			return IngressTreeState{}, ErrCatalog
+		}
+	}
+	out.Revision, out.Last, out.AutoStatus = revision, disk.Last, disk.AutoStatus
 	return out, nil
 }
 
+// oneOrigin: a change has exactly one of a signed operation, an Auto sync
+// and a routable advance.
+func (l IngressTreeLast) oneOrigin(cluster [32]byte) bool {
+	n := 0
+	if l.Auto != nil {
+		n++
+	}
+	if len(l.Advance) != 0 {
+		n++
+	}
+	if l.Origin.VerifyOriginal(cluster) == nil {
+		n++
+	}
+	return n == 1
+}
+
 func (p Policy) writeIngressTree(s state.State, b IngressTreeState) (map[string][]byte, state.Code) {
-	raw, err := json.Marshal(ingressTreeCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: b.Revision, Roots: b.Roots, Points: b.Tree.Points, Slots: b.Tree.Slots, Last: b.Last})
+	raw, err := json.Marshal(ingressTreeCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: b.Revision, Roots: b.Roots, Points: b.Tree.Points, Slots: b.Tree.Slots, Last: b.Last, AutoStatus: b.AutoStatus})
 	if err != nil || len(raw) > 16<<20 {
 		return nil, state.ConditionFailed
 	}
@@ -132,11 +162,14 @@ var acmeOps = map[string]bool{tree.OpACMEReserve: true, tree.OpACMERelease: true
 
 // ingressActor is the tree actor of an authorized operation. Authorization
 // already ran (authorizeIngressTree), so this only names the role.
-func ingressActor(action string, v IngressTreeChange) tree.Actor {
+// It refuses ops at or under /.seafield and stamps a new domain's
+// generation (tree.Point.Since): both 0.1.0 baseline.
+func ingressActor(action string, v IngressTreeChange, user string, at int64) tree.Actor {
+	const reserve, stamp = true, true
 	if v.Scope == IngressClusterScope {
-		return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerCluster}, Admin: true, System: action == IngressACMEAction}
+		return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerCluster}, Admin: true, System: action == IngressACMEAction, User: user, At: at, ReserveSeafield: reserve, StampSince: stamp}
 	}
-	return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: v.Scope}}
+	return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: v.Scope}, User: user, At: at, ReserveSeafield: reserve, StampSince: stamp}
 }
 
 // PlanIngressTree runs a change against the committed tree without
@@ -159,12 +192,17 @@ func (p Policy) PlanIngressTree(s state.State, session access.Session, at int64,
 	if err != nil {
 		return tree.Result{}, 0, err
 	}
-	return planIngress(book, action, v, expected)
+	// A writer always refuses /.seafield, as the FSM does.
+	r, next, err := planIngress(book, action, v, expected, session.User, at)
+	if err == nil {
+		err = current.checkRegistryPlaces(s, r.Tree, r.Changed)
+	}
+	return r, next, err
 }
 
 // planIngress checks shape and Expected, then applies the ops at the next
 // revision.
-func planIngress(book IngressTreeState, action string, v IngressTreeChange, expected uint64) (tree.Result, uint64, error) {
+func planIngress(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64) (tree.Result, uint64, error) {
 	if len(v.Ops) == 0 || len(v.Ops) > 256 || (v.Scope != IngressClusterScope && !validID(v.Scope)) {
 		return tree.Result{}, 0, &tree.Error{Code: tree.CodeInvalid, Why: "empty or oversized change, or bad scope"}
 	}
@@ -196,11 +234,17 @@ func planIngress(book IngressTreeState, action string, v IngressTreeChange, expe
 		return tree.Result{}, 0, &tree.Error{Code: tree.CodeStale, At: v.Scope}
 	}
 	next := book.Revision + 1
-	r, err := tree.Apply(book.Tree, ingressActor(action, v), v.Ops, next)
+	r, err := tree.Apply(book.Tree, ingressActor(action, v, user, at), v.Ops, next)
 	return r, next, err
 }
 
 func (p Policy) reduceIngressTree(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
+	if isIngressRoutableAdvance(cmd) && cmd.Key == IngressTreeKey {
+		return p.reduceIngressRoutableAdvance(s, cmd)
+	}
+	if cmd.Kind == state.ModuleReport && cmd.Key == IngressTreeKey {
+		return p.reduceIngressTreeAuto(s, cmd)
+	}
 	if cmd.Kind != state.Module || cmd.Key != IngressTreeKey {
 		return nil, state.Forbidden
 	}
@@ -230,20 +274,45 @@ func (p Policy) reduceIngressTree(s state.State, cmd state.Command) (map[string]
 	}
 	// The FSM re-runs the whole change (Routable Compile included), so a
 	// committed tree is valid whatever the writer checked.
-	r, next, err := planIngress(book, op.Change.Action, v, op.Change.Expected)
+	after, err := ApplyIngressBook(book, op.Change.Action, v, op.Change.Expected, op.Session.User, op.At)
+	if err == nil {
+		err = p.checkRegistryPlaces(s, after.Tree, after.Last.Changed)
+	}
 	if err != nil {
 		if tree.CodeOf(err) == tree.CodeInvalid {
 			return nil, state.Invalid
 		}
 		return nil, state.ConditionFailed
 	}
+	after.Last.Origin = op
+	return p.writeIngressTree(s, after)
+}
+
+// ApplyIngressBook is the committed book after one change (Last without
+// its Origin): the reduction's body, shared with the web fake. It
+// refuses ops at or under /.seafield and stamps new domains' generations
+// (ingressActor).
+func ApplyIngressBook(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64) (IngressTreeState, error) {
+	r, next, err := planIngress(book, action, v, expected, user, at)
+	if err != nil {
+		return IngressTreeState{}, err
+	}
 	roots := maps.Clone(book.Roots)
+	if roots == nil {
+		roots = map[string]uint64{}
+	}
 	for _, id := range r.Changed {
 		for _, o := range ingressOwners(book.Tree, r.Tree, id) {
 			roots[ingressScopeOf(o)] = next
 		}
 	}
-	return p.writeIngressTree(s, IngressTreeState{Revision: next, Roots: roots, Tree: r.Tree, Last: &IngressTreeLast{Origin: op, From: book.Revision, To: next, Changed: r.Changed, Warnings: r.Warnings}})
+	return IngressTreeState{Revision: next, Roots: roots, Tree: r.Tree, Last: &IngressTreeLast{From: book.Revision, To: next, Changed: r.Changed, Warnings: r.Warnings}, AutoStatus: book.AutoStatus}, nil
+}
+
+// PlanIngressBook is the plan of one change against a book already read
+// (the web fake's ingress-tree-plan).
+func PlanIngressBook(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64) (tree.Result, uint64, error) {
+	return planIngress(book, action, v, expected, user, at)
 }
 
 // ingressOwners are the owners of record id before and after a change: a
@@ -316,19 +385,36 @@ func ingressTreeTenantGone(p Policy, s state.State, c access.Catalog) (map[strin
 			dropped = true
 		}
 	}
+	statuses := maps.Clone(book.AutoStatus)
+	for key := range statuses {
+		tenant, _, _ := strings.Cut(key, "/")
+		if gone(tree.Owner{Kind: tree.OwnerTenant, Tenant: tenant}) {
+			delete(statuses, key)
+			dropped = true
+		}
+	}
 	if !dropped {
 		return nil, state.Applied
 	}
 	// A cleanup is no user's change; Last stays, so no event is emitted.
-	return p.writeIngressTree(s, IngressTreeState{Revision: book.Revision + 1, Roots: roots, Tree: t, Last: book.Last})
+	return p.writeIngressTree(s, IngressTreeState{Revision: book.Revision + 1, Roots: roots, Tree: t, Last: book.Last, AutoStatus: statuses})
 }
 
 // ingressTreeBook is the IngressTreeKey Raft book (see book.go).
 var ingressTreeBook = Book{
-	Key:        IngressTreeKey,
-	Actions:    []string{IngressTreeChangeAction, IngressSlotControlAction, IngressACMEAction},
-	Reduce:     Policy.reduceIngressTree,
-	Authorize:  authorizeIngressTree,
+	Key:       IngressTreeKey,
+	Actions:   []string{IngressTreeChangeAction, IngressSlotControlAction, IngressACMEAction},
+	Reduce:    Policy.reduceIngressTree,
+	Authorize: authorizeIngressTree,
+	AdmitReport: func(p Policy, s state.State, cmd state.Command) error {
+		if isIngressRoutableAdvance(cmd) {
+			_, err := p.ingressAdvanceReport(s, cmd)
+			return err
+		}
+		_, err := p.ingressAutoReport(s, cmd)
+		return err
+	},
+	ReportOnly: true,
 	Events:     rootEvents(ingressTreeEvents),
 	TenantGone: ingressTreeTenantGone,
 }
@@ -343,16 +429,26 @@ func ingressTreeEvents(p Policy, before, after state.State, emit eventEmitter) e
 		return err
 	}
 	last := next.Last
+	if len(last.Advance) != 0 {
+		detail := eventlog.Detail{FromVersion: last.From, ToVersion: last.To, Reason: ingressAdvanceSummary(next.Tree, last.Advance)}
+		emit("ingress-tree-changed", "cluster", eventlog.Target{}, detail)
+		return nil
+	}
+	if last.Auto != nil {
+		detail := eventlog.Detail{FromVersion: last.From, ToVersion: last.To, Reason: "auto " + last.Auto.App}
+		emit("ingress-tree-changed", "app", eventlog.Target{Tenant: last.Auto.Tenant, App: last.Auto.App}, detail)
+		return nil
+	}
 	var v IngressTreeChange
 	_ = canonical(last.Origin.Change.Payload, &v)
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To}
 	eventReason(&detail, last.Origin)
 	detail.OperatorReason, detail.Reason = detail.Reason, IngressTreeSummary(v)
-	scope := v.Scope
-	if scope == IngressClusterScope {
-		scope = "cluster"
+	scope, tenant := "tenant", v.Scope
+	if v.Scope == IngressClusterScope {
+		scope, tenant = "cluster", ""
 	}
-	emit("ingress-tree-changed", scope, eventlog.Target{Tenant: strings.TrimPrefix(v.Scope, IngressClusterScope)}, detail)
+	emit("ingress-tree-changed", scope, eventlog.Target{Tenant: tenant}, detail)
 	return nil
 }
 
@@ -377,6 +473,10 @@ type IngressTreeView struct {
 	Revision uint64
 	Roots    map[string]uint64
 	Tree     tree.Tree
+	// AutoStatus is the last Auto sync of each app of the scope
+	// ("tenant/app"): a Code is why its x-sfc.ingress lines are not in
+	// the tree (such as INGRESS_DOMAIN_UNKNOWN).
+	AutoStatus map[string]IngressTreeAutoStatus `json:",omitempty"`
 }
 
 // ReadIngressTree is the tree for scope ("-" or a tenant).
@@ -401,10 +501,24 @@ func (p Policy) ReadIngressTree(s state.State, session access.Session, at int64,
 	if err != nil {
 		return IngressTreeView{}, err
 	}
+	return IngressTreeViewOf(book, scope), nil
+}
+
+// IngressTreeViewOf is the part of book that scope reads (the session's
+// right to read it already checked).
+func IngressTreeViewOf(book IngressTreeState, scope string) IngressTreeView {
 	out := IngressTreeView{Schema: 1, Revision: book.Revision, Roots: map[string]uint64{}, Tree: tree.Tree{Points: map[string]tree.Point{}, Slots: map[string]tree.Slot{}}}
 	if scope == IngressClusterScope {
-		out.Roots, out.Tree = book.Roots, book.Tree
-		return out, nil
+		out.Roots, out.Tree, out.AutoStatus = book.Roots, book.Tree, book.AutoStatus
+		return out
+	}
+	for key, st := range book.AutoStatus {
+		if strings.HasPrefix(key, scope+"/") {
+			if out.AutoStatus == nil {
+				out.AutoStatus = map[string]IngressTreeAutoStatus{}
+			}
+			out.AutoStatus[key] = st
+		}
 	}
 	out.Roots[scope] = book.Roots[scope]
 	for id, pt := range book.Tree.Points {
@@ -417,7 +531,7 @@ func (p Policy) ReadIngressTree(s state.State, session access.Session, at int64,
 			out.Tree.Slots[id] = sl
 		}
 	}
-	return out, nil
+	return out
 }
 
 // ingressDomainHolds reports whether tenant has a record under domain point d.

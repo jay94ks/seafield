@@ -5,6 +5,7 @@
 // 바꾸기는 읽은 revision + 변화량(add·remove·order)만 보낸다. 최종 판정은 sfcd가 하고, 여기 검사는 저장 전에 미리 알리는 것뿐이다.
 import { api } from './client';
 import { tr } from '../i18n';
+import { nodeName } from '../lib/nodeNames';
 
 export type DnsLevel = 'cluster' | 'tenant' | 'network' | 'app';
 export interface DnsFrom {
@@ -329,7 +330,7 @@ export function entryState(uses: NodeUse[]): UseState {
   const bad = used.filter((u) => u.failing > 0);
   if (!bad.length) return { tone: 'ok', text: tr('정상') };
   if (bad.length === used.length) return { tone: 'er', text: tr('실패 중 {p0}회', { p0: Math.max(...bad.map((u) => u.failing)) }) };
-  return { tone: 'wa', text: tr('일부 노드 실패 {p0}', { p0: bad.map((u) => tr('{node} {failing}회', { node: u.node, failing: u.failing })).join(', ') }) };
+  return { tone: 'wa', text: tr('일부 노드 실패 {p0}', { p0: bad.map((u) => tr('{node} {failing}회', { node: nodeName(u.node), failing: u.failing })).join(', ') }) };
 }
 /** 실제 목록 줄(entry)에 해당하는 노드별 결과. server 줄은 노드 자기 주소로 풀린 것들 */
 export const usesOf = (uses: NodeUse[], entry: string) => (entry === SERVER ? uses.filter((u) => u.self) : uses.filter((u) => !u.self && entryKey(u.upstream) === entryKey(entry)));

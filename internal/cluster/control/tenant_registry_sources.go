@@ -121,6 +121,23 @@ func (p Policy) TenantRegistrySources(s state.State, tenant string) (TenantRegis
 	return disk.Records[tenant], nil
 }
 
+// TenantsOff counts, per cluster registry ref (ClusterSourceBuiltin or
+// ClusterSourceExternal + ID), the workspaces that turned it off: the
+// cluster page's "M of N workspaces on". Names are not given.
+func (p Policy) TenantsOff(s state.State) (map[string]int, error) {
+	disk, err := p.tenantRegistrySources(s)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, r := range disk.Records {
+		for _, ref := range r.Disabled {
+			out[ref]++
+		}
+	}
+	return out, nil
+}
+
 // clusterSourceExists is a cluster external or built-in registry that is
 // not deleted.
 func clusterSourceExists(entries []ExternalRegistryEntry, builtin Registries, ref string) bool {
@@ -191,7 +208,7 @@ func (p Policy) reduceTenantRegistrySources(s state.State, cmd state.Command) (m
 		return nil, state.Invalid
 	}
 	if t, ok := users.Tenant(c.Tenant); !ok || t.Phase != access.TenantActive {
-		return nil, state.ConditionFailed
+		return state.Refuse("the tenant is not active")
 	}
 	disk, err := p.tenantRegistrySources(s)
 	if err != nil {
@@ -210,6 +227,9 @@ func (p Policy) reduceTenantRegistrySources(s state.State, cmd state.Command) (m
 		return nil, state.Invalid
 	}
 	next, code := applyTenantRegistrySources(old, c, entries, builtin)
+	if code == state.ConditionFailed {
+		return state.Refuse("a source to enable is not disabled, or a source to disable is already disabled or unknown")
+	}
 	if code != state.Applied {
 		return nil, code
 	}
@@ -286,7 +306,7 @@ func tenantRegistrySourcesEvents(p Policy, before, after state.State, emit event
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To}
 	eventReason(&detail, last.Origin)
 	detail.OperatorReason, detail.Reason = detail.Reason, TenantRegistrySourcesSummary(c)
-	emit("tenant-registry-sources-changed", c.Tenant, eventlog.Target{}, detail)
+	emit("tenant-registry-sources-changed", "tenant", eventlog.Target{Tenant: c.Tenant}, detail)
 	return nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/secrets"
@@ -25,9 +26,12 @@ import (
 )
 
 func (r *Runtime) openVaultApprovals(root string) error {
-	r.vaultApprovalBudget = credentials.NewBudget()
+	r.vault.approvalBudget = credentials.NewBudget()
 	var err error
-	r.vaultApprovals, err = reconcile.OpenJournal(filepath.Join(root, "vault", "approvals.db"))
+	r.vault.approvals, err = reconcile.OpenJournal(filepath.Join(root, "vault", "approvals.db"))
+	if err == nil {
+		r.vault.approvals.LogAs(logsub.Vault)
+	}
 	return err
 }
 func (r *Runtime) vaultApprovalPermit(ctx context.Context, session access.Session, target secrets.Target, origin *control.UserOperation, selection *control.AppApprovalSelection) (control.VaultApprovalPermit, error) {
@@ -53,9 +57,9 @@ func approvalJournalKey(cluster, node [32]byte, target secrets.Target) string {
 	return fmt.Sprintf("approval/%x", digest)
 }
 func (r *Runtime) approveVault(ctx context.Context, session access.Session, q userauth.SecretRequest, source string) (secrets.Approval, error) {
-	r.vaultApprovalLife.RLock()
-	defer r.vaultApprovalLife.RUnlock()
-	if r.ctx.Err() != nil || r.vaultApprovals == nil || q.Target == nil {
+	r.vault.approvalLife.RLock()
+	defer r.vault.approvalLife.RUnlock()
+	if r.ctx.Err() != nil || r.vault.approvals == nil || q.Target == nil {
 		return secrets.Approval{}, secrets.ErrPolicy
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -71,17 +75,17 @@ func (r *Runtime) approveVault(ctx context.Context, session access.Session, q us
 		return *permit.Existing, nil
 	}
 	key := approvalJournalKey(r.controlPolicy.Cluster, r.Identity.Public, target)
-	known := slices.Contains(r.vaultApprovals.Keys(), key)
+	known := slices.Contains(r.vault.approvals.Keys(), key)
 	if !known {
-		if len(r.vaultApprovals.Keys()) >= 4096 || len(q.Password) == 0 {
+		if len(r.vault.approvals.Keys()) >= 4096 || len(q.Password) == 0 {
 			return secrets.Approval{}, secrets.ErrPolicy
 		}
 		builtin := permit.Binding.Reference.Profile == secrets.BuiltinProfile
-		backend := r.vaultBackends[vaultBackendKey(target.Realm, permit.Binding.Reference.Profile)]
+		backend := r.vault.backends[vaultBackendKey(target.Realm, permit.Binding.Reference.Profile)]
 		if !builtin && (backend == nil || !backend.config.Verifiers || backend.verifier == nil) {
 			return secrets.Approval{}, secrets.ErrProvider
 		}
-		release, err := r.vaultApprovalBudget.Begin(ctx, session.User, source, time.Now())
+		release, err := r.vault.approvalBudget.Begin(ctx, session.User, source, time.Now())
 		if err != nil {
 			return secrets.Approval{}, secrets.ErrPolicy
 		}
@@ -126,11 +130,11 @@ func (r *Runtime) approveVault(ctx context.Context, session access.Session, q us
 		}
 		// Existing key/spec is immutable. Two concurrent issuers for the same local
 		// target cannot replace one another's first original command or root CAS.
-		if err = r.vaultApprovals.Desired(key, reconcile.Desired{Revision: 1, Resource: reconcile.Resource{Generation: 1, Spec: string(spec), Present: true}}, 1); err != nil {
+		if err = r.vault.approvals.Desired(key, reconcile.Desired{Revision: 1, Resource: reconcile.Resource{Generation: 1, Spec: string(spec), Present: true}}, 1); err != nil {
 			return secrets.Approval{}, err
 		}
 	}
-	record, err := r.vaultApprovals.Read(key)
+	record, err := r.vault.approvals.Read(key)
 	if err != nil {
 		return secrets.Approval{}, err
 	}
@@ -144,7 +148,7 @@ func (r *Runtime) approveVault(ctx context.Context, session access.Session, q us
 	if err != nil || stored.Cluster != r.controlPolicy.Cluster || stored.Reporter != r.Identity.Public || command.Actor != "node/"+r.Identity.Actor() || !bytes.Equal(left, right) || !ed25519.Verify(r.Identity.Public[:], control.VaultApprovalReportBytes(stored), stored.Signature) {
 		return secrets.Approval{}, secrets.ErrPolicy
 	}
-	if err = r.vaultApprovals.Step(ctx, key, &approvalDriver{runtime: r, command: command}); err != nil {
+	if err = r.vault.approvals.Step(ctx, key, &approvalDriver{runtime: r, command: command}); err != nil {
 		return secrets.Approval{}, userauth.ErrApprovalUnknown
 	}
 	// The metadata request being processed is distinct from the approval being

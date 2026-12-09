@@ -7,7 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,12 +38,7 @@ func TestBuiltinRegistryCABind(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(admin.Private)
-	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := socket.LocalAddr().String()
-	_ = socket.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-a", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "state"), filepath.Join(root, "node")
@@ -148,6 +143,21 @@ func TestBuiltinRegistryCABind(t *testing.T) {
 	secret(0, "group", "password", "reg", "--password-file", file("pw", "private-builtin-group-password"))
 	secret(0, "create", "regca", "--parent", "reg", "--key", "ca.crt")
 	secret(0, "put", "regca", "--file", "ca.crt="+file("ca.crt", "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"))
+	// A setup script run again is told what exists, not refused as a
+	// changed record (lab 2026-12-03); a name taken by something else is.
+	if out := secret(0, "init", "regroot"); !strings.Contains(out, "already exists with root group regroot") {
+		t.Fatal("init again", out)
+	}
+	if out := secret(0, "group", "create", "reg", "--parent", "regroot"); !strings.Contains(out, "group reg already exists under regroot") {
+		t.Fatal("group create again", out)
+	}
+	if out := secret(0, "create", "regca", "--parent", "reg", "--key", "ca.crt"); !strings.Contains(out, "secret regca already exists under reg") {
+		t.Fatal("create again", out)
+	}
+	if out := secret(3, "create", "reg", "--parent", "regroot", "--key", "x"); !strings.Contains(out, "already exists as a group") {
+		t.Fatal("name taken by a group", out)
+	}
+	secret(3, "init", "otherroot")
 	secret(0, "acl", "regca", "--allow-user", "admin")
 	cmd(0, "--tenant", "regtest", "registry", "external", "add", "regpriv", "--authority", "192.168.1.102:5443", "--repository", "regtest/**", "--ca", "regca")
 	bind := []string{"--tenant", "regtest", "registry", "external", "bind", "regpriv", "--node", "node-a"}

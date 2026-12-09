@@ -16,7 +16,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
@@ -75,22 +75,30 @@ type PlanningNode struct {
 }
 type PlanningContext struct {
 	HostPorts                                       []HostPortUse // same committed accepted/held resources, not an allocator
-	ExternalRegistries                              []imagesource.Definition
+	ExternalRegistries                              []images.SourceDefinition
 	Planned                                         []PlannedResource                    // committed pending intents; never native sources
 	Addresses                                       map[string]ObjectRef                 // canonical static IP -> committed source, or retained hold with Revision=0
 	ExternalNetworks                                map[string]map[string]NetworkBinding // declaration alias -> owner node -> current managed source
 	Cluster                                         [32]byte
 	Actor, Tenant, Project, Deployment, DefaultNode string
 	Nodes                                           map[string]PlanningNode // committed admission, never YAML node hints
-	Networks                                        tenancy.Networks        // complete shared catalog, including other tenants
-	Volumes                                         map[string]volumes.State
-	FixedVolumes                                    map[string]volumes.NativeReady // current permitted signed registrations; never caller-supplied app paths
-	Shares                                          map[string]VolumeShare         // volume key -> committed volume-shares record
-	Checkers                                        checker.Catalog
-	CheckerPrograms                                 map[AppScope]checker.FrozenProgram // exact accepted app programs, not current authority
-	CheckerProviders                                map[[32]byte]bool                  // exact source owners served by current installed members in this committed view; never authentication
-	CheckerSources                                  map[string]checker.SourceFact      // actually staged inline facts supplied separately from app.yaml
-	Features                                        map[string]bool                    // verified adapter capability set, not YAML grants
+	// NodeNames maps each live server's name to its id. app.yaml names
+	// servers as people do; compile reads ids (node-internal-id N3).
+	NodeNames        map[string]string `json:"-"`
+	Networks         tenancy.Networks  // complete shared catalog, including other tenants
+	Volumes          map[string]volumes.State
+	FixedVolumes     map[string]volumes.NativeReady // current permitted signed registrations; never caller-supplied app paths
+	Shares           map[string]VolumeShare         // volume key -> committed volume-shares record
+	Checkers         checker.Catalog
+	CheckerPrograms  map[AppScope]checker.FrozenProgram // exact accepted app programs, not current authority
+	CheckerProviders map[[32]byte]bool                  // exact source owners served by current installed members in this committed view; never authentication
+	CheckerSources   map[string]checker.SourceFact      // actually staged inline facts supplied separately from app.yaml
+	// VolumeIntake is set only where a deployment is first accepted (the
+	// plan), never in a replayed reducer. It names why a new Volume of bytes
+	// on node would be refused for its storage limit ("" when admitted), so
+	// the plan can say so instead of the volume step failing without a reason.
+	VolumeIntake func(node string, owner [32]byte, bytes uint64) string `json:"-"`
+	Features     map[string]bool                                        // verified adapter capability set, not YAML grants
 	// FreshAddresses names the Tasks whose automatic addresses are chosen
 	// anew instead of kept (compile sets it for surge candidates).
 	FreshAddresses map[string]bool                         `json:"-"`
@@ -103,17 +111,24 @@ type PlanningContext struct {
 	// it, so a secret updated since the last deploy makes the same app.yaml
 	// replace that task and bind the new value. Nil leaves inputs unpinned.
 	SecretRevisions func([]Source) string `json:"-"`
+	// ResolveSecret pins unscoped and app secret selectors (secret_scope.go).
+	// Nil plans them in the tenant (and refuses app/NAME).
+	ResolveSecret SecretResolver `json:"-"`
 }
 type blueprintRecord struct {
 	RegistrySources map[string][]Source `json:",omitempty"`
 	// SocketRevisions is each sfev.sock service's socket source revision
 	// digest (PlanningContext.SecretRevisions over x-sfc.secrets.socket),
 	// copied into its Task goal. See TaskSecretSocketRuntimeUpdate.
-	SocketRevisions                  map[string]string `json:",omitempty"`
-	SecretEnvRequiresNewGeneration   []string          `json:",omitempty"`
-	Document                         *AppDocument      `json:",omitempty"`
-	InputKind                        string            `json:",omitempty"`
-	DefaultNode                      string            `json:",omitempty"`
+	SocketRevisions                map[string]string `json:",omitempty"`
+	SecretEnvRequiresNewGeneration []string          `json:",omitempty"`
+	Document                       *AppDocument      `json:",omitempty"`
+	InputKind                      string            `json:",omitempty"`
+	DefaultNode                    string            `json:",omitempty"`
+	// NodeNames: the server names Input's document used, each with the id
+	// compile read for it (devel/design/node-internal-id.md). Input holds
+	// the ids; the retained document keeps the names.
+	NodeNames                        map[string]string `json:",omitempty"`
 	Schema                           uint8
 	Cluster                          [32]byte
 	Actor, Tenant, App, Deployment   string
@@ -243,6 +258,8 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if e := c.validate(); e != nil {
 		return Blueprint{}, e
 	}
+	usedNames := c.usedNodeNames(ctx.NodeNames)
+	c = c.resolveNodes(ctx.NodeNames)
 	if c.hasLifecycle() && !ctx.Features["lifecycle"] {
 		// The live adapter must advertise this only after its real runner and
 		// source/cache preparation consume the frozen Task program.
@@ -288,7 +305,10 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if _, e := ctx.Networks.Encode(); e != nil {
 		return Blueprint{}, inputError("COMPLETE_NETWORK_VIEW_REQUIRED", "context")
 	}
-	b := Blueprint{blueprintRecord{InputKind: inputKind, Schema: 1, Cluster: ctx.Cluster, Actor: ctx.Actor, Tenant: c.Sfc.Tenant, App: c.Name, Deployment: c.Sfc.Deployment, CatalogRevision: policy.Revision(), NetworkRevision: ctx.Networks.Revision(), Nodes: map[string]PlanningNode{}}}
+	if err := pinSecretScopes(&c, ctx.ResolveSecret); err != nil {
+		return Blueprint{}, err
+	}
+	b := Blueprint{blueprintRecord{InputKind: inputKind, Schema: 1, Cluster: ctx.Cluster, Actor: ctx.Actor, Tenant: c.Sfc.Tenant, App: c.Name, Deployment: c.Sfc.Deployment, CatalogRevision: policy.Revision(), NetworkRevision: ctx.Networks.Revision(), Nodes: map[string]PlanningNode{}, NodeNames: usedNames}}
 	if err := b.freezeRegistrySources(c, ctx.ExternalRegistries); err != nil {
 		return Blueprint{}, err
 	}
@@ -353,7 +373,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	node := func(id string, action access.Action) (PlanningNode, error) {
 		n, ok := ctx.Nodes[id]
 		if !ok || !n.resourceIdentity(ctx.Cluster, id, n.Key) || n.Generation == 0 || n.Revision == 0 || n.Draining || policy.Authorize(ctx.Actor, b.d.Tenant, action, id) != nil {
-			return n, inputError("NODE_ADMISSION_REQUIRED", id)
+			return n, inputError("NODE_ADMISSION_REQUIRED", id+" (the node does not take work now; if its name was removed, deploy again after a node of that name joined again)")
 		}
 		n.ResourceKeys = lifecycle.OwnIdentityTransitions(n.ResourceKeys)
 		b.d.Nodes[id] = n
@@ -407,18 +427,20 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 				owners[registry.Node] = true
 			}
 		}
-		if ingress := c.Sfc.Ingress; ingress != nil {
-			for _, route := range IngressRoutes(*ingress) {
-				backend, exists := c.Services[route.Service]
-				if !exists {
-					return Blueprint{}, inputError("INGRESS_BACKEND_REQUIRED", route.Service)
-				}
-				network, err := ingressNetwork(ingressForRoute(*ingress, route), backend)
-				if err != nil {
-					return Blueprint{}, err
-				}
-				if network == alias {
-					owners[ingress.Node] = true
+		if in := c.Sfc.Ingress; in != nil {
+			for _, ingress := range IngressByNode(*in) {
+				for _, route := range IngressRoutes(ingress) {
+					backend, exists := c.Services[route.Service]
+					if !exists {
+						return Blueprint{}, inputError("INGRESS_BACKEND_REQUIRED", route.Service)
+					}
+					network, err := ingressNetwork(ingressForRoute(ingress, route), backend)
+					if err != nil {
+						return Blueprint{}, err
+					}
+					if network == alias {
+						owners[ingress.Node] = true
+					}
 				}
 			}
 		}
@@ -628,6 +650,20 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 			}
 		} else if v.External {
 			return Blueprint{}, inputError("MANAGED_VOLUME_REQUIRED", id)
+		} else if ctx.VolumeIntake != nil {
+			// A new managed Volume needs its owner ids and mode; without
+			// them the volume step is refused later with no reason.
+			for _, k := range []struct {
+				key     string
+				missing bool
+			}{{"uid", v.Sfc.UID == 0}, {"gid", v.Sfc.GID == 0}, {"mode", v.Sfc.Mode == ""}} {
+				if k.missing {
+					return Blueprint{}, inputError("VOLUME_X_SFC_REQUIRED", "volumes."+id+".x-sfc."+k.key)
+				}
+			}
+			if code := ctx.VolumeIntake(owner, n.Key, uint64(v.Sfc.Capacity)); code != "" {
+				return Blueprint{}, inputError(code, "volumes."+id+" (node "+owner+")")
+			}
 		}
 		if e = add(Step{Key: key("volume", id), Kind: "volume", Node: owner, Owner: resourceOwner, Goal: goal(v), Completion: Applied, Retain: true}); e != nil {
 			return Blueprint{}, e
@@ -863,96 +899,107 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 			}
 		}
 	}
-	if i := c.Sfc.Ingress; i != nil {
-		n, e := node(i.Node, access.Deploy)
-		if e != nil {
-			return Blueprint{}, e
-		}
-		var deps []Dependency
-		var identity []string
-		declaration := *i
-		resolvedRoutes := IngressRoutes(*i)
-		for routeAt, route := range resolvedRoutes {
-			when := Applied
-			backend := c.Services[route.Service]
-			if backend.hasReadiness() {
-				when = Healthy
-			}
-			alias, e := ingressNetwork(ingressForRoute(*i, route), backend)
+	if in := c.Sfc.Ingress; in != nil {
+		// One listener step per server the lines name (IngressByNode).
+		first := in.Node
+		for _, perNode := range IngressByNode(*in) {
+			i := &perNode
+			n, e := node(i.Node, access.Deploy)
 			if e != nil {
 				return Blueprint{}, e
 			}
-			for _, instance := range placements[route.Service] {
-				condition := when
-				if instance.Ordinal != 0 {
-					condition = Healthy
+			var deps []Dependency
+			var identity []string
+			declaration := *i
+			resolvedRoutes := IngressRoutes(*i)
+			for routeAt, route := range resolvedRoutes {
+				when := Applied
+				backend := c.Services[route.Service]
+				if backend.hasReadiness() {
+					when = Healthy
+				}
+				alias, e := ingressNetwork(ingressForRoute(*i, route), backend)
+				if e != nil {
+					return Blueprint{}, e
+				}
+				for _, instance := range placements[route.Service] {
+					condition := when
+					if instance.Ordinal != 0 {
+						condition = Healthy
+					}
+					// The listener follows every backend Task's current
+					// generation, a Task kept alone on its node too: replacing
+					// one backend then never retires the listener (and the other
+					// backends' routes) with it, and the Task can surge (lab
+					// 2026-12-06, x8app w2 and w4 with x-sfc.node).
 					identity = append(identity, key("task", instance.ResourceID()))
+					deps = append(deps, Dependency{key("task", instance.ResourceID()), condition})
 				}
-				deps = append(deps, Dependency{key("task", instance.ResourceID()), condition})
-			}
-			if c.Networks[alias].External {
-				localKey := key("network-ref", alias+"/"+i.Node)
-				local, localOK := borrowed[localKey]
-				if !localOK {
-					return Blueprint{}, inputError("INGRESS_REMOTE_NETWORK_REQUIRED", alias)
-				}
-				for _, instance := range placements[route.Service] {
-					remote, remoteOK := borrowed[key("network-ref", alias+"/"+instance.Node)]
-					if !remoteOK || instance.Node != i.Node && (local.PacketNetwork == "" || local.PacketNetwork != remote.PacketNetwork || len(local.Routes) == 0 || len(remote.Routes) == 0) {
+				if c.Networks[alias].External {
+					localKey := key("network-ref", alias+"/"+i.Node)
+					local, localOK := borrowed[localKey]
+					if !localOK {
 						return Blueprint{}, inputError("INGRESS_REMOTE_NETWORK_REQUIRED", alias)
 					}
+					for _, instance := range placements[route.Service] {
+						remote, remoteOK := borrowed[key("network-ref", alias+"/"+instance.Node)]
+						if !remoteOK || instance.Node != i.Node && (local.PacketNetwork == "" || local.PacketNetwork != remote.PacketNetwork || len(local.Routes) == 0 || len(remote.Routes) == 0) {
+							return Blueprint{}, inputError("INGRESS_REMOTE_NETWORK_REQUIRED", alias)
+						}
+					}
+					deps = append(deps, Dependency{localKey, Applied})
+				} else {
+					seen := map[string]bool{}
+					for _, instance := range placements[route.Service] {
+						if instance.Node == i.Node {
+							if len(identity) != 0 && !seen["bridge"] {
+								deps = append(deps, Dependency{key("bridge", alias+"/"+i.Node), Applied})
+								seen["bridge"] = true
+							}
+							continue
+						}
+						if c.Networks[alias].Sfc.Pools[i.Node].CIDR == "" {
+							return Blueprint{}, inputError("INGRESS_REMOTE_NETWORK_REQUIRED", alias)
+						}
+						for _, owner := range []string{i.Node, instance.Node} {
+							if !seen[owner] {
+								deps = append(deps, Dependency{key("tunnel", alias+"/"+owner), Applied})
+								seen[owner] = true
+							}
+						}
+					}
 				}
-				deps = append(deps, Dependency{localKey, Applied})
+				resolvedRoutes[routeAt].Network = alias
+			}
+			depSet := map[Dependency]bool{}
+			uniqueDeps := deps[:0]
+			for _, dependency := range deps {
+				if !depSet[dependency] {
+					depSet[dependency] = true
+					uniqueDeps = append(uniqueDeps, dependency)
+				}
+			}
+			deps = uniqueDeps
+			slices.Sort(identity)
+			identity = slices.Compact(identity)
+			if len(i.Routes) > 0 {
+				declaration.Routes = resolvedRoutes
 			} else {
-				seen := map[string]bool{}
-				for _, instance := range placements[route.Service] {
-					if instance.Node == i.Node {
-						if len(identity) != 0 && !seen["bridge"] {
-							deps = append(deps, Dependency{key("bridge", alias+"/"+i.Node), Applied})
-							seen["bridge"] = true
-						}
-						continue
-					}
-					if c.Networks[alias].Sfc.Pools[i.Node].CIDR == "" {
-						return Blueprint{}, inputError("INGRESS_REMOTE_NETWORK_REQUIRED", alias)
-					}
-					for _, owner := range []string{i.Node, instance.Node} {
-						if !seen[owner] {
-							deps = append(deps, Dependency{key("tunnel", alias+"/"+owner), Applied})
-							seen[owner] = true
-						}
-					}
+				declaration.Backend.Network = resolvedRoutes[0].Network
+			}
+			// A file names no listeners or limits: use the node's gateway
+			// listeners and the tenant's ingress limit (ingress_yaml.go).
+			if len(declaration.Listeners) == 0 {
+				if declaration, e = GatewayListeners(declaration, ctx.Gateways[i.Node]); e != nil {
+					return Blueprint{}, e
 				}
+				limit := ctx.IngressLimits[i.Node]
+				declaration.Runtime = LowerIngressRuntime(declaration.Runtime, limit.MaxRequests, limit.MaxConnections, limit.BufferBytes)
 			}
-			resolvedRoutes[routeAt].Network = alias
-		}
-		depSet := map[Dependency]bool{}
-		uniqueDeps := deps[:0]
-		for _, dependency := range deps {
-			if !depSet[dependency] {
-				depSet[dependency] = true
-				uniqueDeps = append(uniqueDeps, dependency)
-			}
-		}
-		deps = uniqueDeps
-		slices.Sort(identity)
-		identity = slices.Compact(identity)
-		if len(i.Routes) > 0 {
-			declaration.Routes = resolvedRoutes
-		} else {
-			declaration.Backend.Network = resolvedRoutes[0].Network
-		}
-		// A file names no listeners or limits: use the node's gateway
-		// listeners and the tenant's ingress limit (ingress_yaml.go).
-		if len(declaration.Listeners) == 0 {
-			if declaration, e = GatewayListeners(declaration, ctx.Gateways[i.Node]); e != nil {
+			if e = add(Step{Key: key("ingress", IngressStepID(first, i.Node)), Kind: "ingress", Identity: identity, Node: i.Node, Owner: n.Key, Goal: goal(declaration), Dependencies: deps, Completion: Healthy}); e != nil {
 				return Blueprint{}, e
 			}
-			limit := ctx.IngressLimits[i.Node]
-			declaration.Runtime = LowerIngressRuntime(declaration.Runtime, limit.MaxRequests, limit.MaxConnections, limit.BufferBytes)
-		}
-		if e = add(Step{Key: key("ingress", "http"), Kind: "ingress", Identity: identity, Node: i.Node, Owner: n.Key, Goal: goal(declaration), Dependencies: deps, Completion: Healthy}); e != nil {
-			return Blueprint{}, e
+
 		}
 	}
 	for _, id := range mapKeys(c.Sfc.Registries) {

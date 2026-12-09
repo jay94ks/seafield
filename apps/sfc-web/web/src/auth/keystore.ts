@@ -13,6 +13,7 @@ const noble = {
   pbkdf2: () => Promise.all([import('@noble/hashes/pbkdf2.js'), import('@noble/hashes/sha2.js')]).then(([p, h]) => ({ pbkdf2Async: p.pbkdf2Async, sha256: h.sha256 })),
 };
 import { bufferSource, randomUUID } from '../lib/cryptoCompat';
+import { tr } from '../i18n';
 
 const STORE_KEY = 'sfc.browser-keys.v1';
 export const PBKDF2_ITERATIONS = 600_000;
@@ -92,7 +93,7 @@ function seedToPkcs8(seed: Uint8Array) {
 }
 
 function pkcs8ToSeed(pkcs8: Uint8Array) {
-  if (pkcs8.length !== PKCS8_PREFIX.length + 32 || PKCS8_PREFIX.some((b, i) => pkcs8[i] !== b)) throw new Error('저장된 키 형식이 Ed25519 PKCS#8이 아닙니다.');
+  if (pkcs8.length !== PKCS8_PREFIX.length + 32 || PKCS8_PREFIX.some((b, i) => pkcs8[i] !== b)) throw new Error(tr('저장된 키 형식이 Ed25519 PKCS#8이 아닙니다.'));
   return pkcs8.slice(PKCS8_PREFIX.length);
 }
 
@@ -130,7 +131,7 @@ function aad(username: string, publicKey: string) {
 
 /** 새 키 쌍을 만들고 암호화해 저장한다. 등록(클러스터 credential 추가)은 호출한 쪽이 따로 한다. */
 export async function createKey(username: string, label: string, passphrase: string, iterations = PBKDF2_ITERATIONS): Promise<StoredKey> {
-  if (passphrase.length < 8) throw new Error('암호 문구는 8자 이상이어야 합니다.');
+  if (passphrase.length < 8) throw new Error(tr('암호 문구는 8자 이상이어야 합니다.'));
   let publicKey: string;
   let pkcs8: Uint8Array;
   if (await subtleEd25519()) {
@@ -156,12 +157,12 @@ export async function createKey(username: string, label: string, passphrase: str
  * registered로 둔다. 등록되지 않은 키면 로그인 때 클러스터가 거절한다.
  */
 export async function importKey(username: string, label: string, pem: string, passphrase: string, iterations = PBKDF2_ITERATIONS): Promise<StoredKey> {
-  if (!username.trim()) throw new Error('사용자 이름을 넣어 주세요.');
-  if (passphrase.length < 8) throw new Error('암호 문구는 8자 이상이어야 합니다.');
+  if (!username.trim()) throw new Error(tr('사용자 이름을 넣어 주세요.'));
+  if (passphrase.length < 8) throw new Error(tr('암호 문구는 8자 이상이어야 합니다.'));
   const pkcs8 = parsePrivateKeyPem(pem);
   try {
     const publicKey = await publicKeyOf(pkcs8);
-    if (listKeys().some((k) => k.publicKey === publicKey)) throw new Error('같은 키가 이미 이 브라우저에 있습니다. 다른 사용자로 쓰려면 로그인할 때 사용자 이름만 바꾸세요.');
+    if (listKeys().some((k) => k.publicKey === publicKey)) throw new Error(tr('같은 키가 이미 이 브라우저에 있습니다. 다른 사용자로 쓰려면 로그인할 때 사용자 이름만 바꾸세요.'));
     return await storeKey(username, label, publicKey, pkcs8, passphrase, iterations, true);
   } finally {
     pkcs8.fill(0);
@@ -187,18 +188,18 @@ async function publicKeyOf(pkcs8: Uint8Array): Promise<string> {
 export function parsePrivateKeyPem(pem: string): Uint8Array {
   const m = /^\s*-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END PRIVATE KEY-----\s*$/.exec(pem);
   if (!m) {
-    if (/-----BEGIN ENCRYPTED PRIVATE KEY-----/.test(pem)) throw new Error('암호화된 PEM은 가져올 수 없습니다. 암호를 푼 PKCS#8 PEM(BEGIN PRIVATE KEY)을 넣어 주세요.');
-    throw new Error('PKCS#8 PEM(-----BEGIN PRIVATE KEY-----) 하나만 넣어 주세요.');
+    if (/-----BEGIN ENCRYPTED PRIVATE KEY-----/.test(pem)) throw new Error(tr('암호화된 PEM은 가져올 수 없습니다. 암호를 푼 PKCS#8 PEM(BEGIN PRIVATE KEY)을 넣어 주세요.'));
+    throw new Error(tr('PKCS#8 PEM(-----BEGIN PRIVATE KEY-----) 하나만 넣어 주세요.'));
   }
   let der: Uint8Array;
   try {
     der = b64d(m[1].replace(/\s+/g, ''));
   } catch {
-    throw new Error('PEM 본문이 base64가 아닙니다.');
+    throw new Error(tr('PEM 본문이 base64가 아닙니다.'));
   }
   if (der.length !== PKCS8_PREFIX.length + 32 || PKCS8_PREFIX.some((b, i) => der[i] !== b)) {
     der.fill(0);
-    throw new Error('Ed25519 개인키가 아닙니다. Ed25519 PKCS#8 PEM만 가져올 수 있습니다.');
+    throw new Error(tr('Ed25519 개인키가 아닙니다. Ed25519 PKCS#8 PEM만 가져올 수 있습니다.'));
   }
   return der;
 }
@@ -229,14 +230,14 @@ export async function unlockKey(key: StoredKey, passphrase: string): Promise<Unl
   try {
     pkcs8 = await wrap.decrypt(b64d(key.cipher.iv), aad(key.username, key.publicKey), b64d(key.cipher.data));
   } catch {
-    throw new Error('암호 문구가 맞지 않습니다.');
+    throw new Error(tr('암호 문구가 맞지 않습니다.'));
   }
   try {
     if (await subtleEd25519()) return { kind: 'webcrypto', key: await crypto.subtle.importKey('pkcs8', bufferSource(pkcs8), { name: 'Ed25519' }, false, ['sign']) };
     const seed = pkcs8ToSeed(pkcs8);
     if (hex((await noble.ed25519()).getPublicKey(seed)) !== key.publicKey.toLowerCase()) {
       seed.fill(0);
-      throw new Error('저장된 개인키가 공개키와 맞지 않습니다.');
+      throw new Error(tr('저장된 개인키가 공개키와 맞지 않습니다.'));
     }
     return { kind: 'js', seed };
   } finally {

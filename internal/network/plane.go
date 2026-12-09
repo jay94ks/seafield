@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/netip"
 	"reflect"
 	"sync"
@@ -23,6 +24,13 @@ type PacketPeer struct {
 	WireKey [32]byte
 	Session *sfcp.Session
 	Path    sfcp.PathPair
+	// Across are this peer's paths across an open virtual bridge, by the
+	// ID of the network it is a member of there. A server that is a member
+	// of two networks bridged to this one has one path for each: a frame
+	// to or from an endpoint of one of them needs that network's path, so
+	// a path never carries another network's packets (virtual-bridge.md 6).
+	// Empty: Path carries every network, as before.
+	Across map[[16]byte]sfcp.PathPair
 }
 type PacketPlan struct {
 	// WireKey changes transport authentication, never endpoint ownership.
@@ -80,6 +88,8 @@ type PacketPlane struct {
 	receiving sync.RWMutex
 	flowIO    sync.RWMutex
 	err       error
+	// dropLogged is when a dropped packet was last logged (plane_drops.go).
+	dropLogged atomic.Int64
 }
 
 // Plans are copied on publication. A committed source change atomically
@@ -87,6 +97,7 @@ type PacketPlane struct {
 func (p *PacketPlane) SetPlan(plan PacketPlan) {
 	copy := PacketPlan{WireKey: plan.WireKey, LocalOwners: make(map[[32]byte]bool, len(plan.LocalOwners)), Policy: plan.Policy, Peers: make(map[[32]byte]PacketPeer, len(plan.Peers)), Gate: plan.Gate, Admit: plan.Admit, Relay: plan.Relay}
 	for key, peer := range plan.Peers {
+		peer.Across = maps.Clone(peer.Across)
 		copy.Peers[key] = peer
 	}
 	for key, local := range plan.LocalOwners {
@@ -112,6 +123,8 @@ func (p *PacketPlane) Retarget(spec TunnelSpec, plan PacketPlan) error {
 	a, b := p.spec.Clone(), spec.Clone()
 	a.Routes, b.Routes = nil, nil
 	a.HostRoutes, b.HostRoutes = nil, nil
+	a.HostSources, b.HostSources = nil, nil
+	a.BridgeRoutes, b.BridgeRoutes = nil, nil
 	a.Lifecycle, b.Lifecycle = schema.Lifecycle{}, schema.Lifecycle{}
 	if !reflect.DeepEqual(a, b) {
 		return ErrPolicy
@@ -191,8 +204,13 @@ func (p *PacketPlane) PathReady() bool {
 		return p.spec.RoutePolicy != nil && plan.Relay != nil
 	}
 	for _, peer := range plan.Peers {
-		if !p.carries(peer, nil) {
+		if len(peer.Across) == 0 && !p.carries(peer, nil, p.network) {
 			return false
+		}
+		for network := range peer.Across {
+			if !p.carries(peer, nil, network) {
+				return false
+			}
 		}
 	}
 	return true
@@ -273,11 +291,20 @@ func (p *PacketPlane) read() {
 		}
 		plan := p.plan.Load()
 		target, local, err := p.outboundTarget(plan, b[:n])
-		if err != nil || !p.routed(b[:n]) {
+		if !p.routed(b[:n]) {
+			continue
+		}
+		if err != nil {
+			p.noteOutboundDrop(plan, b[:n], "no endpoint")
 			continue
 		}
 		peer, known := plan.Peers[target.Owner]
-		if !local && (!known || !p.carries(peer, nil)) {
+		if !local && !known {
+			p.noteOutboundDrop(plan, b[:n], "no peer for destination owner "+short(target.Owner[:]))
+			continue
+		}
+		if !local && !p.carries(peer, nil, target.Network) {
+			p.noteOutboundDrop(plan, b[:n], "the path to the destination's server is not current")
 			continue
 		}
 		identity, allowed := p.outboundIdentity(plan, target, b[:n])
@@ -399,6 +426,8 @@ func (p *PacketPlane) forwardPacket(target Endpoint, local bool, original [16]by
 	if err != nil || current != target {
 		return
 	}
+	// The frame names the receiver's plane: across an open virtual bridge
+	// the destination's network, unless the receiver is in this one too.
 	kind := uint8(1)
 	if p.spec.RoutePolicy != nil {
 		kind = 2
@@ -408,14 +437,15 @@ func (p *PacketPlane) forwardPacket(target Endpoint, local bool, original [16]by
 		return
 	}
 	peer, known := plan.Peers[target.Owner]
-	if !known || !p.carries(peer, nil) {
+	if !known || !p.carries(peer, nil, target.Network) {
 		return
 	}
 	wire := plan.WireKey
 	if wire == ([32]byte{}) {
 		wire = p.local
 	}
-	frame := sfcp.Frame{Purpose: sfcp.Packet, Kind: kind, Fields: []sfcp.Field{{Tag: 1, Required: true, Value: wire[:]}, {Tag: 2, Required: true, Value: p.network[:]}, {Tag: 3, Required: true, Value: identity[:]}, {Tag: 4, Required: true, Value: packet}}}
+	tag := plan.Policy.FrameNetwork(p.network, target)
+	frame := sfcp.Frame{Purpose: sfcp.Packet, Kind: kind, Fields: []sfcp.Field{{Tag: 1, Required: true, Value: wire[:]}, {Tag: 2, Required: true, Value: tag[:]}, {Tag: 3, Required: true, Value: identity[:]}, {Tag: 4, Required: true, Value: packet}}}
 	// Drop on failure; never retry packets or fall back to a reliable stream.
 	_ = peer.Session.SendPacket(p.ctx, frame)
 }
@@ -463,7 +493,7 @@ func (p *PacketPlane) admitted(s *sfcp.Session, f sfcp.Frame) bool {
 	wire := [32]byte(s.Peer().Key)
 	src, _, err := PacketAddresses(f.Fields[3].Value)
 	source, exists := plan.Policy.byAddress[src]
-	if err != nil || !exists || source.Network != p.network {
+	if err != nil || !exists || !plan.Policy.reaches(p.network, source.Network) {
 		return false
 	}
 	owner := source.Owner
@@ -473,19 +503,30 @@ func (p *PacketPlane) admitted(s *sfcp.Session, f sfcp.Frame) bool {
 		expectedWire = owner
 	}
 	endpoint, valid := p.packetEndpoint(plan, owner, f)
-	return valid && known && expectedWire == wire && p.carries(peer, s) && [32]byte(f.Fields[0].Value) == wire && [16]byte(f.Fields[1].Value) == p.network && plan.Policy.Inbound(p.local, owner, p.network, endpoint, p.spec.MTU, f.Fields[3].Value) == nil && p.permitted(plan, owner, false, f.Fields[3].Value)
+	return valid && known && expectedWire == wire && p.carries(peer, s, source.Network) && [32]byte(f.Fields[0].Value) == wire && [16]byte(f.Fields[1].Value) == p.network && plan.Policy.Inbound(p.local, owner, p.network, endpoint, p.spec.MTU, f.Fields[3].Value) == nil && p.permitted(plan, owner, false, f.Fields[3].Value)
 }
 
 // carries reports whether peer's session may carry this network's packets
 // for its owner: a session with a current path whose MTU fits the network.
 // received is the session a packet arrived on (nil when sending); it must be
-// that same session. This is the single place a transit session (0.1.1,
+// that same session. other is the network of the peer's endpoint (the
+// destination when sending, the source when receiving): across an open
+// virtual bridge only that network's path carries it (PacketPeer.Across).
+// This is the single place a transit session (0.1.1,
 // devel/design/sfcp-transit.md) will be admitted.
-func (p *PacketPlane) carries(peer PacketPeer, received *sfcp.Session) bool {
+func (p *PacketPlane) carries(peer PacketPeer, received *sfcp.Session, other [16]byte) bool {
 	if peer.Session == nil || received != nil && peer.Session != received {
 		return false
 	}
-	return peer.Path.MTU() >= p.spec.MTU && peer.Session.PathCurrent(peer.Path)
+	path := peer.Path
+	if len(peer.Across) > 0 && other != p.network {
+		across, found := peer.Across[other]
+		if !found {
+			return false
+		}
+		path = across
+	}
+	return path.MTU() >= p.spec.MTU && peer.Session.PathCurrent(path)
 }
 
 func (p *PacketPlane) packetEndpoint(plan *PacketPlan, sender [32]byte, f sfcp.Frame) ([16]byte, bool) {
@@ -551,6 +592,9 @@ func (p *PacketPlane) receive(s *sfcp.Session, f sfcp.Frame, local bool) error {
 	p.receiving.RLock()
 	defer p.receiving.RUnlock()
 	if p.ctx.Err() != nil || local && !p.admittedLocal(f) || !local && !p.admitted(s, f) {
+		if !local {
+			p.noteInboundDrop(s, f)
+		}
 		return sfcp.ErrAdmission
 	}
 	b, err := sfcp.Encode(f)

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/network"
@@ -96,7 +97,9 @@ type Directory struct {
 // a deterministic transition. Different DNS names remain different endpoints.
 func validPeer(p config.Peer) bool {
 	key, err := identity.ParseKey(p.Key)
-	return lifecycle.ValidID(p.ID) && err == nil && p.Key == identityHex(key) && config.ValidateCanonicalEndpoint(p.Endpoint) == nil
+	// A server added from now on has a nodeid id and a name (Invite,
+	// genesis); the older name-shaped ids stay readable for fixtures.
+	return lifecycle.ValidID(p.ID) && (p.Name == "" || config.ValidNodeName(string(p.Name))) && err == nil && p.Key == identityHex(key) && config.ValidateCanonicalEndpoint(p.Endpoint) == nil
 }
 func identityHex(key [32]byte) string { return hex.EncodeToString(key[:]) }
 func peerResource(p config.Peer) reconcile.Resource {
@@ -115,15 +118,31 @@ func New(cluster [32]byte, genesis config.Peer) (Directory, error) {
 func (d Directory) Gone(id string) bool { return d.gone(id) }
 
 func (d Directory) gone(id string) bool {
+	_, gone := d.GonePhase(id)
+	return gone
+}
+
+// GonePhase is the lifecycle phase (removed or retired) of a server that
+// left the cluster. Its member record stays, but nobody waits for it: it
+// is never "waiting", "stale" or counted in status views.
+func (d Directory) GonePhase(id string) (lifecycle.Phase, bool) {
 	if d.Runtime == nil {
-		return false
+		return "", false
 	}
 	t, err := d.Topology()
 	if err != nil {
-		return false
+		return "", false
 	}
+	return d.gonePhaseIn(t, id)
+}
+
+// gonePhaseIn is GonePhase on topology t.
+func (d Directory) gonePhaseIn(t lifecycle.Topology, id string) (lifecycle.Phase, bool) {
 	n, exists := t.Node(id)
-	return exists && (n.Phase == lifecycle.Removed || n.Phase == lifecycle.Retired)
+	if !exists || n.Phase != lifecycle.Removed && n.Phase != lifecycle.Retired {
+		return "", false
+	}
+	return n.Phase, true
 }
 
 // nextAddress is the first server address no present server holds and
@@ -229,15 +248,14 @@ func (d Directory) MemberKey(key [32]byte) bool {
 	if d.Runtime == nil {
 		return true
 	}
-	t, err := d.Topology()
-	if err != nil {
-		return false
-	}
 	for _, e := range d.Entries {
 		if e.CurrentPeer().Key == identityHex(key) {
-			n, exists := t.Node(e.Peer.ID)
-			_, installed := t.Configuration().Member(e.Peer.ID)
-			return exists && installed && n.Phase != lifecycle.Removed && n.Phase != lifecycle.Retired
+			id := e.Peer.ID
+			return d.checkTopology(func(t lifecycle.Topology) bool {
+				n, exists := t.Node(id)
+				_, installed := t.Configuration().Member(id)
+				return exists && installed && n.Phase != lifecycle.Removed && n.Phase != lifecycle.Retired
+			})
 		}
 	}
 	return false
@@ -266,13 +284,10 @@ func (d Directory) WorkKey(key [32]byte) bool {
 	if d.Runtime == nil {
 		return true
 	}
-	t, err := d.Topology()
-	if err != nil {
-		return false
-	}
 	for _, e := range d.Entries {
 		if e.CurrentPeer().Key == identityHex(key) {
-			return t.AdmitWork(e.Peer.ID)
+			id := e.Peer.ID
+			return d.checkTopology(func(t lifecycle.Topology) bool { return t.AdmitWork(id) })
 		}
 	}
 	return false
@@ -288,12 +303,13 @@ func (d Directory) ReplicationKey(key [32]byte) bool {
 		if d.Runtime == nil {
 			return true
 		}
-		t, err := d.Topology()
-		if err != nil {
-			return false
-		}
-		node, exists := t.Node(entry.Peer.ID)
-		return !exists || node.Phase != lifecycle.Removed && node.Phase != lifecycle.Retired
+		id := entry.Peer.ID
+		return d.checkTopology(func(t lifecycle.Topology) bool {
+			// A new server that took the name of a removed one replicates
+			// while the old node record stands (gonePhaseIn).
+			_, gone := d.gonePhaseIn(t, id)
+			return !gone
+		})
 	}
 	return false
 }
@@ -322,15 +338,22 @@ func (d Directory) VoterKey(key [32]byte) bool {
 // committed grants retain their own original signatures independently.
 func (d Directory) SessionIssuers() [][32]byte {
 	var keys [][32]byte
+	// The topology is decoded once, on the first entry that needs it, not
+	// once per voter: memberLoop asks this on every pass (lab 2026-11-30:
+	// lifecycle.Decode here was the largest follower cost).
+	var topology *lifecycle.Topology
 	for _, entry := range d.Entries {
 		key, err := identity.ParseKey(entry.CurrentPeer().Key)
 		if err != nil || !FullMember(entry) || !entry.Peer.Voter || !d.WorkKey(key) {
 			continue
 		}
 		if d.Runtime != nil {
-			topology, err := d.Topology()
-			if err != nil {
-				return nil
+			if topology == nil {
+				decoded, err := d.Topology()
+				if err != nil {
+					return nil
+				}
+				topology = &decoded
 			}
 			member, installed := topology.Configuration().Member(entry.Peer.ID)
 			if !installed || !member.Voter || member.Key != key {
@@ -357,18 +380,29 @@ func (d Directory) replace(entry Entry) Directory {
 	return clone(n)
 }
 
-// Invite adds a non-voter and gives it the first free server address.
-// inUse are the tunnel addresses networks still use (tenancy
-// Networks.TunnelAddressesInUse).
+// Invite adds a non-voter under its new server id peer.ID and gives it the
+// first free server address. The caller picks the id (a random nodeid, or
+// one derived from the join id for a VPS); an id or join id already given
+// is refused, even one of a server that left. peer.Name is how people
+// refer to it: taken only by a server that has not left, so a removed
+// server's name is free at once while its id and records stay
+// (devel/design/node-internal-id.md). inUse are the tunnel addresses
+// networks still use (tenancy Networks.TunnelAddressesInUse).
 func (d Directory) Invite(peer config.Peer, id string, inUse map[netip.Addr]bool) (Directory, error) {
+	if peer.Name == "" && config.ValidNodeName(peer.ID) {
+		peer.Name = nodeid.Name(peer.ID)
+	}
 	if !d.writable() || !validPeer(peer) || peer.Voter || !lifecycle.ValidID(id) || id == "genesis" || len(d.Entries) >= 1024 {
 		return d, ErrMember
 	}
 	if key, e := identity.ParseKey(peer.Key); e != nil || d.HistoricalMemberKey(key) {
 		return d, ErrMember
 	}
+	if _, taken := d.Live(peer.Name); peer.Name != "" && taken {
+		return d, ErrMember
+	}
 	for _, e := range d.Entries {
-		if e.Peer.ID == peer.ID || e.Peer.Key == peer.Key || e.Peer.Endpoint == peer.Endpoint && !d.gone(e.Peer.ID) || e.JoinID == id {
+		if e.Peer.ID == peer.ID || e.JoinID == id || e.Peer.Key == peer.Key || e.Peer.Endpoint == peer.Endpoint && !d.gone(e.Peer.ID) {
 			return d, ErrMember
 		}
 	}
@@ -386,6 +420,48 @@ func (d Directory) Invite(peer config.Peer, id string, inUse map[netip.Addr]bool
 	}
 	return d.replace(Entry{Peer: peer, JoinID: id, Phase: Invited, Job: job, Address: address}), nil
 }
+
+// Live is the id of the server people call name: the one entry of that
+// name that has not left the cluster (the name<->id table,
+// devel/design/node-internal-id.md).
+func (d Directory) Live(name nodeid.Name) (string, bool) {
+	for _, e := range d.Entries {
+		if e.Peer.Name == name && !d.gone(e.Peer.ID) {
+			return e.Peer.ID, true
+		}
+	}
+	return "", false
+}
+
+// Resolve is the id that ref refers to: the live server of that name,
+// else ref itself when it is an entry's id, else the latest server of that
+// name that left (a cleanup or a history read names a removed server by
+// its old name). False when nothing has that id or name. A name is never
+// in the id form, so the order only matters where a test gives a server a
+// fixed name-shaped id.
+func (d Directory) Resolve(ref string) (string, bool) {
+	if id, ok := d.Live(nodeid.Name(ref)); ok {
+		return id, true
+	}
+	if _, ok := d.Entry(ref); ok {
+		return ref, true
+	}
+	id, latest := "", uint64(0)
+	for _, e := range d.Entries {
+		if string(e.Peer.Name) == ref && e.Revision >= latest {
+			id, latest = e.Peer.ID, e.Revision
+		}
+	}
+	return id, id != ""
+}
+
+// Name is how people call server id: its name, also for a server that
+// left. "" for an unknown id.
+func (d Directory) Name(id string) nodeid.Name {
+	e, _ := d.Entry(id)
+	return e.Peer.Name
+}
+
 func (d Directory) Promote(id string, expected uint64) (Directory, error) {
 	e, ok := d.Entry(id)
 	if !ok || !d.writable() || e.Revision != expected || e.Phase != Ready {
@@ -475,6 +551,11 @@ func (d Directory) Absent(id string, expected, jobID, index uint64) (Directory, 
 // the dispatch index that does not name the server.
 func (d Directory) Observe(id string, expected, jobID, index uint64, actual config.Peer) (Directory, error) {
 	e, ok := d.Entry(id)
+	// The name is the cluster's label, not something a server observes:
+	// a report without one keeps the invited name.
+	if actual.Name == "" {
+		actual.Name = e.Peer.Name
+	}
 	if !ok || !d.writable() || e.Revision != expected || e.Job.Pending == nil || index <= e.BaseIndex || peerResource(actual) != e.Job.Pending.Target {
 		return d, ErrMember
 	}
@@ -515,7 +596,7 @@ func (d Directory) Validate() error {
 		return ErrMember
 	}
 	ids, keys, endpoints, joins := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-	addresses := map[netip.Addr]bool{}
+	addresses, names := map[netip.Addr]bool{}, map[nodeid.Name]bool{}
 	genesis, dispatched := false, 0
 	for i, e := range d.Entries {
 		if !network.ValidServerAddress(e.Address) {
@@ -529,6 +610,13 @@ func (d Directory) Validate() error {
 		}
 		// A removed or retired server's endpoint is free for a new server.
 		present := !d.gone(e.Peer.ID)
+		// A name belongs to at most one server that has not left.
+		if present && e.Peer.Name != "" && names[e.Peer.Name] {
+			return ErrMember
+		}
+		if present && e.Peer.Name != "" {
+			names[e.Peer.Name] = true
+		}
 		if !validPeer(e.Peer) || ids[e.Peer.ID] || keys[e.Peer.Key] || present && endpoints[e.Peer.Endpoint] || joins[e.JoinID] || !lifecycle.ValidID(e.JoinID) || e.Revision == 0 || e.Revision > d.Revision || i > 0 && e.Peer.ID <= d.Entries[i-1].Peer.ID || reconcile.Validate(e.Job) != nil {
 			return ErrMember
 		}

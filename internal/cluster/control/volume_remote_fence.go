@@ -26,6 +26,7 @@ type VolumeRemoteFenceWork struct {
 
 // VolumeRemoteFenceReport carries the home's fence (node report).
 type VolumeRemoteFenceReport struct {
+	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Operation           string
 	Schema              uint8
 	Epoch, RootRevision uint64
@@ -33,10 +34,7 @@ type VolumeRemoteFenceReport struct {
 	Proof               volumes.RemoteFence
 }
 
-func volumeRemoteFenceReportValue(raw []byte) bool {
-	var value struct{ Operation string }
-	return json.Unmarshal(raw, &value) == nil && value.Operation == "remote-fence"
-}
+func (VolumeRemoteFenceReport) reportType() string { return "volume-remote-fence" }
 
 // runnerGone: the remote consumer's runner is no longer a member and never
 // will be again (removed or retired). Isolated or unreachable is not gone.
@@ -120,6 +118,11 @@ func (p Policy) ResolveVolumeRemoteFenceReport(s state.State, caller [32]byte, r
 	owner, _ := e.State.Owner()
 	if !p.ownsResource(s, caller, owner.Key) {
 		return state.Command{}, access.ErrDenied
+	}
+	// The leader stamps the report type (R18 S8); the signature covers it.
+	r.Type = r.reportType()
+	if raw, err = json.Marshal(r); err != nil {
+		return state.Command{}, err
 	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(owner.Key[:]), Epoch: r.Epoch, Key: VolumesKey, Expected: r.RootRevision, Value: string(raw)}
 	cmd.RequestID = state.ReportRequestID(cmd)

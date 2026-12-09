@@ -18,6 +18,7 @@ import { eulReul } from '../lib/josa';
 import { drainStateText } from '../lib/drain';
 import { drainLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { nodeName, typedNode } from '../lib/nodeNames';
 
 const VOTER_WHY: Record<string, string> = {
   NOT_VOTER: tr('투표 노드가 아닙니다.'),
@@ -119,7 +120,7 @@ function Changed({ what, onReload }: { what: string; onReload: () => void }) {
 }
 
 const Confirm = ({ node, typed, set, disabled }: { node: string; typed: string; set: (v: string) => void; disabled: boolean }) => (
-  <Field label={tr('확인하려면 {node} 을(를) 입력하세요', { node })}>
+  <Field label={tr('확인하려면 {node} 을(를) 입력하세요', { node: nodeName(node) })}>
     <input className="mono" value={typed} disabled={disabled} onChange={(e) => set(e.target.value.trim())} />
   </Field>
 );
@@ -141,7 +142,7 @@ export function DrainDialog({ node, onClose }: { node: NodeView; onClose: () => 
   };
   const ok = !!p && !p.code && p.tasks.length > 0 && (!blocked || leave) && !(changed && sent === p.plan);
   return (
-    <Shell title={tr('{id} 비우기', { id: node.id })} width={720} onClose={onClose} done={done} busy={m.busy} ok={ok} label={tr('비우기 시작')} onSend={() => void send()}>
+    <Shell title={tr('{id} 비우기', { id: nodeName(node.id) })} width={720} onClose={onClose} done={done} busy={m.busy} ok={ok} label={tr('비우기 시작')} onSend={() => void send()}>
       <p style={{ margin: 0 }}>{tr('이 노드의 컨테이너를 다른 노드로 옮기고 새 배치를 막습니다. 노드는 클러스터에 남습니다.')}</p>
       {q.error ? (
         <ErrorBand error={q.error} what={tr('비우기 계획을 읽지 못했습니다')} onRetry={q.refresh} />
@@ -177,7 +178,7 @@ export function DrainDialog({ node, onClose }: { node: NodeView; onClose: () => 
               </table>
             </div>
           )}
-          {p.jobs.length > 0 && <span className="small muted">{tr('앱별 이동 {a}건:', { a: p.jobs.length })}{' '}{p.jobs.map((j) => `${j.tenant}/${j.app} → ${j.target}${j.moveVolume ? tr(' (데이터 함께)') : ''}`).join(', ')}</span>}
+          {p.jobs.length > 0 && <span className="small muted">{tr('앱별 이동 {a}건:', { a: p.jobs.length })}{' '}{p.jobs.map((j) => `${j.tenant}/${j.app} → ${nodeName(j.target)}${j.moveVolume ? tr(' (데이터 함께)') : ''}`).join(', ')}</span>}
         </>
       )}
       {blocked > 0 && (
@@ -205,7 +206,7 @@ export function DemoteDialog({ node, onClose }: { node: NodeView; onClose: () =>
   const can = !!p && p.demotable && !p.code;
   const send = () => sendOp(m, nodeActionPath(node.id, 'demote'), expected ? { expected } : {});
   return (
-    <Shell title={tr('{id}{p1} 투표 노드에서 내릴까요?', { id: node.id, p1: eulReul(node.id) })} onClose={onClose} done={done} busy={m.busy} ok={can && typed === node.id} label={tr('내리기')} danger onSend={() => void send()}>
+    <Shell title={tr('{id}{p1} 투표 노드에서 내릴까요?', { id: nodeName(node.id), p1: eulReul(nodeName(node.id)) })} onClose={onClose} done={done} busy={m.busy} ok={can && typedNode(typed, node.id)} label={tr('내리기')} danger onSend={() => void send()}>
       {q.error ? (
         <ErrorBand error={q.error} what={tr('투표 계획을 읽지 못했습니다')} onRetry={q.refresh} />
       ) : !p ? (
@@ -230,7 +231,7 @@ export function RotateIdentityDialog({ node, onClose }: { node: NodeView; onClos
   const [rev] = useState(node.joinRevision);
   const send = () => sendOp(m, nodeActionPath(node.id, 'rotate-identity'), rev ? { expected: rev } : {});
   return (
-    <Shell title={tr('{id} 노드 신원 교체', { id: node.id })} onClose={onClose} done={done} busy={m.busy} ok label={tr('교체')} onSend={() => void send()}>
+    <Shell title={tr('{id} 노드 신원 교체', { id: nodeName(node.id) })} onClose={onClose} done={done} busy={m.busy} ok label={tr('교체')} onSend={() => void send()}>
       <p style={{ margin: 0 }}>{tr('이 노드의 노드 키를 새로 만들어 클러스터에 등록하고 옛 키를 무효로 합니다. 노드가 응답해야 하며, 응답하지 않으면 거절됩니다. 컨테이너는 그대로 돕니다.')}</p>
       <span className="small muted">
         {tr('지금 키')}{' '}<span className="mono">{node.key ? `${node.key.slice(0, 8)}…${node.key.slice(-8)}` : '—'}</span>
@@ -259,11 +260,11 @@ export function ForceRemoveDialog({ node, onClose, onRemoved }: { node: NodeView
   const fixed = p?.volumes.filter((v) => v.fixed) ?? [];
   return (
     <Shell
-      title={tr('{id}{p1} 강제로 제거할까요?', { id: node.id, p1: eulReul(node.id) })}
+      title={tr('{id}{p1} 강제로 제거할까요?', { id: nodeName(node.id), p1: eulReul(nodeName(node.id)) })}
       onClose={done ? onRemoved : onClose}
       done={done}
       busy={m.busy}
-      ok={can && typed === node.id && !(changed && sent === p!.plan)}
+      ok={can && typedNode(typed, node.id) && !(changed && sent === p!.plan)}
       label={tr('강제 제거')}
       danger
       onSend={() => void send()}

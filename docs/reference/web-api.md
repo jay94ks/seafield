@@ -56,7 +56,6 @@
 | 웹훅 (UI-BB·UI-44, W2.3b) | [web-api/43-ui-bb-ui-44-w2-3b.md](web-api/43-ui-bb-ui-44-w2-3b.md) |
 | 공급자 진단 로그 (UI-C1, 시스템 관리자) | [web-api/45-provider-log.md](web-api/45-provider-log.md) |
 | 관리 변경 (UI-A1) | [web-api/46-management-change.md](web-api/46-management-change.md) |
-| 클러스터 앱 경로 (UI-5E, 시스템 관리자) | [web-api/47-cluster-app-routes.md](web-api/47-cluster-app-routes.md) |
 | 최근 로그인 (내 계정) | [web-api/48-own-logins.md](web-api/48-own-logins.md) |
 | 열린 세션 (내 계정) | [web-api/49-own-sessions.md](web-api/49-own-sessions.md) |
 | 네트워크 DNS 이름 | [web-api/50-network-dns-names.md](web-api/50-network-dns-names.md) |
@@ -70,4 +69,16 @@
 | 바깥 연결 허용 | [web-api/58-egress.md](web-api/58-egress.md) |
 | 홈 대시보드 요약 | [web-api/59-home.md](web-api/59-home.md) |
 | 외부 공급자 계정 | [web-api/60-providers.md](web-api/60-providers.md) |
+| 운영 경보 (X14) | [web-api/63-ops-alerts.md](web-api/63-ops-alerts.md) |
+| 인그레스 트리 | [web-api/61-ingress-tree.md](web-api/61-ingress-tree.md) |
+| 승인 대기 | [web-api/62-approvals.md](web-api/62-approvals.md) |
+| 앱 범위 비밀값과 값 생성기 | [web-api/64-app-secrets.md](web-api/64-app-secrets.md) |
+| 복구 카드 (분실 자격 복구) | [web-api/65-recovery-cards.md](web-api/65-recovery-cards.md) |
+| 내 방화벽 프리셋 | [web-api/66-firewall-presets.md](web-api/66-firewall-presets.md) |
+| 호환 비밀번호 (외부 도구용) | [web-api/67-compat-passwords.md](web-api/67-compat-passwords.md) |
+| 토큰 수명 (AccessPolicy) | [web-api/68-access-policy.md](web-api/68-access-policy.md) |
+| 호환 토큰 (외부 도구·자동화용) | [web-api/69-compat-tokens.md](web-api/69-compat-tokens.md) |
+| 외부 JWT 교환 규칙 | [web-api/70-compat-federation.md](web-api/70-compat-federation.md) |
+| 도메인 레코드 (Domain → Record → Slot) | [web-api/71-domain-records.md](web-api/71-domain-records.md) |
+| 인그레스 backend 건강 상태·즉시 검사 | [web-api/72-ingress-health.md](web-api/72-ingress-health.md) |
 | 아직 없는 것 (다음 단계) | [web-api/44-section.md](web-api/44-section.md) |

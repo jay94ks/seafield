@@ -209,25 +209,24 @@ func (d Directory) validateIdentityRotations() error {
 			if row.Phase == "Prepared" && (row.ActivatedIndex != 0 || row.InstalledIndex != 0) || row.Phase != "Prepared" && row.ActivatedIndex <= row.AcceptedIndex || row.Phase == "Installed" && row.InstalledIndex < row.ActivatedIndex {
 				return ErrMember
 			}
-			entry, exists := d.Entry(row.Node)
-			if !exists {
+			candidates := d.nodeEntries(row.Node)
+			if len(candidates) == 0 {
 				return ErrMember
 			}
-			if row.Phase == "Prepared" {
-				if row.Proof.Old != mustPeerKey(entry.CurrentPeer()) {
-					return ErrMember
+			matched := false
+			for _, entry := range candidates {
+				if row.Phase == "Prepared" {
+					matched = matched || row.Proof.Old == mustPeerKey(entry.CurrentPeer())
+					continue
 				}
-			} else {
-				matched := false
 				for _, transition := range entry.Keys {
 					if transition.Proof.Operation == row.Operation && transition.Index == row.ActivatedIndex {
 						matched = true
-						break
 					}
 				}
-				if !matched {
-					return ErrMember
-				}
+			}
+			if !matched {
+				return ErrMember
 			}
 		default:
 			return ErrMember
@@ -274,6 +273,17 @@ func (d Directory) OwnsResource(current, original [32]byte) bool {
 	}
 	return false
 }
+
+// nodeEntries are the entries of server id (one at most).
+func (d Directory) nodeEntries(id string) []Entry {
+	var out []Entry
+	for _, e := range d.Entries {
+		if e.Peer.ID == id {
+			out = append(out, e)
+		}
+	}
+	return out
+}
 func mustPeerKey(peer config.Peer) [32]byte { key, _ := identity.ParseKey(peer.Key); return key }
 
 func (d Directory) FailIdentityRotation(node, operation, code string) (Directory, error) {
@@ -297,16 +307,37 @@ func (d Directory) FailIdentityRotation(node, operation, code string) (Directory
 // ResourceKeyForNode validates a retained owner reference, including retired
 // nodes. It grants no current authentication or native permission.
 func (d Directory) ResourceKeyForNode(node string, key [32]byte) bool {
-	entry, ok := d.Entry(node)
-	if !ok {
-		return false
+	for _, entry := range d.nodeEntries(node) {
+		if mustPeerKey(entry.Peer) == key {
+			return true
+		}
+		for _, row := range entry.Keys {
+			if row.Proof.Old == key || row.Proof.New == key {
+				return true
+			}
+		}
 	}
-	if mustPeerKey(entry.Peer) == key {
+	return false
+}
+
+// AccessSignerKey: key may sign an access token now. That is a current
+// member key (MemberKey), or the key a member is replacing while its
+// rotation is not yet settled (installed or abandoned), so tokens it
+// signed just before the rotation keep working until the new key is
+// installed. Once settled, the old key signs nothing that is accepted.
+func (d Directory) AccessSignerKey(key [32]byte) bool {
+	if d.MemberKey(key) {
 		return true
 	}
-	for _, row := range entry.Keys {
-		if row.Proof.Old == key || row.Proof.New == key {
-			return true
+	for _, e := range d.Entries {
+		if !FullMember(e) || len(e.Keys) == 0 || e.Keys[len(e.Keys)-1].Proof.Old != key {
+			continue
+		}
+		current := e.Keys[len(e.Keys)-1].Proof.New
+		for _, r := range d.Rotations {
+			if r.Node == e.Peer.ID && !r.Settled() && r.Proof != nil && r.Proof.Old == key && r.Proof.New == current {
+				return d.MemberKey(current)
+			}
 		}
 	}
 	return false

@@ -32,7 +32,7 @@ func signedStandaloneCAS(t *testing.T, f *backupCoreFixture, action, id string, 
 	}
 	op := UserOperation{Schema: 1, Session: f.session, At: 11, Epoch: f.s.ModuleEpoch(), RootRevision: root, RequestID: id, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestStandaloneControlCASRejectsForeignManagementNativeAndFutureOrdinals(t *
 				f.s = expireAll(t, f.p, f.s, f.node, 1000)
 				op.At = 1000
 				op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-				command, err = op.Command()
+				command, err = op.SignedCommand()
 				if err != nil {
 					t.Fatal(err)
 				}

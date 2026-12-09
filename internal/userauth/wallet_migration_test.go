@@ -86,11 +86,11 @@ func TestSessionWalletMigrationPreservesOriginalSignerAndUnknownIntent(t *testin
 	if !reflect.DeepEqual(record.Session, original.Session) || !reflect.DeepEqual(record.Pending, original.Pending) || record.Tenant != original.Tenant || record.Profile != original.Profile {
 		t.Fatal("origin/Unknown request changed")
 	}
-	before, err := original.Pending.Command()
+	before, err := original.Pending.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := record.Pending.Command()
+	after, err := record.Pending.SignedCommand()
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("request actor/id/CAS/signature changed")
 	}

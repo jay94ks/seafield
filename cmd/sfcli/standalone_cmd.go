@@ -144,6 +144,9 @@ scripts. Running it again with the same --id continues the same start
 			if err != nil {
 				return err
 			}
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
 			op := id.Get()
 			_, loadErr := userauth.LoadCompose(s.Home, s.Client, s.Stored.Session, op)
 			resume := loadErr == nil && !dryRun

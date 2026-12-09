@@ -41,3 +41,27 @@ var MembersMethod = Method[MembersQuery, MembersReply]{Name: "members"}
 // NodeInvitationMethod signs, as this voter, the invitation of a server
 // that is registered and has not finished joining.
 var NodeInvitationMethod = Method[NodeInvitationQuery, membership.Invitation]{Name: "node-invitation"}
+
+// NodeNamesQuery asks for the cluster's name<->id table
+// (devel/design/node-internal-id.md).
+type NodeNamesQuery struct{}
+
+// NodeName is one server of the table: its id, its name and whether it
+// left the cluster.
+type NodeName struct {
+	ID, Name string
+	Gone     bool `json:",omitempty"`
+	// Revision is the member entry's revision: the latest server of a
+	// name that left has the highest.
+	Revision uint64
+}
+
+// NodeNamesReply is the whole table, in member order.
+type NodeNamesReply struct {
+	Nodes []NodeName
+}
+
+// NodeNamesMethod lets any signed-in client turn the node names people
+// type into ids before it sends them (CLI and web refer to nodes by name,
+// stored records hold ids).
+var NodeNamesMethod = Method[NodeNamesQuery, NodeNamesReply]{Name: "node-names"}

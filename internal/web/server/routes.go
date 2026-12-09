@@ -4,7 +4,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
@@ -28,6 +31,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	m.HandleFunc("GET /api/v1/auth/methods", s.handleAuthMethods)
 	m.HandleFunc("GET /api/v1/auth/session", a(s.handleSession))
+	m.HandleFunc("POST /api/v1/auth/recovery/challenge", s.handleRecoveryChallenge)
+	m.HandleFunc("POST /api/v1/auth/recovery/answer", s.handleRecoveryAnswer)
+	m.HandleFunc("POST /api/v1/auth/recovery/password", a(s.handleRecoveryPassword))
+	m.HandleFunc("POST /api/v1/me/recovery-card", a(s.handleOwnRecoveryCard))
+	m.HandleFunc("POST /api/v1/users/{u}/recovery-card", a(s.handleUserRecoveryCard))
 
 	// operations (UI-A0) and generic typed submit
 	m.HandleFunc("POST /api/v1/ops", a(s.handleSubmit))
@@ -95,7 +103,11 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/nodes/{node}/storage/{id}/space", a(func(w http.ResponseWriter, r *http.Request, ws *webSession) {
 		read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (storageSpaceView, error) {
 			v, err := c.NodeStorageSpace(ctx, r.PathValue("node"), r.PathValue("id"))
-			return storageSpaceView{Node: v.Root.Node, ID: v.Root.ID, Generation: v.Root.Generation, Total: v.Total, Free: v.Free, Available: v.Available, ObservedIndex: v.ObservedIndex}, err
+			out := storageSpaceView{Node: v.Root.Node, ID: v.Root.ID, Generation: v.Root.Generation, Total: v.Total, Free: v.Free, Available: v.Available, ObservedIndex: v.ObservedIndex}
+			if p := v.Problem; p != nil {
+				out.Problem = &storageProblemView{Code: p.Code, At: rfc3339(time.Unix(p.At, 0))}
+			}
+			return out, err
 		})
 	}))
 	m.HandleFunc("GET /api/v1/nodes/{node}/disks", a(s.handleNodeDisks))
@@ -105,6 +117,12 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/nodes/{node}/disk-bundles/{name}/{action}", a(s.handleNodeDiskBundleOp))
 	m.HandleFunc("GET /api/v1/firewall", a(s.handleClusterFirewall))
 	m.HandleFunc("POST /api/v1/firewall", a(s.handleClusterFirewallChange))
+	m.HandleFunc("GET /api/v1/backup-stores", a(s.handleBackupStores))
+	m.HandleFunc("POST /api/v1/backup-stores", a(s.handleBackupStoreChange))
+	m.HandleFunc("GET /api/v1/image-merge", a(s.handleImageMerge))
+	m.HandleFunc("POST /api/v1/nodes/{node}/image-merge", a(s.handleImageMergeChange))
+	m.HandleFunc("GET /api/v1/cluster/images", a(s.handleClusterImages))
+	m.HandleFunc("POST /api/v1/cluster/images/discard", a(s.handleDiscardClusterImages))
 	m.HandleFunc("GET /api/v1/cluster/dns-upstreams", a(s.handleClusterDNSUpstreams))
 	m.HandleFunc("GET /api/v1/cluster/root-grants", a(s.handleRootGrants))
 	m.HandleFunc("PATCH /api/v1/cluster/root-grants", a(s.handleRootGrantsChange))
@@ -139,10 +157,25 @@ func (s *Server) routes() {
 	// Cluster built-in registries (sfcd #1122): the tenant-less forms of
 	// the registry handlers (PathValue "t" is ""); sfcd allows only
 	// ManageCluster. No ingress mapping and no builds here.
+	// Ingress tree (ingress_tree.go): the cluster scope here, a tenant's
+	// under /t/{t}/ingress.
+	m.HandleFunc("GET /api/v1/cluster/ingress/tree", a(s.handleIngressTree))
+	m.HandleFunc("GET /api/v1/ingress/holds", a(s.handleIngressHolds))
+	m.HandleFunc("GET /api/v1/ingress/health", a(s.handleIngressHealth))
+	m.HandleFunc("POST /api/v1/ingress/health/check", a(s.handleIngressHealthCheck))
+	m.HandleFunc("POST /api/v1/nodes/{node}/ingress-holds", a(s.handleIngressHoldChange))
+	m.HandleFunc("POST /api/v1/cluster/ingress/tree/plan", a(s.handleIngressTreePlan))
+	m.HandleFunc("POST /api/v1/cluster/ingress/tree/changes", a(s.handleIngressTreeChange))
+	m.HandleFunc("POST /api/v1/cluster/ingress/slots/{id}/control", a(s.handleIngressTreeChange))
+	m.HandleFunc("GET /api/v1/t/{t}/ingress/tree", a(s.handleIngressTree))
+	m.HandleFunc("POST /api/v1/t/{t}/ingress/tree/plan", a(s.handleIngressTreePlan))
+	m.HandleFunc("POST /api/v1/t/{t}/ingress/tree/changes", a(s.handleIngressTreeChange))
+	m.HandleFunc("POST /api/v1/t/{t}/ingress/slots/{id}/control", a(s.handleIngressTreeChange))
 	m.HandleFunc("GET /api/v1/cluster/registries", a(s.handleRegistries))
 	m.HandleFunc("PUT /api/v1/cluster/registries/{id}", a(s.handlePutRegistry))
 	m.HandleFunc("GET /api/v1/cluster/registries/{id}/volume", a(s.handleClusterRegistryVolume))
 	m.HandleFunc("POST /api/v1/cluster/registries/{id}/volume", a(s.handleCreateClusterRegistryVolume))
+	m.HandleFunc("DELETE /api/v1/cluster/registries/{id}/volume", a(s.handleDeleteClusterRegistryVolume))
 	m.HandleFunc("POST /api/v1/cluster/registries/{id}/credential", a(s.handleRegistryCredential))
 	for _, v := range []string{"start", "stop", "delete"} {
 		m.HandleFunc("POST /api/v1/cluster/registries/{id}/"+v, a(s.handleRegistryAction(v)))
@@ -183,15 +216,37 @@ func (s *Server) routes() {
 		readPage(s, w, r, ws, func(ctx context.Context, c sfc.Conn, after string) (sfc.Page[userRow], error) {
 			p, err := c.Users(ctx, after)
 			now := s.now()
-			return mapPage(p, func(u sfc.PublicUser) userRow { return userRow{publicUserRow(u), inviteOf(u.Credentials, now)} }), err
+			return mapPage(p, func(u sfc.PublicUser) userRow {
+				return userRow{publicUserRow(u), inviteOf(u.Credentials, now), loginStateOf(u.Enabled, u.Credentials)}
+			}), err
 		})
 	}))
+	m.HandleFunc("GET /api/v1/users/{u}/delete-plan", a(s.handleUserDeletePlan))
 	m.HandleFunc("GET /api/v1/users/{u}", a(func(w http.ResponseWriter, r *http.Request, ws *webSession) {
 		read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (userView, error) {
 			u, err := c.UserCredentials(ctx, r.PathValue("u"))
+			missing := &httpErr{http.StatusNotFound, "user-not-found", "no such account; create it first"}
+			switch {
+			case errors.Is(err, sfc.ErrMissing):
+				err = missing
+			case errors.Is(err, sfc.ErrDenied):
+				// sfcd answers a missing account as denied; a system
+				// administrator reads every account, so for one it is missing.
+				if who, werr := c.Whoami(ctx); werr == nil && who.User.SystemAdmin {
+					err = missing
+				}
+			}
+			// A compat token's digest stays in sfcd: the view shows its format.
+			u.Credentials = slices.Clone(u.Credentials)
+			for i := range u.Credentials {
+				u.Credentials[i].TokenDigest, u.Credentials[i].PreviousDigest = "", ""
+			}
 			return userView{User: u, AccountRevision: u.Revision}, err
 		})
 	}))
+	m.HandleFunc("POST /api/v1/users/{u}/compat-tokens", a(s.handleCompatToken))
+	m.HandleFunc("POST /api/v1/users/{u}/compat-federations", a(s.handleCompatFederation))
+	m.HandleFunc("POST /api/v1/users/{u}/compat-federations/{id}/keys", a(s.handleCompatFederationKeys))
 	m.HandleFunc("POST /api/v1/users/{u}/invites", a(s.handleIssueInvite))
 	m.HandleFunc("POST /api/v1/users/{u}/invites/revoke", a(s.handleRevokeInvite))
 	m.HandleFunc("POST /api/v1/login/invite/open", s.handleInviteOpen)
@@ -267,9 +322,6 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/v1/t/{t}/image-trust", a(s.handleSetTrust))
 	m.HandleFunc("POST /api/v1/t/{t}/image-trust/preview", a(s.handleImageTrustPreview))
 	m.HandleFunc("PUT /api/v1/t/{t}/registries/{id}", a(s.handlePutRegistry))
-	m.HandleFunc("GET /api/v1/t/{t}/registries/{id}/ingress", a(s.handleGetRegistryIngress))
-	m.HandleFunc("PUT /api/v1/t/{t}/registries/{id}/ingress", a(s.handlePutRegistryIngress))
-	m.HandleFunc("DELETE /api/v1/t/{t}/registries/{id}/ingress", a(s.handleDeleteRegistryIngress))
 	m.HandleFunc("POST /api/v1/t/{t}/registries/{id}/credential", a(s.handleRegistryCredential))
 	m.HandleFunc("GET /api/v1/t/{t}/registries/{id}/images", a(s.handleRegistryImages))
 	m.HandleFunc("POST /api/v1/t/{t}/registries/{id}/images/delete", a(s.handleDeleteRegistryImage))
@@ -289,6 +341,16 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/t/{t}/registries/{id}/uploads/{uid}/chunks/{n}", a(s.handleUploadChunk))
 	m.HandleFunc("POST /api/v1/t/{t}/registries/{id}/uploads/{uid}/inspect", a(s.handleInspectUpload))
 	m.HandleFunc("POST /api/v1/t/{t}/registries/{id}/uploads/{uid}/push", a(s.handlePushUpload))
+	// The cluster external registries (system administrator): the same
+	// handlers with tenant "" (sfcd's cluster scope).
+	m.HandleFunc("GET /api/v1/cluster/external-registries", a(s.handleExternalRegistries))
+	m.HandleFunc("GET /api/v1/cluster/external-registries/{id}/users", a(s.handleExternalRegistryUsers))
+	m.HandleFunc("POST /api/v1/cluster/external-registries/{id}/test", a(s.handleTestExternalRegistry))
+	m.HandleFunc("PUT /api/v1/cluster/external-registries/{id}", a(s.handlePutExternalRegistry))
+	m.HandleFunc("DELETE /api/v1/cluster/external-registries/{id}", a(s.handleDeleteExternalRegistry))
+	m.HandleFunc("POST /api/v1/cluster/external-registries/{id}/bind", a(s.handleBindExternalRegistry))
+	m.HandleFunc("POST /api/v1/cluster/external-registries/{id}/bind/{op}/approve", a(s.handleBindApprove))
+	m.HandleFunc("POST /api/v1/cluster/external-registries/{id}/unbind", a(s.handleUnbindExternalRegistry))
 	m.HandleFunc("GET /api/v1/t/{t}/external-registries", a(s.handleExternalRegistries))
 	m.HandleFunc("PATCH /api/v1/t/{t}/registry-sources", a(s.handlePatchRegistrySources))
 	m.HandleFunc("GET /api/v1/t/{t}/external-registries/{id}/users", a(s.handleExternalRegistryUsers))
@@ -486,6 +548,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/nodes/{node}/shell", a(s.handleNodeShellOpen))
 	m.HandleFunc("GET /api/v1/live", a(s.handleLive))
 	m.HandleFunc("POST /api/v1/t/{t}/vault", a(s.handleCreateVault))
+	m.HandleFunc("POST /api/v1/t/{t}/vault/init", a(s.handleClusterVaultInit))
 	m.HandleFunc("POST /api/v1/t/{t}/vault/value", a(s.handleVaultValue))
 	m.HandleFunc("POST /api/v1/t/{t}/vault/password", a(s.handleVaultPassword))
 	m.HandleFunc("PATCH /api/v1/t/{t}/vault/acl", a(s.handleVaultACL))
@@ -494,6 +557,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/t/{t}/vault/revoke", a(s.handleVaultSelection(sfc.ActionVaultRevoke)))
 	m.HandleFunc("POST /api/v1/t/{t}/vault/retire", a(s.handleVaultSelection(sfc.ActionVaultRetire)))
 	m.HandleFunc("GET /api/v1/t/{t}/vault/usages", a(s.handleVaultUsages))
+	m.HandleFunc("GET /api/v1/t/{t}/vault/public", a(s.handleVaultPublic))
+	m.HandleFunc("GET /api/v1/t/{t}/vault/apps/{app}", a(s.handleAppSecrets))
+	m.HandleFunc("POST /api/v1/t/{t}/vault/apps/{app}", a(s.handleCreateAppSecret))
+	m.HandleFunc("GET /api/v1/t/{t}/vault/apps/{app}/resolve", a(s.handleResolveAppSecret))
+	m.HandleFunc("POST /api/v1/t/{t}/vault/apps/{app}/purge", a(s.handlePurgeAppSecrets))
 	// cluster Vault (realm ""; sfcd admits system administrators only)
 	cv := func(h func(http.ResponseWriter, *http.Request, *webSession)) http.HandlerFunc {
 		return a(clusterRealm(h))
@@ -509,8 +577,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/vault/revoke", cv(s.handleVaultSelection(sfc.ActionVaultRevoke)))
 	m.HandleFunc("POST /api/v1/vault/retire", cv(s.handleVaultSelection(sfc.ActionVaultRetire)))
 	m.HandleFunc("GET /api/v1/vault/usages", cv(s.handleVaultUsages))
+	m.HandleFunc("GET /api/v1/vault/public", cv(s.handleVaultPublic))
 	// lifecycle (state check) scripts and policy (UI-90/91)
 	m.HandleFunc("GET /api/v1/t/{t}/lifecycle-scripts", a(s.handleLifecycleScripts))
+	m.HandleFunc("POST /api/v1/t/{t}/lifecycles/check", a(s.handleLifecycleCheck))
+	m.HandleFunc("POST /api/v1/t/{t}/lifecycles/trial", a(s.handleLifecycleTrial))
 	m.HandleFunc("GET /api/v1/t/{t}/lifecycles/{name}", a(s.handleLifecycleScript))
 	m.HandleFunc("PUT /api/v1/t/{t}/lifecycles/{name}", a(s.handleLifecyclePut))
 	m.HandleFunc("POST /api/v1/t/{t}/lifecycles/{name}/retire", a(s.handleLifecycleSelect(sfc.ActionRetireLifecycleScript)))
@@ -523,7 +594,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/t/{t}/standalone/plan", a(s.handleStandalonePlan))
 	m.HandleFunc("POST /api/v1/t/{t}/standalone/up", a(s.handleStandaloneUp))
 	m.HandleFunc("GET /api/v1/t/{t}/standalone/{name}", a(s.handleStandaloneGet))
-	m.HandleFunc("PATCH /api/v1/t/{t}/standalone/{name}/ingress", a(s.handleStandaloneIngress))
 	m.HandleFunc("POST /api/v1/t/{t}/standalone/{name}/{verb}", a(s.handleStandaloneChange))
 	m.HandleFunc("POST /api/v1/t/{t}/standalone/{name}/observe", a(s.handleObserve))
 	m.HandleFunc("GET /api/v1/t/{t}/standalone/{name}/stream", a(s.handleStream))
@@ -544,6 +614,13 @@ func (s *Server) routes() {
 	// per-user UI preferences
 	m.HandleFunc("GET /api/v1/prefs", a(s.handleGetPrefs))
 	m.HandleFunc("PUT /api/v1/prefs", a(s.handlePutPrefs))
+	m.HandleFunc("POST /api/v1/me/compat-passwords", a(s.handleCompatPassword))
+	m.HandleFunc("POST /api/v1/me/compat-tokens", a(s.handleCompatToken))
+	m.HandleFunc("POST /api/v1/me/compat-federations", a(s.handleCompatFederation))
+	m.HandleFunc("POST /api/v1/me/compat-federations/{id}/keys", a(s.handleCompatFederationKeys))
+	m.HandleFunc("GET /api/v1/me/firewall-presets", a(s.handleFirewallPresets))
+	m.HandleFunc("POST /api/v1/me/firewall-presets", a(s.handleFirewallPresetsChange))
+	m.HandleFunc("GET /api/v1/system/access-policy", a(s.handleAccessPolicy))
 	m.HandleFunc("GET /api/v1/system/seal", a(s.handleSealStatus))
 	m.HandleFunc("POST /api/v1/system/seal/reset", a(s.handleSealReset))
 	m.HandleFunc("GET /api/v1/system/settings", a(s.handleGetSettings))
@@ -581,6 +658,11 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/incidents/policy", a(s.handlePutIncidentPolicy))
 	m.HandleFunc("POST /api/v1/incidents/stop", a(s.handleIncidentStop(true)))
 	m.HandleFunc("POST /api/v1/incidents/resume", a(s.handleIncidentStop(false)))
+	// Approvals (devel/design/approvals.md): one list, one decision route.
+	m.HandleFunc("GET /api/v1/approvals", a(s.handleApprovals))
+	m.HandleFunc("GET /api/v1/t/{t}/approvals", a(s.handleApprovals))
+	m.HandleFunc("POST /api/v1/approvals/{kind}/{id}/approve", a(s.handleApprovalDecision(true)))
+	m.HandleFunc("POST /api/v1/approvals/{kind}/{id}/deny", a(s.handleApprovalDecision(false)))
 	m.HandleFunc("GET /api/v1/incidents/{id}", a(s.handleGetIncident))
 	m.HandleFunc("DELETE /api/v1/incidents/{id}", a(s.handleDeleteIncident))
 	m.HandleFunc("POST /api/v1/incidents/{id}/approve", a(s.handleApproveIncident))
@@ -594,14 +676,10 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/v1/ingress/blocks/{id}", a(s.handleDeleteIngressBlock))
 	m.HandleFunc("GET /api/v1/t/{t}/apps/{app}/ingress", a(s.handleAppIngress))
 	m.HandleFunc("GET /api/v1/ingress/history", a(s.handleIngressHistory))
-	m.HandleFunc("GET /api/v1/cluster-apps/{app}/routes", a(s.handleGetClusterAppRoutes))
 	m.HandleFunc("GET /api/v1/cluster-apps/{app}/egress", a(s.handleClusterAppEgress))
 	m.HandleFunc("PATCH /api/v1/cluster-apps/{app}/egress", a(s.handleClusterAppEgressChange))
-	m.HandleFunc("PUT /api/v1/cluster-apps/{app}/routes", a(s.handlePutClusterAppRoutes))
-	m.HandleFunc("DELETE /api/v1/cluster-apps/{app}/routes", a(s.handleDeleteClusterAppRoutes))
 	m.HandleFunc("GET /api/v1/nodes/{n}/gateways", a(s.handleGetGateways))
 	m.HandleFunc("PUT /api/v1/nodes/{n}/gateways", a(s.handlePutGateways))
-	m.HandleFunc("PUT /api/v1/t/{t}/apps/{app}/ingress/balance", a(s.handlePutIngressBalance))
 	m.HandleFunc("POST /api/v1/t/{t}/apps/{app}/ingress/drain", a(s.handleIngressDrain))
 	m.HandleFunc("DELETE /api/v1/t/{t}/apps/{app}/ingress/drain", a(s.handleIngressDrain))
 	m.HandleFunc("GET /api/v1/system/mcp", a(s.handleListMCP))
@@ -667,6 +745,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/notifications", a(s.handleNotifications))
 	m.HandleFunc("POST /api/v1/notifications/read-all", a(s.handleNotificationReadAll))
 	m.HandleFunc("POST /api/v1/notifications/{id}/read", a(s.handleNotificationRead))
+	m.HandleFunc("DELETE /api/v1/notifications/{id}", a(s.handleNotificationDelete))
+	m.HandleFunc("POST /api/v1/notifications/delete-read", a(s.handleNotificationDeleteRead))
+	m.HandleFunc("GET /api/v1/ops-alerts", a(s.handleOpsAlerts))
 	m.HandleFunc("GET /api/v1/notify-prefs", a(s.handleGetNotifyPrefs))
 	m.HandleFunc("PUT /api/v1/notify-prefs", a(s.handlePutNotifyPrefs))
 
@@ -722,6 +803,12 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/dns/domains/{domain}/provider", a(s.handleDNSPutDomainProvider))
 	m.HandleFunc("DELETE /api/v1/dns/domains/{domain}/provider", a(s.handleDNSDeleteDomainProvider))
 	m.HandleFunc("GET /api/v1/dns/domains/{domain}/records", a(s.handleDNSRecords))
+	m.HandleFunc("GET /api/v1/dns/cluster-records", a(s.handleClusterRecordsList))
+	m.HandleFunc("GET /api/v1/dns/domains/{domain}/cluster-records", a(s.handleClusterRecords))
+	m.HandleFunc("POST /api/v1/dns/domains/{domain}/cluster-records/plan", a(s.handleClusterRecordsPlan))
+	m.HandleFunc("PATCH /api/v1/dns/domains/{domain}/cluster-records", a(s.handleClusterRecordsChange))
+	m.HandleFunc("POST /api/v1/dns/domains/{domain}/cluster-records/import", a(s.handleClusterRecordsImport))
+	m.HandleFunc("POST /api/v1/dns/domains/{domain}/cluster-records/sync", a(s.handleClusterRecordsSync))
 	m.HandleFunc("GET /api/v1/dns/domains/{domain}/servers", a(s.handleDNSServers))
 	m.HandleFunc("PUT /api/v1/dns/domains/{domain}/servers/{node}", a(s.handlePutDNSServer))
 	m.HandleFunc("POST /api/v1/dns/domains/{domain}/servers/check", a(s.handleCheckDNSServers))

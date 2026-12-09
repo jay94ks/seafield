@@ -112,3 +112,17 @@ describe('root 모드 노드 고르기', () => {
     expect(intersectNodes(new Set(['a', 'b']), new Set(['b', 'c']))).toEqual(new Set(['b']));
   });
 });
+
+describe('init 프로세스 (compose init, #1233)', () => {
+  it('켜면 init: true, 끄면 칸이 없다', () => {
+    const f = { ...emptyStandalone(), name: 'x', image: 'alpine' };
+    expect(standaloneToObject(f).init).toBeUndefined();
+    expect(standaloneToObject({ ...f, init: true }).init).toBe(true);
+  });
+  it('원문의 init을 읽고 잃은 칸으로 세지 않는다', () => {
+    const r = standaloneFromYaml('name: x\nimage: alpine\ninit: true\n');
+    if ('error' in r) throw new Error(r.error);
+    expect(r.form.init).toBe(true);
+    expect(r.lost).not.toContain('init');
+  });
+});

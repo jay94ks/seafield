@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 )
 
 // A server joins through the web on real sfcd: the invite and its
@@ -30,7 +31,7 @@ func TestRealServerNodeJoin(t *testing.T) {
 			t.Fatalf("nodes: %d %v", code, out)
 		}
 		for _, it := range out["items"].([]any) {
-			if m := it.(map[string]any); m["id"] == "node-1" {
+			if m := it.(map[string]any); m["name"] == "node-1" {
 				return m
 			}
 		}
@@ -69,7 +70,7 @@ func TestRealServerNodeJoin(t *testing.T) {
 		return resp.StatusCode == 200 && resp.Header.Get("Content-Disposition") == `attachment; filename="sfc-invitation-node-1.json"`
 	})
 	inv, err := membership.DecodeInvitation(raw)
-	if err != nil || inv.Target.ID != "node-1" || inv.JoinID != "join-node-1" || inv.Target.Voter {
+	if err != nil || inv.Target.Name != "node-1" || !nodeid.Text(inv.Target.ID) || inv.JoinID != "join-node-1" || inv.Target.Voter {
 		t.Fatalf("decode: %v %+v", err, inv)
 	}
 	code, sum := f.do("GET", "/api/v1/nodes/node-1/invitation/summary", nil)

@@ -14,25 +14,26 @@ import type { OpView } from '../api/types';
 import { ApiError } from '../api/client';
 import { Badge, Card, Field } from '../components/ui';
 import { MutationError, OpPanel } from '../components/OpPanel';
+import { tr } from '../i18n';
 
 export type OpAction = Omit<DOpAction, 'fields'> & { fields: DOpField[] };
 
 export const CATEGORY: Record<string, string> = {
-  users: '사용자 · 로그인 키',
-  tenants: '테넌트',
-  nodes: '노드',
-  networks: '망',
-  reservations: '실행 예약',
-  storage: '데이터 저장소',
-  apps: '앱',
-  registry: '이미지 저장소',
-  builds: '이미지 빌드',
-  vault: '비밀값',
-  checks: '상태 검사',
-  ingress: '인그레스',
-  certificates: '인증서',
-  shell: '노드 셸',
-  other: '그 밖',
+  users: tr('사용자 · 로그인 키'),
+  tenants: tr('테넌트'),
+  nodes: tr('노드'),
+  networks: tr('망'),
+  reservations: tr('실행 예약'),
+  storage: tr('데이터 저장소'),
+  apps: tr('앱'),
+  registry: tr('이미지 저장소'),
+  builds: tr('이미지 빌드'),
+  vault: tr('비밀값'),
+  checks: tr('상태 검사'),
+  ingress: tr('인그레스'),
+  certificates: tr('인증서'),
+  shell: tr('노드 셸'),
+  other: tr('그 밖'),
 };
 const CATEGORY_ORDER = Object.keys(CATEGORY);
 export const titleOf = (a: { action: string }) => ACTION_TITLE[a.action] ?? a.action;
@@ -110,14 +111,14 @@ function FieldInput({ f, value, onChange, depth = 0 }: { f: DOpField; value: Val
           step={f.type === 'integer' ? 1 : 'any'}
           className="mono"
           value={typeof value === 'number' ? value : ''}
-          placeholder={f.format === 'duration' ? '나노초' : undefined}
+          placeholder={f.format === 'duration' ? tr('나노초') : undefined}
           onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))}
         />
       );
     case 'boolean':
       return (
         <label className="check small">
-          <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} /> 켜기
+          <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />  {tr('켜기')}
         </label>
       );
     case 'bytes':
@@ -136,7 +137,7 @@ function FieldInput({ f, value, onChange, depth = 0 }: { f: DOpField; value: Val
                 onChange(JSON.parse(e.target.value));
                 setJsonErr(undefined);
               } catch {
-                setJsonErr('JSON 모양이 아닙니다');
+                setJsonErr(tr('JSON 모양이 아닙니다'));
               }
             }}
           />
@@ -149,7 +150,7 @@ function FieldInput({ f, value, onChange, depth = 0 }: { f: DOpField; value: Val
       if (f.length)
         return (
           <div className="col" style={{ gap: 6 }}>
-            <span className="small muted">{f.length}개를 모두 채웁니다</span>
+            <span className="small muted">{f.length}{tr('개를 모두 채웁니다')}</span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(64px, 1fr))', gap: 4 }}>
               {Array.from({ length: f.length }, (_, i) => (
                 <FieldInput key={i} f={item} value={xs[i]} depth={depth + 1} onChange={(v) => onChange(Array.from({ length: f.length! }, (_, j) => (j === i ? v : xs[j])))} />
@@ -164,13 +165,14 @@ function FieldInput({ f, value, onChange, depth = 0 }: { f: DOpField; value: Val
               <div style={{ flex: 1, minWidth: 0 }}>
                 <FieldInput f={item} value={x} depth={depth + 1} onChange={(v) => onChange(xs.map((y, j) => (j === i ? v : y)))} />
               </div>
-              <button type="button" className="btn sm" aria-label={`${i + 1}번째 빼기`} onClick={() => onChange(xs.filter((_, j) => j !== i))}>
+              <button type="button" className="btn sm" aria-label={tr('{v}번째 빼기', { v: i + 1 })} onClick={() => onChange(xs.filter((_, j) => j !== i))}>
                 ✕
               </button>
             </div>
           ))}
           <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => onChange([...xs, emptyOf(item)])}>
-            ＋ 더하기
+            
+            {tr('＋ 더하기')}
           </button>
         </div>
       );
@@ -183,17 +185,18 @@ function FieldInput({ f, value, onChange, depth = 0 }: { f: DOpField; value: Val
         <div className="col" style={{ gap: 6 }}>
           {es.map(([k, x], i) => (
             <div key={i} className="row" style={{ gap: 6, alignItems: 'flex-start' }}>
-              <input className="mono" style={{ width: 140 }} value={k} aria-label="키" onChange={(e) => onChange(Object.fromEntries(es.map(([kk, xx], j) => (j === i ? [e.target.value, xx] : [kk, xx]))))} />
+              <input className="mono" style={{ width: 140 }} value={k} aria-label={tr('키')} onChange={(e) => onChange(Object.fromEntries(es.map(([kk, xx], j) => (j === i ? [e.target.value, xx] : [kk, xx]))))} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <FieldInput f={item} value={x} depth={depth + 1} onChange={(v) => onChange({ ...o, [k]: v })} />
               </div>
-              <button type="button" className="btn sm" aria-label={`${k} 빼기`} onClick={() => onChange(Object.fromEntries(es.filter((_, j) => j !== i)))}>
+              <button type="button" className="btn sm" aria-label={tr('{k} 빼기', { k: k })} onClick={() => onChange(Object.fromEntries(es.filter((_, j) => j !== i)))}>
                 ✕
               </button>
             </div>
           ))}
           <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} disabled={'' in o} onClick={() => onChange({ ...o, '': emptyOf(item) })}>
-            ＋ 더하기
+            
+            {tr('＋ 더하기')}
           </button>
         </div>
       );
@@ -227,7 +230,7 @@ export interface BatchItem {
   op?: OpView;
   error?: unknown;
 }
-const shortVal = (v: unknown): string => (Array.isArray(v) ? v.map(shortVal).join(', ') : v && typeof v === 'object' ? Object.values(v).map(shortVal).filter(Boolean).join(' · ') : typeof v === 'boolean' ? (v ? '켬' : '끔') : String(v ?? ''));
+const shortVal = (v: unknown): string => (Array.isArray(v) ? v.map(shortVal).join(', ') : v && typeof v === 'object' ? Object.values(v).map(shortVal).filter(Boolean).join(' · ') : typeof v === 'boolean' ? (v ? tr('켬') : tr('끔')) : String(v ?? ''));
 export const targetText = (p: Record<string, unknown>) => shortVal(p) || '—';
 
 /** 지금 값 읽기(base: current). 지원하지 않으면 사람이 넣는다 */
@@ -316,12 +319,13 @@ export function ChangeBuilder({ actions, editing, onAdd }: { actions: OpAction[]
                     </span>
                     {x.offer === 'here' && ACTION_SCREEN[x.action] ? (
                       <Link to={ACTION_SCREEN[x.action]} onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
-                        전용 화면 →
+                        
+                        {tr('전용 화면 →')}
                       </Link>
                     ) : x.offer === 'no' ? (
-                      <span className="muted" style={{ whiteSpace: 'nowrap' }}>여기서 안 됨</span>
+                      <span className="muted" style={{ whiteSpace: 'nowrap' }}>{tr('여기서 안 됨')}</span>
                     ) : (
-                      <span className="muted" style={{ whiteSpace: 'nowrap' }}>여기서만</span>
+                      <span className="muted" style={{ whiteSpace: 'nowrap' }}>{tr('여기서만')}</span>
                     )}
                   </div>
                 ))}
@@ -331,7 +335,7 @@ export function ChangeBuilder({ actions, editing, onAdd }: { actions: OpAction[]
       </div>
       <div className="col" style={{ gap: 12, minWidth: 0 }}>
         {!a ? (
-          <span className="small muted">왼쪽에서 동작을 고르면 입력 칸이 나옵니다.</span>
+          <span className="small muted">{tr('왼쪽에서 동작을 고르면 입력 칸이 나옵니다.')}</span>
         ) : (
           <>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -339,38 +343,40 @@ export function ChangeBuilder({ actions, editing, onAdd }: { actions: OpAction[]
               {named(a) && <span className="mono muted small">{a.action}</span>}
             </div>
             {a.offer === 'no' ? (
-              <div className="note un small">이 동작은 여기서 보내지 않습니다(조각 올리기·비밀 값·새 키의 증명·셸 열기 같은 단계).</div>
+              <div className="note un small">{tr('이 동작은 여기서 보내지 않습니다(조각 올리기·비밀 값·새 키의 증명·셸 열기 같은 단계).')}</div>
             ) : ACTION_SCREEN[a.action] ? (
               <div className="note small">
-                전용 화면이 있는 동작입니다. 여기서도 보낼 수 있지만, 확인 단계가 있는 <Link to={ACTION_SCREEN[a.action]}>전용 화면</Link>을 권합니다.
+                
+                {tr('전용 화면이 있는 동작입니다. 여기서도 보낼 수 있지만, 확인 단계가 있는')} <Link to={ACTION_SCREEN[a.action]}>{tr('전용 화면')}</Link>{tr('을 권합니다.')}
               </div>
             ) : (
-              <span className="small muted">전용 화면이 없는 동작이라 여기서만 바꿉니다.</span>
+              <span className="small muted">{tr('전용 화면이 없는 동작이라 여기서만 바꿉니다.')}</span>
             )}
             {a.offer !== 'no' && (
               <>
                 {a.fields.map((f) => (
-                  <Field key={f.name} label={<span className="mono">{f.name}{f.replace ? ' (통째로 바꿈)' : ''}</span>} group={f.type === 'list' || f.type === 'map' || f.type === 'object'}>
+                  <Field key={f.name} label={<span className="mono">{f.name}{f.replace ? tr(' (통째로 바꿈)') : ''}</span>} group={f.type === 'list' || f.type === 'map' || f.type === 'object'}>
                     <FieldInput key={`${a.action}/${f.name}/${editing?.uid ?? ''}`} f={f} value={vals[f.name]} onChange={(v) => setVals((o) => ({ ...o, [f.name]: v }))} />
                   </Field>
                 ))}
                 <BaseLine a={a} base={base} manual={manual} typed={typed} setTyped={setTyped} />
-                <Field label="사유 (선택)" hint="작업 기록에 함께 남습니다. 512자까지">
+                <Field label={tr('사유 (선택)')} hint={tr('작업 기록에 함께 남습니다. 512자까지')}>
                   <input value={reason} maxLength={512} onChange={(e) => setReason(e.target.value)} />
                 </Field>
                 <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
                   <button type="button" className="btn" disabled={!ready || now.busy} onClick={() => void sendNow()}>
-                    지금 바로 보내기
+                    
+                    {tr('지금 바로 보내기')}
                   </button>
                   <button type="button" className="btn primary" disabled={Object.keys(payload).length === 0 || (manual && typed === undefined)} onClick={add}>
-                    {editing ? '묶음에 고쳐 넣기' : '묶음에 더하기'}
+                    {editing ? tr('묶음에 고쳐 넣기') : tr('묶음에 더하기')}
                   </button>
                 </div>
                 {now.error !== undefined && <MutationError error={now.error} />}
                 {now.op && <OpPanel op={now.op} onChange={(o) => setNow({ op: o })} />}
               </>
             )}
-            <span className="small muted">입력 칸은 동작마다 노드가 정한 형식대로 나옵니다. 비밀 값은 여기서 넣지 않습니다(비밀값 보관함에서).</span>
+            <span className="small muted">{tr('입력 칸은 동작마다 노드가 정한 형식대로 나옵니다. 비밀 값은 여기서 넣지 않습니다(비밀값 보관함에서).')}</span>
           </>
         )}
       </div>
@@ -379,20 +385,21 @@ export function ChangeBuilder({ actions, editing, onAdd }: { actions: OpAction[]
 }
 
 function BaseLine({ a, base, manual, typed, setTyped }: { a: OpAction; base?: { data?: DOpBase; error?: unknown }; manual: boolean; typed?: number; setTyped: (n: number | undefined) => void }) {
-  if (a.base === 'zero') return <span className="small muted">기준 버전 0 (새로 만들기)</span>;
+  if (a.base === 'zero') return <span className="small muted">{tr('기준 버전 0 (새로 만들기)')}</span>;
   if (manual)
     return (
-      <Field label="기준 버전" hint="‘공유 자원 전체’에서 그 자원의 지금 버전을 확인해 넣습니다">
+      <Field label={tr('기준 버전')} hint={tr('‘공유 자원 전체’에서 그 자원의 지금 버전을 확인해 넣습니다')}>
         <input type="number" className="mono" style={{ width: 140 }} value={typed ?? ''} onChange={(e) => setTyped(e.target.value === '' ? undefined : Number(e.target.value))} />
       </Field>
     );
-  if (!base) return <span className="small muted">기준 버전: 칸을 채우면 지금 값을 읽어 자동으로 채웁니다.</span>;
+  if (!base) return <span className="small muted">{tr('기준 버전: 칸을 채우면 지금 값을 읽어 자동으로 채웁니다.')}</span>;
   if (base.error !== undefined) return <MutationError error={base.error} />;
   const d = base.data!;
   return (
     <span className="small">
-      기준 버전 <b>{d.expected}</b> <span className="muted">({d.found ? '지금 값을 읽어 자동으로 채움' : '아직 없는 대상 · 새로 만들기'})</span>
-      {d.found && d.current !== undefined && <span className="muted"> · 지금: {targetText(d.current as Record<string, unknown>)}</span>}
+      
+      {tr('기준 버전')} <b>{d.expected}</b> <span className="muted">({d.found ? tr('지금 값을 읽어 자동으로 채움') : tr('아직 없는 대상 · 새로 만들기')})</span>
+      {d.found && d.current !== undefined && <span className="muted">  {tr('· 지금:')} {targetText(d.current as Record<string, unknown>)}</span>}
     </span>
   );
 }
@@ -429,7 +436,7 @@ export async function sendBatch(items: BatchItem[], batch: string, update: (uid:
     if (it.op?.state === 'applied') continue;
     // 여기서 보내지 않는 동작(offer: no)은 보내지 않고 묶음을 멈춘다
     if (it.action.offer !== 'here') {
-      update(it.uid, { error: new ApiError(0, { code: 'not-offered', message: '이 동작은 이 화면에서 보내지 않습니다' }) });
+      update(it.uid, { error: new ApiError(0, { code: 'not-offered', message: tr('이 동작은 이 화면에서 보내지 않습니다') }) });
       return;
     }
     try {
@@ -476,12 +483,12 @@ export function parseChangeFile(text: string, actions: OpAction[]): { items: Bat
 }
 
 const STATE: Record<OpView['state'], ['ok' | 'un' | 'er' | 'pr', string]> = {
-  applied: ['ok', '확정'],
-  unknown: ['un', '불명'],
-  rejected: ['er', '거부'],
-  failed: ['er', '적용 안 됨'],
-  pending: ['pr', '진행 중'],
-  running: ['pr', '진행 중'],
+  applied: ['ok', tr('확정')],
+  unknown: ['un', tr('불명')],
+  rejected: ['er', tr('거부')],
+  failed: ['er', tr('적용 안 됨')],
+  pending: ['pr', tr('진행 중')],
+  running: ['pr', tr('진행 중')],
 };
 
 /** 보낼 변경 묶음 */
@@ -516,12 +523,12 @@ export function ChangeBatch({ items, setItems, actions, onEdit, onSent }: { item
       const { items: got, unknown, blocked } = parseChangeFile(await f.text(), actions);
       setItems((xs) => [...xs, ...got]);
       const notes = [
-        unknown.length ? `이 화면에서 모르는 동작은 뺐습니다: ${unknown.join(', ')}` : '',
-        blocked.length ? `여기서 보내지 않는 동작은 뺐습니다(CLI로 보내세요): ${blocked.join(', ')}` : '',
+        unknown.length ? tr('이 화면에서 모르는 동작은 뺐습니다: {v}', { v: unknown.join(', ') }) : '',
+        blocked.length ? tr('여기서 보내지 않는 동작은 뺐습니다(CLI로 보내세요): {v}', { v: blocked.join(', ') }) : '',
       ].filter(Boolean);
       if (notes.length) setFileErr(notes.join(' · '));
     } catch {
-      setFileErr('변경 파일(JSON)을 읽지 못했습니다');
+      setFileErr(tr('변경 파일(JSON)을 읽지 못했습니다'));
     }
   };
   const move = (from: number, to: number) =>
@@ -534,25 +541,27 @@ export function ChangeBatch({ items, setItems, actions, onEdit, onSent }: { item
   // 결과를 아직 모르는 변경(불명·진행 중)이 있으면 순서·내용을 바꾸지 않는다
   const locked = sending || items.some((x) => x.op && (x.op.state === 'unknown' || x.op.state === 'pending' || x.op.state === 'running'));
   const baseText = (x: BatchItem, i: number): ReactNode =>
-    x.action.base === 'zero' ? '0 (새로)' : x.expected !== undefined ? String(x.expected) : i > 0 ? `보낼 때 읽음 (${i}번 뒤)` : '보낼 때 읽음';
+    x.action.base === 'zero' ? tr('0 (새로)') : x.expected !== undefined ? String(x.expected) : i > 0 ? tr('보낼 때 읽음 ({i}번 뒤)', { i: i }) : tr('보낼 때 읽음');
   return (
     <Card
-      title={`보낼 변경 묶음 (${items.length})`}
+      title={tr('보낼 변경 묶음 ({length})', { length: items.length })}
       actions={
         <span className="row" style={{ gap: 8 }}>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => (e.target.files?.[0] && void importFile(e.target.files[0]), (e.target.value = ''))} />
           <button type="button" className="btn" disabled={sending} onClick={() => fileRef.current?.click()}>
-            파일 불러오기
+            
+            {tr('파일 불러오기')}
           </button>
           <button type="button" className="btn" disabled={!items.length} onClick={exportFile}>
-            파일로 내보내기
+            
+            {tr('파일로 내보내기')}
           </button>
         </span>
       }
     >
       {fileErr && <div className="note wa small">{fileErr}</div>}
       {items.length === 0 ? (
-        <span className="small muted">묶음이 비어 있습니다. 위에서 동작을 골라 ‘묶음에 더하기’를 누르거나 변경 파일을 불러옵니다.</span>
+        <span className="small muted">{tr('묶음이 비어 있습니다. 위에서 동작을 골라 ‘묶음에 더하기’를 누르거나 변경 파일을 불러옵니다.')}</span>
       ) : (
         <div style={{ overflowX: 'auto' }}>
           <table className="tbl">
@@ -560,9 +569,9 @@ export function ChangeBatch({ items, setItems, actions, onEdit, onSent }: { item
               <tr>
                 <th />
                 <th>#</th>
-                <th>동작</th>
-                <th>대상</th>
-                <th>기준 버전</th>
+                <th>{tr('동작')}</th>
+                <th>{tr('대상')}</th>
+                <th>{tr('기준 버전')}</th>
                 <th />
               </tr>
             </thead>
@@ -589,13 +598,14 @@ export function ChangeBatch({ items, setItems, actions, onEdit, onSent }: { item
                     <td className="mono">{baseText(x, i)}</td>
                     <td>
                       <span className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-                        {st ? <Badge tone={st[0]}>{st[1]}</Badge> : x.error !== undefined ? <Badge tone="er">보내지 못함</Badge> : null}
+                        {st ? <Badge tone={st[0]}>{st[1]}</Badge> : x.error !== undefined ? <Badge tone="er">{tr('보내지 못함')}</Badge> : null}
                         {editable(x) && (
                           <>
                             <button type="button" className="btn sm" disabled={locked} onClick={() => (onEdit(x), setItems((xs) => xs.filter((y) => y.uid !== x.uid)))}>
-                              고치기
+                              
+                              {tr('고치기')}
                             </button>
-                            <button type="button" className="btn sm" disabled={locked} aria-label={`${i + 1}번 빼기`} onClick={() => setItems((xs) => xs.filter((y) => y.uid !== x.uid))}>
+                            <button type="button" className="btn sm" disabled={locked} aria-label={tr('{v}번 빼기', { v: i + 1 })} onClick={() => setItems((xs) => xs.filter((y) => y.uid !== x.uid))}>
                               ✕
                             </button>
                           </>
@@ -612,14 +622,16 @@ export function ChangeBatch({ items, setItems, actions, onEdit, onSent }: { item
       {items.map((x) => (x.error !== undefined ? <MutationError key={x.uid} error={x.error} /> : null))}
       {items.map((x) => (x.op && x.op.state === 'unknown' ? <OpPanel key={x.uid} op={x.op} onChange={(o) => update(x.uid, { op: o })} /> : null))}
       <span className="small muted">
-        줄을 끌어 순서를 바꿉니다. 위에서부터 하나씩 보내고, 거부되거나 결과를 모르는 변경이 나오면 그 뒤는 보내지 않습니다. 앞 변경에 기대는 기준 버전은 앞 변경이 확정된 뒤 채웁니다. 확정된 앞 변경은 되돌리지 않습니다.
+        
+        {tr('줄을 끌어 순서를 바꿉니다. 위에서부터 하나씩 보내고, 거부되거나 결과를 모르는 변경이 나오면 그 뒤는 보내지 않습니다. 앞 변경에 기대는 기준 버전은 앞 변경이 확정된 뒤 채웁니다. 확정된 앞 변경은 되돌리지 않습니다.')}
       </span>
       <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
         <button type="button" className="btn" disabled={!items.length || sending} onClick={() => (setItems(() => []), (batch.current = newOpId()))}>
-          비우기
+          
+          {tr('비우기')}
         </button>
         <button type="button" className="btn primary" disabled={!items.length || sending || items.every((x) => x.op?.state === 'applied')} onClick={() => void send()}>
-          {sending ? '보내는 중…' : `${items.filter((x) => x.op?.state !== 'applied').length}개 차례로 보내기`}
+          {sending ? tr('보내는 중…') : tr('{length}개 차례로 보내기', { length: items.filter((x) => x.op?.state !== 'applied').length })}
         </button>
       </div>
     </Card>

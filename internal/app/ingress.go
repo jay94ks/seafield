@@ -36,7 +36,7 @@ func (r *Runtime) reconcileIngress(v cluster.View, g desired.Graph) error {
 		return nil
 	}
 	for _, key := range r.ingress.Keys() {
-		if !ingressOwnedElsewhere(key) {
+		if !clusterAppIngressKey(key) {
 			keys[key] = true
 		}
 	}
@@ -66,9 +66,6 @@ func (d ingressDependencies) Acquire(ctx context.Context, b ingress.BackendSpec,
 	if !strings.HasPrefix(consumer, "ingress/") {
 		return reconcile.ErrLease
 	}
-	if strings.HasPrefix(b.Task, registryIngressTask) && d.r.installation != nil && b.Node == d.r.installation.record.Root.Self.ID {
-		return nil // the owner's own sfcd on loopback: no network to hold
-	}
 	key, gen, local, err := d.dependency(ctx, b)
 	if err != nil {
 		return fmt.Errorf("ingress backend %s network binding: %w", b.Task, err)
@@ -90,11 +87,19 @@ func (d ingressDependencies) Acquire(ctx context.Context, b ingress.BackendSpec,
 	if owner.tunnel == nil {
 		return reconcile.ErrLease
 	}
-	if err = owner.tunnel.Ready(key); err != nil {
-		return err
+	// Only the path to the backend's server matters: a path to another
+	// server that is not open yet never holds this backend.
+	ready := owner.tunnel.Ready
+	if b.Node != "" {
+		ready = func(key string) error { return owner.tunnel.ReadyTo(key, b.Node) }
 	}
-	_, err = owner.tunnel.manager.BorrowDependency(ctx, key, consumer, gen)
-	return err
+	if err = ready(key); err != nil {
+		return fmt.Errorf("ingress backend %s on %q TUN %s: %w", b.Task, b.Node, key, err)
+	}
+	if _, err = owner.tunnel.manager.BorrowDependency(ctx, key, consumer, gen); err != nil {
+		return fmt.Errorf("ingress backend %s TUN %s borrow: %w", b.Task, key, err)
+	}
+	return nil
 }
 func (d ingressDependencies) Release(ctx context.Context, b ingress.BackendSpec, consumer string) error {
 	if !strings.HasPrefix(consumer, "ingress/") {

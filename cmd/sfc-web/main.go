@@ -23,7 +23,6 @@ import (
 	"github.com/jay94ks/seafield/apps/sfc-web/ui"
 	"github.com/jay94ks/seafield/internal/web/acme"
 	"github.com/jay94ks/seafield/internal/web/ai"
-	"github.com/jay94ks/seafield/internal/web/config"
 	"github.com/jay94ks/seafield/internal/web/dns"
 	"github.com/jay94ks/seafield/internal/web/provlog"
 	"github.com/jay94ks/seafield/internal/web/seal"
@@ -43,7 +42,7 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
-	cfg, err := config.Parse(os.Args[1:], os.Getenv)
+	cfg, err := server.ParseConfig(os.Args[1:], os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -170,7 +169,7 @@ func run(log *slog.Logger) error {
 // openSeal opens the sealed secret folder. A missing or wrong key is not
 // fatal: the box reports why and the features that need it stay off. A key
 // of the wrong format is a configuration error.
-func openSeal(cfg config.Config, log *slog.Logger) (*seal.Box, error) {
+func openSeal(cfg server.Config, log *slog.Logger) (*seal.Box, error) {
 	text, err := cfg.ReadSealKey()
 	if err != nil {
 		return nil, err

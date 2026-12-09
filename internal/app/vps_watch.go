@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"math"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/vps"
 )
 
@@ -167,7 +169,7 @@ func (w *vpsWatch) status(leader string) control.VPSStatus {
 	for _, a := range w.accounts {
 		out.Accounts = append(out.Accounts, a)
 	}
-	slices.SortFunc(out.Servers, func(a, b control.VPSServerStatus) int { return compareString(a.Name, b.Name) })
+	slices.SortFunc(out.Servers, func(a, b control.VPSServerStatus) int { return compareString(string(a.Name), string(b.Name)) })
 	slices.SortFunc(out.Accounts, func(a, b control.VPSAccountStatus) int { return compareString(a.Name, b.Name) })
 	return out
 }
@@ -246,7 +248,7 @@ func (w *vpsWatch) readVPSServer(ctx context.Context, p vps.ManagedProvider, acc
 // project adds the reading to the server's samples and returns its status.
 func (w *vpsWatch) project(server control.VPSServer, account control.VPSAccount, r vpsReading, now time.Time) (control.VPSServerStatus, vps.Estimate) {
 	w.mu.Lock()
-	samples := w.samples[server.Name]
+	samples := w.samples[string(server.Name)]
 	var recent int64
 	if n := len(samples); n > 0 && r.traffic.TotalMB >= samples[n-1].MB {
 		recent = r.traffic.TotalMB - samples[n-1].MB
@@ -255,7 +257,7 @@ func (w *vpsWatch) project(server control.VPSServer, account control.VPSAccount,
 	for len(samples) > 0 && now.Sub(samples[0].At) > vpsSampleKeep {
 		samples = samples[1:]
 	}
-	w.samples[server.Name] = samples
+	w.samples[string(server.Name)] = samples
 	recentCopy := slices.Clone(samples)
 	w.mu.Unlock()
 	e := vps.Project(vps.CostInput{Now: now, Started: r.instance.Started, Flavor: r.flavor, IncludedGB: r.instance.IncludedGB, IncludedPeriod: r.instance.TrafficPeriod,
@@ -276,16 +278,16 @@ func (w *vpsWatch) setStoppedServer(st control.VPSServerStatus) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	st.Guard = nil
-	w.servers[st.Name] = st
+	w.servers[string(st.Name)] = st
 }
 
 func (w *vpsWatch) setServer(st control.VPSServerStatus) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if st.Guard == nil {
-		st.Guard = w.servers[st.Name].Guard // the guard's last minute stays
+		st.Guard = w.servers[string(st.Name)].Guard // the guard's last minute stays
 	}
-	w.servers[st.Name] = st
+	w.servers[string(st.Name)] = st
 }
 
 // failServer keeps the last good numbers and adds the failure.
@@ -293,8 +295,14 @@ func (w *vpsWatch) failServer(name string, code string, now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	st := w.servers[name]
-	st.Name, st.Failure, st.FailureAt = name, code, now.Unix()
+	st.Name, st.Failure, st.FailureAt = nodeid.Name(name), code, now.Unix()
 	w.servers[name] = st
+}
+
+func (w *vpsWatch) failureOf(name string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.accounts[name].Failure
 }
 
 func (w *vpsWatch) setAccount(a control.VPSAccountStatus) {
@@ -337,9 +345,9 @@ func (r *Runtime) vpsWatchRound(ctx context.Context, w *vpsWatch, now time.Time)
 		if !vpsWatched(server.Phase) {
 			continue
 		}
-		shown[server.Name] = true
+		shown[string(server.Name)] = true
 		on := server.Phase == control.VPSRunning
-		running[server.Name] = on
+		running[string(server.Name)] = on
 		account, ok := vpsAccounts.Account(server.Account)
 		if !ok {
 			continue
@@ -355,13 +363,13 @@ func (r *Runtime) vpsWatchRound(ctx context.Context, w *vpsWatch, now time.Time)
 			if err != nil {
 				return err
 			}
-			p = vendor.New(cred, r.vpsEnv)
+			p = vendor.New(cred, r.vps.env)
 			providers[account.Name] = p
 		}
 		reading, err := w.readVPSServer(ctx, p, account.Name, server, now)
 		if err != nil {
 			// That round is not judged (§6).
-			w.failServer(server.Name, vpsFailureCode(err), now)
+			w.failServer(string(server.Name), vpsFailureCode(err), now)
 			continue
 		}
 		st, e := w.project(server, account, reading, now)
@@ -376,11 +384,11 @@ func (r *Runtime) vpsWatchRound(ctx context.Context, w *vpsWatch, now time.Time)
 			w.setStoppedServer(st)
 			continue
 		}
-		w.anchor(server.Name, st.UsedGB)
+		w.anchor(string(server.Name), st.UsedGB)
 		if st.Over && server.CapAction == control.VPSCapStopAction && stop == nil {
-			if control.VPSVoterSpare(members, server.Name) {
+			if control.VPSVoterSpare(members, server.NodeID(members.Cluster)) {
 				stop = &vpsOutcome{Action: control.VPSCapped, Cap: &control.VPSCapStop{CapKRW: server.CapKRW, SoFarKRW: e.SoFarKRW, ProjectedKRW: max(e.ProjectedKRW, e.SoFarKRW)}}
-				stopServer = server.Name
+				stopServer = string(server.Name)
 			} else {
 				st.CapBlocked = true
 			}
@@ -393,7 +401,13 @@ func (r *Runtime) vpsWatchRound(ctx context.Context, w *vpsWatch, now time.Time)
 			bill, err = vps.Bill{}, nil // nothing billed yet
 		}
 		if err != nil {
-			w.setAccount(control.VPSAccountStatus{Name: name, OursKRW: ours[name], Failure: vpsFailureCode(err), FailureAt: now.Unix()})
+			code := vpsFailureCode(err)
+			if w.failureOf(name) != code {
+				// once per change: the line names the vendor's code and,
+				// for a refused address, the address to allow
+				logsub.Warnf(logsub.Members, "vps account %s: %s", name, vps.Describe(ctx, providers[name].Kind(), providers[name], err))
+			}
+			w.setAccount(control.VPSAccountStatus{Name: name, OursKRW: ours[name], Failure: code, FailureAt: now.Unix()})
 			continue
 		}
 		w.setAccount(control.VPSAccountStatus{Name: name, BillKRW: bill.KRW, OursKRW: ours[name], UpdatedAt: now.Unix()})
@@ -406,19 +420,7 @@ func (r *Runtime) vpsWatchRound(ctx context.Context, w *vpsWatch, now time.Time)
 }
 
 // vpsFailureCode is the fixed code shown for a failed provider read.
-func vpsFailureCode(err error) string {
-	switch vps.KindOf(err) {
-	case vps.KindAuth:
-		return "PROVIDER_AUTH"
-	case vps.KindNotFound:
-		return "INSTANCE_NOT_FOUND"
-	case vps.KindIPDenied:
-		return "PROVIDER_IP_DENIED"
-	case vps.KindTransport:
-		return "PROVIDER_UNREACHABLE"
-	}
-	return "PROVIDER_ERROR"
-}
+func vpsFailureCode(err error) string { return vps.FailureCode(err) }
 
 // vpsWatched reports whether the watch reads a server in phase: running,
 // or powered off but still billed this month (the screen shows its month).
@@ -441,10 +443,10 @@ func vpsRunningAny(p control.Policy, s state.State) bool {
 }
 
 func (r *Runtime) vpsWatchStatus() control.VPSStatus {
-	if r.vpsWatcher == nil {
+	if r.vps.watcher == nil {
 		return newVPSWatch().status(r.installation.record.Root.Self.ID)
 	}
-	return r.vpsWatcher.status(r.installation.record.Root.Self.ID)
+	return r.vps.watcher.status(r.installation.record.Root.Self.ID)
 }
 
 // readVPSStatus asks the leader for its watch (directly when this is it).

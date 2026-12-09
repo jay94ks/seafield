@@ -4,6 +4,7 @@
 sfcd: statically-linked-binary [usr/lib/sfc/bin/sfcd]
 sfcd: statically-linked-binary [usr/lib/sfc/bin/sfed]
 sfcd: statically-linked-binary [usr/lib/sfc/bin/sfe-runc]
+sfcd: statically-linked-binary [usr/lib/sfc/bin/sfe-init]
 sfcd: statically-linked-binary [usr/lib/sfc/bin/containerd]
 sfcd: statically-linked-binary [usr/lib/sfc/bin/containerd-shim-runc-v2]
 # runc is a static PIE (cgo + static libseccomp); lintian reads it as a

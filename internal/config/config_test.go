@@ -170,3 +170,32 @@ func TestFirewallKeepOpen(t *testing.T) {
 		}
 	}
 }
+
+// bind is the address the server opens (behind NAT, lab 2026-12-03);
+// listen stays the public endpoint; without bind both are listen.
+func TestNodeBind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	load := func(text string) (Node, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadNode(path)
+	}
+	base := "version: 1\nid: a\ndata: state\nlisten: '203.0.113.9:7443'\n"
+	c, err := load(base)
+	if err != nil || c.Node.Bind != "" || c.BindAddress() != "203.0.113.9:7443" {
+		t.Fatal("no bind", c.Node, err)
+	}
+	for _, bind := range []string{"0.0.0.0:7443", "[::]:7443", "10.9.3.4:17443"} {
+		c, err = load(base + "bind: '" + bind + "'\n")
+		if err != nil || c.Node.Listen != "203.0.113.9:7443" || c.BindAddress() != bind {
+			t.Fatal(bind, c.Node, err)
+		}
+	}
+	for _, bad := range []string{"0.0.0.0", "localhost:7443", "0.0.0.0:0", "[fe80::1%eth0]:7443", " 0.0.0.0:7443"} {
+		if _, err = load(base + "bind: '" + bad + "'\n"); err == nil {
+			t.Fatal("bad bind accepted", bad)
+		}
+	}
+}

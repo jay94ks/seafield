@@ -78,7 +78,7 @@ func verifyComposeAppScopeCLI(t *testing.T, ctx context.Context, root string, ca
 	if err == nil || reply.Code != "denied" || reply.Result != nil || view().Index() != deniedIndex {
 		t.Fatal("new legacy begin not blocked before Raft", reply.Code, err)
 	}
-	oldCommand, err := origin.Command()
+	oldCommand, err := origin.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,28 +97,36 @@ func verifyComposeAppScopeCLI(t *testing.T, ctx context.Context, root string, ca
 	}
 	progress := func(action string) {
 		t.Helper()
-		s := view()
-		apps, e := policy.Apps(s)
-		if e != nil {
-			t.Fatal(e)
-		}
-		inv, ok := apps.Inventory("tenant", "app")
-		if !ok {
-			t.Fatal("historical inventory missing")
-		}
-		r := control.AppProgress{Schema: 1, Cluster: policy.Cluster, Reporter: (*runtime).Identity.Public, Tenant: "tenant", App: "app", Operation: "legacy", Key: bridge, Action: action, Expected: inv.Revision(), At: uint64(time.Now().Unix()), Epoch: s.ModuleEpoch(), RequestID: "legacy-" + action, RootRevision: s.Object(control.AppsKey).Revision}
-		if control.StageReport(r.Action) {
-			r.Stage = policy.StageDigest(s, r.Tenant, r.App, r.Key)
-		}
-		r.Signature = ed25519.Sign((*runtime).Identity.Private, control.AppProgressBytes(r))
-		raw, _ := json.Marshal(r)
-		cmd, e := policy.ResolveAppCommand(s, "app-progress", r.Reporter, raw)
-		if e != nil {
-			t.Fatal(action, e)
-		}
-		committed, e := (*runtime).Engine().Submit(ctx, cmd)
-		if e != nil || committed.Result.Code != state.Applied {
-			t.Fatal(action, committed.Result, e)
+		// The live runtime also steps this app and may move its revision
+		// between our read and our submit: read again and retry then.
+		for attempt := 0; ; attempt++ {
+			s := view()
+			apps, e := policy.Apps(s)
+			if e != nil {
+				t.Fatal(e)
+			}
+			inv, ok := apps.Inventory("tenant", "app")
+			if !ok {
+				t.Fatal("historical inventory missing")
+			}
+			r := control.AppProgress{Schema: 1, Cluster: policy.Cluster, Reporter: (*runtime).Identity.Public, Tenant: "tenant", App: "app", Operation: "legacy", Key: bridge, Action: action, Expected: inv.Revision(), At: uint64(time.Now().Unix()), Epoch: s.ModuleEpoch(), RequestID: fmt.Sprintf("legacy-%s-%d", action, attempt), RootRevision: s.Object(control.AppsKey).Revision}
+			if control.StageReport(r.Action) {
+				r.Stage = policy.StageDigest(s, r.Tenant, r.App, r.Key)
+			}
+			r.Signature = ed25519.Sign((*runtime).Identity.Private, control.AppProgressBytes(r))
+			raw, _ := json.Marshal(r)
+			cmd, e := policy.ResolveAppCommand(s, "app-progress", r.Reporter, raw)
+			if e != nil {
+				t.Fatal(action, e)
+			}
+			committed, e := (*runtime).Engine().Submit(ctx, cmd)
+			if e == nil && committed.Result.Code == state.ConditionFailed && attempt < 5 {
+				continue
+			}
+			if e != nil || committed.Result.Code != state.Applied {
+				t.Fatal(action, committed.Result, e)
+			}
+			return
 		}
 	}
 	progress("prepare")
@@ -155,11 +163,13 @@ func verifyComposeAppScopeCLI(t *testing.T, ctx context.Context, root string, ca
 	if err = os.WriteFile(file, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	readIndex := view().Index()
+	// Node reports may move the Raft index meanwhile; planning itself must
+	// leave the app records alone.
+	readIndex := view().Object(control.AppsKey).Revision
 	plannedRaw := bytes.TrimSpace(call(0, "compose", "plan", "--tenant", "tenant", "-f", file))
 	plan, err := deployment.DecodeBlueprint(plannedRaw)
-	if err != nil || plan.CheckAppInput() != nil || view().Index() != readIndex {
-		t.Fatal("new named-reference plan", err)
+	if check := plan.CheckAppInput(); err != nil || check != nil || view().Object(control.AppsKey).Revision != readIndex {
+		t.Fatal("new named-reference plan", err, check, readIndex, view().Object(control.AppsKey).Revision)
 	}
 	refs := 0
 	for _, step := range plan.Steps() {
@@ -190,12 +200,12 @@ func verifyComposeAppScopeCLI(t *testing.T, ctx context.Context, root string, ca
 	if err = os.WriteFile(badFile, legacyAppComposeDocument(1), 0600); err != nil {
 		t.Fatal(err)
 	}
-	readIndex = view().Index()
+	readIndex = view().Object(control.AppsKey).Revision
 	if _, err = client.PlanApp(ctx, peer, session, "tenant", control.AppPlanRequest{Document: legacyAppComposeDocument(1)}); err == nil {
 		t.Fatal("daemon planning accepted inline management network")
 	}
 	call(1, "compose", "plan", "--tenant", "tenant", "-f", badFile)
-	if view().Index() != readIndex {
+	if view().Object(control.AppsKey).Revision != readIndex {
 		t.Fatal("invalid app planning mutated state")
 	}
 	login()

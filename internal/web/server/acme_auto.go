@@ -15,6 +15,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/web/acme"
 	"github.com/jay94ks/seafield/internal/web/dns"
 	"github.com/jay94ks/seafield/internal/web/sfc"
@@ -22,15 +23,16 @@ import (
 )
 
 // Automatic issuance (UI-57 "자동 발급", web-own). Every minute the
-// incident watcher's automation session reads the REQ-22 mapping: each
-// route host on an instance with a :443 listener that no certificate store
-// entry covers (exact SAN, or a "*." SAN one label up) is a watched host.
+// incident watcher's automation session reads the cluster ingress tree:
+// each host it serves on a secured port (acmeWatchedHosts) that no
+// certificate store entry covers (exact SAN, or a "*." SAN one label up)
+// is a watched host.
 // When its external domain has automatic issuance on, the web app makes an
 // ACME definition for it and starts an order as the automation account
 // (the order's put-certificate is signed by that account; sfcd decides if
 // it may). REQ-21's "certificate: auto" then picks the new store version
 // without a redeploy. Hosts that cannot be issued wait in a list kept in
-// memory (the mapping is sfcd's and read each round).
+// memory (the tree is sfcd's and read each round).
 
 const acmeAutoEvery = time.Minute
 
@@ -347,30 +349,68 @@ type watchedHost struct {
 	host, tenant, app, node, listen string
 }
 
-// acmeWatchedHosts: route hosts of mappings with a :443 listener.
-func acmeWatchedHosts(v *ingressView) []watchedHost {
+// acmeWatchedHosts: the hosts the ingress tree serves on a secured port:
+// the hosts of its slots (not patterns, not internal) in a group with a
+// secured port (the default group has 443), and the aliases of their host
+// points. A pending host serves nothing.
+func acmeWatchedHosts(t tree.Tree) []watchedHost {
 	seen := map[string]bool{}
 	var out []watchedHost
-	for _, m := range v.Mappings {
-		listen := ""
-		if m.Runtime != nil {
-			for _, l := range m.Runtime.Listeners {
-				if listenerPort(l.Address) == 443 {
-					listen = l.Address
-					break
-				}
+	add := func(host string, o tree.Owner, by *tree.Auto) {
+		h := strings.ToLower(strings.TrimSuffix(host, "."))
+		if h == "" || tree.IsPattern(h) || seen[h] {
+			return
+		}
+		seen[h] = true
+		app := ""
+		if by != nil {
+			app = strings.TrimPrefix(by.By, "app/")
+			if app == by.By {
+				app = ""
 			}
 		}
-		if listen == "" {
+		out = append(out, watchedHost{h, o.Tenant, app, "", ":443"})
+	}
+	pending := func(host string) bool {
+		p, ok := t.Points[tree.PointID(tree.PointHost, tree.Address{Host: host})]
+		return ok && p.Pending
+	}
+	for _, id := range sortedIDs(t.Slots) {
+		sl := t.Slots[id]
+		if sl.Internal || pending(sl.Address.Host) || !securedGroup(t, sl.Address) {
 			continue
 		}
-		for _, rt := range m.Spec.Routes {
-			h := strings.ToLower(strings.TrimSuffix(rt.Host, "."))
-			if h == "" || strings.Contains(h, "*") || seen[h] {
-				continue
+		add(sl.Address.Host, sl.Owner, sl.Auto)
+		if p, ok := t.Points[tree.PointID(tree.PointHost, tree.Address{Host: sl.Address.Host})]; ok {
+			for _, a := range p.Aliases {
+				// An alias is one label in front of its host.
+				add(a+"."+sl.Address.Host, sl.Owner, sl.Auto)
 			}
-			seen[h] = true
-			out = append(out, watchedHost{h, m.Tenant, m.App, m.Node, listen})
+		}
+	}
+	return out
+}
+
+// securedGroup: a's port group has a secured port.
+func securedGroup(t tree.Tree, a tree.Address) bool {
+	if len(a.Ports) == 0 {
+		return t.PortSettings(a, 443).Secured
+	}
+	for _, n := range a.Ports {
+		if t.PortSettings(a, n).Secured {
+			return true
+		}
+	}
+	return false
+}
+
+// ingressDomains are the registered domains of t (domain points not
+// waiting for approval).
+func ingressDomains(t tree.Tree) []string {
+	var out []string
+	for _, id := range sortedIDs(t.Points) {
+		if p := t.Points[id]; p.Kind == tree.PointHost && p.Domain && !p.Pending {
+			out = append(out, p.Address.Host)
 		}
 	}
 	return out
@@ -410,12 +450,12 @@ func (s *Server) acmeAutoPoll(ctx context.Context, ws *webSession) {
 	if err != nil || a.Revision == 0 {
 		return
 	}
-	var iv *ingressView
+	var it sfc.IngressTreeRead
 	var certs []certstore.PublicEntry
 	var first control.CertificatePage
 	err = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		var err error
-		if iv, err = ingressRead(ctx, c, control.IngressQuery{}); err != nil {
+		if it, err = c.IngressTree(ctx, control.IngressClusterScope); err != nil {
 			return err
 		}
 		if first, err = c.QueryCertificates(ctx, control.CertificateQuery{}); err != nil {
@@ -432,14 +472,11 @@ func (s *Server) acmeAutoPoll(ctx context.Context, ws *webSession) {
 	if err != nil {
 		return
 	}
-	cl := acmeAutoCluster{responder: first.ACMEResponder != nil && first.ACMEResponder.Address != ""}
-	for _, d := range first.Domains {
-		cl.domains = append(cl.domains, d.Name)
-	}
+	cl := acmeAutoCluster{responder: first.ACMEResponder != nil && first.ACMEResponder.Address != "", domains: ingressDomains(it.View.Tree)}
 	st.mu.Lock()
 	st.cluster = cl.domains
 	st.mu.Unlock()
-	s.acmeAutoScan(a, acmeWatchedHosts(iv), certs, defs, cl, now)
+	s.acmeAutoScan(a, acmeWatchedHosts(it.View.Tree), certs, defs, cl, now)
 }
 
 // acmeAutoCluster is what a poll read of the cluster settings: the

@@ -33,6 +33,7 @@
 | [Registry 이미지 목록](registry-images.md) | 내장/외부 repository·태그/digest·graph 용량·게시 시각·권한과 페이지 |
 | [Registry 이미지 삭제·GC](registry-maintenance.md) | 내장/외부 원 서명 작업·digest CAS·진행/불명·push 대기·같은 DB 복구와 완료 경계 |
 | [Registry 시작·정지](registry-actions.md) | 기존 typed action의 미리보기·원 요청/CAS·실제 정지/serving 관측 |
+| [서버별 클러스터 이미지 합치기](cluster-images.md) | 서버별 켜기·끄기 책·조회·이벤트와 클러스터 이미지 저장소 Volume 보고 |
 | [외부 registry 정의](external-registries.md) | tenant별 공개 자격 참조·CAS·조회·회수와 실제 인증 연결 범위 |
 | [이미지 참조 확인](image-resolution.md) | digest/index·신뢰 규칙·내장/외부 source 조회 |
 | [이미지 사용처](image-usages.md) | 수락된 Task·앱/직전 버전·CD·compiler 참조와 동일 root 페이지 |

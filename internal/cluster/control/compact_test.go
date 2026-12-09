@@ -83,7 +83,7 @@ func TestCompactRootPinsOriginalUserTargetAndPendingOwnerBeforeSDK(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	managedDNSChange(t, f, "same-node-concurrent", "raft-compact", 0, CompactChange{Operation: "concurrent", Selection: selection, Target: plan.Target}, state.ConditionFailed)
+	managedDNSChange(t, f, "same-node-concurrent", "raft-compact", 0, CompactChange{Operation: "concurrent", Selection: selection, Target: plan.Target}, state.NotMet)
 	begin := signedCompactReportCore(t, f, "compact-one", "begin", nil, "")
 	applyRestartCore(t, f, begin, state.Applied)
 	skip := signedCompactReportCore(t, f, "compact-one", "skip", nil, "unreachable")

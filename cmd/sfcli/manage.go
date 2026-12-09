@@ -18,6 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cliprofile"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
@@ -43,7 +44,7 @@ func managementHelp(out io.Writer) {
 	fmt.Fprintln(out, `Change file: {"schema":1,"action":"create-tenant","expected":0,"payload":{"ID":"example"}}`)
 	fmt.Fprintln(out, "Actions: put-user, issue-initial-credential (owner fact only), add-credential, disable-credential, set-node-cli-policy, create-tenant, set-nodes, set-membership, set-trust, revoke-session, invite-node, promote-node, set-node-quota, reserve-task, drain-reservation, release-reservation, create-tun-network, drain-network, leave-tun-network, create-volume, acquire-volume, release-volume, begin-volume-backup, cancel-volume-backup, delete-volume-backup, begin-volume-restore, cancel-volume-restore, begin-app-upload, put-app-part, abort-app-upload, begin-app, down-app, rotate-app-history, rotate-ledger")
 	fmt.Fprintln(out, "Vault changes moved to sfcli secret (sfcli secret --help).")
-	fmt.Fprintln(out, "Requires auth: user. An existing request ID only queries its original result. Explicit resume submits that unchanged original. Prune removes only confirmed intents older than the current quorum ledger epoch; unknown intents are retained.")
+	fmt.Fprintln(out, "Requires auth: user. An existing request ID only queries its original result. Explicit resume submits that unchanged original. Prune removes only confirmed intents older than the current quorum ledger epoch; unknown intents are retained. It also drops local exec records whose owner node reports the exec finished; others stay.")
 }
 
 func managementChange(path, principal string) (control.Change, error) {
@@ -117,7 +118,13 @@ func runManagementTarget(ctx context.Context, args []string, client userauth.Cli
 				return failure(diagnostic, err, 1)
 			}
 		}
-		return userOutput(out, diagnostic, map[string]any{"schema": 1, "status": "pruned", "module_epoch": epoch, "removed": removed})
+		execRemoved, execKept, err := userauth.PruneContainerExecs(ctx, home, client, session, func(call context.Context, intent containerops.SessionIntent) (containerops.ExecStatus, error) {
+			return client.ContainerExecStatus(call, target, session, intent)
+		})
+		if err != nil {
+			return failure(diagnostic, err, 1)
+		}
+		return userOutput(out, diagnostic, map[string]any{"schema": 1, "status": "pruned", "module_epoch": epoch, "removed": removed, "exec_removed": execRemoved, "exec_kept": execKept})
 	}
 	if method != "apply" && method != "result" && method != "resume" {
 		return failure(diagnostic, errors.New("unsupported management command"), 2)

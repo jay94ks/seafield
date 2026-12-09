@@ -49,7 +49,11 @@ func TestRegistryLoginAndAccessDomainsCannotSubstituteForEachOther(t *testing.T)
 	if _, err = ParseAccess(access.Token, 160); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("expired bearer", err)
 	}
-	if _, err = ParseAccess(access.Token, 99); !errors.Is(err, ErrUnauthorized) {
+	// A grant from a clock up to two minutes ahead is taken; further is not.
+	if _, err = ParseAccess(access.Token, 99); err != nil {
+		t.Fatal("bearer from a clock a second ahead", err)
+	}
+	if _, err = ParseAccess(access.Token, 100-121); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("future bearer", err)
 	}
 	bad := []byte(access.Token)
@@ -123,5 +127,30 @@ func TestRegistryTaskCredentialCannotBecomeUserPushOrForeignImage(t *testing.T) 
 	accepted, err := ParseAccess(access.Token, 101)
 	if err != nil || !accepted.Allows("", "login") || accepted.Allows("team/app", "pull") {
 		t.Fatal("root exchange acquired repository access", err)
+	}
+}
+
+func TestCompatSubjectToken(t *testing.T) {
+	g, key := tokenGrantFixture()
+	session := g.Subject.Session
+	g.Subject = Subject{Compat: &CompatSubject{User: "alice", Credential: "docker", Revision: 9}}
+	token, err := IssueAccess(g, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseAccess(token.Token, 120)
+	if err != nil || parsed.Subject.Compat == nil || *parsed.Subject.Compat != *g.Subject.Compat {
+		t.Fatal("compat subject", err)
+	}
+	for _, bad := range []Subject{
+		{Compat: &CompatSubject{User: "alice", Credential: "docker"}},
+		{Compat: &CompatSubject{User: "alice", Credential: "docker", Revision: 9}, Session: session},
+	} {
+		g.Subject = bad
+		if token, err := IssueAccess(g, key); err == nil {
+			if _, err = ParseAccess(token.Token, 120); err == nil {
+				t.Fatal("invalid compat subject", bad)
+			}
+		}
 	}
 }

@@ -138,6 +138,7 @@ func testDeliverySemanticController(t *testing.T, nodeCLIDisabled bool) {
 	if proof == nil || proof.Choice != *work.Choice || proof.verify(entry.Origin, entry.Inventory.Scope()) != nil {
 		t.Fatal("original signed choice lost")
 	}
+	r.Type = r.reportType() // the leader stamps it (R18 S8)
 	before, _ := json.Marshal(r)
 	after, _ := json.Marshal(proof.Member)
 	if string(before) != string(after) {

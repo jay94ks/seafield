@@ -31,7 +31,7 @@ func TestAttachVolumeUsage(t *testing.T) {
 		"other binding": report("node-a", "t/@tenant/a", 2, now, now),
 		"stale owner":   report("node-a", "t/@tenant/a", 1, now-observability.MaxAge-1, now-observability.MaxAge-1),
 		"old scan":      report("node-a", "t/@tenant/a", 1, now, now-observability.VolumeUsageMaxAge-1),
-		"future scan":   report("node-a", "t/@tenant/a", 1, now, now+access.MaxClockSkewSeconds*1000+1),
+		"future scan":   report("node-a", "t/@tenant/a", 1, now, now+access.ClockSkewDefaultSeconds*1000+1),
 	} {
 		rows := row()
 		AttachVolumeUsage(rows, []observability.Report{r}, now)

@@ -80,13 +80,18 @@ type NodeShellRecord struct {
 	Report      *NodeShellReport `json:",omitempty"`
 }
 type NodeShellBook struct {
-	Schema    uint8
-	Cluster   [32]byte
-	Revision  uint64
-	Policy    access.NodeShellPolicy
-	Changes   []UserOperation   `json:",omitempty"`
-	Readiness []NodeShellReport `json:",omitempty"`
-	Records   []NodeShellRecord `json:",omitempty"`
+	Schema   uint8
+	Cluster  [32]byte
+	Revision uint64
+	Policy   access.NodeShellPolicy
+	// Base is the policy the oldest kept change applies to; nil is the
+	// default policy. When Changes is full its oldest change folds into
+	// Base, so policy edits never stop (근본 수정 6).
+	Base      *access.NodeShellPolicy `json:",omitempty"`
+	Changes   []UserOperation         `json:",omitempty"`
+	Readiness []NodeShellReport       `json:",omitempty"`
+	Records   []NodeShellRecord       `json:",omitempty"`
+	NodeKeys  []NodeKeyRecord         `json:",omitempty"` // node-key.md, one per node
 }
 
 func cloneNodeShell[T any](value T) T {
@@ -112,7 +117,7 @@ func (b NodeShellBook) Quiescent() bool {
 	return true
 }
 func nodeShellAction(action string) bool {
-	return slices.Contains([]string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell"}, action)
+	return slices.Contains([]string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell"}, action) || nodeKeyAction(action)
 }
 func nodeShellPolicyChange(policy access.NodeShellPolicy, change Change) (access.NodeShellPolicy, error) {
 	switch change.Action {
@@ -148,6 +153,12 @@ func (p Policy) NodeShells(s state.State) (NodeShellBook, error) {
 		return b, ErrCatalog
 	}
 	policy := access.DefaultNodeShellPolicy()
+	if b.Base != nil {
+		if !b.Base.Valid() {
+			return b, ErrCatalog
+		}
+		policy = *b.Base
+	}
 	for _, op := range b.Changes {
 		if op.VerifyOriginal(p.Cluster) != nil {
 			return b, ErrCatalog
@@ -160,6 +171,9 @@ func (p Policy) NodeShells(s state.State) (NodeShellBook, error) {
 	a, _ := json.Marshal(policy)
 	z, _ := json.Marshal(b.Policy)
 	if string(a) != string(z) || !b.Policy.Valid() {
+		return b, ErrCatalog
+	}
+	if !validNodeKeys(p.Cluster, b.NodeKeys) {
 		return b, ErrCatalog
 	}
 	previous := ""
@@ -422,7 +436,7 @@ func (p Policy) CheckNodeShellOpen(s state.State, op UserOperation, at int64) er
 			active++
 		}
 	}
-	if active >= b.Policy.MaxSessions || len(b.Records) >= maxNodeShellRecords {
+	if active >= b.Policy.MaxSessions || len(dropClosedNodeShells(b.Records)) >= maxNodeShellRecords {
 		return ErrNodeShellLimit
 	}
 	return nil
@@ -483,6 +497,13 @@ func (p Policy) reduceNodeShell(s state.State, cmd state.Command) (map[string][]
 	if err != nil || !nodeShellAction(op.Change.Action) || c.OperationAllowed(op.Session, op.Change.Action) != nil {
 		return nil, state.Forbidden
 	}
+	if nodeKeyAction(op.Change.Action) {
+		var code state.Code
+		if b, code = p.reduceNodeKey(s, c, b, op); code != state.Applied {
+			return nil, code
+		}
+		return p.nodeShellCheckpoint(s, b)
+	}
 	if op.Change.Action == "open-node-shell" {
 		if err = p.CheckNodeShellOpen(s, op, op.At); err != nil {
 			switch {
@@ -497,12 +518,13 @@ func (p Policy) reduceNodeShell(s state.State, cmd state.Command) (map[string][]
 			case errors.Is(err, ErrNodeShellUnreachable):
 				return nil, state.NodeShellUnreachable
 			}
-			return nil, state.ConditionFailed
+			return refuseErr("the node shell cannot open", err)
 		}
 		var q NodeShellOpen
 		_ = canonical(op.Change.Payload, &q)
 		user, _ := c.User(op.Session.User)
 		ready, _ := p.nodeShellReady(s, b, q.Node, op.At)
+		b.Records = dropClosedNodeShells(b.Records)
 		b.Records = append(b.Records, NodeShellRecord{Session: NodeShellSession{SessionID: op.RequestID, User: user.ID, Username: user.Username, Node: q.Node, Account: access.NodeShellAccount, Sudo: ready.Sudo, CreatedAt: op.At, State: "queued"}, Origin: op, Owner: ready.Reporter, Ready: ready, Cols: q.Cols, Rows: q.Rows})
 	} else {
 		if c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "") != nil {
@@ -524,12 +546,9 @@ func (p Policy) reduceNodeShell(s state.State, cmd state.Command) (map[string][]
 				}
 			}
 			if !found {
-				return nil, state.ConditionFailed
+				return state.Refuse("no node shell session of that ID")
 			}
 		} else {
-			if len(b.Changes) >= maxNodeShellRecords {
-				return nil, state.ConditionFailed
-			}
 			switch op.Change.Action {
 			case "set-node-shell-node":
 				var q NodeShellNodeChange
@@ -561,6 +580,7 @@ func (p Policy) reduceNodeShell(s state.State, cmd state.Command) (map[string][]
 				}
 				return nil, state.Invalid
 			}
+			b.Base, b.Changes = foldNodeShellChanges(b.Base, b.Changes)
 			b.Changes = append(b.Changes, op)
 			for i := range b.Records {
 				r := &b.Records[i]
@@ -597,7 +617,7 @@ func (p Policy) reduceNodeShellReport(s state.State, b NodeShellBook, cmd state.
 		for i, old := range b.Readiness {
 			if old.Node == r.Node {
 				if r.Sequence <= old.Sequence || r.At < old.At {
-					return nil, state.ConditionFailed
+					return state.Refuse("the readiness report is not newer than the recorded one")
 				}
 				b.Readiness[i] = r
 				found = true
@@ -616,12 +636,12 @@ func (p Policy) reduceNodeShellReport(s state.State, b NodeShellBook, cmd state.
 			continue
 		}
 		if (record.Owner != r.Reporter && (r.Kind != "closed" || !p.ownsResource(s, r.Reporter, record.Owner))) || row.Node != r.Node || row.State == "closed" || r.Ready || r.NotReady != "" || r.Sudo || r.At < row.CreatedAt || r.LastActivity < row.LastActivity || r.LastActivity > r.At || r.BytesIn < row.BytesIn || r.BytesOut < row.BytesOut || record.Report != nil && (r.Sequence <= record.Report.Sequence || r.At < record.Report.At) {
-			return nil, state.ConditionFailed
+			return state.Refuse("the report does not match the shell session")
 		}
 		switch r.Kind {
 		case "opened":
 			if row.State != "queued" || r.LastActivity != r.At || r.Code != 0 || r.Reason != "" {
-				return nil, state.ConditionFailed
+				return state.Refuse("the shell session is not queued")
 			}
 			if _, err = p.NodeShellPermit(s, r.Reporter, r.SessionID, r.At); err != nil {
 				return nil, state.Forbidden
@@ -632,7 +652,7 @@ func (p Policy) reduceNodeShellReport(s state.State, b NodeShellBook, cmd state.
 			record.Opened = &r
 		case "activity":
 			if row.State != "opened" || r.Code != 0 || r.Reason != "" {
-				return nil, state.ConditionFailed
+				return state.Refuse("the shell session is not open")
 			}
 			if r.BytesIn == row.BytesIn && r.BytesOut == row.BytesOut && r.LastActivity != row.LastActivity {
 				return nil, state.Invalid
@@ -651,7 +671,7 @@ func (p Policy) reduceNodeShellReport(s state.State, b NodeShellBook, cmd state.
 					return nil, state.Invalid
 				}
 				if r.Reason == "idle" && (row.State != "opened" || r.At-r.LastActivity < int64(b.Policy.IdleSeconds)) {
-					return nil, state.ConditionFailed
+					return state.Refuse("the shell session is not idle")
 				}
 				row.End = &NodeShellEnd{Code: r.Code, Reason: r.Reason}
 			}
@@ -665,13 +685,13 @@ func (p Policy) reduceNodeShellReport(s state.State, b NodeShellBook, cmd state.
 		record.Report = &r
 		return p.nodeShellCheckpoint(s, b)
 	}
-	return nil, state.ConditionFailed
+	return state.Refuse("no shell session for the report")
 }
 
 // nodeShellBook is the NodeShellKey Raft book (see book.go).
 var nodeShellBook = Book{
 	Key:     NodeShellKey,
-	Actions: []string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell"},
+	Actions: append([]string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell"}, nodeKeyActions...),
 	Reduce:  Policy.reduceNodeShell,
 	Authorize: func(p Policy, s state.State, c access.Catalog, op UserOperation) error {
 		return p.authorizeNodeShell(s, c, op)
@@ -682,4 +702,38 @@ var nodeShellBook = Book{
 		return err
 	},
 	ReportOnly: true,
+}
+
+// foldNodeShellChanges makes room for one more policy change: while the
+// change list is full its oldest change is applied to base and leaves the
+// list. Changes were checked when they were accepted, so folding them in
+// the same order gives the same policy. It never changes changes' array.
+func foldNodeShellChanges(base *access.NodeShellPolicy, changes []UserOperation) (*access.NodeShellPolicy, []UserOperation) {
+	if len(changes) < maxNodeShellRecords {
+		return base, changes
+	}
+	policy := access.DefaultNodeShellPolicy()
+	if base != nil {
+		policy = *base
+	}
+	n := len(changes) - maxNodeShellRecords + 1
+	for _, op := range changes[:n] {
+		policy, _ = nodeShellPolicyChange(policy, op.Change)
+	}
+	return &policy, slices.Clone(changes[n:])
+}
+
+// dropClosedNodeShells lets the oldest closed sessions go until one more
+// record fits, so a node shell never stops opening for a full history
+// (근본 수정 6). Sessions still open or closing stay. It never changes
+// records' array.
+func dropClosedNodeShells(records []NodeShellRecord) []NodeShellRecord {
+	for len(records) >= maxNodeShellRecords {
+		i := slices.IndexFunc(records, func(r NodeShellRecord) bool { return r.Session.State == "closed" })
+		if i < 0 {
+			return records
+		}
+		records = slices.Delete(slices.Clone(records), i, i+1)
+	}
+	return records
 }

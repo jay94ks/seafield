@@ -105,10 +105,21 @@ func UseGoneBytes(p UseGone) []byte {
 // ReleaseUse atomically returns all still-held approval pins and the lifetime
 // pin. Receipts are accepted from the exact original node after grant/user
 // revocation. Per-approval releases already recorded remain settled.
-func (a Approvals) ReleaseUse(p UseGone) (Approvals, error) {
+func (a Approvals) ReleaseUse(p UseGone) (Approvals, error) { return a.releaseUse(p, false) }
+
+// ReleaseUseAbandoned is ReleaseUse for a use whose node left the cluster for
+// good (a node cleanup let it go): the node can no longer sign, so the
+// receipt's identity is checked and its stop/signature are not. Callers build
+// p from the live grant itself.
+func (a Approvals) ReleaseUseAbandoned(p UseGone) (Approvals, error) { return a.releaseUse(p, true) }
+
+func (a Approvals) releaseUse(p UseGone, abandoned bool) (Approvals, error) {
 	g := Grant{Realm: p.Realm, Consumer: p.Consumer, Generation: p.Generation, Use: Use{Purpose: p.Purpose, Tenant: p.Tenant, App: p.App, Deployment: p.Deployment}}
 	u, ok := a.usages[usageKey(g)]
-	if !ok || p.Cluster != a.cluster || p.NodeKey != u.Grant.Use.NodeKey || p.Selection != u.Grant.Selection || p.Lifetime != u.Grant.Lifetime || !p.Stopped || !p.MountsGone || !ed25519.Verify(ed25519.PublicKey(p.NodeKey[:]), UseGoneBytes(p), p.Signature) {
+	if !ok || p.Cluster != a.cluster || p.NodeKey != u.Grant.Use.NodeKey || p.Selection != u.Grant.Selection || p.Lifetime != u.Grant.Lifetime {
+		return a, ErrPolicy
+	}
+	if !abandoned && (!p.Stopped || !p.MountsGone || !ed25519.Verify(ed25519.PublicKey(p.NodeKey[:]), UseGoneBytes(p), p.Signature)) {
 		return a, ErrPolicy
 	}
 	n, err := a.clone()
@@ -226,7 +237,10 @@ func (t Tree) Retire(c access.Catalog, actor, id string, expected uint64, a Appr
 		return t, access.ErrDenied
 	}
 	o, ok := t.objects[id]
-	if !ok || o.Revision != expected {
+	if !ok {
+		return t, ErrNoObject
+	}
+	if o.Revision != expected {
 		return t, access.ErrConflict
 	}
 	if o.Status != Revoking || id == t.root || len(o.Entries) > 0 || o.PendingWrite != "" || o.PasswordChange != "" || a.LiveReferences(t, id, o.Generation) != 0 {

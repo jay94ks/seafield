@@ -92,8 +92,9 @@ func verifyTwoNodeEventBoundary(t *testing.T, ctx context.Context, receiver, sou
 	if err = receiver.storeEventBatch(ctx, sfcp.Identity(receiver.Identity.Public), raw); err == nil {
 		t.Fatal("valid batch borrowed another connection identity")
 	}
-	// An actual observer gap is delivered over the same member path and makes
-	// the original reader cursor explicitly unusable, never an empty success.
+	// An actual observer gap is delivered over the same member path. The
+	// reader's cursor stays valid and its next page says Gap, even when its
+	// filter hides the gap record itself, never a silent hole (#1323).
 	now = uint64(time.Now().UnixMilli())
 	if _, err = source.events.Append("boundary-gap", eventlog.Event{Kind: "event-source-gap", Scope: "node", At: now, Target: eventlog.Target{Node: "node-b"}, Detail: eventlog.Detail{Code: "TEST_SOURCE_GAP"}}, now); err != nil {
 		t.Fatal(err)
@@ -101,10 +102,9 @@ func verifyTwoNodeEventBoundary(t *testing.T, ctx context.Context, receiver, sou
 	if _, err = source.replicateEventPeer(ctx, target); err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.EventsPage(ctx, target, reader, eventlog.Query{Tenant: "first", After: page.Cursor})
-	var code *userauth.Error
-	if !errors.As(err, &code) || code.Code != "CURSOR_EXPIRED" {
-		t.Fatal("remote source gap silently resumed", err)
+	gapPage, err := client.EventsPage(ctx, target, reader, eventlog.Query{Tenant: "first", After: page.Cursor})
+	if err != nil || !gapPage.Gap || !gapPage.Incomplete {
+		t.Fatal("remote source gap silently resumed", err, gapPage.Gap, gapPage.Incomplete)
 	}
 	page, err = client.EventsPage(ctx, target, reader, eventlog.Query{Tenant: "first"})
 	if err != nil || !page.Incomplete {

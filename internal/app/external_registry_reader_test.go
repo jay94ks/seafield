@@ -7,12 +7,12 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 func TestSourceReaderFenceRetainsActiveCallsAndRejectsOldGeneration(t *testing.T) {
 	r := &Runtime{Identity: &identity.Identity{Public: [32]byte{1}}}
-	work := control.ExternalRegistryWork{Reader: control.ExternalRegistryReader{Spec: imagesource.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}, Owner: r.Identity.Public, Generation: 2}}
+	work := control.ExternalRegistryWork{Reader: control.ExternalRegistryReader{Spec: images.Source{Tenant: "tenant", ID: "private", Authority: "ghcr.io", Repository: "**", Enabled: true, Auth: "none"}, Owner: r.Identity.Public, Generation: 2}}
 	release, err := r.acquireExternalReader(work)
 	if err != nil {
 		t.Fatal(err)

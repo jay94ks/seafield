@@ -323,12 +323,24 @@ func (r *Runtime) reportVolumeFile(ctx context.Context, job control.VolumeFileJo
 
 // Only positively completed original I/O is auto-settled after a disconnect or
 // credential revocation. Applying/unknown writes retain their exact references.
+//
+// The pass runs on every managed pass, so it looks for a row to settle
+// before it takes the source lock: holding the lock with nothing to do made
+// a volume move plan or backup source on this node refuse as busy.
 func (r *Runtime) advanceVolumeFiles(ctx context.Context, v cluster.View) error {
-	if r.reports == nil || r.nativeVolumes == nil || !r.volume.sourceMu.TryLock() {
+	if r.reports == nil || r.nativeVolumes == nil {
+		return nil
+	}
+	rows, err := r.reports.ScanBounded("volume/file/", 256, 32<<20)
+	if err != nil || !volumeFilesToSettle(rows) {
+		return err
+	}
+	if !r.volume.sourceMu.TryLock() {
 		return nil
 	}
 	defer r.volume.sourceMu.Unlock()
-	rows, err := r.reports.ScanBounded("volume/file/", 256, 32<<20)
+	// A file job may have written its row since the scan.
+	rows, err = r.reports.ScanBounded("volume/file/", 256, 32<<20)
 	if err != nil {
 		return err
 	}
@@ -362,4 +374,16 @@ func (r *Runtime) advanceVolumeFiles(ctx context.Context, v cluster.View) error 
 		return nil
 	}
 	return nil
+}
+
+// volumeFilesToSettle reports whether a row may need settling: a completed
+// or returned job, or a row only the locked pass can judge.
+func volumeFilesToSettle(rows map[string][]byte) bool {
+	for _, raw := range rows {
+		row, err := schema.Decode[volumeFileOwner](raw)
+		if err != nil || row.Schema != 1 || row.Phase == "completed" || row.Phase == "returned" {
+			return true
+		}
+	}
+	return false
 }

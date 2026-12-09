@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"sync"
@@ -58,6 +59,7 @@ func openManager(path string, c *engine.Client, admit ConsumerAdmission) (*Manag
 	if err != nil {
 		return nil, err
 	}
+	j.LogAs(logsub.Network)
 	return &Manager{journal: j, driver: &BridgeDriver{Engine: c}, admit: admit, journals: map[string]*reconcile.Journal{"bridge": j}}, nil
 }
 
@@ -142,7 +144,7 @@ func (m *Manager) inspectNetwork(ctx context.Context, key string, resource recon
 	if err != nil {
 		return BridgeLease{}, client.NetworkInspectResult{}, err
 	}
-	got, err := m.driver.Engine.API.NetworkInspect(ctx, id.Name, client.NetworkInspectOptions{})
+	got, err := m.driver.Engine.NetworkInspect(ctx, id.Name)
 	if err != nil {
 		return BridgeLease{}, client.NetworkInspectResult{}, err
 	}

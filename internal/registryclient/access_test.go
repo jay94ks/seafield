@@ -149,8 +149,9 @@ func TestPrivateRegistryTLSUsesOnlyExplicitOwnedCredentialsAndCA(t *testing.T) {
 	defer untrusted.Close()
 	untrustedCalls := calls.Load()
 	// The pinned SDK tries HTTP after a localhost TLS failure. The owned
-	// transport refuses that fallback before I/O and preserves AUTH_SCOPE.
-	if _, err = untrusted.Image(ctx, ref, v1.Platform{}); ResultCode(err) != "AUTH_SCOPE" || calls.Load() != untrustedCalls {
+	// transport refuses that fallback before I/O; the result names the
+	// certificate that did not verify (INVALID_CA), the primary failure.
+	if _, err = untrusted.Image(ctx, ref, v1.Platform{}); ResultCode(err) != "INVALID_CA" || calls.Load() != untrustedCalls {
 		t.Fatal("missing CA bypassed TLS", err)
 	}
 }

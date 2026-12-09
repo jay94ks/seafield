@@ -24,7 +24,7 @@ func commitOrderApproval(t *testing.T, f fixture, target Target, at int64, id st
 func approvalOrderFixture(t *testing.T, age int64) (fixture, Use) {
 	t.Helper()
 	f := makeFixture(t)
-	for _, id := range []string{"app", "common"} {
+	for _, id := range []string{"stack", "common"} {
 		o, _ := f.t.Object(id)
 		tree, err := f.t.SetApprovalAge(f.c, "alice", id, o.Revision, age)
 		f.t = mustTree(t, tree, err)
@@ -114,7 +114,7 @@ func TestCommittedUseTimeRequiresCurrentCommittedExactApprovalFacts(t *testing.T
 			catalog := f.c
 			switch kind {
 			case "revoked":
-				a, err = a.Revoke(catalog, "alice", "build-app", a.Revision())
+				a, err = a.Revoke(catalog, "alice", "build-stack", a.Revision())
 			case "issuer-disabled":
 				a, err = a.SetIssuer(catalog, "admin", a.Revision(), public(f.issuer), false)
 			case "account-disabled":

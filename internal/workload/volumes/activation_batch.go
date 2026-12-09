@@ -410,10 +410,10 @@ func (s *Activations) RetireAll(ctx context.Context, refs []Activation) error {
 		if err = s.saveBatch(rows); err != nil {
 			return err
 		}
-		if _, err = s.client.API.ContainerRemove(ctx, nativeID, client.ContainerRemoveOptions{}); err != nil {
+		if err = s.client.ContainerRemove(ctx, nativeID, client.ContainerRemoveOptions{}); err != nil {
 			return err
 		}
-		if _, err = s.client.API.ContainerInspect(ctx, nativeID, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
+		if _, err = s.client.ContainerInspect(ctx, nativeID); !cerrdefs.IsNotFound(err) {
 			return errors.Join(reconcile.ErrPending, err)
 		}
 	}

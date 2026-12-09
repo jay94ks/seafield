@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -269,12 +269,7 @@ func verifyComposeOperationCLI(t *testing.T, ctx context.Context, home, root str
 
 	// This second Runtime has no native modules. Close/reopen its exact DB/key;
 	// never shrink the N2 voter configuration to make a minority available.
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-b", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "voter-b-state"), filepath.Join(root, "voter-b-key")

@@ -136,12 +136,13 @@ var (
 	// recovery.
 	_ = defineIngressIf(api.VaultApprovalPlanMethod, func(_ Service, view state.State, q api.VaultApprovalPlanQuery) bool {
 		return acceptedNodeApproval(view, q.Plan.Origin, q.Plan.Selection)
-	}, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.VaultApprovalPlanQuery) (control.VaultApprovalPart, string) {
+	}, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.VaultApprovalPlanQuery) (control.VaultApprovalPart, string) {
 		if _, code := s.authorize(view, session, q.Tenant, access.Deploy, false); code != "ok" {
 			return control.VaultApprovalPart{}, code
 		}
 		part, err := s.Policy.PlanVaultApproval(view.State, session, time.Now().Unix(), q.Tenant, q.Plan)
 		if err != nil {
+			vaultApprovalRefusal(ctx, err, q.Tenant, q.Plan.Realm)
 			return control.VaultApprovalPart{}, "denied"
 		}
 		return part, "ok"
@@ -160,14 +161,17 @@ var (
 		}
 		_, known := tree.Write(q.ID)
 		return known
-	}, func(_ context.Context, s Service, view cluster.View, session access.Session, q control.VaultWritePlanRequest) (control.VaultWritePlan, string) {
+	}, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.VaultWritePlanRequest) (control.VaultWritePlan, string) {
 		if q.Realm != "" && !lifecycle.ValidID(q.Realm) {
-			return control.VaultWritePlan{}, "denied"
+			return control.VaultWritePlan{}, "invalid"
 		}
 		if _, code := s.authorize(view, session, q.Realm, secretsAction(q.Realm), false); code != "ok" {
 			return control.VaultWritePlan{}, code
 		}
 		plan, err := s.Policy.PlanVaultWrite(view.State, session, time.Now().Unix(), q)
+		if errors.Is(err, control.ErrNoVaultRealm) {
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "this realm has no vault yet (sfcli secret init)", Target: &api.RefusalTarget{Tenant: q.Realm, Kind: "vault"}})
+		}
 		if err != nil {
 			return control.VaultWritePlan{}, "denied"
 		}
@@ -205,6 +209,7 @@ var (
 		}
 		root, err := s.Policy.NodeStorageRead(view.State, session, time.Now().Unix(), q.NodeStorageSelection)
 		if err != nil {
+			storageRootRefusal(ctx, err, q.NodeStorageSelection, false)
 			return api.NodeStorageSpaceReply{}, "denied"
 		}
 		value, err := s.NodeStorageObserver(ctx, root)
@@ -215,7 +220,15 @@ var (
 		if err != nil {
 			return api.NodeStorageSpaceReply{}, "unavailable"
 		}
-		if _, err = roots.Capacities([]nodestorage.Space{value}); err != nil || value.Root != root.Reference(s.Policy.Cluster) {
+		if value.Root != root.Reference(s.Policy.Cluster) {
+			return api.NodeStorageSpaceReply{}, "unavailable"
+		}
+		// A Problem answer carries no measurement; it says why there is none.
+		if value.Problem != nil {
+			if value.Problem.Code == "" || len(value.Problem.Code) > 64 || value.Total != 0 || value.Free != 0 || value.Available != 0 {
+				return api.NodeStorageSpaceReply{}, "unavailable"
+			}
+		} else if _, err = roots.Capacities([]nodestorage.Space{value}); err != nil {
 			return api.NodeStorageSpaceReply{}, "unavailable"
 		}
 		latest, err := s.Engine.Read(ctx, true)
@@ -226,6 +239,7 @@ var (
 		a, _ := json.Marshal(root)
 		b, _ := json.Marshal(current)
 		if err != nil || !bytes.Equal(a, b) {
+			storageRootRefusal(ctx, err, q.NodeStorageSelection, true)
 			return api.NodeStorageSpaceReply{}, "denied"
 		}
 		book, err := s.Policy.NodeStorage(latest.State)
@@ -260,3 +274,36 @@ var (
 		return control.TenantStoragePage{}, "denied"
 	})
 )
+
+// storageRootRefusal explains a NodeStorageRead refusal to the cluster
+// administrator it is for: the root is not registered, or its server does
+// not hold it now. changed is the newer read after the owner measured: a
+// root that moved since then is RECORD_CHANGED. A permission refusal gets
+// no reason.
+func storageRootRefusal(ctx context.Context, err error, q control.NodeStorageSelection, changed bool) {
+	target := &api.RefusalTarget{Kind: "storage", Name: q.Node + "/" + q.ID}
+	switch {
+	case err != nil && !errors.Is(err, control.ErrNoSuchStorageRoot) && !errors.Is(err, control.ErrStorageRootNotReady):
+	case changed:
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseRecordChanged, Reason: "the storage root changed while it was measured; ask again", Target: target})
+	case errors.Is(err, control.ErrNoSuchStorageRoot):
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "this server has no storage root by that name (sfcli node storage list)", Target: target})
+	case errors.Is(err, control.ErrStorageRootNotReady):
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotRunning, Reason: "the storage root is draining or closed, or its server is not a current member", Target: target})
+	}
+}
+
+// vaultApprovalRefusal explains an approval plan refusal to a session that
+// may deploy in tenant. The realm is named missing only when it is the
+// tenant's own (the cluster realm is not the deployer's to know about).
+func vaultApprovalRefusal(ctx context.Context, err error, tenant, realm string) {
+	target := &api.RefusalTarget{Tenant: realm, Kind: "vault"}
+	switch {
+	case errors.Is(err, control.ErrNoVaultRealm) && realm == tenant:
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "this realm has no vault yet (sfcli secret init)", Target: target})
+	case errors.Is(err, control.ErrVaultVerifierUnavailable):
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotRunning, Reason: "no server can verify this approval now: its verifier is off, or the server that holds it is not a current enabled member", Target: target})
+	case errors.Is(err, control.ErrVaultApprovalPlanChanged):
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseRecordChanged, Reason: "the approval plan changed while its parts were read; read it again from the first part", Target: target})
+	}
+}

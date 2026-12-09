@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"time"
 
@@ -61,10 +62,13 @@ func (r *Runtime) readImageBuildBaseContent(ctx context.Context, spec imagebuild
 	} else {
 		peer, ok := r.Mesh.Peer(sfcp.Identity(read.Target.Owner))
 		if !ok || !peer.Member {
-			return info, sfcp.ErrAdmission
+			return info, fmt.Errorf("the source's reader node is not a known member: %w", sfcp.ErrAdmission)
 		}
 		client := userauth.Client{Mesh: r.Mesh, Self: r.Identity, Cluster: spec.Cluster}
 		info, err = client.ReadImageBuildBaseContent(ctx, peer, q, to)
+		if err != nil {
+			err = fmt.Errorf("from reader node %s: %w", peer.ID, err)
+		}
 	}
 	if err != nil {
 		return info, err

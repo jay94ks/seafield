@@ -39,7 +39,7 @@ func TestVolumeCheckpointNativeGrantCurrentAuthorityAndLargeRestore(t *testing.T
 	admin := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{41}, 32))
 	node := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{42}, 32))
 	a, n := [32]byte(admin.Public().(ed25519.PublicKey)), [32]byte(node.Public().(ed25519.PublicKey))
-	p := Policy{Cluster: [32]byte{43}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
+	p := Policy{Cluster: [32]byte{43}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Name: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
 	c, _ := access.New(a)
 	var err error
 	c, err = c.Enroll(a, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: a, Enabled: true}}})
@@ -80,7 +80,7 @@ func TestVolumeCheckpointNativeGrantCurrentAuthorityAndLargeRestore(t *testing.T
 		_ = json.Unmarshal(raw, &change)
 		op := UserOperation{Schema: 1, Session: session, At: 2, Epoch: 1, RequestID: id, RootRevision: s.Object(CommandKey(action)).Revision, Change: change}
 		op.Signature = ed25519.Sign(admin, OperationBytes(op))
-		cmd, e := op.Command()
+		cmd, e := op.SignedCommand()
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -120,7 +120,7 @@ func TestVolumeCheckpointNativeGrantCurrentAuthorityAndLargeRestore(t *testing.T
 	if _, err = p.VolumePermit(s, n, wrong); err == nil {
 		t.Fatal("foreign consumer permit")
 	}
-	apply("competing-writer", "acquire-volume", core.Revision(), VolumeAcquire{scope, "other-task", 4, true}, state.ConditionFailed)
+	apply("competing-writer", "acquire-volume", core.Revision(), VolumeAcquire{scope, "other-task", 4, true}, state.NotMet)
 	tenant, _ = c.Tenant("tenant")
 	c, err = c.SetNodes("admin", "tenant", tenant.Revision, nil)
 	if err != nil {
@@ -149,7 +149,7 @@ func TestVolumeCheckpointNativeGrantCurrentAuthorityAndLargeRestore(t *testing.T
 	}
 	writes, _ = p.checkpoint(s, c)
 	checkpoint(CatalogKey, "restore-node", writes)
-	apply("returned-generation", "acquire-volume", core.Revision(), VolumeAcquire{scope, "database", 3, true}, state.ConditionFailed)
+	apply("returned-generation", "acquire-volume", core.Revision(), VolumeAcquire{scope, "database", 3, true}, state.NotMet)
 	// Grow fixed typed input beyond one command; no native object is created.
 	for i := 0; i < 80; i++ {
 		vscope := scope

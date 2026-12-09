@@ -55,7 +55,7 @@ func verifyRealRetirementReplay(t *testing.T, ctx context.Context, r *Runtime, r
 		t.Fatal("first failure not Unknown")
 	}
 	before := read().Index()
-	if changed, err := r.reconcileAppRetirements(ctx, cluster.View{State: read()}, a); changed || err != nil {
+	if changed, _, err := r.reconcileAppRetirements(ctx, cluster.View{State: read()}, a); changed || err != nil {
 		t.Fatal("unapproved replay", changed, err)
 	}
 	if read().Index() != before {
@@ -84,7 +84,7 @@ func verifyRealRetirementReplay(t *testing.T, ctx context.Context, r *Runtime, r
 	// First pass consumes the grant and transmits the exact original, or
 	// collects a late commit without consuming it. Second pass collects once.
 	for n := 0; n < 2; n++ {
-		if _, err := r.reconcileAppRetirements(ctx, cluster.View{State: read()}, apps()); err != nil {
+		if _, _, err := r.reconcileAppRetirements(ctx, cluster.View{State: read()}, apps()); err != nil {
 			t.Fatal("original continuation", err)
 		}
 	}

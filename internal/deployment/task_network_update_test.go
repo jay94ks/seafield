@@ -58,6 +58,7 @@ func TestTaskNetworkRuntimeUpdateAcceptsOnlyExtraNetworkAttachAndDetach(t *testi
 		"new primary":          {ComposeService{Image: image, Networks: map[string]Attachment{"0-first": {}, "a-front": base.Networks["a-front"]}}, networkDeps("0-first", "a-front")},
 		"switch primary":       {ComposeService{Image: image, Networks: map[string]Attachment{"b-back": {}}}, networkDeps("b-back")},
 		"image":                {ComposeService{Image: "img@sha256:" + strings.Repeat("b", 64), Networks: two.Networks}, networkDeps("a-front", "b-back")},
+		"init":                 {ComposeService{Image: image, Networks: two.Networks, Init: true}, networkDeps("a-front", "b-back")},
 		"volume":               {ComposeService{Image: image, Networks: two.Networks, Volumes: Mounts{{Type: "volume", Source: "data", Target: "/data"}}}, networkDeps("a-front", "b-back")},
 		"other dependency":     {two, append(networkDeps("a-front", "b-back"), Dependency{Key: ResourceKey("volume", "tenant", "app", "data"), Condition: Applied})},
 		"foreign network step": {two, append(networkDeps("a-front", "b-back"), Dependency{Key: ResourceKey("bridge", "tenant", "app", "c-other/node-a"), Condition: Applied})},

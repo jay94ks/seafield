@@ -15,6 +15,7 @@ import type { OpView } from '../api/types';
 import { ErrorBand, Load } from '../components/states';
 import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
+import { useV1Path } from '../layout/Scope';
 import { Dialog } from '../components/Dialog';
 import { Popover } from '../components/Popover';
 import { useToast } from '../components/Toast';
@@ -28,18 +29,40 @@ import { ago, fmtBytes, fmtTime, pct } from '../lib/format';
 import { NODE_R, meshLayout } from '../lib/meshLayout';
 import { raftLive, serverLive, serversLive, serversMeasured } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
-export const SERVER_TABS = [
-  { to: '/servers', label: tr('노드 목록') },
-  { to: '/servers/consensus', label: tr('합의 상태') },
-  { to: '/servers/cluster-apps', label: tr('클러스터 앱') },
-  { to: '/servers/vps', label: tr('VPS 관리') },
-  { to: '/servers/owned-vps', label: tr('보유 VPS') },
-];
+/** 노드 탭 (캔버스 v2 ClusterNodes): 노드 · 합의 상태 · 클러스터 앱 · VPS. VPS는 공급자별 하위 탭(iwinv 관리 · 보유 VPS) */
+export function ServerTabs() {
+  const v1 = useV1Path();
+  const vps = /^\/servers\/(vps|owned-vps)(\/|$)/.test(v1);
+  return (
+    <>
+      <Tabs
+        label={tr('노드 탭')}
+        items={[
+          { to: '/servers', label: tr('노드') },
+          { to: '/servers/consensus', label: tr('합의 상태') },
+          { to: '/servers/cluster-apps', label: tr('클러스터 앱') },
+          { to: '/servers/vps', label: 'VPS', current: vps },
+        ]}
+      />
+      {vps && (
+        <Tabs
+          sub
+          label={tr('VPS 공급자')}
+          items={[
+            { to: '/servers/vps', label: tr('iwinv 관리') },
+            { to: '/servers/owned-vps', label: tr('보유 VPS') },
+          ]}
+        />
+      )}
+    </>
+  );
+}
 
 const meshRole = (n: NodeView) => (n.leader ? tr('★ 리더') : n.phase === 'joining' ? tr('가입 대기') : n.roleUnknown ? '' : n.voter ? tr('투표') : tr('투표권 없음'));
 /** 연 쪽을 알면 'jay2 → vps1', 모르면 'a ↔ b' */
-const linkName = (l: MeshLink) => (l.dialer ? `${l.dialer} → ${l.dialer === l.a ? l.b : l.a}` : `${l.a} ↔ ${l.b}`);
+const linkName = (l: MeshLink) => (l.dialer ? `${nodeName(l.dialer)} → ${nodeName(l.dialer === l.a ? l.b : l.a)}` : `${nodeName(l.a)} ↔ ${nodeName(l.b)}`);
 const meshText = (l: MeshLink) => (l.rttMs !== undefined ? `${l.rttMs} ms${l.lossPct ? tr(' · 손실 {lossPct}%', { lossPct: l.lossPct }) : ''}` : undefined);
 
 function MeshGraph({ nodes, links, selected, onSelect, onLink }: { nodes: NodeView[]; links: MeshLink[]; selected?: string; onSelect: (id: string) => void; onLink: (l: MeshLink) => void }) {
@@ -89,10 +112,10 @@ function MeshGraph({ nodes, links, selected, onSelect, onLink }: { nodes: NodeVi
         const p = pos.get(n.id)!;
         const sel = selected === n.id;
         return (
-          <g key={n.id} onClick={() => onSelect(n.id)} style={{ cursor: 'pointer' }} role="button" aria-label={tr('{id} 선택', { id: n.id })}>
+          <g key={n.id} onClick={() => onSelect(n.id)} style={{ cursor: 'pointer' }} role="button" aria-label={tr('{id} 선택', { id: nodeName(n.id) })}>
             <circle cx={p.x} cy={p.y} r={NODE_R} fill={sel ? 'var(--hover)' : 'var(--surface)'} stroke={sel ? 'var(--accent)' : n.phase === 'ready' ? 'var(--ok-strong)' : 'var(--faint)'} strokeWidth={sel ? 3 : 2} strokeDasharray={n.phase === 'joining' ? '4 3' : undefined} />
             <text x={p.x} y={p.y + 4} fontSize="12" textAnchor="middle" fontWeight="600" fill="var(--text)">
-              {n.id}
+              <NodeName id={n.id} />
             </text>
             <text x={p.label.x} y={p.label.y} fontSize="11" textAnchor={p.label.anchor} fill="var(--muted)" style={halo}>
               {meshRole(n)}
@@ -129,7 +152,7 @@ function LinkDrawer({ l, onClose, onDone }: { l: MeshLink; onClose: () => void; 
           )}
         </dd>
         <dt>{tr('연결 방향')}</dt>
-        <dd>{l.dialer ? tr('{dialer} → {p1} (연 쪽 → 받은 쪽)', { dialer: l.dialer, p1: l.dialer === l.a ? l.b : l.a }) : tr('알 수 없음')}</dd>
+        <dd>{l.dialer ? tr('{dialer} → {p1} (연 쪽 → 받은 쪽)', { dialer: nodeName(l.dialer), p1: nodeName(l.dialer === l.a ? l.b : l.a) }) : tr('알 수 없음')}</dd>
         <dt>{tr('왕복 지연')}</dt>
         <dd>{l.rttMs !== undefined ? `${l.rttMs} ms` : '—'}</dd>
         <dt>{tr('손실')}</dt>
@@ -257,12 +280,14 @@ export function ServersPage() {
           </>
         }
       />
-      <Tabs label={tr('노드 탭')} items={SERVER_TABS} />
+      <ServerTabs />
       <HelpBox terms={tr('노드 (node) · 노드 간 연결 (mesh link, TUN tunnel) · 투표 노드 (voter) · 투표권 없음 (non-voter) · 저장 경로 (node storage root)')}>
         <b>{tr('이 화면은')}</b> {' '}{tr('클러스터에 참여한 노드 목록과 노드끼리 이어진 노드 간 연결 그래프를 함께 봅니다. 노드를 고르면 그래프에서 강조되고 아래에 그 노드의 디스크 목록이 나옵니다. 새 노드는 \'노드 추가\'에서 가입을 승인하고, 새 노드에서 안내된 명령을 실행해 가입시킵니다.')}</HelpBox>
       <Load q={nodes} what={tr('노드 목록을 불러오지 못했습니다')}>
         {(p) => {
-          const list = p.nodes.filter((n) => filter === 'all' || (filter === 'ready' ? n.phase === 'ready' : filter === 'joining' ? n.phase === 'joining' : n.phase !== 'ready' && n.phase !== 'joining'));
+          // 제거된 노드(retired·removed)는 남은 자원을 보이려 계속 오지만 목록·거르기에서 빼고 아래에 따로 접는다
+          const gone = p.nodes.filter((n) => n.retired);
+          const list = p.nodes.filter((n) => !n.retired).filter((n) => filter === 'all' || (filter === 'ready' ? n.phase === 'ready' : filter === 'joining' ? n.phase === 'joining' : n.phase !== 'ready' && n.phase !== 'joining'));
           return (
             <div className="side-main">
               <Card className="aside" title={tr('노드 목록')}>
@@ -291,7 +316,7 @@ export function ServersPage() {
                       onDoubleClick={() => navigate(`/servers/${n.id}`)}
                     >
                       <span className="row between">
-                        <b>{n.id}</b>
+                        <b><NodeName id={n.id} /></b>
                         <span className="row">
                           <PhaseBadge phase={n.phase} reason={n.phaseReason} />
                           {n.cordoned && (
@@ -332,7 +357,7 @@ export function ServersPage() {
                         <span
                           role="button"
                           tabIndex={0}
-                          aria-label={tr('{id} 메뉴', { id: n.id })}
+                          aria-label={tr('{id} 메뉴', { id: nodeName(n.id) })}
                           className="small muted"
                           style={{ cursor: 'pointer', padding: '0 6px' }}
                           onClick={(e) => {
@@ -354,8 +379,30 @@ export function ServersPage() {
                     </button>
                   ))}
                 </div>
+                {gone.length > 0 && (
+                  <details>
+                    <summary className="small muted">{tr('제거됨 {n}대', { n: gone.length })}</summary>
+                    <div className="col" style={{ gap: 6, marginTop: 6 }}>
+                      {gone.map((n) => (
+                        <div key={n.id} className="col" style={{ gap: 4 }}>
+                          <span className="row between">
+                            <b className="muted"><NodeName id={n.id} /></b>
+                            <span className="row" style={{ gap: 6 }}>
+                              <Badge tone="un" title={tr('클러스터에서 제거된 노드입니다. 남은 자원을 보이려 목록에 남습니다')}>
+                                {tr('제거됨')}</Badge>
+                              <Link to={`/servers/${n.id}`} className="small">
+                                {tr('자세히 →')}</Link>
+                            </span>
+                          </span>
+                          {n.memory && <UsageBar label={tr('메모리')} used={n.memory.used} total={n.memory.total} text={`${fmtBytes(n.memory.used)}/${fmtBytes(n.memory.total)}`} />}
+                          {n.disk && <UsageBar label={tr('디스크')} used={n.disk.used} total={n.disk.total} text={`${pct(n.disk.used, n.disk.total)}%`} />}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
                 <span className="small muted">
-                  {p.nodes.length}{tr('대')}{p.voters ? tr(' · 투표 노드 {voters} · 과반 {quorum}', { voters: p.voters ?? 0, quorum: p.quorum ?? 0 }) : ''}{p.revision ? tr(' · 기준 버전 {revision}', { revision: p.revision }) : ''}
+                  {p.nodes.length - gone.length}{tr('대')}{p.voters ? tr(' · 투표 노드 {voters} · 과반 {quorum}', { voters: p.voters ?? 0, quorum: p.quorum ?? 0 }) : ''}{p.revision ? tr(' · 기준 버전 {revision}', { revision: p.revision }) : ''}
                 </span>
               </Card>
               <div className="primary col" style={{ gap: 20 }}>
@@ -465,14 +512,14 @@ export function ConsensusPage() {
   return (
     <>
       <PageHeader title={tr('노드')} ids="UI-17" actions={<Refresh q={r} />} />
-      <Tabs label={tr('노드 탭')} items={SERVER_TABS} />
+      <ServerTabs />
       <HelpBox terms={tr('합의 (quorum) · 리더 (leader) · 임기 (term) · 커밋 위치 (commit index) · 스냅샷 (snapshot) · 합의 로그 압축 (Raft log compaction)')}>
         <b>{tr('이 탭은')}</b> {' '}{tr('클러스터가 결정을 내릴 수 있는 상태인지, 몇 대까지 멈춰도 되는지, 투표 노드마다 얼마나 따라왔는지 보여 줍니다.')}</HelpBox>
       <Load q={r} what={tr('합의 상태를 불러오지 못했습니다')}>
         {(v) => (
           <>
             <div className="grid tiles">
-              <Tile label={tr('합의')} value={v.quorum ? tr('확보') : tr('없음')} tone={v.quorum ? 'ok' : 'er'} sub={tr('리더 {p0} · 임기 {term}', { p0: v.leader || tr('없음'), term: v.term })} />
+              <Tile label={tr('합의')} value={v.quorum ? tr('확보') : tr('없음')} tone={v.quorum ? 'ok' : 'er'} sub={tr('리더 {p0} · 임기 {term}', { p0: v.leader ? nodeName(v.leader) : tr('없음'), term: v.term })} />
               <Tile label={tr('커밋 위치')} value={v.commitIndex.toLocaleString()} sub={tr('구성 버전 {p0}', { p0: v.configIndex.toLocaleString() })} />
               <Tile label={tr('멈춰도 되는 노드')} value={tr('{tolerate}대', { tolerate: v.tolerate })} sub={tr('투표 노드 {voters}{p1} · 과반 {quorumSize}', { voters: v.voters, p1: v.responding !== undefined ? tr(' · 응답 {responding}', { responding: v.responding }) : '', quorumSize: v.quorumSize })} />
               <Tile label={tr('스냅샷')} value={v.snapshotIndex?.toLocaleString() ?? '—'} sub={v.snapshotAt ? tr('{p0} 찍음{p1}', { p0: fmtTime(v.snapshotAt), p1: v.observedBy ? tr(' · {observedBy} 관측', { observedBy: v.observedBy }) : '' }) : tr('아직 없음')} />
@@ -517,7 +564,7 @@ export function ConsensusPage() {
                     {v.members.map((m) => (
                       <tr key={m.node}>
                         <td>
-                          <Link to={`/servers/${m.node}`}>{m.node}</Link> {m.node === v.leader && <Badge tone="tag">{tr('리더')}</Badge>}
+                          <Link to={`/servers/${m.node}`}><NodeName id={m.node} /></Link> {m.node === v.leader && <Badge tone="tag">{tr('리더')}</Badge>}
                         </td>
                         <td>
                           {roleText(m)}
@@ -571,7 +618,7 @@ export function ConsensusPage() {
                     .filter((x) => x.state === 'failed')
                     .map((x) => (
                       <div key={x.node} className="note er small">
-                        <b>{x.node} {' '}{tr('압축 실패')}</b> · {x.error ?? tr('원인 모름')}{tr('. 기존 스냅샷과 로그는 그대로입니다. 다른 노드는 계속했습니다.')}</div>
+                        <b><NodeName id={x.node} /> {' '}{tr('압축 실패')}</b> · {x.error ?? tr('원인 모름')}{tr('. 기존 스냅샷과 로그는 그대로입니다. 다른 노드는 계속했습니다.')}</div>
                     ))}
                 <span className="small muted">
                   <b>{tr('지금 압축 (compact)')}</b>{tr('은 고른 노드가 바로 스냅샷을 찍고 그 앞의 로그를 지웁니다. 결정 저장은 멈추지 않으며 노드마다 따로 합니다. 원장 교체는 확인 다이얼로그(이름 재입력)를 거칩니다. 둘 다 작업 기록에 남습니다.')}</span>
@@ -663,7 +710,7 @@ function FeaturesCard() {
                     {f.nodes.map((n) => (
                       <tr key={n.node}>
                         <td>
-                          <Link to={`/servers/${n.node}`}>{n.node}</Link>
+                          <Link to={`/servers/${n.node}`}><NodeName id={n.node} /></Link>
                         </td>
                         <td className="mono small">{n.build ?? '—'}</td>
                         <td>{n.seen ? <Badge tone="ok">{tr('연결됨')}</Badge> : <Badge tone="wa">{n.build ? tr('끊김 · 마지막 보고{p0}', { p0: n.reportedAt ? ` ${ago(new Date(n.reportedAt * 1000).toISOString())}` : '' }) : tr('보고 없음')}</Badge>}</td>
@@ -764,7 +811,7 @@ function compactSummary(r: RaftCompactRun): string {
   const before = done.reduce((a, x) => a + (x.logBytesBefore ?? 0), 0);
   const after = done.reduce((a, x) => a + (x.logBytesAfter ?? 0), 0);
   if (r.state === 'running') return tr('{p0} · {by} · 진행 중 {length}/{length2}', { p0: fmtTime(r.at), by: r.by, length: done.length, length2: r.nodes.length });
-  return `${fmtTime(r.at)} · ${r.nodes.map((x) => x.node).join('·')} · ${r.by}${done.length ? tr(' · 로그 {p0} → {p1}', { p0: fmtBytes(before), p1: fmtBytes(after) }) : ''}`;
+  return `${fmtTime(r.at)} · ${r.nodes.map((x) => nodeName(x.node)).join('·')} · ${r.by}${done.length ? tr(' · 로그 {p0} → {p1}', { p0: fmtBytes(before), p1: fmtBytes(after) }) : ''}`;
 }
 
 function compactDoneText(r: RaftCompactRun): string {
@@ -801,7 +848,7 @@ function CompactProgress({ run }: { run: RaftCompactRun }) {
               <div key={x.node}>
                 <i className={x.state === 'done' ? 'ok' : x.state === 'running' ? 'pr' : x.state === 'failed' ? 'er' : ''} />
                 <span>
-                  {x.node} <span className="muted">{x.state === 'queued' ? '' : compactNodeText(x)}</span>
+                  <NodeName id={x.node} /> <span className="muted">{x.state === 'queued' ? '' : compactNodeText(x)}</span>
                 </span>
               </div>
             ))}
@@ -866,7 +913,7 @@ function CompactDialog({ v, c, onClose, onDone }: { v: RaftView; c: RaftCompactV
           {prog.data.queued ? tr(' · 대기 {queued}', { queued: prog.data.queued }) : ''}
           {prog.data.failed ? tr(' · 실패 {failed}', { failed: prog.data.failed }) : ''}
           {prog.data.skipped ? tr(' · 건너뜀 {skipped}', { skipped: prog.data.skipped }) : ''}
-          {prog.data.nodes.length > 0 && <div>{prog.data.nodes.map((x) => `${x.node} ${COMPACT_STATE[x.state] ?? x.state}${x.code ? ` (${x.code})` : ''}`).join(' · ')}</div>}
+          {prog.data.nodes.length > 0 && <div>{prog.data.nodes.map((x) => `${nodeName(x.node)} ${COMPACT_STATE[x.state] ?? x.state}${x.code ? ` (${x.code})` : ''}`).join(' · ')}</div>}
         </div>
       )}
       <div className="gtbl">
@@ -880,9 +927,9 @@ function CompactDialog({ v, c, onClose, onDone }: { v: RaftView; c: RaftCompactV
         {voters.map((x) => {
           const ok = x.node === v.leader || alive(x);
           return (
-            <div key={x.node} className="gr" style={cols} title={ok ? undefined : tr('{node}가 응답하지 않아 고를 수 없습니다. 응답하는 노드만 압축할 수 있습니다.', { node: x.node })}>
-              <input type="checkbox" aria-label={tr('{node} 압축', { node: x.node })} disabled={!ok || !!m.op} checked={pick.has(x.node)} onChange={(e) => setPick((p) => (e.target.checked ? new Set([...p, x.node]) : new Set([...p].filter((n) => n !== x.node))))} />
-              <span>{x.node}</span>
+            <div key={x.node} className="gr" style={cols} title={ok ? undefined : tr('{node}가 응답하지 않아 고를 수 없습니다. 응답하는 노드만 압축할 수 있습니다.', { node: nodeName(x.node) })}>
+              <input type="checkbox" aria-label={tr('{node} 압축', { node: nodeName(x.node) })} disabled={!ok || !!m.op} checked={pick.has(x.node)} onChange={(e) => setPick((p) => (e.target.checked ? new Set([...p, x.node]) : new Set([...p].filter((n) => n !== x.node))))} />
+              <span><NodeName id={x.node} /></span>
               <span>{x.node === v.leader ? tr('리더') : tr('팔로워{p0}', { p0: x.lag ? tr(' · {p0} 뒤처짐', { p0: x.lag.toLocaleString() }) : '' })}{ok ? '' : tr(' · 응답 없음')}</span>
               <span>{c.entries[x.node] !== undefined ? tr('{p0}건', { p0: c.entries[x.node].toLocaleString() }) : '—'}</span>
               <span>{fmtBytes(x.logBytes)}</span>
@@ -913,7 +960,7 @@ function CompactDialog({ v, c, onClose, onDone }: { v: RaftView; c: RaftCompactV
       </label>
       {plan.data && !m.op && (
         <span className="small">
-          {tr('실행 순서')}{plan.data.parallel ? tr(' (동시에)') : ''}: <b>{plan.data.nodes.join(plan.data.parallel ? ' · ' : ' → ')}</b> · {plan.data.total}{tr('대')}{plan.data.retain !== undefined ? tr(' · 스냅샷 뒤 {p0}건 남김', { p0: plan.data.retain.toLocaleString() }) : ''}
+          {tr('실행 순서')}{plan.data.parallel ? tr(' (동시에)') : ''}: <b>{plan.data.nodes.map(nodeName).join(plan.data.parallel ? ' · ' : ' → ')}</b> · {plan.data.total}{tr('대')}{plan.data.retain !== undefined ? tr(' · 스냅샷 뒤 {p0}건 남김', { p0: plan.data.retain.toLocaleString() }) : ''}
         </span>
       )}
       {!!plan.error && !m.op && <ErrorBand error={plan.error} what={tr('압축 미리보기를 읽지 못했습니다')} onRetry={plan.refresh} />}

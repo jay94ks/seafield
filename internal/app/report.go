@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -34,7 +35,13 @@ func (r *Runtime) reportRaw(ctx context.Context, method string, raw []byte, reje
 	if err != nil {
 		return reply, err
 	}
-	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied {
+	if reply.Committed == nil {
+		return reply, rejected
+	}
+	if res := reply.Committed.Result; res.Code == state.NotMet {
+		// The leader says which condition does not hold (root problem 5).
+		return reply, fmt.Errorf("%w: %s", rejected, res.Reason)
+	} else if res.Code != state.Applied {
 		return reply, rejected
 	}
 	return reply, nil

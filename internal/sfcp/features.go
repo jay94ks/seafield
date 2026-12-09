@@ -45,6 +45,11 @@ func (c *featureCache) saw(key Identity, f buildinfo.Features) {
 // as the empty set, so an old server that is away keeps a new feature off
 // (upgrades.md 3-4). members is the current membership; this node's own key
 // is skipped.
+//
+// The sets are read from the live sessions of every member each time, not
+// only kept from session events: after a restart a member's connection can
+// arrive before this node knows it is a member, and that session's
+// handshake is still the member's current set.
 func (t *Transport) ClusterFeatures(members []Identity) buildinfo.Features {
 	sorted := slices.Clone(members)
 	slices.SortFunc(sorted, compareKeys)
@@ -52,10 +57,18 @@ func (t *Transport) ClusterFeatures(members []Identity) buildinfo.Features {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	c := &t.features
+	self := Identity(t.self.Public)
+	for _, key := range sorted {
+		if key == self {
+			continue
+		}
+		if s := t.newestSession(key); s != nil {
+			c.saw(key, s.PeerFeatures())
+		}
+	}
 	if c.valid && c.computedGen == c.gen && slices.Equal(c.members, sorted) {
 		return c.set
 	}
-	self := Identity(t.self.Public)
 	set := t.own
 	for _, key := range sorted {
 		if key != self {
@@ -64,6 +77,22 @@ func (t *Transport) ClusterFeatures(members []Identity) buildinfo.Features {
 	}
 	c.members, c.set, c.computedGen, c.valid = sorted, set, c.gen, true
 	return set
+}
+
+// newestSession is key's most recently authenticated live QUIC session, or
+// nil. Caller holds t.mu.
+func (t *Transport) newestSession(key Identity) *Session {
+	p := t.peerOf(key)
+	if p == nil {
+		return nil
+	}
+	var newest *Session
+	for s := range p.sessions {
+		if s.live() && (newest == nil || s.authenticatedAt > newest.authenticatedAt) {
+			newest = s
+		}
+	}
+	return newest
 }
 
 // PeerFeatures is the set key last announced, and whether it has a live

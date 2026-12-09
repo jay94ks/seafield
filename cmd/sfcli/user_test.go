@@ -209,9 +209,9 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 		clock.Change.Payload, _ = json.Marshal(control.TrustChange{Tenant: "one", Remove: []access.TrustRule{{Registry: "docker.io", Repository: "library/php"}}})
 		clock.RequestID = "future-admission"
 		now := time.Now().Unix()
-		clock.At = now + access.MaxClockSkewSeconds + 60
+		clock.At = now + access.ClockSkewDefaultSeconds + 60
 		if !future {
-			clock.RequestID, clock.At = "stale-admission", now-301-access.MaxClockSkewSeconds
+			clock.RequestID, clock.At = "stale-admission", now-301-access.ClockSkewDefaultSeconds
 			clock.Session.IssuedAt, clock.Session.ExpiresAt = now-600, now+3000
 			clock.Session.Signature = ed25519.Sign(node.Private, access.SessionBytes(clock.Session))
 			clock.Session, err = access.ApproveSession(clock.Session, alice.Private)
@@ -258,7 +258,7 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	forged.RootRevision = currentRoot.State.Object(control.CatalogKey).Revision
-	forgedCommand, _ := forged.Command()
+	forgedCommand, _ := forged.SignedCommand()
 	deniedCommit, err := runtime.Engine().Submit(ctx, forgedCommand)
 	if err != nil || deniedCommit.Result.Code != state.Forbidden {
 		t.Fatal("FSM trusted forged client operation", deniedCommit.Result.Code, err)
@@ -356,7 +356,7 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 	}
 	lost.CancelRead(1)
 	_ = lost.Close()
-	logoutCommand, _ := logout.Command()
+	logoutCommand, _ := logout.SignedCommand()
 	for {
 		v, err := runtime.Engine().Read(ctx, true)
 		if err != nil {
@@ -433,7 +433,7 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 	call(3, "login", "--username", "alice.login", "--method", "private-key", "--key-file", filepath.Join(root, "alice", "key.pem"))
 	call(0, "login", "--username", "alice.login", "--method", "private-key", "--key-file", filepath.Join(root, "other", "key.pem"))
 	resumed, err := loadCredentials(userauth.Client{Cluster: clusterID, Peers: []sfcp.Peer{peer}}, "alice.login")
-	if err != nil || resumed.Pending == nil || resumed.Session.AccountRevision == unsubmitted.Session.AccountRevision || resumed.Session.Key == unsubmitted.Session.Key || resumed.Pending.RequestID != unsubmitted.RequestID {
+	if err != nil || resumed.Pending == nil || resumed.Session.AccountRevision == unsubmitted.Session.AccountRevision && resumed.Session.CredentialRevision == unsubmitted.Session.CredentialRevision || resumed.Session.Key == unsubmitted.Session.Key || resumed.Pending.RequestID != unsubmitted.RequestID {
 		t.Fatal("same-user credential re-login lost/rewrote original intent", err)
 	}
 	clear(resumed.Self.Private)

@@ -8,7 +8,9 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError, newOpId } from '../api/client';
 import { networkChange, networkPath, toOp } from '../api/endpoints';
 import { eulReul } from '../lib/josa';
-import { inSystem, parseCidr, SYSTEM_TEXT } from '../lib/cidr';
+import { cidrCandidates, inSystem, parseCidr, SYSTEM_TEXT } from '../lib/cidr';
+import { AddrOne, type AddrCheck } from '../components/AddressPicker';
+import { addrText, type Addr } from '../lib/addr';
 import type { DNetworkChange, DNetworkClosure, DOp } from '../api/dto';
 import type { BridgeView, DiffLine, NetworkDnsView, NetworkView, OpView } from '../api/types';
 import { DiffView } from '../components/Code';
@@ -28,6 +30,7 @@ import { bridgeEnds } from './Bridges';
 import { networkStateLive } from '../lib/liveTopics';
 import { checkUpstream, UPSTREAM_ERROR } from '../api/dnsUpstreams';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 type Member = DNetworkChange['members'][number];
 type Tone = 'ok' | 'pr' | 'wa' | 'er' | 'un';
@@ -223,11 +226,11 @@ function DesktopNetworkChange() {
                       <tbody>
                         {d.members.map((m) => (
                           <tr key={m.node}>
-                            <td>{m.node}</td>
+                            <td><NodeName id={m.node} /></td>
                             <td className="mono">{m.cidr}</td>
                             <td>
                               {m.phase === 'none' && tun && canDeploy ? (
-                                <input className="mono" aria-label={tr('{node} 목표 CIDR', { node: m.node })} value={edit(m)} onChange={(e) => setTargets((t) => ({ ...t, [m.node]: e.target.value }))} style={{ width: 170 }} />
+                                <input className="mono" aria-label={tr('{node} 목표 CIDR', { node: nodeName(m.node) })} value={edit(m)} onChange={(e) => setTargets((t) => ({ ...t, [m.node]: e.target.value }))} style={{ width: 170 }} />
                               ) : m.target === m.cidr ? (
                                 <span className="mono">{m.cidr} {' '}{tr('(유지)')}</span>
                               ) : (
@@ -278,7 +281,7 @@ function DesktopNetworkChange() {
                           const [t, tone] = PHASE[m.phase] ?? [m.phase, 'un'];
                           return (
                             <tr key={m.node}>
-                              <td>{m.node}</td>
+                              <td><NodeName id={m.node} /></td>
                               <td>
                                 <Badge tone={tone}>{t}</Badge>
                               </td>
@@ -295,7 +298,7 @@ function DesktopNetworkChange() {
                   <div className="row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                     {draining.map((m) => (
                       <button type="button" key={m.node} className="btn" disabled={!canDeploy} onClick={() => setFence(m.node)}>
-                        {m.node} {' '}{tr('사용 중지 확인')}</button>
+                        <NodeName id={m.node} /> {' '}{tr('사용 중지 확인')}</button>
                     ))}
                     <button type="button" className="btn primary" disabled={!canDeploy || notFenced.length > 0 || !tun} title={notFenced.length ? tr('{p0}가 아직 사용 중지되지 않아 적용할 수 없습니다.', { p0: notFenced.map((m) => m.node).join(', ') }) : undefined} onClick={() => setDlg('commit')}>
                       {tr('적용')}</button>
@@ -322,20 +325,20 @@ function DesktopNetworkChange() {
                   intro={<span>{tr('참여 노드마다 계획을 만들고 바로 비우기를 시작합니다. 적용은 모든 참여 노드를 함께 다시 만들므로 주소를 그대로 두는 노드도 포함합니다. 비우기를 시작하면 그 노드에 새 사용이 막히고, 변경을 취소할 수 없습니다.')}</span>}
                   steps={planned.flatMap((m): Step[] => [
                     { key: `plan/${m.node}`, label: tr('{node} 계획: {p1}', { node: m.node, p1: edit(m).trim() === m.cidr ? tr('{cidr} 유지', { cidr: m.cidr }) : `${m.cidr} → ${edit(m).trim()}` }), send: post(`${base}/change`, { node: m.node, cidr: edit(m).trim() }) },
-                    { key: `drain/${m.node}`, label: tr('{node} 비우기', { node: m.node }), send: post(`${base}/change/drain`, { node: m.node }) },
+                    { key: `drain/${m.node}`, label: tr('{node} 비우기', { node: nodeName(m.node) }), send: post(`${base}/change/drain`, { node: m.node }) },
                   ])}
                   onClose={() => setDlg(undefined)}
                   onDone={done}
                 />
               )}
-              {dlg === 'drain' && <StepsDialog title={tr('{name} 비우기', { name })} renderError={netErr} steps={reserved.map((m) => ({ key: `drain/${m.node}`, label: tr('{node} 비우기', { node: m.node }), send: post(`${base}/change/drain`, { node: m.node }) }))} onClose={() => setDlg(undefined)} onDone={done} />}
+              {dlg === 'drain' && <StepsDialog title={tr('{name} 비우기', { name })} renderError={netErr} steps={reserved.map((m) => ({ key: `drain/${m.node}`, label: tr('{node} 비우기', { node: nodeName(m.node) }), send: post(`${base}/change/drain`, { node: m.node }) }))} onClose={() => setDlg(undefined)} onDone={done} />}
               {dlg === 'cancel' && (
                 <StepsDialog
                   title={tr('{p0}을 취소할까요?', { p0: chgId ?? name })}
                   action={tr('변경 취소')}
                   renderError={netErr}
                   intro={<span>{tr('예약한 CIDR 후보를 돌려줍니다. 비우기를 시작한 노드의 변경은 취소할 수 없습니다.')}</span>}
-                  steps={reserved.map((m) => ({ key: `cancel/${m.node}`, label: tr('{node} 계획 취소', { node: m.node }), send: post(`${base}/change/cancel`, { node: m.node }) }))}
+                  steps={reserved.map((m) => ({ key: `cancel/${m.node}`, label: tr('{node} 계획 취소', { node: nodeName(m.node) }), send: post(`${base}/change/cancel`, { node: m.node }) }))}
                   onClose={() => setDlg(undefined)}
                   onDone={done}
                 />
@@ -363,7 +366,7 @@ function FenceDialog({ base, tenant, name, node, closure: c, reload, loading, on
   const busy = left !== 0 && !m.op;
   return (
     <Dialog
-      title={busy || c?.unreachable ? tr('{node} 사용 중지 확인', { node }) : tr('{node} 사용 중지를 확인할까요?', { node })}
+      title={busy || c?.unreachable ? tr('{node} 사용 중지 확인', { node: nodeName(node) }) : tr('{node} 사용 중지를 확인할까요?', { node: nodeName(node) })}
       onClose={onClose}
       footer={
         m.op ? (
@@ -386,7 +389,7 @@ function FenceDialog({ base, tenant, name, node, closure: c, reload, loading, on
         <>
           <div className="row between">
             <span className="small muted">
-              {left === null ? tr('{node} 노드가 아직 옛 주소를 쓰는 컨테이너를 세지 않았습니다. 잠시 뒤 새로고침하세요.', { node }) : tr('{node}에 아직 옛 주소를 쓰는 컨테이너가 {left}개 있습니다.', { node, left })}
+              {left === null ? tr('{node} 노드가 아직 옛 주소를 쓰는 컨테이너를 세지 않았습니다. 잠시 뒤 새로고침하세요.', { node: nodeName(node) }) : tr('{node}에 아직 옛 주소를 쓰는 컨테이너가 {left}개 있습니다.', { node, left })}
             </span>
             <button type="button" className="btn sm" title={tr('새로고침')} aria-label={tr('새로고침')} disabled={loading} onClick={reload}>
               ↻
@@ -435,7 +438,7 @@ function CommitDialog({ base, name, view, onClose, onDone }: { base: string; nam
           <tbody>
             {rows.map((x) => (
               <tr key={x.node}>
-                <td>{x.node}</td>
+                <td><NodeName id={x.node} /></td>
                 <td className="mono">{x.target === x.cidr ? tr('{cidr} (유지)', { cidr: x.cidr }) : `${x.cidr} → ${x.target}`}</td>
               </tr>
             ))}
@@ -456,6 +459,14 @@ function ReconfigureDialog({ base, name, view, want, onClose, onDone }: { base: 
   const have = new Set(view.members.map((x) => x.node));
   const rows = [...view.members.map((x) => ({ node: x.node, kind: want.includes(x.node) ? 'keep' : 'drop' })), ...want.filter((n) => !have.has(n)).map((node) => ({ node, kind: 'add' }))];
   const nw = (n: string) => add[n] ?? { cidr: '' };
+  // 주소 고르기: 이 망의 지금 노드 대역과 겹치지 않는 빈 대역을 추천한다(최종 겹침 검사는 클러스터)
+  const taken = [...view.members.map((x) => ({ name: `${name}(${nodeName(x.node)})`, cidr: x.cidr }))];
+  const netChecks = (a: Addr): AddrCheck[] => {
+    const t = addrText(a);
+    const e = a.v === 6 || !cidrShape(t) ? tr('IPv4 CIDR(/8~/29)로 넣으세요') : systemHit(t) ? SYSTEM_TEXT : undefined;
+    return e ? [{ level: 'block', text: e }] : [];
+  };
+  const suggest = { sizes: [24, 20, 16], pick: (bits: number) => cidrCandidates(taken, bits) };
   const missing = rows.some((r) => r.kind === 'add' && (!validCidr(nw(r.node).cidr) || systemHit(nw(r.node).cidr)));
   const empty = want.length === 0;
   const send = () =>
@@ -491,7 +502,7 @@ function ReconfigureDialog({ base, name, view, want, onClose, onDone }: { base: 
           <tbody>
             {rows.map((r) => (
               <tr key={r.node}>
-                <td>{r.node}</td>
+                <td><NodeName id={r.node} /></td>
                 <td>
                   {r.kind === 'keep' ? (
                     tr('유지')
@@ -500,10 +511,12 @@ function ReconfigureDialog({ base, name, view, want, onClose, onDone }: { base: 
                   ) : (
                     <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                       <Badge tone="pr">{tr('추가')}</Badge>
-                      <input className="mono" aria-label={`${r.node} CIDR`} placeholder="CIDR" value={nw(r.node).cidr} onChange={(e) => setAdd((a) => ({ ...a, [r.node]: { ...nw(r.node), cidr: e.target.value } }))} style={{ width: 150 }} />
-                      {systemHit(nw(r.node).cidr) && (
+                      <span className="grow" style={{ minWidth: 220 }}>
+                        <AddrOne value={nw(r.node).cidr} onChange={(v) => setAdd((a) => ({ ...a, [r.node]: { ...nw(r.node), cidr: v } }))} ariaLabel={`${r.node} CIDR`} placeholder="CIDR" checks={netChecks} suggest={suggest} where={tr('망 변경 › {node} 대역', { node: nodeName(r.node) })} />
+                      </span>
+                      {nw(r.node).cidr && !validCidr(nw(r.node).cidr) && (
                         <span className="small" style={{ color: 'var(--er)', flexBasis: '100%' }}>
-                          {SYSTEM_TEXT}
+                          {cidrMsg(nw(r.node).cidr)}
                         </span>
                       )}
                     </span>

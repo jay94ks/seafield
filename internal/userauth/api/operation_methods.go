@@ -13,7 +13,7 @@ import (
 type OperationParams struct{ Operation control.UserOperation }
 
 func (p OperationParams) Valid() bool {
-	_, err := p.Operation.Command()
+	_, err := p.Operation.SignedCommand()
 	return err == nil
 }
 
@@ -29,6 +29,9 @@ type OperationReply struct {
 	OperationReason         *control.OperationReason         `json:",omitempty"`
 	StandaloneExtension     *control.StandaloneExtensionPlan `json:",omitempty"`
 	StandaloneExtensionCode string                           `json:",omitempty"`
+	// Refusal names why a committed Result was refused, when the answering
+	// server can tell (APPS_INVALID). Old clients skip it.
+	Refusal *Refusal `json:",omitempty"`
 }
 
 var SubmitMethod = Method[OperationParams, OperationReply]{Name: "submit"}

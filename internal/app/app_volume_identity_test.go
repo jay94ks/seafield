@@ -93,8 +93,9 @@ func TestAppVolumeObservationUsesCurrentQuotaAndExactOriginalNativeOwner(t *test
 			}
 		})
 	}
-	if _, err := appVolumeConsumerCapacity(globalOnly, app, step, material, original); err == nil {
-		t.Fatal("global quota replaced missing tenant-specific authority")
+	// A tenant with no limit of its own shares the node-wide one.
+	if _, err := appVolumeConsumerCapacity(globalOnly, app, step, material, original); err != nil {
+		t.Fatal("a tenant without its own limit does not share the node-wide one:", err)
 	}
 	empty, _ := tenancy.NewQuotas(root.Cluster)
 	if _, err := appVolumeConsumerCapacity(empty, app, step, material, original); err == nil {

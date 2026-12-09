@@ -8,7 +8,7 @@ package sfc
 // payload, a result or a log.
 
 const (
-	// put {Spec imagesource.Source}, delete/unbind {Tenant, ID}
+	// put {Spec images.Source}, delete/unbind {Tenant, ID}
 	// (control.RegistrySelection), Expected = the record Revision; bind's
 	// payload is the plan's Selection (control.ExternalRegistryBind),
 	// Expected the plan's Expected.

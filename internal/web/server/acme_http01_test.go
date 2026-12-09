@@ -57,6 +57,20 @@ func TestACMEIssueThroughHTTP01(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/dns/domains", map[string]any{"domain": "other.org"}); code != 201 {
 		t.Fatalf("register: %d %v", code, out)
 	}
+	// Registered, but ingress has no responder address to send the CA to:
+	// the preview says so and an order stops before the CA is asked.
+	if _, out := f.do("GET", "/api/v1/acme/certs/app", nil); out["methodReasons"].(map[string]any)["app.other.org"] != "no-responder" {
+		t.Fatalf("methods without a responder: %v", out)
+	}
+	if code, out := f.do("POST", "/api/v1/acme/certs/app/issue", map[string]any{"opId": "c3d4e5f6-0000-4000-8000-0000000000aa"}); code != 202 {
+		t.Fatalf("issue: %d %v", code, out)
+	}
+	out = waitCert(t, f, "app")
+	if o := lastOrder(out); o["state"] != "failed" || o["errorCode"] != "no-responder" || ca.Issued() != 0 {
+		t.Fatalf("no responder: %v", o)
+	}
+	makeAutomation(t, f, "sfc-web", "a1b2c3d4-0000-4000-8000-0000000000e1", true, true)
+	setACMEResponder(t, f)
 	if _, out := f.do("GET", "/api/v1/acme/certs/app", nil); out["methods"].(map[string]any)["app.other.org"] != "http-01" {
 		t.Fatalf("methods after register: %v", out["methods"])
 	}
@@ -66,6 +80,10 @@ func TestACMEIssueThroughHTTP01(t *testing.T) {
 	out = waitCert(t, f, "app")
 	if o := lastOrder(out); o["state"] != "done" {
 		t.Fatalf("order: %v", o)
+	}
+	// Issued by hand: the HTTP-01 place was held only while the order ran.
+	if acmePlaced(t, f, "app.other.org") {
+		t.Fatal("HTTP-01 place kept after a manual order")
 	}
 	if ca.Issued() != 1 {
 		t.Fatal("not issued")
@@ -110,4 +128,28 @@ func TestACMEHTTPResponder(t *testing.T) {
 	if rec.Code != 404 {
 		t.Fatal("removed token still answered")
 	}
+}
+
+// treeDomain registers domain in the cluster ingress tree (cluster owned).
+func treeDomain(t *testing.T, f *fixture, domain string) {
+	t.Helper()
+	op := map[string]any{"op": "domain-add", "address": domain, "value": map[string]any{"owner": map[string]any{"kind": "cluster"}}}
+	if code, out := f.do("POST", "/api/v1/cluster/ingress/tree/changes", map[string]any{"opId": newOpID(), "ops": []any{op}}); opState(t, code, out) != "applied" {
+		t.Fatalf("tree domain-add: %d %v", code, out)
+	}
+}
+
+// acmePlaced reports whether host's HTTP-01 place is reserved.
+func acmePlaced(t *testing.T, f *fixture, host string) bool {
+	t.Helper()
+	code, out := f.do("GET", "/api/v1/cluster/ingress/tree", nil)
+	if code != 200 {
+		t.Fatalf("cluster tree: %d %v", code, out)
+	}
+	for _, m := range out["mappables"].([]any) {
+		if m.(map[string]any)["id"] == acmePlaceID(host) {
+			return m.(map[string]any)["point"] != nil
+		}
+	}
+	return false
 }

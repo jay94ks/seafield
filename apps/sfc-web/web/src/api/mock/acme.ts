@@ -25,8 +25,8 @@ const cas: AcmeCA[] = [
   { id: 'zerossl', name: 'ZeroSSL', directory: 'https://acme.zerossl.com/v2/DV90', staging: false, needsEab: true, caa: 'sectigo.com', keyTypes: ['ec256', 'rsa2048'], ready: false, note: '준비 중' },
 ];
 const accounts: AcmeAccount[] = [
-  { id: 'acc-le', ca: 'letsencrypt', email: 'ops@example.com', url: 'https://acme-v02.api.letsencrypt.org/acme/acct/1', eab: false, agreedAt: ago(86400 * 120), createdBy: 'alice', createdAt: ago(86400 * 120) },
-  { id: 'acc-les', ca: 'letsencrypt-staging', email: 'ops@example.com', url: 'https://acme-staging-v02.api.letsencrypt.org/acme/acct/9', eab: false, agreedAt: ago(86400 * 120), createdBy: 'alice', createdAt: ago(86400 * 120) },
+  { id: 'le-main', ca: 'letsencrypt', email: 'ops@example.com', url: 'https://acme-v02.api.letsencrypt.org/acme/acct/1', eab: false, agreedAt: ago(86400 * 120), createdBy: 'alice', createdAt: ago(86400 * 120) },
+  { id: 'le-staging', ca: 'letsencrypt-staging', email: 'ops@example.com', url: 'https://acme-staging-v02.api.letsencrypt.org/acme/acct/9', eab: false, agreedAt: ago(86400 * 120), createdBy: 'alice', createdAt: ago(86400 * 120) },
 ];
 const step = (name: string, at: string, state: AcmeStep['state'] = 'done', detail?: string): AcmeStep => ({ name, state, at, detail });
 const doneSteps = (at: string) => STEP_ORDER.map((n) => step(n, at));
@@ -34,12 +34,12 @@ const doneSteps = (at: string) => STEP_ORDER.map((n) => step(n, at));
 const SHOP_FP = '9c41d2e85f30a7b16c94e0d3f8a2b57e1c06d49a3b8e72f5c1d0a6e94b3f7e07';
 const GRAFANA_FP = 'b2a85f0c3e961d47a0c5e8b3f21d6a94c7e03b58d1f6a29e4c70b3d85a1e6f90';
 const certs: AcmeCert[] = [
-  { name: 'shop-example', names: ['shop.example.com', '*.shop.example.com'], account: 'acc-le', keyTypes: ['ec256'], autoRenew: true, fingerprint: SHOP_FP, keyType: 'ec256', issuer: "Let's Encrypt E6", notBefore: ago(3600), notAfter: later(86400 * 89), nextRenew: later(86400 * 59), failures: 0, createdBy: 'alice', createdAt: ago(86400 * 120), running: false },
-  { name: 'blog-example', names: ['blog.example.com'], account: 'acc-le', keyTypes: ['ec256'], autoRenew: true, fingerprint: fp(), keyType: 'ec256', issuer: "Let's Encrypt E5", notBefore: ago(86400 * 66), notAfter: later(86400 * 24), nextRenew: ago(600), failures: 0, createdBy: 'alice', createdAt: ago(86400 * 70), running: false, renewBlocked: ago(600) },
-  { name: 'api-acme', names: ['api.acme.dev'], account: 'acc-le', keyTypes: ['ec256'], autoRenew: true, fingerprint: fp(), keyType: 'ec256', issuer: "Let's Encrypt E6", notBefore: ago(86400 * 84), notAfter: later(86400 * 6), nextRenew: ago(86400 * 24), nextTry: later(3600 * 4), failures: 3, createdBy: 'alice', createdAt: ago(86400 * 200), running: false },
-  { name: 'lab-wild', names: ['*.lab.example.com'], account: 'acc-les', keyTypes: ['ec256'], autoRenew: false, fingerprint: fp(), keyType: 'ec256', issuer: '(STAGING) Pretend Pear X1', notBefore: ago(86400 * 2), notAfter: later(86400 * 88), failures: 0, createdBy: 'alice', createdAt: ago(86400 * 2), running: false },
+  { name: 'shop-example', names: ['shop.example.com', '*.shop.example.com'], account: 'le-main', keyTypes: ['ec256'], autoRenew: true, fingerprint: SHOP_FP, keyType: 'ec256', issuer: "Let's Encrypt E6", notBefore: ago(3600), notAfter: later(86400 * 89), nextRenew: later(86400 * 59), failures: 0, createdBy: 'alice', createdAt: ago(86400 * 120), running: false },
+  { name: 'blog-example', names: ['blog.example.com'], account: 'le-main', keyTypes: ['ec256'], autoRenew: true, fingerprint: fp(), keyType: 'ec256', issuer: "Let's Encrypt E5", notBefore: ago(86400 * 66), notAfter: later(86400 * 24), nextRenew: ago(600), failures: 0, createdBy: 'alice', createdAt: ago(86400 * 70), running: false, renewBlocked: ago(600) },
+  { name: 'api-acme', names: ['api.acme.dev'], account: 'le-main', keyTypes: ['ec256'], autoRenew: true, fingerprint: fp(), keyType: 'ec256', issuer: "Let's Encrypt E6", notBefore: ago(86400 * 84), notAfter: later(86400 * 6), nextRenew: ago(86400 * 24), nextTry: later(3600 * 4), failures: 3, createdBy: 'alice', createdAt: ago(86400 * 200), running: false },
+  { name: 'lab-wild', names: ['*.lab.example.com'], account: 'le-staging', keyTypes: ['ec256'], autoRenew: false, fingerprint: fp(), keyType: 'ec256', issuer: '(STAGING) Pretend Pear X1', notBefore: ago(86400 * 2), notAfter: later(86400 * 88), failures: 0, createdBy: 'alice', createdAt: ago(86400 * 2), running: false },
   // 자동 발급이 만든 정의: 이름은 호스트의 '.'을 '-'로 바꾼 것, 만든 사람은 '자동 발급'
-  { name: 'status-example-com', names: ['status.example.com'], account: 'acc-le', keyTypes: ['ec256'], autoRenew: true, failures: 0, createdBy: '자동 발급', createdAt: ago(240), running: false, autoIssued: { host: 'status.example.com', detectedAt: ago(240) } },
+  { name: 'status-example-com', names: ['status.example.com'], account: 'le-main', keyTypes: ['ec256'], autoRenew: true, failures: 0, createdBy: '자동 발급', createdAt: ago(240), running: false, autoIssued: { host: 'status.example.com', detectedAt: ago(240) } },
 ];
 const orders: (AcmeOrder & { started: number; fail?: string })[] = [
   { id: 'o-shop-4', cert: 'shop-example', at: ago(3600), by: 'alice', auto: false, state: 'done', steps: doneSteps(ago(3600)), keyType: 'ec256', fingerprint: certs[0].fingerprint, storeOp: 'acme-o-shop-4', updatedAt: ago(3500), started: 0 },
@@ -79,15 +79,15 @@ function advance(o: (typeof orders)[number]) {
   o.keyType = c.keyTypes[0];
   o.fingerprint = fp();
   o.updatedAt = now();
-  store.push({ id: o.fingerprint, names: c.names, keyType: storeKey(o.keyType), issuer: c.account === 'acc-les' ? "CN=(STAGING) Pretend Pear X1, O=(STAGING) Let's Encrypt" : LE, serial: ser(), notBefore: now(), notAfter: later(86400 * 90), uploadedBy: o.auto ? 'sfc-web-tls' : o.by, uploadedAt: now(), definition: c.name });
-  Object.assign(c, { fingerprint: o.fingerprint, keyType: o.keyType, issuer: c.account === 'acc-les' ? '(STAGING) Pretend Pear X1' : "Let's Encrypt E6", notBefore: now(), notAfter: later(86400 * 90), nextRenew: later(86400 * 60), nextTry: undefined, failures: 0, renewBlocked: undefined, running: false, lastOrder: o.id });
+  store.push({ id: o.fingerprint, names: c.names, keyType: storeKey(o.keyType), issuer: c.account === 'le-staging' ? "CN=(STAGING) Pretend Pear X1, O=(STAGING) Let's Encrypt" : LE, serial: ser(), notBefore: now(), notAfter: later(86400 * 90), uploadedBy: o.auto ? 'sfc-web-tls' : o.by, uploadedAt: now(), definition: c.name });
+  Object.assign(c, { fingerprint: o.fingerprint, keyType: o.keyType, issuer: c.account === 'le-staging' ? '(STAGING) Pretend Pear X1' : "Let's Encrypt E6", notBefore: now(), notAfter: later(86400 * 90), nextRenew: later(86400 * 60), nextTry: undefined, failures: 0, renewBlocked: undefined, running: false, lastOrder: o.id });
 }
 
 
 // ── 자동 발급(웹 몫) ──
 const auto: AcmeAuto = {
   enabled: true,
-  account: 'acc-le',
+  account: 'le-main',
   keyTypes: ['ec256'],
   dualRsa: false,
   notifyAfterMinutes: 10,
@@ -121,7 +121,7 @@ const ser = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b
 const LE = "CN=E6, O=Let's Encrypt, C=US";
 const storeKey = (k?: string) => ({ ec256: 'ecdsa-p256', ec384: 'ecdsa-p384', rsa2048: 'rsa-2048', rsa3072: 'rsa-3072', rsa4096: 'rsa-4096' })[k ?? 'ec256'] ?? k ?? 'ecdsa-p256';
 const store: SC[] = [
-  ...certs.filter((c) => c.fingerprint).map((c) => ({ id: c.fingerprint!, names: c.names, keyType: storeKey(c.keyType), issuer: c.account === 'acc-les' ? 'CN=(STAGING) Pretend Pear X1, O=(STAGING) Let\'s Encrypt' : LE, serial: ser(), notBefore: c.notBefore!, notAfter: c.notAfter!, uploadedBy: 'sfc-web-tls', uploadedAt: c.notBefore!, definition: c.name })),
+  ...certs.filter((c) => c.fingerprint).map((c) => ({ id: c.fingerprint!, names: c.names, keyType: storeKey(c.keyType), issuer: c.account === 'le-staging' ? 'CN=(STAGING) Pretend Pear X1, O=(STAGING) Let\'s Encrypt' : LE, serial: ser(), notBefore: c.notBefore!, notAfter: c.notAfter!, uploadedBy: 'sfc-web-tls', uploadedAt: c.notBefore!, definition: c.name })),
   // 직접 올린 RSA: 같은 호스트에 ECDSA와 함께 둔다
   { id: fp(), names: ['shop.example.com'], keyType: 'rsa-2048', issuer: 'CN=Sectigo RSA Domain Validation Secure Server CA, O=Sectigo Limited', serial: ser(), notBefore: ago(86400 * 305), notAfter: later(86400 * 60), uploadedBy: 'alice', uploadedAt: ago(86400 * 300) },
   // 이전 갱신분: 새 인증서가 링크를 모두 가져가 파기 대기
@@ -177,6 +177,25 @@ setDomainHooks(linkedIds, (d) => {
   return { hosts: new Set(keys.map((k) => k.split('|')[0])).size, certificates: new Set(keys.map((k) => lm.get(k)!.id)).size };
 });
 
+let accountRev = 1;
+const unix = (iso?: string) => (iso ? Math.floor(Date.parse(iso) / 1000) : undefined);
+export const acmeAccountSource = {
+  rev: () => accountRev,
+  list: () =>
+    accounts.map((a) => ({ name: a.id, vendor: a.ca, features: ['acme'], keyHint: '', acme: { email: a.email, accountURL: a.url, eab: a.eab, agreedAt: unix(a.agreedAt) }, uses: certs.filter((c) => c.account === a.id).map((c) => ({ account: a.id, feature: 'acme', owner: 'sfc-web', ref: c.name })), addedBy: a.createdBy, addedAt: unix(a.createdAt) })),
+  has: (name: string) => accounts.some((a) => a.id === name),
+  inUse: (name: string) => certs.some((c) => c.account === name),
+  add: (name: string, vendor: string, email: string | undefined, eab: boolean, by: string) => {
+    const ca = cas.find((x) => x.id === vendor);
+    accounts.push({ id: name, ca: vendor, email, url: `${ca?.directory ?? ''}/acct/${Date.now()}`, eab, agreedAt: now(), createdBy: by, createdAt: now() });
+    accountRev++;
+  },
+  remove: (name: string) => {
+    accounts.splice(accounts.findIndex((a) => a.id === name), 1);
+    accountRev++;
+  },
+};
+
 export function registerAcme(ctx: Ctx) {
   const { on, ok, err } = ctx;
   const admin = () => {
@@ -202,33 +221,17 @@ export function registerAcme(ctx: Ctx) {
   };
   on('GET', '/acme/cas', wrap(() => (admin(), ok({ items: cas }))));
   on('GET', '/acme/responder', wrap(() => (admin(), ok({ address: '10.88.0.5:8402', advertised: '10.88.0.5:8402', listening: true, setBy: 'sfc-web', setAt: new Date(Date.now() - 3600e3 * 6).toISOString() }))));
-  on('GET', '/acme/accounts', wrap(() => (admin(), ok({ items: accounts }))));
-  on(
-    'POST',
-    '/acme/accounts',
-    wrap((_m, b) => {
-      const u = admin();
-      const ca = cas.find((x) => x.id === b.ca);
-      if (!ca || !ca.ready) return err(422, 'invalid', '쓸 수 없는 인증 기관입니다.');
-      if (b.agreeTos !== true) return err(422, 'invalid', 'the CA terms must be accepted');
-      if (ca.needsEab && !b.eab) return err(422, 'invalid', 'this CA needs an external account binding (key ID and HMAC)');
-      const a: AcmeAccount = { id: `acc-${Date.now().toString(36)}`, ca: ca.id, email: (b.email as string) || undefined, url: `${ca.directory}/acct/${Date.now()}`, eab: !!b.eab, agreedAt: now(), createdBy: u.username, createdAt: now() };
-      accounts.push(a);
-      return ok({ account: a }, 201);
-    }),
-  );
-  on(
-    'DELETE',
-    '/acme/accounts/:id',
-    wrap((m) => {
-      admin();
-      const i = accounts.findIndex((a) => a.id === m[0]);
-      if (i < 0) return err(404, 'missing', 'no such account');
-      if (certs.some((c) => c.account === m[0])) return err(409, 'in-use', 'certificates use this account');
-      accounts.splice(i, 1);
-      return { status: 204, json: null };
-    }),
-  );
+  // 인증 기관 계정은 외부 공급자 계정(acme 기능)이다(#1139). mock/providers.ts가 acmeAccountSource로 다룬다
+  // 이름별 방식 검사: 이름 목록에 없는 키·모르는 값은 invalid, 와일드카드에 HTTP-01은 wildcard-needs-dns
+  const badMethods = (names: string[], ms: unknown) => {
+    if (ms === undefined || ms === null) return undefined;
+    if (typeof ms !== 'object') return err(422, 'invalid', 'methods');
+    for (const [n, v] of Object.entries(ms as Record<string, unknown>)) {
+      if (!names.includes(n) || (v !== 'dns-01' && v !== 'http-01')) return err(422, 'invalid', `methods: ${n}`);
+      if (v === 'http-01' && n.startsWith('*.')) return err(422, 'wildcard-needs-dns', `${n}: wildcard names need dns-01`);
+    }
+    return undefined;
+  };
   on(
     'GET',
     '/acme/certs',
@@ -252,7 +255,9 @@ export function registerAcme(ctx: Ctx) {
       const zones = zoneNames();
       const bad = names.find((n) => !zones.some((z) => n.replace(/^\*\./, '') === z || n.replace(/^\*\./, '').endsWith(`.${z}`)));
       if (bad) return err(422, 'no-domain', `${bad}: no connected external domain`);
-      const c: AcmeCert = { name, names, account: String(b.account), keyTypes: (b.keyTypes as string[]) ?? ['ec256'], autoRenew: b.autoRenew !== false, failures: 0, createdBy: u.username, createdAt: now(), running: false };
+      const bm = badMethods(names, b.methods);
+      if (bm) return bm;
+      const c: AcmeCert = { name, names, account: String(b.account), keyTypes: (b.keyTypes as string[]) ?? ['ec256'], autoRenew: b.autoRenew !== false, failures: 0, createdBy: u.username, createdAt: now(), running: false, ...(b.methods ? { methods: b.methods as AcmeCert['methods'] } : {}) };
       certs.push(c);
       return ok({ certificate: c }, 201);
     }),
@@ -273,6 +278,12 @@ export function registerAcme(ctx: Ctx) {
       const c = cert(m[0]);
       c.autoRenew = !!b.autoRenew;
       if (Array.isArray(b.keyTypes) && b.keyTypes.length) c.keyTypes = b.keyTypes as string[];
+      // methods를 빼면 그대로, {}이면 모두 자동 (23-ui-57-59)
+      if (b.methods !== undefined) {
+        const bm = badMethods(c.names, b.methods);
+        if (bm) return bm;
+        c.methods = b.methods as AcmeCert['methods'];
+      }
       return ok({ certificate: c });
     }),
   );

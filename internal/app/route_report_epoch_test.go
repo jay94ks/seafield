@@ -115,7 +115,7 @@ func TestRouteEpochFutureHalfClosureAndWriteFailureDoNotReplaceOriginal(t *testi
 	if err := owner.reports.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.renewRouteReportEpoch(control.RouteWork{Reference: ref, Epoch: 2, AppsRevision: 30}, &record); err == nil || !owner.routeStoreFailed {
+	if err := owner.renewRouteReportEpoch(control.RouteWork{Reference: ref, Epoch: 2, AppsRevision: 30}, &record); err == nil || !owner.routes.storeFailed {
 		t.Fatal("closed DB claimed durable renewal or remained usable", err)
 	}
 	after, _ := json.Marshal(record)

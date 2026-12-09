@@ -16,7 +16,7 @@ import (
 )
 
 // HealthPath answers 200 to anyone who reaches the listener (ingress
-// probes a mapped registry's owner here; devel/design/registry-ingress.md).
+// probes a registry/forward node's owner here; devel/design/ingress-mappable-slots.md).
 const HealthPath = "/healthz"
 
 // Specification is tenant management metadata, not an app declaration or an

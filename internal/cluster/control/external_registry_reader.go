@@ -12,14 +12,14 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
 // The source reader is a public authorization/usage record, not an app Task,
 // process, network login result or independent Vault backend.
 type ExternalRegistryReader struct {
-	Spec       imagesource.Source
+	Spec       images.Source
 	Node       string
 	Owner      [32]byte
 	Generation uint64
@@ -35,7 +35,7 @@ type ExternalRegistryBindPlan struct {
 	Schema                        uint8
 	Cluster                       [32]byte
 	Selection                     ExternalRegistryBind
-	Spec                          imagesource.Source
+	Spec                          images.Source
 	Expected, RootRevision, Epoch uint64
 	Uses                          map[string][]secrets.Use
 }
@@ -75,7 +75,7 @@ func (plan ExternalRegistryBindPlan) Valid(session access.Session, tenant string
 	return true
 }
 
-func ExternalRegistryDefinition(spec imagesource.Source) [32]byte {
+func ExternalRegistryDefinition(spec images.Source) [32]byte {
 	raw, _ := json.Marshal(spec)
 	return sha256.Sum256(append([]byte("sfc-external-registry-definition-1\x00"), raw...))
 }
@@ -87,7 +87,7 @@ func ExternalRegistryScope(tenant, id string) string {
 	h := sha256.Sum256(append([]byte("sfc-external-registry-namespace-1\x00"), raw...))
 	return "registry-" + hex.EncodeToString(h[:24])
 }
-func externalRegistryUses(spec imagesource.Source, origin UserOperation, node string, owner [32]byte) map[string]secrets.Use {
+func externalRegistryUses(spec images.Source, origin UserOperation, node string, owner [32]byte) map[string]secrets.Use {
 	scope := ExternalRegistryScope(spec.Tenant, spec.ID)
 	uses := map[string]secrets.Use{}
 	for _, ref := range spec.References() {
@@ -138,7 +138,7 @@ func (p Policy) PlanExternalRegistryBind(s state.State, session access.Session, 
 		for realm, use := range externalRegistryUses(entry.Spec, UserOperation{Session: session}, node, owner) {
 			uses[realm] = []secrets.Use{use}
 		}
-		return ExternalRegistryBindPlan{Schema: 1, Cluster: p.Cluster, Selection: ExternalRegistryBind{tenant, id, node, ExternalRegistryDefinition(entry.Spec)}, Spec: imagesource.Own(entry.Spec), Expected: entry.Revision, RootRevision: s.Object(ExternalRegistriesKey).Revision, Epoch: s.ModuleEpoch(), Uses: uses}, nil
+		return ExternalRegistryBindPlan{Schema: 1, Cluster: p.Cluster, Selection: ExternalRegistryBind{tenant, id, node, ExternalRegistryDefinition(entry.Spec)}, Spec: images.OwnSource(entry.Spec), Expected: entry.Revision, RootRevision: s.Object(ExternalRegistriesKey).Revision, Epoch: s.ModuleEpoch(), Uses: uses}, nil
 	}
 	return ExternalRegistryBindPlan{}, access.ErrDenied
 }
@@ -192,7 +192,7 @@ func (p Policy) bindExternalRegistry(s state.State, entry ExternalRegistryEntry,
 	if err != nil {
 		return ExternalRegistryReader{}, Vault{}, err
 	}
-	reader := ExternalRegistryReader{Spec: imagesource.Own(entry.Spec), Node: q.Node, Owner: owner, Generation: entry.Revision + 1, Origin: op}
+	reader := ExternalRegistryReader{Spec: images.OwnSource(entry.Spec), Node: q.Node, Owner: owner, Generation: entry.Revision + 1, Origin: op}
 	uses := externalRegistryUses(entry.Spec, op, q.Node, owner)
 	approvalUses := make(map[string][]secrets.Use, len(uses))
 	for realm, use := range uses {
@@ -307,7 +307,7 @@ func (p Policy) ExternalRegistryWork(s state.State, caller [32]byte, q ExternalR
 			continue
 		}
 		reader := entry.Reader
-		if entry.Deleted || !entry.Spec.Enabled || reader == nil || reader.Draining || reader.Owner != caller || reader.Generation != q.Selection.Generation || !imagesource.Equal(reader.Spec, entry.Spec) {
+		if entry.Deleted || !entry.Spec.Enabled || reader == nil || reader.Draining || reader.Owner != caller || reader.Generation != q.Selection.Generation || !images.EqualSource(reader.Spec, entry.Spec) {
 			return ExternalRegistryWork{}, access.ErrDenied
 		}
 		owner, err := p.workNodeOwner(s, reader.Node)
@@ -335,7 +335,7 @@ func (p Policy) ExternalRegistryWork(s state.State, caller [32]byte, q ExternalR
 		}
 		encoded, err := json.Marshal(struct {
 			Selection ExternalRegistryReadSelection
-			Spec      imagesource.Source
+			Spec      images.Source
 			Owner     [32]byte
 			Reads     []AppInputRead
 		}{q.Selection, entry.Spec, reader.Owner, reads})

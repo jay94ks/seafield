@@ -108,8 +108,23 @@ func diskText(s string, limit int) bool {
 	return true
 }
 
+// ValidNodeDiskOpID reports whether s can name a node-disk operation: 1–64
+// lowercase letters, digits and '-', starting with a letter or digit, so a
+// lowercase UUID v4 (which may start with a digit) always fits.
+func ValidNodeDiskOpID(s string) bool {
+	if len(s) < 1 || len(s) > 64 || s[0] == '-' {
+		return false
+	}
+	for _, b := range []byte(s) {
+		if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func (o NodeDiskOp) Valid() bool {
-	if !lifecycle.ValidID(o.Operation) || !lifecycle.ValidID(o.Node) {
+	if !ValidNodeDiskOpID(o.Operation) || !lifecycle.ValidID(o.Node) {
 		return false
 	}
 	switch o.Action {
@@ -333,5 +348,5 @@ func (r NodeDiskResult) Valid() bool {
 	for _, c := range NodeDiskCodes {
 		codeOK = codeOK || r.Code == c
 	}
-	return r.Schema == 1 && lifecycle.ValidID(r.Operation) && lifecycle.ValidID(r.Node) && slices.Contains(NodeDiskActions, r.Action) && r.Action != "status" && (r.State == "running" || r.State == "done" || r.State == "failed") && codeOK && (r.State == "failed") == (r.Code != "") && diskText(r.Error, 512) && diskText(r.Step, 32) && diskText(r.UUID, 64) && diskText(r.Device, 128) && diskText(r.MountPath, 1024) && diskText(r.Label, 16) && diskText(r.RootPath, 1024) && (r.Bundle == "" || observability.ValidBundleName(r.Bundle))
+	return r.Schema == 1 && ValidNodeDiskOpID(r.Operation) && lifecycle.ValidID(r.Node) && slices.Contains(NodeDiskActions, r.Action) && r.Action != "status" && (r.State == "running" || r.State == "done" || r.State == "failed") && codeOK && (r.State == "failed") == (r.Code != "") && diskText(r.Error, 512) && diskText(r.Step, 32) && diskText(r.UUID, 64) && diskText(r.Device, 128) && diskText(r.MountPath, 1024) && diskText(r.Label, 16) && diskText(r.RootPath, 1024) && (r.Bundle == "" || observability.ValidBundleName(r.Bundle))
 }

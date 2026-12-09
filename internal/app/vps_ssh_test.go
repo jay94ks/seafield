@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -75,12 +76,21 @@ func TestVPSSSHInstallAndJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(sh.stdin, "\n")
-	if !strings.Contains(all, "dial: false") || !strings.Contains(all, `listen: "203.0.113.9:7443"`) || !strings.Contains(all, "ExecStart=/usr/local/bin/sfcd") {
+	if !strings.Contains(all, "dial: false") || !strings.Contains(all, `listen: "203.0.113.9:7443"`) || !strings.Contains(all, `bind: "0.0.0.0:7443"`) || !strings.Contains(all, "ExecStart=/usr/local/bin/sfcd") {
 		t.Fatal("files", all)
+	}
+	// A failed join carries the server's input firewall rules (read only).
+	failing := &fakeShell{fail: "join --cluster", out: map[string]string{"nft list": "-P INPUT ACCEPT\n-A INPUT -p udp --dport 7443 -j DROP\n"}}
+	if err := vpsSSHJoin(context.Background(), failing, "edge-1", inv); err == nil || !strings.Contains(err.Error(), "server input firewall: -P INPUT ACCEPT | -A INPUT -p udp --dport 7443 -j DROP") {
+		t.Fatal("firewall note", err)
 	}
 	last := sh.commands[len(sh.commands)-1]
 	if !strings.Contains(last, "join --cluster 0100") || !strings.Contains(last, "--source-public-key "+sourceHex) || !strings.Contains(last, "systemctl enable --now sfcd") {
 		t.Fatal("join", last)
+	}
+	// Its output stays on the server for 'sfcli vps logs'.
+	if !strings.Contains(last, "chmod 600 /var/log/sfc-join.log;") || !strings.Contains(last, ">> /var/log/sfc-join.log 2>&1 || { rc=$?; tail -n 20 /var/log/sfc-join.log >&2; exit $rc; }") || !strings.HasSuffix(last, "tail -n 3 /var/log/sfc-join.log") {
+		t.Fatal("join output file", last)
 	}
 }
 
@@ -147,5 +157,175 @@ func TestVPSSSHNeverRemovesPackages(t *testing.T) {
 	// The guard sits in the real shell, before any SSH session opens.
 	if _, err := (sshShell{}).Run(context.Background(), "apt-get autoremove -y", nil); err == nil {
 		t.Fatal("real shell sent a removal")
+	}
+}
+
+func TestVPSSetupKeyOneLineOneNameSevenDays(t *testing.T) {
+	mem := newVPSSSHMemory()
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	if _, ok := mem.placedSetupKey("a/1", now); ok {
+		t.Fatal("placed before any key")
+	}
+	key, line, err := mem.setupKey("a/1", "192.0.2.1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The line is the key and the name only: the expiry is kept by sfcd.
+	if !strings.HasPrefix(line, "ssh-ed25519 ") || !strings.HasSuffix(line, " "+vpsSetupKeyName) || strings.Contains(line, "expiry") {
+		t.Fatalf("line = %q", line)
+	}
+	if _, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err != nil || comment != vpsSetupKeyName {
+		t.Fatal(comment, err)
+	}
+	// Each setup connection extends the same key.
+	again, _, _ := mem.setupKey("a/1", "192.0.2.1", now.Add(time.Hour))
+	if !again.Equal(key) || !mem.setupKeys["a/1"].Expiry.Until.Equal(now.Add(time.Hour+vpsSetupKeyLife)) {
+		t.Fatal("not extended", mem.setupKeys["a/1"].Expiry)
+	}
+	end := now.Add(time.Hour + vpsSetupKeyLife)
+	if _, ok := mem.placedSetupKey("a/1", end); ok {
+		t.Fatal("expired key still placed")
+	}
+	if got := mem.expiredSetupKeys(end); len(got) != 1 || got[0] != "a/1" {
+		t.Fatal("expired", got)
+	}
+	// An expired key is never extended: a new one replaces it.
+	if fresh, _, _ := mem.setupKey("a/1", "192.0.2.1", end); fresh.Equal(key) {
+		t.Fatal("expired key reused")
+	}
+}
+
+func TestVPSExpiredSetupKeyIsRemovedThenForgotten(t *testing.T) {
+	mem := newVPSSSHMemory()
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	key, _, _ := mem.setupKey("a/1", "192.0.2.1", now)
+	mem.setupKey("b/2", "192.0.2.2", now)
+	tried := map[string]time.Time{}
+	sh := &fakeShell{}
+	var dialed []string
+	dial := func(_ context.Context, address string, login vpsLogin, _ []byte) (vpsShell, []byte, error) {
+		dialed = append(dialed, address)
+		if address == "192.0.2.2:22" {
+			return nil, nil, errors.New("no route")
+		}
+		if !login.Key.Equal(key) || login.Password != "" {
+			t.Fatal("sweep did not log in with the setup key itself")
+		}
+		return sh, nil, nil
+	}
+	sweepSetupKeys(context.Background(), mem, tried, now.Add(vpsSetupKeyLife-time.Second), dial)
+	if len(dialed) != 0 {
+		t.Fatal("swept before expiry", dialed)
+	}
+	end := now.Add(vpsSetupKeyLife)
+	sweepSetupKeys(context.Background(), mem, tried, end, dial)
+	if len(sh.commands) != 1 || !strings.Contains(sh.commands[0], "grep -v ' "+vpsSetupKeyName+"$'") {
+		t.Fatal("not removed", sh.commands)
+	}
+	if _, ok := mem.setupKeys["a/1"]; ok {
+		t.Fatal("removed key not forgotten")
+	}
+	if _, ok := mem.setupKeys["b/2"]; !ok {
+		t.Fatal("unreachable server's key forgotten at once")
+	}
+	sweepSetupKeys(context.Background(), mem, tried, end.Add(vpsSetupSweepGrace+time.Second), dial)
+	if _, ok := mem.setupKeys["b/2"]; ok {
+		t.Fatal("unreachable server's key kept past the grace")
+	}
+}
+
+func TestVPSSetupKeyGoesOnStdinAndOnlyItsLineIsTouched(t *testing.T) {
+	sh := &fakeShell{}
+	line := `expiry-time="20261209120000Z" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample ` + vpsSetupKeyName
+	if err := vpsPutSetupKey(context.Background(), sh, line); err != nil {
+		t.Fatal(err)
+	}
+	if err := vpsDropSetupKey(context.Background(), sh); err != nil {
+		t.Fatal(err)
+	}
+	if len(sh.commands) != 2 || strings.Contains(sh.commands[0], "AAAA") || sh.stdin[0] != line {
+		t.Fatalf("commands = %q stdin = %q", sh.commands, sh.stdin)
+	}
+	for _, c := range sh.commands {
+		if !strings.Contains(c, vpsSetupKeyFile) || !strings.Contains(c, "grep -v ' "+vpsSetupKeyName+"$'") {
+			t.Fatalf("command does not keep other lines: %q", c)
+		}
+	}
+}
+
+func TestVPSStderrTail(t *testing.T) {
+	got := vpsStderrTail([]byte("one\ntwo\n\nthree\x1b[0m\nfour: join: context deadline exceeded\n"), 3, 512)
+	if got != "two | three [0m | four: join: context deadline exceeded" {
+		t.Fatalf("%q", got)
+	}
+	if vpsStderrTail(nil, 3, 512) != "" || len([]rune(vpsStderrTail(bytes.Repeat([]byte("가"), 2000), 3, 512))) != 512 {
+		t.Fatal("empty or long")
+	}
+	// The stderr buffer keeps the end, where the cause is.
+	var b bytes.Buffer
+	w := &tailBuffer{b: &b, n: 8}
+	_, _ = w.Write([]byte("0123456789"))
+	_, _ = w.Write([]byte("ab"))
+	if b.String() != "456789ab" {
+		t.Fatalf("tail %q", b.String())
+	}
+}
+
+// The state root must be private (sfcd join refuses a 0755 one: lab
+// 2026-12-03 "invalid, missing or conflicting explicit node installation").
+func TestVPSSSHInstallMakesStateRootPrivate(t *testing.T) {
+	sh := &fakeShell{out: map[string]string{"identity": strings.Repeat("ab", 32) + "\n"}}
+	if _, err := vpsSSHInstall(context.Background(), sh, strings.NewReader(""), control.VPSBuild{}); err != nil || !strings.Contains(sh.commands[0], "chmod 700 /var/lib/sfc") {
+		t.Fatal(err, sh.commands)
+	}
+}
+
+// The UDP probe passes when the packet arrives or sfcd already holds the
+// port, goes on without a tool, and fails when nothing arrives.
+func TestVPSProbeUDP(t *testing.T) {
+	ctx := context.Background()
+	for out, ok := range map[string]bool{"BUSY\n": true, "NOTOOL\n": true, "": false} {
+		if err := vpsProbeUDP(ctx, &fakeShell{out: map[string]string{"socket": out}}, "127.0.0.1:7443"); (err == nil) != ok {
+			t.Fatalf("%q: %v", out, err)
+		}
+	}
+	if err := vpsProbeUDP(ctx, &fakeShell{fail: "socket"}, "127.0.0.1:7443"); err == nil {
+		t.Fatal("probe command failure ignored")
+	}
+}
+
+type goneMembers map[string]bool // name → gone
+
+func (g goneMembers) Entry(id string) (membership.Entry, bool) {
+	_, ok := g[id]
+	return membership.Entry{Phase: membership.Ready}, ok
+}
+func (g goneMembers) Gone(id string) bool { return g[id] }
+
+// lab 2026-12-03: a new VPS under a removed node's name (iwtest1) sat in
+// installing; the removed node's ready entry counted as joined, so the
+// SSH install never started.
+func TestVPSMemberSkipsARemovedNode(t *testing.T) {
+	members := goneMembers{"old": true, "live": false}
+	if _, ok := vpsMember(members, "old"); ok {
+		t.Fatal("a removed node's entry counts as the VPS server's")
+	}
+	if _, ok := vpsMember(members, "live"); !ok {
+		t.Fatal("a current member is not found")
+	}
+	s := control.VPSServer{Name: "old", Phase: control.VPSInstalling}
+	if e, ok := vpsMember(members, "old"); !vpsSSHPending(s, e, ok) {
+		t.Fatal("no SSH install for a new server under a removed name")
+	}
+}
+
+// The vps-enroll peer names the server and leaves the id to the cluster
+// (control refuses a report whose peer carries an id or another name):
+// every SSH install was refused after the node id change because this
+// path still sent the name as the id (lab iwtest1 2026-12-03).
+func TestVPSEnrollPeerNamesTheServerWithoutAnID(t *testing.T) {
+	p := vpsEnrollPeer("iwtest1", strings.Repeat("ab", 32), "49.247.190.64:7443")
+	if p.ID != "" || p.Name != "iwtest1" || p.Key != strings.Repeat("ab", 32) || p.Endpoint != "49.247.190.64:7443" || p.Voter {
+		t.Fatalf("%+v", p)
 	}
 }

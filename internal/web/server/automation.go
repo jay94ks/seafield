@@ -164,6 +164,9 @@ func (s *Server) handlePutAutomation(w http.ResponseWriter, r *http.Request, ws 
 	if before != nil {
 		prev = map[string]any{"username": before.Username, "fingerprint": keyFingerprint(before.PublicKey)}
 	}
+	// The watcher's kept session is the old account's or key's: log in
+	// again with this one.
+	s.dropWatchSession()
 	s.audit(ws, "", "automation", "key", req.Username, prev, map[string]any{"username": a.Username, "fingerprint": keyFingerprint(a.PublicKey), "borrowFingerprint": keyFingerprint(a.BorrowPublicKey)})
 	writeJSON(w, http.StatusOK, s.automationView())
 }
@@ -191,6 +194,10 @@ func (s *Server) handleDeleteAutomation(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	// The watcher stops reading with the removed account's kept session
+	// (otherwise it reads on until that session ends, and alerts-blind
+	// never opens).
+	s.dropWatchSession()
 	s.audit(ws, "", "automation", "delete", before.Username, map[string]any{"username": before.Username, "fingerprint": keyFingerprint(before.PublicKey)}, nil)
 	w.WriteHeader(http.StatusNoContent)
 }

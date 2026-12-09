@@ -9,12 +9,13 @@ import type { NodeView } from '../api/types';
 import { Badge, Card, HelpBox, PageHeader, type Tone } from '../components/ui';
 import { Load } from '../components/states';
 import { Refresh } from '../components/Refresh';
-import { Tabs } from '../components/Tabs';
 import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { CLUSTER_APP_STATE, ClusterAppAddress, ClusterAppImage, clusterAppNote, refusedBy } from '../components/clusterApps';
-import { SERVER_TABS } from './Servers';
+import { ServerTabs } from './Servers';
 import { serversMeasured } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { ChangeWhereBox } from './IngressTree';
+import { NodeName } from '../lib/nodeNames';
 
 /** 앱 하나: 켠 노드마다의 행과, 실제로 도는 노드 */
 export interface ClusterAppRow {
@@ -46,7 +47,7 @@ export function ClusterAppsPage() {
   return (
     <>
       <PageHeader title={tr('노드')} ids="UI-12A" actions={<Refresh q={q} />} />
-      <Tabs label={tr('노드 탭')} items={SERVER_TABS} />
+      <ServerTabs />
       <HelpBox terms={tr('클러스터 앱 (cluster app) · 클러스터 앱 이미지 (cluster app image) · 거부됨 (이미 다른 노드에서 실행 중)')}>
         <b>{tr('이 화면은')}</b> {' '}{tr('클러스터 전체의 클러스터 앱을 보여 줍니다. 클러스터 앱은 sfcd에 들어 있는 이미지로 띄우는 클러스터 공용 앱(웹 앱 sfc-web 등)이고, 같은 앱은 클러스터에서 한 노드에서만 돕니다. 노드마다 node.yaml로 켜고 끄며, 다른 노드에서 이미 돌고 있으면 켠 노드는 거부됩니다. 웹과 CLI에서는 보기만 합니다. 시스템 관리자만 봅니다.')}</HelpBox>
       <Card>
@@ -93,7 +94,7 @@ export function ClusterAppsPage() {
                                 const [t, l] = stateOf(x);
                                 return (
                                   <span key={x.node} style={t === 'er' ? { color: 'var(--er)' } : undefined}>
-                                    <Link to={`/servers/${encodeURIComponent(x.node)}/containers`}>{x.node}</Link> · {l}
+                                    <Link to={`/servers/${encodeURIComponent(x.node)}/containers`}><NodeName id={x.node} /></Link> · {l}
                                     {!x.stale && refusedBy(x) && tr(' (이미 {p0}에서 실행 중)', { p0: refusedBy(x) ?? '' })}
                                   </span>
                                 );
@@ -112,6 +113,7 @@ export function ClusterAppsPage() {
         <span className="small muted">
           {tr('상태: 실행 중 · 시작 중 · 이미지 없음 · 이미지 불일치 · 멈춤 · 거부됨. 켠 노드가 둘 이상이면 먼저 띄운 노드만 돌고 나머지는 ‘거부됨’으로 남습니다. 도는 노드를 바꾸려면 그 노드의 node.yaml에서 끄고 다른 노드를 다시 시작합니다. 아무 노드에서도 켜지 않은 앱은 목록에 나오지 않습니다.')}</span>
       </Card>
+      <ChangeWhereBox to="/c/ingress?find=sfc-web" text={tr('클러스터 앱(sfc-web)으로 들어오는 주소는 클러스터 › 인그레스 › 경로 전체의 트리에서 더하고 켜고 끕니다.')} />
     </>
   );
 }

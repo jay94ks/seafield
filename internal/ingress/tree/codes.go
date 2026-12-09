@@ -36,6 +36,7 @@ const (
 	CodeNotOwner         Code = "INGRESS_NOT_OWNER"
 	CodePatternChild     Code = "INGRESS_PATTERN_HAS_CHILD"
 	CodeStale            Code = "INGRESS_REVISION_STALE"
+	CodePlacementInvalid Code = "INGRESS_PLACEMENT_INVALID"
 )
 
 // Error is a refusal with its code and the address or ID it is about.

@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
@@ -37,7 +38,8 @@ func (c Client) KeyLoginChallenge(ctx context.Context, target sfcp.Peer, usernam
 	if c.Self == nil || userKey == ([32]byte{}) {
 		return api.Ticket{}, target, sfcp.ErrAdmission
 	}
-	hello, err := sessionlessRequest(api.ChallengeMethod, api.ChallengeQuery{Username: username, UserKey: userKey})
+	lifetime := c.loginLifetime(ctx, target)
+	hello, err := sessionlessRequest(api.ChallengeMethod, api.ChallengeQuery{Username: username, UserKey: userKey, Lifetime: lifetime})
 	if err != nil {
 		return api.Ticket{}, target, err
 	}
@@ -49,7 +51,7 @@ func (c Client) KeyLoginChallenge(ctx context.Context, target sfcp.Peer, usernam
 		}
 		return api.Ticket{}, selected, fmt.Errorf("login challenge request: %w", err)
 	}
-	if !c.loginIssuer(ticket.Issuer, selected, reply) || ticket.Cluster != c.Cluster || ticket.SessionKey != c.Self.Public || ticket.UserKey != userKey || ticket.Username != username || !ed25519.Verify(ed25519.PublicKey(ticket.Issuer[:]), ticketBytes(ticket), ticket.Signature) {
+	if !c.loginIssuer(ticket.Issuer, selected, reply) || ticket.Cluster != c.Cluster || ticket.SessionKey != c.Self.Public || ticket.UserKey != userKey || ticket.Username != username || ticket.Lifetime != ticketLifetime(lifetime) || !ed25519.Verify(ed25519.PublicKey(ticket.Issuer[:]), ticketBytes(ticket), ticket.Signature) {
 		return api.Ticket{}, selected, fmt.Errorf("login challenge ticket binding/signature: %w", sfcp.ErrAdmission)
 	}
 	return ticket, selected, nil
@@ -168,39 +170,101 @@ func (s Service) keyLogin(c access.Catalog, binding userBinding, r Request, enve
 	now := time.Now().Unix()
 	if q, ok := paramsOf(r, api.ChallengeMethod); ok {
 		u, ok := c.Username(q.Username)
-		if !ok || !u.Enabled {
+		if !ok {
 			return reply
 		}
-		for _, credential := range u.Credentials {
-			if credential.Enabled && credential.Method == access.PrivateKey && credential.PublicKey == q.UserKey {
-				t := api.Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: credential.ID, AccountRevision: u.Revision, SessionKey: binding.key, UserKey: q.UserKey, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now, Deadline: now + 300}
-				if _, err := rand.Read(t.Nonce[:]); err != nil {
-					return reply
-				}
-				t.Signature = ed25519.Sign(s.Self.Private, ticketBytes(t))
-				return sessionlessReply(t)
-			}
+		// A turned-off account or key still gets a ticket: its refusal
+		// comes after the proof, with its reason (loginRefusal).
+		credential, found := keyCredential(u, q.UserKey)
+		if !found {
+			return reply
 		}
-		return reply
+		t := api.Ticket{Schema: 1, Cluster: s.Policy.Cluster, User: u.ID, Username: u.Username, Credential: credential.ID, AccountRevision: c.AuthRevision(u), SessionKey: binding.key, UserKey: q.UserKey, Challenge: binding.challenge, Issuer: s.Self.Public, IssuedAt: now, Deadline: now + 300, Lifetime: ticketLifetime(q.Lifetime)}
+		if _, err := rand.Read(t.Nonce[:]); err != nil {
+			return reply
+		}
+		t.Signature = ed25519.Sign(s.Self.Private, ticketBytes(t))
+		return sessionlessReply(t)
 	}
 	q, ok := paramsOf(r, api.LoginMethod)
 	if !ok {
 		return reply
 	}
 	t, proof := q.Ticket, q.Proof
-	if t.Schema != 1 || t.Cluster != s.Policy.Cluster || t.Issuer != s.Self.Public || t.SessionKey != binding.key || t.Challenge != binding.challenge || t.Nonce == ([32]byte{}) || t.IssuedAt > now || t.Deadline <= now || t.Deadline-t.IssuedAt != 300 || !ed25519.Verify(ed25519.PublicKey(s.Self.Public[:]), ticketBytes(t), t.Signature) {
+	if !validTicket(t) || t.Cluster != s.Policy.Cluster || t.Issuer != s.Self.Public || t.SessionKey != binding.key || t.Challenge != binding.challenge || t.IssuedAt > now || t.Deadline <= now || !ed25519.Verify(ed25519.PublicKey(s.Self.Public[:]), ticketBytes(t), t.Signature) {
 		return reply
 	}
 	u, exists := c.User(t.User)
-	if !exists || u.Revision != t.AccountRevision || proof.User != t.User || proof.Username != t.Username || proof.Credential != t.Credential || proof.SessionKey != t.SessionKey || proof.Deadline != t.Deadline || c.VerifyKeyProof(proof, s.Policy.Cluster, binding.challenge, now) != nil {
+	if !exists || proof.User != t.User || proof.Username != t.Username || proof.Credential != t.Credential || proof.SessionKey != t.SessionKey || proof.Deadline != t.Deadline {
+		return reply
+	}
+	if err := c.VerifyKeyProof(proof, s.Policy.Cluster, binding.challenge, now); err != nil {
+		return loginRefusal(err)
+	}
+	if c.AuthRevision(u) != t.AccountRevision {
 		return reply
 	}
 	// Private-key credentials authenticate the account; every request still
 	// intersects this ceiling with CURRENT roles/membership and revocations.
-	session := access.Session{Schema: 1, ID: "s" + hex.EncodeToString(t.Nonce[:16]), Cluster: s.Policy.Cluster, User: u.ID, Credential: t.Credential, AccountRevision: u.Revision, Key: t.SessionKey, Issuer: s.Self.Public, IssuerEpoch: 1, IssuedAt: t.IssuedAt, ExpiresAt: t.IssuedAt + access.MaxSessionSeconds, Scopes: fullUserScopes()}
+	var credential access.Credential
+	for _, v := range u.Credentials {
+		if v.ID == t.Credential {
+			credential = v
+		}
+	}
+	session := access.Session{Schema: 1, ID: "s" + hex.EncodeToString(t.Nonce[:16]), Cluster: s.Policy.Cluster, User: u.ID, Credential: t.Credential, AccountRevision: c.AuthRevision(u), CredentialRevision: c.SessionCredentialRevision(credential), Key: t.SessionKey, Issuer: s.Self.Public, IssuerEpoch: 1, IssuedAt: t.IssuedAt, ExpiresAt: t.IssuedAt + access.SessionLifetime(t.Lifetime), Scopes: fullUserScopes()}
 	session.Signature = ed25519.Sign(s.Self.Private, access.SessionBytes(session))
 	if c.VerifyAuthenticationSession(session, s.Policy.Cluster, s.Policy.Issuer(s.Self.Public), now) != nil {
 		return reply
 	}
 	return sessionlessReply(session)
+}
+
+// keyCredential is u's private-key credential for key, an enabled one
+// first.
+func keyCredential(u access.User, key [32]byte) (access.Credential, bool) {
+	var off access.Credential
+	for _, v := range u.Credentials {
+		if v.Method != access.PrivateKey || v.PublicKey != key {
+			continue
+		}
+		if v.Enabled {
+			return v, true
+		}
+		if off.ID == "" {
+			off = v
+		}
+	}
+	return off, off.ID != ""
+}
+
+// ticketLifetime is the Lifetime a ticket carries for a login that asked
+// requested seconds: 0 when it asked none (an old client).
+func ticketLifetime(requested int64) int64 {
+	if requested == 0 {
+		return 0
+	}
+	return access.SessionLifetime(requested)
+}
+
+// validTicket checks a ticket's own shape: schema, nonce, 300-second
+// deadline and a Lifetime the issuer could have granted.
+func validTicket(t api.Ticket) bool {
+	return t.Schema == 1 && t.Nonce != ([32]byte{}) && t.Deadline-t.IssuedAt == 300 && (t.Lifetime == 0 || t.Lifetime == access.SessionLifetime(t.Lifetime))
+}
+
+// loginRefusal is the reply to a login whose proof failed (err is
+// access.ErrDenied; a credentials error wraps the access one) or held for an account or credential that is turned
+// off or expired.
+func loginRefusal(err error) Reply {
+	code := "denied"
+	switch {
+	case errors.Is(err, access.ErrUserDisabled):
+		code = "user-disabled"
+	case errors.Is(err, access.ErrCredentialSuspended):
+		code = "credential-suspended"
+	case errors.Is(err, access.ErrCredentialExpired):
+		code = "credential-expired"
+	}
+	return Reply{Schema: 1, Code: code}
 }

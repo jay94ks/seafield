@@ -77,14 +77,14 @@ func (m *NativeManager) coldRoot(ctx context.Context, ready NativeReady, c Consu
 	if err != nil || id.Name != ready.Owner.Native {
 		return nil, ErrNativeVolume
 	}
-	got, err := m.driver.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	got, err := m.driver.engine.VolumeInspect(ctx, id.Name)
 	if err != nil || !matchNative(got.Volume, id) || nativeDirectory(got.Volume, ready.Spec, false) != nil {
 		return nil, ErrNativeVolume
 	}
 	// Even a stopped container still referencing this volume is not a closed
 	// mount: it can be started again. The shared cold consumer also blocks new
 	// writer admission/Start/Recover through the current authority.
-	containers, err := m.driver.engine.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("volume", id.Name)})
+	containers, err := m.driver.engine.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("volume", id.Name)})
 	if err != nil || len(containers.Items) != 0 {
 		return nil, ErrNativeVolume
 	}
@@ -253,6 +253,10 @@ func (m *NativeManager) ExportCold(ctx context.Context, ready NativeReady, c Con
 	defer guard.Unlock()
 	root, err := m.coldRoot(ctx, ready, c, o, false, false)
 	if err != nil {
+		return result, err
+	}
+	if err = checkShared(ready.Spec.Scope, root); err != nil {
+		_ = root.Close()
 		return result, err
 	}
 	// Borrow the existing A3 journal directly after resolving the exact ready

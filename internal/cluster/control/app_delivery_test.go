@@ -104,7 +104,7 @@ func TestDeliverySourceOriginalTicketUploadAndErrorPreserveInventory(t *testing.
 	if !a.deliveryUploadHeld(a.uploads[0]) {
 		t.Fatal("pending source upload lost its original hold")
 	}
-	f.apply("cannot-abort-source-input", "abort-app-upload", a.uploads[0].Revision, AppUploadSelection{Tenant: "tenant", ID: source.Upload}, state.ConditionFailed)
+	f.apply("cannot-abort-source-input", "abort-app-upload", a.uploads[0].Revision, AppUploadSelection{Tenant: "tenant", ID: source.Upload}, state.NotMet)
 	part := AppUploadPart{Tenant: "tenant", ID: source.Upload, Index: 0, Data: body}
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "part", Ticket: &ticket, Part: &part}, state.Applied)
 	// Invalid complete input is one recorded source outcome, never an empty
@@ -123,7 +123,7 @@ func TestDeliverySourceOriginalTicketUploadAndErrorPreserveInventory(t *testing.
 		t.Fatal("failed source ticket still active")
 	}
 	before := f.s.Object(AppsKey)
-	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "source-error", Ticket: &ticket, Error: "fetch"}, state.ConditionFailed)
+	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "source-error", Ticket: &ticket, Error: "fetch"}, state.NotMet)
 	if f.s.Object(AppsKey) != before {
 		t.Fatal("late old error rewrote completed source outcome")
 	}

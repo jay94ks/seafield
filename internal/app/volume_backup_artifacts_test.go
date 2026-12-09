@@ -23,6 +23,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -33,6 +34,14 @@ type backupArtifactFake struct {
 	exports, closes   int
 	denyCopy, partial bool
 	missingSource     bool
+	sharedBlobs       bool
+}
+
+func (f *backupArtifactFake) CheckShared(context.Context, control.VolumeBackupBinding) error {
+	if f.sharedBlobs {
+		return volumes.ErrSharedBlobs
+	}
+	return nil
 }
 
 func (f *backupArtifactFake) Authorize(ctx context.Context, _ control.VolumeBackupBinding, cleanup bool) error {
@@ -407,5 +416,34 @@ func TestBackupArtifactsRejectForeignTamperedAndUnownedReady(t *testing.T) {
 				t.Fatal("foreign data changed")
 			}
 		})
+	}
+}
+
+// A registry Volume that still refers to shared image blobs is refused
+// before the journal records any copy, so the refusal leaves nothing to
+// settle and a later backup starts clean (cluster images step 3c).
+func TestBackupArtifactsRefuseSharedBlobsBeforeJournal(t *testing.T) {
+	if reranUnprivileged(t) {
+		return
+	}
+	job, f, path := artifactFixture(t)
+	m, err := openBackupArtifacts(path, job.Binding.Scope.Cluster, job.Binding.Source.Owner.Key, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	f.sharedBlobs = true
+	if _, err = m.Step(context.Background(), job); !errors.Is(err, volumes.ErrSharedBlobs) {
+		t.Fatal("not refused", err)
+	}
+	if f.exports != 0 {
+		t.Fatal("exported", f.exports)
+	}
+	if _, err = m.journal.Read(backupArtifactKey(job.Binding)); !errors.Is(err, storage.ErrMissing) {
+		t.Fatal("refusal left a journal record", err)
+	}
+	f.sharedBlobs = false
+	if _, err = m.Step(context.Background(), job); err != nil {
+		t.Fatal("filled backup", err)
 	}
 }

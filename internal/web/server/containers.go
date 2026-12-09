@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"sort"
 
-	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -45,27 +45,30 @@ type containersPage struct {
 	AsOf      string `json:"asOf"`
 }
 
-// ingressRouteCounts is each app's (or standalone's) route count from the
-// tenant's ingress mappings; the first page of each mapping carries it.
+// ingressRouteCounts is the number of the tenant's ingress slots that
+// send to each app (by app name) or standalone container (by its name).
 func ingressRouteCounts(ctx context.Context, c sfc.Conn, tenant string) (map[string]int, error) {
-	out := map[string]int{}
-	q := control.IngressQuery{Tenant: tenant}
-	for range ingressMaxPages {
-		p, err := c.QueryIngresses(ctx, q)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range p.Mappings {
-			if m.Offset == 0 {
-				out[m.App] += m.RoutesTotal
-			}
-		}
-		if p.Next == "" {
-			break
-		}
-		q.After = p.Next
+	v, err := c.IngressTree(ctx, tenant)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return slotTargetCounts(v.View.Tree, tenant), nil
+}
+
+func slotTargetCounts(t tree.Tree, tenant string) map[string]int {
+	out := map[string]int{}
+	for _, sl := range t.Slots {
+		seen := map[string]bool{}
+		for _, e := range sl.Entries {
+			k := e.Target
+			if (k.Kind != tree.TargetApp && k.Kind != tree.TargetStandalone) || k.Tenant != "" && k.Tenant != tenant || seen[k.Name] {
+				continue
+			}
+			seen[k.Name] = true
+			out[k.Name]++
+		}
+	}
+	return out
 }
 
 // GET /t/{t}/containers?all=1 → {items, truncated?, asOf}: standalone rows

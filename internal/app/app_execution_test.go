@@ -566,7 +566,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 			task = step.Key
 		}
 	}
-	progress("prepare", task, nil, state.ConditionFailed) // Native dependency has not applied.
+	progress("prepare", task, nil, state.NotMet) // Native dependency has not applied.
 	prepared := progress("prepare", bridge, nil, state.Applied)
 	stage, _ := execution().Stage(bridge)
 	original := *stage.Command
@@ -590,7 +590,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 	if !policy.AdmitAppMutation(read(), original) {
 		t.Fatal("exact Dispatched command denied")
 	}
-	progress("collect", bridge, nil, state.ConditionFailed) // Missing is not nonexecution.
+	progress("collect", bridge, nil, state.NotMet) // Missing is not nonexecution.
 	progress("unknown", bridge, nil, state.Applied)
 	originalRaw, _ := state.EncodeCommand(original)
 	missingReply := memberCall("app-result", originalRaw)
@@ -606,7 +606,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 	if stage.Journal.Pending == nil || stage.Journal.Pending.Phase != reconcile.RecoveryRequired || *stage.Command != original {
 		t.Fatal("Unknown lost original")
 	}
-	progress("send", bridge, nil, state.ConditionFailed) // No automatic resubmission/reset.
+	progress("send", bridge, nil, state.NotMet) // No automatic resubmission/reset.
 	before := read()
 	saved := execution()
 	if e = engine.Snapshot(ctx); e != nil {
@@ -704,7 +704,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 	bad := o
 	bad.Command[0] ^= 1
 	bad.Signature = ed25519.Sign(node.Private, deployment.ObservationBytes(bad))
-	progress("observe", bridge, &bad, state.ConditionFailed)
+	progress("observe", bridge, &bad, state.NotMet)
 	firstReport := progress("observe", bridge, &o, state.Applied)
 	rivalObservation := observe(rivalReference, 1, "rival")
 	progress("observe", rivalReference, &rivalObservation, state.Applied, "rival")

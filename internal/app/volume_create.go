@@ -160,6 +160,7 @@ func (r *Runtime) reconcileVolumeCreations(ctx context.Context, v control.Volume
 		if j.Spec.NodeKey != r.Identity.Public || j.Phase != "Reserved" && j.Phase != "Creating" && j.Phase != "Cancelling" {
 			continue
 		}
+		noteVolumeWork(ctx)
 		var err error
 		work := control.VolumeCreateWork{Spec: j.Spec, Revision: j.Revision, Phase: j.Phase, Capacity: j.Capacity, Prepared: j.Preparation != nil, Fixed: j.Fixed}
 		report := control.VolumeCreateReport{Operation: "create", Schema: 1, Scope: j.Spec.Scope, Revision: j.Revision}

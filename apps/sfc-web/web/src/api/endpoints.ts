@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 화면이 쓰는 조회 함수. 계약 DTO(dto.ts)를 받아 화면 보기 모델(types.ts)로 바꾼다.
+import { nodeLabel, nodeName, rememberNodeNames } from '../lib/nodeNames';
 import { api, apiUrl, enc, q } from './client';
 import type * as D from './dto';
 import type * as V from './types';
 import type { DnsRecord } from '../lib/dnsRecords';
+import { decidePath, type Approval, type decideBody, type denyBody } from '../lib/approvals';
 import { tr } from '../i18n';
 
 /** sfcd Unix 초 → ISO. 0·없음은 undefined */
@@ -15,8 +17,11 @@ const STALE_SEC = 120;
 
 // ── 인증 ──
 export function toSession(s: D.DSession): V.SessionView {
-  return { user: s.user, tenants: arr(s.tenants), expiresAt: s.expiresAt, method: s.method === 'private-key' ? 'key' : s.method, rootRevision: s.rootRevision ?? 0 };
+  const c = s.cluster ?? { id: '', revision: 0 };
+  return { user: s.user, tenants: arr(s.tenants), expiresAt: s.expiresAt, method: s.method === 'private-key' ? 'key' : s.method, rootRevision: s.rootRevision ?? 0, cluster: { ...c, displayName: c.displayName || undefined, name: c.displayName || c.id.slice(0, 8) } };
 }
+/** 클러스터 표시 이름(웹 bbolt만, 시스템 관리자). ""는 지우기. 다르면 409 conflict */
+export const putClusterName = (displayName: string, expected: number) => api.put<{ displayName?: string; revision: number; updatedBy: string; updatedAt: string }>('/system/cluster-name', { displayName, expected });
 
 // ── 노드 ──
 const PHASE_FROM_STATUS: Record<string, V.NodePhase> = { ready: 'ready', degraded: 'problem', unready: 'problem', unreachable: 'unknown', isolating: 'isolating', isolated: 'isolated', restoring: 'restoring', pending: 'joining', joining: 'joining', removed: 'removing', removing: 'removing' };
@@ -35,8 +40,10 @@ const waitingPhase = (s: D.DNodeSummary): V.NodePhase => {
 export function fromSummary(s: D.DNodeSummary): V.NodeView {
   return {
     id: s.node,
+    name: s.name || s.node,
     // 늦은 노드는 사실 그대로 '대기 중'(Jay 2026-11-28, R18). 다른 값은 그 전에 저장된 것
     phase: waitingPhase(s),
+    retired: /^(retired|removed)$/i.test(s.state ?? s.status ?? '') || undefined,
     voter: !!s.role && s.role !== 'non-voter' && s.role !== 'pending',
     leader: s.role === 'leader',
     roleUnknown: s.role ? undefined : true,
@@ -129,7 +136,7 @@ const causesOf = (cs?: D.DFailureCause[]) => {
 /** "vt/vt-bk-pull · 이미지 잘못됨", "jay3 연결 대기" */
 export function causeText(c: D.DFailureCause): string {
   const code = c.code ? (CAUSE_CODE[c.code] ?? c.code) : '';
-  if (c.node && (!c.code || c.code === 'PEER_UNREACHABLE') && !c.app) return `${c.node} ${CAUSE_CODE.PEER_UNREACHABLE}`;
+  if (c.node && (!c.code || c.code === 'PEER_UNREACHABLE') && !c.app) return `${nodeName(c.node)} ${CAUSE_CODE.PEER_UNREACHABLE}`;
   const target = c.tenant && c.app ? `${c.tenant}/${c.app}` : (c.app ?? c.tenant ?? c.node ?? stepText(c.step));
   const task = c.task ? ` (${c.task})` : '';
   return code ? `${target}${task} · ${code}` : `${target}${task}`;
@@ -161,8 +168,9 @@ export function mergeNodes(members: D.DMember[], summaries: D.DNodeSummary[]): V
     const base = s ? fromSummary(s) : undefined;
     const memberPhase = PHASE_FROM_MEMBER[m.phase] ?? 'unknown';
     return {
-      ...(base ?? { id: m.id, phase: memberPhase, voter: m.voter, leader: false }),
+      ...(base ?? { id: m.id, name: m.name || m.id, phase: memberPhase, voter: m.voter, leader: false }),
       id: m.id,
+      name: m.name || base?.name || m.id,
       endpoint: m.endpoint,
       systemAddress: m.systemAddress || undefined,
       key: m.key,
@@ -182,6 +190,7 @@ export function mergeNodes(members: D.DMember[], summaries: D.DNodeSummary[]): V
       join: m.join,
       // 가입 대기·격리·복귀·제거 중은 가입 정보가 우선(격리 중에는 작업을 받지 않아 관측은 오류로 온다)
       phase: MEMBER_FIRST.has(memberPhase) ? memberPhase : (base?.phase ?? memberPhase),
+      retired: base?.retired || m.phase === 'retired' || m.phase === 'removed' || undefined,
     };
   });
   for (const s of summaries) if (!members.some((m) => m.id === s.node)) out.push(fromSummary(s));
@@ -198,10 +207,14 @@ export function mergeNodes(members: D.DMember[], summaries: D.DNodeSummary[]): V
 export async function nodesOverview(signal?: AbortSignal, tenant?: string): Promise<V.NodesOverview> {
   if (tenant) {
     const sums = await pagedRows<D.DNodeSummary>(`/nodes/summary${tenantQ(tenant)}`, signal);
-    return { nodes: sums.map(fromSummary), revision: 0, asOf: new Date().toISOString() };
+    const nodes = sums.map(fromSummary);
+    rememberNodeNames(nodes);
+    return { nodes, revision: 0, asOf: new Date().toISOString() };
   }
   const [m, s] = await Promise.all([api.get<D.DMembersPage>('/nodes', signal), pagedRows<D.DNodeSummary>('/nodes/summary', signal).catch(() => [] as D.DNodeSummary[])]);
-  return { nodes: mergeNodes(arr(m.items), s), voters: m.voters, quorum: m.quorum, revision: m.revision, asOf: m.asOf };
+  const nodes = mergeNodes(arr(m.items), s);
+  rememberNodeNames(nodes);
+  return { nodes, voters: m.voters, quorum: m.quorum, revision: m.revision, asOf: m.asOf };
 }
 
 /** 새 배치 제외·되돌리기, 노드 이미지 캐시 정리 */
@@ -272,6 +285,10 @@ export function toTask(t: D.DTask): V.TaskView {
     observedAt: unix(t.observedAt) ?? new Date(0).toISOString(),
     stale: !t.observedAt || Date.now() / 1000 - t.observedAt > STALE_SEC,
     lastCheck: t.lastCheck,
+    ...(t.imageDigest ? { imageDigest: t.imageDigest } : {}),
+    ...(t.imageLatest ? { imageLatest: t.imageLatest } : {}),
+    ...(t.imageUpdate ? { imageUpdate: true } : {}),
+    ...(t.imageSource ? { imageSource: t.imageSource } : {}),
   };
 }
 
@@ -279,6 +296,20 @@ export const nodeTasks = async (id: string, tenant: string | undefined, signal?:
 const toRoot = (r: D.DStorageRoot): V.StorageRoot => ({ node: r.node, name: r.id, path: r.path, tenants: arr(r.tenants), draining: r.draining, revision: r.revision, generation: r.generation, allTenants: r.allTenants || undefined, capacityBytes: r.capacityBytes, isDefault: r.default || undefined, closed: r.closed, attested: r.attested, volumes: r.volumes });
 export const nodeStorage = async (id: string, signal?: AbortSignal) =>
   page(await api.get<D.ListPage<D.DStorageRoot>>(`/nodes/${enc(id)}/storage`, signal), toRoot);
+
+/** 저장 경로 공간과 노드가 마지막 검사에서 그 경로를 쓰지 못한 이유(05-section node-storage-space). problem이 있으면 크기는 0 */
+export type StorageProblemCode = 'path-missing' | 'not-directory' | 'symlink' | 'permission-denied' | 'unsupported-filesystem' | 'identity-changed' | 'check-failed';
+export interface StorageSpace {
+  node: string;
+  id: string;
+  generation: number;
+  total: number;
+  free: number;
+  available: number;
+  observedIndex: number;
+  problem?: { code: StorageProblemCode | string; at: number };
+}
+export const nodeStorageSpace = (node: string, id: string, signal?: AbortSignal) => api.get<StorageSpace>(`/nodes/${enc(node)}/storage/${enc(id)}/space`, signal);
 
 /** 클러스터 전체 저장 경로(node-storage, 시스템 관리자만. 테넌트 관리자는 REQ-30 전까지 못 읽음) */
 export const storageRoots = async (signal?: AbortSignal) =>
@@ -360,6 +391,13 @@ export const nodeFirewall = (node: string, signal?: AbortSignal) => api.get<D.DF
 /** 읽은 revision과 바꿀 것만(delta) 보낸다. 같은 opId를 다시 보내면 처음 결과 */
 export const nodeFirewallChange = (node: string, body: { opId: string; revision: number } & D.DFirewallDelta) => api.post<D.DFirewallResult>(`/nodes/${enc(node)}/firewall`, body);
 /** 변경 기록 최신부터 50건. before: 이 revision보다 앞 */
+/** 백업 저장소 (backup-stores). tenant 없이: 시스템 관리자가 모두(경로·사용량 포함). tenant: 그 테넌트가 고를 수 있는 것만.
+ *  변경은 POST /backup-stores {opId, revision, add? | set? | remove?} → 서명된 관리 변경(op) */
+export const backupStores = (tenant?: string, signal?: AbortSignal) => api.get<D.DBackupStores>(`/backup-stores${q({ tenant })}`, signal);
+export const BACKUP_STORES_PATH = '/backup-stores';
+/** 클러스터 방화벽 (cluster-firewall, 시스템 관리자). 변경은 POST /firewall {opId, revision, add?, update?, delete?, policy?} → 서명된 관리 변경(op) */
+export const clusterFirewall = (signal?: AbortSignal) => api.get<D.DClusterFirewall>('/firewall', signal);
+export const CLUSTER_FIREWALL_PATH = '/firewall';
 export const nodeFirewallLog = (node: string, before?: number, signal?: AbortSignal) => api.get<D.DFirewallResult>(`/nodes/${enc(node)}/firewall/log${q({ before })}`, signal);
 /** 오래 걸리는 포맷(running)의 상태. 없으면 404 */
 export const diskOperation = (node: string, opId: string, signal?: AbortSignal) => api.get<D.DDiskOp>(`/nodes/${enc(node)}/disk-operations/${enc(opId)}`, signal);
@@ -396,7 +434,7 @@ export async function raft(signal?: AbortSignal): Promise<V.RaftView> {
   const voters = r.voters ?? servers.filter((s) => s.suffrage === 'voter').length;
   const quorumSize = r.quorum || Math.floor(voters / 2) + 1;
   return {
-    quorum: !r.stale && !!r.leader && (r.respondingVoters === undefined || r.respondingVoters >= quorumSize),
+    quorum: !r.stale && !!r.leader && (r.quorumHeld ?? (r.respondingVoters === undefined || r.respondingVoters >= quorumSize)),
     responding: r.respondingVoters,
     observedBy: r.observedBy || undefined,
     leader: r.leader,
@@ -409,7 +447,7 @@ export async function raft(signal?: AbortSignal): Promise<V.RaftView> {
     snapshotIndex: r.lastSnapshotIndex,
     snapshotAt: unix(r.lastSnapshotAt),
     members: servers.map((s) => ({ node: s.node, voter: s.suffrage === 'voter', role: s.role, match: s.matchIndex, applied: s.appliedIndex, lag: s.lag, logBytes: s.logBytes, logEntries: s.logEntries, lastContactAt: unix(s.lastContactAt), stale: s.stale || undefined })),
-    events: arr(r.elections).map((e) => ({ at: unix(e.at) ?? '', text: tr('임기 {term} 리더 {leader}{p2}', { term: e.term, leader: e.leader, p2: e.reason ? ` · ${e.reason}` : '' }) })),
+    events: arr(r.elections).map((e) => ({ at: unix(e.at) ?? '', text: e.leader ? tr('임기 {term} 리더 {leader}{p2}', { term: e.term, leader: nodeLabel(e.leader), p2: e.reason ? ` · ${e.reason}` : '' }) : tr('임기 {term} 리더 없음 · 역할 바뀜 또는 리더 잃음{p2}', { term: e.term, p2: e.reason ? ` · ${e.reason}` : '' }) })),
   };
 }
 
@@ -457,7 +495,7 @@ export function healthReasonText(r?: D.DHealthReason): string | undefined {
   };
   const base = text[r.code] ?? (who || undefined);
   if (!base) return undefined;
-  return r.node ? `${base} · ${r.node}` : base;
+  return r.node ? `${base} · ${nodeName(r.node)}` : base;
 }
 
 export function toApp(a: D.DAppView): V.AppView {
@@ -470,7 +508,7 @@ export function toApp(a: D.DAppView): V.AppView {
     deployment: a.deployment,
     revision: a.revision,
     health,
-    reason: health === 'degraded' || health === 'unhealthy' ? healthReasonText(a.healthReason) : undefined,
+    reason: health === 'degraded' || health === 'unhealthy' || health === 'unknown' ? healthReasonText(a.healthReason) : undefined,
     retiring: !!a.retiring,
     claims: a.claims,
     lastOp: a.operation?.id ? { id: a.operation.id, status: st, failed: !!a.operation.failed, at: unix(a.operation.completedAt), submitter: a.operation.submitter } : undefined,
@@ -482,18 +520,19 @@ export function toApp(a: D.DAppView): V.AppView {
 export async function dashboard(tenant: string | undefined, signal?: AbortSignal): Promise<V.DashboardView> {
   const [d, unknownOps] = await Promise.all([api.get<D.DDashboard>(`/dashboard${q({ tenant })}`, signal), opsList('unknown', signal).catch(() => [] as V.OpView[])]);
   const nodes = arr(d.nodes).map(fromSummary);
+  rememberNodeNames(nodes);
   const apps = arr(d.apps).map(toApp).filter((a) => !a.retiring);
   const attention: V.AttentionItem[] = [
     ...apps.filter((a) => a.health === 'degraded' || a.health === 'unhealthy').map((a) => ({ kind: 'problem' as const, text: `${a.tenant}/${a.app} · ${a.health === 'unhealthy' ? tr('오류') : tr('일부 오류')}${a.reason ? ` · ${a.reason}` : ''}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
-    ...nodes.filter((n) => n.disk && n.disk.used / n.disk.total >= 0.8).map((n) => ({ kind: 'disk' as const, text: tr('{id} 디스크 {p1}% 사용', { id: n.id, p1: Math.round((n.disk!.used / n.disk!.total) * 100) }), at: n.observedAt ?? d.asOf, link: `/servers/${n.id}` })),
+    ...nodes.filter((n) => n.disk && n.disk.used / n.disk.total >= 0.8).map((n) => ({ kind: 'disk' as const, text: tr('{id} 디스크 {p1}% 사용', { id: n.name ?? n.id, p1: Math.round((n.disk!.used / n.disk!.total) * 100) }), at: n.observedAt ?? d.asOf, link: `/servers/${n.id}` })),
     ...nodes
       .filter((n) => n.phase === 'unknown' || n.phase === 'problem')
       .map((n) => {
         const c = n.phase === 'problem' ? n.failureCauses?.[0] : undefined;
         const more = (n.failureCauses?.length ?? 0) > 1 ? tr(' 외 {p0}건', { p0: n.failureCauses!.length - 1 }) : '';
-        return { kind: 'problem' as const, text: `${n.id} ${n.phase === 'unknown' ? tr('연락 안 됨') : tr('오류')}${c ? ` · ${causeText(c)}${more}` : ''}`, at: n.observedAt ?? d.asOf, link: (c && causeLink(c)) || `/servers/${n.id}` };
+        return { kind: 'problem' as const, text: `${n.name ?? n.id} ${n.phase === 'unknown' ? tr('연락 안 됨') : tr('오류')}${c ? ` · ${causeText(c)}${more}` : ''}`, at: n.observedAt ?? d.asOf, link: (c && causeLink(c)) || `/servers/${n.id}` };
       }),
-    ...unknownOps.map((o) => ({ kind: 'unknown-op' as const, text: tr('작업 {p0} · {action}{p2}', { p0: o.id.slice(0, 8), action: o.action, p2: o.target ? ` · ${o.target}` : '' }), at: o.submittedAt, link: `/system/ops?focus=${o.id}` })),
+    ...unknownOps.map((o) => ({ kind: 'unknown-op' as const, text: tr('작업 {p0} · {action}{p2}', { p0: o.id.slice(0, 8), action: o.action, p2: o.target ? ` · ${nodeName(o.target)}` : '' }), at: o.submittedAt, link: `/system/ops?focus=${o.id}` })),
     ...apps.filter((a) => a.health === 'progressing').map((a) => ({ kind: 'progress' as const, text: `${a.app} · ${a.lastOp?.status ?? tr('진행 중')}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
   ];
   return { scope: tenant ? 'tenant' : 'cluster', nodes, apps, attention, asOf: d.asOf };
@@ -543,8 +582,11 @@ export async function plan(tenant: string, yaml: string, deployment?: string): P
     },
     diff: p.diff ? parseDiff(p.diff) : [],
     changes: arr(p.changes).map((c) => ({ action: c.action, key: c.key, reason: c.reason || undefined, interruption: c.interruption || undefined })),
+    waitingHosts: arr(p.waitingHosts),
+    ingressSlots: arr(p.ingressSlots).map((s) => ({ change: s.change, host: s.address.host, ports: arr(s.address.ports), path: s.address.path || '/', entries: arr(s.entries).map(toSlotEntry), before: arr(s.before).map(toSlotEntry), manual: !!s.manual })),
   };
 }
+const toSlotEntry = (e: D.DIngressSlotEntry): V.PlanIngressTarget => ({ id: e.id, off: !!e.off, weight: e.weight || undefined, kind: e.target.kind, tenant: e.target.tenant || undefined, name: e.target.name, service: e.target.service || undefined, port: e.target.port || undefined });
 
 export const archived = async (tenant: string, signal?: AbortSignal) =>
   page(await api.get<D.ListPage<D.DArchived>>(`/t/${enc(tenant)}/archived`, signal), (a): V.ArchivedApp => ({ key: a.key, tenant: a.tenant, app: a.app, version: a.version, digest: a.digest, downBy: a.downBy, downAt: a.downAt, downOp: a.downOp, volumes: arr(a.volumes) }));
@@ -610,7 +652,26 @@ export const tenantLimits = async (t: string, signal?: AbortSignal) =>
       return l;
     }) as V.NodeLimit[];
 
-const credKind = (m: string): V.UserCredential['kind'] => (m === 'private-key' ? 'key' : m === 'token' ? 'token' : 'password');
+/** 카드 줄 상태. GET /users/{u}(시스템 관리자)는 sfcd 기록 그대로 serial 전체·issuedAt Unix 초라 앞 4자·ISO로 맞춘다 (web-api 65) */
+const recoveryOf = (r: D.DCredential['recovery']): V.UserCredential['recovery'] =>
+  r ? { serialPrefix: (r.serialPrefix ?? r.serial ?? '').slice(0, 4), issuedAt: typeof r.issuedAt === 'number' ? new Date(r.issuedAt * 1000).toISOString() : r.issuedAt, failures: r.failures ?? 0, locked: !!r.locked } : undefined;
+/** 시각: ISO 그대로, 숫자면 Unix 초(0 = 없음) */
+const isoTime = (v?: string | number): string | undefined => (typeof v === 'number' ? (v > 0 ? new Date(v * 1000).toISOString() : undefined) : v || undefined);
+/** 외부 도구용 비밀번호 줄 (#1356). 칸 이름이 Go 필드 모양(Purposes…)으로 와도 받는다 */
+const compatOf = (c: D.DCredential): NonNullable<V.UserCredential['compat']> => {
+  const g = c as unknown as Record<string, unknown>;
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  const base = { purposes: list(c.purposes ?? g.Purposes), tenants: list(c.tenants ?? g.Tenants), cluster: !!(c.cluster ?? g.Cluster), readOnly: !!(c.readOnly ?? g.ReadOnly), revision: (c.revision ?? (g.Revision as number | undefined)) || undefined };
+  if (c.method === 'compat-federation') {
+    const f = (c.federation ?? g.Federation ?? {}) as NonNullable<D.DCredential['federation']>;
+    return { ...base, federation: { issuer: f.issuer ?? '', audience: f.audience ?? '', claims: arr(f.claims).map((x) => ({ name: x.name, value: x.value, ...(x.prefix ? { prefix: true } : {}) })), keys: arr(f.keys).map((k) => ({ kid: k.kid, alg: k.alg })), maxAccessSeconds: f.maxAccessSeconds ?? 0 } };
+  }
+  if (c.method !== 'compat-token') return base;
+  const format = (c.tokenFormat ?? g.TokenFormat) === 'pair' ? 'pair' : 'bearer';
+  const reason = (c.disabledReason ?? g.DisabledReason) as string | undefined;
+  return { ...base, token: { format, refreshExpiresAt: isoTime((c.refreshExpiresAt ?? g.RefreshExpiresAt) as string | number | undefined), ...(reason ? { disabledReason: reason } : {}), ...(c.disabledAt ?? g.DisabledAt ? { disabledAt: isoTime((c.disabledAt ?? g.DisabledAt) as string | number) } : {}) } };
+};
+const credKind = (m: string): V.UserCredential['kind'] => (m === 'private-key' ? 'key' : m === 'token' ? 'token' : m === 'recovery-card' ? 'card' : m === 'compat-password' || m === 'compat-token' || m === 'compat-federation' ? 'compat' : 'password');
 export const toUser = (u: D.DUserRecord): V.UserRecord => ({
   id: u.id,
   username: u.username,
@@ -619,13 +680,24 @@ export const toUser = (u: D.DUserRecord): V.UserRecord => ({
   revision: u.revision,
   accountRevision: u.accountRevision,
   invite: u.invite ?? undefined,
-  credentials: arr(u.credentials).map((c) => ({ id: c.id, kind: credKind(c.method), publicKey: c.publicKey && /[1-9a-f]/i.test(c.publicKey) ? c.publicKey : undefined, enabled: c.enabled, label: c.label || undefined, createdAt: c.createdAt, createdBy: c.createdBy, lastUsedAt: c.lastUsedAt, expiresAt: c.expiresAt, tail: c.tail, approvalKey: c.approvalKey })),
+  credentials: arr(u.credentials).map((c) => ({ id: c.id, kind: credKind(c.method), publicKey: c.publicKey && /[1-9a-f]/i.test(c.publicKey) ? c.publicKey : undefined, enabled: c.enabled, label: c.label || undefined, createdAt: c.createdAt, createdBy: c.createdBy, lastUsedAt: c.lastUsedAt, expiresAt: isoTime(c.expiresAt), tail: c.tail, approvalKey: c.approvalKey, recovery: recoveryOf(c.recovery), ...(c.method === 'compat-password' || c.method === 'compat-token' || c.method === 'compat-federation' ? { compat: compatOf(c) } : {}) })),
 });
+/** 계정 지우기 계획 (web 데몬, #1389 확인 창). tombstones는 sfcd가 줄 때만 */
+export interface DeletePlan {
+  user: string;
+  username: string;
+  revision: number;
+  code?: string;
+  leftovers: { standalone: number; buildUploads: number; buildJobs: number; total: number };
+  maxTombstones: number;
+  tombstones?: number;
+}
+export const deletePlan = (u: string, signal?: AbortSignal) => api.get<DeletePlan>(`/users/${enc(u)}/delete-plan`, signal);
 export const users = async (signal?: AbortSignal) => page(await api.get<D.ListPage<D.DUserRecord>>('/users', signal), toUser);
 export const user = async (u: string, signal?: AbortSignal) => toUser(await api.get<D.DUserRecord>(`/users/${enc(u)}`, signal));
 export async function myCredentials(signal?: AbortSignal): Promise<V.OwnCredentials> {
   const r = await api.get<D.DOwnCredentials>('/me/credentials', signal);
-  return { userId: r.id, username: r.username, accountRevision: r.accountRevision ?? r.revision, clusterId: r.clusterId, credentials: toUser(r).credentials };
+  return { userId: r.id, username: r.username, accountRevision: r.accountRevision ?? r.revision, clusterId: r.clusterId, primarySeen: r.primarySeen === true, credentials: toUser(r).credentials };
 }
 
 // ── 공유 자원 ──
@@ -637,7 +709,7 @@ export const nodeTunnelReconnectPath = (node: string, peer: string) => `/nodes/$
 /** 다시 연결 진행. operation = 'op-' + opId */
 export const tunnelReconnect = (opId: string, signal?: AbortSignal) => api.get<D.DTunnelReconnect>(`/tunnel-reconnects/${enc(`op-${opId}`)}`, signal);
 export const networks = async (t: string, signal?: AbortSignal) =>
-  page(await api.get<D.ListPage<D.DResourceEntry>>(`/t/${enc(t)}/networks`, signal), (e): V.NetworkView => ({ key: e.key, name: e.network!.name, kind: e.network!.kind, cidr: e.network!.cidr, nodes: arr(e.network!.nodes), revision: e.network!.revision, dns: e.network!.dns && { ...e.network!.dns, zone: e.network!.dns.zone.replace(/\.$/, ''), upstreams: e.network!.dns.upstreams ?? undefined }, members: arr(e.network!.members).map((mb) => ({ node: mb.node, cidr: mb.cidr, draining: mb.draining, resolver: mb.resolver, dns: mb.dns && { state: mb.dns.state, ready: mb.dns.ready, resolvers: arr(mb.dns.resolvers) }, phase: mb.change && mb.change.phase !== 'committed' && mb.change.phase !== 'cancelled' ? mb.change.phase : undefined })), toggles: arr(e.network!.toggles), apps: e.network!.apps, standalones: e.network!.standalones }));
+  page(await api.get<D.ListPage<D.DResourceEntry>>(`/t/${enc(t)}/networks`, signal), (e): V.NetworkView => ({ key: e.key, name: e.network!.name, kind: e.network!.kind, cidr: e.network!.cidr, nodes: arr(e.network!.nodes), revision: e.network!.revision, dns: e.network!.dns && { ...e.network!.dns, zone: e.network!.dns.zone.replace(/\.$/, ''), upstreams: e.network!.dns.upstreams ?? undefined }, members: arr(e.network!.members).map((mb) => ({ node: mb.node, cidr: mb.cidr, draining: mb.draining, resolver: mb.resolver, dns: mb.dns && { state: mb.dns.state, ready: mb.dns.ready, resolvers: arr(mb.dns.resolvers) }, ...(mb.packetQueue ? { packetQueue: mb.packetQueue } : {}), phase: mb.change && mb.change.phase !== 'committed' && mb.change.phase !== 'cancelled' ? mb.change.phase : undefined })), toggles: arr(e.network!.toggles), apps: e.network!.apps, standalones: e.network!.standalones, ...(e.network!.packetQueue ? { packetQueue: e.network!.packetQueue } : {}) }));
 export const networkPath = (t: string, name: string) => `/t/${enc(t)}/networks/${enc(name)}`;
 export const networkChange = async (t: string, name: string, signal?: AbortSignal) => {
   const d = await api.get<D.DNetworkChange>(`${networkPath(t, name)}/change`, signal);
@@ -686,26 +758,28 @@ export interface VaultScope {
 export const tenantVault = (t: string): VaultScope => ({ base: `/t/${enc(t)}/vault`, root: t, cluster: false });
 export const CLUSTER_VAULT: VaultScope = { base: '/vault', root: 'cluster', cluster: true };
 export const vault = (t: string, signal?: AbortSignal, after = '') => vaultList(tenantVault(t), signal, after);
+/** 보관함 목록 행 하나 */
+export const toSecretView = (v: D.DVault): V.SecretView => ({
+  realm: v.realm,
+  path: v.path,
+  kind: v.kind,
+  profile: v.profile,
+  keys: arr(v.keys),
+  group: v.group,
+  revision: v.revision,
+  id: v.id ?? '',
+  parent: v.parent ?? '',
+  status: v.status ?? 'active',
+  acl: { users: arr(v.acl?.users), services: arr(v.acl?.services), denyUsers: arr(v.acl?.denyUsers), denyServices: arr(v.acl?.denyServices) },
+  protected: !!v.protected,
+  pendingWrite: v.pendingWrite || undefined,
+  maxApprovalAge: v.maxApprovalAge || undefined,
+});
 /** 보관함 목록. 클러스터 보관함은 initialized(false면 아직 없음)와 root(최상위 묶음 ID)가 붙는다. 최상위 묶음 행은 parent가 "" */
 export const vaultList = async (scope: VaultScope, signal?: AbortSignal, after = '') => {
   const r = await api.get<D.ListPage<D.DVault> & { initialized?: boolean; root?: string }>(`${scope.base}${after ? `?after=${enc(after)}` : ''}`, signal);
   return {
-    ...page(r, (v): V.SecretView => ({
-      realm: v.realm,
-      path: v.path,
-      kind: v.kind,
-      profile: v.profile,
-      keys: arr(v.keys),
-      group: v.group,
-      revision: v.revision,
-      id: v.id ?? '',
-      parent: v.parent ?? '',
-      status: v.status ?? 'active',
-      acl: { users: arr(v.acl?.users), services: arr(v.acl?.services), denyUsers: arr(v.acl?.denyUsers), denyServices: arr(v.acl?.denyServices) },
-      protected: !!v.protected,
-      pendingWrite: v.pendingWrite || undefined,
-      maxApprovalAge: v.maxApprovalAge || undefined,
-    })),
+    ...page(r, toSecretView),
     initialized: r.initialized,
     root: r.root || undefined,
   };
@@ -714,7 +788,23 @@ export const vaultList = async (scope: VaultScope, signal?: AbortSignal, after =
 export const vaultUsages = async (scope: VaultScope, id: string, signal?: AbortSignal): Promise<V.VaultUsage[]> =>
   arr((await api.get<{ items: D.DVaultUsage[] | null }>(`${scope.base}/usages${q({ id })}`, signal)).items).map((u) => ({ ...u, secrets: arr(u.secrets), standalone: u.standalone || undefined }));
 export const lifecyclePath = (t: string, name?: string) => `/t/${enc(t)}/lifecycles${name ? `/${enc(name)}` : ''}`;
-const toLifecycle = (l: D.DLifecycle): V.LifecycleView => ({ ...l, versions: arr(l.versions).map((v) => ({ ...v, modules: arr(v.modules) })) });
+/** 36-ui-90-91 저장 때와 같은 검사(문법 · import 없음 · default export). 웹이 직접 돌린다 */
+export const lifecycleCheck = (t: string, source: string) =>
+  api.post<{ ok: boolean; diagnostics: { line: number; column: number; message: string }[] | null }>(`/t/${enc(t)}/lifecycles/check`, { source });
+export type LifecyclePhase = 'startup' | 'readiness' | 'liveness' | 'shutdown';
+export interface LifecycleTrialResult {
+  status: 'pass' | 'fail' | 'unknown';
+  reason?: string;
+  node?: string;
+  instance?: string;
+  durationMS: number;
+  console: string;
+  consoleTruncated?: boolean;
+}
+/** 저장 전 시험 실행(lifecycle-trial): 실행 중 Task 하나에 한 번 돌리고 결과만 받는다. 기록하지 않고 결과에 따른 동작도 없다 */
+export const lifecycleTrial = (t: string, body: { source: string; app: string; service: string; instance?: string; phase: LifecyclePhase; parameters?: Record<string, string> }) =>
+  api.post<LifecycleTrialResult>(`/t/${enc(t)}/lifecycles/trial`, body);
+const toLifecycle = (l: D.DLifecycle): V.LifecycleView => ({ ...l, versions: arr(l.versions) });
 /** 상태 검사 스크립트(이름별로 묶인 버전)와 정책 요약 */
 export const lifecycleScripts = async (t: string, signal?: AbortSignal) => {
   const r = await api.get<D.DLifecycleScripts>(`/t/${enc(t)}/lifecycle-scripts`, signal);
@@ -724,22 +814,15 @@ export const lifecycleDetail = async (t: string, name: string, revision: number 
   const d = await api.get<D.DLifecycleDetail>(`${lifecyclePath(t, name)}${revision ? `?revision=${revision}` : ''}`, signal);
   return { ...d, script: toLifecycle(d.script), usedBy: d.usedBy ?? undefined };
 };
-export const lifecyclePolicy = async (t: string, signal?: AbortSignal) => {
+export type LifecyclePolicyView = Omit<D.DLifecyclePolicy, 'execution'> & { execution: Omit<D.DLifecyclePolicy['execution'], 'capabilities'> & { capabilities: string[] } };
+export const lifecyclePolicy = async (t: string, signal?: AbortSignal): Promise<{ configured: boolean; policy: LifecyclePolicyView }> => {
   const r = await api.get<{ configured: boolean; policy: D.DLifecyclePolicy }>(`/t/${enc(t)}/lifecycle-policy`, signal);
   const p = r.policy;
-  return {
-    configured: r.configured,
-    policy: {
-      ...p,
-      build: { ...p.build, nodes: arr(p.build.nodes), targets: arr(p.build.targets) },
-      execution: { ...p.execution, capabilities: arr(p.execution.capabilities) },
-      resolver: { ...p.resolver, allowPackages: arr(p.resolver.allowPackages), denyPackages: arr(p.resolver.denyPackages), modules: arr(p.resolver.modules) },
-    },
-  };
+  return { configured: r.configured, policy: { ...p, execution: { ...p.execution, capabilities: arr(p.execution.capabilities) } } };
 };
-export const registries = async (t: string, signal?: AbortSignal) =>
-  page(await api.get<D.ListPage<D.DRegistry>>(`/t/${enc(t)}/registries`, signal), (r): V.RegistryView => ({
+const toRegistry = (r: D.DRegistry): V.RegistryView => ({
     id: r.id,
+    tenants: r.tenants,
     name: r.name,
     endpoint: r.endpoint,
     repositories: r.repositories,
@@ -756,17 +839,44 @@ export const registries = async (t: string, signal?: AbortSignal) =>
     observedAt: r.observedAt,
     limits: r.limits,
     maintenance: r.maintenance,
-    ingress: r.ingress ?? undefined,
-    ingressRevision: r.ingressRevision,
     ingressDefaults: r.ingressDefaults,
-    ingressProblem: r.ingressProblem,
-  }));
-export const registryPath = (t: string, id: string) => `/t/${enc(t)}/registries/${enc(id)}`;
-/** UI-80I 카드의 실시간 부분(route·오류·테넌트 한도·게이트웨이) */
-export const registryIngress = async (t: string, id: string, signal?: AbortSignal): Promise<D.DRegistryIngressLive> => {
-  const r = await api.get<D.DRegistryIngressLive>(`${registryPath(t, id)}/ingress`, signal);
-  return { ...r, errors: r.errors ?? [], route: r.route ? { ...r.route, listeners: r.route.listeners ?? [] } : null, limits: r.limits ?? null };
+    cluster: r.cluster || undefined,
+    disabled: r.disabled || undefined,
+  });
+/** 테넌트 저장소 목록. 클러스터 저장소(cluster) 행이 먼저 온다. sourcesRevision = PATCH registry-sources의 expected */
+export const registries = async (t: string, signal?: AbortSignal) => {
+  const r = await api.get<D.ListPage<D.DRegistry> & { sourcesRevision?: number }>(`/t/${enc(t)}/registries`, signal);
+  return { ...page(r, toRegistry), sourcesRevision: r.sourcesRevision ?? 0 };
 };
+/** 클러스터 내장 저장소 (시스템 관리자, #1146/#1148) */
+export const clusterRegistries = async (signal?: AbortSignal) => page(await api.get<D.ListPage<D.DRegistry>>('/cluster/registries', signal), toRegistry);
+export const clusterRegistryPath = (id: string) => `/cluster/registries/${enc(id)}`;
+/** 노드별 이미지 합치기(05-section image-merge, #1198). on은 켠 노드 이름(정렬), revision은 set-image-merge의 Expected */
+export const imageMerge = async (signal?: AbortSignal) => {
+  const r = await api.get<{ revision: number; on: string[] | null }>('/image-merge', signal);
+  return { revision: r.revision, on: arr(r.on) };
+};
+/** 클러스터 이미지 저장소 blob(05-section cluster-images, #1231). digest 순 500개씩, next를 after로 */
+export interface ClusterImageBlob {
+  digest: string;
+  size: number;
+  refs: number;
+  /** 참조가 0이 된 때(Unix ms) */
+  unreferenced?: number;
+  /** 폐기 예정(Unix ms) */
+  discardAt?: number;
+}
+export const clusterImages = async (node: string, after?: string, signal?: AbortSignal) => {
+  const r = await api.get<{ node: string; code: string; merging: boolean; items: ClusterImageBlob[] | null; next?: string; count: number; unreferenced: number; storedBytes: number; savedBytes: number; reservedBytes: number }>(`/cluster/images${q({ node, after: after || undefined })}`, signal);
+  return { ...r, items: arr(r.items), next: r.next || undefined };
+};
+/** 즉시 폐기(op 아님): 참조 0인 blob을 유예 없이 지운다. digests를 비우면 폐기 대기 전부 */
+export const discardClusterImages = (node: string, digests?: string[]) => api.post<{ node: string; blobs: number; bytes: number }>('/cluster/images/discard', { node, ...(digests?.length ? { digests } : {}) });
+export const imageMergePath = (node: string) => `/nodes/${enc(node)}/image-merge`;
+export const clusterRegistryVolume = (id: string, signal?: AbortSignal) => api.get<D.DClusterRegistryVolume>(`${clusterRegistryPath(id)}/volume`, signal);
+/** 테넌트가 클러스터 저장소를 끄고 켠다. ref = builtin/<id> 또는 external/<id> */
+export const registrySourcesPath = (t: string) => `/t/${enc(t)}/registry-sources`;
+export const registryPath = (t: string, id: string) => `/t/${enc(t)}/registries/${enc(id)}`;
 export const imageTrustPath = (t: string) => `/t/${enc(t)}/image-trust`;
 export const imageTrust = async (t: string, signal?: AbortSignal) => {
   const r = await api.get<D.DImageTrust>(imageTrustPath(t), signal);
@@ -792,7 +902,7 @@ export const images = async (t: string, signal?: AbortSignal) => page(await api.
 
 // ── 작업 기록 ──
 const toApproval = (a: D.DGroupApproval): V.GroupApproval => ({ realm: a.realm, group: a.group, services: arr(a.services), state: a.state });
-export const toOp = (o: D.DOp): V.OpView => ({ ...o, target: o.target ?? '', approvals: o.approvals ? o.approvals.map(toApproval) : undefined });
+export const toOp = (o: D.DOp): V.OpView => ({ ...o, errorCode: o.refusal || o.errorCode, target: o.target ?? '', approvals: o.approvals ? o.approvals.map(toApproval) : undefined });
 
 // ── 묶음 승인 (UI-72) ──
 const unixIso = (t?: number) => (t ? new Date(t * 1000).toISOString() : undefined);
@@ -826,10 +936,14 @@ export const buildApprovePath = (t: string, opId: string) => `/t/${enc(t)}/build
 export const cdApprovalsPath = (t: string, app: string) => `/t/${enc(t)}/apps/${enc(app)}/cd/approvals`;
 /** 자동 배포 상태(UI-40~43, 데몬 #83). CD 앱이 아니면 404 not-cd */
 export const cdPath = (t: string, app: string) => `/t/${enc(t)}/apps/${enc(app)}/cd`;
-export const appCd = async (t: string, app: string, signal?: AbortSignal) => {
-  const r = await api.get<{ app: string; deployment: string; cd: D.DCdState }>(cdPath(t, app), signal);
+/** 영구 단독 컨테이너의 자동 배포(web-api 35, #1160). 앱 CD와 같은 동작이고 정책·override·local은 없다 */
+export const standaloneCdPath = (t: string, name: string) => `/t/${enc(t)}/standalone/${enc(name)}/cd`;
+/** base = cdPath 또는 standaloneCdPath */
+export const cdStateAt = async (base: string, signal?: AbortSignal) => {
+  const r = await api.get<{ cd: D.DCdState }>(base, signal);
   return { ...r.cd, overridePaths: arr(r.cd.overridePaths).map((p) => arr(p)) };
 };
+export const appCd = (t: string, app: string, signal?: AbortSignal) => cdStateAt(cdPath(t, app), signal);
 const pathQ = (path: string[]) => path.map((x) => `path=${encodeURIComponent(x)}`).join('&');
 /** 연결하기 전 Git 읽기 확인. 노드가 한 번 읽고 아무것도 바꾸지 않는다. */
 export interface CdProbe {
@@ -839,12 +953,14 @@ export interface CdProbe {
 }
 export const cdProbe = (t: string, app: string, b: { repository: string; branch: string; path: string; credential?: string }) => api.post<CdProbe>(`${cdPath(t, app)}/probe`, b);
 /** 후보·실행 이력(최신 순) */
-export const cdHistory = async (t: string, app: string, signal?: AbortSignal) => page(await api.get<D.ListPage<D.DCdHistory>>(`${cdPath(t, app)}/history`, signal), (x) => x);
+export const cdHistoryAt = async (base: string, signal?: AbortSignal) => page(await api.get<D.ListPage<D.DCdHistory>>(`${base}/history`, signal), (x) => x);
+export const cdHistory = (t: string, app: string, signal?: AbortSignal) => cdHistoryAt(cdPath(t, app), signal);
 /** 필드의 Git 값·지금 값. 비밀값은 secrets에 selector만 */
 export const cdValues = (t: string, app: string, path: string[], signal?: AbortSignal) => api.get<D.DCdValues>(`${cdPath(t, app)}/values?${pathQ(path)}`, signal);
 /** 실행 중 → 후보 변경점 */
-export const cdChanges = async (t: string, app: string, signal?: AbortSignal) => {
-  const r = await api.get<D.DCdChanges>(`${cdPath(t, app)}/changes`, signal);
+export const cdChanges = (t: string, app: string, signal?: AbortSignal) => cdChangesAt(cdPath(t, app), signal);
+export const cdChangesAt = async (base: string, signal?: AbortSignal) => {
+  const r = await api.get<D.DCdChanges>(`${base}/changes`, signal);
   return { ...r, services: arr(r.services).map((x) => ({ ...x, fields: arr(x.fields) })), added: arr(r.added), removed: arr(r.removed) };
 };
 export const cdField = (t: string, app: string, path: string[], signal?: AbortSignal) =>
@@ -855,9 +971,17 @@ export const cdLocal = async (t: string, app: string, signal?: AbortSignal) => {
   const r = await api.get<D.DCdLocal>(`${cdPath(t, app)}/local`, signal);
   return { ...r, services: arr(r.services), gitServices: arr(r.gitServices), conflicts: arr(r.conflicts) };
 };
-export const cdApprovers = async (t: string, app: string, signal?: AbortSignal) => arr((await api.get<{ app: string; approvers: string[] | null }>(`${cdPath(t, app)}/approvers`, signal)).approvers);
+export const cdApproversAt = async (base: string, signal?: AbortSignal) => arr((await api.get<{ approvers: string[] | null }>(`${base}/approvers`, signal)).approvers);
+export const cdApprovers = (t: string, app: string, signal?: AbortSignal) => cdApproversAt(cdPath(t, app), signal);
 export const cdApprovals = async (t: string, app: string, candidate: string, signal?: AbortSignal) =>
   arr((await api.get<{ app: string; approvals: D.DGroupApproval[] | null }>(`${cdApprovalsPath(t, app)}${q({ candidate })}`, signal)).approvals).map(toApproval);
+/** 앱·단독 컨테이너 '기록' 탭(web-api 04 #1137): 누가 하든 그 대상에 한 일, 최신순. base = /t/{t}/apps/{app} 또는 /t/{t}/standalone/{name} */
+export const historyOps = async (base: string, cursor?: string, signal?: AbortSignal) => {
+  const r = await api.get<{ items: D.DHistoryOp[] | null; next?: string }>(`${base}/ops${q({ limit: 50, cursor })}`, signal);
+  return { items: arr(r.items), next: r.next || undefined };
+};
+export const appBasePath = (t: string, app: string) => `/t/${enc(t)}/apps/${enc(app)}`;
+export const standaloneBasePath = (t: string, name: string) => `/t/${enc(t)}/standalone/${enc(name)}`;
 export async function opsList(state?: string, signal?: AbortSignal, children = false): Promise<V.OpView[]> {
   const r = await api.get<D.ListPage<D.DOp> | { items: D.DOp[] }>(`/ops${q({ state, children: children ? 1 : undefined })}`, signal);
   return arr(r.items).map(toOp);
@@ -882,6 +1006,10 @@ export async function notifications(signal?: AbortSignal, unreadOnly = false, li
 }
 export const markNotificationRead = (id: string) => api.post<null>(`/notifications/${enc(id)}/read`);
 export const markAllNotificationsRead = () => api.post<null>('/notifications/read-all');
+/** 알림을 바로 지운다(확인 여부 무관). 원본은 바뀌지 않는다 */
+export const deleteNotification = (id: string) => api.del<null>(`/notifications/${enc(id)}`);
+/** 확인한 알림을 모두 지운다 */
+export const deleteReadNotifications = () => api.post<{ deleted: number }>('/notifications/delete-read');
 export const notifyPrefs = (signal?: AbortSignal) => api.get<{ prefs: D.DNotifyPrefs; kinds?: string[] }>('/notify-prefs', signal);
 export const putNotifyPrefs = (prefs: D.DNotifyPrefs) => api.put<{ prefs: D.DNotifyPrefs }>('/notify-prefs', { prefs });
 
@@ -1128,7 +1256,8 @@ export const pruneResults = async (t: string, opId: string, after?: string, sign
 };
 
 // ── 외부 저장소 (UI-83, sfcd 실제 계약 #232) ──
-export const externalRegistryPath = (t: string, id?: string) => `/t/${enc(t)}/external-registries${id ? `/${enc(id)}` : ''}`;
+/** t ''는 클러스터 외부 저장소(/cluster/external-registries, 시스템 관리자, #1198). 본문·응답은 테넌트 경로와 같다 */
+export const externalRegistryPath = (t: string, id?: string) => `${t ? `/t/${enc(t)}` : '/cluster'}/external-registries${id ? `/${enc(id)}` : ''}`;
 /** 목록은 한 번에 다 온다(데몬이 끝까지 읽음) */
 export const externalRegistries = async (t: string, signal?: AbortSignal) => {
   const p = await api.get<D.ListPage<D.DExternalRegistry>>(externalRegistryPath(t), signal);
@@ -1357,6 +1486,10 @@ export type AutomationView = {
   userId?: string;
   publicKey?: string;
   fingerprint?: string;
+  /** 빌리기 키(#1139): 웹은 이 키로만 공급자 계정 키를 빌린다. add-credential의 Operations에 borrowOperations를 그대로 넣어 등록한다 */
+  borrowPublicKey?: string;
+  borrowFingerprint?: string;
+  borrowOperations?: string[];
   createdBy?: string;
   createdAt?: string;
   lastCheck?: { at: string; ok: boolean; user?: string; error?: string; reason?: string };
@@ -1367,13 +1500,21 @@ export const putAutomation = (username: string, rotate?: boolean) => api.put<Aut
 export const checkAutomation = () => api.post<AutomationCheck>('/system/automation/check', {});
 export const deleteAutomation = () => api.del<void>('/system/automation');
 /** 공개키 로그인 수단을 더하는 add-credential 페이로드(관리자가 다른 계정에 더하므로 증명 없음). 이미 같은 키가 있으면 undefined */
-export function withAutomationKey(u: D.DUserRecord, publicKey: string) {
+export function withAutomationKey(u: D.DUserRecord, publicKey: string, opt: { base?: string; operations?: string[]; taken?: string[] } = {}) {
   const creds = arr(u.credentials);
-  if (creds.some((c) => c.publicKey?.toLowerCase() === publicKey.toLowerCase())) return undefined;
-  const ids = new Set(creds.map((c) => c.id));
-  let id = 'web-auto';
-  for (let n = 2; ids.has(id); n++) id = `web-auto-${n}`;
-  return { id, payload: { User: u.id, Credential: { ID: id, Method: 'private-key', PublicKey: hexBytes(publicKey) } } };
+  if (!publicKey || creds.some((c) => c.publicKey?.toLowerCase() === publicKey.toLowerCase())) return undefined;
+  const ids = new Set([...creds.map((c) => c.id), ...(opt.taken ?? [])]);
+  const base = opt.base ?? 'web-auto';
+  let id = base;
+  for (let n = 2; ids.has(id); n++) id = `${base}-${n}`;
+  // sfcd access.CredentialAddition: Operations는 Credential 밖, payload 맨 위에 둔다
+  return { id, payload: { User: u.id, Credential: { ID: id, Method: 'private-key', PublicKey: hexBytes(publicKey) }, ...(opt.operations?.length ? { Operations: opt.operations } : {}) } };
+}
+/** 자동 작업 계정에 등록할 키들: 보통 키와 빌리기 키(Operations 포함). 이미 있는 키는 뺀다 */
+export function automationKeyAdds(u: D.DUserRecord, v: AutomationView) {
+  const main = withAutomationKey(u, v.publicKey ?? '');
+  const borrow = withAutomationKey(u, v.borrowPublicKey ?? '', { base: 'web-borrow', operations: v.borrowOperations, taken: main ? [main.id] : [] });
+  return [main && { ...main, fingerprint: v.fingerprint, borrow: false }, borrow && { ...borrow, fingerprint: v.borrowFingerprint, borrow: true }].filter((x): x is NonNullable<typeof x> => !!x);
 }
 
 // ── 노드 고급 동작. 계획을 읽고 그 plan을 그대로 보낸다(바뀌면 409 plan-changed) ──
@@ -1497,3 +1638,14 @@ export const networkDnsNames = (t: string, name: string, signal?: AbortSignal) =
 
 /** 테넌트 하나 (GET /tenants/{t}): 실시간 반영이 바뀐 테넌트만 다시 읽을 때 */
 export const tenantOne = (t: string, signal?: AbortSignal) => api.get<V.TenantAccess>(`/tenants/${enc(t)}`, signal);
+
+// ── 승인 대기 (docs/reference/web-api/62-approvals.md) ──
+/** 클러스터 범위면 tenant 없이(시스템 관리자: 클러스터 + 모든 테넌트), 테넌트 범위면 그 테넌트 것만 */
+export async function approvalsList(tenant: string | undefined, states: string[] = ['pending'], signal?: AbortSignal): Promise<{ items: Approval[]; asOf: string }> {
+  const qs = states.map((s) => `state=${enc(s)}`).join('&');
+  const path = tenant ? `/t/${enc(tenant)}/approvals` : '/approvals';
+  const r = await api.get<{ items: Approval[] | null; asOf: string }>(`${path}${qs ? `?${qs}` : ''}`, signal);
+  return { items: arr(r.items).map((a) => ({ ...a, deciders: arr(a.deciders), waiting: a.waiting ?? undefined, groups: a.groups ?? undefined })), asOf: r.asOf };
+}
+export const approveApproval = (a: Pick<Approval, 'kind' | 'id'>, body: ReturnType<typeof decideBody>) => api.post<unknown>(decidePath(a, 'approve'), body);
+export const denyApproval = (a: Pick<Approval, 'kind' | 'id'>, body: ReturnType<typeof denyBody>) => api.post<unknown>(decidePath(a, 'deny'), body);

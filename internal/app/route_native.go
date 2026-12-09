@@ -22,7 +22,7 @@ import (
 )
 
 func (r *Runtime) saveRouteCore(record *routeOwnerRecord, ref services.ReferenceConsumer, core services.RouteRuntime) error {
-	if r.reports == nil || r.routeStoreFailed {
+	if r.reports == nil || r.routes.storeFailed {
 		return errors.New("original route owner store requires reopening")
 	}
 	raw, err := core.Encode()
@@ -54,7 +54,7 @@ func (r *Runtime) currentRouteNativePermit(ctx context.Context, ref services.Ref
 	return nil
 }
 
-// The caller holds routeMu. The shared dispatch marker has already been read
+// The caller holds routes.mu. The shared dispatch marker has already been read
 // through latest quorum; no native operation is inferred from that marker.
 func (r *Runtime) advanceRouteOwner(ctx context.Context, view cluster.View, projection control.ResourceProjection, work control.RouteWork, record routeOwnerRecord) error {
 	ref := work.Reference
@@ -235,10 +235,10 @@ func (r *Runtime) advanceRouteOwner(ctx context.Context, view cluster.View, proj
 }
 
 func (r *Runtime) nativeRouteDriver() *network.TunnelDriver {
-	if r.routeDriver == nil {
-		r.routeDriver = &network.TunnelDriver{Owner: r.owner}
+	if r.routes.driver == nil {
+		r.routes.driver = &network.TunnelDriver{Owner: r.owner}
 	}
-	return r.routeDriver
+	return r.routes.driver
 }
 
 type routeNativeInspector interface {
@@ -298,7 +298,7 @@ func (r *Runtime) runRouteDriver(ctx context.Context, ref services.ReferenceCons
 			return errors.New("route packet closure must be durable before native removal")
 		}
 	}
-	if r.reports == nil || r.routeStoreFailed || r.Identity == nil || r.Identity.Public != ref.Local.Owner || driver == nil {
+	if r.reports == nil || r.routes.storeFailed || r.Identity == nil || r.Identity.Public != ref.Local.Owner || driver == nil {
 		return errors.New("route native owner/store is unavailable")
 	}
 	if operation.Target.Spec != hex.EncodeToString(ref.DesiredHash[:]) || operation.Target.Generation != ref.Generation || record.BridgeReturned || ref.Dispatch == nil || !sameRouteDispatch(*ref.Dispatch, record.Dispatch) || record.Report != nil {

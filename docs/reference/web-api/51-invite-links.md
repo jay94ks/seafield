@@ -71,7 +71,7 @@
  "clusterId":"<hex 32바이트>","expiresAt":"2026-11-27T08:10:00Z"}
 ```
 
-`expiresAt`은 이 세션(`ticket`)이 끝나는 때다. 초대가 아닌 토큰은 이 엔드포인트에서 쓰지 않는다.
+`expiresAt`은 이 세션(`ticket`)이 끝나는 때다. 계정의 첫 키면 복구 카드 `card`가 더 붙는다([복구 카드](65-recovery-cards.md)). 화면은 카드를 저장하게 한 뒤 `finish`를 보낸다. 초대가 아닌 토큰은 이 엔드포인트에서 쓰지 않는다.
 
 ### `POST /login/invite/finish`
 

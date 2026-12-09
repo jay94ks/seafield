@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,12 +32,7 @@ func TestRealOfflineJoinKeepsOriginalIntentAndCannotInit(t *testing.T) {
 	defer clear(target.Private)
 	vacant := func() string {
 		t.Helper()
-		p, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := p.LocalAddr().String()
-		_ = p.Close()
+		a := sfcptest.Port(t)
 		return a
 	}
 	genesis := config.Peer{ID: "source", Key: source.Actor(), Endpoint: vacant(), Voter: true}

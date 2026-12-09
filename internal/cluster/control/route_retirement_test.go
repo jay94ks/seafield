@@ -233,7 +233,7 @@ func TestRouteRetirementRejectsPartialProofCASAndUnrelatedPatchButAllowsRevokedS
 	if !f.p.AdmitAppPatch(f.s, command, []string{ResourcesKey, ResourcesKey + "/part/0"}) || f.p.AdmitAppPatch(f.s, command, []string{ResourcesKey, VaultKey}) || f.p.AdmitAppPatch(f.s, command, []string{tenancy.ManagedNetworkSourcePrefix + "bridge/other/lan/node-b"}) {
 		t.Fatal("retirement patch scope escaped Resources checkpoint")
 	}
-	for _, mutate := range []func(*RouteRetirementReport){
+	for i, mutate := range []func(*RouteRetirementReport){
 		func(r *RouteRetirementReport) { r.ResourcesRevision++ },
 		func(r *RouteRetirementReport) { r.Dispatch.Journal[0]++ },
 		func(r *RouteRetirementReport) { r.Close.Lifetime.Token++ },
@@ -253,7 +253,11 @@ func TestRouteRetirementRejectsPartialProofCASAndUnrelatedPatchButAllowsRevokedS
 		bad.Route.Signature = ed25519.Sign(keys[bad.Reporter], tenancy.RouteClosureBytes(bad.Route))
 		bad.Signature = ed25519.Sign(keys[bad.Reporter], RouteRetirementReportBytes(bad))
 		beforeApps, beforeResources := f.s.Object(AppsKey), f.s.Object(ResourcesKey)
-		applyRouteRetirement(t, f, bad, state.ConditionFailed)
+		want := state.NotMet // the report does not match what it closes
+		if i == 0 {
+			want = state.ConditionFailed // the resources moved: a race
+		}
+		applyRouteRetirement(t, f, bad, want)
 		if f.s.Object(AppsKey) != beforeApps || f.s.Object(ResourcesKey) != beforeResources {
 			t.Fatal("failed proof or CAS published half the closure")
 		}

@@ -248,3 +248,69 @@ func TestFakeIdleDisconnectKeepsSession(t *testing.T) {
 		t.Fatalf("stale ticket login: %d %v", code, out)
 	}
 }
+
+// image-tags stage 5: tasks and the task detail carry the image digest state.
+func TestFakeTaskImageFreshness(t *testing.T) {
+	f, fake := newFakeFixture(t)
+	_, out := f.do("POST", "/api/v1/auth/credential/challenge", map[string]any{"username": "alice", "method": "password"})
+	f.do("POST", "/api/v1/auth/credential/login", map[string]any{"ticketId": out["ticketId"], "secret": "alice"})
+	_, out = f.do("GET", "/api/v1/t/shop/apps", nil)
+	app := out["items"].([]any)[0].(map[string]any)["app"].(string)
+	fake.SetTaskImage("shop", app, sfc.ImageFreshness{ImageDigest: "r/web@sha256:aa", ImageLatest: "r/web@sha256:bb", ImageUpdate: true})
+	code, out := f.do("GET", "/api/v1/t/shop/apps/"+app+"/tasks", nil)
+	items, _ := out["items"].([]any)
+	if code != 200 || len(items) == 0 {
+		t.Fatalf("tasks: %d %v", code, out)
+	}
+	task := items[0].(map[string]any)
+	if task["imageDigest"] != "r/web@sha256:aa" || task["imageLatest"] != "r/web@sha256:bb" || task["imageUpdate"] != true || task["imageSource"] != nil {
+		t.Fatalf("task: %v", task)
+	}
+	code, out = f.do("GET", "/api/v1/t/shop/apps/"+app+"/task?service="+task["service"].(string)+"&instance="+task["instance"].(string), nil)
+	if code != 200 || out["imageDigest"] != "r/web@sha256:aa" || out["imageUpdate"] != true {
+		t.Fatalf("detail: %d %v", code, out)
+	}
+}
+
+// image-tags stage 5: a finished deploy job shows the services its tag
+// moves recreated, read from sfcd's app-operation.
+func TestFakeDeployTagMoved(t *testing.T) {
+	f, fake := newFakeFixture(t)
+	_, out := f.do("POST", "/api/v1/auth/credential/challenge", map[string]any{"username": "alice", "method": "password"})
+	f.do("POST", "/api/v1/auth/credential/login", map[string]any{"ticketId": out["ticketId"], "secret": "alice"})
+	_, out = f.do("GET", "/api/v1/t/shop/apps", nil)
+	app := out["items"].([]any)[0].(map[string]any)["app"].(string)
+	_, out = f.do("GET", "/api/v1/t/shop/apps/"+app+"/source", nil)
+	doc := out["yaml"].(string)
+
+	if code, out := f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": opA, "yaml": doc}); code != 200 {
+		t.Fatalf("deploy: %d %v", code, out)
+	}
+	if _, out := f.do("GET", "/api/v1/ops/"+opA, nil); out["op"].(map[string]any)["tagMoved"] != nil {
+		t.Fatalf("no moves: %v", out)
+	}
+
+	fake.SetNextTagMoved([]sfc.TagMove{
+		{Service: "web", From: "registry.example/web@sha256:aa", To: "registry.example/web@sha256:bb"},
+		{Service: "web/2", From: "registry.example/web@sha256:aa", To: "registry.example/web@sha256:bb", Refused: "ROLLING_DEPENDENCY_CONFLICT"},
+	})
+	if code, out := f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": opB, "yaml": doc}); code != 200 {
+		t.Fatalf("deploy again: %d %v", code, out)
+	}
+	_, out = f.do("GET", "/api/v1/ops/"+opB, nil)
+	moved, _ := out["op"].(map[string]any)["tagMoved"].([]any)
+	if len(moved) != 2 {
+		t.Fatalf("moves: %v", out)
+	}
+	m0, m1 := moved[0].(map[string]any), moved[1].(map[string]any)
+	if m0["service"] != "web" || m0["to"] != "registry.example/web@sha256:bb" || m0["refused"] != nil || m1["service"] != "web/2" || m1["refused"] != "ROLLING_DEPENDENCY_CONFLICT" {
+		t.Fatalf("moves: %v", moved)
+	}
+	// the op list stays the web's own record
+	_, out = f.do("GET", "/api/v1/ops", nil)
+	for _, it := range out["items"].([]any) {
+		if it.(map[string]any)["tagMoved"] != nil {
+			t.Fatalf("list carries moves: %v", it)
+		}
+	}
+}

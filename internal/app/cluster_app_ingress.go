@@ -4,38 +4,32 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"strconv"
+	"fmt"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster"
-	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/ingress"
-	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
 
-// clusterAppIngressPrefix keys a cluster app's routes in the ingress manager.
-// They come from the cluster setting (control.ClusterAppRouteRecord), not from
-// the app projection, so the app ingress loops leave these keys alone.
+// clusterAppIngressPrefix keys a cluster app's backend pool in the ingress
+// manager. It follows the app's fixed address, not the app projection, so the
+// app ingress loops leave these keys alone.
 const clusterAppIngressPrefix = "cluster-app-ingress/"
 
 func clusterAppIngressKey(key string) bool { return strings.HasPrefix(key, clusterAppIngressPrefix) }
 
-// reconcileClusterAppIngress serves each cluster app route record on the server
-// it names (devel/design/cluster-apps.md 3.2). One record revision is one
-// ingress generation: a changed or removed record drains the old listeners
-// first, then the new ones start. The backend is the app's fixed
-// address on the server that runs it (tenancy Networks.ClusterAppAddress).
+// reconcileClusterAppIngress keeps each routable cluster app's backend pool
+// on every ingress server: the ingress tree routes requests to it (a
+// cluster-app target) and its Placement says which gateways serve it
+// (devel/design/ingress-mappable-slots.md). The backend is the app's fixed
+// address on the server that runs it (tenancy Networks.ClusterAppAddress);
+// a moved app updates the pool in place.
 func (r *Runtime) reconcileClusterAppIngress(ctx context.Context, v cluster.View) error {
 	if r.ingress == nil || r.installation == nil {
 		return nil
-	}
-	book, err := r.controlPolicy.IngressManagement(v.State)
-	if err != nil {
-		return err
 	}
 	resources, err := r.controlPolicy.Resources(v.State)
 	if err != nil {
@@ -43,64 +37,57 @@ func (r *Runtime) reconcileClusterAppIngress(ctx context.Context, v cluster.View
 	}
 	networks := resources.Networks
 	users := r.controlPolicy.SystemNetworkUsers(v.State, networks)
-	self := r.installation.record.Root.Self.ID
 	var failed error
 	for _, app := range deployment.ClusterAppRoutable {
-		rec, on := book.ClusterAppRoute(app)
-		if on && rec.Ingress.Node == self {
-			// A route file names no listeners: serve on the route
-			// gateways' shared listeners of that node.
-			gateways, _ := book.NodeGateways(rec.Ingress.Node)
-			if rec.Ingress, err = deployment.GatewayListeners(rec.Ingress, gateways.Configuration); err != nil {
-				failed = errors.Join(failed, err)
-				continue
-			}
-		}
 		var backend *deployment.ClusterAppBackend
 		if node, addr, found := networks.ClusterAppAddress(app, users); found {
 			backend = &deployment.ClusterAppBackend{Node: node, Address: addr}
 		}
-		failed = errors.Join(failed, r.reconcileClusterAppRoute(ctx, app, rec, on && rec.Ingress.Node == self, backend, networks.Revision()))
+		if err := r.reconcileClusterAppPool(ctx, app, backend, networks.Revision()); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("cluster app %s: %w", app, err))
+		}
 	}
 	return failed
 }
 
-func (r *Runtime) reconcileClusterAppRoute(ctx context.Context, app string, rec control.ClusterAppRouteRecord, on bool, backend *deployment.ClusterAppBackend, binding uint64) error {
+func (r *Runtime) reconcileClusterAppPool(ctx context.Context, app string, backend *deployment.ClusterAppBackend, binding uint64) error {
 	key := clusterAppIngressPrefix + app
-	old, err := r.ingress.Observe(key)
-	exists := err == nil
-	if exists && !old.Gone && (!on || old.Generation != rec.Revision) {
+	generation, revision := uint64(1), max(binding, 1)
+	if old, err := r.ingress.Observe(key); err == nil {
 		if old.Draining {
 			return nil // Gone once its requests end
 		}
-		spec, _, found := r.ingress.NativeSource(key, old.Generation)
-		if !found {
-			return ingress.ErrRoute
+		generation, revision = max(old.Generation, 1), max(revision, old.Revision)
+		if old.Gone {
+			generation, revision = old.Generation+1, max(revision, old.Revision+1)
 		}
-		spec.Lifecycle = schema.Lifecycle{Drain: true, Nonce: clusterAppDrainNonce(key, old.Generation)}
-		return r.ingress.Reconcile(ctx, key, old.Revision+1, old.Generation, &spec)
 	}
-	if !on || exists && old.Generation > rec.Revision {
-		return nil
+	// A pool kept from before a node key rotation keeps its owner, and a
+	// backend that left (its server left sfc-system, or the app stopped)
+	// comes back under a new generation: the balancer takes a generation
+	// once. A change of backends moves past the kept binding revision, which
+	// a pending update may hold beyond the networks revision. A new instance
+	// after a Gone one starts over.
+	owner := r.owner
+	pool, kept := r.ingress.Pool(key, app)
+	kept = kept && generation == pool.Generation
+	if kept {
+		owner = pool.Owner
+		binding = max(binding, pool.Binding)
+		if backend != nil {
+			backend.Generation = pool.NextBackendGeneration()
+		}
 	}
-	if exists && old.Gone && old.Generation == rec.Revision {
-		return nil // this revision was served and drained already
+	spec, err := deployment.ClusterAppIngressSpec(owner, app, deployment.IngressDeclaration{Runtime: deployment.DefaultIngressRuntime}, backend, binding)
+	if err == nil && kept && binding == pool.Binding && pool.Changes(spec) {
+		binding++
+		spec, err = deployment.ClusterAppIngressSpec(owner, app, deployment.IngressDeclaration{Runtime: deployment.DefaultIngressRuntime}, backend, binding)
 	}
-	spec, err := deployment.ClusterAppIngressSpec(r.owner, app, rec.Ingress, backend, binding)
 	if err != nil {
 		return err
 	}
-	revision := max(rec.Revision, old.Revision)
-	if exists && old.Gone {
-		revision = max(rec.Revision, old.Revision+1) // a new generation after the drained one
-	}
-	return r.ingress.Reconcile(ctx, key, revision, rec.Revision, &spec)
-}
-
-func clusterAppDrainNonce(key string, generation uint64) (nonce [16]byte) {
-	sum := sha256.Sum256([]byte("sfc-cluster-app-ingress-drain\x00" + key + "\x00" + strconv.FormatUint(generation, 10)))
-	copy(nonce[:], sum[:])
-	return nonce
+	revision = max(revision, binding)
+	return r.ingress.Reconcile(ctx, key, revision, generation, &spec)
 }
 
 // clusterAppDependency is the network a cluster app backend needs on this server:

@@ -78,6 +78,9 @@ func registryStatus(row control.RegistryView) string {
 // that does not fit is refused, so the registry stays "starting". Empty when
 // both fit or the limits cannot be read.
 func registryConsumersShort(ctx context.Context, s *session, tenant, node string, need int) string {
+	if id, err := s.nodeID(ctx, node); err == nil {
+		node = id
+	}
 	var limits []tenancy.NodeLimit
 	after := ""
 	for range 4096 {
@@ -297,6 +300,11 @@ the Volume's node and starts right away.`,
 			if err != nil {
 				return err
 			}
+			if id, err := g.node(c, s, node); err != nil {
+				return err
+			} else {
+				node = id
+			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			rows, err := readRegistryRows(ctx, s, tenant)
@@ -413,7 +421,7 @@ func registryControlCommand(g *globals, verb string) *cli.Command {
 				fmt.Fprintf(c.Out, "accepted %s; check with 'sfcli op show %s'\n", opID, opID)
 				return nil
 			}
-			_, line, err := g.follow(c, opID, func(c *cli.Context) (cli.State, string, error) {
+			_, line, err := g.follow(c, s, opID, func(c *cli.Context) (cli.State, string, error) {
 				return registryProgress(c, g, s, tenant, name, verb)
 			})
 			if err != nil {
@@ -570,7 +578,7 @@ func sendMaintenance(c *cli.Context, g *globals, s *session, tenant, summary, op
 		fmt.Fprintf(c.Out, "accepted %s; check with 'sfcli op show %s'\n", opID, opID)
 		return nil
 	}
-	_, line, err := g.follow(c, opID, func(c *cli.Context) (cli.State, string, error) {
+	_, line, err := g.follow(c, s, opID, func(c *cli.Context) (cli.State, string, error) {
 		return maintenanceProgress(c, g, s, tenant, opID)
 	})
 	if err != nil {
@@ -750,10 +758,15 @@ func registryLoginCommand(g *globals) *cli.Command {
 standard output, for example:
 
   sfcli registry login shop-registry --repository shop/web --push | \
-    docker login registry.shop.test --username "$(sfcli whoami)" --password-stdin
+    docker login registry.shop.test --username admin --password-stdin
 
 The password is never printed to a terminal. The user name is the one you
-are logged in as.`,
+are logged in as (the "user" row of 'sfcli whoami'); in a script, take it
+from 'sfcli whoami -o json | jq -r .username'.
+
+For a plain docker login with a password of your own, which keeps working,
+set a compat password: 'sfcli user compat create --kind password --purpose
+registry'.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&repository, "repository", "", "repository the password is for (required unless --catalog)")
 			fs.BoolVar(&push, "push", false, "allow push as well as pull")
@@ -796,7 +809,7 @@ are logged in as.`,
 			if err != nil {
 				return err
 			}
-			if err = checkRegistryCredential(s, cred, tenant, name, repo, actions); err != nil {
+			if err = checkRegistryCredential(s, s.Stored, cred, tenant, name, repo, actions); err != nil {
 				return fmt.Errorf("%w; nothing was printed", err)
 			}
 			if _, err = c.Out.Write(append(slices.Clone(cred.Credential), '\n')); err != nil {

@@ -123,10 +123,13 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 	if err := streamEOF(stream); err != nil {
 		return err
 	}
-	if decodeErr != nil || !q.valid(time.Now().Unix()) || envelope.Session == nil || q.ExpiresAt > envelope.Session.ExpiresAt || envelope.Relay != nil && envelope.Relay.ServiceCall != nil {
+	if decodeErr != nil {
+		return reply("invalid")
+	}
+	if !q.valid(time.Now().Unix()) || envelope.Session == nil || q.ExpiresAt > envelope.Session.ExpiresAt || envelope.Relay != nil && envelope.Relay.ServiceCall != nil {
 		return reply("denied")
 	}
-	binding, err := s.binding(conn, frame.Kind, envelope)
+	binding, err := s.streamBinding(conn, frame.Kind, envelope)
 	if err != nil || binding.key != envelope.Session.Key {
 		return reply("denied")
 	}

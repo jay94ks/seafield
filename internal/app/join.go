@@ -15,6 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/wait"
 )
 
 // Join persists an explicitly pinned intent before opening a non-bootstrapping
@@ -24,6 +25,7 @@ func Join(ctx context.Context, c config.Node, inv membership.Invitation, cluster
 	if err != nil {
 		return nil, record, err
 	}
+	c.Node.ID = record.Root.Self.ID
 	r, err := Open(c)
 	if err != nil {
 		return nil, record, err
@@ -34,24 +36,39 @@ func Join(ctx context.Context, c config.Node, inv membership.Invitation, cluster
 	}
 	return r, record, nil
 }
+
+// joinLeaderLimit is how often joinSource checks again with no wake.
+const joinLeaderLimit = 30 * time.Second
+
 func (r *Runtime) joinSource(ctx context.Context) (sfcp.Peer, error) {
 	// Once installed, the pinned invitation source is historical provenance,
 	// not a permanent dependency. Wait for the SDK's CURRENT leader rather than
 	// dialing the old source merely because startup has not observed a leader.
 	if r.installation.record.Root.Installed.Index != 0 {
-		tick := time.NewTicker(20 * time.Millisecond)
-		defer tick.Stop()
+		// A leader change wakes it (event-wait W-b). The wait has no end of
+		// its own; each limit only checks once more and waits again.
+		wctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(r.ctx, cancel)
+		defer stop()
+		var leader sfcp.Peer
 		for {
-			if leader, ok := r.Engine().LeaderPeer(); ok {
-				return leader, nil
+			err := wait.Until(wctx, r.waits, "join-leader", joinLeaderLimit, []wait.Source{wait.On(wait.Leader), wait.On(wait.Contact)}, func() (bool, error) {
+				var ok bool
+				leader, ok = r.Engine().LeaderPeer()
+				return ok, nil
+			})
+			var limit *wait.LimitError
+			if errors.As(err, &limit) {
+				continue
 			}
-			select {
-			case <-ctx.Done():
-				return sfcp.Peer{}, ctx.Err()
-			case <-r.ctx.Done():
-				return sfcp.Peer{}, r.ctx.Err()
-			case <-tick.C:
+			if err != nil {
+				if r.ctx.Err() != nil {
+					return sfcp.Peer{}, r.ctx.Err()
+				}
+				return sfcp.Peer{}, err
 			}
+			return leader, nil
 		}
 	}
 	if leader, ok := r.Engine().LeaderPeer(); ok {
@@ -150,11 +167,11 @@ func (r *Runtime) addJoinSeeds(members []config.Peer) {
 		seeds[sfcp.Identity(key)] = sfcp.Peer{ID: m.ID, Endpoint: m.Endpoint, Policy: sfcp.Policy{Key: sfcp.Identity(key), Replicate: true, Snapshot: true, Respond: true}}
 	}
 	r.mu.Lock()
-	if r.joinSeeds == nil {
-		r.joinSeeds = map[sfcp.Identity]sfcp.Peer{}
+	if r.member.joinSeeds == nil {
+		r.member.joinSeeds = map[sfcp.Identity]sfcp.Peer{}
 	}
 	for key, p := range seeds {
-		r.joinSeeds[key] = p
+		r.member.joinSeeds[key] = p
 	}
 	r.mu.Unlock()
 	for _, c := range r.lookupCaches {
@@ -167,10 +184,10 @@ func (r *Runtime) joinSeed(key sfcp.Identity, id string) (sfcp.Peer, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if key != (sfcp.Identity{}) {
-		p, ok := r.joinSeeds[key]
+		p, ok := r.member.joinSeeds[key]
 		return p, ok
 	}
-	for _, p := range r.joinSeeds {
+	for _, p := range r.member.joinSeeds {
 		if p.ID == id {
 			return p, true
 		}

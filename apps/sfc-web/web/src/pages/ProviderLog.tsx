@@ -14,17 +14,18 @@ import { Drawer } from '../components/Drawer';
 import { useToast } from '../components/Toast';
 import { DEFAULT_POLL_MS, usePoll } from '../lib/usePoll';
 import { when } from './WebBackup';
+import { tr } from '../i18n';
 
-const PROVIDER: Record<string, string> = { 'dns:hostinger': 'Hostinger', 'acme:letsencrypt': 'ACME', 'acme:letsencrypt-staging': 'ACME (시험)', 'sfc-web': '웹 앱' };
+const PROVIDER: Record<string, string> = { 'dns:hostinger': 'Hostinger', 'acme:letsencrypt': 'ACME', 'acme:letsencrypt-staging': tr('ACME (시험)'), 'sfc-web': tr('웹 앱') };
 /** 호출 한 줄: 메서드 · 동작 · 메시지 */
 const callText = (x: DProviderLogEntry) => [x.http?.method, x.op, x.msg].filter(Boolean).join(' ') || x.kind || '—';
 /** 결과 배지: HTTP 상태가 있으면 그것, 없으면 수준 */
 const result = (x: DProviderLogEntry): [string, 'ok' | 'wa' | 'er' | 'un'] => {
   const st = x.http?.status;
   if (st) return [String(st), st >= 200 && st < 300 ? 'ok' : st >= 400 ? 'er' : 'wa'];
-  if (x.error || x.level === 'error') return ['오류', 'er'];
-  if (x.level === 'warn') return ['경고', 'wa'];
-  return ['정보', 'un'];
+  if (x.error || x.level === 'error') return [tr('오류'), 'er'];
+  if (x.level === 'warn') return [tr('경고'), 'wa'];
+  return [tr('정보'), 'un'];
 };
 /** 이 빌드에 진단 로그가 없음(409 not-supported) 또는 아직 그 API가 없음 */
 const unsupported = (e: unknown) => noEndpoint(e) || (e instanceof ApiError && e.code === 'not-supported');
@@ -50,8 +51,8 @@ export function ProviderLogCard() {
   useEffect(() => {
     const p = prev.current;
     const s = q.data;
-    const why = s?.disabledReason === 'idle' ? '1시간 동안 쓰이지 않아' : s?.disabledReason === 'limit' ? '켠 지 24시간이 지나' : undefined;
-    if (p?.enabled && s && !s.enabled && why) toast(`공급자 진단 로그가 ${why} 꺼졌습니다. 토큰은 무효가 되었고 모은 항목 ${s.entries.toLocaleString()}개는 남아 있습니다.`);
+    const why = s?.disabledReason === 'idle' ? tr('1시간 동안 쓰이지 않아') : s?.disabledReason === 'limit' ? tr('켠 지 24시간이 지나') : undefined;
+    if (p?.enabled && s && !s.enabled && why) toast(tr('공급자 진단 로그가 {why} 꺼졌습니다. 토큰은 무효가 되었고 모은 항목 {v}개는 남아 있습니다.', { why: why, v: s.entries.toLocaleString() }));
     if (s) prev.current = s;
   }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const s = q.data;
@@ -59,72 +60,77 @@ export function ProviderLogCard() {
     <Card
       title={
         <span className="row" style={{ gap: 8 }}>
-          <h2>공급자 진단 로그</h2>
-          {s && (s.enabled ? <Badge tone="wa">켜짐</Badge> : <Badge tone="un">꺼짐</Badge>)}
+          <h2>{tr('공급자 진단 로그')}</h2>
+          {s && (s.enabled ? <Badge tone="wa">{tr('켜짐')}</Badge> : <Badge tone="un">{tr('꺼짐')}</Badge>)}
         </span>
       }
       actions={
         wait ? (
-          <Badge tone="wa">서버 기능 대기</Badge>
+          <Badge tone="wa">{tr('서버 기능 대기')}</Badge>
         ) : s ? (
           s.enabled ? (
             <>
               <a className="btn" href={providerLogDownloadUrl} download="provider-log.jsonl">
-                내려받기 (JSONL)
+                
+                {tr('내려받기 (JSONL)')}
               </a>
               <button type="button" className="btn danger" onClick={() => setDlg('disable')}>
-                끄기
+                
+                {tr('끄기')}
               </button>
             </>
           ) : (
             <>
               <button type="button" className="btn" onClick={() => setDlg('enable')}>
-                켜기
+                
+                {tr('켜기')}
               </button>
               <a className="btn" href={providerLogDownloadUrl} download="provider-log.jsonl">
-                내려받기
+                
+                {tr('내려받기')}
               </a>
             </>
           )
         ) : undefined
       }
     >
-      <span className="small muted">바깥 공급자(Hostinger DNS, Let's Encrypt ACME) 호출의 요청·응답 요약을 모읍니다. 문제를 찾을 때만 켜세요. 기본은 꺼짐이고 시스템 관리자만 켜고 끕니다.</span>
+      <span className="small muted">{tr('바깥 공급자(Hostinger DNS, Let\'s Encrypt ACME) 호출의 요청·응답 요약을 모읍니다. 문제를 찾을 때만 켜세요. 기본은 꺼짐이고 시스템 관리자만 켜고 끕니다.')}</span>
       {!wait && (
-        <Load q={q} what="진단 로그 상태를 읽지 못했습니다">
+        <Load q={q} what={tr('진단 로그 상태를 읽지 못했습니다')}>
           {(st) => (
             <dl className="kv2" style={{ gridTemplateColumns: '140px minmax(0, 1fr)', fontSize: 13 }}>
               {st.enabled ? (
                 <>
-                  <dt>켜진 시각</dt>
+                  <dt>{tr('켜진 시각')}</dt>
                   <dd>
                     {when(st.enabledAt)}
                     {st.enabledBy ? ` · ${st.enabledBy}` : ''}
                   </dd>
-                  <dt>마지막 활동</dt>
+                  <dt>{tr('마지막 활동')}</dt>
                   <dd>{hm(st.lastActivity)}</dd>
-                  <dt>자동 꺼짐 예정</dt>
-                  <dd>{hm(st.expiresAt)} · 1시간 동안 읽기도 새 항목도 없으면 (켠 지 24시간이면 늘 꺼짐)</dd>
+                  <dt>{tr('자동 꺼짐 예정')}</dt>
+                  <dd>{hm(st.expiresAt)}  {tr('· 1시간 동안 읽기도 새 항목도 없으면 (켠 지 24시간이면 늘 꺼짐)')}</dd>
                 </>
               ) : (
                 st.disabledAt && (
                   <>
-                    <dt>꺼진 시각</dt>
+                    <dt>{tr('꺼진 시각')}</dt>
                     <dd>
                       {hm(st.disabledAt)}
-                      {st.disabledReason === 'idle' ? ' · 저절로 꺼짐' : st.disabledReason === 'limit' ? ' · 24시간이 지나 꺼짐' : st.disabledReason === 'restart' ? ' · 웹 앱이 다시 시작함' : ''}
+                      {st.disabledReason === 'idle' ? tr(' · 저절로 꺼짐') : st.disabledReason === 'limit' ? tr(' · 24시간이 지나 꺼짐') : st.disabledReason === 'restart' ? tr(' · 웹 앱이 다시 시작함') : ''}
                     </dd>
                   </>
                 )
               )}
-              <dt>모은 항목</dt>
+              <dt>{tr('모은 항목')}</dt>
               <dd>
-                {st.entries.toLocaleString()}개
+                {st.entries.toLocaleString()}{tr('개')}
                 {st.entries > 0 && (
                   <>
                     {' · '}
                     <button type="button" className="linkish" onClick={() => setDrawer(true)}>
-                      최근 항목 보기
+                      
+                      {tr('최근 항목 보기')}
                     </button>
                   </>
                 )}
@@ -133,7 +139,7 @@ export function ProviderLogCard() {
           )}
         </Load>
       )}
-      <span className="small muted">켤 때 진단 도구용 임시 토큰을 한 번만 보여 줍니다. 끄거나 자동으로 꺼지면 토큰도 무효가 되고, 다시 켜면 새 토큰이 나옵니다. 모은 항목은 꺼진 뒤에도 시스템 관리자가 보고 내려받을 수 있습니다.</span>
+      <span className="small muted">{tr('켤 때 진단 도구용 임시 토큰을 한 번만 보여 줍니다. 끄거나 자동으로 꺼지면 토큰도 무효가 되고, 다시 켜면 새 토큰이 나옵니다. 모은 항목은 꺼진 뒤에도 시스템 관리자가 보고 내려받을 수 있습니다.')}</span>
       {dlg === 'enable' && <EnableDialog onClose={() => setDlg('')} onDone={(t) => (setDlg(''), setToken(t), void q.refresh())} />}
       {dlg === 'disable' && s && <DisableDialog count={s.entries} onClose={() => setDlg('')} onDone={() => (setDlg(''), void q.refresh())} />}
       {token && <TokenDialog t={token} onClose={() => setToken(undefined)} />}
@@ -158,23 +164,24 @@ function EnableDialog({ onClose, onDone }: { onClose: () => void; onDone: (t: DP
   };
   return (
     <Dialog
-      title="공급자 진단 로그를 켤까요?"
+      title={tr('공급자 진단 로그를 켤까요?')}
       onClose={onClose}
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
-            취소
+            
+            {tr('취소')}
           </button>
           <button type="button" className="btn primary" disabled={busy} onClick={() => void go()}>
-            {busy ? '켜는 중…' : '켜기'}
+            {busy ? tr('켜는 중…') : tr('켜기')}
           </button>
         </>
       }
     >
-      <div>Hostinger DNS와 Let's Encrypt ACME 호출의 요청·응답 요약을 모읍니다.</div>
-      <div className="note wa small">로그에는 도메인 이름, DNS 레코드 값, ACME 주소가 남습니다. API 토큰·계정 키·개인키는 가려져 남지 않습니다.</div>
-      <span className="small muted">1시간 동안 진단 도구가 읽지 않고 새 항목도 없으면 저절로 꺼집니다. 켜면 진단 도구용 임시 토큰을 한 번만 보여 줍니다.</span>
-      {error !== undefined && <ErrorBand error={error} what="켜지 못했습니다" />}
+      <div>{tr('Hostinger DNS와 Let\'s Encrypt ACME 호출의 요청·응답 요약을 모읍니다.')}</div>
+      <div className="note wa small">{tr('로그에는 도메인 이름, DNS 레코드 값, ACME 주소가 남습니다. API 토큰·계정 키·개인키는 가려져 남지 않습니다.')}</div>
+      <span className="small muted">{tr('1시간 동안 진단 도구가 읽지 않고 새 항목도 없으면 저절로 꺼집니다. 켜면 진단 도구용 임시 토큰을 한 번만 보여 줍니다.')}</span>
+      {error !== undefined && <ErrorBand error={error} what={tr('켜지 못했습니다')} />}
     </Dialog>
   );
 }
@@ -185,17 +192,18 @@ function TokenDialog({ t, onClose }: { t: DProviderLogEnable; onClose: () => voi
   const url = `${window.location.origin}/`;
   return (
     <Dialog
-      title="진단 로그를 켰습니다"
+      title={tr('진단 로그를 켰습니다')}
       onClose={onClose}
       footer={
         <button type="button" className="btn primary" onClick={onClose}>
-          토큰을 복사했습니다 · 닫기
+          
+          {tr('토큰을 복사했습니다 · 닫기')}
         </button>
       }
     >
-      <Field label="임시 토큰 · 이번 한 번만 보입니다" hint={`자동 꺼짐 예정 ${hm(t.state.expiresAt)} · 쓰면 1시간씩 늘어납니다 (켠 지 24시간이면 늘 꺼짐)`}>
+      <Field label={tr('임시 토큰 · 이번 한 번만 보입니다')} hint={tr('자동 꺼짐 예정 {hm} · 쓰면 1시간씩 늘어납니다 (켠 지 24시간이면 늘 꺼짐)', { hm: hm(t.state.expiresAt) })}>
         <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-          <input className="mono" readOnly value={t.token} aria-label="임시 토큰" style={{ flex: 1 }} onFocus={(e) => e.currentTarget.select()} autoComplete="off" spellCheck={false} />
+          <input className="mono" readOnly value={t.token} aria-label={tr('임시 토큰')} style={{ flex: 1 }} onFocus={(e) => e.currentTarget.select()} autoComplete="off" spellCheck={false} />
           <button
             type="button"
             className="btn sm"
@@ -206,14 +214,14 @@ function TokenDialog({ t, onClose }: { t: DProviderLogEnable; onClose: () => voi
               })
             }
           >
-            {copied ? '✓ 복사됨' : '⧉ 복사'}
+            {copied ? tr('✓ 복사됨') : tr('⧉ 복사')}
           </button>
         </div>
       </Field>
-      <Field label="진단 도구에서 읽기 (예)">
+      <Field label={tr('진단 도구에서 읽기 (예)')}>
         <pre className="code">{`sfc-web provider-log --url ${url} \\\n  --token <token> --follow`}</pre>
       </Field>
-      <span className="small muted">이 토큰은 진단 로그 읽기에만 쓸 수 있습니다. 다른 화면이나 API에는 쓸 수 없습니다.</span>
+      <span className="small muted">{tr('이 토큰은 진단 로그 읽기에만 쓸 수 있습니다. 다른 화면이나 API에는 쓸 수 없습니다.')}</span>
     </Dialog>
   );
 }
@@ -235,21 +243,22 @@ function DisableDialog({ count, onClose, onDone }: { count: number; onClose: () 
   };
   return (
     <Dialog
-      title="진단 로그를 끌까요?"
+      title={tr('진단 로그를 끌까요?')}
       onClose={onClose}
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
-            취소
+            
+            {tr('취소')}
           </button>
           <button type="button" className="btn danger" disabled={busy} onClick={() => void go()}>
-            {busy ? '끄는 중…' : '끄기'}
+            {busy ? tr('끄는 중…') : tr('끄기')}
           </button>
         </>
       }
     >
-      <div>새 항목을 더 모으지 않고, 지금 토큰은 바로 무효가 됩니다. 모은 {count.toLocaleString()}개 항목은 남아 내려받을 수 있습니다.</div>
-      {error !== undefined && <ErrorBand error={error} what="끄지 못했습니다" />}
+      <div>{tr('새 항목을 더 모으지 않고, 지금 토큰은 바로 무효가 됩니다. 모은')} {count.toLocaleString()}{tr('개 항목은 남아 내려받을 수 있습니다.')}</div>
+      {error !== undefined && <ErrorBand error={error} what={tr('끄지 못했습니다')} />}
     </Dialog>
   );
 }
@@ -303,15 +312,16 @@ function ItemsDrawer({ onClose }: { onClose: () => void }) {
     <Drawer
       title={
         <span className="col" style={{ gap: 2 }}>
-          공급자 진단 로그
+          
+          {tr('공급자 진단 로그')}
           <span className="small muted" style={{ fontWeight: 400 }}>
-            {(st.data?.entries ?? items.length).toLocaleString()}개 · 최근 것부터
+            {(st.data?.entries ?? items.length).toLocaleString()}{tr('개 · 최근 것부터')}
           </span>
         </span>
       }
       onClose={onClose}
     >
-      {error !== undefined && <ErrorBand error={error} what="항목을 읽지 못했습니다" />}
+      {error !== undefined && <ErrorBand error={error} what={tr('항목을 읽지 못했습니다')} />}
       <div className="table-wrap">
         <table className="tbl" style={{ tableLayout: 'fixed' }}>
           <colgroup>
@@ -322,10 +332,10 @@ function ItemsDrawer({ onClose }: { onClose: () => void }) {
           </colgroup>
           <thead>
             <tr>
-              <th>시각</th>
-              <th>공급자</th>
-              <th>호출</th>
-              <th>결과</th>
+              <th>{tr('시각')}</th>
+              <th>{tr('공급자')}</th>
+              <th>{tr('호출')}</th>
+              <th>{tr('결과')}</th>
             </tr>
           </thead>
           <tbody>
@@ -333,7 +343,7 @@ function ItemsDrawer({ onClose }: { onClose: () => void }) {
               const [label, tone] = result(x);
               return (
                 <Fragment key={x.seq}>
-                  <tr className={open === x.seq ? 'sel' : undefined} style={{ cursor: 'pointer' }} onClick={() => setOpen(open === x.seq ? undefined : x.seq)} title="눌러서 요청·응답 요약 보기">
+                  <tr className={open === x.seq ? 'sel' : undefined} style={{ cursor: 'pointer' }} onClick={() => setOpen(open === x.seq ? undefined : x.seq)} title={tr('눌러서 요청·응답 요약 보기')}>
                     <td className="small">{hms(x.at)}</td>
                     <td className="small">{PROVIDER[x.provider] ?? x.provider}</td>
                     <td className="mono small break-any">
@@ -358,17 +368,19 @@ function ItemsDrawer({ onClose }: { onClose: () => void }) {
             {!loading && !items.length && (
               <tr>
                 <td colSpan={4} className="muted">
-                  모은 항목이 없습니다.
+                  
+                  {tr('모은 항목이 없습니다.')}
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
-      {loading && <span className="small muted">읽는 중…</span>}
+      {loading && <span className="small muted">{tr('읽는 중…')}</span>}
       {hasOlder && !loading && (
         <button type="button" className="btn sm" onClick={() => void older()}>
-          더 보기
+          
+          {tr('더 보기')}
         </button>
       )}
     </Drawer>

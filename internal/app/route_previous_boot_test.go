@@ -281,7 +281,7 @@ func TestPreviousKernelPacketCloseWriteFailureReopensOriginalUnknown(t *testing.
 			t.Fatal(err)
 		}
 	}}
-	if _, err := owner.retirePreviousBootRoute(t.Context(), ref, &record, core, core.Boot(), absence); err == nil || !owner.routeStoreFailed || !bytes.Equal(record.Core, original.Core) || record.BridgeReturned {
+	if _, err := owner.retirePreviousBootRoute(t.Context(), ref, &record, core, core.Boot(), absence); err == nil || !owner.routes.storeFailed || !bytes.Equal(record.Core, original.Core) || record.BridgeReturned {
 		t.Fatal("failed closure write published positive termination", err)
 	}
 	owner = routeNativeTestOwner(t, path)

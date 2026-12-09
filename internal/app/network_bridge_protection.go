@@ -65,9 +65,8 @@ func (r *Runtime) networkBridgeProtection(ctx context.Context, key string, targe
 	if err != nil || !network.IsolationCoversBridge(spec, key, target) {
 		return errors.Join(err, network.ErrPolicy)
 	}
-	present, err := network.InspectIsolation(spec)
-	if err != nil || !present {
-		return errors.Join(err, network.ErrKernelOwnership)
+	if err := isolationPresent(spec, network.InspectIsolation); err != nil {
+		return err
 	}
 	return ctx.Err()
 }

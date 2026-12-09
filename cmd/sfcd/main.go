@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/diskfs"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/errorpage"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcimg"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -70,6 +71,9 @@ func run(args []string, out, diagnostic io.Writer) int {
 		return 0
 	}
 	if len(args) == 3 && args[0] == "identity" && args[1] == "create" {
+		if strings.HasPrefix(args[2], "-") {
+			return fail(diagnostic, errors.New("identity create needs a directory, not an option (usage: sfcd identity create DIR)"), 2)
+		}
 		// A new server (for example a VPS the cluster created) makes its
 		// key with sfcd alone; it prints the public key.
 		if check || file.set {
@@ -103,6 +107,9 @@ func run(args []string, out, diagnostic io.Writer) int {
 		return 0
 	}
 	if len(args) == 3 && args[0] == "identity" && args[1] == "show" {
+		if strings.HasPrefix(args[2], "-") {
+			return fail(diagnostic, errors.New("identity show needs a directory, not an option (usage: sfcd identity show DIR)"), 2)
+		}
 		if check || file.set {
 			return fail(diagnostic, errors.New("identity show takes no --config"), 2)
 		}
@@ -193,6 +200,8 @@ func run(args []string, out, diagnostic io.Writer) int {
 	}
 	logs := openLog(c, diagnostic)
 	defer func() { closeLog(logs, c) }()
+	// The ingress error pages' pictures, installed with the package.
+	errorpage.SetAssetDir(errorpage.InstalledAssetDir())
 	runtime, err := app.Open(c)
 	if err != nil {
 		return fail(diagnostic, err, 1)

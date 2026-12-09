@@ -87,7 +87,7 @@ func validProjection(p dnsProjection, cluster, owner [32]byte) bool {
 	members := []string{}
 	local := false
 	for i, s := range p.Members {
-		if s.Cluster != cluster || s.Tenant != c.Tenant || !id(s.Network) || !id(s.Pool) || !id(s.Node) || s.Owner == ([32]byte{}) || s.NetworkGeneration == 0 || i > 0 && fullPool(s) <= fullPool(p.Members[i-1]) {
+		if s.Cluster != cluster || s.Tenant != c.Tenant || !id(s.Network) || !id(s.Pool) || !node(s.Node) || s.Owner == ([32]byte{}) || s.NetworkGeneration == 0 || i > 0 && fullPool(s) <= fullPool(p.Members[i-1]) {
 			return false
 		}
 		if s == p.Local {

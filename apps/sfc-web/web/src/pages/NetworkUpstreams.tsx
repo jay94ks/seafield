@@ -4,7 +4,7 @@
 // 금지 영향 미리보기. 바꾸기는 읽은 revision + 바뀐 것만(add·remove·order). 노드별 상태·실패 기록은 NetworkUpstreamStatus.tsx.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { appPath, apps } from '../api/endpoints';
+import { appPath, apps, tenantList } from '../api/endpoints';
 import { ApiError } from '../api/client';
 import {
   checkDeny,
@@ -34,6 +34,7 @@ import {
   type DnsUpstreamsView,
 } from '../api/dnsUpstreams';
 import { Dialog } from '../components/Dialog';
+import { LevelStrip } from '../components/LevelStrip';
 import { casFailed, MutationError, OpPanel, sendOp, useMutation } from '../components/OpPanel';
 import { useUnsaved } from '../components/Unsaved';
 import { Load } from '../components/states';
@@ -119,7 +120,17 @@ export function NetworkUpstreamsPage() {
   const [dirty, setDirty] = useState<Record<Level, boolean>>({ cluster: false, tenant: false });
   const un = useUnsaved({ dirty: dirty.cluster || dirty.tenant, what: tr('외부 이름 확인 서버 설정'), noDraft: tr('이 화면은 초안을 남기지 않습니다. 나가면 바꾼 값이 사라집니다.') });
   const onDirty = (l: Level) => (d: boolean) => setDirty((x) => (x[l] === d ? x : { ...x, [l]: d }));
-  const reloadAll = () => void Promise.all([cq.refresh(), tq.refresh(), aq.refresh()]);
+  // 클러스터 범위 단계 띠 (캔버스 ClusterPolicyUpstreams): 목록·금지를 따로 정한 테넌트 수
+  const ttq = usePoll(
+    async (s) => {
+      if (tenant) return [];
+      const ts = await tenantList(s);
+      return Promise.all(ts.map(async (t) => dnsUpstreams(UPSTREAMS.tenant(t.id), s).catch(() => undefined)));
+    },
+    [tenant],
+  );
+  const own = (v?: { own: { upstreams: string[]; deny: string[] } }) => !!v && (v.own.upstreams.length > 0 || v.own.deny.length > 0);
+  const reloadAll = () => void Promise.all([cq.refresh(), tq.refresh(), aq.refresh(), ttq.refresh()]);
   return (
     <NetFrame
       ids="UI-52U"
@@ -141,6 +152,15 @@ export function NetworkUpstreamsPage() {
       }
     >
       {un.guard}
+      {!tenant && (
+        <LevelStrip
+          cells={[
+            { title: tr('클러스터 · 여기'), text: cq.data ? tr('서버 {n} · 금지 {d} · 여기서 바꿈', { n: cq.data.own.upstreams.length, d: cq.data.own.deny.length }) : '…', here: true },
+            { title: tr('테넌트'), text: tr('테넌트 {n}개가 따로 정함 · 각 테넌트 › 네트워크', { n: (ttq.data ?? []).filter(own).length }) },
+            { title: tr('앱'), text: tr('각 앱 상세') },
+          ]}
+        />
+      )}
       <StatusCard q={sq} uses={uses} order={order} />
       <Load q={cq} what={tr('클러스터 설정을 불러오지 못했습니다')}>
         {(v) => <StageCard level="cluster" view={v} stateOf={sq.data ? entryStateOf(uses) : undefined} onDirty={onDirty('cluster')} onSaved={reloadAll} onConflict={reloadAll} />}

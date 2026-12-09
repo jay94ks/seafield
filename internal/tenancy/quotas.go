@@ -47,12 +47,20 @@ type NodeLimit struct {
 // NewNodeLimit holds the values a new node-wide limit starts with for what
 // is not given: the other limits of an administrator's first set, and those
 // of a server's default limit.
+//
+// Jay 2026-11-29: networks and consumers have no default bound (the largest
+// value a limit takes), the packet queue is 16 times the first one (256
+// packets, 512KiB), and ingress is sized for a small public gateway such as
+// a 1 vCPU VPS: 2048 requests at 64KiB of buffer each.
 var NewNodeLimit = NodeLimit{
-	Networks: 16, MaxConsumers: 64,
-	PacketQueuePackets: 256, PacketQueueBytes: 512 << 10,
-	MaxIngressInstances: 4, MaxIngressListeners: 16, MaxIngressRequests: 64,
-	MaxIngressConnections: 256, IngressBufferBytes: 1 << 20,
+	Networks: maxNetworks, MaxConsumers: maxConsumers,
+	PacketQueuePackets: 4096, PacketQueueBytes: 8 << 20,
+	MaxIngressInstances: 16, MaxIngressListeners: 64, MaxIngressRequests: 2048,
+	MaxIngressConnections: 16384, IngressBufferBytes: 128 << 20,
 }
+
+// maxConsumers is the largest MaxConsumers a limit takes.
+const maxConsumers = 65536
 
 // DefaultCapacity is a default limit's capacity: more than any server has,
 // so only the server itself bounds what runs on it. Sums of reservations
@@ -124,14 +132,31 @@ func NewQuotas(cluster [32]byte) (Quotas, error) {
 func quotaKey(tenant, node string) string { return tenant + "/" + node }
 func (q Quotas) Revision() uint64         { return q.revision }
 func (q Quotas) Cluster() [32]byte        { return q.cluster }
+
+// Limit is the limit of tenant ("" = node-wide) on node. A server with no
+// node-wide limit has its default one (DefaultNodeLimit). A tenant with no
+// limit of its own on a node shares the node-wide one with every other such
+// tenant (Jay 2026-11-29): its limit is the node-wide one, marked Default
+// with revision 0, so only the node-wide budget bounds it. Whether the
+// tenant may use the node at all is the catalog's check (Authorize), never
+// this one.
 func (q Quotas) Limit(tenant, node string) (NodeLimit, bool) {
 	v, ok := q.limits[quotaKey(tenant, node)]
-	if !ok && tenant == "" {
+	if ok {
+		return v, true
+	}
+	if tenant == "" {
 		if owner, member := q.servers[node]; member {
 			return DefaultNodeLimit(node, owner), true
 		}
+		return v, false
 	}
-	return v, ok
+	shared, ok := q.Limit("", node)
+	if !ok {
+		return NodeLimit{}, false
+	}
+	shared.Tenant, shared.Default, shared.Revision, shared.Swap = tenant, true, 0, 0
+	return shared, true
 }
 
 // WithServerDefaults gives every server in owners (node -> its current key)
@@ -140,6 +165,7 @@ func (q Quotas) WithServerDefaults(owners map[string][32]byte) Quotas {
 	q.servers = maps.Clone(owners)
 	return q
 }
+
 func (q Quotas) Reservation(id string) (Reservation, bool) { v, ok := q.reservations[id]; return v, ok }
 
 // Limits are the stored limits and the servers' default ones.
@@ -264,7 +290,7 @@ func (q Quotas) set(c access.Catalog, expected uint64, v NodeLimit, networks Net
 	if v.Swap > v.Capacity.Memory || v.Tenant != "" && v.Swap != 0 {
 		return q, ErrPolicy
 	}
-	if networks.cluster != q.cluster || !validID(v.Node) || v.Tenant != "" && !validID(v.Tenant) || v.Owner == ([32]byte{}) || v.Revision != 0 || v.Networks > maxNetworks || v.MaxConsumers < 0 || v.MaxConsumers > 65536 || !validPacketLimit(v) || !validIngressLimit(v) {
+	if networks.cluster != q.cluster || !validID(v.Node) || v.Tenant != "" && !validID(v.Tenant) || v.Owner == ([32]byte{}) || v.Revision != 0 || v.Networks > maxNetworks || v.MaxConsumers < 0 || v.MaxConsumers > maxConsumers || !validPacketLimit(v) || !validIngressLimit(v) {
 		return q, ErrPolicy
 	}
 	if v.Tenant != "" {
@@ -274,9 +300,10 @@ func (q Quotas) set(c access.Catalog, expected uint64, v NodeLimit, networks Net
 		}
 	}
 	old, exists := q.Limit(v.Tenant, v.Node)
+	_, stored := q.limits[quotaKey(v.Tenant, v.Node)]
 	// A default limit has revision 0: the first administrator limit over it
-	// says 0 ("none yet"), as for a server with none.
-	if old.Revision != expected || !exists && len(q.limits) >= 8192 {
+	// says 0 ("none yet"), as for a server or a tenant with none.
+	if old.Revision != expected || !stored && len(q.limits) >= 8192 {
 		return q, access.ErrConflict
 	}
 	used, err := q.Usage(v.Tenant, v.Node)
@@ -320,8 +347,13 @@ func (q Quotas) admitScopes(tenant, node string, owner [32]byte, n Networks) err
 	}
 	for _, scope := range quotaScopes(tenant) {
 		limit, ok := q.Limit(scope, node)
-		if !ok || limit.Owner != owner || n.ReservedCount(scope, node) >= limit.Networks {
+		switch {
+		case !ok:
+			return ErrNoQuota
+		case limit.Owner != owner:
 			return ErrPolicy
+		case n.ReservedCount(scope, node) >= limit.Networks:
+			return ErrNetworkLimit
 		}
 	}
 	return nil
@@ -433,6 +465,24 @@ func (q Quotas) ReleaseRegistryOwner(p ReservationClosure) (Quotas, error) {
 	}
 	return q.releaseOriginal(p, r)
 }
+
+// ReleaseRegistryAbandoned lets a managed registry's reservation go when its
+// server left the cluster for good (a node cleanup let the run go): the
+// owner can no longer sign the closure. Only the reservation of exactly
+// this generation goes.
+func (q Quotas) ReleaseRegistryAbandoned(key string, generation uint64) (Quotas, error) {
+	r, ok := q.reservations[key]
+	if !ok || !r.ManagedRegistry || r.Generation != generation {
+		return q, ErrPolicy
+	}
+	n, err := q.clone()
+	if err != nil {
+		return q, err
+	}
+	delete(n.reservations, key)
+	return n, nil
+}
+
 func (q Quotas) releaseOriginal(p ReservationClosure, r Reservation) (Quotas, error) {
 	if err := ValidateReservationClosure(q.cluster, r, p); err != nil {
 		return q, err
@@ -486,8 +536,9 @@ func (q Quotas) encode(complete bool) ([]byte, error) {
 			if v.Need.CPU > ^uint64(0)-sum.CPU || v.Need.Memory > ^uint64(0)-sum.Memory {
 				return nil, ErrPolicy
 			}
-			if !ok && scope == "" && !complete {
-				// Checked by Encode once the servers are known.
+			if !ok && !complete {
+				// Checked by Encode once the servers are known (a tenant with
+				// no limit shares the server's default one).
 			} else if !ok || !q.SameOwner(v.Node, limit.Owner, v.Owner) {
 				return nil, ErrPolicy
 			}
@@ -497,7 +548,7 @@ func (q Quotas) encode(complete bool) ([]byte, error) {
 		}
 	}
 	for k, v := range q.limits {
-		if k != quotaKey(v.Tenant, v.Node) || v.Default || !validID(v.Node) || v.Tenant != "" && !validID(v.Tenant) || v.Owner == ([32]byte{}) || v.Revision == 0 || v.Revision > q.revision || v.Networks > maxNetworks || v.MaxConsumers < 0 || v.MaxConsumers > 65536 || !validPacketLimit(v) || !validIngressLimit(v) {
+		if k != quotaKey(v.Tenant, v.Node) || v.Default || !validID(v.Node) || v.Tenant != "" && !validID(v.Tenant) || v.Owner == ([32]byte{}) || v.Revision == 0 || v.Revision > q.revision || v.Networks > maxNetworks || v.MaxConsumers < 0 || v.MaxConsumers > maxConsumers || !validPacketLimit(v) || !validIngressLimit(v) {
 			return nil, ErrPolicy
 		}
 		used := totals[k]

@@ -61,7 +61,7 @@ func (m *Manager) ReadProbeFile(ctx context.Context, l ReadProbeLease, q contrac
 	if err := m.CheckReadProbe(ctx, l); err != nil {
 		return contract.FileResult{}, err
 	}
-	got, err := m.driver.Engine.API.ContainerStatPath(ctx, l.Target.Status.NativeID, client.ContainerStatPathOptions{Path: q.Path})
+	got, err := m.driver.Engine.ContainerStatPath(ctx, l.Target.Status.NativeID, client.ContainerStatPathOptions{Path: q.Path})
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return contract.FileResult{}, err
 	}
@@ -102,7 +102,7 @@ func (m *Manager) ReadProbeFile(ctx context.Context, l ReadProbeLease, q contrac
 		if got.Stat.Size < 0 || got.Stat.Size > int64(q.MaxBytes) {
 			return contract.FileResult{}, ErrProbeFileContent
 		}
-		copy, err := m.driver.Engine.API.CopyFromContainer(ctx, l.Target.Status.NativeID, client.CopyFromContainerOptions{SourcePath: q.Path})
+		copy, err := m.driver.Engine.CopyFromContainer(ctx, l.Target.Status.NativeID, client.CopyFromContainerOptions{SourcePath: q.Path})
 		if err != nil {
 			return contract.FileResult{}, err
 		}

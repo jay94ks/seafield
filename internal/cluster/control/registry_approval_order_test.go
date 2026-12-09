@@ -11,7 +11,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
@@ -31,7 +31,7 @@ func orderOperation(t *testing.T, f *nodeStorageFixture, id, action string, expe
 }
 func applyOrderOperation(t *testing.T, f *nodeStorageFixture, op UserOperation, want state.Code) {
 	t.Helper()
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestBuildOriginalSignedAtTwoAcceptsCommittedGroupAtThree(t *testing.T) {
 	protectOrderVault(t, f, 1)
 	original := orderOperation(t, f, "original-build-submit", "begin-image-build", 0, plan.Change, 2)
 	operationJSON, _ := json.Marshal(original)
-	command, err := original.Command()
+	command, err := original.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestBuildOriginalSignedAtTwoAcceptsCommittedGroupAtThree(t *testing.T) {
 func TestRegistryBindOriginalAtTwoAcceptsCommittedGroupAtThree(t *testing.T) {
 	f, _ := buildSecretFixture(t)
 	protectOrderVault(t, f, 1)
-	spec := imagesource.Source{Tenant: "tenant", ID: "late-source", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "password", Credential: &imagesource.Credential{Realm: "tenant", ID: "signing", UsernameKey: "empty", PasswordKey: "private"}}
+	spec := images.Source{Tenant: "tenant", ID: "late-source", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "password", Credential: &images.SourceCredential{Realm: "tenant", ID: "signing", UsernameKey: "empty", PasswordKey: "private"}}
 	f.apply("manager", "put-external-registry", 0, ExternalRegistryPut{spec}, state.Applied)
 	plan, err := f.p.PlanExternalRegistryBind(f.s, f.sessions["manager"], 2, "tenant", spec.ID, "node-a")
 	if err != nil {

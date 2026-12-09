@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"github.com/jay94ks/seafield/internal/fdstore"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -103,7 +103,7 @@ func (s *fakeStore) handBack(t *testing.T) {
 			m[name] = append(m[name], os.NewFile(uintptr(d), name))
 		}
 	}
-	fdstore.SetInherited(m)
+	fdstore.SetInheritedFDs(m)
 }
 
 func (s *fakeStore) names() []string {

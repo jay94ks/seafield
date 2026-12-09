@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
-	"github.com/moby/moby/client"
+	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
 // ControlContainer consumes one durable checker receipt. save must sync the
@@ -52,6 +54,10 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 		if err := save(next); err != nil {
 			return err
 		}
+		if next.Phase != control.Phase {
+			// A held reason is logged again once the control moves on.
+			delete(m.held, sentKey(control))
+		}
 		control = next
 		return nil
 	}
@@ -64,7 +70,7 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 			return err
 		}
 		if control.Phase == checker.ControlStopSent || control.Phase == checker.ControlStartSent {
-			_, err := m.driver.Engine.API.ContainerInspect(ctx, control.Target.NativeID, client.ContainerInspectOptions{})
+			_, err := m.driver.Engine.ContainerInspect(ctx, control.Target.NativeID)
 			if cerrdefs.IsNotFound(err) {
 				next := control
 				next.Phase = checker.ControlCanceled
@@ -77,8 +83,11 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 		if !record.State.Applied.Present || record.State.Applied.Generation != control.Target.Generation {
 			// Retirement may have removed the original while its control reply
 			// was unknown. Only positive absence of THAT native settles it.
-			_, err := m.driver.Engine.API.ContainerInspect(ctx, control.Target.NativeID, client.ContainerInspectOptions{})
+			_, err := m.driver.Engine.ContainerInspect(ctx, control.Target.NativeID)
 			if !cerrdefs.IsNotFound(err) {
+				if control.Phase == checker.ControlStartSent || control.Phase == checker.ControlStopSent {
+					m.holdSent(control, "settle: the Task's applied generation moved and its container is still there", errors.Join(reconcile.ErrPending, err))
+				}
 				return errors.Join(reconcile.ErrPending, err)
 			}
 			next := control
@@ -118,9 +127,43 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 			if err != nil {
 				return err
 			}
-			if err = m.driver.Volumes.RecoverExistingStart(ctx, refs, control.Target.NativeID, control.Target.StartedAt); err != nil {
+			err = m.driver.Volumes.RecoverExistingStart(ctx, refs, control.Target.NativeID, control.Target.StartedAt)
+			orphaned := m.orphanedSent(control, checker.ControlView{NativeID: status.NativeID, StartedAt: status.StartedAt, Running: status.Running})
+			if errors.Is(err, reconcile.ErrPending) && orphaned {
+				// The process that sent this Start is gone and the container
+				// did not start: release its activation grant, then cancel.
+				if err = m.driver.Volumes.AbandonExistingStart(ctx, refs, control.Target.NativeID, control.Target.StartedAt, control.Target.Generation); err != nil {
+					return m.holdSent(control, "abandon the volume grant", err)
+				}
+				next := control
+				next.Phase = checker.ControlCanceled
+				return persist(next)
+			}
+			if errors.Is(err, volumes.ErrActivation) {
+				// The volume bindings no longer describe this Start (they
+				// were stopped, closed or released after it, or name another
+				// container), so neither recovery above can ever answer. The
+				// container itself still can: a new StartedAt means the Start
+				// ran, and Observe below completes it; the same StartedAt, not
+				// running, from a sender that is gone means it never will.
+				// Either way a grant this Task generation still holds for it
+				// is released with that outcome.
+				switch lostVolumeStart(control, status.NativeID, status.StartedAt, orphaned) {
+				case reconcile.EffectApplied:
+					err = m.driver.Volumes.ReleaseLostStart(refs, control.Target.Generation, reconcile.EffectApplied)
+				case reconcile.EffectNotApplied:
+					if err = m.driver.Volumes.ReleaseLostStart(refs, control.Target.Generation, reconcile.EffectNotApplied); err != nil {
+						return m.holdSent(control, "release the lost Start's volume grant", err)
+					}
+					next := control
+					next.Phase = checker.ControlCanceled
+					return persist(next)
+				}
+			}
+			if err != nil {
+				err = m.holdSent(control, "recover the volume Start", err)
 				if record.State.Pending != nil || record.State.Desired.Resource != record.State.Applied {
-					return reconcile.ErrPending
+					return errors.Join(reconcile.ErrPending, err)
 				}
 				return err
 			}
@@ -143,6 +186,11 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 		if control.Terminal() {
 			return nil
 		}
+		if (control.Phase != checker.ControlStartSent || len(spec.Volumes) == 0) && m.orphanedSent(control, view) {
+			next := control
+			next.Phase = checker.ControlCanceled
+			return persist(next)
+		}
 		current := record.State.Pending == nil && !record.State.Stopped && record.State.Desired.Present && record.State.Desired.Resource == record.State.Applied && record.State.Desired.Revision == control.Target.Revision && !spec.Lifecycle.Drain
 		if !current && (control.Phase == checker.ControlPrepared || control.Phase == checker.ControlStopped) {
 			if err = cancelUnsent(); err != nil {
@@ -162,6 +210,11 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 		// A restart still rechecks activation immediately before its Start.
 		if err = authorize(ctx); err == nil && action == checker.StartContainer && m.driver.Authority != nil {
 			err = m.driver.Authority(ctx, control.Target.TaskKey, op)
+		}
+		if err != nil && errors.Is(err, reconcile.ErrPending) {
+			// No answer yet is not a refusal: the control stays where it is
+			// and the next pass asks again.
+			return err
 		}
 		if err != nil {
 			if cancelErr := cancelUnsent(); cancelErr != nil {
@@ -190,6 +243,7 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 			if err != nil {
 				return err
 			}
+			m.markSent(next)
 			if err = persist(next); err != nil {
 				return err
 			}
@@ -206,9 +260,11 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 				if err != nil {
 					return err
 				}
+				m.markSent(next)
 				return persist(next)
 			})
-			if errors.Is(err, engine.ErrBindBeforeRequest) {
+			if errors.Is(err, engine.ErrBindBeforeRequest) || errors.Is(err, volumes.ErrStartRefused) {
+				// Its activation grant is already released.
 				next := control
 				next.Phase = checker.ControlCanceled
 				return errors.Join(err, persist(next))
@@ -221,13 +277,91 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 			if err != nil {
 				return err
 			}
+			m.markSent(next)
 			if err = persist(next); err != nil {
 				return err
 			}
-			if _, err = m.driver.Engine.API.ContainerStart(ctx, control.Target.NativeID, client.ContainerStartOptions{}); err != nil {
-				return err
+			if err = m.driver.Engine.ContainerStart(ctx, control.Target.NativeID); err != nil {
+				if !engine.StartRefused(err) {
+					return err
+				}
+				// The engine answered that it did not start the container
+				// (e.g. "runc create failed"): no Start is left in flight,
+				// so start-sent would never see a new StartedAt.
+				canceled := next
+				canceled.Phase = checker.ControlCanceled
+				return errors.Join(err, persist(canceled))
 			}
 		}
 	}
 	return reconcile.ErrPending
+}
+
+// orphanSentAfter is how long a process waits before it treats a Stop or
+// Start sent by an earlier process as gone: room for a request the engine
+// still held in its queue when that process died.
+var orphanSentAfter = 5 * time.Minute
+
+func sentKey(c checker.ContainerControl) string { return c.RunID + "\x00" + c.Target.TaskKey }
+
+// orphanedSent reports whether a stop-sent or start-sent control was sent
+// by an earlier sfcd process and can no longer complete. ContainerStop and
+// ContainerStart are synchronous calls inside the process that sent them,
+// and a later process never sends them again. Once that process is gone
+// (this one did not send it and has run for orphanSentAfter), the request
+// was either done by the engine, which changes StartedAt or stops the
+// container and Observe settles it, or dropped. So the same StartedAt with
+// the container still not where the action leads means nothing more will
+// arrive. A Start with Volumes is asked only after RecoverExistingStart saw
+// it did not start, and its activation grant is released before cancel.
+func (m *Manager) orphanedSent(c checker.ContainerControl, v checker.ControlView) bool {
+	if c.Phase != checker.ControlStartSent && c.Phase != checker.ControlStopSent || m.sent[sentKey(c)] || time.Since(m.opened) < orphanSentAfter {
+		return false
+	}
+	if v.NativeID != c.Target.NativeID || v.StartedAt != c.Target.StartedAt {
+		return false
+	}
+	if c.Phase == checker.ControlStartSent {
+		return !v.Running
+	}
+	// stop-sent: a stopped, startable container is already Stopped by
+	// Observe; what is left is one still running or not startable.
+	return true
+}
+
+// lostVolumeStart decides a start-sent control whose volume bindings no
+// longer describe it, from the container: EffectApplied when the same native
+// shows a new StartedAt (the Start ran), EffectNotApplied when the orphan
+// rule holds, and EffectUnknown (keep waiting) otherwise.
+func lostVolumeStart(c checker.ContainerControl, native, startedAt string, orphaned bool) reconcile.Outcome {
+	switch {
+	case native == c.Target.NativeID && startedAt != "" && startedAt != c.Target.StartedAt:
+		return reconcile.EffectApplied
+	case orphaned:
+		return reconcile.EffectNotApplied
+	}
+	return reconcile.EffectUnknown
+}
+
+// holdSent logs, once per control and reason, why a stop-sent or start-sent
+// control stays where it is, and returns err; under controlMu.
+func (m *Manager) holdSent(c checker.ContainerControl, step string, err error) error {
+	why := string(c.Phase) + ": " + step + ": " + err.Error()
+	key := sentKey(c)
+	if m.held[key] != why {
+		if m.held == nil {
+			m.held = map[string]string{}
+		}
+		m.held[key] = why
+		logsub.Infof(logsub.Engine, "task %s control %s held at %s (sent by this process: %t)", c.Target.TaskKey, c.RunID, why, m.sent[key])
+	}
+	return err
+}
+
+// markSent records that this process sent c's Stop or Start; under controlMu.
+func (m *Manager) markSent(c checker.ContainerControl) {
+	if m.sent == nil {
+		m.sent = map[string]bool{}
+	}
+	m.sent[sentKey(c)] = true
 }

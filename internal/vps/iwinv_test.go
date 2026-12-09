@@ -102,7 +102,7 @@ func TestIwinvErrorKinds(t *testing.T) {
 	if _, err := p.Zones(context.Background()); KindOf(err) != KindTransport {
 		t.Fatalf("zones err = %v", err)
 	}
-	if err := p.Delete(context.Background(), "../auth"); KindOf(err) != KindInvalid {
+	if err := p.Delete(context.Background(), ".."); KindOf(err) != KindInvalid {
 		t.Fatalf("bad id err = %v", err)
 	}
 	if strings.Contains(err.Error(), "SK") {
@@ -152,22 +152,59 @@ func TestIwinvInstanceAndPaging(t *testing.T) {
 		for i := 0; i < n; i++ {
 			rows = append(rows, row(fmt.Sprintf("INSTANCE-%s-%d", page, i)))
 		}
+		if page == "2" {
+			// A deleted instance's row stays listed with status "DONE".
+			gone := row("INSTANCE-done")
+			gone["status"] = "DONE"
+			rows[n-1] = gone
+		}
 		return 200, ok(rows, "count", n, "page_no", page)
 	}
 	all, err := p.Instances(context.Background())
-	if err != nil || len(all) != 53 {
+	if err != nil || len(all) != 52 {
 		t.Fatalf("instances = %d, %v", len(all), err)
 	}
 	in := all[0]
 	if in.Status != StatusOff || in.Description != "sfc:tag" || in.PublicIPv4 != "203.0.113.9" || in.IncludedGB != 2000 || in.TrafficPeriod != "MONTH" || in.Started.IsZero() {
 		t.Fatalf("instance = %+v", in)
 	}
-	if f.calls[0] != "GET /v1/instances?page_no=1&page_size=50" {
+	if f.calls[0] != "GET /v1/instances?fields=2147483647&page_no=1&page_size=50" {
 		t.Fatalf("signed uri = %s", f.calls[0])
 	}
 	f.routes["GET /v1/instances/INSTANCE-x"] = func(*http.Request) (int, any) { return 200, ok([]any{}) }
 	if _, err := p.Instance(context.Background(), "INSTANCE-x"); KindOf(err) != KindNotFound {
 		t.Fatalf("missing = %v", err)
+	}
+	if last := f.calls[len(f.calls)-1]; last != "GET /v1/instances/INSTANCE-x?fields=2147483647" {
+		t.Fatalf("detail asks every field = %s", last)
+	}
+}
+
+// The detail read keeps the ID exactly as the vendor gave it and reports
+// which fields came back; this row is the OpenAPI example's shape
+// (2026-12-01), trimmed to what the adapter reads.
+func TestIwinvInstanceDetailAsDocumented(t *testing.T) {
+	f, p := newFake(t)
+	id := "INSTANCE-tiP61wgF6lUC1fXFBWrzZ"
+	f.routes["GET /v1/instances/"+id] = func(*http.Request) (int, any) {
+		return 200, ok([]any{map[string]any{
+			"instance_id": id, "name": "web-01", "provide": "dedicated", "status": "active", "description": nil,
+			"default_account": map[string]any{"username": "root", "password": "x"},
+			"ip":              []any{map[string]any{"type": "default", "private": map[string]any{"address": "10.0.0.10"}, "public": map[string]any{"address": "203.0.113.10", "attached": true}}},
+			"zone":            map[string]any{"name": "", "zone_id": "KR1-Z01"},
+		}})
+	}
+	in, err := p.Instance(context.Background(), id)
+	if err != nil || in.ID != id || in.Status != StatusActive || in.PublicIPv4 != "203.0.113.10" || in.DefaultUser != "root" || in.DefaultPassword != "x" {
+		t.Fatalf("detail = %+v, %v", in, err)
+	}
+	if strings.Join(in.Keys, ",") != "default_account,description,instance_id,ip,name,provide,status,zone" {
+		t.Fatalf("keys = %v", in.Keys)
+	}
+	// No ID rules of ours: any vendor ID is sent, escaped as one segment.
+	f.routes["DELETE /v1/instances/a/b"] = func(*http.Request) (int, any) { return 202, ok([]any{}) }
+	if err := p.Delete(context.Background(), "a/b"); err != nil || f.calls[len(f.calls)-1] != "DELETE /v1/instances/a%2Fb" {
+		t.Fatalf("escaped id = %v (%v)", err, f.calls)
 	}
 }
 
@@ -199,9 +236,6 @@ func TestIwinvFlavorsPrice(t *testing.T) {
 	}
 	if _, err := p.Flavor(context.Background(), ".."); KindOf(err) != KindInvalid {
 		t.Fatalf("dot id = %v", err)
-	}
-	if _, err := p.Flavor(context.Background(), "../auth"); KindOf(err) != KindInvalid {
-		t.Fatalf("bad id = %v", err)
 	}
 }
 
@@ -274,5 +308,81 @@ func TestIwinvFlavorAllowance(t *testing.T) {
 func TestIwinvCountsTX(t *testing.T) {
 	if IwinvVendor().TrafficCounting != CountTX {
 		t.Fatal("iwinv counts outgoing traffic only")
+	}
+}
+
+func TestIwinvSourceIP(t *testing.T) {
+	for _, body := range []string{
+		`{"code":"0x00","error_code":"SUCCESS","result":"221.161.50.216"}`,
+		`{"code":"0x00","error_code":"SUCCESS","result":{"ip":"221.161.50.216"}}`,
+		`221.161.50.216`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/test/ip" {
+				w.WriteHeader(404)
+				return
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+		p := IwinvVendor().New(Credential{AccessKey: "AK", SecretKey: "SK"}, Env{BaseURL: srv.URL}).(SourceIPReader)
+		a, err := p.SourceIP(context.Background())
+		srv.Close()
+		if err != nil || a.String() != "221.161.50.216" {
+			t.Fatalf("%s: %v %v", body, a, err)
+		}
+	}
+}
+
+// A refused source address is told with the address iwinv saw and the
+// /32 to allow; other kinds say the vendor's code.
+func TestDescribeProviderFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/test/ip" {
+			_, _ = io.WriteString(w, `{"code":"0x00","error_code":"SUCCESS","result":"221.161.50.216"}`)
+			return
+		}
+		w.WriteHeader(403)
+		_, _ = io.WriteString(w, `{"code":"0x9","error_code":"CHECK_IP","result":"error"}`)
+	}))
+	defer srv.Close()
+	p := IwinvVendor().New(Credential{AccessKey: "AK", SecretKey: "SK"}, Env{BaseURL: srv.URL})
+	_, err := p.Zones(context.Background())
+	if KindOf(err) != KindIPDenied || FailureCode(err) != "PROVIDER_IP_DENIED" {
+		t.Fatalf("err = %v", err)
+	}
+	got := Describe(context.Background(), "iwinv", p, err)
+	if !strings.Contains(got, "(CHECK_IP)") || !strings.Contains(got, "add 221.161.50.216/32") || strings.Contains(got, "SK") {
+		t.Fatalf("describe = %q", got)
+	}
+	if got := Describe(context.Background(), "iwinv", p, &Error{Kind: KindAuth, Code: "CHECK_CREDENTIAL"}); !strings.Contains(got, "(CHECK_CREDENTIAL)") || !strings.Contains(got, "rotate") {
+		t.Fatalf("auth = %q", got)
+	}
+}
+
+// A detail read of an instance that is gone may answer EMPTY_SET (lab
+// 2026-12-02: a deleting record stayed after the console showed the
+// instance deleted); that is no such instance.
+func TestIwinvInstanceGoneIsNotFound(t *testing.T) {
+	f, p := newFake(t)
+	f.routes["GET /v1/instances/INSTANCE-gone"] = func(*http.Request) (int, any) {
+		return 200, map[string]any{"code": "0x14", "error_code": "EMPTY_SET", "message": "", "result": "error"}
+	}
+	f.routes["GET /v1/instances/INSTANCE-empty"] = func(*http.Request) (int, any) { return 200, ok([]any{}) }
+	// lab 2026-12-02: a destroyed instance read back as a row that is not
+	// the instance asked for ("status error").
+	f.routes["GET /v1/instances/INSTANCE-blank"] = func(*http.Request) (int, any) {
+		return 200, ok([]any{map[string]any{"instance_id": "", "status": "deleted"}})
+	}
+	f.routes["GET /v1/instances/INSTANCE-other"] = func(*http.Request) (int, any) {
+		return 200, ok([]any{map[string]any{"instance_id": "INSTANCE-x", "status": "running"}})
+	}
+	// lab 2026-12-02: the row of a deleted instance, every field, "DONE".
+	f.routes["GET /v1/instances/INSTANCE-done"] = func(*http.Request) (int, any) {
+		return 200, ok([]any{map[string]any{"instance_id": "INSTANCE-done", "name": "iwtest1", "status": "DONE"}})
+	}
+	for _, id := range []string{"INSTANCE-gone", "INSTANCE-empty", "INSTANCE-blank", "INSTANCE-other", "INSTANCE-done"} {
+		if _, err := p.Instance(context.Background(), id); KindOf(err) != KindNotFound {
+			t.Fatalf("%s: %v", id, err)
+		}
 	}
 }

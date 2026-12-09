@@ -21,9 +21,23 @@ import (
 // other interface (a LAN host that routes the address here, a workspace
 // bridge) is left alone and finds no container. No In: only this server's
 // own connections.
+//
+// To are services on other servers (a server address and a TCP port) that
+// the app's own connections may reach over In: the managed registry an
+// image upload or inspect goes to (tech lead 2026-12-01). The connection's
+// source is rewritten from Pool to Cluster on its way out of In, because
+// the sfc-system packet plane carries a cluster address but no pool
+// address (a pool address is no endpoint of that network), and the reply
+// comes back to Cluster on this server. Nothing else from Pool is rewritten,
+// so any other destination over In stays dropped.
 type ClusterAppForward struct {
 	Cluster, Pool netip.Addr
 	In            string
+	To            []netip.AddrPort `json:",omitempty"`
+}
+
+func (f ClusterAppForward) outTag(to netip.AddrPort) []byte {
+	return []byte("sfc-cluster-app-out:" + f.Pool.String() + ">" + f.Cluster.String() + ">" + to.String() + "@" + f.In)
 }
 
 func (f ClusterAppForward) tag() []byte {
@@ -39,9 +53,18 @@ func clusterAppNATRules(forwards []ClusterAppForward) (*nftables.Table, []*nftab
 	chains := []*nftables.Chain{
 		{Name: "prerouting", Table: t, Type: nftables.ChainTypeNAT, Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest, Policy: &accept},
 		{Name: "output", Table: t, Type: nftables.ChainTypeNAT, Hooknum: nftables.ChainHookOutput, Priority: nftables.ChainPriorityNATDest, Policy: &accept},
+		{Name: "postrouting", Table: t, Type: nftables.ChainTypeNAT, Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityNATSource, Policy: &accept},
 	}
 	rules := map[string][]*nftables.Rule{}
 	for _, c := range chains {
+		if c.Name == "postrouting" {
+			for _, f := range forwards {
+				for _, to := range f.To {
+					rules[c.Name] = append(rules[c.Name], clusterAppOutRule(t, c, f, to))
+				}
+			}
+			continue
+		}
 		for _, f := range forwards {
 			var match []expr.Any
 			if c.Name == "prerouting" {
@@ -62,6 +85,27 @@ func clusterAppNATRules(forwards []ClusterAppForward) (*nftables.Table, []*nftab
 		}
 	}
 	return t, chains, rules
+}
+
+// clusterAppOutRule: a TCP connection from Pool to one To service, leaving
+// on In, takes Cluster as its source.
+func clusterAppOutRule(t *nftables.Table, c *nftables.Chain, f ClusterAppForward, to netip.AddrPort) *nftables.Rule {
+	name := make([]byte, 16)
+	copy(name, f.In)
+	pool, cluster, address := f.Pool.As4(), f.Cluster.As4(), to.Addr().As4()
+	port := []byte{byte(to.Port() >> 8), byte(to.Port())}
+	return &nftables.Rule{Table: t, Chain: c, UserData: f.outTag(to), Exprs: []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: name},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: pool[:]},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: address[:]},
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: port},
+		&expr.Immediate{Register: 1, Data: cluster[:]},
+		&expr.NAT{Type: expr.NATTypeSourceNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1},
+	}}
 }
 
 // clusterAppNATState reads sfcd's table: whether it is there and whether
@@ -177,8 +221,16 @@ func SetClusterAppNAT(forwards []ClusterAppForward) error {
 		if len(f.In) > 15 || !f.Cluster.Is4() || !ClusterBlock.Contains(f.Cluster) || !f.Pool.Is4() || !SystemRange.Contains(f.Pool) || ClusterBlock.Contains(f.Pool) || ServerBlock.Contains(f.Pool) {
 			return ErrPolicy
 		}
+		if len(f.To) != 0 && f.In == "" || len(f.To) > 64 {
+			return ErrPolicy
+		}
+		for _, to := range f.To {
+			if !ValidServerAddress(to.Addr()) || to.Port() == 0 {
+				return ErrPolicy
+			}
+		}
 	}
-	c := &nftables.Conn{}
+	c := nftConn()
 	present, same, err := clusterAppNATState(c, forwards)
 	if err != nil || same {
 		return err
@@ -196,7 +248,7 @@ func SetClusterAppNAT(forwards []ClusterAppForward) error {
 			}
 		}
 	}
-	if err = c.Flush(); err != nil {
+	if err = flushNFT(c); err != nil {
 		return err
 	}
 	if _, same, err = clusterAppNATState(c, forwards); err == nil && !same {

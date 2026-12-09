@@ -15,7 +15,7 @@ func (p Policy) CheckAppSubmission(s state.State, op UserOperation) error {
 	if op.Change.Action != "begin-app" && op.Change.Action != "standalone-up" && op.Change.Action != "begin-volume-move" {
 		return nil
 	}
-	cmd, err := op.Command()
+	cmd, err := EntryCommand(op)
 	if err != nil || op.VerifyOriginal(p.Cluster) != nil {
 		return ErrCatalog
 	}

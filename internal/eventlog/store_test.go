@@ -161,8 +161,14 @@ func TestEventAndSourcePositionAreAtomicAndGapsExpireExistingCursors(t *testing.
 	if _, err = s.Append("gap", gap, now+2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Page(Query{Tenant: "tenant", After: page.Cursor}, now+2, accept); !errors.Is(err, ErrCursorExpired) {
-		t.Fatal("silent collection hole", err)
+	// lab 2026-11-30: cursors expired after ~70 events because every gap
+	// bumped the generation. The cursor now stays and the page says Gap.
+	after, err := s.Page(Query{Tenant: "tenant", After: page.Cursor}, now+2, accept)
+	if err != nil || !after.Gap || !after.Incomplete || len(after.Items) != 0 {
+		t.Fatal("silent collection hole", err, after)
+	}
+	if again, err := s.Page(Query{Tenant: "tenant", After: after.Cursor}, now+2, accept); err != nil || again.Gap {
+		t.Fatal("gap reported again past it", err, again)
 	}
 	fresh, err := s.Page(Query{Tenant: "tenant"}, now+2, accept)
 	if err != nil || !fresh.Incomplete || len(fresh.Items) != 1 {
@@ -273,7 +279,7 @@ func TestAcceptedSourceClockSkewDoesNotLoseEventAndIdleHistoryExpires(t *testing
 	if err != nil || len(page.Items) != 1 || page.Items[0].At != e.At {
 		t.Fatal("accepted source event skipped behind cursor", err)
 	}
-	if _, err = s.Append("clock-too-far", taskEvent(now+access.MaxClockSkewSeconds*1000+1, "tenant", "task-exited"), now); !errors.Is(err, ErrInvalid) {
+	if _, err = s.Append("clock-too-far", taskEvent(now+access.ClockSkewDefaultSeconds*1000+1, "tenant", "task-exited"), now); !errors.Is(err, ErrInvalid) {
 		t.Fatal("unbounded future source clock accepted", err)
 	}
 	history, _, err := s.History("tenant", "app", e.Target.Task, 20, now+1001+RetentionMillis)

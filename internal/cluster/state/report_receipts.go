@@ -103,7 +103,12 @@ func validReport(c Command, index uint64) bool {
 }
 
 func (s State) reportExpired(c Command) bool {
-	if c.Kind != ModuleReport || c.Expected >= s.reportFloors[reportRoot{c.Actor, c.Key}] {
+	// An ingress-applied report carries no root CAS (Expected 0), so the
+	// root's floor cannot fence it: once the node's ledger was collected,
+	// every later report fell below the floor and its row stayed behind for
+	// good (lab 2026-12-08, vps1). Its reducer only moves the node's own row
+	// forward, so a reclaimed report replayed changes nothing.
+	if c.Kind != ModuleReport || ingressAppliedReport(c) || c.Expected >= s.reportFloors[reportRoot{c.Actor, c.Key}] {
 		return false
 	}
 	// Keep the exact latest original result, including a lost final ACK, even
@@ -170,6 +175,7 @@ func collectReports(s *State, actor string) bool {
 // has no room for another report root, so a new report from it can only be
 // applied if it succeeds and frees older receipts. Local diagnostics only.
 func (s State) ReportLedgerFull(actor, key string) bool {
+	s.readOther(ReadReports)
 	return s.requestCount(actor) >= LedgerLimit || !s.reportRootAvailable(actor, key)
 }
 
@@ -177,6 +183,7 @@ func (s State) ReportLedgerFull(actor, key string) bool {
 // receipts held, report roots held, and whether key is already one of them.
 // Local diagnostics only.
 func (s State) ReportLedger(actor, key string) (requests, roots int, known bool) {
+	s.readOther(ReadReports)
 	held := map[string]bool{}
 	for k := range s.reportFloors {
 		if k.Actor == actor {

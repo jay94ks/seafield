@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
+
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"slices"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 )
 
 func (r *Runtime) nodeDrainPlan(ctx context.Context, view cluster.View, session access.Session, at int64, q control.NodeDrainQuery) (control.NodeDrainPlan, error) {
@@ -26,14 +28,17 @@ func (r *Runtime) nodeDrainPlan(ctx context.Context, view cluster.View, session 
 	}
 	return r.controlPolicy.PlanNodeDrainWithRecipes(view.State, session, at, q, recipes)
 }
-func (r *Runtime) advanceNodeDrains(ctx context.Context) {
-	view, d, err := r.members(ctx, false)
-	if err != nil {
-		return
+
+// advanceNodeDrains starts the next volume move of a pending drain. It
+// reports whether any drain is pending, so the member loop follows it.
+func (r *Runtime) advanceNodeDrains(ctx context.Context, view cluster.View, d membership.Directory) bool {
+	pending := slices.ContainsFunc(d.Drains, func(row membership.Drain) bool { return row.Pending != 0 })
+	if !pending {
+		return false
 	}
 	registry, err := r.controlPolicy.Volumes(view.State)
 	if err != nil {
-		return
+		return true
 	}
 	for _, row := range d.Drains {
 		if row.Pending == 0 {
@@ -41,7 +46,7 @@ func (r *Runtime) advanceNodeDrains(ctx context.Context) {
 		}
 		var plan control.NodeDrainPlan
 		if json.Unmarshal(row.Plan, &plan) != nil {
-			return
+			return true
 		}
 		for _, job := range plan.Jobs {
 			if job.Move == nil {
@@ -65,11 +70,12 @@ func (r *Runtime) advanceNodeDrains(ctx context.Context) {
 					continue
 				}
 				_ = r.memberReport(ctx, view, control.MemberReport{Action: "drain-move-start", Node: row.Node, Operation: row.Operation, DrainJob: child.Begin.ID, Expected: d.Revision})
-				return
+				return true
 			}
 		}
 
 	}
+	return true
 }
 
 func originalDrainSignature(raw json.RawMessage) []byte {

@@ -283,7 +283,7 @@ func loadCompose(raw []byte, root *yaml.Node, standalone ...bool) (Compose, erro
 	}
 	for name, s := range project.Services {
 		n := nodeField(nodeField(root, "services"), name)
-		v := ComposeService{Standalone: c.Standalone, WorkingDir: s.WorkingDir, TTY: s.Tty, StdinOpen: s.StdinOpen, Image: s.Image, User: s.User, CapDrop: s.CapDrop, SecurityOpt: s.SecurityOpt, Tmpfs: []string(s.Tmpfs)}
+		v := ComposeService{Standalone: c.Standalone, WorkingDir: s.WorkingDir, TTY: s.Tty, StdinOpen: s.StdinOpen, Init: s.Init != nil && *s.Init, Image: s.Image, User: s.User, CapDrop: s.CapDrop, SecurityOpt: s.SecurityOpt, Tmpfs: []string(s.Tmpfs)}
 		for _, port := range s.Ports {
 			v.Ports = append(v.Ports, workload.PublishedPort{Name: port.Name, HostIP: port.HostIP, Target: port.Target, Published: port.Published, Protocol: port.Protocol, Mode: port.Mode, AppProtocol: port.AppProtocol})
 		}

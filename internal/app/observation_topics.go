@@ -254,7 +254,8 @@ func (r *Runtime) observationPeerKey(peer string) ([32]byte, bool) {
 }
 
 // refreshObservationPeers points the cache at the full members of the
-// committed view other than this server.
+// committed view other than this server. A removed or retired server is
+// not waited for: it never answers again.
 func (r *Runtime) refreshObservationPeers(ctx context.Context) {
 	o := r.obsTopics
 	if o == nil {
@@ -272,7 +273,7 @@ func (r *Runtime) refreshObservationPeers(ctx context.Context) {
 	var ids []string
 	for _, entry := range d.Entries {
 		key, err := identity.ParseKey(entry.CurrentPeer().Key)
-		if err != nil || key == r.Identity.Public || !membership.FullMember(entry) {
+		if err != nil || key == r.Identity.Public || !membership.FullMember(entry) || d.Gone(entry.Peer.ID) {
 			continue
 		}
 		peers[entry.Peer.ID] = key
@@ -284,6 +285,9 @@ func (r *Runtime) refreshObservationPeers(ctx context.Context) {
 	o.cache.SetPeers(ids)
 	if a := r.almTopics; a != nil {
 		a.cache.SetPeers(ids)
+	}
+	if e := r.engTopics; e != nil {
+		e.cache.SetPeers(ids)
 	}
 }
 

@@ -23,6 +23,7 @@ var webhookEvents = map[string][]string{
 	"incident": {"opened", "approval-required", "auto-run", "approved", "rejected", "expired", "recovered", "closed"},
 	"cd": {"candidate-created", "approval-required", "approved", "rejected", "sync-started", "sync-succeeded", "sync-failed",
 		"drift-detected", "paused", "resumed", "rolled-back"},
+	"alerts":  opsAlertEvents,
 	"ingress": {"down", "tls-rejects", "source-rejects", "recovered", "certificate-expiring", "limit-90", "error-rate", "latency", "no-backends", "probe-failed", "cert", "blocked", "balance-fallback"},
 }
 
@@ -72,7 +73,7 @@ func checkLink(l *store.WebhookLink, h *store.Webhook, openIncident *bool) strin
 	sc := l.Scope
 	switch {
 	case webhookEvents[l.Point] == nil:
-		return "point: incident, cd or ingress"
+		return "point: incident, cd, ingress or alerts"
 	case sc.Tenant != "" && !safeParamRE.MatchString(sc.Tenant), sc.App != "" && (!safeParamRE.MatchString(sc.App) || sc.Tenant == ""):
 		return "scope: tenant, and app inside it"
 	case (sc.Gateway != "" || sc.Route != "") && l.Point != "ingress":

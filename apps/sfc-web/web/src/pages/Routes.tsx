@@ -11,6 +11,8 @@ import { Badge, Field } from '../components/ui';
 import { Dialog } from '../components/Dialog';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { usePoll } from '../lib/usePoll';
+import { Pick, type SelItem } from '../components/Selector';
+import { NETWORK_KIND, NODE_KIND, networkItems } from '../lib/pickSources';
 import { tr } from '../i18n';
 
 export type Route = Omit<DRoute, 'ports' | 'approvals'> & { ports: { first: number; last: number }[]; approvals: { tenant: string; user?: string }[] };
@@ -268,25 +270,11 @@ function ProposeDialog({ tenant, nets, networksRevision, onClose, onDone }: { te
         <input className="mono" value={id} onChange={(e) => setId(e.target.value.trim())} placeholder="to-search" />
       </Field>
       <Field label={tr('보내는 쪽 망 ({tenant})', { tenant })}>
-        <select value={src} onChange={(e) => (setSrc(e.target.value), setSrcNode(''))}>
-          {nets.length === 0 && <option value="">{tr('망이 없습니다')}</option>}
-          {nets.map((n) => (
-            <option key={n.key} value={n.name}>
-              {n.name}
-            </option>
-          ))}
-        </select>
+        <Pick kind={NETWORK_KIND} items={networkItems(nets)} value={src} onChange={(v) => (setSrc(v), setSrcNode(''))} placeholder={nets.length === 0 ? tr('망이 없습니다') : undefined} where={tr('연결 제안 › 보내는 쪽 망')} />
       </Field>
       {askSrcNode && (
         <Field label={tr('노드')} hint={tr('망이 여러 노드에 있어 골라야 합니다')}>
-          <select value={srcNode} onChange={(e) => setSrcNode(e.target.value)}>
-            <option value="">{tr('고르세요')}</option>
-            {members.map((x) => (
-              <option key={x.node} value={x.node}>
-                {[x.node, x.cidr].filter(Boolean).join(' · ')}
-              </option>
-            ))}
-          </select>
+          <Pick kind={NODE_KIND} items={members.map((x): SelItem => ({ id: x.node, meta: x.cidr || undefined }))} value={srcNode} onChange={setSrcNode} where={tr('연결 제안 › 보내는 쪽 노드')} />
         </Field>
       )}
       <Field label={tr('받는 테넌트')} error={dtErr}>
@@ -298,18 +286,16 @@ function ProposeDialog({ tenant, nets, networksRevision, onClose, onDone }: { te
         </datalist>
       </Field>
       <Field label={tr('받는 쪽 망 · 노드')} hint={dstHint} error={eq.error ? <MutationError error={eq.error} /> : undefined}>
-        <select value={dstKey} onChange={(e) => setDstKey(e.target.value)} disabled={!dtOk || open.length === 0}>
-          <option value="">{dtOk && eq.data && open.length === 0 ? tr('고를 망이 없습니다') : tr('고르세요')}</option>
-          {open.map((x) => {
-            const k = `${x.network}/${x.node}/${x.pool}`;
-            return (
-              <option key={k} value={k}>
-                {x.network} · {x.node}
-                {pools(x.network, x.node) > 1 ? ` · ${x.pool}` : ''}
-              </option>
-            );
-          })}
-        </select>
+        <Pick
+          kind={NETWORK_KIND}
+          items={dtOk && !eq.data && !eq.error ? undefined : open.map((x): SelItem => ({ id: `${x.network}/${x.node}/${x.pool}`, label: `${x.network} · ${x.node}${pools(x.network, x.node) > 1 ? ` · ${x.pool}` : ''}`, group: x.network }))}
+          loading={eq.loading}
+          value={dstKey}
+          onChange={setDstKey}
+          disabled={!dtOk || open.length === 0}
+          placeholder={dtOk && eq.data && open.length === 0 ? tr('고를 망이 없습니다') : undefined}
+          where={tr('연결 제안 › 받는 쪽 망 · 노드')}
+        />
       </Field>
       <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: 8 }}>
         <Field label={tr('프로토콜')}>

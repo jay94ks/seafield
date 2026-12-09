@@ -22,6 +22,9 @@ func TestNodeOperationsRejectForeignSelectorsBeforeDispatch(t *testing.T) {
 		"node-diagnostics":       `{"Node":"node-a"}`,
 		"node-logs":              `{"Node":"node-a","App":"web","Stdout":true,"Stderr":true}`,
 		"node-sfcd-logs":         `{"Node":"node-a","Level":"debug"}`,
+		"node-inspect":           `{"Node":"node-a","Topic":"status"}`,
+		"cluster-images":         `{"Node":"node-a"}`,
+		"cluster-images-discard": `{"Node":"node-a"}`,
 	}
 	for method, params := range requests {
 		t.Run(method, func(t *testing.T) {
@@ -66,6 +69,14 @@ func TestNodeOperationTypedClientsReachTransportAdmission(t *testing.T) {
 		func() error { _, err := client.NodeDiagnostics(ctx, peer, session, "node-a", 0); return err },
 		func() error {
 			_, err := client.NodeLogs(ctx, peer, session, control.NodeLogsQuery{Node: "node-a", App: "web", Stdout: true, Stderr: true})
+			return err
+		},
+		func() error {
+			_, err := client.ClusterImages(ctx, peer, session, control.ClusterImagesQuery{Node: "node-a"})
+			return err
+		},
+		func() error {
+			_, err := client.DiscardClusterImages(ctx, peer, session, control.ClusterImagesDiscard{Node: "node-a"})
 			return err
 		},
 	} {

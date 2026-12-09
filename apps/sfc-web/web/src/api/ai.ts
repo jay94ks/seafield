@@ -6,6 +6,7 @@ import { api, ApiError, apiEvents } from './client';
 import { sseParser } from './streams';
 import type { ApiErrorBody } from './types';
 import type { DOp } from './dto';
+import { tr } from '../i18n';
 
 export type AiProvider = 'claude' | 'openai';
 export type AiRole = 'coordinator' | 'diagnosis' | 'impact' | 'simple';
@@ -135,7 +136,7 @@ export interface AiMessage {
 }
 /** 대화에 붙은 맥락 칩. 예: {kind:'incident', id}, {kind:'app', tenant, app} */
 export type AiChip = { kind: string } & Record<string, string>;
-export const chipLabel = (c: AiChip) => (c.kind === 'incident' ? `사건 ${c.id}` : c.kind === 'app' ? `앱 ${c.app}` : c.kind === 'node' ? `노드 ${c.id ?? c.node}` : `${c.kind} ${Object.entries(c).filter(([k]) => k !== 'kind').map(([, v]) => v).join(' ')}`);
+export const chipLabel = (c: AiChip) => (c.kind === 'incident' ? tr('사건 {id}', { id: c.id }) : c.kind === 'app' ? tr('앱 {app}', { app: c.app }) : c.kind === 'node' ? tr('노드 {v}', { v: c.id ?? c.node }) : `${c.kind} ${Object.entries(c).filter(([k]) => k !== 'kind').map(([, v]) => v).join(' ')}`);
 export interface AiConversationFull extends Omit<AiConversation, 'pendingProposals' | 'createdAt' | 'updatedAt'> {
   createdAt?: string;
   updatedAt?: string;
@@ -210,7 +211,7 @@ export async function sendMessage(id: string, body: { text: string; context: AiC
     res = await fetch('/api/v1' + messagesPath(id), { method: 'POST', headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json', 'X-SFC-Web': '1' }, body: JSON.stringify(body), credentials: 'same-origin', signal, cache: 'no-store' });
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
-    throw new ApiError(0, { code: 'transport', message: '웹 서버에 연결하지 못했습니다.' });
+    throw new ApiError(0, { code: 'transport', message: tr('웹 서버에 연결하지 못했습니다.') });
   }
   if (!res.ok || !res.body) {
     let b: ApiErrorBody = { code: 'transport', message: `HTTP ${res.status}` };

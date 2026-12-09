@@ -31,17 +31,45 @@ import (
 // through sfcd's SecretInput. Values and passwords are never stored (bbolt,
 // logs, originals, the op digest) and are dropped when the request ends.
 
-// POST /t/{t}/vault/value {opId, path, values:{key: value}}: write a Secret's
-// values (sfcd publishes the written keys as the Secret's keys).
+// POST /t/{t}/vault/value {opId, path, values:{key: value}, generate?:{key:
+// genSpec}}: write a Secret's values (sfcd publishes the written keys as the
+// Secret's keys). generate has sfc-web make those keys' values (genSpec);
+// they are written with the typed ones and come back once, as
+// generated:{key: {value, public?}}, in the response of the request that
+// sent them. A retry that only recovers the write never shows them again.
 func (s *Server) handleVaultValue(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
-		OpID   string            `json:"opId"`
-		Path   string            `json:"path"`
-		Keys   []string          `json:"keys,omitempty"`
-		Values map[string]string `json:"values,omitempty"`
+		OpID     string             `json:"opId"`
+		Path     string             `json:"path"`
+		Keys     []string           `json:"keys,omitempty"`
+		Values   map[string]string  `json:"values,omitempty"`
+		Generate map[string]genSpec `json:"generate,omitempty"`
 	}
 	if !readJSON(w, r, &req) {
 		return
+	}
+	var shown map[string]generated
+	if len(req.Generate) > 0 {
+		if len(req.Generate) > 32 {
+			writeError(w, http.StatusBadRequest, "bad-request", "generate: at most 32 keys")
+			return
+		}
+		if req.Values == nil {
+			req.Values = map[string]string{}
+		}
+		shown = map[string]generated{}
+		for k, g := range req.Generate {
+			if _, dup := req.Values[k]; dup {
+				writeError(w, http.StatusBadRequest, "bad-request", "generate: "+k+" also has a typed value")
+				return
+			}
+			v, err := g.generate()
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "bad-request", "generate."+k+": "+err.Error())
+				return
+			}
+			shown[k], req.Values[k] = v, v.Value
+		}
 	}
 	var values map[string][]byte
 	defer func() {
@@ -69,7 +97,7 @@ func (s *Server) handleVaultValue(w http.ResponseWriter, r *http.Request, ws *we
 			return
 		}
 	}
-	s.vaultWrite(w, r, ws, req.OpID, req.Path, "", secrets.ValueWrite, sortedCopy(keys), values)
+	s.vaultWrite(w, r, ws, req.OpID, req.Path, "", secrets.ValueWrite, sortedCopy(keys), values, shown)
 }
 
 // POST /t/{t}/vault/password {opId, path, password, profile?}: set (or
@@ -119,7 +147,7 @@ func (s *Server) handleVaultPassword(w http.ResponseWriter, r *http.Request, ws 
 		}
 		values = map[string][]byte{"verifier": raw}
 	}
-	s.vaultWrite(w, r, ws, req.OpID, req.Path, req.Profile, secrets.VerifierWrite, nil, values)
+	s.vaultWrite(w, r, ws, req.OpID, req.Path, req.Profile, secrets.VerifierWrite, nil, values, nil)
 }
 
 func sortedCopy(v []string) []string {
@@ -138,7 +166,9 @@ func vaultWriteID(opID string) string {
 // vaultWrite starts or continues the job of opID. values may be nil when
 // only continuing; it is needed only for a first private input. profile is
 // used only when the job is planned, so it is not part of the digest.
-func (s *Server) vaultWrite(w http.ResponseWriter, r *http.Request, ws *webSession, opID, p, profile string, kind secrets.WriteKind, keys []string, values map[string][]byte) {
+// shown (generated values) goes into the response only when this request
+// sent the values.
+func (s *Server) vaultWrite(w http.ResponseWriter, r *http.Request, ws *webSession, opID, p, profile string, kind secrets.WriteKind, keys []string, values map[string][]byte, shown map[string]generated) {
 	tenant := r.PathValue("t")
 	if !uuidRE.MatchString(opID) {
 		writeError(w, http.StatusBadRequest, "bad-request", "opId must be a lowercase UUID v4")
@@ -200,7 +230,31 @@ func (s *Server) vaultWrite(w http.ResponseWriter, r *http.Request, ws *webSessi
 				parent = existing
 			}
 		}
-		return s.runVaultWrite(ctx, c, ws, parent, values)
+		j := parent.VaultWrite
+		before, published := j.Attempted, parent.State == store.OpApplied
+		if !before && values != nil && kind == secrets.ValueWrite {
+			// the public halves of the pairs about to be sent
+			j.Public = nil
+			for k, g := range shown {
+				if g.Public != "" {
+					if j.Public == nil {
+						j.Public = map[string]store.VaultPublicKey{}
+					}
+					j.Public[k] = store.VaultPublicKey{Kind: g.Kind, Public: g.Public, At: s.now()}
+				}
+			}
+		}
+		err := s.runVaultWrite(ctx, c, ws, parent, values)
+		if before || !j.Attempted {
+			shown = nil
+		}
+		if err == nil && !published && parent.State == store.OpApplied && kind == secrets.ValueWrite {
+			// the write named the Secret's keys anew: keep only its pairs' public keys
+			if err := s.opt.Store.SetVaultPublicKeys(j.Realm, j.Object, j.Public); err != nil {
+				s.log.Error("store vault public keys", "op", parent.ID, "err", err)
+			}
+		}
+		return err
 	})
 	if err != nil {
 		var he *httpErr
@@ -211,7 +265,11 @@ func (s *Server) vaultWrite(w http.ResponseWriter, r *http.Request, ws *webSessi
 		s.writeBackendError(w, ws, err)
 		return
 	}
-	writeJSON(w, opStatus(parent), map[string]any{"op": viewOp(parent)})
+	out := map[string]any{"op": viewOp(parent)}
+	if shown != nil {
+		out["generated"] = shown
+	}
+	writeJSON(w, opStatus(parent), out)
 }
 
 // runVaultWrite moves the job on until it is published, fails, or waits:
@@ -237,28 +295,9 @@ func (s *Server) runVaultWrite(ctx context.Context, c sfc.Conn, ws *webSession, 
 	// step sends (or reads back) one original of the job; done reports
 	// whether it applied and the job may go on.
 	step := func(n int, action string, expected uint64, payload any) (bool, error) {
-		id := stepID(parent.ID, n)
-		child, err := s.opt.Store.GetOp(ws.user.ID, id)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
+		child, err := s.jobStep(ctx, c, ws, parent, n, action, expected, payload)
+		if err != nil {
 			return false, err
-		}
-		if child == nil {
-			raw, _ := json.Marshal(payload)
-			doc, _ := json.Marshal(control.ChangeDocument{Schema: 1, Action: action, Expected: expected, Payload: raw})
-			ch, err := control.InputChange(doc, ws.user.ID)
-			if err != nil {
-				return false, &httpErr{http.StatusUnprocessableEntity, "invalid", action + ": the values do not make a valid request"}
-			}
-			who, err := c.Whoami(ctx)
-			if err != nil {
-				return false, err
-			}
-			child = &store.Op{ID: id, User: ws.user.ID, Username: ws.user.Username, Action: action, Tenant: parent.Tenant, Target: parent.Target, Parent: parent.ID, Digest: parent.Digest}
-			if existing, err := s.sendStored(ctx, c, child, ch, who.RootFor(action)); err != nil {
-				return false, err
-			} else if existing != nil {
-				child = existing
-			}
 		}
 		switch child.State {
 		case store.OpApplied:
@@ -346,4 +385,35 @@ func (s *Server) runVaultWrite(ctx context.Context, c sfc.Conn, ws *webSession, 
 		}
 	}
 	return stop(store.OpUnknown, "write-unsettled")
+}
+
+// jobStep sends step n of the multi-step job parent (or reads the stored
+// one back when it was already sent): one signed original per step, kept
+// as a child op so a retry with the same opId never sends it twice.
+func (s *Server) jobStep(ctx context.Context, c sfc.Conn, ws *webSession, parent *store.Op, n int, action string, expected uint64, payload any) (*store.Op, error) {
+	id := stepID(parent.ID, n)
+	child, err := s.opt.Store.GetOp(ws.user.ID, id)
+	if err == nil {
+		return child, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	raw, _ := json.Marshal(payload)
+	doc, _ := json.Marshal(control.ChangeDocument{Schema: 1, Action: action, Expected: expected, Payload: raw})
+	ch, err := control.InputChange(doc, ws.user.ID)
+	if err != nil {
+		return nil, &httpErr{http.StatusUnprocessableEntity, "invalid", action + ": the values do not make a valid request"}
+	}
+	who, err := c.Whoami(ctx)
+	if err != nil {
+		return nil, err
+	}
+	child = &store.Op{ID: id, User: ws.user.ID, Username: ws.user.Username, Action: action, Tenant: parent.Tenant, Target: parent.Target, Parent: parent.ID, Digest: parent.Digest}
+	if existing, err := s.sendStored(ctx, c, child, ch, who.RootFor(action)); err != nil {
+		return nil, err
+	} else if existing != nil {
+		child = existing
+	}
+	return child, nil
 }

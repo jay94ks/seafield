@@ -18,15 +18,14 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagecache"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
 // REQ-17 in sfcd's real shape (docs/reference/external-registries.md):
-// imagesource.Source definitions with a record Revision (put/delete/bind/
+// images.Source definitions with a record Revision (put/delete/bind/
 // unbind each +1), a reader bound to one server (bind-external-registry,
 // with the vault Group approvals of its secrets), registry-login-test
 // through that reader, external-registry-pulls and image-usages with the
@@ -40,7 +39,7 @@ import (
 const extReaderCloseSeconds = 5
 
 type extSource struct {
-	spec     imagesource.Source
+	spec     images.Source
 	revision uint64
 	deleted  bool
 	reader   *control.ExternalRegistryReaderView
@@ -70,7 +69,7 @@ func (w *world) extReal() *extRealState {
 		if r.Source.Validate() != nil {
 			continue
 		}
-		x := &extSource{spec: imagesource.Own(r.Source), revision: 1}
+		x := &extSource{spec: images.OwnSource(r.Source), revision: 1}
 		if r.Bound != "" { // put (1) then bind (2)
 			x.revision = 2
 			x.reader = &control.ExternalRegistryReaderView{Node: r.Bound, Owner: pub32(FixtureKey(r.Bound)), Generation: 2}
@@ -126,7 +125,7 @@ func (c *fakeConn) ExternalRegistryPage(ctx context.Context, tenant, after strin
 	if len(after) > 512 {
 		return api.ExternalRegistriesPage{}, fail(m, CodeInvalid, "after")
 	}
-	if err := c.appRead(ctx, m, tenant); err != nil {
+	if err := c.sourceRead(ctx, m, tenant); err != nil {
 		return api.ExternalRegistriesPage{}, err
 	}
 	defer c.unlock()
@@ -135,14 +134,15 @@ func (c *fakeConn) ExternalRegistryPage(ctx context.Context, tenant, after strin
 	out := api.ExternalRegistriesPage{RootRevision: e.root}
 	for _, k := range sortedKeys(e.rows) {
 		x := e.rows[k]
-		if x.spec.Tenant != tenant || k <= after {
+		// A tenant page lists the cluster sources too (they sort first).
+		if x.spec.Tenant != tenant && !x.spec.Cluster() || k <= after {
 			continue
 		}
 		if len(out.Items) == 8 {
 			out.Next = out.Items[7].Spec.Key()
 			break
 		}
-		v := control.ExternalRegistryView{Spec: imagesource.Own(x.spec), Revision: x.revision, Deleted: x.deleted}
+		v := control.ExternalRegistryView{Spec: images.OwnSource(x.spec), Revision: x.revision, Deleted: x.deleted}
 		if x.reader != nil {
 			r := *x.reader
 			v.Reader = &r
@@ -153,7 +153,7 @@ func (c *fakeConn) ExternalRegistryPage(ctx context.Context, tenant, after strin
 }
 
 // extUses: sfcd's externalRegistryUses for a reader of spec on node.
-func extUses(spec imagesource.Source, user string, key [32]byte, node string) map[string][]secrets.Use {
+func extUses(spec images.Source, user string, key [32]byte, node string) map[string][]secrets.Use {
 	scope := control.ExternalRegistryScope(spec.Tenant, spec.ID)
 	uses := map[string][]secrets.Use{}
 	for _, ref := range spec.References() {
@@ -173,7 +173,7 @@ func extUses(spec imagesource.Source, user string, key [32]byte, node string) ma
 
 func (c *fakeConn) PlanExternalRegistryBind(ctx context.Context, tenant string, q control.ExternalRegistryBindQuery) (control.ExternalRegistryBindPlan, error) {
 	const m = "external-registry-bind-plan"
-	if !q.Valid() || tenant == "" {
+	if !q.Valid() {
 		return control.ExternalRegistryBindPlan{}, fail(m, CodeInvalid, "query")
 	}
 	user, err := c.lockSession(ctx, m)
@@ -182,7 +182,7 @@ func (c *fakeConn) PlanExternalRegistryBind(ctx context.Context, tenant string, 
 	}
 	defer c.unlock()
 	w := c.f.w
-	if !w.canManage(user, tenant) || !w.nodeAllowed(tenant, q.Node) {
+	if !w.sourceManage(user, tenant) || !w.sourceNode(tenant, q.Node) {
 		return control.ExternalRegistryBindPlan{}, fail(m, CodeDenied, "")
 	}
 	e := w.extReal()
@@ -195,7 +195,7 @@ func (c *fakeConn) PlanExternalRegistryBind(ctx context.Context, tenant string, 
 		return control.ExternalRegistryBindPlan{}, fail(m, CodeConflict, "unbound, enabled source only")
 	}
 	return control.ExternalRegistryBindPlan{Schema: 1, Cluster: w.cluster, Selection: control.ExternalRegistryBind{Tenant: tenant, ID: q.ID, Node: q.Node, Definition: control.ExternalRegistryDefinition(x.spec)},
-		Spec: imagesource.Own(x.spec), Expected: x.revision, RootRevision: e.root, Epoch: 1, Uses: extUses(x.spec, user, c.session.Key, q.Node)}, nil
+		Spec: images.OwnSource(x.spec), Expected: x.revision, RootRevision: e.root, Epoch: 1, Uses: extUses(x.spec, user, c.session.Key, q.Node)}, nil
 }
 
 // extOriginUses: a bind-external-registry original's protected Groups (for
@@ -251,19 +251,19 @@ func (c *fakeConn) applyRealExternalRegistry(op UserOperation, actor string) err
 		}
 		sel = control.RegistrySelection{Tenant: put.Spec.Tenant, ID: put.Spec.ID}
 	case ActionBindExternalRegistry:
-		if decodePayload(ch.Payload, &bind) != nil || bind.Tenant == "" || bind.ID == "" || bind.Node == "" || bind.Definition == ([32]byte{}) {
+		if decodePayload(ch.Payload, &bind) != nil || bind.ID == "" || bind.Node == "" || bind.Definition == ([32]byte{}) {
 			return errors.New("payload")
 		}
-		if !w.nodeAllowed(bind.Tenant, bind.Node) {
+		if !w.sourceNode(bind.Tenant, bind.Node) {
 			return errForbidden
 		}
 		sel = control.RegistrySelection{Tenant: bind.Tenant, ID: bind.ID}
 	default:
-		if decodePayload(ch.Payload, &sel) != nil || sel.Tenant == "" || sel.ID == "" {
+		if decodePayload(ch.Payload, &sel) != nil || sel.ID == "" {
 			return errors.New("payload")
 		}
 	}
-	if !w.canManage(actor, sel.Tenant) {
+	if !w.sourceManage(actor, sel.Tenant) {
 		return errForbidden
 	}
 	key := sel.Tenant + "/" + sel.ID
@@ -298,7 +298,7 @@ func (c *fakeConn) applyRealExternalRegistry(op UserOperation, actor string) err
 			e.rows[key] = x
 		}
 		drain()
-		x.spec, x.deleted = imagesource.Own(put.Spec), false
+		x.spec, x.deleted = images.OwnSource(put.Spec), false
 	case ActionDeleteExternalRegistry:
 		if x == nil || x.deleted {
 			return errCAS
@@ -326,7 +326,7 @@ func (c *fakeConn) applyRealExternalRegistry(op UserOperation, actor string) err
 
 func (c *fakeConn) ProbeExternalRegistry(ctx context.Context, tenant string, q control.ExternalRegistryProbeQuery) (control.ExternalRegistryProbeResult, error) {
 	const m = "registry-login-test"
-	if tenant == "" || !q.Valid() {
+	if !q.Valid() {
 		return control.ExternalRegistryProbeResult{}, fail(m, CodeInvalid, "query")
 	}
 	user, err := c.lockSession(ctx, m)
@@ -335,7 +335,7 @@ func (c *fakeConn) ProbeExternalRegistry(ctx context.Context, tenant string, q c
 	}
 	defer c.unlock()
 	w := c.f.w
-	if !w.canManage(user, tenant) {
+	if !w.sourceManage(user, tenant) {
 		return control.ExternalRegistryProbeResult{}, fail(m, CodeDenied, "")
 	}
 	e := w.extReal()
@@ -378,7 +378,7 @@ func (c *fakeConn) ProbeExternalRegistry(ctx context.Context, tenant string, q c
 	return out, nil
 }
 
-func (w *world) extCredentialOK(cr imagesource.Credential) bool {
+func (w *world) extCredentialOK(cr images.SourceCredential) bool {
 	v := w.vaultObject(cr.Realm, cr.ID)
 	return v != nil && (v.Status == "" || v.Status == "active") && slices.Contains(v.Keys, cr.UsernameKey) && slices.Contains(v.Keys, cr.PasswordKey)
 }
@@ -390,7 +390,7 @@ func (c *fakeConn) RegistryPulls(ctx context.Context, tenant, after string) (con
 	if len(after) > 512 {
 		return control.RegistryPullPage{}, fail(m, CodeInvalid, "after")
 	}
-	if err := c.appRead(ctx, m, tenant); err != nil {
+	if err := c.sourceRead(ctx, m, tenant); err != nil {
 		return control.RegistryPullPage{}, err
 	}
 	defer c.unlock()
@@ -464,14 +464,14 @@ func (c *fakeConn) ImageUsages(ctx context.Context, tenant string, q control.Ima
 	defer c.unlock()
 	w := c.f.w
 	e := w.extReal()
-	var defs []imagesource.Definition
+	var defs []images.SourceDefinition
 	if q.ExternalSource != "" {
 		for _, k := range sortedKeys(e.rows) {
 			if x := e.rows[k]; x.spec.Tenant == tenant {
-				defs = append(defs, imagesource.Definition{Spec: imagesource.Own(x.spec), Deleted: x.deleted})
+				defs = append(defs, images.SourceDefinition{Spec: images.OwnSource(x.spec), Deleted: x.deleted})
 			}
 		}
-		if !slices.ContainsFunc(defs, func(d imagesource.Definition) bool { return d.Spec.ID == q.ExternalSource }) {
+		if !slices.ContainsFunc(defs, func(d images.SourceDefinition) bool { return d.Spec.ID == q.ExternalSource }) {
 			return control.ImageUsagesPage{}, fail(m, CodeDenied, "")
 		}
 	}
@@ -479,14 +479,14 @@ func (c *fakeConn) ImageUsages(ctx context.Context, tenant string, q control.Ima
 	var rows []control.ImageUsage
 	seen := map[string]bool{}
 	for _, r := range refs {
-		ref, err := imagecache.CanonicalReference(r.Image)
+		ref, err := images.CanonicalCacheReference(r.Image)
 		if err != nil {
 			continue
 		}
 		r.Image = ref
 		if q.ExternalSource != "" {
 			_, authority, repository, _ := registryclient.Normalize(r.Image)
-			d, err := imagesource.Lookup(defs, tenant, access.Image{Registry: authority, Repository: repository})
+			d, err := images.LookupSource(defs, tenant, access.Image{Registry: authority, Repository: repository})
 			if err != nil || d == nil || d.Spec.ID != q.ExternalSource {
 				continue
 			}
@@ -536,4 +536,28 @@ func imageReferenceID(row control.ImageReference) string {
 	raw, _ := json.Marshal(row)
 	d := sha256.Sum256(append([]byte("sfc-image-reference-1\x00"), raw...))
 	return hex.EncodeToString(d[:])
+}
+
+// Tenant "" is the cluster scope of external registries (system
+// administrator): sourceRead, sourceManage and sourceNode are the tenant
+// rules there.
+func (c *fakeConn) sourceRead(ctx context.Context, m, tenant string) error {
+	if tenant == "" {
+		return c.tenantRead(ctx, m, "", "")
+	}
+	return c.appRead(ctx, m, tenant)
+}
+
+func (w *world) sourceManage(user, tenant string) bool {
+	if tenant == "" {
+		return w.admin(user)
+	}
+	return w.canManage(user, tenant)
+}
+
+func (w *world) sourceNode(tenant, node string) bool {
+	if tenant == "" {
+		return slices.ContainsFunc(w.members, func(m FixtureMember) bool { return m.ID == node })
+	}
+	return w.nodeAllowed(tenant, node)
 }

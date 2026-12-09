@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
@@ -378,63 +377,6 @@ func (c *fakeConn) extensionPreflight(m string, op UserOperation) error {
 	return nil
 }
 
-// standaloneIngressPlan: an ingress-only plan (sfcd #1125) over the stored
-// definition. The fake checks what sfcd checks up front (the container
-// exists and is visible, Expected is its revision, the delta is well
-// formed, the IDs exist or not as the delta says) and plans the stored
-// definition again, so standalone-up recreates nothing. It keeps only the
-// route IDs (not their hosts), noted in the planned document.
-func (w *world) standaloneIngressPlan(user string, req AppPlanRequest) (AppPlan, error) {
-	const m = "app-plan-stream"
-	if len(req.Document) != 0 || req.Project != "" || req.Deployment != "" || req.Node != "" {
-		return AppPlan{}, &Error{Code: CodeInvalid, Method: m, InputCode: "INVALID_INGRESS_DELTA", Detail: "document"}
-	}
-	e := w.standalones[req.Tenant+"/"+req.Standalone.Name]
-	if e == nil || !w.standaloneVisible(user, e) {
-		return AppPlan{}, fail(m, CodeDenied, "")
-	}
-	if req.Expected != e.view.Revision {
-		return AppPlan{}, fail(m, CodeConflict, "")
-	}
-	current := w.standaloneRoutes[req.Tenant+"/"+req.Standalone.Name]
-	applied, err := deployment.ApplyIngressDelta(standaloneRouteDoc(current), *req.Ingress)
-	if err != nil {
-		var ie *deployment.InputError
-		if errors.As(err, &ie) {
-			return AppPlan{}, &Error{Code: CodeInvalid, Method: m, InputCode: ie.Code, Detail: ie.Path}
-		}
-		return AppPlan{}, err
-	}
-	compose, err := standaloneCompose(e.view.Name, e.view.Document)
-	if err != nil {
-		return AppPlan{}, &Error{Code: CodeInvalid, Method: m, InputCode: "APP_DOCUMENT_INVALID", Detail: err.Error()}
-	}
-	// The routes after the delta ride in a comment, so the uploaded
-	// document says what standalone-up keeps (and each delta plans a
-	// different digest).
-	compose = append(compose, "# "+standaloneRouteNotePrefix+strings.Join(routeIDs(applied), ",")+"\n"...)
-	def := *req.Standalone
-	if def.Mode == "" {
-		def.Mode = e.view.Mode
-	}
-	req.Standalone, req.Document, req.Ingress = &def, compose, nil
-	return w.standaloneAppPlan(user, req)
-}
-
-// standaloneRouteDoc: a document holding only routes, for checking a delta
-// the way sfcd applies it.
-func standaloneRouteDoc(ids []string) []byte {
-	if len(ids) == 0 {
-		return []byte("services: {}\n")
-	}
-	var b strings.Builder
-	b.WriteString("x-sfc:\n  ingress:\n")
-	for _, id := range ids {
-		fmt.Fprintf(&b, "    - {id: %s, node: n, host: h.example}\n", id)
-	}
-	return []byte(b.String())
-}
-
 // standaloneCompose turns the stored flat definition back into the
 // one-service compose document a standalone plan takes.
 func standaloneCompose(name string, flat []byte) ([]byte, error) {
@@ -446,43 +388,4 @@ func standaloneCompose(name string, flat []byte) ([]byte, error) {
 		delete(d, k)
 	}
 	return yaml.Marshal(map[string]any{"services": map[string]any{name: d}})
-}
-
-const standaloneRouteNotePrefix = "sfc-fake-ingress-routes: "
-
-// standaloneRouteNote reads the route IDs an ingress-only plan noted.
-func standaloneRouteNote(doc []byte) ([]string, bool) {
-	for _, line := range strings.Split(string(doc), "\n") {
-		if rest, ok := strings.CutPrefix(line, "# "+standaloneRouteNotePrefix); ok {
-			if rest == "" {
-				return []string{}, true
-			}
-			return strings.Split(rest, ","), true
-		}
-	}
-	return nil, false
-}
-
-func (w *world) setStandaloneRoutes(key string, ids []string) {
-	if w.standaloneRoutes == nil {
-		w.standaloneRoutes = map[string][]string{}
-	}
-	w.standaloneRoutes[key] = ids
-}
-
-// routeIDs: the ids of a document's x-sfc.ingress list.
-func routeIDs(doc []byte) []string {
-	var d struct {
-		X struct {
-			Ingress []struct {
-				ID string `yaml:"id"`
-			} `yaml:"ingress"`
-		} `yaml:"x-sfc"`
-	}
-	_ = yaml.Unmarshal(doc, &d)
-	out := []string{}
-	for _, r := range d.X.Ingress {
-		out = append(out, r.ID)
-	}
-	return out
 }

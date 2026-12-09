@@ -107,7 +107,7 @@ func TestDraftEditProofSurvivesRelayWithoutGrantingDifferentBytesOrScope(t *test
 			}
 		})
 	}
-	if q.Authorize(scope, session, 200+access.MaxClockSkewSeconds) == nil || q.Authorize(scope, session, 99-access.MaxClockSkewSeconds) == nil {
+	if q.Authorize(scope, session, 200+access.ClockSkewDefaultSeconds) == nil || q.Authorize(scope, session, 99-access.ClockSkewDefaultSeconds) == nil {
 		t.Fatal("expired or future proof accepted")
 	}
 	foreign := session

@@ -17,7 +17,7 @@ import (
 func TestSetListenAcceptsMovedAddressAndKeepsInstalledEndpoint(t *testing.T) {
 	root := t.TempDir()
 	c := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{}}
-	c.Node.ID = "node-a"
+	c.Node.Name = "node-a"
 	c.Node.Listen = "192.0.2.10:7946"
 	c.Node.StateDir = filepath.Join(root, "state")
 	c.Node.IdentityDir = filepath.Join(root, "identity")

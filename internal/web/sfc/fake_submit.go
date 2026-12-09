@@ -31,6 +31,8 @@ type CredentialAdd struct {
 	Operations []string `json:",omitempty"`
 	Challenge  [32]byte
 	Proof      []byte
+	// RecoveryCard: a first card RecoveryCardNew sealed for this account.
+	RecoveryCard *Credential `json:",omitempty"`
 }
 type CredentialDisable struct {
 	User, Credential string
@@ -225,9 +227,9 @@ func (c *fakeConn) decide(op UserOperation) (Result, bool) {
 		return Result{Code: ResultForbidden}, true
 	}
 	key := control.CommandKey(op.Change.Action)
-	// Catalog changes carry their record's revision; sfcd only refuses a
+	// Catalog and ingress tree changes carry their record's revision; sfcd only refuses a
 	// root from the future there (R17 B2a).
-	catalogRecordCAS := key == control.CatalogKey && op.RootRevision <= w.keyRoot(key)
+	catalogRecordCAS := (key == control.CatalogKey || key == control.IngressTreeKey) && op.RootRevision <= w.keyRoot(key)
 	if !control.UploadCASAllowed(op.Change.Action) && !catalogRecordCAS && !w.rootAccepted(key, op.RootRevision) {
 		return Result{Code: ResultConditionFailed, Index: w.root, Revision: w.keyRoot(key)}, true
 	}
@@ -263,8 +265,11 @@ func decodePayload(raw json.RawMessage, v any) error {
 func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, error) {
 	w := c.f.w
 	ch := op.Change
+	if ok, err := c.applySeededApproval(op, actor); ok {
+		return true, err
+	}
 	switch ch.Action {
-	case ActionPutCertificate, ActionDisableCertificate, ActionDeleteCertificate, ActionSetACMEResponder, ActionAddDomain, ActionRemoveDomain:
+	case ActionPutCertificate, ActionDisableCertificate, ActionDeleteCertificate, ActionSetACMEResponder:
 		return true, c.applyRealCertificate(op, actor)
 	case ActionVaultRevokeApproval:
 		return true, c.applyRevokeApproval(op, actor)
@@ -287,9 +292,13 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		return true, c.applyRegistryMaintenance(op, actor)
 	case ActionIngressBlock, ActionIngressUnblock, ActionIngressBlockExtend:
 		return true, c.applyRealIngress(op, actor)
-	case ActionSetNodeGateways, ActionSetIngressBalance, ActionDrainIngress, ActionUndrainIngress, ActionPutClusterAppRoute, ActionRemoveClusterAppRoute:
+	case ActionSetNodeGateways, ActionDrainIngress, ActionUndrainIngress:
 		return true, c.applyIngressOperation(op, actor)
-	case ActionPutRegistry, ActionStartRegistry, ActionStopRegistry, ActionDeleteRegistry, ActionSetRegistryIngress:
+	case ActionIngressTreeChange, ActionIngressSlotControl, ActionIngressACME:
+		return true, c.applyIngressTree(op, actor)
+	case ActionDNSRecordAdd, ActionDNSRecordSet, ActionDNSRecordRemove, ActionDNSSlotAdd, ActionDNSSlotSet, ActionDNSSlotRemove, ActionDNSRecordsClear:
+		return true, c.applyDNSRecords(op, actor)
+	case ActionPutRegistry, ActionStartRegistry, ActionStopRegistry, ActionDeleteRegistry:
 		return true, c.applyRegistry(op, actor)
 	case ActionPutVolumeFile, ActionGetVolumeFile, ActionListVolumeFiles, ActionDeleteVolumeFile:
 		return true, c.applyRealVolumeFile(op, actor, next)
@@ -312,6 +321,10 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		return true, c.applyRaftCompact(op, actor)
 	case ActionSetClusterFirewall:
 		return true, c.applyClusterFirewall(op, actor)
+	case ActionAddBackupStore, ActionSetBackupStore, ActionRemoveBackupStore:
+		return true, c.applyBackupStores(op, actor)
+	case ActionSetImageMerge:
+		return true, c.applyImageMerge(op, actor)
 	case ActionSetVPSAccount, ActionCreateVPSNode, ActionStopVPSNode, ActionStartVPSNode, ActionDeleteVPSNode, ActionSetVPSNodeCap:
 		return true, c.applyVPS(op, actor)
 	case ActionPutProviderAccount, ActionRemoveProviderAccount, ActionMarkProviderUse, ActionUnmarkProviderUse:
@@ -635,7 +648,11 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		v.Credential.VerifierRef = ""
 		v.Credential.Operations = slices.Clone(v.Operations)
 		rec := cloneUser(u.rec)
+		if err := w.takeFirstCard(u, &rec, v.RecoveryCard); err != nil {
+			return true, err
+		}
 		rec.Credentials = append(rec.Credentials, v.Credential)
+		rec.PrimarySeen = true
 		rec.Revision = next
 		u.rec = rec
 		return true, nil
@@ -664,7 +681,12 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		for i := range u.rec.Credentials {
 			if u.rec.Credentials[i].ID == v.Credential {
 				cr := u.rec.Credentials[i]
-				if !cr.Enabled || v.User == actor && cr.Method != MethodPrivateKey && !(cr.Method == MethodToken && cr.OneTime) {
+				// a recovery session (a card's) may also turn off a lost
+				// password or token; nobody turns off a card this way but
+				// an administrator
+				recovering := c.session != nil && slices.ContainsFunc(c.session.Scopes, func(s access.Scope) bool { return slices.Contains(s.Actions, access.Recover) })
+				selfOK := cr.Method == MethodPrivateKey || cr.Method == MethodToken && cr.OneTime || recovering && cr.Method != access.RecoveryCard
+				if !cr.Enabled || v.User == actor && !selfOK {
 					return true, errors.New("not an enabled credential this account may turn off")
 				}
 				// an ordinary account may end with none (a revoked invitation)
@@ -683,20 +705,87 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		}
 		return true, errors.New("unknown credential")
 
+	case ActionSetCompatPassword:
+		var v credentials.CompatFact
+		if decodePayload(ch.Payload, &v) != nil {
+			return true, errors.New("payload")
+		}
+		return true, w.fakeSetCompat(actor, ch.Expected, next, v)
+
+	case ActionSetAccessPolicy:
+		var v access.AccessPolicyChange
+		if decodePayload(ch.Payload, &v) != nil {
+			return true, errors.New("payload")
+		}
+		return true, w.fakeSetAccessPolicy(actor, ch.Expected, next, v)
+
+	case ActionAddCompatToken:
+		var v access.CompatTokenChange
+		if decodePayload(ch.Payload, &v) != nil || v.User == "" {
+			return true, errors.New("payload")
+		}
+		return true, w.fakeAddCompatToken(actor, ch.Expected, next, c.f.now().Unix(), v)
+
+	case ActionAddCompatFederation:
+		var v access.CompatFederationChange
+		if decodePayload(ch.Payload, &v) != nil || v.User == "" {
+			return true, errors.New("payload")
+		}
+		return true, w.fakeAddCompatFederation(actor, ch.Expected, next, v)
+
+	case ActionChangeCompatFederationKeys:
+		var v access.CompatFederationKeys
+		if decodePayload(ch.Payload, &v) != nil || v.User == "" {
+			return true, errors.New("payload")
+		}
+		return true, w.fakeChangeCompatFederationKeys(actor, ch.Expected, next, v)
+
+	case ActionDeleteCompatCredential:
+		var v access.CompatCredentialDelete
+		if decodePayload(ch.Payload, &v) != nil || v.User == "" || v.Credential == "" {
+			return true, errors.New("payload")
+		}
+		return true, w.fakeDeleteCompat(actor, ch.Expected, next, v)
+
 	case ActionIssueInitialCredential:
 		// an invitation the fake staged in IssueInvite
 		var v credentials.InitialFact
 		if decodePayload(ch.Payload, &v) != nil {
 			return true, errors.New("payload")
 		}
-		if !w.admin(actor) {
-			return true, errForbidden
-		}
 		id := hex.EncodeToString(v.Request.Operation[:])
 		inv, ok := w.invites[id]
 		u := w.users[inv.user]
 		if !ok || u == nil {
 			return true, errors.New("unknown invitation")
+		}
+		if inv.password {
+			// the account's own new password (StageOwnPassword): it
+			// replaces the enabled one in the same change
+			if actor != inv.user {
+				return true, errForbidden
+			}
+			if ch.Expected != u.rec.Revision || v.Request.ExpectedUserRevision != ch.Expected {
+				return true, errCAS
+			}
+			delete(w.invites, id)
+			rec := cloneUser(u.rec)
+			if err := w.takeFirstCard(u, &rec, v.RecoveryCard); err != nil {
+				return true, err
+			}
+			for i := range rec.Credentials {
+				if rec.Credentials[i].Method == MethodPassword {
+					rec.Credentials[i].Enabled = false
+				}
+			}
+			rec.Credentials = append(rec.Credentials, Credential{ID: inv.credential, Method: MethodPassword, Enabled: true, VerifierRef: "system-credentials/" + inv.credential})
+			rec.PrimarySeen = true
+			rec.Revision = next
+			u.rec, u.secret = rec, inv.token
+			return true, nil
+		}
+		if !w.admin(actor) {
+			return true, errForbidden
 		}
 		if c.f.now().Unix() >= v.Request.ExpiresAt() {
 			return true, errors.New("expired")

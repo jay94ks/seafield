@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/userauth"
 )
 
@@ -278,40 +280,27 @@ func appCheckCommand(g *globals) *cli.Command {
 
 func appDiffCommand(g *globals) *cli.Command {
 	var file, save string
-	var force bool
 	return &cli.Command{
 		Name:  "diff",
 		Short: "Show what deploying app.yaml would change",
 		Long: `Asks the server to plan the file and lists the changes. --save PLAN also
-keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.
-A file named cluster-app/web holds the web UI's ingress routes, a cluster
-setting: diff compares it with the routes the cluster has now.`,
+keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "f", "", "app `FILE`")
 			fs.StringVar(&save, "save", "", "save the plan to `PLAN` for deploy --plan")
-			fs.BoolVar(&force, "force", false, forceRouteUsage)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 {
 				return cli.Usagef("diff takes no arguments; give the file with -f")
 			}
-			if app, routes, ok, err := clusterAppRouteFile(file); ok || err != nil {
-				if err != nil {
-					return err
-				}
-				if save != "" {
-					return cli.Usagef("a cluster app route file has no plan to save")
-				}
-				return g.clusterAppRouteDiff(c, s, app, &routes)
+			if ok, err := clusterAppRouteFile(file); ok || err != nil {
+				return err
 			}
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			fileArgs := []string{}
 			if file != "" {
 				fileArgs = append(fileArgs, "-f", file)
-			}
-			if force {
-				fileArgs = append(fileArgs, "--force")
 			}
 			if name, withCD, err := appDeployTarget(file, ""); err == nil {
 				if _, err := g.cdNotice(c, s, name, withCD); err != nil {
@@ -330,15 +319,63 @@ setting: diff compares it with the routes the cluster has now.`,
 				}
 				fmt.Fprintf(c.Err, "Saved the plan to %s. Deploy it with 'sfcli app deploy --plan %s'.\n", save, save)
 			}
-			return cli.Print(c.Out, g.output.Format(), d, func() cli.Rows {
+			if err := cli.Print(c.Out, g.output.Format(), d, func() cli.Rows {
 				t := cli.Rows{Header: []string{"object", "change", "reason", "interruption"}}
 				for _, ch := range d.Changes {
 					t.Add(ch.Key, strings.ToLower(ch.Action), ch.Reason, interruptionText(ch.Interruption))
 				}
 				return t
-			})
+			}); err != nil || g.output.Format() != cli.Table {
+				return err
+			}
+			printIngressSlotChanges(c, d.IngressSlots)
+			return nil
 		}),
 	}
+}
+
+// printIngressSlotChanges is the diff's ingress tree section: + added,
+// ~ changed and - removed slots with their entries.
+func printIngressSlotChanges(c *cli.Context, slots []control.AppIngressSlotChange) {
+	if len(slots) == 0 {
+		return
+	}
+	fmt.Fprintln(c.Out, "\nIngress tree:")
+	mark := map[string]string{"add": "+", "change": "~", "remove": "-"}
+	for _, sl := range slots {
+		entries := sl.Entries
+		if sl.Change == "remove" {
+			entries = sl.Before
+		}
+		line := mark[sl.Change] + " " + sl.Address.String()
+		if parts := ingressEntryTexts(entries); len(parts) != 0 {
+			line += "  " + strings.Join(parts, ", ")
+		}
+		if sl.Manual {
+			line += "  (a hand-made slot is here: the deploy stops with INGRESS_MANUAL_CONFLICT)"
+		}
+		fmt.Fprintln(c.Out, line)
+	}
+}
+
+// ingressEntryTexts are entries as SERVICE:PORT [WEIGHT].
+func ingressEntryTexts(entries []tree.Entry) []string {
+	var out []string
+	for _, e := range entries {
+		name := e.Target.Service
+		if name == "" {
+			name = e.Target.Name
+		}
+		text := name
+		if e.Target.Port != 0 {
+			text += ":" + strconv.Itoa(int(e.Target.Port))
+		}
+		if e.Weight != 0 {
+			text += " " + strconv.FormatUint(uint64(e.Weight), 10)
+		}
+		out = append(out, text)
+	}
+	return out
 }
 
 // interruptionText says why replacing a Task stops its service for a
@@ -361,7 +398,7 @@ func interruptionText(code string) string {
 	return "stops (" + code + ")"
 }
 
-const forceRouteUsage = "share a route's host and path with another app of the tenant (both serve it); without a terminal, also turn CD off"
+const forceCDUsage = "without a terminal, turn CD off when the file has no x-sfc.cd"
 
 // cdNotice says, before the changes, what deploying the file does to an app
 // that follows Git (app diff and app deploy).
@@ -459,33 +496,22 @@ func appDeployCommand(g *globals) *cli.Command {
 waits until every service is healthy. --plan PLAN deploys a plan saved by
 'app diff --save'. Groups that must approve are asked for their password on
 the terminal, or read from --group-password-fd in scripts. If the command
-stops part way, 'sfcli op resume ID' continues the same deployment.
-A route whose host and path another app of the tenant already serves on
-that node and gateway stops the plan (INGRESS_ROUTE_TAKEN); --force deploys
-it and both apps then serve it. A saved plan takes --force on 'app diff'.
-A file named cluster-app/web sets the web UI's ingress routes (system
-administrators) and does not wait.`,
+stops part way, 'sfcli op resume ID' continues the same deployment.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "f", "", "app `FILE`")
 			fs.Var(&passwords, "group-password-fd", "for scripts: read the password of `REALM/GROUP=FD` (cluster: /GROUP) from that open file descriptor (repeat)")
 			fs.StringVar(&plan, "plan", "", "deploy this saved `PLAN` instead of a file")
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.BoolVar(&force, "force", false, forceRouteUsage)
+			fs.BoolVar(&force, "force", false, forceCDUsage)
 			wait.register(fs)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 || file != "" && plan != "" {
 				return cli.Usagef("deploy takes -f FILE or --plan PLAN and no arguments")
 			}
-			if force && plan != "" {
-				return cli.Usagef("a saved plan is already made; give --force to 'app diff --save'")
-			}
 			if plan == "" {
-				if app, routes, ok, err := clusterAppRouteFile(file); ok || err != nil {
-					if err != nil {
-						return err
-					}
-					return g.clusterAppRouteDeploy(c, s, id, app, routes)
+				if ok, err := clusterAppRouteFile(file); ok || err != nil {
+					return err
 				}
 			}
 			name, withCD, err := appDeployTarget(file, plan)
@@ -506,9 +532,6 @@ administrators) and does not wait.`,
 				flow = append(flow, "--plan", plan)
 			} else if file != "" {
 				flow = append(flow, "-f", file)
-			}
-			if force {
-				flow = append(flow, "--force")
 			}
 			if disableCD {
 				flow = append(flow, "--disable-cd")
@@ -557,8 +580,7 @@ func appDownCommand(g *globals) *cli.Command {
 		Args:  "APP",
 		Short: "Take an app down: stop and remove its containers",
 		Long: `Volumes and secrets stay as their own settings say. The app's history is
-kept until the node rotates it. Waits until every container is removed.
-'app down cluster-app/web' removes the web UI's ingress routes.`,
+kept until the node rotates it. Waits until every container is removed.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			wait.register(fs)
@@ -568,7 +590,7 @@ kept until the node rotates it. Waits until every container is removed.
 				return cli.Usagef("down needs one app name")
 			}
 			if strings.HasPrefix(args[0], deployment.ClusterAppPrefix) {
-				return g.clusterAppRouteDown(c, s, id, args[0])
+				return errClusterAppRoutes()
 			}
 			tenant, err := g.Tenant(s, true)
 			if err != nil {
@@ -663,6 +685,14 @@ func appOpState(ctx context.Context, g *globals, s *session, op cli.Op) (cli.Sta
 			}
 			return st, detail, nil
 		}
+		// A deploy the app no longer holds (taken down, or rotated out
+		// by later ones) is still in the app's history.
+		if r, ok := appRevisionOf(ctx, s, tenant, intent.Scope.App, op.ID); ok {
+			if r.Status == "Failed" {
+				return cli.Failed, fmt.Sprintf("%s failed (revision %d)", intent.Scope.App, r.Revision), nil
+			}
+			return cli.Done, fmt.Sprintf("%s %s (revision %d, no longer current)", intent.Scope.App, strings.ToLower(r.Status), r.Revision), nil
+		}
 		return cli.Sending, "the server has not started it; 'sfcli op resume' continues it", nil
 	}
 	status := strings.ToLower(view.Operation.Status)
@@ -679,6 +709,9 @@ func appOpState(ctx context.Context, g *globals, s *session, op cli.Op) (cli.Sta
 		return cli.Done, intent.Scope.App + " " + status + " (replaced by a later deployment)", nil
 	}
 	detail := intent.Scope.App + " " + status
+	if moved := tagMovedText(view.TagMoved); moved != "" {
+		detail += "; " + moved
+	}
 	if len(view.Waiting) > 0 {
 		detail += "; waiting: " + strings.Join(view.Waiting, "; ")
 	}
@@ -689,6 +722,43 @@ func appOpState(ctx context.Context, g *globals, s *session, op cli.Op) (cli.Sta
 		detail += "; sent but unknown: " + unknownKeys(view.Unknown) + "; 'sfcli app resend " + intent.Scope.App + "' sends it again"
 	}
 	return cli.Accepted, detail, nil
+}
+
+// tagMovedText names the services a deploy re-creates because their image
+// tag moved, and the ones it could not.
+func tagMovedText(moves []deployment.TagMove) string {
+	var out []string
+	for _, m := range moves {
+		key := m.Key[strings.LastIndex(m.Key, "/")+1:]
+		if m.Refused != "" {
+			out = append(out, fmt.Sprintf("image tag of %s moved but it is kept running (%s)", key, m.Refused))
+			continue
+		}
+		out = append(out, fmt.Sprintf("re-creating %s: image tag moved (%s)", key, deployment.TagMoveReason))
+	}
+	return strings.Join(out, "; ")
+}
+
+// appRevisionOf finds the app history row of deploy id, reading at most
+// 20 pages.
+func appRevisionOf(ctx context.Context, s *session, tenant, app, id string) (control.AppRevisionView, bool) {
+	after := ""
+	for range 20 {
+		reply, err := s.Client.AppRevisions(ctx, s.Target, s.Stored.Session, tenant, control.AppSourceSelection{App: app}, after)
+		if err != nil {
+			return control.AppRevisionView{}, false
+		}
+		for _, r := range reply.Versions {
+			if r.Operation == id {
+				return r, true
+			}
+		}
+		if reply.Next == "" {
+			break
+		}
+		after = reply.Next
+	}
+	return control.AppRevisionView{}, false
 }
 
 // plannedHint says why a deploy may still be planned. A server starts no
@@ -755,7 +825,7 @@ func appDownState(ctx context.Context, s *session, tenant, id string) (cli.State
 		result = reply.Result
 	}
 	if result.Code != state.Applied {
-		st, detail := changeState(*result, false)
+		st, detail := operationState(record.Operation, *result, false)
 		return st, detail, nil
 	}
 	current, found, err := composeInventory(ctx, s.Client, s.Target, s.Stored, tenant, payload.App)
@@ -1301,5 +1371,5 @@ func deployBlockedHint(ctx context.Context, s *session, tenant string, intent us
 	if status == "Succeeded" || status == "Closed" {
 		return ""
 	}
-	return fmt.Sprintf("its earlier deployment %s is %s and still has steps in flight; wait for it to settle ('sfcli app status %s'), or run 'sfcli app down %s', then deploy again with a new ID", current.Operation.ID, strings.ToLower(status), intent.Scope.App, intent.Scope.App)
+	return fmt.Sprintf("its earlier deployment %s is %s and still has steps in flight; wait for it to settle ('sfcli app show %s'), or run 'sfcli app down %s', then deploy again with a new ID", current.Operation.ID, strings.ToLower(status), intent.Scope.App, intent.Scope.App)
 }

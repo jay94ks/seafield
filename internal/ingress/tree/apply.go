@@ -18,6 +18,17 @@ type Actor struct {
 	Admin  bool
 	Auto   *Auto
 	System bool
+	// ReserveSeafield refuses an op whose address is at or under
+	// SeafieldPath (INGRESS_MAPPABLE_RESERVED). The FSM always sets it (0.1.0
+	// baseline).
+	ReserveSeafield bool
+	// StampSince makes domain-add record the new domain's generation
+	// (Point.Since). The FSM always sets it (0.1.0 baseline).
+	StampSince bool
+	// User and At are the signed operation's user and time, recorded on
+	// what asks for a decision (a Pending host).
+	User string
+	At   int64
 }
 
 // Op is one delta. Address (sfcli ADDR form) or Slot names the place;
@@ -60,12 +71,36 @@ const (
 	OpDomainRequest  = "domain-request"
 	OpDomainApprove  = "domain-approve"
 	OpDomainReject   = "domain-reject"
+	OpPlacementSet   = "placement-set"
+	OpMinimalErrors  = "minimal-errors-set"
 	OpEnable         = "enable"
 	OpSwitch         = "switch"
 )
 
 // ACMEPath is the reserved HTTP-01 path.
 const ACMEPath = "/.well-known/acme-challenge"
+
+// SeafieldPath is Seafield's own static path (Jay 2026-12-01). Unlike
+// /.well-known, nothing can be mapped at or under it: ingress answers it
+// itself on every host before the tree (errorpage.Prefix).
+const SeafieldPath = "/.seafield"
+
+// A slot's Recheck bounds, in seconds (Jay 2026-12-01: default 3 minutes,
+// 10 seconds to 5 minutes).
+const (
+	RecheckDefault = 180
+	RecheckMin     = 10
+	RecheckMax     = 300
+)
+
+// SeafieldReserved reports whether path is SeafieldPath or under it.
+// Address.Normal and stored-tree validation do not refuse it (development builds
+// before the reservation accepted such paths); Apply refuses it for an actor with
+// ReserveSeafield, and app plans refuse it before submission.
+func SeafieldReserved(path string) bool {
+	seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	return seg == strings.TrimPrefix(SeafieldPath, "/")
+}
 
 // Payloads.
 type (
@@ -80,6 +115,7 @@ type (
 		Entries  []Entry         `json:",omitempty"`
 		Rotation *Rotation       `json:",omitempty"`
 		Limits   json.RawMessage `json:",omitempty"`
+		Recheck  uint16          `json:",omitempty"`
 		Static   *Static         `json:",omitempty"`
 		Redirect *Redirect       `json:",omitempty"`
 		Disabled *Disabled       `json:",omitempty"`
@@ -107,6 +143,17 @@ type (
 	DelegateValue struct {
 		Kind  string
 		Owner Owner
+	}
+	// PlacementValue sets which nodes and gateways serve a mappable (its
+	// kind at Address) and what is below it; empty clears it.
+	PlacementValue struct {
+		Kind      string
+		Placement []Place `json:",omitempty"`
+	}
+	// MinimalErrorsValue turns "오류 정보 노출 최소화" on or off for a
+	// host:port (a port mappable).
+	MinimalErrorsValue struct {
+		On bool `json:",omitempty"`
 	}
 	RoutableValue struct {
 		Kind     string
@@ -151,6 +198,11 @@ func Apply(t Tree, actor Actor, ops []Op, revision uint64) (Result, error) {
 		a.t.Slots = map[string]Slot{}
 	}
 	for _, op := range ops {
+		if actor.ReserveSeafield && op.Address != "" {
+			if at, err := ParseAddress(op.Address); err == nil && SeafieldReserved(at.Path) {
+				return Result{}, refuse(CodeMappableReserved, op.Address, "%s is Seafield's own static path; nothing can be mapped there", SeafieldPath)
+			}
+		}
 		if err := a.op(op); err != nil {
 			return Result{}, err
 		}
@@ -378,7 +430,7 @@ func (a *applier) op(op Op) error {
 			return refuse(CodeOpNotAllowed, addr.String(), "a %s slot cannot become %s: remove it and add it again", s.Kind, v.Kind)
 		}
 		n := Slot{ID: SlotID(addr, v.Internal, v.Name), Address: addr, Owner: a.slotOwner(place), Kind: v.Kind, Internal: v.Internal, Name: v.Name,
-			Order: v.Order, Off: v.Off, Rotation: v.Rotation, Limits: v.Limits, Static: v.Static, Redirect: v.Redirect, Disabled: v.Disabled, Auto: a.stamp()}
+			Order: v.Order, Off: v.Off, Rotation: v.Rotation, Limits: v.Limits, Recheck: v.Recheck, Static: v.Static, Redirect: v.Redirect, Disabled: v.Disabled, Auto: a.stamp()}
 		if exists {
 			n.Errors, n.Off = s.Errors, s.Off
 			if a.actor.Auto != nil {

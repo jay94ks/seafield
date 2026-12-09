@@ -24,7 +24,7 @@ func TestLifecycleEditorActualUnixEntryRelaysOriginalSourceToInstalledProvider(t
 }
 
 // Same managed join/Raft/SFCP and actual source DBs, without Docker or a compiler.
-func verifyLifecycleEditorRemoteProvider(t *testing.T, ctx context.Context, entry, provider *Runtime, c userauth.Client, peer sfcp.Peer, session access.Session, policy control.Policy, submit func(string, string, uint64, any), root string) {
+func verifyLifecycleEditorRemoteProvider(t *testing.T, ctx context.Context, entry, provider *Runtime, c userauth.Client, peer sfcp.Peer, session access.Session, policy control.Policy, submit func(string, string, uint64, any), wait func(string, func() bool), root string) {
 	t.Helper()
 	submit("editor-tenant", "create-tenant", 0, control.TenantID{ID: "editor"})
 	view, err := entry.Engine().Read(ctx, true)
@@ -44,6 +44,17 @@ export default async function check(req, probe) {
   return { status: "pass" };
 }
 ` + strings.Repeat("// original remote UTF-8 원본\n", 2000))
+	// The provider answers a relayed stage from its own committed view; the
+	// entry checked the tenant and policy on the leader's. Wait until the
+	// provider holds what the leader committed, or it refuses the relay.
+	committed, err := entry.Engine().Read(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait("provider holds the editor policy", func() bool {
+		v, err := provider.Engine().Read(ctx, false)
+		return err == nil && v.RaftIndex >= committed.RaftIndex
+	})
 	d := checker.SourceDescriptor{Tenant: "editor", SDK: 1, Digest: sha256.Sum256(data), Length: uint64(len(data))}
 	upload := sha256.Sum256([]byte("original remote editor upload"))
 	localPeer := peer

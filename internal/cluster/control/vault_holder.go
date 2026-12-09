@@ -94,7 +94,7 @@ func (p Policy) reduceVaultHolder(s state.State, cmd state.Command) (map[string]
 	}
 	tree, ok := v.Trees[r.Realm]
 	if !ok {
-		return nil, state.ConditionFailed
+		return state.Refuse("the realm has no vault tree")
 	}
 	tree, err = tree.AddBuiltinHolder(r.Kind, r.Object, r.Revision, r.Digest, r.Reporter, members.VoterKey)
 	if err != nil {

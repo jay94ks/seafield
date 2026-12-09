@@ -4,6 +4,7 @@ package control
 
 import (
 	"encoding/hex"
+	"fmt"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -31,6 +32,10 @@ type VaultWritePlan struct {
 	Voters []config.Peer `json:",omitempty"`
 }
 
+// ErrNoVaultRealm is ErrCatalog for a realm that has no Vault tree yet,
+// returned only after the session was allowed to manage its secrets.
+var ErrNoVaultRealm = fmt.Errorf("realm has no vault: %w", ErrCatalog)
+
 func (p Policy) PlanVaultWrite(s state.State, session access.Session, at int64, q VaultWritePlanRequest) (VaultWritePlan, error) {
 	p, err := p.Current(s)
 	if err != nil {
@@ -53,7 +58,7 @@ func (p Policy) PlanVaultWrite(s state.State, session access.Session, at int64, 
 	}
 	tree, ok := v.Trees[q.Realm]
 	if !ok {
-		return VaultWritePlan{}, ErrCatalog
+		return VaultWritePlan{}, ErrNoVaultRealm
 	}
 	plan := VaultWritePlan{Schema: 1, Realm: q.Realm, RootRevision: s.Object(VaultKey).Revision, TreeRevision: tree.Revision(), WriteEpoch: tree.WriteEpoch()}
 	var profile secrets.WriteProfile

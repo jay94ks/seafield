@@ -30,9 +30,9 @@ func TestOwnedCheckFailure(t *testing.T) {
 		{"no address", vps.Instance{Status: vps.StatusActive}, manual, none, "NO_PUBLIC_IP"},
 		{"private address", vps.Instance{Status: vps.StatusActive, PublicIPv4: "10.0.0.5"}, manual, none, "NO_PUBLIC_IP"},
 		{"existing, not a member", running, control.OwnedVPS{Name: "edge-1", Install: control.OwnedInstallExisting}, none, "IP_MISMATCH"},
-		{"existing, other address", running, control.OwnedVPS{Name: "edge-1", Install: control.OwnedInstallExisting},
+		{"existing, other address", running, control.OwnedVPS{Name: "edge-1", Node: "edge-1", Install: control.OwnedInstallExisting},
 			membership.Directory{Entries: []membership.Entry{{Peer: config.Peer{ID: "edge-1", Endpoint: "198.51.100.7:7443"}, Phase: membership.Active}}}, "IP_MISMATCH"},
-		{"existing, same address", running, control.OwnedVPS{Name: "edge-1", Install: control.OwnedInstallExisting},
+		{"existing, same address", running, control.OwnedVPS{Name: "edge-1", Node: "edge-1", Install: control.OwnedInstallExisting},
 			membership.Directory{Entries: []membership.Entry{{Peer: config.Peer{ID: "edge-1", Endpoint: "203.0.113.9:7443"}, Phase: membership.Active}}}, ""},
 	} {
 		if got := ownedCheckFailure(c.inst, c.d, c.server); got != c.want {
@@ -43,11 +43,11 @@ func TestOwnedCheckFailure(t *testing.T) {
 
 func TestOwnedTargetJoinsWithItsOwnID(t *testing.T) {
 	v := control.OwnedVPS{Name: "edge-1", Request: "op-1", PublicIP: "203.0.113.9", Port: 7443}
-	tg := ownedTarget(v)
+	tg := ownedTarget([32]byte{}, v)
 	if tg.Endpoint != "203.0.113.9:7443" || tg.JoinID != v.JoinID() || tg.JoinID[:6] != "owned-" {
 		t.Fatalf("target = %+v", tg)
 	}
-	if m := managedTarget(control.VPSServer{Name: "edge-1", Request: "op-1"}); m.JoinID == tg.JoinID {
+	if m := managedTarget([32]byte{}, control.VPSServer{Name: "edge-1", Request: "op-1"}); m.JoinID == tg.JoinID {
 		t.Fatal("managed and owned share a join ID")
 	}
 }

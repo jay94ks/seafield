@@ -27,7 +27,7 @@ func TestNetworkBridgeCommands(t *testing.T) {
 	f.run(0, "--tenant", "shop", "network", "bridge", "create", "link", "--network", "shop-net", "--to", "shop-db", "--direction", "out", "--protocol", "tcp", "--ports", "80,8000-8100")
 	var list []bridgeView
 	f.json(&list, "--tenant", "shop", "network", "bridge", "list")
-	if len(list) != 1 || list[0].Owner != "shop" || list[0].Name != "link" || list[0].A != "shop/shop-net" || list[0].B != "shop/shop-db" || list[0].Direction != "a-to-b" || list[0].Protocol != "tcp" || list[0].Ports != "80,8000-8100" || list[0].State != "open" {
+	if len(list) != 1 || list[0].Owner != "shop" || list[0].Name != "link" || list[0].A != "shop/shop-net" || list[0].B != "shop/shop-db" || list[0].Direction != "a-to-b" || list[0].Protocol != "tcp" || list[0].Ports != "80,8000-8100" || list[0].State != "open" || list[0].Carries != "yes" || list[0].Reason != "" {
 		t.Fatalf("%+v", list)
 	}
 	if _, out := f.runBoth(1, "--tenant", "shop", "network", "bridge", "create", "back", "--network", "shop-db", "--to", "shop-net"); !strings.Contains(out, "bridge-exists") {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DiffLine } from '../api/types';
+import { tr } from '../i18n';
 
 /** 줄 단위 LCS diff. app.yaml 크기(수백 줄)에 맞춘 단순 구현이다. */
 export function lineDiff(before: string, after: string): DiffLine[] {
@@ -40,12 +41,12 @@ export function compactDiff(lines: DiffLine[], context = 3): (DiffLine | { op: '
   let skipped = 0;
   lines.forEach((l, idx) => {
     if (keep[idx]) {
-      if (skipped) out.push({ op: '…', text: `${skipped}줄 같음` });
+      if (skipped) out.push({ op: '…', text: tr('{skipped}줄 같음', { skipped: skipped }) });
       skipped = 0;
       out.push(l);
     } else skipped++;
   });
-  if (skipped) out.push({ op: '…', text: `${skipped}줄 같음` });
+  if (skipped) out.push({ op: '…', text: tr('{skipped}줄 같음', { skipped: skipped }) });
   return out;
 }
 

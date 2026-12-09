@@ -37,7 +37,7 @@ func TestMoveStoragePreflightUsesExactSignedTargetMeasurement(t *testing.T) {
 		{"available not total free", "insufficient", 11000, 450, []observability.Report{makeReport(nil)}},
 		{"missing", "unknown", 11000, 300, nil},
 		{"stale", "stale", 131000, 300, []observability.Report{makeReport(nil)}},
-		{"future time", "unknown", 10000, 300, []observability.Report{makeReport(func(r *observability.Report) { r.At = 10000 + access.MaxClockSkewSeconds*1000 + 1 })}},
+		{"future time", "unknown", 10000, 300, []observability.Report{makeReport(func(r *observability.Report) { r.At = 10000 + access.ClockSkewDefaultSeconds*1000 + 1 })}},
 		{"future index", "unknown", 11000, 300, []observability.Report{makeReport(func(r *observability.Report) { r.Index++ })}},
 		{"another node", "unknown", 11000, 300, []observability.Report{makeReport(func(r *observability.Report) { r.Node = "node-b" })}},
 		{"another cluster", "unknown", 11000, 300, []observability.Report{makeReport(func(r *observability.Report) { r.Cluster[0]++ })}},

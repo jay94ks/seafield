@@ -133,6 +133,10 @@ type EngineAdmission func(EngineAdmit) error
 type EngineHooks struct {
 	Owner string
 	Admit EngineAdmission
+	// LocalOwner, when set, also lets a container of another owner of this
+	// same server join (an earlier key's Bridge after node rotate-key); the
+	// lease check (Admit) still decides.
+	LocalOwner func(owner string) bool
 
 	mu       sync.Mutex
 	inflight map[string]*hookCreate // by engine network name
@@ -264,6 +268,18 @@ func (h *EngineHooks) Created(r EngineCreated) EngineAnswer {
 	return h.remember(r.EngineEnvelope, "created", EngineAnswer{Result: EngineApplied})
 }
 
+// Knows reports whether the network with this engine ID is one of these
+// hooks' Bridges (created or adopted since this daemon started).
+func (h *EngineHooks) Knows(engineID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.networks[engineID]
+	return ok
+}
+
 // Adopt records a network this daemon already made, read back from the
 // engine (after a restart the in-memory record is gone). The Bridge
 // manager calls it when it confirms an applied Bridge.
@@ -292,7 +308,7 @@ func (h *EngineHooks) Join(r EngineJoin) EngineAnswer {
 		// Not a network this daemon made since it started: its record is
 		// read again by the runtime before it starts containers on it.
 		answer = notApplied(EngineNotReady)
-	case r.ContainerLabels["org.sfc.owner"] != h.Owner:
+	case r.ContainerLabels["org.sfc.owner"] != h.Owner && (h.LocalOwner == nil || !h.LocalOwner(r.ContainerLabels["org.sfc.owner"])):
 		answer = notApplied(EngineNotOwner)
 	case admit == nil:
 		answer = notApplied(EngineNotReady)
@@ -316,8 +332,16 @@ func (h *EngineHooks) Leave(r EngineLeave) EngineAnswer {
 func (h *EngineHooks) Delete(r EngineDelete) EngineAnswer {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if r.Labels["org.sfc.owner"] != h.Owner {
-		return notApplied(EngineNotOwner)
+	owner := r.Labels["org.sfc.owner"]
+	if owner != h.Owner {
+		// The engine drops a network an earlier identity of this server (or
+		// an earlier cluster) left: nothing here knew it and nothing here
+		// has to forget it. One that another live key of this server made
+		// belongs to that key's hooks.
+		if owner == "" || h.LocalOwner == nil || h.LocalOwner(owner) {
+			return notApplied(EngineNotOwner)
+		}
+		return EngineAnswer{Result: EngineApplied}
 	}
 	delete(h.networks, r.ID)
 	// A delete inside the create that named the device is the engine's

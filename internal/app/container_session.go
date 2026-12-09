@@ -13,6 +13,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/workload"
@@ -38,7 +39,9 @@ func (r *Runtime) runContainerSession(parent context.Context, session access.Ses
 	permit := func(call context.Context) error {
 		call, finish := context.WithTimeout(call, 5*time.Second)
 		defer finish()
-		q := control.ContainerSessionPermit{Session: session, Original: session, Intent: intent}
+		// A renewed login (the client's renew record) carries the
+		// stream on past the original session's expiry.
+		q := control.ContainerSessionPermit{Session: channel.Session(session), Original: session, Intent: intent}
 		check := r.containerSessionPermit
 		if intent.Spec.Kind == "logs" {
 			check = r.localContainerSessionPermit
@@ -145,17 +148,26 @@ func (r *Runtime) runContainerSession(parent context.Context, session access.Ses
 	return channel.Send(containerops.SessionRecord{Kind: "end"})
 }
 
+// containerSessionError is the code a failed container session ends with.
+// The client sees only the code, so a timeout or an unavailable one is
+// logged with its cause for the operator (sfcli node logs).
 func containerSessionError(err error) string {
 	if errors.Is(err, engine.ErrOwnership) {
 		return "target-changed"
 	}
+	var full *containerops.ExecRecordsFullError
+	if errors.As(err, &full) {
+		return full.SessionCode()
+	}
 	if errors.Is(err, access.ErrDenied) || errors.Is(err, sfcp.ErrAdmission) {
 		return "denied"
 	}
+	code := "unavailable"
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout"
+		code = "timeout"
 	}
-	return "unavailable"
+	logsub.For(logsub.Engine).Warn("container session failed", "code", code, "err", err)
+	return code
 }
 
 func (r *Runtime) runContainerExec(ctx context.Context, cancel context.CancelCauseFunc, session access.Session, intent containerops.SessionIntent, channel *userauth.ContainerChannel, permit func(context.Context) error, stopGuard func()) error {

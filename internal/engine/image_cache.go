@@ -11,16 +11,16 @@ import (
 	"unicode/utf8"
 
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/moby/moby/client"
 )
 
 // CacheCandidates uses all native containers, including stopped/foreign ones.
 // It does not use the image summary's optional Containers=-1 as a zero count.
 // The caller adds current shared references before signing a deletion plan.
-func (c *Client) CacheCandidates(ctx context.Context, ids []string, after string) ([]imagecache.Image, string, error) {
-	if c == nil || c.API == nil || !imagecache.ValidSelection(ids, false) || after != "" && (len(ids) > 0 || !imagecache.ValidID(after)) {
-		return nil, "", imagecache.ErrPlan
+func (c *Client) CacheCandidates(ctx context.Context, ids []string, after string) ([]images.CacheImage, string, error) {
+	if c == nil || c.API == nil || !images.ValidCacheSelection(ids, false) || after != "" && (len(ids) > 0 || !images.ValidCacheID(after)) {
+		return nil, "", images.ErrCachePlan
 	}
 	listed, err := c.API.ImageList(ctx, client.ImageListOptions{All: true})
 	if err != nil {
@@ -32,8 +32,8 @@ func (c *Client) CacheCandidates(ctx context.Context, ids []string, after string
 	}
 	uses := map[string]uint64{}
 	for _, container := range containers.Items {
-		if !imagecache.ValidID(container.ImageID) {
-			return nil, "", imagecache.ErrPlan
+		if !images.ValidCacheID(container.ImageID) {
+			return nil, "", images.ErrCachePlan
 		}
 		uses[container.ImageID]++
 	}
@@ -41,23 +41,23 @@ func (c *Client) CacheCandidates(ctx context.Context, ids []string, after string
 	for _, id := range ids {
 		selected[id] = true
 	}
-	var rows []imagecache.Image
+	var rows []images.CacheImage
 	seen := map[string]bool{}
 	for _, image := range listed.Items {
-		if !imagecache.ValidID(image.ID) || seen[image.ID] {
-			return nil, "", imagecache.ErrPlan
+		if !images.ValidCacheID(image.ID) || seen[image.ID] {
+			return nil, "", images.ErrCachePlan
 		}
 		seen[image.ID] = true
 		if image.ID <= after || len(ids) > 0 && !selected[image.ID] {
 			continue
 		}
-		row := imagecache.Image{ID: image.ID, Bytes: image.Size, Containers: uses[image.ID]}
+		row := images.CacheImage{ID: image.ID, Bytes: image.Size, Containers: uses[image.ID]}
 		aliases := map[string]bool{}
 		for _, raw := range append(slices.Clone(image.RepoTags), image.RepoDigests...) {
 			if raw == "<none>:<none>" || raw == "<none>@<none>" {
 				continue
 			}
-			alias, e := imagecache.CanonicalReference(raw)
+			alias, e := images.CanonicalCacheReference(raw)
 			if e != nil {
 				return nil, "", e
 			}
@@ -70,24 +70,24 @@ func (c *Client) CacheCandidates(ctx context.Context, ids []string, after string
 		}
 		slices.Sort(row.Aliases)
 		if !row.Valid() {
-			return nil, "", imagecache.ErrPlan
+			return nil, "", images.ErrCachePlan
 		}
 		rows = append(rows, row)
 	}
-	slices.SortFunc(rows, func(a, b imagecache.Image) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(rows, func(a, b images.CacheImage) int { return strings.Compare(a.ID, b.ID) })
 	if len(ids) > 0 && len(rows) != len(ids) {
-		return nil, "", imagecache.ErrPlan
+		return nil, "", images.ErrCachePlan
 	}
 	next := ""
-	if len(rows) > imagecache.MaxImages {
-		rows = rows[:imagecache.MaxImages]
+	if len(rows) > images.CacheMaxImages {
+		rows = rows[:images.CacheMaxImages]
 		next = rows[len(rows)-1].ID
 	}
 	return rows, next, nil
 }
 
-func cachePart(id, state, code string, err error) imagecache.Part {
-	p := imagecache.Part{ID: id, State: state, Code: code, At: uint64(time.Now().UnixMilli())}
+func cachePart(id, state, code string, err error) images.CachePart {
+	p := images.CachePart{ID: id, State: state, Code: code, At: uint64(time.Now().UnixMilli())}
 	if err != nil {
 		p.Error = strings.ToValidUTF8(err.Error(), "?")
 		if len(p.Error) > 512 {
@@ -103,9 +103,9 @@ func cachePart(id, state, code string, err error) imagecache.Part {
 // RemoveCachedImage rechecks actual aliases/native use and the supplied fresh
 // quorum reference guard, then syncs the original dispatch before the SDK call.
 // known=false retains the sent original: transport failure is not non-execution.
-func (c *Client) RemoveCachedImage(ctx context.Context, original imagecache.Image, guard func(context.Context, imagecache.Image) (uint64, error), sent func() error) (part imagecache.Part, known bool, err error) {
+func (c *Client) RemoveCachedImage(ctx context.Context, original images.CacheImage, guard func(context.Context, images.CacheImage) (uint64, error), sent func() error) (part images.CachePart, known bool, err error) {
 	if !original.Unused() || guard == nil || sent == nil {
-		return part, false, imagecache.ErrPlan
+		return part, false, images.ErrCachePlan
 	}
 	_, inspectErr := c.API.ImageInspect(ctx, original.ID)
 	if cerrdefs.IsNotFound(inspectErr) {

@@ -18,6 +18,11 @@ import { useMobileTop } from '../mobile/top';
 import { ActionSheet } from '../mobile/Sheet';
 import { useToast } from '../components/Toast';
 import { AccountDesktop } from './AccountDesktop';
+import { tr } from '../i18n';
+import { ApiError } from '../api/client';
+import { newMyRecoveryCard, serialHead, type NewRecoveryCard } from '../api/recovery';
+import { CardSave, CardSheet, CardStatusBadge } from '../components/RecoveryCard';
+import { issuedDay } from '../lib/recoveryCard';
 
 export const credentialIdFor = (k: StoredKey) => `browser-${k.publicKey.slice(0, 12)}`;
 export const keyBytes = (hexKey: string) => (hexKey.match(/../g) ?? []).map((x) => parseInt(x, 16));
@@ -28,7 +33,7 @@ export const keyBytes = (hexKey: string) => (hexKey.match(/../g) ?? []).map((x) 
  */
 export async function selfKeyPayload(k: StoredKey, passphrase: string, userId: string, fallbackRevision: number) {
   const own = await myCredentials();
-  if (!own.clusterId) throw new Error('노드가 클러스터 ID를 주지 않아 키 등록 증명을 만들 수 없습니다.');
+  if (!own.clusterId) throw new Error(tr('노드가 클러스터 ID를 주지 않아 키 등록 증명을 만들 수 없습니다.'));
   const revision = own.accountRevision ?? fallbackRevision;
   const unlocked = await unlockKey(k, passphrase);
   try {
@@ -46,7 +51,8 @@ export function useKeyRegistration(username: string, userId: string, accountRevi
   const key = useRef<StoredKey>();
   const m = useMutation();
 
-  const run = async (label: string, p1: string) => {
+  /** extra: payload에 더할 칸 (첫 키의 RecoveryCard) */
+  const run = async (label: string, p1: string, extra?: Record<string, unknown>) => {
     setError(undefined);
     setStep('working');
     try {
@@ -54,7 +60,7 @@ export function useKeyRegistration(username: string, userId: string, accountRevi
       key.current ??= await createKey(username, label || 'browser', p1);
       const k = key.current;
       const { revision, payload } = await selfKeyPayload(k, p1, userId, accountRevision);
-      const op = await m.submit({ action: 'add-credential', expected: revision, target: k.label, payload });
+      const op = await m.submit({ action: 'add-credential', expected: revision, target: k.label, payload: { ...payload, ...extra } });
       if (!op) {
         setStep('form');
         return;
@@ -75,51 +81,100 @@ export function useKeyRegistration(username: string, userId: string, accountRevi
   return { run, step, error, m, key };
 }
 
+/** 첫 키면 복구 카드 단계가 끼어든다: 1 키 이름 › 2 복구 카드 저장 › 3 등록 (캔버스 RecoveryCards ⑥) */
+type CardStage = { state: 'none' } | { state: 'ask' } | { state: 'show'; got: NewRecoveryCard };
 export function NewKeyDialog({ username, userId, accountRevision, onClose, onDone }: { username: string; userId: string; accountRevision: number; onClose: () => void; onDone: () => void }) {
   const [label, setLabel] = useState('');
   const [p1, setP1] = useState('');
   const [p2, setP2] = useState('');
   const { run: register, step, error, m, key } = useKeyRegistration(username, userId, accountRevision, onDone);
-  const run = () => register(label, p1);
+  // primarySeen이 false인 계정만 카드 단계를 넣는다. 못 읽으면 넣지 않는다(sfcd가 판단)
+  const [first, setFirst] = useState(false);
+  useEffect(() => {
+    myCredentials()
+      .then((o) => setFirst(!o.primarySeen))
+      .catch(() => undefined);
+  }, []);
+  const [card, setCard] = useState<CardStage>({ state: 'none' });
+  const [saved, setSaved] = useState(false);
+  const [cardErr, setCardErr] = useState<unknown>();
   const valid = p1.length >= 8 && p1 === p2;
+  const next = async () => {
+    if (!first) return register(label, p1);
+    setCardErr(undefined);
+    setCard({ state: 'ask' });
+    try {
+      setCard({ state: 'show', got: await newMyRecoveryCard() });
+    } catch (e) {
+      // 이미 수단을 가진 적이 있으면 403 denied: 카드 없이 키만 등록한다
+      if (e instanceof ApiError && e.code === 'denied') {
+        setFirst(false);
+        setCard({ state: 'none' });
+        return register(label, p1);
+      }
+      setCard({ state: 'none' });
+      setCardErr(e);
+    }
+  };
+  const shown = card.state === 'show' ? card.got : undefined;
+  const close = () => (setCard({ state: 'none' }), onClose());
   return (
     <Dialog
-      title="새 키 만들기"
-      width={560}
-      onClose={onClose}
+      title={first ? tr('이 브라우저에서 새 키 만들기 · 복구 카드') : tr('새 키 만들기')}
+      width={first ? 720 : 560}
+      onClose={close}
       footer={
         step === 'done' ? (
-          <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+          <button type="button" className="btn primary" onClick={close}>
+            {tr('닫기')}
           </button>
         ) : (
           <>
-            <button type="button" className="btn" onClick={onClose} disabled={step === 'working'}>
-              취소
+            <button type="button" className="btn" onClick={close} disabled={step === 'working'}>
+              {tr('취소')}
             </button>
-            <button type="button" className="btn primary" disabled={!valid || step === 'working'} onClick={() => void run()}>
-              {step === 'working' ? '만드는 중…' : '만들고 등록'}
-            </button>
+            {shown ? (
+              <button type="button" className="btn primary" disabled={!saved || step === 'working'} onClick={() => void register(label, p1, { RecoveryCard: shown.credential })}>
+                {step === 'working' ? tr('등록하는 중…') : tr('키 등록')}
+              </button>
+            ) : (
+              <button type="button" className="btn primary" disabled={!valid || step === 'working' || card.state === 'ask'} onClick={() => void next()}>
+                {step === 'working' || card.state === 'ask' ? tr('만드는 중…') : first ? tr('다음 · 복구 카드') : tr('만들고 등록')}
+              </button>
+            )}
           </>
         )
       }
     >
-      <p className="small">
-        ① 브라우저가 Ed25519 키 쌍을 만듭니다 ② 암호 문구로 개인키를 암호화해 이 브라우저에 저장합니다 ③ 공개키만 내 로그인 수단으로 등록합니다.
-      </p>
-      {step !== 'done' ? (
+      {first && (
+        <div className="rc-steps small muted">
+          <span className={!shown ? 'on' : ''}>{tr('1 키 이름')}</span> › <span className={shown && step !== 'done' ? 'on' : ''}>{tr('2 복구 카드 저장')}</span> › <span className={step === 'done' ? 'on' : ''}>{tr('3 등록')}</span>
+        </div>
+      )}
+      {shown && step !== 'done' ? (
         <>
-          <Field label="키 이름" hint="예: laptop-chrome">
-            <input value={label} onChange={(e) => setLabel(e.target.value)} autoFocus />
-          </Field>
-          <Field label="암호 문구" hint="8자 이상">
-            <input type="password" value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" />
-          </Field>
-          <Field label="암호 문구 확인" error={p2 && p1 !== p2 ? '두 암호 문구가 다릅니다' : undefined}>
-            <input type="password" value={p2} onChange={(e) => setP2(e.target.value)} autoComplete="new-password" />
-          </Field>
-          <div className="note wa small">브라우저 저장소를 지우면 이 키도 사라집니다. 다른 키나 비밀번호로 로그인할 수 있게 해 두세요.</div>
+          <span className="small">{tr('이 계정의 첫 로그인 수단입니다. 로그인 수단을 모두 잃었을 때 쓸 복구 카드를 함께 받습니다. 카드는 지금 한 번만 보입니다.')}</span>
+          <CardSheet s={shown.card} />
+          <CardSave s={shown.card} saved={saved} onSaved={setSaved} label={tr('복구 카드를 안전한 곳에 저장했습니다')} />
         </>
+      ) : (
+        <p className="small">{tr('① 브라우저가 Ed25519 키 쌍을 만듭니다 ② 암호 문구로 개인키를 암호화해 이 브라우저에 저장합니다 ③ 공개키만 내 로그인 수단으로 등록합니다.')}</p>
+      )}
+      {step !== 'done' ? (
+        !shown && (
+          <>
+            <Field label={tr('키 이름')} hint={tr('예: laptop-chrome')}>
+              <input value={label} onChange={(e) => setLabel(e.target.value)} autoFocus />
+            </Field>
+            <Field label={tr('암호 문구')} hint={tr('8자 이상')}>
+              <input type="password" value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" />
+            </Field>
+            <Field label={tr('암호 문구 확인')} error={p2 && p1 !== p2 ? tr('두 암호 문구가 다릅니다') : undefined}>
+              <input type="password" value={p2} onChange={(e) => setP2(e.target.value)} autoComplete="new-password" />
+            </Field>
+            <div className="note wa small">{tr('브라우저 저장소를 지우면 이 키도 사라집니다. 다른 키나 비밀번호로 로그인할 수 있게 해 두세요.')}</div>
+          </>
+        )
       ) : (
         m.op && (
           <OpPanel
@@ -132,7 +187,8 @@ export function NewKeyDialog({ username, userId, accountRevision, onClose, onDon
           />
         )
       )}
-      {error ? <ErrorBand error={error} what="키를 만들지 못했습니다" /> : null}
+      {error ? <ErrorBand error={error} what={tr('키를 만들지 못했습니다')} /> : null}
+      {cardErr ? <ErrorBand error={cardErr} what={tr('복구 카드를 받지 못했습니다')} /> : null}
       <MutationError error={m.error} />
     </Dialog>
   );
@@ -185,18 +241,20 @@ export function AccountPage() {
       )}
       {disabling && (
         <Dialog
-          title="로그인 수단 끄기"
+          title={tr('로그인 수단 끄기')}
           width={420}
           onClose={() => setDisabling(undefined)}
           footer={
             dis.op ? (
               <button type="button" className="btn primary" onClick={() => setDisabling(undefined)}>
-                닫기
+                
+                {tr('닫기')}
               </button>
             ) : (
               <>
                 <button type="button" className="btn" onClick={() => setDisabling(undefined)}>
-                  취소
+                  
+                  {tr('취소')}
                 </button>
                 <button type="button"
                   className="btn danger solid"
@@ -214,7 +272,8 @@ export function AccountPage() {
                     })
                   }
                 >
-                  비활성화
+                  
+                  {tr('비활성화')}
                 </button>
               </>
             )
@@ -222,7 +281,7 @@ export function AccountPage() {
         >
           <p className="small">
             <code>{disabling.id}</code>
-            {disabling.publicKey ? ` (${shortKey(disabling.publicKey)})` : ''}(으)로는 더 이상 로그인할 수 없습니다. 기록은 지우지 않고 꺼 둡니다.
+            {disabling.publicKey ? ` (${shortKey(disabling.publicKey)})` : ''}{tr('(으)로는 더 이상 로그인할 수 없습니다. 기록은 지우지 않고 꺼 둡니다.')}
           </p>
           <MutationError error={dis.error} />
           {dis.op && <OpPanel op={dis.op} onChange={dis.setOp} />}
@@ -232,7 +291,7 @@ export function AccountPage() {
   );
 }
 
-const METHOD_KO: Record<string, string> = { key: '개인키 로그인', password: '비밀번호 로그인', token: '토큰 로그인' };
+const METHOD_KO: Record<string, string> = { key: tr('개인키 로그인'), password: tr('비밀번호 로그인'), token: tr('토큰 로그인') };
 
 /** 휴대폰 내 계정 (UI-M11 ①): 계정 카드 · 테넌트 · 로그인 키 · 알림 받는 방법 · 로그아웃 */
 function MAccountBody({
@@ -254,55 +313,56 @@ function MAccountBody({
   const { tenant, setTenant } = useAuth();
   const [menu, setMenu] = useState<UserCredential>();
   const toast = useToast();
-  useMobileTop({ title: '내 계정', sub: session.user.username }, [session.user.username]);
+  useMobileTop({ title: tr('내 계정'), sub: session.user.username }, [session.user.username]);
   const hm = new Date(session.expiresAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const enabled = creds.data?.credentials.filter((x) => x.enabled).length ?? 0;
+  const enabled = creds.data?.credentials.filter((x) => x.enabled && x.kind !== 'compat').length ?? 0;
   return (
     <>
       <div className="mc">
         <div className="hd">
           <b>{session.user.username}</b>
-          {session.user.systemAdmin ? <Badge tone="pr">시스템 관리자</Badge> : <Badge tone="un">일반 사용자</Badge>}
+          {session.user.systemAdmin ? <Badge tone="pr">{tr('시스템 관리자')}</Badge> : <Badge tone="un">{tr('일반 사용자')}</Badge>}
         </div>
         <dl className="mkv">
-          <dt>세션</dt>
+          <dt>{tr('세션')}</dt>
           <dd>
-            {METHOD_KO[session.method]} · {hm}까지
+            {METHOD_KO[session.method]} · {hm}{tr('까지')}
           </dd>
-          <dt>남은 시간</dt>
+          <dt>{tr('남은 시간')}</dt>
           <dd>{until(session.expiresAt)}</dd>
         </dl>
       </div>
       <div className="m-sec">
-        <span>접근 가능한 테넌트</span>
+        <span>{tr('접근 가능한 테넌트')}</span>
       </div>
       <div className="li">
         {session.tenants.map((t) => (
           <button key={t.id} type="button" onClick={() => setTenant(t.id)}>
             <b>{t.id}</b>
             <span className="r">
-              {t.role === 'manager' ? '읽기 · 배포 · 관리' : '읽기'}
-              {t.id === tenant ? ' · 현재' : ''}
+              {t.role === 'manager' ? tr('읽기 · 배포 · 관리') : tr('읽기')}
+              {t.id === tenant ? tr(' · 현재') : ''}
             </span>
           </button>
         ))}
-        {session.tenants.length === 0 && <div className="muted">없음</div>}
+        {session.tenants.length === 0 && <div className="muted">{tr('없음')}</div>}
       </div>
       <div className="m-sec">
-        <span>로그인 키</span>
-        <button type="button" className="linkish" disabled={supported === false} title={supported === false ? '이 페이지에서 안전한 난수를 만들 수 없어 키를 만들 수 없습니다' : undefined} onClick={onCreate}>
-          이 브라우저에서 새 키 만들기
+        <span>{tr('로그인 키')}</span>
+        <button type="button" className="linkish" disabled={supported === false} title={supported === false ? tr('이 페이지에서 안전한 난수를 만들 수 없어 키를 만들 수 없습니다') : undefined} onClick={onCreate}>
+          
+          {tr('이 브라우저에서 새 키 만들기')}
         </button>
       </div>
-      <Load q={creds} what="로그인 수단을 읽지 못했습니다">
+      <Load q={creds} what={tr('로그인 수단을 읽지 못했습니다')}>
         {(c) => (
           <div className="li">
-            {c.credentials.map((k, i) => {
+            {c.credentials.filter((k) => k.kind !== 'compat').map((k, i) => {
               const here = k.publicKey ? mine.find((m) => m.publicKey === k.publicKey) : undefined;
               const current = !!here && session.method === 'key';
               const other = k.kind === 'key' && !here;
-              const label = k.kind === 'key' ? here?.label ?? k.id : k.kind === 'password' ? 'password' : k.id;
-              const sub = k.kind !== 'key' ? '클러스터 검증값' : here ? `이 브라우저${current ? ' · 현재 세션' : ''}` : `다른 브라우저 · ${k.publicKey ? shortKey(k.publicKey) : '—'}`;
+              const label = k.kind === 'key' ? here?.label ?? k.id : k.kind === 'password' ? 'password' : k.kind === 'card' ? tr('복구 카드') : k.id;
+              const sub = k.kind === 'card' ? (k.recovery ? `${serialHead(k.recovery.serialPrefix)} · ${issuedDay(k.recovery.issuedAt)}` : '—') : k.kind !== 'key' ? tr('클러스터 검증값') : here ? tr('이 브라우저{v}', { v: current ? tr(' · 현재 세션') : '' }) : tr('다른 브라우저 · {v}', { v: k.publicKey ? shortKey(k.publicKey) : '—' });
               return (
                 <div key={k.id || `${k.kind}-${i}`}>
                   <span className="el">
@@ -310,9 +370,9 @@ function MAccountBody({
                     <span style={{ display: 'block', fontSize: 12, color: 'var(--muted)' }}>{sub}</span>
                   </span>
                   <span className="r" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <Badge tone={k.enabled ? 'ok' : 'un'}>{k.enabled ? '활성' : '꺼짐'}</Badge>
+                    {k.kind === 'card' ? <CardStatusBadge enabled={k.enabled} r={k.recovery} /> : <Badge tone={k.enabled ? 'ok' : 'un'}>{k.enabled ? tr('활성') : tr('꺼짐')}</Badge>}
                     {other && k.enabled && (
-                      <button type="button" className="ic" aria-label={`${label} 메뉴`} style={{ border: 0, background: 'none', fontSize: 16, padding: '0 4px' }} onClick={() => setMenu(k)}>
+                      <button type="button" className="ic" aria-label={tr('{label} 메뉴', { label: label })} style={{ border: 0, background: 'none', fontSize: 16, padding: '0 4px' }} onClick={() => setMenu(k)}>
                         ⋯
                       </button>
                     )}
@@ -323,19 +383,21 @@ function MAccountBody({
           </div>
         )}
       </Load>
-      {mine.some((k) => !k.registered) && <div className="bn warn">이 브라우저에 등록되지 않은 키가 있습니다. 넓은 화면의 내 계정에서 지울 수 있습니다.</div>}
+      {mine.some((k) => !k.registered) && <div className="bn warn">{tr('이 브라우저에 등록되지 않은 키가 있습니다. 넓은 화면의 내 계정에서 지울 수 있습니다.')}</div>}
       <div className="li">
         <Link to="/account/notify">
-          알림 받는 방법<span className="r">›</span>
+          
+          {tr('알림 받는 방법')}<span className="r">›</span>
         </Link>
         <button type="button" style={{ color: 'var(--er)' }} onClick={onLogout}>
-          로그아웃
+          
+          {tr('로그아웃')}
         </button>
       </div>
       {menu && (
         <ActionSheet
           title={menu.publicKey ? shortKey(menu.publicKey) : menu.id}
-          items={[{ label: '비활성화…', danger: true, sub: enabled <= 1 ? '마지막 로그인 수단은 끌 수 없습니다' : undefined, onSelect: () => (enabled <= 1 ? toast('마지막 로그인 수단은 끌 수 없습니다', 'er') : onDisable(menu)) }]}
+          items={[{ label: tr('비활성화…'), danger: true, sub: enabled <= 1 ? tr('마지막 로그인 수단은 끌 수 없습니다') : undefined, onSelect: () => (enabled <= 1 ? toast(tr('마지막 로그인 수단은 끌 수 없습니다'), 'er') : onDisable(menu)) }]}
           onClose={() => setMenu(undefined)}
         />
       )}

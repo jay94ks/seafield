@@ -4,7 +4,6 @@ package control
 
 import (
 	"bytes"
-	"maps"
 	"sync/atomic"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -23,16 +22,27 @@ type permitAppsDecode struct {
 	raw      []byte
 	apps     Apps
 	current  atomic.Pointer[permitAppsCurrent]
+	// revisions is each row's Inventory revision at decode, kept only under
+	// SFC_VALIDATE=shadow (shadowBorrowedApps).
+	revisions map[string]uint64
 }
 
 // Structural validation is a pure function of these exact committed inputs.
 // This record contains no caller, permit, clock, current role or native result.
-// Keep one success only; maps come from State.Objects and are never mutated.
+// Keep one success only.
 type permitAppsCurrent struct {
-	index, epoch uint64
-	genesis      config.Peer
-	objects      map[string]state.Object
+	genesis config.Peer
+	// pass holds the marks of permitAppsCurrentInputs: the same marks mean
+	// the same catalog and volumes, so the recheck is skipped. Raft entries
+	// that change neither (most of a deploy) skip it.
+	pass validatePass
 }
+
+// permitAppsCurrentInputs are the object prefixes validatePermitAppsCurrent
+// reads: the catalog (tenants, users) and, for move origins, the volumes
+// view. Under SFC_VALIDATE=shadow every recheck runs on a recording State
+// and panics on a read outside them.
+var permitAppsCurrentInputs = validateCheck{name: "apps-current", inputs: []string{"control/access", "control/members", "control/volumes", "workload/volume"}}
 
 var permitAppsDecoded atomic.Pointer[permitAppsDecode]
 
@@ -59,6 +69,9 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 		if err := cached.validateCurrent(p, s); err != nil {
 			return Apps{}, err
 		}
+		if cached.revisions != nil {
+			shadowBorrowedApps(cached)
+		}
 		return cached.apps, nil
 	}
 	a, err := p.decodeApps(s, raw, revision)
@@ -66,21 +79,36 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 		return Apps{}, err
 	}
 	decoded := &permitAppsDecode{policy: id, revision: revision, raw: raw, apps: a}
+	if validateMode() == validateShadow {
+		decoded.revisions = map[string]uint64{}
+		for key, entry := range a.entries {
+			decoded.revisions[key] = entry.Inventory.Revision()
+		}
+	}
 	// decodeApps already checked the same structural dependencies.
-	decoded.current.Store(&permitAppsCurrent{s.Index(), s.ModuleEpoch(), p.Genesis, s.Objects("")})
+	decoded.current.Store(&permitAppsCurrent{p.Genesis, permitAppsCurrentInputs.pass(s, [32]byte{})})
 	permitAppsDecoded.Store(decoded)
 	return a, nil
 }
 
 func (d *permitAppsDecode) validateCurrent(p Policy, s state.State) error {
-	objects := s.Objects("")
-	if current := d.current.Load(); current != nil && current.index == s.Index() && current.epoch == s.ModuleEpoch() && current.genesis == p.Genesis && maps.Equal(current.objects, objects) {
+	pass := permitAppsCurrentInputs.pass(s, [32]byte{})
+	if current := d.current.Load(); current != nil && current.genesis == p.Genesis && current.pass.same(pass) {
 		return nil
 	}
-	if err := p.validatePermitAppsCurrent(s, d.apps); err != nil {
+	if validateMode() == validateShadow {
+		log := &state.ReadLog{}
+		err := p.validatePermitAppsCurrent(s.Recording(log), d.apps)
+		if read := permitAppsCurrentInputs.undeclared(log); read != "" {
+			panic("apps recheck read undeclared " + read)
+		}
+		if err != nil {
+			return err
+		}
+	} else if err := p.validatePermitAppsCurrent(s, d.apps); err != nil {
 		return err
 	}
-	d.current.Store(&permitAppsCurrent{s.Index(), s.ModuleEpoch(), p.Genesis, objects})
+	d.current.Store(&permitAppsCurrent{p.Genesis, pass})
 	return nil
 }
 
@@ -104,4 +132,19 @@ func (p Policy) validatePermitAppsCurrent(s state.State, a Apps) error {
 		}
 	}
 	return p.validateMoveAppOrigins(s, a)
+}
+
+// shadowBorrowedApps panics when the shared decoded Apps no longer has the
+// rows and Inventory revisions it was decoded with: some borrower changed
+// it in place (every Inventory change clones and raises its revision).
+// Tests only (SFC_VALIDATE=shadow).
+func shadowBorrowedApps(d *permitAppsDecode) {
+	if len(d.apps.entries) != len(d.revisions) {
+		panic("a borrower changed the shared apps entries")
+	}
+	for key, entry := range d.apps.entries {
+		if revision, ok := d.revisions[key]; !ok || revision != entry.Inventory.Revision() {
+			panic("a borrower changed the shared apps entry " + key)
+		}
+	}
 }

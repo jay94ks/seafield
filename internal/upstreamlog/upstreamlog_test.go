@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/enginedns"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/storage"
 )
 
@@ -25,20 +25,20 @@ func open(t *testing.T, keep time.Duration) (*Store, *storage.DB) {
 	return s, db
 }
 
-func res(up, result string, n int) enginedns.Result {
-	return enginedns.Result{Container: "c1", Upstream: up, Result: result, RTTms: 12, Count: n}
+func res(up, result string, n int) engine.DNSResult {
+	return engine.DNSResult{Container: "c1", Upstream: up, Result: result, RTTms: 12, Count: n}
 }
 
 func TestStatusTracksFailuresSinceTheLastAnswer(t *testing.T) {
 	s, _ := open(t, 7*24*time.Hour)
 	now := time.UnixMilli(1_700_000_000_000)
 	shop := Source{Tenant: "shop", App: "api"}
-	for _, r := range []enginedns.Result{res("1.1.1.1:53", enginedns.OK, 3), res("1.1.1.1:53", enginedns.Timeout, 2), res("1.1.1.1:53", enginedns.ServFail, 1)} {
+	for _, r := range []engine.DNSResult{res("1.1.1.1:53", engine.DNSOK, 3), res("1.1.1.1:53", engine.DNSTimeout, 2), res("1.1.1.1:53", engine.DNSServFail, 1)} {
 		if _, err := s.Observe(shop, r, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, _ = s.Observe(Source{App: "sfc-web"}, res("9.9.9.9:53", enginedns.NXDomain, 1), now)
+	_, _ = s.Observe(Source{App: "sfc-web"}, res("9.9.9.9:53", engine.DNSNXDomain, 1), now)
 	got := s.Status(false, "shop")
 	if len(got) != 1 || got[0].Failing != 3 || got[0].Answered != 3 || got[0].Failed != 3 || got[0].LastKind != ServFail || got[0].LastOK == 0 {
 		t.Fatalf("tenant status = %+v", got)
@@ -49,7 +49,7 @@ func TestStatusTracksFailuresSinceTheLastAnswer(t *testing.T) {
 	if other := s.Status(false, "blog"); len(other) != 0 {
 		t.Fatalf("another tenant sees %+v", other)
 	}
-	_, _ = s.Observe(shop, res("1.1.1.1:53", enginedns.OK, 1), now)
+	_, _ = s.Observe(shop, res("1.1.1.1:53", engine.DNSOK, 1), now)
 	if got := s.Status(false, "shop"); got[0].Failing != 0 {
 		t.Fatalf("an answer must reset Failing: %+v", got)
 	}
@@ -59,11 +59,11 @@ func TestFailuresCoalesceAndPage(t *testing.T) {
 	s, _ := open(t, 7*24*time.Hour)
 	base := time.UnixMilli(1_700_000_000_000)
 	shop := Source{Tenant: "shop", App: "api"}
-	_, _ = s.Observe(shop, res("1.1.1.1:53", enginedns.Timeout, 2), base)
-	_, _ = s.Observe(shop, res("1.1.1.1:53", enginedns.Timeout, 3), base.Add(10*time.Second))
-	_, _ = s.Observe(shop, res("1.1.1.1:53", enginedns.Timeout, 1), base.Add(2*time.Minute))
-	_, _ = s.Observe(shop, res("1.1.1.1:53", enginedns.Refused, 1), base.Add(3*time.Minute))
-	_, _ = s.Observe(Source{Tenant: "blog", App: "web"}, res("1.1.1.1:53", enginedns.Error, 1), base.Add(4*time.Minute))
+	_, _ = s.Observe(shop, res("1.1.1.1:53", engine.DNSTimeout, 2), base)
+	_, _ = s.Observe(shop, res("1.1.1.1:53", engine.DNSTimeout, 3), base.Add(10*time.Second))
+	_, _ = s.Observe(shop, res("1.1.1.1:53", engine.DNSTimeout, 1), base.Add(2*time.Minute))
+	_, _ = s.Observe(shop, res("1.1.1.1:53", engine.DNSRefused, 1), base.Add(3*time.Minute))
+	_, _ = s.Observe(Source{Tenant: "blog", App: "web"}, res("1.1.1.1:53", engine.DNSError, 1), base.Add(4*time.Minute))
 	now := base.Add(5 * time.Minute)
 	p, err := s.Page(Query{Tenant: "shop", Limit: 2}, now)
 	if err != nil {
@@ -89,8 +89,8 @@ func TestShorterKeepRemovesOldRecordsAndReopenCounts(t *testing.T) {
 	s, db := open(t, 7*24*time.Hour)
 	base := time.UnixMilli(1_700_000_000_000)
 	shop := Source{Tenant: "shop", App: "api"}
-	_, _ = s.Observe(shop, res("1.1.1.1:53", enginedns.Timeout, 1), base)
-	_, _ = s.Observe(shop, res("8.8.8.8:53", enginedns.Timeout, 1), base.Add(2*time.Hour))
+	_, _ = s.Observe(shop, res("1.1.1.1:53", engine.DNSTimeout, 1), base)
+	_, _ = s.Observe(shop, res("8.8.8.8:53", engine.DNSTimeout, 1), base.Add(2*time.Hour))
 	now := base.Add(3 * time.Hour)
 	if err := s.SetKeep(2*time.Hour, now); err != nil {
 		t.Fatal(err)
@@ -120,16 +120,16 @@ func TestObserveReportsOnlyVisibleChanges(t *testing.T) {
 	now := time.UnixMilli(1_700_000_000_000)
 	shop := Source{Tenant: "shop", App: "api"}
 	steps := []struct {
-		r    enginedns.Result
+		r    engine.DNSResult
 		at   time.Duration
 		want bool
 	}{
-		{res("1.1.1.1:53", enginedns.OK, 1), 0, true},                     // new row
-		{res("1.1.1.1:53", enginedns.OK, 1), time.Second, false},          // same state
-		{res("1.1.1.1:53", enginedns.Timeout, 1), 2 * time.Second, true},  // starts failing, new record
-		{res("1.1.1.1:53", enginedns.Timeout, 1), 3 * time.Second, false}, // same run
-		{res("1.1.1.1:53", enginedns.Refused, 1), 4 * time.Second, true},  // another kind
-		{res("1.1.1.1:53", enginedns.OK, 1), 5 * time.Second, true},       // recovers
+		{res("1.1.1.1:53", engine.DNSOK, 1), 0, true},                     // new row
+		{res("1.1.1.1:53", engine.DNSOK, 1), time.Second, false},          // same state
+		{res("1.1.1.1:53", engine.DNSTimeout, 1), 2 * time.Second, true},  // starts failing, new record
+		{res("1.1.1.1:53", engine.DNSTimeout, 1), 3 * time.Second, false}, // same run
+		{res("1.1.1.1:53", engine.DNSRefused, 1), 4 * time.Second, true},  // another kind
+		{res("1.1.1.1:53", engine.DNSOK, 1), 5 * time.Second, true},       // recovers
 	}
 	for i, c := range steps {
 		got, err := s.Observe(shop, c.r, now.Add(c.at))

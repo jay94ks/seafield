@@ -61,6 +61,9 @@ type Options struct {
 type Engine struct {
 	appliedMu        sync.Mutex
 	barrierTerm      atomic.Uint64
+	leaderHook       atomic.Pointer[func()] // OnLeaderChange
+	leaderSignalMu   sync.Mutex
+	leaderSignal     chan struct{} // leaderChanged
 	writes           writeCounts
 	appliedDurable   uint64
 	appliedCovered   uint64
@@ -261,7 +264,11 @@ func Open(o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !hasState && e.fsm.durable.RaftIndex != 0 {
+	// A snapshot alone is not Raft state: without the stable store
+	// (raft.db: term and vote) a restored node could vote twice in a term.
+	// Clean stops leave a snapshot (snapshotBeforeStop), so check the term.
+	term, termErr := e.log.GetUint64([]byte("CurrentTerm"))
+	if e.fsm.durable.RaftIndex != 0 && (!hasState || termErr != nil || term == 0) {
 		return nil, errors.New("durable FSM exists but Raft state is missing; refusing reinitialization")
 	}
 	if missingBinding {
@@ -346,6 +353,18 @@ func (e *Engine) Changes() <-chan struct{} {
 		return view.changes
 	}
 	return nil
+}
+
+// PublishedConfigurationMark is the Raft log index of the configuration in the
+// last published local view and whether replay reached its durable
+// checkpoint, without a Raft round trip. Neither applies a command, so
+// readers that must react to them (the member loop publishing the
+// configuration) watch this beside the object tree.
+func (e *Engine) PublishedConfigurationMark() (index uint64, ready bool) {
+	if view := e.fsm.readView.Load(); view != nil {
+		return view.configurationIndex, view.ready
+	}
+	return 0, false
 }
 func (e *Engine) await(ctx context.Context, start func() raft.Future) error {
 	select {
@@ -545,6 +564,11 @@ func (e *Engine) readIndex(ctx context.Context) error {
 	}
 }
 
+// confirmRecheck bounds one confirmLeader wait with no ack and no leader
+// change. It runs only inside a read that is already waiting on its quorum,
+// never as an idle period.
+const confirmRecheck = 250 * time.Millisecond
+
 // confirmLeader waits until a voter quorum accepted this term's
 // AppendEntries sent no earlier than started. VerifyLeader alone is not
 // enough: the SDK counts a heartbeat already in flight before the call, so
@@ -561,6 +585,7 @@ func (e *Engine) confirmLeader(ctx context.Context, term uint64, started time.Ti
 		if err := e.await(ctx, func() raft.Future { configuration = e.raft.GetConfiguration(); return configuration }); err != nil {
 			return err
 		}
+		changed := e.transport.ackChanged()
 		voters, acked := 0, 0
 		for _, server := range configuration.Configuration().Servers {
 			if server.Suffrage != raft.Voter {
@@ -579,7 +604,17 @@ func (e *Engine) confirmLeader(ctx context.Context, term uint64, started time.Ti
 			return ctx.Err()
 		case <-e.done:
 			return raft.ErrRaftShutdown
-		case <-time.After(10 * time.Millisecond):
+		case <-changed:
+			// A follower accepted an AppendEntries; count again.
+		case <-e.leaderChanged():
+			// The role or leader moved: VerifyLeader above now fails fast.
+		case <-time.After(confirmRecheck):
+			// Neither moved: the quorum may be lost without a new leader
+			// yet. Ask VerifyLeader again so the read fails instead of
+			// waiting for its context (review of #1218).
+		}
+		if e.raft.CurrentTerm() != term {
+			return raft.ErrLeadershipLost
 		}
 	}
 }
@@ -705,8 +740,13 @@ func (e *Engine) InstalledConfiguration(ctx context.Context, latest bool) (Insta
 	}
 	return InstalledConfiguration{Configuration: configuration, Index: index, AppliedIndex: position}, nil
 }
+
+// closeSnapshotWait bounds the snapshot Close takes before it stops Raft.
+var closeSnapshotWait = 5 * time.Second
+
 func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
+		e.snapshotBeforeStop()
 		e.mu.Lock()
 		e.closed = true
 		close(e.done)
@@ -749,6 +789,27 @@ func (v View) MarshalView() ([]byte, error) {
 		Local           bool
 		State           json.RawMessage
 	}{1, v.RaftIndex, v.Term, v.Local, b})
+}
+
+// snapshotBeforeStop takes a Raft snapshot at the applied position before a
+// clean stop, so the next start restores it and has (almost) no log suffix
+// to replay. That replay re-validates every entry against the whole state
+// and the node refuses peer requests until it ends: on a CPU-limited node
+// the lab measured about 245ms per entry, 24s for 101 entries (2026-12-06).
+// A failed FSM, a replay not yet done or nothing new skips it; a slow one
+// is cut at closeSnapshotWait and the next start replays as before.
+func (e *Engine) snapshotBeforeStop() {
+	if e.raft == nil || e.fsm == nil {
+		return
+	}
+	if v := e.fsm.readView.Load(); v == nil || v.err != nil || !v.ready {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeSnapshotWait)
+	defer cancel()
+	if err := e.Snapshot(ctx); err != nil && !errors.Is(err, raft.ErrNothingNewToSnapshot) {
+		logsub.Warnf(logsub.Raft, "snapshot before stop not taken (the next start replays the log suffix): %v", err)
+	}
 }
 
 // Every shutdown caller waits for the same native owner termination. A second

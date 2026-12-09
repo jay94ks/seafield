@@ -56,6 +56,10 @@ func (f SessionFlow) Accept(q SessionSpec, target Target, r SessionRecord, fromC
 			}
 			resize = true
 		case "ping":
+		case "renew":
+			// Data is the client's renewed session;
+			// the server checks it and moves the stream's deadline.
+			data = true
 		case "cancel":
 			next.Ended = true
 		default:
@@ -102,7 +106,7 @@ func (f SessionFlow) Accept(q SessionSpec, target Target, r SessionRecord, fromC
 	if sample && r.Sample.Validate(*q.Query, target) != nil || receipt && (r.Receipt.Validate() != nil || f.Intent == ([32]byte{}) || r.Receipt.Intent != f.Intent) {
 		return f, ErrSession
 	}
-	if code && r.Code != "denied" && r.Code != "unavailable" && r.Code != "target-changed" && r.Code != "timeout" && r.Code != "stream-error" && r.Code != "conflict" && r.Code != "unsupported" {
+	if _, full := ParseExecRecordsFull(r.Code); code && !full && r.Code != "denied" && r.Code != "unavailable" && r.Code != "target-changed" && r.Code != "timeout" && r.Code != "stream-error" && r.Code != "conflict" && r.Code != "unsupported" {
 		return f, ErrSession
 	}
 	next.Sequence = r.Sequence

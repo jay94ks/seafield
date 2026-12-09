@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/engine"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/workload"
@@ -191,8 +191,8 @@ func TestTaskRecipeAcceptsRegistryOnlyProjection(t *testing.T) {
 		s.Secrets, s.Sfc.Sources = nil, nil
 		input.Services["db"] = s
 	}, func(ctx *PlanningContext) {
-		source := imagesource.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "**", Enabled: true, Auth: "password", Credential: &imagesource.Credential{Realm: login.Realm, ID: login.Object, UsernameKey: "username", PasswordKey: "password"}}
-		ctx.ExternalRegistries = []imagesource.Definition{{Spec: imagesource.Own(source)}}
+		source := images.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "**", Enabled: true, Auth: "password", Credential: &images.SourceCredential{Realm: login.Realm, ID: login.Object, UsernameKey: "username", PasswordKey: "password"}}
+		ctx.ExternalRegistries = []images.SourceDefinition{{Spec: images.OwnSource(source)}}
 	})
 	needs := material.Binding.Needs()
 	if len(needs.Sources) != 0 || len(needs.RegistrySources) != 1 || material.Projection == nil {

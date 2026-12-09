@@ -11,7 +11,6 @@ import (
 	"syscall"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
-	"github.com/moby/moby/client"
 	"golang.org/x/sys/unix"
 )
 
@@ -59,7 +58,7 @@ func (m *NativeManager) OpenConsumerData(ctx context.Context, ready NativeReady,
 	if err != nil || spec != ready.Spec {
 		return nil, errors.Join(ErrNativeVolume, err)
 	}
-	got, err := m.driver.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	got, err := m.driver.engine.VolumeInspect(ctx, id.Name)
 	if err != nil || !matchNative(got.Volume, id) || nativeDirectory(got.Volume, spec, false) != nil {
 		return nil, errors.Join(ErrNativeVolume, err)
 	}
@@ -83,7 +82,7 @@ func (m *NativeManager) OpenConsumerData(ctx context.Context, ready NativeReady,
 	}
 	// Re-observe original labels/mountpoint and the intact lease after open;
 	// a failed SDK response is not an empty/new data directory.
-	after, err := m.driver.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	after, err := m.driver.engine.VolumeInspect(ctx, id.Name)
 	current, readErr := m.journal.Read(lease.Key)
 	last, statErr := os.Lstat(got.Volume.Mountpoint)
 	if err != nil || readErr != nil || statErr != nil || !os.SameFile(before, last) || !matchNative(after.Volume, id) || after.Volume.Mountpoint != got.Volume.Mountpoint || current.Consumers[lease.Consumer] != lease.Pin || current.State.Applied != row.State.Applied || current.State.Desired.Resource != row.State.Desired.Resource {

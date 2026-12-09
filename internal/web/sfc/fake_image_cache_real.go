@@ -8,7 +8,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/jay94ks/seafield/internal/imagecache"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // fixtureNodeImage: one image in the fake's per-server Docker cache,
@@ -43,7 +43,7 @@ func (f *Fake) AddNodeImage(node, ref string, bytes int64) {
 // cacheImages: the server's images as image-cache-plan rows, by ID.
 // Containers counts the fake's tasks and standalone containers there that
 // run the reference; the fake has no other shared references.
-func (w *world) cacheImages(node string) []imagecache.Image {
+func (w *world) cacheImages(node string) []images.CacheImage {
 	used := map[string]uint64{}
 	for _, a := range w.apps {
 		for _, t := range a.tasks {
@@ -57,15 +57,15 @@ func (w *world) cacheImages(node string) []imagecache.Image {
 			used[s.view.Image]++
 		}
 	}
-	out := []imagecache.Image{}
+	out := []images.CacheImage{}
 	for _, img := range w.nodeImageCache(node) {
-		row := imagecache.Image{ID: img.ID, Aliases: []string{}, Bytes: img.Bytes, Containers: used[img.Ref]}
-		if a, err := imagecache.CanonicalReference(img.Ref); err == nil && a != img.ID {
+		row := images.CacheImage{ID: img.ID, Aliases: []string{}, Bytes: img.Bytes, Containers: used[img.Ref]}
+		if a, err := images.CanonicalCacheReference(img.Ref); err == nil && a != img.ID {
 			row.Aliases = append(row.Aliases, a)
 		}
 		out = append(out, row)
 	}
-	slices.SortFunc(out, func(a, b imagecache.Image) int {
+	slices.SortFunc(out, func(a, b images.CacheImage) int {
 		if a.ID < b.ID {
 			return -1
 		}
@@ -80,12 +80,12 @@ func (w *world) imageCachePlan(q ImageCacheQuery, nowMs int64) (ImageCachePlan, 
 	var owner [32]byte
 	copy(owner[:], key.Public().(ed25519.PublicKey))
 	p := ImageCachePlan{Schema: 1, Cluster: w.cluster, Owner: owner, Boot: fakeDigest("boot", q.Node), Node: q.Node, At: uint64(nowMs), Index: max(w.root, 1),
-		Images: []imagecache.Image{}}
+		Images: []images.CacheImage{}}
 	all := w.cacheImages(q.Node)
 	if len(q.Images) > 0 {
 		p.Selection = slices.Sorted(slices.Values(q.Images))
 		for _, id := range p.Selection {
-			i := slices.IndexFunc(all, func(x imagecache.Image) bool { return x.ID == id })
+			i := slices.IndexFunc(all, func(x images.CacheImage) bool { return x.ID == id })
 			if i < 0 {
 				return ImageCachePlan{}, false
 			}
@@ -97,7 +97,7 @@ func (w *world) imageCachePlan(q ImageCacheQuery, nowMs int64) (ImageCachePlan, 
 		if img.ID <= q.After {
 			continue
 		}
-		if len(p.Images) == imagecache.MaxImages {
+		if len(p.Images) == images.CacheMaxImages {
 			p.Next = p.Images[len(p.Images)-1].ID
 			break
 		}
@@ -107,7 +107,7 @@ func (w *world) imageCachePlan(q ImageCacheQuery, nowMs int64) (ImageCachePlan, 
 }
 
 func signPlan(p ImageCachePlan, key ed25519.PrivateKey) ImageCachePlan {
-	p.Signature = ed25519.Sign(key, imagecache.PlanBytes(p))
+	p.Signature = ed25519.Sign(key, images.CachePlanBytes(p))
 	return p
 }
 
@@ -188,7 +188,7 @@ func (c *fakeConn) applyImagePrune(op UserOperation, actor string, now int64) er
 				delete(cache, ref)
 			}
 		}
-		st.Parts = append(st.Parts, imagecache.Part{ID: img.ID, State: "removed", At: uint64(now)})
+		st.Parts = append(st.Parts, images.CachePart{ID: img.ID, State: "removed", At: uint64(now)})
 	}
 	w.imageJobs[q.Operation] = st
 	return nil

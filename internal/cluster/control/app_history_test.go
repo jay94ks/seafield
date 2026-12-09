@@ -22,7 +22,7 @@ func appHistoryFixture(t *testing.T) (Policy, state.State, Apps, access.Catalog)
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{101}, 32))
 	var key [32]byte
 	copy(key[:], private.Public().(ed25519.PublicKey))
-	p := Policy{Cluster: [32]byte{31}, BootstrapKey: key, TrustRoot: key, Genesis: config.Peer{ID: "source", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:7443", Voter: true}}
+	p := Policy{Cluster: [32]byte{31}, BootstrapKey: key, TrustRoot: key, Genesis: config.Peer{ID: "source", Name: "source", Key: hex.EncodeToString(key[:]), Endpoint: "127.0.0.1:7443", Voter: true}}
 	c, _ := access.New(key)
 	c, err := c.Enroll(key, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: key, Enabled: true}}})
 	if err != nil {
@@ -42,7 +42,7 @@ func appHistoryFixture(t *testing.T) (Policy, state.State, Apps, access.Catalog)
 	}
 	origin := makeOperation("begin", "begin-app", 0, AppBegin{Tenant: "tenant", App: "app", Deployment: "deploy", Operation: "original"})
 	down := makeOperation("down", "down-app", 1, AppDown{Tenant: "tenant", App: "app", Operation: "stop"})
-	command, _ := origin.Command()
+	command, _ := origin.SignedCommand()
 	var record struct {
 		Schema                  uint8
 		Cluster                 [32]byte

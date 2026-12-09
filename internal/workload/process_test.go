@@ -4,7 +4,12 @@ package workload
 
 import (
 	"errors"
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
+	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,17 +96,23 @@ func TestImageProcessEnvHealthOwnershipAndNonrootPolicy(t *testing.T) {
 func TestImageProcessRejectsAnonymousStorageAmbiguousEnvAndInvalidHealth(t *testing.T) {
 	id := "sha256:" + strings.Repeat("c", 64)
 	good := container.Config{User: "10001:10001", Cmd: []string{"/backend"}}
-	cases := []container.Config{good, good, good, good, good, good}
+	cases := []container.Config{good, good, good, good, good}
 	cases[0].Volumes = map[string]struct{}{"/data": {}}
 	cases[1].Env = []string{"KEY=a", "KEY=b"}
 	cases[2].Env = []string{"NO_EQUALS"}
 	cases[3].Healthcheck = &container.HealthConfig{Test: []string{"UNSUPPORTED", "do something"}}
 	cases[4].Healthcheck = &container.HealthConfig{Test: []string{"CMD", "/probe"}, Timeout: -time.Second}
-	cases[5].ArgsEscaped = true
 	for i, image := range cases {
 		if _, err := ResolveProcess(id, &image, ProcessOverrides{}); err == nil {
 			t.Fatal("unsafe image accepted", i)
 		}
+	}
+	// A Linux image built by Docker 29 with a JSON CMD has ArgsEscaped;
+	// it is not a Windows image (lab 08d1d43d4).
+	escaped := good
+	escaped.ArgsEscaped = true
+	if p, err := ResolveProcess(id, &escaped, ProcessOverrides{}); err != nil || !slices.Equal(p.Command, good.Cmd) {
+		t.Fatal("ArgsEscaped refused a Linux image", err)
 	}
 	for _, bad := range []string{"", "latest", "sha256:" + strings.Repeat("A", 64)} {
 		if _, err := ResolveProcess(bad, &good, ProcessOverrides{}); err == nil {
@@ -168,5 +179,21 @@ func TestImageProcessNamesTheUserProblem(t *testing.T) {
 	}
 	if _, err := ResolveProcess(id, &container.Config{Cmd: []string{"/run"}}, ProcessOverrides{User: "10001:10001"}); err != nil {
 		t.Fatal("user override refused", err)
+	}
+}
+
+// The platform is the image's os, not ArgsEscaped: a Linux image with
+// ArgsEscaped runs, a Windows one is refused.
+func TestImageProcessPlatformIsTheImageOS(t *testing.T) {
+	id := "sha256:" + strings.Repeat("d", 64)
+	config := &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{User: "10001:10001", Cmd: []string{"/app"}, ArgsEscaped: true}}
+	linux := client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id, Os: "linux", Config: config}}
+	if _, err := ResolveImageProcess(linux, ProcessOverrides{}); err != nil {
+		t.Fatal("a Linux image with ArgsEscaped refused", err)
+	}
+	windows := linux
+	windows.Os = "windows"
+	if _, err := ResolveImageProcess(windows, ProcessOverrides{}); err == nil {
+		t.Fatal("a Windows image accepted")
 	}
 }

@@ -69,12 +69,13 @@ func (q TaskRestartQuery) Valid(plan bool) bool {
 // DB. The node's private receipt holds sent-before-SDK phases; signed reports
 // mirror progress here and never authorize another operation.
 type TaskRestartRecord struct {
-	Policy   *StandalonePolicyReport `json:",omitempty"`
-	Origin   UserOperation
-	Plan     TaskRestartPlan
-	Revision uint64
-	Control  *checker.ContainerControl `json:",omitempty"`
-	At       uint64
+	Policy    *StandalonePolicyReport `json:",omitempty"`
+	AppPolicy *AppTaskPolicyReport    `json:",omitempty"` // an app Task the engine stopped (app_task_policy.go)
+	Origin    UserOperation
+	Plan      TaskRestartPlan
+	Revision  uint64
+	Control   *checker.ContainerControl `json:",omitempty"`
+	At        uint64
 }
 type TaskRestartStatus struct {
 	Operation, Status, User string
@@ -117,12 +118,53 @@ func ownTaskRestart(r TaskRestartRecord) TaskRestartRecord {
 	return own
 }
 
+// maxTaskRestarts is how many task restart records one app keeps.
+const maxTaskRestarts = 128
+
+// makeTaskRestartRoom lets the oldest finished restarts go until one more
+// fits, so a long-lived app is never refused a restart for a full history
+// (근본 수정 6). It keeps restarts still running, user restarts a claim's
+// observation still names, and automatic restarts that still guard their
+// container's current start (pruneStandalonePolicyRestarts keeps those).
+// It reports false when nothing can go; entry's slice is never changed.
+func makeTaskRestartRoom(e appEntry) (appEntry, bool) {
+	if len(e.TaskRestarts) < maxTaskRestarts {
+		return e, true
+	}
+	e = pruneStandalonePolicyRestarts(e)
+	needed := map[string]bool{}
+	for _, claim := range e.Inventory.Claims() {
+		if o := claim.Observation; o != nil && o.Restart != nil && o.Restart.User != nil {
+			needed[o.Restart.User.Operation] = true
+		}
+	}
+	rows := slices.Clone(e.TaskRestarts)
+	for len(rows) >= maxTaskRestarts {
+		i := slices.IndexFunc(rows, func(r TaskRestartRecord) bool {
+			return r.Policy == nil && r.AppPolicy == nil && r.Control != nil && r.Control.Terminal() && !needed[r.Operation()]
+		})
+		if i < 0 {
+			return e, false
+		}
+		rows = slices.Delete(rows, i, i+1)
+	}
+	e.TaskRestarts = rows
+	return e, true
+}
+
 func validateTaskRestarts(rows []TaskRestartRecord, scope deployment.AppScope) error {
-	if len(rows) > 128 {
+	if len(rows) > maxTaskRestarts {
 		return ErrCatalog
 	}
 	seen := map[string]bool{}
 	for _, r := range rows {
+		if r.AppPolicy != nil {
+			if !validAppTaskPolicyRestart(r, scope) || seen[r.Operation()] {
+				return ErrCatalog
+			}
+			seen[r.Operation()] = true
+			continue
+		}
 		if r.Policy != nil {
 			if !validStandalonePolicyRestart(r, scope) || seen[r.Operation()] {
 				return ErrCatalog
@@ -151,6 +193,34 @@ func validateTaskRestarts(rows []TaskRestartRecord, scope deployment.AppScope) e
 		seen[q.Operation] = true
 	}
 	return nil
+}
+
+// Checks a TaskControlRefusal names (sfcli shows them; nothing decides on
+// them).
+const (
+	TaskControlNotFound    = "TASK_NOT_FOUND"
+	TaskControlAppNotReady = "APP_NOT_READY"
+	TaskControlNotObserved = "TASK_NOT_OBSERVED"
+	TaskControlBusy        = "TASK_CONTROL_BUSY"
+)
+
+// TaskControlRefusal says which check refused a restart or standalone
+// control plan. It wraps the error the check always returned, so callers
+// that test errors.Is keep working.
+type TaskControlRefusal struct {
+	Check, Reason string
+	// Operation is the unfinished earlier control, for TaskControlBusy.
+	Operation string
+	err       error
+}
+
+func (e *TaskControlRefusal) Error() string {
+	return e.err.Error() + ": " + e.Reason
+}
+func (e *TaskControlRefusal) Unwrap() error { return e.err }
+
+func taskControlRefused(err error, check, reason, operation string) error {
+	return &TaskControlRefusal{Check: check, Reason: reason, Operation: operation, err: err}
 }
 
 func (p Policy) PlanTaskRestart(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection) (TaskRestartPlan, error) {
@@ -194,27 +264,41 @@ func (p Policy) planTaskControl(s state.State, session access.Session, at int64,
 	if method != "restart-task" && (entry.Standalone == nil || standaloneControlAction(method) == "") {
 		return plan, access.ErrDenied
 	}
-	if !ok || !standaloneActor(c, entry, session.User) || entry.Standalone != nil && entry.Standalone.Lifetime == "temp" && at >= entry.Standalone.ExpiresAt || entry.Down != nil || entry.PendingSync != nil {
-		return plan, containerops.ErrTarget
+	switch {
+	case !ok:
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotFound, "the app is not in the cluster's book", "")
+	case !standaloneActor(c, entry, session.User):
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotFound, "this account may not control this standalone container", "")
+	case entry.Standalone != nil && entry.Standalone.Lifetime == "temp" && at >= entry.Standalone.ExpiresAt:
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlAppNotReady, "the temporary container has expired", "")
+	case entry.Down != nil:
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlAppNotReady, "the app is down; bring it up first", "")
+	case entry.PendingSync != nil:
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlAppNotReady, "the app waits for a sync to finish", "")
 	}
 	if _, retiring := entry.Inventory.Retirement(); retiring {
-		return plan, containerops.ErrTarget
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlAppNotReady, "the app is being retired", "")
 	}
 	ref := deployment.ObjectRef{Key: target.Instance, Generation: target.Generation, Revision: target.Revision}
 	claim, ok := a.Claim(tenant, scope, ref)
-	if !ok || claim.Observation == nil || claim.Observation.Released || claim.Observation.OwnerBoot == "" || target.StartedAt == "" || target.NativeID == "" {
-		return plan, containerops.ErrTarget
+	switch {
+	case !ok || claim.Observation == nil:
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotObserved, "its server has not reported this container yet", "")
+	case claim.Observation.Released:
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotObserved, "its server released this container", "")
+	case claim.Observation.OwnerBoot == "" || target.StartedAt == "" || target.NativeID == "":
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotObserved, "its server's report has no container ID, start time or boot yet", "")
 	}
 	if claim.Observation.At > uint64(at) {
 		if !allowNewerObservation {
-			return plan, containerops.ErrTarget
+			return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotObserved, "its server's report is newer than this request's time; check the clocks and try again", "")
 		}
 	} else if claim.Observation.Expired {
-		return plan, containerops.ErrTarget
+		return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotObserved, "its server stopped renewing its report of this container (is the server or sfcd down?)", "")
 	}
 	for _, row := range entry.TaskRestarts {
 		if row.Plan.Container.Instance == target.Instance && (row.Control == nil || !row.Control.Terminal()) {
-			return plan, access.ErrConflict
+			return plan, taskControlRefused(access.ErrConflict, TaskControlBusy, "an earlier restart or control of this container has not finished", row.Operation())
 		}
 	}
 	var goal deployment.GoalCommand
@@ -267,15 +351,16 @@ func (p Policy) beginTaskRestart(s state.State, a Apps, op UserOperation) (map[s
 			return nil, state.ConditionFailed
 		}
 	}
-	if len(entry.TaskRestarts) >= 128 {
-		return nil, state.ConditionFailed
-	}
 	for _, old := range entry.TaskRestarts {
 		var previous TaskRestartChange
 		_ = json.Unmarshal(old.Origin.Change.Payload, &previous)
 		if previous.Operation == q.Operation {
-			return nil, state.ConditionFailed
+			return state.Refuse("a task restart of that operation exists")
 		}
+	}
+	var room bool
+	if entry, room = makeTaskRestartRoom(entry); !room {
+		return state.Refuse("the task restarts are full of restarts still running or still referenced")
 	}
 	plan.InventoryRevision = op.Change.Expected
 	if StandaloneCASAllowed(op.Change) {

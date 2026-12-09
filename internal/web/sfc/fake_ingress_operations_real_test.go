@@ -77,32 +77,12 @@ func TestIngressOperationsReal(t *testing.T) {
 	}
 	f.FailNodeGateways("node-a", "")
 
-	// Balance: tenant manager, record CAS, overlay on every mapping.
-	bal := control.IngressBalanceChange{Tenant: "shop", App: "php-shop", Route: "shop-root", Balance: ingress.Balance{Method: "hash", Key: "cookie:session"}}
-	if _, res := submit(t, bob, ActionSetIngressBalance, 0, bal, rootFor(t, bob, ActionSetIngressBalance)); res.Code != ResultForbidden {
-		t.Fatalf("viewer balance %+v", res)
-	}
-	if _, res := submit(t, alice, ActionSetIngressBalance, 0, bal, rootFor(t, alice, ActionSetIngressBalance)); res.Code != ResultApplied {
-		t.Fatalf("balance %+v", res)
-	}
-	if _, res := submit(t, alice, ActionSetIngressBalance, 0, bal, rootFor(t, alice, ActionSetIngressBalance)); res.Code != ResultConditionFailed {
-		t.Fatalf("stale balance %+v", res)
-	}
-	p, err := read(alice, control.IngressQuery{Tenant: "shop", App: "php-shop"})
-	if err != nil || len(p.Mappings) != 1 {
-		t.Fatalf("mappings %+v %v", p, err)
-	}
-	r := p.Mappings[0].Spec.Routes[0]
-	if r.ID != "shop-root" || r.Balance == nil || r.Balance.Method != "hash" || r.BalanceRevision != 1 {
-		t.Fatalf("overlay %+v", r)
-	}
-
 	// Drain: node-a, then the rest → LastMapping; undrain with the record.
 	drain := control.IngressDrainChange{Tenant: "shop", App: "php-shop", Node: "node-a", DrainSeconds: 60}
 	if _, res := submit(t, alice, ActionDrainIngress, 0, drain, rootFor(t, alice, ActionDrainIngress)); res.Code != ResultApplied {
 		t.Fatalf("drain %+v", res)
 	}
-	p, _ = read(alice, control.IngressQuery{Tenant: "shop", App: "php-shop", Node: "node-a"})
+	p, _ := read(alice, control.IngressQuery{Tenant: "shop", App: "php-shop", Node: "node-a"})
 	if m := p.Mappings[0]; !m.Draining || m.DrainRevision != 1 || m.DrainDeadline != m.DrainStartedAt+60 || m.LastMapping {
 		t.Fatalf("drained %+v", m)
 	}
@@ -125,15 +105,14 @@ func TestIngressOperationsReal(t *testing.T) {
 	}
 
 	// History: newest first, 8 a page, tenant rows only for alice.
-	for i := 0; i < 4; i++ {
-		bal.Balance.Method = []string{"random", "round-robin"}[i%2]
-		bal.Balance.Key = ""
-		if _, res := submit(t, alice, ActionSetIngressBalance, uint64(i+1), bal, rootFor(t, alice, ActionSetIngressBalance)); res.Code != ResultApplied {
-			t.Fatalf("balance %d %+v", i, res)
+	for i := 0; i < 5; i++ {
+		action := []string{ActionDrainIngress, ActionUndrainIngress}[i%2]
+		if _, res := submit(t, alice, action, uint64(i+2), control.IngressDrainChange{Tenant: "shop", App: "php-shop", Node: "node-a"}, rootFor(t, alice, action)); res.Code != ResultApplied {
+			t.Fatalf("drain %d %+v", i, res)
 		}
 	}
 	h, err := read(admin, control.IngressQuery{Part: "history"})
-	if err != nil || len(h.History) != 8 || h.Next == "" || h.History[0].Action != ActionSetIngressBalance || h.History[0].Actor != "u-alice" {
+	if err != nil || len(h.History) != 8 || h.Next == "" || h.History[0].Action != ActionDrainIngress || h.History[0].Actor != "u-alice" {
 		t.Fatalf("history %+v %v", h, err)
 	}
 	h2, err := read(admin, control.IngressQuery{Part: "history", After: h.Next})

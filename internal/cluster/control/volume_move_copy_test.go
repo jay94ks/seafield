@@ -124,8 +124,8 @@ func TestVolumeMoveCopyProofTargetAuthorityAndInactiveStaging(t *testing.T) {
 	if owner != j.Binding.Target || revision != committed.CommitRevision || committed.Phase != volumes.OwnerCommitted || committed.Irreversible || VolumeNativeDigest(registered) != VolumeNativeDigest(target) || f.core().CheckActivation(j.StagingConsumer()) == nil {
 		t.Fatal("owner/native publication was not atomic or granted Start")
 	}
-	f.apply("commit-then-cancel", "cancel-volume-move", f.core().Revision(), j.Selection(), state.ConditionFailed)
-	f.apply("writer-before-arm", "acquire-volume", f.core().Revision(), VolumeAcquire{Scope: f.scope, Consumer: "database", Generation: 2, Writable: true}, state.ConditionFailed)
+	f.apply("commit-then-cancel", "cancel-volume-move", f.core().Revision(), j.Selection(), state.NotMet)
+	f.apply("writer-before-arm", "acquire-volume", f.core().Revision(), VolumeAcquire{Scope: f.scope, Consumer: "database", Generation: 2, Writable: true}, state.NotMet)
 	// The old app Goal remains a reference to the retained physical source.
 	// This fixed Goal tests storage projection, not a fabricated App claim.
 	retained := true

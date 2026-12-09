@@ -110,7 +110,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 	}
 	entry, exists := a.entries[appKey(q.Tenant, q.App)]
 	if !exists || entry.Delivery == nil {
-		return nil, state.ConditionFailed
+		return state.Refuse("no delivery for the app")
 	}
 	if AppFieldCASAllowed(op.Change) {
 		if q.Target == nil || op.Change.Expected == 0 || op.Change.Expected > entry.Delivery.Revision() || *q.Target != appFieldTarget(s, a, entry, q.Path) {
@@ -121,7 +121,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 	}
 	volumes, err := p.Volumes(s)
 	if err != nil || volumes.appMovePending(q.Tenant, q.App) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volumes do not read, or a volume move for the app is pending")
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
@@ -131,7 +131,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 	scope := entry.Inventory.Scope()
 	ctx, err := p.AppPlanning(s, op.Session.User, scope.Tenant)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the tenant's planning context does not read", err)
 	}
 	ctx.Actor, ctx.Project, ctx.Deployment = d.Principal(), scope.App, scope.Deployment
 	if begin, e := appOriginBegin(entry.Origin, scope); e == nil {
@@ -151,7 +151,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 		// A historical network field can only be returned after the old app
 		// has stopped. New app input can never create that ownership again.
 		if !deployment.AllowedAppOverride(q.Path) && !metadataOnly {
-			return nil, state.ConditionFailed
+			return state.Refuse("the field can be returned only after the old app stopped")
 		}
 		for _, old := range d.Overrides() {
 			if !slices.Equal(old.Path, q.Path) {
@@ -178,7 +178,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 		d, err = d.ReleaseOverride(d.Revision(), q.Revision, c, ctx, op.Session.User, q.Path)
 	}
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the delivery refused the override", err)
 	}
 	if !metadataOnly || op.Change.Action == "override-app" {
 		b, ok := d.CandidateBlueprint()

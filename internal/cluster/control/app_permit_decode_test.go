@@ -168,7 +168,7 @@ func TestPermitAppsDecodeVerifiesActualCheckpointAndPolicy(t *testing.T) {
 	empty, _ := access.New(f.p.BootstrapKey)
 	user, _ := func() (access.User, bool) { c, _ := f.p.Catalog(f.s); return c.User("admin") }()
 	user.Revision = 0
-	empty, err := empty.Enroll(f.p.BootstrapKey, user)
+	empty, err := empty.Enroll(f.p.BootstrapKey, enrollable(user))
 	if err != nil {
 		t.Fatal(err)
 	}

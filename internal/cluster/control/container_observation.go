@@ -54,7 +54,7 @@ func (p Policy) containerSelectionTarget(s state.State, session access.Session, 
 		var ok bool
 		scope, ok = apps.StandaloneScope(tenant, selection.Standalone)
 		if !ok {
-			return containerops.Target{}, containerops.ErrTarget
+			return containerops.Target{}, containerops.ErrNoContainer
 		}
 	} else if apps.IsStandalone(tenant, scope) {
 		return deny()
@@ -102,7 +102,10 @@ func (p Policy) containerSelectionTarget(s state.State, session access.Session, 
 		selected = target
 	}
 	if selected.Instance == "" {
-		return containerops.Target{}, containerops.ErrTarget
+		if selection.Service != "" && !appHasService(apps, tenant, scope, selection.Service) {
+			return containerops.Target{}, containerops.ErrNoService
+		}
+		return containerops.Target{}, containerops.ErrNoContainer
 	}
 	return selected, nil
 }
@@ -116,4 +119,19 @@ func (p Policy) ContainerReadPermit(s state.State, caller [32]byte, read Contain
 		return 0, access.ErrDenied
 	}
 	return s.Index(), nil
+}
+
+// appHasService reports whether the app's latest deploy defines service, or
+// the app has no deploy to tell (then the caller keeps "not placed yet").
+func appHasService(apps Apps, tenant, app, service string) bool {
+	i, ok := apps.Inventory(tenant, app)
+	if !ok {
+		return true
+	}
+	e, ok := i.Execution()
+	if !ok {
+		return true
+	}
+	_, err := e.Blueprint().ServiceInstances(service)
+	return err == nil
 }

@@ -42,6 +42,7 @@ var aiHidden = []aiHiddenRule{
 	{"* /api/v1/prefs", hideSelf},
 	{"* /api/v1/notify-prefs", hideSelf},
 	{"* /api/v1/notifications*", hideSelf},
+	{"GET /api/v1/ops-alerts", hideSelf}, // the dashboard band of the notifications
 
 	{"* /api/v1/ai/*", hideAISelf},
 	{"* /api/v1/system/ai*", hideAISelf},
@@ -54,6 +55,8 @@ var aiHidden = []aiHiddenRule{
 	{"* /api/v1/t/{t}/apps/{app}/incident*", hideAISelf},
 
 	{"POST */approve", hideApproval},
+	{"* /api/v1/approvals*", hideApproval},
+	{"GET /api/v1/t/{t}/approvals", hideApproval},
 	{"POST */reject", hideApproval},
 	{"POST /api/v1/t/{t}/apps/{app}/cd/approvals", hideApproval},
 	{"POST /api/v1/t/{t}/standalone/{name}/cd/approvers", hideApproval}, // 누가 승인할지 정한다
@@ -66,7 +69,10 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/t/{t}/vault*", hideSecret},
 	{"PATCH /api/v1/t/{t}/vault/acl", hideSecret},
 	{"PUT /api/v1/t/{t}/vault/approval-age", hideSecret},
+	{"GET /api/v1/vault/public", hideSecret},
+	{"GET /api/v1/t/{t}/vault/public", hideSecret},
 	{"* /api/v1/system/seal*", hideSecret},
+	{"GET /api/v1/system/access-policy", hideLogin}, // 토큰 수명 설정 화면만 쓴다
 	{"POST /api/v1/system/providers*", hideSecret},
 	{"* /api/v1/system/backup", hideSecret},
 	{"PUT /api/v1/system/cluster-name", hideLabel},
@@ -75,6 +81,10 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/nodes", hideSecret},
 	{"GET /api/v1/nodes/{node}/invitation*", hideSecret},
 	{"POST /api/v1/users/{u}/invites*", hideSecret},
+	{"POST /api/v1/users/{u}/recovery-card", hideSecret},              // 카드 값은 한 번만 사람에게 보인다
+	{"POST /api/v1/users/{u}/compat-tokens", hideSecret},              // 토큰 값은 한 번만 사람에게 보인다
+	{"POST /api/v1/users/{u}/compat-federations", hideHigh},           // 다른 계정에 로그인 길을 연다
+	{"POST /api/v1/users/{u}/compat-federations/{id}/keys", hideHigh}, // 같은 길의 키
 
 	{"* /api/v1/node-shell*", hideShell},
 	{"GET /api/v1/nodes/{node}/shell", hideShell},
@@ -97,14 +107,20 @@ var aiHidden = []aiHiddenRule{
 	{"* /api/v1/diag/provider-log*", hideLogs},
 
 	{"* /api/v1/system/restore*", hideHigh},
+	{"GET /api/v1/users/{u}/delete-plan", hideHigh}, // 계정 지우기 확인 창만 쓴다
 	{"POST /api/v1/nodes/{node}/drain", hideHigh},
 	{"POST /api/v1/nodes/{node}/disks/{disk}/{action}", hideHigh},        // 포맷·마운트: 데이터가 지워질 수 있다
 	{"POST /api/v1/nodes/{node}/disk-bundles", hideHigh},                 // 디스크 묶기: 구성원 디스크를 지운다
 	{"POST /api/v1/nodes/{node}/disk-bundles/{name}/{action}", hideHigh}, // 묶음 풀기·구성원 교체
 	{"POST /api/v1/nodes/{node}/firewall", hideHigh},                     // 방화벽: 노드 접속이 끊길 수 있다
 	{"POST /api/v1/firewall", hideHigh},                                  // 클러스터 방화벽: 모든 노드 접속이 끊길 수 있다
-	{"PATCH /api/v1/cluster/root-grants", hideHigh},                      // root 컨테이너 허가: 컨테이너 안 root로 노드 탈출 위험이 커진다
-	{"PATCH /api/v1/cluster/dns-upstreams", hideHigh},                    // 클러스터 upstream DNS: 모든 앱의 바깥 이름 풀이가 끊길 수 있다
+	{"POST /api/v1/backup-stores", hideHigh},                             // 백업 저장소: 노드에 디렉터리를 만들고, 보존 개수가 오래된 백업을 지운다
+	{"POST /api/v1/nodes/{node}/image-merge", hideUndecided},
+	{"POST /api/v1/cluster/images/discard", hideHigh},     // 즉시 폐기: 유예 없이 지워 되돌릴 수 없다
+	{"POST /api/v1/nodes/{node}/ingress-holds", hideHigh}, // 노드 인그레스 보류: 그 노드에서 서비스 접속이 바로 끊긴다
+	{"POST /api/v1/ingress/health/check", hideUndecided},
+	{"PATCH /api/v1/cluster/root-grants", hideHigh},   // root 컨테이너 허가: 컨테이너 안 root로 노드 탈출 위험이 커진다
+	{"PATCH /api/v1/cluster/dns-upstreams", hideHigh}, // 클러스터 upstream DNS: 모든 앱의 바깥 이름 풀이가 끊길 수 있다
 	{"PATCH /api/v1/t/{t}/dns-upstreams", hideUndecided},
 	{"POST /api/v1/cluster/dns-upstreams/deny-impact", hideUndecided},
 	{"POST /api/v1/t/{t}/dns-upstreams/deny-impact", hideUndecided},
@@ -126,9 +142,7 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/t/{t}/lifecycles/{name}/retire", hideHigh},
 	{"POST /api/v1/t/{t}/registries/{id}/delete", hideHigh},
 	{"POST /api/v1/cluster/registries/{id}/credential", hideSecret},
-	{"* /api/v1/cluster/registries/{id}*", hideHigh},            // 모든 테넌트가 쓰는 클러스터 저장소를 바꾸거나 멈춘다
-	{"* /api/v1/t/{t}/registries/{id}/ingress", hideHigh},       // 저장소를 인그레스 게이트웨이 밖으로 열거나 닫는다
-	{"PATCH /api/v1/t/{t}/standalone/{name}/ingress", hideHigh}, // 단독 컨테이너를 인그레스 게이트웨이 밖으로 열거나 닫는다
+	{"* /api/v1/cluster/registries/{id}*", hideHigh}, // 모든 테넌트가 쓰는 클러스터 저장소를 바꾸거나 멈춘다
 	{"POST /api/v1/t/{t}/apps/{app}/down", hideHigh},
 	{"DELETE /api/v1/system/vps/servers/{name}", hideHigh},
 }
@@ -200,6 +214,12 @@ var aiUndecided = []string{
 	"DELETE /api/v1/t/{t}/external-registries/{id}",
 	"POST /api/v1/t/{t}/external-registries/{id}/bind",
 	"POST /api/v1/t/{t}/external-registries/{id}/unbind",
+	"GET /api/v1/cluster/external-registries/{id}/users",
+	"POST /api/v1/cluster/external-registries/{id}/test",
+	"PUT /api/v1/cluster/external-registries/{id}",
+	"DELETE /api/v1/cluster/external-registries/{id}",
+	"POST /api/v1/cluster/external-registries/{id}/bind",
+	"POST /api/v1/cluster/external-registries/{id}/unbind",
 	"GET /api/v1/t/{t}/build-policy",
 	"PUT /api/v1/t/{t}/build-policy",
 	"GET /api/v1/t/{t}/build-contexts",
@@ -291,6 +311,8 @@ var aiUndecided = []string{
 	"GET /api/v1/vault",
 	"GET /api/v1/vault/usages",
 	"GET /api/v1/t/{t}/lifecycle-scripts",
+	"POST /api/v1/t/{t}/lifecycles/check",
+	"POST /api/v1/t/{t}/lifecycles/trial",
 	"GET /api/v1/t/{t}/lifecycles/{name}",
 	"PUT /api/v1/t/{t}/lifecycles/{name}",
 	"DELETE /api/v1/t/{t}/lifecycles/{name}",
@@ -315,12 +337,14 @@ var aiUndecided = []string{
 	"DELETE /api/v1/ingress/blocks/{id}",
 	"GET /api/v1/t/{t}/apps/{app}/ingress",
 	"GET /api/v1/ingress/history",
-	"GET /api/v1/cluster-apps/{app}/routes",
-	"PUT /api/v1/cluster-apps/{app}/routes",
-	"DELETE /api/v1/cluster-apps/{app}/routes",
+	"POST /api/v1/cluster/ingress/tree/plan",
+	"POST /api/v1/cluster/ingress/tree/changes",
+	"POST /api/v1/cluster/ingress/slots/{id}/control",
+	"POST /api/v1/t/{t}/ingress/tree/plan",
+	"POST /api/v1/t/{t}/ingress/tree/changes",
+	"POST /api/v1/t/{t}/ingress/slots/{id}/control",
 	"GET /api/v1/nodes/{n}/gateways",
 	"PUT /api/v1/nodes/{n}/gateways",
-	"PUT /api/v1/t/{t}/apps/{app}/ingress/balance",
 	"POST /api/v1/t/{t}/apps/{app}/ingress/drain",
 	"DELETE /api/v1/t/{t}/apps/{app}/ingress/drain",
 	"GET /api/v1/webhooks",
@@ -384,6 +408,12 @@ var aiUndecided = []string{
 	"PUT /api/v1/dns/domains/{domain}/provider",
 	"DELETE /api/v1/dns/domains/{domain}/provider",
 	"GET /api/v1/dns/domains/{domain}/records",
+	"GET /api/v1/dns/cluster-records",
+	"GET /api/v1/dns/domains/{domain}/cluster-records",
+	"POST /api/v1/dns/domains/{domain}/cluster-records/plan",
+	"PATCH /api/v1/dns/domains/{domain}/cluster-records",
+	"POST /api/v1/dns/domains/{domain}/cluster-records/import",
+	"POST /api/v1/dns/domains/{domain}/cluster-records/sync",
 	"GET /api/v1/dns/domains/{domain}/servers",
 	"PUT /api/v1/dns/domains/{domain}/servers/{node}",
 	"POST /api/v1/dns/domains/{domain}/servers/check",

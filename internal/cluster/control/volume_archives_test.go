@@ -64,7 +64,7 @@ func (f *archiveFixture) keys() {
 	f.apply("admin", "set-volume-archive-admin-key", 1, VolumeArchiveAdminKey{admin}, state.ConditionFailed)
 	f.keyReport(f.manager, state.Forbidden)
 	f.keyReport(f.node, state.Applied)
-	f.keyReport(f.node, state.ConditionFailed)
+	f.keyReport(f.node, state.NotMet)
 }
 
 func (f *archiveFixture) keyReport(key ed25519.PrivateKey, want state.Code) {
@@ -166,9 +166,9 @@ func (f *archiveFixture) phase(id, want string) {
 
 func TestVolumeArchiveHoldsVolumeUntilRestored(t *testing.T) {
 	f := newArchiveFixture(t)
-	f.begin("a-1", "hdd", state.ConditionFailed) // no recipient keys yet
+	f.begin("a-1", "hdd", state.NotMet) // no recipient keys yet
 	f.keys()
-	f.begin("a-1", "", state.ConditionFailed) // no archive default, no "default" root
+	f.begin("a-1", "", state.NotMet) // no archive default, no "default" root
 	f.begin("a-1", "hdd", state.Applied)
 	f.phase("a-1", "Packing")
 	f.volumeRow("Archived", "a-1", "Packing")
@@ -179,14 +179,14 @@ func TestVolumeArchiveHoldsVolumeUntilRestored(t *testing.T) {
 		t.Fatal("binding", b.Recipients, b.Root.ID)
 	}
 	// Nothing else may take the Volume while it is held.
-	f.apply("manager", "acquire-volume", f.core().Revision(), VolumeAcquire{f.scope, "writer", 1, true}, state.ConditionFailed)
-	f.begin("a-2", "hdd", state.ConditionFailed)
-	f.apply("admin", "delete-volume", f.core().Revision(), f.scope, state.ConditionFailed)
+	f.apply("manager", "acquire-volume", f.core().Revision(), VolumeAcquire{f.scope, "writer", 1, true}, state.NotMet)
+	f.begin("a-2", "hdd", state.NotMet)
+	f.apply("admin", "delete-volume", f.core().Revision(), f.scope, state.NotMet)
 
 	// A manifest that is not this binding's is refused.
 	f.report("a-1", "packed", func(r *VolumeArchiveReport) { r.Manifest.Compression = volumearchive.None }, state.Forbidden)
 	f.report("a-1", "packed", func(r *VolumeArchiveReport) { r.Signature = []byte{1} }, state.Forbidden)
-	f.report("a-1", "cleared", nil, state.ConditionFailed)
+	f.report("a-1", "cleared", nil, state.NotMet)
 	f.report("a-1", "packed", nil, state.Applied)
 	f.phase("a-1", "Clearing")
 	f.report("a-1", "cleared", nil, state.Applied)
@@ -214,9 +214,9 @@ func TestVolumeArchiveCancelFailAndDiscard(t *testing.T) {
 	f := newArchiveFixture(t)
 	f.keys()
 	f.begin("a-1", "hdd", state.Applied)
-	f.apply("manager", "discard-volume-archive", 1, VolumeArchiveSelection{f.scope, "a-1"}, state.ConditionFailed)
+	f.apply("manager", "discard-volume-archive", 1, VolumeArchiveSelection{f.scope, "a-1"}, state.NotMet)
 	f.apply("manager", "cancel-volume-archive", 1, VolumeArchiveSelection{f.scope, "a-1"}, state.Applied)
-	f.report("a-1", "packed", nil, state.ConditionFailed)
+	f.report("a-1", "packed", nil, state.NotMet)
 	f.report("a-1", "cancelled", nil, state.Applied)
 	f.phase("a-1", "Cancelled")
 

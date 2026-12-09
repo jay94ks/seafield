@@ -5,13 +5,13 @@ package remote
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/volumeshare"
 	"github.com/jay94ks/seafield/internal/volumeshare/front/mount"
 	"github.com/jay94ks/seafield/internal/volumeshare/fuse"
@@ -92,8 +92,8 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 				return Attached{}, err
 			}
 			serve.OnInit = nodes.setSession
-			if fdstore.Available() {
-				if err := fdstore.Store(devName(name), dev.FD()); err != nil {
+			if fdstore.FDStoreAvailable() {
+				if err := fdstore.StoreFD(devName(name), dev.FD()); err != nil {
 					logsub.Warnf(logsub.Volume, "shared volume %s: mount not kept across restarts: %v", name, err)
 				}
 			}
@@ -111,8 +111,8 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 			// The engine's clones of a gone container may outlive our mount
 			// point; closing the device (here and in the store) ends the
 			// connection for them too.
-			if fdstore.Available() {
-				_ = fdstore.Remove(devName(name))
+			if fdstore.FDStoreAvailable() {
+				_ = fdstore.RemoveFD(devName(name))
 			}
 			nodes.close()
 			stop()
@@ -142,7 +142,7 @@ type inherited struct {
 }
 
 func inheritedMount(name string) (inherited, error) {
-	devs := fdstore.Take(devName(name))
+	devs := fdstore.TakeFD(devName(name))
 	nodes, err := inheritedLog(name)
 	if len(devs) == 0 || nodes == nil || err != nil {
 		for _, f := range devs {
@@ -153,7 +153,7 @@ func inheritedMount(name string) (inherited, error) {
 		}
 		if len(devs) > 0 || nodes != nil {
 			// Half a hand-off cannot resume; drop it from the store.
-			_ = fdstore.Remove(devName(name))
+			_ = fdstore.RemoveFD(devName(name))
 			logsub.Warnf(logsub.Volume, "shared volume %s: stored mount not resumable: %v", name, err)
 		}
 		return inherited{}, nil

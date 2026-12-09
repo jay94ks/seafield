@@ -13,6 +13,7 @@ import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
 import { DataTable } from '../components/DataTable';
 import { usePoll } from '../lib/usePoll';
+import { useOpenFromQuery } from '../lib/openFromQuery';
 import { ago, fmtBytes } from '../lib/format';
 import { NoTenant } from './Deploy';
 import { Menu } from '../components/Menu';
@@ -22,6 +23,7 @@ import { ResourceUsersDialog } from './ResourceUsers';
 import { RoutesTable } from './Routes';
 import { BridgeLinks, bridgesOf, InboundDialog, inboundOn } from './Bridges';
 import { TunnelsDialog } from './Tunnels';
+import { PacketQueueDialog, packetQueueText } from './NetworkPacketQueue';
 import { BackupCard, CapacityDialog, DeleteVolumeDialog, NO_APP, RestoreCard, useVolumeDetail } from './VolumeOps';
 import { MoveCard, MoveDialog, moveBlocked } from './VolumeMove';
 import { FixedVolumeDialog, ManagedVolumeDialog, NetworkCreateDialog, useAllowedRoots } from './SharedCreate';
@@ -31,14 +33,21 @@ import { useToast } from '../components/Toast';
 import { ApiError } from '../api/client';
 import { eulReul } from '../lib/josa';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
-/** 공유 자원 다섯 화면이 모두 위에 두는 1단 탭 줄. (Jay 2026-11-27, 캔버스 v235) */
+/** 휴대폰 공유 자원 화면의 탭 줄 (UI-M11). 데스크톱은 메뉴별 틀(네트워크 · 인그레스 · 데이터)을 쓴다 */
 export const SHARED_TABS = [
   { to: '/shared/networks', label: tr('망'), end: false },
   { to: '/shared/ingress', label: tr('인그레스'), end: false },
   { to: '/shared/volumes', label: tr('데이터 저장소') },
   { to: '/shared/vault', label: tr('비밀값') },
   { to: '/shared/lifecycle', label: tr('상태 검사 규칙') },
+];
+
+/** 데이터 메뉴의 탭 (캔버스 v2 화면 지도: 데이터 저장소 · 비밀값) */
+export const DATA_TABS = [
+  { to: '/shared/volumes', label: tr('데이터 저장소') },
+  { to: '/shared/vault', label: tr('비밀값') },
 ];
 
 const empty = <T,>(): Page<T> => ({ items: [], next: '', revision: 0, asOf: new Date().toISOString() });
@@ -53,8 +62,8 @@ function Frame({ title, ids, help, q, actions, children, after, sub }: { title: 
   const { tenant } = useTenantRole();
   return (
     <>
-      <PageHeader title={tr('공유 자원')} ids={ids} actions={<Refresh q={q} poll={false} />} />
-      <Tabs label={tr('공유 자원 탭')} items={SHARED_TABS} />
+      <PageHeader title={tr('데이터')} ids={ids} actions={<Refresh q={q} poll={false} />} />
+      <Tabs label={tr('데이터 탭')} items={DATA_TABS} />
       {help}
       {tenant && sub}
       {!tenant ? <NoTenant /> : <Card title={tr('{title} · 테넌트 {tenant}', { title, tenant })} actions={actions}>{children}</Card>}
@@ -194,9 +203,11 @@ function DesktopNetworks() {
   const brs = bq.data?.items ?? [];
   const [dlg, setDlg] = useState<'create'>();
   const [del, setDel] = useState<NetworkView>();
+  useOpenFromQuery('delete', q.data?.items, (n) => n.name, setDel);
   const [users, setUsers] = useState<NetworkView>();
   const [tunnels, setTunnels] = useState<NetworkView>();
   const [scope, setScope] = useState<NetworkView>();
+  const [pq, setPq] = useState<NetworkView>();
   const nets = q.data?.items ?? [];
   const changing = (n: NetworkView) => n.members.some((x) => x.phase);
   const draining = (n: NetworkView) => n.members.some((x) => x.draining);
@@ -285,6 +296,7 @@ function DesktopNetworks() {
                                 tip: canDeploy && !one ? tr('노드가 {p0}대인 망입니다. 노드를 하나만 남기면 바꿀 수 있습니다.', { p0: serverCount(n) }) : undefined,
                               },
                           { label: tr('다른 테넌트의 브릿지 받기…'), hint: inboundOn(n) ? tr('켜짐') : tr('꺼짐'), onSelect: () => setInbound(n), disabledReason: !canDeploy ? NEED : undefined },
+                          { label: tr('패킷 큐…'), hint: packetQueueText(n), onSelect: () => setPq(n) },
                           { label: '', sep: true },
                           { label: tr('지우기…'), danger: true, onSelect: () => setDel(n), disabledReason: !canDeploy ? NEED : undefined },
                         ]}
@@ -303,6 +315,7 @@ function DesktopNetworks() {
       {users && <ResourceUsersDialog tenant={tenant} kind="network" name={users.name} onClose={() => setUsers(undefined)} />}
       {del && <DeleteNetworkDialog tenant={tenant} net={del} bridges={bridgesOf(brs, tenant ?? '', del.name)} onClose={() => setDel(undefined)} onDone={() => void q.refresh()} />}
       {inbound && <InboundDialog tenant={tenant ?? ''} net={inbound} bridges={brs} onClose={() => setInbound(undefined)} onDone={() => (void q.refresh(), void bq.refresh())} />}
+      {pq && <PacketQueueDialog tenant={tenant ?? ''} net={pq} canEdit={canDeploy} onClose={() => setPq(undefined)} onDone={() => void q.refresh()} />}
       {scope && <NetworkScopeDialog tenant={tenant} net={scope} onClose={() => setScope(undefined)} onDone={() => void q.refresh()} />}
       {dlg === 'create' && <NetworkCreateDialog tenant={tenant} nets={nets} onClose={close} onDone={() => void q.refresh()} />}
     </NetFrame>
@@ -350,7 +363,7 @@ function NetworkScopeDialog({ tenant, net, onClose, onDone }: { tenant: string; 
       }
     >
       <p style={{ margin: 0 }}>
-        {local ? tr('지금은 {node}에서만 쓰는 망입니다. 바꾼 뒤 ‘변경…’에서 노드를 더할 수 있습니다. 바꾸는 동안 끊기는 것은 없습니다.', { node }) : tr('{node}에서만 쓰는 망이 됩니다. 다른 노드의 컨테이너는 붙을 수 없습니다. 바꾸는 동안 끊기는 것은 없습니다.', { node })}
+        {local ? tr('지금은 {node}에서만 쓰는 망입니다. 바꾼 뒤 ‘변경…’에서 노드를 더할 수 있습니다. 바꾸는 동안 끊기는 것은 없습니다.', { node: nodeName(node) }) : tr('{node}에서만 쓰는 망이 됩니다. 다른 노드의 컨테이너는 붙을 수 없습니다. 바꾸는 동안 끊기는 것은 없습니다.', { node: nodeName(node) })}
       </p>
       {!refused && <MutationError error={m.error} />}
       {m.op && <OpPanel op={m.op} onChange={(o) => (m.setOp(o), o.state === 'applied' && (onDone(), onClose()))} />}
@@ -428,7 +441,7 @@ function DefaultRootsCard({ tenant, isAdmin, canDeploy, volumes, onRegister }: {
               <tr>
                 <th>{tr('노드')}</th>
                 <th>{tr('경로')}</th>
-                <th>{tr('용량 한도')}</th>
+                <th title={tr('저장 경로 자체의 한도입니다. 노드에 데이터 저장소 한도가 따로 있으면 등록할 때 용량을 넣어야 합니다.')}>{tr('경로 용량 한도')}</th>
                 <th>{tr('이 테넌트 고정 데이터 저장소')}</th>
                 <th />
               </tr>
@@ -437,12 +450,12 @@ function DefaultRootsCard({ tenant, isAdmin, canDeploy, volumes, onRegister }: {
               {roots.map((r) => (
                 <tr key={`${r.node}/${r.name}`}>
                   <td>
-                    <Link to={`/servers/${encodeURIComponent(r.node)}`}>{r.node}</Link>
+                    <Link to={`/servers/${encodeURIComponent(r.node)}`}><NodeName id={r.node} /></Link>
                   </td>
                   <td>
                     <code>{r.path || '—'}</code>
                   </td>
-                  <td>{r.capacityBytes === undefined ? '—' : r.capacityBytes ? fmtBytes(r.capacityBytes) : tr('제한 없음')}</td>
+                  <td>{r.capacityBytes === undefined ? '—' : r.capacityBytes ? fmtBytes(r.capacityBytes) : tr('경로 한도 없음')}</td>
                   <td>{volumes.filter((v) => v.kind === 'fixed' && v.node === r.node && v.storage === r.name).length}{tr('개')}</td>
                   <td style={{ textAlign: 'right' }}>
                     <button type="button" className="btn sm" disabled={!canDeploy || r.draining || r.allowed === false} title={!canDeploy ? NEED : r.draining ? tr('비우는 중인 경로입니다') : undefined} onClick={() => onRegister(`${r.node}/${r.name}`)}>
@@ -470,6 +483,7 @@ function DesktopVolumes() {
   const [del, setDel] = useState<VolumeView>();
   const [users, setUsers] = useState<VolumeView>();
   const items = q.data?.items ?? [];
+  useOpenFromQuery('delete', q.data?.items, (v) => v.name, setDel);
   const taken = items.map((v) => v.name);
   // 고른 저장소. 처음에는 백업할 수 있는 첫 저장소
   const sel = items.find((v) => v.key === selKey) ?? items.find((v) => v.kind === 'shared' && v.app) ?? items.find((v) => v.app) ?? items.find((v) => v.kind === 'shared');

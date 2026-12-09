@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"iter"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -128,6 +129,8 @@ type State struct {
 	// touched is the write set of the apply that produced this State. It is
 	// never shared with a parent or a later candidate.
 	touched *touched
+	// reads is set only on a recording copy (read_log.go).
+	reads *ReadLog
 }
 
 // New establishes the one genesis administrator. Later policy is committed input.
@@ -138,11 +141,22 @@ func New(admin string) (State, error) {
 	return State{principals: map[string]principal{admin: {Rights: allRights, Epoch: 1}}}, nil
 }
 
-func (s State) Index() uint64            { return s.index }
-func (s State) Object(key string) Object { o, _ := s.objects.get(key); return o }
+func (s State) Index() uint64 {
+	s.readOther(ReadIndex)
+	return s.index
+}
+func (s State) Object(key string) Object {
+	s.readKey(key, false)
+	o, _ := s.objects.get(key)
+	return o
+}
 
 // Objects returns an owned view; callers cannot mutate the immutable FSM maps.
 func (s State) Objects(prefix string) map[string]Object {
+	s.readKey(prefix, true)
+	if prefix == "" && s.objects.root != nil && testObjectReads.Load() == nil && s.reads == nil {
+		return maps.Clone(allObjects(s.objects))
+	}
 	v := map[string]Object{}
 	s.objects.walk(prefix, func(key string, o Object) bool {
 		v[key] = o
@@ -157,15 +171,20 @@ func (s State) Objects(prefix string) map[string]Object {
 // iterator already obtained from it.
 func (s State) RangeObjects(prefix string) iter.Seq2[string, Object] {
 	return func(yield func(string, Object) bool) {
+		s.readKey(prefix, true)
 		s.objects.walk(prefix, yield)
 	}
 }
 
-func (s State) ReceiptCount() int { return s.requests.len() }
+func (s State) ReceiptCount() int {
+	s.readOther(ReadReceipts)
+	return s.requests.len()
+}
 
 // LookupResult never re-executes an absent/expired request. A false result is
 // not evidence that the operation did not commit in an earlier ledger epoch.
 func (s State) LookupResult(c Command) (Result, bool) {
+	s.readOther(ReadResults)
 	if r, ok := s.windowResult(c); ok {
 		return r, true
 	}
@@ -180,6 +199,7 @@ func (s State) LookupResult(c Command) (Result, bool) {
 	return r.result, true
 }
 func (s State) Principal(actor string) (Rights, uint64, uint64, bool) {
+	s.readOther(ReadPrincipals)
 	p, ok := s.principals[actor]
 	return p.Rights, p.Epoch, p.Revision, ok
 }

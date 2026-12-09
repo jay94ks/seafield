@@ -226,7 +226,7 @@ func (m *Manager) ExecuteProbeExec(ctx context.Context, request contract.Request
 		p.Phase = ProbeExecCanceled
 		return result, errors.Join(err, save(p))
 	}
-	created, err := m.driver.Engine.API.ExecCreate(ctx, target.NativeID, client.ExecCreateOptions{Cmd: slices.Clone(q.Argv), AttachStdout: true, AttachStderr: true})
+	created, err := m.driver.Engine.ExecCreate(ctx, target.NativeID, client.ExecCreateOptions{Cmd: slices.Clone(q.Argv), AttachStdout: true, AttachStderr: true})
 	if err != nil {
 		// Docker Create configures an exec but cannot start it. No Start was
 		// sent even if its ID reply is unknown; preserve the original receipt.
@@ -253,7 +253,7 @@ func (m *Manager) ExecuteProbeExec(ctx context.Context, request contract.Request
 		p.Phase = ProbeExecCanceled
 		return result, errors.Join(err, save(p))
 	}
-	attached, err := m.driver.Engine.API.ExecAttach(ctx, p.ExecID, client.ExecAttachOptions{})
+	attached, err := m.driver.Engine.ExecAttach(ctx, p.ExecID, client.ExecAttachOptions{})
 	if err != nil {
 		return result, errors.Join(ErrProbeExecPending, err)
 	}
@@ -328,7 +328,7 @@ func (m *Manager) recoverProbeExec(ctx context.Context, p ProbeExecReceipt, save
 		p.Phase = ProbeExecCanceled // positive pre-Start marker
 		return result, save(p)
 	}
-	_, err := m.driver.Engine.API.ContainerInspect(ctx, p.Target.NativeID, client.ContainerInspectOptions{})
+	_, err := m.driver.Engine.ContainerInspect(ctx, p.Target.NativeID)
 	if cerrdefs.IsNotFound(err) {
 		p.Phase = ProbeExecCanceled
 		return result, save(p)

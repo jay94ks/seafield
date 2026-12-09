@@ -31,7 +31,7 @@ func signedUploadCAS(t *testing.T, f *backupCoreFixture, id, action string, expe
 	}
 	op := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: root, Change: change}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestUploadCASRejectsForgedModeScopeAndFutureRoot(t *testing.T) {
 				bad.Session.Scopes = []access.Scope{{Tenant: "*", Actions: []access.Action{access.Read}}}
 				bad.Session.Signature = ed25519.Sign(f.node, access.SessionBytes(bad.Session))
 				bad.Signature = ed25519.Sign(f.admin, OperationBytes(bad))
-				c, _ = bad.Command()
+				c, _ = bad.SignedCommand()
 			}
 			next, result, err := state.ApplyAdmitted(f.s, f.s.Index()+1, c, f.p.Validate, f.p.Reduce, admit)
 			if err != nil || result.Code != want || next.Object(AppsKey) != f.s.Object(AppsKey) {

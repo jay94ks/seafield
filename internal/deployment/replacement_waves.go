@@ -116,7 +116,11 @@ func (a Inventory) DeploySurgePlan(b Blueprint, prune bool) (*ReplacementPlan, e
 }
 
 func (a Inventory) replacementPlan(b Blueprint, prune, edits, surge bool) (*ReplacementPlan, error) {
-	changes, err := a.Changes(b, prune)
+	return a.replacementPlanWith(b, prune, edits, surge, nil)
+}
+
+func (a Inventory) replacementPlanWith(b Blueprint, prune, edits, surge bool, tags map[string]string) (*ReplacementPlan, error) {
+	changes, err := a.changes(b, prune, tags)
 	if err != nil {
 		return nil, err
 	}

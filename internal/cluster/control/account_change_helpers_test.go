@@ -19,7 +19,7 @@ func accountFields(u access.User) access.User {
 func reissued(p Policy, s state.State, node ed25519.PrivateKey, session access.Session) access.Session {
 	c, _ := p.Catalog(s)
 	u, _ := c.User(session.User)
-	session.AccountRevision = u.Revision
+	session.AccountRevision = c.AuthRevision(u)
 	session.Signature = ed25519.Sign(node, access.SessionBytes(session))
 	return session
 }
@@ -76,4 +76,16 @@ func (f *nodeStorageFixture) addKey(user, id string, key [32]byte, operations []
 	c, _ := f.p.Catalog(f.s)
 	u, _ := c.User(user)
 	f.apply("admin", "add-credential", u.Revision, access.CredentialAddition{User: user, Credential: access.CredentialKey{ID: id, Method: access.PrivateKey, PublicKey: key}, Operations: operations}, state.Applied)
+}
+
+// enrollable is u as a fresh catalog's Enroll takes it: without the fields
+// the 0.1.0 baseline account rules add once a catalog entry turned them on
+// (per-credential revisions, recovery cards).
+func enrollable(u access.User) access.User {
+	u.Revision, u.AuthRevision, u.PrimarySeen = 0, 0, false
+	u.Credentials = append([]access.Credential(nil), u.Credentials...)
+	for i := range u.Credentials {
+		u.Credentials[i].Revision = 0
+	}
+	return u
 }

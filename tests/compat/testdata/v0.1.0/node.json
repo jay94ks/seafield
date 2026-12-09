@@ -1,0 +1,138 @@
+{
+  "Version": 1,
+  "Common": {
+    "Cluster": "",
+    "Admin": "",
+    "Peers": null
+  },
+  "Node": {
+    "ID": "node-0",
+    "Name": "",
+    "StateDir": "",
+    "IdentityDir": "",
+    "Listen": "127.0.0.1:60026",
+    "Bind": "",
+    "ManagementSocket": "",
+    "InboundOnly": false
+  },
+  "Modules": {
+    "ingress": {
+      "Enabled": false,
+      "Body": {
+        "Kind": 0,
+        "Style": 0,
+        "Tag": "",
+        "Value": "",
+        "Anchor": "",
+        "Alias": null,
+        "Content": null,
+        "HeadComment": "",
+        "LineComment": "",
+        "FootComment": "",
+        "Line": 0,
+        "Column": 0
+      }
+    },
+    "network": {
+      "Enabled": true,
+      "Body": {
+        "Kind": 4,
+        "Style": 0,
+        "Tag": "!!map",
+        "Value": "",
+        "Anchor": "",
+        "Alias": null,
+        "Content": [
+          {
+            "Kind": 8,
+            "Style": 0,
+            "Tag": "!!str",
+            "Value": "enabled",
+            "Anchor": "",
+            "Alias": null,
+            "Content": null,
+            "HeadComment": "",
+            "LineComment": "",
+            "FootComment": "",
+            "Line": 1,
+            "Column": 1
+          },
+          {
+            "Kind": 8,
+            "Style": 0,
+            "Tag": "!!bool",
+            "Value": "true",
+            "Anchor": "",
+            "Alias": null,
+            "Content": null,
+            "HeadComment": "",
+            "LineComment": "",
+            "FootComment": "",
+            "Line": 1,
+            "Column": 10
+          }
+        ],
+        "HeadComment": "",
+        "LineComment": "",
+        "FootComment": "",
+        "Line": 1,
+        "Column": 1
+      }
+    },
+    "workload": {
+      "Enabled": true,
+      "Body": {
+        "Kind": 4,
+        "Style": 0,
+        "Tag": "!!map",
+        "Value": "",
+        "Anchor": "",
+        "Alias": null,
+        "Content": [
+          {
+            "Kind": 8,
+            "Style": 0,
+            "Tag": "!!str",
+            "Value": "enabled",
+            "Anchor": "",
+            "Alias": null,
+            "Content": null,
+            "HeadComment": "",
+            "LineComment": "",
+            "FootComment": "",
+            "Line": 1,
+            "Column": 1
+          },
+          {
+            "Kind": 8,
+            "Style": 0,
+            "Tag": "!!bool",
+            "Value": "true",
+            "Anchor": "",
+            "Alias": null,
+            "Content": null,
+            "HeadComment": "",
+            "LineComment": "",
+            "FootComment": "",
+            "Line": 1,
+            "Column": 10
+          }
+        ],
+        "HeadComment": "",
+        "LineComment": "",
+        "FootComment": "",
+        "Line": 1,
+        "Column": 1
+      }
+    }
+  },
+  "Containers": {},
+  "ClusterApps": {},
+  "NodeShell": {},
+  "Engine": {
+    "Logs": {}
+  },
+  "Firewall": {},
+  "Logs": {},
+  "Diagnostics": {}
+}

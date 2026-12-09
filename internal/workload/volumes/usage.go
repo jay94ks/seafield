@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
-	"github.com/moby/moby/client"
 )
 
 var ErrVolumeUsage = errors.New("volume usage scan incomplete or unsupported")
@@ -205,7 +204,7 @@ func (m *NativeManager) Usage(ctx context.Context, key string, limits UsageLimit
 	if err != nil {
 		return Usage{}, ErrNativeVolume
 	}
-	got, err := m.driver.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	got, err := m.driver.engine.VolumeInspect(ctx, id.Name)
 	if err != nil || !matchNative(got.Volume, id) || nativeDirectory(got.Volume, spec, false) != nil {
 		return Usage{}, ErrNativeVolume
 	}
@@ -213,7 +212,7 @@ func (m *NativeManager) Usage(ctx context.Context, key string, limits UsageLimit
 	if err != nil {
 		return Usage{}, err
 	}
-	after, err := m.driver.engine.API.VolumeInspect(ctx, id.Name, client.VolumeInspectOptions{})
+	after, err := m.driver.engine.VolumeInspect(ctx, id.Name)
 	if err != nil || !matchNative(after.Volume, id) || after.Volume.Mountpoint != got.Volume.Mountpoint || nativeDirectory(after.Volume, spec, false) != nil {
 		return Usage{}, ErrNativeVolume
 	}

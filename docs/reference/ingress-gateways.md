@@ -32,14 +32,15 @@ gateways:
 
 공유 수신 주소에는 `0.0.0.0`·`::`를 사용할 수 없으며 external/local 주소 목록은 겹칠 수 없다. `local.sources`를 생략하면 RFC1918, IPv6 ULA와 설정된 클러스터 노드 주소를 허용한다. 출발지 제한은 TCP accept와 UDP 수신에서 TLS·HTTP 처리 전에 적용한다. HTTP/3에도 같은 출발지 제한을 적용한다.
 
-앱의 `x-sfc.ingress`는 route 목록이다. `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
+앱의 `x-sfc.ingress`는 줄 목록이다. 한 줄은 주소(`host`, `path`, `ports`)와 대상(`service`, `port`), 그 자리 하나의 설정이다(인그레스 트리 설계). `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
 
 ```yaml
 x-sfc:
   ingress:
-    - node: node-a              # 이 route를 여는 노드. 한 앱의 route는 모두 같은 노드
-      host: shop.example.com
-      prefix: /                 # 기본 /
+    - node: node-a              # 이 줄을 받는 노드. 지금은 한 앱의 줄이 모두 같은 노드
+      host: shop.example.com    # host pattern도 된다: "*.shop.example.com"
+      path: /                   # 기본 /. "/static/*", "*"도 된다
+      aliases: [www]            # 선택. 같은 host의 줄은 같은 목록을 적는다
       service: web
       network: app              # 서비스 망이 하나면 생략
       port: 8080
@@ -47,29 +48,38 @@ x-sfc:
       gateway: external         # external | local, 기본 external
     - node: node-a
       host: shop.example.com
-      service: web
-      port: 8080
-      gateway: local            # 같은 host를 local에도 연다
-    - id: admin                 # 선택. 빼면 목록 순서로 route-1, route-2…
-      node: node-a
-      host: shop.example.com
-      prefix: /admin
+      path: /admin
+      ports: [8443]             # 선택. 없으면 기본 묶음 :80 + :443
       service: admin
       port: 8081
       gateway: local
+      weight: 90                # 같은 주소의 두 줄은 한 자리의 항목 둘, weight가 비중
+      limits: {timeout: 30s, body: 8MiB}
+    - node: node-a
+      host: shop.example.com
+      path: /admin
+      ports: [8443]
+      service: admin-next
+      port: 8081
+      gateway: local
+      weight: 10
+      limits: {timeout: 30s, body: 8MiB}
 ```
 
+- 줄에는 이름(`id`)이 없다. 자리는 주소가 이름이다. 옛 `prefix`와 `id`, `secured`·`protocols`·`upgrade`, error 규칙, `kind` 같은 모르는 키는 `INVALID_FIELD`다. 포트의 보안·프로토콜은 그 host의 모든 앱이 함께 쓰므로 트리 동작으로만 바꾼다.
+- `weight`는 같은 주소(host·path) 줄들의 비중이다. 그 주소의 줄이 모두 `weight`를 적으면 그 자리는 weighted 방식으로 고르고, 줄의 `weight`가 그 항목의 비중이 된다. 범위는 1부터 4294967295까지이고, `weight: 0`은 `INVALID_INGRESS_ROUTE`(`weight-zero`)로 거절한다. 비중을 두지 않으려면 키를 적지 않는다. 같은 주소에서 몇 줄만 적으면 `INVALID_INGRESS_ROUTE`(`weight-mixed`), `weight`와 `balance.method`를 함께 적으면 `INVALID_INGRESS_ROUTE`(`weight-with-method`)다.
+- `path`는 `/.seafield`나 그 아래일 수 없다. 이 경로는 Seafield가 모든 host에서 직접 답하는 정적 경로라서, 계획이 `INGRESS_MAPPABLE_RESERVED`로 거절한다.
+- 같은 host의 줄이 서로 다른 `aliases`를 적으면 `INGRESS_HOST_CONFLICT`, 같은 주소의 두 줄이 서로 다른 `balance`·`limits`를 적으면 `INVALID_INGRESS_ROUTE`다.
+- 한 앱의 줄마다 다른 노드를 적을 수 있다. 앱은 줄에 적힌 노드마다 리스너(백엔드 연결과 상태 검사)를 하나씩 둔다. 각 리스너는 그 노드를 적은 줄만 맡는다. `node`를 적지 않은 줄은 첫 줄의 노드에 있다. 요청은 인그레스 트리를 거쳐 모든 인그레스 노드가 받아 그 줄의 리스너로 넘긴다. 특정 노드에서만 받으려면 트리 배치(placement)를 쓴다.
+- `limits`는 `timeout`(기본 30s), `idle`(60s), `response`(10s), `body`(8MiB), `requests`(64)를 받고, 적지 않은 키는 기본값이다.
 - 수신 주소는 적지 않는다. route가 쓰는 게이트웨이(external·local)의 공유 수신 주소를 그 노드의 gateways 설정에서 모두 쓴다. 노드에 그 게이트웨이가 꺼져 있거나 수신 주소가 없으면 계획을 `INGRESS_GATEWAY_REQUIRED`로 거절한다.
 - 쓸 수신 주소는 계획 때 정해져 배포 기록에 남는다. 나중에 노드 gateways 설정에서 수신 주소를 지우거나 이름을 바꾸면, 이미 배포된 앱은 다시 배포할 때까지 옛 수신 주소를 가리킨다(그 주소로는 요청을 받지 못한다). gateways 설정을 바꾼 뒤에는 그 노드에 route를 둔 앱을 다시 배포한다.
-- 한 앱의 route가 서로 다른 노드를 적으면 `INGRESS_NODE_MIXED`로 거절한다.
-- `id`는 `sfcli ingress balance APP ROUTE` 등이 route를 가리키는 이름이다. route 순서를 바꾸거나 중간에 넣을 때 대상이 옮겨 가지 않게 하려면 `id`를 적는다. 한 앱 안에서 중복이면 거절한다.
-- 요청·연결 한도는 적지 않는다. 고정 기본값(동시 요청 64, 연결 256, header 16KiB, body 8MiB, buffer 4MiB, 요청 30s, 연결 2s, 응답 header 10s, health 1s)을 쓰고, 테넌트의 노드별 ingress 한도(`MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`)가 더 작으면 그 값으로 낮춘다. 요청 하나가 buffer 64KiB를 쓰므로 동시 요청은 buffer/64KiB를 넘지 않는다.
+- 연결 한도는 적지 않는다. 고정 기본값(동시 요청 64, 연결 256, header 16KiB, body 8MiB, buffer 4MiB, 요청 30s, 연결 2s, 응답 header 10s, health 1s)을 쓰고, 테넌트의 노드별 ingress 한도(`MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`)가 더 작으면 그 값으로 낮춘다. 요청 하나가 buffer 64KiB를 쓰므로 동시 요청은 buffer/64KiB를 넘지 않는다.
 - 규칙에는 인증서 이름이 없다.
 
 앱을 배포하는 것 자체가 그 앱의 host를 ingress에 맵핑하는 허가다. 따로 host 허가를 받지 않아도 된다. 배포 때 남는 검사는 넷이다.
 
-- 같은 노드·게이트웨이에서 같은 테넌트의 다른 앱이 이미 쓰는 host+prefix면 계획을 `INGRESS_ROUTE_TAKEN`으로 멈춘다. `sfcli app deploy --force`(저장한 계획은 `sfcli app diff --save --force`)로 배포하면 두 앱이 그 route를 함께 받고, 게이트웨이가 요청을 두 앱에 돌아가며 나눠 보낸다. 기존 앱의 route는 그대로 둔다. 이미 함께 받는 route는 그 뒤 배포와 CD 동기화에서 다시 묻지 않는다. CD가 Git commit으로 새로 겹치는 route를 만들면 멈춘다.
-- 테넌트 앱의 route host는 그 host를 덮는 가장 긴 등록 도메인의 주인이 정한다(테넌트 단위 도메인, [sfcli domain](../cli/domain.md)). 자기 테넌트 도메인 아래면 바로 받는다. 다른 테넌트 도메인 아래면 `INGRESS_DOMAIN_OTHER_TENANT`, 등록된 도메인 아래가 아니면 `INGRESS_DOMAIN_UNKNOWN`으로 거절하며 `--force`로도 풀리지 않는다. 클러스터 수준 도메인 아래면 배포는 되고 그 host는 시스템 관리자가 `sfcli domain requests approve`로 승인할 때까지 기다린다(테넌트마다 대기 host 64개까지, 넘으면 `INGRESS_HOST_REQUESTS_LIMIT`). 지금 배포하면 기다리게 될 host는 `app diff` 응답의 `AppDiff.WaitingHosts`(정렬, 아직 승인되지 않은 host만)로 미리 보인다. 같은 노드·게이트웨이의 같은 host+prefix는 다른 테넌트끼리 함께 쓸 수 없다.
+- 테넌트 앱의 route host는 인그레스 트리가 정한다(인그레스 트리, [sfcli ingress](../cli/ingress.md)). 자기 테넌트 도메인 point 아래면 app.yaml `x-sfc.ingress` 줄이 바로 slot이 된다. 등록된 도메인 아래가 아니면 그 줄은 slot이 되지 않고 AutoStatus에 `INGRESS_DOMAIN_UNKNOWN`이 남는다. 클러스터 수준 도메인 아래 host는 `Pending` host point로 cluster manager가 `domain-approve`할 때까지 열리지 않는다. 지금 배포하면 기다리게 될 host는 `app diff` 응답의 `AppDiff.WaitingHosts`로 미리 보인다.
 - 클러스터 앱(웹 등)이 쓰는 host는 다른 앱이 쓸 수 없다.
 
 공유 주소의 `*` 규칙은 시스템 관리자만 만든다. 앱 종료는 다른 앱의 규칙이나 공유 소켓을 제거하지 않는다.
@@ -103,6 +113,13 @@ backend에 `TLS{ServerName}`이 있으면 ingress는 그 backend에 TLS로 다�
 - 맞지 않으면 502를 돌려주고, 실패 이유는 `backend-certificate`이다. 보관함을 읽지 못했을 때도 같은 이유로 그 연결만 거절한다.
 - TLS backend 연결은 `ServerName`마다 keep-alive pool을 따로 두어 owner별로 다시 쓴다. 평문 backend는 지금처럼 요청마다 새로 연결한다.
 - 닿지 않는 backend는 지금과 같은 `upstream-dial`·`upstream-dial-timeout`이다.
+
+## 오류 응답
+
+ingress가 스스로 만든 오류(경로 없음 404, 백엔드 없음·용량 503, 프록시 502·504, 차단, 421·400·413·431)는 Seafield 오류 페이지다. 브라우저(`Accept: text/html`, GET·HEAD)에는 상태 코드별 그림 페이지를, 그 밖의 클라이언트에는 `http.Error`와 같은 글자를 보낸다. 앱이 보낸 오류는 그대로 보낸다. 다만 두 경우는 바꾼다.
+
+- error 규칙의 `To`가 예약 대상 `@seafield`면 그 상태 코드(규칙 `Types`의 `Status`가 있으면 그 코드)의 Seafield 오류 페이지로 답한다.
+- host:port에 트리 `minimal-errors-set`(오류 정보 노출 최소화)을 켜면, 그 아래 앱의 4xx·5xx는 본문과 헤더를 버리고(`WWW-Authenticate`·`Proxy-Authenticate`·`Retry-After`·`Allow`·`Content-Range`는 남긴다) 같은 상태 코드의 Seafield 오류 페이지로 답한다. 1xx·2xx·3xx와 Upgrade는 그대로이고, 걸리는 error 규칙이 있으면 규칙이 먼저다(인그레스 트리).
 
 ## 분배 정책
 
@@ -150,3 +167,22 @@ retry는 body 없는 GET/HEAD의 backend 연결 수립 실패에만 적용한다
 backend 전체 부재/복귀, 공유 listener 시작/종료, 인증서 missing/만료 임박/만료, 출발지 거부 급증은 기존 이벤트 경로에 전달한다. 웹훅 전송은 웹의 책임이다. 비율·지연 경보는 최근 요청 지표를 소비하는 클라이언트가 계산한다.
 
 고정 컨테이너와 복제본을 같은 Ingress의 서로 다른 서비스로 함께 사용할 수 있다. 복제본을 따르는 동적 backend snapshot에서는 고정 backend도 원 Task revision을 표시한다. 이 값은 관측에 사용한 원본 위치이며, 고정 Task의 정확한 generation/revision 참조를 자동 추적 참조로 바꾸지 않는다. 고정 원본이 바뀌면 새 앱 계획 없이 조용히 따라가지 않는다.
+
+## 인그레스 노드 여러 대
+
+인그레스를 받는 노드를 두 대 이상 둘 수 있다. 한 대가 재시작하거나 내려가도 다른 노드가 계속 받는다.
+
+- 받을 노드마다 node.yaml의 `gateways`에서 같은 게이트웨이(external 또는 local)를 켜고 같은 포트를 연다.
+- 인그레스 트리의 경로에 Placement가 없으면 게이트웨이를 켠 모든 노드가 그 경로를 받는다. Placement가 있으면 거기 적힌 노드(와 게이트웨이)만 받고, 다른 노드는 그 host를 모르는 것처럼 답한다(평문 404, TLS는 handshake 거부).
+- 각 노드는 자기 앱 backend를 자기 경로로 따로 잡는다. 한 backend로 가는 경로가 아직 안 열렸어도 같은 앱의 다른 backend는 그대로 받는다.
+- TLS 인증서 키는 그 host를 받는 노드마다 받는다(Placement가 있으면 거기 적힌 노드만). ACME HTTP-01 확인 요청은 어느 인그레스 노드로 와도 클러스터의 응답기로 넘긴다.
+- 클라이언트가 여러 노드로 가게 하는 일은 클러스터 밖에서 한다. DNS에 인그레스 노드 주소를 모두 A·AAAA 레코드로 두거나, 앞단 부하 분산기가 모든 노드를 가리키게 한다. DNS만 쓸 때는 내려간 노드로 가는 연결이 클라이언트의 재시도(다른 주소로 다시 연결)에 기댄다.
+- 시험: `internal/ingress` `TestTwoIngressNodesServeOneTree`가 두 노드가 한 트리를 함께 받는 것, Placement로 한 노드에만 두는 것, 한 노드가 닫혀도 다른 노드가 받는 것을 확인한다.
+
+## sfcd 재시작과 멈춤
+
+systemd로 돌리는 sfcd는 게이트웨이의 listen 소켓을 fd store에 맡긴다(`internal/fdstore`, 유닛의 `FileDescriptorStoreMax`). 그래서 sfcd가 재시작하는 동안에도 포트는 열려 있고, 그 사이 들어온 연결은 거절되지 않고 커널 대기열에 쌓인다. 다시 뜬 sfcd는 같은 소켓을 받아 대기열의 연결부터 처리한다. 시작 로그 `ingress: gateway listening on <주소> (kept from the previous sfcd)`가 그 표시이고, `(new socket)`이면 소켓을 새로 만든 것이다. 이 노드의 게이트웨이 설정이 클러스터 기록에서 오면, 그 기록을 적용한 뒤에야 더는 쓰지 않는 소켓을 store에서 지운다. 클러스터 기록이 없으면 node.yaml 설정이 기준이다.
+
+다시 뜬 sfcd는 인그레스 트리를 설치하고, 이 노드가 최신 트리를 적용했다는 보고가 들어간 뒤에야 트리 host를 연다. 그 전에 온 요청은 바로 503을 받지 않고 첫 트리가 열릴 때까지 최대 20초 기다린다. TLS 연결도 트리가 설치될 때까지 handshake에서 기다린다. voter가 아닌 노드는 재시작 직후 인증서 키를 voter에게 받아야 해서, 메시가 다시 이어질 때까지 handshake가 더 기다릴 수 있다. 1초 넘게 기다린 handshake는 남은 단계에 새 10초 기한을 받는다. 20초가 지나면 예전처럼 503(트리 host) 또는 404(트리에 없는 host)로 답한다. 이 기다림은 sfcd가 뜬 뒤 처음 열릴 때만 있다. 클러스터 연결을 잃고 다시 따라잡느라 닫힌 동안에는 기다리지 않고 503으로 답한다.
+
+`FileDescriptorStorePreserve=yes`라서 `systemctl stop sfcd`로 멈춘 뒤에도 systemd가 소켓을 계속 갖고 있다. sfcd를 오래 멈춰 두면 게이트웨이 포트는 연결을 거절하지 않고 받아서 걸어 둔다. 클라이언트는 연결 거부 대신 자기 시간 제한까지 기다리게 된다. 공유 Volume 마운트도 같은 성격이다. 노드를 오래 내릴 때는 먼저 그 노드를 인그레스 배치에서 빼거나, 소켓까지 놓으려면 `systemctl stop sfcd` 뒤 `systemctl clean --what=fdstore sfcd`(systemd 254 이상)로 store를 비운다.

@@ -7,7 +7,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import YAML from 'yaml';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, api, noEndpoint } from '../api/client';
-import { appCd, cdProbe, type CdProbe, cdApprovals, cdApprovalsPath, cdApprovers, cdChanges, cdField, cdHistory, cdLocal, cdPath, cdValues } from '../api/endpoints';
+import { appCd, cdProbe, type CdProbe, cdApprovals, cdApprovalsPath, cdApproversAt, cdChangesAt, cdField, cdHistoryAt, cdLocal, cdPath, cdStateAt, cdValues, standaloneCdPath } from '../api/endpoints';
 import type { DCdHistory, DCdLocal, DCdPolicy, DCdState } from '../api/dto';
 import type { AppView } from '../api/types';
 import { useTenantRole } from '../auth/session';
@@ -30,7 +30,7 @@ import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import { Sheet } from '../mobile/Sheet';
 import { ApproveBar, ConfirmApproveSheet } from '../mobile/Approve';
-import { cdLive, cdStateLive, kindsLive } from '../lib/liveTopics';
+import { cdLive, cdStateLive, kindsLive, standaloneLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 
 type Cd = Omit<DCdState, 'overridePaths'> & { overridePaths: string[][] };
@@ -70,7 +70,21 @@ const Err = ({ e }: { e: unknown }) => {
 
 type Act = 'sync' | 'recover' | 'replan' | 'pause' | 'resume' | 'abandon';
 
-export function CdTab({ a, current }: { a: AppView; current?: string }) {
+/**
+ * CD 대상: 앱, 또는 영구 단독 컨테이너(sfcd 안에서는 프로그레시브 앱, web-api 35 #1160).
+ * 단독은 경로만 다르고 동작이 같다. 정책·override·local·묶음 승인·웹훅은 앱에만 있다.
+ */
+export interface CdSubject {
+  tenant: string;
+  /** 앱 이름, 또는 standalone이면 단독 컨테이너 이름 */
+  app: string;
+  standalone?: boolean;
+}
+const cdBase = (a: CdSubject) => (a.standalone ? standaloneCdPath(a.tenant, a.app) : cdPath(a.tenant, a.app));
+const cdTopic = (a: CdSubject) => (a.standalone ? standaloneLive(a.tenant) : cdLive(a.tenant, a.app));
+
+/** embedded: 자동화 › 자동 배포 화면에 넣을 때. 화면 머리에 도움말이 이미 있어 탭 도움말을 뺀다 */
+export function CdTab({ a, current, embedded = false }: { a: AppView; current?: string; embedded?: boolean }) {
   const { canDeploy } = useTenantRole();
   const phone = usePhone();
   // CD를 처음 켜면(a.cd가 생기면) 다시 읽는다
@@ -116,8 +130,8 @@ export function CdTab({ a, current }: { a: AppView; current?: string }) {
                 {btn('abandon', tr('진행 중 동기화 포기'), 'btn danger')}
               </span>
             </div>
-            <HelpBox terms={tr('자동 배포 (CD) · 동기화 (sync, Git 내용대로 맞추기) · Git과 차이 (drift) · 설정 임시 변경 (field override) · 정리 (prune, Git에서 빠진 것 지우기)')}>
-              <b>{tr('이 탭은')}</b> {' '}{tr('Git 저장소의 app.yaml을 지켜보다가 바뀌면 자동으로 배포하는 설정입니다. 후보 커밋과, Git과 다르게 잠시 바꿔 둔 설정을 함께 관리합니다. 자동 배포 앱의 app.yaml을 직접 고치면 Git과 차이가 생기므로, 고칠 때는 Git에 커밋하거나 아래 \'설정 임시 변경\'을 씁니다.')}</HelpBox>
+            {!embedded && <HelpBox terms={tr('자동 배포 (CD) · 동기화 (sync, Git 내용대로 맞추기) · Git과 차이 (drift) · 설정 임시 변경 (field override) · 정리 (prune, Git에서 빠진 것 지우기)')}>
+              <b>{tr('이 탭은')}</b> {' '}{tr('Git 저장소의 app.yaml을 지켜보다가 바뀌면 자동으로 배포하는 설정입니다. 후보 커밋과, Git과 다르게 잠시 바꿔 둔 설정을 함께 관리합니다. 자동 배포 앱의 app.yaml을 직접 고치면 Git과 차이가 생기므로, 고칠 때는 Git에 커밋하거나 아래 \'설정 임시 변경\'을 씁니다.')}</HelpBox>}
             <div className="grid-2">
               <Card title={tr('가져올 곳 (Git)')}>
                 <KV
@@ -168,6 +182,79 @@ export function CdTab({ a, current }: { a: AppView; current?: string }) {
   );
 }
 
+// ── 영구 단독 컨테이너의 자동 배포 (web-api 35 #1160) ──────────────────────────────
+// 정책은 정의 파일의 x-sfc.cd에서만 바뀐다. 동기화·다시 계획·일시정지·포기·후보 승인·승인 담당·이력·변경점만 웹에서 한다.
+
+export function StandaloneCdCard({ tenant, name, onDone }: { tenant: string; name: string; onDone?: () => void }) {
+  const { canDeploy } = useTenantRole();
+  const a: CdSubject = { tenant, app: name, standalone: true };
+  const q = usePoll((s) => cdStateAt(cdBase(a), s), [tenant, name], DEFAULT_POLL_MS, { ...standaloneLive(tenant), measured: true });
+  const [act, setAct] = useState<Act>();
+  const [approveCd, setApproveCd] = useState<Cd>();
+  const done = () => (void q.refresh(), onDone?.());
+  if (q.error && noEndpoint(q.error)) return null;
+  return (
+    <Card title={tr('자동 배포 (Git)')} actions={<Refresh q={q} />}>
+      <Load q={q} what={tr('자동 배포 상태를 읽지 못했습니다')}>
+        {(cd) => {
+          const sync = SYNC[cd.effectiveSync ?? cd.sync ?? ''] ?? [cd.effectiveSync ?? cd.sync ?? '—', 'un'];
+          const busy = !!(cd.activeOperation || cd.transition);
+          const off = (k: Act) => (!canDeploy ? NEED : k === 'sync' && !cd.candidate ? ERR['no-candidate'] : k === 'sync' && cd.paused ? tr('일시정지 중에는 동기화하지 않습니다') : k === 'abandon' && !busy ? tr('진행 중인 동기화가 없습니다') : undefined);
+          const btn = (k: Act, label: string, cls = 'btn') => (
+            <button type="button" className={cls} disabled={!!off(k)} title={off(k)} onClick={() => setAct(k)}>
+              {label}
+            </button>
+          );
+          return (
+            <div className="col" style={{ gap: 12 }}>
+              <div className="row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                <span className="row">
+                  <Badge tone={sync[1]}>{sync[0]}</Badge>
+                  {cd.sourceError && <Badge tone="er">{tr('Git 읽기 실패')}</Badge>}
+                  <span className="small muted">rev {cd.revision}</span>
+                </span>
+                <span className="row wrap" style={{ gap: 8 }}>
+                  {btn('sync', tr('동기화'), 'btn primary')}
+                  {btn('replan', tr('다시 계획'))}
+                  {cd.paused ? btn('resume', tr('다시 켜기')) : btn('pause', tr('일시정지'))}
+                  {btn('abandon', tr('진행 중 동기화 포기'), 'btn danger')}
+                </span>
+              </div>
+              <span className="small muted">{tr('정의 파일을 Git에서 지켜보다가 바뀌면 이 컨테이너를 다시 배포합니다. 저장소·브랜치·동기화 방식은 정의 파일의 x-sfc.cd에서만 바꿉니다. 정의를 웹에서 직접 고치면 Git과 차이가 생깁니다.')}</span>
+              <KV
+                items={[
+                  [tr('Git 저장소'), <code className="break-any">{cd.policy?.source.repository || cd.repository}</code>],
+                  [tr('브랜치 · 파일 경로'), `${cd.branch || cd.policy?.source.ref || '—'} · ${cd.policy?.source.path || '—'}`],
+                  [tr('동기화 방식'), manualOf(cd) ? tr('수동 (후보를 승인해야 배포)') : tr('자동')],
+                  [tr('현재 실행'), <code>{short(cd.running)}</code>],
+                  [tr('최신 후보'), cd.candidate ? <code>{short(cd.candidate)}</code> : <span className="muted">{tr('없음')}</span>],
+                  [tr('상태'), `${cd.operation ?? '—'} · ${cd.health ?? '—'}${cd.changeCount ? tr(' · 바뀐 칸 {changeCount}', { changeCount: cd.changeCount }) : ''}`],
+                ]}
+              />
+              {cd.sourceError && <div className="note er small">{tr('Git을 읽지 못했습니다:')}{' '}{cd.sourceError}</div>}
+              {cd.blocked && (
+                <div className="note wa small">
+                  <b>{tr('차단 사유')}</b> {' '}{tr('후보')}{' '}<code>{short(cd.candidate)}</code>: {BLOCKED[cd.blocked] ?? cd.blocked}
+                </div>
+              )}
+              {busy && (
+                <div className="note small">
+                  {tr('진행 중:')}{' '}<code>{cd.activeOperation ?? cd.transition}</code>
+                  {cd.transitionPhase ? ` · ${cd.transitionPhase}` : ''}
+                </div>
+              )}
+              <HistoryCard a={a} cd={cd} canDeploy={canDeploy} onRecover={() => setAct('recover')} onApprove={() => cd.candidateDigest && setApproveCd(cd)} />
+              <ApproversCard a={a} cd={cd} canDeploy={canDeploy} onDone={done} />
+              {act && <ActDialog a={a} cd={cd} act={act} onClose={() => setAct(undefined)} onDone={done} />}
+              {approveCd && <CdApproveDialog a={a} cd={approveCd} onClose={() => setApproveCd(undefined)} onDone={done} />}
+            </div>
+          );
+        }}
+      </Load>
+    </Card>
+  );
+}
+
 // ── 휴대폰: 후보 승인 (캔버스 UI-M5 ③) ──────────────────────────────
 // 후보·실행 이력의 '승인 대기' 행과 승인 창(UI-42)을 한 화면에. 영향은 배포라 '보통'으로 보고 확인 시트를 한 번 더 띄운다.
 function MCdCandidate({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDeploy: boolean; onDone: () => void }) {
@@ -175,7 +262,7 @@ function MCdCandidate({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDep
   const digest = cd.candidateDigest;
   const decide = manualOf(cd) && !cd.paused && !!digest && !!cd.candidate;
   const appr = usePoll((s) => (digest ? cdApprovals(a.tenant, a.app, digest, s) : Promise.resolve([])), [a.tenant, a.app, digest ?? '']);
-  const chg = usePoll((s) => (cd.candidate ? cdChanges(a.tenant, a.app, s).catch(() => undefined) : Promise.resolve(undefined)), [a.tenant, a.app, cd.candidate ?? '']);
+  const chg = usePoll((s) => (cd.candidate ? cdChangesAt(cdBase(a), s).catch(() => undefined) : Promise.resolve(undefined)), [a.tenant, a.app, cd.candidate ?? '']);
   const left = (appr.data ?? []).filter((x) => x.state !== 'approved');
   const [act, setAct] = useState<Act>();
   const [vault, setVault] = useState<(typeof left)[number]>();
@@ -200,7 +287,7 @@ function MCdCandidate({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDep
   );
   const go = async (k: 'approve' | 'reject') => {
     setWhich(k);
-    const o = await sendOp(k === 'approve' ? mA : mR, `${cdPath(a.tenant, a.app)}/candidate/${k}`, { candidate: digest });
+    const o = await sendOp(k === 'approve' ? mA : mR, `${cdBase(a)}/candidate/${k}`, { candidate: digest });
     setConfirm(false);
     if (o?.state === 'applied') {
       toast(k === 'approve' ? tr('후보 {p0}을 승인해 배포를 시작했습니다.', { p0: short(cd.candidate) }) : tr('후보 {p0}을 반려했습니다.', { p0: short(cd.candidate) }));
@@ -305,7 +392,7 @@ function MCdCandidate({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDep
 function MCdTab({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDeploy: boolean; onDone: () => void }) {
   const toast = useToast();
   const navigate = useNavigate();
-  const h = usePoll((s) => cdHistory(a.tenant, a.app, s).catch(() => undefined), [a.tenant, a.app, cd.revision], 0, cdLive(a.tenant, a.app));
+  const h = usePoll((s) => cdHistoryAt(cdBase(a), s).catch(() => undefined), [a.tenant, a.app, cd.revision], 0, cdLive(a.tenant, a.app));
   const links = usePoll((s) => webhookLinks({ point: 'cd', tenant: a.tenant, app: a.app }, s).catch(() => undefined), [a.tenant, a.app], 0, kindsLive('webhook-link'));
   const [act, setAct] = useState<Act>();
   const [view, setView] = useState<'policy' | 'override' | 'hooks'>();
@@ -524,7 +611,7 @@ const ACT: Record<Act, { title: (cd: Cd) => string; body: (cd: Cd) => ReactNode;
   },
 };
 
-function ActDialog({ a, cd, act, onClose, onDone }: { a: AppView; cd: Cd; act: Act; onClose: () => void; onDone: () => void }) {
+function ActDialog({ a, cd, act, onClose, onDone }: { a: CdSubject; cd: Cd; act: Act; onClose: () => void; onDone: () => void }) {
   const m = useMutation();
   const toast = useToast();
   const d = ACT[act];
@@ -537,7 +624,7 @@ function ActDialog({ a, cd, act, onClose, onDone }: { a: AppView; cd: Cd; act: A
   const send = async () => {
     if (m.op || m.error) m.reset();
     const body = act === 'sync' || act === 'recover' ? (candidate ? { candidate } : {}) : {};
-    const o = await m.run(`${cdPath(a.tenant, a.app)}/${act}`, body);
+    const o = await m.run(`${cdBase(a)}/${act}`, body);
     if (o?.state === 'applied') {
       onDone();
       if (act === 'replan') (toast(tr('Git을 다시 읽어 계획했습니다.')), onClose());
@@ -582,11 +669,12 @@ function ActDialog({ a, cd, act, onClose, onDone }: { a: AppView; cd: Cd; act: A
 
 // ── 후보 승인 (UI-42) ──────────────────────────────
 
-function CdApproveDialog({ a, cd, onClose, onDone }: { a: AppView; cd: Cd; onClose: () => void; onDone: () => void }) {
+function CdApproveDialog({ a, cd, onClose, onDone }: { a: CdSubject; cd: Cd; onClose: () => void; onDone: () => void }) {
   // 창을 연 순간의 후보. 그새 바뀌면 데몬이 409 candidate-changed
   const [snap] = useState(cd);
   const digest = snap.candidateDigest!;
-  const q = usePoll((s) => cdApprovals(a.tenant, a.app, digest, s), [a.tenant, a.app, digest]);
+  // 단독 컨테이너 CD에는 비밀값 묶음 승인 목록이 없다
+  const q = usePoll((s) => (a.standalone ? Promise.resolve([]) : cdApprovals(a.tenant, a.app, digest, s)), [a.tenant, a.app, a.standalone, digest]);
   const toast = useToast();
   const left = (q.data ?? []).filter((x) => x.state !== 'approved');
   // 후보 승인·반려는 수동 모드에서 일시정지가 아닐 때만. 자동 모드는 묶음 승인만 받는다
@@ -599,7 +687,7 @@ function CdApproveDialog({ a, cd, onClose, onDone }: { a: AppView; cd: Cd; onClo
   const finished = m.op?.state === 'applied';
   const go = async (k: 'approve' | 'reject') => {
     setWhich(k);
-    const o = await sendOp(k === 'approve' ? mA : mR, `${cdPath(a.tenant, a.app)}/candidate/${k}`, { candidate: digest, ...(reason.trim() ? { reason: reason.trim() } : {}) });
+    const o = await sendOp(k === 'approve' ? mA : mR, `${cdBase(a)}/candidate/${k}`, { candidate: digest, ...(reason.trim() ? { reason: reason.trim() } : {}) });
     if (o?.state === 'applied') {
       toast(k === 'approve' ? tr('후보 {p0}을 승인해 배포를 시작했습니다.', { p0: short(snap.candidate) }) : tr('후보 {p0}을 반려했습니다.', { p0: short(snap.candidate) }));
       onDone();
@@ -809,7 +897,7 @@ function LocalDialog({ a, local, svcs, kind, name, onClose, onDone }: { a: AppVi
   }
   const next = kind === 'remove' ? Object.fromEntries(Object.entries(svcs).filter(([k]) => k !== name)) : { ...svcs, [n]: parsed! };
   const send = async () => {
-    const o = await sendOp(m, `${cdPath(a.tenant, a.app)}/local`, { document: localDoc(next), expected: rev }, 'PUT');
+    const o = await sendOp(m, `${cdBase(a)}/local`, { document: localDoc(next), expected: rev }, 'PUT');
     if (o?.state === 'applied') {
       toast(kind === 'remove' ? tr('{name}을 다음 배포 때 앱에서 뺍니다.', { name: name ?? '' }) : tr('{n}을 저장했습니다. 다음 배포 때 더해집니다.', { n }));
       onDone();
@@ -866,9 +954,9 @@ function LocalDialog({ a, local, svcs, kind, name, onClose, onDone }: { a: AppVi
 
 // ── 후보 승인 담당 ──────────────────────────────
 
-function ApproversCard({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDeploy: boolean; onDone: () => void }) {
+function ApproversCard({ a, cd, canDeploy, onDone }: { a: CdSubject; cd: Cd; canDeploy: boolean; onDone: () => void }) {
   // 목록을 읽은 순간의 CD revision을 함께 둔다: 보낼 때 expected는 화면에 보인 목록의 revision
-  const q = usePoll(async (s) => ({ list: await cdApprovers(a.tenant, a.app, s), rev: cd.revision }), [a.tenant, a.app, cd.revision]);
+  const q = usePoll(async (s) => ({ list: await cdApproversAt(cdBase(a), s), rev: cd.revision }), [a.tenant, a.app, a.standalone, cd.revision]);
   const wait = !!q.error && noEndpoint(q.error);
   const m = useMutation();
   const [user, setUser] = useState('');
@@ -882,12 +970,12 @@ function ApproversCard({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDe
     // 다른 사람·다른 동작이면 새 작업
     if (last && (last.user !== u || last.add !== add)) m.reset();
     setLast({ user: u, add });
-    await sendOp(m, `${cdPath(a.tenant, a.app)}/approvers`, { user: u, expected: q.data!.rev }, add ? 'POST' : 'DELETE');
+    await sendOp(m, `${cdBase(a)}/approvers`, { user: u, expected: q.data!.rev }, add ? 'POST' : 'DELETE');
     if (add) setUser('');
   };
   return (
     <Card title={tr('후보 승인 담당')} actions={wait ? <Badge tone="wa">{tr('서버 기능 대기')}</Badge> : undefined}>
-      <span className="small muted">{tr('이 앱 후보의 승인·반려만 맡는 사람입니다. 수동 모드일 때 씁니다.')}</span>
+      <span className="small muted">{a.standalone ? tr('이 컨테이너 후보의 승인·반려만 맡는 사람입니다. 수동 모드일 때 씁니다.') : tr('이 앱 후보의 승인·반려만 맡는 사람입니다. 수동 모드일 때 씁니다.')}</span>
       {!wait && (
         <Load q={q} what={tr('승인 담당을 읽지 못했습니다')}>
           {({ list: us }) => (
@@ -908,7 +996,7 @@ function ApproversCard({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDe
                 <button type="button" className="btn" disabled={!canDeploy || m.busy || !user || us.includes(user)} title={!canDeploy ? NEED : us.includes(user) ? tr('이미 승인 담당입니다') : undefined} onClick={() => void go(user, true)}>
                   {tr('추가')}</button>
               </div>
-              <span className="small muted">{tr('추가하면 그 사람은 이 앱 후보의 승인·반려만 할 수 있습니다. 동기화·일시정지·다른 앱·비밀값 묶음 승인은 못 합니다. 서명을 한 번 받습니다.')}</span>
+              <span className="small muted">{a.standalone ? tr('추가하면 그 사람은 이 컨테이너 후보의 승인·반려만 할 수 있습니다. 동기화·일시정지·다른 대상은 못 합니다. 서명을 한 번 받습니다.') : tr('추가하면 그 사람은 이 앱 후보의 승인·반려만 할 수 있습니다. 동기화·일시정지·다른 앱·비밀값 묶음 승인은 못 합니다. 서명을 한 번 받습니다.')}</span>
             </>
           )}
         </Load>
@@ -1035,7 +1123,7 @@ function PolicyReview({ a, cd, next, onClose, onDone }: { a: AppView; cd: Cd; ne
   const [body] = useState(() => ({ policy: next, expected: cd.revision }));
   const send = async () => {
     if (m.op || m.error) m.reset();
-    const o = await m.run(`${cdPath(a.tenant, a.app)}/policy`, body, 'PUT');
+    const o = await m.run(`${cdBase(a)}/policy`, body, 'PUT');
     if (o?.state === 'applied') onDone();
   };
   const finished = m.op?.state === 'applied';
@@ -1151,7 +1239,7 @@ function OverrideDialog({ a, path, onClose, onDone }: { a: AppView; path?: strin
   const send = async () => {
     if (!p) return;
     if (m.op || m.error) m.reset();
-    const o = await m.run(`${cdPath(a.tenant, a.app)}/overrides`, { path: p, value: fieldValue(value) }, 'PUT');
+    const o = await m.run(`${cdBase(a)}/overrides`, { path: p, value: fieldValue(value) }, 'PUT');
     if (o?.state === 'applied') onDone();
   };
   const finished = m.op?.state === 'applied';
@@ -1213,7 +1301,7 @@ function ReleaseDialog({ a, path, onClose, onDone }: { a: AppView; path: string[
   const name = path[path.length - 1];
   const send = async () => {
     if (m.op || m.error) m.reset();
-    const o = await m.run(`${cdPath(a.tenant, a.app)}/overrides`, { path }, 'DELETE');
+    const o = await m.run(`${cdBase(a)}/overrides`, { path }, 'DELETE');
     if (o?.state === 'applied') onDone();
   };
   const finished = m.op?.state === 'applied';
@@ -1282,7 +1370,7 @@ function ConnectTab({ a, canDeploy }: { a: AppView; current?: string; canDeploy:
   const send = async () => {
     if (!input) return;
     if (m.error) m.reset();
-    const o = await m.run(`${cdPath(a.tenant, a.app)}/policy`, { policy: connectPolicy(input), expected }, 'PUT');
+    const o = await m.run(`${cdBase(a)}/policy`, { policy: connectPolicy(input), expected }, 'PUT');
     if (o?.state === 'applied') refreshAll();
   };
   return (
@@ -1429,8 +1517,8 @@ function checkBadges(c?: DCdHistory['checks']) {
 }
 const unix = (sec?: number) => (sec ? fmtTime(new Date(sec * 1000).toISOString()) : '—');
 
-function HistoryCard({ a, cd, canDeploy, onRecover, onApprove }: { a: AppView; cd: Cd; canDeploy: boolean; onRecover: () => void; onApprove: () => void }) {
-  const h = usePoll((s) => cdHistory(a.tenant, a.app, s), [a.tenant, a.app, cd.revision], 0, cdLive(a.tenant, a.app));
+function HistoryCard({ a, cd, canDeploy, onRecover, onApprove }: { a: CdSubject; cd: Cd; canDeploy: boolean; onRecover: () => void; onApprove: () => void }) {
+  const h = usePoll((s) => cdHistoryAt(cdBase(a), s), [a.tenant, a.app, a.standalone, cd.revision], 0, cdTopic(a));
   const [changes, setChanges] = useState(false);
   if (h.error && noEndpoint(h.error)) return <HistoryFallback cd={cd} canDeploy={canDeploy} onRecover={onRecover} onApprove={onApprove} />;
   return (
@@ -1475,7 +1563,7 @@ function HistoryCard({ a, cd, canDeploy, onRecover, onApprove }: { a: AppView; c
                           <button type="button" className="btn sm" onClick={onApprove}>
                             {tr('승인')}</button>
                         )}
-                        {live && (
+                        {live && !a.standalone && (
                           <button type="button" className="btn sm" disabled={!canDeploy || !cd.candidate} title={!canDeploy ? NEED : !cd.candidate ? ERR['no-candidate'] : tr('실패한 동기화를 후보로 다시 맞추고 고칩니다')} onClick={onRecover}>
                             {tr('복구')}</button>
                         )}
@@ -1555,8 +1643,8 @@ function HistoryFallback({ cd, canDeploy, onRecover, onApprove }: { cd: Cd; canD
 
 const show = (v: unknown) => (v === undefined ? undefined : typeof v === 'string' ? v : JSON.stringify(v));
 
-function ChangesDialog({ a, onClose }: { a: AppView; onClose: () => void }) {
-  const q = usePoll((s) => cdChanges(a.tenant, a.app, s), [a.tenant, a.app]);
+function ChangesDialog({ a, onClose }: { a: CdSubject; onClose: () => void }) {
+  const q = usePoll((s) => cdChangesAt(cdBase(a), s), [a.tenant, a.app, a.standalone]);
   return (
     <Dialog title={q.data ? `${short(q.data.running)} → ${short(q.data.candidate)}` : tr('변경점')} onClose={onClose} footer={<button type="button" className="btn" onClick={onClose}>{tr('닫기')}</button>}>
       <Load q={q} what={tr('변경점을 읽지 못했습니다')}>

@@ -278,7 +278,7 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 	// Root and Docker data-root are the only nonregistered filesystem paths.
 	paths := map[string]string{"system": "/"}
 	if r.docker != nil {
-		info, infoErr := r.docker.API.Info(ctx, client.InfoOptions{})
+		info, infoErr := r.docker.Info(ctx)
 		if infoErr == nil && info.Info.DockerRootDir != "" {
 			paths["container-runtime"] = info.Info.DockerRootDir
 		}
@@ -431,7 +431,7 @@ func (r *Runtime) publishTaskMeasurement(v cluster.View, app control.AppView, st
 	if status.TaskFact == nil || stage.Result == nil || stage.Command == nil {
 		return nil
 	}
-	task := observability.Task{Tenant: app.Tenant, App: app.App, Deployment: app.Deployment, Key: stage.Command.Key, Native: status.NativeID, Generation: stage.Result.Generation, Revision: stage.Result.Revision, Fact: status.TaskFact.Clone(), StartedAt: status.StartedAt}
+	task := observability.Task{Tenant: app.Tenant, App: app.App, Deployment: app.Deployment, Key: stage.Command.Key, Native: status.NativeID, Generation: stage.Result.Generation, Revision: stage.Result.Revision, Fact: *r.reportedTaskFact(status.TaskFact), StartedAt: status.StartedAt}
 	if status.Exit != nil {
 		code := int64(status.Exit.Code)
 		task.ExitCode = &code
@@ -595,7 +595,7 @@ func (r *Runtime) collectTenantUsage(ctx context.Context, v cluster.View, node s
 		}
 		return out, nil
 	}
-	listed, err := r.docker.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "org.sfc.owner="+r.owner)})
+	listed, err := r.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("label", "org.sfc.owner="+r.owner)})
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +629,7 @@ func (r *Runtime) collectTenantUsage(ctx context.Context, v cluster.View, node s
 			continue
 		}
 		u.Containers++
-		actual, inspectErr := r.docker.API.ContainerInspect(ctx, item.ID, client.ContainerInspectOptions{})
+		actual, inspectErr := r.docker.ContainerInspect(ctx, item.ID)
 		if inspectErr != nil || actual.Container.State == nil {
 			u.Complete = false
 			usage[u.Tenant] = u
@@ -651,7 +651,7 @@ func (r *Runtime) collectTenantUsage(ctx context.Context, v cluster.View, node s
 			usage[u.Tenant] = u
 			continue
 		}
-		stats, e := r.docker.API.ContainerStats(ctx, item.ID, client.ContainerStatsOptions{})
+		stats, e := r.docker.ContainerStats(ctx, item.ID, client.ContainerStatsOptions{})
 		if e != nil {
 			u.CPUUsed, u.MemoryUsed = nil, nil
 			usage[u.Tenant] = u

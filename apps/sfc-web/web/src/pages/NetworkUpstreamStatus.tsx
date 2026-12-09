@@ -34,6 +34,7 @@ import { prefTimeZone } from '../lib/uiPrefs';
 import { dnsUpstreamLive } from '../lib/liveTopics';
 import { NetFrame, useNetLists } from './NetFrame';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 export const FAILURES_PATH = '/shared/networks/upstreams/failures';
 /** 실패 기록 보드 링크(거르기를 붙여서) */
@@ -142,7 +143,7 @@ export function StatusCard({ q, uses, order }: { q: ReturnType<typeof useUpstrea
                   {rows.map((r) => (
                     <tr key={r.key}>
                       <td className="mono">{r.use?.self ? tr('노드 자기 · {p0}', { p0: addrText(r.use.upstream) }) : r.entry === SERVER ? tr('노드 자기 이름 확인 서버') : addrText(r.entry)}</td>
-                      <td>{r.use ? r.use.node : <span className="muted">{tr('전체')}</span>}</td>
+                      <td>{r.use ? <NodeName id={r.use.node} /> : <span className="muted">{tr('전체')}</span>}</td>
                       <td>
                         <StateDot s={nodeState(r.use)} />
                       </td>
@@ -276,7 +277,7 @@ export function NetworkUpstreamFailuresPage() {
           <select aria-label={tr('노드')} value={filter.node} onChange={(e) => set('node', e.target.value)}>
             <option value="">{tr('노드 전체')}</option>
             {nodes.map((n) => (
-              <option key={n}>{n}</option>
+              <option key={n} value={n}>{nodeName(n)}</option>
             ))}
           </select>
           <select aria-label={tr('외부 이름 확인 서버')} value={filter.upstream} onChange={(e) => set('upstream', e.target.value)}>
@@ -354,7 +355,7 @@ export function NetworkUpstreamFailuresPage() {
                         <td className="mono" title={x.count > 1 ? tr('처음 {p0}', { p0: stamp(x.at) }) : undefined}>
                           {stamp(x.lastAt)}
                         </td>
-                        <td>{x.node}</td>
+                        <td><NodeName id={x.node} /></td>
                         <td className="mono">{x.upstream}</td>
                         <td>{x.tenant ?? '—'}</td>
                         <td>{x.app ?? '—'}</td>

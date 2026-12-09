@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
 
@@ -95,7 +96,7 @@ func (c *fakeConn) QueryOwnedVPS(ctx context.Context, status bool) (api.OwnedVPS
 			page.Accounts = append(page.Accounts, a)
 		}
 	}
-	reply := api.OwnedVPSReply{Page: page, RootRevision: page.Revision}
+	reply := api.OwnedVPSReply{Page: page, RootRevision: fakeRootRevision(page.Revision)}
 	if status {
 		if v.ownedStatus == nil {
 			return api.OwnedVPSReply{}, fail("owned-vps", CodeUnavailable, "leader")
@@ -121,7 +122,7 @@ func (c *fakeConn) QueryOwnedVPSInstances(ctx context.Context, account string) (
 		out[i].Attached = ""
 		for _, s := range v.owned.Servers {
 			if s.Account == account && s.InstanceID == out[i].ID {
-				out[i].Attached = s.Name
+				out[i].Attached = string(s.Name)
 			}
 		}
 	}
@@ -192,7 +193,7 @@ func (c *fakeConn) applyVPS(op UserOperation, actor string) error {
 	}
 	now := c.f.now().Unix()
 	server := func(name string) (*control.VPSServer, error) {
-		i := slices.IndexFunc(p.Servers, func(v control.VPSServer) bool { return v.Name == name })
+		i := slices.IndexFunc(p.Servers, func(v control.VPSServer) bool { return v.Name == nodeid.Name(name) })
 		if i < 0 {
 			return nil, errors.New("no such server")
 		}
@@ -218,15 +219,15 @@ func (c *fakeConn) applyVPS(op UserOperation, actor string) error {
 		if _, err := server(q.Name); err == nil {
 			return errVPSPhase
 		}
-		p.Servers = append(p.Servers, control.VPSServer{Name: q.Name, Account: q.Account, Zone: q.Zone, Image: q.Image, Flavor: q.Flavor, Script: q.Script, SSHKeys: q.SSHKeys,
+		p.Servers = append(p.Servers, control.VPSServer{Name: nodeid.Name(q.Name), Account: q.Account, Zone: q.Zone, Image: q.Image, Flavor: q.Flavor, Script: q.Script, SSHKeys: q.SSHKeys,
 			CapKRW: q.CapKRW, CapAction: q.CapAction, Voter: q.Voter, Port: q.Port, Request: op.RequestID, CreatedBy: actor, CreatedAt: now, Phase: control.VPSCreating, PhaseAt: now})
-		slices.SortFunc(p.Servers, func(a, b control.VPSServer) int { return cmpString(a.Name, b.Name) })
+		slices.SortFunc(p.Servers, func(a, b control.VPSServer) int { return cmpString(string(a.Name), string(b.Name)) })
 	case ActionStopVPSNode:
 		var q control.VPSServerStop
 		if decodePayload(op.Change.Payload, &q) != nil || q.DNSWaitSeconds < 0 || q.DNSWaitSeconds > control.MaxVPSDNSWait {
 			return errors.New("payload")
 		}
-		v, err := server(q.Name)
+		v, err := server(string(q.Name))
 		if err != nil {
 			return err
 		}
@@ -239,7 +240,7 @@ func (c *fakeConn) applyVPS(op UserOperation, actor string) error {
 		if decodePayload(op.Change.Payload, &q) != nil {
 			return errors.New("payload")
 		}
-		v, err := server(q.Name)
+		v, err := server(string(q.Name))
 		if err != nil {
 			return err
 		}
@@ -259,7 +260,7 @@ func (c *fakeConn) applyVPS(op UserOperation, actor string) error {
 		if decodePayload(op.Change.Payload, &q) != nil || q.CapKRW <= 0 || q.CapAction != control.VPSCapStopAction && q.CapAction != control.VPSCapNotify {
 			return errors.New("payload")
 		}
-		v, err := server(q.Name)
+		v, err := server(string(q.Name))
 		if err != nil {
 			return err
 		}
@@ -286,7 +287,7 @@ func (c *fakeConn) applyOwnedVPS(op UserOperation, actor string) error {
 	}
 	now := c.f.now().Unix()
 	index := func(name string) int {
-		return slices.IndexFunc(o.Servers, func(v control.OwnedVPS) bool { return v.Name == name })
+		return slices.IndexFunc(o.Servers, func(v control.OwnedVPS) bool { return v.Name == nodeid.Name(name) })
 	}
 	switch op.Change.Action {
 	case ActionAttachOwnedVPS:
@@ -307,19 +308,19 @@ func (c *fakeConn) applyOwnedVPS(op UserOperation, actor string) error {
 		if i < 0 {
 			return errVPSPhase
 		}
-		if _, owned := vps.LookupOwned(w.vps.page.Accounts[i].Vendor); !owned || index(q.Name) >= 0 ||
+		if _, owned := vps.LookupOwned(w.vps.page.Accounts[i].Vendor); !owned || index(string(q.Name)) >= 0 ||
 			slices.ContainsFunc(o.Servers, func(v control.OwnedVPS) bool { return v.Account == q.Account && v.InstanceID == q.InstanceID }) {
 			return errVPSPhase
 		}
 		o.Servers = append(o.Servers, control.OwnedVPS{Name: q.Name, Account: q.Account, InstanceID: q.InstanceID, Install: q.Install, Voter: q.Voter, Port: q.Port, Protect: q.Protect,
 			Phase: phase, Request: op.RequestID, AttachedBy: actor, AttachedAt: now, UpdatedBy: actor, UpdatedAt: now})
-		slices.SortFunc(o.Servers, func(a, b control.OwnedVPS) int { return cmpString(a.Name, b.Name) })
+		slices.SortFunc(o.Servers, func(a, b control.OwnedVPS) int { return cmpString(string(a.Name), string(b.Name)) })
 	case ActionDetachOwnedVPS:
 		var q control.OwnedVPSSelection
 		if decodePayload(op.Change.Payload, &q) != nil {
 			return errors.New("payload")
 		}
-		i := index(q.Name)
+		i := index(string(q.Name))
 		if i < 0 {
 			return errors.New("no such server")
 		}
@@ -329,7 +330,7 @@ func (c *fakeConn) applyOwnedVPS(op UserOperation, actor string) error {
 		if decodePayload(op.Change.Payload, &q) != nil || q.Protect == "" && !q.Restore || q.Protect != "" && q.Protect != control.OwnedProtectExclude && q.Protect != control.OwnedProtectLowWeight {
 			return errors.New("payload")
 		}
-		i := index(q.Name)
+		i := index(string(q.Name))
 		if i < 0 {
 			return errors.New("no such server")
 		}
@@ -400,7 +401,7 @@ func (f *Fake) SetVPSPhase(name, phase string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p := &f.w.vps.page
-	i := slices.IndexFunc(p.Servers, func(v control.VPSServer) bool { return v.Name == name })
+	i := slices.IndexFunc(p.Servers, func(v control.VPSServer) bool { return v.Name == nodeid.Name(name) })
 	if i < 0 {
 		return
 	}
@@ -422,7 +423,7 @@ func (f *Fake) SetOwnedVPS(v control.OwnedVPS) {
 	o.Servers = slices.DeleteFunc(o.Servers, func(x control.OwnedVPS) bool { return x.Name == v.Name })
 	if v.Phase != "" {
 		o.Servers = append(o.Servers, v)
-		slices.SortFunc(o.Servers, func(a, b control.OwnedVPS) int { return cmpString(a.Name, b.Name) })
+		slices.SortFunc(o.Servers, func(a, b control.OwnedVPS) int { return cmpString(string(a.Name), string(b.Name)) })
 	}
 	o.Revision++
 }

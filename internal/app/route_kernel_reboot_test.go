@@ -233,7 +233,7 @@ func TestRealBoundaryRouteKernelReboot(t *testing.T) {
 	defer db.Close()
 	driver := &network.TunnelDriver{Owner: input.Owner}
 	defer driver.Close()
-	r := &Runtime{owner: input.Owner, reports: db, network: m, routeDriver: driver, Identity: &identity.Identity{Private: key, Public: input.Reference.Local.Owner}}
+	r := &Runtime{owner: input.Owner, reports: db, network: m, routes: routeState{driver: driver}, Identity: &identity.Identity{Private: key, Public: input.Reference.Local.Owner}}
 	r.tunnel = &tunnelRuntime{r: r}
 	dnsRuntime := newKernelDNS(t, root, input, c, m, key)
 	defer dnsRuntime.close()

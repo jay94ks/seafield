@@ -68,6 +68,30 @@ func (a *acmeHTTPState) get(host, token string) (string, bool) {
 // acmeMethod picks the challenge type of a certificate name: DNS-01 under
 // a connected external domain, else HTTP-01 when the responder is on
 // (never for a wildcard).
+// acmeMethodFor is acmeMethod with an administrator's choice: "" picks
+// automatically, dns-01 needs a connected domain, http-01 needs the
+// responder and is never for a wildcard.
+func (s *Server) acmeMethodFor(name, chosen string) (string, error) {
+	switch chosen {
+	case "":
+		return s.acmeMethod(name)
+	case acme.DNS01:
+		if _, _, err := s.dnsDomainFor(acme.ChallengeName(name)); err != nil {
+			return "", fmt.Errorf("%s: DNS-01 needs a connected DNS domain, and %w", name, err)
+		}
+		return acme.DNS01, nil
+	case acme.HTTP01:
+		if strings.HasPrefix(name, "*.") {
+			return "", fmt.Errorf("%s: a wildcard needs DNS-01", name)
+		}
+		if !s.opt.ACMEHTTP01 {
+			return "", fmt.Errorf("%s: the HTTP-01 responder is off (acme-listen)", name)
+		}
+		return acme.HTTP01, nil
+	}
+	return "", fmt.Errorf("%s: unknown method %q", name, chosen)
+}
+
 func (s *Server) acmeMethod(name string) (string, error) {
 	_, _, err := s.dnsDomainFor(acme.ChallengeName(name))
 	if err == nil {

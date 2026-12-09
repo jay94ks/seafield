@@ -407,7 +407,7 @@ func (d *Disk) ResyncLoop(stop <-chan struct{}) {
 // keep coming from the other copies until it is done. A copy whose chunks
 // are all open again counts as healthy.
 func (d *Disk) Replace(next Spec) error {
-	if !next.Valid() || next.ID != d.spec.ID || next.Mode != "mirror" || d.spec.Mode != "mirror" || len(next.Copies) != len(d.spec.Copies) {
+	if !next.Valid() || next.ID != d.spec.ID || next.Mode != d.spec.Mode || len(next.Copies) != len(d.spec.Copies) {
 		return errors.New("diskfs: the new spec does not fit this bundle")
 	}
 	for n := range next.Copies {
@@ -436,6 +436,10 @@ func (d *Disk) Replace(next Spec) error {
 		for i, cs := range next.Copies[n] {
 			if cs.Dir == d.spec.Copies[n][i].Dir {
 				continue
+			}
+			if d.spec.Mode != "mirror" {
+				// Only renamed members (Disk, Part) for a linear bundle.
+				return fail(errors.New("diskfs: only a mirror member can be replaced"))
 			}
 			img, err := sfcimg.Open(filepath.Join(cs.Dir, cs.File))
 			if err == nil && (img.Header().Start != cs.Start || img.Header().Length != cs.Length || img.Header().Bundle != next.ID || int(img.Header().Copy) != n+1) {
@@ -488,6 +492,11 @@ func (d *Disk) Replace(next Spec) error {
 			c.ok = true // a copy failed by I/O stays out unless replaced
 		}
 	}
+	for n, c := range d.copies {
+		for i := range c.chunks {
+			c.chunks[i].spec = next.Copies[n][i] // names may have changed
+		}
+	}
 	d.spec = next
 	if err := d.saveDirty(); err != nil {
 		return err
@@ -498,6 +507,94 @@ func (d *Disk) Replace(next Spec) error {
 	default:
 	}
 	return nil
+}
+
+// Rejoin opens again the chunks of every mirror copy that is out, at the
+// same directories: a member disk that was pulled and attached again. The
+// copy comes back whole-dirty, because writes it took just before it went
+// away may not have reached its disk; reads keep coming from the other
+// copies until the resync is done. It says how many copies came back; a
+// copy whose chunks still cannot be opened stays out.
+func (d *Disk) Rejoin() (int, error) {
+	if d.spec.Mode != "mirror" {
+		return 0, nil
+	}
+	d.mu.RLock()
+	out := []int{}
+	for n, c := range d.copies {
+		if !c.ok {
+			out = append(out, n)
+		}
+	}
+	spec := d.spec
+	d.mu.RUnlock()
+	back := 0
+	var errs []error
+	for _, n := range out {
+		imgs := []*sfcimg.Image{}
+		var err error
+		for _, cs := range spec.Copies[n] {
+			var img *sfcimg.Image
+			img, err = sfcimg.Open(filepath.Join(cs.Dir, cs.File))
+			if err == nil && (img.Header().Start != cs.Start || img.Header().Length != cs.Length || img.Header().Bundle != spec.ID) {
+				img.Close()
+				err = fmt.Errorf("chunk %s does not belong here", cs.File)
+			}
+			if err != nil {
+				break
+			}
+			imgs = append(imgs, img)
+		}
+		if err != nil {
+			for _, img := range imgs {
+				img.Close()
+			}
+			errs = append(errs, err)
+			continue
+		}
+		d.mu.Lock()
+		c := d.copies[n]
+		if c.ok || SpecDigest(d.spec) != SpecDigest(spec) {
+			d.mu.Unlock()
+			for _, img := range imgs {
+				img.Close()
+			}
+			continue
+		}
+		for i := range c.chunks {
+			if c.chunks[i].img != nil {
+				c.chunks[i].img.Close()
+			}
+			c.chunks[i].img = imgs[i]
+		}
+		for r := uint64(0); r*sfcimg.RegionSize < d.size; r++ {
+			c.dirty[r] = true
+		}
+		c.ok = true
+		err = d.saveDirty()
+		d.notify()
+		d.mu.Unlock()
+		if err != nil {
+			return back, err
+		}
+		back++
+	}
+	if back > 0 {
+		select {
+		case d.kick <- struct{}{}:
+		default:
+		}
+	}
+	return back, errors.Join(errs...)
+}
+
+func allZero(b []byte) bool {
+	for _, x := range b {
+		if x != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Resync copies the missed regions to each copy that is open again. It
@@ -552,6 +649,11 @@ func (d *Disk) Resync(stop <-chan struct{}) {
 				})
 				if err == nil {
 					err = c.span(off, n, func(ch chunk, co, bo, l uint64) error {
+						// Zeros over a never-written grow region already
+						// read back as zeros: keep the chunk sparse.
+						if l > 0 && !ch.img.Written(co) && !ch.img.Written(co+l-1) && allZero(buf[bo:bo+l]) {
+							return nil
+						}
 						_, e := ch.img.WriteAt(buf[bo:bo+l], int64(co))
 						return e
 					})

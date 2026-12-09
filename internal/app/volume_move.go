@@ -114,7 +114,7 @@ func moveErrorClass(err error) string {
 	case err == nil:
 		return "none"
 	case errors.As(err, &rejected):
-		names := map[state.Code]string{state.ConditionFailed: "condition-failed", state.Invalid: "invalid", state.RequestConflict: "request-conflict", state.Forbidden: "forbidden", state.Expired: "expired"}
+		names := map[state.Code]string{state.ConditionFailed: "condition-failed", state.Invalid: "invalid", state.RequestConflict: "request-conflict", state.Forbidden: "forbidden", state.Expired: "expired", state.NotMet: "not-met"}
 		if name, ok := names[rejected.code]; ok {
 			return "rejected-" + name
 		}
@@ -139,6 +139,7 @@ func moveErrorClass(err error) string {
 // successful metadata request is turned into native closure.
 func (r *Runtime) reconcileVolumeMoveSources(ctx context.Context, v cluster.View, registry control.Volumes) error {
 	if r.activations == nil {
+		noteVolumeWork(ctx)
 		return nil
 	}
 	var failed error
@@ -146,6 +147,7 @@ func (r *Runtime) reconcileVolumeMoveSources(ctx context.Context, v cluster.View
 		if job.Binding.Source.Key != r.Identity.Public {
 			continue
 		}
+		noteVolumeWork(ctx)
 		core, ok := registry.Volume(job.Binding.Scope)
 		_, move, exists := registry.Move(job.Selection())
 		if !ok || !exists {

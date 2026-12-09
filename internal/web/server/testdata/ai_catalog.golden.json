@@ -263,6 +263,58 @@
     }
   },
   {
+    "name": "app_secret_resolve",
+    "description": "Where an unscoped secret (or group) reference of an app is found, app → tenant → cluster, and why. Never values.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "app name",
+          "type": "string"
+        },
+        "group": {
+          "description": "group name (instead of secret)",
+          "type": "string"
+        },
+        "secret": {
+          "description": "secret name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "app_secrets",
+    "description": "An app's own secret scope: short names, kinds, key names and status. Never values.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "app name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "app_source",
     "description": "The running app.yaml of an app (secret-like values masked).",
     "schema": {
@@ -362,6 +414,21 @@
     }
   },
   {
+    "name": "backup_stores",
+    "description": "The places Volume backups are kept (node-path stores; NODE/default on every node): path, allowed tenants, how many backups of a Volume each keeps, and use. With tenant, only the stores that tenant may choose.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "tenant": {
+          "description": "only the stores this tenant may use",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "name": "builds_list",
     "description": "Image builds of a tenant.",
     "schema": {
@@ -416,8 +483,47 @@
     }
   },
   {
+    "name": "cluster_external_registries_list",
+    "description": "The cluster external image registry logins every tenant may use (system administrator), each with its reader node and latest pulls.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "name": "cluster_firewall",
     "description": "The cluster firewall every managed node applies under its own: default policy and shared rules (required ones no node can override).",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "cluster_images",
+    "description": "One node's shared image store (merged identical blobs): digest, size, reference count and discard time per blob, 500 per page, with store totals. Never which tenant refers to a blob.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "description": "page cursor (next)",
+          "type": "string"
+        },
+        "node": {
+          "description": "node name",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "cluster_ingress_tree",
+    "description": "The whole cluster ingress tree (system administrator): every mappable and slot of every tenant and the cluster, with parents, registered domains and slots no domain covers.",
     "schema": {
       "additionalProperties": false,
       "properties": {},
@@ -604,6 +710,16 @@
     }
   },
   {
+    "name": "image_merge",
+    "description": "Which nodes merge identical image blobs of their registries into their cluster image store (off by default; off stops new merging only).",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "name": "incidents_get",
     "description": "Read one incident: signals, timeline, candidates, assessment and any pending approval.",
     "schema": {
@@ -644,6 +760,53 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "ingress_health",
+    "description": "Ingress backends each node holds down now (they answer 503 until a recheck): node, app, service, backend, when found down and when it is rechecked (Unix ms). Without node: every node.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "description": "node name to narrow to",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "ingress_holds",
+    "description": "Ingress tree slots held (stopped for a while) on each node: slot, entry, who, when, until, reason, plus the slots taking no traffic there and why. Without node: every node.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "description": "node name to narrow to",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "name": "ingress_tree",
+    "description": "A tenant's ingress tree: its mappables (hosts, port groups, paths, each with its parent) and slots (load balancing, static, redirect) with their entries, plus the cluster domains it uses.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t"
+      ],
       "type": "object"
     }
   },
@@ -972,28 +1135,6 @@
         }
       },
       "required": [
-        "t"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "registry_ingress",
-    "description": "A registry's ingress mapping as it runs: the route on the mapped node (ready, error, listeners, failures), its recent failed requests, the tenant's ingress limits there, and the reason the node gave if the route could not open.",
-    "schema": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "description": "ID",
-          "type": "string"
-        },
-        "t": {
-          "description": "tenant ID",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
         "t"
       ],
       "type": "object"

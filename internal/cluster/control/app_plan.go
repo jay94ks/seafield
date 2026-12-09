@@ -28,16 +28,6 @@ type AppPlanRequest struct {
 	External                  map[string]map[string]deployment.NetworkBinding `json:",omitempty"`
 	Diff                      bool                                            `json:",omitempty"`
 	CheckerSources            map[string]checker.SourceFact                   `json:",omitempty"`
-	// Force lets a new route share a host+prefix that another app of the
-	// tenant serves (`sfcli app deploy --force`); both apps then serve it.
-	Force bool `json:",omitempty"`
-	// Ingress plans the accepted standalone document of Standalone.Name with
-	// only its x-sfc.ingress routes changed, at inventory revision Expected;
-	// Document, Project, Deployment and Node stay empty (the stored ones are
-	// used). A plan that would change anything but the ingress is refused
-	// (INGRESS_DELTA_RECREATES), so the container is never recreated.
-	Ingress  *deployment.IngressRouteDelta `json:",omitempty"`
-	Expected uint64                        `json:",omitempty"`
 }
 type AppPlanPart struct {
 	Digest [32]byte
@@ -64,6 +54,9 @@ type AppDiff struct {
 	// approved for this tenant; they deploy but take no traffic until a
 	// system administrator approves them (sfcli domain requests).
 	WaitingHosts []string `json:",omitempty"`
+	// IngressSlots are the ingress tree slots the deploy adds, changes or
+	// removes (its Auto sync); unchanged slots are left out.
+	IngressSlots []AppIngressSlotChange `json:",omitempty"`
 }
 
 func DecodeAppDiff(raw []byte) (AppDiff, error) {
@@ -77,11 +70,24 @@ func DecodeAppDiff(raw []byte) (AppDiff, error) {
 	return d, nil
 }
 
+// AppPlanOptions are what a plan depends on that the committed state does
+// not hold: the answering node's view of the cluster.
+type AppPlanOptions struct {
+	// NoIngressWeights refuses x-sfc.ingress weights. sfcd 0.1.0 never
+	// sets it (weights are the 0.1.0 baseline); kept for a later feature
+	// that old and new nodes would derive differently.
+	NoIngressWeights bool
+}
+
 func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) (AppPlanPart, error) {
+	return p.PlanAppWith(s, session, at, tenant, r, AppPlanOptions{})
+}
+
+func (p Policy) PlanAppWith(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest, opt AppPlanOptions) (AppPlanPart, error) {
 	if len(r.Document) > deployment.ArtifactPartBytes || r.Part < 0 {
 		return AppPlanPart{}, ErrCatalog
 	}
-	raw, err := p.AppPlanArtifact(s, session, at, tenant, r)
+	raw, err := p.AppPlanArtifactWith(s, session, at, tenant, r, opt)
 	if err != nil {
 		return AppPlanPart{}, err
 	}
@@ -97,29 +103,21 @@ func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant 
 // may supply a complete bounded document after authenticating its digest/EOF;
 // ordinary PlanApp retains its original per-frame input budget.
 func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) ([]byte, error) {
+	return p.AppPlanArtifactWith(s, session, at, tenant, r, AppPlanOptions{})
+}
+
+func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest, opt AppPlanOptions) ([]byte, error) {
 	current, err := p.Current(s)
 	if err != nil {
 		return nil, err
 	}
 	p = current
-	if r.Ingress != nil {
-		if r.Standalone == nil || len(r.Document) != 0 || r.Project != "" || r.Deployment != "" || r.Node != "" || r.Expected == 0 || r.PrepareSources || r.SourceProvider != nil {
-			return nil, ErrCatalog
-		}
-	} else if r.Expected != 0 {
-		return nil, ErrCatalog
-	}
-	if r.SourceEnvelope || r.Move != nil || r.Ingress == nil && len(r.Document) == 0 || len(r.Document) > deployment.ArtifactMaxBytes || r.Part < 0 {
+	if r.SourceEnvelope || r.Move != nil || len(r.Document) == 0 || len(r.Document) > deployment.ArtifactMaxBytes || r.Part < 0 {
 		return nil, ErrCatalog
 	}
 	c, err := p.Catalog(s)
 	if err != nil || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.Deploy, "") != nil {
 		return nil, access.ErrDenied
-	}
-	if r.Ingress != nil {
-		if r, err = p.standaloneIngressPlanRequest(s, tenant, r); err != nil {
-			return nil, err
-		}
 	}
 	parse := deployment.ParseApp
 	if r.Standalone != nil {
@@ -135,6 +133,13 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 	}
 	ctx.Project, ctx.Deployment, ctx.DefaultNode, ctx.ExternalNetworks = r.Project, r.Deployment, r.Node, r.External
 	ctx.CheckerSources = r.CheckerSources
+	volumeBook, err := p.Volumes(s)
+	if err != nil {
+		return nil, err
+	}
+	ctx.VolumeIntake = func(node string, owner [32]byte, bytes uint64) string {
+		return volumeBook.intakeCode(s, tenant, node, owner, bytes)
+	}
 	if r.PrepareSources {
 		if r.Diff || len(r.CheckerSources) != 0 || r.SourceProvider == nil {
 			return nil, ErrCatalog
@@ -210,14 +215,6 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 	if err != nil {
 		return nil, err
 	}
-	if err := p.admitIngressBlueprint(s, plan); err != nil {
-		return nil, err
-	}
-	if !r.Force {
-		if err := p.admitIngressRouteOverlap(s, plan); err != nil {
-			return nil, err
-		}
-	}
 	if r.Standalone != nil {
 		node := r.Node
 		for _, step := range plan.Steps() {
@@ -259,10 +256,8 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 			return nil, err
 		}
 	}
-	if r.Ingress != nil {
-		if err := p.standaloneIngressOnly(s, tenant, r.Expected, plan); err != nil {
-			return nil, err
-		}
+	if err := planIngressWeights(plan, standaloneName(r), opt); err != nil {
+		return nil, err
 	}
 	raw, err := plan.Encode()
 	if err != nil {
@@ -296,7 +291,11 @@ func (p Policy) AppPlanArtifact(s state.State, session access.Session, at int64,
 		if err != nil {
 			return nil, err
 		}
-		raw, err = json.Marshal(AppDiff{Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes(), WaitingHosts: waiting})
+		slots, err := p.appIngressSlotChanges(s, plan, standaloneName(r))
+		if err != nil {
+			return nil, err
+		}
+		raw, err = json.Marshal(AppDiff{Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes(), WaitingHosts: waiting, IngressSlots: slots})
 		if err != nil {
 			return nil, err
 		}

@@ -59,8 +59,22 @@ func TestBalancerSuccessorTakesDrainingID(t *testing.T) {
 	if err := restored.Release(next); err != nil {
 		t.Fatal("successor lease lost", err)
 	}
-	if err := restored.Update(Backend{ID: "a", Generation: 2, Weight: 1, Capacity: 2, Draining: true, ObservedAt: 100}); err == nil {
-		t.Fatal("removed generation came back")
+	if err := restored.Update(Backend{ID: "a", Generation: 2, Weight: 1, Capacity: 2, Healthy: true, ObservedAt: 100}); err == nil {
+		t.Fatal("removed generation served again")
+	}
+	// Listed again only to drain, it retires beside the successor unselected.
+	if err := restored.Update(Backend{ID: "a", Generation: 2, Weight: 1, Capacity: 2, Draining: true, ObservedAt: 100}); err != nil {
+		t.Fatal("re-listed draining generation refused", err)
+	}
+	for range 4 {
+		lease, err := restored.Acquire(100)
+		if err != nil || lease.Lease.Generation != 3 {
+			t.Fatal("re-listed draining generation selected", lease, err)
+		}
+		_ = restored.Release(lease)
+	}
+	if err := restored.Remove("a", 2); err != nil {
+		t.Fatal(err)
 	}
 	// The successor can also leave first; the older one still restores.
 	b, _ = NewBalancer(1000)
@@ -271,6 +285,7 @@ func TestRealBoundarySurgeKeepsSingleBackendServing(t *testing.T) {
 		}
 	})
 	const key = "listener"
+	serveDirect(t, m, &spec)
 	if err := m.Reconcile(ctx, key, 8, 7, &spec); err != nil {
 		t.Fatal(err)
 	}

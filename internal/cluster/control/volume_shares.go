@@ -240,11 +240,11 @@ func (p Policy) reduceVolumeShares(s state.State, cmd state.Command) (map[string
 	}
 	switch {
 	case q.Mode == VolumeRemoteOff && !exists:
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume is not shared")
 	case q.Mode == VolumeRemoteOff:
 		b.Records = slices.Delete(b.Records, i, i+1)
 	case exists && b.Records[i].Mode == q.Mode && b.Records[i].Volume == q.Volume:
-		return nil, state.ConditionFailed
+		return state.Refuse("the volume is already shared in that mode")
 	default:
 		// A record of an earlier generation is replaced, never carried over.
 		r := VolumeShare{Origin: op, Volume: q.Volume, Mode: q.Mode, Revision: current + 1, At: uint64(op.At)}
@@ -252,7 +252,7 @@ func (p Policy) reduceVolumeShares(s state.State, cmd state.Command) (map[string
 			b.Records[i] = r
 		} else {
 			if len(b.Records) >= maxVolumes {
-				return nil, state.ConditionFailed
+				return state.Refuse("the remote volume records are full")
 			}
 			b.Records = slices.Insert(b.Records, i, r)
 		}
@@ -260,7 +260,7 @@ func (p Policy) reduceVolumeShares(s state.State, cmd state.Command) (map[string
 	b.Revision++
 	raw, err := json.Marshal(b)
 	if err != nil || len(raw) > 4<<20 {
-		return nil, state.ConditionFailed
+		return state.Refuse("the remote volume records are too large")
 	}
 	return writeCheckpoint(s, VolumeSharesKey, p.Cluster, p.TrustRoot, b.Revision, raw)
 }

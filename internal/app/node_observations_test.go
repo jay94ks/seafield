@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"testing"
 	"time"
@@ -131,10 +132,19 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 		}
 		for _, node := range reply.Nodes {
 			if node.Node == "node-b" {
-				return node.MatchIndex != nil && *node.MatchIndex > 0
+				// The other node's build comes from its host report, not
+				// the consensus one (cluster upgrade status, lab 11-30).
+				return node.MatchIndex != nil && *node.MatchIndex > 0 && node.Version == buildinfo.Version()
 			}
 		}
 		return false
+	})
+	// The follower sees only itself and the leader, and still reports the
+	// majority as held while the leader's heartbeats arrive (lab 11-30: the
+	// web home tile said "problem" through a follower).
+	wait("follower majority verdict", func() bool {
+		reply, e := client.RaftStatus(ctx, bp, session)
+		return e == nil && reply.ObservedBy == "node-b" && reply.Local.Role == "follower" && reply.QuorumHeld && !reply.Stale && reply.RespondingVoters == 2
 	})
 	if e = a.Engine().Snapshot(ctx); e != nil {
 		t.Fatal("actual snapshot", e)

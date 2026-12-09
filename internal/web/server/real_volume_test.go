@@ -429,7 +429,12 @@ func TestRealServerVolumeFiles(t *testing.T) {
 		r, ok := roots.Root("node-0", "data")
 		return err == nil && ok && r.Attestation != nil
 	})
-	code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": filepath.Join(root, "uploads")})
+	if code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": "/etc"}); code != 422 || errCode(out) != "fixed-path-outside-root" {
+		t.Fatalf("outside the root: %d %v", code, out)
+	}
+	// The dialog's sub-path joins the root's path (qa4: a bare name was
+	// refused as an invalid request with no reason).
+	code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": "uploads"})
 	if state := opState(t, code, out); state != "applied" {
 		t.Fatalf("register: %s %d %v", state, code, out)
 	}

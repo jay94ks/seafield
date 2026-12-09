@@ -10,7 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/registryclient"
 
 	"github.com/distribution/reference"
@@ -26,7 +26,7 @@ import (
 //     authority (another tenant's only → denied); deleted/stopped/draining
 //     → UNAVAILABLE. The digest comes from the fake's built-in images
 //     (tag or digest not there → NOT_FOUND).
-//   - Kind external when imagesource.Lookup picks a source; deleted or
+//   - Kind external when images.LookupSource picks a source; deleted or
 //     disabled → SOURCE_REVOKED, no reader or draining → SOURCE_NOT_READY.
 //   - Trust is the tenant's set-trust rules; untrusted → UNTRUSTED and
 //     nothing below is "asked" (no network I/O, as in sfcd).
@@ -96,13 +96,13 @@ func (w *world) resolveImageReal(tenant, ref string, now int64) (control.ImageRe
 	default:
 		e := w.extReal()
 		e.settle(now)
-		var defs []imagesource.Definition
+		var defs []images.SourceDefinition
 		for _, k := range sortedKeys(e.rows) {
 			if x := e.rows[k]; x.spec.Tenant == tenant {
-				defs = append(defs, imagesource.Definition{Spec: imagesource.Own(x.spec), Deleted: x.deleted})
+				defs = append(defs, images.SourceDefinition{Spec: images.OwnSource(x.spec), Deleted: x.deleted})
 			}
 		}
-		d, err := imagesource.Lookup(defs, tenant, access.Image{Registry: authority, Repository: repository})
+		d, err := images.LookupSource(defs, tenant, access.Image{Registry: authority, Repository: repository})
 		if err != nil {
 			return control.ImageResolveResult{}, false
 		}

@@ -31,6 +31,20 @@ func ReplicaInstanceForKey(tenant, app, key string) (TaskInstance, error) {
 	return instance, nil
 }
 
+// followedServiceForKey is the declared service of a Task an ingress
+// listener follows: a replica instance, or a singleton Task (its id is the
+// service name).
+func followedServiceForKey(tenant, app, key string) (string, error) {
+	if instance, err := ReplicaInstanceForKey(tenant, app, key); err == nil {
+		return instance.Service, nil
+	}
+	id, err := ResourceIDFromKey("task", tenant, app, key)
+	if err != nil || !identifier(id) {
+		return "", ErrInputs
+	}
+	return id, nil
+}
+
 func (i TaskInstance) ResourceID() string {
 	if !identifier(i.Service) || !identifier(i.Node) || i.Ordinal > 128 {
 		return ""

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 )
@@ -117,13 +118,14 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 			wanted, exists := backendByID(desired, current.Spec.ID, current.Spec.Generation)
 			if known && exists && current.Spec.Draining && sameBackend(old, wanted) && !wanted.Draining {
 				i.mu.Unlock()
-				return ErrRoute // a drained generation cannot become a serving generation again
+				// A drained generation cannot become a serving generation again.
+				return fmt.Errorf("%w: %s backend %s generation %d drained and cannot serve again", ErrRoute, i.key, wanted.ID, wanted.Generation)
 			}
 		}
 	}
 	if desired.BindingRevision < i.record.Spec.BindingRevision || desired.BindingRevision == i.record.Spec.BindingRevision && membershipValue(desired) != membershipValue(i.record.Spec) {
 		i.mu.Unlock()
-		return ErrRoute
+		return fmt.Errorf("%w: %s binding revision %d changed backends without moving past the kept %d", ErrRoute, i.key, desired.BindingRevision, i.record.Spec.BindingRevision)
 	}
 	if i.record.Update == nil && membershipValue(desired) == membershipValue(i.record.Spec) {
 		i.mu.Unlock()
@@ -135,7 +137,7 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 	} else if membershipValue(r.Update.Target) != membershipValue(desired) {
 		if desired.BindingRevision <= r.Update.Target.BindingRevision {
 			i.mu.Unlock()
-			return ErrRoute
+			return fmt.Errorf("%w: %s binding revision %d changed backends without moving past the pending %d", ErrRoute, i.key, desired.BindingRevision, r.Update.Target.BindingRevision)
 		}
 		// Return any superseded added source, including a lost Acquire reply,
 		// before rebasing this derived view. The original pin ID is immutable;

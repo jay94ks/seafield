@@ -82,3 +82,63 @@ func TestSignFileVerifyFile(t *testing.T) {
 		t.Fatal("a changed SHA256SUMS verified")
 	}
 }
+
+func TestBinariesVerifyBinaries(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "release.key")
+	if err := keygen([]string{"-out", key}); err != nil {
+		t.Fatal(err)
+	}
+	pub := filepath.Join(dir, "release.pub")
+	build := filepath.Join(dir, "bin")
+	lib := filepath.Join(dir, "lib")
+	usr := filepath.Join(dir, "usr")
+	for _, d := range []string{build, lib, usr} {
+		if err := os.Mkdir(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(build, "sfcd"), "sfcd")
+	write(filepath.Join(build, "sfcli"), "sfcli")
+	write(filepath.Join(build, "runc"), "runc")
+	manifest := filepath.Join(dir, "sfc-binaries_v0.1.0_linux_amd64.json")
+	if err := binaries([]string{"-version", "v0.1.0", "-arch", "amd64", "-dir", build, "-out", manifest}); err != nil {
+		t.Fatal(err)
+	}
+	if err := signFile([]string{"-key", key, "-file", manifest}); err != nil {
+		t.Fatal(err)
+	}
+	// The installed layout: sfcli in bin, the rest in lib/sfc/bin.
+	write(filepath.Join(lib, "sfcd"), "sfcd")
+	write(filepath.Join(lib, "runc"), "runc")
+	write(filepath.Join(usr, "sfcli"), "sfcli")
+	dirs := lib + "," + usr
+	if err := verifyBinaries([]string{"-pub", pub, "-manifest", manifest, "-dir", dirs}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBinaries([]string{"-builtin", "-manifest", manifest, "-dir", dirs}); err == nil {
+		t.Fatal("a key sfcd does not build in verified")
+	}
+	write(filepath.Join(lib, "runc"), "other runc")
+	if err := verifyBinaries([]string{"-pub", pub, "-manifest", manifest, "-dir", dirs}); err == nil {
+		t.Fatal("a changed binary verified")
+	}
+	write(filepath.Join(lib, "runc"), "runc")
+	if err := os.Remove(filepath.Join(usr, "sfcli")); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBinaries([]string{"-pub", pub, "-manifest", manifest, "-dir", dirs}); err == nil {
+		t.Fatal("a missing binary verified")
+	}
+	b, _ := os.ReadFile(manifest)
+	write(manifest, string(b)+" ")
+	if err := verifyBinaries([]string{"-pub", pub, "-manifest", manifest, "-dir", dirs}); err == nil {
+		t.Fatal("a changed manifest verified")
+	}
+}

@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"net"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -35,31 +33,9 @@ func (d *clusterAppIngressDeps) Release(context.Context, ingress.BackendSpec, st
 	return nil
 }
 
-func freeListenerAddress(t *testing.T) string {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
-
-func clusterAppRouteRecord(t *testing.T, revision uint64, removed bool) control.ClusterAppRouteRecord {
-	d := deployment.IngressDeclaration{
-		Node:      "node-a",
-		Runtime:   deployment.IngressRuntime{MaxRequests: 8, MaxConnections: 32, MaxHeaderBytes: 16384, MaxBodyBytes: 1 << 20, BufferBytes: 512 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 2000, ResponseHeaderTimeoutMS: 5000, HealthIntervalMS: 1000},
-		Listeners: []deployment.ListenerDeclaration{{Address: freeListenerAddress(t)}},
-		Routes:    []deployment.IngressRouteDeclaration{{ID: "ui", Host: "sfc.example.com"}},
-	}
-	if err := deployment.ValidateClusterAppIngress(d); err != nil {
-		t.Fatal(err)
-	}
-	return control.ClusterAppRouteRecord{App: "web", Revision: revision, Removed: removed, Ingress: d}
-}
-
-// One record revision is one generation; an endpoint move only updates the
-// backend; a changed or removed record drains before anything new starts.
-func TestClusterAppRoutesServeTheirRecord(t *testing.T) {
+// A cluster app's backend pool stands on every ingress server (the tree
+// routes to it); the app's fixed address moving only updates the backend.
+func TestClusterAppPoolFollowsTheApp(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	deps := &clusterAppIngressDeps{}
@@ -70,66 +46,25 @@ func TestClusterAppRoutesServeTheirRecord(t *testing.T) {
 	defer m.Close()
 	r := &Runtime{ingress: m, owner: "owner"}
 	key := clusterAppIngressPrefix + "web"
-	pass := func(rec control.ClusterAppRouteRecord, on bool, backend *deployment.ClusterAppBackend, binding uint64) {
+	pass := func(backend *deployment.ClusterAppBackend, binding uint64) ingress.Observation {
 		t.Helper()
-		if err := r.reconcileClusterAppRoute(ctx, "web", rec, on, backend, binding); err != nil {
+		if err := r.reconcileClusterAppPool(ctx, "web", backend, binding); err != nil {
 			t.Fatal(err)
 		}
-	}
-	observe := func() ingress.Observation {
-		t.Helper()
 		o, err := m.Observe(key)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return o
 	}
-	untilGone := func(rec control.ClusterAppRouteRecord, on bool) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); !observe().Gone; time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("drain never ended")
-			}
-			pass(rec, on, nil, 1)
-		}
+	if o := pass(nil, 1); o.Generation != 1 || o.Draining || o.Gone || o.Error != "" {
+		t.Fatalf("no endpoint yet: %+v", o)
 	}
-
-	pass(control.ClusterAppRouteRecord{}, false, nil, 1)
-	if slices.Contains(m.Keys(), key) {
-		t.Fatal("no record started listeners")
-	}
-	first := clusterAppRouteRecord(t, 1, false)
-	pass(first, false, nil, 1) // another server's routes
-	if slices.Contains(m.Keys(), key) {
-		t.Fatal("another server's routes started here")
-	}
-	pass(first, true, nil, 1) // no endpoint yet: listeners stand, 502
-	if o := observe(); o.Generation != 1 || o.Draining || o.Gone {
-		t.Fatalf("first: %+v", o)
-	}
-	pass(first, true, &deployment.ClusterAppBackend{Node: "node-a", Address: netip.MustParseAddr("10.254.0.9")}, 2)
-	if o := observe(); o.Generation != 1 || o.Draining || len(deps.acquired) == 0 || slices.ContainsFunc(deps.acquired, func(a string) bool { return a != "10.254.0.9" }) {
+	if o := pass(&deployment.ClusterAppBackend{Node: "node-a", Address: netip.MustParseAddr("10.254.0.9")}, 2); o.Generation != 1 || o.Draining || !slices.Contains(deps.acquired, "10.254.0.9") {
 		t.Fatalf("endpoint is a backend update, not a new generation: %+v %v", o, deps.acquired)
 	}
-
-	second := clusterAppRouteRecord(t, 2, false)
-	pass(second, true, nil, 2)
-	if o := observe(); o.Generation != 1 || !o.Draining {
-		t.Fatalf("a changed record drains the old generation first: %+v", o)
-	}
-	untilGone(second, true)
-	pass(second, true, nil, 2)
-	if o := observe(); o.Generation != 2 || o.Draining || o.Gone {
-		t.Fatalf("second: %+v", o)
-	}
-
-	removed := second
-	removed.Revision, removed.Removed = 3, true
-	pass(removed, false, nil, 2)
-	untilGone(removed, false)
-	pass(removed, false, nil, 2)
-	if o := observe(); o.Generation != 2 || !o.Gone {
-		t.Fatalf("removed: %+v", o)
+	if o := pass(&deployment.ClusterAppBackend{Node: "node-b", Address: netip.MustParseAddr("10.254.0.9")}, 3); o.Generation != 1 || o.Draining || o.Revision != 3 {
+		t.Fatalf("moved app: %+v", o)
 	}
 }
 

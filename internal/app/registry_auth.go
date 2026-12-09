@@ -163,6 +163,16 @@ func registryGrantCurrent(p control.Policy, s state.State, run control.RegistryR
 		}
 		return nil
 	}
+	if compat := g.Subject.Compat; compat != nil {
+		// The credential changed or ended: log in again (401).
+		if _, _, err := catalog.CompatCredential(compat.User, compat.Credential, compat.Revision, "registry", now); err != nil {
+			return registry.ErrUnauthorized
+		}
+		if p.CompatRegistryAllowed(catalog, compat.User, compat.Credential, compat.Revision, run.Spec.Tenant, run.Spec.Node, permission.Action, now) != nil {
+			return registry.ErrForbidden
+		}
+		return nil
+	}
 	return registrySubjectPermission(p, catalog, g.Subject, run.Spec.Tenant, run.Spec.Node, permission, now)
 }
 
@@ -181,7 +191,7 @@ func (r *Runtime) registryAuthorization(run control.RegistryRunRef, store *regis
 			if err != nil {
 				return err
 			}
-			if (grant.Subject.Task != nil || grant.Subject.Build != nil) && grant.Issuer != run.Owner {
+			if (grant.Subject.Task != nil || grant.Subject.Build != nil || grant.Subject.Compat != nil) && grant.Issuer != run.Owner {
 				return registry.ErrUnauthorized
 			}
 			if err = registryGrantCurrent(p, current, run, grant, permission, time.Now().Unix()); err != nil {
@@ -192,13 +202,26 @@ func (r *Runtime) registryAuthorization(run control.RegistryRunRef, store *regis
 			}
 			return nil
 		},
+		Refresh: func(ctx context.Context, q registry.RefreshRequest) (registry.RefreshResponse, error) {
+			return r.compatRegistryRefresh(ctx, run, q)
+		},
+		Exchange: func(ctx context.Context, q registry.ExchangeRequest) (registry.RefreshResponse, error) {
+			return r.compatRegistryExchange(ctx, run, q)
+		},
 		Token: func(ctx context.Context, q registry.TokenRequest) (registry.TokenResponse, error) {
 			if r.registry.failed.Load() {
 				return registry.TokenResponse{}, registry.ErrUnavailable
 			}
 			now := time.Now().Unix()
 			grant, err := registry.ParseLogin(string(q.Secret), now)
-			if err != nil || q.Service != run.Spec.Authority {
+			if q.Service != run.Spec.Authority {
+				return registry.TokenResponse{}, registry.ErrUnauthorized
+			}
+			if err != nil {
+				// Not a cluster-issued login: a compat password, perhaps.
+				return r.compatRegistryToken(ctx, run, store, q)
+			}
+			if grant.Subject.Compat != nil {
 				return registry.TokenResponse{}, registry.ErrUnauthorized
 			}
 			repo, actions, err := registry.RequestedScope(q.Scope)

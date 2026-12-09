@@ -169,7 +169,7 @@ func TestCheckerObservationRejectsTaskAndProgramSubstitution(t *testing.T) {
 func TestTaskCheckerShortFreshnessRunsLast(t *testing.T) {
 	point, _, _ := checkerObservationFixture(t, checker.Prepared)
 	var states []appCheckerState
-	for i, name := range []string{"short", "compiled", "yaegi"} {
+	for i, name := range []string{"short", "first", "second"} {
 		d := point.Checkpoint.Definition
 		d.Request.Checker = name
 		d.Timing = checker.Timing{IntervalMS: 15000, TimeoutMS: 3000, FreshForMS: 18000, Retries: 1}
@@ -191,7 +191,7 @@ func TestTaskCheckerShortFreshnessRunsLast(t *testing.T) {
 func TestTaskCheckerFinitePassIncludesChecksBecomingDue(t *testing.T) {
 	point, _, _ := checkerObservationFixture(t, checker.Prepared)
 	var states []appCheckerState
-	for i, name := range []string{"compiled", "yaegi", "short"} {
+	for i, name := range []string{"first", "second", "short"} {
 		d := point.Checkpoint.Definition
 		d.Request.Checker = name
 		d.Timing = checker.Timing{IntervalMS: 15000, TimeoutMS: 3000, FreshForMS: 18000, Retries: 1}
@@ -205,7 +205,7 @@ func TestTaskCheckerFinitePassIncludesChecksBecomingDue(t *testing.T) {
 		states = append(states, appCheckerState{check: checker.ResolvedCheck{ID: name, Phase: contract.Liveness}, machine: m, point: checkerObservation{Checkpoint: m.Checkpoint()}})
 	}
 	// These successful durations fit each original request, but together exceed
-	// the short check's freshness. On the second pass Yaegi only becomes due
+	// the short check's freshness. On the second pass the second check only becomes due
 	// while the first check is running. Neither case needs a longer deadline.
 	for _, start := range []int64{100000, 118000} {
 		now := start

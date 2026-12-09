@@ -3,10 +3,8 @@
 package app
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"testing"
@@ -15,33 +13,6 @@ import (
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
-
-func TestPassProblemLogsChangeRepeatAndRecovery(t *testing.T) {
-	var out bytes.Buffer
-	prev, flags := log.Writer(), log.Flags()
-	log.SetOutput(&out)
-	log.SetFlags(0)
-	defer func() { log.SetOutput(prev); log.SetFlags(flags) }()
-
-	var p passProblem
-	start := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
-	cause := passStep("managed", reconcile.ErrPending)
-	p.observe(nil, start)
-	p.observe(cause, start)
-	p.observe(cause, start.Add(time.Minute))
-	p.observe(cause, start.Add(stillFailingEvery))
-	p.observe(cause, start.Add(stillFailingEvery+time.Minute))
-	p.observe(nil, start.Add(2*stillFailingEvery))
-	p.observe(nil, start.Add(3*stillFailingEvery))
-
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 3 ||
-		!strings.HasPrefix(lines[0], "WARN reconciliation failed, retrying: managed: ") ||
-		!strings.HasPrefix(lines[1], "WARN reconciliation still failing since 2026-11-27T00:00:00Z (10m0s): managed: ") ||
-		lines[2] != "INFO reconciliation recovered after 20m0s sub=engine" {
-		t.Fatalf("log lines:\n%s", out.String())
-	}
-}
 
 func TestPassStepKeepsCause(t *testing.T) {
 	if passStep("x", nil) != nil {
@@ -70,6 +41,20 @@ func TestFailedStepsNamesOnlySteps(t *testing.T) {
 	}
 	if peers, only := waitedPeers(errors.Join(passStep("managed", wait("vps1")), passStep("node-storage", errors.New("disk")))); only || !slices.Equal(peers, []string{"vps1"}) {
 		t.Fatal("own failure hidden behind a peer wait", peers, only)
+	}
+	// lab jay3 (2026-12-01): a TUN path the other side has not opened yet is a
+	// wait for that server, so the others are PEER_WAIT, not MODULE_PASS_FAILED.
+	tunWait := func(node string, e error) error {
+		return fmt.Errorf("managed TUN sources: %w", errors.Join(&tunnelPeerWait{peer: "5b0e7a1a", node: node, err: fmt.Errorf("%w: waiting for it to open the path", errTunnelPending)}, e))
+	}
+	if peers, only := waitedPeers(passStep("managed", tunWait("jay3", nil))); !only || !slices.Equal(peers, []string{"jay3"}) {
+		t.Fatal("TUN path wait", peers, only)
+	}
+	if _, only := waitedPeers(passStep("managed", tunWait("jay3", errors.New("own TUN")))); only {
+		t.Fatal("own failure hidden behind a TUN path wait")
+	}
+	if _, only := waitedPeers(passStep("managed", tunWait("", nil))); only {
+		t.Fatal("a wait for an unnamed peer cannot be reported as PEER_WAIT")
 	}
 	if peers, only := waitedPeers(nil); only || peers != nil {
 		t.Fatal("nil error waits", peers, only)

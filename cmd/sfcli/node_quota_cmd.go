@@ -47,13 +47,17 @@ func nodeQuotaShowCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			limits, err := nodeLimits(c, g, s)
 			if err != nil {
 				return err
 			}
 			v, ok := limits[node]
 			if !ok {
-				return fmt.Errorf("node %s has no node-wide limit; set one with: sfcli node quota set %s --cpu N --memory SIZE", node, node)
+				return fmt.Errorf("node %s has no node-wide limit; set one with: sfcli node quota set %s --cpu N --memory SIZE", shown, shown)
 			}
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows { return nodeLimitRows(v) })
 		},
@@ -126,6 +130,10 @@ func nodeQuotaSetCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			limits, err := nodeLimits(c, g, s)
 			if err != nil {
 				return err
@@ -182,18 +190,18 @@ func nodeQuotaSetCommand(g *globals) *cli.Command {
 				return err
 			}
 			if !first {
-				fmt.Fprintf(c.Err, "%s: cpu %s -> %s, memory %s -> %s, swap %s -> %s\n", node, cores(old.Capacity.CPU), cores(v.Capacity.CPU), cli.Size(old.Capacity.Memory-old.Swap), cli.Size(v.Capacity.Memory-v.Swap), cli.Size(old.Swap), cli.Size(v.Swap))
+				fmt.Fprintf(c.Err, "%s: cpu %s -> %s, memory %s -> %s, swap %s -> %s\n", shown, cores(old.Capacity.CPU), cores(v.Capacity.CPU), cli.Size(old.Capacity.Memory-old.Swap), cli.Size(v.Capacity.Memory-v.Swap), cli.Size(old.Swap), cli.Size(v.Swap))
 			} else {
-				fmt.Fprintf(c.Err, "%s: cpu %s, memory %s, swap %s, networks %d, consumers %d (new limit)\n", node, cores(v.Capacity.CPU), cli.Size(v.Capacity.Memory-v.Swap), cli.Size(v.Swap), v.Networks, v.MaxConsumers)
+				fmt.Fprintf(c.Err, "%s: cpu %s, memory %s, swap %s, networks %d, consumers %d (new limit)\n", shown, cores(v.Capacity.CPU), cli.Size(v.Capacity.Memory-v.Swap), cli.Size(v.Swap), v.Networks, v.MaxConsumers)
 			}
 			if err = g.Prompter(c).Confirm("Set the node-wide limit?"); err != nil {
 				return err
 			}
-			summary := fmt.Sprintf("node quota set %s --cpu %s --memory %s", node, cores(v.Capacity.CPU), cli.Size(v.Capacity.Memory))
+			summary := fmt.Sprintf("node quota set %s --cpu %s --memory %s", shown, cores(v.Capacity.CPU), cli.Size(v.Capacity.Memory))
 			if _, err = g.send(c, s, change{Summary: summary, ID: id.Get(), Action: "set-node-quota", Expected: rev, Payload: v}); err != nil {
 				return err
 			}
-			fmt.Fprintf(c.Out, "node-wide limit of %s set\n", node)
+			fmt.Fprintf(c.Out, "node-wide limit of %s set\n", shown)
 			return nil
 		}),
 	}

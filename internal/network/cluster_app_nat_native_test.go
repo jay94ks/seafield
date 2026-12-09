@@ -103,6 +103,33 @@ func TestClusterAppNATHandsTheClusterAddressToThePool(t *testing.T) {
 		if err := dial(); err != nil {
 			t.Error("own connection with a TUN:", err)
 		}
+		// The registry another server owns: the app's own connections to it
+		// leave the TUN with the cluster address as their source, and only
+		// those (one rule per service, on that TUN).
+		if got := chainRules(t, "postrouting"); len(got) != 0 {
+			t.Error("postrouting without services:", got)
+		}
+		f[0].To = []netip.AddrPort{netip.MustParseAddrPort("10.254.240.4:5443"), netip.MustParseAddrPort("10.254.240.5:5000")}
+		if err := SetClusterAppNAT(f); err != nil {
+			t.Error(err)
+		}
+		if got := chainRules(t, "postrouting"); len(got) != 2 || got[0] != "sfc-cluster-app-out:10.254.1.2>10.254.0.2>10.254.240.4:5443@mt0123456789ab" {
+			t.Error("postrouting:", got)
+		}
+		if present, same, err := clusterAppNATState(&nftables.Conn{}, f); err != nil || !present || !same {
+			t.Error("with services", present, same, err)
+		}
+		f[0].To = f[0].To[:1]
+		if present, same, err := clusterAppNATState(&nftables.Conn{}, f); err != nil || !present || same {
+			t.Error("a removed service still counts as the same table", present, same, err)
+		}
+		if err := SetClusterAppNAT(f); err != nil {
+			t.Error(err)
+		}
+		if got := chainRules(t, "postrouting"); len(got) != 1 {
+			t.Error("postrouting after removing a service:", got)
+		}
+		f[0].To = nil
 		if err := SetClusterAppNAT(nil); err != nil {
 			t.Error(err)
 		}
@@ -112,7 +139,10 @@ func TestClusterAppNATHandsTheClusterAddressToThePool(t *testing.T) {
 		if dial() == nil {
 			t.Error("reached the cluster address after the forward was removed")
 		}
-		for _, bad := range []ClusterAppForward{{Cluster: netip.MustParseAddr("10.30.0.2"), Pool: f[0].Pool}, {Cluster: f[0].Cluster, Pool: netip.MustParseAddr("10.254.240.9")}} {
+		for _, bad := range []ClusterAppForward{{Cluster: netip.MustParseAddr("10.30.0.2"), Pool: f[0].Pool}, {Cluster: f[0].Cluster, Pool: netip.MustParseAddr("10.254.240.9")},
+			{Cluster: f[0].Cluster, Pool: f[0].Pool, To: []netip.AddrPort{netip.MustParseAddrPort("10.254.240.4:5443")}},                       // no TUN
+			{Cluster: f[0].Cluster, Pool: f[0].Pool, In: "mt0123456789ab", To: []netip.AddrPort{netip.MustParseAddrPort("192.168.1.10:5443")}}, // not a server address
+			{Cluster: f[0].Cluster, Pool: f[0].Pool, In: "mt0123456789ab", To: []netip.AddrPort{netip.MustParseAddrPort("10.254.240.4:0")}}} {
 			if SetClusterAppNAT([]ClusterAppForward{bad}) == nil {
 				t.Error("accepted", bad)
 			}
@@ -206,6 +236,21 @@ func preroutingRules(t *testing.T) []string {
 		if m, ok := r.Exprs[0].(*expr.Meta); !ok || m.Key != expr.MetaKeyIIFNAME {
 			t.Error("prerouting rule does not match its input device first")
 		}
+		out = append(out, string(r.UserData))
+	}
+	return out
+}
+
+func chainRules(t *testing.T, chain string) []string {
+	c := &nftables.Conn{}
+	table := &nftables.Table{Name: clusterAppNATTable, Family: nftables.TableFamilyIPv4}
+	rules, err := c.GetRules(table, &nftables.Chain{Name: chain, Table: table})
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	var out []string
+	for _, r := range rules {
 		out = append(out, string(r.UserData))
 	}
 	return out

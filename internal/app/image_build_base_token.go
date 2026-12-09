@@ -5,12 +5,15 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/imagebuild"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -25,7 +28,16 @@ func (r *Runtime) currentImageBuildBaseToken(ctx context.Context, q control.Imag
 	return r.controlPolicy.CurrentImageBuildBaseToken(view.State, q, time.Now().Unix())
 }
 
-func (r *Runtime) imageBuildBaseTokenOwner(ctx context.Context, q control.ImageBuildBaseTokenRequest) (registryclient.PullToken, error) {
+// imageBuildBaseTokenOwner fetches a base image pull token on the source's
+// reader node. A refusal names its step in the log (the builder only sees
+// the Management code).
+func (r *Runtime) imageBuildBaseTokenOwner(ctx context.Context, q control.ImageBuildBaseTokenRequest) (_ registryclient.PullToken, failure error) {
+	step := "check the build's base read"
+	defer func() {
+		if failure != nil {
+			logsub.Warnf(logsub.Build, "build %s/%s base token for %s: %s: %v", q.Read.Query.Tenant, q.Read.Query.Job, q.Read.Target.Normalized, step, failure)
+		}
+	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
@@ -36,15 +48,22 @@ func (r *Runtime) imageBuildBaseTokenOwner(ctx context.Context, q control.ImageB
 	}
 	var client *registryclient.Access
 	if read.Target.External != nil {
+		step = "read the external source's work"
 		work, err := r.externalRegistryWork(ctx, *read.Target.External)
-		if err != nil || work.Inputs.ReadSet != read.Target.ExternalReadSet {
+		if err != nil {
+			return registryclient.PullToken{}, errors.Join(sfcp.ErrAdmission, err)
+		}
+		if work.Inputs.ReadSet != read.Target.ExternalReadSet {
+			step = "match the source's credential set"
 			return registryclient.PullToken{}, sfcp.ErrAdmission
 		}
+		step = "hold the external reader"
 		release, err := r.acquireExternalReader(work)
 		if err != nil {
 			return registryclient.PullToken{}, err
 		}
 		defer release()
+		step = "open the external source"
 		client, err = r.sourceRegistryClient(ctx, work)
 		if err != nil {
 			return registryclient.PullToken{}, registryclient.Sanitize(err)
@@ -60,6 +79,7 @@ func (r *Runtime) imageBuildBaseTokenOwner(ctx context.Context, q control.ImageB
 		}
 	}
 	defer client.Close()
+	step = "fetch the token from the source"
 	token, err := client.FetchPullTokenForImages(ctx, q.References(), q.Challenge)
 	if err != nil {
 		return registryclient.PullToken{}, registryclient.Sanitize(err)
@@ -122,20 +142,26 @@ func (r *Runtime) imageBuildBasePullToken(ctx context.Context, spec imagebuild.J
 	} else {
 		peer, known := r.Mesh.Peer(sfcp.Identity(read.Target.Owner))
 		if !known || !peer.Member {
-			return registryclient.PullToken{}, sfcp.ErrAdmission
+			return registryclient.PullToken{}, fmt.Errorf("the source's reader node is not a known member: %w", sfcp.ErrAdmission)
 		}
 		raw, _ := json.Marshal(q)
 		reply, cause := cluster.CallManagement(ctx, r.Mesh, r.Identity, spec.Cluster, peer, cluster.ManagementRequest{Method: "image-build-base-token-owner", Input: raw})
-		if cause != nil || reply.Code != "ok" {
-			return registryclient.PullToken{}, sfcp.ErrAdmission
+		if cause != nil {
+			return registryclient.PullToken{}, fmt.Errorf("reader node %s unreachable (%w); its sfcd log has the cause", peer.ID, sfcp.ErrAdmission)
+		}
+		if reply.Code != "ok" {
+			return registryclient.PullToken{}, fmt.Errorf("reader node %s refused (%s); its sfcd log (sub build) has the step: %w", peer.ID, reply.Code, sfcp.ErrAdmission)
 		}
 		token, err = schema.Decode[registryclient.PullToken](reply.Data)
 	}
-	if err != nil || !token.Valid() {
-		return registryclient.PullToken{}, sfcp.ErrAdmission
+	if err != nil {
+		return registryclient.PullToken{}, err
+	}
+	if !token.Valid() {
+		return registryclient.PullToken{}, fmt.Errorf("the reader gave an invalid token: %w", sfcp.ErrAdmission)
 	}
 	if _, err := r.currentImageBuildBaseToken(ctx, q); err != nil {
-		return registryclient.PullToken{}, sfcp.ErrAdmission
+		return registryclient.PullToken{}, fmt.Errorf("the build's base read changed while fetching: %w", sfcp.ErrAdmission)
 	}
 	remaining := int64(spec.CreatedAt+spec.Policy.Seconds) - token.IssuedAt
 	token.ExpiresIn = min(token.ExpiresIn, remaining)

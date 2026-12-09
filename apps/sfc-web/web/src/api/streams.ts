@@ -9,6 +9,7 @@
  */
 import { ApiError, apiEvents, q, enc } from './client';
 import type { ApiErrorBody } from './types';
+import { tr } from '../i18n';
 
 export type StreamKind = 'logs' | 'top' | 'stats';
 
@@ -208,7 +209,7 @@ async function* realSse(path: string, background: boolean, signal: AbortSignal):
     res = await fetch('/api/v1' + path, { headers, credentials: 'same-origin', signal, cache: 'no-store' });
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
-    throw new ApiError(0, { code: 'transport', message: '웹 서버에 연결하지 못했습니다.' });
+    throw new ApiError(0, { code: 'transport', message: tr('웹 서버에 연결하지 못했습니다.') });
   }
   if (!res.ok || !res.body) {
     let body: ApiErrorBody = { code: 'transport', message: `HTTP ${res.status}` };
@@ -244,21 +245,21 @@ export function streamEndText(code: string): string {
     case 'closed':
     case 'disconnected':
     case 'transport':
-      return '연결이 끊겼습니다.';
+      return tr('연결이 끊겼습니다.');
     case 'denied':
-      return '이 컨테이너를 볼 권한이 없습니다.';
+      return tr('이 컨테이너를 볼 권한이 없습니다.');
     case 'not-found':
-      return '컨테이너를 찾지 못했습니다. 다시 배치됐을 수 있습니다.';
+      return tr('컨테이너를 찾지 못했습니다. 다시 배치됐을 수 있습니다.');
     case 'session-expired':
-      return '로그인이 만료됐습니다.';
+      return tr('로그인이 만료됐습니다.');
     case 'unavailable':
-      return '웹 서버가 지금 응답하지 않습니다.';
+      return tr('웹 서버가 지금 응답하지 않습니다.');
     case 'invalid':
     case 'rejected':
     case 'bad-request':
-      return '웹 서버가 이 따라가기 요청을 받지 않았습니다.';
+      return tr('웹 서버가 이 따라가기 요청을 받지 않았습니다.');
     default:
-      return '스트림이 끝났습니다.';
+      return tr('스트림이 끝났습니다.');
   }
 }
 

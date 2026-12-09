@@ -1,4 +1,7 @@
 /build/
+# make build, make dist and make candidate outputs (publish/overlay/Makefile).
+/bin/
+/dist/
 /work/*
 !/work/go.mod
 /compile_commands.json
@@ -9,6 +12,10 @@ __pycache__/
 /sfcli
 /sfcd
 /sfc-web
+# `go build` inside a command directory leaves the binary there.
+/cmd/*/sfcli
+/cmd/*/sfcd
+/cmd/*/sfc-web
 
 # Old names: build outputs and installs left in checkouts made before the
 # Seafield rename (#691). Remove after every working copy is cleaned.

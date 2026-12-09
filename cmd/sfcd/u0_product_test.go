@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"io"
 	"net"
 	"os"
@@ -45,14 +46,7 @@ func TestU0DaemonProductUnixStartupShutdownAndForeignPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(admin.Private)
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	if err := probe.Close(); err != nil {
-		t.Fatal(err)
-	}
+	address := sfcptest.Port(t)
 	socket, file := filepath.Join(root, "management.sock"), filepath.Join(root, "node.yaml")
 	text := fmt.Sprintf("version: 1\nid: node\nlisten: '%s'\ndata: state\nsocket: '%s'\n", address, socket)
 	if err := os.WriteFile(file, []byte(text), 0600); err != nil {
@@ -63,11 +57,13 @@ func TestU0DaemonProductUnixStartupShutdownAndForeignPath(t *testing.T) {
 		t.Fatal("managed init", code)
 	}
 	var installed struct {
-		Cluster string `json:"cluster"`
-		NodeKey string `json:"node_key"`
+		Cluster  string `json:"cluster"`
+		Node     string `json:"node"`
+		NodeName string `json:"node_name"`
+		NodeKey  string `json:"node_key"`
 	}
-	if err := json.Unmarshal(initialized.Bytes(), &installed); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(initialized.Bytes(), &installed); err != nil || len(installed.Node) != 16 || installed.NodeName != "node" {
+		t.Fatal("init output", installed, err)
 	}
 	binary := filepath.Join(root, "sfcd")
 	build := exec.CommandContext(ctx, "go", "build", "-p", "2", "-o", binary, "./cmd/sfcd")
@@ -127,7 +123,7 @@ func TestU0DaemonProductUnixStartupShutdownAndForeignPath(t *testing.T) {
 		t.Fatal("daemon startup", ctx.Err(), diagnostic.String())
 	}
 	public, err := sfcp.Discover(ctx, "unix", socket)
-	if err != nil || hex.EncodeToString(public.Cluster[:]) != installed.Cluster || hex.EncodeToString(public.Key[:]) != installed.NodeKey || public.Node != "node" {
+	if err != nil || hex.EncodeToString(public.Cluster[:]) != installed.Cluster || hex.EncodeToString(public.Key[:]) != installed.NodeKey || public.Node != installed.Node {
 		t.Fatal("actual daemon Unix discovery", err)
 	}
 	if err := stop(); err != nil {

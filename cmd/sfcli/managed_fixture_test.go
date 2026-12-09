@@ -7,7 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -43,16 +44,16 @@ type managedNode struct {
 
 func newManagedNode(t *testing.T, ctx context.Context, root, nodeID string, admin *identity.Identity) *managedNode {
 	t.Helper()
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	if err = probe.Close(); err != nil {
-		t.Fatal(err)
-	}
+	return newNamedManagedNode(t, ctx, root, nodeID, "", admin)
+}
+
+// newNamedManagedNode is newManagedNode whose server id and name differ,
+// as on a real cluster (node-internal-id.md).
+func newNamedManagedNode(t *testing.T, ctx context.Context, root, nodeID, name string, admin *identity.Identity) *managedNode {
+	t.Helper()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
-	cfg.Node.ID, cfg.Node.Listen = nodeID, address
+	cfg.Node.ID, cfg.Node.Name, cfg.Node.Listen = nodeID, nodeid.Name(name), address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "state"), filepath.Join(root, "node-key")
 	initialized, err := app.Initialize(ctx, cfg, admin.Public, "init-"+nodeID)
 	if err != nil {

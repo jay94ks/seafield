@@ -14,13 +14,13 @@ import (
 // is a cluster app's, and then allow is the whole answer. Only the exact
 // container the cluster-app journal is creating or holds may join, with its
 // fixed pool address; the cluster address (10.254.0.2) reaches it through
-// the mydc_cluster_apps NAT and host route that reconcileWeb keeps, which a
+// the sfc_cluster_apps NAT and host route that reconcileWeb keeps, which a
 // join does not change.
 func (r *Runtime) clusterAppJoin(networkID, containerID, containerName string, labels map[string]string, addresses []netip.Prefix) (allow, handled bool) {
-	if r.clusterApps == nil {
+	if r.clusterApps.owner == nil {
 		handled, _ = (*clusterapp.Owner)(nil).Joining(containerName, labels, addresses)
 		return false, handled
 	}
-	handled, allow = r.clusterApps.Joining(containerName, labels, addresses)
+	handled, allow = r.clusterApps.owner.Joining(containerName, labels, addresses)
 	return allow, handled
 }

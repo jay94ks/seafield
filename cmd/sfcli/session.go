@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -33,6 +34,29 @@ type session struct {
 	Context string // context name, for the op list
 	tenant  string // default tenant of the context
 	closers []func()
+
+	// mu guards Stored while fresh renews it under a transfer's parallel
+	// requests.
+	mu sync.Mutex
+
+	// nodes is the name<->id table, read on first use (node_refs.go).
+	nodesMu sync.Mutex
+	nodes   *userauth.NodeTable
+}
+
+// fresh renews s's session when it expires within a minute and returns the
+// login to send next. A command that runs longer than its session (a
+// follow, a wait, a registry transfer) calls it before each request, so it
+// outlives a 5-minute CLI session as a run of short commands would. A
+// refused renewal keeps the session; it works until it expires, and the
+// next request then says so.
+func (s *session) fresh(ctx context.Context) userauth.Stored {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if next, err := s.Client.RenewNearExpiry(ctx, s.Target, s.Stored); err == nil {
+		s.Stored = next
+	}
+	return s.Stored
 }
 
 func (s *session) Close() {
@@ -168,6 +192,23 @@ func (g *globals) open(c *cli.Context) (*session, error) {
 		return nil, err
 	}
 	s.closers = append(s.closers, func() { s.Client.Mesh.Close() })
+	s.Client.SessionLifetime = userauth.CLISessionSeconds
+	renewStored(c.Ctx, g.timeout, &s.Client, s.Target, &s.Stored)
+	cli.ShowNode = s.showNode(g.timeout)
 	ok = true
 	return s, nil
+}
+
+// renewStored renews a password or token login used more than a minute
+// after it was issued (userauth.RenewStored), so a short CLI session lasts
+// while it is used. A refusal or a failure keeps the session as it is: it
+// still works until it expires, and then the command asks for a login.
+func renewStored(ctx context.Context, timeout time.Duration, client *userauth.Client, target sfcp.Peer, stored *userauth.Stored) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if next, err := client.RenewStored(ctx, target, *stored); err == nil {
+		tenant, targetTenant := stored.Tenant, stored.TargetTenant
+		*stored = next
+		stored.Tenant, stored.TargetTenant = tenant, targetTenant
+	}
 }

@@ -19,10 +19,27 @@
 | state | 뜻 | HTTP |
 |---|---|---|
 | `applied` | Result.Code 0 | 200 |
-| `failed` | 전달됐고 Result.Code ≠ 0 (`resultCode`: 1 CAS 실패, 2 Invalid, 3 요청 충돌, 4 Forbidden, 5 Expired, 6 LedgerFull) | 200 |
-| `rejected` | sfcd가 실행 전에 거부(`errorCode`: denied/invalid/unsupported/expired/ledger-full/not-session-issuer) 또는 보내기 전 로컬 실패 | 200 |
+| `failed` | 전달됐고 Result.Code ≠ 0 (`resultCode`: 1 CAS 실패(읽은 뒤 그사이 바뀜, 다시 읽고 보내면 된다), 2 Invalid, 3 요청 충돌, 4 Forbidden, 5 Expired, 6 LedgerFull, 51 NotMet(지금 상태에서 조건이 맞지 않음, 다시 보내도 같다. `resultReason`에 sfcd가 남긴 이유 문장이 온다)) | 200 |
+| `rejected` | sfcd가 실행 전에 거부(`errorCode`: denied/invalid/unsupported/expired/ledger-full/not-session-issuer) 또는 보내기 전 로컬 실패 . sfcd가 거부 이유를 주면 `refusal`에 그 코드가 온다(예: `FEATURE_UNAVAILABLE`: 이 변경이 쓰는 기능을 아직 모든 노드가 켜지 않음) | 200 |
 | `unknown` | 결과 불명(`errorCode`: unknown/not-leader/unavailable/closed/disconnected). 원 operation을 보존한다 | 202 |
 
+- `failed`의 `errorCode`는 sfcd 결과 이유 코드다(있을 때만, 예: `VOLUME_IN_USE`, `REGISTRY_PORT_IN_USE`). 화면은 코드로 문장을 만든다. 다음 두 이유는 웹 알림도 문장으로 쓴다.
+  - `TENANT_QUOTA_MISSING`(30): 네트워크 구성원의 노드에 그 테넌트가 쓸 한도가 없다. 자기 한도가 없는 테넌트는 노드 전체 한도를 함께 쓰므로(#1210), 노드 한도 화면에서 그 노드의 한도를 확인하게 이끈다.
+  - `NETWORK_LIMIT_REACHED`(31): 그 노드의 네트워크 수 한도(노드 전체 또는 테넌트)를 다 썼다. 한도를 늘리거나 쓰지 않는 네트워크를 지우게 이끈다.
+  - `PACKET_QUEUE_OVER_LIMIT`(32): 네트워크의 패킷 큐 설정이 구성원 노드의 노드 한도나 테넌트 한도보다 크다. 값을 줄이거나 한도를 늘리게 이끈다.
+  - `VOLUME_SIZE_REQUIRED`(33): 그 노드에 Volume 한도가 있어 크기 없는 Volume을 만들 수 없다. 크기 칸을 채우게 이끈다.
+  - `VOLUME_LIMIT_MISSING`(34): 그 노드에 Volume 한도(노드 전체)가 없다. 자기 한도가 없는 테넌트는 노드 전체 한도를 함께 쓴다. 노드 한도 화면으로 이끈다.
+  - `VOLUME_LIMIT_OWNER_CHANGED`(35): 한도를 정한 뒤 노드 키가 바뀌었다. 한도를 다시 정하게 이끈다.
+  - `SECRET_NAME_RESERVED`(36): 비밀값·그룹 이름이 예약돼 있다(`app`, `tenant`, `cluster`, `group`, `apps`, 앱 범위 ID 모양 `a<숫자>--…`). 다른 이름을 쓰게 이끈다(R3부터).
+  - `SECRET_APP_SCOPE`(37): 만들기·옮기기·폐기가 앱 범위를 넘는다. 앱 범위 비밀값은 그 앱 범위 안에만 두게 이끈다(R3부터).
+  - `USER_ENABLED`(38), `USER_ID_RETIRED`(39), `ACCOUNT_TOMBSTONES_FULL`(40): 계정 삭제(`delete-user`)는 잠긴 계정만 받는다. 지운 계정의 ID로는 새 계정을 만들 수 없다(다른 ID로 만든다). 클러스터가 지운 ID를 4096개 가지고 있어 더 지울 수 없다.
+  - `COMPAT_TOKENS_FULL`(46): 계정이 호환 토큰(`add-compat-token`)을 20개 가지고 있다. 쓰지 않는 토큰을 지우게 이끈다.
+  - `COMPAT_REFRESH_UNKNOWN`(47): pair 토큰 회전 보고(`rotate-compat-refresh`)의 refresh가 그 토큰의 지금 것도 이전 것도 아니다(다른 회전이 먼저 반영됐다). 쓰기는 없다. 사용자 op에는 나오지 않는다.
+  - `COMPAT_FEDERATION_FULL`(48): 계정이 외부 JWT 교환 규칙(`add-compat-federation`)을 16개 가지고 있다. 쓰지 않는 규칙을 지우게 이끈다.
+  - `REGISTRY_VOLUME_NOT_READY`(49): 레지스트리(`put-registry`)가 가리킨 Volume이 아직 만들어지는 중(Reserved·Creating)이다. 더 이상 '그사이 바뀜'(`RECORD_CHANGED`)으로 보이지 않는다. 상태가 Ready가 된 뒤 다시 만들게 이끈다. 이 코드는 X10 항목 없이 reducer가 돌려준다.
+  - `NODE_NAME_NOT_CLEANED`(50): VPS 서버 만들기(`create-vps-node`)가 제거된 노드의 이름을 썼는데, 그 노드의 기록을 노드 정리(`node cleanup`)가 아직 놓지 않았다. 정리를 먼저 하거나 다른 이름을 쓰게 이끈다. 정리가 끝난 이름은 초대와 같은 규칙으로 다시 쓸 수 있다.
+  - NotMet(51): 이유 코드 대신 `resultReason`에 영어 문장(200바이트 이하, 커밋된 상태만으로 정해짐)이 온다. 화면은 그 문장을 그대로 보여 준다. 정리되지 않은 이전 배포 위의 배포는 이 코드여도 `errorCode`가 `earlier-deployment-unsettled`, 볼륨 만들기 거절은 `VOLUME_CREATE_REFUSED`다.
+  - `VOLUME_CREATE_REFUSED`(웹이 붙임): 데이터 저장소 만들기·고정 등록이 sfcd에서 결과 1로 끝났다. '그사이 다른 사람이 바꿨습니다' 대신 한도·용량, 같은 이름, 앱이 쓰는 이름을 확인하게 이끈다. sfcd가 위 `VOLUME_SIZE_REQUIRED`·`VOLUME_LIMIT_MISSING`·`VOLUME_LIMIT_OWNER_CHANGED`(33–35)를 실어 보내면 그 코드와 문구를 쓴다(R2부터).
 - 같은 사용자가 같은 opId·같은 내용을 다시 보내면 **재전송하지 않고** 저장된 op를 돌려준다. 다른 내용이면 409 `op-conflict`.
 - `unknown`에는 새 opId 재제출 버튼을 두지 않는다. 아래 두 끝점만 쓴다.
 

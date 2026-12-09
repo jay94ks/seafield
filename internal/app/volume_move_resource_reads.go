@@ -12,13 +12,11 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
-	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
-	"github.com/moby/moby/client"
 )
 
 // Resource preflight observes only the owner-local boundary. Source rows come
@@ -112,20 +110,13 @@ func (r *Runtime) checkMoveResourceReads(ctx context.Context, v cluster.View, re
 			if r.ingress == nil || row.Ingress == nil || row.Ingress.Node != row.Node {
 				return sfcp.ErrAdmission
 			}
-			var current *ingress.Spec
+			// An ingress instance owns no socket (the gateways do), so
+			// there is nothing to bind ahead of the move.
 			if row.Source.Key != "" {
 				goal, exists := projection.Goals[row.Source.Key]
 				if !exists || goal.Goal.Owner != r.Identity.Public || goal.Ingress == nil {
 					return sfcp.ErrAdmission
 				}
-				current = goal.Ingress
-			}
-			var listeners []ingress.Listener
-			for n, l := range row.Ingress.Listeners {
-				listeners = append(listeners, ingress.Listener{ID: fmt.Sprintf("listener-%d", n+1), Address: l.Address, TLS: l.TLS, HTTP3: l.HTTP3})
-			}
-			if err := r.ingress.CheckListeners(ctx, row.Key, row.Source.Revision, row.Source.Generation, current, listeners); err != nil {
-				return err
 			}
 		default:
 			return deployment.ErrInputs
@@ -134,7 +125,7 @@ func (r *Runtime) checkMoveResourceReads(ctx context.Context, v cluster.View, re
 			if r.docker == nil {
 				return sfcp.ErrAdmission
 			}
-			if _, err := r.docker.API.Ping(ctx, client.PingOptions{}); err != nil {
+			if _, err := r.docker.Ping(ctx); err != nil {
 				return err
 			}
 			pinged = true

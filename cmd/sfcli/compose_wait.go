@@ -19,6 +19,12 @@ import (
 // Waiting observes the original operation. It never submits or resumes effects.
 func runComposeWait(ctx context.Context, o composeOptions, tenant string, c userauth.Client, target sfcp.Peer, stored userauth.Stored, out, diagnostic io.Writer) int {
 	return waitComposeOperation(ctx, o, tenant, func(ctx context.Context) (control.AppView, bool, error) {
+		// The wait can outlive the session (5 minutes for sfcli): renew it
+		// a minute before it expires, as the next command would. A refused
+		// renewal keeps the session; it works until it expires.
+		if next, err := c.RenewNearExpiry(ctx, target, stored); err == nil {
+			stored = next
+		}
 		return composeInventory(ctx, c, target, stored, tenant, o.project.value)
 	}, out, diagnostic)
 }
@@ -42,6 +48,8 @@ func waitComposeOperation(ctx context.Context, o composeOptions, tenant string, 
 		}
 	}
 	var last *control.AppView
+	var reason string
+	var exitedSince time.Time
 	finish := func(complete bool) int {
 		code := userOutput(out, diagnostic, struct {
 			Schema                            uint8
@@ -74,8 +82,9 @@ func waitComposeOperation(ctx context.Context, o composeOptions, tenant string, 
 			// a transient election or lost relayed query response, within the caller's
 			// unchanged finite deadline. Unknown here belongs to the AppPage read,
 			// never to a mutation result or an authorization decision.
-			// Authentication/authorization errors are terminal; never re-login or
-			// submit/resume the operation from this polling path.
+			// Authentication/authorization errors are terminal; never re-login
+			// after a refusal or submit/resume the operation from this polling
+			// path (the session is renewed ahead of its expiry in the observe).
 			if !pause() {
 				return finish(false)
 			}
@@ -108,11 +117,87 @@ func waitComposeOperation(ctx context.Context, o composeOptions, tenant string, 
 			if row.Operation.Status == "Succeeded" && row.Health == "Healthy" && row.ObservedAt > 0 && row.ObservationMaxAge == control.AppObservationMaxAge {
 				return finish(true)
 			}
+			// Say why it is not healthy yet, once per change, and stop early
+			// when a Task can never start or keeps exiting: waiting the whole
+			// deadline would only hide the cause. The operation is unchanged.
+			if text := composeHealthReason(row.HealthReason); text != reason {
+				reason = text
+				if text != "" {
+					fmt.Fprintf(diagnostic, "waiting: %s\n", text)
+				}
+			}
+			if r := row.HealthReason; r != nil {
+				switch {
+				case r.Code == deployment.HealthTaskFailed:
+					return failure(diagnostic, composeStuck(o, r), composeStuckExit)
+				case r.Code == deployment.HealthTaskExited:
+					if exitedSince.IsZero() {
+						exitedSince = time.Now()
+					} else if time.Since(exitedSince) >= composeExitedGrace {
+						return failure(diagnostic, composeStuck(o, r), composeStuckExit)
+					}
+				default:
+					exitedSince = time.Time{}
+				}
+			} else {
+				exitedSince = time.Time{}
+			}
 		}
 		if !pause() {
 			return finish(false)
 		}
 	}
+}
+
+// composeExitedGrace is how long a Task may keep exiting (TASK_EXITED)
+// before waiting stops; a restart policy can bring it back before then.
+var composeExitedGrace = 30 * time.Second
+
+// composeStuckExit is a known failure, not an unknown outcome (4): 'app
+// deploy' must not answer it with "not finished yet; op resume continues it".
+const composeStuckExit = 1
+
+func composeHealthReason(r *deployment.HealthReason) string {
+	if r == nil {
+		return ""
+	}
+	text := r.Code
+	if r.Name != "" {
+		text += " " + r.Name
+	}
+	if r.Node != "" {
+		text += " on " + r.Node
+	}
+	if r.Exit != nil {
+		text += fmt.Sprintf(" (exit %d)", *r.Exit)
+	}
+	if r.Failure != "" {
+		text += " (" + r.Failure + ")"
+	}
+	return text
+}
+
+func composeStuck(o composeOptions, r *deployment.HealthReason) error {
+	what := "a task"
+	if r.Name != "" {
+		what = "service " + r.Name
+	}
+	if r.Node != "" {
+		what += " on node " + r.Node
+	}
+	switch {
+	case r.Exit != nil:
+		what += fmt.Sprintf(" exited with code %d", *r.Exit)
+	case r.Failure != "":
+		what += " cannot start: " + r.Failure
+	default:
+		what += " is " + r.Code
+	}
+	name := r.Name
+	if name == "" {
+		name = "CONTAINER"
+	}
+	return fmt.Errorf("%s; stopped waiting (the deployment is unchanged). See 'sfcli app logs %s %s', fix app.yaml and deploy again, or 'sfcli app down %s'", what, o.project.value, name, o.project.value)
 }
 
 // A rolling replacement keeps this operation's execution while a wave

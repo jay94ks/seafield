@@ -103,3 +103,29 @@ func (s *Server) handleCreateClusterRegistryVolume(w http.ResponseWriter, r *htt
 		return sfc.ActionBeginVolumeCreate, q, 0, "registry/" + id + "/volume", nil
 	})
 }
+
+// DELETE /cluster/registries/{id}/volume {opId, expected?} → delete-volume
+// with the registry's Volume Scope, Expected = its revision (system
+// administrator). Delete the registry first: until it has closed (nothing
+// uses the Volume) sfcd refuses (the op ends in conflict). The screen asks
+// "전용 Volume도 지울까요?" when a registry is deleted and sends this after.
+func (s *Server) handleDeleteClusterRegistryVolume(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	var req struct {
+		OpID     string `json:"opId"`
+		Expected uint64 `json:"expected,omitempty"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	id := r.PathValue("id")
+	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
+		v, err := clusterRegistryVolume(ctx, c, id)
+		if err != nil {
+			return "", nil, 0, "", err
+		}
+		if v == nil {
+			return "", nil, 0, "", &httpErr{http.StatusNotFound, "not-found", "this registry has no Volume"}
+		}
+		return sfc.ActionDeleteVolume, v.Scope, expectedOr(req.Expected, v.Revision), "registry/" + id + "/volume", nil
+	})
+}

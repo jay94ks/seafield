@@ -87,7 +87,7 @@ function useHits(open: boolean) {
     }
     job(
       ingress({}, s).then((v) =>
-        v.tenants.flatMap((x) => x.hosts.map((h): Hit => ({ kind: '인그레스', label: h, sub: x.tenant, to: admin ? '/shared/ingress?view=route' : '/shared/ingress', tenant: admin ? undefined : x.tenant }))),
+        v.tenants.flatMap((x) => x.hosts.map((h): Hit => ({ kind: '인그레스', label: h, sub: x.tenant, to: '/shared/ingress', tenant: admin ? undefined : x.tenant }))),
       ),
     );
     if (admin) {

@@ -172,3 +172,34 @@ func TestStepImageDigests(t *testing.T) {
 		t.Fatal("unresolved", got)
 	}
 }
+
+// A container made from a tag keeps its digest: a later deploy that
+// resolved the tag elsewhere (the tag was pushed again) still matches the
+// running container's recipe, as long as it is the same repository (lab
+// 2026-11-30: a same-app.yaml redeploy after a re-push stuck in verifying).
+func TestRecipeKeepsTheDigestAContainerWasMadeFrom(t *testing.T) {
+	e := imageExecution(t, "ghcr.io/team/web:1")
+	e, err := e.ResolveImages(1, []ImageResolution{{Ref: "ghcr.io/team/web:1", Digest: webOther}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.TagAllows("ghcr.io/team/web:1", webDigest) {
+		t.Fatal("a new container must use this deploy's digest")
+	}
+	if !e.recipeImageAllowed("ghcr.io/team/web:1", webDigest) || !e.recipeImageAllowed("ghcr.io/team/web:1", webOther) {
+		t.Fatal("the running container of the same repository")
+	}
+	// The registry permit for that Task's restart uses the same rule (lab
+	// tagt: restart denied after v1 was pushed again).
+	if !e.TaskImageAllowed("ghcr.io/team/web:1", webDigest) || e.TaskImageAllowed("ghcr.io/team/web:1", "ghcr.io/team/api@sha256:"+strings.Repeat("a", 64)) {
+		t.Fatal("task image rule differs from the recipe rule")
+	}
+	for _, bad := range []string{"ghcr.io/team/api@sha256:" + strings.Repeat("a", 64), "ghcr.io/team/web:2", "ghcr.io/other/web@sha256:" + strings.Repeat("a", 64)} {
+		if e.recipeImageAllowed("ghcr.io/team/web:1", bad) {
+			t.Fatal("another repository or a tag", bad)
+		}
+	}
+	if e.recipeImageAllowed("ghcr.io/team/web@sha256:"+strings.Repeat("c", 64), webDigest) {
+		t.Fatal("a digest reference is no tag")
+	}
+}

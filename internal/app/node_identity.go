@@ -5,22 +5,22 @@ package app
 import (
 	"context"
 	"errors"
+
 	"github.com/jay94ks/seafield/internal/bootstrap"
+	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 )
 
 // IdentityRestart becomes readable only after the original shared activation
 // and durable local Root/key selection. The daemon closes its old transport and
 // opens that selector again; no caller can install a supplied replacement key.
 func (r *Runtime) IdentityRestart() <-chan struct{} { return r.identityRestart }
-func (r *Runtime) advanceIdentityRotation(ctx context.Context) error {
+func (r *Runtime) advanceIdentityRotation(ctx context.Context, view cluster.View, d membership.Directory) error {
 	if r.installation == nil || r.historicalOwner {
 		return nil
 	}
-	view, d, err := r.members(ctx, false)
-	if err != nil {
-		return err
-	}
+	var err error
 	for _, row := range d.Rotations {
 		if row.Node != r.installation.record.Root.Self.ID || row.Settled() {
 			continue

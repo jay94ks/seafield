@@ -8,7 +8,7 @@ import { useMobileTop } from '../mobile/top';
 import { ErrorBand } from '../components/states';
 import { Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useV1Path } from '../layout/Scope';
-import { buildText, nodeDevices, appPath, containerPath, node as fetchNode, nodeCordonPath, nodeDiagnosticsUrl, nodeDrainStatus, nodeIsolatePath, nodeRemovePlan, nodeRemovePath, nodeDisks, imagePrune, nodeImagePrunePath, nodeImagePrunePlan, nodeStorage, nodeTasks, opsList, tenantList } from '../api/endpoints';
+import { buildText, nodeDevices, appPath, containerPath, node as fetchNode, nodeCordonPath, nodeDiagnosticsUrl, nodeDrainStatus, nodeIsolatePath, nodeRemovePlan, nodeRemovePath, nodeDisks, imagePrune, nodeImagePrunePath, nodeImagePrunePlan, nodeStorage, nodeStorageSpace, nodeTasks, nodeFirewall, opsList, tenantList, type StorageProblemCode } from '../api/endpoints';
 import { API_MODE, ApiError, noEndpoint } from '../api/client';
 import { grantedOn, rootGrants } from '../api/rootGrants';
 import { useToast } from '../components/Toast';
@@ -17,8 +17,9 @@ import { DemoteDialog, DrainDialog, ForceRemoveDialog, RotateIdentityDialog } fr
 import { eulReul, iGa } from '../lib/josa';
 import type { NodeView, OpView, StorageRoot, TaskView } from '../api/types';
 import { CLUSTER_APP_REASON, CLUSTER_APP_STATE, ClusterAppAddress, ClusterAppImage, clusterAppNote } from '../components/clusterApps';
-import { Badge, Card, Field, HelpBox, KV, PageHeader, PhaseBadge, Tile, UsageBar, Hash, type Tone , cpuStealText, CPU_STEAL_TIP} from '../components/ui';
+import { Badge, Card, Field, HelpBox, KV, OpBadge, PageHeader, PhaseBadge, Tile, UsageBar, Hash, type Tone , cpuStealText, CPU_STEAL_TIP} from '../components/ui';
 import { Load } from '../components/states';
+import { LevelStrip } from '../components/LevelStrip';
 import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
 import { NodeShellTab, ShellBadges } from './NodeShell';
@@ -41,7 +42,9 @@ import { useSession, useTenantRole } from '../auth/session';
 import { Sheet } from '../mobile/Sheet';
 import { M_BADGE, opLine, opTitle } from './Operations';
 import { drainLive, ingressLive, opsLive, serverLive, serverMeasured } from '../lib/liveTopics';
+import { ImageNotes } from '../lib/imageFresh';
 import { tr } from '../i18n';
+import { NodeName, nodeName, typedNode } from '../lib/nodeNames';
 
 export function TaskTable({ tasks, showNode = false, showApp = true }: { tasks: TaskView[]; showNode?: boolean; showApp?: boolean }) {
   const session = useSession();
@@ -72,7 +75,7 @@ export function TaskTable({ tasks, showNode = false, showApp = true }: { tasks: 
               },
             ]
           : []),
-        ...(showNode ? [{ key: 'node', header: tr('노드'), value: (t: TaskView) => t.node, render: (t: TaskView) => t.node }] : []),
+        ...(showNode ? [{ key: 'node', header: tr('노드'), value: (t: TaskView) => t.node, render: (t: TaskView) => <NodeName id={t.node} /> }] : []),
         {
           key: 'state',
           header: tr('목표 / 실제'),
@@ -87,7 +90,12 @@ export function TaskTable({ tasks, showNode = false, showApp = true }: { tasks: 
         { key: 'health', header: tr('상태 검사'), value: (t) => t.health ?? '', render: (t) => (t.health === 'pass' ? tr('통과') : t.health === 'fail' ? <span style={{ color: 'var(--er)' }}>{tr('실패')}</span> : '—') },
         { key: 'restarts', header: tr('재시작'), value: (t) => t.restarts, render: (t) => tr('{restarts}회{p1}', { restarts: t.restarts, p1: t.exitCode !== undefined ? tr(' · 종료 코드 {exitCode}', { exitCode: t.exitCode }) : '' }) },
         { key: 'gen', header: tr('세대'), value: (t) => t.generation, render: (t) => t.generation },
-        { key: 'image', header: tr('이미지'), value: (t) => t.image, render: (t) => <code title={t.image}>{t.image.replace(/@sha256:(.{8}).*/, '@sha256:$1…')}</code> },
+        { key: 'image', header: tr('이미지'), value: (t) => t.image, render: (t) => (
+            <>
+              <code title={t.imageDigest ? `${t.image}\n${t.imageDigest}` : t.image}>{t.image.replace(/@sha256:(.{8}).*/, '@sha256:$1…')}</code>
+              <ImageNotes x={t} />
+            </>
+          ) },
         { key: 'obs', header: tr('마지막 보고'), value: (t) => t.observedAt, render: (t) => <span className="muted">{ago(t.observedAt)}</span> },
         { key: 'check', header: tr('마지막 검사'), value: (t) => t.lastCheck ?? '', render: (t) => <span className="muted small">{t.lastCheck ?? '—'}</span> },
         {
@@ -113,13 +121,13 @@ function downloadDiagnostics(node: string, toast: (s: string) => void) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  toast(tr('{node} 진단 묶음을 내려받습니다. 비밀값·개인키는 들어 있지 않습니다.', { node }));
+  toast(tr('{node} 진단 묶음을 내려받습니다. 비밀값·개인키는 들어 있지 않습니다.', { node: nodeName(node) }));
 }
 
 type LatestDrain = ReturnType<typeof useLatestDrain>;
 
 /**
- * 이 노드의 가장 최근 비우기. 노드 행의 drain.operation(데몬 #341)으로, 없으면 operation 없이 drain-status를 읽는다.
+ * 이 노드의 가장 최근 비우기. 노드 행의 drain.operation(데몬 #341)으로 drain-status를 읽는다. 노드 행에 비우기가 없으면 읽지 않는다.
  * 기록이 없으면(404) null이다. 비우는 중일 때만 노드 보고에 맞춰 다시 읽고, 기록이 없거나 끝났으면 다시 읽지 않는다
  * (노드 보고마다 404를 다시 받지 않게). 노드 행의 비우기가 바뀌거나 이 화면에서 비우기를 보내면 다시 읽는다.
  */
@@ -127,7 +135,8 @@ function useLatestDrain(node: string | undefined, operation: string | undefined,
   const [follow, setFollow] = useState(true);
   const q = usePoll(
     async (s) => {
-      if (!node) return null;
+      // 노드 행에 비우기가 없으면 기록도 없다(데몬 #341). 404를 되풀이해 받지 않게 묻지 않는다(검수 5회차 #5).
+      if (!node || !operation) return null;
       try {
         return await nodeDrainStatus(node, operation, s);
       } catch (e) {
@@ -178,10 +187,10 @@ function NodeActions({ node, drain: ds, onDone }: { node: NodeView; drain: Lates
     m.reset();
     onDone();
   };
-  const titles = { isolate: tr('{id} 격리', { id: node.id }), restore: tr('{id}{p1} 복귀할까요?', { id: node.id, p1: eulReul(node.id) }) };
+  const titles = { isolate: tr('{id} 격리', { id: nodeName(node.id) }), restore: tr('{id}{p1} 복귀할까요?', { id: nodeName(node.id), p1: eulReul(node.id) }) };
   const labels = { isolate: tr('격리'), restore: tr('복귀') };
   const body = {
-    isolate: tr('{id}{p1} 격리하면 새 작업을 받지 않습니다. 시스템 관리자의 복구 로그인과 조회, 이미 시작한 작업을 마치거나 다른 노드로 넘기는 일만 할 수 있습니다. 실행 중인 컨테이너는 정책에 따라 정리됩니다.', { id: node.id, p1: eulReul(node.id) }),
+    isolate: tr('{id}{p1} 격리하면 새 작업을 받지 않습니다. 시스템 관리자의 복구 로그인과 조회, 이미 시작한 작업을 마치거나 다른 노드로 넘기는 일만 할 수 있습니다. 실행 중인 컨테이너는 정책에 따라 정리됩니다.', { id: nodeName(node.id), p1: eulReul(node.id) }),
     restore: tr('격리를 풀고 새 배치를 다시 받습니다. 옮겨 간 컨테이너는 되돌아오지 않습니다(다음 배포·재배치 때 고루 놓임).'),
   };
   return (
@@ -257,9 +266,29 @@ function RemoveDialog({ node, onClose }: { node: NodeView; onClose: () => void }
   const send = () => sendOp(m, nodeRemovePath(node.id), rev ? { expected: rev } : {});
   const plan = usePoll((sig) => nodeRemovePlan(node.id, sig), [node.id]);
   const p = plan.data;
+  // 데이터가 없는 저장 경로(노드가 스스로 등록한 default 포함)는 여기서 바로 비운다.
+  // 비우면 노드가 닫힘을 알리고, 닫힌 경로는 제거를 막지 않는다.
+  const emptyRoots = (p?.storage ?? []).filter((x) => !x.draining && !x.closed && !x.retained && !(Array.isArray(x.volumes) ? x.volumes.length : Number(x.volumes ?? 0)));
+  const [draining, setDraining] = useState(false);
+  const [drainErr, setDrainErr] = useState<unknown>();
+  const drainEmpty = async () => {
+    setDraining(true);
+    setDrainErr(undefined);
+    try {
+      const { api, newOpId } = await import('../api/client');
+      for (const r of emptyRoots) {
+        await api.post(`/nodes/${encodeURIComponent(node.id)}/storage/${encodeURIComponent(r.id)}/drain`, { opId: newOpId(), expected: r.revision });
+      }
+    } catch (e) {
+      setDrainErr(e);
+    } finally {
+      setDraining(false);
+      plan.refresh();
+    }
+  };
   return (
     <Dialog
-      title={tr('{id}{p1} 클러스터에서 제거할까요?', { id: node.id, p1: eulReul(node.id) })}
+      title={tr('{id}{p1} 클러스터에서 제거할까요?', { id: nodeName(node.id), p1: eulReul(node.id) })}
       width={560}
       onClose={done ? () => navigate('/servers') : onClose}
       footer={
@@ -270,7 +299,7 @@ function RemoveDialog({ node, onClose }: { node: NodeView; onClose: () => void }
           <>
             <button type="button" className="btn" onClick={onClose}>
               {tr('취소')}</button>
-            <button type="button" className="btn danger solid" disabled={m.busy || typed !== node.id || (!!p && !p.removable)} onClick={() => void send()}>
+            <button type="button" className="btn danger solid" disabled={m.busy || !typedNode(typed, node.id) || (!!p && !p.removable)} onClick={() => void send()}>
               {m.busy ? tr('보내는 중…') : tr('제거')}
             </button>
           </>
@@ -296,6 +325,15 @@ function RemoveDialog({ node, onClose }: { node: NodeView; onClose: () => void }
               ? tr('이 노드의 {p0}를 먼저 비워야 합니다.', { p0: [p.tasks.length ? tr('컨테이너 {length}개', { length: p.tasks.length }) : '', p.storage.filter((x) => !x.closed).length ? tr('닫히지 않은 저장 경로 {length}개{p1}', { length: p.storage.filter((x) => !x.closed).length, p1: p.storage.some((x) => x.draining && !x.closed) ? tr('(비우는 중 포함)') : '' }) : ''].filter(Boolean).join(tr('와 ')) })
               : tr('이 노드에는 컨테이너와 저장 경로가 없습니다.')}
           </p>
+          {emptyRoots.length > 0 && (
+            <div className="note wa small">
+              {tr('데이터가 없는 저장 경로 {length}개({ids})가 열려 있습니다. 비우면 노드가 닫고, 그 뒤 제거할 수 있습니다.', { length: emptyRoots.length, ids: emptyRoots.map((x) => x.id).join(', ') })}{' '}
+              <button type="button" className="btn sm" disabled={draining || m.busy} onClick={() => void drainEmpty()}>
+                {draining ? tr('비우는 중…') : tr('빈 저장 경로 비우기')}
+              </button>
+            </div>
+          )}
+          {drainErr !== undefined && <MutationError error={drainErr} />}
           {!p.removable && (
             <div className="note er small">
               {tr('지금은 제거할 수 없습니다:')}<ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
@@ -310,7 +348,7 @@ function RemoveDialog({ node, onClose }: { node: NodeView; onClose: () => void }
           )}
         </>
       )}
-      <Field label={tr('확인하려면 {id} 을(를) 입력하세요', { id: node.id })}>
+      <Field label={tr('확인하려면 {id} 을(를) 입력하세요', { id: nodeName(node.id) })}>
         <input className="mono" value={typed} disabled={m.busy || done} onChange={(e) => setTyped(e.target.value.trim())} />
       </Field>
       {unchanged ? <div className="note small">{tr('이미 제거된 노드입니다.')}</div> : <MutationError error={m.error} />}
@@ -348,7 +386,7 @@ function CordonDialog({ node, on, onClose }: { node: NodeView; on: boolean; onCl
   const unchanged = m.error instanceof ApiError && m.error.code === 'unchanged';
   return (
     <Dialog
-      title={on ? tr('{id}에 새 배치 막기', { id: node.id }) : tr('{id}{p1} 새 배치를 다시 받게 할까요?', { id: node.id, p1: iGa(node.id) })}
+      title={on ? tr('{id}에 새 배치 막기', { id: nodeName(node.id) }) : tr('{id}{p1} 새 배치를 다시 받게 할까요?', { id: nodeName(node.id), p1: iGa(node.id) })}
       width={560}
       onClose={onClose}
       footer={
@@ -422,7 +460,7 @@ function PruneDialog({ node, onClose }: { node: string; onClose: () => void }) {
   };
   return (
     <Dialog
-      title={tr('{node} 이미지 캐시 정리', { node })}
+      title={tr('{node} 이미지 캐시 정리', { node: nodeName(node) })}
       width={720}
       onClose={onClose}
       footer={
@@ -596,10 +634,10 @@ function ShellOnlyDetail() {
       <PageHeader
         crumbs={
           <>
-            <Link to="/c/nodes">{tr('노드')}</Link> / {id}
+            <Link to="/c/nodes">{tr('노드')}</Link> / <NodeName id={id} />
           </>
         }
-        title={id}
+        title={nodeName(id)}
         after={<ShellBadges node={id} />}
         ids="UI-1A"
       />
@@ -618,6 +656,7 @@ function FullServerDetail() {
   const admin = !!useSession().user.systemAdmin;
   const v1 = useV1Path();
   const onShell = !phone && v1.startsWith(`${base}/shell`);
+  const onStorage = v1.startsWith(`${base}/storage`) || v1.startsWith(`${base}/disks`);
   const navigate = useNavigate();
   useMobileTop(
     phone
@@ -638,10 +677,10 @@ function FullServerDetail() {
       <PageHeader
         crumbs={
           <>
-            <Link to="/servers">{tr('노드')}</Link> / {id}
+            <Link to="/servers">{tr('노드')}</Link> / <NodeName id={id} />
           </>
         }
-        title={id}
+        title={nodeName(id)}
         after={
           n.data?.cordoned || onShell ? (
             <>
@@ -663,14 +702,24 @@ function FullServerDetail() {
         items={[
           { to: base, label: tr('개요') },
           { to: `${base}/containers`, label: tr('컨테이너') },
-          { to: `${base}/storage`, label: tr('저장 경로') },
-          ...(admin ? [{ to: `${base}/disks`, label: tr('디스크') }] : []),
-          { to: `${base}/gateway`, label: tr('게이트웨이') },
+          { to: `${base}/storage`, label: admin ? tr('디스크 · 저장 경로') : tr('저장 경로'), current: onStorage },
           { to: `${base}/engine`, label: tr('엔진') },
-          ...(admin ? [{ to: `${base}/firewall`, label: tr('방화벽 설정') }] : []),
-          ...(phone ? [{ to: `${base}/ops`, label: tr('작업') }] : [{ to: `${base}/shell`, label: tr('셸') }]),
+          ...(admin ? [{ to: `${base}/firewall`, label: tr('방화벽') }] : []),
+          ...(phone ? [] : [{ to: `${base}/shell`, label: tr('셸') }]),
+          { to: `${base}/ops`, label: tr('기록') },
         ]}
       />
+      {/* 캔버스 v2 ClusterNodeDetail: 저장 경로와 디스크를 한 탭으로. 안에서 둘을 고른다 */}
+      {onStorage && admin && (
+        <Tabs
+          sub
+          label={tr('디스크 · 저장 경로')}
+          items={[
+            { to: `${base}/storage`, label: tr('저장 경로') },
+            { to: `${base}/disks`, label: tr('디스크') },
+          ]}
+        />
+      )}
       {/* 제목 → 탭 → 내용 순서는 모든 화면이 같다. 요약 타일은 탭 아래 */}
       {n.data && !phone && <ServerTiles node={n.data} drain={drain} />}
       {/* 셸은 노드 읽기 권한과 따로다(노드 셸 권한만 있는 사람도 연다) */}
@@ -687,7 +736,7 @@ function FullServerDetail() {
             <Route path="engine" element={<EngineTab node={node} />} />
             {admin && <Route path="disks" element={<DiskTab id={id} />} />}
             {admin && <Route path="firewall" element={<FirewallTab node={id} />} />}
-            {phone && <Route path="ops" element={<MServerOps id={id} />} />}
+            <Route path="ops" element={phone ? <MServerOps id={id} /> : <NodeOps id={id} />} />
           </Routes>
         )}
       </Load>
@@ -807,7 +856,69 @@ function Overview({ node }: { node: NodeView }) {
       <Card title={tr('디스크')} actions={<Refresh q={disks} />}>
         <Load q={disks}>{(d) => <DisksTable disks={d} />}</Load>
       </Card>
+      {isAdmin && <Gateway id={node.id} summary />}
+      {isAdmin && (
+        <div className="grid-2">
+          <ClusterAppsSummary node={node} />
+          <FirewallSummary id={node.id} />
+        </div>
+      )}
     </>
+  );
+}
+
+/** 개요 › 클러스터 앱 (요약) (캔버스 v2 ClusterNodeDetail). 자세한 표는 컨테이너 탭과 노드 › 클러스터 앱 */
+function ClusterAppsSummary({ node }: { node: NodeView }) {
+  const apps = node.clusterApps ?? [];
+  return (
+    <Card title={tr('클러스터 앱 (요약)')}>
+      {apps.length === 0 ? (
+        <span className="small muted">{tr('이 노드에서 켠 클러스터 앱이 없습니다.')}</span>
+      ) : (
+        apps.map((a) => {
+          const [tone, label] = node.stale ? (['un', tr('확인 불가 (보고 늦음)')] as [Tone, string]) : (CLUSTER_APP_STATE[a.state] ?? (['un', a.state] as [Tone, string]));
+          return (
+            <span key={a.name} className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <b>{a.name}</b>
+              <Badge tone={tone}>{label}</Badge>
+              <ClusterAppAddress a={a} />
+            </span>
+          );
+        })
+      )}
+      <div className="else">
+        <span className="muted">{tr('켜는 노드는 node.yaml로 정하고 상태는 노드 › 클러스터 앱에서 봅니다')}</span>
+        <Link to="/c/nodes/cluster-apps">{tr('노드 › 클러스터 앱 →')}</Link>
+      </div>
+    </Card>
+  );
+}
+
+/** 개요 › 방화벽 (요약) (캔버스 v2 ClusterNodeDetail): 클러스터 단계와 이 노드 단계를 한 줄씩 */
+function FirewallSummary({ id }: { id: string }) {
+  const q = usePoll((s) => nodeFirewall(id, s), [id], DEFAULT_POLL_MS);
+  const fw = q.data?.firewall;
+  const pol = (p?: string) => (p === 'drop' ? tr('막기') : p === 'return' ? tr('원래 규칙으로 넘김') : p === 'inherit' ? tr('클러스터 값 따름') : '—');
+  return (
+    <Card title={tr('방화벽 (요약)')}>
+      <Load q={q} what={tr('방화벽을 불러오지 못했습니다')}>
+        {() =>
+          !fw?.managed ? (
+            <span className="small muted">{tr('이 노드는 방화벽 제어가 꺼져 있습니다(node.yaml). 켜면 클러스터 기본값과 이 노드 규칙이 걸립니다.')}</span>
+          ) : (
+            <LevelStrip
+              cells={[
+                { title: tr('클러스터'), text: tr('기본 정책 {p} · 필수 규칙 {n}', { p: pol(fw.cluster?.policy), n: (fw.cluster?.rules ?? []).filter((r) => r.required).length }) },
+                { title: tr('{node} · 여기', { node: nodeName(id) }), text: tr('기본 정책 {p} · 이 노드 규칙 {n} · 원래 규칙 {o}', { p: pol(fw.policy), n: fw.rules.length, o: fw.operator.length }), here: true },
+              ]}
+            />
+          )
+        }
+      </Load>
+      <span className="small muted">
+        {tr('방화벽 탭에서 이 노드 단계만 바꿉니다. 클러스터 단계는')} <Link to="/c/policy/firewall">{tr('정책 › 방화벽 기본값')}</Link>.
+      </span>
+    </Card>
   );
 }
 
@@ -928,6 +1039,29 @@ function DiskTab({ id }: { id: string }) {
   );
 }
 
+const STORAGE_PROBLEM: Record<StorageProblemCode, () => string> = {
+  'path-missing': () => tr('노드에 그 경로가 없습니다. 디렉터리를 만들거나 디스크가 마운트돼 있는지 확인하세요.'),
+  'not-directory': () => tr('그 경로는 디렉터리가 아니라 파일입니다.'),
+  symlink: () => tr('경로가 심볼릭 링크를 지납니다. 링크가 아닌 실제 경로로 다시 추가하세요.'),
+  'permission-denied': () => tr('sfcd가 그 경로를 읽거나 쓸 권한이 없습니다.'),
+  'unsupported-filesystem': () => tr('이 파일 시스템은 디렉터리를 안정되게 알아볼 수 없습니다. ext4 같은 파일 시스템에 두세요.'),
+  'identity-changed': () => tr('등록한 디렉터리가 아닙니다. 바뀌었거나 다른 디스크가 다시 마운트됐습니다.'),
+  'check-failed': () => tr('노드가 그 경로를 검사하지 못했습니다.'),
+};
+
+/** 노드 확인을 기다리는 줄에 노드가 그 경로를 쓰지 못한 이유를 붙인다. 이유는 노드 메모리에만 있어 노드가 다시 켜지면 다음 검사까지 비어 있다 */
+function RootProblem({ node, root }: { node: string; root: string }) {
+  const q = usePoll((s) => nodeStorageSpace(node, root, s), [node, root], 5_000);
+  const p = q.data?.problem;
+  if (!p) return <span className="small muted">{tr('오래 이 상태면 노드에 그 경로가 있는지, 마운트돼 있는지 확인하세요.')}</span>;
+  const text = STORAGE_PROBLEM[p.code as StorageProblemCode]?.();
+  return (
+    <span className="small" style={{ color: 'var(--er)' }}>
+      {text ?? tr('노드가 그 경로를 쓰지 못합니다 ({code}).', { code: p.code })} <span className="muted">{tr('{t} 검사', { t: fmtTime(new Date(p.at * 1000).toISOString()) })}</span>
+    </span>
+  );
+}
+
 function Storage({ id }: { id: string }) {
   const nav = useNavigate();
   const r = usePoll((s) => nodeStorage(id, s), [id], 0, serverLive(id));
@@ -936,6 +1070,10 @@ function Storage({ id }: { id: string }) {
   const [dlg, setDlg] = useState<{ kind: 'add' } | { kind: 'policy' | 'drain' | 'remove'; root: StorageRoot }>();
   const close = () => setDlg(undefined);
   const used = (x: StorageRoot) => disks.data?.find((d) => d.roots.includes(x.name));
+  // 비우기·노드 확인은 끝나도 알림이 안 올 수 있다. 기다리는 줄이 있는 동안만 5초마다 다시 읽는다(검수 5회차 #5).
+  const waiting = !!r.data?.items.some((x) => (x.draining && !x.closed) || x.attested === false);
+  const { setInterval: setRootPoll } = r;
+  useEffect(() => setRootPoll(waiting ? 5_000 : 0), [waiting, setRootPoll]);
   const state = (x: StorageRoot) =>
     x.closed ? <Badge tone="un">{tr('비움 · 등록 해제 가능')}</Badge> : x.draining ? <Badge tone="wa">{tr('비우기 중')}</Badge> : x.attested === false ? <Badge tone="wa">{tr('노드 확인 대기')}</Badge> : <Badge tone="ok">{tr('사용 중')}</Badge>;
   return (
@@ -979,7 +1117,14 @@ function Storage({ id }: { id: string }) {
                   value: (x) => used(x)?.used ?? 0,
                   render: (x) => {
                     const d = used(x);
-                    if (x.draining || x.closed || x.attested === false) return state(x);
+                    if (x.draining || x.closed || x.attested === false)
+                      return (
+                        <span className="col" style={{ gap: 2 }}>
+                          <span>{state(x)}</span>
+                          <span className="small muted">{capText(x.capacityBytes)}</span>
+                          {x.attested === false && !x.draining && !x.closed && <RootProblem node={id} root={x.name} />}
+                        </span>
+                      );
                     return (
                       <span className="col" style={{ gap: 2 }}>
                         <span>{d ? `${fmtBytes(d.used)} / ${fmtBytes(d.total)}` : '—'}</span>
@@ -1071,7 +1216,7 @@ function RootDialog({ node, root, taken, initialPath, onClose, onDone }: { node:
       : m.run(`/nodes/${encodeURIComponent(node)}/storage`, { id: rid, path: path.replace(/\/$/, ''), tenants: all ? [] : [...tenants].sort(), ...(all ? { allTenants: true } : {}), ...(capBytes ? { capacityBytes: capBytes } : {}) });
   return (
     <Dialog
-      title={root ? tr('{name} 허용 테넌트·용량 한도', { name: root.name }) : tr('저장 경로 추가 ({node})', { node })}
+      title={root ? tr('{name} 허용 테넌트·용량 한도', { name: root.name }) : tr('저장 경로 추가 ({node})', { node: nodeName(node) })}
       onClose={onClose}
       width={560}
       footer={
@@ -1170,7 +1315,8 @@ function RootStepDialog({ kind, root, onClose, onDone }: { kind: 'drain' | 'remo
 }
 
 /** 인그레스 게이트웨이 (캔버스 NodeDetail 'UI-5A') */
-function Gateway({ id }: { id: string }) {
+/** summary: 노드 상세 › 개요의 요약 카드(캔버스 v2: 게이트웨이 탭 대신 요약 + 인그레스 링크). 바꾸기는 인그레스에서 */
+function Gateway({ id, summary = false }: { id: string; summary?: boolean }) {
   const admin = !!useSession().user.systemAdmin;
   const q = usePoll((s) => ingress({ node: id }, s), [id], DEFAULT_POLL_MS, ingressLive());
   const [edit, setEdit] = useState<IngressNode>();
@@ -1187,10 +1333,16 @@ function Gateway({ id }: { id: string }) {
   );
   return (
     <Card
-      title={tr('인그레스 게이트웨이')}
+      title={summary ? tr('게이트웨이 (요약)') : tr('인그레스 게이트웨이')}
       actions={
-        <button type="button" className="btn" disabled={!admin || !x} title={admin ? undefined : tr('시스템 관리자만 바꿉니다')} onClick={() => x && setEdit(x)}>
-          {tr('게이트웨이 설정')}</button>
+        summary ? (
+          <Link className="btn sm" to={`/shared/ingress?view=node&pick=${encodeURIComponent(id)}`}>
+            {tr('인그레스 › 게이트웨이 →')}
+          </Link>
+        ) : (
+          <button type="button" className="btn" disabled={!admin || !x} title={admin ? undefined : tr('시스템 관리자만 바꿉니다')} onClick={() => x && setEdit(x)}>
+            {tr('게이트웨이 설정')}</button>
+        )
       }
     >
       {q.error !== undefined && ingressMissing(q.error) ? (
@@ -1338,6 +1490,11 @@ function MStorage({ id }: { id: string }) {
                         {x.closed ? <Badge tone="un">{tr('비움 · 등록 해제 가능')}</Badge> : x.draining ? <Badge tone="wa">{tr('비우기 중')}</Badge> : <Badge tone="wa">{tr('노드 확인 대기')}</Badge>}
                       </div>
                     )}
+                    {x.attested === false && !x.draining && !x.closed && (
+                      <div className="ln">
+                        <RootProblem node={id} root={x.name} />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1403,6 +1560,32 @@ function MGateway({ id }: { id: string }) {
 }
 
 /** 작업 탭: 작업 기록 카드 (UI-M1 ①)와 같은 모양, 이 노드를 대상으로 한 작업만 */
+/** 노드 상세 › 기록 (넓은 화면): 이 노드를 대상으로 내가 보낸 작업 */
+function NodeOps({ id }: { id: string }) {
+  const list = usePoll((s) => opsList(undefined, s), [], DEFAULT_POLL_MS, opsLive);
+  const hit = (o: OpView) => o.target === id || o.target.split(/[/ ·:]/).includes(id);
+  return (
+    <Card title={tr('이 노드 작업 기록')} actions={<Refresh q={list} />}>
+      <Load q={list} what={tr('작업 기록을 불러오지 못했습니다')}>
+        {(all) => (
+          <DataTable
+            rows={all.filter(hit)}
+            rowKey={(o) => o.id}
+            emptyTitle={tr('이 노드를 대상으로 내가 보낸 작업이 없습니다.')}
+            columns={[
+              { key: 'a', header: tr('작업'), value: (o) => opTitle(o), render: (o) => <span className="mono">{opTitle(o)}</span>, m: 'title' },
+              { key: 's', header: tr('상태'), value: (o) => o.state, render: (o) => <OpBadge state={o.state} rollout={o.rollout} /> },
+              { key: 't', header: tr('보낸 시각'), value: (o) => o.submittedAt ?? '', render: (o) => fmtTime(o.submittedAt) },
+              { key: 'go', header: '', render: (o) => <Link className="btn sm" to={`/system/ops?focus=${encodeURIComponent(o.id)}`}>{tr('보기')}</Link> },
+            ]}
+          />
+        )}
+      </Load>
+      <span className="small muted">{tr('전체 작업 기록은 기록 메뉴에서 봅니다.')}</span>
+    </Card>
+  );
+}
+
 function MServerOps({ id }: { id: string }) {
   const list = usePoll((s) => opsList(undefined, s), [], DEFAULT_POLL_MS, opsLive);
   const nav = useNavigate();

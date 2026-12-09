@@ -4,7 +4,7 @@
 // 계약: docs/reference/web-api.md "데이터 저장소 백업·복원·용량·삭제". 응답은 모두 {op}.
 import { useState } from 'react';
 import { ApiError } from '../api/client';
-import { backupLimitPath, backupLimits, volumeDetail, volumePath } from '../api/endpoints';
+import { backupLimitPath, backupLimits, backupStores, volumeDetail, volumePath } from '../api/endpoints';
 import type { DBackupLimit, DVolumeBackup as DBackup, DVolumeRestore } from '../api/dto';
 
 type DVolumeBackup = Omit<DBackup, 'createdAt'> & { createdAt: string };
@@ -16,20 +16,22 @@ import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { DEFAULT_POLL_MS, usePoll } from '../lib/usePoll';
 import { fmtBytes, fmtTime, middle } from '../lib/format';
 import { volumeDetailLive } from '../lib/liveTopics';
+import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
-export const NO_APP = '앱에 딸린 데이터 저장소만 백업할 수 있습니다.';
+export const NO_APP = tr('앱에 딸린 데이터 저장소만 백업할 수 있습니다.');
 
 const GiB = 1024 ** 3;
 const TiB = 1024 * GiB;
 
 const ERR: Record<string, string> = {
   'no-app': NO_APP,
-  ambiguous: '같은 이름의 데이터 저장소가 여러 앱에 있습니다. 새로 읽은 뒤 다시 하세요.',
-  'backup-not-ready': '완료된 백업만 복원할 수 있습니다.',
-  'restore-new-only': '새 데이터 저장소로만 복원할 수 있습니다.',
-  'restore-too-large': '복원에 필요한 공간이 1 TiB를 넘습니다.',
-  'capacity-grow-only': '용량은 늘리기만 할 수 있습니다.',
-  'not-found': '데이터 저장소가 없습니다. 이미 지워졌을 수 있습니다.',
+  ambiguous: tr('같은 이름의 데이터 저장소가 여러 앱에 있습니다. 새로 읽은 뒤 다시 하세요.'),
+  'backup-not-ready': tr('완료된 백업만 복원할 수 있습니다.'),
+  'restore-new-only': tr('새 데이터 저장소로만 복원할 수 있습니다.'),
+  'restore-too-large': tr('복원에 필요한 공간이 1 TiB를 넘습니다.'),
+  'capacity-grow-only': tr('용량은 늘리기만 할 수 있습니다.'),
+  'not-found': tr('데이터 저장소가 없습니다. 이미 지워졌을 수 있습니다.'),
 };
 export function volErr(e: unknown) {
   if (!(e instanceof ApiError) || !ERR[e.code]) return undefined;
@@ -40,18 +42,18 @@ const Err = ({ e }: { e: unknown }) => (e === undefined ? null : (volErr(e) ?? <
 const appOf = (v: VolumeView) => (v.app ? { app: v.app } : {});
 
 const BACKUP: Record<string, [string, Tone]> = {
-  Reserved: ['진행 중', 'pr'],
-  Ready: ['완료', 'ok'],
-  Failed: ['실패', 'er'],
-  Cancelling: ['취소 중', 'wa'],
-  Cancelled: ['취소됨', 'un'],
-  Deleting: ['지우는 중', 'wa'],
+  Reserved: [tr('진행 중'), 'pr'],
+  Ready: [tr('완료'), 'ok'],
+  Failed: [tr('실패'), 'er'],
+  Cancelling: [tr('취소 중'), 'wa'],
+  Cancelled: [tr('취소됨'), 'un'],
+  Deleting: [tr('지우는 중'), 'wa'],
 };
 const RESTORE: Record<string, [string, Tone]> = {
-  Reserved: ['복원 중', 'pr'],
-  Cancelling: ['취소 중', 'wa'],
-  Restored: ['완료', 'ok'],
-  Cancelled: ['취소됨', 'un'],
+  Reserved: [tr('복원 중'), 'pr'],
+  Cancelling: [tr('취소 중'), 'wa'],
+  Restored: [tr('완료'), 'ok'],
+  Cancelled: [tr('취소됨'), 'un'],
 };
 const phaseBadge = (map: Record<string, [string, Tone]>, p: string) => {
   const [label, tone] = map[p] ?? [p, 'un' as Tone];
@@ -74,19 +76,25 @@ export function BackupCard({ tenant, v, q, canDeploy, isAdmin, onChanged }: { te
   const ws = lq.data?.find((x) => x.scope === 'tenant');
   const server = lq.data?.find((x) => x.scope === 'node');
   // 백업·복원은 노드 전체 행과 테넌트 행이 모두 있어야 된다(sfcd)
-  const noLimit = lq.data && (!ws || !server) ? `${!ws ? '이 테넌트' : `노드 ${v.node}`}에 백업 한도가 정해지지 않아 백업할 수 없습니다. 시스템 관리자에게 한도를 요청하세요.` : undefined;
-  const full = ws && ws.used.count >= ws.count ? `테넌트 백업 한도(${ws.count}개)를 다 썼습니다. 오래된 백업을 지운 뒤 하세요.` : undefined;
+  const noLimit = lq.data && (!ws || !server) ? tr('{v}에 백업 한도가 정해지지 않아 백업할 수 없습니다. 시스템 관리자에게 한도를 요청하세요.', { v: !ws ? tr('이 테넌트') : tr('노드 {node}', { node: nodeName(v.node) }) }) : undefined;
+  const full = ws && ws.used.count >= ws.count ? tr('테넌트 백업 한도({count}개)를 다 썼습니다. 오래된 백업을 지운 뒤 하세요.', { count: ws.count }) : undefined;
   const rows = (q.data?.backups ?? []).filter((b) => b.phase !== 'Deleted').sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const reason = !canDeploy ? '테넌트 관리자 권한 필요' : !v.app ? NO_APP : (noLimit ?? full);
+  // 보관 위치: 이 테넌트가 쓸 수 있는 이 노드의 백업 저장소 (backup-stores?tenant). 못 읽으면 노드 기본으로 보낸다
+  const sq = usePoll((s) => (v.node ? backupStores(tenant, s) : Promise.resolve(undefined)), [tenant, v.node]);
+  const stores = (sq.data?.stores ?? []).filter((x) => x.node === v.node);
+  const [store, setStore] = useState('');
+  const chosen = stores.some((x) => x.name === store) ? store : (stores.find((x) => x.default)?.name ?? stores[0]?.name ?? 'default');
+  const noStore = sq.data && v.node && stores.length === 0 ? tr('이 테넌트가 쓸 수 있는 {node}의 백업 저장소가 없습니다. 시스템 관리자에게 요청하세요.', { node: nodeName(v.node) }) : undefined;
+  const reason = !canDeploy ? tr('테넌트 관리자 권한 필요') : !v.app ? NO_APP : (noLimit ?? full ?? noStore);
   const start = () => {
     // 끝난 작업 뒤의 새 백업은 새 opId로 보낸다(같은 opId는 같은 백업을 다시 돌려준다)
     if (m.op && m.op.state !== 'unknown') m.reset();
-    void m.run(`${volumePath(tenant, v.name)}/backups`, appOf(v)).then(() => (q.refresh(), onChanged()));
+    void m.run(`${volumePath(tenant, v.name)}/backups`, { ...appOf(v), ...(chosen !== 'default' ? { store: chosen } : {}) }).then(() => (q.refresh(), onChanged()));
   };
   return (
-    <Card title={`${v.name} · 백업`}>
+    <Card title={tr('{name} · 백업', { name: v.name })}>
       {rows.length === 0 ? (
-        <span className="small muted">{q.data ? '백업이 없습니다.' : '불러오는 중…'}</span>
+        <span className="small muted">{q.data ? tr('백업이 없습니다.') : tr('불러오는 중…')}</span>
       ) : (
         <div style={{ overflowX: 'auto' }}>
         <table className="tbl">
@@ -98,21 +106,25 @@ export function BackupCard({ tenant, v, q, canDeploy, isAdmin, onChanged }: { te
                   <div className="small muted">
                     {fmtTime(b.createdAt)}
                     {b.bytes > 0 && ` · ${fmtBytes(b.bytes)}`}
+                    {b.store && b.store !== 'default' && ` · ${b.store}`}
                   </div>
                 </td>
                 <td className="wrap">
                   {phaseBadge(BACKUP, b.phase)}
+                  {b.deletedBy === 'retention' && <div className="small muted">{tr('보존 개수를 넘어 지움')}</div>}
                   {b.failure && <div className="small muted">{b.failure}</div>}
                 </td>
                 <td style={{ textAlign: 'right' }}>
                   {b.phase === 'Reserved' && (
                     <button type="button" className="btn sm" disabled={!canDeploy} onClick={() => setCancel(b)}>
-                      취소
+                      
+                      {tr('취소')}
                     </button>
                   )}
                   {b.phase === 'Ready' && (
                     <button type="button" className="btn sm danger" disabled={!canDeploy} onClick={() => setDel(b)}>
-                      지우기
+                      
+                      {tr('지우기')}
                     </button>
                   )}
                 </td>
@@ -124,51 +136,67 @@ export function BackupCard({ tenant, v, q, canDeploy, isAdmin, onChanged }: { te
       )}
       {v.app && noLimit && <div className="note er">{noLimit}</div>}
       <div className="row between">
-        <span className="small muted" title={ws ? `테넌트 한도: ${ws.count}개 · ${fmtBytes(ws.bytes)} (사용 ${ws.used.count}개 · ${fmtBytes(ws.used.bytes)})` : undefined}>
+        <span className="small muted" title={ws ? tr('테넌트 한도: {count}개 · {fmtBytes} (사용 {count2}개 · {fmtBytes2})', { count: ws.count, fmtBytes: fmtBytes(ws.bytes), count2: ws.used.count, fmtBytes2: fmtBytes(ws.used.bytes) }) : undefined}>
           {ws ? (
             <>
-              보존 한도 {ws.count}개 · {fmtBytes(ws.bytes)}
-              <span> (사용 {ws.used.count}개)</span>
+              
+              {tr('보존 한도')} {ws.count}{tr('개 ·')} {fmtBytes(ws.bytes)}
+              <span>  {tr('(사용')} {ws.used.count}{tr('개)')}</span>
             </>
           ) : lq.data ? (
-            '보존 한도 없음'
+            tr('보존 한도 없음')
           ) : (
-            '보존 한도 …'
+            tr('보존 한도 …')
           )}
           {isAdmin && lq.data && (
             <>
               {' '}
               <button type="button" className="btn sm" onClick={() => setLimitEdit(true)}>
-                한도 바꾸기…
+                
+                {tr('한도 바꾸기…')}
               </button>
             </>
           )}
         </span>
-        <button type="button" className="btn primary" disabled={!!reason || m.busy} title={reason} onClick={start}>
-          지금 백업
-        </button>
+        <span className="row" style={{ gap: 8, alignItems: 'center' }}>
+          {stores.length > 1 && (
+            <label className="row small" style={{ gap: 6, alignItems: 'center' }}>
+              {tr('보관 위치')}
+              <select value={chosen} onChange={(e) => setStore(e.target.value)} disabled={m.busy}>
+                {stores.map((x) => (
+                  <option key={x.name} value={x.name}>
+                    {x.default ? tr('{name} (노드 기본)', { name: x.name }) : x.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button type="button" className="btn primary" disabled={!!reason || m.busy} title={reason} onClick={start}>
+            {tr('지금 백업')}
+          </button>
+        </span>
       </div>
       {limitEdit && v.node && <BackupLimitDialog tenant={tenant} node={v.node} rows={lq.data ?? []} onClose={() => setLimitEdit(false)} onDone={() => void lq.refresh()} />}
       <Err e={m.error} />
       {m.op && <OpPanel op={m.op} onChange={(o: OpView) => (m.setOp(o), void q.refresh())} />}
       {cancel && (
         <OpConfirm
-          title={`${cancel.id}를 취소할까요?`}
+          title={tr('{id}를 취소할까요?', { id: cancel.id })}
           danger
-          action="백업 취소"
+          action={tr('백업 취소')}
           path={`${volumePath(tenant, v.name)}/backups/${encodeURIComponent(cancel.id)}/cancel`}
           body={appOf(v)}
           onClose={() => setCancel(undefined)}
           onDone={() => void q.refresh()}
         >
-          <p>지금까지 복사한 부분을 지웁니다. 다른 백업에는 영향이 없습니다.</p>
+          <p>{tr('지금까지 복사한 부분을 지웁니다. 다른 백업에는 영향이 없습니다.')}</p>
         </OpConfirm>
       )}
       {del && (
         <OpConfirm
-          title={`${del.id}를 지울까요?`}
+          title={tr('{id}를 지울까요?', { id: del.id })}
           danger
-          action="백업 지우기"
+          action={tr('백업 지우기')}
           method="DELETE"
           path={`${volumePath(tenant, v.name)}/backups/${encodeURIComponent(del.id)}`}
           body={appOf(v)}
@@ -176,7 +204,8 @@ export function BackupCard({ tenant, v, q, canDeploy, isAdmin, onChanged }: { te
           onDone={() => void q.refresh()}
         >
           <p>
-            백업 {del.id}({fmtBytes(del.bytes)})를 지웁니다. 되돌릴 수 없습니다. 이 백업에서 진행 중인 복원이 있으면 지울 수 없습니다.
+            
+            {tr('백업')} {del.id}({fmtBytes(del.bytes)}{tr(')를 지웁니다. 되돌릴 수 없습니다. 이 백업에서 진행 중인 복원이 있으면 지울 수 없습니다.')}
           </p>
         </OpConfirm>
       )}
@@ -193,12 +222,12 @@ export function RestoreCard({ tenant, v, q, canDeploy, taken, onChanged }: { ten
   const [cancel, setCancel] = useState<DVolumeRestore>();
   const b = ready.find((x) => x.id === pick) ?? ready[0];
   const restores = (q.data?.restores ?? []).filter((r) => r.phase !== 'Cancelled');
-  const nameErr = !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) ? "소문자·숫자·'-'로 씁니다." : taken.includes(name) ? '이미 있는 이름입니다.' : undefined;
+  const nameErr = !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) ? tr('소문자·숫자·\'-\'로 씁니다.') : taken.includes(name) ? tr('이미 있는 이름입니다.') : undefined;
   return (
-    <Card title="복원">
-      <Field label="백업">
+    <Card title={tr('복원')}>
+      <Field label={tr('백업')}>
         <select value={b?.id ?? ''} onChange={(e) => setPick(e.target.value)} disabled={ready.length === 0}>
-          {ready.length === 0 && <option value="">완료된 백업이 없습니다</option>}
+          {ready.length === 0 && <option value="">{tr('완료된 백업이 없습니다')}</option>}
           {ready.map((x) => (
             <option key={x.id} value={x.id}>
               {x.id} · {fmtTime(x.createdAt)}
@@ -206,12 +235,13 @@ export function RestoreCard({ tenant, v, q, canDeploy, taken, onChanged }: { ten
           ))}
         </select>
       </Field>
-      <Field label="대상" hint="새 데이터 저장소로만 복원합니다. 백업이 있는 노드에 만들어집니다." error={nameErr}>
-        <input className="mono" aria-label="새 데이터 저장소 이름" value={name} onChange={(e) => setName(e.target.value.trim())} />
+      <Field label={tr('대상')} hint={tr('새 데이터 저장소로만 복원합니다. 백업이 있는 노드에 만들어집니다.')} error={nameErr}>
+        <input className="mono" aria-label={tr('새 데이터 저장소 이름')} value={name} onChange={(e) => setName(e.target.value.trim())} />
       </Field>
       <div className="row" style={{ justifyContent: 'flex-end' }}>
-        <button type="button" className="btn primary" disabled={!b || !!nameErr || !canDeploy} title={canDeploy ? undefined : '테넌트 관리자 권한 필요'} onClick={() => setPlan(b)}>
-          복원 계획
+        <button type="button" className="btn primary" disabled={!b || !!nameErr || !canDeploy} title={canDeploy ? undefined : tr('테넌트 관리자 권한 필요')} onClick={() => setPlan(b)}>
+          
+          {tr('복원 계획')}
         </button>
       </div>
       {restores.length > 0 && (
@@ -220,14 +250,15 @@ export function RestoreCard({ tenant, v, q, canDeploy, taken, onChanged }: { ten
           <tbody>
             {restores.map((r) => (
               <tr key={r.id}>
-                <td className="small" title={`${r.id} · 백업 ${r.backup}`}>
+                <td className="small" title={tr('{id} · 백업 {backup}', { id: r.id, backup: r.backup })}>
                   → <span className="mono">{r.target}</span>
                 </td>
                 <td>{phaseBadge(RESTORE, r.phase)}</td>
                 <td style={{ textAlign: 'right' }}>
                   {r.phase === 'Reserved' && (
                     <button type="button" className="btn sm" disabled={!canDeploy} onClick={() => setCancel(r)}>
-                      취소
+                      
+                      {tr('취소')}
                     </button>
                   )}
                 </td>
@@ -240,15 +271,15 @@ export function RestoreCard({ tenant, v, q, canDeploy, taken, onChanged }: { ten
       {plan && <RestorePlanDialog tenant={tenant} v={v} b={plan} target={name} onClose={() => setPlan(undefined)} onDone={() => (void q.refresh(), onChanged())} />}
       {cancel && (
         <OpConfirm
-          title={`${cancel.id} 복원을 취소할까요?`}
+          title={tr('{id} 복원을 취소할까요?', { id: cancel.id })}
           danger
-          action="복원 취소"
+          action={tr('복원 취소')}
           path={`${volumePath(tenant, v.name)}/restores/${encodeURIComponent(cancel.id)}/cancel`}
           body={appOf(v)}
           onClose={() => setCancel(undefined)}
           onDone={() => void q.refresh()}
         >
-          <p>복원을 멈추고 새 데이터 저장소 {cancel.target}에 쓴 부분을 지웁니다. 백업은 그대로 남습니다.</p>
+          <p>{tr('복원을 멈추고 새 데이터 저장소')} {cancel.target}{tr('에 쓴 부분을 지웁니다. 백업은 그대로 남습니다.')}</p>
         </OpConfirm>
       )}
     </Card>
@@ -261,36 +292,40 @@ function RestorePlanDialog({ tenant, v, b, target, onClose, onDone }: { tenant: 
   const [body] = useState(() => ({ ...appOf(v), backup: b.id, target: { name: target, ...appOf(v) } }));
   return (
     <Dialog
-      title={`${b.id} 복원 계획`}
+      title={tr('{id} 복원 계획', { id: b.id })}
       onClose={onClose}
       footer={
         m.op ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn primary" disabled={m.busy} onClick={() => void m.run(`${volumePath(tenant, v.name)}/restore`, body).then((o) => o?.state === 'applied' && onDone())}>
-              복원 시작
+              
+              {tr('복원 시작')}
             </button>
           </>
         )
       }
     >
       <dl className="kv">
-        <dt>대상</dt>
+        <dt>{tr('대상')}</dt>
         <dd>
-          새 데이터 저장소 <span className="mono">{target}</span>
+          
+          {tr('새 데이터 저장소')} <span className="mono">{target}</span>
         </dd>
-        <dt>크기</dt>
+        <dt>{tr('크기')}</dt>
         <dd>{b.bytes > 0 ? fmtBytes(b.bytes) : '—'}</dd>
-        <dt>노드</dt>
-        <dd>{b.node}</dd>
+        <dt>{tr('노드')}</dt>
+        <dd><NodeName id={b.node} /></dd>
       </dl>
-      <p className="small muted">기존 {v.name}에는 복원할 수 없습니다. 새 데이터 저장소로만 복원하며, 백업이 있는 노드에 만들어집니다.</p>
+      <p className="small muted">{tr('기존')} {v.name}{tr('에는 복원할 수 없습니다. 새 데이터 저장소로만 복원하며, 백업이 있는 노드에 만들어집니다.')}</p>
       <Err e={m.error} />
       {m.op && <OpPanel op={m.op} onChange={(o: OpView) => (m.setOp(o), o.state === 'applied' && onDone())} />}
     </Dialog>
@@ -304,7 +339,7 @@ export function CapacityDialog({ tenant, v, onClose, onDone }: { tenant: string;
   const [sent, setSent] = useState<number>();
   const m = useMutation();
   const bytes = Math.round(Number(gib) * GiB);
-  const bad = !(Number(gib) > 0) ? '용량을 GiB로 넣으세요.' : bytes <= now ? `지금(${fmtBytes(now)})보다 커야 합니다.` : bytes > TiB ? '1 TiB까지입니다.' : undefined;
+  const bad = !(Number(gib) > 0) ? tr('용량을 GiB로 넣으세요.') : bytes <= now ? tr('지금({fmtBytes})보다 커야 합니다.', { fmtBytes: fmtBytes(now) }) : bytes > TiB ? tr('1 TiB까지입니다.') : undefined;
   const go = () => {
     const b = sent ?? bytes;
     setSent(b);
@@ -312,30 +347,34 @@ export function CapacityDialog({ tenant, v, onClose, onDone }: { tenant: string;
   };
   return (
     <Dialog
-      title={`${v.name} 용량 늘리기`}
+      title={tr('{name} 용량 늘리기', { name: v.name })}
       onClose={onClose}
       footer={
         m.op ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn primary" disabled={(!!bad && sent === undefined) || m.busy} onClick={go}>
-              늘리기
+              
+              {tr('늘리기')}
             </button>
           </>
         )
       }
     >
       <p>
-        지금 용량 {now ? fmtBytes(now) : '없음'}
-        {v.usedBytes !== undefined && ` · 사용 ${fmtBytes(v.usedBytes)}`}
+        
+        {tr('지금 용량')} {now ? fmtBytes(now) : tr('없음')}
+        {v.usedBytes !== undefined && tr(' · 사용 {fmtBytes}', { fmtBytes: fmtBytes(v.usedBytes) })}
       </p>
-      <Field label="새 용량 (GiB)" error={sent === undefined ? bad : undefined} hint="늘리기만 됩니다. 줄일 수 없습니다.">
+      <Field label={tr('새 용량 (GiB)')} error={sent === undefined ? bad : undefined} hint={tr('늘리기만 됩니다. 줄일 수 없습니다.')}>
         <input inputMode="decimal" value={gib} onChange={(e) => setGib(e.target.value)} disabled={sent !== undefined} />
       </Field>
       <Err e={m.error} />
@@ -349,9 +388,9 @@ export function DeleteVolumeDialog({ tenant, v, onClose, onDone }: { tenant: str
   const fixed = v.kind === 'fixed';
   return (
     <OpConfirm
-      title={fixed ? `${v.name} 등록을 해제할까요?` : `${v.name}를 삭제할까요?`}
+      title={fixed ? tr('{name} 등록을 해제할까요?', { name: v.name }) : tr('{name}를 삭제할까요?', { name: v.name })}
       danger
-      action={fixed ? '등록 해제' : '삭제'}
+      action={fixed ? tr('등록 해제') : tr('삭제')}
       method="DELETE"
       path={volumePath(tenant, v.name)}
       body={appOf(v)}
@@ -361,13 +400,14 @@ export function DeleteVolumeDialog({ tenant, v, onClose, onDone }: { tenant: str
     >
       {fixed ? (
         <p>
-          등록만 해제합니다. 노드 {v.node}
-          {v.storage ? ` · ${v.storage}` : ''}의 데이터는 그대로 남습니다.
+          
+          {tr('등록만 해제합니다. 노드')} <NodeName id={v.node} />
+          {v.storage ? ` · ${v.storage}` : ''}{tr('의 데이터는 그대로 남습니다.')}
         </p>
       ) : (
-        <p>{v.usedBytes !== undefined ? `${fmtBytes(v.usedBytes)} 데이터를 지웁니다.` : '데이터를 지웁니다.'} 되돌릴 수 없습니다.</p>
+        <p>{v.usedBytes !== undefined ? tr('{fmtBytes} 데이터를 지웁니다.', { fmtBytes: fmtBytes(v.usedBytes) }) : tr('데이터를 지웁니다.')}  {tr('되돌릴 수 없습니다.')}</p>
       )}
-      {v.consumers > 0 && <div className="note wa">쓰는 컨테이너가 {v.consumers}개 있어 지금은 지울 수 없습니다. 먼저 앱에서 떼세요.</div>}
+      {v.consumers > 0 && <div className="note wa">{tr('쓰는 컨테이너가')} {v.consumers}{tr('개 있어 지금은 지울 수 없습니다. 먼저 앱에서 떼세요.')}</div>}
     </OpConfirm>
   );
 }
@@ -385,12 +425,14 @@ function OpConfirm({ title, action, danger, path, body, method = 'POST', confirm
       footer={
         m.op ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className={danger ? 'btn danger solid' : 'btn primary'} disabled={m.busy || (!!confirmName && typed !== confirmName)} onClick={() => void m.run(path, body, method).then((o) => o?.state === 'applied' && onDone())}>
               {action}
@@ -401,7 +443,7 @@ function OpConfirm({ title, action, danger, path, body, method = 'POST', confirm
     >
       {children}
       {confirmName && (
-        <Field label={<>확인하려면 <b className="mono">{confirmName}</b>을(를) 입력하세요</>}>
+        <Field label={<>{tr('확인하려면')} <b className="mono">{confirmName}</b>{tr('을(를) 입력하세요')}</>}>
           <input className="mono" value={typed} onChange={(e) => setTyped(e.target.value)} disabled={!!m.op} />
         </Field>
       )}
@@ -425,7 +467,7 @@ function BackupLimitDialog({ tenant, node, rows, onClose, onDone }: { tenant: st
   const set = (k: keyof typeof cur) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [scope]: { ...x[scope], [k]: e.target.value } }));
   const int = (x: string) => (/^\d+$/.test(x.trim()) ? Number(x) : NaN);
   const body = { scope, count: int(cur.count), bytes: Math.round(Number(cur.gib) * GiB), stagingCount: int(cur.sc), stagingBytes: Math.round(Number(cur.sgib) * GiB), expected: row?.revision ?? 0 };
-  const bad = [body.count, body.stagingCount].some((x) => !Number.isInteger(x) || x < 0) || !(body.bytes >= 0) || !(body.stagingBytes >= 0) ? '개수는 0 이상의 정수, 크기는 GiB로 넣으세요.' : undefined;
+  const bad = [body.count, body.stagingCount].some((x) => !Number.isInteger(x) || x < 0) || !(body.bytes >= 0) || !(body.stagingBytes >= 0) ? tr('개수는 0 이상의 정수, 크기는 GiB로 넣으세요.') : undefined;
   const hidden = row?.hidden;
   const toReview = () => {
     // 다른 값으로 다시 보내면 새 작업이다(같은 opId에 다른 본문은 op-conflict)
@@ -440,35 +482,40 @@ function BackupLimitDialog({ tenant, node, rows, onClose, onDone }: { tenant: st
       lines.push({ op: '+', text: `${k}: ${b}` });
     }
   };
-  pair('보존 개수', row && !hidden ? String(row.count) : undefined, String(body.count));
-  pair('보존 크기', row && !hidden ? fmtBytes(row.bytes) : undefined, fmtBytes(body.bytes));
-  pair('동시 진행 개수', row && !hidden ? String(row.stagingCount) : undefined, String(body.stagingCount));
-  pair('임시 보관 크기', row && !hidden ? fmtBytes(row.stagingBytes) : undefined, fmtBytes(body.stagingBytes));
+  pair(tr('보존 개수'), row && !hidden ? String(row.count) : undefined, String(body.count));
+  pair(tr('보존 크기'), row && !hidden ? fmtBytes(row.bytes) : undefined, fmtBytes(body.bytes));
+  pair(tr('동시 진행 개수'), row && !hidden ? String(row.stagingCount) : undefined, String(body.stagingCount));
+  pair(tr('임시 보관 크기'), row && !hidden ? fmtBytes(row.stagingBytes) : undefined, fmtBytes(body.stagingBytes));
   return (
     <Dialog
-      title={review ? `${scope === 'node' ? `노드 전체 (${node})` : `${tenant} · ${node}`} 백업 한도 변경` : '백업 한도 바꾸기'}
+      title={review ? tr('{v} 백업 한도 변경', { v: scope === 'node' ? tr('노드 전체 ({node})', { node: nodeName(node) }) : `${tenant} · ${node}` }) : tr('백업 한도 바꾸기')}
       onClose={onClose}
       footer={
         m.op?.state === 'applied' ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : review ? (
           <>
             <button type="button" className="btn" disabled={m.busy} onClick={() => setReview(false)}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn primary" disabled={m.busy} onClick={() => void m.run(backupLimitPath(tenant, node), body, 'PUT').then((o) => o?.state === 'applied' && onDone())}>
-              적용
+              
+              {tr('적용')}
             </button>
           </>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn primary" disabled={!!bad || hidden} onClick={toReview}>
-              변경 검토
+              
+              {tr('변경 검토')}
             </button>
           </>
         )
@@ -480,33 +527,34 @@ function BackupLimitDialog({ tenant, node, rows, onClose, onDone }: { tenant: st
         <>
           <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
             <label className="check">
-              <input type="radio" name="limit-scope" checked={scope === 'tenant'} onChange={() => setScope('tenant')} /> 이 테넌트 ({tenant})
+              <input type="radio" name="limit-scope" checked={scope === 'tenant'} onChange={() => setScope('tenant')} />  {tr('이 테넌트 (')}{tenant})
             </label>
             <label className="check">
-              <input type="radio" name="limit-scope" checked={scope === 'node'} onChange={() => setScope('node')} /> 노드 전체 ({node})
+              <input type="radio" name="limit-scope" checked={scope === 'node'} onChange={() => setScope('node')} />  {tr('노드 전체 (')}{node})
             </label>
           </div>
           <div className="g2">
-            <Field label="보존 개수">
+            <Field label={tr('보존 개수')}>
               <input inputMode="numeric" value={cur.count} onChange={set('count')} />
             </Field>
-            <Field label="보존 크기 (GiB)">
+            <Field label={tr('보존 크기 (GiB)')}>
               <input inputMode="decimal" value={cur.gib} onChange={set('gib')} />
             </Field>
-            <Field label="동시 진행 개수">
+            <Field label={tr('동시 진행 개수')}>
               <input inputMode="numeric" value={cur.sc} onChange={set('sc')} />
             </Field>
-            <Field label="임시 보관 크기 (GiB)">
+            <Field label={tr('임시 보관 크기 (GiB)')}>
               <input inputMode="decimal" value={cur.sgib} onChange={set('sgib')} />
             </Field>
           </div>
           {row && !hidden && (
             <span className="small muted">
-              지금 사용 {row.used.count}개 · {fmtBytes(row.used.bytes)} · 진행 {row.used.stagingCount}개 · {fmtBytes(row.used.stagingBytes)}. 이미 잡힌 양보다 작게 하면 거절됩니다.
+              
+              {tr('지금 사용')} {row.used.count}{tr('개 ·')} {fmtBytes(row.used.bytes)}  {tr('· 진행')} {row.used.stagingCount}{tr('개 ·')} {fmtBytes(row.used.stagingBytes)}{tr('. 이미 잡힌 양보다 작게 하면 거절됩니다.')}
             </span>
           )}
-          {!row && <span className="small muted">아직 한도가 없습니다. 적용하면 새로 만듭니다.</span>}
-          <span className="small muted">한도는 넘으면 새 백업을 막는 상한입니다. 오래된 백업을 자동으로 지우지 않습니다.</span>
+          {!row && <span className="small muted">{tr('아직 한도가 없습니다. 적용하면 새로 만듭니다.')}</span>}
+          <span className="small muted">{tr('한도는 넘으면 새 백업을 막는 상한입니다. 오래된 백업을 자동으로 지우지 않습니다.')}</span>
           {bad && <div className="note er small">{bad}</div>}
         </>
       )}

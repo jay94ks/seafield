@@ -40,7 +40,11 @@ func sameBackupDirectory(info os.FileInfo, identity backupDirectoryIdentity) boo
 	return ok && backupPrivate(info, true) && uint64(stat.Dev) == identity.Device && stat.Ino == identity.Inode
 }
 func (m *backupArtifacts) captureDirectoryIdentity(b control.VolumeBackupBinding, dir *os.Root) ([]byte, error) {
-	before, err := m.root.Lstat(backupArtifactName(b))
+	base, err := m.base(b)
+	if err != nil {
+		return nil, err
+	}
+	before, err := base.Lstat(backupArtifactName(b))
 	if err != nil || !backupPrivate(before, true) {
 		return nil, errBackupArtifact
 	}
@@ -59,7 +63,11 @@ func (m *backupArtifacts) checkDirectoryIdentity(b control.VolumeBackupBinding, 
 	if err != nil || identity.Schema != 1 || identity.Binding != b.Digest() || identity.Inode == 0 {
 		return errBackupArtifact
 	}
-	info, err := m.root.Lstat(backupArtifactName(b))
+	base, err := m.base(b)
+	if err != nil {
+		return err
+	}
+	info, err := base.Lstat(backupArtifactName(b))
 	if err != nil {
 		return err
 	}
@@ -76,12 +84,16 @@ func (m *backupArtifacts) removeIncompleteIntent(b control.VolumeBackupBinding, 
 	if err := m.checkDirectoryIdentity(b, proof); err != nil {
 		return err
 	}
-	dir, err := m.root.OpenRoot(backupArtifactName(b))
+	base, err := m.base(b)
+	if err != nil {
+		return err
+	}
+	dir, err := base.OpenRoot(backupArtifactName(b))
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	before, err := m.root.Lstat(backupArtifactName(b))
+	before, err := base.Lstat(backupArtifactName(b))
 	if err != nil {
 		return err
 	}
@@ -117,8 +129,8 @@ func (m *backupArtifacts) removeIncompleteIntent(b control.VolumeBackupBinding, 
 	if err = m.checkDirectoryIdentity(b, proof); err != nil {
 		return err
 	}
-	if err = m.root.Remove(backupArtifactName(b)); err != nil {
+	if err = base.Remove(backupArtifactName(b)); err != nil {
 		return err
 	}
-	return m.syncDirectory(m.root)
+	return m.syncDirectory(base)
 }

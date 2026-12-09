@@ -148,7 +148,7 @@ func TestAppCandidateValidationBorrowRechecksObjectsAndCatalog(t *testing.T) {
 	u, _ := c.User("admin")
 	u.Revision = 0
 	empty, _ := access.New(f.p.BootstrapKey)
-	empty, err = empty.Enroll(f.p.BootstrapKey, u)
+	empty, err = empty.Enroll(f.p.BootstrapKey, enrollable(u))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestRuntimeAppsReadViewOwnsOutputsAndChecksCurrentState(t *testing.T) {
 	user, _ := catalog.User("admin")
 	user.Revision = 0
 	empty, _ := access.New(f.p.BootstrapKey)
-	empty, err = empty.Enroll(f.p.BootstrapKey, user)
+	empty, err = empty.Enroll(f.p.BootstrapKey, enrollable(user))
 	if err != nil {
 		t.Fatal(err)
 	}

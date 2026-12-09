@@ -52,7 +52,7 @@ func TestStandaloneGroupApprovalStagesOriginalAndReplaysConfirmedOrNotSent(t *te
 				home, c, session, origin, target, peer := standaloneApprovalFixture(t, name, targeted)
 				const id = "service-create"
 				a, err := LoadComposeApproval(home, c, session, id, origin, target, peer)
-				command, commandErr := origin.Command()
+				command, commandErr := origin.SignedCommand()
 				raw, _ := json.Marshal(command)
 				if !errors.Is(err, ErrOperationMissing) || commandErr != nil || a.Origin != sha256.Sum256(raw) || a.Target.App != target.App || a.Selection != nil {
 					t.Fatal("standalone approval did not preserve exact original command/scope", err, commandErr)

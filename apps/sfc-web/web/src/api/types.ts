@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import { tr } from '../i18n';
+import type { DImageFreshness } from './dto';
 
 // 화면용 보기 모델. 계약 DTO(dto.ts)를 endpoints.ts가 이 모양으로 바꾼다.
 // 시각은 모두 ISO 문자열로 맞춘다(sfcd Unix 초는 변환).
@@ -38,8 +40,11 @@ export interface SessionView {
   user: UserView;
   tenants: TenantAccess[];
   expiresAt: string;
-  method: 'password' | 'token' | 'key';
+  /** recovery = 복구 카드로 연 복구 로그인(10분, 자기 키·비밀번호만 바꿈, web-api 65) */
+  method: 'password' | 'token' | 'key' | 'recovery';
   rootRevision: number;
+  /** name = 표시 이름, 없으면 클러스터 ID 앞 8자 (캔버스 v2 Shell) */
+  cluster: { id: string; name: string; displayName?: string; revision: number };
 }
 export type CredentialMethod = 'password' | 'token';
 
@@ -48,9 +53,18 @@ export interface CredentialChallengeReply {
   deadline?: string;
 }
 
+/** 외부 JWT 교환 규칙 (sfcd #1474). maxAccessSeconds 0 = 클러스터 access 수명 */
+export interface CompatFederation {
+  issuer: string;
+  audience: string;
+  claims: { name: string; value: string; prefix?: boolean }[];
+  keys: { kid: string; alg: string }[];
+  maxAccessSeconds: number;
+}
 export interface UserCredential {
   id: string;
-  kind: 'password' | 'token' | 'key';
+  /** card = 복구 카드(method recovery-card, web-api 65), compat = 외부 도구용 비밀번호(method compat-password, #1356)·토큰(method compat-token) */
+  kind: 'password' | 'token' | 'key' | 'card' | 'compat';
   publicKey?: string;
   enabled: boolean;
   label?: string;
@@ -60,6 +74,14 @@ export interface UserCredential {
   expiresAt?: string;
   tail?: string;
   approvalKey?: boolean;
+  /** 복구 카드 줄: 일련번호·발급·틀린 횟수·잠김 */
+  recovery?: { serialPrefix: string; issuedAt: string; failures: number; locked: boolean };
+  /** 외부 도구용 비밀번호·토큰 줄(kind compat): 용도·범위·읽기만. 만료는 expiresAt(ISO).
+   *  token이 있으면 외부 도구용 토큰(method compat-token, T1/T2): 형식과 pair의 refresh 만료 */
+  compat?: { purposes: string[]; tenants: string[]; cluster: boolean; readOnly: boolean; revision?: number; token?: { format: 'bearer' | 'pair'; refreshExpiresAt?: string; disabledReason?: string; disabledAt?: string };
+    /** 외부 JWT 교환 규칙(method compat-federation) */
+    federation?: CompatFederation;
+  };
 }
 export interface OwnCredentials {
   userId: string;
@@ -67,6 +89,8 @@ export interface OwnCredentials {
   accountRevision: number;
   /** 본인 add-credential 증명에 쓰는 클러스터 ID(64자 hex) */
   clusterId?: string;
+  /** false: 첫 키·비밀번호와 함께 복구 카드를 받는다 */
+  primarySeen: boolean;
   credentials: UserCredential[];
 }
 
@@ -74,15 +98,32 @@ export interface OwnCredentials {
 
 export type OpState = 'applied' | 'failed' | 'rejected' | 'unknown' | 'pending' | 'running';
 export const ResultCodeName: Record<number, string> = {
-  0: '적용됨',
-  1: '조건 불일치(버전 바뀜)',
-  2: '잘못된 요청',
-  3: '요청 충돌',
-  4: '권한 없음',
-  5: '만료',
-  6: '기록 공간 부족',
+  0: tr('적용됨'),
+  1: tr('조건 불일치(버전 바뀜)'),
+  2: tr('잘못된 요청'),
+  3: tr('요청 충돌'),
+  4: tr('권한 없음'),
+  5: tr('만료'),
+  6: tr('기록 공간 부족'),
+  51: tr('조건 안 맞음'),
 };
+/**
+ * 배포 op의 앱 작업 (web-api 06). applied는 sfcd가 begin-app을 받았다는 뜻이고 앱 작업은 그 뒤에도 Applying·Verifying으로 이어진다.
+ * applying: 아직 진행, succeeded, failed, superseded: 뒤 배포가 앱을 가져감, gone: 앱이 내려감, unknown: 일주일 동안 읽지 못함
+ */
+export interface DeployRollout {
+  state: 'applying' | 'succeeded' | 'failed' | 'superseded' | 'gone' | 'unknown' | string;
+  /** sfcd 작업 상태 그대로(Applying, Verifying, Failed …) */
+  status?: string;
+  checkedAt?: string;
+}
 export interface OpView {
+  /** 일반 배포 op: sfcd가 받은 뒤 앱 작업이 어떻게 됐는지 (DOp.rollout) */
+  rollout?: DeployRollout | null;
+  /** 태그가 옮겨져 다시 만든 서비스 (DOp.tagMoved) */
+  tagMoved?: { service: string; from: string; to: string; refused?: string }[] | null;
+  /** 앞 배포가 아직 끝나지 않아 거절됨: 그 앞 배포 ID·상태 (DOp.blocker) */
+  blocker?: { operation: string; status: string } | null;
   id: string;
   requestId?: string;
   batch?: string;
@@ -90,9 +131,12 @@ export interface OpView {
   target: string;
   tenant?: string;
   state: OpState;
+  /** rejected에 거절 이유(refusal)가 있으면 그 코드가 여기에 온다 */
   errorCode?: string;
+  refusal?: string;
   resultFound?: boolean;
   resultCode?: number;
+  resultReason?: string;
   index?: number;
   revision?: number;
   submittedAt: string;
@@ -153,12 +197,17 @@ export interface Usage {
   total: number;
 }
 export interface NodeView {
+  /** 노드 내부 id: 요청·주소(URL)에만 쓴다 */
   id: string;
+  /** 노드 이름: 화면에 보이는 값(없으면 id) */
+  name?: string;
   endpoint?: string;
   /** 노드 고정 주소(망 터널 주소로 씀) */
   systemAddress?: string;
   key?: string;
   phase: NodePhase;
+  /** 클러스터에서 제거된 노드. sfcd는 남은 자원을 보이려 요약에 계속 준다(state retired·removed). 노드 화면에서만 따로 접어 보인다 */
+  retired?: boolean;
   /** 단계가 오류(problem)일 때 그 사유(사람이 읽는 글) */
   phaseReason?: string;
   /** 오류가 이어진 시작 시각(ISO, 관리자만) */
@@ -215,7 +264,7 @@ export interface NodesOverview {
   asOf: string;
 }
 
-export interface TaskView {
+export interface TaskView extends DImageFreshness {
   id: string;
   tenant: string;
   app: string;
@@ -411,6 +460,29 @@ export interface PlanReply {
   diff: DiffLine[];
   /** 바뀐 항목(Z9). 예전 데몬이면 빈 배열 */
   changes: { action: string; key: string; reason?: string; interruption?: string }[];
+  /** 아직 승인을 기다리는 route host. 예전 데몬이면 빈 배열 */
+  waitingHosts: string[];
+  /** 배포가 바꾸는 인그레스 트리 slot. 예전 데몬이면 빈 배열 */
+  ingressSlots: PlanIngressSlot[];
+}
+export interface PlanIngressTarget {
+  id: string;
+  off: boolean;
+  weight?: number;
+  kind: string;
+  tenant?: string;
+  name: string;
+  service?: string;
+  port?: number;
+}
+export interface PlanIngressSlot {
+  change: 'add' | 'change' | 'remove';
+  host: string;
+  ports: number[];
+  path: string;
+  entries: PlanIngressTarget[];
+  before: PlanIngressTarget[];
+  manual: boolean;
 }
 export interface ArchivedApp {
   key: string;
@@ -459,7 +531,9 @@ export interface NetworkView {
   /** 켜진 망 옵션(set-network-toggle). local = 이 노드에서만 쓰는 망 */
   toggles: string[];
   /** 노드별 멤버(이전 데몬은 비어 있음). 변경 중이면 change가 붙는다 */
-  members: { node: string; cidr: string; draining: boolean; phase?: string; resolver?: string; dns?: { state: string; ready?: boolean; resolvers: string[] } }[];
+  members: { node: string; cidr: string; draining: boolean; phase?: string; resolver?: string; dns?: { state: string; ready?: boolean; resolvers: string[] }; packetQueue?: { queuePackets: number; queueBytes: number } }[];
+  /** 정한 패킷 큐(set-network-packet-queue). 없으면 노드 · 테넌트 한도를 따른다 */
+  packetQueue?: { packets: number; bytes: number };
   /** 이 망을 쓰는 앱·단독 컨테이너 수(이전 데몬은 없음) */
   apps?: number;
   standalones?: number;
@@ -528,10 +602,12 @@ export interface LifecycleView {
   recordRevision: number;
   activeRevision: number;
   latestRevision: number;
-  versions: { revision: number; active: boolean; deleted: boolean; digest: string; length: number; modules: { path: string; version: string }[] }[];
+  versions: { revision: number; active: boolean; deleted: boolean; digest: string; length: number }[];
 }
 export interface RegistryView {
   id: string;
+  /** 클러스터 저장소 행만: "M/N 테넌트 사용" */
+  tenants?: { enabled: number; total: number };
   name: string;
   endpoint: string;
   repositories: number;
@@ -548,10 +624,11 @@ export interface RegistryView {
   observedAt?: number;
   limits?: import('./dto').DRegistryLimits;
   maintenance?: import('./dto').DRegistryMaintenance;
-  ingress?: import('./dto').DRegistryIngress;
-  ingressRevision?: number;
   ingressDefaults?: { limits: import('./dto').DRouteLimits; blobLimits: import('./dto').DRouteLimits };
-  ingressProblem?: { node: string; code: string; at: string };
+  /** 클러스터 내장 저장소(테넌트 목록에서는 읽기만, #1146) */
+  cluster?: boolean;
+  /** 이 테넌트가 끈 클러스터 저장소 */
+  disabled?: boolean;
 }
 /** 이미지 목록은 웹 캐시. 지금은 목업에만 있다. */
 export interface ImageView {
@@ -608,6 +685,8 @@ export interface StandaloneView {
   observedAt?: string;
   operation?: string;
   importedFrom?: { app: string; deployment?: string; service: string; items: string[]; by: string; at?: string };
+  /** 영구 단독 컨테이너의 자동 배포 요약(#1160). 없으면 CD가 아니다 */
+  cd?: { revision: number; repository: string; branch: string; mode: string; paused: boolean; running?: string; candidate?: string; candidateDigest?: string; sourceError?: string };
 }
 export interface StandalonePlanView {
   name: string;

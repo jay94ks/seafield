@@ -4,6 +4,7 @@ package control
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
@@ -73,20 +74,45 @@ func (j NodeJobs[R]) Quiescent() bool {
 // Full reports that the book holds no room for another record.
 func (j NodeJobs[R]) Full() bool { return len(j.Records) >= maxNodeJobs }
 
-// Begin appends r as a new job. It refuses a full book, an operation id the
-// book already holds, and (with busy) an active job busy says r collides
-// with, such as a second run on the same node. With reserve, the active
-// jobs' reserved result bytes must still fit the book.
-func (j *NodeJobs[R]) Begin(r R, busy func(active R) bool, reserve func(active R) int) state.Code {
-	if j.Full() {
-		return state.ConditionFailed
+// makeRoom drops the oldest finished records until one more fits, and
+// reports false when the book is full of jobs that may still change.
+// Finished records are history: a book full of them must not stop the
+// next job (근본 수정 6). Records are kept in the order they were begun,
+// so the first finished one is the oldest. It never changes j's array.
+func (j *NodeJobs[R]) makeRoom() bool {
+	for len(j.Records) >= maxNodeJobs {
+		i := slices.IndexFunc(j.Records, func(r R) bool { return !r.jobActive() })
+		if i < 0 {
+			return false
+		}
+		j.Records = slices.Delete(slices.Clone(j.Records), i, i+1)
 	}
+	return true
+}
+
+// Begin appends r as a new job, first letting the oldest finished records
+// go when the book is full. It refuses, with the reason, a book full of
+// active jobs, an operation id the book already holds, and (with busy) an
+// active job busy says r collides with, such as a second run on the same
+// node. With reserve, the active jobs' reserved result bytes must still
+// fit the book. On a refusal j is unchanged.
+func (j *NodeJobs[R]) Begin(r R, busy func(active R) bool, reserve func(active R) int) (state.Code, string) {
+	// Look for the same operation before old records go, so a finished
+	// job's operation id is not accepted again in the command that lets
+	// its record go.
 	for _, row := range j.Records {
-		if row.jobID() == r.jobID() || busy != nil && row.jobActive() && busy(row) {
-			return state.ConditionFailed
+		if row.jobID() == r.jobID() {
+			return state.NotMet, "a job of that operation exists"
+		}
+		if busy != nil && row.jobActive() && busy(row) {
+			return state.NotMet, "another job is running for the same target"
 		}
 	}
-	next := append(append([]R(nil), j.Records...), r)
+	book := *j
+	if !book.makeRoom() {
+		return state.NotMet, "the job records are full of jobs still running"
+	}
+	next := append(append([]R(nil), book.Records...), r)
 	if reserve != nil {
 		raw, err := json.Marshal(NodeJobs[R]{Schema: j.Schema, Cluster: j.Cluster, Revision: j.Revision, Records: next})
 		reserved := 0
@@ -96,11 +122,11 @@ func (j *NodeJobs[R]) Begin(r R, busy func(active R) bool, reserve func(active R
 			}
 		}
 		if err != nil || len(raw)+reserved > maxNodeJobsBytes {
-			return state.ConditionFailed
+			return state.NotMet, "the job records have no room for the job's result"
 		}
 	}
 	j.Records = next
-	return state.Applied
+	return state.Applied, ""
 }
 
 // Step applies f to the record for operation id; a missing record is a

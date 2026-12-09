@@ -196,7 +196,7 @@ func TestImageBuildPartProgressRejectsForeignFactsProofChangesAndRevocation(t *t
 			case "mode":
 				r.Part.Proof.Record = false
 			case "expired":
-				r.Part.At = r.Part.Proof.ExpiresAt + access.MaxClockSkewSeconds
+				r.Part.At = r.Part.Proof.ExpiresAt + access.ClockSkewDefaultSeconds
 			case "root":
 				b, _ := f.p.ImageBuilds(f.s)
 				u, _ := b.Upload("tenant", "negative")
@@ -231,7 +231,7 @@ func TestImageBuildPartProgressRejectsForeignFactsProofChangesAndRevocation(t *t
 				}
 				users, _ := f.p.Catalog(f.s)
 				u, _ := users.User("manager")
-				r.Part.Session.AccountRevision = u.Revision
+				r.Part.Session.AccountRevision = users.AuthRevision(u)
 				r.Part.Session.Signature = ed25519.Sign(f.node, access.SessionBytes(r.Part.Session))
 				if name == "approval" {
 					approved, err := access.ApproveSession(r.Part.Session, approver)

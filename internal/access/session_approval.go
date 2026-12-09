@@ -71,7 +71,7 @@ func ApproveSession(s Session, private ed25519.PrivateKey) (Session, error) {
 func (c Catalog) VerifySessionApproval(s Session) error {
 	a := s.Approval
 	u, ok := c.users[s.User]
-	if a == nil || !ok || !u.Enabled || u.Revision != s.AccountRevision || a.VerifyBinding(s) != nil {
+	if a == nil || !ok || !u.Enabled || c.authRevision(u) != s.AccountRevision || a.VerifyBinding(s) != nil {
 		return ErrDenied
 	}
 	for _, credential := range u.Credentials {

@@ -4,7 +4,7 @@
 // node-a는 켠 직후(규칙 없음), node-c는 연결되지 않은 노드(503 unavailable).
 // 실제처럼 응답은 늘 200이고 실패는 code로 온다. 판정 규칙은 internal/firewall/rules.go를 따른다.
 import type { RawResponse } from '../client';
-import type { DFirewall, DFirewallChange, DFirewallDelta, DFirewallResult, DFirewallRule } from '../dto';
+import type { DClusterFirewall, DFirewall, DFirewallChange, DFirewallDelta, DFirewallResult, DFirewallRule } from '../dto';
 import { ruleErrors, ruleKey, needsPorts } from '../../lib/firewallRules';
 
 interface Ctx {
@@ -12,12 +12,28 @@ interface Ctx {
   ok: (json: unknown, status?: number) => RawResponse;
   err: (status: number, code: string, message?: string) => RawResponse;
   user: () => { id: string; username: string; systemAdmin: boolean };
+  /** 서명된 관리 변경(op)으로 보낸다 (router의 submit) */
+  submit?: (body: Record<string, unknown>, action: string, apply: () => { code: number; errorCode?: string } | void) => RawResponse;
 }
+
+/** 클러스터 방화벽 (캔버스 ClusterPolicyFirewall): 필수 3개 · 일반 1개, revision 7 */
+const cfw: DClusterFirewall & { nextId: number } = {
+  revision: 7,
+  policy: 'return',
+  nextId: 5,
+  rules: [
+    { id: 'c1', action: 'allow', proto: 'tcp', ports: '22', from: ['192.168.1.0/24'], comment: '로컬 망 SSH', required: true },
+    { id: 'c2', action: 'allow', proto: 'tcp', ports: '22', from: ['203.0.113.10/32'], comment: '관리자 사무실 → VPS 관리', required: true },
+    { id: 'c3', action: 'deny', proto: 'tcp', ports: '2375-2376', from: [], comment: '엔진 API 밖에서 막기', required: true },
+    { id: 'c4', action: 'allow', proto: 'tcp', ports: '9100', from: ['10.0.0.0/8'], comment: '모니터링 수집' },
+  ],
+};
+const clusterView = (): DClusterFirewall => ({ revision: cfw.revision, policy: cfw.policy, rules: cfw.rules.map((r) => ({ ...r, from: [...r.from] })), maxRules: 256 });
 
 interface Fw {
   managed: boolean;
   revision: number;
-  policy: 'return' | 'drop';
+  policy: 'inherit' | 'return' | 'drop';
   nextId: number;
   rules: DFirewallRule[];
   locked: DFirewall['locked'];
@@ -43,7 +59,7 @@ const fws: Record<string, Fw> = {
   'node-b': {
     managed: true,
     revision: 14,
-    policy: 'return',
+    policy: 'inherit',
     nextId: 7,
     rules: [
       { id: 'r1', action: 'deny', proto: 'tcp', ports: '8080', from: ['198.51.100.7/32'], comment: '스캐너 차단' },
@@ -102,8 +118,20 @@ export const mockFirewall = {
 
 function view(node: string, f: Fw): DFirewall {
   if (!f.managed) return { node, managed: false, revision: 0, rules: [], locked: [], operator: [], applied: false };
-  return { node, managed: true, revision: f.revision, policy: f.policy, rules: f.rules.map((r) => ({ ...r, from: [...r.from] })), maxRules: 256, locked: f.locked, operator: f.operator, operatorFormat: 'nft', applied: f.applied, applyError: f.applyError };
+  return { node, managed: true, revision: f.revision, policy: f.policy, effective: f.policy === 'inherit' ? cfw.policy : f.policy, cluster: { revision: cfw.revision, policy: cfw.policy, rules: clusterView().rules }, rules: f.rules.map((r) => ({ ...r, from: [...r.from] })), maxRules: 256, locked: f.locked, operator: f.operator, operatorFormat: 'nft', applied: f.applied, applyError: f.applyError };
 }
+
+interface PresetBook {
+  revision: number;
+  presets: { id: string; name: string; rules: DFirewallRule[]; updatedAt: string; revision: number }[];
+  nextP: number;
+}
+const presetStore: Record<string, PresetBook> = {};
+const seedPresets = (): PresetBook => ({
+  revision: 1,
+  nextP: 2,
+  presets: [{ id: 'p1', name: '사내 관리 화면', rules: [{ id: 'c1', action: 'allow', proto: 'tcp', ports: '8443', from: ['203.0.113.10/32'], comment: '관리 화면' }], updatedAt: '2026-11-29T09:00:00Z', revision: 1 }],
+});
 
 const cleanRule = (x: unknown): DFirewallRule => {
   const r = (x ?? {}) as Record<string, unknown>;
@@ -111,7 +139,48 @@ const cleanRule = (x: unknown): DFirewallRule => {
 };
 const ruleBad = (r: DFirewallRule) => !['allow', 'deny'].includes(r.action) || !['tcp', 'udp', 'icmp', 'any'].includes(r.proto) || (needsPorts(r.proto) && !r.ports) || Object.keys(ruleErrors(r)).length > 0;
 
-export function registerFirewall({ on, ok, err, user }: Ctx) {
+export function registerFirewall({ on, ok, err, user, submit }: Ctx) {
+  on('GET', '/firewall', () => (user().systemAdmin ? ok(clusterView()) : err(403, 'denied', '시스템 관리자 권한이 필요합니다.')));
+  on('POST', '/firewall', (_m, body) => {
+    if (!user().systemAdmin) return err(403, 'denied', '시스템 관리자 권한이 필요합니다.');
+    if (!submit) return err(501, 'unimplemented');
+    const clean = (x: unknown) => ({ ...cleanRule(x), ...((x as { required?: boolean })?.required ? { required: true } : {}) });
+    const d = {
+      add: Array.isArray(body.add) ? body.add.map(clean) : [],
+      update: Array.isArray(body.update) ? body.update.map(clean) : [],
+      del: Array.isArray(body.delete) ? body.delete.map(String) : [],
+      policy: body.policy ? String(body.policy) : undefined,
+    };
+    if (typeof body.revision !== 'number' || !(d.add.length || d.update.length || d.del.length || d.policy)) return err(422, 'invalid', 'at least one of add, update, delete, policy');
+    if (d.policy && d.policy !== 'return' && d.policy !== 'drop') return err(422, 'invalid', 'cluster policy must be return or drop');
+    let rules = cfw.rules.map((r) => ({ ...r }));
+    for (const id of d.del) {
+      if (!rules.some((r) => r.id === id)) return err(422, 'invalid', `no such firewall rule: ${id}`);
+      rules = rules.filter((r) => r.id !== id);
+    }
+    for (const u of d.update) {
+      const i = rules.findIndex((r) => r.id === u.id);
+      if (i < 0) return err(422, 'invalid', `no such firewall rule: ${u.id}`);
+      if (ruleBad(u)) return err(422, 'invalid', 'invalid firewall rule');
+      rules[i] = u;
+    }
+    let next = cfw.nextId;
+    for (const a of d.add) {
+      if (a.id || ruleBad(a)) return err(422, 'invalid', 'invalid firewall rule');
+      rules.push({ ...a, id: `c${next++}` });
+    }
+    const seen = new Set<string>();
+    for (const r of rules) {
+      const k = ruleKey(r);
+      if (seen.has(k)) return err(422, 'invalid', 'the same firewall rule already exists');
+      seen.add(k);
+    }
+    const expected = body.revision;
+    return submit({ ...body, target: 'cluster-firewall' }, 'set-cluster-firewall', () => {
+      if (expected !== cfw.revision) return { code: 1, errorCode: 'result-conflict' };
+      Object.assign(cfw, { rules, nextId: next, revision: cfw.revision + 1, policy: (d.policy as 'return' | 'drop' | undefined) ?? cfw.policy });
+    });
+  });
   const gate = (node: string): Fw | RawResponse => {
     if (!user().systemAdmin) return err(403, 'denied', '시스템 관리자 권한이 필요합니다.');
     const f = fws[node];
@@ -149,7 +218,7 @@ export function registerFirewall({ on, ok, err, user }: Ctx) {
     const prev = f.ops.get(opId);
     if (prev) return prev.key === key ? ok(prev.res) : res('operation-conflict', 'opId is used for another change');
     if (body.revision !== f.revision) return res('revision', 'firewall changed since it was read');
-    if (d.policy && d.policy !== 'return' && d.policy !== 'drop') return res('invalid', 'policy must be return or drop');
+    if (d.policy && d.policy !== 'inherit' && d.policy !== 'return' && d.policy !== 'drop') return res('invalid', 'policy must be inherit, return or drop');
     const rules = f.rules.map((r) => ({ ...r }));
     const touched = new Set<string>();
     for (const id of d.delete ?? []) {
@@ -191,5 +260,65 @@ export function registerFirewall({ on, ok, err, user }: Ctx) {
     const out: DFirewallResult = { change, firewall: view(node, f) };
     f.ops.set(opId, { key, res: out });
     return ok(out);
+  });
+  // 내 방화벽 프리셋 (web-api 66): 계정마다 따로, sfc-web bbolt만. alice는 캔버스 ④의 ‘사내 관리 화면’ 하나
+  const mineOf = (id: string) => (presetStore[id] ??= user().username === 'alice' ? seedPresets() : { revision: 0, presets: [], nextP: 1 });
+  const presetsView = (b: PresetBook) => ({ revision: b.revision, presets: b.presets.map((p) => ({ ...p, rules: p.rules.map((r) => ({ ...r, from: [...r.from] })) })), maxPresets: 32, maxRules: 256 });
+  on('GET', '/me/firewall-presets', () => ok(presetsView(mineOf(user().id))));
+  on('POST', '/me/firewall-presets', (_m, body) => {
+    const b = mineOf(user().id);
+    if (body.revision !== b.revision) return err(409, 'stale', 'firewall presets changed; read again');
+    const next = structuredClone(b);
+    const bad = (m: string) => err(422, 'invalid', m);
+    const keyOf = (r: DFirewallRule) => `${ruleKey(r)} ${r.required ? 'req' : ''}`;
+    const cleanP = (x: unknown) => ({ ...cleanRule(x), ...((x as { required?: boolean })?.required ? { required: true } : {}) });
+    const nameBad = (n: unknown, self?: string) => typeof n !== 'string' || !n || n !== n.trim() || [...n].length > 64 || /[\u0000-\u001f\u007f]/.test(n) || next.presets.some((p) => p.id !== self && p.name === n);
+    const rulesBad = (rs: DFirewallRule[]) => rs.length > 256 || rs.some(ruleBad) || new Set(rs.map(keyOf)).size !== rs.length;
+    const del = Array.isArray(body.delete) ? body.delete.map(String) : [];
+    const upd = Array.isArray(body.update) ? (body.update as Record<string, unknown>[]) : [];
+    const add = Array.isArray(body.add) ? (body.add as Record<string, unknown>[]) : [];
+    if (!del.length && !upd.length && !add.length) return bad('at least one of add, update, delete');
+    for (const id of del) {
+      if (!next.presets.some((p) => p.id === id)) return bad(`no such preset: ${id}`);
+      next.presets = next.presets.filter((p) => p.id !== id);
+    }
+    for (const u of upd) {
+      const p = next.presets.find((x) => x.id === u.id);
+      if (!p) return bad(`no such preset: ${String(u.id)}`);
+      if (u.name !== undefined && u.name !== '') {
+        if (nameBad(u.name, p.id)) return bad('invalid or duplicate preset name');
+        p.name = String(u.name);
+      }
+      for (const id of Array.isArray(u.delete) ? u.delete.map(String) : []) {
+        if (!p.rules.some((r) => r.id === id)) return bad(`no such rule: ${id}`);
+        p.rules = p.rules.filter((r) => r.id !== id);
+      }
+      for (const x of Array.isArray(u.update) ? u.update.map(cleanP) : []) {
+        const i = p.rules.findIndex((r) => r.id === x.id);
+        if (i < 0) return bad(`no such rule: ${String(x.id)}`);
+        p.rules[i] = x;
+      }
+      let n = Math.max(0, ...p.rules.map((r) => Number(String(r.id).slice(1)) || 0)) + 1;
+      for (const x of Array.isArray(u.add) ? u.add.map(cleanP) : []) {
+        if (x.id) return bad('added rule must not carry id');
+        p.rules.push({ ...x, id: `c${n++}` });
+      }
+      if (rulesBad(p.rules)) return bad('invalid or duplicate rule');
+      p.revision = b.revision + 1;
+      p.updatedAt = new Date().toISOString();
+    }
+    const added: string[] = [];
+    for (const a of add) {
+      if (nameBad(a.name)) return bad('invalid or duplicate preset name');
+      const rules = (Array.isArray(a.rules) ? a.rules.map(cleanP) : []).map((r, i) => ({ ...r, id: `c${i + 1}` }));
+      if (rulesBad(rules)) return bad('invalid or duplicate rule');
+      const id = `p${next.nextP++}`;
+      next.presets.push({ id, name: String(a.name), rules, updatedAt: new Date().toISOString(), revision: b.revision + 1 });
+      added.push(id);
+    }
+    if (next.presets.length > 32) return bad('at most 32 presets');
+    next.revision = b.revision + 1;
+    presetStore[user().id] = next;
+    return ok({ ...presetsView(next), added });
   });
 }

@@ -18,14 +18,15 @@
 | `node show NODE` | 한 노드의 전체 기록(가입 정보, 생명주기, 마지막 관측). `-o json`이면 모든 값. 노드가 켠 cluster app(sfc-web 등)은 `Summary.Admin.Host.ClusterApps`에 이름·고정 이미지 digest·상태·시스템 망 주소·제어 정책으로 보인다. `starting`에 머물면 `Reason`이 막힌 이유를 말한다: `not-work-server`, `no-server-address`, `no-server-quota`, `server-quota-owner`, `server-network-limit`, `no-free-system-pool`(시스템 망에 들어가지 못함). 같은 이유가 sfcd 로그에 `system network: node … cannot join the system network: …`로 한 번 남는다 |
 | `node disks [NODE] [--all]` | 디스크 크기·여유·용도 |
 | `node tenants NODE` | 테넌트별 CPU·메모리 사용량과 할당 |
-| `node diagnostics NODE [--out FILE] [--cpu-profile 20s]` | 비밀이 없는 진단 묶음(tar.gz)을 새 파일로 저장. 그 노드의 진단 읽기 권한(`sfcli diagnostics grant`)이 있는 계정만 쓴다. 시스템 관리자도 권한을 받아야 한다. goroutine 프로파일(`profile-goroutine.pb.gz`)이 늘 들어가고, `--cpu-profile`을 주면 그 노드의 sfcd CPU 프로파일(`profile-cpu.pb.gz`, 20초까지, 요청 하나가 SFCP 30초 기한 안에 끝나야 해서)도 넣는다. 둘 다 Go pprof 형식이라 `go tool pprof`로 연다. 한도(압축 64KiB)를 넘으면 goroutine 프로파일부터 빠진다. 무엇이 빠졌는지는 `Omitted`에 나온다: `events-gap`(노드 사건 기록 자체에 빠진 사건이 있음, 예: 엔진 사건을 받기 전), `events-older`(최근 100개만 담음), `events-unavailable`(사건 기록을 읽지 못함), `profile-goroutine`·`profile-cpu`(한도를 넘어 뺌). 하나라도 있으면 `Truncated`가 켜진다 |
+| `node diagnostics NODE [--out FILE \| --dir DIR] [--cpu-profile 20s]` | 비밀이 없는 진단 묶음(tar.gz)을 새 파일로 저장. `--dir DIR`이면 새 디렉터리를 만들어 묶음과 함께 그 노드가 답하는 inspect topic을 모두(각 첫 쪽) `DIR/<topic>.json`으로, 받은 시각·빌드·읽지 못한 topic과 이유를 `DIR/index.json`으로 저장한다(모두 0600). 조사의 첫 수집(W2)에 쓴다. 그 노드의 진단 읽기 권한(`sfcli diagnostics grant`)이 있는 계정만 쓴다. 시스템 관리자도 권한을 받아야 한다. goroutine 프로파일(`profile-goroutine.pb.gz`)이 늘 들어가고, `--cpu-profile`을 주면 그 노드의 sfcd CPU 프로파일(`profile-cpu.pb.gz`, 20초까지, 요청 하나가 SFCP 30초 기한 안에 끝나야 해서)도 넣는다. 둘 다 Go pprof 형식이라 `go tool pprof`로 연다. 한도(압축 64KiB)를 넘으면 goroutine 프로파일부터 빠진다. 무엇이 빠졌는지는 `Omitted`에 나온다: `events-gap`(노드 사건 기록 자체에 빠진 사건이 있음, 예: 엔진 사건을 받기 전), `events-older`(최근 100개만 담음), `events-unavailable`(사건 기록을 읽지 못함), `profile-goroutine`·`profile-cpu`(한도를 넘어 뺌). 하나라도 있으면 `Truncated`가 켜진다 |
+| `node inspect NODE TOPIC [--after N] [--name APP] [--container C] [--table T] [--grep TEXT] [--src A] [--dst A] [--proto P] [--mark M] [--zone Z]` | 그 노드가 지금 보는 것 한 가지(`status`, `refusals`, `events`, `journal`, `net`, `nft`, `conntrack`, `waits`, `container`, `problems`)를 읽는다. `container --name APP`은 그 노드의 클러스터 앱 컨테이너 설정과 상태를 읽는다(예: `sfcli node inspect jay2 container --name web`). 테넌트 앱 컨테이너는 `sfcli app inspect`로 본다. `net`, `nft`, `conntrack`은 그 노드 node.yaml에 `diagnostics.enabled: true`가 있어야 한다. `net --container C`는 그 컨테이너의 망 namespace를, `nft --table T --grep TEXT`는 고른 규칙만, `conntrack --src --dst --proto --mark --zone`은 고른 연결만 읽는다. 진단 읽기 권한이 있는 계정만 쓴다. `-o json`은 결과를 받은 그대로 보인다. 자세한 것은 [진단](../reference/diagnostics.md#노드-하나-들여다보기) |
 | `node logs NODE NAME` | 그 노드의 클러스터 앱(예: `web`) 로그. `--container C`는 그 노드가 보관한 아무 컨테이너 로그. [`sfcli logs --node`](logs.md)의 별칭(시스템 관리자) |
 | `node images NODE` | 노드에 캐시된 컨테이너 이미지와 쓰는 곳 |
 
 ## 노드 넣기
 
 ```sh
-# 새 노드에서: sfcd identity 로 공개키를 확인한다
+# 새 노드에서: sfcd identity create DIR(이미 있으면 sfcd identity show DIR)로 공개키를 확인한다
 sfcli node add node-b --endpoint 10.0.0.12:7443 --public-key 3f1a...   # 64자 hex
 sfcli node invite node-b --out node-b.invitation.json
 # 새 노드에서: sfcd join --invitation node-b.invitation.json
@@ -42,6 +43,7 @@ sfcli node promote node-b       # 투표 멤버로
 - `sfcd join`을 했지만 결과를 모르는 노드: 리더가 커밋된 Raft 구성(읽기 장벽 뒤)에 그 노드가 없으면 "추가되지 않음"으로 정리한다. 그러면 다시 `sfcd join`을 하거나 `node remove`로 취소할 수 있다. 정리 중이면 `remove`가 잠시 뒤 다시 하라고 알려 준다.
 - Raft에 learner로 들어갔지만 설치 확인(ack)을 끝내지 못한 노드: `node remove`가 가입 포기(`abort-node-join`)를 보낸다. 리더가 Raft에서 빼고, 커밋된 구성에서 빠진 것을 본 뒤 항목을 지운다. 그 노드가 아직 돌고 있으면 먼저 그 노드의 sfcd를 멈춘다. 포기한 뒤에는 설치 확인을 받지 않는다.
 - 셋 다 끝나면 이름·키·주소가 풀려 같은 이름으로 다시 `add`할 수 있다. 가입을 마친 노드는 `drain`·`remove`로 뺀다.
+- `remove`(또는 `--force`)로 뺀 노드의 이름은 `node cleanup NODE`로 남은 기록을 정리한 뒤에 다시 쓸 수 있다. 정리하지 않은 이름으로 `add`하면 `node cleanup first`로 거절한다. 같은 이름으로 다시 들어온 서버는 새 키를 가진 새 가입(incarnation)이다. `node list`는 `node-b (join #2)`처럼 몇 번째 가입인지 보이고, 옛 서버의 키와 기록은 이력으로 남아 옛 서명이 계속 검증된다. 쿼터는 노드 이름을 따라 새 서버가 이어받는다. 저장 경로는 이어받지 않는다: 새 서버는 자기 `default` 저장 경로를 새로 등록하고(옛 `default`는 새 generation으로 바뀐다), 옛 서버의 다른 저장 경로와 그 위의 볼륨은 쓸 수 없는 채로 남는다(명시적인 adopt 명령으로만 이어받는다). 주소(endpoint)는 정리 전에도 다시 쓸 수 있다. `node list`는 뺀 노드의 MEMBER를 `removed`·`retired`로, VOTER를 `-`로 보이고, `node show`는 맨 앞 `state`에 그 상태를 적는다.
 - 등록되지 않은 이름이면 `remove`는 "등록되지 않은 노드"라고 알려 준다.
 
 `add`의 작업 ID가 초대의 join ID가 된다. 노드는 투표하지 않는 멤버로 들어오고 `promote`로 투표 멤버가 된다. `demote`는 반대이며, 남는 투표 멤버와 quorum을 먼저 보여 준다.
@@ -57,6 +59,7 @@ sfcli node remove node-c        # 비어 있으면 클러스터에서 뺀다
 - `drain`은 옮길 컨테이너 수, 옮길 수 없는 컨테이너, 막는 이유를 먼저 보여 준다. 옮길 수 없는 컨테이너가 있으면 멈춘다. `--leave-blocked`는 옮길 수 있는 것만 옮긴다.
 - `remove`는 남는 투표 멤버 수와 막는 이유(`LAST_VOTER`, `QUORUM_LOSS` 등)를 보여 준다. 막히면 아무것도 보내지 않고 종료 코드 3으로 끝난다.
 - `remove --force`는 다시 돌아오지 않는 노드를 뺀다. 그 노드의 컨테이너·볼륨 기록은 지우지 않고 남겨 둔다.
+- `cleanup NODE`는 `remove --force`로 뺀 노드가 남긴 기록 가운데 다른 노드를 막는 것(그 노드의 망 멤버와 TUN·bridge source, 그 노드가 소유한 앱 단계)을 "버림"으로 기록하고 뺀다. 닫힘으로 꾸미지 않는다. `--dry-run`은 남은 기록과 각각의 처리(abandon·blocked·kept)를 보여 준다. quota·저장 경로·배치처럼 노드 이름을 따르는 기록과 볼륨 데이터는 남는다. 주소가 아직 쓰이는 멤버, 비밀·볼륨·수명 검사가 걸린 앱 단계는 blocked로 남고 이유를 보여 준다. 정리한 앱은 내리면(down) 노드 서명 없이 끝까지 내려간다.
 - `isolate`는 데이터를 둔 채 노드를 클러스터 일에서 뺀다. `restore`로 되돌린다. 격리가 아직 끝나지 않은(isolating) 노드에 `restore`를 내면 그 격리를 취소한다. 격리는 그 노드의 일이 모두 끝나야 닫히고, 무엇을 기다리는지는 그 노드의 sfcd 로그에 한 번씩 남는다.
 - `cordon`의 사유는 선택이며 한 줄, 256자 이하다. `node list --all`의 배치 칸(`cordoned: 사유`)과 `node show`의 `Scheduling.Reason`에 보인다.
 - `uncordon`은 배치를 다시 허용한다.
@@ -84,9 +87,34 @@ sfcli node remove node-c        # 비어 있으면 클러스터에서 뺀다
 
 동작과 보안 규칙은 [노드 셸](../reference/node-shell.md).
 
+## 노드 키
+
+노드의 root `authorized_keys`에 공개키 한 줄(이름 `seafield-node-key`, 노드당 하나)을 잠시 넣는다. 그 노드의 셸이 허용돼 있어야 하고(셸의 우회로라서 같은 토글을 따른다), 시스템 관리자가 승인해야 노드가 넣는다. 승인이나 마지막 연장 승인에서 7일이 지나면 노드가 지우고, 철회·거절되거나 셸이 꺼지면 바로 지운다. 지우는 데는 승인이 필요 없다. Raft에는 요청과 결정만 남고 넣었다·지웠다는 남지 않는다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `node key request NODE --public-key FILE\|-` | 키를 요청한다. 승인은 `sfcli approval approve node-key NODE/ID` |
+| `node key extend NODE ID` | 승인된 키의 연장을 요청한다(요청한 사람). 승인 대기 메뉴에 뜨고, 시스템 관리자가 승인하면 그때부터 7일. 그동안 키는 원래 만료까지 그대로 |
+| `node key revoke NODE ID` | 키를 바로 지우게 한다(요청한 사람 또는 시스템 관리자) |
+| `node key status NODE` | 노드가 지금 키를 넣어 두었는지, 지문과 만료를 묻는다(SFCP purpose 27) |
+
+설계는 노드 키.
+
 ## 이미지 캐시
 
 `node images delete NODE sha256:... [...]`는 아무 컨테이너·배포도 쓰지 않는 이미지 1~8개를 지운다. 하나라도 쓰이고 있으면 보내지 않는다. 자세한 규칙은 [노드 이미지 캐시](../reference/node-image-cache.md).
+
+## 이미지 합치기
+
+시스템 관리자만 쓴다.
+
+- `node image-merge list`는 노드마다 같은 이미지 blob 합치기가 켜졌는지(`on`/`off`) 보여 준다. JSON에는 책의 revision도 있다.
+- `node image-merge set NODE on|off`는 한 노드의 합치기를 켜거나 끈다. 지금 상태와 같으면 보내지 않는다. `--if-revision`을 주면 책이 그 revision일 때만 바뀐다.
+- 끄면 새로 합치지 않는다. 이미 합친 blob은 그대로 두고 계속 제공한다.
+- `node image-merge blobs NODE`는 그 노드 클러스터 이미지 저장소의 blob(digest, 크기, 참조 수, 폐기 예정 시각)과 합계(stderr: 저장한 크기, 아낀 크기, 예약)를 보여 준다. 어느 테넌트·repository가 참조하는지는 보이지 않는다. 저장소가 없으면 그렇게 알린다.
+- 참조가 없는 blob은 7일 뒤 저절로 지워진다. `node image-merge discard NODE [DIGEST...] --now`는 묻고 나서 바로 지운다. DIGEST가 없으면 기다리는 것 전부다. 참조가 남은 blob은 지우지 않는다. `--now` 없이는 보내지 않고 7일 뒤 자동 폐기를 안내한다.
+
+자세한 규칙은 [클러스터 이미지](../reference/cluster-images.md).
 
 ## 저장 디렉터리
 
@@ -101,7 +129,7 @@ sfcli node remove node-c        # 비어 있으면 클러스터에서 뺀다
 | `node storage list [NODE]` | 테넌트가 쓸 수 있는 디렉터리 |
 | `node storage list [NODE] --all` | 모든 디렉터리와 설정 |
 | `node storage show NODE NAME` | 한 디렉터리 |
-| `node storage space [NODE]` | 지금 관측한 파일시스템별 여유 공간(예약이 아니다) |
+| `node storage space [NODE]` | 지금 관측한 파일시스템별 여유 공간(예약이 아니다). 노드가 경로를 쓰지 못하면 이유를 적고 멈춘다(예: `path-missing`: 디렉터리가 없음) |
 | `node storage add NODE NAME --path DIR [--tenants a,b \| --all-tenants] [--capacity SIZE]` | 등록. 테넌트를 주지 않으면 아무도 못 쓴다. `--capacity`의 기본은 `unlimited` |
 | `node storage set NODE NAME [--add-tenants a,b] [--remove-tenants c] [--all-tenants=true\|false] [--capacity SIZE\|unlimited]` | 쓸 수 있는 테넌트와 용량 한도. 바뀌는 것만 보낸다. 이미 허용된 테넌트를 더하거나 없는 것을 빼면, 모든 테넌트가 허용된 동안 목록을 고치면 거절된다. `--all-tenants=false`는 `--add-tenants`로 새 목록을 시작한다 |
 | `node storage archive-default NODE NAME [--clear]` | 내린 앱의 볼륨을 보관할 때 쓸 이 노드의 기본 보관 위치. 노드마다 하나이고, 새로 정하면 앞의 것은 풀린다. `--clear`는 NAME을 기본에서 뺀다. 기본이 없으면 그 노드의 `default` 저장 경로에 보관한다. drain하는 디렉터리는 기본이 될 수 없고, drain하면 기본에서 빠진다 |
@@ -136,12 +164,12 @@ node.yaml `firewall.managed: true`인 노드로 들어오는 연결 규칙을 �
 
 | 옵션 | 뜻 |
 |---|---|
-| `--networks N` | 관리 망 수 (16) |
-| `--consumers N` | 관리 망·DNS에 붙는 컨테이너 수 (64) |
-| `--packet-queue N`, `--packet-queue-bytes SIZE` | TUN 망마다 쌓아 둘 패킷 수와 크기. 둘 다 0이거나 둘 다 0보다 크다 (256, 512KiB) |
-| `--ingress-instances N`, `--ingress-listeners N` | ingress 인스턴스·리스너 수 (4, 16) |
-| `--ingress-requests N`, `--ingress-connections N` | 동시에 처리할 ingress 요청·연결 수 (64, 256) |
-| `--ingress-buffer SIZE` | ingress 버퍼 (1MiB) |
+| `--networks N` | 관리 망 수 (4096, 사실상 제한 없음) |
+| `--consumers N` | 관리 망·DNS에 붙는 컨테이너 수 (65536, 사실상 제한 없음) |
+| `--packet-queue N`, `--packet-queue-bytes SIZE` | TUN 망마다 쌓아 둘 패킷 수와 크기. 둘 다 0이거나 둘 다 0보다 크다 (4096, 8MiB) |
+| `--ingress-instances N`, `--ingress-listeners N` | ingress 인스턴스·리스너 수 (16, 64) |
+| `--ingress-requests N`, `--ingress-connections N` | 동시에 처리할 ingress 요청·연결 수 (2048, 16384) |
+| `--ingress-buffer SIZE` | ingress 버퍼 (128MiB, 요청 하나에 64KiB) |
 
 관리자가 처음 정할 때는(기본 한도 위에서도) `--cpu`와 `--memory`가 꼭 필요하다. `--swap`을 주지 않으면 지금 값(처음이면 0)을 유지한다. 이미 쓰고 있는 양보다 작게 줄이면 노드가 거절한다. 노드 전체 한도를 줄여도 테넌트 한도는 저절로 줄지 않는다.
 

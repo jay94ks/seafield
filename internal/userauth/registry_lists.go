@@ -36,8 +36,10 @@ var (
 		}
 		return out, "ok"
 	})
-	_ = define(api.ExternalRegistriesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (api.ExternalRegistriesPage, string) {
-		if !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
+	_ = define(api.ExternalRegistriesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.RegistryPageQuery) (api.ExternalRegistriesPage, string) {
+		// ExternalRegistryPage itself requires ManageCluster for "", the
+		// cluster page that also counts the tenants that turned each off.
+		if q.Tenant != "" && !s.mayAny(view, session, q.Tenant, access.Read, access.ManageRegistry) {
 			return api.ExternalRegistriesPage{}, "denied"
 		}
 		out := api.ExternalRegistriesPage{RootRevision: view.State.Object(control.ExternalRegistriesKey).Revision}
@@ -61,5 +63,5 @@ func (c Client) RegistryPage(ctx context.Context, target sfcp.Peer, session acce
 }
 
 func (c Client) ExternalRegistryPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (api.ExternalRegistriesPage, error) {
-	return call(ctx, c, target, session, api.ExternalRegistriesMethod, api.TenantPageQuery{Tenant: tenant, After: after})
+	return call(ctx, c, target, session, api.ExternalRegistriesMethod, api.RegistryPageQuery{Tenant: tenant, After: after})
 }

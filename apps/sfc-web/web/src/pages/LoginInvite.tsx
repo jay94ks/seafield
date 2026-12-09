@@ -13,17 +13,21 @@ import { credentialAdditionBytes } from '../auth/credentialProof';
 import { createKey, forgetKey, hex, markRegistered, removeKey, sign, unlockKey, type StoredKey } from '../auth/keystore';
 import { useAuth } from '../auth/session';
 import { Field } from '../components/ui';
+import { CardSave, CardSheet } from '../components/RecoveryCard';
+import { sheetOk, type RecoveryCardSheet } from '../lib/recoveryCard';
 import { ErrorBand } from '../components/states';
 import { credentialIdFor } from './Account';
+import { tr } from '../i18n';
 
-type Step = 'form' | 'key' | 'open' | 'finish' | 'login' | 'cleanup' | 'done';
+type Step = 'form' | 'key' | 'open' | 'card' | 'finish' | 'login' | 'cleanup' | 'done';
 const STEPS: [Step, string, string, string?][] = [
-  ['key', '키를 만들었습니다', '키를 만드는 중…'],
-  ['open', '초대를 열었습니다 (이때 링크가 쓰인 것으로 처리)', '초대를 여는 중…', '10분 안에 끝내야 함'],
-  ['finish', '새 키로 서명해 등록했습니다', '새 키로 서명해 등록하는 중…'],
-  ['login', '로그인했습니다', '로그인하는 중…'],
+  ['key', tr('키를 만들었습니다'), tr('키를 만드는 중…')],
+  ['open', tr('초대를 열었습니다 (이때 링크가 쓰인 것으로 처리)'), tr('초대를 여는 중…'), tr('10분 안에 끝내야 함')],
+  ['card', tr('복구 카드를 저장했습니다'), tr('복구 카드 저장을 기다리는 중…')],
+  ['finish', tr('새 키로 서명해 등록했습니다'), tr('새 키로 서명해 등록하는 중…')],
+  ['login', tr('로그인했습니다'), tr('로그인하는 중…')],
 ];
-const order: Step[] = ['form', 'key', 'open', 'finish', 'login', 'cleanup', 'done'];
+const order: Step[] = ['form', 'key', 'open', 'card', 'finish', 'login', 'cleanup', 'done'];
 const fromHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
 
 export function LoginInvitePage() {
@@ -42,6 +46,11 @@ export function LoginInvitePage() {
   const [error, setError] = useState<unknown>();
   const [cleanupFailed, setCleanupFailed] = useState(false);
   const key = useRef<StoredKey>();
+  // 첫 키와 함께 받은 복구 카드: 저장을 확인해야 finish를 보낸다. 값은 이 상태에만
+  const [card, setCard] = useState<RecoveryCardSheet>();
+  const [cardSaved, setCardSaved] = useState(false);
+  const cardGo = useRef<() => void>();
+  const [hadCard, setHadCard] = useState(false);
   const ok = link.username && link.code;
   const ready = !!ok && p1.length >= 8 && p1 === p2 && step === 'form';
   const at = order.indexOf(step);
@@ -58,6 +67,15 @@ export function LoginInvitePage() {
       setStep('open');
       const t = await openInvite({ username: link.username, code: link.code });
       opened = true;
+      // ②½ 첫 키라 카드가 붙었으면 저장부터 (web-api 65 초대 링크)
+      if (t.card && sheetOk(t.card)) {
+        setCard(t.card);
+        setHadCard(true);
+        setCardSaved(false);
+        setStep('card');
+        await new Promise<void>((res) => (cardGo.current = res));
+        setCard(undefined);
+      }
       // ③ 새 키로 증명에 서명해 등록
       setStep('finish');
       const id = credentialIdFor(k);
@@ -109,42 +127,56 @@ export function LoginInvitePage() {
       <section className="login-card" aria-labelledby="invite-title">
         <div className="col" style={{ gap: 6 }}>
           <span id="invite-title" style={{ fontSize: 18, fontWeight: 700 }}>
-            Seafield에 초대받았습니다
+            
+            {tr('Seafield에 초대받았습니다')}
           </span>
           {link.username && (
             <span className="small muted">
-              계정 <b>{link.username}</b> · 이 브라우저에서 키를 만들어 등록합니다
+              
+              {tr('계정')} <b>{link.username}</b>  {tr('· 이 브라우저에서 키를 만들어 등록합니다')}
             </span>
           )}
         </div>
         {!ok ? (
-          <div className="note er small">링크가 온전하지 않습니다. 받은 초대 링크 전체를 다시 열어 주세요. 이 화면을 새로 고쳤다면 링크를 다시 여세요(코드는 화면에 남기지 않습니다).</div>
+          <div className="note er small">{tr('링크가 온전하지 않습니다. 받은 초대 링크 전체를 다시 열어 주세요. 이 화면을 새로 고쳤다면 링크를 다시 여세요(코드는 화면에 남기지 않습니다).')}</div>
         ) : step === 'done' ? (
           <>
-            <div className="note ok small">키를 등록하고 로그인했습니다. 내 계정에서 키를 내보내 백업해 두세요.</div>
-            {cleanupFailed && <div className="note wa small">쓴 초대 자격 증명을 끄지 못했습니다. 내 계정 › 로그인 수단에서 ‘초대 링크’ 줄을 꺼 주세요. 이미 쓴 링크라 다시 쓸 수는 없습니다.</div>}
+            <div className="note ok small">{tr('키를 등록하고 로그인했습니다. 내 계정에서 키를 내보내 백업해 두세요.')}</div>
+            {cleanupFailed && <div className="note wa small">{tr('쓴 초대 자격 증명을 끄지 못했습니다. 내 계정 › 로그인 수단에서 ‘초대 링크’ 줄을 꺼 주세요. 이미 쓴 링크라 다시 쓸 수는 없습니다.')}</div>}
             <button type="button" className="btn primary" onClick={() => navigate('/account', { replace: true })}>
-              내 계정으로
+              
+              {tr('내 계정으로')}
             </button>
           </>
         ) : (
           <>
-            {session && session.user.username !== link.username && <div className="note wa small">지금 {session.user.username}(으)로 로그인돼 있습니다. 등록을 마치면 {link.username}(으)로 다시 로그인합니다.</div>}
-            <Field label="키 이름" hint="이 브라우저를 알아보기 위한 이름">
+            {session && session.user.username !== link.username && <div className="note wa small">{tr('지금')} {session.user.username}{tr('(으)로 로그인돼 있습니다. 등록을 마치면')} {link.username}{tr('(으)로 다시 로그인합니다.')}</div>}
+            <Field label={tr('키 이름')} hint={tr('이 브라우저를 알아보기 위한 이름')}>
               <input value={label} placeholder={`${link.username}-laptop`} onChange={(e) => setLabel(e.target.value)} disabled={step !== 'form'} autoFocus />
             </Field>
-            <Field label="암호 문구" hint="이 브라우저에 저장하는 개인키를 암호화합니다. 잊으면 이 키는 다시 열 수 없습니다. 8자 이상">
+            <Field label={tr('암호 문구')} hint={tr('이 브라우저에 저장하는 개인키를 암호화합니다. 잊으면 이 키는 다시 열 수 없습니다. 8자 이상')}>
               <input type="password" value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" disabled={step !== 'form'} />
             </Field>
-            <Field label="암호 문구 확인" error={p2 && p1 !== p2 ? '두 암호 문구가 다릅니다' : undefined}>
+            <Field label={tr('암호 문구 확인')} error={p2 && p1 !== p2 ? tr('두 암호 문구가 다릅니다') : undefined}>
               <input type="password" value={p2} onChange={(e) => setP2(e.target.value)} autoComplete="new-password" disabled={step !== 'form'} />
             </Field>
             <button type="button" className="btn primary" disabled={!ready} onClick={() => void run()}>
-              {step === 'form' ? '키 만들고 등록' : '등록하는 중…'}
+              {step === 'form' ? tr('키 만들고 등록') : tr('등록하는 중…')}
             </button>
+            {step === 'card' && card && (
+              <div className="col" style={{ gap: 10 }}>
+                <b>{tr('복구 카드 저장')}</b>
+                <span className="small">{tr('이 계정의 첫 로그인 수단입니다. 로그인 수단을 모두 잃었을 때 쓸 복구 카드를 함께 받습니다. 카드는 지금 한 번만 보입니다.')}</span>
+                <CardSheet s={card} />
+                <CardSave s={card} saved={cardSaved} onSaved={setCardSaved} label={tr('복구 카드를 안전한 곳에 저장했습니다')} />
+                <button type="button" className="btn primary" disabled={!cardSaved} onClick={() => cardGo.current?.()}>
+                  {tr('키 등록')}
+                </button>
+              </div>
+            )}
             {step !== 'form' && (
-              <ol className="steps-v small" aria-label="진행">
-                {STEPS.map(([s, done, now, note]) => {
+              <ol className="steps-v small" aria-label={tr('진행')}>
+                {STEPS.filter(([s]) => s !== 'card' || hadCard).map(([s, done, now, note]) => {
                   const i = order.indexOf(s);
                   const st = at > i ? 'done' : at === i ? 'now' : 'wait';
                   return (
@@ -162,9 +194,9 @@ export function LoginInvitePage() {
                   {INVITE_ERROR[code]} <span className="mono">{code}</span>
                 </div>
               ) : (
-                <ErrorBand error={error} what="키를 등록하지 못했습니다" />
+                <ErrorBand error={error} what={tr('키를 등록하지 못했습니다')} />
               ))}
-            <span className="small muted">① 브라우저가 Ed25519 키를 만듭니다 ② 초대를 열고 새 키로 서명해 공개키만 보냅니다 ③ 바로 로그인합니다. 개인키는 이 브라우저 밖으로 나가지 않습니다.</span>
+            <span className="small muted">{tr('① 브라우저가 Ed25519 키를 만듭니다 ② 초대를 열고 새 키로 서명해 공개키만 보냅니다 ③ 바로 로그인합니다. 개인키는 이 브라우저 밖으로 나가지 않습니다.')}</span>
           </>
         )}
       </section>

@@ -131,7 +131,7 @@ func (r *Runtime) nodeDiagnostics(ctx context.Context, read control.NodeDiagnost
 	if err != nil {
 		return control.NodeDiagnosticsBundle{}, err
 	}
-	bundle, err := schema.Decode[control.NodeDiagnosticsBundle](reply.Data)
+	bundle, err := schema.DecodeLenient[control.NodeDiagnosticsBundle](reply.Data)
 	if err != nil || !bundle.Valid(read.Node) {
 		return bundle, sfcp.ErrAdmission
 	}
@@ -187,47 +187,9 @@ func (r *Runtime) nodeDiagnosticsLocal(ctx context.Context, read control.NodeDia
 	if !found {
 		return control.NodeDiagnosticsBundle{}, sfcp.ErrAdmission
 	}
-	logs := []nodeDiagnosticLog{}
-	r.life.RLock()
-	defer r.life.RUnlock()
-	if r.closed {
-		return control.NodeDiagnosticsBundle{}, sfcp.ErrAdmission
-	}
-	unavailable, older, gap := false, false, false
-	for _, owner := range append([]*Runtime{r}, r.nativeOwners...) {
-		if owner != r {
-			owner.life.RLock()
-		}
-		if owner.closed || owner.events == nil {
-			unavailable = true
-			if owner != r {
-				owner.life.RUnlock()
-			}
-			continue
-		}
-		page, e := owner.events.Page(eventlog.Query{Node: read.Node, Limit: 100}, uint64(now.UnixMilli()), func(row eventlog.Record) bool { return row.SourceNode == read.Node })
-		if owner != r {
-			owner.life.RUnlock()
-		}
-		if e != nil {
-			return control.NodeDiagnosticsBundle{}, e
-		}
-		logs = append(logs, diagnosticLogs(page.Items)...)
-		older, gap = older || page.More, gap || page.Incomplete
-	}
-	slices.SortFunc(logs, func(a, b nodeDiagnosticLog) int { return cmp.Compare(a.At, b.At) })
-	if len(logs) > 100 {
-		logs = logs[len(logs)-100:]
-		older = true
-	}
-	omitted := []string{}
-	for _, o := range []struct {
-		on   bool
-		code string
-	}{{gap, "events-gap"}, {older, "events-older"}, {unavailable, "events-unavailable"}} {
-		if o.on {
-			omitted = append(omitted, o.code)
-		}
+	logs, omitted, err := r.nodeDiagnosticEvents(read.Node, now)
+	if err != nil {
+		return control.NodeDiagnosticsBundle{}, err
 	}
 	config := struct {
 		Schema                              uint8
@@ -249,4 +211,53 @@ func nodeConfigurationIndex(d membership.Directory) uint64 {
 		return 0
 	}
 	return topology.Configuration().Index
+}
+
+// nodeDiagnosticEvents are the latest 100 event log rows about node, oldest
+// first, from this runtime and its native owners, and the
+// NodeDiagnosticsOmissions codes for what they leave out.
+func (r *Runtime) nodeDiagnosticEvents(node string, now time.Time) ([]nodeDiagnosticLog, []string, error) {
+	logs := []nodeDiagnosticLog{}
+	r.life.RLock()
+	defer r.life.RUnlock()
+	if r.closed {
+		return nil, nil, sfcp.ErrAdmission
+	}
+	unavailable, older, gap := false, false, false
+	for _, owner := range append([]*Runtime{r}, r.nativeOwners...) {
+		if owner != r {
+			owner.life.RLock()
+		}
+		if owner.closed || owner.events == nil {
+			unavailable = true
+			if owner != r {
+				owner.life.RUnlock()
+			}
+			continue
+		}
+		page, e := owner.events.Page(eventlog.Query{Node: node, Limit: 100}, uint64(now.UnixMilli()), func(row eventlog.Record) bool { return row.SourceNode == node })
+		if owner != r {
+			owner.life.RUnlock()
+		}
+		if e != nil {
+			return nil, nil, e
+		}
+		logs = append(logs, diagnosticLogs(page.Items)...)
+		older, gap = older || page.More, gap || page.Incomplete
+	}
+	slices.SortFunc(logs, func(a, b nodeDiagnosticLog) int { return cmp.Compare(a.At, b.At) })
+	if len(logs) > 100 {
+		logs = logs[len(logs)-100:]
+		older = true
+	}
+	omitted := []string{}
+	for _, o := range []struct {
+		on   bool
+		code string
+	}{{gap, "events-gap"}, {older, "events-older"}, {unavailable, "events-unavailable"}} {
+		if o.on {
+			omitted = append(omitted, o.code)
+		}
+	}
+	return logs, omitted, nil
 }

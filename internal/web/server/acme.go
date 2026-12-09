@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -69,6 +70,20 @@ func pemChain(s string) [][]byte {
 // acmeAccount is the ACME provider account an order runs with.
 type acmeAccount struct {
 	Name, URL string
+}
+
+// acmeAccountFailure is the preflight code when the order's account could
+// not be opened: the borrow-key cases get the codes (and the settings
+// pointer) the provider-key answers use, so the screen says what to set up.
+func acmeAccountFailure(err error) string {
+	var me *sfc.Error
+	switch {
+	case errors.Is(err, errBorrowMissing), errors.Is(err, errAutomationMissing):
+		return "borrow-key-missing"
+	case errors.As(err, &me) && me.Code == sfc.CodeDenied:
+		return "borrow-denied"
+	}
+	return "account"
 }
 
 // acmeOpen borrows the account key of provider account name and opens its
@@ -152,7 +167,7 @@ func (s *Server) acmePutURL(ctx context.Context, signer *webSession, name, url s
 		info.AccountURL = url
 		put := control.ProviderAccountPut{Name: a.Name, Vendor: a.Vendor, Features: a.Features, TokenExpires: a.TokenExpires, ACME: &info}
 		raw, _ := json.Marshal(put)
-		ch := sfc.Change{Schema: 1, Action: sfc.ActionPutProviderAccount, Principal: signer.user.ID, Expected: reply.RootRevision, Payload: raw}
+		ch := sfc.Change{Schema: 1, Action: sfc.ActionPutProviderAccount, Principal: signer.user.ID, Expected: reply.Page.Revision, Payload: raw}
 		who, err := c.Whoami(ctx)
 		if err != nil {
 			return err
@@ -288,6 +303,7 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 	// forwards the challenge path only for those hosts. Checked before
 	// the CA is asked, so a miss does not spend its rate limit.
 	var domains []string
+	var responder bool
 	var domErr error
 	if ws == nil {
 		// put-certificate is signed by a sfcd session. Automatic renewal
@@ -301,13 +317,19 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 			return
 		}
 		domains, domErr = s.orderDomains(ctx, as)
+		if domErr == nil {
+			responder, domErr = acmeResponderSet(ctx, as)
+		}
 		as.conn.Close()
 	} else {
 		domains, domErr = s.orderDomains(ctx, ws)
+		if domErr == nil {
+			responder, domErr = acmeResponderSet(ctx, ws)
+		}
 	}
 	acct, ca, key, err := s.acmeOpen(ctx, c.Account, ws)
 	if err != nil {
-		fail("preflight", "account", err)
+		fail("preflight", acmeAccountFailure(err), err)
 		return
 	}
 	info := ca.Info()
@@ -333,14 +355,18 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 	byTXT := map[string]*txtSet{}
 	method := map[string]string{}
 	for _, n := range c.Names {
-		m, err := s.acmeMethod(n)
+		m, err := s.acmeMethodFor(n, c.Methods[n])
 		if err != nil {
 			fail("preflight", "no-domain", err)
 			return
 		}
 		method[n] = m
 		if m == acme.HTTP01 && domErr == nil && !slices.ContainsFunc(domains, func(d string) bool { return certstore.DomainCovers(d, n) }) {
-			fail("preflight", "not-registered", fmt.Errorf("%s is not under a registered cluster domain (sfcli domain add); ingress forwards HTTP-01 only for those hosts", n))
+			fail("preflight", "not-registered", fmt.Errorf("%s is not under a registered cluster domain (sfcli ingress domain add); ingress forwards HTTP-01 only for those hosts", n))
+			return
+		}
+		if m == acme.HTTP01 && domErr == nil && !responder {
+			fail("preflight", "no-responder", fmt.Errorf("%s uses HTTP-01, but the cluster has no HTTP-01 responder address (sfcli domain acme-responder set, or start the web with -acme-advertise); ingress has nowhere to send the CA's request", n))
 			return
 		}
 		if m == acme.HTTP01 && domErr != nil {
@@ -365,6 +391,27 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 			return
 		}
 		byTXT[fq] = &txtSet{domain: d, prov: prov, rel: rel, fqdn: fq}
+	}
+	// HTTP-01 names get their challenge place in the ingress tree first.
+	var http01 []string
+	for _, n := range c.Names {
+		if method[n] == acme.HTTP01 {
+			http01 = append(http01, n)
+		}
+	}
+	if len(http01) > 0 {
+		if err := s.acmeReserveFor(ctx, ws, true, http01); err != nil {
+			fail("preflight", "acme-reserve", err)
+			return
+		}
+		if c.AutoIssued == nil {
+			// Issued by hand: the place is held only while the order runs.
+			defer func() {
+				if err := s.acmeReserveFor(context.WithoutCancel(ctx), ws, false, http01); err != nil {
+					s.log.Warn("acme: release HTTP-01 place", "cert", c.Name, "err", err)
+				}
+			}()
+		}
 	}
 	step("preflight", "done", "")
 
@@ -397,6 +444,12 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 		}
 	}
 	for _, t := range byTXT {
+		if len(t.values) == 0 {
+			// every name under it still has a valid authorization at the
+			// CA from an earlier order: no challenge, nothing to write (an
+			// empty set is refused by providers, Hostinger 422)
+			continue
+		}
 		sets = append(sets, t)
 		recs := make([]dns.Record, len(t.values))
 		for i, v := range t.values {
@@ -410,13 +463,20 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 		_ = s.opt.Store.ApplyDNSManaged(t.domain.Domain, []*store.DNSManaged{{Domain: t.domain.Domain, Name: t.rel, Type: "TXT", App: "acme:" + c.Name,
 			By: o.By, Fingerprint: dns.Fingerprint(&up), At: s.now()}}, nil)
 	}
-	step("txt", "done", fmt.Sprintf("%d TXT record sets, %d HTTP-01 tokens", len(sets), len(httpTokens)))
+	if len(sets) == 0 {
+		// HTTP-01 only, or the DNS-01 names are still authorized: nothing
+		// to write in DNS or to wait for.
+		step("txt", "skipped", fmt.Sprintf("no DNS-01 challenge: %d HTTP-01 tokens, %d names still authorized", len(httpTokens), len(c.Names)-len(ord.Challenges)))
+	} else {
+		step("txt", "done", fmt.Sprintf("%d TXT record sets, %d HTTP-01 tokens", len(sets), len(httpTokens)))
+	}
 
 	// propagation: wait until the provider holds every value and every
 	// authoritative name server of the domain answers it (the CA asks
 	// those, not the provider API)
 	deadline := s.now().Add(s.acmePropagation())
 	lastLog := time.Time{}
+	asked := map[string][]string{} // fqdn → the name servers that answered
 	for {
 		missing := ""
 		for _, t := range sets {
@@ -433,10 +493,12 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 			if missing != "" {
 				break
 			}
-			if m := s.acmeAuthoritative(ctx, t); m != "" {
+			m, servers := s.acmeAuthoritative(ctx, t)
+			if m != "" {
 				missing = m
 				break
 			}
+			asked[t.fqdn] = servers
 		}
 		if missing == "" {
 			break
@@ -454,7 +516,15 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 		case <-time.After(2 * time.Second):
 		}
 	}
-	step("propagation", "done", "")
+	if len(sets) == 0 {
+		step("propagation", "skipped", "")
+	} else {
+		for _, t := range sets {
+			s.opt.ProviderLog.Add(provlog.Entry{Provider: "acme:" + info.ID, Conn: acct.URL, Op: "Propagation", Msg: "TXT seen at every authoritative name server",
+				Attrs: map[string]string{"cert": c.Name, "name": t.fqdn, "nameservers": strings.Join(asked[t.fqdn], ",")}})
+		}
+		step("propagation", "done", "")
+	}
 
 	if err := ca.Validate(ctx, key, acct.URL, ord); err != nil {
 		fail("validate", "ca-validate", err)
@@ -513,9 +583,12 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 	step("store", "done", id)
 
 	o.OrphanTXT = s.acmeCleanup(ctx, sets, c.Name)
-	if len(o.OrphanTXT) > 0 {
+	switch {
+	case len(o.OrphanTXT) > 0:
 		step("cleanup", "failed", "TXT records left: "+strings.Join(o.OrphanTXT, ", "))
-	} else {
+	case len(sets) == 0:
+		step("cleanup", "skipped", "")
+	default:
 		step("cleanup", "done", "")
 	}
 
@@ -554,9 +627,15 @@ func (s *Server) acmeAfterFailure(c *store.ACMECert, o *store.ACMEOrder) {
 	if err != nil {
 		return
 	}
-	cur.Failures++
-	back := []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour}[min(cur.Failures, 3)-1]
-	cur.NextTry, cur.LastOrder = s.now().Add(back), o.ID
+	// Failures and NextTry are the automatic renewal's retry state: an
+	// order someone started by hand (a first issue or an early renewal)
+	// only becomes the last order.
+	cur.LastOrder = o.ID
+	if o.Auto && cur.AutoRenew {
+		cur.Failures++
+		back := []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour}[min(cur.Failures, 3)-1]
+		cur.NextTry = s.now().Add(back)
+	}
 	_ = s.opt.Store.PutACMECert(cur)
 	who := o.UserID
 	if who == "" {
@@ -766,11 +845,12 @@ func checkKeyTypes(kts []string) error {
 // POST /acme/certs {name, names, account, keyTypes?, autoRenew?}
 func (s *Server) handleACMEAddCert(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
-		Name      string   `json:"name"`
-		Names     []string `json:"names"`
-		Account   string   `json:"account"`
-		KeyTypes  []string `json:"keyTypes"`
-		AutoRenew *bool    `json:"autoRenew"`
+		Name      string            `json:"name"`
+		Names     []string          `json:"names"`
+		Account   string            `json:"account"`
+		KeyTypes  []string          `json:"keyTypes"`
+		AutoRenew *bool             `json:"autoRenew"`
+		Methods   map[string]string `json:"methods"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -801,17 +881,15 @@ func (s *Server) handleACMEAddCert(w http.ResponseWriter, r *http.Request, ws *w
 	if !s.acmeUses(w, r, ws, req.Account) {
 		return
 	}
-	for _, n := range req.Names {
-		if _, err := s.acmeMethod(n); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "no-domain", err.Error())
-			return
-		}
+	methods, ok := s.checkCertMethods(w, req.Names, req.Methods)
+	if !ok {
+		return
 	}
 	auto := true
 	if req.AutoRenew != nil {
 		auto = *req.AutoRenew
 	}
-	c := &store.ACMECert{Name: req.Name, Names: req.Names, Account: req.Account, KeyTypes: req.KeyTypes, AutoRenew: auto, OwnerID: ws.user.ID, CreatedBy: ws.user.Username, CreatedAt: s.now()}
+	c := &store.ACMECert{Name: req.Name, Names: req.Names, Account: req.Account, KeyTypes: req.KeyTypes, Methods: methods, AutoRenew: auto, OwnerID: ws.user.ID, CreatedBy: ws.user.Username, CreatedAt: s.now()}
 	if err := s.opt.Store.CreateACMECert(c); errors.Is(err, store.ErrConflict) {
 		writeError(w, http.StatusConflict, "exists", "a certificate with this name exists")
 		return
@@ -846,22 +924,24 @@ func (s *Server) handleACMECert(w http.ResponseWriter, r *http.Request, ws *webS
 	}
 	orders, _ := s.opt.Store.ListACMEOrders(c.Name, 20)
 	ctx, cancel := s.callCtx(r)
-	methods, reasons := s.certMethods(ctx, ws, c.Names)
+	methods, reasons := s.certMethods(ctx, ws, c.Names, c.Methods)
 	cancel()
 	writeJSON(w, http.StatusOK, map[string]any{"certificate": s.certView(c), "orders": orders, "methods": methods, "methodReasons": reasons})
 }
 
 // certMethods says how each name would be validated now: "dns-01",
 // "http-01", or nil with a reason (no-domain: neither method is possible;
-// not-registered: HTTP-01 but not under a registered cluster domain). A
+// not-registered: HTTP-01 but not under a registered cluster domain;
+// no-responder: HTTP-01 but the cluster has no responder address). A
 // domain list that cannot be read leaves HTTP-01 names unchecked.
-func (s *Server) certMethods(ctx context.Context, ws *webSession, names []string) (map[string]any, map[string]string) {
+func (s *Server) certMethods(ctx context.Context, ws *webSession, names []string, chosen map[string]string) (map[string]any, map[string]string) {
 	methods, reasons := map[string]any{}, map[string]string{}
 	var domains []string
+	var responder bool
 	var domErr error
 	read := false
 	for _, n := range names {
-		m, err := s.acmeMethod(n)
+		m, err := s.acmeMethodFor(n, chosen[n])
 		if err != nil {
 			methods[n], reasons[n] = nil, "no-domain"
 			continue
@@ -869,10 +949,17 @@ func (s *Server) certMethods(ctx context.Context, ws *webSession, names []string
 		if m == acme.HTTP01 {
 			if !read {
 				domains, domErr = s.orderDomains(ctx, ws)
+				if domErr == nil {
+					responder, domErr = acmeResponderSet(ctx, ws)
+				}
 				read = true
 			}
 			if domErr == nil && !slices.ContainsFunc(domains, func(d string) bool { return certstore.DomainCovers(d, n) }) {
 				methods[n], reasons[n] = nil, "not-registered"
+				continue
+			}
+			if domErr == nil && !responder {
+				methods[n], reasons[n] = nil, "no-responder"
 				continue
 			}
 		}
@@ -881,11 +968,43 @@ func (s *Server) certMethods(ctx context.Context, ws *webSession, names []string
 	return methods, reasons
 }
 
-// PUT /acme/certs/{name} {autoRenew, keyTypes}
+// checkCertMethods checks the chosen methods (names of the definition,
+// dns-01 or http-01, and possible now) and every other name's automatic
+// one. It writes the error itself; an empty choice is nil.
+func (s *Server) checkCertMethods(w http.ResponseWriter, names []string, methods map[string]string) (map[string]string, bool) {
+	for n, m := range methods {
+		if !slices.Contains(names, n) {
+			writeError(w, http.StatusUnprocessableEntity, "invalid", "methods: "+n+" is not one of the names")
+			return nil, false
+		}
+		if m != acme.DNS01 && m != acme.HTTP01 {
+			writeError(w, http.StatusUnprocessableEntity, "invalid", "methods: "+n+" must be dns-01 or http-01")
+			return nil, false
+		}
+		if m == acme.HTTP01 && strings.HasPrefix(n, "*.") {
+			writeError(w, http.StatusUnprocessableEntity, "wildcard-needs-dns", n+": a wildcard needs DNS-01")
+			return nil, false
+		}
+	}
+	for _, n := range names {
+		if _, err := s.acmeMethodFor(n, methods[n]); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "no-domain", err.Error())
+			return nil, false
+		}
+	}
+	if len(methods) == 0 {
+		return nil, true
+	}
+	return maps.Clone(methods), true
+}
+
+// PUT /acme/certs/{name} {autoRenew, keyTypes, methods?}: methods, when
+// given, replaces the chosen methods ({} goes back to automatic).
 func (s *Server) handleACMEUpdateCert(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
-		AutoRenew bool     `json:"autoRenew"`
-		KeyTypes  []string `json:"keyTypes"`
+		AutoRenew bool               `json:"autoRenew"`
+		KeyTypes  []string           `json:"keyTypes"`
+		Methods   *map[string]string `json:"methods"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -901,13 +1020,23 @@ func (s *Server) handleACMEUpdateCert(w http.ResponseWriter, r *http.Request, ws
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 		return
 	}
-	before := map[string]any{"autoRenew": c.AutoRenew, "keyTypes": c.KeyTypes}
-	c.AutoRenew, c.KeyTypes = req.AutoRenew, req.KeyTypes
+	methods := c.Methods
+	if req.Methods != nil {
+		if methods, ok = s.checkCertMethods(w, c.Names, *req.Methods); !ok {
+			return
+		}
+	}
+	before := map[string]any{"autoRenew": c.AutoRenew, "keyTypes": c.KeyTypes, "methods": c.Methods}
+	c.AutoRenew, c.KeyTypes, c.Methods = req.AutoRenew, req.KeyTypes, methods
+	if !c.AutoRenew {
+		// The retry state belongs to automatic renewal.
+		c.NextTry, c.Failures = time.Time{}, 0
+	}
 	if err := s.opt.Store.PutACMECert(c); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	s.audit(ws, "", "acme", "update-certificate", c.Name, before, map[string]any{"autoRenew": c.AutoRenew, "keyTypes": c.KeyTypes})
+	s.audit(ws, "", "acme", "update-certificate", c.Name, before, map[string]any{"autoRenew": c.AutoRenew, "keyTypes": c.KeyTypes, "methods": c.Methods})
 	writeJSON(w, http.StatusOK, map[string]any{"certificate": s.certView(c)})
 }
 
@@ -1037,9 +1166,10 @@ func (s *Server) handleACMERevoke(w http.ResponseWriter, r *http.Request, ws *we
 }
 
 // acmeAuthoritative asks every authoritative name server of t's domain for
-// the TXT values. It returns what is still missing ("" when all servers
-// answer every value).
-func (s *Server) acmeAuthoritative(ctx context.Context, t *txtSet) string {
+// the TXT values (not recursive, so no cache answers). It returns what is
+// still missing ("" when all servers answer every value) and the servers
+// asked.
+func (s *Server) acmeAuthoritative(ctx context.Context, t *txtSet) (string, []string) {
 	res := s.opt.Resolver
 	if res == nil {
 		res = dns.NetResolver{}
@@ -1057,19 +1187,19 @@ func (s *Server) acmeAuthoritative(ctx context.Context, t *txtSet) string {
 		nsErr = err
 	}
 	if len(servers) == 0 {
-		return fmt.Sprintf("%s: no name servers found for %s (%v)", t.fqdn, t.domain.Domain, nsErr)
+		return fmt.Sprintf("%s: no name servers found for %s (%v)", t.fqdn, t.domain.Domain, nsErr), nil
 	}
 	slices.Sort(servers)
 	for _, ns := range servers {
 		ans, err := res.Query(qctx, strings.TrimSuffix(ns, ".")+":53", t.fqdn, "TXT", false)
 		if err != nil {
-			return fmt.Sprintf("%s at %s: %v", t.fqdn, ns, err)
+			return fmt.Sprintf("%s at %s: %v", t.fqdn, ns, err), servers
 		}
 		for _, v := range t.values {
 			if !slices.Contains(ans.Values, v) {
-				return fmt.Sprintf("%s at %s", t.fqdn, ns)
+				return fmt.Sprintf("%s at %s", t.fqdn, ns), servers
 			}
 		}
 	}
-	return ""
+	return "", servers
 }

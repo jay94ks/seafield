@@ -252,7 +252,7 @@ func verifyManagedIngressManagement(t *testing.T, ctx context.Context, a, b *Run
 			t.Fatal(err)
 		}
 		defer os.Remove(key)
-		call(success, nil, "certificate", "put", "--chain", chain, "--key", key, "--id", id)
+		call(success, nil, "certificate", "import", "--chain", chain, "--key", key, "--id", id)
 	}
 	shop, leaf := rq7Certificate(t, "shop.example")
 	defer shop.Clear()
@@ -277,7 +277,7 @@ func verifyManagedIngressManagement(t *testing.T, ctx context.Context, a, b *Run
 		change("rq7-cert-internal", "put-certificate", 0, control.CertificatePut{Certificate: internalVersion})
 		put("rq7-cert-mismatch", certstore.Material{Chain: unpaired.Chain, Key: internal.Key}, false)
 		// The same operation ID continues without reading the key again.
-		call(true, nil, "certificate", "put", "--chain", filepath.Join(root, "rq7-cert-first-chain.pem"), "--key", filepath.Join(root, "missing-key.pem"), "--id", "rq7-cert-first")
+		call(true, nil, "certificate", "import", "--chain", filepath.Join(root, "rq7-cert-first-chain.pem"), "--key", filepath.Join(root, "missing-key.pem"), "--id", "rq7-cert-first")
 	}) {
 		return
 	}
@@ -317,17 +317,11 @@ func verifyManagedIngressManagement(t *testing.T, ctx context.Context, a, b *Run
 	// Tenant route hosts open under the tenant's own domains
 	// (devel/design/tenant-domains.md); second gets its domains later.
 	giveDomain := func(name, tenant string) {
-		certificates, err := p.Certificates(read().State)
+		book, err := p.IngressTree(read().State)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d, ok := certificates.Domain(name); ok {
-			if d.Tenant != tenant {
-				change("rq7-assign-"+name, "assign-domain", certificates.Revision, control.DomainChange{Name: name, Tenant: tenant})
-			}
-			return
-		}
-		change("rq7-domain-"+name, "add-domain", certificates.Revision, control.DomainChange{Name: name, Tenant: tenant})
+		changeTreeDomain(t, control.IngressTreeViewOf(book, control.IngressClusterScope), change, "rq7-domain-"+name+"-"+tenant, name, tenant)
 	}
 	giveDomain("shop.example", "tenant")
 	rq7ExerciseIngressApps(t, ctx, a, b, root, cfg, user, peer, session, follower, provider, p, read, change, wait, call, writeJSON, put, image, primary, second, remote, shop, next, internal, leaf, nextLeaf, internalLeaf, run)
@@ -374,13 +368,11 @@ func rq7ExerciseIngressApps(t *testing.T, ctx context.Context, a, b *Runtime, ro
 		t.Fatal("an app routed a host under no registered domain")
 	}
 	for _, name := range []string{"metrics.example", "grafana.internal"} {
-		certificates, err := p.Certificates(read().State)
+		book, err := p.IngressTree(read().State)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := certificates.Domain(name); !ok {
-			change("rq7-second-domain-"+name, "add-domain", certificates.Revision, control.DomainChange{Name: name, Tenant: "second"})
-		}
+		changeTreeDomain(t, control.IngressTreeViewOf(book, control.IngressClusterScope), change, "rq7-second-domain-"+name, name, "second")
 	}
 	// Existing CLI down/wait handles original accepted apps even after a lost up
 	// reply. Register before the first extra app can create native resources.
@@ -711,8 +703,8 @@ func rq7IngressDocument(t *testing.T, image, tenant, app, node, network, host st
 	document := fmt.Sprintf(`name: %s
 x-sfc:
  ingress:
-  - {id: root, node: %[2]s, host: %[3]s, service: web, port: 8080, health: /readyz, gateway: external}
-  - {id: root-local, node: %[2]s, host: %[3]s, service: web, port: 8080, health: /readyz, gateway: local}
+  - {node: %[2]s, host: %[3]s, service: web, port: 8080, health: /readyz, gateway: external}
+  - {node: %[2]s, host: %[3]s, service: web, port: 8080, health: /readyz, gateway: local}
 services:
  web:
   image: %s
@@ -741,11 +733,11 @@ networks:
 		input.Services["admin"] = admin
 		task := deployment.ResourceKey("task", tenant, app, (deployment.TaskInstance{Service: "web", Node: node, Ordinal: 2}).ResourceID())
 		hash := sha256.Sum256([]byte(task))
-		input.Sfc.Ingress.Routes[0].Balance = &ingress.Balance{Method: "hash", Key: "cookie:session", Groups: map[string]ingress.BackendGroup{"canary": {Backends: []string{"root/task-" + hex.EncodeToString(hash[:])}}}, Match: []ingress.BalanceCondition{{ID: "canary", Group: "canary", Headers: map[string]ingress.ValueMatch{"X-Canary": {Equal: rq7String("1")}}}}}
-		input.Sfc.Ingress.Routes = append(input.Sfc.Ingress.Routes, deployment.IngressRouteDeclaration{ID: "admin", Host: host, Prefix: "/admin", Service: "admin", Port: 8080, HealthPath: "/readyz", Gateway: "both"})
+		input.Sfc.Ingress.Routes[0].Balance = &ingress.Balance{Method: "hash", Key: "cookie:session", Groups: map[string]ingress.BackendGroup{"canary": {Backends: []string{"route-1/task-" + hex.EncodeToString(hash[:])}}}, Match: []ingress.BalanceCondition{{ID: "canary", Group: "canary", Headers: map[string]ingress.ValueMatch{"X-Canary": {Equal: rq7String("1")}}}}}
+		input.Sfc.Ingress.Routes = append(input.Sfc.Ingress.Routes, deployment.IngressRouteDeclaration{ID: "admin", Host: host, Path: "/admin", Service: "admin", Port: 8080, HealthPath: "/readyz", Gateway: "both"})
 	}
 	if app == "rq7-internal" {
-		input.Sfc.Ingress.Routes = append(input.Sfc.Ingress.Routes, deployment.IngressRouteDeclaration{ID: "grafana", Host: "grafana.internal", Prefix: "/", Service: "web", Port: 8080, HealthPath: "/readyz", Gateway: "local"})
+		input.Sfc.Ingress.Routes = append(input.Sfc.Ingress.Routes, deployment.IngressRouteDeclaration{ID: "grafana", Host: "grafana.internal", Path: "/", Service: "web", Port: 8080, HealthPath: "/readyz", Gateway: "local"})
 	}
 	raw, err := yaml.Marshal(input)
 	if err != nil {
@@ -912,7 +904,7 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 		before := row("mappings")
 		var blockedBackend string
 		for _, service := range before.Spec.Services {
-			if service.ID == "root" && len(service.Backends) == 2 {
+			if service.ID == "route-1" && len(service.Backends) == 2 {
 				blockedBackend = service.Backends[0].ID
 			}
 		}
@@ -926,7 +918,7 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 		stickyAfter := counts()
 		changed := 0
 		for id, count := range stickyAfter {
-			if strings.HasPrefix(id, "root/") && count > stickyBefore[id] {
+			if strings.HasPrefix(id, "route-1/") && count > stickyBefore[id] {
 				changed++
 				if count-stickyBefore[id] != 20 {
 					t.Fatal("same cookie was split across native backends")
@@ -942,7 +934,7 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 		}
 		var canary string
 		for _, route := range before.Spec.Routes {
-			if route.ID == "root" && route.Balance != nil {
+			if route.ID == "route-1" && route.Balance != nil {
 				canary = route.Balance.Groups["canary"].Backends[0]
 			}
 		}
@@ -950,7 +942,7 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 		if canary == "" || canaryAfter[canary]-canaryBefore[canary] != 20 {
 			t.Fatal("canary header missed its declared native group")
 		}
-		backendBlock := ingress.Block{ID: "rq7-backend", Scope: "backend", Tenant: tenant, App: app, Node: "node-a", Key: key, Service: "root", Backend: blockedBackend, Response: "503"}
+		backendBlock := ingress.Block{ID: "rq7-backend", Scope: "backend", Tenant: tenant, App: app, Node: "node-a", Key: key, Service: "route-1", Backend: blockedBackend, Response: "503"}
 		call(true, nil, "ingress", "block", writeJSON(backendBlock.ID, backendBlock), "--tenant", tenant, "--request-id", backendBlock.ID)
 		wait("backend block actual application", func() bool {
 			for _, application := range row("mappings").Runtime.Blocks {
@@ -1102,7 +1094,7 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 			default:
 			}
 			for _, metric := range row("metrics").Runtime.Metrics.Backends {
-				if strings.HasPrefix(metric.ID, "root/") && metric.OpenConnections > 0 {
+				if strings.HasPrefix(metric.ID, "route-1/") && metric.OpenConnections > 0 {
 					slowBackend = metric.ID
 					return true
 				}
@@ -1176,7 +1168,7 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 			t.Fatal(err)
 		}
 		for _, backend := range after.Runtime.Backends {
-			if !strings.Contains(backend.ID, "root/") {
+			if !strings.Contains(backend.ID, "route-1/") {
 				continue
 			}
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(backend.Address, fmt.Sprint(backend.Port))+"/readiness-state?ready=0", nil)
@@ -1195,7 +1187,7 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 			t.Fatal(err)
 		}
 		for _, backend := range after.Runtime.Backends {
-			if !strings.Contains(backend.ID, "root/") {
+			if !strings.Contains(backend.ID, "route-1/") {
 				continue
 			}
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(backend.Address, fmt.Sprint(backend.Port))+"/readiness-state?ready=1", nil)

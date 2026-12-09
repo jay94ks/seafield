@@ -41,7 +41,7 @@ import (
 //     HoldIngressBlocks froze that node (fake_ingress_runtime.go).
 //   - Quotas per tenant×node: 8 instances, 16 listeners, 4000 connections,
 //     2000 requests, 64 MiB buffer.
-//   - set-node-gateways / set-ingress-balance / drain-ingress and the
+//   - set-node-gateways / drain-ingress and the
 //     ingress history (no sfcd counterpart) stay until the screens are
 //     decided; a real block / unblock / extend is added to that history.
 
@@ -53,13 +53,10 @@ type ingressRealState struct {
 	routeMetrics map[string]ingress.Metric // mapping key \x00 route
 	// REQ-62~65 real records (fake_ingress_operations_real.go).
 	gateways  []control.NodeGatewaysRecord
-	balances  []control.IngressBalanceRecord
 	drains    []control.IngressDrainRecord
 	history   []control.IngressHistoryRecord
 	gwApplied map[string]uint64
 	gwError   map[string]string
-	// cluster app routes (put/remove-cluster-app-route)
-	clusterApps []control.ClusterAppRouteView
 }
 
 func ingressRealKey(in IngressInstance) string {
@@ -384,12 +381,6 @@ func (c *fakeConn) QueryIngresses(ctx context.Context, q control.IngressQuery) (
 		if out.History, out.Next, err = w.ingressHistoryPage(user, q, system); err != nil {
 			return control.IngressPage{}, fail(m, CodeInvalid, err.Error())
 		}
-		return out, nil
-	case "cluster-app-routes":
-		if !system || q.Node != "" || q.Tenant != "" || q.App != "" {
-			return control.IngressPage{}, fail(m, CodeDenied, "")
-		}
-		out.ClusterAppRoutes = append([]control.ClusterAppRouteView{}, w.ireal.clusterApps...)
 		return out, nil
 	case "gateways":
 		if !system || q.Node == "" || q.Tenant != "" || q.App != "" {

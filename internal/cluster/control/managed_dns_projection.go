@@ -34,6 +34,7 @@ func dnsOwnerOrder(row AppDNSOwner) string {
 // Root/source CAS, epoch and the deterministic digest bind this pure metadata
 // projection. Re-reading after an unknown reply does not start a native effect.
 type NetworkDNSProgress struct {
+	Type                          string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
 	Schema                        uint8
 	Kind                          string
 	Cluster, Reporter, Digest     [32]byte
@@ -44,13 +45,17 @@ type NetworkDNSProgress struct {
 	Signature                     []byte
 }
 
+func (NetworkDNSProgress) reportType() string { return "network-dns" }
+
 func NetworkDNSProgressBytes(r NetworkDNSProgress) []byte {
+	r.Type = r.reportType()
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-network-dns-progress-1\x00"), raw...)
 }
 
 func (r NetworkDNSProgress) Command() (state.Command, error) {
+	r.Type = r.reportType()
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return state.Command{}, err
@@ -59,11 +64,6 @@ func (r NetworkDNSProgress) Command() (state.Command, error) {
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
-}
-
-func networkDNSReportValue(raw []byte) bool {
-	var head struct{ Kind string }
-	return json.Unmarshal(raw, &head) == nil && head.Kind == "network-dns"
 }
 
 func (p Policy) networkDNSProgress(s state.State, cmd state.Command) (NetworkDNSProgress, error) {

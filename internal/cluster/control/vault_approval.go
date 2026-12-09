@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -58,6 +59,16 @@ type VaultApprovalPermit struct {
 	Capacity            int
 }
 
+// ErrVaultVerifierUnavailable is access.ErrDenied when, after every use was
+// authorized, no server can verify an approval the plan needs now: the
+// verifier profile is off, or its holder or issuer is not a current
+// enabled member. ErrVaultApprovalPlanChanged is access.ErrConflict when
+// the plan differs from the digest of the parts already read.
+var (
+	ErrVaultVerifierUnavailable = fmt.Errorf("no verifier for this approval is available: %w", access.ErrDenied)
+	ErrVaultApprovalPlanChanged = fmt.Errorf("approval plan changed: %w", access.ErrConflict)
+)
+
 func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int64, tenant string, q VaultApprovalPlanRequest) (VaultApprovalPart, error) {
 	p, err := p.Current(s)
 	if err != nil || q.ID == "" || len(q.ID) > 128 || q.Part < 0 {
@@ -73,7 +84,7 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 	}
 	tree, ok := v.Trees[q.Realm]
 	if !ok {
-		return VaultApprovalPart{}, ErrCatalog
+		return VaultApprovalPart{}, ErrNoVaultRealm
 	}
 	members, err := p.Members(s)
 	if err != nil {
@@ -126,7 +137,7 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 				// A voter that holds the builtin verifier checks the password.
 				peer, found := builtinVerifierHolder(members, v.Approvals, tree, binding.Reference)
 				if !profile.Enabled || !profile.Verifiers || !found {
-					return VaultApprovalPart{}, access.ErrDenied
+					return VaultApprovalPart{}, ErrVaultVerifierUnavailable
 				}
 				issuerKey, _ = identity.ParseKey(peer.Key)
 				approver = &peer
@@ -135,14 +146,14 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 				peer := entry.CurrentPeer()
 				issuerKey, err = identity.ParseKey(peer.Key)
 				if !ok || !profile.Enabled || !profile.Verifiers || !found || err != nil || !p.ownsResource(s, issuerKey, profile.Key) {
-					return VaultApprovalPart{}, access.ErrDenied
+					return VaultApprovalPart{}, ErrVaultVerifierUnavailable
 				}
 				approver = &peer
 			}
 		}
 		issuer, registered := v.Approvals.Issuer(issuerKey)
 		if !members.MemberKey(issuerKey) || !registered || !issuer.Enabled {
-			return VaultApprovalPart{}, access.ErrDenied
+			return VaultApprovalPart{}, ErrVaultVerifierUnavailable
 		}
 		target.IssuerPolicy = issuer.Policy
 		raw, _ := json.Marshal(struct {
@@ -164,7 +175,7 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 	}
 	digest := sha256.Sum256(raw)
 	if q.Digest != ([32]byte{}) && q.Digest != digest {
-		return VaultApprovalPart{}, access.ErrConflict
+		return VaultApprovalPart{}, ErrVaultApprovalPlanChanged
 	}
 	const partBytes = 24 << 10
 	if q.Part >= (len(raw)+partBytes-1)/partBytes {
@@ -309,7 +320,7 @@ func (p Policy) reduceVaultApproval(s state.State, command state.Command) (map[s
 	tree := v.Trees[r.Approval.Payload.Target.Realm]
 	v.Approvals, err = v.Approvals.Commit(c, r.Session.User, tree, v.Approvals.Revision(), r.Approval, r.At, r.Capacity)
 	if err != nil {
-		return nil, vaultFailure(err)
+		return vaultFailure(err)
 	}
 	return p.vaultCheckpoint(s, v)
 }

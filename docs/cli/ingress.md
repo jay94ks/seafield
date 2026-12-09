@@ -13,6 +13,39 @@ ingress는 앱 route를 노드의 공용 게이트웨이(external·local)에 붙
 
 `--all`은 읽을 수 있는 모든 테넌트(시스템 관리자는 클러스터 전체)를 본다.
 
+## 트리와 slot
+
+인그레스 트리는 도메인 → host → 포트 → 경로로 나뉘는 자리(mappable)와 그 끝의 slot으로 이뤄진다(설계). slot은 주소 `ADDR`(`host[:포트,포트][/경로]`, 예: `shop.example.com:8443/api`)로 고르고, `--slot ID`로도 고를 수 있다. 범위는 `--tenant T`(없으면 context의 테넌트)나 `--cluster`(시스템 관리자)로 정한다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `sfcli ingress tree [ADDR]` | 트리를 깊이에 맞춰 들여 써서 보여 준다. slot마다 종류, 상태(on, off, 위 자리가 막은 `pending above`·`off above`, 켜진 항목이 없는 `no entry on`), 주인(app.yaml이 만든 것은 `auto app/이름`), 항목을 보인다. `ADDR`를 주면 그 주소와 그 아래만 보인다 |
+| `sfcli ingress domain add DOMAIN [--owner TENANT]` | 트리에 도메인 point를 더한다(시스템 관리자). `--owner`가 있으면 그 테넌트의 도메인이라 그 앱들이 바로 쓰고, 없으면 클러스터 도메인이라 테넌트의 host는 승인을 기다린다. app.yaml `x-sfc.ingress` 줄은 트리 도메인 아래에서만 slot이 된다. `sfcli domain`은 도메인 목록·승인 대기 host·ACME 응답기를 읽고 정한다 |
+| `sfcli ingress domain remove DOMAIN` | 트리에서 도메인을 지운다 |
+| `sfcli ingress domain assign DOMAIN --owner TENANT` · `--cluster` | 도메인의 주인을 바꾼다(트리의 `delegate`, 시스템 관리자). `--owner`는 그 테넌트에게 주고, `--cluster`는 클러스터 도메인으로 돌린다. 둘 중 하나만 준다 |
+| `sfcli ingress domain request HOST` | 테넌트가 클러스터 도메인 아래 host를 요청한다(`domain-request`). 승인 전까지 그 host 아래는 서비스되지 않는다. HOST는 경로·포트 없는 이름이다 |
+| `sfcli ingress domain approve HOST` · `reject HOST` | 승인을 기다리는 host를 승인하거나 거절한다(`domain-approve`·`domain-reject`, 시스템 관리자). 거절하면 요청이 지워진다. `sfcli approval approve`·`deny`와 같은 변경이다 |
+| `sfcli ingress slot add ADDR --target T` | 로드 밸런싱 slot을 더한다. slot이 이미 있으면 항목 하나를 더한다. `T`는 `KIND/NAME[/SERVICE][:PORT]`이다(예: `app/shop/api:8080`, `standalone/landing:80`, `cluster-app/web`). registry는 항목이 될 수 없다(`sfcli ingress registry set`). `--weight`, `--network`, `--health`, `--rotation`(`round-robin`, `weighted`, `least-request`, `hash:KEY`, `random`, `failover`), `--recheck SECONDS`(건강하지 않은 backend를 다시 검사하기까지 기다리는 시간, 10–300초, 기본 180초), `--off`를 함께 줄 수 있다. ADDR에 포트를 쓰면(`HOST:443/`) 그 포트 묶음이 새로 생기고, 443은 기본 묶음처럼 secured가 된다. 보통은 포트 없이 `HOST/PATH`(기본 묶음 :80+:443)로 쓴다 |
+| `sfcli ingress slot add ADDR --static STATUS` | 고정 응답 slot이다. `--content-type`, `--body-file`(64KiB까지)을 함께 준다 |
+| `sfcli ingress slot add ADDR --redirect URL` | redirect slot이다. `--status 301\|302\|307\|308`, `--keep-query`를 함께 준다. URL에 `{host}`, `{path}`, `{rest}`를 쓸 수 있다 |
+| `sfcli ingress slot set ADDR` | `--rotation`, `--order`(pattern slot 순서), `--recheck SECONDS`(10–300초, 0이면 기본 180초로 되돌림), `--entry E --weight W`를 바꾼다. 바꾸지 않은 값은 그대로 둔다 |
+| `sfcli ingress slot remove ADDR [--entry E]` | slot이나 항목 하나를 지운다 |
+| `sfcli ingress slot enable\|disable ADDR [--entry E]` | 의결로 켜고 끈다. 끈 slot은 자리를 지키고 그 아래가 모두 멈춘다(기본 404) |
+| `sfcli ingress slot switch ADDR --off E,... --on E,...` | 한 번의 의결로 항목을 끄고 켠다(새 앱으로 넘기기) |
+| `sfcli ingress port set HOST[:PORT[,PORT]] [--secured[=false]] [--protocols h2,http/1.1,h3] [--upgrade\|--no-upgrade]` | host의 포트 설정을 정한다(트리 `port-add`). 준 옵션만 바뀌고 묶음의 다른 포트와 다른 설정은 그대로다. `--secured`면 클러스터 인증서로 TLS를 끝낸다(게이트웨이에 그 포트의 TLS 수신 주소가 있어야 한다). 기본 묶음은 `:80` + `:443`(secured)이고, `HOST:80`, `HOST:443`, `HOST:80,443`, `HOST`는 모두 기본 묶음을 쓴다. 평문 80을 443으로 보내려면 `port set HOST:80 --upgrade`다. 그 밖의 포트는 따로 묶음이 된다 |
+| `sfcli ingress port remove HOST[:PORT[,PORT]]` | 포트 묶음과 그 host:port 자리에 둔 설정(Routable, placement, 오류 설정)을 지운다. 아래 slot은 남는다 |
+| `sfcli ingress placement set ADDR --on PLACES` | ADDR(host, `HOST:PORT`, 경로)을 `--on`에 적은 곳에서만 연다(트리 `placement-set`). `PLACES`는 쉼표로 나눈 `NODE:GATEWAY`(예 `vps1:external`), `NODE`, `:GATEWAY`다. 다른 ingress 노드는 답하지 않고 TLS 키도 그 노드에만 간다. 백엔드는 그대로다. 시스템 관리자 명령이다 |
+| `sfcli ingress placement clear ADDR` | ADDR의 placement를 지운다. 위 mappable이 열린 곳에서 열린다 |
+| `sfcli ingress registry set HOST[:PORT] --registry ID` | registry를 그 `Authority` 자리에 둔다(트리 `routable-set`, `registry/forward`). 경로 전체가 registry로 간다. 443이 아닌 포트는 같은 변경에서 secured로 만든다. `--tenant`의 registry, `--cluster`면 클러스터 내장 registry다. 태그는 모든 노드가 가진 최신으로 정한다 |
+| `sfcli ingress registry clear HOST[:PORT]` | registry 자리를 지운다. 포트 설정은 남는다 |
+
+- `--entry`·`--off`·`--on`은 항목의 대상(`T`와 같은 모양)이나 항목 ID(`e-…`)를 받는다.
+- 바꾸기 전에 서버에서 미리 계획해 보고, 거절이면 `INGRESS_*` 코드와 그 주소, 이유를 보이고 아무것도 보내지 않는다.
+- 트리를 바꾸는 명령은 범위의 트리 revision으로, `enable`·`disable`·`switch`는 그 slot의 revision으로 보낸다. 그래서 배포가 트리를 다시 짜도 켜기·끄기는 실패하지 않는다. `--if-revision`으로 정할 수도 있다.
+- 앱의 `x-sfc.ingress` 줄이 트리에 들어가지 못하면(도메인 없음, 손으로 만든 slot과 겹침 등) `sfcli ingress tree`가 표 아래에 `app TENANT/APP: … (INGRESS_*)`로 그 이유를 알린다. `-o json`에는 `autoStatus`로 들어 있다.
+- app.yaml이 만든 slot(`auto`)은 app.yaml로만 고친다. 여기서는 `enable`, `disable`, `switch`만 된다(`INGRESS_AUTO_OWNED`).
+- 임시 정지(`slot hold`·`release`)는 인그레스 실행부와 함께 더한다.
+
 ## 차단
 
 ```sh
@@ -27,7 +60,6 @@ sfcli ingress unblock maint
 
 | 명령 | 하는 일 |
 |---|---|
-| `sfcli ingress balance APP ROUTE -f balance.yaml` | route 하나의 분배 방식을 바꾼다. app.yaml보다 우선한다 |
 | `sfcli ingress drain APP [--node NODE] [--grace 30s]` | 앱에 새 요청을 보내지 않는다. 진행 중인 요청은 grace 동안 끝내게 둔다(최대 1h) |
 | `sfcli ingress undrain APP [--node NODE]` | 다시 요청을 보낸다 |
 | `sfcli ingress gateways show NODE` | 노드의 게이트웨이 설정과 적용 여부 |
@@ -35,13 +67,7 @@ sfcli ingress unblock maint
 
 바꾸는 명령은 `--id ID`를 받고, revision이 있는 대상은 `--if-revision N`도 받는다.
 
-balance.yaml(app.yaml route의 `balance`와 같은 모양에 `version: 1`):
-
-```yaml
-version: 1
-method: weighted
-weights: {v1: 90, v2: 10}
-```
+분배 방식은 slot의 `--rotation`과 항목의 `--weight`로 정한다.
 
 gateways.yaml(노드 설정의 `modules.ingress.gateways`와 같은 모양):
 

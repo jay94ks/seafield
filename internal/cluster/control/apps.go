@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"io"
 	"slices"
@@ -77,6 +79,8 @@ type appEntry struct {
 	Delivery          *deployment.Delivery
 	DeliveryInput     *AppDeliveryInput
 	Sync, PendingSync *AppDeliverySync
+	// views caches read-only derived views (app_entry_views.go).
+	views *appEntryViews `json:"-"`
 }
 type appRow struct {
 	Standalone    *StandaloneMetadata  `json:"Progressive,omitempty"`
@@ -175,12 +179,29 @@ func (a Apps) owned() (Apps, error) {
 	return out, nil
 }
 
-// decodeApps returns an owned view for reducers and ordinary callers.
+// decodeApps returns an owned view for reducers and ordinary callers. Rows
+// whose exact bytes already passed every check that reads only the row are
+// taken from appRowsChecked (apps_rows_checked.go); the checks that read
+// other parts of the book or the catalog run every time.
 func (p Policy) decodeApps(s state.State, raw []byte, revision uint64) (Apps, error) {
+	if validateMode() == validateShadow {
+		return p.shadowDecodeApps(s, raw, revision)
+	}
+	return p.decodeAppsWith(s, raw, revision, validateMode() != validateFull)
+}
+
+func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMemo bool) (Apps, error) {
 	a := p.emptyApps()
 	var disk appCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || revision == 0 || len(disk.Uploads) > maxAppUploads || len(disk.Apps) > maxApps {
-		return a, ErrCatalog
+	var rows []json.RawMessage
+	var bookOK bool
+	if rowMemo {
+		disk, rows, bookOK = decodeAppsBookByRow(raw)
+	} else {
+		bookOK = canonical(raw, &disk) == nil
+	}
+	if !bookOK || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || revision == 0 || len(disk.Uploads) > maxAppUploads || len(disk.Apps) > maxApps {
+		return a, invariantFailure("book-header")
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
@@ -192,74 +213,103 @@ func (p Policy) decodeApps(s state.State, raw []byte, revision uint64) (Apps, er
 		_, exists := c.Tenant(upload.Tenant)
 		_, userExists := c.User(upload.User)
 		if upload.Validate() != nil || key <= last || !exists || !userExists {
-			return a, ErrCatalog
+			return a, invariantFailure("upload")
 		}
 		if len(upload.Missing()) == 0 {
 			if _, err := upload.Complete(); err != nil {
-				return a, ErrCatalog
+				return a, invariantFailure("upload-incomplete")
 			}
 		}
 		last = key
 	}
 	last = ""
-	for _, row := range disk.Apps {
+	policy := p.policyKey()
+	for i, row := range disk.Apps {
+		var memoKey [32]byte
+		if rowMemo {
+			memoKey = appRowMemoKey(policy, rows[i])
+			if hit, ok := appRowsChecked.get(memoKey); ok {
+				// Every check that reads only this row passed for these exact
+				// bytes; these are the ones that read the catalog, the order
+				// of rows, or the uploads.
+				_, exists := c.Tenant(hit.Inventory.Scope().Tenant)
+				_, userExists := c.User(hit.Origin.Session.User)
+				key := appKey(hit.Inventory.Scope().Tenant, hit.Inventory.Scope().App)
+				if key <= last || !exists || !userExists {
+					return a, invariantFailure("row-key app=" + key)
+				}
+				last = key
+				if hit.DeliveryInput != nil && validateAppDelivery(hit, disk.Uploads) != nil {
+					return a, invariantFailure("row-delivery-input app=" + key)
+				}
+				a.entries[key] = hit
+				continue
+			}
+		}
 		var delivery *deployment.Delivery
 		var inventory deployment.Inventory
 		if len(row.Delivery) != 0 {
 			if len(row.Inventory) != 0 {
-				return a, ErrCatalog
+				return a, invariantFailure("row-both-forms")
 			}
 			d, decodeErr := deployment.DecodeDelivery(row.Delivery)
 			if decodeErr != nil {
-				return a, ErrCatalog
+				return a, invariantFailure("row-delivery " + deployment.StoredAppRefusal(row.Delivery, nil))
 			}
 			delivery, inventory = &d, d.Inventory()
 		} else {
-			inventory, err = deployment.DecodeInventory(row.Inventory)
+			inventory, err = decodeInventoryOnce(row.Inventory)
+		}
+		if err != nil {
+			return a, invariantFailure("row-inventory " + deployment.StoredAppRefusal(nil, row.Inventory))
 		}
 		scope := inventory.Scope()
 		identity, originErr := appExecutionOrigin(row.Origin, row.Sync, scope)
-		if err != nil || scope.Cluster != p.Cluster || row.Origin.VerifyOriginal(p.Cluster) != nil || originErr != nil {
-			return a, ErrCatalog
+		if scope.Cluster != p.Cluster || row.Origin.VerifyOriginal(p.Cluster) != nil || originErr != nil {
+			return a, invariantFailure("row-origin app=" + appKey(scope.Tenant, scope.App))
 		}
 		_, exists := c.Tenant(scope.Tenant)
 		_, userExists := c.User(row.Origin.Session.User)
 		key := appKey(scope.Tenant, scope.App)
 		if key <= last || !exists || !userExists {
-			return a, ErrCatalog
+			return a, invariantFailure("row-key app=" + key)
 		}
 		execution, _ := inventory.Execution()
 		active, ok := inventory.Operation(identity.Operation)
 		if row.Compacted != nil {
 			if ok || !validCompactedAppSource(inventory, row.Origin, row.Down, row.Sync, *row.Compacted) {
-				return a, ErrCatalog
+				return a, invariantFailure("row-compacted app=" + key)
 			}
 			active, ok = *row.Compacted, true
 		}
 		_, executing := inventory.Execution()
 		if !ok || active.ID != identity.Operation || active.Submitter != identity.Submitter || active.Epoch != identity.Epoch || executing && execution.Scope().Actor != row.Origin.Session.User {
-			return a, ErrCatalog
+			return a, invariantFailure("row-operation app=" + key)
 		}
 		last = key
 		entry := appEntry{Standalone: row.Standalone, LocalEdit: row.LocalEdit, Local: row.Local, CDHistory: row.CDHistory, CDHistoryNext: row.CDHistoryNext, CDDecision: row.CDDecision, TaskRestarts: row.TaskRestarts, LastVersion: row.LastVersion, Versions: row.Versions, Inventory: inventory, Origin: row.Origin, Down: row.Down, Compacted: row.Compacted, Delivery: delivery, DeliveryInput: row.DeliveryInput, Sync: row.Sync, PendingSync: row.PendingSync}
+		entry.views = &appEntryViews{key: entry.Inventory.ViewKey()}
 		for _, claim := range entry.Inventory.Claims() {
 			if claim.Observation != nil && !validUserRestart(entry, *claim.Observation) {
-				return a, ErrCatalog
+				return a, invariantFailure("row-restart-claim app=" + key)
 			}
 		}
 		if !validStandaloneMetadata(entry.Standalone, scope) || !validStandaloneExtensionOrigin(entry) || entry.Standalone != nil && (entry.Local != nil || (entry.Delivery != nil || entry.Sync != nil) && entry.Standalone.Lifetime != "fixed") || !validCDHistory(entry) || !validCDDecision(entry.CDDecision, scope) || !validAppVersions(entry) || p.validateAppEntryDown(entry) != nil || validateTaskRestarts(entry.TaskRestarts, scope) != nil {
-			return a, ErrCatalog
+			return a, invariantFailure("row-metadata app=" + key)
 		}
 		if validateAppDelivery(entry, disk.Uploads) != nil || validateAppLocal(entry) != nil {
-			return a, ErrCatalog
+			return a, invariantFailure("row-delivery-input app=" + key)
 		}
 		a.entries[key] = entry
+		if rowMemo {
+			appRowsChecked.put(memoKey, entry)
+		}
 	}
 	a.Revision, a.uploads = revision, disk.Uploads
 	if disk.Bindings != nil {
 		a.bindings, err = deployment.DecodeBindings(disk.Bindings)
 		if err != nil || a.bindings.Revision() == 0 || a.bindings.Cluster() != p.Cluster {
-			return a, ErrCatalog
+			return a, invariantFailure("bindings")
 		}
 	}
 	a.sources = disk.Sources
@@ -270,42 +320,58 @@ func (p Policy) decodeApps(s state.State, raw []byte, revision uint64) (Apps, er
 		}
 	}
 	if p.validateAppBindingSources(a) != nil {
-		return a, ErrCatalog
+		return a, invariantFailure("binding-sources")
 	}
 	if p.validateMoveAppOrigins(s, a) != nil {
-		return a, ErrCatalog
+		return a, invariantFailure("move-origins")
 	}
 	return a, nil
 }
 
 func (p Policy) appsCheckpoint(s state.State, a Apps, signedAt ...uint64) (map[string][]byte, state.Code) {
-	if a.Revision == ^uint64(0) || len(a.entries) > maxApps || len(a.uploads) > maxAppUploads {
-		return nil, state.Invalid
-	}
-	at := uint64(0)
 	if len(signedAt) > 1 {
 		return nil, state.Invalid
 	}
+	at := uint64(0)
 	if len(signedAt) == 1 {
 		at = signedAt[0]
 	}
+	disk, raw, why := p.appsCheckpointBody(s, a, at)
+	if why != "" {
+		return nil, state.Invalid
+	}
+	return writeCheckpoint(s, AppsKey, p.Cluster, p.TrustRoot, disk.Revision, raw)
+}
+
+// appsCheckpointBody is the stored form of a, or the check that refused it
+// (ExplainAppsBook names it to a person).
+func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpoint, []byte, string) {
+	if a.Revision == ^uint64(0) {
+		return appCheckpoint{}, nil, "REVISION_EXHAUSTED"
+	}
+	if len(a.entries) > maxApps {
+		return appCheckpoint{}, nil, fmt.Sprintf("TOO_MANY_APPS(%d>%d)", len(a.entries), maxApps)
+	}
+	if len(a.uploads) > maxAppUploads {
+		return appCheckpoint{}, nil, fmt.Sprintf("TOO_MANY_UPLOADS(%d>%d)", len(a.uploads), maxAppUploads)
+	}
 	previous, previousErr := p.readOnlyApps(s)
 	if previousErr != nil {
-		return nil, state.Invalid
+		return appCheckpoint{}, nil, "BOOK_UNREADABLE"
 	}
 	disk := appCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: a.Revision + 1, Uploads: slices.Clone(a.uploads)}
 	if a.network != nil {
 		var err error
 		disk.Network, err = a.network.encode()
 		if err != nil {
-			return nil, state.Invalid
+			return appCheckpoint{}, nil, "NETWORK_ENCODE"
 		}
 	}
 	if a.bindings.Revision() != 0 {
 		var err error
 		disk.Bindings, err = a.bindings.Encode()
 		if err != nil {
-			return nil, state.Invalid
+			return appCheckpoint{}, nil, "BINDINGS_ENCODE"
 		}
 		disk.Sources = a.sources
 	}
@@ -316,21 +382,28 @@ func (p Policy) appsCheckpoint(s state.State, a Apps, signedAt ...uint64) (map[s
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
+		app := key
 		e, versionErr := captureAppVersion(a.entries[key])
-		if versionErr != nil || !validAppVersions(e) || validateAppLocal(e) != nil {
-			return nil, state.Invalid
+		if versionErr != nil {
+			return appCheckpoint{}, nil, fmt.Sprintf("VERSION_CAPTURE app=%s versions=%d", app, len(a.entries[key].Versions))
+		}
+		if why := appVersionsRefusal(e); why != "" {
+			return appCheckpoint{}, nil, "VERSIONS_" + why + " app=" + app
+		}
+		if validateAppLocal(e) != nil {
+			return appCheckpoint{}, nil, "LOCAL_SERVICES app=" + app
 		}
 		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
 		var err error
 		if e.Delivery != nil {
 			d, followErr := e.Delivery.FollowInventory(e.Delivery.Revision(), e.Inventory)
 			if followErr != nil {
-				return nil, state.Invalid
+				return appCheckpoint{}, nil, "DELIVERY_FOLLOW app=" + app
 			}
 			e.Delivery = &d
 			e, err = captureCDHistory(e, previous.entries[key], at)
 			if err != nil || !validCDHistory(e) {
-				return nil, state.Invalid
+				return appCheckpoint{}, nil, "CD_HISTORY app=" + app
 			}
 			row.CDHistory, row.CDHistoryNext = e.CDHistory, e.CDHistoryNext
 			row.Delivery, err = d.Encode()
@@ -338,15 +411,18 @@ func (p Policy) appsCheckpoint(s state.State, a Apps, signedAt ...uint64) (map[s
 			row.Inventory, err = e.Inventory.Encode()
 		}
 		if err != nil {
-			return nil, state.Invalid
+			return appCheckpoint{}, nil, "ENCODE app=" + app
 		}
 		disk.Apps = append(disk.Apps, row)
 	}
 	raw, err := json.Marshal(disk)
-	if err != nil || len(raw) > maxAppCheckpoint {
-		return nil, state.Invalid
+	if err != nil {
+		return appCheckpoint{}, nil, "MARSHAL"
 	}
-	return writeCheckpoint(s, AppsKey, p.Cluster, p.TrustRoot, disk.Revision, raw)
+	if len(raw) > maxAppCheckpoint {
+		return appCheckpoint{}, nil, fmt.Sprintf("BOOK_TOO_LARGE(%d>%d)", len(raw), maxAppCheckpoint)
+	}
+	return disk, raw, ""
 }
 
 func (p Policy) authorizeApp(c access.Catalog, op UserOperation) error {
@@ -511,6 +587,7 @@ func (p Policy) appPlanningFromApps(s state.State, actor, tenant string, apps Ap
 		return ctx, err
 	}
 	ctx.SecretRevisions = secretRevisions(vault.Trees)
+	ctx.ResolveSecret = secretResolver(vault.Trees, tenant)
 	members, err := p.Members(s)
 	if err != nil {
 		return ctx, err
@@ -570,31 +647,19 @@ func (p Policy) appPlanningFromApps(s state.State, actor, tenant string, apps Ap
 	}
 	// Advertise connected declaration/adapter inputs. Native readiness is
 	// established by the original execution and current owner observations.
-	ctx.Features = map[string]bool{"core": true, "inputs": true, "volumes": true, "fixed-volumes": true, "network-reference": true, "network-dns": true, "managed-dns": true, "lifecycle": true, "git-cd": true, "secret-socket": true}
+	ctx.Features = map[string]bool{"core": true, "inputs": true, "volumes": true, "fixed-volumes": true, "network-reference": true, "network-dns": true, "managed-dns": true, "lifecycle": true, "git-cd": true, "secret-socket": true, deployment.FeatureTaskSurge: planTaskSurge}
 	return ctx, nil
 }
 
+// planTaskSurge turns on same-server surge replacement
+// (devel/design/zero-downtime-apply.md Z4). Every node of a cluster since the
+// R3 re-init parks and retires an original generation, so it is always on;
+// only tests of the stop-first replacement path turn it off.
+var planTaskSurge = true
+
 func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	if cmd.Kind == state.ModuleReport && cmd.Key == AppsKey && strings.HasPrefix(cmd.Actor, "node/") {
-		if standalonePolicyValue([]byte(cmd.Value)) {
-			return p.reduceStandalonePolicy(s, cmd)
-		}
-		if taskRestartReportValue([]byte(cmd.Value)) {
-			return p.reduceTaskRestart(s, cmd)
-		}
-		if appDeliveryReportValue([]byte(cmd.Value)) {
-			return p.reduceAppDelivery(s, cmd)
-		}
-		if routeRetirementReportValue([]byte(cmd.Value)) {
-			return p.reduceRouteRetirement(s, cmd)
-		}
-		if routeDispatchReportValue([]byte(cmd.Value)) {
-			return p.reduceRouteDispatch(s, cmd)
-		}
-		if networkDNSReportValue([]byte(cmd.Value)) {
-			return p.reduceNetworkDNSProgress(s, cmd)
-		}
-		return p.reduceAppProgress(s, cmd)
+		return reduceReport(appsReports, p, s, cmd)
 	}
 	if cmd.Kind != state.Module && cmd.Kind != state.ModuleUpload && cmd.Kind != state.ModuleAppDown || cmd.Key != AppsKey || !strings.HasPrefix(cmd.Actor, "user/") {
 		return nil, state.Forbidden
@@ -657,7 +722,10 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return nil, state.Invalid
 		}
 		if change.Expected != 0 || len(a.uploads) >= maxAppUploads || slices.ContainsFunc(a.uploads, func(old deployment.Upload) bool { return uploadKey(old) == uploadKey(u) }) {
-			return nil, state.ConditionFailed
+			if len(a.uploads) >= maxAppUploads {
+				return state.Refuse(fmt.Sprintf("the cluster already has %d uploads in progress", maxAppUploads))
+			}
+			return nil, state.ConditionFailed // create CAS: the upload exists or expected was not 0
 		}
 		a.uploads = append(slices.Clone(a.uploads), u)
 	case "put-app-part", "abort-app-upload":
@@ -683,16 +751,19 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		index := slices.IndexFunc(a.uploads, func(u deployment.Upload) bool {
 			return u.Tenant == v.Tenant && u.User == user && u.ID == v.ID
 		})
-		if index < 0 || a.uploads[index].Revision != change.Expected {
+		if index < 0 {
+			return state.Refuse("no upload of that ID")
+		}
+		if a.uploads[index].Revision != change.Expected {
 			return nil, state.ConditionFailed
 		}
 		if a.deliveryUploadHeld(a.uploads[index]) {
-			return nil, state.ConditionFailed
+			return state.Refuse("a delivery still holds the upload")
 		}
 		a.uploads = slices.Clone(a.uploads)
 		if change.Action == "abort-app-upload" {
 			if p.moveUploadHeld(s, a.uploads[index]) {
-				return nil, state.ConditionFailed
+				return state.Refuse("a volume move still holds the upload")
 			}
 			a.uploads = slices.Delete(a.uploads, index, index+1)
 		} else {
@@ -711,40 +782,43 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return nil, state.Invalid
 		}
 		if registry.appMovePending(v.Tenant, v.App) {
-			return nil, state.ConditionFailed
+			return state.Refuse("a volume move for the app is pending")
 		}
 		index := slices.IndexFunc(a.uploads, func(u deployment.Upload) bool {
 			return u.Tenant == v.Tenant && u.User == change.Principal && u.ID == v.Upload && u.App == v.App && u.Deployment == v.Deployment
 		})
 		if index < 0 {
-			return nil, state.ConditionFailed
+			return state.Refuse("no upload of that ID for the app and deployment")
 		}
 		if a.deliveryUploadHeld(a.uploads[index]) {
-			return nil, state.ConditionFailed
+			return state.Refuse("a delivery still holds the upload")
 		}
 		if p.moveUploadHeld(s, a.uploads[index]) {
-			return nil, state.ConditionFailed
+			return state.Refuse("a volume move still holds the upload")
 		}
 		raw, err := a.uploads[index].Complete()
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the upload is not complete", err)
 		}
 		plan, err := deployment.DecodeBlueprint(raw)
 		scope := plan.Scope()
 		if err != nil || plan.HasDocumentOverrides() || scope.Cluster != p.Cluster || scope.Actor != change.Principal || scope.Tenant != v.Tenant || scope.App != v.App || scope.Deployment != v.Deployment || plan.CDDefaultNode() != v.DefaultNode {
 			return nil, state.Invalid
 		}
-		if p.admitIngressBlueprint(s, plan) != nil {
-			return nil, state.Forbidden
-		}
 		if p.imageCacheBlueprintAvailable(s, plan) != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the plan's images are not in the image cache", p.imageCacheBlueprintAvailable(s, plan))
 		}
 		ctx, err := p.AppPlanning(s, change.Principal, v.Tenant)
 		if err != nil {
 			return nil, state.Forbidden
 		}
 		ctx.Project, ctx.Deployment, ctx.DefaultNode = v.App, v.Deployment, v.DefaultNode
+		// A begin-app holds for its tags and re-creates moved Tasks
+		// (tag_replan.go). A file turning CD on keeps its tasks (CD
+		// follows git, not tags).
+		if _, cd := plan.DeliveryPolicy(); change.Action == "begin-app" && !cd {
+			ctx.Features[deployment.FeatureTagReplan] = true
+		}
 		for _, step := range plan.Steps() {
 			if c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, step.Action(), step.Node) != nil {
 				return nil, state.Forbidden
@@ -766,18 +840,21 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				}
 			}
 			if !exists && standaloneQuota(a, v.Tenant, change.Principal, node, v.Standalone.Lifetime) != nil {
-				return nil, state.ConditionFailed
+				return appRefusal("the standalone quota does not allow it", standaloneQuota(a, v.Tenant, change.Principal, node, v.Standalone.Lifetime))
 			}
 			if admitAppVolumeConsumers(plan, op.Session.Key, ctx.Volumes, a) != nil {
-				return nil, state.ConditionFailed
+				return appRefusal("the plan's volume consumers are not admitted", admitAppVolumeConsumers(plan, op.Session.Key, ctx.Volumes, a))
 			}
 		}
 		if !exists {
-			if change.Expected != 0 || len(a.entries) >= maxApps {
+			if change.Expected != 0 {
 				return nil, state.ConditionFailed
 			}
+			if len(a.entries) >= maxApps {
+				return state.Refuse(fmt.Sprintf("the cluster already has %d apps", maxApps))
+			}
 			if v.Target != nil && *v.Target != AppCreateTarget(p.Cluster, v.Tenant, v.App, v.Deployment) {
-				return nil, state.ConditionFailed
+				return nil, state.ConditionFailed // target CAS: another intent replaced it
 			}
 			entry.Inventory, err = deployment.NewInventory(p.Cluster, v.Tenant, v.App, v.Deployment)
 			if err != nil {
@@ -789,7 +866,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				allowed = StandaloneCASAllowed(change)
 			}
 			if change.Expected == 0 || !allowed || *v.Target != entry.beginTarget() || change.Expected > entry.Inventory.Revision() {
-				return nil, state.ConditionFailed
+				return nil, state.ConditionFailed // target CAS: another intent replaced it
 			}
 		} else if entry.Inventory.Revision() != change.Expected {
 			return nil, state.ConditionFailed
@@ -811,7 +888,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			if entry.Standalone != nil {
 				old := entry.Standalone
 				if !standaloneActor(c, entry, change.Principal) || old.Cleanup != nil || old.Lifetime == "fixed" && m.Lifetime != "fixed" {
-					return nil, state.ConditionFailed
+					return state.Refuse("the standalone app is being cleaned up, is not yours, or its lifetime cannot change that way")
 				}
 				m.Scope, m.Creator, m.Revision = old.Scope, old.Creator, old.Revision+1
 			}
@@ -821,7 +898,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if entry.PendingSync != nil {
 			// An accepted recreation remains owned even after positive removal
 			// while its continuation is waiting on current authority/placement.
-			return nil, state.ConditionFailed
+			return state.Refuse("a recreation of the app is still pending")
 		}
 		if entry.Delivery != nil {
 			// A local upload never replaces the execution Git selected. A
@@ -837,7 +914,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				pctx.Actor = d.Principal()
 				configured, err := d.Configure(d.Revision(), d.PolicyRevision(), c, pctx, op.Session.User, policy)
 				if err != nil {
-					return nil, state.ConditionFailed
+					return appRefusal("continuous delivery cannot be configured", err)
 				}
 				if configured.PolicyRevision() != d.PolicyRevision() {
 					a, entry = clearDeliveryInput(a, entry)
@@ -848,7 +925,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				break
 			}
 			if !v.DisableCD || !entry.Delivery.Quiescent() {
-				return nil, state.ConditionFailed
+				return state.Refuse("continuous delivery is on or not quiescent; turn it off first")
 			}
 			a, entry = clearDeliveryInput(a, entry)
 			entry.Delivery, entry.CDDecision = nil, nil
@@ -859,7 +936,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		}
 		entry.Inventory, err = begin(entry.Inventory.Revision(), c, ctx, plan, v.Operation, cmd.Actor, cmd.Epoch, v.Prune)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the deployment cannot begin", err)
 		}
 		if entry.Inventory.Revision() != previousRevision {
 			entry.Origin = op
@@ -874,7 +951,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				}
 				d, attachErr := deployment.NewAcceptedDelivery(plan, entry.Inventory, c)
 				if attachErr != nil {
-					return nil, state.ConditionFailed
+					return appRefusal("continuous delivery cannot take the plan", attachErr)
 				}
 				entry.Delivery = &d
 			}
@@ -888,12 +965,12 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		}
 		entry, ok := a.entries[appKey(v.Tenant, v.App)]
 		if !ok || entry.Standalone != nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("no app of that name, or it is a standalone app")
 		}
 		expected := change.Expected
 		if AppDownCASAllowed(op.Change) {
 			if v.Target == nil || *v.Target != entry.downTarget() || expected > entry.Inventory.Revision() || entry.Down != nil {
-				return nil, state.ConditionFailed
+				return nil, state.ConditionFailed // target CAS: another intent replaced it
 			}
 			expected = entry.Inventory.Revision()
 		} else if expected != entry.Inventory.Revision() {
@@ -902,12 +979,12 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if entry.Delivery != nil {
 			ctx, contextErr := p.AppPlanning(s, op.Session.User, v.Tenant)
 			if contextErr != nil {
-				return nil, state.ConditionFailed
+				return appRefusal("the tenant's planning context does not read", contextErr)
 			}
 			ctx.Project, ctx.Deployment, ctx.Actor = v.App, entry.Inventory.Scope().Deployment, entry.Delivery.Principal()
 			d, downErr := entry.Delivery.BeginTransition(entry.Delivery.Revision(), c, ctx, op.Session.User, v.Operation, cmd.Actor, cmd.Epoch, deployment.DeliveryDown)
 			if downErr != nil {
-				return nil, state.ConditionFailed
+				return appRefusal("continuous delivery cannot go down", downErr)
 			}
 			a, entry = clearDeliveryInput(a, entry)
 			entry.Delivery, entry.Inventory = &d, d.Inventory()
@@ -915,7 +992,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			entry.Inventory, err = entry.Inventory.Retire(expected, c, change.Principal, v.Operation, cmd.Actor, cmd.Epoch, nil, true)
 		}
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the app cannot go down", err)
 		}
 		entry.Down = &op
 		a.entries[appKey(v.Tenant, v.App)] = entry
@@ -927,9 +1004,12 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if entry, exists := a.entries[appKey(v.Tenant, v.App)]; exists && entry.Delivery != nil && c.AuthorizeSessionCleanup(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, access.ManageCD) != nil {
 			return nil, state.Forbidden
 		}
+		if entry, exists := a.entries[appKey(v.Tenant, v.App)]; exists && entry.Inventory.Revision() != change.Expected {
+			return nil, state.ConditionFailed
+		}
 		a, err = a.rotateHistory(change.Expected, c, change.Principal, s, v)
 		if err != nil {
-			return nil, state.ConditionFailed
+			return state.Refuse("the app history cannot rotate yet: the app must be down and quiescent, with no live claims, bindings or pending restarts")
 		}
 	default:
 		return nil, state.Invalid
@@ -1103,32 +1183,7 @@ func secretRevisions(trees map[string]secrets.Tree) func([]deployment.Source) st
 
 // admitAppsReport admits a node report on AppsKey before it is proposed.
 func (p Policy) admitAppsReport(s state.State, cmd state.Command) error {
-	if standalonePolicyValue([]byte(cmd.Value)) {
-		_, err := p.standalonePolicyReport(s, cmd)
-		return err
-	}
-	if taskRestartReportValue([]byte(cmd.Value)) {
-		_, err := p.taskRestartReport(s, cmd)
-		return err
-	}
-	if appDeliveryReportValue([]byte(cmd.Value)) {
-		_, err := p.appDeliveryProgress(s, cmd)
-		return err
-	}
-	if routeRetirementReportValue([]byte(cmd.Value)) {
-		_, err := p.routeRetirementReport(s, cmd)
-		return err
-	}
-	if routeDispatchReportValue([]byte(cmd.Value)) {
-		_, err := p.routeDispatchReport(s, cmd)
-		return err
-	}
-	if networkDNSReportValue([]byte(cmd.Value)) {
-		_, err := p.networkDNSProgress(s, cmd)
-		return err
-	}
-	_, err := p.appProgress(s, cmd)
-	return err
+	return admitReport(appsReports, p, s, cmd)
 }
 
 // appsEvents emits standalone, task restart and delivery/CD events for app entries that changed.
@@ -1273,4 +1328,18 @@ func appsEvents(p Policy, e EventInput, emit eventEmitter) error {
 		}
 	}
 	return nil
+}
+
+// appRefusal is the NotMet answer for an app change that does not apply at
+// this state: what was refused and the deployment's own words (root
+// problem 4·5). err is from the committed state only, so every replica
+// stores the same reason.
+func appRefusal(what string, err error) (map[string][]byte, state.Code) {
+	switch {
+	case err == nil:
+		return state.Refuse(what)
+	case errors.Is(err, access.ErrConflict):
+		return nil, state.ConditionFailed
+	}
+	return state.Refuse(what + ": " + err.Error())
 }

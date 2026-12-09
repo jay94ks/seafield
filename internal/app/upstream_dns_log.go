@@ -17,8 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
-	"github.com/jay94ks/seafield/internal/enginedns"
-	"github.com/jay94ks/seafield/internal/engineevents"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/logstore"
 	"github.com/jay94ks/seafield/internal/observability"
@@ -79,15 +78,15 @@ func (r *Runtime) upstreamDNSLog() *upstreamlog.Store {
 // upstreamDNSEvents feeds seafield.dns results into the node's log. A
 // result of a container sfcd cannot place is dropped; nothing is rebuilt
 // after a gap (status catches up with the next answers).
-func (r *Runtime) upstreamDNSEvents() engineevents.Handler {
-	return engineevents.Handler{
+func (r *Runtime) upstreamDNSEvents() engine.EventsHandler {
+	return engine.EventsHandler{
 		Name: "dns-upstreams",
 		Wants: func(m events.Message) bool {
-			return m.Type == events.ContainerEventType && string(m.Action) == enginedns.Action
+			return m.Type == events.ContainerEventType && string(m.Action) == engine.DNSAction
 		},
-		Handle: func(_ context.Context, rec engineevents.Record) error {
+		Handle: func(_ context.Context, rec engine.EventsRecord) error {
 			store := r.upstreamDNSLog()
-			res, ok := enginedns.Parse(rec.Event)
+			res, ok := engine.DNSParse(rec.Event)
 			src, placed := dnsSource(rec.Event.Actor.Attributes)
 			if store == nil || !ok || !placed {
 				return nil

@@ -4,11 +4,10 @@ package remote
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"strings"
 	"time"
-
-	"github.com/jay94ks/seafield/internal/fdstore"
 )
 
 // Resume serves again, right away, every held consumer whose mount an
@@ -17,7 +16,7 @@ import (
 // with ctx. Stored descriptors of consumers no longer held are dropped.
 func (m *Mounts) Resume(ctx context.Context) {
 	stored := map[string]bool{}
-	for _, n := range fdstore.Names() {
+	for _, n := range fdstore.FDNames() {
 		if strings.HasPrefix(n, "sfc-remote-") {
 			stored[strings.SplitN(n, ".", 2)[0]] = true
 		}
@@ -32,12 +31,12 @@ func (m *Mounts) Resume(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	for name := range stored {
-		for _, n := range fdstore.Names() {
+		for _, n := range fdstore.FDNames() {
 			if strings.HasPrefix(n, name+".") {
-				for _, f := range fdstore.Take(n) {
+				for _, f := range fdstore.TakeFD(n) {
 					_ = f.Close()
 				}
-				_ = fdstore.Remove(n)
+				_ = fdstore.RemoveFD(n)
 			}
 		}
 	}

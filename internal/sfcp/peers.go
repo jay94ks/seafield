@@ -28,6 +28,12 @@ type peerState struct {
 	since time.Time
 	// link is the member link record behind LinkObservation.
 	link *linkConnection
+	// member is set once some live session to the peer was admitted as a
+	// cluster member, at its handshake or by a later purpose admission
+	// (memberSession), and cleared when the last session ends. OnPeerConnected
+	// fires when it is set and OnPeerLost when it is cleared, with memberPeer.
+	member     bool
+	memberPeer Peer
 }
 
 // peerOf returns key's record, or nil. Caller holds t.mu.

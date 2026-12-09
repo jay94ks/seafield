@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -24,13 +25,22 @@ const cookieName = "sfc_web_session"
 // connection and serializes exchanges per connection itself, so calls of
 // one login run concurrently (R03).
 type webSession struct {
-	hash      string
-	method    string
-	user      sessionUser
-	expiresAt time.Time
-	issuedAt  time.Time
+	hash     string
+	method   string
+	user     sessionUser
+	issuedAt time.Time
 
-	conn sfc.Conn
+	// conn and expiresAt are replaced together when the login is extended
+	// (a new sfcd session from the same credential); cmu guards them on a
+	// browser login.
+	cmu       sync.Mutex
+	expiresAt time.Time
+	conn      sfc.Conn
+	// renewed: the connections replaced by an extend. Each stays open
+	// until its own sfcd session ends (streams opened on it keep running
+	// that long), then sweep closes it (cmu).
+	renewed []renewedConn
+
 	seen atomic.Int64 // unix nanos of the last browser request (idle limit)
 
 	// Open container streams (logs, top/stats, exec). They do not use conn
@@ -61,6 +71,11 @@ func (ws *webSession) hold(st heldStream) (release func(), ok bool) {
 		delete(ws.streams, st)
 		ws.smu.Unlock()
 	}, true
+}
+
+type renewedConn struct {
+	conn  sfc.Conn
+	until time.Time
 }
 
 // stopStreams stops every open stream and refuses new ones.
@@ -108,6 +123,13 @@ type pendingLogin struct {
 	// account and the revision its new key's proof binds.
 	user            string
 	accountRevision uint64
+	// extend: the hash of the cookie login this challenge extends.
+	extend string
+	// recovery: the recovery question asked on conn (recovery.go).
+	recovery *sfc.RecoveryTicket
+	// card: the first recovery card sealed for an opened invitation's
+	// account, put on with its key at finish (the catalog line only).
+	card *sfc.Credential
 }
 
 // sessions tracks pending logins and live sessions in memory. Only hashes and
@@ -128,6 +150,21 @@ type sessions struct {
 
 func newSessions(st *store.Store, now func() time.Time, ttl time.Duration) *sessions {
 	return &sessions{store: st, now: now, ttl: ttl, pending: map[string]*pendingLogin{}, live: map[string]*webSession{}}
+}
+
+// liveAdmins: the system administrators with a live login (who to tell
+// when sfcd cannot be asked and no list was learned yet).
+func (m *sessions) liveAdmins() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, ws := range m.live {
+		if ws.user.SystemAdmin && !slices.Contains(out, ws.user.ID) {
+			out = append(out, ws.user.ID)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func randomID(n int) string {
@@ -258,7 +295,7 @@ func (s *sessions) lookup(cookie string, touch bool) *webSession {
 		return nil
 	}
 	now := s.now()
-	if !now.Before(ws.expiresAt) {
+	if !now.Before(ws.expiry()) {
 		s.end(ws, "expired")
 		return nil
 	}
@@ -290,7 +327,16 @@ func (s *sessions) end(ws *webSession, reason string) {
 	if !ok {
 		return
 	}
-	ws.conn.Close()
+	ws.cmu.Lock()
+	conns := []sfc.Conn{ws.conn}
+	for _, r := range ws.renewed {
+		conns = append(conns, r.conn)
+	}
+	ws.renewed = nil
+	ws.cmu.Unlock()
+	for _, c := range conns {
+		c.Close()
+	}
 	ws.stopStreams()
 	_ = s.store.EndSession(ws.hash, reason, s.now())
 }
@@ -307,9 +353,10 @@ func (s *sessions) sweep() {
 			deadPending = append(deadPending, p)
 		}
 	}
-	var idleLive []*webSession
+	var idleLive, live []*webSession
 	for _, ws := range s.live {
-		if !now.Before(ws.expiresAt) {
+		live = append(live, ws)
+		if !now.Before(ws.expiry()) {
 			deadLive = append(deadLive, ws)
 		} else if s.idleOut(ws, now) {
 			idleLive = append(idleLive, ws)
@@ -324,6 +371,58 @@ func (s *sessions) sweep() {
 	}
 	for _, ws := range idleLive {
 		s.end(ws, "idle")
+	}
+	for _, ws := range live {
+		ws.closeRenewed(now)
+	}
+}
+
+// extend moves a login onto a new sfcd session of the same user (conn,
+// which the login challenge just finished): calls from now on use it, and
+// the login ends at its expiry, capped by the login cap from the first
+// login. The old connection stays open until its own session ends.
+//
+// A new session that would not outlive the current one gains nothing:
+// conn is closed and the login stays as it is.
+func (s *sessions) extend(ws *webSession, conn sfc.Conn, expiresAt time.Time) (time.Time, error) {
+	if cur := ws.expiry(); !expiresAt.After(cur) {
+		conn.Close()
+		return cur, nil
+	}
+	if s.limits != nil {
+		if maxAge, _ := s.limits(); maxAge > 0 {
+			if c := ws.issuedAt.Add(maxAge); c.Before(expiresAt) {
+				expiresAt = c
+			}
+		}
+	}
+	ws.cmu.Lock()
+	old, oldUntil := ws.conn, ws.expiresAt
+	if expiresAt.Before(oldUntil) {
+		expiresAt = oldUntil
+	}
+	ws.conn, ws.expiresAt = conn, expiresAt
+	ws.renewed = append(ws.renewed, renewedConn{conn: old, until: oldUntil})
+	ws.cmu.Unlock()
+	return expiresAt, s.store.ExtendSession(ws.hash, expiresAt)
+}
+
+// closeRenewed closes the replaced connections whose session has ended.
+func (ws *webSession) closeRenewed(now time.Time) {
+	ws.cmu.Lock()
+	var done []sfc.Conn
+	keep := ws.renewed[:0]
+	for _, r := range ws.renewed {
+		if now.Before(r.until) {
+			keep = append(keep, r)
+		} else {
+			done = append(done, r.conn)
+		}
+	}
+	ws.renewed = keep
+	ws.cmu.Unlock()
+	for _, c := range done {
+		c.Close()
 	}
 }
 
@@ -344,9 +443,19 @@ func (s *sessions) closeAll() {
 	}
 }
 
-// do runs fn with the session's connection.
+// do runs fn with the session's connection (the newest after an extend).
 func (ws *webSession) do(ctx context.Context, fn func(context.Context, sfc.Conn) error) error {
-	return fn(ctx, ws.conn)
+	ws.cmu.Lock()
+	c := ws.conn
+	ws.cmu.Unlock()
+	return fn(ctx, c)
+}
+
+// expiry is when the login's current sfcd session (and so the login) ends.
+func (ws *webSession) expiry() time.Time {
+	ws.cmu.Lock()
+	defer ws.cmu.Unlock()
+	return ws.expiresAt
 }
 
 // sessionUser is the logged-in account as reported by whoami at login.

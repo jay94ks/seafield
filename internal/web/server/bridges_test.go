@@ -4,6 +4,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -104,6 +105,16 @@ func TestVirtualBridges(t *testing.T) {
 	}
 	if code, out := post("/api/v1/t/shop/bridges/shop/nope/close", map[string]any{}); code != 404 {
 		t.Fatalf("missing: %d %v", code, out)
+	}
+	// Lab B5 2026-12-07: shop-net (node-a, node-b, the fixture's mtu 1500)
+	// and a one-server mtu 1500 network would carry no packets between the
+	// servers. The plan refuses with both MTUs and the server MTU needed.
+	if code, out := post("/api/v1/t/shop/networks", map[string]any{"kind": "tun", "name": "solo", "toggles": map[string]bool{"local": true}, "members": []map[string]any{{"node": "node-a", "cidr": "10.62.0.0/24"}}}); opState(t, code, out) != "applied" {
+		t.Fatalf("solo: %d %v", code, out)
+	}
+	code, out = post("/api/v1/t/shop/bridges", map[string]any{"name": "solo", "network": "shop-net", "peer": map[string]any{"network": "solo"}})
+	if msg, _ := out["error"].(string); code != 409 || errCode(out) != "bridge-mtu" || !strings.Contains(fmt.Sprint(out), "1500 and 1500") {
+		t.Fatalf("mtu: %d %v %s", code, out, msg)
 	}
 }
 

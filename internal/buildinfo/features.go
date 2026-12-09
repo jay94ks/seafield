@@ -65,25 +65,177 @@ const (
 	// 0.1.0 kinds are the baseline, so a set gets its table entry only with
 	// the first tag after it.
 	GroupIngress uint8 = 2
+	// GroupCertificate holds the cluster certificate store's ops and fields.
+	GroupCertificate uint8 = 3
+	// GroupAccount holds the user account and credential changes (user
+	// account contract (1), external-compat contract (2)). Its set numbers
+	// are taken in advance (tech lead 2026-11-30): credential-revisions 1,
+	// session-renew 2, compat-credentials 3, compat-federation 4,
+	// recovery-cards 5.
+	GroupAccount uint8 = 4
+	// GroupState holds the state machine's own ledger rules.
+	GroupState uint8 = 5
+	// GroupImage holds image rules: trust, pulls.
+	GroupImage uint8 = 6
+	// GroupApp holds app deploy changes (6 is the image group).
+	GroupApp uint8 = 7
+	// GroupStorage holds where the cluster keeps data outside Volumes:
+	// backup stores (devel/design/backup-stores.md). 7 is taken by the
+	// app group (tech lead 2026-12-01).
+	GroupStorage uint8 = 8
+	// GroupDNS holds the domain records the cluster publishes
+	// (devel/design/dns-records.md).
+	GroupDNS uint8 = 9
 
 	SetNetworkTransit uint8 = 1
+	// SetNetworkRotatedClosure is a network leave signed by an earlier key
+	// of the leaving server (node rotate-key, NK4).
+	SetNetworkRotatedClosure uint8 = 2
+	// SetNetworkDrainedTunnels is a system network route rewrite that keeps
+	// a draining member's TUN drained.
+	SetNetworkDrainedTunnels uint8 = 3
+	// SetIngressTree is the ingress tree's own ops and fields (not a
+	// Routable kind).
+	SetIngressTree uint8 = 1
+	// SetCertificateStore is the certificate store actions (control/
+	// certificates).
+	SetCertificateStore uint8 = 1
+	// SetAccountCredentialRevisions is per-credential revisions
+	// (access.Catalog.WithCredentialRevisions).
+	SetAccountCredentialRevisions uint8 = 1
+	// SetAccountSessionRenew is the session length and renewal: the login
+	// Lifetime, the session-renew method and stream frame.
+	SetAccountSessionRenew uint8 = 2
+	// SetAccountCompatCredentials is external-compat credentials
+	// (access/compat_credentials.go).
+	SetAccountCompatCredentials uint8 = 3
+	// SetStateLedgerRotation is rotate-ledger's quiescence check.
+	SetStateLedgerRotation uint8 = 1
+	// SetAccountCompatFederation is external JWT exchange (Credential
+	// Method compat-federation), the set reserved for it.
+	SetAccountCompatFederation uint8 = 4
+	// SetAccountRecoveryCards is recovery cards
+	// (access.Catalog.WithRecoveryCards).
+	SetAccountRecoveryCards uint8 = 5
+	// SetAccountDelete is account delete (delete-user, account ID
+	// tombstones; access.Catalog.DeleteUser).
+	SetAccountDelete uint8 = 6
+	// SetImageTrustPrefix is tenant trust path prefixes (PREFIX/**).
+	SetImageTrustPrefix uint8 = 1
+	// SetAppTaskImageDigest is the digest a Task's container was made from
+	// in its owner observation (containerops.TaskFact.ImageDigest,
+	// devel/design/image-tags.md step 5).
+	SetAppTaskImageDigest uint8 = 1
+	// SetAppTaskEngineRestart is the owner report that starts an app Task
+	// again after the engine (not the app) stopped it (control/
+	// app_task_policy.go).
+	SetAppTaskEngineRestart uint8 = 2
+	// SetStorageBackupStores is the backup-stores book (control/
+	// backup-stores) and a Volume backup's chosen store.
+	SetStorageBackupStores uint8 = 1
+	// SetDNSRecords is the dns-records book (control/dns-records) and the
+	// domain generation (tree.Point.Since) it binds to.
+	SetDNSRecords uint8 = 1
 )
 
 var groupNames = map[uint8]string{
-	GroupNetwork: "network",
-	GroupIngress: "ingress",
+	GroupNetwork:     "network",
+	GroupIngress:     "ingress",
+	GroupCertificate: "certificate",
+	GroupAccount:     "account",
+	GroupState:       "state",
+	GroupImage:       "image",
+	GroupApp:         "app",
+	GroupStorage:     "storage",
+	GroupDNS:         "dns",
 }
 
 var setNames = map[[2]uint8]string{
-	{GroupNetwork, SetNetworkTransit}: "transit",
+	{GroupNetwork, SetNetworkTransit}:             "transit",
+	{GroupNetwork, SetNetworkRotatedClosure}:      "rotated-closure",
+	{GroupNetwork, SetNetworkDrainedTunnels}:      "drained-tunnels",
+	{GroupIngress, SetIngressTree}:                "tree",
+	{GroupCertificate, SetCertificateStore}:       "store",
+	{GroupAccount, SetAccountCredentialRevisions}: "credential-revisions",
+	{GroupAccount, SetAccountSessionRenew}:        "session-renew",
+	{GroupAccount, SetAccountCompatCredentials}:   "compat-credentials",
+	{GroupState, SetStateLedgerRotation}:          "ledger-rotation",
+	{GroupAccount, SetAccountRecoveryCards}:       "recovery-cards",
+	{GroupAccount, SetAccountDelete}:              "delete",
+	{GroupAccount, SetAccountCompatFederation}:    "compat-federation",
+	{GroupImage, SetImageTrustPrefix}:             "trust-prefix",
+	{GroupApp, SetAppTaskImageDigest}:             "task-image-digest",
+	{GroupApp, SetAppTaskEngineRestart}:           "task-engine-restart",
+	{GroupStorage, SetStorageBackupStores}:        "backup-stores",
+	{GroupDNS, SetDNSRecords}:                     "records",
 }
 
 // The major-0 feature table.
+//
+// 0.1.0 baseline (Jay 2026-12-01 16:12–16:14 KST): every set defined
+// before 0.1.0 except network-transit is declared v1, whatever versions it
+// went through while being developed, and v1 is the baseline: a 0.1.0 build
+// always has it, never names it on a Raft entry (Command.Features) and
+// never refuses an entry or a member for it. The sets stay in the table and
+// in Own so a later version has its lower versions. Within a minor a set
+// keeps its version; what a build adds is the next minor's preview
+// (<set>-v2-preview), which becomes v2 in that minor (Baseline,
+// devel/design/upgrades.md 3-1).
 var (
 	// NetworkTransitV1: transit sessions through another member (SFCP
 	// purpose 25, Observation kind 21; devel/design/sfcp-transit.md).
-	// Planned for 0.1.1; not in Own until it exists.
+	// Planned for 0.1.1; not in Own until it exists. Not baseline.
 	NetworkTransitV1 = Feature{GroupNetwork, SetNetworkTransit, 1, ""}
+	// NetworkRotatedClosureV1: a network leave whose closure an earlier key
+	// of the server signed (node rotate-key).
+	NetworkRotatedClosureV1 = Feature{GroupNetwork, SetNetworkRotatedClosure, 1, ""}
+	// NetworkDrainedTunnelsV1: system network route rewrites keep a
+	// draining member drained (Report.KeepDrain).
+	NetworkDrainedTunnelsV1 = Feature{GroupNetwork, SetNetworkDrainedTunnels, 1, ""}
+	// IngressTreeV1 is the 0.1.0 ingress tree, minimal-errors-set, the
+	// @seafield error target, host blocks on tree hosts and the reserved
+	// /.seafield path included.
+	IngressTreeV1 = Feature{GroupIngress, SetIngressTree, 1, ""}
+	// CertificateStoreV1 is the 0.1.0 certificate store, delete-certificate
+	// Unlink included.
+	CertificateStoreV1 = Feature{GroupCertificate, SetCertificateStore, 1, ""}
+	// AccountCredentialRevisionsV1: Credential.Revision, User.AuthRevision
+	// and Session.CredentialRevision, so changing one credential ends only
+	// its own sessions.
+	AccountCredentialRevisionsV1 = Feature{GroupAccount, SetAccountCredentialRevisions, 1, ""}
+	// AccountSessionRenewV1: login Lifetime, Session.AuthAt and
+	// CredentialExpiresAt, the session-renew method and stream frame.
+	AccountSessionRenewV1 = Feature{GroupAccount, SetAccountSessionRenew, 1, ""}
+	// AccountCompatCredentialsV1: compat passwords, the access policy,
+	// bearer and pair compat tokens, refresh rotation and access JWTs.
+	AccountCompatCredentialsV1 = Feature{GroupAccount, SetAccountCompatCredentials, 1, ""}
+	// StateLedgerRotationV1: rotate-ledger's quiescence check ignores
+	// control/features-used, the state machine's own record.
+	StateLedgerRotationV1 = Feature{GroupState, SetStateLedgerRotation, 1, ""}
+	// AccountRecoveryCardsV1: recovery cards (Credential Method
+	// recovery-card, Credential.Recovery, User.RecoveryRequest).
+	AccountRecoveryCardsV1 = Feature{GroupAccount, SetAccountRecoveryCards, 1, ""}
+	// AccountDeleteV1: delete-user and account ID tombstones.
+	AccountDeleteV1 = Feature{GroupAccount, SetAccountDelete, 1, ""}
+	// AccountCompatFederationV1: compat-federation credentials (an outside
+	// issuer's JWT exchanged for an access JWT) and their key changes.
+	AccountCompatFederationV1 = Feature{GroupAccount, SetAccountCompatFederation, 1, ""}
+	// ImageTrustPrefixV1: a tenant trust rule may be a path prefix
+	// (REGISTRY/PREFIX/**, access.TrustPrefix).
+	ImageTrustPrefixV1 = Feature{GroupImage, SetImageTrustPrefix, 1, ""}
+	// AppTaskImageDigestV1: task observations carry the image digest, and a
+	// deploy re-creates the kept Tasks whose tag moved.
+	AppTaskImageDigestV1 = Feature{GroupApp, SetAppTaskImageDigest, 1, ""}
+	// AppTaskEngineRestartV1: the app-task-policy report that starts a Task
+	// the engine stopped.
+	AppTaskEngineRestartV1 = Feature{GroupApp, SetAppTaskEngineRestart, 1, ""}
+	// StorageBackupStoresV1: the backup-stores book and begin-volume-backup
+	// with a Store.
+	StorageBackupStoresV1 = Feature{GroupStorage, SetStorageBackupStores, 1, ""}
+	// DNSRecordsV1: the dns-records book (dns-record-*, dns-slot-*,
+	// dns-records-clear), and a domain-add stamps the domain's generation
+	// (tree.Point.Since).
+	DNSRecordsV1 = Feature{GroupDNS, SetDNSRecords, 1, ""}
 )
 
 var featureTable = []struct {
@@ -91,10 +243,70 @@ var featureTable = []struct {
 	desc string
 }{
 	{NetworkTransitV1, "transit sessions through another member (SFCP purpose 25)"},
+	{NetworkRotatedClosureV1, "a server leaves a network it joined with an earlier key (after node rotate-key)"},
+	{NetworkDrainedTunnelsV1, "system network route changes keep a draining member drained"},
+	{IngressTreeV1, "the ingress tree: minimal errors, @seafield error target, host blocks, reserved /.seafield"},
+	{CertificateStoreV1, "the certificate store, deleting a linked certificate included"},
+	{AccountCredentialRevisionsV1, "per-credential revisions: changing one credential ends only its own sessions"},
+	{AccountSessionRenewV1, "session Lifetime and session-renew: a password or token session renewed while alive"},
+	{AccountCompatCredentialsV1, "compat passwords and tokens for tools that cannot log in to the cluster (docker login), access policy"},
+	{StateLedgerRotationV1, "ledger rotation once a state has used a feature (control/features-used)"},
+	{AccountRecoveryCardsV1, "recovery cards: replace lost login methods with a 100-cell card, root-majority reissue"},
+	{ImageTrustPrefixV1, "tenant trust path prefixes: REGISTRY/PREFIX/** trusts every repository under PREFIX"},
+	{AccountDeleteV1, "account delete: a turned-off account is deleted and its ID never reused"},
+	{AccountCompatFederationV1, "external JWT exchange: a CI or IdP token checked against registered keys for an access token"},
+	{AppTaskImageDigestV1, "task image digests; a deploy re-creates the services whose image tag moved"},
+	{AppTaskEngineRestartV1, "an app task the engine stopped (engine stop, server reboot) starts again"},
+	{StorageBackupStoresV1, "backup stores: named node-path places for Volume backups, chosen per backup, with retention"},
+	{DNSRecordsV1, "domain records: the records a domain should have, each value written or taken from a node's external addresses"},
 }
 
-// Own is the feature set this build implements. The 0.1.0 baseline has none.
-var Own = Features{}
+// Baseline reports whether f is part of the 0.1.0 baseline: a mainline v1
+// of a set in the table other than network-transit. A Raft entry never names
+// one, and nothing is refused for one.
+func Baseline(f Feature) bool {
+	f = f.Normalize()
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit {
+		return false
+	}
+	return slices.ContainsFunc(featureTable, func(e struct {
+		f    Feature
+		desc string
+	}) bool {
+		return e.f == f
+	})
+}
+
+// Own is the feature set this build announces: the 0.1.0 baseline v1s
+// (Baseline) and anything beyond them.
+// One name per line in name order (TestOwnListSorted), so PRs that add
+// features insert at different lines and rarely conflict.
+var Own = mustFeatures(
+	AccountCompatCredentialsV1,
+	AccountCompatFederationV1,
+	AccountCredentialRevisionsV1,
+	AccountDeleteV1,
+	AccountRecoveryCardsV1,
+	AccountSessionRenewV1,
+	AppTaskEngineRestartV1,
+	AppTaskImageDigestV1,
+	CertificateStoreV1,
+	DNSRecordsV1,
+	ImageTrustPrefixV1,
+	IngressTreeV1,
+	NetworkDrainedTunnelsV1,
+	NetworkRotatedClosureV1,
+	StateLedgerRotationV1,
+	StorageBackupStoresV1,
+)
+
+func mustFeatures(list ...Feature) Features {
+	s, ok := NewFeatures(list...)
+	if !ok {
+		panic("buildinfo: invalid own feature set")
+	}
+	return s
+}
 
 // Limits on an announced set.
 const (

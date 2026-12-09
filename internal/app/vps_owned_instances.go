@@ -75,7 +75,7 @@ func ownedPicker(ctx context.Context, p vps.OwnedProvider, account string, list 
 	used := map[string]string{}
 	for _, s := range owned.Servers {
 		if s.Account == account {
-			used[s.InstanceID] = s.Name
+			used[s.InstanceID] = string(s.Name)
 		}
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })

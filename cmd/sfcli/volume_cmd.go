@@ -657,11 +657,18 @@ tenant's budget; it is not a filesystem quota.`,
 	}
 }
 
-// checkCreateBudget says before sending what the server would only refuse as
-// a changed record: once a server has a volume budget (--volume-size and
-// --volumes, for the tenant and for the cluster), every new volume there
-// needs --size, and a --size needs both budgets.
+// checkCreateBudget says before sending what the server would only refuse:
+// once a server has a volume budget (the node-wide one, or the tenant's own),
+// every new volume there needs --size, and a --size needs the node-wide
+// budget. A tenant without its own budget shares the node-wide one. The
+// tenant read carries the node-wide state only on the tenant's own row; with
+// no such row the cluster rows are read, and when this session cannot read
+// them sfcd's typed refusal says it instead.
 func checkCreateBudget(ctx context.Context, s *session, tenant, node string, size uint64) error {
+	node, err := s.nodeID(ctx, node)
+	if err != nil {
+		return err
+	}
 	rows, err := readPublicRows(ctx, s, "volume-backup-limits", tenant, control.PublicReadQuery{Node: node})
 	if err != nil {
 		return err
@@ -673,14 +680,24 @@ func checkCreateBudget(ctx context.Context, s *session, tenant, node string, siz
 		}
 	}
 	tenantBudget := own != nil && own.Original != nil
-	clusterBudget := own != nil && own.GlobalOriginal
+	clusterBudget, known := own != nil && own.GlobalOriginal, own != nil
+	if own == nil {
+		// Any failure here (most often: not a system administrator) only
+		// leaves the check to sfcd.
+		if global, err := readPublicRows(ctx, s, "volume-backup-limits", "", control.PublicReadQuery{Node: node}); err == nil {
+			known = true
+			for _, r := range global {
+				if r.BackupLimit != nil && r.BackupLimit.Tenant == "" && r.BackupLimit.Node == node && r.BackupLimit.Original != nil {
+					clusterBudget = true
+				}
+			}
+		}
+	}
 	switch {
 	case size == 0 && (tenantBudget || clusterBudget):
 		return fmt.Errorf("%s has a volume budget, so a new volume there needs --size", node)
-	case size != 0 && !tenantBudget:
-		return fmt.Errorf("tenant %s has no volume budget on %s; set one first with 'sfcli volume backup limits set --tenant %s --node %s --volume-size SIZE --volumes N', or leave out --size", tenant, node, tenant, node)
-	case size != 0 && !clusterBudget:
-		return fmt.Errorf("%s has no cluster volume budget; a system administrator sets one with 'sfcli volume backup limits set --all --node %s --volume-size SIZE --volumes N', or leave out --size", node, node)
+	case size != 0 && known && !clusterBudget:
+		return fmt.Errorf("%s has no node-wide volume budget; a system administrator sets one with 'sfcli volume backup limits set --all --node %s --volume-size SIZE --volumes N', or leave out --size", node, node)
 	}
 	return nil
 }
@@ -759,7 +776,8 @@ func volumeRegisterCommand(g *globals) *cli.Command {
 		Short: "Register an existing directory on a node as a tenant volume",
 		Long: `Registers an existing directory under a storage root of a node (see
 'sfcli node storage') as a volume of the tenant. The files stay where they
-are; unregister keeps them too.`,
+are; unregister keeps them too. If the registration stays in Reserved or
+Creating, 'sfcli volume unregister VOLUME' (or 'volume delete') cancels it.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, true, true)
 			fs.StringVar(&node, "node", "", "`node` with the directory")
@@ -821,6 +839,10 @@ are; unregister keeps them too.`,
 // currentRootGeneration reads the generation of storage root id on node
 // from the tenant's storage list, for register without --root-generation.
 func currentRootGeneration(ctx context.Context, s *session, tenant, node, id string) (uint64, error) {
+	node, err := s.nodeID(ctx, node)
+	if err != nil {
+		return 0, err
+	}
 	after := ""
 	for pages := 0; pages < 256; pages++ {
 		reply, err := s.Client.TenantStoragePage(ctx, s.Target, s.Stored.Session, tenant, node, after)

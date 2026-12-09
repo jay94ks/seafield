@@ -7,13 +7,13 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 )
 
 // Public references only; source credentials/CA remain at the approved reader.
 type ExternalRegistryMaintenanceTarget struct {
 	Selection ExternalRegistryReadSelection
-	Spec      imagesource.Source
+	Spec      images.Source
 	Node      string
 	Owner     [32]byte
 	Revision  uint64
@@ -73,7 +73,7 @@ func (p Policy) externalMaintenanceTarget(s state.State, tenant, id, repo string
 		if entry.Deleted || !entry.Spec.Enabled || entry.Reader == nil || entry.Reader.Draining {
 			return ExternalRegistryMaintenanceTarget{}, access.ErrDenied
 		}
-		var selected *imagesource.Source
+		var selected *images.Source
 		var err error
 		if repo != "" {
 			selected, err = p.ExternalRegistryForImage(s, tenant, access.Image{Registry: entry.Spec.Authority, Repository: repo})
@@ -86,7 +86,7 @@ func (p Policy) externalMaintenanceTarget(s state.State, tenant, id, repo string
 		if err != nil {
 			return ExternalRegistryMaintenanceTarget{}, err
 		}
-		return ExternalRegistryMaintenanceTarget{Selection: selection, Spec: imagesource.Own(entry.Spec), Node: work.Reader.Node, Owner: entry.Reader.Owner, Revision: entry.Revision, ReadSet: work.Inputs.ReadSet}, nil
+		return ExternalRegistryMaintenanceTarget{Selection: selection, Spec: images.OwnSource(entry.Spec), Node: work.Reader.Node, Owner: entry.Reader.Owner, Revision: entry.Revision, ReadSet: work.Inputs.ReadSet}, nil
 	}
 	return ExternalRegistryMaintenanceTarget{}, access.ErrDenied
 }

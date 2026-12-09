@@ -75,6 +75,7 @@ export function StepsDialog({ title, steps: initial, intro, action, renderError,
             {s.op && s.op.state !== 'applied' && (
               <span className="small muted">
                 {s.op.state === 'failed' && s.op.resultCode === 1 ? (casText ?? tr('그 사이 다른 사람이 바꿨습니다. 창을 닫고 새로 읽은 뒤 다시 검토하세요. ')) : ''}
+                {s.op.state === 'failed' && s.op.resultReason ? <>{tr('조건이 맞지 않아 거절됐습니다. 이유(서버가 알려 준 그대로):')} <span className="mono">{s.op.resultReason}</span> </> : null}
                 <Link to={`/system/ops?focus=${encodeURIComponent(s.op.id)}`}>{tr('작업 기록에서 보기')}</Link>
               </span>
             )}

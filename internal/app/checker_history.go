@@ -32,6 +32,29 @@ func validCheckerRecent(rows []containerops.DetailCheck) bool {
 	return true
 }
 
+// trimCheckerRecent keeps at most keep rows, oldest first. A passing row
+// goes before a failed or unknown one: a check that runs every 5s would
+// otherwise push its failures out within 100s of passes, and the failures
+// are what inspect is read for (lab 2026-11-29). The newest row always
+// stays, so the current state is shown.
+func trimCheckerRecent(rows []containerops.DetailCheck, keep int) []containerops.DetailCheck {
+	if len(rows) <= keep {
+		return rows
+	}
+	out := slices.Clone(rows)
+	for len(out) > keep {
+		drop := 0
+		for i, row := range out[:len(out)-1] {
+			if row.Status == "pass" {
+				drop = i
+				break
+			}
+		}
+		out = slices.Delete(out, drop, drop+1)
+	}
+	return out
+}
+
 // The existing observation row owns its recent public summaries. A new run
 // does not reset them, and repeated durable control/receipt saves do not append
 // a duplicate. No script output/parameters/probe bytes become display messages.
@@ -73,9 +96,7 @@ func (r *Runtime) retainCheckerRecent(p *checkerObservation, key string) error {
 	failures := p.Checkpoint.Failures
 	row := containerops.DetailCheck{Checker: last.Run.Request.Checker, Phase: string(last.Run.Request.Phase), Status: string(last.Result.Status), At: time.UnixMilli(last.At).UTC(), DurationMS: max(0, last.At-last.Run.PreparedAt), Message: message, ConsecutiveFailures: &failures, RunID: last.Run.Request.RunID, NativeID: native, Generation: p.Task.Generation, Revision: p.Task.Revision}
 	p.Recent = append(p.Recent, row)
-	if len(p.Recent) > 20 {
-		p.Recent = slices.Clone(p.Recent[len(p.Recent)-20:])
-	}
+	p.Recent = trimCheckerRecent(p.Recent, 20)
 	if !validCheckerRecent(p.Recent) {
 		return checker.ErrContract
 	}

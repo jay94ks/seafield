@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { NodeName, nodeName } from '../lib/nodeNames';
 import { changedLines, DraftBand, useStoredDraft, useUnsaved } from '../components/Unsaved';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import YAML from 'yaml';
 import { enc } from '../api/client';
-import { app as fetchApp, appPath, appRevisions, appSource, appTasks, containerPath } from '../api/endpoints';
+import { app as fetchApp, appBasePath, appPath, appRevisions, appSource, appTasks, containerPath } from '../api/endpoints';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import type { AppRevision, AppView, DiffLine, TaskView } from '../api/types';
@@ -30,8 +31,12 @@ import { PlacementTab } from './Placement';
 import { CdPauseDialog, CdTab } from './AppCd';
 import { AppIncidentTab } from './AppIncident';
 import { AppEgressTab, AppIngressTab } from './AppTabs';
-import { appLive } from '../lib/liveTopics';
+import { appLive, opsLive } from '../lib/liveTopics';
+import { HistoryOps } from './HistoryOps';
 import { tr } from '../i18n';
+import { AppSecretsTab } from './AppSecretsTab';
+import { useOpenFromQuery } from '../lib/openFromQuery';
+import { useUserNames } from '../lib/userNames';
 
 /** app.yaml에서 화면에 그릴 앱 구성을 뽑는다. 원문이 기준이고, 모르는 키는 무시한다. */
 interface Shape {
@@ -111,8 +116,16 @@ export function AppDetailPage() {
   const navigate = useNavigate();
   const loc = useLocation();
   const a = usePoll((s) => fetchApp(tenant, app, s), [tenant, app], DEFAULT_POLL_MS, appLive(tenant, app));
-  const src = usePoll((s) => appSource(tenant, app, 0, s), [tenant, app, a.data?.revision]);
+  const srcQ = usePoll((s) => appSource(tenant, app, 0, s), [tenant, app, a.data?.revision]);
+  // 제출로 버전이 오르면 실행 중 app.yaml을 다시 읽는다. 그동안 탭이 '읽는 중'으로 바뀌면
+  // 편집 탭의 진행 패널이 내려가 1단계로 돌아가므로(qa4) 같은 앱의 마지막 값을 계속 쓴다.
+  const lastSrc = useRef<{ key: string; data?: typeof srcQ.data }>({ key: '' });
+  if (lastSrc.current.key !== `${tenant}/${app}`) lastSrc.current = { key: `${tenant}/${app}` };
+  if (srcQ.data) lastSrc.current.data = srcQ.data;
+  const src = { ...srcQ, data: srcQ.data ?? lastSrc.current.data };
   const [downing, setDowning] = useState(false);
+  // 테넌트 종료 진행 카드의 '앱 내리기…'는 ?down=1로 이 확인 창을 연다
+  useOpenFromQuery('down', a.data && canDeploy ? [a.data] : undefined, () => '1', () => setDowning(true));
   const [pausing, setPausing] = useState(false);
   const base = appPath(tenant, app);
   const shape = useMemo(() => (src.data ? shapeOf(src.data.yaml) : undefined), [src.data]);
@@ -163,7 +176,7 @@ export function AppDetailPage() {
       <Tabs
         label={tr('앱 탭')}
         items={[
-          // 캔버스 v2: 개요가 처음, 기록이 마지막 (기록 탭은 웹 데몬의 앱 작업 기록 API 다음)
+          // 캔버스 v2: 개요가 처음, 기록이 마지막 (#1137)
           { to: base, label: tr('개요') },
           { to: `${base}/edit`, label: tr('구성') },
           { to: `${base}/place`, label: tr('배치') },
@@ -172,6 +185,8 @@ export function AppDetailPage() {
           { to: `${base}/incident`, label: tr('장애 대응') },
           { to: `${base}/ingress`, label: tr('인그레스') },
           { to: `${base}/egress`, label: tr('바깥 연결') },
+          { to: `${base}/secrets`, label: tr('비밀값') },
+          { to: `${base}/history`, label: tr('기록') },
         ]}
       />
       <Load q={a} what={tr('앱을 불러오지 못했습니다')}>
@@ -185,6 +200,8 @@ export function AppDetailPage() {
             <Route path="incident" element={<AppIncidentTab a={v} />} />
             <Route path="ingress" element={<AppIngressTab a={v} />} />
             <Route path="egress" element={<AppEgressTab a={v} />} />
+            <Route path="secrets" element={<AppSecretsTab a={v} current={src.data?.yaml} />} />
+            <Route path="history" element={<HistoryOps base={appBasePath(v.tenant, v.app)} live={{ match: (r) => appLive(v.tenant, v.app).match(r) || opsLive.match(r) }} versionsTo={`${base}/revisions`} />} />
           </Routes>
         )}
       </Load>
@@ -247,7 +264,7 @@ function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
                 <Link key={t.id} to={containerPath(t.tenant, t.app, t.service, t.instance)}>
                   <Badge tone={tone(t)}>{label(t)}</Badge>
                   <span className="el">
-                    {t.service}-{t.instance} @ {t.node || '—'}
+                    {t.service}-{t.instance} @ {t.node ? <NodeName id={t.node} /> : '—'}
                   </span>
                   <span className="r">›</span>
                 </Link>
@@ -269,13 +286,13 @@ function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
               </Link>
             ))}
             {vols.map((n) => (
-              <Link key={`v-${n}`} to="/shared/volumes">
+              <Link key={`v-${n}`} to={`/t/${enc(a.tenant)}/data`}>
                 <span className="ic">▤</span>{tr('데이터 저장소')}{' '}{n}
                 <span className="r">{tr('빌림')}</span>
               </Link>
             ))}
             {secrets.map((n) => (
-              <Link key={`s-${n}`} to="/shared/vault">
+              <Link key={`s-${n}`} to={`/t/${enc(a.tenant)}/data/vault`}>
                 <span className="ic">⚿</span>{tr('비밀값 묶음')}{' '}{n}
                 <span className="r" />
               </Link>
@@ -288,6 +305,7 @@ function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
 }
 
 function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?: unknown }) {
+  const who = useUserNames(a.tenant);
   const tasks = usePoll((s) => appTasks(a.tenant, a.app, s), [a.tenant, a.app], DEFAULT_POLL_MS, appLive(a.tenant, a.app));
   return (
     <>
@@ -300,7 +318,7 @@ function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?
               [tr('상태'), <HealthBadge health={a.health} reason={a.reason} />],
               [tr('실행 중 버전'), a.revision],
               [tr('배포 구성'), a.deployment],
-              [tr('최근 작업'), a.lastOp ? `${a.lastOp.status} · ${a.lastOp.submitter ?? '—'}${a.lastOp.at ? ` · ${fmtTime(a.lastOp.at)}` : ''}` : '—'],
+              [tr('최근 작업'), a.lastOp ? `${a.lastOp.status} · ${who(a.lastOp.submitter) ?? '—'}${a.lastOp.at ? ` · ${fmtTime(a.lastOp.at)}` : ''}` : '—'],
               [tr('최근 작업 ID'), a.lastOp ? <code>{a.lastOp.id}</code> : '—'],
               [tr('마지막 관측'), a.observedAt ? ago(a.observedAt) : '—'],
               [tr('점유 자원'), a.claims],
@@ -317,7 +335,7 @@ function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?
             <ul className="res-tree">
               {shape.services.map((s) => (
                 <li key={s.name}>
-                  <b>{s.name}</b> <span className="small muted">×{s.replicas}{s.node ? ` · ${s.node}` : ''}</span>
+                  <b>{s.name}</b> <span className="small muted">×{s.replicas}{s.node ? ` · ${nodeName(s.node)}` : ''}</span>
                   <div className="small">
                     <code title={s.image}>{s.image.replace(/@sha256:(.{8}).*/, '@sha256:$1…')}</code>
                   </div>
@@ -403,7 +421,7 @@ function Edit({ a, current }: { a: AppView; current?: string }) {
           )}
         </div>
         <div className="aside">
-          <DeployFlow tenant={a.tenant} yaml={value} canDeploy={canDeploy} onStep={setStep} deployment={a.deployment} currentVersion={a.revision} gitWarning={!!a.cd} />
+          <DeployFlow tenant={a.tenant} yaml={value} canDeploy={canDeploy} onStep={setStep} deployment={a.deployment} currentVersion={a.revision} gitWarning={!!a.cd} before={current} />
         </div>
       </div>
     </>
@@ -411,6 +429,7 @@ function Edit({ a, current }: { a: AppView; current?: string }) {
 }
 
 function Revisions({ a }: { a: AppView }) {
+  const who = useUserNames(a.tenant);
   const list = usePoll((s) => appRevisions(a.tenant, a.app, s), [a.tenant, a.app], 0, appLive(a.tenant, a.app));
   const navigate = useNavigate();
   const [pick, setPick] = useState<number[]>([]);
@@ -436,7 +455,7 @@ function Revisions({ a }: { a: AppView }) {
                 { key: 'pick', header: tr('비교'), render: (r) => <input type="checkbox" checked={pick.includes(r.version)} onChange={() => toggle(r)} aria-label={tr('버전 {version} 비교에 넣기', { version: r.version })} onClick={(e) => e.stopPropagation()} /> },
                 { key: 'v', header: tr('버전'), value: (r) => r.version, render: (r) => <b>{r.version}{r.version === a.revision ? tr(' (실행 중)') : ''}</b> },
                 { key: 'st', header: tr('결과'), value: (r) => r.status, render: (r) => <Badge tone={statusTone(r.status)}>{r.status || '—'}</Badge> },
-                { key: 'by', header: tr('올린 사람'), value: (r) => r.submitter, render: (r) => r.submitter },
+                { key: 'by', header: tr('올린 사람'), value: (r) => who(r.submitter) ?? '', render: (r) => who(r.submitter) },
                 { key: 'at', header: tr('시각'), value: (r) => r.at, render: (r) => fmtTime(r.at) },
                 { key: 'dg', header: tr('원문 digest'), render: (r) => <Hash value={r.digest} /> },
                 {

@@ -127,7 +127,7 @@ func TestSessionAcceptsFullActionVocabularyWithoutWideningScopes(t *testing.T) {
 func TestSessionExpiryIssuerAndAccountRevocation(t *testing.T) {
 	c := enrolled(t)
 	s, issuer, _ := signedSession(c, "admin", "key", []Scope{{Tenant: "*", Actions: []Action{Read}}})
-	for _, mutate := range []func(*Session){func(s *Session) { s.Key = [32]byte{} }, func(s *Session) { s.ExpiresAt = 100 }, func(s *Session) { s.IssuedAt = 100 + MaxClockSkewSeconds + 1 }, func(s *Session) { s.ExpiresAt = 100 + MaxSessionSeconds + 1 }, func(s *Session) { s.AccountRevision++ }, func(s *Session) { s.IssuerEpoch++ }, func(s *Session) { s.Scopes[0].Actions = append(s.Scopes[0].Actions, Read) }} {
+	for _, mutate := range []func(*Session){func(s *Session) { s.Key = [32]byte{} }, func(s *Session) { s.ExpiresAt = 100 }, func(s *Session) { s.IssuedAt = 100 + ClockSkewDefaultSeconds + 1 }, func(s *Session) { s.ExpiresAt = 100 + MaxSessionSeconds + 1 }, func(s *Session) { s.AccountRevision++ }, func(s *Session) { s.IssuerEpoch++ }, func(s *Session) { s.Scopes[0].Actions = append(s.Scopes[0].Actions, Read) }} {
 		bad, _, _ := signedSession(c, "admin", "key", []Scope{{Tenant: "*", Actions: []Action{Read}}})
 		mutate(&bad)
 		bad = resign(bad)

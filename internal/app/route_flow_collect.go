@@ -41,7 +41,7 @@ func (r *Runtime) routeFlowCensus(ctx context.Context, ref services.ReferenceCon
 	return r.nativeRouteDriver().RouteConntrackCensus(ctx, ref.RouteNativeKey(), resource)
 }
 
-// Called under routeMu after exact native recovery. A successful COMPLETE
+// Called under routes.mu after exact native recovery. A successful COMPLETE
 // census is an observation, not a peer closure or permission to return pins.
 func (r *Runtime) observeActiveRouteFlows(ctx context.Context, work control.RouteWork, record *routeOwnerRecord, core services.RouteRuntime) (services.RouteRuntime, error) {
 	ref := work.Reference

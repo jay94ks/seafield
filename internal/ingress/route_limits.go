@@ -91,23 +91,17 @@ func budgetFor(s Spec, l *RouteLimits) routeBudget {
 	return routeBudget{timeout: time.Duration(s.RequestTimeoutMS) * time.Millisecond, response: time.Duration(s.ResponseHeaderTimeoutMS) * time.Millisecond, body: s.MaxBodyBytes, requests: s.MaxRequests}
 }
 
-// longestResponse is the transport-wide response header bound: the longest
-// any route of s may wait. Shorter route budgets are enforced per request.
+// longestResponse is the transport-wide response header bound. Tree slots
+// carry their own Limits, so the transport waits as long as any route may
+// (MaxRouteResponseMS) and each request is cut at its own budget.
 func longestResponse(s Spec) time.Duration {
-	d := time.Duration(s.ResponseHeaderTimeoutMS) * time.Millisecond
-	for _, r := range s.Routes {
-		for _, l := range []*RouteLimits{r.Limits, r.BlobLimits} {
-			if l != nil {
-				d = max(d, time.Duration(l.ResponseMS)*time.Millisecond)
-			}
-		}
-	}
-	return d
+	return max(time.Duration(s.ResponseHeaderTimeoutMS), MaxRouteResponseMS) * time.Millisecond
 }
 
 var (
-	errIdleTimeout     = errors.New("ingress: no bytes moved within the route's idle limit")
-	errResponseTimeout = errors.New("ingress: backend response header exceeded the route's limit")
+	errIdleTimeout            = errors.New("ingress: no bytes moved within the route's idle limit")
+	errResponseTimeout        = errors.New("ingress: backend response header exceeded the route's limit")
+	errDefaultResponseTimeout = errors.New("ingress: backend response header exceeded the default limit")
 )
 
 // idleWatch cancels a request when touch is not called for d.

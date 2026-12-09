@@ -134,7 +134,7 @@ func (n *NativeJobs) stage(ctx context.Context, spec JobSpec, controls bool, enc
 	if err != nil {
 		return err
 	}
-	got, err := n.docker.API.ContainerInspect(ctx, r.NativeID, client.ContainerInspectOptions{})
+	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
 		return nativeFailure(ctx)
 	}

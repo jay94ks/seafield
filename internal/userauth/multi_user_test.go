@@ -282,10 +282,10 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 		return
 	}
 	// The signing computer's clock may be a few seconds ahead of the
-	// leader's: a submit signed within access.MaxClockSkewSeconds ahead is
+	// leader's: a submit signed within access.ClockSkewDefaultSeconds ahead is
 	// accepted, one further ahead is still refused before anything is
 	// submitted.
-	for _, ahead := range []int64{access.MaxClockSkewSeconds + 30, access.MaxClockSkewSeconds / 2} {
+	for _, ahead := range []int64{access.ClockSkewDefaultSeconds + 30, access.ClockSkewDefaultSeconds / 2} {
 		caller, s := clients["alice"], sessions["alice"]
 		listed, err := caller.Tenants(ctx, target, s)
 		if err != nil || len(listed.Tenants) != 1 {
@@ -300,9 +300,16 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 		op.Signature = ed25519.Sign(caller.Self.Private, control.OperationBytes(op))
 		r, err := caller.Operation(ctx, target, op, false)
 		var remote *Error
-		if ahead > access.MaxClockSkewSeconds {
+		if ahead > access.ClockSkewDefaultSeconds {
 			if !errors.As(err, &remote) || remote.Code != "denied" {
 				t.Fatalf("submit signed %ds ahead: %+v %v", ahead, r, err)
+			}
+			// The reply says why: the signing clock is ahead, and by how much.
+			if remote.Refusal == nil || remote.Refusal.Code != api.RefuseClockSkew || remote.Refusal.Skew < (ahead-5)*1000 || !strings.Contains(err.Error(), "clock skew") || !strings.Contains(err.Error(), "the cluster allows 60s") {
+				t.Fatalf("submit signed %ds ahead: refusal %+v (%v)", ahead, remote.Refusal, err)
+			}
+			if kept, _ := RecentRefusals().After(0); len(kept) == 0 || kept[len(kept)-1].Actor != "alice" || kept[len(kept)-1].Code != "denied" {
+				t.Fatalf("refusal ring: %+v", kept)
 			}
 		} else if err != nil || r.Result == nil || r.Result.Code != state.Applied {
 			t.Fatalf("submit signed %ds ahead: %+v %v", ahead, r, err)
@@ -377,7 +384,7 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 		t.Fatalf("open sessions after revoke = %+v: %v", open, err)
 	}
 	// Cross-user mutation fails even though the client TLS key is shared.
-	addition, err := c.NewCredentialAddition(session, "browser", "local browser", browser.Private)
+	addition, err := c.NewCredentialAddition(session, session.AccountRevision, "browser", "local browser", browser.Private)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +400,7 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 	if err != nil {
 		t.Fatal("actual restricted token login", err)
 	}
-	limited, err := c.NewCredentialAddition(narrow, "forbidden-browser", "", browser.Private)
+	limited, err := c.NewCredentialAddition(narrow, narrow.AccountRevision, "forbidden-browser", "", browser.Private)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,19 +410,38 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 	if r := mutate(session, "own-browser", "add-credential", session.AccountRevision, addition); r.Result == nil || r.Result.Code != state.Applied {
 		t.Fatal("own browser key", r.Code)
 	}
-	if _, err = c.MyCredentials(ctx, target, session); err == nil {
-		t.Fatal("old account session survived credential change")
+	// Every member has account-credential-revisions-v1, so this first
+	// catalog change turned it on: adding a key ends no other session.
+	if _, err = c.MyCredentials(ctx, target, session); err != nil {
+		t.Fatal("adding a key ended another credential's session", err)
+	}
+	renewed, err := c.RenewSession(ctx, target, session, 0)
+	if err != nil || renewed.ID == session.ID || renewed.AuthAt != session.AuthAt || renewed.AuthAt == 0 || renewed.Credential != "password" || renewed.ExpiresAt-renewed.IssuedAt != access.MaxSessionSeconds {
+		t.Fatalf("password session renew %+v: %v", renewed, err)
+	}
+	// A renewed session renews again: the chain keeps its first login time.
+	if again, err := c.RenewSession(ctx, target, renewed, 0); err != nil || again.AuthAt != session.AuthAt {
+		t.Fatal("renewing a renewed session", err)
 	}
 	keyToken, err := c.LoginCredential(ctx, target, "carol", access.Token, "own-key", readToken)
 	if err != nil {
 		t.Fatal("credential-scoped token login", err)
 	}
-	tokenAddition, err := c.NewCredentialAddition(keyToken, "token-browser", "token login", browser.Private)
+	tokenAddition, err := c.NewCredentialAddition(keyToken, keyToken.AccountRevision, "token-browser", "token login", browser.Private)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r := mutate(keyToken, "token-own-browser", "add-credential", keyToken.AccountRevision, tokenAddition); r.Result == nil || r.Result.Code != state.Applied {
 		t.Fatal("token first browser key", r.Code)
+	}
+	// A token session renews into a new one for the same token, keeping
+	// its login time and token expiry, never past RenewLimit.
+	renewedToken, err := c.RenewSession(ctx, target, keyToken, 120)
+	if err != nil || renewedToken.AuthAt == 0 || renewedToken.AuthAt != keyToken.AuthAt || renewedToken.CredentialExpiresAt != keyToken.CredentialExpiresAt || renewedToken.ExpiresAt-renewedToken.IssuedAt > 120 || renewedToken.ExpiresAt > access.RenewLimit(keyToken, access.DefaultRefreshSeconds) {
+		t.Fatalf("token session renew %+v: %v", renewedToken, err)
+	}
+	if _, err = c.MyCredentials(ctx, target, renewedToken); err != nil {
+		t.Fatal("renewed token session", err)
 	}
 
 	keySession, err := c.Login(ctx, target, "alice", browser.Private)
@@ -423,8 +449,12 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 		t.Fatal("new browser credential login", err)
 	}
 	owned, err := c.MyCredentials(ctx, target, keySession)
-	if err != nil || owned.ID != "alice" || owned.Revision != keySession.AccountRevision || owned.Revision <= session.AccountRevision {
+	if err != nil || owned.ID != "alice" || keySession.AccountRevision != session.AccountRevision || owned.Revision <= session.AccountRevision || keySession.CredentialRevision != owned.Revision {
 		t.Fatal("REQ-26 own account revision after key addition", err)
+	}
+	// A private-key session logs in again with its key instead.
+	if _, err = c.RenewSession(ctx, target, keySession, 0); err == nil {
+		t.Fatal("a private-key session was renewed")
 	}
 	foundBrowser := false
 	for _, credential := range owned.Credentials {
@@ -433,14 +463,15 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 	if !foundBrowser {
 		t.Fatal("REQ-26 own public list omitted the newly registered key")
 	}
-	if r := mutate(keySession, "disable-browser", "disable-credential", keySession.AccountRevision, access.CredentialDisable{User: "alice", Credential: "browser"}); r.Result == nil || r.Result.Code != state.Applied {
+	if r := mutate(keySession, "disable-browser", "disable-credential", owned.Revision, access.CredentialDisable{User: "alice", Credential: "browser"}); r.Result == nil || r.Result.Code != state.Applied {
 		t.Fatal("self disable", r.Code)
 	}
 	if _, err = c.MyCredentials(ctx, target, keySession); err == nil {
 		t.Fatal("self-disabled credential retained a session")
 	}
-	if _, err = c.Login(ctx, target, "alice", browser.Private); err == nil {
-		t.Fatal("disabled browser key logged in")
+	var refusal *Error
+	if _, err = c.Login(ctx, target, "alice", browser.Private); !errors.As(err, &refusal) || refusal.Code != "credential-suspended" {
+		t.Fatal("disabled browser key logged in or was not refused with its reason", err)
 	}
 	fresh, err := c.LoginCredential(ctx, target, "alice", access.Password, "password", password)
 	if err != nil {
@@ -461,6 +492,30 @@ func TestMultiUserPasswordIdleRebindAndSelfCredentialActualRuntime(t *testing.T)
 	}
 	if _, err = remote.MyCredentials(ctx, peer, fresh); err == nil {
 		t.Fatal("revoked session rebound on another connection")
+	}
+	if _, err = c.RenewSession(ctx, target, fresh, 0); !errors.As(err, &refusal) || refusal.Code != "denied" {
+		t.Fatal("a revoked session was renewed", err)
+	}
+	// A token's expiry lives in its vault material; no catalog change
+	// edits it. A new expiry is a new token: the old credential is turned
+	// off (its revision moves) and another issued, so the old session no
+	// longer renews, with the reason (renewal carries CredentialExpiresAt
+	// instead of opening the vault).
+	if _, err = c.RenewSession(ctx, target, narrow, 0); err != nil {
+		t.Fatal("token session renew before the token changed", err)
+	}
+	view, err := e.Read(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := policy.Catalog(view.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := current.User("bob")
+	install("disable-credential", bob.Revision, access.CredentialDisable{User: "bob", Credential: "readonly"})
+	if _, err = c.RenewSession(ctx, target, narrow, 0); !errors.As(err, &refusal) || refusal.Code != "credential-suspended" {
+		t.Fatal("a session of a replaced token was renewed or not refused with its reason", err)
 	}
 }
 

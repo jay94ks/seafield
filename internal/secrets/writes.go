@@ -11,6 +11,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/sigverify"
 )
 
 // WriteProfile grants only a designated node's public key the authority to
@@ -308,8 +309,11 @@ func (t Tree) DispatchWrite(c access.Catalog, actor, id string, epoch, expected 
 	if !t.managed(c, actor) {
 		return t, access.ErrDenied
 	}
-	if expected != t.revision || epoch != t.writeEpoch {
+	if expected != t.revision {
 		return t, access.ErrConflict
+	}
+	if epoch != t.writeEpoch {
+		return t, ErrWriteEpoch
 	}
 	w, ok := t.writes[id]
 	if !ok || writeTerminal(w) {
@@ -347,17 +351,16 @@ func (t Tree) validObservation(w WriteRecord, p WriteObservation) bool {
 	} else if p.Reporter != ([32]byte{}) || p.Digest != ([32]byte{}) || len(p.Holders) != 0 {
 		return false
 	}
-	key := w.Writer.Key
-	if w.Writer.Builtin() {
-		key = p.Reporter
-	}
+	// validBuiltinObservation already checked the reporter's signature over
+	// these same bytes, and a builtin observation never has an Observer.
+	key, signed := w.Writer.Key, w.Writer.Builtin()
 	if p.Observer != (WriteProfile{}) {
 		if !validProfile(p.Observer) || p.Observer.Mode == "local-file" || !p.Observer.Enabled || p.Observer.ID != w.Request.Profile || p.Observer.Revision > t.revision || p.Outcome == reconcile.EffectNotApplied || w.Request.Kind == ValueWrite && !p.Observer.Values || w.Request.Kind == VerifierWrite && !p.Observer.Verifiers {
 			return false
 		}
-		key = p.Observer.Key
+		key, signed = p.Observer.Key, false
 	}
-	if p.Cluster != t.cluster || p.Tenant != t.tenant || !sameRequest(p.Request, w.Request) || p.Generation != w.Generation || p.ExpectedObjectRevision != w.ExpectedObjectRevision || p.Writer != w.Writer || p.Operation != w.Journal.LastID || p.Operation == 0 || p.Outcome < reconcile.EffectApplied || p.Outcome > reconcile.EffectUnknown || !ed25519.Verify(ed25519.PublicKey(key[:]), WriteObservationBytes(p), p.Signature) {
+	if p.Cluster != t.cluster || p.Tenant != t.tenant || !sameRequest(p.Request, w.Request) || p.Generation != w.Generation || p.ExpectedObjectRevision != w.ExpectedObjectRevision || p.Writer != w.Writer || p.Operation != w.Journal.LastID || p.Operation == 0 || p.Outcome < reconcile.EffectApplied || p.Outcome > reconcile.EffectUnknown || !signed && !sigverify.Ed25519(ed25519.PublicKey(key[:]), WriteObservationBytes(p), p.Signature) {
 		return false
 	}
 	if p.Outcome != reconcile.EffectApplied {
@@ -412,8 +415,11 @@ func (t Tree) PublishStored(c access.Catalog, actor, id string, epoch, expectedO
 	if !t.managed(c, actor) {
 		return t, access.ErrDenied
 	}
-	if expectedTree != t.revision || epoch != t.writeEpoch {
+	if expectedTree != t.revision {
 		return t, access.ErrConflict
+	}
+	if epoch != t.writeEpoch {
+		return t, ErrWriteEpoch
 	}
 	w, ok := t.writes[id]
 	if !ok || w.Abandoned {
@@ -486,8 +492,11 @@ func (t Tree) AbandonWrite(c access.Catalog, actor, id string, epoch, expected u
 	if !allowed {
 		return t, access.ErrDenied
 	}
-	if expected != t.revision || epoch != t.writeEpoch {
+	if expected != t.revision {
 		return t, access.ErrConflict
+	}
+	if epoch != t.writeEpoch {
+		return t, ErrWriteEpoch
 	}
 	w, ok := t.writes[id]
 	if !ok || w.PublishedRevision != 0 {
@@ -533,8 +542,11 @@ func (t Tree) RotateWrites(c access.Catalog, actor string, expected, epoch uint6
 	if !t.managed(c, actor) {
 		return t, access.ErrDenied
 	}
-	if expected != t.revision || epoch != t.writeEpoch {
+	if expected != t.revision {
 		return t, access.ErrConflict
+	}
+	if epoch != t.writeEpoch {
+		return t, ErrWriteEpoch
 	}
 	if epoch == ^uint64(0) {
 		return t, ErrPolicy

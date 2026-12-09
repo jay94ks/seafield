@@ -137,7 +137,7 @@ func TestRouteNeverDispatchedClaimCannotEraseAnOriginalNativeGrant(t *testing.T)
 	report.NeverDispatched, report.Dispatch = true, services.RouteDispatch{}
 	report.Signature = ed25519.Sign(keys[report.Reporter], RouteRetirementReportBytes(report))
 	beforeApps, beforeResources := f.s.Object(AppsKey), f.s.Object(ResourcesKey)
-	applyRouteRetirement(t, f, report, state.ConditionFailed)
+	applyRouteRetirement(t, f, report, state.NotMet)
 	if f.s.Object(AppsKey) != beforeApps || f.s.Object(ResourcesKey) != beforeResources {
 		t.Fatal("never-dispatched claim partly erased an actual original grant")
 	}
@@ -156,7 +156,7 @@ func TestRouteNeverDispatchedClaimCannotEraseAnOriginalNativeGrant(t *testing.T)
 	_ = json.Unmarshal(change, &parsed)
 	operation := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: "patch-scope-only", RootRevision: f.s.Object(CatalogKey).Revision, Change: parsed}
 	operation.Signature = ed25519.Sign(f.admin, OperationBytes(operation))
-	command, _ := operation.Command()
+	command, _ := operation.SignedCommand()
 	if !f.p.AdmitAppPatch(f.s, command, []string{ResourcesKey}) || f.p.AdmitAppPatch(f.s, command, []string{ResourcesKey, VaultKey}) || f.p.AdmitAppPatch(f.s, command, []string{tenancy.ManagedNetworkSourcePrefix + "bridge/tenant/services/node-a"}) {
 		t.Fatal("catalog revocation patch escaped derived Resources")
 	}

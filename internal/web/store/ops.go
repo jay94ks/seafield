@@ -38,21 +38,27 @@ type OpResult struct {
 	Index      uint64 `json:"index"`
 	Revision   uint64 `json:"revision"`
 	Generation uint64 `json:"generation"`
+	// Reason: why sfcd found a condition not met (ResultNotMet), as it
+	// recorded it; display only.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Op is one original signed UserOperation submitted by a user through the web.
 type Op struct {
-	ID          string    `json:"id"`        // browser-chosen idempotency ID
-	User        string    `json:"user"`      // sfcli user ID
-	Username    string    `json:"username"`  // for display
-	RequestID   string    `json:"requestId"` // UserOperation.RequestID
-	Action      string    `json:"action"`
-	Tenant      string    `json:"tenant,omitempty"`
-	Target      string    `json:"target,omitempty"`
-	Digest      string    `json:"digest"` // hash of the browser request, for idempotency checks
-	Signed      []byte    `json:"signed"` // original signed operation bytes
-	State       string    `json:"state"`
-	ErrorCode   string    `json:"errorCode,omitempty"`
+	ID        string `json:"id"`        // browser-chosen idempotency ID
+	User      string `json:"user"`      // sfcli user ID
+	Username  string `json:"username"`  // for display
+	RequestID string `json:"requestId"` // UserOperation.RequestID
+	Action    string `json:"action"`
+	Tenant    string `json:"tenant,omitempty"`
+	Target    string `json:"target,omitempty"`
+	Digest    string `json:"digest"` // hash of the browser request, for idempotency checks
+	Signed    []byte `json:"signed"` // original signed operation bytes
+	State     string `json:"state"`
+	ErrorCode string `json:"errorCode,omitempty"`
+	// Refusal is sfcd's refusal reason code of a rejected op
+	// (FEATURE_UNAVAILABLE: a member lacks a feature the change uses).
+	Refusal     string    `json:"refusal,omitempty"`
 	Result      *OpResult `json:"result,omitempty"`
 	SubmittedAt time.Time `json:"submittedAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
@@ -80,6 +86,9 @@ type Op struct {
 	Deploy *DeployJob `json:"deploy,omitempty"`
 	// VaultWrite holds a Vault provider write job (parent rows only).
 	VaultWrite *VaultWriteJob `json:"vaultWrite,omitempty"`
+	// SecretPurge is the purge job of an app's secret scope (revoke every
+	// object, then retire them leaves first); its steps are child ops.
+	SecretPurge *SecretPurgeJob `json:"secretPurge,omitempty"`
 	// BuildApproval: a begin-image-build original (Signed, not yet sent)
 	// waiting for protected Group approvals of its build secrets.
 	BuildApproval *BuildApprovalJob `json:"buildApproval,omitempty"`
@@ -122,6 +131,14 @@ type OpReason struct {
 	Incident string `json:"incident,omitempty"`
 }
 
+// SecretPurgeJob names the app scope a purge empties: the realm (tenant),
+// the app and the scope Group ID (a<gen>--<app>) found when it started.
+type SecretPurgeJob struct {
+	Realm string `json:"realm"`
+	App   string `json:"app"`
+	Group string `json:"group"`
+}
+
 // VaultWriteJob is a Secret value or Group password write (plan → prepare →
 // dispatch → private input → observe → publish). It never holds the values
 // or the password: only the public write request, whether the private input
@@ -138,6 +155,9 @@ type VaultWriteJob struct {
 	// that only a recover (no values) is ever sent.
 	Attempted   bool            `json:"attempted,omitempty"`
 	Observation json.RawMessage `json:"observation,omitempty"`
+	// Public is the public half of each key pair generated into the values
+	// that were sent; kept as the Secret's public keys once published.
+	Public map[string]VaultPublicKey `json:"public,omitempty"`
 }
 
 // DeployJob is the upload → up job of one app.yaml, kept so an interrupted
@@ -171,6 +191,18 @@ type DeployJob struct {
 	// local services document and step Parts+1 sends
 	// put-app-local-services with Change.
 	Local *LocalJob `json:"local,omitempty"`
+	// Blocker: begin-app was refused because the app's earlier deployment
+	// (its operation ID and status) has not settled; display only.
+	Blocker *DeployBlocker `json:"blocker,omitempty"`
+	// Rollout: after sfcd took begin-app, the app operation it started
+	// (nil for moves, standalone and local jobs, and jobs from before).
+	Rollout *DeployRollout `json:"rollout,omitempty"`
+}
+
+// DeployBlocker is the earlier deployment that kept a deploy from starting.
+type DeployBlocker struct {
+	Operation string `json:"operation"`
+	Status    string `json:"status"`
 }
 
 // LocalJob: the put-app-local-services payload (control.AppLocalChange,

@@ -21,39 +21,41 @@ import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { agoMs, NEED, sendAndWait } from './ImageBuilds';
 import { serverMeasured } from '../lib/liveTopics';
+import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
 /** BuildKit 기록 종류 → 화면 말 */
 const KIND: Record<string, string> = {
-  regular: '이미지 단계',
-  'exec.cachemount': '캐시 마운트',
-  'source.git.checkout': '소스 받기',
-  'source.local': '올린 파일',
-  internal: '내부',
-  frontend: '내부',
-  other: '기타',
+  regular: tr('이미지 단계'),
+  'exec.cachemount': tr('캐시 마운트'),
+  'source.git.checkout': tr('소스 받기'),
+  'source.local': tr('올린 파일'),
+  internal: tr('내부'),
+  frontend: tr('내부'),
+  other: tr('기타'),
 };
 const KIND_SUM: [string, string[]][] = [
-  ['이미지 단계', ['regular']],
-  ['캐시 마운트', ['exec.cachemount']],
-  ['소스 (받은 Git · 올린 파일)', ['source.git.checkout', 'source.local']],
+  [tr('이미지 단계'), ['regular']],
+  [tr('캐시 마운트'), ['exec.cachemount']],
+  [tr('소스 (받은 Git · 올린 파일)'), ['source.git.checkout', 'source.local']],
 ];
 const IDLE = 7;
 const MAX_PICK = 64;
 // 끝난 행에만 code가 있다(OK, 실패는 FAILED·PERMISSION_REVOKED·TIMEOUT). 기다리는 이유는 sfcd가 알려 주지 않는다
-const FAIL: Record<string, string> = { FAILED: '빌더가 정리에 실패함', PERMISSION_REVOKED: '보낸 사람의 권한이 사라짐', TIMEOUT: '시간 안에 끝나지 않음' };
+const FAIL: Record<string, string> = { FAILED: tr('빌더가 정리에 실패함'), PERMISSION_REVOKED: tr('보낸 사람의 권한이 사라짐'), TIMEOUT: tr('시간 안에 끝나지 않음') };
 export function cleaningState(c: BuildCleaning): [string, Tone, string?] {
-  if (c.state === 'queued') return ['기다림', 'pr', '빌더가 맡기를 기다림'];
-  if (c.state === 'running') return ['정리 중', 'pr'];
-  if (c.state === 'succeeded') return ['끝남', 'ok'];
-  if (c.state === 'failed') return ['실패', 'er', (c.code && FAIL[c.code]) ?? c.code];
-  return ['결과 모름', 'wa', '결과를 아직 모릅니다'];
+  if (c.state === 'queued') return [tr('기다림'), 'pr', tr('빌더가 맡기를 기다림')];
+  if (c.state === 'running') return [tr('정리 중'), 'pr'];
+  if (c.state === 'succeeded') return [tr('끝남'), 'ok'];
+  if (c.state === 'failed') return [tr('실패'), 'er', (c.code && FAIL[c.code]) ?? c.code];
+  return [tr('결과 모름'), 'wa', tr('결과를 아직 모릅니다')];
 }
 /** 마지막 관측이 정리 뒤인지(observedKind, PR #218). 없으면 cleanup 유무로 짐작 */
 const afterPrune = (u: { observedKind?: string; cleanup?: unknown }) => (u.observedKind !== undefined ? u.observedKind === 'cache-prune' : !!u.cleanup);
 const filterText = (c: BuildCleaning) =>
-  c.automatic ? '자동' : c.filter.mode === 'all' ? '전체' : c.filter.mode === 'unused' ? `${c.filter.unusedDays ?? 0}일 넘게 안 쓴 것` : `고른 항목 ${c.filter.ids.length}개`;
+  c.automatic ? tr('자동') : c.filter.mode === 'all' ? tr('전체') : c.filter.mode === 'unused' ? tr('{v}일 넘게 안 쓴 것', { v: c.filter.unusedDays ?? 0 }) : tr('고른 항목 {length}개', { length: c.filter.ids.length });
 const active = (c: BuildCleaning) => c.state === 'queued' || c.state === 'running' || c.state === 'unknown';
-const REPORTED = '빌드 도구가 알려 준 항목 크기의 합입니다. 여러 항목이 함께 쓰는 부분도 각각 더해져 실제 디스크 사용량보다 클 수 있습니다.';
+const REPORTED = tr('빌드 도구가 알려 준 항목 크기의 합입니다. 여러 항목이 함께 쓰는 부분도 각각 더해져 실제 디스크 사용량보다 클 수 있습니다.');
 const short = (id: string) => (id.length > 10 ? `${id.slice(0, 6)}…${id.slice(-2)}` : id);
 
 type Prune = { title: string; text: string; scopes: { s: BuildCacheScope; filter: Record<string, unknown> }[]; typed?: string; action?: string; done: string };
@@ -103,82 +105,80 @@ export function BuildCacheTab() {
   const diskFree = disk ? (disk.free ?? (disk.total !== undefined && disk.used !== undefined ? disk.total - disk.used : undefined)) : undefined;
   const no = canDeploy ? undefined : NEED;
 
-  const scopeLabel = (s: BuildCacheScope) => `${s.node} · ${s.context}`;
+  const scopeLabel = (s: BuildCacheScope) => `${nodeName(s.node)} · ${s.context}`;
   const askUnused = async (s: BuildCacheScope) => {
     try {
       const es = await allEntries(tenant, s);
       const cut = Date.now() - IDLE * 86400_000;
       const old = es.filter((e) => !e.inUse && (e.lastUsedAt ?? 0) < cut);
       setPrune({
-        title: `${IDLE}일 넘게 안 쓴 캐시를 비울까요?`,
-        text: `${scopeLabel(s)}에서 ${IDLE}일 넘게 안 쓴 항목을 지웁니다. 관측 기준 ${old.length}개 · 보고된 크기 ${fmtBytes(old.reduce((n, e) => n + e.bytes, 0))}이고, 실제로 늘어나는 디스크 여유는 다를 수 있습니다. 다음 빌드에서 필요하면 다시 받습니다. 결과 이미지는 같습니다.`,
+        title: tr('{IDLE}일 넘게 안 쓴 캐시를 비울까요?', { IDLE: IDLE }),
+        text: tr('{scopeLabel}에서 {IDLE}일 넘게 안 쓴 항목을 지웁니다. 관측 기준 {length}개 · 보고된 크기 {fmtBytes}이고, 실제로 늘어나는 디스크 여유는 다를 수 있습니다. 다음 빌드에서 필요하면 다시 받습니다. 결과 이미지는 같습니다.', { scopeLabel: scopeLabel(s), IDLE: IDLE, length: old.length, fmtBytes: fmtBytes(old.reduce((n, e) => n + e.bytes, 0)) }),
         scopes: [{ s, filter: { mode: 'unused', unusedDays: IDLE } }],
-        action: '비우기',
-        done: `${scopeLabel(s)}의 ${IDLE}일 넘게 안 쓴 캐시 정리를 맡겼습니다.`,
+        action: tr('비우기'),
+        done: tr('{scopeLabel}의 {IDLE}일 넘게 안 쓴 캐시 정리를 맡겼습니다.', { scopeLabel: scopeLabel(s), IDLE: IDLE }),
       });
     } catch {
-      toast('캐시 항목을 읽지 못했습니다.');
+      toast(tr('캐시 항목을 읽지 못했습니다.'));
     }
   };
   const askAll = () => {
     const waiting = okScopes.map(runningOn).filter(Boolean);
     setPrune({
-      title: `${cur}의 빌드 캐시를 모두 비울까요?`,
-      text: `컨텍스트 ${okScopes.length}곳 · 보고된 크기 ${fmtBytes(nodeRow?.reportedBytes ?? 0)}. 컨텍스트마다 따로 정리하며, ${
-        waiting.length ? `${waiting.map((b) => `${b!.context}는 ${b!.label} 빌드가 끝난 뒤에`).join(', ')} 정리합니다(그동안 '빌드 기다림'). ` : ''
-      }다음 빌드는 처음부터라 느려집니다.`,
+      title: tr('{cur}의 빌드 캐시를 모두 비울까요?', { cur: cur }),
+      text: tr('컨텍스트 {length}곳 · 보고된 크기 {fmtBytes}. 컨텍스트마다 따로 정리하며, {v}다음 빌드는 처음부터라 느려집니다.', { length: okScopes.length, fmtBytes: fmtBytes(nodeRow?.reportedBytes ?? 0), v: waiting.length ? tr('{v} 정리합니다(그동안 \'빌드 기다림\'). ', { v: waiting.map((b) => tr('{context}는 {label} 빌드가 끝난 뒤에', { context: b!.context, label: b!.label })).join(', ') }) : '' }),
       scopes: okScopes.map((s) => ({ s, filter: { mode: 'all' } })),
       typed: cur,
-      action: '전체 비우기',
-      done: `${cur}의 캐시 정리를 맡겼습니다.`,
+      action: tr('전체 비우기'),
+      done: tr('{cur}의 캐시 정리를 맡겼습니다.', { cur: cur }),
     });
   };
   const askScope = (s: BuildCacheScope) =>
     setPrune({
-      title: `${s.context} 캐시를 비울까요?`,
-      text: `${scopeLabel(s)} 캐시를 모두 비웁니다 (보고된 크기 ${fmtBytes(s.usage?.reportedBytes ?? 0)}). 캐시는 컨텍스트마다 따로라 다른 컨텍스트에는 영향이 없습니다.`,
+      title: tr('{context} 캐시를 비울까요?', { context: s.context }),
+      text: tr('{scopeLabel} 캐시를 모두 비웁니다 (보고된 크기 {fmtBytes}). 캐시는 컨텍스트마다 따로라 다른 컨텍스트에는 영향이 없습니다.', { scopeLabel: scopeLabel(s), fmtBytes: fmtBytes(s.usage?.reportedBytes ?? 0) }),
       scopes: [{ s, filter: { mode: 'all' } }],
-      action: '비우기',
-      done: `${s.context} 캐시 정리를 맡겼습니다.`,
+      action: tr('비우기'),
+      done: tr('{context} 캐시 정리를 맡겼습니다.', { context: s.context }),
     });
   const askEntries = (s: BuildCacheScope, es: BuildCacheEntry[]) =>
     setPrune({
-      title: es.length === 1 ? '이 항목을 비울까요?' : `고른 ${es.length}개를 비울까요?`,
-      text: `${scopeLabel(s)}의 항목 ${es.length}개 · 보고된 크기 ${fmtBytes(es.reduce((n, e) => n + e.bytes, 0))}. 관측 뒤에 다시 쓰이기 시작한 항목은 노드가 남깁니다.`,
+      title: es.length === 1 ? tr('이 항목을 비울까요?') : tr('고른 {length}개를 비울까요?', { length: es.length }),
+      text: tr('{scopeLabel}의 항목 {length}개 · 보고된 크기 {fmtBytes}. 관측 뒤에 다시 쓰이기 시작한 항목은 노드가 남깁니다.', { scopeLabel: scopeLabel(s), length: es.length, fmtBytes: fmtBytes(es.reduce((n, e) => n + e.bytes, 0)) }),
       scopes: [{ s, filter: { mode: 'entries', ids: es.map((e) => e.id) } }],
-      action: '비우기',
-      done: `항목 ${es.length}개 정리를 맡겼습니다.`,
+      action: tr('비우기'),
+      done: tr('항목 {length}개 정리를 맡겼습니다.', { length: es.length }),
     });
 
   return (
     <>
-      <HelpBox terms="빌드 캐시 (build cache) · 이미지 단계 (layer) · 캐시 마운트 (cache mount) · 자동 정리 (prune policy)">
-        <b>이 화면은</b> 빌드 노드가 다음 빌드를 빠르게 하려고 남겨 둔 <b>빌드 캐시</b>를 보고 비웁니다. 캐시를 지워도 이미지 결과는 같고, 다음 빌드가 처음부터 다시 받고 실행하느라 느려질 뿐입니다.
-        저장소에 올린 이미지는 지워지지 않습니다.
+      <HelpBox terms={tr('빌드 캐시 (build cache) · 이미지 단계 (layer) · 캐시 마운트 (cache mount) · 자동 정리 (prune policy)')}>
+        <b>{tr('이 화면은')}</b>  {tr('빌드 노드가 다음 빌드를 빠르게 하려고 남겨 둔')} <b>{tr('빌드 캐시')}</b>{tr('를 보고 비웁니다. 캐시를 지워도 이미지 결과는 같고, 다음 빌드가 처음부터 다시 받고 실행하느라 느려질 뿐입니다. 저장소에 올린 이미지는 지워지지 않습니다.')}
       </HelpBox>
-      <Load q={cacheQ} what="빌드 캐시를 불러오지 못했습니다" rows={2}>
+      <Load q={cacheQ} what={tr('빌드 캐시를 불러오지 못했습니다')} rows={2}>
         {(k) =>
           !k.caches.length ? (
             <Card>
-              <Empty title="빌드 캐시가 없습니다">빌드 설정에서 빌드 노드를 정하고 한 번 빌드하면 캐시가 여기 보입니다.</Empty>
+              <Empty title={tr('빌드 캐시가 없습니다')}>{tr('빌드 설정에서 빌드 노드를 정하고 한 번 빌드하면 캐시가 여기 보입니다.')}</Empty>
             </Card>
           ) : (
             <div className="main-side">
               <div className="col" style={{ gap: 14, minWidth: 0 }}>
                 <Card
-                  title="노드·컨텍스트별 캐시"
+                  title={tr('노드·컨텍스트별 캐시')}
                   actions={
                     <>
                       <Menu
-                        label="노드 고르기"
-                        items={nodes.map((n) => ({ label: n.node, hint: n.node === cur ? '고름' : `${n.scopes}곳`, onSelect: () => (setNode(n.node), setSel(undefined)) }))}
-                        button={`노드: ${cur} ▾`}
+                        label={tr('노드 고르기')}
+                        items={nodes.map((n) => ({ label: n.node, hint: n.node === cur ? tr('고름') : tr('{scopes}곳', { scopes: n.scopes }), onSelect: () => (setNode(n.node), setSel(undefined)) }))}
+                        button={tr('노드: {cur} ▾', { cur: cur })}
                       />{' '}
-                      <button type="button" className="btn sm" disabled={!!no || !curScope} title={no ?? (curScope ? undefined : '관측된 캐시가 없습니다')} onClick={() => curScope && void askUnused(curScope)}>
-                        {IDLE}일 넘게 안 쓴 것 비우기…
+                      <button type="button" className="btn sm" disabled={!!no || !curScope} title={no ?? (curScope ? undefined : tr('관측된 캐시가 없습니다'))} onClick={() => curScope && void askUnused(curScope)}>
+                        {tr('{n}일 넘게 안 쓴 것 비우기…', { n: IDLE })}
                       </button>{' '}
                       <button type="button" className="btn sm danger" disabled={!!no || !okScopes.length} title={no} onClick={askAll}>
-                        전체 비우기…
+                        
+                        {tr('전체 비우기…')}
                       </button>
                     </>
                   }
@@ -188,35 +188,38 @@ export function BuildCacheTab() {
                     <span>
                       <b>{fmtBytes(nodeRow?.reportedBytes ?? 0)}</b>{' '}
                       <span title={REPORTED} className="small">
-                        보고된 크기 ⓘ
+                        
+                        {tr('보고된 크기 ⓘ')}
                       </span>{' '}
-                      · 항목 {nodeRow?.entries ?? 0}개 · 정리 목표는 노드·컨텍스트마다 {fmtBytes(k.cacheBytes)}
+                      
+                      {tr('· 항목')} {nodeRow?.entries ?? 0}{tr('개 · 정리 목표는 노드·컨텍스트마다')} {fmtBytes(k.cacheBytes)}
                     </span>
                     <span className="small muted">
-                      보고된 크기는 빌드 도구가 알려 준 캐시 항목 크기의 합입니다. 디스크에서 실제로 차지하는 양이나 비웠을 때 늘어나는 여유 공간과 다를 수 있습니다. 정리 목표는 강제 상한이 아니라, 넘으면
-                      자동 정리가 오래 안 쓴 것부터 지우는 기준입니다. 각 줄은 마지막 관측 때 값입니다.
+                      
+                      {tr('보고된 크기는 빌드 도구가 알려 준 캐시 항목 크기의 합입니다. 디스크에서 실제로 차지하는 양이나 비웠을 때 늘어나는 여유 공간과 다를 수 있습니다. 정리 목표는 강제 상한이 아니라, 넘으면 자동 정리가 오래 안 쓴 것부터 지우는 기준입니다. 각 줄은 마지막 관측 때 값입니다.')}
                     </span>
                     {disk && (
                       <span className="small">
-                        디스크 여유{' '}
+                        
+                        {tr('디스크 여유')}{' '}
                         <b style={{ color: diskFree !== undefined && disk.total ? (diskFree / disk.total < 0.05 ? 'var(--er)' : diskFree / disk.total < 0.15 ? 'var(--wa)' : undefined) : undefined }}>
-                          {cur} · {root} {fmtBytes(diskFree)} 남음
+                          {cur} · {root} {fmtBytes(diskFree)}  {tr('남음')}
                         </b>{' '}
                         / {fmtBytes(disk.total)}
-                        {diskQ.asOf ? ` 관측 ${agoMs(diskQ.asOf.getTime())}` : ''} · 같은 디스크를 쓰는 앱 데이터도 함께 줄어듭니다
+                        {diskQ.asOf ? tr(' 관측 {agoMs}', { agoMs: agoMs(diskQ.asOf.getTime()) }) : ''}  {tr('· 같은 디스크를 쓰는 앱 데이터도 함께 줄어듭니다')}
                       </span>
                     )}
                   </div>
                   <table className="tbl">
                     <thead>
                       <tr>
-                        <th>노드</th>
-                        <th>컨텍스트</th>
-                        <th>보고된 크기</th>
-                        <th>항목</th>
-                        <th>마지막 관측</th>
-                        <th>정리</th>
-                        <th aria-label="동작" />
+                        <th>{tr('노드')}</th>
+                        <th>{tr('컨텍스트')}</th>
+                        <th>{tr('보고된 크기')}</th>
+                        <th>{tr('항목')}</th>
+                        <th>{tr('마지막 관측')}</th>
+                        <th>{tr('정리')}</th>
+                        <th aria-label={tr('동작')} />
                       </tr>
                     </thead>
                     <tbody>
@@ -224,14 +227,14 @@ export function BuildCacheTab() {
                         const u = s.usage;
                         const cl = cleaningOf(s);
                         const rb = runningOn(s);
-                        const ctxName = `${s.context}${s.contextDeleted ? ' (지운 컨텍스트)' : ''}`;
+                        const ctxName = `${s.context}${s.contextDeleted ? tr(' (지운 컨텍스트)') : ''}`;
                         if (!u || !u.available)
                           return (
                             <tr key={s.cache}>
-                              <td className="mono">{s.node}</td>
+                              <td className="mono"><NodeName id={s.node} /></td>
                               <td>{ctxName}</td>
                               <td colSpan={3} className="small muted">
-                                {!u ? '관측 없음 — 아직 성공한 관측이 없음' : '노드 응답 없음 — 합계에 넣지 않음'}
+                                {!u ? tr('관측 없음 — 아직 성공한 관측이 없음') : tr('노드 응답 없음 — 합계에 넣지 않음')}
                               </td>
                               <td className="muted">—</td>
                               <td />
@@ -240,12 +243,12 @@ export function BuildCacheTab() {
                         const [cs, ct, ch] = cl ? cleaningState(cl) : ['', 'un' as Tone];
                         return (
                           <tr key={s.cache} className={`clickable${s.cache === curScope?.cache ? ' selected' : ''}`} onClick={() => setSel(s.cache)}>
-                            <td className="mono">{s.node}</td>
+                            <td className="mono"><NodeName id={s.node} /></td>
                             <td>{ctxName}</td>
                             <td>{fmtBytes(u.reportedBytes)}</td>
                             <td>{u.count}</td>
                             <td className="small">
-                              {afterPrune(u) ? '정리 끝' : s.job ? `${jobLabel(s.job)} 빌드 끝` : '관측'} · {agoMs(u.observedAt)}
+                              {afterPrune(u) ? tr('정리 끝') : s.job ? tr('{jobLabel} 빌드 끝', { jobLabel: jobLabel(s.job) }) : tr('관측')} · {agoMs(u.observedAt)}
                             </td>
                             <td className="small">
                               {cl ? (
@@ -253,7 +256,7 @@ export function BuildCacheTab() {
                                   {cs}
                                 </Badge>
                               ) : rb ? (
-                                `빌드 중 (${rb.label})`
+                                tr('빌드 중 ({label})', { label: rb.label })
                               ) : (
                                 <span className="muted">—</span>
                               )}
@@ -261,7 +264,8 @@ export function BuildCacheTab() {
                             <td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'right' }}>
                               {!cl && (
                                 <button type="button" className="btn sm" disabled={!!no} title={no} onClick={() => askScope(s)}>
-                                  비우기
+                                  
+                                  {tr('비우기')}
                                 </button>
                               )}
                             </td>
@@ -271,8 +275,8 @@ export function BuildCacheTab() {
                     </tbody>
                   </table>
                   <div className="small muted" style={{ padding: '10px 14px' }}>
-                    캐시는 노드와 컨텍스트마다 따로라, 한 컨텍스트를 비워도 다른 컨텍스트 캐시는 그대로입니다. '관측 없음'은 0이 아니라 아직 잰 적이 없다는 뜻이고, 노드가 응답하지 않는 줄은 합계에 넣지
-                    않습니다. 디스크 여유는 빌드 저장 경로가 있는 디스크의 관측값이며, 데이터 저장소 관리 권한이 있을 때만 보입니다. 강제 상한이 없으므로 여유가 15% 아래면 주황, 5% 아래면 빨강으로 알립니다.
+                    
+                    {tr('캐시는 노드와 컨텍스트마다 따로라, 한 컨텍스트를 비워도 다른 컨텍스트 캐시는 그대로입니다. \'관측 없음\'은 0이 아니라 아직 잰 적이 없다는 뜻이고, 노드가 응답하지 않는 줄은 합계에 넣지 않습니다. 디스크 여유는 빌드 저장 경로가 있는 디스크의 관측값이며, 데이터 저장소 관리 권한이 있을 때만 보입니다. 강제 상한이 없으므로 여유가 15% 아래면 주황, 5% 아래면 빨강으로 알립니다.')}
                   </div>
                 </Card>
                 {curScope && (
@@ -280,7 +284,7 @@ export function BuildCacheTab() {
                     key={`${curScope.node}/${curScope.cache}/${curScope.usage?.observedAt}`}
                     tenant={tenant}
                     s={curScope}
-                    observed={`${curScope.usage && afterPrune(curScope.usage) ? '정리 끝에' : curScope.job ? `${jobLabel(curScope.job)} 빌드 끝에` : ''} 관측 · ${agoMs(curScope.usage?.observedAt)}`}
+                    observed={tr('{v} 관측 · {agoMs}', { v: curScope.usage && afterPrune(curScope.usage) ? tr('정리 끝에') : curScope.job ? tr('{jobLabel} 빌드 끝에', { jobLabel: jobLabel(curScope.job) }) : '', agoMs: agoMs(curScope.usage?.observedAt) })}
                     no={no}
                     onPrune={(es) => askEntries(curScope, es)}
                     onBuilds={() => navigate(`/images/builds?context=${encodeURIComponent(curScope.context)}`)}
@@ -288,23 +292,25 @@ export function BuildCacheTab() {
                 )}
               </div>
               <div className="col" style={{ gap: 14 }}>
-                <Card title="자동 정리">
+                <Card title={tr('자동 정리')}>
                   <div className="col small" style={{ gap: 6 }}>
                     <span>
-                      <span className="muted">기준</span> 정리 목표 {fmtBytes(k.cacheBytes)}의 {k.cleanup.highWaterPercent}%를 넘으면 오래 안 쓴 것부터 · {k.cleanup.unusedDays}일 넘게 안 쓴 항목
+                      <span className="muted">{tr('기준')}</span>  {tr('정리 목표 {target}의 {pct}%를 넘으면 오래 안 쓴 것부터 · {days}일 넘게 안 쓴 항목', { target: fmtBytes(k.cacheBytes), pct: k.cleanup.highWaterPercent, days: k.cleanup.unusedDays })}
                     </span>
                     <span>
-                      <span className="muted">언제</span> 빌드가 끝난 뒤, 그리고 빌드가 없는 동안 틈틈이(5분 넘게 쉰 캐시)
+                      <span className="muted">{tr('언제')}</span>  {tr('빌드가 끝난 뒤, 그리고 빌드가 없는 동안 틈틈이(5분 넘게 쉰 캐시)')}
                     </span>
                     <button type="button" className="btn sm" style={{ width: 'fit-content' }} disabled={!!no} title={no} onClick={() => navigate('/images/builds?policy=cache')}>
-                      빌드 설정에서 바꾸기
+                      
+                      {tr('빌드 설정에서 바꾸기')}
                     </button>
                   </div>
                 </Card>
-                <Card title="정리 기록" flush>
+                <Card title={tr('정리 기록')} flush>
                   {!k.cleaning.length ? (
                     <div className="small muted" style={{ padding: '10px 14px' }}>
-                      아직 정리한 적이 없습니다.
+                      
+                      {tr('아직 정리한 적이 없습니다.')}
                     </div>
                   ) : (
                     <table className="tbl">
@@ -320,7 +326,7 @@ export function BuildCacheTab() {
                                 <div className="muted">
                                   {c.automatic ? '' : `${c.user} · `}
                                   {agoMs(c.acceptedAt)}
-                                  {c.state === 'succeeded' && c.reportedBytes ? ` · ${fmtBytes(c.reportedBytes)} 줄어듦` : ''}
+                                  {c.state === 'succeeded' && c.reportedBytes ? tr(' · {fmtBytes} 줄어듦', { fmtBytes: fmtBytes(c.reportedBytes) }) : ''}
                                 </div>
                               </td>
                               <td style={{ textAlign: 'right' }}>
@@ -335,7 +341,8 @@ export function BuildCacheTab() {
                     </table>
                   )}
                   <div className="small muted" style={{ padding: '10px 14px' }}>
-                    줄어든 크기도 보고된 크기 기준입니다. 쓰는 빌드가 있으면 빌드가 끝난 뒤 정리합니다. 정리 중에 시작한 빌드는 정리가 끝날 때까지 '캐시 정리 기다림'으로 대기합니다.
+                    
+                    {tr('줄어든 크기도 보고된 크기 기준입니다. 쓰는 빌드가 있으면 빌드가 끝난 뒤 정리합니다. 정리 중에 시작한 빌드는 정리가 끝날 때까지 \'캐시 정리 기다림\'으로 대기합니다.')}
                   </div>
                 </Card>
               </div>
@@ -371,10 +378,10 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
     });
   const sel = [...picked.values()];
   const menu = (e: BuildCacheEntry): MenuItem[] => [
-    { label: '항목 ID 복사', onSelect: () => void navigator.clipboard?.writeText(e.id).then(() => toast('항목 ID를 복사했습니다.')) },
-    { label: '이 캐시를 쓴 빌드 보기', onSelect: onBuilds },
+    { label: tr('항목 ID 복사'), onSelect: () => void navigator.clipboard?.writeText(e.id).then(() => toast(tr('항목 ID를 복사했습니다.'))) },
+    { label: tr('이 캐시를 쓴 빌드 보기'), onSelect: onBuilds },
     { label: '', sep: true },
-    { label: '이것만 비우기', danger: true, onSelect: () => onPrune([e]), disabledReason: no },
+    { label: tr('이것만 비우기'), danger: true, onSelect: () => onPrune([e]), disabledReason: no },
   ];
   const off = q.data?.offset ?? 0;
   const kindNames = [...new Set((s.usage?.kinds ?? []).map((x) => KIND[x.kind] ?? x.kind))];
@@ -382,7 +389,7 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
     <Card
       title={
         <h2>
-          {s.node} · {s.context} 캐시 항목 <span className="small muted">{observed}</span>
+          <NodeName id={s.node} /> · {s.context}  {tr('캐시 항목')} <span className="small muted">{observed}</span>
         </h2>
       }
       flush
@@ -396,46 +403,48 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
           ))}
         </div>
         <div className="row small" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <Menu label="종류" items={[{ label: '전체', onSelect: () => setKind('') }, ...kindNames.map((x) => ({ label: x, onSelect: () => setKind(x) }))]} button={`종류: ${kind || '전체'} ▾`} />
+          <Menu label={tr('종류')} items={[{ label: tr('전체'), onSelect: () => setKind('') }, ...kindNames.map((x) => ({ label: x, onSelect: () => setKind(x) }))]} button={tr('종류: {v} ▾', { v: kind || tr('전체') })} />
           <Menu
-            label="정렬"
+            label={tr('정렬')}
             items={[
-              { label: '크기', onSelect: () => setSort('bytes') },
-              { label: '마지막 사용', onSelect: () => setSort('lastUsed') },
+              { label: tr('크기'), onSelect: () => setSort('bytes') },
+              { label: tr('마지막 사용'), onSelect: () => setSort('lastUsed') },
             ]}
-            button={`정렬: ${sort === 'bytes' ? '크기' : '마지막 사용'} ▼`}
+            button={tr('정렬: {v} ▼', { v: sort === 'bytes' ? tr('크기') : tr('마지막 사용') })}
           />
         </div>
         {sel.length > 0 && (
           <div className="inset row" style={{ gap: 10, alignItems: 'center' }}>
-            <b>{sel.length}개 고름</b>
-            <span className="small">보고된 크기 합 {fmtBytes(sel.reduce((n, e) => n + e.bytes, 0))}</span>
+            <b>{sel.length}{tr('개 고름')}</b>
+            <span className="small">{tr('보고된 크기 합')} {fmtBytes(sel.reduce((n, e) => n + e.bytes, 0))}</span>
             <span className="grow" />
             <button type="button" className="btn sm danger" disabled={!!no} title={no} onClick={() => onPrune(sel)}>
-              고른 것 비우기…
+              
+              {tr('고른 것 비우기…')}
             </button>
           </div>
         )}
       </div>
-      <Load q={q} what="캐시 항목을 읽지 못했습니다" rows={4}>
+      <Load q={q} what={tr('캐시 항목을 읽지 못했습니다')} rows={4}>
         {(p) =>
           !p.available ? (
             <div className="small muted" style={{ padding: '10px 14px' }}>
-              노드가 응답하지 않아 항목을 볼 수 없습니다{p.lastAttemptCode ? ` (${p.lastAttemptCode})` : ''}.
+              
+              {tr('노드가 응답하지 않아 항목을 볼 수 없습니다')}{p.lastAttemptCode ? ` (${p.lastAttemptCode})` : ''}.
             </div>
           ) : (
             <>
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th aria-label="고르기" />
-                    <th>항목 ID</th>
-                    <th>종류</th>
-                    <th>크기 {sort === 'bytes' ? '▼' : ''}</th>
-                    <th>마지막 사용</th>
-                    <th>쓴 횟수</th>
-                    <th>관측 때</th>
-                    <th aria-label="메뉴" />
+                    <th aria-label={tr('고르기')} />
+                    <th>{tr('항목 ID')}</th>
+                    <th>{tr('종류')}</th>
+                    <th>{tr('크기')} {sort === 'bytes' ? '▼' : ''}</th>
+                    <th>{tr('마지막 사용')}</th>
+                    <th>{tr('쓴 횟수')}</th>
+                    <th>{tr('관측 때')}</th>
+                    <th aria-label={tr('메뉴')} />
                   </tr>
                 </thead>
                 <tbody>
@@ -444,7 +453,7 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
                       <td>
                         <input
                           type="checkbox"
-                          aria-label={`${e.id} 고르기`}
+                          aria-label={tr('{id} 고르기', { id: e.id })}
                           checked={picked.has(e.id)}
                           disabled={!picked.has(e.id) && picked.size >= MAX_PICK}
                           onChange={(x) => toggle(e, x.target.checked)}
@@ -457,9 +466,9 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
                       <td>{fmtBytes(e.bytes)}</td>
                       <td className="small">{agoMs(e.lastUsedAt)}</td>
                       <td>{e.uses}</td>
-                      <td className="small">{[e.inUse && '사용 중', e.shared && '공유'].filter(Boolean).join(' · ')}</td>
+                      <td className="small">{[e.inUse && tr('사용 중'), e.shared && tr('공유')].filter(Boolean).join(' · ')}</td>
                       <td style={{ textAlign: 'right' }}>
-                        <Menu label={`${short(e.id)} 메뉴`} items={menu(e)} />
+                        <Menu label={tr('{short} 메뉴', { short: short(e.id) })} items={menu(e)} />
                       </td>
                     </tr>
                   ))}
@@ -467,12 +476,13 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
               </table>
               <div className="row small" style={{ gap: 8, padding: '10px 14px', alignItems: 'center' }}>
                 <span className="muted">
-                  {p.entries.length ? `${off + 1}–${off + p.entries.length}` : '0'} / {p.count}개 (상위 크기순)
+                  {p.entries.length ? `${off + 1}–${off + p.entries.length}` : '0'} / {p.count}{tr('개 (상위 크기순)')}
                 </span>
                 <span className="grow" />
                 {at > 0 && (
                   <button type="button" className="btn sm" onClick={() => setAt(at - 1)}>
-                    ‹ 앞
+                    
+                    {tr('‹ 앞')}
                   </button>
                 )}
                 {p.next && (
@@ -483,7 +493,8 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
                       setAt(at + 1);
                     }}
                   >
-                    다음 ›
+                    
+                    {tr('다음 ›')}
                   </button>
                 )}
               </div>
@@ -492,8 +503,9 @@ function EntriesCard({ tenant, s, observed, no, onPrune, onBuilds }: { tenant: s
         }
       </Load>
       <div className="small muted" style={{ padding: '0 14px 12px' }}>
-        빌드 도구는 항목 내용(명령 · 주소)을 남기지 않아 종류와 ID로만 보입니다. '관측 때 사용 중'은 마지막 관측 당시 값이라 지금과 다를 수 있고, 비울 때 노드가 다시 확인해 쓰는 중인 항목은 남깁니다. 한 번에{' '}
-        {MAX_PICK}개까지 고를 수 있습니다.
+        
+        {tr('빌드 도구는 항목 내용(명령 · 주소)을 남기지 않아 종류와 ID로만 보입니다. \'관측 때 사용 중\'은 마지막 관측 당시 값이라 지금과 다를 수 있고, 비울 때 노드가 다시 확인해 쓰는 중인 항목은 남깁니다. 한 번에')}{' '}
+        {MAX_PICK}{tr('개까지 고를 수 있습니다.')}
       </div>
     </Card>
   );
@@ -536,15 +548,17 @@ function PruneDialog({ tenant, p, onClose, onDone }: { tenant: string; p: Prune;
       footer={
         finished ? (
           <button type="button" className="btn primary" onClick={onClose}>
-            닫기
+            
+            {tr('닫기')}
           </button>
         ) : (
           <>
             <button type="button" className="btn" onClick={onClose}>
-              취소
+              
+              {tr('취소')}
             </button>
             <button type="button" className="btn danger" disabled={busy || (!!p.typed && typed !== p.typed)} onClick={() => void go()}>
-              {busy ? '보내는 중…' : sent ? '남은 것 다시 보내기' : (p.action ?? '비우기')}
+              {busy ? tr('보내는 중…') : sent ? tr('남은 것 다시 보내기') : (p.action ?? tr('비우기'))}
             </button>
           </>
         )
@@ -554,8 +568,9 @@ function PruneDialog({ tenant, p, onClose, onDone }: { tenant: string; p: Prune;
       {p.typed && (
         <label className="col small" style={{ gap: 4 }}>
           <span>
-            확인하려면 <code>{p.typed}</code>
-            {eulReul(p.typed)} 입력하세요
+            
+            {tr('확인하려면')} <code>{p.typed}</code>
+            {eulReul(p.typed)}  {tr('입력하세요')}
           </span>
           <input value={typed} onChange={(e) => setTyped(e.target.value)} disabled={busy || sent} />
         </label>
@@ -564,13 +579,13 @@ function PruneDialog({ tenant, p, onClose, onDone }: { tenant: string; p: Prune;
         <div className="col small" style={{ gap: 4 }}>
           {p.scopes.map(({ s }, i) => (
             <span key={s.cache} className="row" style={{ gap: 8 }}>
-              {res[i]?.op ? <OpBadge state={res[i].op!.state} /> : <Badge tone="un">대기</Badge>} {s.context}
+              {res[i]?.op ? <OpBadge state={res[i].op!.state} /> : <Badge tone="un">{tr('대기')}</Badge>} {s.context}
             </span>
           ))}
         </div>
       )}
       {res.map((r, i) => (r.error !== undefined ? <MutationError key={i} error={r.error} /> : null))}
-      <span className="small muted">수락은 끝이 아닙니다. 진행은 오른쪽 '정리 기록'에서 봅니다.</span>
+      <span className="small muted">{tr('수락은 끝이 아닙니다. 진행은 오른쪽 \'정리 기록\'에서 봅니다.')}</span>
     </Dialog>
   );
 }

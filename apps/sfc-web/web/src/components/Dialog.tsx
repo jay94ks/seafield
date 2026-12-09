@@ -47,12 +47,15 @@ function DesktopDialog({
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
+  // onClose는 부모가 그릴 때마다 새 함수일 수 있다. 효과가 다시 돌면 첫 칸으로 포커스를 빼앗으므로 열 때 한 번만 돈다
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>('input, select, textarea, button:not(.x)');
     first?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') closeRef.current();
     };
     ref.current?.addEventListener('keydown', onKey);
     const el = ref.current;
@@ -60,7 +63,7 @@ function DesktopDialog({
       el?.removeEventListener('keydown', onKey);
       prev?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={ref} className={`dialog w${width}`} role="dialog" aria-modal="true" aria-labelledby={id}>

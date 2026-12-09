@@ -53,3 +53,41 @@ func TestMoveKeepsRecordUnderOneKey(t *testing.T) {
 		t.Fatal("keys", keys)
 	}
 }
+
+func TestDropRemovesOnlyAnAcceptedRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j.db")
+	j, err := OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = j.Drop("task#old", func(Record) bool { return true }); !errors.Is(err, storage.ErrMissing) {
+		t.Fatal("dropped a missing record", err)
+	}
+	if err = j.Desired("task#old", Desired{Revision: 1, Resource: Resource{Generation: 1, Spec: "a", Present: true}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.Desired("task", Desired{Revision: 2, Resource: Resource{Generation: 2, Spec: "b", Present: true}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.Drop("task#old", func(Record) bool { return false }); !errors.Is(err, ErrMove) {
+		t.Fatal("refused drop went ahead", err)
+	}
+	if err = j.Drop("task#old", nil); !errors.Is(err, ErrMove) {
+		t.Fatal("drop without a check went ahead", err)
+	}
+	if err = j.Drop("task#old", func(r Record) bool { return r.State.Desired.Generation == 1 }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = j.Read("task#old"); !errors.Is(err, storage.ErrMissing) {
+		t.Fatal("dropped record still readable", err)
+	}
+	_ = j.Close()
+	j, err = OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if keys := j.Keys(); len(keys) != 1 || keys[0] != "task" {
+		t.Fatal("drop lost on reopen", keys)
+	}
+}

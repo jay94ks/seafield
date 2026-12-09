@@ -6,6 +6,7 @@ package containerops
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,6 +15,17 @@ import (
 
 var ErrQuery = errors.New("invalid container observation")
 var ErrTarget = errors.New("container target unavailable or ambiguous")
+
+// ErrNoContainer and ErrNotRunning are ErrTarget with the reason, for a
+// session that was allowed to read the tenant: nothing matches the
+// selection (yet), or the matching container has not started (or stopped).
+var (
+	ErrNoContainer = fmt.Errorf("no container matches: %w", ErrTarget)
+	ErrNotRunning  = fmt.Errorf("container is not running: %w", ErrTarget)
+	// ErrNoService is ErrNoContainer where the app's current definition
+	// has no service of the selected name, so waiting will not help.
+	ErrNoService = fmt.Errorf("no such service: %w", ErrNoContainer)
+)
 var ErrLimit = errors.New("container observation output limit")
 
 const MaxOutput = 24 << 10

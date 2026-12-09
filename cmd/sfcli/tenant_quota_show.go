@@ -93,8 +93,8 @@ func tenantQuotaShowCommand(g *globals) *cli.Command {
 				t := cli.Rows{Header: []string{"node", "cpu used/limit", "cpu free", "memory used/limit", "memory free", "networks used/limit", "reservations"}}
 				for _, u := range uses {
 					if u.Limit.Node == "" {
-						// reservations without a limit row (the limit was removed)
-						t.Add(u.Node, cores(u.Used.CPU)+"/-", "-", cli.Size(u.Used.Memory).String()+"/-", "-", fmt.Sprintf("%d/-", u.Networks), u.Reservations)
+						// no limit of its own: the tenant shares the node-wide one
+						t.Add(u.Node, cores(u.Used.CPU)+"/shared", "-", cli.Size(u.Used.Memory).String()+"/shared", "-", fmt.Sprintf("%d/shared", u.Networks), u.Reservations)
 						continue
 					}
 					t.Add(u.Node, cores(u.Used.CPU)+"/"+cores(u.Limit.Capacity.CPU), cores(u.Free.CPU), cli.Size(u.Used.Memory).String()+"/"+cli.Size(u.Limit.Capacity.Memory).String(), cli.Size(u.Free.Memory), fmt.Sprintf("%d/%d", u.Networks, u.Limit.Networks), u.Reservations)

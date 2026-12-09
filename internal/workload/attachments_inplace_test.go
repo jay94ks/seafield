@@ -125,6 +125,9 @@ func TestManagerAttachesAndDetachesAnExtraNetworkInPlace(t *testing.T) {
 	if closed, err := m.AttachmentClosed(ctx, "task", 1, extra); err != nil || closed {
 		t.Fatal("attached network reported closed", closed, err)
 	}
+	if gone, err := m.AddressDetached(ctx, "task", 1, extra.IPv4); err != nil || gone {
+		t.Fatal("attached address reported detached", gone, err)
+	}
 	// The record stays valid across a restart of the node.
 	_ = m.Close()
 	if m, err = OpenManager(db, f.engine, b); err != nil {
@@ -142,6 +145,22 @@ func TestManagerAttachesAndDetachesAnExtraNetworkInPlace(t *testing.T) {
 	if closed, err := m.AttachmentClosed(ctx, "task", 1, extra); err != nil || !closed {
 		t.Fatal("detached network not reported closed", closed, err)
 	}
+	if gone, err := m.AddressDetached(ctx, "task", 1, extra.IPv4); err != nil || !gone {
+		t.Fatal("detached address not reported off the container", gone, err)
+	}
+	if gone, _ := m.AddressDetached(ctx, "task", 2, extra.IPv4); gone {
+		t.Fatal("address detach reported for another generation")
+	}
+	if gone, _ := m.AddressDetached(ctx, "task", 1, base.IPv4); gone {
+		t.Fatal("the kept primary address reported detached")
+	}
+	// An engine endpoint still holding the address keeps it, whatever the
+	// recorded target says.
+	f.native.NetworkSettings.Networks["stray"] = &dockernet.EndpointSettings{NetworkID: "stray", IPAddress: extra.IPv4}
+	if gone, _ := m.AddressDetached(ctx, "task", 1, extra.IPv4); gone {
+		t.Fatal("address on a live engine endpoint reported detached")
+	}
+	delete(f.native.NetworkSettings.Networks, "stray")
 	if closed, _ := m.AttachmentClosed(ctx, "task", 2, extra); closed {
 		t.Fatal("closure reported for another generation")
 	}
@@ -157,4 +176,105 @@ func TestManagerAttachesAndDetachesAnExtraNetworkInPlace(t *testing.T) {
 		t.Fatal("original container lost", status, err)
 	}
 	_ = client.ContainerInspectOptions{}
+}
+
+// Z2: resource limits, the stop grace period and readiness change in place;
+// the native identity stays the one the container was created with.
+func TestInPlaceSettingsKeepTheCreatedIdentity(t *testing.T) {
+	f := makeStartFixture(t)
+	raw := func(s ContainerSpec) reconcile.Resource {
+		b, _ := json.Marshal(s)
+		return reconcile.Resource{Present: true, Generation: 1, Spec: string(b)}
+	}
+	original := raw(f.spec)
+	changed := f.spec.WithSettings(CreatedSettings{Memory: f.spec.Memory * 2, NanoCPU: f.spec.NanoCPU * 2, Stop: f.spec.Stop, Readiness: f.spec.Readiness})
+	if changed.Created == nil || changed.Created.Memory != f.spec.Memory {
+		t.Fatal("created settings not kept", changed.Created)
+	}
+	updated := raw(changed)
+	if !inPlaceSettings(original, updated) {
+		t.Fatal("settings change not in place")
+	}
+	if TaskIdentityResource(updated) != TaskIdentityResource(original) {
+		t.Fatal("settings change moved the native identity")
+	}
+	again := raw(changed.WithSettings(CreatedSettings{Memory: f.spec.Memory * 3, NanoCPU: f.spec.NanoCPU, Stop: f.spec.Stop, Readiness: f.spec.Readiness}))
+	if !inPlaceSettings(updated, again) || TaskIdentityResource(again) != TaskIdentityResource(original) {
+		t.Fatal("a second change lost what the container was created with")
+	}
+	back := changed.WithSettings(CreatedSettings{Memory: f.spec.Memory, NanoCPU: f.spec.NanoCPU, Stop: f.spec.Stop, Readiness: f.spec.Readiness})
+	if back.Created != nil || raw(back) != original {
+		t.Fatal("returning to the created settings kept a record")
+	}
+	other := changed
+	other.Image = "other"
+	if inPlaceSettings(original, raw(other)) {
+		t.Fatal("image change treated as in place")
+	}
+	next := updated
+	next.Generation = 2
+	if inPlaceSettings(original, next) {
+		t.Fatal("another generation treated as in place")
+	}
+}
+
+// Z2 through the real Manager and journal: raising the limits updates the
+// same container, and returning to the created values (a rollback) updates
+// it back, still the same container.
+func TestManagerChangesAndRestoresResourceLimitsInPlace(t *testing.T) {
+	f := makeStartFixture(t)
+	f.onStart = func() error {
+		f.native.State = &container.State{Running: true, Status: container.StateRunning, StartedAt: "2026-11-28T07:00:00Z", Pid: 77}
+		return nil
+	}
+	var updates []container.Resources
+	f.onUpdate = func(body []byte) error {
+		var r container.Resources
+		if err := json.Unmarshal(body, &r); err != nil {
+			return err
+		}
+		updates = append(updates, r)
+		f.native.HostConfig.Memory, f.native.HostConfig.NanoCPUs = r.Memory, r.NanoCPUs
+		return nil
+	}
+	m, err := OpenManager(filepath.Join(t.TempDir(), "workload.db"), f.engine, &f.bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+	ctx := context.Background()
+	base := f.spec
+	if err = m.Desired("task", 1, 1, &base, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Step(ctx, "task"); err != nil {
+		t.Fatal("original start", err)
+	}
+	raised := base.WithSettings(CreatedSettings{Memory: base.Memory * 2, NanoCPU: base.NanoCPU * 2, Stop: base.Stop, Readiness: base.Readiness})
+	if err = m.Desired("task", 2, 1, &raised, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Step(ctx, "task"); err != nil {
+		t.Fatal("in-place raise", err)
+	}
+	if len(updates) != 1 || updates[0].Memory != base.Memory*2 || updates[0].NanoCPUs != base.NanoCPU*2 || f.starts != 1 || f.removes != 0 {
+		t.Fatal("raise did not update the same container", updates, f.starts, f.removes)
+	}
+	restored := raised.WithSettings(CreatedSettings{Memory: base.Memory, NanoCPU: base.NanoCPU, Stop: base.Stop, Readiness: base.Readiness})
+	if restored.Created != nil {
+		t.Fatal("restored spec kept a created record")
+	}
+	if err = m.Desired("task", 3, 1, &restored, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Step(ctx, "task"); err != nil {
+		t.Fatal("in-place restore", err)
+	}
+	r, _ := m.View("task")
+	if len(updates) != 2 || updates[1].Memory != base.Memory || updates[1].NanoCPUs != base.NanoCPU || f.native.HostConfig.Memory != base.Memory || f.starts != 1 || f.removes != 0 || r.State.Applied.Spec != r.State.Desired.Spec {
+		t.Fatal("rollback to the created limits did not update the same container", updates, f.starts, f.removes)
+	}
+	if err = m.Step(ctx, "task"); err != nil {
+		t.Fatal("maintenance after restore", err)
+	}
 }

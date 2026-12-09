@@ -32,6 +32,8 @@ import (
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/api/types/events"
+
+	"github.com/jay94ks/seafield/pkg/sfcp/enginemux"
 )
 
 // APIVersion is the Engine API version the fake reports.
@@ -59,6 +61,11 @@ type Engine struct {
 	feed     []events.Message
 	feedWake chan struct{}
 	stopSFCD []context.CancelFunc
+	// sfcd is the live session to sfcd's engine socket (nil: none), for
+	// the requests sfed sends sfcd: purpose 35, 36 and 37 (ask.go).
+	sfcd *enginemux.Session
+	// feedGone: records with seq <= feedGone are trimmed (DropEvents).
+	feedGone uint64
 	// host makes kernel bridges and container namespaces, as Docker does
 	// (needs root; see host_linux.go and UseHost). Close removes what is
 	// left. hostNetNS is the node's network namespace for the bridges.
@@ -66,6 +73,10 @@ type Engine struct {
 	hostNetNS string
 	// debug is the engine's own log level and log ring (purpose 40).
 	debug debugState
+	// NoBuildKit is daemon.json "features": {"buildkit": false}: the node
+	// builds nothing and /build, /build/prune, /session and /grpc are not
+	// served (patch 0008).
+	NoBuildKit bool
 	// NCPU and MemTotal are what /info reports.
 	NCPU     int
 	MemTotal int64
@@ -389,3 +400,31 @@ func digestOf(b []byte) string {
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// Building (patch 0008): only BuildKit (version=2) builds, and only when the
+// node has building on. The fake runs no BuildKit, so a build it would serve
+// is recorded as unknown.
+func init() {
+	off := func(e *Engine, w http.ResponseWriter) bool {
+		if e.NoBuildKit {
+			writeError(w, http.StatusNotFound, "page not found")
+		}
+		return e.NoBuildKit
+	}
+	handle("POST", "/build", func(e *Engine, w http.ResponseWriter, r *http.Request, _ []string) {
+		switch {
+		case off(e, w):
+		case r.URL.Query().Get("version") != "2":
+			writeError(w, http.StatusInternalServerError, "seafield builds only with BuildKit (version=2); the classic builder is removed")
+		default:
+			e.notImplemented(w, "POST /build (BuildKit)")
+		}
+	})
+	for _, p := range []string{"/build/prune", "/session", "/grpc"} {
+		handle("POST", p, func(e *Engine, w http.ResponseWriter, r *http.Request, _ []string) {
+			if !off(e, w) {
+				e.notImplemented(w, "POST "+p)
+			}
+		})
+	}
+}

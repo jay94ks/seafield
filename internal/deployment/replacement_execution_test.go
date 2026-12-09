@@ -50,6 +50,13 @@ func redeployedFixture(t *testing.T, configure, change func(*Compose), rolling f
 // planning context of both deploys.
 func redeployedFixtureIn(t *testing.T, setup func(*fixture, *Compose, *PlanningContext), change func(*Compose), rolling func(*PlanningContext)) *inventoryFixture {
 	t.Helper()
+	return redeployedFixtureBegin(t, setup, change, rolling, false)
+}
+
+// redeployedFixtureBegin is redeployedFixtureIn whose second deploy is an
+// explicit app deploy (BeginDeploy) when deploy is set.
+func redeployedFixtureBegin(t *testing.T, setup func(*fixture, *Compose, *PlanningContext), change func(*Compose), rolling func(*PlanningContext), deploy bool) *inventoryFixture {
+	t.Helper()
 	f, input, ctx := replicaFixture(t)
 	setup(f, &input, &ctx)
 	original, err := CompileApp(input, f.c, ctx)
@@ -120,7 +127,11 @@ func redeployedFixtureIn(t *testing.T, setup func(*fixture, *Compose, *PlanningC
 	if err != nil {
 		t.Fatal(err)
 	}
-	x.keep(x.a.Begin(x.a.Revision(), f.c, ctx, target, "rolling", "submitter", 1, false))
+	begin := x.a.Begin
+	if deploy {
+		begin = x.a.BeginDeploy
+	}
+	x.keep(begin(x.a.Revision(), f.c, ctx, target, "rolling", "submitter", 1, false))
 	x.b = target
 	x.e, _ = x.a.Execution()
 	return x

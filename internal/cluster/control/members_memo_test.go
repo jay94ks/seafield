@@ -58,6 +58,32 @@ func TestMembersMemoReturnsOwnedCopiesPerPolicy(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(d, second) {
 		t.Fatal("memo read differs or shares the caller's copy", err)
 	}
+	// Deeper changes do not reach the remembered directory either.
+	second.Entries[0].Keys = append(second.Entries[0].Keys, second.Entries[0].Keys...)
+	second.Entries = append(second.Entries[:1], second.Entries...)
+	if third, err := p.Members(s); err != nil || !reflect.DeepEqual(d, third) {
+		t.Fatal("a caller's nested change reached the memo", err)
+	}
+	// A changed members object is decoded again, not served from the memo.
+	changed, err := d.Invite(peer("node-c", 2), "join-c", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, _ := state.New("admin")
+	writes, code = p.memberCheckpoint(empty, changed)
+	if code != state.Applied {
+		t.Fatal(code)
+	}
+	s2, result, err := state.ApplyReduced(empty, 1, c, p.Validate, func(state.State, state.Command) (map[string][]byte, state.Code) { return writes, state.Applied })
+	if err != nil || result.Code != state.Applied {
+		t.Fatal(result, err)
+	}
+	if got, err := p.Members(s2); err != nil || !reflect.DeepEqual(changed, got) {
+		t.Fatal("changed members served from the memo", err)
+	}
+	if got, err := p.Members(s); err != nil || !reflect.DeepEqual(d, got) {
+		t.Fatal("older view read the newer members", err)
+	}
 	other := p
 	other.Cluster = [32]byte{83}
 	if _, err = other.Members(s); err == nil {

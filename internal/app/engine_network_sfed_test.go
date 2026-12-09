@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -33,11 +33,19 @@ import (
 // with useNetwork once its engine client is open.
 func startSfed(t *testing.T, binary, owner string) (useNetwork func(*network.Manager)) {
 	t.Helper()
+	useNetwork, _ = startSfedMesh(t, binary, owner)
+	return useNetwork
+}
+
+// startSfedMesh is startSfed that also returns sfcd's transport, whose
+// engine session reaches the purposes sfed serves.
+func startSfedMesh(t *testing.T, binary, owner string) (useNetwork func(*network.Manager), mesh *sfcp.Transport) {
+	t.Helper()
 	self, err := identity.Ephemeral()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mesh, err := sfcp.NewTransport(self, [32]byte{1}, func(sfcp.Identity) (sfcp.Peer, bool) { return sfcp.Peer{}, false })
+	mesh, err = sfcp.NewTransport(self, [32]byte{1}, func(sfcp.Identity) (sfcp.Peer, bool) { return sfcp.Peer{}, false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +59,7 @@ func startSfed(t *testing.T, binary, owner string) (useNetwork func(*network.Man
 	if err != nil || mesh.AllowEnginePeer(binary) != nil {
 		t.Fatal("engine peer", err)
 	}
-	table, err := engineops.NewTable(r.engineNetworkOps()...)
+	table, err := engine.NewOpsTable(r.engineNetworkOps()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +126,7 @@ func startSfed(t *testing.T, binary, owner string) (useNetwork func(*network.Man
 	return func(n *network.Manager) {
 		r.network = n
 		n.UseEngineHooks(r.engineNetwork)
-	}
+	}, mesh
 }
 
 func answers(ctx context.Context, address netip.Addr, within time.Duration) bool {

@@ -21,6 +21,7 @@ const (
 	NotifyOpFailed         = "op-failed"
 	NotifyOpUnknown        = "op-unknown" // the user must settle it with result/resume
 	NotifyDeployDone       = "deploy-done"
+	NotifyDeployFailed     = "deploy-failed"       // sfcd took it, the app operation then failed
 	NotifyMoveStarted      = "volume-move-started" // accepted and approved; the nodes copy now
 	NotifyCertificate      = "certificate"         // issue/renewal failures, expiry warnings
 	NotifyIncidentApproval = "incident-approval"   // an incident action waits for approval
@@ -31,12 +32,21 @@ const (
 	NotifyProviderToken    = "provider-token"      // a provider account's token expires soon
 )
 
-var notifyKinds = []string{NotifyOpFailed, NotifyOpUnknown, NotifyDeployDone, NotifyMoveStarted, NotifyCertificate, NotifyWebBackup, NotifyIncidentApproval, NotifyWebhookOff, NotifyMCPToolsChanged, NotifyVPSDNS, NotifyVPSSubscription, NotifyProviderToken}
+var notifyKinds = []string{NotifyOpFailed, NotifyOpUnknown, NotifyDeployDone, NotifyMoveStarted, NotifyCertificate, NotifyWebBackup, NotifyIncidentApproval, NotifyWebhookOff, NotifyMCPToolsChanged, NotifyVPSDNS, NotifyVPSSubscription, NotifyProviderToken, NotifyOpsAlert}
 
 // notice is a notification's text as codes (texts.go): title, then the
 // body sentences in order.
 func notice(title string, args map[string]string, body ...string) *store.NoticeText {
 	return &store.NoticeText{Title: title, Body: body, Args: args}
+}
+
+// opFailedBody: the reason's own sentence when the web has one, else the
+// code as is (none without a code).
+func opFailedBody(code string) []string {
+	if _, ok := texts["op-reason."+code]; ok {
+		return []string{"op-reason." + code}
+	}
+	return bodyIf(code != "", "op-failed.code")
 }
 
 // bodyIf is code when ok, else no sentence.
@@ -103,10 +113,12 @@ func (s *Server) saveOp(o *store.Op) error {
 	switch {
 	case o.State == store.OpFailed || (o.State == store.OpRejected && (o.Action == "deploy" || o.Action == "volume-move")):
 		s.notify(&store.Notification{User: o.User, Kind: NotifyOpFailed, Severity: "error", Tenant: o.Tenant,
-			Text: notice("op-failed", map[string]string{"what": what, "code": o.ErrorCode}, bodyIf(o.ErrorCode != "", "op-failed.code")...), Link: link})
+			Text: notice("op-failed", map[string]string{"what": what, "code": o.ErrorCode}, opFailedBody(o.ErrorCode)...), Link: link})
 	case o.State == store.OpUnknown:
 		s.notify(&store.Notification{User: o.User, Kind: NotifyOpUnknown, Severity: "warning", Tenant: o.Tenant, Action: true,
 			Text: notice("op-unknown", map[string]string{"what": what}, "op-unknown.body"), Link: link})
+	case o.State == store.OpApplied && o.Action == "deploy" && o.Deploy != nil && o.Deploy.Rollout != nil:
+		// told when the app operation settles (rolloutPoll)
 	case o.State == store.OpApplied && o.Action == "deploy":
 		s.notify(&store.Notification{User: o.User, Kind: NotifyDeployDone, Tenant: o.Tenant,
 			Text: notice("deploy-done", map[string]string{"target": o.Target}), Link: link})
@@ -143,7 +155,7 @@ func (s *Server) handleNotifications(w http.ResponseWriter, r *http.Request, ws 
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "unread": unread})
 }
 
-// POST /notifications/{id}/read and POST /notifications/read-all
+// POST /notifications/{id}/read and POST /notifications/read-all.
 func (s *Server) handleNotificationRead(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	err := s.opt.Store.MarkNotificationsRead(ws.user.ID, r.PathValue("id"), s.now())
 	if errors.Is(err, store.ErrNotFound) {
@@ -163,6 +175,29 @@ func (s *Server) handleNotificationReadAll(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// DELETE /notifications/{id} (read or not) and POST /notifications/delete-read
+func (s *Server) handleNotificationDelete(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	_, err := s.opt.Store.DeleteNotifications(ws.user.ID, r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "missing", "no such notification")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleNotificationDeleteRead(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	n, err := s.opt.Store.DeleteNotifications(ws.user.ID, "")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": n})
 }
 
 // GET/PUT /notify-prefs

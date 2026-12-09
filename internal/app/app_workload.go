@@ -20,6 +20,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -28,6 +29,7 @@ import (
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
+	"github.com/moby/moby/api/types/container"
 )
 
 func (r *Runtime) appTaskAuthority(ctx context.Context, key string, op reconcile.Operation) error {
@@ -184,6 +186,7 @@ func (r *Runtime) freshAppTaskObservation(stage deployment.StageRecord, status w
 	if len(checks) == 1 {
 		gate = checks[0]
 	}
+	status = keepSignedExit(stage, status)
 	if !r.freshAppEvidence(stage, status.NativeID, status.Running || status.Exit != nil, status.Ready) {
 		return false
 	}
@@ -197,12 +200,13 @@ func (r *Runtime) freshAppTaskObservation(stage deployment.StageRecord, status w
 		return false
 	}
 	previous := stage.Observation.Exit
-	if (stage.Observation.TaskFact == nil) != (status.TaskFact == nil) {
+	fact := r.reportedTaskFact(status.TaskFact)
+	if (stage.Observation.TaskFact == nil) != (fact == nil) {
 		return false
 	}
-	if status.TaskFact != nil {
+	if fact != nil {
 		left, _ := json.Marshal(stage.Observation.TaskFact)
-		right, _ := json.Marshal(status.TaskFact)
+		right, _ := json.Marshal(fact)
 		if !bytes.Equal(left, right) {
 			return false
 		}
@@ -213,10 +217,40 @@ func (r *Runtime) freshAppTaskObservation(stage deployment.StageRecord, status w
 	return previous == nil && status.Exit == nil || previous != nil && status.Exit != nil && *previous == *status.Exit
 }
 
+// keepSignedExit keeps the signed exit of the same run (same StartedAt and
+// FinishedAt) when the Engine now says 128: it rewrites the ExitCode to 128
+// when a later Start of the same container fails (an exit 0, and in the lab
+// an exit 255 left by a failed shim recovery), and that rewrite must not
+// replace the code reported before it. The reducer refuses a changed exit of
+// the same run, so without this the owner's observation is refused forever.
+// Any other change stays visible.
+func keepSignedExit(stage deployment.StageRecord, status workload.ContainerStatus) workload.ContainerStatus {
+	if stage.Observation == nil {
+		return status
+	}
+	previous := stage.Observation.Exit
+	if previous == nil || status.Exit == nil || previous.StartedAt != status.Exit.StartedAt || previous.FinishedAt != status.Exit.FinishedAt || status.Exit.Code != 128 {
+		return status
+	}
+	exit := *previous
+	status.Exit = &exit
+	return status
+}
+
+// reportedTaskFact is a copy of fact as this server reports it.
+func (r *Runtime) reportedTaskFact(fact *containerops.TaskFact) *containerops.TaskFact {
+	if fact == nil {
+		return nil
+	}
+	out := fact.Clone()
+	return &out
+}
+
 func (r *Runtime) appTaskObservation(app control.AppView, stage deployment.StageRecord, status workload.ContainerStatus, checks ...*deployment.AppCheckResult) (deployment.Observation, error) {
 	if len(checks) > 1 {
 		return deployment.Observation{}, deployment.ErrInputs
 	}
+	status = keepSignedExit(stage, status)
 	if status.Exit != nil && (status.Running || status.Ready || !status.Exit.Valid() || uint64(status.Exit.FinishedAt/1_000_000_000) > uint64(time.Now().Unix())) || status.Ready && !status.Running {
 		return deployment.Observation{}, deployment.ErrInputs
 	}
@@ -224,8 +258,8 @@ func (r *Runtime) appTaskObservation(app control.AppView, stage deployment.Stage
 	if err != nil {
 		return o, err
 	}
-	if status.TaskFact != nil {
-		fact := status.TaskFact.Clone()
+	if reported := r.reportedTaskFact(status.TaskFact); reported != nil {
+		fact := *reported
 		if fact.LastCheck != nil && fact.LastCheck.At > o.At {
 			fact.LastCheck = nil
 		}
@@ -277,6 +311,16 @@ func appTaskRecipeState(record reconcile.Record, source deployment.ObjectRef) (r
 		return false, deployment.ErrInputs
 	}
 	return false, nil
+}
+
+// surgeOriginalRecord reports whether record under a surge target's Task
+// key is still its running original, not yet parked.
+func surgeOriginalRecord(stage deployment.StageRecord, record reconcile.Record) bool {
+	if stage.Command == nil || !stage.Command.Renew || stage.Previous == nil || stage.Previous.Removed {
+		return false
+	}
+	s := record.State
+	return s.Pending == nil && !s.Stopped && s.Applied.Present && s.Applied.Generation == stage.Previous.Result.Generation && s.Desired.Resource == s.Applied
 }
 
 type appWorkload struct {
@@ -354,10 +398,24 @@ func (r *Runtime) reconcileAppWorkloads(ctx context.Context, v cluster.View, app
 	}
 	works := appWorkloads(apps, r.Identity.Public)
 	r.forgetStaleAppInputs(works)
+	if len(r.appPendingSince) != 0 {
+		owned := make(map[string]bool, len(works))
+		for _, w := range works {
+			owned[w.app.Tenant+"/"+w.app.App+"/"+w.step.Key] = true
+		}
+		for key := range r.appPendingSince {
+			if !owned[key] {
+				delete(r.appPendingSince, key)
+			}
+		}
+	}
 	r.retainSecretSockets(secretSocketTasks(apps, r.Identity.Public))
 	var failures []error
 	for _, work := range works {
 		progressed, err := r.reconcileAppWorkload(ctx, v, apps, work)
+		if r.appPendingQuiet(work, err) {
+			continue
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return false, err
@@ -372,6 +430,34 @@ func (r *Runtime) reconcileAppWorkloads(ctx context.Context, v cluster.View, app
 		}
 	}
 	return false, errors.Join(failures...)
+}
+
+// appPendingGrace is how long a step may answer "an operation must be
+// settled first" before it counts as a failure. Right after a deploy or a
+// restart the previous operation is still settling; that is a reason to
+// look again, not a problem to report (lab 2026-11-29: one warning per
+// redeploy). A step still pending after this is stuck and is reported.
+const appPendingGrace = time.Minute
+
+// appPendingQuiet reports whether err is a fresh ErrPending of this step,
+// to be retried quietly. Any other outcome clears the step's pending clock.
+// The caller holds imageUseMu.
+func (r *Runtime) appPendingQuiet(work appWorkload, err error) bool {
+	key := work.app.Tenant + "/" + work.app.App + "/" + work.step.Key
+	if err == nil || !errors.Is(err, reconcile.ErrPending) {
+		delete(r.appPendingSince, key)
+		return false
+	}
+	now := time.Now()
+	since, ok := r.appPendingSince[key]
+	if !ok {
+		if r.appPendingSince == nil {
+			r.appPendingSince = map[string]time.Time{}
+		}
+		r.appPendingSince[key] = now
+		since = now
+	}
+	return now.Sub(since) < appPendingGrace
 }
 
 // reconcileAppWorkload advances one owned step. It reports true after it
@@ -594,9 +680,18 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 		}
 		var spec workload.ContainerSpec
 		capacity := record.Capacity
-		reuse, err := appTaskRecipeState(record, source)
-		if err != nil {
-			return false, err
+		// A surge target's running original still holds the Task key until
+		// it is parked just before the new generation is desired. That
+		// record is the original's, not a recipe of this generation: the
+		// new one is prepared fresh (lab 2026-12-01: judging it against the
+		// original refused the edit, which stayed "verifying"). Parking
+		// stays after preparation so a refused new generation leaves the
+		// original where it was.
+		reuse := false
+		if !surgeOriginalRecord(stage, record) {
+			if reuse, err = appTaskRecipeState(record, source); err != nil {
+				return false, err
+			}
 		}
 		// Prepare exact source inputs outside the native actor's authority
 		// callback/lock. Cached reads remain content checked; no runner Ready
@@ -616,6 +711,24 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 				// A same-generation update that attaches networks: the
 				// driver connects them to the same container in place.
 				attached, ok := e.TaskRecipeAttached(taskID, material, spec)
+				if !ok {
+					// Or one whose resource limits, stop values, readiness,
+					// healthcheck or log rotation changed (Z2, Z7): the
+					// driver updates the same container.
+					// A declared healthcheck merges over the running
+					// image's own, read from the engine's local copy.
+					var imageHealth *container.HealthConfig
+					if spec.Process != nil {
+						image, err := r.docker.Image(ctx, spec.Process.ImageID, false)
+						if err != nil {
+							return false, err
+						}
+						if image.Config != nil {
+							imageHealth = image.Config.Healthcheck
+						}
+					}
+					attached, ok = e.TaskRecipeSettings(taskID, material, spec, imageHealth)
+				}
 				if !ok {
 					return false, deployment.ErrInputs
 				}

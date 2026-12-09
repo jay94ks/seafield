@@ -35,9 +35,9 @@ func (r *Runtime) routeCleanupWork(ctx context.Context, reference [32]byte) (clu
 	return view, projection, work, nil
 }
 
-// Caller holds routeMu and has already stored/published Closing. A reader's
+// Caller holds routes.mu and has already stored/published Closing. A reader's
 // new-flow callback never holds the final packet IO lock while doing control
-// IO, so this barrier does not wait for another routeMu holder.
+// IO, so this barrier does not wait for another routes.mu holder.
 func (r *Runtime) closeLocalRouteFlow(ctx context.Context, ref services.ReferenceConsumer, record routeOwnerRecord, core services.RouteRuntime, flow services.RouteFlow) (services.RouteFlowClose, error) {
 	proof, err := core.FlowCloseFacts(flow)
 	if err != nil {
@@ -64,7 +64,7 @@ func (r *Runtime) closeLocalRouteFlow(ctx context.Context, ref services.Referenc
 	return proof, nil
 }
 
-// Caller holds routeMu. A real DB readback precedes every publication, even
+// Caller holds routes.mu. A real DB readback precedes every publication, even
 // when a candidate had identical bytes and saveRouteCore needed no new write.
 func (r *Runtime) storedClosingRouteClaim(ref services.ReferenceConsumer, flow services.RouteFlow) (services.RouteFlowReceipt, error) {
 	if r.Identity == nil || r.Identity.Public != ref.Local.Owner {
@@ -109,8 +109,8 @@ func (r *Runtime) storedPeerRouteFlowClose(ref services.ReferenceConsumer, a ser
 }
 
 func (r *Runtime) closePeerRouteFlow(ctx context.Context, caller [32]byte, request routeFlowRequest) (json.RawMessage, error) {
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
 	view, projection, work, err := r.routeCleanupWork(ctx, request.Reference)
 	if err != nil {
 		return nil, err
@@ -176,12 +176,12 @@ type routeFlowCloseTask struct {
 }
 
 // Build tasks from the actual checkpoint, not volatile packet/census state.
-// Only the owner loop calls this collector; peer IO is outside routeMu.
+// Only the owner loop calls this collector; peer IO is outside routes.mu.
 func (r *Runtime) collectActiveRouteFlows(ctx context.Context, view cluster.View, projection control.ResourceProjection) error {
 	if projection.NetworkAuthority == nil {
 		return nil
 	}
-	r.routeMu.Lock()
+	r.routes.mu.Lock()
 	var tasks []routeFlowCloseTask
 	for _, ref := range projection.NetworkAuthority.RouteReferences() {
 		if ref.Local.Owner != r.Identity.Public || ref.Route.Side != ref.Route.Policy.Source.Tenant || ref.Native == nil || ref.Closed != nil {
@@ -193,7 +193,7 @@ func (r *Runtime) collectActiveRouteFlows(ctx context.Context, view cluster.View
 		}
 		record, found, err := r.loadRouteOwner(ref)
 		if err != nil {
-			r.routeMu.Unlock()
+			r.routes.mu.Unlock()
 			return err
 		}
 		if !found || !record.NativeStarted || record.BridgeReturned || record.Retirement != nil {
@@ -201,7 +201,7 @@ func (r *Runtime) collectActiveRouteFlows(ctx context.Context, view cluster.View
 		}
 		core, err := services.DecodeRouteRuntime(record.Core)
 		if err != nil {
-			r.routeMu.Unlock()
+			r.routes.mu.Unlock()
 			return err
 		}
 		for _, flow := range core.Flows() {
@@ -211,12 +211,12 @@ func (r *Runtime) collectActiveRouteFlows(ctx context.Context, view cluster.View
 			}
 			claim, err := r.storedClosingRouteClaim(ref, flow)
 			if err != nil {
-				r.routeMu.Unlock()
+				r.routes.mu.Unlock()
 				return err
 			}
 			peer, known := projection.NetworkAuthority.ReferenceConsumer(claim.Peer.Consumer)
 			if !known || peer.Generation != claim.Peer.Generation || peer.Lifetime != claim.Peer.Lifetime || peer.Local.Owner != claim.Peer.Owner {
-				r.routeMu.Unlock()
+				r.routes.mu.Unlock()
 				return sfcp.ErrAdmission
 			}
 			tasks = append(tasks, routeFlowCloseTask{ref.ID, peer, flow, claim})
@@ -224,10 +224,10 @@ func (r *Runtime) collectActiveRouteFlows(ctx context.Context, view cluster.View
 	}
 	start := 0
 	if len(tasks) > 0 {
-		start = int(r.routeFlowCloseCursor % uint64(len(tasks)))
-		r.routeFlowCloseCursor++
+		start = int(r.routes.flowCloseCursor % uint64(len(tasks)))
+		r.routes.flowCloseCursor++
 	}
-	r.routeMu.Unlock()
+	r.routes.mu.Unlock()
 	batch, batchCancel := context.WithTimeout(ctx, routeFlowPermitDuration)
 	defer batchCancel()
 	var result error
@@ -250,8 +250,8 @@ func (r *Runtime) finishActiveRouteFlow(ctx context.Context, task routeFlowClose
 	if reply.Closed == nil {
 		return sfcp.ErrAdmission
 	}
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
 	_, _, work, err := r.routeCleanupWork(ctx, task.reference)
 	if err != nil {
 		return err

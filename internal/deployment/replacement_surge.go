@@ -23,7 +23,6 @@ const FeatureTaskSurge = "task-surge"
 // running. It moves to "retiring" (stop the originals) once every new Task
 // is healthy and every listener serving it has drained the original, then to
 // "applying" and the next wave as before.
-const phaseSurging = "surging"
 
 // surgeWave reports whether wave may run its Tasks twice for a while: each
 // target is a replaced Task, or a Task's private inputs, that stays on its
@@ -90,7 +89,7 @@ func (r *replacementExecution) surgeWave() bool {
 // inputs) of the current Surge wave whose original still runs.
 func (e Execution) surgeTask(i int) bool {
 	r := e.d.Replacement
-	if !r.surgeWave() || r.Phase != phaseSurging && r.Phase != "retiring" {
+	if !r.surgeWave() || !r.originalsLive() {
 		return false
 	}
 	stage := e.d.Stages[i]
@@ -221,7 +220,7 @@ func (a Inventory) SupersededGone(expected uint64, key string, signature []byte)
 	}
 	t := a.d.Retirement.Targets[j]
 	c := t.Original
-	if !t.Superseded || t.Closed || schema.VerifyGone(c.Step.Owner, a.d.Cluster, key, c.Result.Generation, supersededDrain(a.d.Cluster, a.d.Retirement.ID, a.d.Retirement.Revision, c), signature) != nil {
+	if !t.Superseded || t.Closed || t.Abandoned != 0 || schema.VerifyGone(c.Step.Owner, a.d.Cluster, key, c.Result.Generation, supersededDrain(a.d.Cluster, a.d.Retirement.ID, a.d.Retirement.Revision, c), signature) != nil {
 		return a, ErrInputs
 	}
 	n, err := a.clone()
@@ -278,13 +277,53 @@ func surgeFreshAddresses(b Blueprint, ctx PlanningContext) map[string]bool {
 		if step.Kind != "task" || !current.Present || json.Unmarshal([]byte(current.Value), &g) != nil || g.Kind != "task" || g.Lifecycle != nil || g.Node != step.Node || g.Owner != step.Owner || bytes.Equal(g.Config, step.Goal) || json.Unmarshal(step.Goal, &service) != nil || len(service.Volumes) != 0 {
 			continue
 		}
-		if taskAliasOnly(g, step) || taskSocketOnly(g, step) {
+		if taskAliasOnly(g, step) || taskSocketOnly(g, step) || taskSettingsOnly(g, step) {
 			continue
 		}
-		if c, ok := taskNetworkGoalChange(g, step); ok && !c.detaches {
+		if _, ok := taskNetworkGoalChange(g, step); ok {
 			continue
 		}
 		out[step.Key] = true
+	}
+	return out
+}
+
+// RunningOriginals are the committed objects of the Task originals whose
+// native may still run next to a newer generation, by Task key: a replaced
+// stage's original not yet removed (held or surging), and a superseded
+// original whose retirement has not closed. The caller keeps the ones whose
+// Task object now holds a newer generation. Packets still reach such an
+// original until it is gone (x8app 2026-12-08: the ingress kept sending to
+// the surged original and its address had left every packet policy).
+func (a Inventory) RunningOriginals() map[string]state.Object {
+	out := map[string]state.Object{}
+	add := func(c Claim) {
+		if c.Removed || c.Step.Kind != "task" || c.Command.Key != c.Step.Key || c.Result.Generation == 0 {
+			return
+		}
+		// A stage keeps its own copy of the original; the inventory's claim
+		// is the one marked removed.
+		if i := a.claim(c.Step.Key); i >= 0 && a.d.Claims[i].Removed && a.d.Claims[i].Result.Generation == c.Result.Generation {
+			return
+		}
+		o := state.Object{Present: true, Value: c.Command.Value, Generation: c.Result.Generation, Revision: max(c.Result.Revision, c.Result.Generation)}
+		if old, exists := out[c.Step.Key]; !exists || old.Generation < o.Generation {
+			out[c.Step.Key] = o
+		}
+	}
+	if e, ok := a.Execution(); ok {
+		for _, stage := range e.d.Stages {
+			if stage.Previous != nil {
+				add(*stage.Previous)
+			}
+		}
+	}
+	if a.d.Retirement != nil {
+		for _, t := range a.d.Retirement.Targets {
+			if t.Superseded && !t.Closed {
+				add(t.Original)
+			}
+		}
 	}
 	return out
 }

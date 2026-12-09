@@ -68,8 +68,8 @@ func TestRegistrySharedNeedsSystemAdminOnAClusterGroup(t *testing.T) {
 	if _, err := global.SetRegistryShared(f.c, "admin", "hub-cred", s.Revision, true); err != ErrPolicy {
 		t.Fatal("a secret was shared", err)
 	}
-	g, _ := f.t.Object("app")
-	if _, err := f.t.SetRegistryShared(f.c, "admin", "app", g.Revision, true); err != ErrPolicy {
+	g, _ := f.t.Object("stack")
+	if _, err := f.t.SetRegistryShared(f.c, "admin", "stack", g.Revision, true); err != ErrPolicy {
 		t.Fatal("a workspace group was shared", err)
 	}
 	// The ACL edits cannot carry the flag either way.

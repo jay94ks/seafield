@@ -10,7 +10,8 @@ import { Load } from '../components/states';
 import { YamlEditor, CodeView } from '../components/Code';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { usePoll } from '../lib/usePoll';
-import { DeployTabs, NoTenant } from './Deploy';
+import { NoTenant } from './Deploy';
+import { useToV2 } from '../layout/Scope';
 import { DeployFlow, Steps, type FlowStep } from './DeployFlow';
 import { AppFormEditor, emptyForm, formToYaml, type AppFormState } from './AppForm';
 import { GraphView } from '../components/graph/GraphView';
@@ -83,6 +84,7 @@ function Uploads({ tenant }: { tenant: string }) {
 
 export function DeployNewPage() {
   const { tenant, canDeploy } = useTenantRole();
+  const v2 = useToV2();
   const { session } = useAuth();
   const loc = useLocation();
   // image: 이미지 관리의 '배포에 쓰기'(UI-84)에서 고른 이미지로 새 앱 폼을 연다
@@ -95,7 +97,7 @@ export function DeployNewPage() {
   });
   const [step, setStep] = useState<FlowStep>(1);
   // 고를 수 있는 노드: 시스템 관리자는 클러스터 노드, 그 밖에는 이 테넌트 범위의 관측 노드.
-  const nodeQ = usePoll((s) => (session?.user.systemAdmin ? nodesOverview(s).then((o) => o.nodes.map((n) => n.id)) : dashboard(tenant || undefined, s).then((d) => d.nodes.map((n) => n.id))), [tenant, session?.user.systemAdmin]);
+  const nodeQ = usePoll((s) => (session?.user.systemAdmin ? nodesOverview(s).then((o) => o.nodes.filter((n) => !n.retired).map((n) => n.id)) : dashboard(tenant || undefined, s).then((d) => d.nodes.map((n) => n.id))), [tenant, session?.user.systemAdmin]);
   const nodes = useMemo(() => nodeQ.data ?? [], [nodeQ.data]);
   const formYaml = useMemo(() => formToYaml(form), [form]);
   const yaml = mode === 'form' ? formYaml : text;
@@ -114,8 +116,7 @@ export function DeployNewPage() {
   return (
     <>
       {un.guard}
-      <PageHeader title={tr('배포')} ids="UI-32 · UI-33 · UI-34" after={un.badge} />
-      <DeployTabs />
+      <PageHeader title={tr('새 앱 배포')} ids="UI-32 · UI-33 · UI-34" after={un.badge} crumbs={<Link to={v2('/deploy')}>{tr('앱')}</Link>} />
       {stored.draft && !dirty && (
         <DraftBand
           draft={stored.draft}
@@ -132,7 +133,7 @@ export function DeployNewPage() {
         />
       )}
       <HelpBox terms={tr('배포 구성 (deployment) · 변경 미리보기 (plan / diff) · 망·저장소·비밀값은 이름으로만 참조')}>
-        <b>{tr('이 탭은')}</b> {' '}{tr('새 앱을 배포합니다. app.yaml(Compose 형식)을 붙여넣거나 파일로 올리고, app.yaml을 쓰기 어렵다면 \'폼으로 작성\'이나 \'그래프로 작성\'을 고릅니다. 배포 전에 검사 결과와 바뀌는 점을 먼저 보여 줍니다.')}</HelpBox>
+        <b>{tr('이 화면은')}</b> {' '}{tr('새 앱을 배포합니다. app.yaml(Compose 형식)을 붙여넣거나 파일로 올리고, app.yaml을 쓰기 어렵다면 \'폼으로 작성\'이나 \'그래프로 작성\'을 고릅니다. 배포 전에 검사 결과와 바뀌는 점을 먼저 보여 줍니다.')}</HelpBox>
       <div className="row">
         <Segmented
           label={tr('작성 방식')}
@@ -145,7 +146,7 @@ export function DeployNewPage() {
           ]}
         />
         <span className="small muted">
-          {tr('이미 배포된 앱을 고치려면')}{' '}<Link to="/deploy">{tr('배포된 앱')}</Link> {' '}{tr('탭에서 앱을 고르세요.')}</span>
+          {tr('이미 배포된 앱을 고치려면')}{' '}<Link to={v2('/deploy')}>{tr('앱')}</Link> {' '}{tr('목록에서 앱을 고르세요.')}</span>
       </div>
       {carried?.image && (
         <div className="note un small">

@@ -5,12 +5,13 @@ package enginefake
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/enginedebug"
-	"github.com/jay94ks/seafield/internal/enginedns"
-	"github.com/jay94ks/seafield/internal/engineevents"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/moby/moby/api/types/container"
+
+	"github.com/jay94ks/seafield/internal/engine"
 )
 
 // Purposes 39 EngineDNS and 40 EngineDebug as sfed serves them (proposal
@@ -24,7 +25,7 @@ type debugState struct {
 	configured string // daemon.json log-level
 	level      string
 	until      time.Time
-	lines      []enginedebug.Line
+	lines      []engine.DebugLine
 	seq        uint64
 }
 
@@ -62,24 +63,24 @@ func (e *Engine) engineLog(now time.Time, level, msg string) {
 	}
 	d := &e.debug
 	d.seq++
-	d.lines = append(d.lines, enginedebug.Line{Seq: d.seq, Time: now.UTC().Format(time.RFC3339Nano), Level: level, Msg: msg})
+	d.lines = append(d.lines, engine.DebugLine{Seq: d.seq, Time: now.UTC().Format(time.RFC3339Nano), Level: level, Msg: msg})
 	if len(d.lines) > ringLines {
 		d.lines = d.lines[len(d.lines)-ringLines:]
 	}
 }
 
 func rank(level string) int {
-	for i, l := range enginedebug.Levels {
+	for i, l := range engine.DebugLevels {
 		if l == level {
 			return i
 		}
 	}
-	return len(enginedebug.Levels)
+	return len(engine.DebugLevels)
 }
 
 // DNS sends one seafield.dns event for container ref, as the embedded DNS
 // does after folding answers (the test chooses Count and the fold).
-func (e *Engine) DNS(ref string, r enginedns.Result) bool {
+func (e *Engine) DNS(ref string, r engine.DNSResult) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := e.lookupContainer(ref)
@@ -90,7 +91,7 @@ func (e *Engine) DNS(ref string, r enginedns.Result) bool {
 	for k, v := range r.Attributes() {
 		attrs[k] = v
 	}
-	e.emit("container", enginedns.Action, c.ID, attrs)
+	e.emit("container", engine.DNSAction, c.ID, attrs)
 	return true
 }
 
@@ -104,7 +105,7 @@ func (e *Engine) Upstreams(ref string) (mode string, servers []string, ok bool) 
 		return "", nil, false
 	}
 	if c.dnsMode == "" {
-		return enginedns.Default, []string{}, true
+		return engine.DNSDefault, []string{}, true
 	}
 	return c.dnsMode, append([]string{}, c.dnsServers...), true
 }
@@ -117,7 +118,7 @@ func strictDecode(body []byte, v any) bool {
 
 // dnsOp answers purpose 39.
 func (e *Engine) dnsOp(body []byte) any {
-	var q enginedns.SetUpstreams
+	var q engine.DNSSetUpstreams
 	if !strictDecode(body, &q) {
 		return nil
 	}
@@ -125,12 +126,12 @@ func (e *Engine) dnsOp(body []byte) any {
 	if err != nil {
 		return nil
 	}
-	reply := enginedns.UpstreamsSet{Reply: engineops.Reply{Schema: 1, OpID: q.OpID, Result: engineops.Applied}, Mode: q.Mode, Servers: servers}
+	reply := engine.DNSUpstreamsSet{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied}, Mode: q.Mode, Servers: servers}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := e.lookupContainer(q.Container)
 	if c == nil {
-		reply.Result, reply.Reason, reply.Mode, reply.Servers = engineops.NotApplied, engineops.NotFound, "", []string{}
+		reply.Result, reply.Reason, reply.Mode, reply.Servers = engine.OpsNotApplied, engine.OpsNotFound, "", []string{}
 		return reply
 	}
 	c.dnsMode, c.dnsServers = q.Mode, servers
@@ -142,7 +143,7 @@ func (e *Engine) debugOp(op string, body []byte) any {
 	now := time.Now()
 	switch op {
 	case "log-level":
-		var q enginedebug.SetLogLevel
+		var q engine.DebugSetLogLevel
 		if !strictDecode(body, &q) {
 			return nil
 		}
@@ -160,27 +161,27 @@ func (e *Engine) debugOp(op string, body []byte) any {
 			d.level, d.until = q.Level, until
 		}
 		e.engineLog(now, "info", "log level set to "+d.level)
-		r := enginedebug.LogLevelSet{Reply: engineops.Reply{Schema: 1, OpID: q.OpID, Result: engineops.Applied}, Level: d.level, Configured: d.configured}
+		r := engine.DebugLogLevelSet{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied}, Level: d.level, Configured: d.configured}
 		if !d.until.IsZero() {
 			r.Until = d.until.Format(time.RFC3339)
 		}
 		return r
 	case "logs":
-		var q enginedebug.ReadLogs
-		if !strictDecode(body, &q) || q.MaxBytes < 0 || q.MaxBytes > enginedebug.MaxBytes {
+		var q engine.DebugReadLogs
+		if !strictDecode(body, &q) || q.MaxBytes < 0 || q.MaxBytes > engine.DebugMaxBytes {
 			return nil
 		}
 		limit := q.MaxBytes
 		if limit == 0 {
-			limit = enginedebug.MaxBytes
+			limit = engine.DebugMaxBytes
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.level(now)
 		d := &e.debug
-		r := enginedebug.Logs{Reply: engineops.Reply{Schema: 1, OpID: q.OpID, Result: engineops.Applied}, Boot: e.boot, Lines: []enginedebug.Line{}}
+		r := engine.DebugLogs{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied}, Boot: e.boot, Lines: []engine.DebugLine{}}
 		if len(d.lines) > 0 && q.After+1 < d.lines[0].Seq {
-			r.Gap = &engineevents.Range{From: q.After + 1, To: d.lines[0].Seq - 1}
+			r.Gap = &engine.EventsRange{From: q.After + 1, To: d.lines[0].Seq - 1}
 		}
 		size := 0
 		for _, l := range d.lines {
@@ -199,4 +200,49 @@ func (e *Engine) debugOp(op string, body []byte) any {
 		return r
 	}
 	return nil
+}
+
+// updateOp answers purpose 41 as sfed does: the new healthcheck and/or
+// max-size and max-file of a local or json-file log are kept in the
+// container's config; a running container's health starts over.
+func (e *Engine) updateOp(body []byte) any {
+	var q engine.UpdateRunningQ
+	if !strictDecode(body, &q) || q.Op != "update" || q.Container == "" {
+		return nil
+	}
+	refuse := func(reason string) any {
+		return engine.UpdateRunningA{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsNotApplied, Reason: reason}}
+	}
+	if (engine.RunningUpdate{Healthcheck: q.Healthcheck, LogOpts: q.LogOpts}).Validate() != nil {
+		return refuse(engine.OpsInvalid)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.lookupContainer(q.Container)
+	if c == nil {
+		return refuse(engine.OpsNotFound)
+	}
+	if q.LogOpts != nil {
+		lc := &c.HostConfig.LogConfig
+		if lc.Type != "local" && lc.Type != "json-file" {
+			return refuse(engine.OpsInvalid)
+		}
+		if lc.Config == nil {
+			lc.Config = map[string]string{}
+		}
+		maps.Copy(lc.Config, q.LogOpts)
+	}
+	if q.Healthcheck != nil {
+		h := *q.Healthcheck
+		h.Test = slices.Clone(h.Test)
+		c.Config.Healthcheck = &h
+		if c.State.Running {
+			c.State.Health = nil
+			if h.Test[0] != "NONE" {
+				c.State.Health = &container.Health{Status: container.Starting}
+			}
+		}
+	}
+	e.emit("container", "update", c.ID, c.attributes())
+	return engine.UpdateRunningA{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied}, Healthcheck: c.Config.Healthcheck, LogConfig: c.HostConfig.LogConfig}
 }

@@ -342,7 +342,7 @@ func SetEgress(sources []EgressSource) error {
 	if err != nil {
 		return err
 	}
-	c := &nftables.Conn{}
+	c := nftConn()
 	present, same, err := egressState(c, sources, now)
 	if err != nil || same {
 		return err
@@ -367,7 +367,7 @@ func SetEgress(sources []EgressSource) error {
 			}
 		}
 	}
-	if err = c.Flush(); err != nil {
+	if err = flushNFT(c); err != nil {
 		return err
 	}
 	if _, same, err = egressState(c, sources, now); err == nil && !same {

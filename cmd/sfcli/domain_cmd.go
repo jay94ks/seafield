@@ -3,10 +3,8 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
 
 // sfcli domain: the cluster's registered domains (system administrators).
@@ -23,18 +22,15 @@ func domainCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "domain",
 		Short: "Manage the cluster's registered domains",
-		Long: `A registered domain covers its name and every name below it. Certificates
-are linked only to hosts inside a registered domain. A domain is owned by
-one tenant, whose apps open route hosts under it, or is cluster-level (no
-owner). Only system administrators can change the list; a tenant user can
-list the tenant's own domains with --tenant.`,
+		Long: `A registered domain is a domain point of the ingress tree: it covers its
+name and every name below it, and certificates are linked only to hosts
+inside one. A domain is owned by one tenant or is cluster-level (no owner).
+System administrators add and remove domains with sfcli ingress domain; a
+tenant user can list the tenant's own domains with --tenant.`,
 		Sub: []*cli.Command{
 			domainListCommand(g),
-			domainChangeCommand(g, "add", "Register a domain"),
-			domainAssignCommand(g),
 			domainRequestsCommand(g),
 			domainCertificatesCommand(g),
-			domainChangeCommand(g, "remove", "Remove a domain; certificates under it lose their links"),
 			domainResponderCommand(g),
 		},
 	}
@@ -44,23 +40,6 @@ type domainRow struct {
 	Name    string `json:"name"`
 	Unicode string `json:"unicode,omitempty"`
 	Tenant  string `json:"tenant,omitempty"`
-	// TenantDeleted: Tenant no longer exists, so the domain counts as
-	// cluster-level until it is assigned again.
-	TenantDeleted bool   `json:"tenant_deleted,omitempty"`
-	AddedBy       string `json:"added_by"`
-	AddedAt       string `json:"added_at"`
-	at            int64
-}
-
-// domainList reads the domain list and the catalog revision it belongs to.
-func domainList(c *cli.Context, g *globals, s *session) ([]certstore.Domain, uint64, error) {
-	ctx, cancel := g.Deadline(c)
-	defer cancel()
-	page, err := s.Client.QueryCertificates(ctx, s.Target, s.Stored.Session, control.CertificateQuery{})
-	if err != nil {
-		return nil, 0, err
-	}
-	return page.Domains, page.Revision, nil
 }
 
 func domainListCommand(g *globals) *cli.Command {
@@ -74,46 +53,50 @@ func domainListCommand(g *globals) *cli.Command {
 			if len(args) != 0 {
 				return cli.Usagef("list takes no arguments")
 			}
-			var domains []certstore.Domain
-			var deleted []string
+			rows := []domainRow{}
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
 			if tenant != "" {
 				if !cli.ValidID(tenant) {
 					return cli.Usagef("invalid tenant %q", tenant)
 				}
-				ctx, cancel := g.Deadline(c)
-				defer cancel()
 				reply, err := s.Client.QueryTenantDomains(ctx, s.Target, s.Stored.Session, tenant)
 				if err != nil {
 					return err
 				}
-				domains = reply.Domains
+				for _, d := range reply.Domains {
+					rows = append(rows, domainRow{Name: d, Tenant: tenant})
+				}
 			} else {
-				ctx, cancel := g.Deadline(c)
-				defer cancel()
-				page, err := s.Client.QueryCertificates(ctx, s.Target, s.Stored.Session, control.CertificateQuery{})
+				reply, err := s.Client.IngressTree(ctx, s.Target, s.Stored.Session, control.IngressClusterScope)
 				if err != nil {
 					return err
 				}
-				domains, deleted = page.Domains, page.DeletedOwners
-			}
-			rows := []domainRow{}
-			for _, d := range domains {
-				r := domainRow{Name: d.Name, Tenant: d.Tenant, TenantDeleted: d.Tenant != "" && slices.Contains(deleted, d.Tenant), AddedBy: d.AddedBy, AddedAt: time.Unix(d.AddedAt, 0).UTC().Format(time.RFC3339), at: d.AddedAt}
-				if u := certstore.DisplayDomain(d.Name); u != d.Name {
-					r.Unicode = u
+				for _, pt := range reply.View.Tree.Points {
+					if !pt.Domain {
+						continue
+					}
+					r := domainRow{Name: pt.Address.Host}
+					if pt.Owner.Kind == tree.OwnerTenant {
+						r.Tenant = pt.Owner.Tenant
+					}
+					rows = append(rows, r)
 				}
-				rows = append(rows, r)
+				slices.SortFunc(rows, func(a, b domainRow) int { return strings.Compare(a.Name, b.Name) })
+			}
+			for i := range rows {
+				if u := certstore.DisplayDomain(rows[i].Name); u != rows[i].Name {
+					rows[i].Unicode = u
+				}
 			}
 			return cli.Print(c.Out, g.output.Format(), rows, func() cli.Rows {
-				t := cli.Rows{Header: []string{"domain", "unicode", "owner", "added by", "added"}}
+				t := cli.Rows{Header: []string{"domain", "unicode", "owner"}}
 				for _, r := range rows {
 					owner := r.Tenant
 					if owner == "" {
 						owner = "(cluster)"
-					} else if r.TenantDeleted {
-						owner = "(cluster; deleted tenant " + owner + ")"
 					}
-					t.Add(r.Name, r.Unicode, owner, r.AddedBy, time.Unix(r.at, 0).Local().Format("2006-01-02"))
+					t.Add(r.Name, r.Unicode, owner)
 				}
 				return t
 			})
@@ -121,122 +104,6 @@ func domainListCommand(g *globals) *cli.Command {
 	}
 }
 
-func domainChangeCommand(g *globals, verb, short string) *cli.Command {
-	var id cli.IDFlag
-	var revision cli.RevisionFlag
-	return &cli.Command{
-		Name:  verb,
-		Args:  "DOMAIN",
-		Short: short,
-		Flags: func(fs *flag.FlagSet) {
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.Var(&revision, "if-revision", "only if the certificate store is still at this `revision`")
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			// add: an explicit --tenant names the owner (the context's
-			// default tenant never does); without it the domain is
-			// cluster-level. remove refuses --tenant.
-			tenant := g.tenant
-			if verb != "add" && tenant != "" {
-				return cli.Usagef("remove takes no --tenant")
-			}
-			if len(args) != 1 {
-				return cli.Usagef("%s needs one domain", verb)
-			}
-			if tenant != "" && !cli.ValidID(tenant) {
-				return cli.Usagef("invalid tenant %q", tenant)
-			}
-			name, ok := certstore.NormalizeDomain(args[0])
-			if !ok {
-				return cli.Usagef("%q is not a registrable domain or IP address (no wildcard, single label or public suffix such as co.kr)", args[0])
-			}
-			domains, current, err := domainList(c, g, s)
-			if err != nil {
-				return err
-			}
-			_, exists := certstore.Catalog{Domains: domains}.Domain(name)
-			if verb == "add" && exists {
-				return fmt.Errorf("domain %s is already registered", name)
-			}
-			if verb == "remove" && !exists {
-				return errors.New("domain " + name + " is not registered")
-			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return current, nil })
-			shown := name
-			if u := certstore.DisplayDomain(name); u != name {
-				shown += " (" + u + ")"
-			}
-			impact := fmt.Sprintf("Register cluster-level domain %s. Certificates can then link to hosts under it; a tenant's route host under it waits for approval.", shown)
-			if tenant != "" {
-				impact = fmt.Sprintf("Register domain %s owned by tenant %s. Its apps open route hosts under it, and certificates can link to them.", shown, tenant)
-			}
-			if _, err := netip.ParseAddr(name); err == nil {
-				impact = fmt.Sprintf("Register IP address %s. Certificates with this IP in their SANs can then link to it.", name)
-			}
-			if verb == "remove" {
-				impact = fmt.Sprintf("Remove domain %s. Certificates lose their links to hosts under it, and a certificate left with none moves to unlinked.", shown)
-			}
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "domain " + verb + " " + name, Action: verb + "-domain", Expected: expected, Payload: control.DomainChange{Name: name, Tenant: tenant}})
-		}),
-	}
-}
-
-// domainAssignCommand changes a registered domain's owner.
-func domainAssignCommand(g *globals) *cli.Command {
-	var id cli.IDFlag
-	var revision cli.RevisionFlag
-	var cluster bool
-	return &cli.Command{
-		Name:  "assign",
-		Args:  "DOMAIN (--tenant TENANT | --cluster)",
-		Short: "Give a domain to a tenant, or make it cluster-level",
-		Flags: func(fs *flag.FlagSet) {
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.Var(&revision, "if-revision", "only if the certificate store is still at this `revision`")
-			fs.BoolVar(&cluster, "cluster", false, "make the domain cluster-level (no owner)")
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			tenant := g.tenant // explicit --tenant only, as on add
-			if len(args) != 1 {
-				return cli.Usagef("assign needs one domain")
-			}
-			if (tenant == "") == !cluster {
-				return cli.Usagef("assign needs exactly one of --tenant or --cluster")
-			}
-			if tenant != "" && !cli.ValidID(tenant) {
-				return cli.Usagef("invalid tenant %q", tenant)
-			}
-			name, ok := certstore.NormalizeDomain(args[0])
-			if !ok {
-				return cli.Usagef("%q is not a registrable domain or IP address", args[0])
-			}
-			domains, current, err := domainList(c, g, s)
-			if err != nil {
-				return err
-			}
-			d, exists := certstore.Catalog{Domains: domains}.Domain(name)
-			if !exists {
-				return errors.New("domain " + name + " is not registered")
-			}
-			if d.Tenant == tenant {
-				return fmt.Errorf("domain %s already has that owner", name)
-			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return current, nil })
-			impact := fmt.Sprintf("Make domain %s cluster-level. Tenant route hosts under it then wait for approval.", name)
-			if tenant != "" {
-				impact = fmt.Sprintf("Give domain %s to tenant %s. Its apps then open route hosts under it.", name, tenant)
-			}
-			owner := tenant
-			if owner == "" {
-				owner = "cluster"
-			}
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "domain assign " + name + " " + owner, Action: "assign-domain", Expected: expected, Payload: control.DomainChange{Name: name, Tenant: tenant}})
-		}),
-	}
-}
-
-// domainResponderCommand: the cluster's ACME HTTP-01 responder address.
-// sfc-web fills it at start from its -acme-listen address.
 func domainResponderCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "acme-responder",
@@ -313,11 +180,13 @@ func domainResponderChange(g *globals, verb, short string) *cli.Command {
 			} else if len(a) != 0 {
 				return cli.Usagef("clear takes no arguments")
 			}
-			_, current, err := domainList(c, g, s)
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
+			page, err := s.Client.QueryCertificates(ctx, s.Target, s.Stored.Session, control.CertificateQuery{})
 			if err != nil {
 				return err
 			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return current, nil })
+			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
 			impact := fmt.Sprintf("Ingress will forward ACME HTTP-01 challenges of registered domains to %s.", address)
 			if address == "" {
 				impact = "Ingress will stop forwarding ACME HTTP-01 challenges; that path answers 404."
@@ -333,15 +202,11 @@ func domainRequestsCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "requests",
 		Short: "Tenant route hosts under cluster-level domains, and their approval",
-		Long: `A tenant app may route a host under a cluster-level domain; the deploy goes
-on, and the host opens only after a system administrator approves it for
-that tenant. One host is approved to one tenant. revoke drops a decision:
-an approved host waits again.`,
+		Long: `A tenant may ask for a host under a cluster-level domain; it is a Pending
+host point of the ingress tree until a cluster manager approves it
+(domain-approve) or rejects it (domain-reject).`,
 		Sub: []*cli.Command{
 			domainRequestsListCommand(g),
-			domainDecisionCommand(g, "approve", "Approve a waiting host for a tenant"),
-			domainDecisionCommand(g, "deny", "Deny a host for a tenant"),
-			domainDecisionCommand(g, "revoke", "Drop the decision on a host"),
 		},
 	}
 }
@@ -388,46 +253,6 @@ func domainRequestsListCommand(g *globals) *cli.Command {
 				}
 				return t
 			})
-		}),
-	}
-}
-
-func domainDecisionCommand(g *globals, verb, short string) *cli.Command {
-	var id cli.IDFlag
-	var revision cli.RevisionFlag
-	return &cli.Command{
-		Name:  verb,
-		Args:  "TENANT HOST",
-		Short: short,
-		Flags: func(fs *flag.FlagSet) {
-			fs.Var(&id, "id", "operation `ID` (default: a new one)")
-			fs.Var(&revision, "if-revision", "only if the certificate store is still at this `revision`")
-		},
-		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
-			if len(args) != 2 {
-				return cli.Usagef("%s needs a tenant and a host", verb)
-			}
-			tenant := args[0]
-			if !cli.ValidID(tenant) {
-				return cli.Usagef("invalid tenant %q", tenant)
-			}
-			host, ok := certstore.NormalizeRouteHost(args[1])
-			if !ok {
-				return cli.Usagef("%q is not a route host", args[1])
-			}
-			ctx, cancel := g.Deadline(c)
-			defer cancel()
-			reply, err := s.Client.QueryHostRequests(ctx, s.Target, s.Stored.Session, "")
-			if err != nil {
-				return err
-			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return reply.Revision, nil })
-			impact := map[string]string{
-				"approve": fmt.Sprintf("Approve host %s for tenant %s. Its routes under that host start taking traffic.", host, tenant),
-				"deny":    fmt.Sprintf("Deny host %s for tenant %s. Its routes under that host stay closed.", host, tenant),
-				"revoke":  fmt.Sprintf("Drop the decision on host %s for tenant %s. An approved host waits again and stops taking traffic.", host, tenant),
-			}[verb]
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "domain requests " + verb + " " + tenant + " " + host, Action: verb + "-ingress-host", Expected: expected, Payload: control.HostDecision{Tenant: tenant, Host: host}})
 		}),
 	}
 }

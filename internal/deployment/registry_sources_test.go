@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/imagesource"
+	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
 
@@ -166,8 +166,8 @@ func TestBlueprintRegistrySourcesUseSameSelectionForPlanningAndPreparation(t *te
 	f := makeFixture(t)
 	ctx := contextFor(t, f)
 	input := smallCompose(t)
-	source := imagesource.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "password", Credential: &imagesource.Credential{Realm: "tenant", ID: "registry-login", UsernameKey: "username", PasswordKey: "password"}}
-	ctx.ExternalRegistries = []imagesource.Definition{{Spec: imagesource.Own(source)}}
+	source := images.Source{Tenant: "tenant", ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "password", Credential: &images.SourceCredential{Realm: "tenant", ID: "registry-login", UsernameKey: "username", PasswordKey: "password"}}
+	ctx.ExternalRegistries = []images.SourceDefinition{{Spec: images.OwnSource(source)}}
 	plan, err := Compile(input, f.c, ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestBlueprintRegistrySourcesUseSameSelectionForPlanningAndPreparation(t *te
 	if reopened.CheckRegistrySources(ctx.ExternalRegistries) == nil {
 		t.Fatal("prepared target borrowed new unapproved credential")
 	}
-	ctx.ExternalRegistries[0].Spec = imagesource.Own(source)
+	ctx.ExternalRegistries[0].Spec = images.OwnSource(source)
 	ctx.ExternalRegistries[0].Deleted = true
 	if reopened.CheckRegistrySources(ctx.ExternalRegistries) == nil {
 		t.Fatal("revoked source used by frozen preparation")
@@ -254,10 +254,10 @@ func TestRegistrySharedSecretServesOnlyClusterSourcePulls(t *testing.T) {
 
 func TestFrozenRegistrySourcesMarkOnlyClusterOwnedSources(t *testing.T) {
 	input := smallCompose(t)
-	cred := &imagesource.Credential{Realm: "", ID: "hub-login", UsernameKey: "username", PasswordKey: "password"}
-	cluster := imagesource.Source{ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "password", Credential: cred}
+	cred := &images.SourceCredential{Realm: "", ID: "hub-login", UsernameKey: "username", PasswordKey: "password"}
+	cluster := images.Source{ID: "docker", Authority: "docker.io", Repository: "library/**", Enabled: true, Auth: "password", Credential: cred}
 	b := Blueprint{d: blueprintRecord{Tenant: "tenant"}}
-	if err := b.freezeRegistrySources(input, []imagesource.Definition{{Spec: imagesource.Own(cluster)}}); err != nil {
+	if err := b.freezeRegistrySources(input, []images.SourceDefinition{{Spec: images.OwnSource(cluster)}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(b.d.RegistrySources) == 0 {
@@ -271,7 +271,7 @@ func TestFrozenRegistrySourcesMarkOnlyClusterOwnedSources(t *testing.T) {
 	own := cluster
 	own.Tenant = "tenant"
 	b = Blueprint{d: blueprintRecord{Tenant: "tenant"}}
-	if err := b.freezeRegistrySources(input, []imagesource.Definition{{Spec: imagesource.Own(own)}}); err != nil {
+	if err := b.freezeRegistrySources(input, []images.SourceDefinition{{Spec: images.OwnSource(own)}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(b.d.RegistrySources) == 0 {

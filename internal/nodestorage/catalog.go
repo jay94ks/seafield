@@ -169,8 +169,28 @@ func DefaultDefinition(node string, key [32]byte, path string) Definition {
 // proven the reporter is the node's current owner. It refuses once the node
 // has ever registered a root by that name, so an operator's removal sticks
 // across restarts and rejoins.
+//
+// A default root that an earlier server of the node name registered (another
+// key; the name was taken again after a removal) is not the new server's: the
+// new server's root replaces it under a new generation, and what was pinned
+// to the old one (volumes, builds) stays on the old reference, unusable until
+// an explicit adopt.
 func (c Catalog) RegisterDefault(d Definition) (Catalog, error) {
-	if d.ID != DefaultRootID || !d.AllTenants || len(d.Tenants) != 0 || d.CapacityBytes != 0 || c.Registered(d.Node, d.ID) {
+	if d.ID != DefaultRootID || !d.AllTenants || len(d.Tenants) != 0 || d.CapacityBytes != 0 {
+		return c, ErrStorage
+	}
+	if old, ok := c.roots[rootKey(d.Node, d.ID)]; ok {
+		if old.Definition.Key == d.Key {
+			return c, ErrStorage
+		}
+		n, err := c.clone()
+		if err != nil {
+			return c, err
+		}
+		delete(n.roots, rootKey(d.Node, d.ID))
+		return n.add(d)
+	}
+	if c.Registered(d.Node, d.ID) {
 		return c, ErrStorage
 	}
 	return c.add(d)
@@ -526,4 +546,24 @@ func Decode(raw []byte) (Catalog, error) {
 		return Catalog{}, ErrStorage
 	}
 	return c, nil
+}
+
+// AddConflict names why Add would refuse d against the node's current roots,
+// for a client to say before it sends: "NODE_STORAGE_NAME_TAKEN" when the node
+// already has a root of that name, "NODE_STORAGE_OVERLAP" when d's directory
+// is inside another root's or holds one (with that root), or "". It is the
+// same path rule Add applies.
+func AddConflict(roots []Root, d Definition) (string, Root) {
+	for _, r := range roots {
+		if r.Definition.Node != d.Node {
+			continue
+		}
+		if r.Definition.ID == d.ID {
+			return "NODE_STORAGE_NAME_TAKEN", r
+		}
+		if within(r.Definition.Path, d.Path) || within(d.Path, r.Definition.Path) {
+			return "NODE_STORAGE_OVERLAP", r
+		}
+	}
+	return "", Root{}
 }

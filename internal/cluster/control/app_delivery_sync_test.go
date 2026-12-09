@@ -278,7 +278,7 @@ func TestDeliveryManualPauseResumeCASAndCandidateBoundSync(t *testing.T) {
 		t.Fatal("pause/resume replaced frozen source candidate")
 	}
 	q.Choice = &AppDeliveryChoice{Operation: "replacement", Candidate: [32]byte{77}, Registration: appRegistrationDigest(entry.Origin)}
-	f.apply("different-candidate", "sync-app", entry.Delivery.Revision(), q, state.ConditionFailed)
+	f.apply("different-candidate", "sync-app", entry.Delivery.Revision(), q, state.NotMet)
 	a, _ = f.p.Apps(f.s)
 	entry = a.entries[appKey("tenant", "source-app")]
 	active, _ := entry.Inventory.Active()

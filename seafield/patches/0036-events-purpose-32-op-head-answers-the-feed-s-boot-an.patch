@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Mon, 30 Nov 2026 00:19:12 +0000
+Subject: [PATCH 36/40] events: purpose 32 op head answers the feed's boot and
+ newest number
+
+sfcd's drift checks (devel/design/event-wait.md 8, EN1) compare them with
+what they have seen and skip re-reading containers when no engine event
+came after. It does not subscribe.
+
+diff --git a/daemon/seafield/eventfeed/session.go b/daemon/seafield/eventfeed/session.go
+index 684af2b..13e910a 100644
+--- a/daemon/seafield/eventfeed/session.go
++++ b/daemon/seafield/eventfeed/session.go
+@@ -10,7 +10,8 @@
+ )
+ 
+ // Purpose 32 EngineEvents: sfcd subscribes once per session; the engine
+-// answers and then pushes kind 16 batches as records are stored.
++// answers and then pushes kind 16 batches as records are stored. Op "head"
++// only reports the boot and newest number.
+ type (
+ 	SubscribeQ struct {
+ 		sfcd.Request
+@@ -21,6 +22,14 @@
+ 		Boot string
+ 		Last uint64
+ 	}
++	// HeadA answers op "head": the feed's boot and newest number, without
++	// subscribing. sfcd's drift check compares them with what it has seen
++	// and skips re-reading containers when nothing came after.
++	HeadA struct {
++		sfcd.Reply
++		Boot string
++		Last uint64
++	}
+ 	// Range is a run of numbers that are gone.
+ 	Range struct{ From, To uint64 }
+ 	// Batch is one push. Records keep the upstream event encoding.
+@@ -39,6 +48,9 @@
+ // Serve answers purpose 32 from f.
+ func Serve(f *Feed) sfcd.Handler {
+ 	return func(ctx context.Context, st *sfcd.Stream, req sfcd.Request, body []byte) error {
++		if req.Op == "head" {
++			return st.Answer(&HeadA{Reply: sfcd.Reply{OpID: req.OpID}, Boot: f.Boot(), Last: f.Last()})
++		}
+ 		if req.Op != "subscribe" {
+ 			return st.Answer(&sfcd.Reply{OpID: req.OpID, Result: sfcd.NotApplied, Reason: sfcd.Invalid})
+ 		}

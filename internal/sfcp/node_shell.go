@@ -67,6 +67,9 @@ func (f NodeShellFlow) Accept(r NodeShellRecord, fromClient bool) (NodeShellFlow
 		valid = fromClient && !f.HalfClosed && len(r.Data) == 0 && r.Cols == 0 && r.Rows == 0 && r.End == nil
 	case "ping":
 		valid = len(r.Data) == 0 && r.Cols == 0 && r.Rows == 0 && r.End == nil
+	case "renew":
+		// Data is the client's renewed session.
+		valid = fromClient && len(r.Data) > 0 && r.Cols == 0 && r.Rows == 0 && r.End == nil
 	case "end":
 		valid = !fromClient && len(r.Data) == 0 && r.Cols == 0 && r.Rows == 0 && r.End != nil && r.End.Valid()
 	}

@@ -17,7 +17,7 @@ func signedAs(t *testing.T, f *backupCoreFixture, session access.Session, id, ac
 	raw, _ := json.Marshal(payload)
 	op := UserOperation{Schema: 1, Session: session, At: 10, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: f.s.Object(AppsKey).Revision, Change: Change{Schema: 1, Principal: session.User, Action: action, Expected: expected, Payload: raw}}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	cmd, err := op.Command()
+	cmd, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestCDApproverMayDecideOnlyThatApp(t *testing.T) {
 	}
 	// Without the grant a viewer cannot decide.
 	fieldCASObservation(t, f)
-	applyRestartCore(t, f, reject("reject-before"), state.ConditionFailed)
+	applyRestartCore(t, f, reject("reject-before"), state.NotMet)
 	// A viewer cannot grant itself.
 	applyRestartCore(t, f, signedAs(t, f, reviewer, "self-grant", "grant-cd-approver", entry.Delivery.Revision(), AppCDApproverChange{Tenant: "tenant", App: "source-app", User: "reviewer"}), state.Forbidden)
 	// The manager grants; the CD record shows the approver.

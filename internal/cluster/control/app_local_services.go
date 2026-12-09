@@ -301,7 +301,7 @@ func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation) (map[str
 	}
 	volumes, err := p.Volumes(s)
 	if err != nil || volumes.appMovePending(q.Tenant, q.App) {
-		return nil, state.ConditionFailed
+		return state.Refuse("the volumes do not read, or a volume move for the app is pending")
 	}
 	var body []byte
 	uploadAt := -1
@@ -310,11 +310,11 @@ func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation) (map[str
 			return u.Tenant == q.Tenant && u.App == q.App && u.Deployment == entry.Inventory.Scope().Deployment && u.User == op.Session.User && u.ID == q.Upload && u.Digest == q.Digest
 		})
 		if uploadAt < 0 || a.deliveryUploadHeld(a.uploads[uploadAt]) || p.moveUploadHeld(s, a.uploads[uploadAt]) {
-			return nil, state.ConditionFailed
+			return state.Refuse("no complete upload of that ID, or a delivery or volume move holds it")
 		}
 		body, err = a.uploads[uploadAt].Complete()
 		if err != nil {
-			return nil, state.ConditionFailed
+			return appRefusal("the upload is not complete", err)
 		}
 		input, parseErr := deployment.ParseApp(body)
 		var names []string
@@ -328,7 +328,7 @@ func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation) (map[str
 	}
 	d, err := entry.Delivery.PutLocalServices(entry.Delivery.Revision(), q.Revision, c, ctx, op.Session.User, body)
 	if err != nil {
-		return nil, state.ConditionFailed
+		return appRefusal("the delivery refused the local services", err)
 	}
 	if d.LocalRevision() != entry.Delivery.LocalRevision() {
 		entry.LocalEdit = &op

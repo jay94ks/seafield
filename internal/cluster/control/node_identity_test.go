@@ -44,7 +44,7 @@ func TestIdentityActivationKeepsOriginalVolumeAndIssuerHistoryInOnePatch(t *test
 	d, _ = f.p.Members(f.s)
 	bad := proof
 	bad.NewSignature = nil
-	nodeCoreReport(t, f, MemberReport{Action: "identity-prepared", Node: "node-a", Operation: "replace-a", Expected: d.Revision, Identity: &bad}, state.ConditionFailed)
+	nodeCoreReport(t, f, MemberReport{Action: "identity-prepared", Node: "node-a", Operation: "replace-a", Expected: d.Revision, Identity: &bad}, state.NotMet)
 	d, _ = f.p.Members(f.s)
 	nodeCoreReport(t, f, MemberReport{Action: "identity-prepared", Node: "node-a", Operation: "replace-a", Expected: d.Revision, Identity: &proof}, state.Applied)
 	d, _ = f.p.Members(f.s)

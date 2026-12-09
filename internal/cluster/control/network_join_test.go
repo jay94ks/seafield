@@ -159,3 +159,55 @@ func TestLeaveTUNNetworkOfTheLastServerDeletesTheNetwork(t *testing.T) {
 	// The same addresses are free again.
 	managedDNSChange(t, f, "edge-again", "create-tun-network", r.Networks.Revision(), lone, state.Applied)
 }
+
+// set-network-packet-queue sets the queue of every member in place: no
+// native source is rewritten, a value above a server's limit is refused with
+// its own code, and the resource page shows the queue each server opens.
+func TestSetNetworkPacketQueueInPlace(t *testing.T) {
+	f, _, _ := managedDNSProjectionFixture(t)
+	pool := func(prefix, gateway string) []tenancy.Subnet {
+		return []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix(prefix), Gateway: netip.MustParseAddr(gateway), MTU: 1280}}
+	}
+	edge := tenancy.TUNDefinition{Tenant: "tenant", Name: "edge", PacketQueue: &tenancy.PacketQueue{Packets: 4, Bytes: 8192}, Members: []tenancy.TUNNode{{Node: "node-a", Pools: pool("10.81.1.0/24", "10.81.1.1")}, {Node: "node-b", Pools: pool("10.81.2.0/24", "10.81.2.1")}}}
+	r, _ := f.p.Resources(f.s)
+	over := edge
+	over.PacketQueue = &tenancy.PacketQueue{Packets: 5, Bytes: 8192}
+	managedDNSChange(t, f, "edge-over", "create-tun-network", r.Networks.Revision(), over, state.PacketQueueOverLimit)
+	managedDNSChange(t, f, "edge-create", "create-tun-network", r.Networks.Revision(), edge, state.Applied)
+	before := f.s.Objects(tenancy.ManagedNetworkSourcePrefix)
+	set := &tenancy.PacketQueue{Packets: 2, Bytes: 4096}
+	r, _ = f.p.Resources(f.s)
+	managedDNSChange(t, f, "edge-queue-over", "set-network-packet-queue", r.Networks.Revision(), NetworkPacketQueueSet{Tenant: "tenant", Name: "edge", PacketQueue: &tenancy.PacketQueue{Packets: 2, Bytes: 8193}}, state.PacketQueueOverLimit)
+	managedDNSChange(t, f, "edge-queue", "set-network-packet-queue", r.Networks.Revision(), NetworkPacketQueueSet{Tenant: "tenant", Name: "edge", PacketQueue: set}, state.Applied)
+	for key, old := range before {
+		if f.s.Object(key) != old {
+			t.Fatal("the queue rewrote a native source", key)
+		}
+	}
+	r, _ = f.p.Resources(f.s)
+	catalog, _ := f.p.Catalog(f.s)
+	rows, _, err := r.Page(catalog, "admin", "tenant", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, e := range rows {
+		if e.Network == nil || e.Network.Logical != "edge" {
+			continue
+		}
+		seen++
+		if e.Network.PacketQueue == nil || *e.Network.PacketQueue != *set || e.PacketQueue == nil || e.PacketQueue.QueuePackets != 2 || e.PacketQueue.QueueBytes != 4096 {
+			t.Fatalf("%s: set %+v, opens %+v", e.Network.Node, e.Network.PacketQueue, e.PacketQueue)
+		}
+	}
+	if seen != 2 {
+		t.Fatal("edge members on the page", seen)
+	}
+	managedDNSChange(t, f, "edge-queue-clear", "set-network-packet-queue", r.Networks.Revision(), NetworkPacketQueueSet{Tenant: "tenant", Name: "edge"}, state.Applied)
+	r, _ = f.p.Resources(f.s)
+	for _, v := range r.Networks.AllNetworks() {
+		if v.Logical == "edge" && v.PacketQueue != nil {
+			t.Fatal("the queue was not cleared", v.Node)
+		}
+	}
+}

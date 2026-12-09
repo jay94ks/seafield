@@ -46,6 +46,7 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 | `Cursor` | 다음 조회의 `Events.After`. 빈 페이지도 반환된 cursor를 보존 |
 | `More` | 현재 저장 범위에 읽을 항목이 더 있음. false는 미래 이벤트·미수신 source의 부재를 뜻하지 않음 |
 | `Incomplete` | 이 observer DB에서 source history 누락이 확인됨. 명시 재조회 후에도 남으며 완전한 이력이라고 주장하지 않음 |
+| `Gap` | 이 페이지가 지나간 기록 사이에 `event-source-gap`이 있었음(filter로 안 보여도). 앞 cursor와 이 cursor 사이에 빠진 이벤트가 있을 수 있음. cursor는 그대로 유효 |
 | Item `ID` | 중복 알림 방지용 공개 이벤트 신원. 사용자 operation ID와 구분 |
 | Item `Cursor` | 해당 항목까지 읽은 위치 |
 | `SourceNode` | 이 사실을 기록한 노드. 실행 대상 노드와 다를 수 있음 |
@@ -78,7 +79,10 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 | `event-source-gap` | Docker stream 중단·신원/보존 누락, committed outbox/snapshot 누락, SDK 관측 유실 등. 완전한 이력 대신 명시 누락 처리 |
 | `cert-expiring`, `cert-expired`, `ingress-certificate-missing` | 현재 host/route 인증서의 만료 임박·만료·공급 실패. 개인키 없이 지문/host 범위와 필요한 잔여 초를 관측 |
 | `cluster-firewall-changed` | [클러스터 방화벽](node-firewall.md#클러스터-방화벽) 변경(scope `cluster`). Actor·Operation·revision 전후·Reason에 변경 요약, OperatorReason에 변경 사유 |
+| `backup-stores-changed` | [백업 저장소](../cli/backup-store.md) 추가·변경·삭제(scope `cluster`). Target.Node가 저장소의 노드, Resource가 저장소 이름, State가 `added`·`changed`·`removed`, Actor·Operation·revision 전후 |
 | `node-firewall-changed`, `node-firewall-failed` | 대상 노드가 적용한(또는 적용하지 못한) [방화벽](node-firewall.md) 변경. Actor·Operation·revision 전후(FromVersion/ToVersion)·Reason에 변경 요약 |
+| `ingress-tree-changed`, `cluster-egress-changed`, `tenant-egress-changed`, `dns-upstreams-changed`, `tenant-registry-sources-changed`, `root-grants-changed`, `diagnostics-read-changed`, `image-merge-changed` | 해당 설정 책의 확정 변경. scope는 바뀐 범위(`cluster`·`tenant`, 앱 Auto slot은 `app`, 노드 하나의 이미지 합치기는 `node`). Actor·Operation·revision 전후·Reason에 변경 요약, OperatorReason에 변경 사유 |
+| `user-deleted` | 시스템 관리자가 잠긴 계정을 지운 확정 변경(`delete-user`). scope `cluster`. Actor·Operation, Reason에 지운 계정의 이름과 ID, OperatorReason에 변경 사유. 비밀값은 남기지 않는다 |
 | `ingress-blocked`, `ingress-unblocked` | 원 사용자 block/extend/unblock의 확정 전이. 실제 owner 설치 완료와 구분 |
 | `ingress-backends-empty`, `ingress-backends-restored`, `ingress-listener-down`, `ingress-listener-up`, `ingress-source-rejected-spike` | 실제 backend health/listener 수명 및 source gate의 유한 계수. [Ingress 종류·scope·기준](ingress-management.md#이벤트) |
 
@@ -90,7 +94,7 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 
 현재 Session·계정 revision·tenant Read·허용 노드를 조회마다 검사한 뒤 filter와 limit를 적용한다. Tenant 조회로 cluster/node 범위의 다른 정보나 다른 tenant 이벤트를 읽지 못한다. control이 기록한 논리 CD 이벤트의 SourceNode는 배치 권한으로 취급하지 않으며, 명시 대상 노드가 있으면 tenant의 현재 허용 노드를 검사한다. 계정 회수·권한 축소 뒤 cursor가 과거 접근 권한을 복원하지 않는다. cluster scope는 현재 ManageCluster/system-admin 권한이 필요하다. 일반 사용자 조회처럼 quorum-backed view·leader forwarding을 사용한다.
 
-노드의 기존 private `observations.db`에 최대4096개, 이벤트당8KiB, 최대7일의 관측을 보관한다. cursor는 query filter·응답한 journal owner/DB epoch·누락 generation·위치·시간에 고정한다. 같은 DB를 재개하면 계속 쓸 수 있으나 보존 초과·해당 journal 교체/응답 노드 변경·수집 누락 뒤에는 `CURSOR_EXPIRED`다. 다른 filter를 붙인 cursor는 유효하지 않은 요청이다.
+노드의 기존 private `observations.db`에 최대4096개, 이벤트당8KiB, 최대7일의 관측을 보관한다. cursor는 query filter·응답한 journal owner/DB epoch·generation·위치·시간에 고정한다. 같은 DB를 재개하면 계속 쓸 수 있으나 보존 초과·해당 journal 교체/응답 노드 변경 뒤에는 `CURSOR_EXPIRED`다. 수집 누락(`event-source-gap`)은 cursor를 끝내지 않고 그 기록을 지나는 페이지의 `Gap`으로 알린다(이전에는 누락마다 generation이 올라 모든 cursor가 만료됐다). 다른 filter를 붙인 cursor는 유효하지 않은 요청이다.
 
 `CURSOR_EXPIRED`는 CLI 종료3, 권한 거부는 denied, 수집/저장 실패는 unavailable로 구분한다. client가 자동으로 첫 페이지로 돌아가 누락을 숨기지 않는다. 사용자가 명시 `--since`를 빼고 다시 받되 ID로 중복을 처리한다. `Incomplete`를 함께 표시해야 한다. source clock의 허용 오차30초 안에서 미래 시각으로 기록된 항목도 반환하며 cursor를 넘기면서 버리지 않는다.
 

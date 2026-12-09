@@ -43,16 +43,25 @@ func heldAppNetworkReference(cluster [32]byte, ref deployment.NetworkReference, 
 	if err != nil {
 		return false, err
 	}
-	if source, exists := ref.LocalTunnel(); exists {
+	if frozen, exists := ref.LocalTunnel(); exists {
 		if tunnel == nil {
 			return false, nil
 		}
+		// The TUN is held at its current revision: another server joining
+		// or leaving rewrites its routes in place (HeldSources).
+		rows, err := ref.HeldSources(objects)
+		if err != nil {
+			return false, err
+		}
+		var source deployment.ObjectRef
 		var digest [32]byte
-		for _, row := range ref.ManagedSources {
-			if row.Source == source {
-				digest = row.Spec
-				break
+		for _, row := range rows {
+			if row.Source.Key == frozen.Key {
+				source, digest = row.Source, row.Spec
 			}
+		}
+		if source.Key == "" {
+			return false, deployment.ErrInputs
 		}
 		tunHeld, err := heldReferenceRecord(*tunnel, consumer, source, digest)
 		if err != nil {
@@ -88,7 +97,7 @@ func (r *Runtime) inspectAppNetworkReference(ctx context.Context, ref deployment
 		if _, err := r.tunnel.manager.Inspect(ctx, source.Key); err != nil {
 			return "", false, err
 		}
-		if err := r.tunnel.Ready(source.Key); err != nil {
+		if err := r.tunnel.Serving(source.Key); err != nil {
 			return "", false, err
 		}
 	}

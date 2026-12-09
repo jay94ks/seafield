@@ -9,7 +9,11 @@ import "slices"
 func (c Credential) Equal(other Credential) bool {
 	return c.ID == other.ID && c.Method == other.Method && c.PublicKey == other.PublicKey &&
 		c.VerifierRef == other.VerifierRef && c.Enabled == other.Enabled && c.Label == other.Label && c.OneTime == other.OneTime && equalVolumeFileGrants(c.VolumeFiles, other.VolumeFiles) &&
-		(c.Operations == nil) == (other.Operations == nil) && slices.Equal(c.Operations, other.Operations)
+		(c.Operations == nil) == (other.Operations == nil) && slices.Equal(c.Operations, other.Operations) &&
+		slices.Equal(c.Purposes, other.Purposes) && slices.Equal(c.Tenants, other.Tenants) && c.Cluster == other.Cluster && c.ReadOnly == other.ReadOnly && c.ExpiresAt == other.ExpiresAt &&
+		c.TokenFormat == other.TokenFormat && c.TokenDigest == other.TokenDigest && c.PreviousDigest == other.PreviousDigest && c.RefreshExpiresAt == other.RefreshExpiresAt &&
+		c.DisabledReason == other.DisabledReason && c.DisabledAt == other.DisabledAt && equalFederation(c.Federation, other.Federation) &&
+		(c.Recovery == nil) == (other.Recovery == nil) && (c.Recovery == nil || *c.Recovery == *other.Recovery)
 }
 
 // A nil list preserves ordinary credentials. An explicit list is an additional
@@ -37,6 +41,13 @@ func ownCredentials(credentials []Credential) []Credential {
 		out[i].VolumeFiles = ownVolumeFileGrants(out[i].VolumeFiles)
 		out[i].Operations = slices.Clone(out[i].Operations)
 		slices.Sort(out[i].Operations)
+		out[i].Purposes = slices.Clone(out[i].Purposes)
+		out[i].Tenants = slices.Clone(out[i].Tenants)
+		if r := out[i].Recovery; r != nil {
+			copied := *r
+			out[i].Recovery = &copied
+		}
+		out[i].Federation = cloneFederation(out[i].Federation)
 	}
 	return out
 }
@@ -46,28 +57,24 @@ func ownCredentials(credentials []Credential) []Credential {
 // original do not turn into authorization for a new operation.
 func (c Catalog) OperationAllowed(session Session, operation string) error {
 	user, ok := c.users[session.User]
-	if !ok || !user.Enabled || user.Revision != session.AccountRevision || !identifier(operation) || user.Operations != nil && !slices.Contains(user.Operations, operation) {
+	if !ok || !user.Enabled || !identifier(operation) || user.Operations != nil && !slices.Contains(user.Operations, operation) {
 		return ErrDenied
 	}
-	for _, credential := range user.Credentials {
-		if credential.ID == session.Credential && credential.Enabled {
-			if credential.Operations != nil && !slices.Contains(credential.Operations, operation) {
-				return ErrDenied
+	credential, live := c.sessionCredential(user, session.Credential, session.AccountRevision, session.CredentialRevision)
+	if !live || credential.Operations != nil && !slices.Contains(credential.Operations, operation) {
+		return ErrDenied
+	}
+	if session.Approval == nil {
+		return nil
+	}
+	// A restricted approval key cannot widen an unrestricted
+	// password/token or another credential of the same account.
+	for _, approver := range user.Credentials {
+		if approver.Enabled && approver.Method == PrivateKey && approver.PublicKey == session.Approval.PublicKey {
+			if approver.Operations == nil || slices.Contains(approver.Operations, operation) {
+				return nil
 			}
-			if session.Approval != nil {
-				// A restricted approval key cannot widen an unrestricted
-				// password/token or another credential of the same account.
-				for _, approver := range user.Credentials {
-					if approver.Enabled && approver.Method == PrivateKey && approver.PublicKey == session.Approval.PublicKey {
-						if approver.Operations == nil || slices.Contains(approver.Operations, operation) {
-							return nil
-						}
-						return ErrDenied
-					}
-				}
-				return ErrDenied
-			}
-			return nil
+			return ErrDenied
 		}
 	}
 	return ErrDenied

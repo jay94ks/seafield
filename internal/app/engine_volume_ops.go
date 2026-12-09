@@ -8,7 +8,7 @@ import (
 	"os"
 	"sort"
 
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/volumeshare/front/mount"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -34,23 +34,23 @@ type remoteVolumeMounts interface {
 // (purpose 35). Local fixed volumes are decided by volumes.Activations,
 // remote shared volumes by remoteVolumes. Before either is open, a request
 // that neither can answer is not-ready rather than not-owner.
-func (r *Runtime) volumeEngineOps() []engineops.Entry {
-	return []engineops.Entry{
-		engineops.Op(engineops.Volume, "mount", r.engineVolumeMount),
-		engineops.Op(engineops.Volume, "unmount", r.engineVolumeUnmount),
-		engineops.Op(engineops.Volume, "create", r.engineVolumeCreate),
-		engineops.Op(engineops.Volume, "get", r.engineVolumeGet),
-		engineops.Op(engineops.Volume, "list", r.engineVolumeList),
-		engineops.Op(engineops.Volume, "remove", r.engineVolumeRemove),
+func (r *Runtime) volumeEngineOps() []engine.OpsEntry {
+	return []engine.OpsEntry{
+		engine.OpsOp(engine.OpsVolume, "mount", r.engineVolumeMount),
+		engine.OpsOp(engine.OpsVolume, "unmount", r.engineVolumeUnmount),
+		engine.OpsOp(engine.OpsVolume, "create", r.engineVolumeCreate),
+		engine.OpsOp(engine.OpsVolume, "get", r.engineVolumeGet),
+		engine.OpsOp(engine.OpsVolume, "list", r.engineVolumeList),
+		engine.OpsOp(engine.OpsVolume, "remove", r.engineVolumeRemove),
 	}
 }
 
 func refusedAs(err error, reason string) bool {
-	var refusal *engineops.Refusal
+	var refusal *engine.OpsRefusal
 	return errors.As(err, &refusal) && refusal.Reason == reason
 }
 
-func notReady() error { return engineops.Refuse(engineops.NotReady, nil) }
+func notReady() error { return engine.OpsRefuse(engine.OpsNotReady, nil) }
 
 func (r *Runtime) remoteKnown(name string) bool {
 	if r.remoteVolumes == nil {
@@ -69,7 +69,7 @@ func (r *Runtime) engineVolumeMount(ctx context.Context, q volumes.VolumeMountQ)
 	var files []*os.File
 	err := notReady()
 	if r.activations != nil {
-		if a, files, err = r.activations.EngineVolumeMount(ctx, q); !refusedAs(err, engineops.NotOwner) {
+		if a, files, err = r.activations.EngineVolumeMount(ctx, q); !refusedAs(err, engine.OpsNotOwner) {
 			return a, files, err
 		}
 	}
@@ -81,14 +81,14 @@ func (r *Runtime) engineVolumeMount(ctx context.Context, q volumes.VolumeMountQ)
 	case !found:
 		return volumes.VolumeMountA{}, nil, err
 	case rerr != nil:
-		return volumes.VolumeMountA{}, nil, engineops.Refuse(engineops.NotReady, rerr)
+		return volumes.VolumeMountA{}, nil, engine.OpsRefuse(engine.OpsNotReady, rerr)
 	}
 	// RootFD uses plain open(2): this process serves the FUSE mount, and
 	// os.Open would register it with the netpoller (FUSE_POLL can hang).
 	fd, dev, ino, ferr := mount.RootFD(dir)
 	if ferr != nil {
 		r.remoteVolumes.EngineUnmounted(q.Name, q.MountID)
-		return volumes.VolumeMountA{}, nil, engineops.Refuse(engineops.NotReady, ferr)
+		return volumes.VolumeMountA{}, nil, engine.OpsRefuse(engine.OpsNotReady, ferr)
 	}
 	return volumes.VolumeMountA{ReadOnly: readOnly, Dev: dev, Ino: ino}, []*os.File{os.NewFile(uintptr(fd), dir)}, nil
 }
@@ -102,7 +102,7 @@ func (r *Runtime) engineVolumeUnmount(ctx context.Context, q volumes.VolumeUnmou
 			return volumes.VolumeUnmountA{}, nil, err
 		}
 	} else if q.Name == "" || len(q.Name) > 512 || q.MountID == "" || len(q.MountID) > 128 {
-		return volumes.VolumeUnmountA{}, nil, engineops.Refuse(engineops.Invalid, nil)
+		return volumes.VolumeUnmountA{}, nil, engine.OpsRefuse(engine.OpsInvalid, nil)
 	}
 	if r.remoteKnown(q.Name) {
 		r.remoteVolumes.EngineUnmounted(q.Name, q.MountID)
@@ -114,7 +114,7 @@ func (r *Runtime) engineVolumeCreate(ctx context.Context, q volumes.VolumeCreate
 	err := notReady()
 	if r.activations != nil {
 		var a volumes.VolumeCreateA
-		if a, _, err = r.activations.EngineVolumeCreate(ctx, q); !refusedAs(err, engineops.NotOwner) {
+		if a, _, err = r.activations.EngineVolumeCreate(ctx, q); !refusedAs(err, engine.OpsNotOwner) {
 			return a, nil, err
 		}
 	}
@@ -128,7 +128,7 @@ func (r *Runtime) engineVolumeGet(ctx context.Context, q volumes.VolumeGetQ) (vo
 	err := notReady()
 	if r.activations != nil {
 		var a volumes.VolumeGetA
-		if a, _, err = r.activations.EngineVolumeGet(ctx, q); !refusedAs(err, engineops.NotFound) {
+		if a, _, err = r.activations.EngineVolumeGet(ctx, q); !refusedAs(err, engine.OpsNotFound) {
 			return a, nil, err
 		}
 	}
@@ -162,12 +162,12 @@ func (r *Runtime) engineVolumeList(ctx context.Context, q volumes.VolumeListQ) (
 func (r *Runtime) engineVolumeRemove(ctx context.Context, q volumes.VolumeRemoveQ) (volumes.VolumeRemoveA, []*os.File, error) {
 	err := notReady()
 	if r.activations != nil {
-		if _, _, err = r.activations.EngineVolumeRemove(ctx, q); !refusedAs(err, engineops.NotFound) {
+		if _, _, err = r.activations.EngineVolumeRemove(ctx, q); !refusedAs(err, engine.OpsNotFound) {
 			return volumes.VolumeRemoveA{}, nil, err
 		}
 	}
 	if r.remoteKnown(q.Name) {
-		return volumes.VolumeRemoveA{}, nil, engineops.Refuse(engineops.Refused, nil)
+		return volumes.VolumeRemoveA{}, nil, engine.OpsRefuse(engine.OpsRefused, nil)
 	}
 	return volumes.VolumeRemoveA{}, nil, err
 }

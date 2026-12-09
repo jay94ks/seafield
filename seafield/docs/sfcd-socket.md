@@ -29,6 +29,7 @@ Seafield가 판단이 필요한 일을 sfcd에게 바로 묻는 경로다. 엔�
 | 38 EngineExec | sfed | exec의 프로세스 묶음 전체 끝내기(cgroup.kill). [더한 것](additions.md#exec-프로세스-묶음-감독) |
 | 39 EngineDNS | sfed | 컨테이너 embedded DNS upstream 바꾸기. 패치 0026·0027(작업 목록 E1·E2) |
 | 40 EngineDebug | sfed | 로그 수준을 정한 시간 동안 바꾸기, 엔진 자체 로그 링 읽기. 패치 0028(E-D3·E-D4) |
+| 41 EngineUpdate | sfed | 컨테이너를 다시 만들지 않고 healthcheck, local·json-file 로그의 max-size·max-file 바꾸기. 패치 0038(무중단 적용 Z2·Z7) |
 
 ### 프레임과 본문 (SFCP 스레드와 확정, 2026-11-27)
 
@@ -74,15 +75,18 @@ sfcd가 부르는 것(엔진이 답함):
 | purpose | op | 요청 필드 | 답 필드 |
 |---|---|---|---|
 | 32 | `subscribe` | `After uint64` | `Boot string; Last uint64`, 그 뒤 kind 16 `{Boot string; Gap *{From, To uint64}; Records []Record}` (Record는 `seq`·`boot`·`event` 태그의 업스트림 인코딩) |
+| 32 | `head` | 없음 | `Boot string; Last uint64`. 구독하지 않고 지금 끝 번호만 답한다(패치 0036, EN1). drift 점검이 본 `Boot`·`Last`와 같으면 그 뒤 엔진 사건이 없다 |
 | 33 | `bulk` | `Container string; After uint64; MaxBytes int` | `Count int; First, Last uint64; Gap *{From, To uint64}; Live bool; Size int` + kind 4 조각, FIN |
 | 34 | `ack` | `Container string; Upto uint64` | 없음 |
 | 38 | `kill` | `ExecID string` | `Tree string` (`ended`) |
 | 39 | `set-upstreams` | `Container, Mode string; Servers []string` (Mode ∈ default·servers·none. servers면 1–8개 `ip` 또는 `ip:port`(`[ipv6]:port`), 포트 기본 53. default·none이면 `[]`. none은 바깥 이름을 풀지 않음) | `Mode string; Servers []string` (`ip:port` 정규형). 컨테이너 설정과 함께 저장해 엔진 재시작 뒤에도 유지 |
 | 40 | `log-level` | `Level, Until string` (Level ∈ debug·info·warn·error. Until `""`면 다음 변경까지, 있으면 RFC 3339·24시간 안. Level `""`면 지금 설정값으로) | `Level, Configured, Until string` |
 | 40 | `logs` | `After uint64; MaxBytes int` (0이면 64KiB, 줄 JSON 크기로 셈) | `Boot string; First, Last uint64; Gap *{From, To uint64}; Lines []{Seq uint64; Time, Level, Msg string}` |
+| 41 | `update` | `Container string; Healthcheck *HealthConfig; LogOpts map[string]string` (null이면 그대로. Healthcheck `{Test:["NONE"]}`은 검사 끄기. LogOpts는 `max-size`·`max-file`만, 드라이버가 local·json-file일 때만) | `Healthcheck *HealthConfig; LogConfig {Type, Config}` (바뀐 뒤 값) |
 
+- 41 `update`: 엔진은 새 값을 컨테이너 설정에 저장하므로 inspect에 보이고, 돌고 있는 컨테이너에는 바로 적용한다. 건강 검사는 새 값으로 처음(`starting`)부터 다시 돌고, 로그는 다음 쓰기부터 새 크기·개수로 순환한다(줄어든 개수 밖의 순환 파일은 바로 지움). 멈춘 컨테이너는 저장만 하고 시작할 때 쓴다. 다른 드라이버나 다른 로그 키(compress 등)는 `invalid`로 거절하고 아무것도 바꾸지 않는다. 그런 변경은 교체다. 컨테이너 사건 `update`를 낸다. sfcd 쪽은 `engine.Client.UpdateRunning`.
 - 40 `log-level`은 sfcd가 시작·reload 때 node.yaml `diagnostics.debug`의 `engine`을 보고 보낸다. 원격으로 debug를 켜는 명령은 없다(Jay 2026-11-29 00:03–00:06 KST).
-- 본문 구조체: `internal/enginedns`, `internal/enginedebug`. DNS 결과는 32 피드의 컨테이너 사건 `seafield.dns`(attrs `upstream`, `result` ∈ ok·nxdomain·servfail·refused·timeout·error, `rtt_ms`, `count`)이고 `enginedns.Parse`로 읽는다. 질의 이름은 싣지 않는다.
+- 본문 구조체: `internal/engine`의 dns.go·debug.go. DNS 결과는 32 피드의 컨테이너 사건 `seafield.dns`(attrs `upstream`, `result` ∈ ok·nxdomain·servfail·refused·timeout·error, `rtt_ms`, `count`)이고 `engine.DNSParse`로 읽는다. 질의 이름은 싣지 않는다.
 
 - 상대가 없거나 답하지 않으면 그 요청을 쓰는 동작(볼륨 마운트, 네트워크 참여, 이미지 받기)은 실패로 끝난다. 엔진이 대신 판단하지 않는다.
 - 맡은 곳: 공개 wire 패키지(`pkg/sfcp/wire`), 로컬 엔진 모드, fd 싣기, purpose 표는 SFCP 스레드. sfed 쪽 코드와 각 purpose 처리, 엔진 사본이 같은지 보는 스크립트는 이 PR.
@@ -110,7 +114,7 @@ sfcd가 부르는 것(엔진이 답함):
 - 제약: sfcd와 엔진은 같은 마운트 네임스페이스에 있어야 한다(`open_tree` clone 조건). 공유 볼륨(FUSE)도 같은 방식이고, 컨테이너 접근에는 `allow_other`가 필요하다.
 - sfcd는 시작 뒤 실제 프로세스 마운트를 보는 확인(`CheckProcessBindSources`)을 당분간 유지한다.
 - 오류 본문은 `{code, message}`. `code`는 `not-ready` 또는 `not-owner`.
-- sfcd 쪽 답은 볼륨 스레드가 `engineops` 표(PR #673)에 등록한다(PR #694). 엔진 쪽은 패치 0009·0015로 됨.
+- sfcd 쪽 답은 볼륨 스레드가 `engine` ops.go 표(PR #673)에 등록한다(PR #694). 엔진 쪽은 패치 0009·0015로 됨.
 
 `mount_id`는 엔진이 마운트마다 주는 값이다. 같은 `mount_id`로 다시 오면 같은 답을 준다(원 작업 규칙).
 
@@ -146,7 +150,7 @@ veth·bridge·IPAM은 업스트림 libnetwork bridge 드라이버를 그대로 �
 | `GET /v1/images/{repository}/manifests/{digest}` | manifest 원문. 엔진이 digest를 다시 검사한다 |
 | `GET /v1/images/{repository}/blobs/{digest}?offset=N` | 그 blob을 `N`바이트부터 스트림. 엔진이 digest를 검사한다. 끊기면 받은 만큼의 offset으로 이어 받는다 |
 
-sfcd는 허락한 pull에만 답한다. Task나 빌드에 쓸 이미지를 엔진에 받으라고 하기 전에, 고정된 뿌리(`repository@sha256:…`) 하나로 pull ticket을 만든다. ticket은 뿌리의 graph를 한 번 따라가 manifest, config, layer를 모두 적어 두고, pull이 끝나면 풀린다. 저장소 이름은 정규화해서 맞춘다. 엔진은 `docker.io/library/`를 떼고 보내므로 `nginx`와 `docker.io/library/nginx`는 같은 저장소이고, tag나 digest가 붙은 이름은 `invalid`다. 클러스터 앱 이미지(`docker.io/sfc-cluster-app/<app>`)의 ticket은 sfcd가 검증한 묶음으로만 만든다(`IssueClusterApp`). 다른 pull은 이 이름으로 ticket을 만들 수 없다. 엔진 요청은 그 저장소의 살아 있는 ticket이 가진 항목일 때만 그 ticket의 원천(내장 registry, 원격 owner, 외부 원천)에서 offset부터 읽어 답한다(`internal/engineimage`, 처리기는 `internal/app/engine_image.go`). 거절 이유는 이렇다.
+sfcd는 허락한 pull에만 답한다. Task나 빌드에 쓸 이미지를 엔진에 받으라고 하기 전에, 고정된 뿌리(`repository@sha256:…`) 하나로 pull ticket을 만든다. ticket은 뿌리의 graph를 한 번 따라가 manifest, config, layer를 모두 적어 두고, pull이 끝나면 풀린다. 저장소 이름은 정규화해서 맞춘다. 엔진은 `docker.io/library/`를 떼고 보내므로 `nginx`와 `docker.io/library/nginx`는 같은 저장소이고, tag나 digest가 붙은 이름은 `invalid`다. 클러스터 앱 이미지(`docker.io/sfc-cluster-app/<app>`)의 ticket은 sfcd가 검증한 묶음으로만 만든다(`IssueClusterApp`). 다른 pull은 이 이름으로 ticket을 만들 수 없다. 엔진 요청은 그 저장소의 살아 있는 ticket이 가진 항목일 때만 그 ticket의 원천(내장 registry, 원격 owner, 외부 원천)에서 offset부터 읽어 답한다(`internal/engine` image_tickets.go, 처리기는 `internal/app/engine_image.go`). 거절 이유는 이렇다.
 
 - `refused`: 그 저장소에 살아 있는 ticket이 없다.
 - `not-found`: digest가 ticket의 graph 밖이다. blob을 manifest로 묻는 경우도 같다.
@@ -197,6 +201,7 @@ sfcd는 허락한 pull에만 답한다. Task나 빌드에 쓸 이미지를 엔�
 2. 담당 스레드는 그 가짜 어댑터를 상대로 sfcd 쪽을 구현한다.
 3. 실제 엔진 패치는 2와 함께 진행해도 된다.
 4. 기준은 언제나 실제 구현이다(Jay 13:38 KST). 가짜와 실제가 다르면 가짜를 실제에 맞춰 고친다. 가짜에만 있는 기능은 두지 않는다.
+5. 가짜 엔진은 35·36·37을 실제 sfed처럼 `ConnectSFCD`로 연 세션에서 sfcd에 묻는다(E7). 그래서 가짜 엔진을 쓰는 시험은 sfcd의 볼륨 답·네트워크 훅·이미지 표를 실제로 지난다. 요청 본문은 sfcd가 받는 정규 JSON이어야 하므로 op 구조체 필드 순서를 sfcd 쪽과 같게 둔다.
 
 처리기는 전송과 묶지 않고 op 구조체를 받고 돌려주는 함수로 쓰고, 등록은 R18 틀에 맡긴다. 본문은 위 "프레임과 본문"을 따른다.
 

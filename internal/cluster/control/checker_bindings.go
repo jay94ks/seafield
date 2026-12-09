@@ -28,12 +28,12 @@ func sameCheckerUse(a, b checker.Use) bool { return a.Digest() == b.Digest() }
 
 func validateCheckerBindings(apps Apps, book checker.Catalog) error {
 	for _, entry := range apps.entries {
-		if execution, ok := entry.Inventory.Execution(); ok {
-			if execution.Blueprint().ValidateLifecycleCatalog(book) != nil {
+		if blueprint, ok := entry.readPlan(); ok {
+			if blueprint.ValidateLifecycleCatalog(book) != nil {
 				return ErrCatalog
 			}
 		}
-		for _, claim := range entry.Inventory.Claims() {
+		for _, claim := range entry.readClaims() {
 			if claim.Step.Kind != "task" {
 				continue
 			}

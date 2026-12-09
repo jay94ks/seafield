@@ -129,3 +129,22 @@ func TestIncidentTextInReadersLanguage(t *testing.T) {
 		t.Fatalf("korean: %s", got)
 	}
 }
+
+// A failed op's notification says the reason in words when the web has a
+// sentence for it, and keeps the bare code otherwise.
+func TestOpFailedReasonText(t *testing.T) {
+	if b := opFailedBody("NETWORK_LIMIT_REACHED"); len(b) != 1 || b[0] != "op-reason.NETWORK_LIMIT_REACHED" {
+		t.Fatal(b)
+	}
+	if b := opFailedBody("VOLUME_IN_USE"); len(b) != 1 || b[0] != "op-failed.code" {
+		t.Fatal(b)
+	}
+	if b := opFailedBody(""); len(b) != 0 {
+		t.Fatal(b)
+	}
+	n := &store.Notification{Text: notice("op-failed", map[string]string{"what": "create-tun-network x", "code": "TENANT_QUOTA_MISSING"}, opFailedBody("TENANT_QUOTA_MISSING")...)}
+	renderNotice(langEnglish, n)
+	if !strings.Contains(n.Body, "no limit on that node for this tenant") || !strings.Contains(n.Body, "TENANT_QUOTA_MISSING") {
+		t.Fatal(n.Body)
+	}
+}

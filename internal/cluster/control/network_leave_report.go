@@ -66,7 +66,7 @@ func (p Policy) ResolveNetworkLeaveReport(s state.State, caller [32]byte, raw []
 
 func (p Policy) networkLeaveReport(s state.State, cmd state.Command) (NetworkLeaveReport, error) {
 	var r NetworkLeaveReport
-	if cmd.Kind != state.ModuleReport || cmd.Key != ResourcesKey || !strings.HasPrefix(cmd.Actor, "node/") || canonical([]byte(cmd.Value), &r) != nil || r.Schema != 1 || r.Kind != networkLeaveKind || r.Cluster != p.Cluster || r.Closure.Cluster != p.Cluster || r.Closure.Owner != r.Reporter || r.Closure.Tenant == "" || r.Epoch != s.ModuleEpoch() || !ed25519.Verify(r.Reporter[:], NetworkLeaveReportBytes(r), r.Signature) {
+	if cmd.Kind != state.ModuleReport || cmd.Key != ResourcesKey || !strings.HasPrefix(cmd.Actor, "node/") || canonical([]byte(cmd.Value), &r) != nil || r.Schema != 1 || r.Kind != networkLeaveKind || r.Cluster != p.Cluster || r.Closure.Cluster != p.Cluster || !p.closureOwner(s, r.Closure.Node, r.Closure.Owner, r.Reporter) || r.Closure.Tenant == "" || r.Epoch != s.ModuleEpoch() || !ed25519.Verify(r.Reporter[:], NetworkLeaveReportBytes(r), r.Signature) {
 		return r, ErrCatalog
 	}
 	want, err := r.Command()
@@ -115,4 +115,16 @@ func (p Policy) reduceNetworkLeaveReport(s state.State, cmd state.Command) (map[
 		writes[key] = raw
 	}
 	return writes, code
+}
+
+// closureOwner: a leave's closure is signed by the reporter itself or, after
+// node rotate-key, by an earlier key of the same server, the one the member
+// joined with (its Owner; tenancy checks the signature against it). The
+// reporter is still the server's current key (nodeOwner, checked after).
+func (p Policy) closureOwner(s state.State, node string, owner, reporter [32]byte) bool {
+	if owner == reporter {
+		return true
+	}
+	members, err := p.Members(s)
+	return err == nil && members.ResourceKeyForNode(node, owner)
 }

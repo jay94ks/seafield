@@ -45,35 +45,27 @@ sfcli op show start-private-43
 
 앱 종료나 registry 정지로 Volume의 원 데이터를 지우지 않는다. 이 미리보기는 클러스터 관리 registry의 읽기 projection이며 별도 앱 소유 자원을 만들지 않는다.
 
-## ingress 맵핑 (`set-registry-ingress`)
+## ingress 자리 (`registry/forward:v1`)
 
-registry를 한 노드의 ingress 게이트웨이에 맵핑하거나 맵핑을 지운다(설계, Jay 2026-11-29: 웹에서만 부르고 sfcli 명령은 없다). 맵핑은 registry 기록의 `Ingress` 항목이고 `Spec`·`Revision`과 따로라, 바꿔도 registry가 다시 시작하지 않는다.
+클러스터 밖의 `docker login`·`push`·`pull`은 인그레스 트리의 registry 자리로 들어온다(인그레스 트리 설계 "registry 자리"). 예전의 registry 기록 `Ingress`와 `set-registry-ingress`는 없다. 자리는 `ingress-tree-change`의 `routable-set` op로 만들고, Routable은 `registry/forward:v1`이다.
 
 | 항목 | 내용 |
 |---|---|
-| Change.Action | `set-registry-ingress` |
-| Change.Payload | `{Tenant, ID, Ingress}`. `Ingress`가 `null`이면 맵핑을 지운다 |
-| Ingress | `{Node, Gateway, Limits, BlobLimits}`. `Gateway`는 `external` 또는 `local` |
-| Limits·BlobLimits | `{TimeoutMS, IdleMS, ResponseMS, BodyBytes, Requests}`, 다섯 값 모두. `BlobLimits`는 `/v2/<저장소>/blobs/uploads/…`와 `/v2/<저장소>/blobs/<digest>`, `Limits`는 그 밖의 요청 |
-| 범위 | TimeoutMS 1~86400000, IdleMS 1000~3600000이고 ResponseMS 이상, ResponseMS 1~600000, BodyBytes 1~64GiB, Requests 1~1024 |
-| Change.Expected | 기록의 `IngressRevision`(`RegistryView.IngressRevision`, 처음은 0). registry의 `Revision`이 아니다 |
-| 권한 | 맵핑: 그 테넌트·`Node`에 대한 `ManageRegistry`. 지우기: 테넌트 `ManageRegistry`의 cleanup 계약(`stop-registry`와 같음). credential 동작 제한에는 `set-registry-ingress`가 필요하다 |
-| 거절 | 같은 값 다시 보내기, 없는 맵핑 지우기, 다른 revision, 지운 registry는 ConditionFailed. 범위 밖 값은 Invalid. 모르는 노드나 테넌트 quota가 없는 노드, 클러스터 내장 registry(Tenant 빈 값)는 Forbidden. 테넌트 한도를 넘는 Requests는 `INGRESS_LIMIT_EXCEEDED` |
+| Routable.Config | `{Tenant?, Registry, Limits?, BlobLimits?}`. `Tenant`가 없으면 클러스터 내장 registry다 |
+| 자리의 scope | 클러스터 내장 registry는 클러스터 scope(`-`), 테넌트 registry는 그 테넌트 scope. 다르면 `INGRESS_NOT_OWNER` |
+| 자리의 주소 | host는 registry `Authority`의 host, 경로는 `/` 전체, `Authority`의 포트(없으면 443)가 그 자리 포트 묶음에 있고 secured여야 한다. 443이면 host 자리(`host`)나 port 자리, 다른 포트면 그 포트의 port 자리(`host:5443`)에 `port-add`로 `Secured`를 켠다. 아니면 `INGRESS_REGISTRY_PLACE` |
+| 없는 registry | 지웠거나 없는 registry는 `INGRESS_REGISTRY_UNKNOWN` |
+| Limits·BlobLimits | `{TimeoutMS, IdleMS, ResponseMS, BodyBytes, Requests}`. 범위는 TimeoutMS 1~86400000, IdleMS 1000~3600000이고 ResponseMS 이상, ResponseMS 1~600000, BodyBytes 1~64GiB, Requests 0~1024(0은 listener 예산). `BlobLimits`는 `/v2/<저장소>/blobs/uploads/…`와 `/v2/<저장소>/blobs/<digest>`, `Limits`는 그 밖(토큰, manifest, 목록) |
 
-처음 값은 `control.DefaultRegistryIngress`다. blob 전송은 6시간·idle 2분·응답 header 60초·registry blob 크기, 그 밖은 앱 route 기본값(30초, 60초, 10초, 8MiB)이고 Requests는 둘 다 0(정하지 않음)이다. 0이면 맵핑된 노드의 sfcd가 64를 테넌트의 그 노드 ingress 한도로 낮춰 쓴다(`control.TenantIngressRuntime`). 0이 아닌 Requests가 그 한도보다 크면 `INGRESS_LIMIT_EXCEEDED`(결과 Reason)로 거절한다. 맵핑한 뒤 테넌트 한도가 내려가면 sfcd가 그 한도로 낮춰 쓴다. registry를 지우면 맵핑도 사라진다.
+빠진 묶음은 `registryroute.DefaultLimits`다(Jay 2026-11-29 03:53–03:56 KST). blob 전송은 6시간·무전송 2분·응답 header 60초·min(registry blob 크기, 64GiB), 그 밖은 앱 route 기본값(30초, 60초, 10초, 8MiB)이다. 웹 `registries` 행의 `ingressDefaults`가 이 값이다.
 
-### 맵핑 문제 보고 (`ingress-problem`·`ingress-ok`)
+검사는 그 자리를 바꾸는 변경에서만 한다. 자리를 만든 뒤 registry의 `Authority`를 바꾸거나 registry를 지우면 자리는 남고 대상이 없다.
 
-맵핑된 노드의 sfcd가 route를 열지 못하면 `registry-report`로 까닭을 기록에 남기고, 다시 열리면 지운다. 웹은 `RegistryView.IngressProblem`으로 registry 카드에 까닭을 보여 준다(UI-80I). 사람이 보내는 동작이 아니다.
+각 노드의 sfcd는 커밋된 상태마다 registry별 backend 표를 다시 만들고, 요청이 오면 Routable이 이 표에서 owner를 찾는다. 그래서 owner가 옮겨도 ingress spec을 다시 만들지 않는다.
 
-| 항목 | 값 |
-| --- | --- |
-| Action | `ingress-problem`(남기기), `ingress-ok`(지우기) |
-| IngressProblem | `{Node, Code, IngressRevision, At}`. `Code`는 `REGISTRY_INGRESS_UNREACHABLE`·`REGISTRY_INGRESS_TLS_REQUIRED`, `ingress-ok`면 빈 값. `At`은 보고의 `At`과 같다 |
-| 보내는 쪽 | 맵핑의 `Node`를 가진 노드 키만. 다른 노드·다른 `IngressRevision`·맵핑 없음은 ConditionFailed |
-| 거절 | 같은 Code 다시 보내기, 더 오래된 `At`, 지울 문제 없음은 ConditionFailed |
-
-맵핑을 바꾸거나 지우거나 registry를 지우면 남은 문제도 지운다. sfcd는 기록과 다를 때만 보고한다.
+- owner 자신이면 loopback, 아니면 그 owner의 sfc-system 서버 주소로 붙는다. TLS로 다시 암호화하고 `Authority` host 이름으로 확인한다. health는 `registry.HealthPath`다.
+- 바로 끝내는 경우(no target): 모르는 registry(`REGISTRY_UNKNOWN`), serving 중인 run이 없거나 시작 문제·drain 중(`REGISTRY_STOPPED`), owner가 LAN IP 하나에만 listen해서 다른 노드가 닿지 못함(`REGISTRY_INGRESS_UNREACHABLE`).
+- 이 까닭을 웹에 보여 주는 것은 트리 상태 보고가 맡는다.
 
 ## 시작 문제 보고 (`start-problem`)
 

@@ -23,7 +23,7 @@ func managedDNSChange(t *testing.T, f *backupCoreFixture, id, action string, exp
 	raw, _ := json.Marshal(payload)
 	op := UserOperation{Schema: 1, Session: f.session, At: 2, Epoch: f.s.ModuleEpoch(), RequestID: id, RootRevision: f.s.Object(CommandKey(action)).Revision, Change: Change{Schema: 1, Principal: "admin", Action: action, Expected: expected, Payload: raw}}
 	op.Signature = ed25519.Sign(f.admin, OperationBytes(op))
-	command, err := op.Command()
+	command, err := op.SignedCommand()
 	if err != nil {
 		t.Fatal(err)
 	}

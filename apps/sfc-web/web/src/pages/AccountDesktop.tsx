@@ -12,6 +12,9 @@ import { currentSessionKey, useAuth, useSession } from '../auth/session';
 import type { OwnCredentials, UserCredential } from '../api/types';
 import { ed25519Supported, listKeys, markRegistered, removeKey, setKeyUser, shortKey, type StoredKey } from '../auth/keystore';
 import { Badge, Card, Field, HelpBox, KV, PageHeader } from '../components/ui';
+import { CardApproveNote, CardStatusBadge } from '../components/RecoveryCard';
+import { issuedDay } from '../lib/recoveryCard';
+import { serialHead } from '../api/recovery';
 import { Load } from '../components/states';
 import { Dialog } from '../components/Dialog';
 import { Menu, type MenuItem } from '../components/Menu';
@@ -23,9 +26,12 @@ import { applyPrefs, DEFAULT_PREFS, loadPrefs, POLL_SECONDS, pollText, savePrefs
 import { NewKeyDialog, selfKeyPayload } from './Account';
 import { browserChoice, commitLang, currentLang, LANG_NAME, langPreview, langSource, previewLang, restoreLang, type LangChoice, type LangSource } from '../i18n';
 import { ImportKeyDialog, ReloginDialog } from './Login';
+import { CompatCard } from '../components/CompatPasswords';
+import { FederationCard } from '../components/CompatFederations';
 import { tr } from '../i18n';
+import { NodeName, nodeName } from '../lib/nodeNames';
 
-const KIND: Record<UserCredential['kind'], string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰') };
+const KIND: Record<UserCredential['kind'], string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰'), card: tr('복구 카드'), compat: tr('외부 도구용 비밀번호') };
 const METHOD: Record<string, string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰') };
 const day = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' }) : '—');
 const WAIT = tr('클러스터가 아직 주지 않습니다');
@@ -55,6 +61,8 @@ export function AccountDesktop({ creds }: { creds: Creds }) {
         <TenantsCard />
       </div>
       <CredentialsCard creds={creds} local={local} onImport={() => setImporting(true)} onCreate={() => setCreating(true)} createDisabled={supported === false} onChange={refresh} />
+      {creds.data && <CompatCard own={creds.data} onChange={refresh} />}
+      {creds.data && <FederationCard own={creds.data} onChange={refresh} />}
       <div className="main-side">
         <SessionsCard sq={sq} creds={creds.data} local={local} />
         <LoginsCard creds={creds.data} local={local} />
@@ -120,7 +128,7 @@ function AccountCard({ sq }: { sq: SessionsQ }) {
         <button type="button" className="btn danger" onClick={() => setDlg('logout')}>
           {tr('로그아웃')}</button>
       </div>
-      {dlg === 'relogin' && <ReloginDialog title={tr('세션을 새로 받을까요?')} onLoggedOut={() => navigate('/login')} onClose={() => setDlg(undefined)} />}
+      {dlg === 'relogin' && <ReloginDialog title={tr('로그인을 연장할까요?')} extend onLoggedOut={() => navigate('/login')} onClose={() => setDlg(undefined)} />}
       {dlg === 'logout' && (
         <Dialog
           title={tr('로그아웃')}
@@ -200,7 +208,7 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
   };
   const [disabling, setDisabling] = useState<UserCredential>();
   const copy = (text: string, what: string) => void navigator.clipboard?.writeText(text).then(() => toast(tr('{what}를 복사했습니다.', { what })), () => toast(tr('{what}를 복사하지 못했습니다.', { what }), 'er'));
-  const n = creds.data?.credentials.length;
+  const n = creds.data?.credentials.filter((x) => x.kind !== 'compat').length;
   return (
     <Card
       title={tr('내 로그인 수단{p0}', { p0: n === undefined ? '' : ` (${n})` })}
@@ -215,9 +223,12 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
     >
       <Load q={creds}>
         {(c) => {
-          const enabled = c.credentials.filter((x) => x.enabled).length;
+          // 복구 카드는 로그인 수단이 아니다: 마지막 수단 셈에서 뺀다
+          const enabled = c.credentials.filter((x) => x.enabled && x.kind !== 'card' && x.kind !== 'compat').length;
           const last = (k: UserCredential) => k.enabled && enabled <= 1;
+          const card = c.credentials.find((x) => x.kind === 'card');
           return (
+            <>
             <div className="table-wrap">
               <table className="tbl" style={{ minWidth: 900 }}>
                 <thead>
@@ -232,7 +243,25 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
                   </tr>
                 </thead>
                 <tbody>
-                  {c.credentials.map((k, i) => {
+                  {c.credentials.filter((k) => k.kind !== 'compat').map((k, i) => {
+                    // 외부 도구용 비밀번호(compat)는 로그인 수단이 아니라 아래 카드에서 다룬다
+                    // ⑦ 내 계정의 카드 줄은 읽기만: 일련번호 · 발급일 · 상태. 칸 값은 어디에도 없다
+                    if (k.kind === 'card')
+                      return (
+                        <tr key={k.id || `card-${i}`}>
+                          <td>{KIND.card}</td>
+                          <td className="mono">{k.recovery ? serialHead(k.recovery.serialPrefix) : <code>{k.id}</code>}</td>
+                          <td>
+                            <span className="muted">{tr('칸 값은 어디에도 보관하지 않음')}</span>
+                          </td>
+                          <td>{k.recovery ? issuedDay(k.recovery.issuedAt) : <span className="muted">—</span>}</td>
+                          <td>{k.lastUsedAt ? fmtTime(k.lastUsedAt) : <span className="muted">—</span>}</td>
+                          <td>
+                            <CardStatusBadge enabled={k.enabled} r={k.recovery} />
+                          </td>
+                          <td />
+                        </tr>
+                      );
                     const here = localOf(local, k);
                     const name = credName(k, here);
                     const expired = !!k.expiresAt && Date.parse(k.expiresAt) < Date.now();
@@ -279,6 +308,8 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
                 </tbody>
               </table>
             </div>
+            {(!card || card.recovery?.locked) && <CardApproveNote user={c.username} locked={!!card} />}
+            </>
           );
         }}
       </Load>
@@ -435,7 +466,7 @@ function SessionsCard({ sq, creds, local }: { sq: SessionsQ; creds?: OwnCredenti
                           <div className="mono small muted">{x.address}</div>
                         </td>
                         <td>{credLabel(x.credential, x.method, creds, local)}</td>
-                        <td className="mono">{x.node}</td>
+                        <td className="mono"><NodeName id={x.node} /></td>
                         <td>{until(x.current ? session.expiresAt : x.expiresAt)}</td>
                         <td style={{ textAlign: 'right' }}>
                           {!x.current && (
@@ -452,7 +483,7 @@ function SessionsCard({ sq, creds, local }: { sq: SessionsQ; creds?: OwnCredenti
           </Load>
         )}
         {sq.data && missingNote(sq.data.missing)}
-        <span className="small muted">{tr('세션은 최대 1시간입니다. 끝내면 그 세션의 다음 요청부터 거절됩니다. 이 세션은 로그아웃으로 끝냅니다.')}</span>
+        <span className="small muted">{tr('세션은 정해진 시간이 지나면 끝납니다. 끝내면 그 세션의 다음 요청부터 거절됩니다. 이 세션은 로그아웃으로 끝냅니다.')}</span>
         {ending && <EndSessionsDialog list={ending} onClose={() => setEnding(undefined)} onDone={() => void sq.refresh()} />}
       </Card>
     </div>
@@ -516,7 +547,7 @@ function EndSessionsDialog({ list, onClose, onDone }: { list: OwnSession[]; onCl
       }
     >
       <p className="small">
-        {list.map((x) => `${clientText(x.client)} (${x.node})`).join(', ')} {' '}{tr('세션을 끝냅니다. 그 세션의 다음 요청부터 거절되고, 다시 로그인해야 합니다. 로그인 수단은 그대로입니다.')}</p>
+        {list.map((x) => `${clientText(x.client)} (${nodeName(x.node)})`).join(', ')} {' '}{tr('세션을 끝냅니다. 그 세션의 다음 요청부터 거절되고, 다시 로그인해야 합니다. 로그인 수단은 그대로입니다.')}</p>
       {err !== undefined && <MutationError error={err} />}
     </Dialog>
   );
@@ -549,8 +580,8 @@ function LoginsCard({ creds, local }: { creds?: OwnCredentials; local: StoredKey
   const wait = noEndpoint(lq.error);
   const line = (x: OwnLogin) => {
     const who = credLabel(x.credential, x.method, creds, local);
-    if (x.ok) return [who, x.client ? clientText(x.client) : '', x.address, x.node].filter(Boolean).join(' · ');
-    return [`${x.reason === 'throttled' ? tr('시도 한도 초과') : tr('실패')} · ${who}`, x.address, x.count > 1 ? tr('{count}번 (마지막 {p1})', { count: x.count, p1: fmtTime(x.lastAt) }) : '', x.node].filter(Boolean).join(' · ');
+    if (x.ok) return [who, x.client ? clientText(x.client) : '', x.address, nodeName(x.node)].filter(Boolean).join(' · ');
+    return [`${x.reason === 'throttled' ? tr('시도 한도 초과') : tr('실패')} · ${who}`, x.address, x.count > 1 ? tr('{count}번 (마지막 {p1})', { count: x.count, p1: fmtTime(x.lastAt) }) : '', nodeName(x.node)].filter(Boolean).join(' · ');
   };
   const d = lq.data;
   return (

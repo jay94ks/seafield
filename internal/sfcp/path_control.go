@@ -59,7 +59,7 @@ func validSample(p PathSample, cluster [32]byte, from, to Identity, scope []byte
 	return sampleProblem(p, cluster, from, to, scope, mtu, request) == ""
 }
 
-// A peer's sample may be stamped up to access.MaxClockSkewSeconds ahead of
+// A peer's sample may be stamped up to access.ClockSkew() ahead of
 // or behind this server's clock: servers that are not exactly in sync must
 // not refuse each other's samples.
 // sampleProblem names the first check a path sample fails, as a fixed string

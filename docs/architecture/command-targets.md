@@ -67,6 +67,8 @@
 | `node firewall allow/deny/update/remove/policy NODE` / User `node-firewall` change | node.yaml `firewall.managed`가 켜진 대상 노드 하나의 `SFC-INPUT` | system-admin ManageCluster. revision+delta, Raft 없이 대상이 바로 적용·저장, 서명 이벤트 기록. 꺼진 노드는 not-managed |
 | `firewall show` / User `cluster-firewall` | 커밋된 Raft 책 `control/firewall`(클러스터 정책·공통 규칙) | system-admin ManageCluster |
 | `firewall allow/deny/update/remove/policy` / 관리 변경 `set-cluster-firewall` | Raft 책 `control/firewall`. managed 노드마다 reconcile에서 자기 체인에 반영 | system-admin ManageCluster. Expected=revision + delta, 이벤트 `cluster-firewall-changed` |
+| `backup-store list/show` / User `backup-stores` | 커밋된 Raft 책 `control/backup-stores`와 구성원마다 파생한 `NODE/default` | system-admin ManageCluster(전부), 또는 `--usable-by`로 그 테넌트 ManageVolumes(그 테넌트가 고를 수 있는 것만, 경로 없음) |
+| `backup-store add/set/remove` / 관리 변경 `add-backup-store`·`set-backup-store`·`remove-backup-store` | Raft 책 `control/backup-stores` | system-admin ManageCluster. Expected=책 revision, X10 `storage-backup-stores-v1`, 이벤트 `backup-stores-changed` |
 | `manage node-tenant-usage --node NODE [--after CURSOR]` | 선택 node의 tenant별 관측/예약/한도 | system-admin ManageCluster. node-summary의 TenantsNext 사용 |
 | `manage mesh-links` / `mesh links` + 같은 필터 | 전체 node 쌍 또는 tenant 허용 node 쌍 | system 관리자 상세 / tenant Read 상태 요약. 링크 재설정 없음 |
 | `manage raft-status` / `raft-status [--after CURSOR]` | 연결한 node의 로컬 합의 진단 | system-admin ManageCluster·현재 Session을 로컬 마지막 적용 catalog로 확인. 단절 시 stale, 관리 변경의 quorum 정책을 우회하지 않음 |

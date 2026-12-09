@@ -110,6 +110,34 @@ func TestRealServerOpActions(t *testing.T) {
 	if code, out := submit("set-network-toggle", b["expected"].(float64), map[string]any{"Tenant": "shop", "Name": "mesh", "Toggle": "local", "On": true}); opState(t, code, out) != "applied" {
 		t.Fatalf("set-network-toggle: %d %v", code, out)
 	}
+	// its own packet queue: the same Networks base; the member's queue is
+	// the lowest of the limits and the setting
+	c.Wait("mesh base after toggle", func() bool {
+		_, nb := base("set-network-packet-queue", map[string]any{"Tenant": "shop", "Name": "mesh"})
+		return nb["expected"] != b["expected"]
+	})
+	_, b = base("set-network-packet-queue", map[string]any{"Tenant": "shop", "Name": "mesh"})
+	if code, out := submit("set-network-packet-queue", b["expected"].(float64), map[string]any{"Tenant": "shop", "Name": "mesh", "PacketQueue": map[string]any{"Packets": 32, "Bytes": 65536}}); opState(t, code, out) != "applied" {
+		t.Fatalf("set-network-packet-queue: %d %v", code, out)
+	}
+	c.Wait("mesh queue", func() bool {
+		_, out := f.do("GET", "/api/v1/t/shop/networks", nil)
+		items, _ := out["items"].([]any)
+		for _, it := range items {
+			n, _ := it.(map[string]any)["network"].(map[string]any)
+			if n["name"] != "mesh" {
+				continue
+			}
+			pq, _ := n["packetQueue"].(map[string]any)
+			ms, _ := n["members"].([]any)
+			if pq == nil || pq["packets"] != float64(32) || len(ms) != 1 {
+				return false
+			}
+			mq, _ := ms[0].(map[string]any)["packetQueue"].(map[string]any)
+			return mq != nil && mq["queuePackets"] == float64(32) && mq["queueBytes"] == float64(65536)
+		}
+		return false
+	})
 
 	// refusals
 	if code, out := base("put-registry", map[string]any{}); code != 422 || errCode(out) != "unsupported" {

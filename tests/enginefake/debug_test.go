@@ -13,9 +13,10 @@ import (
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
 
-	"github.com/jay94ks/seafield/internal/enginedns"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/pkg/sfcp/enginemux"
 	"github.com/jay94ks/seafield/pkg/sfcp/wire"
@@ -114,13 +115,13 @@ func TestDNSUpstreamsAndEvents(t *testing.T) {
 		t.Fatal("none resolves no outside name", mode, got)
 	}
 
-	if !e.DNS("x", enginedns.Result{Upstream: "10.254.0.53", Result: enginedns.Timeout, RTTms: 2000, Count: 3}) {
+	if !e.DNS("x", engine.DNSResult{Upstream: "10.254.0.53", Result: engine.DNSTimeout, RTTms: 2000, Count: 3}) {
 		t.Fatal("no container")
 	}
 	e.mu.Lock()
 	last := e.feed[len(e.feed)-1]
 	e.mu.Unlock()
-	r, ok := enginedns.Parse(last)
+	r, ok := engine.DNSParse(last)
 	if !ok || r.Container != created.ID || r.Result != "timeout" || r.Count != 3 || r.RTTms != 2000 || last.Actor.Attributes["name"] != "x" {
 		t.Fatal(r, ok, last)
 	}
@@ -188,5 +189,57 @@ func TestDebugLogLevelAndRing(t *testing.T) {
 	a = callOver(t, s, sfcp.EngineDebug, map[string]any{"Op": "logs", "OpID": "r3", "After": 0, "MaxBytes": 0})
 	if g, ok := a["Gap"].(map[string]any); !ok || g["From"] != float64(1) {
 		t.Fatal(a["Gap"])
+	}
+}
+
+// EN1 and EN4 (devel/design/event-wait.md 8): "head" reports the feed's
+// boot and newest seq; network connect and disconnect carry the container's
+// org.sfc.* labels, around start and after die.
+func TestEventsHeadAndNetworkLabels(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	e, s := sfcdSession(t)
+	e.AddImage(dockerspec.DockerOCIImage{}, "registry.test/x:1")
+	c, err := client.New(client.WithHost(e.Endpoint()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err = c.NetworkCreate(ctx, "app", client.NetworkCreateOptions{Driver: "bridge"}); err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{"org.sfc.owner": "o1", "org.sfc.key": "t1/app1/web", "other": "x"}
+	created, err := c.ContainerCreate(ctx, client.ContainerCreateOptions{Config: &container.Config{Image: "registry.test/x:1", Labels: labels}, HostConfig: &container.HostConfig{NetworkMode: "app"}, Name: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Exit("x", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	e.mu.Lock()
+	feed, boot := append([]events.Message(nil), e.feed...), e.boot
+	e.mu.Unlock()
+	var order []string
+	for _, m := range feed {
+		if m.Type == "network" && (m.Action == "connect" || m.Action == "disconnect") {
+			a := m.Actor.Attributes
+			if a["container"] != created.ID || a["name"] != "app" || a["org.sfc.owner"] != "o1" || a["org.sfc.key"] != "t1/app1/web" || a["other"] != "" {
+				t.Fatal(m.Action, a)
+			}
+		}
+		if m.Type == "network" || m.Action == "start" || m.Action == "die" {
+			order = append(order, string(m.Action))
+		}
+	}
+	if fmt.Sprint(order) != "[create connect start die disconnect]" {
+		t.Fatal(order)
+	}
+	a := callOver(t, s, sfcp.EngineEvents, map[string]any{"Op": "head", "OpID": "h1"})
+	if a["Result"] != "applied" || a["Boot"] != boot || a["Last"] != float64(len(feed)) {
+		t.Fatal(a, boot, len(feed))
 	}
 }

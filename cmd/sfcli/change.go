@@ -182,7 +182,7 @@ func (g *globals) send(c *cli.Context, s *session, ch change) (*state.Result, er
 		}
 		record.Result = reply.Result
 	}
-	st, detail := changeState(*record.Result, ch.Async)
+	st, detail := operationState(record.Operation, *record.Result, ch.Async)
 	g.settle(ch.ID, st, detail)
 	if record.Result.Code != state.Applied {
 		return record.Result, errors.New(detail)
@@ -210,10 +210,25 @@ var resultCodes = map[state.Code]string{
 	state.Expired:         "rejected: the session expired; log in again and resume",
 	state.LedgerFull:      "rejected: too many pending requests; try again later",
 	// Typed refusals with their own reason (state.RejectionReason).
-	state.RegistryAuthorityInUse: "rejected: another registry already serves that authority",
-	state.RegistryPortInUse:      "rejected: another registry already uses that port on the node",
-	state.VolumeInUse:            "rejected: the volume is still in use (an app or a registry holds it); stop that first",
+	state.RegistryAuthorityInUse:  "rejected: another registry already serves that authority",
+	state.RegistryPortInUse:       "rejected: another registry already uses that port on the node",
+	state.VolumeInUse:             "rejected: the volume is still in use (an app or a registry holds it); stop that first",
+	state.TenantQuotaMissing:      "rejected: the tenant has no limit on that node; set one with 'sfcli tenant quota set TENANT NODE'",
+	state.NetworkLimitReached:     "rejected: the node's network limit (node-wide or the tenant's) is used up; raise it with 'sfcli tenant quota set' or 'sfcli node quota set'",
+	state.PacketQueueOverLimit:    "rejected: the network packet_queue is above the node or tenant packet queue limit on one of its servers",
+	state.VolumeSizeRequired:      "rejected: the node has a volume limit, so the volume needs a size",
+	state.VolumeLimitMissing:      "rejected: the node has no volume limit; set one with 'sfcli volume backup limits set --node NODE --volume-size ... --volumes ...'",
+	state.VolumeLimitOwnerChanged: "rejected: the node's volume limit was set under an older node key; set it again",
+	state.SecretNameReserved:      "rejected: that secret or group name is reserved (app, tenant, cluster, group, apps and app-scope IDs); pick another name, or use --app for an app secret",
+	state.RegistryVolumeNotReady:  "rejected: the registry's volume is still being created; wait until its status is Ready (sfcli volume list), then create the registry again",
+	state.SecretAppScope:          "rejected: that crosses an app's secret scope; an app's secrets stay under that app (use --app APP)",
+	state.NodeNameNotCleaned:      "rejected: " + nodeNameNotCleanedText,
+	// NotMet's reason is the cluster's own (changeState adds it).
+	state.NotMet: "rejected",
 }
+
+// nodeNameNotCleanedText is NODE_NAME_NOT_CLEANED, also said before sending.
+const nodeNameNotCleanedText = "that name belongs to a removed node whose records are not cleaned up yet; run 'sfcli node cleanup NAME' first, or choose another name"
 
 // retryable results are not final: the same original can be resent after
 // logging in again or once the ledger has room.
@@ -249,6 +264,16 @@ func changeState(r state.Result, async bool) (cli.State, string) {
 	return cli.Done, detail
 }
 
+// operationState is changeState with the refusal the client can tell from
+// what op signed: which book and which revisions differ.
+func operationState(op control.UserOperation, r state.Result, async bool) (cli.State, string) {
+	st, detail := changeState(r, async)
+	if refusal := userauth.OperationRefusal(op, r); refusal != nil && r.Code != state.NotMet {
+		detail += " (" + refusal.Text() + ")"
+	}
+	return st, detail
+}
+
 // opSession opens the session an op was sent with: its context and tenant,
 // unless --context/--tenant say otherwise.
 // openSession and openOpSession open the logged-in session of a command
@@ -260,9 +285,8 @@ var (
 
 func (g *globals) opSession(c *cli.Context, op cli.Op) (*session, error) {
 	if g.session != nil {
-		s := *g.session
-		s.closers = nil // the test owns it
-		return &s, nil
+		t := g.session // the test owns its closers
+		return &session{Client: t.Client, Target: t.Target, Stored: t.Stored, Home: t.Home, Context: t.Context, tenant: t.tenant}, nil
 	}
 	h := *g
 	if h.context == "" && op.Context != "default" {
@@ -319,7 +343,7 @@ func changeHandler(g *globals, before func(c *cli.Context, s *session, op contro
 			}
 			record.Result = reply.Result
 		}
-		st, detail := changeState(*record.Result, async)
+		st, detail := operationState(record.Operation, *record.Result, async)
 		return st, detail, nil
 	}
 	return cli.Handler{

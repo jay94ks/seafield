@@ -3,6 +3,7 @@
 package api
 
 import (
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 )
@@ -12,10 +13,20 @@ type NoParams struct{}
 
 // WhoamiReply is the signed-in account and the CAS window a new operation
 // starts from: the current module epoch and the root revision of each book.
+// Now (unix milliseconds by the answering server's clock) and ClockSkew
+// (the cluster's window in seconds, access.ClockPolicy) let a client refuse
+// to sign when its own clock is off by more than the window
+// (devel/design/clock-skew.md); old servers leave them 0. Access is the
+// cluster's access token policy (access.AccessPolicy, revision 0 for the
+// defaults); a server older than it leaves it out.
 type WhoamiReply struct {
-	User        UserView
-	ModuleEpoch uint64
-	Roots       map[string]uint64
+	User          UserView
+	ModuleEpoch   uint64
+	Roots         map[string]uint64
+	Now           int64                `json:",omitempty"`
+	ClockSkew     int64                `json:",omitempty"`
+	ClockRevision uint64               `json:",omitempty"`
+	Access        *access.AccessPolicy `json:",omitempty"`
 }
 
 // Root is the root revision an operation on key's book compares against.

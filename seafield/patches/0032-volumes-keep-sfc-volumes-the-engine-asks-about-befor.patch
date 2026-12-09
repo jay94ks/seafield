@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 28 Nov 2026 20:43:40 +0000
-Subject: [PATCH 32/32] volumes: keep sfc volumes the engine asks about before
+Subject: [PATCH 32/40] volumes: keep sfc volumes the engine asks about before
  sfcd answers
 
 

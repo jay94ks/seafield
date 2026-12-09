@@ -28,6 +28,7 @@ func applyDiagnostics(g *logsub.Log, c config.Node) {
 	size, _ := c.Diagnostics.SizeBytes()
 	g.Ring.Resize(size)
 	subs := c.Diagnostics.DebugSubs()
+	g.Levels.SetDeep(c.Diagnostics.Enabled)
 	g.Levels.Set(subs)
 	diag := g.For(logsub.Diag)
 	if slices.Contains(subs, logsub.Web) && (c.ClusterApps.Web == nil || !c.ClusterApps.Web.Enabled) {

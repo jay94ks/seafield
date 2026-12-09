@@ -19,13 +19,13 @@ sfcli app down shop
 | 명령 | 하는 일 |
 |---|---|
 | `app check [-f FILE]` | 노드에 보내지 않고 파일을 읽어 본다. `-o json`이면 정규화한 앱을 출력한다 |
-| `app diff [-f FILE] [--save PLAN]` | 노드가 계획한 변경 목록. `interruption` 칸은 바꿔 끼우는 동안 서비스가 멈추는 이유다(`VOLUME_WRITER` 쓰기 Volume, `HOST_PORT` 노드 포트, `STATIC_ADDRESS` 고정 주소, `VOLUME_MOVE` Volume이 다른 노드로 감, `SINGLE_INSTANCE` 다른 노드에 복제본 없음). 비어 있으면 다른 복제본이 계속 받는다. `--save`는 고정한 계획을 파일로 남긴다. ingress 규칙이 인증서 자동화 경로(`/.well-known/acme-challenge` 이하)를 쓰면 무시된다는 경고를 stderr에 쓴다([자세히](../reference/ingress-gateways.md#인증서-자동화-경로)). 클러스터 수준 도메인 아래라 시스템 관리자 승인을 기다릴 route host도 stderr에 알린다([승인](domain.md#route-host-승인)) |
+| `app diff [-f FILE] [--save PLAN]` | 노드가 계획한 변경 목록. `interruption` 칸은 바꿔 끼우는 동안 서비스가 멈추는 이유다(`VOLUME_WRITER` 쓰기 Volume, `HOST_PORT` 노드 포트, `STATIC_ADDRESS` 고정 주소, `VOLUME_MOVE` Volume이 다른 노드로 감, `SINGLE_INSTANCE` 다른 노드에 복제본 없음). 비어 있으면 다른 복제본이 계속 받는다. `--save`는 고정한 계획을 파일로 남긴다. ingress 규칙이 인증서 자동화 경로(`/.well-known/acme-challenge` 이하)를 쓰면 무시된다는 경고를 stderr에 쓴다([자세히](../reference/ingress-gateways.md#인증서-자동화-경로)). 클러스터 수준 도메인 아래라 시스템 관리자 승인을 기다릴 route host도 stderr에 알린다([승인](domain.md)). 표 아래 `Ingress tree:` 절은 배포가 인그레스 트리에 더하는(`+`), 바꾸는(`~`), 지우는(`-`) slot과 항목(`service:port weight`)이다. 그대로인 slot은 적지 않는다. 손으로 만든 slot이 그 주소에 있으면 배포가 `INGRESS_MANUAL_CONFLICT`로 멈춘다고 알린다. JSON은 `IngressSlots`(`Change`, `Address`, `Entries`, `Before`, `Manual`)다 |
 | `app deploy [-f FILE \| --plan PLAN] [--force]` | 계획하고 올리고 배포를 시작한 뒤 healthy까지 기다린다. `--plan`은 `diff --save`로 남긴 계획을 그대로 배포한다. 자동화 경로 경고는 diff와 같다. 같은 테넌트의 다른 앱이 같은 노드·게이트웨이에서 쓰는 host+prefix면 `INGRESS_ROUTE_TAKEN`으로 멈추고, `--force`면 두 앱이 함께 받는다(`--plan`에는 `diff --save --force`로 준다, [게이트웨이](../reference/ingress-gateways.md)). Git을 따르는 앱이면 파일의 `x-sfc.cd`로 정책만 바꾸거나, 블록이 없으면 확인 뒤 CD를 끈다([cd](cd.md#appyaml-x-sfccd)) |
 | `app down APP` | 앱의 컨테이너를 모두 멈추고 지운다(확인 질문). 다 지워질 때까지 기다린다 |
 | `app archive APP [--store NAME] [--no-compress]` | 내린 앱의 볼륨을 모두 압축·봉인해 보관하고 비운다. 되살리기는 `volume unarchive`. [볼륨 보관](volume.md#내린-앱의-볼륨-보관하기) |
 | `app resend APP [STEP]` | 배포가 `unknown`이면, 보냈지만 도착했는지 모르는 단계를 한 번 더 보낸다(확인 질문). 같은 명령이라 이미 도착했으면 두 번 적용되지 않는다. 그런 단계가 하나면 STEP을 빼도 된다 |
 | `app list` | tenant의 앱 목록 |
-| `app show APP` | 배포 상태, health, 마지막 작업, CD. route host가 클러스터 도메인 아래면 그 host의 상태(`waiting for approval`, `denied`, `approved`)도 보여 준다. 테넌트 자기 도메인 아래 host는 늘 열려 있어 적지 않는다. `-o json`은 `route_hosts: [{host, state}]`([host 승인](domain.md#route-host-승인)) |
+| `app show APP` | 배포 상태, health, 마지막 작업, CD. route host가 클러스터 도메인 아래면 그 host의 상태(`waiting for approval`, `denied`, `approved`)도 보여 준다. 테넌트 자기 도메인 아래 host는 늘 열려 있어 적지 않는다. `-o json`은 `route_hosts: [{host, state}]`([host 승인](domain.md)) |
 | `app history APP [--after CURSOR]` | 배포한 버전 목록(최근 것부터) |
 | `app source APP [--revision N] [--section S]` | 노드가 보관한 그 버전의 app.yaml 원문 |
 
@@ -33,6 +33,7 @@ sfcli app down shop
 
 - `--no-wait`: 노드가 받기만 하면 돌아온다.
 - `--wait-timeout 15m`: 기다리는 시간. 넘기면 종료 코드 4로 돌아오지만 배포는 계속된다.
+- 기다리는 동안 healthy가 아닌 이유가 바뀔 때마다 `waiting: TASK_EXITED api on jay2 (exit 2)`처럼 한 줄씩 적는다. 컨테이너가 시작조차 못 하거나(`TASK_FAILED`) 30초 넘게 계속 0이 아닌 코드로 끝나면(`TASK_EXITED`) 기다리지 않고 그 이유를 적은 뒤 종료 코드 1로 돌아온다(결과를 모르는 4가 아니다). 배포는 그대로이니 `sfcli app logs APP SERVICE`로 원인을 보고 app.yaml을 고쳐 다시 배포하거나 `sfcli app down APP`으로 내린다.
 - Ctrl-C는 기다리기만 멈추고 배포를 멈추지 않는다.
 - 끊긴 작업은 `sfcli op show ID`로 확인하고 `sfcli op resume ID`로 같은 작업을 이어 간다. 새 배포를 보내지 않는다.
 - `--id ID`로 ID를 직접 정할 수 있다. 같은 ID로 다시 실행하면 새로 보내지 않고 그 작업을 이어 가거나 결과를 보여 준다.
@@ -41,27 +42,9 @@ sfcli app down shop
 - 노드가 배포의 한 단계를 거절하면 어느 단계를 왜 거절했는지 보여 주고 종료 코드 3으로 끝난다.
 - 컨테이너는 0이 아닌 숫자 UID:GID로만 돈다. 이미지의 `USER`가 비어 있거나(root) 이름이면 서비스에 `user: "10001:10001"`처럼 적어야 한다. 그러지 않으면 그 노드가 이미지를 받은 뒤 Task를 만들지 않고, 배포는 `failed`로 끝난다. `sfcli op show ID`(또는 deploy 결과)는 "<task> on <server> cannot start: the image runs as root or a named user; ..."처럼 이유를 보여 준다. 이미지가 `VOLUME`을 선언했는데 서비스가 그 경로에 volume이나 tmpfs를 마운트하지 않아도 같은 방식으로 `failed`가 된다(`the image declares a VOLUME the service does not mount; …`). Seafield는 이름 없는 저장소를 만들지 않는다. 경로는 그 서버의 sfcd 로그 `app task … cannot start:` 줄에 나온다. 이미지 실행 설정이 지원되지 않는 다른 경우도 같은 방식으로 `failed`가 되고, 어느 부분인지는 같은 로그 줄에 나온다(digest가 고정된 이미지와 같은 설정은 다시 시도해도 바뀌지 않는다). 고친 뒤 같은 이름으로 다시 배포한다. 실패한 배포의 단계가 모두 끝났으면(보내는 중인 단계가 없으면) 새 배포가 그것을 넘겨받아, 시작하지 못한 Task를 정리하고 새로 만든다. `app down`은 필요 없다. 실패한 배포에 아직 보내는 중인 단계가 있으면 새 배포는 거절되고, `sfcli op show ID`가 그 배포와 기다릴지 내릴지를 알려 준다.
 
-### 웹 UI route (`cluster-app/web`)
+### 웹 UI route
 
-웹 UI(sfc-web)로 가는 ingress route는 앱이 아니라 클러스터 설정이다. 시스템 관리자만 바꿀 수 있다. 파일의 `name`을 `cluster-app/web`으로 쓰고 `x-sfc.ingress`만 적는다. `services`, Volume, Secret, 망, CD, backend(망·포트·health 경로)는 적지 않는다. backend는 sfc-web 자신이고 고정이다.
-
-```yaml
-name: cluster-app/web
-x-sfc:
-  ingress:                  # 앱 ingress와 같은 route 목록
-    - node: node-a          # 이 route를 여는 노드(모든 route가 같은 노드)
-      host: sfc.example.com
-      prefix: /             # 기본 /
-      gateway: local        # external | local, 기본 external
-```
-
-수신 주소는 적지 않는다. route를 여는 노드의 gateways 설정에서 그 게이트웨이의 공유 수신 주소를 모두 쓴다. 요청·연결 한도도 적지 않고 고정 기본값을 쓴다.
-
-- `sfcli app diff -f web.yaml`: 지금 설정과 무엇이 다른지 보여 준다. `--save`는 쓰지 않는다.
-- `sfcli app deploy -f web.yaml`: 설정을 바꾼다. 확인 질문 뒤 바로 적용되며 기다리지 않는다.
-- `sfcli app down cluster-app/web`: route를 지운다. 그 노드의 ingress가 진행 중인 요청을 마치고 닫는다.
-- 같은 노드·수신 주소·게이트웨이에서 테넌트 앱과 host가 같으면 prefix와 상관없이 거절한다. 반대로 테넌트 앱도 이 route의 host를 쓸 수 없다. ingress는 같은 host에서 더 긴 prefix를 먼저 고르므로, 다른 앱이 `/api`만 가져가도 웹 UI 로그인이 그 앱으로 가기 때문이다.
-- route를 바꾸면 옛 listener를 먼저 닫고 새것을 연다(잠깐 끊긴다). 웹 컨테이너 주소가 바뀌는 것만으로는 끊기지 않는다.
+웹 UI(sfc-web)로 가는 route는 인그레스 트리의 slot이다. 대상은 `cluster-app/web`이다(`sfcli ingress slot add sfc.example.com/ --target cluster-app/web`). `cluster-app/NAME` 이름의 파일이나 앱 이름은 `app diff`·`deploy`·`down`이 받지 않는다.
 
 ## 컨테이너
 
@@ -76,6 +59,8 @@ x-sfc:
 | `app clear-logs APP [SERVICE]` | 노드마다 보관한 로그를 지운다(확인 질문). SERVICE를 빼면 앱 전체. 컨테이너는 그대로 돈다. 지운 로그는 되살릴 수 없다 |
 
 모든 컨테이너 명령은 `--instance TASK`로 서비스의 여러 Task 중 하나를 고르고, `--max-bytes N`으로 출력 크기를 줄인다. `-o json`은 logs·top·stats의 구조화된 결과를 준다. 자세한 동작은 [컨테이너 운영](../reference/container-operations.md)에 있다.
+
+`exec`는 결과를 되찾을 수 있게 실행마다 이 컴퓨터에 기록을 남긴다. 끝난 실행을 이 컴퓨터가 보면(종료 코드를 받았거나, 같은 `--id`로 다시 불러 끝났다고 들었으면) 그 기록을 지운다. 노드가 기록을 이미 지웠다고(`EXEC_RECORD_EXPIRED`) 답해도 지운다. 그 뒤 같은 `--id`는 다시 쓸 수 없다. 결과를 못 본 기록이 사용자마다 256개 쌓이면 새 `exec`는 한도 초과로 거절되고 3으로 끝난다. 그때 `sfcli manage prune`이 노드에 상태를 물어 끝났거나 노드에서 만료된 실행의 기록을 지운다(`exec_removed`, `exec_kept`).
 
 `restart`는 노드가 받으면 돌아오고, 진행은 `sfcli op show ID`로 본다. `clear-logs`는 작업 기록이 없는 요청 하나다. 노드마다 결과(`ok`, `denied`, `unreachable`, `unavailable`)와 지운 줄 수를 보여 주고, 지우지 못한 노드가 있으면 "N대 중 M대 지움"을 알리고 1로 끝난다. 같은 명령을 다시 실행하면 나머지 노드도 지운다.
 

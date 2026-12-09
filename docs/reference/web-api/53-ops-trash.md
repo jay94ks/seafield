@@ -12,7 +12,6 @@
 | `mcp-server` | `DELETE /system/mcp/{name}` | 정의·도구 설정을 다시 넣고, 그 노드를 쓰던 지침의 `mcpServers`에 다시 더한다 | 토큰(`bearer`는 꺼진 채 `error: token needed`), OAuth 로그인(`needsLogin`) |
 | `guide` | `DELETE /guides/…` | 지침과 지난 버전을 모두 다시 넣는다 | 없음 |
 | `dns-record` | 망 DNS에 직접 더한 레코드를 뺀 변경이 확정될 때(`PATCH …/dns/records`의 `remove`, 설정 바꾸기 포함). 같은 이름·종류를 함께 더한 것은 고치기라 남기지 않는다(그 변경의 [되돌리기](52-ops-revert.md)를 쓴다) | `configure-network-dns` 변경 | 없음 |
-| `cluster-app-route` | `remove-cluster-app-route`가 확정될 때 | 그 전 경로 정의 전체로 `put-cluster-app-route` 변경 | 없음 |
 
 앱 ‘내리기’는 원래처럼 내린 앱 보관(`/archived`)에 남는다. 목록에는 `kind: app`, `restore: link`로 함께 보인다. 사용자는 sfcd에서 지울 수 없고 끄기만 하므로 여기 없다. 데이터 저장소의 데이터, 망·테넌트·노드는 되살리지 않는다.
 
@@ -29,14 +28,14 @@
   "link":{"kind":"archived-apps","tenant":"shop","app":"php-legacy"}}]}
 ```
 
-최신순이다. 내가 그 종류를 관리할 수 있는 범위만 보인다: 웹훅은 테넌트 관리자(클러스터 웹훅은 시스템 관리자), 지침은 그 범위를 고칠 수 있는 사람, MCP 서버와 클러스터 앱 경로는 시스템 관리자, 망 DNS 레코드는 그 테넌트 사람. 망 DNS 레코드와 클러스터 앱 경로의 되살리기 권한은 sfcd가 판단한다.
+최신순이다. 내가 그 종류를 관리할 수 있는 범위만 보인다: 웹훅은 테넌트 관리자(클러스터 웹훅은 시스템 관리자), 지침은 그 범위를 고칠 수 있는 사람, MCP 서버는 시스템 관리자, 망 DNS 레코드는 그 테넌트 사람. 망 DNS 레코드의 되살리기 권한은 sfcd가 판단한다.
 
 | 칸 | 뜻 |
 |---|---|
 | `op` | sfcd 정의: 그것을 뺀 내 작업 ID(토스트의 [실행 취소]가 이것으로 항목을 찾는다) |
 | `restore` | `here`: 아래 끝점. `link`: `link`의 화면 |
 | `lost` | 되살려도 돌아오지 않는 것: `secret`, `token`, `login` |
-| `detail` | 종류별 보기. `webhook`: kind·role·format·sign·url·target·links(연결 수). `mcp-server`: url·auth·tools·guides. `guide`: scope·app·version·versions. `dns-record`: network·name·type·value·ttl. `cluster-app-route`: app·file(경로 파일 YAML) |
+| `detail` | 종류별 보기. `webhook`: kind·role·format·sign·url·target·links(연결 수). `mcp-server`: url·auth·tools·guides. `guide`: scope·app·version·versions. `dns-record`: network·name·type·value·ttl. |
 
 `GET /trash/{id}` → `{item}`. 없거나 기간이 지났거나 볼 수 없으면 `404`.
 
@@ -48,13 +47,13 @@
 
 | 칸 | 뜻 |
 |---|---|
-| `opId` | `dns-record`, `cluster-app-route`만. 되살리기 변경의 ID(UUID v4, 소문자) |
+| `opId` | `dns-record`만. 되살리기 변경의 ID(UUID v4, 소문자) |
 | `name` | 다른 이름으로 되살리기. `webhook`·`mcp-server`는 새 이름, `dns-record`는 zone 아래 이름(`www`처럼) |
-| `replace` | 같은 자리에 지금 다른 것이 있으면 바꿔 넣기. `guide`는 지금 지침 위에 새 버전으로, `dns-record`는 같은 이름·종류의 지금 레코드를 빼고, `cluster-app-route`는 지금 정의를 덮는다 |
+| `replace` | 같은 자리에 지금 다른 것이 있으면 바꿔 넣기. `guide`는 지금 지침 위에 새 버전으로, `dns-record`는 같은 이름·종류의 지금 레코드를 빼고 |
 
 - 같은 이름·자리에 지금 무엇이 있으면 `409 exists`이고 `current`에 그것을 담는다. 화면은 ‘되살리지 않고 닫기’·‘바꿔 넣기’(`replace`)·‘다른 이름으로’(`name`)를 고르게 한다.
 - 웹 자체 정의(`webhook`, `mcp-server`, `guide`) → `200 {restored:{kind, name, enabled?, version?}, secret?:{set, value}}`. `secret.value`는 이때 한 번만 준다.
-- sfcd 정의(`dns-record`, `cluster-app-route`) → [작업](04-operation.md)과 같은 `{op}`. 변경이 확정되면 그 항목이 목록에서 빠진다. 거절·실패면 남는다. `dns-record`는 망이나 관리 DNS가 없으면 `422 target-gone`, zone이 바뀌었으면 `422 zone-changed`(다른 이름으로 되살린다), 같은 레코드가 이미 있으면 `422 exists`.
+- sfcd 정의(`dns-record`) → [작업](04-operation.md)과 같은 `{op}`. 변경이 확정되면 그 항목이 목록에서 빠진다. 거절·실패면 남는다. `dns-record`는 망이나 관리 DNS가 없으면 `422 target-gone`, zone이 바뀌었으면 `422 zone-changed`(다른 이름으로 되살린다), 같은 레코드가 이미 있으면 `422 exists`.
 
 ## 비우기: `DELETE /trash/{id}`
 

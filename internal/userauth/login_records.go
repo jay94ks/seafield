@@ -36,9 +36,12 @@ func (s Service) recordLogin(t *api.Ticket, hint *loginlog.Client, source string
 	session, ok := replyData[access.Session](reply)
 	switch {
 	case reply.Code == "ok" && ok:
-		r.OK, r.Session, r.ExpiresAt, r.AccountRevision = true, session.ID, session.ExpiresAt, session.AccountRevision
+		r.OK, r.Session, r.ExpiresAt, r.AccountRevision, r.CredentialRevision = true, session.ID, session.ExpiresAt, session.AccountRevision, session.CredentialRevision
 	case reply.Code == cluster.ReplyDenied:
 		r.Reason = reason
+	case slices.Contains(loginlog.Reasons, reply.Code):
+		// A refusal after the proof held says why.
+		r.Reason = reply.Code
 	default:
 		return
 	}
@@ -136,7 +139,7 @@ func (s Service) ownSessions(ctx context.Context, view cluster.View, session acc
 				done = true
 				break
 			}
-			if r.OK && r.ExpiresAt > now.Unix() && catalog.SessionLive(r.User, r.Session, r.Credential, r.AccountRevision) {
+			if r.OK && r.ExpiresAt > now.Unix() && catalog.SessionLive(r.User, r.Session, r.Credential, r.AccountRevision, r.CredentialRevision) {
 				out.Items = append(out.Items, r)
 			}
 		}

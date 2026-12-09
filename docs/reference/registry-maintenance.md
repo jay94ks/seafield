@@ -84,7 +84,7 @@ REGISTRY_BUDGET는 원 metadata transaction 전, manifest/blob 변경 없이 확
 
 ## 내장 registry 실행·보존 경계
 
-태그 삭제는 해당 별칭·게시 시각만 제거한다. digest 삭제는 원 manifest와 이를 가리키는 현재 별칭을 제거한다. 다른 index/subject가 해당 manifest를 참조하면 거부한다. config/layer 파일은 별도 명시 GC에서만 회수한다. [이미지 사용처](image-usages.md)의 같은 코어를 실제 변경 직전에 다시 검사한다.
+태그 삭제는 해당 별칭·게시 시각만 제거한다. digest 삭제는 원 manifest와 이를 가리키는 현재 별칭을 제거한다. 다른 index/subject가 해당 manifest를 참조하면 거부한다. Docker는 같은 이미지를 다른 repository에 push할 때 그 repository를 원본으로 한 blob mount(`?mount=&from=`)를 요청하고, 토큰도 원본의 pull까지 달라고 한다. 포트가 다른 registry에도 그렇게 한다. 토큰은 push하는 repository 하나에만 발급하고 원본 scope는 빼며, mount 요청은 일반 업로드 시작(202)으로 받는다. push는 아직 없는 subject를 가리키는 referrer manifest도 받는다. Docker 기본 build의 증명 manifest가 이미지보다 먼저 올라오기 때문이다. 이미 있는 subject라면 크기와 media type이 맞아야 한다. 정리 graph는 저장된 subject만 따라간다. descriptor의 내장 `data`는 그 digest·크기와 같은 바이트일 때만 받고, 해당 blob도 따로 있어야 한다. config/layer 파일은 별도 명시 GC에서만 회수한다. [이미지 사용처](image-usages.md)의 같은 코어를 실제 변경 직전에 다시 검사한다.
 
 수락된 작업은 같은 registry의 새 push 발급과 해당 이미지의 새 Task/CD/compiler 참조를 막는다. GC는 같은 registry 전체에 대해 이 참조 유입을 막는다. 기존 실행 컨테이너를 자동 종료하지 않는다. 이미 발급된 push 자격은 원 만료 범위에서 마치게 하고, 그 범위와 진행 중 native 요청·reader·upload가 끝난 뒤 정리한다. 임의 timeout을 push 종료 증명으로 삼지 않는다.
 

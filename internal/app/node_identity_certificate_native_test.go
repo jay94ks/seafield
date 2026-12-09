@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -57,36 +58,60 @@ func prepareIngressCertificate(t *testing.T, ctx context.Context, user userauth.
 }
 
 // registerTestDomain adds a cluster domain once, so stored certificates
-// under it get links.
-func registerTestDomain(t *testing.T, ctx context.Context, user userauth.Client, peer sfcp.Peer, session access.Session, change func(string, string, uint64, any), name string) {
+// treeDomainOps are the ingress tree ops that make name a domain point owned
+// by tenant (cluster-level when empty), from view; none when it already is.
+func treeDomainOps(t *testing.T, view control.IngressTreeView, name, tenant string) []tree.Op {
 	t.Helper()
-	page, err := user.QueryCertificates(ctx, peer, session, control.CertificateQuery{})
-	if err != nil {
-		t.Fatal("read domain list", err)
+	owner := tree.Owner{Kind: tree.OwnerCluster}
+	if tenant != "" {
+		owner = tree.Owner{Kind: tree.OwnerTenant, Tenant: tenant}
 	}
-	for _, d := range page.Domains {
-		if d.Name == name {
-			return
+	for _, p := range view.Tree.Points {
+		if p.Domain && p.Address.Host == name {
+			if p.Owner == owner {
+				return nil
+			}
+			raw, _ := json.Marshal(tree.DelegateValue{Kind: tree.PointHost, Owner: owner})
+			return []tree.Op{{Op: tree.OpDelegate, Address: name, Value: raw}}
 		}
 	}
-	change("domain-"+name, "add-domain", page.Revision, control.DomainChange{Name: name})
+	raw, _ := json.Marshal(tree.DomainValue{Owner: owner})
+	return []tree.Op{{Op: tree.OpDomainAdd, Address: name, Value: raw}}
 }
 
-// giveTestDomain registers name if needed and gives it to tenant, so the
-// tenant's routes under it open (devel/design/tenant-domains.md).
-func giveTestDomain(t *testing.T, ctx context.Context, user userauth.Client, peer sfcp.Peer, session access.Session, change func(string, string, uint64, any), name, tenant string) {
+// changeTreeDomain sends the ops of treeDomainOps as one ingress-tree-change.
+func changeTreeDomain(t *testing.T, view control.IngressTreeView, change func(string, string, uint64, any), id, name, tenant string) {
 	t.Helper()
-	registerTestDomain(t, ctx, user, peer, session, change, name)
-	page, err := user.QueryCertificates(ctx, peer, session, control.CertificateQuery{})
-	if err != nil {
-		t.Fatal("read domain list", err)
+	if ops := treeDomainOps(t, view, name, tenant); len(ops) > 0 {
+		change(id, control.IngressTreeChangeAction, view.Roots[control.IngressClusterScope], control.IngressTreeChange{Scope: control.IngressClusterScope, Ops: ops})
 	}
-	for _, d := range page.Domains {
-		if d.Name == name && d.Tenant == tenant {
+}
+
+// registerTestDomain adds name as a cluster-level domain point of the
+// ingress tree if it is not one yet, so certificates under it get links.
+func registerTestDomain(t *testing.T, ctx context.Context, user userauth.Client, peer sfcp.Peer, session access.Session, change func(string, string, uint64, any), name string) {
+	t.Helper()
+	reply, err := user.IngressTree(ctx, peer, session, control.IngressClusterScope)
+	if err != nil {
+		t.Fatal("read ingress tree", err)
+	}
+	for _, p := range reply.View.Tree.Points {
+		if p.Domain && p.Address.Host == name {
 			return
 		}
 	}
-	change("domain-"+name+"-"+tenant, "assign-domain", page.Revision, control.DomainChange{Name: name, Tenant: tenant})
+	changeTreeDomain(t, reply.View, change, "domain-"+name, name, "")
+}
+
+// giveTestDomain makes name a domain point owned by tenant, so the tenant's
+// routes under it open.
+func giveTestDomain(t *testing.T, ctx context.Context, user userauth.Client, peer sfcp.Peer, session access.Session, change func(string, string, uint64, any), name, tenant string) {
+	t.Helper()
+	reply, err := user.IngressTree(ctx, peer, session, control.IngressClusterScope)
+	if err != nil {
+		t.Fatal("read ingress tree", err)
+	}
+	changeTreeDomain(t, reply.View, change, "domain-"+name+"-"+tenant, name, tenant)
 }
 
 // storedByRequest finds the stored certificate an original request put.

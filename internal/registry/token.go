@@ -23,6 +23,16 @@ type Subject struct {
 	Session *access.Session `json:",omitempty"`
 	Task    *TaskSubject    `json:",omitempty"`
 	Build   *BuildSubject   `json:",omitempty"`
+	// Compat: a person who logged in with a compat password (docker login,
+	// external-compat contract (2)). Every use checks the account and that
+	// credential, at this Revision, again.
+	Compat *CompatSubject `json:",omitempty"`
+}
+
+// CompatSubject names the account and compat password a token came from.
+type CompatSubject struct {
+	User, Credential string
+	Revision         uint64
 }
 
 // BuildSubject refers only to an authenticated, committed original image job.
@@ -99,6 +109,9 @@ func (g Grant) valid() bool {
 			return false
 		}
 	}
+	if compat := g.Subject.Compat; compat != nil {
+		return g.Subject.Session == nil && g.Subject.Task == nil && g.Subject.Build == nil && scopeName(compat.User) && scopeName(compat.Credential) && compat.Revision != 0
+	}
 	if session := g.Subject.Session; session != nil {
 		return g.Subject.Task == nil && g.Subject.Build == nil && session.Schema == 1 && session.Cluster == g.Cluster && session.ExpiresAt >= g.ExpiresAt
 	}
@@ -149,6 +162,9 @@ func issueGrant(g Grant, private ed25519.PrivateKey, domain string) (string, err
 	return domain + "." + base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
+// parseGrant takes a grant issued on another machine whose clock may run
+// ahead of this one's by up to access.ClockSkew() (an sfcli on an
+// unsynced PC, or the registry owner checking a login another node signed).
 func parseGrant(raw, domain string, now int64) (Grant, error) {
 	var grant Grant
 	if !strings.HasPrefix(raw, domain+".") || len(raw) > 12<<10 {
@@ -159,7 +175,7 @@ func parseGrant(raw, domain string, now int64) (Grant, error) {
 		return grant, ErrUnauthorized
 	}
 	grant, err = schema.Decode[Grant](body)
-	if err != nil || !grant.valid() || now < grant.IssuedAt || now >= grant.ExpiresAt || !ed25519.Verify(grant.Issuer[:], grantBytes(grant, domain), grant.Signature) {
+	if err != nil || !grant.valid() || now+access.ClockSkew() < grant.IssuedAt || now >= grant.ExpiresAt || !ed25519.Verify(grant.Issuer[:], grantBytes(grant, domain), grant.Signature) {
 		return Grant{}, ErrUnauthorized
 	}
 	return grant, nil

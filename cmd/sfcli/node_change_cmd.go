@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 )
@@ -70,7 +71,7 @@ func nodeAddCommand(g *globals) *cli.Command {
 		Args:  "NODE",
 		Short: "Register a new node so it can join (system administrator)",
 		Long: `Registers a node by name, address and public key. On the new node,
-'sfcd identity' prints the key. Then export the invitation with
+'sfcd identity show DIR' prints the key. Then export the invitation with
 'sfcli node invite NODE' and run 'sfcd join --invitation FILE' there.
 The node joins as a non-voter; 'sfcli node promote' makes it a voter.
 A node that was added but never joined can be added again with
@@ -110,9 +111,27 @@ remove NODE'.`,
 			if err != nil {
 				return err
 			}
-			if old, found := nodes.entry(node); found {
+			phase, gone := nodes.gone(node)
+			if gone {
+				// A removed server's name is taken again only after
+				// its cleanup (the control layer enforces it too).
+				ctx, cancel := g.Deadline(c)
+				plan, err := s.Client.NodeCleanupPlan(ctx, s.Target, s.Stored.Session, nodes.id(node))
+				cancel()
+				if err != nil {
+					return err
+				}
+				if !plan.Done {
+					return cli.ExitError{Code: 3, Err: fmt.Errorf("node cleanup first: node %s was removed from the cluster (%s) and still has records to let go; run 'sfcli node cleanup %s' (--dry-run lists them), then add the server again", node, phase, node)}
+				}
+			}
+			if old, found := nodes.entry(node); found && !gone {
 				if old.Phase == membership.Learner {
 					return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s started joining (learner); run 'sfcli node remove %s' to give up that join, and add it again once 'sfcli node list' no longer shows it", node, node)}
+				}
+				if old.Phase != membership.Invited {
+					// Only a node that never joined can be registered again.
+					return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s is already a member (phase %s); add another server under a new name", node, old.Phase)}
 				}
 				if !replace {
 					return cli.ExitError{Code: 3, Err: fmt.Errorf("node %s is already registered (phase %s); to register it again with another key or endpoint before it joins, run 'sfcli node add %s --replace ...'", node, old.Phase, node)}
@@ -122,7 +141,7 @@ remove NODE'.`,
 				}
 			}
 			return g.apply(c, s, change{Summary: "node add " + node, ID: id, Action: "invite-node",
-				Payload: control.NodeInvitation{Peer: config.Peer{ID: node, Key: key, Endpoint: endpoint}, JoinID: join}}, false)
+				Payload: control.NodeInvitation{Peer: config.Peer{ID: nodeid.Derive([32]byte{}, "invite/"+join).String(), Name: nodeid.Name(node), Key: key, Endpoint: endpoint}, JoinID: join}}, false)
 		},
 	}
 }
@@ -193,6 +212,10 @@ func nodeVoteCommand(g *globals, verb string) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			var expected uint64
@@ -203,7 +226,13 @@ func nodeVoteCommand(g *globals, verb string) *cli.Command {
 				}
 				e, ok := d.entry(node)
 				if !ok {
-					return fmt.Errorf("no node %s", node)
+					return fmt.Errorf("no node %s", shown)
+				}
+				// Promoting a voter again (a setup script rerun) is said so,
+				// not refused as a changed record (lab 2026-12-03).
+				if e.Peer.Voter {
+					fmt.Fprintf(c.Out, "node %s is already a voter\n", shown)
+					return nil
 				}
 				expected = e.Revision
 			} else {
@@ -218,13 +247,13 @@ func nodeVoteCommand(g *globals, verb string) *cli.Command {
 				if f.dryRun {
 					return nil
 				}
-				if err := g.Prompter(c).Confirm("Demote " + node + "?"); err != nil {
+				if err := g.Prompter(c).Confirm("Demote " + shown + "?"); err != nil {
 					return err
 				}
 				expected = plan.Expected
 			}
 			id := f.id.Get()
-			return g.apply(c, s, change{Summary: "node " + verb + " " + node, ID: id, Action: verb + "-node",
+			return g.apply(c, s, change{Summary: "node " + verb + " " + shown, ID: id, Action: verb + "-node",
 				Expected: f.expect(expected), Payload: control.NodeSelection{ID: node}}, false)
 		},
 	}
@@ -277,6 +306,10 @@ from being placed on the node. REASON is an optional one-line note (up to
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			d, err := readNodes(ctx, s)
@@ -285,13 +318,13 @@ from being placed on the node. REASON is an optional one-line note (up to
 			}
 			v, ok := d.view(node)
 			if !ok {
-				return fmt.Errorf("no installed node %s", node)
+				return fmt.Errorf("no installed node %s", shown)
 			}
 			if v.Scheduling.Enabled == (verb == "cordon") {
-				fmt.Fprintf(c.Out, "%s is already %s\n", node, scheduling(v.Scheduling))
+				fmt.Fprintf(c.Out, "%s is already %s\n", shown, scheduling(v.Scheduling))
 				return nil
 			}
-			return g.apply(c, s, change{Summary: "node " + verb + " " + node, ID: f.id.Get(), Action: verb + "-node",
+			return g.apply(c, s, change{Summary: "node " + verb + " " + shown, ID: f.id.Get(), Action: verb + "-node",
 				Expected: f.expect(v.Scheduling.Revision), Payload: payload}, false)
 		},
 	}
@@ -326,6 +359,10 @@ that cannot move block the drain unless --leave-blocked.`,
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			plan, err := s.Client.NodeDrainPlan(ctx, s.Target, s.Stored.Session, control.NodeDrainQuery{Node: node, Operation: operation})
@@ -349,13 +386,13 @@ that cannot move block the drain unless --leave-blocked.`,
 			if f.dryRun {
 				return cli.Print(c.Out, g.output.Format(), plan, nil)
 			}
-			if err := g.Prompter(c).Confirm("Drain " + node + "?"); err != nil {
+			if err := g.Prompter(c).Confirm("Drain " + shown + "?"); err != nil {
 				return err
 			}
 			if f.revision.String() != "" && f.expect(plan.Expected) != plan.Expected {
 				return cli.ExitError{Code: 3, Err: errors.New("the node's scheduling revision changed; nothing was sent")}
 			}
-			return g.apply(c, s, change{Kind: "node-drain", Async: true, Summary: "node drain " + node, ID: id, Action: "drain-node", Expected: plan.Expected,
+			return g.apply(c, s, change{Kind: "node-drain", Async: true, Summary: "node drain " + shown, ID: id, Action: "drain-node", Expected: plan.Expected,
 				Payload: control.NodeDrainChange{At: plan.At, ID: node, Operation: operation, LeaveBlocked: leaveBlocked, AppsRoot: plan.AppsRoot, Plan: plan.Digest, Jobs: plan.Jobs}}, f.noWait)
 		},
 	}
@@ -409,6 +446,10 @@ func nodeLifecycleCommand(g *globals, verb string) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			d, err := readNodes(ctx, s)
@@ -417,17 +458,17 @@ func nodeLifecycleCommand(g *globals, verb string) *cli.Command {
 			}
 			v, ok := d.view(node)
 			if !ok {
-				return fmt.Errorf("no installed node %s", node)
+				return fmt.Errorf("no installed node %s", shown)
 			}
 			if v.Node.Pending != nil {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("%s is busy with %s %s; follow it with 'sfcli op show'", node, v.Node.Pending.Action, v.Node.Pending.ID)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("%s is busy with %s %s; follow it with 'sfcli op show'", shown, v.Node.Pending.Action, v.Node.Pending.ID)}
 			}
 			if verb == "isolate" {
-				if err := g.Prompter(c).Confirm("Isolate " + node + "?"); err != nil {
+				if err := g.Prompter(c).Confirm("Isolate " + shown + "?"); err != nil {
 					return err
 				}
 			}
-			return g.apply(c, s, change{Kind: "node-lifecycle", Async: true, Summary: "node " + verb + " " + node, ID: id, Action: verb + "-node",
+			return g.apply(c, s, change{Kind: "node-lifecycle", Async: true, Summary: "node " + verb + " " + shown, ID: id, Action: verb + "-node",
 				Expected: f.expect(v.Node.Revision), Payload: control.NodeLifecycleChange{ID: node, Operation: operation, Epoch: d.OperationEpoch}}, f.noWait)
 		},
 	}
@@ -464,6 +505,10 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			// A server that never joined is not removed but forgotten:
@@ -474,7 +519,7 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 			}
 			entry, found := nodes.entry(node)
 			if !found {
-				return fmt.Errorf("node %s is not registered in this cluster ('sfcli node list' shows the nodes)", node)
+				return fmt.Errorf("node %s is not registered in this cluster ('sfcli node list' shows the nodes)", shown)
 			}
 			if entry.Phase == membership.Invited || entry.Phase == membership.Learner {
 				return cancelInvite(c, g, s, &f, id, entry)
@@ -508,13 +553,13 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 			if f.dryRun {
 				return cli.Print(c.Out, g.output.Format(), plan, nil)
 			}
-			if err := g.Prompter(c).Confirm("Remove " + node + " from the cluster?"); err != nil {
+			if err := g.Prompter(c).Confirm("Remove " + shown + " from the cluster?"); err != nil {
 				return err
 			}
 			if f.revision.String() != "" && f.expect(plan.Expected) != plan.Expected {
 				return cli.ExitError{Code: 3, Err: errors.New("the node changed; nothing was sent")}
 			}
-			ch.Kind, ch.Summary, ch.ID, ch.Expected, ch.Async = "node-lifecycle", "node remove "+node, id, plan.Expected, true
+			ch.Kind, ch.Summary, ch.ID, ch.Expected, ch.Async = "node-lifecycle", "node remove "+shown, id, plan.Expected, true
 			return g.apply(c, s, ch, f.noWait)
 		},
 	}
@@ -523,7 +568,8 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 // cancelInvite forgets a server that was added but never finished
 // joining, or says precisely why it cannot be forgotten yet.
 func cancelInvite(c *cli.Context, g *globals, s *session, f *changeFlags, id string, entry membership.Entry) error {
-	node := entry.Peer.ID
+	id8 := entry.Peer.ID
+	node := nodeLabel(string(entry.Peer.Name), id8)
 	action, prompt := "cancel-node-invite", "Cancel the invitation of "+node+"?"
 	switch err := membership.CancelableInvite(entry); {
 	case err == nil:
@@ -547,7 +593,7 @@ func cancelInvite(c *cli.Context, g *globals, s *session, f *changeFlags, id str
 	if f.revision.String() != "" && f.expect(entry.Revision) != entry.Revision {
 		return cli.ExitError{Code: 3, Err: errors.New("the node changed; nothing was sent")}
 	}
-	return g.apply(c, s, change{Summary: "node remove " + node + " (" + action + ")", ID: id, Action: action, Expected: entry.Revision, Payload: control.NodeSelection{ID: node}}, false)
+	return g.apply(c, s, change{Summary: "node remove " + node + " (" + action + ")", ID: id, Action: action, Expected: entry.Revision, Payload: control.NodeSelection{ID: id8}}, false)
 }
 
 func nodeRenewCommand(g *globals) *cli.Command {
@@ -571,6 +617,10 @@ with your authority; it does not start a new one.`,
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			d, err := readNodes(ctx, s)
@@ -579,11 +629,11 @@ with your authority; it does not start a new one.`,
 			}
 			v, ok := d.view(node)
 			if !ok || v.Node.Pending == nil {
-				return cli.ExitError{Code: 3, Err: fmt.Errorf("%s has no operation in progress", node)}
+				return cli.ExitError{Code: 3, Err: fmt.Errorf("%s has no operation in progress", shown)}
 			}
 			p := v.Node.Pending
-			fmt.Fprintf(c.Err, "%s %s %s is in progress\n", node, p.Action, p.ID)
-			return g.apply(c, s, change{Kind: "node-lifecycle", Async: true, Summary: "node renew " + node, ID: f.id.Get(), Action: "resume-node-operation",
+			fmt.Fprintf(c.Err, "%s %s %s is in progress\n", shown, p.Action, p.ID)
+			return g.apply(c, s, change{Kind: "node-lifecycle", Async: true, Summary: "node renew " + shown, ID: f.id.Get(), Action: "resume-node-operation",
 				Expected: f.expect(v.Node.Revision), Payload: control.NodeLifecycleChange{ID: node, Operation: p.ID, Epoch: p.Epoch}}, f.noWait)
 		},
 	}
@@ -607,16 +657,18 @@ func followLifecycle(ctx context.Context, s *session, op control.UserOperation) 
 		return "", "", err
 	}
 	v, ok := d.view(node)
+	e, member := d.entry(node)
+	label := nodeLabel(string(e.Peer.Name), node)
 	if !ok {
-		if _, member := d.entry(node); !member && op.Change.Action != "isolate-node" && op.Change.Action != "restore-node" {
-			return cli.Done, node + " removed", nil
+		if !member && op.Change.Action != "isolate-node" && op.Change.Action != "restore-node" {
+			return cli.Done, label + " removed", nil
 		}
-		return cli.Accepted, node + " is not installed yet", nil
+		return cli.Accepted, label + " is not installed yet", nil
 	}
 	if v.Node.Pending != nil && v.Node.Pending.ID == operation {
-		return cli.Accepted, fmt.Sprintf("%s: %s", node, v.Node.Phase), nil
+		return cli.Accepted, fmt.Sprintf("%s: %s", label, v.Node.Phase), nil
 	}
-	return cli.Done, fmt.Sprintf("%s: %s", node, v.Node.Phase), nil
+	return cli.Done, fmt.Sprintf("%s: %s", label, v.Node.Phase), nil
 }
 
 func nodeRotateKeyCommand(g *globals) *cli.Command {
@@ -641,6 +693,10 @@ func nodeRotateKeyCommand(g *globals) *cli.Command {
 				return err
 			}
 			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			d, err := readNodes(ctx, s)
@@ -649,12 +705,12 @@ func nodeRotateKeyCommand(g *globals) *cli.Command {
 			}
 			e, ok := d.entry(node)
 			if !ok {
-				return fmt.Errorf("no node %s", node)
+				return fmt.Errorf("no node %s", shown)
 			}
-			if err := g.Prompter(c).Confirm("Rotate the identity key of " + node + "?"); err != nil {
+			if err := g.Prompter(c).Confirm("Rotate the identity key of " + shown + "?"); err != nil {
 				return err
 			}
-			return g.apply(c, s, change{Kind: "node-rotate-key", Async: true, Summary: "node rotate-key " + node, ID: id, Action: "rotate-node-identity",
+			return g.apply(c, s, change{Kind: "node-rotate-key", Async: true, Summary: "node rotate-key " + shown, ID: id, Action: "rotate-node-identity",
 				Expected: f.expect(e.Revision), Payload: control.NodeIdentityChange{ID: node, Operation: operation}}, f.noWait)
 		},
 	}

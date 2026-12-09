@@ -13,6 +13,7 @@ type VPSReply struct {
 	RootRevision uint64
 	Offer        *control.VPSOffer  `json:",omitempty"`
 	Status       *control.VPSStatus `json:",omitempty"`
+	Logs         *control.VPSLogs   `json:",omitempty"`
 }
 
 var VPSMethod = Method[control.VPSQuery, VPSReply]{Name: "vps"}

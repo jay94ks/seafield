@@ -203,17 +203,15 @@ func (r *Runtime) pendingCompactions(v cluster.View) []string {
 
 // skipUnreachableCompactions is the leader's part: a queued node that may
 // begin but does not answer a status probe is skipped.
-func (r *Runtime) skipUnreachableCompactions(ctx context.Context) {
+// It reports whether a compaction still has a queued node, so the member
+// loop follows it.
+func (r *Runtime) skipUnreachableCompactions(ctx context.Context, view cluster.View) (queued bool) {
 	if r.reports == nil || ctx.Err() != nil || !r.Engine().IsLeader() {
-		return
-	}
-	view, err := r.Engine().Read(ctx, false)
-	if err != nil {
-		return
+		return false
 	}
 	jobs, err := r.controlPolicy.Compactions(view.State)
 	if err != nil {
-		return
+		return false
 	}
 	_, leader := r.Engine().Leader()
 	for _, record := range jobs.Records {
@@ -221,6 +219,9 @@ func (r *Runtime) skipUnreachableCompactions(ctx context.Context) {
 			continue
 		}
 		for _, node := range record.Job.Nodes {
+			if node.State == "queued" {
+				queued = true
+			}
 			if node.Key == r.Identity.Public || node.State != "queued" || !record.Job.CanBegin(node.Node, string(leader)) {
 				continue
 			}
@@ -235,7 +236,8 @@ func (r *Runtime) skipUnreachableCompactions(ctx context.Context) {
 			if !reachable && r.Engine().IsLeader() && ctx.Err() == nil {
 				_, _ = r.compactReport(ctx, control.CompactReport{Operation: record.Job.Operation, Node: node.Node, Action: "skip", Leader: string(leader), Expected: node.Revision, RootRevision: view.State.Object(control.CompactKey).Revision, Epoch: view.State.ModuleEpoch(), Code: "unreachable"})
 			}
-			return // one reachability probe per membership pass
+			return queued // one reachability probe per membership pass
 		}
 	}
+	return queued
 }

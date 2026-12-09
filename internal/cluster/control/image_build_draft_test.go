@@ -43,7 +43,7 @@ func TestDraftWorkUsesCurrentContextPolicyRootAndUserProof(t *testing.T) {
 	}
 	for _, mutate := range []func(*ImageBuildDraftCall){
 		func(c *ImageBuildDraftCall) { c.Tenant = "other" },
-		func(c *ImageBuildDraftCall) { c.At = 100 + access.MaxClockSkewSeconds },
+		func(c *ImageBuildDraftCall) { c.At = 100 + access.ClockSkewDefaultSeconds },
 		func(c *ImageBuildDraftCall) {
 			p := *c.Request.Proof
 			p.Signature = ed25519.Sign(f.node, imagebuild.DraftProofBytes(p))

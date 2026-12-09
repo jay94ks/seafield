@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -55,12 +55,7 @@ func testRealWorkloadManagedVolumes(t *testing.T, syncFault bool) {
 		t.Fatal(err)
 	}
 	defer clear(adminKey.Private)
-	p, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := p.LocalAddr().String()
-	_ = p.Close()
+	address := sfcptest.Port(t)
 	cfg := config.Node{Version: 1, Common: config.Common{}, Modules: map[string]config.Module{"network": {}, "workload": {}, "ingress": {}}}
 	cfg.Node.ID, cfg.Node.Listen = "node-a", address
 	cfg.Node.StateDir, cfg.Node.IdentityDir = filepath.Join(root, "control"), filepath.Join(root, "node-key")

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 28 Nov 2026 17:48:18 +0000
-Subject: [PATCH 29/32] top: read /proc instead of running ps (pid ppid uid
+Subject: [PATCH 29/40] top: read /proc instead of running ps (pid ppid uid
  user gid comm args stat rss vsz nlwp)
 
 

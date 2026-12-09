@@ -5,9 +5,11 @@ package sfcp
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/buildinfo"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/logsub"
 	quic "github.com/quic-go/quic-go"
@@ -78,8 +80,8 @@ type Transport struct {
 	closeDone          chan struct{}
 	next               atomic.Uint64
 	packetsDelivered   atomic.Uint64
-	peerLost           func(Peer)
-	peerFound          func(Peer)
+	peerLost           []func(Peer) // every OnPeerLost, in order
+	peerFound          []func(Peer) // every OnPeerConnected, in order
 	// contacts holds, per member ID, when any packet from it last arrived.
 	contacts          sync.Map // string -> *peerContact
 	packetsDropped    atomic.Uint64
@@ -89,6 +91,7 @@ type Session struct {
 	transport       *Transport
 	conn            *quic.Conn
 	peer            Peer
+	named           atomic.Pointer[Peer] // peer as the view later named it (Peer)
 	gate            *Gate
 	path            *connectionPath
 	peerChallenge   [32]byte
@@ -101,6 +104,9 @@ type Session struct {
 	// 0.1.1 (devel/design/sfcp-transit.md). Nothing else about a session
 	// depends on it: the peer is still authenticated end to end.
 	via string
+	// memberSeen is set once this session was counted as a member's
+	// (memberSession), so later admissions skip the lock.
+	memberSeen atomic.Bool
 }
 
 func NewTransport(self *identity.Identity, cluster [32]byte, lookup Lookup) (*Transport, error) {
@@ -244,7 +250,15 @@ func (t *Transport) Addr() net.Addr {
 	return t.listener.Addr()
 }
 func (t *Transport) forget(c *quic.Conn) { t.mu.Lock(); defer t.mu.Unlock(); delete(t.connections, c) }
-func (t *Transport) Dial(ctx context.Context, peer Peer) (*Session, error) {
+func (t *Transport) Dial(ctx context.Context, peer Peer) (s *Session, err error) {
+	if debugOn() {
+		started := time.Now()
+		defer func() { debugDial(peer, time.Since(started), err) }()
+	}
+	return t.dial(ctx, peer)
+}
+
+func (t *Transport) dial(ctx context.Context, peer Peer) (*Session, error) {
 	current, ok := t.lookupFor(peer.Key, Handshake)
 	if !ok || current.ID != peer.ID || current.Endpoint != "" && current.Endpoint != peer.Endpoint {
 		return nil, ErrAdmission
@@ -330,10 +344,18 @@ func (t *Transport) Dial(ctx context.Context, peer Peer) (*Session, error) {
 			if err = path.bindRoute(address); err != nil {
 				return
 			}
+			var otherKey atomic.Bool
 			c, err = underlay.Dial(handshake, address, t.self.TLS(false, func(key [32]byte) bool {
+				if Identity(key) != peer.Key {
+					otherKey.Store(true)
+					return false
+				}
 				_, approved := t.lookupFor(Identity(key), Handshake)
-				return approved && Identity(key) == peer.Key
+				return approved
 			}), quicConfig())
+			if err != nil && otherKey.Load() {
+				err = fmt.Errorf("%w: %v", ErrPeerKeyChanged, err)
+			}
 			if err == nil {
 				t.mu.Lock()
 				if t.closed {
@@ -496,7 +518,12 @@ func (t *Transport) serve(s *Session) {
 			if handler == nil {
 				t.serverFailure("quic", "dispatch", s.peer.Key, first, ErrAdmission)
 				stream.CancelWrite(5)
-			} else if err := handler(handlerContext, s, stream, first); err != nil {
+				return
+			}
+			started := time.Now()
+			err = handler(handlerContext, s, stream, first)
+			debugServed("quic", s.peer.Key, first, time.Since(started), err)
+			if err != nil {
 				t.serverFailure("quic", "handler", s.peer.Key, first, err)
 				stream.CancelWrite(5)
 			}
@@ -579,7 +606,7 @@ func (s *Session) live() bool {
 	return s != nil && s.conn != nil && s.conn.Context().Err() == nil
 }
 
-// OnPeerLost registers f to run when the last connection to a peer ends
+// OnPeerLost adds f to run when the last connection to a peer ends
 // for a reason other than a deliberate close (see peerWentAway): idle
 // timeout, stateless reset, a transport error on either side or the peer's
 // shutdown. A connection this node closed itself (shutdown, path retirement,
@@ -587,7 +614,7 @@ func (s *Session) live() bool {
 // its own goroutine.
 func (t *Transport) OnPeerLost(f func(Peer)) {
 	t.mu.Lock()
-	t.peerLost = f
+	t.peerLost = append(t.peerLost, f)
 	t.mu.Unlock()
 }
 
@@ -598,27 +625,72 @@ func (t *Transport) sessionStarted(s *Session) {
 	t.mu.Lock()
 	p := t.ensurePeer(s.peer.Key)
 	p.live++
-	if s.peer.Member || s.peer.Replicate {
-		t.features.saw(s.peer.Key, s.PeerFeatures())
-	}
-	first := p.live == 1
-	if first {
+	if p.live == 1 {
 		p.since = time.Now()
 	}
-	found, closed := t.peerFound, t.closed
+	connected := false
+	if s.peer.Member || s.peer.Replicate {
+		connected = t.countMember(p, s, s.peer)
+	}
 	t.mu.Unlock()
-	if found != nil && first && !closed && (s.peer.Member || s.peer.Replicate) {
-		t.wg.Add(1)
-		go func() { defer t.wg.Done(); found(s.peer) }()
+	debugSession("started", s, nil)
+	if connected {
+		t.peerConnected(s.peer)
 	}
 }
 
-// OnPeerConnected registers f to run when a cluster member that had no
+// memberSession counts s as a cluster member's session once a purpose
+// admission says peer is one, although its handshake did not: a restarted
+// node accepts connections before it has read its membership
+// (devel/design/upgrades.md 3-4). Its announced features and
+// OnPeerConnected then follow as for a member's handshake.
+func (t *Transport) memberSession(s *Session, peer Peer) {
+	t.mu.Lock()
+	p := t.peerOf(s.peer.Key)
+	connected := false
+	if p != nil && p.live > 0 && s.live() && !t.closed {
+		connected = t.countMember(p, s, peer)
+	}
+	t.mu.Unlock()
+	if connected {
+		t.peerConnected(peer)
+	}
+}
+
+// countMember records a member session's features and reports whether this
+// is the peer's first member session since it had none. Caller holds t.mu.
+func (t *Transport) countMember(p *peerState, s *Session, peer Peer) bool {
+	s.memberSeen.Store(true)
+	t.features.saw(s.peer.Key, s.PeerFeatures())
+	if p.member {
+		return false
+	}
+	p.member, p.memberPeer = true, peer
+	return !t.closed && len(t.peerFound) != 0
+}
+
+// peerConnected runs every OnPeerConnected f for peer on one goroutine.
+func (t *Transport) peerConnected(peer Peer) {
+	t.mu.Lock()
+	found := t.peerFound // append-only: safe to read after unlock
+	t.wg.Add(1)
+	t.mu.Unlock()
+	go func() {
+		defer t.wg.Done()
+		for _, f := range found {
+			f(peer)
+		}
+	}()
+}
+
+// OnPeerConnected adds f to run when a cluster member that had no
 // connection to this node gets one (inbound or outbound), for example after
-// it restarted. f runs on its own goroutine.
+// it restarted. Every registered f runs, in order, on one goroutine per
+// connection; an earlier registration is never replaced (Raft contact, the
+// observation and alarm caches and wake hub all listen).
 func (t *Transport) OnPeerConnected(f func(Peer)) {
 	t.mu.Lock()
-	t.peerFound = f
+	t.peerFound = append(t.peerFound, f)
 	t.mu.Unlock()
 }
 
@@ -666,24 +738,33 @@ func (t *Transport) ConnectedSince(key Identity) (time.Time, bool) {
 
 func (t *Transport) sessionEnded(s *Session, cause error) {
 	t.mu.Lock()
-	last := true
+	last, member, peer := true, s.peer.Member || s.peer.Replicate, s.peer
 	if p := t.peerOf(s.peer.Key); p != nil {
 		p.live--
 		last = p.live <= 0
 		if last {
-			p.live, p.since = 0, time.Time{}
+			if p.member {
+				member, peer = true, p.memberPeer
+			}
+			p.live, p.since, p.member, p.memberPeer = 0, time.Time{}, false, Peer{}
 			t.forgetPeer(s.peer.Key)
 		}
 	}
 	f := t.peerLost
 	closed := t.closed
 	t.mu.Unlock()
+	debugSession("ended", s, cause)
 	// Only cluster members matter to Raft; CLI and other client sessions end
 	// all the time.
-	if f != nil && last && !closed && (s.peer.Member || s.peer.Replicate) && peerWentAway(cause) {
-		logsub.Warnf(logsub.SFCP, "SFCP peer lost: peer=%s cause=%v", s.peer.ID, cause)
+	if len(f) != 0 && last && !closed && member && peerWentAway(cause) {
+		logsub.Warnf(logsub.SFCP, "SFCP peer lost: peer=%s cause=%v", nodeid.Label(peer.ID), cause)
 		t.wg.Add(1)
-		go func() { defer t.wg.Done(); f(s.peer) }()
+		go func() {
+			defer t.wg.Done()
+			for _, lost := range f {
+				lost(peer)
+			}
+		}()
 	}
 }
 
@@ -700,7 +781,29 @@ func peerWentAway(err error) bool {
 	return err != nil && !errors.Is(err, context.Canceled)
 }
 
-func (s *Session) Peer() Peer { return s.peer }
+// Peer is who this session reaches. A session admitted before the cluster
+// view named its key (a restarting server's listener answers before its
+// state is open) carries the key's hex as its ID; that ID is looked up
+// again here, so the server is known by its node id once the view names it
+// and paths, waits and ingress checks keyed by node id find it (lab
+// 2026-12-03: vps1 held jay4's TUN path under jay4's key after a rolling
+// replacement and app.cmdlet.run stayed 503).
+func (s *Session) Peer() Peer {
+	if named := s.named.Load(); named != nil {
+		return *named
+	}
+	p := s.peer
+	if s.transport != nil && p.ID == hex.EncodeToString(p.Key[:]) {
+		if current, ok := s.transport.lookup(p.Key); ok && current.Key == p.Key && current.ID != "" && current.ID != p.ID {
+			p.ID = current.ID
+			if p.Endpoint == "" {
+				p.Endpoint = current.Endpoint
+			}
+			s.named.Store(&p)
+		}
+	}
+	return p
+}
 
 // Via is the member a transit session goes through, or "" when the
 // connection to the peer is direct.
@@ -752,7 +855,7 @@ func (s *Session) RetirePath() error {
 }
 func (s *Session) Admit(f Frame, purpose Purpose, datagram bool) error {
 	if s.local != nil && (!localPurpose(purpose) || datagram || f.Kind == KindRelay) {
-		return ErrAdmission
+		return refuseAdmission(AdmitLocalOnly)
 	}
 	var started time.Time
 	var lookupTime time.Duration
@@ -761,7 +864,7 @@ func (s *Session) Admit(f Frame, purpose Purpose, datagram bool) error {
 		started = time.Now()
 		defer func() {
 			if elapsed := time.Since(started); elapsed >= 100*time.Millisecond {
-				logsub.Infof(logsub.SFCP, "raft stream admission slow: peer=%s request=%d elapsed=%s lookup=%s admitted=%t", s.peer.ID, f.Request, elapsed, lookupTime, admitted)
+				logsub.Infof(logsub.SFCP, "raft stream admission slow: peer=%s request=%d elapsed=%s lookup=%s admitted=%t", nodeid.Label(s.peer.ID), f.Request, elapsed, lookupTime, admitted)
 			}
 		}()
 	}
@@ -770,7 +873,7 @@ func (s *Session) Admit(f Frame, purpose Purpose, datagram bool) error {
 		lookupTime = time.Since(started)
 	}
 	if !ok {
-		return ErrAdmission
+		return refuseAdmission(AdmitUnknownPeer)
 	}
 	err := s.gate.AdmitOn(purpose, f, peer.Policy, false, datagram)
 	admitted = err == nil
@@ -778,6 +881,11 @@ func (s *Session) Admit(f Frame, purpose Purpose, datagram bool) error {
 		// A connection authenticated while joining can become a full member
 		// later. Track it only after current purpose admission allows it.
 		s.transport.observeMemberSession(s, peer)
+	}
+	if admitted && s.local == nil && (peer.Member || peer.Replicate) && !s.memberSeen.Load() {
+		// The same holds for a connection a restarted node accepted before
+		// it loaded its membership: it counts as a member from now on.
+		s.transport.memberSession(s, peer)
 	}
 	return err
 }

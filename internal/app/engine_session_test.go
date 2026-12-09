@@ -16,8 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/engineevents"
-	"github.com/jay94ks/seafield/internal/engineops"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/pkg/sfcp/enginemux"
@@ -43,12 +42,12 @@ func fakeEngineFrame(t *testing.T, st *enginemux.Stream, p sfcp.Purpose, kind ui
 }
 
 type mountQ struct {
-	engineops.Request
+	engine.Request
 	Name string
 }
 
 type mountA struct {
-	engineops.Reply
+	engine.Reply
 	ReadOnly bool
 }
 
@@ -85,9 +84,9 @@ func TestEngineSessionSubscribesAndAnswers(t *testing.T) {
 	}
 	exported := bytes.Repeat([]byte("seafield"), sfcp.ChunkSize/4) // two full chunks
 	exported = append(exported, "tail"...)
-	table, err := engineops.NewTable(engineops.Op(engineops.Volume, "mount", func(_ context.Context, q mountQ) (mountA, []*os.File, error) {
+	table, err := engine.NewOpsTable(engine.OpsOp(engine.OpsVolume, "mount", func(_ context.Context, q mountQ) (mountA, []*os.File, error) {
 		return mountA{ReadOnly: q.Name == "ro"}, []*os.File{mounted}, nil
-	}), engineops.StreamOp(engineops.Image, "export", func(_ context.Context, q mountQ) (mountA, io.ReadCloser, error) {
+	}), engine.OpsStreamOp(engine.OpsImage, "export", func(_ context.Context, q mountQ) (mountA, io.ReadCloser, error) {
 		return mountA{}, io.NopCloser(bytes.NewReader(exported)), nil
 	}))
 	if err != nil {
@@ -102,23 +101,43 @@ func TestEngineSessionSubscribesAndAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := enginemux.Client(c)
-	defer engine.Close()
+	eng := enginemux.Client(c)
+	defer eng.Close()
 
-	// sfcd opens the subscription.
-	st, err := engine.Accept()
-	if err != nil {
-		t.Fatal(err)
+	// sfcd opens the subscription. It may also set the engine log level on
+	// its own stream first; the order of the two streams is not fixed, so
+	// skip any stream that is not the subscription.
+	var (
+		st  *enginemux.Stream
+		sub engine.EventsSubscribe
+	)
+	for {
+		s, err := eng.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := fakeEngineCodec.ReadFrame(s, 64<<10)
+		if err != nil || f.Kind != 1 || len(f.Fields) == 0 {
+			t.Fatalf("engine frame %+v %v", f, err)
+		}
+		var q struct{ Op string }
+		if err = json.Unmarshal(f.Fields[0].Value, &q); err != nil {
+			t.Fatalf("engine frame %+v %v", f, err)
+		}
+		if q.Op != "subscribe" {
+			s.Close()
+			continue
+		}
+		if f.Purpose != sfcp.EngineEvents {
+			t.Fatalf("subscribe frame %+v", f)
+		}
+		if err = json.Unmarshal(f.Fields[0].Value, &sub); err != nil || sub.After != 0 {
+			t.Fatalf("subscribe %+v %v", sub, err)
+		}
+		st = s
+		break
 	}
-	f, err := fakeEngineCodec.ReadFrame(st, 64<<10)
-	if err != nil || f.Purpose != sfcp.EngineEvents || f.Kind != 1 {
-		t.Fatalf("subscribe frame %+v %v", f, err)
-	}
-	var sub engineevents.Subscribe
-	if err = json.Unmarshal(f.Fields[0].Value, &sub); err != nil || sub.Op != "subscribe" || sub.After != 0 {
-		t.Fatalf("subscribe %+v %v", sub, err)
-	}
-	if err = fakeEngineCodec.WriteFrame(st, fakeEngineFrame(t, st, sfcp.EngineEvents, 2, engineevents.Subscribed{Reply: engineops.Reply{Schema: 1, OpID: sub.OpID, Result: engineops.Applied}, Boot: "b1"})); err != nil {
+	if err = fakeEngineCodec.WriteFrame(st, fakeEngineFrame(t, st, sfcp.EngineEvents, 2, engine.EventsSubscribed{Reply: engine.Reply{Schema: 1, OpID: sub.OpID, Result: engine.OpsApplied}, Boot: "b1"})); err != nil {
 		t.Fatal(err)
 	}
 	waitWake := func(what string) {
@@ -131,7 +150,7 @@ func TestEngineSessionSubscribesAndAnswers(t *testing.T) {
 	}
 	waitWake("a new engine boot")
 	die := events.Message{Type: events.ContainerEventType, Action: events.ActionDie, Actor: events.Actor{ID: "c1", Attributes: map[string]string{"org.sfc.owner": "node-a"}}}
-	if err = fakeEngineCodec.WriteFrame(st, fakeEngineFrame(t, st, sfcp.EngineEvents, 16, engineevents.Batch{Boot: "b1", Records: []engineevents.Record{{Seq: 1, Boot: "b1", Event: die}}})); err != nil {
+	if err = fakeEngineCodec.WriteFrame(st, fakeEngineFrame(t, st, sfcp.EngineEvents, 16, engine.EventsBatch{Boot: "b1", Records: []engine.EventsRecord{{Seq: 1, Boot: "b1", Event: die}}})); err != nil {
 		t.Fatal(err)
 	}
 	waitWake("a dead container")
@@ -143,21 +162,61 @@ func TestEngineSessionSubscribesAndAnswers(t *testing.T) {
 		t.Fatal("cursor did not move to the applied event")
 	}
 
+	// EN1: a drift check asks the feed head. The engine at seq 1 of boot b1
+	// is what sfcd applied, so the drift may be skipped; a head past it (or
+	// another boot) is not.
+	answerHead := func(boot string, last uint64) bool {
+		t.Helper()
+		quiet := make(chan bool, 1)
+		go func() { quiet <- r.engineQuiet(ctx) }()
+		for {
+			s, err := eng.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := fakeEngineCodec.ReadFrame(s, 64<<10)
+			if err != nil || f.Kind != 1 || len(f.Fields) == 0 {
+				t.Fatalf("engine frame %+v %v", f, err)
+			}
+			var q engine.EventsHead
+			if err = json.Unmarshal(f.Fields[0].Value, &q); err != nil {
+				t.Fatal(err)
+			}
+			if q.Op != "head" {
+				s.Close()
+				continue
+			}
+			if f.Purpose != sfcp.EngineEvents {
+				t.Fatalf("head frame %+v", f)
+			}
+			if err = fakeEngineCodec.WriteFrame(s, fakeEngineFrame(t, s, sfcp.EngineEvents, 2, engine.EventsHeadAnswer{Reply: engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied}, Boot: boot, Last: last})); err != nil {
+				t.Fatal(err)
+			}
+			return <-quiet
+		}
+	}
+	if !answerHead("b1", 1) {
+		t.Fatal("an applied head is not quiet")
+	}
+	if answerHead("b1", 2) || answerHead("b2", 1) {
+		t.Fatal("a head past the applied cursor, or a new boot, is quiet")
+	}
+
 	// The engine asks a volume op and gets a descriptor.
-	q, err := engine.Open()
+	q, err := eng.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := mountQ{Request: engineops.Request{Schema: 1, Op: "mount", OpID: "op7", BootID: "boot1"}, Name: "ro"}
+	req := mountQ{Request: engine.Request{Schema: 1, Op: "mount", OpID: "op7", BootID: "boot1"}, Name: "ro"}
 	if err = fakeEngineCodec.WriteFrame(q, fakeEngineFrame(t, q, sfcp.EngineVolume, 1, req)); err != nil {
 		t.Fatal(err)
 	}
-	f, err = fakeEngineCodec.ReadFrame(q, 128<<10)
+	f, err := fakeEngineCodec.ReadFrame(q, 128<<10)
 	if err != nil || f.Kind != 2 {
 		t.Fatalf("mount answer %+v %v", f, err)
 	}
 	var a mountA
-	if err = json.Unmarshal(f.Fields[0].Value, &a); err != nil || a.Result != engineops.Applied || !a.ReadOnly || len(a.Fds) != 1 {
+	if err = json.Unmarshal(f.Fields[0].Value, &a); err != nil || a.Result != engine.OpsApplied || !a.ReadOnly || len(a.Fds) != 1 {
 		t.Fatalf("mount answer %s %v", f.Fields[0].Value, err)
 	}
 	fds := q.TakeFDs()
@@ -172,11 +231,11 @@ func TestEngineSessionSubscribesAndAnswers(t *testing.T) {
 
 	// An image op answers first, then streams kind 4 chunks on the engine
 	// codec: offsets from 0, the request digest as header, then FIN.
-	x, err := engine.Open()
+	x, err := eng.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ask := fakeEngineFrame(t, x, sfcp.EngineImage, 1, mountQ{Request: engineops.Request{Schema: 1, Op: "export", OpID: "op8", BootID: "boot1"}})
+	ask := fakeEngineFrame(t, x, sfcp.EngineImage, 1, mountQ{Request: engine.Request{Schema: 1, Op: "export", OpID: "op8", BootID: "boot1"}})
 	if err = fakeEngineCodec.WriteFrame(x, ask); err != nil {
 		t.Fatal(err)
 	}

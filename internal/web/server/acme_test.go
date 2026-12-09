@@ -275,8 +275,9 @@ func TestACMECAABlocksAndRenewal(t *testing.T) {
 	if o := lastOrder(out); o["errorCode"] != "caa-blocked" || ca.Issued() != 0 {
 		t.Fatalf("CAA: %v", o)
 	}
-	if out["certificate"].(map[string]any)["failures"] != float64(1) {
-		t.Fatalf("failure not counted: %v", out)
+	// A first issue started by hand is not a renewal: no retry state.
+	if c := out["certificate"].(map[string]any); c["failures"] != float64(0) || c["nextTry"] != nil || c["lastOrder"] == nil {
+		t.Fatalf("hand-started failure counted as a renewal failure: %v", out)
 	}
 	_, n := f.do("GET", "/api/v1/notifications", nil)
 	if !strings.Contains(mustString(n), "Certificate issuance failed") {

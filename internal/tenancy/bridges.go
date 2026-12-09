@@ -483,3 +483,26 @@ func IsBridgeRefusal(err error) bool {
 	var r bridgeRefusal
 	return errors.As(err, &r)
 }
+
+// OpenBridgePacket is one open bridge between two packet networks
+// (PacketNamespace of each side) with what it lets through.
+type OpenBridgePacket struct {
+	A, B      string
+	Direction BridgeDirection
+	Protocol  uint8
+	Ports     []Ports
+}
+
+// OpenBridgePackets are the open bridges, in bridge key order: the one list
+// the packet plane and the transport grant both read (virtual-bridge.md 6).
+// A pending or closing bridge carries nothing.
+func (n Networks) OpenBridgePackets() []OpenBridgePacket {
+	var out []OpenBridgePacket
+	for _, b := range n.AllBridges() {
+		a, z := PacketNamespace(b.A.Tenant, b.A.Network), PacketNamespace(b.B.Tenant, b.B.Network)
+		if b.Phase == BridgeOpen && a != z {
+			out = append(out, OpenBridgePacket{A: a, B: z, Direction: b.Direction, Protocol: b.Protocol, Ports: slices.Clone(b.Ports)})
+		}
+	}
+	return out
+}

@@ -13,13 +13,13 @@ func (i *instance) availabilityEvents() {
 	if i.availability == nil {
 		i.availability = map[string]bool{}
 	}
-	now := uint64(time.Now().UnixMilli())
 	s := i.record.Spec
-	for _, route := range s.Routes {
+	// Routes are the tree slot entries that send to this app.
+	for _, route := range i.manager.treeRoutes(s) {
 		j := i.record.Balances[route.Service]
 		available := false
 		for _, b := range j.Backends {
-			available = available || b.Spec.Healthy && !b.Spec.Draining && b.Spec.ObservedAt <= now && now-b.Spec.ObservedAt <= j.MaxAge
+			available = available || b.Spec.Healthy && !b.Spec.Draining
 		}
 		prior, known := i.availability[route.ID]
 		if known && prior == available {

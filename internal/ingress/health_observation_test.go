@@ -29,13 +29,16 @@ func TestHealthTimeoutPreservesOnlyOriginalFreshSuccess(t *testing.T) {
 	if b.Checkpoint().Backends[0].Spec.ObservedAt != 100 {
 		t.Fatal("timeout renewed successful observation")
 	}
-	s.ObservedAt = 110
-	if err = b.ObserveHealth(s, false); err != nil {
+	// Health no longer goes stale (checks are triggered, not periodic,
+	// 2026-12-01): a success long past MaxAge still serves.
+	later, err := b.Acquire(100_000)
+	if err != nil {
+		t.Fatal("success expired by age", err)
+	}
+	if err = b.Release(later); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = b.Acquire(111); err == nil {
-		t.Fatal("unknown probe extended freshness")
-	}
+	s.ObservedAt = 110
 	s.ObservedAt = 112
 	if err = b.ObserveHealth(s, true); err != nil {
 		t.Fatal(err)

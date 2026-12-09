@@ -122,6 +122,9 @@ func (b Blueprint) HasDocumentOverrides() bool {
 
 func validBlueprintDocument(b Blueprint) bool {
 	d := b.d.Document
+	if !validFrozenNodeNames(b.d.NodeNames) {
+		return false
+	}
 	if d == nil {
 		return true // immutable schema1 artifacts accepted before retention
 	}
@@ -136,6 +139,8 @@ func validBlueprintDocument(b Blueprint) bool {
 // only the compiler's frozen default resolutions; current authority and goal
 // correctness remain with ValidateCurrent and the ordinary compiler.
 func matchesBlueprintInput(input Compose, b Blueprint, defaultNode *string) bool {
+	// The document names servers; the plan froze the ids it read for them.
+	input = input.resolveNodes(b.d.NodeNames)
 	// Compile fills explicit CLI scope into an otherwise valid source.
 	if input.Name == "" {
 		input.Name = b.d.App
@@ -154,6 +159,15 @@ func matchesBlueprintInput(input Compose, b Blueprint, defaultNode *string) bool
 		if !ok {
 			return false
 		}
+		// Compile pins unscoped secret selectors to where it found them.
+		var pinned bool
+		if source.Sfc.Sources, pinned = pinnedSelectors(source.Sfc.Sources, bound.Sfc.Sources, b.d.App); !pinned {
+			return false
+		}
+		if source.Sfc.Socket, pinned = pinnedSelectors(source.Sfc.Socket, bound.Sfc.Socket, b.d.App); !pinned {
+			return false
+		}
+		input.Services[name] = source
 		if len(source.Sfc.Nodes) > 0 {
 			// Per-instance defaults/addresses live in the frozen Task goals.
 			// The original logical service remains the same declaration.

@@ -14,9 +14,69 @@ import (
 // IngressRoutes expands the legacy single host/backend declaration without
 // creating a second routing implementation. Canonical route order is input
 // order; ingress.NewTable remains the sole host/prefix matching authority.
+// IngressByNode splits an app's ingress into one declaration per server its
+// lines name, the first line's server (i.Node) first. Each runs as its own
+// listener step on its server (IngressStepID), so the lines of one app may
+// name different servers (INGRESS_NODE_MIXED is gone, yaml-formats.md 3.1).
+// A line without a server is on the first line's. An ingress on one server
+// is returned as it is, so its step keeps its key and bytes.
+func IngressByNode(i IngressDeclaration) []IngressDeclaration {
+	if len(i.Routes) == 0 {
+		return []IngressDeclaration{i}
+	}
+	out := []IngressDeclaration{}
+	at := map[string]int{}
+	for _, node := range append([]string{i.Node}, ingressRouteNodes(i)...) {
+		if _, ok := at[node]; ok {
+			continue
+		}
+		d := i
+		d.Node, d.Routes = node, nil
+		at[node] = len(out)
+		out = append(out, d)
+	}
+	for _, r := range i.Routes {
+		node := r.Node
+		if node == "" {
+			node = i.Node
+		}
+		out[at[node]].Routes = append(out[at[node]].Routes, r)
+	}
+	if len(out[0].Routes) == 0 {
+		return out[1:]
+	}
+	return out
+}
+
+func ingressRouteNodes(i IngressDeclaration) []string {
+	var out []string
+	for _, r := range i.Routes {
+		if r.Node != "" {
+			out = append(out, r.Node)
+		}
+	}
+	return out
+}
+
+// IngressStepID is the resource id of the listener step of an app's ingress
+// on node: "http" on the first line's server (first), as every app had
+// before its lines could name several servers, else "http/<node>".
+func IngressStepID(first, node string) string {
+	if node == first {
+		return "http"
+	}
+	return "http/" + node
+}
+
+// IngressStepKey reports whether key names a listener step of the app on
+// node (IngressStepID with any first server).
+func IngressStepKey(key, tenant, app, node string) bool {
+	return key == ResourceKey("ingress", tenant, app, "http") || identifier(node) && key == ResourceKey("ingress", tenant, app, "http/"+node)
+}
+
 func IngressRoutes(i IngressDeclaration) []IngressRouteDeclaration {
 	if len(i.Routes) == 0 {
-		return []IngressRouteDeclaration{{ID: "http", Host: i.Host, Prefix: "/", Service: i.Backend.Service, Network: i.Backend.Network, Port: i.Backend.Port, HealthPath: i.Backend.HealthPath, Gateway: i.Gateway, Balance: i.Balance}}
+		return []IngressRouteDeclaration{{ID: "http", Host: i.Host, Path: "/", Service: i.Backend.Service, Network: i.Backend.Network, Port: i.Backend.Port, HealthPath: i.Backend.HealthPath, Gateway: i.Gateway, Balance: i.Balance}}
 	}
 	out := append([]IngressRouteDeclaration(nil), i.Routes...)
 	for at := range out {
@@ -24,8 +84,8 @@ func IngressRoutes(i IngressDeclaration) []IngressRouteDeclaration {
 		if r.ID == "" {
 			r.ID = "route-" + strconv.Itoa(at+1)
 		}
-		if r.Prefix == "" {
-			r.Prefix = "/"
+		if r.Path == "" {
+			r.Path = "/"
 		}
 		if r.Port == 0 {
 			r.Port = i.Backend.Port
@@ -77,18 +137,22 @@ func validateIngressDeclaration(c Compose, i IngressDeclaration) error {
 		if _, ok := c.Services[r.Service]; !ok {
 			return inputError("MISSING_BACKEND", r.Service)
 		}
-		routes = append(routes, ingress.Route{ID: r.ID, Host: r.Host, Prefix: r.Prefix, Service: r.Service})
+		routes = append(routes, ingress.Route{ID: r.ID, Host: r.Host, Prefix: r.Path, Service: r.Service})
 	}
 	// external/local routes may intentionally use the same host+prefix. Their
 	// conflict checks happen independently at each selected shared gateway.
 	for _, kind := range []string{"local", "external"} {
 		selected := []ingress.Route{}
+		// Lines at one address are entries of one tree slot (two backends
+		// of one host/path), so the table sees that address once.
+		seen := map[[2]string]bool{}
 		for at, r := range routes {
 			g := IngressRoutes(i)[at].Gateway
 			if g == "" {
 				g = "local"
 			}
-			if g == kind || g == "both" {
+			if (g == kind || g == "both") && !seen[[2]string{r.Host, r.Prefix}] {
+				seen[[2]string{r.Host, r.Prefix}] = true
 				selected = append(selected, r)
 			}
 		}
@@ -109,8 +173,8 @@ func AutomationPathRoutes(d IngressDeclaration) []string {
 	automation := strings.TrimSuffix(ingress.ACMEChallengePath, "/")
 	var out []string
 	for _, r := range IngressRoutes(d) {
-		if r.Prefix == automation || strings.HasPrefix(r.Prefix, automation+"/") {
-			out = append(out, r.ID+" "+r.Host+r.Prefix)
+		if r.Path == automation || strings.HasPrefix(r.Path, automation+"/") {
+			out = append(out, r.ID+" "+r.Host+r.Path)
 		}
 	}
 	slices.Sort(out)

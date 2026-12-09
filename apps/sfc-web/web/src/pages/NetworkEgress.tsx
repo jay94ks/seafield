@@ -5,7 +5,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError } from '../api/client';
-import { appPath, apps } from '../api/endpoints';
+import { appPath, apps, tenantList } from '../api/endpoints';
 import {
   canonEgress,
   checkEgress,
@@ -25,6 +25,7 @@ import {
   type EgressView,
 } from '../api/egress';
 import { Dialog } from '../components/Dialog';
+import { LevelStrip } from '../components/LevelStrip';
 import { casFailed, MutationError, OpPanel, sendOp, useMutation } from '../components/OpPanel';
 import { Load } from '../components/states';
 import { Badge, Card, Field, HelpBox, type Tone } from '../components/ui';
@@ -56,7 +57,29 @@ export function NetworkEgressPage() {
     },
     [tenant],
   );
-  const reloadAll = () => void Promise.all([cq.refresh(), tq.refresh(), aq.refresh()]);
+  // 클러스터 범위: 테넌트별 더한 것 (단계 띠와 아래 카드가 함께 쓴다)
+  const ttq = usePoll(
+    async (s) => {
+      if (tenant) return [];
+      const ts = await tenantList(s);
+      return Promise.all(ts.map(async (t) => ({ tenant: t.id, v: await egress(EGRESS.tenant(t.id), s).catch(() => undefined) })));
+    },
+    [tenant],
+  );
+  const reloadAll = () => void Promise.all([cq.refresh(), tq.refresh(), aq.refresh(), ttq.refresh()]);
+  const counts = (v?: EgressView) => (v ? tr('허용 {a} · 금지 {d}', { a: v.own.allow.length, d: v.own.deny.length }) : '…');
+  const adding = (rows?: { v?: EgressView }[]) => (rows ?? []).filter((r) => r.v && (r.v.own.allow.length > 0 || r.v.own.deny.length > 0)).length;
+  const strip = tenant
+    ? [
+        { title: tr('클러스터'), text: tr('{counts} · 클러스터 관리자가 정책에서 바꿈', { counts: counts(cq.data) }) },
+        { title: tr('테넌트 {tenant} · 여기', { tenant }), text: tr('{counts} · 여기서 바꿈', { counts: counts(tq.data ?? undefined) }), here: true },
+        { title: tr('앱'), text: tr('앱 {n}개가 더함 · 앱 상세 › 바깥 연결', { n: adding(aq.data) }) },
+      ]
+    : [
+        { title: tr('클러스터 · 여기'), text: tr('{counts} · 여기서 바꿈', { counts: counts(cq.data) }), here: true },
+        { title: tr('테넌트'), text: tr('테넌트 {n}개가 더함 · 각 테넌트 › 네트워크', { n: adding(ttq.data) }) },
+        { title: tr('앱'), text: tr('각 앱 상세 › 바깥 연결') },
+      ];
   return (
     <NetFrame
       ids="UI-52E"
@@ -73,16 +96,68 @@ export function NetworkEgressPage() {
           <b>{tr('이 화면은')}</b> {' '}{tr('테넌트 앱이 인터넷의 어느 곳으로 나갈 수 있는지 정합니다. 기본은 모두 막힘이고, 클러스터·테넌트·앱 세 목록 중 하나에 든 대상만 열립니다. 금지 목록은 클러스터와 테넌트에만 있고, 어느 단계의 금지든 허용보다 앞섭니다. 도메인은 각 노드가 풀어 둔 주소를 TTL 동안만 엽니다. 포트는 고르지 않습니다(열리면 모든 포트).')}</HelpBox>
       }
     >
-      <Load q={cq} what={tr('클러스터 설정을 불러오지 못했습니다')}>
-        {(v) => <StageCard level="cluster" view={v} onChanged={reloadAll} />}
-      </Load>
+      <LevelStrip cells={strip} />
+      {tenant ? (
+        <div className="else">
+          <span>{tr('클러스터 단계({counts})는 이 화면에서 바꾸지 않습니다', { counts: counts(cq.data) })}</span>
+          <Link to="/c/policy">{tr('클러스터 › 정책 › 바깥 연결 →')}</Link>
+        </div>
+      ) : (
+        <Load q={cq} what={tr('클러스터 설정을 불러오지 못했습니다')}>
+          {(v) => <StageCard level="cluster" view={v} onChanged={reloadAll} />}
+        </Load>
+      )}
       {tenant && (
         <Load q={tq} what={tr('테넌트 설정을 불러오지 못했습니다')}>
           {(v) => v && <StageCard key={tenant} level="tenant" tenant={tenant} view={v} apps={aq.data} onChanged={reloadAll} />}
         </Load>
       )}
       {tenant && <AppsCard tenant={tenant} q={aq} />}
+      {!tenant && <TenantsCard q={ttq} />}
     </NetFrame>
+  );
+}
+
+/** 클러스터 범위: 테넌트별 더한 것 (캔버스 ClusterPolicyEgress). 개수만 보이고 바꾸기는 그 테넌트 범위에서 */
+function TenantsCard({ q }: { q: Loaded<{ tenant: string; v?: EgressView }[]> }) {
+  return (
+    <Card title={tr('테넌트별 더한 것')}>
+      <Load q={q} rows={3} what={tr('테넌트 목록을 불러오지 못했습니다')}>
+        {(rows) =>
+          rows.length === 0 ? (
+            <span className="muted">{tr('테넌트가 없습니다.')}</span>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>{tr('테넌트')}</th>
+                    <th>{tr('허용')}</th>
+                    <th>{tr('금지')}</th>
+                    <th aria-label={tr('이동')} />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.tenant}>
+                      <td>{r.tenant}</td>
+                      <td>{r.v ? r.v.own.allow.length : '—'}</td>
+                      <td>{r.v ? r.v.own.deny.length : '—'}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <Link className="btn sm" to={`/t/${encodeURIComponent(r.tenant)}/network/egress`}>
+                          {tr('{t} 범위로 →', { t: r.tenant })}
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </Load>
+      <span className="small muted">{tr('테넌트 단계는 그 테넌트 범위에서 바꿉니다. 여기서는 개수만 봅니다.')}</span>
+    </Card>
   );
 }
 

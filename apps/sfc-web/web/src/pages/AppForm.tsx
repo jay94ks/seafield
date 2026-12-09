@@ -9,7 +9,10 @@ import { portText } from '../lib/ports';
 import { PortsField } from '../components/PortsField';
 import { usePoll } from '../lib/usePoll';
 import { networksLive, volumesLive } from '../lib/liveTopics';
+import { Pick, type SelItem } from '../components/Selector';
+import { NETWORK_KIND, NODE_KIND, idItems, networkItems, useNodeItems } from '../lib/pickSources';
 import { tr } from '../i18n';
+import { nodeName } from '../lib/nodeNames';
 
 export interface EnvRow {
   key: string;
@@ -21,6 +24,8 @@ export interface ServiceForm {
   node: string;
   replicas: number;
   command: string;
+  /** 엔진의 init(tini)을 PID 1로 띄운다. 바꾸면 컨테이너를 새로 만든다 */
+  init: boolean;
   ports: string; // "8080:80, 8443:443"
   env: EnvRow[];
   networks: { name: string; alias: string }[];
@@ -43,6 +48,7 @@ export const emptyService = (i: number): ServiceForm => ({
   node: '',
   replicas: 1,
   command: '',
+  init: false,
   ports: '',
   env: [],
   networks: [],
@@ -61,6 +67,7 @@ const SECRETISH = /(PASSWORD|SECRET|TOKEN|KEY)/i;
 export function serviceToObject(s: ServiceForm, refs?: { nets: Set<string>; vols: Set<string>; secs: Set<string> }): Record<string, unknown> {
   const svc: Record<string, unknown> = { image: s.image || undefined };
   if (s.command.trim()) svc.command = s.command.trim().split(/\s+/);
+  if (s.init) svc.init = true;
   if (s.replicas > 1) svc.deploy = { replicas: s.replicas };
   const ports = s.ports
     .split(',')
@@ -103,6 +110,7 @@ export function serviceFromObject(name: string, o: Record<string, unknown> | nul
   f.node = typeof v['x-sfc']?.node === 'string' ? v['x-sfc'].node : '';
   f.replicas = Number(v.deploy?.replicas) || 1;
   f.command = Array.isArray(v.command) ? v.command.join(' ') : typeof v.command === 'string' ? v.command : '';
+  f.init = v.init === true;
   f.ports = Array.isArray(v.ports) ? v.ports.map(portText).filter(Boolean).join(', ') : '';
   const env: Record<string, unknown> = Array.isArray(v.environment)
     ? Object.fromEntries((v.environment as string[]).map((l) => [l.split('=')[0], l.slice(l.indexOf('=') + 1)]))
@@ -185,7 +193,7 @@ export type TenantChoices = ReturnType<typeof useTenantChoices>;
  * 서비스 하나의 칸(이미지·노드·명령·포트·환경 변수·망·저장소·비밀값·로그).
  * 앱 편집 폼과 단독 컨테이너 폼(UI-3F)이 같이 쓴다. standalone이면 서비스 이름·복제본 칸을 뺀다.
  */
-export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices: ch, standalone, extra }: { tenant: string; value: ServiceForm; onChange: (patch: Partial<ServiceForm>) => void; nodes: string[]; choices: TenantChoices; standalone?: boolean; extra?: React.ReactNode }) {
+export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices: ch, standalone, extra }: { tenant: string; value: ServiceForm; onChange: (patch: Partial<ServiceForm>) => void; nodes: SelItem[]; choices: TenantChoices; standalone?: boolean; extra?: React.ReactNode }) {
   return (
     <>
       <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
@@ -198,12 +206,7 @@ export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices:
           <ImageInput tenant={tenant} value={s.image} onChange={(image) => set({ image })} />
         </Field>
         <Field label={tr('노드')}>
-          <select value={s.node} onChange={(e) => set({ node: e.target.value })}>
-            <option value="">{tr('고르기')}</option>
-            {nodes.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
+          <Pick kind={NODE_KIND} items={nodes} value={s.node} onChange={(node) => set({ node })} where={tr('앱 구성 › 노드')} />
         </Field>
         {!standalone && (
           <Field label={tr('복제본')}>
@@ -215,6 +218,9 @@ export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices:
           <input className="mono" value={s.command} onChange={(e) => set({ command: e.target.value })} placeholder="php worker.php" />
         </Field>
         <PortsField label={tr('포트 (선택)')} value={s.ports} onChange={(v) => set({ ports: v })} />
+        <label className="check small" style={{ alignSelf: 'end' }} title={tr('엔진의 init(tini)을 PID 1로 띄워 좀비 프로세스를 거두고 신호를 전달합니다. 바꾸면 컨테이너를 새로 만듭니다.')}>
+          <input type="checkbox" checked={s.init} onChange={(e) => set({ init: e.target.checked })} /> {tr('init 프로세스 사용')}
+        </label>
       </div>
       <div className="grid-2">
         <div className="col" style={{ gap: 6 }}>
@@ -260,14 +266,7 @@ export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices:
             onChange={(networks) => set({ networks })}
             render={(r, setR) => (
               <>
-                <select value={r.name} onChange={(e) => setR({ ...r, name: e.target.value })} aria-label={tr('망')}>
-                  <option value="">{tr('망 고르기')}</option>
-                  {ch.networks.map((n) => (
-                    <option key={n.name} value={n.name}>
-                      {n.name} ({n.cidr})
-                    </option>
-                  ))}
-                </select>
+                <Pick kind={NETWORK_KIND} items={ch.netsLoaded ? networkItems(ch.networks) : undefined} value={r.name} onChange={(name) => setR({ ...r, name })} ariaLabel={tr('망')} placeholder={tr('망 고르기')} where={tr('앱 구성 › 망 연결')} />
                 <input aria-label={tr('별칭')} placeholder={tr('별칭')} value={r.alias} onChange={(e) => setR({ ...r, alias: e.target.value.trim() })} />
               </>
             )}
@@ -284,7 +283,7 @@ export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices:
                   <option value="">{tr('저장소 고르기')}</option>
                   {ch.volumes.map((v) => (
                     <option key={v.name} value={v.name}>
-                      {v.name} ({v.kind === 'fixed' ? tr('고정') : tr('관리')} · {v.node})
+                      {v.name} ({v.kind === 'fixed' ? tr('고정') : tr('관리')} · {nodeName(v.node)})
                     </option>
                   ))}
                 </select>
@@ -346,8 +345,10 @@ export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices:
   );
 }
 
-export function AppFormEditor({ tenant, value, onChange, nodes, lockName }: { tenant: string; value: AppFormState; onChange: (f: AppFormState) => void; nodes: string[]; lockName?: boolean }) {
+export function AppFormEditor({ tenant, value, onChange, nodes: nodeIds, lockName }: { tenant: string; value: AppFormState; onChange: (f: AppFormState) => void; nodes: string[]; lockName?: boolean }) {
   const ch = useTenantChoices(tenant);
+  const nodeQ = useNodeItems(tenant);
+  const nodes = idItems(nodeIds, nodeQ.items);
   const set = (patch: Partial<AppFormState>) => onChange({ ...value, ...patch });
   const setSvc = (i: number, patch: Partial<ServiceForm>) => set({ services: value.services.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
   const serviceNames = useMemo(() => value.services.map((s) => s.name).filter(Boolean), [value.services]);
@@ -383,7 +384,7 @@ export function AppFormEditor({ tenant, value, onChange, nodes, lockName }: { te
       <Card title={tr('3. 인그레스 · 경로 규칙')}>
         <Rows
           rows={value.routes}
-          blank={{ node: nodes[0] ?? '', host: '', path: '/', service: serviceNames[0] ?? '', port: '', gateway: 'external' as const }}
+          blank={{ node: nodeIds[0] ?? '', host: '', path: '/', service: serviceNames[0] ?? '', port: '', gateway: 'external' as const }}
           addLabel={tr('경로 규칙')}
           onChange={(routes) => set({ routes })}
           render={(r, setR) => (
@@ -400,12 +401,7 @@ export function AppFormEditor({ tenant, value, onChange, nodes, lockName }: { te
                 <option value="external">{tr('외부망')}</option>
                 <option value="local">{tr('로컬망')}</option>
               </select>
-              <select aria-label={tr('여는 노드')} value={r.node} onChange={(e) => setR({ ...r, node: e.target.value })}>
-                {!r.node && <option value="">{tr('여는 노드')}</option>}
-                {nodes.map((n) => (
-                  <option key={n}>{n}</option>
-                ))}
-              </select>
+              <Pick kind={NODE_KIND} items={nodes} value={r.node} onChange={(node) => setR({ ...r, node })} ariaLabel={tr('여는 노드')} placeholder={tr('여는 노드')} where={tr('인그레스 경로 › 여는 노드')} />
             </>
           )}
         />

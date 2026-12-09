@@ -256,6 +256,7 @@ func (c Catalog) FinishTenantRetirement(actor, tenant, operation string, expecte
 			delete(n.members, k)
 		}
 	}
+	n.leaveCompatScopes(tenant)
 	return n, nil
 }
 

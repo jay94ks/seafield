@@ -209,3 +209,51 @@ func TestRegistryImagePermitManagedAuthorityNeverFallsBackToAnonymous(t *testing
 		t.Fatal("denial lost original writer ref")
 	}
 }
+
+// Z3: while a stop-first replacement retires a Task's original, its node may
+// pull exactly the image the deploy plans for that Task, and nothing else.
+func TestRegistryImagePermitPrefetchesThePlannedImageDuringStopFirstRetirement(t *testing.T) {
+	planTaskSurge = false
+	t.Cleanup(func() { planTaskSurge = true })
+	f, app := beginImageReplacement(t, true)
+	apps, err := f.p.Apps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory, _ := apps.Inventory("tenant", app)
+	retirement, retiring := inventory.Retirement()
+	if !retiring || len(retirement.Targets) == 0 {
+		t.Fatal("stop-first original is not retiring")
+	}
+	original := retirement.Targets[0].Original
+	ref := deployment.ObjectRef{Key: original.Step.Key, Generation: original.Result.Generation, Revision: original.Result.Revision}
+	binding, ok := apps.Binding(ref)
+	if !ok {
+		t.Fatal("original binding missing")
+	}
+	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
+	q := RegistryImageRequest{AppBindingRequest: AppBindingRequest{Task: ref, Digest: binding.Digest(), At: 10}, Image: "docker.io/library/php@sha256:" + strings.Repeat("b", 64)}
+	if _, err := f.p.AppBindingPermit(f.s, owner, q.AppBindingRequest); err == nil {
+		t.Fatal("retiring original opened to new work")
+	}
+	permit, err := f.p.RegistryImagePermit(f.s, owner, q)
+	if err != nil || permit.Subject.Image != q.Image || permit.Subject.Task != ref {
+		t.Fatal("planned image could not be prepared before the stop", permit, err)
+	}
+	for name, image := range map[string]string{
+		"running image": "docker.io/library/php@sha256:" + strings.Repeat("a", 64),
+		"other digest":  "docker.io/library/php@sha256:" + strings.Repeat("c", 64),
+		"other repo":    "docker.io/library/mysql@sha256:" + strings.Repeat("b", 64),
+	} {
+		other := q
+		other.Image = image
+		if _, err := f.p.RegistryImagePermit(f.s, owner, other); err == nil {
+			t.Fatal(name, "pulled for a retiring Task")
+		}
+	}
+	foreign := owner
+	foreign[0]++
+	if _, err := f.p.RegistryImagePermit(f.s, foreign, q); err == nil {
+		t.Fatal("foreign member prepared another node's Task")
+	}
+}

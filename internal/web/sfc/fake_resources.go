@@ -162,7 +162,15 @@ func (c *fakeConn) applySharedCreate(op UserOperation, actor string, next uint64
 		if ch.Expected != w.vaultRev[v.Realm] || slices.ContainsFunc(w.vault, func(e VaultView) bool { return e.Realm == v.Realm && e.Path == p }) {
 			return errCAS
 		}
-		row := VaultView{Realm: v.Realm, Path: p, Kind: "group", Revision: next}
+		if a, ok := secrets.ParseAppScopeID(v.Object.ID); ok && a.Name != "" && v.Realm != "" && v.Object.Parent == (secrets.AppScopeID{Gen: a.Gen, App: a.App}).Group() &&
+			!slices.ContainsFunc(w.vault, func(e VaultView) bool { return e.Realm == v.Realm && e.ID == v.Object.Parent }) {
+			// the first object of an app scope opens apps and the scope Group (sfcd: Tree.openAppScope)
+			if !slices.ContainsFunc(w.vault, func(e VaultView) bool { return e.Realm == v.Realm && e.ID == secrets.AppsGroup }) {
+				w.vault = append(w.vault, VaultView{Realm: v.Realm, Path: secrets.AppsGroup, ID: secrets.AppsGroup, Parent: v.Realm, Kind: "group", Revision: next})
+			}
+			w.vault = append(w.vault, VaultView{Realm: v.Realm, Path: secrets.AppsGroup + "/" + v.Object.Parent, ID: v.Object.Parent, Parent: secrets.AppsGroup, Kind: "group", Revision: next})
+		}
+		row := VaultView{Realm: v.Realm, Path: p, ID: v.Object.ID, Parent: v.Object.Parent, Kind: "group", Revision: next}
 		if v.Object.Kind == secrets.Secret {
 			row.Kind, row.Profile, row.Keys = "object", v.Object.Reference.Profile, slices.Clone(v.Object.Reference.Keys)
 		}

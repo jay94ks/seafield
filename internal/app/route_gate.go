@@ -13,12 +13,13 @@ import (
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/tenancy"
+	"github.com/jay94ks/seafield/internal/wait"
 )
 
 const routeFlowPermitDuration = 5 * time.Second
 
 // Only the owner replaces this immutable, already-synced read view. A QUIC
-// packet handler never takes routeMu or waits for control/native/store IO.
+// packet handler never takes routes.mu or waits for control/native/store IO.
 type routePacketGate struct {
 	view atomic.Pointer[routePacketView]
 }
@@ -30,15 +31,19 @@ type routePacketView struct {
 	until     time.Time
 }
 
-// The caller holds routeMu. The pointer identity survives view invalidation.
+// The caller holds routes.mu. The pointer identity survives view invalidation.
 func (r *Runtime) routeGate(id [32]byte) *routePacketGate {
-	if r.routeGates == nil {
-		r.routeGates = map[[32]byte]*routePacketGate{}
+	if r.routes.gates == nil {
+		r.routes.gates = map[[32]byte]*routePacketGate{}
 	}
-	gate := r.routeGates[id]
+	gate := r.routes.gates[id]
 	if gate == nil {
 		gate = &routePacketGate{}
-		r.routeGates[id] = gate
+		r.routes.gates[id] = gate
+		// A gate born outside the module loop (a new flow) is renewed by
+		// the route-gates step; without this wake a quiet node would let
+		// it lapse after routeFlowPermitDuration until the step's drift.
+		r.waits.Notify(wait.Wake, wakeRouteGates)
 	}
 	return gate
 }
@@ -59,7 +64,7 @@ func (r *Runtime) publishRouteGate(view cluster.View, projection control.Resourc
 
 // Cleanup must not renew an old permission view after peer/native IO. The
 // original local core is combined only with the NOW committed policy/Book.
-// Caller holds routeMu; failure closes this gate and retains all durable pins.
+// Caller holds routes.mu; failure closes this gate and retains all durable pins.
 func (r *Runtime) publishCurrentRouteGate(ctx context.Context, core services.RouteRuntime) {
 	ref := core.Consumer()
 	view, projection, work, err := r.routeCleanupWork(ctx, ref.ID)
@@ -102,20 +107,20 @@ func (g *routePacketGate) PacketBinding(sender [32]byte, packet []byte) (network
 // outage. This refresh creates no flow/native work and never substitutes for
 // the latest-quorum checks in the NEW source/destination admission paths.
 func (r *Runtime) refreshExistingRouteGates(view cluster.View) error {
-	r.routeMu.Lock()
-	defer r.routeMu.Unlock()
-	if len(r.routeGates) == 0 {
+	r.routes.mu.Lock()
+	defer r.routes.mu.Unlock()
+	if len(r.routes.gates) == 0 {
 		return nil
 	}
 	projection, err := r.controlPolicy.ProjectResources(view.State)
 	if err != nil || projection.NetworkAuthority == nil {
-		for _, gate := range r.routeGates {
+		for _, gate := range r.routes.gates {
 			gate.view.Store(nil)
 		}
 		return err
 	}
 	until := time.Now().Add(routeFlowPermitDuration)
-	for id, gate := range r.routeGates {
+	for id, gate := range r.routes.gates {
 		work, err := r.controlPolicy.RouteWork(view.State, r.commandIdentity().Public, control.RouteWorkRequest{Reference: id})
 		if err != nil || !work.PrepareAllowed {
 			gate.view.Store(nil)

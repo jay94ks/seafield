@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -26,6 +27,7 @@ type Policy struct {
 // needs an empty state root, creates the identity when the directory is
 // empty, and resumes an interrupted restore of the same request.
 func PrepareRestore(c config.Node, policy Policy, operation string) (Record, error) {
+	c = config.Named(c)
 	if checkManaged(c) != nil || policy.Cluster == ([32]byte{}) || policy.Admin == ([32]byte{}) || policy.TrustRoot == ([32]byte{}) || !lifecycle.ValidID(operation) {
 		return Record{}, ErrInstallation
 	}
@@ -33,7 +35,7 @@ func PrepareRestore(c config.Node, policy Policy, operation string) (Record, err
 		return Record{}, ErrInstallation
 	}
 	if info, err := os.Lstat(c.Node.StateDir); err == nil && !private(info, true) {
-		return Record{}, ErrInstallation
+		return Record{}, notPrivate(c.Node.StateDir, info)
 	} else if err != nil && !os.IsNotExist(err) {
 		return Record{}, err
 	}
@@ -47,7 +49,7 @@ func PrepareRestore(c config.Node, policy Policy, operation string) (Record, err
 		if err != nil || r.Root.Intent != lifecycle.RestoreIntent || r.Root.Operation != operation || r.Root.Cluster != policy.Cluster || r.Admin != policy.Admin || r.Genesis != policy.Genesis {
 			return Record{}, ErrInstallation
 		}
-		return r, nil
+		return r, config.WriteNodeIDIfAny(c.Node.StateDir, r.Root.Self.ID)
 	} else if !os.IsNotExist(err) {
 		return Record{}, err
 	}
@@ -65,6 +67,10 @@ func PrepareRestore(c config.Node, policy Policy, operation string) (Record, err
 		return Record{}, err
 	}
 	defer clear(self.Private)
+	// A restored cluster's first server is a new server: a new id.
+	if c.Node.ID == "" {
+		c.Node.ID = nodeid.Derive(policy.Cluster, "restore/"+operation).String()
+	}
 	prepared, err := lifecycle.Prepare(lifecycle.RestoreIntent, policy.Cluster, policy.TrustRoot, lifecycle.Member{ID: c.Node.ID, Key: self.Public, Voter: true}, operation)
 	if err != nil {
 		return Record{}, err
@@ -72,6 +78,9 @@ func PrepareRestore(c config.Node, policy Policy, operation string) (Record, err
 	r := Record{Schema: 1, Root: prepared, Admin: policy.Admin, Endpoint: c.Node.Listen, Genesis: policy.Genesis}
 	r.Signature = ed25519.Sign(self.Private, signingBytes(r))
 	if err = write(c.Node.StateDir, r); err != nil {
+		return Record{}, err
+	}
+	if err = config.WriteNodeIDIfAny(c.Node.StateDir, c.Node.ID); err != nil {
 		return Record{}, err
 	}
 	for _, path := range []string{filepath.Dir(c.Node.StateDir), filepath.Dir(c.Node.IdentityDir)} {

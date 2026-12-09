@@ -56,7 +56,7 @@ func (r *Runtime) openHistoricalOwners(effective, original config.Node, record b
 		if err != nil {
 			return err
 		}
-		owner := &Runtime{parentRuntime: r, Identity: ownerIdentity, controlIdentity: r.Identity, historicalOwner: true, Mesh: r.Mesh, engine: r.Engine(), policy: r.policy, controlPolicy: r.controlPolicy, owner: desired.Owner(r.controlPolicy.Cluster, key), networkEnabled: r.networkEnabled, installation: r.installation, credentials: r.credentials, gitFetcher: r.gitFetcher, gitCredentials: r.gitCredentials, vaultBackends: r.vaultBackends, builtinValues: r.builtinValues, vaultApprovalBudget: r.vaultApprovalBudget}
+		owner := &Runtime{parentRuntime: r, Identity: ownerIdentity, controlIdentity: r.Identity, historicalOwner: true, Mesh: r.Mesh, engine: r.Engine(), policy: r.policy, controlPolicy: r.controlPolicy, owner: desired.Owner(r.controlPolicy.Cluster, key), networkEnabled: r.networkEnabled, installation: r.installation, credentials: r.credentials, gitFetcher: r.gitFetcher, gitCredentials: r.gitCredentials, vault: vaultState{backends: r.vault.backends, builtin: r.vault.builtin, approvalBudget: r.vault.approvalBudget}}
 		owner.ctx, owner.cancel = context.WithCancel(r.ctx)
 		owner.checkers.sourceBudget = r.checkers.sourceBudget
 		c := effective

@@ -261,3 +261,22 @@ func TestHostingerCheckReportsAllowanceAndReset(t *testing.T) {
 		t.Fatalf("API headers: %+v %v", acct, err)
 	}
 }
+
+// LookupDomain reads the name servers of the one domain only.
+func TestHostingerLookupDomainReadsOneDomain(t *testing.T) {
+	api, p, _ := hostingerFixture(t, "good-token")
+	d, ok, err := p.(DomainLookup).LookupDomain(t.Context(), "example.com")
+	if err != nil || !ok || d != (Domain{Name: "example.com", HasZone: true}) {
+		t.Fatalf("lookup: %+v %v %v", d, ok, err)
+	}
+	if _, ok, err := p.(DomainLookup).LookupDomain(t.Context(), "nothere.com"); err != nil || ok {
+		t.Fatalf("missing: %v %v", ok, err)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	for _, c := range api.calls {
+		if c == "GET /api/domains/v1/portfolio/other.org" {
+			t.Fatalf("read another domain: %v", api.calls)
+		}
+	}
+}

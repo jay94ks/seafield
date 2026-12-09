@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -49,26 +50,37 @@ func (o *opRequest) digest() string {
 
 // opView is the browser view of a stored op.
 type opView struct {
-	ID          string `json:"id"`
-	RequestID   string `json:"requestId"`
-	Action      string `json:"action"`
-	Tenant      string `json:"tenant,omitempty"`
-	Target      string `json:"target,omitempty"`
-	State       string `json:"state"`
-	ErrorCode   string `json:"errorCode,omitempty"`
+	ID        string `json:"id"`
+	RequestID string `json:"requestId"`
+	Action    string `json:"action"`
+	Tenant    string `json:"tenant,omitempty"`
+	Target    string `json:"target,omitempty"`
+	State     string `json:"state"`
+	ErrorCode string `json:"errorCode,omitempty"`
+	// Refusal: sfcd's reason code for a rejected op (FEATURE_UNAVAILABLE)
+	Refusal     string `json:"refusal,omitempty"`
 	ResultFound bool   `json:"resultFound"`
 	ResultCode  *int   `json:"resultCode,omitempty"`
-	Index       uint64 `json:"index,omitempty"`
-	Revision    uint64 `json:"revision,omitempty"`
-	SubmittedAt string `json:"submittedAt"`
-	UpdatedAt   string `json:"updatedAt"`
-	Parent      string `json:"parent,omitempty"`
-	Batch       string `json:"batch,omitempty"`
+	// ResultReason: sfcd's reason for a condition not met (result 51)
+	ResultReason string `json:"resultReason,omitempty"`
+	Index        uint64 `json:"index,omitempty"`
+	Revision     uint64 `json:"revision,omitempty"`
+	SubmittedAt  string `json:"submittedAt"`
+	UpdatedAt    string `json:"updatedAt"`
+	Parent       string `json:"parent,omitempty"`
+	Batch        string `json:"batch,omitempty"`
 	// deploy jobs: next step and total steps (begin + parts + begin-app)
 	Step  int `json:"step,omitempty"`
 	Steps int `json:"steps,omitempty"`
 	// deploy jobs: protected Groups that need the requester's password
 	Approvals []approvalView `json:"approvals,omitempty"`
+	// deploy jobs refused with earlier-deployment-unsettled: the app's
+	// earlier deployment that has not settled
+	Blocker *store.DeployBlocker `json:"blocker,omitempty"`
+	// Rollout: a deploy's app operation after sfcd took it ({state:
+	// applying|succeeded|failed|superseded|gone|unknown, status}); state
+	// "applied" with rollout applying is not done yet.
+	Rollout *store.DeployRollout `json:"rollout,omitempty"`
 	// volume move jobs
 	Move *moveView `json:"move,omitempty"`
 	// REQ-9 display-only reason sent with the op
@@ -77,6 +89,17 @@ type opView struct {
 	// and the op this one reverts
 	Revert   string `json:"revert"`
 	RevertOf string `json:"revertOf,omitempty"`
+	// image-tags stage 5: services this deploy recreated (or could not)
+	// because their tag moved; only GET /ops/{id} of a finished deploy
+	// job reads it, while that deploy is the app's current one.
+	TagMoved []tagMoveView `json:"tagMoved,omitempty"`
+}
+
+type tagMoveView struct {
+	Service string `json:"service"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Refused string `json:"refused,omitempty"`
 }
 
 type moveView struct {
@@ -95,7 +118,7 @@ type approvalView struct {
 }
 
 func viewOp(o *store.Op) opView {
-	v := opView{ID: o.ID, RequestID: o.RequestID, Action: o.Action, Tenant: o.Tenant, Target: o.Target, State: o.State, ErrorCode: o.ErrorCode,
+	v := opView{ID: o.ID, RequestID: o.RequestID, Action: o.Action, Tenant: o.Tenant, Target: o.Target, State: o.State, ErrorCode: o.ErrorCode, Refusal: o.Refusal,
 		SubmittedAt: o.SubmittedAt.UTC().Format(time.RFC3339), UpdatedAt: o.UpdatedAt.UTC().Format(time.RFC3339)}
 	v.Parent, v.Batch, v.Reason = o.Parent, o.Batch, o.Reason
 	v.Revert, v.RevertOf = revertKind(o), o.RevertOf
@@ -104,6 +127,8 @@ func viewOp(o *store.Op) opView {
 		for _, a := range o.Deploy.Approvals {
 			v.Approvals = append(v.Approvals, approvalView{a.Realm, a.Group, append([]string{}, a.Services...), a.State})
 		}
+		v.Blocker = o.Deploy.Blocker
+		v.Rollout = o.Deploy.Rollout
 		if m := o.Deploy.Move; m != nil {
 			v.Move = &moveView{m.Volume, m.ID, m.From, m.To, m.CD}
 		}
@@ -123,6 +148,7 @@ func viewOp(o *store.Op) opView {
 		if o.Result.Found {
 			c := o.Result.Code
 			v.ResultCode = &c
+			v.ResultReason = o.Result.Reason
 			v.Index, v.Revision = o.Result.Index, o.Result.Revision
 		}
 	}
@@ -139,6 +165,10 @@ func opStatus(o *store.Op) int {
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req opRequest
 	if !readJSON(w, r, &req) {
+		return
+	}
+	if ws.method == methodRecovery && !slices.Contains(recoveryActions, req.Action) {
+		writeRecoveryOnly(w)
 		return
 	}
 	o, status, err := s.submitOp(r, ws, &req)
@@ -271,14 +301,20 @@ func (s *Server) submitOp(r *http.Request, ws *webSession, req *opRequest) (*sto
 
 // sendStored signs change, stores o with the signed original, and only then
 // submits it. When a row with o's ID already exists it is returned and
-// nothing is sent. Errors before the store mean nothing was sent.
+// nothing is sent. Errors before the store mean nothing was sent. A
+// RequestID already on o is the one the operation is signed with.
 func (s *Server) sendStored(ctx context.Context, c sfc.Conn, o *store.Op, ch sfc.Change, root uint64) (*store.Op, error) {
 	s.recordChange(ctx, c, o, ch)
 	var op sfc.SignedOp
 	var err error
-	if o.Reason != nil {
+	switch {
+	case o.RequestID != "" && o.Reason != nil:
+		op, err = c.PrepareRequestReason(ctx, o.RequestID, ch, root, sfc.OperationReason{Reason: o.Reason.Reason, Incident: o.Reason.Incident})
+	case o.RequestID != "":
+		op, err = c.PrepareRequest(ctx, o.RequestID, ch, root)
+	case o.Reason != nil:
 		op, err = c.PrepareReason(ctx, ch, root, sfc.OperationReason{Reason: o.Reason.Reason, Incident: o.Reason.Incident})
-	} else {
+	default:
 		op, err = c.Prepare(ctx, ch, root)
 	}
 	if err != nil {
@@ -354,7 +390,7 @@ func settleSubmit(o *store.Op, res sfc.Result, err error, now time.Time) {
 	case sfc.CodeDenied, sfc.CodeInvalid, sfc.CodeUnsupported, sfc.CodeExpired, sfc.CodeLedgerFull, sfc.CodeNotSessionIssuer, sfc.CodeTransport, sfc.CodeNotLoggedIn, sfc.CodeSessionExpired:
 		// sfcd answered and refused before execution, or the exchange
 		// failed locally before anything was sent.
-		o.State, o.ErrorCode = store.OpRejected, string(me.Code)
+		o.State, o.ErrorCode, o.Refusal = store.OpRejected, string(me.Code), me.Refusal
 	default:
 		// unknown, not-leader, unavailable, closed: delivery or execution is
 		// not disproven. Keep the original for result/resume.
@@ -364,8 +400,17 @@ func settleSubmit(o *store.Op, res sfc.Result, err error, now time.Time) {
 
 func setResult(o *store.Op, res sfc.Result) {
 	o.Result = &store.OpResult{Found: true, Code: int(res.Code), Index: res.Index, Revision: res.Revision, Generation: res.Generation}
+	if res.Code == sfc.ResultNotMet {
+		o.Result.Reason = res.Reason
+	}
 	// a count limit gets its own code; others have none
 	o.ErrorCode = sfc.LimitCode(res.Code)
+	if o.ErrorCode == "" && (res.Code == sfc.ResultConditionFailed || res.Code == sfc.ResultNotMet) && (o.Action == sfc.ActionBeginVolumeCreate || o.Action == sfc.ActionRegisterFixedVolume) {
+		// sfcd's create admission has no reason of its own: the budget
+		// does not fit (size given or left out), the name is taken, or the
+		// app already declares it. Never "someone changed it meanwhile".
+		o.ErrorCode = "VOLUME_CREATE_REFUSED"
+	}
 	if res.Code == sfc.ResultApplied {
 		o.State = store.OpApplied
 	} else {
@@ -420,8 +465,37 @@ func (s *Server) loadOp(w http.ResponseWriter, r *http.Request, ws *webSession) 
 
 func (s *Server) handleGetOp(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	if o := s.loadOp(w, r, ws); o != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"op": viewOp(o)})
+		v := viewOp(o)
+		v.TagMoved = s.tagMoved(r, ws, o)
+		writeJSON(w, http.StatusOK, map[string]any{"op": v})
 	}
+}
+
+// tagMoved reads the moved tags of a finished begin-app deploy job from
+// sfcd's app-operation (its Operation is the upload ID). A failed read
+// leaves the field out: the op itself is the web's own record.
+func (s *Server) tagMoved(r *http.Request, ws *webSession, o *store.Op) []tagMoveView {
+	j := o.Deploy
+	if j == nil || j.Move != nil || j.Local != nil || j.Standalone != nil || j.Step != j.Parts+2 || j.UploadID == "" {
+		return nil
+	}
+	ctx, cancel := s.callCtx(r)
+	defer cancel()
+	var op sfc.AppOperation
+	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		var err error
+		op, err = c.AppOperation(ctx, j.Tenant, j.App, j.UploadID)
+		return err
+	})
+	if err != nil {
+		s.log.Debug("deploy tag moves", "op", o.ID, "err", err)
+		return nil
+	}
+	var out []tagMoveView
+	for _, m := range op.TagMoved {
+		out = append(out, tagMoveView{m.Service, m.From, m.To, m.Refused})
+	}
+	return out
 }
 
 // handleOpResult asks sfcd for the original result of the stored op.
@@ -455,6 +529,10 @@ func (s *Server) settleStored(w http.ResponseWriter, r *http.Request, ws *webSes
 	}
 	if resume && (o.BuildApproval != nil || o.RegistryBind != nil) && o.ErrorCode == "approval-required" {
 		writeError(w, http.StatusConflict, "approval-required", "the change waits for Group approvals; it is sent when they are given")
+		return
+	}
+	if o.SecretPurge != nil {
+		writeError(w, http.StatusConflict, "job", "a secret purge job has no single original; settle its step ops and send the purge again with the same opId")
 		return
 	}
 	if o.VaultWrite != nil {

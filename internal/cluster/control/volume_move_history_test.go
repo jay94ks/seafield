@@ -46,7 +46,7 @@ func TestMoveHistoryAllowsFreshReverseCommitAndRetainsEveryOriginalNative(t *tes
 	_, ownerRevision := f.core().Owner()
 	q := VolumeMoveBegin{Scope: f.scope, ID: "back", OwnerRevision: ownerRevision, Target: target, Compatibility: first.Binding.Compatibility, MaxBytes: first.Binding.MaxBytes, MaxEntries: first.MaxEntries, CapacityBytes: first.CapacityBytes, ExpiresAt: first.ExpiresAt}
 	// A reverse copy cannot borrow the retained old source's physical capacity.
-	f.apply("reverse-needs-extra-capacity", "begin-volume-move", f.core().Revision(), q, state.ConditionFailed)
+	f.apply("reverse-needs-extra-capacity", "begin-volume-move", f.core().Revision(), q, state.NotMet)
 	for _, tenant := range []string{"", f.scope.Tenant} {
 		limit := f.view().backupLimits[backupLimitKey(tenant, target.Node)]
 		expected := limit.Revision

@@ -47,11 +47,17 @@ type TokenResponse struct {
 	IssuedAt  string `json:"issued_at"`
 }
 
-// Both callbacks are required. Runtime performs current quorum/account/run
+// Check and Token are required. Runtime performs current quorum/account/run
 // admission; the HTTP owner never accepts anonymous or a nil auth fallback.
 type Authorization struct {
 	Check func(context.Context, string, Permission) error
 	Token func(context.Context, TokenRequest) (TokenResponse, error)
+	// Refresh exchanges a pair compat token's refresh (refresh.go). It is
+	// optional: without it the endpoint answers unsupported_grant_type.
+	Refresh func(context.Context, RefreshRequest) (RefreshResponse, error)
+	// Exchange exchanges an outside issuer's JWT (refresh.go); optional
+	// like Refresh.
+	Exchange func(context.Context, ExchangeRequest) (RefreshResponse, error)
 }
 
 func requestPermission(r *http.Request) (Permission, error) {

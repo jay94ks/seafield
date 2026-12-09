@@ -48,11 +48,6 @@ func TestIngressRuntimeControlsKeepSharedListenerAndOtherTenant(t *testing.T) {
 	if err = m.SetBlocks(0, "node-b", nil, uint64(time.Now().Unix())); err != nil {
 		t.Fatal(err)
 	}
-	for _, tenant := range []string{"tenant", "other"} {
-		if err = m.SetTenantPolicy(tenant, HostPolicy{LocalHosts: []string{tenant + ".test"}}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	spec := sharedTestSpec("tenant", "app", "tenant.test", a.URL)
 	spec.MaxRequests = 4
 	spec.BufferBytes = 256 << 10
@@ -63,6 +58,7 @@ func TestIngressRuntimeControlsKeepSharedListenerAndOtherTenant(t *testing.T) {
 	second.Address, second.Port = target.Addr(), target.Port()
 	spec.Services[0].Backends = append(spec.Services[0].Backends, second)
 	other := sharedTestSpec("other", "other", "other.test", b.URL)
+	routeSpecsViaTree(t, m, []uint16{address.Port()}, spec, other)
 	if err = m.Reconcile(ctx, "app", 1, 1, &spec); err != nil {
 		t.Fatal(err)
 	}
@@ -150,8 +146,10 @@ func TestIngressRuntimeControlsKeepSharedListenerAndOtherTenant(t *testing.T) {
 	if err = m.SetRuntimeControls(2, []RuntimeControl{{Tenant: "tenant", App: "app", Route: "root", Balance: &Balance{Method: "hash", Key: "cookie:session"}, Revision: 1}, {Tenant: "tenant", App: "app", Drain: &ControlDrain{Revision: 2, Draining: true, StartedAt: now, Deadline: now + 10}}}); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, e := request("tenant.test", "/"); e != nil || code != 404 {
-		t.Fatal("drained app remained in shared route table", code, e)
+	// A drained app takes no new request; its slot answers as held (503)
+	// while the app is between revisions or on its way down.
+	if code, _, e := request("tenant.test", "/"); e != nil || code != 503 {
+		t.Fatal("drained app still took new requests", code, e)
 	}
 	if code, body, e := request("other.test", "/"); e != nil || code != 200 || body != "node-b" {
 		t.Fatal("one app drain affected the other tenant", code, body, e)
@@ -161,18 +159,6 @@ func TestIngressRuntimeControlsKeepSharedListenerAndOtherTenant(t *testing.T) {
 	}
 	if code, _, e := request("tenant.test", "/"); e != nil || code != 200 {
 		t.Fatal("undrain did not restore existing route", code, e)
-	}
-	selected := ""
-	for j := 0; j < 4; j++ {
-		code, body, e := request("tenant.test", "/", sessionCookie)
-		if e != nil || code != 200 || body != "node-a" && body != "node-b" {
-			t.Fatal("cookie hash actual backend request", code, body, e)
-		}
-		if selected == "" {
-			selected = body
-		} else if body != selected {
-			t.Fatal("cookie:session override did not retain the same actual backend", selected, body)
-		}
 	}
 	if err = m.UpdateGateways(ctx, configuration, 1); err != nil {
 		t.Fatal(err)
@@ -225,6 +211,7 @@ func TestIngressDrainDeadlineCancelsExistingRequestWithoutDeletingNative(t *test
 	if err = m.SetBlocks(0, "node-a", nil, uint64(time.Now().Unix())); err != nil {
 		t.Fatal(err)
 	}
+	serveDirect(t, m, &spec)
 	if err = m.Reconcile(ctx, "app", 1, 1, &spec); err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -122,7 +123,9 @@ func TestDynamicCertificateKeepsOldValidPairOnReloadFailureAndRefusesExpired(t *
 	if err != nil || got[0].Fingerprint != pair.Fingerprint {
 		t.Fatal("failed new version replaced original", got, err)
 	}
-	observed := m.certificateObservations(Spec{Listeners: []Listener{{TLS: true}}, Routes: []Route{{Host: "example.test"}}})
+	spec := Spec{}
+	tlsTreeFor(t, m, &spec, "example.test")
+	observed := m.certificateObservations(spec)
 	if len(observed) != 1 || observed[0].Error != "certificate-load-failed" || observed[0].Fingerprint != pair.Fingerprint {
 		t.Fatal(observed)
 	}
@@ -159,13 +162,19 @@ func TestHostOnlyTLSSelectionDoesNotDependOnRootRouteAndPrefersExactName(t *test
 
 func TestPlainSharedListenerDoesNotConsumeTLSAndNewHandshakesRecheckCertificates(t *testing.T) {
 	m := &Manager{gateways: map[string]*sharedGateway{"http": {kind: "local", definition: Listener{ID: "http", Address: "10.0.0.11:80"}}, "https": {kind: "local", definition: Listener{ID: "https", Address: "10.0.0.11:443", TLS: true}}}}
+	for _, g := range m.gateways {
+		g.manager = m
+	}
 	route := Route{ID: "web", Host: "shop.test", Prefix: "/", Service: "web"}
-	s := Spec{Listeners: []Listener{{ID: "app-http", Shared: "http"}}}
-	if m.routeServesTLS(s, route) {
+	slot := tree.SlotValue{Kind: tree.SlotStatic, Static: &tree.Static{Status: 200}}
+	plain := treeApply(t, tree.Tree{}, treeOp(t, tree.OpDomainAdd, "shop.test", tree.DomainValue{}), treeOp(t, tree.OpSlotAdd, "shop.test:80/", slot))
+	m.tree.Store(&treeRouter{view: tree.Build(plain)})
+	if m.routeServesTLS(route) {
 		t.Fatal("plaintext emitted a TLS requirement")
 	}
-	s.Listeners = append(s.Listeners, Listener{ID: "app-https", Shared: "https"})
-	if !m.routeServesTLS(s, route) {
+	both := treeApply(t, plain, treeOp(t, tree.OpSlotAdd, "shop.test:443/", slot))
+	m.tree.Store(&treeRouter{view: tree.Build(both)})
+	if !m.routeServesTLS(route) {
 		t.Fatal("shared TLS listener missing")
 	}
 	config := m.dynamicCertificateConfig(nil)
@@ -231,7 +240,9 @@ func TestAuthoritativeCertificateWithdrawalFencesLastGoodPairAndPassesExactPrevi
 	if remaining != 0 {
 		t.Fatal("withdrawn private key retained")
 	}
-	if observations := m.certificateObservations(Spec{Listeners: []Listener{{TLS: true}}, Routes: []Route{{Host: "example.test"}}}); len(observations) != 1 || observations[0].Error != "certificate-withdrawn" {
+	spec := Spec{}
+	tlsTreeFor(t, m, &spec, "example.test")
+	if observations := m.certificateObservations(spec); len(observations) != 1 || observations[0].Error != "certificate-withdrawn" {
 		t.Fatal(observations)
 	}
 }

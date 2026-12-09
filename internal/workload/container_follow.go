@@ -11,7 +11,6 @@ import (
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/moby/moby/api/pkg/stdcopy"
-	"github.com/moby/moby/client"
 )
 
 type containerStreamWriter struct {
@@ -60,7 +59,7 @@ func (m *Manager) FollowContainerLogs(ctx context.Context, target containerops.T
 		return err
 	}
 	defer destroyLogValues(values)
-	inspected, err := m.driver.Engine.API.ContainerInspect(ctx, target.NativeID, client.ContainerInspectOptions{})
+	inspected, err := m.driver.Engine.ContainerInspect(ctx, target.NativeID)
 	if err != nil || inspected.Container.Config == nil || inspected.Container.ID != target.NativeID {
 		return errors.Join(engine.ErrOwnership, err)
 	}

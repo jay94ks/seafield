@@ -170,7 +170,7 @@ func (s *Activations) coldSource(ctx context.Context, ready NativeReady, clean b
 	if clean && (latest.Exit == nil || !latest.Exit.Clean()) {
 		return out, activationProblem("no-clean-exit")
 	}
-	got, err := s.client.API.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("volume", ready.Owner.Native)})
+	got, err := s.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: client.Filters{}.Add("volume", ready.Owner.Native)})
 	if err != nil {
 		return out, errors.Join(activationProblem("container-list"), err)
 	}

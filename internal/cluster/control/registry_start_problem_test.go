@@ -26,7 +26,7 @@ func TestRegistryStartProblemIsShownAndEndsWaitingBuilds(t *testing.T) {
 	}
 	registryReportFixture(t, f, problem("SOMETHING"), state.Forbidden)
 	registryReportFixture(t, f, problem(RegistryDataForeign), state.Applied)
-	registryReportFixture(t, f, problem(RegistryDataForeign), state.ConditionFailed) // said once
+	registryReportFixture(t, f, problem(RegistryDataForeign), state.NotMet) // said once
 	rows, _, err := f.p.RegistryPage(f.s, f.sessions["manager"], 3, "tenant", "")
 	if err != nil || len(rows) == 0 || rows[0].StartProblem == nil || rows[0].StartProblem.Code != RegistryDataForeign {
 		t.Fatal("page lacks the start problem", rows, err)
@@ -40,7 +40,7 @@ func TestRegistryStartProblemIsShownAndEndsWaitingBuilds(t *testing.T) {
 	if rows[0].StartProblem != nil {
 		t.Fatal("serving did not clear the start problem")
 	}
-	registryReportFixture(t, f, problem(RegistryDataDamaged), state.ConditionFailed) // already serving
+	registryReportFixture(t, f, problem(RegistryDataDamaged), state.NotMet) // already serving
 }
 
 // A second registry on an authority or port in use is refused with that

@@ -14,10 +14,10 @@
 | `sfcli tenant member set TENANT USER --role manager\|viewer` | 구성원을 더하거나 역할을 바꾼다 |
 | `sfcli tenant member remove TENANT USER` | 구성원을 뺀다 |
 | `sfcli tenant resources [TENANT] [--all]` | 한도, 망, route. `--all`은 모든 테넌트와 노드 전체 한도(시스템 관리자). `-o json`은 `{tenant, network_revision, quota_revision, items}`이고 두 revision은 망·한도 변경이 확인하는 값이다 |
-| `sfcli tenant quota show [TENANT]` | 노드마다 그 테넌트의 한도, 예약해 둔 사용량(실행·정리 중인 Task와 관리 registry의 예약 합), 남은 양, 망 수. `-o json`은 `{tenant, servers: [{node, limit, used, free, reservations, networks}]}`. 한도가 없는 노드에 예약만 남아 있으면 한도 칸이 `-`다. 배포는 노드 전체 한도([`sfcli node quota show`](node.md#노드-전체-한도))에도 들어가야 한다 |
+| `sfcli tenant quota show [TENANT]` | 노드마다 그 테넌트의 한도, 예약해 둔 사용량(실행·정리 중인 Task와 관리 registry의 예약 합), 남은 양, 망 수. `-o json`은 `{tenant, servers: [{node, limit, used, free, reservations, networks}]}`. 그 테넌트의 한도가 없는 노드(노드 전체 한도를 나눠 씀)는 한도 칸이 `shared`다. 배포는 노드 전체 한도([`sfcli node quota show`](node.md#노드-전체-한도))에도 들어가야 한다 |
 | `sfcli tenant quota set TENANT NODE --cpu 1.5 --memory 4GiB [--consumers N] [--packet-queue N --packet-queue-bytes SIZE]` | 그 노드에서 쓸 CPU 코어 수와 메모리. `--consumers`는 관리 망·DNS에 붙을 수 있는 컨테이너 수, `--packet-queue`·`--packet-queue-bytes`는 TUN 망 하나에 쌓아 둘 수 있는 패킷 수와 크기(모두 노드 한도 이하) |
 | `sfcli tenant trust list TENANT` | 이 테넌트의 컨테이너가 이미지를 받아도 되는 곳(신뢰 규칙) |
-| `sfcli tenant trust add\|remove TENANT REGISTRY/REPOSITORY` | 신뢰 규칙을 더하거나 뺀다. `REGISTRY/**`는 그 registry의 모든 저장소 |
+| `sfcli tenant trust add\|remove TENANT REGISTRY/REPOSITORY` | 신뢰 규칙을 더하거나 뺀다. `REGISTRY/**`는 그 registry의 모든 저장소, `REGISTRY/PREFIX/**`는 PREFIX 경로 아래 모든 저장소다(경로 조각 단위: `vt/**`는 `vt/a`·`vt/a/b`와 맞고 `vtx/a`·`vt`와는 맞지 않는다). 접두어 규칙은 모든 멤버가 `image-trust-prefix-v1`을 가질 때만 더할 수 있고, 아니면 `FEATURE_UNAVAILABLE`로 거절된다 |
 
 TENANT를 생략할 수 있는 명령은 `--tenant`나 context의 테넌트를 쓴다. 이름은 소문자로 시작하고 a-z·0-9·`-`로 63자까지다.
 
@@ -26,6 +26,8 @@ TENANT를 생략할 수 있는 명령은 `--tenant`나 context의 테넌트를 �
 `tenant delete`는 아무것도 대신 지우지 않는다. 남은 앱·망·registry·volume·백업을 나열하며 기다린다. 각자의 명령으로 지우면 이어서 진행한다. `--no-wait`이나 Ctrl-C로 멈추면 `sfcli op resume ID`로 끝낸다. `sfcli op show ID`는 진행 상태만 묻고 아무것도 보내지 않는다.
 
 ## 한도
+
+테넌트에 그 노드의 한도를 정하지 않으면, 한도가 없는 테넌트들이 그 노드의 노드 전체 한도를 함께 나눠 쓴다(`quota show`의 한도 칸이 `shared`). 그래서 새 테넌트도 허용 노드에서 바로 망·앱·저장소를 만들 수 있다. 노드 전체 한도를 다 쓰면 `rejected: the node's network limit ... is used up`처럼 다 쓴 한도를 알려 준다. 테넌트 몫을 따로 떼려면 `quota set`으로 정한다.
 
 `quota set`은 노드 전체 한도([`sfcli node quota set`](node.md#노드-전체-한도)로 정함) 안에서만 정할 수 있다. 처음 정할 때 망 수·연결 수 같은 다른 한도는 노드 전체 한도를 따르고, 바꿀 때는 지금 값을 유지한다. 연결 수는 `--consumers`로, 패킷 큐는 `--packet-queue`와 `--packet-queue-bytes`를 함께 줘서 바꾼다. 연결 수가 0이면 그 노드에서 앱 컨테이너가 시작되지 않고 배포가 planned에 머문다. 패킷 큐가 0이거나 TUN 패킷 하나(망 MTU + 120바이트)보다 작아도 TUN 망을 쓰는 앱은 planned에 머문다. 이때 `sfcli op show`가 그 이유를 알려 준다.
 

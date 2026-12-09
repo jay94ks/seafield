@@ -285,7 +285,7 @@ func checkOverrideOwners(b Blueprint, overrides []DeliveryOverride) error {
 // Inventory is the current logical generation authority. Original intent
 // anchors are never used to adopt an untracked external mutation/generation.
 func (d Delivery) checkOverrideInventory(b Blueprint, overrides []DeliveryOverride, ctx PlanningContext) error {
-	a := Inventory{d.d.Inventory}
+	a := Inventory{d: d.d.Inventory}
 	steps := map[string]Step{}
 	for _, s := range b.Steps() {
 		steps[s.Key] = s

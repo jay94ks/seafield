@@ -69,6 +69,10 @@ type ReferenceRetirement struct {
 	Closures          []ReferenceClose
 	ReclaimedRevision uint64
 	OwnerClose        *AddressOwnerClose
+	// Abandoned: the node cleanup book revision that stood for the address
+	// owner's close and for the consumer closes of servers that left the
+	// cluster for good. Exclusive with OwnerClose.
+	Abandoned uint64 `json:",omitempty"`
 }
 
 // ReferenceClose is a PERMANENT durable fence, not a temporary report of zero
@@ -427,7 +431,16 @@ func (a Authority) ObserveReferenceClose(p ReferenceClose, now int64) (Authority
 	return q, nil
 }
 func (a Authority) referencesSettled(f ReferenceRetirement) bool {
+	return a.referencesSettledExcept(f, nil)
+}
+
+// referencesSettledExcept is referencesSettled where a consumer owned by an
+// abandoned server (its server left the cluster for good) needs no close.
+func (a Authority) referencesSettledExcept(f ReferenceRetirement, abandoned func(owner [32]byte) bool) bool {
 	for _, need := range f.Required {
+		if abandoned != nil && abandoned(need.Owner) {
+			continue
+		}
 		c, ok := a.references.Consumers[need.Consumer]
 		if !ok || c.Generation != need.Generation || c.Lifetime != need.Lifetime {
 			return false

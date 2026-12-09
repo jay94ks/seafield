@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/jay94ks/seafield/internal/errorpage"
 )
 
 type activeFlow struct {
@@ -101,7 +103,7 @@ func blockResponse(w http.ResponseWriter, r *http.Request, b Block) (reset bool)
 		}
 		w.Header().Set("Retry-After", strconv.FormatUint(retry, 10))
 	}
-	http.Error(w, http.StatusText(status), status)
+	errorpage.Error(w, r, http.StatusText(status), status)
 	return false
 }
 
@@ -116,6 +118,7 @@ func (m *Manager) SetBlocks(revision uint64, node string, blocks []Block, now ui
 	}
 	if m.node == "" {
 		m.node = node
+		m.self.Store(&node)
 	} else if m.node != node {
 		return ErrRoute
 	}
@@ -145,25 +148,12 @@ func (m *Manager) SetBlocks(revision uint64, node string, blocks []Block, now ui
 				continue
 			}
 			gateways := map[string]bool{}
-			for _, listener := range s.Listeners {
-				kind := m.listenerGateway(listener.Address)
-				if listener.Shared != "" {
-					m.gatewayMu.Lock()
-					g := m.gateways[listener.Shared]
-					if g != nil {
-						kind = g.kind
-					}
-					m.gatewayMu.Unlock()
-					if g == nil {
-						continue
-					}
-				}
-				if kind == "unclassified" {
-					kind = "local"
-				}
-				gateways[kind] = true
+			m.gatewayMu.Lock()
+			for _, g := range m.gateways {
+				gateways[g.kind] = true
 			}
-			for _, route := range s.Routes {
+			m.gatewayMu.Unlock()
+			for _, route := range m.treeRoutes(s) {
 				for _, service := range s.Services {
 					if service.ID != route.Service {
 						continue
@@ -237,32 +227,13 @@ func (m *Manager) Snapshot(key string, nowMS uint64) (InstanceSnapshot, bool) {
 	if i.failed != nil {
 		out.Error = "ingress-failed"
 	}
-	if failure := m.sharedFailure(key, r.Spec); failure != "" {
-		out.Error = failure
-		out.Ready = false
-	}
-	for _, l := range r.Spec.Listeners {
-		row := ListenerSnapshot{ID: l.ID, Address: i.addresses[l.ID], TLS: l.TLS, HTTP3: l.HTTP3, State: "down", Gateway: m.listenerGateway(l.Address)}
-		if l.Shared != "" {
-			m.gatewayMu.Lock()
-			g := m.gateways[l.Shared]
-			if g != nil {
-				row.Gateway, row.TLS, row.HTTP3 = g.kind, g.definition.TLS, g.definition.HTTP3
-			}
-			m.gatewayMu.Unlock()
-		}
-		if i.started && !i.closing && row.Address != "" {
-			row.State = "up"
-		}
-		out.Listeners = append(out.Listeners, row)
-	}
 	for _, service := range r.Spec.Services {
 		j := r.Balances[service.ID]
 		for _, b := range service.Backends {
 			row := BackendSnapshot{ID: b.ID, Task: b.Task, Node: b.Node, Network: b.Network, Address: b.Address.String(), Port: b.Port, Weight: b.Weight, Generation: b.Generation, Draining: b.Draining}
 			for _, v := range j.Backends {
 				if v.Spec.ID == b.ID {
-					row.Healthy = v.Spec.Healthy && !v.Spec.Draining && v.Spec.ObservedAt <= nowMS && nowMS-v.Spec.ObservedAt <= j.MaxAge
+					row.Healthy = v.Spec.Healthy && !v.Spec.Draining
 					row.ObservedAt = v.Spec.ObservedAt
 				}
 			}

@@ -11,8 +11,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 	"github.com/jay94ks/seafield/internal/userauth/api"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,12 +85,7 @@ func TestRealPasswordTokenCLIProtectedBackendAndRevocationRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(adminKey.Private)
-	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := probe.LocalAddr().String()
-	_ = probe.Close()
+	address := sfcptest.Port(t)
 	nodePath := filepath.Join(root, "node.yaml")
 	nodeYAML := fmt.Sprintf("version: 1\nid: local\ndata: state\nlisten: '%s'\nlogin: {profile: system, address: '%s', mount: kv, ca: ca.pem, token_file: vault.token}\n", address, server.URL)
 	if err = os.WriteFile(nodePath, []byte(nodeYAML), 0600); err != nil {

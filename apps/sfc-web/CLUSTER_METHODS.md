@@ -30,7 +30,7 @@ Ticket·KeyProof·Session·SessionApproval·Change·UserOperation·Result는 실
 | `CredentialLogin` | `credential-login` | 실제 | `LoginCredential` |  |
 | `Events` | `events` | 실제 | `EventsPage` | `eventlog.Page`, 서버가 화면·웹훅·장애 감시용 행으로 바꾼다 |
 | `ExecStatus` | `container-exec-status` | 실제 | `ContainerExecStatus` |  |
-| `ImageCachePlan` | `image-cache-plan` | 실제 | `QueryImageCache(plan=true)` | `imagecache.Plan`(목록 8개씩 또는 선택 8개까지). 서버가 미사용 첫 8개를 정리 계획으로 보여 준다 |
+| `ImageCachePlan` | `image-cache-plan` | 실제 | `QueryImageCache(plan=true)` | `images.CachePlan`(목록 8개씩 또는 선택 8개까지). 서버가 미사용 첫 8개를 정리 계획으로 보여 준다 |
 | `ImageCacheStatus` | `image-cache-status` | 실제 | `QueryImageCache(plan=false)` | `control.ImageCacheStatus` |
 | `Login` | `login` | 실제 | `KeyLogin` | Login(로컬 키)과 다름 |
 | `Members` | `members` | 실제 | `MembersPage` | `membership.Entry`·`membership.NodeView` 그대로(Reply의 Members·NodeLifecycle·MembersNext·MembersRootRevision·Node* 칸). 화면 행은 `internal/web/server`가 ID로 합친다 |
