@@ -6,6 +6,10 @@ All notable changes to Seafield Cluster are recorded here. The format follows
 stored data; minor versions and builds within one major stay compatible, and
 nodes of different builds in one cluster agree on the features they share.
 
+## [0.1.1] - 2026-12-09
+
+- Web UI: creating a VPS no longer fails with HTTP 400 about a missing `expected` revision.
+
 ## [0.1.0] - 2026-12-09
 
 First public release.

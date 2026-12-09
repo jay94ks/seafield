@@ -237,7 +237,8 @@ func countVPS(page control.VPSPage, account string) int {
 }
 
 // POST /system/vps/servers {opId, name, account, zone, image, flavor,
-// script?, sshKeys?, capKRW, capAction?, voter?, port?} → create-vps-node.
+// script?, sshKeys?, capKRW, capAction?, voter?, port?, expected?} →
+// create-vps-node. expected is the VPS revision the form read (0: now).
 // The instance starts costing money once sfcd accepts it.
 func (s *Server) handleVPSCreate(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
@@ -253,6 +254,7 @@ func (s *Server) handleVPSCreate(w http.ResponseWriter, r *http.Request, ws *web
 		CapAction string   `json:"capAction,omitempty"`
 		Voter     bool     `json:"voter,omitempty"`
 		Port      uint16   `json:"port,omitempty"`
+		Expected  uint64   `json:"expected,omitempty"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -290,7 +292,7 @@ func (s *Server) handleVPSCreate(w http.ResponseWriter, r *http.Request, ws *web
 		} else if m != nil && m.Phase != string(lifecycle.Removed) && m.Phase != string(lifecycle.Retired) {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "name-taken", "a node of this cluster has this name; choose another name"}
 		}
-		return sfc.ActionCreateVPSNode, q, page.Revision, "vps/" + req.Name, nil
+		return sfc.ActionCreateVPSNode, q, expectedOr(req.Expected, page.Revision), "vps/" + req.Name, nil
 	})
 }
 

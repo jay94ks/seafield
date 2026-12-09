@@ -98,6 +98,12 @@ func TestVPSManagement(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/system/vps/servers", create); opState(t, code, out) != "applied" {
 		t.Fatalf("create: %d %v", code, out)
 	}
+	// the form sends the revision it read (0.1.0 refused it as an unknown
+	// field: 400 bad-request)
+	_, page := f.do("GET", "/api/v1/system/vps", nil)
+	if code, out := f.do("POST", "/api/v1/system/vps/servers", map[string]any{"opId": op(), "name": "vps-seoul-5", "account": "main", "zone": "KR1", "image": "ubuntu-2404", "flavor": "ss1-c2m4", "capKRW": 30000, "expected": page["revision"]}); opState(t, code, out) != "applied" {
+		t.Fatalf("create with expected: %d %v", code, out)
+	}
 	create["opId"] = op()
 	if code, out := f.do("POST", "/api/v1/system/vps/servers", create); code != 409 {
 		t.Fatalf("create again: %d %v", code, out)
