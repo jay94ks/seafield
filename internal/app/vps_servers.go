@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -123,10 +124,20 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 				}
 			}
 			entry, entered := vpsMember(members, server.NodeID(r.controlPolicy.Cluster))
+			if r.vps.retries.take(string(server.Name)) {
+				delete(sshTried, string(server.Name)) // an admin asked: now
+			}
 			if vpsSSHPending(server, entry, entered) && time.Now().After(sshTried[string(server.Name)]) {
 				sshTried[string(server.Name)] = time.Now().Add(vpsSSHRetry)
 				account, _ := vpsAccounts.Account(server.Account)
-				if err := r.vpsSSHStep(ctx, v, account, managedTarget(r.controlPolicy.Cluster, server), entered, mem); err != nil {
+				target := managedTarget(r.controlPolicy.Cluster, server)
+				err := r.vpsSSHStep(ctx, v, account, target, entered, mem)
+				if mem.reached(target.Name + "/" + target.PublicIP) {
+					// Logged in once: the next step may come soon (Jay
+					// 2026-12-10 00:23 KST); paced from the step's end.
+					sshTried[string(server.Name)] = time.Now().Add(vpsSSHRetryReached)
+				}
+				if err != nil {
 					var settling *vpsSettlingError
 					if errors.As(err, &settling) {
 						sshTried[string(server.Name)] = settling.At
@@ -140,6 +151,11 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 				return nil
 			}
 			continue
+		}
+		if server.Phase == control.VPSFailed && r.vpsFailDelete() {
+			// Failed before every server knew the failed-to-deleting move
+			// (or under 0.1.0): delete it now, keeping its failure.
+			return r.reportVPS(ctx, v.State, string(server.Name), vpsOutcome{Action: control.VPSFailed, InstanceID: server.InstanceID, Failure: server.Failure})
 		}
 		if server.Phase != control.VPSCreating && server.Phase != control.VPSDeleting && server.Phase != control.VPSStopping && server.Phase != control.VPSStarting {
 			continue
@@ -230,7 +246,7 @@ func vpsBusy(p control.Policy, s state.State) bool {
 		return false
 	}
 	for _, server := range catalog.Servers {
-		if server.Phase == control.VPSCreating || server.Phase == control.VPSDeleting || server.Phase == control.VPSStopping || server.Phase == control.VPSStarting || server.Phase == control.VPSInstalling && vpsJoined(managedTarget(p.Cluster, server), members) {
+		if server.Phase == control.VPSFailed || server.Phase == control.VPSCreating || server.Phase == control.VPSDeleting || server.Phase == control.VPSStopping || server.Phase == control.VPSStarting || server.Phase == control.VPSInstalling && vpsJoined(managedTarget(p.Cluster, server), members) {
 			return true
 		}
 		e, ok := vpsMember(members, server.NodeID(p.Cluster))
@@ -243,13 +259,18 @@ func vpsBusy(p control.Policy, s state.State) bool {
 
 func (r *Runtime) reportVPS(ctx context.Context, s state.State, server string, o vpsOutcome) error {
 	now := time.Now().Unix()
+	if o.Action == control.VPSFailed && r.vpsFailDelete() {
+		// A failed create is an error, not a server to keep (Jay
+		// 2026-12-10 00:37 KST): it goes to deleting at once.
+		o.Delete = true
+	}
 	if o.Cap != nil {
 		c := *o.Cap
 		c.At, c.Month = now, vps.MonthOf(time.Unix(now, 0))
 		o.Cap = &c
 	}
 	report := control.VPSReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Server: nodeid.Name(server), Action: o.Action,
-		InstanceID: o.InstanceID, PublicIP: o.PublicIP, Failure: o.Failure, Build: o.Build, Invitation: o.Invitation, Cap: o.Cap, RootRevision: s.Object(control.VPSKey).Revision, Epoch: s.ModuleEpoch(), At: uint64(now)}
+		InstanceID: o.InstanceID, PublicIP: o.PublicIP, Failure: o.Failure, Build: o.Build, Invitation: o.Invitation, Cap: o.Cap, Delete: o.Delete, RootRevision: s.Object(control.VPSKey).Revision, Epoch: s.ModuleEpoch(), At: uint64(now)}
 	report.Signature = r.sign(control.VPSReportBytes(report))
 	raw, err := json.Marshal(report)
 	if err != nil {
@@ -266,6 +287,9 @@ type vpsOutcome struct {
 	Build                                 *control.VPSBuild
 	Invitation                            *membership.Invitation
 	Cap                                   *control.VPSCapStop // capped: the leader fills At and Month
+	// Delete asks, with failed, for the failed create to be deleted at
+	// once (member-vps-fail-delete-v1; reportVPS sets it).
+	Delete bool
 	// Note says why a creating server did not move (logged when it
 	// changes; never reported).
 	Note string
@@ -451,6 +475,11 @@ func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server contro
 		if server.CreateSentAt == 0 {
 			return vpsOutcome{Action: control.VPSDeleted} // no Create was ever sent
 		}
+		if vpsCreateRefused(server.Failure) {
+			// The vendor answered the Create with a refusal: no instance
+			// was made, so nothing can turn up late.
+			return vpsOutcome{Action: control.VPSDeleted}
+		}
 		if now.Sub(time.Unix(server.CreateSentAt, 0)) <= vpsCreateTimeout {
 			return vpsOutcome{} // a late instance may still get its ID recorded
 		}
@@ -489,6 +518,19 @@ func vpsCreateError(err error, instance string) vpsOutcome {
 	default:
 		return vpsOutcome{Action: control.VPSFailed, InstanceID: instance, Failure: string(kind)}
 	}
+}
+
+// vpsCreateRefused reports whether failure is the vendor's answer to the
+// Create itself (vpsCreateError): the vendor made no instance. TIMEOUT
+// (no answer read) and INSTANCE_ERROR (an instance that broke) are not.
+func vpsCreateRefused(failure string) bool {
+	return failure != "" && failure != "TIMEOUT" && failure != "INSTANCE_ERROR"
+}
+
+// vpsFailDelete reports whether every server knows a failed create goes
+// to deleting by the leader's report alone.
+func (r *Runtime) vpsFailDelete() bool {
+	return r.Engine().ClusterFeatures().Has(buildinfo.MemberVPSFailDeleteV1)
 }
 
 // vpsReadCause names a provider read failure: kind and vendor code only.

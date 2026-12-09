@@ -175,6 +175,19 @@ export const vpsDnsPlan = async (name: string, s?: AbortSignal): Promise<VpsDnsP
   const r = await api.get<VpsDnsPlan>(`/system/vps/servers/${enc(name)}/dns-plan`, s);
   return { ...r, rows: arr(r.rows) };
 };
+/** 설치·가입 중인 VPS의 공급자 SSH 로그인(루트 비밀번호). 창 상태에만 두고 저장하지 않는다 */
+export interface VpsLogin {
+  name: string;
+  leader: string;
+  address: string;
+  port: number;
+  user: string;
+  password: string;
+  hostKey?: string;
+}
+export const vpsLogin = (name: string, s?: AbortSignal) => api.get<VpsLogin>(`/system/vps/servers/${enc(name)}/login`, s);
+/** 리더가 다음 차례(몇 초 안)에 SSH 설치·가입 단계를 다시 돌린다. 기록은 바꾸지 않는다 */
+export const retryVpsJoin = (name: string) => api.post<{ name: string; leader: string }>(`/system/vps/servers/${enc(name)}/retry-join`);
 export const clearVpsDnsHold = (name: string, domain: string) => api.del<void>(`/system/vps/servers/${enc(name)}/dns-holds/${enc(domain)}`);
 
 // 변경 경로(useMutation.run/sendOp으로 보낸다)

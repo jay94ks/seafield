@@ -5,6 +5,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	raft "github.com/hashicorp/raft"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
@@ -56,7 +57,9 @@ func MissingFeatures(what string, used, have buildinfo.Features, who string) err
 
 // clusterFeatures is the features every server in the latest Raft
 // configuration announces, as this node's transport last saw them. A server
-// it cannot resolve counts as having none.
+// it cannot resolve counts as having none. A non-voter whose join never
+// confirmed its install (Options.Unjoined) is left out: it has no vote and
+// no work, and an old build there halts on an entry it cannot apply.
 func (e *Engine) clusterFeatures() buildinfo.Features {
 	future := e.raft.GetConfiguration()
 	if future.Error() != nil {
@@ -64,7 +67,7 @@ func (e *Engine) clusterFeatures() buildinfo.Features {
 	}
 	var keys []sfcp.Identity
 	for _, server := range future.Configuration().Servers {
-		if string(server.ID) == e.id {
+		if string(server.ID) == e.id || server.Suffrage != raft.Voter && e.unjoined != nil && e.unjoined(server.ID) {
 			continue
 		}
 		peer, ok := e.resolve(server.ID, server.Address)

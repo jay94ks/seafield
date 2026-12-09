@@ -5,6 +5,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,28 @@ func TestVPSManagement(t *testing.T) {
 	}
 	if code, out := f.do("DELETE", "/api/v1/system/vps/servers/nope", map[string]any{"opId": op()}); code != 404 {
 		t.Fatalf("delete unknown: %d %v", code, out)
+	}
+	// A server whose join started and never finished (a learner) is
+	// deleted too: its join is given up first (lab 2026-12-10, vps1 was
+	// refused "the server joined the cluster").
+	fake.SetVPSJoining("vps-seoul-5")
+	// A slow join: the vendor login for manual SSH, and a retry now
+	// (Jay 2026-12-10 00:38 KST).
+	if code, out := f.do("GET", "/api/v1/system/vps/servers/vps-seoul-5/login", nil); code != 200 || out["password"] != "fake-password" || out["user"] != "root" || out["port"].(float64) != 22 {
+		t.Fatalf("login: %d %v", code, out)
+	}
+	if code, out := f.do("POST", "/api/v1/system/vps/servers/vps-seoul-5/retry-join", map[string]any{}); code != 202 || out["name"] != "vps-seoul-5" || !slices.Equal(fake.VPSRetried(), []string{"vps-seoul-5"}) {
+		t.Fatalf("retry-join: %d %v", code, out)
+	}
+	if code, out := f.do("GET", "/api/v1/system/vps/servers/vps-seoul-4/login", nil); code < 400 {
+		t.Fatalf("login of a deleting server: %d %v", code, out)
+	}
+	if code, out := f.do("DELETE", "/api/v1/system/vps/servers/vps-seoul-5", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+		t.Fatalf("delete while joining: %d %v", code, out)
+	}
+	_, out = f.do("GET", "/api/v1/system/vps", nil)
+	if r := vpsRow(t, out, "vps-seoul-5"); r["phase"] != "deleting" {
+		t.Fatalf("after delete while joining: %v", r)
 	}
 }
 

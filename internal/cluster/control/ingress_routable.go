@@ -181,6 +181,12 @@ func dedupe(list []buildinfo.Feature) []buildinfo.Feature {
 // EntryCommand writes them, and Policy.CommandFeatures adds the ones that
 // depend on the state and members at submission.
 func commandFeatures(op UserOperation) (buildinfo.Features, error) {
+	if op.Change.Action == "abort-node-join" {
+		// The leader sends it only when every server that holds the
+		// directory knows the give-up of a learner behind other changes.
+		f, _ := buildinfo.NewFeatures(buildinfo.MemberAbortJoinV1)
+		return f, nil
+	}
 	if op.Change.Action != IngressTreeChangeAction {
 		return buildinfo.Features{}, nil
 	}

@@ -575,6 +575,14 @@ type Conn interface {
 	// QueryVPSStatus: the leader's 10-minute cost watch (memory only).
 	// unavailable when the leader cannot be reached.
 	QueryVPSStatus(ctx context.Context) (control.VPSStatus, error)
+	// QueryVPSLogin: the vendor's SSH login of a managed server that is
+	// still installing, read by the leader (a root password: show it to
+	// the asking admin only, never keep or log it). unavailable when the
+	// server is not installing or the vendor cannot be read.
+	QueryVPSLogin(ctx context.Context, name string) (control.VPSLogin, error)
+	// RetryVPSJoin: the leader runs an installing server's SSH install
+	// and join step on its next round. Changes no record.
+	RetryVPSJoin(ctx context.Context, name string) (control.VPSRetryJoin, error)
 	// QueryVPSOffer: what an account's vendor sells now, read by the voter
 	// answering (zones, images, types with prices, SSH keys, scripts).
 	// unavailable when the vendor cannot be read or the server is not a
@@ -646,8 +654,9 @@ const (
 	ActionDownApp          = "down-app"
 
 	// Node join (control.NodeInvitation / NodeSelection).
-	ActionInviteNode  = "invite-node"
-	ActionPromoteNode = "promote-node"
+	ActionInviteNode    = "invite-node"
+	ActionPromoteNode   = "promote-node"
+	ActionAbortNodeJoin = "abort-node-join"
 
 	// Built-in registries (control.RegistryPut / RegistrySelection).
 	ActionPutRegistry    = "put-registry"

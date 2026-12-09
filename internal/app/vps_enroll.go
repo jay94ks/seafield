@@ -76,7 +76,8 @@ bind: "0.0.0.0:$(h X-Sfc-Endpoint | sed 's/.*://')"
 dial: false
 YAML
 sfcd --config /etc/sfc/node.yaml join --cluster "$(h X-Sfc-Cluster)" \
-  --source-public-key "$(h X-Sfc-Source-Public-Key)" --invitation /etc/sfc/invitation.json
+  --source-public-key "$(h X-Sfc-Source-Public-Key)" --invitation /etc/sfc/invitation.json ||
+  echo "sfcd join ended with $?; the sfcd service continues the join" >&2
 cat > /etc/systemd/system/sfcd.service <<UNIT
 ` + vpsServiceUnit + `UNIT
 systemctl daemon-reload

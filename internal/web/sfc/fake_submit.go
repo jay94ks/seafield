@@ -338,7 +338,7 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 			return true, err
 		}
 		return true, errors.New("payload")
-	case ActionCordonNode, ActionUncordonNode, ActionReconnectTunnel, ActionPruneNodeImages:
+	case ActionCordonNode, ActionUncordonNode, ActionReconnectTunnel, ActionPruneNodeImages, ActionAbortNodeJoin:
 		return true, c.applyNodeOps(op, actor, next)
 	case ActionSetAccountScope:
 		return true, c.applyAccountScope(op, actor, next)

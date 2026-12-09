@@ -153,6 +153,8 @@ var nodeMethods = map[string]nodeMethod{
 	"vps-status":                      leaderRead(),
 	"owned-vps-status":                leaderRead(),
 	"vps-logs":                        leaderRead(),
+	"vps-login":                       leaderRead(),
+	"vps-retry-join":                  leaderRead(),
 	"owned-vps-instances":             leaderRead(),
 	"vps-traffic":                     leaderRead(),
 	"vps-traffic-history":             leaderRead(),

@@ -151,6 +151,11 @@ type Service struct {
 	// VPSLogsReader asks the leader to read a VPS server's sfcd log over
 	// SSH for user (devel/design/vps-nodes.md §7a).
 	VPSLogsReader func(ctx context.Context, user string, q control.VPSLogsQuery) (control.VPSLogs, error)
+	// VPSLoginReader asks the leader for an installing managed server's
+	// vendor SSH login; VPSJoinRetrier asks it to run the server's SSH
+	// step now.
+	VPSLoginReader func(ctx context.Context, user string, q control.VPSServerQuery) (control.VPSLogin, error)
+	VPSJoinRetrier func(ctx context.Context, user string, q control.VPSServerQuery) (control.VPSRetryJoin, error)
 	// OwnedVPSStatusReader reads the leader's owned VPS readings.
 	OwnedVPSStatusReader func(context.Context) (control.OwnedVPSStatus, error)
 	// OwnedVPSInstancesReader asks the leader for an Owned-vendor account's

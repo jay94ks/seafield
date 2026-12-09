@@ -6,6 +6,13 @@ All notable changes to Seafield Cluster are recorded here. The format follows
 stored data; minor versions and builds within one major stay compatible, and
 nodes of different builds in one cluster agree on the features they share.
 
+## [0.1.2.1] - 2026-12-10
+
+- VPS join: a joining server waits until it has caught up instead of timing out, and `sfcd` stays enabled on it.
+- A VPS whose creation failed is deleted automatically; deleting a server that is still joining aborts the join first.
+- New: `sfcli vps retry-join` and `sfcli vps login`, with matching web actions, and a drain button on the web node page.
+- Aborting a join and the automatic delete take effect once every voting node runs 0.1.2.1.
+
 ## [0.1.1] - 2026-12-09
 
 - Web UI: creating a VPS no longer fails with HTTP 400 about a missing `expected` revision.

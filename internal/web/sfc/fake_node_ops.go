@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 )
 
 // REQ-11 in the fake. Cordon is FixtureMember.Cordoned. Tunnel reconnect is the
@@ -43,6 +44,25 @@ func (c *fakeConn) applyNodeOps(op UserOperation, actor string, next uint64) err
 	ch := op.Change
 	now := c.f.now().Unix()
 	switch ch.Action {
+	case ActionAbortNodeJoin:
+		// The fake settles at once what the leader does in steps: the
+		// learner leaves Raft and its entry is forgotten.
+		var sel control.NodeSelection
+		if decodePayload(ch.Payload, &sel) != nil || sel.ID == "" {
+			return errors.New("payload")
+		}
+		if !w.admin(actor) {
+			return errForbidden
+		}
+		i := w.memberIndex(sel.ID)
+		if i < 0 || w.members[i].Join != string(membership.Learner) {
+			return errors.New("not a learner")
+		}
+		if ch.Expected != w.members[i].Revision {
+			return errCAS
+		}
+		w.members = slices.Delete(w.members, i, i+1)
+		return nil
 	case ActionCordonNode, ActionUncordonNode:
 		var q NodeCordon
 		if ch.Action == ActionCordonNode {

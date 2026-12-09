@@ -38,11 +38,14 @@ type Options struct {
 	Cluster             [32]byte
 	Mesh                *sfcp.Transport
 	Resolve             PeerResolver
-	Servers             []raft.Server
-	Bootstrap           bool
-	TrackConfiguration  bool
-	Manifest            [32]byte
-	Validate            state.Validator
+	// Unjoined reports a non-voter whose join never confirmed its install;
+	// it is left out of the cluster's feature set (ClusterFeatures).
+	Unjoined           func(raft.ServerID) bool
+	Servers            []raft.Server
+	Bootstrap          bool
+	TrackConfiguration bool
+	Manifest           [32]byte
+	Validate           state.Validator
 	// ValidateStage names the check that refused a state (optional). It is
 	// used only to say, in the start error, which check refused the stored
 	// state; the apply path's Results never carry it.
@@ -95,6 +98,7 @@ type Engine struct {
 	cluster          [32]byte
 	mesh             *sfcp.Transport
 	resolve          PeerResolver
+	unjoined         func(raft.ServerID) bool
 	fatal            chan error
 	readModule       func(context.Context, string, string, []byte, View) (json.RawMessage, error)
 	commandModule    func(string, string, []byte, View) (state.Command, error)
@@ -113,7 +117,7 @@ func Open(o Options) (*Engine, error) {
 	if identityErr != nil {
 		return nil, identityErr
 	}
-	e := &Engine{root: o.Root, pending: make(chan struct{}, 64), done: make(chan struct{}), stopped: make(chan struct{}), id: o.ID, cluster: o.Cluster, mesh: o.Mesh, resolve: o.Resolve, fatal: make(chan error, 1), readModule: o.ReadModule, commandModule: o.CommandModule}
+	e := &Engine{root: o.Root, pending: make(chan struct{}, 64), done: make(chan struct{}), stopped: make(chan struct{}), id: o.ID, cluster: o.Cluster, mesh: o.Mesh, resolve: o.Resolve, unjoined: o.Unjoined, fatal: make(chan error, 1), readModule: o.ReadModule, commandModule: o.CommandModule}
 	e.nodeCLIAllowed = o.NodeCLIAllowed
 	ok := false
 	defer func() {
@@ -311,6 +315,16 @@ func Open(o Options) (*Engine, error) {
 	if err = e.observeRaft(); err != nil {
 		return nil, err
 	}
+	// GetConfiguration reads the latest configuration without the main loop.
+	sdk := e.raft
+	e.transport.setNonvoter(func(id raft.ServerID) bool {
+		for _, s := range sdk.GetConfiguration().Configuration().Servers {
+			if s.ID == id {
+				return s.Suffrage != raft.Voter
+			}
+		}
+		return false
+	})
 	// A lost SFCP connection is the fast failure signal (see the timers above).
 	r := e.raft
 	o.Mesh.OnPeerLost(func(p sfcp.Peer) { r.PeerConnectionLost(raft.ServerID(p.ID)) })

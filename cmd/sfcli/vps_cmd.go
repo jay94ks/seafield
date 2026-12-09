@@ -37,7 +37,7 @@ these commands.`,
 			Short: "Provider accounts",
 			Long:  "Accounts are connected, re-keyed and removed with 'sfcli provider account'; here are only their VPS settings.",
 			Sub:   []*cli.Command{vpsAccountListCommand(g), vpsAccountSetCommand(g), vpsAccountSSHKeyCommand(g)},
-		}, vpsCatalogCommand(g), vpsListCommand(g), vpsCreateCommand(g), vpsStatusCommand(g), vpsSetCapCommand(g), vpsStopCommand(g), vpsStartCommand(g), vpsDeleteCommand(g), vpsLogsCommand(g), vpsOwnedCommand(g)},
+		}, vpsCatalogCommand(g), vpsListCommand(g), vpsCreateCommand(g), vpsStatusCommand(g), vpsSetCapCommand(g), vpsStopCommand(g), vpsStartCommand(g), vpsDeleteCommand(g), vpsLogsCommand(g), vpsLoginCommand(g), vpsRetryJoinCommand(g), vpsOwnedCommand(g)},
 	}
 }
 
@@ -417,7 +417,9 @@ func vpsDeleteCommand(g *globals) *cli.Command {
 then forgets the server. This cannot be undone: the server's disk is gone.
 A server that joined the cluster must leave it first with 'sfcli node drain
 NAME' and 'sfcli node remove NAME'. A server that never joined (failed, or
-still creating or installing) is deleted at once.`,
+still creating or installing) is deleted at once; one whose join started
+but never finished (a learner with no vote and no work) has its join given
+up first, then it is deleted.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "only if the server list is still at this `revision`")
@@ -444,13 +446,26 @@ still creating or installing) is deleted at once.`,
 			if err != nil {
 				return err
 			}
+			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
+			impact := fmt.Sprintf("Delete VPS server %s (instance %s, account %s) with the provider. Its disk is deleted and cannot be recovered.", v.Name, cmp.Or(v.InstanceID, "not created yet"), v.Account)
+			del := change{ID: id.Get(), Summary: string("vps delete " + v.Name), Action: "delete-vps-node", Expected: expected, Payload: control.VPSServerSelection{Name: v.Name}}
+			if e, ok := vpsJoining(nodes, string(v.Name)); ok && v.Phase == control.VPSInstalling {
+				// A join in progress may wait without limit; deleting the
+				// server is how it ends (Jay 2026-12-10 00:19 KST): give
+				// the join up first, then delete.
+				// The server list may move meanwhile (the leader enrolls it
+				// again): read its revision after the wait.
+				return vpsDeleteJoining(c, g, s, impact+" Its join in progress is given up first.", e, del, func() (uint64, error) {
+					return revision.Resolve(func() (uint64, error) {
+						page, err := vpsAccounts(c, g, s)
+						return page.Revision, err
+					})
+				})
+			}
 			if vpsStillMember(nodes, string(v.Name)) {
 				return fmt.Errorf("VPS server %s is in the cluster; run 'sfcli node drain %s' and 'sfcli node remove %s' first", v.Name, v.Name, v.Name)
 			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
-			impact := fmt.Sprintf("Delete VPS server %s (instance %s, account %s) with the provider. Its disk is deleted and cannot be recovered.", v.Name, cmp.Or(v.InstanceID, "not created yet"), v.Account)
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: string("vps delete " + v.Name), Action: "delete-vps-node", Expected: expected,
-				Payload: control.VPSServerSelection{Name: v.Name}})
+			return g.sendAndPrint(c, s, impact, del)
 		}),
 	}
 }
@@ -781,6 +796,55 @@ func vpsServer(c *cli.Context, g *globals, s *session, name string) (control.VPS
 		return control.VPSServer{}, page, fmt.Errorf("VPS server %s does not exist", name)
 	}
 	return page.Servers[i], page, nil
+}
+
+// vpsJoining is the member entry of a server that started joining and
+// never confirmed its install (a Raft learner with no ack): it has no vote
+// and no work, and 'node remove' would give its join up.
+func vpsJoining(nodes nodeDirectory, name string) (membership.Entry, bool) {
+	e, ok := nodes.entry(name)
+	return e, ok && e.Phase == membership.Learner && e.Ack == nil
+}
+
+// vpsDeleteJoining gives up the join of e (unless that is under way),
+// waits for the leader to remove it, then sends del.
+func vpsDeleteJoining(c *cli.Context, g *globals, s *session, impact string, e membership.Entry, del change, expected func() (uint64, error)) error {
+	fmt.Fprintln(c.Err, impact)
+	if err := g.Prompter(c).Confirm("Go ahead?"); err != nil {
+		return err
+	}
+	if e.Abort == nil {
+		abort := change{ID: cli.NewID(), Summary: "node remove " + e.Peer.ID + " (abort-node-join, vps delete)", Action: "abort-node-join", Expected: e.Revision, Payload: control.NodeSelection{ID: e.Peer.ID}}
+		fmt.Fprintf(c.Err, "Operation %s: giving up the join\n", abort.ID)
+		if _, err := g.send(c, s, abort); err != nil {
+			return err
+		}
+	}
+	for start := time.Now(); ; {
+		ctx, cancel := g.Deadline(c)
+		nodes, err := readNodes(ctx, s)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if now, ok := nodes.entry(e.Peer.ID); !ok || now.Peer.ID != e.Peer.ID || now.Phase == membership.Invited {
+			break
+		}
+		if time.Since(start) > 2*time.Minute {
+			return cli.ExitError{Code: 3, Err: fmt.Errorf("the join of %s is still being given up; run this again in a minute", e.Peer.ID)}
+		}
+		time.Sleep(2 * time.Second)
+	}
+	var err error
+	if del.Expected, err = expected(); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Err, "Operation %s\n", del.ID)
+	result, err := g.send(c, s, del)
+	if err != nil {
+		return err
+	}
+	return printApplied(c, g, del.ID, result)
 }
 
 // vpsStillMember mirrors delete-vps-node: a member entry that is more than

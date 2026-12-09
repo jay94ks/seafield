@@ -34,7 +34,7 @@ func TestClusterFeaturesIntersection(t *testing.T) {
 	if v.Nodes[1].Seen || v.Nodes[1].ReportedAt != 1_700_000_000 {
 		t.Fatal("stale server shown as connected")
 	}
-	if len(v.Groups) != 9 || v.Groups[0].Name != "network" || len(v.Groups[0].Sets) != 3 || v.Groups[0].Sets[1].Name != "network-rotated-closure" || v.Groups[0].Sets[2].Name != "network-drained-tunnels" || v.Groups[1].Name != "ingress" || v.Groups[2].Name != "certificate" || v.Groups[3].Name != "account" || v.Groups[4].Name != "state" || v.Groups[5].Name != "image" || v.Groups[6].Name != "app" || v.Groups[7].Name != "storage" || v.Groups[8].Name != "dns" {
+	if len(v.Groups) != 10 || v.Groups[0].Name != "network" || len(v.Groups[0].Sets) != 3 || v.Groups[0].Sets[1].Name != "network-rotated-closure" || v.Groups[0].Sets[2].Name != "network-drained-tunnels" || v.Groups[1].Name != "ingress" || v.Groups[2].Name != "certificate" || v.Groups[3].Name != "account" || v.Groups[4].Name != "state" || v.Groups[5].Name != "image" || v.Groups[6].Name != "app" || v.Groups[7].Name != "storage" || v.Groups[8].Name != "dns" || v.Groups[9].Name != "member" {
 		t.Fatalf("groups: %+v", v.Groups)
 	}
 	// Neither server announces ingress-tree-v2: both hold it back.

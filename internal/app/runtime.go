@@ -423,8 +423,29 @@ func Open(c config.Node) (*Runtime, error) {
 		}
 		return sfcp.Peer{}, false
 	}
+	// unjoined: a server whose join never confirmed its install (a learner
+	// with no ack). It has no vote and no work, so it does not hold a
+	// feature back; an old build there halts on an entry it cannot apply
+	// (upgrades.md 3-4). A learner whose server is gone (vps1 2026-12-10)
+	// must not keep its join from being given up.
+	unjoined := func(id raft.ServerID) bool {
+		engine := r.Engine()
+		if engine == nil {
+			return false
+		}
+		view, err := engine.Read(context.Background(), false)
+		if err != nil {
+			return false
+		}
+		directory, err := raftPeers.directory(view.State, managedCatalog.Members)
+		if err != nil {
+			return false
+		}
+		entry, found := directory.Entry(string(id))
+		return found && entry.Phase == membership.Learner && entry.Ack == nil
+	}
 	manifestID := control.ManagedManifest(installation.Root.Cluster, installation.Admin, installation.Genesis)
-	options := cluster.Options{ID: c.Node.ID, Root: c.Node.StateDir, Admin: c.Common.Admin, Cluster: clusterID, Mesh: r.Mesh, Resolve: resolve, Servers: servers, Manifest: manifestID, Validate: policy.Validate, ReadModule: r.readModule}
+	options := cluster.Options{ID: c.Node.ID, Root: c.Node.StateDir, Admin: c.Common.Admin, Cluster: clusterID, Mesh: r.Mesh, Resolve: resolve, Unjoined: unjoined, Servers: servers, Manifest: manifestID, Validate: policy.Validate, ReadModule: r.readModule}
 	options.Prepared = func(engine *cluster.Engine) {
 		// A recovery plan ran inside cluster.Open just before this.
 		if err := r.recovery.load(c.Node.StateDir); err != nil {
@@ -585,6 +606,8 @@ func Open(c config.Node) (*Runtime, error) {
 		service.VPSOfferReader = r.readVPSOffer
 		service.VPSStatusReader = r.readVPSStatus
 		service.VPSLogsReader = r.readVPSLogs
+		service.VPSLoginReader = r.readVPSLogin
+		service.VPSJoinRetrier = r.retryVPSJoin
 		service.OwnedVPSStatusReader = r.readOwnedVPSStatus
 		service.OwnedVPSInstancesReader = r.readOwnedVPSInstances
 		service.ClusterBackupMaster = r.certificateMaster

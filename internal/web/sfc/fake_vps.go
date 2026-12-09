@@ -9,6 +9,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/userauth"
@@ -46,6 +47,15 @@ type vpsFakeState struct {
 	ownedInstances map[string][]control.OwnedVPSInstance
 	status         *control.VPSStatus
 	offers         map[string]control.VPSOffer
+	// retried are the servers RetryVPSJoin was asked for.
+	retried []string
+}
+
+// VPSRetried is the servers RetryVPSJoin was asked for.
+func (f *Fake) VPSRetried() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.w.vps.retried)
 }
 
 func (w *world) seedVPS(f Fixture) {
@@ -138,6 +148,41 @@ func (c *fakeConn) QueryVPSStatus(ctx context.Context) (control.VPSStatus, error
 		return control.VPSStatus{}, fail("vps", CodeUnavailable, "leader")
 	}
 	return *c.f.w.vps.status, nil
+}
+
+func (c *fakeConn) QueryVPSLogin(ctx context.Context, name string) (control.VPSLogin, error) {
+	if err := c.adminOnly(ctx, "vps"); err != nil {
+		return control.VPSLogin{}, err
+	}
+	defer c.unlock()
+	i := slices.IndexFunc(c.f.w.vps.page.Servers, func(x control.VPSServer) bool { return string(x.Name) == name })
+	ok := i >= 0
+	var v control.VPSServer
+	if ok {
+		v = c.f.w.vps.page.Servers[i]
+	}
+	if !ok || v.Phase != control.VPSInstalling {
+		return control.VPSLogin{}, fail("vps", CodeUnavailable, "not installing")
+	}
+	return control.VPSLogin{Name: v.Name, Leader: "fake-leader", Address: v.PublicIP, Port: 22, User: "root", Password: "fake-password"}, nil
+}
+
+func (c *fakeConn) RetryVPSJoin(ctx context.Context, name string) (control.VPSRetryJoin, error) {
+	if err := c.adminOnly(ctx, "vps"); err != nil {
+		return control.VPSRetryJoin{}, err
+	}
+	defer c.unlock()
+	i := slices.IndexFunc(c.f.w.vps.page.Servers, func(x control.VPSServer) bool { return string(x.Name) == name })
+	ok := i >= 0
+	var v control.VPSServer
+	if ok {
+		v = c.f.w.vps.page.Servers[i]
+	}
+	if !ok || v.Phase != control.VPSInstalling {
+		return control.VPSRetryJoin{}, fail("vps", CodeUnavailable, "not installing")
+	}
+	c.f.w.vps.retried = append(c.f.w.vps.retried, name)
+	return control.VPSRetryJoin{Name: v.Name, Leader: "fake-leader"}, nil
 }
 
 func (c *fakeConn) QueryVPSOffer(ctx context.Context, q control.VPSOfferQuery) (control.VPSOffer, error) {
@@ -246,6 +291,10 @@ func (c *fakeConn) applyVPS(op UserOperation, actor string) error {
 		}
 		if op.Change.Action == ActionDeleteVPSNode {
 			if v.Phase == control.VPSDeleting {
+				return errVPSPhase
+			}
+			// sfcd keeps a server whose node joined (more than invited).
+			if i := w.memberIndex(string(q.Name)); i >= 0 && w.members[i].Join != "" && w.members[i].Join != JoinInvited {
 				return errVPSPhase
 			}
 			v.Phase, v.PhaseAt, v.DeleteRequest = control.VPSDeleting, now, op.RequestID
@@ -440,4 +489,17 @@ func (f *Fake) SetOwnedInstances(account string, list []control.OwnedVPSInstance
 		return
 	}
 	f.w.vps.ownedInstances[account] = slices.Clone(list)
+}
+
+// SetVPSJoining puts server name in installing with a node that started
+// joining and never confirmed its install (a Raft learner).
+func (f *Fake) SetVPSJoining(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.w.vps.page.Servers {
+		if f.w.vps.page.Servers[i].Name == nodeid.Name(name) {
+			f.w.vps.page.Servers[i].Phase = control.VPSInstalling
+		}
+	}
+	f.w.members = append(f.w.members, FixtureMember{ID: name, Key: strings.Repeat("cd", 32), Endpoint: "203.0.113.40:7443", JoinID: "vps-" + name, Revision: 5, Phase: NodePhasePending, Join: "learner"})
 }

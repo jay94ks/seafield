@@ -33,6 +33,8 @@ import {
   trafficVerdict,
   vpsBusy,
   vpsDnsPlan,
+  vpsLogin,
+  retryVpsJoin,
   vpsOffer,
   vpsView,
   won,
@@ -90,7 +92,7 @@ const offerOf = (o: VpsOffer | { error: unknown } | undefined) => (o && 'flavors
 
 type Dlg =
   | { kind: 'new' }
-  | { kind: 'stop' | 'cap' | 'delete' | 'resume'; s: VpsServer }
+  | { kind: 'stop' | 'cap' | 'delete' | 'resume' | 'login'; s: VpsServer }
   | { kind: 'account' }
   | { kind: 'rotate' | 'price' | 'unlink'; a: VpsAccount };
 
@@ -119,6 +121,7 @@ export function VpsNodesPage() {
       {dlg?.kind === 'resume' && q.data && <ResumeDialog v={q.data} s={dlg.s} member={members.has(dlg.s.name)} onClose={close} onCap={() => setDlg({ kind: 'cap', s: dlg.s })} />}
       {dlg?.kind === 'cap' && q.data && <CapDialog v={q.data} s={dlg.s} onClose={close} />}
       {dlg?.kind === 'delete' && q.data && <DeleteDialog v={q.data} s={dlg.s} member={members.has(dlg.s.name)} onClose={close} />}
+      {dlg?.kind === 'login' && <LoginDialog s={dlg.s} onClose={() => setDlg(undefined)} />}
       {dlg?.kind === 'account' && <AccountDialog onClose={close} />}
       {dlg?.kind === 'rotate' && q.data && <RotateDialog v={q.data} a={dlg.a} onClose={close} />}
       {dlg?.kind === 'price' && q.data && <PriceDialog v={q.data} a={dlg.a} onClose={close} />}
@@ -149,6 +152,14 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
       toast(`! ${errMsg(e)}`, 'er');
     }
   };
+  const retry = async (s: VpsServer) => {
+    try {
+      const r = await retryVpsJoin(s.name);
+      toast(tr('✓ {name}: 리더 {leader}가 곧 SSH 설치·가입을 다시 시도합니다', { name: s.name, leader: r.leader }));
+    } catch (e) {
+      toast(`! ${errMsg(e)}`, 'er');
+    }
+  };
   const menu = (s: VpsServer): MenuItem[] => {
     const busy = vpsBusy(s.phase);
     const off = s.phase === 'stopped' || s.phase === 'capped';
@@ -157,6 +168,9 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
       off ? { label: tr('재개'), onSelect: () => onDlg({ kind: 'resume', s }) } : { label: tr('중지…'), onSelect: () => onDlg({ kind: 'stop', s }), disabledReason: s.phase !== 'running' ? why ?? tr('실행 중인 노드만 끕니다') : undefined },
       { label: tr('상한 변경…'), onSelect: () => onDlg({ kind: 'cap', s }) },
       { label: tr('노드 상세 보기'), onSelect: () => navigate(`/servers/${encodeURIComponent(s.name)}`), disabledReason: members.has(s.name) ? undefined : tr('아직 클러스터에 가입하지 않았습니다') },
+      // 가입이 늦거나 실패하면 관리자가 판단한다(Jay 2026-12-10 00:38): 지금 다시 시도하거나 SSH로 직접 본다
+      { label: tr('가입 다시 시도'), onSelect: () => void retry(s), disabledReason: s.phase !== 'installing' ? tr('설치·가입 중인 노드만') : undefined },
+      { label: tr('SSH 접속 정보…'), onSelect: () => onDlg({ kind: 'login', s }), disabledReason: s.phase !== 'installing' ? tr('설치·가입 중인 노드만') : undefined },
       { label: tr('삭제…'), danger: true, onSelect: () => onDlg({ kind: 'delete', s }), disabledReason: s.phase === 'deleting' ? tr('이미 삭제 중입니다') : undefined },
     ];
   };
@@ -1069,8 +1083,10 @@ function DeleteDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; mem
   const [typed, setTyped] = useState('');
   const x = v.status?.servers?.find((y) => y.name === s.name);
   const send = () => sendOp(m, VPS.server(s.name), { expected: v.revision }, 'DELETE');
+  // 설치·가입 중인 노드는 가입을 먼저 포기하고 지운다(어느 단계에서든 삭제, Jay 2026-12-10)
+  const blocked = member && s.phase !== 'installing';
   return (
-    <Dialog title={tr('VPS 서버 삭제')} width={560} danger onClose={onClose} footer={<Footer m={m} label={tr('영구 삭제')} danger ok={typed === s.name && !member && !s.voter} onSend={() => void send()} onClose={onClose} />}>
+    <Dialog title={tr('VPS 서버 삭제')} width={560} danger onClose={onClose} footer={<Footer m={m} label={tr('영구 삭제')} danger ok={typed === s.name && !blocked && !s.voter} onSend={() => void send()} onClose={onClose} />}>
       <p style={{ margin: 0 }}>{tr('iwinv에서 노드와 디스크를 지우고 클러스터에서 제거합니다. 되돌릴 수 없습니다. 이 노드의 데이터 저장소 복제본과 로컬 파일도 사라집니다.')}</p>
       <KV
         items={[
@@ -1080,7 +1096,8 @@ function DeleteDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; mem
         ]}
       />
       {s.voter && <div className="note er small">{tr('투표 노드는 바로 지울 수 없습니다. 노드 상세에서 투표권 없음으로 바꾼 뒤 지우세요.')}</div>}
-      {member && !s.voter && (
+      {member && !s.voter && s.phase === 'installing' && <div className="note small">{tr('아직 가입을 마치지 않은 노드입니다. 가입을 먼저 포기한 뒤 지웁니다.')}</div>}
+      {blocked && !s.voter && (
         <div className="note wa small">
           
           {tr('클러스터에 들어온 노드라 먼저 비우고 클러스터에서 제거해야 합니다.')} <Link to={`/servers/${encodeURIComponent(s.name)}`}>{tr('노드 상세')}</Link>{tr('의 ‘비우기…’와 ‘클러스터에서 제거…’를 한 뒤 다시 여세요.')}
@@ -1090,6 +1107,45 @@ function DeleteDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; mem
         <input className="mono" value={typed} onChange={(e) => setTyped(e.target.value.trim())} disabled={!!m.op} autoComplete="off" />
       </Field>
       <OpErrors m={m} />
+    </Dialog>
+  );
+}
+
+/** 설치·가입 중인 노드의 공급자 SSH 로그인. 루트 비밀번호라 이 창 상태에만 두고, 닫으면 사라진다 */
+function LoginDialog({ s, onClose }: { s: VpsServer; onClose: () => void }) {
+  const toast = useToast();
+  const [login, setLogin] = useState<Awaited<ReturnType<typeof vpsLogin>>>();
+  const [err, setErr] = useState<unknown>();
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const ac = new AbortController();
+    vpsLogin(s.name, ac.signal).then(setLogin, (e) => !ac.signal.aborted && setErr(e));
+    return () => ac.abort();
+  }, [s.name]);
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(tr('✓ 복사했습니다'));
+    } catch (e) {
+      toast(`! ${errMsg(e)}`, 'er');
+    }
+  };
+  const cmd = login ? `ssh -p ${login.port} ${login.user}@${login.address}` : '';
+  return (
+    <Dialog title={tr('{name} SSH 접속 정보', { name: s.name })} width={560} onClose={onClose} footer={<button type="button" className="btn" onClick={onClose}>{tr('닫기')}</button>}>
+      <p style={{ margin: 0 }}>{tr('가입이 늦거나 실패했을 때 직접 들어가 보거나 마무리하는 용도입니다. 가입이 끝나면 노드는 평소대로 이어집니다. 리더가 공급자에서 읽은 루트 로그인이니 공유하는 화면에 띄우지 마세요.')}</p>
+      {err !== undefined && <MutationError error={err} />}
+      {!login && err === undefined && <span className="muted small">{tr('리더가 공급자에서 읽는 중…')}</span>}
+      {login && (
+        <KV
+          items={[
+            [tr('접속'), <span key="c" className="mono">{cmd} <button type="button" className="btn sm" onClick={() => void copy(cmd)}>{tr('복사')}</button></span>],
+            [tr('비밀번호'), <span key="p" className="mono">{shown ? login.password : '••••••••'} <button type="button" className="btn sm" onClick={() => setShown(!shown)}>{shown ? tr('가리기') : tr('보기')}</button> <button type="button" className="btn sm" onClick={() => void copy(login.password)}>{tr('복사')}</button></span>],
+            [tr('호스트 키'), login.hostKey ? <span key="h" className="mono small">{login.hostKey}</span> : tr('리더가 아직 로그인하지 않아 고정한 키가 없습니다')],
+            [tr('읽은 리더'), login.leader],
+          ]}
+        />
+      )}
     </Dialog>
   );
 }

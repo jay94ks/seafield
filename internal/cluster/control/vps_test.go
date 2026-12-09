@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
@@ -479,4 +480,47 @@ func (f *nodeStorageFixture) memberEnroll(peer config.Peer, source string, priva
 		f.t.Fatal("vps-enroll", source, result.Code, want, err)
 	}
 	f.s = n
+}
+
+// A failed create goes to deleting by the leader's report alone
+// (member-vps-fail-delete-v1), from creating or from an earlier failed.
+func TestVPSFailedCreateDeletes(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	f.vpsAccount("main", "iwinv", controlVPSCredential(t, f, "main", f.node))
+	create := VPSServerCreate{Name: "edge-1", Account: "main", Zone: "KR1-Z01", Image: "PIMAGE-u", Flavor: "F1", Script: "S1", CapKRW: 30000, Port: 8010}
+	f.apply("admin", "create-vps-node", 1, create, state.Applied)
+	create.Name, create.Port = "edge-2", 8011
+	f.apply("admin", "create-vps-node", 2, create, state.Applied)
+	f.vpsReport(VPSReport{Server: "edge-1", Action: VPSCreateSent}, f.node, state.Applied)
+	f.vpsReport(VPSReport{Server: "edge-2", Action: VPSCreateSent}, f.node, state.Applied)
+
+	// Delete only goes with failed.
+	f.vpsReport(VPSReport{Server: "edge-1", Action: VPSInstanceCreated, InstanceID: "INSTANCE-1", Delete: true}, f.node, state.Forbidden)
+	if r := (VPSReport{Server: "edge-1", Action: VPSFailed, Failure: "UNAVAILABLE", Delete: true}); func() bool { cmd, _ := r.Command(); return !cmd.Uses(buildinfo.From(buildinfo.MemberVPSFailDeleteV1)) }() {
+		t.Fatal("a failed report with Delete must carry member-vps-fail-delete-v1")
+	}
+
+	// From creating: straight to deleting, the failure kept.
+	f.vpsReport(VPSReport{Server: "edge-1", Action: VPSFailed, Failure: "UNAVAILABLE", Delete: true}, f.node, state.Applied)
+	c, _ := f.p.VPS(f.s)
+	if v, _ := c.Server("edge-1"); v.Phase != VPSDeleting || v.Failure != "UNAVAILABLE" || v.DeleteRequest == "" {
+		t.Fatalf("failed with delete = %+v", v)
+	}
+	// Without Delete it stays failed (the 0.1.0 verdict), and a later
+	// failed with Delete deletes it.
+	f.vpsReport(VPSReport{Server: "edge-2", Action: VPSFailed, Failure: "TIMEOUT"}, f.node, state.Applied)
+	c, _ = f.p.VPS(f.s)
+	if v, _ := c.Server("edge-2"); v.Phase != VPSFailed {
+		t.Fatalf("failed = %+v", v)
+	}
+	f.vpsReport(VPSReport{Server: "edge-2", Action: VPSFailed, Failure: "TIMEOUT"}, f.node, state.NotMet) // failed again: no
+	f.vpsReport(VPSReport{Server: "edge-2", Action: VPSFailed, Failure: "TIMEOUT", Delete: true}, f.node, state.Applied)
+	c, _ = f.p.VPS(f.s)
+	if v, _ := c.Server("edge-2"); v.Phase != VPSDeleting || v.Failure != "TIMEOUT" {
+		t.Fatalf("failed then delete = %+v", v)
+	}
+	f.vpsReport(VPSReport{Server: "edge-2", Action: VPSDeleted}, f.node, state.Applied)
+	if c, _ := f.p.VPS(f.s); len(c.Servers) != 1 {
+		t.Fatalf("after deleted = %+v", c.Servers)
+	}
 }

@@ -268,6 +268,20 @@ export function registerVps({ on, ok, err, user, submit }: Ctx) {
       }, 4000);
     });
   });
+  on('GET', '/system/vps/servers/:n/login', (m) => {
+    if (!admin()) return deny();
+    const s = st.servers.find((x) => x.name === m[0]);
+    if (!s) return err(404, 'not-found');
+    if (s.phase !== 'installing') return err(503, 'unavailable', '설치·가입 중인 노드만');
+    return ok({ name: s.name, leader: 'node-1', address: s.publicIP ?? '', port: 22, user: 'root', password: 'mock-password', hostKey: 'SHA256:mockmockmockmockmockmockmockmockmockmockmo' });
+  });
+  on('POST', '/system/vps/servers/:n/retry-join', (m) => {
+    if (!admin()) return deny();
+    const s = st.servers.find((x) => x.name === m[0]);
+    if (!s) return err(404, 'not-found');
+    if (s.phase !== 'installing') return err(503, 'unavailable', '설치·가입 중인 노드만');
+    return ok({ name: s.name, leader: 'node-1' }, 202);
+  });
   on('GET', '/system/vps/servers/:n/dns-plan', (m) => {
     if (!admin()) return deny();
     const s = st.servers.find((x) => x.name === m[0]);

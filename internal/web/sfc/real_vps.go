@@ -8,6 +8,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/vps"
 )
@@ -25,6 +26,18 @@ func (c *realConn) QueryVPSStatus(ctx context.Context) (control.VPSStatus, error
 			return control.VPSStatus{}, err
 		}
 		return *r.Status, nil
+	})
+}
+
+func (c *realConn) QueryVPSLogin(ctx context.Context, name string) (control.VPSLogin, error) {
+	return realCall(ctx, c, "vps", func(u userauth.Client, s access.Session) (control.VPSLogin, error) {
+		return u.QueryVPSLogin(ctx, c.peer, s, control.VPSServerQuery{Name: nodeid.Name(name)})
+	})
+}
+
+func (c *realConn) RetryVPSJoin(ctx context.Context, name string) (control.VPSRetryJoin, error) {
+	return realCall(ctx, c, "vps", func(u userauth.Client, s access.Session) (control.VPSRetryJoin, error) {
+		return u.RetryVPSJoin(ctx, c.peer, s, control.VPSServerQuery{Name: nodeid.Name(name)})
 	})
 }
 

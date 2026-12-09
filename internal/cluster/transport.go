@@ -47,6 +47,43 @@ type raftTransport struct {
 	incomingSnapshot, outgoingSnapshot chan struct{}
 	active                             sync.WaitGroup
 	closed                             bool
+	// nonvoter reports a server the current configuration lists as a
+	// non-voter (set once the SDK exists; nil means none is known).
+	nonvoter func(raft.ServerID) bool
+}
+
+// rpcDeadline is the whole-call limit of one Raft RPC to a voter, and of
+// every heartbeat and vote.
+const rpcDeadline = 5 * time.Second
+
+// catchUp reports an AppendEntries that carries entries to a non-voter: a
+// learner catching up (a cluster-created VPS over a slow link, vps1
+// 2026-12-10). Its whole-call limit is dropped: a batch that takes longer
+// than rpcDeadline was cancelled and sent again from the same index forever,
+// so the learner never caught up. A peer that is really gone still ends the
+// call: SFCP closes a connection that has received nothing for 30s (QUIC
+// idle timeout, keep-alive every 10s), and Close cancels t.ctx. Voters,
+// heartbeats and votes keep rpcDeadline, so elections and the leader lease
+// are unchanged (Jay 2026-12-10 00:2x KST: wait without limit until the
+// node is deleted).
+func (t *raftTransport) catchUp(id raft.ServerID, kind uint8, args any) bool {
+	a, ok := args.(*raft.AppendEntriesRequest)
+	return ok && kind == 1 && len(a.Entries) > 0 && t.learner(id)
+}
+
+// learner reports a server the current configuration lists as a non-voter.
+func (t *raftTransport) learner(id raft.ServerID) bool {
+	t.mu.Lock()
+	nonvoter := t.nonvoter
+	t.mu.Unlock()
+	return nonvoter != nil && nonvoter(id)
+}
+
+// setNonvoter installs the configuration lookup used by catchUp.
+func (t *raftTransport) setNonvoter(f func(raft.ServerID) bool) {
+	t.mu.Lock()
+	t.nonvoter = f
+	t.mu.Unlock()
 }
 
 func newRaftTransport(mesh *sfcp.Transport, address raft.ServerAddress, resolve PeerResolver, staging string) (*raftTransport, error) {
@@ -187,6 +224,7 @@ func (t *raftTransport) call(id raft.ServerID, addr raft.ServerAddress, kind uin
 	var started time.Time
 	var stages [5]time.Duration
 	var request uint64
+	var bodySize int
 	if heartbeat, ok := args.(*raft.AppendEntriesRequest); ok && kind == 1 && len(heartbeat.Entries) == 0 && heartbeat.LeaderCommitIndex == 0 {
 		started = time.Now()
 		cpuStart := processCPUTime()
@@ -195,12 +233,26 @@ func (t *raftTransport) call(id raft.ServerID, addr raft.ServerAddress, kind uin
 				logsub.Infof(logsub.SFCP, "raft heartbeat slow: peer=%s request=%d elapsed=%s process_cpu=%s cumulative_resolve=%s dial=%s open=%s send=%s receive=%s", id, request, elapsed, processCPUUsed(cpuStart), stages[0], stages[1], stages[2], stages[3], stages[4])
 			}
 		}()
+	} else if a, ok := args.(*raft.AppendEntriesRequest); ok && kind == 1 && len(a.Entries) > 0 {
+		// Where a slow append spends its time, with its size: a learner
+		// that caught up only by resending (vps1 2026-12-10) left no
+		// trace of whether the link, the dial or the follower was slow.
+		started = time.Now()
+		defer func() {
+			if elapsed := time.Since(started); elapsed >= time.Second {
+				logsub.Infof(logsub.SFCP, "raft append slow: peer=%s request=%d entries=%d first=%d bytes=%d elapsed=%s cumulative_resolve=%s dial=%s open=%s send=%s receive=%s", id, request, len(a.Entries), a.Entries[0].Index, bodySize, elapsed, stages[0], stages[1], stages[2], stages[3], stages[4])
+			}
+		}()
 	}
 	if err := t.begin(); err != nil {
 		return err
 	}
 	defer t.active.Done()
-	ctx, cancel := context.WithTimeout(t.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.ctx, rpcDeadline)
+	if t.catchUp(id, kind, args) {
+		cancel()
+		ctx, cancel = context.WithCancel(t.ctx)
+	}
 	defer cancel()
 	peer, ok := t.resolve(id, addr)
 	if !started.IsZero() {
@@ -225,12 +277,17 @@ func (t *raftTransport) call(id raft.ServerID, addr raft.ServerAddress, kind uin
 	}
 	defer stream.CancelRead(0)
 	defer stream.Close()
+	if _, limited := ctx.Deadline(); !limited {
+		// Open gives a stream with no context deadline a 10s one.
+		_ = stream.SetDeadline(time.Time{})
+	}
 	stop := context.AfterFunc(ctx, func() { stream.CancelRead(1); stream.CancelWrite(1) })
 	defer stop()
 	b, err := rpcBytes(kind, args)
 	if err != nil {
 		return err
 	}
+	bodySize = len(b)
 	request = t.mesh.NextRequest()
 	if err = sfcp.WriteFrame(stream, rpcFrame(sfcp.KindRequest, request, b)); err != nil {
 		return err
@@ -431,6 +488,13 @@ func (t *raftTransport) InstallSnapshot(id raft.ServerID, addr raft.ServerAddres
 		return sfcp.ErrBudget
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, 30*time.Second)
+	if t.learner(id) {
+		// Same reason as catchUp: a learner over a slow link gets its
+		// snapshot however long it takes; the QUIC idle timeout still
+		// ends a call to a peer that is gone.
+		cancel()
+		ctx, cancel = context.WithCancel(t.ctx)
+	}
 	defer cancel()
 	select {
 	case t.outgoingSnapshot <- struct{}{}:
@@ -458,6 +522,9 @@ func (t *raftTransport) InstallSnapshot(id raft.ServerID, addr raft.ServerAddres
 	}
 	defer stream.CancelRead(0)
 	defer stream.Close()
+	if _, limited := ctx.Deadline(); !limited {
+		_ = stream.SetDeadline(time.Time{})
+	}
 	stop := context.AfterFunc(ctx, func() { stream.CancelRead(1); stream.CancelWrite(1) })
 	defer stop()
 	request := t.mesh.NextRequest()

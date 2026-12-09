@@ -167,6 +167,7 @@ function NodeActions({ node, drain: ds, onDone }: { node: NodeView; drain: Lates
   const busyPhase = node.phase === 'isolating' || node.phase === 'restoring';
   const [dlg, setDlg] = useState<'cordon' | 'uncordon' | 'prune' | 'remove' | 'drain' | 'demote' | 'rotate' | 'force'>();
   const drainState = ds.data?.state ?? node.drain?.state;
+  const drainBusy = !!drainState && drainRunning(drainState);
   const toast = useToast();
   const navigate = useNavigate();
   const m = useMutation();
@@ -199,6 +200,8 @@ function NodeActions({ node, drain: ds, onDone }: { node: NodeView; drain: Lates
         {tr('격리')}</button>
       <button type="button" className="btn" onClick={() => openAct('restore')} disabled={node.phase !== 'isolated'} title={busyPhase ? tr('{p0}입니다. 끝난 뒤 다시 하세요', { p0: PHASE_KO[node.phase] }) : node.phase !== 'isolated' ? tr('격리된 노드만') : undefined}>
         {tr('복귀')}</button>
+      <button type="button" className="btn" onClick={() => setDlg('drain')} disabled={drainBusy} title={drainBusy ? tr('비우는 중 ({p0})', { p0: ds.data ? `${ds.data.moved}/${ds.data.total}` : drainStateText(drainState!) }) : tr('이 노드의 컨테이너를 다른 노드로 옮깁니다')}>
+        {tr('비우기 (drain)')}</button>
       <button type="button" className="btn danger" onClick={() => setDlg('remove')}>
         {tr('노드 제거')}</button>
       <Menu
@@ -211,7 +214,6 @@ function NodeActions({ node, drain: ds, onDone }: { node: NodeView; drain: Lates
             : { label: tr('새 배치 막기…'), onSelect: () => setDlg('cordon'), disabledReason: node.phase === 'isolated' ? tr('격리된 노드는 이미 새 배치를 받지 않습니다') : undefined },
           { label: tr('이미지 캐시 정리…'), onSelect: () => setDlg('prune') },
           { label: '', sep: true },
-          { label: tr('비우기 (drain)…'), onSelect: () => setDlg('drain'), disabledReason: drainState && drainRunning(drainState) ? tr('비우는 중 ({p0})', { p0: ds.data ? `${ds.data.moved}/${ds.data.total}` : drainStateText(drainState) }) : undefined },
           { label: tr('투표 노드에서 내리기…'), onSelect: () => setDlg('demote'), disabledReason: !node.voter ? tr('투표 노드가 아닙니다') : undefined },
           { label: tr('노드 신원 교체…'), onSelect: () => setDlg('rotate') },
           { label: tr('sfcd 진단 묶음 받기'), onSelect: () => downloadDiagnostics(node.id, toast), disabledReason: API_MODE === 'mock' ? tr('목업에는 내려받을 파일이 없습니다') : undefined },

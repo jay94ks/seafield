@@ -764,6 +764,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/system/vps/servers/{name}/start", a(s.handleVPSServer("start")))
 	m.HandleFunc("POST /api/v1/system/vps/servers/{name}/cap", a(s.handleVPSServer("cap")))
 	m.HandleFunc("DELETE /api/v1/system/vps/servers/{name}", a(s.handleVPSServer("delete")))
+	m.HandleFunc("GET /api/v1/system/vps/servers/{name}/login", a(s.handleVPSLogin))
+	m.HandleFunc("POST /api/v1/system/vps/servers/{name}/retry-join", a(s.handleVPSRetryJoin))
 	m.HandleFunc("GET /api/v1/system/vps/servers/{name}/dns-plan", a(s.handleVPSDNSPlan))
 	m.HandleFunc("DELETE /api/v1/system/vps/servers/{name}/dns-holds/{domain}", a(s.handleVPSDNSDismiss))
 	m.HandleFunc("GET /api/v1/system/owned-vps", a(s.handleOwnedVPS))

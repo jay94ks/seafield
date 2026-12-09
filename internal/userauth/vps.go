@@ -100,8 +100,79 @@ var _ = define(api.VPSMethod, true, func(ctx context.Context, s Service, view cl
 		}
 		reply.Logs = &logs
 	}
+	// A root login and a leader action: each is its own operation, so a
+	// credential limited to "vps" reads cannot do them.
+	if q.Login != nil && s.Policy.VPSAllowed(view.State, session, time.Now().Unix(), "vps-login") != nil || q.RetryJoin != nil && s.Policy.VPSAllowed(view.State, session, time.Now().Unix(), "vps-retry-join") != nil {
+		return api.VPSReply{}, "denied"
+	}
+	if q.Login != nil {
+		if !q.Login.Valid() {
+			return api.VPSReply{}, "invalid"
+		}
+		if s.VPSLoginReader == nil {
+			return api.VPSReply{}, "unavailable"
+		}
+		login, err := s.VPSLoginReader(ctx, session.User, *q.Login)
+		if err != nil {
+			return api.VPSReply{}, "unavailable"
+		}
+		if login.Error != "" {
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseProviderRefused, Reason: clipReason("vps login: " + login.Error)})
+			return api.VPSReply{}, "unavailable"
+		}
+		reply.Login = &login
+	}
+	if q.RetryJoin != nil {
+		if !q.RetryJoin.Valid() {
+			return api.VPSReply{}, "invalid"
+		}
+		if s.VPSJoinRetrier == nil {
+			return api.VPSReply{}, "unavailable"
+		}
+		retry, err := s.VPSJoinRetrier(ctx, session.User, *q.RetryJoin)
+		if err != nil {
+			return api.VPSReply{}, "unavailable"
+		}
+		if retry.Error != "" {
+			refuseBecause(ctx, api.Refusal{Code: api.RefuseProviderRefused, Reason: clipReason("vps retry-join: " + retry.Error)})
+			return api.VPSReply{}, "unavailable"
+		}
+		reply.RetryJoin = &retry
+	}
 	return reply, "ok"
 })
+
+// QueryVPSLogin asks target to have the leader read an installing managed
+// server's vendor SSH login (system administrators).
+func (c Client) QueryVPSLogin(ctx context.Context, target sfcp.Peer, session access.Session, q control.VPSServerQuery) (control.VPSLogin, error) {
+	if !q.Valid() {
+		return control.VPSLogin{}, sfcp.ErrAdmission
+	}
+	r, err := call(ctx, c, target, session, api.VPSMethod, control.VPSQuery{Login: &q})
+	if err != nil {
+		return control.VPSLogin{}, err
+	}
+	if r.Login == nil || r.Login.Name != q.Name {
+		return control.VPSLogin{}, sfcp.ErrFrame
+	}
+	return *r.Login, nil
+}
+
+// RetryVPSJoin asks target to have the leader run a server's SSH install
+// and join step now (system administrators).
+func (c Client) RetryVPSJoin(ctx context.Context, target sfcp.Peer, session access.Session, q control.VPSServerQuery) (control.VPSRetryJoin, error) {
+	if !q.Valid() {
+		return control.VPSRetryJoin{}, sfcp.ErrAdmission
+	}
+	r, err := call(ctx, c, target, session, api.VPSMethod, control.VPSQuery{RetryJoin: &q})
+	if err != nil {
+		return control.VPSRetryJoin{}, err
+	}
+	if r.RetryJoin == nil || r.RetryJoin.Name != q.Name {
+		return control.VPSRetryJoin{}, sfcp.ErrFrame
+	}
+	return *r.RetryJoin, nil
+}
 
 // QueryVPSLogs asks target to have the leader read a VPS server's sfcd log
 // over SSH (system administrators).

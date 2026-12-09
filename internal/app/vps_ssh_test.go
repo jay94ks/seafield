@@ -79,18 +79,44 @@ func TestVPSSSHInstallAndJoin(t *testing.T) {
 	if !strings.Contains(all, "dial: false") || !strings.Contains(all, `listen: "203.0.113.9:7443"`) || !strings.Contains(all, `bind: "0.0.0.0:7443"`) || !strings.Contains(all, "ExecStart=/usr/local/bin/sfcd") {
 		t.Fatal("files", all)
 	}
-	// A failed join carries the server's input firewall rules (read only).
+	// Only failing to start the service fails the step; it carries the
+	// server's input firewall rules (read only).
 	failing := &fakeShell{fail: "join --cluster", out: map[string]string{"nft list": "-P INPUT ACCEPT\n-A INPUT -p udp --dport 7443 -j DROP\n"}}
 	if err := vpsSSHJoin(context.Background(), failing, "edge-1", inv); err == nil || !strings.Contains(err.Error(), "server input firewall: -P INPUT ACCEPT | -A INPUT -p udp --dport 7443 -j DROP") {
 		t.Fatal("firewall note", err)
 	}
-	last := sh.commands[len(sh.commands)-1]
-	if !strings.Contains(last, "join --cluster 0100") || !strings.Contains(last, "--source-public-key "+sourceHex) || !strings.Contains(last, "systemctl enable --now sfcd") {
+	// A join that did not finish is not a failure: sfcd was started and
+	// resumes it with no deadline (vps1 2026-12-10).
+	if err := vpsSSHJoin(context.Background(), &fakeShell{out: map[string]string{"join --cluster": "sfc-join-exit=4\n== join exit 4\n"}}, "edge-1", inv); err != nil {
+		t.Fatal("unfinished join failed the step", err)
+	}
+	last := ""
+	for _, c := range sh.commands {
+		if strings.Contains(c, "join --cluster") {
+			last = c
+		}
+	}
+	if !strings.Contains(last, "join --cluster 0100") || !strings.Contains(last, "--source-public-key "+sourceHex) || !strings.Contains(last, "--timeout 1m ") {
 		t.Fatal("join", last)
 	}
+	// The service is enabled and started whatever the join said: the join
+	// command never ends the script.
+	join, after, ok := strings.Cut(last, "|| rc=$?;")
+	if !ok || strings.Contains(join, "exit") || !strings.Contains(after, "systemctl daemon-reload; systemctl enable --now sfcd; echo sfc-join-exit=$rc;") || strings.Contains(after, "; exit") {
+		t.Fatal("sfcd must start regardless of the join", last)
+	}
 	// Its output stays on the server for 'sfcli vps logs'.
-	if !strings.Contains(last, "chmod 600 /var/log/sfc-join.log;") || !strings.Contains(last, ">> /var/log/sfc-join.log 2>&1 || { rc=$?; tail -n 20 /var/log/sfc-join.log >&2; exit $rc; }") || !strings.HasSuffix(last, "tail -n 3 /var/log/sfc-join.log") {
+	if !strings.Contains(last, "chmod 600 /var/log/sfc-join.log;") || !strings.Contains(last, ">> /var/log/sfc-join.log 2>&1 || rc=$?;") || !strings.HasSuffix(last, "tail -n 3 /var/log/sfc-join.log") {
 		t.Fatal("join output file", last)
+	}
+	if !strings.Contains(all, "Restart=on-failure\nRestartSec=10\n") {
+		t.Fatal("unit restarts calmly", all)
+	}
+	if vpsJoinExitCode([]byte("x\nsfc-join-exit=0\n")) != "0" || vpsJoinExitCode([]byte("nothing")) != "?" {
+		t.Fatal("exit code line")
+	}
+	if !vpsServiceActive(context.Background(), &fakeShell{out: map[string]string{"is-active": "active\n"}}) || vpsServiceActive(context.Background(), &fakeShell{out: map[string]string{"is-active": "inactive\n"}}) {
+		t.Fatal("service active")
 	}
 }
 

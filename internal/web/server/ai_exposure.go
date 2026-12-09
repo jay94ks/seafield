@@ -145,6 +145,7 @@ var aiHidden = []aiHiddenRule{
 	{"* /api/v1/cluster/registries/{id}*", hideHigh}, // 모든 테넌트가 쓰는 클러스터 저장소를 바꾸거나 멈춘다
 	{"POST /api/v1/t/{t}/apps/{app}/down", hideHigh},
 	{"DELETE /api/v1/system/vps/servers/{name}", hideHigh},
+	{"GET /api/v1/system/vps/servers/{name}/login", hideSecret}, // the server's root password
 }
 
 // aiUndecided: routes no one has decided on yet. The list only shrinks:
@@ -373,6 +374,7 @@ var aiUndecided = []string{
 	"POST /api/v1/system/vps/servers/{name}/stop",
 	"POST /api/v1/system/vps/servers/{name}/start",
 	"POST /api/v1/system/vps/servers/{name}/cap",
+	"POST /api/v1/system/vps/servers/{name}/retry-join",
 	"GET /api/v1/system/vps/servers/{name}/dns-plan",
 	"DELETE /api/v1/system/vps/servers/{name}/dns-holds/{domain}",
 	"GET /api/v1/system/owned-vps",

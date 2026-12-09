@@ -48,7 +48,7 @@ func (p Policy) validateNodeOrigins(d membership.Directory) error {
 		if entry.Abort != nil {
 			var op UserOperation
 			var q NodeSelection
-			if canonical(entry.Abort, &op) != nil || op.VerifyOriginal(p.Cluster) != nil || op.Change.Action != "abort-node-join" || canonical(op.Change.Payload, &q) != nil || q.ID != entry.Peer.ID || op.Change.Expected+1 != entry.Revision {
+			if canonical(entry.Abort, &op) != nil || op.VerifyOriginal(p.Cluster) != nil || op.Change.Action != "abort-node-join" || canonical(op.Change.Payload, &q) != nil || q.ID != entry.Peer.ID || op.Change.Expected >= entry.Revision {
 				return ErrCatalog
 			}
 		}

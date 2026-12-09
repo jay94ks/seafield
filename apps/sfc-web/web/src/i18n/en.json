@@ -3639,6 +3639,8 @@
  "이미지 캐시 정리…": "Clean image cache…",
  "비우기 (drain)…": "Drain…",
  "비우는 중 ({p0})": "Draining ({p0})",
+ "비우기 (drain)": "Drain",
+ "이 노드의 컨테이너를 다른 노드로 옮깁니다": "Moves this node's containers to other nodes",
  "투표 노드에서 내리기…": "Demote from voter…",
  "투표 노드가 아닙니다": "Not a voter node",
  "노드 신원 교체…": "Rotate node identity…",
@@ -11515,5 +11517,18 @@
  "임기 {term} 리더 없음 · 역할 바뀜 또는 리더 잃음{p2}": "Term {term} · no leader · role changed or leader lost{p2}",
  "조건 안 맞음": "Condition not met",
  "조건이 맞지 않아 거절됐습니다. 같은 요청을 다시 보내도 같습니다. 이유(서버가 알려 준 그대로):": "Refused because a condition is not met. Sending the same request again gives the same result. Reason (as reported by the server):",
- "조건이 맞지 않아 거절됐습니다. 이유(서버가 알려 준 그대로):": "Refused because a condition is not met. Reason (as reported by the server):"
+ "조건이 맞지 않아 거절됐습니다. 이유(서버가 알려 준 그대로):": "Refused because a condition is not met. Reason (as reported by the server):",
+ "✓ {name}: 리더 {leader}가 곧 SSH 설치·가입을 다시 시도합니다": "✓ {name}: leader {leader} retries the SSH install and join shortly",
+ "가입 다시 시도": "Retry join",
+ "설치·가입 중인 노드만": "Only for a node that is installing or joining",
+ "SSH 접속 정보…": "SSH login…",
+ "아직 가입을 마치지 않은 노드입니다. 가입을 먼저 포기한 뒤 지웁니다.": "This node has not finished joining. Its join is given up first, then it is deleted.",
+ "✓ 복사했습니다": "✓ Copied",
+ "{name} SSH 접속 정보": "{name} SSH login",
+ "가입이 늦거나 실패했을 때 직접 들어가 보거나 마무리하는 용도입니다. 가입이 끝나면 노드는 평소대로 이어집니다. 리더가 공급자에서 읽은 루트 로그인이니 공유하는 화면에 띄우지 마세요.": "For a slow or failed join: log in to look or finish by hand. Once the join completes, the node goes on as usual. This is the root login the leader read from the provider; keep it off shared screens.",
+ "리더가 공급자에서 읽는 중…": "The leader is reading it from the provider…",
+ "접속": "Connect",
+ "호스트 키": "Host key",
+ "리더가 아직 로그인하지 않아 고정한 키가 없습니다": "No pinned key yet: the leader has not logged in",
+ "읽은 리더": "Read by"
 }

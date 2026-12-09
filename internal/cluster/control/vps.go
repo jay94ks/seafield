@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -262,6 +263,44 @@ type VPSQuery struct {
 	Status bool `json:",omitempty"`
 	// Logs asks the leader to read a server's sfcd log over SSH.
 	Logs *VPSLogsQuery `json:",omitempty"`
+	// Login asks the leader for the SSH login the vendor gave a managed
+	// server that is still installing, so an admin can finish or look at
+	// a slow or failed join by hand (Jay 2026-12-10 00:38 KST).
+	Login *VPSServerQuery `json:",omitempty"`
+	// RetryJoin asks the leader to run the server's SSH install and join
+	// step now instead of at its next paced try. It changes no record.
+	RetryJoin *VPSServerQuery `json:",omitempty"`
+}
+
+// VPSServerQuery names one VPS server.
+type VPSServerQuery struct {
+	Name nodeid.Name
+}
+
+// Valid reports whether q names a server.
+func (q VPSServerQuery) Valid() bool { return lifecycle.ValidID(string(q.Name)) }
+
+// VPSLogin is the SSH login of a managed server that is still installing,
+// read by the leader from the vendor (the instance's default user and
+// password). HostKey is the SHA256 fingerprint of the host key the leader
+// pinned, empty before its first login. Error says why there is none.
+type VPSLogin struct {
+	Name     nodeid.Name
+	Leader   string
+	Address  string `json:",omitempty"`
+	Port     int    `json:",omitempty"`
+	User     string `json:",omitempty"`
+	Password string `json:",omitempty"`
+	HostKey  string `json:",omitempty"`
+	Error    string `json:",omitempty"`
+}
+
+// VPSRetryJoin is the leader's answer to a retry: the step is queued for
+// its next round (within a few seconds), or Error says why not.
+type VPSRetryJoin struct {
+	Name   nodeid.Name
+	Leader string
+	Error  string `json:",omitempty"`
 }
 
 // VPSLogsQuery asks the leader to read the last Lines lines of sfcd's
@@ -1050,16 +1089,20 @@ func (c VPSCatalog) Server(name nodeid.Name) (VPSServer, bool) {
 // VPSReport is the leader's record of a provider effect on one server: the
 // instance runs at an address (installing) or creation failed.
 type VPSReport struct {
-	Schema              uint8
-	Cluster, Reporter   [32]byte
-	Server              nodeid.Name
-	Action              string
-	InstanceID          string                 `json:",omitempty"`
-	PublicIP            string                 `json:",omitempty"`
-	Failure             string                 `json:",omitempty"`
-	Build               *VPSBuild              `json:",omitempty"` // installing
-	Invitation          *membership.Invitation `json:",omitempty"` // invited
-	Cap                 *VPSCapStop            `json:",omitempty"` // capped
+	Schema            uint8
+	Cluster, Reporter [32]byte
+	Server            nodeid.Name
+	Action            string
+	InstanceID        string                 `json:",omitempty"`
+	PublicIP          string                 `json:",omitempty"`
+	Failure           string                 `json:",omitempty"`
+	Build             *VPSBuild              `json:",omitempty"` // installing
+	Invitation        *membership.Invitation `json:",omitempty"` // invited
+	Cap               *VPSCapStop            `json:",omitempty"` // capped
+	// Delete (failed only, member-vps-fail-delete-v1) moves the failed
+	// create straight to deleting: a creating server, or one already
+	// failed, needs no admin to go.
+	Delete              bool `json:",omitempty"`
 	RootRevision, Epoch uint64
 	At                  uint64
 	Signature           []byte
@@ -1077,6 +1120,10 @@ func (r VPSReport) Command() (state.Command, error) {
 		return state.Command{}, err
 	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Reporter[:]), Epoch: r.Epoch, Key: VPSKey, Expected: r.RootRevision, Value: string(raw)}
+	if r.Delete {
+		// Every server must know the failed-to-deleting move.
+		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.MemberVPSFailDeleteV1)
+	}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
@@ -1096,7 +1143,7 @@ func (p Policy) vpsReport(s state.State, cmd state.Command) (VPSReport, error) {
 	if members, err := p.Members(s); err != nil || !members.VoterKey(r.Reporter) {
 		return r, ErrCatalog
 	}
-	if r.Action != VPSInstalling && r.Build != nil || r.Action != VPSInvited && r.Invitation != nil || r.Action != VPSCapped && r.Cap != nil {
+	if r.Action != VPSInstalling && r.Build != nil || r.Action != VPSInvited && r.Invitation != nil || r.Action != VPSCapped && r.Cap != nil || r.Action != VPSFailed && r.Delete {
 		return r, ErrCatalog
 	}
 	switch r.Action {
@@ -1161,6 +1208,10 @@ func (p Policy) reduceVPSReport(s state.State, cmd state.Command) (map[string][]
 		want = VPSRunning
 	case VPSDeleted:
 		want = VPSDeleting
+	case VPSFailed:
+		if r.Delete && i >= 0 && c.Servers[i].Phase == VPSFailed {
+			want = VPSFailed // a record that failed before: delete it now
+		}
 	case VPSStopped:
 		want = VPSStopping
 	case VPSStarted:
@@ -1230,8 +1281,20 @@ func (p Policy) reduceVPSReport(s state.State, cmd state.Command) (map[string][]
 		}
 	case VPSStarted:
 		v.Phase, v.PhaseAt = VPSRunning, max(at, v.PhaseAt)
+	case VPSFailed:
+		if v.InstanceID != "" && r.InstanceID != "" && r.InstanceID != v.InstanceID {
+			return state.Refuse("the server already has another instance ID")
+		}
+		if r.InstanceID != "" {
+			v.InstanceID = r.InstanceID
+		}
+		v.Phase, v.PhaseAt, v.PublicIP, v.Failure, v.Build = VPSFailed, at, r.PublicIP, r.Failure, nil
+		if r.Delete && cmd.Uses(buildinfo.From(buildinfo.MemberVPSFailDeleteV1)) {
+			// The failure stays on the record while the leader deletes.
+			v.Phase, v.DeleteRequest = VPSDeleting, cmd.RequestID
+		}
 	default:
-		// installing or failed: a recorded instance ID stays the one
+		// installing: a recorded instance ID stays the one
 		if v.InstanceID != "" && r.InstanceID != "" && r.InstanceID != v.InstanceID {
 			return state.Refuse("the server already has another instance ID")
 		}

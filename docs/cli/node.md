@@ -41,7 +41,7 @@ sfcli node promote node-b       # 투표 멤버로
 `add`만 하고 아직 가입하지 않은 노드(`invited`)는 `sfcli node remove NODE`로 초대를 취소한다. 그 이름·키·주소가 풀려서 같은 이름으로 다시 `add`할 수 있다. 키나 주소를 잘못 넣었으면 `sfcli node add NODE --replace --endpoint ... --public-key ...`로 초대를 취소하고 바로 다시 등록한다.
 
 - `sfcd join`을 했지만 결과를 모르는 노드: 리더가 커밋된 Raft 구성(읽기 장벽 뒤)에 그 노드가 없으면 "추가되지 않음"으로 정리한다. 그러면 다시 `sfcd join`을 하거나 `node remove`로 취소할 수 있다. 정리 중이면 `remove`가 잠시 뒤 다시 하라고 알려 준다.
-- Raft에 learner로 들어갔지만 설치 확인(ack)을 끝내지 못한 노드: `node remove`가 가입 포기(`abort-node-join`)를 보낸다. 리더가 Raft에서 빼고, 커밋된 구성에서 빠진 것을 본 뒤 항목을 지운다. 그 노드가 아직 돌고 있으면 먼저 그 노드의 sfcd를 멈춘다. 포기한 뒤에는 설치 확인을 받지 않는다.
+- Raft에 learner로 들어갔지만 설치 확인(ack)을 끝내지 못한 노드: `node remove`가 가입 포기(`abort-node-join`)를 보낸다. 리더가 Raft에서 빼고, 커밋된 구성에서 빠진 것을 본 뒤 항목을 지운다. 그 뒤로 다른 노드 기록이 바뀌었어도 포기할 수 있다(기능 `member-abort-join-v1`: 모든 서버가 그 기능을 가질 때만 받는다. 설치 확인을 못 한 learner는 기능 계산에서 빠진다). 그 노드가 아직 돌고 있으면 먼저 그 노드의 sfcd를 멈춘다. 포기한 뒤에는 설치 확인을 받지 않는다. 클러스터가 만든 VPS의 만들기가 실패하면 리더가 바로 지운다(기능 `member-vps-fail-delete-v1`, [vps](vps.md)).
 - 셋 다 끝나면 이름·키·주소가 풀려 같은 이름으로 다시 `add`할 수 있다. 가입을 마친 노드는 `drain`·`remove`로 뺀다.
 - `remove`(또는 `--force`)로 뺀 노드의 이름은 `node cleanup NODE`로 남은 기록을 정리한 뒤에 다시 쓸 수 있다. 정리하지 않은 이름으로 `add`하면 `node cleanup first`로 거절한다. 같은 이름으로 다시 들어온 서버는 새 키를 가진 새 가입(incarnation)이다. `node list`는 `node-b (join #2)`처럼 몇 번째 가입인지 보이고, 옛 서버의 키와 기록은 이력으로 남아 옛 서명이 계속 검증된다. 쿼터는 노드 이름을 따라 새 서버가 이어받는다. 저장 경로는 이어받지 않는다: 새 서버는 자기 `default` 저장 경로를 새로 등록하고(옛 `default`는 새 generation으로 바뀐다), 옛 서버의 다른 저장 경로와 그 위의 볼륨은 쓸 수 없는 채로 남는다(명시적인 adopt 명령으로만 이어받는다). 주소(endpoint)는 정리 전에도 다시 쓸 수 있다. `node list`는 뺀 노드의 MEMBER를 `removed`·`retired`로, VOTER를 `-`로 보이고, `node show`는 맨 앞 `state`에 그 상태를 적는다.
 - 등록되지 않은 이름이면 `remove`는 "등록되지 않은 노드"라고 알려 준다.

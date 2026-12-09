@@ -42,10 +42,19 @@ import (
 const (
 	vpsSSHUser  = "root"
 	vpsSSHRetry = 2 * time.Minute
-	// Automatic setup gets room (Jay 2026-12-03 01:52 KST): the join runs
-	// up to vpsJoinTimeout on the server, inside one SSH step.
-	vpsSSHTimeout  = 8 * time.Minute
-	vpsJoinTimeout = "5m"
+	// vpsSSHRetryReached paces the SSH steps of a server this leader has
+	// logged in to once (Jay 2026-12-10 00:23 KST: every 10s is fine after
+	// the first connection). A step on a server whose sfcd already runs only
+	// checks that and ends.
+	vpsSSHRetryReached = 10 * time.Second
+	vpsSSHTimeout      = 8 * time.Minute
+	// vpsJoinTimeout bounds only the 'sfcd join' run inside the SSH step:
+	// it records the join on the server and starts it. Whatever is left
+	// (the leader's commit, replaying the log) goes on in the sfcd service,
+	// which resumes the join with no deadline (sfcd run, ResumeInstallation).
+	// A cluster-created server waits for its peers without limit; an
+	// administrator who wants it gone deletes it (Jay 2026-12-10 00:19 KST).
+	vpsJoinTimeout = "1m"
 	// vpsSettle is how long a new server is left alone after its public
 	// address is first seen before any SSH (Jay 2026-12-03 01:54 KST: asked
 	// 01:45:45, address read 01:46:41, port 22 refused just after boot).
@@ -195,6 +204,10 @@ func (m *vpsSSHMemory) hostKey(pin string) []byte {
 	defer m.mu.Unlock()
 	return m.hostKeys[pin]
 }
+
+// reached reports a pin this leader has logged in to (its host key is
+// pinned).
+func (m *vpsSSHMemory) reached(pin string) bool { return m.hostKey(pin) != nil }
 
 // pinHostKey keeps key as pin's host key; the first one seen stays.
 func (m *vpsSSHMemory) pinHostKey(pin string, key []byte) {
@@ -538,6 +551,7 @@ Wants=network-online.target
 [Service]
 ExecStart=/usr/local/bin/sfcd --config /etc/sfc/node.yaml run
 Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
@@ -546,7 +560,13 @@ WantedBy=multi-user.target
 // vpsJoinLog is where the server keeps the output of each SSH join.
 const vpsJoinLog = "/var/log/sfc-join.log"
 
-// vpsSSHJoin writes the invitation and node.yaml, joins and starts sfcd.
+// vpsSSHJoin writes the invitation and node.yaml, records the join with
+// 'sfcd join' and always ends with the sfcd service enabled and running,
+// whatever the join command said. A join that did not finish within
+// vpsJoinTimeout is not a failure: the service resumes it with no deadline.
+// Before, a join that timed out after the leader had put the server in the
+// Raft configuration left a learner whose sfcd was never started, and every
+// retry hit the same timeout (vps1 2026-12-10).
 func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.Invitation) error {
 	raw, err := inv.Encode()
 	if err != nil {
@@ -564,18 +584,47 @@ func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.I
 	// The join's own output stays on the server in vpsJoinLog ('sfcli vps
 	// logs' shows it): it runs over SSH, not as the unit, so the journal
 	// never has it, and a leader that loses the SSH connection loses its
-	// output (iwtest1 2026-12-05).
-	join := "set -e; touch " + vpsJoinLog + "; chmod 600 " + vpsJoinLog + "; echo \"== $(date -u +%Y-%m-%dT%H:%M:%SZ) sfcd join\" >> " + vpsJoinLog + "; sfcd --config /etc/sfc/node.yaml join --cluster " + hex.EncodeToString(inv.Cluster[:]) + " --source-public-key " + hex.EncodeToString(source[:]) +
-		" --invitation /etc/sfc/invitation.json --timeout " + vpsJoinTimeout + " >> " + vpsJoinLog + " 2>&1 || { rc=$?; tail -n 20 " + vpsJoinLog + " >&2; exit $rc; }; systemctl daemon-reload; systemctl enable --now sfcd; tail -n 3 " + vpsJoinLog
-	logsub.Infof(logsub.Members, "vps: %s: joining over SSH (join id %s, up to %s)", name, inv.JoinID, vpsJoinTimeout)
+	// output (iwtest1 2026-12-05). Its exit code goes to the log and to the
+	// step's output; the service is enabled and started either way.
+	join := "set -e; touch " + vpsJoinLog + "; chmod 600 " + vpsJoinLog + "; echo \"== $(date -u +%Y-%m-%dT%H:%M:%SZ) sfcd join\" >> " + vpsJoinLog + "; rc=0; sfcd --config /etc/sfc/node.yaml join --cluster " + hex.EncodeToString(inv.Cluster[:]) + " --source-public-key " + hex.EncodeToString(source[:]) +
+		" --invitation /etc/sfc/invitation.json --timeout " + vpsJoinTimeout + " >> " + vpsJoinLog + " 2>&1 || rc=$?; echo \"== join exit $rc; sfcd service continues the join\" >> " + vpsJoinLog + "; systemctl daemon-reload; systemctl enable --now sfcd; " + vpsJoinExit + "$rc; tail -n 3 " + vpsJoinLog
+	logsub.Infof(logsub.Members, "vps: %s: joining over SSH (join id %s; the sfcd service goes on with it after %s)", name, inv.JoinID, vpsJoinTimeout)
 	out, err := sh.Run(ctx, join, nil)
 	if err != nil {
-		return fmt.Errorf("join: %w%s", err, vpsFirewallNote(ctx, sh))
+		// Only enabling or starting the service failed here.
+		return fmt.Errorf("join: start sfcd: %w%s", err, vpsFirewallNote(ctx, sh))
+	}
+	if rc := vpsJoinExitCode(out); rc != "0" {
+		// sfcd runs and keeps joining; the rules help when it never ends.
+		logsub.Infof(logsub.Members, "vps: %s: 'sfcd join' ended with %s; sfcd was started and continues the join with no deadline (delete the server to give up)%s: %s", name, rc, vpsFirewallNote(ctx, sh), vpsStderrTail(out, 3, 512))
+		return nil
 	}
 	// A join that ends well says so too: the lab could not tell whether a
 	// join that left no error ran at all (iwtest1 2026-12-03).
 	logsub.Infof(logsub.Members, "vps: %s: join ran over SSH and sfcd was started: %s", name, vpsStderrTail(out, 3, 512))
 	return nil
+}
+
+// vpsJoinExit prefixes the join command's exit code in the step's output.
+const vpsJoinExit = "echo sfc-join-exit="
+
+// vpsJoinExitCode is the join's exit code from a step's output ("?" when
+// the line is missing).
+func vpsJoinExitCode(out []byte) string {
+	for _, line := range strings.Split(string(out), "\n") {
+		if rc, ok := strings.CutPrefix(strings.TrimSpace(line), "sfc-join-exit="); ok {
+			return rc
+		}
+	}
+	return "?"
+}
+
+// vpsServiceActive reports a server whose sfcd service runs: it already
+// carries the join (or its node), so an SSH step only says so. Probing the
+// port or running 'sfcd join' beside it would fail on the held port and data.
+func vpsServiceActive(ctx context.Context, sh vpsShell) bool {
+	out, err := sh.Run(ctx, "systemctl is-active sfcd 2>/dev/null || true", nil)
+	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
 // vpsFirewallCommand prints the server's input firewall rules, read only.
@@ -704,6 +753,12 @@ func (r *Runtime) vpsSSHStep(ctx context.Context, v cluster.View, account contro
 	defer sh.Close()
 	mem.pinHostKey(pin, seen)
 	if entered {
+		if vpsServiceActive(ctx, sh) {
+			if r.vps.noteChanged("running/"+server.Name, server.PublicIP) {
+				logsub.Infof(logsub.Members, "vps: %s: sfcd runs on the server and continues the join; waiting for it without limit (delete the server to give up)", server.Name)
+			}
+			return nil
+		}
 		// The last setup connection: the setup key leaves the server
 		// before sfcd joins, and a join is only tried once it is gone.
 		if server.Managed {

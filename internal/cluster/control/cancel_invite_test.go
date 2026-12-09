@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/membership"
@@ -95,6 +96,16 @@ func TestStuckJoinsCanBeGivenUpAndTheNameReused(t *testing.T) {
 	f.apply("admin", "cancel-node-invite", e.Revision, NodeSelection{ID: tid("edge-9")}, state.ConditionFailed)
 	f.memberReportAs(MemberReport{Action: "join-aborted", Node: tid("edge-9"), Expected: e.Revision, ConfigurationIndex: 8}, state.NotMet) // not aborting
 	f.apply("manager", "abort-node-join", e.Revision, NodeSelection{ID: tid("edge-9")}, state.Forbidden)
+	// Another server's change after the learner's own: the directory moved
+	// past the learner's revision. 0.1.0 refused every give-up then
+	// (vps1 2026-12-10); an entry with member-abort-join-v1 is accepted.
+	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{44}, 32))
+	f.apply("admin", "invite-node", 0, NodeInvitation{Peer: config.Peer{ID: tid("edge-8"), Name: "edge-8", Key: hex.EncodeToString(other.Public().(ed25519.PublicKey)), Endpoint: "198.51.100.8:7443"}, JoinID: "join-edge-8"}, state.Applied)
+	if d, _ := f.p.Members(f.s); d.Revision == e.Revision {
+		t.Fatal("directory did not move")
+	}
+	f.apply("admin", "abort-node-join", e.Revision, NodeSelection{ID: tid("edge-9")}, state.Invalid) // the 0.1.0 verdict
+	f.features, _ = buildinfo.NewFeatures(buildinfo.MemberAbortJoinV1)
 	f.apply("admin", "abort-node-join", e.Revision, NodeSelection{ID: tid("edge-9")}, state.Applied)
 	e = entry()
 	if e.Abort == nil {

@@ -13,7 +13,7 @@
    - `200`: 본문이 서명된 초대 파일 그대로다. 헤더 `X-Sfc-Cluster`, `X-Sfc-Source-Public-Key`, `X-Sfc-Node`, `X-Sfc-Endpoint`를 함께 준다.
    - `409`: 이 이름에 다른 키가 먼저 가입했다. 처음 보낸 키만 인정한다.
 6. 초대를 받은 ingress 서버는 연결 주소를 증명하는 `vps-enroll` 멤버 보고만 보낸다. 서버를 초대하는 권한은 시스템 관리자가 서명한 `create-vps-node`다. 리더(투표 서버)가 초대에 서명해 서버 기록에 남긴다. 초대는 비밀이 아니다. 그 키의 개인키 없이는 가입할 수 없다.
-7. 스크립트가 node.yaml을 쓰고 `sfcd join`, 그 뒤 `sfcd run`을 한다. 새 서버는 투표권 없이 들어오고 `dial: false`다(신원은 `/var/lib/sfc/identity`).
+7. 스크립트가 node.yaml을 쓰고 `sfcd join`, 그 뒤 `sfcd run`을 서비스로 켠다. `sfcd join`은 가입을 기록하고 시작한다. 그 시간 안에 끝나지 않아도 서비스는 늘 켜지고, `sfcd run`이 가입을 기한 없이 이어서 한다. 끝내 들어오지 못하는 서버는 관리자가 `vps delete`로 지운다. 새 서버는 투표권 없이 들어오고 `dial: false`다(신원은 `/var/lib/sfc/identity`).
 
 ## 사용자 스크립트 예시
 
@@ -49,7 +49,8 @@ bind: "0.0.0.0:$(h X-Sfc-Endpoint | sed 's/.*://')"
 dial: false
 YAML
 sfcd --config /etc/sfc/node.yaml join --cluster "$(h X-Sfc-Cluster)" \
-  --source-public-key "$(h X-Sfc-Source-Public-Key)" --invitation /etc/sfc/invitation.json
+  --source-public-key "$(h X-Sfc-Source-Public-Key)" --invitation /etc/sfc/invitation.json ||
+  echo "sfcd join ended with $?; the sfcd service continues the join" >&2
 cat > /etc/systemd/system/sfcd.service <<UNIT
 [Unit]
 Description=Seafield Cluster node daemon
@@ -59,6 +60,7 @@ Wants=network-online.target
 [Service]
 ExecStart=/usr/local/bin/sfcd --config /etc/sfc/node.yaml run
 Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target

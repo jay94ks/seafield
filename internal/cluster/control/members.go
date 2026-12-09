@@ -5,6 +5,7 @@ package control
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"strings"
 	"sync"
@@ -285,6 +286,13 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 	case "abort-node-join":
 		var target NodeSelection
 		if canonical(op.Change.Payload, &target) != nil || !lifecycle.ValidID(target.ID) {
+			return nil, state.Invalid
+		}
+		// Before member-abort-join-v1 only a learner whose entry was the
+		// directory's latest change could be given up; any other was
+		// invalid (its stored origin failed validateNodeOrigins). An entry
+		// without the feature keeps that verdict.
+		if e, ok := d.Entry(target.ID); ok && e.Revision != d.Revision && !cmd.Uses(buildinfo.From(buildinfo.MemberAbortJoinV1)) {
 			return nil, state.Invalid
 		}
 		origin, _ := json.Marshal(op)

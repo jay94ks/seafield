@@ -67,6 +67,8 @@ func init() {
 	defineNodeRead((*Runtime).nodeReadVpsStatus, false, "vps-status")
 	defineNodeRead((*Runtime).nodeReadOwnedVPSStatus, false, "owned-vps-status")
 	defineNodeRead((*Runtime).nodeReadVPSLogs, false, "vps-logs")
+	defineNodeRead((*Runtime).nodeReadVPSLogin, false, "vps-login")
+	defineNodeRead((*Runtime).nodeReadVPSRetryJoin, false, "vps-retry-join")
 	defineNodeRead((*Runtime).nodeReadOwnedVPSInstances, false, "owned-vps-instances")
 	defineNodeRead((*Runtime).nodeReadNodeShellOwnerView, false, "node-shell-owner-view")
 	defineNodeRead((*Runtime).nodeReadNodeShellPermit, false, "node-shell-permit")

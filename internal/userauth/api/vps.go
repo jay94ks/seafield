@@ -11,9 +11,11 @@ import (
 type VPSReply struct {
 	Page         control.VPSPage
 	RootRevision uint64
-	Offer        *control.VPSOffer  `json:",omitempty"`
-	Status       *control.VPSStatus `json:",omitempty"`
-	Logs         *control.VPSLogs   `json:",omitempty"`
+	Offer        *control.VPSOffer     `json:",omitempty"`
+	Status       *control.VPSStatus    `json:",omitempty"`
+	Logs         *control.VPSLogs      `json:",omitempty"`
+	Login        *control.VPSLogin     `json:",omitempty"`
+	RetryJoin    *control.VPSRetryJoin `json:",omitempty"`
 }
 
 var VPSMethod = Method[control.VPSQuery, VPSReply]{Name: "vps"}

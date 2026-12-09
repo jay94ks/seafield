@@ -27,6 +27,8 @@ type vpsState struct {
 	// by the vps loop and log reads (sshMemory).
 	sshOnce sync.Once
 	ssh     *vpsSSHMemory
+	// retries are the servers an admin asked to retry now (vps_manual.go).
+	retries vpsRetries
 }
 
 // sshMemory is the leader's SSH host keys and setup keys.

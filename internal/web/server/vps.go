@@ -4,15 +4,21 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/vps"
 	"github.com/jay94ks/seafield/internal/web/sfc"
+	"github.com/jay94ks/seafield/internal/web/store"
 )
 
 // VPS management (UI-12B, docs/reference/web-api/54-vps.md). Every change
@@ -353,6 +359,17 @@ func (s *Server) handleVPSServer(verb string) func(http.ResponseWriter, *http.Re
 				if req.Expected == 0 && v.Phase == control.VPSDeleting {
 					return "", nil, 0, "", &httpErr{http.StatusConflict, "phase", "the VPS server is already being deleted"}
 				}
+				if v.Phase == control.VPSInstalling {
+					if err := s.abortVPSJoin(ctx, c, ws, name); err != nil {
+						return "", nil, 0, "", err
+					}
+					// The list may have moved meanwhile (the leader enrolls
+					// the server again once its join is gone).
+					if page, err = c.QueryVPS(ctx); err != nil {
+						return "", nil, 0, "", err
+					}
+					expected = expectedOr(req.Expected, page.Revision)
+				}
 				return sfc.ActionDeleteVPSNode, control.VPSServerSelection{Name: nodeid.Name(name)}, expected, target, nil
 			}
 			q := control.VPSServerCap{Name: nodeid.Name(name), CapKRW: v.CapKRW, CapAction: v.CapAction}
@@ -372,5 +389,52 @@ func (s *Server) handleVPSServer(verb string) func(http.ResponseWriter, *http.Re
 			}
 			return sfc.ActionSetVPSNodeCap, q, expected, target, nil
 		})
+	}
+}
+
+// abortVPSJoin gives up the join of a VPS server that is still installing
+// and whose node started joining without finishing (a Raft learner that
+// never confirmed its install), and waits until the leader has removed it,
+// so the delete that follows is accepted: sfcd keeps a server that joined
+// (delete-vps-node), and a join in progress may wait without limit, so
+// deleting is how an administrator ends it (Jay 2026-12-10 00:19 KST).
+// The give-up is its own operation, signed by the same person.
+func (s *Server) abortVPSJoin(ctx context.Context, c sfc.Conn, ws *webSession, name string) error {
+	m, err := findMember(ctx, c, name)
+	if err != nil || m == nil || m.Join != string(membership.Learner) {
+		return err
+	}
+	p, _ := json.Marshal(control.NodeSelection{ID: m.ID})
+	doc, _ := json.Marshal(control.ChangeDocument{Schema: 1, Action: sfc.ActionAbortNodeJoin, Expected: m.Revision, Payload: p})
+	ch, err := control.InputChange(doc, ws.user.ID)
+	if err != nil {
+		return err
+	}
+	who, err := c.Whoami(ctx)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(doc)
+	o := &store.Op{ID: newOpID(), User: ws.user.ID, Username: ws.user.Username, Action: sfc.ActionAbortNodeJoin, Target: "node/" + m.ID, Digest: hex.EncodeToString(sum[:])}
+	if _, err := s.sendStored(ctx, c, o, ch, who.RootFor(sfc.ActionAbortNodeJoin)); err != nil {
+		return err
+	}
+	if o.State == store.OpRejected {
+		// One already under way is refused too: delete again once it ends.
+		return &httpErr{http.StatusConflict, "join-abort-refused", "giving up the server's join was refused (" + o.ErrorCode + "); if it is already being given up, delete it again in a moment"}
+	}
+	for {
+		now, err := findMember(ctx, c, m.ID)
+		if err != nil {
+			return err
+		}
+		if now == nil || now.ID != m.ID || now.Join == string(membership.Invited) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return &httpErr{http.StatusConflict, "join-aborting", "the server's join is being given up; delete it again in a moment"}
+		case <-time.After(time.Second):
+		}
 	}
 }

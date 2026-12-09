@@ -86,6 +86,8 @@ const (
 	// GroupDNS holds the domain records the cluster publishes
 	// (devel/design/dns-records.md).
 	GroupDNS uint8 = 9
+	// GroupMember holds membership (node join/leave) rules.
+	GroupMember uint8 = 10
 
 	SetNetworkTransit uint8 = 1
 	// SetNetworkRotatedClosure is a network leave signed by an earlier key
@@ -136,6 +138,12 @@ const (
 	// SetDNSRecords is the dns-records book (control/dns-records) and the
 	// domain generation (tree.Point.Since) it binds to.
 	SetDNSRecords uint8 = 1
+	// SetMemberAbortJoin is abort-node-join of a learner whose entry is not
+	// the directory's latest change.
+	SetMemberAbortJoin uint8 = 1
+	// SetMemberVPSFailDelete is a failed VPS create the leader deletes by
+	// itself.
+	SetMemberVPSFailDelete uint8 = 2
 )
 
 var groupNames = map[uint8]string{
@@ -148,6 +156,7 @@ var groupNames = map[uint8]string{
 	GroupApp:         "app",
 	GroupStorage:     "storage",
 	GroupDNS:         "dns",
+	GroupMember:      "member",
 }
 
 var setNames = map[[2]uint8]string{
@@ -168,6 +177,8 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppTaskEngineRestart}:           "task-engine-restart",
 	{GroupStorage, SetStorageBackupStores}:        "backup-stores",
 	{GroupDNS, SetDNSRecords}:                     "records",
+	{GroupMember, SetMemberAbortJoin}:             "abort-join",
+	{GroupMember, SetMemberVPSFailDelete}:         "vps-fail-delete",
 }
 
 // The major-0 feature table.
@@ -236,6 +247,17 @@ var (
 	// dns-records-clear), and a domain-add stamps the domain's generation
 	// (tree.Point.Since).
 	DNSRecordsV1 = Feature{GroupDNS, SetDNSRecords, 1, ""}
+	// MemberAbortJoinV1: abort-node-join of a learner whose entry is not
+	// the directory's latest change (0.1.0 refused every such give-up as
+	// invalid, so a stuck join could never be removed: vps1 2026-12-10).
+	// Added in 0.1.2.1 by Jay's exception (2026-12-10 00:40 KST); not
+	// baseline.
+	MemberAbortJoinV1 = Feature{GroupMember, SetMemberAbortJoin, 1, ""}
+	// MemberVPSFailDeleteV1: a vps-report failed with Delete moves a
+	// failed create straight to deleting (0.1.0 kept it failed until an
+	// admin deleted it). Added in 0.1.2.1 at Jay's request (2026-12-10
+	// 00:37 KST); not baseline.
+	MemberVPSFailDeleteV1 = Feature{GroupMember, SetMemberVPSFailDelete, 1, ""}
 )
 
 var featureTable = []struct {
@@ -259,6 +281,8 @@ var featureTable = []struct {
 	{AppTaskEngineRestartV1, "an app task the engine stopped (engine stop, server reboot) starts again"},
 	{StorageBackupStoresV1, "backup stores: named node-path places for Volume backups, chosen per backup, with retention"},
 	{DNSRecordsV1, "domain records: the records a domain should have, each value written or taken from a node's external addresses"},
+	{MemberAbortJoinV1, "a stuck join is given up even after other servers' membership changes"},
+	{MemberVPSFailDeleteV1, "a VPS whose create failed is deleted by the leader without an admin"},
 }
 
 // Baseline reports whether f is part of the 0.1.0 baseline: a mainline v1
@@ -266,7 +290,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -294,6 +318,8 @@ var Own = mustFeatures(
 	DNSRecordsV1,
 	ImageTrustPrefixV1,
 	IngressTreeV1,
+	MemberAbortJoinV1,
+	MemberVPSFailDeleteV1,
 	NetworkDrainedTunnelsV1,
 	NetworkRotatedClosureV1,
 	StateLedgerRotationV1,

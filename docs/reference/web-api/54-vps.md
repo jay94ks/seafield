@@ -85,7 +85,10 @@
 | `POST /system/vps/servers/{name}/stop` | `{opId, dnsWaitSeconds?, expected?}` | `stop-vps-node` |
 | `POST /system/vps/servers/{name}/start` | `{opId, expected?}` | `start-vps-node` |
 | `POST /system/vps/servers/{name}/cap` | `{opId, capKRW?, capAction?, expected?}` | `set-vps-node-cap` |
-| `DELETE /system/vps/servers/{name}` | `{opId, expected?}` | `delete-vps-node` |
+| `DELETE /system/vps/servers/{name}` | `{opId, expected?}` | `delete-vps-node`. `installing`이고 그 노드가 설치 확인을 못 한 learner면 먼저 같은 사람 서명으로 `abort-node-join`을 보내고, 항목이 빠질 때까지(요청 기한 안) 기다린 뒤 보낸다. 기한을 넘기면 409 `join-aborting`, 포기가 거절되면 409 `join-abort-refused` |
+
+| `GET /system/vps/servers/{name}/login` | — | 설치·가입 중인 관리 VPS의 공급자 SSH 로그인 `{name, leader, address, port, user, password, hostKey?}`. 루트 비밀번호라 `Cache-Control: no-store`이고 sfc-web은 저장하지 않는다. `installing`이 아니면 503 `unavailable` |
+| `POST /system/vps/servers/{name}/retry-join` | `{}` | 리더가 다음 차례에 SSH 설치·가입 단계를 돌린다. 기록은 바꾸지 않는다. 202 `{name, leader}`. `installing`이 아니면 503 `unavailable` |
 
 - 만들기: `capAction`은 `stop`(기본) 또는 `notify`, `port`는 기본 7443. `script`가 없으면 리더가 계정 SSH 키로 설치하고, 그런 서버는 투표 서버가 될 수 없다. 같은 이름이 있으면 409 `exists`.
 - 끄기: 먼저 `POST /nodes/{name}/cordon`과 `POST /nodes/{name}/drain`을 하고, drain이 모두 옮긴 뒤에 보낸다. `dnsWaitSeconds`(0–3600, 기본 300)는 DNS에서 그 서버 주소를 뺀 뒤 끄기까지 기다리는 시간이다. 투표 서버는 남은 투표 서버가 한 대 더 잃어도 버틸 때만 끈다. `running`이 아니면 409 `phase`.

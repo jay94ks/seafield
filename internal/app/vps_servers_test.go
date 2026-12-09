@@ -292,6 +292,17 @@ func TestVPSDeleteInstance(t *testing.T) {
 	if o := deleteVPSInstance(ctx, f, sent, now.Add(vpsCreateTimeout+time.Minute), "", nil); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
 		t.Fatalf("after timeout = %+v, deleted %v", o, f.deleted)
 	}
+	// The vendor refused the Create itself: no instance can turn up late,
+	// so the record goes at once; an unknown outcome (TIMEOUT) still waits.
+	refused := sent
+	refused.Failure = "UNAVAILABLE"
+	if o := deleteVPSInstance(ctx, f, refused, now.Add(time.Minute), "", nil); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
+		t.Fatalf("refused create = %+v, deleted %v", o, f.deleted)
+	}
+	refused.Failure = "TIMEOUT"
+	if o := deleteVPSInstance(ctx, f, refused, now.Add(time.Minute), "", nil); o.Action != "" {
+		t.Fatalf("unknown outcome waits = %+v", o)
+	}
 	// Create answered an ID the leader holds in memory, but the user deleted
 	// before instance-created was recorded: that ID is deleted, not left billing.
 	f = &fakeVPSProvider{}
