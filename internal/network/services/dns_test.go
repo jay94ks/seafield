@@ -731,3 +731,64 @@ func TestDNSPublishCannotUseStaleTimeBeforeLastActiveCompletion(t *testing.T) {
 	}
 	encodeDNS(t, d.m)
 }
+
+// An upstream that names no SOA still answered "no": plain NXDOMAIN/NODATA is
+// kept for NegativeTTL (5 s here). SERVFAIL, truncated and extra-authority
+// replies are refused before any cache decision, as before.
+func TestDNSNegativeCacheWithoutSOA(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rcode  int
+		trunc  bool
+		ns     []dns.RR
+		cached bool
+	}{
+		"nxdomain without authority": {dns.RcodeNameError, false, nil, true},
+		"nodata without authority":   {dns.RcodeSuccess, false, nil, true},
+		"nxdomain two authority": {dns.RcodeNameError, false, []dns.RR{
+			&dns.SOA{Hdr: header("example.", dns.TypeSOA, 100), Ns: "ns.example.", Mbox: "a.example.", Minttl: 100},
+			&dns.NS{Hdr: header("example.", dns.TypeNS, 100), Ns: "ns.example."},
+		}, false},
+		"servfail":  {dns.RcodeServerFailure, false, nil, false},
+		"truncated": {dns.RcodeNameError, true, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDNSFixture(t)
+			d = publishDNS(t, d, d.cfg, 190)
+			d, h, raw := startDNS(t, d, "absent.example.", dns.TypeA, 200)
+			out, _ := d.m.Answer(d.f.c, d.f.n, d.f.a, h, raw, d.clock(200))
+			peer := out.Forward.Upstreams()[0]
+			x, _ := out.Forward.Exchange(peer, 1234)
+			q, _ := x.Request()
+			reply := new(dns.Msg)
+			reply.SetReply(q)
+			reply.Rcode, reply.Truncated, reply.Ns = tc.rcode, tc.trunc, tc.ns
+			wire, _ := reply.Pack()
+			var e error
+			d.m, _, e = d.m.CompleteForward(d.f.c, d.f.n, d.f.a, x, peer, wire, d.clock(200))
+			if !tc.cached {
+				// The reply is refused before any cache decision.
+				if e == nil {
+					t.Fatal("reply accepted")
+				}
+				return
+			}
+			if e != nil {
+				t.Fatal(e)
+			}
+			d.m, e = d.m.Release(h, d.clock(200))
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, out = askDNS(t, d, "absent.example.", dns.TypeA, 202)
+			if got := out.Forward == nil; got != tc.cached {
+				t.Fatalf("cached=%v, want %v", got, tc.cached)
+			}
+			if tc.cached {
+				_, out = askDNS(t, d, "absent.example.", dns.TypeA, 206)
+				if out.Forward == nil {
+					t.Fatal("kept past NegativeTTL")
+				}
+			}
+		})
+	}
+}

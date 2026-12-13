@@ -124,3 +124,49 @@ func TestStoreDNSAndACMEChanges(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// The web daemon's own records (notification settings, AI settings and usage,
+// incident policy) are told as one "web-record" kind named by the record: a
+// user's own prefs reach that user only, an app policy reaches its tenant,
+// the rest the administrators. A failed update says nothing.
+func TestStoreChangesWebRecords(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "web.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var got []Change
+	s.OnChange(func(c Change) { got = append(got, c) })
+	if err := s.PutNotifyPrefs("alice", &NotifyPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutAICatalog("p", &AICatalog{Provider: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddAIUsage(AIUsage{Day: "2026-01-01", Role: "r", Provider: "p", Model: "m", Requests: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendAIAudit(&AIAudit{ID: "a", At: time.Now(), Kind: "settings"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateIncidentPolicy(func(*IncidentPolicy) (*IncidentPolicy, error) { return &IncidentPolicy{}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateAppIncidentPolicy("shop", "web", func(*AppIncidentPolicy) (*AppIncidentPolicy, error) { return &AppIncidentPolicy{}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateAppIncidentPolicy("shop", "web", func(*AppIncidentPolicy) (*AppIncidentPolicy, error) { return nil, ErrConflict }); err == nil {
+		t.Fatal("failed update succeeded")
+	}
+	want := []Change{
+		{Kind: "web-record", User: "alice", ID: "notify-prefs"},
+		{Kind: "web-record", ID: "ai-settings"},
+		{Kind: "web-record", ID: "ai-usage"},
+		{Kind: "web-record", ID: "ai-audit"},
+		{Kind: "web-record", ID: "incident-policy"},
+		{Kind: "web-record", Tenant: "shop", ID: "app-incident/web"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
+	}
+}

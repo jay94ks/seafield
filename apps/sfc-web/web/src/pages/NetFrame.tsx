@@ -28,7 +28,7 @@ export function useNetLists() {
   const tenant = useScope()?.kind === 'cluster' ? '' : role.tenant;
   const nq = usePoll((s) => (tenant ? networks(tenant, s) : Promise.resolve(emptyNets())), [tenant], 0, networksLive(tenant));
   const rq = useRoutes(tenant ?? '');
-  const bq = usePoll((s) => (tenant ? bridges(tenant, s) : Promise.resolve({ items: [], revision: 0 })), [tenant]);
+  const bq = usePoll((s) => (tenant ? bridges(tenant, s) : Promise.resolve({ items: [], revision: 0 })), [tenant], 0, networksLive(tenant));
   return { tenant, nq, rq, bq };
 }
 export type BridgesQ = ReturnType<typeof useNetLists>['bq'];
@@ -53,7 +53,7 @@ export function NetFrame({ ids, actions, help, q, nq, rq, bq, children }: { ids:
   if (useScope()?.kind === 'cluster')
     return (
       <>
-        <PageHeader title={tr('정책')} ids={ids} actions={<><Refresh q={q} poll={false} />{actions}</>} />
+        <PageHeader title={tr('정책')} ids={ids} actions={<><Refresh q={q} />{actions}</>} />
         <PolicyTabs />
         {help}
         {children}
@@ -66,7 +66,7 @@ export function NetFrame({ ids, actions, help, q, nq, rq, bq, children }: { ids:
         ids={ids}
         actions={
           <>
-            <Refresh q={q} poll={false} />
+            <Refresh q={q} />
             {tenant && actions}
           </>
         }

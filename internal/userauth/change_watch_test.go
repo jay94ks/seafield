@@ -242,7 +242,9 @@ func TestChangeWatchActualRaftUnix(t *testing.T) {
 	}
 	created := view.RaftIndex
 	tenantB := control.WatchKey{Kind: "tenant", Tenant: "b", Name: "b"}
-	if refs := until(ow, created); len(refs) != 1 || refs[0].WatchKey != tenantB || refs[0].Deleted {
+	// A new tenant also has a members row; the operator manages members of b.
+	membersB := control.WatchKey{Kind: "tenant-members", Tenant: "b", Name: "b"}
+	if refs := until(ow, created); len(refs) != 2 || refs[0].WatchKey != tenantB || refs[1].WatchKey != membersB || refs[0].Deleted || refs[1].Deleted {
 		t.Fatal("operator refs", refs)
 	}
 	if refs := until(aw, created); len(refs) != 0 {
@@ -258,7 +260,7 @@ func TestChangeWatchActualRaftUnix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refs := until(resumed, view.RaftIndex); len(refs) != 1 || refs[0].WatchKey != (control.WatchKey{Kind: "tenant", Tenant: "c", Name: "c"}) {
+	if refs := until(resumed, view.RaftIndex); len(refs) != 2 || refs[0].WatchKey != (control.WatchKey{Kind: "tenant", Tenant: "c", Name: "c"}) || refs[1].WatchKey != (control.WatchKey{Kind: "tenant-members", Tenant: "c", Name: "c"}) {
 		t.Fatal("resumed refs", refs)
 	}
 	// An index this node no longer remembers is answered with a resync.
@@ -382,8 +384,8 @@ func TestChangeWatchAlarmTopicsAndScope(t *testing.T) {
 	bus := eventbus.New()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	one := Service{Events: bus}.watchTopics(ctx, []string{"alarm/disk"})
-	all := Service{Events: bus}.watchTopics(ctx, []string{eventbus.TopicAlarmPrefix})
+	one := Service{Events: bus}.watchTopics(ctx, "", []string{"alarm/disk"})
+	all := Service{Events: bus}.watchTopics(ctx, "", []string{eventbus.TopicAlarmPrefix})
 	bus.Publish(eventbus.Event{Topic: "alarm/cpu", Node: "a", Note: "hot", Scope: eventbus.Scope{Web: true}})
 	bus.Publish(eventbus.Event{Topic: "alarm/disk", Node: "a", Note: "full", Scope: eventbus.Scope{Web: true}})
 	var got []ChangeEvent
@@ -414,4 +416,49 @@ func TestChangeWatchAlarmTopicsAndScope(t *testing.T) {
 	if changeEventAllowed(access.Catalog{}, s, [32]byte{}, access.Issuer{}, 0, e, eventbus.Scope{Web: true, User: "v"}) {
 		t.Fatal("another user's alarm shown")
 	}
+}
+
+// A login notice reaches only watches of the account it names, asks the
+// node to read that account's notices while open, and shows to no one else
+// whatever their rights.
+func TestChangeWatchLoginNoticeIsOwn(t *testing.T) {
+	bus := eventbus.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var wanted []string
+	released := 0
+	service := Service{Events: bus, WantLogins: func(user string) func() {
+		wanted = append(wanted, user)
+		return func() { released++ }
+	}}
+	mine := service.watchTopics(ctx, "alice", []string{eventbus.TopicLogin})
+	other := service.watchTopics(ctx, "bob", []string{eventbus.TopicLogin})
+	none := service.watchTopics(ctx, "alice", []string{eventbus.TopicEngine})
+	if len(wanted) != 2 || wanted[0] != "alice" || wanted[1] != "bob" {
+		t.Fatal("login notices wanted for", wanted)
+	}
+	bus.Publish(eventbus.Event{Topic: eventbus.TopicLogin, Kind: eventbus.KindLoginRecord, Node: "n1", Changed: true, Scope: eventbus.Scope{User: "alice"}})
+	select {
+	case b := <-mine:
+		if len(b.events) != 1 || b.events[0].Kind != eventbus.KindLoginRecord || b.events[0].Node != "n1" {
+			t.Fatal("own login notice", b.events)
+		}
+		session := access.Session{User: "alice"}
+		if !changeEventAllowed(access.Catalog{}, session, [32]byte{}, access.Issuer{}, 0, b.events[0], b.scopes[0]) {
+			t.Fatal("own login notice withheld")
+		}
+		if changeEventAllowed(access.Catalog{}, access.Session{User: "bob"}, [32]byte{}, access.Issuer{}, 0, b.events[0], b.scopes[0]) {
+			t.Fatal("another account's login notice shown")
+		}
+	case <-ctx.Done():
+		t.Fatal("no login notice")
+	}
+	select {
+	case b := <-other:
+		t.Fatal("another account's watch heard", b.events)
+	case b := <-none:
+		t.Fatal("a watch of other topics heard", b.events)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
 }

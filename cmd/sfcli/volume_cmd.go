@@ -368,6 +368,7 @@ func (g *globals) volumeChange(c *cli.Context, s *session, f *changeFlags, summa
 	}
 	last := ""
 	for {
+		s.fresh(c.Ctx) // the wait can outlive the 5-minute CLI session
 		ctx, cancel := g.Deadline(c)
 		p, err := volumeProgress(ctx, s, action, raw)
 		cancel()

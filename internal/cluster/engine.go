@@ -18,6 +18,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -131,7 +132,18 @@ func Open(o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.db, err = storage.Open(filepath.Join(o.Root, "control", "fsm.db"))
+	fsmPath := filepath.Join(o.Root, "control", "fsm.db")
+	// bbolt never shrinks; a snapshot restore leaves the file mostly free pages.
+	// The state root is locked and the file is closed here, so compact it first.
+	switch r, cerr := storage.CompactIfNeeded(fsmPath); {
+	case cerr != nil:
+		log.Printf("WARN fsm.db compaction failed, starting with the original file: %v sub=engine", cerr)
+	case r.Skipped != "" && r.Skipped != "not needed" && r.Skipped != "no database":
+		log.Printf("WARN fsm.db compaction skipped: %s (file %d bytes, %d free) sub=engine", r.Skipped, r.Before, r.Free)
+	case r.Skipped == "":
+		log.Printf("INFO fsm.db compacted: %d -> %d bytes, %d keys, took %s sub=engine", r.Before, r.After, r.Keys, r.Took.Round(time.Millisecond))
+	}
+	e.db, err = storage.Open(fsmPath)
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +362,19 @@ func Open(o Options) (*Engine, error) {
 }
 func (e *Engine) Leader() (raft.ServerAddress, raft.ServerID) { return e.raft.LeaderWithID() }
 func (e *Engine) IsLeader() bool                              { return e.raft.State() == raft.Leader }
+
+// VoterIDs are the node IDs of the voters in the latest Raft configuration
+// (this node included when it is one), sorted.
+func (e *Engine) VoterIDs() []string {
+	var out []string
+	for _, s := range e.raft.GetConfiguration().Configuration().Servers {
+		if s.Suffrage == raft.Voter {
+			out = append(out, string(s.ID))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 // LeaderPeer resolves only the currently known leader's approved ID/address.
 // It does not establish quorum or authorize any forwarded user operation.

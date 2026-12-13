@@ -77,8 +77,13 @@ func TestMain(m *testing.M) {
 		}
 		set[key] = struct{}{}
 	})
+	checkShared := state.GuardSharedObjectsForTest()
 	code := m.Run()
 	stop()
+	if err := checkShared(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
 	if code == 0 && !checkStepBooks() {
 		code = 1
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -16,7 +17,7 @@ func (r *Runtime) projectManagedDNS(ctx context.Context, v cluster.View) (bool, 
 	if r.network == nil {
 		return false, nil
 	}
-	updates, err := r.controlPolicy.ManagedDNSUpdates(v.State, r.Identity.Public)
+	updates, err := r.controlPolicy.ManagedDNSUpdates(v.State, r.Identity.Public, r.Engine().ClusterFeatures().Has(buildinfo.NetworkLeaveDNSV1))
 	if err != nil || len(updates) == 0 {
 		return false, err
 	}

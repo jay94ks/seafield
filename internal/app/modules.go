@@ -173,6 +173,9 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = r.workload.AttachRootPolicy(r.rootPolicy.RootAllowed); err != nil {
 			return err
 		}
+		if err = r.workload.AttachSoftMemory(r.softMemoryLimits); err != nil {
+			return err
+		}
 		if r.remoteMounts != nil {
 			if err = r.workload.AttachRemoteVolumes(r.remoteMounts); err != nil {
 				return err
@@ -208,6 +211,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 			return err
 		}
 		r.ingress.SetNodeEnroll(r.serveNodeEnroll)
+		r.ingress.SetNodeBind(c.BindAddress())
 		var addresses []netip.Addr
 		for _, peer := range peers {
 			host, _, e := net.SplitHostPort(peer.Endpoint)
@@ -221,7 +225,9 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 			return err
 		}
 		r.ingress.SetCertificateSource(r.ingressCertificates)
+		r.ingress.SetLocalCertificateSource(r.ingressLocalCertificates)
 		r.ingress.SetBackendCertificateSource(r.ingressBackendCertificates)
+		r.ingress.SetLocalBackendCertificateSource(r.ingressLocalBackendCertificates)
 		r.ingress.SetEventSink(r.ingressEvent)
 	}
 	if !r.historicalOwner {
@@ -238,6 +244,10 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 				return r.storeReport(s.Peer().Key, b)
 			case sfcp.KindAppRenewal:
 				return r.receiveAppRenewal(ctx, s, b)
+			case sfcp.KindBackendReport:
+				return r.receiveBackendReport(s, b)
+			case sfcp.KindHoldSync:
+				return r.receiveHoldSync(ctx, s, b)
 			}
 			return sfcp.ErrFrame
 		}); err != nil {
@@ -393,6 +403,11 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 		{name: "dns-upstream-log", books: []string{control.DNSUpstreamsKey}, drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error { return r.reconcileUpstreamDNSLog(v) })},
 		{name: "root-containers", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileRootContainers)},
 		{name: "node-storage", drift: moduleDrift, gated: true, run: plain(r.reconcileNodeStorage)},
+		// The grant table is its own step, before the managed pass and apart from
+		// it: no other step's error can keep it from being refreshed, and a
+		// table that stops refreshing denies every placed gateway after 30s
+		// (ingress_grant.go). Not gated: it reads committed state only.
+		{name: "ingress-grants", drift: managedEvery, run: plain(r.reconcileBackendGrants)},
 		{name: "managed", on: append(engine, peers...), gated: true, run: func(ctx context.Context) (wait.Result, error) {
 			next := wait.Result{Next: time.Now().Add(managedEvery)}
 			v, err := view(ctx)

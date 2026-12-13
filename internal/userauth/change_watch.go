@@ -161,7 +161,7 @@ func (f *ChangeFeed) since(from uint64) (refs []control.WatchRef, index uint64, 
 // view seen.
 func (f *ChangeFeed) Run(ctx context.Context) {
 	records := map[string]control.WatchRecords{}
-	roots := map[string]uint64{}
+	roots := map[string]any{}
 	first := true
 	for {
 		changed := f.Engine.Changes()
@@ -171,7 +171,7 @@ func (f *ChangeFeed) Run(ctx context.Context) {
 			if perr == nil {
 				var refs []control.WatchRef
 				for _, book := range control.WatchBooks {
-					root := control.WatchBookRevision(view.State, book)
+					root := control.WatchBookToken(view.State, book)
 					if !first && root == roots[book] {
 						continue
 					}
@@ -200,7 +200,7 @@ func (f *ChangeFeed) Run(ctx context.Context) {
 // same gate as the query that reads that record.
 func changeWatchAllowed(c access.Catalog, session access.Session, cluster [32]byte, issuer access.Issuer, now int64, ref control.WatchRef) bool {
 	switch ref.Kind {
-	case "app", "volume", "network", "ingress", "dns", "ingress-point", "ingress-slot", "dns-records":
+	case "app", "volume", "network", "route", "tenant-limit", "ingress", "dns", "ingress-point", "ingress-slot", "dns-records":
 		if ref.Tenant == "" {
 			return c.AuthorizeSession(session, cluster, issuer, now, "", access.ManageCluster, "") == nil
 		}
@@ -211,7 +211,31 @@ func changeWatchAllowed(c access.Catalog, session access.Session, cluster [32]by
 		// The registry list also shows registries to their tenant's
 		// ManageRegistry holders.
 		return ref.Tenant != "" && (c.AuthorizeSession(session, cluster, issuer, now, ref.Tenant, access.Read, "") == nil || c.AuthorizeSession(session, cluster, issuer, now, ref.Tenant, access.ManageRegistry, "") == nil)
-	case "node", "certificate", "domain", "acme-responder", "vps", "provider-account":
+	case "tenant-members":
+		// The members page needs ManageMembers on the tenant.
+		return ref.Tenant != "" && c.AuthorizeSession(session, cluster, issuer, now, ref.Tenant, access.ManageMembers, "") == nil
+	case "own-account":
+		// Credentials and session revocations of one's own account only.
+		return ref.Name != "" && ref.Name == session.User
+	case "user":
+		return c.AuthorizeSession(session, cluster, issuer, now, "", access.ManageCluster, "") == nil
+	case "build-cache", "build", "build-context", "build-policy", "build-upload":
+		// The cache page shows a tenant's cleanings to its readers and to
+		// ManageRegistry holders.
+		return ref.Tenant != "" && (c.AuthorizeSession(session, cluster, issuer, now, ref.Tenant, access.Read, "") == nil || c.AuthorizeSession(session, cluster, issuer, now, ref.Tenant, access.ManageRegistry, "") == nil)
+	case "book":
+		// Only that a policy book's revision moved, never what it holds: any
+		// login that may read some tenant, or the cluster, learns it.
+		if c.AuthorizeSession(session, cluster, issuer, now, "", access.ManageCluster, "") == nil {
+			return true
+		}
+		for _, t := range c.Tenants() {
+			if c.AuthorizeSession(session, cluster, issuer, now, t.ID, access.Read, "") == nil {
+				return true
+			}
+		}
+		return false
+	case "node", "certificate", "domain", "acme-responder", "vps", "provider-account", "raft-compact":
 		return c.AuthorizeSession(session, cluster, issuer, now, "", access.ManageCluster, "") == nil
 	case "host-grant":
 		// A route host decision: system administrators, and the tenant's
@@ -228,6 +252,10 @@ func changeWatchAllowed(c access.Catalog, session access.Session, cluster [32]by
 // An alarm also needs its sender to have chosen watchers (Scope.Web), and
 // one addressed to a user reaches only that user.
 func changeEventAllowed(c access.Catalog, session access.Session, cluster [32]byte, issuer access.Issuer, now int64, e ChangeEvent, scope eventbus.Scope) bool {
+	if e.Topic == eventbus.TopicLogin {
+		// A login notice is the account's own: nobody else, whatever their rights.
+		return scope.User != "" && scope.User == session.User
+	}
 	if eventbus.IsAlarm(e.Topic) && (!scope.Web || scope.User != "" && scope.User != session.User) {
 		return false
 	}
@@ -241,12 +269,12 @@ func changeEventAllowed(c access.Catalog, session access.Session, cluster [32]by
 // hands their batches to the watch loop. While the loop is busy the
 // subscription keeps collecting, and a batch it can no longer hold arrives
 // as a loss. Unknown topics are ignored.
-func (s Service) watchTopics(ctx context.Context, topics []string) <-chan topicBatch {
+func (s Service) watchTopics(ctx context.Context, user string, topics []string) <-chan topicBatch {
 	want := map[string]bool{}
 	allAlarms := false
 	for _, t := range topics {
 		switch {
-		case t == eventbus.TopicReport, t == eventbus.TopicEngine, eventbus.IsAlarm(t):
+		case t == eventbus.TopicReport, t == eventbus.TopicEngine, t == eventbus.TopicLogin, eventbus.IsAlarm(t):
 			want[t] = true
 		case t == eventbus.TopicAlarmPrefix:
 			allAlarms = true
@@ -260,7 +288,16 @@ func (s Service) watchTopics(ctx context.Context, topics []string) <-chan topicB
 	if want[eventbus.TopicReport] && s.WantObservations != nil {
 		release = s.WantObservations()
 	}
+	if want[eventbus.TopicLogin] && s.WantLogins != nil {
+		stop := s.WantLogins(user)
+		prev := release
+		release = func() { stop(); prev() }
+	}
 	sub := s.Events.Subscribe(changeWatchMaxRefs, func(e eventbus.Event) bool {
+		// Login notices carry only the account they are about: this watch's.
+		if e.Topic == eventbus.TopicLogin && e.Scope.User != user {
+			return false
+		}
 		return want[e.Topic] || allAlarms && eventbus.IsAlarm(e.Topic)
 	})
 	go func() {
@@ -394,7 +431,7 @@ func (s Service) handleChangeWatch(base context.Context, conn *sfcp.Session, str
 	}
 	from := q.From
 	resync := false
-	events := s.watchTopics(ctx, q.Topics)
+	events := s.watchTopics(ctx, session.User, q.Topics)
 	for {
 		wake := s.Changes.notify()
 		refs, index, known := s.Changes.since(from)

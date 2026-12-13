@@ -28,6 +28,17 @@ func CurrentIngressNative(claim Claim, source ObjectRef, value string) (string, 
 // listener and backend dependency recipe. It is not a generic hot mutation
 // grant and never creates or selects a replacement native identity.
 func IngressRuntimeUpdate(claim Claim, step Step) bool {
+	return ingressRuntimeUpdate(claim, step, false)
+}
+
+// IngressRuntimeUpdateWith is IngressRuntimeUpdate where shared (the
+// ingress-shared-runtime feature) also accepts a change of only the shared
+// gateway listeners: the runtime spec never reads Listeners.
+func IngressRuntimeUpdateWith(claim Claim, step Step, shared bool) bool {
+	return ingressRuntimeUpdate(claim, step, shared)
+}
+
+func ingressRuntimeUpdate(claim Claim, step Step, shared bool) bool {
 	if claim.Removed || claim.Retained || claim.Native == "" || claim.Result.Code != state.Applied || claim.Step.Kind != "ingress" || step.Kind != "ingress" || claim.Step.Key != step.Key || claim.Step.Node != step.Node || claim.Step.Owner != step.Owner || !bytes.Equal(goal(claim.Step.Dependencies), goal(step.Dependencies)) || !slices.Equal(claim.Step.Identity, step.Identity) || !bytes.Equal(goal(claim.Step.Activation), goal(step.Activation)) {
 		return false
 	}
@@ -38,6 +49,10 @@ func IngressRuntimeUpdate(claim Claim, step Step) bool {
 	}
 	listenerSame := bytes.Equal(goal(before.Listeners), goal(after.Listeners))
 	handoff := len(before.Listeners) == 1 && len(after.Listeners) == 1 && before.Listeners[0].Shared == "" && after.Listeners[0].Shared != ""
+	if shared && !listenerSame && allSharedListeners(before.Listeners) && allSharedListeners(after.Listeners) {
+		after.Listeners = before.Listeners
+		listenerSame = true
+	}
 	if !listenerSame && !handoff || before.Node != after.Node || before.Runtime != after.Runtime || len(before.Routes) != len(after.Routes) {
 		return false
 	}
@@ -57,11 +72,22 @@ func IngressRuntimeUpdate(claim Claim, step Step) bool {
 	return bytes.Equal(goal(normalize(before)), goal(normalize(after)))
 }
 
+func allSharedListeners(l []ListenerDeclaration) bool {
+	for _, x := range l {
+		if x.Shared == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // RetainedIngressNative proves a same-generation runtime update against the
 // original claim and the current accepted stage. Missing or conflicting
 // evidence is an error; callers must never fall back to an arbitrary saved ID.
 func RetainedIngressNative(claim Claim, step Step, command state.Command, result state.Result) (string, bool) {
-	if !IngressRuntimeUpdate(claim, step) || command.Key != step.Key || result.Code != state.Applied || result.Generation != claim.Result.Generation || result.Revision <= claim.Result.Revision || command.Expected != claim.Result.Revision {
+	// A committed same-generation update was planned with the verdict of its
+	// begin entry; this only proves the evidence, so it accepts shared listeners.
+	if !ingressRuntimeUpdate(claim, step, true) || command.Key != step.Key || result.Code != state.Applied || result.Generation != claim.Result.Generation || result.Revision <= claim.Result.Revision || command.Expected != claim.Result.Revision {
 		return "", false
 	}
 	var original, current GoalCommand
@@ -70,4 +96,59 @@ func RetainedIngressNative(claim Claim, step Step, command state.Command, result
 		return "", false
 	}
 	return claim.Native, true
+}
+
+// IngressOnSharedListeners reports whether an ingress step listens only on
+// the node gateway's shared listeners (none of its own), so the domain's
+// owner or approval is its permit (ingress-domain-permit).
+func IngressOnSharedListeners(step Step) bool {
+	var i IngressDeclaration
+	return step.Kind == "ingress" && json.Unmarshal(step.Goal, &i) == nil && allSharedListeners(i.Listeners)
+}
+
+// GatewayOnlyStep reports whether step is, with ingress-domain-permit, one
+// the app has on a node only for ingress on shared gateway listeners: that
+// ingress step, or a network step (bridge, tunnel, dns) of a node whose other
+// steps are all such steps. A Task, Volume or any other step on the node
+// keeps the node's AllowedNodes check.
+func GatewayOnlyStep(b Blueprint, step Step) bool {
+	switch step.Kind {
+	case "ingress", "bridge", "tunnel", "dns":
+	default:
+		return false
+	}
+	shared := false
+	for _, other := range b.Steps() {
+		if other.Node != step.Node {
+			continue
+		}
+		switch other.Kind {
+		case "ingress":
+			if !IngressOnSharedListeners(other) {
+				return false
+			}
+			shared = true
+		case "bridge", "tunnel", "dns":
+		default:
+			return false
+		}
+	}
+	return shared
+}
+
+// DomainPermit reports whether the plan was made with ingress-domain-permit.
+func (b Blueprint) DomainPermit() bool { return b.d.DomainPermit }
+
+// MemoryBudget reports whether the plan was made with the workload memory budget.
+func (b Blueprint) MemoryBudget() bool { return b.d.MemoryBudget }
+
+// StepNode is the node a step's AllowedNodes grant is checked on: none for
+// a step of a node the app uses only for shared-listener ingress when the
+// plan was made with ingress-domain-permit (the domain's owner or approval
+// is the permit), else the step's node.
+func (b Blueprint) StepNode(s Step) string {
+	if b.d.DomainPermit && GatewayOnlyStep(b, s) {
+		return ""
+	}
+	return s.Node
 }

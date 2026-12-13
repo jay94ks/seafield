@@ -42,7 +42,7 @@ export function EngineTab({ node }: { node: NodeView }) {
                 {node.build && !node.build.enabled && node.build.reason === 'WORKLOAD_OFF' && (
                   <>
                     {' '}
-                    · <Link to={`/servers/${encodeURIComponent(node.id)}`}>{tr('노드 상세 › 개요')}</Link>
+                    · <Link to={`/c/nodes/${encodeURIComponent(node.id)}`}>{tr('노드 상세 › 개요')}</Link>
                   </>
                 )}
               </span>,

@@ -37,3 +37,28 @@ func TestReadOnlyProjectionReusesSameTreeOnly(t *testing.T) {
 		t.Fatal("changed tree reused the old projection", err)
 	}
 }
+
+// BorrowedProjection is the shared projection by value: same content as an
+// owned one, and repeated reads of one state build it once.
+func TestBorrowedProjectionBuildsOncePerState(t *testing.T) {
+	f, _, _ := permitDecodeFixture(t)
+	projectionReads.Store(nil)
+	first, err := f.p.BorrowedProjection(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := ProjectionBuilds()
+	for i := 0; i < 20; i++ {
+		again, err := f.p.BorrowedProjection(f.s)
+		if err != nil || !reflect.DeepEqual(again, first) {
+			t.Fatal("borrowed projection differs", err)
+		}
+	}
+	if n := ProjectionBuilds() - before; n != 0 {
+		t.Fatalf("%d projections built for 20 reads of one state", n)
+	}
+	owned, err := f.p.ProjectResources(f.s)
+	if err != nil || !reflect.DeepEqual(owned, first) {
+		t.Fatal("borrowed projection differs from an owned one", err)
+	}
+}

@@ -16,7 +16,7 @@ import { usePoll } from '../lib/usePoll';
 import { fmtTime } from '../lib/format';
 import { eulReul } from '../lib/josa';
 import { drainStateText } from '../lib/drain';
-import { drainLive } from '../lib/liveTopics';
+import { drainLive, serverLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { nodeName, typedNode } from '../lib/nodeNames';
 
@@ -129,7 +129,7 @@ const Confirm = ({ node, typed, set, disabled }: { node: string; typed: string; 
  * 계획이 돌려준 operation을 다시 읽을 때와 보낼 때 그대로 쓰고, 진행은 drain-status로 읽는다. */
 export function DrainDialog({ node, onClose }: { node: NodeView; onClose: () => void }) {
   const [operation, setOperation] = useState<string>();
-  const q = usePoll((s) => nodeDrainPlan(node.id, s, operation), [node.id, operation]);
+  const q = usePoll((s) => nodeDrainPlan(node.id, s, operation), [node.id, operation], 0, drainLive);
   const { m, changed, done } = usePlanOp();
   const [leave, setLeave] = useState(false);
   const [sent, setSent] = useState<string>();
@@ -196,7 +196,7 @@ export function DrainDialog({ node, onClose }: { node: NodeView; onClose: () => 
 
 /** 투표 노드에서 내리기 (demote-node) */
 export function DemoteDialog({ node, onClose }: { node: NodeView; onClose: () => void }) {
-  const q = usePoll((s) => nodeVoterPlan(node.id, s), [node.id]);
+  const q = usePoll((s) => nodeVoterPlan(node.id, s), [node.id], 0, serverLive(node.id));
   const { m, done } = usePlanOp();
   const [typed, setTyped] = useState('');
   const p = q.data;
@@ -246,7 +246,7 @@ export function RotateIdentityDialog({ node, onClose }: { node: NodeView; onClos
 /** 강제 제거 (force-remove-node): 응답 없는 노드를 closure 없이 뺀다. sfcd가 계획을 읽을 때 그 노드에 probe를 보낸다 */
 export function ForceRemoveDialog({ node, onClose, onRemoved }: { node: NodeView; onClose: () => void; onRemoved: () => void }) {
   const [operation, setOperation] = useState<string>();
-  const q = usePoll((s) => nodeForceRemovePlan(node.id, s, operation), [node.id, operation]);
+  const q = usePoll((s) => nodeForceRemovePlan(node.id, s, operation), [node.id, operation], 0, drainLive);
   const { m, changed, done } = usePlanOp();
   const [typed, setTyped] = useState('');
   const [sent, setSent] = useState<string>();

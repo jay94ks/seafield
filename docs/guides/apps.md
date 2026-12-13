@@ -761,7 +761,8 @@ sfcli standalone remove debug
 | `MANAGED_NETWORK_REFERENCE_REQUIRED` | 위쪽 `networks` 항목에 `external: true`와 `name` |
 | `INGRESS_NETWORK_REQUIRED` | 망이 둘 이상인 서비스의 인그레스 줄에 `network` |
 | `INGRESS_DOMAIN_UNKNOWN` | 시스템 관리자에게 도메인 등록을 요청한다 |
-| `INGRESS_GATEWAY_REQUIRED` | 그 노드의 게이트웨이(external·local)를 켜고 클러스터에 둔다(`sfcli ingress gateways set`, [운영 설명서 4.1](operations.md#41-가입)) |
+| `INGRESS_GATEWAY_REQUIRED` | 게이트웨이가 켜진 노드에 배치(placement)를 두거나, 그 노드의 게이트웨이(external·local)를 켜고 클러스터에 둔다(`sfcli ingress gateways set`, [운영 설명서 4.1](operations.md#41-가입)) |
+| `NODE_ADMISSION_REQUIRED` | 두 검사 중 하나다. 그 노드가 지금 일을 받는지(드레인 중이거나, 지운 이름이면 같은 이름 노드가 다시 가입한 뒤 배포) 보고, 아니면 그 노드를 테넌트의 허용 노드에 넣는다 |
 | `REPLICA_SINGLE_WRITER_FORBIDDEN` | 복제본 서비스의 볼륨을 `read_only: true`로, 또는 복제본을 하나로 |
 | `REPLICA_SHARED_STATIC_ADDRESS` | 복제본 서비스의 `ipv4_address`를 뺀다 |
 | `VOLUME_X_SFC_REQUIRED` | 새 볼륨의 `x-sfc`에 `uid`·`gid`·`mode` |

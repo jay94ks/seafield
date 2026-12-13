@@ -318,7 +318,7 @@ func (r *Runtime) acquireAppNetworkReference(ctx context.Context, v cluster.View
 		return "", deployment.ErrInputs
 	}
 	consumer := networkReferenceConsumer(stage.Command.Value)
-	if native, held, err := r.inspectAppNetworkReference(ctx, ref, consumer, v.State.Objects("")); err != nil || held {
+	if native, held, err := r.inspectAppNetworkReference(ctx, ref, consumer, v.State.SharedObjects()); err != nil || held {
 		return native, err
 	}
 	if existingOnly || stage.Observation != nil && (stage.Observation.Applied || stage.Observation.Native != "") {

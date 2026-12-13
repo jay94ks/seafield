@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"io"
 	"slices"
@@ -118,6 +119,13 @@ type Apps struct {
 	bindings deployment.Bindings
 	sources  []AppBindingSource
 	network  *appNetworkState
+	// diskRows are the rows of the committed book this Apps was decoded from,
+	// by app key. They are read-only; appsCheckpointBody reuses a row whose
+	// app did not change (apps_row_reuse.go).
+	diskRows map[string]appRow
+	// diskRaw are the stored bytes of those rows (nil when the book was
+	// decoded without row memo).
+	diskRaw map[string]json.RawMessage
 }
 
 func appKey(tenant, app string) string     { return tenant + "/" + app }
@@ -169,7 +177,7 @@ func (a Apps) owned() (Apps, error) {
 			uploads[i].Parts[j] = bytes.Clone(part)
 		}
 	}
-	out := Apps{Revision: a.Revision, uploads: uploads, entries: copied.Entries, sources: copied.Sources, bindings: a.bindings}
+	out := Apps{Revision: a.Revision, uploads: uploads, entries: copied.Entries, sources: copied.Sources, bindings: a.bindings, diskRows: a.diskRows, diskRaw: a.diskRaw}
 	if a.network != nil {
 		out.network, err = a.network.owned()
 		if err != nil {
@@ -192,6 +200,8 @@ func (p Policy) decodeApps(s state.State, raw []byte, revision uint64) (Apps, er
 
 func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMemo bool) (Apps, error) {
 	a := p.emptyApps()
+	a.diskRows = map[string]appRow{}
+	a.diskRaw = map[string]json.RawMessage{}
 	var disk appCheckpoint
 	var rows []json.RawMessage
 	var bookOK bool
@@ -243,6 +253,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 					return a, invariantFailure("row-delivery-input app=" + key)
 				}
 				a.entries[key] = hit
+				a.diskRows[key], a.diskRaw[key] = disk.Apps[i], rowRaw(rows, i)
 				continue
 			}
 		}
@@ -301,6 +312,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 			return a, invariantFailure("row-delivery-input app=" + key)
 		}
 		a.entries[key] = entry
+		a.diskRows[key], a.diskRaw[key] = disk.Apps[i], rowRaw(rows, i)
 		if rowMemo {
 			appRowsChecked.put(memoKey, entry)
 		}
@@ -381,6 +393,7 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
+	var raws []json.RawMessage // stored bytes of each row, nil when not known
 	for _, key := range keys {
 		app := key
 		e, versionErr := captureAppVersion(a.entries[key])
@@ -394,26 +407,23 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 			return appCheckpoint{}, nil, "LOCAL_SERVICES app=" + app
 		}
 		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
-		var err error
-		if e.Delivery != nil {
-			d, followErr := e.Delivery.FollowInventory(e.Delivery.Revision(), e.Inventory)
-			if followErr != nil {
-				return appCheckpoint{}, nil, "DELIVERY_FOLLOW app=" + app
+		if reused, ok := previous.reusableRow(key, a.entries[key]); ok {
+			if appRowReuseVerify {
+				fresh, why := p.freshAppRow(app, e, row, previous, at)
+				if why != "" || !sameAppRow(fresh, reused) {
+					panic("control: reused apps row differs from a full encode: app=" + app + " " + why)
+				}
 			}
-			e.Delivery = &d
-			e, err = captureCDHistory(e, previous.entries[key], at)
-			if err != nil || !validCDHistory(e) {
-				return appCheckpoint{}, nil, "CD_HISTORY app=" + app
-			}
-			row.CDHistory, row.CDHistoryNext = e.CDHistory, e.CDHistoryNext
-			row.Delivery, err = d.Encode()
-		} else {
-			row.Inventory, err = e.Inventory.Encode()
+			disk.Apps = append(disk.Apps, reused)
+			raws = append(raws, previous.diskRaw[key])
+			continue
 		}
-		if err != nil {
-			return appCheckpoint{}, nil, "ENCODE app=" + app
+		row, why := p.freshAppRow(app, e, row, previous, at)
+		if why != "" {
+			return appCheckpoint{}, nil, why
 		}
 		disk.Apps = append(disk.Apps, row)
+		raws = append(raws, nil)
 	}
 	raw, err := json.Marshal(disk)
 	if err != nil {
@@ -422,6 +432,7 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 	if len(raw) > maxAppCheckpoint {
 		return appCheckpoint{}, nil, fmt.Sprintf("BOOK_TOO_LARGE(%d>%d)", len(raw), maxAppCheckpoint)
 	}
+	primeWrittenBook(disk, raws, raw)
 	return disk, raw, ""
 }
 
@@ -648,6 +659,9 @@ func (p Policy) appPlanningFromApps(s state.State, actor, tenant string, apps Ap
 	// Advertise connected declaration/adapter inputs. Native readiness is
 	// established by the original execution and current owner observations.
 	ctx.Features = map[string]bool{"core": true, "inputs": true, "volumes": true, "fixed-volumes": true, "network-reference": true, "network-dns": true, "managed-dns": true, "lifecycle": true, "git-cd": true, "secret-socket": true, deployment.FeatureTaskSurge: planTaskSurge}
+	// Executions begun after the observation-facts activation take fact-only
+	// observations (app_facts.go).
+	ctx.Features[deployment.FeatureObservationFacts] = AppFactsActive(s)
 	return ctx, nil
 }
 
@@ -819,8 +833,25 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if _, cd := plan.DeliveryPolicy(); change.Action == "begin-app" && !cd {
 			ctx.Features[deployment.FeatureTagReplan] = true
 		}
+		// The verdict of a shared-listener-only ingress change is the
+		// entry's (AppIngressSharedRuntimeV1), the same one the diff gave.
+		sharedIngress := cmd.Uses(buildinfo.From(buildinfo.AppIngressSharedRuntimeV1))
+		ctx.Features[deployment.FeatureIngressSharedRuntime] = sharedIngress
+		domainPermit := cmd.Uses(buildinfo.From(buildinfo.AppIngressDomainPermitV1))
+		if plan.DomainPermit() && !domainPermit {
+			return nil, state.Invalid // the plan uses a verdict the entry does not name
+		}
+		ctx.Features[deployment.FeatureIngressDomainPermit] = domainPermit
+		memoryBudget := cmd.Uses(buildinfo.From(buildinfo.AppWorkloadMemoryBudgetV1))
+		if plan.MemoryBudget() && !memoryBudget {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureMemoryBudget] = memoryBudget
 		for _, step := range plan.Steps() {
-			if c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, step.Action(), step.Node) != nil {
+			// plan.StepNode: the plan's own DomainPermit says whether a
+			// gateway-only node needs no grant (checked against the entry's
+			// feature when the plan is validated below).
+			if c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, step.Action(), plan.StepNode(step)) != nil {
 				return nil, state.Forbidden
 			}
 		}
@@ -930,6 +961,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			a, entry = clearDeliveryInput(a, entry)
 			entry.Delivery, entry.CDDecision = nil, nil
 		}
+		entry.Inventory = entry.Inventory.WithIngressSharedRuntime(sharedIngress)
 		begin := entry.Inventory.Begin
 		if change.Action == "begin-app" {
 			begin = entry.Inventory.BeginDeploy
@@ -981,6 +1013,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			if contextErr != nil {
 				return appRefusal("the tenant's planning context does not read", contextErr)
 			}
+			carryDomainPermit(&ctx, entry)
 			ctx.Project, ctx.Deployment, ctx.Actor = v.App, entry.Inventory.Scope().Deployment, entry.Delivery.Principal()
 			d, downErr := entry.Delivery.BeginTransition(entry.Delivery.Revision(), c, ctx, op.Session.User, v.Operation, cmd.Actor, cmd.Epoch, deployment.DeliveryDown)
 			if downErr != nil {
@@ -1033,6 +1066,12 @@ type AppView struct {
 	BeginTarget                   *[32]byte                `json:",omitempty"`
 	CD                            *AppCDView               `json:",omitempty"`
 	ImageSourceNoLongerTrusted    bool                     `json:",omitempty"`
+	// Facts: the active execution takes fact-only observations
+	// (deployment.Execution.Facts).
+	Facts bool `json:",omitempty"`
+	// OpenOldForm: the run is still open and began before the activation,
+	// so it keeps the old observation rules until it is brought down.
+	OpenOldForm bool `json:",omitempty"`
 }
 type AppRetirementStatus struct {
 	ID, Status string

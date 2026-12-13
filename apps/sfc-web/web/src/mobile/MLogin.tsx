@@ -14,6 +14,7 @@ import { MutationError, OpPanel } from '../components/OpPanel';
 import { LoginForm } from '../pages/Login';
 import { useKeyRegistration } from '../pages/Account';
 import { usePoll } from '../lib/usePoll';
+import { ownAccountLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { LangPicker } from '../components/LangPicker';
 
@@ -70,7 +71,7 @@ export function MKeySetupPage() {
   const navigate = useNavigate();
   const loc = useLocation();
   const from = (loc.state as { from?: string } | null)?.from ?? '/';
-  const creds = usePoll((s) => myCredentials(s), []);
+  const creds = usePoll((s) => myCredentials(s), [], 0, ownAccountLive(session.user.id));
   const [label, setLabel] = useState(deviceLabel);
   const [p1, setP1] = useState('');
   const [p2, setP2] = useState('');

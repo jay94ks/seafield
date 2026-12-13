@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"reflect"
 	"strings"
@@ -249,10 +250,13 @@ func call[P, R any](ctx context.Context, c Client, target sfcp.Peer, session acc
 func callRoute[P, R any](ctx context.Context, c Client, target sfcp.Peer, session access.Session, m api.Method[P, R], p P) (R, api.Route, error) {
 	var zero R
 	if c.Verify(session) != nil {
-		return zero, api.Route{}, sfcp.ErrAdmission
+		if c.expired(session) {
+			return zero, api.Route{}, fmt.Errorf("%w (the login session expired)", sfcp.ErrAdmission)
+		}
+		return zero, api.Route{}, fmt.Errorf("%w (the login session is not valid for this cluster)", sfcp.ErrAdmission)
 	}
 	if v, ok := any(p).(validator); ok && !v.Valid() {
-		return zero, api.Route{}, sfcp.ErrAdmission
+		return zero, api.Route{}, fmt.Errorf("%w (%s: the request fields are not valid)", sfcp.ErrAdmission, m.Name)
 	}
 	params, err := json.Marshal(p)
 	if err != nil {

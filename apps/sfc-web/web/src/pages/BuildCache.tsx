@@ -4,7 +4,7 @@
 // 계약: docs/reference/web-api.md '이미지 빌드' 캐시 절. 캐시는 노드·컨텍스트마다 따로(범위 하나 = cache hex).
 // 크기는 빌드 도구가 알려 준 '보고된 크기'이고 정리 목표는 강제 상한이 아니다. 무엇을 지울지는 sfcd가 정하고(쓰는 항목은 남김),
 // 수락은 끝이 아니라 진행은 cleaning에서 본다.
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { newOpId } from '../api/client';
 import { buildCache, buildCacheEntries, buildPath, builds, nodeDisks, type BuildCacheEntry, type BuildCacheScope, type BuildCleaning } from '../api/endpoints';
@@ -18,9 +18,9 @@ import { MutationError } from '../components/OpPanel';
 import { useToast } from '../components/Toast';
 import { fmtBytes } from '../lib/format';
 import { eulReul } from '../lib/josa';
-import { usePoll } from '../lib/usePoll';
+import { DEFAULT_POLL_MS, usePoll } from '../lib/usePoll';
 import { agoMs, NEED, sendAndWait } from './ImageBuilds';
-import { serverMeasured } from '../lib/liveTopics';
+import { buildCacheLive, buildsLive, serverMeasured } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -77,14 +77,8 @@ export function BuildCacheTab() {
   const { tenant, canDeploy, isAdmin } = useTenantRole();
   const navigate = useNavigate();
   const toast = useToast();
-  const cacheQ = usePoll((s) => buildCache(tenant, s), [tenant]);
-  const buildsQ = usePoll((s) => builds(tenant, undefined, s), [tenant], 30_000);
-  const busy = (cacheQ.data?.cleaning ?? []).some(active);
-  useEffect(() => {
-    if (!busy) return;
-    const t = window.setInterval(() => cacheQ.refresh(), 3000);
-    return () => window.clearInterval(t);
-  }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cacheQ = usePoll((s) => buildCache(tenant, s), [tenant], DEFAULT_POLL_MS, buildCacheLive(tenant));
+  const buildsQ = usePoll((s) => builds(tenant, undefined, s), [tenant], 0, buildsLive(tenant));
   const [node, setNode] = useState('');
   const [sel, setSel] = useState<string>();
   const [prune, setPrune] = useState<Prune>();

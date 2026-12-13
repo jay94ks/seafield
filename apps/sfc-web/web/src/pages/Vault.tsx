@@ -22,6 +22,7 @@ import { ContextMenu, type MenuItem } from '../components/Menu';
 import { MutationError, OpPanel, casFailed, useMutation } from '../components/OpPanel';
 import { useToast } from '../components/Toast';
 import { usePoll } from '../lib/usePoll';
+import { BOOK, bookLive } from '../lib/liveTopics';
 import { eulReul } from '../lib/josa';
 import { NoTenant } from './Deploy';
 import { DATA_TABS, MFrame } from './Shared';
@@ -38,7 +39,7 @@ const WAIT_USERS = tr('서버 기능 대기');
 
 /** 그 객체를 쓰는 곳. 끝점이 없는 데몬이면 wait */
 function useUsages(scope: VaultScope, id: string) {
-  const q = usePoll((s) => vaultUsages(scope, id, s), [scope.base, id]);
+  const q = usePoll((s) => vaultUsages(scope, id, s), [scope.base, id], 0, bookLive(BOOK.vault));
   return { list: q.data, wait: noEndpoint(q.error), error: q.error, q };
 }
 type Usages = ReturnType<typeof useUsages>;
@@ -162,7 +163,7 @@ function MVault() {
   const [which, setWhich] = useState<'tenant' | 'cluster'>('tenant');
   const cluster = isAdmin && which === 'cluster';
   const base: VaultScope | undefined = cluster ? CLUSTER_VAULT : tenant ? tenantVault(tenant) : undefined;
-  const q = usePoll((s) => (base ? vaultList(base, s) : Promise.resolve(EMPTY())), [base?.base]);
+  const q = usePoll((s) => (base ? vaultList(base, s) : Promise.resolve(EMPTY())), [base?.base], 0, bookLive(BOOK.vault));
   const rootId = q.data?.root || q.data?.items.find((v) => v.parent === '')?.id || base?.root || '';
   const items = (q.data?.items ?? []).filter((v) => v.id !== rootId);
   const groups = items.filter((v) => v.kind === 'group' && v.status !== 'retired');
@@ -230,7 +231,7 @@ function DesktopVault() {
   const cluster = isAdmin && sp.get('box') === 'cluster';
   const base: VaultScope | undefined = cluster ? CLUSTER_VAULT : tenant ? tenantVault(tenant) : undefined;
   const canDeploy = cluster ? isAdmin : role.canDeploy;
-  const q = usePoll((s) => (base ? vaultList(base, s) : Promise.resolve(EMPTY())), [base?.base]);
+  const q = usePoll((s) => (base ? vaultList(base, s) : Promise.resolve(EMPTY())), [base?.base], 0, bookLive(BOOK.vault));
   // 최상위 묶음 ID: 응답의 root, 없으면 parent가 빈 행, 그것도 없으면 테넌트 이름
   const rootId = q.data?.root || q.data?.items.find((v) => v.parent === '')?.id || base?.root || '';
   const scope: VaultScope | undefined = base && { ...base, root: rootId };
@@ -258,7 +259,7 @@ function DesktopVault() {
         ids="UI-70 · UI-71 · UI-72"
         actions={
           <span className="row">
-            <Refresh q={q} poll={false} />
+            <Refresh q={q} />
             <button type="button" className="btn" disabled={!canDeploy || !scope || waiting || uninit} title={canDeploy ? undefined : NEED} onClick={() => setDlg({ kind: 'group' })}>
               
               {tr('묶음 만들기')}

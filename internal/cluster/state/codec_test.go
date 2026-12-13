@@ -4,6 +4,7 @@ package state
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -141,5 +142,113 @@ func TestRenewGivesPresentObjectNewGeneration(t *testing.T) {
 	}
 	if _, r, _ = Apply(s, s.Index()+1, Command{Actor: "admin", Epoch: 1, RequestID: "4", Key: "workload/k", Expected: s.Object("workload/k").Revision, Renew: true, Delete: true}); r.Code == Applied {
 		t.Fatal("renewing delete applied")
+	}
+}
+
+func TestSnapshotStreamedObjectsMatchTheRowsForAnEmptyAndATombstonedState(t *testing.T) {
+	s, _ := New("admin")
+	check := func(name string) {
+		var b bytes.Buffer
+		if err := EncodeTo(&b, s); err != nil {
+			t.Fatal(name, err)
+		}
+		legacy, err := json.Marshal(rows(s))
+		if err != nil || !bytes.Equal(legacy, b.Bytes()) {
+			t.Fatal(name, "canonical bytes changed", err)
+		}
+		restored, err := Decode(b.Bytes())
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		var again bytes.Buffer
+		if err = EncodeTo(&again, restored); err != nil || !bytes.Equal(again.Bytes(), b.Bytes()) {
+			t.Fatal(name, "restored state encodes differently", err)
+		}
+	}
+	check("empty")
+	for i := 0; i < 5; i++ {
+		mustApply(t, &s, command(fmt.Sprint(i), fmt.Sprint("k", i), "v", 0))
+	}
+	check("objects")
+}
+
+// legacyDecodeFrom is the decode path before objects were streamed: every row
+// is read into a slice first, then fromRows builds the state.
+func legacyDecodeFrom(source io.Reader) (State, error) {
+	input := sha256.New()
+	source = io.TeeReader(source, input)
+	var d snapshot
+	decoder := json.NewDecoder(source)
+	decoder.DisallowUnknownFields()
+	if readDocument(decoder, &d, nil) != nil || decoder.Decode(new(any)) != io.EOF || d.Schema != 1 {
+		return State{}, ErrSnapshot
+	}
+	s, err := fromRows(d)
+	if err != nil {
+		return State{}, err
+	}
+	canonical := sha256.New()
+	if err := EncodeTo(canonical, s); err != nil || !bytes.Equal(input.Sum(nil), canonical.Sum(nil)) {
+		return State{}, ErrSnapshot
+	}
+	return s, nil
+}
+
+func TestStreamedDecodeRefusesWhatTheSliceDecodeRefused(t *testing.T) {
+	s, _ := New("admin")
+	for i := 0; i < 4; i++ {
+		mustApply(t, &s, command(fmt.Sprint(i), fmt.Sprint("k", i), "v", 0))
+	}
+	good, err := Encode(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(good)
+	one := `"Key":"workload/k1"`
+	if !strings.Contains(text, one) || !strings.Contains(text, `"Key":"workload/k2"`) {
+		t.Fatalf("fixture lacks the keys: %s", text)
+	}
+	cases := map[string]string{
+		"good":               text,
+		"trailing newline":   text + "\n",
+		"trailing bytes":     text + "x",
+		"trailing document":  text + text,
+		"duplicate key":      strings.Replace(text, `"Key":"workload/k2"`, `"Key":"workload/k1"`, 1),
+		"keys out of order":  strings.Replace(strings.Replace(text, `"Key":"workload/k1"`, `"Key":"workload/kz"`, 1), `"Key":"workload/k2"`, `"Key":"workload/k1"`, 1),
+		"empty key":          strings.Replace(text, one, `"Key":""`, 1),
+		"unknown field":      strings.Replace(text, `"Objects":`, `"Extra":1,"Objects":`, 1),
+		"wrong schema":       strings.Replace(text, `"Schema":1`, `"Schema":2`, 1),
+		"duplicate index":    strings.Replace(text, `"Objects":`, `"Index":1,"Objects":`, 1),
+		"revision beyond":    strings.Replace(text, `"Revision":2`, `"Revision":99999`, 1),
+		"zero generation":    strings.Replace(text, `"Generation":2`, `"Generation":0`, 1),
+		"number spelling":    strings.Replace(text, `"Revision":2`, `"Revision":2.0`, 1),
+		"objects null":       strings.Replace(text, `"Objects":[`, `"Objects":null,"Gone":[`, 1),
+		"truncated":          text[:len(text)-3],
+		"no principals":      strings.Replace(text, `"Principals":`, `"Prin":`, 1),
+		"tombstone w/ value": strings.Replace(text, `"Present":true`, `"Present":false`, 1),
+	}
+	for name, input := range cases {
+		_, errOld := legacyDecodeFrom(strings.NewReader(input))
+		got, errNew := DecodeFrom(strings.NewReader(input))
+		if (errOld == nil) != (errNew == nil) {
+			t.Errorf("%s: slice decode err=%v, streamed decode err=%v", name, errOld, errNew)
+			continue
+		}
+		if errNew == nil {
+			var a, b bytes.Buffer
+			want, _ := legacyDecodeFrom(strings.NewReader(input))
+			if EncodeTo(&a, want) != nil || EncodeTo(&b, got) != nil || !bytes.Equal(a.Bytes(), b.Bytes()) {
+				t.Errorf("%s: different states", name)
+			}
+		}
+	}
+	if _, err := DecodeFrom(strings.NewReader(text)); err != nil {
+		t.Fatal("the valid snapshot is refused", err)
+	}
+	if _, err := DecodeFrom(strings.NewReader(cases["duplicate key"])); err == nil {
+		t.Fatal("duplicate key accepted")
+	}
+	if _, err := DecodeFrom(strings.NewReader(cases["trailing bytes"])); err == nil {
+		t.Fatal("trailing bytes accepted")
 	}
 }

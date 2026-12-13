@@ -31,6 +31,10 @@ import (
 type RunningUpdate struct {
 	Healthcheck *container.HealthConfig
 	LogOpts     map[string]string
+	// MemoryHigh and MemorySwapHigh are cgroup v2 memory.high and
+	// memory.swap.high in bytes (sfed patch 0042). A kernel without
+	// memory.swap.high ignores the swap one.
+	MemoryHigh, MemorySwapHigh *int64
 }
 
 // RunningUpdateResult is the container's values after the update.
@@ -45,6 +49,10 @@ type UpdateRunningQ struct {
 	Container   string
 	Healthcheck *container.HealthConfig
 	LogOpts     map[string]string
+	// Sent only when set, so a request without them is the one older
+	// engines read.
+	MemoryHigh     *int64 `json:",omitempty"`
+	MemorySwapHigh *int64 `json:",omitempty"`
 }
 
 // UpdateRunningA is its answer.
@@ -68,8 +76,13 @@ var (
 
 // Validate checks u before it is sent, with the engine's rules.
 func (u RunningUpdate) Validate() error {
-	if u.Healthcheck == nil && u.LogOpts == nil {
+	if u.Healthcheck == nil && u.LogOpts == nil && u.MemoryHigh == nil && u.MemorySwapHigh == nil {
 		return errors.New("running update changes nothing")
+	}
+	for _, m := range []*int64{u.MemoryHigh, u.MemorySwapHigh} {
+		if m != nil && *m <= 0 {
+			return errors.New("memory high must be a positive count of bytes")
+		}
 	}
 	if h := u.Healthcheck; h != nil {
 		if len(h.Test) == 0 {
@@ -132,7 +145,7 @@ func (c *Client) UpdateRunning(ctx context.Context, native string, u RunningUpda
 	}
 	var id [8]byte
 	_, _ = rand.Read(id[:])
-	q := UpdateRunningQ{Request: Request{Schema: 1, Op: "update", OpID: "update:" + hex.EncodeToString(id[:]), BootID: c.BootID}, Container: native, Healthcheck: u.Healthcheck, LogOpts: u.LogOpts}
+	q := UpdateRunningQ{Request: Request{Schema: 1, Op: "update", OpID: "update:" + hex.EncodeToString(id[:]), BootID: c.BootID}, Container: native, Healthcheck: u.Healthcheck, LogOpts: u.LogOpts, MemoryHigh: u.MemoryHigh, MemorySwapHigh: u.MemorySwapHigh}
 	body, err := json.Marshal(q)
 	if err != nil {
 		return RunningUpdateResult{}, err

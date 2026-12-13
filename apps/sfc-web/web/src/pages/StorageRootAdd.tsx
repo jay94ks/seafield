@@ -19,6 +19,7 @@ import { elapsed, FailBand, Steps, useDiskRunner, useTicker, type StepState } fr
 import { Pick, type SelItem } from '../components/Selector';
 import { DISK_KIND } from '../lib/pickSources';
 import { tr } from '../i18n';
+import { tenantsLive } from '../lib/liveTopics';
 
 const GiB = 1024 ** 3;
 const DIRECT = '__direct__';
@@ -72,7 +73,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
   const [fixed, setFixed] = useState<RootTarget>();
   const t = fixed ?? targets.find((x) => keyOf(x) === sel);
   const direct = sel === DIRECT;
-  const ts = usePoll((s) => tenantList(s), []);
+  const ts = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const [rid, setRid] = useState('');
   const [sub, setSub] = useState('');
   const [subTouched, setSubTouched] = useState(false);

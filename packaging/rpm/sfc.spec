@@ -76,6 +76,7 @@ cd %{sfc_src}
 /usr/share/sfc/static
 /usr/lib/systemd/system/sfcd.service
 /usr/lib/systemd/system/sfed.service
+/usr/lib/systemd/system/sfc-daemons.slice
 
 %if %{with web}
 %files -n sfc-web-image

@@ -85,7 +85,7 @@ func (p Policy) managedNetworkNativePermit(s state.State, caller [32]byte, reque
 }
 
 func checkProjectedNetworkReferences(cluster [32]byte, s state.State, view ResourceProjection) error {
-	ctx := deployment.PlanningContext{Cluster: cluster, Networks: view.Resources.Networks, Nodes: map[string]deployment.PlanningNode{}, Current: s.Objects("")}
+	ctx := deployment.PlanningContext{Cluster: cluster, Networks: view.Resources.Networks, Nodes: map[string]deployment.PlanningNode{}, Current: s.SharedObjects()}
 	for _, goal := range view.Goals {
 		if goal.Goal.Kind != "network-ref" || goal.Goal.Lifecycle != nil && goal.Goal.Lifecycle.Drain {
 			continue
@@ -110,7 +110,7 @@ func checkCurrentNetworkReference(cluster [32]byte, s state.State, view Resource
 	if goal.Goal.Kind != "network-ref" || canonical(goal.Goal.Config, &ref) != nil || ref.Tenant != goal.Goal.Tenant || ref.Node != goal.Goal.Node || ref.Owner != goal.Goal.Owner {
 		return ErrCatalog
 	}
-	ctx := deployment.PlanningContext{Cluster: cluster, Networks: view.Resources.Networks, Current: s.Objects(""), Nodes: map[string]deployment.PlanningNode{ref.Node: {Key: ref.Owner}}}
+	ctx := deployment.PlanningContext{Cluster: cluster, Networks: view.Resources.Networks, Current: s.SharedObjects(), Nodes: map[string]deployment.PlanningNode{ref.Node: {Key: ref.Owner}}}
 	return ref.Check(ctx)
 }
 

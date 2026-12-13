@@ -93,7 +93,7 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 	// An idle cluster costs no quorum read: the local view says whether any
 	// server needs the provider at all.
 	local, err := r.Engine().Read(ctx, false)
-	if err != nil || !vpsBusy(r.controlPolicy, local.State) {
+	if err != nil || !vpsBusy(r.controlPolicy, local.State, r.vpsFailDelete()) {
 		return err
 	}
 	v, err := r.currentView(ctx)
@@ -236,7 +236,9 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 	return nil
 }
 
-func vpsBusy(p control.Policy, s state.State) bool {
+// failDelete: failed records need the leader too (member-vps-fail-delete-v1
+// on every server); without it a failed record waits for an admin.
+func vpsBusy(p control.Policy, s state.State, failDelete bool) bool {
 	catalog, err := p.VPS(s)
 	if err != nil {
 		return false
@@ -246,7 +248,7 @@ func vpsBusy(p control.Policy, s state.State) bool {
 		return false
 	}
 	for _, server := range catalog.Servers {
-		if server.Phase == control.VPSFailed || server.Phase == control.VPSCreating || server.Phase == control.VPSDeleting || server.Phase == control.VPSStopping || server.Phase == control.VPSStarting || server.Phase == control.VPSInstalling && vpsJoined(managedTarget(p.Cluster, server), members) {
+		if server.Phase == control.VPSFailed && failDelete || server.Phase == control.VPSCreating || server.Phase == control.VPSDeleting || server.Phase == control.VPSStopping || server.Phase == control.VPSStarting || server.Phase == control.VPSInstalling && vpsJoined(managedTarget(p.Cluster, server), members) {
 			return true
 		}
 		e, ok := vpsMember(members, server.NodeID(p.Cluster))

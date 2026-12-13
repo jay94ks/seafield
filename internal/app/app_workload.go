@@ -147,7 +147,7 @@ func (r *Runtime) appObservation(app control.AppView, stage deployment.StageReco
 			return deployment.Observation{}, deployment.ErrInputs
 		}
 	}
-	o := deployment.Observation{Cluster: r.controlPolicy.Cluster, Plan: app.Operation.Plan, Operation: app.Operation.ID, Key: stage.Key, Native: native, Owner: r.Identity.Public, Command: state.Digest(*stage.Command), Generation: stage.Result.Generation, Revision: stage.Result.Revision, Sequence: sequence, At: uint64(time.Now().Unix()), Applied: true, Healthy: healthy}
+	o := deployment.Observation{Cluster: r.controlPolicy.Cluster, Plan: app.Operation.Plan, Operation: app.Operation.ID, Key: stage.Key, Native: native, Owner: r.Identity.Public, Command: state.Digest(*stage.Command), Generation: stage.Result.Generation, Revision: stage.Result.Revision, Sequence: sequence, At: uint64(time.Now().Unix()), Applied: true, Healthy: healthy, Facts: app.Facts}
 	o.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(o))
 	return o, nil
 }
@@ -263,6 +263,12 @@ func (r *Runtime) appTaskObservation(app control.AppView, stage deployment.Stage
 		if fact.LastCheck != nil && fact.LastCheck.At > o.At {
 			fact.LastCheck = nil
 		}
+		if o.Facts && fact.LastCheck != nil {
+			// Fact-only form: the verdict as a transition, no time.
+			check := *fact.LastCheck
+			check.At = 0
+			fact.LastCheck = &check
+		}
 		o.TaskFact = &fact
 	}
 	o.Applied = status.Running || status.Exit != nil
@@ -272,10 +278,7 @@ func (r *Runtime) appTaskObservation(app control.AppView, stage deployment.Stage
 		o.OwnerBoot = hex.EncodeToString(boot[:])
 	}
 	if len(checks) == 1 && checks[0] != nil {
-		copy := *checks[0]
-		if copy.ValidUntil != 0 && copy.ValidUntil <= int64(o.At)*1000 {
-			copy.Status, copy.ValidUntil = "unknown", 0
-		}
+		copy := factAppChecks(*checks[0], o.At, o.Facts)
 		o.AppChecks = &copy
 	}
 	if status.StartedAt != "" {
@@ -970,4 +973,17 @@ func (r *Runtime) observeStaleAppInputs(ctx context.Context, v cluster.View, app
 		return false, err
 	}
 	return true, r.appProgress(ctx, v, app, "observe", step, &o)
+}
+
+// factAppChecks is the owner's decision on a check verdict: a lapsed pass
+// becomes unknown (a new fact, written once); in the fact-only form the
+// verdict carries no validity time and holds while the owner keeps renewing.
+func factAppChecks(c deployment.AppCheckResult, atSec uint64, facts bool) deployment.AppCheckResult {
+	if c.ValidUntil != 0 && c.ValidUntil <= int64(atSec)*1000 {
+		c.Status, c.ValidUntil = "unknown", 0
+	}
+	if facts {
+		c.ValidUntil = 0
+	}
+	return c
 }

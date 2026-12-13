@@ -96,7 +96,7 @@ func (r *Runtime) reconcileSystemNetwork(ctx context.Context, v cluster.View) er
 	case "drain":
 		report.Expected = member.Revision
 	case "leave":
-		projection, err := r.controlPolicy.ProjectResources(v.State)
+		projection, err := r.controlPolicy.BorrowedProjection(v.State)
 		if err != nil {
 			return err
 		}

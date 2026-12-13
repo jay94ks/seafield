@@ -465,6 +465,38 @@ func sameMember(cur tenancy.Network, want tenancy.TUNNode) bool {
 	return a.Prefix == b.Prefix && a.Gateway == b.Gateway && a.MTU == b.MTU && a.IPAM == b.IPAM
 }
 
+// onlyJoins: the file only adds members and memberStep (one join-tun-network
+// per added server, no plan/drain/fence of the staying ones) will take it:
+// every member the network has stays with the same pool, none is draining or
+// has a change in progress, and each new member has the network's MTU.
+func onlyJoins(v *netState, want *networkSpec) bool {
+	if want == nil || len(v.Members) == 0 || len(v.Members[0].Source.Pools) == 0 {
+		return false
+	}
+	want = keepMTU(v, want)
+	if len(want.Members) <= len(v.Members) {
+		return false
+	}
+	mtu := v.Members[0].Source.Pools[0].MTU
+	byNode := map[string]tenancy.TUNNode{}
+	for _, m := range want.Members {
+		byNode[m.Node] = m
+	}
+	for _, m := range v.Members {
+		w, ok := byNode[m.Source.Node]
+		if !ok || m.phase() != "" || m.Source.Draining || !sameMember(m.Source, w) {
+			return false
+		}
+		delete(byNode, m.Source.Node)
+	}
+	for _, w := range byNode {
+		if w.Pools[0].MTU != mtu {
+			return false
+		}
+	}
+	return true
+}
+
 func sameNodes(v *netState, want *networkSpec) bool {
 	if len(v.Members) != len(want.Members) {
 		return false
@@ -798,6 +830,11 @@ func readClosure(c *cli.Context, g *globals, s *session, m *netMember) (*tenancy
 func applyNetwork(c *cli.Context, g *globals, s *session, opID, tenant, name string, want *networkSpec, mode netMode) (cli.State, string, error) {
 	waiting := ""
 	for {
+		// The wait can outlive the 5-minute CLI session (a member that waits
+		// for apps to stop, or for a node that is slow to close): renew it a
+		// minute before it expires, as follow.go does, so the reads below and
+		// the next step keep a valid login.
+		s.fresh(c.Ctx)
 		v, err := readNetwork(c, g, s, tenant, name)
 		if err != nil {
 			return cli.Accepted, "", err
@@ -1249,7 +1286,11 @@ interrupted, continue with 'sfcli op resume ID'.`,
 					return nil
 				}
 			} else {
-				fmt.Fprintf(c.Err, "Network %s will change nodes or addresses. Its containers must stop using it first; new use stops now.\n", spec.Name)
+				if onlyJoins(v, &spec) {
+					fmt.Fprintf(c.Err, "Network %s will gain members. Existing members keep running.\n", spec.Name)
+				} else {
+					fmt.Fprintf(c.Err, "Network %s will change nodes or addresses. Its containers must stop using it first; new use stops now.\n", spec.Name)
+				}
 				if err = g.Prompter(c).Confirm("Change network " + spec.Name + "?"); err != nil {
 					return err
 				}

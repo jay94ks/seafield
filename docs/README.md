@@ -34,6 +34,7 @@ tenant manager가 Volume·빌드 정책에 사용할 노드 저장 root를 선�
 
 20. 저장소의 repository·태그·digest와 용량을 읽으려면 [이미지 목록](reference/registry-images.md), 명시 정리와 원 결과는 [삭제·GC](reference/registry-maintenance.md)를 읽는다.
 21. 노드의 전용 OS 계정에 대화형으로 접속하려면 [노드 shell](reference/node-shell.md)의 사용자/노드 grant·준비·sudo·원 세션 수명을 읽는다.
+22. 워크로드 메모리 예산(시스템 예약, 소프트 한도, swap 허용)을 이해하려면 [워크로드 메모리 예산](reference/workload-memory.md)을 읽는다.
 
 서비스 내부 POST와 Git source 연결 검사는 [서비스·Git 진단](reference/service-diagnostics.md)을 따른다.
 

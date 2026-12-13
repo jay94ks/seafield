@@ -261,8 +261,8 @@ function MCdCandidate({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDep
   const toast = useToast();
   const digest = cd.candidateDigest;
   const decide = manualOf(cd) && !cd.paused && !!digest && !!cd.candidate;
-  const appr = usePoll((s) => (digest ? cdApprovals(a.tenant, a.app, digest, s) : Promise.resolve([])), [a.tenant, a.app, digest ?? '']);
-  const chg = usePoll((s) => (cd.candidate ? cdChangesAt(cdBase(a), s).catch(() => undefined) : Promise.resolve(undefined)), [a.tenant, a.app, cd.candidate ?? '']);
+  const appr = usePoll((s) => (digest ? cdApprovals(a.tenant, a.app, digest, s) : Promise.resolve([])), [a.tenant, a.app, digest ?? ''], DEFAULT_POLL_MS, cdTopic(a));
+  const chg = usePoll((s) => (cd.candidate ? cdChangesAt(cdBase(a), s).catch(() => undefined) : Promise.resolve(undefined)), [a.tenant, a.app, cd.candidate ?? ''], DEFAULT_POLL_MS, cdTopic(a));
   const left = (appr.data ?? []).filter((x) => x.state !== 'approved');
   const [act, setAct] = useState<Act>();
   const [vault, setVault] = useState<(typeof left)[number]>();
@@ -589,7 +589,7 @@ function MCdTab({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDeploy: b
 
 /** 앱 머리 ⋯의 자동 배포 일시정지·다시 켜기 (휴대폰 UI-M4 ②) */
 export function CdPauseDialog({ a, onClose }: { a: AppView; onClose: () => void }) {
-  const q = usePoll((s) => appCd(a.tenant, a.app, s), [a.tenant, a.app]);
+  const q = usePoll((s) => appCd(a.tenant, a.app, s), [a.tenant, a.app], DEFAULT_POLL_MS, cdTopic(a));
   if (!q.data) return null;
   return <ActDialog a={a} cd={q.data} act={q.data.paused ? 'resume' : 'pause'} onClose={onClose} onDone={() => undefined} />;
 }
@@ -674,7 +674,7 @@ function CdApproveDialog({ a, cd, onClose, onDone }: { a: CdSubject; cd: Cd; onC
   const [snap] = useState(cd);
   const digest = snap.candidateDigest!;
   // 단독 컨테이너 CD에는 비밀값 묶음 승인 목록이 없다
-  const q = usePoll((s) => (a.standalone ? Promise.resolve([]) : cdApprovals(a.tenant, a.app, digest, s)), [a.tenant, a.app, a.standalone, digest]);
+  const q = usePoll((s) => (a.standalone ? Promise.resolve([]) : cdApprovals(a.tenant, a.app, digest, s)), [a.tenant, a.app, a.standalone, digest], DEFAULT_POLL_MS, cdTopic(a));
   const toast = useToast();
   const left = (q.data ?? []).filter((x) => x.state !== 'approved');
   // 후보 승인·반려는 수동 모드에서 일시정지가 아닐 때만. 자동 모드는 묶음 승인만 받는다
@@ -778,7 +778,7 @@ const svcNode = (v: Svc) => ((v?.['x-sfc'] as { node?: string } | undefined)?.no
 const NAME_RE = /^[a-z][a-z0-9-]{0,62}$/;
 
 function LocalCard({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDeploy: boolean; onDone: () => void }) {
-  const q = usePoll((s) => cdLocal(a.tenant, a.app, s), [a.tenant, a.app, cd.revision]);
+  const q = usePoll((s) => cdLocal(a.tenant, a.app, s), [a.tenant, a.app, cd.revision], DEFAULT_POLL_MS, cdTopic(a));
   const [dlg, setDlg] = useState<{ kind: 'edit' | 'remove'; name?: string }>();
   const wait = !!q.error && noEndpoint(q.error);
   let svcs: Record<string, Svc> = {};
@@ -956,7 +956,7 @@ function LocalDialog({ a, local, svcs, kind, name, onClose, onDone }: { a: AppVi
 
 function ApproversCard({ a, cd, canDeploy, onDone }: { a: CdSubject; cd: Cd; canDeploy: boolean; onDone: () => void }) {
   // 목록을 읽은 순간의 CD revision을 함께 둔다: 보낼 때 expected는 화면에 보인 목록의 revision
-  const q = usePoll(async (s) => ({ list: await cdApproversAt(cdBase(a), s), rev: cd.revision }), [a.tenant, a.app, a.standalone, cd.revision]);
+  const q = usePoll(async (s) => ({ list: await cdApproversAt(cdBase(a), s), rev: cd.revision }), [a.tenant, a.app, a.standalone, cd.revision], DEFAULT_POLL_MS, cdTopic(a));
   const wait = !!q.error && noEndpoint(q.error);
   const m = useMutation();
   const [user, setUser] = useState('');
@@ -1644,7 +1644,7 @@ function HistoryFallback({ cd, canDeploy, onRecover, onApprove }: { cd: Cd; canD
 const show = (v: unknown) => (v === undefined ? undefined : typeof v === 'string' ? v : JSON.stringify(v));
 
 function ChangesDialog({ a, onClose }: { a: CdSubject; onClose: () => void }) {
-  const q = usePoll((s) => cdChangesAt(cdBase(a), s), [a.tenant, a.app, a.standalone]);
+  const q = usePoll((s) => cdChangesAt(cdBase(a), s), [a.tenant, a.app, a.standalone], DEFAULT_POLL_MS, cdTopic(a));
   return (
     <Dialog title={q.data ? `${short(q.data.running)} → ${short(q.data.candidate)}` : tr('변경점')} onClose={onClose} footer={<button type="button" className="btn" onClick={onClose}>{tr('닫기')}</button>}>
       <Load q={q} what={tr('변경점을 읽지 못했습니다')}>
@@ -1681,7 +1681,7 @@ function ChangesDialog({ a, onClose }: { a: CdSubject; onClose: () => void }) {
 /** 임시 변경 칸의 Git 값·지금 값 (REQ-46 cd/values) */
 function useValues(a: AppView, path: string[] | undefined, rev: number) {
   const key = path?.join('.') ?? '';
-  const q = usePoll((s) => (path ? cdValues(a.tenant, a.app, path, s) : Promise.resolve(undefined)), [a.tenant, a.app, key, rev]);
+  const q = usePoll((s) => (path ? cdValues(a.tenant, a.app, path, s) : Promise.resolve(undefined)), [a.tenant, a.app, key, rev], DEFAULT_POLL_MS, cdTopic(a));
   const wait = !!q.error && noEndpoint(q.error);
   const fmt = (v: unknown) => (wait ? <span className="muted" title={WAIT_VALUE}>—</span> : q.data?.secrets ? <span className="muted">{tr('비밀값 참조')}</span> : v === undefined ? <span className="muted">—</span> : <code className="break-any">{show(v)}</code>);
   return { q, wait, git: fmt(q.data?.gitRunning), candidate: q.data && show(q.data.gitCandidate) !== show(q.data.gitRunning) ? fmt(q.data.gitCandidate) : undefined, current: fmt(q.data?.current) };

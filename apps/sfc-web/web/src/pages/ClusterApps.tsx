@@ -83,7 +83,7 @@ export function ClusterAppsPage() {
                           <td>
                             <ClusterAppImage a={r.main} />
                           </td>
-                          <td>{r.running ? <Link to={`/servers/${encodeURIComponent(r.running)}/containers`}>{r.running}</Link> : '—'}</td>
+                          <td>{r.running ? <Link to={`/c/nodes/${encodeURIComponent(r.running)}/containers`}>{r.running}</Link> : '—'}</td>
                           <td>
                             <Badge tone={tone}>{label}</Badge>
                           </td>
@@ -94,7 +94,7 @@ export function ClusterAppsPage() {
                                 const [t, l] = stateOf(x);
                                 return (
                                   <span key={x.node} style={t === 'er' ? { color: 'var(--er)' } : undefined}>
-                                    <Link to={`/servers/${encodeURIComponent(x.node)}/containers`}><NodeName id={x.node} /></Link> · {l}
+                                    <Link to={`/c/nodes/${encodeURIComponent(x.node)}/containers`}><NodeName id={x.node} /></Link> · {l}
                                     {!x.stale && refusedBy(x) && tr(' (이미 {p0}에서 실행 중)', { p0: refusedBy(x) ?? '' })}
                                   </span>
                                 );

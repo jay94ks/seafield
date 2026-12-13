@@ -101,17 +101,30 @@ func ManagedDNSServiceID(tenant, name, pool string) string {
 // No clock, allocation, state write, native I/O or inferred Task generation.
 // A failure returns no partial owner plans.
 func (d ManagedDNSDefinition) Plans(c access.Catalog, n tenancy.Networks, a Authority, actor string, source uint64, serial uint32, registrations []DNSRegistration) ([]ManagedDNSPlan, error) {
-	return d.plans(c, n, a, actor, source, serial, registrations, false)
+	return d.plans(c, n, a, actor, source, serial, registrations, false, false)
+}
+
+// PlansLeaving is Plans for a cluster that has network-leave-dns-v1: a member
+// that is leaving (Draining) is left out of the plans and of the DNS members;
+// the others keep serving, and its own DNS source closes through the leave.
+func (d ManagedDNSDefinition) PlansLeaving(c access.Catalog, n tenancy.Networks, a Authority, actor string, source uint64, serial uint32, registrations []DNSRegistration) ([]ManagedDNSPlan, error) {
+	return d.plans(c, n, a, actor, source, serial, registrations, false, true)
 }
 
 // RetainedPlans reconstructs an already committed policy while its unchanged
 // networks have reserved candidates. It grants no new policy/native use; the
 // control consumer must still match original source and Bridge references.
 func (d ManagedDNSDefinition) RetainedPlans(c access.Catalog, n tenancy.Networks, a Authority, actor string, source uint64, serial uint32, registrations []DNSRegistration) ([]ManagedDNSPlan, error) {
-	return d.plans(c, n, a, actor, source, serial, registrations, true)
+	return d.plans(c, n, a, actor, source, serial, registrations, true, false)
 }
 
-func (d ManagedDNSDefinition) plans(c access.Catalog, n tenancy.Networks, a Authority, actor string, source uint64, serial uint32, registrations []DNSRegistration, retained bool) ([]ManagedDNSPlan, error) {
+// RetainedPlansLeaving is RetainedPlans with the leaving members left out
+// (see PlansLeaving).
+func (d ManagedDNSDefinition) RetainedPlansLeaving(c access.Catalog, n tenancy.Networks, a Authority, actor string, source uint64, serial uint32, registrations []DNSRegistration) ([]ManagedDNSPlan, error) {
+	return d.plans(c, n, a, actor, source, serial, registrations, true, true)
+}
+
+func (d ManagedDNSDefinition) plans(c access.Catalog, n tenancy.Networks, a Authority, actor string, source uint64, serial uint32, registrations []DNSRegistration, retained, leaving bool) ([]ManagedDNSPlan, error) {
 	p := d.Policy
 	if d.Schema != 1 || ManagedDNSKey(d.Tenant, d.Network) == "" || source == 0 || serial == 0 || n.Cluster() != a.Cluster() || len(registrations) > maxRecords || p.MaxConnections < 1 || p.MaxConnections > 4096 || p.RequestTimeoutMS < 1 || p.RequestTimeoutMS > 60000 || len(p.Transports) != 2 || !slices.Contains(p.Transports, "udp") || !slices.Contains(p.Transports, "tcp") {
 		return nil, ErrProtocol
@@ -142,19 +155,51 @@ func (d ManagedDNSDefinition) plans(c access.Catalog, n tenancy.Networks, a Auth
 			return nil, ErrProtocol
 		}
 	}
-	members := make([]string, 0, len(rows))
+	// A leaving (Draining) member does not serve: with leaving set its plan is
+	// the retiring form (disabled), like a disabled policy, so its own DNS
+	// instance retires and closes through the existing ReferenceClose path and
+	// the leave can finish; the others serve without it.
+	members, allMembers := make([]string, 0, len(rows)), make([]string, 0, len(rows))
+	leavingPrefix := map[string]bool{}
 	for _, row := range rows {
-		if row.Network.Draining || !retained && row.Network.PendingChange != 0 {
+		draining := row.Network.Draining
+		if draining && !leaving || !retained && row.Network.PendingChange != 0 {
 			return nil, ErrProtocol
+		}
+		allMembers = append(allMembers, row.Network.ID)
+		if draining {
+			leavingPrefix[d.Tenant+"/"+row.Network.ID+"/"] = true
+			continue
 		}
 		members = append(members, row.Network.ID)
 	}
 	slices.Sort(members)
+	slices.Sort(allMembers)
+	servedNames := names
+	if len(leavingPrefix) != 0 {
+		servedNames = nil
+		for _, name := range names {
+			allocation, _ := a.AddressBook().Allocation(name.Endpoint)
+			leaves := false
+			for prefix := range leavingPrefix {
+				leaves = leaves || strings.HasPrefix(allocation.Pool, prefix)
+			}
+			if !leaves {
+				servedNames = append(servedNames, name)
+			}
+		}
+	}
 	var out []ManagedDNSPlan
 	for _, row := range rows {
+		retiring := row.Network.Draining
 		for _, pool := range row.Network.Pools {
-			cfg := DNSConfig{Tenant: d.Tenant, ID: ManagedDNSServiceID(d.Tenant, d.Network, pool.ID), Network: row.Network.ID, Pool: pool.ID, Source: source, Serial: serial, Enabled: p.Enabled, Reverse: p.Reverse, Zone: zone, ClientZone: p.ClientZone, TTL: p.TTL, NegativeTTL: p.NegativeTTL, QuerySeconds: uint32((p.RequestTimeoutMS+999)/1000) + 1, MaxQueries: p.MaxQueries, MaxCacheEntries: p.MaxCacheEntries, MaxResponseBytes: p.MaxResponseBytes, Members: slices.Clone(members), Names: slices.Clone(names), Records: slices.Clone(records)}
-			projection, err := buildDNS(c, n, a, actor, cfg)
+			cfg := DNSConfig{Tenant: d.Tenant, ID: ManagedDNSServiceID(d.Tenant, d.Network, pool.ID), Network: row.Network.ID, Pool: pool.ID, Source: source, Serial: serial, Enabled: p.Enabled && !retiring, Reverse: p.Reverse, Zone: zone, ClientZone: p.ClientZone, TTL: p.TTL, NegativeTTL: p.NegativeTTL, QuerySeconds: uint32((p.RequestTimeoutMS+999)/1000) + 1, MaxQueries: p.MaxQueries, MaxCacheEntries: p.MaxCacheEntries, MaxResponseBytes: p.MaxResponseBytes, Members: slices.Clone(members), Names: slices.Clone(servedNames), Records: slices.Clone(records)}
+			build := buildDNS
+			if retiring {
+				cfg.Members, cfg.Names = slices.Clone(allMembers), slices.Clone(names)
+				build = buildRetiringDNS
+			}
+			projection, err := build(c, n, a, actor, cfg)
 			if err != nil {
 				return nil, err
 			}

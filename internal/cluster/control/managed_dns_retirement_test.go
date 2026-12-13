@@ -94,7 +94,7 @@ func TestManagedDNSPlacementWithdrawalKeepsPolicyAndClosesOriginalBeforeRestore(
 	replacement.Policy.TTL++
 	managedDNSChange(t, f, "no-replace-closing-placement", "configure-network-dns", originalSource.Revision, replacement, state.ConditionFailed)
 	for _, signer := range []ed25519.PrivateKey{f.node, second} {
-		updates, err := f.p.ManagedDNSUpdates(f.s, [32]byte(f.node.Public().(ed25519.PublicKey)))
+		updates, err := f.p.ManagedDNSUpdates(f.s, [32]byte(f.node.Public().(ed25519.PublicKey)), false)
 		if err != nil || len(updates) != 0 {
 			t.Fatal("restored permission bypassed original close", err)
 		}

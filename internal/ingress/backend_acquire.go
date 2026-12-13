@@ -28,7 +28,7 @@ func (m *Manager) acquireBackends(ctx context.Context, i *instance, generation u
 	var failed error
 	for _, svc := range s.Services {
 		for _, b := range svc.Backends {
-			err := m.deps.Acquire(ctx, b, backendConsumer(i.key, generation, s, b))
+			err := m.acquireBackend(ctx, b, backendConsumer(i.key, generation, s, b))
 			i.noteAcquire(svc, b, err == nil)
 			if err != nil {
 				failed = errors.Join(failed, err)

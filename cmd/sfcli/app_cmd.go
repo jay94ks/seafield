@@ -125,7 +125,7 @@ func appListCommand(g *globals) *cli.Command {
 				inv.Apps = []control.AppView{}
 			}
 			return cli.Print(c.Out, g.output.Format(), inv.Apps, func() cli.Rows {
-				t := cli.Rows{Header: []string{"app", "revision", "status", "health", "cd"}}
+				t := cli.Rows{Header: []string{"app", "revision", "status", "health", "cd", "run"}}
 				for _, v := range inv.Apps {
 					cd := ""
 					if v.CD != nil {
@@ -134,7 +134,11 @@ func appListCommand(g *globals) *cli.Command {
 							cd = "paused"
 						}
 					}
-					t.Add(v.App, v.Revision, appStatus(v), strings.ToLower(v.Health), cd)
+					run := ""
+					if v.OpenOldForm {
+						run = "old"
+					}
+					t.Add(v.App, v.Revision, appStatus(v), strings.ToLower(v.Health), cd, run)
 				}
 				return t
 			})

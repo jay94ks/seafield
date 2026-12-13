@@ -265,3 +265,56 @@ func (v *View) CertificateHolder(host, node string, gateways map[string][]uint16
 	}
 	return false
 }
+
+// Hosts lists every concrete host the tree names (points and slots,
+// sorted); a pattern host names none.
+func (v *View) Hosts() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(h string) {
+		if h != "" && !hostPattern(h) && !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	for _, p := range v.tree.Points {
+		add(p.Address.Host)
+	}
+	for _, s := range v.tree.Slots {
+		if !s.Internal {
+			add(s.Address.Host)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// CertificateHolderFor reports whether node may hold the key of a
+// certificate: it may serve any host the certificate covers (covers), by the
+// CertificateHolder judgment. A host named in the tree under its own port or
+// Placement does not decide for the other hosts the same certificate covers.
+func (v *View) CertificateHolderFor(covers func(host string) bool, node string, gateways map[string][]uint16) bool {
+	for _, h := range v.Hosts() {
+		if covers(h) && v.CertificateHolder(h, node, gateways) {
+			return true
+		}
+	}
+	return false
+}
+
+// SlotPlacement is the Placement that holds for slot: the nearest one set on
+// the slot's point or above it, child to parent; nil when none is set. It is
+// Placement for a slot named by ID instead of a request match.
+func (v *View) SlotPlacement(slot string) []Place {
+	for id, hops := v.SlotParent[slot], 0; id != "" && hops < 64; hops++ {
+		n := v.Nodes[id]
+		if n == nil {
+			return nil
+		}
+		if n.Point != nil && len(n.Point.Placement) > 0 {
+			return n.Point.Placement
+		}
+		id = n.Parent
+	}
+	return nil
+}

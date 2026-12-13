@@ -157,7 +157,7 @@ func (v *validation) Projection() (ResourceProjection, error) {
 		if err != nil {
 			return ResourceProjection{}, err
 		}
-		return v.p.projectResources(v.after, resources, apps, volumes)
+		return v.p.projectResourcesShared(v.after, resources, apps, volumes)
 	})
 }
 

@@ -42,9 +42,16 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 	if !ok || !found || b.Digest() != request.Digest || source.Task != request.Task || b.Needs().Use.NodeKey != r.Identity.Public {
 		return stopped, proof, deployment.ErrInputs
 	}
-	claim, ok := a.Claim(b.Needs().Use.Tenant, b.Needs().Use.App, request.Task)
+	var claim deployment.Claim
+	if request.Carried {
+		// The Task was updated in place and its binding never carried to
+		// the new position: it closes against that newer claim.
+		claim, ok = a.CarryingClaim(b.Needs().Use.Tenant, b.Needs().Use.App, request.Task)
+	} else {
+		claim, ok = a.Claim(b.Needs().Use.Tenant, b.Needs().Use.App, request.Task)
+	}
 	stage := deployment.StageRecord{Key: claim.Step.Key, Command: &claim.Command, Result: &claim.Result, Observation: claim.Observation}
-	if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied || stage.Result.Generation != request.Task.Generation || stage.Result.Revision != request.Task.Revision {
+	if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied || stage.Result.Generation != request.Task.Generation || !request.Carried && stage.Result.Revision != request.Task.Revision || request.Carried && stage.Result.Revision <= request.Task.Revision {
 		return stopped, proof, deployment.ErrInputs
 	}
 	// A Task whose command committed but whose container this owner never
@@ -88,6 +95,11 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 	stopped, err = r.appObservation(control.AppView{Operation: deployment.OperationSummary{ID: source.Operation, Plan: source.Plan}}, stage, native, false)
 	if err != nil {
 		return stopped, proof, err
+	}
+	if request.Carried {
+		// The closure names the binding's own position: the command and
+		// revision its source was bound at.
+		stopped.Command, stopped.Revision = source.Command, request.Task.Revision
 	}
 	stopped.Applied = false
 	stopped.Stopped = true

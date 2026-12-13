@@ -31,7 +31,7 @@ import { Load } from '../components/states';
 import { dayTime, hhmm, hhmmss } from '../lib/format';
 import { DEFAULT_POLL_MS, usePoll } from '../lib/usePoll';
 import { prefTimeZone } from '../lib/uiPrefs';
-import { dnsUpstreamLive } from '../lib/liveTopics';
+import { appsLive, dnsUpstreamLive } from '../lib/liveTopics';
 import { NetFrame, useNetLists } from './NetFrame';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
@@ -266,7 +266,7 @@ export function NetworkUpstreamFailuresPage() {
   const nodes = [...new Set([...(sq.data?.nodes ?? []).map((n) => n.node), ...items.map((x) => x.node), filter.node ?? ''])].filter(Boolean).sort();
   const ups = [...new Set([...(sq.data?.nodes ?? []).flatMap((n) => n.items.map((x) => x.upstream)), ...items.map((x) => x.upstream), filter.upstream ?? ''])].filter(Boolean).sort();
   const tenants = (session?.tenants ?? []).map((t) => t.id);
-  const aq = usePoll((s) => (tenant ? apps(tenant, s).then((p) => p.items.map((a) => a.app)) : Promise.resolve<string[]>([])), [tenant]);
+  const aq = usePoll((s) => (tenant ? apps(tenant, s).then((p) => p.items.map((a) => a.app)) : Promise.resolve<string[]>([])), [tenant], 0, appsLive(tenant));
   const keepText = tr('노드마다 클러스터 보관 기간만큼(기본 7d) 남음 · 질의한 이름은 남기지 않음');
   const badFilter = fq.error instanceof ApiError && fq.error.status === 422;
 

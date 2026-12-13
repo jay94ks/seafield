@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
@@ -95,7 +96,7 @@ func joinTestNodeB(t *testing.T, f *backupCoreFixture) ed25519.PrivateKey {
 func managedDNSCoreReport(t *testing.T, f *backupCoreFixture, key ed25519.PrivateKey) NetworkDNSProgress {
 	t.Helper()
 	owner := [32]byte(key.Public().(ed25519.PublicKey))
-	updates, err := f.p.ManagedDNSUpdates(f.s, owner)
+	updates, err := f.p.ManagedDNSUpdates(f.s, owner, false)
 	if err != nil || len(updates) != 1 {
 		t.Fatal("original derived update", len(updates), err)
 	}
@@ -152,7 +153,7 @@ func TestManagedDNSProjectionCoreOwnersCASAndFrozenSnapshot(t *testing.T) {
 		if !found || ref.Local.Owner != owner || ref.DesiredSource != 1 || ref.Serial != 1 || len(ref.Members) != 2 {
 			t.Fatal("reference authority lost members")
 		}
-		updates, err := f.p.ManagedDNSUpdates(f.s, owner)
+		updates, err := f.p.ManagedDNSUpdates(f.s, owner, false)
 		if err != nil || len(updates) != 0 {
 			t.Fatal("unchanged state produced another report", err)
 		}
@@ -321,7 +322,7 @@ func TestManagedDNSProjectionCorePolicyChangesKeepLifetimeAndLegacyBytes(t *test
 	group.Owners[0].Config.NegativeTTL++
 	group.Digest = appDNSDigest(group.Owners)
 	apps.network.Groups[0].Serial = ^uint32(0)
-	if _, code := f.p.publishDNSGroup(f.s, catalog, projection, "admin", apps, group); code != state.NotMet {
+	if _, code := f.p.publishDNSGroup(f.s, catalog, projection, "admin", apps, group, false); code != state.NotMet {
 		t.Fatal("shared serial wrapped", code)
 	}
 }
@@ -395,7 +396,7 @@ func TestManagedDNSLifetimeCoreDisabledAndReenable(t *testing.T) {
 	definition.Policy.Enabled = false
 	managedDNSChange(t, f, "never-published-disable", "configure-network-dns", f.s.Object(key).Revision, definition, state.Applied)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
-	updates, err := f.p.ManagedDNSUpdates(f.s, owner)
+	updates, err := f.p.ManagedDNSUpdates(f.s, owner, false)
 	if err != nil || len(updates) != 0 {
 		t.Fatal("initially disabled policy requested a native lifetime", err)
 	}
@@ -452,7 +453,7 @@ func TestManagedDNSLifetimeCoreDisabledAndReenable(t *testing.T) {
 	}
 	definition.Policy.TTL++
 	managedDNSChange(t, f, "disabled-update-after-closure", "configure-network-dns", f.s.Object(key).Revision, definition, state.Applied)
-	updates, err = f.p.ManagedDNSUpdates(f.s, owner)
+	updates, err = f.p.ManagedDNSUpdates(f.s, owner, false)
 	if err != nil || len(updates) != 0 {
 		t.Fatal("closed disabled policy granted a replacement lifetime", err)
 	}
@@ -470,5 +471,188 @@ func TestManagedDNSLifetimeCoreDisabledAndReenable(t *testing.T) {
 		if old.Closed == nil || current.Closed != nil || old.ID == current.ID || old.Lifetime == current.Lifetime || current.Generation <= old.Generation {
 			t.Fatal("reenable reused the irreversibly closed lifetime")
 		}
+	}
+}
+
+// The leaving-member view is a gated verdict: the report must say so and carry
+// the feature, and the two must agree.
+func TestManagedDNSProgressLeavingNeedsFeature(t *testing.T) {
+	f, _, _ := managedDNSProjectionFixture(t)
+	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
+	updates, err := f.p.ManagedDNSUpdates(f.s, owner, true)
+	if err != nil || len(updates) != 1 || !updates[0].Leaving {
+		t.Fatal("leaving update", len(updates), err)
+	}
+	r := updates[0]
+	r.Signature = ed25519.Sign(f.node, NetworkDNSProgressBytes(r))
+	cmd, err := r.Command()
+	if err != nil || !cmd.Uses(buildinfo.From(buildinfo.NetworkLeaveDNSV1)) {
+		t.Fatal("report must carry the feature", err)
+	}
+	stripped := cmd
+	stripped.Features = buildinfo.Features{}
+	stripped.RequestID = state.ReportRequestID(stripped)
+	_, result, err := state.ApplyTransactional(f.s, f.s.Index()+1, stripped, f.p.ValidateManaged, f.p.Reduce, f.p.AdmitModule, f.p.AdmitAppMutation, f.p.AdmitAppPatch)
+	if err == nil && result.Code == state.Applied {
+		t.Fatal("a leaving report without the feature was applied")
+	}
+	applyDNSCoreReport(t, f, r, state.Applied)
+	if used, ok := f.s.FeaturesUsed(); !ok || !used.Has(buildinfo.NetworkLeaveDNSV1) {
+		t.Fatal("the applied report must mark the feature used")
+	}
+}
+
+// A member that drains while the policy stays enabled: with the feature the
+// serving member publishes a view without it and the leaving member's own
+// instance is a retiring row that can be closed by its owner.
+func TestManagedDNSLeavingMemberRetiresAndCloses(t *testing.T) {
+	f, second, definition := managedDNSProjectionFixture(t)
+	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
+	projection, err := f.p.ProjectResources(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leavingOwner := [32]byte(second.Public().(ed25519.PublicKey))
+	for _, row := range projection.Resources.Networks.AllNetworks() {
+		if row.Tenant == definition.Tenant && row.Logical == definition.Network && row.Owner == leavingOwner {
+			managedDNSChange(t, f, "drain-leaving", "drain-network", row.Revision, NetworkSelection{Tenant: row.Tenant, ID: row.ID}, state.Applied)
+		}
+	}
+	servingOwner := [32]byte(f.node.Public().(ed25519.PublicKey))
+	if _, err := f.p.ManagedDNSUpdates(f.s, servingOwner, false); err != nil {
+		t.Log("without the feature the held network is skipped:", err)
+	}
+	updates, err := f.p.ManagedDNSUpdates(f.s, servingOwner, true)
+	if err != nil || len(updates) != 1 {
+		t.Fatal("leaving view update", len(updates), err)
+	}
+	r := updates[0]
+	r.Signature = ed25519.Sign(f.node, NetworkDNSProgressBytes(r))
+	applyDNSCoreReport(t, f, r, state.Applied)
+	apps, err := f.p.Apps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rows, _ := apps.NetworkDNS(leavingOwner)
+	if len(rows) != 1 || rows[0].Config.Enabled {
+		t.Fatal("the leaving member must keep a retiring row", len(rows))
+	}
+	authority, _, _ := apps.NetworkDNS(leavingOwner)
+	ref, _ := authority.ReferenceConsumer(rows[0].Reference)
+	proof := services.ReferenceClose{Cluster: f.p.Cluster, Consumer: ref.ID, Generation: ref.Generation, Lifetime: ref.Lifetime, Owner: leavingOwner, Boot: [32]byte{8}, At: 200, Native: "modeled-original-dns", Fenced: true, Settled: true, TTLExpired: true}
+	proof.Signature = ed25519.Sign(second, services.ReferenceCloseBytes(proof))
+	report, err := f.p.ManagedDNSClosure(f.s, leavingOwner, proof, 200)
+	if err != nil {
+		t.Fatal("the leaving instance cannot close", err)
+	}
+	report.Signature = ed25519.Sign(second, NetworkDNSProgressBytes(report))
+	applyDNSCoreReport(t, f, report, state.Applied)
+}
+
+// Disabled policy plus one leaving member: only the leaving member's row takes
+// the retiring grant; the other disabled row is granted as before.
+func TestManagedDNSDisabledPolicyWithLeavingMember(t *testing.T) {
+	f, second, definition := managedDNSProjectionFixture(t)
+	key := services.ManagedDNSKey(definition.Tenant, definition.Network)
+	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
+	definition.Policy.Enabled = false
+	managedDNSChange(t, f, "disable-before-leave", "configure-network-dns", f.s.Object(key).Revision, definition, state.Applied)
+	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
+	projection, err := f.p.ProjectResources(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leavingOwner := [32]byte(second.Public().(ed25519.PublicKey))
+	for _, row := range projection.Resources.Networks.AllNetworks() {
+		if row.Tenant == definition.Tenant && row.Logical == definition.Network && row.Owner == leavingOwner {
+			managedDNSChange(t, f, "drain-leaving-disabled", "drain-network", row.Revision, NetworkSelection{Tenant: row.Tenant, ID: row.ID}, state.Applied)
+		}
+	}
+	apps, err := f.p.Apps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, signer := range []ed25519.PrivateKey{f.node, second} {
+		owner := [32]byte(signer.Public().(ed25519.PublicKey))
+		_, rows, _ := apps.NetworkDNS(owner)
+		if len(rows) != 1 || rows[0].Config.Enabled {
+			t.Fatal("both original rows stay disabled", len(rows))
+		}
+	}
+	updates, err := f.p.ManagedDNSUpdates(f.s, [32]byte(f.node.Public().(ed25519.PublicKey)), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fully disabled view is frozen: no republish, so no row takes a new
+	// grant of either form (the retiring grant is only for a Draining member).
+	if len(updates) != 0 {
+		t.Fatal("a frozen disabled view was republished", len(updates))
+	}
+}
+
+// The serving owner's instance keeps covering a leaving member until its owner
+// reports that it applied a view without it; then the member can settle.
+func TestManagedDNSAppliedViewEndsCoverageOfLeavingMember(t *testing.T) {
+	f, second, definition := managedDNSProjectionFixture(t)
+	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
+	projection, err := f.p.ProjectResources(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leavingOwner := [32]byte(second.Public().(ed25519.PublicKey))
+	servingOwner := [32]byte(f.node.Public().(ed25519.PublicKey))
+	for _, row := range projection.Resources.Networks.AllNetworks() {
+		if row.Tenant == definition.Tenant && row.Logical == definition.Network && row.Owner == leavingOwner {
+			managedDNSChange(t, f, "drain-leaving-applied", "drain-network", row.Revision, NetworkSelection{Tenant: row.Tenant, ID: row.ID}, state.Applied)
+		}
+	}
+	updates, err := f.p.ManagedDNSUpdates(f.s, servingOwner, true)
+	if err != nil || len(updates) != 1 {
+		t.Fatal("leaving view update", len(updates), err)
+	}
+	r := updates[0]
+	r.Signature = ed25519.Sign(f.node, NetworkDNSProgressBytes(r))
+	applyDNSCoreReport(t, f, r, state.Applied)
+	// The leaving owner closes its own retiring instance.
+	apps, _ := f.p.Apps(f.s)
+	authority, rows, _ := apps.NetworkDNS(leavingOwner)
+	ref, _ := authority.ReferenceConsumer(rows[0].Reference)
+	proof := services.ReferenceClose{Cluster: f.p.Cluster, Consumer: ref.ID, Generation: ref.Generation, Lifetime: ref.Lifetime, Owner: leavingOwner, Boot: [32]byte{8}, At: 200, Native: "modeled-original-dns", Fenced: true, Settled: true, TTLExpired: true}
+	proof.Signature = ed25519.Sign(second, services.ReferenceCloseBytes(proof))
+	closure, err := f.p.ManagedDNSClosure(f.s, leavingOwner, proof, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closure.Signature = ed25519.Sign(second, NetworkDNSProgressBytes(closure))
+	applyDNSCoreReport(t, f, closure, state.Applied)
+
+	projection, _ = f.p.ProjectResources(f.s)
+	var leaving tenancy.Network
+	for _, row := range projection.Resources.Networks.AllNetworks() {
+		if row.Tenant == definition.Tenant && row.Logical == definition.Network && row.Owner == leavingOwner {
+			leaving = row
+		}
+	}
+	apps, _ = f.p.Apps(f.s)
+	if apps.network.Authority.NetworkReferencesSettled(leaving) {
+		t.Fatal("the serving instance covers the leaving member until its owner reports the applied view")
+	}
+	servingAuthority, servingRows, _ := apps.NetworkDNS(servingOwner)
+	report, err := f.p.ManagedDNSApplied(f.s, servingOwner, servingRows[0].Reference)
+	if err != nil || report.Applied == nil {
+		t.Fatal("applied report", err)
+	}
+	if _, err := f.p.ManagedDNSApplied(f.s, leavingOwner, servingRows[0].Reference); err == nil {
+		t.Fatal("another owner built the applied report")
+	}
+	_ = servingAuthority
+	report.Signature = ed25519.Sign(f.node, NetworkDNSProgressBytes(report))
+	applyDNSCoreReport(t, f, report, state.Applied)
+	apps, _ = f.p.Apps(f.s)
+	if !apps.network.Authority.NetworkReferencesSettled(leaving) {
+		t.Fatal("the leaving member still blocked after the applied view", apps.network.Authority.NetworkBlockers(leaving))
+	}
+	if _, err := f.p.ManagedDNSApplied(f.s, servingOwner, servingRows[0].Reference); err == nil {
+		t.Fatal("applied report offered again with nothing to end")
 	}
 }

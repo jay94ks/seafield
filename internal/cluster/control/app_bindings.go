@@ -34,6 +34,10 @@ type AppBindingSource struct {
 type AppBindingRelease struct {
 	Digest [32]byte
 	Proof  deployment.Closure
+	// Carried releases a binding whose source still names the older
+	// revision of a Task updated in place (carryingClaim); its command
+	// uses buildinfo.AppCarriedReleaseV1.
+	Carried bool `json:",omitempty"`
 }
 
 // AdmitAppPatch does not admit arbitrary user patches. The command is a signed
@@ -44,6 +48,9 @@ func (p Policy) AdmitAppPatch(s state.State, cmd state.Command, keys []string) b
 		return p.admitNodeDrainPatch(s, cmd, keys) || p.admitIdentityResourcePatch(s, cmd, keys)
 	}
 
+	if cmd.Key == TombstonePurgeKey {
+		return p.admitTombstonePurgePatch(s, cmd, keys)
+	}
 	if cmd.Key == ImageBuildKey {
 		return p.admitImageBuildVaultPatch(s, cmd, keys)
 	}
@@ -187,6 +194,28 @@ func (a Apps) Binding(task deployment.ObjectRef) (deployment.Binding, bool) {
 		}
 	}
 	return deployment.Binding{}, false
+}
+
+// GenerationBinding is the binding of the Task key at generation, with
+// the object position its source holds now. A same-generation runtime
+// update moves the source to the Task's new revision (aliases, settings,
+// a renewed socket), so a retiring owner that looks the binding up by the
+// revision of the original claim misses it, sends Gone, and the leader
+// refuses that while the binding is live (lab 2026-12-10, hsim coord).
+func (a Apps) GenerationBinding(key string, generation uint64) (deployment.ObjectRef, deployment.Binding, bool) {
+	for _, source := range a.sources {
+		if source.Task.Key == key && source.Task.Generation == generation {
+			b, ok := a.binding(source.Digest)
+			return source.Task, b, ok
+		}
+	}
+	return deployment.ObjectRef{}, deployment.Binding{}, false
+}
+
+// CarryingClaim is the newer same-generation claim of ref's Task whose
+// binding source was never carried to it (carryingClaim).
+func (a Apps) CarryingClaim(tenant, app string, ref deployment.ObjectRef) (deployment.Claim, bool) {
+	return carryingClaim(a.entries[appKey(tenant, app)], ref)
 }
 
 func (a Apps) BindingSource(digest [32]byte) (AppBindingSource, bool) {
@@ -611,7 +640,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 		index := slices.IndexFunc(a.sources, func(source AppBindingSource) bool {
 			return source.Digest == r.Release.Digest && source.Task.Key == r.Key
 		})
-		if index < 0 || !p.validBindingClosure(entry, a.sources[index], *r.Observation, r.At) {
+		if index < 0 || !p.validBindingClosure(entry, a.sources[index], *r.Observation, r.At, r.Release.Carried) {
 			return state.Refuse("the binding closure does not match the task's observation")
 		}
 		result, err = a.bindings.Release(a.bindings.Revision(), bound, vault.Approvals, volumeStates(registry), r.Release.Proof)
@@ -712,8 +741,17 @@ func carriedBinding(a Apps, source AppBindingSource, n deployment.Needs) int {
 	return at
 }
 
-func (p Policy) validBindingClosure(entry appEntry, source AppBindingSource, o deployment.Observation, at uint64) bool {
+func (p Policy) validBindingClosure(entry appEntry, source AppBindingSource, o deployment.Observation, at uint64, carried bool) bool {
 	claim, ok := bindingClaim(entry, source.Task)
+	if carried {
+		// The source never moved to its Task's in-place update: it closes
+		// against the newer claim of the same generation (carryingClaim),
+		// with the source's own command and revision in the observation.
+		if ok {
+			return false
+		}
+		claim, ok = carryingClaim(entry, source.Task)
+	}
 	if !ok || o.Cluster != p.Cluster || o.Key != source.Task.Key || o.Command != source.Command || o.Plan != source.Plan || o.Operation != source.Operation || o.Owner != claim.Step.Owner || o.Revision != source.Task.Revision || o.Generation != source.Task.Generation || !o.Stopped || !o.Gone || !o.Released || o.Retained || o.Pins != 0 || o.Sequence == 0 || o.At == 0 || o.At > at || o.Native == "" || len(o.Native) > 256 || strings.ContainsAny(o.Native, "\x00\r\n") || !ed25519.Verify(o.Owner[:], deployment.ObservationBytes(o), o.Signature) {
 		return false
 	}
@@ -733,6 +771,9 @@ type AppBindingRequest struct {
 	Task   deployment.ObjectRef
 	Digest [32]byte
 	At     int64
+	// Carried closes a source the in-place update never carried
+	// (AppBindingRelease.Carried).
+	Carried bool `json:",omitempty"`
 }
 type AppBindingPermit struct {
 	Task, Inputs deployment.ObjectRef
@@ -1118,7 +1159,7 @@ func (p Policy) AppInputClosure(s state.State, caller [32]byte, request AppBindi
 	}
 	b, ok := a.Binding(request.Task)
 	source, found := a.BindingSource(request.Digest)
-	if !ok || !found || b.Digest() != request.Digest || source.Task != request.Task || !p.ownsResource(s, caller, b.Needs().Use.NodeKey) || request.At < 0 || !p.validBindingClosure(a.entries[appKey(b.Needs().Use.Tenant, b.Needs().Use.App)], source, observation, uint64(request.At)) {
+	if !ok || !found || b.Digest() != request.Digest || source.Task != request.Task || !p.ownsResource(s, caller, b.Needs().Use.NodeKey) || request.At < 0 || !p.validBindingClosure(a.entries[appKey(b.Needs().Use.Tenant, b.Needs().Use.App)], source, observation, uint64(request.At), request.Carried) {
 		return AppBindingSource{}, access.ErrDenied
 	}
 	return source, nil

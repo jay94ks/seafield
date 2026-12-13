@@ -72,7 +72,7 @@ func (r *Runtime) networkConsumerPermit(ctx context.Context, key string, d recon
 	if err != nil {
 		return network.ConsumerBudget{}, view, projection, err
 	}
-	projection, err = r.controlPolicy.ProjectResources(view.State)
+	projection, err = r.controlPolicy.BorrowedProjection(view.State)
 	if err != nil {
 		return network.ConsumerBudget{}, view, projection, err
 	}

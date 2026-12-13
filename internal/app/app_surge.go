@@ -93,8 +93,7 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 		}
 		// Without a parked record this server never created the original
 		// (or never started it): nothing of that generation can run.
-		ref := deployment.ObjectRef{Key: key, Generation: generation, Revision: c.Result.Revision}
-		if b, exists := apps.Binding(ref); exists {
+		if ref, b, exists := apps.GenerationBinding(key, generation); exists {
 			observation, proof, err := r.CollectAppTaskClosure(ctx, control.AppBindingRequest{Task: ref, Digest: b.Digest()})
 			if err != nil {
 				return false, fmt.Errorf("superseded %s generation %d: input closure: %w", key, generation, err)

@@ -213,3 +213,33 @@ func TestEngineDeleteOfAnEarlierIdentitysNetwork(t *testing.T) {
 		t.Fatal("the current key's network", a)
 	}
 }
+
+// A retried delete hook can come without labels (the sfc driver forgot them
+// after a failed first attempt). It is answered only while this daemon is
+// removing that engine network itself.
+func TestEngineDeleteWithoutLabelsOfOurOwnRemove(t *testing.T) {
+	h := &EngineHooks{Owner: "cluster/current", LocalOwner: func(string) bool { return true }}
+	del := func(id string) EngineAnswer {
+		return h.Delete(EngineDelete{EngineEnvelope: EngineEnvelope{OpID: "delete:" + id}, ID: id})
+	}
+	if a := del("net-1"); a.Code != EngineNotOwner {
+		t.Fatal("an unlabeled delete nobody removes was answered", a)
+	}
+	done := h.ExpectRemove("net-1")
+	if !h.Removing("net-1") || h.Removing("net-2") {
+		t.Fatal("removing")
+	}
+	if a := del("net-1"); a.Result != EngineApplied {
+		t.Fatal("our own remove's unlabeled delete", a)
+	}
+	if a := del("net-2"); a.Code != EngineNotOwner {
+		t.Fatal("another network's unlabeled delete was answered", a)
+	}
+	done()
+	if h.Removing("net-1") {
+		t.Fatal("remove not forgotten")
+	}
+	if a := del("net-1"); a.Code != EngineNotOwner {
+		t.Fatal("answered after the remove ended", a)
+	}
+}

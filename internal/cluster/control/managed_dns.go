@@ -127,12 +127,21 @@ func (p Policy) configureManagedDNS(s state.State, op UserOperation) (map[string
 	if err != nil {
 		return nil, err
 	}
+	leaving := managedDNSLeaving(s, false)
 	if !definition.RetainReserved {
-		_, err = definition.Plans(catalog, projection.Resources.Networks, authority, op.Change.Principal, 1, 1, registrations)
+		plan := definition.Plans
+		if leaving {
+			plan = definition.PlansLeaving
+		}
+		_, err = plan(catalog, projection.Resources.Networks, authority, op.Change.Principal, 1, 1, registrations)
 	} else {
 		// Disabling retains the original members under their already reserved
 		// network change. It allocates no replacement/native serving instance.
-		_, err = definition.RetainedPlans(catalog, projection.Resources.Networks, authority, op.Change.Principal, 1, 1, registrations)
+		retained := definition.RetainedPlans
+		if leaving {
+			retained = definition.RetainedPlansLeaving
+		}
+		_, err = retained(catalog, projection.Resources.Networks, authority, op.Change.Principal, 1, 1, registrations)
 	}
 	if err != nil {
 		return nil, err
@@ -246,7 +255,7 @@ func (p Policy) managedDNSRegistrationsFromApps(s state.State, apps Apps, projec
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	objects := s.Objects("")
+	objects := s.SharedObjects()
 	var out []services.DNSRegistration
 	for _, key := range keys {
 		row, found := projection.Goals[key]

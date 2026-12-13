@@ -10,8 +10,8 @@ import { Badge, Card } from '../components/ui';
 import { DataTable, type Column } from '../components/DataTable';
 import { Load } from '../components/states';
 import { Menu } from '../components/Menu';
-import { usePoll } from '../lib/usePoll';
-import { ingressLive } from '../lib/liveTopics';
+import { usePoll, type Loaded } from '../lib/usePoll';
+import { bookLive, BOOK } from '../lib/liveTopics';
 import { TargetSlotsCard } from './IngressTree';
 import { AppEgressBody } from './NetworkEgress';
 import { tr } from '../i18n';
@@ -46,9 +46,8 @@ const pct = (x?: number) => (x === undefined ? '' : ` · ${tr('오류')} ${(x * 
 const rate = (x: number) => (x >= 10 ? x.toFixed(0) : x.toFixed(1));
 
 /** 앱 상세 › 인그레스: 이 앱으로 들어오는 경로와 받는 컨테이너 */
-export function AppIngressTab({ a }: { a: AppView }) {
+export function AppIngressTab({ a, q }: { a: AppView; q: Loaded<Awaited<ReturnType<typeof ingress>>> }) {
   const navigate = useNavigate();
-  const q = usePoll((s) => ingress({ tenant: a.tenant }, s), [a.tenant], 30_000, ingressLive(a.tenant));
   const [chip, setChip] = useState<'' | 'external' | 'local' | 'problem'>('');
   const detail = (inst: IngressInstance) => `/shared/ingress/${enc(a.tenant)}/${enc(a.app)}?node=${enc(inst.node)}`;
   return (
@@ -157,7 +156,7 @@ export function AppIngressTab({ a }: { a: AppView }) {
 
 /** 앱 상세 › 바깥 연결: 앱 단계 목록과 실제로 열린 대상 (앱 정의에서 바꾼다) */
 export function AppEgressTab({ a }: { a: AppView }) {
-  const q = usePoll((s) => egress(EGRESS.app(a.tenant, a.app), s), [a.tenant, a.app], 0);
+  const q = usePoll((s) => egress(EGRESS.app(a.tenant, a.app), s), [a.tenant, a.app], 0, bookLive(BOOK.egress));
   return (
     <Load q={q} what={tr('바깥 연결을 불러오지 못했습니다')}>
       {(v) => (

@@ -382,6 +382,10 @@ func nodeDiagnosticsCommand(g *globals) *cli.Command {
 		Name:  "diagnostics",
 		Args:  "NODE",
 		Short: "Save a diagnostics bundle (tar.gz, no secrets) of a node",
+		Long: `The bundle holds a config summary, the node status, the newest events and
+Go pprof profiles: heap and goroutine always, CPU with --cpu-profile. A profile
+that does not fit the 64KiB limit is left out (goroutine first, then heap) and
+named in Omitted. Open them with go tool pprof.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "out", "", "write the bundle to this new `file` (default NODE-diagnostics.tar.gz)")
 			fs.StringVar(&dir, "dir", "", "save the bundle and every inspect topic the node answers into this new `directory` (DIR/<topic>.json, DIR/index.json)")

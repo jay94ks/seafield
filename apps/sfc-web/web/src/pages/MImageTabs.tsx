@@ -11,7 +11,7 @@ import { MCards, MDetail, MSec, MTiles, useReadOnlyTop } from '../mobile/ReadOnl
 import { buildStatus, cacheTotal, policyText, source } from './ImageBuilds';
 import { ORIGIN, PULL } from './ImageTrust';
 import { RegistryCert, STATUS } from './Registry';
-import { registriesLive } from '../lib/liveTopics';
+import { BOOK, bookLive, buildsLive, registriesLive, tenantRecordLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { nodeName } from '../lib/nodeNames';
 
@@ -60,7 +60,7 @@ export function MRegistryTab() {
 
 export function MExternalTab() {
   const tenant = useTop(tr('외부 저장소'), tr('등록·로그인 정보·경로 바꾸기와 로그인 시험은 넓은 화면에서'));
-  const q = usePoll((s) => externalRegistries(tenant, s), [tenant]);
+  const q = usePoll((s) => externalRegistries(tenant, s), [tenant], 0, bookLive(BOOK.externalRegistries));
   return (
     <Load q={q} what={tr('외부 저장소를 읽지 못했습니다')}>
       {(p) => (
@@ -93,9 +93,9 @@ export function MExternalTab() {
 
 export function MBuildsTab() {
   const tenant = useTop(tr('빌드'), tr('빌드 만들기·고치기·시작·캐시 비우기는 넓은 화면에서'));
-  const ctxQ = usePoll((s) => buildContexts(tenant, s), [tenant]);
-  const polQ = usePoll((s) => buildPolicy(tenant, s), [tenant], 0);
-  const cacheQ = usePoll((s) => buildCache(tenant, s), [tenant], 0);
+  const ctxQ = usePoll((s) => buildContexts(tenant, s), [tenant], 0, buildsLive(tenant));
+  const polQ = usePoll((s) => buildPolicy(tenant, s), [tenant], 0, buildsLive(tenant));
+  const cacheQ = usePoll((s) => buildCache(tenant, s), [tenant], 0, buildsLive(tenant));
   const used = cacheTotal(cacheQ.data);
   const limit = cacheQ.data?.cacheBytes;
   return (
@@ -135,7 +135,7 @@ export function MBuildsTab() {
 
 export function MTrustTab() {
   const tenant = useTop(tr('신뢰 출처'), tr('신뢰 출처 추가·경로 바꾸기·빼기는 넓은 화면에서'));
-  const q = usePoll((s) => imageTrust(tenant, s), [tenant]);
+  const q = usePoll((s) => imageTrust(tenant, s), [tenant], 0, tenantRecordLive(tenant));
   if (q.error && noEndpoint(q.error)) return <Empty title={tr('서버 기능 대기')}>{tr('웹 서버에 신뢰 출처 끝점이 아직 없습니다.')}</Empty>;
   return (
     <Load q={q} what={tr('신뢰 출처를 읽지 못했습니다')}>

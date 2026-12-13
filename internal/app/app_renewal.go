@@ -66,6 +66,15 @@ func (r *Runtime) renewalFresh(o deployment.Observation, now uint64) bool {
 	return now-at < limit
 }
 
+// observationNeedsWrite is the owner's one decision between a Raft write and a
+// renewal over SFCP: a fact is written when none is stored, the stored one
+// expired, or the new one differs from it (deployment.ObservationRenews). In
+// the fact-only form (Observation.Facts) nothing that moves with time is part
+// of a fact, so an unchanged workload always renews.
+func observationNeedsWrite(stored *deployment.Observation, next deployment.Observation) bool {
+	return stored == nil || stored.Expired || !deployment.ObservationRenews(*stored, next)
+}
+
 // renewAppObservation sends report to the leader as a renewal when its
 // observation only renews the stored fact. It reports false when the report
 // carries a new fact (or revives an expired one) that Raft must record.
@@ -83,7 +92,7 @@ func (r *Runtime) renewAppObservation(ctx context.Context, report control.AppPro
 		return false, nil
 	}
 	stage, ok := e.Stage(report.Key)
-	if !ok || stage.Observation == nil || stage.Observation.Expired || !deployment.ObservationRenews(*stage.Observation, *report.Observation) {
+	if !ok || observationNeedsWrite(stage.Observation, *report.Observation) {
 		return false, nil
 	}
 	link, _ := r.leaderLink()

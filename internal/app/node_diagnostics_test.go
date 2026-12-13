@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/eventlog"
@@ -73,7 +74,7 @@ func TestNodeDiagnosticsArchiveUsesAllowlistedLogsAndBoundedPrivateFiles(t *test
 // goroutine profile; only one CPU profile runs per process at a time.
 func TestNodeDiagnosticsCarryProfiles(t *testing.T) {
 	profiles, err := diagnosticProfiles(context.Background(), 1)
-	if err != nil || len(profiles) != 2 || profiles[0].name != "profile-cpu.pb.gz" || profiles[1].name != "profile-goroutine.pb.gz" {
+	if err != nil || len(profiles) != 3 || profiles[0].name != "profile-cpu.pb.gz" || profiles[1].name != "profile-heap.pb.gz" || profiles[2].name != "profile-goroutine.pb.gz" {
 		t.Fatal(profiles, err)
 	}
 	for _, p := range profiles {
@@ -82,12 +83,21 @@ func TestNodeDiagnosticsCarryProfiles(t *testing.T) {
 		}
 	}
 	bundle, err := packNodeDiagnostics("node-a", time.Unix(1, 0), struct{}{}, struct{}{}, nil, nil, profiles...)
-	if err != nil || !bundle.Valid("node-a") || bundle.Truncated {
+	if err != nil || !bundle.Valid("node-a") {
 		t.Fatal(bundle.Truncated, err)
 	}
+	// A test process that has run many tests holds a heap profile too big for
+	// the bundle (as a bloated node does): then the profiles that did not fit
+	// are named in Omitted, last first, and only they.
 	names := diagnosticMembers(t, bundle.Data)
-	if !slices.Contains(names, "profile-cpu.pb.gz") || !slices.Contains(names, "profile-goroutine.pb.gz") {
-		t.Fatal(names)
+	for _, want := range []string{"profile-cpu.pb.gz", "profile-heap.pb.gz", "profile-goroutine.pb.gz"} {
+		code := strings.TrimSuffix(strings.TrimPrefix(want, "profile-"), ".pb.gz")
+		if !slices.Contains(names, want) && !slices.Contains(bundle.Omitted, "profile-"+code) {
+			t.Fatal("profile neither carried nor named in Omitted", want, names, bundle.Omitted)
+		}
+	}
+	if bundle.Truncated != (len(bundle.Omitted) > 0) {
+		t.Fatal(bundle.Truncated, bundle.Omitted)
 	}
 	// Profiles that do not fit are dropped from the end; the bundle says so.
 	big := diagnosticProfile{"profile-goroutine.pb.gz", bytes.Repeat([]byte{0x1f}, control.NodeDiagnosticsExpandedBytes)}

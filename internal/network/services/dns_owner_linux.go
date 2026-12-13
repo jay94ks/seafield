@@ -261,6 +261,13 @@ func (o *DNSOwner) save(m Settings, d DNSManager, stopped bool) error {
 	return nil
 }
 
+// keep makes m and d the owner's state without writing the journal. Only for
+// changes that a restart does not need (the forward cache); everything else
+// goes through save.
+func (o *DNSOwner) keep(m Settings, d DNSManager) {
+	o.settings, o.dns = m, d
+}
+
 func (o *DNSOwner) proof(step SettingsStep) SettingsProof {
 	p := SettingsProof{Cluster: o.settings.cluster, Owner: o.settings.owner, Boot: o.boot, Action: step.Action, Key: step.Key, Group: step.Group, Operation: step.Operation.ID, Kind: step.Operation.Kind, Generation: step.Operation.Target.Generation, Spec: step.Operation.Target.Spec, Outcome: reconcile.EffectApplied, Synced: true, NoPending: true}
 	if step.Operation.Kind == reconcile.Remove {
@@ -661,16 +668,18 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 	}
 	m, d, h, err := o.settings.AcquireDNS(p.Catalog, p.Networks, p.Authority, protected, g.tenant, g.id, a, raw, o.clock())
 	acquireTime = time.Since(at)
-	if err == nil {
-		at = time.Now()
-		err = o.save(m, d, false)
-		saveTime = time.Since(at)
-	}
 	if err != nil {
 		o.mu.Unlock()
 		cancel()
 		return nil, nil, err
 	}
+	// The query's pin is held by this very process: a restart is itself the
+	// proof that it ended, and recovery returns whatever pin an older save
+	// still carries. So the pin stays in memory; any later save (apply,
+	// retire, close) writes the live pins with the rest of the state.
+	at = time.Now()
+	o.keep(m, d)
+	saveTime = time.Since(at)
 	at = time.Now()
 	result, err := o.dns.AnswerFor(p.Catalog, p.Networks, p.Authority, h.Query, raw, o.clock(), p.Upstreams, p.Unavailable)
 	answerTime = time.Since(at)
@@ -694,7 +703,7 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 			m, d, e = o.settings.ReleaseDNS(o.dns, h, o.holdClock(), proof)
 		}
 		if e == nil {
-			e = o.save(m, d, false)
+			o.keep(m, d) // see query: the pin never needs the journal
 		}
 		if e != nil {
 			o.failed = true
@@ -774,7 +783,12 @@ func (o *DNSOwner) forward(ctx context.Context, p DNSOwnerPolicy, plan DNSForwar
 				return nil, e
 			}
 			d, result, err := protected.CompleteForward(current.Catalog, current.Networks, current.Authority, exchange, peer, raw, o.clock())
-			err = errors.Join(err, o.save(o.settings, d, false))
+			// A completed forward only adds a cache entry (and the zones
+			// protected on the way). The cache is never needed after a
+			// restart and the next real save carries it, so the journal is
+			// not rewritten for it: one query used to cost a full encode
+			// and a synchronous write here.
+			o.keep(o.settings, d)
 			o.mu.Unlock()
 			return result, err
 		}

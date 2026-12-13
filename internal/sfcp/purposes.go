@@ -171,12 +171,16 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest: envelope(4096, bySnapshot),
 		KindChunk:   {fields: []int{8, -1, 32}, budget: 128<<10 + 64, allow: bySnapshot},
 		KindDone:    {fields: []int{8, 8, 32}, budget: 128, allow: bySnapshot},
-	}, limit: 2},
+		// longLived: a snapshot over a slow link takes longer than the 30s
+		// request budget; the handler bounds each chunk read instead.
+	}, limit: 2, longLived: true},
 	Observation: {name: "observation", shape: ShapeReport, kinds: map[uint8]kindSpec{
 		KindResponse:       {fields: []int{32}, budget: 2048, allow: byRespond}, // + optional refused-item bitmap
 		KindWorkloadReport: report(),
 		KindEventBatch:     report(),
 		KindAppRenewal:     report(),
+		KindBackendReport:  report(),
+		KindHoldSync:       report(),
 	}, limit: 8, perPeer: 4},
 	Packet: {name: "packet", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
 		1: {fields: []int{32, 16, 16, -1}, budget: 65535 + 128, allow: byTunnel},
@@ -253,6 +257,14 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  envelope(nodeKeyBudget, byMember),
 		KindResponse: envelope(nodeKeyBudget, byMember),
 	}, limit: 8, perPeer: 4},
+	// IngressConnect: a placed gateway's ingress asks the node running a task
+	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
+	// follow an accepted answer on the same stream). Needs the feature so no
+	// node is asked that cannot judge the request.
+	IngressConnect: {name: "ingress-connect", shape: ShapeDuplex, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(ingressConnectBudget, byMember),
+		KindResponse: envelope(ingressConnectBudget, byMember),
+	}, limit: 2048, perPeer: 1024, longLived: true, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberIngressBackendGrantV1)}},
 	// Subscribe/publish (devel/design/sfcp-topics.md): one long-lived stream
 	// per subscription, with no stream limit (Jay 2026-11-28 10:27 KST); the
 	// handler bounds queues, patterns and held messages per stream. Messages ride tag 1 of kind 16 (optional extension

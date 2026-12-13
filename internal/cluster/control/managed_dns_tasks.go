@@ -34,7 +34,7 @@ func (p Policy) managedTaskDNSNetworks(s state.State, g deployment.GoalCommand) 
 		aliases = append(aliases, alias)
 	}
 	slices.Sort(aliases)
-	objects := s.Objects("")
+	objects := s.SharedObjects()
 	var out []managedTaskDNSNetwork
 	for _, alias := range aliases {
 		attachment := service.Networks[alias]
@@ -100,7 +100,11 @@ func (p Policy) validateManagedTaskDNS(s state.State, projection ResourceProject
 		if err != nil {
 			return err
 		}
-		if _, err := definition.Plans(catalog, projection.Resources.Networks, authority, network.Source.Principal, 1, 1, registrations); err != nil {
+		plan := definition.Plans
+		if managedDNSLeaving(s, false) {
+			plan = definition.PlansLeaving
+		}
+		if _, err := plan(catalog, projection.Resources.Networks, authority, network.Source.Principal, 1, 1, registrations); err != nil {
 			return err
 		}
 	}

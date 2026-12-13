@@ -65,7 +65,7 @@ func (r *Runtime) reconcileNetworkLeaves(ctx context.Context, v cluster.View) er
 	if len(members) == 0 {
 		return nil
 	}
-	projection, err := r.controlPolicy.ProjectResources(v.State)
+	projection, err := r.controlPolicy.BorrowedProjection(v.State)
 	if err != nil {
 		return err
 	}
@@ -121,11 +121,25 @@ func (r *Runtime) publishNetworkLeave(ctx context.Context, v cluster.View, m ten
 	return nil
 }
 
+// waiting logs why a drained member cannot leave yet, once per member
+// revision and reason (the closure returns nothing while it waits).
+func (p *networkLeaveProblem) waiting(m tenancy.Network, reason string) {
+	key := fmt.Sprintf("%s/%s/%d/%s", m.Tenant, m.ID, m.Revision, reason)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lastWait == key {
+		return
+	}
+	p.lastWait = key
+	logsub.Infof(logsub.Network, "network %s/%s: drained member waits to leave: %s", m.Tenant, m.Logical, reason)
+}
+
 // networkLeaveProblem logs a leave the cluster refused as a condition
 // failure once per member revision, not on every pass.
 type networkLeaveProblem struct {
-	mu   sync.Mutex
-	last string
+	mu       sync.Mutex
+	last     string
+	lastWait string
 }
 
 func (p *networkLeaveProblem) refused(m tenancy.Network) {

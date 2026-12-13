@@ -102,7 +102,10 @@ func (t *tunnelRuntime) routePathWork(v cluster.View, scope []byte) (control.Rou
 	if err != nil {
 		return empty, false, err
 	}
-	projection, err := t.r.controlPolicy.ProjectResources(v.State)
+	// Borrowed and shared per committed state: every inbound TUN path check
+	// asks this, and an owned projection per check was ~40% of vps-1's sfcd
+	// allocations (heap 2026-12-12). Only read below.
+	projection, err := t.r.controlPolicy.ReadProjection(v.State)
 	if err != nil || projection.NetworkAuthority == nil {
 		return empty, false, err
 	}

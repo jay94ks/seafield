@@ -260,7 +260,7 @@ func (p Policy) Validate(before, after state.State, c state.Command) error {
 // never from a single growing value or a stale pre-proposal cache.
 func (p Policy) Project(s state.State) (Graph, error) {
 	g := Graph{Nodes: map[string]NodeSpec{}, Bridges: map[string]network.BridgeSpec{}, Tunnels: map[string]network.TunnelSpec{}, Tasks: map[string]workload.ContainerSpec{}, Ingress: map[string]ingress.Spec{}, nodeObjects: map[string]state.Object{}}
-	objects := s.Objects("")
+	objects := s.SharedObjects()
 	for _, key := range Sorted(objects) {
 		o := objects[key]
 		if !o.Present {

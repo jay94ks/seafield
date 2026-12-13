@@ -38,7 +38,7 @@ import { ErrorBand, Load } from '../components/states';
 import { DEFAULT_POLL_MS, usePoll, type Loaded } from '../lib/usePoll';
 import { ago, fmtBytes } from '../lib/format';
 import { eulReul, eunNeun, iGa } from '../lib/josa';
-import { nodeShellSessionsLive } from '../lib/liveTopics';
+import { nodeShellLive, nodeShellSessionsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -688,7 +688,7 @@ const IDLE_CHOICES: [number, string][] = [
 ];
 
 export function ShellSettingsDialog({ onClose }: { onClose: () => void }) {
-  const q = usePoll((s) => nodeShellPolicy(s), [], 0);
+  const q = usePoll((s) => nodeShellPolicy(s), [], 0, nodeShellLive);
   return (
     <Load q={q} what={tr('노드 셸 설정을 읽지 못했습니다')}>
       {(p) => <ShellSettingsForm p={p} onClose={onClose} />}
@@ -806,7 +806,7 @@ function ShellSettingsForm({ p, onClose }: { p: NodeShellPolicy; onClose: () => 
 // ── 사용자 상세 › 노드 셸 권한 ──
 
 export function UserShellSection({ u }: { u: UserRecord }) {
-  const q = usePoll((s) => nodeShellPolicy(s), [], 0);
+  const q = usePoll((s) => nodeShellPolicy(s), [], 0, nodeShellLive);
   const [edit, setEdit] = useState(false);
   const grant = q.data?.grants.find((g) => g.user === u.id)?.nodes ?? [];
   return (
@@ -915,7 +915,7 @@ export function NodeShellListPage() {
                         <td>{n.sudo ? tr('허용') : tr('막기')}</td>
                         <td>{mine ? tr('{mine}개 열림', { mine }) : '—'}</td>
                         <td style={{ textAlign: 'right' }}>
-                          <button type="button" className={`btn sm${blocked ? '' : ' primary'}`} disabled={!!blocked} title={blocked} onClick={() => navigate(`/servers/${encodeURIComponent(n.node)}/shell?new=1`)}>
+                          <button type="button" className={`btn sm${blocked ? '' : ' primary'}`} disabled={!!blocked} title={blocked} onClick={() => navigate(`/c/nodes/${encodeURIComponent(n.node)}/shell?new=1`)}>
                             {tr('셸 열기')}</button>
                         </td>
                       </tr>

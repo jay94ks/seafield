@@ -31,7 +31,9 @@ func (r *Runtime) recordLogin(rec loginlog.Record) {
 	}
 	if err := store.Add(rec, time.Now()); err != nil {
 		logsub.Warnf(logsub.Diag, "login record not kept: %v", err)
+		return
 	}
+	r.loginAdded(rec)
 }
 
 func (r *Runtime) loginRecords(ctx context.Context, view cluster.View, session access.Session, q loginlog.Query) (loginlog.Page, error) {

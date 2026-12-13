@@ -15,7 +15,7 @@ import { Dialog } from '../components/Dialog';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { DEFAULT_POLL_MS, usePoll } from '../lib/usePoll';
 import { fmtBytes, fmtTime, middle } from '../lib/format';
-import { volumeDetailLive } from '../lib/liveTopics';
+import { BOOK, bookLive, volumeDetailLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -80,7 +80,7 @@ export function BackupCard({ tenant, v, q, canDeploy, isAdmin, onChanged }: { te
   const full = ws && ws.used.count >= ws.count ? tr('테넌트 백업 한도({count}개)를 다 썼습니다. 오래된 백업을 지운 뒤 하세요.', { count: ws.count }) : undefined;
   const rows = (q.data?.backups ?? []).filter((b) => b.phase !== 'Deleted').sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   // 보관 위치: 이 테넌트가 쓸 수 있는 이 노드의 백업 저장소 (backup-stores?tenant). 못 읽으면 노드 기본으로 보낸다
-  const sq = usePoll((s) => (v.node ? backupStores(tenant, s) : Promise.resolve(undefined)), [tenant, v.node]);
+  const sq = usePoll((s) => (v.node ? backupStores(tenant, s) : Promise.resolve(undefined)), [tenant, v.node], 0, bookLive(BOOK.backupStores));
   const stores = (sq.data?.stores ?? []).filter((x) => x.node === v.node);
   const [store, setStore] = useState('');
   const chosen = stores.some((x) => x.name === store) ? store : (stores.find((x) => x.default)?.name ?? stores[0]?.name ?? 'default');

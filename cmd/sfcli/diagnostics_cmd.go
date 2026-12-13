@@ -57,11 +57,36 @@ func diagnosticsGrantsCommand(g *globals) *cli.Command {
 	}
 }
 
+// resolveDiagnosticsNodes maps node names (or ids) to ids; sorting and
+// de-duplicating come after, on the ids.
+func resolveDiagnosticsNodes(g *globals, c *cli.Context, s *session, refs []string) ([]string, error) {
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		id, err := g.node(c, s, ref)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// canonicalDiagnosticsNodes is the order the book requires: ids sorted, no
+// repeats. It runs on ids, after names are resolved (lab 2026-12-13: names
+// sorted by name were not sorted by id and the change was refused).
+func canonicalDiagnosticsNodes(ids []string) []string {
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
 func diagnosticsNodesText(nodes []string) string {
 	out := make([]string, len(nodes))
 	for i, n := range nodes {
 		if n == control.DiagnosticsAllNodes {
 			n = "all nodes"
+		} else {
+			n = cli.NodeName(n)
 		}
 		out[i] = n
 	}
@@ -95,9 +120,15 @@ func diagnosticsChangeCommand(g *globals, verb string) *cli.Command {
 			list := slices.Clone([]string(nodes))
 			if all {
 				list = []string{control.DiagnosticsAllNodes}
+			} else {
+				// People give names; the book holds ids, sorted by id.
+				ids, err := resolveDiagnosticsNodes(g, c, s, list)
+				if err != nil {
+					return err
+				}
+				list = ids
 			}
-			slices.Sort(list)
-			list = slices.Compact(list)
+			list = canonicalDiagnosticsNodes(list)
 			ctx, cancel := g.Deadline(c)
 			v, err := s.Client.DiagnosticsReads(ctx, s.Target, s.Stored.Session)
 			cancel()

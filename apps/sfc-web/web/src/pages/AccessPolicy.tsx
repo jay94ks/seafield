@@ -16,6 +16,7 @@ import { Card, Field, PageHeader } from '../components/ui';
 import { usePoll } from '../lib/usePoll';
 import { SettingsTabs } from './AiSettings';
 import { tr } from '../i18n';
+import { serversLive } from '../lib/liveTopics';
 
 /** set-access-policy를 받는 기능 (X10 /cluster/features의 cluster 목록, 0.1.0 기본 기능 v1) */
 export const ACCESS_POLICY_FEATURE = 'account-compat-credentials-v1';
@@ -37,13 +38,13 @@ export function AccessPolicyPage() {
   const q = usePoll((s) => accessPolicy(s), [], 0);
   const session = useSession();
   const admin = session.user.systemAdmin;
-  const fq = usePoll((s) => (admin ? clusterFeatures(s).catch(() => undefined) : Promise.resolve(undefined)), [admin], 0);
+  const fq = usePoll((s) => (admin ? clusterFeatures(s).catch(() => undefined) : Promise.resolve(undefined)), [admin], 0, serversLive);
   // 읽지 못하면 막지 않고 sfcd 판정에 맡긴다
   const ready = fq.data ? fq.data.cluster.includes(ACCESS_POLICY_FEATURE) : true;
   const [editing, setEditing] = useState(false);
   return (
     <>
-      <PageHeader title={tr('설정')} actions={<Refresh q={q} poll={false} />} />
+      <PageHeader title={tr('설정')} actions={<Refresh q={q} />} />
       <SettingsTabs />
       <Load q={q} what={tr('접근 수명을 읽지 못했습니다')}>
         {(p) => (

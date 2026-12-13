@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
@@ -41,6 +42,7 @@ func (r *Runtime) resolveDeployImages(app control.AppView, e deployment.Executio
 		}
 		report := r.newAppProgress(v, latest, "resolve-images", "", nil)
 		report.Images = images
+		report.IngressShared = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1)
 		if err = r.sendAppProgress(ctx, report); err != nil {
 			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tag resolutions not recorded: %v", app.Tenant, app.App, err)
 		}

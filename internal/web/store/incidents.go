@@ -320,9 +320,9 @@ func (s *Store) GetIncidentPolicy() (*IncidentPolicy, error) {
 
 // UpdateIncidentPolicy changes the cluster policy in a transaction; fn
 // gets nil when it was never set and returns the row to store.
-func (s *Store) UpdateIncidentPolicy(fn func(p *IncidentPolicy) (*IncidentPolicy, error)) (*IncidentPolicy, error) {
-	var out *IncidentPolicy
-	err := s.db.Update(func(tx *bolt.Tx) error {
+func (s *Store) UpdateIncidentPolicy(fn func(p *IncidentPolicy) (*IncidentPolicy, error)) (out *IncidentPolicy, err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", ID: "incident-policy"}) }()
+	err = s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketIncidentPolicy)
 		var cur *IncidentPolicy
 		var v IncidentPolicy
@@ -361,9 +361,9 @@ func (s *Store) GetAppIncidentPolicy(tenant, app string) (*AppIncidentPolicy, er
 
 // UpdateAppIncidentPolicy changes one app's policy in a transaction; fn
 // gets nil when it was never set.
-func (s *Store) UpdateAppIncidentPolicy(tenant, app string, fn func(p *AppIncidentPolicy) (*AppIncidentPolicy, error)) (*AppIncidentPolicy, error) {
-	var out *AppIncidentPolicy
-	err := s.db.Update(func(tx *bolt.Tx) error {
+func (s *Store) UpdateAppIncidentPolicy(tenant, app string, fn func(p *AppIncidentPolicy) (*AppIncidentPolicy, error)) (out *AppIncidentPolicy, err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", Tenant: tenant, ID: "app-incident/" + app}) }()
+	err = s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketIncidentPolicy)
 		var cur *AppIncidentPolicy
 		var v AppIncidentPolicy
@@ -449,7 +449,8 @@ func (s *Store) GetIncidentWatcher() (*IncidentWatcher, error) {
 }
 
 // PutIncidentWatcher stores the watcher state.
-func (s *Store) PutIncidentWatcher(w *IncidentWatcher) error {
+func (s *Store) PutIncidentWatcher(w *IncidentWatcher) (err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", ID: "incident-policy"}) }()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketIncidentPolicy), keyWatcher, w)
 	})

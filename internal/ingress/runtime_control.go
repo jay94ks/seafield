@@ -167,6 +167,12 @@ func (i *instance) backendControlExpired(id string, now uint64) bool {
 // ValidateLocalGateways is an adapter observation. Callers sign its exact
 // configuration before proposing a management change; the Raft reducer never
 // enumerates interfaces or depends on another machine's clock.
+//
+// Only the local gateway's addresses must be on this node. The external
+// gateway's addresses are the node's announced public addresses and are not
+// checked (agreed with Jay at the listen/bind split): behind NAT (iwinv VPS)
+// the public IP is on no interface, and that gateway listens on the node's
+// bind address instead (gatewayListenAddress).
 func ValidateLocalGateways(c GatewayConfiguration) error {
 	if err := c.Validate(); err != nil {
 		return err
@@ -174,34 +180,36 @@ func ValidateLocalGateways(c GatewayConfiguration) error {
 	if len(c.External.AllowedSources) != 0 {
 		return fmt.Errorf("%w: external: sources are only for the local gateway (the external one takes every source)", ErrRoute)
 	}
-	addresses, err := net.InterfaceAddrs()
-	if err != nil {
-		return err
-	}
-	local := map[netip.Addr]bool{}
-	var loopback []netip.Prefix
-	for _, address := range addresses {
-		if p, e := netip.ParsePrefix(address.String()); e == nil {
-			local[p.Addr().Unmap()] = true
-			if p.Addr().IsLoopback() {
-				loopback = append(loopback, p.Masked())
-			}
+	for _, a := range c.Local.Addresses {
+		present, err := localInterfaceAddress(a)
+		if err != nil {
+			return err
 		}
-	}
-	for _, g := range []Gateway{c.External, c.Local} {
-		for _, a := range g.Addresses {
-			present := local[a]
-			if a.IsLoopback() {
-				for _, p := range loopback {
-					present = present || p.Contains(a)
-				}
-			}
-			if !present {
-				return fmt.Errorf("INGRESS_ADDRESS_NOT_LOCAL: %s is not an address of this node", a)
-			}
+		if !present {
+			return fmt.Errorf("INGRESS_ADDRESS_NOT_LOCAL: %s is not an address of this node", a)
 		}
 	}
 	return nil
+}
+
+// localInterfaceAddress reports whether a is on one of this node's
+// interfaces (a loopback address counts when its loopback prefix is).
+func localInterfaceAddress(a netip.Addr) (bool, error) {
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		return false, err
+	}
+	a = a.Unmap()
+	for _, address := range addresses {
+		p, e := netip.ParsePrefix(address.String())
+		if e != nil {
+			continue
+		}
+		if p.Addr().Unmap() == a || p.Addr().IsLoopback() && a.IsLoopback() && p.Masked().Contains(a) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 func (m *Manager) GatewayConfiguration() (GatewayConfiguration, uint64, string) {
 	m.gatewayMu.Lock()

@@ -109,7 +109,7 @@ func (p Policy) moveResourceReads(s state.State, j VolumeMove) ([]VolumeMoveReso
 				return nil, err
 			}
 			if objects == nil {
-				objects = s.Objects("")
+				objects = s.SharedObjects()
 			}
 			held, err := ref.HeldSources(objects)
 			if err != nil {

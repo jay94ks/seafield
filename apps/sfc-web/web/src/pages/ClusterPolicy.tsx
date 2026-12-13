@@ -27,6 +27,7 @@ import { PresetDialog } from '../components/FwPresetEdit';
 import type { MyPreset } from '../api/firewallPresets';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
+import { bookLive, BOOK, serversLive } from '../lib/liveTopics';
 
 /** 정책 탭 (캔버스 Map: 바깥 연결 · 외부 이름 확인 · 방화벽 기본값) */
 export function PolicyTabs() {
@@ -49,15 +50,13 @@ type Dlg = { kind: 'add' } | { kind: 'edit'; rule: DFirewallRule } | { kind: 'de
 const POLICY_TEXT: Record<'return' | 'drop', string> = { return: tr('원래 규칙으로 넘김'), drop: tr('막기') };
 
 export function ClusterFirewallPage() {
-  const q = usePoll((s) => clusterFirewall(s), [], 0);
+  const q = usePoll((s) => clusterFirewall(s), [], 0, bookLive(BOOK.firewall));
   const nq = usePoll(
     async (s): Promise<NodeRow[]> => {
       const o = await nodesOverview(s);
       return Promise.all(o.nodes.filter((n) => !n.retired).map(async (n) => nodeFirewall(n.id, s).then((r) => ({ id: n.id, fw: r.firewall }), () => ({ id: n.id, error: true }))));
     },
-    [],
-    0,
-  );
+    [], 0, serversLive);
   const [dlg, setDlg] = useState<Dlg>();
   const reload = () => void Promise.all([q.refresh(), nq.refresh()]);
   const full = !!q.data && q.data.rules.length >= (q.data.maxRules ?? 256);
@@ -68,7 +67,7 @@ export function ClusterFirewallPage() {
         ids="UI-C3"
         actions={
           <>
-            <Refresh q={q} poll={false} />
+            <Refresh q={q} />
             <button type="button" className="btn primary" disabled={!q.data || full} title={full ? tr('규칙은 {max}개까지', { max: q.data?.maxRules ?? 256 }) : undefined} onClick={() => setDlg({ kind: 'add' })}>
               {tr('규칙 추가')}
             </button>
@@ -188,7 +187,7 @@ function NodesCard({ fw, q }: { fw: DClusterFirewall; q: Parameters<typeof Refre
                   return (
                     <tr key={n.id}>
                       <td>
-                        <Link to={v2(`/servers/${encodeURIComponent(n.id)}/firewall`)}><NodeName id={n.id} /></Link>
+                        <Link to={v2(`/c/nodes/${encodeURIComponent(n.id)}/firewall`)}><NodeName id={n.id} /></Link>
                       </td>
                       <td>{n.error ? <Badge tone="un">{tr('연결 안 됨')}</Badge> : on ? <Badge tone="ok">{tr('켜짐')}</Badge> : <Badge tone="un">{tr('꺼짐')}</Badge>}</td>
                       <td className="wrap">{!on ? '—' : f!.policy === 'inherit' ? tr('클러스터 값 따름') : tr('이 노드만 다르게 · {p}', { p: POLICY_TEXT[f!.policy ?? 'return'] })}</td>

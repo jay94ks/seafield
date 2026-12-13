@@ -77,6 +77,17 @@ type AppPlanOptions struct {
 	// sets it (weights are the 0.1.0 baseline); kept for a later feature
 	// that old and new nodes would derive differently.
 	NoIngressWeights bool
+	// IngressSharedRuntime is the cluster's ingress-shared-runtime feature
+	// (buildinfo.AppIngressSharedRuntimeV1): the diff gives the verdict a
+	// begin-app entry using it gives.
+	IngressSharedRuntime bool
+	// IngressDomainPermit is the cluster's ingress-domain-permit feature
+	// (buildinfo.AppIngressDomainPermitV1): the diff gives the verdict a
+	// begin-app entry using it gives.
+	IngressDomainPermit bool
+	// MemoryBudget is the cluster's workload-memory-budget feature: nodes
+	// that committed their hardware are planned against their budget.
+	MemoryBudget bool
 }
 
 func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) (AppPlanPart, error) {
@@ -133,6 +144,8 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	}
 	ctx.Project, ctx.Deployment, ctx.DefaultNode, ctx.ExternalNetworks = r.Project, r.Deployment, r.Node, r.External
 	ctx.CheckerSources = r.CheckerSources
+	ctx.Features[deployment.FeatureIngressDomainPermit] = opt.IngressDomainPermit
+	ctx.Features[deployment.FeatureMemoryBudget] = opt.MemoryBudget
 	volumeBook, err := p.Volumes(s)
 	if err != nil {
 		return nil, err
@@ -279,6 +292,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 				return nil, err
 			}
 		}
+		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime)
 		changes, err := i.Changes(plan, false)
 		if err != nil {
 			return nil, err

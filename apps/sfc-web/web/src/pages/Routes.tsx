@@ -14,6 +14,7 @@ import { usePoll } from '../lib/usePoll';
 import { Pick, type SelItem } from '../components/Selector';
 import { NETWORK_KIND, NODE_KIND, networkItems } from '../lib/pickSources';
 import { tr } from '../i18n';
+import { appsLive, routesLive, tenantsLive } from '../lib/liveTopics';
 
 export type Route = Omit<DRoute, 'ports' | 'approvals'> & { ports: { first: number; last: number }[]; approvals: { tenant: string; user?: string }[] };
 
@@ -39,7 +40,7 @@ const STATE_FULL: Record<Route['state'], [string, 'ok' | 'pr' | 'wa' | 'un']> = 
 const RouteErr = ({ e }: { e: unknown }) => (e === undefined ? null : e instanceof ApiError && ERR[e.code] ? <div className="note wa">{ERR[e.code]}</div> : <MutationError error={e} />);
 
 /** 연결 목록 읽기. 탭 줄 숫자와 연결 탭이 함께 쓴다 */
-export const useRoutes = (tenant: string) => usePoll((s) => (tenant ? routes(tenant, s) : Promise.resolve({ items: [], networksRevision: 0 })), [tenant]);
+export const useRoutes = (tenant: string) => usePoll((s) => (tenant ? routes(tenant, s) : Promise.resolve({ items: [], networksRevision: 0 })), [tenant], 0, routesLive(tenant));
 export type RoutesQ = ReturnType<typeof useRoutes>;
 
 /** 한쪽 끝: 테넌트/망, 그 아래 노드 · CIDR. 이 테넌트 쪽에 배지 */
@@ -217,10 +218,10 @@ function ProposeDialog({ tenant, nets, networksRevision, onClose, onDone }: { te
   const [sent, setSent] = useState<Record<string, unknown>>();
   const pr = parsePorts(ports);
   // 받는 테넌트 후보: 내가 보는 다른 테넌트. 목록에 없는 곳은 직접 쓴다
-  const tq = usePoll((s) => tenantList(s).catch(() => []), []);
+  const tq = usePoll((s) => tenantList(s).catch(() => []), [], 0, tenantsLive);
   const others = (tq.data ?? []).map((x) => x.id).filter((x) => x !== tenant);
   const dtOk = !!dt && NAME.test(dt) && dt !== tenant;
-  const eq = usePoll((s) => (dtOk ? routeEndpoints(tenant, dt, s) : Promise.resolve(undefined)), [tenant, dtOk ? dt : '']);
+  const eq = usePoll((s) => (dtOk ? routeEndpoints(tenant, dt, s) : Promise.resolve(undefined)), [tenant, dtOk ? dt : ''], 0, appsLive(dt));
   const open = eq.data ?? [];
   const pools = (n: string, node: string) => open.filter((x) => x.network === n && x.node === node).length;
   const dstOf = (k: string) => open.find((x) => `${x.network}/${x.node}/${x.pool}` === k);

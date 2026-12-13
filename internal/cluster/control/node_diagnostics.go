@@ -48,13 +48,13 @@ type NodeDiagnosticsBundle struct {
 	// events-gap (the server's event log itself missed events, e.g. engine
 	// events before it started), events-older (only the newest 100 events
 	// are kept), events-unavailable (an event log could not be read),
-	// profile-goroutine / profile-cpu (a profile did not fit the limits).
+	// profile-goroutine / profile-heap / profile-cpu (a profile did not fit the limits).
 	Omitted []string `json:",omitempty"`
 	Data    []byte
 }
 
 // NodeDiagnosticsOmissions are the codes Omitted may hold.
-var NodeDiagnosticsOmissions = []string{"events-gap", "events-older", "events-unavailable", "profile-goroutine", "profile-cpu"}
+var NodeDiagnosticsOmissions = []string{"events-gap", "events-older", "events-unavailable", "profile-goroutine", "profile-heap", "profile-cpu"}
 
 // validOmissions accepts the known codes and, so a newer server's bundle
 // still reaches an older reader (devel/design/diagnostics.md C5), any

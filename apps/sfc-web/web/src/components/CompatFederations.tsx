@@ -19,6 +19,7 @@ import { casFailed, MutationError, OpPanel, useMutation } from './OpPanel';
 import { useToast } from './Toast';
 import { Card, Field } from './ui';
 import { tr } from '../i18n';
+import { kindsLive } from '../lib/liveTopics';
 
 const NOT_READY = tr('모든 노드를 올린 뒤 쓸 수 있습니다');
 const LIFE = [0, 300, 900, 1800, 3600, 6 * 3600, 86400];
@@ -153,7 +154,7 @@ export function AdminFederations({ user, rev, list, onDone }: { user: { id: stri
   const features = useClusterFeatureSet();
   const ready = features ? features.has(FEDERATION_FEATURE) : true;
   const rows = federationRows(list);
-  const tq = usePoll((s) => tenantList(s), [], 0);
+  const tq = usePoll((s) => tenantList(s), [], 0, kindsLive('tenant'));
   const target: Target = { id: user.id, username: user.username, rev, forOther: true, systemAdmin: user.systemAdmin };
   const { button, body } = useFederationBody({ target, rows, ready: ready && user.enabled, tenants: tq.data?.map((t) => t.id), onChange: onDone, admin: true });
   if (!ready && !rows.length) return null;

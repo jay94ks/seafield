@@ -68,10 +68,16 @@ var (
 		}
 		return p, "ok"
 	})
-	_ = define(api.NodeShellSessionsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeShellSessionsQuery) (control.NodeShellSessionsPage, string) {
+	_ = define(api.NodeShellSessionsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.NodeShellSessionsQuery) (control.NodeShellSessionsPage, string) {
 		page, err := s.Policy.NodeShellSessions(view.State, session, time.Now().Unix(), q.After, control.NodeShellSessionsQuery{State: q.State, Node: q.Node})
 		if err != nil {
 			return control.NodeShellSessionsPage{}, "denied"
+		}
+		if s.NodeShellLiveReader != nil {
+			// Best effort: without the leader's values the committed rows show.
+			if live, err := s.NodeShellLiveReader(ctx); err == nil {
+				page = control.OverlayNodeShellLive(page, live)
+			}
 		}
 		return page, "ok"
 	})

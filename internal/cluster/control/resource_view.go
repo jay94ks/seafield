@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
+	"github.com/jay94ks/seafield/internal/workload/membudget"
 )
 
 type ResourceEntry struct {
@@ -179,8 +180,14 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 		return deployment.PlanningContext{}, err
 	}
 	r := projection.Resources
-	result := deployment.PlanningContext{Addresses: projection.AddressSources, Cluster: p.Cluster, Actor: actor, Tenant: tenant, Networks: r.Networks, Nodes: map[string]deployment.PlanningNode{}, Current: s.Objects(""), Reserved: map[string]workload.Resources{}, Gateways: map[string]ingress.GatewayConfiguration{}, IngressLimits: map[string]deployment.IngressRuntime{}}
+	result := deployment.PlanningContext{Addresses: projection.AddressSources, Cluster: p.Cluster, Actor: actor, Tenant: tenant, Networks: r.Networks, Nodes: map[string]deployment.PlanningNode{}, Current: s.SharedObjects(), Reserved: map[string]workload.Resources{}, Gateways: map[string]ingress.GatewayConfiguration{}, IngressLimits: map[string]deployment.IngressRuntime{}, Budgets: map[string]deployment.NodeBudget{}}
 	roots, err := p.RootGrants(s)
+	if err != nil {
+		return result, err
+	}
+	// A node that committed its hardware (workload-memory-budget) is planned
+	// against the budget derived from it, by the rule the node itself uses.
+	hardware, err := p.NodeHardwareBook(s)
 	if err != nil {
 		return result, err
 	}
@@ -241,6 +248,25 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 		}
 		// Charge other tenants before publishing this tenant's feasible capacity.
 		capacity := workload.Resources{CPU: min(scoped.Capacity.CPU, global.Capacity.CPU-(all.CPU-own.CPU)), Memory: min(scoped.Capacity.Memory, global.Capacity.Memory-(all.Memory-own.Memory))}
+		if host, ok := hardware.Host(e.Peer.ID); ok {
+			// The node's own reserve and workload swap (its committed row) and
+			// the quota merge exactly as the node merges them.
+			b := membudget.Derive(host, membudget.Merge(hardware.OverridesFor(e.Peer.ID, key), MemoryOverrides(global)))
+			// The sum of memory limits on the node, all tenants, stays within
+			// the RAM budget; the others' share is charged before this
+			// tenant's feasible capacity is published.
+			// Never below what this tenant already reserves: a node over its
+			// budget keeps what runs and takes no new reservation.
+			nb := deployment.NodeBudget{RAM: max(b.RAM-min(b.RAM, all.Memory-own.Memory), own.Memory), Swap: b.Swap}
+			for _, v := range r.Quotas.Reservations() {
+				if v.Node == e.Peer.ID {
+					nb.SwapUsed += membudget.Allowance(v.Need.Memory, b.Swap)
+				}
+			}
+			// Applied only by a plan whose entry names the feature
+			// (deployment.PlanningContext.WithBudgets).
+			result.Budgets[e.Peer.ID] = nb
+		}
 		result.IngressLimits[e.Peer.ID] = deployment.IngressRuntime{MaxRequests: min(scoped.MaxIngressRequests, global.MaxIngressRequests), MaxConnections: min(scoped.MaxIngressConnections, global.MaxIngressConnections), BufferBytes: min(scoped.IngressBufferBytes, global.IngressBufferBytes)}
 		result.Nodes[e.Peer.ID] = deployment.PlanningNode{ResourceKeys: lifecycle.OwnIdentityTransitions(e.Keys), Key: key, Generation: e.Revision, Revision: r.Revision, Underlay: host, Voter: e.Peer.Voter, Capacity: capacity, Used: own, Draining: !d.WorkKey(key) || d.Cordon(e.Peer.ID).Enabled}
 		// A container with no cpus / mem_limit has no limit of its own (Jay
@@ -276,4 +302,14 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 		}
 	}
 	return result, nil
+}
+
+// MemoryOverrides are the budget limits an administrator's node-wide limit
+// sets: its memory without the swap part, and its swap. A default limit sets
+// none. The node and the planner both apply them.
+func MemoryOverrides(global tenancy.NodeLimit) membudget.Overrides {
+	if global.Default {
+		return membudget.Overrides{}
+	}
+	return membudget.Overrides{RAM: global.Capacity.Memory - min(global.Swap, global.Capacity.Memory), Swap: global.Swap}
 }

@@ -23,7 +23,7 @@ import { IncidentTabs } from './Incidents';
 import { OpsAlertHooksCard } from './OpsAlertHooks';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
-import { appLive, appsLive, deliveriesLive, kindsLive } from '../lib/liveTopics';
+import { appLive, appsLive, deliveriesLive, kindsLive, webRecordLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 
 type Filter = 'all' | HookKind;
@@ -152,7 +152,7 @@ function DesktopHooks() {
 }
 
 function DecideCard({ links, admin }: { links?: WebhookLink[]; admin: boolean }) {
-  const pq = usePoll((s) => (admin ? policy(s) : Promise.resolve(undefined)), [admin]);
+  const pq = usePoll((s) => (admin ? policy(s) : Promise.resolve(undefined)), [admin], 0, webRecordLive('incident-policy'));
   const ai = admin ? (pq.data ? !!pq.data.models?.diagnosis && pq.data.decide.includes('ai') : undefined) : undefined;
   const hook = links ? links.some((l) => l.point === 'incident' && l.role === 'decide') : undefined;
   const now = ai ? 'ai' : hook ? 'webhook' : 'rules';

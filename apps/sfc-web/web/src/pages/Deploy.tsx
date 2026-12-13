@@ -16,7 +16,7 @@ import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { ago } from '../lib/format';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
-import { appsLive } from '../lib/liveTopics';
+import { appsLive, archivedLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { useUserNames } from '../lib/userNames';
 
@@ -77,7 +77,7 @@ function MAppsList() {
   const navigate = useNavigate();
   const [find, setFind] = useState<string>();
   const apps = usePoll((s) => (tenant ? fetchApps(tenant, s) : Promise.resolve(emptyPage<AppView>())), [tenant], DEFAULT_POLL_MS, appsLive(tenant));
-  const archived = usePoll((s) => (tenant ? fetchArchived(tenant, s) : Promise.resolve(emptyPage<ArchivedApp>())), [tenant]);
+  const archived = usePoll((s) => (tenant ? fetchArchived(tenant, s) : Promise.resolve(emptyPage<ArchivedApp>())), [tenant], 0, archivedLive(tenant));
   useMobileTop(
     {
       title: tr('배포된 앱'),
@@ -146,7 +146,7 @@ function DesktopDeployedApps() {
   const navigate = useNavigate();
   const [view, setView] = useState<'cards' | 'table'>('cards');
   const apps = usePoll((s) => (tenant ? fetchApps(tenant, s) : Promise.resolve(emptyPage<AppView>())), [tenant], DEFAULT_POLL_MS, appsLive(tenant));
-  const archived = usePoll((s) => (tenant ? fetchArchived(tenant, s) : Promise.resolve(emptyPage<ArchivedApp>())), [tenant]);
+  const archived = usePoll((s) => (tenant ? fetchArchived(tenant, s) : Promise.resolve(emptyPage<ArchivedApp>())), [tenant], 0, archivedLive(tenant));
   return (
     <>
       <PageHeader

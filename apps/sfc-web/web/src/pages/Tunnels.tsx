@@ -32,7 +32,7 @@ export function TunnelsDialog({ tenant, name, onClose }: { tenant: string; name:
     <Dialog title={tr('{name} 터널 연결', { name })} width={720} onClose={onClose} footer={<button type="button" className="btn" onClick={onClose}>{tr('닫기')}</button>}>
       <div className="row between">
         <span className="small muted">{tr('이 망의 노드 쌍마다 터널 상태입니다. ‘다시 연결’은 끊긴 쌍에만 있고, 누르면 그 줄 아래에 진행이 나옵니다. 시스템 관리자만 할 수 있지만 미리 막지 않고 거절을 보여 줍니다. 계속 끊기면 노드 › 노드 간 연결에서 원인을 봅니다.')}</span>
-        <Refresh q={q} poll={false} />
+        <Refresh q={q} />
       </div>
       {wait ? (
         <div className="note small">{tr('터널 상태 보기 · 다시 연결: 서버 기능 대기')}</div>

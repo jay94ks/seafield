@@ -30,6 +30,9 @@ import { ClusterFirewallPage } from './pages/ClusterPolicy';
 import { BackupStoresPage, WebBackupPage } from './pages/ClusterBackup';
 import { IncidentHooksPage } from './pages/IncidentHooks';
 import { NetworkRoutesPage, NetworksPage, VolumesPage } from './pages/Shared';
+import { NetworkDetailPage } from './pages/NetworkDetail';
+
+import { VolumeDetailPage } from './pages/VolumeDetail';
 import { NetworkBridgesPage } from './pages/Bridges';
 import { NetworkDnsPage } from './pages/NetworkDns';
 import { NetworkUpstreamsPage } from './pages/NetworkUpstreams';
@@ -177,10 +180,12 @@ export function App() {
           <Route path="network/bridges" element={<NetworkBridgesPage />} />
           <Route path="network/routes" element={<NetworkRoutesPage />} />
           <Route path="network/:name/change" element={<NetworkChangePage />} />
+          <Route path="network/-/:name/*" element={<NetworkDetailPage />} />
           <Route path="ingress" element={<IngressPage />} />
           <Route path="ingress/:app" element={<IngressDetailPage />} />
           <Route path="data" element={<VolumesPage />} />
           <Route path="data/vault" element={<VaultPage />} />
+          <Route path="data/-/:name/*" element={<VolumeDetailPage />} />
           <Route path="log" element={<OperationsPage />} />
           <Route path="log/changes" element={<OpsChangesPage />} />
           <Route path="log/resources" element={<OpsResourcesPage />} />

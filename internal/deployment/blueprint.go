@@ -68,12 +68,44 @@ type PlanningNode struct {
 	Voter, Draining           bool
 	Capacity, Used            workload.Resources
 	DefaultCPU, DefaultMemory uint64
+	// SwapBudget is the node's swap the workloads may use together and
+	// SwapUsed what they already may use (membudget.Allowance of each
+	// reservation); both 0 unless the plan uses the memory budget.
+	SwapBudget, SwapUsed uint64 `json:",omitempty"`
 	// RootGranted: a system administrator granted this tenant root-mode
 	// containers on the server (control/root-grants). The server's own
 	// node.yaml containers.root still has the last word.
 	RootGranted bool `json:",omitempty"`
 }
+
+// NodeBudget is what a node that committed its hardware may reserve under
+// the workload memory budget: RAM for the sum of memory limits (all tenants,
+// never below what the tenant reserves), swap for the sum of allowances.
+type NodeBudget struct{ RAM, Swap, SwapUsed uint64 }
+
+// WithBudgets returns ctx with the nodes' capacities and swap budgets set from
+// ctx.Budgets, when the plan uses the memory budget. It copies the node map.
+func (ctx PlanningContext) WithBudgets() PlanningContext {
+	if !ctx.Features[FeatureMemoryBudget] || len(ctx.Budgets) == 0 {
+		return ctx
+	}
+	nodes := make(map[string]PlanningNode, len(ctx.Nodes))
+	for id, n := range ctx.Nodes {
+		if b, ok := ctx.Budgets[id]; ok {
+			n.Capacity.Memory = min(n.Capacity.Memory, b.RAM)
+			n.SwapBudget, n.SwapUsed = b.Swap, b.SwapUsed
+		}
+		nodes[id] = n
+	}
+	ctx.Nodes = nodes
+	return ctx
+}
+
 type PlanningContext struct {
+	// Budgets holds the memory budget of each node that committed its
+	// hardware (control/node-hardware); a plan uses it only with
+	// FeatureMemoryBudget.
+	Budgets                                         map[string]NodeBudget
 	HostPorts                                       []HostPortUse // same committed accepted/held resources, not an allocator
 	ExternalRegistries                              []images.SourceDefinition
 	Planned                                         []PlannedResource                    // committed pending intents; never native sources
@@ -125,6 +157,13 @@ type blueprintRecord struct {
 	Document                       *AppDocument      `json:",omitempty"`
 	InputKind                      string            `json:",omitempty"`
 	DefaultNode                    string            `json:",omitempty"`
+	// DomainPermit: the plan was made with ingress-domain-permit, so the
+	// steps of a node used only for shared-listener ingress need no
+	// AllowedNodes grant (StepNode).
+	DomainPermit bool `json:",omitempty"`
+	// MemoryBudget: the plan was made with workload-memory-budget and a node
+	// it uses had a budget, so every replan keeps that verdict.
+	MemoryBudget bool `json:",omitempty"`
 	// NodeNames: the server names Input's document used, each with the id
 	// compile read for it (devel/design/node-internal-id.md). Input holds
 	// the ids; the retained document keeps the names.
@@ -308,6 +347,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if err := pinSecretScopes(&c, ctx.ResolveSecret); err != nil {
 		return Blueprint{}, err
 	}
+	ctx = ctx.WithBudgets()
 	b := Blueprint{blueprintRecord{InputKind: inputKind, Schema: 1, Cluster: ctx.Cluster, Actor: ctx.Actor, Tenant: c.Sfc.Tenant, App: c.Name, Deployment: c.Sfc.Deployment, CatalogRevision: policy.Revision(), NetworkRevision: ctx.Networks.Revision(), Nodes: map[string]PlanningNode{}, NodeNames: usedNames}}
 	if err := b.freezeRegistrySources(c, ctx.ExternalRegistries); err != nil {
 		return Blueprint{}, err
@@ -370,14 +410,52 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 		known[s.Key] = s
 		return nil
 	}
-	node := func(id string, action access.Action) (PlanningNode, error) {
+	// admit checks the node takes work and, when permit, that the tenant may
+	// act on it (AllowedNodes). Each refusal names its own check.
+	admit := func(id string, action access.Action, permit bool) (PlanningNode, error) {
 		n, ok := ctx.Nodes[id]
-		if !ok || !n.resourceIdentity(ctx.Cluster, id, n.Key) || n.Generation == 0 || n.Revision == 0 || n.Draining || policy.Authorize(ctx.Actor, b.d.Tenant, action, id) != nil {
+		if !ok || !n.resourceIdentity(ctx.Cluster, id, n.Key) || n.Generation == 0 || n.Revision == 0 || n.Draining || permit && policy.Authorize(ctx.Actor, b.d.Tenant, action, id) != nil {
 			return n, inputError("NODE_ADMISSION_REQUIRED", id+" (the node does not take work now; if its name was removed, deploy again after a node of that name joined again)")
 		}
 		n.ResourceKeys = lifecycle.OwnIdentityTransitions(n.ResourceKeys)
 		b.d.Nodes[id] = n
 		return n, nil
+	}
+	node := func(id string, action access.Action) (PlanningNode, error) { return admit(id, action, true) }
+	// gatewayOnly: with ingress-domain-permit, a node that the app uses only
+	// for ingress on shared gateway listeners (no Task, Volume or Registry
+	// there) takes the app's network steps without an AllowedNodes grant.
+	gatewayOnly := func(id string) bool {
+		if !ctx.Features[FeatureIngressDomainPermit] || c.Sfc.Ingress == nil {
+			return false
+		}
+		shared := false
+		for _, perNode := range IngressByNode(*c.Sfc.Ingress) {
+			if perNode.Node == id && allSharedListeners(perNode.Listeners) {
+				shared = true
+			}
+		}
+		if !shared {
+			return false
+		}
+		for _, instances := range placements {
+			for _, instance := range instances {
+				if instance.Node == id {
+					return false
+				}
+			}
+		}
+		for _, v := range c.Volumes {
+			if v.Sfc.Node == id || v.Sfc.Node == "" && ctx.DefaultNode == id {
+				return false
+			}
+		}
+		for _, r := range c.Sfc.Registries {
+			if r.Enabled && r.Node == id {
+				return false
+			}
+		}
+		return true
 	}
 	require := func(feature string) error {
 		if !ctx.Features[feature] {
@@ -482,7 +560,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 		}
 		for _, owner := range mapKeys(net.Sfc.Pools) {
 			pool := net.Sfc.Pools[owner]
-			n, e := node(owner, access.ManageNetwork)
+			n, e := admit(owner, access.ManageNetwork, !gatewayOnly(owner))
 			if e != nil {
 				return Blueprint{}, e
 			}
@@ -502,7 +580,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 					return Blueprint{}, inputError("NETWORK_TRANSITION_REQUIRED", id)
 				}
 			} else {
-				projected, e = projected.Create(policy, ctx.Actor, projected.Revision(), wanted)
+				projected, e = projected.CreateOn(policy, ctx.Actor, projected.Revision(), wanted, !gatewayOnly(owner))
 				if e != nil {
 					return Blueprint{}, inputError("GLOBAL_CIDR_CONFLICT", id)
 				}
@@ -904,7 +982,10 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 		first := in.Node
 		for _, perNode := range IngressByNode(*in) {
 			i := &perNode
-			n, e := node(i.Node, access.Deploy)
+			// An ingress on the node gateway's shared listeners needs no
+			// grant on that node: the domain's owner or approval is the permit
+			// (ingress-domain-permit).
+			n, e := admit(i.Node, access.Deploy, !(ctx.Features[FeatureIngressDomainPermit] && allSharedListeners(i.Listeners)))
 			if e != nil {
 				return Blueprint{}, e
 			}
@@ -1081,6 +1162,25 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	b.d.Steps = steps
 	if e = b.checkPublishedPorts(ctx); e != nil {
 		return Blueprint{}, e
+	}
+	// The plan records the permit only when a node needs it, so a plan that
+	// does not use it is byte-identical with or without the feature.
+	if ctx.Features[FeatureIngressDomainPermit] {
+		for _, s := range b.Steps() {
+			if GatewayOnlyStep(b, s) {
+				b.d.DomainPermit = true
+				break
+			}
+		}
+	}
+	// Like the permit: recorded only when a node needs it.
+	if ctx.Features[FeatureMemoryBudget] {
+		for _, s := range b.Steps() {
+			if _, ok := ctx.Budgets[s.Node]; ok && (s.Kind == "task" || s.Kind == "registry") {
+				b.d.MemoryBudget = true
+				break
+			}
+		}
 	}
 	annotateStable(&b, ctx)
 	if e = validateLifetimes(steps); e != nil {

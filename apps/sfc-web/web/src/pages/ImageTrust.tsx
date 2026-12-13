@@ -18,6 +18,7 @@ import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { matchRule } from '../lib/trust';
 import { tr } from '../i18n';
+import { tenantRecordLive } from '../lib/liveTopics';
 
 const NEED = tr('이 테넌트의 관리 권한이 필요합니다');
 type Rule = { registry: string; repository: string };
@@ -31,7 +32,7 @@ const appsOf = (us: TrustUse[]) => [...new Set(us.map((u) => u.app ?? tr('단독
 
 export function TrustTab() {
   const { tenant, canDeploy } = useTenantRole();
-  const q = usePoll((s) => imageTrust(tenant, s), [tenant]);
+  const q = usePoll((s) => imageTrust(tenant, s), [tenant], 0, tenantRecordLive(tenant));
   const [dlg, setDlg] = useState<{ kind: 'add' } | { kind: 'edit' | 'remove' | 'uses'; r: TrustRule }>();
   if (q.error && noEndpoint(q.error)) return <Empty title={tr('서버 기능 대기')}>{tr('웹 서버에 신뢰 출처 끝점이 아직 없습니다.')}</Empty>;
   return (
@@ -47,7 +48,7 @@ export function TrustTab() {
               actions={
                 <>
                   <span className="small muted">rev {v.revision}</span>
-                  <Refresh q={q} poll={false} />
+                  <Refresh q={q} />
                   <button type="button" className="btn primary" disabled={!canDeploy} title={canDeploy ? undefined : NEED} onClick={() => setDlg({ kind: 'add' })}>
                     
                     {tr('＋ 신뢰 출처 추가')}

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sun, 29 Nov 2026 11:22:29 +0000
-Subject: [PATCH 34/40] init: look for sfe-init, the tini the sfcd package
+Subject: [PATCH 34/42] init: look for sfe-init, the tini the sfcd package
  ships, not docker-init
 
 sfed must not pick up the docker-init of a Docker Engine on the same host

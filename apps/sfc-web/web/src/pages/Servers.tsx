@@ -27,7 +27,7 @@ import { ContextMenu, type MenuItem } from '../components/Menu';
 import { ShellSettingsDialog, shellBlocked, useShellPolicy } from './NodeShell';
 import { ago, fmtBytes, fmtTime, pct } from '../lib/format';
 import { NODE_R, meshLayout } from '../lib/meshLayout';
-import { raftLive, serverLive, serversLive, serversMeasured } from '../lib/liveTopics';
+import { raftCompactLive, raftLive, serverLive, serversLive, serversMeasured } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -40,10 +40,10 @@ export function ServerTabs() {
       <Tabs
         label={tr('노드 탭')}
         items={[
-          { to: '/servers', label: tr('노드') },
-          { to: '/servers/consensus', label: tr('합의 상태') },
-          { to: '/servers/cluster-apps', label: tr('클러스터 앱') },
-          { to: '/servers/vps', label: 'VPS', current: vps },
+          { to: '/c/nodes', label: tr('노드') },
+          { to: '/c/nodes/consensus', label: tr('합의 상태') },
+          { to: '/c/nodes/cluster-apps', label: tr('클러스터 앱') },
+          { to: '/c/nodes/vps', label: 'VPS', current: vps },
         ]}
       />
       {vps && (
@@ -51,8 +51,8 @@ export function ServerTabs() {
           sub
           label={tr('VPS 공급자')}
           items={[
-            { to: '/servers/vps', label: tr('iwinv 관리') },
-            { to: '/servers/owned-vps', label: tr('보유 VPS') },
+            { to: '/c/nodes/vps', label: tr('iwinv 관리') },
+            { to: '/c/nodes/owned-vps', label: tr('보유 VPS') },
           ]}
         />
       )}
@@ -249,11 +249,11 @@ export function ServersPage() {
   const rowMenuItems = (id: string): MenuItem[] => {
     const n = nodes.data?.nodes.find((x) => x.id === id);
     if (n && joinInProgress(n)) return [{ label: tr('가입 이어 하기'), onSelect: () => setAdding({ node: id }), disabledReason: isAdmin ? undefined : tr('시스템 관리자만 할 수 있습니다') }];
-    const go = (act: string) => () => navigate(`/servers/${id}?act=${act}`);
+    const go = (act: string) => () => navigate(`/c/nodes/${id}?act=${act}`);
     return [
-      { label: tr('노드 상세'), onSelect: () => navigate(`/servers/${id}`) },
-      { label: tr('셸 열기'), hint: tr('SSH · 켜진 노드만'), disabledReason: shellBlocked(id, shell.q.data, shell.forbidden), onSelect: () => navigate(`/servers/${id}/shell?new=1`) },
-      { label: tr('이 노드의 컨테이너'), onSelect: () => navigate(`/servers/${id}/containers`) },
+      { label: tr('노드 상세'), onSelect: () => navigate(`/c/nodes/${id}`) },
+      { label: tr('셸 열기'), hint: tr('SSH · 켜진 노드만'), disabledReason: shellBlocked(id, shell.q.data, shell.forbidden), onSelect: () => navigate(`/c/nodes/${id}/shell?new=1`) },
+      { label: tr('이 노드의 컨테이너'), onSelect: () => navigate(`/c/nodes/${id}/containers`) },
       { label: tr('디스크 보기'), onSelect: () => setSel(id) },
       { label: '', sep: true },
       { label: tr('격리…'), onSelect: go('isolate'), disabledReason: n?.phase === 'isolated' ? tr('이미 격리됨') : n?.phase === 'isolating' ? tr('격리하는 중') : n?.phase === 'restoring' ? tr('복귀하는 중') : undefined },
@@ -313,7 +313,7 @@ export function ServersPage() {
                       className={`tnode ${selected === n.id ? 'selected' : ''}`}
                       style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
                       onClick={() => setSel(n.id)}
-                      onDoubleClick={() => navigate(`/servers/${n.id}`)}
+                      onDoubleClick={() => navigate(`/c/nodes/${n.id}`)}
                     >
                       <span className="row between">
                         <b><NodeName id={n.id} /></b>
@@ -340,7 +340,7 @@ export function ServersPage() {
                       <UsageBar label={tr('메모리')} used={n.memory?.used} total={n.memory?.total} text={n.memory ? `${fmtBytes(n.memory.used)}/${fmtBytes(n.memory.total)}` : n.memUsed !== undefined ? tr('{p0} 사용', { p0: fmtBytes(n.memUsed) }) : '—'} />
                       <UsageBar label={tr('디스크')} used={n.disk?.used} total={n.disk?.total} text={n.disk ? `${pct(n.disk.used, n.disk.total)}%` : '—'} />
                       <span className="row between">
-                        <Link to={`/servers/${n.id}`} className="small" onClick={(e) => e.stopPropagation()}>
+                        <Link to={`/c/nodes/${n.id}`} className="small" onClick={(e) => e.stopPropagation()}>
                           {tr('자세히 →')}</Link>
                         <span className="row" style={{ gap: 4 }}>
                         {isAdmin && joinInProgress(n) && (
@@ -390,7 +390,7 @@ export function ServersPage() {
                             <span className="row" style={{ gap: 6 }}>
                               <Badge tone="un" title={tr('클러스터에서 제거된 노드입니다. 남은 자원을 보이려 목록에 남습니다')}>
                                 {tr('제거됨')}</Badge>
-                              <Link to={`/servers/${n.id}`} className="small">
+                              <Link to={`/c/nodes/${n.id}`} className="small">
                                 {tr('자세히 →')}</Link>
                             </span>
                           </span>
@@ -406,7 +406,7 @@ export function ServersPage() {
                 </span>
               </Card>
               <div className="primary col" style={{ gap: 20 }}>
-                <Card title={tr('노드 간 연결')} actions={<Refresh q={mesh} poll={false} />}>
+                <Card title={tr('노드 간 연결')} actions={<Refresh q={mesh} />}>
                   <Load q={mesh}>
                     {(m) => (
                       <>
@@ -486,7 +486,7 @@ export function ServersPage() {
 export function ConsensusPage() {
   const r = usePoll((s) => raft(s), [], DEFAULT_POLL_MS, raftLive);
   const led = usePoll((s) => ledger(s), [], DEFAULT_POLL_MS, raftLive);
-  const cq = usePoll((s) => raftCompact(s), [], DEFAULT_POLL_MS, raftLive);
+  const cq = usePoll((s) => raftCompact(s), [], DEFAULT_POLL_MS, raftCompactLive);
   const [rotating, setRotating] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [lastOpen, setLastOpen] = useState(false);
@@ -494,14 +494,8 @@ export function ConsensusPage() {
   const cRun = cq.data?.last;
   const cBusy = cRun?.state === 'running';
   const toast = useToast();
-  // 압축 중에는 2초마다 다시 읽고, 끝나면 알림을 띄운다.
+  // 압축 진행은 raft-compact 변경 알림으로 다시 읽고(묶어서), 끝나면 알림을 띄운다.
   const wasBusy = useRef<string | undefined>(undefined);
-  const refreshC = cq.refresh;
-  useEffect(() => {
-    if (!cBusy) return;
-    const t = setInterval(() => refreshC(), 2000);
-    return () => clearInterval(t);
-  }, [cBusy, refreshC]);
   useEffect(() => {
     if (cBusy) wasBusy.current = cRun?.id ?? cRun?.at;
     else if (cRun && wasBusy.current === (cRun.id ?? cRun.at)) {
@@ -564,7 +558,7 @@ export function ConsensusPage() {
                     {v.members.map((m) => (
                       <tr key={m.node}>
                         <td>
-                          <Link to={`/servers/${m.node}`}><NodeName id={m.node} /></Link> {m.node === v.leader && <Badge tone="tag">{tr('리더')}</Badge>}
+                          <Link to={`/c/nodes/${m.node}`}><NodeName id={m.node} /></Link> {m.node === v.leader && <Badge tone="tag">{tr('리더')}</Badge>}
                         </td>
                         <td>
                           {roleText(m)}
@@ -710,7 +704,7 @@ function FeaturesCard() {
                     {f.nodes.map((n) => (
                       <tr key={n.node}>
                         <td>
-                          <Link to={`/servers/${n.node}`}><NodeName id={n.node} /></Link>
+                          <Link to={`/c/nodes/${n.node}`}><NodeName id={n.node} /></Link>
                         </td>
                         <td className="mono small">{n.build ?? '—'}</td>
                         <td>{n.seen ? <Badge tone="ok">{tr('연결됨')}</Badge> : <Badge tone="wa">{n.build ? tr('끊김 · 마지막 보고{p0}', { p0: n.reportedAt ? ` ${ago(new Date(n.reportedAt * 1000).toISOString())}` : '' }) : tr('보고 없음')}</Badge>}</td>
@@ -874,11 +868,11 @@ function CompactDialog({ v, c, onClose, onDone }: { v: RaftView; c: RaftCompactV
   const cols = { gridTemplateColumns: '28px 0.8fr 1.2fr 1fr 0.8fr' };
   const picked = [...pick].sort();
   // 미리보기는 고른 노드·방식이 바뀔 때마다 다시 읽는다(데몬 #387)
-  const plan = usePoll((s) => (picked.length ? raftCompactPlan(picked, mode, serial, s) : Promise.resolve(undefined)), [picked.join(','), mode, serial]);
+  const plan = usePoll((s) => (picked.length ? raftCompactPlan(picked, mode, serial, s) : Promise.resolve(undefined)), [picked.join(','), mode, serial], 0, raftLive);
   const changed = m.error instanceof ApiError && m.error.code === 'plan-changed';
   // 접수 뒤 진행은 /raft/compactions/op-<opId>에서 끝날 때까지 읽는다
   const operation = m.op?.state === 'applied' ? `op-${m.op.id}` : undefined;
-  const prog = usePoll((s) => (operation ? raftCompaction(operation, s) : Promise.resolve(undefined)), [operation]);
+  const prog = usePoll((s) => (operation ? raftCompaction(operation, s) : Promise.resolve(undefined)), [operation], 0, raftCompactLive);
   const complete = !!prog.data?.complete;
   const { setInterval: setProgInterval } = prog;
   useEffect(() => setProgInterval(operation && !complete ? 2000 : 0), [operation, complete, setProgInterval]);

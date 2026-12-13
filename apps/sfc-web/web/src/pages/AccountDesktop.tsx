@@ -21,8 +21,9 @@ import { Menu, type MenuItem } from '../components/Menu';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { useToast } from '../components/Toast';
 import { usePoll, type Loaded } from '../lib/usePoll';
+import { loginRecordLive, ownAccountLive } from '../lib/liveTopics';
 import { dayTime, fmtTime, until } from '../lib/format';
-import { applyPrefs, DEFAULT_PREFS, loadPrefs, POLL_SECONDS, pollText, savePrefs, timeZones, tzLabel, type UiPrefs } from '../lib/uiPrefs';
+import { applyPrefs, DEFAULT_PREFS, loadPrefs, savePrefs, timeZones, tzLabel, type UiPrefs } from '../lib/uiPrefs';
 import { NewKeyDialog, selfKeyPayload } from './Account';
 import { browserChoice, commitLang, currentLang, LANG_NAME, langPreview, langSource, previewLang, restoreLang, type LangChoice, type LangSource } from '../i18n';
 import { ImportKeyDialog, ReloginDialog } from './Login';
@@ -50,7 +51,7 @@ export function AccountDesktop({ creds }: { creds: Creds }) {
   }, []);
   const refresh = () => (reloadLocal(), creds.refresh());
   const rev = creds.data?.accountRevision ?? session.user.revision;
-  const sq = usePoll((s) => ownSessions(s), [], 30_000);
+  const sq = usePoll((s) => ownSessions(s), [], 0, ownAccountLive(session.user.id));
   return (
     <>
       <PageHeader title={tr('내 계정')} ids="UI-04 · UI-05" />
@@ -554,7 +555,7 @@ function EndSessionsDialog({ list, onClose, onDone }: { list: OwnSession[]; onCl
 }
 
 function LoginsCard({ creds, local }: { creds?: OwnCredentials; local: StoredKey[] }) {
-  const lq = usePoll((s) => ownLogins(undefined, s), [], 60_000);
+  const lq = usePoll((s) => ownLogins(undefined, s), [], 0, loginRecordLive);
   const [more, setMore] = useState<OwnLogin[]>([]);
   const [next, setNext] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -854,16 +855,6 @@ function PrefsCard() {
             <option value="system">{tr('시스템 설정 따름')}</option>
             <option value="light">{tr('밝게')}</option>
             <option value="dark">{tr('어둡게')}</option>
-          </select>
-        </Field>
-        <Field label={tr('자동 갱신 주기')}>
-          <select value={v.pollSeconds} onChange={(e) => set('pollSeconds', Number(e.target.value))} disabled={!st.data}>
-            {POLL_SECONDS.map((s) => (
-              <option key={s} value={s}>
-                {pollText(s)}
-                {s === 30 ? tr(' (기본)') : ''}
-              </option>
-            ))}
           </select>
         </Field>
         <Field label={tr('표 줄 간격')}>

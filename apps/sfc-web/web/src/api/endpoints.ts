@@ -8,6 +8,7 @@ import type * as V from './types';
 import type { DnsRecord } from '../lib/dnsRecords';
 import { decidePath, type Approval, type decideBody, type denyBody } from '../lib/approvals';
 import { tr } from '../i18n';
+import { paths } from '../lib/paths';
 
 /** sfcd Unix 초 → ISO. 0·없음은 undefined */
 export const unix = (s?: number): string | undefined => (s ? new Date(s * 1000).toISOString() : undefined);
@@ -142,7 +143,7 @@ export function causeText(c: D.DFailureCause): string {
   return code ? `${target}${task} · ${code}` : `${target}${task}`;
 }
 /** 원인이 가리키는 화면: 앱 상세, 아니면 기다리는 노드 */
-export const causeLink = (c: D.DFailureCause) => (c.tenant && c.app ? appPath(c.tenant, c.app) : c.node ? `/servers/${encodeURIComponent(c.node)}` : undefined);
+export const causeLink = (c: D.DFailureCause) => (c.tenant && c.app ? appPath(c.tenant, c.app) : c.node ? `/c/nodes/${encodeURIComponent(c.node)}` : undefined);
 
 /** 오류 사유(#845 뒤 sfcd reason 코드). 코드가 없는 이전 웹 서버면 가입 정보로 알 수 있는 것만 */
 export function problemReason(n: { admitsWork?: boolean; reason?: string; failedSteps?: string[] }): string {
@@ -524,13 +525,13 @@ export async function dashboard(tenant: string | undefined, signal?: AbortSignal
   const apps = arr(d.apps).map(toApp).filter((a) => !a.retiring);
   const attention: V.AttentionItem[] = [
     ...apps.filter((a) => a.health === 'degraded' || a.health === 'unhealthy').map((a) => ({ kind: 'problem' as const, text: `${a.tenant}/${a.app} · ${a.health === 'unhealthy' ? tr('오류') : tr('일부 오류')}${a.reason ? ` · ${a.reason}` : ''}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
-    ...nodes.filter((n) => n.disk && n.disk.used / n.disk.total >= 0.8).map((n) => ({ kind: 'disk' as const, text: tr('{id} 디스크 {p1}% 사용', { id: n.name ?? n.id, p1: Math.round((n.disk!.used / n.disk!.total) * 100) }), at: n.observedAt ?? d.asOf, link: `/servers/${n.id}` })),
+    ...nodes.filter((n) => n.disk && n.disk.used / n.disk.total >= 0.8).map((n) => ({ kind: 'disk' as const, text: tr('{id} 디스크 {p1}% 사용', { id: n.name ?? n.id, p1: Math.round((n.disk!.used / n.disk!.total) * 100) }), at: n.observedAt ?? d.asOf, link: `/c/nodes/${n.id}` })),
     ...nodes
       .filter((n) => n.phase === 'unknown' || n.phase === 'problem')
       .map((n) => {
         const c = n.phase === 'problem' ? n.failureCauses?.[0] : undefined;
         const more = (n.failureCauses?.length ?? 0) > 1 ? tr(' 외 {p0}건', { p0: n.failureCauses!.length - 1 }) : '';
-        return { kind: 'problem' as const, text: `${n.name ?? n.id} ${n.phase === 'unknown' ? tr('연락 안 됨') : tr('오류')}${c ? ` · ${causeText(c)}${more}` : ''}`, at: n.observedAt ?? d.asOf, link: (c && causeLink(c)) || `/servers/${n.id}` };
+        return { kind: 'problem' as const, text: `${n.name ?? n.id} ${n.phase === 'unknown' ? tr('연락 안 됨') : tr('오류')}${c ? ` · ${causeText(c)}${more}` : ''}`, at: n.observedAt ?? d.asOf, link: (c && causeLink(c)) || `/c/nodes/${n.id}` };
       }),
     ...unknownOps.map((o) => ({ kind: 'unknown-op' as const, text: tr('작업 {p0} · {action}{p2}', { p0: o.id.slice(0, 8), action: o.action, p2: o.target ? ` · ${nodeName(o.target)}` : '' }), at: o.submittedAt, link: `/system/ops?focus=${o.id}` })),
     ...apps.filter((a) => a.health === 'progressing').map((a) => ({ kind: 'progress' as const, text: `${a.app} · ${a.lastOp?.status ?? tr('진행 중')}`, at: a.observedAt ?? d.asOf, link: appPath(a.tenant, a.app) })),
@@ -538,7 +539,7 @@ export async function dashboard(tenant: string | undefined, signal?: AbortSignal
   return { scope: tenant ? 'tenant' : 'cluster', nodes, apps, attention, asOf: d.asOf };
 }
 
-export const appPath = (tenant: string, app: string) => `/deploy/apps/${enc(tenant)}/${enc(app)}`;
+export const appPath = (tenant: string, app: string) => paths.app(tenant, app);
 export const apps = async (tenant: string, signal?: AbortSignal) => {
   const p = page(await api.get<D.ListPage<D.DAppView>>(`/t/${enc(tenant)}/apps`, signal), toApp);
   return { ...p, items: p.items.filter((a) => !a.retiring) };

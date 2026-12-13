@@ -18,7 +18,7 @@ import { Tabs } from '../components/Tabs';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { fmtBytes, fmtTime } from '../lib/format';
 import { usePoll } from '../lib/usePoll';
-import { kindsLive } from '../lib/liveTopics';
+import { BOOK, bookLive, dashboardLive, kindsLive } from '../lib/liveTopics';
 import { ActDialog, CredentialCard, SettingsCard, STATUS } from './Registry';
 import { ExternalRegistriesView } from './ExternalRegistries';
 import { useNavigate } from 'react-router-dom';
@@ -153,7 +153,7 @@ export function ClusterRegistriesPage() {
   return (
     <>
       <ImagesHeader onCreate={() => setCreate({})} />
-      <Card title={tr('클러스터 저장소 ({n})', { n: rows.filter((r) => !r.deleted).length })} actions={<Refresh q={q} poll={false} />}>
+      <Card title={tr('클러스터 저장소 ({n})', { n: rows.filter((r) => !r.deleted).length })} actions={<Refresh q={q} />}>
         <Load q={q} what={tr('클러스터 저장소를 읽지 못했습니다')}>
           {() => (
             <div className="table-wrap">
@@ -319,8 +319,8 @@ function VolumeDeleteDialog({ id, onClose, onDone }: { id: string; onClose: () =
 
 /** 노드별 이미지 합치기(set-image-merge): 같은 노드의 내장 저장소들이 가진 같은 blob을 그 노드의 클러스터 이미지 저장소 한 벌로 합친다 */
 function ImageMergeCard() {
-  const q = usePoll((s) => imageMerge(s), []);
-  const nodes = usePoll((s) => dashboard(undefined, s), []);
+  const q = usePoll((s) => imageMerge(s), [], 0, bookLive(BOOK.imageMerge));
+  const nodes = usePoll((s) => dashboard(undefined, s), [], 0, dashboardLive);
   const m = useMutation();
   const [busyNode, setBusyNode] = useState<string>();
   const ids = useMemo(() => [...new Set([...(nodes.data?.nodes ?? []).map((n) => n.id), ...(q.data?.on ?? [])])].sort(), [nodes.data, q.data]);
@@ -334,7 +334,7 @@ function ImageMergeCard() {
   };
   if (q.error && noEndpoint(q.error)) return null;
   return (
-    <Card title={tr('노드별 이미지 합치기')} actions={<Refresh q={q} poll={false} />}>
+    <Card title={tr('노드별 이미지 합치기')} actions={<Refresh q={q} />}>
       <span className="small muted">{tr('켠 노드는 그 노드의 내장 저장소들이 가진 같은 이미지 층(blob)을 클러스터 이미지 저장소 한 벌로 합쳐 디스크를 아낍니다. 처음에는 모든 노드가 꺼져 있습니다. 끄면 새로 합치지 않을 뿐 이미 합친 층은 그대로 씁니다.')}</span>
       <Load q={q} what={tr('이미지 합치기 설정을 읽지 못했습니다')}>
         {(d) => (
@@ -420,7 +420,7 @@ function CreateWizard({ taken, resume, onVolume, onClose, onDone }: { taken: str
   const [gib, setGib] = useState('50');
   const [authority, setAuthority] = useState('');
   const [address, setAddress] = useState('');
-  const nodes = usePoll((s) => (step === 1 ? dashboard(undefined, s) : Promise.resolve(undefined)), [step]);
+  const nodes = usePoll((s) => (step === 1 ? dashboard(undefined, s) : Promise.resolve(undefined)), [step], 0, dashboardLive);
   // 주기는 처음 값으로 정해지므로 늘 3초로 두고, 1단계·준비된 뒤에는 읽지 않는다
   const vol = usePoll((s) => (step === 2 ? clusterRegistryVolume(id, s) : Promise.resolve(undefined)), [step, id], 3000);
   const mv = useMutation();
@@ -537,7 +537,7 @@ function CreateWizard({ taken, resume, onVolume, onClose, onDone }: { taken: str
 
 /** 공유 이미지(05-section cluster-images, #1231): 노드의 클러스터 이미지 저장소 blob. 어느 테넌트가 참조하는지는 보이지 않는다 */
 function SharedImagesCard() {
-  const nodes = usePoll((s) => dashboard(undefined, s), []);
+  const nodes = usePoll((s) => dashboard(undefined, s), [], 0, dashboardLive);
   const ids = useMemo(() => (nodes.data?.nodes ?? []).map((n) => n.id).sort(), [nodes.data]);
   const [node, setNode] = useState('');
   useEffect(() => {
@@ -576,7 +576,7 @@ function SharedImagesCard() {
               </option>
             ))}
           </select>
-          <Refresh q={q} poll={false} />
+          <Refresh q={q} />
           <button type="button" className="btn danger" disabled={!q.data || q.data.code !== 'ok' || !q.data.unreferenced} title={q.data && !q.data.unreferenced ? tr('폐기 대기 중인 층이 없습니다') : undefined} onClick={() => setDiscard({})}>
             {tr('폐기 대기 전부 지금 지우기…')}
           </button>

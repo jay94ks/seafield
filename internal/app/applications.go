@@ -360,6 +360,9 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		}
 		return cmd, nil
 	}
+	if method == "node-hardware-report" {
+		return r.controlPolicy.ResolveNodeHardwareReport(v.State, key, input)
+	}
 	if method == "node-shell-report" {
 		return r.controlPolicy.ResolveNodeShellReport(v.State, key, input)
 	}
@@ -1103,12 +1106,22 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	// A held collect is reported once the whole managed pass ran
 	// (reconcileManaged), never as this owner pass's failure.
 	r.ownerWaits = held
-	if changed, err := r.advanceDeliveryController(r.ctx, v, apps); changed || err != nil {
-		return false, err
+	// One app's delivery failure holds only that app; it is reported at the
+	// end of the pass, after the managed TUN/Bridge sources ran.
+	deliveryChanged, heldDelivery, deliveryErr := r.advanceDeliveryController(r.ctx, v, apps)
+	if deliveryChanged {
+		return false, deliveryErr
 	}
+	r.ownerWaits = errors.Join(r.ownerWaits, deliveryErr)
 	changed, heldRetiring, retireErr := r.reconcileAppRetirements(r.ctx, v, apps)
 	if changed {
 		return false, retireErr
+	}
+	if heldRetiring == nil {
+		heldRetiring = heldApps{}
+	}
+	for k := range heldDelivery {
+		heldRetiring[k] = struct{}{}
 	}
 	// A retirement that changed nothing but failed holds only its own app
 	// (R18 S6d): the pass goes on for the others and still fails at its end.
@@ -1139,115 +1152,134 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 		}
 		return false, failedIsolation(isolationErr, v, system)
 	}
-	if err = r.reconcileManagedNetworkBridges(r.ctx, v, projection); err != nil {
-		return false, fmt.Errorf("managed Bridge sources: %w", err)
-	}
-	if r.tunnel != nil {
-		if err = r.tunnel.stopRetiringRoutePlanes(v); err != nil {
-			return false, fmt.Errorf("retiring route planes: %w", err)
+	// A failing step below is reported at the end of the pass and never keeps
+	// the managed TUN sources from running (production 2026-12-10: jay1 and
+	// jay2 lost their TUN to one app's error).
+	wait := func(what string, err error) {
+		if err != nil {
+			r.ownerWaits = errors.Join(r.ownerWaits, fmt.Errorf("%s: %w", what, err))
 		}
 	}
-	if err = r.prepareRouteOwners(r.ctx, v, projection); err != nil {
-		return false, fmt.Errorf("route owners: %w", err)
-	}
+	// Each of managed Bridge sources, route owners, route planes and route
+	// flows builds on the one before: a failed step skips the ones after it
+	// in this pass instead of running them on a failed prerequisite.
 	if r.tunnel != nil {
-		if err = r.tunnel.reconcileRoutePlanes(v, projection); err != nil {
-			return false, fmt.Errorf("route planes: %w", err)
-		}
+		wait("retiring route planes", r.tunnel.stopRetiringRoutePlanes(v))
 	}
-	if err = r.collectActiveRouteFlows(r.ctx, v, projection); err != nil {
-		return false, fmt.Errorf("route flow collection: %w", err)
+	routeChain := []struct {
+		what string
+		run  func() error
+	}{
+		{"managed Bridge sources", func() error { return r.reconcileManagedNetworkBridges(r.ctx, v, projection) }},
+		{"route owners", func() error { return r.prepareRouteOwners(r.ctx, v, projection) }},
+		{"route planes", func() error {
+			if r.tunnel == nil {
+				return nil
+			}
+			return r.tunnel.reconcileRoutePlanes(v, projection)
+		}},
+		{"route flow collection", func() error { return r.collectActiveRouteFlows(r.ctx, v, projection) }},
+	}
+	for _, step := range routeChain {
+		if err := step.run(); err != nil {
+			wait(step.what, err)
+			break
+		}
 	}
 	if r.network != nil {
 		for _, key := range appBridgePlan(r.Identity.Public, r.network.Keys(), projection, apps, heldRetiring) {
-			goal, exists := projection.Goals[key]
-			if !exists || goal.Bridge == nil || goal.Goal.Owner != r.Identity.Public {
-				if old, err := r.network.View(key); err == nil && old.State.Pending == nil && !old.State.Applied.Present && !old.State.Desired.Present && len(old.Consumers) == 0 {
-					continue
+			if err := func() error {
+				goal, exists := projection.Goals[key]
+				if !exists || goal.Bridge == nil || goal.Goal.Owner != r.Identity.Public {
+					if old, err := r.network.View(key); err == nil && old.State.Pending == nil && !old.State.Applied.Present && !old.State.Desired.Present && len(old.Consumers) == 0 {
+						return nil
+					}
+					return fmt.Errorf("local bridge %s has no exact committed app source", key)
 				}
-				return false, fmt.Errorf("local bridge %s has no exact committed app source", key)
-			}
-			o := v.State.Object(key)
-			spec := *goal.Bridge
-			spec.Lifecycle = schema.Lifecycle{}
-			specRaw, _ := json.Marshal(spec)
-			record, viewErr := r.network.View(key)
-			known := slices.Contains(r.network.Keys(), key)
-			if known && viewErr != nil {
-				return false, viewErr
-			}
-			retiring := goal.Goal.Lifecycle != nil && goal.Goal.Lifecycle.Drain
-			needCreate := !known || record.State.Pending == nil && !record.State.Applied.Present || record.State.Pending != nil && record.State.Pending.Phase == reconcile.Prepared
-			capacity := record.Capacity
-			if !retiring && needCreate {
-				raw, _ := json.Marshal(control.NativeRequest{Source: deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}})
-				reply, err := r.appCall(r.ctx, "app-native-permit", raw)
-				if err != nil {
-					return false, err
+				o := v.State.Object(key)
+				spec := *goal.Bridge
+				spec.Lifecycle = schema.Lifecycle{}
+				specRaw, _ := json.Marshal(spec)
+				record, viewErr := r.network.View(key)
+				known := slices.Contains(r.network.Keys(), key)
+				if known && viewErr != nil {
+					return viewErr
 				}
-				permit, err := schema.Decode[control.NativePermit](reply.Data)
-				if err != nil || permit.Source.Key != key || permit.Source.Generation != o.Generation || permit.Source.Revision != o.Revision || permit.Owner != r.Identity.Public || permit.Kind != "bridge" || permit.Spec != sha256.Sum256(specRaw) || permit.MaxConsumers < 1 {
-					return false, errors.New("app native permit/source mismatch")
-				}
-				capacity = permit.MaxConsumers
-			} else {
-				// Quota shrink retains original pins. Missing/revoked policy cannot erase
-				// the old capacity or resource; new consumers require fresh authority.
-				global, gok := projection.Resources.Quotas.Limit("", goal.Goal.Node)
-				scoped, sok := projection.Resources.Quotas.Limit(goal.Goal.Tenant, goal.Goal.Node)
-				if gok && sok && min(global.MaxConsumers, scoped.MaxConsumers) > 0 {
-					capacity = min(global.MaxConsumers, scoped.MaxConsumers)
-				}
-			}
-			if capacity < 1 {
-				return false, errors.New("app bridge needs committed positive consumer policy")
-			}
-			active := &spec
-			if retiring {
-				active = nil
-			}
-			if err = r.network.Desired(key, o.Revision, o.Generation, active, capacity); err != nil {
-				return false, err
-			}
-			if err = r.network.Step(r.ctx, key); err != nil {
-				return false, err
-			}
-			if retiring {
-				continue
-			}
-			native, err := r.network.Inspect(r.ctx, key)
-			if err != nil {
-				return false, err
-			}
-			for _, app := range apps.Records() {
-				e, _ := apps.Execution(app.Tenant, app.App)
-				stage, ok := e.Stage(key)
-				if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied {
-					continue
-				}
-				now := uint64(time.Now().Unix())
-				if old := stage.Observation; old != nil && old.Native == native && old.Generation == o.Generation && old.Revision == o.Revision && old.Applied && !old.Released && !old.Expired && old.At <= now && r.renewalFresh(*old, now) {
-					continue
-				}
-				sequence := uint64(1)
-				if stage.Observation != nil {
-					sequence = stage.Observation.Sequence + 1
-					if sequence == 0 {
-						return false, errors.New("app observation sequence exhausted")
+				retiring := goal.Goal.Lifecycle != nil && goal.Goal.Lifecycle.Drain
+				needCreate := !known || record.State.Pending == nil && !record.State.Applied.Present || record.State.Pending != nil && record.State.Pending.Phase == reconcile.Prepared
+				capacity := record.Capacity
+				if !retiring && needCreate {
+					raw, _ := json.Marshal(control.NativeRequest{Source: deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}})
+					reply, err := r.appCall(r.ctx, "app-native-permit", raw)
+					if err != nil {
+						return err
+					}
+					permit, err := schema.Decode[control.NativePermit](reply.Data)
+					if err != nil || permit.Source.Key != key || permit.Source.Generation != o.Generation || permit.Source.Revision != o.Revision || permit.Owner != r.Identity.Public || permit.Kind != "bridge" || permit.Spec != sha256.Sum256(specRaw) || permit.MaxConsumers < 1 {
+						return errors.New("app native permit/source mismatch")
+					}
+					capacity = permit.MaxConsumers
+				} else {
+					// Quota shrink retains original pins. Missing/revoked policy cannot erase
+					// the old capacity or resource; new consumers require fresh authority.
+					global, gok := projection.Resources.Quotas.Limit("", goal.Goal.Node)
+					scoped, sok := projection.Resources.Quotas.Limit(goal.Goal.Tenant, goal.Goal.Node)
+					if gok && sok && min(global.MaxConsumers, scoped.MaxConsumers) > 0 {
+						capacity = min(global.MaxConsumers, scoped.MaxConsumers)
 					}
 				}
-				local, err := r.network.View(key)
-				if err != nil {
-					return false, err
+				if capacity < 1 {
+					return errors.New("app bridge needs committed positive consumer policy")
 				}
-				observation := deployment.Observation{Cluster: r.controlPolicy.Cluster, Plan: app.Operation.Plan, Operation: app.Operation.ID, Key: key, Native: native, Owner: r.Identity.Public, Command: state.Digest(*stage.Command), Generation: o.Generation, Revision: o.Revision, Sequence: sequence, At: uint64(time.Now().Unix()), Applied: true, Pins: uint64(len(local.Consumers))}
-				observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
-				index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", key, &observation))
-				if err != nil {
-					return false, err
+				active := &spec
+				if retiring {
+					active = nil
 				}
-				observedFloor = max(observedFloor, index)
-				break
+				if err := r.network.Desired(key, o.Revision, o.Generation, active, capacity); err != nil {
+					return err
+				}
+				if err := r.network.Step(r.ctx, key); err != nil {
+					return err
+				}
+				if retiring {
+					return nil
+				}
+				native, err := r.network.Inspect(r.ctx, key)
+				if err != nil {
+					return err
+				}
+				now := uint64(time.Now().Unix())
+				for _, app := range apps.Records() {
+					e, _ := apps.Execution(app.Tenant, app.App)
+					stage, ok := e.Stage(key)
+					if !bridgeObservable(stage, ok, native, o.Generation, o.Revision, now, r.renewalFresh) {
+						continue
+					}
+					sequence := uint64(1)
+					if stage.Observation != nil {
+						sequence = stage.Observation.Sequence + 1
+						if sequence == 0 {
+							return errors.New("app observation sequence exhausted")
+						}
+					}
+					local, err := r.network.View(key)
+					if err != nil {
+						return err
+					}
+					observation := deployment.Observation{Cluster: r.controlPolicy.Cluster, Plan: app.Operation.Plan, Operation: app.Operation.ID, Key: key, Native: native, Owner: r.Identity.Public, Command: state.Digest(*stage.Command), Generation: o.Generation, Revision: o.Revision, Sequence: sequence, At: uint64(time.Now().Unix()), Applied: true, Pins: uint64(len(local.Consumers))}
+					observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
+					index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", key, &observation))
+					if err != nil {
+						return err
+					}
+					observedFloor = max(observedFloor, index)
+					break
+				}
+				return nil
+			}(); err != nil {
+				// One app's Bridge failing holds only it: the rest of the pass,
+				// the managed TUN/Bridge sources included, still runs.
+				r.ownerWaits = errors.Join(r.ownerWaits, fmt.Errorf("app bridge %s: %w", key, err))
 			}
 		}
 	}
@@ -1257,50 +1289,27 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 			// failure only waits for an unreachable peer or for one peer's
 			// path, the pass goes on and reports the wait last
 			// (reconcileManaged).
-			if _, only := waitedPeers(err); !only && !onlyPeerWaits(err) {
-				return false, fmt.Errorf("managed TUN sources: %w", err)
-			}
 			r.ownerWaits = errors.Join(r.ownerWaits, fmt.Errorf("managed TUN sources: %w", err))
 		}
 		// Each app sends at most one TUN observation per pass, as before.
 		observed := map[appKey]bool{}
 		for _, step := range appTunnelPlan(r.Identity.Public, committedTunnels{apps}, heldRetiring) {
-			app, stage := step.app, step.stage
+			app := step.app
 			if observed[appKey{app.Tenant, app.App}] {
 				continue
 			}
-			if err = r.tunnel.Serving(step.key); err != nil {
+			sent, err := r.observeAppTunnel(v, step, &observedFloor)
+			if err != nil {
+				// One app's TUN observation failing holds only it.
 				if !errors.Is(err, errTunnelPending) {
-					return false, err
+					err = fmt.Errorf("app %s/%s TUN observation: %w", app.Tenant, app.App, err)
 				}
-				// Not open yet (for example a path to a stopped server):
-				// observe it in a later pass, keep going for the others.
 				r.ownerWaits = errors.Join(r.ownerWaits, err)
 				continue
 			}
-			native, err := r.tunnel.manager.Inspect(r.ctx, step.key)
-			if err != nil {
-				return false, err
+			if sent {
+				observed[appKey{app.Tenant, app.App}] = true
 			}
-			if r.freshAppObservation(stage, native, false) {
-				continue
-			}
-			observation, err := r.appObservation(app, stage, native, false)
-			if err != nil {
-				return false, err
-			}
-			row, err := r.tunnel.manager.View(step.key)
-			if err != nil {
-				return false, err
-			}
-			observation.Pins = uint64(len(row.Consumers))
-			observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
-			index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", step.key, &observation))
-			if err != nil {
-				return false, err
-			}
-			observedFloor = max(observedFloor, index)
-			observed[appKey{app.Tenant, app.App}] = true
 		}
 	}
 	if observedFloor != 0 {
@@ -1338,6 +1347,49 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	return true, nil
 }
 
+// bridgeObservable is whether an app's stage for a Bridge key still needs an
+// observation: it is applied and its last observation is not fresh. An app
+// that does not own the key, or is fresh, is skipped so the next one is looked at.
+func bridgeObservable(stage deployment.StageRecord, ok bool, native string, generation, revision, now uint64, fresh func(deployment.Observation, uint64) bool) bool {
+	if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied {
+		return false
+	}
+	old := stage.Observation
+	return !(old != nil && old.Native == native && old.Generation == generation && old.Revision == revision && old.Applied && !old.Released && !old.Expired && old.At <= now && fresh(*old, now))
+}
+
+// observeAppTunnel sends the observation of one applied app TUN step, unless
+// it is not open yet (errTunnelPending) or its observation is still fresh.
+func (r *Runtime) observeAppTunnel(v cluster.View, step appTunnelStep, floor *uint64) (bool, error) {
+	app, stage := step.app, step.stage
+	if err := r.tunnel.Serving(step.key); err != nil {
+		return false, err
+	}
+	native, err := r.tunnel.manager.Inspect(r.ctx, step.key)
+	if err != nil {
+		return false, err
+	}
+	if r.freshAppObservation(stage, native, false) {
+		return false, nil
+	}
+	observation, err := r.appObservation(app, stage, native, false)
+	if err != nil {
+		return false, err
+	}
+	row, err := r.tunnel.manager.View(step.key)
+	if err != nil {
+		return false, err
+	}
+	observation.Pins = uint64(len(row.Consumers))
+	observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
+	index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", step.key, &observation))
+	if err != nil {
+		return false, err
+	}
+	*floor = max(*floor, index)
+	return true, nil
+}
+
 // Native reconciliation can cross several committed owner reports. Prepare
 // against a fresh local view, rather than signing the projection's old CAS.
 // The reducer still checks the exact root/app CAS and current authority.
@@ -1366,7 +1418,7 @@ func (r *Runtime) managedObservation(observation ModuleObservation) (json.RawMes
 }
 
 func (r *Runtime) observeManaged(ctx context.Context, key string, v cluster.View) (json.RawMessage, error) {
-	projection, err := r.controlPolicy.ProjectResources(v.State)
+	projection, err := r.controlPolicy.BorrowedProjection(v.State)
 	if err != nil {
 		return nil, err
 	}

@@ -258,7 +258,21 @@ func referenceForProjection(a Authority, p dnsProjection) (ReferenceConsumer, bo
 // from the complete validated projection, never a caller-supplied subset.
 // Existing/unknown instances keep their original identity and lifetime.
 func (a Authority) GrantDNSInstance(c access.Catalog, n tenancy.Networks, actor string, expected uint64, cfg DNSConfig) (Authority, ReferenceConsumer, error) {
+	return a.grantDNSInstance(c, n, actor, expected, cfg, false)
+}
+
+// GrantRetiringDNSInstance grants the retiring (disabled) form of an
+// instance whose member is leaving, the form its owner retires and closes
+// (buildinfo.NetworkLeaveDNSV1).
+func (a Authority) GrantRetiringDNSInstance(c access.Catalog, n tenancy.Networks, actor string, expected uint64, cfg DNSConfig) (Authority, ReferenceConsumer, error) {
+	return a.grantDNSInstance(c, n, actor, expected, cfg, true)
+}
+
+func (a Authority) grantDNSInstance(c access.Catalog, n tenancy.Networks, actor string, expected uint64, cfg DNSConfig, retiring bool) (Authority, ReferenceConsumer, error) {
 	p, e := buildDNS(c, n, a, actor, cfg)
+	if retiring {
+		p, e = buildRetiringDNS(c, n, a, actor, cfg)
+	}
 	if e != nil {
 		return a, ReferenceConsumer{}, e
 	}
@@ -339,6 +353,41 @@ func (a Authority) grantReference(want ReferenceConsumer, expected uint64, hot b
 	sortReferenceMembers(old.Members)
 	q.references.Consumers[old.ID] = ownReferenceConsumer(old)
 	return q, ownReferenceConsumer(old), nil
+}
+
+// ObserveViewApplied ends the coverage of every member that is not in view
+// (the network ids of the view the instance's owner reports it applied), for
+// the open consumer id. The caller has checked that the owner applied that
+// view. ErrLease when there is nothing to end.
+func (a Authority) ObserveViewApplied(id [32]byte, view []string) (Authority, error) {
+	c, ok := a.references.Consumers[id]
+	if !ok || c.Closed != nil {
+		return a, ErrLease
+	}
+	keep := slices.DeleteFunc(slices.Clone(c.Members), func(m ReferenceMember) bool {
+		return !slices.Contains(view, m.Source.Network) && !belongsToLocalNetwork(m.Source, c.Local)
+	})
+	if len(keep) == len(c.Members) {
+		return a, ErrLease
+	}
+	q, e := a.clone()
+	if e != nil {
+		return a, e
+	}
+	c.Members = keep
+	q.references.Consumers[id] = ownReferenceConsumer(c)
+	return q, nil
+}
+
+// MembersOutside says whether the consumer still covers a member outside view.
+func (c ReferenceConsumer) MembersOutside(view []string) bool {
+	return slices.ContainsFunc(c.Members, func(m ReferenceMember) bool {
+		return !slices.Contains(view, m.Source.Network) && !belongsToLocalNetwork(m.Source, c.Local)
+	})
+}
+
+func belongsToLocalNetwork(s, local Source) bool {
+	return s.Tenant == local.Tenant && s.Network == local.Network && s.NetworkGeneration == local.NetworkGeneration
 }
 func sortReferenceMembers(m []ReferenceMember) {
 	slices.SortFunc(m, func(a, b ReferenceMember) int {

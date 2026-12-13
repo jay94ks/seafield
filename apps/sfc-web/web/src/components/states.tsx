@@ -90,6 +90,8 @@ const INPUT_CODE_TEXT: Record<string, string> = {
   UNSUPPORTED_FIELD: tr('받지 않는 칸이 있습니다'),
   ROOT_GRANT_REQUIRED: tr('이 노드에서 이 테넌트는 root 컨테이너를 쓸 수 없습니다. 관리자 허가가 필요합니다'),
   NONROOT_USER_REQUIRED: tr('사용자 UID·GID 0은 root로 실행에서만 쓸 수 있습니다'),
+  INGRESS_GATEWAY_REQUIRED: tr('게이트웨이가 켜진 노드에 배치(placement)를 두거나, 그 노드의 게이트웨이를 켜 주세요'),
+  NODE_ADMISSION_REQUIRED: tr('노드가 지금 일을 받지 못하거나(드레인 중·이름 재사용) 이 테넌트의 허용 노드에 없습니다. 둘 다 확인해 주세요'),
 };
 
 export function errorText(e: unknown): { code: string; title: string; message: string } {

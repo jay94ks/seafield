@@ -2,7 +2,10 @@
 
 package tree
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func addr(t *testing.T, s string) Address {
 	t.Helper()
@@ -180,5 +183,85 @@ func TestSeafieldPathReserved(t *testing.T) {
 		if _, err := Apply(base.Tree, reserve, slot(s), 2); err != nil {
 			t.Fatal(s, err)
 		}
+	}
+}
+
+// The key of a certificate goes to a node that serves ANY host the
+// certificate covers, not only the host of the handshake: a wildcard used by
+// two hosts on different nodes, and a registry host on its own port next to a
+// host on 443 (the registry host's handshake on 443 used to be refused with
+// TLS alert 80 on a node serving only the other host).
+func TestCertificateHolderForAnyCoveredHost(t *testing.T) {
+	tr := Tree{Points: map[string]Point{}, Slots: map[string]Slot{}}
+	for _, h := range []string{"a.example.com", "b.example.com", "reg.example.com", "other.test"} {
+		d := Address{Host: h}
+		tr.Points[PointID(PointHost, d)] = Point{ID: PointID(PointHost, d), Kind: PointHost, Address: d, Domain: true}
+	}
+	for host, node := range map[string]string{"a.example.com": "node-a", "b.example.com": "node-b"} {
+		id := PointID(PointHost, Address{Host: host})
+		p := tr.Points[id]
+		p.Placement = []Place{{Node: node}}
+		tr.Points[id] = p
+		put(t, tr, host+"/", "web")
+	}
+	put(t, tr, "other.test/", "web")
+	// the registry host lives on 5443 only; node-r runs it
+	reg := Address{Host: "reg.example.com", Ports: []uint16{5443}, Path: "/"}
+	tr.Points[PointID(PointPort, reg)] = Point{ID: PointID(PointPort, reg), Kind: PointPort, Address: reg, Ports: []Port{{Number: 5443, Secured: true}}}
+	rid := PointID(PointHost, Address{Host: "reg.example.com"})
+	p := tr.Points[rid]
+	p.Placement = []Place{{Node: "node-r"}}
+	tr.Points[rid] = p
+	put(t, tr, "reg.example.com:5443/", "registry")
+	v := Build(tr)
+	wildcard := func(h string) bool { return strings.HasSuffix(h, ".example.com") }
+	for _, c := range []struct {
+		covers     func(string) bool
+		node, host string
+		want       bool
+	}{
+		{wildcard, "node-a", "b.example.com", true}, // holds it for a.example.com
+		{wildcard, "node-b", "a.example.com", true},
+		{wildcard, "node-r", "a.example.com", true}, // the registry node serves reg on 5443
+		{wildcard, "node-c", "a.example.com", false},
+		{func(h string) bool { return h == "nothing.test" }, "node-a", "nothing.test", false},
+	} {
+		if v.CertificateHolderFor(c.covers, c.node, map[string][]uint16{}) != c.want {
+			t.Error(c.node, c.host, c.want)
+		}
+	}
+	// an unplaced host is served by the node's committed 443 gateway
+	if !v.CertificateHolderFor(func(h string) bool { return h == "other.test" }, "node-a", map[string][]uint16{"external": {443}}) {
+		t.Fatal("gateway node lost the key")
+	}
+	// the handshake host alone still decides nothing for another node
+	if v.CertificateHolder("a.example.com", "node-b", nil) {
+		t.Fatal("per-host judgment changed")
+	}
+}
+
+// SlotPlacement is Placement by slot id: the nearest Placement on the slot's
+// point or above it, child to parent, nil without one.
+func TestSlotPlacementFollowsTheNearestPointAboveTheSlot(t *testing.T) {
+	tr := Tree{Points: map[string]Point{}, Slots: map[string]Slot{}}
+	for _, h := range []string{"placed.example.com", "free.example.com"} {
+		d := Address{Host: h}
+		tr.Points[PointID(PointHost, d)] = Point{ID: PointID(PointHost, d), Kind: PointHost, Address: d, Domain: true}
+	}
+	id := PointID(PointHost, Address{Host: "placed.example.com"})
+	p := tr.Points[id]
+	p.Placement = []Place{{Node: "vps-1"}}
+	tr.Points[id] = p
+	placed := put(t, tr, "placed.example.com/api", "web")
+	free := put(t, tr, "free.example.com/api", "web")
+	v := Build(tr)
+	if got := v.SlotPlacement(placed); len(got) != 1 || got[0].Node != "vps-1" {
+		t.Fatalf("placed slot: %v", got)
+	}
+	if got := v.SlotPlacement(free); got != nil {
+		t.Fatalf("free slot: %v", got)
+	}
+	if got := v.SlotPlacement("nope"); got != nil {
+		t.Fatalf("unknown slot: %v", got)
 	}
 }

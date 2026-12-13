@@ -49,7 +49,7 @@ import {
 } from '../lib/standalone';
 import { NoTenant } from './Deploy';
 import { ApprovalPrompt } from './VaultApproval';
-import { appsLive } from '../lib/liveTopics';
+import { appLive, appsLive, dashboardLive, tenantLimitsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { Pick, type SelItem } from '../components/Selector';
 import { NODE_KIND, nodeItems } from '../lib/pickSources';
@@ -254,7 +254,7 @@ function SecretDialog({ choices, onAdd, onClose }: { choices: ReturnType<typeof 
 function ImportDialog({ tenant, onFill, onClose }: { tenant: string; onFill: (yaml: string, app: string, service: string, parts: ImportParts) => void; onClose: () => void }) {
   const list = usePoll((s) => fetchApps(tenant, s), [tenant], 0, appsLive(tenant));
   const [app, setApp] = useState('');
-  const src = usePoll((s) => (app ? appSource(tenant, app, 0, s) : Promise.resolve(undefined)), [tenant, app]);
+  const src = usePoll((s) => (app ? appSource(tenant, app, 0, s) : Promise.resolve(undefined)), [tenant, app], 0, appLive(tenant, app));
   const services = useMemo(() => {
     try {
       return Object.keys(((src.data ? YAML.parse(src.data.yaml) : {}) as { services?: object })?.services ?? {});
@@ -314,8 +314,8 @@ export function StandaloneNewPage() {
   const editing = carried?.edit;
   const expected = carried?.expected ?? 0;
   const ch = useTenantChoices(tenant);
-  const dash = usePoll((s) => (tenant ? dashboard(tenant, s) : Promise.resolve(undefined)), [tenant]);
-  const limits = usePoll((s) => (tenant ? tenantLimits(tenant, s) : Promise.resolve([])), [tenant]);
+  const dash = usePoll((s) => (tenant ? dashboard(tenant, s) : Promise.resolve(undefined)), [tenant], 0, dashboardLive);
+  const limits = usePoll((s) => (tenant ? tenantLimits(tenant, s) : Promise.resolve([])), [tenant], 0, tenantLimitsLive(tenant));
 
   // 이 브라우저에 남겨 둔 초안(새로 실행일 때만). 고치기·가져오기로 들어오면 쓰지 않는다.
   const [draft] = useState(() => {

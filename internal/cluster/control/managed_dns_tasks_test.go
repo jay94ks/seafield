@@ -32,6 +32,9 @@ func managedDNSTaskCoreFixture(t *testing.T) *backupCoreFixture {
 		limit.Capacity = workload.Resources{CPU: 4e9, Memory: 256 << 20}
 		f.apply("dns-task-quota-"+scope, "set-node-quota", expected, limit, state.Applied)
 	}
+	if fixtureFacts {
+		f.activateFacts(state.Applied)
+	}
 	return f
 }
 
@@ -146,7 +149,7 @@ func managedDNSTaskCoreSubmit(t *testing.T, f *backupCoreFixture, app, key strin
 		managedDNSTaskCoreProgress(t, f, app, "collect", key, nil)
 		inventory, _ := apps.Inventory("tenant", app)
 		summary, _ := inventory.Active()
-		observation := deployment.Observation{Cluster: f.p.Cluster, Plan: summary.Plan, Operation: execution.ActiveOperation(), Key: key, Native: "mock-native-" + app, Owner: [32]byte(f.node.Public().(ed25519.PublicKey)), Command: state.Digest(cmd), Generation: result.Generation, Revision: result.Revision, Sequence: 1, At: 10, Applied: true, Healthy: true}
+		observation := deployment.Observation{Cluster: f.p.Cluster, Plan: summary.Plan, Operation: execution.ActiveOperation(), Key: key, Native: "mock-native-" + app, Owner: [32]byte(f.node.Public().(ed25519.PublicKey)), Command: state.Digest(cmd), Generation: result.Generation, Revision: result.Revision, Sequence: 1, At: 10, Applied: true, Healthy: true, Facts: execution.Facts()}
 		observation.Signature = ed25519.Sign(f.node, deployment.ObservationBytes(observation))
 		managedDNSTaskCoreProgress(t, f, app, "observe", key, &observation)
 	}

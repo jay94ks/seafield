@@ -23,6 +23,7 @@ import (
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/live"
 	"github.com/jay94ks/seafield/internal/loginlog"
 	"github.com/jay94ks/seafield/internal/logstore"
 	"github.com/jay94ks/seafield/internal/logsub"
@@ -49,7 +50,12 @@ import (
 )
 
 type Runtime struct {
-	vps vpsState // vps_state.go
+	// profileDir is <state>/profiles: the automatic memory profiles and the
+	// heap profile of each diagnostics read (memory_profiles.go).
+	profileDir string
+	// daemonMemory is the last sync of the daemon slice's bound (daemon_memory.go).
+	daemonMemory atomic.Pointer[DaemonMemory]
+	vps          vpsState // vps_state.go
 	// engineImages holds the pull tickets purpose 37 answers from.
 	engineImages     *engine.ImageTickets
 	serviceCallLimit servicecall.Limiter
@@ -58,6 +64,9 @@ type Runtime struct {
 	moduleStart      func() error
 	parentRuntime    *Runtime
 	nativeRoot       string
+	livePool         ingress.LivePool // live ingress backends (live_pool.go)
+	grants           backendGrants    // what placed gateways may connect to (ingress_grant.go)
+	liveBackends     liveBackends
 	controlIdentity  *identity.Identity
 	historicalOwner  bool
 	// foreignDevicesSwept: this process removed the idle sfc devices of
@@ -160,12 +169,22 @@ type Runtime struct {
 	obsTopics              *observationTopics             // obs family on the Topic channel; nil without a mesh
 	almTopics              *alarmTopics                   // alm family on the Topic channel; nil without a mesh
 	engTopics              *engineTopics                  // eng family (container starts); nil without a mesh
+	lgnTopics              *loginTopics                   // lgn family (login record notices); nil without a mesh
 	obsPeersMu             sync.Mutex
 	obsPeers               map[string][32]byte           // full members other than this server, by ID
 	observationPublished   map[string]observationSentAt  // reportMu: stored report id -> last event's content digest and time
 	renewSent              map[string]observationRenewal // owner: stage key -> last renewal sent
 	renewSeen              map[string]observationRenewal // leader: tenant/app/stage -> last renewal admitted
 	leaderSince            uint64                        // leader: when this node last became leader
+	holds                  live.Table                    // every voter: the live hold table (live_holds.go)
+	holdMu                 sync.Mutex
+	holdInit               sync.Once
+	holdInitOK             bool
+	nodeShellStore         nodeShellStoreState
+	holdLead               *live.Leader // leader: this term's grant state
+	shellLiveMu            sync.Mutex
+	shellLive              map[string]control.NodeShellLive // leader: open session -> last live report admitted
+	shellLiveSent          map[string]shellLiveSent         // owner: open session -> last live report sent
 	reportError            error
 	deliveryErrors         map[string]string
 	gitFetcher             *deployment.GitFetcher
@@ -196,6 +215,7 @@ type Runtime struct {
 	// managed pass; the pass goes on to other apps and reports them last.
 	ownerWaits    error
 	nodeShell     *nodeShellRuntime
+	softMemory    softMemoryView
 	nodeKey       *nodeKeyRuntime
 	nodeDisks     *nodeDiskRuntime
 	nodeFirewall  *nodeFirewallRuntime
@@ -230,6 +250,7 @@ func Open(c config.Node) (*Runtime, error) {
 	if err := CheckClusterApps(c); err != nil {
 		return nil, err
 	}
+	setObjectsMemoBudget()
 	original := c
 	var installation bootstrap.Record
 	var err error
@@ -388,6 +409,9 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.startEngineTopics(c.Node.ID); err != nil {
+		return nil, err
+	}
+	if err = r.startLoginTopics(c.Node.ID); err != nil {
 		return nil, err
 	}
 	r.Mesh.SetStarting(true)
@@ -605,6 +629,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ProviderKeyLender = r.lendProviderKey
 		service.VPSOfferReader = r.readVPSOffer
 		service.VPSStatusReader = r.readVPSStatus
+		service.NodeShellLiveReader = r.readNodeShellLive
 		service.VPSLogsReader = r.readVPSLogs
 		service.VPSLoginReader = r.readVPSLogin
 		service.VPSJoinRetrier = r.retryVPSJoin
@@ -650,6 +675,7 @@ func Open(c config.Node) (*Runtime, error) {
 		if r.obsTopics != nil {
 			service.WantObservations = func() func() { return r.obsTopics.want(true) }
 		}
+		service.WantLogins = r.wantLogins
 		service.NetworkObserver = r.networkClosureRead
 		service.DNSObserver = r.networkDNSRead
 		service.LifecycleSourceReader = r.readLifecycleSource
@@ -664,6 +690,9 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.serveNodeKey(); err != nil {
+		return nil, err
+	}
+	if err = r.serveIngressConnect(); err != nil {
 		return nil, err
 	}
 	if err = r.serveVaultValue(); err != nil {
@@ -682,6 +711,11 @@ func Open(c config.Node) (*Runtime, error) {
 	r.vpsLoop()
 	r.vpsTrafficLoop()
 	r.logPruneLoop()
+	r.appFactsLoop()
+	r.tombstonePurgeLoop()
+	r.liveHoldsLoop()
+	r.profileDir = filepath.Join(c.Node.StateDir, "profiles")
+	r.memoryProfileLoop(r.profileDir)
 
 	ok = true
 	return r, nil
@@ -716,6 +750,7 @@ func (r *Runtime) Close() error {
 		}
 		phase("node-shells")
 		r.closeNodeShells()
+		r.closeErr = errors.Join(r.closeErr, r.closeNodeShellStore())
 		phase("workers")
 		r.wg.Wait()
 		for _, owner := range r.nativeOwners {

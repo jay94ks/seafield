@@ -61,6 +61,8 @@ check_files() {
 		! grep -q '@LIBDIR@' "$units/$u.service" || fail "$u.service still has @LIBDIR@"
 	done
 	grep -q "^Environment=PATH=$lib/bin:" "$units/sfed.service" || fail "sfed.service PATH"
+	for u in sfcd sfed; do grep -q "^Slice=sfc-daemons.slice" "$units/$u.service" || fail "$u.service slice"; done
+	[ -f "$units/sfc-daemons.slice" ] || fail "sfc-daemons.slice missing"
 	# Minimal Ubuntu images tell dpkg to skip /usr/share/doc.
 	if ! grep -qsE 'path-exclude[= ]/usr/share/doc' /etc/dpkg/dpkg.cfg.d/*; then
 		grep -q '^containerd ' "$prefix/share/doc/sfcd/THIRD_PARTY_NOTICES" || fail "engine notices"

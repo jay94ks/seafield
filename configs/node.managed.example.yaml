@@ -4,6 +4,8 @@
 # sfcd --config configs/node.managed.example.yaml init \
 #   --admin-public-key PUBLIC_KEY --request-id init-local \
 #   --client-config-out configs/local.user.yaml
+# (--client-config-out is the client profile FILE to create, in an existing
+# directory; an identical existing file is kept, a different one refused.)
 # Then run the SAME installation with sfcd --config FILE run.
 version: 1
 id: local
@@ -23,6 +25,17 @@ containers:
   enabled: false
 ingress:
   enabled: false
+# Optional cluster web app (sfc-web) on this server. seal is the file with
+# its seal key; without it AI, DNS, certificate automation and notifications
+# stay off. port opens that TCP port on this server's own address to sfc-web
+# until an ingress route exists. (Older lab node.yaml files called seal
+# seal_key_file and nested these keys under node:; 0.1.0 reads only this flat
+# shape.)
+# cluster_apps:
+#   web:
+#     enabled: true
+#     seal: /etc/sfc/web-seal.key
+#     port: 8080
 
 # Optional external Vault for user password/token verifiers. Without it the
 # cluster's builtin store (profile "builtin", sealed in Raft) is used. The

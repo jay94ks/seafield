@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"path/filepath"
 	"testing"
 	"time"
@@ -87,6 +88,12 @@ func TestTwoVoterAppliedFollowsIdleCommitsAcrossRestart(t *testing.T) {
 			}
 		}
 	}
+	// The leader commits the observation-facts activation once when the
+	// cluster forms; it is not an idle write, so wait for it first.
+	m.wait("observation facts activation", func() bool {
+		v, err := m.Nodes[0].Engine().Read(ctx, true)
+		return err == nil && control.AppFactsActive(v.State)
+	})
 	check("idle before restart")
 	for round, restart := range []int{0, 1} {
 		if err = m.Nodes[restart].Close(); err != nil {

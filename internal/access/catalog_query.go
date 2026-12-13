@@ -260,3 +260,47 @@ func publicRecovery(r *RecoveryState) *PublicRecovery {
 	}
 	return &PublicRecovery{SerialPrefix: prefix, IssuedAt: r.IssuedAt, Failures: r.Failures, Locked: r.Locked}
 }
+
+// WatchUsers is every user's public record in ID order, for the change
+// watch's digest. It grants no read: the watch names a row only to a login
+// that may already read the users list.
+func (c Catalog) WatchUsers() []PublicUser {
+	ids := make([]string, 0, len(c.users))
+	for id := range c.users {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]PublicUser, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, PublicUserOf(c.users[id]))
+	}
+	return out
+}
+
+// WatchRevocations is every session revocation grouped by user, each group in
+// session order, for the change watch's own-account digests: one pass over the
+// revocations, never per user.
+func (c Catalog) WatchRevocations() map[string][]Revocation {
+	out := map[string][]Revocation{}
+	for _, r := range c.revocations {
+		out[r.User] = append(out[r.User], r)
+	}
+	for _, list := range out {
+		slices.SortFunc(list, func(a, b Revocation) int { return strings.Compare(a.Session, b.Session) })
+	}
+	return out
+}
+
+// WatchMemberships is every explicit membership grouped by tenant, each group
+// in user order, for the change watch's digests. One pass over the catalog,
+// so a caller reading every tenant does not walk the memberships once per tenant.
+func (c Catalog) WatchMemberships() map[string][]Membership {
+	out := map[string][]Membership{}
+	for _, m := range c.members {
+		out[m.Tenant] = append(out[m.Tenant], m)
+	}
+	for _, list := range out {
+		slices.SortFunc(list, func(a, b Membership) int { return strings.Compare(a.User, b.User) })
+	}
+	return out
+}

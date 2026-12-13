@@ -343,7 +343,13 @@ func (p Policy) CertificateMaterial(s state.State, caller [32]byte, q Certificat
 	if err != nil {
 		return certstore.Certificate{}, err
 	}
-	if !tree.Build(book.Tree).CertificateHolder(q.Host, node, gateways) {
+	// The key belongs to the certificate, not to one SNI host: a node that
+	// serves any host the certificate covers may hold it (a wildcard used by
+	// hosts on different nodes, or by a registry host on its own port,
+	// answers the handshake of every host it covers).
+	view := tree.Build(book.Tree)
+	covers := func(host string) bool { return c.Serves(host, q.ID, at) }
+	if !view.CertificateHolder(q.Host, node, gateways) && !view.CertificateHolderFor(covers, node, gateways) {
 		return certstore.Certificate{}, access.ErrDenied
 	}
 	return selected, nil

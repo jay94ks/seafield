@@ -245,10 +245,21 @@ func validNetwork(v Network) bool {
 // Create reserves every subnet together. owner must be resolved from the
 // authenticated, admitted node in the committed cluster configuration.
 func (n Networks) Create(c access.Catalog, actor string, expected uint64, v Network) (Networks, error) {
+	return n.CreateOn(c, actor, expected, v, true)
+}
+
+// CreateOn is Create where nodeGrant false asks the tenant-level
+// ManageNetwork only, not the tenant's AllowedNodes grant on v.Node (a node
+// the app uses only for ingress with ingress-domain-permit).
+func (n Networks) CreateOn(c access.Catalog, actor string, expected uint64, v Network, nodeGrant bool) (Networks, error) {
 	if v.System || v.Tenant == "" {
 		return n, ErrPolicy
 	}
-	if c.Authorize(actor, v.Tenant, access.ManageNetwork, v.Node) != nil {
+	node := v.Node
+	if !nodeGrant {
+		node = ""
+	}
+	if c.Authorize(actor, v.Tenant, access.ManageNetwork, node) != nil {
 		return n, access.ErrDenied
 	}
 	if expected != n.revision {

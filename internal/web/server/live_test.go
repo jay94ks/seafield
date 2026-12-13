@@ -225,6 +225,18 @@ func TestLiveStoreChangeReachesItsUser(t *testing.T) {
 		t.Fatal("admin incident", f)
 	}
 	empty(alice)
+	// The auto-backup view changes for system administrators only.
+	s.backupChanged()
+	if f := nextFrame(t, admin); f.Refs[0] != (liveRef{Kind: "auto-backup"}) {
+		t.Fatal("admin auto-backup", f)
+	}
+	empty(alice)
+	// An OAuth login result is for system administrators only.
+	s.storeChanged(store.Change{Kind: "mcp-oauth", ID: "docs"})
+	if f := nextFrame(t, admin); f.Refs[0] != (liveRef{Kind: "mcp-oauth", Name: "docs"}) {
+		t.Fatal("admin mcp-oauth", f)
+	}
+	empty(alice)
 	// A DNS domain reaches the members of any tenant it names.
 	for ws, w := range s.live.watches {
 		if ws.user.ID == "alice" {
@@ -340,6 +352,15 @@ func TestLiveWatchRolesForgetDuringRead(t *testing.T) {
 func TestLiveRefsEngineNotice(t *testing.T) {
 	refs := liveRefs(sfc.ChangeBatch{Events: []userauth.ChangeEvent{{Topic: "engine", Kind: "engine.container", Node: "n1", Tenant: "shop", App: "web", Container: "c1", Reasons: []string{"die", "start"}}}})
 	if len(refs) != 1 || refs[0] != (liveRef{Kind: "engine.container", Tenant: "shop", Name: "n1", App: "web", Container: "c1", Reasons: "die,start"}) {
+		t.Fatal(refs)
+	}
+}
+
+// A login notice of the signed-in account reaches the screens as one
+// "login-record" ref naming the server that kept the record.
+func TestLiveRefsLoginNotice(t *testing.T) {
+	refs := liveRefs(sfc.ChangeBatch{Events: []userauth.ChangeEvent{{Topic: "login", Kind: "login-record", Node: "n2"}}})
+	if len(refs) != 1 || refs[0] != (liveRef{Kind: "login-record", Name: "n2"}) {
 		t.Fatal(refs)
 	}
 }

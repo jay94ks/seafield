@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sun, 13 Dec 2026 12:01:32 +0000
+Subject: [PATCH 43/43] network: a refused sfc network delete keeps its labels
+ for the retry
+
+DeleteNetwork dropped the table entry before telling sfcd, and the table is empty after a restart, so a retried delete carried no labels. The entry now stays until sfcd accepted the delete, a retry after the bridge is gone (the bridge driver's maskable not-exist) still tells sfcd, and an unknown network takes its name and labels from the engine's stored network.
+
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index 896caf1..cdbf8f4 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -348,6 +348,14 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 		}
+ 		return "", nil
+ 	}
++	netdrv.NetworkInfo = func(id string) (string, map[string]string) {
++		if d := upDaemon.Load(); d != nil {
++			if n, err := d.GetNetworkByID(id); err == nil {
++				return n.Name(), n.Labels()
++			}
++		}
++		return "", nil
++	}
+ 	resolve := func(name string) (string, error) {
+ 		d := upDaemon.Load()
+ 		if d == nil {
+diff --git a/daemon/seafield/netdrv/driver_delete_linux_test.go b/daemon/seafield/netdrv/driver_delete_linux_test.go
+new file mode 100644
+index 0000000..cb20700
+--- /dev/null
++++ b/daemon/seafield/netdrv/driver_delete_linux_test.go
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package netdrv
++
++import (
++	"errors"
++	"testing"
++
++	"github.com/moby/moby/v2/daemon/libnetwork/driverapi"
++	"github.com/moby/moby/v2/daemon/libnetwork/types"
++	"github.com/moby/moby/v2/daemon/seafield/sfcd"
++)
++
++type fakeInner struct {
++	inner
++	err error
++}
++
++func (f fakeInner) DeleteNetwork(string) error { return f.err }
++
++func newTestDriver(in error, hook func(q sfcd.Requester) error) *Driver {
++	d := &Driver{inner: fakeInner{err: in}, nets: map[string]netInfo{}, eps: map[string]epInfo{}}
++	d.hook = func(op, opID string, q sfcd.Requester, a sfcd.Replier) error { return hook(q) }
++	return d
++}
++
++var _ driverapi.Driver = (*Driver)(nil)
++
++func TestDeleteKeepsLabelsUntilSfcdAccepts(t *testing.T) {
++	var sent []*deleteQ
++	fail := true
++	d := newTestDriver(nil, func(q sfcd.Requester) error {
++		sent = append(sent, q.(*deleteQ))
++		if fail {
++			return errors.New("sfcd busy")
++		}
++		return nil
++	})
++	d.nets["n1"] = netInfo{Name: "net", Labels: map[string]string{"k": "v"}}
++	if d.DeleteNetwork("n1") == nil {
++		t.Fatal("refused delete reported success")
++	}
++	if _, ok := d.nets["n1"]; !ok {
++		t.Fatal("record dropped before sfcd accepted the delete")
++	}
++	fail = false
++	// the bridge is gone now: the bridge driver answers with a maskable error
++	d.inner = fakeInner{err: types.InternalMaskableErrorf("network n1 does not exist")}
++	if err := d.DeleteNetwork("n1"); err != nil {
++		t.Fatal(err)
++	}
++	if len(sent) != 2 || sent[1].Labels["k"] != "v" || sent[1].Name != "net" {
++		t.Fatalf("retry lost the labels: %+v", sent)
++	}
++	if _, ok := d.nets["n1"]; ok {
++		t.Fatal("record kept after sfcd accepted")
++	}
++}
++
++func TestDeleteAfterRestartTakesLabelsFromEngine(t *testing.T) {
++	var got *deleteQ
++	d := newTestDriver(nil, func(q sfcd.Requester) error { got = q.(*deleteQ); return nil })
++	NetworkInfo = func(id string) (string, map[string]string) { return "net", map[string]string{"k": "v"} }
++	t.Cleanup(func() { NetworkInfo = nil })
++	if err := d.DeleteNetwork("n2"); err != nil {
++		t.Fatal(err)
++	}
++	if got == nil || got.Name != "net" || got.Labels["k"] != "v" {
++		t.Fatalf("labels from the engine missing: %+v", got)
++	}
++}
++
++func TestDeleteOfUnknownNetworkStillFailsOnBridgeError(t *testing.T) {
++	d := newTestDriver(types.InternalMaskableErrorf("network n3 does not exist"), func(sfcd.Requester) error {
++		t.Fatal("told sfcd about a network nobody knows")
++		return nil
++	})
++	if d.DeleteNetwork("n3") == nil {
++		t.Fatal("unknown network reported deleted")
++	}
++}
+diff --git a/daemon/seafield/netdrv/driver_linux.go b/daemon/seafield/netdrv/driver_linux.go
+index 77f4103..b894aea 100644
+--- a/daemon/seafield/netdrv/driver_linux.go
++++ b/daemon/seafield/netdrv/driver_linux.go
+@@ -37,6 +37,12 @@
+ // container gives an empty name and no labels.
+ var ContainerInfo func(id string) (name string, labels map[string]string)
+ 
++// NetworkInfo returns a network's name and labels from the engine's own
++// store (set by the daemon once it is up). A network the engine no longer
++// knows gives an empty name and no labels. DeleteNetwork asks it when this
++// driver has no record of the network (a restart empties the table).
++var NetworkInfo func(id string) (name string, labels map[string]string)
++
+ // inner is what the bridge driver implements; embedding it keeps every
+ // optional capability libnetwork looks for (external connectivity, ports).
+ type inner interface {
+@@ -51,6 +57,8 @@ type inner interface {
+ type Driver struct {
+ 	inner
+ 	c *sfcd.Client
++	// hook is d.call; a test replaces it.
++	hook func(op, opID string, q sfcd.Requester, a sfcd.Replier) error
+ 
+ 	mu   sync.Mutex
+ 	nets map[string]netInfo // nid
+@@ -77,7 +85,9 @@ func Wrap(c *sfcd.Client) func(driverapi.Driver) (string, driverapi.Driver) {
+ 		if !ok {
+ 			panic("seafield: bridge driver lost a capability the sfc driver forwards")
+ 		}
+-		return Name, &Driver{inner: in, c: c, nets: map[string]netInfo{}, eps: map[string]epInfo{}}
++		drv := &Driver{inner: in, c: c, nets: map[string]netInfo{}, eps: map[string]epInfo{}}
++		drv.hook = drv.call
++		return Name, drv
+ 	}
+ }
+ 
+@@ -267,15 +277,34 @@ func linkAddrs(name string) []string {
+ }
+ 
+ func (d *Driver) DeleteNetwork(nid string) error {
+-	if err := d.inner.DeleteNetwork(nid); err != nil {
+-		return err
+-	}
+ 	d.mu.Lock()
+-	ni := d.nets[nid]
+-	delete(d.nets, nid)
++	ni, known := d.nets[nid]
+ 	d.mu.Unlock()
+-	// after the bridge is gone: sfcd removes isolation last
+-	return d.call("delete", "delete:"+nid, &deleteQ{NetworkID: nid, Name: ni.Name, Labels: nonNil(ni.Labels)}, &sfcd.Reply{})
++	if !known && NetworkInfo != nil {
++		// After an engine restart the table is empty; the engine's stored
++		// network still has the labels sfcd needs to find its record.
++		if name, labels := NetworkInfo(nid); name != "" || labels != nil {
++			ni, known = netInfo{Name: name, Labels: labels}, true
++		}
++	}
++	if err := d.inner.DeleteNetwork(nid); err != nil {
++		// A retry after sfcd refused the delete: the bridge is already gone
++		// and the bridge driver says so. The network is still ours to tell
++		// sfcd about, which is idempotent under its op id.
++		var m types.MaskableError
++		if !known || !errors.As(err, &m) {
++			return err
++		}
++	}
++	// after the bridge is gone: sfcd removes isolation last. The record stays
++	// until sfcd accepted it, so a retry still carries the labels.
++	err := d.hook("delete", "delete:"+nid, &deleteQ{NetworkID: nid, Name: ni.Name, Labels: nonNil(ni.Labels)}, &sfcd.Reply{})
++	if err == nil {
++		d.mu.Lock()
++		delete(d.nets, nid)
++		d.mu.Unlock()
++	}
++	return err
+ }
+ 
+ func (d *Driver) CreateEndpoint(ctx context.Context, nid, eid string, ifInfo driverapi.InterfaceInfo, opts map[string]any) error {

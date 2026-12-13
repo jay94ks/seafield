@@ -29,7 +29,7 @@ func (r *Runtime) checkMoveResourceReads(ctx context.Context, v cluster.View, re
 		}
 	}()
 	pinged := false
-	projection, err := r.controlPolicy.ProjectResources(v.State)
+	projection, err := r.controlPolicy.BorrowedProjection(v.State)
 	if err != nil {
 		return err
 	}

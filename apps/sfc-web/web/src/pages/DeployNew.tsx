@@ -16,6 +16,7 @@ import { DeployFlow, Steps, type FlowStep } from './DeployFlow';
 import { AppFormEditor, emptyForm, formToYaml, type AppFormState } from './AppForm';
 import { GraphView } from '../components/graph/GraphView';
 import { tr } from '../i18n';
+import { buildsLive, dashboardLive } from '../lib/liveTopics';
 
 const starter = () => `name: my-app
 services:
@@ -26,7 +27,7 @@ services:
 `;
 
 function Uploads({ tenant }: { tenant: string }) {
-  const u = usePoll((s) => uploads(tenant, s), [tenant]);
+  const u = usePoll((s) => uploads(tenant, s), [tenant], 0, buildsLive(tenant));
   const m = useMutation();
   const [target, setTarget] = useState<string>();
   return (
@@ -97,7 +98,7 @@ export function DeployNewPage() {
   });
   const [step, setStep] = useState<FlowStep>(1);
   // 고를 수 있는 노드: 시스템 관리자는 클러스터 노드, 그 밖에는 이 테넌트 범위의 관측 노드.
-  const nodeQ = usePoll((s) => (session?.user.systemAdmin ? nodesOverview(s).then((o) => o.nodes.filter((n) => !n.retired).map((n) => n.id)) : dashboard(tenant || undefined, s).then((d) => d.nodes.map((n) => n.id))), [tenant, session?.user.systemAdmin]);
+  const nodeQ = usePoll((s) => (session?.user.systemAdmin ? nodesOverview(s).then((o) => o.nodes.filter((n) => !n.retired).map((n) => n.id)) : dashboard(tenant || undefined, s).then((d) => d.nodes.map((n) => n.id))), [tenant, session?.user.systemAdmin], 0, dashboardLive);
   const nodes = useMemo(() => nodeQ.data ?? [], [nodeQ.data]);
   const formYaml = useMemo(() => formToYaml(form), [form]);
   const yaml = mode === 'form' ? formYaml : text;

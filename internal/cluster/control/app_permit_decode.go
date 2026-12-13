@@ -56,7 +56,7 @@ func (p Policy) ReadApps(s state.State) (Apps, error) {
 
 func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 	// Even a hit must verify the current root, every part, and the digest.
-	raw, revision, err := readCheckpoint(s, AppsKey, p.Cluster, p.TrustRoot)
+	raw, revision, err := readCheckpointShared(s, AppsKey, p.Cluster, p.TrustRoot)
 	if err != nil || len(raw) > maxAppCheckpoint {
 		return Apps{}, ErrCatalog
 	}
@@ -64,7 +64,7 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 		return p.emptyApps(), nil
 	}
 	id := p.ID()
-	if cached := permitAppsDecoded.Load(); cached != nil && cached.policy == id && cached.revision == revision && bytes.Equal(cached.raw, raw) {
+	if cached := permitAppsDecoded.Load(); cached != nil && cached.policy == id && cached.revision == revision && sameBytes(cached.raw, raw) {
 		// Compare every current structural input, including state outside Apps.
 		if err := cached.validateCurrent(p, s); err != nil {
 			return Apps{}, err
@@ -147,4 +147,12 @@ func shadowBorrowedApps(d *permitAppsDecode) {
 			panic("a borrower changed the shared apps entry " + key)
 		}
 	}
+}
+
+// sameBytes is bytes.Equal with the shared-slice case answered by identity.
+func sameBytes(a, b []byte) bool {
+	if len(a) == len(b) && len(a) > 0 && &a[0] == &b[0] {
+		return true
+	}
+	return bytes.Equal(a, b)
 }

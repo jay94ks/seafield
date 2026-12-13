@@ -19,10 +19,10 @@ const EXTRA_SCREENS: [string, string, boolean?][] = [
   [tr('망 · 연결 › 도메인 이름'), '/shared/networks/dns'],
   [tr('망 · 연결 › 외부 이름 확인 서버'), '/shared/networks/upstreams'],
   [tr('망 · 연결 › 테넌트 간 연결'), '/shared/networks/routes'],
-  [tr('노드 › 합의 상태'), '/servers/consensus', true],
-  [tr('노드 › 클러스터 앱'), '/servers/cluster-apps', true],
-  [tr('노드 › VPS 관리'), '/servers/vps', true],
-  [tr('노드 › 보유 VPS'), '/servers/owned-vps', true],
+  [tr('노드 › 합의 상태'), '/c/nodes/consensus', true],
+  [tr('노드 › 클러스터 앱'), '/c/nodes/cluster-apps', true],
+  [tr('노드 › VPS 관리'), '/c/nodes/vps', true],
+  [tr('노드 › 보유 VPS'), '/c/nodes/owned-vps', true],
   [tr('배포 › 새 앱 배포'), '/deploy/new'],
   [tr('배포 › 내린 앱'), '/deploy/archived'],
   [tr('이미지 관리 › 이미지 올리기'), '/images/upload'],
@@ -91,7 +91,7 @@ function useHits(open: boolean) {
       ),
     );
     if (admin) {
-      job(nodesOverview(s).then((o) => o.nodes.map((n): Hit => ({ kind: '노드', label: n.id, sub: n.endpoint, to: `/servers/${encodeURIComponent(n.id)}` }))));
+      job(nodesOverview(s).then((o) => o.nodes.map((n): Hit => ({ kind: '노드', label: n.id, sub: n.endpoint, to: `/c/nodes/${encodeURIComponent(n.id)}` }))));
       job(users(s).then((p) => p.items.map((u): Hit => ({ kind: '사용자', label: u.username, sub: u.enabled ? undefined : tr('꺼짐'), to: '/system/users', keys: u.id }))));
     }
     return () => ac.abort();

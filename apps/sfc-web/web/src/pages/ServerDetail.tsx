@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FailureCauses } from '../components/FailureCauses';
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { ForwardBlocksNotice } from '../components/forwardBlocks';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
@@ -27,7 +27,7 @@ import { Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
 import { DataTable } from '../components/DataTable';
 import { MutationError, OpPanel, sendOp, uncertain, useMutation } from '../components/OpPanel';
-import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
+import { usePoll, DEFAULT_POLL_MS, type Loaded } from '../lib/usePoll';
 import { ago, fmtBytes, fmtTime, pct } from '../lib/format';
 import { DisksTable } from './Servers';
 import { GatewayDialog } from './Ingress';
@@ -41,9 +41,11 @@ import { ContainerConsole } from '../components/ContainerConsole';
 import { useSession, useTenantRole } from '../auth/session';
 import { Sheet } from '../mobile/Sheet';
 import { M_BADGE, opLine, opTitle } from './Operations';
-import { drainLive, ingressLive, opsLive, serverLive, serverMeasured } from '../lib/liveTopics';
+import { BOOK, bookLive, drainLive, ingressLive, opsLive, serverLive, serverMeasured, tenantsLive } from '../lib/liveTopics';
 import { ImageNotes } from '../lib/imageFresh';
 import { tr } from '../i18n';
+import { RelatedStrip } from '../components/RelatedStrip';
+import { nodeRelations } from '../lib/relations';
 import { NodeName, nodeName, typedNode } from '../lib/nodeNames';
 
 export function TaskTable({ tasks, showNode = false, showApp = true }: { tasks: TaskView[]; showNode?: boolean; showApp?: boolean }) {
@@ -226,7 +228,7 @@ function NodeActions({ node, drain: ds, onDone }: { node: NodeView; drain: Lates
       {dlg === 'drain' && <DrainDialog node={node} onClose={() => (setDlg(undefined), onDone(), ds.refresh())} />}
       {dlg === 'demote' && <DemoteDialog node={node} onClose={() => (setDlg(undefined), onDone())} />}
       {dlg === 'rotate' && <RotateIdentityDialog node={node} onClose={() => (setDlg(undefined), onDone())} />}
-      {dlg === 'force' && <ForceRemoveDialog node={node} onClose={() => setDlg(undefined)} onRemoved={() => navigate('/servers')} />}
+      {dlg === 'force' && <ForceRemoveDialog node={node} onClose={() => setDlg(undefined)} onRemoved={() => navigate('/c/nodes')} />}
       {dlg === 'prune' && <PruneDialog node={node.id} onClose={() => setDlg(undefined)} />}
       {act ? (
         <Dialog
@@ -266,7 +268,7 @@ function RemoveDialog({ node, onClose }: { node: NodeView; onClose: () => void }
   const done = m.op?.state === 'applied';
   const unchanged = m.error instanceof ApiError && m.error.code === 'unchanged';
   const send = () => sendOp(m, nodeRemovePath(node.id), rev ? { expected: rev } : {});
-  const plan = usePoll((sig) => nodeRemovePlan(node.id, sig), [node.id]);
+  const plan = usePoll((sig) => nodeRemovePlan(node.id, sig), [node.id], 0, serverLive(node.id));
   const p = plan.data;
   // 데이터가 없는 저장 경로(노드가 스스로 등록한 default 포함)는 여기서 바로 비운다.
   // 비우면 노드가 닫힘을 알리고, 닫힌 경로는 제거를 막지 않는다.
@@ -292,10 +294,10 @@ function RemoveDialog({ node, onClose }: { node: NodeView; onClose: () => void }
     <Dialog
       title={tr('{id}{p1} 클러스터에서 제거할까요?', { id: nodeName(node.id), p1: eulReul(node.id) })}
       width={560}
-      onClose={done ? () => navigate('/servers') : onClose}
+      onClose={done ? () => navigate('/c/nodes') : onClose}
       footer={
         done ? (
-          <button type="button" className="btn primary" onClick={() => navigate('/servers')}>
+          <button type="button" className="btn primary" onClick={() => navigate('/c/nodes')}>
             {tr('노드 목록으로')}</button>
         ) : (
           <>
@@ -436,7 +438,7 @@ function prunePart(p?: { state: string; code?: string; error?: string }) {
 }
 /** 노드 이미지 캐시 정리. 그 노드의 Task·단독 컨테이너가 안 쓰는 이미지만. 목록이 그새 바뀌면 409 plan-changed */
 function PruneDialog({ node, onClose }: { node: string; onClose: () => void }) {
-  const q = usePoll((s) => nodeImagePrunePlan(node, s), [node]);
+  const q = usePoll((s) => nodeImagePrunePlan(node, s), [node], 0, serverLive(node));
   const m = useMutation();
   // 보여 준 계획 그대로 보낸다
   const [plan, setPlan] = useState<string>();
@@ -446,7 +448,7 @@ function PruneDialog({ node, onClose }: { node: string; onClose: () => void }) {
   // 접수 뒤 진행은 /image-prunes/op-<opId>에서 읽는다. 끝나면 더 읽지 않는다
   const opId = accepted ? m.op!.id : undefined;
   const [finished, setFinished] = useState(false);
-  const pr = usePoll((s) => (opId ? imagePrune(opId, s) : Promise.resolve(undefined)), [opId]);
+  const pr = usePoll((s) => (opId ? imagePrune(opId, s) : Promise.resolve(undefined)), [opId], 0, opsLive);
   const prState = pr.data?.state;
   const { setInterval: setPrInterval } = pr;
   useEffect(() => {
@@ -539,8 +541,19 @@ function PruneDialog({ node, onClose }: { node: string; onClose: () => void }) {
 }
 
 /** 휴대폰 노드 개요 (UI-M4 ④): 보기만. 노드를 바꾸는 작업은 넓은 화면에서 */
+/** 허브가 한 번 읽은 이 노드의 작업. 개요·컨테이너 탭과 '관련' 줄이 같은 읽기를 쓴다(앱 이벤트마다 두 번 읽지 않도록) */
+/** 읽지 않을 때 쓰는 빈 읽기(usePoll은 항상 읽기 함수를 받는다). 값은 쓰는 쪽이 그 경우를 안 쓴다 */
+const skipRead = <T,>() => Promise.resolve(undefined as unknown as T);
+const HubGateway = createContext<Loaded<Awaited<ReturnType<typeof ingress>>> | undefined>(undefined);
+const HubTasks = createContext<Loaded<Awaited<ReturnType<typeof nodeTasks>>> | undefined>(undefined);
+function useHubTasks() {
+  const q = useContext(HubTasks);
+  if (!q) throw new Error('HubTasks provider missing');
+  return q;
+}
+
 function MServerOverview({ node }: { node: NodeView }) {
-  const tasks = usePoll((s) => nodeTasks(node.id, undefined, s), [node.id], DEFAULT_POLL_MS, serverLive(node.id));
+  const tasks = useHubTasks();
   const list = tasks.data?.items ?? [];
   const bad = list.filter((t) => t.stale || t.observed !== 'running');
   const byTenant = Object.entries(list.reduce<Record<string, number>>((m, t) => ((m[t.tenant] = (m[t.tenant] ?? 0) + 1), m), {}));
@@ -628,7 +641,7 @@ export function ServerDetailPage() {
 /** 노드 읽기 권한 없이 노드 셸 권한만 받은 사람: 셸 탭만 (캔버스 NodeShellIx v156) */
 function ShellOnlyDetail() {
   const { id = '' } = useParams();
-  const base = `/servers/${id}`;
+  const base = `/c/nodes/${id}`;
   const onShell = useV1Path().startsWith(`${base}/shell`);
   if (!onShell) return <Navigate to={`${base}/shell`} replace />;
   return (
@@ -653,12 +666,17 @@ function FullServerDetail() {
   const { id = '' } = useParams();
   const n = usePoll((s) => fetchNode(id, s), [id], DEFAULT_POLL_MS, serverMeasured(id));
   const drain = useLatestDrain(n.data?.id, n.data?.drain?.operation, n.data?.drain?.state);
-  const base = `/servers/${id}`;
+  const base = `/c/nodes/${id}`;
   const phone = usePhone();
   const admin = !!useSession().user.systemAdmin;
   const v1 = useV1Path();
   const onShell = !phone && v1.startsWith(`${base}/shell`);
+  const onGatewayTab = v1.startsWith(`${base}/gateway`);
   const onStorage = v1.startsWith(`${base}/storage`) || v1.startsWith(`${base}/disks`);
+  // 셸 탭은 '관련' 줄도 작업 목록도 쓰지 않으므로 읽지 않는다. 인그레스는 관리자·휴대폰·게이트웨이 탭이 열렸을 때만 읽는다
+  const hubTasks = usePoll((sig) => (onShell ? skipRead<Awaited<ReturnType<typeof nodeTasks>>>() : nodeTasks(id, undefined, sig)), [id, onShell], DEFAULT_POLL_MS, serverLive(id));
+  const hubGateway = usePoll((sig) => (onShell || (!admin && !phone && !onGatewayTab) ? skipRead<Awaited<ReturnType<typeof ingress>>>() : ingress({ node: id }, sig)), [id, onShell, admin, phone, onGatewayTab], DEFAULT_POLL_MS, ingressLive());
+  const relations = useMemo(() => nodeRelations(id, hubTasks.data?.items, hubGateway.data), [id, hubTasks.data, hubGateway.data]);
   const navigate = useNavigate();
   useMobileTop(
     phone
@@ -679,7 +697,7 @@ function FullServerDetail() {
       <PageHeader
         crumbs={
           <>
-            <Link to="/servers">{tr('노드')}</Link> / <NodeName id={id} />
+            <Link to="/c/nodes">{tr('노드')}</Link> / <NodeName id={id} />
           </>
         }
         title={nodeName(id)}
@@ -699,6 +717,7 @@ function FullServerDetail() {
           </>
         }
       />
+      {!phone && !onShell && <RelatedStrip relations={relations} />}
       <Tabs
         label={tr('노드 상세 탭')}
         items={[
@@ -728,11 +747,13 @@ function FullServerDetail() {
       {onShell ? (
         <NodeShellTab node={id} />
       ) : (
+      <HubTasks.Provider value={hubTasks}>
+      <HubGateway.Provider value={hubGateway}>
       <Load q={n} what={tr('노드를 불러오지 못했습니다')}>
         {(node) => (
           <Routes>
             <Route index element={phone ? <MServerOverview node={node} /> : <Overview node={node} />} />
-            <Route path="containers" element={phone ? <MContainers id={id} /> : <Containers id={id} node={node} />} />
+            <Route path="containers" element={phone ? <MContainers /> : <Containers node={node} />} />
             <Route path="storage" element={phone ? <MStorage id={id} /> : <Storage id={id} />} />
             <Route path="gateway" element={phone ? <MGateway id={id} /> : <Gateway id={id} />} />
             <Route path="engine" element={<EngineTab node={node} />} />
@@ -742,6 +763,8 @@ function FullServerDetail() {
           </Routes>
         )}
       </Load>
+      </HubGateway.Provider>
+      </HubTasks.Provider>
       )}
     </>
   );
@@ -797,7 +820,7 @@ function Overview({ node }: { node: NodeView }) {
   const { tenant, isAdmin } = useTenantRole();
   const scope = isAdmin ? undefined : tenant;
   const disks = usePoll((s) => nodeDisks(node.id, s, scope), [node.id, scope], DEFAULT_POLL_MS, serverLive(node.id));
-  const grants = usePoll((s) => (isAdmin ? rootGrants(s) : Promise.resolve(undefined)), [isAdmin], DEFAULT_POLL_MS);
+  const grants = usePoll((s) => (isAdmin ? rootGrants(s) : Promise.resolve(undefined)), [isAdmin], 0, bookLive(BOOK.rootGrants));
   const granted = grantedOn(grants.data, node.id);
   return (
     <>
@@ -924,8 +947,8 @@ function FirewallSummary({ id }: { id: string }) {
   );
 }
 
-function Containers({ id, node }: { id: string; node: NodeView }) {
-  const t = usePoll((s) => nodeTasks(id, undefined, s), [id], DEFAULT_POLL_MS, serverLive(id));
+function Containers({ node }: { node: NodeView }) {
+  const t = useHubTasks();
   const { isAdmin } = useTenantRole();
   return (
     <>
@@ -990,7 +1013,7 @@ function ClusterAppsCard({ node }: { node: NodeView }) {
                     <td style={{ fontSize: 12 }}>
                       {a.state === 'refused' ? (
                         <>
-                          {tr('이미')}{' '}{a.runningOn ? <Link to={`/servers/${encodeURIComponent(a.runningOn)}/containers`}>{a.runningOn}</Link> : tr('다른 노드')}{tr('에서 실행 중')}</>
+                          {tr('이미')}{' '}{a.runningOn ? <Link to={`/c/nodes/${encodeURIComponent(a.runningOn)}/containers`}>{a.runningOn}</Link> : tr('다른 노드')}{tr('에서 실행 중')}</>
                       ) : a.address || a.ports?.length ? (
                         <ClusterAppAddress a={a} />
                       ) : (
@@ -1015,7 +1038,7 @@ function ClusterAppsCard({ node }: { node: NodeView }) {
         </div>
       )}
       <span className="small muted">
-        {tr('클러스터 앱은 sfcd에 들어 있는 클러스터 앱 이미지로 띄우는 클러스터 공용 앱입니다. 같은 앱은 클러스터 전체에서 한 노드에서만 돕니다. 노드의 node.yaml에서 켜도 다른 노드에서 이미 돌고 있으면 거부됩니다. 테넌트에 속하지 않아 배포된 앱 목록, 이미지 목록, 위 컨테이너 표에는 나오지 않습니다. 클러스터 전체는')}{' '}<Link to="/servers/cluster-apps">{tr('노드 › 클러스터 앱')}</Link>{tr('에서 봅니다. 할 수 있는 조작은 앱마다 정한 정책을 따르고, 정책이 허용하지 않는 조작 버튼은 두지 않습니다. 이미지는 sfcd를 새 버전으로 바꿀 때 함께 바뀝니다.')}</span>
+        {tr('클러스터 앱은 sfcd에 들어 있는 클러스터 앱 이미지로 띄우는 클러스터 공용 앱입니다. 같은 앱은 클러스터 전체에서 한 노드에서만 돕니다. 노드의 node.yaml에서 켜도 다른 노드에서 이미 돌고 있으면 거부됩니다. 테넌트에 속하지 않아 배포된 앱 목록, 이미지 목록, 위 컨테이너 표에는 나오지 않습니다. 클러스터 전체는')}{' '}<Link to="/c/nodes/cluster-apps">{tr('노드 › 클러스터 앱')}</Link>{tr('에서 봅니다. 할 수 있는 조작은 앱마다 정한 정책을 따르고, 정책이 허용하지 않는 조작 버튼은 두지 않습니다. 이미지는 sfcd를 새 버전으로 바꿀 때 함께 바뀝니다.')}</span>
     </Card>
   );
 }
@@ -1033,7 +1056,7 @@ function DiskTab({ id }: { id: string }) {
   return (
     <>
       <Load q={dev} what={tr('디스크 목록을 읽지 못했습니다')}>
-        {(d) => <DiskGroups dev={d} live={dev.live} refresh={<Refresh q={dev} poll={false} />} roots={r.data?.items ?? []} onMakeRoot={setPath} onAction={setDlg} />}
+        {(d) => <DiskGroups dev={d} live={dev.live} refresh={<Refresh q={dev} />} roots={r.data?.items ?? []} onMakeRoot={setPath} onAction={setDlg} />}
       </Load>
       {path !== undefined && <AddRootDialog node={id} dev={dev.data} taken={r.data?.items ?? []} initialMount={path} onClose={() => setPath(undefined)} onDone={changed} onReload={() => dev.refresh()} />}
       {dlg && dev.data && <DiskActionDialog node={id} dlg={dlg} dev={dev.data} roots={r.data?.items ?? []} onClose={() => setDlg(undefined)} onChanged={changed} />}
@@ -1086,7 +1109,7 @@ function Storage({ id }: { id: string }) {
         title={tr('저장 경로')}
         actions={
           <>
-            <Refresh q={r} poll={false} />
+            <Refresh q={r} />
             <button type="button" className="btn primary" onClick={() => setDlg({ kind: 'add' })}>
               {tr('경로 추가')}</button>
           </>
@@ -1196,7 +1219,7 @@ export function storagePolicyDelta(root: StorageRoot, next: { tenants: string[];
 }
 
 function RootDialog({ node, root, taken, initialPath, onClose, onDone }: { node: string; root?: StorageRoot; taken: StorageRoot[]; initialPath?: string; onClose: () => void; onDone: () => void }) {
-  const ts = usePoll((s) => tenantList(s), []);
+  const ts = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const [rid, setRid] = useState('');
   const [path, setPath] = useState(initialPath ?? '');
   const [all, setAll] = useState(!!root?.allTenants);
@@ -1320,7 +1343,7 @@ function RootStepDialog({ kind, root, onClose, onDone }: { kind: 'drain' | 'remo
 /** summary: 노드 상세 › 개요의 요약 카드(캔버스 v2: 게이트웨이 탭 대신 요약 + 인그레스 링크). 바꾸기는 인그레스에서 */
 function Gateway({ id, summary = false }: { id: string; summary?: boolean }) {
   const admin = !!useSession().user.systemAdmin;
-  const q = usePoll((s) => ingress({ node: id }, s), [id], DEFAULT_POLL_MS, ingressLive());
+  const q = useContext(HubGateway)!;
   const [edit, setEdit] = useState<IngressNode>();
   const x = q.data?.nodes.find((n) => n.node === id);
   const cols = { gridTemplateColumns: '90px minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr) 70px' };
@@ -1389,8 +1412,8 @@ const checkText = (t: TaskView) =>
   t.health === 'pass' ? tr('통과{p0}', { p0: t.lastCheck ? ` ${isNaN(Date.parse(t.lastCheck)) ? t.lastCheck : ago(t.lastCheck)}` : '' }) : t.health === 'fail' ? tr('실패{p0}', { p0: t.exitCode ? tr(' · 종료 코드 {exitCode}', { exitCode: t.exitCode }) : '' }) : t.health === 'starting' ? tr('검사 시작 중') : tr('검사 없음');
 
 /** 컨테이너 탭: 테넌트 칩 + 실제 상태 시트, 카드를 누르면 컨테이너 상세 */
-function MContainers({ id }: { id: string }) {
-  const t = usePoll((s) => nodeTasks(id, undefined, s), [id], DEFAULT_POLL_MS, serverLive(id));
+function MContainers() {
+  const t = useHubTasks();
   const nav = useNavigate();
   const [tenant, setTenant] = useState('');
   const [state, setState] = useState('all');
@@ -1512,7 +1535,7 @@ function MStorage({ id }: { id: string }) {
 
 /** 게이트웨이 탭: 종류별 카드 */
 function MGateway({ id }: { id: string }) {
-  const q = usePoll((s) => ingress({ node: id }, s), [id], DEFAULT_POLL_MS, ingressLive());
+  const q = useContext(HubGateway)!;
   const x = q.data?.nodes.find((n) => n.node === id);
   const card = (kind: GatewayKind, g?: GatewayConf) => (
     <div key={kind} className={`mc${g?.state === 'error' ? ' xer' : ''}`}>

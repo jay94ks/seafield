@@ -104,14 +104,22 @@ func (m DNSManager) CompleteForward(c access.Catalog, n tenancy.Networks, a Auth
 	stored := r.Copy()
 	ttl := cfg.TTL
 	if stored.Rcode == dns.RcodeNameError || len(stored.Answer) == 0 {
-		if len(stored.Ns) != 1 {
-			return m, r, nil
+		var soa *dns.SOA
+		if len(stored.Ns) == 1 {
+			soa, _ = stored.Ns[0].(*dns.SOA)
 		}
-		soa, ok := stored.Ns[0].(*dns.SOA)
-		if !ok {
+		switch {
+		case soa != nil:
+			ttl = min(ttl, cfg.NegativeTTL, soa.Hdr.Ttl, soa.Minttl)
+		case stored.Truncated || !(stored.Rcode == dns.RcodeNameError || stored.Rcode == dns.RcodeSuccess && len(stored.Answer) == 0):
+			// Not a plain "no such name / no data": never kept.
 			return m, r, nil
+		default:
+			// An upstream that names no SOA (or several records) still
+			// said "no": keep it for the policy's NegativeTTL, or every
+			// repeat of the question costs a full upstream round trip.
+			ttl = min(ttl, cfg.NegativeTTL)
 		}
-		ttl = min(ttl, cfg.NegativeTTL, soa.Hdr.Ttl, soa.Minttl)
 	}
 	for _, rr := range stored.Answer {
 		ttl = min(ttl, rr.Header().Ttl)

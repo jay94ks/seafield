@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sun, 29 Nov 2026 15:42:31 +0000
-Subject: [PATCH 35/40] eventfeed: the writer sleeps until there is something
+Subject: [PATCH 35/42] eventfeed: the writer sleeps until there is something
  to store
 
 It woke every 50ms to look for pending records, 20 wakeups a second on an

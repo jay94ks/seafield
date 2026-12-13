@@ -93,6 +93,41 @@ func (a Authority) networkQuiescent(n tenancy.Network) bool {
 func (a Authority) NetworkReferencesSettled(n tenancy.Network) bool {
 	return (n.Tenant != "" || n.System) && n.ID != "" && n.Generation != 0 && n.Owner != ([32]byte{}) && a.networkQuiescent(n)
 }
+
+// NetworkBlockers says what keeps NetworkReferencesSettled false for n: the
+// allocated addresses of its pools and the open reference consumers (DNS or
+// route instances) that sit on it or list it as a member. Read-only; it is
+// the reason a leave waits, for the log (empty when settled).
+func (a Authority) NetworkBlockers(n tenancy.Network) []string {
+	var out []string
+	if !(n.Tenant != "" || n.System) || n.ID == "" || n.Generation == 0 || n.Owner == ([32]byte{}) {
+		return []string{"member has no tenant/id/generation/owner"}
+	}
+	for _, alloc := range a.book.Checkpoint().Allocations {
+		if strings.HasPrefix(alloc.Pool, serviceKey(n.Tenant, n.ID)+"/") {
+			out = append(out, "address "+alloc.Address.String()+" of "+alloc.Endpoint)
+		}
+	}
+	for _, c := range a.references.Consumers {
+		if c.Closed != nil {
+			continue
+		}
+		if belongsToNetwork(c.Local, n) {
+			out = append(out, "open reference "+c.Name+" local to this member")
+			continue
+		}
+		for _, m := range c.Members {
+			if belongsToNetwork(m.Source, n) {
+				out = append(out, "open reference "+c.Name+" (member "+c.Local.Network+") lists this member")
+				break
+			}
+		}
+	}
+	if len(out) > 8 {
+		out = append(out[:8], "...")
+	}
+	return out
+}
 func (a Authority) FenceNetworkChange(c access.Catalog, n tenancy.Networks, actor, tenant, id string, generation, expected uint64, p tenancy.NetworkClosure) (Authority, tenancy.Networks, error) {
 	v, ok := n.Network(tenant, id)
 	if !ok || n.Cluster() != a.cluster || !a.networkQuiescent(v) {

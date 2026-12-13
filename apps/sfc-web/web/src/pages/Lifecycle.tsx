@@ -29,6 +29,7 @@ import { useNodes } from './SharedCreate';
 import { tr } from '../i18n';
 import LIFECYCLE_DTS from '../assets/lifecycle.d.ts.txt?raw';
 import { nodeName } from '../lib/nodeNames';
+import { BOOK, bookLive } from '../lib/liveTopics';
 
 const NEED = tr('테넌트 관리자 권한 필요');
 const KiB = 1024;
@@ -117,7 +118,7 @@ export function LifecyclePage() {
 /** 휴대폰 상태 검사 규칙 (UI-M11 ③ 모양) */
 function MLifecycle() {
   const { tenant } = useTenantRole();
-  const q = usePoll((s) => (tenant ? lifecycleScripts(tenant, s) : Promise.resolve(undefined)), [tenant]);
+  const q = usePoll((s) => (tenant ? lifecycleScripts(tenant, s) : Promise.resolve(undefined)), [tenant], 0, bookLive(BOOK.lifecycle));
   const items = q.data?.items ?? [];
   const pol = q.data?.policy;
   const forbidden = q.error instanceof ApiError && q.error.status === 403;
@@ -160,8 +161,8 @@ function MLifecycle() {
 
 function DesktopLifecycle() {
   const { tenant, canDeploy } = useTenantRole();
-  const q = usePoll((s) => (tenant ? lifecycleScripts(tenant, s) : Promise.resolve(undefined)), [tenant]);
-  const pq = usePoll((s) => (tenant ? lifecyclePolicy(tenant, s) : Promise.resolve(undefined)), [tenant]);
+  const q = usePoll((s) => (tenant ? lifecycleScripts(tenant, s) : Promise.resolve(undefined)), [tenant], 0, bookLive(BOOK.lifecycle));
+  const pq = usePoll((s) => (tenant ? lifecyclePolicy(tenant, s) : Promise.resolve(undefined)), [tenant], 0, bookLive(BOOK.lifecycle));
   const [selName, setSelName] = useState<string>();
   const [create, setCreate] = useState(false);
   const items = q.data?.items ?? [];
@@ -176,7 +177,7 @@ function DesktopLifecycle() {
         ids="UI-90 · UI-91"
         actions={
           <>
-            <Refresh q={q} poll={false} />
+            <Refresh q={q} />
             {tenant && (
               <button type="button" className="btn primary" disabled={!canDeploy || (pol && (!pol.configured || !pol.enabled))} title={!canDeploy ? NEED : pol && !pol.configured ? tr('상태 검사 정책이 아직 없습니다') : pol && !pol.enabled ? tr('상태 검사 정책이 꺼져 있습니다') : undefined} onClick={() => setCreate(true)}>
                 {tr('＋ 스크립트 만들기')}
@@ -247,7 +248,7 @@ function DesktopLifecycle() {
 
 function ScriptCard({ tenant, script, canDeploy, policy, policyOn, onChanged }: { tenant: string; script: LifecycleView; canDeploy: boolean; policy?: LifecyclePolicyView; policyOn: boolean; onChanged: () => void }) {
   const [rev, setRev] = useState<number>();
-  const d = usePoll((s) => lifecycleDetail(tenant, script.name, rev ?? script.latestRevision, s), [tenant, script.name, rev ?? script.latestRevision]);
+  const d = usePoll((s) => lifecycleDetail(tenant, script.name, rev ?? script.latestRevision, s), [tenant, script.name, rev ?? script.latestRevision], 0);
   const sc = d.data?.script ?? script;
   // 고칠 수 있는 기준 버전: 지우지 않은 가장 새 버전. 활성 버전은 여럿일 수 있다(앱이 버전을 고정한다)
   const base = sc.latestRevision;

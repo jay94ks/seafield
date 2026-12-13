@@ -65,8 +65,8 @@ describe('맞추기 실패 원인(#1038)', () => {
   it('앱·노드 원인은 한 줄 글과 링크로, 단계만 있는 원인은 뺀다', () => {
     const n = mergeNodes([m], [{ ...s, failureCauses: [{ step: 'managed', code: 'INVALID_IMAGE', tenant: 'vt', app: 'vt-bk-pull', task: 'web-1' }, { step: 'managed', code: 'PEER_UNREACHABLE', node: 'vps1' }, { step: 'event-log' }, { step: 'managed', code: 'NEW_CODE', tenant: 'vt', app: 'x' }] }])[0];
     expect(n.failureCauses?.map(causeText)).toEqual(['vt/vt-bk-pull (web-1) · 이미지 잘못됨', 'vps1 연결 대기', 'vt/x · NEW_CODE']);
-    expect(causeLink(n.failureCauses![0])).toBe('/deploy/apps/vt/vt-bk-pull');
-    expect(causeLink(n.failureCauses![1])).toBe('/servers/vps1');
+    expect(causeLink(n.failureCauses![0])).toBe('/t/vt/apps/vt-bk-pull');
+    expect(causeLink(n.failureCauses![1])).toBe('/c/nodes/vps1');
     expect(mergeNodes([m], [{ ...s, failureCauses: [{ step: 'managed' }] }])[0].failureCauses).toBeUndefined();
   });
 });

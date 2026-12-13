@@ -9,6 +9,7 @@ package control
 // unbooked actions (CommandKey's default) and its own checks.
 var books = []Book{
 	nodeShellBook,
+	nodeHardwareBook,
 	dnsUpstreamsBook,
 	dnsRecordsBook,
 	clusterFirewallBook,
@@ -29,6 +30,8 @@ var books = []Book{
 	ingressManagementBook,
 	ingressTreeBook,
 	ingressAppliedBook,
+	appFactsBook,
+	tombstonePurgeBook,
 	imageBuildBook,
 	registryMaintenanceBook,
 	externalRegistriesBook,

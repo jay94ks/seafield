@@ -13,7 +13,7 @@ import { Menu } from '../components/Menu';
 import { Load } from '../components/states';
 import { Badge, Card, Field } from '../components/ui';
 import { tr } from '../i18n';
-import { ingressTreeLive } from '../lib/liveTopics';
+import { ingressTreeLive, kindsLive } from '../lib/liveTopics';
 import { usePoll } from '../lib/usePoll';
 import { delegateOp, OpResult, PlanView, SentFooter, usePlanned } from './IngressTree';
 
@@ -133,7 +133,7 @@ export function IngressDomainsTab() {
 
 /** 주인 고르기: 테넌트 하나 또는 클러스터 */
 function OwnerPick({ tenant, setTenant, toCluster, setToCluster }: { tenant: string; setTenant: (t: string) => void; toCluster: boolean; setToCluster: (c: boolean) => void }) {
-  const tq = usePoll((s) => tenantList(s), [], 0);
+  const tq = usePoll((s) => tenantList(s), [], 0, kindsLive('tenant'));
   const names = (tq.data ?? []).map((t) => t.id).sort();
   return (
     <Field label={tr('주인')}>

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -33,6 +34,7 @@ func (r *Runtime) managedNetworkClosure(ctx context.Context, v cluster.View, p c
 		authority = &derived
 	}
 	if authority.Cluster() != r.controlPolicy.Cluster || !authority.NetworkReferencesSettled(current) {
+		r.networkLeaves.waiting(n, "references/addresses still use it: "+strings.Join(authority.NetworkBlockers(current), "; "))
 		return nil, nil
 	}
 	rows, err := p.Resources.Networks.TUNSources(n.Tenant, n.Logical)
@@ -50,6 +52,9 @@ func (r *Runtime) managedNetworkClosure(ctx context.Context, v cluster.View, p c
 		}
 		gone, err := r.network.Gone(ctx, row.BridgeKey, object.Revision, object.Generation, *bridge.Bridge)
 		if err != nil || !gone {
+			if err == nil {
+				r.networkLeaves.waiting(n, "its Bridge is not gone yet (engine network or device still there)")
+			}
 			return nil, err
 		}
 		if row.Tunnel != nil {
@@ -60,6 +65,9 @@ func (r *Runtime) managedNetworkClosure(ctx context.Context, v cluster.View, p c
 			}
 			gone, err := r.tunnel.manager.Gone(ctx, row.TunnelKey, object.Revision, object.Generation, *tunnel.Tunnel)
 			if err != nil || !gone {
+				if err == nil {
+					r.networkLeaves.waiting(n, "its TUN is not gone yet (tunnel device still up)")
+				}
 				return nil, err
 			}
 		}

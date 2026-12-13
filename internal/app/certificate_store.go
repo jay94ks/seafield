@@ -255,6 +255,9 @@ func (r *Runtime) uploadKey(ctx context.Context, s state.State, id certstore.ID,
 	return r.askVoters(ctx, s, certificateRequest{Seal: &q}, [32]byte(id))
 }
 
+// certificateVoterWait bounds the dial and the answer of one voter.
+const certificateVoterWait = 5 * time.Second
+
 // askVoters sends one request to the current voters until one answers
 // with a 32-byte key for want.
 func (r *Runtime) askVoters(ctx context.Context, s state.State, q certificateRequest, want [32]byte) ([]byte, error) {
@@ -278,11 +281,15 @@ func (r *Runtime) askVoters(ctx context.Context, s state.State, q certificateReq
 	}
 	slices.SortFunc(peers, func(a, b sfcp.Peer) int { return strings.Compare(a.ID, b.ID) })
 	for _, peer := range peers {
-		session, err := r.Mesh.Dial(ctx, peer)
+		// One voter that cannot be reached must not use up the whole read.
+		peerCtx, cancel := context.WithTimeout(ctx, certificateVoterWait)
+		session, err := r.Mesh.Dial(peerCtx, peer)
 		if err != nil {
+			cancel()
 			continue
 		}
-		raw, err := session.FetchCertificateMaterial(ctx, body)
+		raw, err := session.FetchCertificateMaterial(peerCtx, body)
+		cancel()
 		if err != nil {
 			continue
 		}
@@ -434,8 +441,37 @@ func certificateNonVoter(d membership.Directory, key [32]byte) bool {
 	}
 	return false
 }
+
+// localCertificateView marks a context whose certificate reads use this
+// node's own committed state instead of the leader's current view.
+type localCertificateView struct{}
+
+// certificateView is the view a certificate read checks against: the leader's
+// current view, or, for a context from ingressLocalCertificates, this node's own
+// committed state (never waiting for the node to apply up to the leader's
+// commit index, which is minutes on a lagging node).
+func (r *Runtime) certificateView(ctx context.Context) (cluster.View, error) {
+	owner := r.physicalOwners()[0]
+	if ctx.Value(localCertificateView{}) == nil {
+		return owner.currentView(ctx)
+	}
+	view, err := owner.Engine().Read(ctx, false)
+	if err != nil {
+		return cluster.View{}, err
+	}
+	view.Local = false // the checks below refuse a local view; this read is the point
+	return view, nil
+}
+
+// ingressLocalCertificates is ingressCertificates read from this node's own
+// committed state. Ingress serves from it right away and rechecks the leader's
+// current view in the background (ingress.Manager.SetLocalCertificateSource).
+func (r *Runtime) ingressLocalCertificates(ctx context.Context, host string, previous []ingress.CertificateVersion) ([]ingress.CertificateVersion, error) {
+	return r.ingressCertificates(context.WithValue(ctx, localCertificateView{}, true), host, previous)
+}
+
 func (r *Runtime) certificateRead(ctx context.Context, v certstore.Certificate, host string) (control.CertificateMaterialRead, error) {
-	view, err := r.physicalOwners()[0].currentView(ctx)
+	view, err := r.certificateView(ctx)
 	if err != nil {
 		return control.CertificateMaterialRead{}, err
 	}
@@ -466,19 +502,24 @@ func (r *Runtime) openStoreCertificate(ctx context.Context, v certstore.Certific
 		return cached, nil
 	}
 	native := r.certificateNative()
-	view, err := r.physicalOwners()[0].currentView(ctx)
+	view, err := r.certificateView(ctx)
 	if err != nil || view.Local {
 		return ingress.CertificateVersion{}, sfcp.ErrAdmission
 	}
 	key, err := r.voterKey(view.State, v.Metadata.ID)
 	if errors.Is(err, storage.ErrMissing) {
+		if ctx.Value(localCertificateView{}) != nil {
+			// A handshake's own read never asks another node for the key
+			// (ingress loads it in the background instead).
+			return ingress.CertificateVersion{}, ingress.ErrCertificateKeyPending
+		}
 		key, err = r.askVoters(ctx, view.State, certificateRequest{Read: &q}, v.Digest())
 	}
 	defer clear(key)
 	if err != nil || len(key) != 32 {
 		return ingress.CertificateVersion{}, certstore.ErrCertificate
 	}
-	latest, err := r.physicalOwners()[0].currentView(ctx)
+	latest, err := r.certificateView(ctx)
 	if err != nil {
 		return ingress.CertificateVersion{}, err
 	}
@@ -496,7 +537,7 @@ func (r *Runtime) openStoreCertificate(ctx context.Context, v certstore.Certific
 	if err != nil {
 		return ingress.CertificateVersion{}, err
 	}
-	final, err := r.physicalOwners()[0].currentView(ctx)
+	final, err := r.certificateView(ctx)
 	if err != nil {
 		return ingress.CertificateVersion{}, err
 	}
@@ -528,7 +569,7 @@ func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous
 	if r.closed || r.reports == nil {
 		return nil, sfcp.ErrAdmission
 	}
-	view, err := r.physicalOwners()[0].currentView(ctx)
+	view, err := r.certificateView(ctx)
 	if err != nil || view.Local {
 		return nil, sfcp.ErrAdmission
 	}
@@ -560,6 +601,10 @@ func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous
 // ingressBackendCertificates returns the IDs of the store certificates
 // linked to host, for ingress to check a TLS backend's leaf (a registry
 // owner). It opens no key material; an unlinked host answers none.
+func (r *Runtime) ingressLocalBackendCertificates(ctx context.Context, host string) ([][32]byte, error) {
+	return r.ingressBackendCertificates(context.WithValue(ctx, localCertificateView{}, true), host)
+}
+
 func (r *Runtime) ingressBackendCertificates(ctx context.Context, host string) ([][32]byte, error) {
 	if ctx.Err() != nil || !r.life.TryRLock() {
 		return nil, sfcp.ErrAdmission
@@ -568,7 +613,7 @@ func (r *Runtime) ingressBackendCertificates(ctx context.Context, host string) (
 	if r.closed {
 		return nil, sfcp.ErrAdmission
 	}
-	view, err := r.physicalOwners()[0].currentView(ctx)
+	view, err := r.certificateView(ctx)
 	if err != nil || view.Local {
 		return nil, sfcp.ErrAdmission
 	}

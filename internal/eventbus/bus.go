@@ -19,6 +19,9 @@ const (
 	TopicReport = "report"
 	// TopicEngine: this node's Seafield engine changed a container or itself.
 	TopicEngine = "engine"
+	// TopicLogin: a login record of the Scope.User account was added on some
+	// server. It reaches only that account's own watchers.
+	TopicLogin = "login"
 	// TopicAlarmPrefix starts an alarm topic, "alarm/<name>": a short
 	// notice whose reach the sender chose (Scope). At most once, never
 	// stored or resent.
@@ -57,6 +60,10 @@ const (
 	KindNodeReport      = "node-report"      // workload.Report of one node
 	KindDiagnostic      = "diagnostic"       // eventlog.Batch from one node
 )
+
+// KindLoginRecord is Event.Kind under TopicLogin: Node is the server that
+// judged the login. Nothing else is named.
+const KindLoginRecord = "login-record"
 
 // Engine kinds (Event.Kind under TopicEngine). Reasons say what to read
 // again; several within 300ms of one container arrive as one notice.

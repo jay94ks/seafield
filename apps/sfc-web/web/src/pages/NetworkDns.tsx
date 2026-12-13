@@ -22,7 +22,7 @@ import { DNS_TTL_DEFAULT, DnsReviewDialog, upstreamModeOf, useDnsDraft, type Ups
 import { AddUpstreamDialog, EffectiveList, OwnList } from './NetworkUpstreams';
 import { checkUpstream, coveringDeny, DEFAULT_PORT, dnsUpstreams, SERVER, splitEntry, UPSTREAMS, type DnsSourced } from '../api/dnsUpstreams';
 import { NET_NEED, NetFrame, useNetLists } from './NetFrame';
-import { networkDnsLive } from '../lib/liveTopics';
+import { BOOK, bookLive, networkDnsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName } from '../lib/nodeNames';
 
@@ -293,7 +293,7 @@ function DnsSettingsCard({ tenant, net, onDone }: { tenant: string; net: Network
   const [review, setReview] = useState(false);
   const [adding, setAdding] = useState(false);
   // 따름이면 물려받는 목록을, 직접 정하기면 금지를 미리 보여 주려고 테넌트 단계 설정을 읽는다
-  const tq = usePoll((s) => (tenant ? dnsUpstreams(UPSTREAMS.tenant(tenant), s) : Promise.resolve(undefined)), [tenant]);
+  const tq = usePoll((s) => (tenant ? dnsUpstreams(UPSTREAMS.tenant(tenant), s) : Promise.resolve(undefined)), [tenant], 0, bookLive(BOOK.dnsUpstreams));
   const tv = tq.data;
   const denies: DnsSourced[] = tv ? [...tv.inherited.deny, ...tv.own.deny.map((entry) => ({ entry, from: { level: 'tenant', tenant } }))] : [];
   const rev = net.dns?.revision ?? 0;

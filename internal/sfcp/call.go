@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -197,7 +198,12 @@ func CallCause(err error) error {
 	}
 	switch c.Stage {
 	case "admit", "validate":
-		return ErrAdmission
+		// Still ErrAdmission for errors.Is, with the stage and the refusal's
+		// reason so the printed message names what was refused.
+		if why := AdmissionReason(c.Err); why != "" {
+			return fmt.Errorf("%w (call %s: %s)", ErrAdmission, c.Stage, why)
+		}
+		return fmt.Errorf("%w (call %s: the reply does not belong to the request)", ErrAdmission, c.Stage)
 	}
 	return c.Err
 }

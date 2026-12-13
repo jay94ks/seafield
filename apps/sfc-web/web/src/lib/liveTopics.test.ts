@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
 import type { LiveRef } from './live';
-import { acmeCertLive, appLive, appsLive, certLive, certStoreLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, ingressTreeLive, networkDnsLive, networksLive, notificationsLive, opsLive, patchList, registriesLive, serverLive, serversLive, standaloneLive, volumesLive } from './liveTopics';
+import { BOOK, acmeCertLive, appIncidentLive, loginRecordLive, ownAccountLive, webRecordLive, anyLive, bookLive, kindsLive, appLive, appsLive, certLive, certStoreLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, ingressTreeLive, networkDnsLive, networksLive, notificationsLive, opsLive, patchList, registriesLive, routesLive, serverLive, serversLive, standaloneLive, volumesLive } from './liveTopics';
 
 type Row = { id: string; v: number };
 
@@ -79,6 +79,14 @@ describe('tenant resource topics', () => {
     expect(networksLive('t').match({ kind: 'network', name: 'sys' })).toBe(true);
     expect(networksLive(undefined).match({ kind: 'network', tenant: 't', name: 'n' })).toBe(false);
   });
+  it('a route another tenant opens toward this tenant re-reads this tenant', () => {
+    // sfcd names a cross-tenant route once per end tenant, with the source's name
+    expect(routesLive('b').match({ kind: 'route', tenant: 'b', name: 'a/db' })).toBe(true);
+    expect(routesLive('a').match({ kind: 'route', tenant: 'a', name: 'a/db' })).toBe(true);
+    expect(routesLive('c').match({ kind: 'route', tenant: 'a', name: 'a/db' })).toBe(false);
+    expect(routesLive('a').match({ kind: 'network', tenant: 'a', name: 'n' })).toBe(true);
+    expect(routesLive(undefined).match({ kind: 'route', tenant: 'a', name: 'a/db' })).toBe(false);
+  });
 });
 
 describe('standalone topic', () => {
@@ -151,5 +159,44 @@ describe('dnsUpstreamLive', () => {
     expect(dnsUpstreamLive('shop').match(r('dns-upstream/shop', 'shop'))).toBe(true);
     expect(dnsUpstreamLive('shop').match(r('dns-upstream'))).toBe(false);
     expect(dnsUpstreamLive().match(r('container-health', 'shop'))).toBe(false);
+  });
+});
+
+describe('policy book topic', () => {
+  it('follows only the named books', () => {
+    expect(bookLive(BOOK.egress).match({ kind: 'book', name: BOOK.egress })).toBe(true);
+    expect(bookLive(BOOK.egress).match({ kind: 'book', name: BOOK.firewall })).toBe(false);
+    expect(bookLive(BOOK.egress).match({ kind: 'app', tenant: 't', name: BOOK.egress })).toBe(false);
+    expect(anyLive(bookLive(BOOK.egress), kindsLive('tenant')).match({ kind: 'tenant', name: 't' })).toBe(true);
+  });
+});
+
+describe('web daemon record topics', () => {
+  it('follows only the named web records, and an app policy only for its app', () => {
+    expect(webRecordLive('notify-prefs').match({ kind: 'web-record', name: 'notify-prefs' })).toBe(true);
+    expect(webRecordLive('notify-prefs').match({ kind: 'web-record', name: 'ai-usage' })).toBe(false);
+    expect(webRecordLive('notify-prefs').match({ kind: 'notification', name: 'notify-prefs' })).toBe(false);
+    const t = appIncidentLive('shop', 'web');
+    expect(t.match({ kind: 'web-record', tenant: 'shop', name: 'app-incident/web' })).toBe(true);
+    expect(t.match({ kind: 'web-record', tenant: 'shop', name: 'app-incident/api' })).toBe(false);
+    expect(t.match({ kind: 'web-record', tenant: 'other', name: 'app-incident/web' })).toBe(false);
+    expect(t.match({ kind: 'app', tenant: 'shop', name: 'web' })).toBe(true);
+    expect(t.match({ kind: 'app', tenant: 'shop', name: 'api' })).toBe(false);
+  });
+});
+
+describe('login record topic', () => {
+  it('follows login records only', () => {
+    expect(loginRecordLive.match({ kind: 'login-record', name: 'node-a' })).toBe(true);
+    expect(loginRecordLive.match({ kind: 'own-account', name: 'alice' })).toBe(false);
+  });
+});
+
+describe('own account topic', () => {
+  it('follows only the own account row', () => {
+    expect(ownAccountLive('alice').match({ kind: 'own-account', name: 'alice' })).toBe(true);
+    expect(ownAccountLive('alice').match({ kind: 'own-account', name: 'bob' })).toBe(false);
+    expect(ownAccountLive('alice').match({ kind: 'user', name: 'alice' })).toBe(false);
+    expect(ownAccountLive(undefined).match({ kind: 'own-account', name: '' })).toBe(false);
   });
 });

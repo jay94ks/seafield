@@ -2,7 +2,7 @@
 
 import { NodeName, nodeName } from '../lib/nodeNames';
 import { changedLines, DraftBand, useStoredDraft, useUnsaved } from '../components/Unsaved';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import YAML from 'yaml';
 import { enc } from '../api/client';
@@ -21,7 +21,7 @@ import { ConfirmDialog, Dialog } from '../components/Dialog';
 import { DataTable } from '../components/DataTable';
 import { CodeView, DiffView, YamlEditor } from '../components/Code';
 import { casFailed, MutationError, OpPanel, useMutation } from '../components/OpPanel';
-import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
+import { usePoll, DEFAULT_POLL_MS, type Loaded } from '../lib/usePoll';
 import { lineDiff } from '../lib/diff';
 import { iGa } from '../lib/josa';
 import { ago, fmtTime } from '../lib/format';
@@ -31,12 +31,17 @@ import { PlacementTab } from './Placement';
 import { CdPauseDialog, CdTab } from './AppCd';
 import { AppIncidentTab } from './AppIncident';
 import { AppEgressTab, AppIngressTab } from './AppTabs';
-import { appLive, opsLive } from '../lib/liveTopics';
+import { appLive, ingressLive, opsLive } from '../lib/liveTopics';
+import { ingress } from '../api/ingress';
 import { HistoryOps } from './HistoryOps';
 import { tr } from '../i18n';
+import { RelatedStrip } from '../components/RelatedStrip';
+import { appRelations } from '../lib/relations';
+import { useNodeName } from '../lib/nodeNames';
 import { AppSecretsTab } from './AppSecretsTab';
 import { useOpenFromQuery } from '../lib/openFromQuery';
 import { useUserNames } from '../lib/userNames';
+import { paths } from '../lib/paths';
 
 /** app.yaml에서 화면에 그릴 앱 구성을 뽑는다. 원문이 기준이고, 모르는 키는 무시한다. */
 interface Shape {
@@ -87,7 +92,7 @@ function DownDialog({ a, volumes, onClose }: { a: AppView; volumes: string[]; on
         onClose={onClose}
         footer={
           m.op.state === 'applied' ? (
-            <button type="button" className="btn primary" onClick={() => navigate('/deploy/archived')}>
+            <button type="button" className="btn primary" onClick={() => navigate(paths.appsArchived(a.tenant))}>
               {tr('보관된 앱으로')}</button>
           ) : (
             <button type="button" className="btn" onClick={onClose}>
@@ -109,6 +114,14 @@ function DownDialog({ a, volumes, onClose }: { a: AppView; volumes: string[]; on
   );
 }
 
+/** 허브가 한 번 읽은 이 앱의 작업. 개요 탭과 '관련' 줄이 같은 읽기를 쓴다(앱 이벤트마다 두 번 읽지 않도록) */
+const HubTasks = createContext<Loaded<Awaited<ReturnType<typeof appTasks>>> | undefined>(undefined);
+function useHubTasks() {
+  const q = useContext(HubTasks);
+  if (!q) throw new Error('HubTasks provider missing');
+  return q;
+}
+
 export function AppDetailPage() {
   const { tenant = '', app = '' } = useParams();
   const { canDeploy } = useTenantRole();
@@ -116,7 +129,7 @@ export function AppDetailPage() {
   const navigate = useNavigate();
   const loc = useLocation();
   const a = usePoll((s) => fetchApp(tenant, app, s), [tenant, app], DEFAULT_POLL_MS, appLive(tenant, app));
-  const srcQ = usePoll((s) => appSource(tenant, app, 0, s), [tenant, app, a.data?.revision]);
+  const srcQ = usePoll((s) => appSource(tenant, app, 0, s), [tenant, app, a.data?.revision], 0);
   // 제출로 버전이 오르면 실행 중 app.yaml을 다시 읽는다. 그동안 탭이 '읽는 중'으로 바뀌면
   // 편집 탭의 진행 패널이 내려가 1단계로 돌아가므로(qa4) 같은 앱의 마지막 값을 계속 쓴다.
   const lastSrc = useRef<{ key: string; data?: typeof srcQ.data }>({ key: '' });
@@ -129,6 +142,14 @@ export function AppDetailPage() {
   const [pausing, setPausing] = useState(false);
   const base = appPath(tenant, app);
   const shape = useMemo(() => (src.data ? shapeOf(src.data.yaml) : undefined), [src.data]);
+  const hubTasks = usePoll((s) => appTasks(tenant, app, s), [tenant, app], DEFAULT_POLL_MS, appLive(tenant, app));
+  // 인그레스 탭과 같은 읽기·같은 주제를 허브가 한 번만 읽어 탭과 '관련' 줄이 나눠 쓴다
+  const hubIngress = usePoll((s) => ingress({ tenant }, s), [tenant], 30_000, ingressLive(tenant));
+  const nodeLabelOf = useNodeName();
+  const relations = useMemo(
+    () => appRelations(tenant, app, hubTasks.data?.items, shape, nodeLabelOf, hubIngress.data),
+    [tenant, app, hubTasks.data, shape, nodeLabelOf, hubIngress.data],
+  );
   // 휴대폰 위쪽 막대: 앱 이름 · 배포 구성 · 버전, ⋯에는 앱 머리 단추 (UI-M4 ②)
   useMobileTop(
     phone
@@ -173,6 +194,7 @@ export function AppDetailPage() {
           </>
         }
       />
+      {!phone && <RelatedStrip relations={relations} />}
       <Tabs
         label={tr('앱 탭')}
         items={[
@@ -189,6 +211,7 @@ export function AppDetailPage() {
           { to: `${base}/history`, label: tr('기록') },
         ]}
       />
+      <HubTasks.Provider value={hubTasks}>
       <Load q={a} what={tr('앱을 불러오지 못했습니다')}>
         {(v) => (
           <Routes>
@@ -198,13 +221,14 @@ export function AppDetailPage() {
             <Route path="revisions" element={phone ? <MRevisions a={v} /> : <Revisions a={v} />} />
             <Route path="cd" element={<CdTab a={v} current={src.data?.yaml} />} />
             <Route path="incident" element={<AppIncidentTab a={v} />} />
-            <Route path="ingress" element={<AppIngressTab a={v} />} />
+            <Route path="ingress" element={<AppIngressTab a={v} q={hubIngress} />} />
             <Route path="egress" element={<AppEgressTab a={v} />} />
             <Route path="secrets" element={<AppSecretsTab a={v} current={src.data?.yaml} />} />
             <Route path="history" element={<HistoryOps base={appBasePath(v.tenant, v.app)} live={{ match: (r) => appLive(v.tenant, v.app).match(r) || opsLive.match(r) }} versionsTo={`${base}/revisions`} />} />
           </Routes>
         )}
       </Load>
+      </HubTasks.Provider>
       {pausing && a.data && <CdPauseDialog a={a.data} onClose={() => (setPausing(false), a.refresh())} />}
       {downing && a.data && <DownDialog a={a.data} volumes={shape?.volumes ?? []} onClose={() => (setDowning(false), a.refresh())} />}
     </>
@@ -213,7 +237,7 @@ export function AppDetailPage() {
 
 /** 휴대폰 앱 개요 (UI-M4 ②): 목표·적용됨·실제, 컨테이너 목록, 빌린 자원. 리소스 트리는 넓은 화면에서 */
 function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
-  const tasks = usePoll((s) => appTasks(a.tenant, a.app, s), [a.tenant, a.app], DEFAULT_POLL_MS, appLive(a.tenant, a.app));
+  const tasks = useHubTasks();
   const list = tasks.data?.items ?? [];
   const running = list.filter((t) => t.observed === 'running' && !t.stale).length;
   const unknown = list.filter((t) => t.stale || t.observed === 'unknown').length;
@@ -306,7 +330,7 @@ function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
 
 function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?: unknown }) {
   const who = useUserNames(a.tenant);
-  const tasks = usePoll((s) => appTasks(a.tenant, a.app, s), [a.tenant, a.app], DEFAULT_POLL_MS, appLive(a.tenant, a.app));
+  const tasks = useHubTasks();
   return (
     <>
       <HelpBox terms={tr('앱 (app) · 서비스 (service) · 컨테이너 (Task) · 망 · 데이터 저장소 · 비밀값 (이름 참조)')}>
@@ -434,15 +458,15 @@ function Revisions({ a }: { a: AppView }) {
   const navigate = useNavigate();
   const [pick, setPick] = useState<number[]>([]);
   const [from, to] = [...pick].sort((x, y) => x - y);
-  const left = usePoll((s) => (from ? appSource(a.tenant, a.app, from, s) : Promise.resolve(undefined)), [a.tenant, a.app, from]);
-  const right = usePoll((s) => (to ? appSource(a.tenant, a.app, to, s) : Promise.resolve(undefined)), [a.tenant, a.app, to]);
+  const left = usePoll((s) => (from ? appSource(a.tenant, a.app, from, s) : Promise.resolve(undefined)), [a.tenant, a.app, from], 0);
+  const right = usePoll((s) => (to ? appSource(a.tenant, a.app, to, s) : Promise.resolve(undefined)), [a.tenant, a.app, to], 0);
   const toggle = (r: AppRevision) => setPick((p) => (p.includes(r.version) ? p.filter((x) => x !== r.version) : [...p, r.version].slice(-2)));
   const statusTone = (st: string) => (st === 'succeeded' ? 'ok' : st === 'failed' ? 'er' : st === 'running' || st === 'pending' ? 'pr' : 'un');
   return (
     <>
       <HelpBox terms={tr('버전 (app version) · 원문 digest')}>
         <b>{tr('이 탭은')}</b> {' '}{tr('이 앱에 올린 app.yaml 버전을 봅니다. 두 버전을 고르면 원문 차이를 보여 주고, 예전 버전을 편집 탭으로 가져가 다시 올릴 수 있습니다.')}</HelpBox>
-      <Card title={tr('버전 기록')} actions={<Refresh q={list} poll={false} />}>
+      <Card title={tr('버전 기록')} actions={<Refresh q={list} />}>
         <Load q={list}>
           {(p) => (
             <DataTable
@@ -498,7 +522,7 @@ function Revisions({ a }: { a: AppView }) {
 }
 
 function VersionSource({ a, version }: { a: AppView; version: number }) {
-  const s = usePoll((sig) => appSource(a.tenant, a.app, version, sig), [a.tenant, a.app, version]);
+  const s = usePoll((sig) => appSource(a.tenant, a.app, version, sig), [a.tenant, a.app, version], 0);
   return <Load q={s}>{(v) => <CodeView text={v.yaml} />}</Load>;
 }
 
@@ -756,7 +780,7 @@ function MVersion({ a, r, version, against, onClose }: { a: AppView; r?: AppRevi
           <dt>{tr('결과')}</dt>
           <dd>{result}</dd>
           <dt>{tr('작업 기록')}</dt>
-          <dd>{r?.operation ? <Link to={`/system/ops?focus=${encodeURIComponent(r.operation)}`} className="mono">{r.operation}</Link> : '—'}</dd>
+          <dd>{r?.operation ? <Link to={paths.log(a.tenant, r.operation)} className="mono">{r.operation}</Link> : '—'}</dd>
           <dt>{tr('원문 지문')}</dt>
           <dd className="mono">{r?.digest ? `${r.digest.replace(/^(sha256:)?(.{4}).*(.{4})$/, 'sha256:$2…$3')}` : '—'}</dd>
         </dl>

@@ -63,6 +63,7 @@ func TestRealUserPrivateKeyCLIProfileSessionAndCurrentAuthority(t *testing.T) {
 		}
 	}
 	wait()
+	waitAppFacts(t, ctx, runtime)
 	readView := func() cluster.View {
 		t.Helper()
 		view, err := runtime.Engine().Read(ctx, true)

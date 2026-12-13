@@ -5,6 +5,7 @@
 // 키를 그 계정의 로그인 수단으로 등록(put-user)하고 동작 범위를 정하는 일(set-account-scope)은
 // 시스템 관리자가 자기 세션으로 서명하는 보통 op다. 무엇을 할 수 있는지는 sfcd가 정한다.
 import { useState } from 'react';
+import { usersLive } from '../lib/liveTopics';
 import { ApiError, noEndpoint } from '../api/client';
 import { accountScope, accountScopePath, sameActions, scopeDelta, automation, checkAutomation, putAutomation, rawUser, automationKeyAdds } from '../api/endpoints';
 import type { AccountScope, AutomationCheck, AutomationView } from '../api/endpoints';
@@ -23,13 +24,13 @@ const STEPS = [tr('키 만들기'), tr('로그인 수단 등록'), tr('동작 �
 const shortFp = (fp?: string) => (fp ? fp.replace(/^SHA256:/, '') : '');
 
 export function useAutomation() {
-  return usePoll((s) => automation(s), [], 0);
+  return usePoll((s) => automation(s), [], 0, usersLive);
 }
 
 /** 웹 데이터 카드의 '자동 작업 계정' 줄 */
 export function AutomationRow({ q }: { q: Loaded<AutomationView> }) {
   const a = q.data;
-  const sc = usePoll(async (s) => (a?.userId ? accountScope(a.userId, s) : undefined), [a?.userId], 0);
+  const sc = usePoll(async (s) => (a?.userId ? accountScope(a.userId, s) : undefined), [a?.userId], 0, usersLive);
   if (q.error) return <span className="muted">{noEndpoint(q.error) ? tr('서버 기능 대기') : tr('읽지 못했습니다')}</span>;
   if (!a) return <span className="muted">{tr('읽는 중…')}</span>;
   if (!a.configured) return <span className="muted">{tr('없음 · 사람이 없을 때 자동 백업을 쓰려면 켜 주세요')}</span>;

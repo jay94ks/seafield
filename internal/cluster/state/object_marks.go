@@ -39,6 +39,13 @@ func TraceObjectReadsForTest(f func(key string, prefix bool)) (stop func()) {
 	return func() { testObjectReads.Store(nil) }
 }
 
+// PauseObjectReadTraceForTest turns the test read tracer off until resume runs,
+// for a test of a memo keyed by ObjectsID (a traced state never hits it).
+func PauseObjectReadTraceForTest() (resume func()) {
+	old := testObjectReads.Swap(nil)
+	return func() { testObjectReads.Store(old) }
+}
+
 func traceObjectRead(key string, prefix bool) {
 	if f := testObjectReads.Load(); f != nil {
 		(*f)(key, prefix)

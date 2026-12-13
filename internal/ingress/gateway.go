@@ -234,7 +234,34 @@ func (g *sharedGateway) family() string {
 }
 
 func (g *sharedGateway) storeName(network string) string {
-	return fdstore.ListenName(gatewayStorePrefix, network, g.definition.Address)
+	return fdstore.ListenName(gatewayStorePrefix, network, g.listenAddress())
+}
+
+// listenAddress is the address the gateway's sockets open. It is the
+// listener's own address, except for an external listener whose address is
+// not on this node (a NAT public IP, Jay 2026-12-10): that one opens the
+// node's bind address (node.yaml bind, else listen) on the listener's port,
+// or the wildcard of its family when that bind address does not fit.
+func (g *sharedGateway) listenAddress() string {
+	a, err := netip.ParseAddrPort(g.definition.Address)
+	if err != nil || g.kind != "external" {
+		return g.definition.Address
+	}
+	if local, e := localInterfaceAddress(a.Addr()); e != nil || local {
+		return g.definition.Address
+	}
+	host := netip.IPv4Unspecified()
+	if a.Addr().Is6() {
+		host = netip.IPv6Unspecified()
+	}
+	if b := g.manager.nodeBindHost(); b.IsValid() && b.Is4() == host.Is4() {
+		if b.IsUnspecified() {
+			host = b
+		} else if local, e := localInterfaceAddress(b); e == nil && local {
+			host = b
+		}
+	}
+	return netip.AddrPortFrom(host, a.Port()).String()
 }
 
 // storeNames are the store names of the gateway's sockets: TCP, and UDP
@@ -324,7 +351,8 @@ func (g *sharedGateway) startLocked() error {
 	// The sockets outlive an sfcd restart in the service manager's store,
 	// so connections wait in the kernel instead of being refused while sfcd
 	// is down (근본 수정 2).
-	listener, kept, e := fdstore.ListenKept(g.storeName("tcp"+family), "tcp"+family, g.definition.Address)
+	address := g.listenAddress()
+	listener, kept, e := fdstore.ListenKept(g.storeName("tcp"+family), "tcp"+family, address)
 	if e != nil {
 		return e
 	}
@@ -336,7 +364,11 @@ func (g *sharedGateway) startLocked() error {
 	if kept {
 		socket = "kept from the previous sfcd"
 	}
-	logsub.Infof(logsub.Ingress, "ingress: gateway listening on %s (%s)", g.definition.Address, socket)
+	if address != g.definition.Address {
+		logsub.Infof(logsub.Ingress, "ingress: gateway %s (announced %s) listening on %s (%s)", g.definition.ID, g.definition.Address, address, socket)
+	} else {
+		logsub.Infof(logsub.Ingress, "ingress: gateway listening on %s (%s)", g.definition.Address, socket)
+	}
 	var config *tls.Config
 	if g.definition.TLS {
 		config = g.manager.dynamicCertificateConfig(func(hello *tls.ClientHelloInfo, name string) error {
@@ -368,7 +400,7 @@ func (g *sharedGateway) startLocked() error {
 	var packet net.PacketConn
 	var qs *http3.Server
 	if g.definition.HTTP3 {
-		packet, e = fdstore.ListenPacket(g.storeName("udp"+family), "udp"+family, g.definition.Address)
+		packet, e = fdstore.ListenPacket(g.storeName("udp"+family), "udp"+family, address)
 		if e != nil {
 			listener.Close()
 			return e

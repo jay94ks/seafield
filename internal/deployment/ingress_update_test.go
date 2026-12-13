@@ -4,8 +4,10 @@ package deployment
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress"
 )
@@ -110,5 +112,79 @@ func TestIngressRuntimeUpdateAllowsOnlyOneWaySingleListenerHandoffCandidate(t *t
 	next.Goal = goal(after)
 	if IngressRuntimeUpdate(claim, next) {
 		t.Fatal("multiple listener handoff accepted without exact socket proof")
+	}
+}
+
+// A gateway-inherited ingress (GatewayListeners) whose node gateway listeners
+// changed keeps its routes and backend: the diff and the deploy must both
+// call it a RuntimeUpdate behind ingress-shared-runtime, and Replace without.
+func TestIngressRuntimeUpdateSharedListenerChangeNeedsFeature(t *testing.T) {
+	before := IngressDeclaration{Node: "node-a", Host: "a.test", Listeners: []ListenerDeclaration{{Shared: "https"}}}
+	original := GoalCommand{Schema: 1, Kind: "ingress", Node: "node-a", Owner: [32]byte{1}, Config: goal(before)}
+	step := Step{Key: "ingress/key", Kind: "ingress", Node: original.Node, Owner: original.Owner, Goal: original.Config}
+	claim := Claim{Step: step, Command: state.Command{Key: step.Key, Value: string(goal(original))}, Result: state.Result{Code: state.Applied, Generation: 1, Revision: 2}, Native: "original-native"}
+	after := before
+	after.Listeners = []ListenerDeclaration{{Shared: "https"}, {Shared: "http"}}
+	next := step
+	next.Goal = goal(after)
+	if IngressRuntimeUpdate(claim, next) || IngressRuntimeUpdateWith(claim, next, false) {
+		t.Fatal("shared listener change was a runtime update without the feature")
+	}
+	if !IngressRuntimeUpdateWith(claim, next, true) {
+		t.Fatal("shared listener change required replacement with the feature")
+	}
+	// A listener with its own address, or any route change, stays a Replace.
+	after.Listeners = []ListenerDeclaration{{Shared: "https"}, {Address: "192.0.2.1:443"}}
+	next.Goal = goal(after)
+	if IngressRuntimeUpdateWith(claim, next, true) {
+		t.Fatal("a physical listener rode the shared-listener rule")
+	}
+	after.Listeners = []ListenerDeclaration{{Shared: "other"}}
+	after.Node = "node-b"
+	next.Goal = goal(after)
+	if IngressRuntimeUpdateWith(claim, next, true) {
+		t.Fatal("a node change rode the shared-listener rule")
+	}
+}
+
+func TestIngressSharedRuntimeIsNotBaseline(t *testing.T) {
+	if buildinfo.Baseline(buildinfo.AppIngressSharedRuntimeV1) {
+		t.Fatal("ingress-shared-runtime is a verdict change and must not be baseline")
+	}
+}
+
+// A deploy whose only change is the node gateway's shared listeners: with the
+// feature the diff (Changes) says RuntimeUpdate and the deploy begins (the
+// fixture fails on a refusal); without it the diff says Replace, which the
+// deploy refuses with TRANSITION_REQUIRED, as in 0.1.0.
+func TestSharedGatewayListenerChangeDiffAndBeginAgree(t *testing.T) {
+	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
+		i := &IngressDeclaration{Node: "node-b", Host: "app.test", Gateway: "external", Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
+		input.Sfc.Ingress = i
+	}, func(*Compose) {}, func(ctx *PlanningContext) {
+		g := ctx.Gateways["node-b"]
+		g.External.Listeners = append(slices.Clone(g.External.Listeners), ingress.Listener{ID: "external-alt"})
+		ctx.Gateways["node-b"] = g
+		ctx.Features[FeatureIngressSharedRuntime] = true
+	}, true)
+	verdict := func(a Inventory) string {
+		changes, err := a.Changes(x.b, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range changes {
+			if c.Key == ResourceKey("ingress", "tenant", "php-mysql", "http") {
+				return c.Action
+			}
+		}
+		t.Fatal("no ingress change")
+		return ""
+	}
+	if got := verdict(x.a.WithIngressSharedRuntime(true)); got != "RuntimeUpdate" {
+		t.Fatal("with the feature the diff says", got)
+	}
+	if got := verdict(x.a.WithIngressSharedRuntime(false)); got != "Replace" {
+		t.Fatal("without the feature the diff says", got)
 	}
 }

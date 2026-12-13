@@ -142,6 +142,7 @@ type Node struct {
 	Engine         Engine             `json:",omitempty"`
 	Firewall       NodeFirewall       `json:",omitempty"`
 	Logs           Logs               `json:",omitempty"`
+	Memory         Memory             `json:",omitempty"`
 	Diagnostics    Diagnostics        `json:",omitempty"`
 
 	// EngineAPI and EngineSocket are not node.yaml settings: a server's
@@ -469,7 +470,7 @@ func validatePeerSet(peers []Peer, management bool) error {
 func LoadNode(path string) (Node, error) {
 	var f nodeFile
 	if err := decode(path, &f); err != nil {
-		return Node{}, err
+		return Node{}, withOlderNodeKeys(path, err)
 	}
 	c, err := f.node()
 	if err != nil {
@@ -580,6 +581,9 @@ func LoadNode(path string) (Node, error) {
 		return c, err
 	}
 	if err := c.Logs.Validate(); err != nil {
+		return c, err
+	}
+	if err := c.Memory.Validate(); err != nil {
 		return c, err
 	}
 	if err := c.Diagnostics.Validate(); err != nil {

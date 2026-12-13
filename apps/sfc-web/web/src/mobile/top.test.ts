@@ -22,7 +22,7 @@ describe('휴대폰 틀 주소 규칙', () => {
     expect(isWideOnly('/deploy/apps/shop/php-shop/cd')).toBe(false);
     expect(isWideOnly('/deploy/apps/shop/php-shop/c/web/1/logs')).toBe(false);
     expect(isWideOnly('/system/ops')).toBe(false);
-    expect(isWideOnly('/servers/node-a')).toBe(false);
+    expect(isWideOnly('/c/nodes/node-a')).toBe(false);
     // 메뉴 서랍에서 보기만이 아닌 것: 컨테이너 · 데이터 (캔버스 UI-M0 v2 ②)
     expect(isWideOnly('/standalone')).toBe(false);
     expect(isWideOnly('/standalone/new')).toBe(true);

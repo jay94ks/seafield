@@ -67,7 +67,7 @@ func (p Policy) projectMoveResources(s state.State, apps Apps, v Volumes, out *R
 		}
 		// Borrowed managed sources remain the exact accepted references;
 		// retaining capacity must not allow their replacement underneath a move.
-		ctx := deployment.PlanningContext{Cluster: p.Cluster, Networks: out.Resources.Networks, Current: s.Objects(""), Nodes: map[string]deployment.PlanningNode{}}
+		ctx := deployment.PlanningContext{Cluster: p.Cluster, Networks: out.Resources.Networks, Current: s.SharedObjects(), Nodes: map[string]deployment.PlanningNode{}}
 		for _, step := range b.Steps() {
 			if step.Kind != "network-ref" {
 				continue

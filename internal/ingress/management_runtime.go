@@ -230,7 +230,7 @@ func (m *Manager) Snapshot(key string, nowMS uint64) (InstanceSnapshot, bool) {
 	for _, service := range r.Spec.Services {
 		j := r.Balances[service.ID]
 		for _, b := range service.Backends {
-			row := BackendSnapshot{ID: b.ID, Task: b.Task, Node: b.Node, Network: b.Network, Address: b.Address.String(), Port: b.Port, Weight: b.Weight, Generation: b.Generation, Draining: b.Draining}
+			row := BackendSnapshot{ID: b.ID, Task: b.Task, Node: b.Node, Network: b.Network, Address: b.where(), Port: b.Port, Weight: b.Weight, Generation: b.Generation, Draining: b.Draining}
 			for _, v := range j.Backends {
 				if v.Spec.ID == b.ID {
 					row.Healthy = v.Spec.Healthy && !v.Spec.Draining
@@ -283,6 +283,9 @@ func (c *observedBackendConn) Close() error { err := c.Conn.Close(); c.once.Do(c
 func (i *instance) dialBackend(s Spec) func(context.Context, string, string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: time.Duration(s.DialTimeoutMS) * time.Millisecond, KeepAlive: -1}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if isGrantHost(address) {
+			return i.dialGranted(ctx, s)
+		}
 		conn, err := dialer.DialContext(ctx, network, address)
 		if err != nil {
 			return nil, err

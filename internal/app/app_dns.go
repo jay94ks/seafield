@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -27,7 +28,14 @@ import (
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
 
+// dnsCurrentWait bounds how long one DNS query waits for its policy; a
+// client retries a lost answer, while waiting queries would each keep a
+// committed view alive.
+const dnsCurrentWait = 5 * time.Second
+
 func (r *Runtime) currentAppDNS(ctx context.Context, tenant, id string) (services.DNSOwnerPolicy, error) {
+	ctx, cancel := context.WithTimeout(ctx, dnsCurrentWait)
+	defer cancel()
 	engine := r.Engine()
 	v, err := engine.Read(ctx, false)
 	if err != nil {
@@ -53,7 +61,10 @@ func (r *Runtime) currentAppDNS(ctx context.Context, tenant, id string) (service
 	}
 	// Freshness changes with wall time even when the committed state index
 	// does not. Do not cache serving eligibility with the fixed DNS policy.
-	policy.Unavailable, err = r.controlPolicy.AppDNSUnavailable(v.State, policy.Config, uint64(time.Now().Unix()))
+	now := uint64(time.Now().Unix())
+	policy.Unavailable, err = r.dnsPolicies.unavailable(ctx, view, dnsPolicyName{tenant, id}, now, func() ([]services.DNSAddressReference, error) {
+		return r.controlPolicy.AppDNSUnavailable(v.State, policy.Config, now)
+	})
 	return policy, err
 }
 
@@ -106,8 +117,18 @@ func (r *Runtime) openAppDNS() error {
 	return err
 }
 
+// The DNS owner journal on disk records these limits: opening it with other
+// values fails with ErrLease, so a node that ran with one value cannot start
+// with another (0.1.2.5 exited at start when MaxQueries went 4096 to 512). Work
+// in flight is bounded by the policy resolve slots instead (dns_policy_cache.go).
+const (
+	dnsOwnerMaxViews       = 1024
+	dnsOwnerMaxQueries     = 4096
+	dnsOwnerMaxConnections = 4096
+)
+
 func (r *Runtime) newAppDNSOwner() (*services.DNSOwner, error) {
-	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: 1024, MaxQueries: 4096, MaxConnections: 4096, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Permit: r.appDNSPermit, Answered: r.egressDomains.Observe})
+	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: dnsOwnerMaxViews, MaxQueries: dnsOwnerMaxQueries, MaxConnections: dnsOwnerMaxConnections, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Permit: r.appDNSPermit, Answered: r.egressDomains.Observe})
 }
 
 func (r *Runtime) dnsOwner() *services.DNSOwner {
@@ -247,6 +268,13 @@ func (r *Runtime) reconcileAppDNS(ctx context.Context, v cluster.View, apps cont
 				}
 				if err := r.dnsOwner().Collect(row.Config.Tenant, row.Config.ID); err != nil {
 					return false, err
+				}
+				// The view this owner applied leaves a departed member out: say
+				// so, and the instance stops covering that member.
+				if r.Engine().ClusterFeatures().Has(buildinfo.NetworkLeaveDNSAppliedV1) {
+					if report, err := r.controlPolicy.ManagedDNSApplied(v.State, r.commandIdentity().Public, row.Reference); err == nil {
+						return true, r.sendNetworkDNSProgress(ctx, report)
+					}
 				}
 				if changed, err := r.managedDNSAddressProgress(ctx, v, authority, row); changed || err != nil {
 					return changed, err

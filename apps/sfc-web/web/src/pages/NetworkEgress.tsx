@@ -34,6 +34,7 @@ import { eulReul } from '../lib/josa';
 import { usePoll, type Loaded } from '../lib/usePoll';
 import { NetFrame, useNetLists } from './NetFrame';
 import { tr } from '../i18n';
+import { BOOK, anyLive, appsLive, bookLive, kindsLive } from '../lib/liveTopics';
 
 type Level = 'cluster' | 'tenant';
 type ListName = 'allow' | 'deny';
@@ -47,16 +48,15 @@ type AppRow = { app: string; v?: EgressView };
 
 export function NetworkEgressPage() {
   const { tenant, nq, rq, bq } = useNetLists();
-  const cq = usePoll((s) => egress(EGRESS.cluster, s), []);
-  const tq = usePoll((s) => (tenant ? egress(EGRESS.tenant(tenant), s) : Promise.resolve(undefined)), [tenant]);
+  const cq = usePoll((s) => egress(EGRESS.cluster, s), [], 0, bookLive(BOOK.egress));
+  const tq = usePoll((s) => (tenant ? egress(EGRESS.tenant(tenant), s) : Promise.resolve(undefined)), [tenant], 0, bookLive(BOOK.egress));
   const aq = usePoll(
     async (s): Promise<AppRow[]> => {
       if (!tenant) return [];
       const p = await apps(tenant, s);
       return Promise.all(p.items.map(async (a) => ({ app: a.app, v: await egress(EGRESS.app(tenant, a.app), s).catch(() => undefined) })));
     },
-    [tenant],
-  );
+    [tenant], 0, anyLive(bookLive(BOOK.egress), appsLive(tenant)));
   // 클러스터 범위: 테넌트별 더한 것 (단계 띠와 아래 카드가 함께 쓴다)
   const ttq = usePoll(
     async (s) => {
@@ -64,8 +64,7 @@ export function NetworkEgressPage() {
       const ts = await tenantList(s);
       return Promise.all(ts.map(async (t) => ({ tenant: t.id, v: await egress(EGRESS.tenant(t.id), s).catch(() => undefined) })));
     },
-    [tenant],
-  );
+    [tenant], 0, anyLive(bookLive(BOOK.egress), kindsLive('tenant')));
   const reloadAll = () => void Promise.all([cq.refresh(), tq.refresh(), aq.refresh(), ttq.refresh()]);
   const counts = (v?: EgressView) => (v ? tr('허용 {a} · 금지 {d}', { a: v.own.allow.length, d: v.own.deny.length }) : '…');
   const adding = (rows?: { v?: EgressView }[]) => (rows ?? []).filter((r) => r.v && (r.v.own.allow.length > 0 || r.v.own.deny.length > 0)).length;

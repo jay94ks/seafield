@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { nodeName } from '../lib/nodeNames';
+import { OpTarget } from './ObjectLink';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, ApiError, newOpId, reasonHeaders } from '../api/client';
@@ -143,7 +143,7 @@ export function rolloutText(op: OpView): string | undefined {
   return undefined;
 }
 
-/** 적용 중인 배포 op는 웹 감시가 앱 작업을 읽어 정할 때까지 다시 읽는다(op 실시간 ref, 없으면 30초마다) */
+/** 적용 중인 배포 op는 웹 감시가 앱 작업을 읽어 정할 때까지 op 실시간 ref가 올 때마다 다시 읽는다(시계 없음: 웹 감시가 op를 고칠 때 ref가 나간다) */
 function useRolloutWatch(op: OpView, onChange?: (op: OpView) => void) {
   const watching = op.state === 'applied' && op.rollout?.state === 'applying' && !!onChange;
   const cb = useRef(onChange);
@@ -152,9 +152,8 @@ function useRolloutWatch(op: OpView, onChange?: (op: OpView) => void) {
     if (!watching) return;
     const ctl = new AbortController();
     const read = () => void opGet(op.id, ctl.signal).then((o) => cb.current?.(o), () => undefined);
-    const t = setInterval(read, 30_000);
     const off = subscribeLive({ match: (r) => r.kind === 'op' && (!r.name || r.name === op.id), onRefs: read, onResync: read });
-    return () => (ctl.abort(), clearInterval(t), off());
+    return () => (ctl.abort(), off());
   }, [watching, op.id]);
 }
 
@@ -212,7 +211,7 @@ export function OpPanel({ op, onChange, onContinue }: { op: OpView; onChange?: (
         <span className="row">
           <OpBadge state={op.state} rollout={op.rollout} />
           <b title={op.action}>{ACTION_TITLE[op.action] ?? op.action}</b>
-          <span className="muted">{nodeName(op.target)}</span>
+          <OpTarget op={op} />
         </span>
         <Link to={`/system/ops?focus=${encodeURIComponent(op.id)}`} className="small">
           {tr('작업 기록에서 보기')}</Link>

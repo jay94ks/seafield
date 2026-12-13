@@ -7,11 +7,12 @@ import { vaultPublicKeys, type PublicKey } from '../api/appSecrets';
 import { tr } from '../i18n';
 import { dayTime } from '../lib/format';
 import { usePoll } from '../lib/usePoll';
+import { BOOK, bookLive } from '../lib/liveTopics';
 import { Dialog } from './Dialog';
 
 /** 그 비밀값의 공개 키. 없거나 읽지 못하면 빈 묶음(메뉴를 숨긴다) */
 export function usePublicKeys(base: string, id: string | undefined, revision?: number) {
-  const q = usePoll((s) => (id ? vaultPublicKeys(base, id, s).catch(() => ({}) as Record<string, PublicKey>) : Promise.resolve({} as Record<string, PublicKey>)), [base, id, revision]);
+  const q = usePoll((s) => (id ? vaultPublicKeys(base, id, s).catch(() => ({}) as Record<string, PublicKey>) : Promise.resolve({} as Record<string, PublicKey>)), [base, id, revision], 0, bookLive(BOOK.vault));
   return q.data ?? {};
 }
 

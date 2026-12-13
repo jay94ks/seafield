@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
+
+	iradix "github.com/hashicorp/go-immutable-radix"
 )
 
 var ErrOrder = errors.New("committed entries must be applied in order")
@@ -129,6 +131,10 @@ type State struct {
 	// touched is the write set of the apply that produced this State. It is
 	// never shared with a parent or a later candidate.
 	touched *touched
+	// objectsParent is the object tree this State was cloned from; touched.objects
+	// are the keys written since. Together they let allObjects patch the
+	// parent's memoized map instead of walking this tree.
+	objectsParent *iradix.Tree
 	// reads is set only on a recording copy (read_log.go).
 	reads *ReadLog
 }
@@ -155,7 +161,7 @@ func (s State) Object(key string) Object {
 func (s State) Objects(prefix string) map[string]Object {
 	s.readKey(prefix, true)
 	if prefix == "" && s.objects.root != nil && testObjectReads.Load() == nil && s.reads == nil {
-		return maps.Clone(allObjects(s.objects))
+		return maps.Clone(allObjects(s))
 	}
 	v := map[string]Object{}
 	s.objects.walk(prefix, func(key string, o Object) bool {
@@ -163,6 +169,22 @@ func (s State) Objects(prefix string) map[string]Object {
 		return true
 	})
 	return v
+}
+
+// SharedObjects is every object of this snapshot, shared with every other
+// reader of it: the caller MUST NOT write to the map. Objects("") copies it
+// for each caller (a copy of a large state per call, held for as long as the
+// caller keeps it: vps-1's heap 2026-12-12 held 745 MB of such copies); a
+// reader that only looks things up or iterates uses this instead.
+func (s State) SharedObjects() map[string]Object {
+	s.readKey("", true)
+	if g := sharedGuardOn.Load(); g != nil {
+		return s.guardedObjects(g)
+	}
+	if s.objects.root != nil && testObjectReads.Load() == nil && s.reads == nil {
+		return allObjects(s)
+	}
+	return s.Objects("")
 }
 
 // RangeObjects visits the matching keys and Object values in this immutable
@@ -235,7 +257,7 @@ func commandDigest(c Command) [32]byte {
 // clone starts a candidate. The trees are shared and path-copied on write;
 // only the small principal and report-floor maps are copied.
 func clone(s State) State {
-	n := State{index: s.index, objects: s.objects, requests: s.requests, reportReceipts: s.reportReceipts, principals: make(map[string]principal, len(s.principals)), touched: newTouched()}
+	n := State{index: s.index, objects: s.objects, requests: s.requests, reportReceipts: s.reportReceipts, principals: make(map[string]principal, len(s.principals)), touched: newTouched(), objectsParent: s.objects.root}
 	n.reportFloors = make(map[reportRoot]uint64, len(s.reportFloors))
 	for key, value := range s.reportFloors {
 		n.reportFloors[key] = value

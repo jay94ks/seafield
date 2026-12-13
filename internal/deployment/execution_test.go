@@ -84,7 +84,7 @@ func (x *executionFixture) observation(key string, healthy, released bool) Obser
 	if s.Observation != nil {
 		sequence = s.Observation.Sequence + 1
 	}
-	o := Observation{Cluster: x.f.cluster, Plan: x.b.Digest(), Operation: x.e.d.Operation, Key: key, Native: "native-" + requestID("object", key), Owner: step.Owner, Command: state.Digest(*s.Command), Generation: s.Result.Generation, Revision: s.Result.Revision, Sequence: sequence, At: x.now, Applied: !released, Healthy: healthy, Released: released}
+	o := Observation{Cluster: x.f.cluster, Plan: x.b.Digest(), Operation: x.e.d.Operation, Key: key, Native: "native-" + requestID("object", key), Owner: step.Owner, Command: state.Digest(*s.Command), Generation: s.Result.Generation, Revision: s.Result.Revision, Sequence: sequence, At: x.now, Applied: !released, Healthy: healthy, Released: released, Facts: x.e.d.Facts}
 	if step.Kind == "ingress" && x.e.d.Replacement == nil && healthy && !released {
 		// Explicit fake serving observations for initial setup. Replacement
 		// tests must supply the new backend receipts separately from Task health.

@@ -50,7 +50,7 @@ import { MutationError, OpPanel, sendOp, useMutation } from '../components/OpPan
 import { Empty, Load } from '../components/states';
 import { Badge, Card, Field, KV, Segmented, type Tone } from '../components/ui';
 import { tr } from '../i18n';
-import { ingressTreeLive } from '../lib/liveTopics';
+import { ingressTreeLive, registriesLive, serversLive } from '../lib/liveTopics';
 import { usePoll } from '../lib/usePoll';
 import { MyHostsCard, myHostRequests } from './IngressDomains';
 import { NodeName, nodeName } from '../lib/nodeNames';
@@ -208,7 +208,7 @@ export function IngressTreeTab({ scope }: { scope: string }) {
   const [dlg, setDlg] = useState<Dlg>();
   // 노드마다 묻는 목록이라 트리와 따로 읽는다. 읽지 못하면 기록만으로 상태를 낸다
   const holds = usePoll((s) => ingressHolds(undefined, s).catch(() => undefined), [], 15000);
-  const feats = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0);
+  const feats = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0, serversLive);
   const v2 = feats.data ? feats.data.cluster.includes('ingress-tree-v1') : undefined;
   const done = () => (setDlg(undefined), q.refresh());
   const holdDone = () => (setDlg(undefined), holds.refresh());
@@ -1065,7 +1065,7 @@ export function registryPlaceOp(tenant: string, r: Pick<RegistryView, 'id' | 'en
   return { op: 'routable-set', address: at.address, value: { kind: at.kind, routable: { kind: 'registry/forward', config: { tenant, registry: r.id, ...(r.ingressDefaults ? { limits: r.ingressDefaults.limits, blobLimits: r.ingressDefaults.blobLimits } : {}) } } } };
 }
 function RegistryPlaceDialog({ tenant, v, onClose, onDone }: { tenant: string; v: IngressTreeView; onClose: () => void; onDone: () => void }) {
-  const rq = usePoll((s) => registries(tenant, s), [tenant], 0);
+  const rq = usePoll((s) => registries(tenant, s), [tenant], 0, registriesLive(tenant));
   const p = usePlanned(tenant, v);
   const [id, setId] = useState('');
   const list = (rq.data?.items ?? []).filter((r) => !r.deleted);

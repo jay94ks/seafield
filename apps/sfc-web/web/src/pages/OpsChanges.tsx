@@ -2,7 +2,7 @@
 
 // 작업 기록 › 관리 변경 (캔버스 v198 OperationsChanges, UI-A1).
 // 변경 만들기·묶음은 OpsActions.tsx(계약 docs/reference/web-api/46-management-change.md). 보낸 요청은 /ops를 batch로 묶는다.
-import { nodeName } from '../lib/nodeNames';
+import { OpTarget } from '../components/ObjectLink';
 import { useState } from 'react';
 import { ApiError } from '../api/client';
 import { opActions, opsList } from '../api/endpoints';
@@ -171,7 +171,7 @@ export function OpsChangesPage() {
                       <td>{i + 1}</td>
                       <td className="mono">
                         {o.action}
-                        {o.target ? ` ${nodeName(o.target)}` : ''}
+                        {o.target ? <> <OpTarget op={o} className="mono" /></> : ''}
                       </td>
                       <td>
                         <Badge tone={tone}>{label}</Badge>

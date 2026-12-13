@@ -127,6 +127,7 @@ func redeployedFixtureBegin(t *testing.T, setup func(*fixture, *Compose, *Planni
 	if err != nil {
 		t.Fatal(err)
 	}
+	x.a = x.a.WithIngressSharedRuntime(ctx.Features[FeatureIngressSharedRuntime])
 	begin := x.a.Begin
 	if deploy {
 		begin = x.a.BeginDeploy

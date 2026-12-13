@@ -13,6 +13,7 @@ import { Dialog } from '../components/Dialog';
 import { MutationError, OpPanel, casFailed, useMutation } from '../components/OpPanel';
 import { useToast } from '../components/Toast';
 import { usePoll } from '../lib/usePoll';
+import { BOOK, bookLive } from '../lib/liveTopics';
 import { fmtTime } from '../lib/format';
 import { tr } from '../i18n';
 import { eulReul } from '../lib/josa';
@@ -150,7 +151,7 @@ async function cdWaits(tenant: string, signal: AbortSignal): Promise<CdWait[]> {
 /** app을 주면 그 앱의 배포·자동 배포 승인만 보이고, 기다리는 것이 없으면 아무것도 그리지 않는다(앱 상세 › 비밀값) */
 export function ApprovalCard({ tenant, items, canDeploy, onApproved, app }: { tenant: string; items: SecretView[]; canDeploy: boolean; onApproved?: () => void; app?: string }) {
   const toast = useToast();
-  const pend = usePoll((s) => pendingApprovals(tenant, s), [tenant]);
+  const pend = usePoll((s) => pendingApprovals(tenant, s), [tenant], 0, bookLive(BOOK.vault));
   const cd = usePoll((s) => cdWaits(tenant, s), [tenant]);
   const age = (group: string) => ageText(items.find((v) => v.kind === 'group' && v.id === group)?.maxApprovalAge);
   const off = canDeploy ? undefined : tr('이 테넌트의 배포 권한이 필요합니다');
@@ -248,7 +249,7 @@ export function ApprovalCard({ tenant, items, canDeploy, onApproved, app }: { te
 /** 이미 승인된 묶음 사용(REQ-42 · 데몬 #67). 철회한 것도 남는다. 회수는 목록의 collection을 expected로 보낸다 */
 /** app을 주면 그 앱의 승인만(앱 상세 › 비밀값 ‘이 앱의 묶음 승인’) */
 export function GrantedCard({ tenant, reload, app }: { tenant: string; reload: number; app?: string }) {
-  const granted = usePoll((s) => grantedApprovals(tenant, s, app ?? ''), [tenant, reload, app]);
+  const granted = usePoll((s) => grantedApprovals(tenant, s, app ?? ''), [tenant, reload, app], 0, bookLive(BOOK.vault));
   const [revoke, setRevoke] = useState<{ g: GrantedApproval; expected: number }>();
   const grantedForbidden = granted.error instanceof ApiError && granted.error.status === 403;
   return (

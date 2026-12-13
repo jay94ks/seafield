@@ -42,6 +42,7 @@ import { usePoll, type Loaded } from '../lib/usePoll';
 import { LayersDialog, TagDialog } from './ImageTools';
 import { MCards, MTiles } from '../mobile/ReadOnly';
 import { tr } from '../i18n';
+import { paths } from '../lib/paths';
 
 export { usedText, usesOf };
 const NEED = tr('이 테넌트의 관리 권한이 필요합니다');
@@ -319,7 +320,7 @@ function UsedCell({ tenant, use }: { tenant: string; use?: ImageUse }) {
   if (!use) return <span className="muted">…</span>;
   if (!usesOf(use)) return <span className="muted">—</span>;
   return t.app ? (
-    <Link to={`/deploy/apps/${encodeURIComponent(tenant)}/${encodeURIComponent(t.app)}`} className="ell" title={t.text}>
+    <Link to={paths.app(tenant, t.app)} className="ell" title={t.text}>
       {t.text}
     </Link>
   ) : (

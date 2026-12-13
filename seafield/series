@@ -39,3 +39,6 @@
 0038-update-purpose-41-changes-a-container-s-healthcheck-.patch
 0039-sfcd-wait-only-for-the-first-dial-before-restore-not.patch
 0040-network-a-restored-network-that-loses-a-shared-addre.patch
+0041-events-bound-the-feed-by-bytes-as-well-as-count-coun.patch
+0042-memory-purpose-41-and-two-labels-set-cgroup-v2-memor.patch
+0043-network-a-refused-sfc-network-delete-keeps-its-label.patch

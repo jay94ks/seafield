@@ -18,7 +18,7 @@ import { DataTable } from '../components/DataTable';
 import { casFailed, MutationError, OpPanel, uncertain, useMutation } from '../components/OpPanel';
 import { StepsDialog, type Step } from '../components/StepsDialog';
 import { DEFAULT_POLL_MS, usePoll } from '../lib/usePoll';
-import { tenantRetireLive, tenantsLive } from '../lib/liveTopics';
+import { serversLive, tenantLimitsLive, tenantMembersLive, tenantRetireLive, tenantsLive, usersLive } from '../lib/liveTopics';
 import { fmtBytes } from '../lib/format';
 import { usePhone } from '../lib/viewport';
 import { MCards, MDetail, MSec, MTiles, useReadOnlyTop } from '../mobile/ReadOnly';
@@ -120,7 +120,7 @@ function DesktopTenants() {
         ids="UI-20 · UI-22"
         actions={
           <>
-            <Refresh q={list} poll={false} />
+            <Refresh q={list} />
             <button type="button" className="btn primary" disabled={!admin} title={admin ? undefined : tr('시스템 관리자 권한이 필요합니다')} onClick={() => setCreating(true)}>
               
               {tr('테넌트 만들기')}
@@ -171,8 +171,8 @@ function MTenantDetail() {
   const admin = session.user.systemAdmin;
   const list = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const retire = usePoll((s) => (admin ? tenantRetirement(id, s) : Promise.resolve(undefined)), [id, admin], DEFAULT_POLL_MS, tenantRetireLive(id));
-  const members = usePoll((s) => tenantMembers(id, s), [id]);
-  const limits = usePoll((s) => tenantLimits(id, s), [id]);
+  const members = usePoll((s) => tenantMembers(id, s), [id], 0, tenantMembersLive(id));
+  const limits = usePoll((s) => tenantLimits(id, s), [id], 0, tenantLimitsLive(id));
   const path = useV1Path().replace(/\/$/, '');
   const nodesTab = path.endsWith('/nodes');
   const base = `/system/tenants/${id}`;
@@ -272,7 +272,7 @@ function DesktopTenantDetail() {
         ids="UI-21 · UI-16 · UI-22"
         actions={
           <>
-            <Refresh q={info} poll={false} />
+            <Refresh q={info} />
             {admin && !gone && !retiring && (
               <button type="button" className="btn danger" disabled={!r} onClick={() => setDlg('begin')}>
                 
@@ -500,8 +500,8 @@ function RetireDialog({ kind, tenant, status, fallbackRevision, onClose, onDone 
 function Members({ tenant, revision, canManage, onDone }: { tenant: string; revision: number; canManage: boolean; onDone: () => void }) {
   const { session } = useAuth();
   const admin = !!session?.user.systemAdmin;
-  const list = usePoll((s) => tenantMembers(tenant, s), [tenant]);
-  const all = usePoll((s) => (admin ? users(s) : Promise.resolve(undefined)), [admin]);
+  const list = usePoll((s) => tenantMembers(tenant, s), [tenant], 0, tenantMembersLive(tenant));
+  const all = usePoll((s) => (admin ? users(s) : Promise.resolve(undefined)), [admin], 0, usersLive);
   const [user, setUser] = useState('');
   const [role, setRole] = useState<'viewer' | 'manager'>('viewer');
   const [removing, setRemoving] = useState<TenantMember>();
@@ -525,7 +525,7 @@ function Members({ tenant, revision, canManage, onDone }: { tenant: string; revi
   };
   return (
     <div className="grid-2">
-      <Card className="primary" title={tr('구성원 · 권한')} actions={<Refresh q={list} poll={false} />}>
+      <Card className="primary" title={tr('구성원 · 권한')} actions={<Refresh q={list} />}>
         <Load q={list}>
           {(p) => (
             <DataTable
@@ -650,8 +650,8 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
   const { session } = useAuth();
   // 종료한 테넌트는 읽기만 한다(편집 칸·변경 검토 감춤).
   const admin = !!session?.user.systemAdmin && !readOnly;
-  const limits = usePoll((s) => tenantLimits(tenant, s), [tenant]);
-  const cluster = usePoll((s) => (admin ? nodesOverview(s) : Promise.resolve(undefined)), [admin]);
+  const limits = usePoll((s) => tenantLimits(tenant, s), [tenant], 0, tenantLimitsLive(tenant));
+  const cluster = usePoll((s) => (admin ? nodesOverview(s) : Promise.resolve(undefined)), [admin], 0, serversLive);
   const [edit, setEdit] = useState<Record<string, LimitEdit>>({});
   const [review, setReview] = useState(false);
   const lim = (n: string) => limits.data?.find((l) => l.node === n);
@@ -706,7 +706,7 @@ function NodesTab({ tenant, revision, allowed, readOnly, onDone }: { tenant: str
   ];
   return (
     <div className="grid-2">
-      <Card title={tr('허용 노드·사용 한도')} actions={<Refresh q={limits} poll={false} />}>
+      <Card title={tr('허용 노드·사용 한도')} actions={<Refresh q={limits} />}>
         {allowed === undefined && <div className="note">{tr('서버 기능 대기 · 허용 노드 목록은 sfcd가 아직 알려 주지 않아 허용 칸을 보여 주거나 바꿀 수 없습니다. 사용 한도는 바꿀 수 있습니다.')}</div>}
         <Load q={limits}>
           {() =>

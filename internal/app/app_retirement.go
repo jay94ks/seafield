@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"strings"
 
@@ -68,7 +69,8 @@ func (h heldApps) holds(tenant, app string) bool {
 }
 
 // reconcileAppRetirements runs each app's retirement step. An app whose step
-// fails is held and the next app goes on; a change ends the pass at once.
+// fails is held and the next app goes on, also when its report was sent and
+// refused; an applied change ends the pass at once.
 func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, apps control.Apps) (bool, heldApps, error) {
 	var recordErrs []error
 	held := heldApps{}
@@ -360,14 +362,24 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 					if gone, err := r.workload.Gone(ctx, c.Step.Key, target.Drain.Result.Revision, c.Result.Generation); err != nil || !gone {
 						return false, errors.Join(deployment.ErrInputs, err)
 					}
-					ref := deployment.ObjectRef{Key: c.Step.Key, Generation: c.Result.Generation, Revision: c.Result.Revision}
-					if b, exists := apps.Binding(ref); exists {
-						observation, proof, err := r.CollectAppTaskClosure(ctx, control.AppBindingRequest{Task: ref, Digest: b.Digest()})
+					// The binding's source may sit at a later revision of the
+					// same generation (a runtime update): look it up by
+					// generation, as the leader's Gone check does.
+					if ref, b, exists := apps.GenerationBinding(c.Step.Key, c.Result.Generation); exists {
+						// A source still at an older revision was never carried to
+						// the in-place update the claim holds; every server must
+						// know how to close it (AppCarriedReleaseV1).
+						carried := ref.Revision != c.Result.Revision
+						if carried && !r.Engine().ClusterFeatures().Has(buildinfo.AppCarriedReleaseV1) {
+							wait(c.Step.Key, "its binding waits for every server to run app-carried-release-v1")
+							continue
+						}
+						observation, proof, err := r.CollectAppTaskClosure(ctx, control.AppBindingRequest{Task: ref, Digest: b.Digest(), Carried: carried})
 						if err != nil {
 							return false, err
 						}
 						report := r.newAppProgress(v, app, "release-inputs", c.Step.Key, &observation)
-						report.Release = &control.AppBindingRelease{Digest: b.Digest(), Proof: proof}
+						report.Release = &control.AppBindingRelease{Digest: b.Digest(), Proof: proof, Carried: carried}
 						return true, r.sendAppProgress(ctx, report)
 					}
 				} else if c.Step.Kind == "inputs" {
@@ -397,7 +409,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						continue
 					}
 					o := v.State.Object(c.Step.Key)
-					spec, err := deployment.ResolveIngress(r.controlPolicy.Cluster, c.Step.Key, o, v.State.Objects(""))
+					spec, err := deployment.ResolveIngress(r.controlPolicy.Cluster, c.Step.Key, o, v.State.SharedObjects())
 					if err != nil {
 						return false, err
 					}
@@ -412,7 +424,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 					if r.tunnel == nil {
 						continue
 					}
-					spec, err := deployment.ResolveTunnel(r.controlPolicy.Cluster, c.Step.Key, state.Object{Present: true, Value: c.Command.Value, Generation: c.Result.Generation, Revision: c.Result.Revision}, v.State.Objects(""))
+					spec, err := deployment.ResolveTunnel(r.controlPolicy.Cluster, c.Step.Key, state.Object{Present: true, Value: c.Command.Value, Generation: c.Result.Generation, Revision: c.Result.Revision}, v.State.SharedObjects())
 					if err != nil {
 						return false, err
 					}
@@ -461,8 +473,15 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			return false, nil
 		}()
 		if err != nil {
+			// A report the leader refused, or whose outcome is unknown, moved
+			// nothing this pass can build on: the app is held like any other
+			// failed retirement and the pass goes on for the other apps and
+			// the managed system sources (TUN, Bridge). Ending the pass here
+			// let one app's refused retirement stop every managed source of
+			// the node on each retry.
 			recordErrs = append(recordErrs, fmt.Errorf("retirement %s/%s: %w", app.Tenant, app.App, err))
 			held[appKey{app.Tenant, app.App}] = struct{}{}
+			continue
 		}
 		if changed {
 			return true, held, errors.Join(recordErrs...)

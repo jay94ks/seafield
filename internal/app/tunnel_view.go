@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -55,6 +56,22 @@ func newTunnelView() tunnelView {
 	return tunnelView{Topology: network.TunnelTopology{Tunnels: map[string]network.TunnelSpec{}}, Owners: map[string][32]byte{}, Budgets: map[string]tunnelBudget{}, Rows: map[string]state.Object{}}
 }
 
+// tunnelViewMemo is the managed tunnel views of one exact committed state. The
+// key is the shared projection (itself keyed by the exact object tree, index,
+// module epoch and Policy) plus the tree and index, so a hit is the same pure
+// computation. managedTunnelViews walks every object of the state; every
+// inbound TUN path check and each managed pass asked for it again (heap
+// 2026-12-12: ~20% of vps-1's sfcd allocations). The result is borrowed:
+// callers only read it. Failures are never kept.
+type tunnelViewMemo struct {
+	projection   *control.ResourceProjection
+	tree         state.ObjectsID
+	index, epoch uint64
+	views        map[string]tunnelView
+}
+
+var tunnelViewReads atomic.Pointer[tunnelViewMemo]
+
 func (r *Runtime) tunnelViews(s state.State) (map[string]tunnelView, error) {
 	// Borrowed: managedTunnelViews only reads the projection. The managed
 	// pass asks for these views several times per state; a fresh projection
@@ -63,12 +80,21 @@ func (r *Runtime) tunnelViews(s state.State) (map[string]tunnelView, error) {
 	if err != nil {
 		return nil, err
 	}
-	return managedTunnelViews(r.controlPolicy.Cluster, s, *projection)
+	tree, index, epoch := s.ObjectsID(), s.Index(), s.ModuleEpoch()
+	if m := tunnelViewReads.Load(); m != nil && m.projection == projection && m.tree == tree && m.index == index && m.epoch == epoch {
+		return m.views, nil
+	}
+	views, err := managedTunnelViews(r.controlPolicy.Cluster, s, *projection)
+	if err != nil {
+		return nil, err
+	}
+	tunnelViewReads.Store(&tunnelViewMemo{projection, tree, index, epoch, views})
+	return views, nil
 }
 
 func managedTunnelViews(cluster [32]byte, s state.State, p control.ResourceProjection) (map[string]tunnelView, error) {
 	views := map[string]tunnelView{}
-	objects := s.Objects("")
+	objects := s.SharedObjects()
 	endpoints := map[string][]network.Endpoint{}
 	hosts := p.Resources.Networks.ClusterAppHosts()
 	addAt := func(name, key, owner string, pub [32]byte, generation uint64, a netip.Addr) {

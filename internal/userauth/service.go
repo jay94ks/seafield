@@ -146,6 +146,10 @@ type Service struct {
 	ProviderKeyLender func(context.Context, access.Session, ProviderKeyRequest) (ProviderKey, error)
 	// VPSOfferReader reads an account's live catalogue (voters only).
 	VPSOfferReader func(context.Context, access.Session, control.VPSOfferQuery) (control.VPSOffer, error)
+	// NodeShellLiveReader reads the leader's live open-session activity
+	// (buildinfo.MemberNodeShellActivityMemoryV1); nil or an error shows the
+	// committed rows only.
+	NodeShellLiveReader func(context.Context) (map[string]control.NodeShellLive, error)
 	// VPSStatusReader reads the leader's live VPS cost watch.
 	VPSStatusReader func(context.Context) (control.VPSStatus, error)
 	// VPSLogsReader asks the leader to read a VPS server's sfcd log over
@@ -217,7 +221,11 @@ type Service struct {
 	// WantObservations keeps every server's node observations arriving
 	// while a watch on report events is open (node-observation-topics.md
 	// 2: web and AI readers). Nil when the node has no Topic channel.
-	WantObservations       func() (release func())
+	WantObservations func() (release func())
+	// WantLogins keeps the login notices of user arriving from every server
+	// while that user's watch of eventbus.TopicLogin is open. Nil when the
+	// node has no Topic channel.
+	WantLogins             func(user string) (release func())
 	NodeShellLifetime      context.Context
 	NodeShellOpen          func(context.Context, string) (NodeShellStream, error)
 	ContainerLifetime      context.Context

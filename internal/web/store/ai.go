@@ -96,9 +96,9 @@ func (s *Store) GetAIConfig() (*AIConfig, error) {
 // UpdateAIConfig reads, changes and writes the settings in one
 // transaction; fn gets the current row (nil when never saved) and returns
 // the new one. The revision is bumped.
-func (s *Store) UpdateAIConfig(fn func(cur *AIConfig) (*AIConfig, error)) (*AIConfig, error) {
-	var out *AIConfig
-	err := s.db.Update(func(tx *bolt.Tx) error {
+func (s *Store) UpdateAIConfig(fn func(cur *AIConfig) (*AIConfig, error)) (out *AIConfig, err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-settings"}) }()
+	err = s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAIConfig)
 		var cur *AIConfig
 		var v AIConfig
@@ -153,7 +153,8 @@ func (s *Store) GetAICatalog(provider string) (*AICatalog, error) {
 }
 
 // PutAICatalog replaces a provider's catalog; nil removes it.
-func (s *Store) PutAICatalog(provider string, c *AICatalog) error {
+func (s *Store) PutAICatalog(provider string, c *AICatalog) (err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-settings"}) }()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		if c == nil {
 			return tx.Bucket(bucketAICatalog).Delete([]byte(provider))
@@ -191,7 +192,8 @@ func aiUsageKey(u AIUsage) []byte {
 }
 
 // AddAIUsage adds one request's counts.
-func (s *Store) AddAIUsage(u AIUsage) error {
+func (s *Store) AddAIUsage(u AIUsage) (err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-usage"}) }()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAIUsage)
 		k := aiUsageKey(u)
@@ -252,7 +254,8 @@ func aiAuditKey(at time.Time, id string) []byte {
 }
 
 // AppendAIAudit stores one row.
-func (s *Store) AppendAIAudit(e *AIAudit) error {
+func (s *Store) AppendAIAudit(e *AIAudit) (err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-audit"}) }()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketAIAudit), aiAuditKey(e.At, e.ID), e)
 	})
@@ -317,5 +320,8 @@ func (s *Store) DeleteAIAuditBefore(t time.Time) (int, error) {
 		n = len(old)
 		return nil
 	})
+	if n > 0 {
+		s.changed(err, Change{Kind: "web-record", ID: "ai-audit"})
+	}
 	return n, err
 }

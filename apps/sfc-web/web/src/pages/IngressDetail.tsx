@@ -2,6 +2,7 @@
 
 // 공유 자원 › 인그레스 › 앱 상세 (UI-5B, 캔버스 IngressDetail · IngressIx).
 // 수신 주소·경로 규칙·컨테이너·분배 방식·경로별 웹훅·차단·오류 표본을 한 앱 단위로 본다. 관측과 적용은 sfcd 몫이고, 지금은 목업이다.
+import { containerPath } from '../api/endpoints';
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { BALANCE_NAME, GW_NAME, RESP_NAME, hasRouteCert, routeCertError, routeCertText, drainPath, ingress, ingressApp, ingressBlocks, retryText, ruleText, type Backend, type Balance, type BlockScope, type IngressBlock, type IngressInstance, type IngressRoute, type IngressView, type RouteDetail } from '../api/ingress';
@@ -23,6 +24,7 @@ import { BlockDialog, ReleaseDialog, UnlinkDialog } from './Ingress';
 import { ingressLive, kindsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
+import { paths } from '../lib/paths';
 
 const n = (x: number) => x.toLocaleString('ko-KR');
 const NEED_NET = tr('이 테넌트에서 망(Network) 관리 권한이 있어야 긴급 차단할 수 있습니다. 테넌트 관리자에게 요청하세요.');
@@ -89,11 +91,11 @@ function DesktopIngressDetail() {
         }
         actions={
           <>
-            <Link className="btn" to={`/deploy/apps/${tenant}/${app}`}>
+            <Link className="btn" to={paths.app(tenant, app)}>
               
               {tr('앱 개요')}
             </Link>
-            <Link className="btn" to={`/deploy/apps/${tenant}/${app}/edit`}>
+            <Link className="btn" to={`${paths.app(tenant, app)}/edit`}>
               
               {tr('app.yaml에서 고치기')}
             </Link>
@@ -262,7 +264,7 @@ function RoutesCard({ d, blocks, canNet, onBlock, onRelease }: { d: RouteDetail;
                           {b.address}:{b.port}
                         </span>
                         <span>
-                          <Link to={`/deploy/apps/${ins.tenant}/${ins.app}/c/${r.service}/${b.task}`}>{b.task}</Link> @ <NodeName id={b.node} />
+                          <Link to={containerPath(ins.tenant, ins.app, r.service ?? '', b.task)}>{b.task}</Link> @ <NodeName id={b.node} />
                         </span>
                         <span className="mono">
                           {b.weight}

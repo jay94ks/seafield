@@ -31,7 +31,7 @@ import { matchRule } from '../lib/trust';
 import { fmtBytes, hhmmss } from '../lib/format';
 import type { RegistryView } from '../api/types';
 import type { RegistryImage } from '../api/endpoints';
-import { appLive, appMeasured, incidentsLive, opsLive, registriesLive } from '../lib/liveTopics';
+import { appLive, appMeasured, incidentsLive, opsLive, registriesLive, tenantRecordLive } from '../lib/liveTopics';
 import { ImageNotes } from '../lib/imageFresh';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
@@ -281,7 +281,7 @@ export function AppContainerPage() {
               items={[
                 { label: tr('Docker ID 복사'), onSelect: copyId, disabledReason: d && nativeOf(d) ? undefined : tr('아직 읽지 못했습니다') },
                 { label: tr('원 JSON 보기'), onSelect: () => setRaw(true), disabledReason: d ? undefined : tr('아직 읽지 못했습니다') },
-                { label: tr('노드 {node} 열기', { node: nodeName(node) }), onSelect: () => navigate(`/servers/${encodeURIComponent(node)}`), disabledReason: node ? undefined : tr('노드를 모릅니다') },
+                { label: tr('노드 {node} 열기', { node: nodeName(node) }), onSelect: () => navigate(`/c/nodes/${encodeURIComponent(node)}`), disabledReason: node ? undefined : tr('노드를 모릅니다') },
                 {
                   label: tr('이미지 레이어 보기'),
                   onSelect: () => setLayers(true),
@@ -406,7 +406,7 @@ function opEvents(ops: import('../api/types').OpView[], r: TaskRef): Ev[] {
 function Overview({ r, d, task, hist, revision, base, onRefresh }: { r: TaskRef; d: D.DTaskDetail; task?: TaskView; hist?: D.DTaskHistory; revision?: number; base: string; onRefresh: () => void }) {
   const toast = useToast();
   const stats = usePoll((s) => taskStats(r, s), [r], DEFAULT_POLL_MS);
-  const trust = usePoll((s) => imageTrust(r.tenant, s), [r.tenant]);
+  const trust = usePoll((s) => imageTrust(r.tenant, s), [r.tenant], 0, tenantRecordLive(r.tenant));
   const ops = usePoll((s) => opsList(undefined, s), [], DEFAULT_POLL_MS, opsLive);
   // 크기: Seafield Cluster 저장소 이미지면 매니페스트의 레이어 합(압축 크기)
   const size = usePoll(
@@ -417,8 +417,7 @@ function Overview({ r, d, task, hist, revision, base, onRefresh }: { r: TaskRef;
       const layers = m.layers ?? [];
       return { bytes: layers.reduce((a, l) => a + l.bytes, 0), layers: layers.length };
     },
-    [r.tenant, d.image, d.digest],
-  );
+    [r.tenant, d.image, d.digest], 0, registriesLive(r.tenant));
   const [stream, setStream] = useState<'all' | 'stdout' | 'stderr'>('all');
   const [envOpen, setEnvOpen] = useState(false);
   const logs = usePoll((s) => taskLogs(r, undefined, 60, s), [r], DEFAULT_POLL_MS);

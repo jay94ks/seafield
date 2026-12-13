@@ -169,7 +169,7 @@ func (x *appScenario) closeOriginals() {
 // projectDNS applies the managed DNS owner's pending projection updates.
 func (x *appScenario) projectDNS() {
 	x.t.Helper()
-	updates, err := x.f.p.ManagedDNSUpdates(x.f.s, [32]byte(x.key().Public().(ed25519.PublicKey)))
+	updates, err := x.f.p.ManagedDNSUpdates(x.f.s, [32]byte(x.key().Public().(ed25519.PublicKey)), false)
 	if err != nil {
 		x.t.Fatal(err)
 	}

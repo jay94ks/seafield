@@ -163,7 +163,7 @@ function Body({ v, members, onDlg }: { v: OwnedView; members: NodeView[]; onDlg:
     const step = v.installSteps[s.name];
     const cmd = s.install === 'manual' && s.phase === 'installing' && (step === 2 || step === 3);
     const items: MenuItem[] = [
-      { label: tr('노드 상세'), onSelect: () => navigate(`/servers/${encodeURIComponent(s.name)}`), disabledReason: memberIds.has(s.name) ? undefined : tr('아직 클러스터에 가입하지 않았습니다') },
+      { label: tr('노드 상세'), onSelect: () => navigate(`/c/nodes/${encodeURIComponent(s.name)}`), disabledReason: memberIds.has(s.name) ? undefined : tr('아직 클러스터에 가입하지 않았습니다') },
       { label: tr('보호 방식 바꾸기…'), onSelect: () => onDlg({ kind: 'protect', s }) },
     ];
     if (s.limit) items.push({ label: tr('보류 끝내기…'), onSelect: () => onDlg({ kind: 'restore', s }) });
@@ -767,7 +767,7 @@ function DetachDialog({ v, s, member, onClose }: { v: OwnedView; s: OwnedServer;
       {member && (
         <div className="note wa small">
           
-          {tr('이 노드는 아직 클러스터에 가입해 있습니다. 먼저')} <Link to={`/servers/${encodeURIComponent(s.name)}`}>{tr('노드 상세')}</Link>{tr('에서 비우기와 제거를 하세요. 노드가 응답하지 않거나 VPS가 이미 사라졌으면 제거에서 ‘바로 지우기’를 쓰세요.')}
+          {tr('이 노드는 아직 클러스터에 가입해 있습니다. 먼저')} <Link to={`/c/nodes/${encodeURIComponent(s.name)}`}>{tr('노드 상세')}</Link>{tr('에서 비우기와 제거를 하세요. 노드가 응답하지 않거나 VPS가 이미 사라졌으면 제거에서 ‘바로 지우기’를 쓰세요.')}
         </div>
       )}
       <Field label={<>{tr('확인하려면')} <b className="mono">{s.name}</b>  {tr('입력')}</>}>

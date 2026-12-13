@@ -32,10 +32,30 @@ type projectionMemo struct {
 
 var projectionReads atomic.Pointer[projectionMemo]
 
+// projectionBuilds counts every ProjectResources run; ProjectionBuilds exposes
+// it so a test can prove a repeated read at one state index builds the
+// projection once.
+var projectionBuilds atomic.Uint64
+
+// ProjectionBuilds is how many shared projections were built so far.
+func ProjectionBuilds() uint64 { return projectionBuilds.Load() }
+
 // ReadProjection is readOnlyProjection for runtime readers outside control.
 // The result is borrowed: never change it or anything it reaches.
 func (p Policy) ReadProjection(s state.State) (*ResourceProjection, error) {
 	return p.readOnlyProjection(s)
+}
+
+// BorrowedProjection is ReadProjection by value, for a caller that only reads:
+// it may copy the struct but must never change a map, slice or
+// NetworkAuthority it reaches (they are shared with every other reader of the
+// same committed state).
+func (p Policy) BorrowedProjection(s state.State) (ResourceProjection, error) {
+	projection, err := p.readOnlyProjection(s)
+	if err != nil {
+		return ResourceProjection{}, err
+	}
+	return *projection, nil
 }
 
 // readOnlyProjection is ProjectResources(s) shared between callers. The
@@ -46,7 +66,19 @@ func (p Policy) readOnlyProjection(s state.State) (*ResourceProjection, error) {
 	if m := projectionReads.Load(); m != nil && m.policy == id && m.genesis == p.Genesis && m.tree == tree && m.index == index && m.epoch == epoch {
 		return m.projection, nil
 	}
-	projection, err := p.ProjectResources(s)
+	base, err := p.Resources(s)
+	if err != nil {
+		return nil, err
+	}
+	apps, err := p.readOnlyApps(s)
+	if err != nil {
+		return nil, err
+	}
+	volumes, err := p.Volumes(s)
+	if err != nil {
+		return nil, err
+	}
+	projection, err := p.projectResourcesShared(s, base, apps, volumes)
 	if err != nil {
 		return nil, err
 	}

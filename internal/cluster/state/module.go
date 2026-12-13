@@ -6,7 +6,26 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jay94ks/seafield/internal/buildinfo"
 )
+
+// PartKey names the checkpoint blob-part keys of the control books (set once
+// by the control package at init; nil in a state-only test). A module patch
+// of an entry using buildinfo.StateTombstonePurgeV1 may delete the row of a
+// part that is already a tombstone (Present=false): nothing reads a part
+// tombstone but its absence, so the row only costs memory.
+var PartKey func(key string) bool
+
+// purgeablePart reports whether key is a part tombstone of before that the
+// feature-gated command c may remove.
+func purgeablePart(before State, c Command, key string) bool {
+	if PartKey == nil || !c.Uses(buildinfo.From(buildinfo.StateTombstonePurgeV1)) {
+		return false
+	}
+	o, ok := before.objects.get(key)
+	return ok && !o.Present && PartKey(key)
+}
 
 // Reducer is a deterministic typed module boundary. Writes are metadata rows,
 // not native effects; nil values delete an existing row. It must authorize the
@@ -158,7 +177,7 @@ func applyModuleStage(before, candidate State, index uint64, c Command, validate
 		// validator enforces its native lifecycle transition. Neither permits
 		// creating a raw source or resurrecting a retired tombstone here.
 		existingNative := !control && namespaceRights(key) != 0 && before.Object(key).Present && validate != nil && admitPatch != nil
-		if !control && !existingNative || len(key) > 512 || !utf8.ValidString(key) || len(value) > 64<<10 || value == nil && !before.Object(key).Present {
+		if !control && !existingNative || len(key) > 512 || !utf8.ValidString(key) || len(value) > 64<<10 || value == nil && !before.Object(key).Present && !purgeablePart(before, c, key) {
 			return candidate, result, "patch-key"
 		}
 		if key != c.Key && !strings.HasPrefix(key, c.Key+"/") {
@@ -170,6 +189,10 @@ func applyModuleStage(before, candidate State, index uint64, c Command, validate
 		return candidate, result, "patch-admit"
 	}
 	for key, value := range writes {
+		if value == nil && purgeablePart(before, c, key) {
+			candidate.dropObject(key)
+			continue
+		}
 		original := before.Object(key)
 		object := Object{Revision: index, Generation: original.Generation, Value: string(value), Present: value != nil}
 		if object.Present && !original.Present {

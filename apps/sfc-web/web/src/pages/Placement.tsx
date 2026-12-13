@@ -21,7 +21,7 @@ import { DeployFlow } from './DeployFlow';
 import { MoveDialog } from './VolumeMove';
 import { Pick } from '../components/Selector';
 import { NODE_KIND, nodeItems } from '../lib/pickSources';
-import { appLive, volumesLive } from '../lib/liveTopics';
+import { appLive, dashboardLive, volumesLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -41,7 +41,7 @@ export function withNodes(text: string, to: Record<string, string>): string {
 
 export function PlacementTab({ a, current, services }: { a: AppView; current?: string; services?: PlaceService[] }) {
   const { canDeploy } = useTenantRole();
-  const dash = usePoll((s) => dashboard(a.tenant, s), [a.tenant]);
+  const dash = usePoll((s) => dashboard(a.tenant, s), [a.tenant], 0, dashboardLive);
   const vols = usePoll((s) => fetchVolumes(a.tenant, s), [a.tenant], 0, volumesLive(a.tenant));
   const tasks = usePoll((s) => appTasks(a.tenant, a.app, s), [a.tenant, a.app], DEFAULT_POLL_MS, appLive(a.tenant, a.app));
   const [to, setTo] = useState<Record<string, string>>({});

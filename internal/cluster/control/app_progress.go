@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"math"
 	"strings"
 
@@ -105,6 +106,10 @@ type AppProgress struct {
 	// Images are a resolve-images report's tag resolutions: the deploy's
 	// tags, once, before its tasks are prepared (Execution.ResolveImages).
 	Images []deployment.ImageResolution `json:",omitempty"`
+	// IngressShared is set by a resolve-images report of a cluster with
+	// buildinfo.AppIngressSharedRuntimeV1: the re-plan of a held deploy
+	// gives the verdict the begin-app entry gave.
+	IngressShared bool `json:",omitempty"`
 }
 
 func (AppProgress) reportType() string { return "app-progress" }
@@ -155,6 +160,13 @@ func (r AppProgress) Command() (state.Command, error) {
 		}
 		cmd.Target = state.AppInventoryTarget
 	}
+	if r.Release != nil && r.Release.Carried {
+		// Every server must close a carried source the same way.
+		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.AppCarriedReleaseV1)
+	}
+	if r.IngressShared {
+		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.AppIngressSharedRuntimeV1)
+	}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
@@ -185,7 +197,7 @@ func (p Policy) appProgress(s state.State, cmd state.Command) (AppProgress, erro
 			return r, ErrCatalog
 		}
 	}
-	if r.Retire != nil || r.ExpireSequence != 0 && r.Action != "expire-observation" || r.Images != nil && r.Action != "resolve-images" {
+	if r.Retire != nil || r.ExpireSequence != 0 && r.Action != "expire-observation" || r.Images != nil && r.Action != "resolve-images" || r.IngressShared && r.Action != "resolve-images" {
 		return r, ErrCatalog
 	}
 	if StageReport(r.Action) != (len(r.Stage) == 64) || r.Stage != strings.ToLower(r.Stage) {
@@ -344,6 +356,9 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 		return state.Refuse("the report is for another operation than the app's active one")
 	}
 	if r.Action == "bind-inputs" || r.Action == "release-inputs" || r.Action == "settle-socket" {
+		if r.Release != nil && r.Release.Carried && (r.Action != "release-inputs" || !cmd.Uses(buildinfo.From(buildinfo.AppCarriedReleaseV1))) {
+			return nil, state.Invalid
+		}
 		return p.reduceAppBinding(s, r, a, entry, e)
 	}
 	if r.Action == "volume-ready" {
@@ -392,7 +407,9 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 			e, err = e.ResolveImages(e.Revision(), r.Images)
 			break
 		}
+		ctx.Features[deployment.FeatureIngressSharedRuntime] = cmd.Uses(buildinfo.From(buildinfo.AppIngressSharedRuntimeV1))
 		scope := e.Scope()
+		carryDomainPermit(&ctx, entry)
 		ctx.Project, ctx.Deployment, ctx.DefaultNode = scope.App, scope.Deployment, e.Blueprint().CDDefaultNode()
 		replanned, next, replanErr := entry.Inventory.ResolveDeployImages(c, ctx, r.Images)
 		if replanErr != nil {
@@ -582,7 +599,7 @@ func (p Policy) validateAppCommands(s state.State, a Apps, current state.Command
 			}
 		}
 	}
-	for key, o := range s.Objects("") {
+	for key, o := range s.SharedObjects() {
 		if !o.Present || !strings.HasPrefix(key, "network/") && !strings.HasPrefix(key, "workload/") && !strings.HasPrefix(key, "ingress/") {
 			continue
 		}

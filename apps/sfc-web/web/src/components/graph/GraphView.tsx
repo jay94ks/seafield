@@ -7,6 +7,7 @@ import { usePoll } from '../../lib/usePoll';
 import { useTenantChoices } from '../../pages/AppForm';
 import type { GraphChoices } from './GraphEditor';
 import { tr } from '../../i18n';
+import { dashboardLive } from '../../lib/liveTopics';
 
 const GraphEditor = lazy(() => import('./GraphEditor'));
 
@@ -17,12 +18,12 @@ const GraphEditor = lazy(() => import('./GraphEditor'));
 export function GraphView({ tenant, yaml, onChange, app, canSave }: { tenant: string; yaml: string; onChange: (y: string) => void; app?: { name: string; deployment: string }; canSave: boolean }) {
   const { session } = useAuth();
   const c = useTenantChoices(tenant);
-  const nodeQ = usePoll((s) => (session?.user.systemAdmin ? nodesOverview(s).then((o) => o.nodes.filter((n) => !n.retired).map((n) => n.id)) : dashboard(tenant || undefined, s).then((d) => d.nodes.map((n) => n.id))), [tenant, session?.user.systemAdmin]);
+  const nodeQ = usePoll((s) => (session?.user.systemAdmin ? nodesOverview(s).then((o) => o.nodes.filter((n) => !n.retired).map((n) => n.id)) : dashboard(tenant || undefined, s).then((d) => d.nodes.map((n) => n.id))), [tenant, session?.user.systemAdmin], 0, dashboardLive);
   const choices: GraphChoices = useMemo(
     () => ({ networks: c.networks.map((n) => n.name), volumes: c.volumes.map((v) => v.name), secrets: c.secrets.map((s) => s.path), nodes: nodeQ.data ?? [] }),
     [c.networks, c.volumes, c.secrets, nodeQ.data],
   );
-  const layout = usePoll((s) => (app ? appLayout(tenant, app.name, app.deployment, s) : Promise.resolve(undefined)), [tenant, app?.name, app?.deployment]);
+  const layout = usePoll((s) => (app ? appLayout(tenant, app.name, app.deployment, s) : Promise.resolve(undefined)), [tenant, app?.name, app?.deployment], 0);
   const [saved, setSaved] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
   const timer = useRef<number>();
   useEffect(() => () => window.clearTimeout(timer.current), []);

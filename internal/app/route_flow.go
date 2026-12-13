@@ -95,7 +95,7 @@ func (r *Runtime) observeRouteFlow(ctx context.Context, caller [32]byte, input [
 	if err != nil {
 		return nil, err
 	}
-	projection, err := r.controlPolicy.ProjectResources(view.State)
+	projection, err := r.controlPolicy.BorrowedProjection(view.State)
 	if err != nil || projection.NetworkAuthority == nil {
 		return nil, sfcp.ErrAdmission
 	}

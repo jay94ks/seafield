@@ -111,6 +111,7 @@ var topicSlots = map[string]topicSlot{
 	TopicFamilyObservation: {"node observation (R18)", "devel/design/sfcp-topic-space.md"},
 	TopicFamilyAlarm:       {"node alarms (SFCP)", "devel/design/sfcp-topic-space.md"},
 	TopicFamilyTransit:     {"transit load, 0.1.1 (SFCP)", "devel/design/sfcp-transit.md"},
+	TopicFamilyLogin:       {"login record notices (web account page)", "devel/design/sfcp-topic-space.md"},
 	TopicFamilyEngine:      {"engine events, reserved; use decided by implementation (R18)", "devel/design/sfcp-topic-space.md"},
 	TopicFamilyWorkload:    {"workload reports, reserved; use decided by implementation (R18)", "devel/design/sfcp-topic-space.md"},
 }
@@ -122,6 +123,7 @@ const (
 	TopicFamilyAlarm       = "alm"
 	TopicFamilyTransit     = "tr"
 	TopicFamilyEngine      = "eng"
+	TopicFamilyLogin       = "lgn"
 	TopicFamilyWorkload    = "wl"
 )
 
@@ -259,7 +261,7 @@ type Topics struct {
 	mu       sync.Mutex
 	acls     map[string]*TopicACL
 	streams  map[*topicStream]struct{}
-	seq      map[string]uint64
+	seq      uint64 // last sequence given: one counter for every topic
 	held     map[Identity]*heldPeer
 	interest []func(Interest)
 	acked    map[topicAckKey]time.Time // receiver side: must-deliver already acknowledged
@@ -279,7 +281,6 @@ func NewTopics(t *Transport) (*Topics, error) {
 		t:       t,
 		acls:    map[string]*TopicACL{},
 		streams: map[*topicStream]struct{}{},
-		seq:     map[string]uint64{},
 		held:    map[Identity]*heldPeer{},
 		acked:   map[topicAckKey]time.Time{},
 		now:     time.Now,
@@ -689,14 +690,15 @@ func (h *Topics) publish(only *topicStream, topic string, data []byte, o Publish
 		ttl = acl.TTL
 	}
 	now := h.now()
-	seq := h.seq[topic]
-	if seq == 0 {
-		// Start from the clock so a restarted publisher never reuses a
-		// sequence a receiver still remembers.
-		seq = uint64(now.UnixNano())
+	// One counter for the whole hub: a sequence is only ever part of the
+	// (publisher, topic, seq) key, so it must never repeat for a topic, not
+	// be dense. A per-topic map would only grow. It starts from the clock so
+	// a restarted publisher never reuses a sequence a receiver remembers.
+	if h.seq == 0 {
+		h.seq = uint64(now.UnixNano())
 	}
-	seq++
-	h.seq[topic] = seq
+	h.seq++
+	seq := h.seq
 	m := &outMsg{topic: topic, family: segs[0], seq: seq, expires: now.Add(ttl), data: append([]byte(nil), data...)}
 	if o.Binary {
 		m.flags |= topicBinary

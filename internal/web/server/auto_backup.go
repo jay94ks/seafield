@@ -61,6 +61,18 @@ type autoBackupState struct {
 	running atomic.Bool
 }
 
+// backupChanged tells the admins' watches that the auto-backup view (its
+// running flag or its last run) changed. It is a web-local event: no Raft
+// write.
+func (s *Server) backupChanged() { s.storeChanged(store.Change{Kind: "auto-backup"}) }
+
+// backupDone ends a run: the flag drops, then the page reads the finished
+// run once.
+func (s *Server) backupDone() {
+	s.backup.running.Store(false)
+	s.backupChanged()
+}
+
 func (s *Server) autoBackupRow() store.AutoBackup {
 	v, err := s.opt.Store.GetAutoBackup()
 	if err != nil {
@@ -188,6 +200,7 @@ func (s *Server) handlePutAutoBackup(w http.ResponseWriter, r *http.Request, ws 
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	s.backupChanged()
 	after := s.viewAutoBackup(cur)
 	s.audit(ws, "", "web-backup", "auto-backup", "", before, after)
 	s.addGranted(r, ws, &after)
@@ -238,8 +251,9 @@ func (s *Server) handleRunAutoBackup(w http.ResponseWriter, r *http.Request, ws 
 		writeError(w, http.StatusConflict, "running", "a backup is already running")
 		return
 	}
+	s.backupChanged()
 	go func() {
-		defer s.backup.running.Store(false)
+		defer s.backupDone()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		run := s.backupNow(ctx, ws, cfg)
@@ -369,8 +383,9 @@ func (s *Server) autoBackupTick() {
 		s.log.Error("auto-backup slot", "err", err)
 		return
 	}
+	s.backupChanged()
 	go func() {
-		defer s.backup.running.Store(false)
+		defer s.backupDone()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		var run store.AutoBackupRun

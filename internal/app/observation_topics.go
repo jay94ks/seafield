@@ -289,6 +289,9 @@ func (r *Runtime) refreshObservationPeers(ctx context.Context) {
 	if e := r.engTopics; e != nil {
 		e.cache.SetPeers(ids)
 	}
+	if l := r.lgnTopics; l != nil {
+		l.cache.SetPeers(ids)
+	}
 }
 
 // awaitObservations makes the stored reports current before a query reads

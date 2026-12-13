@@ -50,7 +50,7 @@ func (c *realConn) WatchChanges(ctx context.Context, from uint64, each func(Chan
 	}
 	defer mesh.Close()
 	client := userauth.Client{Cluster: c.c.Cluster, Self: self, Mesh: mesh, Peers: []sfcp.Peer{peer}}
-	last, err := client.WatchChanges(ctx, peer, s, from, []string{eventbus.TopicReport, eventbus.TopicEngine}, func(r userauth.ChangeWatchReply) error {
+	last, err := client.WatchChanges(ctx, peer, s, from, []string{eventbus.TopicReport, eventbus.TopicEngine, eventbus.TopicLogin}, func(r userauth.ChangeWatchReply) error {
 		return each(ChangeBatch{Index: r.Index, Resync: r.Resync, Refs: r.Refs, Events: r.Events, EventsLost: r.EventsLost})
 	})
 	if err != nil && ctx.Err() == nil {

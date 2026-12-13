@@ -29,6 +29,7 @@ import { useAuth } from '../auth/session';
 import { CompatAdminSection } from '../components/CompatPasswords';
 import { useToast } from '../components/Toast';
 import { tr } from '../i18n';
+import { serversLive, usersLive } from '../lib/liveTopics';
 
 export function newUserId(): string {
   return 'u-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -291,7 +292,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
 
 /** 클러스터의 모든 노드가 X10 기능 account-delete-v1을 가졌는지. 읽지 못하면 undefined(막지 않고 sfcd 판정에 맡긴다) */
 function useAccountDelete(): boolean | undefined {
-  const q = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0);
+  const q = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0, serversLive);
   return q.data ? q.data.cluster.includes('account-delete-v1') : undefined;
 }
 
@@ -317,7 +318,7 @@ function DeleteUserDialog({ u, onClose, onDeleted, onDisable }: { u: UserRecord;
   const [reason, setReason] = useState('');
   const [review, setReview] = useState(false);
   // 삭제 계획(web 데몬): 남는 것의 수 · 묘비 수 · 지금 못 지우는 까닭. 아직 없는 데몬이면 수 없이 문장만
-  const plan = usePoll((s) => deletePlan(u.username, s).catch(() => undefined), [u.username], 0).data;
+  const plan = usePoll((s) => deletePlan(u.username, s).catch(() => undefined), [u.username], 0, usersLive).data;
   const done = m.op?.state === 'applied';
   const code = m.op?.state === 'failed' ? m.op.errorCode : undefined;
   const blockedBy = plan?.code && plan.code !== 'USER_ENABLED' ? plan.code : undefined;
@@ -495,7 +496,7 @@ export function ScopeSummary({ sc }: { sc: AccountScope }) {
 
 /** 동작 범위 (REQ-9 set-account-scope). 시스템 관리자만 바꾼다 */
 function ScopeSection({ u }: { u: UserRecord }) {
-  const q = usePoll((sig) => accountScope(u.id, sig), [u.id], 0);
+  const q = usePoll((sig) => accountScope(u.id, sig), [u.id], 0, usersLive);
   const [edit, setEdit] = useState<AccountScope>();
   const wait = !!q.error && noEndpoint(q.error);
   return (
@@ -600,7 +601,7 @@ function credText(u: UserRecord): string {
 
 /** 휴대폰 사용자 (UI-M11 ④ 모양) */
 function MUsers() {
-  const list = usePoll((s) => users(s), []);
+  const list = usePoll((s) => users(s), [], 0, usersLive);
   useReadOnlyTop(tr('사용자'), tr('시스템 관리자'), tr('만들기·비활성화·로그인 수단·권한 바꾸기는 넓은 화면에서'));
   return (
     <Load q={list} what={tr('사용자를 불러오지 못했습니다')}>
@@ -629,7 +630,7 @@ function MUsers() {
 }
 
 function DesktopUsers() {
-  const list = usePoll((s) => users(s), []);
+  const list = usePoll((s) => users(s), [], 0, usersLive);
   const [creating, setCreating] = useState(false);
   const [sel, setSel] = useState<string>();
   const selected = list.data?.items.find((u) => u.username === sel);
@@ -643,7 +644,7 @@ function DesktopUsers() {
         ids="UI-23"
         actions={
           <>
-            <Refresh q={list} poll={false} />
+            <Refresh q={list} />
             <button type="button" className="btn primary" onClick={() => setCreating(true)}>
               
               {tr('사용자 만들기')}

@@ -113,7 +113,7 @@ function DesktopWebSettings() {
   const q = usePoll((s) => webSettings(s), [], 0, kindsLive('settings'));
   return (
     <>
-      <PageHeader title={tr('설정')} ids="UI-C1" actions={<Refresh q={q} poll={false} />} after={<Badge tone="pr">{tr('시스템 관리자')}</Badge>} />
+      <PageHeader title={tr('설정')} ids="UI-C1" actions={<Refresh q={q} />} after={<Badge tone="pr">{tr('시스템 관리자')}</Badge>} />
       {inSettings && <SettingsTabs />}
       <HelpBox terms={tr('웹 데이터 (bbolt 파일) · 봉인 파일 (SFC_WEB_SEAL_KEY로 잠근 토큰·키 파일) · 봉인 키')}>
         <b>{tr('이 화면은')}</b>  {tr('Seafield Cluster 웹 앱 자신의 설정입니다. 클러스터 설정이 아니라 웹 앱이 따로 가진 데이터(bbolt)와 봉인 파일, 로그인 방식, 기록 보관 기간을 다룹니다. 여기서 바꾼 것은 모두 설정 변경 기록에 남습니다.')}

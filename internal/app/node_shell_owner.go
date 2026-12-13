@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -157,6 +158,11 @@ func (r *Runtime) reconcileNodeShells(ctx context.Context) error {
 				live.mu.Unlock()
 				continue
 			}
+			if row.Session.State == "opened" && r.nodeShellActivityInMemory() {
+				// Activity stays out of Raft: the leader keeps it in memory.
+				failed = errors.Join(failed, r.sendNodeShellLive(ctx, p.SessionID, p.LastActivity, p.BytesIn, p.BytesOut))
+				continue
+			}
 			if row.Session.State != "opened" || p.BytesIn == row.Session.BytesIn && p.BytesOut == row.Session.BytesOut || row.Report != nil && time.Now().Unix()-row.Report.At < 10 {
 				continue
 			}
@@ -261,10 +267,14 @@ func (r *Runtime) advanceNodeShellReadiness(ctx context.Context, view nodeShellO
 	var sequence uint64 = 1
 	var last int64
 	recorded := false
+	// With node-shell-ready-on-change-v1 (every server has it) the readiness
+	// is written only when it changed; this owner still looks at its own
+	// node every 10s but a look that finds nothing new writes nothing (R14).
+	latched := r.Engine().ClusterFeatures().Has(buildinfo.MemberNodeShellReadyOnChangeV1)
 	for _, ready := range view.Book.Readiness {
 		if ready.Node == m.node {
 			sequence, last = ready.Sequence+1, ready.At
-			recorded = ready.Ready == m.prepared && ready.Sudo == allowSudo && ready.PolicyRevision == view.Book.Policy.Revision
+			recorded = ready.Ready == m.prepared && ready.Sudo == allowSudo && ready.PolicyRevision == view.Book.Policy.Revision && ready.Latched == latched
 		}
 	}
 	// A recorded report this process made for the current policy is
@@ -272,10 +282,14 @@ func (r *Runtime) advanceNodeShellReadiness(ctx context.Context, view nodeShellO
 	// every pass, and each report is a write to the node shell book that
 	// wakes the next pass (lab 2026-12-06: the book moved several times a
 	// second, so node key approvals sent at the read revision were refused).
-	if recorded && m.preparedRevision == view.Book.Policy.Revision && time.Now().Unix()-last < 10 {
+	if recorded && m.preparedRevision == view.Book.Policy.Revision && (latched && time.Since(m.checkedAt) < 10*time.Second || !latched && time.Now().Unix()-last < 10) {
 		return nil
 	}
 	ready := m.native.Prepare(ctx, allowSudo)
+	m.checkedAt = time.Now()
+	if latched && recorded && m.preparedRevision == view.Book.Policy.Revision && ready.Ready == m.prepared && (!ready.Ready || ready.Account == access.NodeShellAccount && ready.SudoAllowed == allowSudo) {
+		return nil
+	}
 	if ready.Ready && (ready.Account != access.NodeShellAccount || ready.SudoAllowed != allowSudo) {
 		m.prepared = false
 		return control.ErrCatalog
@@ -295,7 +309,7 @@ func (r *Runtime) advanceNodeShellReadiness(ctx context.Context, view nodeShellO
 	if ready.Ready {
 		notReady = ""
 	}
-	report := r.signNodeShellReport(fresh, control.NodeShellReport{Kind: "ready", At: time.Now().Unix(), Sequence: sequence, Ready: ready.Ready, NotReady: notReady, Sudo: allowSudo})
+	report := r.signNodeShellReport(fresh, control.NodeShellReport{Kind: "ready", At: time.Now().Unix(), Sequence: sequence, Ready: ready.Ready, NotReady: notReady, Sudo: allowSudo, Latched: latched})
 	raw, _ = json.Marshal(report)
 	if err := r.reports.Write(map[string][]byte{nodeShellReadyReceiptKey: raw}); err != nil {
 		return err

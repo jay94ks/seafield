@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network/services"
@@ -42,7 +43,21 @@ type NetworkDNSProgress struct {
 	Expected, Epoch, RootRevision uint64
 	At                            uint64                   `json:",omitempty"`
 	Close                         *services.ReferenceClose `json:",omitempty"`
-	Signature                     []byte
+	// Leaving: projected with the leaving members left out
+	// (buildinfo.NetworkLeaveDNSV1); the command carries the feature.
+	Leaving bool `json:",omitempty"`
+	// Applied: the owner applied the published view of Consumer at Source
+	// (buildinfo.NetworkLeaveDNSAppliedV1); coverage of members outside that
+	// view ends.
+	Applied   *NetworkDNSApplied `json:",omitempty"`
+	Signature []byte
+}
+
+// NetworkDNSApplied names the instance (reference consumer) and the config
+// source its owner applied.
+type NetworkDNSApplied struct {
+	Consumer [32]byte
+	Source   uint64
 }
 
 func (NetworkDNSProgress) reportType() string { return "network-dns" }
@@ -61,6 +76,12 @@ func (r NetworkDNSProgress) Command() (state.Command, error) {
 		return state.Command{}, err
 	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Reporter[:]), Epoch: r.Epoch, Key: AppsKey, Expected: r.RootRevision, Value: string(raw)}
+	if r.Leaving {
+		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.NetworkLeaveDNSV1)
+	}
+	if r.Applied != nil {
+		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.NetworkLeaveDNSAppliedV1)
+	}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
@@ -94,10 +115,22 @@ func (p Policy) managedDNSProjection(s state.State, projection ResourceProjectio
 	if err != nil {
 		return appDNSGroup{}, ManagedDNSSource{}, err
 	}
-	return p.managedDNSProjectionFromApps(s, apps, projection, key)
+	return p.managedDNSProjectionFromApps(s, apps, projection, key, false)
 }
 
-func (p Policy) managedDNSProjectionFromApps(s state.State, apps Apps, projection ResourceProjection, key string) (appDNSGroup, ManagedDNSSource, error) {
+// managedDNSLeaving tells whether a managed DNS view leaves its leaving
+// members out: when the caller asks (a report that carries the feature) or
+// once an applied entry used it, which every replay sees alike.
+func managedDNSLeaving(s state.State, explicit bool) bool {
+	if explicit {
+		return true
+	}
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.NetworkLeaveDNSV1)
+}
+
+func (p Policy) managedDNSProjectionFromApps(s state.State, apps Apps, projection ResourceProjection, key string, leaving bool) (appDNSGroup, ManagedDNSSource, error) {
+	leaving = managedDNSLeaving(s, leaving)
 	sources, err := p.ManagedDNS(s)
 	if err != nil {
 		return appDNSGroup{}, ManagedDNSSource{}, err
@@ -153,7 +186,11 @@ func (p Policy) managedDNSProjectionFromApps(s state.State, apps Apps, projectio
 	if err != nil {
 		return group, source, err
 	}
-	plans, err := definition.RetainedPlans(catalog, projection.Resources.Networks, authority, source.Principal, 1, 1, registrations)
+	plan := definition.RetainedPlans
+	if leaving {
+		plan = definition.RetainedPlansLeaving
+	}
+	plans, err := plan(catalog, projection.Resources.Networks, authority, source.Principal, 1, 1, registrations)
 	if err != nil {
 		return group, source, err
 	}
@@ -201,7 +238,7 @@ func (p Policy) managedGroupReporter(s state.State, projection ResourceProjectio
 
 // ManagedDNSUpdates is a controller hint over an immutable current snapshot.
 // The reducer independently derives the entire group at the actual commit.
-func (p Policy) ManagedDNSUpdates(s state.State, owner [32]byte) ([]NetworkDNSProgress, error) {
+func (p Policy) ManagedDNSUpdates(s state.State, owner [32]byte, leaving bool) ([]NetworkDNSProgress, error) {
 	sources, err := p.ManagedDNS(s)
 	if err != nil {
 		return nil, err
@@ -233,9 +270,11 @@ func (p Policy) ManagedDNSUpdates(s state.State, owner [32]byte) ([]NetworkDNSPr
 		if !local[key] {
 			continue
 		}
-		group, _, err := p.managedDNSProjectionFromApps(s, apps, projection, key)
+		group, _, err := p.managedDNSProjectionFromApps(s, apps, projection, key, leaving)
 		if err != nil {
-			return nil, err
+			// One network whose view is refused holds only itself; the other
+			// networks, and the rest of the owner pass, go on.
+			continue
 		}
 		if !managedDNSGroupEnabled(group) && !managedDNSLiveReferences(apps, key) {
 			continue
@@ -258,7 +297,7 @@ func (p Policy) ManagedDNSUpdates(s state.State, owner [32]byte) ([]NetworkDNSPr
 			continue
 		}
 		object := s.Object(key)
-		out = append(out, NetworkDNSProgress{Schema: 1, Kind: "network-dns", Cluster: p.Cluster, Reporter: owner, Digest: group.Digest, Source: deployment.ObjectRef{Key: key, Generation: object.Generation, Revision: object.Revision}, Expected: expected, Epoch: s.ModuleEpoch(), RootRevision: s.Object(AppsKey).Revision})
+		out = append(out, NetworkDNSProgress{Schema: 1, Kind: "network-dns", Cluster: p.Cluster, Reporter: owner, Digest: group.Digest, Source: deployment.ObjectRef{Key: key, Generation: object.Generation, Revision: object.Revision}, Expected: expected, Epoch: s.ModuleEpoch(), RootRevision: s.Object(AppsKey).Revision, Leaving: managedDNSLeaving(s, leaving)})
 	}
 	return out, nil
 }
@@ -290,7 +329,20 @@ func (p Policy) reduceNetworkDNSProgress(s state.State, cmd state.Command) (map[
 	if err != nil {
 		return nil, state.Invalid
 	}
-	group, source, err := p.managedDNSProjectionFromApps(s, apps, projection, r.Source.Key)
+	if r.Applied != nil {
+		if r.Leaving || !cmd.Uses(buildinfo.From(buildinfo.NetworkLeaveDNSAppliedV1)) {
+			return nil, state.Forbidden
+		}
+		updated, err := p.appliedManagedDNS(s, apps, r)
+		if err != nil {
+			return state.Refuse("the applied DNS view matches no open instance of this owner, or ends no coverage")
+		}
+		return p.appsCheckpoint(s, updated)
+	}
+	if r.Leaving != cmd.Uses(buildinfo.From(buildinfo.NetworkLeaveDNSV1)) {
+		return nil, state.Forbidden
+	}
+	group, source, err := p.managedDNSProjectionFromApps(s, apps, projection, r.Source.Key, r.Leaving)
 	if err != nil || group.Digest != r.Digest {
 		return nil, state.ConditionFailed
 	}
@@ -311,7 +363,66 @@ func (p Policy) reduceNetworkDNSProgress(s state.State, cmd state.Command) (map[
 	if err != nil {
 		return nil, state.Invalid
 	}
-	return p.publishDNSGroup(s, catalog, projection, source.Principal, apps, group)
+	return p.publishDNSGroup(s, catalog, projection, source.Principal, apps, group, r.Leaving)
+}
+
+// appliedManagedDNS ends an instance's coverage of members its applied view
+// leaves out. The row must be the group's current one at the reported source
+// and the reporter its owner.
+func (p Policy) appliedManagedDNS(s state.State, apps Apps, r NetworkDNSProgress) (Apps, error) {
+	if apps.network == nil || r.Applied == nil {
+		return apps, ErrCatalog
+	}
+	for _, group := range apps.network.Groups {
+		if !group.Managed || group.Digest != r.Digest {
+			continue
+		}
+		for _, row := range group.Owners {
+			if row.Managed == nil || row.Reference != r.Applied.Consumer || row.Source.Key != r.Source.Key || row.Config.Source != r.Applied.Source || !row.Config.Enabled {
+				continue
+			}
+			consumer, known := apps.network.Authority.ReferenceConsumer(row.Reference)
+			if !known || !p.ownsResource(s, r.Reporter, consumer.Local.Owner) {
+				return apps, ErrCatalog
+			}
+			n := *apps.network
+			var err error
+			n.Authority, err = n.Authority.ObserveViewApplied(row.Reference, append(slices.Clone(row.Config.Members), row.Config.Network))
+			if err != nil {
+				return apps, err
+			}
+			apps.network = &n
+			return apps, nil
+		}
+	}
+	return apps, ErrCatalog
+}
+
+// ManagedDNSApplied builds the report that the owner of the instance
+// (reference consumer id) applied its current view, when that view leaves out
+// a member the instance still covers. ErrCatalog when there is nothing to say.
+func (p Policy) ManagedDNSApplied(s state.State, owner [32]byte, id [32]byte) (NetworkDNSProgress, error) {
+	apps, err := p.Apps(s)
+	if err != nil || apps.network == nil {
+		return NetworkDNSProgress{}, ErrCatalog
+	}
+	for _, group := range apps.network.Groups {
+		if !group.Managed {
+			continue
+		}
+		for _, row := range group.Owners {
+			if row.Managed == nil || row.Reference != id || !row.Config.Enabled {
+				continue
+			}
+			consumer, known := apps.network.Authority.ReferenceConsumer(id)
+			if !known || consumer.Closed != nil || consumer.Local.Owner != owner || !consumer.MembersOutside(append(slices.Clone(row.Config.Members), row.Config.Network)) {
+				return NetworkDNSProgress{}, ErrCatalog
+			}
+			o := s.Object(row.Source.Key)
+			return NetworkDNSProgress{Schema: 1, Kind: "network-dns", Cluster: p.Cluster, Reporter: owner, Digest: group.Digest, Source: deployment.ObjectRef{Key: row.Source.Key, Generation: o.Generation, Revision: o.Revision}, Expected: apps.network.Revision, Epoch: s.ModuleEpoch(), RootRevision: s.Object(AppsKey).Revision, Applied: &NetworkDNSApplied{Consumer: id, Source: row.Config.Source}}, nil
+		}
+	}
+	return NetworkDNSProgress{}, ErrCatalog
 }
 
 func (p Policy) closeManagedDNS(s state.State, apps Apps, r NetworkDNSProgress) (Apps, error) {

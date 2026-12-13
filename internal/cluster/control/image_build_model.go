@@ -107,6 +107,27 @@ type imageBuildRoot struct {
 	CachePrunes                           uint32 `json:",omitempty"`
 }
 
+// The watch books of build cache cleanings: a prune job by operation, and
+// the automatic cleaning of a cache scope.
+const (
+	ImageBuildCachePrunePrefix     = ImageBuildKey + "/records/cache-prune/"
+	ImageBuildCacheAutomaticPrefix = ImageBuildKey + "/records/cache-automatic/"
+	ImageBuildJobPrefix            = ImageBuildKey + "/records/job/"
+	ImageBuildContextPrefix        = ImageBuildKey + "/records/context/"
+	ImageBuildPolicyPrefix         = ImageBuildKey + "/records/policy/"
+	ImageBuildUploadPrefix         = ImageBuildKey + "/records/upload/"
+)
+
+// buildWatchKinds names the change-watch kind of each build record prefix.
+var buildWatchKinds = map[string]string{
+	ImageBuildCachePrunePrefix:     "build-cache",
+	ImageBuildCacheAutomaticPrefix: "build-cache",
+	ImageBuildJobPrefix:            "build",
+	ImageBuildContextPrefix:        "build-context",
+	ImageBuildPolicyPrefix:         "build-policy",
+	ImageBuildUploadPrefix:         "build-upload",
+}
+
 func buildRecordKey(kind, tenant, id string) string {
 	return ImageBuildKey + "/records/" + kind + "/" + tenant + "/" + id
 }

@@ -63,9 +63,12 @@ type executionRecord struct {
 	Operation, Submitter     string
 	Epoch, Revision          uint64
 	Paused, Stopping, Closed bool
-	CompletedAt              uint64
-	CompletionWitness        []Observation
-	Stages                   []StageRecord
+	// Facts: the run began after the observation-facts activation
+	// (AppObservationFactsV1); its owner observations take the fact-only form.
+	Facts             bool `json:",omitempty"`
+	CompletedAt       uint64
+	CompletionWitness []Observation
+	Stages            []StageRecord
 	// Images: the deploy's tag resolutions (execution_images.go), nil until
 	// resolved.
 	Images []ImageResolution `json:",omitempty"`
@@ -88,7 +91,7 @@ func NewExecution(b Blueprint, c access.Catalog, ctx PlanningContext, operation,
 	if e := b.ValidateCurrent(c, ctx); e != nil {
 		return Execution{}, e
 	}
-	e := Execution{executionRecord{Schema: 1, Plan: b.d, Operation: operation, Submitter: submitter, Epoch: epoch, Revision: 1}}
+	e := Execution{executionRecord{Schema: 1, Plan: b.d, Operation: operation, Submitter: submitter, Epoch: epoch, Revision: 1, Facts: ctx.Features[FeatureObservationFacts]}}
 	for _, s := range b.Steps() {
 		e.d.Stages = append(e.d.Stages, StageRecord{Key: s.Key})
 	}
@@ -113,6 +116,20 @@ func (e Execution) clone() (Execution, error) {
 	return e.cloneAt(e.d.Revision + 1)
 }
 func (e Execution) Revision() uint64 { return e.d.Revision }
+
+// FeatureObservationFacts is the PlanningContext feature of a cluster whose
+// observation-facts activation has been committed (AppObservationFactsV1):
+// an execution begun with it takes fact-only observations (Observation.Facts).
+const FeatureObservationFacts = "observation-facts"
+
+// Facts reports whether e takes fact-only owner observations.
+func (e Execution) Facts() bool { return e.d.Facts }
+
+// OpenOldForm reports whether the active execution of a is still open and
+// began before the observation-facts activation.
+func (a Inventory) OpenOldForm() bool {
+	return a.d.Active != nil && !a.d.Active.Facts && !a.d.Active.Closed
+}
 func (e Execution) index(key string) int {
 	return slices.IndexFunc(e.d.Stages, func(s StageRecord) bool { return s.Key == key })
 }
@@ -203,7 +220,7 @@ func (e Execution) authorize(c access.Catalog, i int) error {
 	b := e.d.Plan
 	s := b.Steps[i]
 	action := s.Action()
-	if err := c.Authorize(b.Actor, b.Tenant, action, s.Node); err != nil {
+	if err := c.Authorize(b.Actor, b.Tenant, action, Blueprint{b}.StepNode(s)); err != nil {
 		return err
 	}
 	if s.Kind == "task" {
@@ -632,6 +649,11 @@ type Observation struct {
 	AppChecks *AppCheckResult `json:",omitempty"`
 	// Failure is a signed permanent Task preparation failure (task_failure.go).
 	Failure string `json:",omitempty"`
+	// Facts marks the fact-only form of an execution begun under
+	// AppObservationFactsV1: AppChecks.ValidUntil and TaskFact.LastCheck.At
+	// are zero, so a renewal never differs from the stored fact. It is part of
+	// the signed bytes.
+	Facts bool `json:",omitempty"`
 }
 
 func successfulCompletion(o Observation) bool {
@@ -687,7 +709,13 @@ func (e Execution) observationRefusal(i int, o Observation, planDigest [32]byte)
 		}
 		s.Command, s.Result = &s.Previous.Command, &s.Previous.Result
 	}
-	if o.TaskFact != nil && (step.Kind != "task" || !o.TaskFact.Valid(o.At) || o.TaskFact.State == "running" && (!o.Applied || o.Stopped || o.Gone || o.Exit != nil) || o.TaskFact.State != "running" && o.Healthy || o.Exit != nil && o.TaskFact.State != "exited") {
+	if o.Facts != e.d.Facts {
+		return "OBSERVATION_FORM"
+	}
+	if o.Facts && (o.AppChecks != nil && o.AppChecks.ValidUntil != 0 || o.TaskFact != nil && o.TaskFact.LastCheck != nil && o.TaskFact.LastCheck.At != 0) {
+		return "OBSERVATION_CLOCK"
+	}
+	if o.TaskFact != nil && (step.Kind != "task" || !o.TaskFact.ValidForm(o.At, o.Facts) || o.TaskFact.State == "running" && (!o.Applied || o.Stopped || o.Gone || o.Exit != nil) || o.TaskFact.State != "running" && o.Healthy || o.Exit != nil && o.TaskFact.State != "exited") {
 		return "TASK_FACT"
 	}
 	if !containerops.ValidLogDriver(o.LogDriver) || o.LogDriver != "" && step.Kind != "task" {

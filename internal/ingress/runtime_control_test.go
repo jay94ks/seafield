@@ -176,7 +176,7 @@ func TestIngressRuntimeControlsKeepSharedListenerAndOtherTenant(t *testing.T) {
 }
 func TestNodeGatewayAdapterRejectsUnownedAndWildcardAddresses(t *testing.T) {
 	for _, address := range []string{"0.0.0.0", "::", "192.0.2.231"} {
-		if ValidateLocalGateways(GatewayConfiguration{External: Gateway{Addresses: []netip.Addr{netip.MustParseAddr(address)}}}) == nil {
+		if ValidateLocalGateways(GatewayConfiguration{Local: Gateway{Addresses: []netip.Addr{netip.MustParseAddr(address)}}}) == nil {
 			t.Fatal("unowned or wildcard gateway address accepted", address)
 		}
 	}

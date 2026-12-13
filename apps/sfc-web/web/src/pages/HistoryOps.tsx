@@ -67,7 +67,7 @@ export function HistoryOps({ base, live, versionsTo }: { base: string; live: Liv
           {chip('', tr('전체'))}
           {chip('web', tr('웹'))}
           {chip('sfcd', tr('CLI · 자동 배포'))}
-          <Refresh q={q} poll={false} />
+          <Refresh q={q} />
         </span>
       }
     >

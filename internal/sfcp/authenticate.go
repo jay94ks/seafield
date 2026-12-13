@@ -3,8 +3,10 @@
 package sfcp
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"io"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
@@ -72,6 +74,11 @@ func (t *Transport) authenticateStream(stream io.ReadWriter, key Identity, peer 
 			return nil, [32]byte{}, err
 		}
 		ack, err := read(1)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// The caller gave up (a timeout or a signal) while the peer's
+			// last frame was in flight: that is not a refusal.
+			return nil, [32]byte{}, err
+		}
 		if err != nil || string(ack.Fields[2].Value) != string(challenge[:]) {
 			return nil, [32]byte{}, ErrAdmission
 		}

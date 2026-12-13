@@ -2,6 +2,7 @@
 
 // 휴대폰 틀 (캔버스 UI-M0 v2): PC와 같은 위쪽 막대(로고 · 범위 · 찾기 · 계정) + 화면 머리 + 아래 탭 5개(대시보드 · 승인 대기 · 알림 · 코디네이터 · 메뉴).
 // 왼쪽 메뉴만 메뉴 서랍으로 바뀌고, 데이터·권한·주소는 데스크톱과 같다.
+import { retryDelay } from '../lib/backoff';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { toV1, type Scope } from '../lib/scopePaths';
@@ -52,19 +53,32 @@ function useConnection() {
       return;
     }
     setSince((s) => s ?? new Date().toISOString());
-    // 다시 연결: 10초마다 세션을 물어 되면 바로 새로 읽는다
-    const t = window.setInterval(() => {
-      setTries((n) => n + 1);
-      api
-        .get('/auth/session')
-        .then(() => {
-          setOnline(true);
-          clearDisconnected();
-          refreshAll();
-        })
-        .catch(() => undefined);
-    }, 10_000);
-    return () => window.clearInterval(t);
+    // 다시 연결: 세션을 물어 되면 바로 새로 읽는다. 간격은 시도마다 늘린다(10→20→40→최대 60초)
+    let n = 0;
+    let t: number | undefined;
+    let stopped = false;
+    const arm = () => {
+      t = window.setTimeout(() => {
+        n += 1;
+        setTries(n);
+        api
+          .get('/auth/session')
+          .then(() => {
+            setOnline(true);
+            clearDisconnected();
+            refreshAll();
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (!stopped) arm();
+          });
+      }, retryDelay(n));
+    };
+    arm();
+    return () => {
+      stopped = true;
+      window.clearTimeout(t);
+    };
   }, [off, clearDisconnected]);
   return { off, since, tries };
 }

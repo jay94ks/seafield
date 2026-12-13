@@ -19,6 +19,7 @@ import { NODE_KIND } from '../lib/pickSources';
 import { PHASE as NODE_PHASE } from '../components/ui';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
+import { dashboardLive } from '../lib/liveTopics';
 
 type Plan = Omit<DVolumeMovePlan, 'services'> & { services: NonNullable<DVolumeMovePlan['services']> };
 
@@ -140,7 +141,7 @@ export function MoveCard({ tenant, v, canDeploy, onRefresh, onStart }: { tenant:
 
 /** 이관 시작: 옮길 노드 고르기 → 계획 → 보내기(→ 묶음 승인) */
 export function MoveDialog({ tenant, v, initialNode = '', onClose, onDone }: { tenant: string; v: VolumeView; initialNode?: string; onClose: () => void; onDone: () => void }) {
-  const dash = usePoll((s) => dashboard(tenant, s), [tenant]);
+  const dash = usePoll((s) => dashboard(tenant, s), [tenant], 0, dashboardLive);
   const nodes = (dash.data?.nodes ?? []).filter((n) => n.id !== v.node);
   const [node, setNode] = useState(initialNode);
   const target = node || nodes.find((n) => n.phase === 'ready')?.id || '';

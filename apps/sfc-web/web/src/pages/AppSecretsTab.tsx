@@ -19,6 +19,7 @@ import { Badge, Card, Field, HelpBox } from '../components/ui';
 import { tr } from '../i18n';
 import { secretBindings, secretRefs, type BindingWay, type SecretBinding, type SecretRef } from '../lib/secretRefs';
 import { usePoll } from '../lib/usePoll';
+import { BOOK, bookLive } from '../lib/liveTopics';
 import { NewValueCard, type OnceShow } from './Vault';
 import { ApprovalCard, GrantedCard } from './VaultApproval';
 import { ALIAS_RE, aliasKey, ENV_RE, KEY_RE, linkSecret, LinkError, serviceNames, SOCKET_RE, unlinkSecret, type LinkWay } from '../lib/secretLink';
@@ -30,7 +31,7 @@ export const ScopeChip = ({ s }: { s: ScopeName }) => <span className={SCOPE_TON
 export function AppSecretsTab({ a, current }: { a: AppView; current?: string }) {
   const role = useTenantRole();
   const canWrite = role.canDeploy;
-  const q = usePoll((s) => appSecrets(a.tenant, a.app, s), [a.tenant, a.app]);
+  const q = usePoll((s) => appSecrets(a.tenant, a.app, s), [a.tenant, a.app], 0, bookLive(BOOK.vault));
   const [once, setOnce] = useState<OnceShow>();
   return (
     <>
@@ -60,7 +61,7 @@ function Body({ a, v, current, canWrite, onChange, onOnce }: { a: AppView; v: Ap
   for (const it of v.items) if (!it.parentName) names.set(refKey({ name: it.name, group: it.kind === 'group' }), { name: it.name, group: it.kind === 'group' });
   const list = [...names.values()].sort((x, y) => x.name.localeCompare(y.name));
   const key = list.map(refKey).join(',');
-  const rq = usePoll((s) => Promise.all(list.map((r) => resolveAppSecret(a.tenant, a.app, r.name, r.group, s))), [a.tenant, a.app, key, v.collection ?? 0]);
+  const rq = usePoll((s) => Promise.all(list.map((r) => resolveAppSecret(a.tenant, a.app, r.name, r.group, s))), [a.tenant, a.app, key, v.collection ?? 0], 0, bookLive(BOOK.vault));
   const [tick, setTick] = useState(0);
   return (
     <>
@@ -371,7 +372,7 @@ const ORDER: ScopeName[] = ['app', 'tenant', 'cluster'];
 
 function ScopeCard({ a, v, canWrite, onChange, onOnce }: { a: AppView; v: AppSecrets; canWrite: boolean; onChange: () => void; onOnce: (x: OnceShow) => void }) {
   const scope = tenantVault(a.tenant);
-  const uq = usePoll((s) => (v.group ? vaultUsages(scope, v.group, s) : Promise.resolve([] as VaultUsage[])), [a.tenant, v.group, v.collection ?? 0]);
+  const uq = usePoll((s) => (v.group ? vaultUsages(scope, v.group, s) : Promise.resolve([] as VaultUsage[])), [a.tenant, v.group, v.collection ?? 0], 0, bookLive(BOOK.vault));
   const navigate = useNavigate();
   const [creating, setCreating] = useState<'secret' | 'group'>();
   const [writing, setWriting] = useState<string>();
@@ -470,7 +471,7 @@ function CreateDialog({ a, v, kind, groups, onClose, onDone }: { a: AppView; v: 
   const taken = v.items.some((x) => x.name === name && x.status !== 'retired');
   const nameErr = appSecretNameProblem(name, a.app, v.generation) ?? (taken ? tr('이 앱 범위에 같은 이름이 있습니다') : undefined);
   // 같은 이름이 테넌트·클러스터에 있으면 이 앱에서만 가린다(경고)
-  const rq = usePoll((s) => (name && !nameErr ? resolveAppSecret(a.tenant, a.app, name, kind === 'group', s) : Promise.resolve(undefined)), [a.tenant, a.app, name, kind, !!nameErr]);
+  const rq = usePoll((s) => (name && !nameErr ? resolveAppSecret(a.tenant, a.app, name, kind === 'group', s) : Promise.resolve(undefined)), [a.tenant, a.app, name, kind, !!nameErr], 0, bookLive(BOOK.vault));
   const above = (rq.data?.steps ?? []).filter((s) => s.scope !== 'app' && s.found && s.readable);
   const valid = !!name && !nameErr && !keysErr;
   const op = m.op;

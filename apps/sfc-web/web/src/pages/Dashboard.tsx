@@ -20,6 +20,7 @@ import { StartCard } from './StartCard';
 import { dashboardLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
+import { paths } from '../lib/paths';
 
 export const ATTN: Record<AttentionItem['kind'], [Tone, string]> = {
   approval: ['wa', tr('승인 대기')],
@@ -40,7 +41,7 @@ export function NodeCard({ n, admin }: { n: NodeView; admin: boolean }) {
       <div className="row between">
         <span className="row">
           {admin ? (
-            <Link to={`/servers/${n.id}`} style={{ fontSize: 16, fontWeight: 600 }}>
+            <Link to={paths.node(n.id)} style={{ fontSize: 16, fontWeight: 600 }}>
               <NodeName id={n.id} />
             </Link>
           ) : (
@@ -144,7 +145,7 @@ function DesktopDashboard() {
                       <option value="usage">{tr('정렬: 사용률 높은 순')}</option>
                     </select>
                     {admin && (
-                      <Link className="btn" to="/servers">
+                      <Link className="btn" to={paths.nodes()}>
                         
                         {tr('노드 관리')}
                       </Link>

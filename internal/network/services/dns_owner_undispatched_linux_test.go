@@ -82,3 +82,58 @@ func TestDNSOwnerUndispatchedRetirementKeepsOriginalJournalAndLifetime(t *testin
 		t.Fatal("missing original journal became an undispatched fresh owner")
 	}
 }
+
+// A DNS owner journal written with some limits reopens with the same limits
+// and is refused with other ones (ErrLease): the limits are part of the stored
+// journal, so a release cannot change them for nodes that already have one.
+func TestDNSOwnerJournalReopensOnlyWithItsOptions(t *testing.T) {
+	d := newDNSFixture(t)
+	d = grantDNS(t, d, d.cfg)
+	d.cfg.Source++
+	d.cfg.Serial++
+	d.cfg.Enabled = false
+	d = grantDNS(t, d, d.cfg)
+	local, _ := source(d.f.n, d.f.a.cluster, d.cfg.Tenant, d.cfg.Network, d.cfg.Pool)
+	root := t.TempDir()
+	n, err := network.OpenManager(filepath.Join(root, "network.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	w, err := workload.OpenManager(filepath.Join(root, "workload.db"), nil, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	policy := DNSOwnerPolicy{Catalog: d.f.c, Networks: d.f.n, Authority: d.f.a, Actor: "admin", Config: d.cfg, Bridge: "network/original-unstarted-bridge", BridgeGeneration: local.NetworkGeneration, MaxConnections: 4, RequestTimeout: time.Second}
+	options := DNSOwnerOptions{Cluster: d.f.a.cluster, Key: d.f.key, Network: n, Workload: w, Roots: []string{"sfc.test."}, MaxViews: 8, MaxQueries: 4096, MaxConnections: 4096, IdleTimeout: time.Second,
+		Current: func(context.Context, string, string) (DNSOwnerPolicy, error) { return policy, nil },
+		Permit:  func(context.Context, DNSOwnerPolicy) error { return ErrLease },
+	}
+	path := filepath.Join(root, "dns.db")
+	o, err := OpenDNSOwner(path, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o, err = OpenDNSOwner(path, options)
+	if err != nil {
+		t.Fatal("same options", err)
+	}
+	if err := o.Close(); err != nil {
+		t.Fatal(err)
+	}
+	smaller := options
+	smaller.MaxQueries = 512
+	if o, err := OpenDNSOwner(path, smaller); err == nil {
+		_ = o.Close()
+		t.Fatal("a journal written with MaxQueries 4096 opened with 512")
+	}
+	o, err = OpenDNSOwner(path, options)
+	if err != nil {
+		t.Fatal("the refused open damaged the journal", err)
+	}
+	_ = o.Close()
+}

@@ -22,7 +22,7 @@ func (p Policy) managedDNSMaterial(s state.State, apps Apps, owner [32]byte, row
 	if err != nil {
 		return services.DNSOwnerPolicy{}, err
 	}
-	current, source, err := p.managedDNSProjectionFromApps(s, apps, projection, row.Source.Key)
+	current, source, err := p.managedDNSProjectionFromApps(s, apps, projection, row.Source.Key, false)
 	if err != nil {
 		return services.DNSOwnerPolicy{}, err
 	}

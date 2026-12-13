@@ -133,6 +133,7 @@ func (p Policy) AppMovePlanArtifact(s state.State, session access.Session, at in
 	if err != nil {
 		return nil, err
 	}
+	carryDomainPermit(&ctx, entry)
 	ctx.Project, ctx.Deployment, ctx.DefaultNode, ctx.ExternalNetworks = r.Project, r.Deployment, r.Node, r.External
 	if entry.Delivery != nil {
 		if entry.PendingSync != nil || entry.Down != nil || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.ManageCD, "") != nil || c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, tenant, access.ManageCD, "") != nil {

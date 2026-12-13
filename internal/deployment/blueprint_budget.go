@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 
 	"github.com/jay94ks/seafield/internal/workload"
+	"github.com/jay94ks/seafield/internal/workload/membudget"
 )
 
 // unchangedReservation credits only a current, exact owned goal whose explicit
@@ -43,6 +44,7 @@ func validatePlanBudget(b Blueprint, ctx PlanningContext) error {
 	}
 	additional := map[string]workload.Resources{}
 	credited := map[string]workload.Resources{}
+	swapAdded := map[string]uint64{}
 	for _, s := range b.d.Steps {
 		if s.Kind != "task" && s.Kind != "registry" {
 			continue
@@ -66,6 +68,16 @@ func validatePlanBudget(b Blueprint, ctx PlanningContext) error {
 			continue
 		}
 		a := additional[s.Node]
+		// Under the workload memory budget each limited workload may swap a
+		// quarter of its limit; together they stay within the node's swap
+		// budget, so swap cannot be exhausted into an OOM kill.
+		if n.SwapBudget > 0 || n.SwapUsed > 0 {
+			w := membudget.Allowance(need.Memory, n.SwapBudget)
+			if n.SwapUsed > n.SwapBudget || w > n.SwapBudget-n.SwapUsed || swapAdded[s.Node] > n.SwapBudget-n.SwapUsed-w {
+				return inputError("NODE_CAPACITY", s.Key)
+			}
+			swapAdded[s.Node] += w
+		}
 		if a.CPU > n.Capacity.CPU-n.Used.CPU || a.Memory > n.Capacity.Memory-n.Used.Memory || need.CPU > n.Capacity.CPU-n.Used.CPU-a.CPU || need.Memory > n.Capacity.Memory-n.Used.Memory-a.Memory {
 			return inputError("NODE_CAPACITY", s.Key)
 		}

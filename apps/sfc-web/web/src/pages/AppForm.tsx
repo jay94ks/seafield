@@ -8,7 +8,7 @@ import { ImageInput } from '../components/ImageField';
 import { portText } from '../lib/ports';
 import { PortsField } from '../components/PortsField';
 import { usePoll } from '../lib/usePoll';
-import { networksLive, volumesLive } from '../lib/liveTopics';
+import { BOOK, bookLive, networksLive, volumesLive } from '../lib/liveTopics';
 import { Pick, type SelItem } from '../components/Selector';
 import { NETWORK_KIND, NODE_KIND, idItems, networkItems, useNodeItems } from '../lib/pickSources';
 import { tr } from '../i18n';
@@ -165,7 +165,7 @@ export function formToYaml(f: AppFormState): string {
 export function useTenantChoices(tenant: string) {
   const nets = usePoll((s) => networks(tenant, s), [tenant], 0, networksLive(tenant));
   const vols = usePoll((s) => volumes(tenant, s), [tenant], 0, volumesLive(tenant));
-  const secs = usePoll((s) => vault(tenant, s), [tenant]);
+  const secs = usePoll((s) => vault(tenant, s), [tenant], 0, bookLive(BOOK.vault));
   return { networks: nets.data?.items ?? [], netsLoaded: nets.data !== undefined, volumes: vols.data?.items ?? [], secrets: (secs.data?.items ?? []).filter((x) => x.kind === 'object') };
 }
 

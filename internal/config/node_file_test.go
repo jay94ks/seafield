@@ -118,3 +118,36 @@ func TestContainersRootAllowsOnlyListedTenants(t *testing.T) {
 		}
 	}
 }
+
+// A node.yaml in the pre-0.1.0 shape is refused with the keys it uses and
+// what replaced them.
+func TestOlderNodeKeysAreNamedInTheRefusal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	text := `version: 1
+node:
+  id: node-a
+  state_dir: /var/lib/sfc
+  listen: 192.0.2.10:7443
+cluster_apps:
+  web: {enabled: true, seal_key_file: /etc/sfc/web-seal.key}
+`
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadNode(path)
+	if err == nil {
+		t.Fatal("older shape accepted")
+	}
+	for _, want := range []string{"node →", "state_dir → data", "seal_key_file → seal", "node.managed.example.yaml"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal does not name %q: %v", want, err)
+		}
+	}
+	// A refusal without older keys stays as it was.
+	if err := os.WriteFile(path, []byte("version: 1\nname: node-a\nunknown_key: 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadNode(path); err == nil || strings.Contains(err.Error(), "before 0.1.0") {
+		t.Fatal("plain refusal", err)
+	}
+}

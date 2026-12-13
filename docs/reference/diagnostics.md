@@ -115,3 +115,7 @@ SFCP 연결에서 frame이 거절되면, 거절한 서버의 `sfcp` 경고 줄 �
 이미지 빌드가 `queued`에서 멈춰 있으면 `sfcli build show`가 기다리는 이유를 보인다. 할당량, 빌드 슬롯, 같은 캐시 정리, 빌드 서버 시계 같은 것이다.
 
 서버마다 최근 거절 256건을 메모리에만 남긴다(시각, method, 계정, 코드, 이유). `diagnostics.debug`에 `diag`가 있으면 거절마다 debug 줄도 남는다.
+
+## 메모리 증거(노드 로컬)
+
+sfcd의 Go 힙(사용 중)이 1GiB를 넘으면, 그다음 +512MiB 단계마다 `<state>/profiles/`에 `heap-<시각>.pb.gz`와 `goroutine-<시각>.pb.gz`(Go pprof, `go tool pprof`로 연다)를 쓴다. 5분에 한 번까지만 쓰고 가장 최근 6개 파일만 남기며, 쓸 때마다 `diag` 로그에 경로가 한 줄 남는다. 힙이 1GiB 밑으로 내려가면 단계는 처음부터 다시 센다. 네트워크로 보내지 않고 진단 묶음(`node diagnostics`)도 바뀌지 않는다. 파일은 운영자가 SSH로 가져간다.

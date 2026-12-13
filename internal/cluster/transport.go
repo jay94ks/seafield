@@ -565,6 +565,10 @@ func (t *raftTransport) InstallSnapshot(id raft.ServerID, addr raft.ServerAddres
 	*response = raft.InstallSnapshotResponse{RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte(peer.ID), Addr: []byte(addr)}, Term: binary.LittleEndian.Uint64(ack.Fields[1].Value), Success: true}
 	return nil
 }
+
+// snapshotChunkIdle bounds the wait for one snapshot chunk on the receiver.
+var snapshotChunkIdle = 30 * time.Second
+
 func (t *raftTransport) snapshot(ctx context.Context, s *sfcp.Session, stream *quic.Stream, f sfcp.Frame) error {
 	if err := t.begin(); err != nil {
 		return err
@@ -595,7 +599,13 @@ func (t *raftTransport) snapshot(ctx context.Context, s *sfcp.Session, stream *q
 	}
 	defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
 	hash := sha256.New()
+	// The whole transfer has no deadline (a full snapshot to a node behind a
+	// slow link takes minutes); each chunk must arrive within the idle bound.
+	_ = stream.SetDeadline(time.Time{})
 	for offset := int64(0); offset < request.Size; {
+		if err := stream.SetReadDeadline(time.Now().Add(snapshotChunkIdle)); err != nil {
+			return err
+		}
 		chunk, err := sfcp.ReadFrame(stream, 128<<10+64)
 		if err != nil {
 			return err

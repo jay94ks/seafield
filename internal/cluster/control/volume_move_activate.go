@@ -4,6 +4,7 @@ package control
 
 import (
 	"bytes"
+	"github.com/jay94ks/seafield/internal/deployment"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -73,6 +74,8 @@ func (p Policy) activateMoveAppReason(s state.State, v Volumes, j VolumeMove) (m
 	if err != nil {
 		return nil, state.ConditionFailed, "APP_PLANNING"
 	}
+	ctx.Features[deployment.FeatureIngressDomainPermit] = frozen.DomainPermit()
+	ctx.Features[deployment.FeatureMemoryBudget] = frozen.MemoryBudget()
 	ctx.Project, ctx.Deployment = frozen.Scope().App, frozen.Scope().Deployment
 	if j.Origin.Change.Action == "drain-node" {
 		if node, ok := ctx.Nodes[j.Binding.Source.Node]; ok {

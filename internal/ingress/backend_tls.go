@@ -40,6 +40,10 @@ var errBackendCertificate = errors.New("ingress: backend certificate is not a st
 // store is asked again; handshakes are rare because connections are pooled.
 const backendTrustRefresh = 10 * time.Second
 
+// backendTrustWait is how long a handshake waits for the current view before it
+// answers from the remembered set.
+var backendTrustWait = 2 * time.Second
+
 // backendPreviousGrace is how long the IDs linked before the last change
 // stay trusted: long enough for an owner to reload a rotated certificate,
 // short enough that an unlinked certificate soon stops working.
@@ -51,7 +55,10 @@ const backendPreviousGrace = 10 * time.Minute
 type backendTrust struct {
 	mu     sync.Mutex
 	source BackendCertificateSource
-	hosts  map[string]backendTrustState
+	// local reads this node's own committed state (SetLocalBackendCertificateSource).
+	local      BackendCertificateSource
+	hosts      map[string]backendTrustState
+	refreshing map[string]bool
 }
 
 type backendTrustState struct {
@@ -59,34 +66,68 @@ type backendTrustState struct {
 	checkedAt, changedAt time.Time
 }
 
+// SetLocalBackendCertificateSource sets where a TLS backend's linked IDs are
+// read from this node's own committed state, without waiting for the leader's
+// current view. A host never checked on this node answers from it while the
+// current view is read in the background.
+func (m *Manager) SetLocalBackendCertificateSource(source BackendCertificateSource) {
+	m.backendTrust.mu.Lock()
+	defer m.backendTrust.mu.Unlock()
+	m.backendTrust.local = source
+}
+
+// verify checks leaf against the host's linked IDs. A host checked before
+// answers from what is remembered while a stale set is refreshed in the
+// background (one refresh per host): after a restart, or on a node that lags
+// the leader, the current-view read can take minutes and must not hold every
+// backend handshake and health check (vps-1 2026-12-12). A host never checked
+// answers from the node's local committed state when that has it, and
+// otherwise waits for the current view as before.
 func (t *backendTrust) verify(ctx context.Context, host string, leaf []byte) error {
 	id := sha256.Sum256(leaf)
 	t.mu.Lock()
 	state, known := t.hosts[host]
-	source := t.source
+	source, local := t.source, t.local
 	fresh := known && time.Since(state.checkedAt) < backendTrustRefresh
 	t.mu.Unlock()
 	if !fresh {
 		if source == nil {
 			return errBackendCertificate
 		}
-		ids, err := source(ctx, host)
-		if err != nil {
-			// A failed read fails only this handshake; the next one asks
-			// again and the remembered sets stay as they were.
-			return errors.Join(errBackendCertificate, err)
+		switch {
+		case known:
+			// Ask the current view, but for no longer than backendTrustWait: a
+			// node that lags the leader answers from what it remembers while
+			// the read goes on in the background. Any other failure refuses
+			// this handshake, as before.
+			waitCtx, cancel := context.WithTimeout(ctx, backendTrustWait)
+			ids, err := source(waitCtx, host)
+			timedOut := waitCtx.Err() != nil && ctx.Err() == nil
+			cancel()
+			switch {
+			case err == nil:
+				state = t.record(host, ids, false)
+			case timedOut:
+				t.refresh(host, source)
+			default:
+				return errors.Join(errBackendCertificate, err)
+			}
+		case local != nil:
+			if ids, err := local(ctx, host); err == nil && len(ids) > 0 {
+				state = t.record(host, ids, true)
+				t.refresh(host, source)
+				break
+			}
+			fallthrough
+		default:
+			ids, err := source(ctx, host)
+			if err != nil {
+				// A failed read fails only this handshake; the next one asks
+				// again and the remembered sets stay as they were.
+				return errors.Join(errBackendCertificate, err)
+			}
+			state = t.record(host, ids, false)
 		}
-		t.mu.Lock()
-		if t.hosts == nil {
-			t.hosts = map[string]backendTrustState{}
-		}
-		state = t.hosts[host]
-		if !slices.Equal(state.current, ids) {
-			state.previous, state.changedAt = state.current, time.Now()
-		}
-		state.current, state.checkedAt = ids, time.Now()
-		t.hosts[host] = state
-		t.mu.Unlock()
 	}
 	if slices.Contains(state.current, id) || slices.Contains(state.previous, id) && time.Since(state.changedAt) < backendPreviousGrace {
 		return nil
@@ -94,11 +135,59 @@ func (t *backendTrust) verify(ctx context.Context, host string, leaf []byte) err
 	return errBackendCertificate
 }
 
+// record stores ids as the host's current set. fromLocal marks a set read from
+// the node's own state: it is not "checked", so the next handshake refreshes it.
+func (t *backendTrust) record(host string, ids [][32]byte, fromLocal bool) backendTrustState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.hosts == nil {
+		t.hosts = map[string]backendTrustState{}
+	}
+	state := t.hosts[host]
+	if !slices.Equal(state.current, ids) {
+		state.previous, state.changedAt = state.current, time.Now()
+	}
+	state.current, state.checkedAt = ids, time.Now()
+	if fromLocal {
+		state.checkedAt = time.Now().Add(-backendTrustRefresh)
+	}
+	t.hosts[host] = state
+	return state
+}
+
+// refresh reads host's linked IDs from the current view in the background,
+// unless one such read runs. A failed read keeps what is remembered.
+func (t *backendTrust) refresh(host string, source BackendCertificateSource) {
+	t.mu.Lock()
+	if t.refreshing == nil {
+		t.refreshing = map[string]bool{}
+	}
+	if t.refreshing[host] {
+		t.mu.Unlock()
+		return
+	}
+	t.refreshing[host] = true
+	t.mu.Unlock()
+	go func() {
+		defer func() {
+			t.mu.Lock()
+			delete(t.refreshing, host)
+			t.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), certificateLoadWait)
+		defer cancel()
+		if ids, err := source(ctx, host); err == nil {
+			t.record(host, ids, false)
+		}
+	}()
+}
+
 // backendServerKey carries a request's TLS backend server name to the
 // backend transport.
 type backendServerKey struct{}
 
 func withBackendServer(ctx context.Context, b BackendSpec) context.Context {
+	ctx = withBackendGrant(ctx, b)
 	if b.TLS == nil {
 		return ctx
 	}

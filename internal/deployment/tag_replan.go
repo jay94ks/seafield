@@ -22,6 +22,19 @@ import (
 // replans on moved tags (0.1.0 baseline: every begin-app entry).
 const FeatureTagReplan = "tag-replan"
 
+// FeatureIngressSharedRuntime is the PlanningContext feature of an entry that
+// uses buildinfo.AppIngressSharedRuntimeV1.
+const FeatureIngressSharedRuntime = "ingress-shared-runtime"
+
+// FeatureIngressDomainPermit is the PlanningContext feature of an entry that
+// uses buildinfo.AppIngressDomainPermitV1.
+const FeatureIngressDomainPermit = "ingress-domain-permit"
+
+// FeatureMemoryBudget is the PlanningContext feature of an entry that uses
+// buildinfo.AppWorkloadMemoryBudgetV1: nodes that committed their hardware are
+// planned against its RAM and swap budget.
+const FeatureMemoryBudget = "workload-memory-budget"
+
 // TagMoveReason is a moved Task's Change reason code.
 const TagMoveReason = "IMAGE_TAG_MOVED"
 
@@ -131,6 +144,9 @@ func (a Inventory) ResolveDeployImages(c access.Catalog, ctx PlanningContext, im
 	}
 	base.d.History = base.d.History[:last]
 	base.d.Active = e.d.TagHold.Previous
+	// The re-plan gives the verdict of the report that asks for it, which
+	// carries the begin entry's feature (AppIngressSharedRuntimeV1).
+	base.sharedIngress = ctx.Features[FeatureIngressSharedRuntime]
 	base.d.Revision = a.d.Revision
 	n, err := base.beginWith(base.d.Revision, c, ctx, b, e.d.Operation, e.d.Submitter, e.d.Epoch, e.d.TagHold.Prune, nil, true, tags)
 	if err != nil {

@@ -16,8 +16,9 @@ import { usePoll } from '../lib/usePoll';
 import { LEVEL_TONE, decisionText, shortWhen } from './Incidents';
 import { usePhone } from '../lib/viewport';
 import { Drawer } from '../components/Drawer';
-import { incidentsLive } from '../lib/liveTopics';
+import { appIncidentLive, incidentsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { paths } from '../lib/paths';
 
 const NEED = tr('이 테넌트의 관리자 권한이 필요합니다');
 const QUIET_RE = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
@@ -26,8 +27,8 @@ const quietText = (q: string) => tr('매일 {p0}', { p0: q.replace('-', '–') }
 export function AppIncidentTab({ a }: { a: AppView }) {
   const session = useSession();
   const canWrite = session.user.systemAdmin || session.tenants.some((t) => t.id === a.tenant && t.role === 'manager');
-  const q = usePoll((s) => appIncident(a.tenant, a.app, s), [a.tenant, a.app]);
-  const base = `/deploy/apps/${encodeURIComponent(a.tenant)}/${encodeURIComponent(a.app)}`;
+  const q = usePoll((s) => appIncident(a.tenant, a.app, s), [a.tenant, a.app], 0, appIncidentLive(a.tenant, a.app));
+  const base = paths.app(a.tenant, a.app);
   const phone = usePhone();
   if (phone) return <Load q={q} what={tr('장애 대응 설정을 불러오지 못했습니다')}>{(c) => <MAppIncident a={a} c={c} />}</Load>;
   return (
@@ -285,7 +286,7 @@ function Body({ a, c, canWrite, onSaved, base }: { a: AppView; c: AppIncidentCon
 }
 
 function Versions({ a, canWrite, base }: { a: AppView; canWrite: boolean; base: string }) {
-  const q = usePoll((s) => appVersionMarks(a.tenant, a.app, s), [a.tenant, a.app]);
+  const q = usePoll((s) => appVersionMarks(a.tenant, a.app, s), [a.tenant, a.app], 0, appIncidentLive(a.tenant, a.app));
   const toast = useToast();
   const [ask, setAsk] = useState<AppVersionMark>();
   const [busy, setBusy] = useState(false);
@@ -404,7 +405,7 @@ function Recent({ a }: { a: AppView }) {
 /** 휴대폰 앱 장애 대응 탭 (UI-M9 ④): 보기만. 바꾸기는 넓은 화면에서 (테넌트 관리자) */
 function MAppIncident({ a, c }: { a: AppView; c: AppIncidentConf }) {
   const [view, setView] = useState<'actions' | 'versions'>();
-  const marks = usePoll((s) => (view === 'versions' ? appVersionMarks(a.tenant, a.app, s) : Promise.resolve(undefined)), [a.tenant, a.app, view]);
+  const marks = usePoll((s) => (view === 'versions' ? appVersionMarks(a.tenant, a.app, s) : Promise.resolve(undefined)), [a.tenant, a.app, view], 0, appIncidentLive(a.tenant, a.app));
   const rank: Record<Level, number> = { off: 0, suggest: 1, 'auto-low': 2 };
   const capped = rank[c.clusterLevel] < rank[c.level];
   const cd = c.cdRollback;

@@ -183,7 +183,7 @@ function DesktopDomains() {
   const admin = !!session?.user.systemAdmin;
   const toast = useToast();
   const nav = useNavigate();
-  const vq = usePoll((s) => dnsVendors(s), []);
+  const vq = usePoll((s) => dnsVendors(s), [], 0);
   const pq = usePoll((s) => (admin ? dnsProviders(s) : Promise.resolve([] as DnsProvider[])), [admin], 0, dnsProvidersLive);
   const lq = usePoll((s) => dnsDomainList(s), [], 0, domainListLive);
   const dq = { ...lq, data: lq.data?.items };
@@ -907,7 +907,7 @@ function DetachProviderDialog({ domain, onClose, onDone }: { domain: DnsDomain; 
 }
 
 export const useVendorName = () => {
-  const vq = usePoll((s) => dnsVendors(s), []);
+  const vq = usePoll((s) => dnsVendors(s), [], 0);
   return useMemo(() => (id: string) => vq.data?.items.find((v) => v.id === id)?.name ?? id, [vq.data]);
 };
 

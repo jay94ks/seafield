@@ -69,6 +69,9 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if (command.Kind == state.Module || command.Kind == state.ModuleReport) && command.Key == VolumesKey {
 		return p.reduceVolumes(s, command)
 	}
+	if command.Kind == state.ModuleReport && command.Key == NodeHardwareKey {
+		return p.reduceNodeHardware(s, command)
+	}
 	if command.Kind == state.ModuleWindow {
 		return p.reduceStorage(s, command)
 	}
@@ -120,6 +123,12 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	}
 	if command.Key == DNSRecordsKey {
 		return p.reduceDNSRecords(s, command)
+	}
+	if command.Key == AppFactsKey {
+		return p.reduceAppFacts(s, command)
+	}
+	if command.Key == TombstonePurgeKey {
+		return p.reduceTombstonePurge(s, command)
 	}
 	if command.Kind != state.Module || command.Key != CatalogKey {
 		return nil, state.Invalid

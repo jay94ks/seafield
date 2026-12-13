@@ -28,7 +28,7 @@ func (r *Runtime) routeCleanupWork(ctx context.Context, reference [32]byte) (clu
 	if err != nil {
 		return view, projection, work, err
 	}
-	projection, err = r.controlPolicy.ProjectResources(view.State)
+	projection, err = r.controlPolicy.BorrowedProjection(view.State)
 	if err != nil || projection.NetworkAuthority == nil {
 		return view, projection, work, errors.Join(err, sfcp.ErrAdmission)
 	}

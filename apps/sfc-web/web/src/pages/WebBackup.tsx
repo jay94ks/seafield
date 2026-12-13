@@ -19,7 +19,7 @@ import { fmtBytes } from '../lib/format';
 import { iGa } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { AutomationRow, AutomationWizard, useAutomation } from './Automation';
-import { volumesLive } from '../lib/liveTopics';
+import { kindsLive, volumesLive } from '../lib/liveTopics';
 import { Pick, type SelItem } from '../components/Selector';
 import { TENANT_KIND } from '../lib/pickSources';
 import { tr } from '../i18n';
@@ -45,7 +45,7 @@ type Info = { version: string; schema: number; dbBytes: number; restorePending: 
 
 export function WebDataCard({ info, onChanged }: { info: Info; onChanged: () => void }) {
   const toast = useToast();
-  const ab = usePoll((s) => autoBackup(s), [], 0);
+  const ab = usePoll((s) => autoBackup(s), [], 0, kindsLive('auto-backup'));
   const missing = !!ab.error && noEndpoint(ab.error);
   const a = ab.data;
   const [dlg, setDlg] = useState<'' | 'edit' | 'list' | 'restore' | 'automation'>('');
@@ -66,8 +66,7 @@ export function WebDataCard({ info, onChanged }: { info: Info; onChanged: () => 
       setRunning(false);
     }
   };
-  // 도는 동안만 2초마다 다시 읽는다
-  useEffect(() => ab.setInterval(a?.running ? 2000 : 0), [a?.running]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 도는 동안의 진행은 웹 데몬의 auto-backup 알림(시작·끝)으로 다시 읽는다. 타이머는 없다.
   const cancel = async () => {
     setError(undefined);
     try {
@@ -254,7 +253,7 @@ function AutoBackupDialog({ cur, onClose, onSaved }: { cur: DAutoBackup; onClose
   /** 저장했지만 위임할 수 없었다(관리자가 아님) */
   const [notManager, setNotManager] = useState(false);
   const m = useMutation();
-  const tenants = usePoll((s) => tenantList(s), [], 0);
+  const tenants = usePoll((s) => tenantList(s), [], 0, kindsLive('tenant'));
   const vols = usePoll((s) => (tenant ? volumes(tenant, s) : Promise.resolve(undefined)), [tenant], 0, volumesLive(tenant));
   const fixed = (vols.data?.items ?? []).filter((v) => v.kind === 'fixed' && !v.app);
   useEffect(() => {

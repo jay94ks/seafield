@@ -31,8 +31,14 @@ sfcd가 적용한 클러스터 변경 가운데 **그 세션이 읽을 수 있�
 |---|---|---|---|---|
 | `app` | 테넌트 | 앱 이름 | `apps` | 그 테넌트 Read |
 | `volume` | 테넌트 | 볼륨 키 | `volumes` | 그 테넌트 Read |
-| `network` | 테넌트, 시스템 네트워크 구성원은 `""` | 네트워크 ID | `resources` | 테넌트 Read, `""`는 ManageCluster |
+| `network` | 테넌트, 시스템 네트워크 구성원은 `""` | 네트워크 ID (그 네트워크가 끝인 브리지 변화도 이 행을 움직인다) | `resources` | 테넌트 Read, `""`는 ManageCluster |
+| `book` | `""` | 정책 책 키(`control/egress`, 보관함 `control/vault` 등; 보관함은 개정 번호만, 이름·값 없음) | 책마다 다름 | ManageCluster 또는 어느 테넌트든 Read (책이 움직였다는 사실만, 내용 없음) |
+| `route` | 연결의 출발·도착 테넌트 각각 | `<출발 테넌트>/<연결 ID>` | `resources` | 그 테넌트 Read |
+| `tenant-limit` | 테넌트, 전체 한도는 `""` | `<테넌트>/<노드>` | `resources` | 그 테넌트 Read, `""`는 ManageCluster |
 | `tenant` | 테넌트 | 테넌트 ID | `tenants` | 그 테넌트 Read 또는 ManageCluster |
+| `tenant-members` | 테넌트 | 테넌트 ID (멤버십과 계정 상태를 접은 값) | `tenant-members` | 그 테넌트 ManageMembers |
+| `user` | `""` | 계정 ID | `users` | ManageCluster |
+| `own-account` | `""` | 계정 ID | `users` | 그 계정으로 로그인한 세션만 (공개 기록과 세션 철회의 digest) |
 | `node` | `""` | 노드 ID | `members` | ManageCluster |
 | `registry` | 테넌트 | Registry ID | `registries` | 그 테넌트 Read 또는 ManageRegistry |
 | `registry-maintenance` | 테넌트 | Registry ID (그 Registry의 정리·가지치기 작업이 바뀜) | `registries`, `registry-maintenance-status` | 그 테넌트 Read 또는 ManageRegistry |
@@ -42,6 +48,9 @@ sfcd가 적용한 클러스터 변경 가운데 **그 세션이 읽을 수 있�
 | `domain` | `""` | 도메인 이름 | `certificates` | ManageCluster |
 | `host-grant` | 테넌트 | `<테넌트>/<host>` (route host 승인·거절 결정) | `ingress-host-requests` | ManageCluster, 또는 그 테넌트 Read |
 | `acme-responder` | `""` | `acme-responder` | `certificates` | ManageCluster |
+| `raft-compact` | `""` | 압축 작업의 operation | `raft-maintenance` | ManageCluster |
+| `build-cache` | 테넌트 | 정리 작업 operation, 자동 정리는 캐시 ID | `build-cache` | 그 테넌트 Read, 또는 ManageRegistry |
+| `build`, `build-context`, `build-policy`, `build-upload` | 테넌트 | 빌드 작업·컨텍스트·정책·올림 ID | `image-builds` | 그 테넌트 Read, 또는 ManageRegistry |
 | `vps` | `""` | `account/<이름>` 또는 `server/<이름>` | `vps` | ManageCluster |
 | `node-shell` | `""` | `policy` 또는 `node/<노드>` (셸 정책, 노드별 준비 상태) | `node-shell-policy` | ManageCluster. 셸 범위가 있는 세션은 `policy`만 |
 | `node-shell-session` | `""` | 세션 ID, `User` = 연 사용자 | `node-shell-sessions` | ManageCluster, 또는 셸 범위가 있는 그 사용자 |
@@ -66,3 +75,9 @@ ingress 매핑(앱별 공개 경로)은 앱 목표에서 나오므로 `app` 기�
 |---|---|---|
 | `engine.container` | `Node`의 `Container`, 작업이면 `Tenant`/`App`. `Reasons` ⊆ start, stop, die, oom, pressure, health | `Tenant`가 있으면 그 테넌트 Read, 없으면 ManageCluster |
 | `engine.node` | `Node`의 엔진. `Reasons` ⊆ boot, lag(사건을 놓침: 엔진 화면을 모두 다시 읽음), build | ManageCluster |
+
+`login`: 계정에 로그인 기록이 하나 늘었다(어느 서버가 판정했든). 이 주제를 요청한 세션 계정의 것만 오고, 권한과 상관없이 다른 계정에는 가지 않는다. 서버는 이 주제를 요청한 watch가 열려 있는 동안만 다른 서버들의 `lgn/<계정>/#` 알림을 구독하고 닫히면 거둔다(상시 구독 없음). 알림은 값 없이 "늘었다"는 사실만이며, 놓치면 다음 읽기가 메운다.
+
+| Kind | 대상 | 받는 세션 |
+|---|---|---|
+| `login-record` | 기록을 남긴 `Node` | 그 계정으로 로그인한 세션만 |

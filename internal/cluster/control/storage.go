@@ -147,7 +147,7 @@ func (p Policy) storageQuiescentFor(s state.State, rotation bool) bool {
 	if err != nil || !d.Quiescent() {
 		return false
 	}
-	for key, object := range s.Objects("") {
+	for key, object := range s.SharedObjects() {
 		if !object.Present || key == state.FeaturesUsedKey && rotation {
 			continue
 		}

@@ -4,8 +4,14 @@ package config
 
 import (
 	"errors"
-	"github.com/jay94ks/seafield/internal/cluster/nodeid"
+	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 
 	"gopkg.in/yaml.v3"
 )
@@ -33,6 +39,7 @@ type nodeFile struct {
 	Ingress     *IngressLocal      `yaml:"ingress,omitempty"`
 	Engine      Engine             `yaml:"engine,omitempty"`
 	Logs        Logs               `yaml:"logs,omitempty"`
+	Memory      Memory             `yaml:"memory,omitempty"`
 	Diagnostics Diagnostics        `yaml:"diagnostics,omitempty"`
 	Firewall    NodeFirewall       `yaml:"firewall,omitempty"`
 	Shell       NodeShell          `yaml:"shell,omitempty"`
@@ -75,7 +82,7 @@ func (f nodeFile) node() (Node, error) {
 		"workload": {Enabled: c.Containers.Enabled},
 		"ingress":  {Enabled: ingress.Enabled, Body: body},
 	}
-	c.Engine, c.Logs, c.Diagnostics, c.Firewall, c.NodeShell, c.ClusterApps = f.Engine, f.Logs, f.Diagnostics, f.Firewall, f.Shell, f.ClusterApps
+	c.Engine, c.Logs, c.Memory, c.Diagnostics, c.Firewall, c.NodeShell, c.ClusterApps = f.Engine, f.Logs, f.Memory, f.Diagnostics, f.Firewall, f.Shell, f.ClusterApps
 	c.Credentials, c.Vaults, c.GitCredentials, c.ServiceCAs = f.Login, f.Vaults, f.Git, f.CAs
 	return c, nil
 }
@@ -102,7 +109,7 @@ func (c Node) file() (nodeFile, error) {
 		v.Enabled = m.Enabled
 		f.Ingress = &v
 	}
-	f.Engine, f.Logs, f.Diagnostics, f.Firewall, f.Shell, f.ClusterApps = c.Engine, c.Logs, c.Diagnostics, c.Firewall, c.NodeShell, c.ClusterApps
+	f.Engine, f.Logs, f.Memory, f.Diagnostics, f.Firewall, f.Shell, f.ClusterApps = c.Engine, c.Logs, c.Memory, c.Diagnostics, c.Firewall, c.NodeShell, c.ClusterApps
 	f.Login, f.Vaults, f.Git, f.CAs = c.Credentials, c.Vaults, c.GitCredentials, c.ServiceCAs
 	return f, nil
 }
@@ -122,4 +129,67 @@ func (c *Node) UnmarshalYAML(n *yaml.Node) error {
 	}
 	*c = v
 	return nil
+}
+
+// olderNodeKeys are node.yaml keys from before the flat 0.1.0 shape
+// (devel/design/yaml-formats.md 3.2) with what replaced them. 0.1.0 does not
+// read them; a refusal that meets one says what to write instead.
+var olderNodeKeys = map[string]string{
+	"node":              "its keys go at the top level (name, data, listen, socket, dial)",
+	"modules":           "each module is its own top-level section (containers, ingress)",
+	"state_dir":         "data",
+	"identity_dir":      "nothing: the identity is data/identity",
+	"management_socket": "socket",
+	"inbound_only":      "dial: false",
+	"credentials":       "login",
+	"service_cas":       "cas",
+	"git_credentials":   "git",
+	"node_shell":        "shell",
+	"ssh_endpoint":      "ssh",
+	"host_public_key":   "hostkey",
+	"seal_key_file":     "seal",
+	"ca_file":           "ca",
+	"allowed_sources":   "sources",
+	"keep_open":         "open",
+	"managed":           "enabled",
+	"notify_quiet":      "quiet",
+}
+
+// withOlderNodeKeys adds to a node.yaml refusal the older keys the file
+// uses and their 0.1.0 names. It reads only key names; err stays the cause.
+func withOlderNodeKeys(path string, err error) error {
+	b, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return err
+	}
+	var doc yaml.Node
+	if yaml.Unmarshal(b, &doc) != nil {
+		return err
+	}
+	found := map[string]bool{}
+	var walk func(n *yaml.Node, depth int)
+	walk = func(n *yaml.Node, depth int) {
+		if n == nil || depth > 32 {
+			return
+		}
+		if n.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				if _, ok := olderNodeKeys[n.Content[i].Value]; ok {
+					found[n.Content[i].Value] = true
+				}
+			}
+		}
+		for _, c := range n.Content {
+			walk(c, depth+1)
+		}
+	}
+	walk(&doc, 0)
+	if len(found) == 0 {
+		return err
+	}
+	var hints []string
+	for _, key := range slices.Sorted(maps.Keys(found)) {
+		hints = append(hints, key+" → "+olderNodeKeys[key])
+	}
+	return fmt.Errorf("%w (node.yaml uses keys from before 0.1.0: %s; see node.managed.example.yaml in /usr/share/doc/sfcd/examples)", err, strings.Join(hints, "; "))
 }

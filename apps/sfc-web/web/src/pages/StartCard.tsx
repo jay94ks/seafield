@@ -31,7 +31,7 @@ export function startSteps(v: Pick<DashboardView, 'nodes' | 'apps'>, f: Facts): 
   const ready = v.nodes.filter((n) => n.phase === 'ready');
   const voters = v.nodes.filter((n) => n.voter).length;
   return [
-    { done: ready.length > 0, title: tr('노드 {length}대 · 투표 노드 {voters}', { length: v.nodes.length, voters: voters }), sub: ready.length ? tr('클러스터가 준비됐습니다') : tr('준비된 노드가 아직 없습니다'), to: '/servers', action: tr('노드') },
+    { done: ready.length > 0, title: tr('노드 {length}대 · 투표 노드 {voters}', { length: v.nodes.length, voters: voters }), sub: ready.length ? tr('클러스터가 준비됐습니다') : tr('준비된 노드가 아직 없습니다'), to: '/c/nodes', action: tr('노드') },
     { done: !!f.key, title: tr('관리자 키 등록'), sub: f.key ?? tr('이 브라우저에 키를 만들어 내 계정에 등록'), to: '/account', action: tr('키 만들기') },
     { done: (f.tenants ?? 0) > 0, title: tr('테넌트 만들기'), sub: tr('앱·망·데이터 저장소를 묶는 단위'), to: '/system/tenants?new=1', action: tr('만들기') },
     { done: (f.networks ?? 0) > 0, title: tr('망 만들기'), sub: tr('앱이 서로를 이름으로 찾는 망'), to: '/shared/networks', action: tr('망') },

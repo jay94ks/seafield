@@ -10,8 +10,6 @@ export interface UiPrefs {
   timeZone?: string;
   /** 화면 테마(캔버스 v224 DarkTheme). 기본은 시스템 설정 따름 */
   theme?: 'system' | 'light' | 'dark';
-  /** 자동 갱신 기본 주기(초). 0 = 멈춤 */
-  pollSeconds?: number;
   density?: 'normal' | 'compact';
   /** 대시보드 시작하기 카드를 숨김(캔버스 v224 StartSearch) */
   hideStart?: boolean;
@@ -19,20 +17,15 @@ export interface UiPrefs {
   language?: LangChoice;
 }
 
-export const DEFAULT_PREFS: Required<Omit<UiPrefs, 'timeZone'>> & { timeZone: string } = { timeZone: '', theme: 'system', pollSeconds: 30, density: 'normal', hideStart: false, language: '' };
-export const POLL_SECONDS = [30, 60, 300, 0];
-export const pollText = (s: number) => (s === 0 ? tr('멈춤') : s < 60 ? tr('{s}초', { s }) : tr('{p0}분', { p0: s / 60 }));
+export const DEFAULT_PREFS: Required<Omit<UiPrefs, 'timeZone'>> & { timeZone: string } = { timeZone: '', theme: 'system', density: 'normal', hideStart: false, language: '' };
 
 let current: UiPrefs = {};
 /** 지금 적용된 시간대(없으면 undefined = 브라우저 시간대) */
 export const prefTimeZone = () => current.timeZone || undefined;
-/** 화면이 기본 주기(30초)로 감시할 때 대신 쓸 주기(ms) */
 /** 대시보드 시작하기 카드를 숨겼는지 */
 export const prefHideStart = () => current.hideStart === true;
-export const prefPollMs = () => (current.pollSeconds === undefined ? undefined : current.pollSeconds * 1000);
 
 import { applyTheme } from './theme';
-import { tr } from '../i18n';
 export { applyTheme, applyStoredTheme } from './theme';
 
 /** 받은 값을 화면에 적용한다: 시간대·기본 갱신 주기는 다음 그리기부터, 표 줄 간격·밝기는 바로 */
@@ -61,7 +54,6 @@ export function validTimeZone(tz: unknown): string | undefined {
 const pick = (raw: Record<string, unknown>): UiPrefs => ({
   timeZone: validTimeZone(raw.timeZone),
   theme: raw.theme === 'light' || raw.theme === 'dark' || raw.theme === 'system' ? raw.theme : undefined,
-  pollSeconds: typeof raw.pollSeconds === 'number' && POLL_SECONDS.includes(raw.pollSeconds) ? raw.pollSeconds : undefined,
   density: raw.density === 'compact' || raw.density === 'normal' ? raw.density : undefined,
   hideStart: typeof raw.hideStart === 'boolean' ? raw.hideStart : undefined,
   language: raw.language === 'ko' || raw.language === 'en' || raw.language === '' ? raw.language : undefined,

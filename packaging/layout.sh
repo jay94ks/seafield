@@ -59,6 +59,7 @@ sfcd)
 		sed "s|@LIBDIR@|$lib|g" "$here/systemd/$u.service.in" >"$units/$u.service"
 		chmod 0644 "$units/$u.service"
 	done
+	install -m 0644 "$here/systemd/sfc-daemons.slice" "$units/sfc-daemons.slice"
 	# The ingress error pages' pictures, served as cacheable files.
 	# PREFIX/share/sfc/static mirrors the /.seafield/ path (js, img, fnt, css).
 	install -d -m 0755 "$root/share/sfc/static/img"

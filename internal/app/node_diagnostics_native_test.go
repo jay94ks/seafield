@@ -227,6 +227,7 @@ func checkNodeDiagnosticArchive(t *testing.T, path, node string, metadata *contr
 		"sfcd-events.json":    {"At", "Kind", "Scope", "Node", "Tenant", "App", "Service", "Code", "State"},
 		// Go runtime pprof (code locations and counts only).
 		"profile-goroutine.pb.gz": nil,
+		"profile-heap.pb.gz":      nil,
 	}
 	seen := map[string]bool{}
 	total := int64(0)

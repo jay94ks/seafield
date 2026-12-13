@@ -20,7 +20,7 @@ import { useToast } from '../components/Toast';
 import { fmtBytes, until } from '../lib/format';
 import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
-import { registriesLive, volumesLive } from '../lib/liveTopics';
+import { dashboardLive, registriesLive, tenantRecordLive, volumesLive } from '../lib/liveTopics';
 import { ChangeWhereBox, registryPlace } from './IngressTree';
 import { Pick } from '../components/Selector';
 import { NODE_KIND, nodeItems, useNodeItems } from '../lib/pickSources';
@@ -52,7 +52,7 @@ const Err = ({ e }: { e: unknown }) => {
 
 /** 저장소 주소(authority)를 쓰는 지금의 이미지 사용 수. 신뢰 출처 끝점이 없으면 undefined */
 function useRegistryUses(tenant: string) {
-  const q = usePoll((s) => imageTrust(tenant, s).catch((e) => (noEndpoint(e) ? undefined : Promise.reject(e))), [tenant]);
+  const q = usePoll((s) => imageTrust(tenant, s).catch((e) => (noEndpoint(e) ? undefined : Promise.reject(e))), [tenant], 0, tenantRecordLive(tenant));
   return (endpoint: string) => {
     if (!q.data) return undefined;
     const apps = new Set(q.data.uses.filter((u) => u.image.startsWith(`${endpoint}/`)).map((u) => u.app ?? tr('단독 {standalone}', { standalone: u.standalone })));
@@ -77,7 +77,7 @@ export function RegistryTab() {
         title={tr('내장 저장소')}
         actions={
           <>
-            <Refresh q={q} poll={false} />
+            <Refresh q={q} />
             <button type="button" className="btn primary" disabled={!canDeploy} title={canDeploy ? undefined : NEED} onClick={() => setDlg({ kind: 'create' })}>
               
               {tr('이미지 저장소 만들기')}
@@ -487,7 +487,7 @@ const AUTH_RE = /^[a-z0-9.-]+(:\d{1,5})?$/;
 function CreateDialog({ tenant, taken: live, onClose, onDone }: { tenant: string; taken: string[]; onClose: () => void; onDone: () => void }) {
   const [taken] = useState(live);
   const vols = usePoll((s) => fetchVolumes(tenant, s), [tenant], 0, volumesLive(tenant));
-  const nodes = usePoll((s) => dashboard(tenant, s), [tenant]);
+  const nodes = usePoll((s) => dashboard(tenant, s), [tenant], 0, dashboardLive);
   // 보존 고정 데이터 저장소만 저장소를 담을 수 있다(sfcd가 최종 판단)
   const candidates = useMemo(() => (vols.data?.items ?? []).filter((v) => v.kind === 'fixed' && v.retain && !v.app), [vols.data]);
   const [id, setId] = useState('');

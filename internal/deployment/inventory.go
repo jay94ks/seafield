@@ -80,6 +80,16 @@ type Inventory struct {
 	// marshalling the whole record again (a reduction encodes every app's
 	// Inventory on each entry; lab 2026-12-09: 4% of vps1 sfcd CPU).
 	raw []byte
+	// sharedIngress is the ingress-shared-runtime verdict of the caller
+	// (never stored): see WithIngressSharedRuntime.
+	sharedIngress bool
+}
+
+// WithIngressSharedRuntime returns a with the ingress-shared-runtime verdict
+// on or off: a shared-listener-only ingress change is a RuntimeUpdate.
+func (a Inventory) WithIngressSharedRuntime(on bool) Inventory {
+	a.sharedIngress = on
+	return a
 }
 
 func NewInventory(cluster [32]byte, tenant, app, deployment string) (Inventory, error) {
@@ -187,9 +197,9 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 					change.Action = "Replace"
 					change.Reason = "original native closure and new generation required"
 					if old.Step.Node == s.Node && old.Step.Owner == s.Owner {
-						if IngressRuntimeUpdate(old, s) {
+						if IngressRuntimeUpdateWith(old, s, a.sharedIngress) {
 							change.Action = "RuntimeUpdate"
-							change.Reason = "same listener and original ingress native identity"
+							change.Reason = "same listener (or only shared gateway listeners) and original ingress native identity"
 						}
 						if TaskAliasRuntimeUpdate(old, s) {
 							change.Action = "RuntimeUpdate"
@@ -315,6 +325,11 @@ func (a Inventory) begin(expected uint64, c access.Catalog, ctx PlanningContext,
 func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningContext, b Blueprint, id, submitter string, epoch uint64, prune bool, moved []volumes.Binding, edits bool, tags map[string]string) (Inventory, error) {
 	if expected != a.d.Revision || !a.scope(b) || a.d.Stopping || a.d.Retirement != nil || len(a.d.History) >= 127 || epoch < a.d.MinEpoch[submitter] {
 		return a, ErrInputs
+	}
+	if ctx.Features[FeatureObservationFacts] && a.OpenOldForm() {
+		// Never mix the two observation forms in one app: the run begun
+		// before the activation is brought down first.
+		return a, inputError("OBSERVATION_FORM_OLD", a.d.App)
 	}
 	if slices.ContainsFunc(a.d.History, func(o OperationSummary) bool { return o.ID == id }) {
 		return a, ErrInputs

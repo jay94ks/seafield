@@ -87,7 +87,9 @@ func (d *DockerDriver) syncResources(ctx context.Context, s ContainerSpec, id en
 	}
 	r := container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU, MemorySwap: -1}
 	if s.Memory > 0 {
-		// The engine's default for a container created with a limit.
+		// The engine's default for a container created with a limit. Never
+		// lowered here under the workload memory budget either: the new
+		// allowance takes effect when the container is replaced.
 		r.MemorySwap = 2 * s.Memory
 	}
 	if _, err := d.Engine.API.ContainerUpdate(ctx, got.ID, client.ContainerUpdateOptions{Resources: &r}); err != nil {

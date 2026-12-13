@@ -311,6 +311,7 @@ func (s *Server) handleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		st.mu.Lock()
 		l.status, l.err = status, msg
 		st.mu.Unlock()
+		s.storeChanged(store.Change{Kind: "mcp-oauth", ID: l.name})
 		page(http.StatusBadRequest, "mcp-oauth.failed")
 	}
 	if s.now().After(l.expiresAt) {
@@ -345,6 +346,7 @@ func (s *Server) handleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) 
 	st.mu.Lock()
 	l.status, l.err = "connected", ""
 	st.mu.Unlock()
+	s.storeChanged(store.Change{Kind: "mcp-oauth", ID: l.name})
 	page(http.StatusOK, "mcp-oauth.done")
 }
 

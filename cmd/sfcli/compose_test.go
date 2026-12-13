@@ -171,6 +171,7 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 		clients = append(clients, c)
 		return c, stored.Session
 	}
+	waitAppFacts(t, ctx, runtime)
 	client, session := current()
 	prepare := func(id, action string, expected uint64, payload any) control.UserOperation {
 		t.Helper()
@@ -529,5 +530,23 @@ func TestComposeDefaultFileSelectionAndPrivateArtifact(t *testing.T) {
 	files, _ := filepath.Glob(".sfc-plan-*")
 	if len(files) != 0 {
 		t.Fatal("temporary artifacts remain")
+	}
+}
+
+// waitAppFacts waits for the one-time observation-facts activation the leader
+// commits when the cluster forms. It is a cluster-formation event, not part of
+// any test's window, so fixtures that compare committed indexes wait for it.
+func waitAppFacts(t *testing.T, ctx context.Context, runtime *app.Runtime) {
+	t.Helper()
+	for {
+		v, err := runtime.Engine().Read(ctx, true)
+		if err == nil && control.AppFactsActive(v.State) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the observation-facts activation was not committed", err)
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }

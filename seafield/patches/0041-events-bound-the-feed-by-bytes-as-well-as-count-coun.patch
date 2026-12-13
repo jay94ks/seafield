@@ -1,0 +1,439 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 12 Dec 2026 17:07:00 +0000
+Subject: [PATCH 41/42] events: bound the feed by bytes as well as count, count
+ with counters, compact events.db on start
+
+
+diff --git a/daemon/seafield/eventfeed/compact.go b/daemon/seafield/eventfeed/compact.go
+new file mode 100644
+index 0000000..402d0f6
+--- /dev/null
++++ b/daemon/seafield/eventfeed/compact.go
+@@ -0,0 +1,111 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package eventfeed
++
++import (
++	"bytes"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"time"
++
++	bolt "go.etcd.io/bbolt"
++	"golang.org/x/sys/unix"
++)
++
++// bbolt never shrinks a file. Open compacts events.db when it is at least
++// compactMinFile and at least compactMinFree of it is free pages, and the
++// filesystem has room for the live data plus compactMargin.
++const (
++	compactMinFree       = 0.5
++	compactMargin  int64 = 64 << 20
++)
++
++// compactMinFile is a variable only so a test can lower it.
++var compactMinFile int64 = 128 << 20
++
++func fileFree(path string, db *bolt.DB) (size, free int64) {
++	info, err := os.Stat(path)
++	if err != nil {
++		return 0, 0
++	}
++	s := db.Stats()
++	return info.Size(), int64(s.FreePageN+s.PendingPageN) * int64(db.Info().PageSize)
++}
++
++// compactFile copies path to path+".compact", verifies every key and value,
++// and renames it over path. The original is untouched on any failure.
++func compactFile(path string, live int64) (err error) {
++	var st unix.Statfs_t
++	if err = unix.Statfs(filepath.Dir(path), &st); err != nil {
++		return err
++	}
++	if avail := int64(st.Bavail) * int64(st.Bsize); avail < live+compactMargin {
++		return fmt.Errorf("not enough disk space: %d bytes free, need %d", avail, live+compactMargin)
++	}
++	tmp := path + ".compact"
++	_ = os.Remove(tmp)
++	defer func() {
++		if err != nil {
++			_ = os.Remove(tmp)
++		}
++	}()
++	src, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
++	if err != nil {
++		return err
++	}
++	defer src.Close()
++	dst, err := bolt.Open(tmp, 0o600, &bolt.Options{Timeout: time.Second})
++	if err != nil {
++		return err
++	}
++	err = bolt.Compact(dst, src, 16<<20)
++	if err == nil {
++		err = dst.Sync()
++	}
++	if cerr := dst.Close(); err == nil {
++		err = cerr
++	}
++	if err != nil {
++		return err
++	}
++	if err = sameBucket(src, tmp); err != nil {
++		return fmt.Errorf("compacted copy does not match: %w", err)
++	}
++	if err = os.Rename(tmp, path); err != nil {
++		return err
++	}
++	if d, derr := os.Open(filepath.Dir(path)); derr == nil {
++		_ = d.Sync()
++		_ = d.Close()
++	}
++	return nil
++}
++
++func sameBucket(src *bolt.DB, copyPath string) error {
++	dst, err := bolt.Open(copyPath, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
++	if err != nil {
++		return err
++	}
++	defer dst.Close()
++	return src.View(func(st *bolt.Tx) error {
++		return dst.View(func(dt *bolt.Tx) error {
++			sb, db := st.Bucket(bucket), dt.Bucket(bucket)
++			if sb == nil || db == nil {
++				return errors.New("events bucket missing")
++			}
++			sc, dc := sb.Cursor(), db.Cursor()
++			sk, sv := sc.First()
++			dk, dv := dc.First()
++			for sk != nil || dk != nil {
++				if !bytes.Equal(sk, dk) || !bytes.Equal(sv, dv) {
++					return fmt.Errorf("record %x differs", sk)
++				}
++				sk, sv = sc.Next()
++				dk, dv = dc.Next()
++			}
++			return nil
++		})
++	})
++}
+diff --git a/daemon/seafield/eventfeed/feed.go b/daemon/seafield/eventfeed/feed.go
+index 78bc7c3..9dfac38 100644
+--- a/daemon/seafield/eventfeed/feed.go
++++ b/daemon/seafield/eventfeed/feed.go
+@@ -16,13 +16,16 @@
+ 	"encoding/hex"
+ 	"encoding/json"
+ 	"errors"
++	"log"
+ 	"os"
+ 	"path/filepath"
++	"strconv"
+ 	"sync"
+ 	"time"
+ 
+ 	eventtypes "github.com/moby/moby/api/types/events"
+ 	bolt "go.etcd.io/bbolt"
++	"golang.org/x/sys/unix"
+ )
+ 
+ // Record is one numbered event.
+@@ -32,18 +35,52 @@ type Record struct {
+ 	Event eventtypes.Message `json:"event"`
+ }
+ 
+-// Limits on what the feed keeps on disk. The oldest records go first.
++// Limits on what the feed keeps on disk. The oldest records go first, and the
++// feed stops growing at whichever bound is reached first: keepRecords records
++// or the byte bound (see defaultLimits).
+ const (
+ 	keepRecords = 200_000
+ 	maxPending  = 65_536
++
++	// The byte bound is a share of the filesystem under the state root, with a
++	// floor and a ceiling. EnvMaxBytes overrides it.
++	keepBytesShare   = 100 // 1/100 of the filesystem
++	keepBytesFloor   = 32 << 20
++	keepBytesCeiling = 256 << 20
++	EnvMaxBytes      = "SEAFIELD_EVENTS_MAX_BYTES"
+ )
+ 
++type limits struct {
++	records int
++	bytes   int64 // stored value bytes
++}
++
++// defaultLimits sizes the byte bound from the filesystem under root.
++func defaultLimits(root string) limits {
++	l := limits{records: keepRecords, bytes: keepBytesCeiling}
++	if v, err := strconv.ParseInt(os.Getenv(EnvMaxBytes), 10, 64); err == nil && v > 0 {
++		l.bytes = v
++		return l
++	}
++	var st unix.Statfs_t
++	if err := unix.Statfs(root, &st); err == nil {
++		l.bytes = min(max(int64(st.Blocks)*int64(st.Bsize)/keepBytesShare, keepBytesFloor), keepBytesCeiling)
++	}
++	return l
++}
++
+ var bucket = []byte("events")
+ 
+ // Feed is the durable event feed of one engine.
+ type Feed struct {
+ 	db   *bolt.DB
+ 	boot string
++	lim  limits
++
++	// Written only by the writer goroutine (and Open before it starts): the
++	// stored record count and value bytes, so trimming never walks the bucket.
++	count int
++	size  int64
+ 
+ 	mu      sync.Mutex
+ 	next    uint64 // seq the next record gets
+@@ -57,17 +94,20 @@ type Feed struct {
+ }
+ 
+ // Open opens (or creates) the feed under root and starts its writer.
+-func Open(root string) (*Feed, error) {
++func Open(root string) (*Feed, error) { return open(root, defaultLimits(root)) }
++
++func open(root string, lim limits) (*Feed, error) {
+ 	if err := os.MkdirAll(root, 0o700); err != nil {
+ 		return nil, err
+ 	}
+-	db, err := bolt.Open(filepath.Join(root, "events.db"), 0o600, &bolt.Options{Timeout: time.Second})
++	path := filepath.Join(root, "events.db")
++	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	var b [8]byte
+ 	_, _ = rand.Read(b[:])
+-	f := &Feed{db: db, boot: hex.EncodeToString(b[:]), next: 1, wake: make(chan struct{}, 1), notify: make(chan struct{}), done: make(chan struct{})}
++	f := &Feed{db: db, lim: lim, boot: hex.EncodeToString(b[:]), next: 1, wake: make(chan struct{}, 1), notify: make(chan struct{}), done: make(chan struct{})}
+ 	err = db.Update(func(tx *bolt.Tx) error {
+ 		bk, err := tx.CreateBucketIfNotExists(bucket)
+ 		if err != nil {
+@@ -77,6 +117,14 @@ func Open(root string) (*Feed, error) {
+ 		if k, _ := c.Last(); k != nil {
+ 			f.next = binary.BigEndian.Uint64(k) + 1
+ 		}
++		for k, v := c.First(); k != nil; k, v = c.Next() {
++			f.count++
++			f.size += int64(len(v))
++		}
++		// An older build kept up to keepRecords of any size: apply the bounds now.
++		if err := f.trim(bk); err != nil {
++			return err
++		}
+ 		if k, _ := c.First(); k != nil {
+ 			f.oldest = binary.BigEndian.Uint64(k)
+ 		}
+@@ -86,6 +134,21 @@ func Open(root string) (*Feed, error) {
+ 		_ = db.Close()
+ 		return nil, err
+ 	}
++	// bbolt never shrinks: when the file is mostly free pages, copy it.
++	if size, free := fileFree(path, db); size >= compactMinFile && float64(free) >= compactMinFree*float64(size) {
++		if err = db.Close(); err != nil {
++			return nil, err
++		}
++		if cerr := compactFile(path, size-free); cerr != nil {
++			log.Printf("eventfeed: compaction skipped, keeping the original events.db: %v", cerr)
++		} else if after, serr := os.Stat(path); serr == nil {
++			log.Printf("eventfeed: events.db compacted: %d -> %d bytes", size, after.Size())
++		}
++		if db, err = bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second}); err != nil {
++			return nil, err
++		}
++		f.db = db
++	}
+ 	go f.writer()
+ 	return f, nil
+ }
+@@ -153,6 +216,7 @@ func (f *Feed) writer() {
+ func (f *Feed) store(batch []Record) {
+ 	err := f.db.Update(func(tx *bolt.Tx) error {
+ 		bk := tx.Bucket(bucket)
++		count, size := f.count, f.size
+ 		for _, r := range batch {
+ 			v, err := json.Marshal(r)
+ 			if err != nil {
+@@ -161,18 +225,14 @@ func (f *Feed) store(batch []Record) {
+ 			if err = bk.Put(key(r.Seq), v); err != nil {
+ 				return err
+ 			}
++			f.count++
++			f.size += int64(len(v))
+ 		}
+-		// Trim the oldest records beyond keepRecords.
+-		if n := bk.Stats().KeyN; n > keepRecords {
+-			c := bk.Cursor()
+-			for k, _ := c.First(); k != nil && n > keepRecords; k, _ = c.Next() {
+-				if err := c.Delete(); err != nil {
+-					return err
+-				}
+-				n--
+-			}
++		err := f.trim(bk)
++		if err != nil {
++			f.count, f.size = count, size // the transaction is rolled back
+ 		}
+-		return nil
++		return err
+ 	})
+ 	f.mu.Lock()
+ 	if err == nil {
+@@ -188,6 +248,25 @@ func (f *Feed) store(batch []Record) {
+ 	f.mu.Unlock()
+ }
+ 
++// trim deletes the oldest records until both bounds hold. It always keeps the
++// newest record, however large.
++func (f *Feed) trim(bk *bolt.Bucket) error {
++	c := bk.Cursor()
++	for f.count > 1 && (f.count > f.lim.records || f.size > f.lim.bytes) {
++		k, v := c.First()
++		if k == nil {
++			break
++		}
++		n := int64(len(v))
++		if err := c.Delete(); err != nil {
++			return err
++		}
++		f.count--
++		f.size -= n
++	}
++	return nil
++}
++
+ // Gap reports a range of numbers a reader asked for but can no longer get.
+ type Gap struct {
+ 	From uint64 `json:"from"`
+diff --git a/daemon/seafield/eventfeed/feed_test.go b/daemon/seafield/eventfeed/feed_test.go
+index 2a4e65d..8a24555 100644
+--- a/daemon/seafield/eventfeed/feed_test.go
++++ b/daemon/seafield/eventfeed/feed_test.go
+@@ -3,6 +3,9 @@
+ package eventfeed
+ 
+ import (
++	"os"
++	"path/filepath"
++	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -107,3 +110,105 @@ func TestDroppedNumbersAreReported(t *testing.T) {
+ 		t.Fatalf("from 0: gap %+v recs %+v", gap, recs)
+ 	}
+ }
++
++func TestByteBoundTrimsOldestAndKeepsNewest(t *testing.T) {
++	dir := t.TempDir()
++	f, err := open(dir, limits{records: 1000, bytes: 20 << 10})
++	if err != nil {
++		t.Fatal(err)
++	}
++	pad := map[string]string{"x": strings.Repeat("x", 1000)}
++	for i := 0; i < 100; i++ {
++		f.Add(eventtypes.Message{Action: "start", Actor: eventtypes.Actor{Attributes: pad}})
++	}
++	time.Sleep(200 * time.Millisecond)
++	recs := waitStored(t, f, 5)
++	if len(recs) >= 40 || recs[len(recs)-1].Seq != 100 {
++		t.Fatalf("kept %d records, newest %d", len(recs), recs[len(recs)-1].Seq)
++	}
++	_, gap, _, _ := f.Read(0, 10)
++	if gap == nil || gap.From != 1 {
++		t.Fatalf("gap %+v", gap)
++	}
++	if err = f.Close(); err != nil {
++		t.Fatal(err)
++	}
++	// a smaller bound on reopen trims what an older build left
++	f, err = open(dir, limits{records: 1000, bytes: 5 << 10})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer f.Close()
++	if recs, _, _, _ = f.Read(0, 1000); len(recs) == 0 || len(recs) > 6 || recs[len(recs)-1].Seq != 100 {
++		t.Fatalf("after reopen kept %d", len(recs))
++	}
++	if f.count != len(recs) {
++		t.Fatalf("counter %d, stored %d", f.count, len(recs))
++	}
++}
++
++func TestCountBoundStillApplies(t *testing.T) {
++	f, err := open(t.TempDir(), limits{records: 10, bytes: 1 << 30})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer f.Close()
++	for i := 0; i < 50; i++ {
++		f.Add(eventtypes.Message{Action: "die"})
++	}
++	time.Sleep(200 * time.Millisecond)
++	recs := waitStored(t, f, 5)
++	if len(recs) != 10 || recs[0].Seq != 41 {
++		t.Fatalf("kept %d from %d", len(recs), recs[0].Seq)
++	}
++}
++
++func TestEnvOverridesByteBound(t *testing.T) {
++	t.Setenv(EnvMaxBytes, "12345")
++	if l := defaultLimits(t.TempDir()); l.bytes != 12345 || l.records != keepRecords {
++		t.Fatalf("%+v", l)
++	}
++	t.Setenv(EnvMaxBytes, "")
++	if l := defaultLimits(t.TempDir()); l.bytes < keepBytesFloor || l.bytes > keepBytesCeiling {
++		t.Fatalf("%+v", l)
++	}
++}
++
++func TestOpenCompactsAMostlyFreeFile(t *testing.T) {
++	compactMinFile = 1 << 20
++	defer func() { compactMinFile = 128 << 20 }()
++	dir := t.TempDir()
++	f, err := open(dir, limits{records: 1 << 20, bytes: 1 << 30})
++	if err != nil {
++		t.Fatal(err)
++	}
++	pad := map[string]string{"x": strings.Repeat("x", 2000)}
++	for i := 0; i < 800; i++ {
++		f.Add(eventtypes.Message{Action: "start", Actor: eventtypes.Actor{Attributes: pad}})
++	}
++	waitStored(t, f, 800)
++	if err = f.Close(); err != nil {
++		t.Fatal(err)
++	}
++	path := filepath.Join(dir, "events.db")
++	before, _ := os.Stat(path)
++	f, err = open(dir, limits{records: 5, bytes: 1 << 30}) // trims almost everything
++	if err != nil {
++		t.Fatal(err)
++	}
++	f.Close()
++	// the trim freed the pages; the next open sees a mostly free file
++	f, err = open(dir, limits{records: 5, bytes: 1 << 30})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer f.Close()
++	after, _ := os.Stat(path)
++	recs, _, _, _ := f.Read(0, 100)
++	if after.Size() >= before.Size()/4 || len(recs) != 5 || recs[4].Seq != 800 {
++		t.Fatalf("size %d -> %d, %d records", before.Size(), after.Size(), len(recs))
++	}
++	if _, err = os.Stat(path + ".compact"); err == nil {
++		t.Fatal("temp file left")
++	}
++}

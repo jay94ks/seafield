@@ -23,7 +23,7 @@ import { tr } from '../i18n';
 const FEATURE: Record<ProviderFeature, string> = { dns: tr('DNS'), 'vps-managed': tr('관리형 VPS'), 'vps-owned': tr('보유 VPS'), acme: tr('인증서 발급') };
 const FEATURE_ORDER: ProviderFeature[] = ['dns', 'vps-owned', 'vps-managed', 'acme'];
 /** 쓰는 곳 링크: 기능마다 그 화면 */
-const FEATURE_PAGE: Record<ProviderFeature, string> = { dns: '/system/domains', 'vps-managed': '/servers/vps', 'vps-owned': '/servers/owned-vps', acme: '/system/domains/certs' };
+const FEATURE_PAGE: Record<ProviderFeature, string> = { dns: '/system/domains', 'vps-managed': '/c/nodes/vps', 'vps-owned': '/c/nodes/owned-vps', acme: '/system/domains/certs' };
 const ERROR: Record<string, string> = {
   exists: tr('같은 이름의 계정이 이미 있습니다. 키를 바꾸려면 그 계정의 ‘키 바꾸기’를 쓰세요.'),
   limit: tr('공급자 계정은 클러스터에 최대 32개입니다.'),

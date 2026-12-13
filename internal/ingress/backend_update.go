@@ -63,7 +63,7 @@ func backendDraining(r instanceRecord, b BackendSpec) bool {
 
 func membershipValue(s Spec) string { s.BindingRevision = 0; return marshal(s) }
 
-func validateBackendUpdate(r instanceRecord) error {
+func validateBackendUpdate(key string, r instanceRecord) error {
 	u := r.Update
 	if u == nil {
 		return nil
@@ -71,7 +71,7 @@ func validateBackendUpdate(r instanceRecord) error {
 	if !r.Spec.DynamicBackends || r.Gone || !u.Target.DynamicBackends || !r.Spec.Lifecycle.Drain && u.Target.BindingRevision < r.Spec.BindingRevision || nativeSpec(u.Target) != nativeSpec(r.Spec) {
 		return ErrRoute
 	}
-	if _, err := DecodeSpec(marshal(u.Target)); err != nil {
+	if _, err := decodeFor(key, marshal(u.Target)); err != nil {
 		return err
 	}
 	for _, pair := range []struct {
@@ -153,7 +153,7 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 				if retained && sameBackend(wanted, added) {
 					continue
 				}
-				if err := m.deps.Release(ctx, added, backendConsumer(i.key, generation, r.Update.Target, added)); err != nil {
+				if err := m.releaseBackend(ctx, added, backendConsumer(i.key, generation, r.Update.Target, added)); err != nil {
 					return err
 				}
 			}
@@ -220,7 +220,7 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 			if slices.Contains(r.Update.Released, token) {
 				continue
 			}
-			if err := m.deps.Release(ctx, old, backendConsumer(i.key, generation, r.Spec, old)); err != nil {
+			if err := m.releaseBackend(ctx, old, backendConsumer(i.key, generation, r.Spec, old)); err != nil {
 				return err
 			}
 			i.mu.Lock()
@@ -243,7 +243,7 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 			if slices.Contains(r.Update.Acquired, token) {
 				continue
 			}
-			if err := m.deps.Acquire(ctx, wanted, backendConsumer(i.key, generation, r.Update.Target, wanted)); err != nil {
+			if err := m.acquireBackend(ctx, wanted, backendConsumer(i.key, generation, r.Update.Target, wanted)); err != nil {
 				return err
 			}
 			i.mu.Lock()
@@ -329,7 +329,7 @@ func (m *Manager) returnPendingBackends(ctx context.Context, i *instance) error 
 	}
 	for _, service := range r.Update.Target.Services {
 		for _, backend := range service.Backends {
-			if err := m.deps.Release(ctx, backend, backendConsumer(i.key, r.Generation, r.Update.Target, backend)); err != nil {
+			if err := m.releaseBackend(ctx, backend, backendConsumer(i.key, r.Generation, r.Update.Target, backend)); err != nil {
 				return err
 			}
 		}

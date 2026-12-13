@@ -28,6 +28,8 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 	if r.ingress == nil {
 		return 0, nil
 	}
+	r.reportLiveBackends(p)
+	grantFailures := r.reconcileGrantInstances(v, p)
 	var observedFloor uint64
 	var failures error
 	keys := map[string]bool{}
@@ -40,6 +42,16 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 		if !clusterAppIngressKey(key) {
 			keys[key] = true
 		}
+	}
+	r.liveBackends.prune(keys)
+	var forgotten []string
+	for _, k := range r.ingress.RetiredKeys() {
+		if _, committed := p.Goals[k]; !committed && !v.State.Object(k).Present {
+			forgotten = append(forgotten, k)
+		}
+	}
+	if err := r.ingress.Forget(forgotten); err != nil {
+		failures = errors.Join(failures, err)
 	}
 	for _, key := range desired.Sorted(keys) {
 		o := v.State.Object(key)
@@ -57,7 +69,13 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 			return 0, deployment.ErrInputs
 		}
 		spec := *g.Ingress
-		native, err := r.ingressNativeBinding(v.State, apps, g.Goal, key, o, spec, true)
+		// The permit and the native binding are bound to the committed spec;
+		// what the listener serves from comes from the live reports.
+		committed := spec
+		if spec.DynamicBackends && r.liveBackendsActive() && !spec.Lifecycle.Drain {
+			spec = r.liveSpec(key, p, spec)
+		}
+		native, err := r.ingressNativeBinding(v.State, apps, g.Goal, key, o, committed, true)
 		if err != nil {
 			return 0, fmt.Errorf("ingress %s native binding: %w", key, err)
 		}
@@ -75,8 +93,8 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 				continue
 			}
 			permit, err := schema.Decode[control.NativePermit](reply.Data)
-			if err != nil || permit.Kind != "ingress" || permit.Native != native || permit.Source != (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}) || permit.Owner != r.Identity.Public || permit.Spec != ingress.SpecDigest(spec) {
-				return 0, fmt.Errorf("ingress %s permit mismatch (decode=%v kind=%q native=%t source=%t owner=%t spec=%t): %w", key, err, permit.Kind, permit.Native == native, permit.Source == (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}), permit.Owner == r.Identity.Public, permit.Spec == ingress.SpecDigest(spec), deployment.ErrInputs)
+			if err != nil || permit.Kind != "ingress" || permit.Native != native || permit.Source != (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}) || permit.Owner != r.Identity.Public || permit.Spec != ingress.SpecDigest(committed) {
+				return 0, fmt.Errorf("ingress %s permit mismatch (decode=%v kind=%q native=%t source=%t owner=%t spec=%t): %w", key, err, permit.Kind, permit.Native == native, permit.Source == (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}), permit.Owner == r.Identity.Public, permit.Spec == ingress.SpecDigest(committed), deployment.ErrInputs)
 			}
 		}
 		if err = r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, &spec); err != nil {
@@ -137,7 +155,7 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 			break
 		}
 	}
-	return observedFloor, failures
+	return observedFloor, errors.Join(failures, grantFailures)
 }
 
 // The runtime includes fixed and followed service backends. These optional
@@ -212,7 +230,7 @@ func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.Ba
 			if b.Network != name {
 				continue
 			}
-			if _, err := deployment.ReferenceBridge(d.r.controlPolicy.Cluster, ref, v.State.Objects("")); err != nil {
+			if _, err := deployment.ReferenceBridge(d.r.controlPolicy.Cluster, ref, v.State.SharedObjects()); err != nil {
 				return "", 0, false, fmt.Errorf("reference %s source: %w", refKey, err)
 			}
 			if d.r.acceptsResourceOwner(ctx, g.Goal.Node, g.Goal.Owner) {

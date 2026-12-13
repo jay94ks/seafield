@@ -14,8 +14,8 @@
 | 1 | handshake | handshake | 1 (4KiB), 2 (4KiB), 3 (4KiB), 4 (4KiB) | – | ○ |  |
 | 2 | management | unary | 1 (128KiB), 2 (128KiB), 3 (128KiB), 16 (128KiB) | 16 (8) |  |  |
 | 3 | raft | unary | 1 (256KiB), 2 (256KiB) | 32 (16) |  |  |
-| 4 | snapshot | bulk | 1 (4KiB), 4 (131136B), 8 (128B) | 2 |  |  |
-| 5 | observation | report | 2 (2KiB), 16 (64KiB), 18 (64KiB), 19 (64KiB) | 8 (4) |  |  |
+| 4 | snapshot | bulk | 1 (4KiB), 4 (131136B), 8 (128B) | 2 |  | ○ |
+| 5 | observation | report | 2 (2KiB), 16 (64KiB), 18 (64KiB), 19 (64KiB), 22 (64KiB), 23 (64KiB) | 8 (4) |  |  |
 | 6 | packet | datagram | 1 (65663B), 2 (65663B) | – |  |  |
 | 7 | path-control | unary | 1 (4KiB), 2 (4KiB) | 8 |  |  |
 | 8 | user | unary | 1 (128KiB), 2 (128KiB), 3 (128KiB), 4 (24640B) | 16 | ○ |  |
@@ -36,6 +36,7 @@
 | 24 | volume-fs | unary | 1 (136KiB), 2 (136KiB) | 64 (16) |  |  |
 | 26 | topic | duplex | 1 (65600B), 2 (1KiB), 7 (65600B), 16 (65600B), 17 (65600B), 18 (65600B), 19 (64B), 20 (64B) | 한도 없음 |  | ○ |
 | 27 | node-key | unary | 1 (4KiB), 2 (4KiB) | 8 (4) |  |  |
+| 28 | ingress-connect | duplex | 1 (4KiB), 2 (4KiB) | 2048 (1024) |  | ○ |
 <!-- purposes:end -->
 
 ## purpose마다

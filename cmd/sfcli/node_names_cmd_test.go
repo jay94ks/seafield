@@ -108,6 +108,9 @@ func TestCommandsTakeNodeNames(t *testing.T) {
 	// node inspect takes the name too (lab 2026-12-07: by name it was
 	// refused as identity or purpose denied).
 	sfcli(0, "-y", "diagnostics", "grant", "sys", "--node", name)
+	if out, _ = sfcli(0, "diagnostics", "grants"); !strings.Contains(out, name) || strings.Contains(out, id) {
+		t.Fatal("grants show the node by name", out)
+	}
 	byID, _ := sfcli(0, "node", "inspect", id, "status", "-o", "json")
 	if byName, _ := sfcli(0, "node", "inspect", name, "status", "-o", "json"); byName == "" || byID == "" {
 		t.Fatal("node inspect by name", byName)
@@ -197,5 +200,26 @@ func TestNodeKeyApprovalByNameOrID(t *testing.T) {
 	sfcli(0, "-y", "node", "key", "revoke", name, "k3")
 	if out, _ := sfcli(0, "approval", "list", "--all", "--state", "revoked"); !strings.Contains(out, "node-key/"+id+"/k3") {
 		t.Fatal("revoke by name", out)
+	}
+}
+
+// Names given in one order are ids in another: the book wants ids sorted,
+// once, and every id shown by name in a listing.
+func TestDiagnosticsNodesCanonical(t *testing.T) {
+	defer func() { cli.ShowNode = nil }()
+	names := map[string]string{"00000000000000a1": "jay4", "00000000000000a2": "jay1", "00000000000000a3": "vps-1"}
+	cli.ShowNode = func(id string) string {
+		if n, ok := names[id]; ok {
+			return n
+		}
+		return id
+	}
+	// By name: vps-1, jay1, jay4, jay1 resolves to a3, a2, a1, a2.
+	got := canonicalDiagnosticsNodes([]string{"00000000000000a3", "00000000000000a2", "00000000000000a1", "00000000000000a2"})
+	if !slices.Equal(got, []string{"00000000000000a1", "00000000000000a2", "00000000000000a3"}) {
+		t.Fatal(got)
+	}
+	if text := diagnosticsNodesText(got); text != "jay4, jay1, vps-1" {
+		t.Fatal(text)
 	}
 }

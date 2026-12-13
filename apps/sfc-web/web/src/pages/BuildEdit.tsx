@@ -29,6 +29,7 @@ import { Pick, type SelItem } from '../components/Selector';
 import { NODE_KIND } from '../lib/pickSources';
 import { tr } from '../i18n';
 import { nodeName } from '../lib/nodeNames';
+import { BOOK, bookLive, buildsLive, serversLive, tenantRecordLive } from '../lib/liveTopics';
 
 const mb = (b: number) => (b / 1e6).toFixed(0);
 const pctOf = (p: ZipProgress) => (p.total ? Math.floor((p.sent / p.total) * 100) : 0);
@@ -278,7 +279,7 @@ function useSteps(onDone: () => void, rev: { current: number }) {
 export function BuildEditPage() {
   const { id } = useParams();
   const { tenant, canDeploy } = useTenantRole();
-  const ctxQ = usePoll((s) => buildContexts(tenant, s), [tenant], 0);
+  const ctxQ = usePoll((s) => buildContexts(tenant, s), [tenant], 0, buildsLive(tenant));
   if (!canDeploy) return <Card title={tr('빌드 컨텍스트')}>{NEED}</Card>;
   return (
     <Load q={ctxQ} what={tr('빌드 컨텍스트를 불러오지 못했습니다')}>
@@ -304,17 +305,17 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
   const toast = useToast();
   const [params] = useSearchParams();
   const isNew = !cur;
-  const polQ = usePoll((s) => buildPolicy(tenant, s), [tenant], 0);
+  const polQ = usePoll((s) => buildPolicy(tenant, s), [tenant], 0, buildsLive(tenant));
   // 빌드하지 않는 노드(#693)는 새 컨텍스트의 빌드 노드로 고르지 못한다
-  const nodesQ = usePoll((s) => nodesOverview(s, tenant).then((o) => new Map(o.nodes.map((n) => [n.id, n]))), [tenant], 0);
+  const nodesQ = usePoll((s) => nodesOverview(s, tenant).then((o) => new Map(o.nodes.map((n) => [n.id, n]))), [tenant], 0, serversLive);
   const [f, setF] = useState<Form>(() => (cur ? fromCtx(cur) : blank(tenant, (['upload', 'git', 'draft'].includes(params.get('kind') ?? '') ? params.get('kind') : 'draft') as BuildKind, '')));
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
   // 새 컨텍스트의 빌드 노드: 정책의 첫 노드
   useEffect(() => {
     if (!cur && !f.node && polQ.data?.nodes[0]) set({ node: polQ.data.nodes[0].node, platforms: f.platforms.filter((x) => polQ.data!.platforms.includes(x)).length ? f.platforms : polQ.data.platforms.slice(0, 1) });
   }, [polQ.data]); // eslint-disable-line react-hooks/exhaustive-deps
-  const trustQ = usePoll((s) => imageTrust(tenant, s), [tenant], 0);
-  const vaultQ = usePoll((s) => vault(tenant, s), [tenant], 0);
+  const trustQ = usePoll((s) => imageTrust(tenant, s), [tenant], 0, tenantRecordLive(tenant));
+  const vaultQ = usePoll((s) => vault(tenant, s), [tenant], 0, bookLive(BOOK.vault));
   const secrets = useMemo(() => (vaultQ.data?.items ?? []).filter((v) => v.kind === 'object' && v.status === 'active'), [vaultQ.data]);
   const trust = trustQ.data?.rules ?? [];
   // 직접 작성: 초안 파일과 Dockerfile(내용은 file 끝점). revision이 편집의 expected

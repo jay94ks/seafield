@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -201,7 +202,31 @@ func (r *Runtime) nodeDiagnosticsLocal(ctx context.Context, read control.NodeDia
 		Index, MembersRoot, ConfigurationIndex    uint64
 		Node, Phase                               string
 		Voter, Cordoned, AdmitsWork, NativeClosed bool
-	}{1, current.Index, current.MembersRoot, nodeConfigurationIndex(d), read.Node, string(node.Node.Phase), node.Node.Member.Voter, node.Scheduling.Enabled, node.AdmitsWork, node.Node.Closure != nil && node.Node.Closure.Closed}
+		// OutsideWorkloadSlice lists the running workloads made before the
+		// workload memory budget; a redeploy moves them under it.
+		OutsideWorkloadSlice []string `json:",omitempty"`
+		// SwapAboveAllowance lists the workloads whose swap bound is still
+		// above their allowance; it is never lowered on a running container.
+		SwapAboveAllowance []string `json:",omitempty"`
+		// DaemonMemory is the bound of sfcd and sfed together (node.yaml
+		// memory.daemons) and the slice's current use, anon and file apart.
+		DaemonMemory *DaemonMemory `json:",omitempty"`
+		// WorkloadMemory is the effective workload budget and where each
+		// number comes from (node.yaml memory.reserve, memory.workloadSwap,
+		// the node quota, or the default).
+		WorkloadMemory *WorkloadMemory `json:",omitempty"`
+		// HeapProfilePath is where this read also wrote its heap profile on
+		// the node (copy it over SSH); empty when it could not be written.
+		HeapProfilePath string `json:",omitempty"`
+		// Goroutines is the process's goroutine count and GoroutineTop the
+		// largest groups of goroutines that stand at the same stack, by their
+		// top frame (the debug=1 profile, summarized), so a leak shows even
+		// when the goroutine profile did not fit the bundle.
+		Goroutines   int
+		GoroutineTop []GoroutineGroup `json:",omitempty"`
+		// GoRuntime is the Go runtime's memory account (runtime/metrics).
+		GoRuntime *GoRuntime
+	}{1, current.Index, current.MembersRoot, nodeConfigurationIndex(d), read.Node, string(node.Node.Phase), node.Node.Member.Voter, node.Scheduling.Enabled, node.AdmitsWork, node.Node.Closure != nil && node.Node.Closure.Closed, r.outsideWorkloadSlice(), r.swapAboveAllowance(), r.daemonMemoryStatus(), r.workloadMemoryStatus(), r.writeDiagnosticHeapProfile(profiles, now), runtime.NumGoroutine(), goroutineTop(goroutineTopGroups), readGoRuntime()}
 	return packNodeDiagnostics(read.Node, now, config, status, logs, omitted, profiles...)
 }
 
@@ -260,4 +285,22 @@ func (r *Runtime) nodeDiagnosticEvents(node string, now time.Time) ([]nodeDiagno
 		}
 	}
 	return logs, omitted, nil
+}
+
+// writeDiagnosticHeapProfile keeps the heap profile of this read on disk too,
+// whether or not the bundle can hold it; "" when there is none or it failed.
+func (r *Runtime) writeDiagnosticHeapProfile(profiles []diagnosticProfile, now time.Time) string {
+	if r.profileDir == "" {
+		return ""
+	}
+	for _, p := range profiles {
+		if p.name == "profile-heap.pb.gz" {
+			path, err := writeDiagnosticHeap(r.profileDir, now, p.data)
+			if err != nil {
+				return ""
+			}
+			return path
+		}
+	}
+	return ""
 }

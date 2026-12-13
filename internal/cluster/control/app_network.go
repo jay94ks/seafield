@@ -227,10 +227,10 @@ func (p Policy) reduceAppDNS(s state.State, r AppProgress, apps Apps, entry appE
 	if err != nil {
 		return appRefusal("the app's DNS projection does not build", err)
 	}
-	return p.publishDNSGroup(s, c, projection, entry.Origin.Session.User, apps, group)
+	return p.publishDNSGroup(s, c, projection, entry.Origin.Session.User, apps, group, false)
 }
 
-func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection ResourceProjection, actor string, apps Apps, group appDNSGroup) (map[string][]byte, state.Code) {
+func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection ResourceProjection, actor string, apps Apps, group appDNSGroup, leaving bool) (map[string][]byte, state.Code) {
 	var err error
 	var n appNetworkState
 	if apps.network != nil {
@@ -287,7 +287,12 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 		subnet := local.Pools[subnetIndex]
 		source := services.Source{Cluster: p.Cluster, Tenant: group.Tenant, Network: local.ID, Pool: subnet.ID, Node: local.Node, Owner: local.Owner, NetworkGeneration: local.Generation, Prefix: subnet.Prefix, Gateway: subnet.Gateway, MTU: subnet.MTU}
 		var ref services.ReferenceConsumer
-		n.Authority, ref, err = n.Authority.GrantDNSInstance(c, projection.Resources.Networks, actor, n.Authority.DNSReferenceGeneration(group.Tenant, row.Config.ID, source), row.Config)
+		grant := n.Authority.GrantDNSInstance
+		if leaving && group.Managed && !row.Config.Enabled && local.Draining {
+			// A leaving member's instance is granted in its retiring form.
+			grant = n.Authority.GrantRetiringDNSInstance
+		}
+		n.Authority, ref, err = grant(c, projection.Resources.Networks, actor, n.Authority.DNSReferenceGeneration(group.Tenant, row.Config.ID, source), row.Config)
 		if err != nil {
 			return appRefusal("the DNS instance cannot be granted", err)
 		}

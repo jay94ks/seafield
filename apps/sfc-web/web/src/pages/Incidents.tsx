@@ -49,9 +49,10 @@ import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import { ActionSheet, Sheet } from '../mobile/Sheet';
 import { ApproveBar, ConfirmApproveSheet, needsConfirm } from '../mobile/Approve';
-import { incidentLive, incidentsLive } from '../lib/liveTopics';
+import { incidentLive, incidentsLive, webRecordLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { dayTime } from '../lib/format';
+import { paths } from '../lib/paths';
 
 const PAGE = 5;
 
@@ -1097,7 +1098,7 @@ const LEVEL_CONFIRM: Record<Level, (p: Policy) => [string, string]> = {
 
 export function IncidentPolicyPage() {
   const phone = usePhone();
-  const q = usePoll((s) => policy(s), []);
+  const q = usePoll((s) => policy(s), [], 0, webRecordLive('incident-policy'));
   if (phone) return <MPolicy q={q} />;
   return (
     <>
@@ -1184,7 +1185,7 @@ function MPolicy({ q }: { q: ReturnType<typeof usePoll<Policy>> }) {
               <div className="li">
                 {!p.apps.length && <div className="muted">{tr('아직 앱이 없습니다.')}</div>}
                 {p.apps.map((a) => (
-                  <button key={`${a.tenant}/${a.app}`} type="button" onClick={() => navigate(`/deploy/apps/${encodeURIComponent(a.tenant)}/${encodeURIComponent(a.app)}/incident`)}>
+                  <button key={`${a.tenant}/${a.app}`} type="button" onClick={() => navigate(`${paths.app(a.tenant, a.app)}/incident`)}>
                     <span className="el">
                       <b>{a.app}</b> · {a.tenant}
                     </span>
@@ -1368,7 +1369,7 @@ function PolicyBody({ p, onChange }: { p: Policy; onChange: () => void }) {
             </div>
             {!p.apps.length && <div className="gr muted">{tr('아직 앱이 없습니다.')}</div>}
             {p.apps.map((a) => {
-              const to = `/deploy/apps/${encodeURIComponent(a.tenant)}/${encodeURIComponent(a.app)}/incident`;
+              const to = `${paths.app(a.tenant, a.app)}/incident`;
               return (
                 <div key={`${a.tenant}/${a.app}`} className="gr apps">
                   <span>{a.tenant}</span>

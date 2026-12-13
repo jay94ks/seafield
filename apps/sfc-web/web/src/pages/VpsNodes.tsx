@@ -167,7 +167,7 @@ function Body({ v, members, onDlg, onRefresh }: { v: VpsView; members: Set<strin
     return [
       off ? { label: tr('재개'), onSelect: () => onDlg({ kind: 'resume', s }) } : { label: tr('중지…'), onSelect: () => onDlg({ kind: 'stop', s }), disabledReason: s.phase !== 'running' ? why ?? tr('실행 중인 노드만 끕니다') : undefined },
       { label: tr('상한 변경…'), onSelect: () => onDlg({ kind: 'cap', s }) },
-      { label: tr('노드 상세 보기'), onSelect: () => navigate(`/servers/${encodeURIComponent(s.name)}`), disabledReason: members.has(s.name) ? undefined : tr('아직 클러스터에 가입하지 않았습니다') },
+      { label: tr('노드 상세 보기'), onSelect: () => navigate(`/c/nodes/${encodeURIComponent(s.name)}`), disabledReason: members.has(s.name) ? undefined : tr('아직 클러스터에 가입하지 않았습니다') },
       // 가입이 늦거나 실패하면 관리자가 판단한다(Jay 2026-12-10 00:38): 지금 다시 시도하거나 SSH로 직접 본다
       { label: tr('가입 다시 시도'), onSelect: () => void retry(s), disabledReason: s.phase !== 'installing' ? tr('설치·가입 중인 노드만') : undefined },
       { label: tr('SSH 접속 정보…'), onSelect: () => onDlg({ kind: 'login', s }), disabledReason: s.phase !== 'installing' ? tr('설치·가입 중인 노드만') : undefined },
@@ -895,8 +895,8 @@ const OUTCOME: Record<string, [string, string]> = { withdraw: ['wa', tr('임시�
 
 /** 중지: 새 배치 막기 → 비우기(끝날 때까지) → DNS 빼기·TTL 기다림·끄기(sfcd) */
 function StopDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; member: boolean; onClose: () => void }) {
-  const plan = usePoll((sig) => vpsDnsPlan(s.name, sig), [s.name]);
-  const drain = usePoll((sig) => (member ? nodeDrainPlan(s.name, sig) : Promise.resolve(undefined)), [s.name, member]);
+  const plan = usePoll((sig) => vpsDnsPlan(s.name, sig), [s.name], 0, vpsLive);
+  const drain = usePoll((sig) => (member ? nodeDrainPlan(s.name, sig) : Promise.resolve(undefined)), [s.name, member], 0, vpsLive);
   const m = useMutation();
   const [step, setStep] = useState<'' | 'cordon' | 'drain' | 'stop' | 'done'>('');
   const [stepErr, setStepErr] = useState<string>();
@@ -1100,7 +1100,7 @@ function DeleteDialog({ v, s, member, onClose }: { v: VpsView; s: VpsServer; mem
       {blocked && !s.voter && (
         <div className="note wa small">
           
-          {tr('클러스터에 들어온 노드라 먼저 비우고 클러스터에서 제거해야 합니다.')} <Link to={`/servers/${encodeURIComponent(s.name)}`}>{tr('노드 상세')}</Link>{tr('의 ‘비우기…’와 ‘클러스터에서 제거…’를 한 뒤 다시 여세요.')}
+          {tr('클러스터에 들어온 노드라 먼저 비우고 클러스터에서 제거해야 합니다.')} <Link to={`/c/nodes/${encodeURIComponent(s.name)}`}>{tr('노드 상세')}</Link>{tr('의 ‘비우기…’와 ‘클러스터에서 제거…’를 한 뒤 다시 여세요.')}
         </div>
       )}
       <Field label={<>{tr('확인하려면')} <b className="mono">{s.name}</b>  {tr('입력')}</>}>

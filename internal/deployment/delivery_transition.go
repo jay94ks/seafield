@@ -150,7 +150,7 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 			if at < 0 || a.d.Claims[at].Removed || deliveryDesiredMatches(step, Blueprint{candidate.Plan}, ctx) {
 				continue
 			}
-			if IngressRuntimeUpdate(a.d.Claims[at], step) || TaskAliasRuntimeUpdate(a.d.Claims[at], step) || TaskNetworkRuntimeUpdate(a.d.Claims[at], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[at], step) || TaskSettingsRuntimeUpdate(a.d.Claims[at], step) {
+			if IngressRuntimeUpdateWith(a.d.Claims[at], step, ctx.Features[FeatureIngressSharedRuntime]) || TaskAliasRuntimeUpdate(a.d.Claims[at], step) || TaskNetworkRuntimeUpdate(a.d.Claims[at], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[at], step) || TaskSettingsRuntimeUpdate(a.d.Claims[at], step) {
 				continue
 			}
 			switch step.Kind {

@@ -11,6 +11,7 @@ import { casFailed, MutationError, OpPanel, useMutation } from './OpPanel';
 import { useToast } from './Toast';
 import { Badge } from './ui';
 import { tr } from '../i18n';
+import { serversLive } from '../lib/liveTopics';
 
 export type CompatRow = UserCredential & { compat: NonNullable<UserCredential['compat']> };
 const isCompat = (c: UserCredential): c is CompatRow => c.kind === 'compat' && !!c.compat;
@@ -24,7 +25,7 @@ export const federationRows = (list: UserCredential[]): FederationRow[] => list.
 
 /** 기능 목록을 한 번 읽는다. 읽지 못하면(관리자가 아님 등) undefined: 막지 않고 sfcd 판정에 맡긴다 */
 export function useClusterFeatureSet(): Set<string> | undefined {
-  const q = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0);
+  const q = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0, serversLive);
   return q.data ? new Set(q.data.cluster) : undefined;
 }
 

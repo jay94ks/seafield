@@ -38,11 +38,12 @@ import { fmtBytes } from '../lib/format';
 import { usePoll } from '../lib/usePoll';
 import { sendOnce, uncertain } from '../lib/opRetry';
 import { ApprovalPrompt } from './VaultApproval';
-import { registriesLive } from '../lib/liveTopics';
+import { BOOK, bookLive, registriesLive, serversLive } from '../lib/liveTopics';
 import { Pick } from '../components/Selector';
 import { NODE_KIND, nodeItems } from '../lib/pickSources';
 import { tr } from '../i18n';
 import { NodeName } from '../lib/nodeNames';
+import { paths } from '../lib/paths';
 
 const NEED = tr('이 테넌트의 저장소 관리 권한이 필요합니다');
 
@@ -354,8 +355,8 @@ export function ExternalTab() {
 export function ExternalRegistriesView({ tenant, canDeploy }: { tenant: string; canDeploy: boolean }) {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
-  const list = usePoll((s) => externalRegistries(tenant, s), [tenant]);
-  const secretsQ = usePoll((s) => (tenant ? vault(tenant, s) : vaultList(CLUSTER_VAULT, s)), [tenant], 0);
+  const list = usePoll((s) => externalRegistries(tenant, s), [tenant], 0, bookLive(BOOK.externalRegistries));
+  const secretsQ = usePoll((s) => (tenant ? vault(tenant, s) : vaultList(CLUSTER_VAULT, s)), [tenant], 0, bookLive(BOOK.vault));
   const builtinQ = usePoll((s) => (tenant ? registries(tenant, s) : clusterRegistries(s)), [tenant], 0, tenant ? registriesLive(tenant) : undefined);
   const secrets = useMemo(() => (secretsQ.data?.items ?? []).filter((s) => s.kind === 'object' && s.status === 'active'), [secretsQ.data]);
   const builtin = useMemo(() => (builtinQ.data?.items ?? []).map((r) => r.endpoint), [builtinQ.data]);
@@ -734,7 +735,7 @@ function UsersCard({ tenant, r }: { tenant: string; r: ExternalRegistry }) {
               {u.map((x, i) => (
                 <tr key={i}>
                   <td>
-                    {x.app && tenant ? <Link to={`/deploy/apps/${encodeURIComponent(tenant)}/${encodeURIComponent(x.app)}`}>{useLabel(x)}</Link> : useLabel(x)}
+                    {x.app && tenant ? <Link to={paths.app(tenant, x.app)}>{useLabel(x)}</Link> : useLabel(x)}
                     {x.deployment && <span className="muted"> ({x.deployment})</span>}
                   </td>
                   <td className="mono">{x.node ?? '—'}</td>
@@ -1033,7 +1034,7 @@ function UnregisterDialog({ tenant, r, onClose, onDone }: { tenant: string; r: E
  */
 function BindDialog({ tenant, r, onClose, onDone }: { tenant: string; r: ExternalRegistry; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
-  const nodesQ = usePoll((s) => nodesOverview(s), [], 0);
+  const nodesQ = usePoll((s) => nodesOverview(s), [], 0, serversLive);
   const nodes = (nodesQ.data?.nodes ?? []).map((n) => n.id);
   const [node, setNode] = useState('');
   useEffect(() => {

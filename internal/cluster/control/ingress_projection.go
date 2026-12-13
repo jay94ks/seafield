@@ -143,7 +143,7 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 		nodeListeners[node] += delta.listeners
 		return nil
 	}
-	objects := s.Objects("")
+	objects := s.SharedObjects()
 	for _, key := range desired.Sorted(result.Goals) {
 		g := result.Goals[key]
 		if g.Goal.Kind != "ingress" {

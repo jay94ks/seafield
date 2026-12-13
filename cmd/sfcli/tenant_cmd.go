@@ -458,6 +458,7 @@ when interrupted, run 'sfcli op resume ID' later to finish.`,
 func finishTenantDelete(c *cli.Context, g *globals, s *session, tenant, opID string, wait bool) (cli.State, string, error) {
 	printed := -1
 	for {
+		s.fresh(c.Ctx) // the wait can outlive the 5-minute CLI session
 		ctx, cancel := g.Deadline(c)
 		status, err := s.Client.TenantRetirement(ctx, s.Target, s.Stored.Session, tenant, "")
 		cancel()

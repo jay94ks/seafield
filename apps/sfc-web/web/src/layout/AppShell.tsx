@@ -123,7 +123,7 @@ function Shell() {
   const { expired, disconnected, clearDisconnected } = useAuth();
   const navigate = useNavigate();
   useNow(30_000);
-  // 내 화면 설정(시간대·자동 갱신 주기·표 줄 간격)을 로그인한 계정 것으로 맞춘다
+  // 내 화면 설정(시간대·표 줄 간격)을 로그인한 계정 것으로 맞춘다
   useEffect(() => {
     const ctl = new AbortController();
     loadPrefs(ctl.signal).then(applyPrefs, () => undefined);

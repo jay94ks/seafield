@@ -110,6 +110,8 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 		v.BeginTarget = &target
 	}
 	if execution, exists := i.Execution(); exists {
+		v.Facts = execution.Facts()
+		v.OpenOldForm = i.OpenOldForm()
 		if replacement, ok := execution.Replacement(); ok {
 			v.Replacement = &replacement
 			if retirement, pending := i.Retirement(); pending && retirement.KeepExecution {

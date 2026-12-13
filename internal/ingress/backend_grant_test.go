@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package ingress
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jay94ks/seafield/internal/ingress/tree"
+	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
+)
+
+// grantDeps is the node's dependencies plus a grant dialer that connects to
+// target (the task's node, in a test the backend server itself) or refuses.
+type grantDeps struct {
+	boundaryDependencies
+	target  string
+	refuse  string
+	dials   atomic.Int64
+	last    atomic.Pointer[BackendSpec]
+	acquire atomic.Int64
+}
+
+func (d *grantDeps) Acquire(ctx context.Context, b BackendSpec, c string) error {
+	d.acquire.Add(1)
+	return d.boundaryDependencies.Acquire(ctx, b, c)
+}
+
+func (d *grantDeps) DialGrant(ctx context.Context, b BackendSpec) (net.Conn, error) {
+	d.dials.Add(1)
+	d.last.Store(&b)
+	if d.refuse != "" {
+		return nil, &GrantError{Code: d.refuse}
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp", d.target)
+}
+
+func grantBackend(base BackendSpec, owner string) BackendSpec {
+	base.Address = netip.Addr{}
+	base.Grant = &BackendGrant{Owner: owner, Key: "ingress/team/app-g", Service: "web"}
+	return base
+}
+
+func startGrantApp(t *testing.T, ctx context.Context, deps *grantDeps, normalURL string) (*Manager, netip.AddrPort) {
+	t.Helper()
+	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	address := netip.MustParseAddrPort(sfcptest.Port(t))
+	if err = m.ConfigureGateways(GatewayConfiguration{Local: Gateway{Enabled: true, Addresses: []netip.Addr{address.Addr()}, Ports: []uint16{address.Port()}, AllowedSources: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Listeners: []Listener{{ID: "web", Address: address.String()}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.SetBlocks(1, "node-a", nil, uint64(time.Now().Unix())); err != nil {
+		t.Fatal(err)
+	}
+	s := sharedTestSpec("team", "grant/app-g#1.0", "g.test", normalURL)
+	s.Services[0].Source = &ServiceSource{Service: "web", Port: 8080}
+	granted := grantBackend(s.Services[0].Backends[0], strings.Repeat("ab", 32))
+	granted.ID, granted.Task, granted.Port = "w2", "task/w2", 8080
+	s.Services[0].Backends = append(s.Services[0].Backends, granted)
+	if err = m.Reconcile(ctx, "grant/app-g#1.0", 1, 1, &s); err != nil {
+		t.Fatal(err)
+	}
+	wait := time.Now().Add(3 * time.Second)
+	for o, _ := m.Observe("grant/app-g#1.0"); !o.Started; o, _ = m.Observe("grant/app-g#1.0") {
+		if time.Now().After(wait) {
+			t.Fatal("instance did not start", o)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	host := "g.test:" + strconv.Itoa(int(address.Port()))
+	entries := []tree.Entry{{ID: "e", Target: tree.Target{Kind: tree.TargetApp, Tenant: "team", Name: "grant/app-g#1.0", Service: "web", Port: 8080}}}
+	m.SetTree(2, treeApply(t, tree.Tree{}, treeOp(t, tree.OpDomainAdd, "g.test", tree.DomainValue{}), treeOp(t, tree.OpSlotAdd, host+"/", tree.SlotValue{Kind: tree.SlotBalance, Entries: entries})), treeTestResolver)
+	m.OpenTree()
+	return m, address
+}
+
+func grantGet(t *testing.T, ctx context.Context, address netip.AddrPort, path ...string) (int, string) {
+	t.Helper()
+	p := "/"
+	if len(path) > 0 {
+		p = path[0]
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+address.String()+p, nil)
+	req.Host = "g.test"
+	response, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(raw)
+}
+
+// A granted backend and a normal one serve the same service: both answer,
+// the granted one through DialGrant with the backend it was selected for,
+// and the network dependency is acquired for the normal one only.
+func TestGrantedAndNormalBackendServeOneService(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	normal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "normal") }))
+	defer normal.Close()
+	granted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "granted") }))
+	defer granted.Close()
+	deps := &grantDeps{boundaryDependencies: boundaryDependencies{}, target: strings.TrimPrefix(granted.URL, "http://")}
+	_, address := startGrantApp(t, ctx, deps, normal.URL)
+	seen := map[string]int{}
+	for range 20 {
+		code, body := grantGet(t, ctx, address)
+		if code != 200 {
+			t.Fatalf("status %d %q", code, body)
+		}
+		seen[body]++
+	}
+	if seen["normal"] == 0 || seen["granted"] == 0 {
+		t.Fatalf("both backends must serve: %v", seen)
+	}
+	if b := deps.last.Load(); b == nil || b.ID != "w2" || b.Grant == nil || b.Grant.Key != "ingress/team/app-g" || b.Task != "task/w2" || b.Generation != 1 {
+		t.Fatalf("dialed backend: %+v", b)
+	}
+	if deps.acquire.Load() != 1 {
+		t.Fatalf("network acquired %d times, want only the normal backend", deps.acquire.Load())
+	}
+}
+
+// A refusal marks the granted backend unhealthy with its own reason, and the
+// service keeps answering from the other backend.
+func TestGrantRefusalLeavesTheNormalBackend(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	normal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "normal") }))
+	defer normal.Close()
+	for _, code := range []string{"denied", "grant-off", "dial-failed"} {
+		t.Run(code, func(t *testing.T) {
+			deps := &grantDeps{boundaryDependencies: boundaryDependencies{}, refuse: code}
+			_, address := startGrantApp(t, ctx, deps, normal.URL)
+			time.Sleep(300 * time.Millisecond)
+			for range 10 {
+				if status, body := grantGet(t, ctx, address); status != 200 || body != "normal" {
+					t.Fatalf("%d %q", status, body)
+				}
+			}
+			if deps.dials.Load() == 0 {
+				t.Fatal("the granted backend was never tried")
+			}
+		})
+	}
+}
+
+func TestGrantedBackendNeedsNoAddressAndAFullGrant(t *testing.T) {
+	s := sharedTestSpec("team", "app-g", "g.test", "http://127.0.0.1:1")
+	s.Services[0].Backends[0] = grantBackend(s.Services[0].Backends[0], strings.Repeat("cd", 32))
+	s.Services[0].Backends[0].Port = 8080
+	if _, err := DecodeLocalSpec(marshal(s)); err != nil {
+		t.Fatalf("granted backend: %v", err)
+	}
+	for name, mutate := range map[string]func(*BackendSpec){
+		"with an address": func(b *BackendSpec) { b.Address = netip.MustParseAddr("10.0.0.1") },
+		"short owner":     func(b *BackendSpec) { b.Grant.Owner = "ab" },
+		"no key":          func(b *BackendSpec) { b.Grant.Key = "" },
+		"no service":      func(b *BackendSpec) { b.Grant.Service = "" },
+	} {
+		c := s
+		c.Services = []Service{{ID: "web", Backends: []BackendSpec{s.Services[0].Backends[0]}}}
+		g := *c.Services[0].Backends[0].Grant
+		c.Services[0].Backends[0].Grant = &g
+		mutate(&c.Services[0].Backends[0])
+		if _, err := DecodeLocalSpec(marshal(c)); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	if !errors.Is(&GrantError{Code: "x", Err: ErrRoute}, ErrRoute) {
+		t.Fatal("GrantError does not unwrap")
+	}
+}
+
+// Each refusal of the owner is its own failure kind, so the health record and
+// the failure log say which one the backend is down for.
+func TestGrantRefusalsAreDistinctFailureKinds(t *testing.T) {
+	seen := map[string]bool{}
+	for _, code := range []string{"denied", "grant-off", "dial-failed", "unreachable"} {
+		kind := proxyFailureKind(context.Background(), &url.Error{Op: "Get", Err: &GrantError{Code: code}})
+		if !strings.HasPrefix(kind, "grant-") || seen[kind] {
+			t.Fatalf("%s: kind %q", code, kind)
+		}
+		seen[kind] = true
+	}
+}
+
+// Retiring a grant instance drains it: a request in flight on the granted
+// backend completes, then the instance is Gone; nothing new is accepted
+// after the drain starts, and nothing is bound beyond the shared gateway
+// listener the instance rides on.
+func TestGrantInstanceDrainsInFlightRequestsBeforeGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	normal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "normal") }))
+	defer normal.Close()
+	entered, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	defer open()
+	granted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			entered <- struct{}{}
+			<-release
+		}
+		io.WriteString(w, "granted")
+	}))
+	defer granted.Close()
+	deps := &grantDeps{boundaryDependencies: boundaryDependencies{}, target: strings.TrimPrefix(granted.URL, "http://")}
+	m, address := startGrantApp(t, ctx, deps, normal.URL)
+	if o, _ := m.Observe("grant/app-g#1.0"); len(o.Listeners) != 0 {
+		t.Fatalf("the instance bound its own listener: %v", o.Listeners)
+	}
+	// Requests go out one at a time until one is held inside the granted
+	// backend (round-robin sends the others to the normal backend).
+	done := make(chan string, 16)
+	started := 0
+	for ; started < 12; started++ {
+		go func() { _, body := grantGet(t, ctx, address, "/slow"); done <- body }()
+		select {
+		case <-entered:
+		case <-time.After(300 * time.Millisecond):
+			continue
+		}
+		break
+	}
+	if started == 12 {
+		t.Fatal("no request reached the granted backend")
+	}
+	started++
+	kept, _ := m.Kept("grant/app-g#1.0")
+	o, _ := m.Observe("grant/app-g#1.0")
+	// (a dynamic instance drains at the same revision; this fixture is not one)
+	drain := kept
+	drain.Lifecycle.Drain, drain.Lifecycle.Nonce = true, [16]byte{1}
+	if err := m.Reconcile(ctx, "grant/app-g#1.0", o.Revision+1, o.Generation, &drain); err != nil {
+		t.Fatal(err)
+	}
+	if o, _ = m.Observe("grant/app-g#1.0"); o.Gone {
+		t.Fatal("gone with a request in flight")
+	}
+	open()
+	grantedBodies := 0
+	for range started {
+		select {
+		case body := <-done:
+			if body != "granted" && body != "normal" {
+				t.Fatalf("in-flight request: %q", body)
+			}
+			if body == "granted" {
+				grantedBodies++
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("in-flight request did not finish")
+		}
+	}
+	if grantedBodies == 0 {
+		t.Fatal("the request held in the granted backend did not complete")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_ = m.Reconcile(ctx, "grant/app-g#1.0", o.Revision+1, o.Generation, &drain)
+		if o, _ = m.Observe("grant/app-g#1.0"); o.Gone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never gone after the requests finished")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A committed spec never carries a grant; only a node-local one does.
+func TestDecodeSpecRefusesGrantButLocalAccepts(t *testing.T) {
+	s := sharedTestSpec("team", "app", "app.test", "http://127.0.0.1:1")
+	s.DynamicBackends = true
+	s.BindingRevision = 1
+	b := s.Services[0].Backends[0]
+	b.Address = netip.Addr{}
+	b.Revision = b.Generation
+	b.Grant = &BackendGrant{Owner: strings.Repeat("a", 64), Key: "k", Service: "web"}
+	s.Services[0].Backends = []BackendSpec{b}
+	raw := string(marshal(s))
+	if _, err := DecodeSpec(raw); err == nil {
+		t.Fatal("DecodeSpec accepted a granted backend")
+	}
+	if _, err := DecodeLocalSpec(raw); err != nil {
+		t.Fatalf("DecodeLocalSpec refused it: %v", err)
+	}
+	if _, err := decodeFor("app", raw); err == nil {
+		t.Fatal("a committed key accepted a grant")
+	}
+	if _, err := decodeFor(LocalInstancePrefix+"app#1.0", raw); err != nil {
+		t.Fatalf("a local key refused it: %v", err)
+	}
+}

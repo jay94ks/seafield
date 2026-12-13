@@ -20,6 +20,7 @@ import { parsePorts } from './Routes';
 import { Pick, type SelItem } from '../components/Selector';
 import { NETWORK_KIND, networkItems } from '../lib/pickSources';
 import { tr } from '../i18n';
+import { appsLive, tenantsLive } from '../lib/liveTopics';
 
 type End = BridgeView['a'];
 const endText = (e: End) => `${e.tenant}/${e.network}`;
@@ -323,12 +324,12 @@ function BridgeCreateDialog({ tenant, nets, bridges, onClose, onDone }: { tenant
   const [proto, setProto] = useState<'tcp' | 'udp'>('tcp');
   const [ports, setPorts] = useState('');
   const [sent, setSent] = useState<Record<string, unknown>>();
-  const tq = usePoll((s) => tenantList(s).catch(() => []), []);
+  const tq = usePoll((s) => tenantList(s).catch(() => []), [], 0, tenantsLive);
   const others = (tq.data ?? []).map((x) => x.id).filter((x) => x !== tenant);
   const same = pt === tenant;
   const ptOk = !!pt && NAME.test(pt);
   // 다른 테넌트: 받기를 켠 망(bridge-endpoints, #728)에서 고른다. 끝점을 못 읽으면(옛 데몬 등) 망 이름을 직접 쓴다
-  const pq = usePoll((s) => (!same && ptOk ? bridgeEndpoints(tenant, pt, s) : Promise.resolve(undefined)), [same, ptOk ? pt : '']);
+  const pq = usePoll((s) => (!same && ptOk ? bridgeEndpoints(tenant, pt, s) : Promise.resolve(undefined)), [same, ptOk ? pt : ''], 0, appsLive(pt));
   const peerList: { key: string; name: string; view?: NetworkView }[] = same ? usable.filter((n) => n.name !== net).map((n) => ({ key: n.key, name: n.name, view: n })) : (pq.data ?? []).map((x) => ({ key: `${x.tenant}/${x.network}`, name: x.network }));
   const typed = !same && !!pq.error;
   const pr = portsOn ? parsePorts(ports) : [];

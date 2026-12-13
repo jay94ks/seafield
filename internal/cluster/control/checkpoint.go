@@ -366,8 +366,7 @@ func storedRefsUncached(s state.State, key string) (map[string]bool, error) {
 	if !root.Present || canonical([]byte(root.Value), &header) != nil {
 		return nil, ErrCatalog
 	}
-	objects := s.Objects(key + "/")
-	skeleton, err := readBlob(objects, key, header.Skeleton, map[string]bool{})
+	skeleton, err := readBlob(s, key, header.Skeleton, map[string]bool{})
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +386,7 @@ func storedRefsUncached(s state.State, key string) (map[string]bool, error) {
 			return items(value)
 		}
 		for _, ref := range groups {
-			raw, err := readBlob(objects, key, ref, map[string]bool{})
+			raw, err := readBlob(s, key, ref, map[string]bool{})
 			if err != nil {
 				return err
 			}
@@ -401,7 +400,9 @@ func storedRefsUncached(s state.State, key string) (map[string]bool, error) {
 	return refs, err
 }
 
-func readBlob(objects map[string]state.Object, root, ref string, used map[string]bool) ([]byte, error) {
+// readBlob joins the parts of one blob by point lookups in s (the book's
+// objects were once copied into a map per read: 404 MB of the vps-1 heap).
+func readBlob(s state.State, root, ref string, used map[string]bool) ([]byte, error) {
 	digest, length, ok := parseBlobRef(ref)
 	if !ok {
 		return nil, ErrCatalog
@@ -409,7 +410,7 @@ func readBlob(objects map[string]state.Object, root, ref string, used map[string
 	value := make([]byte, 0, length)
 	for i := 0; i < blobParts(length); i++ {
 		key := blobPartKey(root, digest, i)
-		part := objects[key]
+		part := s.Object(key)
 		want := min(blobPartSize, length-len(value))
 		if !part.Present || len(part.Value) != want {
 			return nil, ErrCatalog
@@ -436,6 +437,26 @@ func readCheckpoint(s state.State, key string, cluster, anchor [32]byte) ([]byte
 		checkpointReads.put(memo, raw, revision)
 	}
 	return bytes.Clone(raw), revision, err
+}
+
+// readCheckpointShared is readCheckpoint for a caller that never changes the
+// bytes it gets and keeps them only read-only: a hit returns the memo's own
+// slice (no copy of a book that is hundreds of KB to MB), a miss the fresh
+// read. The checks are the same; only the copy is left out. The Apps book is
+// read this way many times a minute by idle passes and DNS queries.
+func readCheckpointShared(s state.State, key string, cluster, anchor [32]byte) ([]byte, uint64, error) {
+	if cluster == ([32]byte{}) || anchor == ([32]byte{}) {
+		return nil, 0, ErrCatalog
+	}
+	memo := checkpointMemoKey{s.ObjectsMark(key), key, cluster, anchor}
+	if raw, revision, ok := checkpointReads.getShared(memo); ok {
+		return raw, revision, nil
+	}
+	raw, revision, err := readCheckpointUncached(s, key, cluster, anchor)
+	if err == nil {
+		checkpointReads.put(memo, raw, revision)
+	}
+	return raw, revision, err
 }
 
 // checkpointReads remembers the last few successful book reads. The key is
@@ -481,6 +502,18 @@ func (m *checkpointMemo) get(k checkpointMemoKey) ([]byte, uint64, bool) {
 	return nil, 0, false
 }
 
+// getShared returns the memo's own slice: callers must not change it.
+func (m *checkpointMemo) getShared(k checkpointMemoKey) ([]byte, uint64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		if e := m.entries[i]; e.key == k {
+			return e.raw, e.revision, true
+		}
+	}
+	return nil, 0, false
+}
+
 func (m *checkpointMemo) put(k checkpointMemoKey, raw []byte, revision uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -498,9 +531,8 @@ func (m *checkpointMemo) put(k checkpointMemoKey, raw []byte, revision uint64) {
 
 func readCheckpointUncached(s state.State, key string, cluster, anchor [32]byte) ([]byte, uint64, error) {
 	root := s.Object(key)
-	objects := s.Objects(key + "/")
 	if root.Revision == 0 {
-		for _, o := range objects {
+		for _, o := range s.RangeObjects(key + "/") {
 			if o.Present {
 				return nil, 0, ErrCatalog
 			}
@@ -512,19 +544,19 @@ func readCheckpointUncached(s state.State, key string, cluster, anchor [32]byte)
 		return nil, 0, ErrCatalog
 	}
 	used := map[string]bool{}
-	skeleton, err := readBlob(objects, key, header.Skeleton, used)
+	skeleton, err := readBlob(s, key, header.Skeleton, used)
 	if err != nil {
 		return nil, 0, err
 	}
 	refs := map[string]bool{header.Skeleton: true}
 	raw, err := joinCheckpoint(skeleton, func(ref string) ([]byte, error) {
 		refs[ref] = true
-		return readBlob(objects, key, ref, used)
+		return readBlob(s, key, ref, used)
 	})
 	if err != nil {
 		return nil, 0, ErrCatalog
 	}
-	for k, o := range objects {
+	for k, o := range s.RangeObjects(key + "/") {
 		if o.Present && !used[k] {
 			return nil, 0, ErrCatalog
 		}

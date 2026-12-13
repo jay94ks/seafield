@@ -112,7 +112,7 @@ func (r *Runtime) refreshExistingRouteGates(view cluster.View) error {
 	if len(r.routes.gates) == 0 {
 		return nil
 	}
-	projection, err := r.controlPolicy.ProjectResources(view.State)
+	projection, err := r.controlPolicy.BorrowedProjection(view.State)
 	if err != nil || projection.NetworkAuthority == nil {
 		for _, gate := range r.routes.gates {
 			gate.view.Store(nil)

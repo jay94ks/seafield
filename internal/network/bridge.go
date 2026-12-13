@@ -170,7 +170,14 @@ func (d *BridgeDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 		if len(got.Network.Containers) != 0 {
 			return reconcile.EffectUnknown, errors.New("bridge still has Engine endpoints")
 		}
-		if err = api.NetworkRemove(ctx, got.Network.ID); err != nil {
+		if d.Hooks != nil {
+			done := d.Hooks.ExpectRemove(got.Network.ID)
+			err = api.NetworkRemove(ctx, got.Network.ID)
+			done()
+		} else {
+			err = api.NetworkRemove(ctx, got.Network.ID)
+		}
+		if err != nil {
 			return reconcile.EffectUnknown, err
 		}
 	} else if op.Kind == reconcile.Apply {

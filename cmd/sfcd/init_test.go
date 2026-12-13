@@ -214,3 +214,28 @@ func TestManagedInitHelpAndStrictConfiguration(t *testing.T) {
 		t.Fatal("configuration validation opened state root", err)
 	}
 }
+
+// --client-config-out names a file. A directory, or a file in a directory
+// that does not exist, is refused before the node is initialized.
+func TestInitRefusesAClientProfileItCannotWriteFirst(t *testing.T) {
+	root := t.TempDir()
+	admin, err := identity.Create(filepath.Join(root, "admin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(admin.Private)
+	path := filepath.Join(root, "node.yaml")
+	text := fmt.Sprintf("version: 1\nid: node-a\ndata: state\nlisten: '%s'\n", sfcptest.Port(t))
+	if err = os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{root, filepath.Join(root, "missing", "user.yaml")} {
+		var output, diagnostic bytes.Buffer
+		if code := run([]string{"--config", path, "init", "--admin-public-key", admin.Actor(), "--request-id", "init-one", "--client-config-out", out}, &output, &diagnostic); code != 2 || !strings.Contains(diagnostic.String(), "--client-config-out") {
+			t.Fatal(out, code, diagnostic.String())
+		}
+		if _, err := os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
+			t.Fatal("node initialized before the profile path was checked", out, err)
+		}
+	}
+}

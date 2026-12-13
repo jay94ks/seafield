@@ -96,6 +96,13 @@ const (
 	// SetNetworkDrainedTunnels is a system network route rewrite that keeps
 	// a draining member's TUN drained.
 	SetNetworkDrainedTunnels uint8 = 3
+	// SetNetworkLeaveDNS is a managed DNS view that leaves a leaving
+	// (draining) member out instead of refusing the whole view.
+	SetNetworkLeaveDNS uint8 = 4
+	// SetNetworkLeaveDNSApplied is the owner's report that its DNS instance
+	// applied a view without a leaving member, which ends the instance's
+	// coverage of that member.
+	SetNetworkLeaveDNSApplied uint8 = 5
 	// SetIngressTree is the ingress tree's own ops and fields (not a
 	// Routable kind).
 	SetIngressTree uint8 = 1
@@ -113,6 +120,9 @@ const (
 	SetAccountCompatCredentials uint8 = 3
 	// SetStateLedgerRotation is rotate-ledger's quiescence check.
 	SetStateLedgerRotation uint8 = 1
+	// SetStateTombstonePurge is the removal of the deleted control checkpoint
+	// blob parts (tombstones) the books leave in the state.
+	SetStateTombstonePurge uint8 = 2
 	// SetAccountCompatFederation is external JWT exchange (Credential
 	// Method compat-federation), the set reserved for it.
 	SetAccountCompatFederation uint8 = 4
@@ -132,6 +142,32 @@ const (
 	// again after the engine (not the app) stopped it (control/
 	// app_task_policy.go).
 	SetAppTaskEngineRestart uint8 = 2
+	// SetAppIngressDomainPermit is an app ingress step that listens only on
+	// shared gateway listeners: the domain's owner or approval is its permit,
+	// not the tenant's AllowedNodes on the gateway node (Jay 2026-11-28,
+	// tenant-domains).
+	SetAppIngressDomainPermit uint8 = 5
+	// SetAppCarriedRelease is the release of a binding whose Task was
+	// updated in place (same generation) but never carried to the new
+	// position before the app retired (control/app_bindings.go
+	// carryingClaim).
+	SetAppCarriedRelease uint8 = 3
+	// SetAppIngressSharedRuntime is the app ingress step whose shared gateway
+	// listeners changed, planned as a RuntimeUpdate (deployment.
+	// IngressRuntimeUpdate) instead of a Replace no deploy can run.
+	SetAppIngressSharedRuntime uint8 = 4
+	// SetAppObservationFacts is the owner observation that holds facts only:
+	// no check clock (AppChecks.ValidUntil, TaskFact.LastCheck.At), so a renewal
+	// is never a new fact (devel/design/r14-observation-facts.md).
+	SetAppObservationFacts uint8 = 7
+	// SetAppWorkloadMemoryBudget is the per-node workload memory budget: a
+	// system reserve, soft limits (memory.high) and a swap allowance per
+	// workload, and the verdict that counts them (Jay 2026-12-13).
+	SetAppWorkloadMemoryBudget uint8 = 8
+	// SetAppNodeMemoryOverrides is the node's own reserve and workload swap
+	// budget (node.yaml memory.reserve, memory.workloadSwap) in its committed
+	// hardware row, so the planner budgets by the values the node enforces.
+	SetAppNodeMemoryOverrides uint8 = 9
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
@@ -144,6 +180,26 @@ const (
 	// SetMemberVPSFailDelete is a failed VPS create the leader deletes by
 	// itself.
 	SetMemberVPSFailDelete uint8 = 2
+	// SetMemberNodeShellReadyOnChange is the node shell readiness report the
+	// owner writes only when it changed (control/node-shell).
+	SetMemberNodeShellReadyOnChange uint8 = 3
+	// SetMemberNodeShellActivityMemory is the node shell activity the owner
+	// keeps in the leader's memory instead of Raft.
+	SetMemberNodeShellActivityMemory uint8 = 4
+	// SetMemberIngressLiveBackends is the live ingress backend pool: Raft keeps
+	// only the generation order, the nodes report the backends.
+	SetMemberIngressLiveBackends uint8 = 6
+	// SetMemberNodeShellLive is the node shell session record kept on the
+	// owner node (node-local), not in the cluster state.
+	SetMemberNodeShellLive uint8 = 7
+	// SetMemberLiveHolds is the live hold table (internal/live): who holds
+	// a binding, volume or address, kept on every voter, not in Raft.
+	SetMemberLiveHolds uint8 = 5
+	// SetMemberIngressBackendGrant is the ingress backend grant: a gateway
+	// node reaches the backends of the app slots it is placed for through an
+	// SFCP stream the task's node opens (purpose 28), without joining the
+	// app network.
+	SetMemberIngressBackendGrant uint8 = 8
 )
 
 var groupNames = map[uint8]string{
@@ -160,25 +216,40 @@ var groupNames = map[uint8]string{
 }
 
 var setNames = map[[2]uint8]string{
-	{GroupNetwork, SetNetworkTransit}:             "transit",
-	{GroupNetwork, SetNetworkRotatedClosure}:      "rotated-closure",
-	{GroupNetwork, SetNetworkDrainedTunnels}:      "drained-tunnels",
-	{GroupIngress, SetIngressTree}:                "tree",
-	{GroupCertificate, SetCertificateStore}:       "store",
-	{GroupAccount, SetAccountCredentialRevisions}: "credential-revisions",
-	{GroupAccount, SetAccountSessionRenew}:        "session-renew",
-	{GroupAccount, SetAccountCompatCredentials}:   "compat-credentials",
-	{GroupState, SetStateLedgerRotation}:          "ledger-rotation",
-	{GroupAccount, SetAccountRecoveryCards}:       "recovery-cards",
-	{GroupAccount, SetAccountDelete}:              "delete",
-	{GroupAccount, SetAccountCompatFederation}:    "compat-federation",
-	{GroupImage, SetImageTrustPrefix}:             "trust-prefix",
-	{GroupApp, SetAppTaskImageDigest}:             "task-image-digest",
-	{GroupApp, SetAppTaskEngineRestart}:           "task-engine-restart",
-	{GroupStorage, SetStorageBackupStores}:        "backup-stores",
-	{GroupDNS, SetDNSRecords}:                     "records",
-	{GroupMember, SetMemberAbortJoin}:             "abort-join",
-	{GroupMember, SetMemberVPSFailDelete}:         "vps-fail-delete",
+	{GroupNetwork, SetNetworkTransit}:               "transit",
+	{GroupNetwork, SetNetworkRotatedClosure}:        "rotated-closure",
+	{GroupNetwork, SetNetworkDrainedTunnels}:        "drained-tunnels",
+	{GroupNetwork, SetNetworkLeaveDNS}:              "leave-dns",
+	{GroupNetwork, SetNetworkLeaveDNSApplied}:       "leave-dns-applied",
+	{GroupIngress, SetIngressTree}:                  "tree",
+	{GroupCertificate, SetCertificateStore}:         "store",
+	{GroupAccount, SetAccountCredentialRevisions}:   "credential-revisions",
+	{GroupAccount, SetAccountSessionRenew}:          "session-renew",
+	{GroupAccount, SetAccountCompatCredentials}:     "compat-credentials",
+	{GroupState, SetStateLedgerRotation}:            "ledger-rotation",
+	{GroupState, SetStateTombstonePurge}:            "tombstone-purge",
+	{GroupAccount, SetAccountRecoveryCards}:         "recovery-cards",
+	{GroupAccount, SetAccountDelete}:                "delete",
+	{GroupAccount, SetAccountCompatFederation}:      "compat-federation",
+	{GroupImage, SetImageTrustPrefix}:               "trust-prefix",
+	{GroupApp, SetAppTaskImageDigest}:               "task-image-digest",
+	{GroupApp, SetAppTaskEngineRestart}:             "task-engine-restart",
+	{GroupApp, SetAppIngressDomainPermit}:           "ingress-domain-permit",
+	{GroupApp, SetAppWorkloadMemoryBudget}:          "workload-memory-budget",
+	{GroupApp, SetAppNodeMemoryOverrides}:           "node-memory-overrides",
+	{GroupApp, SetAppCarriedRelease}:                "carried-release",
+	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
+	{GroupApp, SetAppObservationFacts}:              "observation-facts",
+	{GroupStorage, SetStorageBackupStores}:          "backup-stores",
+	{GroupDNS, SetDNSRecords}:                       "records",
+	{GroupMember, SetMemberAbortJoin}:               "abort-join",
+	{GroupMember, SetMemberLiveHolds}:               "live-holds",
+	{GroupMember, SetMemberNodeShellActivityMemory}: "node-shell-activity-memory",
+	{GroupMember, SetMemberIngressLiveBackends}:     "ingress-live-backends",
+	{GroupMember, SetMemberIngressBackendGrant}:     "ingress-backend-grant",
+	{GroupMember, SetMemberNodeShellLive}:           "node-shell-live",
+	{GroupMember, SetMemberNodeShellReadyOnChange}:  "node-shell-ready-on-change",
+	{GroupMember, SetMemberVPSFailDelete}:           "vps-fail-delete",
 }
 
 // The major-0 feature table.
@@ -203,10 +274,26 @@ var (
 	// NetworkDrainedTunnelsV1: system network route rewrites keep a
 	// draining member drained (Report.KeepDrain).
 	NetworkDrainedTunnelsV1 = Feature{GroupNetwork, SetNetworkDrainedTunnels, 1, ""}
+	// NetworkLeaveDNSV1: a managed DNS view leaves a draining member out, so
+	// the others keep serving and the leave can finish. Not baseline.
+	NetworkLeaveDNSV1 = Feature{GroupNetwork, SetNetworkLeaveDNS, 1, ""}
+	// NetworkLeaveDNSAppliedV1: a DNS instance owner that applied a view
+	// without a leaving member reports it, and the instance stops covering
+	// that member, so the member can leave. Not baseline.
+	NetworkLeaveDNSAppliedV1 = Feature{GroupNetwork, SetNetworkLeaveDNSApplied, 1, ""}
 	// IngressTreeV1 is the 0.1.0 ingress tree, minimal-errors-set, the
 	// @seafield error target, host blocks on tree hosts and the reserved
 	// /.seafield path included.
 	IngressTreeV1 = Feature{GroupIngress, SetIngressTree, 1, ""}
+	// AppIngressSharedRuntimeV1: an app ingress whose only change is its
+	// shared gateway listeners is a RuntimeUpdate (the runtime spec never
+	// reads Listeners; 0.1.0 planned Replace in the diff and refused the
+	// deploy with TRANSITION_REQUIRED). Not baseline.
+	AppIngressSharedRuntimeV1 = Feature{GroupApp, SetAppIngressSharedRuntime, 1, ""}
+	// AppObservationFactsV1: once the leader commits the activation, every
+	// execution begun after it takes owner observations in the fact-only form
+	// (Observation.Facts). An older build cannot read such a log.
+	AppObservationFactsV1 = Feature{GroupApp, SetAppObservationFacts, 1, ""}
 	// CertificateStoreV1 is the 0.1.0 certificate store, delete-certificate
 	// Unlink included.
 	CertificateStoreV1 = Feature{GroupCertificate, SetCertificateStore, 1, ""}
@@ -223,6 +310,11 @@ var (
 	// StateLedgerRotationV1: rotate-ledger's quiescence check ignores
 	// control/features-used, the state machine's own record.
 	StateLedgerRotationV1 = Feature{GroupState, SetStateLedgerRotation, 1, ""}
+	// StateTombstonePurgeV1: a deleted checkpoint blob part still becomes a
+	// tombstone; with this feature a module patch may remove an existing part
+	// tombstone, and the leader purges them in batches (state.PartKey names
+	// the keys, control.tombstonePurgeV1Roots the frozen set of books).
+	StateTombstonePurgeV1 = Feature{GroupState, SetStateTombstonePurge, 1, ""}
 	// AccountRecoveryCardsV1: recovery cards (Credential Method
 	// recovery-card, Credential.Recovery, User.RecoveryRequest).
 	AccountRecoveryCardsV1 = Feature{GroupAccount, SetAccountRecoveryCards, 1, ""}
@@ -237,9 +329,28 @@ var (
 	// AppTaskImageDigestV1: task observations carry the image digest, and a
 	// deploy re-creates the kept Tasks whose tag moved.
 	AppTaskImageDigestV1 = Feature{GroupApp, SetAppTaskImageDigest, 1, ""}
+	// AppWorkloadMemoryBudgetV1: a node keeps a system reserve out of the
+	// RAM workloads may reserve, runs each workload with a soft memory
+	// limit and a swap allowance of a quarter of its limit, and the planner
+	// counts memory and swap separately. Not baseline.
+	AppWorkloadMemoryBudgetV1 = Feature{GroupApp, SetAppWorkloadMemoryBudget, 1, ""}
+	// AppNodeMemoryOverridesV1: a node's hardware row also carries its
+	// system reserve and workload swap budget when node.yaml sets them, and
+	// the planner and the node both derive the budget from the row. Not
+	// baseline.
+	AppNodeMemoryOverridesV1 = Feature{GroupApp, SetAppNodeMemoryOverrides, 1, ""}
 	// AppTaskEngineRestartV1: the app-task-policy report that starts a Task
 	// the engine stopped.
 	AppTaskEngineRestartV1 = Feature{GroupApp, SetAppTaskEngineRestart, 1, ""}
+	// AppIngressDomainPermitV1: an ingress step on shared gateway listeners
+	// needs no Deploy permission on its gateway node (0.1.0 refused it with
+	// NODE_ADMISSION_REQUIRED unless AllowedNodes held the node). Not baseline.
+	AppIngressDomainPermitV1 = Feature{GroupApp, SetAppIngressDomainPermit, 1, ""}
+	// AppCarriedReleaseV1: release-inputs of a binding still at the older
+	// revision of a Task updated in place, closed against the newer claim
+	// (0.1.0 refused it, so such an app could never retire: hsim-cluster
+	// 2026-12-10). Added in 0.1.2.4 as an emergency fix; not baseline.
+	AppCarriedReleaseV1 = Feature{GroupApp, SetAppCarriedRelease, 1, ""}
 	// StorageBackupStoresV1: the backup-stores book and begin-volume-backup
 	// with a Store.
 	StorageBackupStoresV1 = Feature{GroupStorage, SetStorageBackupStores, 1, ""}
@@ -258,6 +369,36 @@ var (
 	// admin deleted it). Added in 0.1.2.1 at Jay's request (2026-12-10
 	// 00:37 KST); not baseline.
 	MemberVPSFailDeleteV1 = Feature{GroupMember, SetMemberVPSFailDelete, 1, ""}
+	// MemberNodeShellReadyOnChangeV1: the owner reports node shell readiness
+	// only when Ready, Sudo or the policy revision changes (R14: Raft holds
+	// changed facts, not periodic refreshes). Such a report is Latched: the
+	// open verdict does not age it, and the owner checks freshness itself at
+	// pick-up. Not baseline.
+	MemberNodeShellReadyOnChangeV1 = Feature{GroupMember, SetMemberNodeShellReadyOnChange, 1, ""}
+	// MemberNodeShellActivityMemoryV1: while a node shell session is open the
+	// owner sends its byte counters and last activity to the leader's memory
+	// only; Raft keeps the opened and closed facts (the closed report carries
+	// the final counters). Not baseline.
+	MemberNodeShellActivityMemoryV1 = Feature{GroupMember, SetMemberNodeShellActivityMemory, 1, ""}
+	// MemberIngressLiveBackendsV1: the backends of a dynamic ingress come from
+	// the live reports of the nodes running the tasks, ranked by the generation
+	// order Raft keeps; Raft no longer carries the backend list or its binding
+	// revision. Not baseline.
+	MemberIngressLiveBackendsV1 = Feature{GroupMember, SetMemberIngressLiveBackends, 1, ""}
+	// MemberNodeShellLiveV1: node shell session records live on the owner
+	// node (node-local, bounded), and the cluster keeps only the policy and
+	// grants. Not baseline.
+	MemberNodeShellLiveV1 = Feature{GroupMember, SetMemberNodeShellLive, 1, ""}
+	// MemberLiveHoldsV1: holds of bindings, volumes and addresses live in the
+	// replicated live table (internal/live), granted through the leader with a
+	// majority of voters storing each grant. Not baseline.
+	MemberLiveHoldsV1 = Feature{GroupMember, SetMemberLiveHolds, 1, ""}
+	// MemberIngressBackendGrantV1: a gateway placed for an app slot reaches
+	// the slot's live backends through SFCP IngressConnect streams the
+	// task's node accepts after checking the committed placement and the
+	// generation order; the gateway is not an app network member. Not
+	// baseline.
+	MemberIngressBackendGrantV1 = Feature{GroupMember, SetMemberIngressBackendGrant, 1, ""}
 )
 
 var featureTable = []struct {
@@ -267,22 +408,37 @@ var featureTable = []struct {
 	{NetworkTransitV1, "transit sessions through another member (SFCP purpose 25)"},
 	{NetworkRotatedClosureV1, "a server leaves a network it joined with an earlier key (after node rotate-key)"},
 	{NetworkDrainedTunnelsV1, "system network route changes keep a draining member drained"},
+	{NetworkLeaveDNSV1, "a managed DNS view leaves a leaving network member out instead of being refused"},
+	{NetworkLeaveDNSAppliedV1, "a DNS owner that applied a view without a leaving member ends its coverage of it"},
 	{IngressTreeV1, "the ingress tree: minimal errors, @seafield error target, host blocks, reserved /.seafield"},
+	{AppIngressSharedRuntimeV1, "an app ingress whose shared gateway listeners changed is updated in place, not replaced"},
+	{AppObservationFactsV1, "an app run begun after the activation keeps only facts of its owner observations in the cluster record"},
 	{CertificateStoreV1, "the certificate store, deleting a linked certificate included"},
 	{AccountCredentialRevisionsV1, "per-credential revisions: changing one credential ends only its own sessions"},
 	{AccountSessionRenewV1, "session Lifetime and session-renew: a password or token session renewed while alive"},
 	{AccountCompatCredentialsV1, "compat passwords and tokens for tools that cannot log in to the cluster (docker login), access policy"},
 	{StateLedgerRotationV1, "ledger rotation once a state has used a feature (control/features-used)"},
+	{StateTombstonePurgeV1, "the leader purges the deleted checkpoint parts (tombstones) that control books leave in the state"},
 	{AccountRecoveryCardsV1, "recovery cards: replace lost login methods with a 100-cell card, root-majority reissue"},
 	{ImageTrustPrefixV1, "tenant trust path prefixes: REGISTRY/PREFIX/** trusts every repository under PREFIX"},
 	{AccountDeleteV1, "account delete: a turned-off account is deleted and its ID never reused"},
 	{AccountCompatFederationV1, "external JWT exchange: a CI or IdP token checked against registered keys for an access token"},
+	{AppWorkloadMemoryBudgetV1, "workloads get a soft memory limit and a swap allowance, and a node keeps a system reserve out of what they may reserve"},
+	{AppNodeMemoryOverridesV1, "a node's reserve and workload swap budget from node.yaml are committed with its hardware, so the planner budgets by the same values"},
 	{AppTaskImageDigestV1, "task image digests; a deploy re-creates the services whose image tag moved"},
 	{AppTaskEngineRestartV1, "an app task the engine stopped (engine stop, server reboot) starts again"},
+	{AppIngressDomainPermitV1, "an app ingress on the shared gateway listeners needs the domain permit, not a Deploy grant on the gateway node"},
+	{AppCarriedReleaseV1, "an app whose task was updated in place before it went down can still retire"},
 	{StorageBackupStoresV1, "backup stores: named node-path places for Volume backups, chosen per backup, with retention"},
 	{DNSRecordsV1, "domain records: the records a domain should have, each value written or taken from a node's external addresses"},
 	{MemberAbortJoinV1, "a stuck join is given up even after other servers' membership changes"},
 	{MemberVPSFailDeleteV1, "a VPS whose create failed is deleted by the leader without an admin"},
+	{MemberNodeShellLiveV1, "node shell session records are kept on the owner node, not in the cluster state"},
+	{MemberIngressLiveBackendsV1, "ingress backends are reported live by the nodes running the tasks; the cluster keeps only their generation order"},
+	{MemberIngressBackendGrantV1, "a gateway reaches the backends of the app slots it is placed for through a stream the task's node opens, without joining the app network"},
+	{MemberLiveHoldsV1, "bindings, volumes and addresses are held through a live table on every voter, not in the cluster state"},
+	{MemberNodeShellActivityMemoryV1, "open node shell activity is kept in the leader's memory, not written to the cluster"},
+	{MemberNodeShellReadyOnChangeV1, "node shell readiness is written to the cluster only when it changes, not every 10 seconds"},
 }
 
 // Baseline reports whether f is part of the 0.1.0 baseline: a mainline v1
@@ -290,7 +446,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -312,17 +468,32 @@ var Own = mustFeatures(
 	AccountDeleteV1,
 	AccountRecoveryCardsV1,
 	AccountSessionRenewV1,
+	AppCarriedReleaseV1,
+	AppIngressDomainPermitV1,
+	AppIngressSharedRuntimeV1,
+	AppNodeMemoryOverridesV1,
+	AppObservationFactsV1,
 	AppTaskEngineRestartV1,
 	AppTaskImageDigestV1,
+	AppWorkloadMemoryBudgetV1,
 	CertificateStoreV1,
 	DNSRecordsV1,
 	ImageTrustPrefixV1,
 	IngressTreeV1,
 	MemberAbortJoinV1,
+	MemberIngressBackendGrantV1,
+	MemberIngressLiveBackendsV1,
+	MemberLiveHoldsV1,
+	MemberNodeShellActivityMemoryV1,
+	MemberNodeShellLiveV1,
+	MemberNodeShellReadyOnChangeV1,
 	MemberVPSFailDeleteV1,
 	NetworkDrainedTunnelsV1,
+	NetworkLeaveDNSAppliedV1,
+	NetworkLeaveDNSV1,
 	NetworkRotatedClosureV1,
 	StateLedgerRotationV1,
+	StateTombstonePurgeV1,
 	StorageBackupStoresV1,
 )
 

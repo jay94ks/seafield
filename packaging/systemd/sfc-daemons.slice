@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Seafield node daemons: sfcd and sfed run in this one slice so their memory,
+# page cache included, has one bound. sfcd sets MemoryHigh of the slice when it
+# starts (node.yaml memory.daemons, default 10% of the node's memory): a
+# throttle and reclaim point, never MemoryMax, so nothing is killed for it.
+[Unit]
+Description=Seafield node daemons (sfcd, sfed)
+Documentation=https://github.com/jay94ks/seafield
+
+[Slice]
+MemoryAccounting=yes

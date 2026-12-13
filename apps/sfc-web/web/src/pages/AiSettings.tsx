@@ -23,6 +23,7 @@ import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import { Drawer } from '../components/Drawer';
 import { tr } from '../i18n';
+import { tenantsLive, webRecordLive } from '../lib/liveTopics';
 
 export const PROVIDER_NAME: Record<AiProvider, string> = { claude: 'Claude', openai: 'OpenAI' };
 const PROVIDER_FULL: Record<AiProvider, string> = { claude: 'Claude (Anthropic)', openai: 'OpenAI' };
@@ -57,9 +58,9 @@ export function AiSettingsPage() {
 
 /** 휴대폰 AI 설정 (UI-M11 ④): 보기만 한 줄 · 공급자 카드 · 역할별 모델 · 사용량 */
 function MAiSettings() {
-  const q = usePoll((s) => aiSettings(s), []);
+  const q = usePoll((s) => aiSettings(s), [], 0, webRecordLive('ai-settings'));
   const [open, setOpen] = useState<'' | 'usage' | AiRole>('');
-  const usage = usePoll((s) => (open === 'usage' ? aiUsage(7, s) : Promise.resolve(undefined)), [open]);
+  const usage = usePoll((s) => (open === 'usage' ? aiUsage(7, s) : Promise.resolve(undefined)), [open], 0, webRecordLive('ai-usage'));
   useMobileTop({ title: tr('AI 설정'), sub: tr('시스템 관리자'), wide: tr('키 교체·모델 바꾸기는 넓은 화면에서') }, []);
   const ref = (m: AiRoleConf['main']) => (m ? `${m.model}` : tr('없음'));
   return (
@@ -150,10 +151,10 @@ function MAiSettings() {
 }
 
 function DesktopAiSettings() {
-  const q = usePoll((s) => aiSettings(s), []);
+  const q = usePoll((s) => aiSettings(s), [], 0, webRecordLive('ai-settings'));
   return (
     <>
-      <PageHeader title={tr('설정')} ids="UI-B7" actions={<Refresh q={q} poll={false} />} after={<span className="muted small">{tr('시스템 관리자')}</span>} />
+      <PageHeader title={tr('설정')} ids="UI-B7" actions={<Refresh q={q} />} after={<span className="muted small">{tr('시스템 관리자')}</span>} />
       <AiTabs />
       <HelpBox terms={tr('공급자 (provider: Claude · OpenAI) · 프롬프트 캐시 (prompt caching) · 캐시 적중 (cache hit) · 봉인 파일 (sealed file)')}>
         <b>{tr('이 화면은')}</b>  {tr('코디네이터와 장애 자동 대응이 쓰는 AI 공급자 키, 역할별 모델, 보낼 데이터 범위, 사용량과 프롬프트 캐시 상태를 관리합니다. 키는 sfc-web 컨테이너의 봉인 파일에만 있고 브라우저로 다시 보내지 않습니다.')}
@@ -656,7 +657,7 @@ function ModelList({ p, list, at, value, onPick }: { p: AiProvider; list: AiMode
 // ── 프롬프트 캐시 ──
 const mtok = (n: number) => `${n >= 1e6 ? (n / 1e6).toFixed(1) : String(Number((n / 1e6).toFixed(2)))}M`;
 function CacheCard() {
-  const q = usePoll((s) => aiUsage(7, s), []);
+  const q = usePoll((s) => aiUsage(7, s), [], 0, webRecordLive('ai-usage'));
   return (
     <Card title={<div className="row between" style={{ width: '100%' }}><h2>{tr('프롬프트 캐시 (최근 7일)')}</h2><span className="muted small">{tr('토큰')}</span></div>}>
       <Load q={q} rows={4}>
@@ -717,7 +718,7 @@ function DataCard({ draft, setDraft }: { draft: Draft; setDraft: (d: Draft) => v
       // 끄면 무제한은 기본값으로 돌아간다
       ...(enabled ? {} : { toolCallsPerConversation: l.toolCallsPerConversation || 40, tokensPerConversation: l.tokensPerConversation || 1_000_000 }),
     });
-  const audit = usePoll((s) => aiAudit(1, undefined, s), []);
+  const audit = usePoll((s) => aiAudit(1, undefined, s), [], 0, webRecordLive('ai-audit'));
   const opt = (v: number, label: string, disabled = false) => (
     <option key={v} value={v} disabled={disabled}>
       {label}
@@ -811,7 +812,7 @@ function DataCard({ draft, setDraft }: { draft: Draft; setDraft: (d: Draft) => v
 }
 
 function ExcludeDialog({ value, onClose, onSave }: { value: string[]; onClose: () => void; onSave: (v: string[]) => void }) {
-  const q = usePoll((s) => tenantList(s), []);
+  const q = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const [sel, setSel] = useState(new Set(value));
   return (
     <Dialog

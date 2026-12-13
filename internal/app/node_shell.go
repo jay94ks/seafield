@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -52,7 +54,9 @@ type nodeShellRuntime struct {
 	err              error
 	prepared         bool
 	preparedRevision uint64
-	wg               sync.WaitGroup
+	// checkedAt is when the owner last looked at its node (Prepare).
+	checkedAt time.Time
+	wg        sync.WaitGroup
 }
 
 // openNodeShell is called once on the current logical Runtime after its
@@ -268,6 +272,9 @@ func (r *Runtime) flushNodeShellReport(ctx context.Context, db *storage.DB, rece
 		if err != nil {
 			return err
 		}
+		if needed && report.Kind == "activity" && r.nodeShellActivityInMemory() {
+			needed = false // activity stays in the leader's memory
+		}
 		next := *receipt
 		next.Pending = nil
 		if needed {
@@ -305,6 +312,21 @@ func (r *Runtime) OpenNodeShell(ctx context.Context, id string) (*NodeShellStrea
 	row := permit.Record
 	if !m.prepared || m.preparedRevision != permit.PolicyRevision {
 		return nil, control.ErrNodeShellNotReady
+	}
+	if r.Engine().ClusterFeatures().Has(buildinfo.MemberNodeShellReadyOnChangeV1) {
+		// The cluster no longer refreshes readiness, so the owner looks at
+		// its own node when it picks the session up and refuses with the
+		// reason; the next pass reports the change.
+		ready := m.native.Prepare(ctx, row.Session.Sudo)
+		m.checkedAt = time.Now()
+		if !ready.Ready || ready.Account != access.NodeShellAccount || ready.SudoAllowed != row.Session.Sudo {
+			m.prepared = false
+			reason := ready.Reason
+			if reason == "" {
+				reason = "the node shell account is not prepared"
+			}
+			return nil, fmt.Errorf("node shell not ready: %s: %w", reason, control.ErrNodeShellNotReady)
+		}
 	}
 	p, db, exists, err := r.nodeShellReceipt(row)
 	if err != nil || exists || row.Session.State != "queued" {

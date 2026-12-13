@@ -97,3 +97,21 @@ func (p PoolState) NextBackendGeneration() uint64 {
 	}
 	return p.Top + 1
 }
+
+// Kept returns the spec the instance under key serves from now: the pending
+// update's target when there is one, else the kept spec. false when no
+// instance is kept there.
+func (m *Manager) Kept(key string) (Spec, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.instances[key]
+	if m.closed || i == nil {
+		return Spec{}, false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.record.Update != nil {
+		return i.record.Update.Target, true
+	}
+	return i.record.Spec, true
+}

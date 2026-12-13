@@ -10,6 +10,7 @@ After=network-online.target
 ConditionPathExists=/etc/sfc/node.yaml
 
 [Service]
+Slice=sfc-daemons.slice
 ExecStart=@LIBDIR@/bin/sfcd --config /etc/sfc/node.yaml run
 # systemctl reload sfcd: re-read node.yaml diagnostics only
 # (devel/design/diagnostics.md 3절); other changes need a restart.

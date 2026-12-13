@@ -235,3 +235,48 @@ func TestManagedDNSDefinitionSettingsOrderingOwnershipAndAuthority(t *testing.T)
 		t.Fatal("explicit disable lost original names", err)
 	}
 }
+
+// A member that is leaving must not stop the DNS of the others: without the
+// feature the plans are refused, with it the leaving member gets no plan and
+// no DNS member entry.
+func TestManagedDNSPlansLeaveOutLeavingMember(t *testing.T) {
+	f, definition, registrations := managedDNSFixture(t)
+	leaving, ok := f.n.NamedNetwork("first", "shared", "node-b")
+	if !ok {
+		t.Fatal("member")
+	}
+	var err error
+	f.n, err = f.n.Drain(f.c, "admin", "first", leaving.ID, leaving.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []DNSRegistration
+	for _, r := range registrations {
+		if r.Service == "api" {
+			kept = append(kept, r)
+		}
+	}
+	if _, err := definition.Plans(f.c, f.n, f.a, "admin", 77, 4, kept); err == nil {
+		t.Fatal("a leaving member was accepted without the feature")
+	}
+	for _, regs := range [][]DNSRegistration{kept, registrations} {
+		plans, err := definition.PlansLeaving(f.c, f.n, f.a, "admin", 77, 4, regs)
+		if err != nil || len(plans) != 4 {
+			t.Fatal("every member keeps a plan", len(plans), err)
+		}
+		for _, plan := range plans {
+			if plan.Node == "node-b" {
+				if plan.Config.Enabled {
+					t.Fatal("the leaving member must retire, not serve")
+				}
+				continue
+			}
+			if !plan.Config.Enabled || len(plan.Config.Members) != 1 || len(plan.Config.Names) != 4 {
+				t.Fatal("serving member sees the leaving one", plan.Config.Members, len(plan.Config.Names))
+			}
+		}
+	}
+	if _, err := definition.RetainedPlansLeaving(f.c, f.n, f.a, "admin", 77, 4, kept); err != nil {
+		t.Fatal(err)
+	}
+}

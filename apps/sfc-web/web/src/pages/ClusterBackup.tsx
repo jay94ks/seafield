@@ -18,7 +18,7 @@ import { Tabs } from '../components/Tabs';
 import { useToast } from '../components/Toast';
 import { Badge, Card, Field, HelpBox, PageHeader } from '../components/ui';
 import { fmtBytes, fmtTime } from '../lib/format';
-import { kindsLive } from '../lib/liveTopics';
+import { kindsLive, serversLive, tenantsLive } from '../lib/liveTopics';
 import { usePoll } from '../lib/usePoll';
 import { WebDataCard } from './WebBackup';
 import { tr } from '../i18n';
@@ -75,7 +75,7 @@ export function BackupStoresPage() {
   const q = usePoll((s) => backupStores(undefined, s), [], 0, kindsLive('backup-stores-changed'));
   const [dlg, setDlg] = useState<Dlg>();
   const [sel, setSel] = useState<string>();
-  const nq = usePoll((s) => nodesOverview(s), [], 0);
+  const nq = usePoll((s) => nodesOverview(s), [], 0, serversLive);
   const s3 = q.data?.kinds.find((k) => k.kind === 's3');
   const close = () => setDlg(undefined);
   const reload = () => void q.refresh();
@@ -87,7 +87,7 @@ export function BackupStoresPage() {
         after={<Badge tone="pr">{tr('시스템 관리자')}</Badge>}
         actions={
           <>
-            <Refresh q={q} poll={false} />
+            <Refresh q={q} />
             <button type="button" className="btn primary" disabled={!q.data} onClick={() => setDlg({ kind: 'add' })}>
               {tr('백업 저장소 추가')}
             </button>
@@ -256,7 +256,7 @@ function useSend(onDone: () => void, onClose: () => void, okText: string) {
 
 /** 허용 테넌트 칸: 모든 테넌트 또는 고른 테넌트 */
 function TenantsField({ all, setAll, tenants, setTenants }: { all: boolean; setAll: (v: boolean) => void; tenants: string[]; setTenants: (v: string[]) => void }) {
-  const ts = usePoll((s) => tenantList(s), []);
+  const ts = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const ids = [...new Set([...(ts.data ?? []).map((x) => x.id), ...tenants])].sort();
   return (
     <Field label={tr('허용 테넌트')} group hint={all ? tr('켜면 지금·나중 테넌트 모두 허용') : tr('고른 테넌트의 데이터 저장소만 여기에 백업합니다')}>
@@ -282,7 +282,7 @@ function keepError(v: string) {
 }
 
 function AddDialog({ d, onClose, onDone }: { d: DBackupStores; onClose: () => void; onDone: () => void }) {
-  const nq = usePoll((s) => nodesOverview(s), [], 0);
+  const nq = usePoll((s) => nodesOverview(s), [], 0, serversLive);
   // 기본 저장소가 있는 노드 = 정식 멤버 노드
   const nodes = (nq.data?.nodes ?? []).map((n) => n.id).filter((id) => d.stores.some((s) => s.node === id && s.default));
   const [node, setNode] = useState('');
@@ -479,7 +479,7 @@ export function WebBackupPage() {
   const q = usePoll((s) => webSettings(s), [], 0, kindsLive('settings'));
   return (
     <>
-      <PageHeader title={tr('백업')} ids="UI-C1" actions={<Refresh q={q} poll={false} />} after={<Badge tone="pr">{tr('시스템 관리자')}</Badge>} />
+      <PageHeader title={tr('백업')} ids="UI-C1" actions={<Refresh q={q} />} after={<Badge tone="pr">{tr('시스템 관리자')}</Badge>} />
       <BackupTabs />
       <HelpBox terms={tr('웹 데이터 (bbolt 파일) · 자동 백업 · 되살리기')}>
         <b>{tr('이 화면은')}</b> {tr('웹 앱이 따로 들고 있는 데이터(bbolt)의 백업입니다. 클러스터 백업과는 따로 받습니다.')}

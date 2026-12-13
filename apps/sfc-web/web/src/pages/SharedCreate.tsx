@@ -17,7 +17,7 @@ import { fmtBytes } from '../lib/format';
 import { cidrCandidates, cidrProblem, firstHost, hostIn, parseCidr, suggestCidr } from '../lib/cidr';
 import { AddrOne, type AddrCheck } from '../components/AddressPicker';
 import { addrText, type Addr } from '../lib/addr';
-import { appsLive } from '../lib/liveTopics';
+import { appsLive, volumesLive } from '../lib/liveTopics';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -525,8 +525,7 @@ export function useAllowedRoots(tenant: string, isAdmin: boolean) {
         return { roots: all.filter((r) => r.allTenants || r.tenants.includes(tenant)), wait: false, err: e };
       }
     },
-    [tenant, isAdmin],
-  );
+    [tenant, isAdmin], 0, volumesLive(tenant));
 }
 
 export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, onDone }: { tenant: string; isAdmin: boolean; taken: string[]; initial?: string; onClose: () => void; onDone: () => void }) {

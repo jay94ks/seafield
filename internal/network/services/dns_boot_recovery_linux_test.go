@@ -18,8 +18,16 @@ import (
 // The prior boot below is injected journal input. This exercises actual DB
 // reopen and the production recovery core, not a real kernel reboot or socket.
 func TestDNSOwnerCrossBootPreservesOperationsAndRebasesOriginalTTL(t *testing.T) {
-	for _, pending := range []bool{false, true} {
-		t.Run(map[bool]string{false: "clean", true: "unclean-query"}[pending], func(t *testing.T) {
+	// "unclean-no-pin": the process died with queries in flight, but their pins
+	// were only in memory (the journal was last written without them): the
+	// restart finds nothing to return, and the retire/rebind that follows
+	// proceeds exactly as after a clean pause.
+	for _, c := range []struct {
+		name            string
+		pending, stoped bool
+	}{{"clean", false, true}, {"unclean-query", true, false}, {"unclean-no-pin", false, false}} {
+		pending, stopped := c.pending, c.stoped
+		t.Run(c.name, func(t *testing.T) {
 			f := settingsServing(t)
 			f.d.m.maxViews = f.m.maxSlots
 			var query SettingsDNSUse
@@ -57,7 +65,7 @@ func TestDNSOwnerCrossBootPreservesOperationsAndRebasesOriginalTTL(t *testing.T)
 			if err = o.Close(); err != nil {
 				t.Fatal(err)
 			}
-			disk := dnsOwnerDisk{Schema: 1, Cluster: options.Cluster, Owner: pub(options.Key), Boot: f.m.boot, Stopped: !pending, Settings: original, DNS: dns, Roots: options.Roots, Process: &process}
+			disk := dnsOwnerDisk{Schema: 1, Cluster: options.Cluster, Owner: pub(options.Key), Boot: f.m.boot, Stopped: stopped, Settings: original, DNS: dns, Roots: options.Roots, Process: &process}
 			lease := network.BridgeLease{Key: "network/original", Consumer: "dns/original", NetworkID: "native-original", NetworkName: "bridge-original", Pin: reconcile.Lease{Token: 9, Generation: 7}}
 			for id, group := range f.m.groups {
 				// Legacy schema1 has no explicit receipt Boot. Open must bind it

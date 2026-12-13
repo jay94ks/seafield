@@ -113,7 +113,7 @@ func TestReplacementFSMAdmitsNewGenerationAfterOriginalPositiveClosure(t *testin
 		report("retire-addresses", key, &AppRetirementProgress{Phase: "release", Addresses: proofs}, nil)
 	}
 	report("retire-finish", "", &AppRetirementProgress{}, nil)
-	updates, err := f.p.ManagedDNSUpdates(f.s, [32]byte(f.node.Public().(ed25519.PublicKey)))
+	updates, err := f.p.ManagedDNSUpdates(f.s, [32]byte(f.node.Public().(ed25519.PublicKey)), false)
 	if err != nil {
 		t.Fatal(err)
 	}

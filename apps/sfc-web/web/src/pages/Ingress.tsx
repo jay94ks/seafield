@@ -35,6 +35,7 @@ import { Tabs } from '../components/Tabs';
 import { IngressDomainsTab, TenantDomainsTab } from './IngressDomains';
 import { ingressHistoryLive, ingressLive, kindsLive } from '../lib/liveTopics';
 import { NodeName, nodeName } from '../lib/nodeNames';
+import { paths } from '../lib/paths';
 
 type Tab = 'tree' | 'domains' | 'map' | 'blocks' | 'limits' | 'history';
 type View = 'node' | 'tenant';
@@ -578,7 +579,7 @@ function ExternalNodesCard({ v }: { v: IngressView }) {
                 return (
                   <tr key={x.node}>
                     <td>
-                      <Link to={`/servers/${encodeURIComponent(x.node)}`}>
+                      <Link to={`/c/nodes/${encodeURIComponent(x.node)}`}>
                         <b><NodeName id={x.node} /></b>
                       </Link>
                     </td>
@@ -759,7 +760,7 @@ function FlowCard({ v, gw, blocks, onBlock }: { v: IngressView; gw: GwFilter; bl
           <b>{selNode.title}</b>
           {selNode.info && <span className="muted">{selNode.info}</span>}
           {selNode.id.startsWith('b:') && (
-            <button type="button" className="btn sm" onClick={() => nav(`/deploy/apps/${selNode.id.slice(2).split('/')[0]}/${selNode.id.slice(2).split('/')[1]}`)}>
+            <button type="button" className="btn sm" onClick={() => nav(paths.app(selNode.id.slice(2).split('/')[0], selNode.id.slice(2).split('/')[1]))}>
               
               {tr('앱 열기')}
             </button>

@@ -1,0 +1,330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: seafield <seafield@invalid>
+Date: Sat, 12 Dec 2026 17:34:17 +0000
+Subject: [PATCH 42/42] memory: purpose 41 and two labels set cgroup v2
+ memory.high and memory.swap.high
+
+The Engine API has no field for a soft memory limit. sfcd names it in the
+labels seafield.memory.high and seafield.memory.swap.high (bytes) at create,
+and in purpose 41 (memory-high, memory-swap-high) for a running container;
+the values are kept in the labels so a restart keeps them. memory.high
+throttles and reclaims, it never kills; memory.max stays the API's limit.
+memory.swap.high is dropped on a kernel before 5.8, where sfcd bounds swap
+with the API's memory-swap instead. A label that is zero or not a number
+refuses the create.
+
+diff --git a/daemon/oci_linux.go b/daemon/oci_linux.go
+index e8147a2..5c51406 100644
+--- a/daemon/oci_linux.go
++++ b/daemon/oci_linux.go
+@@ -973,6 +973,9 @@ func WithResources(c *container.Container) coci.SpecOpts {
+ 			s.Linux.Resources.BlockIO.Weight = &w
+ 		}
+ 		s.Linux.Resources.Pids = getPidsLimit(r)
++		if err := seafieldMemoryHigh(c, s.Linux.Resources); err != nil {
++			return err
++		}
+ 
+ 		return nil
+ 	}
+diff --git a/daemon/seafield/ctrupdate/ctrupdate.go b/daemon/seafield/ctrupdate/ctrupdate.go
+index e70f13a..b1a2cd2 100644
+--- a/daemon/seafield/ctrupdate/ctrupdate.go
++++ b/daemon/seafield/ctrupdate/ctrupdate.go
+@@ -40,6 +40,12 @@ type UpdateQ struct {
+ 	Container   string
+ 	Healthcheck *containertypes.HealthConfig
+ 	LogOpts     map[string]string
++	// MemoryHigh and MemorySwapHigh change cgroup v2 memory.high and
++	// memory.swap.high (bytes, positive) of the container, kept in its
++	// seafield.memory.* labels and written to a running container. A
++	// kernel without memory.swap.high ignores the swap one.
++	MemoryHigh     *int64
++	MemorySwapHigh *int64
+ }
+ 
+ // UpdateA is its answer: the container's values after the update.
+@@ -51,8 +57,10 @@ type UpdateA struct {
+ 
+ // Update is a validated request.
+ type Update struct {
+-	Healthcheck *containertypes.HealthConfig
+-	LogOpts     map[string]string
++	Healthcheck    *containertypes.HealthConfig
++	LogOpts        map[string]string
++	MemoryHigh     *int64
++	MemorySwapHigh *int64
+ }
+ 
+ // Validate checks q's shape; the container's driver is checked by Apply.
+@@ -60,7 +68,7 @@ func (q UpdateQ) Validate() (Update, error) {
+ 	if q.Op != Op || q.Container == "" {
+ 		return Update{}, errors.New("update needs a container")
+ 	}
+-	if q.Healthcheck == nil && q.LogOpts == nil {
++	if q.Healthcheck == nil && q.LogOpts == nil && q.MemoryHigh == nil && q.MemorySwapHigh == nil {
+ 		return Update{}, errors.New("update changes nothing")
+ 	}
+ 	if h := q.Healthcheck; h != nil {
+@@ -68,6 +76,11 @@ func (q UpdateQ) Validate() (Update, error) {
+ 			return Update{}, err
+ 		}
+ 	}
++	for _, m := range []*int64{q.MemoryHigh, q.MemorySwapHigh} {
++		if m != nil && *m <= 0 {
++			return Update{}, errors.New("memory high must be a positive count of bytes")
++		}
++	}
+ 	for k, v := range q.LogOpts {
+ 		switch k {
+ 		case "max-size":
+@@ -82,7 +95,7 @@ func (q UpdateQ) Validate() (Update, error) {
+ 			return Update{}, fmt.Errorf("log option %q cannot change in place", k)
+ 		}
+ 	}
+-	return Update{Healthcheck: q.Healthcheck, LogOpts: q.LogOpts}, nil
++	return Update{Healthcheck: q.Healthcheck, LogOpts: q.LogOpts, MemoryHigh: q.MemoryHigh, MemorySwapHigh: q.MemorySwapHigh}, nil
+ }
+ 
+ // ValidateHealth applies the Engine API's container-create rules.
+diff --git a/daemon/seafield/ctrupdate/ctrupdate_test.go b/daemon/seafield/ctrupdate/ctrupdate_test.go
+index 7bf3951..1364520 100644
+--- a/daemon/seafield/ctrupdate/ctrupdate_test.go
++++ b/daemon/seafield/ctrupdate/ctrupdate_test.go
+@@ -23,6 +23,13 @@ func TestValidate(t *testing.T) {
+ 			t.Fatal(ok, err)
+ 		}
+ 	}
++	one, zero := int64(1<<20), int64(0)
++	if _, err := (UpdateQ{Request: sfcd.Request{Schema: 1, Op: Op}, Container: "c", MemoryHigh: &one}).Validate(); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := (UpdateQ{Request: sfcd.Request{Schema: 1, Op: Op}, Container: "c", MemorySwapHigh: &zero}).Validate(); err == nil {
++		t.Fatal("zero swap high accepted")
++	}
+ 	for _, bad := range []UpdateQ{
+ 		q(nil, nil),
+ 		q(&containertypes.HealthConfig{}, nil),
+diff --git a/daemon/seafield/memhigh/memhigh.go b/daemon/seafield/memhigh/memhigh.go
+new file mode 100644
+index 0000000..94513d6
+--- /dev/null
++++ b/daemon/seafield/memhigh/memhigh.go
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: Apache-2.0
++
++// Package memhigh gives a container a soft memory limit. The Engine API has
++// no field for cgroup v2 memory.high or memory.swap.high, so sfcd names them
++// in two labels at create time and in purpose 41 for a running container.
++// memory.high throttles and reclaims; it never kills (memory.max stays the
++// hard limit the API sets).
++package memhigh
++
++import (
++	"fmt"
++	"strconv"
++
++	"github.com/opencontainers/runtime-spec/specs-go"
++)
++
++// Label keys: a decimal count of bytes.
++const (
++	LabelHigh     = "seafield.memory.high"
++	LabelSwapHigh = "seafield.memory.swap.high"
++)
++
++// Cgroup v2 file names.
++const (
++	FileHigh     = "memory.high"
++	FileSwapHigh = "memory.swap.high"
++)
++
++// SwapHighKernel reports whether a kernel of this version has
++// memory.swap.high (5.8 and later).
++func SwapHighKernel(major, minor int) bool {
++	return major > 5 || major == 5 && minor >= 8
++}
++
++// Unified returns the cgroup v2 settings the labels ask for. A swap high is
++// dropped when the kernel has no memory.swap.high; the caller (sfcd) bounds
++// swap with memory.swap.max then. An unparsable or zero value is an error:
++// it would otherwise start the container unbounded by mistake.
++func Unified(labels map[string]string, swapHigh bool) (map[string]string, error) {
++	out := map[string]string{}
++	for _, k := range []struct{ label, file string }{{LabelHigh, FileHigh}, {LabelSwapHigh, FileSwapHigh}} {
++		v, ok := labels[k.label]
++		if !ok {
++			continue
++		}
++		n, err := strconv.ParseUint(v, 10, 63)
++		if err != nil || n == 0 {
++			return nil, fmt.Errorf("label %s=%q is not a positive count of bytes", k.label, v)
++		}
++		if k.file == FileSwapHigh && !swapHigh {
++			continue
++		}
++		out[k.file] = v
++	}
++	return out, nil
++}
++
++// Apply adds the settings to r.
++func Apply(r *specs.LinuxResources, u map[string]string) {
++	if len(u) == 0 {
++		return
++	}
++	if r.Unified == nil {
++		r.Unified = map[string]string{}
++	}
++	for k, v := range u {
++		r.Unified[k] = v
++	}
++}
+diff --git a/daemon/seafield/memhigh/memhigh_test.go b/daemon/seafield/memhigh/memhigh_test.go
+new file mode 100644
+index 0000000..14c5d04
+--- /dev/null
++++ b/daemon/seafield/memhigh/memhigh_test.go
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package memhigh
++
++import (
++	"testing"
++
++	"github.com/opencontainers/runtime-spec/specs-go"
++)
++
++func TestUnified(t *testing.T) {
++	l := map[string]string{LabelHigh: "1048576", LabelSwapHigh: "262144", "other": "x"}
++	u, err := Unified(l, true)
++	if err != nil || u[FileHigh] != "1048576" || u[FileSwapHigh] != "262144" || len(u) != 2 {
++		t.Fatal(u, err)
++	}
++	u, err = Unified(l, false)
++	if err != nil || len(u) != 1 || u[FileHigh] != "1048576" {
++		t.Fatal("swap high kept on an old kernel", u, err)
++	}
++	if u, err := Unified(map[string]string{"a": "b"}, true); err != nil || len(u) != 0 {
++		t.Fatal(u, err)
++	}
++	for _, bad := range []string{"0", "-1", "max", "1k", ""} {
++		if _, err := Unified(map[string]string{LabelHigh: bad}, true); err == nil {
++			t.Fatalf("%q accepted", bad)
++		}
++	}
++}
++
++func TestSwapHighKernel(t *testing.T) {
++	for _, c := range []struct {
++		a, b int
++		ok   bool
++	}{{5, 7, false}, {5, 8, true}, {6, 1, true}, {4, 19, false}} {
++		if SwapHighKernel(c.a, c.b) != c.ok {
++			t.Fatal(c)
++		}
++	}
++}
++
++func TestApplyKeepsOthers(t *testing.T) {
++	r := &specs.LinuxResources{Unified: map[string]string{"io.max": "x"}}
++	Apply(r, map[string]string{FileHigh: "5"})
++	if r.Unified["io.max"] != "x" || r.Unified[FileHigh] != "5" {
++		t.Fatal(r.Unified)
++	}
++	Apply(r, nil)
++}
+diff --git a/daemon/seafield_memhigh.go b/daemon/seafield_memhigh.go
+new file mode 100644
+index 0000000..341b398
+--- /dev/null
++++ b/daemon/seafield_memhigh.go
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package daemon
++
++import (
++	"context"
++	"fmt"
++	"maps"
++	"strconv"
++
++	"github.com/containerd/log"
++	"github.com/moby/moby/v2/daemon/container"
++	"github.com/moby/moby/v2/daemon/seafield/ctrupdate"
++	"github.com/moby/moby/v2/daemon/seafield/memhigh"
++	"github.com/moby/moby/v2/pkg/parsers/kernel"
++	"github.com/opencontainers/runtime-spec/specs-go"
++)
++
++// swapHighKernel reports whether this kernel has memory.swap.high.
++func swapHighKernel() bool {
++	kv, err := kernel.GetKernelVersion()
++	if err != nil {
++		return false
++	}
++	return memhigh.SwapHighKernel(kv.Kernel, kv.Major)
++}
++
++// seafieldMemoryHigh puts the container's seafield.memory.* labels into its
++// cgroup v2 settings at create and start.
++func seafieldMemoryHigh(c *container.Container, r *specs.LinuxResources) error {
++	u, err := memhigh.Unified(c.Config.Labels, swapHighKernel())
++	if err != nil {
++		return err
++	}
++	memhigh.Apply(r, u)
++	return nil
++}
++
++// seafieldSetMemoryHigh serves the memory part of purpose 41: keep the new
++// values in ctr's labels (so a restart keeps them) and write them to the
++// running container. ctr is locked by the caller.
++func (daemon *Daemon) seafieldSetMemoryHigh(ctx context.Context, ctr *container.Container, u ctrupdate.Update) error {
++	labels := maps.Clone(ctr.Config.Labels)
++	if labels == nil {
++		labels = map[string]string{}
++	}
++	if u.MemoryHigh != nil {
++		labels[memhigh.LabelHigh] = strconv.FormatInt(*u.MemoryHigh, 10)
++	}
++	if u.MemorySwapHigh != nil {
++		labels[memhigh.LabelSwapHigh] = strconv.FormatInt(*u.MemorySwapHigh, 10)
++	}
++	set, err := memhigh.Unified(labels, swapHighKernel())
++	if err != nil {
++		return fmt.Errorf("%w: %v", ctrupdate.ErrNotInPlace, err)
++	}
++	if ctr.State.Running {
++		tsk, err := ctr.GetRunningTask()
++		if err != nil {
++			return err
++		}
++		var res specs.LinuxResources
++		memhigh.Apply(&res, set)
++		if err := tsk.UpdateResources(ctx, &res); err != nil {
++			return err
++		}
++	}
++	ctr.Config.Labels = labels
++	log.G(ctx).WithFields(log.Fields{"container": ctr.ID, "settings": set}).Debug("seafield: memory high changed in place")
++	return nil
++}
+diff --git a/daemon/seafield_update.go b/daemon/seafield_update.go
+index cc61041..3ff0684 100644
+--- a/daemon/seafield_update.go
++++ b/daemon/seafield_update.go
+@@ -68,6 +68,11 @@ func (daemon *Daemon) SeafieldUpdate(ctx context.Context, ref string, u ctrupdat
+ 			}
+ 		}
+ 	}
++	if u.MemoryHigh != nil || u.MemorySwapHigh != nil {
++		if err := daemon.seafieldSetMemoryHigh(ctx, ctr, u); err != nil {
++			return nil, containertypes.LogConfig{}, err
++		}
++	}
+ 	if err := ctr.CheckpointTo(context.WithoutCancel(ctx), daemon.containersReplica); err != nil {
+ 		return nil, containertypes.LogConfig{}, err
+ 	}

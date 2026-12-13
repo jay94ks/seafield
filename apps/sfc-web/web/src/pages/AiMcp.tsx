@@ -3,10 +3,11 @@
 // AI 설정 › MCP 연동 (UI-B9, 캔버스 AiMcp · AiMcpIx). 웹 데몬 몫(연결·봉인 토큰·도구 카탈로그). 시스템 관리자.
 // 계약: /mnt/project-files/w2/guides-mcp-webhooks-contract.md 'MCP 연동' + mcp-web-needs.md. 토큰은 보낸 뒤 바로 지운다.
 import { nodeName } from '../lib/nodeNames';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { subscribeLive } from '../lib/live';
 import { ApiError } from '../api/client';
 import { IMPACT_NAME, incidents, type Impact } from '../api/incidents';
-import { INCIDENT_FIELDS, KIND_NAME, MCP_NAME_RE, RULE_NAME, USE_NAME, USE_NOTE, addMcp, autoMissing, deleteMcp, mcpOauthState, mcpServers, reloginMcp, startMcpOauth, type McpOauthStart, putMcp, refreshMcp, testMcpTool, type InputRule, type McpServer, type McpTool, type ToolAuto, type ToolIncident, type ToolKind, type ToolPatch } from '../api/mcp';
+import { INCIDENT_FIELDS, KIND_NAME, MCP_NAME_RE, RULE_NAME, USE_NAME, USE_NOTE, addMcp, autoMissing, deleteMcp, mcpOauthState, mcpServers, reloginMcp, startMcpOauth, type McpOauthStart, type McpOauthState, putMcp, refreshMcp, testMcpTool, type InputRule, type McpServer, type McpTool, type ToolAuto, type ToolIncident, type ToolKind, type ToolPatch } from '../api/mcp';
 import { useSession } from '../auth/session';
 import { ConfirmDialog, Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
@@ -743,6 +744,51 @@ function ToolTestDialog({ s, t, onClose }: { s: McpServer; t: McpTool; onClose: 
   );
 }
 
+/**
+ * OAuth 로그인 대기: 타이머로 묻지 않는다. 웹 데몬이 로그인 결과를 mcp-oauth 알림으로 알리면
+ * 한 번 읽고, 만료 시각에 한 번 더 읽는다(만료는 알림이 없다). 읽는 중에 알림이 또 오면
+ * 읽기를 끊지 않고 끝난 뒤 한 번만 더 읽는다.
+ */
+function useOauthWait(login: McpOauthStart | undefined, onState: (st: McpOauthState) => void, onError: (e: unknown) => void) {
+  const cb = useRef({ onState, onError });
+  cb.current = { onState, onError };
+  useEffect(() => {
+    if (!login) return;
+    const name = login.name;
+    let busy = false;
+    let again = false;
+    let dead = false;
+    const read = async () => {
+      if (busy) {
+        again = true;
+        return;
+      }
+      busy = true;
+      try {
+        do {
+          again = false;
+          const st = await mcpOauthState(name);
+          if (dead) return;
+          cb.current.onState(st);
+        } while (again && !dead);
+      } catch (e) {
+        if (!dead) cb.current.onError(e);
+      } finally {
+        busy = false;
+      }
+    };
+    const off = subscribeLive({ match: (r) => r.kind === 'mcp-oauth' && (!r.name || r.name === name), onRefs: () => void read(), onResync: () => void read() });
+    void read(); // 로그인 창이 구독보다 먼저 끝났을 수도 있어 한 번 읽는다
+    const wait = Math.max(0, Date.parse(login.expiresAt) - Date.now()) + 1000;
+    const t = window.setTimeout(() => void read(), Number.isFinite(wait) ? wait : 11 * 60_000);
+    return () => {
+      dead = true;
+      off();
+      window.clearTimeout(t);
+    };
+  }, [login]);
+}
+
 function AddDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const [step, setStep] = useState<1 | 2>(1);
@@ -766,22 +812,14 @@ function AddDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
     setStep(2);
     onSaved();
   };
-  // OAuth: 로그인 창에서 돌아올 때까지 2초마다 묻는다
-  useEffect(() => {
-    if (!login) return;
-    const t = setInterval(async () => {
-      try {
-        const st = await mcpOauthState(login.name);
-        if (st.state === 'connected' && st.server) (setLogin(undefined), connected(st.server));
-        else if (st.state === 'failed' || st.state === 'expired') (setLogin(undefined), setError(new ApiError(422, { code: 'mcp-connect', message: st.error ?? tr('로그인 시간이 지났습니다'), error: st.error ?? tr('로그인 시간이 지났습니다') } as ConstructorParameters<typeof ApiError>[1])));
-      } catch (e) {
-        setLogin(undefined);
-        setError(e);
-      }
-    }, 2000);
-    return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [login]);
+  // OAuth: 로그인 창에서 돌아오면 웹 데몬이 mcp-oauth 알림을 보낸다. 그때 읽는다.
+  useOauthWait(login, (st) => {
+    if (st.state === 'connected' && st.server) (setLogin(undefined), connected(st.server));
+    else if (st.state === 'failed' || st.state === 'expired') (setLogin(undefined), setError(new ApiError(422, { code: 'mcp-connect', message: st.error ?? tr('로그인 시간이 지났습니다'), error: st.error ?? tr('로그인 시간이 지났습니다') } as ConstructorParameters<typeof ApiError>[1])));
+  }, (e) => {
+    setLogin(undefined);
+    setError(e);
+  });
   const connect = async () => {
     setBusy(true);
     setError(undefined);
@@ -970,28 +1008,20 @@ function ReloginDialog({ s, onClose, onSaved }: { s: McpServer; onClose: () => v
   const [login, setLogin] = useState<McpOauthStart>();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!login) return;
-    const t = setInterval(async () => {
-      try {
-        const st = await mcpOauthState(s.name);
-        if (st.state === 'connected') {
-          setLogin(undefined);
-          toast(tr('✓ {name}에 다시 로그인했습니다.', { name: s.name }));
-          onSaved();
-          onClose();
-        } else if (st.state === 'failed' || st.state === 'expired') {
-          setLogin(undefined);
-          setError(new Error(st.error ?? tr('로그인 시간이 지났습니다')));
-        }
-      } catch (e) {
-        setLogin(undefined);
-        setError(e);
-      }
-    }, 2000);
-    return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [login]);
+  useOauthWait(login, (st) => {
+    if (st.state === 'connected') {
+      setLogin(undefined);
+      toast(tr('✓ {name}에 다시 로그인했습니다.', { name: s.name }));
+      onSaved();
+      onClose();
+    } else if (st.state === 'failed' || st.state === 'expired') {
+      setLogin(undefined);
+      setError(new Error(st.error ?? tr('로그인 시간이 지났습니다')));
+    }
+  }, (e) => {
+    setLogin(undefined);
+    setError(e);
+  });
   const start = async () => {
     setBusy(true);
     setError(undefined);

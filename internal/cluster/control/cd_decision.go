@@ -87,6 +87,7 @@ func (p Policy) reduceCDDecision(s state.State, a Apps, op UserOperation) (map[s
 	if err != nil {
 		return refuseErr("the app cannot be planned", err)
 	}
+	carryDomainPermit(&ctx, entry)
 	scope := entry.Inventory.Scope()
 	ctx.Actor = entry.Delivery.Principal()
 	ctx.Project = q.App

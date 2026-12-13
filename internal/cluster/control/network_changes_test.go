@@ -103,7 +103,7 @@ func TestNetworkCandidateTransactionRetainsAppAndDNSButClosesFreshGroupUse(t *te
 	if _, err = f.p.ManagedTaskDNS(f.s, taskRef); err != nil {
 		t.Fatal("candidate invalidated the original published DNS view", err)
 	}
-	if updates, err := f.p.ManagedDNSUpdates(f.s, owner); err != nil || len(updates) != 0 {
+	if updates, err := f.p.ManagedDNSUpdates(f.s, owner, false); err != nil || len(updates) != 0 {
 		t.Fatal("candidate invented a DNS policy/name update", len(updates), err)
 	}
 	if _, err = f.p.AppBindingPermit(f.s, owner, request); err == nil {

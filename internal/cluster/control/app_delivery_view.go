@@ -114,6 +114,7 @@ func (p Policy) ObserveAppCD(s state.State, a Apps, c access.Catalog, row *AppVi
 		row.CD.Blocked = "current-inputs"
 		return
 	}
+	carryDomainPermit(&ctx, entry)
 	ctx.Project, ctx.Deployment = row.App, row.Deployment
 	if begin, err := appOriginBegin(entry.Origin, entry.Inventory.Scope()); err == nil {
 		ctx.DefaultNode = begin.DefaultNode

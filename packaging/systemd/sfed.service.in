@@ -10,6 +10,7 @@ After=network-online.target
 ConditionPathExists=/etc/sfc/node.yaml
 
 [Service]
+Slice=sfc-daemons.slice
 Type=notify
 Environment=PATH=@LIBDIR@/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=SFE_RUNC=@LIBDIR@/bin/runc

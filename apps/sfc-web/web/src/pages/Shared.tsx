@@ -32,6 +32,7 @@ import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { useToast } from '../components/Toast';
 import { ApiError } from '../api/client';
 import { eulReul } from '../lib/josa';
+import { paths } from '../lib/paths';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -62,7 +63,7 @@ function Frame({ title, ids, help, q, actions, children, after, sub }: { title: 
   const { tenant } = useTenantRole();
   return (
     <>
-      <PageHeader title={tr('데이터')} ids={ids} actions={<Refresh q={q} poll={false} />} />
+      <PageHeader title={tr('데이터')} ids={ids} actions={<Refresh q={q} />} />
       <Tabs label={tr('데이터 탭')} items={DATA_TABS} />
       {help}
       {tenant && sub}
@@ -190,10 +191,10 @@ function MNetworks() {
 }
 
 /** 이 노드에서만 쓰는 망(local 옵션) */
-const isLocal = (n: NetworkView) => n.toggles.includes('local');
-const scopeText = (n: NetworkView) => (isLocal(n) ? tr('이 노드에서만') : tr('다른 노드와 이음'));
+export const isLocal = (n: NetworkView) => n.toggles.includes('local');
+export const scopeText = (n: NetworkView) => (isLocal(n) ? tr('이 노드에서만') : tr('다른 노드와 이음'));
 /** 지우는 중: 변경 계획 없이 비우는 노드가 있음 */
-const deleting = (n: NetworkView) => n.members.some((x) => x.draining && !x.phase);
+export const deleting = (n: NetworkView) => n.members.some((x) => x.draining && !x.phase);
 
 function DesktopNetworks() {
   const { tenant, nq: q, rq, bq } = useNetLists();
@@ -240,7 +241,7 @@ function DesktopNetworks() {
             pageInfo={p}
             emptyTitle={tr('망이 없습니다')}
             columns={[
-              { key: 'name', header: tr('이름'), value: (n) => n.name, render: (n) => <b>{n.name}</b> },
+              { key: 'name', header: tr('이름'), value: (n) => n.name, render: (n) => <Link to={paths.network(tenant ?? '', n.name)}><b>{n.name}</b></Link> },
               { key: 'scope', header: tr('쓰는 범위'), value: (n) => scopeText(n), render: (n) => scopeText(n) },
               { key: 'members', header: tr('참여 노드 (노드 · CIDR)'), value: (n) => memberText(n), render: (n) => <span className="mono">{memberText(n) || '—'}</span> },
               { key: 'dns', header: tr('도메인 영역'), value: (n) => n.dns?.zone ?? '', render: (n) => (n.dns ? <Link className={n.dns.enabled ? 'mono' : 'mono muted'} to={dnsOf(n)}>{n.dns.zone}{n.dns.enabled ? '' : tr(' (꺼짐)')}</Link> : <span className="muted">—</span>) },
@@ -373,7 +374,7 @@ function NetworkScopeDialog({ tenant, net, onClose, onDone }: { tenant: string; 
 
 /** 종류: 고정 / 앱 소유(소속 앱) / 관리(테넌트 공유) */
 // 앱이 정한 저장소는 노드에 묶여 있어도(kind fixed) 앱 소유다. 등록한 고정 저장소만 '고정'
-const volKind = (v: VolumeView) => (v.app ? tr('앱 소유') : v.kind === 'fixed' ? tr('고정') : tr('관리'));
+export const volKind = (v: VolumeView) => (v.app ? tr('앱 소유') : v.kind === 'fixed' ? tr('고정') : tr('관리'));
 
 export function VolumesPage() {
   return usePhone() ? <MVolumes /> : <DesktopVolumes />;
@@ -450,7 +451,7 @@ function DefaultRootsCard({ tenant, isAdmin, canDeploy, volumes, onRegister }: {
               {roots.map((r) => (
                 <tr key={`${r.node}/${r.name}`}>
                   <td>
-                    <Link to={`/servers/${encodeURIComponent(r.node)}`}><NodeName id={r.node} /></Link>
+                    <Link to={`/c/nodes/${encodeURIComponent(r.node)}`}><NodeName id={r.node} /></Link>
                   </td>
                   <td>
                     <code>{r.path || '—'}</code>
@@ -526,7 +527,7 @@ function DesktopVolumes() {
             selectedKey={sel?.key}
             emptyTitle={tr('데이터 저장소가 없습니다')}
             columns={[
-              { key: 'name', header: tr('이름'), value: (v) => v.name, render: (v) => <b>{v.name}</b> },
+              { key: 'name', header: tr('이름'), value: (v) => v.name, render: (v) => <Link to={paths.volume(tenant, v.name)}><b>{v.name}</b></Link> },
               { key: 'kind', header: tr('종류'), value: (v) => volKind(v), render: (v) => volKind(v) },
               { key: 'where', header: tr('노드'), value: (v) => `${v.node ?? ''}/${v.storage ?? ''}`, render: (v) => (v.node ? `${v.node}${v.kind === 'fixed' && v.storage ? ` · ${v.storage}` : ''}` : '—') },
               {
@@ -600,7 +601,7 @@ export function RegistriesCard() {
   const { tenant, q } = useTenantList(registries);
   if (!tenant) return null;
   return (
-    <Card title={tr('이미지 저장소')} actions={<Refresh q={q} poll={false} />}>
+    <Card title={tr('이미지 저장소')} actions={<Refresh q={q} />}>
       <Load q={q}>
         {(p) => (
           <DataTable

@@ -294,7 +294,7 @@ func (i *instance) healthEvent(s Spec, b BackendSpec, why string, was, healthy b
 	if healthy {
 		kind, value = "ingress-backend-up", 1
 	}
-	logsub.Infof(logsub.Ingress, "ingress: %s/%s backend %s %s %s (%s)", s.Tenant, s.App, b.ID, net.JoinHostPort(b.Address.String(), strconv.Itoa(int(b.Port))), strings.TrimPrefix(kind, "ingress-backend-"), why)
+	logsub.Infof(logsub.Ingress, "ingress: %s/%s backend %s %s %s (%s)", s.Tenant, s.App, b.ID, net.JoinHostPort(b.where(), strconv.Itoa(int(b.Port))), strings.TrimPrefix(kind, "ingress-backend-"), why)
 	i.manager.emit(Event{Kind: kind, Tenant: s.Tenant, App: s.App, Value: value})
 }
 
@@ -331,6 +331,9 @@ func backendURL(b BackendSpec) *url.URL {
 	scheme := "http"
 	if b.TLS != nil {
 		scheme = "https"
+	}
+	if b.Grant != nil {
+		return &url.URL{Scheme: scheme, Host: net.JoinHostPort(grantHost(b), strconv.Itoa(int(b.Port)))}
 	}
 	return &url.URL{Scheme: scheme, Host: net.JoinHostPort(b.Address.String(), strconv.Itoa(int(b.Port)))}
 }
@@ -743,7 +746,7 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// to, so a replacement's hangs and 503s can be laid on its timeline
 		// (lab 2026-12-08: x8app surge, five 10s hangs nobody could place).
 		if line, suppressed := i.proxyFailureLog.allow(time.Now()); line {
-			logsub.Infof(logsub.Ingress, "ingress: %s/%s request to backend %s generation %d %s failed after %dms: %s%s", s.Tenant, s.App, pin.Backend, pin.Lease.Generation, net.JoinHostPort(selected.Address.String(), strconv.Itoa(int(selected.Port))), i.lastProxyFailureMS, i.lastProxyFailure, suppressed)
+			logsub.Infof(logsub.Ingress, "ingress: %s/%s request to backend %s generation %d %s failed after %dms: %s%s", s.Tenant, s.App, pin.Backend, pin.Lease.Generation, net.JoinHostPort(selected.where(), strconv.Itoa(int(selected.Port))), i.lastProxyFailureMS, i.lastProxyFailure, suppressed)
 		}
 		if dial {
 			// The backend cannot be reached: down now, 503, and its
@@ -811,6 +814,7 @@ func proxyFailureKind(ctx context.Context, err error) string {
 	var max *http.MaxBytesError
 	var timeout net.Error
 	var op *net.OpError
+	var grant *GrantError
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, errIdleTimeout):
 		return "request-idle"
@@ -820,6 +824,8 @@ func proxyFailureKind(ctx context.Context, err error) string {
 		return "request-deadline"
 	case errors.Is(ctx.Err(), context.Canceled):
 		return "request-canceled"
+	case errors.As(err, &grant):
+		return "grant-" + grant.Code
 	case errors.As(err, &max):
 		return "request-body-limit"
 	case errors.Is(err, errBackendCertificate):

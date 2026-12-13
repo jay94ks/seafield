@@ -16,6 +16,7 @@ import { useMobileTop } from '../mobile/top';
 import { CdTab } from './AppCd';
 import { IncidentTabs } from './Incidents';
 import { tr } from '../i18n';
+import { paths } from '../lib/paths';
 
 export function AutoDeployPage() {
   const { tenant } = useTenantRole();
@@ -59,7 +60,7 @@ export function AutoDeployPage() {
                 </label>
                 <span className="muted">{tr('자동 배포는 앱마다 따로 켭니다. 켠 앱 {on} · 끈 앱 {off}', { on: on.length, off: list.length - on.length })}</span>
                 {a && (
-                  <Link className="btn sm" to={v2(`/deploy/apps/${encodeURIComponent(a.tenant)}/${encodeURIComponent(a.app)}/cd`)} title={tr('앱 하나의 자동 배포는 그 앱 상세의 자동 배포 탭에서도 바로 바꿉니다')}>
+                  <Link className="btn sm" to={`${paths.app(a.tenant, a.app)}/cd`} title={tr('앱 하나의 자동 배포는 그 앱 상세의 자동 배포 탭에서도 바로 바꿉니다')}>
                     {tr('앱 상세 › 자동 배포 →')}
                   </Link>
                 )}

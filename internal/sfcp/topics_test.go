@@ -236,7 +236,7 @@ func TestTopicReservationTable(t *testing.T) {
 	if err := h.ReserveTopic(TopicFamilyObservation, TopicACL{}); !errors.Is(err, ErrTopicSlot) {
 		t.Fatal("second ACL for one slot accepted")
 	}
-	for _, f := range []string{TopicFamilyAlarm, TopicFamilyTransit, TopicFamilyEngine, TopicFamilyWorkload} {
+	for _, f := range []string{TopicFamilyAlarm, TopicFamilyTransit, TopicFamilyEngine, TopicFamilyLogin, TopicFamilyWorkload} {
 		if _, ok := topicSlots[f]; !ok {
 			t.Fatalf("family %s not reserved", f)
 		}

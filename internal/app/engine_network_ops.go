@@ -227,7 +227,17 @@ func (r *Runtime) engineNetworkDelete(_ context.Context, q engineNetworkDelete) 
 	if r.engineNetwork == nil {
 		return engineNetworkEmptyReply{}, nil, errEngineNetworkOff
 	}
-	return engineNetworkEmptyReply{}, nil, engineAnswer(r.engineHooksFor(q.Labels).Delete(network.EngineDelete{EngineEnvelope: engineEnvelope(q.Request), ID: q.NetworkID, Name: q.Name, Labels: q.Labels}))
+	hooks := r.engineHooksFor(q.Labels)
+	if q.Labels["org.sfc.owner"] == "" {
+		// A retried delete can come without labels: the owner that is
+		// removing this engine network answers it.
+		for _, o := range r.physicalOwners() {
+			if o.engineNetwork.Removing(q.NetworkID) {
+				hooks = o.engineNetwork
+			}
+		}
+	}
+	return engineNetworkEmptyReply{}, nil, engineAnswer(hooks.Delete(network.EngineDelete{EngineEnvelope: engineEnvelope(q.Request), ID: q.NetworkID, Name: q.Name, Labels: q.Labels}))
 }
 
 // engineNetworkAdmit: a container joins a Bridge only with a lease on it.

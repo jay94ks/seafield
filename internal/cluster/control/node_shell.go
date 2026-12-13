@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
@@ -190,7 +191,7 @@ func (p Policy) NodeShells(s state.State) (NodeShellBook, error) {
 		if r.Origin.VerifyOriginal(p.Cluster) != nil || r.Origin.Change.Action != "open-node-shell" || canonical(r.Origin.Change.Payload, &q) != nil || !q.Valid() || row.SessionID != r.Origin.RequestID || seen[row.SessionID] || row.User != r.Origin.Session.User || row.Node != q.Node || r.Cols != q.Cols || r.Rows != q.Rows || row.Account != access.NodeShellAccount || !validNodeShellUsername(row.Username) || r.Origin.Change.Expected != 0 || row.CreatedAt != r.Origin.At || r.Owner == ([32]byte{}) || row.OpenedAt < 0 || row.LastActivity < 0 || row.ClosedAt < 0 {
 			return b, ErrCatalog
 		}
-		if !r.Ready.validProof(p.Cluster) || r.Ready.Kind != "ready" || !r.Ready.Ready || r.Ready.Reporter != r.Owner || r.Ready.Node != row.Node || r.Ready.Sudo != row.Sudo || r.Ready.PolicyRevision > b.Policy.Revision || r.Ready.At > row.CreatedAt || row.CreatedAt-r.Ready.At > NodeShellReportMaxAge {
+		if !r.Ready.validProof(p.Cluster) || r.Ready.Kind != "ready" || !r.Ready.Ready || r.Ready.Reporter != r.Owner || r.Ready.Node != row.Node || r.Ready.Sudo != row.Sudo || r.Ready.PolicyRevision > b.Policy.Revision || r.Ready.At > row.CreatedAt || !r.Ready.Latched && row.CreatedAt-r.Ready.At > NodeShellReportMaxAge {
 			return b, ErrCatalog
 		}
 		seen[row.SessionID] = true
@@ -315,10 +316,14 @@ type NodeShellReport struct {
 	Ready                               bool
 	NotReady                            string
 	Sudo                                bool
-	BytesIn, BytesOut, Sequence         uint64
-	Code                                int
-	Reason                              string
-	Signature                           []byte
+	// Latched marks a readiness the owner writes only when it changes
+	// (buildinfo.MemberNodeShellReadyOnChangeV1): the open verdict does not
+	// age it; the owner checks freshness itself when it picks a session up.
+	Latched                     bool `json:",omitempty"`
+	BytesIn, BytesOut, Sequence uint64
+	Code                        int
+	Reason                      string
+	Signature                   []byte
 }
 
 func NodeShellReportBytes(r NodeShellReport) []byte {
@@ -328,6 +333,9 @@ func NodeShellReportBytes(r NodeShellReport) []byte {
 }
 func (r NodeShellReport) validProof(cluster [32]byte) bool {
 	if r.Schema != 1 || r.Cluster != cluster || r.Reporter == ([32]byte{}) || !lifecycle.ValidID(r.Node) || r.At <= 0 || r.Epoch == 0 || r.RequestID == "" || r.Sequence == 0 || r.LastActivity < 0 || r.LastActivity > r.At || !ed25519.Verify(r.Reporter[:], NodeShellReportBytes(r), r.Signature) {
+		return false
+	}
+	if r.Latched && r.Kind != "ready" {
 		return false
 	}
 	if r.Kind == "ready" {
@@ -352,6 +360,9 @@ func (r NodeShellReport) Command() (state.Command, error) {
 		return state.Command{}, err
 	}
 	c := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Reporter[:]), Epoch: r.Epoch, Key: NodeShellKey, Expected: r.RootRevision, Value: string(raw)}
+	if r.Latched {
+		c.Features, _ = buildinfo.NewFeatures(buildinfo.MemberNodeShellReadyOnChangeV1)
+	}
 	c.RequestID = state.ReportRequestID(c)
 	_, err = state.EncodeCommand(c)
 	return c, err
@@ -404,7 +415,7 @@ func (p Policy) nodeShellReady(s state.State, b NodeShellBook, node string, at i
 	}
 	for _, ready := range b.Readiness {
 		if ready.Node == node {
-			if ready.Reporter != owner || ready.PolicyRevision != b.Policy.Revision || ready.Sudo != n.Sudo || ready.At > at || at-ready.At > NodeShellReportMaxAge || !ready.Ready {
+			if ready.Reporter != owner || ready.PolicyRevision != b.Policy.Revision || ready.Sudo != n.Sudo || ready.At > at || !ready.Latched && at-ready.At > NodeShellReportMaxAge || !ready.Ready {
 				return ready, ErrNodeShellNotReady
 			}
 			return ready, nil
@@ -609,6 +620,9 @@ func (p Policy) reduceNodeShellReport(s state.State, b NodeShellBook, cmd state.
 		return nil, state.Forbidden
 	}
 	if r.Kind == "ready" {
+		if r.Latched && !cmd.Uses(buildinfo.From(buildinfo.MemberNodeShellReadyOnChangeV1)) {
+			return nil, state.Invalid
+		}
 		n, enabled := b.Policy.Node(r.Node)
 		if r.PolicyRevision != b.Policy.Revision || !enabled || r.Sudo != n.Sudo || r.SessionID != "" || r.LastActivity != 0 || r.BytesIn != 0 || r.BytesOut != 0 || r.Code != 0 || r.Reason != "" || r.Ready && r.NotReady != "" || !r.Ready && !validNodeShellReason(r.NotReady) {
 			return nil, state.Invalid

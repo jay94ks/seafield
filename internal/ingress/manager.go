@@ -74,25 +74,38 @@ type Manager struct {
 	ctx                     context.Context
 	deps                    Dependencies
 	instances               map[string]*instance
-	closed                  bool
-	certMu                  sync.Mutex
-	certLoadMu              sync.Mutex
-	// certRechecks are the hosts whose background recheck runs (certMu).
-	certRechecks      map[string]bool
+	// gone is what is kept of an instance that retired (Gone, drained, its
+	// goroutines stopped): its key, revision and generation, nothing else, so
+	// its Spec, balances and leases are freed. It answers Observe as Gone and
+	// holds the floor a later source must pass (goneStub).
+	gone   map[string]goneStub
+	closed bool
+	certMu sync.Mutex
+	// certRechecks are the hosts whose background load runs; the channel
+	// closes when it ends (certMu).
+	certRechecks map[string]chan struct{}
+	// certLoadSlots bounds the loads that run at once (certMu for the make).
+	certLoadSlots     chan struct{}
 	certificateSource CertificateSource
-	certificateCache  map[string]certificateState
-	backendTrust      backendTrust
-	gatewayMu         sync.Mutex
-	gateways          map[string]*sharedGateway
-	gatewayClasses    map[netip.Addr]string
-	management        *Management
-	node              string
-	eventMu           sync.Mutex
-	eventSink         func(Event)
-	acme              atomic.Pointer[acmeForward]
-	enroll            atomic.Pointer[nodeEnroll]
-	tree              atomic.Pointer[treeRouter]
-	treeOpen          atomic.Bool
+	// certificateLocalSource reads this node's own committed state (see SetLocalCertificateSource).
+	certificateLocalSource CertificateSource
+	certificateCache       map[string]certificateState
+	backendTrust           backendTrust
+	gatewayMu              sync.Mutex
+	gateways               map[string]*sharedGateway
+	gatewayClasses         map[netip.Addr]string
+	management             *Management
+	node                   string
+	eventMu                sync.Mutex
+	eventSink              func(Event)
+	acme                   atomic.Pointer[acmeForward]
+	enroll                 atomic.Pointer[nodeEnroll]
+	// bindHost is the host of the node's bind address (node.yaml bind,
+	// else listen): an external gateway address that is not on this node
+	// listens there (sharedGateway.listenAddress).
+	bindHost atomic.Pointer[netip.Addr]
+	tree     atomic.Pointer[treeRouter]
+	treeOpen atomic.Bool
 	// treeReadyCh closes on the first installed and open tree (tree_ready.go).
 	treeReadyMu sync.Mutex
 	treeReadyCh chan struct{}
@@ -115,7 +128,7 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{db: db, ctx: ctx, deps: deps, instances: map[string]*instance{}, management: NewManagement(), gateways: map[string]*sharedGateway{}, openedAt: time.Now()}
+	m := &Manager{db: db, ctx: ctx, deps: deps, instances: map[string]*instance{}, gone: map[string]goneStub{}, management: NewManagement(), gateways: map[string]*sharedGateway{}, openedAt: time.Now()}
 	rows, err := db.Scan("instance/")
 	if err == nil {
 		for key, b := range rows {
@@ -127,14 +140,14 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 				err = ErrRoute
 				break
 			}
-			if _, err = DecodeSpec(marshal(r.Spec)); err != nil {
+			if _, err = decodeFor(strings.TrimPrefix(key, "instance/"), marshal(r.Spec)); err != nil {
 				break
 			}
 			if len(r.Balances) != len(r.Spec.Services) {
 				err = ErrRoute
 				break
 			}
-			if err = validateRecord(r); err != nil {
+			if err = validateRecordFor(strings.TrimPrefix(key, "instance/"), r); err != nil {
 				break
 			}
 			// The exclusive module DB plus process-owned listeners proves every
@@ -178,6 +191,10 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 				err = ErrRoute
 				break
 			}
+			if r.Gone {
+				m.gone[name] = goneStub{r.Revision, r.Generation}
+				continue
+			}
 			i := newInstance(m, name, r)
 			if err = i.save(r); err != nil {
 				break
@@ -195,8 +212,33 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 	m.refreshTreeAppsLocked()
 	return m, nil
 }
-func validateRecord(r instanceRecord) error {
-	if err := validateBackendUpdate(r); err != nil {
+
+// goneStub is the floor a retired instance leaves: a later source of its key
+// must be of a newer generation (a retired generation drains and cannot
+// serve again) and of no older revision.
+type goneStub struct{ Revision, Generation uint64 }
+
+func (g goneStub) refusal(revision, generation uint64) string {
+	switch {
+	case revision < g.Revision:
+		return fmt.Sprintf("revision %d is older than the kept %d", revision, g.Revision)
+	case generation < g.Generation:
+		return fmt.Sprintf("generation %d is older than the kept %d", generation, g.Generation)
+	case generation == g.Generation:
+		return fmt.Sprintf("generation %d drained and cannot serve again", generation)
+	}
+	return ""
+}
+
+// decodeFor decodes with the node-local verdict only for a local instance key.
+func decodeFor(key, value string) (Spec, error) {
+	return decodeSpec(value, strings.HasPrefix(key, LocalInstancePrefix))
+}
+
+func validateRecord(r instanceRecord) error { return validateRecordFor("", r) }
+
+func validateRecordFor(key string, r instanceRecord) error {
+	if err := validateBackendUpdate(key, r); err != nil {
 		return err
 	}
 	for _, svc := range r.Spec.Services {
@@ -303,6 +345,25 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 	}
 	i := m.instances[key]
 	fresh := false
+	if i == nil {
+		if stub, retired := m.gone[key]; retired {
+			if s == nil {
+				if m.management != nil {
+					m.management.ForgetMetrics(key)
+				}
+				return nil
+			}
+			if s.Lifecycle.Drain && generation == stub.Generation && revision >= stub.Revision {
+				return nil // asked to drain what has already retired
+			}
+			if reason := stub.refusal(revision, generation); reason != "" {
+				return fmt.Errorf("%w: %s %s", ErrRoute, key, reason)
+			}
+			// A newer generation starts a fresh instance; nothing of the
+			// retired one is carried over.
+			delete(m.gone, key)
+		}
+	}
 	if s == nil {
 		if i == nil {
 			return nil
@@ -317,7 +378,7 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 		}
 		return nil
 	}
-	canonical, err := DecodeSpec(marshal(*s))
+	canonical, err := decodeFor(key, marshal(*s))
 	if err != nil {
 		return err
 	}
@@ -327,7 +388,12 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 		old := i.record
 		dynamic := s.DynamicBackends && old.Spec.DynamicBackends && generation == old.Generation && nativeSpec(*s) == nativeSpec(old.Spec) && !old.Spec.Lifecycle.Drain && !s.Lifecycle.Drain
 		annotations := generation == old.Generation && annotationSpec(*s) == annotationSpec(old.Spec)
-		if reason := sourceRefusal(old, revision, generation, *s, dynamic, annotations); reason != "" {
+		// A draining dynamic instance keeps only the source's lifecycle and
+		// binding revision (see the save below), so the same revision read
+		// again differs from the kept spec in its backends. That is the
+		// record's own shape, not a changed source.
+		draining := s.DynamicBackends && old.Spec.DynamicBackends && generation == old.Generation && nativeSpec(*s) == nativeSpec(old.Spec) && old.Spec.Lifecycle.Drain && s.Lifecycle.Drain
+		if reason := sourceRefusal(old, revision, generation, *s, dynamic || draining, annotations); reason != "" {
 			i.mu.Unlock()
 			return fmt.Errorf("%w: %s %s", ErrRoute, key, reason)
 		}
@@ -415,7 +481,7 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 		}
 		for _, svc := range actual.Services {
 			for _, b := range svc.Backends {
-				if err = m.deps.Release(ctx, b, backendConsumer(key, generation, actual, b)); err != nil {
+				if err = m.releaseBackend(ctx, b, backendConsumer(key, generation, actual, b)); err != nil {
 					return err
 				}
 			}
@@ -434,6 +500,9 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 		if m.management != nil {
 			m.management.ForgetMetrics(key)
 		}
+		// Retired and drained: free the instance, keep its floor.
+		m.gone[key] = goneStub{r.Revision, r.Generation}
+		delete(m.instances, key)
 		return nil
 	}
 	// Each backend on its own: one whose path is not open yet does not
@@ -451,6 +520,9 @@ func (m *Manager) Observe(key string) (Observation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.instances[key]
+	if stub, retired := m.gone[key]; !m.closed && i == nil && retired {
+		return Observation{Revision: stub.Revision, Generation: stub.Generation, Draining: true, Gone: true, Listeners: map[string]string{}}, nil
+	}
 	if m.closed || i == nil {
 		return Observation{}, ErrRoute
 	}
@@ -520,6 +592,52 @@ func (m *Manager) Keys() []string {
 	sort.Strings(out)
 	return out
 }
+
+// RetiredKeys are the keys of instances that retired and were freed (see
+// Manager.gone); Keys lists only the instances held.
+func (m *Manager) RetiredKeys() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.gone))
+	for k := range m.gone {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Forget drops the retired stub and the persisted Gone record of every key in
+// keys that is retired. The caller passes the keys that no longer appear in
+// the committed goals: the view a node reconciles from only moves forward, so
+// no older generation of such a key comes back. Held instances are untouched.
+func (m *Manager) Forget(keys []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	drop := map[string][]byte{}
+	for _, k := range keys {
+		if _, ok := m.gone[k]; ok {
+			drop["instance/"+k] = nil
+		}
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	if err := m.db.Write(drop); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		delete(m.gone, k)
+	}
+	return nil
+}
+
+// Held is how many instances the manager keeps in memory.
+func (m *Manager) Held() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.instances)
+}
+
 func (m *Manager) Close() error {
 	m.DrainGateways()
 	m.mu.Lock()
@@ -620,4 +738,20 @@ func (m *Manager) ListenEndpoints() []Endpoint {
 	}
 	m.mu.Unlock()
 	return out
+}
+
+// SetNodeBind gives the node's bind address (node.yaml bind, else listen,
+// "IP:port"); an unparsable one leaves the wildcard.
+func (m *Manager) SetNodeBind(address string) {
+	if a, err := netip.ParseAddrPort(address); err == nil {
+		host := a.Addr().Unmap()
+		m.bindHost.Store(&host)
+	}
+}
+
+func (m *Manager) nodeBindHost() netip.Addr {
+	if p := m.bindHost.Load(); p != nil {
+		return *p
+	}
+	return netip.Addr{}
 }

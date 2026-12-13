@@ -57,13 +57,14 @@ import { eulReul } from '../lib/josa';
 import { usePhone } from '../lib/viewport';
 import { MDomainDetail } from './MDomainDetail';
 import { randomUUID } from '../lib/cryptoCompat';
-import { dnsRecordsLive, domainLive } from '../lib/liveTopics';
+import { dnsRecordsLive, domainLive, tenantsLive } from '../lib/liveTopics';
 import { ClusterRecordsTab } from '../components/ClusterRecords';
 import { domainRecords } from '../api/clusterRecords';
 import { Pick, type SelItem } from '../components/Selector';
 import { NODE_KIND, TENANT_KIND } from '../lib/pickSources';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
+import { paths } from '../lib/paths';
 
 /** 응답을 잃어 결과를 모르는 실패. 같은 작업 ID로 다시 보내야 한다. */
 const lostReply = (e: unknown) => e instanceof ApiError && (e.code === 'dns-unavailable' || e.code === 'transport' || e.status === 0 || e.status >= 500);
@@ -84,7 +85,7 @@ function DesktopDomainDetail() {
   const { session } = useAuth();
   const admin = !!session?.user.systemAdmin;
   const dq = usePoll((s) => dnsDomains(s).then((ds) => ds.find((d) => d.domain === domain)), [domain], 0, domainLive(domain));
-  const zq = usePoll((s) => dnsRecords(domain, s), [domain]);
+  const zq = usePoll((s) => dnsRecords(domain, s), [domain], 0, dnsRecordsLive(domain));
   const rq = usePoll((s) => domainRecords(domain, s), [domain], 0, dnsRecordsLive(domain));
   const hq = usePoll((s) => dnsHistory(domain, s), [domain], 0, domainLive(domain));
   const [staged, setStaged] = useState<Staged>({});
@@ -320,7 +321,7 @@ function RecordsTab({
     items.push({ label: tr('편집'), onSelect: () => setEditing(k), disabledReason: r.writable ? undefined : tr('배정받은 범위 밖이거나 보기 권한만 있습니다') });
     items.push({ label: tr('값 복사'), onSelect: () => void navigator.clipboard?.writeText(r.records.map(recordText).join('\n')) });
     if (caps?.propagation) items.push({ label: tr('반영 확인'), onSelect: () => onCheck(r) });
-    if (r.managed?.app && r.managed.tenant) items.push({ label: tr('만든 앱 열기 · {app} ↗', { app: r.managed.app }), onSelect: () => window.open(`/deploy/apps/${encodeURIComponent(r.managed!.tenant!)}/${encodeURIComponent(r.managed!.app!)}`, '_blank') });
+    if (r.managed?.app && r.managed.tenant) items.push({ label: tr('만든 앱 열기 · {app} ↗', { app: r.managed.app }), onSelect: () => window.open(paths.app(r.managed!.tenant!, r.managed!.app!), '_blank') });
     items.push({ label: tr('지우기 (바꿀 내용에 추가)'), danger: true, disabledReason: r.writable ? undefined : tr('바꿀 권한이 없습니다'), onSelect: () => (r.outside ? setDlg({ kind: 'del', r }) : stage(k, null)) });
     return items;
   };
@@ -1494,7 +1495,7 @@ function AssignTab({ domain, admin, onChanged, onShow }: { domain: DnsDomain; ad
 }
 
 function AssignDialog({ domain, current, busy, error, onClose, onSave }: { domain: DnsDomain; current?: DnsAssignment; busy: boolean; error: unknown; onClose: () => void; onSave: (a: DnsAssignment) => void }) {
-  const tq = usePoll((s) => tenantList(s), []);
+  const tq = usePoll((s) => tenantList(s), [], 0, tenantsLive);
   const [tenant, setTenant] = useState(current?.tenant ?? '');
   const [text, setText] = useState((current?.names ?? []).map((n) => fqdn(n, domain.domain)).join('\n'));
   const strip = (s: string) => {

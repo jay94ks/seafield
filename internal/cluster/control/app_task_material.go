@@ -64,7 +64,7 @@ func (p Policy) AppTaskMaterial(s state.State, task deployment.ObjectRef) (deplo
 		aliases = append(aliases, alias)
 	}
 	slices.Sort(aliases)
-	objects := s.Objects("")
+	objects := s.SharedObjects()
 	for i, alias := range aliases {
 		source, err := deployment.ResolveTaskNetwork(p.Cluster, goal, alias, objects)
 		if err != nil {

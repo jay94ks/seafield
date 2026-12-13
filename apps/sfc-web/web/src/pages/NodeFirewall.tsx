@@ -196,7 +196,7 @@ function Managed({ node, fw, q, logKey, onChanged }: { node: string; fw: DFirewa
             
             {tr('규칙')} {fw.rules.length} / {max}
           </span>
-          <Refresh q={q} poll={false} />
+          <Refresh q={q} />
         </span>
       </div>
       {!fw.applied && (

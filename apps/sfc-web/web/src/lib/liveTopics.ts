@@ -85,6 +85,11 @@ export const volumesLive = (tenant: string | undefined): LiveTopic<never> => ({ 
 /** 테넌트의 망 (시스템 망 구성원 바뀜 포함) */
 export const networksLive = (tenant: string | undefined): LiveTopic<never> => ({ match: (r) => !!tenant && r.kind === 'network' && (r.tenant === tenant || !r.tenant) });
 
+/** 테넌트의 연결(cross-tenant route): 상대 테넌트가 제안·승인·닫아도 이 테넌트 몫으로 알림이 온다. 망 바뀜도 함께 */
+export const routesLive = (tenant: string | undefined): LiveTopic<never> => ({
+  match: (r) => !!tenant && ((r.kind === 'route' && r.tenant === tenant) || networksLive(tenant).match(r)),
+});
+
 /** 웹 데몬 자체 기록 종류로 고르기 (웹훅·연결·장애 대응 안내·AI 대화·MCP 서버·웹 설정) */
 export const kindsLive = (...kinds: string[]): LiveTopic<never> => ({ match: (r) => kinds.includes(r.kind) });
 /** 웹훅 하나의 배달 기록 */
@@ -92,6 +97,40 @@ export const deliveriesLive = (webhook: string | undefined): LiveTopic<never> =>
 
 // 클러스터 기록(sfcd 책)에서 오는 종류. ingress 이름은 그 부분: block/<id>, host-policy, balance/…, drain/…,
 // gateway/<노드>, history. 앱 매핑은 앱 기록이 바뀌면 같이 바뀐다.
+
+/** 테넌트의 노드별 한도 */
+export const tenantLimitsLive = (tenant: string | undefined): LiveTopic<never> => ({ match: (r) => r.kind === 'tenant-limit' && !!tenant && r.tenant === tenant });
+/** 테넌트 멤버 화면(멤버십과 계정 상태가 함께 보인다) */
+export const tenantMembersLive = (tenant: string | undefined): LiveTopic<never> => ({ match: (r) => r.kind === 'tenant-members' && !!tenant && r.name === tenant });
+/** 계정 목록 (시스템 관리자) */
+export const usersLive: LiveTopic<never> = { match: (r) => r.kind === 'user' };
+
+/**
+ * 정책 책의 리비전이 움직였다는 알림(내용은 오지 않는다). 키는 sfcd의 책 키.
+ * 그 책을 읽는 화면은 움직였을 때만 다시 읽는다.
+ */
+export const BOOK = {
+  egress: 'control/egress',
+  dnsUpstreams: 'control/dns-upstreams',
+  firewall: 'control/firewall',
+  rootGrants: 'control/root-grants',
+  lifecycle: 'control/checker-lifecycle',
+  externalRegistries: 'control/external-registries',
+  registrySources: 'control/tenant-registry-sources',
+  imageMerge: 'control/image-merge',
+  backupStores: 'control/backup-stores',
+  vault: 'control/vault',
+} as const;
+export const bookLive = (...keys: string[]): LiveTopic<never> => ({ match: (r) => r.kind === 'book' && keys.includes(r.name) });
+/** 여러 topic 가운데 하나라도 맞으면 */
+export const anyLive = (...topics: LiveTopic<never>[]): LiveTopic<never> => ({ match: (r) => topics.some((t) => t.match(r)) });
+/** 테넌트 기록 하나(허용 노드·이미지 출처 신뢰 규칙) */
+export const tenantRecordLive = (tenant: string | undefined): LiveTopic<never> => ({ match: (r) => r.kind === 'tenant' && !!tenant && r.name === tenant });
+
+/** 이미지 빌드 기록(작업·컨텍스트·정책·올림): 그 테넌트 몫만. 정리 작업은 buildCacheLive */
+export const buildsLive = (tenant: string | undefined): LiveTopic<never> => ({
+  match: (r) => !!tenant && r.tenant === tenant && (r.kind === 'build' || r.kind === 'build-context' || r.kind === 'build-policy' || r.kind === 'build-upload'),
+});
 
 /** 테넌트의 내장 Registry 목록·상세 (정리 작업 포함) */
 export const registriesLive = (tenant: string | undefined): LiveTopic<never> => ({
@@ -136,6 +175,12 @@ const measured = (t: LiveTopic<never>): LiveTopic<never> => ({ match: t.match, m
 
 /** 노드 Raft·로그 장부·압축 상태: 적용 번호 같은 값은 쓰기마다 움직여 주기를 남긴다 */
 export const raftLive = measured(serversLive);
+
+/** 빌드 캐시 정리 작업: 진행 상태가 바뀔 때만 다시 읽는다. */
+export const buildCacheLive = (tenant: string | undefined): LiveTopic<never> => ({ match: (r) => r.kind === 'build-cache' && !!tenant && r.tenant === tenant });
+
+/** Raft 로그 압축 작업: 진행 상태가 바뀔 때만 다시 읽는다. */
+export const raftCompactLive: LiveTopic<never> = { match: (r) => r.kind === 'raft-compact' || SERVER_KINDS.has(r.kind) };
 /** 노드 비우기 진행: 노드 기록, 옮겨지는 앱, 노드 보고 */
 export const drainLive: LiveTopic<never> = { match: (r) => SERVER_KINDS.has(r.kind) || r.kind === 'app', measured: true };
 /** 망 하나의 바뀜 적용 진행·터널 상태: 망 기록과 노드 기록. 노드별 적용·터널 상태는 잰 값이다 */
@@ -188,3 +233,16 @@ export const approvalsLive: LiveTopic<never> = { match: (r) => ['approval', 'hos
 export const opsAlertsLive: LiveTopic<never> = { match: (r) => r.kind === 'ops-alert' || r.kind === 'notification' };
 /** 인그레스 backend 건강 상태 (web-api 72): sfcd가 ingress-backend-down·up을 진단 기록으로 남기면 다시 읽는다. 시간마다 읽지 않는다 */
 export const ingressHealthLive: LiveTopic<never> = { match: (r) => r.kind === 'diagnostic' };
+
+/** 웹 데몬 자체 기록(알림 설정·AI 설정/사용량/감사·사건 정책). 이름은 데몬이 붙인다 */
+export const webRecordLive = (...names: string[]): LiveTopic<never> => ({ match: (r) => r.kind === 'web-record' && names.includes(r.name) });
+/** 앱 하나의 사건 정책·버전 표시. 버전 목록은 sfcd 앱 기록에서 오므로 그 앱의 변경도 따른다 */
+export const appIncidentLive = (tenant: string | undefined, app: string | undefined): LiveTopic<never> => ({
+  match: (r) => !!tenant && !!app && r.tenant === tenant && ((r.kind === 'web-record' && r.name === `app-incident/${app}`) || (r.kind === 'app' && r.name === app)),
+});
+
+/** 내 로그인 기록이 늘었다(어느 서버가 판정했든, 내 로그인에게만 온다) */
+export const loginRecordLive: LiveTopic<never> = { match: (r) => r.kind === 'login-record' };
+
+/** 내 계정 하나의 자격 증명·세션 철회 (자기 로그인만 받는다) */
+export const ownAccountLive = (user: string | undefined): LiveTopic<never> => ({ match: (r) => r.kind === 'own-account' && !!user && r.name === user });

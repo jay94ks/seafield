@@ -386,7 +386,8 @@ func (s *Store) GetNotifyPrefs(user string) (*NotifyPrefs, error) {
 }
 
 // PutNotifyPrefs stores a user's notification settings.
-func (s *Store) PutNotifyPrefs(user string, p *NotifyPrefs) error {
+func (s *Store) PutNotifyPrefs(user string, p *NotifyPrefs) (err error) {
+	defer func() { s.changed(err, Change{Kind: "web-record", User: user, ID: "notify-prefs"}) }()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketNotifyPrefs), []byte(user), p)
 	})

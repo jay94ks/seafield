@@ -23,7 +23,7 @@ import { Badge, HelpBox, OpBadge, PageHeader } from '../components/ui';
 import { fmtBytes, fmtDate } from '../lib/format';
 import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
-import { archivedLive } from '../lib/liveTopics';
+import { archivedLive, BOOK, bookLive, volumesLive } from '../lib/liveTopics';
 import { ARCHIVE_BUSY, ARCHIVE_PHASE, archiveFailure, archiveIdProblem, canArchive, currentArchive, restoreState } from './archiveText';
 import { DeployTabs, NoTenant } from './Deploy';
 import { Pick } from '../components/Selector';
@@ -112,7 +112,7 @@ export function ArchivedAppsPage() {
     archivedLive(tenant),
   );
   // 보관 저장 경로: 관리 권한이 없으면 403이라 비워 두고 '노드 기본'만 보인다
-  const roots = usePoll((s) => (tenant && canDeploy ? tenantStorage(tenant, s).then((p) => p.items).catch(() => [] as StorageRoot[]) : Promise.resolve([] as StorageRoot[])), [tenant, canDeploy]);
+  const roots = usePoll((s) => (tenant && canDeploy ? tenantStorage(tenant, s).then((p) => p.items).catch(() => [] as StorageRoot[]) : Promise.resolve([] as StorageRoot[])), [tenant, canDeploy], 0, volumesLive(tenant));
   const [yamlOf, setYamlOf] = useState<Row>();
   const [archiveOne, setArchiveOne] = useState<{ row: Row; line: VolLine }>();
   const [archiveAll, setArchiveAll] = useState<Row>();
@@ -155,7 +155,7 @@ export function ArchivedAppsPage() {
 
   return (
     <>
-      <PageHeader title={tr('앱')} ids="UI-36 · UI-37" actions={<Refresh q={q} poll={false} />} />
+      <PageHeader title={tr('앱')} ids="UI-36 · UI-37" actions={<Refresh q={q} />} />
       <DeployTabs archivedCount={data?.rows.length} />
       <HelpBox terms={tr('보관된 앱 (웹 UI가 저장한 내린 앱의 정의, 클러스터에는 없음) · 데이터 보관 (내린 앱의 데이터 저장소를 압축·봉인해 같은 노드의 보관 위치에 두고 원래 자리를 비움) · 보관 위치 (보관본을 두는 저장 경로) · 다시 올리기 (보관된 데이터를 먼저 되살린 뒤 보관된 app.yaml로 새로 배포) · 완전 삭제 (보관된 정의를 지움, 되돌릴 수 없음)')}>
         <b>{tr('이 탭은')}</b> {' '}{tr('내린 앱의 정의(app.yaml)와 남은 데이터를 보관하는 곳입니다. 앱을 내리면 클러스터에서는 정의가 지워지지만, 웹 UI가 내리기 직전의 app.yaml을 따로 저장해 둡니다. 남은 데이터 저장소는 원래 노드의 원래 자리에 그대로 남고, ‘데이터 보관’을 누르면 압축·봉인해 보관 위치로 옮기고 원래 자리를 비웁니다. 여기서 다시 올리거나, 더 필요 없으면 완전 삭제합니다.')}</HelpBox>
@@ -429,7 +429,7 @@ export function VolumeLine({ line: l, archiveTitle, canDeploy, onArchive, onCanc
 }
 
 function YamlDrawer({ tenant, row, onClose }: { tenant: string; row: Row; onClose: () => void }) {
-  const src = usePoll((s) => archivedSource(tenant, row.key, s), [tenant, row.key]);
+  const src = usePoll((s) => archivedSource(tenant, row.key, s), [tenant, row.key], 0);
   return (
     <Drawer
       title={
@@ -739,7 +739,7 @@ export function appSecretsPurgeStep(tenant: string, app: string): Step {
 function PurgeDialog({ tenant, row, onClose, onConfirm }: { tenant: string; row: Row; onClose: () => void; onConfirm: (withData: boolean, secrets: boolean) => void }) {
   const left = row.lines.filter((l) => !l.gone);
   // 이 앱의 비밀값(앱 범위)도 함께 폐기한다(캔버스 TenantAppSecrets '보관함에서 완전 삭제')
-  const sq = usePoll((s) => appSecrets(tenant, row.app, s).catch(() => undefined), [tenant, row.app]);
+  const sq = usePoll((s) => appSecrets(tenant, row.app, s).catch(() => undefined), [tenant, row.app], 0, bookLive(BOOK.vault));
   const secrets = (sq.data?.items ?? []).filter((x) => x.kind === 'object');
   const hasScope = !!sq.data?.group;
   const [withData, setWithData] = useState(false);

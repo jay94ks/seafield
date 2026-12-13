@@ -9,11 +9,12 @@ import { Dialog } from '../components/Dialog';
 import { usePoll } from '../lib/usePoll';
 import { eulReul } from '../lib/josa';
 import { tr } from '../i18n';
+import { tenantAllLive } from '../lib/liveTopics';
 
 const who = (u: DResourceUser) => (u.kind === 'standalone' ? (u.standalone ?? '?') : u.kind === 'volume-operation' ? (u.consumer ?? tr('작업')) : `${u.app ?? '?'} / ${u.service ?? '?'}`);
 
 export function ResourceUsersDialog({ tenant, kind, name, app, onClose }: { tenant: string; kind: 'network' | 'volume'; name: string; app?: string; onClose: () => void }) {
-  const q = usePoll((s) => (kind === 'network' ? networkUsers(tenant, name, s) : volumeUsers(tenant, name, app, s)), [tenant, kind, name, app]);
+  const q = usePoll((s) => (kind === 'network' ? networkUsers(tenant, name, s) : volumeUsers(tenant, name, app, s)), [tenant, kind, name, app], 0, tenantAllLive(tenant));
   return (
     <Dialog
       title={tr('{name}{eulReul} 쓰는 앱', { name: name, eulReul: eulReul(name) })}

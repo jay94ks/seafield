@@ -32,7 +32,7 @@ func (r *Runtime) networkClosureRead(ctx context.Context, target control.Network
 		if err != nil {
 			return out, err
 		}
-		projection, err := r.controlPolicy.ProjectResources(v.State)
+		projection, err := r.controlPolicy.BorrowedProjection(v.State)
 		if err != nil {
 			return out, err
 		}

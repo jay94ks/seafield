@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
@@ -97,7 +98,7 @@ var (
 
 // appPlanOptions is this node's view of the cluster for a plan.
 func (s Service) appPlanOptions() control.AppPlanOptions {
-	return control.AppPlanOptions{}
+	return control.AppPlanOptions{IngressSharedRuntime: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1), IngressDomainPermit: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDomainPermitV1), MemoryBudget: s.Engine.ClusterFeatures().Has(buildinfo.AppWorkloadMemoryBudgetV1)}
 }
 
 // planRefusal is a plan error as a refusal: denied, conflict, or invalid

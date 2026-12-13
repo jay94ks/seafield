@@ -3,6 +3,7 @@
 // 이미지 관리 › 빌드 (UI-85 빌드 컨텍스트, 캔버스 ImageBuilds · ImageBuildsIx v140~142).
 // 계약: docs/reference/web-api.md '이미지 빌드'(sfcd 실제 계약). 빌드 실행·신뢰 검사·권한·기록 CAS는 sfcd 몫이고,
 // 빌드 비밀값은 보관함 마운트만 보인다(값은 웹 어디에도 없다).
+import { visibleTick } from '../lib/visibleTimer';
 import { useRowLabel } from '../lib/imageUse';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
@@ -51,7 +52,7 @@ import { sendOnce, uncertain } from '../lib/opRetry';
 import { usePoll } from '../lib/usePoll';
 import { BuildCacheTab } from './BuildCache';
 import { BuildEditPage } from './BuildEdit';
-import { registriesLive } from '../lib/liveTopics';
+import { buildCacheLive, buildsLive, registriesLive, serversLive, volumesLive } from '../lib/liveTopics';
 import { Pick } from '../components/Selector';
 import { ROOT_KIND, rootItem } from '../lib/pickSources';
 import { tr } from '../i18n';
@@ -168,7 +169,7 @@ export function BuildsTab() {
 }
 function BuildSubTabs() {
   const { tenant } = useTenantRole();
-  const c = usePoll((s) => buildContexts(tenant, s), [tenant], 0);
+  const c = usePoll((s) => buildContexts(tenant, s), [tenant], 0, buildsLive(tenant));
   return (
     <Tabs
       label={tr('빌드 탭')}
@@ -189,12 +190,11 @@ function ContextsView() {
   const toast = useToast();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const ctxQ = usePoll((s) => buildContexts(tenant, s), [tenant]);
-  const polQ = usePoll((s) => buildPolicy(tenant, s), [tenant], 0);
-  const cacheQ = usePoll((s) => buildCache(tenant, s), [tenant], 0);
+  const ctxQ = usePoll((s) => buildContexts(tenant, s), [tenant], 0, buildsLive(tenant));
+  const polQ = usePoll((s) => buildPolicy(tenant, s), [tenant], 0, buildsLive(tenant));
+  const cacheQ = usePoll((s) => buildCache(tenant, s), [tenant], 0, buildCacheLive(tenant));
   const regQ = usePoll((s) => registries(tenant, s), [tenant], 0, registriesLive(tenant));
-  const anyLive = (ctxQ.data?.items ?? []).some((c) => live(c.lastBuild));
-  const buildsQ = usePoll((s) => builds(tenant, undefined, s), [tenant], anyLive ? 5000 : 30_000);
+  const buildsQ = usePoll((s) => builds(tenant, undefined, s), [tenant], 0, buildsLive(tenant));
   const [filter, setFilter] = useState<Filter>('all');
   const sel = params.get('context') ?? undefined;
   const setSel = (id?: string) => setParams((p) => (id ? p.set('context', id) : p.delete('context'), p), { replace: true });
@@ -210,11 +210,6 @@ function ContextsView() {
   const histRef = useRef<HTMLDivElement>(null);
   const autoM = useMutation();
   const refreshAll = () => (ctxQ.refresh(), buildsQ.refresh());
-  useEffect(() => {
-    if (!anyLive) return;
-    const t = window.setInterval(() => ctxQ.refresh(), 5000);
-    return () => window.clearInterval(t);
-  }, [anyLive]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = ctxQ.data?.items ?? [];
   const shown = rows.filter((c) => (filter === 'all' ? true : filter === 'failed' ? c.lastBuild?.phase === 'failed' : c.kind === filter));
@@ -596,10 +591,10 @@ const POLICY_ERR: Record<string, string> = {
 export function PolicyDialog({ tenant, p, focusCache, onClose, onDone }: { tenant: string; p: BuildPolicy; focusCache?: boolean; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const m = useMutation();
-  const rootsQ = usePoll((s) => tenantStorage(tenant, s), [tenant], 0);
+  const rootsQ = usePoll((s) => tenantStorage(tenant, s), [tenant], 0, volumesLive(tenant));
   const regQ = usePoll((s) => registries(tenant, s), [tenant], 0, registriesLive(tenant));
   // 빌드하지 않는 노드(#693 build.enabled=false)는 고르지 못하게 한다. 못 읽으면 막지 않는다
-  const nodesQ = usePoll((s) => nodesOverview(s, tenant).then((o) => new Map(o.nodes.map((n) => [n.id, n]))), [tenant], 0);
+  const nodesQ = usePoll((s) => nodesOverview(s, tenant).then((o) => new Map(o.nodes.map((n) => [n.id, n]))), [tenant], 0, serversLive);
   const offWhy = (n: string) => buildBlocked(nodesQ.data?.get(n));
   const [f, setF] = useState(() => ({
     nodes: p.nodes.map((n) => ({ node: n.node, root: n.root.id })),
@@ -1416,8 +1411,7 @@ function LogDrawer({
   const preRef = useRef<HTMLPreElement>(null);
   const wasLive = useRef(live(b));
   useEffect(() => {
-    const t = window.setInterval(() => tick((x) => x + 1), 5000);
-    return () => window.clearInterval(t);
+    return visibleTick(5000, () => tick((x) => x + 1));
   }, []);
   useEffect(() => {
     if (wasLive.current && b && !live(b)) {

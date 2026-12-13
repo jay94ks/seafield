@@ -31,6 +31,19 @@ type BackendSpec struct {
 	HealthPath          string
 	// TLS, when set, makes ingress connect over TLS (see BackendTLS).
 	TLS *BackendTLS `json:",omitempty"`
+	// Grant, when set, makes this a granted backend: it has no address on
+	// this node and no network dependency; each connection is a stream the
+	// task's node opens after checking the placement (SFCP IngressConnect).
+	Grant *BackendGrant `json:",omitempty"`
+}
+
+// BackendGrant names the task's node and what the grant request carries.
+type BackendGrant struct {
+	// Owner is the hex key of the node that runs the task.
+	Owner string
+	// Key is the ingress key and Service the service the backend belongs to,
+	// as the owner knows them.
+	Key, Service string
 }
 type Service struct {
 	ID       string
@@ -61,7 +74,21 @@ type Spec struct {
 	Lifecycle                                                                  schema.Lifecycle
 }
 
-func DecodeSpec(value string) (Spec, error) {
+// LocalInstancePrefix starts the key of an instance that exists only on its
+// node and is never committed (a gateway's grant instance). Only such an
+// instance may carry a granted backend.
+const LocalInstancePrefix = "grant/"
+
+// DecodeSpec decodes a spec that came from the committed cluster state. It
+// refuses a granted backend: a committed spec must never make an owner dial
+// a grant, and the verdict on committed specs does not change.
+func DecodeSpec(value string) (Spec, error) { return decodeSpec(value, false) }
+
+// DecodeLocalSpec decodes a node-local spec, which may carry granted
+// backends. Use it only for instances whose key starts with LocalInstancePrefix.
+func DecodeLocalSpec(value string) (Spec, error) { return decodeSpec(value, true) }
+
+func decodeSpec(value string, local bool) (Spec, error) {
 	s, err := schema.Decode[Spec]([]byte(value))
 	if err != nil || s.Schema != 1 || s.Owner == "" || !s.Lifecycle.Valid() || len(s.Listeners) > 64 || len(s.Routes) > 256 || len(s.Services) == 0 || len(s.Services) > 128 || ValidateLimits(s) != nil {
 		return s, ErrRoute
@@ -84,6 +111,9 @@ func DecodeSpec(value string) (Spec, error) {
 			return s, ErrRoute
 		}
 		for _, b := range v.Backends {
+			if b.Grant != nil && !local {
+				return s, ErrRoute
+			}
 			if len(b.Labels) > 64 {
 				return s, ErrRoute
 			}
@@ -95,7 +125,7 @@ func DecodeSpec(value string) (Spec, error) {
 			if s.DynamicBackends && b.Revision < b.Generation || !s.DynamicBackends && (b.Revision != 0 || b.Draining || b.Suspended) {
 				return s, ErrRoute
 			}
-			if b.ID == "" || len(b.ID) > 128 || backendIDs[b.ID] && !successor(s, generations[b.ID], b) || b.Task == "" || b.Network == "" || b.Generation == 0 || !b.Address.IsValid() || b.Address.Is4In6() || b.Address.Zone() != "" || b.Address.IsUnspecified() || b.Address.IsMulticast() || b.Port == 0 || b.Weight < 1 || b.Weight > 1024 || b.Capacity < 1 || b.Capacity > s.MaxRequests || !validPath(b.HealthPath) || b.TLS != nil && !validBackendServer(b.TLS.ServerName) {
+			if b.ID == "" || len(b.ID) > 128 || backendIDs[b.ID] && !successor(s, generations[b.ID], b) || b.Task == "" || b.Network == "" || b.Generation == 0 || !validBackendAddress(b) || b.Port == 0 || b.Weight < 1 || b.Weight > 1024 || b.Capacity < 1 || b.Capacity > s.MaxRequests || !validPath(b.HealthPath) || b.TLS != nil && !validBackendServer(b.TLS.ServerName) {
 				return s, ErrRoute
 			}
 			backendIDs[b.ID] = true
@@ -127,4 +157,13 @@ func successor(s Spec, listed []BackendSpec, b BackendSpec) bool {
 	other := listed[0]
 	older := min(other.Generation, b.Generation)
 	return other.Task == b.Task && other.Generation != b.Generation && (other.Generation == older && other.Draining || b.Generation == older && b.Draining)
+}
+
+// validBackendAddress checks where a backend is: a real address, or none for
+// a granted backend (which names its owner instead).
+func validBackendAddress(b BackendSpec) bool {
+	if b.Grant != nil {
+		return !b.Address.IsValid() && len(b.Grant.Owner) == 64 && b.Grant.Key != "" && len(b.Grant.Key) <= 512 && b.Grant.Service != "" && len(b.Grant.Service) <= 128
+	}
+	return b.Address.IsValid() && !b.Address.Is4In6() && b.Address.Zone() == "" && !b.Address.IsUnspecified() && !b.Address.IsMulticast()
 }

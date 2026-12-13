@@ -45,6 +45,7 @@ import { NET_NEED, NetFrame, useNetLists } from './NetFrame';
 import { entryStateOf, failuresLink, StateDot, StatusCard, useUpstreamStatus } from './NetworkUpstreamStatus';
 import { eulReul, eunNeun } from '../lib/josa';
 import { tr } from '../i18n';
+import { BOOK, anyLive, appsLive, bookLive, kindsLive } from '../lib/liveTopics';
 
 type Level = 'cluster' | 'tenant';
 const FROM_TONE: Record<string, Tone> = { cluster: 'tag', tenant: 'pr', network: 'pr', app: 'ok' };
@@ -95,16 +96,15 @@ const keepText = (v: string) => {
 
 export function NetworkUpstreamsPage() {
   const { tenant, nq, rq, bq } = useNetLists();
-  const cq = usePoll((s) => dnsUpstreams(UPSTREAMS.cluster, s), []);
-  const tq = usePoll((s) => (tenant ? dnsUpstreams(UPSTREAMS.tenant(tenant), s) : Promise.resolve(undefined)), [tenant]);
+  const cq = usePoll((s) => dnsUpstreams(UPSTREAMS.cluster, s), [], 0, bookLive(BOOK.dnsUpstreams));
+  const tq = usePoll((s) => (tenant ? dnsUpstreams(UPSTREAMS.tenant(tenant), s) : Promise.resolve(undefined)), [tenant], 0, bookLive(BOOK.dnsUpstreams));
   const aq = usePoll(
     async (s) => {
       if (!tenant) return [];
       const p = await apps(tenant, s);
       return Promise.all(p.items.map(async (a) => ({ app: a.app, v: await dnsUpstreams(UPSTREAMS.app(tenant, a.app), s).catch(() => undefined) })));
     },
-    [tenant],
-  );
+    [tenant], 0, anyLive(bookLive(BOOK.dnsUpstreams), appsLive(tenant)));
   const sq = useUpstreamStatus();
   // 설정 목록에 있는 줄들: 그 밖의 주소는 노드 자기 이름 확인 서버가 풀린 것으로 본다
   const known = [
@@ -127,8 +127,7 @@ export function NetworkUpstreamsPage() {
       const ts = await tenantList(s);
       return Promise.all(ts.map(async (t) => dnsUpstreams(UPSTREAMS.tenant(t.id), s).catch(() => undefined)));
     },
-    [tenant],
-  );
+    [tenant], 0, anyLive(bookLive(BOOK.dnsUpstreams), kindsLive('tenant')));
   const own = (v?: { own: { upstreams: string[]; deny: string[] } }) => !!v && (v.own.upstreams.length > 0 || v.own.deny.length > 0);
   const reloadAll = () => void Promise.all([cq.refresh(), tq.refresh(), aq.refresh(), ttq.refresh()]);
   return (

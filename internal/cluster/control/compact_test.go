@@ -155,3 +155,22 @@ func TestCompactQueriesRequireCurrentSystemAdminAndCursorSameTarget(t *testing.T
 		t.Fatal("foreign cursor reused")
 	}
 }
+
+// A compaction job is a watch record named by its operation, so the web
+// re-reads the progress on a change notice instead of a timer.
+func TestWatchRecordsCompactJob(t *testing.T) {
+	f := compactCoreFixture(t)
+	before, err := f.p.WatchRecords(f.s, CompactKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptedCompactCore(t, f, "compact-watch")
+	after, err := f.p.WatchRecords(f.s, CompactKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := WatchDiff(before, after)
+	if len(got) != 1 || got[0].WatchKey != (WatchKey{Kind: "raft-compact", Name: "compact-watch"}) {
+		t.Fatal("compaction watch refs", got)
+	}
+}

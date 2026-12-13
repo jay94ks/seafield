@@ -15,7 +15,7 @@ import { useMobileTop } from '../mobile/top';
 import { Refresh } from '../components/Refresh';
 import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { fmtTime } from '../lib/format';
-import { notificationsLive } from '../lib/liveTopics';
+import { notificationsLive, webRecordLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 
 const SEVERITY: Record<NotificationView['severity'], Tone> = { info: 'tag', warning: 'wa', error: 'er' };
@@ -49,7 +49,7 @@ const KIND_ROW: Record<string, [string, string?]> = {
 export function MNotifyPrefs() {
   const session = useSession();
   const toast = useToast();
-  const q = usePoll((s) => notifyPrefs(s), []);
+  const q = usePoll((s) => notifyPrefs(s), [], 0, webRecordLive('notify-prefs'));
   const [cur, setCur] = useState<DNotifyPrefs>();
   const [busy, setBusy] = useState(false);
   useMobileTop({ title: tr('알림 받는 방법'), sub: tr('계정') }, []);
@@ -249,7 +249,7 @@ function DesktopNotifications() {
 
 export function PrefsCard() {
   const session = useSession();
-  const q = usePoll((s) => notifyPrefs(s), []);
+  const q = usePoll((s) => notifyPrefs(s), [], 0, webRecordLive('notify-prefs'));
   const [draft, setDraft] = useState<DNotifyPrefs>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();

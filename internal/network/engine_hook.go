@@ -142,6 +142,11 @@ type EngineHooks struct {
 	inflight map[string]*hookCreate // by engine network name
 	networks map[string]hookNetwork // by engine network ID, after created
 	answers  map[string]EngineAnswer
+	// removing: engine network IDs this daemon is removing right now
+	// (ExpectRemove). The engine's delete hook for one of them may come
+	// without labels: the sfc driver forgets a network's labels when its
+	// first delete attempt fails, and its retry sends none.
+	removing map[string]int
 }
 
 type hookCreate struct {
@@ -191,6 +196,34 @@ func (h *EngineHooks) Expect(key string, op reconcile.Operation, s BridgeSpec, i
 		delete(h.inflight, id.Name)
 		return c.stage
 	}, nil
+}
+
+// ExpectRemove registers this daemon's own NetworkRemove of engineID before
+// it is sent; done forgets it.
+func (h *EngineHooks) ExpectRemove(engineID string) (done func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.removing == nil {
+		h.removing = map[string]int{}
+	}
+	h.removing[engineID]++
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.removing[engineID]--; h.removing[engineID] <= 0 {
+			delete(h.removing, engineID)
+		}
+	}
+}
+
+// Removing reports whether this daemon is removing the engine network now.
+func (h *EngineHooks) Removing(engineID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.removing[engineID] > 0
 }
 
 // replay gives the same answer to a step the engine sends again.
@@ -333,6 +366,10 @@ func (h *EngineHooks) Delete(r EngineDelete) EngineAnswer {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	owner := r.Labels["org.sfc.owner"]
+	if owner == "" && h.removing[r.ID] > 0 {
+		// Our own remove whose delete hook lost its labels (see removing).
+		owner = h.Owner
+	}
 	if owner != h.Owner {
 		// The engine drops a network an earlier identity of this server (or
 		// an earlier cluster) left: nothing here knew it and nothing here

@@ -12,6 +12,7 @@ import { ErrorBand, Load } from '../components/states';
 import { Dialog } from '../components/Dialog';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { usePoll } from '../lib/usePoll';
+import { ownAccountLive } from '../lib/liveTopics';
 import { until } from '../lib/format';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
@@ -198,7 +199,7 @@ export function AccountPage() {
   const session = useSession();
   const { logout } = useAuth();
   const navigate = useNavigate();
-  const creds = usePoll((s) => myCredentials(s), []);
+  const creds = usePoll((s) => myCredentials(s), [], 0, ownAccountLive(session.user.id));
   const [local, setLocal] = useState<StoredKey[]>(() => listKeys());
   const [supported, setSupported] = useState<boolean>();
   const [creating, setCreating] = useState(false);

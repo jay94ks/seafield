@@ -18,6 +18,7 @@ import { casFailed, MutationError, OpPanel, useMutation } from './OpPanel';
 import { useToast } from './Toast';
 import { Badge, Field } from './ui';
 import { tr } from '../i18n';
+import { kindsLive } from '../lib/liveTopics';
 
 const NOT_READY = tr('모든 노드를 올린 뒤 쓸 수 있습니다');
 const FORMAT_TEXT: Record<TokenFormat, string> = { bearer: 'bearer', pair: 'pair' };
@@ -133,7 +134,7 @@ export function AdminTokens({ user, rev, list, onDone }: { user: { id: string; u
   const [dlg, setDlg] = useState<{ kind: 'new' } | { kind: 'revoke'; c: CompatRow }>();
   const ready = features ? features.has(COMPAT_TOKEN_FEATURE) : true;
   const pairReady = features ? features.has(COMPAT_PAIR_FEATURE) : true;
-  const tq = usePoll((s) => (dlg?.kind === 'new' ? tenantList(s) : Promise.resolve(undefined)), [dlg?.kind], 0);
+  const tq = usePoll((s) => (dlg?.kind === 'new' ? tenantList(s) : Promise.resolve(undefined)), [dlg?.kind], 0, kindsLive('tenant'));
   if (!ready && !rows.length) return null;
   const why = !ready ? NOT_READY : !user.enabled ? tr('꺼진 계정에는 만들 수 없습니다') : undefined;
   const target: Target = { id: user.id, username: user.username, rev, forOther: true, systemAdmin: user.systemAdmin };

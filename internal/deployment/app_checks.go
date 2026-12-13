@@ -72,6 +72,11 @@ func (e Execution) validAppChecks(i int, o Observation) bool {
 	if p.Status != contract.Pass && p.Status != contract.Fail {
 		return false
 	}
+	if o.Facts {
+		// Fact-only form: the verdict only; the owner renews it while it
+		// holds and writes a new fact when it stops holding. ValidUntil is 0.
+		return true
+	}
 	if p.ValidUntil == 0 {
 		return sticky && p.Status == contract.Pass
 	}

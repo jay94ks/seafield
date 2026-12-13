@@ -188,3 +188,28 @@ func TestRouteManagementRejectsForeignSessionStaleCASAndUnknownManagedPool(t *te
 		t.Fatal("rejected approval partly granted the route")
 	}
 }
+
+// A cross-tenant route is a watch record for both of its tenants, so the
+// destination tenant's page re-reads when the source tenant proposes it.
+func TestWatchRecordsRouteNamesBothTenants(t *testing.T) {
+	f, proposal := routeControlFixture(t)
+	before, err := f.p.WatchRecords(f.s, ResourcesKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, _ := f.p.Resources(f.s)
+	managedDNSChange(t, f, "route-watch-proposal", "propose-route", resources.Networks.Revision(), proposal, state.Applied)
+	after, err := f.p.WatchRecords(f.s, ResourcesKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[WatchKey]bool{}
+	for _, ref := range WatchDiff(before, after) {
+		if ref.Kind == "route" {
+			seen[ref.WatchKey] = true
+		}
+	}
+	if len(seen) != 2 || !seen[WatchKey{Kind: "route", Tenant: "tenant", Name: "tenant/database"}] || !seen[WatchKey{Kind: "route", Tenant: "other", Name: "tenant/database"}] {
+		t.Fatal("route watch refs", seen)
+	}
+}

@@ -27,7 +27,11 @@ type TaskCheck struct {
 	At      uint64
 }
 
-func (f TaskFact) Valid(at uint64) bool {
+func (f TaskFact) Valid(at uint64) bool { return f.ValidForm(at, false) }
+
+// ValidForm is Valid; with facts (the fact-only observation form) a check
+// carries no time.
+func (f TaskFact) ValidForm(at uint64, facts bool) bool {
 	if len(f.Name) > 256 || strings.ContainsAny(f.Name, "\x00\r\n") || len(f.Image) > 2048 || strings.ContainsAny(f.Image, "\x00\r\n") {
 		return false
 	}
@@ -47,7 +51,7 @@ func (f TaskFact) Valid(at uint64) bool {
 	}
 	c := f.LastCheck
 	return c.Checker != "" && len(c.Checker) <= 128 && !strings.ContainsAny(c.Checker, "\x00\r\n") &&
-		(c.Status == "pass" || c.Status == "fail" || c.Status == "unknown") && c.At > 0 && c.At <= at
+		(c.Status == "pass" || c.Status == "fail" || c.Status == "unknown") && (facts && c.At == 0 || !facts && c.At > 0 && c.At <= at)
 }
 
 func (f TaskFact) Clone() TaskFact {

@@ -48,6 +48,7 @@ type ResourceProjection struct {
 }
 
 func (p Policy) ProjectResources(s state.State) (ResourceProjection, error) {
+	projectionBuilds.Add(1)
 	base, err := p.Resources(s)
 	if err != nil {
 		return ResourceProjection{}, err
@@ -92,6 +93,17 @@ func (p Policy) projectResourcesFromApps(s state.State, apps Apps) (ResourceProj
 // The inputs are decoded from s by the caller and never retained. This also
 // lets full candidate validation reuse its checked views for each invariant.
 func (p Policy) projectResources(s state.State, base Resources, apps Apps, volumes Volumes) (ResourceProjection, error) {
+	return p.projectResourcesWith(s, base, apps, volumes, false)
+}
+
+// projectResourcesShared is projectResources for a caller that only reads the
+// result (the validation stages, the shared read projection): the decoded goals
+// come from goalMemo, so what they reach is shared and must not be changed.
+func (p Policy) projectResourcesShared(s state.State, base Resources, apps Apps, volumes Volumes) (ResourceProjection, error) {
+	return p.projectResourcesWith(s, base, apps, volumes, true)
+}
+
+func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, volumes Volumes, shared bool) (ResourceProjection, error) {
 	result := ResourceProjection{Resources: base, Goals: map[string]deployment.GoalResources{}, Compatible: true, AddressSources: map[string]deployment.ObjectRef{}}
 	var err error
 	var retired []services.RetiredNetwork
@@ -102,7 +114,7 @@ func (p Policy) projectResources(s state.State, base Resources, apps Apps, volum
 	if err != nil {
 		return result, err
 	}
-	objects := s.Objects("")
+	objects := s.SharedObjects()
 	keys := make([]string, 0, len(objects))
 	for k, o := range objects {
 		if o.Present {
@@ -129,7 +141,11 @@ func (p Policy) projectResources(s state.State, base Resources, apps Apps, volum
 			result.Compatible = false
 			continue
 		}
-		g, err := deployment.DecodeGoalResources(p.Cluster, key, objects[key])
+		decode := deployment.DecodeGoalResources
+		if shared {
+			decode = decodeGoalMemo
+		}
+		g, err := decode(p.Cluster, key, objects[key])
 		if err != nil {
 			return result, err
 		}
@@ -140,6 +156,9 @@ func (p Policy) projectResources(s state.State, base Resources, apps Apps, volum
 		if g.Reservation != nil {
 			reservations = append(reservations, *g.Reservation)
 		}
+	}
+	if shared {
+		pruneGoalMemo(p.Cluster, result.Goals)
 	}
 	result.Resources.Networks, err = base.Networks.WithCommittedNetworks(networks)
 	if err != nil {

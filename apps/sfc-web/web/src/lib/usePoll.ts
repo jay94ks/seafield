@@ -2,17 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { markBackground } from '../api/client';
-import { prefPollMs } from './uiPrefs';
 import { liveAvailable, subscribeLive, type LiveRef } from './live';
-import { tr } from '../i18n';
 import { useNodeName } from './nodeNames';
+import { visibleTimer } from './visibleTimer';
 
-export const POLL_CHOICES = [
-  { ms: 30_000, label: tr('30초') },
-  { ms: 60_000, label: tr('1분') },
-  { ms: 300_000, label: tr('5분') },
-  { ms: 0, label: tr('멈춤') },
-] as const;
 export const DEFAULT_POLL_MS = 30_000;
 /** 휴대폰 틀에서 끌어 내리기·다시 열기·다시 연결 때 보이는 모든 조회를 바로 다시 읽게 하는 신호 (UI-M7) */
 export const REFRESH_ALL = 'sfc:refresh-all';
@@ -54,6 +47,12 @@ export interface Loaded<T> {
  * 조회 + 주기 감시. interval 0이면 한 번만 읽는다(감시 없음).
  * 다시 읽는 동안 이전 내용을 유지한다(내용 유지 + 진행 표시).
  */
+/**
+ * 자동 다시 읽기(실시간 참조·resync·주기·변경 뒤 refresh) 사이의 최소 간격. 바뀜 알림이 끊이지 않아도
+ * 화면 하나는 이 간격에 한 번만 다시 읽는다(Jay: 알림은 모아서 처리).
+ */
+export const AUTO_RELOAD_MIN_MS = 1_500;
+
 export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unknown[], initialInterval = 0, live?: LiveTopic<T>): Loaded<T> {
   // 실시간 주제가 있으면 주기는 없다(목업 계층에는 소켓이 없어 예전처럼 주기로 읽는다)
   if (live && !live.measured && liveAvailable()) initialInterval = 0;
@@ -62,70 +61,109 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
   const [error, setError] = useState<unknown>();
   const [loading, setLoading] = useState(true);
   const [manual, setManual] = useState(false);
-  const manualNext = useRef(false);
-  const manualInFlight = useRef(false);
   const [asOf, setAsOf] = useState<Date>();
-  // 기본 주기(30초)로 감시하는 화면은 내 화면 설정의 자동 갱신 주기를 따른다
-  const [interval, setIntervalMs] = useState(() => (initialInterval === DEFAULT_POLL_MS ? (prefPollMs() ?? initialInterval) : initialInterval));
-  const [tick, setTick] = useState(0);
-  // 시계가 부른 다시 읽기는 사람의 활동이 아니다(X-SFC-Background). 처음 읽기·새로고침 버튼은 활동이다.
-  const timerTick = useRef(false);
+  const [interval, setIntervalMs] = useState(initialInterval);
+  // 주기 시계를 다시 세게 하는 값(읽기가 끝날 때마다 바뀐다)
+  const [cycle, setCycle] = useState(0);
   const loadRef = useRef(load);
   loadRef.current = load;
   const depKey = JSON.stringify(deps);
   const lastKey = useRef(depKey);
 
+  // 지금 진행 중인 읽기. 자동 다시 읽기는 이것을 취소하지 않는다: 끝날 때까지 기다렸다가 한 번만 다시 읽는다.
+  const inFlight = useRef<AbortController>();
+  const dirty = useRef(false);
+  const dirtyBackground = useRef(true);
+  const lastStart = useRef(0);
+  const softTimer = useRef<number>();
+  const startRef = useRef<(opts: { background: boolean; manual: boolean }) => void>(() => {});
+
+  const clearSoftTimer = () => {
+    if (softTimer.current !== undefined) window.clearTimeout(softTimer.current);
+    softTimer.current = undefined;
+  };
+
+  /** 자동 다시 읽기 요청: 읽는 중이면 표시만, 아니면 최소 간격을 지켜 한 번 읽는다. */
+  const requestSoft = useCallback((background: boolean) => {
+    if (!background) dirtyBackground.current = false;
+    if (inFlight.current) {
+      dirty.current = true;
+      return;
+    }
+    if (softTimer.current !== undefined) return; // 이미 예약됨: 모아서 한 번
+    const wait = Math.max(0, lastStart.current + AUTO_RELOAD_MIN_MS - Date.now());
+    const bg = dirtyBackground.current;
+    softTimer.current = window.setTimeout(() => {
+      softTimer.current = undefined;
+      dirtyBackground.current = true;
+      startRef.current({ background: bg, manual: false });
+    }, wait);
+  }, []);
+
   useEffect(() => {
-    const ctl = new AbortController();
-    // 의존 값이 바뀌면 이전 대상의 내용은 버린다.
+    let alive = true;
+    const start = ({ background, manual: m }: { background: boolean; manual: boolean }) => {
+      if (!alive) return;
+      clearSoftTimer();
+      inFlight.current?.abort();
+      const ctl = new AbortController();
+      inFlight.current = ctl;
+      dirty.current = false;
+      lastStart.current = Date.now();
+      setLoading(true);
+      setManual(m);
+      if (background) markBackground(ctl.signal);
+      loadRef
+        .current(ctl.signal)
+        .then((d) => {
+          if (ctl.signal.aborted) return;
+          setData(d);
+          setError(undefined);
+          setAsOf(new Date());
+        })
+        .catch((e: unknown) => {
+          if (ctl.signal.aborted || (e as Error)?.name === 'AbortError') return;
+          setError(e);
+        })
+        .finally(() => {
+          if (ctl.signal.aborted) return;
+          inFlight.current = undefined;
+          setLoading(false);
+          setManual(false);
+          setCycle((x) => x + 1);
+          if (dirty.current) {
+            dirty.current = false;
+            requestSoft(dirtyBackground.current);
+          }
+        });
+    };
+    startRef.current = start;
+    // 의존 값이 바뀌면 이전 대상의 읽기는 취소하고 내용도 버린다.
     if (lastKey.current !== depKey) {
       lastKey.current = depKey;
       setData(undefined);
       setError(undefined);
     }
-    setLoading(true);
-    // 사람이 누른 읽기가 다른 읽기로 끊겨도 끝날 때까지 진행 막대를 유지한다
-    const m = manualNext.current || manualInFlight.current;
-    manualNext.current = false;
-    manualInFlight.current = m;
-    setManual(m);
-    if (timerTick.current) markBackground(ctl.signal);
-    timerTick.current = false;
-    loadRef
-      .current(ctl.signal)
-      .then((d) => {
-        if (ctl.signal.aborted) return;
-        setData(d);
-        setError(undefined);
-        setAsOf(new Date());
-      })
-      .catch((e: unknown) => {
-        if (ctl.signal.aborted || (e as Error)?.name === 'AbortError') return;
-        setError(e);
-      })
-      .finally(() => {
-        if (ctl.signal.aborted) return;
-        setLoading(false);
-        manualInFlight.current = false;
-        setManual(false);
-      });
-    return () => ctl.abort();
-  }, [depKey, tick]);
+    start({ background: false, manual: false });
+    return () => {
+      alive = false;
+      clearSoftTimer();
+      inFlight.current?.abort();
+      inFlight.current = undefined;
+      dirty.current = false;
+    };
+  }, [depKey, requestSoft]);
 
+  // 보일 때만 도는 주기: 숨은 탭은 읽지 않고, 다시 보이면 한 번 읽는다 (visibleTimer)
   useEffect(() => {
     if (!interval) return;
-    const t = window.setTimeout(() => {
-      timerTick.current = true;
-      setTick((x) => x + 1);
-    }, interval);
-    return () => window.clearTimeout(t);
-  }, [interval, tick, asOf]);
+    return visibleTimer(interval, () => requestSoft(true));
+  }, [interval, cycle, requestSoft]);
 
-  const refresh = useCallback(() => setTick((x) => x + 1), []);
-  const refreshByUser = useCallback(() => {
-    manualNext.current = true;
-    setTick((x) => x + 1);
-  }, []);
+  // 변경 뒤 다시 읽기: 진행 중인 읽기는 두고, 끝나면 한 번 더 읽는다(그 읽기는 변경 전에 시작했을 수 있다).
+  const refresh = useCallback(() => requestSoft(false), [requestSoft]);
+  // 사람이 누른 새로고침은 지금 읽기를 끊고 바로 다시 읽는다.
+  const refreshByUser = useCallback(() => startRef.current({ background: false, manual: true }), []);
 
   // 실시간: 맞는 참조가 오면 바뀐 항목만 읽어 고친다. 이어 받을 수 없으면(resync) 한 번 다시 읽는다.
   const liveRef = useRef(live);
@@ -136,10 +174,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
   useEffect(() => {
     if (!hasLive) return;
     const ctl = new AbortController();
-    const reload = () => {
-      timerTick.current = true;
-      setTick((x) => x + 1);
-    };
+    const reload = () => requestSoft(true);
     // 끼워 넣기는 한 번에 하나씩: 하는 중에 온 참조는 끝난 뒤 이어서 한다(뒤의 값이 앞의 값을 덮지 않게)
     let busy = false;
     let queued: LiveRef[] = [];
@@ -149,7 +184,8 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
       const refs = queued;
       queued = [];
       if (!refs.length) return;
-      if (!patch || cur === undefined) return reload();
+      // 첫 읽기가 아직 안 끝났거나 끼워 넣을 수 없으면 전체 다시 읽기를 요청한다(진행 중이면 끝난 뒤 한 번).
+      if (!patch || cur === undefined || inFlight.current) return reload();
       busy = true;
       markBackground(ctl.signal);
       patch(cur, refs, ctl.signal)
@@ -185,7 +221,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
       off();
       ctl.abort();
     };
-  }, [hasLive, depKey]);
+  }, [hasLive, depKey, requestSoft]);
   useEffect(() => {
     window.addEventListener(REFRESH_ALL, refresh);
     return () => window.removeEventListener(REFRESH_ALL, refresh);

@@ -13,11 +13,14 @@ import (
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
+	"github.com/jay94ks/seafield/internal/workload/membudget"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -324,6 +327,20 @@ type DockerDriver struct {
 	// UpdateRunning changes a running container's healthcheck and log
 	// rotation limits in place. nil: Engine.UpdateRunning (sfed purpose 41).
 	UpdateRunning func(context.Context, string, engine.RunningUpdate) (engine.RunningUpdateResult, error)
+	// SoftMemory gives a new container with a memory limit its soft limits
+	// (memory.high, swap allowance). nil, or false: none, the container
+	// is made as before. Set by the Runtime once the cluster has the
+	// workload-memory-budget feature.
+	SoftMemory func(limit uint64) (membudget.Soft, bool)
+	// softHeld is, under softMu, when a container whose soft limits failed
+	// to change may be tried again.
+	soft *softHold
+}
+
+// softHold is shared by the copies of a DockerDriver.
+type softHold struct {
+	mu   sync.Mutex
+	held map[string]time.Time
 }
 
 // TaskAuthority checks current app admission immediately before a new Create
@@ -476,6 +493,17 @@ func (d *DockerDriver) options(ctx context.Context, s ContainerSpec, id engine.I
 	config.Tty, config.OpenStdin = s.TTY, s.StdinOpen
 	host := &container.HostConfig{Mounts: mounts, Tmpfs: tmpfsMounts(s.Tmpfs), NetworkMode: container.NetworkMode(l.NetworkID), ReadonlyRootfs: !s.Writable, RestartPolicy: container.RestartPolicy{Name: "no"}, Init: initFlag(s.Init), CapDrop: s.capDrop(), SecurityOpt: s.securityOpt(), Resources: container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU}}
 	host.PortBindings = published
+	if soft, ok := d.softMemory(s.Memory); ok {
+		// Every workload, limited or not, runs in the workloads slice, whose
+		// own memory.high is the node's budget: this is what keeps an
+		// unlimited container out of the system reserve.
+		host.CgroupParent = WorkloadsSlice
+		if s.Memory > 0 {
+			config.Labels = withSoftLabels(config.Labels, soft)
+			// The hard swap bound is the API's: memory plus the allowance.
+			host.MemorySwap = s.Memory + int64(soft.Swap)
+		}
+	}
 	if s.Logging != nil {
 		if err := s.Logging.Validate(); err != nil {
 			return client.ContainerCreateOptions{}, err
@@ -984,6 +1012,18 @@ func (m *Manager) AttachRootPolicy(allowed func(tenant string) bool) error {
 	return nil
 }
 
+// AttachSoftMemory is Runtime assembly, before the module loop runs any
+// Step: the soft memory limits of new containers (nil until the cluster has
+// the workload-memory-budget feature).
+func (m *Manager) AttachSoftMemory(soft func(limit uint64) (membudget.Soft, bool)) error {
+	if soft == nil || m.driver.SoftMemory != nil {
+		return ErrPlacement
+	}
+	m.driver.SoftMemory = soft
+	m.driver.soft = &softHold{held: map[string]time.Time{}}
+	return nil
+}
+
 func (m *Manager) AttachRemoteVolumes(r RemoteVolumes) error {
 	if r == nil || m.driver.Remote != nil {
 		return ErrPlacement
@@ -1312,3 +1352,44 @@ func initFlag(on bool) *bool {
 
 // hostInit is whether the container runs the engine's init (nil is off).
 func hostInit(h *container.HostConfig) bool { return h.Init != nil && *h.Init }
+
+func (d *DockerDriver) softMemory(limit int64) (membudget.Soft, bool) {
+	if d.SoftMemory == nil {
+		return membudget.Soft{}, false
+	}
+	return d.SoftMemory(uint64(max(limit, 0)))
+}
+
+// WorkloadsSlice is the cgroup parent of every container made under the
+// workload-memory-budget feature. Its memory.high and memory.swap.high are
+// the node's budget (the Runtime writes them).
+const WorkloadsSlice = "sfc-workloads.slice"
+
+// DaemonsSlice is the systemd slice of sfcd and sfed (packaging/systemd). No
+// container is in it: containers are made under WorkloadsSlice, or, without
+// the memory budget feature, under the engine's default system.slice, so the
+// daemons' memory bound (node.yaml memory.daemons) never caps a workload.
+const DaemonsSlice = "sfc-daemons.slice"
+
+// Label keys the engine reads (sfed patch 0042); memory.swap.high only on a
+// kernel that has it.
+const (
+	labelMemoryHigh     = "seafield.memory.high"
+	labelMemorySwapHigh = "seafield.memory.swap.high"
+)
+
+// withSoftLabels adds the soft limits to a copy of labels. They are never part
+// of the container's identity.
+func withSoftLabels(labels map[string]string, s membudget.Soft) map[string]string {
+	out := maps.Clone(labels)
+	if out == nil {
+		out = map[string]string{}
+	}
+	if s.High > 0 {
+		out[labelMemoryHigh] = strconv.FormatUint(s.High, 10)
+	}
+	if s.SwapHigh > 0 {
+		out[labelMemorySwapHigh] = strconv.FormatUint(s.SwapHigh, 10)
+	}
+	return out
+}

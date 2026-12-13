@@ -30,7 +30,7 @@ func runInit(args []string, globalConfig string, out, diagnostic io.Writer) int 
 	f.Var(&file, "config", "managed node YAML file")
 	f.Var(&admin, "admin-public-key", "explicit initial administrator enrollment public key")
 	f.Var(&request, "request-id", "original init operation ID (repeat the SAME ID after interruption)")
-	f.Var(&clientOut, "client-config-out", "write pinned user client YAML into an existing directory, without replacing another file")
+	f.Var(&clientOut, "client-config-out", "client profile FILE to write (pinned user client YAML, mode 0600) in an existing directory; an identical existing file is kept, a different one refused")
 	f.DurationVar(&timeout, "timeout", 30*time.Second, "initial Raft commit deadline")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -48,6 +48,12 @@ func runInit(args []string, globalConfig string, out, diagnostic io.Writer) int 
 	c, err := config.LoadNode(file.value)
 	if err != nil {
 		return fail(diagnostic, err, 2)
+	}
+	if clientOut.value != "" {
+		// Refuse an unusable output before the node is initialized, not after.
+		if err := checkClientProfilePath(clientOut.value); err != nil {
+			return fail(diagnostic, err, 2)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -88,6 +94,28 @@ func printInit(out, diagnostic io.Writer, value any) int {
 		return fail(diagnostic, err, 1)
 	}
 	return 0
+}
+
+// checkClientProfilePath refuses a --client-config-out that writeClientProfile
+// could never use: a directory, another kind of file, a profile readable by
+// others, or a path whose directory does not exist.
+func checkClientProfilePath(path string) error {
+	if info, err := os.Lstat(path); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("--client-config-out %s is a directory; give the client profile file to create in it, such as %s", path, filepath.Join(path, "user.yaml"))
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return fmt.Errorf("--client-config-out %s exists and is not a private regular file", path)
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("--client-config-out %s: directory %s does not exist", path, dir)
+	}
+	return nil
 }
 
 func writeClientProfile(path string, raw []byte) error {

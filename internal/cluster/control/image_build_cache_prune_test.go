@@ -171,3 +171,34 @@ func TestCachePruneQueryKeepsOperationNodeAndCursorScopesSeparate(t *testing.T) 
 		t.Fatal("explicit unauthorized node read hidden as empty success")
 	}
 }
+
+// A cache cleaning is a watch record named by tenant and operation. Only the
+// prune rows are listed: a build job write moves the job rows, not the
+// prune prefix, so the watcher's cheap revision check skips the book.
+func TestWatchRecordsCachePrune(t *testing.T) {
+	f, plan := buildJobFixture(t)
+	f.apply("manager", "begin-image-build", 0, plan.Change, state.Applied)
+	rev0 := WatchBookRevision(f.s, ImageBuildCachePrunePrefix)
+	before, err := f.p.WatchRecords(f.s, ImageBuildCachePrunePrefix)
+	if err != nil || len(before) != 0 {
+		t.Fatal(before, err)
+	}
+	change := ImageBuildCachePruneChange{Tenant: "tenant", ID: "clear-watch", Node: "node-a", Cache: imagebuild.CacheIdentity(plan.Spec), Filter: imagebuild.CachePruneFilter{Mode: "all"}}
+	f.apply("manager", ImageBuildCachePruneAction, 0, change, state.Applied)
+	if WatchBookRevision(f.s, ImageBuildCachePrunePrefix) == rev0 {
+		t.Fatal("prune prefix revision did not move")
+	}
+	after, err := f.p.WatchRecords(f.s, ImageBuildCachePrunePrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := WatchDiff(before, after)
+	if len(got) != 1 || got[0].WatchKey != (WatchKey{Kind: "build-cache", Tenant: "tenant", Name: "clear-watch"}) {
+		t.Fatal("cache prune watch refs", got)
+	}
+	rev1 := WatchBookRevision(f.s, ImageBuildCachePrunePrefix)
+	buildJobReportFixture(t, f, ImageBuildJobReport{Job: plan.Spec.ID, Action: "begin"}, state.Applied)
+	if WatchBookRevision(f.s, ImageBuildCachePrunePrefix) != rev1 {
+		t.Fatal("a job write moved the prune prefix")
+	}
+}

@@ -43,6 +43,17 @@ type appCheckpointRows struct {
 // decodeAppsBookByRow is canonical(raw, &appCheckpoint) row by row. A row
 // whose bytes were already decoded canonically is taken from the memo.
 func decodeAppsBookByRow(raw []byte) (appCheckpoint, []json.RawMessage, bool) {
+	if pb := primedBooks.Load(); pb != nil && bytes.Equal(pb.raw, raw) {
+		// The writer of these exact bytes already holds them decoded.
+		disk := pb.disk
+		disk.Apps = slices.Clone(disk.Apps)
+		disk.Uploads = cloneUploads(disk.Uploads)
+		return disk, pb.rows, true
+	}
+	return parseAppsBookByRow(raw)
+}
+
+func parseAppsBookByRow(raw []byte) (appCheckpoint, []json.RawMessage, bool) {
 	var parts appCheckpointRows
 	if canonical(raw, &parts) != nil {
 		return appCheckpoint{}, nil, false

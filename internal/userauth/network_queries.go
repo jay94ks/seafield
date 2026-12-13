@@ -61,7 +61,7 @@ var (
 		if catalog.AuthorizeSession(session, s.Policy.Cluster, s.Policy.Issuer(session.Issuer), time.Now().Unix(), q.Tenant, action, "") != nil {
 			return api.ResourcesPage{}, "denied"
 		}
-		projection, err := s.Policy.ProjectResources(view.State)
+		projection, err := s.Policy.BorrowedProjection(view.State)
 		if err != nil {
 			return api.ResourcesPage{}, "unavailable"
 		}
