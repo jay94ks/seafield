@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -385,7 +386,12 @@ func nodeDiagnosticsCommand(g *globals) *cli.Command {
 		Long: `The bundle holds a config summary, the node status, the newest events and
 Go pprof profiles: heap and goroutine always, CPU with --cpu-profile. A profile
 that does not fit the 64KiB limit is left out (goroutine first, then heap) and
-named in Omitted. Open them with go tool pprof.`,
+named in Omitted. Open them with go tool pprof.
+
+--cpu-profile is at most 20s: the whole read must answer inside the 30s
+handler deadline of the server. For a longer sample run it again (the newest
+three CPU profiles also stay on the node, in its profiles directory) and open
+them together: go tool pprof a.pb.gz b.pb.gz c.pb.gz merges them.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "out", "", "write the bundle to this new `file` (default NODE-diagnostics.tar.gz)")
 			fs.StringVar(&dir, "dir", "", "save the bundle and every inspect topic the node answers into this new `directory` (DIR/<topic>.json, DIR/index.json)")
@@ -448,9 +454,27 @@ named in Omitted. Open them with go tool pprof.`,
 				}
 				fmt.Fprintf(c.Err, "saved %s\n", filepath.Join(dir, "index.json"))
 			}
-			return cli.Print(c.Out, g.output.Format(), bundle, nil)
+			return cli.Print(c.Out, g.output.Format(), diagnosticsView(bundle), nil)
 		},
 	}
+}
+
+// diagnosticsBundleView is what diagnostics prints: the bundle facts with the
+// digest as hex (the wire form is a 32-byte array, which prints as 32
+// numbers) and without the bytes, which were saved to the file.
+type diagnosticsBundleView struct {
+	Schema             uint8
+	Node, Format       string
+	CreatedAt          string
+	Bytes, LimitBytes  uint64
+	ExpandedLimitBytes uint64
+	Digest             string
+	Truncated          bool
+	Omitted            []string `json:",omitempty"`
+}
+
+func diagnosticsView(b control.NodeDiagnosticsBundle) diagnosticsBundleView {
+	return diagnosticsBundleView{Schema: b.Schema, Node: b.Node, Format: b.Format, CreatedAt: b.CreatedAt, Bytes: b.Bytes, LimitBytes: b.LimitBytes, ExpandedLimitBytes: b.ExpandedLimitBytes, Digest: hex.EncodeToString(b.Digest[:]), Truncated: b.Truncated, Omitted: b.Omitted}
 }
 
 func nodeDisksCommand(g *globals) *cli.Command {

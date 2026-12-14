@@ -23,6 +23,7 @@ import (
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // Diagnostic logs are the existing allowlisted sfcd event journal. Raw error
@@ -218,6 +219,9 @@ func (r *Runtime) nodeDiagnosticsLocal(ctx context.Context, read control.NodeDia
 		// HeapProfilePath is where this read also wrote its heap profile on
 		// the node (copy it over SSH); empty when it could not be written.
 		HeapProfilePath string `json:",omitempty"`
+		// CPUProfilePath is the same for the CPU profile of a read that asked
+		// for one (--cpu-profile); the newest three stay on the node.
+		CPUProfilePath string `json:",omitempty"`
 		// Goroutines is the process's goroutine count and GoroutineTop the
 		// largest groups of goroutines that stand at the same stack, by their
 		// top frame (the debug=1 profile, summarized), so a leak shows even
@@ -226,7 +230,10 @@ func (r *Runtime) nodeDiagnosticsLocal(ctx context.Context, read control.NodeDia
 		GoroutineTop []GoroutineGroup `json:",omitempty"`
 		// GoRuntime is the Go runtime's memory account (runtime/metrics).
 		GoRuntime *GoRuntime
-	}{1, current.Index, current.MembersRoot, nodeConfigurationIndex(d), read.Node, string(node.Node.Phase), node.Node.Member.Voter, node.Scheduling.Enabled, node.AdmitsWork, node.Node.Closure != nil && node.Node.Closure.Closed, r.outsideWorkloadSlice(), r.swapAboveAllowance(), r.daemonMemoryStatus(), r.workloadMemoryStatus(), r.writeDiagnosticHeapProfile(profiles, now), runtime.NumGoroutine(), goroutineTop(goroutineTopGroups), readGoRuntime()}
+		// ObservationReads counts, per user method, the node-observation
+		// reads its handler made (which query keeps asking).
+		ObservationReads map[string]uint64
+	}{1, current.Index, current.MembersRoot, nodeConfigurationIndex(d), read.Node, string(node.Node.Phase), node.Node.Member.Voter, node.Scheduling.Enabled, node.AdmitsWork, node.Node.Closure != nil && node.Node.Closure.Closed, r.outsideWorkloadSlice(), r.swapAboveAllowance(), r.daemonMemoryStatus(), r.workloadMemoryStatus(), r.writeDiagnosticHeapProfile(profiles, now), r.writeDiagnosticCPUProfile(profiles, now), runtime.NumGoroutine(), goroutineTop(goroutineTopGroups), readGoRuntime(), userauth.ObservationReads()}
 	return packNodeDiagnostics(read.Node, now, config, status, logs, omitted, profiles...)
 }
 
@@ -296,6 +303,24 @@ func (r *Runtime) writeDiagnosticHeapProfile(profiles []diagnosticProfile, now t
 	for _, p := range profiles {
 		if p.name == "profile-heap.pb.gz" {
 			path, err := writeDiagnosticHeap(r.profileDir, now, p.data)
+			if err != nil {
+				return ""
+			}
+			return path
+		}
+	}
+	return ""
+}
+
+// writeDiagnosticCPUProfile keeps the CPU profile of this read on disk too,
+// whether or not the bundle can hold it; "" when none was taken or it failed.
+func (r *Runtime) writeDiagnosticCPUProfile(profiles []diagnosticProfile, now time.Time) string {
+	if r.profileDir == "" {
+		return ""
+	}
+	for _, p := range profiles {
+		if p.name == "profile-cpu.pb.gz" {
+			path, err := writeDiagnosticCPU(r.profileDir, now, p.data)
 			if err != nil {
 				return ""
 			}

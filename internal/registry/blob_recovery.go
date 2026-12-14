@@ -222,7 +222,13 @@ func (b *Blobs) countBytes() error {
 			if e != nil || !privateFile(st, false) || st.Size() < 0 || st.Size() > b.limits.TotalBytes-used {
 				return ErrStorage
 			}
-			used += st.Size()
+			size := st.Size()
+			if dir == "uploads" && b.busy[name] {
+				// A running Append: only its committed offset counts here;
+				// the rest is in b.inflight until the append settles.
+				size = min(size, b.uploads[name].Offset)
+			}
+			used += size
 		}
 	}
 	for _, size := range b.sharedSet {

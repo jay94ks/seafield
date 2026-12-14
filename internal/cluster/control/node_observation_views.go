@@ -285,7 +285,7 @@ func (p Policy) nodeTenantUsage(s state.State, node string, reports map[string]o
 			rows[tenant] = NodeUsageView{Tenant: tenant, Node: node, Stale: true}
 		}
 	}
-	projection, err := p.ProjectResources(s)
+	projection, err := p.readOnlyProjection(s) // borrowed: only read below
 	if err != nil {
 		return nil, err
 	}

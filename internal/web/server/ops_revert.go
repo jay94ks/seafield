@@ -260,7 +260,7 @@ func names(rs []any) []string {
 // gone, keys revoked, history rotated).
 var irreversible = []string{
 	"delete-volume", "delete-retained-volume", "delete-volume-backup", "volume-file-delete",
-	"rotate-ledger", "rotate-app-history", "raft-compact",
+	"rotate-ledger", "rotate-app-history", "delete-app", "raft-compact",
 	"vault-revoke", "vault-retire", "revoke-session", "disable-credential",
 	"delete-registry-image", "gc-registry", "prune-registry-images", "prune-node-images", "prune-build-cache",
 	"delete-build-version", "delete-image-build-job",

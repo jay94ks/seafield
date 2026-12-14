@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"strconv"
 	"time"
 
@@ -89,6 +90,7 @@ func (r *Runtime) reconcileIngressTree(ctx context.Context, v cluster.View) erro
 		r.ingress.CloseTree()
 		r.ingressTree.stale = false
 	}
+	r.ingress.SetDomainCert(r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1))
 	if !r.ingressTree.installed || r.ingress.TreeRevision() != book.Revision {
 		r.ingress.SetTree(book.Revision, book.Tree, ingressTreeTarget)
 		r.ingressTree.installed = true

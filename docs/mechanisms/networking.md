@@ -15,6 +15,10 @@ Ingress는 외부 HTTP/1.1·HTTP/2·HTTP/3 요청을 처리한다. 노드 제어
 [자원표](../architecture/resource-ownership.md), [SFCP](../protocol/sfcp.md), [network.yaml](../cli/network.md)를 먼저 읽는다. 구체적인 내부 경계는 CIDR/IPAM/DNS·관리 TUN·커널 경계를 참조한다.
 
 
+## 앱 DNS의 이름 확인 순서
+
+앱 컨테이너가 묻는 이름은 클러스터가 먼저 `<이름>.<앱>.<zone>`, 다음 `<이름>.<zone>` 순으로 찾고, 그래도 답이 없는 이름만 upstream DNS로 보낸다. 클러스터 안 zone은 upstream으로 보내지 않는다. `dns-short-name` 기능 뒤에 있으며 모든 노드가 지원할 때 켜진다. 자세한 설명은 [sfcli dns](../cli/dns.md)를 본다.
+
 ## Replica DNS의 예약과 가용성
 
 같은 논리 서비스의 명시 replica는 여러 exact Task endpoint로 DNS 이름을 공유한다. 이름·IPAM·망 참조는 실제 종료/closure까지 보존하며, 응답에서 제외하는 것만으로 회수하지 않는다. DNS 소유 노드는 현재 WorkKey와 원 Task/native·세대/리비전, 신선한 Applied/Healthy를 대조하여 격리·실패·오래된 replica 주소를 제외한다. 다른 정상 주소는 계속 반환하고 전부 제외된 예약 이름은 NODATA로 응답한다. 원 DNS policy의 Source/Serial·주소 예약을 health polling으로 재작성하지 않으며, 현재 시각에 따른 가용성은 policy cache 밖에서 재평가한다.

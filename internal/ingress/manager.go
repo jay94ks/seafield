@@ -106,6 +106,8 @@ type Manager struct {
 	bindHost atomic.Pointer[netip.Addr]
 	tree     atomic.Pointer[treeRouter]
 	treeOpen atomic.Bool
+	// domainCert is ingress-domain-cert-v1 (SetDomainCert).
+	domainCert atomic.Bool
 	// treeReadyCh closes on the first installed and open tree (tree_ready.go).
 	treeReadyMu sync.Mutex
 	treeReadyCh chan struct{}

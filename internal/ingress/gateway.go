@@ -57,6 +57,7 @@ type sharedGateway struct {
 	failure              string
 	sourceRejected       atomic.Uint64
 	unmatched            atomic.Uint64
+	unmatchedLog         atomic.Int64
 	connections          atomic.Int64
 	rejectionSecond      int64
 	rejectionsThisSecond uint64
@@ -328,6 +329,7 @@ func (g *sharedGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The ingress tree is the only route: a host it does not know here
 	// has none.
 	g.unmatched.Add(1)
+	g.logUnmatched(name)
 	errorpage.Error(w, r, "404 page not found", http.StatusNotFound)
 }
 
@@ -377,7 +379,11 @@ func (g *sharedGateway) startLocked() error {
 			g.manager.waitTreeReady(hello.Context())
 			if !g.treeKnowsHost(name) {
 				g.unmatched.Add(1)
-				return ErrRoute
+				g.logUnmatched(name)
+				if g.registeredApex(name) {
+					return errUnroutedDomain
+				}
+				return errUnknownHost
 			}
 			return nil
 		})

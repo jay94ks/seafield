@@ -67,6 +67,7 @@ type Runtime struct {
 	livePool         ingress.LivePool // live ingress backends (live_pool.go)
 	grants           backendGrants    // what placed gateways may connect to (ingress_grant.go)
 	liveBackends     liveBackends
+	dnsShortNames    featureProbe // feature dns-short-name, checked at most every few seconds
 	controlIdentity  *identity.Identity
 	historicalOwner  bool
 	// foreignDevicesSwept: this process removed the idle sfc devices of
@@ -95,6 +96,7 @@ type Runtime struct {
 	engineStopListDir      string            // node state dir where sfcd engine-stop leaves its list
 	logPages               containerops.ReadPages
 	observationMu          sync.Mutex
+	decodedObservations    decodedObservations // stored node reports decoded once per change
 	observationCPU         observability.CPUCounter
 	observationCPUAt       time.Time // when observationCPU was read
 	observationCPUUsed     *uint64   // the usage last reported from it
@@ -173,6 +175,7 @@ type Runtime struct {
 	obsPeersMu             sync.Mutex
 	obsPeers               map[string][32]byte           // full members other than this server, by ID
 	observationPublished   map[string]observationSentAt  // reportMu: stored report id -> last event's content digest and time
+	observationStructure   map[string]observationSentAt  // reportMu: stored report id -> digest without measured numbers and time of the last structural notice
 	renewSent              map[string]observationRenewal // owner: stage key -> last renewal sent
 	renewSeen              map[string]observationRenewal // leader: tenant/app/stage -> last renewal admitted
 	leaderSince            uint64                        // leader: when this node last became leader
@@ -655,6 +658,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ImageBuildCache = r.imageBuildCache
 		service.ImageBuildLogs = r.imageBuildLogs
 		service.ImageContent = r.openImageContent
+		service.RegistryPush = r.openRegistryPush
 		service.ImageBuildBaseContent = r.openImageBuildBaseContent
 		service.EventReader = r.readEvents
 		service.LoginRecorder = r.recordLogin

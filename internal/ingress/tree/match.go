@@ -289,6 +289,65 @@ func (v *View) Hosts() []string {
 	return out
 }
 
+// CertificateHolderDomain reports whether node may hold the TLS key for host
+// when host is a registered domain's apex, or exactly one label under it
+// (www.novelnote.zip), and no route names it: the domain's Placement, when one
+// is set (none is required), names the node, and one of the node's committed
+// gateways listens on a secured port of the domain. The certificate itself
+// must still cover host (the caller checks Serves). Deeper names are decided
+// by CertificateHolder alone.
+func (v *View) CertificateHolderDomain(host, node string, gateways map[string][]uint16) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	domain, ok := v.registeredHostDomain(host)
+	if !ok {
+		return false
+	}
+	m := Match{Chain: []string{v.Domains[domain]}}
+	if v.Placement(m) != nil && !v.Placed(m, node, "") {
+		return false
+	}
+	for _, list := range gateways {
+		for _, p := range list {
+			if v.tree.PortSettings(Address{Host: domain}, p).Secured {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// registeredHostDomain is the registered domain host is, or sits exactly one
+// label under.
+func (v *View) registeredHostDomain(host string) (string, bool) {
+	if _, ok := v.Domains[host]; ok {
+		return host, true
+	}
+	if i := strings.IndexByte(host, '.'); i > 0 {
+		if _, ok := v.Domains[host[i+1:]]; ok {
+			return host[i+1:], true
+		}
+	}
+	return "", false
+}
+
+// CertificateHolderForDomains is CertificateHolderFor over the registered
+// domain apexes: a wildcard or apex certificate that covers one.
+func (v *View) CertificateHolderForDomains(covers func(host string) bool, node string, gateways map[string][]uint16) bool {
+	for d := range v.Domains {
+		if covers(d) && v.CertificateHolderDomain(d, node, gateways) {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisteredHost reports whether host is a registered domain or exactly one
+// label under one.
+func (v *View) RegisteredHost(host string) bool {
+	_, ok := v.registeredHostDomain(strings.TrimSuffix(strings.ToLower(host), "."))
+	return ok
+}
+
 // CertificateHolderFor reports whether node may hold the key of a
 // certificate: it may serve any host the certificate covers (covers), by the
 // CertificateHolder judgment. A host named in the tree under its own port or

@@ -792,3 +792,71 @@ func TestDNSNegativeCacheWithoutSOA(t *testing.T) {
 		})
 	}
 }
+
+// With dns-short-name a name outside the zones is looked for in the cluster
+// first (the asking app's names, then the zone's); only what neither matches
+// goes upstream. Without it nothing changes.
+func TestDNSShortNamesAnswerFromTheClusterFirst(t *testing.T) {
+	d := newDNSFixture(t)
+	d.cfg.Names = []DNSName{
+		{"asker.appa", "origin", 1}, // the asking Task is of appa
+		{"coord.appa", "web-four", 2},
+		{"coord.appb", "web-six", 3},
+		{"db", "web-four", 2},
+	}
+	d = publishDNS(t, d, d.cfg, 190)
+	ask := func(short bool, name string, kind uint16) DNSResult {
+		t.Helper()
+		started, h, raw := startDNS(t, d, name, kind, 200)
+		out, e := started.m.AnswerShort(d.f.c, d.f.n, d.f.a, h, raw, d.clock(200), nil, short)
+		if e != nil {
+			t.Fatal("answer", name, e)
+		}
+		return out
+	}
+	// asked as "coord": the asking app's own coord (appa, 10.43.0.10), never appb's
+	out := ask(true, "coord.", dns.TypeA)
+	if out.Forward != nil || out.Response.Rcode != dns.RcodeSuccess || len(out.Response.Answer) != 1 || out.Response.Answer[0].Header().Name != "coord." || out.Response.Answer[0].(*dns.A).A.String() != "10.43.0.10" {
+		t.Fatalf("coord: %+v", out)
+	}
+	// a relative multi-label name outside the zones, resolved under the zone
+	if out = ask(true, "coord.appb.", dns.TypeAAAA); out.Forward != nil || len(out.Response.Answer) != 1 || out.Response.Answer[0].Header().Name != "coord.appb." {
+		t.Fatalf("coord.appb: %+v", out)
+	}
+	// the zone's own name, no app of the asker needed
+	if out = ask(true, "db.", dns.TypeA); out.Forward != nil || len(out.Response.Answer) != 1 {
+		t.Fatalf("db: %+v", out)
+	}
+	// a name that exists with no record of the asked type: no data, not forwarded
+	if out = ask(true, "db.", dns.TypeAAAA); out.Forward != nil || out.Response.Rcode != dns.RcodeSuccess || len(out.Response.Answer) != 0 || len(out.Response.Ns) != 1 {
+		t.Fatalf("db AAAA: %+v", out)
+	}
+	// what the cluster cannot answer still goes upstream, and so does everything with the feature off
+	for _, c := range []struct {
+		short bool
+		name  string
+	}{{true, "example.com."}, {true, "nothing."}, {false, "coord."}, {false, "db."}} {
+		if out = ask(c.short, c.name, dns.TypeA); out.Forward == nil {
+			t.Fatalf("%s short=%v was not forwarded", c.name, c.short)
+		}
+	}
+}
+
+// A forwarded query with dns-short-name on tries two candidate names in the
+// cluster first; this shows what that adds (go test -v).
+func TestDNSShortNamesForwardedQueryCost(t *testing.T) {
+	d := newDNSFixture(t)
+	d = publishDNS(t, d, d.cfg, 190)
+	started, h, raw := startDNS(t, d, "example.com.", dns.TypeA, 200)
+	for _, short := range []bool{false, true} {
+		r := testing.Benchmark(func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if out, e := started.m.AnswerShort(d.f.c, d.f.n, d.f.a, h, raw, d.clock(200), nil, short); e != nil || out.Forward == nil {
+					b.Fatal("not forwarded", e)
+				}
+			}
+		})
+		t.Logf("feature on=%v: %d ns/op %d B/op %d allocs/op", short, r.NsPerOp(), r.AllocedBytesPerOp(), r.AllocsPerOp())
+	}
+}

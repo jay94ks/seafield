@@ -67,6 +67,10 @@ type DNSOwnerOptions struct {
 	// gives here, so a container never holds an address its egress table
 	// does not.
 	Answered func(source netip.Addr, response *dns.Msg)
+	// ShortNames, when set and true, makes a name outside the zones be looked
+	// for in the cluster before it is forwarded (feature dns-short-name). It
+	// is read per query and is not part of the stored journal.
+	ShortNames func() bool
 }
 
 type dnsBridgeReceipt struct {
@@ -623,7 +627,7 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 	stage := "policy"
 	defer func() {
 		if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
-			logsub.Warnf(logsub.DNS, "DNS query slow: elapsed=%s policy=%s origin=%s lock_wait=%s acquire=%s save=%s answer=%s stage=%s failed=%t", elapsed, policyTime, originTime, waitTime, acquireTime, saveTime, answerTime, stage, failure != nil)
+			logsub.WarnEvery(logsub.DNS, "query-slow", 10*time.Second, "DNS query slow: elapsed=%s policy=%s origin=%s lock_wait=%s acquire=%s save=%s answer=%s stage=%s failed=%t", elapsed, policyTime, originTime, waitTime, acquireTime, saveTime, answerTime, stage, failure != nil)
 		}
 		if failure != nil {
 			o.queryFailure(stage, failure)
@@ -681,7 +685,7 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 	o.keep(m, d)
 	saveTime = time.Since(at)
 	at = time.Now()
-	result, err := o.dns.AnswerFor(p.Catalog, p.Networks, p.Authority, h.Query, raw, o.clock(), p.Upstreams, p.Unavailable)
+	result, err := o.dns.AnswerShort(p.Catalog, p.Networks, p.Authority, h.Query, raw, o.clock(), p.Upstreams, o.options.ShortNames != nil && o.options.ShortNames(), p.Unavailable)
 	answerTime = time.Since(at)
 	o.mu.Unlock()
 	finish := func() {

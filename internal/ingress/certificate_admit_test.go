@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// A TLS gateway refuses an SNI host outside the ingress tree
-// before any certificate is read, so random names cannot fill the cache.
+// A TLS gateway answers an SNI host outside the ingress tree with the
+// fallback certificate before any certificate is read, so random names cannot
+// fill the cache (and the client reads a 404 instead of a TLS alert).
 func TestDirectTLSListenerRefusesUnroutedHostBeforeCertificateRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -26,8 +27,8 @@ func TestDirectTLSListenerRefusesUnroutedHostBeforeCertificateRead(t *testing.T)
 	routes := []Route{{ID: "root", Host: "example.test", Prefix: "/", Service: "api"}}
 	reads, dial := admitFixture(t, ctx, m, routes)
 	for _, name := range []string{"random-1.test", "random-2.test", "a.example.test"} {
-		if dial(name) == nil {
-			t.Fatalf("%s handshake accepted", name)
+		if err := dial(name); err != nil {
+			t.Fatalf("%s handshake: %v", name, err)
 		}
 	}
 	for host, n := range reads() {

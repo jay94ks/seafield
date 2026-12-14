@@ -116,6 +116,14 @@ func (r NetworkReference) ownShare() NetworkReference {
 	return out
 }
 
+// planShare is ownShare plus the owner's own tunnel Routes: the containers
+// bake those in, so only the plan (never a committed verdict) compares it.
+func (r NetworkReference) planShare() NetworkReference {
+	out := r.ownShare()
+	out.Routes = r.Routes
+	return out
+}
+
 func scopedBridgeKey(key, tenant string) bool {
 	if source, err := tenancy.ParseSourceIdentity(key); err == nil {
 		return source.Kind == "bridge" && source.Tenant == tenant

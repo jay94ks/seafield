@@ -21,7 +21,7 @@ import { LiveBand } from '../components/LiveIndicator';
 import { ScopeNav, TopBar } from './TopBar';
 import { ShellOnlyContext } from './Scope';
 import { startLive } from '../lib/live';
-import { auditLive, nodeShellLive, notificationsLive, serversLive } from '../lib/liveTopics';
+import { auditLive, nodeShellLive, notificationsLive, nodeNamesLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { DisconnectedScreen } from '../components/DisconnectedScreen';
 
@@ -135,7 +135,7 @@ function Shell() {
   const notes = usePoll((s) => notifications(s, true, 20), [session.user.username], DEFAULT_POLL_MS, notificationsLive);
   // 노드 이름(#1587): 화면 곳곳이 노드 id 대신 이름을 보이도록 노드 목록을 한 번 읽어 둔다(노드가 바뀌면 다시)
   const { tenant: curTenant } = useAuth();
-  usePoll((s) => (session.user.systemAdmin || curTenant ? nodesOverview(s, session.user.systemAdmin ? undefined : curTenant).catch(() => undefined) : Promise.resolve(undefined)), [session.user.systemAdmin, curTenant], 0, serversLive);
+  usePoll((s) => (session.user.systemAdmin || curTenant ? nodesOverview(s, session.user.systemAdmin ? undefined : curTenant).catch(() => undefined) : Promise.resolve(undefined)), [session.user.systemAdmin, curTenant], 0, nodeNamesLive);
   const unread = notes.data?.unread ?? 0;
   useBrowserNotify(notes.data?.items);
   const vp = useViewport();

@@ -227,6 +227,7 @@ func (s Service) typedQuery(ctx context.Context, view cluster.View, c access.Cat
 		return denied
 	}
 	ctx, why := withRefusals(ctx)
+	s = countObservationReads(s, r.Method)
 	result, code := rule.run(ctx, s, view, session, p)
 	if code != "ok" {
 		code, input, _ := cutRefusal(code)

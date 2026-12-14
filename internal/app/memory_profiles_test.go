@@ -5,6 +5,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,5 +101,35 @@ func TestGoroutineTopSummarizesTheLargestStacks(t *testing.T) {
 	}
 	if live := goroutineTop(3); len(live) == 0 || live[0].Count < 1 || live[0].Frame == "" {
 		t.Fatalf("live: %v", live)
+	}
+}
+
+func TestDiagnosticCPUProfileIsKeptApartFromMemoryProfiles(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := writeMemoryProfiles(dir, time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	var last string
+	for i := 0; i < 5; i++ {
+		var err error
+		last, err = writeDiagnosticCPU(dir, time.Date(2026, 12, 14, 2, i, 0, 0, time.UTC), []byte("cpu"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	cpu, other := 0, 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "cpu-") {
+			cpu++
+		} else {
+			other++
+		}
+	}
+	if cpu != cpuProfileKeep || other != 2 {
+		t.Fatalf("cpu files %d (keep %d), memory profiles %d (want 2)", cpu, cpuProfileKeep, other)
+	}
+	if _, err := os.Stat(last); err != nil || !strings.HasSuffix(last, "cpu-20261214T020400Z-diag.pb.gz") {
+		t.Fatalf("newest cpu profile missing: %s %v", last, err)
 	}
 }

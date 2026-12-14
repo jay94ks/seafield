@@ -53,6 +53,8 @@ registry는 노드와 함께 잃을 수 있는 고정 Volume 위에 있으므로
 
 - 이미지는 이 컴퓨터와 registry 주소(`--authority`) 사이를 바로 오간다. sfcd가 저장소마다 짧은 수명의 자격(export는 pull, import는 pull·push)을 주고, 전송이 길면 만료 전에 새로 받는다. 이 컴퓨터가 `--authority`의 이름을 찾고 그 인증서를 믿을 수 있어야 한다.
 - `export`는 시작할 때 태그→digest 목록을 고정하고 digest로 읽는다. 그 사이 push가 있어도 파일은 시작 시점과 같다. 그 사이 지워진 이미지가 있으면 빠뜨리지 않고 실패한다. 파일은 `FILE` 옆에 임시로 쓰고 다 쓴 뒤 이름을 바꾸며, 이미 있는 `FILE`은 덮어쓰지 않는다. 끊기면 같은 명령을 다시 돌린다. 태그 없는 이미지는 담지 않는다.
+- blob은 처음 한 번 전체 digest를 검사한다(push 확정 때, 또는 그 blob을 처음 읽을 때). 그 뒤로는 파일의 inode·크기·mtime이 바뀔 때만 다시 검사하고, 이미지를 받는 클라이언트(docker·containerd 등)가 내려받은 뒤 digest를 검증한다.
+- blob을 옮기는 요청은 읽기·쓰기가 `requestTimeoutMS` 넘게 멈추면 끊기고, 한 요청 전체는 6시간까지다. 느린 클라이언트가 자리를 다 차지하지 못하도록 blob 전송은 동시 요청 한도(`maxRequests`)의 3/4까지만 받고, 넘으면 429(`TOOMANYREQUESTS`)이다. manifest·토큰 요청 자리는 남는다.
 - `import`는 먼저 계획을 보여 준다. 태그마다 `add`(새로), `same`(이미 같은 digest), `move`(다른 digest를 가리키던 태그)이고, `move`는 그 태그를 쓰는 앱을 함께 보여 준 뒤 확인을 받는다(`-y`로 건너뜀). 앱은 다음 배포·재시작 때 새 이미지를 쓴다. registry에 이미 있는 blob은 보내지 않으므로, 끊기면 같은 import를 다시 돌려 이어 간다. 파일이 registry 크기 한도(`--max-size`)나 blob 수 한도보다 크면 보내기 전에 거절한다. 그보다 작아도 registry가 지금 가진 이미지와 합쳐 넘치면 registry가 중간에 거절한다.
 - 다른 도구가 만든 파일처럼 저장소가 적혀 있지 않은 이미지는 `--repository`로 저장소를 준다.
 

@@ -139,10 +139,10 @@ func (p Policy) authorizeCDSelection(s state.State, c access.Catalog, entry appE
 		return access.ErrDenied
 	}
 	for _, step := range b.Steps() {
-		if c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, b.Scope().Tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, b.Scope().Tenant, step.Action(), b.AuthNode(step)) != nil {
 			return access.ErrDenied
 		}
-		if manual != nil && c.AuthorizeSession(manual.Session, p.Cluster, p.Issuer(manual.Session.Issuer), manual.At, b.Scope().Tenant, step.Action(), step.Node) != nil {
+		if manual != nil && c.AuthorizeSession(manual.Session, p.Cluster, p.Issuer(manual.Session.Issuer), manual.At, b.Scope().Tenant, step.Action(), b.AuthNode(step)) != nil {
 			return access.ErrDenied
 		}
 	}
@@ -279,7 +279,7 @@ func (p Policy) continueCDSync(s state.State, entry appEntry, at uint64) (appEnt
 				return entry, access.ErrDenied
 			}
 			for _, step := range b.Steps() {
-				if c.AuthorizeAccepted(u.Session, p.Cluster, u.At, scope.Tenant, step.Action(), step.Node) != nil {
+				if c.AuthorizeAccepted(u.Session, p.Cluster, u.At, scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
 					return entry, access.ErrDenied
 				}
 			}

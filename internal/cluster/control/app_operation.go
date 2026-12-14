@@ -35,6 +35,10 @@ type AppOperationView struct {
 	// TagMoved lists, for a current deploy, the kept services whose image
 	// tag moved: re-created (IMAGE_TAG_MOVED), or kept with Refused.
 	TagMoved []deployment.TagMove `json:",omitempty"`
+	// Stages lists, for a current deploy, the steps whose recorded result is
+	// not Applied or whose owner reported a failure (why it is Failed), then
+	// the sent steps without a result. Status text only.
+	Stages []deployment.StageStatus `json:",omitempty"`
 }
 
 func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRequest) (AppOperationView, error) {
@@ -75,6 +79,7 @@ func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRe
 			out.Failures = e.Failures(8)
 			out.Unknown = e.UnknownSteps()
 			out.TagMoved = e.TagMoves()
+			out.Stages = e.StageStatuses(32)
 		}
 	}
 	return out, nil

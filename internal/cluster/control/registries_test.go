@@ -436,3 +436,36 @@ func TestRegistryPutNamesAVolumeStillBeingCreated(t *testing.T) {
 	other.Volume.ID = "missing"
 	f.apply("manager", "put-registry", 0, RegistryPut{other}, state.NotMet)
 }
+
+// A registered domain's apex that no route names (novelnote.zip shape): its
+// certificate key goes to a node with a committed secured gateway only with
+// ingress-domain-cert-v1; the route-bound judgment is unchanged.
+func TestIngressNodeReadsCertificateOfRegisteredDomainWithoutRoute(t *testing.T) {
+	f, _ := registryFixture(t)
+	treeDomain(t, f, "shop.example", "")
+	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
+	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
+	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
+	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Host: "shop.example", At: 3}
+	read := func(label string, domainCert, want bool) {
+		t.Helper()
+		got, err := f.p.CertificateMaterialWith(f.s, owner, q, 3, domainCert)
+		if want && (err != nil || got.Digest() != v.Digest()) || !want && err == nil {
+			t.Fatal(label, err)
+		}
+	}
+	book, _ := f.p.IngressManagement(f.s)
+	old, _ := book.NodeGateways("node-a")
+	address := netip.MustParseAddr("192.0.2.10")
+	external := ingress.Gateway{Enabled: true, Addresses: []netip.Addr{address}, Ports: []uint16{443}, Listeners: []ingress.Listener{{ID: "web", Address: netip.AddrPortFrom(address, 443).String(), TLS: true}}}
+	evidence := NodeGatewaysEvidence{Cluster: f.p.Cluster, Reporter: owner, Node: "node-a", Request: fmt.Sprintf("user-%d", f.next+1), User: "admin", Key: f.sessions["admin"].Key, Epoch: 1, Expected: 0, At: 2, Previous: old.Configuration, Configuration: MergeNodeGateways(old.Configuration, &external, nil)}
+	evidence.Signature = ed25519.Sign(f.node, NodeGatewaysEvidenceBytes(evidence))
+	f.apply("admin", "set-node-gateways", 0, NodeGatewaysChange{Node: "node-a", External: &external, Evidence: &evidence}, state.Applied)
+	read("no route, feature off", false, false)
+	read("no route, feature on", true, true)
+	deep := q
+	deep.Host = "a.www.shop.example"
+	if _, err := f.p.CertificateMaterialWith(f.s, owner, deep, 3, true); err == nil {
+		t.Fatal("a name two labels under the domain is not held without a route")
+	}
+}

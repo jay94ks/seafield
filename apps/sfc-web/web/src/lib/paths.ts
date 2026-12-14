@@ -20,6 +20,12 @@ export const paths = {
   networkDns: (tenant: string, name?: string) => `/t/${enc(tenant)}/network/dns${name ? `?net=${enc(name)}` : ''}`,
   ingress: (tenant: string) => `/t/${enc(tenant)}/ingress`,
   ingressApp: (tenant: string, app: string) => `/t/${enc(tenant)}/ingress/${enc(app)}`,
+  /** 호스트 허브. 호스트 이름이 앱 이름 칸과 겹치지 않도록 '-' 칸을 둔다 */
+  ingressHost: (tenant: string, app: string, host: string) => `/t/${enc(tenant)}/ingress/-/${enc(app)}/${enc(host)}`,
+  /** 도메인 상세 (시스템 > 도메인·인증서). 주소 끝이 '.com'이라 탭 이름을 늘 붙인다 */
+  domain: (domain: string) => `/system/domains/${enc(domain)}/records`,
+  certs: () => '/system/domains/certs',
+  cert: (id: string) => `/system/domains/certs/${enc(id)}`,
   volumes: (tenant: string) => `/t/${enc(tenant)}/data`,
   /** 허브. 볼륨 이름이 vault 같은 고정 주소와 겹쳐도 닿도록 '-' 칸을 둔다(apps/-/new와 같은 방식) */
   volume: (tenant: string, name: string) => `/t/${enc(tenant)}/data/-/${enc(name)}`,

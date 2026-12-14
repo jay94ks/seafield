@@ -55,7 +55,7 @@ func (p Policy) checkCDMoveAuthority(s state.State, c access.Catalog, entry appE
 		return access.ErrDenied
 	}
 	for _, step := range b.Steps() {
-		if c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, q.Scope.Tenant, step.Action(), step.Node) != nil || c.AuthorizeAccepted(op.Session, p.Cluster, op.At, q.Scope.Tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, q.Scope.Tenant, step.Action(), b.AuthNode(step)) != nil || c.AuthorizeAccepted(op.Session, p.Cluster, op.At, q.Scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
 			return access.ErrDenied
 		}
 	}
@@ -120,7 +120,7 @@ func (p Policy) cdMoveApprovalBlueprint(s state.State, session access.Session, a
 			return zero, true, err
 		}
 		for _, step := range b.Steps() {
-			if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, q.Scope.Tenant, step.Action(), step.Node) != nil {
+			if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, q.Scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
 				return zero, true, access.ErrDenied
 			}
 			if step.Node != "" {

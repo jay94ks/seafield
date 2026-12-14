@@ -128,7 +128,9 @@ const (
 )
 
 func (r *Runtime) newAppDNSOwner() (*services.DNSOwner, error) {
-	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: dnsOwnerMaxViews, MaxQueries: dnsOwnerMaxQueries, MaxConnections: dnsOwnerMaxConnections, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Permit: r.appDNSPermit, Answered: r.egressDomains.Observe})
+	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: dnsOwnerMaxViews, MaxQueries: dnsOwnerMaxQueries, MaxConnections: dnsOwnerMaxConnections, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Permit: r.appDNSPermit, Answered: r.egressDomains.Observe, ShortNames: func() bool {
+		return r.dnsShortNames.get(time.Now(), 5*time.Second, func() bool { return r.Engine().ClusterFeatures().Has(buildinfo.MemberDNSShortNameV1) })
+	}})
 }
 
 func (r *Runtime) dnsOwner() *services.DNSOwner {

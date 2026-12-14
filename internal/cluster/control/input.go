@@ -201,6 +201,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[AppCDChange](d.Payload)
 	case "rotate-app-history":
 		payload, err = normalizedPayload[AppHistorySelection](d.Payload)
+	case "delete-app":
+		payload, err = normalizedPayload[AppDelete](d.Payload)
 	case "prune-node-images":
 		payload, err = normalizedPayload[images.CacheChange](d.Payload)
 	case "set-cluster-firewall":

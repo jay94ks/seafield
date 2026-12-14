@@ -521,6 +521,12 @@ func (p Policy) authorizeApp(c access.Catalog, op UserOperation) error {
 			return access.ErrInvalid
 		}
 		tenant, cleanup = v.Tenant, true
+	case "delete-app":
+		var v AppDelete
+		if canonical(op.Change.Payload, &v) != nil {
+			return access.ErrInvalid
+		}
+		tenant, cleanup = v.Tenant, true
 	case "down-app":
 		var v AppDown
 		if canonical(op.Change.Payload, &v) != nil {
@@ -847,6 +853,27 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return nil, state.Invalid
 		}
 		ctx.Features[deployment.FeatureMemoryBudget] = memoryBudget
+		gatewayGrant := cmd.Uses(buildinfo.From(buildinfo.AppIngressGatewayGrantV1))
+		if plan.GatewayGrant() && !gatewayGrant {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureIngressGatewayGrant] = gatewayGrant
+		ownShare := cmd.Uses(buildinfo.From(buildinfo.AppNetworkRefOwnShareV1))
+		if plan.RefOwnShare() && !ownShare {
+			return nil, state.Invalid
+		}
+		// Only a plan that recorded the rule is compiled with it (see AppPlanArtifactWith).
+		ctx.Features[deployment.FeatureNetworkRefOwnShare] = ownShare && plan.RefOwnShare()
+		gatewayStep := cmd.Uses(buildinfo.From(buildinfo.AppGatewayStepNodeV1))
+		if plan.GatewayStep() && !gatewayStep {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureGatewayStepNode] = gatewayStep
+		gatewayApproval := cmd.Uses(buildinfo.From(buildinfo.AppGatewayApprovalV1))
+		if plan.GatewayApproval() && !gatewayApproval {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureGatewayApproval] = gatewayApproval
 		for _, step := range plan.Steps() {
 			// plan.StepNode: the plan's own DomainPermit says whether a
 			// gateway-only node needs no grant (checked against the entry's
@@ -1044,6 +1071,45 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if err != nil {
 			return state.Refuse("the app history cannot rotate yet: the app must be down and quiescent, with no live claims, bindings or pending restarts")
 		}
+	case "delete-app":
+		var v AppDelete
+		if canonical(change.Payload, &v) != nil || v.Tenant == "" || v.App == "" {
+			return nil, state.Invalid
+		}
+		// The feature is the proof that every member has this reducer; an
+		// entry without it must never change state.
+		if !cmd.Features.Has(buildinfo.AppDeleteV1) {
+			return nil, state.Invalid
+		}
+		entry, exists := a.entries[appKey(v.Tenant, v.App)]
+		if !exists {
+			return state.Refuse("there is no app " + v.App + " in " + v.Tenant)
+		}
+		if entry.Delivery != nil && c.AuthorizeSessionCleanup(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, access.ManageCD) != nil {
+			return nil, state.Forbidden
+		}
+		if entry.Inventory.Revision() != change.Expected {
+			return state.Refuse("the app changed since it was read: run the command again")
+		}
+		volumeBook, volumeErr := p.Volumes(s)
+		if volumeErr != nil {
+			return nil, state.Invalid
+		}
+		next, view, deleted := a.deleteApp(volumeBook, v)
+		if !deleted {
+			return state.Refuse(appDeleteRefusal(view))
+		}
+		writes, code := p.appsCheckpoint(s, next, uint64(op.At))
+		if code != state.Applied {
+			return writes, code
+		}
+		// The app's own vault declaration goes with its record.
+		for _, key := range a.appDeleteNamespaces(v.Tenant, v.App) {
+			if s.Object(key).Present {
+				writes[key] = nil
+			}
+		}
+		return writes, code
 	default:
 		return nil, state.Invalid
 	}
@@ -1191,7 +1257,7 @@ var appsBook = Book{
 		"put-app-local-services", "clear-app-local-services", "cd-approve", "cd-reject",
 		"grant-cd-approver", "revoke-cd-approver", "restart-task", "begin-app-upload", "put-app-part",
 		"abort-app-upload", "begin-app", "down-app", "resume-app-retirement", "resume-app-step",
-		"rotate-app-history", "sync-app", "recover-app", "replan-app", "configure-app-cd",
+		"rotate-app-history", "delete-app", "sync-app", "recover-app", "replan-app", "configure-app-cd",
 		"pause-app-cd", "resume-app-cd", "abandon-app-sync",
 	},
 	Authorize:   catalogScope(Policy.authorizeApp),

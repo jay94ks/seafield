@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/jay94ks/seafield/internal/logsub"
@@ -15,6 +16,7 @@ import (
 	"math/rand"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -112,9 +114,21 @@ func (r *Runtime) storeValidatedNodeObservation(report observability.Report, raw
 	if err := r.reports.Write(map[string][]byte{id: raw}); err != nil {
 		return err
 	}
-	due := r.observationEventDue(id, report, time.Now())
+	now := time.Now()
+	due := r.observationEventDue(id, report, now)
 	if due {
-		r.publishNodeObservation(report)
+		// Two notices: a structural change tells every reader; the measured
+		// numbers (which change nearly every round) tell only the screens
+		// that show them (Jay: measured values update only while visible).
+		// The structural notice carries the structure digest and is sent
+		// again every observationResend, so one that was lost is made up
+		// at the next round; a reader that already saw the digest skips it.
+		if digest, send := r.observationStructureDue(id, report, now); send {
+			r.publishNodeObservation(report, eventbus.KindNodeObservation, digest)
+		}
+		if observationHasMeasured(report) {
+			r.publishNodeObservation(report, eventbus.KindNodeMeasured, "")
+		}
 	}
 	if o := r.obsTopics; o != nil && report.Node == o.self {
 		o.published(report, raw, due)
@@ -144,8 +158,8 @@ func (r *Runtime) observationEventDue(id string, report observability.Report, no
 
 // publishNodeObservation tells event subscribers which observation changed.
 // The tenant/app, when the observation belongs to one, decides who may read it.
-func (r *Runtime) publishNodeObservation(report observability.Report) {
-	e := eventbus.Event{Topic: eventbus.TopicReport, Kind: eventbus.KindNodeObservation, Node: report.Node, Source: report.Source(), Changed: true}
+func (r *Runtime) publishNodeObservation(report observability.Report, kind, note string) {
+	e := eventbus.Event{Topic: eventbus.TopicReport, Kind: kind, Node: report.Node, Source: report.Source(), Note: note, Changed: true}
 	switch {
 	case report.Task != nil:
 		e.Tenant, e.App = report.Task.Tenant, report.Task.App
@@ -180,9 +194,9 @@ func (r *Runtime) storedNodeObservations(ctx context.Context, v cluster.View) ([
 	}
 	out := make([]observability.Report, 0, len(rows))
 	for path, raw := range rows {
-		report, err := observability.Decode(raw)
-		if err != nil || path != "node-observation/"+report.Node+"/"+report.Source() {
-			return nil, observability.ErrReport
+		report, err := r.decodedObservations.decode(path, raw)
+		if err != nil {
+			return nil, err
 		}
 		entry, ok := d.Entry(report.Node)
 		key, e := identity.ParseKey(entry.CurrentPeer().Key)
@@ -190,7 +204,56 @@ func (r *Runtime) storedNodeObservations(ctx context.Context, v cluster.View) ([
 			out = append(out, report)
 		}
 	}
+	r.decodedObservations.keep(rows)
 	return out, ctx.Err()
+}
+
+// decodedObservations keeps the decoded form of each stored report while its
+// stored bytes stay the same. Every node-list query read and decoded (and
+// validated) all reports again (lab 2026-12-14 jay1: JSON decode and
+// Report.Valid were a large part of the leader's idle CPU); most reports
+// are unchanged between two queries. A hit needs identical bytes, so the
+// result equals a fresh Decode. Callers only read the returned reports (the
+// node views copy what they hand out).
+type decodedObservations struct {
+	mu   sync.Mutex
+	byID map[string]decodedObservation
+}
+
+type decodedObservation struct {
+	raw    []byte
+	report observability.Report
+}
+
+func (d *decodedObservations) decode(path string, raw []byte) (observability.Report, error) {
+	d.mu.Lock()
+	if e, ok := d.byID[path]; ok && bytes.Equal(e.raw, raw) {
+		d.mu.Unlock()
+		return e.report, nil
+	}
+	d.mu.Unlock()
+	report, err := observability.Decode(raw)
+	if err != nil || path != "node-observation/"+report.Node+"/"+report.Source() {
+		return observability.Report{}, observability.ErrReport
+	}
+	d.mu.Lock()
+	if d.byID == nil {
+		d.byID = map[string]decodedObservation{}
+	}
+	d.byID[path] = decodedObservation{raw: bytes.Clone(raw), report: report}
+	d.mu.Unlock()
+	return report, nil
+}
+
+// keep drops entries whose path is no longer stored.
+func (d *decodedObservations) keep(rows map[string][]byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for path := range d.byID {
+		if _, ok := rows[path]; !ok {
+			delete(d.byID, path)
+		}
+	}
 }
 
 func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) ([][]byte, error) {
@@ -471,6 +534,68 @@ func observationDigest(raw []byte) (string, [32]byte, bool) {
 		return "", [32]byte{}, false
 	}
 	return report.Source(), observationContent(report), true
+}
+
+// observationStructureDue says whether the structural notice for report is
+// due, with the hex digest it carries: the structure changed, or the last
+// notice for it is observationResend old. Caller holds reportMu.
+func (r *Runtime) observationStructureDue(id string, report observability.Report, now time.Time) (string, bool) {
+	d := observationStructure(report)
+	if r.observationStructure == nil {
+		r.observationStructure = map[string]observationSentAt{}
+	}
+	last, seen := r.observationStructure[id]
+	if seen && last.digest == d && now.Sub(last.at) < observationResend {
+		return "", false
+	}
+	r.observationStructure[id] = observationSentAt{digest: d, at: now}
+	return hex.EncodeToString(d[:8]), true
+}
+
+// observationHasMeasured reports whether report carries numbers a node
+// measures each round (the others, such as a task or a pull outcome, are
+// structural by themselves).
+func observationHasMeasured(report observability.Report) bool {
+	return report.Host != nil || report.Disk != nil || report.Usage != nil || report.Link != nil || report.Consensus != nil || report.Volume != nil
+}
+
+// observationStructure is observationContent without the numbers a node
+// measures each round (CPU, memory, disk use, link RTT and loss, consensus
+// positions, volume scan results): they do not make a structural change.
+func observationStructure(report observability.Report) [32]byte {
+	if h := report.Host; h != nil {
+		c := *h
+		c.CPUUsed, c.CPUSteal, c.MemoryUsed = nil, nil, nil
+		report.Host = &c
+	}
+	if d := report.Disk; d != nil {
+		c := *d
+		c.Used, c.Free, c.Available, c.InodesFree = 0, 0, 0, 0
+		report.Disk = &c
+	}
+	if u := report.Usage; u != nil {
+		c := *u
+		c.CPUUsed, c.MemoryUsed = nil, nil
+		report.Usage = &c
+	}
+	if l := report.Link; l != nil {
+		c := *l
+		c.RTTMillis, c.LossPct, c.Samples = nil, nil, 0
+		report.Link = &c
+	}
+	if k := report.Consensus; k != nil {
+		c := *k
+		c.LastIndex, c.CommitIndex, c.AppliedIndex = 0, 0, 0
+		c.SnapshotIndex, c.SnapshotBytes, c.SnapshotAt = 0, 0, 0
+		c.LogFirstIndex, c.LogLastIndex, c.LogEntries, c.LogBytes = 0, 0, 0, 0
+		report.Consensus = &c
+	}
+	if v := report.Volume; v != nil {
+		c := *v
+		c.Entries, c.Files, c.Directories, c.LogicalBytes, c.AllocatedBytes, c.ScannedAt = 0, 0, 0, 0, 0, 0
+		report.Volume = &c
+	}
+	return observationContent(report)
 }
 
 // observationContent is a report's digest apart from when it was taken,

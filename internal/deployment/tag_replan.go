@@ -35,6 +35,27 @@ const FeatureIngressDomainPermit = "ingress-domain-permit"
 // planned against its RAM and swap budget.
 const FeatureMemoryBudget = "workload-memory-budget"
 
+// FeatureIngressGatewayGrant is the PlanningContext feature of an entry that
+// uses buildinfo.AppIngressGatewayGrantV1: a node the app uses only as an
+// ingress gateway is not an owner of the app's network, so it needs no
+// network-ref step (it reaches the backends through the backend grant).
+const FeatureIngressGatewayGrant = "ingress-gateway-grant"
+
+// FeatureNetworkRefOwnShare is the PlanningContext feature of an entry that
+// uses buildinfo.AppNetworkRefOwnShareV1: the plan keeps a network-ref step
+// whose only difference is outside the owner's own share.
+const FeatureNetworkRefOwnShare = "network-ref-own-share"
+
+// FeatureGatewayStepNode is the PlanningContext feature of an entry that uses
+// buildinfo.AppGatewayStepNodeV1: the plan records GatewayStep, so every
+// reducer path judges a gateway-only step by StepNode.
+const FeatureGatewayStepNode = "app-gateway-step-node"
+
+// FeatureGatewayApproval is the PlanningContext feature of an entry that uses
+// buildinfo.AppGatewayApprovalV1: the plan records GatewayApproval, so the
+// pre-begin approval planning recompiles it with the plan's own verdicts.
+const FeatureGatewayApproval = "app-gateway-approval"
+
 // TagMoveReason is a moved Task's Change reason code.
 const TagMoveReason = "IMAGE_TAG_MOVED"
 

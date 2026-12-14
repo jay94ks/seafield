@@ -3,52 +3,60 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
-	"os"
+	"net"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/jay94ks/seafield/internal/registry"
+	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/jay94ks/seafield/internal/registryclient"
+	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
-// Exact production post-authorization adapter and actual retained Store. Grant
-// contents/current permissions are a fixture, not a claim of real quorum/auth.
-func TestRegistryAuthAdapterRecordsPushBeforeIssueAndCoversPullHEAD(t *testing.T) {
+func TestRegistryPusherChecksTheGrantBeforeEveryStep(t *testing.T) {
+	server := httptest.NewTLSServer(registry.New())
+	defer server.Close()
+	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	logins, revoked := 0, false
+	login := func(context.Context) (api.RegistryCredential, error) {
+		logins++
+		if revoked {
+			return api.RegistryCredential{}, sfcp.ErrAdmission
+		}
+		return api.RegistryCredential{Credential: []byte("grant")}, nil
+	}
+	client, err := registryclient.NewRenewingAt("example.com:"+port, server.Listener.Addr().String(), []byte("alice"), ca, func() ([]byte, error) {
+		c, err := login(context.Background())
+		return c.Credential, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &registryPusher{client: client, repository: "team/app", login: login}
+	defer p.Close()
 	ctx := context.Background()
-	root, err := os.MkdirTemp(t.TempDir(), "private-registry-")
-	if err != nil {
+	blob := bytes.Repeat([]byte("x"), 70000)
+	sum := sha256.Sum256(blob)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+	if err = p.PutBlob(ctx, digest, int64(len(blob)), bytes.NewReader(blob)); err != nil {
 		t.Fatal(err)
 	}
-	store, err := registry.OpenStore(ctx, root, registry.Scope{Schema: 1, Cluster: [32]byte{1}, Node: [32]byte{2}, Tenant: "tenant", Registry: "private"}, registry.MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20}, registry.BlobLimits{BlobBytes: 1024, TotalBytes: 4096, Records: 64})
-	if err != nil {
-		t.Fatal(err)
+	if _, ok, err := p.Have(ctx, digest); err != nil || !ok {
+		t.Fatal("pushed blob not found", ok, err)
 	}
-	defer store.Close()
-	grant := registry.Grant{Repository: "team/app", Actions: []string{"pull", "push"}, IssuedAt: 100, ExpiresAt: 160}
-	if err = recordRegistryPushLease(ctx, store, grant, true, 100); err != nil {
-		t.Fatal(err)
+	before := logins
+	revoked = true
+	if _, _, err = p.Have(ctx, digest); !errors.Is(err, sfcp.ErrAdmission) {
+		t.Fatal("revoked grant still allowed a step", err)
 	}
-	until, err := store.BeginWriteFence(ctx, "gc-original", 101)
-	if err != nil || until != 160 {
-		t.Fatal(until, err)
-	}
-	if err = recordRegistryPushLease(ctx, store, grant, false, 110); err != nil {
-		t.Fatal("finite existing push-capable HEAD not covered", err)
-	}
-	if err = recordRegistryPushLease(ctx, store, grant, true, 110); !errors.Is(err, registry.ErrUnavailable) {
-		t.Fatal("new token emitted during maintenance", err)
-	}
-	unknown := grant
-	unknown.ExpiresAt++
-	if err = recordRegistryPushLease(ctx, store, unknown, false, 110); !errors.Is(err, registry.ErrUnavailable) {
-		t.Fatal("uncovered token entered native request", err)
-	}
-	if err = recordRegistryPushLease(ctx, nil, grant, true, 110); !errors.Is(err, registry.ErrUnavailable) {
-		t.Fatal("missing retained Store bypassed lease persistence", err)
-	}
-	readonly := grant
-	readonly.Actions = []string{"pull"}
-	if err = recordRegistryPushLease(ctx, nil, readonly, false, 110); err != nil {
-		t.Fatal("read-only grant acquired a write lease", err)
+	if logins == before {
+		t.Fatal("grant not checked before the step")
 	}
 }

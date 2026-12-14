@@ -186,24 +186,26 @@ type Service struct {
 	NodeSfcdLogs  func(context.Context, control.NodeSfcdLogsRead) (control.NodeSfcdLogsPage, error)
 	NodeInspect   func(context.Context, control.NodeInspectRead) (control.NodeInspectReply, error)
 	// NodeKeyStatus asks node (its current owner key) what node key it holds.
-	NodeKeyStatus         func(context.Context, string, [32]byte) (control.NodeKeyStatus, error)
-	NodeDiskChanger       func(context.Context, control.NodeDiskRead) (control.NodeDiskResult, error)
-	LogsClearer           func(context.Context, access.Session, control.LogsClear) ([]control.LogsClearNode, error)
-	StoredLogsReader      func(context.Context, access.Session, control.StoredLogsQuery) ([]control.StoredLogsNode, error)
-	NodeFirewall          func(context.Context, control.NodeFirewallRead) (control.NodeFirewallResult, error)
-	IngressSlotHold       func(context.Context, access.Session, control.IngressSlotHold) (control.IngressSlotHoldResult, error)
-	IngressSlotHoldPeer   func(ctx context.Context, node string) (peer sfcp.Peer, local bool, err error)
-	IngressHealth         func(context.Context, access.Session, control.IngressHealth) (control.IngressHealthResult, error)
-	NodeForceProbe        func(context.Context, cluster.View, control.NodeForcePlan) (lifecycle.RemovalProbe, error)
-	ImageBuildDraft       func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
-	ImageBuildGit         func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
-	ImageBuildSource      func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
-	ImageBuildContent     func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
-	ImageBuildCache       func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
-	ImageBuildCaches      func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
-	ImageBuildLogs        func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
-	ImageBuildTransfer    func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
-	ImageContent          func(context.Context, control.ImageContentRead) (ImageContentSource, error)
+	NodeKeyStatus       func(context.Context, string, [32]byte) (control.NodeKeyStatus, error)
+	NodeDiskChanger     func(context.Context, control.NodeDiskRead) (control.NodeDiskResult, error)
+	LogsClearer         func(context.Context, access.Session, control.LogsClear) ([]control.LogsClearNode, error)
+	StoredLogsReader    func(context.Context, access.Session, control.StoredLogsQuery) ([]control.StoredLogsNode, error)
+	NodeFirewall        func(context.Context, control.NodeFirewallRead) (control.NodeFirewallResult, error)
+	IngressSlotHold     func(context.Context, access.Session, control.IngressSlotHold) (control.IngressSlotHoldResult, error)
+	IngressSlotHoldPeer func(ctx context.Context, node string) (peer sfcp.Peer, local bool, err error)
+	IngressHealth       func(context.Context, access.Session, control.IngressHealth) (control.IngressHealthResult, error)
+	NodeForceProbe      func(context.Context, cluster.View, control.NodeForcePlan) (lifecycle.RemovalProbe, error)
+	ImageBuildDraft     func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
+	ImageBuildGit       func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
+	ImageBuildSource    func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
+	ImageBuildContent   func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
+	ImageBuildCache     func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
+	ImageBuildCaches    func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
+	ImageBuildLogs      func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
+	ImageBuildTransfer  func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
+	ImageContent        func(context.Context, control.ImageContentRead) (ImageContentSource, error)
+	// RegistryPush builds the pusher of one image push; set on servers that run workloads.
+	RegistryPush          RegistryPushOpener
 	ImageBuildBaseContent func(context.Context, control.ImageBuildBaseContentRead) (ImageContentSource, error)
 	RegistryCatalog       func(context.Context, control.RegistryCatalogueRead) (control.RegistryCatalogueResult, error)
 	RegistryPrune         func(context.Context, control.RegistryPruneRead, bool) (control.RegistryPruneView, error)
@@ -277,6 +279,11 @@ func (s Service) Serve() error {
 	}
 	if s.ImageContent != nil || s.ImageBuildBaseContent != nil {
 		if err := s.Mesh.OnManagement(sfcp.ImageContent, s.handleImageContent); err != nil {
+			return err
+		}
+	}
+	if s.RegistryPush != nil {
+		if err := s.Mesh.OnManagement(sfcp.RegistryPush, s.handleRegistryPush); err != nil {
 			return err
 		}
 	}

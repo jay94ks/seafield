@@ -244,7 +244,7 @@ func secretSocketTasks(apps control.Apps, owner [32]byte) map[string]bool {
 	keep := map[string]bool{}
 	for _, app := range apps.Records() {
 		if inventory, exists := apps.Inventory(app.Tenant, app.App); exists {
-			for _, claim := range inventory.Claims() {
+			for _, claim := range inventory.ReadClaims() {
 				if claim.Step.Kind == "task" && claim.Step.Owner == owner && !claim.Removed {
 					keep[claim.Step.Key] = true
 				}

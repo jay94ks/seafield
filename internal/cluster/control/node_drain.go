@@ -351,7 +351,7 @@ func (p Policy) nodeDrainPlan(s state.State, session access.Session, at int64, q
 			}
 			allowed := true
 			for _, step := range plan.Steps() {
-				if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, scope.Tenant, step.Action(), step.Node) != nil || entry.Delivery != nil && c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, scope.Tenant, step.Action(), step.Node) != nil {
+				if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, scope.Tenant, step.Action(), plan.AuthNode(step)) != nil || entry.Delivery != nil && c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, scope.Tenant, step.Action(), plan.AuthNode(step)) != nil {
 					allowed = false
 					break
 				}

@@ -148,3 +148,46 @@ func writeDiagnosticHeap(dir string, now time.Time, data []byte) (string, error)
 	}
 	return path, pruneMemoryProfiles(dir)
 }
+
+// cpuProfileKeep is how many CPU profiles of diagnostics reads stay on disk;
+// they are kept apart from the heap and goroutine files so a CPU capture never
+// pushes a memory profile out.
+const cpuProfileKeep = 3
+
+// writeDiagnosticCPU writes the CPU profile a diagnostics read took to dir
+// (cpu-<time>-diag.pb.gz) and keeps the newest cpuProfileKeep of them.
+func writeDiagnosticCPU(dir string, now time.Time, data []byte) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "cpu-"+now.UTC().Format("20060102T150405Z")+"-diag.pb.gz")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := pruneCPUProfiles(dir); err != nil {
+		// The file exists: the caller still reports its path.
+		logsub.Warnf(logsub.Diag, "cpu profile: could not prune old profiles in %s: %v", dir, err)
+	}
+	return path, nil
+}
+
+func pruneCPUProfiles(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), "cpu-") && strings.HasSuffix(e.Name(), "-diag.pb.gz") {
+			names = append(names, e.Name())
+		}
+	}
+	slices.Sort(names) // the time is in the name
+	for i := 0; i+cpuProfileKeep < len(names); i++ {
+		if err := os.Remove(filepath.Join(dir, names[i])); err != nil {
+			return err
+		}
+	}
+	return nil
+}

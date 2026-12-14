@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/tenancy"
@@ -71,6 +72,14 @@ func (m DNSManager) Answer(c access.Catalog, n tenancy.Networks, a Authority, h 
 // AnswerFor is Answer with the upstream list chosen per asking app
 // (lookup); nil uses the view's configured list.
 func (m DNSManager) AnswerFor(c access.Catalog, n tenancy.Networks, a Authority, h DNSQuery, raw []byte, now Clock, lookup DNSUpstreamLookup, unavailable ...[]DNSAddressReference) (DNSResult, error) {
+	return m.AnswerShort(c, n, a, h, raw, now, lookup, false, unavailable...)
+}
+
+// AnswerShort is AnswerFor where, with short set (feature dns-short-name), a
+// name outside the zones is first looked for in the cluster: as
+// <name>.<asking app>.<zone>, then <name>.<zone>. Only a name with no match
+// there goes on to an upstream.
+func (m DNSManager) AnswerShort(c access.Catalog, n tenancy.Networks, a Authority, h DNSQuery, raw []byte, now Clock, lookup DNSUpstreamLookup, short bool, unavailable ...[]DNSAddressReference) (DNSResult, error) {
 	if len(unavailable) > 1 {
 		return DNSResult{}, ErrProtocol
 	}
@@ -107,6 +116,13 @@ func (m DNSManager) AnswerFor(c access.Catalog, n tenancy.Networks, a Authority,
 		}
 	}
 	if zone == "" {
+		if short && !m.privateName(q.Name) {
+			if reply, done, e := m.shortAnswer(a, p, h.origin.Allocation.Endpoint, response, q, hidden); e != nil {
+				return DNSResult{}, e
+			} else if done {
+				return dnsResponse(p, reply), nil
+			}
+		}
 		if m.privateName(q.Name) || len(upstreams) == 0 || !request.RecursionDesired {
 			response.Rcode = dns.RcodeRefused
 			return dnsResponse(p, response), nil
@@ -170,6 +186,58 @@ func (m DNSManager) AnswerFor(c access.Catalog, n tenancy.Networks, a Authority,
 		response.Ns = []dns.RR{soa(p, zone, true)}
 	}
 	return dnsResponse(p, response), nil
+}
+
+// shortAnswer answers q from the cluster when q, read as relative to the
+// asking app's zone and then to the zone, names something there. done is
+// false when nothing matches (the caller then forwards). The records are
+// given the asked name as their owner, as a search domain would give it.
+func (m DNSManager) shortAnswer(a Authority, p dnsProjection, asker string, response *dns.Msg, q dns.Question, hidden map[DNSAddressReference]bool) (*dns.Msg, bool, error) {
+	base := strings.TrimSuffix(strings.ToLower(q.Name), ".")
+	if base == "" || p.Config.Zone == "" {
+		return response, false, nil
+	}
+	zone := p.Config.Zone
+	suffixes := []string{}
+	for _, r := range p.Records {
+		if r.Allocation.Endpoint != asker || asker == "" || !dns.IsSubDomain(zone, r.Name) {
+			continue
+		}
+		if i := strings.Index(r.Name, "."); i > 0 && r.Name[i+1:] != zone && !slices.Contains(suffixes, r.Name[i+1:]) {
+			suffixes = append(suffixes, r.Name[i+1:])
+		}
+	}
+	slices.Sort(suffixes)
+	suffixes = append(suffixes, zone)
+	for _, suffix := range suffixes {
+		candidate, err := Domain(base + "." + suffix)
+		if err != nil || !dns.IsSubDomain(zone, candidate) || candidate == zone {
+			continue
+		}
+		answers, exists, failed, err := m.zoneAnswer(a, p, zone, candidate, q.Qtype, hidden)
+		if err != nil {
+			return response, false, err
+		}
+		if failed {
+			response.Rcode = dns.RcodeServerFailure
+			return response, true, nil
+		}
+		if !exists {
+			continue
+		}
+		response.Authoritative = true
+		for _, rr := range answers {
+			if rr.Header().Name == candidate {
+				rr.Header().Name = q.Name
+			}
+			response.Answer = append(response.Answer, rr)
+		}
+		if len(response.Answer) == 0 {
+			response.Ns = []dns.RR{soa(p, zone, true)}
+		}
+		return response, true, nil
+	}
+	return response, false, nil
 }
 
 func cnameTarget(answers []dns.RR, owner string) string {

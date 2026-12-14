@@ -33,12 +33,22 @@ func replacementCoreFixture(t *testing.T) (Inventory, Blueprint, *fixture, Plann
 // same claims.
 func replacementEditFixture(t *testing.T, prepare, edit func(Compose)) (Inventory, Blueprint, *fixture, PlanningContext) {
 	t.Helper()
+	return replacementEditFixtureWith(t, prepare, edit, nil)
+}
+
+// replacementEditFixtureWith is replacementEditFixture where shape, when
+// set, changes the app's first ingress declaration (e.g. to the routes form).
+func replacementEditFixtureWith(t *testing.T, prepare, edit func(Compose), shape func(*IngressDeclaration)) (Inventory, Blueprint, *fixture, PlanningContext) {
+	t.Helper()
 	f, input, ctx := replicaFixture(t)
 	if prepare != nil {
 		prepare(input)
 	}
 	i := &IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 	i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
+	if shape != nil {
+		shape(i)
+	}
 	input.Sfc.Ingress = i
 	original, err := CompileApp(input, f.c, ctx)
 	if err != nil {

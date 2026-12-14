@@ -50,6 +50,9 @@ type Blobs struct {
 	blobs                    map[string]blobRecord
 	used                     int64
 	readers                  int
+	verified                 map[string]os.FileInfo // digest -> file whose whole content was hashed OK (perf memo, never persisted)
+	inflight                 int64                  // bytes of running Appends not yet in an upload offset (not in used)
+	busy                     map[string]bool        // upload IDs with a transfer (append or digest check) running outside mu
 	failed, draining, closed bool
 	closeErr                 error
 }
@@ -130,7 +133,7 @@ func openBlobs(ctx context.Context, path string, metadata *Metadata, limits Blob
 	if err != nil {
 		return nil, ErrStorage
 	}
-	b := &Blobs{scope: metadata.scope, metadataLimits: metadata.limits, path: path, shared: shared, sharedSet: map[string]int64{}, root: root, db: metadata.db, limits: limits, uploads: map[string]uploadRecord{}, blobs: map[string]blobRecord{}}
+	b := &Blobs{scope: metadata.scope, metadataLimits: metadata.limits, path: path, shared: shared, sharedSet: map[string]int64{}, root: root, db: metadata.db, limits: limits, uploads: map[string]uploadRecord{}, blobs: map[string]blobRecord{}, busy: map[string]bool{}, verified: map[string]os.FileInfo{}}
 	ok := false
 	defer func() {
 		if !ok {
@@ -380,32 +383,77 @@ func (b *Blobs) Get(ctx context.Context, repo string, h v1.Hash) (io.ReadCloser,
 // offset may equal the size (nothing left to read).
 func (b *Blobs) GetFrom(ctx context.Context, repo string, h v1.Hash, offset int64) (io.ReadCloser, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.enter(ctx, true) != nil {
+		b.mu.Unlock()
 		return nil, ErrStorage
 	}
 	v, path, err := b.blob(repo, h)
 	if err != nil {
+		b.mu.Unlock()
 		return nil, err
 	}
 	f, err := b.openBlob(ctx, v, path)
 	if err != nil {
+		b.mu.Unlock()
 		return nil, err
 	}
 	if offset < 0 || offset > v.Size {
+		b.mu.Unlock()
 		_ = f.Close()
 		return nil, ErrOffset
 	}
-	if err = hashFile(ctx, f, v.Size, v.Digest); err != nil {
+	// A published blob file never changes, and GC joins every request (the
+	// I/O gate) before it deletes one, so the whole-file check below runs
+	// without mu: it must not stall every other registry request. The
+	// reader count keeps Close and GC from running under it.
+	b.readers++
+	st, statErr := f.Stat()
+	known := statErr == nil && b.verifiedFile(v.Digest, st)
+	b.mu.Unlock()
+	if known {
+		// This exact file (inode, size, mtime) was hashed whole already, at
+		// commit or by an earlier read: a published file never changes.
+		if _, err = f.Seek(offset, io.SeekStart); err != nil {
+			err = ErrStorage
+		}
+	} else if err = hashFile(ctx, f, v.Size, v.Digest); err == nil {
+		if statErr == nil {
+			b.mu.Lock()
+			b.rememberVerified(v.Digest, st)
+			b.mu.Unlock()
+		}
+		if _, err = f.Seek(offset, io.SeekStart); err != nil {
+			err = ErrStorage
+		}
+	}
+	if err != nil {
 		_ = f.Close()
+		b.mu.Lock()
+		b.readers--
+		b.mu.Unlock()
 		return nil, err
 	}
-	if _, err = f.Seek(offset, io.SeekStart); err != nil {
-		_ = f.Close()
-		return nil, ErrStorage
-	}
-	b.readers++
 	return &blobReader{file: f, owner: b}, nil
+}
+
+const maxVerifiedFiles = 1024
+
+// verifiedFile reports whether st is the very file already hashed for digest.
+// Callers hold b.mu.
+func (b *Blobs) verifiedFile(digest string, st os.FileInfo) bool {
+	old, ok := b.verified[digest]
+	return ok && os.SameFile(old, st) && old.Size() == st.Size() && old.ModTime().Equal(st.ModTime())
+}
+
+// rememberVerified records a whole-file hash result. Callers hold b.mu.
+func (b *Blobs) rememberVerified(digest string, st os.FileInfo) {
+	if _, ok := b.verified[digest]; !ok && len(b.verified) >= maxVerifiedFiles {
+		for k := range b.verified {
+			delete(b.verified, k)
+			break
+		}
+	}
+	b.verified[digest] = st
 }
 
 type blobReader struct {
@@ -437,7 +485,7 @@ func (b *Blobs) Close() error {
 		return b.closeErr
 	}
 	b.draining = true
-	if b.readers != 0 {
+	if b.readers != 0 || len(b.busy) != 0 {
 		return ErrReaders
 	}
 	var err error

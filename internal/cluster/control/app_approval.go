@@ -81,7 +81,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 				return blueprint, err
 			}
 			for _, step := range blueprint.Steps() {
-				if catalog.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, job.Tenant, step.Action(), step.Node) != nil || catalog.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, job.Tenant, step.Action(), step.Node) != nil {
+				if catalog.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, job.Tenant, step.Action(), blueprint.AuthNode(step)) != nil || catalog.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, job.Tenant, step.Action(), blueprint.AuthNode(step)) != nil {
 					return deployment.Blueprint{}, access.ErrDenied
 				}
 			}
@@ -94,7 +94,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 			}
 			blueprint := execution.Blueprint()
 			for _, step := range blueprint.Steps() {
-				if catalog.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, blueprint.Scope().Tenant, step.Action(), step.Node) != nil || catalog.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, blueprint.Scope().Tenant, step.Action(), step.Node) != nil {
+				if catalog.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, blueprint.Scope().Tenant, step.Action(), blueprint.AuthNode(step)) != nil || catalog.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, blueprint.Scope().Tenant, step.Action(), blueprint.AuthNode(step)) != nil {
 					return deployment.Blueprint{}, access.ErrDenied
 				}
 			}
@@ -192,7 +192,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 					return b, access.ErrDenied
 				}
 				for _, step := range b.Steps() {
-					if c.AuthorizeAccepted(u.Session, p.Cluster, u.At, begin.Tenant, step.Action(), step.Node) != nil {
+					if c.AuthorizeAccepted(u.Session, p.Cluster, u.At, begin.Tenant, step.Action(), b.AuthNode(step)) != nil {
 						return b, access.ErrDenied
 					}
 				}
@@ -234,6 +234,13 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 			}
 		}
 		ctx, err := p.AppPlanning(s, session.User, begin.Tenant)
+		if err == nil && b.GatewayApproval() {
+			// The plan was made with the gateway verdicts (every member has
+			// app-gateway-approval); recompile it with them, as begin-app does.
+			for name, on := range b.CarriedFeatures() {
+				ctx.Features[name] = on
+			}
+		}
 		inputErr := b.CheckAppInput()
 		if origin.Change.Action == "standalone-up" {
 			inputErr = b.CheckStandaloneInput()
@@ -247,7 +254,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 		return b, access.ErrDenied
 	}
 	for _, step := range b.Steps() {
-		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, scope.Tenant, step.Action(), step.Node) != nil || c.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, scope.Tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, scope.Tenant, step.Action(), b.AuthNode(step)) != nil || c.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
 			return b, access.ErrDenied
 		}
 	}
@@ -296,7 +303,7 @@ func (p Policy) moveApprovalBlueprint(s state.State, session access.Session, at 
 		return b, err
 	}
 	for _, step := range b.Steps() {
-		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, q.Scope.Tenant, step.Action(), step.Node) != nil || c.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, q.Scope.Tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, q.Scope.Tenant, step.Action(), b.AuthNode(step)) != nil || c.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, q.Scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
 			return deployment.Blueprint{}, access.ErrDenied
 		}
 	}

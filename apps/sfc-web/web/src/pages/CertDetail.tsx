@@ -18,6 +18,9 @@ import { ALG_LABEL, CERT_STATE, certChainUrl, certificate, certificates, checkCe
 import { ApiError, noEndpoint } from '../api/client';
 import { acmeCertLive, acmeLive, certLive, certStoreLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
+import { RelatedStrip } from '../components/RelatedStrip';
+import { certRelations } from '../lib/relations';
+import { useNodeName } from '../lib/nodeNames';
 import { eulReul, eunNeun } from '../lib/josa';
 
 export function CertDetailPage() {
@@ -117,6 +120,7 @@ function StoreCertDetail({ id }: { id: string }) {
   const [dlg, setDlg] = useState<'disable' | 'revoke' | 'delete' | 'defDelete' | 'keys'>();
   const all = lq.data ?? [];
   const others = c ? all.filter((x) => x.id !== c.id && sharesName(x, c)) : [];
+  const nodeLabelOf = useNodeName();
   const [otherDel, setOtherDel] = useState<StoreCert>();
   const renew = async () => {
     if (!def) return;
@@ -181,6 +185,7 @@ function StoreCertDetail({ id }: { id: string }) {
           )
         }
       />
+      {c && <RelatedStrip relations={certRelations(c, others, nodeLabelOf)} />}
       {missing ? (
         <Empty kind="scope" title={tr('서버 기능 대기')}>
           

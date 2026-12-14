@@ -206,14 +206,27 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 			result.NodeNames[string(e.Peer.Name)] = e.Peer.ID
 		}
 	}
+	result.GatewayNodes = map[string]deployment.PlanningNode{}
+	// gatewayNode keeps a full member the tenant has no grant on, without
+	// capacity: a plan uses it only for a step that needs no grant
+	// (deployment.FeatureIngressGatewayGrant). It carries no right.
+	gatewayNode := func(e membership.Entry) {
+		key, _ := identity.ParseKey(e.CurrentPeer().Key)
+		result.GatewayNodes[e.Peer.ID] = deployment.PlanningNode{ResourceKeys: lifecycle.OwnIdentityTransitions(e.Keys), Key: key, Generation: e.Revision, Revision: r.Revision, Voter: e.Peer.Voter, Draining: !d.WorkKey(key) || d.Cordon(e.Peer.ID).Enabled}
+	}
 	for _, e := range d.Entries {
-		if !membership.FullMember(e) || c.Authorize(actor, tenant, access.Read, e.Peer.ID) != nil {
+		if !membership.FullMember(e) {
+			continue
+		}
+		if c.Authorize(actor, tenant, access.Read, e.Peer.ID) != nil {
+			gatewayNode(e)
 			continue
 		}
 		global, ok := r.Quotas.Limit("", e.Peer.ID)
 		scoped, grant := r.Quotas.Limit(tenant, e.Peer.ID)
 		key, _ := identity.ParseKey(e.CurrentPeer().Key)
 		if !ok || !grant || global.Owner != key || scoped.Owner != key {
+			gatewayNode(e)
 			continue
 		}
 		all, err := r.Quotas.Usage("", e.Peer.ID)

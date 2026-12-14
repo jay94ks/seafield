@@ -13,6 +13,18 @@ import (
 // native closure. Kept Volume data and immutable script/cache bytes are not
 // running work; their active writers/readers/builds are counted separately.
 func (p Policy) NodeActivity(s state.State, owner [32]byte) (lifecycle.Activity, error) {
+	key := activityKey{p.ID(), p.Genesis, s.ObjectsID(), s.Index(), s.ModuleEpoch()}
+	if a, ok := nodeActivities.get(key, owner); ok {
+		return a, nil
+	}
+	a, err := p.nodeActivity(s, owner)
+	if err == nil {
+		nodeActivities.put(key, owner, a)
+	}
+	return a, err
+}
+
+func (p Policy) nodeActivity(s state.State, owner [32]byte) (lifecycle.Activity, error) {
 	var activity lifecycle.Activity
 	members, err := p.Members(s)
 	if err != nil || !members.MemberKey(owner) {
@@ -82,7 +94,7 @@ func (p Policy) NodeActivity(s state.State, owner [32]byte) (lifecycle.Activity,
 			}
 		}
 	}
-	apps, err := p.Apps(s)
+	apps, err := p.readOnlyApps(s) // read only: no owned JSON copy per call
 	if err != nil {
 		return activity, err
 	}
@@ -92,7 +104,7 @@ func (p Policy) NodeActivity(s state.State, owner [32]byte) (lifecycle.Activity,
 				activity.Resources++
 			}
 		}
-		for _, claim := range app.Inventory.Claims() {
+		for _, claim := range app.Inventory.ReadClaims() {
 			if matches(claim.Step.Owner) && !claim.Removed && claim.Step.Kind != "volume" {
 				activity.Resources++
 			}

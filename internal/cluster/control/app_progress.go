@@ -283,7 +283,7 @@ func (p Policy) authorizeAppSourceStep(s state.State, c access.Catalog, entry ap
 		if step.Key != key {
 			continue
 		}
-		if c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, e.Scope().Tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, e.Scope().Tenant, step.Action(), e.Blueprint().AuthNode(step)) != nil {
 			return access.ErrDenied
 		}
 		if entry.Sync != nil {
@@ -291,7 +291,7 @@ func (p Policy) authorizeAppSourceStep(s state.State, c access.Catalog, entry ap
 				return access.ErrDenied
 			}
 			if u := entry.Sync.User; u != nil {
-				if c.AuthorizeAccepted(u.Session, p.Cluster, u.At, e.Scope().Tenant, access.ManageCD, "") != nil || c.AuthorizeAccepted(u.Session, p.Cluster, u.At, e.Scope().Tenant, step.Action(), step.Node) != nil {
+				if c.AuthorizeAccepted(u.Session, p.Cluster, u.At, e.Scope().Tenant, access.ManageCD, "") != nil || c.AuthorizeAccepted(u.Session, p.Cluster, u.At, e.Scope().Tenant, step.Action(), e.Blueprint().AuthNode(step)) != nil {
 					return access.ErrDenied
 				}
 			}

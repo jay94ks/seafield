@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -331,7 +332,7 @@ func (r *Runtime) serveCertificateMaterial() error {
 			if !r.resourceCaller(ctx, caller, q.Read.Consumer) {
 				return nil, sfcp.ErrAdmission
 			}
-			v, err := r.controlPolicy.CertificateMaterial(view.State, caller, *q.Read, now)
+			v, err := r.certificateMaterial(view.State, caller, *q.Read, now)
 			if err != nil {
 				return nil, err
 			}
@@ -374,7 +375,7 @@ func (r *Runtime) serveCertificateMaterial() error {
 			return nil, sfcp.ErrAdmission
 		}
 		if q.Read != nil {
-			current, err := r.controlPolicy.CertificateMaterial(latest.State, caller, *q.Read, time.Now().Unix())
+			current, err := r.certificateMaterial(latest.State, caller, *q.Read, time.Now().Unix())
 			if err != nil || current.Digest() != reply.Certificate {
 				return nil, sfcp.ErrAdmission
 			}
@@ -480,7 +481,7 @@ func (r *Runtime) certificateRead(ctx context.Context, v certstore.Certificate, 
 	}
 	// This node serves host as an ingress node of the committed tree.
 	q := control.CertificateMaterialRead{Schema: 2, Cluster: r.controlPolicy.Cluster, Consumer: r.Identity.Public, Certificate: v.Digest(), ID: v.Metadata.ID, Host: host, At: time.Now().Unix()}
-	if _, err := r.controlPolicy.CertificateMaterial(view.State, r.commandIdentity().Public, q, q.At); err == nil {
+	if _, err := r.certificateMaterial(view.State, r.commandIdentity().Public, q, q.At); err == nil {
 		return q, nil
 	} else if !errors.Is(err, access.ErrDenied) {
 		return control.CertificateMaterialRead{}, err
@@ -526,7 +527,7 @@ func (r *Runtime) openStoreCertificate(ctx context.Context, v certstore.Certific
 	if latest.Local {
 		return ingress.CertificateVersion{}, sfcp.ErrAdmission
 	}
-	current, err := r.controlPolicy.CertificateMaterial(latest.State, r.commandIdentity().Public, q, time.Now().Unix())
+	current, err := r.certificateMaterial(latest.State, r.commandIdentity().Public, q, time.Now().Unix())
 	if errors.Is(err, access.ErrDenied) || err == nil && current.Digest() != v.Digest() {
 		return ingress.CertificateVersion{}, ingress.ErrCertificateWithdrawn
 	}
@@ -544,7 +545,7 @@ func (r *Runtime) openStoreCertificate(ctx context.Context, v certstore.Certific
 	if final.Local {
 		return ingress.CertificateVersion{}, sfcp.ErrAdmission
 	}
-	if current, err := r.controlPolicy.CertificateMaterial(final.State, r.commandIdentity().Public, q, time.Now().Unix()); err != nil || current.Digest() != v.Digest() {
+	if current, err := r.certificateMaterial(final.State, r.commandIdentity().Public, q, time.Now().Unix()); err != nil || current.Digest() != v.Digest() {
 		if err != nil && !errors.Is(err, access.ErrDenied) {
 			return ingress.CertificateVersion{}, err
 		}
@@ -696,4 +697,11 @@ func reusableIngressCertificate(v certstore.Certificate, previous []ingress.Cert
 		}
 	}
 	return ingress.CertificateVersion{}, false
+}
+
+// certificateMaterial is the committed read verdict of a key delivery: a
+// registered domain's apex with no route is held only when the cluster has
+// ingress-domain-cert-v1.
+func (r *Runtime) certificateMaterial(s state.State, caller [32]byte, q control.CertificateMaterialRead, at int64) (certstore.Certificate, error) {
+	return r.controlPolicy.CertificateMaterialWith(s, caller, q, at, r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1))
 }

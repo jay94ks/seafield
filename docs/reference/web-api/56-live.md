@@ -73,7 +73,7 @@
 - `audit`(감사 기록 ID, 테넌트 기록이면 `tenant`)
 - `ops-alert`(운영 경보 key: 경보가 열리거나 풀리면 온다, 시스템 관리자에게만. [운영 경보](63-ops-alerts.md) 띠는 이것으로 `GET /ops-alerts`를 다시 읽는다).
 
-노드 보고(sfcd가 받아 저장한 값이 실제로 바뀜)는 `node-observation`(`name` = 노드 ID, `source` = 관측 종류, 앱 작업이면 `tenant`·`app`. `source`가 `dns-upstream/<테넌트>`(클러스터 앱은 `dns-upstream`)이면 그 노드의 upstream DNS 상태나 실패 기록이 바뀌었다: [상태·실패 기록](57-dns-upstreams.md)을 그 노드로 다시 읽는다), `node-report`, `diagnostic`(`name` = 노드 ID).
+노드 보고(sfcd가 받아 저장한 값이 실제로 바뀜)는 `node-observation`(구조가 바뀔 때만 온다: 상태·health·용량·버전 같은 것. 노드가 라운드마다 재는 수치는 구조가 아니다. 같은 구조는 60초마다 다시 오며, `digest`(구조 요약 16자 hex)를 실어 보낸다. 브라우저는 그 노드·`source`에서 이미 본 `digest`면 건너뛴다. `name` = 노드 ID, `source` = 관측 종류, 앱 작업이면 `tenant`·`app`. `source`가 `dns-upstream/<테넌트>`(클러스터 앱은 `dns-upstream`)이면 그 노드의 upstream DNS 상태나 실패 기록이 바뀌었다: [상태·실패 기록](57-dns-upstreams.md)을 그 노드로 다시 읽는다), `node-report`, `diagnostic`(`name` = 노드 ID). 노드가 재는 수치(CPU·메모리 사용량, 디스크 사용량, 링크 RTT·손실, 합의 위치·크기, 볼륨 스캔 결과)가 바뀌면 `node-measured`(`name` = 노드 ID, `source`·`tenant`·`app`은 `node-observation`과 같다)가 따로 온다. 그 수치를 보이는 조회만 따르고, 숨은 탭은 `node-measured`를 받지 않고(버리고) 다시 보일 때 한 번 다시 읽는다.
 웹 데몬이 떠 있는 노드의 엔진 사건은 `engine.container`(`name` = 노드 ID, `container`, 작업이면 `tenant`·`app`), `engine.node`(`name` = 노드 ID)이고, `reasons`에 다시 읽을 까닭을 쉼표로 잇는다(예: `die,start`).
 보고는 이어 받기가 없어, 놓쳤거나 sfcd 감시가 끊겼다 이어지면 `resync`가 온다.
 `deleted`면 그 항목을 목록에서 뺀다.

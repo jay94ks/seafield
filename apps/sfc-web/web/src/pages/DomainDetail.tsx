@@ -55,6 +55,8 @@ import { ago, fmtTime } from '../lib/format';
 import { dnsErrorText, Logo, zoneState } from './Domains';
 import { eulReul } from '../lib/josa';
 import { usePhone } from '../lib/viewport';
+import { RelatedStrip } from '../components/RelatedStrip';
+import { domainRelations } from '../lib/relations';
 import { MDomainDetail } from './MDomainDetail';
 import { randomUUID } from '../lib/cryptoCompat';
 import { dnsRecordsLive, domainLive, tenantsLive } from '../lib/liveTopics';
@@ -145,6 +147,7 @@ function DesktopDomainDetail() {
           </>
         }
       />
+      {<RelatedStrip relations={domainRelations(domain, d?.assignments)} />}
       <Tabs
         label={tr('도메인 탭')}
         items={[

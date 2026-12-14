@@ -65,7 +65,8 @@ ingress 매핑(앱별 공개 경로)은 앱 목표에서 나오므로 `app` 기�
 
 | Kind | 대상 | 받는 세션 |
 |---|---|---|
-| `node-observation` | `Node`의 관측 `Source`. 작업(Task)·사용량·레지스트리 가져오기면 `Tenant`/`App`도 | `Tenant`가 있으면 그 테넌트 Read, 없으면 ManageCluster |
+| `node-observation` | `Node`의 관측 `Source`가 구조적으로 바뀜(상태·health·용량·버전; 측정 수치만 바뀌면 오지 않는다). 같은 구조는 60초마다 다시 오고 `Note`에 구조 요약(16자 hex)이 실린다. 작업(Task)·사용량·레지스트리 가져오기면 `Tenant`/`App`도 | `Tenant`가 있으면 그 테넌트 Read, 없으면 ManageCluster |
+| `node-measured` | `Node`의 관측 `Source`의 측정 수치(CPU·메모리·디스크 사용량, 링크 RTT·손실, 합의 위치, 볼륨 스캔)가 바뀜. 수치를 싣는 보고에만 온다 | `node-observation`과 같다 |
 | `node-report` | `Node`의 작업량 보고 | ManageCluster |
 | `diagnostic` | `Node`의 사건 묶음 | ManageCluster |
 

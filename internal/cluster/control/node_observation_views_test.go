@@ -51,6 +51,8 @@ func TestNodeObservationProjectionFiltersTenantBeforeHostAndFilesystemAggregatio
 		sign(observability.Report{Usage: &observability.Usage{Tenant: "tenant", Containers: 1, Problems: 0, CPUUsed: &cpu, MemoryUsed: &memory, Complete: true}}),
 		sign(observability.Report{Usage: &observability.Usage{Tenant: "other", Containers: 7, Problems: 2, CPUUsed: &foreignCPU, MemoryUsed: &foreignMemory, Complete: true}}),
 	}
+	// Reports may be shared with a cache of decoded reports: no view may write into them.
+	reportsBefore, _ := json.Marshal(reports)
 	admin, err := f.p.NodeSummary(f.s, f.session, 10, "", "", "", reports, true)
 	if err != nil || len(admin.Nodes) != 1 || admin.Nodes[0].Admin == nil || len(admin.Nodes[0].Admin.Tenants) != 2 || admin.Nodes[0].Admin.DiskTotal == nil || *admin.Nodes[0].Admin.DiskTotal != 1000 {
 		t.Fatal("admin full node and deduplicated disk", admin, err)
@@ -90,6 +92,20 @@ func TestNodeObservationProjectionFiltersTenantBeforeHostAndFilesystemAggregatio
 	unknown, err := f.p.NodeSummary(f.s, reader, 10, "tenant", "", "", nil, true)
 	if err != nil || unknown.Nodes[0].Ready || unknown.Nodes[0].Usage.Containers != nil {
 		t.Fatal("missing sample fabricated zero/Ready", unknown, err)
+	}
+	// Mutate every returned page, then prove the reports themselves stayed as signed.
+	for i := range admin.Nodes {
+		if a := admin.Nodes[i].Admin; a != nil {
+			for j := range a.Tenants {
+				a.Tenants[j].Tenant = "mutated"
+			}
+		}
+	}
+	for i := range disks.Disks {
+		disks.Disks[i].Purposes = append(disks.Disks[i].Purposes[:0], "mutated")
+	}
+	if after, _ := json.Marshal(reports); !bytes.Equal(reportsBefore, after) {
+		t.Fatal("a node view wrote into the reports it was given")
 	}
 }
 

@@ -50,6 +50,9 @@ type liveRef struct {
 	// (start, stop, die, oom, pressure, health; boot, lag, build).
 	Container string `json:"container,omitempty"`
 	Reasons   string `json:"reasons,omitempty"`
+	// Digest of a node-observation notice's structure: a browser that saw
+	// it for this server and source skips the notice (a resend).
+	Digest string `json:"digest,omitempty"`
 }
 
 // liveFrame is one socket message.
@@ -284,7 +287,11 @@ func liveRefs(b sfc.ChangeBatch) []liveRef {
 		if progressiveScope(e.App) {
 			e.App = "" // a standalone's container: Container still names it
 		}
-		out = append(out, liveRef{Kind: e.Kind, Tenant: e.Tenant, Name: e.Node, Source: e.Source, App: e.App, Container: e.Container, Reasons: strings.Join(e.Reasons, ",")})
+		ref := liveRef{Kind: e.Kind, Tenant: e.Tenant, Name: e.Node, Source: e.Source, App: e.App, Container: e.Container, Reasons: strings.Join(e.Reasons, ",")}
+		if e.Kind == "node-observation" {
+			ref.Digest = e.Note
+		}
+		out = append(out, ref)
 	}
 	return out
 }

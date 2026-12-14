@@ -25,7 +25,7 @@ sfcli app down shop
 | `app archive APP [--store NAME] [--no-compress]` | 내린 앱의 볼륨을 모두 압축·봉인해 보관하고 비운다. 되살리기는 `volume unarchive`. [볼륨 보관](volume.md#내린-앱의-볼륨-보관하기) |
 | `app resend APP [STEP]` | 배포가 `unknown`이면, 보냈지만 도착했는지 모르는 단계를 한 번 더 보낸다(확인 질문). 같은 명령이라 이미 도착했으면 두 번 적용되지 않는다. 그런 단계가 하나면 STEP을 빼도 된다 |
 | `app list` | tenant의 앱 목록 |
-| `app show APP` | 배포 상태, health, 마지막 작업, CD. route host가 클러스터 도메인 아래면 그 host의 상태(`waiting for approval`, `denied`, `approved`)도 보여 준다. 테넌트 자기 도메인 아래 host는 늘 열려 있어 적지 않는다. `-o json`은 `route_hosts: [{host, state}]`([host 승인](domain.md)) |
+| `app show APP` | 배포 상태, health, 마지막 작업, CD. route host가 클러스터 도메인 아래면 그 host의 상태(`waiting for approval`, `denied`, `approved`)도 보여 준다. 테넌트 자기 도메인 아래 host는 늘 열려 있어 적지 않는다. `-o json`은 `route_hosts: [{host, state}]`([host 승인](domain.md)). `--operation`을 주면 현재 작업이 왜 기다리는지·실패했는지(`waiting`, `cannot start`, 단계별 결과 코드·이유 또는 owner가 보고한 실패)를 함께 보여 주고 JSON에는 `execution`으로 담는다 |
 | `app history APP [--after CURSOR]` | 배포한 버전 목록(최근 것부터) |
 | `app source APP [--revision N] [--section S]` | 노드가 보관한 그 버전의 app.yaml 원문 |
 

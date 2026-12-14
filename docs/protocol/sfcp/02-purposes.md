@@ -37,6 +37,7 @@
 | 26 | topic | duplex | 1 (65600B), 2 (1KiB), 7 (65600B), 16 (65600B), 17 (65600B), 18 (65600B), 19 (64B), 20 (64B) | 한도 없음 |  | ○ |
 | 27 | node-key | unary | 1 (4KiB), 2 (4KiB) | 8 (4) |  |  |
 | 28 | ingress-connect | duplex | 1 (4KiB), 2 (4KiB) | 2048 (1024) |  | ○ |
+| 29 | registry-push | bulk | 1 (128KiB), 2 (128KiB), 4 (24640B), 5 (8KiB) | 2 | ○ | ○ |
 <!-- purposes:end -->
 
 ## purpose마다
@@ -68,5 +69,6 @@
 | 24 volume-fs | `volumeshare` | Member(handler가 consumer binding 확인) | 연산 하나가 스트림 하나, 데이터는 확장 tag 128 |
 | 27 node-key | `app/node_key.go` | Member | 노드가 지금 넣어 둔 노드 키(넣음 여부, 지문, 만료)를 답한다. 넣기·지우기는 노드가 커밋된 view로 스스로 한다(노드 키) |
 | 26 topic | `internal/sfcp/topics.go` | Member(handler가 가족 ACL 확인) | [Topic 채널](05-reports.md#topic-채널) |
+| 29 registry-push | `userauth/registry_push.go` | UserAuth, Respond | 스트림 하나가 저장소 하나. kind 1은 서명된 Begin(자격·권한은 여기서 한 번), kind 5는 Begin에 묶인 단계(have·blob·manifest·done), kind 4는 blob·manifest 본문 조각(조각마다 답 없음, 본문 끝에 한 번 답). 노드가 registry owner에 직접 쓴다 |
 
 23은 비어 있다. 25는 경유 세션(Transit, 0.1.1)용으로 예약돼 있어 이 빌드에서는 모르는 purpose로 거절된다.

@@ -80,7 +80,8 @@ v2 캔버스(Jay 승인 2026-11-29 12:07 KST) 보드 HomeDashboard가 한 번에
 
 새 live 종류는 없다. 화면은 [`GET /live`](56-live.md)에서 아래 ref 중 하나가 오면 이 요약을 다시 읽는다. 여러 개가 한꺼번에 오면 2초에 한 번으로 묶는다. 권한은 live가 이미 거르므로, 받은 ref는 모두 그 사용자 숫자에 영향을 줄 수 있다.
 
-- `node`, `node-observation`(노드·자원·합의 관찰): `cluster.nodes`, `consensus`, `resources`, 테넌트 문제 수
+- `node`, `node-observation`(노드·자원·합의 관찰의 구조 변경): `cluster.nodes`, `consensus`, 테넌트 문제 수
+- `node-measured`(노드가 잰 CPU·메모리·디스크 수치): `resources`, `consensus`. 보이는 탭만 따른다(숨은 탭은 받지 않고 다시 보일 때 한 번 읽는다)
 - `app`, `tenant`, `engine.container`: 테넌트 카드
 - `ingress`: `cluster.ingress`
 - `certificate`: `cluster.certificates`

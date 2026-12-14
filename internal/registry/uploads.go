@@ -71,49 +71,58 @@ func (b *Blobs) createUpload(u uploadRecord) error {
 	return nil
 }
 
-func (b *Blobs) Append(ctx context.Context, repo, id string, offset, length int64, body io.Reader) (result oci.Upload, resultErr error) {
+func (b *Blobs) Append(ctx context.Context, repo, id string, offset, length int64, body io.Reader) (oci.Upload, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.enter(ctx, true) != nil || body == nil || length < -1 {
+		b.mu.Unlock()
 		return oci.Upload{}, ErrStorage
 	}
 	u, err := b.lookup(repo, id)
 	if err != nil {
+		b.mu.Unlock()
 		return oci.Upload{}, err
 	}
-	if u.Phase != "active" || offset != u.Offset {
-		return uploadView(u), oci.ErrUploadOffset
+	if u.Phase != "active" || offset != u.Offset || b.busy[id] {
+		view := uploadView(u)
+		b.mu.Unlock()
+		return view, oci.ErrUploadOffset
 	}
-	remaining := min(b.limits.BlobBytes-u.Offset, b.limits.TotalBytes-b.used)
+	remaining := min(b.limits.BlobBytes-u.Offset, b.limits.TotalBytes-b.used-b.inflight)
 	if remaining < 0 || length > remaining {
-		return uploadView(u), ErrStorage
+		view := uploadView(u)
+		b.mu.Unlock()
+		return view, ErrStorage
 	}
 	f, err := b.open("uploads/"+id, os.O_RDWR)
 	if err != nil {
-		return uploadView(u), err
+		view := uploadView(u)
+		b.mu.Unlock()
+		return view, err
 	}
-	defer func() {
-		if f.Close() != nil {
-			b.failed = true
-			result = oci.Upload{}
-			resultErr = ErrStorage
-		}
-	}()
 	st, err := f.Stat()
-	if err != nil || st.Size() != u.Offset {
-		return uploadView(u), ErrStorage
+	if err == nil && st.Size() == u.Offset {
+		_, err = f.Seek(u.Offset, io.SeekStart)
+	} else {
+		err = ErrStorage
 	}
-	if _, err = f.Seek(u.Offset, io.SeekStart); err != nil {
-		return uploadView(u), ErrStorage
+	if err != nil {
+		view := uploadView(u)
+		b.mu.Unlock()
+		_ = f.Close()
+		return view, ErrStorage
 	}
+	b.busy[id] = true
+	b.mu.Unlock()
+
+	// The body copy runs without b.mu: other uploads and blob reads proceed.
+	// Only this upload is held (busy); quota is taken per write.
 	limit := remaining
 	if length >= 0 {
 		limit = length
 	}
-	// Never write beyond the declared/quota bound. Probe one further byte in
-	// memory to distinguish an exact body from an oversized one.
 	input := contextReader{ctx, body}
-	n, copyErr := io.CopyBuffer(f, io.LimitReader(input, limit), make([]byte, 32<<10))
+	qw := &quotaWriter{b: b, f: f}
+	n, copyErr := io.CopyBuffer(qw, io.LimitReader(input, limit), make([]byte, 32<<10))
 	if copyErr == nil && n == limit {
 		var extra [1]byte
 		count, end := input.Read(extra[:])
@@ -121,18 +130,41 @@ func (b *Blobs) Append(ctx context.Context, repo, id string, offset, length int6
 			copyErr = ErrStorage
 		}
 	}
-	if copyErr != nil || n > limit || length >= 0 && n != length || ctx.Err() != nil {
-		if f.Truncate(u.Offset) != nil || f.Sync() != nil {
+	fail := func(failed bool) (oci.Upload, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if failed {
 			b.failed = true
 		}
+		b.inflight -= n
+		delete(b.busy, id)
 		return uploadView(u), ErrStorage
 	}
+	if copyErr != nil || n > limit || length >= 0 && n != length || ctx.Err() != nil {
+		bad := f.Truncate(u.Offset) != nil || f.Sync() != nil
+		_ = f.Close()
+		return fail(bad)
+	}
 	if n == 0 {
+		_ = f.Close()
+		b.mu.Lock()
+		b.inflight -= n
+		delete(b.busy, id)
+		b.mu.Unlock()
 		return uploadView(u), nil
 	}
 	if err = f.Sync(); err != nil {
+		_ = f.Close()
+		return fail(true)
+	}
+	closeErr := f.Close()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.busy, id)
+	b.inflight -= n
+	if closeErr != nil {
 		b.failed = true
-		return uploadView(u), ErrStorage
+		return oci.Upload{}, ErrStorage
 	}
 	// The old offset remains authoritative if this DB write is uncertain.
 	u.Offset += n
@@ -141,6 +173,30 @@ func (b *Blobs) Append(ctx context.Context, repo, id string, offset, length int6
 	}
 	b.used += n
 	return uploadView(u), nil
+}
+
+// quotaWriter reserves quota under b.mu and writes to disk outside it, so a
+// slow disk never stalls other requests while the byte quota stays exact.
+type quotaWriter struct {
+	b *Blobs
+	f *os.File
+}
+
+func (w *quotaWriter) Write(p []byte) (int, error) {
+	w.b.mu.Lock()
+	if w.b.failed || w.b.closed || w.b.limits.TotalBytes-w.b.used-w.b.inflight < int64(len(p)) {
+		w.b.mu.Unlock()
+		return 0, ErrStorage
+	}
+	w.b.inflight += int64(len(p))
+	w.b.mu.Unlock()
+	n, err := w.f.Write(p)
+	if n < len(p) {
+		w.b.mu.Lock()
+		w.b.inflight -= int64(len(p) - n)
+		w.b.mu.Unlock()
+	}
+	return n, err
 }
 
 func (b *Blobs) Commit(ctx context.Context, repo, id, digest string) (oci.Upload, error) {
@@ -163,7 +219,7 @@ func (b *Blobs) Commit(ctx context.Context, repo, id, digest string) (oci.Upload
 		}
 		return uploadView(u), nil
 	}
-	if u.Phase != "active" {
+	if u.Phase != "active" || b.busy[id] {
 		return uploadView(u), oci.ErrUploadOffset
 	}
 	key, _ := blobKey(repo, digest)
@@ -174,8 +230,19 @@ func (b *Blobs) Commit(ctx context.Context, repo, id, digest string) (oci.Upload
 	if err != nil {
 		return uploadView(u), err
 	}
+	b.busy[id] = true
+	b.mu.Unlock()
 	err = hashFile(ctx, f, u.Offset, digest)
+	var hashed os.FileInfo
+	if err == nil {
+		hashed, _ = f.Stat()
+	}
 	closed := f.Close()
+	b.mu.Lock()
+	delete(b.busy, id)
+	if b.enter(ctx, true) != nil {
+		return oci.Upload{}, ErrStorage
+	}
 	if err != nil {
 		return uploadView(u), err
 	}
@@ -194,6 +261,10 @@ func (b *Blobs) Commit(ctx context.Context, repo, id, digest string) (oci.Upload
 	if err = b.countBytes(); err != nil {
 		b.failed = true
 		return oci.Upload{}, err
+	}
+	if hashed != nil && closed == nil {
+		// The published file is this very inode: a later pull needs no rehash.
+		b.rememberVerified(digest, hashed)
 	}
 	return uploadView(b.uploads[id]), nil
 }
@@ -309,6 +380,9 @@ func (b *Blobs) Cancel(ctx context.Context, repo, id string) error {
 	u, err := b.lookup(repo, id)
 	if err != nil {
 		return err
+	}
+	if b.busy[id] {
+		return oci.ErrUploadOffset
 	}
 	if u.Phase != "active" && u.Phase != "creating" {
 		return oci.ErrUploadOffset

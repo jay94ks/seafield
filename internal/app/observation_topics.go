@@ -171,15 +171,14 @@ func (o *observationTopics) want(push bool) (release func()) {
 	return func() {
 		once.Do(func() {
 			stop()
-			go func() {
-				// The local reader lingers like the subscription does.
-				timer := time.NewTimer(observationLinger)
-				defer timer.Stop()
-				<-timer.C
+			// The local reader lingers like the subscription does. A timer
+			// callback holds no goroutine while it waits, so many releases
+			// per second cost no stacks.
+			time.AfterFunc(observationLinger, func() {
 				o.mu.Lock()
 				o.local--
 				o.mu.Unlock()
-			}()
+			})
 		})
 	}
 }

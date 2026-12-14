@@ -134,6 +134,17 @@ func (a Inventory) Claims() []Claim {
 	_ = json.Unmarshal(raw, &out)
 	return out
 }
+
+// ClaimCount is len(Claims()) without the copy.
+func (a Inventory) ClaimCount() int { return len(a.d.Claims) }
+
+// ReadClaims is Claims for a caller that only reads: it returns the inventory's
+// own slice (no JSON round trip per call, which idle passes paid for every
+// app every few seconds). Every change clones the record before it writes
+// (clone), so a slice taken here never changes under the reader, but the
+// reader must not change it or anything it points to.
+func (a Inventory) ReadClaims() []Claim { return a.d.Claims }
+
 func (a Inventory) Execution() (Execution, bool) {
 	if a.d.Active == nil {
 		return Execution{}, false
@@ -157,6 +168,20 @@ type Change struct {
 	// Interruption, for a replaced Task, says why its service stops while
 	// it is replaced (InterruptionCodes); "" when other replicas serve.
 	Interruption string `json:",omitempty"`
+}
+
+// sameNetworkRefShare is sameConfig for a network-ref step whose reference
+// differs from the claim's only outside the owner's own share (ownShare).
+func sameNetworkRefShare(claim Claim, step Step) bool {
+	var g GoalCommand
+	if step.Kind != "network-ref" || json.Unmarshal([]byte(claim.Command.Value), &g) != nil || g.Kind != step.Kind || g.Node != step.Node || g.Owner != step.Owner || !bytes.Equal(goal(claim.Step.Dependencies), goal(step.Dependencies)) || !bytes.Equal(goal(claim.Step.Identity), goal(step.Identity)) || !bytes.Equal(goal(g.Activation), goal(step.Activation)) {
+		return false
+	}
+	var old, next NetworkReference
+	if json.Unmarshal(g.Config, &old) != nil || json.Unmarshal(step.Goal, &next) != nil {
+		return false
+	}
+	return bytes.Equal(goal(old.planShare()), goal(next.planShare()))
 }
 
 func sameConfig(claim Claim, step Step) bool {
@@ -192,6 +217,10 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 				if reason, ok := moved[s.Key]; ok && sameConfig(old, s) {
 					change.Action, change.Reason = "Replace", reason
 				} else if sameConfig(old, s) {
+					change.Action = "Keep"
+				} else if b.d.RefOwnShare && sameNetworkRefShare(old, s) {
+					// Another member joined or left the network: the part of
+					// the reference that is this owner's is unchanged.
 					change.Action = "Keep"
 				} else {
 					change.Action = "Replace"
@@ -621,4 +650,23 @@ func (a Inventory) advance(expected uint64, next Execution, shared state.State, 
 	raw, _ := json.Marshal(n.d)
 	_ = json.Unmarshal(raw, &n.d)
 	return n.syncRetirement()
+}
+
+// RefOwnShareUsed reports whether network-ref-own-share changes this plan's
+// verdict: some step is Kept that the exact byte comparison would Replace. A
+// plan that does not need it records nothing, so it stays byte-identical.
+func (a Inventory) RefOwnShareUsed(b Blueprint) bool {
+	with, without := b, b
+	with.d.RefOwnShare, without.d.RefOwnShare = true, false
+	x, err1 := a.changes(with, false, nil)
+	y, err2 := a.changes(without, false, nil)
+	if err1 != nil || err2 != nil || len(x) != len(y) {
+		return false
+	}
+	for i := range x {
+		if x[i].Action != y[i].Action {
+			return true
+		}
+	}
+	return false
 }

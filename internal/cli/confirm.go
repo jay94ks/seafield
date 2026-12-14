@@ -48,3 +48,20 @@ func (p Prompter) Confirm(question string) error {
 	}
 	return ErrDeclined
 }
+
+// ConfirmName asks for name to be typed, for a change that loses data. -y does
+// not answer it; a script passes the name itself and this is never asked.
+func (p Prompter) ConfirmName(question, name string) error {
+	if !p.Interactive || p.NoInput {
+		return ErrNeedsConfirmation
+	}
+	fmt.Fprintf(p.Out, "%s Type %s to go ahead: ", question, name)
+	line, err := bufio.NewReader(p.In).ReadString('\n')
+	if err != nil && line == "" {
+		return ErrDeclined
+	}
+	if strings.TrimSpace(line) != name {
+		return ErrDeclined
+	}
+	return nil
+}

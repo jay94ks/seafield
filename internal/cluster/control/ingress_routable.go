@@ -187,6 +187,11 @@ func commandFeatures(op UserOperation) (buildinfo.Features, error) {
 		f, _ := buildinfo.NewFeatures(buildinfo.MemberAbortJoinV1)
 		return f, nil
 	}
+	if op.Change.Action == "delete-app" {
+		// Only a cluster whose members all have it takes the action.
+		f, _ := buildinfo.NewFeatures(buildinfo.AppDeleteV1)
+		return f, nil
+	}
 	if op.Change.Action != IngressTreeChangeAction {
 		return buildinfo.Features{}, nil
 	}

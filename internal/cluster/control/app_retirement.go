@@ -105,7 +105,7 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 	if !ok && entry.Compacted != nil {
 		active = *entry.Compacted
 	}
-	v := AppView{Tenant: scope.Tenant, App: scope.App, Deployment: scope.Deployment, Revision: i.Revision(), Operation: active, Claims: len(i.Claims())}
+	v := AppView{Tenant: scope.Tenant, App: scope.App, Deployment: scope.Deployment, Revision: i.Revision(), Operation: active, Claims: i.ClaimCount()}
 	if target := entry.beginTarget(); target != ([32]byte{}) {
 		v.BeginTarget = &target
 	}

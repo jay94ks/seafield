@@ -195,7 +195,7 @@ func (p Policy) moveTargetBlueprint(s state.State, c access.Catalog, a Apps, op 
 		return deployment.Blueprint{}, ErrCatalog
 	}
 	for _, step := range b.Steps() {
-		if c.AuthorizeAccepted(op.Session, p.Cluster, op.At, q.Scope.Tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeAccepted(op.Session, p.Cluster, op.At, q.Scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
 			return deployment.Blueprint{}, access.ErrDenied
 		}
 	}
@@ -265,7 +265,7 @@ func (p Policy) moveAppInputReads(s state.State, j VolumeMove, at int64) ([]AppI
 		return nil, err
 	}
 	for _, step := range b.Steps() {
-		if c.AuthorizeAccepted(j.Origin.Session, p.Cluster, j.Origin.At, q.Scope.Tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeAccepted(j.Origin.Session, p.Cluster, j.Origin.At, q.Scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
 			return nil, access.ErrDenied
 		}
 		if step.Node != "" {

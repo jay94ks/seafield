@@ -265,3 +265,49 @@ func TestSlotPlacementFollowsTheNearestPointAboveTheSlot(t *testing.T) {
 		t.Fatalf("unknown slot: %v", got)
 	}
 }
+
+// A registered domain's apex that no route names (novelnote.zip): the node's
+// committed secured gateway may hold its key; a name under it, an unregistered
+// name and a node outside the domain's Placement may not.
+func TestCertificateHolderDomainApexWithoutRoute(t *testing.T) {
+	tr := Tree{Points: map[string]Point{}, Slots: map[string]Slot{}}
+	for _, h := range []string{"novelnote.zip", "placed.zip"} {
+		d := Address{Host: h}
+		tr.Points[PointID(PointHost, d)] = Point{ID: PointID(PointHost, d), Kind: PointHost, Address: d, Domain: true}
+	}
+	placed := tr.Points[PointID(PointHost, Address{Host: "placed.zip"})]
+	placed.Placement = []Place{{Node: "jay2"}}
+	tr.Points[placed.ID] = placed
+	v := Build(tr)
+	tls := map[string][]uint16{"external": {80, 443}}
+	for _, c := range []struct {
+		host, node string
+		gateways   map[string][]uint16
+		want       bool
+	}{
+		{"novelnote.zip", "vps1", tls, true},
+		{"NovelNote.zip.", "vps1", tls, true},
+		{"novelnote.zip", "vps1", nil, false},                                   // no gateway
+		{"novelnote.zip", "vps1", map[string][]uint16{"external": {80}}, false}, // not a secured port
+		{"www.novelnote.zip", "vps1", tls, true},                                // one label under it
+		{"a.www.novelnote.zip", "vps1", tls, false},                             // not deeper
+		{"8bt.xyz", "vps1", tls, false},                                         // not registered
+		{"placed.zip", "vps1", tls, false},                                      // outside the Placement
+		{"placed.zip", "jay2", tls, true},
+	} {
+		if v.CertificateHolderDomain(c.host, c.node, c.gateways) != c.want {
+			t.Error(c)
+		}
+	}
+	// The cert is for the apex and the wildcard: it covers the apex.
+	covers := func(h string) bool { return h == "novelnote.zip" || strings.HasSuffix(h, ".novelnote.zip") }
+	if !v.CertificateHolderForDomains(covers, "vps1", tls) || v.CertificateHolderForDomains(covers, "vps1", nil) {
+		t.Fatal("a certificate covering a registered apex")
+	}
+	if v.CertificateHolder("novelnote.zip", "vps1", tls) {
+		t.Fatal("the route-bound judgment must stay as it was")
+	}
+	if !v.RegisteredHost("novelnote.zip") || !v.RegisteredHost("www.novelnote.zip") || v.RegisteredHost("a.www.novelnote.zip") || v.RegisteredHost("8bt.xyz") {
+		t.Fatal("a registered domain or one label under it only")
+	}
+}

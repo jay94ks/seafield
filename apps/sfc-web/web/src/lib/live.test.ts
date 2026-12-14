@@ -41,3 +41,41 @@ describe('live burst', () => {
     expect(counts.every((c) => c.resync === 1 && c.refs === 0)).toBe(true);
   });
 });
+
+describe('node notices', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    resetLiveForTest();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+  const obs = (digest: string, name = 'n1'): LiveRef => ({ kind: 'node-observation', name, source: 'host', digest });
+
+  it('skips a resent structural notice with the digest it already saw, per node and source', () => {
+    const got: LiveRef[][] = [];
+    subscribeLive({ match: (r) => r.kind === 'node-observation', onRefs: (r) => got.push(r), onResync: () => undefined });
+    for (const r of [obs('a'), obs('a'), obs('a', 'n2'), obs('b'), obs('b')]) {
+      liveTestHooks.deliver([r]);
+      vi.advanceTimersByTime(GATHER_MS);
+    }
+    expect(got.map((g) => `${g[0].name}:${g[0].digest}`)).toEqual(['n1:a', 'n2:a', 'n1:b']);
+  });
+
+  it('drops measured notices while the tab is hidden and rereads once when it shows again', () => {
+    const got: LiveRef[][] = [];
+    let resync = 0;
+    subscribeLive({ match: (r) => r.kind === 'node-measured', onRefs: (r) => got.push(r), onResync: () => resync++ });
+    const doc = { visibilityState: 'hidden' };
+    vi.stubGlobal('document', doc);
+    liveTestHooks.deliver([{ kind: 'node-measured', name: 'n1' }]);
+    vi.advanceTimersByTime(GATHER_MS);
+    expect(got).toHaveLength(0);
+    doc.visibilityState = 'visible';
+    liveTestHooks.wake();
+    vi.advanceTimersByTime(GATHER_MS + 1);
+    expect(resync).toBe(1);
+    liveTestHooks.deliver([{ kind: 'node-measured', name: 'n1' }]);
+    vi.advanceTimersByTime(GATHER_MS);
+    expect(got).toHaveLength(1);
+  });
+});

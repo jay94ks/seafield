@@ -594,7 +594,7 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		failed(kind)
 		i.mu.Unlock()
-		errorpage.Error(w, r, "backend unavailable", http.StatusServiceUnavailable)
+		unavailable(w, r, "backend unavailable")
 		return
 	}
 	event.Backend = pin.Backend

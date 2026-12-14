@@ -10,7 +10,8 @@ import "github.com/jay94ks/seafield/internal/deployment"
 // again outside its begin-app entry).
 func carryDomainPermit(ctx *deployment.PlanningContext, entry appEntry) {
 	if e, ok := entry.Inventory.Execution(); ok {
-		ctx.Features[deployment.FeatureIngressDomainPermit] = e.Blueprint().DomainPermit()
-		ctx.Features[deployment.FeatureMemoryBudget] = e.Blueprint().MemoryBudget()
+		for name, on := range e.Blueprint().CarriedFeatures() {
+			ctx.Features[name] = on
+		}
 	}
 }

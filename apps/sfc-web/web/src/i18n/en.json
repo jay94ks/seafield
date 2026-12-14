@@ -11549,5 +11549,17 @@
  "백업 · 복원 · 이관": "Backup · restore · move",
  "앱을 내려도 보관": "Kept when the app goes down",
  "아니오": "No",
- "사용량은 소유 노드가 주기적으로 잰 값이고, 최근 30분 안에 잰 값이 없으면 —입니다. 강제 사용 한도나 일관 백업의 증거가 아닙니다.": "Usage is measured periodically by the owning node and shows — when nothing was measured in the last 30 minutes. It is not an enforced limit or proof of a consistent backup."
+ "사용량은 소유 노드가 주기적으로 잰 값이고, 최근 30분 안에 잰 값이 없으면 —입니다. 강제 사용 한도나 일관 백업의 증거가 아닙니다.": "Usage is measured periodically by the owning node and shows — when nothing was measured in the last 30 minutes. It is not an enforced limit or proof of a consistent backup.",
+ "게이트웨이 노드": "Gateway nodes",
+ "앱의 경로 규칙": "App route rules",
+ "인그레스를 불러오지 못했습니다": "Could not load ingress",
+ "초당 요청": "Requests per second",
+ "이 호스트": "This host",
+ "아직 이 호스트의 규칙을 읽지 못했거나 지워졌습니다. 노드가 보고하면 이 화면이 바뀝니다.": "This host's rules have not been read yet or were removed. This view updates when a node reports.",
+ "배정된 테넌트": "Assigned tenants",
+ "서빙 노드": "Serving nodes",
+ "같은 이름의 인증서": "Certificates with the same name",
+ "{app}의 인그레스 호스트": "Ingress hosts of {app}",
+ "{node}의 인그레스 호스트": "Ingress hosts on {node}",
+ "호스트 {n}개": "{n} hosts"
 }

@@ -20,6 +20,8 @@ export interface LiveRef {
   /** 엔진 사건(kind engine.container·engine.node): 컨테이너 ID와, 쉼표로 이은 다시 읽을 까닭 */
   container?: string;
   reasons?: string;
+  /** node-observation의 구조 요약: 이 서버·관측 종류에서 이미 본 값이면 다시 온 것이라 건너뛴다 */
+  digest?: string;
 }
 
 type Frame = { type: 'changes'; index: number; resync?: boolean; refs?: LiveRef[] } | { type: 'state'; state: 'live' | 'reconnecting' } | { type: 'error'; code: string };
@@ -112,7 +114,30 @@ function setStatus(s: Partial<LiveStatus>) {
   for (const w of watchers) w(status);
 }
 
-function deliver(refs: LiveRef[]) {
+// 노드·관측 종류별로 마지막에 본 구조 요약. 같은 요약의 알림은 재전송이라 읽지 않는다.
+const seenDigest = new Map<string, string>();
+// 숨은 탭에서 건너뛴 잰 수치 알림이 있는지: 다시 보이면 한 번 다시 읽는다.
+let missedMeasured = false;
+
+/** 다시 온 구조 알림과 숨은 탭의 잰 수치 알림을 걸러 낸다. */
+function filterRefs(refs: LiveRef[]): LiveRef[] {
+  return refs.filter((r) => {
+    if (r.kind === 'node-measured' && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      missedMeasured = true;
+      return false;
+    }
+    if (r.kind === 'node-observation' && r.digest) {
+      const key = `${r.name}|${r.source ?? ''}`;
+      if (seenDigest.get(key) === r.digest) return false;
+      seenDigest.set(key, r.digest);
+    }
+    return true;
+  });
+}
+
+function deliver(all: LiveRef[]) {
+  const refs = filterRefs(all);
+  if (!refs.length) return;
   for (const l of listeners.keys()) {
     const mine = refs.filter(l.match);
     if (mine.length) gather(l, mine);
@@ -195,6 +220,10 @@ function open() {
 
 /** 망이 돌아오거나 탭이 다시 보이면 기다리던 간격을 건너뛰고 지금 다시 잇는다 */
 function wake() {
+  if (missedMeasured && document.visibilityState !== 'hidden') {
+    missedMeasured = false;
+    resyncAll();
+  }
   if (wanted && !socket && document.visibilityState !== 'hidden') {
     failures = 0;
     open();
@@ -262,6 +291,8 @@ export function resetLiveForTest() {
   clearTimeout(resyncTimer);
   resyncTimer = undefined;
   resyncQueue = [];
+  seenDigest.clear();
+  missedMeasured = false;
   status = { state: API_MODE === 'mock' ? 'off' : 'retrying' };
 }
 

@@ -168,6 +168,24 @@ const (
 	// budget (node.yaml memory.reserve, memory.workloadSwap) in its committed
 	// hardware row, so the planner budgets by the values the node enforces.
 	SetAppNodeMemoryOverrides uint8 = 9
+	// SetAppIngressGatewayGrant is an app ingress node that only gateways:
+	// the plan gives it no network step (the backend grant reaches the
+	// backends).
+	SetAppIngressGatewayGrant uint8 = 10
+	// SetAppNetworkRefOwnShare is the plan comparing an app's network
+	// reference by the owner's own share, so another member joining or
+	// leaving does not replace every Task.
+	SetAppNetworkRefOwnShare uint8 = 11
+	// SetAppGatewayStepNode is the progress and approval paths judging a
+	// gateway-only step by the node the plan's StepNode names (no grant node),
+	// as begin-app already does.
+	SetAppGatewayStepNode uint8 = 12
+	// SetAppDelete is the delete-app action: the record of a down app is
+	// removed once nothing holds it.
+	SetAppDelete uint8 = 14
+	// SetAppGatewayApproval is the pre-begin Group approval planning
+	// recompiling a gateway plan with the verdicts its plan recorded.
+	SetAppGatewayApproval uint8 = 13
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
@@ -200,6 +218,14 @@ const (
 	// SFCP stream the task's node opens (purpose 28), without joining the
 	// app network.
 	SetMemberIngressBackendGrant uint8 = 8
+	// SetMemberDNSShortName is the managed DNS answer for a name that is
+	// relative to the asking app: the cluster answers what it can (the app's
+	// own names, then the zone's) before anything goes to an upstream.
+	SetMemberDNSShortName uint8 = 9
+	// SetMemberIngressDomainCert is the registered domain's own certificate:
+	// a gateway node may hold the key of a certificate for a registered
+	// domain's apex that has no route, and answers its handshake with it.
+	SetMemberIngressDomainCert uint8 = 10
 )
 
 var groupNames = map[uint8]string{
@@ -236,6 +262,11 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppTaskEngineRestart}:             "task-engine-restart",
 	{GroupApp, SetAppIngressDomainPermit}:           "ingress-domain-permit",
 	{GroupApp, SetAppWorkloadMemoryBudget}:          "workload-memory-budget",
+	{GroupApp, SetAppIngressGatewayGrant}:           "ingress-gateway-grant",
+	{GroupApp, SetAppNetworkRefOwnShare}:            "network-ref-own-share",
+	{GroupApp, SetAppGatewayStepNode}:               "app-gateway-step-node",
+	{GroupApp, SetAppDelete}:                        "app-delete",
+	{GroupApp, SetAppGatewayApproval}:               "app-gateway-approval",
 	{GroupApp, SetAppNodeMemoryOverrides}:           "node-memory-overrides",
 	{GroupApp, SetAppCarriedRelease}:                "carried-release",
 	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
@@ -246,7 +277,9 @@ var setNames = map[[2]uint8]string{
 	{GroupMember, SetMemberLiveHolds}:               "live-holds",
 	{GroupMember, SetMemberNodeShellActivityMemory}: "node-shell-activity-memory",
 	{GroupMember, SetMemberIngressLiveBackends}:     "ingress-live-backends",
+	{GroupMember, SetMemberDNSShortName}:            "dns-short-name",
 	{GroupMember, SetMemberIngressBackendGrant}:     "ingress-backend-grant",
+	{GroupMember, SetMemberIngressDomainCert}:       "ingress-domain-cert",
 	{GroupMember, SetMemberNodeShellLive}:           "node-shell-live",
 	{GroupMember, SetMemberNodeShellReadyOnChange}:  "node-shell-ready-on-change",
 	{GroupMember, SetMemberVPSFailDelete}:           "vps-fail-delete",
@@ -339,6 +372,26 @@ var (
 	// the planner and the node both derive the budget from the row. Not
 	// baseline.
 	AppNodeMemoryOverridesV1 = Feature{GroupApp, SetAppNodeMemoryOverrides, 1, ""}
+	// AppIngressGatewayGrantV1: an app node used only as an ingress gateway
+	// takes no network step in the plan (it reaches the backends through the
+	// backend grant, MemberIngressBackendGrantV1). Not baseline.
+	AppIngressGatewayGrantV1 = Feature{GroupApp, SetAppIngressGatewayGrant, 1, ""}
+	// AppNetworkRefOwnShareV1: the plan compares an app's network reference
+	// by the owner's own share (its Bridge and its TUN identity), so another
+	// member joining or leaving the network replaces no Task. Not baseline.
+	AppNetworkRefOwnShareV1 = Feature{GroupApp, SetAppNetworkRefOwnShare, 1, ""}
+	// AppGatewayStepNodeV1: the progress, approval, drain and move paths judge
+	// a gateway-only step (an ingress-only node outside the tenant's nodes) by
+	// the plan's StepNode, as begin-app does, so a deploy to such a node
+	// completes. Not baseline.
+	AppGatewayStepNodeV1 = Feature{GroupApp, SetAppGatewayStepNode, 1, ""}
+	// AppDeleteV1: the delete-app action removes the record of an app that is
+	// down, has no open work and owns no volume. Not baseline.
+	AppDeleteV1 = Feature{GroupApp, SetAppDelete, 1, ""}
+	// AppGatewayApprovalV1: the Group approval planning of a deploy whose
+	// plan records the gateway verdicts recompiles that plan with them (it
+	// recompiled with none, so a gateway-only node was refused). Not baseline.
+	AppGatewayApprovalV1 = Feature{GroupApp, SetAppGatewayApproval, 1, ""}
 	// AppTaskEngineRestartV1: the app-task-policy report that starts a Task
 	// the engine stopped.
 	AppTaskEngineRestartV1 = Feature{GroupApp, SetAppTaskEngineRestart, 1, ""}
@@ -399,6 +452,15 @@ var (
 	// generation order; the gateway is not an app network member. Not
 	// baseline.
 	MemberIngressBackendGrantV1 = Feature{GroupMember, SetMemberIngressBackendGrant, 1, ""}
+	// MemberDNSShortNameV1: a managed DNS owner answers a name outside its
+	// zones from the cluster first, as <name>.<asking app>.<zone> and then
+	// <name>.<zone>, and forwards only what neither matches. Not baseline.
+	MemberDNSShortNameV1 = Feature{GroupMember, SetMemberDNSShortName, 1, ""}
+	// MemberIngressDomainCertV1: a gateway node holds the key of the linked
+	// certificate of a registered domain's apex although no route names it,
+	// and its TLS handshake for that exact host uses it (then answers 404).
+	// Not baseline.
+	MemberIngressDomainCertV1 = Feature{GroupMember, SetMemberIngressDomainCert, 1, ""}
 )
 
 var featureTable = []struct {
@@ -424,6 +486,11 @@ var featureTable = []struct {
 	{AccountDeleteV1, "account delete: a turned-off account is deleted and its ID never reused"},
 	{AccountCompatFederationV1, "external JWT exchange: a CI or IdP token checked against registered keys for an access token"},
 	{AppWorkloadMemoryBudgetV1, "workloads get a soft memory limit and a swap allowance, and a node keeps a system reserve out of what they may reserve"},
+	{AppIngressGatewayGrantV1, "an app node used only as an ingress gateway takes no network step in the plan"},
+	{AppDeleteV1, "delete an app that is down: its record, history and CD policy go, shared resources stay"},
+	{AppGatewayApprovalV1, "the Group approval planning of a deploy to an ingress-only gateway node judges the plan with the verdicts it was made with"},
+	{AppGatewayStepNodeV1, "a step of an ingress-only gateway node is judged by the plan's step node on every progress path, not only at begin-app"},
+	{AppNetworkRefOwnShareV1, "a network member joining or leaving does not replace the Tasks of an app that uses the network"},
 	{AppNodeMemoryOverridesV1, "a node's reserve and workload swap budget from node.yaml are committed with its hardware, so the planner budgets by the same values"},
 	{AppTaskImageDigestV1, "task image digests; a deploy re-creates the services whose image tag moved"},
 	{AppTaskEngineRestartV1, "an app task the engine stopped (engine stop, server reboot) starts again"},
@@ -435,6 +502,8 @@ var featureTable = []struct {
 	{MemberVPSFailDeleteV1, "a VPS whose create failed is deleted by the leader without an admin"},
 	{MemberNodeShellLiveV1, "node shell session records are kept on the owner node, not in the cluster state"},
 	{MemberIngressLiveBackendsV1, "ingress backends are reported live by the nodes running the tasks; the cluster keeps only their generation order"},
+	{MemberDNSShortNameV1, "a managed DNS answers a relative name from the cluster (the asking app's names, then the zone's) before forwarding it to an upstream"},
+	{MemberIngressDomainCertV1, "a registered domain with no route answers its own host with its certificate (then a 404) on the gateway nodes"},
 	{MemberIngressBackendGrantV1, "a gateway reaches the backends of the app slots it is placed for through a stream the task's node opens, without joining the app network"},
 	{MemberLiveHoldsV1, "bindings, volumes and addresses are held through a live table on every voter, not in the cluster state"},
 	{MemberNodeShellActivityMemoryV1, "open node shell activity is kept in the leader's memory, not written to the cluster"},
@@ -446,7 +515,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppDelete) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -469,8 +538,13 @@ var Own = mustFeatures(
 	AccountRecoveryCardsV1,
 	AccountSessionRenewV1,
 	AppCarriedReleaseV1,
+	AppDeleteV1,
+	AppGatewayApprovalV1,
+	AppGatewayStepNodeV1,
 	AppIngressDomainPermitV1,
+	AppIngressGatewayGrantV1,
 	AppIngressSharedRuntimeV1,
+	AppNetworkRefOwnShareV1,
 	AppNodeMemoryOverridesV1,
 	AppObservationFactsV1,
 	AppTaskEngineRestartV1,
@@ -481,7 +555,9 @@ var Own = mustFeatures(
 	ImageTrustPrefixV1,
 	IngressTreeV1,
 	MemberAbortJoinV1,
+	MemberDNSShortNameV1,
 	MemberIngressBackendGrantV1,
+	MemberIngressDomainCertV1,
 	MemberIngressLiveBackendsV1,
 	MemberLiveHoldsV1,
 	MemberNodeShellActivityMemoryV1,

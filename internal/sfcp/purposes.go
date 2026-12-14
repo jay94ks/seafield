@@ -228,7 +228,15 @@ var purposes = map[Purpose]purposeSpec{
 		KindStored:   receipt(byMember),
 		KindDone:     receipt(byMember),
 	}, limit: 2, longLived: true},
-	ContainerSession:    {name: "container-session", shape: ShapeDuplex, kinds: userSession(), limit: 8, local: true, longLived: true},
+	ContainerSession: {name: "container-session", shape: ShapeDuplex, kinds: userSession(), limit: 8, local: true, longLived: true},
+	// Begin is signed (kind 1); Steps (kind 5) and chunks (kind 4) come only
+	// from the user, answers (kind 2) only from the node.
+	RegistryPush: {name: "registry-push", shape: ShapeBulk, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(envelopeBudget, byUser),
+		KindResponse: envelope(envelopeBudget, byRespond),
+		KindRecord:   envelope(8<<10, byUser),
+		KindChunk:    chunk(byUser),
+	}, limit: 2, local: true, longLived: true},
 	ImageContent:        {name: "image-content", shape: ShapeBulk, kinds: imageContentKinds(), limit: 2, local: true, longLived: true},
 	CertificateMaterial: {name: "certificate-material", shape: ShapeSensitive, kinds: sensitive(64 << 10), limit: 2},
 	VolumeFile:          {name: "volume-file", shape: ShapeBulk, kinds: userTransfer(), limit: 2, local: true, longLived: true},

@@ -8,8 +8,9 @@ import { appPath, apps, images, networks, nodesOverview, users, volumes } from '
 import { ingress } from '../api/ingress';
 import { useAuth, useSession } from '../auth/session';
 import { NAV } from '../layout/AppShell';
-import { searchHits, type Hit, type HitKind } from '../lib/search';
+import { ingressHits, searchHits, type Hit, type HitKind } from '../lib/search';
 import { HEALTH } from './ui';
+import { paths } from '../lib/paths';
 import { tr } from '../i18n';
 
 const KIND_TEXT: Record<HitKind, string> = { 앱: tr('앱'), 노드: tr('노드'), 망: tr('망'), 인그레스: tr('인그레스'), '데이터 저장소': tr('데이터 저장소'), 이미지: tr('이미지'), 테넌트: tr('테넌트'), 사용자: tr('사용자'), '작업 ID': tr('작업 ID'), 화면: tr('화면'), 동작: tr('동작') };
@@ -81,14 +82,12 @@ function useHits(open: boolean) {
     };
     for (const t of tenants.slice(0, 20)) {
       job(apps(t, s).then((p) => p.items.map((a): Hit => ({ kind: '앱', label: a.app, sub: `${t} · ${(HEALTH[a.health] ?? HEALTH.unknown)[1]}`, to: appPath(t, a.app), tenant: t }))));
-      job(networks(t, s).then((p) => p.items.map((n): Hit => ({ kind: '망', label: n.name, sub: tr('{t} · 노드 {length}', { t, length: n.nodes.length }), to: `/shared/networks?net=${encodeURIComponent(n.name)}`, tenant: t }))));
-      job(volumes(t, s).then((p) => p.items.map((v): Hit => ({ kind: '데이터 저장소', label: v.name, sub: t, to: '/shared/volumes', tenant: t }))));
+      job(networks(t, s).then((p) => p.items.map((n): Hit => ({ kind: '망', label: n.name, sub: tr('{t} · 노드 {length}', { t, length: n.nodes.length }), to: paths.network(t, n.name), tenant: t }))));
+      job(volumes(t, s).then((p) => p.items.map((v): Hit => ({ kind: '데이터 저장소', label: v.name, sub: t, to: paths.volume(t, v.name), tenant: t }))));
       job(images(t, s).then((p) => p.items.map((i): Hit => ({ kind: '이미지', label: `${i.repo}:${i.tag}`, sub: t, to: '/images', tenant: t, keys: i.registry }))));
     }
     job(
-      ingress({}, s).then((v) =>
-        v.tenants.flatMap((x) => x.hosts.map((h): Hit => ({ kind: '인그레스', label: h, sub: x.tenant, to: '/shared/ingress', tenant: admin ? undefined : x.tenant }))),
-      ),
+      ingress({}, s).then((v) => ingressHits(v, !!admin)),
     );
     if (admin) {
       job(nodesOverview(s).then((o) => o.nodes.map((n): Hit => ({ kind: '노드', label: n.id, sub: n.endpoint, to: `/c/nodes/${encodeURIComponent(n.id)}` }))));
@@ -140,7 +139,9 @@ export function GlobalSearch({ onClose }: { onClose: () => void }) {
               else if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(shown[sel]);
             }}
           />
-          <span className="muted small">Esc</span>
+          <button type="button" className="btn sm" onClick={onClose} aria-label={tr('닫기')}>
+            {tr('닫기')}
+          </button>
         </div>
         <div className="gs-list" id="gs-list" role="listbox" ref={list}>
           {shown.map((h, i) => (

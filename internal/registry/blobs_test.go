@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	oci "github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -366,5 +367,119 @@ func TestRegistryStoredHTTPChunkAndMonolithicUploadUseSameDurableStore(t *testin
 	f.reopen(t)
 	if !bytes.Equal(readFixtureBlob(t, f.b, "team/app", digest), []byte("monolithic")) {
 		t.Fatal("monolithic bytes only in memory")
+	}
+}
+
+type gateReader struct {
+	started chan struct{}
+	release chan struct{}
+	data    []byte
+	pos     int
+}
+
+func (g *gateReader) Read(p []byte) (int, error) {
+	if g.pos == 0 {
+		g.pos = 1
+		p[0] = g.data[0]
+		close(g.started)
+		return 1, nil
+	}
+	<-g.release
+	if g.pos >= len(g.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, g.data[g.pos:])
+	g.pos += n
+	return n, nil
+}
+
+func TestRegistryAppendBodyCopyDoesNotBlockOtherRequests(t *testing.T) {
+	f := newBlobFixture(t, smallBlobLimits())
+	ctx := context.Background()
+	done := appendFixtureBlob(t, f, "app", []byte("done-blob"))
+	digest := blobDigest([]byte("done-blob"))
+	if _, err := f.b.Commit(ctx, "app", done.ID, digest); err != nil {
+		t.Fatal(err)
+	}
+	slow, err := f.b.Begin(ctx, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("slow-body")
+	g := &gateReader{started: make(chan struct{}), release: make(chan struct{}), data: append([]byte(nil), body...)}
+	result := make(chan error, 1)
+	go func() {
+		_, e := f.b.Append(ctx, "app", slow.ID, 0, int64(len(body)), g)
+		result <- e
+	}()
+	<-g.started
+	h, _ := v1.NewHash(digest)
+	stat := make(chan error, 1)
+	go func() {
+		_, e := f.b.Stat(ctx, "app", h)
+		stat <- e
+	}()
+	select {
+	case e := <-stat:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stat blocked behind a running body copy")
+	}
+	if _, e := f.b.Append(ctx, "app", slow.ID, 1, 1, bytes.NewReader([]byte("x"))); e == nil {
+		t.Fatal("second writer on a busy upload was admitted")
+	}
+	if e := f.b.Cancel(ctx, "app", slow.ID); e == nil {
+		t.Fatal("cancel of a busy upload was admitted")
+	}
+	close(g.release)
+	if e := <-result; e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.b.Commit(ctx, "app", slow.ID, blobDigest(body)); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestRegistryVerifiedBlobMemoSkipsRehashButNotChangedFiles(t *testing.T) {
+	f := newBlobFixture(t, smallBlobLimits())
+	ctx := context.Background()
+	data := []byte("memo-blob-data")
+	u := appendFixtureBlob(t, f, "app", data)
+	digest := blobDigest(data)
+	if _, err := f.b.Commit(ctx, "app", u.ID, digest); err != nil {
+		t.Fatal(err)
+	}
+	f.b.mu.Lock()
+	_, remembered := f.b.verified[digest]
+	f.b.mu.Unlock()
+	if !remembered {
+		t.Fatal("commit did not remember its whole-file hash")
+	}
+	if !bytes.Equal(readFixtureBlob(t, f.b, "app", digest), data) {
+		t.Fatal("memoized read changed bytes")
+	}
+	// Same size, different bytes and mtime: the memo must not vouch for it.
+	path, err := blobPath(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := f.b.open(path, os.O_RDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.WriteAt([]byte("X"), 0); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err = os.Chtimes(filepath.Join(f.path, path), later, later); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	h, _ := v1.NewHash(digest)
+	if r, err := f.b.Get(ctx, "app", h); err == nil {
+		_ = r.Close()
+		t.Fatal("changed file served from the memo")
 	}
 }

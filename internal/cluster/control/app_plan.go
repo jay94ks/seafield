@@ -88,6 +88,15 @@ type AppPlanOptions struct {
 	// MemoryBudget is the cluster's workload-memory-budget feature: nodes
 	// that committed their hardware are planned against their budget.
 	MemoryBudget bool
+	// IngressGatewayGrant is the cluster's ingress-gateway-grant feature: an
+	// ingress-only node takes no network step (AppIngressGatewayGrantV1).
+	IngressGatewayGrant bool
+	// NetworkRefOwnShare is the cluster's network-ref-own-share feature.
+	NetworkRefOwnShare bool
+	// GatewayStepNode is the cluster's app-gateway-step-node feature.
+	GatewayStepNode bool
+	// GatewayApproval is the cluster's app-gateway-approval feature.
+	GatewayApproval bool
 }
 
 func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) (AppPlanPart, error) {
@@ -146,6 +155,10 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	ctx.CheckerSources = r.CheckerSources
 	ctx.Features[deployment.FeatureIngressDomainPermit] = opt.IngressDomainPermit
 	ctx.Features[deployment.FeatureMemoryBudget] = opt.MemoryBudget
+	ctx.Features[deployment.FeatureIngressGatewayGrant] = opt.IngressGatewayGrant
+	ctx.Features[deployment.FeatureNetworkRefOwnShare] = opt.NetworkRefOwnShare
+	ctx.Features[deployment.FeatureGatewayStepNode] = opt.GatewayStepNode
+	ctx.Features[deployment.FeatureGatewayApproval] = opt.GatewayApproval
 	volumeBook, err := p.Volumes(s)
 	if err != nil {
 		return nil, err
@@ -215,6 +228,21 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 			}
 		}
 		plan, err = deployment.CompileAppDocument(r.Document, c, ctx)
+		if err == nil && plan.RefOwnShare() {
+			// Recorded only when the rule changes a verdict of this update.
+			used := false
+			apps, e := p.readOnlyApps(s)
+			if e != nil {
+				return nil, e
+			}
+			if entry, exists := apps.entries[appKey(tenant, plan.Scope().App)]; exists && entry.Standalone == nil {
+				used = entry.Inventory.RefOwnShareUsed(plan)
+			}
+			if !used {
+				ctx.Features[deployment.FeatureNetworkRefOwnShare] = false
+				plan, err = deployment.CompileAppDocument(r.Document, c, ctx)
+			}
+		}
 	}
 	if err == nil {
 		apps, e := p.readOnlyApps(s)
@@ -256,7 +284,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 		return nil, err
 	}
 	for _, step := range plan.Steps() {
-		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, step.Action(), plan.StepNode(step)) != nil {
 			return nil, access.ErrDenied
 		}
 	}

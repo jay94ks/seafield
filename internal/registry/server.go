@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -38,6 +39,7 @@ type Server struct {
 	connections        int
 	active             chan struct{}
 	requests           sync.WaitGroup
+	blobs              atomic.Int64 // running blob transfers
 	serveDone, done    chan struct{}
 	serveErr, closeErr error
 	closeOnce          sync.Once
@@ -182,6 +184,18 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		registryError(w, 429, "TOOMANYREQUESTS")
 		return
 	}
+	if blobTransfer(r) {
+		// Blob transfers may run for hours: keep room for manifests, tokens
+		// and health checks, so slow clients cannot pin every slot.
+		if s.blobs.Add(1) > blobSlots(s.spec.MaxRequests) {
+			s.blobs.Add(-1)
+			<-s.active
+			s.mu.Unlock()
+			registryError(w, 429, "TOOMANYREQUESTS")
+			return
+		}
+		defer s.blobs.Add(-1)
+	}
 	s.requests.Add(1)
 	s.mu.Unlock()
 	defer s.requests.Done()
@@ -196,13 +210,27 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		registryError(w, 403, "DENIED")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(s.spec.RequestTimeoutMS)*time.Millisecond)
+	idle := time.Duration(s.spec.RequestTimeoutMS) * time.Millisecond
+	controller := http.NewResponseController(w)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if blobTransfer(r) {
+		// Blob bytes can take longer than one request budget: RequestTimeoutMS
+		// bounds the silence between reads/writes, and the transfer as a whole
+		// is capped at BlobTransferLimit.
+		ctx, cancel = context.WithTimeout(r.Context(), BlobTransferLimit)
+		_ = controller.SetReadDeadline(time.Now().Add(idle))
+		_ = controller.SetWriteDeadline(time.Now().Add(idle))
+		r.Body = &idleBody{ReadCloser: r.Body, c: controller, idle: idle}
+		w = &idleWriter{ResponseWriter: w, c: controller, idle: idle}
+	} else {
+		ctx, cancel = context.WithTimeout(r.Context(), idle)
+		deadline, _ := ctx.Deadline()
+		_ = controller.SetReadDeadline(deadline)
+		_ = controller.SetWriteDeadline(deadline)
+	}
 	defer cancel()
 	r = r.WithContext(ctx)
-	deadline, _ := ctx.Deadline()
-	controller := http.NewResponseController(w)
-	_ = controller.SetReadDeadline(deadline)
-	_ = controller.SetWriteDeadline(deadline)
 	closeBody := context.AfterFunc(ctx, func() { _ = r.Body.Close() })
 	defer closeBody()
 	defer r.Body.Close()
@@ -426,3 +454,61 @@ func (c *registryConnection) Close() error {
 
 var _ net.Listener = (*registryListener)(nil)
 var _ net.Conn = (*registryConnection)(nil)
+
+// blobSlots is how many of max request slots long blob transfers may hold at
+// once: three quarters, at least one.
+func blobSlots(max int) int64 { return int64(max - max/4) }
+
+// BlobTransferLimit caps one blob upload or download in total.
+const BlobTransferLimit = 6 * time.Hour
+
+// blobTransfer reports whether the request moves blob bytes (not manifests,
+// tags or token calls), whose deadline is idle-based.
+func blobTransfer(r *http.Request) bool {
+	if !strings.Contains(r.URL.Path, "/blobs/") {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodPatch, http.MethodPut:
+		return true
+	}
+	return false
+}
+
+// extend moves both stream deadlines out: the request is alive while either
+// direction moves bytes.
+func extend(c *http.ResponseController, idle time.Duration) {
+	t := time.Now().Add(idle)
+	_ = c.SetReadDeadline(t)
+	_ = c.SetWriteDeadline(t)
+}
+
+type idleBody struct {
+	io.ReadCloser
+	c    *http.ResponseController
+	idle time.Duration
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		extend(b.c, b.idle)
+	}
+	return n, err
+}
+
+type idleWriter struct {
+	http.ResponseWriter
+	c    *http.ResponseController
+	idle time.Duration
+}
+
+func (w *idleWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if n > 0 {
+		extend(w.c, w.idle)
+	}
+	return n, err
+}
+
+func (w *idleWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

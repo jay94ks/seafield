@@ -814,6 +814,7 @@ apps:
 				return false, held, err
 			}
 			if result.Found && result.Result != nil {
+				r.noteStepResult(v.State, app, step, *stage.Command, *result.Result)
 				err := r.appProgress(ctx, v, app, "collect", step.Key, nil)
 				if errors.Is(err, reconcile.ErrPending) {
 					held = errors.Join(held, err)
@@ -939,6 +940,7 @@ func (r *Runtime) advanceApps(ctx context.Context, v cluster.View, apps control.
 				return err
 			}
 			if result.Found && result.Result != nil {
+				r.noteStepResult(v.State, app, step, *stage.Command, *result.Result)
 				return r.appProgress(ctx, v, app, "collect", step.Key, nil)
 			}
 			if stage.Journal.Pending.Phase == reconcile.Dispatched {

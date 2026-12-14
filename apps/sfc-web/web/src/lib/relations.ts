@@ -26,7 +26,7 @@ const hostChips = (instances: IngressHosts[], match: (i: IngressHosts) => boolea
   for (const i of instances)
     if (match(i))
       for (const r of i.routes)
-        if (r.host && !seen.has(`${i.tenant}/${i.app}/${r.host}`)) seen.set(`${i.tenant}/${i.app}/${r.host}`, { label: r.host, to: paths.ingressApp(i.tenant, i.app) });
+        if (r.host && !seen.has(`${i.tenant}/${i.app}/${r.host}`)) seen.set(`${i.tenant}/${i.app}/${r.host}`, { label: r.host, to: paths.ingressHost(i.tenant, i.app, r.host) });
   return [...seen.values()];
 };
 
@@ -102,5 +102,45 @@ export function volumeRelations(
   const apps = uniq([v.app ?? '', v.writer ?? '']);
   if (apps.length) out.push({ kind: tr('앱'), items: apps.map((a) => ({ label: a, to: paths.app(tenant, a) })) });
   if (v.targetNode) out.push({ kind: tr('이동 대상'), items: [{ label: nodeLabel(v.targetNode), to: paths.node(v.targetNode) }] });
+  return out;
+}
+
+/** 인그레스 호스트 허브: 앱, 이 호스트를 받는 노드, 인증서(앞 12자) */
+export function ingressHostRelations(
+  tenant: string,
+  app: string,
+  host: string,
+  instances: { tenant: string; app: string; node: string; routes: { host: string; certificates?: { id?: string }[] }[] }[],
+  nodeLabel: (id: string) => string,
+): Relation[] {
+  const mine = instances.filter((i) => i.tenant === tenant && i.app === app && i.routes.some((r) => r.host === host));
+  const out: Relation[] = [{ kind: tr('앱'), items: [{ label: app, to: paths.app(tenant, app) }] }];
+  const nodes = uniq(mine.map((i) => i.node));
+  if (nodes.length) out.push({ kind: tr('게이트웨이 노드'), items: nodes.map((n) => ({ label: nodeLabel(n), to: paths.node(n) })) });
+  const certs = uniq(mine.flatMap((i) => i.routes.filter((r) => r.host === host).flatMap((r) => (r.certificates ?? []).map((c) => c.id ?? ''))));
+  if (certs.length) out.push({ kind: tr('인증서'), items: certs.map((c) => ({ label: c.slice(0, 12), to: paths.cert(c) })) });
+  return out;
+}
+
+/** 도메인 상세: 이름을 배정받은 테넌트(→ 그 테넌트의 인그레스), 인증서 목록. 이미 읽은 도메인 줄만 쓴다 */
+export function domainRelations(domain: string, assignments: { tenant: string; names: string[] }[] | null | undefined): Relation[] {
+  const out: Relation[] = [];
+  const tenants = uniq((assignments ?? []).map((a) => a.tenant));
+  if (tenants.length) out.push({ kind: tr('배정된 테넌트'), items: tenants.map((t) => ({ label: t, to: paths.ingress(t) })) });
+  out.push({ kind: tr('인증서'), items: [{ label: domain, to: paths.certs() }] });
+  return out;
+}
+
+/** 인증서 상세: 링크된 호스트를 지금 서빙하는 인그레스 노드, 같은 이름을 가진 다른 인증서 */
+export function certRelations(
+  c: { id: string; links: { host: string; servedBy?: string[] }[] },
+  others: { id: string; names: string[] }[],
+  nodeLabel: (id: string) => string,
+): Relation[] {
+  const out: Relation[] = [];
+  const nodes = uniq(c.links.flatMap((l) => l.servedBy ?? []));
+  if (nodes.length) out.push({ kind: tr('서빙 노드'), items: nodes.map((n) => ({ label: nodeLabel(n), to: paths.node(n) })) });
+  const same = others.filter((o) => o.id !== c.id);
+  if (same.length) out.push({ kind: tr('같은 이름의 인증서'), items: same.map((o) => ({ label: `${o.names[0] ?? ''} ${o.id.slice(0, 12)}`.trim(), to: paths.cert(o.id) })) });
   return out;
 }

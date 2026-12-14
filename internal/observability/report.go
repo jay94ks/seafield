@@ -537,7 +537,18 @@ func (r Report) Valid() bool {
 		}
 	}
 	raw, err := json.Marshal(r)
-	return count == 1 && err == nil && len(raw) <= MaxReportBytes && ed25519.Verify(ed25519.PublicKey(r.Key[:]), SigningBytes(r), r.Signature)
+	if count != 1 || err != nil || len(raw) > MaxReportBytes {
+		return false
+	}
+	sum := sha256.Sum256(raw)
+	if signatures.has(sum) {
+		return true
+	}
+	if !ed25519.Verify(ed25519.PublicKey(r.Key[:]), SigningBytes(r), r.Signature) {
+		return false
+	}
+	signatures.add(sum)
+	return true
 }
 
 func Decode(raw []byte) (Report, error) {

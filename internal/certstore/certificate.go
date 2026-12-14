@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const MaxChainBytes = 8 << 10
@@ -241,7 +242,44 @@ func Inspect(chain []byte, at int64) (Inspection, error) {
 	return out, nil
 }
 
+// validated remembers certificates whose Validate passed. Validate is a pure
+// function of the certificate's own bytes (the chain is inspected at its
+// upload time, not now), so a later call on the same bytes has the same
+// verdict and skips the signature, chain-signature and parse work, which
+// dominates every catalog read. Only successes are kept; a failure is
+// recomputed each time.
+var validated = struct {
+	sync.Mutex
+	ok map[[32]byte]struct{}
+}{ok: map[[32]byte]struct{}{}}
+
+const maxValidated = 4096
+
 func (v Certificate) Validate() error {
+	h := sha256.New()
+	h.Write(CertificateBytes(v))
+	h.Write(v.Signature)
+	var key [32]byte
+	h.Sum(key[:0])
+	validated.Lock()
+	_, known := validated.ok[key]
+	validated.Unlock()
+	if known {
+		return nil
+	}
+	if err := v.validate(); err != nil {
+		return err
+	}
+	validated.Lock()
+	if len(validated.ok) >= maxValidated {
+		clear(validated.ok)
+	}
+	validated.ok[key] = struct{}{}
+	validated.Unlock()
+	return nil
+}
+
+func (v Certificate) validate() error {
 	m := v.Metadata
 	if v.Schema != 2 || v.Cluster == ([32]byte{}) || m.UploadedBy == "" || len(m.UploadedBy) > 128 || m.UploadedAt < m.NotBefore || m.UploadedAt >= m.NotAfter || v.KeyID == ([32]byte{}) || v.Sealer == ([32]byte{}) || v.Request == "" || len(v.Request) > 256 || len(v.SealedKey) < 12+16+1 || len(v.SealedKey) > 32<<10 || !ed25519.Verify(v.Sealer[:], CertificateBytes(v), v.Signature) {
 		return ErrCertificate

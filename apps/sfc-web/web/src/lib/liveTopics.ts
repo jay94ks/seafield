@@ -53,16 +53,28 @@ export const incidentLive = (id: string | undefined): LiveTopic<never> => ({ mat
 
 // 노드 보고(sfcd가 받아 저장한 값이 바뀜)와 노드 기록. name은 노드 ID다.
 // engine.*는 그 노드 엔진의 사건(컨테이너 시작·종료·OOM·압박·health, 엔진 재시작·사건 밀림)
+// node-observation는 구조가 바뀔 때만 온다(상태·health·용량·버전). 노드가 라운드마다 재는 수치(CPU·메모리·디스크 사용량·RTT·합의 위치)는
+// node-measured로 따로 오고, 그 수치를 보이는 조회만 serversUsage/serverUsage/serversMeasured로 읽는다(Jay: 잰 값은 보일 때만).
 const SERVER_KINDS = new Set(['node', 'node-observation', 'node-report', 'diagnostic', 'engine.container', 'engine.node']);
+const usageKind = (r: LiveRef) => SERVER_KINDS.has(r.kind) || r.kind === 'node-measured';
+/** 노드가 잰 수치(CPU·메모리·디스크 사용량)를 보이는 목록·요약 */
+export const serversUsage: LiveTopic<never> = { match: usageKind };
+/** 노드 하나의 잰 수치(디스크·저장소 사용량) */
+export const serverUsage = (id: string | undefined): LiveTopic<never> => ({ match: (r) => usageKind(r) && !!id && r.name === id });
 
 /** 노드 목록·요약 */
 export const serversLive: LiveTopic<never> = { match: (r) => SERVER_KINDS.has(r.kind) };
+/**
+ * 노드 이름만 쓰는 읽기(AppShell). 이름은 노드 기록(들어옴·이름 바뀜·나감)이 바뀔 때만 달라지므로
+ * 노드가 30초마다 보내는 관측·엔진 알림에는 반응하지 않는다(그때마다 모든 노드를 다시 읽던 것이 idle 부하였다).
+ */
+export const nodeNamesLive: LiveTopic<never> = { match: (r) => r.kind === 'node' };
 /** 노드 하나의 상세·작업·디스크 */
 export const serverLive = (id: string | undefined): LiveTopic<never> => ({ match: (r) => SERVER_KINDS.has(r.kind) && !!id && r.name === id });
 /** 대시보드: 보이는 것이 거의 모든 것을 모아 만든 값이라 내 작업 기록·알림 말고는 다 다시 읽는다 */
 export const dashboardLive: LiveTopic<never> = { match: (r) => r.kind !== 'op' && r.kind !== 'notification' };
 /** 홈 대시보드 요약 (GET /home, web-api 59): 이 ref가 오면 요약을 다시 읽는다 */
-const HOME_KINDS = new Set(['node', 'node-observation', 'app', 'tenant', 'engine.container', 'ingress', 'certificate', 'vps', 'notification']);
+const HOME_KINDS = new Set(['node', 'node-observation', 'node-measured', 'app', 'tenant', 'engine.container', 'ingress', 'certificate', 'vps', 'notification']);
 export const homeLive: LiveTopic<never> = { match: (r) => HOME_KINDS.has(r.kind) };
 
 // 테넌트 자원. 앱은 앱 기록과 그 앱 작업의 노드 관측(상태가 바뀜)으로 다시 읽는다.
@@ -174,7 +186,7 @@ export const acmeCertLive = (name: string | undefined): LiveTopic<never> => ({ m
 const measured = (t: LiveTopic<never>): LiveTopic<never> => ({ match: t.match, measured: true });
 
 /** 노드 Raft·로그 장부·압축 상태: 적용 번호 같은 값은 쓰기마다 움직여 주기를 남긴다 */
-export const raftLive = measured(serversLive);
+export const raftLive = measured(serversUsage);
 
 /** 빌드 캐시 정리 작업: 진행 상태가 바뀔 때만 다시 읽는다. */
 export const buildCacheLive = (tenant: string | undefined): LiveTopic<never> => ({ match: (r) => r.kind === 'build-cache' && !!tenant && r.tenant === tenant });
@@ -199,8 +211,8 @@ export const trashLive: LiveTopic<never> = { match: (r) => r.kind === 'trash' ||
  * 노드가 말이 없어진 것(연결 끊김·보고 오래됨)은 읽을 때 관측 나이로 계산해 알림이 오지 않는다.
  * 그런 값을 보이는 조회는 노드 보고에 맞춰 바로 다시 읽고 주기도 남긴다.
  */
-export const serversMeasured = measured(serversLive);
-export const serverMeasured = (id: string | undefined) => measured(serverLive(id));
+export const serversMeasured = measured(serversUsage);
+export const serverMeasured = (id: string | undefined) => measured(serverUsage(id));
 export const dashboardMeasured = measured(dashboardLive);
 export const appMeasured = (tenant: string | undefined, app: string | undefined) => measured(appLive(tenant, app));
 /** 앱 자동 배포(CD): 앱 기록과 그 작업의 보고, 웹이 남긴 배포 전후 점검 */

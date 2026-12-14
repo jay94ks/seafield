@@ -160,6 +160,7 @@ func (r *Runtime) appFailureObservation(app control.AppView, stage deployment.St
 		return o, err
 	}
 	o.Applied, o.Failure = false, code
+	r.noteStepFailure(app, stage.Key, code)
 	o.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(o))
 	return o, nil
 }

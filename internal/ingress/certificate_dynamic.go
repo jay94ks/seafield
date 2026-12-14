@@ -426,6 +426,21 @@ func keyFamily(leaf *x509.Certificate) string {
 	return "rsa"
 }
 
+// chooseCertificate picks the pair the client supports, ECDSA first.
+func chooseCertificate(hello *tls.ClientHelloInfo, pairs []CertificateVersion) *tls.Certificate {
+	sort.SliceStable(pairs, func(i, j int) bool {
+		_, a := pairs[i].Certificate.Leaf.PublicKey.(*ecdsa.PublicKey)
+		_, b := pairs[j].Certificate.Leaf.PublicKey.(*ecdsa.PublicKey)
+		return a && !b
+	})
+	for at := range pairs {
+		if hello.SupportsCertificate(&pairs[at].Certificate) == nil {
+			return &pairs[at].Certificate
+		}
+	}
+	return nil
+}
+
 // dynamicCertificateConfig selects by SNI host only. admit, when set,
 // refuses a host before any certificate is loaded.
 func (m *Manager) dynamicCertificateConfig(admit func(*tls.ClientHelloInfo, string) error) *tls.Config {
@@ -446,6 +461,22 @@ func (m *Manager) dynamicCertificateConfig(admit func(*tls.ClientHelloInfo, stri
 		name := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
 		if admit != nil {
 			if err := admit(hello, name); err != nil {
+				if errors.Is(err, errUnroutedDomain) {
+					// A registered domain's own host with no route: its
+					// own certificate when the cluster has one for it,
+					// else the fallback; either way the client reads a 404.
+					if pairs, e := m.certificateVersions(hello.Context(), name); e == nil {
+						if pair := chooseCertificate(hello, pairs); pair != nil {
+							return pair, nil
+						}
+					}
+					return fallbackCertificate()
+				}
+				if errors.Is(err, errUnknownHost) {
+					// No route here: finish the handshake so the client
+					// reads a 404 instead of a TLS alert.
+					return fallbackCertificate()
+				}
 				return nil, err
 			}
 		}
@@ -453,15 +484,8 @@ func (m *Manager) dynamicCertificateConfig(admit func(*tls.ClientHelloInfo, stri
 		if err != nil {
 			return nil, err
 		}
-		sort.SliceStable(pairs, func(i, j int) bool {
-			_, a := pairs[i].Certificate.Leaf.PublicKey.(*ecdsa.PublicKey)
-			_, b := pairs[j].Certificate.Leaf.PublicKey.(*ecdsa.PublicKey)
-			return a && !b
-		})
-		for at := range pairs {
-			if hello.SupportsCertificate(&pairs[at].Certificate) == nil {
-				return &pairs[at].Certificate, nil
-			}
+		if pair := chooseCertificate(hello, pairs); pair != nil {
+			return pair, nil
 		}
 		return nil, errors.New("no supported ingress certificate")
 	}}

@@ -80,7 +80,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			if !ok {
 				return false, deployment.ErrInputs
 			}
-			for _, claim := range i.Claims() {
+			for _, claim := range i.ReadClaims() {
 				if claim.Removed && claim.Step.Kind == "inputs" && claim.Step.Owner == r.Identity.Public {
 					ref, err := projectionClaimRef(claim)
 					if err != nil {

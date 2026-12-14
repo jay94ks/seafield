@@ -56,7 +56,8 @@ func IsAlarm(topic string) bool {
 
 // Report kinds (Event.Kind under TopicReport).
 const (
-	KindNodeObservation = "node-observation" // observability.Report, Source names it
+	KindNodeObservation = "node-observation" // observability.Report, Source names it; only a structural change (state, health, capacity, versions)
+	KindNodeMeasured    = "node-measured"    // the same report's measured numbers changed (CPU, memory, disk use, link RTT, indexes); only screens that show them read on it
 	KindNodeReport      = "node-report"      // workload.Report of one node
 	KindDiagnostic      = "diagnostic"       // eventlog.Batch from one node
 )

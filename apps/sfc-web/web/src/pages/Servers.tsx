@@ -27,7 +27,7 @@ import { ContextMenu, type MenuItem } from '../components/Menu';
 import { ShellSettingsDialog, shellBlocked, useShellPolicy } from './NodeShell';
 import { ago, fmtBytes, fmtTime, pct } from '../lib/format';
 import { NODE_R, meshLayout } from '../lib/meshLayout';
-import { raftCompactLive, raftLive, serverLive, serversLive, serversMeasured } from '../lib/liveTopics';
+import { raftCompactLive, raftLive, serversLive, serversMeasured, serversUsage, serverUsage } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -234,7 +234,7 @@ export function ServersPage() {
   const { isAdmin, tenant } = useTenantRole();
   // 관리자가 아니면 테넌트 보기로 읽는다(tenant 없이는 시스템 관리자만, 데몬 #373)
   const scope = isAdmin ? undefined : tenant || undefined;
-  const nodes = usePoll((s) => nodesOverview(s, scope), [scope], DEFAULT_POLL_MS, serversLive);
+  const nodes = usePoll((s) => nodesOverview(s, scope), [scope], DEFAULT_POLL_MS, serversUsage);
   const mesh = usePoll((s) => fetchMesh(s, scope), [scope], DEFAULT_POLL_MS, serversMeasured);
   const [filter, setFilter] = useState<'all' | 'ready' | 'problem' | 'joining'>('all');
   const [sel, setSel] = useState<string>();
@@ -261,7 +261,7 @@ export function ServersPage() {
       { label: tr('노드 제거…'), danger: true, onSelect: go('remove') },
     ];
   };
-  const disks = usePoll((s) => (selected ? nodeDisks(selected, s, scope) : Promise.resolve([] as DiskView[])), [selected, scope], DEFAULT_POLL_MS, serverLive(selected));
+  const disks = usePoll((s) => (selected ? nodeDisks(selected, s, scope) : Promise.resolve([] as DiskView[])), [selected, scope], DEFAULT_POLL_MS, serverUsage(selected));
 
   return (
     <>

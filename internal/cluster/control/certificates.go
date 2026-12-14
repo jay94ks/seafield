@@ -276,6 +276,13 @@ func RegistryHost(authority string) string {
 }
 
 func (p Policy) CertificateMaterial(s state.State, caller [32]byte, q CertificateMaterialRead, at int64) (certstore.Certificate, error) {
+	return p.CertificateMaterialWith(s, caller, q, at, false)
+}
+
+// CertificateMaterialWith is CertificateMaterial where domainCert (the
+// cluster has ingress-domain-cert-v1) lets a gateway node hold the key of a
+// registered domain's apex that no route names.
+func (p Policy) CertificateMaterialWith(s state.State, caller [32]byte, q CertificateMaterialRead, at int64, domainCert bool) (certstore.Certificate, error) {
 	if q.Schema != 2 || q.Cluster != p.Cluster || !p.ownsResource(s, caller, q.Consumer) || q.At > at || at-q.At > 60 {
 		return certstore.Certificate{}, access.ErrDenied
 	}
@@ -349,7 +356,8 @@ func (p Policy) CertificateMaterial(s state.State, caller [32]byte, q Certificat
 	// answers the handshake of every host it covers).
 	view := tree.Build(book.Tree)
 	covers := func(host string) bool { return c.Serves(host, q.ID, at) }
-	if !view.CertificateHolder(q.Host, node, gateways) && !view.CertificateHolderFor(covers, node, gateways) {
+	if !view.CertificateHolder(q.Host, node, gateways) && !view.CertificateHolderFor(covers, node, gateways) &&
+		!(domainCert && (view.CertificateHolderDomain(q.Host, node, gateways) || view.CertificateHolderForDomains(covers, node, gateways))) {
 		return certstore.Certificate{}, access.ErrDenied
 	}
 	return selected, nil

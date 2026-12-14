@@ -74,6 +74,14 @@ var AppsMethod = Method[TenantPageQuery, AppsPage]{Name: "apps"}
 // AppOperationMethod needs Read in the tenant.
 var AppOperationMethod = Method[AppOperationQuery, AppOperationReply]{Name: "app-operation"}
 
+// AppDeleteQuery asks what deleting one app would do.
+type AppDeleteQuery struct{ Tenant, App string }
+
+func (q AppDeleteQuery) Valid() bool { return q.Tenant != "" && q.App != "" }
+
+// AppDeleteMethod needs Deploy in the tenant; it reads, it never writes.
+var AppDeleteMethod = Method[AppDeleteQuery, control.AppDeleteView]{Name: "app-delete"}
+
 // AppUploadsMethod needs Read in the tenant.
 var AppUploadsMethod = Method[TenantPageQuery, AppUploadsPage]{Name: "app-uploads"}
 

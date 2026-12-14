@@ -233,7 +233,7 @@ func (p Policy) managedDNSRegistrationsFromApps(s state.State, apps Apps, projec
 		}
 	}
 	for _, entry := range apps.entries {
-		for _, claim := range entry.Inventory.Claims() {
+		for _, claim := range entry.readClaims() {
 			if !claim.Removed && claim.Step.Kind == "task" {
 				accept(&claim.Command, &claim.Result)
 			}

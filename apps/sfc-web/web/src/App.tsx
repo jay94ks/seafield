@@ -57,6 +57,7 @@ import { OpsTrashPage } from './pages/OpsTrash';
 import { ClusterScope, NodesHome, TenantScope, V1Redirect } from './layout/Scope';
 import { IngressPage } from './pages/Ingress';
 import { IngressDetailPage } from './pages/IngressDetail';
+import { IngressHostPage } from './pages/IngressHost';
 import { DomainsPage } from './pages/Domains';
 import { DomainDetailPage } from './pages/DomainDetail';
 import { CertsPage } from './pages/Certs';
@@ -182,6 +183,7 @@ export function App() {
           <Route path="network/:name/change" element={<NetworkChangePage />} />
           <Route path="network/-/:name/*" element={<NetworkDetailPage />} />
           <Route path="ingress" element={<IngressPage />} />
+          <Route path="ingress/-/:app/:host" element={<IngressHostPage />} />
           <Route path="ingress/:app" element={<IngressDetailPage />} />
           <Route path="data" element={<VolumesPage />} />
           <Route path="data/vault" element={<VaultPage />} />

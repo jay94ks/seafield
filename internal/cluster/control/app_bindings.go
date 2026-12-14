@@ -124,6 +124,11 @@ func (p Policy) AdmitAppPatch(s state.State, cmd state.Command, keys []string) b
 		}
 		return true
 	}
+	if cmd.Key == AppsKey && cmd.Kind == state.Module {
+		if ok, handled := p.admitAppDeletePatch(s, cmd, keys); handled {
+			return ok
+		}
+	}
 	if cmd.Key == AppsKey && reportTypeOf([]byte(cmd.Value)) == (RouteRetirementReport{}).reportType() {
 		report, err := p.routeRetirementReport(s, cmd)
 		if err != nil || report.ResourcesRevision != s.Object(ResourcesKey).Revision {

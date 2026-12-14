@@ -1266,3 +1266,15 @@ input.srch { height: 36px; border: 1px solid var(--accent); box-shadow: 0 0 0 3p
 @media (max-width: 640px) { .lvl { grid-template-columns: 1fr !important; } .lvl > div { border-left: 0; border-top: 1px solid var(--line); } .lvl > div:first-child { border-top: 0; } }
 /* 대화상자 안 구분선(방화벽 규칙 추가 창의 프리셋 줄 위) */
 .dlg-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
+
+/* 전체 찾기는 휴대폰에서 화면 전체 시트다: 누르기 좋은 높이, 마우스 올림 없이도 보이는 결과 */
+@media (max-width: 767px) {
+  .gs-back { padding: 0; align-items: stretch; background: var(--surface); }
+  .gs { max-width: none; max-height: none; height: 100%; border: 0; border-radius: 0; box-shadow: none; }
+  .gs-in { padding: 8px 14px; }
+  .gs-in input { height: 40px; font-size: 16px; }
+  .gs-list { flex: 1; -webkit-overflow-scrolling: touch; }
+  .gs-row { grid-template-columns: 72px minmax(0, 1fr); min-height: 48px; padding: 8px 14px; border-bottom: 1px solid var(--line-2); }
+  .gs-row > .small { grid-column: 2; }
+  .gs-foot { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+}

@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
 import type { LiveRef } from './live';
-import { BOOK, acmeCertLive, appIncidentLive, loginRecordLive, ownAccountLive, webRecordLive, anyLive, bookLive, kindsLive, appLive, appsLive, certLive, certStoreLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, ingressTreeLive, networkDnsLive, networksLive, notificationsLive, opsLive, patchList, registriesLive, routesLive, serverLive, serversLive, standaloneLive, volumesLive } from './liveTopics';
+import { BOOK, acmeCertLive, appIncidentLive, loginRecordLive, ownAccountLive, webRecordLive, anyLive, bookLive, kindsLive, appLive, appsLive, certLive, certStoreLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, ingressTreeLive, networkDnsLive, networksLive, nodeNamesLive, serverUsage, serversUsage, notificationsLive, opsLive, patchList, registriesLive, routesLive, serverLive, serversLive, standaloneLive, volumesLive } from './liveTopics';
 
 type Row = { id: string; v: number };
 
@@ -60,6 +60,16 @@ describe('server topics', () => {
   it('match server records and reports of that server', () => {
     expect(serversLive.match({ kind: 'node-observation', name: 'n1' })).toBe(true);
     expect(serversLive.match({ kind: 'app', tenant: 't', name: 'web' })).toBe(false);
+    // 이름만 쓰는 읽기는 관측·엔진 알림에는 다시 읽지 않고 노드 기록 변경에만 읽는다
+    expect(nodeNamesLive.match({ kind: 'node', name: 'n1' })).toBe(true);
+    expect(nodeNamesLive.match({ kind: 'node-observation', name: 'n1' })).toBe(false);
+    expect(nodeNamesLive.match({ kind: 'engine.container', name: 'n1' })).toBe(false);
+    // 잰 수치는 node-measured로만 오고, 구조 알림(node-observation)에는 오지 않는 조회가 따로 있다
+    expect(serversLive.match({ kind: 'node-measured', name: 'n1' })).toBe(false);
+    expect(serversUsage.match({ kind: 'node-measured', name: 'n1' })).toBe(true);
+    expect(serversUsage.match({ kind: 'node-observation', name: 'n1' })).toBe(true);
+    expect(serverUsage('n1').match({ kind: 'node-measured', name: 'n2' })).toBe(false);
+    expect(serverUsage('n1').match({ kind: 'node-measured', name: 'n1' })).toBe(true);
     expect(serverLive('n1').match({ kind: 'diagnostic', name: 'n1' })).toBe(true);
     expect(serverLive('n1').match({ kind: 'node-report', name: 'n2' })).toBe(false);
     expect(dashboardLive.match({ kind: 'op', name: 'x' })).toBe(false);

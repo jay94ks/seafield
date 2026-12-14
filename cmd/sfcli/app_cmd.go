@@ -77,6 +77,7 @@ tenant. FILE defaults to app.yaml (or compose.yaml) in this directory.`,
 			appDiffCommand(g),
 			appDeployCommand(g),
 			appDownCommand(g),
+			appDeleteCommand(g),
 			appArchiveCommand(g),
 			appResendCommand(g),
 			appHistoryCommand(g),
@@ -147,10 +148,14 @@ func appListCommand(g *globals) *cli.Command {
 }
 
 func appShowCommand(g *globals) *cli.Command {
+	var operation bool
 	return &cli.Command{
 		Name:  "show",
 		Args:  "APP",
 		Short: "Show one app's deployment, health and CD state",
+		Flags: func(fs *flag.FlagSet) {
+			fs.BoolVar(&operation, "operation", false, "also show why the current operation waits, failed or is unknown (steps and their results)")
+		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 1 {
 				return cli.Usagef("show needs one app name")
@@ -166,6 +171,13 @@ func appShowCommand(g *globals) *cli.Command {
 			}
 			v := appShowView{AppView: inv.Apps[0]}
 			v.RouteHosts = g.appRouteHosts(c, s, v.Tenant, v.App)
+			if operation && v.Operation.ID != "" {
+				reply, err := s.Client.AppOperation(ctx, s.Target, s.Stored.Session, v.Tenant, control.AppOperationRequest{App: v.App, ID: v.Operation.ID})
+				if err != nil {
+					return err
+				}
+				v.Execution = &reply.Operation
+			}
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
 				t := cli.Rows{Header: []string{"field", "value"}}
 				t.Add("app", v.App)
@@ -191,10 +203,36 @@ func appShowCommand(g *globals) *cli.Command {
 				for _, h := range v.RouteHosts {
 					t.Add("route host "+h.Host, routeHostText(h.State))
 				}
+				if x := v.Execution; x != nil {
+					for _, w := range x.Waiting {
+						t.Add("waiting", w)
+					}
+					for _, f := range x.Failures {
+						t.Add("cannot start", f)
+					}
+					for _, st := range x.Stages {
+						t.Add("step "+st.Key+" on "+st.Node, stageStatusText(st))
+					}
+				}
 				return t
 			})
 		}),
 	}
+}
+
+// stageStatusText is one step of `app show --operation`.
+func stageStatusText(st deployment.StageStatus) string {
+	switch {
+	case st.Failure != "":
+		return "owner reports failure " + st.Failure
+	case st.ResultCode != nil && *st.ResultCode != 0:
+		text := fmt.Sprintf("result code %d", *st.ResultCode)
+		if st.ResultReason != "" {
+			text += ": " + st.ResultReason
+		}
+		return text
+	}
+	return "sent, no result yet"
 }
 
 // appShowView is `app show`: the app and the state of its route hosts
@@ -203,6 +241,9 @@ func appShowCommand(g *globals) *cli.Command {
 type appShowView struct {
 	control.AppView
 	RouteHosts []appRouteHost `json:"route_hosts,omitempty"`
+	// Execution is the current operation's steps that explain its state
+	// (`app show --operation`): failed or unfinished steps, what it waits on.
+	Execution *control.AppOperationView `json:"execution,omitempty"`
 }
 
 type appRouteHost struct {

@@ -142,6 +142,42 @@ func (b Blueprint) DomainPermit() bool { return b.d.DomainPermit }
 // MemoryBudget reports whether the plan was made with the workload memory budget.
 func (b Blueprint) MemoryBudget() bool { return b.d.MemoryBudget }
 
+// GatewayGrant reports whether the plan was made with ingress-gateway-grant
+// and a gateway-only node took no network step.
+func (b Blueprint) GatewayGrant() bool { return b.d.GatewayGrant }
+
+// RefOwnShare reports whether the plan was made with network-ref-own-share.
+func (b Blueprint) RefOwnShare() bool { return b.d.RefOwnShare }
+
+// GatewayStep reports whether the plan was made with app-gateway-step-node.
+func (b Blueprint) GatewayStep() bool { return b.d.GatewayStep }
+
+// GatewayApproval reports whether the plan was made with app-gateway-approval.
+func (b Blueprint) GatewayApproval() bool { return b.d.GatewayApproval }
+
+// CarriedFeatures are the planning features the plan recorded, for a
+// recompile outside its begin-app entry (the pre-begin approval planning).
+func (b Blueprint) CarriedFeatures() map[string]bool {
+	return map[string]bool{
+		FeatureIngressDomainPermit: b.d.DomainPermit,
+		FeatureMemoryBudget:        b.d.MemoryBudget,
+		FeatureIngressGatewayGrant: b.d.GatewayGrant,
+		FeatureNetworkRefOwnShare:  b.d.RefOwnShare,
+		FeatureGatewayStepNode:     b.d.GatewayStep,
+		FeatureGatewayApproval:     b.d.GatewayApproval,
+	}
+}
+
+// AuthNode is the node the progress, approval, drain and move paths check a
+// step's grant on: StepNode when the plan recorded GatewayStep, else the
+// step's node exactly as before the feature.
+func (b Blueprint) AuthNode(s Step) string {
+	if b.d.GatewayStep {
+		return b.StepNode(s)
+	}
+	return s.Node
+}
+
 // StepNode is the node a step's AllowedNodes grant is checked on: none for
 // a step of a node the app uses only for shared-listener ingress when the
 // plan was made with ingress-domain-permit (the domain's owner or approval

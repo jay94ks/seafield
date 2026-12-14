@@ -111,6 +111,7 @@ var inputPayloads = map[string]reflect.Type{
 	"resume-app-cd":                  reflect.TypeFor[AppCDChange](),
 	"abandon-app-sync":               reflect.TypeFor[AppCDChange](),
 	"rotate-app-history":             reflect.TypeFor[AppHistorySelection](),
+	"delete-app":                     reflect.TypeFor[AppDelete](),
 	"prune-node-images":              reflect.TypeFor[images.CacheChange](),
 	"set-cluster-firewall":           reflect.TypeFor[firewall.Delta](),
 	DiagnosticsReadAction:            reflect.TypeFor[DiagnosticsReadDelta](),

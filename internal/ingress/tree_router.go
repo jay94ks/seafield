@@ -203,7 +203,7 @@ func (g *sharedGateway) serveTree(w http.ResponseWriter, r *http.Request, name s
 		return true
 	}
 	if !g.manager.treeOpen.Load() {
-		errorpage.Error(w, r, "ingress tree not applied", http.StatusServiceUnavailable)
+		unavailable(w, r, "ingress tree not applied")
 		return true
 	}
 	if r.TLS != nil {
@@ -230,6 +230,7 @@ func (g *sharedGateway) serveTree(w http.ResponseWriter, r *http.Request, name s
 	}
 	if match.Slot == "" {
 		g.unmatched.Add(1)
+		g.logUnmatched(name)
 		errorpage.Error(w, r, "404 page not found", http.StatusNotFound)
 		return true
 	}
@@ -247,7 +248,7 @@ func (x *treeExchange) slot(w http.ResponseWriter, r *http.Request, slot tree.Sl
 		if intercept && x.recover(w, r, slot.ID, "disabled", status, nil) {
 			return
 		}
-		errorpage.Error(w, r, http.StatusText(status), status)
+		answerStatus(w, r, status)
 		return
 	}
 	switch slot.Kind {
@@ -269,7 +270,7 @@ func (x *treeExchange) slot(w http.ResponseWriter, r *http.Request, slot tree.Sl
 		if intercept && x.recover(w, r, slot.ID, "no-target", status, nil) {
 			return
 		}
-		errorpage.Error(w, r, http.StatusText(status), status)
+		answerStatus(w, r, status)
 		return
 	}
 	if conn, ok := r.Context().Value(gatewayConnectionKey{}).(*gatewayConn); ok && !conn.assign(binding.instance, binding.spec.MaxConnections) {

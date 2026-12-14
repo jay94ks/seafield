@@ -174,10 +174,10 @@ func (p Policy) AppMovePlanArtifact(s state.State, session access.Session, at in
 		return nil, err
 	}
 	for _, step := range plan.Steps() {
-		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, step.Action(), step.Node) != nil {
+		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, step.Action(), plan.StepNode(step)) != nil {
 			return nil, access.ErrDenied
 		}
-		if entry.Delivery != nil && c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, tenant, step.Action(), step.Node) != nil {
+		if entry.Delivery != nil && c.AuthorizeAccepted(entry.Origin.Session, p.Cluster, entry.Origin.At, tenant, step.Action(), plan.StepNode(step)) != nil {
 			return nil, access.ErrDenied
 		}
 	}

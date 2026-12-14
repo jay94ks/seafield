@@ -114,6 +114,11 @@ type PlanningContext struct {
 	Cluster                                         [32]byte
 	Actor, Tenant, Project, Deployment, DefaultNode string
 	Nodes                                           map[string]PlanningNode // committed admission, never YAML node hints
+	// GatewayNodes are the full members the tenant has no grant on, with no
+	// capacity. With FeatureIngressGatewayGrant a step that needs no grant
+	// (shared-listener ingress, by the domain permit) may use one; a Task,
+	// Volume or Registry never does.
+	GatewayNodes map[string]PlanningNode
 	// NodeNames maps each live server's name to its id. app.yaml names
 	// servers as people do; compile reads ids (node-internal-id N3).
 	NodeNames        map[string]string `json:"-"`
@@ -164,6 +169,21 @@ type blueprintRecord struct {
 	// MemoryBudget: the plan was made with workload-memory-budget and a node
 	// it uses had a budget, so every replan keeps that verdict.
 	MemoryBudget bool `json:",omitempty"`
+	// GatewayGrant: the plan was made with ingress-gateway-grant and a node
+	// it uses only as an ingress gateway took no network step, so every
+	// replan keeps that verdict.
+	GatewayGrant bool `json:",omitempty"`
+	// GatewayStep: the plan was made with app-gateway-step-node and has a
+	// gateway-only step under DomainPermit, so every reducer path judges that
+	// step by StepNode (AuthNode).
+	GatewayStep bool `json:",omitempty"`
+	// GatewayApproval: the plan was made with app-gateway-approval and
+	// records GatewayStep, so approval planning before begin-app recompiles it
+	// with the verdicts the plan recorded (CarriedFeatures).
+	GatewayApproval bool `json:",omitempty"`
+	// RefOwnShare: the plan was made with network-ref-own-share and has a
+	// network reference, so every replan compares it the same way.
+	RefOwnShare bool `json:",omitempty"`
 	// NodeNames: the server names Input's document used, each with the id
 	// compile read for it (devel/design/node-internal-id.md). Input holds
 	// the ids; the retained document keeps the names.
@@ -414,6 +434,11 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	// act on it (AllowedNodes). Each refusal names its own check.
 	admit := func(id string, action access.Action, permit bool) (PlanningNode, error) {
 		n, ok := ctx.Nodes[id]
+		// A node the tenant has no grant on is planned only for a step that
+		// needs no grant (permit false); everything else keeps the refusal.
+		if !ok && !permit && ctx.Features[FeatureIngressGatewayGrant] {
+			n, ok = ctx.GatewayNodes[id]
+		}
 		if !ok || !n.resourceIdentity(ctx.Cluster, id, n.Key) || n.Generation == 0 || n.Revision == 0 || n.Draining || permit && policy.Authorize(ctx.Actor, b.d.Tenant, action, id) != nil {
 			return n, inputError("NODE_ADMISSION_REQUIRED", id+" (the node does not take work now; if its name was removed, deploy again after a node of that name joined again)")
 		}
@@ -455,6 +480,34 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 				return false
 			}
 		}
+		return true
+	}
+	// gatewayPlaced: with ingress-gateway-grant, a node the app uses only as
+	// an ingress gateway (no Task, Volume or Registry there). It reaches the
+	// backends through the backend grant, so it is not a network owner.
+	gatewayGrantUsed := false
+	gatewayPlaced := func(id string) bool {
+		if !ctx.Features[FeatureIngressGatewayGrant] || c.Sfc.Ingress == nil {
+			return false
+		}
+		for _, instances := range placements {
+			for _, instance := range instances {
+				if instance.Node == id {
+					return false
+				}
+			}
+		}
+		for _, v := range c.Volumes {
+			if v.Sfc.Node == id || v.Sfc.Node == "" && ctx.DefaultNode == id {
+				return false
+			}
+		}
+		for _, r := range c.Sfc.Registries {
+			if r.Enabled && r.Node == id {
+				return false
+			}
+		}
+		gatewayGrantUsed = true
 		return true
 	}
 	require := func(feature string) error {
@@ -516,7 +569,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 					if err != nil {
 						return Blueprint{}, err
 					}
-					if network == alias {
+					if network == alias && !gatewayPlaced(ingress.Node) {
 						owners[ingress.Node] = true
 					}
 				}
@@ -1016,7 +1069,19 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 					identity = append(identity, key("task", instance.ResourceID()))
 					deps = append(deps, Dependency{key("task", instance.ResourceID()), condition})
 				}
-				if c.Networks[alias].External {
+				if gatewayPlaced(i.Node) {
+					// A gateway-only node has no network step of its own: the
+					// backends' nodes must still hold their reference.
+					for _, instance := range placements[route.Service] {
+						if c.Networks[alias].External {
+							if _, ok := borrowed[key("network-ref", alias+"/"+instance.Node)]; !ok {
+								return Blueprint{}, inputError("INGRESS_REMOTE_NETWORK_REQUIRED", alias)
+							}
+						} else {
+							deps = append(deps, Dependency{key("tunnel", alias+"/"+instance.Node), Applied})
+						}
+					}
+				} else if c.Networks[alias].External {
 					localKey := key("network-ref", alias+"/"+i.Node)
 					local, localOK := borrowed[localKey]
 					if !localOK {
@@ -1169,6 +1234,33 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 		for _, s := range b.Steps() {
 			if GatewayOnlyStep(b, s) {
 				b.d.DomainPermit = true
+				break
+			}
+		}
+	}
+	// Like the permit: recorded only when a gateway-only node skipped its
+	// network step.
+	b.d.GatewayGrant = gatewayGrantUsed
+	if ctx.Features[FeatureIngressGatewayGrant] {
+		for _, s := range b.Steps() {
+			if _, held := ctx.Nodes[s.Node]; !held {
+				if _, gateway := ctx.GatewayNodes[s.Node]; gateway {
+					b.d.GatewayGrant = true // the plan names a node outside the tenant's nodes
+					break
+				}
+			}
+		}
+	}
+	if ctx.Features[FeatureGatewayStepNode] && b.d.DomainPermit {
+		b.d.GatewayStep = true // DomainPermit is recorded only with a gateway-only step
+	}
+	if ctx.Features[FeatureGatewayApproval] && b.d.GatewayStep {
+		b.d.GatewayApproval = true
+	}
+	if ctx.Features[FeatureNetworkRefOwnShare] {
+		for _, s := range b.Steps() {
+			if s.Kind == "network-ref" {
+				b.d.RefOwnShare = true
 				break
 			}
 		}

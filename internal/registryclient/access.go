@@ -121,6 +121,9 @@ type privateAuth struct {
 	mu                 sync.Mutex
 	username, password []byte
 	closed             bool
+	// renew, when set, supplies the password at each login instead of
+	// password (a short-lived grant that must outlive long transfers).
+	renew func() ([]byte, error)
 }
 
 func (a *privateAuth) Authorization() (*authn.AuthConfig, error) {
@@ -128,6 +131,14 @@ func (a *privateAuth) Authorization() (*authn.AuthConfig, error) {
 	defer a.mu.Unlock()
 	if a.closed {
 		return nil, &Error{Code: "CLOSED"}
+	}
+	if a.renew != nil {
+		fresh, err := a.renew()
+		if err != nil {
+			return nil, err
+		}
+		defer clear(fresh)
+		return &authn.AuthConfig{Username: string(a.username), Password: string(fresh)}, nil
 	}
 	return &authn.AuthConfig{Username: string(a.username), Password: string(a.password)}, nil
 }

@@ -41,7 +41,7 @@ import { ContainerConsole } from '../components/ContainerConsole';
 import { useSession, useTenantRole } from '../auth/session';
 import { Sheet } from '../mobile/Sheet';
 import { M_BADGE, opLine, opTitle } from './Operations';
-import { BOOK, bookLive, drainLive, ingressLive, opsLive, serverLive, serverMeasured, tenantsLive } from '../lib/liveTopics';
+import { BOOK, bookLive, drainLive, ingressLive, opsLive, serverLive, serverMeasured, serverUsage, tenantsLive } from '../lib/liveTopics';
 import { ImageNotes } from '../lib/imageFresh';
 import { tr } from '../i18n';
 import { RelatedStrip } from '../components/RelatedStrip';
@@ -819,7 +819,7 @@ function ServerTiles({ node, drain }: { node: NodeView; drain: LatestDrain }) {
 function Overview({ node }: { node: NodeView }) {
   const { tenant, isAdmin } = useTenantRole();
   const scope = isAdmin ? undefined : tenant;
-  const disks = usePoll((s) => nodeDisks(node.id, s, scope), [node.id, scope], DEFAULT_POLL_MS, serverLive(node.id));
+  const disks = usePoll((s) => nodeDisks(node.id, s, scope), [node.id, scope], DEFAULT_POLL_MS, serverUsage(node.id));
   const grants = usePoll((s) => (isAdmin ? rootGrants(s) : Promise.resolve(undefined)), [isAdmin], 0, bookLive(BOOK.rootGrants));
   const granted = grantedOn(grants.data, node.id);
   return (
@@ -1046,7 +1046,7 @@ function ClusterAppsCard({ node }: { node: NodeView }) {
 /** 디스크 탭 (#689): 시스템 관리자만. 포맷·마운트·마운트 풀기·기록 지우기(3단계), 마운트에 '여기에 저장 경로 만들기' → 저장 경로 추가 창(경로 채움) */
 function DiskTab({ id }: { id: string }) {
   const dev = usePoll((s) => nodeDevices(id, s), [id], 0, serverLive(id));
-  const r = usePoll((s) => nodeStorage(id, s), [id], 0, serverLive(id));
+  const r = usePoll((s) => nodeStorage(id, s), [id], 0, serverUsage(id));
   const [path, setPath] = useState<string>();
   const [dlg, setDlg] = useState<DiskDlg>();
   const changed = () => {
@@ -1089,8 +1089,8 @@ function RootProblem({ node, root }: { node: string; root: string }) {
 
 function Storage({ id }: { id: string }) {
   const nav = useNavigate();
-  const r = usePoll((s) => nodeStorage(id, s), [id], 0, serverLive(id));
-  const disks = usePoll((s) => nodeDisks(id, s), [id], 0, serverLive(id));
+  const r = usePoll((s) => nodeStorage(id, s), [id], 0, serverUsage(id));
+  const disks = usePoll((s) => nodeDisks(id, s), [id], 0, serverUsage(id));
   const dev = usePoll((s) => nodeDevices(id, s), [id], 0, serverLive(id));
   const [dlg, setDlg] = useState<{ kind: 'add' } | { kind: 'policy' | 'drain' | 'remove'; root: StorageRoot }>();
   const close = () => setDlg(undefined);
@@ -1487,8 +1487,8 @@ function MContainers() {
 
 /** 저장 경로 탭: 경로마다 카드 (ID + 경로, 허용 테넌트 · 사용) */
 function MStorage({ id }: { id: string }) {
-  const r = usePoll((s) => nodeStorage(id, s), [id], 0, serverLive(id));
-  const disks = usePoll((s) => nodeDisks(id, s), [id], 0, serverLive(id));
+  const r = usePoll((s) => nodeStorage(id, s), [id], 0, serverUsage(id));
+  const disks = usePoll((s) => nodeDisks(id, s), [id], 0, serverUsage(id));
   return (
     <>
       <Load q={r} what={tr('저장 경로를 불러오지 못했습니다')}>

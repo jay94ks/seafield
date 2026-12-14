@@ -62,6 +62,19 @@ var (
 		return api.AppOperationReply{Operation: op, RootRevision: view.State.Object(control.AppsKey).Revision}, "ok"
 	})
 
+	// AppDeleteMethod needs Deploy in the tenant (the dry run of delete-app).
+	_ = define(api.AppDeleteMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.AppDeleteQuery) (control.AppDeleteView, string) {
+		c, code := s.authorize(view, session, q.Tenant, access.Deploy, false)
+		if code != "ok" {
+			return control.AppDeleteView{}, code
+		}
+		out, err := s.Policy.AppDeleteView(view.State, c, session.User, q.Tenant, q.App)
+		if err != nil {
+			return control.AppDeleteView{}, "denied"
+		}
+		return out, "ok"
+	})
+
 	// AppUploadsMethod needs Read in the tenant.
 	_ = define(api.AppUploadsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (api.AppUploadsPage, string) {
 		apps, err := s.Policy.Apps(view.State)
@@ -98,7 +111,7 @@ var (
 
 // appPlanOptions is this node's view of the cluster for a plan.
 func (s Service) appPlanOptions() control.AppPlanOptions {
-	return control.AppPlanOptions{IngressSharedRuntime: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1), IngressDomainPermit: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDomainPermitV1), MemoryBudget: s.Engine.ClusterFeatures().Has(buildinfo.AppWorkloadMemoryBudgetV1)}
+	return control.AppPlanOptions{IngressSharedRuntime: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1), IngressDomainPermit: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDomainPermitV1), MemoryBudget: s.Engine.ClusterFeatures().Has(buildinfo.AppWorkloadMemoryBudgetV1), IngressGatewayGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressGatewayGrantV1), NetworkRefOwnShare: s.Engine.ClusterFeatures().Has(buildinfo.AppNetworkRefOwnShareV1), GatewayStepNode: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayStepNodeV1), GatewayApproval: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayApprovalV1)}
 }
 
 // planRefusal is a plan error as a refusal: denied, conflict, or invalid
@@ -114,6 +127,11 @@ func planRefusal(err error) string {
 // AppPage reads one page of a tenant's apps.
 func (c Client) AppPage(ctx context.Context, target sfcp.Peer, session access.Session, tenant, after string) (api.AppsPage, error) {
 	return call(ctx, c, target, session, api.AppsMethod, api.TenantPageQuery{Tenant: tenant, After: after})
+}
+
+// AppDeletePreview reads what deleting tenant/app would do; it writes nothing.
+func (c Client) AppDeletePreview(ctx context.Context, target sfcp.Peer, session access.Session, tenant, app string) (control.AppDeleteView, error) {
+	return call(ctx, c, target, session, api.AppDeleteMethod, api.AppDeleteQuery{Tenant: tenant, App: app})
 }
 
 // AppUploadPage reads one page of a tenant's open app uploads.
