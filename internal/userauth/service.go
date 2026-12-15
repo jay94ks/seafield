@@ -10,9 +10,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/jay94ks/seafield/internal/nodedirs"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -341,7 +344,7 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	// is accepted, and no cluster catalog is read for this public metadata.
 	if request.Method == api.ServerVersionMethod.Name {
 		if _, ok := paramsOf(request, api.ServerVersionMethod); !ok || frame.Kind != 1 || envelope.Session != nil || envelope.Relay != nil || len(envelope.Signature) != 0 {
-			return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+			return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "server-version is a sessionless unary query: params ok=%v kind=%d (want 1) session=%v relay=%v signature=%d bytes (want 0)", ok, frame.Kind, envelope.Session != nil, envelope.Relay != nil, len(envelope.Signature))
 		}
 		if _, err := s.binding(conn, frame.Kind, envelope); err != nil {
 			return err
@@ -355,21 +358,21 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	// is answered before any state read or signature check, so "invalid"
 	// says nothing about the caller, its session or the cluster.
 	if _, typed, ok := request.typedMethod(); !typed || !ok {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "invalid"}, "method is not a typed method of this server (typed=%v) or its params do not decode as the typed request (decoded=%v)", typed, ok)
 	}
 	if s.Enabled != nil {
 		local, err := s.Engine.Read(ctx, false)
 		if err != nil || !s.Enabled(local.State) {
-			return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+			return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "the local state is not readable (failed=%v) or user access is not enabled on it", err != nil)
 		}
 	}
 	if !request.validCredentialFields(envelope, frame.Kind) {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "the envelope does not fit the method's credential shape (kind %d, session=%v, relay=%v)", frame.Kind, envelope.Session != nil, envelope.Relay != nil)
 	}
 	keyLogin := request.Method == api.ChallengeMethod.Name || request.Method == api.LoginMethod.Name
 	binding, err := s.relayBinding(conn, frame.Kind, envelope, keyLogin)
 	if err != nil {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "the connection binding is refused (the connection is not the one the request was bound to)")
 	}
 	if frame.Kind == 3 && request.Method == api.EnrollAdminMethod.Name {
 		return sfcp.ErrAdmission
@@ -377,12 +380,12 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 	// A card's recovery session reaches only its own credentials: no read
 	// path that checks only VerifySession lets it see more.
 	if envelope.Session != nil && access.IsRecoverySession(*envelope.Session) && !recoverySessionMethod(request.Method) {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "the session is a recovery session and this method is not one a recovery session may call")
 	}
 
 	local, err := s.Engine.Read(ctx, false)
 	if err != nil {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "unavailable"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "unavailable"}, "the local state could not be read")
 	}
 	catalog, err := s.Policy.Catalog(local.State)
 	if err == nil && (keyLogin || credentialRequest) && !s.nodeLoginAllowed(local.State, catalog, "") {
@@ -394,22 +397,22 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 		if keyLogin && frame.Kind == 1 {
 			return s.respond(stream, frame, digest, s.forwardLogin(ctx, local.State, envelope, binding))
 		}
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "not-session-issuer"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "not-session-issuer"}, "this node cannot issue sessions and the request is not a relayable private-key login (keyLogin=%v, kind=%d)", keyLogin, frame.Kind)
 	}
 	if err != nil || !s.nodeRequestAllowed(local.State, catalog, request, envelope) {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "this node does not take this request: the catalog is unreadable (failed=%v) or the node policy (CLI and relay rules) refuses the method", err != nil)
 	}
 
 	if envelope.Relay != nil && envelope.Relay.ServiceCall != nil && request.Method != api.ServiceCallMethod.Name {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "invalid"}, "a service-call relay carries only the service-call method")
 	}
 	if envelope.Relay != nil && envelope.Relay.LifecycleTrial != nil && request.Method != api.LifecycleTrialMethod.Name {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "invalid"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "invalid"}, "a lifecycle-trial relay carries only the lifecycle-trial method")
 	}
 	// A Git probe consumes credentials installed on this exact provider. It
 	// must never become a leader relay with another node's local profiles.
 	if request.Method == api.CDProbeMethod.Name && envelope.Relay != nil {
-		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "denied"})
+		return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "a Git probe uses credentials installed on this provider and is never relayed")
 	}
 	if request.Method == api.ServiceCallMethod.Name {
 		return s.streamServiceCall(ctx, conn, stream, frame, digest, envelope, request, binding)
@@ -504,6 +507,37 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 }
 
 func (s Service) respond(stream sfcp.Stream, frame sfcp.Frame, digest [32]byte, reply Reply) error {
+	// A refusal without a recorded reason (record) still names the code and
+	// the place that sent it, at diagnostics debug.
+	if reply.Code != "ok" && reply.Code != "" && reply.Refusal == nil && logsub.DebugOn(logsub.Diag) {
+		logsub.Debugf(logsub.Diag, "user request answered %q without a recorded reason, sent from %s", reply.Code, callSite(2))
+	}
+	return s.send(stream, frame, digest, reply)
+}
+
+// refuse logs the specific reason a request is refused (the check, with the
+// expected and the actual where they are known; never a secret or an input)
+// and answers with reply. Detail is at diagnostics debug only; the reply and
+// its committed text are unchanged.
+func (s Service) refuse(stream sfcp.Stream, frame sfcp.Frame, digest [32]byte, method string, reply Reply, format string, args ...any) error {
+	logsub.Debugf(logsub.Diag, "refused %s: %s: "+format, append([]any{method, reply.Code}, args...)...)
+	return s.send(stream, frame, digest, reply)
+}
+
+// callSite names the function and line skip frames above its caller.
+func callSite(skip int) string {
+	pc, file, line, ok := runtime.Caller(skip)
+	if !ok {
+		return "unknown"
+	}
+	name := "?"
+	if f := runtime.FuncForPC(pc); f != nil {
+		name = f.Name()
+	}
+	return fmt.Sprintf("%s (%s:%d)", name, filepath.Base(file), line)
+}
+
+func (s Service) send(stream sfcp.Stream, frame sfcp.Frame, digest [32]byte, reply Reply) error {
 	if reply.Node == "" {
 		reply.Node = s.Self.Actor()
 	}

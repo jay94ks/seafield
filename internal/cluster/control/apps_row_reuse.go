@@ -90,7 +90,11 @@ func (p Policy) freshAppRow(app string, e appEntry, row appRow, previous Apps, a
 		row.Inventory, err = e.Inventory.Encode()
 	}
 	if err != nil {
-		return row, "ENCODE app=" + app
+		why := err.Error()
+		if refusal := e.Inventory.ValidateRefusal(); refusal != "" {
+			why = refusal
+		}
+		return row, "ENCODE app=" + app + ": " + why
 	}
 	return row, ""
 }

@@ -307,3 +307,115 @@ func TestNotifyFiresForLocalAppends(t *testing.T) {
 		t.Fatalf("notified %d records: %+v", len(got), got)
 	}
 }
+
+// Incomplete marks a gap whose row is still kept; once the last gap row has
+// expired, or after a restart that finds none, the list is no longer marked
+// (lab 2026-12-15: every page was INCOMPLETE with no gap row to explain it).
+func TestIncompleteClearsWhenTheLastGapRowExpiresAndOnReopen(t *testing.T) {
+	self, err := identity.Ephemeral()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { clear(self.Private) })
+	db, err := storage.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	s, err := Open(db, [32]byte{11}, "node-a", self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := uint64(10000)
+	if _, err := s.Append("exit", taskEvent(now, "tenant", "task-exited"), now); err != nil {
+		t.Fatal(err)
+	}
+	gap := Event{Kind: "event-source-gap", Scope: "node", At: now + 1, Target: Target{Node: "node-a"}, Detail: Detail{Code: "SOURCE_GAP"}}
+	if _, err := s.Append("gap", gap, now+1); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.Page(Query{Tenant: "tenant"}, now+1, accept); err != nil || !p.Incomplete {
+		t.Fatal("a kept gap row did not mark the list", err, p)
+	}
+	// A newer event after the retention expires both older rows, the gap row included.
+	later := now + 2 + RetentionMillis
+	if _, err := s.Append("later", taskEvent(later, "tenant", "task-exited"), later); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Page(Query{Tenant: "tenant"}, later, accept)
+	if err != nil || p.Incomplete || len(p.Items) != 1 {
+		t.Fatalf("expired gap still marks the list: %v %+v", err, p)
+	}
+	// A stored mark with no gap row behind it is cleared when the store opens.
+	m := own(s.m)
+	m.Incomplete = true
+	raw, _ := json.Marshal(m)
+	if err = db.Write(map[string][]byte{metaKey: raw}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(db, [32]byte{11}, "node-a", self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := reopened.Page(Query{Tenant: "tenant"}, later, accept); err != nil || p.Incomplete {
+		t.Fatalf("a mark with no gap row survived the reopen: %v %+v", err, p)
+	}
+}
+
+// A batch whose source already dropped records this node never collected is a
+// gap with a row of its own: it explains the Incomplete mark and survives a
+// restart (lab 2026-12-15: a mark with nothing to explain it).
+func TestBatchSourceGapWritesARowAndSurvivesReopen(t *testing.T) {
+	a, _ := fixture(t, "node-a")
+	self, err := identity.Ephemeral()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { clear(self.Private) })
+	db, err := storage.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	receiver, err := Open(db, [32]byte{11}, "node-c", self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Append("old", taskEvent(1000, "tenant", "task-exited"), 1000); err != nil {
+		t.Fatal(err)
+	}
+	later := 1000 + RetentionMillis + 10
+	if _, err = a.Append("new", taskEvent(later, "tenant", "task-exited"), later); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := a.Export(0, later)
+	if err != nil || batch.Floor < 2 {
+		t.Fatalf("source did not drop its first event: %v floor %d", err, batch.Floor)
+	}
+	if err = receiver.Receive(batch, later); err != nil {
+		t.Fatal(err)
+	}
+	check := func(s *Store, when string) {
+		t.Helper()
+		page, err := s.Page(Query{Node: "node-a"}, later, accept)
+		if err != nil || !page.Incomplete {
+			t.Fatalf("%s: not incomplete: %v %+v", when, err, page)
+		}
+		gaps := 0
+		all, _ := s.Page(Query{Kind: "event-source-gap"}, later, accept)
+		for _, item := range all.Items {
+			if item.Kind == "event-source-gap" && item.Detail.Code == "SOURCE_EVENTS_LOST" {
+				gaps++
+			}
+		}
+		if gaps != 1 {
+			t.Fatalf("%s: %d gap rows, want 1", when, gaps)
+		}
+	}
+	check(receiver, "after the batch")
+	reopened, err := Open(db, [32]byte{11}, "node-c", self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(reopened, "after reopen")
+}

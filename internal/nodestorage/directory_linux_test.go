@@ -277,3 +277,36 @@ func TestOpenOrCreateRootCreatesMissingAndCleansUpOnRefusal(t *testing.T) {
 		t.Fatal("symlink root accepted")
 	}
 }
+
+func TestMkdirAllWithin(t *testing.T) {
+	dir := t.TempDir()
+	r, err := OpenDirectory(dir)
+	if err != nil {
+		t.Skip("the temp directory is not an openable storage root:", err)
+	}
+	defer r.Close()
+	p := filepath.Join(dir, "tenants", "t", "a", "b")
+	made, err := MkdirAllWithin(r, p)
+	if err != nil || !made {
+		t.Fatal(made, err)
+	}
+	// The mode is the requested one less the process umask.
+	for sub, mode := range map[string]os.FileMode{"tenants": 0o711, "tenants/t": 0o755, "tenants/t/a/b": 0o755} {
+		st, err := os.Stat(filepath.Join(dir, sub))
+		if err != nil || !st.IsDir() || st.Mode().Perm()&^mode != 0 || st.Mode().Perm()&0o700 != 0o700 {
+			t.Fatal(sub, st, err)
+		}
+	}
+	if made, err = MkdirAllWithin(r, p); err != nil || made {
+		t.Fatal("second call must create nothing", made, err)
+	}
+	if _, err = MkdirAllWithin(r, filepath.Join(dir, "..", "x")); err == nil {
+		t.Fatal("path outside the root accepted")
+	}
+	if err = os.Symlink("/tmp", filepath.Join(dir, "tenants", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = MkdirAllWithin(r, filepath.Join(dir, "tenants", "link", "x")); err == nil {
+		t.Fatal("symlink followed")
+	}
+}

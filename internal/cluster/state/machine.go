@@ -409,13 +409,16 @@ func applyTransactional(s State, index uint64, c Command, validate Validator, re
 		return n, Result{Code: Forbidden, Index: index}, nil
 	}
 	if c.Kind == ModuleReport && !s.reportRootAvailable(c.Actor, c.Key) {
-		return n, Result{Code: LedgerFull, Index: index}, nil
+		return n, ledgerFullResult(index, c, s), nil
 	}
-	count := s.requestCount(c.Actor)
+	if c.Kind == ModuleReport && ledgerEvictsRefused(s) && s.requestCount(c.Actor) >= LedgerLimit {
+		evictRefusedReports(&n, c.Actor)
+	}
+	count := n.requestCount(c.Actor)
 	// Rotation is the explicit escape from a full ledger. Old epochs can never
 	// execute again, including after snapshot/restart. No wall-clock eviction.
 	if count >= LedgerLimit && c.Kind != ModuleReport && !(c.Kind == RotateLedger && c.Target == c.Actor) {
-		return n, Result{Code: LedgerFull, Index: index}, nil
+		return n, ledgerFullResult(index, c, s), nil
 	}
 	result := Result{Code: Invalid, Index: index}
 	validMutation := c.Kind == Mutate && c.Target == "" && c.Rights == 0 && len(c.Key) <= 512 && utf8.ValidString(c.Key) && len(c.Value) <= 64*1024 && (!c.Delete || c.Value == "") && !(c.Delete && c.Renew) && c.Key != FeaturesUsedKey
@@ -488,7 +491,7 @@ func applyTransactional(s State, index uint64, c Command, validate Validator, re
 		if result.Code != Applied || !collectReports(&n, c.Actor) {
 			unchanged := clone(s)
 			unchanged.index = index
-			return unchanged, Result{Code: LedgerFull, Index: index}, nil
+			return unchanged, ledgerFullResult(index, c, s), nil
 		}
 	}
 	if !(c.Kind == RotateLedger && c.Target == c.Actor && result.Code == Applied) {

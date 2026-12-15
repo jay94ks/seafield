@@ -32,17 +32,22 @@ func (m *Manager) SetRuntimeControls(revision uint64, controls []RuntimeControl)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || revision < m.controlRevision {
-		return ErrRoute
+		return refuse("runtime controls revision %d is below the installed %d (manager closed=%v)", revision, m.controlRevision, m.closed)
 	}
 	if revision == m.controlRevision && m.controlsInitialized {
 		return nil
 	}
 	if len(controls) > 8192 {
-		return ErrRoute
+		return refuse("runtime controls: %d entries (limit 8192)", len(controls))
 	}
 	for _, c := range controls {
-		if c.Balance != nil && c.Balance.Validate() != nil || c.Drain != nil && c.Drain.Draining && (c.Drain.StartedAt == 0 || c.Drain.Deadline < c.Drain.StartedAt) {
-			return ErrRoute
+		if c.Balance != nil {
+			if err := c.Balance.Validate(); err != nil {
+				return err
+			}
+		}
+		if c.Drain != nil && c.Drain.Draining && (c.Drain.StartedAt == 0 || c.Drain.Deadline < c.Drain.StartedAt) {
+			return refuse("runtime controls: drain started at %d with deadline %d (start must be set, deadline not before it)", c.Drain.StartedAt, c.Drain.Deadline)
 		}
 	}
 	var owned []RuntimeControl
@@ -233,11 +238,11 @@ func (m *Manager) UpdateGateways(ctx context.Context, c GatewayConfiguration, re
 	m.gatewayMu.Lock()
 	if revision < m.gatewayRevision {
 		m.gatewayMu.Unlock()
-		return ErrRoute
+		return refuse("gateway configuration revision %d is below the installed %d", revision, m.gatewayRevision)
 	}
 	if revision == m.gatewayRevision && revision > 0 && marshal(c) != marshal(m.gatewayConfiguration) {
 		m.gatewayMu.Unlock()
-		return ErrRoute
+		return refuse("gateway configuration revision %d is installed with different content", revision)
 	}
 	if marshal(c) == marshal(m.gatewayConfiguration) && m.gatewayError == "" && len(m.gatewayRetirements) == 0 {
 		m.gatewayRevision = revision

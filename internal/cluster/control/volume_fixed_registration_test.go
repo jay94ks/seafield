@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/tenancy"
@@ -260,4 +261,69 @@ func TestFixedRegistrationOnDefaultRoot(t *testing.T) {
 	if _, err := f.p.VolumeCreatePermit(f.s, f.p.TrustRoot, q.Scope); err != nil {
 		t.Fatal("default root permit refused to its own node", err)
 	}
+}
+
+// A path relative to the tenant's directory resolves under the committed
+// root; Raft keeps it as written. Without the feature the entry keeps the old
+// verdict (a selection path is absolute), and the absolute form is unchanged.
+func TestFixedRegistrationRelativePath(t *testing.T) {
+	f, q := fixedRegistrationFixture(t)
+	rel := q
+	rel.Path = "database"
+	f.features = buildinfo.Features{}
+	f.apply("manager", "register-fixed-volume", 0, rel, state.Invalid)
+	f.features = pathsFeature(t)
+	bad := rel
+	for _, p := range []string{"../escape", "a/../b", "a//b", "/mnt/hdd/../x/y", "", "a b", "a/./b", "a/b/c/d/e/f/g/h/i"} {
+		bad.Path = p
+		f.apply("manager", "register-fixed-volume", 0, bad, state.Invalid)
+	}
+	f.apply("manager", "register-fixed-volume", 0, rel, state.Applied)
+	j := f.creation(rel.Scope)
+	if j.Fixed == nil || j.Fixed.Path != "/mnt/hdd/tenants/tenant/database" {
+		t.Fatal("not resolved under the tenant directory", j.Fixed)
+	}
+	var stored VolumeFixedRegister
+	if err := json.Unmarshal(j.Origin.Change.Payload, &stored); err != nil || stored.Path != "database" {
+		t.Fatal("Raft must keep the path as written", stored.Path, err)
+	}
+	v, _ := f.p.Volumes(f.s)
+	users, err := f.p.Catalog(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.p.validateFixedCreation(users, v, creationKey(rel.Scope), j); err != nil {
+		t.Fatal("stored creation does not re-validate", err)
+	}
+	// The same physical subtree cannot be registered again by another name.
+	again := q
+	again.Scope.ID = "alias"
+	again.Path = "/mnt/hdd/tenants/tenant/database"
+	f.features = buildinfo.Features{}
+	f.apply("manager", "register-fixed-volume", 0, again, state.ConditionFailed)
+}
+
+// The absolute registration is byte-identical to before: its selection path
+// and digest are exactly what the pre-feature code froze.
+func TestFixedRegistrationAbsolutePathUnchanged(t *testing.T) {
+	f, q := fixedRegistrationFixture(t)
+	f.features = buildinfo.Features{}
+	f.apply("manager", "register-fixed-volume", 0, q, state.Applied)
+	j := f.creation(q.Scope)
+	if j.Fixed == nil || j.Fixed.Path != "/mnt/hdd/database" {
+		t.Fatal("absolute path rewritten", j.Fixed)
+	}
+	d := j.Fixed.Digest()
+	if j.Spec.FixedDigest != hex.EncodeToString(d[:]) {
+		t.Fatal("digest not frozen")
+	}
+}
+
+func pathsFeature(t *testing.T) buildinfo.Features {
+	t.Helper()
+	f, ok := buildinfo.NewFeatures(buildinfo.StorageVolumeRegisterPathsV1)
+	if !ok {
+		t.Fatal("feature not accepted")
+	}
+	return f
 }

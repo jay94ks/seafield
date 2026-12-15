@@ -10,6 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/credentials"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -40,6 +41,7 @@ func (s Service) handleInitialCredential(ctx context.Context, conn *sfcp.Session
 		q = api.InitialCredentialQuery{Request: o.Request}
 	}
 	defer clear(q.Secret)
+	defer clear(q.Current)
 	if !ok || frame.Kind != 1 || envelope.Relay != nil || envelope.Session == nil || s.Credentials == nil || s.Self == nil {
 		return s.respond(stream, frame, digest, denied)
 	}
@@ -62,11 +64,36 @@ func (s Service) handleInitialCredential(ctx context.Context, conn *sfcp.Session
 	}
 	var issued credentials.InitialIssued
 	defer issued.Destroy()
+	source := ""
 	if stage {
-		source, sourceErr := conn.CredentialSource()
-		if sourceErr != nil {
+		var sourceErr error
+		if source, sourceErr = conn.CredentialSource(); sourceErr != nil {
 			return s.respond(stream, frame, digest, denied)
 		}
+	}
+	checked := false
+	if r.Self {
+		// The account's own password: with an enabled one the owner checks
+		// the current password (a refusal looks like a refused login and
+		// the input is never logged); without one the request must carry a
+		// valid key proof.
+		account, hasPassword, proofOK, selfErr := s.Policy.SelfPasswordState(view.State, r)
+		switch {
+		case selfErr != nil:
+			logsub.Debugf(logsub.Vault, "self password stage refused: account %q not readable: %v", r.User, selfErr)
+			return s.respond(stream, frame, digest, denied)
+		case hasPassword:
+			if stage && s.Credentials.CheckCurrentPassword(ctx, r.Cluster, account, q.Current, source, time.Now()) != nil {
+				logsub.Debugf(logsub.Vault, "self password stage refused: the current password check failed for account %q", r.User)
+				return s.respond(stream, frame, digest, denied)
+			}
+			checked = true
+		case !proofOK:
+			logsub.Debugf(logsub.Vault, "self password stage refused: account %q has no password and the key proof does not verify", r.User)
+			return s.respond(stream, frame, digest, denied)
+		}
+	}
+	if stage {
 		issued, err = s.Credentials.PrepareInitial(ctx, r, q.Secret, source, time.Now())
 	} else {
 		err = s.Credentials.ObserveInitial(ctx, r)
@@ -83,7 +110,7 @@ func (s Service) handleInitialCredential(ctx context.Context, conn *sfcp.Session
 	if s.Enabled != nil && !s.Enabled(view.State) || s.Policy.InitialCredentialAllowed(view.State, session, time.Now().Unix(), r) != nil {
 		return s.respond(stream, frame, digest, Reply{Schema: 1, Code: "conflict"})
 	}
-	fact, err := credentials.SignInitialFact(r, s.Self.Private)
+	fact, err := credentials.SignInitialFactChecked(r, s.Self.Private, checked)
 	if err != nil {
 		return s.respond(stream, frame, digest, denied)
 	}
@@ -176,7 +203,7 @@ func (c Client) initialCredentialExchange(ctx context.Context, owner sfcp.Peer, 
 		return api.InitialCredentialReply{}, err
 	}
 	out, ok := replyData[api.InitialCredentialReply](reply)
-	if !ok || !out.Fact.Verify() || out.Fact.Request != request || observe && len(out.Token) != 0 || request.Method == access.Password && len(out.Token) != 0 || request.Method == access.Token && !observe && len(out.Token) != 43 {
+	if !ok || !out.Fact.Verify() || !out.Fact.Request.Equal(request) || observe && len(out.Token) != 0 || request.Method == access.Password && len(out.Token) != 0 || request.Method == access.Token && !observe && len(out.Token) != 43 {
 		clear(out.Token)
 		return api.InitialCredentialReply{}, sfcp.ErrFrame
 	}

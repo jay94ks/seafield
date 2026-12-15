@@ -19,13 +19,14 @@
 sfcli volume create shop/data --node node-a --uid 10001 --gid 10001
 sfcli volume delete shop/data
 sfcli volume register files --node node-a --storage disk1 --path /srv/files
+sfcli volume register data --node node-a --storage disk1   # <root>/tenants/<테넌트>/data, 없으면 노드가 만든다
 sfcli volume unregister files
 ```
 
 - `create`: `--mode`(기본 0750), `--generation`(기본 1), `--size`(예약할 공간)를 더 받는다. UID와 GID는 0이 아닌 값을 직접 정한다.
 - `delete`: 볼륨과 데이터를 지운다. 아직 만들어지는 중이면 만들기를 취소한다. 서비스가 쓰는 동안은 노드가 거절한다.
 - `delete 앱/볼륨 --retained 이동ID`: 이동이 끝난 뒤 원래 노드에 남은 옛 사본만 지운다. 볼륨은 그대로다.
-- `register`는 `sfcli node storage`로 등록한 저장 위치 안의 디렉터리를 볼륨으로 올린다. 파일은 그 자리에 있고, `unregister`도 파일을 지우지 않는다. `--root-generation`을 주지 않으면 테넌트의 저장 위치 목록(`sfcli node storage list`)에서 그 저장 위치의 지금 세대를 읽어 쓴다. 그 사이 저장 위치가 다시 등록됐으면 노드가 거절한다. 등록이 `Reserved`나 `Creating`에서 멈추면 `sfcli volume unregister 볼륨`(또는 `volume delete`)이 만들기를 취소한다. 취소한 generation은 다시 쓰지 않으니 더 큰 `--generation`으로 다시 등록한다.
+- `register`는 `sfcli node storage`로 등록한 저장 위치 안의 디렉터리를 볼륨으로 올린다. 파일은 그 자리에 있고, `unregister`도 파일을 지우지 않는다. `--path`는 저장 위치 안의 절대 경로이거나, 테넌트 디렉터리(`<저장 위치>/tenants/<테넌트>/`) 기준 상대 경로다. 상대 경로는 `..` 없이 깨끗해야 하고 단계마다 영문자·숫자·`.`·`_`·`-`만 쓰며 8단계까지다. `--path`를 주지 않으면 볼륨 이름을 상대 경로로 쓴다. 상대 경로의 디렉터리가 없으면 노드가 저장 위치 안에서 만들고(`tenants`는 0711, 나머지 0755), 이미 있는 디렉터리는 건드리지 않는다. Raft에는 쓴 그대로의 경로가 남고 풀이는 저장 위치 정의로 결정되며, 만든 디렉터리는 `unregister`로도 지워지지 않는다. 상대 경로는 모든 멤버가 `volume-register-paths` 기능을 가진 클러스터에서만 받는다(절대 경로는 그대로다). 볼륨을 다른 노드로 옮겨도 이 디렉터리의 데이터는 따라가지 않는다. `--root-generation`을 주지 않으면 테넌트의 저장 위치 목록(`sfcli node storage list`)에서 그 저장 위치의 지금 세대를 읽어 쓴다. 그 사이 저장 위치가 다시 등록됐으면 노드가 거절한다. 등록이 `Reserved`나 `Creating`에서 멈추면 `sfcli volume unregister 볼륨`(또는 `volume delete`)이 만들기를 취소한다. 취소한 generation은 다시 쓰지 않으니 더 큰 `--generation`으로 다시 등록한다.
 
 **받음과 끝남은 다르다.** 노드가 변경을 받으면 `accepted`이고, 실제 노드에서 디렉터리를 만들거나 지우고 확인을 받아야 `done`이다. 명령은 끝날 때까지 기다리며 단계를 보여 준다. `--no-wait`이면 받은 뒤 바로 돌아오고, 나중에 `sfcli op show ID`로 확인한다.
 

@@ -104,6 +104,9 @@ type AppPlanOptions struct {
 	GatewayBackendGrant bool
 	// ReplaceAll is the cluster's app-replace-all feature.
 	ReplaceAll bool
+	// BindingNeeds is the cluster's app-binding-needs feature: a Task whose
+	// live binding's needs differ from the plan's is planned as Replace.
+	BindingNeeds bool
 }
 
 func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) (AppPlanPart, error) {
@@ -333,6 +336,9 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 			}
 		}
 		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime)
+		if opt.BindingNeeds {
+			i = i.WithBoundNeeds(apps.BoundNeeds(tenant, scope.App))
+		}
 		changes, err := i.Changes(plan, false)
 		if err != nil {
 			return nil, err

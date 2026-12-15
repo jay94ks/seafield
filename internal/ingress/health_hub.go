@@ -245,6 +245,19 @@ func (h *healthHub) down(key string, now time.Time) healthResult {
 	return t.result
 }
 
+// stale drops a healthy verdict that predates the target's owner coming back:
+// the next round checks the target again, as for a target never checked. A
+// check in flight is left to finish.
+func (h *healthHub) stale(key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.targets[key]
+	if t == nil || t.inflight || !t.result.healthy {
+		return
+	}
+	t.probed, t.startUntil = false, time.Time{}
+}
+
 // forget drops what an instance named once it stops.
 func (h *healthHub) forget(user *instance) {
 	h.mu.Lock()

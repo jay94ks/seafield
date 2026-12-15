@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -433,7 +434,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		return nil, state.Invalid
 	}
 	if op.Change.Action == "begin-volume-create" || op.Change.Action == "register-fixed-volume" || op.Change.Action == "cancel-volume-create" {
-		return p.reduceVolumeCreate(s, c, v, op)
+		return p.reduceVolumeCreate(s, c, v, op, cmd.Uses(buildinfo.From(buildinfo.StorageVolumeRegisterPathsV1)))
 	}
 	change := op.Change
 	if isVolumeFileAction(change.Action) {

@@ -205,10 +205,10 @@ func (a Apps) DNSProjectionNeeded(s state.State, projection ResourceProjection, 
 func (p Policy) reduceAppDNS(s state.State, r AppProgress, apps Apps, entry appEntry, e deployment.Execution) (map[string][]byte, state.Code) {
 	c, err := p.Catalog(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	if _, retiring := entry.Inventory.Retirement(); retiring || e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" || e.Status() == "Failed" || p.authorizeAppStep(s, c, entry, e, r.Key) != nil {
-		return nil, state.Forbidden
+		return p.noteAt(state.Forbidden)
 	}
 	stage, ok := e.Stage(r.Key)
 	o := s.Object(r.Key)
@@ -217,11 +217,11 @@ func (p Policy) reduceAppDNS(s state.State, r AppProgress, apps Apps, entry appE
 	}
 	projection, err := p.ProjectResources(s)
 	if err != nil || !projection.Compatible {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	g, ok := projection.Goals[r.Key]
 	if !ok || g.Goal.Kind != "dns" || !p.ownsResource(s, r.Reporter, g.Goal.Owner) || g.Goal.Lifecycle != nil {
-		return nil, state.Forbidden
+		return p.noteAt(state.Forbidden)
 	}
 	group, err := appDNSProjection(s, e, projection, r.Key)
 	if err != nil {
@@ -239,7 +239,7 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 	} else {
 		n.Authority, err = services.NewAuthority(p.Cluster, projection.Addresses)
 		if err != nil {
-			return nil, state.Invalid
+			return p.noteAt(state.Invalid)
 		}
 	}
 	index := slices.IndexFunc(n.Groups, func(old appDNSGroup) bool { return dnsGroupKey(old) == dnsGroupKey(group) })
@@ -278,11 +278,11 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 		row.Config.Source, row.Config.Serial = group.Source, group.Serial
 		local, found := projection.Resources.Networks.Network(group.Tenant, row.Config.Network)
 		if !found || !group.Managed && len(local.Pools) != 1 {
-			return nil, state.Invalid
+			return p.noteAt(state.Invalid)
 		}
 		subnetIndex := slices.IndexFunc(local.Pools, func(pool tenancy.Subnet) bool { return pool.ID == row.Config.Pool })
 		if subnetIndex < 0 {
-			return nil, state.Invalid
+			return p.noteAt(state.Invalid)
 		}
 		subnet := local.Pools[subnetIndex]
 		source := services.Source{Cluster: p.Cluster, Tenant: group.Tenant, Network: local.ID, Pool: subnet.ID, Node: local.Node, Owner: local.Owner, NetworkGeneration: local.Generation, Prefix: subnet.Prefix, Gateway: subnet.Gateway, MTU: subnet.MTU}

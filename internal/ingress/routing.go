@@ -6,6 +6,7 @@ package ingress
 
 import (
 	"errors"
+	"fmt"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"sort"
 	"strconv"
@@ -13,6 +14,13 @@ import (
 )
 
 var ErrRoute = errors.New("invalid or unmatched route/backend")
+
+// refuse is ErrRoute with the check that failed and the values compared, so a
+// refusal read in the log or a problems entry names its own cause. errors.Is
+// still matches ErrRoute.
+func refuse(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrRoute}, args...)...)
+}
 
 type Route struct {
 	BalanceRevision           uint64   `json:",omitempty"`
@@ -189,7 +197,7 @@ type Balancer struct {
 
 func NewBalancer(maxAge uint64) (*Balancer, error) {
 	if maxAge == 0 {
-		return nil, ErrRoute
+		return nil, refuse("balancer max age is 0")
 	}
 	return &Balancer{backends: map[string]*backendState{}, retiring: map[string]*backendState{}, floors: map[string]uint64{}, maxAge: maxAge}, nil
 }
@@ -227,11 +235,11 @@ func (b *Balancer) ObserveHealth(s Backend, observed bool) error {
 // ID keeps serving. Otherwise first Drain, settle, remove, then introduce.
 func (b *Balancer) Update(s Backend) error {
 	if s.ID == "" || s.Generation == 0 || s.Weight <= 0 || s.Weight > 1024 || s.Capacity <= 0 {
-		return ErrRoute
+		return refuse("backend %q generation %d weight %d capacity %d: id, generation, capacity must be set and weight in 1..1024", s.ID, s.Generation, s.Weight, s.Capacity)
 	}
 	if r, ok := b.retiring[retireKey(s.ID, s.Generation)]; ok {
 		if r.spec.Capacity != s.Capacity || s.ObservedAt < r.spec.ObservedAt || !s.Draining {
-			return ErrRoute
+			return refuse("retiring backend %q generation %d: capacity %d->%d, observed %d->%d, draining=%v (capacity must stay, time must not go back, update must keep draining)", s.ID, s.Generation, r.spec.Capacity, s.Capacity, r.spec.ObservedAt, s.ObservedAt, s.Draining)
 		}
 		r.spec = s
 		return nil
@@ -239,7 +247,7 @@ func (b *Balancer) Update(s Backend) error {
 	old, ok := b.backends[s.ID]
 	if ok && old.spec.Generation < s.Generation && old.spec.Draining && s.Generation > b.floors[s.ID] {
 		if len(b.backends)+len(b.retiring) >= 1024 {
-			return ErrRoute
+			return refuse("backend %q generation %d: balancer holds %d backends (limit 1024)", s.ID, s.Generation, len(b.backends)+len(b.retiring))
 		}
 		b.retiring[retireKey(s.ID, old.spec.Generation)] = old
 		delete(b.backends, s.ID)
@@ -251,7 +259,7 @@ func (b *Balancer) Update(s Backend) error {
 		// never serves: it retires beside the current one with no pins,
 		// instead of failing the whole listener on the floor.
 		if len(b.backends)+len(b.retiring) >= 1024 {
-			return ErrRoute
+			return refuse("draining backend %q generation %d: balancer holds %d backends (limit 1024)", s.ID, s.Generation, len(b.backends)+len(b.retiring))
 		}
 		l, err := reconcile.NewLeases(s.Generation, s.Capacity)
 		if err != nil {
@@ -263,7 +271,7 @@ func (b *Balancer) Update(s Backend) error {
 	}
 	if ok {
 		if old.spec.Generation != s.Generation || old.spec.Capacity != s.Capacity || s.ObservedAt < old.spec.ObservedAt || old.spec.Draining && !s.Draining {
-			return ErrRoute
+			return refuse("backend %q kept generation %d capacity %d observed %d draining=%v, offered generation %d capacity %d observed %d draining=%v (generation and capacity must match, time must not go back, a draining backend must stay draining)", s.ID, old.spec.Generation, old.spec.Capacity, old.spec.ObservedAt, old.spec.Draining, s.Generation, s.Capacity, s.ObservedAt, s.Draining)
 		}
 		if !old.spec.Healthy && s.Healthy {
 			old.healthySince = s.ObservedAt
@@ -275,7 +283,7 @@ func (b *Balancer) Update(s Backend) error {
 		return nil
 	}
 	if s.Generation <= b.floors[s.ID] || len(b.backends)+len(b.retiring) >= 1024 {
-		return ErrRoute
+		return refuse("backend %q generation %d is at or below its removal floor %d or the balancer holds %d backends (limit 1024)", s.ID, s.Generation, b.floors[s.ID], len(b.backends)+len(b.retiring))
 	}
 	l, err := reconcile.NewLeases(s.Generation, s.Capacity)
 	if err != nil {
@@ -294,14 +302,14 @@ func (b *Balancer) Acquire(now uint64) (BackendLease, error) {
 func (b *Balancer) Release(l BackendLease) error {
 	s, ok := b.entry(l.Backend, l.Lease.Generation)
 	if !ok {
-		return ErrRoute
+		return refuse("release: backend %q generation %d is not held", l.Backend, l.Lease.Generation)
 	}
 	return s.leases.Release(l.Lease)
 }
 func (b *Balancer) Remove(id string, generation uint64) error {
 	s, ok := b.entry(id, generation)
 	if !ok || !s.leases.CanRetire() {
-		return ErrRoute
+		return refuse("remove: backend %q generation %d is not held or still has requests in flight", id, generation)
 	}
 	if b.backends[id] == s {
 		delete(b.backends, id)
@@ -370,14 +378,14 @@ func (b *Balancer) Checkpoint() BalanceJournal {
 func RestoreBalancer(j BalanceJournal) (*Balancer, error) {
 	b, err := NewBalancer(j.MaxAge)
 	if err != nil || j.Schema != 1 {
-		return nil, ErrRoute
+		return nil, refuse("balance journal: schema %d (want 1) or max age %d: %v", j.Schema, j.MaxAge, err)
 	}
 	b.ticket = j.Ticket
 	for at, r := range j.Backends {
 		if at > 0 {
 			prior := j.Backends[at-1].Spec
 			if prior.ID == r.Spec.ID && (prior.Generation >= r.Spec.Generation || !prior.Draining) {
-				return nil, ErrRoute
+				return nil, refuse("balance journal: backend %q generation %d follows generation %d without it draining", r.Spec.ID, r.Spec.Generation, prior.Generation)
 			}
 		}
 		if err := b.Update(r.Spec); err != nil {
@@ -385,7 +393,7 @@ func RestoreBalancer(j BalanceJournal) (*Balancer, error) {
 		}
 		pins, err := reconcile.RestoreLeases(r.Pins)
 		if err != nil || r.Pins.Generation != r.Spec.Generation || r.Pins.Capacity != r.Spec.Capacity || r.Pins.Draining != r.Spec.Draining {
-			return nil, ErrRoute
+			return nil, refuse("balance journal: backend %q generation %d pins do not match its spec (pins generation %d capacity %d draining=%v): %v", r.Spec.ID, r.Spec.Generation, r.Pins.Generation, r.Pins.Capacity, r.Pins.Draining, err)
 		}
 		restored, _ := b.entry(r.Spec.ID, r.Spec.Generation)
 		restored.leases = pins
@@ -393,7 +401,7 @@ func RestoreBalancer(j BalanceJournal) (*Balancer, error) {
 	}
 	for id, floor := range j.Floors {
 		if id == "" || floor == 0 || b.floors[id] > floor {
-			return nil, ErrRoute
+			return nil, refuse("balance journal: floor %d for backend %q is empty-named, zero or below an entry already held", floor, id)
 		}
 		b.floors[id] = floor
 	}
@@ -406,12 +414,12 @@ func RestoreBalancer(j BalanceJournal) (*Balancer, error) {
 	}
 	for id := range b.backends {
 		if j.Floors[id] != b.backends[id].spec.Generation {
-			return nil, ErrRoute
+			return nil, refuse("balance journal: backend %q serves generation %d but its floor is %d", id, b.backends[id].spec.Generation, j.Floors[id])
 		}
 	}
 	for _, r := range b.retiring {
 		if j.Floors[r.spec.ID] <= r.spec.Generation {
-			return nil, ErrRoute
+			return nil, refuse("balance journal: retiring backend %q generation %d is not below its floor %d", r.spec.ID, r.spec.Generation, j.Floors[r.spec.ID])
 		}
 	}
 	return b, nil

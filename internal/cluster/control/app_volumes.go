@@ -100,7 +100,7 @@ func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry
 	}
 	source := deployment.ObjectRef{Key: r.Key, Generation: stage.Result.Generation, Revision: stage.Result.Revision}
 	if _, err := p.NativePermit(s, r.Reporter, NativeRequest{Source: source}); err != nil {
-		return nil, state.Forbidden
+		return p.noteAt(state.Forbidden)
 	}
 	material, err := p.AppVolumeMaterial(s, source)
 	if err != nil || r.Volume.Verify() != nil || r.Volume.Spec != material.Spec || r.Volume.Generation != material.Generation || !p.ownsResource(s, r.Reporter, r.Volume.Spec.NodeKey) || r.Observation.Native != r.Volume.Owner.Native || !r.Observation.Applied || r.Observation.Released {
@@ -108,7 +108,7 @@ func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry
 	}
 	v, err := p.Volumes(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	key := volumeKey(material.Spec.Scope)
 	_, exists := v.entries[key]
@@ -124,15 +124,15 @@ func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry
 		}
 		c, err := p.Catalog(s)
 		if err != nil {
-			return nil, state.Invalid
+			return p.noteAt(state.Invalid)
 		}
 		capacity, err := p.bindingCapacity(s, deployment.Needs{Use: secrets.Use{Tenant: material.Spec.Scope.Tenant, Node: material.Spec.Node, NodeKey: material.Spec.NodeKey}})
 		if err != nil || capacity < 1 {
-			return nil, state.Forbidden
+			return p.noteAt(state.Forbidden)
 		}
 		core, err := volumes.New(c, entry.Origin.Session.User, material.Spec.Scope, r.Volume.Owner, min(capacity, 256))
 		if err != nil {
-			return nil, state.Forbidden
+			return p.noteAt(state.Forbidden)
 		}
 		v.entries[key] = registeredVolume{Native: *r.Volume, State: core, CapacityBytes: material.CapacityBytes}
 	}

@@ -5,6 +5,7 @@ package ingress
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"net/http"
 	"net/netip"
@@ -82,60 +83,74 @@ func balanceKey(v string) bool {
 }
 func (p Balance) Validate() error {
 	if p.SlowStartSeconds < 0 || p.SlowStartSeconds > 3600 || p.SlowStartSeconds != 0 && p.SlowStartMS != 0 {
-		return ErrRoute
+		return refuse("balance: slow start %ds / %dms (seconds 0..3600, not both)", p.SlowStartSeconds, p.SlowStartMS)
 	}
-	if p.Method != "" && p.Method != "round-robin" && p.Method != "least-request" && p.Method != "hash" && p.Method != "random" || !balanceKey(p.Key) || p.Method == "hash" && p.Key == "" || p.Locality != "" && p.Locality != "same-node" || p.SlowStartMS < 0 || p.SlowStartMS > 3600000 || p.Retry < 0 || p.Retry > 8 || p.Fallback != "" && p.Fallback != "default" && p.Fallback != "503" || len(p.Groups) > 128 || len(p.Match) > 128 || len(p.Weights) > 1024 {
-		return ErrRoute
+	for _, c := range []struct {
+		bad  bool
+		what string
+	}{
+		{p.Method != "" && p.Method != "round-robin" && p.Method != "least-request" && p.Method != "hash" && p.Method != "random", fmt.Sprintf("method %q is not round-robin, least-request, hash or random", p.Method)},
+		{!balanceKey(p.Key), fmt.Sprintf("key %q is not cookie:NAME or header:NAME", p.Key)},
+		{p.Method == "hash" && p.Key == "", "method hash needs a key"},
+		{p.Locality != "" && p.Locality != "same-node", fmt.Sprintf("locality %q is not same-node", p.Locality)},
+		{p.SlowStartMS < 0 || p.SlowStartMS > 3600000, fmt.Sprintf("slow start %dms is outside 0..3600000", p.SlowStartMS)},
+		{p.Retry < 0 || p.Retry > 8, fmt.Sprintf("retry %d is outside 0..8", p.Retry)},
+		{p.Fallback != "" && p.Fallback != "default" && p.Fallback != "503", fmt.Sprintf("fallback %q is not default or 503", p.Fallback)},
+		{len(p.Groups) > 128 || len(p.Match) > 128 || len(p.Weights) > 1024, fmt.Sprintf("%d groups, %d matches, %d weights exceed 128, 128, 1024", len(p.Groups), len(p.Match), len(p.Weights))},
+	} {
+		if c.bad {
+			return refuse("balance: %s", c.what)
+		}
 	}
 	for k, w := range p.Weights {
 		if k == "" || w < 1 || w > 1024 {
-			return ErrRoute
+			return refuse("balance: weight %d for backend %q is outside 1..1024 or has no backend", w, k)
 		}
 	}
 	for id, g := range p.Groups {
 		if !tokenName(id) || len(g.Labels) > 64 || len(g.Backends) > 128 || len(g.Labels) == 0 && g.Version == "" && len(g.Backends) == 0 {
-			return ErrRoute
+			return refuse("balance: group %q is not a token name, has more than 64 labels or 128 backends, or selects nothing", id)
 		}
 	}
 	ids := map[string]bool{}
 	percent := 0
 	for _, c := range p.Match {
 		if !tokenName(c.ID) || ids[c.ID] || !balanceKey(c.Key) {
-			return ErrRoute
+			return refuse("balance: match %q is not a unique token name or its key %q is not cookie:NAME or header:NAME", c.ID, c.Key)
 		}
 		ids[c.ID] = true
 		if _, ok := p.Groups[c.Group]; !ok {
-			return ErrRoute
+			return refuse("balance: match %q names group %q that is not defined", c.ID, c.Group)
 		}
 		for _, values := range []map[string]ValueMatch{c.Headers, c.Cookies, c.Query} {
 			if len(values) > 32 {
-				return ErrRoute
+				return refuse("balance: match %q has %d value conditions in one kind (limit 32)", c.ID, len(values))
 			}
 			for key, v := range values {
 				if !tokenName(key) || boolInt(v.Equal != nil)+boolInt(v.Prefix != nil)+boolInt(v.Present) != 1 {
-					return ErrRoute
+					return refuse("balance: match %q condition %q is not a token name or does not set exactly one of equal, prefix, present", c.ID, key)
 				}
 			}
 		}
 		for _, method := range c.Methods {
 			if !tokenName(method) || strings.ToUpper(method) != method {
-				return ErrRoute
+				return refuse("balance: match %q method %q is not an upper-case token", c.ID, method)
 			}
 		}
 		for _, prefix := range c.Sources {
 			if !prefix.IsValid() || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
-				return ErrRoute
+				return refuse("balance: match %q source %s is not a masked IPv4 or IPv6 prefix", c.ID, prefix)
 			}
 		}
 		if c.Percent != nil {
 			if *c.Percent < 0 || *c.Percent > 100 {
-				return ErrRoute
+				return refuse("balance: match %q percent %d is outside 0..100", c.ID, *c.Percent)
 			}
 			percent += *c.Percent
 		}
 	}
 	if percent > 100 {
-		return ErrRoute
+		return refuse("balance: match percents add up to %d (limit 100)", percent)
 	}
 	return nil
 }

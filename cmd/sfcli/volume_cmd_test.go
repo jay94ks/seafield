@@ -128,7 +128,7 @@ func TestVolumeCommandLineErrorsBeforeLogin(t *testing.T) {
 		{"volume", "delete", "data"},
 		{"volume", "delete", "shop/data", "--retained", "Bad"},
 		{"volume", "register", "shop/data", "--node", "n", "--storage", "s", "--root-generation", "1", "--path", "/srv/x"},
-		{"volume", "register", "data", "--node", "n", "--storage", "s", "--root-generation", "1", "--path", "relative"},
+		{"volume", "register", "data", "--node", "n", "--storage", "s", "--root-generation", "1", "--path", "../relative"},
 		{"volume", "unregister", "shop/data"},
 		{"volume", "backup", "create", "shop/data"},
 		{"volume", "backup", "create", "shop/data", "--max-size", "1"},

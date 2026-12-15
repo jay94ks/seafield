@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -43,6 +44,9 @@ type Policy struct {
 	grantRead bool
 	// absentRead is grantRead for AppFollowedAbsentV1.
 	absentRead bool
+	// why, when set, receives the check that made appsCheckpoint refuse
+	// (ExplainAppReduce). It never changes a verdict.
+	why *string
 }
 
 // ForReads returns p for permit reads that may use the cluster's feature
@@ -256,6 +260,7 @@ func (p Policy) reduceCatalog(s state.State, command state.Command) (map[string]
 		return nil, state.Invalid
 	}
 	p = current
+	selfPassword := command.Uses(buildinfo.From(buildinfo.AccountSelfPasswordV1))
 	c, err := p.Catalog(s)
 	var change Change
 	if err != nil {
@@ -286,16 +291,16 @@ func (p Policy) reduceCatalog(s state.State, command state.Command) (map[string]
 		if change.Action != "enroll" && !currentUserKey(c, change.Principal, key) {
 			return nil, state.Forbidden
 		}
-		return p.applyChange(s, c, change, key)
+		return p.applyChange(s, c, change, selfPassword, key)
 	}
 	op, err := p.Operation(c, command, false)
 	if err != nil {
 		return nil, state.Forbidden
 	}
-	return p.applyChange(s, c, change, [32]byte{}, &op)
+	return p.applyChange(s, c, change, selfPassword, [32]byte{}, &op)
 }
 
-func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key [32]byte, origin ...*UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) applyChange(s state.State, c access.Catalog, change Change, selfPassword bool, key [32]byte, origin ...*UserOperation) (map[string][]byte, state.Code) {
 	var err error
 	var retirementEvidence map[string][]byte
 	beforeCatalog := c
@@ -391,7 +396,7 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, key 
 			return nil, state.Forbidden
 		}
 		recovery := len(origin) == 1 && origin[0] != nil && access.IsRecoverySession(origin[0].Session)
-		c, err = p.installInitialCredential(s, c, change, recovery)
+		c, err = p.installInitialCredential(s, c, change, recovery, selfPassword)
 	case SetCompatPasswordAction:
 		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
 			return nil, state.Forbidden

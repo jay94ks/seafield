@@ -3,6 +3,7 @@
 package control
 
 import (
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -39,6 +40,18 @@ type AppOperationView struct {
 	// not Applied or whose owner reported a failure (why it is Failed), then
 	// the sent steps without a result. Status text only.
 	Stages []deployment.StageStatus `json:",omitempty"`
+	// StageDetails lists, for a current deploy, every Task and inputs stage's
+	// command and result positions. Bindings lists the app's binding sources
+	// (the Task and inputs positions each binding is held at). Status text
+	// only; they show why a Task is bound where it is.
+	StageDetails []deployment.StageDetail `json:",omitempty"`
+	Bindings     []AppBindingView         `json:",omitempty"`
+}
+
+// AppBindingView is one binding source of the app, for status text only.
+type AppBindingView struct {
+	Task, Inputs deployment.ObjectRef
+	Digest       string
 }
 
 func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRequest) (AppOperationView, error) {
@@ -80,6 +93,12 @@ func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRe
 			out.Unknown = e.UnknownSteps()
 			out.TagMoved = e.TagMoves()
 			out.Stages = e.StageStatuses(32)
+			out.StageDetails = e.StageDetails()
+			for _, source := range a.sources {
+				if b, ok := a.binding(source.Digest); ok && b.Needs().Use.Tenant == tenant && b.Needs().Use.App == q.App {
+					out.Bindings = append(out.Bindings, AppBindingView{Task: source.Task, Inputs: source.Inputs, Digest: hex.EncodeToString(source.Digest[:8])})
+				}
+			}
 		}
 	}
 	return out, nil

@@ -210,7 +210,9 @@ func (r *Runtime) reportHeld(id string, now time.Time) bool {
 func (r *Runtime) holdReport(id string, err error, now time.Time) {
 	var rejected moveReportRejected
 	if err == nil {
-		r.reportHold.Delete(id)
+		if _, held := r.reportHold.LoadAndDelete(id); held {
+			logsub.WaitExit(logsub.Engine, "report "+id, "the report was accepted")
+		}
 		return
 	}
 	if !errors.As(err, &rejected) {
@@ -220,5 +222,6 @@ func (r *Runtime) holdReport(id string, err error, now time.Time) {
 	if v, ok := r.reportHold.Load(id); ok {
 		delay = min(2*v.(moveReportBackoff).delay, moveReportHoldMax)
 	}
+	logsub.WaitEnter(logsub.Engine, "report "+id, "held after the leader rejected it (%s, result %d); it is sent again with growing delays up to %s", rejected.kind, rejected.code, moveReportHoldMax)
 	r.reportHold.Store(id, moveReportBackoff{until: now.Add(delay), delay: delay})
 }

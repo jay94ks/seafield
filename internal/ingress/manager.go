@@ -124,7 +124,7 @@ type Manager struct {
 
 func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error) {
 	if ctx == nil || deps == nil {
-		return nil, ErrRoute
+		return nil, refuse("open ingress manager: context or dependencies missing")
 	}
 	db, err := storage.Open(path)
 	if err != nil {
@@ -139,14 +139,14 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 				break
 			}
 			if r.Schema != 1 || r.Revision == 0 || r.Generation == 0 {
-				err = ErrRoute
+				err = refuse("%s: stored record schema %d revision %d generation %d (schema must be 1, revision and generation set)", key, r.Schema, r.Revision, r.Generation)
 				break
 			}
 			if _, err = decodeFor(strings.TrimPrefix(key, "instance/"), marshal(r.Spec)); err != nil {
 				break
 			}
 			if len(r.Balances) != len(r.Spec.Services) {
-				err = ErrRoute
+				err = refuse("%s: stored record has %d balancer journals for %d services", key, len(r.Balances), len(r.Spec.Services))
 				break
 			}
 			if err = validateRecordFor(strings.TrimPrefix(key, "instance/"), r); err != nil {
@@ -157,7 +157,7 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 			for _, svc := range r.Spec.Services {
 				j, ok := r.Balances[svc.ID]
 				if !ok {
-					err = ErrRoute
+					err = refuse("%s: stored record has no balancer journal for service %s", key, svc.ID)
 					break
 				}
 				var bal *Balancer
@@ -190,7 +190,7 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 			}
 			name := strings.TrimPrefix(key, "instance/")
 			if name == "" {
-				err = ErrRoute
+				err = refuse("stored record key %q has no instance name", key)
 				break
 			}
 			if r.Gone {
@@ -255,7 +255,7 @@ func validateRecordFor(key string, r instanceRecord) error {
 	for _, svc := range r.Spec.Services {
 		j, ok := r.Balances[svc.ID]
 		if !ok || len(j.Backends) != len(svc.Backends) || j.MaxAge != uint64(r.Spec.HealthIntervalMS*3+r.Spec.DialTimeoutMS+r.Spec.ResponseHeaderTimeoutMS) {
-			return ErrRoute
+			return refuse("service %s: balancer journal present=%v holds %d backends (spec lists %d), max age %d (spec derives %d)", svc.ID, ok, len(j.Backends), len(svc.Backends), j.MaxAge, uint64(r.Spec.HealthIntervalMS*3+r.Spec.DialTimeoutMS+r.Spec.ResponseHeaderTimeoutMS))
 		}
 		if _, err := RestoreBalancer(j); err != nil {
 			return err
@@ -263,12 +263,12 @@ func validateRecordFor(key string, r instanceRecord) error {
 		for _, v := range j.Backends {
 			b, ok := backendByID(Spec{Services: []Service{svc}}, v.Spec.ID, v.Spec.Generation)
 			if !ok || v.Spec.Weight != b.Weight || v.Spec.Capacity != b.Capacity || v.Spec.Draining != backendDraining(r, b) || r.Gone && len(v.Pins.Active) != 0 {
-				return ErrRoute
+				return refuse("service %s backend %s generation %d: in spec=%v, journal weight/capacity/draining %d/%d/%v vs spec %d/%d/%v, retired with %d requests pinned", svc.ID, v.Spec.ID, v.Spec.Generation, ok, v.Spec.Weight, v.Spec.Capacity, v.Spec.Draining, b.Weight, b.Capacity, backendDraining(r, b), len(v.Pins.Active))
 			}
 		}
 	}
 	if r.Gone && !r.Spec.Lifecycle.Drain {
-		return ErrRoute
+		return refuse("retired instance whose spec is not draining")
 	}
 	return nil
 }
@@ -352,7 +352,7 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 	defer m.mu.Unlock()
 	defer m.refreshTreeAppsLocked()
 	if m.closed || key == "" || len(key) > 512 || revision == 0 || generation == 0 {
-		return ErrRoute
+		return refuse("reconcile %q: manager closed=%v, key length %d (1..512), revision %d, generation %d (both must be set)", key, m.closed, len(key), revision, generation)
 	}
 	i := m.instances[key]
 	fresh := false
@@ -382,7 +382,7 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 		i.mu.Lock()
 		defer i.mu.Unlock()
 		if !i.record.Gone {
-			return ErrRoute
+			return refuse("%s: forget asked for an instance that is not retired", key)
 		}
 		if m.management != nil {
 			m.management.ForgetMetrics(key)
@@ -535,7 +535,7 @@ func (m *Manager) Observe(key string) (Observation, error) {
 		return Observation{Revision: stub.Revision, Generation: stub.Generation, Draining: true, Gone: true, Listeners: map[string]string{}}, nil
 	}
 	if m.closed || i == nil {
-		return Observation{}, ErrRoute
+		return Observation{}, refuse("observe %q: manager closed=%v, instance kept=%v", key, m.closed, i != nil)
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()

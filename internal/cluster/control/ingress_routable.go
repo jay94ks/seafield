@@ -10,7 +10,9 @@ import (
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
+	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 )
 
 // Routable kinds and X10 (devel/design/ingress-mappable-slots.md, Routable
@@ -186,6 +188,26 @@ func commandFeatures(op UserOperation) (buildinfo.Features, error) {
 		// directory knows the give-up of a learner behind other changes.
 		f, _ := buildinfo.NewFeatures(buildinfo.MemberAbortJoinV1)
 		return f, nil
+	}
+	if op.Change.Action == "register-fixed-volume" {
+		// A path relative to the tenant's directory is new; an absolute one
+		// keeps the old verdict and needs no feature.
+		var q VolumeFixedRegister
+		if canonical(op.Change.Payload, &q) == nil && nodestorage.RelativeRegisterPath(q.Path) {
+			f, _ := buildinfo.NewFeatures(buildinfo.StorageVolumeRegisterPathsV1)
+			return f, nil
+		}
+		return buildinfo.Features{}, nil
+	}
+	if op.Change.Action == "issue-initial-credential" {
+		// A replacing or self password is the new rule; the plain first
+		// credential keeps the old verdict and needs no feature.
+		var fact credentials.InitialFact
+		if canonical(op.Change.Payload, &fact) == nil && fact.Request.NewForm() {
+			f, _ := buildinfo.NewFeatures(buildinfo.AccountSelfPasswordV1)
+			return f, nil
+		}
+		return buildinfo.Features{}, nil
 	}
 	if op.Change.Action == "delete-app" {
 		// Only a cluster whose members all have it takes the action.

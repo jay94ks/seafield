@@ -132,6 +132,10 @@ const (
 	// SetAccountDelete is account delete (delete-user, account ID
 	// tombstones; access.Catalog.DeleteUser).
 	SetAccountDelete uint8 = 6
+	// SetAccountSelfPassword is a password that replaces the account's
+	// enabled one (an administrator's reset) or that the account sets itself
+	// (issue-initial-credential with Replace or Self).
+	SetAccountSelfPassword uint8 = 7
 	// SetImageTrustPrefix is tenant trust path prefixes (PREFIX/**).
 	SetImageTrustPrefix uint8 = 1
 	// SetAppTaskImageDigest is the digest a Task's container was made from
@@ -201,9 +205,21 @@ const (
 	// listener whose followed singleton Task is gone (a whole replacement
 	// stopped it): none, from the first applied entry that carries it.
 	SetAppFollowedAbsent uint8 = 18
+	// SetAppInputsCarry is the in-place update of an inputs stage under a
+	// bound Task: the Task's binding source follows the stage to its newer
+	// revision instead of refusing every report of the stage, and a full
+	// report ledger drops refused receipts.
+	SetAppInputsCarry uint8 = 19
+	// SetAppBindingNeeds is the deploy plan that replaces a Task whose live
+	// binding's needs differ from the needs of the new plan (a trust or
+	// registry-source change), so the running container reads the new ones.
+	SetAppBindingNeeds uint8 = 20
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
+	// SetStorageVolumeRegisterPaths is a register-fixed-volume whose path is
+	// relative to the registering tenant's directory under the storage root.
+	SetStorageVolumeRegisterPaths uint8 = 2
 	// SetDNSRecords is the dns-records book (control/dns-records) and the
 	// domain generation (tree.Point.Since) it binds to.
 	SetDNSRecords uint8 = 1
@@ -274,6 +290,7 @@ var setNames = map[[2]uint8]string{
 	{GroupState, SetStateTombstonePurge}:            "tombstone-purge",
 	{GroupAccount, SetAccountRecoveryCards}:         "recovery-cards",
 	{GroupAccount, SetAccountDelete}:                "delete",
+	{GroupAccount, SetAccountSelfPassword}:          "self-password",
 	{GroupAccount, SetAccountCompatFederation}:      "compat-federation",
 	{GroupImage, SetImageTrustPrefix}:               "trust-prefix",
 	{GroupApp, SetAppTaskImageDigest}:               "task-image-digest",
@@ -289,11 +306,14 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppGatewayConsumer}:               "app-gateway-consumer",
 	{GroupApp, SetAppReplaceAll}:                    "app-replace-all",
 	{GroupApp, SetAppFollowedAbsent}:                "app-followed-absent",
+	{GroupApp, SetAppInputsCarry}:                   "app-inputs-carry",
+	{GroupApp, SetAppBindingNeeds}:                  "app-binding-needs",
 	{GroupApp, SetAppNodeMemoryOverrides}:           "node-memory-overrides",
 	{GroupApp, SetAppCarriedRelease}:                "carried-release",
 	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
 	{GroupApp, SetAppObservationFacts}:              "observation-facts",
 	{GroupStorage, SetStorageBackupStores}:          "backup-stores",
+	{GroupStorage, SetStorageVolumeRegisterPaths}:   "volume-register-paths",
 	{GroupDNS, SetDNSRecords}:                       "records",
 	{GroupMember, SetMemberAbortJoin}:               "abort-join",
 	{GroupMember, SetMemberLiveHolds}:               "live-holds",
@@ -376,6 +396,11 @@ var (
 	AccountRecoveryCardsV1 = Feature{GroupAccount, SetAccountRecoveryCards, 1, ""}
 	// AccountDeleteV1: delete-user and account ID tombstones.
 	AccountDeleteV1 = Feature{GroupAccount, SetAccountDelete, 1, ""}
+	// AccountSelfPasswordV1: an account sets or changes its own password
+	// (proved by a fresh signature of its key, or by its current password),
+	// and an administrator replaces an account's enabled password in one
+	// entry; the old password is turned off. Not baseline.
+	AccountSelfPasswordV1 = Feature{GroupAccount, SetAccountSelfPassword, 1, ""}
 	// AccountCompatFederationV1: compat-federation credentials (an outside
 	// issuer's JWT exchanged for an access JWT) and their key changes.
 	AccountCompatFederationV1 = Feature{GroupAccount, SetAccountCompatFederation, 1, ""}
@@ -434,6 +459,21 @@ var (
 	// are admitted while the Task's address is released. Entries before it keep
 	// the old verdict. Not baseline.
 	AppFollowedAbsentV1 = Feature{GroupApp, SetAppFollowedAbsent, 1, ""}
+	// AppInputsCarryV1: once an applied entry carries it (the state's
+	// features-used record holds it from then on), an inputs stage updated in
+	// place (same generation, a newer revision: a trust or secret change) is
+	// accepted while the Task's binding source still names its older revision,
+	// bind-inputs moves that source to the new inputs revision, and a report
+	// ledger at its limit drops its refused receipts, oldest first, so refused
+	// reports cannot block their actor forever. Entries before it keep the old
+	// verdict. Not baseline.
+	AppInputsCarryV1 = Feature{GroupApp, SetAppInputsCarry, 1, ""}
+	// AppBindingNeedsV1: a begin-app entry that names it plans a Task as
+	// Replace (a new generation) when its live binding's needs differ from the
+	// needs the new plan reserves, although its goal is kept (or only updated
+	// in place). The diff gives the same verdict. Entries before it keep the
+	// old verdict. Not baseline.
+	AppBindingNeedsV1 = Feature{GroupApp, SetAppBindingNeeds, 1, ""}
 	// AppReplaceAllV1: an app plan the user made with the replace-all request
 	// is accepted, and a change whose stop set spans nodes (a refused
 	// ROLLING_DEPENDENCY_CONFLICT) is replaced by stopping the whole closure
@@ -455,6 +495,12 @@ var (
 	// StorageBackupStoresV1: the backup-stores book and begin-volume-backup
 	// with a Store.
 	StorageBackupStoresV1 = Feature{GroupStorage, SetStorageBackupStores, 1, ""}
+	// StorageVolumeRegisterPathsV1: register-fixed-volume takes a path
+	// relative to <storage root>/tenants/<tenant>/, which the node creates
+	// when it is missing. Raft keeps the path as written; an entry without
+	// this feature keeps the absolute-path rule and its refusal texts. Not
+	// baseline.
+	StorageVolumeRegisterPathsV1 = Feature{GroupStorage, SetStorageVolumeRegisterPaths, 1, ""}
 	// DNSRecordsV1: the dns-records book (dns-record-*, dns-slot-*,
 	// dns-records-clear), and a domain-add stamps the domain's generation
 	// (tree.Point.Since).
@@ -535,12 +581,15 @@ var featureTable = []struct {
 	{StateTombstonePurgeV1, "the leader purges the deleted checkpoint parts (tombstones) that control books leave in the state"},
 	{AccountRecoveryCardsV1, "recovery cards: replace lost login methods with a 100-cell card, root-majority reissue"},
 	{ImageTrustPrefixV1, "tenant trust path prefixes: REGISTRY/PREFIX/** trusts every repository under PREFIX"},
+	{AccountSelfPasswordV1, "an account sets or changes its own password, and an administrator can replace a forgotten one"},
 	{AccountDeleteV1, "account delete: a turned-off account is deleted and its ID never reused"},
 	{AccountCompatFederationV1, "external JWT exchange: a CI or IdP token checked against registered keys for an access token"},
 	{AppWorkloadMemoryBudgetV1, "workloads get a soft memory limit and a swap allowance, and a node keeps a system reserve out of what they may reserve"},
 	{AppIngressGatewayGrantV1, "an app node used only as an ingress gateway takes no network step in the plan"},
 	{AppDeleteV1, "delete an app that is down: its record, history and CD policy go, shared resources stay"},
 	{AppReplaceAllV1, "an app deploy asked to replace everything at once stops a change that cannot be rolled node by node as a whole and starts the new generations in depends_on order"},
+	{AppBindingNeedsV1, "a deploy replaces a Task whose live binding's needs differ from the new plan's (a trust or registry-source change), so the container reads the new needs"},
+	{AppInputsCarryV1, "an inputs stage updated in place (a trust or secret change) no longer refuses every report of the stage, and a full report ledger drops its refused receipts"},
 	{AppFollowedAbsentV1, "a whole replacement that stopped a followed singleton Task no longer denies the permits of the listeners and DNS that wait to release its address"},
 	{AppGatewayConsumerV1, "a gateway node's granted backend needs no network consumer slot in the cluster's admission, so the app's permits are no longer denied"},
 	{AppGatewayBackendGrantV1, "an ingress-only gateway node serves its app's backends through the owner's grant instead of a network membership it does not have"},
@@ -552,6 +601,7 @@ var featureTable = []struct {
 	{AppTaskEngineRestartV1, "an app task the engine stopped (engine stop, server reboot) starts again"},
 	{AppIngressDomainPermitV1, "an app ingress on the shared gateway listeners needs the domain permit, not a Deploy grant on the gateway node"},
 	{AppCarriedReleaseV1, "an app whose task was updated in place before it went down can still retire"},
+	{StorageVolumeRegisterPathsV1, "a Volume can be registered with a path relative to the tenant's directory under a storage root; the node creates it"},
 	{StorageBackupStoresV1, "backup stores: named node-path places for Volume backups, chosen per backup, with retention"},
 	{DNSRecordsV1, "domain records: the records a domain should have, each value written or taken from a node's external addresses"},
 	{MemberAbortJoinV1, "a stuck join is given up even after other servers' membership changes"},
@@ -572,7 +622,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -593,7 +643,9 @@ var Own = mustFeatures(
 	AccountCredentialRevisionsV1,
 	AccountDeleteV1,
 	AccountRecoveryCardsV1,
+	AccountSelfPasswordV1,
 	AccountSessionRenewV1,
+	AppBindingNeedsV1,
 	AppCarriedReleaseV1,
 	AppDeleteV1,
 	AppFollowedAbsentV1,
@@ -604,6 +656,7 @@ var Own = mustFeatures(
 	AppIngressDomainPermitV1,
 	AppIngressGatewayGrantV1,
 	AppIngressSharedRuntimeV1,
+	AppInputsCarryV1,
 	AppNetworkRefOwnShareV1,
 	AppNodeMemoryOverridesV1,
 	AppObservationFactsV1,
@@ -633,6 +686,7 @@ var Own = mustFeatures(
 	StateLedgerRotationV1,
 	StateTombstonePurgeV1,
 	StorageBackupStoresV1,
+	StorageVolumeRegisterPathsV1,
 )
 
 func mustFeatures(list ...Feature) Features {

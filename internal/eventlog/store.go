@@ -15,11 +15,13 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/storage"
 )
@@ -46,6 +48,11 @@ type Store struct {
 	m      metadata
 	failed error
 	notify func(Record)
+	// gapRows counts the event-source-gap rows still kept. It is derived at
+	// Open and kept in memory only: every Incomplete has a gap row that
+	// explains it, and the mark is cleared once the last such row has expired
+	// (a gap older than the retention hides nothing the list can still show).
+	gapRows int
 }
 
 // Notify sets f to run after each record this node appends itself (Append,
@@ -107,6 +114,25 @@ func Open(db *storage.DB, cluster [32]byte, node string, self *identity.Identity
 		if n == ^uint64(0) {
 			return nil, ErrInvalid
 		}
+		if e.Record.Event.Kind == "event-source-gap" {
+			s.gapRows++
+		}
+	}
+	if s.m.Incomplete && s.gapRows == 0 {
+		// Every gap row has expired (or the gap was a batch whose records were
+		// already gone, which leaves no row): nothing in the kept history is
+		// marked, so the list no longer is.
+		logsub.Infof(logsub.Diag, "event log: cleared the incomplete mark: no event-source-gap row is kept any more (the gap is older than the %d-day retention)", RetentionMillis/(24*60*60*1000))
+		cleared := own(s.m)
+		cleared.Incomplete = false
+		raw, err := json.Marshal(cleared)
+		if err != nil {
+			return nil, ErrUnavailable
+		}
+		if err = db.Write(map[string][]byte{metaKey: raw}); err != nil {
+			return nil, err
+		}
+		s.m = cleared
 	}
 	return s, nil
 }
@@ -161,6 +187,7 @@ func (s *Store) commit(m metadata, writes map[string][]byte, now uint64) error {
 	if writes == nil {
 		writes = make(map[string][]byte)
 	}
+	trimmedGaps := 0
 	for m.Floor <= m.Next {
 		e, err := s.read(m.Floor, writes)
 		if err != nil {
@@ -168,6 +195,9 @@ func (s *Store) commit(m metadata, writes map[string][]byte, now uint64) error {
 		}
 		if m.Next-m.Floor+1 <= MaxRecords && (e.Record.Event.At > now || now-e.Record.Event.At <= RetentionMillis) {
 			break
+		}
+		if e.Record.Event.Kind == "event-source-gap" {
+			trimmedGaps++
 		}
 		writes[rowKey(m.Floor)] = nil
 		writes[seenKey(e.Record)] = nil
@@ -181,6 +211,10 @@ func (s *Store) commit(m metadata, writes map[string][]byte, now uint64) error {
 			}
 		}
 		m.Floor++
+	}
+	if trimmedGaps > 0 && s.gapRows-trimmedGaps <= 0 && m.Incomplete {
+		m.Incomplete = false
+		logsub.Infof(logsub.Diag, "event log: cleared the incomplete mark: the last event-source-gap row expired")
 	}
 	old := s.m
 	if len(writes) == 0 && m.Schema == old.Schema && m.Cluster == old.Cluster && m.Key == old.Key && m.Node == old.Node && m.Epoch == old.Epoch && m.Next == old.Next && m.Floor == old.Floor && m.Own == old.Own && m.OwnFloor == old.OwnFloor && m.Generation == old.Generation && m.Incomplete == old.Incomplete && maps.Equal(m.Sources, old.Sources) {
@@ -196,6 +230,7 @@ func (s *Store) commit(m metadata, writes map[string][]byte, now uint64) error {
 		return err
 	}
 	s.m = m
+	s.gapRows = max(0, s.gapRows-trimmedGaps)
 	return nil
 }
 func appendEntry(m *metadata, writes map[string][]byte, r Record) error {
@@ -301,6 +336,10 @@ func (s *Store) AppendRelated(tag string, event Event, now uint64, related map[s
 	}
 	if err := s.commit(m, writes, now); err != nil {
 		return Record{}, err
+	}
+	if event.Kind == "event-source-gap" {
+		s.gapRows++
+		logsub.Warnf(logsub.Diag, "event log: events were not collected (%s) on node %s: the list is marked incomplete until this row expires", event.Detail.Code, event.Target.Node)
 	}
 	if s.notify != nil {
 		s.notify(r)
@@ -445,6 +484,7 @@ func (s *Store) Receive(batch Batch, now uint64) error {
 		return nil
 	}
 	gap := batch.Floor > last+1
+	floorGap, floorLast, newGaps := gap, last, 0
 	if gap {
 		last = batch.Floor - 1
 	}
@@ -484,13 +524,48 @@ func (s *Store) Receive(batch Batch, now uint64) error {
 			}
 		}
 		last = r.Sequence
+		if r.Event.Kind == "event-source-gap" && !duplicate {
+			newGaps++
+		}
 		gap = gap || r.Event.Kind == "event-source-gap"
 	}
 	if gap {
 		m.Incomplete = true
 	}
 	m.Sources[origin] = last
-	return s.commit(m, writes, now)
+	if floorGap {
+		// The source dropped records this node never collected: say so in a row
+		// of its own (it expires like any event, and the mark with it).
+		reason := fmt.Sprintf("events of node %s are missing: its oldest kept event is %d and the last one collected here was %d", batch.Node, batch.Floor, floorLast)
+		event := Event{Kind: "event-source-gap", Scope: "node", At: now, Target: Target{Node: batch.Node}, Detail: Detail{Code: "SOURCE_EVENTS_LOST", Reason: reason}}
+		if !event.Valid() {
+			return ErrInvalid
+		}
+		if m.Own == ^uint64(0) {
+			return ErrUnavailable
+		}
+		m.Own++
+		sum := sha256.Sum256([]byte("batch-gap/" + origin + "/" + strconv.FormatUint(batch.Floor, 10)))
+		digest := hex.EncodeToString(sum[:])
+		r := Record{Schema: 1, Cluster: m.Cluster, SourceKey: m.Key, SourceNode: m.Node, Stream: m.Epoch, Sequence: m.Own, Tag: digest, Event: event}
+		r.Signature = ed25519.Sign(s.self.Private, SigningBytes(r))
+		if !r.Valid() {
+			return ErrInvalid
+		}
+		if err := appendEntry(&m, writes, r); err != nil {
+			return err
+		}
+		n, _ := json.Marshal(m.Next)
+		writes[tagKey(digest)] = n
+		m.Incomplete = true
+		newGaps++
+		logsub.Warnf(logsub.Diag, "event log: %s; the list is marked incomplete", reason)
+	}
+	if err := s.commit(m, writes, now); err != nil {
+		return err
+	}
+	s.gapRows += newGaps
+	return nil
 }
 
 type cursor struct {

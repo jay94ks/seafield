@@ -45,7 +45,7 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 | `Items` | 권한·filter를 적용한 수신 저장 순서의 이벤트. 요청 개수·응답 바이트 한도에 따라 일찍 끝날 수 있음 |
 | `Cursor` | 다음 조회의 `Events.After`. 빈 페이지도 반환된 cursor를 보존 |
 | `More` | 현재 저장 범위에 읽을 항목이 더 있음. false는 미래 이벤트·미수신 source의 부재를 뜻하지 않음 |
-| `Incomplete` | 이 observer DB에서 source history 누락이 확인됨. 명시 재조회 후에도 남으며 완전한 이력이라고 주장하지 않음 |
+| `Incomplete` | 이 observer DB에 아직 보존 중인 `event-source-gap` 행이 있음(누락이 확인됨). 마지막 gap 행이 보존 기간(7일)으로 만료되면 해제되고, 재시작 때 gap 행이 하나도 없으면 해제된다. 모든 `Incomplete`에는 그것을 설명하는 `event-source-gap` 행이 있으며, 원본 노드가 이미 지운 기록 때문에 수신 노드가 못 모은 경우도 `SOURCE_EVENTS_LOST` 행(노드·원본 floor·마지막 수집 위치)으로 남는다 |
 | `Gap` | 이 페이지가 지나간 기록 사이에 `event-source-gap`이 있었음(filter로 안 보여도). 앞 cursor와 이 cursor 사이에 빠진 이벤트가 있을 수 있음. cursor는 그대로 유효 |
 | Item `ID` | 중복 알림 방지용 공개 이벤트 신원. 사용자 operation ID와 구분 |
 | Item `Cursor` | 해당 항목까지 읽은 위치 |

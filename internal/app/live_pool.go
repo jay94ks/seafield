@@ -7,14 +7,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -33,12 +37,24 @@ func (r *Runtime) liveBackendsActive() bool {
 func (r *Runtime) receiveBackendReport(s *sfcp.Session, raw []byte) error {
 	peer := s.Peer()
 	var report ingress.BackendReport
-	if !r.liveBackendsActive() || !peer.Member || len(raw) > maxBackendReport || json.Unmarshal(raw, &report) != nil {
+	refuse := func(format string, args ...any) error {
+		logsub.Changed(logsub.Ingress, fmt.Sprintf("live-report-in/%x", peer.Key[:8]), "backend report from %x refused: "+format, append([]any{peer.Key[:4]}, args...)...)
 		return sfcp.ErrAdmission
+	}
+	switch {
+	case !r.liveBackendsActive():
+		return refuse("the cluster has not turned live backends on")
+	case !peer.Member:
+		return refuse("the sender is not a member")
+	case len(raw) > maxBackendReport:
+		return refuse("it is %d bytes, over %d", len(raw), maxBackendReport)
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return refuse("it does not decode: %v", err)
 	}
 	report.Owner = peer.Key
 	if !r.livePool.Accept(report) {
-		return sfcp.ErrAdmission
+		return refuse("the pool did not take %s task %s generation %d (empty field, not newer than the kept report, or the pool is full)", report.Key, report.Task, report.Generation)
 	}
 	return nil
 }
@@ -58,7 +74,11 @@ type liveBackends struct {
 	epoch uint64
 	seq   uint64
 	sent  map[liveSentKey]liveSent
-	rev   map[string]liveRevision
+	// gone are the "gone" reports that did not arrive: sent again with a
+	// backoff until delivered, until the backend is reported again, or until
+	// the gateway is no longer a member.
+	gone map[liveSentKey]liveSent
+	rev  map[string]liveRevision
 }
 
 type liveSentKey struct {
@@ -70,7 +90,17 @@ type liveSentKey struct {
 type liveSent struct {
 	digest [32]byte
 	since  time.Time // the gateway session the report went through
+	// failed is set while the last delivery did not arrive: the report is
+	// sent again once retryAt has passed, whatever the digest says.
+	failed  bool
+	retryAt time.Time
+	backoff time.Duration
 }
+
+const (
+	reportRetryFirst = time.Second
+	reportRetryMax   = 30 * time.Second
+)
 
 type liveRevision struct {
 	services []ingress.Service
@@ -139,9 +169,30 @@ func (r *Runtime) liveSpecAs(key, instance string, p control.ResourceProjection,
 			}
 		}
 		svc.Backends = backends
+		r.noteEmptyService(key, instance, svc.ID, order, len(backends), hasKept)
 	}
 	spec.BindingRevision = r.liveBackends.revision(instance, spec.Services, kept.BindingRevision, kept.Services, hasKept)
 	return spec
+}
+
+// noteEmptyService logs, once per change of reason, why a listener serves a
+// service with no backend: the owners have not reported, or reported only
+// what is gone. A service with backends clears it.
+func (r *Runtime) noteEmptyService(key, instance, service string, order []ingress.Ordered, n int, hasKept bool) {
+	logKey := "live-empty/" + instance + "/" + service
+	if n > 0 || len(order) == 0 {
+		logsub.ClearChanged(logsub.Ingress, logKey)
+		return
+	}
+	var owners []string
+	for _, o := range order {
+		owners = append(owners, fmt.Sprintf("%s generation %d (owner %x)", o.Task, o.Generation, o.Owner[:4]))
+	}
+	if r.livePool.Reported(key, service, order) {
+		logsub.Changed(logsub.Ingress, logKey, "ingress %s service %s serves no backend: the owners' reports (%s) are all down, draining or gone", instance, service, strings.Join(owners, ", "))
+		return
+	}
+	logsub.Changed(logsub.Ingress, logKey, "ingress %s service %s serves no backend: no report yet from the owners of %s (nothing kept: %t)", instance, service, strings.Join(owners, ", "), !hasKept)
 }
 
 // revision gives the binding revision for services: unchanged membership keeps
@@ -265,8 +316,9 @@ func (r *Runtime) reportLiveBackends(p control.ResourceProjection) {
 	}
 	r.liveBackends.mu.Unlock()
 	for _, k := range gone {
-		r.deliverBackend(k, ingress.BackendSpec{}, true)
+		r.sendGone(k, liveSent{})
 	}
+	r.retryGone(seen)
 }
 
 // liveReportBackend is the backend as its owner reports it: the projection's
@@ -295,30 +347,114 @@ func (r *Runtime) sendLiveBackend(k liveSentKey, b ingress.BackendSpec, gone boo
 		r.liveBackends.sent = map[liveSentKey]liveSent{}
 	}
 	old, had := r.liveBackends.sent[k]
-	if had && old.digest == digest && old.since.Equal(since) {
+	if had && old.digest == digest && old.since.Equal(since) && (!old.failed || time.Now().Before(old.retryAt)) {
 		r.liveBackends.mu.Unlock()
 		return
 	}
-	r.liveBackends.sent[k] = liveSent{digest, since}
 	r.liveBackends.mu.Unlock()
-	r.deliverBackend(k, b, gone)
+	err := r.deliverBackend(k, b, gone)
+	entry := liveSent{digest: digest, since: since}
+	r.liveBackends.mu.Lock()
+	if err != nil {
+		entry.failed, entry.backoff = true, reportRetryFirst
+		if had && old.failed && old.digest == digest {
+			entry.backoff = min(old.backoff*2, reportRetryMax)
+		}
+		entry.retryAt = time.Now().Add(entry.backoff)
+		time.AfterFunc(entry.backoff, r.wakeModules)
+		logsub.Changed(logsub.Ingress, liveReportLogKey(k), "backend report of %s task %s generation %d to gateway %x did not arrive (sent again with backoff): %v", k.key, k.task, k.generation, k.gateway[:4], err)
+	} else if had && old.failed {
+		logsub.ClearChanged(logsub.Ingress, liveReportLogKey(k))
+		logsub.Infof(logsub.Ingress, "backend report of %s task %s generation %d to gateway %x arrived after earlier failures", k.key, k.task, k.generation, k.gateway[:4])
+	}
+	r.liveBackends.sent[k] = entry
+	r.liveBackends.mu.Unlock()
 }
 
-func (r *Runtime) deliverBackend(k liveSentKey, b ingress.BackendSpec, gone bool) {
+// sendGone delivers a gone report; a failure is kept to be sent again.
+func (r *Runtime) sendGone(k liveSentKey, old liveSent) {
+	err := r.deliverBackend(k, ingress.BackendSpec{}, true)
+	r.liveBackends.mu.Lock()
+	defer r.liveBackends.mu.Unlock()
+	if err == nil {
+		if _, held := r.liveBackends.gone[k]; held {
+			delete(r.liveBackends.gone, k)
+			logsub.ClearChanged(logsub.Ingress, liveReportLogKey(k))
+		}
+		return
+	}
+	if r.liveBackends.gone == nil {
+		r.liveBackends.gone = map[liveSentKey]liveSent{}
+	}
+	backoff := reportRetryFirst
+	if old.failed {
+		backoff = min(old.backoff*2, reportRetryMax)
+	}
+	r.liveBackends.gone[k] = liveSent{failed: true, backoff: backoff, retryAt: time.Now().Add(backoff)}
+	logsub.Changed(logsub.Ingress, liveReportLogKey(k), "gone report of %s task %s generation %d to gateway %x did not arrive (sent again with backoff): %v", k.key, k.task, k.generation, k.gateway[:4], err)
+	time.AfterFunc(backoff, r.wakeModules)
+}
+
+// retryGone sends the gone reports that failed again once their backoff
+// passed, and forgets those whose backend is reported again (seen) or whose
+// gateway is no longer a member.
+func (r *Runtime) retryGone(seen map[liveSentKey]bool) {
+	now := time.Now()
+	r.liveBackends.mu.Lock()
+	var due []liveSentKey
+	var olds []liveSent
+	for k, e := range r.liveBackends.gone {
+		peer, ok := r.Mesh.Peer(sfcp.Identity(k.gateway))
+		if seen[k] || !ok || !peer.Member {
+			delete(r.liveBackends.gone, k)
+			logsub.ClearChanged(logsub.Ingress, liveReportLogKey(k))
+			continue
+		}
+		if !now.Before(e.retryAt) {
+			due = append(due, k)
+			olds = append(olds, e)
+		}
+	}
+	r.liveBackends.mu.Unlock()
+	for n, k := range due {
+		r.sendGone(k, olds[n])
+	}
+}
+
+func liveReportLogKey(k liveSentKey) string {
+	return fmt.Sprintf("live-report/%x/%s/%s/%s/%d", k.gateway[:8], k.key, k.service, k.task, k.generation)
+}
+
+// deliverBackend sends one report and says why it did not arrive: a report
+// lost without a trace left a gateway with no backends for good.
+func (r *Runtime) deliverBackend(k liveSentKey, b ingress.BackendSpec, gone bool) error {
 	epoch, seq := r.liveBackends.next()
 	report := ingress.BackendReport{Key: k.key, Service: k.service, Task: k.task, Generation: k.generation, Owner: r.commandIdentity().Public, Epoch: epoch, Seq: seq, Backend: b, Gone: gone}
 	if k.gateway == report.Owner {
-		r.livePool.Accept(report)
-		return
+		if !r.livePool.Accept(report) {
+			return errors.New("this node's own pool refused the report")
+		}
+		return nil
 	}
 	raw, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
 	peer, ok := r.Mesh.Peer(sfcp.Identity(k.gateway))
-	if err != nil || !ok || !peer.Member {
-		return
+	if !ok {
+		return errors.New("the gateway is not a known peer")
+	}
+	if !peer.Member {
+		return errors.New("the gateway is not a member")
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, backendReportTimeout)
 	defer cancel()
-	if session, err := r.Mesh.Dial(ctx, peer); err == nil {
-		_ = session.Report(ctx, sfcp.KindBackendReport, raw)
+	session, err := r.Mesh.Dial(ctx, peer)
+	if err != nil {
+		return fmt.Errorf("dial: %w", err)
 	}
+	if err := session.Report(ctx, sfcp.KindBackendReport, raw); err != nil {
+		return fmt.Errorf("the gateway refused or lost the report: %w", err)
+	}
+	return nil
 }

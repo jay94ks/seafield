@@ -3,6 +3,7 @@
 package credentials
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -33,6 +34,17 @@ type InitialRequest struct {
 	// Seconds is a token's login lifetime from At: one hour, one day or
 	// seven days (an invitation link). A password has none.
 	Seconds int64 `json:",omitempty"`
+	// Replace is a password that replaces the enabled one (an
+	// administrator's reset). Self is the account setting its own password:
+	// it proves itself with Key's signature Proof over a fresh Challenge
+	// (an account with no enabled password) or with its current password at
+	// stage. Both need the account-self-password feature; old requests have
+	// neither and serialize as before.
+	Replace   bool   `json:",omitempty"`
+	Self      bool   `json:",omitempty"`
+	Key       string `json:",omitempty"`
+	Challenge []byte `json:",omitempty"`
+	Proof     []byte `json:",omitempty"`
 }
 
 // TokenSeconds are the lifetimes a single-use token may be issued with.
@@ -46,7 +58,34 @@ func (r InitialRequest) ExpiresAt() int64 {
 	return r.At + r.Seconds
 }
 
+// Equal compares two requests field by field.
+func (r InitialRequest) Equal(o InitialRequest) bool {
+	a, _ := json.Marshal(r)
+	b, _ := json.Marshal(o)
+	return bytes.Equal(a, b)
+}
+
+// NewForm reports whether r uses the account-self-password rules.
+func (r InitialRequest) NewForm() bool { return r.Replace || r.Self }
+
+func (r InitialRequest) validNewForm() bool {
+	if !r.NewForm() {
+		return r.Key == "" && r.Challenge == nil && r.Proof == nil
+	}
+	if r.Method != access.Password || r.Replace && r.Self {
+		return false
+	}
+	if r.Key == "" && r.Challenge == nil && r.Proof == nil {
+		return true
+	}
+	return r.Self && identifier(r.Key) && len(r.Challenge) == 32 && len(r.Proof) == ed25519.SignatureSize
+}
+
 func (r InitialRequest) Valid() bool {
+	return r.validNewForm() && r.validBase()
+}
+
+func (r InitialRequest) validBase() bool {
 	return r.Schema == 1 && r.Cluster != ([32]byte{}) && r.Owner != ([32]byte{}) && r.Operation != ([32]byte{}) &&
 		identifier(r.User) && len(r.Username) > 0 && len(r.Username) <= 63 && identifier(r.Credential) && identifier(r.Profile) &&
 		(r.Method == access.Password && r.Seconds == 0 || r.Method == access.Token && slices.Contains(TokenSeconds, r.Seconds)) && r.ExpectedUserRevision > 0 && r.At > 0 && r.At <= 1<<62
@@ -76,22 +115,36 @@ type InitialFact struct {
 	// (recovery-card-new), when Request is its first password. The owner
 	// does not sign it: the FSM checks the sealed record instead.
 	RecoveryCard *access.Credential `json:",omitempty"`
+	// Checked is set by the owner, and signed with the request, when it
+	// verified the account's current password before it wrote the new one
+	// (Self with an enabled password). Only a new-form fact may carry it.
+	Checked bool `json:",omitempty"`
 }
 
-func initialFactBytes(r InitialRequest) []byte {
+func initialFactBytes(r InitialRequest, checked bool) []byte {
 	raw, _ := json.Marshal(r)
-	return append([]byte("sfc-initial-credential-fact-1\x00"), raw...)
+	b := append([]byte("sfc-initial-credential-fact-1\x00"), raw...)
+	if checked {
+		b = append(b, "\x00checked"...)
+	}
+	return b
 }
 
 func (f InitialFact) Verify() bool {
-	return f.Request.Valid() && ed25519.Verify(ed25519.PublicKey(f.Request.Owner[:]), initialFactBytes(f.Request), f.Signature)
+	return f.Request.Valid() && (!f.Checked || f.Request.Self) && ed25519.Verify(ed25519.PublicKey(f.Request.Owner[:]), initialFactBytes(f.Request, f.Checked), f.Signature)
 }
 
 func SignInitialFact(r InitialRequest, private ed25519.PrivateKey) (InitialFact, error) {
-	if !r.Valid() || len(private) != ed25519.PrivateKeySize {
+	return SignInitialFactChecked(r, private, false)
+}
+
+// SignInitialFactChecked signs r, saying whether the owner checked the
+// account's current password.
+func SignInitialFactChecked(r InitialRequest, private ed25519.PrivateKey, checked bool) (InitialFact, error) {
+	if !r.Valid() || len(private) != ed25519.PrivateKeySize || checked && !r.Self {
 		return InitialFact{}, ErrDenied
 	}
-	f := InitialFact{Request: r, Signature: ed25519.Sign(private, initialFactBytes(r))}
+	f := InitialFact{Request: r, Checked: checked, Signature: ed25519.Sign(private, initialFactBytes(r, checked))}
 	if !f.Verify() {
 		return InitialFact{}, ErrDenied
 	}
@@ -128,7 +181,7 @@ func initialTokenScopes() []access.Scope {
 func (b *Backend) PrepareInitial(ctx context.Context, r InitialRequest, password []byte, source string, now time.Time) (InitialIssued, error) {
 	store, ok := b.store(r.Profile)
 	if !ok || !r.Valid() || !access.Recent(r.At, now.Unix(), 300) || source == "" ||
-		r.Method == access.Password && (len(password) == 0 || len(password) > 1024) || r.Method == access.Token && len(password) != 0 {
+		r.Method == access.Password && (len(password) == 0 || len(password) > 1024 || r.NewForm() && !access.ValidSelfPassword(password)) || r.Method == access.Token && len(password) != 0 {
 		return InitialIssued{}, ErrDenied
 	}
 	release, err := b.budget.Begin(ctx, r.Username, source, now)
@@ -198,6 +251,32 @@ func (b *Backend) ObserveInitial(ctx context.Context, r InitialRequest) error {
 	defer m.Destroy()
 	x := m.record
 	if x.Cluster != r.Cluster || x.User != r.User || x.Credential != r.Credential || x.Method != r.Method || x.Reference != r.Reference() || x.OneTime != (r.Method == access.Token) || r.Method == access.Token && x.ExpiresAt != r.ExpiresAt() {
+		return ErrDenied
+	}
+	return nil
+}
+
+// CheckCurrentPassword is the owner's check, before a self password change
+// writes anything, that current opens one of the account's enabled passwords.
+// It spends the same per-account and per-source attempt budget as a login and
+// refuses with the same error whatever failed, so it tells no more than a
+// refused login does.
+func (b *Backend) CheckCurrentPassword(ctx context.Context, cluster [32]byte, account access.User, current []byte, source string, now time.Time) error {
+	if b == nil || source == "" || len(current) == 0 || len(current) > 1024 {
+		return ErrDenied
+	}
+	release, err := b.budget.Begin(ctx, account.Username, source, now)
+	if err != nil {
+		return ErrThrottled
+	}
+	defer release()
+	ok := false
+	for _, c := range account.Credentials {
+		if c.Method == access.Password && c.Enabled && b.matches(ctx, cluster, account.ID, c, current, now) {
+			ok = true
+		}
+	}
+	if !ok || ctx.Err() != nil {
 		return ErrDenied
 	}
 	return nil

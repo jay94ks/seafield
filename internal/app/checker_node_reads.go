@@ -157,10 +157,16 @@ func (r *Runtime) nodeReadCheckerProbePermit(ctx context.Context, method, key st
 			return nil, err
 		}
 		permit, err := r.readPolicy().NativePermit(v.State, caller, request)
+		if err == nil {
+			r.permitDenials.reasonCleared(denial)
+		}
 		if err != nil {
-			// The member only sees "current app read denied": say here, once
-			// per committed state, which stage refused.
-			logsub.Warnf(logsub.Engine, "native permit refused: key=%s gen=%d rev=%d dns=%q error=%v why: %s", request.Source.Key, request.Source.Generation, request.Source.Revision, request.DNS, err, r.readPolicy().ExplainNativePermit(v.State, caller, request))
+			// The member only sees "current app read denied": say here which
+			// stage refused, once per change of the reason for this key (the
+			// explanation re-reads the projection, so it is not run per state).
+			if r.permitDenials.reasonChanged(denial, err.Error()) {
+				logsub.Warnf(logsub.Engine, "native permit refused: key=%s gen=%d rev=%d dns=%q error=%v why: %s", request.Source.Key, request.Source.Generation, request.Source.Revision, request.DNS, err, r.readPolicy().ExplainNativePermit(v.State, caller, request))
+			}
 			r.permitDenials.deny(denial, err, time.Now())
 			return nil, err
 		}

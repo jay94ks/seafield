@@ -46,3 +46,47 @@ func (e Execution) StageStatuses(limit int) []StageStatus {
 	}
 	return out
 }
+
+// StageDetail is one Task or inputs stage's recorded command and result, for
+// status text only (never admission): enough to see which generation and
+// revision a deploy left a Task at.
+type StageDetail struct {
+	Key, Kind string
+	Sent      bool
+	Noop      bool
+	// Renew and Expected are the command's: a new generation, or the object
+	// revision it must find.
+	Renew    bool   `json:",omitempty"`
+	Expected uint64 `json:",omitempty"`
+	// ResultCode, ResultGeneration and ResultRevision are the recorded result.
+	ResultCode       *uint8 `json:",omitempty"`
+	ResultGeneration uint64 `json:",omitempty"`
+	ResultRevision   uint64 `json:",omitempty"`
+	// Previous is the original generation held until the replacement closes.
+	PreviousGeneration uint64 `json:",omitempty"`
+	PreviousRevision   uint64 `json:",omitempty"`
+}
+
+// StageDetails lists every Task and inputs stage of the execution.
+func (e Execution) StageDetails() []StageDetail {
+	var out []StageDetail
+	for i, s := range e.d.Stages {
+		step := e.d.Plan.Steps[i]
+		if step.Kind != "task" && step.Kind != "inputs" {
+			continue
+		}
+		row := StageDetail{Key: s.Key, Kind: step.Kind, Sent: s.Command != nil, Noop: s.Noop}
+		if s.Command != nil {
+			row.Renew, row.Expected = s.Command.Renew, s.Command.Expected
+		}
+		if s.Result != nil {
+			code := uint8(s.Result.Code)
+			row.ResultCode, row.ResultGeneration, row.ResultRevision = &code, s.Result.Generation, s.Result.Revision
+		}
+		if s.Previous != nil {
+			row.PreviousGeneration, row.PreviousRevision = s.Previous.Result.Generation, s.Previous.Result.Revision
+		}
+		out = append(out, row)
+	}
+	return out
+}

@@ -126,3 +126,13 @@ func followedAbsentUsed(s state.State) bool {
 	used, ok := s.FeaturesUsed()
 	return ok && used.Has(buildinfo.AppFollowedAbsentV1)
 }
+
+// inputsCarryUsed reports whether an applied entry of s used
+// buildinfo.AppInputsCarryV1: from then on an inputs stage updated in place
+// is accepted while its Task's binding source still names the older
+// revision, and bind-inputs may move that source. Entries before it keep the
+// old verdict, on every node and on replay.
+func inputsCarryUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppInputsCarryV1)
+}

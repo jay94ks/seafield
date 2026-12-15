@@ -114,7 +114,9 @@ SFCP 연결에서 frame이 거절되면, 거절한 서버의 `sfcp` 경고 줄 �
 
 이미지 빌드가 `queued`에서 멈춰 있으면 `sfcli build show`가 기다리는 이유를 보인다. 할당량, 빌드 슬롯, 같은 캐시 정리, 빌드 서버 시계 같은 것이다.
 
-서버마다 최근 거절 256건을 메모리에만 남긴다(시각, method, 계정, 코드, 이유). `diagnostics.debug`에 `diag`가 있으면 거절마다 debug 줄도 남는다.
+서버마다 최근 거절 256건을 메모리에만 남긴다(시각, method, 계정, 코드, 이유). `diagnostics.debug`에 `diag`가 있으면 거절마다 debug 줄도 남는다. 이유 기록이 없는 거절(예: 사용자 요청의 앞단 검사)도 `refused 메서드: 코드: 어느 검사가 무엇을 기대했고 실제는 무엇인지`로 한 줄 남고, 그 어느 쪽도 아닌 거절은 `answered "코드" without a recorded reason, sent from 함수(파일:줄)`로 보낸 자리를 남긴다. 비밀, 입력값, 오류 글은 넣지 않는다.
+
+sfc-web은 node.yaml이 아니라 환경 변수 `SFC_WEB_LOG=debug`로 켠다. 켜면 거절된 API 요청(상태 400 이상)마다 `api request refused`가 메서드, 경로 패턴(`/api/v1/things/{id}`처럼 쓴 그대로가 아니라 틀), 상태, 클라이언트가 받은 오류 코드와 메시지와 함께 남는다. 요청 본문, 쿼리, 경로 값은 남지 않는다.
 
 ## 메모리 증거(노드 로컬)
 

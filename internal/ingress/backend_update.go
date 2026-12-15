@@ -76,8 +76,17 @@ func validateBackendUpdate(key string, r instanceRecord) error {
 	if u == nil {
 		return nil
 	}
-	if !r.Spec.DynamicBackends || r.Gone || !u.Target.DynamicBackends || !r.Spec.Lifecycle.Drain && u.Target.BindingRevision < r.Spec.BindingRevision || nativeSpec(u.Target) != nativeSpec(r.Spec) {
-		return ErrRoute
+	switch {
+	case !r.Spec.DynamicBackends:
+		return refuse("%s: pending backend update on a kept spec without dynamic backends", key)
+	case r.Gone:
+		return refuse("%s: pending backend update on a retired instance", key)
+	case !u.Target.DynamicBackends:
+		return refuse("%s: pending backend update target is not dynamic", key)
+	case !r.Spec.Lifecycle.Drain && u.Target.BindingRevision < r.Spec.BindingRevision:
+		return refuse("%s: pending backend update binding revision %d is below the kept %d", key, u.Target.BindingRevision, r.Spec.BindingRevision)
+	case nativeSpec(u.Target) != nativeSpec(r.Spec):
+		return refuse("%s: pending backend update changes more than the backends (the source part of the spec differs from the kept one)", key)
 	}
 	if _, err := decodeFor(key, marshal(u.Target)); err != nil {
 		return err
@@ -95,7 +104,7 @@ func validateBackendUpdate(key string, r instanceRecord) error {
 				}
 			}
 			if !found || seen[token] {
-				return ErrRoute
+				return refuse("%s: pending backend update names backend token %s that is %s", key, token, map[bool]string{true: "listed twice", false: "not in the spec it belongs to"}[found])
 			}
 			seen[token] = true
 		}
@@ -191,6 +200,9 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 			v := record.Spec
 			v.Draining = backendDraining(r, b)
 			if wanted, exists := backendByID(r.Update.Target, b.ID, b.Generation); exists && wanted.Suspended {
+				if v.Healthy {
+					logsub.Infof(logsub.Ingress, "ingress: %s/%s backend %s %s:%d held down: its owner is lost (suspended)", r.Update.Target.Tenant, r.Update.Target.App, b.ID, b.where(), b.Port)
+				}
 				v.Healthy = false
 			}
 			if err := balancer.Update(v); err != nil {

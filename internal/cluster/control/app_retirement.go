@@ -225,10 +225,10 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	if r.Action == "retire-send" && p.authorizeAppRemoval(s, entry) != nil {
-		return nil, state.Forbidden
+		return p.noteAt(state.Forbidden)
 	}
 	i := entry.Inventory
 	var extra map[string][]byte
@@ -293,7 +293,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 		// the owner can no longer sign. Live bindings still hold it open.
 		members, membersErr := p.Members(s)
 		if membersErr != nil || !members.WorkKey(r.Reporter) {
-			return nil, state.Forbidden
+			return p.noteAt(state.Forbidden)
 		}
 		target, ok := retirementTarget(i, r.Key)
 		if !ok {
@@ -328,7 +328,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 			// the lease the task held was returned above, so none may remain.
 			v, e := p.Volumes(s)
 			if e != nil {
-				return nil, state.Invalid
+				return p.noteAt(state.Invalid)
 			}
 			id := r.Key[strings.LastIndex(r.Key, "/")+1:]
 			row, exists := v.entries[r.Tenant+"/"+r.App+"/"+id]
@@ -346,7 +346,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 			if target.Original.Step.Key == r.Key && target.Original.Step.Kind == "volume" {
 				v, e := p.Volumes(s)
 				if e != nil {
-					return nil, state.Invalid
+					return p.noteAt(state.Invalid)
 				}
 				id := r.Key[strings.LastIndex(r.Key, "/")+1:]
 				row, exists := v.entries[r.Tenant+"/"+r.App+"/"+id]
@@ -381,7 +381,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 			i, err = i.FinishRetirement(i.Revision())
 		}
 	default:
-		return nil, state.Forbidden
+		return p.noteAt(state.Forbidden)
 	}
 	if err != nil {
 		return appRefusal("the retirement refused the report", err)
@@ -394,7 +394,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 	}
 	for k, v := range extra {
 		if _, exists := writes[k]; exists {
-			return nil, state.Invalid
+			return p.noteAt(state.Invalid)
 		}
 		writes[k] = v
 	}
@@ -407,15 +407,15 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 func (p Policy) releaseBindingAbandoned(s state.State, a *Apps, b deployment.Binding) (map[string][]byte, state.Code) {
 	vault, err := p.Vault(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	registry, err := p.Volumes(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	checkers, err := p.Lifecycles(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	released, err := a.bindings.ReleaseAbandoned(a.bindings.Revision(), b, vault.Approvals, volumeStates(registry))
 	if err != nil {
@@ -437,13 +437,13 @@ func (p Policy) releaseBindingAbandoned(s state.State, a *Apps, b deployment.Bin
 			return appRefusal("the checker binding cannot be released", err)
 		}
 		if checkers.Revision() != before && !merge(p.lifecycleCheckpoint(s, checkers)) {
-			return nil, state.Invalid
+			return p.noteAt(state.Invalid)
 		}
 	}
 	if released.Approvals.Revision() != vault.Approvals.Revision() {
 		vault.Approvals = released.Approvals
 		if !merge(p.vaultCheckpoint(s, vault)) {
-			return nil, state.Invalid
+			return p.noteAt(state.Invalid)
 		}
 	}
 	changed := false
@@ -459,14 +459,14 @@ func (p Policy) releaseBindingAbandoned(s state.State, a *Apps, b deployment.Bin
 			if i := slices.IndexFunc(row.Grants, func(g volumeGrant) bool { return g.Consumer == consumer }); i >= 0 {
 				grants = append(grants, row.Grants[i])
 			} else {
-				return nil, state.Invalid
+				return p.noteAt(state.Invalid)
 			}
 		}
 		row.Grants = grants
 		registry.entries[key] = row
 	}
 	if changed && !merge(p.volumeCheckpoint(s, registry)) {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	a.bindings = released.Inventory
 	a.sources = slices.DeleteFunc(slices.Clone(a.sources), func(row AppBindingSource) bool { return row.Digest == b.Digest() })

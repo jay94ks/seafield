@@ -128,7 +128,10 @@ func ingressAppliedReport(c Command) bool {
 }
 
 func applyModule(before, candidate State, index uint64, c Command, validate Validator, reduce Reducer, admitPatch ModulePatchAuthorizer) (State, Result) {
-	n, r, _ := applyModuleStage(before, candidate, index, c, validate, reduce, admitPatch)
+	n, r, stage := applyModuleStage(before, candidate, index, c, validate, reduce, admitPatch)
+	if stage != "" {
+		noteModuleRefusal(index, c, r, stage)
+	}
 	return n, r
 }
 

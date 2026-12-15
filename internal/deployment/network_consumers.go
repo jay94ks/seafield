@@ -99,7 +99,8 @@ func NetworkConsumersWith(scope AppScope, steps []Step, grant, absent bool) ([]N
 				found := false
 				for _, taskKey := range s.Identity {
 					if _, present := byKey[taskKey]; absent && !present {
-						if _, replica := ReplicaInstanceForKey(scope.Tenant, scope.App, taskKey); replica != nil {
+						if _, keyErr := ReplicaInstanceForKey(scope.Tenant, scope.App, taskKey); keyErr != nil {
+							// Not a replica key: a singleton, known only by its step.
 							// A stopped singleton: no edge, and not a reason to
 							// refuse what is left.
 							matched[taskKey] = true

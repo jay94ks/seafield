@@ -34,7 +34,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "provider-log" {
 		os.Exit(providerLogTool(os.Args[2:], os.Stdout, os.Stderr, os.Getenv))
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	// SFC_WEB_LOG=debug adds the reason of every refused API request
+	// (internal/web/server/refusal_log.go); the default is info.
+	level := slog.LevelInfo
+	if os.Getenv("SFC_WEB_LOG") == "debug" {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	if err := run(log); err != nil {
 		log.Error("sfc-web", "err", err)
 		os.Exit(1)

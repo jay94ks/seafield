@@ -331,8 +331,8 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 			return a, err
 		}
 	}
-	if p.validateAppBindingSources(a) != nil {
-		return a, invariantFailure("binding-sources")
+	if err := p.validateAppBindingSources(a, inputsCarryUsed(s)); err != nil {
+		return a, invariantFailure("binding-sources: " + err.Error())
 	}
 	if p.validateMoveAppOrigins(s, a) != nil {
 		return a, invariantFailure("move-origins")
@@ -342,6 +342,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 
 func (p Policy) appsCheckpoint(s state.State, a Apps, signedAt ...uint64) (map[string][]byte, state.Code) {
 	if len(signedAt) > 1 {
+		p.note("appsCheckpoint was given more than one signing time")
 		return nil, state.Invalid
 	}
 	at := uint64(0)
@@ -350,6 +351,7 @@ func (p Policy) appsCheckpoint(s state.State, a Apps, signedAt ...uint64) (map[s
 	}
 	disk, raw, why := p.appsCheckpointBody(s, a, at)
 	if why != "" {
+		p.note("the app book refuses its checkpoint: " + why)
 		return nil, state.Invalid
 	}
 	return writeCheckpoint(s, AppsKey, p.Cluster, p.TrustRoot, disk.Revision, raw)
@@ -1000,6 +1002,9 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			entry.Delivery, entry.CDDecision = nil, nil
 		}
 		entry.Inventory = entry.Inventory.WithIngressSharedRuntime(sharedIngress)
+		if cmd.Uses(buildinfo.From(buildinfo.AppBindingNeedsV1)) {
+			entry.Inventory = entry.Inventory.WithBoundNeeds(a.BoundNeeds(v.Tenant, v.App))
+		}
 		begin := entry.Inventory.Begin
 		if change.Action == "begin-app" {
 			begin = entry.Inventory.BeginDeploy

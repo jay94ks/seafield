@@ -30,7 +30,7 @@ func TestSameGenerationTaskUpdateCarriesItsBinding(t *testing.T) {
 	original, _ := a.BindingSource(b.Digest())
 	next := original
 	next.Task.Revision++
-	if at := carriedBinding(a, next, b.Needs()); at < 0 || a.sources[at].Digest != b.Digest() {
+	if at := carriedBinding(a, next, b.Needs(), false); at < 0 || a.sources[at].Digest != b.Digest() {
 		t.Fatal("same-generation update lost its binding")
 	}
 	for label, change := range map[string]func(*AppBindingSource, *deployment.Needs){
@@ -41,9 +41,26 @@ func TestSameGenerationTaskUpdateCarriesItsBinding(t *testing.T) {
 	} {
 		source, needs := next, b.Needs()
 		change(&source, &needs)
-		if carriedBinding(a, source, needs) >= 0 {
+		if carriedBinding(a, source, needs, false) >= 0 {
 			t.Fatal("binding carried across a real change:", label)
 		}
+	}
+	// With buildinfo.AppInputsCarryV1 the inputs stage may have moved in
+	// place to a newer revision; an older one, another stage or other needs
+	// still never carry.
+	moved := next
+	moved.Inputs.Revision++
+	if at := carriedBinding(a, moved, b.Needs(), true); at < 0 || a.sources[at].Digest != b.Digest() {
+		t.Fatal("inputs updated in place lost the binding under the feature")
+	}
+	older, other := next, next
+	older.Inputs.Revision = original.Inputs.Revision - 1
+	other.Inputs.Key += "-other"
+	other.Inputs.Revision = original.Inputs.Revision + 1
+	needs := b.Needs()
+	needs.Consumer += "-other"
+	if carriedBinding(a, older, b.Needs(), true) >= 0 && original.Inputs.Revision > 0 || carriedBinding(a, other, b.Needs(), true) >= 0 || carriedBinding(a, moved, needs, true) >= 0 {
+		t.Fatal("binding carried across an older or other inputs, or other needs")
 	}
 }
 

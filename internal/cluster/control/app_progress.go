@@ -110,12 +110,18 @@ type AppProgress struct {
 	// buildinfo.AppIngressSharedRuntimeV1: the re-plan of a held deploy
 	// gives the verdict the begin-app entry gave.
 	IngressShared bool `json:",omitempty"`
+	// BindingNeeds is set by a resolve-images report of a cluster with
+	// buildinfo.AppBindingNeedsV1, like IngressShared.
+	BindingNeeds bool `json:",omitempty"`
 	// GatewayConsumers is set by every report of a cluster with
 	// buildinfo.AppGatewayConsumerV1; the entry then carries the feature.
 	GatewayConsumers bool `json:",omitempty"`
 	// FollowedAbsent is set by every report of a cluster with
 	// buildinfo.AppFollowedAbsentV1; the entry then carries the feature.
 	FollowedAbsent bool `json:",omitempty"`
+	// InputsCarry is set by every report of a cluster with
+	// buildinfo.AppInputsCarryV1; the entry then carries the feature.
+	InputsCarry bool `json:",omitempty"`
 }
 
 func (AppProgress) reportType() string { return "app-progress" }
@@ -183,6 +189,14 @@ func (r AppProgress) Command() (state.Command, error) {
 		list := append(cmd.Features.List(), buildinfo.AppFollowedAbsentV1)
 		cmd.Features, _ = buildinfo.NewFeatures(list...)
 	}
+	if r.BindingNeeds {
+		list := append(cmd.Features.List(), buildinfo.AppBindingNeedsV1)
+		cmd.Features, _ = buildinfo.NewFeatures(list...)
+	}
+	if r.InputsCarry {
+		list := append(cmd.Features.List(), buildinfo.AppInputsCarryV1)
+		cmd.Features, _ = buildinfo.NewFeatures(list...)
+	}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
@@ -213,7 +227,7 @@ func (p Policy) appProgress(s state.State, cmd state.Command) (AppProgress, erro
 			return r, ErrCatalog
 		}
 	}
-	if r.Retire != nil || r.ExpireSequence != 0 && r.Action != "expire-observation" || r.Images != nil && r.Action != "resolve-images" || r.IngressShared && r.Action != "resolve-images" {
+	if r.Retire != nil || r.ExpireSequence != 0 && r.Action != "expire-observation" || r.Images != nil && r.Action != "resolve-images" || r.IngressShared && r.Action != "resolve-images" || r.BindingNeeds && r.Action != "resolve-images" {
 		return r, ErrCatalog
 	}
 	if StageReport(r.Action) != (len(r.Stage) == 64) || r.Stage != strings.ToLower(r.Stage) {
@@ -338,13 +352,27 @@ func (p Policy) CheckAcceptedAppStep(s state.State, a Apps, c access.Catalog, te
 }
 
 func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
+	if p.why != nil {
+		return p.reduceAppProgressStep(s, cmd)
+	}
+	var why string
+	q := p
+	q.why = &why
+	writes, code := q.reduceAppProgressStep(s, cmd)
+	noteAppProgressRefusal(s.Index(), cmd, code, why, writes)
+	return writes, code
+}
+
+func (p Policy) reduceAppProgressStep(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	r, err := p.appProgress(s, cmd)
 	if err != nil {
-		return nil, state.Forbidden
+		p.note("the report is not a valid app progress report: " + err.Error())
+		return p.noteAt(state.Forbidden)
 	}
 	a, err := p.Apps(s)
 	if err != nil {
-		return nil, state.Invalid
+		p.note("the app book cannot be read: " + err.Error())
+		return p.noteAt(state.Invalid)
 	}
 	entry, ok := a.entries[appKey(r.Tenant, r.App)]
 	if !ok || r.Expected > entry.Inventory.Revision() {
@@ -373,7 +401,8 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 	}
 	if r.Action == "bind-inputs" || r.Action == "release-inputs" || r.Action == "settle-socket" {
 		if r.Release != nil && r.Release.Carried && (r.Action != "release-inputs" || !cmd.Uses(buildinfo.From(buildinfo.AppCarriedReleaseV1))) {
-			return nil, state.Invalid
+			p.note("a carried release needs the app-carried-release feature on a release-inputs report")
+			return p.noteAt(state.Invalid)
 		}
 		return p.reduceAppBinding(s, r, a, entry, e)
 	}
@@ -385,12 +414,13 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
-		return nil, state.Invalid
+		p.note("the control catalog cannot be read: " + err.Error())
+		return p.noteAt(state.Invalid)
 	}
 	if r.Action == "advance-wave" {
 		for _, step := range e.Steps() {
 			if p.authorizeAppStep(s, c, entry, e, step.Key) != nil {
-				return nil, state.Forbidden
+				return p.noteAt(state.Forbidden)
 			}
 		}
 		updated, err := entry.Inventory.AdvanceReplacement(entry.Inventory.Revision(), c, r.At)
@@ -403,10 +433,10 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 	}
 	if r.Action == "prepare" || r.Action == "send" {
 		if _, retiring := entry.Inventory.Retirement(); retiring && !(r.Action == "prepare" && e.ReplacementAllows(r.Key)) {
-			return nil, state.Forbidden
+			return p.noteAt(state.Forbidden)
 		}
 		if p.authorizeAppStep(s, c, entry, e, r.Key) != nil {
-			return nil, state.Forbidden
+			return p.noteAt(state.Forbidden)
 		}
 	}
 	switch r.Action {
@@ -427,6 +457,9 @@ func (p Policy) reduceAppProgress(s state.State, cmd state.Command) (map[string]
 		scope := e.Scope()
 		carryDomainPermit(&ctx, entry)
 		ctx.Project, ctx.Deployment, ctx.DefaultNode = scope.App, scope.Deployment, e.Blueprint().CDDefaultNode()
+		if cmd.Uses(buildinfo.From(buildinfo.AppBindingNeedsV1)) {
+			entry.Inventory = entry.Inventory.WithBoundNeeds(a.BoundNeeds(r.Tenant, r.App))
+		}
 		replanned, next, replanErr := entry.Inventory.ResolveDeployImages(c, ctx, r.Images)
 		if replanErr != nil {
 			return appRefusal("the images cannot be resolved", replanErr)

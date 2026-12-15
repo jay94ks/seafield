@@ -56,7 +56,7 @@ func TestInitialIntentPersistsDispatchBeforeEffectAndNeverContainsPrivateMateria
 		t.Fatal("second dispatch authorized")
 	}
 	loaded, err := LoadInitialIntent(home, c, session, "issue-first")
-	if err != nil || !loaded.Dispatched || loaded.Request != r || loaded.Fact != nil {
+	if err != nil || !loaded.Dispatched || !loaded.Request.Equal(r) || loaded.Fact != nil {
 		t.Fatal("unknown outcome reset", err)
 	}
 	fact, err := credentials.SignInitialFact(r, issuer.Private)

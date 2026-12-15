@@ -151,7 +151,7 @@ func (o *DNSOwner) holdClock() Clock {
 
 func OpenDNSOwner(path string, options DNSOwnerOptions) (*DNSOwner, error) {
 	if len(options.Key) != ed25519.PrivateKeySize || options.Network == nil || options.Current == nil || options.Permit == nil || options.MaxConnections < 1 || options.MaxConnections > 4096 || options.IdleTimeout < time.Second || options.IdleTimeout > time.Minute {
-		return nil, ErrLease
+		return nil, fmt.Errorf("open DNS owner: key length %d, network/current/permit set=%v/%v/%v, max connections %d (1..4096), idle timeout %s (1s..1m): %w", len(options.Key), options.Network != nil, options.Current != nil, options.Permit != nil, options.MaxConnections, options.IdleTimeout, ErrLease)
 	}
 	boot, err := dnsNativeBoot()
 	if err != nil {
@@ -195,7 +195,7 @@ func OpenDNSOwner(path string, options DNSOwnerOptions) (*DNSOwner, error) {
 		} else if o.settings, err = DecodeSettings(disk.Settings); err == nil {
 			o.dns, err = DecodeDNSManager(disk.DNS)
 			if err == nil && (o.settings.cluster != options.Cluster || o.settings.owner != owner || o.settings.boot != disk.Boot || o.settings.maxUsers != options.MaxQueries || o.settings.maxSlots != options.MaxViews || o.dns.cluster != options.Cluster || o.dns.owner != owner || o.dns.maxQueries != options.MaxQueries || o.dns.maxViews != options.MaxViews || !slices.Equal(disk.Roots, options.Roots)) {
-				err = ErrLease
+				err = fmt.Errorf("DNS owner journal options differ from the running ones (journal vs now: max queries %d/%d, max views %d/%d, settings users %d slots %d, roots %q/%q, cluster match %v, owner match %v, boot match %v); these options are recorded in the journal and must not change: %w", o.dns.maxQueries, options.MaxQueries, o.dns.maxViews, options.MaxViews, o.settings.maxUsers, o.settings.maxSlots, disk.Roots, options.Roots, o.dns.cluster == options.Cluster, o.dns.owner == owner, o.settings.boot == disk.Boot, ErrLease)
 			}
 			for _, b := range disk.Bridges {
 				g, ok := o.settings.groups[b.Group]
@@ -203,11 +203,11 @@ func OpenDNSOwner(path string, options DNSOwnerOptions) (*DNSOwner, error) {
 					b.Boot = disk.Boot // original schema1 receipt, before rebinding
 				}
 				if !ok || !validDNSBridgeReceipt(b, g) {
-					err = ErrLease
+					err = fmt.Errorf("DNS owner journal: bridge receipt for group %v is invalid (group known=%v): %w", b.Group, ok, ErrLease)
 					break
 				}
 				if _, duplicate := o.bridges[b.Group]; duplicate {
-					err = ErrLease
+					err = fmt.Errorf("DNS owner journal: bridge receipt for group %v is listed twice: %w", b.Group, ErrLease)
 					break
 				}
 				o.bridges[b.Group] = b

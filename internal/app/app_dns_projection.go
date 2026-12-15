@@ -47,7 +47,7 @@ func (r *Runtime) sendNetworkDNSProgress(ctx context.Context, report control.Net
 		// cannot cause native dispatch or a second consumer allocation here.
 		return nil
 	default:
-		return fmt.Errorf("network DNS progress rejected: %v", reply.Committed)
+		return fmt.Errorf("network DNS progress rejected: %s", committedText(reply.Committed))
 	}
 }
 

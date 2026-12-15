@@ -213,6 +213,7 @@ type Runtime struct {
 	sharedHome             *remote.Home
 	sharedServer           *volumeshare.Server
 	remoteJournal          *storage.DB
+	appRefused             sync.Map // report stream -> appRefusedReport (applications.go)
 	reportHold             sync.Map // report stream -> moveReportBackoff after a rejection
 	// ownerWaits: collect reports held after a rejection, and managed TUN
 	// sources that only wait for an unreachable peer, in the current

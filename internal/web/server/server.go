@@ -179,7 +179,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.mux.ServeHTTP(w, r)
+	s.logRefusals(w, r, s.mux)
 }
 
 func setSecurityHeaders(w http.ResponseWriter) {

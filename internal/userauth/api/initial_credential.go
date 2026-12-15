@@ -11,9 +11,14 @@ import (
 type InitialCredentialQuery struct {
 	Request credentials.InitialRequest
 	Secret  []byte `json:",omitempty"`
+	// Current is the account's current password, for a Self request whose
+	// account has one. The owner checks it and never stores or logs it.
+	Current []byte `json:",omitempty"`
 }
 
-func (q InitialCredentialQuery) Valid() bool { return q.Request.Valid() && len(q.Secret) <= 1024 }
+func (q InitialCredentialQuery) Valid() bool {
+	return q.Request.Valid() && len(q.Secret) <= 1024 && len(q.Current) <= 1024 && (len(q.Current) == 0 || q.Request.Self)
+}
 
 // InitialCredentialObserveQuery asks the owner what became of an earlier
 // stage. It has no secret.

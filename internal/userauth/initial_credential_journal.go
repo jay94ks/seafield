@@ -31,7 +31,7 @@ func initialIntentName(id string) string { return "initial-" + operationName(id)
 
 func readInitialIntent(root *os.Root, c Client, session access.Session, id string) (InitialIntent, error) {
 	var r InitialIntent
-	if id == "" || readPrivate(root, initialIntentName(id), &r) != nil || r.Schema != 1 || r.ID != id || r.Profile != c.JournalProfile() || r.User != session.User || !r.Request.Valid() || r.Request.Cluster != c.Cluster || r.Fact != nil && (!r.Dispatched || !r.Fact.Verify() || r.Fact.Request != r.Request || !sameCard(r.Fact.RecoveryCard, r.RecoveryCard)) {
+	if id == "" || readPrivate(root, initialIntentName(id), &r) != nil || r.Schema != 1 || r.ID != id || r.Profile != c.JournalProfile() || r.User != session.User || !r.Request.Valid() || r.Request.Cluster != c.Cluster || r.Fact != nil && (!r.Dispatched || !r.Fact.Verify() || !r.Fact.Request.Equal(r.Request) || !sameCard(r.Fact.RecoveryCard, r.RecoveryCard)) {
 		return InitialIntent{}, ErrPrivateState
 	}
 	return r, nil
@@ -68,7 +68,7 @@ func StageInitialIntent(home string, c Client, session access.Session, id string
 	defer unlock()
 	if _, err = r.Lstat(initialIntentName(id)); err == nil {
 		existing, err := readInitialIntent(r, c, session, id)
-		if err != nil || existing.Request != request {
+		if err != nil || !existing.Request.Equal(request) {
 			return InitialIntent{}, ErrPrivateState
 		}
 		return existing, nil
@@ -131,7 +131,7 @@ func sameCard(a, b *access.Credential) bool {
 
 func RecordInitialFact(home string, c Client, session access.Session, id string, fact credentials.InitialFact) error {
 	return updateInitialIntent(home, c, session, id, func(r *InitialIntent) error {
-		if !r.Dispatched || !fact.Verify() || fact.Request != r.Request {
+		if !r.Dispatched || !fact.Verify() || !fact.Request.Equal(r.Request) {
 			return ErrPrivateState
 		}
 		fact.RecoveryCard = r.RecoveryCard

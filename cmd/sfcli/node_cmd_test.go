@@ -197,6 +197,13 @@ func TestNodeAndClusterCommandsAgainstManagedCluster(t *testing.T) {
 		}
 	}
 
+	// The default list is the newest events; --oldest starts from the oldest.
+	newest, _ := sfcli(0, "events", "--all", "--limit", "1", "-o", "json")
+	first, _ := sfcli(0, "events", "--all", "--oldest", "--limit", "1", "-o", "json")
+	if !strings.Contains(newest, `"Items"`) || !strings.Contains(first, `"Items"`) {
+		t.Fatal("events --limit", newest, first)
+	}
+
 	// The op list has every change sent from this computer.
 	out, _ = sfcli(0, "op", "list")
 	for _, want := range []string{"node cordon node-a", "node add node-b", "node storage add node-a data"} {

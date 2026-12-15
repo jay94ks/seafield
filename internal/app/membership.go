@@ -58,7 +58,7 @@ func (r *Runtime) memberReport(ctx context.Context, view cluster.View, report co
 			return err
 		}
 		if reply.Committed == nil {
-			return fmt.Errorf("member report rejected: %v", reply.Committed)
+			return fmt.Errorf("member report rejected: %s", committedText(reply.Committed))
 		}
 		return memberReportResult(reply.Committed.Result)
 	}

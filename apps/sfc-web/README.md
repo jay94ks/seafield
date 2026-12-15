@@ -30,6 +30,7 @@ Seafield Cluster 웹 관리 UI를 서빙하고 화면 API(`/api/v1`)를 제공�
 | `-static-dir` | `SFC_WEB_STATIC_DIR` | 없음 | 내장 UI 대신 디스크에서 서빙(개발용) |
 | `-trusted-proxies` | `SFC_WEB_TRUSTED_PROXIES` | 없음 | 이 컨테이너로 넘겨 주는 ingress의 IP·CIDR(쉼표로, sfc-system의 노드 TUN host 주소). 쿠키 Secure는 요청마다 정한다: 직접 받은 TLS이거나, 이 주소에서 온 연결이 `X-Forwarded-Proto: https`를 보낼 때 붙인다. 다른 연결의 그 헤더는 쓰지 않는다. 값이 없으면 보이지 않는 HTTPS 앞단이 있다고 보고 붙이되, loopback에서 직접 온 평문 연결(개발 실행)에서만 뺀다 |
 | `-op-retention` | `SFC_WEB_OP_RETENTION` | `720h` | 확정된 작업 기록 보존 기간 |
+| (환경 변수만) | `SFC_WEB_LOG` | (없음) | `debug`면 거절된 API 요청(메서드, 경로 패턴, 상태, 응답의 코드와 메시지)을 debug로 기록한다. 비밀과 요청 입력은 기록하지 않는다 |
 | (환경 변수만) | `SFC_WEB_SEAL_KEY` | 없음 | 봉인 파일 키. 32바이트의 hex(64자) 또는 base64. 읽은 뒤 프로세스 환경에서 지운다. 명령줄 인자로는 받지 않는다 |
 | `-seal-key-file` | `SFC_WEB_SEAL_KEY_FILE` | 없음 | 봉인 키를 담은 파일(Docker secret `/run/secrets/...`). `SFC_WEB_SEAL_KEY`와 함께 쓰지 않는다 |
 | `-seal-key-next-file` | `SFC_WEB_SEAL_KEY_NEXT`, `SFC_WEB_SEAL_KEY_NEXT_FILE` | 없음 | 새 봉인 키. 시작할 때 모든 봉인 파일을 새 키로 다시 봉인한다. 끝나면 새 키를 `SFC_WEB_SEAL_KEY`로 옮긴다 |

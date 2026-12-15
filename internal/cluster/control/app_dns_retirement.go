@@ -37,11 +37,11 @@ func (p Policy) retireAppDNS(s state.State, r AppProgress, a Apps, entry appEntr
 	}
 	projection, err := p.ProjectResources(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	catalog, err := p.Catalog(s)
 	if err != nil {
-		return nil, state.Invalid
+		return p.noteAt(state.Invalid)
 	}
 	n := *a.network
 	n.Groups = slices.Clone(n.Groups)
@@ -64,7 +64,7 @@ func (p Policy) retireAppDNS(s state.State, r AppProgress, a Apps, entry appEntr
 			row.Config.Serial = group.Serial
 			ref, known := n.Authority.ReferenceConsumer(row.Reference)
 			if !known {
-				return nil, state.Invalid
+				return p.noteAt(state.Invalid)
 			}
 			n.Authority, _, err = n.Authority.GrantDNSInstance(catalog, projection.Resources.Networks, entry.Origin.Session.User, ref.Generation, row.Config)
 			if err != nil {

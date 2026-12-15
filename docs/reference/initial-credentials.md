@@ -59,6 +59,7 @@ OneTime=true token은 검증이 통과한 뒤 같은 provider에서 한 번만 �
 | ExpectedUserRevision | 대상 계정의 현재 revision, 양수 |
 | At | 원 발급 요청 시각, Unix seconds |
 | Seconds | token의 로그인 유효 기간(3600·86400·604800). password는 0(생략) |
+| Replace, Self, Key, Challenge, Proof | 생략하면 위의 옛 형식이다(직렬화에도 나타나지 않아 receipt와 서명 바이트가 그대로다). `Replace`는 관리자가 계정의 활성 비밀번호를 한 entry에서 바꾸는 것, `Self`는 계정이 자기 비밀번호를 정하는 것이다. 둘 다 password 전용이고 함께 쓰지 못하며, 둘 다 기능 `account-self-password`(non-baseline)가 모든 멤버에 있어야 한다. `Self`이고 활성 비밀번호가 없으면 `Key`(그 계정의 활성 키 ID)와 새 `Challenge`(32 byte)와 `Proof`(그 키가 `SelfPasswordProofBytes`(cluster, user, ExpectedUserRevision, Credential, Key, Challenge)에 한 ed25519 서명)가 필요하다 |
 
 세 method는 typed method다(`Params`/`Data`, R09). 다른 Request 필드나 모르는 Params 필드는 `denied`다. owner 연결에서만 답하며 typed 조회 경로로는 닿지 않는다.
 
@@ -67,6 +68,8 @@ OneTime=true token은 검증이 통과한 뒤 같은 provider에서 한 번만 �
 `initial-credential-profile`의 `Params`는 `{}`다. 같은 시스템 관리자 권한을 검사하고 `Data={Profile}`(그 노드의 기본 provider)만 돌려준다.
 
 `initial-credential-observe`의 `Params`는 `{Request}`뿐이고 Secret 필드가 없다(있으면 `denied`). 성공 `Data`는 `{Fact}`다. 원 version1·공개 receipt·private record의 cluster/user/method/ref binding을 확인해 같은 owner 서명 fact를 돌려준다. token 원문은 반환하지 않는다. 없는 기록·timeout·거부는 미실행 증명이 아니며 `credential-write-unknown`이다. token 만료 뒤에는 새 적용을 허용하지 않는다.
+
+**본인 비밀번호와 관리자 교체(`account-self-password`).** `Self`는 현재 로그인 세션(그 계정의 키나 비밀번호로 만든 것, `credentials` 범위)만 쓴다. 복구·token 세션과 다른 계정의 세션은 `denied`다. 활성 비밀번호가 있으면 stage의 `Params`에 `Current`(현재 비밀번호)를 함께 보내고, owner가 로그인과 같은 시도 예산으로 검사한 뒤 서명한 fact에 `Checked=true`를 싣는다(원문은 저장도 로그도 하지 않는다). 없으면 위 `Proof`를 owner와 reducer가 모두 검사한다. 새 비밀번호는 6 code point 이상이다. reducer는 같은 entry에서 옛 비밀번호를 끄고, 그 비밀번호가 만든 세션만 끊긴다(키의 세션은 그대로). `Replace`는 시스템 관리자만 쓰며 현재 비밀번호가 필요 없다. 옛 형식은 활성 비밀번호가 있는 계정에 새 비밀번호를 거절하는 그대로다. 모든 거절의 이유는 `diagnostics.debug`의 `vault` 줄에 남는다.
 
 공개 `submit`/`result`/`resume`은 기존 UserOperation의 `Change.Action=issue-initial-credential`, `Change.Expected=ExpectedUserRevision`, `Change.Payload=Fact`와 Catalog root CAS를 사용한다. 시스템 관리자 서명과 현재 권한·대상 CAS·설치 owner key·provider fact 서명을 다시 검사한 뒤 같은 access FSM으로 계정에 reference를 붙인다. fact만으로 노드가 관리 변경을 만들지 못한다. 여기의 Result는 공개 계정 적용 결과이며 private token을 보관하지 않는다.
 
@@ -77,3 +80,7 @@ CLI는 Linux user·profile·관리자 계정별 원 operation 디렉터리에 `i
 provider 전송 뒤 불명이면 같은 공개 옵션에 `--observe-original`을 붙인다. private FD는 주지 않는다. 원 fact가 있으면 재사용하고, 없으면 같은 owner의 원 write만 관측한다. 공개 적용 operation을 이미 저장했다면 같은 ID의 result를 먼저 확인한다. `--resume-original`은 저장된 동일 공개 operation에만 사용하고 provider 쓰기를 다시 실행하지 않는다. 원 목표 계정·CAS나 현재 권한이 바뀐 상태를 새 값으로 우회하지 않는다.
 
 현재 시험 코드는 보호 provider의 CAS/응답 유실·one-use 경쟁·재시작·계정 CAS·selector/relay 거부·원 journal과 builtin 기록의 voter 전용 쓰기·한 번 소비·봉인·정리를 다룬다. 실제 클러스터에서 builtin 발급→로그인→본인 키 등록의 수락 검증은 남아 있다.
+
+## Entries without the feature
+
+The reducer applies a replacing or self password only when the entry carries the `self-password` feature. An entry with the new request form but no feature keeps the verdict older builds give it: invalid (they cannot decode the new request fields). The submitting side stamps the feature on every such entry.

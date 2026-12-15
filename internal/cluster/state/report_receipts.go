@@ -3,9 +3,13 @@
 package state
 
 import (
+	"cmp"
 	"encoding/hex"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/jay94ks/seafield/internal/buildinfo"
 )
 
 const maxReportRoots = 16
@@ -195,4 +199,50 @@ func (s State) ReportLedger(actor, key string) (requests, roots int, known bool)
 		return true
 	})
 	return s.requestCount(actor), len(held), held[key]
+}
+
+// evictRefusedReports makes room in actor's full request ledger for one more
+// receipt by dropping its refused (non-Applied) report receipts, oldest
+// first. An Applied receipt is never dropped: it is the replay guard of a
+// report that changed state. A refused receipt guards nothing: it changed
+// nothing, so a re-sent request whose receipt was evicted is judged again
+// under the current state and stays protected by its own CAS revisions (the
+// root revision, and the actor's floor, which eviction does not lower), so it
+// cannot apply twice. Without it a ledger full of refused receipts blocked its
+// actor for good, because only an applied report collected receipts.
+// It mutates only the unpublished candidate and reports whether a receipt
+// was dropped.
+func evictRefusedReports(s *State, actor string) bool {
+	type refused struct {
+		key   requestKey
+		index uint64
+	}
+	var list []refused
+	s.actorReports(actor, func(key requestKey, _ reportReceipt) bool {
+		if r, ok := s.request(key); ok && r.result.Code != Applied {
+			list = append(list, refused{key, r.result.Index})
+		}
+		return true
+	})
+	slices.SortFunc(list, func(a, b refused) int { return cmp.Compare(a.index, b.index) })
+	count := s.requestCount(actor)
+	dropped := false
+	for _, r := range list {
+		if count < LedgerLimit {
+			break
+		}
+		s.dropReport(r.key)
+		s.dropRequest(r.key)
+		count--
+		dropped = true
+	}
+	return dropped
+}
+
+// ledgerEvictsRefused is whether s uses buildinfo.AppInputsCarryV1: from then
+// on a full report ledger drops its refused receipts. Entries before it keep
+// the old verdict, on every node and on replay.
+func ledgerEvictsRefused(s State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppInputsCarryV1)
 }

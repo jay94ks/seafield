@@ -21,6 +21,7 @@ import (
 	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
+	"golang.org/x/sys/unix"
 )
 
 type FixedRootAuthority func(context.Context, nodestorage.Reference) (nodestorage.Root, error)
@@ -215,6 +216,21 @@ func (m *FixedManager) openSource(ctx context.Context, key string, d fixedDeclar
 		return nil, pin, ErrNativeVolume
 	}
 	leaf, err := nodestorage.OpenWithin(pin.Directory, d.Selection.Path)
+	if errors.Is(err, unix.ENOENT) && original == nil && nodestorage.InTenantRegisterDir(d.Selection.Root.Root.Path, d.Spec.Scope.Tenant, d.Selection.Path) {
+		// A path registered relative to the tenant's directory: create the
+		// missing levels under the pinned root. Never for an absolute path
+		// elsewhere, never on a later checkpoint (the directory is then
+		// gone, which is a failure), and the result is not written to Raft.
+		made, merr := nodestorage.MkdirAllWithin(pin.Directory, d.Selection.Path)
+		if merr != nil {
+			logsub.Debugf(logsub.Volume, "volume directory %s is missing and could not be created under root %s: %v", d.Selection.Path, d.Selection.Root.Root.Path, merr)
+			return nil, pin, errors.Join(err, merr)
+		}
+		if made {
+			logsub.Infof(logsub.Volume, "volume directory created: %s", d.Selection.Path)
+		}
+		leaf, err = nodestorage.OpenWithin(pin.Directory, d.Selection.Path)
+	}
 	if err != nil {
 		return nil, pin, err
 	}

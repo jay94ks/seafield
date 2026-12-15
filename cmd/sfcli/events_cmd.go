@@ -19,13 +19,15 @@ import (
 func eventsCommand(g *globals) *cli.Command {
 	var app, node, kind, since string
 	var limit int
-	var all, follow bool
+	var all, follow, oldest bool
 	return &cli.Command{
 		Name:  "events",
 		Short: "Show diagnostic events",
-		Long: `Shows the diagnostic events of the tenant, oldest first. With --all a
-system administrator sees cluster and every tenant's events. -f keeps
-reading new events until Ctrl-C.
+		Long: `Shows the newest diagnostic events of the tenant (--limit of them, 100 by
+default), oldest first within the list; a line says how many older ones are
+not shown. --oldest starts from the oldest event instead, and --since
+continues after a cursor. With --all a system administrator sees cluster
+and every tenant's events. -f keeps reading new events until Ctrl-C.
 
 An empty list does not prove that everything is healthy, and INCOMPLETE
 means a gap in collection was seen. Event kinds and retention are in
@@ -38,6 +40,7 @@ docs/reference/events.md.`,
 			fs.IntVar(&limit, "limit", 100, "show at most this many events (without -f)")
 			fs.BoolVar(&all, "all", false, "cluster and all tenants' events (system administrator)")
 			fs.BoolVar(&follow, "f", false, "keep reading new events")
+			fs.BoolVar(&oldest, "oldest", false, "start from the oldest event, not the newest (without -f and --since)")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 0 {
@@ -70,6 +73,10 @@ docs/reference/events.md.`,
 			}
 			page := eventlog.Page{Schema: 1, Items: []eventlog.Item{}}
 			header := true
+			// Without --since, -f or --oldest the list is the newest events: read
+			// every page and keep the last limit.
+			newest := !follow && since == "" && !oldest
+			notShown := 0
 			for {
 				if id, err := g.node(c, s, node); err != nil {
 					return err
@@ -92,7 +99,7 @@ docs/reference/events.md.`,
 				q.After, page.Cursor, page.Incomplete = next.Cursor, next.Cursor, page.Incomplete || next.Incomplete
 				if follow {
 					if len(next.Items) > 0 {
-						if err := printEvents(c, g, next, header); err != nil {
+						if err := printEvents(c, g, next, header, 0); err != nil {
 							return err
 						}
 						header = false
@@ -108,7 +115,12 @@ docs/reference/events.md.`,
 					continue
 				}
 				page.Items = append(page.Items, next.Items...)
-				if len(page.Items) >= limit {
+				if newest {
+					if drop := len(page.Items) - limit; drop > 0 {
+						notShown += drop
+						page.Items = page.Items[drop:]
+					}
+				} else if len(page.Items) >= limit {
 					page.Items, page.More = page.Items[:limit], true
 					page.Cursor = page.Items[limit-1].Cursor
 					break
@@ -117,18 +129,26 @@ docs/reference/events.md.`,
 					break
 				}
 			}
-			return printEvents(c, g, page, true)
+			if newest && notShown > 0 {
+				page.More = true
+			}
+			return printEvents(c, g, page, true, notShown)
 		},
 	}
 }
 
-func printEvents(c *cli.Context, g *globals, page eventlog.Page, header bool) error {
+// printEvents prints a page; notShown is how many older events the newest-first
+// list left out (0 when none or not applicable).
+func printEvents(c *cli.Context, g *globals, page eventlog.Page, header bool, notShown int) error {
 	if g.output.Format() != cli.Table {
 		return cli.Print(c.Out, g.output.Format(), page, nil)
 	}
 	t := cli.Rows{Header: []string{"time", "kind", "target", "from"}}
 	for _, item := range page.Items {
 		t.Add(time.UnixMilli(int64(item.At)).Local().Format("2006-01-02 15:04:05"), item.Kind, eventTarget(item.Target), item.SourceNode)
+	}
+	if notShown > 0 {
+		t.Rows = append([][]string{{"MORE", "older events", fmt.Sprintf("%d older events not shown (raise --limit, or --oldest to start from the oldest)", notShown), ""}}, t.Rows...)
 	}
 	if page.Incomplete {
 		t.Add("INCOMPLETE", "event-source-gap", "some events were not collected", "")

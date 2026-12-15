@@ -695,6 +695,7 @@ func (r *Runtime) sendAppProgress(ctx context.Context, report control.AppProgres
 func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgress) (uint64, error) {
 	report.GatewayConsumers = r.Engine().ClusterFeatures().Has(buildinfo.AppGatewayConsumerV1)
 	report.FollowedAbsent = r.Engine().ClusterFeatures().Has(buildinfo.AppFollowedAbsentV1)
+	report.InputsCarry = r.Engine().ClusterFeatures().Has(buildinfo.AppInputsCarryV1)
 	digest := sha256.Sum256(control.AppProgressBytes(report))
 	report.RequestID = fmt.Sprintf("app/%x", digest)
 	report.Signature = r.sign(control.AppProgressBytes(report))
@@ -714,6 +715,9 @@ func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgr
 		}
 	}
 	hold, holdable := appProgressHoldKey(report)
+	if holdable && r.appReportRefused(hold, report, time.Now()) {
+		return 0, fmt.Errorf("app progress %s held: the cluster refused this exact report and neither the app nor its book has changed: %w", report.Action, reconcile.ErrPending)
+	}
 	if holdable && r.reportHeld(hold, time.Now()) {
 		return 0, fmt.Errorf("app progress %s held after a rejection: %w", report.Action, reconcile.ErrPending)
 	}
@@ -729,11 +733,13 @@ func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgr
 		// Each rejected report is a Raft entry and a ledger receipt: space
 		// out the same report instead of resending it on every pass.
 		r.holdReport(hold, moveReportRejected{report.Action, reply.Committed.Result.Code}, time.Now())
+		r.noteAppReportRefused(hold, report, reply.Committed.Result.Code, time.Now())
 	} else if reply.Committed != nil {
 		r.holdReport(hold, nil, time.Now())
+		r.appRefused.Delete(hold)
 	}
 	if reply.Committed == nil || reply.Committed.Result.Code != state.Applied || reply.Committed.Result.Index == 0 {
-		err = fmt.Errorf("app progress %s rejected (key=%s app_revision=%d root_revision=%d): %v", report.Action, report.Key, report.Expected, report.RootRevision, reply.Committed)
+		err = fmt.Errorf("app progress %s rejected (key=%s app_revision=%d root_revision=%d): %s", report.Action, report.Key, report.Expected, report.RootRevision, committedText(reply.Committed))
 		if report.Action == "finish" && reply.Committed != nil {
 			if v, readErr := r.Engine().Read(ctx, false); readErr == nil {
 				if why := r.explainAppFinish(v.State, report); why != "" {
@@ -754,6 +760,24 @@ func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgr
 			if v, readErr := r.Engine().Read(ctx, false); readErr == nil {
 				if why := r.controlPolicy.ExplainAppObserve(v.State, report); why != "" {
 					err = fmt.Errorf("%w: reason=%s", err, why)
+				}
+			}
+		}
+		if reply.Committed != nil && reply.Committed.Result.Code != state.ConditionFailed && reply.Committed.Result.Reason == "" && report.Action != "finish" && report.Action != "prepare" && report.Action != "send" && report.Action != "observe" && report.Action != "retire-addresses" {
+			// The result carries no reason (Invalid, Forbidden): replay the
+			// reducer on the local view and name the check.
+			if v, readErr := r.Engine().Read(ctx, false); readErr == nil {
+				if cmd, cmdErr := report.Command(); cmdErr == nil {
+					err = fmt.Errorf("%w: reason=%s", err, r.controlPolicy.ExplainAppReduce(v.State, cmd))
+					// The reducer may apply while the module step refuses it
+					// (size, patch, the managed validator) or the report ledger
+					// is full: name that too.
+					if module := r.explainModuleCommand(v.State, cmd); module != "" {
+						err = fmt.Errorf("%w: module=%s", err, module)
+					}
+					if req, roots, known := v.State.ReportLedger(cmd.Actor, cmd.Key); req > 0 {
+						err = fmt.Errorf("%w: ledger requests=%d roots=%d root_known=%t", err, req, roots, known)
+					}
 				}
 			}
 		}
@@ -1546,4 +1570,44 @@ func (r *Runtime) explainAppFinish(s state.State, report control.AppProgress) st
 		return why
 	}
 	return "UNEXPLAINED"
+}
+
+// appReportRefusedFor bounds how long an exact refused report is not sent
+// again while nothing it names has changed: the cluster's verdict may also
+// move with state the report does not name (members, catalog).
+const appReportRefusedFor = 10 * time.Minute
+
+type appRefusedReport struct {
+	fingerprint string
+	at          time.Time
+}
+
+func appReportFingerprint(report control.AppProgress) string {
+	return fmt.Sprintf("%d/%d/%s/%s/%s", report.Expected, report.RootRevision, report.Stage, report.Operation, report.Key)
+}
+
+// noteAppReportRefused remembers a report the reducer refused with a verdict
+// that only a change can lift (Invalid, NotMet, Forbidden). Each refusal is a
+// Raft entry and a ledger receipt, so resending it every pass writes for
+// nothing.
+func (r *Runtime) noteAppReportRefused(hold string, report control.AppProgress, code state.Code, now time.Time) {
+	if code != state.Invalid && code != state.NotMet && code != state.Forbidden {
+		return
+	}
+	r.appRefused.Store(hold, appRefusedReport{appReportFingerprint(report), now})
+}
+
+// appReportRefused is true while the same report (same app revision, same
+// book revision, same stage) was refused and nothing has changed since.
+func (r *Runtime) appReportRefused(hold string, report control.AppProgress, now time.Time) bool {
+	v, ok := r.appRefused.Load(hold)
+	if !ok {
+		return false
+	}
+	refused := v.(appRefusedReport)
+	if refused.fingerprint != appReportFingerprint(report) || now.Sub(refused.at) > appReportRefusedFor {
+		r.appRefused.Delete(hold)
+		return false
+	}
+	return true
 }

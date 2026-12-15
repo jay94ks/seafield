@@ -83,6 +83,18 @@ type Inventory struct {
 	// sharedIngress is the ingress-shared-runtime verdict of the caller
 	// (never stored): see WithIngressSharedRuntime.
 	sharedIngress bool
+	// bound reads the needs a Task's live binding holds (never stored): see
+	// WithBoundNeeds.
+	bound func(task string) (Needs, bool)
+}
+
+// WithBoundNeeds returns a that also replaces a Task whose live binding's
+// needs differ from the needs of the plan (buildinfo.AppBindingNeedsV1): a
+// kept or updated-in-place Task keeps the container, and the container reads
+// the old binding. A nil f turns it off.
+func (a Inventory) WithBoundNeeds(f func(task string) (Needs, bool)) Inventory {
+	a.bound = f
+	return a
 }
 
 // WithIngressSharedRuntime returns a with the ingress-shared-runtime verdict
@@ -264,6 +276,33 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 			}
 		}
 		out = append(out, change)
+	}
+	// A Task whose goal is kept still runs on the binding it was reserved
+	// with: when the plan's needs differ (a trust or registry-source change
+	// moved them), only a new generation reads the new ones.
+	if a.bound != nil {
+		for i := range out {
+			step := next[out[i].Key]
+			if step.Kind != "task" || out[i].Action != "Keep" && out[i].Action != "RuntimeUpdate" {
+				continue
+			}
+			held, ok := a.bound(step.Key)
+			if !ok {
+				continue
+			}
+			service, err := ResourceIDFromKey("task", b.d.Tenant, b.d.App, step.Key)
+			if err != nil {
+				continue
+			}
+			planned, err := b.inputMetadata(service, held.Use.RequesterKey)
+			if err != nil {
+				continue
+			}
+			planned.Use, planned.Consumer, planned.Generation = held.Use, held.Consumer, held.Generation
+			if !SameRenewedNeeds(planned, held) {
+				out[i].Action, out[i].Reason = "Replace", "the binding's needs changed: the running container reads the old ones"
+			}
+		}
 	}
 	// A consumer's config alone is insufficient: its exact producer position
 	// and any planned producer replacement/update affect its native binding.

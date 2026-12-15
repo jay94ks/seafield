@@ -26,16 +26,16 @@ func (m *Manager) BindNative(key string, generation uint64, native string) error
 	defer m.mu.Unlock()
 	i := m.instances[key]
 	if i == nil || m.closed || native == "" || len(native) > 256 {
-		return ErrRoute
+		return refuse("bind native %q: instance kept=%v, manager closed=%v, native source length %d (1..256)", key, i != nil, m.closed, len(native))
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.record.Generation != generation || i.record.Gone {
-		return ErrRoute
+		return refuse("bind native %q: instance generation %d (asked %d), retired=%v", key, i.record.Generation, generation, i.record.Gone)
 	}
 	if i.record.Native != "" {
 		if i.record.Native != native {
-			return ErrRoute
+			return refuse("bind native %q: already bound to %q, not %q", key, i.record.Native, native)
 		}
 		return nil
 	}

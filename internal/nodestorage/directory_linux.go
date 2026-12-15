@@ -234,3 +234,50 @@ func internalFilesystemPath(p string, id uint64, major, minor uint32) (string, e
 	}
 	return "", ErrStorage
 }
+
+// MkdirAllWithin creates the missing directories of p below root, one level
+// at a time through the pinned root descriptor (no symlink, no escape from
+// the root, no other filesystem), and reports whether it created any. The
+// "tenants" level gets mode 0711 and the others 0755. It never touches an
+// existing directory and never removes anything.
+func MkdirAllWithin(root *DirectoryHandle, p string) (bool, error) {
+	if root == nil || root.file == nil || !cleanPath(p) || p == root.path || !within(root.path, p) {
+		return false, ErrStorage
+	}
+	relative := strings.TrimPrefix(p, root.path+"/")
+	if relative == "" || path.Clean(relative) != relative {
+		return false, ErrStorage
+	}
+	how := &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV}
+	parts := strings.Split(relative, "/")
+	created := false
+	for i := range parts {
+		prefix := strings.Join(parts[:i+1], "/")
+		fd, err := unix.Openat2(int(root.file.Fd()), prefix, how)
+		if err == nil {
+			_ = unix.Close(fd)
+			continue
+		}
+		if !errors.Is(err, unix.ENOENT) {
+			return created, err
+		}
+		parent := int(root.file.Fd())
+		if i > 0 {
+			pfd, err := unix.Openat2(parent, strings.Join(parts[:i], "/"), how)
+			if err != nil {
+				return created, err
+			}
+			defer unix.Close(pfd)
+			parent = pfd
+		}
+		mode := uint32(0o755)
+		if i == 0 && parts[0] == TenantsDir {
+			mode = 0o711
+		}
+		if err := unix.Mkdirat(parent, parts[i], mode); err != nil && !errors.Is(err, unix.EEXIST) {
+			return created, err
+		}
+		created = true
+	}
+	return created, nil
+}

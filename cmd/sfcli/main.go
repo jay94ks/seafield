@@ -11,6 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/userauth"
 	"io"
 	"os"
 	"strings"
@@ -166,6 +167,13 @@ func failure(out io.Writer, err error, code int) int {
 	// refused (symbolic, safe to print).
 	if reason, ok := deployment.InputsRefusalCode(err); ok {
 		fmt.Fprintf(out, "reason: %s\n", reason)
+	}
+	// A bare refusal says nothing about the check on purpose (it must not
+	// tell a stranger more than "no"). The node that refused it keeps the
+	// specific reason: say where an administrator reads it.
+	var remote *userauth.Error
+	if errors.As(err, &remote) && remote.Refusal == nil && (remote.Code == "denied" || remote.Code == "invalid") {
+		fmt.Fprintln(out, "no reason came with this refusal; the node that refused it records the check at diagnostics debug (sfcli node inspect NODE refusals, with the diagnostics-read grant)")
 	}
 	return code
 }

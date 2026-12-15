@@ -218,9 +218,9 @@ func (p Policy) validateCreations(s state.State, c access.Catalog, v Volumes) er
 	return nil
 }
 
-func (p Policy) reduceVolumeCreate(s state.State, c access.Catalog, v Volumes, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceVolumeCreate(s state.State, c access.Catalog, v Volumes, op UserOperation, relPaths bool) (map[string][]byte, state.Code) {
 	if op.Change.Action == "register-fixed-volume" {
-		return p.reduceFixedRegistration(s, c, v, op)
+		return p.reduceFixedRegistration(s, c, v, op, relPaths)
 	}
 	if op.Change.Action == "cancel-volume-create" {
 		var scope volumes.Scope

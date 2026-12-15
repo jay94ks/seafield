@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -65,7 +67,7 @@ func fixedSelectionEqual(a, b nodestorage.FixedSelection) bool {
 	return a.Path == b.Path && bytes.Equal(nodestorage.RootFactBytes(a.Root), nodestorage.RootFactBytes(b.Root)) && bytes.Equal(a.Root.Signature, b.Root.Signature)
 }
 
-func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v Volumes, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v Volumes, op UserOperation, relPaths bool) (map[string][]byte, state.Code) {
 	var q VolumeFixedRegister
 	if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 || q.Scope.Cluster != p.Cluster || !q.Scope.TenantManaged() || q.QuotaMode != "observe" || q.RootGeneration == 0 || len(v.creations) >= maxVolumes {
 		return nil, state.Invalid
@@ -82,7 +84,21 @@ func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v V
 	if err != nil || key != root.Definition.Key {
 		return nil, state.Forbidden
 	}
-	selection := nodestorage.FixedSelection{Root: *root.Attestation, Path: q.Path}.Clone()
+	path := q.Path
+	if nodestorage.RelativeRegisterPath(path) {
+		// A relative path is the same verdict as before without the feature:
+		// a selection path must be absolute and the refusal is Invalid.
+		var ok bool
+		if !relPaths {
+			logsub.Debugf(logsub.Volume, "register-fixed-volume %s refused: relative path %q without the volume-register-paths feature on the entry", q.Scope.ID, q.Path)
+			return nil, state.Invalid
+		}
+		if path, ok = nodestorage.ResolveRegisterPath(root.Attestation.Root.Path, q.Scope.Tenant, path); !ok {
+			logsub.Debugf(logsub.Volume, "register-fixed-volume %s refused: %q is not a valid relative register path for tenant %q under root %q (clean, no .., at most %d levels of letters, digits, . _ -)", q.Scope.ID, q.Path, q.Scope.Tenant, root.Attestation.Root.Path, nodestorage.MaxRegisterDepth)
+			return nil, state.Invalid
+		}
+	}
+	selection := nodestorage.FixedSelection{Root: *root.Attestation, Path: path}.Clone()
 	spec := fixedSpec(q.Scope, selection)
 	if selection.Validate() != nil || spec.Validate() != nil {
 		return nil, state.Invalid
@@ -119,7 +135,7 @@ func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v V
 
 func (p Policy) validateFixedCreation(users access.Catalog, v Volumes, key string, j VolumeCreation) error {
 	var q VolumeFixedRegister
-	if j.Fixed == nil || j.Fixed.Validate() != nil || j.Origin.VerifyOriginal(p.Cluster) != nil || j.Origin.Change.Action != "register-fixed-volume" || j.Origin.Change.Expected != 0 || canonical(j.Origin.Change.Payload, &q) != nil || q.QuotaMode != "observe" || q.Scope.Cluster != p.Cluster || !q.Scope.TenantManaged() || q.RootGeneration == 0 || q.Scope != j.Spec.Scope || key != creationKey(q.Scope) || j.Fixed.Root.Root.Cluster != p.Cluster || j.Fixed.Root.Root.Node != q.Node || j.Fixed.Root.Root.ID != q.Storage || j.Fixed.Root.Root.Generation != q.RootGeneration || j.Fixed.Path != q.Path || fixedSpec(q.Scope, *j.Fixed) != j.Spec || j.Spec.Validate() != nil || j.Capacity < 1 || j.Capacity > maxVolumes {
+	if j.Fixed == nil || j.Fixed.Validate() != nil || j.Origin.VerifyOriginal(p.Cluster) != nil || j.Origin.Change.Action != "register-fixed-volume" || j.Origin.Change.Expected != 0 || canonical(j.Origin.Change.Payload, &q) != nil || q.QuotaMode != "observe" || q.Scope.Cluster != p.Cluster || !q.Scope.TenantManaged() || q.RootGeneration == 0 || q.Scope != j.Spec.Scope || key != creationKey(q.Scope) || j.Fixed.Root.Root.Cluster != p.Cluster || j.Fixed.Root.Root.Node != q.Node || j.Fixed.Root.Root.ID != q.Storage || j.Fixed.Root.Root.Generation != q.RootGeneration || !fixedPathMatches(j, q) || fixedSpec(q.Scope, *j.Fixed) != j.Spec || j.Spec.Validate() != nil || j.Capacity < 1 || j.Capacity > maxVolumes {
 		return ErrCatalog
 	}
 	if _, exists := users.Tenant(q.Scope.Tenant); !exists {
@@ -191,4 +207,23 @@ func (p Policy) validateFixedCreation(users access.Catalog, v Volumes, key strin
 		return ErrCatalog
 	}
 	return nil
+}
+
+// fixedPathMatches reports whether the creation's selection path is what q
+// names: the path as written, or for a relative one (the feature) that path
+// resolved under the committed root's tenant directory.
+func fixedPathMatches(j VolumeCreation, q VolumeFixedRegister) bool {
+	if !nodestorage.RelativeRegisterPath(q.Path) {
+		return j.Fixed.Path == q.Path
+	}
+	if !j.Origin.usesRegisterPaths() {
+		return false
+	}
+	want, ok := nodestorage.ResolveRegisterPath(j.Fixed.Root.Root.Path, q.Scope.Tenant, q.Path)
+	return ok && j.Fixed.Path == want
+}
+
+func (op UserOperation) usesRegisterPaths() bool {
+	f, err := commandFeatures(op)
+	return err == nil && f.Has(buildinfo.StorageVolumeRegisterPathsV1)
 }

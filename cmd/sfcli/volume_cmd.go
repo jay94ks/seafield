@@ -777,14 +777,21 @@ func volumeRegisterCommand(g *globals) *cli.Command {
 		Short: "Register an existing directory on a node as a tenant volume",
 		Long: `Registers an existing directory under a storage root of a node (see
 'sfcli node storage') as a volume of the tenant. The files stay where they
-are; unregister keeps them too. If the registration stays in Reserved or
+are; unregister keeps them too.
+
+--path is either the directory's absolute path under the root, or a path
+relative to the tenant's own directory on that root (<root>/tenants/<tenant>/);
+the node creates a missing relative directory. Without --path the volume's
+own name is used, so 'volume register data --node n --storage hdd' gives
+<root>/tenants/<tenant>/data. A relative path needs a cluster whose members
+all have the volume-register-paths feature. If the registration stays in Reserved or
 Creating, 'sfcli volume unregister VOLUME' (or 'volume delete') cancels it.`,
 		Flags: func(fs *flag.FlagSet) {
 			f.register(fs, true, true)
 			fs.StringVar(&node, "node", "", "`node` with the directory")
 			fs.StringVar(&storage, "storage", "", "storage `root` ID on that node")
 			fs.Uint64Var(&rootGeneration, "root-generation", 0, "generation `number` of that storage root registration (default: its current one)")
-			fs.StringVar(&path, "path", "", "existing `directory` under the storage root")
+			fs.StringVar(&path, "path", "", "`directory` under the storage root: absolute, or relative to the tenant's directory (default: the volume name)")
 			fs.Uint64Var(&generation, "generation", 1, "volume generation `number`")
 			fs.Var(&size, "size", "space to reserve, such as 2GiB")
 		},
@@ -796,8 +803,12 @@ Creating, 'sfcli volume unregister VOLUME' (or 'volume delete') cancels it.`,
 			if ref.App != "" {
 				return cli.Usagef("a registered directory belongs to the tenant; give VOLUME without an app")
 			}
-			if !lifecycle.ValidID(node) || !lifecycle.ValidID(storage) || nodestorage.ValidateRootPath(path) != nil {
-				return cli.Usagef("register needs --node, --storage and an absolute, clean --path")
+			if path == "" {
+				path = ref.ID
+			}
+			relative := nodestorage.RelativeRegisterPath(path)
+			if !lifecycle.ValidID(node) || !lifecycle.ValidID(storage) || relative && !nodestorage.ValidRegisterRel(path) || !relative && nodestorage.ValidateRootPath(path) != nil {
+				return cli.Usagef("register needs --node, --storage and a clean --path: absolute, or relative (letters, digits . _ - and / between at most 8 levels, no ..)")
 			}
 			if generation == 0 || size > 1<<40 {
 				return cli.Usagef("--generation must be 1 or more; --size is at most 1TiB")
