@@ -9,6 +9,7 @@ import (
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cliprofile"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
 	"io"
 	"os"
@@ -159,4 +160,12 @@ func runLegacy(args []string, out, diagnostic io.Writer) int {
 	}
 	return runUserWithAccount(args, c, home, peerID, timeout, accountOptions{OperationReason: operationReason, User: userName.value, Password: accountPassword, NoInput: noInput, Target: selected.Target, TenantName: tenantName.value}, out, diagnostic)
 }
-func failure(out io.Writer, err error, code int) int { fmt.Fprintln(out, err); return code }
+func failure(out io.Writer, err error, code int) int {
+	fmt.Fprintln(out, err)
+	// The input-conflict refusal names no cause in its text; say which check
+	// refused (symbolic, safe to print).
+	if reason, ok := deployment.InputsRefusalCode(err); ok {
+		fmt.Fprintf(out, "reason: %s\n", reason)
+	}
+	return code
+}

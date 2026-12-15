@@ -217,3 +217,54 @@ func TestGrantTableHasItsOwnRefreshStep(t *testing.T) {
 		t.Fatalf("grant step at %d, managed at %d", grantAt, managedAt)
 	}
 }
+
+// A gateway-only node's own goal (Spec.ViaGrant, owned by the gateway itself)
+// lists the backends of the task nodes: the owner side reports them to that
+// gateway as granted and the grant table lets the placed gateway connect.
+func TestBackendGrantServesAGatewayOwnedViaGrantGoal(t *testing.T) {
+	self, gateway := [32]byte{1}, [32]byte(vpsKey)
+	p := grantProjection(self, [32]byte{2}, false)
+	g := p.Goals["ingress/hsim/web"]
+	g.Goal.Owner = gateway
+	g.Ingress.ViaGrant = true
+	p.Goals["ingress/hsim/web"] = g
+	owned := ownedBackends(p, self)
+	if len(owned) != 1 || !owned[0].ViaGrant || owned[0].Gateway != gateway {
+		t.Fatalf("owned backends: %+v", owned)
+	}
+	if b := grantedBackend(owned[0], self); b.Address.IsValid() || b.Grant == nil || b.Grant.Key != "ingress/hsim/web" {
+		t.Fatalf("granted backend: %+v", b)
+	}
+	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
+	table := buildGrantTable(placed, keys, p, self, grantNow)
+	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
+	if to, ok := table.allows("vps-1", vpsKey, q, grantNow); !ok || to.String() != "10.1.0.5:8080" {
+		t.Fatalf("the gateway that owns the goal was refused: %v %v", to, ok)
+	}
+}
+
+// The gateway that owns a ViaGrant goal is named by the committed goal, not by
+// a tree Placement: it is allowed with no Placement at all, only under its own
+// key, and only for the backends that goal lists.
+func TestBackendGrantViaGrantGoalNeedsNoPlacementButTheOwnerKey(t *testing.T) {
+	self, gateway := [32]byte{1}, [32]byte(vpsKey)
+	p := grantProjection(self, [32]byte{2}, false)
+	g := p.Goals["ingress/hsim/web"]
+	g.Goal.Owner = gateway
+	g.Ingress.ViaGrant = true
+	p.Goals["ingress/hsim/web"] = g
+	table := buildGrantTable(nil, keys, p, self, grantNow) // no Placement
+	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
+	if to, ok := table.allows("vps-1", vpsKey, q, grantNow); !ok || to.String() != "10.1.0.5:8080" {
+		t.Fatalf("the goal's gateway was refused: %v %v", to, ok)
+	}
+	if _, ok := table.allows("vps-1", sfcp.Identity{7}, q, grantNow); ok {
+		t.Fatal("another key was allowed")
+	}
+	// the same backend of a goal that is not ViaGrant still needs a Placement
+	g.Ingress.ViaGrant = false
+	p.Goals["ingress/hsim/web"] = g
+	if _, ok := buildGrantTable(nil, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("a goal that is not ViaGrant was allowed with no Placement")
+	}
+}

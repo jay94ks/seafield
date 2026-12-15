@@ -341,6 +341,18 @@ async function pagedRows<T>(path: string, signal?: AbortSignal): Promise<T[]> {
   }
   return out;
 }
+/** 폴더 선택기: 노드 폴더 하나의 하위 폴더 이름만 한 단계(시스템 관리자). 503 unavailable = 그 노드가 못 답함(옛 빌드 포함) */
+export interface DNodeDirs {
+  dirs: { name: string; mounted?: boolean }[];
+  next?: string;
+  /** 폴더가 너무 커서 앞부분만 읽었다 */
+  truncated?: boolean;
+}
+export async function nodeDirs(node: string, path: string, after?: string, signal?: AbortSignal): Promise<DNodeDirs> {
+  const q = new URLSearchParams({ path, ...(after ? { after } : {}) });
+  const r = await api.get<DNodeDirs>(`/nodes/${enc(node)}/dirs?${q}`, signal);
+  return { ...r, dirs: r.dirs ?? [] };
+}
 const tenantQ = (tenant?: string) => (tenant ? `?${new URLSearchParams({ tenant })}` : '');
 /** 노드 장치 목록 (#689): 시스템 관리자가 tenant 없이 노드 하나를 물을 때 첫 페이지의 devices. 옛 데몬은 없음(undefined) */
 export async function nodeDevices(id: string, signal?: AbortSignal): Promise<D.DNodeDevices | undefined> {
@@ -567,8 +579,8 @@ export function parseDiff(text: string): V.DiffLine[] {
     .map((l) => (l.startsWith('+') ? { op: '+', text: l.slice(1) } : l.startsWith('-') ? { op: '-', text: l.slice(1) } : { op: ' ', text: l.startsWith(' ') ? l.slice(1) : l }));
 }
 
-export async function plan(tenant: string, yaml: string, deployment?: string): Promise<V.PlanReply> {
-  const p = await api.post<D.DAppPlan>(`/t/${enc(tenant)}/apps/plan`, { yaml, diff: true, ...(deployment ? { deployment } : {}) });
+export async function plan(tenant: string, yaml: string, deployment?: string, replaceAll?: boolean): Promise<V.PlanReply> {
+  const p = await api.post<D.DAppPlan>(`/t/${enc(tenant)}/apps/plan`, { yaml, diff: true, ...(deployment ? { deployment } : {}), ...(replaceAll ? { replaceAll: true } : {}) });
   const services = arr(p.services);
   return {
     app: p.app,
@@ -584,6 +596,7 @@ export async function plan(tenant: string, yaml: string, deployment?: string): P
     diff: p.diff ? parseDiff(p.diff) : [],
     changes: arr(p.changes).map((c) => ({ action: c.action, key: c.key, reason: c.reason || undefined, interruption: c.interruption || undefined })),
     waitingHosts: arr(p.waitingHosts),
+    replacement: p.replacement?.required ? { all: p.replacement.all || undefined, blockedCode: p.replacement.blockedCode || undefined, blocker: p.replacement.blocker || undefined, waves: arr(p.replacement.waves).map((w) => ({ node: w.node, tasks: arr(w.tasks) })) } : undefined,
     ingressSlots: arr(p.ingressSlots).map((s) => ({ change: s.change, host: s.address.host, ports: arr(s.address.ports), path: s.address.path || '/', entries: arr(s.entries).map(toSlotEntry), before: arr(s.before).map(toSlotEntry), manual: !!s.manual })),
   };
 }

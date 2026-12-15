@@ -181,6 +181,13 @@ type blueprintRecord struct {
 	// records GatewayStep, so approval planning before begin-app recompiles it
 	// with the verdicts the plan recorded (CarriedFeatures).
 	GatewayApproval bool `json:",omitempty"`
+	// GatewayBackendGrant: the plan was made with app-gateway-backend-grant
+	// and marks the ingress step of each gateway-only node (ViaGrant).
+	GatewayBackendGrant bool `json:",omitempty"`
+	// ReplaceAll: the user asked this deploy to replace everything at once
+	// (app-replace-all). A change that cannot be rolled node by node is then
+	// planned as one whole stop (ReplacementPlan.All).
+	ReplaceAll bool `json:",omitempty"`
 	// RefOwnShare: the plan was made with network-ref-own-share and has a
 	// network reference, so every replan compares it the same way.
 	RefOwnShare bool `json:",omitempty"`
@@ -1257,6 +1264,24 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if ctx.Features[FeatureGatewayApproval] && b.d.GatewayStep {
 		b.d.GatewayApproval = true
 	}
+	if ctx.Features[FeatureGatewayBackendGrant] && b.d.GatewayStep {
+		// Recorded only when a gateway-only node has an ingress step; that
+		// step's declaration says so, so every node judges it alike.
+		for at, s := range b.d.Steps {
+			var i IngressDeclaration
+			if s.Kind != "ingress" || !GatewayOnlyStep(b, s) || json.Unmarshal(s.Goal, &i) != nil {
+				continue
+			}
+			i.ViaGrant = true
+			raw, err := json.Marshal(i)
+			if err != nil {
+				return Blueprint{}, err
+			}
+			b.d.Steps[at].Goal = raw
+			b.d.GatewayBackendGrant = true
+		}
+	}
+	b.d.ReplaceAll = ctx.Features[FeatureReplaceAll]
 	if ctx.Features[FeatureNetworkRefOwnShare] {
 		for _, s := range b.Steps() {
 			if s.Kind == "network-ref" {

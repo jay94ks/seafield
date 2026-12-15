@@ -8,6 +8,7 @@ import { Badge, Card, KV, PageHeader } from '../components/ui';
 import { Load } from '../components/states';
 import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
+import { hubNavItems } from '../lib/actions';
 import { Menu } from '../components/Menu';
 import { RelatedStrip } from '../components/RelatedStrip';
 import { paths } from '../lib/paths';
@@ -73,7 +74,7 @@ export function NetworkDetailPage() {
                   items={[
                     { label: tr('쓰는 앱 보기'), onSelect: () => setDlg('users') },
                     ...(!isLocal(n) ? [{ label: tr('터널 연결 보기…'), onSelect: () => setDlg('tunnels') }] : []),
-                    { label: tr('도메인 이름 설정'), onSelect: () => nav(paths.networkDns(tenant, name)) },
+                    ...hubNavItems('network', { tenant, name }, nav),
                     { label: tr('패킷 큐…'), hint: packetQueueText(n), onSelect: () => setDlg('queue') },
                     { label: '', sep: true },
                     { label: tr('지우기…'), danger: true, onSelect: () => setDlg('del'), disabledReason: !canDeploy ? NEED : undefined },

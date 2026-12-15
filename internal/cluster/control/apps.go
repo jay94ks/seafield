@@ -874,6 +874,17 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return nil, state.Invalid
 		}
 		ctx.Features[deployment.FeatureGatewayApproval] = gatewayApproval
+		gatewayBackendGrant := cmd.Uses(buildinfo.From(buildinfo.AppGatewayBackendGrantV1))
+		if plan.GatewayBackendGrant() && !gatewayBackendGrant {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureGatewayBackendGrant] = gatewayBackendGrant
+		replaceAll := cmd.Uses(buildinfo.From(buildinfo.AppReplaceAllV1))
+		if plan.ReplaceAll() && !replaceAll {
+			return nil, state.Invalid
+		}
+		// Only a plan the user asked to replace at once is compiled with it.
+		ctx.Features[deployment.FeatureReplaceAll] = replaceAll && plan.ReplaceAll()
 		for _, step := range plan.Steps() {
 			// plan.StepNode: the plan's own DomainPermit says whether a
 			// gateway-only node needs no grant (checked against the entry's

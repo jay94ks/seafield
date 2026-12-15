@@ -135,8 +135,13 @@ func (r *Runtime) nodeReadCheckerProbePermit(ctx context.Context, method, key st
 		if err != nil || !access.Recent(request.At, now, 30) {
 			return nil, errors.New("stale app binding request")
 		}
-		permit, err := r.controlPolicy.AppBindingPermit(v.State, caller, request)
+		denial := permitDenialKey{index: v.State.Index(), epoch: v.State.ModuleEpoch(), method: method, caller: caller, task: request.Task, digest: request.Digest}
+		if err := r.permitDenials.denied(denial, time.Now()); err != nil {
+			return nil, err
+		}
+		permit, err := r.readPolicy().AppBindingPermit(v.State, caller, request)
 		if err != nil {
+			r.permitDenials.deny(denial, err, time.Now())
 			return nil, err
 		}
 		return json.Marshal(permit)
@@ -146,8 +151,13 @@ func (r *Runtime) nodeReadCheckerProbePermit(ctx context.Context, method, key st
 		if err != nil {
 			return nil, err
 		}
-		permit, err := r.controlPolicy.NativePermit(v.State, caller, request)
+		denial := permitDenialKey{index: v.State.Index(), epoch: v.State.ModuleEpoch(), method: method, caller: caller, source: request.Source, dns: request.DNS}
+		if err := r.permitDenials.denied(denial, time.Now()); err != nil {
+			return nil, err
+		}
+		permit, err := r.readPolicy().NativePermit(v.State, caller, request)
 		if err != nil {
+			r.permitDenials.deny(denial, err, time.Now())
 			return nil, err
 		}
 		return json.Marshal(permit)

@@ -130,7 +130,7 @@ sfcli node remove node-c        # 비어 있으면 클러스터에서 뺀다
 | `node storage list [NODE] --all` | 모든 디렉터리와 설정 |
 | `node storage show NODE NAME` | 한 디렉터리 |
 | `node storage space [NODE]` | 지금 관측한 파일시스템별 여유 공간(예약이 아니다). 노드가 경로를 쓰지 못하면 이유를 적고 멈춘다(예: `path-missing`: 디렉터리가 없음) |
-| `node storage add NODE NAME --path DIR [--tenants a,b \| --all-tenants] [--capacity SIZE]` | 등록. 테넌트를 주지 않으면 아무도 못 쓴다. `--capacity`의 기본은 `unlimited` |
+| `node storage add NODE NAME --path DIR [--tenants a,b \| --all-tenants] [--capacity SIZE] [--allow-system-disk]` | 등록. 테넌트를 주지 않으면 아무도 못 쓴다. `--capacity`의 기본은 `unlimited`. 없는 디렉터리는 노드가 만든다. 경로가 따로 마운트한 디스크가 아니라 시스템 디스크 위(노드의 `/` 마운트 안)이면 데이터가 쌓여 시스템 디스크가 찰 수 있어 경고하고 터미널에서는 "Go ahead?"를 묻는다(`-y`나 `--allow-system-disk`는 묻지 않는다). 터미널이 아니거나 `SFC_NONINTERACTIVE=1`이면 `--allow-system-disk` 없이는 거절한다. 노드의 마운트를 읽지 못하면 추측하지 않고 막지 않는다 |
 | `node storage set NODE NAME [--add-tenants a,b] [--remove-tenants c] [--all-tenants=true\|false] [--capacity SIZE\|unlimited]` | 쓸 수 있는 테넌트와 용량 한도. 바뀌는 것만 보낸다. 이미 허용된 테넌트를 더하거나 없는 것을 빼면, 모든 테넌트가 허용된 동안 목록을 고치면 거절된다. `--all-tenants=false`는 `--add-tenants`로 새 목록을 시작한다 |
 | `node storage archive-default NODE NAME [--clear]` | 내린 앱의 볼륨을 보관할 때 쓸 이 노드의 기본 보관 위치. 노드마다 하나이고, 새로 정하면 앞의 것은 풀린다. `--clear`는 NAME을 기본에서 뺀다. 기본이 없으면 그 노드의 `default` 저장 경로에 보관한다. drain하는 디렉터리는 기본이 될 수 없고, drain하면 기본에서 빠진다 |
 | `node storage drain NODE NAME` | 새 볼륨을 두지 않는다 |

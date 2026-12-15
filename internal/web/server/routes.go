@@ -111,6 +111,7 @@ func (s *Server) routes() {
 		})
 	}))
 	m.HandleFunc("GET /api/v1/nodes/{node}/disks", a(s.handleNodeDisks))
+	m.HandleFunc("GET /api/v1/nodes/{node}/dirs", a(s.handleNodeDirs))
 	m.HandleFunc("POST /api/v1/nodes/{node}/disks/{disk}/{action}", a(s.handleNodeDiskOp))
 	m.HandleFunc("GET /api/v1/nodes/{node}/disk-operations/{operation}", a(s.handleNodeDiskStatus))
 	m.HandleFunc("POST /api/v1/nodes/{node}/disk-bundles", a(s.handleNodeDiskBundle))

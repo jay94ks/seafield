@@ -15,8 +15,10 @@ import { Refresh } from '../components/Refresh';
 import { Menu } from '../components/Menu';
 import { Load } from '../components/states';
 import { Tabs } from '../components/Tabs';
+import { SettingsTabs } from './AiSettings';
 import { useToast } from '../components/Toast';
 import { Badge, Card, Field, HelpBox, PageHeader } from '../components/ui';
+import { HostPathInput } from '../components/HostPathInput';
 import { fmtBytes, fmtTime } from '../lib/format';
 import { kindsLive, serversLive, tenantsLive } from '../lib/liveTopics';
 import { usePoll } from '../lib/usePoll';
@@ -26,13 +28,17 @@ import { NodeName } from '../lib/nodeNames';
 
 export function BackupTabs() {
   return (
-    <Tabs
-      label={tr('백업 탭')}
-      items={[
-        { to: '/c/backup', label: tr('백업 저장소') },
-        { to: '/c/backup/web', label: tr('웹 데이터 백업') },
-      ]}
-    />
+    <>
+      <SettingsTabs />
+      <Tabs
+        sub
+        label={tr('백업 탭')}
+        items={[
+          { to: '/c/settings/backup', label: tr('백업 저장소') },
+          { to: '/c/settings/backup/web', label: tr('웹 데이터 백업') },
+        ]}
+      />
+    </>
   );
 }
 
@@ -364,8 +370,8 @@ function AddDialog({ d, onClose, onDone }: { d: DBackupStores; onClose: () => vo
           <input className="mono" value={name} placeholder="disk2" onChange={(e) => setName(e.target.value.trim())} />
         </Field>
       </div>
-      <Field label={tr('경로')} error={pathErr} hint={tr('디렉터리는 sfcd가 처음 백업할 때 0700으로 만듭니다. 나중에 바꿀 수 없습니다')}>
-        <input className="mono" value={path} placeholder="/mnt/disk2/sfc-backups" onChange={(e) => setPath(e.target.value.trim())} />
+      <Field label={tr('경로')} error={pathErr} hint={tr('없는 폴더는 sfcd가 처음 백업할 때 0700으로 만듭니다. 폴더 찾아보기로 고르거나 직접 적습니다. 나중에 바꿀 수 없습니다')} group>
+        <HostPathInput node={at} value={path} onChange={setPath} placeholder="/mnt/disk2/sfc-backups" />
       </Field>
       <Field label={tr('보존 개수')} error={kErr} hint={tr('데이터 저장소마다. 넘으면 오래된 백업부터 지웁니다. 0이면 모두 남김')}>
         <input inputMode="numeric" value={keep} style={{ width: 120 }} onChange={(e) => setKeep(e.target.value.replace(/\D/g, ''))} />

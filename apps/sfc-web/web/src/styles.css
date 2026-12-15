@@ -721,11 +721,13 @@ button.chip[disabled] { opacity: .5; cursor: not-allowed; }
 .m-ph .help { font-size: 12px; line-height: 18px; color: var(--muted); background: none; border: 0; padding: 0; margin: 0; border-radius: 0; display: block; }
 /* 메뉴 서랍 (PC 왼쪽 메뉴와 같은 색) */
 .m-drw { position: fixed; left: 0; top: 0; bottom: 0; width: min(280px, 82vw); z-index: 71; background: var(--nav, #1c2027); padding: calc(12px + env(safe-area-inset-top)) 8px calc(12px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; box-shadow: 8px 0 24px rgba(22, 25, 31, .25); font-size: 15px; }
-.m-drw > a, .m-drw > button { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-radius: 6px; color: #c9ced6; text-decoration: none; background: none; border: 0; font: inherit; text-align: left; cursor: pointer; }
-.m-drw > a.on { background: #2f3540; color: #fff; font-weight: 500; }
-.m-drw > a small { margin-left: auto; color: #8a919c; font-size: 11px; white-space: nowrap; }
-.m-drw > .red { color: #ff8a8a; }
+.m-drw .m-row { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-radius: 6px; color: #c9ced6; text-decoration: none; background: none; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.m-drw .m-row.on { background: #2f3540; color: #fff; font-weight: 500; }
+.m-drw .m-row small { margin-left: auto; color: #8a919c; font-size: 11px; white-space: nowrap; }
+.m-drw .red { color: #ff8a8a; }
 .m-drw .g { padding: 14px 12px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #8a919c; }
+.m-drw .g.sub { padding: 10px 12px 2px; font-weight: 500; letter-spacing: 0; }
+.m-drw [role="group"] { display: flex; flex-direction: column; gap: 2px; }
 .mtile { color: inherit; text-decoration: none; }
 .mtile.warn { background: var(--wa-soft); border-color: var(--wa-line); }
 .mtile.warn b { color: var(--wa-text); }
@@ -1278,3 +1280,7 @@ input.srch { height: 36px; border: 1px solid var(--accent); box-shadow: 0 0 0 3p
   .gs-row > .small { grid-column: 2; }
   .gs-foot { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* 왼쪽 메뉴 묶음(UI P5): 범위 제목 아래 묶음 제목은 한 단계 작게 */
+.nav .nav-grp { display: flex; flex-direction: column; gap: 2px; }
+.nav .grp.sub { padding: 10px 12px 2px; font-weight: 500; letter-spacing: 0; }

@@ -2,6 +2,7 @@
 
 // 넓은 화면의 공통 틀: 위쪽 막대(범위 전환) · 범위마다 하나인 왼쪽 메뉴 (캔버스 v2 Shell).
 import { nodeName } from '../lib/nodeNames';
+import { groupNav, type NavGroup } from './navGroups';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, useSession } from '../auth/session';
@@ -363,39 +364,39 @@ export interface NavItem {
   match?: string;
   /** 옆에 내가 결정할 승인 수를 단다 */
   approvals?: boolean;
+  /** 왼쪽 메뉴의 묶음(layout/navGroups.ts) */
+  group?: NavGroup;
 }
 
 export function clusterItems(): NavItem[] {
   return [
-    { to: '/c', label: tr('개요'), end: true },
-    { to: '/c/approvals', label: tr('승인 대기'), approvals: true },
-    { to: '/c/nodes', label: tr('노드') },
-    { to: '/c/tenants', label: tr('테넌트') },
-    { to: '/c/ingress', label: tr('인그레스') },
-    { to: '/c/domains', label: tr('도메인·인증서') },
-    { to: '/c/images', label: tr('이미지') },
-    { to: '/c/policy', label: tr('정책') },
-    { to: '/c/backup', label: tr('백업') },
-    { to: '/c/users', label: tr('사용자') },
-    { to: '/c/log', label: tr('기록') },
-    { to: '/c/settings', label: tr('설정') },
+    { to: '/c', label: tr('개요'), end: true, group: 'overview' },
+    { to: '/c/approvals', label: tr('승인 대기'), approvals: true, group: 'overview' },
+    { to: '/c/nodes', label: tr('노드'), group: 'cluster' },
+    { to: '/c/tenants', label: tr('테넌트'), group: 'cluster' },
+    { to: '/c/ingress', label: tr('인그레스'), group: 'network' },
+    { to: '/c/domains', label: tr('도메인·인증서'), group: 'network' },
+    { to: '/c/images', label: tr('이미지'), group: 'apps' },
+    { to: '/c/users', label: tr('사용자'), group: 'cluster' },
+    { to: '/c/log', label: tr('기록'), group: 'log' },
+    { to: '/c/settings', label: tr('설정'), group: 'settings' },
   ];
 }
 
 export function tenantItems(t: string): NavItem[] {
   const b = `/t/${encodeURIComponent(t)}`;
   return [
-    { to: b, label: tr('홈'), end: true },
-    { to: `${b}/approvals`, label: tr('승인 대기'), approvals: true },
-    { to: `${b}/apps`, label: tr('앱') },
-    { to: `${b}/containers`, label: tr('컨테이너') },
-    { to: `${b}/automation/cd`, label: tr('자동화'), match: `${b}/automation` },
-    { to: `${b}/images`, label: tr('이미지') },
-    { to: `${b}/network`, label: tr('네트워크') },
-    { to: `${b}/ingress`, label: tr('인그레스') },
-    { to: `${b}/data`, label: tr('데이터') },
-    { to: `${b}/log`, label: tr('기록') },
-    { to: `${b}/settings`, label: tr('테넌트 설정') },
+    { to: b, label: tr('홈'), end: true, group: 'overview' },
+    { to: `${b}/approvals`, label: tr('승인 대기'), approvals: true, group: 'overview' },
+    { to: `${b}/apps`, label: tr('앱'), group: 'apps' },
+    { to: `${b}/containers`, label: tr('컨테이너'), group: 'apps' },
+    { to: `${b}/automation/cd`, label: tr('자동화'), match: `${b}/automation`, group: 'apps' },
+    { to: `${b}/images`, label: tr('이미지'), group: 'apps' },
+    { to: `${b}/network`, label: tr('네트워크'), group: 'network' },
+    { to: `${b}/ingress`, label: tr('인그레스'), group: 'network' },
+    { to: `${b}/data`, label: tr('데이터'), group: 'data' },
+    { to: `${b}/log`, label: tr('기록'), group: 'log' },
+    { to: `${b}/settings`, label: tr('테넌트 설정'), group: 'settings' },
   ];
 }
 
@@ -411,21 +412,25 @@ export function ScopeNav() {
       {it.approvals && count > 0 && <small className="nav-n">{count}</small>}
     </NavLink>
   );
+  const grouped = (g: { id?: string; title?: string; items: NavItem[] }) => (
+    <div key={g.id ?? 'loose'} className="nav-grp" role="group" aria-label={g.title}>
+      {g.title && <span className="grp sub">{g.title}</span>}
+      {g.items.map(link)}
+    </div>
+  );
   // 노드 셸 권한만 받은 사람의 클러스터 메뉴는 '노드' 하나 (캔버스 v2 Shell)
   const cluster = shellOnly ? clusterItems().filter((it) => it.to === '/c/nodes') : clusterItems();
   return (
-    <nav className="nav" aria-label={tr('주 메뉴')}>
+    <nav className="nav" aria-label={scope?.kind === 'cluster' ? `${tr('주 메뉴')} · ${tr('클러스터')}` : scope ? `${tr('주 메뉴')} · ${tr('테넌트 {t}', { t: scope.tenant })}` : tr('주 메뉴')}>
       {link({ to: '/', label: tr('대시보드'), end: true })}
       {scope?.kind === 'cluster' && (
         <>
-          <span className="grp">{tr('클러스터')}</span>
-          {cluster.map(link)}
+          {groupNav(cluster).map(grouped)}
         </>
       )}
       {scope?.kind === 'tenant' && (
         <>
-          <span className="grp">{tr('테넌트 {t}', { t: scope.tenant })}</span>
-          {tenantItems(scope.tenant).map(link)}
+          {groupNav(tenantItems(scope.tenant)).map(grouped)}
         </>
       )}
     </nav>

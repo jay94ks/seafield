@@ -23,7 +23,21 @@ import (
 // node-b is a member with its own signed gateway listener.
 func gatewayDiffFixture(t *testing.T) *backupCoreFixture {
 	t.Helper()
-	f, b, _ := managedDNSProjectionFixture(t)
+	f, _ := gatewayDiffFixtureWithKey(t)
+	return f
+}
+
+// gatewayDiffFixtureWithKey also returns node-b's key (the gateway-only node).
+func gatewayDiffFixtureWithKey(t *testing.T) (*backupCoreFixture, ed25519.PrivateKey) {
+	t.Helper()
+	return gatewayDiffFixtureOnly(t, false)
+}
+
+// gatewayDiffFixtureOnly with onlyA makes node-b the hsim shape: a member the
+// tenant never listed, on the node default limit.
+func gatewayDiffFixtureOnly(t *testing.T, onlyA bool) (*backupCoreFixture, ed25519.PrivateKey) {
+	t.Helper()
+	f, b, _ := managedDNSProjectionFixtureWith(t, onlyA)
 	f.session.Scopes[0].Actions = append(f.session.Scopes[0].Actions, access.Deploy)
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
 	for _, scope := range []string{"", "tenant"} {
@@ -33,6 +47,17 @@ func gatewayDiffFixture(t *testing.T) *backupCoreFixture {
 		limit.Revision = 0
 		limit.Capacity.CPU, limit.Capacity.Memory = 4e9, 256<<20
 		f.apply("gw-quota-"+scope, "set-node-quota", expected, limit, state.Applied)
+	}
+	for _, scope := range []string{"", "tenant"} {
+		if onlyA {
+			break
+		}
+		resources, _ := f.p.Resources(f.s)
+		limit, _ := resources.Quotas.Limit(scope, "node-b")
+		expected := limit.Revision
+		limit.Revision = 0
+		limit.MaxIngressInstances, limit.MaxIngressListeners, limit.MaxIngressRequests, limit.MaxIngressConnections, limit.IngressBufferBytes = 16, 64, 2048, 16384, 128<<20
+		f.apply("gw-quota-b-"+scope, "set-node-quota", expected, limit, state.Applied)
 	}
 	configuration := gatewayPortConfiguration(false)
 	book, err := f.p.IngressManagement(f.s)
@@ -65,8 +90,10 @@ func gatewayDiffFixture(t *testing.T) *backupCoreFixture {
 	f.s = next
 	catalog, _ := f.p.Catalog(f.s)
 	tenant, _ := catalog.Tenant("tenant")
-	f.apply("gw-withdraw-b", "set-nodes", tenant.Revision, NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a"}), state.Applied)
-	return f
+	if !onlyA {
+		f.apply("gw-withdraw-b", "set-nodes", tenant.Revision, NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a"}), state.Applied)
+	}
+	return f, b
 }
 
 func gatewayDiffDocument(taskNode string) []byte {
@@ -94,10 +121,19 @@ func TestDiffOfGatewayOnlyNodeEndToEnd(t *testing.T) {
 // gatewayDeployFeatures is every gateway feature the hsim shape needs.
 func gatewayDeployFeatures(t *testing.T, approval bool) (buildinfo.Features, AppPlanOptions) {
 	t.Helper()
+	return gatewayDeployFeaturesWith(t, approval, false)
+}
+
+// gatewayDeployFeaturesWith adds app-gateway-backend-grant when grant is set.
+func gatewayDeployFeaturesWith(t *testing.T, approval, grant bool) (buildinfo.Features, AppPlanOptions) {
+	t.Helper()
 	list := []buildinfo.Feature{buildinfo.AppIngressDomainPermitV1, buildinfo.AppIngressGatewayGrantV1, buildinfo.AppGatewayStepNodeV1}
 	opts := AppPlanOptions{IngressDomainPermit: true, IngressGatewayGrant: true, GatewayStepNode: true}
 	if approval {
 		list, opts.GatewayApproval = append(list, buildinfo.AppGatewayApprovalV1), true
+	}
+	if grant {
+		list, opts.GatewayBackendGrant = append(list, buildinfo.AppGatewayBackendGrantV1), true
 	}
 	features, ok := buildinfo.NewFeatures(list...)
 	if !ok {

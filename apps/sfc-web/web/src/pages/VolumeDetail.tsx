@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useMemo, useState } from 'react';
-import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useTenantRole } from '../auth/session';
 import { volumes } from '../api/endpoints';
 import { Badge, Card, KV, PageHeader } from '../components/ui';
 import { Load } from '../components/states';
 import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
+import { hubNavItems } from '../lib/actions';
 import { Menu } from '../components/Menu';
 import { RelatedStrip } from '../components/RelatedStrip';
 import { ago, fmtBytes } from '../lib/format';
@@ -37,6 +38,7 @@ export function VolumeDetailPage() {
   const detail = useVolumeDetail(tenant, v);
   const relations = useMemo(() => (v ? volumeRelations(tenant, v, nodeLabelOf) : []), [tenant, v, nodeLabelOf]);
   const [dlg, setDlg] = useState<'users' | 'move' | 'cap' | 'del'>();
+  const nav = useNavigate();
   const base = paths.volume(tenant, name);
   const taken = (list.data?.items ?? []).map((x) => x.name);
   if (!tenant) return <NoTenant />;
@@ -63,6 +65,7 @@ export function VolumeDetailPage() {
                 label={tr('{name} 작업', { name })}
                 items={[
                   { label: tr('쓰는 앱 보기'), onSelect: () => setDlg('users') },
+                  ...hubNavItems('volume', { tenant, name }, nav),
                   { label: tr('용량 늘리기…'), onSelect: () => setDlg('cap'), disabledReason: !isAdmin ? tr('시스템 관리자만 바꿀 수 있습니다') : undefined },
                   { label: tr('이관…'), onSelect: () => setDlg('move'), disabledReason: moveBlocked(v, canDeploy) },
                   { label: '', sep: true },

@@ -15,6 +15,7 @@ import { MutationError, OpPanel, sendOp, useMutation } from '../components/OpPan
 import { Refresh } from '../components/Refresh';
 import { Load } from '../components/states';
 import { Tabs } from '../components/Tabs';
+import { SettingsTabs } from './AiSettings';
 import { useToast } from '../components/Toast';
 import { Badge, Card, Field, HelpBox, PageHeader } from '../components/ui';
 import { useToV2 } from '../layout/Scope';
@@ -32,14 +33,18 @@ import { bookLive, BOOK, serversLive } from '../lib/liveTopics';
 /** 정책 탭 (캔버스 Map: 바깥 연결 · 외부 이름 확인 · 방화벽 기본값) */
 export function PolicyTabs() {
   return (
-    <Tabs
-      label={tr('정책 탭')}
-      items={[
-        { to: '/c/policy', label: tr('바깥 연결') },
-        { to: '/c/policy/upstreams', label: tr('외부 이름 확인') },
-        { to: '/c/policy/firewall', label: tr('방화벽 기본값') },
-      ]}
-    />
+    <>
+      <SettingsTabs />
+      <Tabs
+        sub
+        label={tr('정책 탭')}
+        items={[
+          { to: '/c/settings/policy', label: tr('바깥 연결') },
+          { to: '/c/settings/policy/upstreams', label: tr('외부 이름 확인') },
+          { to: '/c/settings/policy/firewall', label: tr('방화벽 기본값') },
+        ]}
+      />
+    </>
   );
 }
 

@@ -11,6 +11,7 @@ import type { StorageRoot } from '../api/types';
 import { Dialog } from '../components/Dialog';
 import { MutationError, OpPanel, sendOp, useMutation } from '../components/OpPanel';
 import { Field } from '../components/ui';
+import { HostPathInput, onSystemDisk, SystemDiskWarn } from '../components/HostPathInput';
 import { fmtBytes } from '../lib/format';
 import { usePoll } from '../lib/usePoll';
 import { tenantList } from '../api/endpoints';
@@ -40,6 +41,10 @@ export function rootTargets(dev: DNodeDevices | undefined): RootTarget[] {
     else for (const p of d.parts ?? []) for (const m of mountsOf(p)) out.push({ kind: 'mount', disk: d, part: p, mount: m, managed: !!dev && managedRecord(dev, p)?.path === m });
   }
   return out;
+}
+/** 이 노드의 마운트 지점들(디스크 목록을 못 읽었으면 undefined) */
+export function devMounts(dev: DNodeDevices | undefined): string[] | undefined {
+  return dev ? (dev.disks ?? []).flatMap((d) => (d.parts ?? []).flatMap((p) => [...(p.mounts ?? []), ...(p.holders ?? []).flatMap((h) => h.mounts ?? [])])) : undefined;
 }
 const keyOf = (t: RootTarget) => (t.kind === 'mount' ? `m:${t.part.name}:${t.mount}` : `${t.kind}:${t.disk.name}`);
 
@@ -83,6 +88,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
   const [mpath, setMpath] = useState('');
   const [mpathTouched, setMpathTouched] = useState(false);
   const [typed, setTyped] = useState('');
+  const [sysAck, setSysAck] = useState(false);
   const [all, setAll] = useState(true);
   const [tenants, setTenants] = useState<string[]>([]);
   const [cap, setCap] = useState('');
@@ -116,7 +122,8 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
   const mpathErr = unused && !started && mountPath ? mountPathError(mountPath, dev) : undefined;
   const capBytes = cap.trim() ? Math.round(Number(cap) * GiB) : 0;
   const capErr = cap.trim() && !(Number(cap) > 0 && capBytes <= 2 ** 60) ? tr('0보다 큰 GiB 값(비우면 한도 없음)') : undefined;
-  const okTarget = direct ? !!path && !pathErr : t?.kind === 'mount' ? t.managed : !!unused?.ok;
+  const sysDisk = direct && !!path && !pathErr && onSystemDisk(path, devMounts(dev));
+  const okTarget = direct ? !!path && !pathErr && (!sysDisk || sysAck) : t?.kind === 'mount' ? t.managed : !!unused?.ok;
   const ready = !!rid && !idErr && !subErr && !takenErr && !dnameErr && !mpathErr && !capErr && okTarget && (!unused || (!!label && !!mountPath && typed === unused.disk.name)) && !busy;
   const root = (p: string) => ({ id: rid, path: p, tenants: all ? [] : [...tenants].sort(), ...(all ? { allTenants: true } : {}), ...(capBytes ? { capacityBytes: capBytes } : {}) });
 
@@ -219,9 +226,12 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
         </Field>
       )}
       {direct && (
-        <Field label={tr('경로')} error={pathErr} hint={tr('이미 있는 빈 디렉터리 · ext4만 · 노드가 파일 시스템·겹침을 확인합니다. Seafield Cluster가 마운트하지 않은 디스크(fstab 등)는 sfcd가 하위 경로를 만들지 않으므로 전체 경로를 적습니다')}>
-          <input className="mono" value={path} onChange={(e) => setPath(e.target.value.trim())} placeholder="/mnt/media/sfc" disabled={started} />
-        </Field>
+        <>
+          <Field label={tr('경로')} error={pathErr} hint={tr('없는 폴더는 노드가 만듭니다 · ext4만 · 노드가 파일 시스템·겹침을 확인합니다. 폴더 찾아보기로 고르거나 직접 적습니다. 운영자가 직접 마운트한 디스크(fstab 등)는 전체 경로를 적습니다')} group>
+            <HostPathInput node={node} value={path} onChange={setPath} placeholder="/mnt/media/sfc" disabled={started} mounts={devMounts(dev)} />
+          </Field>
+          <SystemDiskWarn path={pathErr ? '' : path} mounts={devMounts(dev)} ack={sysAck} onAck={setSysAck} disabled={started} />
+        </>
       )}
       {unused && (
         <>

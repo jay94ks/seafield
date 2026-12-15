@@ -75,6 +75,10 @@ type grantBackendKey struct {
 type grantBackend struct {
 	to  netip.AddrPort
 	app string // tenant "\x00" app
+	// via is the key of the gateway-only node that owns the ingress goal
+	// listing this backend (Spec.ViaGrant): the committed goal itself, not a
+	// tree Placement, names that gateway. Zero for every other backend.
+	via sfcp.Identity
 }
 
 // grantTable is one consistent snapshot of what may be connected to.
@@ -144,10 +148,14 @@ func buildGrantTable(placed map[string]map[string]bool, nodeKey func(node string
 	for _, o := range ownedBackends(p, self) {
 		app := o.Tenant + "\x00" + o.App
 		b := o.Backend
-		if len(placed[app]) == 0 || b.Suspended || b.Draining || !b.Address.IsValid() || b.Port == 0 {
+		if len(placed[app]) == 0 && !o.ViaGrant || b.Suspended || b.Draining || !b.Address.IsValid() || b.Port == 0 {
 			continue
 		}
-		t.backends[grantBackendKey{o.Key, o.Service, b.Task, b.Generation}] = grantBackend{netip.AddrPortFrom(b.Address, b.Port), app}
+		gb := grantBackend{to: netip.AddrPortFrom(b.Address, b.Port), app: app}
+		if o.ViaGrant {
+			gb.via = sfcp.Identity(o.Gateway)
+		}
+		t.backends[grantBackendKey{o.Key, o.Service, b.Task, b.Generation}] = gb
 	}
 	return t
 }
@@ -163,6 +171,9 @@ func (t *grantTable) allows(node string, key sfcp.Identity, q grantRequest, now 
 	b, ok := t.backends[grantBackendKey{q.Key, q.Service, q.Task, q.Generation}]
 	if !ok {
 		return netip.AddrPort{}, false
+	}
+	if b.via != (sfcp.Identity{}) && key == b.via {
+		return b.to, true
 	}
 	want, placed := t.placed[b.app][node]
 	if !placed || want != key {

@@ -234,7 +234,16 @@ func (g goneStub) refusal(revision, generation uint64) string {
 
 // decodeFor decodes with the node-local verdict only for a local instance key.
 func decodeFor(key, value string) (Spec, error) {
-	return decodeSpec(value, strings.HasPrefix(key, LocalInstancePrefix))
+	if strings.HasPrefix(key, LocalInstancePrefix) {
+		return decodeSpec(value, true)
+	}
+	// The instance of a gateway-only node's own goal serves from granted
+	// backends its goal's spec marks (Spec.ViaGrant); any other instance
+	// still refuses a grant.
+	if s, err := decodeSpec(value, true); err == nil && s.ViaGrant {
+		return s, nil
+	}
+	return decodeSpec(value, false)
 }
 
 func validateRecord(r instanceRecord) error { return validateRecordFor("", r) }

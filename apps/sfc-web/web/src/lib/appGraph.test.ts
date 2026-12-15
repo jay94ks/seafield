@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import YAML from 'yaml';
+import hsimCompute from './testdata/hsim-compute-app.yaml?raw';
 import { autoLayout, checkGraph, edgeId, graphToYaml, nodeId, yamlToGraph } from './appGraph';
 
 const SRC = `# 상점
@@ -109,7 +110,7 @@ describe('app.yaml ⇄ 그래프', () => {
     expect(doc.networks).toEqual({ front: { external: true } });
   });
 
-  it('검사: 이미지 없음, 상대 마운트 경로, 시작 순서 고리, 열지 않은 포트', () => {
+  it('검사: 이미지 없음, 상대 마운트 경로, 시작 순서 고리', () => {
     const g = yamlToGraph(SRC);
     g.nodes.find((n) => n.id === 'service:db')!.service!.image = '';
     g.edges.find((e) => e.kind === 'volume')!.props.target = 'data';
@@ -119,7 +120,8 @@ describe('app.yaml ⇄ 그래프', () => {
     expect(texts.some((t) => t.includes('이미지가 없습니다'))).toBe(true);
     expect(texts.some((t) => t.includes('/로 시작'))).toBe(true);
     expect(texts.some((t) => t.includes('고리'))).toBe(true);
-    expect(texts.some((t) => t.includes('열지 않았습니다'))).toBe(true);
+    // 경로는 컨테이너 포트를 가리키므로 서비스가 포트를 열었는지는 보지 않는다
+    expect(texts.some((t) => t.includes('열지 않았습니다'))).toBe(false);
   });
 
   it('자동 정렬: 인그레스 < 기다리는 서비스 < 먼저 뜨는 서비스 < 공유 자원', () => {
@@ -139,3 +141,16 @@ describe('app.yaml ⇄ 그래프', () => {
   });
 });
 
+
+describe('checkGraph on the real hsim-compute app', () => {
+  it('has no issues when the tenant has the shared resources by their external names', () => {
+    const g = yamlToGraph(hsimCompute);
+    const issues = checkGraph(g, { networks: ['hsim-net'], volumes: ['hsim-data'], secrets: ['hsbpc/HSBPC_TOKEN'] });
+    expect(issues).toEqual([]);
+  });
+  it('still warns when an external resource is missing from the tenant', () => {
+    const g = yamlToGraph(hsimCompute);
+    const issues = checkGraph(g, { networks: ['other'], volumes: ['hsim-data'], secrets: [] });
+    expect(issues.map((i) => i.text)).toEqual([expect.stringContaining('hsim-net')]);
+  });
+});

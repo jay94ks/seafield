@@ -23,7 +23,12 @@ func (r *Runtime) noteStepResult(s state.State, app control.AppView, step deploy
 		return
 	}
 	check := r.explainStepCommand(s, cmd)
-	logsub.Infof(logsub.Engine, "app step %s on %s (op %s): its command committed code %d (%s); refusing check on this view: %s", step.Key, step.Node, app.Operation.ID, result.Code, result.Reason, check)
+	if s.Index() > result.Index {
+		// The node keeps no view at the commit's index: the replay below is on
+		// a later one.
+		check = "view later than commit: " + check
+	}
+	logsub.Infof(logsub.Engine, "app step %s on %s (op %s): its command committed code %d at index %d, revision %d (%q); refusing check on this view (index %d): %s", step.Key, step.Node, app.Operation.ID, result.Code, result.Index, result.Revision, result.Reason, s.Index(), check)
 }
 
 // noteOnce reports whether id is new, remembering it in the bounded memo that
@@ -66,14 +71,18 @@ func (r *Runtime) explainStepCommand(s state.State, cmd state.Command) string {
 		}
 		return err
 	}
-	_, result, err := state.ApplyTransactional(s, s.Index()+1, cmd, validate, p.Reduce, p.AdmitModule, p.AdmitAppMutation, p.AdmitAppPatch)
+	// The step's own admission (AdmitAppMutation) is skipped: on a view after
+	// the commit the stage already has its result, which would only answer
+	// Forbidden. What is replayed is the object write and its validation.
+	admit := func(state.State, state.Command) bool { return true }
+	_, result, err := state.ApplyTransactional(s, s.Index()+1, cmd, validate, p.Reduce, p.AdmitModule, admit, p.AdmitAppPatch)
 	switch {
 	case err != nil:
 		return "REPLAY_ERROR"
 	case stage != "":
 		return "validate_" + stage
 	case result.Code != state.Applied:
-		return fmt.Sprintf("code_%d", result.Code)
+		return fmt.Sprintf("code_%d (see state.Code: 1 condition, 2 invalid, 3 conflict, 4 forbidden, 5 expired, 6 ledger)", result.Code)
 	}
-	return "NONE"
+	return "NONE: the command applies on this view; the refusal was in the view it met (compare its index)"
 }

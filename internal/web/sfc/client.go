@@ -141,6 +141,12 @@ type Conn interface {
 	// only that tenant's storage-root disks of its allowed nodes, without
 	// device names. node empty = every visible node. Timestamps are Unix ms.
 	NodeDisks(ctx context.Context, tenant, node, after string) (NodeDisksPage, error)
+	// NodeDirs: `node-dirs`, system administrators. One page of the
+	// sub-directory names of path on node (names only, one level, read on
+	// demand). CodeUnavailable when the node cannot answer (an older build
+	// without the feature, or unreachable); CodeMissing when path is not a
+	// directory there; CodeInvalid for a path the node refuses to list.
+	NodeDirs(ctx context.Context, node, path, after string) (NodeDirsPage, error)
 	// MeshLinks: `mesh-links`. tenant as NodeDisks but Read is enough;
 	// node empty = every pair. Ends (each side's observation) only in the
 	// cluster-wide admin view. Timestamps are Unix ms.

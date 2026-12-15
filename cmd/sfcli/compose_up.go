@@ -35,7 +35,7 @@ func fetchComposePlanSources(ctx context.Context, c userauth.Client, target sfcp
 	if _, err := (cliprofile.Selection{Tenant: tenant}).CheckTenant("", document.Sfc.Tenant, true); err != nil {
 		return nil, err
 	}
-	request := control.AppPlanRequest{Standalone: o.standalone, Document: raw, Project: o.project.value, Deployment: o.deployment.value, Node: o.node.value, Diff: o.method == "diff"}
+	request := control.AppPlanRequest{Standalone: o.standalone, Document: raw, Project: o.project.value, Deployment: o.deployment.value, Node: o.node.value, Diff: o.method == "diff", ReplaceAll: o.replaceAll}
 	request.CheckerSources = facts
 	artifact, err := c.StreamAppPlan(ctx, target, stored.Session, tenant, request)
 	if err != nil {
@@ -47,7 +47,7 @@ func fetchComposePlanSources(ctx context.Context, c userauth.Client, target sfcp
 		}
 	} else {
 		if _, err := deployment.DecodeBlueprint(artifact); err != nil {
-			return nil, err
+			return nil, skewError(ctx, c, target, err)
 		}
 	}
 	return artifact, nil
@@ -134,10 +134,10 @@ func runComposeUp(ctx context.Context, o composeOptions, tenant, home string, c 
 		}
 		plan, err := deployment.DecodeBlueprint(artifact)
 		if err != nil {
-			return failure(diagnostic, err, 2)
+			return failure(diagnostic, skewError(ctx, c, target, err), 2)
 		}
 		if err := plan.CheckAppInput(); err != nil {
-			return failure(diagnostic, err, 2)
+			return failure(diagnostic, skewError(ctx, c, target, err), 2)
 		}
 		if plan.Scope().Tenant != tenant || plan.Scope().Cluster != c.Cluster || plan.Scope().Actor != stored.Session.User {
 			return failure(diagnostic, errors.New("plan scope does not match current cluster/user/tenant"), 2)

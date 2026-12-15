@@ -124,7 +124,7 @@ function DesktopWebSettings() {
             {/* 같은 줄 카드 높이를 맞추려고 짧은 카드(로그인 · 웹 앱 정보)는 한 칸에 쌓는다 */}
             <div className="bn info" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <span>{tr('웹 데이터(bbolt) 백업은 백업 메뉴에서 받고 되살립니다')}</span>
-              <Link to="/c/backup/web">{tr('백업 › 웹 데이터 백업 →')}</Link>
+              <Link to="/c/settings/backup/web">{tr('백업 › 웹 데이터 백업 →')}</Link>
             </div>
             <div className="grid-2">
               <SealCard seal={d.seal} onChanged={q.refresh} />

@@ -35,3 +35,21 @@ func TestVersion(t *testing.T) {
 		t.Fatalf("Line = %q", line)
 	}
 }
+
+func TestVersionRevision(t *testing.T) {
+	defer func(b, r string) { build, revision = b, r }(build, revision)
+	code := fmt.Sprintf("%d.%d", Major, Minor)
+	for _, c := range []struct{ build, revision, want string }{
+		{"2", "28", code + ".2.28"},
+		{"2", "0", code + ".2.0"},
+		{"2", "", code + ".2"},
+		{"2", "028", code + ".2"},
+		{"2", "x", code + ".2"},
+		{"", "28", code + ".0-dev"}, // a revision without a build is no release
+	} {
+		build, revision = c.build, c.revision
+		if got := Version(); got != c.want {
+			t.Errorf("build %q revision %q: Version() = %q, want %q", c.build, c.revision, got, c.want)
+		}
+	}
+}

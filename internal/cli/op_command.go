@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -61,6 +62,7 @@ func OpCommand(open func() (*Ops, error), format *FormatFlag, kinds map[string]H
 		}
 		return Print(c.Out, format.Format(), op, nil)
 	}
+	var localOnly bool
 	return &Command{
 		Name:  "op",
 		Short: "Check and resume changes sent from this computer",
@@ -72,6 +74,13 @@ request again. A new command is never needed to finish an old one.`,
 			{
 				Name:  "list",
 				Short: "List operations sent from this computer, newest first",
+				Long: `Operations still sending or running are first checked with the server (the
+newest ` + fmt.Sprint(listRefreshMax) + `, a few seconds each) so a settled one is not shown as unfinished
+just because the command that sent it was interrupted. A server that cannot
+be reached leaves the saved state as it is.`,
+				Flags: func(fs *flag.FlagSet) {
+					fs.BoolVar(&localOnly, "local", false, "do not ask the server; show the saved states")
+				},
 				Run: withOps(func(c *Context, x *Ops, args []string) error {
 					if len(args) != 0 {
 						return Usagef("list takes no arguments")
@@ -79,6 +88,9 @@ request again. A new command is never needed to finish an old one.`,
 					ops, err := x.List()
 					if err != nil {
 						return err
+					}
+					if !localOnly {
+						ops = refreshOps(c, x, ops, kinds)
 					}
 					return Print(c.Out, format.Format(), ops, func() Rows {
 						t := Rows{Header: []string{"id", "state", "created", "context", "command"}}
@@ -156,4 +168,43 @@ func pruneCommand(withOps func(func(*Context, *Ops, []string) error) func(*Conte
 			})
 		}),
 	}
+}
+
+const (
+	listRefreshMax     = 16
+	listRefreshTimeout = 5 * time.Second
+)
+
+// refreshOps asks the server about the newest unfinished operations and saves
+// what it says, so `op list` agrees with `op show`. It only reads: no request
+// is sent again. Any failure (offline, expired login, unknown kind) leaves
+// that operation as saved; a list must work without the server.
+func refreshOps(c *Context, x *Ops, ops []Op, kinds map[string]Handler) []Op {
+	asked := 0
+	for i, op := range ops {
+		if op.State.Final() {
+			continue
+		}
+		h, ok := kinds[op.Kind]
+		if !ok || h.Show == nil {
+			continue
+		}
+		if asked++; asked > listRefreshMax || c.Ctx.Err() != nil {
+			break
+		}
+		ctx, cancel := context.WithTimeout(c.Ctx, listRefreshTimeout)
+		cc := *c
+		cc.Ctx = ctx
+		state, detail, err := h.Show(&cc, op)
+		cancel()
+		if err != nil || (state == op.State && detail == op.Detail) {
+			continue
+		}
+		if x.Update(op.ID, state, detail) == nil {
+			if fresh, err := x.Get(op.ID); err == nil {
+				ops[i] = fresh
+			}
+		}
+	}
+	return ops
 }

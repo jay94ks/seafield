@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
@@ -27,13 +28,16 @@ func TestMain(m *testing.M) { Main(m) }
 
 // A rolling restart on a real three-node cluster (devel/design/upgrades.md
 // 3-5, 3-8 U6b): each node is restarted in turn while the other two keep
-// the cluster, changes keep applying, and an app deploys and runs. 0.1.0
-// has no feature outside its baseline (buildinfo.Baseline), so there is no
-// gated change to refuse here; the gating paths (FEATURE_UNAVAILABLE while
-// a member lacks a feature, features-used, an old build refusing a log
-// that uses a feature) were checked while the 0.1.0 sets went through
-// v2-v4 (Jay 2026-12-01 16:12-16:14 KST) and come back with the first
-// feature after 0.1.0, through Without.
+// the cluster, changes keep applying, and an app deploys and runs.
+//
+// The restarted nodes are an OLD build: they leave out every feature outside
+// the baseline (Without), so the cluster's feature set is the baseline and no
+// change may record a feature as used. Node-0 keeps the current build with
+// all of its non-baseline features: a cluster whose nodes all run the current
+// build legitimately records those (every 0.1.2.x feature), which this test
+// must not mistake for a gating failure. The gating paths (FEATURE_UNAVAILABLE
+// while a member lacks a feature, an old build refusing a log that uses a
+// feature) are checked elsewhere, through Without.
 func TestRollingUpgradeMixedBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts real sfcd nodes")
@@ -60,12 +64,21 @@ func TestRollingUpgradeMixedBuilds(t *testing.T) {
 		c.Change(i, "domain-"+host, control.IngressTreeChangeAction, root(), control.IngressTreeChange{Scope: control.IngressClusterScope, Ops: []tree.Op{{Op: tree.OpDomainAdd, Address: host, Value: raw}}})
 	}
 	domain(0, "shop.example")
-	if err := c.Restart(1); err != nil {
+	var gated []string // the features an old build does not have
+	for _, f := range buildinfo.Own.List() {
+		if !buildinfo.Baseline(f) {
+			gated = append(gated, f.String())
+		}
+	}
+	if len(gated) == 0 {
+		t.Fatal("the build has no feature outside the baseline: the test would not be mixed")
+	}
+	if err := c.Restart(1, gated...); err != nil {
 		t.Fatal("restart node-1", err)
 	}
 	domain(1, "a.example")
 	mixedDeploy(t, c)
-	if err := c.Restart(2); err != nil {
+	if err := c.Restart(2, gated...); err != nil {
 		t.Fatal("restart node-2", err)
 	}
 	domain(2, "b.example")

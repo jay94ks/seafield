@@ -251,9 +251,15 @@ func TestOpCommand(t *testing.T) {
 	_ = x.Add(Op{ID: "old1", Kind: "retired-kind", Context: "prod", Summary: "x"})
 	x.Close()
 
-	if code, out, _ := run(t, root, "op", "list"); code != 0 || !strings.Contains(out, "bk01") || !strings.Contains(out, "sending") {
-		t.Fatalf("list %d %q", code, out)
+	if code, out, _ := run(t, root, "op", "list", "--local"); code != 0 || !strings.Contains(out, "bk01") || !strings.Contains(out, "sending") || shown != 0 {
+		t.Fatalf("list --local %d %q", code, out)
 	}
+	// Plain list asks the server about unfinished operations and saves the
+	// answer; the unknown kind and a failing server leave the saved state.
+	if code, out, _ := run(t, root, "op", "list"); code != 0 || !strings.Contains(out, "accepted") || shown != 1 {
+		t.Fatalf("list %d %q shown=%d", code, out, shown)
+	}
+	shown = 0
 	if code, out, _ := run(t, root, "op", "show", "bk01", "-o", "json"); code != 0 || !strings.Contains(out, `"state": "accepted"`) || shown != 1 {
 		t.Fatalf("show %d %q", code, out)
 	}
@@ -269,5 +275,21 @@ func TestOpCommand(t *testing.T) {
 	}
 	if code, out, _ := run(t, root, "op", "prune"); code != 0 || !strings.Contains(out, "bk01") || strings.Contains(out, "old1") {
 		t.Fatalf("prune %d %q", code, out)
+	}
+}
+
+func TestOpListKeepsSavedStateWhenServerFails(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ops")
+	var format FormatFlag
+	kinds := map[string]Handler{"volume-backup": {
+		Show: func(*Context, Op) (State, string, error) { return Done, "", errors.New("offline") },
+	}}
+	open := func() (*Ops, error) { return OpenOps(dir) }
+	root := &Command{Name: "sfcli", Flags: func(fs *flag.FlagSet) { fs.Var(&format, "o", "output") }, Sub: []*Command{OpCommand(open, &format, kinds)}}
+	x, _ := open()
+	_ = x.Add(Op{ID: "bk01", Kind: "volume-backup", Context: "prod", Summary: "volume backup create shop/db"})
+	x.Close()
+	if code, out, _ := run(t, root, "op", "list"); code != 0 || !strings.Contains(out, "sending") {
+		t.Fatalf("list %d %q", code, out)
 	}
 }

@@ -464,6 +464,8 @@ export interface PlanReply {
   waitingHosts: string[];
   /** 배포가 바꾸는 인그레스 트리 slot. 예전 데몬이면 빈 배열 */
   ingressSlots: PlanIngressSlot[];
+  /** 교체 계획. blockedCode가 있으면 배포가 거절된다. 예전 데몬이면 없음 */
+  replacement?: { all?: boolean; blockedCode?: string; blocker?: string; waves: { node: string; tasks: string[] }[] };
 }
 export interface PlanIngressTarget {
   id: string;

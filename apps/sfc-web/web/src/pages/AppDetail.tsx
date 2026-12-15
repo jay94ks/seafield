@@ -41,6 +41,7 @@ import { useNodeName } from '../lib/nodeNames';
 import { AppSecretsTab } from './AppSecretsTab';
 import { useOpenFromQuery } from '../lib/openFromQuery';
 import { useUserNames } from '../lib/userNames';
+import { useComparePick } from '../lib/compareQuery';
 import { paths } from '../lib/paths';
 
 /** app.yaml에서 화면에 그릴 앱 구성을 뽑는다. 원문이 기준이고, 모르는 키는 무시한다. */
@@ -456,8 +457,8 @@ function Revisions({ a }: { a: AppView }) {
   const who = useUserNames(a.tenant);
   const list = usePoll((s) => appRevisions(a.tenant, a.app, s), [a.tenant, a.app], 0, appLive(a.tenant, a.app));
   const navigate = useNavigate();
-  const [pick, setPick] = useState<number[]>([]);
-  const [from, to] = [...pick].sort((x, y) => x - y);
+  const [pick, setPick] = useComparePick();
+  const [from, to] = pick;
   const left = usePoll((s) => (from ? appSource(a.tenant, a.app, from, s) : Promise.resolve(undefined)), [a.tenant, a.app, from], 0);
   const right = usePoll((s) => (to ? appSource(a.tenant, a.app, to, s) : Promise.resolve(undefined)), [a.tenant, a.app, to], 0);
   const toggle = (r: AppRevision) => setPick((p) => (p.includes(r.version) ? p.filter((x) => x !== r.version) : [...p, r.version].slice(-2)));
@@ -625,7 +626,7 @@ function MRevisions({ a }: { a: AppView }) {
   const list = usePoll((s) => appRevisions(a.tenant, a.app, s), [a.tenant, a.app], 0, appLive(a.tenant, a.app));
   const [chip, setChip] = useState('');
   const [shown, setShown] = useState(10);
-  const [pick, setPick] = useState<number[]>([]);
+  const [pick, setPick] = useComparePick();
   const [open, setOpen] = useState<{ v: number; with?: number }>();
   const press = useRef<{ t?: number; long?: boolean }>({});
   const all = list.data?.items ?? [];

@@ -306,8 +306,16 @@ func (l *Loop) pass(ctx context.Context, now time.Time, safe bool) (ran bool) {
 
 // earliest is when the loop must look again with no wake: the earliest
 // deadline, drift, retry or MinGap hold of any step, or the safety pass.
+//
+// A step that backs off (retry set) is looked at again at its retry, not
+// earlier: its own deadline and drift, already past, only mark it dirty and
+// pass() then skips it until the retry, so counting them made earliest()
+// return a past time and the loop spin until the retry. A step whose When()
+// is false is skipped by pass() with no run to advance its times, so a past
+// time of it is not a reason to wake either.
 func (l *Loop) earliest(safety time.Time) time.Time {
 	at := safety
+	now := l.now()
 	take := func(t time.Time) {
 		if !t.IsZero() && t.Before(at) {
 			at = t
@@ -315,16 +323,34 @@ func (l *Loop) earliest(safety time.Time) time.Time {
 	}
 	for i := range l.state {
 		st := &l.state[i]
+		if when := l.Steps[i].When; when != nil && !when() {
+			for _, t := range []time.Time{st.next, st.drift, st.retry} {
+				if t.After(now) {
+					take(t)
+				}
+			}
+			continue
+		}
+		if !st.retry.IsZero() {
+			// Held by the backoff and by MinGap; next and drift wait.
+			take(laterOf(st.retry, st.lastRun.Add(MinGap)))
+			continue
+		}
 		take(st.next)
 		take(st.drift)
-		take(st.retry)
-		// A step that backs off waits for its retry (taken above); one that
-		// is held by MinGap waits for the gap to end.
-		if st.retry.IsZero() && (len(st.dirty) != 0 || st.sub.pending()) {
+		// One that is held by MinGap waits for the gap to end.
+		if len(st.dirty) != 0 || st.sub.pending() {
 			take(st.lastRun.Add(MinGap))
 		}
 	}
 	return at
+}
+
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // backoff is the wait after the n-th error in a row (W5): 1, 2, 4, 8 … 30s,

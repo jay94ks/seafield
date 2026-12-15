@@ -80,7 +80,7 @@ func (r *Runtime) cancelStaleCheckerPreparation(v cluster.View) {
 	}
 	// A local read may cancel; every source/reserve/native permission still
 	// comes from its own latest quorum edge. No local view issues new work.
-	if _, err := r.controlPolicy.AppBindingPermit(v.State, r.Identity.Public, control.AppBindingRequest{Task: work.task, Digest: work.binding, At: time.Now().Unix()}); err != nil {
+	if _, err := r.readPolicy().AppBindingPermit(v.State, r.Identity.Public, control.AppBindingRequest{Task: work.task, Digest: work.binding, At: time.Now().Unix()}); err != nil {
 		work.stop()
 	}
 }

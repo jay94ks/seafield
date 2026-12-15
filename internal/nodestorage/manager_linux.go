@@ -8,6 +8,8 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"os"
+	"path"
 	"sync"
 
 	"github.com/jay94ks/seafield/internal/logsub"
@@ -17,8 +19,9 @@ import (
 )
 
 // RootManager records native directory registration in the SAME A2 journal
-// used by other local resources. It never creates, chmods, mounts or deletes a
-// declared storage directory. Shared/current permission is the caller's job;
+// used by other local resources. It never chmods, mounts or deletes a declared
+// storage directory; it only creates one that does not exist yet (see
+// openOrCreateRoot), and removes what it created if the result is unusable. Shared/current permission is the caller's job;
 // a signed registration fact alone is never a Start permit.
 type RootManager struct {
 	mu              sync.Mutex
@@ -172,11 +175,14 @@ func (d rootDriver) ExecuteCheckpoint(ctx context.Context, key string, op reconc
 	if err != nil || op.Kind != reconcile.Apply {
 		return reconcile.EffectUnknown, errors.Join(ErrStorage, err)
 	}
-	h, err := OpenDirectory(ref.Path)
+	h, created, err := openOrCreateRoot(ref.Path)
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
 	defer h.Close()
+	if created {
+		logsub.Infof(logsub.Volume, "storage root directory created: %s", ref.Path)
+	}
 	f := RootFact{Schema: 1, Root: ref, Directory: h.Identity()}
 	f.Signature = ed25519.Sign(d.m.private, RootFactBytes(f))
 	raw, err := json.Marshal(f)
@@ -451,4 +457,37 @@ func (m *RootManager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.journal.Close()
+}
+
+// openOrCreateRoot opens the declared root directory. A directory that does
+// not exist yet is created (0755, the default storage root's mode) together
+// with missing parents, so an operator does not have to prepare it by hand.
+// Only ENOENT creates; every other refusal (not ext4, symlink, not a
+// directory) is returned unchanged. If the new directory turns out unusable
+// (for example the filesystem is not ext4) what this call created is removed
+// again, deepest first, so a refused root leaves nothing behind.
+func openOrCreateRoot(p string) (*DirectoryHandle, bool, error) {
+	h, err := OpenDirectory(p)
+	if err == nil || !errors.Is(err, os.ErrNotExist) || !cleanPath(p) {
+		return h, false, err
+	}
+	var made []string
+	for d := p; d != "/"; d = path.Dir(d) {
+		if _, e := os.Lstat(d); e == nil {
+			break
+		}
+		made = append(made, d)
+	}
+	if err = os.MkdirAll(p, 0o755); err != nil {
+		return nil, false, err
+	}
+	if h, err = OpenDirectory(p); err != nil {
+		for _, d := range made {
+			if os.Remove(d) != nil {
+				break
+			}
+		}
+		return nil, false, err
+	}
+	return h, true, nil
 }

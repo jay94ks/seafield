@@ -36,6 +36,26 @@ type Policy struct {
 	Issuers               [][32]byte
 	TrustRoot             [32]byte
 	Genesis               config.Peer
+	// grantRead lets a node-side read (a permit) apply the
+	// AppGatewayConsumerV1 verdict as soon as every member has the feature,
+	// before an applied entry records it. Never set where an entry is
+	// applied: the replicated verdict is the state's (gatewayConsumersUsed).
+	grantRead bool
+}
+
+// ForReads returns p for permit reads that may use the cluster's feature
+// view (on: every member has buildinfo.AppGatewayConsumerV1).
+func (p Policy) ForReads(on bool) Policy {
+	p.grantRead = on
+	return p
+}
+
+// readProjection is a copy of a borrowed projection under the read verdict.
+func (p Policy) readProjection(projection ResourceProjection) ResourceProjection {
+	if p.grantRead {
+		projection.GrantDemand = true
+	}
+	return projection
 }
 
 // ID binds the activated checkpoint/reducer policy into the engine's root

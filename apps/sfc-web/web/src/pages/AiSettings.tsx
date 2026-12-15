@@ -35,7 +35,7 @@ const EFFORT: Record<string, string> = { low: tr('낮음'), medium: tr('보통')
 const THINK: Record<string, string> = { auto: tr('자동'), off: tr('끔') };
 const KEY_ERR: Record<string, string> = { auth: tr('키가 폐기됐거나 틀렸습니다'), unavailable: tr('공급자가 응답하지 않습니다'), 'rate-limited': tr('사용량 제한에 걸렸습니다') };
 
-/** 설정 탭 (캔버스 v2 ClusterSettings*): 웹 앱 · AI 키·모델 · MCP 연동 · 외부 공급자 */
+/** 설정 탭 (캔버스 v2 ClusterSettings*): 웹 앱 · AI 키·모델 · MCP 연동 · 외부 공급자 · 접근 수명 · 백업 · 네트워크 정책 */
 export function SettingsTabs() {
   return (
     <Tabs
@@ -46,6 +46,8 @@ export function SettingsTabs() {
         { to: '/system/ai/mcp', label: tr('MCP 연동') },
         { to: '/system/providers', label: tr('외부 공급자') },
         { to: '/system/access', label: tr('접근 수명') },
+        { to: '/c/settings/backup', label: tr('백업'), end: false },
+        { to: '/c/settings/policy', label: tr('네트워크 정책'), end: false },
       ]}
     />
   );

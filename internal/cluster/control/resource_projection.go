@@ -24,9 +24,13 @@ import (
 // Base management CAS stays in Resources; native goals are never copied into
 // that checkpoint or given a second reservation/cleanup receipt.
 type ResourceProjection struct {
-	HostPorts      []deployment.HostPortUse `json:"-"`
-	MoveHolds      []deployment.PlannedResource
-	MoveConsumers  []deployment.NetworkConsumerDemand
+	HostPorts     []deployment.HostPortUse `json:"-"`
+	MoveHolds     []deployment.PlannedResource
+	MoveConsumers []deployment.NetworkConsumerDemand
+	// GrantDemand is the state's AppGatewayConsumerV1 verdict: an applied
+	// entry used it, so every replay sees it from the same index on.
+	GrantDemand    bool `json:"-"`
+	goalDemands    *goalDemandMemo
 	Resources      Resources
 	Goals          map[string]deployment.GoalResources
 	Addresses      network.Book
@@ -104,7 +108,7 @@ func (p Policy) projectResourcesShared(s state.State, base Resources, apps Apps,
 }
 
 func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, volumes Volumes, shared bool) (ResourceProjection, error) {
-	result := ResourceProjection{Resources: base, Goals: map[string]deployment.GoalResources{}, Compatible: true, AddressSources: map[string]deployment.ObjectRef{}}
+	result := ResourceProjection{GrantDemand: gatewayConsumersUsed(s), goalDemands: new(goalDemandMemo), Resources: base, Goals: map[string]deployment.GoalResources{}, Compatible: true, AddressSources: map[string]deployment.ObjectRef{}}
 	var err error
 	var retired []services.RetiredNetwork
 	if apps.network != nil {

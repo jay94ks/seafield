@@ -37,7 +37,7 @@ func (p Policy) CommandFeatures(op UserOperation, s state.State, cluster buildin
 
 // planningFeatures are the cluster features a begin-app or standalone-up
 // entry names when the cluster has them (not baseline).
-var planningFeatures = []buildinfo.Feature{buildinfo.AppIngressSharedRuntimeV1, buildinfo.AppIngressDomainPermitV1, buildinfo.AppWorkloadMemoryBudgetV1, buildinfo.AppIngressGatewayGrantV1, buildinfo.AppNetworkRefOwnShareV1, buildinfo.AppGatewayStepNodeV1, buildinfo.AppGatewayApprovalV1}
+var planningFeatures = []buildinfo.Feature{buildinfo.AppIngressSharedRuntimeV1, buildinfo.AppIngressDomainPermitV1, buildinfo.AppWorkloadMemoryBudgetV1, buildinfo.AppIngressGatewayGrantV1, buildinfo.AppNetworkRefOwnShareV1, buildinfo.AppGatewayStepNodeV1, buildinfo.AppGatewayApprovalV1, buildinfo.AppGatewayBackendGrantV1, buildinfo.AppReplaceAllV1}
 
 // LookupOperationResult finds the receipt of user operation op, whose
 // unsigned command is command. Features join the ledger digest, and the

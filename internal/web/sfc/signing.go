@@ -5,6 +5,7 @@ package sfc
 import (
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/nodedirs"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -39,7 +40,9 @@ type (
 	// TenantRetirement: `tenant-retirement` (typed Data).
 	TenantRetirement = control.TenantRetirementStatus
 	NodeDisksPage    = control.NodeDisksPage
-	NodeDiskView     = control.NodeDiskView
+	// NodeDirsPage: `node-dirs` (one page of sub-directory names).
+	NodeDirsPage = nodedirs.Page
+	NodeDiskView = control.NodeDiskView
 	// NodeDevicesView: node-disks' device inventory (one server, admin).
 	NodeDevicesView   = control.NodeDevicesView
 	NodeBlockDiskView = control.NodeBlockDiskView

@@ -311,6 +311,32 @@ func (b *Balancer) Remove(id string, generation uint64) error {
 	return nil
 }
 
+// Reintroduce lets the generation a floor was left on come back: its owner
+// restarted under the same Raft task generation, so the floor was set by a
+// mere absence. Only when nothing is held under id and the floor is exactly
+// that generation; an older generation stays refused. It reports whether the
+// floor was lowered.
+func (b *Balancer) Reintroduce(id string, generation uint64) bool {
+	if generation == 0 || b.floors[id] != generation || b.backends[id] != nil || b.hasRetiring(id) {
+		return false
+	}
+	if generation > 1 {
+		b.floors[id] = generation - 1
+	} else {
+		delete(b.floors, id)
+	}
+	return true
+}
+
+func (b *Balancer) hasRetiring(id string) bool {
+	for _, r := range b.retiring {
+		if r.spec.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 type BackendRecord struct {
 	Spec         Backend
 	Pins         reconcile.LeaseJournal

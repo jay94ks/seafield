@@ -7,48 +7,21 @@ import { useNavigate } from 'react-router-dom';
 import { appPath, apps, images, networks, nodesOverview, users, volumes } from '../api/endpoints';
 import { ingress } from '../api/ingress';
 import { useAuth, useSession } from '../auth/session';
-import { NAV } from '../layout/AppShell';
+import { clusterItems, tenantItems } from '../layout/TopBar';
+import { extraScreens, screenHits } from '../lib/screens';
 import { ingressHits, searchHits, type Hit, type HitKind } from '../lib/search';
 import { HEALTH } from './ui';
 import { paths } from '../lib/paths';
+import { actionHits } from '../lib/actions';
+import { loadRecent, saveRecent, type RecentHit } from '../lib/recent';
 import { tr } from '../i18n';
 
 const KIND_TEXT: Record<HitKind, string> = { 앱: tr('앱'), 노드: tr('노드'), 망: tr('망'), 인그레스: tr('인그레스'), '데이터 저장소': tr('데이터 저장소'), 이미지: tr('이미지'), 테넌트: tr('테넌트'), 사용자: tr('사용자'), '작업 ID': tr('작업 ID'), 화면: tr('화면'), 동작: tr('동작') };
 
-/** 메뉴에 없는 화면(탭)도 이름으로 찾는다 */
-const EXTRA_SCREENS: [string, string, boolean?][] = [
-  [tr('망 · 연결 › 도메인 이름'), '/shared/networks/dns'],
-  [tr('망 · 연결 › 외부 이름 확인 서버'), '/shared/networks/upstreams'],
-  [tr('망 · 연결 › 테넌트 간 연결'), '/shared/networks/routes'],
-  [tr('노드 › 합의 상태'), '/c/nodes/consensus', true],
-  [tr('노드 › 클러스터 앱'), '/c/nodes/cluster-apps', true],
-  [tr('노드 › VPS 관리'), '/c/nodes/vps', true],
-  [tr('노드 › 보유 VPS'), '/c/nodes/owned-vps', true],
-  [tr('배포 › 새 앱 배포'), '/deploy/new'],
-  [tr('배포 › 내린 앱'), '/deploy/archived'],
-  [tr('이미지 관리 › 이미지 올리기'), '/images/upload'],
-  [tr('이미지 관리 › 저장소'), '/images/registry'],
-  [tr('이미지 관리 › 이미지 신뢰'), '/images/trust'],
-  [tr('이미지 관리 › 외부 저장소'), '/images/external'],
-  [tr('이미지 관리 › 이미지 빌드'), '/images/builds'],
-  [tr('장애 대응 › 대응 정책'), '/incidents/policy'],
-  [tr('장애 대응 › 대응 지침'), '/incidents/guide'],
-  [tr('장애 대응 › 웹훅'), '/incidents/hooks'],
-  [tr('외부 도메인 › 인증서'), '/system/domains/certs', true],
-  [tr('작업 기록 › 관리 변경'), '/system/ops/changes'],
-  [tr('작업 기록 › 자원'), '/system/ops/resources'],
-  [tr('작업 기록 › 웹'), '/system/ops/web'],
-  [tr('작업 기록 › 지운 것'), '/system/ops/trash'],
-  [tr('AI 설정 › MCP'), '/system/ai/mcp', true],
-  [tr('알림'), '/notifications'],
-  [tr('내 계정'), '/account'],
-  [tr('내 계정 › 알림 설정'), '/account/notify'],
-  [tr('코디네이터'), '/coordinator'],
-];
-
 function useHits(open: boolean) {
   const session = useSession();
   const admin = session.user.systemAdmin;
+  const { tenant } = useAuth();
   const [hits, setHits] = useState<Hit[]>([]);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
@@ -57,14 +30,19 @@ function useHits(open: boolean) {
     const s = ac.signal;
     const tenants = session.tenants.map((t) => t.id);
     const base: Hit[] = [
-      ...NAV.flatMap((g) => g.items.filter((it) => (!it.admin || admin) && !it.shellOnly).map((it): Hit => ({ kind: '화면', label: it.label, to: it.to, keys: it.to }))),
-      ...EXTRA_SCREENS.filter(([, , a]) => !a || admin).map(([label, to]): Hit => ({ kind: '화면', label, to, keys: to })),
+      // 화면 결과는 왼쪽 메뉴와 같은 표에서 만든다(lib/screens.ts)
+      ...(admin ? screenHits(clusterItems(), tr('클러스터')) : []),
+      ...(tenant ? screenHits(tenantItems(tenant), tr('테넌트 {t}', { t: tenant })) : []),
+      ...extraScreens(!!admin, tenant),
       ...tenants.flatMap((t): Hit[] => [
-        { kind: '테넌트', label: t, sub: session.tenants.find((x) => x.id === t)?.role === 'viewer' ? tr('읽기') : undefined, to: `/system/tenants/${encodeURIComponent(t)}` },
-        { kind: '화면', label: tr('테넌트 › {t} › 권한', { t }), to: `/system/tenants/${encodeURIComponent(t)}` },
-        { kind: '화면', label: tr('테넌트 › {t} › 허용 노드', { t }), to: `/system/tenants/${encodeURIComponent(t)}/nodes` },
-        ...(session.tenants.find((x) => x.id === t)?.role !== 'viewer' ? [{ kind: '동작' as const, label: tr('{t}에 앱 배포…', { t }), sub: tr('배포 마법사'), to: '/deploy/new', tenant: t }] : []),
+        { kind: '테넌트', label: t, sub: session.tenants.find((x) => x.id === t)?.role === 'viewer' ? tr('읽기') : undefined, to: `/t/${encodeURIComponent(t)}/settings` },
+        { kind: '화면', label: tr('테넌트 › {t} › 권한', { t }), to: `/t/${encodeURIComponent(t)}/settings` },
+        { kind: '화면', label: tr('테넌트 › {t} › 허용 노드', { t }), to: `/t/${encodeURIComponent(t)}/settings/nodes` },
       ]),
+      ...actionHits(
+        tenants.filter((t) => session.tenants.find((x) => x.id === t)?.role !== 'viewer'),
+        !!admin,
+      ),
     ];
     setHits(base);
     const add = (more: Hit[]) => !s.aborted && setHits((h) => [...h, ...more]);
@@ -84,17 +62,17 @@ function useHits(open: boolean) {
       job(apps(t, s).then((p) => p.items.map((a): Hit => ({ kind: '앱', label: a.app, sub: `${t} · ${(HEALTH[a.health] ?? HEALTH.unknown)[1]}`, to: appPath(t, a.app), tenant: t }))));
       job(networks(t, s).then((p) => p.items.map((n): Hit => ({ kind: '망', label: n.name, sub: tr('{t} · 노드 {length}', { t, length: n.nodes.length }), to: paths.network(t, n.name), tenant: t }))));
       job(volumes(t, s).then((p) => p.items.map((v): Hit => ({ kind: '데이터 저장소', label: v.name, sub: t, to: paths.volume(t, v.name), tenant: t }))));
-      job(images(t, s).then((p) => p.items.map((i): Hit => ({ kind: '이미지', label: `${i.repo}:${i.tag}`, sub: t, to: '/images', tenant: t, keys: i.registry }))));
+      job(images(t, s).then((p) => p.items.map((i): Hit => ({ kind: '이미지', label: `${i.repo}:${i.tag}`, sub: t, to: `/t/${encodeURIComponent(t)}/images`, tenant: t, keys: i.registry }))));
     }
     job(
       ingress({}, s).then((v) => ingressHits(v, !!admin)),
     );
     if (admin) {
       job(nodesOverview(s).then((o) => o.nodes.map((n): Hit => ({ kind: '노드', label: n.id, sub: n.endpoint, to: `/c/nodes/${encodeURIComponent(n.id)}` }))));
-      job(users(s).then((p) => p.items.map((u): Hit => ({ kind: '사용자', label: u.username, sub: u.enabled ? undefined : tr('꺼짐'), to: '/system/users', keys: u.id }))));
+      job(users(s).then((p) => p.items.map((u): Hit => ({ kind: '사용자', label: u.username, sub: u.enabled ? undefined : tr('꺼짐'), to: '/c/users', keys: u.id }))));
     }
     return () => ac.abort();
-  }, [open, admin, session.tenants]);
+  }, [open, admin, tenant, session.tenants]);
   return { hits, loading };
 }
 
@@ -102,9 +80,14 @@ export function GlobalSearch({ onClose }: { onClose: () => void }) {
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const { hits, loading } = useHits(true);
-  const shown = useMemo(() => searchHits(hits, q), [hits, q]);
   const navigate = useNavigate();
-  const { setTenant } = useAuth();
+  const { setTenant, tenant: current, session } = useAuth();
+  const user = session?.user.username ?? '';
+  const [recent] = useState<RecentHit[]>(() => loadRecent(user, current));
+  const found = useMemo(() => searchHits(hits, q), [hits, q]);
+  // 비어 있으면 최근에 연 것을 보여준다(이름과 경로만 저장)
+  const showingRecent = !q.trim() && recent.length > 0;
+  const shown: Hit[] = showingRecent ? recent : found;
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => setSel(0), [q]);
   useEffect(() => {
@@ -113,6 +96,7 @@ export function GlobalSearch({ onClose }: { onClose: () => void }) {
   const go = (h?: Hit) => {
     if (!h) return;
     if (h.tenant) setTenant(h.tenant);
+    if (h.kind !== '작업 ID') saveRecent(user, h.tenant ?? current, h);
     navigate(h.to);
     onClose();
   };
@@ -144,6 +128,7 @@ export function GlobalSearch({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div className="gs-list" id="gs-list" role="listbox" ref={list}>
+          {showingRecent && <div className="gs-empty muted small">{tr('최근에 연 것')}</div>}
           {shown.map((h, i) => (
             <div key={`${h.kind}/${h.label}/${h.to}/${h.sub ?? ''}`} role="option" aria-selected={i === sel} className={`gs-row${i === sel ? ' on' : ''}`} onMouseEnter={() => setSel(i)} onMouseDown={(e) => (e.preventDefault(), go(h))}>
               <span className="muted">{KIND_TEXT[h.kind]}</span>

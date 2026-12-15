@@ -10,9 +10,9 @@
 // whose major.minor differs from these constants. Without it the binary is a
 // development build of this major.minor.
 //
-// The version is a name for people. Compatibility does not follow minor or
-// build numbers: within a major every release keeps compatibility, and
-// additive changes are gated on per-major feature bits (upgrades.md 3-1, 3-2).
+// The version is a name for people. Within one Major.Minor every release
+// keeps compatibility, and additive changes are gated on per-major feature
+// bits (upgrades.md 3-1, 3-2); a Major.Minor change may break it.
 package buildinfo
 
 import (
@@ -21,9 +21,9 @@ import (
 	"strconv"
 )
 
-// Major and Minor are the source's version. Major changes only for a
-// release that may break compatibility; Minor is raised whenever the project
-// wants a new version name while keeping compatibility.
+// Major and Minor are the source's version. A change of Major.Minor (0.1 to
+// 0.2 included) may break compatibility (Jay 2026-12-14); the third number
+// and the builds below it keep it.
 const (
 	Major = 0
 	Minor = 1
@@ -31,6 +31,11 @@ const (
 
 // build is the release build number, set only by the linker.
 var build string
+
+// revision is the optional fourth number of an emergency build (0.1.2.28),
+// set only by the linker next to build. It names the build for people;
+// compatibility is still decided by the features, never by this number.
+var revision string
 
 // Release reports whether this is a release build (a build number was set).
 func Release() bool {
@@ -52,10 +57,25 @@ func buildNumber() (uint64, bool) {
 // Code is the code version, "major.minor".
 func Code() string { return fmt.Sprintf("%d.%d", Major, Minor) }
 
-// Version is "major.minor.build" for a release build and
+func buildRevision() (uint64, bool) {
+	if revision == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(revision, 10, 32)
+	if err != nil || strconv.FormatUint(n, 10) != revision {
+		return 0, false
+	}
+	return n, true
+}
+
+// Version is "major.minor.build" ("major.minor.build.revision" for an
+// emergency build) for a release build and
 // "major.minor.0-dev" for a development build.
 func Version() string {
 	if n, ok := buildNumber(); ok {
+		if r, ok := buildRevision(); ok {
+			return fmt.Sprintf("%d.%d.%d.%d", Major, Minor, n, r)
+		}
 		return fmt.Sprintf("%d.%d.%d", Major, Minor, n)
 	}
 	return fmt.Sprintf("%d.%d.0-dev", Major, Minor)

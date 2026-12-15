@@ -157,6 +157,7 @@ type planReq struct {
 	Deployment string `json:"deployment,omitempty"`
 	Node       string `json:"node,omitempty"`
 	Diff       bool   `json:"diff"`
+	ReplaceAll bool   `json:"replaceAll,omitempty"`
 }
 
 // POST /api/v1/t/{t}/apps/plan: app.yaml check and change preview through
@@ -171,7 +172,7 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request, ws *webSessi
 		return
 	}
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (sfc.AppPlan, error) {
-		return c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: r.PathValue("t"), Document: []byte(req.YAML), Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff})
+		return c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: r.PathValue("t"), Document: []byte(req.YAML), Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, ReplaceAll: req.ReplaceAll})
 	})
 }
 

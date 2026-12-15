@@ -1336,6 +1336,27 @@ on('GET', '/nodes/:id/disks', (m, _b, q) => {
   // 테넌트 보기: 시스템·런타임 경로와 장치 이름은 빼고 저장 경로만
   return ok(page(fx.disks.filter((d) => d.node === m[0] && d.purpose === 'storage-root').map((d) => ({ ...d, device: '' }))));
 });
+// 폴더 선택기: 노드 폴더 하나의 하위 폴더 이름만 한 단계(요청 때만 읽는다). 목업은 흔한 폴더와 장치의 마운트 지점으로 트리를 만든다
+const DIR_HIDDEN = ['/proc', '/sys', '/dev', '/run'];
+on('GET', '/nodes/:id/dirs', (m, _b, q) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const path = q.get('path') ?? '';
+  if (!path) throw new Halt(err(400, 'invalid', 'path is required'));
+  if (!path.startsWith('/') || /\/\/|\/\.\.?(\/|$)/.test(path) || (path.length > 1 && path.endsWith('/')) || DIR_HIDDEN.some((x) => path === x || path.startsWith(x + '/'))) throw new Halt(err(422, 'invalid', ''));
+  const dev = fx.devices[m[0]];
+  if (!dev) throw new Halt(err(503, 'unavailable', ''));
+  const mounts = (dev.disks ?? []).flatMap((d) => (d.parts ?? []).flatMap((p) => [...(p.mounts ?? []), ...(p.holders ?? []).flatMap((h) => h.mounts ?? [])]));
+  const all = ['/mnt', '/srv', '/media', '/home', '/var/lib/sfc-disks', '/mnt/backup', '/mnt/disk2', '/mnt/disk2/sfc-backups', ...mounts];
+  const pre = path === '/' ? '/' : path + '/';
+  const known = path === '/' || all.some((x) => x === path || x.startsWith(pre));
+  if (!known) throw new Halt(err(404, 'missing', ''));
+  const names = [...new Set(all.filter((x) => x.startsWith(pre) && x !== path).map((x) => x.slice(pre.length).split('/')[0]))].filter(Boolean).sort();
+  const after = q.get('after') ?? '';
+  const rest = names.filter((n) => n > after);
+  const dirs = rest.slice(0, 64).map((n) => ({ name: n, ...(mounts.includes(pre + n) ? { mounted: true } : {}) }));
+  return ok({ dirs, ...(rest.length > 64 ? { next: dirs[dirs.length - 1].name } : {}) });
+});
 // #689 3단계: 디스크 포맷·마운트·마운트 풀기·기록 지우기. 실패도 200 + state failed + code
 const diskOps = new Map<string, D.DDiskOp & { key: string; at: number }>();
 const DISK_SYSTEM = ['/bin', '/boot', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/libx32', '/proc', '/root', '/run', '/sbin', '/snap', '/sys', '/tmp', '/usr', '/var/lib/docker', '/var/lib/sfe', '/var/lib/sfc', '/var/lib/containerd', '/var/log', '/var/cache', '/var/tmp'];

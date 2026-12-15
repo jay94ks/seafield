@@ -28,6 +28,7 @@ const (
 	hideBytes     = "파일 바이트·업로드 조각: 도구 인자와 결과에 담지 않는다"
 	hideLogs      = "로그 원문: sfcd 쪽 가림(REQ-20 4) 전에는 보내지 않는다"
 	hideHigh      = "높은 영향: AI는 제안하지 않는다(R19 3.5)"
+	hideFolders   = "노드 폴더 이름: 경로 선택기 화면만 쓴다(호스트 폴더 구조를 외부 AI에 보내지 않는다)"
 	hideLabel     = "웹 표시 이름: 사람이 설정 화면에서 정한다(sfcd 작업이 아니라 승인 흐름이 없다)"
 	hideUndecided = "아직 정하지 않음: 영역별로 정해 도구로 내거나 이유를 바꾼다"
 )
@@ -108,6 +109,7 @@ var aiHidden = []aiHiddenRule{
 
 	{"* /api/v1/system/restore*", hideHigh},
 	{"GET /api/v1/users/{u}/delete-plan", hideHigh}, // 계정 지우기 확인 창만 쓴다
+	{"GET /api/v1/nodes/{node}/dirs", hideFolders},
 	{"POST /api/v1/nodes/{node}/drain", hideHigh},
 	{"POST /api/v1/nodes/{node}/disks/{disk}/{action}", hideHigh},        // 포맷·마운트: 데이터가 지워질 수 있다
 	{"POST /api/v1/nodes/{node}/disk-bundles", hideHigh},                 // 디스크 묶기: 구성원 디스크를 지운다

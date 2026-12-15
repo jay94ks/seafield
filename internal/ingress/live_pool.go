@@ -202,9 +202,16 @@ func (p *LivePool) Rank(key, service string, order []Ordered, lost func(owner [3
 	}
 	var tasks []string
 	byTask := map[string][]entry{}
+	current := map[string]bool{}
 	for _, o := range order {
 		r, ok := p.reports[poolKey{key, service, o.Task, o.Generation, o.Owner}]
-		if !ok || r.Gone {
+		first := !current[o.Task]
+		current[o.Task] = true
+		// A stopped report of the generation Raft still lists as the task's
+		// current one is the owner restarting or stopping it, not its end:
+		// the backend stays, down. It is retired only once Raft moves past it.
+		down := ok && r.Gone && first && r.Backend.ID != ""
+		if !ok || r.Gone && !down {
 			continue
 		}
 		b := r.Backend
@@ -213,7 +220,7 @@ func (p *LivePool) Rank(key, service string, order []Ordered, lost func(owner [3
 		if _, seen := byTask[o.Task]; !seen {
 			tasks = append(tasks, o.Task)
 		}
-		byTask[o.Task] = append(byTask[o.Task], entry{b, lost != nil && lost(o.Owner)})
+		byTask[o.Task] = append(byTask[o.Task], entry{b, down || lost != nil && lost(o.Owner)})
 	}
 	var out []BackendSpec
 	for _, task := range tasks {

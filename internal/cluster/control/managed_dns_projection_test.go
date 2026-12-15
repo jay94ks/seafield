@@ -25,6 +25,14 @@ import (
 // real Raft configuration, peer installation, DB, socket or native effect.
 func managedDNSProjectionFixture(t *testing.T) (*backupCoreFixture, ed25519.PrivateKey, services.ManagedDNSDefinition) {
 	t.Helper()
+	return managedDNSProjectionFixtureWith(t, false)
+}
+
+// managedDNSProjectionFixtureWith with onlyA keeps node-b a cluster member
+// that the tenant does not use: not in its nodes, no limit, no network pool
+// (a gateway-only node).
+func managedDNSProjectionFixtureWith(t *testing.T, onlyA bool) (*backupCoreFixture, ed25519.PrivateKey, services.ManagedDNSDefinition) {
+	t.Helper()
 	f := newBackupCore(t)
 	b := joinTestNodeB(t, f)
 	f.session.Scopes[0].Actions = append(f.session.Scopes[0].Actions, access.ManageNetwork, access.ManageServices)
@@ -34,9 +42,11 @@ func managedDNSProjectionFixture(t *testing.T) (*backupCoreFixture, ed25519.Priv
 		t.Fatal(err)
 	}
 	tenant, _ := c.Tenant("tenant")
-	f.apply("dns-two-nodes", "set-nodes", tenant.Revision, NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a", "node-b"}), state.Applied)
+	if !onlyA {
+		f.apply("dns-two-nodes", "set-nodes", tenant.Revision, NodeChangeTo("tenant", tenant.AllowedNodes, nodesOf(onlyA)), state.Applied)
+	}
 	for _, scope := range []string{"", "tenant"} {
-		for _, node := range []string{"node-a", "node-b"} {
+		for _, node := range nodesOf(onlyA) {
 			f.apply("dns-two-limit-"+scope+node, "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: node, Capacity: workload.Resources{CPU: 8, Memory: 80}, Networks: 4, MaxConsumers: 8, PacketQueuePackets: 4, PacketQueueBytes: 8192}, state.Applied)
 		}
 	}
@@ -44,6 +54,9 @@ func managedDNSProjectionFixture(t *testing.T) (*backupCoreFixture, ed25519.Priv
 		{Node: "node-a", Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.80.1.0/24"), Gateway: netip.MustParseAddr("10.80.1.1"), MTU: 1280}}},
 		{Node: "node-b", Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.80.2.0/24"), Gateway: netip.MustParseAddr("10.80.2.1"), MTU: 1280}}},
 	}}
+	if onlyA {
+		network.Members = network.Members[:1]
+	}
 	managedDNSChange(t, f, "dns-two-network", "create-tun-network", 0, network, state.Applied)
 	definition := services.ManagedDNSDefinition{Schema: 1, Tenant: "tenant", Network: "services", Policy: services.ManagedDNSPolicy{Enabled: true, Zone: "apps.sfc.test.", TTL: 30, NegativeTTL: 5, Transports: []string{"udp", "tcp"}, Upstreams: []netip.AddrPort{}, MaxQueries: 8, MaxCacheEntries: 8, MaxResponseBytes: 4096, MaxConnections: 4, RequestTimeoutMS: 1000}}
 	managedDNSChange(t, f, "dns-two-policy", "configure-network-dns", 0, definition, state.Applied)
@@ -655,4 +668,11 @@ func TestManagedDNSAppliedViewEndsCoverageOfLeavingMember(t *testing.T) {
 	if _, err := f.p.ManagedDNSApplied(f.s, servingOwner, servingRows[0].Reference); err == nil {
 		t.Fatal("applied report offered again with nothing to end")
 	}
+}
+
+func nodesOf(onlyA bool) []string {
+	if onlyA {
+		return []string{"node-a"}
+	}
+	return []string{"node-a", "node-b"}
 }

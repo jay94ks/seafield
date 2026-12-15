@@ -40,3 +40,15 @@ func TestPlanRejectionKeepsOnlySymbolicInputCode(t *testing.T) {
 		}
 	}
 }
+
+func TestBareInputsRefusalCarriesItsCheckAsInputCode(t *testing.T) {
+	reply := appPlanErrorReply(deployment.ErrInputs)
+	if reply.Code != "invalid" || reply.InputCode != "INPUTS_CONFLICT" {
+		t.Fatal("bare inputs refusal", reply)
+	}
+	_, err := deployment.DecodeBlueprint([]byte("{}"))
+	reply = appPlanErrorReply(err)
+	if reply.InputCode != "INPUTS_DECODE_HEADER" {
+		t.Fatal("staged inputs refusal", reply)
+	}
+}

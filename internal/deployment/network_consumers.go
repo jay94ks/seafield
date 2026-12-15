@@ -17,6 +17,13 @@ type NetworkConsumerDemand struct {
 // Goals and pending move artifacts. No native object or generation is invented
 // to estimate a future consumer.
 func NetworkConsumers(scope AppScope, steps []Step) ([]NetworkConsumerDemand, error) {
+	return NetworkConsumersGranted(scope, steps, false)
+}
+
+// NetworkConsumersGranted is NetworkConsumers; with grant (the state has an
+// applied entry using AppGatewayConsumerV1) a granted ingress backend on
+// another node adds no demand. Without it the old verdict stands.
+func NetworkConsumersGranted(scope AppScope, steps []Step, grant bool) ([]NetworkConsumerDemand, error) {
 	byKey := make(map[string]Step, len(steps))
 	for _, s := range steps {
 		if _, duplicate := byKey[s.Key]; duplicate {
@@ -93,6 +100,13 @@ func NetworkConsumers(scope AppScope, steps []Step) ([]NetworkConsumerDemand, er
 					if instance.Service != declaration.Backend.Service {
 						continue
 					}
+					if grant && original.ViaGrant && instance.Node != s.Node {
+						// A granted backend is dialled through the owner's
+						// ingress grant: no network edge, so no consumer.
+						matched[taskKey] = true
+						found = true
+						continue
+					}
 					if declaration.Backend.Network == "" {
 						return nil, ErrInputs
 					}
@@ -160,6 +174,9 @@ func NetworkConsumers(scope AppScope, steps []Step) ([]NetworkConsumerDemand, er
 					matched[task.Key] = true
 					found = true
 					taskKey := task.Key
+					if grant && original.ViaGrant && task.Node != s.Node {
+						continue
+					}
 					if task.Node == s.Node {
 						for _, dep := range task.Dependencies {
 							if err := bridge(byKey[dep.Key], consumer+"/"+taskKey+"/"+dep.Key); err != nil {
@@ -220,7 +237,12 @@ func NetworkConsumers(scope AppScope, steps []Step) ([]NetworkConsumerDemand, er
 }
 
 func (b Blueprint) NetworkConsumers() ([]NetworkConsumerDemand, error) {
-	return NetworkConsumers(b.Scope(), b.Steps())
+	return NetworkConsumersGranted(b.Scope(), b.Steps(), false)
+}
+
+// NetworkConsumersGranted is NetworkConsumers under the grant verdict.
+func (b Blueprint) NetworkConsumersGranted(grant bool) ([]NetworkConsumerDemand, error) {
+	return NetworkConsumersGranted(b.Scope(), b.Steps(), grant)
 }
 
 // followedInstance is the instance of a Task an ingress listener follows.

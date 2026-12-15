@@ -548,6 +548,9 @@ type AppPlanRequest struct {
 	Deployment string
 	Node       string
 	Diff       bool
+	// ReplaceAll asks for the whole-replacement plan when the change cannot
+	// be rolled node by node (`sfcli app deploy --replace-all`).
+	ReplaceAll bool `json:",omitempty"`
 	// Force lets a route share a host+prefix another app of the tenant
 	// serves (`sfcli app deploy --force`); the web asks the person first.
 	Force bool `json:",omitempty"`
@@ -578,7 +581,11 @@ type AppPlan struct {
 	// them.
 	WaitingHosts []string                       `json:",omitempty"`
 	IngressSlots []control.AppIngressSlotChange `json:",omitempty"`
-	Move         *control.AppMovePlan           `json:",omitempty"`
+	// Replacement (AppPlanRequest.Diff): sfcd's replacement plan of the
+	// deploy; a BlockedCode means the deploy is refused (a change whose
+	// stop set spans nodes is not a rolling update).
+	Replacement *deployment.ReplacementPlan `json:",omitempty"`
+	Move        *control.AppMovePlan        `json:",omitempty"`
 	// Standalone: the standalone plan summary when the request had
 	// AppPlanRequest.Standalone (impact, limits, changes).
 	Standalone *StandalonePlan `json:",omitempty"`

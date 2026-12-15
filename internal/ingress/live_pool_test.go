@@ -93,8 +93,13 @@ func TestLivePoolFenceRestartLossAndBound(t *testing.T) {
 	gone := report("t", 1, 2, 1, "10.0.0.3")
 	gone.Epoch, gone.Gone = 200, true
 	p.Accept(gone)
-	if got := p.Rank("k", "s", []Ordered{ord("t", 1, 1)}, nil); len(got) != 0 {
-		t.Fatalf("stopped backend ranked: %+v", got)
+	// Raft still lists the generation as the current one: it is down, not gone.
+	if got := p.Rank("k", "s", []Ordered{ord("t", 1, 1)}, nil); len(got) != 1 || !got[0].Suspended || got[0].Draining {
+		t.Fatalf("stopped current generation: %+v", got)
+	}
+	// Once Raft moves past it, a stopped older generation is not ranked.
+	if got := p.Rank("k", "s", []Ordered{ord("t", 2, 1), ord("t", 1, 1)}, nil); len(got) != 0 {
+		t.Fatalf("stopped older backend ranked: %+v", got)
 	}
 	p.SetOrder("k", "s", nil)
 	if len(p.reports) != 0 || p.Accept(BackendReport{}) {

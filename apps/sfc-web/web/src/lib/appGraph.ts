@@ -26,6 +26,12 @@ export interface GNode {
   /** 서비스: 원문에서의 키(이름 바꾸기 추적) */
   key?: string;
   service?: ServiceProps;
+  /**
+   * 망·저장소: 테넌트 자원 이름으로 대조할 이름. `external: true`인 선언은 `name`(없으면 키),
+   * 외부가 아닌 선언(앱이 만드는 자원)과 비밀값 레이블은 null(대조하지 않음).
+   * 없으면(그래프에서 새로 만든 노드) `name` 그대로 대조한다.
+   */
+  pool?: string | null;
 }
 export interface EdgeProps {
   /** 망 별칭 */
@@ -114,9 +120,15 @@ export function yamlToGraph(text: string): AppGraph {
       },
     });
   }
-  for (const k of keysOf(doc.networks)) add({ id: nodeId('network', k), kind: 'network', name: k });
-  for (const k of keysOf(doc.volumes)) add({ id: nodeId('volume', k), kind: 'volume', name: k });
-  for (const k of keysOf(doc.secrets)) add({ id: nodeId('secret', k), kind: 'secret', name: k });
+  const poolOf = (top: unknown, k: string): string | null | undefined => {
+    if (Array.isArray(top)) return undefined;
+    const d = asObj(asObj(top)[k]);
+    return d.external ? str(d.name) || k : null;
+  };
+  for (const k of keysOf(doc.networks)) add({ id: nodeId('network', k), kind: 'network', name: k, pool: poolOf(doc.networks, k) });
+  for (const k of keysOf(doc.volumes)) add({ id: nodeId('volume', k), kind: 'volume', name: k, pool: poolOf(doc.volumes, k) });
+  // 최상위 secrets 항목은 앱 안의 레이블이다(값은 x-sfc.secrets.from이 찾는다): 테넌트 목록과 대조하지 않는다.
+  for (const k of keysOf(doc.secrets)) add({ id: nodeId('secret', k), kind: 'secret', name: k, pool: Array.isArray(doc.secrets) ? undefined : null });
 
   for (const [name, raw] of Object.entries(services)) {
     const s = asObj(raw);
@@ -343,7 +355,6 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
   const out: GraphIssue[] = [];
   const byId = new Map(g.nodes.map((n) => [n.id, n]));
   const names = new Set<string>();
-  const firstNode = g.edges.find((e) => e.kind === 'route' && e.props.node)?.props.node;
   for (const n of g.nodes) {
     if (n.kind === 'service') {
       if (!/^[a-z0-9][a-z0-9_.-]*$/.test(n.name)) out.push({ node: n.id, level: 'error', text: tr('서비스 이름 \'{name}\'은 소문자·숫자·-_.만 씁니다.', { name: n.name }) });
@@ -352,7 +363,8 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
       if (!n.service?.image) out.push({ node: n.id, level: 'error', text: tr('{name}: 이미지가 없습니다.', { name: n.name }) });
     }
     const pool = choices && (n.kind === 'network' ? choices.networks : n.kind === 'volume' ? choices.volumes : n.kind === 'secret' ? choices.secrets : undefined);
-    if (pool && pool.length && !pool.includes(n.name)) out.push({ node: n.id, level: 'warning', text: tr('테넌트에 \'{name}\'이 없습니다. 먼저 공유 자원에서 만들어야 합니다.', { name: n.name }) });
+    const poolName = n.pool === undefined ? n.name : n.pool;
+    if (pool && pool.length && poolName !== null && !pool.includes(poolName)) out.push({ node: n.id, level: 'warning', text: tr('테넌트에 \'{name}\'이 없습니다. 먼저 공유 자원에서 만들어야 합니다.', { name: poolName }) });
     if (n.kind !== 'service' && n.kind !== 'ingress' && !g.edges.some((e) => e.to === n.id)) out.push({ node: n.id, level: 'warning', text: tr('{name}: 아무 서비스도 쓰지 않습니다.', { name: n.name }) });
   }
   for (const e of g.edges) {
@@ -364,11 +376,6 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
     if (e.kind === 'secret' && e.props.mode === 'file+env' && !e.props.envName) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name} → {name2}: 경로 변수 이름이 없습니다.', { name: from.name, name2: to.name }) });
     if (e.kind === 'depends' && e.from === e.to) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name}: 자기 자신을 기다릴 수 없습니다.', { name: from.name }) });
     if (e.kind === 'route' && !e.props.node) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name}{v}: 이 경로를 열 노드를 고르세요.', { name: from.name, v: e.props.path ?? '' }) });
-    // 한 앱의 route는 모두 같은 노드(#910 INGRESS_NODE_MIXED): 첫 route의 노드와 다르면 막는다
-    if (e.kind === 'route' && e.props.node && firstNode && e.props.node !== firstNode) out.push({ edge: e.id, node: from.id, level: 'error', text: tr('{name}{v}: 한 앱의 경로는 모두 같은 노드에서 엽니다(다른 경로는 {firstNode}).', { name: from.name, v: e.props.path ?? '', firstNode: firstNode }) });
-    if (e.kind === 'route' && e.props.port && to.service && !to.service.ports.some((p) => p.split(':').pop()?.split('/')[0] === e.props.port)) {
-      out.push({ edge: e.id, node: to.id, level: 'warning', text: tr('{name}{v} → {name2}:{port}: 서비스가 이 포트를 열지 않았습니다.', { name: from.name, v: e.props.path ?? '', name2: to.name, port: e.props.port }) });
-    }
   }
   // 경로 변수 이름이 환경 변수와 겹치면 막는다(설계 UI-39).
   for (const n of g.nodes.filter((x) => x.kind === 'service')) {

@@ -23,7 +23,10 @@ type ReplacementWave struct {
 }
 
 type ReplacementPlan struct {
-	Required    bool
+	Required bool
+	// All: the one wave stops the whole cross-node closure at once (the user
+	// asked for it, app-replace-all); its Node is empty and it never surges.
+	All         bool   `json:",omitempty"`
 	BlockedCode string `json:",omitempty"`
 	Blocker     string `json:",omitempty"`
 	Waves       []ReplacementWave
@@ -49,6 +52,11 @@ func (p ReplacementPlan) Valid(tenant, app string) bool {
 	}
 	if p.Blocker != "" || len(p.Waves) == 0 {
 		return false
+	}
+	if p.All {
+		// One explicit kind: a single wave of no node, never surging.
+		w := p.Waves[0]
+		return len(p.Waves) == 1 && w.Node == "" && !w.Surge && len(w.Targets) != 0 && len(w.Targets) <= 1024 && len(w.Tasks) <= 128 && slices.IsSorted(w.Tasks)
 	}
 	nodes, sources := map[string]bool{}, map[string]bool{}
 	for _, wave := range p.Waves {
@@ -120,6 +128,64 @@ func (a Inventory) replacementPlan(b Blueprint, prune, edits, surge bool) (*Repl
 }
 
 func (a Inventory) replacementPlanWith(b Blueprint, prune, edits, surge bool, tags map[string]string) (*ReplacementPlan, error) {
+	plan, err := a.rollingReplacementPlan(b, prune, edits, surge, tags)
+	if err != nil || plan == nil || !b.d.ReplaceAll || plan.BlockedCode != "ROLLING_DEPENDENCY_CONFLICT" {
+		// Not blocked by a cross-node stop set: replace-all plans it as usual.
+		return plan, err
+	}
+	return a.replaceAllPlan(b, prune, tags)
+}
+
+// replaceAllPlan is the plan of a change whose stop set spans nodes, asked to
+// replace at once: one wave holding the whole closure of every replaced or
+// removed resource. Old stops before any new generation starts (never
+// surging); the Execution then starts the new Tasks in depends_on order.
+func (a Inventory) replaceAllPlan(b Blueprint, prune bool, tags map[string]string) (*ReplacementPlan, error) {
+	changes, err := a.changes(b, prune, tags)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, change := range changes {
+		if change.Action != "Replace" && change.Action != "Remove" {
+			continue
+		}
+		at := a.claim(change.Key)
+		if at < 0 || a.d.Claims[at].Removed {
+			return nil, ErrInputs
+		}
+		keys = append(keys, change.Key)
+	}
+	slices.Sort(keys)
+	closure, err := a.retirementSelection(keys, false)
+	if err != nil {
+		return nil, err
+	}
+	wave := ReplacementWave{Tasks: []string{}, Targets: []ObjectRef{}}
+	for _, key := range mapKeys(closure) {
+		claim := a.d.Claims[a.claim(key)]
+		if claim.Step.Kind == "task" {
+			wave.Tasks = append(wave.Tasks, key)
+		}
+		wave.Targets = append(wave.Targets, ObjectRef{Key: key, Generation: claim.Result.Generation, Revision: claim.Result.Revision})
+	}
+	if err := replaceAllBounds(len(wave.Tasks), len(wave.Targets)); err != nil {
+		return nil, err
+	}
+	return &ReplacementPlan{Required: true, All: true, Waves: []ReplacementWave{wave}}, nil
+}
+
+// replaceAllBounds: a whole replacement is one wave, so the stop set must fit
+// the bounds Valid() holds a wave to. Past them the plan is refused by name
+// instead of becoming a plan the entry would reject as invalid.
+func replaceAllBounds(tasks, targets int) error {
+	if tasks > 128 || targets > 1024 {
+		return &InputError{Code: "REPLACE_ALL_TOO_LARGE", Path: "replace-all"}
+	}
+	return nil
+}
+
+func (a Inventory) rollingReplacementPlan(b Blueprint, prune, edits, surge bool, tags map[string]string) (*ReplacementPlan, error) {
 	changes, err := a.changes(b, prune, tags)
 	if err != nil {
 		return nil, err

@@ -46,3 +46,14 @@ func (r *Runtime) activateAppFacts() {
 	}
 	logsub.Warnf(logsub.Diag, "app observation facts: activated at index %d", committed.Result.Index)
 }
+
+// readPolicy is the control policy for node-side permit reads: the granted
+// gateway backend verdict (buildinfo.AppGatewayConsumerV1) applies as soon as
+// every member has the feature. Replicated verdicts never use it.
+func (r *Runtime) readPolicy() control.Policy {
+	on := false
+	if e := r.Engine(); e != nil {
+		on = e.ClusterFeatures().Has(buildinfo.AppGatewayConsumerV1)
+	}
+	return r.controlPolicy.ForReads(on)
+}

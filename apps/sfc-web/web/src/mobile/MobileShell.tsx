@@ -11,6 +11,7 @@ import { opsList } from '../api/endpoints';
 import { useApprovalCount, useApprovalItems } from '../lib/approvalCounts';
 import { inScope, myTurn } from '../lib/approvals';
 import { BrandMark } from '../components/BrandMark';
+import { groupNav } from '../layout/navGroups';
 import { clusterItems, Kind, tenantItems, useScope, type NavItem } from '../layout/TopBar';
 import { useShellOnly } from '../layout/Scope';
 import { usePoll } from '../lib/usePoll';
@@ -413,7 +414,7 @@ function MenuDrawer({ onClose }: { onClose: () => void }) {
     const log = /\/log$/.test(it.to) && unknown > 0;
     const appr = it.approvals && approvals > 0;
     return (
-      <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive || (it.match && (here === it.match || here.startsWith(`${it.match}/`))) ? 'on' : '')} onClick={onClose}>
+      <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => (isActive || (it.match && (here === it.match || here.startsWith(`${it.match}/`))) ? 'm-row on' : 'm-row')} onClick={onClose}>
         {it.label}
         {(ro || log || appr) && <small>{appr ? approvals : log ? tr('{unknown} 불명', { unknown: unknown }) : tr('보기만')}</small>}
       </NavLink>
@@ -432,17 +433,23 @@ function MenuDrawer({ onClose }: { onClose: () => void }) {
           x0.current = undefined;
         }}
       >
-        <NavLink to="/" end className={({ isActive }) => (isActive ? 'on' : '')} onClick={onClose}>
+        <NavLink to="/" end className={({ isActive }) => (isActive ? 'm-row on' : 'm-row')} onClick={onClose}>
           
           {tr('대시보드')}
         </NavLink>
-        {scope && <span className="g">{scope.kind === 'cluster' ? tr('클러스터') : tr('테넌트 {tenant}', { tenant: scope.tenant })}</span>}
-        {items.map(link)}
+        {/* 클러스터 범위는 '클러스터' 묶음 제목과 겹쳐 그리지 않는다. 테넌트 범위는 테넌트 이름을 보여준다 */}
+        {scope?.kind === 'tenant' && <span className="g">{tr('테넌트 {tenant}', { tenant: scope.tenant })}</span>}
+        {groupNav(items).map((g) => (
+          <div key={g.id ?? 'loose'} role="group" aria-label={g.title}>
+            {g.title && <span className="g sub">{g.title}</span>}
+            {g.items.map(link)}
+          </div>
+        ))}
         <span className="g">{tr('계정')}</span>
-        <NavLink to="/account" onClick={onClose}>
+        <NavLink to="/account" className="m-row" onClick={onClose}>
           {session.user.username}  {tr('· 세션')} {until(session.expiresAt)}
         </NavLink>
-        <button type="button" className="red" onClick={() => void logout().then(() => navigate('/login'))}>
+        <button type="button" className="m-row red" onClick={() => void logout().then(() => navigate('/login'))}>
           
           {tr('로그아웃')}
         </button>

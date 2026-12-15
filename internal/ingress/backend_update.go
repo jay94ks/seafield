@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
+
+	"github.com/jay94ks/seafield/internal/logsub"
 )
 
 // The listener stays owned by its original committed source. This journal
@@ -60,6 +63,11 @@ func backendDraining(r instanceRecord, b BackendSpec) bool {
 	}
 	return false
 }
+
+// taskBound says whether the instance under key follows Raft task
+// generations (an app's ingress step): a generation there is the task's, so
+// it can come back, unlike a pool that takes a new generation each time.
+func taskBound(key string) bool { return strings.HasPrefix(key, "ingress/app/") }
 
 func membershipValue(s Spec) string { s.BindingRevision = 0; return marshal(s) }
 
@@ -285,6 +293,9 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 					if wanted.Suspended {
 						v.Healthy = false
 					}
+				}
+				if _, held := balancer.entry(wanted.ID, wanted.Generation); !held && taskBound(i.key) && wanted.Task != "" && !wanted.Draining && balancer.Reintroduce(wanted.ID, wanted.Generation) {
+					logsub.Infof(logsub.Ingress, "%s: backend %s generation %d is the Raft task generation again; its removal floor came from a missing report, lowered", i.key, wanted.ID, wanted.Generation)
 				}
 				if err := balancer.Update(v); err != nil {
 					return err

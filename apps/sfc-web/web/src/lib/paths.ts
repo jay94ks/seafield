@@ -13,6 +13,8 @@ export const paths = {
   apps: (tenant: string) => `/t/${enc(tenant)}/apps`,
   appsArchived: (tenant: string) => `/t/${enc(tenant)}/apps/-/archived`,
   app: (tenant: string, app: string) => `/t/${enc(tenant)}/apps/${enc(app)}`,
+  /** 앱 버전 비교: from < to. 두 버전의 원문 차이를 연다 */
+  appCompare: (tenant: string, app: string, from: number, to: number) => `/t/${enc(tenant)}/apps/${enc(app)}/revisions?from=${Math.min(from, to)}&to=${Math.max(from, to)}`,
   networks: (tenant: string) => `/t/${enc(tenant)}/network`,
   /** 허브. 망 이름이 dns·routes 같은 고정 주소나 change와 겹쳐도 닿도록 '-' 칸을 둔다(apps/-/new와 같은 방식) */
   network: (tenant: string, name: string) => `/t/${enc(tenant)}/network/-/${enc(name)}`,

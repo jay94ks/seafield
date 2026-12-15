@@ -231,7 +231,7 @@ export function orderErrorText(o: Pick<AcmeOrder, 'errorCode' | 'steps'>): strin
 
 /** 바꾸는 곳 링크가 있는 오류 코드 */
 export const errorFixLink = (code?: string, detail?: string): { to: string; label: string } | undefined =>
-  code === 'borrow-key-missing' || /no borrow key registered|borrow key is not set up/i.test(detail ?? '') ? { to: '/c/backup', label: tr('웹 앱 설정 › 자동 작업 계정') } : code === 'provider-missing' ? { to: '/c/settings/providers', label: tr('설정 › 외부 공급자') } : undefined;
+  code === 'borrow-key-missing' || /no borrow key registered|borrow key is not set up/i.test(detail ?? '') ? { to: '/c/settings/backup', label: tr('웹 앱 설정 › 자동 작업 계정') } : code === 'provider-missing' ? { to: '/c/settings/providers', label: tr('설정 › 외부 공급자') } : undefined;
 
 /**
  * 공개 인증 기관이 발급하지 않는 이름: 한 칸짜리 이름과 예약·사설 최상위 이름(.test · .local 등).

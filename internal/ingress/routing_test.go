@@ -134,3 +134,54 @@ func TestBackendHealthCapacityAndStaleUpdates(t *testing.T) {
 		t.Fatal("health failure interrupted existing release")
 	}
 }
+
+func TestBalancerReintroduceOnlyTheFloorGeneration(t *testing.T) {
+	b, err := NewBalancer(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Backend{ID: "a", Generation: 3, Weight: 1, Capacity: 4}
+	if err = b.Update(spec); err != nil {
+		t.Fatal(err)
+	}
+	if b.Reintroduce("a", 3) {
+		t.Fatal("held backend's floor lowered")
+	}
+	drain := spec
+	drain.Draining = true
+	if err = b.Update(drain); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Remove("a", 3); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Update(spec); err == nil {
+		t.Fatal("removed generation served without Reintroduce")
+	}
+	if b.Reintroduce("a", 2) || b.Reintroduce("a", 4) {
+		t.Fatal("a generation other than the floor's lowered it")
+	}
+	if !b.Reintroduce("a", 3) {
+		t.Fatal("floor generation refused")
+	}
+	if err = b.Update(spec); err != nil {
+		t.Fatalf("same generation back: %v", err)
+	}
+	if err = b.Update(drain); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Remove("a", 3); err != nil {
+		t.Fatal(err)
+	}
+	b.Reintroduce("a", 3)
+	old := spec
+	old.Generation = 2
+	if err = b.Update(old); err == nil {
+		t.Fatal("an older generation served again")
+	}
+	// A stuck journal: a floor and nothing held.
+	r, err := RestoreBalancer(BalanceJournal{Schema: 1, MaxAge: 100, Floors: map[string]uint64{"a": 3}})
+	if err != nil || !r.Reintroduce("a", 3) || r.Update(spec) != nil {
+		t.Fatalf("stuck floor not recovered: %v", err)
+	}
+}

@@ -17,6 +17,11 @@ func TestLdflags(t *testing.T) {
 	}{
 		{"v" + code + ".3", "-X github.com/jay94ks/seafield/internal/buildinfo.build=3", false},
 		{code + ".0", "-X github.com/jay94ks/seafield/internal/buildinfo.build=0", false},
+		{"v" + code + ".2.28", "-X github.com/jay94ks/seafield/internal/buildinfo.build=2 -X github.com/jay94ks/seafield/internal/buildinfo.revision=28", false},
+		{code + ".2.0", "-X github.com/jay94ks/seafield/internal/buildinfo.build=2 -X github.com/jay94ks/seafield/internal/buildinfo.revision=0", false},
+		{"v" + code + ".2.028", "", false},
+		{"v" + code + ".2.28.1", "", false},
+		{fmt.Sprintf("v%d.%d.2.28", buildinfo.Major, buildinfo.Minor+1), "", true},
 		{"v" + code + ".3-2-gabcdef1", "", false},
 		{"v" + code + ".3-dirty", "", false},
 		{"abcdef1", "", false},

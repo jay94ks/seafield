@@ -49,7 +49,7 @@ export function netTabs(nets?: number, routes?: number, brs?: number) {
 
 export function NetFrame({ ids, actions, help, q, nq, rq, bq, children }: { ids: string; actions?: ReactNode; help: ReactNode; q: Parameters<typeof Refresh>[0]['q']; nq: NetsQ; rq: RoutesQ; bq?: BridgesQ; children: ReactNode }) {
   const { tenant } = useTenantRole();
-  // 클러스터 범위(/c/policy…)에서는 같은 화면이 정책 틀로 보인다: 제목 '정책', 정책 탭, 클러스터 단계만
+  // 클러스터 범위(/c/settings/policy…)에서는 같은 화면이 정책 틀로 보인다: 제목 '정책', 정책 탭, 클러스터 단계만
   if (useScope()?.kind === 'cluster')
     return (
       <>

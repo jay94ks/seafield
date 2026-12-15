@@ -25,49 +25,6 @@ import { auditLive, nodeShellLive, notificationsLive, nodeNamesLive } from '../l
 import { tr } from '../i18n';
 import { DisconnectedScreen } from '../components/DisconnectedScreen';
 
-interface NavItem {
-  to: string;
-  label: string;
-  admin?: boolean;
-  /** 노드 셸 권한만 받은 사람(시스템 관리자 아님)에게만 */
-  shellOnly?: boolean;
-  later?: string;
-}
-/** v1 메뉴. 휴대폰 틀(v1 그대로)과 찾기가 쓴다. 넓은 화면의 v2 메뉴는 TopBar.tsx의 ScopeNav */
-export const NAV: { sect?: string; items: NavItem[] }[] = [
-  {
-    items: [
-      { to: '/', label: tr('대시보드') },
-      { to: '/servers', label: tr('노드'), admin: true },
-      { to: '/deploy', label: tr('배포') },
-      { to: '/node-shell', label: tr('노드 셸'), shellOnly: true },
-      { to: '/standalone', label: tr('단독 컨테이너') },
-      { to: '/images', label: tr('이미지 관리') },
-      { to: '/incidents', label: tr('장애 대응') },
-    ],
-  },
-  {
-    sect: tr('공유 자원'),
-    items: [
-      { to: '/shared/networks', label: tr('망 · 연결') },
-      { to: '/shared/ingress', label: tr('인그레스') },
-      { to: '/shared/volumes', label: tr('데이터 저장소') },
-      { to: '/shared/vault', label: tr('비밀값 보관함') },
-      { to: '/shared/lifecycle', label: tr('상태 검사') },
-    ],
-  },
-  {
-    sect: tr('시스템'),
-    items: [
-      { to: '/system/tenants', label: tr('테넌트') },
-      { to: '/system/domains', label: tr('외부 도메인'), admin: true },
-      { to: '/system/users', label: tr('사용자'), admin: true },
-      { to: '/system/ops', label: tr('작업 기록') },
-      { to: '/system/ai', label: tr('AI 설정'), admin: true },
-      { to: '/system/web', label: tr('웹 앱 설정'), admin: true },
-    ],
-  },
-];
 
 function useNow(ms: number) {
   const [, setT] = useState(0);
@@ -190,7 +147,7 @@ function RestorePendingBand() {
   return (
     <div className="banner-global" role="status">
       <b>{tr('웹 데이터 되살리기 대기 중')}</b> {' '}{tr('웹 서버를 다시 시작하면 고른 백업으로 바뀝니다. 그 전까지 바꾼 웹 설정은 되살린 뒤 사라집니다.')}{' '}
-      <Link className="btn sm" to="/c/backup">
+      <Link className="btn sm" to="/c/settings/backup/web">
         {tr('웹 백업 열기')}</Link>
     </div>
   );

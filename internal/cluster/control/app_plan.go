@@ -27,7 +27,10 @@ type AppPlanRequest struct {
 	Digest                    [32]byte
 	External                  map[string]map[string]deployment.NetworkBinding `json:",omitempty"`
 	Diff                      bool                                            `json:",omitempty"`
-	CheckerSources            map[string]checker.SourceFact                   `json:",omitempty"`
+	// ReplaceAll asks the plan to replace everything at once when the change
+	// cannot be rolled node by node (needs the cluster's app-replace-all).
+	ReplaceAll     bool                          `json:",omitempty"`
+	CheckerSources map[string]checker.SourceFact `json:",omitempty"`
 }
 type AppPlanPart struct {
 	Digest [32]byte
@@ -97,6 +100,10 @@ type AppPlanOptions struct {
 	GatewayStepNode bool
 	// GatewayApproval is the cluster's app-gateway-approval feature.
 	GatewayApproval bool
+	// GatewayBackendGrant is the cluster's app-gateway-backend-grant feature.
+	GatewayBackendGrant bool
+	// ReplaceAll is the cluster's app-replace-all feature.
+	ReplaceAll bool
 }
 
 func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) (AppPlanPart, error) {
@@ -159,6 +166,11 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	ctx.Features[deployment.FeatureNetworkRefOwnShare] = opt.NetworkRefOwnShare
 	ctx.Features[deployment.FeatureGatewayStepNode] = opt.GatewayStepNode
 	ctx.Features[deployment.FeatureGatewayApproval] = opt.GatewayApproval
+	ctx.Features[deployment.FeatureGatewayBackendGrant] = opt.GatewayBackendGrant
+	if r.ReplaceAll && !opt.ReplaceAll {
+		return nil, &deployment.InputError{Code: "FEATURE_UNAVAILABLE", Path: "replace-all"}
+	}
+	ctx.Features[deployment.FeatureReplaceAll] = r.ReplaceAll && opt.ReplaceAll
 	volumeBook, err := p.Volumes(s)
 	if err != nil {
 		return nil, err

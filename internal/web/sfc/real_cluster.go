@@ -4,6 +4,7 @@ package sfc
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/nodedirs"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -104,6 +105,25 @@ func (c *realConn) NodeDisks(ctx context.Context, tenant, node, after string) (N
 	return realCall(ctx, c, "node-disks", func(u userauth.Client, s access.Session) (NodeDisksPage, error) {
 		return u.NodeDisks(ctx, c.peer, s, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
 	})
+}
+
+func (c *realConn) NodeDirs(ctx context.Context, node, path, after string) (NodeDirsPage, error) {
+	const m = "node-dirs"
+	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (nodedirs.Reply, error) {
+		return u.NodeDirs(ctx, c.peer, s, api.NodeDirsQuery{Node: node, Path: path, After: after})
+	})
+	if err != nil {
+		return NodeDirsPage{}, err
+	}
+	switch reply.Code {
+	case "":
+		return reply.Page, nil
+	case nodedirs.CodeInvalid:
+		return NodeDirsPage{}, fail(m, CodeInvalid, "")
+	case nodedirs.CodeNotFound:
+		return NodeDirsPage{}, fail(m, CodeMissing, "")
+	}
+	return NodeDirsPage{}, fail(m, CodeUnavailable, "")
 }
 
 func (c *realConn) MeshLinks(ctx context.Context, tenant, node, after string) (MeshLinksPage, error) {

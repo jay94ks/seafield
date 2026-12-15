@@ -234,7 +234,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 			}
 		}
 		ctx, err := p.AppPlanning(s, session.User, begin.Tenant)
-		if err == nil && b.GatewayApproval() {
+		if err == nil && (b.GatewayApproval() || b.GatewayBackendGrant() || b.ReplaceAll()) {
 			// The plan was made with the gateway verdicts (every member has
 			// app-gateway-approval); recompile it with them, as begin-app does.
 			for name, on := range b.CarriedFeatures() {

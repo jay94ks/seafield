@@ -140,7 +140,9 @@ func TestNodeAndClusterCommandsAgainstManagedCluster(t *testing.T) {
 		t.Fatal("create tenant", r)
 	}
 	dirPath := t.TempDir()
-	sfcli(0, "node", "storage", "add", "node-a", "data", "--path", dirPath, "--tenants", "shop")
+	// A temp directory is on the system disk: refused until it is allowed.
+	sfcli(1, "node", "storage", "add", "node-a", "data", "--path", dirPath, "--tenants", "shop")
+	sfcli(0, "node", "storage", "add", "node-a", "data", "--path", dirPath, "--tenants", "shop", "--allow-system-disk")
 	// The node's one-time attestation raises the root's revision. Wait for
 	// it, so the set commands below do not race it and get "revision
 	// differs" when tests run in parallel.

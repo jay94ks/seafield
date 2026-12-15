@@ -365,7 +365,7 @@ func (r *Runtime) secretSocketLoop() {
 // denied is true only for a refusal that is not a pending renewal.
 func (r *Runtime) localSocketReadSet(s state.State, request control.AppBindingRequest) ([32]byte, bool) {
 	request.At = time.Now().Unix()
-	permit, err := r.controlPolicy.AppBindingPermit(s, r.commandIdentity().Public, request)
+	permit, err := r.readPolicy().AppBindingPermit(s, r.commandIdentity().Public, request)
 	if err == nil {
 		if permit.SocketReadSet == ([32]byte{}) {
 			return [32]byte{}, !r.controlPolicy.AppSocketRevisionChanged(s, request) && !r.controlPolicy.AppSocketSuperseded(s, request)
@@ -473,7 +473,7 @@ func (r *Runtime) secretSocketRefusal(ctx context.Context, request control.AppBi
 	if r.controlPolicy.AppBindingRevisionChanged(v.State, request) || r.controlPolicy.AppSocketRevisionChanged(v.State, request) || r.controlPolicy.AppSocketSuperseded(v.State, request) {
 		return errSocketPending
 	}
-	if _, err := r.controlPolicy.AppBindingPermit(v.State, r.commandIdentity().Public, request); errors.Is(err, access.ErrDenied) {
+	if _, err := r.readPolicy().AppBindingPermit(v.State, r.commandIdentity().Public, request); errors.Is(err, access.ErrDenied) {
 		return errors.Join(sfev.ErrDenied, cause)
 	}
 	return cause

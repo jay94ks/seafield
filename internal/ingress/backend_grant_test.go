@@ -56,6 +56,13 @@ func grantBackend(base BackendSpec, owner string) BackendSpec {
 
 func startGrantApp(t *testing.T, ctx context.Context, deps *grantDeps, normalURL string) (*Manager, netip.AddrPort) {
 	t.Helper()
+	return startGrantAppAt(t, ctx, deps, normalURL, "grant/app-g#1.0", false)
+}
+
+// startGrantAppAt keeps the instance under key. viaGrant makes it the owned
+// instance of a gateway-only node's goal (Spec.ViaGrant, no normal backend).
+func startGrantAppAt(t *testing.T, ctx context.Context, deps *grantDeps, normalURL, key string, viaGrant bool) (*Manager, netip.AddrPort) {
+	t.Helper()
 	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), deps)
 	if err != nil {
 		t.Fatal(err)
@@ -68,16 +75,20 @@ func startGrantApp(t *testing.T, ctx context.Context, deps *grantDeps, normalURL
 	if err = m.SetBlocks(1, "node-a", nil, uint64(time.Now().Unix())); err != nil {
 		t.Fatal(err)
 	}
-	s := sharedTestSpec("team", "grant/app-g#1.0", "g.test", normalURL)
+	s := sharedTestSpec("team", key, "g.test", normalURL)
 	s.Services[0].Source = &ServiceSource{Service: "web", Port: 8080}
 	granted := grantBackend(s.Services[0].Backends[0], strings.Repeat("ab", 32))
 	granted.ID, granted.Task, granted.Port = "w2", "task/w2", 8080
 	s.Services[0].Backends = append(s.Services[0].Backends, granted)
-	if err = m.Reconcile(ctx, "grant/app-g#1.0", 1, 1, &s); err != nil {
+	if viaGrant {
+		s.Services[0].Backends = []BackendSpec{granted}
+		s.ViaGrant = true
+	}
+	if err = m.Reconcile(ctx, key, 1, 1, &s); err != nil {
 		t.Fatal(err)
 	}
 	wait := time.Now().Add(3 * time.Second)
-	for o, _ := m.Observe("grant/app-g#1.0"); !o.Started; o, _ = m.Observe("grant/app-g#1.0") {
+	for o, _ := m.Observe(key); !o.Started; o, _ = m.Observe(key) {
 		if time.Now().After(wait) {
 			t.Fatal("instance did not start", o)
 		}
@@ -85,7 +96,7 @@ func startGrantApp(t *testing.T, ctx context.Context, deps *grantDeps, normalURL
 	}
 	time.Sleep(300 * time.Millisecond)
 	host := "g.test:" + strconv.Itoa(int(address.Port()))
-	entries := []tree.Entry{{ID: "e", Target: tree.Target{Kind: tree.TargetApp, Tenant: "team", Name: "grant/app-g#1.0", Service: "web", Port: 8080}}}
+	entries := []tree.Entry{{ID: "e", Target: tree.Target{Kind: tree.TargetApp, Tenant: "team", Name: key, Service: "web", Port: 8080}}}
 	m.SetTree(2, treeApply(t, tree.Tree{}, treeOp(t, tree.OpDomainAdd, "g.test", tree.DomainValue{}), treeOp(t, tree.OpSlotAdd, host+"/", tree.SlotValue{Kind: tree.SlotBalance, Entries: entries})), treeTestResolver)
 	m.OpenTree()
 	return m, address
@@ -310,5 +321,47 @@ func TestDecodeSpecRefusesGrantButLocalAccepts(t *testing.T) {
 	}
 	if _, err := decodeFor(LocalInstancePrefix+"app#1.0", raw); err != nil {
 		t.Fatalf("a local key refused it: %v", err)
+	}
+}
+
+// The owned instance of a gateway-only node's goal (a committed key, spec marked
+// ViaGrant) serves from granted backends and dials through the grant; the same
+// spec without the mark is refused as before.
+func TestViaGrantSpecServesFromGrantUnderACommittedKey(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	granted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "granted") }))
+	defer granted.Close()
+	deps := &grantDeps{boundaryDependencies: boundaryDependencies{}, target: strings.TrimPrefix(granted.URL, "http://")}
+	_, address := startGrantAppAt(t, ctx, deps, "http://127.0.0.1:1", "ingress/app/team/app/http/gw", true)
+	if status, body := grantGet(t, ctx, address); status != 200 || body != "granted" {
+		t.Fatalf("%d %q", status, body)
+	}
+	if b := deps.last.Load(); b == nil || b.Grant == nil || b.Task != "task/w2" {
+		t.Fatalf("dialed backend: %+v", b)
+	}
+	if deps.acquire.Load() != 0 {
+		t.Fatalf("a network was acquired %d times for a gateway with none", deps.acquire.Load())
+	}
+}
+
+func TestViaGrantMarkIsWhatAllowsAGrantUnderACommittedKey(t *testing.T) {
+	s := sharedTestSpec("team", "app", "app.test", "http://127.0.0.1:1")
+	s.DynamicBackends = true
+	s.BindingRevision = 1
+	b := s.Services[0].Backends[0]
+	b.Address = netip.Addr{}
+	b.Revision = b.Generation
+	b.Grant = &BackendGrant{Owner: strings.Repeat("a", 64), Key: "k", Service: "web"}
+	s.Services[0].Backends = []BackendSpec{b}
+	if _, err := decodeFor("ingress/app/team/app/http", string(marshal(s))); err == nil {
+		t.Fatal("a committed key accepted a grant without the mark")
+	}
+	s.ViaGrant = true
+	if _, err := decodeFor("ingress/app/team/app/http", string(marshal(s))); err != nil {
+		t.Fatalf("the marked spec was refused: %v", err)
+	}
+	if _, err := DecodeSpec(string(marshal(s))); err == nil {
+		t.Fatal("a committed spec decoded with a grant: the verdict on committed specs changed")
 	}
 }

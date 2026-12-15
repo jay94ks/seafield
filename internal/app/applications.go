@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -692,6 +693,7 @@ func (r *Runtime) sendAppProgress(ctx context.Context, report control.AppProgres
 // The positive original receipt supplies a command ordinal, never a guessed
 // count or permission. Batches consume it before reading later dependencies.
 func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgress) (uint64, error) {
+	report.GatewayConsumers = r.Engine().ClusterFeatures().Has(buildinfo.AppGatewayConsumerV1)
 	digest := sha256.Sum256(control.AppProgressBytes(report))
 	report.RequestID = fmt.Sprintf("app/%x", digest)
 	report.Signature = r.sign(control.AppProgressBytes(report))

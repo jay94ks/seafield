@@ -12,7 +12,10 @@ import (
 // ValidateManaged keeps the application FSM independent of local native flags.
 // Managed users/members never obtain the old bootstrap native/admin mutation API.
 func (p Policy) ValidateManaged(before, after state.State, cmd state.Command) error {
-	_, err := p.ValidateManagedStage(before, after, cmd)
+	stage, err := p.ValidateManagedStage(before, after, cmd)
+	if err != nil {
+		noteResourceRefusal(after.Index(), cmd, stage, err)
+	}
 	return err
 }
 

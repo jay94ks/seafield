@@ -87,6 +87,7 @@ export function DeployFlow({
   const [planError, setPlanError] = useState<unknown>();
   const [planning, setPlanning] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [replaceAll, setReplaceAll] = useState(false);
   const m = useMutation();
   const stale = plan && planFor !== yaml;
   const step: FlowStep = m.op ? 4 : plan && !stale ? (reviewed ? 3 : 2) : 1;
@@ -114,11 +115,11 @@ export function DeployFlow({
     <div className="note wa small">
       ⚠ {acmeHits.map(hitRows).join(', ')}: <code>/.well-known/acme-challenge/</code> {' '}{tr('경로는 인증서 자동화가 쓰므로 무시됩니다. 이 경로의 요청은 언제나 웹 앱의 HTTP 확인 응답기로 갑니다. 배포는 그대로 진행합니다.')}</div>
   );
-  const runPlan = async () => {
+  const runPlan = async (all = replaceAll) => {
     setPlanning(true);
     setPlanError(undefined);
     try {
-      const r = await fetchPlan(tenant, yaml, deployment);
+      const r = await fetchPlan(tenant, yaml, deployment, all);
       setPlan(r);
       setPlanFor(yaml);
       setReviewed(false);
@@ -132,7 +133,7 @@ export function DeployFlow({
   };
   const deploy = async () => {
     const digest = await yamlDigest(yaml);
-    await m.run(`/t/${enc(tenant)}/apps/deploy`, { yaml, digest, ...(deployment ? { deployment } : {}) });
+    await m.run(`/t/${enc(tenant)}/apps/deploy`, { yaml, digest, ...(deployment ? { deployment } : {}), ...(replaceAll && plan?.replacement?.all ? { replaceAll: true } : {}) });
   };
 
   return (
@@ -207,6 +208,7 @@ export function DeployFlow({
               {tr('init 프로세스 설정이 바뀌는 서비스: {s}. 실행 중인 컨테이너를 고칠 수 없어 새로 만들어 교체합니다. 다른 노드에 받아 줄 복제본이 없으면 교체하는 동안 멈춥니다(위 적용 방식 참고).', { s: initChanged.join(', ') })}
             </div>
           )}
+          <PlanReplacement plan={plan} replaceAll={replaceAll} onReplaceAll={(v) => { setReplaceAll(v); void runPlan(v); }} busy={planning} />
           <PlanIngress plan={plan} tenant={tenant} />
           {acmeWarn}
           {gitWarning && <div className="note wa small">{tr('자동 배포(Git) 앱입니다. 여기서 바꾸면 Git과 달라집니다.')}</div>}
@@ -313,6 +315,48 @@ const SLOT_CHANGE: Record<PlanIngressSlot['change'], [Tone, () => string]> = { a
 const slotAddress = (s: PlanIngressSlot) => `${s.host}${s.ports.length ? `:${s.ports.join(',')}` : ''}${s.path}`;
 const slotTargets = (es: PlanIngressTarget[]) =>
   es.length ? es.map((e) => `${e.service ?? e.name}${e.port ? `:${e.port}` : ''}${e.weight ? ` ×${e.weight}` : ''}${e.off ? ` (${tr('꺼짐')})` : ''}`).join(', ') : '—';
+
+/** 교체 계획: 다른 노드 task까지 같이 멈춰야 하면(blockedCode) 이 배포는 거절된다는 것을 미리 알린다 */
+export function PlanReplacement({ plan, replaceAll, onReplaceAll, busy }: { plan: PlanReply; replaceAll?: boolean; onReplaceAll?: (v: boolean) => void; busy?: boolean }) {
+  const r = plan.replacement;
+  if (!r) return null;
+  if (r.all) {
+    const tasks = r.waves.flatMap((w) => w.tasks).join(', ');
+    return (
+      <div className="col" style={{ gap: 4 }}>
+        <Badge tone="er">{tr('전체 교체')}</Badge>
+        <p className="small">
+          {tr('다음 task가 한꺼번에 멈춘 뒤 새 task가 depends_on 순서로 시작됩니다')}: <code>{tasks}</code>. {tr('그동안 앱은 내려가 있고 이 앱의 경로는 503을 돌려줍니다.')}
+        </p>
+        {onReplaceAll && (
+          <label className="small">
+            <input type="checkbox" checked={!!replaceAll} disabled={busy} onChange={(e) => onReplaceAll(e.target.checked)} /> {tr('전체 교체로 배포 (앱이 잠시 내려갑니다)')}
+          </label>
+        )}
+      </div>
+    );
+  }
+  if (!r.blockedCode) {
+    return (
+      <p className="small muted">
+        {tr('바뀐 task는 노드 하나씩 차례로 교체됩니다')}: {r.waves.map((w) => w.node).join(', ')}
+      </p>
+    );
+  }
+  return (
+    <div className="col" style={{ gap: 4 }}>
+      <Badge tone="er">{tr('순차 교체가 안 됩니다')}</Badge>
+      <p className="small">
+        {tr('이 변경은 순차 교체가 안 됩니다')}: <code>{r.blockedCode}</code> {r.blocker ? <code>{r.blocker}</code> : null}. {tr('다른 노드의 task까지 같이 멈춰야 해서 배포가 거절됩니다. 전체 교체를 고르면 한 번에 멈추고 다시 시작합니다.')}
+      </p>
+      {onReplaceAll && (
+        <label className="small">
+          <input type="checkbox" checked={!!replaceAll} disabled={busy} onChange={(e) => onReplaceAll(e.target.checked)} /> {tr('전체 교체로 배포 (앱이 잠시 내려갑니다)')}
+        </label>
+      )}
+    </div>
+  );
+}
 
 /** 배포가 바꾸는 인그레스 트리 slot과 승인을 기다리는 host (#1206, app-plan-stream waitingHosts·ingressSlots) */
 export function PlanIngress({ plan, tenant }: { plan: PlanReply; tenant: string }) {

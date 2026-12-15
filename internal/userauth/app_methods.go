@@ -15,6 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -111,13 +112,16 @@ var (
 
 // appPlanOptions is this node's view of the cluster for a plan.
 func (s Service) appPlanOptions() control.AppPlanOptions {
-	return control.AppPlanOptions{IngressSharedRuntime: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1), IngressDomainPermit: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDomainPermitV1), MemoryBudget: s.Engine.ClusterFeatures().Has(buildinfo.AppWorkloadMemoryBudgetV1), IngressGatewayGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressGatewayGrantV1), NetworkRefOwnShare: s.Engine.ClusterFeatures().Has(buildinfo.AppNetworkRefOwnShareV1), GatewayStepNode: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayStepNodeV1), GatewayApproval: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayApprovalV1)}
+	return control.AppPlanOptions{IngressSharedRuntime: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1), IngressDomainPermit: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDomainPermitV1), MemoryBudget: s.Engine.ClusterFeatures().Has(buildinfo.AppWorkloadMemoryBudgetV1), IngressGatewayGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressGatewayGrantV1), NetworkRefOwnShare: s.Engine.ClusterFeatures().Has(buildinfo.AppNetworkRefOwnShareV1), GatewayStepNode: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayStepNodeV1), GatewayApproval: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayApprovalV1), GatewayBackendGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayBackendGrantV1), ReplaceAll: s.Engine.ClusterFeatures().Has(buildinfo.AppReplaceAllV1)}
 }
 
 // planRefusal is a plan error as a refusal: denied, conflict, or invalid
 // with the plan's symbolic input code.
 func planRefusal(err error) string {
 	reply := appPlanErrorReply(err)
+	// One line on the serving node, so a refusal is never silent there. The
+	// code is symbolic; the error text itself can carry private input.
+	logsub.Infof(logsub.Diag, "app plan refused: code=%s input=%s", reply.Code, reply.InputCode)
 	if reply.InputCode != "" {
 		return refuse(reply.Code, reply.InputCode)
 	}

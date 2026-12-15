@@ -56,6 +56,15 @@ const FeatureGatewayStepNode = "app-gateway-step-node"
 // pre-begin approval planning recompiles it with the plan's own verdicts.
 const FeatureGatewayApproval = "app-gateway-approval"
 
+// FeatureGatewayBackendGrant is the PlanningContext feature of an entry that
+// uses buildinfo.AppGatewayBackendGrantV1: the ingress step of a gateway-only
+// node is planned (and later resolved) as served through the owner's grant.
+const FeatureGatewayBackendGrant = "app-gateway-backend-grant"
+
+// FeatureReplaceAll is the PlanningContext feature of a plan the user asked to
+// replace at once (AppPlanRequest.ReplaceAll) under buildinfo.AppReplaceAllV1.
+const FeatureReplaceAll = "app-replace-all"
+
 // TagMoveReason is a moved Task's Change reason code.
 const TagMoveReason = "IMAGE_TAG_MOVED"
 

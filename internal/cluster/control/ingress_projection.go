@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/access"
 	"net/netip"
+	"sync"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -230,25 +231,62 @@ type networkConsumerUsage struct {
 	base         int
 }
 
-func networkConsumerUsageProjection(p ResourceProjection) (map[string]networkConsumerUsage, error) {
-	groups := map[deployment.AppScope][]deployment.Step{}
-	for _, key := range desired.Sorted(p.Goals) {
-		g := p.Goals[key].Goal
-		if g.Lifecycle != nil && g.Lifecycle.Released() {
-			continue
-		}
-		scope := deployment.AppScope{Cluster: g.Cluster, Tenant: g.Tenant, App: g.App, Deployment: g.Deployment}
-		step := deployment.Step{Key: key, Kind: g.Kind, Node: g.Node, Owner: g.Owner, Goal: g.Config}
-		for _, dep := range g.Dependencies {
-			step.Dependencies = append(step.Dependencies, deployment.Dependency{Key: dep.Key})
-		}
-		if len(g.Follow) != 0 {
-			step.Identity = append([]string(nil), g.Follow...)
-			for _, task := range g.Follow {
-				step.Dependencies = append(step.Dependencies, deployment.Dependency{Key: task, Condition: deployment.Healthy})
+// goalDemandMemo holds the network consumer demands of a projection's goals,
+// one entry per verdict (without and with GrantDemand). The goals never
+// change once the projection is built, and every permit read recomputed them
+// over all goals of the cluster (a CPU loop while a denial was retried).
+type goalDemandMemo struct {
+	once    [2]sync.Once
+	demands [2][]deployment.NetworkConsumerDemand
+	err     [2]error
+}
+
+func (p ResourceProjection) goalConsumerDemands() ([]deployment.NetworkConsumerDemand, error) {
+	i := 0
+	if p.GrantDemand {
+		i = 1
+	}
+	compute := func() ([]deployment.NetworkConsumerDemand, error) {
+		groups := map[deployment.AppScope][]deployment.Step{}
+		for _, key := range desired.Sorted(p.Goals) {
+			g := p.Goals[key].Goal
+			if g.Lifecycle != nil && g.Lifecycle.Released() {
+				continue
 			}
+			scope := deployment.AppScope{Cluster: g.Cluster, Tenant: g.Tenant, App: g.App, Deployment: g.Deployment}
+			step := deployment.Step{Key: key, Kind: g.Kind, Node: g.Node, Owner: g.Owner, Goal: g.Config}
+			for _, dep := range g.Dependencies {
+				step.Dependencies = append(step.Dependencies, deployment.Dependency{Key: dep.Key})
+			}
+			if len(g.Follow) != 0 {
+				step.Identity = append([]string(nil), g.Follow...)
+				for _, task := range g.Follow {
+					step.Dependencies = append(step.Dependencies, deployment.Dependency{Key: task, Condition: deployment.Healthy})
+				}
+			}
+			groups[scope] = append(groups[scope], step)
 		}
-		groups[scope] = append(groups[scope], step)
+		var all []deployment.NetworkConsumerDemand
+		for scope, steps := range groups {
+			demands, err := deployment.NetworkConsumersGranted(scope, steps, p.GrantDemand)
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, demands...)
+		}
+		return all, nil
+	}
+	if p.goalDemands == nil {
+		return compute()
+	}
+	p.goalDemands.once[i].Do(func() { p.goalDemands.demands[i], p.goalDemands.err[i] = compute() })
+	return p.goalDemands.demands[i], p.goalDemands.err[i]
+}
+
+func networkConsumerUsageProjection(p ResourceProjection) (map[string]networkConsumerUsage, error) {
+	goalDemands, err := p.goalConsumerDemands()
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]networkConsumerUsage{}
 	add := func(d deployment.NetworkConsumerDemand) error {
@@ -263,15 +301,9 @@ func networkConsumerUsageProjection(p ResourceProjection) (map[string]networkCon
 		out[d.Source] = u
 		return nil
 	}
-	for scope, steps := range groups {
-		demands, err := deployment.NetworkConsumers(scope, steps)
-		if err != nil {
+	for _, d := range goalDemands {
+		if err := add(d); err != nil {
 			return nil, err
-		}
-		for _, d := range demands {
-			if err := add(d); err != nil {
-				return nil, err
-			}
 		}
 	}
 	for _, d := range p.MoveConsumers {

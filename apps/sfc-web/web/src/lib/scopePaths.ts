@@ -63,9 +63,9 @@ const RULES: Rule[] = [
 const V2_ONLY: Rule[] = [
   { v1: '/', v2: '/c', exact: true },
   { v1: '/', v2: '/t/{T}', exact: true },
-  { v1: '/shared/networks/egress', v2: '/c/policy', exact: true },
-  { v1: '/shared/networks/upstreams', v2: '/c/policy/upstreams', exact: true },
-  { v1: '/system/web', v2: '/c/backup', exact: true },
+  { v1: '/shared/networks/egress', v2: '/c/settings/policy', exact: true },
+  { v1: '/shared/networks/upstreams', v2: '/c/settings/policy/upstreams', exact: true },
+  { v1: '/system/web', v2: '/c/settings/backup', exact: true },
   // 클러스터 메뉴 '기록'은 내 작업부터 연다(검수 5회차 #9; 예전엔 관리 변경의 '변경 만들기'부터 열렸다)
   { v1: '/system/ops', v2: '/c/log', exact: true },
 ];

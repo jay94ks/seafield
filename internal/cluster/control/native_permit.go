@@ -50,10 +50,13 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	if r.DNS != "" {
 		return NativePermit{}, ErrCatalog
 	}
-	projected, err := p.ProjectResources(s)
+	// Borrowed and shared with the other readers of this state: the goals'
+	// consumer demands are computed once per state, not per permit.
+	shared, err := p.readOnlyProjection(s)
 	if err != nil {
 		return NativePermit{}, err
 	}
+	projected := p.readProjection(*shared)
 	if source, exists := projected.ManagedSources[r.Source.Key]; exists {
 		return p.managedNetworkNativePermit(s, caller, r, projected, source)
 	}

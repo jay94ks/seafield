@@ -982,7 +982,7 @@ func (p Policy) appBindingPermitFromApps(s state.State, caller [32]byte, request
 			// shared projection is of the same exact tree as resources, a
 			// and registry.
 			current, err := p.readOnlyProjection(s)
-			if err != nil || admitIngressConsumers(*current, current.Goals[source.Task.Key]) != nil {
+			if err != nil || admitIngressConsumers(p.readProjection(*current), current.Goals[source.Task.Key]) != nil {
 				return AppBindingPermit{}, access.ErrDenied
 			}
 			projection = current

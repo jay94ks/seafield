@@ -108,3 +108,12 @@ var appFactsBook = Book{
 	},
 	ReportOnly: true,
 }
+
+// gatewayConsumersUsed reports whether an applied entry of s used
+// buildinfo.AppGatewayConsumerV1: from then on a granted ingress backend adds
+// no network consumer demand. Entries before it keep the old verdict, on
+// every node and on replay.
+func gatewayConsumersUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppGatewayConsumerV1)
+}

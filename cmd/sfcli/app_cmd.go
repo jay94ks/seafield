@@ -325,6 +325,7 @@ func appCheckCommand(g *globals) *cli.Command {
 
 func appDiffCommand(g *globals) *cli.Command {
 	var file, save string
+	var replaceAll bool
 	return &cli.Command{
 		Name:  "diff",
 		Short: "Show what deploying app.yaml would change",
@@ -333,6 +334,7 @@ keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&file, "f", "", "app `FILE`")
 			fs.StringVar(&save, "save", "", "save the plan to `PLAN` for deploy --plan")
+			fs.BoolVar(&replaceAll, "replace-all", false, replaceAllUsage)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 {
@@ -352,12 +354,16 @@ keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.`,
 					return err
 				}
 			}
+			if replaceAll {
+				fileArgs = append(fileArgs, "--replace-all")
+			}
 			var d control.AppDiff
 			if err := g.composeJSON(ctx, c, s, &d, append([]string{"diff"}, fileArgs...)...); err != nil {
 				return err
 			}
 			warnAutomationRoutes(c, d.IgnoredAutomationRoutes)
 			noteWaitingHosts(c, d.WaitingHosts)
+			noteReplacement(c, d.Replacement, replaceAll)
 			if save != "" {
 				if err := g.composeJSON(ctx, c, s, nil, append([]string{"plan", "--out", save}, fileArgs...)...); err != nil {
 					return err
@@ -533,7 +539,7 @@ func appDeployCommand(g *globals) *cli.Command {
 	var id cli.IDFlag
 	var wait appWait
 	var passwords groupPasswordFDs
-	var force bool
+	var force, replaceAll bool
 	return &cli.Command{
 		Name:  "deploy",
 		Short: "Deploy app.yaml (create or update the app) and wait until it is healthy",
@@ -548,11 +554,15 @@ stops part way, 'sfcli op resume ID' continues the same deployment.`,
 			fs.StringVar(&plan, "plan", "", "deploy this saved `PLAN` instead of a file")
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.BoolVar(&force, "force", false, forceCDUsage)
+			fs.BoolVar(&replaceAll, "replace-all", false, replaceAllUsage)
 			wait.register(fs)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 || file != "" && plan != "" {
 				return cli.Usagef("deploy takes -f FILE or --plan PLAN and no arguments")
+			}
+			if replaceAll && plan != "" {
+				return cli.Usagef("--replace-all cannot be combined with --plan: save the plan with 'app diff --replace-all --save PLAN'")
 			}
 			if plan == "" {
 				if ok, err := clusterAppRouteFile(file); ok || err != nil {
@@ -580,6 +590,9 @@ stops part way, 'sfcli op resume ID' continues the same deployment.`,
 			}
 			if disableCD {
 				flow = append(flow, "--disable-cd")
+			}
+			if replaceAll {
+				flow = append(flow, "--replace-all")
 			}
 			for _, name := range slices.Sorted(maps.Keys(passwords.values)) {
 				flow = append(flow, "--group-password-fd", fmt.Sprintf("%s=%d", name, passwords.values[name]))
@@ -1344,6 +1357,51 @@ func warnAutomationRoutes(c *cli.Context, routes []string) {
 	for _, r := range routes {
 		fmt.Fprintf(c.Err, "warning: ingress route %s is ignored for plain HTTP on registered-domain hosts: certificate automation uses %s\n", r, ingress.ACMEChallengePath)
 	}
+}
+
+// noteReplacement says what the diff's replacement plan means for the deploy:
+// a blocked plan is refused at deploy (ROLLING_DEPENDENCY_CONFLICT: a change
+// whose stop set spans nodes is not a rolling update), and a rolling one lists
+// its waves. AppDiff.Replacement carries it; a table of changes alone hid it.
+func noteReplacement(c *cli.Context, r *deployment.ReplacementPlan, requested bool) {
+	if r == nil || !r.Required {
+		return
+	}
+	if r.All {
+		fmt.Fprintf(c.Err, "note: replace-all: %s stop together, then the new tasks start in depends_on order. The app is DOWN meanwhile; its routes answer 503 until it is healthy again.\n", replaceAllTasks(r))
+		return
+	}
+	switch r.BlockedCode {
+	case "":
+		nodes := make([]string, 0, len(r.Waves))
+		for _, w := range r.Waves {
+			nodes = append(nodes, w.Node)
+		}
+		fmt.Fprintf(c.Err, "note: the changed tasks are replaced node by node (%d waves: %s)\n", len(r.Waves), strings.Join(nodes, ", "))
+		if requested {
+			fmt.Fprintln(c.Err, "note: --replace-all was given but this change rolls node by node; it is planned as a rolling update.")
+		}
+	case "ROLLING_DEPENDENCY_CONFLICT":
+		fmt.Fprintf(c.Err, "note: this change cannot be rolled one node at a time: ROLLING_DEPENDENCY_CONFLICT (%s). 'app deploy' refuses it. To replace everything at once (the app is down meanwhile), use 'app deploy --replace-all'; check it first with 'app diff --replace-all'.\n", r.Blocker)
+	case "ORIGINAL_OPERATION_PENDING":
+		fmt.Fprintf(c.Err, "note: an earlier operation of this app is not settled yet (ORIGINAL_OPERATION_PENDING %s): the replacement is refused until it is.\n", r.Blocker)
+	default:
+		fmt.Fprintf(c.Err, "note: the replacement is blocked: %s %s\n", r.BlockedCode, r.Blocker)
+	}
+}
+
+const replaceAllUsage = "when the change cannot be rolled node by node, stop every affected task at once and start the new ones (the app is down meanwhile)"
+
+// replaceAllTasks lists the tasks of an All wave per node.
+func replaceAllTasks(r *deployment.ReplacementPlan) string {
+	var parts []string
+	for _, w := range r.Waves {
+		parts = append(parts, w.Tasks...)
+	}
+	if len(parts) == 0 {
+		return "all affected tasks"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // noteWaitingHosts: route hosts under a cluster-level domain that wait for

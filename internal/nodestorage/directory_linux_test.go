@@ -244,3 +244,36 @@ func TestNativeStorageDirectoryIdentityReplacementAndMountLoss(t *testing.T) {
 	}
 	t.Log("actual ext4 UUID/export handle; no-follow/preexisting source, replacement refused, retained original data and detached mount not replaced by underlying directory")
 }
+
+func TestOpenOrCreateRootCreatesMissingAndCleansUpOnRefusal(t *testing.T) {
+	base := t.TempDir()
+	p := filepath.Join(base, "a", "b")
+	h, created, err := openOrCreateRoot(p)
+	if err == nil {
+		defer h.Close()
+		if !created {
+			t.Fatal("missing directory was not reported as created")
+		}
+	} else if !errors.Is(err, ErrUnsupported) {
+		t.Fatal(err)
+	} else if _, e := os.Lstat(filepath.Join(base, "a")); e == nil {
+		t.Fatal("refused root left created directories behind")
+	}
+	if err == nil {
+		if _, _, err = openOrCreateRoot(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A relative or unclean path never creates anything.
+	if _, _, err = openOrCreateRoot("rel/x"); err == nil {
+		t.Fatal("relative path accepted")
+	}
+	// A symlink in place of the root is refused, not replaced.
+	l := filepath.Join(base, "link")
+	if e := os.Symlink(base, l); e != nil {
+		t.Fatal(e)
+	}
+	if _, created, err = openOrCreateRoot(l); err == nil || created {
+		t.Fatal("symlink root accepted")
+	}
+}

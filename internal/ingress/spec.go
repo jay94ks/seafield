@@ -59,12 +59,17 @@ type Service struct {
 // the gateways own the sockets. They stay only until the cluster-app route
 // file and the ingress management book drop them (R2).
 type Spec struct {
-	DynamicBackends                                                            bool   `json:",omitempty"`
-	BindingRevision                                                            uint64 `json:",omitempty"`
-	Schema                                                                     uint8
-	Owner                                                                      string
-	Tenant, App                                                                string `json:",omitempty"`
-	SystemWildcard                                                             bool   `json:",omitempty"`
+	DynamicBackends bool   `json:",omitempty"`
+	BindingRevision uint64 `json:",omitempty"`
+	Schema          uint8
+	Owner           string
+	Tenant, App     string `json:",omitempty"`
+	SystemWildcard  bool   `json:",omitempty"`
+	// ViaGrant marks the spec of an ingress-only gateway node's own goal
+	// (app-gateway-backend-grant): the committed spec still carries no grant,
+	// but the instance this node keeps for it serves from granted backends,
+	// so it is decoded like a local instance (decodeFor).
+	ViaGrant                                                                   bool `json:",omitempty"`
 	Listeners                                                                  []Listener
 	Routes                                                                     []Route
 	Services                                                                   []Service

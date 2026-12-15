@@ -99,7 +99,7 @@ export function NetworkEgressPage() {
       {tenant ? (
         <div className="else">
           <span>{tr('클러스터 단계({counts})는 이 화면에서 바꾸지 않습니다', { counts: counts(cq.data) })}</span>
-          <Link to="/c/policy">{tr('클러스터 › 정책 › 바깥 연결 →')}</Link>
+          <Link to="/c/settings/policy">{tr('클러스터 › 정책 › 바깥 연결 →')}</Link>
         </div>
       ) : (
         <Load q={cq} what={tr('클러스터 설정을 불러오지 못했습니다')}>

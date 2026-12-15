@@ -369,7 +369,7 @@ func (a Inventory) startReplacementRetirement(c access.Catalog) (Inventory, erro
 	}
 	selected, err := a.retirementSelection(keys, false)
 	if err != nil || len(selected) != len(keys) {
-		return a, inputError("ROLLING_DEPENDENCY_CONFLICT", wave.Node)
+		return a, inputError("ROLLING_DEPENDENCY_CONFLICT", cmpOr(wave.Node, wave.Targets[0].Key))
 	}
 	for key := range selected {
 		if !slices.Contains(keys, key) {
@@ -438,6 +438,9 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 	wave := e.d.Replacement.Plan.Waves[e.d.Replacement.Wave]
 	keys := slices.Clone(wave.Tasks)
 	for _, step := range e.d.Plan.Steps {
+		if wave.Node == "" {
+			break // a whole replacement: the wave holds the closure itself
+		}
 		if step.Kind != "task" || step.Node != wave.Node || slices.Contains(keys, step.Key) {
 			continue
 		}
@@ -637,4 +640,11 @@ func (a Inventory) AdvanceReplacement(expected uint64, c access.Catalog, now uin
 	}
 	n.d.Active = &updated.d
 	return n.startReplacementRetirement(c)
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

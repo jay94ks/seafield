@@ -40,7 +40,7 @@ func (r *Runtime) checkerLocalReadAuthority(ctx context.Context, binding deploym
 	if err != nil {
 		return checker.TenantPolicy{}, err
 	}
-	_, err = r.controlPolicy.AppBindingPermit(view.State, r.commandIdentity().Public, control.AppBindingRequest{Task: task, Digest: binding.Digest(), At: time.Now().Unix()})
+	_, err = r.readPolicy().AppBindingPermit(view.State, r.commandIdentity().Public, control.AppBindingRequest{Task: task, Digest: binding.Digest(), At: time.Now().Unix()})
 	if err != nil {
 		return checker.TenantPolicy{}, err
 	}

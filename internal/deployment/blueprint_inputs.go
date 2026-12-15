@@ -245,71 +245,77 @@ func (e Execution) Blueprint() Blueprint {
 // never converts a stored plan into a health or command-commit receipt.
 func DecodeBlueprint(raw []byte) (Blueprint, error) {
 	if len(raw) > 4<<20 {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode size")
 	}
 	var d blueprintRecord
 	if json.Unmarshal(raw, &d) != nil || d.Schema != 1 || d.Cluster == ([32]byte{}) || !identifier(d.Actor) || !identifier(d.Tenant) || !identifier(d.App) || !identifier(d.Deployment) || d.Input.Name != d.App || d.Input.Sfc.Tenant != d.Tenant || d.Input.Sfc.Deployment != d.Deployment || d.Input.validate() != nil || len(d.Steps) == 0 && !d.Input.allowEmpty() || len(d.Steps) > 1024 {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode header")
 	}
 	if d.Input.Standalone != (d.InputKind == ProgressiveInputKind) {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode standalone-kind")
 	}
 	if d.InputKind != "" && d.InputKind != "app" && d.InputKind != ProgressiveInputKind || (d.InputKind == "app" || d.InputKind == ProgressiveInputKind) && d.Input.validateApp(d.InputKind == ProgressiveInputKind) != nil {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode input-kind")
 	}
 	if d.DefaultNode != "" && (!identifier(d.DefaultNode) || d.InputKind != "app" || d.Input.Sfc.Delivery == nil || !d.Input.Sfc.Delivery.Enabled) {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode default-node")
 	}
-	if !validCheckerPlan(d) || !validPlanTaskMetadata(d) || !validBlueprintDocument(Blueprint{d}) {
-		return Blueprint{}, ErrInputs
+	if !validCheckerPlan(d) {
+		return Blueprint{}, refuseInputs("decode checker-plan")
+	}
+	if !validPlanTaskMetadata(d) {
+		return Blueprint{}, refuseInputs("decode task-metadata")
+	}
+	if !validBlueprintDocument(Blueprint{d}) {
+		return Blueprint{}, refuseInputs("decode original-document")
 	}
 	steps := map[string]Step{}
 	for _, s := range d.Steps {
 		prefix := ResourceKey(s.Kind, d.Tenant, d.App, "root")
 		if prefix == "" || len(s.Key) < len(prefix)-4 || s.Completion != Committed && s.Completion != Applied && s.Completion != Healthy && s.Completion != Completed && s.Completion != Released {
-			return Blueprint{}, ErrInputs
+			return Blueprint{}, refuseInputs("decode step-completion")
 		}
 		id := s.Key[len(prefix)-4:]
 		if ResourceKey(s.Kind, d.Tenant, d.App, id) != s.Key || !json.Valid(s.Goal) || s.Retain != (s.Kind == "volume" || s.Kind == "namespace") {
-			return Blueprint{}, ErrInputs
+			return Blueprint{}, refuseInputs("decode step-key")
 		}
 		if s.Node != "" {
 			n, ok := d.Nodes[s.Node]
 			if !ok || !n.resourceIdentity(d.Cluster, s.Node, s.Owner) || (s.Kind == "task" || s.Kind == "inputs") && n.Key != s.Owner || n.Generation == 0 || n.Revision == 0 {
-				return Blueprint{}, ErrInputs
+				return Blueprint{}, refuseInputs("decode step-node")
 			}
 		} else if s.Owner != ([32]byte{}) || s.Kind != "namespace" && s.Kind != "delivery" && s.Kind != "route" {
-			return Blueprint{}, ErrInputs
+			return Blueprint{}, refuseInputs("decode step-owner")
 		}
 		if s.Base.Key != s.Key || s.Base.Generation > s.Base.Revision || s.BasePresent && (s.Base.Revision == 0 || s.Base.Generation == 0) {
-			return Blueprint{}, ErrInputs
+			return Blueprint{}, refuseInputs("decode step-base")
 		}
 		if _, exists := steps[s.Key]; exists {
-			return Blueprint{}, ErrInputs
+			return Blueprint{}, refuseInputs("decode step-duplicate")
 		}
 		steps[s.Key] = s
 	}
 	ordered, e := orderSteps(steps)
 	if e != nil {
-		return Blueprint{}, e
+		return Blueprint{}, stageInputs(e, "decode step-graph")
 	}
 	if e = validateLifetimes(ordered); e != nil {
-		return Blueprint{}, e
+		return Blueprint{}, stageInputs(e, "decode step-lifetimes")
 	}
 	if !validStableReferences(ordered) {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode stable-references")
 	}
 	a, _ := json.Marshal(ordered)
 	actual, _ := json.Marshal(d.Steps)
 	if !bytes.Equal(a, actual) {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode step-order")
 	}
 	b := Blueprint{d}
 	// All representation/graph/frozen metadata checks ran above. Encoding
 	// here is solely the canonical byte comparison, not another validation.
 	canonical, _ := json.Marshal(d)
 	if !bytes.Equal(raw, canonical) {
-		return Blueprint{}, ErrInputs
+		return Blueprint{}, refuseInputs("decode canonical-bytes")
 	}
 	return b, nil
 }

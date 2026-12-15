@@ -24,10 +24,17 @@ type deployReq struct {
 	Deployment string `json:"deployment,omitempty"`
 	Node       string `json:"node,omitempty"`
 	Prune      bool   `json:"prune,omitempty"`
+	// ReplaceAll: replace everything at once when the change cannot be
+	// rolled node by node (`sfcli app deploy --replace-all`).
+	ReplaceAll bool `json:"replaceAll,omitempty"`
 }
 
 func (d *deployReq) digest() string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("deploy\x00%s\x00%s\x00%s\x00%t\x00", d.Deployment, d.Node, d.YAML, d.Prune)))
+	text := fmt.Sprintf("deploy\x00%s\x00%s\x00%s\x00%t\x00", d.Deployment, d.Node, d.YAML, d.Prune)
+	if d.ReplaceAll {
+		text += "replace-all\x00" // only when asked: older digests stay as they were
+	}
+	h := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(h[:])
 }
 
@@ -76,7 +83,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, ws *webSes
 	defer cancel()
 	err = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		if parent == nil {
-			plan, err := c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: tenant, Document: doc, Deployment: req.Deployment, Node: req.Node})
+			plan, err := c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: tenant, Document: doc, Deployment: req.Deployment, Node: req.Node, ReplaceAll: req.ReplaceAll})
 			if err != nil {
 				return err
 			}

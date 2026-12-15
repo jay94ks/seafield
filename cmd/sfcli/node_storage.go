@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/nodestorage"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 // nodeStorageCommandTree is `sfcli node storage`: directories on servers
@@ -338,7 +339,7 @@ func storageCapacity(s string) (uint64, error) {
 func nodeStorageAddCommand(g *globals) *cli.Command {
 	var f changeFlags
 	var path, tenants, capacity string
-	var allTenants bool
+	var allTenants, allowSystemDisk bool
 	return &cli.Command{
 		Name:  "add",
 		Args:  "NODE NAME",
@@ -348,6 +349,7 @@ func nodeStorageAddCommand(g *globals) *cli.Command {
 			fs.StringVar(&tenants, "tenants", "", "tenants that may use it, comma separated (default none)")
 			fs.BoolVar(&allTenants, "all-tenants", false, "let every tenant use it (instead of --tenants)")
 			fs.StringVar(&capacity, "capacity", "unlimited", "most bytes its fixed volumes may reserve, or unlimited")
+			fs.BoolVar(&allowSystemDisk, "allow-system-disk", false, "register a directory on the system disk (not a separately mounted disk) without asking")
 			f.register(fs, false, false)
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -385,6 +387,22 @@ func nodeStorageAddCommand(g *globals) *cli.Command {
 			cancel()
 			if err != nil {
 				return err
+			}
+			if !allowSystemDisk {
+				// A directory on the system disk can fill it and stop the
+				// node: ask for an explicit --allow-system-disk. When the
+				// node's mounts cannot be read nothing is guessed.
+				if mounts, ok := nodeMounts(c, g, s, node); ok && onSystemDisk(path, mounts) {
+					warning := fmt.Sprintf("%s is on the system disk of node %s, not on a separately mounted disk; data written there can fill it and stop the node.", path, node)
+					p := g.Prompter(c)
+					if !p.Yes && (!p.Interactive || p.NoInput) {
+						return fmt.Errorf("%s Use --allow-system-disk to register it anyway", warning)
+					}
+					fmt.Fprintln(c.Out, warning)
+					if err := p.Confirm("Go ahead?"); err != nil {
+						return err
+					}
+				}
 			}
 			definition := nodestorage.Definition{Node: node, ID: name, Path: path}
 			switch code, other := nodestorage.AddConflict(current.Roots, definition); code {
@@ -568,4 +586,37 @@ func nodeStorageSelectCommand(g *globals, verb, short, action string) *cli.Comma
 				Expected: f.expect(r.Revision), Payload: control.NodeStorageSelection{Node: node, ID: name}}, false)
 		},
 	}
+}
+
+// onSystemDisk reports whether path is outside every separate mount; the
+// mount of / does not count.
+func onSystemDisk(path string, mounts []string) bool {
+	for _, m := range mounts {
+		if m != "/" && (path == m || strings.HasPrefix(path, m+"/")) {
+			return false
+		}
+	}
+	return true
+}
+
+// nodeMounts reads the mount points of node's filesystems (system
+// administrator view). ok is false when they cannot be read.
+func nodeMounts(c *cli.Context, g *globals, s *session, node string) ([]string, bool) {
+	ctx, cancel := g.Deadline(c)
+	defer cancel()
+	var mounts []string
+	after := ""
+	for pages := 0; pages < 16; pages++ {
+		page, err := s.Client.NodeDisks(ctx, s.Target, s.Stored.Session, api.NodeObservationQuery{Node: node, After: after})
+		if err != nil {
+			return nil, false
+		}
+		for _, d := range page.Disks {
+			mounts = append(mounts, d.Mount)
+		}
+		if after = page.Next; after == "" {
+			return mounts, len(mounts) > 0
+		}
+	}
+	return nil, false
 }

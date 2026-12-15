@@ -89,7 +89,8 @@ type Runtime struct {
 	waits                  *wait.Hub                      // waits.go
 	waitLoopsMu            sync.Mutex
 	waitLoops              []waitStatus
-	problems               problems // problems.go: failing loop steps
+	problems               problems      // problems.go: failing loop steps
+	permitDenials          permitDenials // permit_denials.go: leader-side permit denials per state index
 	engineFollowMu         sync.Mutex
 	engineStoppedMu        sync.Mutex
 	engineStopped          *engineStoppedLog // containers the engine stopped (engine_stopped.go)
@@ -233,6 +234,9 @@ type Runtime struct {
 	// to register it.
 	defaultStorage     string
 	defaultStorageNode string
+	// stateDir is this node's state directory; the folder picker never lists
+	// it or anything inside.
+	stateDir string
 	// rootPolicy is node.yaml containers (root mode, root_containers.go);
 	// rootSeen is the root-grants revision the last sweep ran at.
 	rootPolicy         config.NodeContainers
@@ -548,6 +552,7 @@ func Open(c config.Node) (*Runtime, error) {
 
 	r.nativeRoot = nativeConfig.Node.StateDir
 	r.engineStopListDir = original.Node.StateDir
+	r.stateDir = original.Node.StateDir
 	r.defaultStorage, r.defaultStorageNode = defaultStoragePath(original.Node.StateDir), c.Node.ID
 	r.clusterApps.stateDir = original.Node.StateDir
 	r.rootPolicy, r.rootNode = c.Containers, c.Node.ID
@@ -618,6 +623,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.NodeSfcdLogs = r.nodeSfcdLogs
 		service.NodeInspect = r.nodeInspect
 		service.NodeKeyStatus = r.nodeKeyStatus
+		service.NodeDirs = r.nodeDirs
 		service.NodeDiskChanger = r.nodeDiskChange
 		service.LogsClearer = r.clearLogs
 		service.StoredLogsReader = r.storedLogs
@@ -694,6 +700,9 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.serveNodeKey(); err != nil {
+		return nil, err
+	}
+	if err = r.serveNodeDirs(); err != nil {
 		return nil, err
 	}
 	if err = r.serveIngressConnect(); err != nil {

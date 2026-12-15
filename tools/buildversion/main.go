@@ -5,7 +5,8 @@
 //
 //	go run ./tools/buildversion VERSION
 //
-// VERSION is what the Makefile has: a release tag (vX.Y.Z) or anything else,
+// VERSION is what the Makefile has: a release tag (vX.Y.Z, or vX.Y.Z.W for an
+// emergency build) or anything else,
 // such as `git describe` output. A release tag must match the source code
 // version internal/buildinfo.Major/Minor, or the command fails so the build
 // stops. Anything else is a development build and prints no flags.
@@ -20,7 +21,7 @@ import (
 	"github.com/jay94ks/seafield/internal/buildinfo"
 )
 
-var releaseTag = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+var releaseTag = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?$`)
 
 func main() {
 	if len(os.Args) != 2 {
@@ -49,5 +50,13 @@ func ldflags(version string) (string, error) {
 	if major != buildinfo.Major || minor != buildinfo.Minor {
 		return "", fmt.Errorf("tag %s is version %d.%d but the source is %s; change internal/buildinfo or the tag", version, major, minor, buildinfo.Code())
 	}
-	return fmt.Sprintf("-X github.com/jay94ks/seafield/internal/buildinfo.build=%d", build), nil
+	flags := fmt.Sprintf("-X github.com/jay94ks/seafield/internal/buildinfo.build=%d", build)
+	if m[4] != "" {
+		revision, err := strconv.ParseUint(m[4], 10, 32)
+		if err != nil {
+			return "", fmt.Errorf("version %q is out of range", version)
+		}
+		flags += fmt.Sprintf(" -X github.com/jay94ks/seafield/internal/buildinfo.revision=%d", revision)
+	}
+	return flags, nil
 }

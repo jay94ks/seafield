@@ -278,10 +278,15 @@ type AppDNSDeclaration struct {
 	Deny      []string `yaml:"deny,omitempty" json:",omitempty"`
 }
 type IngressDeclaration struct {
-	Node      string                    `yaml:"node"`
-	Runtime   IngressRuntime            `yaml:"runtime"`
-	Host      string                    `yaml:"host"`
-	Gateway   string                    `yaml:"gateway,omitempty" json:",omitempty"`
+	Node    string         `yaml:"node"`
+	Runtime IngressRuntime `yaml:"runtime"`
+	Host    string         `yaml:"host"`
+	Gateway string         `yaml:"gateway,omitempty" json:",omitempty"`
+	// ViaGrant marks the ingress step of a gateway-only node (set by the
+	// planner under app-gateway-backend-grant, never read from a file): its
+	// backends are reached through the task node's grant, so the goal has no
+	// network reference or tunnel on the gateway.
+	ViaGrant  bool                      `yaml:"-" json:",omitempty"`
 	Balance   *ingress.Balance          `yaml:"balance,omitempty" json:",omitempty"`
 	Routes    []IngressRouteDeclaration `yaml:"routes,omitempty" json:",omitempty"`
 	Listeners []ListenerDeclaration     `yaml:"listeners"`

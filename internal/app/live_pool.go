@@ -197,6 +197,9 @@ type ownedBackend struct {
 	App     string
 	Service string
 	Backend ingress.BackendSpec
+	// ViaGrant: the goal's owner is an ingress-only gateway node, which
+	// reaches the backend through this node's grant, never by address.
+	ViaGrant bool
 }
 
 // ownedBackends is the one filter of "the live backends this node runs": the
@@ -214,7 +217,7 @@ func ownedBackends(p control.ResourceProjection, self [32]byte) []ownedBackend {
 				if p.Goals[b.Task].Goal.Owner != self {
 					continue
 				}
-				out = append(out, ownedBackend{key, g.Goal.Owner, g.Ingress.Tenant, g.Ingress.App, svc.ID, b})
+				out = append(out, ownedBackend{key, g.Goal.Owner, g.Ingress.Tenant, g.Ingress.App, svc.ID, b, g.Ingress.ViaGrant})
 			}
 		}
 	}
@@ -234,7 +237,12 @@ func (r *Runtime) reportLiveBackends(p control.ResourceProjection) {
 	for _, o := range ownedBackends(p, self) {
 		k := liveSentKey{o.Gateway, o.Key, o.Service, o.Backend.Task, o.Backend.Generation}
 		seen[k] = true
-		r.sendLiveBackend(k, o.Backend, o.Backend.Suspended)
+		report := o.Backend
+		if o.ViaGrant {
+			// The goal's owner is a gateway-only node: no address, the grant.
+			report = grantedBackend(o, self)
+		}
+		r.sendLiveBackend(k, report, o.Backend.Suspended)
 		// A gateway placed for the app but not its goal's owner gets the
 		// backend without its address: it connects through the grant.
 		for _, gw := range placed.gateways(o.Tenant, o.App) {

@@ -54,6 +54,8 @@ import { ProvidersPage } from './pages/Providers';
 import { AccessPolicyPage } from './pages/AccessPolicy';
 import { AuditPage } from './pages/Audit';
 import { OpsTrashPage } from './pages/OpsTrash';
+import { Moved } from './components/Moved';
+import { SETTINGS_MOVES } from './lib/moved';
 import { ClusterScope, NodesHome, TenantScope, V1Redirect } from './layout/Scope';
 import { IngressPage } from './pages/Ingress';
 import { IngressDetailPage } from './pages/IngressDetail';
@@ -133,11 +135,15 @@ export function App() {
           <Route path="images" element={<ClusterRegistriesPage />} />
           <Route path="images/shared" element={<ClusterSharedImagesPage />} />
           <Route path="images/external" element={<ClusterExternalRegistriesPage />} />
-          <Route path="policy" element={<NetworkEgressPage />} />
-          <Route path="policy/upstreams" element={<NetworkUpstreamsPage />} />
-          <Route path="policy/firewall" element={<ClusterFirewallPage />} />
-          <Route path="backup" element={<BackupStoresPage />} />
-          <Route path="backup/web" element={<WebBackupPage />} />
+          <Route path="settings/policy" element={<NetworkEgressPage />} />
+          <Route path="settings/policy/upstreams" element={<NetworkUpstreamsPage />} />
+          <Route path="settings/policy/firewall" element={<ClusterFirewallPage />} />
+          <Route path="settings/backup" element={<BackupStoresPage />} />
+          <Route path="settings/backup/web" element={<WebBackupPage />} />
+          {/* 정책·백업은 설정 안으로 접었다(UI P5): 옛 주소는 같은 화면의 새 주소로 */}
+          {SETTINGS_MOVES.map(([from, to]) => (
+            <Route key={from} path={`${from.slice('/c/'.length)}/*`} element={<Moved from={from} to={to} />} />
+          ))}
           <Route path="users" element={<UsersPage />} />
           {/* 클러스터 기록 탭: 관리 변경 · 내 작업 · 전체 · 웹 설정 변경 · 지운 것 (캔버스 v39 Map). 기본은 관리 변경 */}
           <Route path="log" element={<Navigate to="changes" replace />} />

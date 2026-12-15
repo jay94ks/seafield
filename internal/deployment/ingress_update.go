@@ -155,6 +155,13 @@ func (b Blueprint) GatewayStep() bool { return b.d.GatewayStep }
 // GatewayApproval reports whether the plan was made with app-gateway-approval.
 func (b Blueprint) GatewayApproval() bool { return b.d.GatewayApproval }
 
+// GatewayBackendGrant reports whether the plan was made with
+// app-gateway-backend-grant.
+func (b Blueprint) GatewayBackendGrant() bool { return b.d.GatewayBackendGrant }
+
+// ReplaceAll reports whether the user asked this plan to replace at once.
+func (b Blueprint) ReplaceAll() bool { return b.d.ReplaceAll }
+
 // CarriedFeatures are the planning features the plan recorded, for a
 // recompile outside its begin-app entry (the pre-begin approval planning).
 func (b Blueprint) CarriedFeatures() map[string]bool {
@@ -165,6 +172,8 @@ func (b Blueprint) CarriedFeatures() map[string]bool {
 		FeatureNetworkRefOwnShare:  b.d.RefOwnShare,
 		FeatureGatewayStepNode:     b.d.GatewayStep,
 		FeatureGatewayApproval:     b.d.GatewayApproval,
+		FeatureGatewayBackendGrant: b.d.GatewayBackendGrant,
+		FeatureReplaceAll:          b.d.ReplaceAll,
 	}
 }
 

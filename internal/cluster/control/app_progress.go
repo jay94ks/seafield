@@ -110,6 +110,9 @@ type AppProgress struct {
 	// buildinfo.AppIngressSharedRuntimeV1: the re-plan of a held deploy
 	// gives the verdict the begin-app entry gave.
 	IngressShared bool `json:",omitempty"`
+	// GatewayConsumers is set by every report of a cluster with
+	// buildinfo.AppGatewayConsumerV1; the entry then carries the feature.
+	GatewayConsumers bool `json:",omitempty"`
 }
 
 func (AppProgress) reportType() string { return "app-progress" }
@@ -166,6 +169,12 @@ func (r AppProgress) Command() (state.Command, error) {
 	}
 	if r.IngressShared {
 		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.AppIngressSharedRuntimeV1)
+	}
+	if r.GatewayConsumers {
+		// The sender stamps it only when every member has the feature; the
+		// first applied entry carrying it records it in the state.
+		list := append(cmd.Features.List(), buildinfo.AppGatewayConsumerV1)
+		cmd.Features, _ = buildinfo.NewFeatures(list...)
 	}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)

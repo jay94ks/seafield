@@ -18,9 +18,11 @@ volumes and secrets, and keeps them running.
 
 [한국어 README](README.ko.md)
 
-> **Status: 0.1.0, first public release.** Versions are `major.minor.build`. Only a new major version may break
-> compatibility of the cluster protocol or stored data; minor versions and builds within one major upgrade in
-> place, node by node, without re-creating the cluster.
+> **Status: 0.1.2.x development pre-releases on top of 0.1.0.** Formal releases are `major.minor.build`; four-part
+> versions such as `0.1.2.30` are GitHub pre-releases that build up features and fixes for the next formal release.
+> A change of `major.minor` may break compatibility of the cluster protocol or stored data, but stored state is still
+> converted in place, never by re-creating the cluster. Builds within one `major.minor` stay compatible and upgrade
+> in place, node by node. The next version is 0.2.
 
 ## Features
 
@@ -32,6 +34,12 @@ volumes and secrets, and keeps them running.
   over SFCP, an authenticated QUIC protocol.
 - **Batteries included.** Built-in image registry and builds, HTTP ingress with certificates, overlay
   networks between servers, Git-driven continuous deployment, and lifecycle checks written in Go.
+- **External ingress gateways.** A server outside an app's network (for example a small VPS) can serve its routes
+  with a limited, per-route grant instead of joining the network.
+- **Safe redeploys.** Rolling and surge redeploys by default; `sfcli app deploy --replace-all` stops and restarts
+  apps whose services depend on each other across servers in one ordered wave, and `app diff` warns about it first.
+- **Storage without hand-made paths.** Node storage roots are created when missing (with a warning and confirmation
+  for the system disk), and the web UI picks folders from the server instead of typing paths.
 - **CLI and web UI.** `sfcli` for scripts and terminals, `sfc-web` for a browser dashboard.
 
 ## Components
@@ -49,7 +57,8 @@ Containers run on the Seafield engine (`sfed`), which ships inside the `sfcd` pa
 
 ```sh
 # Download the .deb packages for your architecture from the latest release, then:
-sudo apt install ./sfcli_0.1.0_amd64.deb ./sfcd_0.1.0_amd64.deb
+# (keep sfcli at the same version as the servers; an older sfcli is refused with a version notice)
+sudo apt install ./sfcli_<version>_amd64.deb ./sfcd_<version>_amd64.deb
 sfcli identity create /etc/sfc/admin-identity
 sfcd --config /etc/sfc/node.yaml check
 ```

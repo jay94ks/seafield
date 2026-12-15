@@ -5,6 +5,7 @@ package deployment
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -198,5 +199,46 @@ func TestReplacementPlanDoesNotInventWorkForInitialOrUnchangedApp(t *testing.T) 
 	}
 	if plan, err := inventory.ReplacementPlan(target, false); err != nil || plan != nil {
 		t.Fatal("unchanged declarations manufactured a rollout", plan, err)
+	}
+}
+
+// The hsim-compute shape (apps/sfc-web testdata, the frozen document): one
+// producer on a node and consumers on other nodes with depends_on
+// service_healthy; an image change of every service stops the consumers of
+// other nodes with the producer. The plan is blocked with
+// ROLLING_DEPENDENCY_CONFLICT, and `app diff` and `app deploy` both read
+// that plan (DeployReplacementPlan), so the diff shows what the deploy
+// refuses.
+func TestReplacementPlanOfTheFrozenHsimShapeIsBlockedAndTheDiffSaysSo(t *testing.T) {
+	raw, err := os.ReadFile("../../apps/sfc-web/web/src/lib/testdata/hsim-compute-app.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := ParseCompose(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The frozen document has the shape this fixture models: db (node-b) is
+	// the producer web (node-a) waits for, as coord (jay1) is for the workers.
+	crossNode := 0
+	for _, service := range frozen.Services {
+		for producer := range service.DependsOn {
+			if frozen.Services[producer].Sfc.Node != service.Sfc.Node {
+				crossNode++
+			}
+		}
+	}
+	if crossNode == 0 {
+		t.Fatal("the frozen document lost its cross-node depends_on")
+	}
+	inventory, target, _, _ := replacementEditFixture(t, nil, func(input Compose) {
+		for name, service := range input.Services {
+			service.Image = strings.ReplaceAll(service.Image, strings.Repeat("a", 64), strings.Repeat("b", 64))
+			input.Services[name] = service
+		}
+	})
+	plan, err := inventory.DeployReplacementPlan(target, false)
+	if err != nil || plan == nil || !plan.Valid("tenant", "php-mysql") || plan.BlockedCode != "ROLLING_DEPENDENCY_CONFLICT" || plan.Blocker == "" || len(plan.Waves) != 0 {
+		t.Fatalf("every service changed with a cross-node producer must be blocked: %+v %v", plan, err)
 	}
 }

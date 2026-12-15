@@ -557,6 +557,7 @@ type world struct {
 	links        []FixtureLink
 	raft         FixtureRaft
 	nodeStorage  []FixtureStorageRoot
+	dirs         []FixtureDir
 	// observeLimit: REQ-53 FixtureNodeSummary.ObserveLimitSeconds.
 	observeLimit int64
 	resources    []ResourceEntry
@@ -633,7 +634,7 @@ func newWorld(f Fixture) *world {
 		users: map[string]*fakeUser{}, tenants: map[string]map[string]Role{},
 		tenantRev: map[string]uint64{}, tenantNodes: map[string][]string{}, revoked: map[string]bool{},
 		members: f.Members, summaries: f.Summaries, disks: f.Disks, links: f.Links, raft: f.Raft,
-		nodeStorage: f.NodeStorage, observeLimit: DefaultObserveLimitSeconds, resources: f.Resources, volumes: f.Volumes, seedBackups: f.Backups,
+		nodeStorage: f.NodeStorage, dirs: f.Dirs, observeLimit: DefaultObserveLimitSeconds, resources: f.Resources, volumes: f.Volumes, seedBackups: f.Backups,
 		vault: slices.Clone(f.Vault), vaultRev: map[string]uint64{}, vaultWrites: map[string]*fakeVaultWrite{}, registries: f.Registries,
 		apps: map[string]*fakeApp{}, uploads: map[string]*upload{}, ledger: map[string]ledgerEntry{}, execs: map[string]*execRecord{},
 	}

@@ -137,6 +137,7 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 	}
 	s := i.Runtime.spec()
 	s.Schema = 1
+	s.ViaGrant = i.ViaGrant
 	s.DynamicBackends = len(goal.Follow) != 0
 	if s.DynamicBackends {
 		s.BindingRevision = o.Revision
@@ -265,7 +266,23 @@ func resolveIngressBackend(cluster [32]byte, goal GoalCommand, i IngressDeclarat
 		return ingress.BackendSpec{}, ErrInputs
 	}
 	name := goal.Tenant + "/" + goal.App + "/" + alias
-	if borrowed != nil {
+	if i.ViaGrant {
+		// An ingress-only gateway node (the plan marked the step under
+		// app-gateway-backend-grant) is no member of the network: it has no
+		// network reference or tunnel of its own, and reaches the backend
+		// through the task node's grant. Only the task's own side is
+		// resolved above (ResolveTaskNetwork); the pins this step lists are
+		// the task's sources.
+		if task.Goal.Node == goal.Node {
+			return ingress.BackendSpec{}, ErrInputs
+		}
+		if borrowed != nil {
+			name = borrowed.Namespace()
+		}
+		if _, pinned := refs[material.Source.Key]; pinned {
+			expected[material.Source.Key] = true
+		}
+	} else if borrowed != nil {
 		name = borrowed.Namespace()
 		localKey := ResourceKey("network-ref", goal.Tenant, goal.App, alias+"/"+goal.Node)
 		expected[localKey] = true

@@ -265,6 +265,13 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  envelope(nodeKeyBudget, byMember),
 		KindResponse: envelope(nodeKeyBudget, byMember),
 	}, limit: 8, perPeer: 4},
+	// NodeDirs: a member asks another node for the sub-directory names of
+	// one of its directories (the web's folder picker). Needs the feature so
+	// a node that cannot answer is never asked.
+	NodeDirs: {name: "node-dirs", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(nodeDirsBudget, byMember),
+		KindResponse: envelope(nodeDirsBudget, byMember),
+	}, limit: 8, perPeer: 4, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberNodeDirsV1)}},
 	// IngressConnect: a placed gateway's ingress asks the node running a task
 	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
 	// follow an accepted answer on the same stream). Needs the feature so no

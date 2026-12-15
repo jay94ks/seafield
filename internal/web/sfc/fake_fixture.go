@@ -29,6 +29,9 @@ type Fixture struct {
 	Links       []FixtureLink
 	Raft        FixtureRaft
 	NodeStorage []FixtureStorageRoot
+	// Dirs: directories a server has (every parent is implied), for the
+	// folder picker.
+	Dirs []FixtureDir
 
 	Resources []ResourceEntry
 	Volumes   []volumeRow
@@ -235,6 +238,7 @@ func DefaultFixture() Fixture {
 			{Node: "node-c", Status: "degraded", Role: "voter", CPUPercent: 87, MemUsed: 14 * gib, MemTotal: 16 * gib, DiskUsed: 90 * gib, DiskTotal: 200 * gib, ObservedAt: t - 20},
 			{Node: "node-d", Status: "unreachable", Role: "non-voter", ObservedAt: t - 600},
 		},
+		Dirs: []FixtureDir{{Node: "node-a", Path: "/mnt/disk2/sfc-backups"}, {Node: "node-a", Path: "/mnt/data"}, {Node: "node-a", Path: "/srv/sfc"}, {Node: "node-a", Path: "/var/lib/sfc-disks/backup"}},
 		Disks: []FixtureDisk{
 			{Node: "node-a", Mount: "/", Device: "/dev/sda1", FSType: "ext4", Purpose: "system", Total: 50 * gib, Used: 21 * gib, Free: 29 * gib, InodesFree: 2900000, ObservedAt: t},
 			{Node: "node-a", Mount: "/var/lib/docker", Device: "/dev/sdb1", FSType: "xfs", Purpose: "container-runtime", Total: 350 * gib, Used: 99 * gib, Free: 251 * gib, InodesFree: 9000000, ObservedAt: t},

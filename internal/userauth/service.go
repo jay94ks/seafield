@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/nodedirs"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"strings"
@@ -186,7 +187,10 @@ type Service struct {
 	NodeSfcdLogs  func(context.Context, control.NodeSfcdLogsRead) (control.NodeSfcdLogsPage, error)
 	NodeInspect   func(context.Context, control.NodeInspectRead) (control.NodeInspectReply, error)
 	// NodeKeyStatus asks node (its current owner key) what node key it holds.
-	NodeKeyStatus       func(context.Context, string, [32]byte) (control.NodeKeyStatus, error)
+	NodeKeyStatus func(context.Context, string, [32]byte) (control.NodeKeyStatus, error)
+	// NodeDirs asks node (its current owner key) for one page of the
+	// sub-directory names of a directory of it.
+	NodeDirs            func(context.Context, string, [32]byte, nodedirs.Request) (nodedirs.Reply, error)
 	NodeDiskChanger     func(context.Context, control.NodeDiskRead) (control.NodeDiskResult, error)
 	LogsClearer         func(context.Context, access.Session, control.LogsClear) ([]control.LogsClearNode, error)
 	StoredLogsReader    func(context.Context, access.Session, control.StoredLogsQuery) ([]control.StoredLogsNode, error)

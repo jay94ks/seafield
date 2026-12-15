@@ -18,6 +18,7 @@ import { eulReul, iGa } from '../lib/josa';
 import type { NodeView, OpView, StorageRoot, TaskView } from '../api/types';
 import { CLUSTER_APP_REASON, CLUSTER_APP_STATE, ClusterAppAddress, ClusterAppImage, clusterAppNote } from '../components/clusterApps';
 import { Badge, Card, Field, HelpBox, KV, OpBadge, PageHeader, PhaseBadge, Tile, UsageBar, Hash, type Tone , cpuStealText, CPU_STEAL_TIP} from '../components/ui';
+import { HostPathInput } from '../components/HostPathInput';
 import { Load } from '../components/states';
 import { LevelStrip } from '../components/LevelStrip';
 import { Refresh } from '../components/Refresh';
@@ -941,7 +942,7 @@ function FirewallSummary({ id }: { id: string }) {
         }
       </Load>
       <span className="small muted">
-        {tr('방화벽 탭에서 이 노드 단계만 바꿉니다. 클러스터 단계는')} <Link to="/c/policy/firewall">{tr('정책 › 방화벽 기본값')}</Link>.
+        {tr('방화벽 탭에서 이 노드 단계만 바꿉니다. 클러스터 단계는')} <Link to="/c/settings/policy/firewall">{tr('정책 › 방화벽 기본값')}</Link>.
       </span>
     </Card>
   );
@@ -1264,8 +1265,8 @@ function RootDialog({ node, root, taken, initialPath, onClose, onDone }: { node:
           <Field label="ID" error={idErr}>
             <input className="mono" value={rid} onChange={(e) => setRid(e.target.value.trim())} placeholder="ssd-2" disabled={!!m.op} />
           </Field>
-          <Field label={tr('경로 (이미 마운트된 절대 경로)')} error={pathErr}>
-            <input className="mono" value={path} onChange={(e) => setPath(e.target.value.trim())} placeholder="/srv/sfc/ssd2" disabled={!!m.op} />
+          <Field label={tr('경로 (절대 경로)')} error={pathErr} hint={tr('없는 폴더는 노드가 만듭니다. 폴더 찾아보기로 고르거나 직접 적습니다')} group>
+            <HostPathInput node={node} value={path} onChange={setPath} placeholder="/srv/sfc/ssd2" disabled={!!m.op} />
           </Field>
         </>
       )}

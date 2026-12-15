@@ -215,7 +215,7 @@ function Managed({ node, fw, q, logKey, onChanged }: { node: string; fw: DFirewa
               <span>
                 {tr('클러스터 값 따름')}
                 <span className="small muted" style={{ display: 'block' }}>
-                  {fw.cluster ? tr('지금 클러스터 기본 정책은 ‘{p}’입니다', { p: fw.cluster.policy === 'drop' ? tr('막기') : tr('원래 규칙으로 넘김') }) : tr('클러스터 기본 정책을 따릅니다')} · <Link to="/c/policy/firewall">{tr('정책 › 방화벽 기본값 →')}</Link>
+                  {fw.cluster ? tr('지금 클러스터 기본 정책은 ‘{p}’입니다', { p: fw.cluster.policy === 'drop' ? tr('막기') : tr('원래 규칙으로 넘김') }) : tr('클러스터 기본 정책을 따릅니다')} · <Link to="/c/settings/policy/firewall">{tr('정책 › 방화벽 기본값 →')}</Link>
                 </span>
               </span>
             </label>

@@ -439,3 +439,41 @@ func TestEventCutsBackoff(t *testing.T) {
 		t.Fatalf("failures %d retry %s", st.failures, st.retry.Sub(cur))
 	}
 }
+
+// A failing step backing off, whose own deadline and drift are already past,
+// is not looked at before its retry: earliest used to return the past time
+// and the loop spun until the retry (managed step on jay1/vps-1, 2026-12-15).
+func TestEarliestIgnoresPastDeadlineWhileBackingOff(t *testing.T) {
+	h := NewHub()
+	cur := time.Unix(1000, 0)
+	l := &Loop{Name: "t", Hub: h, Now: func() time.Time { return cur }, Steps: []Step{{Name: "s", Run: func(context.Context) (Result, error) { return Result{}, nil }}}}
+	l.state = []stepState{{sub: h.watch("t/s", make(chan struct{}, 1), nil), dirty: map[string]struct{}{}, failures: 3, lastRun: cur.Add(-10 * time.Second), retry: cur.Add(20 * time.Second), next: cur.Add(-5 * time.Second), drift: cur.Add(-3 * time.Second)}}
+	defer l.state[0].sub.Close()
+	safety := cur.Add(time.Hour)
+	if at := l.earliest(safety); !at.Equal(cur.Add(20 * time.Second)) {
+		t.Fatalf("next look at %s, want the retry (20s)", at.Sub(cur))
+	}
+	// Due retry held by MinGap: wake at the end of the gap, not in the past.
+	l.state[0].retry, l.state[0].lastRun = cur.Add(-time.Second), cur.Add(-100*time.Millisecond)
+	if at := l.earliest(safety); !at.Equal(cur.Add(MinGap - 100*time.Millisecond)) {
+		t.Fatalf("held by MinGap: next look at %s", at.Sub(cur))
+	}
+}
+
+// A step whose When() is false is skipped with no run to advance its past
+// deadline, drift or retry; those must not make the loop spin.
+func TestEarliestIgnoresPastTimesOfAStepWhoseWhenIsFalse(t *testing.T) {
+	h := NewHub()
+	cur := time.Unix(1000, 0)
+	l := &Loop{Name: "t", Hub: h, Now: func() time.Time { return cur }, Steps: []Step{{Name: "s", When: func() bool { return false }, Run: func(context.Context) (Result, error) { return Result{}, nil }}}}
+	l.state = []stepState{{sub: h.watch("t/s", make(chan struct{}, 1), nil), dirty: map[string]struct{}{}, lastRun: cur.Add(-10 * time.Second), next: cur.Add(-5 * time.Second), drift: cur.Add(-3 * time.Second), retry: cur.Add(-time.Second)}}
+	defer l.state[0].sub.Close()
+	safety := cur.Add(time.Hour)
+	if at := l.earliest(safety); !at.Equal(safety) {
+		t.Fatalf("spins: next look at %s", at.Sub(cur))
+	}
+	l.state[0].next = cur.Add(7 * time.Second)
+	if at := l.earliest(safety); !at.Equal(cur.Add(7 * time.Second)) {
+		t.Fatalf("a future deadline still counts: %s", at.Sub(cur))
+	}
+}
