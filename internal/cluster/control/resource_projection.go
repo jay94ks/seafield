@@ -29,7 +29,9 @@ type ResourceProjection struct {
 	MoveConsumers []deployment.NetworkConsumerDemand
 	// GrantDemand is the state's AppGatewayConsumerV1 verdict: an applied
 	// entry used it, so every replay sees it from the same index on.
-	GrantDemand    bool `json:"-"`
+	GrantDemand bool `json:"-"`
+	// AbsentDemand is the state's AppFollowedAbsentV1 verdict.
+	AbsentDemand   bool `json:"-"`
 	goalDemands    *goalDemandMemo
 	Resources      Resources
 	Goals          map[string]deployment.GoalResources
@@ -108,7 +110,7 @@ func (p Policy) projectResourcesShared(s state.State, base Resources, apps Apps,
 }
 
 func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, volumes Volumes, shared bool) (ResourceProjection, error) {
-	result := ResourceProjection{GrantDemand: gatewayConsumersUsed(s), goalDemands: new(goalDemandMemo), Resources: base, Goals: map[string]deployment.GoalResources{}, Compatible: true, AddressSources: map[string]deployment.ObjectRef{}}
+	result := ResourceProjection{GrantDemand: gatewayConsumersUsed(s), AbsentDemand: followedAbsentUsed(s), goalDemands: new(goalDemandMemo), Resources: base, Goals: map[string]deployment.GoalResources{}, Compatible: true, AddressSources: map[string]deployment.ObjectRef{}}
 	var err error
 	var retired []services.RetiredNetwork
 	if apps.network != nil {

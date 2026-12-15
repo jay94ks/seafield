@@ -236,15 +236,18 @@ type networkConsumerUsage struct {
 // change once the projection is built, and every permit read recomputed them
 // over all goals of the cluster (a CPU loop while a denial was retried).
 type goalDemandMemo struct {
-	once    [2]sync.Once
-	demands [2][]deployment.NetworkConsumerDemand
-	err     [2]error
+	once    [4]sync.Once
+	demands [4][]deployment.NetworkConsumerDemand
+	err     [4]error
 }
 
 func (p ResourceProjection) goalConsumerDemands() ([]deployment.NetworkConsumerDemand, error) {
 	i := 0
 	if p.GrantDemand {
 		i = 1
+	}
+	if p.AbsentDemand {
+		i += 2
 	}
 	compute := func() ([]deployment.NetworkConsumerDemand, error) {
 		groups := map[deployment.AppScope][]deployment.Step{}
@@ -268,7 +271,7 @@ func (p ResourceProjection) goalConsumerDemands() ([]deployment.NetworkConsumerD
 		}
 		var all []deployment.NetworkConsumerDemand
 		for scope, steps := range groups {
-			demands, err := deployment.NetworkConsumersGranted(scope, steps, p.GrantDemand)
+			demands, err := deployment.NetworkConsumersWith(scope, steps, p.GrantDemand, p.AbsentDemand)
 			if err != nil {
 				return nil, err
 			}

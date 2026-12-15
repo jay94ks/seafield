@@ -51,9 +51,10 @@ func (r *Runtime) activateAppFacts() {
 // gateway backend verdict (buildinfo.AppGatewayConsumerV1) applies as soon as
 // every member has the feature. Replicated verdicts never use it.
 func (r *Runtime) readPolicy() control.Policy {
-	on := false
+	on, absent := false, false
 	if e := r.Engine(); e != nil {
 		on = e.ClusterFeatures().Has(buildinfo.AppGatewayConsumerV1)
+		absent = e.ClusterFeatures().Has(buildinfo.AppFollowedAbsentV1)
 	}
-	return r.controlPolicy.ForReads(on)
+	return r.controlPolicy.ForReads(on).ForAbsentReads(absent)
 }

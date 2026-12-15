@@ -222,3 +222,37 @@ func TestReplaceAllConsumersWaitForTheNewProducerHealth(t *testing.T) {
 		}
 	}
 }
+
+// A whole replacement of an app with a dynamic-backend listener (hsim-compute:
+// the route follows the producer). The listener's drain acknowledgement still
+// gates the stop of every task it follows, so the wave only closes once the
+// listener published IngressDrained for them, and then runs to completion.
+func TestReplaceAllWithAListenerWaitsForTheDrainAcknowledgement(t *testing.T) {
+	setup := func(_ *fixture, input *Compose, _ *PlanningContext) {
+		i := &IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
+		input.Sfc.Ingress = i
+	}
+	x := redeployedFixtureBegin(t, setup, func(input *Compose) { changeAllImages(*input) }, func(ctx *PlanningContext) { ctx.Features[FeatureReplaceAll] = true }, true)
+	if r := x.e.d.Replacement; r == nil || !r.Plan.All || !r.is(phaseRetiring) {
+		t.Fatalf("not a whole replacement: %+v", r)
+	}
+	listener := ResourceKey("ingress", "tenant", "php-mysql", "http")
+	retirement, _ := x.a.Retirement()
+	if !retirement.Preserves(listener) {
+		t.Fatal("the unchanged listener is stopped by the wave")
+	}
+	web := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
+	if x.a.CanRetire(web) {
+		t.Fatal("a followed task may stop before the listener acknowledged its drain")
+	}
+	publishReplacementDrains(t, x)
+	if !x.a.CanRetire(web) {
+		t.Fatal("the listener's drain acknowledgement did not release the followed task")
+	}
+	closeReplacementWave(t, x)
+	applyReplacementWave(t, x)
+	if r := x.e.d.Replacement; r == nil || !r.is(phaseApplying) && !r.is(phaseComplete) {
+		t.Fatalf("the wave did not close: %+v", r)
+	}
+}

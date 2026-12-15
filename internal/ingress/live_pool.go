@@ -228,7 +228,11 @@ func (p *LivePool) Rank(key, service string, order []Ordered, lost func(owner [3
 		serving := slices.IndexFunc(found, func(e entry) bool { return !e.suspended })
 		for at, e := range found {
 			e.b.Suspended = e.suspended
-			e.b.Draining = serving >= 0 && at > serving
+			// A report's own Draining (its owner is stopping that generation)
+			// stands even when no newer generation serves: a whole stop has
+			// none, and the listener's drain acknowledgement is what releases
+			// the task's stop.
+			e.b.Draining = e.b.Draining || serving >= 0 && at > serving
 			out = append(out, e.b)
 		}
 	}

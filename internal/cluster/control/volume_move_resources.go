@@ -81,7 +81,7 @@ func (p Policy) projectMoveResources(s state.State, apps Apps, v Volumes, out *R
 				return ErrCatalog
 			}
 		}
-		consumers, err := b.NetworkConsumersGranted(out.GrantDemand)
+		consumers, err := b.NetworkConsumersWith(out.GrantDemand, out.AbsentDemand)
 		if err != nil {
 			return err
 		}

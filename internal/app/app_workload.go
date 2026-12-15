@@ -327,6 +327,16 @@ func surgeOriginalRecord(stage deployment.StageRecord, record reconcile.Record) 
 	return s.Pending == nil && !s.Stopped && s.Applied.Present && s.Applied.Generation == stage.Previous.Result.Generation && s.Desired.Resource == s.Applied
 }
 
+// appRetiringNow reports whether the app has a retirement open.
+func appRetiringNow(apps control.Apps, tenant, app string) bool {
+	inventory, ok := apps.Inventory(tenant, app)
+	if !ok {
+		return false
+	}
+	_, retiring := inventory.Retirement()
+	return retiring
+}
+
 type appWorkload struct {
 	app       control.AppView
 	execution deployment.Execution
@@ -597,6 +607,15 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 			// Registration is already committed. Refresh only this original
 			// owner's fact; other stages cannot starve it with root CAS churn.
 			return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+		}
+		if appRetiringNow(apps, app.Tenant, app.App) {
+			// A wave of this app is stopping its originals: the quorum refuses
+			// the registration (volume-ready needs a native permit, which a
+			// retiring app has none for but its listeners). Sending it anyway
+			// is a refused Raft write every pass; the volume is registered
+			// once the wave has closed.
+			r.noteAppWait(app, e.Revision(), step.Key, "the app is retiring")
+			return false, nil
 		}
 		report := r.newAppProgress(v, app, "volume-ready", step.Key, &o)
 		report.Volume = &ready

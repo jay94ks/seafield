@@ -109,7 +109,7 @@ func (p Policy) managedDNSNativePermit(s state.State, caller [32]byte, r NativeR
 				return NativePermit{}, err
 			}
 			target := deployment.GoalResources{Goal: deployment.GoalCommand{Tenant: row.Config.Tenant, Node: row.Managed.Node, Owner: nativeOwner}}
-			if err := admitIngressConsumers(projection, target); err != nil {
+			if err := admitIngressConsumers(p.readProjection(projection), target); err != nil {
 				return NativePermit{}, err
 			}
 			return NativePermit{Source: r.Source, Owner: nativeOwner, Kind: "dns", DNS: r.DNS, Spec: AppDNSNativeDigest(row), MaxConsumers: capacity}, nil

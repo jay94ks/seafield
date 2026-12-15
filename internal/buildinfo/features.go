@@ -197,6 +197,10 @@ const (
 	// SetAppReplaceAll is the explicit whole-replacement deploy: one stop of
 	// a cross-node closure, then the new generations in depends_on order.
 	SetAppReplaceAll uint8 = 17
+	// SetAppFollowedAbsent is the network consumer demand of an ingress
+	// listener whose followed singleton Task is gone (a whole replacement
+	// stopped it): none, from the first applied entry that carries it.
+	SetAppFollowedAbsent uint8 = 18
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
@@ -284,6 +288,7 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppGatewayBackendGrant}:           "app-gateway-backend-grant",
 	{GroupApp, SetAppGatewayConsumer}:               "app-gateway-consumer",
 	{GroupApp, SetAppReplaceAll}:                    "app-replace-all",
+	{GroupApp, SetAppFollowedAbsent}:                "app-followed-absent",
 	{GroupApp, SetAppNodeMemoryOverrides}:           "node-memory-overrides",
 	{GroupApp, SetAppCarriedRelease}:                "carried-release",
 	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
@@ -422,6 +427,13 @@ var (
 	// managed task DNS, moves). Entries before it keep the old verdict.
 	// Not baseline.
 	AppGatewayConsumerV1 = Feature{GroupApp, SetAppGatewayConsumer, 1, ""}
+	// AppFollowedAbsentV1: once an applied entry carries it (the state's
+	// features-used record holds it from then on), a followed singleton Task
+	// whose goal is gone adds no network consumer demand and no refusal to the
+	// cluster's admission, so the kept listeners and DNS of a whole replacement
+	// are admitted while the Task's address is released. Entries before it keep
+	// the old verdict. Not baseline.
+	AppFollowedAbsentV1 = Feature{GroupApp, SetAppFollowedAbsent, 1, ""}
 	// AppReplaceAllV1: an app plan the user made with the replace-all request
 	// is accepted, and a change whose stop set spans nodes (a refused
 	// ROLLING_DEPENDENCY_CONFLICT) is replaced by stopping the whole closure
@@ -529,6 +541,7 @@ var featureTable = []struct {
 	{AppIngressGatewayGrantV1, "an app node used only as an ingress gateway takes no network step in the plan"},
 	{AppDeleteV1, "delete an app that is down: its record, history and CD policy go, shared resources stay"},
 	{AppReplaceAllV1, "an app deploy asked to replace everything at once stops a change that cannot be rolled node by node as a whole and starts the new generations in depends_on order"},
+	{AppFollowedAbsentV1, "a whole replacement that stopped a followed singleton Task no longer denies the permits of the listeners and DNS that wait to release its address"},
 	{AppGatewayConsumerV1, "a gateway node's granted backend needs no network consumer slot in the cluster's admission, so the app's permits are no longer denied"},
 	{AppGatewayBackendGrantV1, "an ingress-only gateway node serves its app's backends through the owner's grant instead of a network membership it does not have"},
 	{AppGatewayApprovalV1, "the Group approval planning of a deploy to an ingress-only gateway node judges the plan with the verdicts it was made with"},
@@ -559,7 +572,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -583,6 +596,7 @@ var Own = mustFeatures(
 	AccountSessionRenewV1,
 	AppCarriedReleaseV1,
 	AppDeleteV1,
+	AppFollowedAbsentV1,
 	AppGatewayApprovalV1,
 	AppGatewayBackendGrantV1,
 	AppGatewayConsumerV1,

@@ -117,3 +117,12 @@ func gatewayConsumersUsed(s state.State) bool {
 	used, ok := s.FeaturesUsed()
 	return ok && used.Has(buildinfo.AppGatewayConsumerV1)
 }
+
+// followedAbsentUsed reports whether an applied entry of s used
+// buildinfo.AppFollowedAbsentV1: from then on a followed singleton Task whose
+// goal is gone adds no consumer demand and no refusal. Entries before it keep
+// the old verdict, on every node and on replay.
+func followedAbsentUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppFollowedAbsentV1)
+}

@@ -171,3 +171,22 @@ func TestLivePoolReported(t *testing.T) {
 		t.Fatal("report not seen")
 	}
 }
+
+// The owner's Draining stands without a newer generation: a whole stop has no
+// successor, and the listener's drain acknowledgement is what releases the
+// stop of the task.
+func TestLivePoolKeepsTheOwnersDraining(t *testing.T) {
+	var p LivePool
+	r := report("t", 1, 1, 1, "10.0.0.1")
+	r.Backend.Draining = true
+	p.Accept(r)
+	got := p.Rank("k", "s", []Ordered{ord("t", 1, 1)}, nil)
+	if len(got) != 1 || !got[0].Draining {
+		t.Fatalf("%+v", got)
+	}
+	r2 := report("t", 1, 2, 1, "10.0.0.1")
+	p.Accept(r2)
+	if got := p.Rank("k", "s", []Ordered{ord("t", 1, 1)}, nil); len(got) != 1 || got[0].Draining {
+		t.Fatalf("a later report without it serves again: %+v", got)
+	}
+}

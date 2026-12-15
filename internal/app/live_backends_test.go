@@ -117,3 +117,31 @@ func TestLiveRestartKeepsServingUntilReports(t *testing.T) {
 		t.Fatalf("a changed set must move past the record: %d", got)
 	}
 }
+
+// A task generation the retirement wave stops has no successor (a whole
+// replacement): its owner reports it as draining, the listener then
+// acknowledges the drain (IngressDrained) and only that releases the task's
+// stop. The report must carry the owner's Draining; Suspended and Revision
+// stay local.
+func TestLiveReportKeepsTheOwnersDraining(t *testing.T) {
+	got := liveReportBackend(ingress.BackendSpec{Task: "coord", Generation: 7, Draining: true, Suspended: true, Revision: 9})
+	if !got.Draining || got.Suspended || got.Revision != 0 {
+		t.Fatalf("%+v", got)
+	}
+	var pool ingress.LivePool
+	owner := [32]byte{3}
+	order := []ingress.Ordered{{Task: "coord", Generation: 7, Owner: owner}}
+	pool.SetOrder("k", "web", order)
+	pool.Accept(ingress.BackendReport{Key: "k", Service: "web", Task: "coord", Generation: 7, Owner: owner, Epoch: 1, Seq: 1,
+		Backend: liveReportBackend(ingress.BackendSpec{ID: "coord", Network: "n", Address: netip.MustParseAddr("10.0.0.1"), Port: 80, Weight: 1, Draining: true})})
+	ranked := pool.Rank("k", "web", order, nil)
+	if len(ranked) != 1 || !ranked[0].Draining {
+		t.Fatalf("the only generation, stopped by the wave, is not draining: %+v", ranked)
+	}
+}
+
+func TestAppRetiringNowIsFalseWithoutAnApp(t *testing.T) {
+	if appRetiringNow(control.Apps{}, "tenant", "app") {
+		t.Fatal("an unknown app is not retiring")
+	}
+}

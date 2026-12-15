@@ -24,6 +24,13 @@ func NetworkConsumers(scope AppScope, steps []Step) ([]NetworkConsumerDemand, er
 // applied entry using AppGatewayConsumerV1) a granted ingress backend on
 // another node adds no demand. Without it the old verdict stands.
 func NetworkConsumersGranted(scope AppScope, steps []Step, grant bool) ([]NetworkConsumerDemand, error) {
+	return NetworkConsumersWith(scope, steps, grant, false)
+}
+
+// NetworkConsumersWith is NetworkConsumersGranted under both verdicts. absent
+// (an applied entry using AppFollowedAbsentV1): a followed singleton Task whose
+// step is gone adds no demand and does not refuse the listener's.
+func NetworkConsumersWith(scope AppScope, steps []Step, grant, absent bool) ([]NetworkConsumerDemand, error) {
 	byKey := make(map[string]Step, len(steps))
 	for _, s := range steps {
 		if _, duplicate := byKey[s.Key]; duplicate {
@@ -91,6 +98,15 @@ func NetworkConsumersGranted(scope AppScope, steps []Step, grant bool) ([]Networ
 				}
 				found := false
 				for _, taskKey := range s.Identity {
+					if _, present := byKey[taskKey]; absent && !present {
+						if _, replica := ReplicaInstanceForKey(scope.Tenant, scope.App, taskKey); replica != nil {
+							// A stopped singleton: no edge, and not a reason to
+							// refuse what is left.
+							matched[taskKey] = true
+							found = true
+							continue
+						}
+					}
 					// A followed Task is a replica instance or a singleton
 					// kept on its node; both name their node in the step.
 					instance, err := followedInstance(scope, taskKey, byKey[taskKey])
@@ -241,6 +257,11 @@ func (b Blueprint) NetworkConsumers() ([]NetworkConsumerDemand, error) {
 }
 
 // NetworkConsumersGranted is NetworkConsumers under the grant verdict.
+// NetworkConsumersWith is NetworkConsumersGranted under both verdicts.
+func (b Blueprint) NetworkConsumersWith(grant, absent bool) ([]NetworkConsumerDemand, error) {
+	return NetworkConsumersWith(b.Scope(), b.Steps(), grant, absent)
+}
+
 func (b Blueprint) NetworkConsumersGranted(grant bool) ([]NetworkConsumerDemand, error) {
 	return NetworkConsumersGranted(b.Scope(), b.Steps(), grant)
 }

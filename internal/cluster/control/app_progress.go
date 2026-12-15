@@ -113,6 +113,9 @@ type AppProgress struct {
 	// GatewayConsumers is set by every report of a cluster with
 	// buildinfo.AppGatewayConsumerV1; the entry then carries the feature.
 	GatewayConsumers bool `json:",omitempty"`
+	// FollowedAbsent is set by every report of a cluster with
+	// buildinfo.AppFollowedAbsentV1; the entry then carries the feature.
+	FollowedAbsent bool `json:",omitempty"`
 }
 
 func (AppProgress) reportType() string { return "app-progress" }
@@ -174,6 +177,10 @@ func (r AppProgress) Command() (state.Command, error) {
 		// The sender stamps it only when every member has the feature; the
 		// first applied entry carrying it records it in the state.
 		list := append(cmd.Features.List(), buildinfo.AppGatewayConsumerV1)
+		cmd.Features, _ = buildinfo.NewFeatures(list...)
+	}
+	if r.FollowedAbsent {
+		list := append(cmd.Features.List(), buildinfo.AppFollowedAbsentV1)
 		cmd.Features, _ = buildinfo.NewFeatures(list...)
 	}
 	cmd.RequestID = state.ReportRequestID(cmd)

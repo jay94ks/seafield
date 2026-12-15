@@ -41,6 +41,8 @@ type Policy struct {
 	// before an applied entry records it. Never set where an entry is
 	// applied: the replicated verdict is the state's (gatewayConsumersUsed).
 	grantRead bool
+	// absentRead is grantRead for AppFollowedAbsentV1.
+	absentRead bool
 }
 
 // ForReads returns p for permit reads that may use the cluster's feature
@@ -50,10 +52,19 @@ func (p Policy) ForReads(on bool) Policy {
 	return p
 }
 
+// ForAbsentReads is ForReads for buildinfo.AppFollowedAbsentV1.
+func (p Policy) ForAbsentReads(on bool) Policy {
+	p.absentRead = on
+	return p
+}
+
 // readProjection is a copy of a borrowed projection under the read verdict.
 func (p Policy) readProjection(projection ResourceProjection) ResourceProjection {
 	if p.grantRead {
 		projection.GrantDemand = true
+	}
+	if p.absentRead {
+		projection.AbsentDemand = true
 	}
 	return projection
 }

@@ -51,7 +51,8 @@ const backendReportTimeout = holdLostAfter / 10
 // backends (ingress.LivePool). While the projection still carries the full
 // backend list, an owner derives its reports from it, and a gateway builds the
 // pool it serves from the reports ranked by the projection's order; the
-// projection's Suspended, Draining and BindingRevision are not used.
+// projection's Suspended and BindingRevision are not used. Its Draining is:
+// the owner reports that its own generation is being stopped.
 type liveBackends struct {
 	mu    sync.Mutex
 	epoch uint64
@@ -268,8 +269,18 @@ func (r *Runtime) reportLiveBackends(p control.ResourceProjection) {
 	}
 }
 
+// liveReportBackend is the backend as its owner reports it: the projection's
+// Suspended (reported as Gone) and Revision are not sent. Draining is the
+// owner's own fact: the retirement wave stops this task generation
+// (RetirementView.Drains). The gateway needs it to acknowledge the drain,
+// which gates the task's stop; Rank drains older generations on top of it.
+func liveReportBackend(b ingress.BackendSpec) ingress.BackendSpec {
+	b.Suspended, b.Revision = false, 0
+	return b
+}
+
 func (r *Runtime) sendLiveBackend(k liveSentKey, b ingress.BackendSpec, gone bool) {
-	b.Suspended, b.Draining, b.Revision = false, false, 0
+	b = liveReportBackend(b)
 	raw, _ := json.Marshal(struct {
 		B    ingress.BackendSpec
 		Gone bool

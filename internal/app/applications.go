@@ -694,6 +694,7 @@ func (r *Runtime) sendAppProgress(ctx context.Context, report control.AppProgres
 // count or permission. Batches consume it before reading later dependencies.
 func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgress) (uint64, error) {
 	report.GatewayConsumers = r.Engine().ClusterFeatures().Has(buildinfo.AppGatewayConsumerV1)
+	report.FollowedAbsent = r.Engine().ClusterFeatures().Has(buildinfo.AppFollowedAbsentV1)
 	digest := sha256.Sum256(control.AppProgressBytes(report))
 	report.RequestID = fmt.Sprintf("app/%x", digest)
 	report.Signature = r.sign(control.AppProgressBytes(report))
@@ -1337,7 +1338,14 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 		}
 	}
 	if ingressErr != nil {
-		return false, ingressErr
+		// A refused listener (its app is retiring, so its permit is denied)
+		// holds that listener only. The DNS projection and the DNS owners
+		// below carry the closures that release a retiring Task's address;
+		// ending the pass here left a whole-app replacement waiting on its
+		// address forever (the listener's refusal waited on the Task, the
+		// Task's address on DNS, DNS on this pass). The wait is reported
+		// last, as for the other owner holds.
+		r.ownerWaits = errors.Join(r.ownerWaits, ingressErr)
 	}
 	if changed, err := r.projectManagedDNS(r.ctx, v); changed || err != nil {
 		return false, err
