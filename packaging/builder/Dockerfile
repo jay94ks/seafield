@@ -11,7 +11,8 @@ FROM golang:1.27.0-trixie@sha256:df98008ecd2b0ecc9f0a94d1b07e3564a9c92b555369b33
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 COPY --from=go /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-RUN apt-get update \
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-sfc-retries \
+	&& for i in 1 2 3; do apt-get update && break; echo "apt-get update failed (try $i)" >&2; sleep 10; done \
 	&& apt-get install -y --no-install-recommends \
 		binutils ca-certificates cmake gcc git libc6-dev libseccomp-dev linux-libc-dev make pkg-config python3 \
 	&& rm -rf /var/lib/apt/lists/*

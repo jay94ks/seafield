@@ -128,8 +128,8 @@ candidate:
 # goes into each package with the engine's notices. 0.1.0 ships deb and
 # tar.gz only; packaging/rpm is kept for a later release (Jay 2026-12-09).
 packages: notices
-	docker build $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) -q -t sfc-pkg-builder packaging/builder
-	docker build $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) -q -t sfc-pkg-deb packaging/deb
+	docker build $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) --progress=plain -t sfc-pkg-builder packaging/builder
+	docker build $(PKGDOCKERFLAGS) --platform $(GOOS)/$(GOARCH) --progress=plain -t sfc-pkg-deb packaging/deb
 	rm -rf dist/pkg-$(GOARCH)
 	mkdir -p $(PKGBUILD) $(SFC_SOURCE_CACHE)
 	cp dist/THIRD_PARTY_NOTICES $(PKGBUILD)/
