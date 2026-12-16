@@ -20,6 +20,7 @@ import (
 	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/network/services"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/web/sfc"
@@ -531,8 +532,19 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 			q := control.VolumeCreate{Scope: scope, Node: req.Node, UID: req.UID, GID: req.GID, Mode: mode, QuotaMode: "observe", CapacityBytes: req.CapacityBytes}
 			return sfc.ActionBeginVolumeCreate, q, 0, req.Name, nil
 		case "fixed":
-			if !validName(req.Storage) || req.Path == "" {
-				return "", nil, 0, "", invalid("storage and path are required")
+			if !validName(req.Storage) {
+				return "", nil, 0, "", invalid("storage is required")
+			}
+			// A path written without a leading "/" is relative to the tenant's
+			// directory under the storage root (<root>/tenants/<tenant>/<path>);
+			// left out, it is the volume's name. sfcd resolves it from the
+			// committed root, so the daemon sends it as written.
+			if req.Path == "" {
+				req.Path = req.Name
+			}
+			relative := nodestorage.RelativeRegisterPath(req.Path)
+			if relative && !nodestorage.ValidRegisterRel(req.Path) {
+				return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "fixed-path-invalid", "path must be a clean relative path without '..' (letters, digits, '.', '_' and '-', at most 8 levels), or the full path below the storage root"}
 			}
 			// The root generation pins the approved storage root. Only a
 			// system admin can read node-storage today (REQUEST.md REQ-30);
@@ -549,12 +561,7 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 					return "", nil, 0, "", invalid("rootGeneration does not match the storage root")
 				}
 				gen = root.Generation
-				// sfcd takes the full logical path under the root; a
-				// sub-path (as the dialog asks for it) joins the root's.
-				if !strings.HasPrefix(fixedPath, "/") {
-					fixedPath = path.Join(root.Definition.Path, fixedPath)
-				}
-				if fixedPath != path.Clean(fixedPath) || fixedPath == root.Definition.Path || !strings.HasPrefix(fixedPath, strings.TrimSuffix(root.Definition.Path, "/")+"/") {
+				if !relative && (fixedPath != path.Clean(fixedPath) || fixedPath == root.Definition.Path || !strings.HasPrefix(fixedPath, strings.TrimSuffix(root.Definition.Path, "/")+"/")) {
 					return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "fixed-path-outside-root", "path must be a clean directory below the storage root " + root.Definition.Path}
 				}
 			case err == nil:
@@ -563,7 +570,7 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request, ws *
 				if gen == 0 {
 					return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "storage-root-unknown", "only a system administrator can read storage roots; pass rootGeneration"}
 				}
-				if fixedPath != path.Clean(fixedPath) || !strings.HasPrefix(fixedPath, "/") || fixedPath == "/" {
+				if !relative && (fixedPath != path.Clean(fixedPath) || fixedPath == "/") {
 					return "", nil, 0, "", &httpErr{http.StatusUnprocessableEntity, "fixed-path-not-absolute", "path must be the directory's full, clean path below the storage root"}
 				}
 			default:

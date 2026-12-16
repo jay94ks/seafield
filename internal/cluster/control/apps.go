@@ -881,6 +881,11 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return nil, state.Invalid
 		}
 		ctx.Features[deployment.FeatureGatewayBackendGrant] = gatewayBackendGrant
+		ingressDefaults := cmd.Uses(buildinfo.From(buildinfo.AppIngressDefaultsV1))
+		if plan.IngressDefaults() && !ingressDefaults {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureIngressDefaults] = ingressDefaults
 		replaceAll := cmd.Uses(buildinfo.From(buildinfo.AppReplaceAllV1))
 		if plan.ReplaceAll() && !replaceAll {
 			return nil, state.Invalid

@@ -471,14 +471,19 @@ func openOrCreateRoot(p string) (*DirectoryHandle, bool, error) {
 	if err == nil || !errors.Is(err, os.ErrNotExist) || !cleanPath(p) {
 		return h, false, err
 	}
+	// A root on a managed disk is made below that disk's current mount.
+	real, rerr := ResolveRootPath(p)
+	if rerr != nil {
+		return nil, false, rerr
+	}
 	var made []string
-	for d := p; d != "/"; d = path.Dir(d) {
+	for d := real; d != "/"; d = path.Dir(d) {
 		if _, e := os.Lstat(d); e == nil {
 			break
 		}
 		made = append(made, d)
 	}
-	if err = os.MkdirAll(p, 0o755); err != nil {
+	if err = os.MkdirAll(real, 0o755); err != nil {
 		return nil, false, err
 	}
 	if h, err = OpenDirectory(p); err != nil {

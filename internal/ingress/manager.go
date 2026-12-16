@@ -104,6 +104,8 @@ type Manager struct {
 	// else listen): an external gateway address that is not on this node
 	// listens there (sharedGateway.listenAddress).
 	bindHost atomic.Pointer[netip.Addr]
+	// limits are node.yaml modules.ingress.limits (SetLimits).
+	limits   atomic.Pointer[Limits]
 	tree     atomic.Pointer[treeRouter]
 	treeOpen atomic.Bool
 	// domainCert is ingress-domain-cert-v1 (SetDomainCert).

@@ -31,3 +31,7 @@ sfcli volume backup create shop/data --max-size 10GiB --store disk2
 - 테넌트를 빼도 이미 그 저장소에 있는 백업은 그대로다. 새 백업만 막힌다.
 - 백업이 남아 있는 저장소는 지울 수 없다(`BACKUP_STORE_IN_USE`). 백업을 먼저 지운다.
 - 바꿀 때마다 이벤트 `backup-stores-changed`가 남는다.
+
+## 디스크 이름으로 경로 쓰기
+
+`backup-store add --path`에는 절대 경로 대신 `<disk>:/경로`(관리 디스크나 묶음 이름)를 쓸 수 있다. 쓴 그대로 저장되고 노드가 지금의 마운트로 푼다. 디스크가 없거나 마운트되어 있지 않으면 노드가 이유를 한 번 기록하고 그 저장소를 쓰는 단계를 기다린다. 자세한 규칙은 [노드 저장소](node.md)의 "디스크 이름으로 경로 쓰기"에 있다. 새 기능 `storage-disk-names`가 모든 노드에 있어야 받는다.

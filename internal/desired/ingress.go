@@ -3,6 +3,7 @@
 package desired
 
 import (
+	"fmt"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/network"
@@ -54,8 +55,13 @@ func (g Graph) validateIngress(s state.State) error {
 		requests[v.Owner] += v.MaxRequests
 		connections[v.Owner] += v.MaxConnections
 		buffers[v.Owner] += v.BufferBytes
-		if counts[v.Owner] > n.MaxIngressInstances || requests[v.Owner] > n.MaxIngressRequests || connections[v.Owner] > n.MaxIngressConnections || buffers[v.Owner] > n.IngressBufferBytes {
-			return ErrPolicy
+		for _, c := range []struct {
+			name      string
+			used, max int
+		}{{"instances", counts[v.Owner], n.MaxIngressInstances}, {"requests", requests[v.Owner], n.MaxIngressRequests}, {"connections", connections[v.Owner], n.MaxIngressConnections}, {"buffer bytes", buffers[v.Owner], n.IngressBufferBytes}} {
+			if c.used > c.max {
+				return fmt.Errorf("%w: ingress %s: the node's ingress %s are %d, over its limit of %d", ErrPolicy, key, c.name, c.used, c.max)
+			}
 		}
 		p, ok := ports[v.Owner]
 		if !ok {

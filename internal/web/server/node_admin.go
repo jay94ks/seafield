@@ -71,7 +71,7 @@ func (s *Server) handleAddNodeStorage(w http.ResponseWriter, r *http.Request, ws
 			return "", nil, 0, "", invalid("id: lowercase letters, digits and -, starting with a letter (at most 63)")
 		}
 		if nodestorage.ValidateRootPath(req.Path) != nil {
-			return "", nil, 0, "", invalid("path: an absolute, clean path other than /")
+			return "", nil, 0, "", invalid("path: an absolute, clean path other than /, or <disk>:/path")
 		}
 		if err := validCapacity(req.CapacityBytes); err != nil {
 			return "", nil, 0, "", err

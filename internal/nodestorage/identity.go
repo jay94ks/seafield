@@ -40,8 +40,10 @@ func identifier(s string) bool {
 	return true
 }
 
+// cleanPath is a declared storage path: absolute, or the "<name>:/path" form
+// of a managed disk (disk_name.go).
 func cleanPath(p string) bool {
-	return p != "/" && filesystemPath(p)
+	return p != "/" && filesystemPath(p) || DiskPath(p)
 }
 
 func ValidateRootPath(p string) error {

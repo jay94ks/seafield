@@ -10,10 +10,12 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 )
 
 // BackupStoresKey is the backup-stores book: the named places a Volume
@@ -185,6 +187,9 @@ func backupStorePathWithin(parent, child string) bool {
 
 // ValidBackupStorePath is the shape a node-path store's path must have.
 func ValidBackupStorePath(p string) bool {
+	if nodestorage.DiskPath(p) {
+		return len(p) <= 1024
+	}
 	return len(p) > 1 && len(p) <= 1024 && strings.HasPrefix(p, "/") && path.Clean(p) == p && !strings.ContainsAny(p, "\x00\r\n")
 }
 
@@ -313,7 +318,7 @@ func (p Policy) reduceBackupStores(s state.State, cmd state.Command) (map[string
 	switch op.Change.Action {
 	case AddBackupStoreAction:
 		var q BackupStoreAdd
-		if canonical(op.Change.Payload, &q) != nil || q.Kind != BackupStoreNodePath || !lifecycle.ValidID(q.Node) || !validBackupStoreName(q.Name) || q.Name == DefaultBackupStore || !ValidBackupStorePath(q.Path) || q.Keep > MaxBackupStoreKeep || !validBackupStoreTenants(q.Tenants) || q.AllTenants && len(q.Tenants) != 0 {
+		if canonical(op.Change.Payload, &q) != nil || q.Kind != BackupStoreNodePath || !lifecycle.ValidID(q.Node) || !validBackupStoreName(q.Name) || q.Name == DefaultBackupStore || !ValidBackupStorePath(q.Path) || nodestorage.DiskPath(q.Path) && !cmd.Uses(buildinfo.From(buildinfo.StorageDiskNamesV1)) || q.Keep > MaxBackupStoreKeep || !validBackupStoreTenants(q.Tenants) || q.AllTenants && len(q.Tenants) != 0 {
 			return nil, state.Invalid
 		}
 		if e, ok := members.Entry(q.Node); !ok || !membership.FullMember(e) {

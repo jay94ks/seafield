@@ -62,3 +62,32 @@ export async function selfAdditionPayload(key: UnlockedKey, clusterId: string, r
     Proof: b64(proof),
   };
 }
+
+/**
+ * 본인 비밀번호 설정의 키 증명 바이트(비밀번호가 없는 계정). sfcd access.SelfPasswordProofBytes와 같다:
+ *   "sfc-self-password-1\0" + cluster ID 32 + revision uint64 LE
+ *   + User(계정 ID)·새 credential 이름·키 ID 각각 [uint64 LE 길이 + UTF-8] + challenge 32
+ */
+export function selfPasswordProofBytes(clusterId: string, revision: number, user: string, credential: string, key: string, challenge: Uint8Array): Uint8Array {
+  const cluster = fromHex(clusterId);
+  if (cluster.length !== 32 || challenge.length !== 32) throw new Error(tr('클러스터 ID와 challenge는 32바이트입니다'));
+  const parts: Uint8Array[] = [utf8.encode('sfc-self-password-1\0'), cluster, u64(revision)];
+  for (const v of [user, credential, key]) {
+    const b = utf8.encode(v);
+    parts.push(u64(b.length), b);
+  }
+  parts.push(challenge);
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+/** POST /me/password의 key·challenge·proof(hex). 키는 풀린 키이고 서명은 hex로 돌아온다 */
+export async function selfPasswordProof(key: UnlockedKey, clusterId: string, revision: number, user: string, credential: string, keyId: string, challenge = crypto.getRandomValues(new Uint8Array(32))) {
+  const proof = await sign(key, selfPasswordProofBytes(clusterId, revision, user, credential, keyId, challenge));
+  return { key: keyId, challenge: [...challenge].map((x) => x.toString(16).padStart(2, '0')).join(''), proof };
+}

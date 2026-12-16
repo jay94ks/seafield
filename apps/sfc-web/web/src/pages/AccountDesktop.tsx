@@ -29,6 +29,7 @@ import { browserChoice, commitLang, currentLang, LANG_NAME, langPreview, langSou
 import { ImportKeyDialog, ReloginDialog } from './Login';
 import { CompatCard } from '../components/CompatPasswords';
 import { FederationCard } from '../components/CompatFederations';
+import { PasswordDialog } from '../components/PasswordDialog';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -210,11 +211,17 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
   const [disabling, setDisabling] = useState<UserCredential>();
   const copy = (text: string, what: string) => void navigator.clipboard?.writeText(text).then(() => toast(tr('{what}를 복사했습니다.', { what })), () => toast(tr('{what}를 복사하지 못했습니다.', { what }), 'er'));
   const n = creds.data?.credentials.filter((x) => x.kind !== 'compat').length;
+  const [pwDlg, setPwDlg] = useState(false);
+  const hasPw = !!creds.data?.credentials.some((x) => x.kind === 'password' && x.enabled);
   return (
+    <>
+    {pwDlg && <PasswordDialog onClose={() => setPwDlg(false)} onDone={onChange} />}
     <Card
       title={tr('내 로그인 수단{p0}', { p0: n === undefined ? '' : ` (${n})` })}
       actions={
         <>
+          <button type="button" className="btn" disabled={!creds.data} onClick={() => setPwDlg(true)}>
+            {hasPw ? tr('비밀번호 바꾸기…') : tr('비밀번호 설정…')}</button>
           <button type="button" className="btn" onClick={onImport}>
             {tr('개인키 가져오기…')}</button>
           <button type="button" className="btn primary" disabled={createDisabled} title={createDisabled ? tr('이 페이지에서 안전한 난수를 만들 수 없어 키를 만들 수 없습니다') : undefined} onClick={onCreate}>
@@ -317,6 +324,7 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
       <span className="small muted">{tr('마지막 활성 수단은 끌 수 없습니다. 비활성화한 수단은 관리자가 사용자 화면에서 다시 켭니다. API 토큰은 관리자가 발급하며, 여기서는 회수만 할 수 있습니다.')}</span>
       {disabling && creds.data && <DisableDialog c={disabling} own={creds.data} local={local} onClose={() => setDisabling(undefined)} onDone={onChange} />}
     </Card>
+    </>
   );
 }
 

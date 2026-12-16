@@ -68,7 +68,10 @@ func TestIngressRuntimeControlsKeepSharedListenerAndOtherTenant(t *testing.T) {
 	for {
 		one, _ := m.Observe("app")
 		two, _ := m.Observe("other")
-		if one.Ready && two.Ready {
+		// Ready means one backend of each service is healthy; the round-robin
+		// below needs both of this app's, whose probes finish on their own
+		// schedule (flaky: all four requests went to node-a).
+		if one.Ready && two.Ready && allBackendsHealthy(m, "app") {
 			break
 		}
 		select {
@@ -275,4 +278,27 @@ func TestIngressDrainDeadlineCancelsExistingRequestWithoutDeletingNative(t *test
 	if response.StatusCode != 200 {
 		t.Fatal(response.StatusCode)
 	}
+}
+
+// allBackendsHealthy reports that every backend the instance keeps is
+// healthy, not only one per service as Observation.Ready does.
+func allBackendsHealthy(m *Manager, key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.instances[key]
+	if i == nil {
+		return false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	n := 0
+	for _, j := range i.record.Balances {
+		for _, b := range j.Backends {
+			if !b.Spec.Healthy {
+				return false
+			}
+			n++
+		}
+	}
+	return n > 0
 }

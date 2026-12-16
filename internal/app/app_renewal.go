@@ -5,13 +5,17 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -71,6 +75,67 @@ func (r *Runtime) renewalFresh(o deployment.Observation, now uint64) bool {
 // expired, or the new one differs from it (deployment.ObservationRenews). In
 // the fact-only form (Observation.Facts) nothing that moves with time is part
 // of a fact, so an unchanged workload always renews.
+// observationWriteReason says which of observationNeedsWrite's conditions
+// sends the fact to Raft (a log line only).
+func observationWriteReason(stored *deployment.Observation, next deployment.Observation) string {
+	switch {
+	case stored == nil:
+		return "no fact is stored"
+	case stored.Expired:
+		return "the stored fact expired"
+	default:
+		if d := observationDiff(*stored, next); d != "" {
+			return "the fact differs from the stored one: " + d
+		}
+		return "the fact differs from the stored one"
+	}
+}
+
+// observationDiff names the fields of next that differ from stored as
+// "Field old -> new", the way ObservationRenews compares them (sequence, time
+// and signature left out). Values are cut short; an observation carries
+// facts only, no secrets. A log line only.
+func observationDiff(stored, next deployment.Observation) string {
+	fields := func(o deployment.Observation) map[string]string {
+		o.Sequence, o.At, o.Signature, o.Expired = 0, 0, nil, false
+		raw, _ := json.Marshal(o)
+		var m map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &m)
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = string(v)
+		}
+		return out
+	}
+	short := func(v string) string {
+		if v == "" {
+			return "-"
+		}
+		if len(v) > 80 {
+			return v[:80] + "..."
+		}
+		return v
+	}
+	a, b := fields(stored), fields(next)
+	keys := make([]string, 0, len(a)+len(b))
+	for k := range a {
+		keys = append(keys, k)
+	}
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	var parts []string
+	for _, k := range keys {
+		if a[k] != b[k] {
+			parts = append(parts, k+" "+short(a[k])+" -> "+short(b[k]))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
 func observationNeedsWrite(stored *deployment.Observation, next deployment.Observation) bool {
 	return stored == nil || stored.Expired || !deployment.ObservationRenews(*stored, next)
 }
@@ -93,16 +158,22 @@ func (r *Runtime) renewAppObservation(ctx context.Context, report control.AppPro
 	}
 	stage, ok := e.Stage(report.Key)
 	if !ok || observationNeedsWrite(stage.Observation, *report.Observation) {
+		if ok {
+			logsub.Infof(logsub.Engine, "observation of %s/%s/%s goes to Raft: %s", report.Tenant, report.App, report.Key, observationWriteReason(stage.Observation, *report.Observation))
+		}
 		return false, nil
 	}
 	link, _ := r.leaderLink()
 	raw, _ := json.Marshal(report)
+	name := report.Tenant + "/" + report.App + "/" + report.Key
 	if err = r.sendAppRenewal(ctx, raw); err != nil {
 		// No Raft fallback on purpose: a lost renewal only lets the leader
 		// expire the stage once, and the owner's next pass revives it with a
 		// fresh observe.
+		sayOwnerRenewalFailed(name, err)
 		return true, err
 	}
+	sayOwnerRenewalWorks(name)
 	r.renewMu.Lock()
 	if r.renewSent == nil {
 		r.renewSent = map[string]observationRenewal{}
@@ -152,17 +223,25 @@ func (r *Runtime) receiveAppRenewal(ctx context.Context, _ *sfcp.Session, raw []
 // admitObservationRenewal checks and remembers a renewal on the leader.
 func (r *Runtime) admitObservationRenewal(input []byte, v cluster.View) (json.RawMessage, error) {
 	report, err := schema.Decode[control.AppProgress](input)
-	if err != nil || v.Local || !r.Engine().IsLeader() {
+	if err != nil {
+		return nil, sfcp.ErrAdmission
+	}
+	name := report.Tenant + "/" + report.App + "/" + report.Key
+	if v.Local || !r.Engine().IsLeader() {
+		sayLeaderRenewalIgnored(name, "this node is not the leader or reads a local view")
 		return nil, sfcp.ErrAdmission
 	}
 	now := uint64(time.Now().Unix())
 	if !access.Fresh(report.At, now, control.AppObservationMaxAge) {
+		sayLeaderRenewalIgnored(name, fmt.Sprintf("the renewal is older than %d s or ahead of the clock (at=%d now=%d)", control.AppObservationMaxAge, report.At, now))
 		return nil, sfcp.ErrAdmission
 	}
 	base, err := r.controlPolicy.CheckObservationRenewal(v.State, report, now)
 	if err != nil {
+		sayLeaderRenewalIgnored(name, err.Error())
 		return nil, err
 	}
+	sayLeaderRenewalTaken(name)
 	r.renewMu.Lock()
 	if r.renewSeen == nil {
 		r.renewSeen = map[string]observationRenewal{}
@@ -215,6 +294,11 @@ func (r *Runtime) expireAppObservations(ctx context.Context, v cluster.View, app
 			if now <= last+limit || now-o.At <= control.AppObservationMaxAge {
 				continue
 			}
+			seenBase := uint64(0)
+			if n, ok := seen[app.Tenant+"/"+app.App+"/"+step.Key]; ok {
+				seenBase = n.base
+			}
+			logsub.Infof(logsub.Engine, "expiring the observation of %s/%s/%s: last=%d (observed at %d, leader since %d) now=%d limit=%d s linked=%t sequence=%d last renewal seen for sequence %d (0 = none)", app.Tenant, app.App, step.Key, last, o.At, since, now, limit, limit == control.AppObservationLinkedMaxAge, o.Sequence, seenBase)
 			report := r.newAppProgress(v, app, "expire-observation", step.Key, nil)
 			report.ExpireSequence = o.Sequence
 			// Each expiry moves the app revision; the next one waits for the

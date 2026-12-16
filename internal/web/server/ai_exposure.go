@@ -82,6 +82,8 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/nodes", hideSecret},
 	{"GET /api/v1/nodes/{node}/invitation*", hideSecret},
 	{"POST /api/v1/users/{u}/invites*", hideSecret},
+	{"POST /api/v1/me/password", hideSecret}, // 비밀번호는 사람만 입력한다
+	{"POST /api/v1/users/{u}/password", hideSecret},
 	{"POST /api/v1/users/{u}/recovery-card", hideSecret},              // 카드 값은 한 번만 사람에게 보인다
 	{"POST /api/v1/users/{u}/compat-tokens", hideSecret},              // 토큰 값은 한 번만 사람에게 보인다
 	{"POST /api/v1/users/{u}/compat-federations", hideHigh},           // 다른 계정에 로그인 길을 연다

@@ -1220,7 +1220,8 @@ on('POST', '/nodes/:id/storage', (m, body) => {
   const all = body.allTenants === true;
   const cap = Number(body.capacityBytes ?? 0);
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(id)) return invalid('id: [a-z][a-z0-9-]{0,62}');
-  if (!/^\/(?:[^/\0]+\/?)*$/.test(path) || path.includes('/../') || path.endsWith('/..') || path === '/') return invalid('path: a clean absolute path, not /');
+  const diskForm = /^[a-z0-9_-]{1,64}:(?:\/(?:[^/\0]+\/?)*)?$/.test(path) && !path.includes('/../') && !path.endsWith('/..') && !path.endsWith('/') && !path.includes('//');
+  if (!diskForm && (!/^\/(?:[^/\0]+\/?)*$/.test(path) || path.includes('/../') || path.endsWith('/..') || path === '/')) return invalid('path: a clean absolute path, not /, or <disk>:/path');
   if (!Number.isInteger(cap) || cap < 0 || cap > 2 ** 60) return invalid('capacityBytes: 0 (no limit) or a byte count up to 2^60');
   if (all && tenants.length) return invalid('allTenants and tenants cannot be used together');
   if (tenants.some((t) => !(t in fx.memberships))) return invalid('tenants: unknown workspace');
@@ -1972,6 +1973,35 @@ on('POST', '/users/:u/invites', (m, body) => {
   });
   const j = res.json as { op?: D.DOp };
   return fresh && link && j.op?.state === 'applied' ? { ...res, json: { ...j, ...link } } : res;
+});
+// 내 비밀번호 설정·바꾸기 / 관리자 재설정: 목업은 비밀번호만 바꾼다(키 증명은 검사하지 않는다)
+const setPassword = (user: User, password: string) => {
+  user.password = password;
+  const pw = user.credentials?.find((c) => c.method === 'password');
+  if (pw) pw.enabled = true;
+  else (user.credentials ??= []).push({ id: 'pw', method: 'password', enabled: true });
+  bumpAccount(user);
+};
+on('POST', '/me/password', (_m, body) => {
+  const { user } = requireSession();
+  const password = String(body.password ?? '');
+  if ([...password].length < 6) return err(422, 'password-too-short', 'password: at least 6');
+  const has = user.credentials?.some((c) => c.method === 'password' && c.enabled);
+  if (has && body.current !== user.password) return err(403, 'denied', 'denied');
+  if (!has && !body.proof) return err(403, 'denied', 'denied');
+  return submit(user, { ...body, target: String(body.credential ?? 'password') }, 'issue-initial-credential', () => {
+    if (Number(body.expected) !== accountRevision(user)) return CAS;
+    setPassword(user, password);
+  });
+});
+on('POST', '/users/:u/password', (m, body) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const target = fx.users.find((x) => x.username === m[0]);
+  if (!target) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
+  const password = String(body.password ?? '');
+  if ([...password].length < 6) return err(422, 'password-too-short', 'password: at least 6');
+  return submit(user, { ...body, target: target.username }, 'issue-initial-credential', () => setPassword(target, password));
 });
 on('POST', '/users/:u/invites/revoke', (m, body) => {
   const { user } = requireSession();
@@ -3076,7 +3106,9 @@ on('POST', '/t/:t/volumes', (m, body) => {
     });
   }
   if (body.kind === 'fixed') {
-    if (!validName(body.storage) || !body.path) return invalid('storage and path are required');
+    if (!validName(body.storage)) return invalid('storage is required');
+    // 경로는 이 테넌트 폴더 아래의 상대 경로(비우면 이름). sfcd가 풀어서 만든다
+    if (body.path !== undefined && (typeof body.path !== 'string' || body.path.split('/').length > 8 || body.path.split('/').some((x) => !/^[A-Za-z0-9._-]+$/.test(x) || x === '.' || x === '..'))) return err(422, 'fixed-path-invalid', 'path must be a clean relative path');
     const root = fx.storageRoots.find((r) => r.node === node && r.id === body.storage);
     const gen = Number(body.rootGeneration ?? 0);
     if (user.systemAdmin) {

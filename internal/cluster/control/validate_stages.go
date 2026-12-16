@@ -212,11 +212,11 @@ var validateChecks = []validateCheck{
 	{name: "catalog", inputs: []string{"control/access", "control/members"}, run: func(v *validation) error { return ignore(v.p.Catalog(v.after)) }},
 	{name: "tenant-retirements", run: func(v *validation) error { return v.p.validateTenantRetirements(v.after) }},
 	{name: "members", inputs: []string{"control/members"}, run: func(v *validation) error { return ignore(v.p.Members(v.after)) }},
-	{name: "resources", inputs: []string{"control/access", "control/members", "control/resources"}, run: func(v *validation) error { return ignore(v.Resources()) }},
+	{name: "resources", inputs: []string{"control/access", "control/features-used", "control/members", "control/resources"}, run: func(v *validation) error { return ignore(v.Resources()) }},
 	{name: "volumes", inputs: []string{"control/access", "control/members", "control/volumes", "workload/volume"}, run: func(v *validation) error { return ignore(v.Volumes()) }},
 	{name: "registries", inputs: []string{"control/access", "control/members", "control/registries"}, run: func(v *validation) error { return ignore(v.Registries()) }},
 	{name: "external-registries", inputs: []string{"control/access", "control/external-registries", "control/members", "control/registries", "control/vault"}, run: func(v *validation) error { return ignore(v.p.ExternalRegistries(v.after)) }},
-	{name: "registry-refs", inputs: []string{"control/access", "control/members", "control/registries", "control/resources", "control/volumes", "workload/volume"}, run: func(v *validation) error {
+	{name: "registry-refs", inputs: []string{"control/access", "control/members", "control/features-used", "control/registries", "control/resources", "control/volumes", "workload/volume"}, run: func(v *validation) error {
 		registries, err := v.Registries()
 		if err != nil {
 			return err

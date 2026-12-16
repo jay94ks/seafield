@@ -136,6 +136,14 @@ sfcli node remove node-c        # 비어 있으면 클러스터에서 뺀다
 | `node storage drain NODE NAME` | 새 볼륨을 두지 않는다 |
 | `node storage remove NODE NAME` | 비운 디렉터리를 등록에서 뺀다 |
 
+### 디스크 이름으로 경로 쓰기 (`<disk>:/경로`)
+
+`--path`에는 절대 경로 말고 `<disk>:/경로`(또는 디스크 전체인 `<disk>:`)를 쓸 수 있다. `<disk>`는 `node disk`로 관리하는 파티션 이름이나 묶음(bundle) 이름이고, 노드가 지금 그 디스크가 마운트된 곳 아래의 경로로 푼다. 클러스터에는 쓴 그대로 저장되므로 디스크를 다른 곳에 다시 마운트해도 따라간다. 이 이름은 관리 디스크만 가진다. 직접 마운트한 디스크는 절대 경로를 쓴다.
+
+- 같은 노드의 두 경로가 겹치는지는 쓴 글자로 비교한다. `disk2:/a`와 `/var/lib/sfc-disks/disk2/a`처럼 다른 모양이 같은 곳이면 노드가 겹침을 알고 거절한다.
+- 이름이 없거나 그 디스크가 마운트되어 있지 않으면 노드는 이유를 한 번 기록하고 그 디렉터리를 쓰는 단계를 기다린다. 등록한 내용은 바뀌지 않으며 마운트되면 이어진다.
+- 새 기능 `storage-disk-names`가 모든 노드에 있어야 받는다. 같은 모양이 `backup-store add --path`에도 통한다.
+
 ## 방화벽
 
 node.yaml `firewall.managed: true`인 노드로 들어오는 연결 규칙을 다룬다. 운영자 iptables·nftables 규칙은 그대로 두고 그 앞에서 판정한다. 시스템 관리자 명령이다. 자세한 동작: [노드 방화벽](../reference/node-firewall.md). 모든 노드에 같이 걸리는 클러스터 값은 [`sfcli firewall`](cluster.md#방화벽)이다.

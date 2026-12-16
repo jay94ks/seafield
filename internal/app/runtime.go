@@ -561,6 +561,7 @@ func Open(c config.Node) (*Runtime, error) {
 	if err = r.openNodeDisks(original.Node.StateDir); err != nil {
 		return nil, err
 	}
+	r.installDiskNames()
 	// Before the modules: the saved rules are back before anything listens.
 	if err = r.openNodeFirewall(r.ctx, original.Node.StateDir, c.Node.ID, c.BindAddress(), c.Firewall); err != nil {
 		return nil, err

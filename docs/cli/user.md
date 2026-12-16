@@ -12,7 +12,8 @@
 | `sfcli user delete USER` | 잠근 계정을 지운다(되돌릴 수 없다) |
 | `sfcli user key add USER KEY --public-key HEX [--operations a,b]` | 로그인 키를 더한다 |
 | `sfcli user key disable USER KEY` | 로그인 키를 끈다 |
-| `sfcli user issue-password USER [--profile PROFILE] [--node NODE]` | 비밀번호를 정한다 |
+| `sfcli user issue-password USER [--profile PROFILE] [--node NODE] [--replace]` | 비밀번호를 정한다. 이미 켜진 비밀번호가 있는 계정은 `--replace`로 같은 변경에서 바꾼다(잊은 비밀번호의 재설정, 시스템 관리자, 6자 이상, 기능 `account-self-password`가 모든 멤버에 있어야 한다) |
+| `sfcli user password [--current-file FILE]` | 로그인한 계정이 자기 비밀번호를 정하거나 바꾼다. 비밀번호가 있으면 현재 비밀번호(터미널에서 묻거나 `--current-file`의 첫 줄)가 필요하고, 없으면 개인키로 로그인해 있어야 한다(그 키가 증명한다). 새 비밀번호는 6자 이상이며 옛 비밀번호는 같은 변경에서 꺼진다 |
 | `sfcli user issue-token USER [--profile PROFILE] --out FILE [--expires 1h\|24h\|7d] [--node NODE]` | 일회용 로그인 토큰을 새 파일에 쓴다(기본 24시간 동안 로그인할 수 있다) |
 | `sfcli user revoke-session USER SESSION` | 세션 하나를 끝낸다 |
 | `sfcli user compat create --kind password --purpose registry[,s3,sftp]\|* [--scope-tenant NAME...\|--cluster] [--read-only] [--expires 90d] [--generate] [--node NODE]` | 외부 도구용 비밀번호(호환 비밀번호)를 정하거나 바꾼다. 본인만 한다 |

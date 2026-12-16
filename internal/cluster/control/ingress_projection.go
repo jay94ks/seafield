@@ -131,7 +131,7 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 			current := []int{u.instances, u.listeners, u.requests, u.connections, u.buffers}
 			for i, n := range want {
 				if n < 0 || current[i] > ceiling[i] || n > ceiling[i]-current[i] {
-					return ErrCatalog
+					return catalogReason("ingress %s on %s: %s needs %d more, %d of %d already used (the %s limit of %s)", key, node, ingressQuotaDimensions[i], n, current[i], ceiling[i], ingressQuotaDimensions[i], quotaScopeName(tenant))
 				}
 				current[i] += n
 			}
@@ -397,4 +397,16 @@ func admitMoveConsumers(p ResourceProjection) error {
 		}
 	}
 	return nil
+}
+
+// ingressQuotaDimensions name the five counted limits of an ingress, in the
+// order the projection checks them.
+var ingressQuotaDimensions = [5]string{"instances", "listeners", "requests", "connections", "buffer bytes"}
+
+// quotaScopeName names whose limit is meant: "" is the node's own.
+func quotaScopeName(tenant string) string {
+	if tenant == "" {
+		return "node"
+	}
+	return "tenant " + tenant
 }

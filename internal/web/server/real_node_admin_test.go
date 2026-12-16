@@ -73,6 +73,7 @@ func TestRealServerNodeStorage(t *testing.T) {
 	for _, b := range []map[string]any{
 		{"opId": op(), "id": "Bad", "path": "/srv/x"},
 		{"opId": op(), "id": "x", "path": "/srv/../x"},
+		{"opId": op(), "id": "x", "path": "sdb1:/srv/../x"}, {"opId": op(), "id": "x", "path": "Sdb1:/x"}, {"opId": op(), "id": "x", "path": "sdb1:x"}, {"opId": op(), "id": "x", "path": "sdb1:/"},
 		{"opId": op(), "id": "x", "path": "/srv/x", "capacityBytes": uint64(1) << 61},
 		{"opId": op(), "id": "x", "path": "/srv/x", "tenants": []string{"No"}}, {"opId": op(), "id": "x", "path": "/srv/x", "allTenants": true, "tenants": []string{"shop"}},
 	} {

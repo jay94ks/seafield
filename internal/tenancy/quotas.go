@@ -59,6 +59,14 @@ var NewNodeLimit = NodeLimit{
 	MaxIngressConnections: 16384, IngressBufferBytes: 128 << 20,
 }
 
+// The default ingress limits of a server once the cluster plans ingress with
+// app-ingress-defaults (a request limit of 256 per ingress): twice the old
+// request and buffer budget, the instance and connection limits unchanged.
+const (
+	RaisedMaxIngressRequests = 4096
+	RaisedIngressBufferBytes = 256 << 20
+)
+
 // maxConsumers is the largest MaxConsumers a limit takes.
 const maxConsumers = 65536
 
@@ -73,6 +81,23 @@ func DefaultNodeLimit(node string, owner [32]byte) NodeLimit {
 	v := NewNodeLimit
 	v.Node, v.Owner, v.Capacity, v.Default = node, owner, DefaultCapacity, true
 	return v
+}
+
+// defaultLimit is DefaultNodeLimit with the raised ingress budget when the
+// state says so (WithRaisedIngressDefaults).
+func (q Quotas) defaultLimit(node string, owner [32]byte) NodeLimit {
+	v := DefaultNodeLimit(node, owner)
+	if q.raisedIngress {
+		v.MaxIngressRequests, v.IngressBufferBytes = RaisedMaxIngressRequests, RaisedIngressBufferBytes
+	}
+	return v
+}
+
+// WithRaisedIngressDefaults gives the servers' default limits the raised
+// ingress budget when on. Stored limits are never changed.
+func (q Quotas) WithRaisedIngressDefaults(on bool) Quotas {
+	q.raisedIngress = on
+	return q
 }
 
 // Packet limits bound each owned TUN; the committed Networks limit bounds
@@ -111,6 +136,9 @@ func ReservationClosureBytes(p ReservationClosure) []byte {
 }
 
 type Quotas struct {
+	// raisedIngress: the state used app-ingress-defaults, so a server's
+	// default limit has the raised ingress budget (never stored).
+	raisedIngress  bool
 	ownerRotations []OwnerRotation
 	ownerKeys      map[[32]byte]OwnerRotation
 	cluster        [32]byte
@@ -147,7 +175,7 @@ func (q Quotas) Limit(tenant, node string) (NodeLimit, bool) {
 	}
 	if tenant == "" {
 		if owner, member := q.servers[node]; member {
-			return DefaultNodeLimit(node, owner), true
+			return q.defaultLimit(node, owner), true
 		}
 		return v, false
 	}
@@ -173,7 +201,7 @@ func (q Quotas) Limits() []NodeLimit {
 	out := q.storedLimits()
 	for node, owner := range q.servers {
 		if _, stored := q.limits[quotaKey("", node)]; !stored {
-			out = append(out, DefaultNodeLimit(node, owner))
+			out = append(out, q.defaultLimit(node, owner))
 		}
 	}
 	slices.SortFunc(out, func(a, b NodeLimit) int {

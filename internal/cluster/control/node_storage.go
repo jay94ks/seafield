@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/nodestorage"
@@ -370,7 +371,12 @@ func (p Policy) reduceNodeStorage(s state.State, cmd state.Command) (map[string]
 			return nil, state.Forbidden
 		}
 		definition.Key = key
-		roots, err = roots.Add(c, op.Session.User, op.Change.Expected, definition)
+		if nodestorage.DiskPath(definition.Path) && !cmd.Uses(buildinfo.From(buildinfo.StorageDiskNamesV1)) {
+			// Without the feature the entry keeps the verdict older builds give a path that is not absolute.
+			err = nodestorage.ErrStorage
+		} else {
+			roots, err = roots.Add(c, op.Session.User, op.Change.Expected, definition)
+		}
 	case "set-node-storage-policy":
 		var q NodeStoragePolicy
 		if canonical(op.Change.Payload, &q) != nil {

@@ -26,6 +26,7 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -391,7 +392,7 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 		if _, e := r.nodeRoots.Space(ctx, root); e != nil {
 			continue
 		}
-		disk, e := observability.InspectDisk(ctx, base.Node, root.Definition.Path)
+		disk, e := observability.InspectDisk(ctx, base.Node, rootPathOnNode(root.Definition.Path))
 		if e != nil {
 			continue
 		}
@@ -852,4 +853,14 @@ func (r *Runtime) buildCapability() *observability.Build {
 		return &observability.Build{Reason: "WORKLOAD_OFF"}
 	}
 	return &observability.Build{Enabled: true}
+}
+
+// rootPathOnNode is a declared storage root's path on this node; one whose
+// disk is not mounted keeps its declared text (the inspection then fails and
+// the root is skipped, as for any root that cannot be read).
+func rootPathOnNode(declared string) string {
+	if p, err := nodestorage.ResolveRootPath(declared); err == nil {
+		return p
+	}
+	return declared
 }

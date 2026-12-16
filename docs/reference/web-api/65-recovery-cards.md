@@ -170,3 +170,33 @@
 | 401 `ticket-expired` | `ticketId`가 없거나 이미 썼거나 기한이 지났다. challenge부터 다시 한다 |
 | 403 `recovery-only` | 복구 로그인으로는 할 수 없는 요청 |
 | 503 `unavailable` | 잠깐의 장애 또는 투표 노드의 복구 쓰기 한도(분당 30). 화면 문구는 "잠시 뒤 다시"다 |
+
+## 비밀번호 설정과 바꾸기
+
+기능 `account-self-password`가 모든 멤버에 있어야 한다(없으면 sfcd가 `feature-unavailable`로 거절한다). 새 비밀번호는 6자 이상이다(422 `password-too-short`). 비밀번호 원문은 이 요청 동안만 메모리에 있고 같은 opId로 다시 보내면 `op`만 온다. 켜져 있던 이전 비밀번호는 같은 변경에서 꺼지고, 그 비밀번호가 만든 세션만 끊긴다.
+
+### `POST /me/password`
+
+로그인한 계정이 자기 비밀번호를 정한다. 복구 로그인은 쓸 수 없다.
+
+```json
+{"opId":"…","expected":14,"password":"…","credential":"password-20261215090000","current":"…"}
+```
+
+- `credential`은 `password-` 뒤에 시각 14자리다. 브라우저가 정하고, 키 증명도 이 이름을 묶는다.
+- 비밀번호가 이미 있는 계정은 `current`가 필요하다. 로그인과 같은 시도 예산으로 검사하고, 틀리면 로그인 거절과 같은 403 `denied`다.
+- 비밀번호가 없는 계정(키만 있는 계정)은 `current` 대신 `key`(그 계정의 켜진 키 ID), `challenge`(hex 64, 새로 만든 32바이트), `proof`(hex 128)를 보낸다. `proof`는 그 키가 `sfc-self-password-1\0` + cluster ID 32 + revision uint64 LE + User·새 credential·키 ID 각각 [uint64 LE 길이 + UTF-8] + challenge 32에 한 Ed25519 서명이다(`access.SelfPasswordProofBytes`). 재사용은 계정 revision CAS가 막는다.
+
+```json
+{"op":{…,"state":"applied"},"credential":"password-20261215090000"}
+```
+
+### `POST /users/{u}/password`
+
+시스템 관리자가 계정의 비밀번호를 정한다. 켜진 비밀번호가 있으면 같은 변경에서 바꾼다(잊은 비밀번호의 재설정). 현재 비밀번호는 필요 없다.
+
+```json
+{"opId":"…","password":"…"}
+```
+
+`sfcli user issue-password`와 같은 sfcd 호출(공급자 단계, 그다음 `issue-initial-credential`)을 쓰고 거절 문구도 같다. 응답은 위와 같다. 계정에 키나 비밀번호가 하나도 없으면 첫 카드가 필요하므로 초대 링크로 시작한다.

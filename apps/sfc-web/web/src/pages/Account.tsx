@@ -10,6 +10,7 @@ import { selfAdditionPayload } from '../auth/credentialProof';
 import { Badge, Field } from '../components/ui';
 import { ErrorBand, Load } from '../components/states';
 import { Dialog } from '../components/Dialog';
+import { PasswordDialog } from '../components/PasswordDialog';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { usePoll } from '../lib/usePoll';
 import { ownAccountLive } from '../lib/liveTopics';
@@ -203,6 +204,7 @@ export function AccountPage() {
   const [local, setLocal] = useState<StoredKey[]>(() => listKeys());
   const [supported, setSupported] = useState<boolean>();
   const [creating, setCreating] = useState(false);
+  const [pwDlg, setPwDlg] = useState(false);
   const [disabling, setDisabling] = useState<UserCredential>();
   const dis = useMutation();
   useEffect(() => {
@@ -222,12 +224,14 @@ export function AccountPage() {
           mine={mine}
           supported={supported}
           onCreate={() => setCreating(true)}
+          onPassword={() => setPwDlg(true)}
           onDisable={(k) => (dis.reset(), setDisabling(k))}
           onLogout={() => void logout().then(() => navigate('/login'))}
         />
       ) : (
         <AccountDesktop creds={creds} />
       )}
+      {pwDlg && <PasswordDialog onClose={() => setPwDlg(false)} onDone={() => creds.refresh()} />}
       {creating && (
         <NewKeyDialog
           username={session.user.username}
@@ -300,6 +304,7 @@ function MAccountBody({
   mine,
   supported,
   onCreate,
+  onPassword,
   onDisable,
   onLogout,
 }: {
@@ -307,6 +312,7 @@ function MAccountBody({
   mine: StoredKey[];
   supported?: boolean;
   onCreate: () => void;
+  onPassword: () => void;
   onDisable: (k: UserCredential) => void;
   onLogout: () => void;
 }) {
@@ -353,6 +359,9 @@ function MAccountBody({
         <button type="button" className="linkish" disabled={supported === false} title={supported === false ? tr('이 페이지에서 안전한 난수를 만들 수 없어 키를 만들 수 없습니다') : undefined} onClick={onCreate}>
           
           {tr('이 브라우저에서 새 키 만들기')}
+        </button>
+        <button type="button" className="linkish" disabled={!creds.data} onClick={onPassword}>
+          {creds.data?.credentials.some((x) => x.kind === 'password' && x.enabled) ? tr('비밀번호 바꾸기') : tr('비밀번호 설정')}
         </button>
       </div>
       <Load q={creds} what={tr('로그인 수단을 읽지 못했습니다')}>

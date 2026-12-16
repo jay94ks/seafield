@@ -214,12 +214,18 @@ const (
 	// binding's needs differ from the needs of the new plan (a trust or
 	// registry-source change), so the running container reads the new ones.
 	SetAppBindingNeeds uint8 = 20
+	// SetAppIngressDefaults is the deploy plan whose ingress limits start at
+	// the raised defaults (256 concurrent requests, 1024 connections).
+	SetAppIngressDefaults uint8 = 21
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
 	// SetStorageVolumeRegisterPaths is a register-fixed-volume whose path is
 	// relative to the registering tenant's directory under the storage root.
 	SetStorageVolumeRegisterPaths uint8 = 2
+	// SetStorageDiskNames is a storage root or a node-path backup store
+	// declared as "<disk>:/path" (a managed disk or bundle by name).
+	SetStorageDiskNames uint8 = 3
 	// SetDNSRecords is the dns-records book (control/dns-records) and the
 	// domain generation (tree.Point.Since) it binds to.
 	SetDNSRecords uint8 = 1
@@ -308,12 +314,14 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppFollowedAbsent}:                "app-followed-absent",
 	{GroupApp, SetAppInputsCarry}:                   "app-inputs-carry",
 	{GroupApp, SetAppBindingNeeds}:                  "app-binding-needs",
+	{GroupApp, SetAppIngressDefaults}:               "app-ingress-defaults",
 	{GroupApp, SetAppNodeMemoryOverrides}:           "node-memory-overrides",
 	{GroupApp, SetAppCarriedRelease}:                "carried-release",
 	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
 	{GroupApp, SetAppObservationFacts}:              "observation-facts",
 	{GroupStorage, SetStorageBackupStores}:          "backup-stores",
 	{GroupStorage, SetStorageVolumeRegisterPaths}:   "volume-register-paths",
+	{GroupStorage, SetStorageDiskNames}:             "storage-disk-names",
 	{GroupDNS, SetDNSRecords}:                       "records",
 	{GroupMember, SetMemberAbortJoin}:               "abort-join",
 	{GroupMember, SetMemberLiveHolds}:               "live-holds",
@@ -474,6 +482,11 @@ var (
 	// in place). The diff gives the same verdict. Entries before it keep the
 	// old verdict. Not baseline.
 	AppBindingNeedsV1 = Feature{GroupApp, SetAppBindingNeeds, 1, ""}
+	// AppIngressDefaultsV1: a begin-app entry that names it plans the ingress
+	// of an app file with 256 concurrent requests and 1024 connections as its
+	// starting limits (before the tenant's ingress limit lowers them), not 64
+	// and 256. Entries before it keep the old Spec. Not baseline.
+	AppIngressDefaultsV1 = Feature{GroupApp, SetAppIngressDefaults, 1, ""}
 	// AppReplaceAllV1: an app plan the user made with the replace-all request
 	// is accepted, and a change whose stop set spans nodes (a refused
 	// ROLLING_DEPENDENCY_CONFLICT) is replaced by stopping the whole closure
@@ -501,6 +514,12 @@ var (
 	// this feature keeps the absolute-path rule and its refusal texts. Not
 	// baseline.
 	StorageVolumeRegisterPathsV1 = Feature{GroupStorage, SetStorageVolumeRegisterPaths, 1, ""}
+	// StorageDiskNamesV1: add-node-storage and the node-path backup stores
+	// take "<disk>:/path", where <disk> is a managed disk or bundle name.
+	// Raft keeps the path as written and each node resolves it to the
+	// disk's current mount when it acts. An entry without this feature keeps
+	// the absolute-path rule and its refusal. Not baseline.
+	StorageDiskNamesV1 = Feature{GroupStorage, SetStorageDiskNames, 1, ""}
 	// DNSRecordsV1: the dns-records book (dns-record-*, dns-slot-*,
 	// dns-records-clear), and a domain-add stamps the domain's generation
 	// (tree.Point.Since).
@@ -588,6 +607,7 @@ var featureTable = []struct {
 	{AppIngressGatewayGrantV1, "an app node used only as an ingress gateway takes no network step in the plan"},
 	{AppDeleteV1, "delete an app that is down: its record, history and CD policy go, shared resources stay"},
 	{AppReplaceAllV1, "an app deploy asked to replace everything at once stops a change that cannot be rolled node by node as a whole and starts the new generations in depends_on order"},
+	{AppIngressDefaultsV1, "a new ingress of an app starts at 256 concurrent requests and 1024 connections (the tenant's ingress limit still lowers them), not 64 and 256"},
 	{AppBindingNeedsV1, "a deploy replaces a Task whose live binding's needs differ from the new plan's (a trust or registry-source change), so the container reads the new needs"},
 	{AppInputsCarryV1, "an inputs stage updated in place (a trust or secret change) no longer refuses every report of the stage, and a full report ledger drops its refused receipts"},
 	{AppFollowedAbsentV1, "a whole replacement that stopped a followed singleton Task no longer denies the permits of the listeners and DNS that wait to release its address"},
@@ -602,6 +622,7 @@ var featureTable = []struct {
 	{AppIngressDomainPermitV1, "an app ingress on the shared gateway listeners needs the domain permit, not a Deploy grant on the gateway node"},
 	{AppCarriedReleaseV1, "an app whose task was updated in place before it went down can still retire"},
 	{StorageVolumeRegisterPathsV1, "a Volume can be registered with a path relative to the tenant's directory under a storage root; the node creates it"},
+	{StorageDiskNamesV1, "a storage root or node-path backup store can be written as <disk>:/path, a managed disk or bundle by name"},
 	{StorageBackupStoresV1, "backup stores: named node-path places for Volume backups, chosen per backup, with retention"},
 	{DNSRecordsV1, "domain records: the records a domain should have, each value written or taken from a node's external addresses"},
 	{MemberAbortJoinV1, "a stuck join is given up even after other servers' membership changes"},
@@ -622,7 +643,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -653,6 +674,7 @@ var Own = mustFeatures(
 	AppGatewayBackendGrantV1,
 	AppGatewayConsumerV1,
 	AppGatewayStepNodeV1,
+	AppIngressDefaultsV1,
 	AppIngressDomainPermitV1,
 	AppIngressGatewayGrantV1,
 	AppIngressSharedRuntimeV1,
@@ -686,6 +708,7 @@ var Own = mustFeatures(
 	StateLedgerRotationV1,
 	StateTombstonePurgeV1,
 	StorageBackupStoresV1,
+	StorageDiskNamesV1,
 	StorageVolumeRegisterPathsV1,
 )
 

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -10,6 +12,7 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +46,7 @@ func userCommand(g *globals) *cli.Command {
 			userCompatCommand(g),
 			userIssueCommand(g, access.Password),
 			userIssueCommand(g, access.Token),
+			userPasswordCommand(g),
 			userRevokeSessionCommand(g),
 			userScopeCommand(g),
 		},
@@ -478,6 +482,7 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 	var id cli.IDFlag
 	var revision cli.RevisionFlag
 	var name, profile, node, out, expires, cardOut string
+	var replace bool
 	cmd := &cli.Command{
 		Name:  "issue-password",
 		Args:  "USER [--profile PROFILE]",
@@ -489,6 +494,7 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 			fs.StringVar(&profile, "profile", "", "credential provider `profile`: builtin (the cluster's own store) or the external Vault installed on the node (default: that Vault if installed, else builtin)")
 			fs.StringVar(&node, "node", "", "`node` that stores it; for builtin a voter (default: the one you are connected to)")
 			if method == access.Password {
+				fs.BoolVar(&replace, "replace", false, "replace the account's enabled password in the same change (a reset; needs the account-self-password feature)")
 				fs.StringVar(&cardOut, "card-out", "", "write a first recovery card to this `file` (.png or .md); it comes with the account's first password or key")
 			}
 			if method == access.Token {
@@ -530,6 +536,9 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 		if method == access.Password {
 			if password, err = readNewPassword(c, g); err != nil {
 				return err
+			}
+			if replace && !access.ValidSelfPassword(password) {
+				return cli.Usagef("the new password needs at least %d characters", access.MinSelfPassword)
 			}
 		}
 		s, err := openSession(g, c)
@@ -577,7 +586,7 @@ func userIssueCommand(g *globals, method access.Method) *cli.Command {
 		if err = g.Record(s, "user-issue", summary, opID); err != nil {
 			return err
 		}
-		r := credentials.InitialRequest{Schema: 1, Cluster: s.Client.Cluster, Owner: [32]byte(owner.Key), User: u.ID, Username: u.Username, Credential: name, Profile: profile, Method: method, ExpectedUserRevision: rev, At: time.Now().Unix(), Seconds: seconds}
+		r := credentials.InitialRequest{Schema: 1, Cluster: s.Client.Cluster, Owner: [32]byte(owner.Key), User: u.ID, Username: u.Username, Credential: name, Profile: profile, Method: method, ExpectedUserRevision: rev, At: time.Now().Unix(), Seconds: seconds, Replace: replace}
 		if _, err = rand.Read(r.Operation[:]); err != nil {
 			return err
 		}
@@ -750,4 +759,142 @@ func init() {
 			Resume: func(c *cli.Context, op cli.Op) (cli.State, string, error) { return settle(c, op, true) },
 		}
 	}
+}
+
+// userPasswordCommand sets or changes the signed-in account's own password
+// (the account-self-password feature). An account with a password gives the
+// current one (asked on the terminal, or --current-file); one without proves
+// itself with the key it logged in with.
+func userPasswordCommand(g *globals) *cli.Command {
+	var id cli.IDFlag
+	var currentFile string
+	return &cli.Command{
+		Name:  "password",
+		Short: "Set or change your own password (read from the terminal or standard input)",
+		Long: `Sets the password of the account you are signed in as, and turns its old
+password off in the same change. With a password already set it asks for the
+current one (or reads --current-file); without one you must be signed in
+with your private key, which proves the change. The new password needs at
+least 6 characters. An administrator resets another account's password with
+'sfcli user issue-password USER --replace'.`,
+		Flags: func(fs *flag.FlagSet) {
+			fs.Var(&id, "id", "operation `ID` (default: a new one)")
+			fs.StringVar(&currentFile, "current-file", "", "read the current password from this `file` (its first line)")
+		},
+		Run: guard(func(c *cli.Context, args []string) error {
+			if len(args) != 0 {
+				return cli.Usagef("user password takes no argument; it changes your own password")
+			}
+			password, err := readNewPassword(c, g)
+			if err != nil {
+				return err
+			}
+			defer clear(password)
+			if !access.ValidSelfPassword(password) {
+				return cli.Usagef("the new password needs at least %d characters", access.MinSelfPassword)
+			}
+			s, err := openSession(g, c)
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			ctx, cancel := g.Deadline(c)
+			me, err := s.Client.MyCredentials(ctx, s.Target, s.Stored.Session)
+			cancel()
+			if err != nil {
+				return err
+			}
+			owner := s.Target
+			if p, ok := peerByKey(s.Client.Peers, s.Stored.Session.Issuer); ok {
+				owner = p
+			}
+			now := time.Now()
+			r := credentials.InitialRequest{Schema: 1, Cluster: s.Client.Cluster, Owner: [32]byte(owner.Key), User: me.ID, Username: me.Username, Credential: "password-" + now.UTC().Format("20060102150405"), Profile: credentials.BuiltinProfile, Method: access.Password, ExpectedUserRevision: me.Revision, At: now.Unix(), Self: true}
+			if _, err = rand.Read(r.Operation[:]); err != nil {
+				return err
+			}
+			var current []byte
+			defer func() { clear(current) }()
+			if hasEnabledPassword(me) {
+				if current, err = readCurrentPassword(c, g, currentFile); err != nil {
+					return err
+				}
+			} else if err = proveSelfPassword(s, me, &r); err != nil {
+				return err
+			}
+			ctx, cancel = g.Deadline(c)
+			reply, err := s.Client.StageSelfPassword(ctx, owner, s.Stored.Session, r, password, current)
+			cancel()
+			clear(reply.Token)
+			if err != nil {
+				return err
+			}
+			summary := "user password " + me.Username
+			if _, err = g.send(c, s, change{Kind: "user-issue", Summary: summary, ID: id.Get(), Action: "issue-initial-credential", Expected: r.ExpectedUserRevision, Payload: reply.Fact}); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.Out, "password of %s set\n", me.Username)
+			return nil
+		}),
+	}
+}
+
+func hasEnabledPassword(u access.PublicUser) bool {
+	for _, v := range u.Credentials {
+		if v.Enabled && v.Method == access.Password {
+			return true
+		}
+	}
+	return false
+}
+
+// readCurrentPassword reads the account's current password from file (its
+// first line) or asks for it on the terminal.
+func readCurrentPassword(c *cli.Context, g *globals, file string) ([]byte, error) {
+	if file != "" {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(raw)
+		line, _, _ := bytes.Cut(raw, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 || len(line) > 1024 {
+			return nil, errors.New("the current password file is empty or longer than 1024 bytes")
+		}
+		return slices.Clone(line), nil
+	}
+	f, _ := c.In.(*os.File)
+	if f == nil || !term.IsTerminal(int(f.Fd())) || g.noInput {
+		return nil, errors.New("the account has a password: give the current one with --current-file, or run this on a terminal")
+	}
+	fmt.Fprint(c.Err, "Current password: ")
+	p, err := identity.ReadPassword(int(f.Fd()))
+	fmt.Fprintln(c.Err)
+	if err != nil || len(p) == 0 || len(p) > 1024 {
+		clear(p)
+		return nil, errors.New("could not read the current password")
+	}
+	return p, nil
+}
+
+// proveSelfPassword signs the request with the private key this session was
+// opened with, when that key is an enabled key of the account.
+func proveSelfPassword(s *session, me access.PublicUser, r *credentials.InitialRequest) error {
+	var key access.PublicCredential
+	for _, v := range me.Credentials {
+		if v.ID == s.Stored.Session.Credential && v.Enabled && v.Method == access.PrivateKey {
+			key = v
+		}
+	}
+	if key.ID == "" || s.Client.Self == nil || len(s.Client.Self.Private) != ed25519.PrivateKeySize || [32]byte(s.Client.Self.Private.Public().(ed25519.PublicKey)) != key.PublicKey {
+		return errors.New("the account has no password: sign in with your private key (sfcli login --method private-key) to set one, or ask an administrator: sfcli user issue-password USER")
+	}
+	r.Key = key.ID
+	r.Challenge = make([]byte, 32)
+	if _, err := rand.Read(r.Challenge); err != nil {
+		return err
+	}
+	r.Proof = ed25519.Sign(s.Client.Self.Private, access.SelfPasswordProofBytes(r.Cluster, r.User, r.ExpectedUserRevision, r.Credential, r.Key, r.Challenge))
+	return nil
 }

@@ -326,3 +326,32 @@ func TestReservationOnDefaultLimitDecodes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The raised ingress budget reaches only a server's default limit; a stored
+// limit keeps its own numbers.
+func TestRaisedIngressDefaultsLeaveStoredLimitsAlone(t *testing.T) {
+	f := newFixture(t)
+	q, err := NewQuotas(f.n.Cluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := public(f.a)
+	q = q.WithServerDefaults(map[string][32]byte{"node-a": owner, "node-b": owner})
+	q, err = q.Set(f.c, "admin", 0, NodeLimit{Node: "node-b", Owner: owner, Capacity: workload.Resources{CPU: 4, Memory: 40}, Networks: 1, MaxIngressInstances: 4, MaxIngressRequests: 100, IngressBufferBytes: 1 << 20}, f.n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := q.Limit("", "node-a")
+	if old.MaxIngressRequests != 2048 || old.IngressBufferBytes != 128<<20 {
+		t.Fatalf("old default %+v", old)
+	}
+	q = q.WithRaisedIngressDefaults(true)
+	raised, _ := q.Limit("", "node-a")
+	if raised.MaxIngressRequests != RaisedMaxIngressRequests || raised.IngressBufferBytes != RaisedIngressBufferBytes || raised.MaxIngressInstances != 16 || raised.MaxIngressConnections != 16384 {
+		t.Fatalf("raised default %+v", raised)
+	}
+	stored, _ := q.Limit("", "node-b")
+	if stored.MaxIngressRequests != 100 || stored.IngressBufferBytes != 1<<20 {
+		t.Fatalf("a stored limit changed: %+v", stored)
+	}
+}

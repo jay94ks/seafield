@@ -188,6 +188,10 @@ type blueprintRecord struct {
 	// (app-replace-all). A change that cannot be rolled node by node is then
 	// planned as one whole stop (ReplacementPlan.All).
 	ReplaceAll bool `json:",omitempty"`
+	// IngressDefaults: the plan was made with app-ingress-defaults and has an
+	// ingress step planned from the raised limits, so every replan starts
+	// from them too (CarriedFeatures).
+	IngressDefaults bool `json:",omitempty"`
 	// RefOwnShare: the plan was made with network-ref-own-share and has a
 	// network reference, so every replan compares it the same way.
 	RefOwnShare bool `json:",omitempty"`
@@ -1147,6 +1151,10 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 					return Blueprint{}, e
 				}
 				limit := ctx.IngressLimits[i.Node]
+				if ctx.Features[FeatureIngressDefaults] {
+					declaration.Runtime = RaisedIngressRuntime(declaration.Runtime)
+					b.d.IngressDefaults = true
+				}
 				declaration.Runtime = LowerIngressRuntime(declaration.Runtime, limit.MaxRequests, limit.MaxConnections, limit.BufferBytes)
 			}
 			if e = add(Step{Key: key("ingress", IngressStepID(first, i.Node)), Kind: "ingress", Identity: identity, Node: i.Node, Owner: n.Key, Goal: goal(declaration), Dependencies: deps, Completion: Healthy}); e != nil {

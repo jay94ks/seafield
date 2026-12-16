@@ -33,7 +33,8 @@ func nativeWorkspaceNames(p NativePlan) [3]string {
 }
 func nativeWorkspacePaths(spec JobSpec, p NativePlan) [3]string {
 	names := nativeWorkspaceNames(p)
-	return [3]string{filepath.Join(spec.Scope.Root.Path, names[0]), filepath.Join(spec.Scope.Root.Path, names[1]), filepath.Join(spec.Scope.Root.Path, names[2])}
+	root := rootOnNode(spec.Scope.Root.Path)
+	return [3]string{filepath.Join(root, names[0]), filepath.Join(root, names[1]), filepath.Join(root, names[2])}
 }
 
 // All shell text is product code. Tenant Dockerfile ARGs remain separate argv

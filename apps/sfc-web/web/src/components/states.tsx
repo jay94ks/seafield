@@ -31,6 +31,7 @@ export function Empty({ kind = 'first', title, children, action }: { kind?: 'fir
 const CODE_TEXT: Record<string, string> = {
   denied: tr('권한이 없거나 대상이 없습니다'),
   'fixed-path-outside-root': tr('그 경로는 고른 저장 경로 밖입니다. 저장 경로 아래 하위 경로를 적으세요'),
+  'fixed-path-invalid': tr('경로는 이 테넌트 폴더 아래의 정리된 상대 경로여야 합니다(.. 안 됨, 영문·숫자·.·-·_, 8단까지)'),
   'fixed-path-not-absolute': tr('저장 경로를 읽을 수 없어 전체 경로(/로 시작)를 적어야 합니다'),
   'registry-unreachable': tr('저장소에 닿지 못했습니다. 저장소 앱이 도는 노드가 정상인지 확인하세요'),
   'vault-not-initialized': tr('이 테넌트의 보관함이 아직 없습니다. 데이터 › 보관함에서 \'보관함 만들기\'로 먼저 만드세요'),

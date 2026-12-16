@@ -33,6 +33,8 @@ type completedRequest struct {
 	pin     BackendLease
 }
 type instance struct {
+	// queue holds the requests waiting for a free slot (limits.go).
+	queue           slotQueue
 	controlDraining atomic.Bool
 	// lastRequest is when a request last reached the instance (unix ns):
 	// a backend still down after its recheck waits for one (health()).
@@ -134,6 +136,7 @@ func (i *instance) retryReturns() error {
 	}
 	i.keepLeases(r)
 	clear(i.returns)
+	i.queue.freed()
 	return nil
 }
 
@@ -506,11 +509,32 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	i.mu.Lock()
 	s := i.record.Spec
-	if !i.started || i.closing || i.failed != nil || s.Lifecycle.Drain || i.controlDraining.Load() || i.requests() >= s.MaxRequests {
+	if !i.started || i.closing || i.failed != nil || s.Lifecycle.Drain || i.controlDraining.Load() {
 		i.mu.Unlock()
-		errorpage.Error(w, r, "ingress unavailable", http.StatusServiceUnavailable)
+		unavailable(w, r, "ingress unavailable")
 		return
 	}
+	if limit := i.manager.maxRequests(s); i.requests() >= limit {
+		// Full: wait for a slot (the node's queue), then look again.
+		i.mu.Unlock()
+		ok, why := i.waitSlot(r.Context(), func() bool {
+			i.mu.Lock()
+			if i.started && !i.closing && i.failed == nil && !i.record.Spec.Lifecycle.Drain && !i.controlDraining.Load() && i.requests() < i.manager.maxRequests(i.record.Spec) {
+				return true
+			}
+			i.mu.Unlock()
+			return false
+		})
+		if !ok {
+			if why != "canceled" {
+				i.logFull(why, limit)
+				unavailable(w, r, "ingress unavailable")
+			}
+			return
+		}
+		s = i.record.Spec
+	}
+	i.acceptsAgain()
 	// Only the ingress tree sends requests here, with the route it chose
 	// (tree_router.go).
 	shared, ok := r.Context().Value(gatewayRequestKey{}).(gatewayRequest)

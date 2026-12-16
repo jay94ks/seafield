@@ -10,6 +10,7 @@ import { Dialog } from '../components/Dialog';
 import { Field } from '../components/ui';
 import { Pick } from '../components/Selector';
 import { NODE_KIND, ROOT_KIND, rootItem, useNodeItems } from '../lib/pickSources';
+import { registerPathError, registerPlace } from '../lib/registerPath';
 import { tr } from '../i18n';
 import { MutationError, OpPanel, casFailed, useMutation } from '../components/OpPanel';
 import { usePoll } from '../lib/usePoll';
@@ -542,16 +543,18 @@ export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, on
   }, [pick, roots]);
   const root = roots.find((r) => `${r.node}/${r.name}` === pick);
   const nameErr = nameProblem(name, taken, tr('데이터 저장소'));
-  const pathErr = path && (path.startsWith('/') || path.split('/').includes('..')) ? tr('저장 경로 아래 상대 경로(.. 없이)') : undefined;
+  // 경로는 이 테넌트 폴더(<저장 경로>/tenants/<테넌트>/) 아래의 상대 경로다. 비우면 데이터 저장소 이름
+  const pathErr = registerPathError(path);
+  const place = root ? registerPlace(root.path, tenant, path, name) : undefined;
   // 한도가 있는 저장 경로는 용량을 적어야 받는다. 테넌트 행에는 한도가 없어(모름) 그때는 노드가 정한다
   const needSize = !!root?.capacityBytes || sizeRequired;
-  const valid = !!name && !nameErr && !!root && !!path && !pathErr && !gibProblem(size) && (!needSize || !!size);
+  const valid = !!name && !nameErr && !!root && !pathErr && !gibProblem(size) && (!needSize || !!size);
   const create = useStep(tr('고정 데이터 저장소 등록 (register-fixed-volume)'), `/t/${enc(tenant)}/volumes`, () => ({
     kind: 'fixed',
     name,
     node: root!.node,
     storage: root!.name,
-    path,
+    ...(path ? { path } : {}),
     rootGeneration: root!.generation,
     ...(size ? { capacityBytes: parseGiB(size) } : {}),
   }));
@@ -573,14 +576,14 @@ export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, on
         />
       </Field>
       <div className="g2">
-        <Field label={tr('하위 경로')} error={pathErr} hint={root ? `${root.path}/${path || '…'}` : undefined}>
-          <input className="mono" value={path} onChange={(e) => setPath(e.target.value.trim())} placeholder="media/" />
+        <Field label={tr('경로 (선택)')} error={pathErr} hint={place ? tr('만들어질 위치: {place}', { place }) : tr('비우면 데이터 저장소 이름을 씁니다')}>
+          <input className="mono" value={path} onChange={(e) => setPath(e.target.value.trim())} placeholder={name || 'media'} />
         </Field>
         <Field label={needSize ? tr('용량 (GiB)') : tr('용량 (선택, GiB)')} error={gibProblem(size) ?? (sizeRequired && !size ? sizeRequiredText() : undefined)} hint={root?.capacityBytes ? tr('이 저장 경로는 한도 {fmtBytes}가 있어 용량을 적어야 합니다', { fmtBytes: fmtBytes(root.capacityBytes) }) : undefined}>
           <input inputMode="decimal" value={size} onChange={(e) => setSize(e.target.value.replace(/[^\d.]/g, ''))} />
         </Field>
       </div>
-      <div className="note small">{tr('고정 데이터 저장소는 클러스터가 백업·이동하지 않습니다. 그 노드에서만 쓸 수 있습니다. 이미 있는 폴더를 등록만 하고, 데이터를 만들거나 지우지 않습니다.')}</div>
+      <div className="note small">{tr('고정 데이터 저장소는 클러스터가 백업·이동하지 않습니다. 그 노드에서만 쓸 수 있고, 다른 노드로 옮겨도 데이터는 따라가지 않습니다. 폴더가 없으면 노드가 만들고(root 소유, 0755), 등록을 풀어도 데이터는 지우지 않습니다.')}</div>
     </CreateDialog>
   );
 }

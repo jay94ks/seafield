@@ -859,17 +859,21 @@ type topicStream struct {
 	request uint64
 
 	// guarded by h.mu
-	push      bool
-	patterns  [][]string
-	raw       []string
-	queue     []*queued
-	bytes     int
-	lost      bool
-	available bool
-	ctrl      []Frame
-	closed    bool
-	shed      bool      // closed by load shedding
-	active    time.Time // last time the subscriber changed or took messages
+	// peerStopped: a write failed because the subscriber stopped reading the
+	// stream on purpose (Subscription.Close: STOP_SENDING with code 0), not
+	// because the session broke.
+	peerStopped atomic.Bool
+	push        bool
+	patterns    [][]string
+	raw         []string
+	queue       []*queued
+	bytes       int
+	lost        bool
+	available   bool
+	ctrl        []Frame
+	closed      bool
+	shed        bool      // closed by load shedding
+	active      time.Time // last time the subscriber changed or took messages
 
 	wake chan struct{}
 }
@@ -1108,6 +1112,14 @@ func messageFrames(items []*queued, request uint64, now time.Time, bulk bool) []
 	return frames
 }
 
+// stoppedByPeer reports a write error that is the other side stopping the
+// stream with code 0, as Subscription.Close does; a broken connection is
+// another error.
+func stoppedByPeer(err error) bool {
+	var se *quic.StreamError
+	return errors.As(err, &se) && se.Remote && se.ErrorCode == 0
+}
+
 // serve is the publisher side of one subscription stream.
 func (h *Topics) serve(ctx context.Context, s *Session, stream *quic.Stream, first Frame) error {
 	if first.Kind != KindRequest {
@@ -1154,6 +1166,11 @@ func (h *Topics) serve(ctx context.Context, s *Session, stream *quic.Stream, fir
 		default:
 			err = ErrFrame
 		}
+	}
+	// The subscriber closed cleanly while a write was in flight: the write
+	// failed first and cancelled our read, which is not a lost session.
+	if reason == GoneLost && st.peerStopped.Load() {
+		reason = GoneUnsubscribed
 	}
 	if p, ok := h.t.lookupFor(s.peer.Key, Topic); !ok || !p.Member {
 		reason = GoneRemoved
@@ -1334,6 +1351,7 @@ func (st *topicStream) write(ctx context.Context) {
 		h.mu.Unlock()
 		for _, f := range frames {
 			if err := WriteFrame(st.stream, f); err != nil {
+				st.peerStopped.Store(stoppedByPeer(err))
 				st.stream.CancelRead(0)
 				return
 			}

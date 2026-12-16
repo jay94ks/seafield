@@ -76,7 +76,8 @@ func (p Policy) nodeStorageReport(s state.State, cmd state.Command) (NodeStorage
 		ref = r.Ready.Root
 	case "default":
 		d := r.Default
-		if d == nil || r.Ready != nil || r.Closed != nil || r.Expected != 0 || d.Key != r.Reporter || d.ID != nodestorage.DefaultRootID || nodestorage.ValidateRootPath(d.Path) != nil {
+		if d == nil || r.Ready != nil || r.Closed != nil || r.Expected != 0 || d.Key != r.Reporter || d.ID != nodestorage.DefaultRootID || nodestorage.ValidateRootPath(d.Path) != nil || nodestorage.DiskPath(d.Path) {
+			// A node writes its default root as an absolute path only; the "<disk>:/path" form is an administrator's add-node-storage with storage-disk-names, so this report keeps the verdict it always had.
 			return r, ref, ErrCatalog
 		}
 		// Only the node's active owner registers its default root, as for

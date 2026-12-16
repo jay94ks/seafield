@@ -67,7 +67,7 @@ func planCachePrune(s NativeCachePruneSpec, owner string) (engine.Identity, clie
 	}
 	opts.HostConfig.NetworkMode = "none"
 	opts.HostConfig.Mounts = opts.HostConfig.Mounts[1:]
-	opts.HostConfig.Mounts[0].Source = filepath.Join(s.Source.Scope.Root.Path, names[1])
+	opts.HostConfig.Mounts[0].Source = filepath.Join(rootOnNode(s.Source.Scope.Root.Path), names[1])
 	return id, opts, nil
 }
 func (n *NativeJobs) loadCachePrune(s NativeCachePruneSpec) (NativeCachePruneRecord, error) {
@@ -153,7 +153,7 @@ func (n *NativeJobs) openCachePruneWorkspace(r NativeCachePruneRecord) (*nativeW
 			_ = f.Close()
 			return nil, ErrStorage
 		}
-		f.paths[leaf.index] = filepath.Join(r.Spec.Source.Scope.Root.Path, leaf.name)
+		f.paths[leaf.index] = filepath.Join(rootOnNode(r.Spec.Source.Scope.Root.Path), leaf.name)
 	}
 	return f, nil
 }

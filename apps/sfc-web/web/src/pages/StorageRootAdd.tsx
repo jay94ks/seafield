@@ -19,6 +19,7 @@ import { canFormat, diskNameError, managedRecord, MOUNT_BASE, mountPathError } f
 import { elapsed, FailBand, Steps, useDiskRunner, useTicker, type StepState } from './DiskActions';
 import { Pick, type SelItem } from '../components/Selector';
 import { DISK_KIND } from '../lib/pickSources';
+import { diskNameOf, diskRootPath } from '../lib/diskNames';
 import { tr } from '../i18n';
 import { tenantsLive } from '../lib/liveTopics';
 
@@ -92,6 +93,8 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
   const [all, setAll] = useState(true);
   const [tenants, setTenants] = useState<string[]>([]);
   const [cap, setCap] = useState('');
+  // 관리 디스크 위의 경로를 "<디스크>:/경로"로 기록한다(다시 마운트해도 따라간다)
+  const [byName, setByName] = useState(false);
   const m = useMutation();
   const r = useDiskRunner(node, t && t.kind !== 'system' ? t.disk.name : '');
   const [prep, setPrep] = useState<DDiskOp>();
@@ -106,6 +109,8 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
   const unused = t?.kind === 'unused' ? t : undefined;
   const base = t?.kind === 'mount' ? t.mount : unused ? mountPath : '';
   const finalPath = direct ? path.replace(/\/$/, '') : base ? join(base, subPath) : '';
+  const diskName = t?.kind === 'mount' && t.managed ? diskNameOf(t.disk, t.part) : undefined;
+  const named = byName && !!diskName;
 
   const idErr = !started && rid ? (!/^[a-z][a-z0-9-]{0,62}$/.test(rid) ? tr('영문 소문자로 시작하고 영문 소문자·숫자·-만 씁니다(63자까지)') : taken.some((x) => x.name === rid) ? tr('이 노드에 같은 ID가 있습니다') : undefined) : undefined;
   const subErr = !direct && !started ? subPathError(subPath) : undefined;
@@ -117,7 +122,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
           ? tr('이미 등록한 경로입니다')
           : undefined
       : undefined;
-  const takenErr = !direct && !started && finalPath && taken.some((x) => x.path === finalPath) ? tr('이미 등록한 경로입니다. 하위 경로를 바꿔 주세요') : undefined;
+  const takenErr = !direct && !started && finalPath && (taken.some((x) => x.path === finalPath) || (byName && !!diskName && taken.some((x) => x.path === diskRootPath(diskName, subPath)))) ? tr('이미 등록한 경로입니다. 하위 경로를 바꿔 주세요') : undefined;
   const dnameErr = unused && !started && (dnameTouched || rid) ? diskNameError(label) : undefined;
   const mpathErr = unused && !started && mountPath ? mountPathError(mountPath, dev) : undefined;
   const capBytes = cap.trim() ? Math.round(Number(cap) * GiB) : 0;
@@ -152,7 +157,7 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
         if (o?.state !== 'done' || !o.rootPath) return;
         onReload();
       }
-      if (m.op?.state !== 'applied') await register(o.rootPath ?? finalPath);
+      if (m.op?.state !== 'applied') await register(named ? diskRootPath(diskName!, subPath) : (o.rootPath ?? finalPath));
     } finally {
       setBusy(false);
     }
@@ -252,6 +257,13 @@ export function AddRootDialog({ node, dev, taken, initialMount, onClose, onDone,
             <input className="mono" style={{ flex: 1 }} value={subPath} onChange={(e) => (setSub(e.target.value.trim()), setSubTouched(true))} placeholder="data3" disabled={started} />
           </span>
         </Field>
+      )}
+      {!direct && diskName && (
+        <label className="check small">
+          <input type="checkbox" checked={byName} onChange={(e) => setByName(e.target.checked)} disabled={started} />
+          {' '}{tr('디스크 이름으로 기록: {name}', { name: diskRootPath(diskName, subPath || '…') })}
+          <span className="muted"> · {tr('다시 마운트해도 따라갑니다. 모든 노드에 storage-disk-names가 있어야 합니다')}</span>
+        </label>
       )}
       <Field label={tr('허용 테넌트')} group hint={all ? tr('켜면 지금·나중 테넌트 모두 허용') : undefined}>
         <label className="check">

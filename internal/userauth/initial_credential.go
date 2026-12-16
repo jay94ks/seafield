@@ -179,12 +179,22 @@ func (c Client) InitialCredentialProfile(ctx context.Context, owner sfcp.Peer, s
 // repeats Stage. A returned token must remain in memory until the separately
 // signed issue-initial-credential action succeeds, then be shown once/cleared.
 func (c Client) StageInitialCredential(ctx context.Context, owner sfcp.Peer, session access.Session, request credentials.InitialRequest, password []byte) (api.InitialCredentialReply, error) {
-	return c.initialCredentialExchange(ctx, owner, session, request, password, false)
+	return c.initialCredentialExchange(ctx, owner, session, request, password, nil, false)
+}
+
+// StageSelfPassword is StageInitialCredential for a Self request whose
+// account has a password: current is that password, which the owner checks
+// before it writes password. current is cleared by the caller.
+func (c Client) StageSelfPassword(ctx context.Context, owner sfcp.Peer, session access.Session, request credentials.InitialRequest, password, current []byte) (api.InitialCredentialReply, error) {
+	if !request.Self {
+		return api.InitialCredentialReply{}, sfcp.ErrAdmission
+	}
+	return c.initialCredentialExchange(ctx, owner, session, request, password, current, false)
 }
 func (c Client) ObserveInitialCredential(ctx context.Context, owner sfcp.Peer, session access.Session, request credentials.InitialRequest) (api.InitialCredentialReply, error) {
-	return c.initialCredentialExchange(ctx, owner, session, request, nil, true)
+	return c.initialCredentialExchange(ctx, owner, session, request, nil, nil, true)
 }
-func (c Client) initialCredentialExchange(ctx context.Context, owner sfcp.Peer, session access.Session, request credentials.InitialRequest, password []byte, observe bool) (api.InitialCredentialReply, error) {
+func (c Client) initialCredentialExchange(ctx context.Context, owner sfcp.Peer, session access.Session, request credentials.InitialRequest, password, current []byte, observe bool) (api.InitialCredentialReply, error) {
 	if c.Verify(session) != nil || !request.Valid() || request.Cluster != c.Cluster || request.Owner != [32]byte(owner.Key) || observe && password != nil {
 		return api.InitialCredentialReply{}, sfcp.ErrAdmission
 	}
@@ -196,7 +206,7 @@ func (c Client) initialCredentialExchange(ctx context.Context, owner sfcp.Peer, 
 	if observe {
 		reply, err = ownerExchange(ctx, c, owner, session, api.InitialCredentialObserveMethod, api.InitialCredentialObserveQuery{Request: request})
 	} else {
-		reply, err = ownerExchange(ctx, c, owner, session, api.InitialCredentialStageMethod, api.InitialCredentialQuery{Request: request, Secret: password})
+		reply, err = ownerExchange(ctx, c, owner, session, api.InitialCredentialStageMethod, api.InitialCredentialQuery{Request: request, Secret: password, Current: current})
 	}
 	defer clear(reply.Data)
 	if err != nil {

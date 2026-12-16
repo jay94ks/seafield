@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
-import { credentialAdditionBytes, selfAdditionPayload } from './credentialProof';
+import { credentialAdditionBytes, selfAdditionPayload, selfPasswordProof, selfPasswordProofBytes } from './credentialProof';
 import { hex } from './keystore';
 
 // sfcd access.CredentialAdditionBytes로 만든 값(seed 0x01×32, cluster 00..1f, revision 42, challenge 200+i%50)
@@ -27,5 +27,23 @@ describe('본인 키 추가 증명', () => {
   });
   it('32바이트가 아니면 거절', () => {
     expect(() => credentialAdditionBytes('00', 1, { ...add, challenge })).toThrow();
+  });
+});
+
+// sfcd access.SelfPasswordProofBytes로 만든 값(seed 0x01×32, cluster 00..1f, revision 42, user-7, password-20261215090000, browser-abc, challenge 200+i%50)
+const PW_MSG =
+  '7366632d73656c662d70617373776f72642d3100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2a000000000000000600000000000000757365722d37170000000000000070617373776f72642d32303236313231353039303030300b0000000000000062726f777365722d616263c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7';
+const PW_SIG = 'c17682d2cc831fc28e7f543760d3c56f62c49f2048cb66b0a9e02ab73d297e949cefe5522190996d341d3451a7ec131ec72624b3312315d5b2b2a9d9b66c3d04';
+
+describe('본인 비밀번호 설정 증명', () => {
+  it('바이트와 서명이 sfcd와 같다', async () => {
+    expect(hex(selfPasswordProofBytes(cluster, 42, 'user-7', 'password-20261215090000', 'browser-abc', challenge))).toBe(PW_MSG);
+    const seed = new Uint8Array(32).fill(1);
+    const p = await selfPasswordProof({ kind: 'js', seed }, cluster, 42, 'user-7', 'password-20261215090000', 'browser-abc', challenge);
+    expect(p).toEqual({ key: 'browser-abc', challenge: hex(challenge), proof: PW_SIG });
+  });
+  it('32바이트가 아니면 거절', () => {
+    expect(() => selfPasswordProofBytes('00', 1, 'u', 'c', 'k', challenge)).toThrow();
+    expect(() => selfPasswordProofBytes(cluster, 1, 'u', 'c', 'k', new Uint8Array(3))).toThrow();
   });
 });

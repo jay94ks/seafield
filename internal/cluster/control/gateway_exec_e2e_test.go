@@ -284,3 +284,73 @@ func TestGatewayConsumerAnotherAppFollowsTheSameVerdict(t *testing.T) {
 		t.Fatalf("after the switch: %v", err)
 	}
 }
+
+// The hsim shape executed to the end: the gateway's own ViaGrant ingress goal
+// is in the projection, and the list of ingresses shows it. The gateway node
+// is not in the tenant's AllowedNodes (its domain permit places it there), and
+// the list used to hide the row for that reason, for a system administrator
+// too (hsim 2026-12-15: `ingress list --all` showed only the task node's row).
+func TestGatewayViaGrantGoalIsListedAfterExecution(t *testing.T) {
+	f, keys, refused := gatewayRun(t, true, false)
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	projected, err := f.p.ProjectResources(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	for k, g := range projected.Goals {
+		if g.Ingress != nil && g.Ingress.ViaGrant {
+			if _, gateway := keys[g.Goal.Owner]; !gateway {
+				t.Fatalf("the ViaGrant goal %s has an unknown owner", k)
+			}
+			key = k
+		}
+	}
+	if key == "" {
+		t.Fatal("the projection holds no ViaGrant ingress goal after the execution")
+	}
+	page, err := f.p.IngressPage(f.s, f.session, 2, IngressQuery{Tenant: "tenant", Part: "mappings"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Mappings) != 1 || page.Mappings[0].Key != key || !page.Mappings[0].Spec.ViaGrant {
+		t.Fatalf("the list does not show the gateway's goal %s: %+v", key, page.Mappings)
+	}
+}
+
+// Once an applied entry used app-ingress-defaults, a server's default node
+// limit has the raised ingress budget; before it, and for a stored limit, the
+// old one stays. A refusal names the node, the dimension and used against the
+// limit.
+func TestIngressDefaultsRaiseTheDefaultNodeLimitOnceAnEntryUsedThem(t *testing.T) {
+	f, _, refused := gatewayRun(t, true, false)
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	before, err := f.p.Resources(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lim, ok := before.Quotas.Limit("", "node-b"); !ok || lim.MaxIngressRequests != 2048 || lim.IngressBufferBytes != 128<<20 {
+		t.Fatalf("before the feature: %+v", lim)
+	}
+	gatewayWithIngressDefaults = true
+	defer func() { gatewayWithIngressDefaults = false }()
+	g, _, refused := gatewayRun(t, true, false)
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	if used, _ := g.s.FeaturesUsed(); !used.Has(buildinfo.AppIngressDefaultsV1) {
+		t.Fatal("the applied entry did not record app-ingress-defaults")
+	}
+	after, err := g.p.Resources(g.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lim, ok := after.Quotas.Limit("", "node-b")
+	if !ok || lim.MaxIngressRequests != 4096 || lim.IngressBufferBytes != 256<<20 || lim.MaxIngressInstances != 16 || lim.MaxIngressConnections != 16384 {
+		t.Fatalf("after the feature: %+v", lim)
+	}
+}

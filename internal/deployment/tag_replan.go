@@ -65,6 +65,11 @@ const FeatureGatewayBackendGrant = "app-gateway-backend-grant"
 // replace at once (AppPlanRequest.ReplaceAll) under buildinfo.AppReplaceAllV1.
 const FeatureReplaceAll = "app-replace-all"
 
+// FeatureIngressDefaults is the PlanningContext feature of an entry that uses
+// buildinfo.AppIngressDefaultsV1: the ingress limits start at the raised
+// defaults (RaisedIngressRuntime).
+const FeatureIngressDefaults = "app-ingress-defaults"
+
 // TagMoveReason is a moved Task's Change reason code.
 const TagMoveReason = "IMAGE_TAG_MOVED"
 

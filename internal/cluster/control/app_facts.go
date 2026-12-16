@@ -118,6 +118,16 @@ func gatewayConsumersUsed(s state.State) bool {
 	return ok && used.Has(buildinfo.AppGatewayConsumerV1)
 }
 
+// ingressDefaultsUsed reports whether an applied entry of s used
+// buildinfo.AppIngressDefaultsV1: from then on a server's default node limit
+// (the one no administrator set) has 4096 ingress requests and 256MiB of
+// ingress buffer, not 2048 and 128MiB. Entries before it keep the old default
+// on every node and on replay; a stored limit is never changed.
+func ingressDefaultsUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppIngressDefaultsV1)
+}
+
 // followedAbsentUsed reports whether an applied entry of s used
 // buildinfo.AppFollowedAbsentV1: from then on a followed singleton Task whose
 // goal is gone adds no consumer demand and no refusal. Entries before it keep

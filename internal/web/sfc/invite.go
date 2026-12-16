@@ -111,6 +111,8 @@ type fakeInvite struct {
 	user, credential, token string
 	// password: a password StageOwnPassword sealed (token holds it)
 	password bool
+	// admin: the administrator's reset of another account's password
+	admin bool
 }
 
 func (c *fakeConn) IssueInvite(ctx context.Context, username string, seconds int64) (InviteIssue, error) {

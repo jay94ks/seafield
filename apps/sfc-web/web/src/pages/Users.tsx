@@ -23,6 +23,7 @@ import { usePoll } from '../lib/usePoll';
 import { shortKey } from '../auth/keystore';
 import { UserShellSection } from './NodeShell';
 import { inviteLeft, isInviteCredential, type InviteExpiry } from '../api/invites';
+import { AdminPasswordDialog } from '../components/PasswordDialog';
 import { ExpirySelect, InviteDialog, InviteResult, RevokeInviteDialog, revokeBlocked, useCopyLink, useInviteCreate } from './UserInvite';
 import { dayTime } from '../lib/format';
 import { useAuth } from '../auth/session';
@@ -141,6 +142,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
   const m = useMutation();
   const [err, setErr] = useState<unknown>();
   const [inv, setInv] = useState<'new' | 'again' | 'recover' | 'revoke'>();
+  const [pwDlg, setPwDlg] = useState(false);
   const live = u.credentials.some((c) => c.enabled && c.kind !== 'card' && c.kind !== 'compat' && !isInviteCredential(c.id));
   // 비활성화·관리자 지정/빼기는 확인 창을 거친다(캔버스, 검수 5회차 #6)
   const [ask, setAsk] = useState<{ Enabled?: boolean; SystemAdmin?: boolean }>();
@@ -258,6 +260,11 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
             {tr('초대 링크 만들기…')}
           </button>
         )}
+        {(live || u.invite?.state !== 'active') && u.enabled && (
+          <button type="button" className="btn sm" onClick={() => setPwDlg(true)}>
+            {u.credentials.some((c) => c.kind === 'password' && c.enabled) ? tr('비밀번호 바꾸기…') : tr('비밀번호 설정…')}
+          </button>
+        )}
       </div>
       <div className="table-wrap">
         <table className="tbl">
@@ -284,6 +291,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
       <UserShellSection u={u} />
       <span className="small muted">{tr('테넌트 권한은 테넌트 화면의 구성원 탭에서 바꿉니다.')}</span>
       {deleting && <DeleteUserDialog u={u} onClose={() => setDeleting(false)} onDeleted={() => (onDone(), onClose())} onDisable={() => (setDeleting(false), setAsk({ Enabled: false }))} />}
+      {pwDlg && <AdminPasswordDialog username={u.username} hasPassword={u.credentials.some((c) => c.kind === 'password' && c.enabled)} onClose={() => setPwDlg(false)} onDone={onDone} />}
       {inv === 'revoke' && <RevokeInviteDialog u={u} onClose={() => setInv(undefined)} onDone={onDone} />}
       {inv && inv !== 'revoke' && <InviteDialog u={u} mode={inv} onClose={() => setInv(undefined)} onDone={onDone} />}
     </Drawer>

@@ -34,6 +34,22 @@ var DefaultIngressRuntime = IngressRuntime{
 	HealthIntervalMS:        int(time.Second / time.Millisecond),
 }
 
+// The raised starting limits of an ingress under app-ingress-defaults.
+const (
+	RaisedMaxRequests    = 256
+	RaisedMaxConnections = 1024
+)
+
+// RaisedIngressRuntime is r with the starting limits raised; the tenant's
+// ingress limit lowers it afterwards (LowerIngressRuntime). The buffer
+// grows with the requests (64KiB each).
+func RaisedIngressRuntime(r IngressRuntime) IngressRuntime {
+	r.MaxRequests = max(r.MaxRequests, RaisedMaxRequests)
+	r.MaxConnections = max(r.MaxConnections, RaisedMaxConnections)
+	r.BufferBytes = max(r.BufferBytes, r.MaxRequests*(64<<10))
+	return r
+}
+
 // ingressRouteYAML is one line of x-sfc.ingress: an address, its target
 // and the settings of that slot. Secured, protocols, upgrade, error rules
 // and Routable kinds are not app.yaml keys: ports and hosts are shared by

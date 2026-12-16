@@ -87,6 +87,12 @@ type Conn interface {
 	// StageOwnPassword: the provider step of a new password for the
 	// session's own account (a recovery session's new password).
 	StageOwnPassword(ctx context.Context, password []byte) (StagedPassword, error)
+	// StageSelfPassword: the provider step of the session's own account
+	// setting or changing its password (feature account-self-password).
+	StageSelfPassword(ctx context.Context, q SelfPasswordStage) (StagedPassword, error)
+	// StageReplacePassword: a system administrator's password for username;
+	// it replaces an enabled one (feature account-self-password) in one change.
+	StageReplacePassword(ctx context.Context, username string, password []byte) (StagedPassword, error)
 	// StageCompatPassword: compat-password-stage (observe once if the
 	// reply is lost) for the caller's own compat password.
 	StageCompatPassword(ctx context.Context, q CompatStage, password []byte) (credentials.CompatFact, error)

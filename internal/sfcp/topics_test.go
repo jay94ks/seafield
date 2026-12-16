@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/quic-go/quic-go"
 )
 
 // Test-only family (topic-space 5-4).
@@ -662,5 +664,50 @@ func TestTopicPublishToNewSubscriber(t *testing.T) {
 	})
 	if err := p.pub.PublishTo(Interest{}, "tq/provider/now", nil, PublishOptions{}); !errors.Is(err, ErrTopicGone) {
 		t.Fatalf("PublishTo a zero Interest = %v", err)
+	}
+}
+
+// A subscriber that closes while the publisher is writing makes that write
+// fail (STOP_SENDING, code 0). The publisher then cancels its own read, and
+// the stream used to be reported lost instead of unsubscribed (the flaky
+// TestTopicSubscriberGone).
+func TestStoppedByPeerIsACleanClose(t *testing.T) {
+	if !stoppedByPeer(&quic.StreamError{Remote: true, ErrorCode: 0}) {
+		t.Fatal("a remote stop with code 0 is the subscriber closing")
+	}
+	if stoppedByPeer(&quic.StreamError{Remote: true, ErrorCode: 1}) || stoppedByPeer(&quic.StreamError{Remote: false}) || stoppedByPeer(io.ErrUnexpectedEOF) {
+		t.Fatal("only a remote stop with code 0 is a clean close")
+	}
+}
+
+func TestTopicSubscriberGoneWhileWriting(t *testing.T) {
+	for range 20 {
+		var gone []Gone
+		var gmu sync.Mutex
+		p := topicWirePair(t, TopicACL{MustDeliver: true, SubscriberGone: func(g Gone) GoneAction {
+			gmu.Lock()
+			gone = append(gone, g)
+			gmu.Unlock()
+			return Drop
+		}})
+		sub, _, err := p.sub.Subscribe(testCtx(t), p.session, SubscribeOptions{Patterns: []string{"tq/provider/#"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 50 {
+			_ = p.pub.Publish("tq/provider/m", []byte{byte(i)}, PublishOptions{MustDeliver: true})
+		}
+		sub.Close()
+		eventually(t, "SubscriberGone not called", func() bool {
+			gmu.Lock()
+			defer gmu.Unlock()
+			return len(gone) == 1
+		})
+		gmu.Lock()
+		reason := gone[0].Reason
+		gmu.Unlock()
+		if reason != GoneUnsubscribed {
+			t.Fatalf("a clean close was reported as %v", reason)
+		}
 	}
 }

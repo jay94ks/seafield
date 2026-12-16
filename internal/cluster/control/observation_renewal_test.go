@@ -4,7 +4,9 @@ package control
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -79,6 +81,8 @@ func TestObservationRenewalStaysOutOfRaft(t *testing.T) {
 	changed.Healthy = !changed.Healthy
 	if _, err := f.p.CheckObservationRenewal(f.s, report(changed), changed.At); err == nil {
 		t.Fatal("changed fact admitted as a renewal")
+	} else if !errors.Is(err, ErrCatalog) || !strings.Contains(err.Error(), "does not renew") {
+		t.Fatal("the refusal names no reason (the leader logs it):", err)
 	}
 	stale := expireAll(t, f.p, f.s, f.node, o.At+AppObservationMaxAge+1)
 	if _, err := f.p.CheckObservationRenewal(stale, report(renewal), renewal.At); err == nil {

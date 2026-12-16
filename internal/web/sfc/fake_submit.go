@@ -762,7 +762,7 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		if inv.password {
 			// the account's own new password (StageOwnPassword): it
 			// replaces the enabled one in the same change
-			if actor != inv.user {
+			if actor != inv.user && !(inv.admin && w.admin(actor)) {
 				return true, errForbidden
 			}
 			if ch.Expected != u.rec.Revision || v.Request.ExpectedUserRevision != ch.Expected {

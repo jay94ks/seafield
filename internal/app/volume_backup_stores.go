@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/storage"
 )
 
@@ -23,6 +24,7 @@ var errBackupStoreUnavailable = errors.New("backup store unavailable")
 type backupStoreRoot struct {
 	root *os.Root
 	lock *storage.Lock
+	real string // where the store was opened on this node
 }
 
 // base is the directory b's artifact lives in: the built-in backup
@@ -32,7 +34,19 @@ func (m *backupArtifacts) base(b control.VolumeBackupBinding) (*os.Root, error) 
 		return m.root, nil
 	}
 	if s, ok := m.stores[b.Store.Path]; ok {
-		return s.root, nil
+		if !nodestorage.DiskPath(b.Store.Path) {
+			return s.root, nil
+		}
+		// A "<disk>:/path" store follows its disk: reopen it when the disk is mounted elsewhere or gone.
+		real, err := nodestorage.ResolveRootPath(b.Store.Path)
+		if err == nil && real == s.real {
+			return s.root, nil
+		}
+		_ = s.close()
+		delete(m.stores, b.Store.Path)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %v", errBackupStoreUnavailable, b.Store.Path, err)
+		}
 	}
 	if m.reserved != nil {
 		reserved, err := m.reserved(b.Store.Path)
@@ -43,10 +57,15 @@ func (m *backupArtifacts) base(b control.VolumeBackupBinding) (*os.Root, error) 
 			return nil, fmt.Errorf("%w: %s overlaps a storage root", errBackupStoreUnavailable, b.Store.Path)
 		}
 	}
-	s, err := m.openStore(b.Store.Path)
+	real, err := nodestorage.ResolveRootPath(b.Store.Path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", errBackupStoreUnavailable, b.Store.Path, err)
 	}
+	s, err := m.openStore(real)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", errBackupStoreUnavailable, b.Store.Path, err)
+	}
+	s.real = real
 	m.stores[b.Store.Path] = s
 	return s.root, nil
 }

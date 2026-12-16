@@ -273,7 +273,7 @@ func (x *treeExchange) slot(w http.ResponseWriter, r *http.Request, slot tree.Sl
 		answerStatus(w, r, status)
 		return
 	}
-	if conn, ok := r.Context().Value(gatewayConnectionKey{}).(*gatewayConn); ok && !conn.assign(binding.instance, binding.spec.MaxConnections) {
+	if conn, ok := r.Context().Value(gatewayConnectionKey{}).(*gatewayConn); ok && !conn.assign(binding.instance, m.maxConnections(binding.spec)) {
 		errorpage.Error(w, r, "ingress connection capacity", 503)
 		return
 	}

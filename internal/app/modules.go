@@ -210,6 +210,9 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err != nil {
 			return err
 		}
+		if err = r.ingress.SetLimits(local.Limits); err != nil {
+			return err
+		}
 		r.ingress.SetNodeEnroll(r.serveNodeEnroll)
 		r.ingress.SetNodeBind(c.BindAddress())
 		var addresses []netip.Addr

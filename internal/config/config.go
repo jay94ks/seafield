@@ -61,6 +61,9 @@ type WorkloadLocal struct {
 type IngressLocal struct {
 	Enabled  bool                         `yaml:"enabled"`
 	Gateways ingress.GatewayConfiguration `yaml:"gateways,omitempty"`
+	// Limits caps what one ingress takes on this node and sizes the queue
+	// of requests waiting for a slot (docs/reference/ingress-gateways.md).
+	Limits ingress.Limits `yaml:"limits,omitempty"`
 }
 
 func (m Module) Decode(target any) error {

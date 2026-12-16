@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/reconcile"
 )
 
@@ -72,7 +73,16 @@ func (r *Runtime) backupStoreReserved(path string) (bool, error) {
 		return false, err
 	}
 	for _, x := range roots.Roots() {
-		if x.Definition.Key == r.Identity.Public && (within(x.Definition.Path, path) || within(path, x.Definition.Path)) {
+		if x.Definition.Key != r.Identity.Public {
+			continue
+		}
+		if within(x.Definition.Path, path) || within(path, x.Definition.Path) {
+			return true, nil
+		}
+		// A "<disk>:/path" and an absolute path can name the same place: compare where they are on this node.
+		a, ea := nodestorage.ResolveRootPath(x.Definition.Path)
+		b, eb := nodestorage.ResolveRootPath(path)
+		if ea == nil && eb == nil && (within(a, b) || within(b, a)) {
 			return true, nil
 		}
 	}

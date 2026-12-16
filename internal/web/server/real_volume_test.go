@@ -419,7 +419,7 @@ func TestRealServerVolumeFiles(t *testing.T) {
 	}
 	realShop(t, c)
 	root := filepath.Join(t.TempDir(), "storage")
-	if err := os.MkdirAll(filepath.Join(root, "uploads"), 0o700); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	c.Change(0, "storage", "add-node-storage", 0, nodestorage.Definition{Node: "node-0", Key: c.Nodes[0].Key, ID: "data", Path: root, Tenants: []string{"shop"}})
@@ -432,9 +432,12 @@ func TestRealServerVolumeFiles(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": "/etc"}); code != 422 || errCode(out) != "fixed-path-outside-root" {
 		t.Fatalf("outside the root: %d %v", code, out)
 	}
-	// The dialog's sub-path joins the root's path (qa4: a bare name was
-	// refused as an invalid request with no reason).
-	code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": "uploads"})
+	if code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": "../etc"}); code != 422 || errCode(out) != "fixed-path-invalid" {
+		t.Fatalf("a relative path with ..: %d %v", code, out)
+	}
+	// No path: the volume's name, relative to <root>/tenants/<tenant>/, which
+	// the node creates.
+	code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data"})
 	if state := opState(t, code, out); state != "applied" {
 		t.Fatalf("register: %s %d %v", state, code, out)
 	}
@@ -475,7 +478,7 @@ func TestRealServerVolumeFiles(t *testing.T) {
 		t.Fatalf("put b: %d %s", code, body)
 	}
 	// The node wrote the files under the registered directory.
-	if got, err := os.ReadFile(filepath.Join(root, "uploads", pre, "a.db")); err != nil || string(got) != second {
+	if got, err := os.ReadFile(filepath.Join(root, "tenants", "shop", "uploads", pre, "a.db")); err != nil || string(got) != second {
 		t.Fatalf("on disk: %q %v", got, err)
 	}
 	if code, out := f.do("DELETE", base+"/file", map[string]any{"opId": op(), "path": pre + "b.db"}); opState(t, code, out) != "applied" {

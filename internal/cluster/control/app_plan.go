@@ -104,6 +104,8 @@ type AppPlanOptions struct {
 	GatewayBackendGrant bool
 	// ReplaceAll is the cluster's app-replace-all feature.
 	ReplaceAll bool
+	// IngressDefaults is the cluster's app-ingress-defaults feature.
+	IngressDefaults bool
 	// BindingNeeds is the cluster's app-binding-needs feature: a Task whose
 	// live binding's needs differ from the plan's is planned as Replace.
 	BindingNeeds bool
@@ -170,6 +172,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	ctx.Features[deployment.FeatureGatewayStepNode] = opt.GatewayStepNode
 	ctx.Features[deployment.FeatureGatewayApproval] = opt.GatewayApproval
 	ctx.Features[deployment.FeatureGatewayBackendGrant] = opt.GatewayBackendGrant
+	ctx.Features[deployment.FeatureIngressDefaults] = opt.IngressDefaults
 	if r.ReplaceAll && !opt.ReplaceAll {
 		return nil, &deployment.InputError{Code: "FEATURE_UNAVAILABLE", Path: "replace-all"}
 	}

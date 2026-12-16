@@ -159,6 +159,9 @@ func (b Blueprint) GatewayApproval() bool { return b.d.GatewayApproval }
 // app-gateway-backend-grant.
 func (b Blueprint) GatewayBackendGrant() bool { return b.d.GatewayBackendGrant }
 
+// IngressDefaults reports whether the plan was made with app-ingress-defaults.
+func (b Blueprint) IngressDefaults() bool { return b.d.IngressDefaults }
+
 // ReplaceAll reports whether the user asked this plan to replace at once.
 func (b Blueprint) ReplaceAll() bool { return b.d.ReplaceAll }
 
@@ -174,6 +177,7 @@ func (b Blueprint) CarriedFeatures() map[string]bool {
 		FeatureGatewayApproval:     b.d.GatewayApproval,
 		FeatureGatewayBackendGrant: b.d.GatewayBackendGrant,
 		FeatureReplaceAll:          b.d.ReplaceAll,
+		FeatureIngressDefaults:     b.d.IngressDefaults,
 	}
 }
 

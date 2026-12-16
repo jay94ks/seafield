@@ -53,7 +53,7 @@ func (p Policy) CheckAppBinding(s state.State, r AppProgress) error {
 // It returns the stored observation's sequence the renewal extends.
 func (p Policy) CheckObservationRenewal(s state.State, r AppProgress, now uint64) (uint64, error) {
 	if r.Action != "observe" || r.Observation == nil || r.Observation.Key != r.Key {
-		return 0, ErrCatalog
+		return 0, fmt.Errorf("%w: not an observe report of the stage key", ErrCatalog)
 	}
 	cmd, err := r.Command()
 	if err != nil {
@@ -68,11 +68,14 @@ func (p Policy) CheckObservationRenewal(s state.State, r AppProgress, now uint64
 	}
 	entry, ok := a.entries[appKey(r.Tenant, r.App)]
 	if !ok {
-		return 0, ErrCatalog
+		return 0, fmt.Errorf("%w: the app is not in the book", ErrCatalog)
 	}
 	e, ok := entry.Inventory.Execution()
-	if !ok || e.ActiveOperation() != r.Operation || e.CheckRenewal(*r.Observation, now) != nil {
-		return 0, ErrCatalog
+	if !ok || e.ActiveOperation() != r.Operation {
+		return 0, fmt.Errorf("%w: the report's operation is not the active one", ErrCatalog)
+	}
+	if err := e.CheckRenewal(*r.Observation, now); err != nil {
+		return 0, fmt.Errorf("%w: the stored observation does not renew (%v)", ErrCatalog, err)
 	}
 	stage, _ := e.Stage(r.Key)
 	return stage.Observation.Sequence, nil

@@ -310,3 +310,40 @@ func TestMkdirAllWithin(t *testing.T) {
 		t.Fatal("symlink followed")
 	}
 }
+
+// A root declared as "<disk>:/path" opens through the disk's current mount;
+// the handle keeps the declared text and the identity names the real place.
+func TestNativeStorageDirectoryThroughADiskName(t *testing.T) {
+	root, owner := os.Getenv("SFC_STORAGE_TEST_ROOT"), os.Getenv("SFC_STORAGE_TEST_OWNER")
+	if root == "" || owner == "" || os.Geteuid() != 0 {
+		t.Skip("requires S1 owned ext4/private mount namespace rollback fixture")
+	}
+	data := filepath.Join(root, "named")
+	if err := os.MkdirAll(filepath.Join(data, "sub"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	SetDiskLookup(func(name string) (string, bool) { return root, name == "fixture" })
+	t.Cleanup(func() { SetDiskLookup(nil) })
+	byName, err := OpenDirectory("fixture:/named")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer byName.Close()
+	direct, err := OpenDirectory(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	if !byName.Identity().SameData(direct.Identity()) {
+		t.Fatal("the same directory must have the same identity by name and by path")
+	}
+	sub, err := OpenWithin(byName, "fixture:/named/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.Close()
+	SetDiskLookup(func(string) (string, bool) { return "", false })
+	if _, err = OpenDirectory("fixture:/named"); !errors.Is(err, ErrDiskMissing) {
+		t.Fatal("a disk that is not mounted must be missing", err)
+	}
+}

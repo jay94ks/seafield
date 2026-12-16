@@ -199,6 +199,22 @@ func commandFeatures(op UserOperation) (buildinfo.Features, error) {
 		}
 		return buildinfo.Features{}, nil
 	}
+	if op.Change.Action == "add-node-storage" {
+		var d nodestorage.Definition
+		if canonical(op.Change.Payload, &d) == nil && nodestorage.DiskPath(d.Path) {
+			f, _ := buildinfo.NewFeatures(buildinfo.StorageDiskNamesV1)
+			return f, nil
+		}
+		return buildinfo.Features{}, nil
+	}
+	if op.Change.Action == AddBackupStoreAction {
+		var q BackupStoreAdd
+		if canonical(op.Change.Payload, &q) == nil && nodestorage.DiskPath(q.Path) {
+			f, _ := buildinfo.NewFeatures(buildinfo.StorageDiskNamesV1)
+			return f, nil
+		}
+		return buildinfo.Features{}, nil
+	}
 	if op.Change.Action == "issue-initial-credential" {
 		// A replacing or self password is the new rule; the plain first
 		// credential keeps the old verdict and needs no feature.

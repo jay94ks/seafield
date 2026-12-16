@@ -332,6 +332,10 @@ func TestNodeStorageDefaultRootRegisteredOnceByItsNode(t *testing.T) {
 	other := d
 	other.ID = "other"
 	f.report(NodeStorageReport{Action: "default", Default: &other}, f.node, state.Forbidden)
+	// The default root is an absolute path; the disk-name form is not taken here (old verdict).
+	named := d
+	named.Path = "disk2:/storage"
+	f.report(NodeStorageReport{Action: "default", Default: &named}, f.node, state.Forbidden)
 	f.report(NodeStorageReport{Action: "default", Default: &d}, f.node, state.Applied)
 	r, ok := f.defaultRoot()
 	if !ok || !r.Definition.AllTenants || r.Definition.CapacityBytes != 0 || r.Attestation != nil {

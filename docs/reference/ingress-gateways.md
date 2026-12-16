@@ -32,6 +32,20 @@ gateways:
 
 공유 수신 주소에는 `0.0.0.0`·`::`를 사용할 수 없으며 external/local 주소 목록은 겹칠 수 없다. `local.sources`를 생략하면 RFC1918, IPv6 ULA와 설정된 클러스터 노드 주소를 허용한다. 출발지 제한은 TCP accept와 UDP 수신에서 TLS·HTTP 처리 전에 적용한다. HTTP/3에도 같은 출발지 제한을 적용한다.
 
+### 노드의 동시 요청 한도와 대기열
+
+`modules.ingress.limits`는 이 노드에서 인그레스 하나가 가져가는 양의 상한이다. Spec의 값과 작은 쪽이 적용되며, 생략한 값은 Spec 값(또는 기본값)을 쓴다. 저장 형식은 바뀌지 않는다.
+
+```yaml
+limits:
+  maxRequests: 256       # 동시 요청 상한 (0 = Spec 값)
+  maxConnections: 1024   # 동시 연결 상한 (0 = Spec 값)
+  queueLength: 256       # 빈 자리를 기다리는 요청 수 (0 = 256, -1 = 대기열 끔)
+  queueWait: 3s          # 한 요청이 기다리는 최대 시간 (0 = 3s)
+```
+
+동시 요청이 가득 차면 요청은 바로 거절되지 않고 대기열에서 자리를 기다린다. 대기열이 가득 차거나 `queueWait`가 지나면 `503`과 `Retry-After`로 답한다. 이 거절 사유는 바뀔 때만 로그에 한 줄 남는다(`ingress ... refuses requests: queue-full | queue-timeout`).
+
 앱의 `x-sfc.ingress`는 줄 목록이다. 한 줄은 주소(`host`, `path`, `ports`)와 대상(`service`, `port`), 그 자리 하나의 설정이다(인그레스 트리 설계). `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
 
 ```yaml

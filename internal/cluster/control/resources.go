@@ -43,7 +43,7 @@ func (p Policy) Resources(s state.State) (Resources, error) {
 		q, _ := tenancy.NewQuotas(p.Cluster)
 		if members, err := p.Members(s); err == nil {
 			n = n.WithServers(members.ServerAddresses())
-			q = q.WithServerDefaults(serverOwners(members, n, q))
+			q = q.WithServerDefaults(serverOwners(members, n, q)).WithRaisedIngressDefaults(ingressDefaultsUsed(s))
 		}
 		return Resources{Networks: n, Quotas: q}, nil
 	}
@@ -66,7 +66,7 @@ func (p Policy) Resources(s state.State) (Resources, error) {
 	// A server no administrator gave a node-wide limit uses everything it
 	// has (Jay 2026-11-27): its default limit follows from the membership,
 	// so nothing is written for it.
-	q = q.WithServerDefaults(serverOwners(members, n, q))
+	q = q.WithServerDefaults(serverOwners(members, n, q)).WithRaisedIngressDefaults(ingressDefaultsUsed(s))
 	// The decode left a reservation on a server's default limit unchecked.
 	if _, err := q.Encode(); err != nil || q.ValidateNetworks(n) != nil {
 		return Resources{}, ErrCatalog

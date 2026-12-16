@@ -35,6 +35,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/recovery/answer", s.handleRecoveryAnswer)
 	m.HandleFunc("POST /api/v1/auth/recovery/password", a(s.handleRecoveryPassword))
 	m.HandleFunc("POST /api/v1/me/recovery-card", a(s.handleOwnRecoveryCard))
+	m.HandleFunc("POST /api/v1/me/password", a(s.handleOwnPassword))
+	m.HandleFunc("POST /api/v1/users/{u}/password", a(s.handleUserPassword))
 	m.HandleFunc("POST /api/v1/users/{u}/recovery-card", a(s.handleUserRecoveryCard))
 
 	// operations (UI-A0) and generic typed submit

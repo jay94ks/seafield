@@ -139,8 +139,12 @@ func openNativeDirectory(root int, name string) (*os.File, unix.Stat_t, error) {
 	}
 	return f, st, nil
 }
-func openNativeRoot(name string) (*os.File, unix.Stat_t, error) {
+func openNativeRoot(declared string) (*os.File, unix.Stat_t, error) {
 	var st unix.Stat_t
+	name, err := nodestorage.ResolveRootPath(declared)
+	if err != nil {
+		return nil, st, err
+	}
 	fd, err := unix.Openat2(unix.AT_FDCWD, name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
 	if err != nil {
 		return nil, st, err

@@ -417,6 +417,18 @@ func ingressBlockView(r IngressBlockRecord, at int64) IngressBlockView {
 	return IngressBlockView{Block: r.Block, Revision: r.Revision, Removed: r.Removed, Active: !r.Removed && r.Block.Active(uint64(at))}
 }
 
+// goalReadNode is the node a reader needs the tenant's node grant on to see
+// an ingress goal. A gateway-only node (a goal with ViaGrant) is not in the
+// tenant's AllowedNodes: the tenant's granted domains place it there (Jay
+// 2026-12-14), so the goal is read with the tenant's own right, not a node
+// grant.
+func goalReadNode(node string, spec *ingress.Spec) string {
+	if spec != nil && spec.ViaGrant {
+		return ""
+	}
+	return node
+}
+
 type IngressMapping struct {
 	DrainRevision, DrainStartedAt, DrainDeadline                               uint64 `json:",omitempty"`
 	LastMapping                                                                bool   `json:",omitempty"`
@@ -584,7 +596,7 @@ func (p Policy) IngressPage(s state.State, session access.Session, at int64, q I
 	listenerSeen := map[string]bool{}
 	for _, key := range keys {
 		g := projection.Goals[key]
-		if g.Ingress == nil || !allowed(g.Goal.Tenant, g.Goal.Node) || q.Node != "" && g.Goal.Node != q.Node || q.Tenant != "" && g.Goal.Tenant != q.Tenant || q.App != "" && g.Goal.App != q.App || q.Key != "" && q.Key != key {
+		if g.Ingress == nil || !allowed(g.Goal.Tenant, goalReadNode(g.Goal.Node, g.Ingress)) || q.Node != "" && g.Goal.Node != q.Node || q.Tenant != "" && g.Goal.Tenant != q.Tenant || q.App != "" && g.Goal.App != q.App || q.Key != "" && q.Key != key {
 			continue
 		}
 		row := IngressMapping{Key: key, Tenant: g.Goal.Tenant, App: g.Goal.App, Node: g.Goal.Node, Owner: g.Goal.Owner, Generation: s.Object(key).Generation, Revision: s.Object(key).Revision, Draining: g.Ingress.Lifecycle.Drain, Spec: *g.Ingress}

@@ -23,7 +23,8 @@ const ext4GetFSUUID = 0x8008662c
 
 type DirectoryHandle struct {
 	file     *os.File
-	path     string
+	path     string // as declared (may be the "<name>:/path" form)
+	real     string // the path on this node
 	identity Directory
 }
 
@@ -31,11 +32,17 @@ func OpenDirectory(p string) (*DirectoryHandle, error) {
 	if !cleanPath(p) {
 		return nil, ErrStorage
 	}
-	fd, err := unix.Openat2(unix.AT_FDCWD, p, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
+	real, err := ResolveRootPath(p)
 	if err != nil {
 		return nil, err
 	}
-	return directoryHandle(fd, p)
+	fd, err := unix.Openat2(unix.AT_FDCWD, real, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
+	if err != nil {
+		return nil, err
+	}
+	// The handle keeps the declared path (so within() works on declared
+	// subpaths); the identity records the real filesystem path.
+	return directoryHandleAt(fd, p, real)
 }
 
 func OpenWithin(root *DirectoryHandle, p string) (*DirectoryHandle, error) {
@@ -50,7 +57,7 @@ func OpenWithin(root *DirectoryHandle, p string) (*DirectoryHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := directoryHandle(fd, p)
+	h, err := directoryHandleAt(fd, p, path.Join(root.real, relative))
 	if err != nil {
 		return nil, err
 	}
@@ -61,14 +68,14 @@ func OpenWithin(root *DirectoryHandle, p string) (*DirectoryHandle, error) {
 	return h, nil
 }
 
-func directoryHandle(fd int, p string) (*DirectoryHandle, error) {
-	f := os.NewFile(uintptr(fd), p)
-	d, err := identifyDirectory(fd, p)
+func directoryHandleAt(fd int, declared, real string) (*DirectoryHandle, error) {
+	f := os.NewFile(uintptr(fd), real)
+	d, err := identifyDirectory(fd, real)
 	if err != nil {
 		_ = f.Close()
 		return nil, err
 	}
-	return &DirectoryHandle{file: f, path: p, identity: d}, nil
+	return &DirectoryHandle{file: f, path: declared, real: real, identity: d}, nil
 }
 func (h *DirectoryHandle) Identity() Directory { return ownDirectory(h.identity) }
 func (h *DirectoryHandle) Close() error {
@@ -280,4 +287,22 @@ func MkdirAllWithin(root *DirectoryHandle, p string) (bool, error) {
 		created = true
 	}
 	return created, nil
+}
+
+// IsMountPoint reports whether p is a mount point in this mount namespace.
+func IsMountPoint(p string) bool {
+	raw, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil || len(raw) > 4<<20 {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			continue
+		}
+		if point, e := mountPath(fields[4]); e == nil && point == p {
+			return true
+		}
+	}
+	return false
 }
