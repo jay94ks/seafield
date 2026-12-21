@@ -55,6 +55,13 @@ func (s sealSource) Open(kind, oldID string) ([]byte, uint64, error) {
 		sealWhy(kind, oldID, "this node is not a voter")
 		return nil, 0, errSealItem
 	}
+	if !r.controlPolicy.Exportable(view.State) {
+		// The last gate, whichever call reached it: this voter's own committed
+		// view says the cluster is not exportable.
+		logsub.Changed(logsub.Vault, "seal-export/voter-exportable", "seal-export: %s %q cannot be opened: the cluster's exportable setting is off", kind, oldID)
+		return nil, 0, errSealItem
+	}
+	logsub.ClearChanged(logsub.Vault, "seal-export/voter-exportable")
 	master, err := r.certificateMaster()
 	if err != nil {
 		sealWhy(kind, oldID, "the master key is not readable")

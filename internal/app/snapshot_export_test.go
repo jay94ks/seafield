@@ -6,11 +6,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/userauth"
 )
@@ -35,6 +39,16 @@ func TestSnapshotExportFromEveryMemberWritesNothing(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	// The cluster is not exportable until an administrator turns it on: every
+	// member refuses, and a refused export sends nothing.
+	for i := range m.Nodes {
+		var refused bytes.Buffer
+		if _, err := m.client.SnapshotExport(ctx, m.Peer(i), m.session, func(userauth.ClusterBackupReply) error { return nil }, &refused); err == nil || refused.Len() != 0 {
+			t.Fatalf("export from %d while the setting is off: %d bytes, %v", i, refused.Len(), err)
+		}
+	}
+	setExportable := func(expected uint64, on bool) { setClusterExportable(t, ctx, m, expected, on) }
+	setExportable(0, true)
 	before, err := m.Nodes[0].Engine().Read(ctx, true)
 	if err != nil {
 		t.Fatal(err)
@@ -84,9 +98,39 @@ func TestSnapshotExportFromEveryMemberWritesNothing(t *testing.T) {
 	if !signed {
 		t.Fatal("no node issued the session")
 	}
+	// Turned off again, a new export is refused.
+	cat, err := m.Nodes[0].controlPolicy.Catalog(after.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setExportable(cat.Export().Revision, false)
+	var offAgain bytes.Buffer
+	if _, err := m.client.SnapshotExport(ctx, m.Peer(0), m.session, func(userauth.ClusterBackupReply) error { return nil }, &offAgain); err == nil || offAgain.Len() != 0 {
+		t.Fatalf("export after turning it off: %d bytes, %v", offAgain.Len(), err)
+	}
 	var got bytes.Buffer
 	_, err = m.client.SnapshotExport(ctx, m.Peer(0), narrow, func(userauth.ClusterBackupReply) error { return nil }, &got)
 	if err == nil || got.Len() != 0 {
 		t.Fatalf("a narrower session got %d bytes: %v", got.Len(), err)
+	}
+}
+
+// setClusterExportable turns the cluster's exportable setting on or off
+// through the real operation path of the first node.
+func setClusterExportable(t *testing.T, ctx context.Context, m *managedVoters, expected uint64, on bool) {
+	t.Helper()
+	raw, err := control.ChangeBytes(control.ExportableAction, "admin", expected, access.ExportPolicyChange{On: on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var change control.Change
+	_ = json.Unmarshal(raw, &change)
+	op, err := m.client.Prepare(ctx, m.Peer(0), m.session, "exportable-"+strconv.FormatBool(on)+"-"+strconv.FormatUint(expected, 10), change)
+	if err != nil {
+		t.Fatal("prepare set-exportable", err)
+	}
+	reply, err := m.client.Operation(ctx, m.Peer(0), op, false)
+	if err != nil || reply.Result == nil || reply.Result.Code != state.Applied {
+		t.Fatalf("set-exportable %v: %+v %v", on, reply.Result, err)
 	}
 }

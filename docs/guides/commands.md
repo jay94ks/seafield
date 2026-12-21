@@ -336,6 +336,7 @@ sfcli cluster reconnect node-a node-b
 sfcli cluster backup keygen --out backup.key
 sfcli cluster backup create --out cluster.bak --backup-key-file backup.key
 sfcli cluster backup verify cluster.bak --backup-key-file backup.key
+sfcli cluster exportable [on|off]             # 내보내기 허용 설정(기본 off, 시스템 관리자). 내보내기 구간에만 켠다
 sfcli cluster clock-skew 90s                   # 허용 시차(기본 60s, 5s~300s)
 sfcli firewall allow tcp/22 --from 192.168.0.0/16
 sfcli firewall show

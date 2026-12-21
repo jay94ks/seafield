@@ -200,7 +200,12 @@ func (f *volumeFileWireFixture) wait(ready func() bool) {
 }
 func (f *volumeFileWireFixture) read() cluster.View {
 	f.t.Helper()
-	v, err := f.engines[1].Read(f.ctx, true)
+	// The leader's barrier read: leadership may have moved to node a.
+	engine := f.engines[1]
+	if f.engines[0].IsLeader() {
+		engine = f.engines[0]
+	}
+	v, err := engine.Read(f.ctx, true)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -208,7 +213,11 @@ func (f *volumeFileWireFixture) read() cluster.View {
 }
 func (f *volumeFileWireFixture) submit(cmd state.Command) {
 	f.t.Helper()
-	out, err := f.engines[1].Submit(f.ctx, cmd)
+	engine := f.engines[1]
+	if f.engines[0].IsLeader() {
+		engine = f.engines[0]
+	}
+	out, err := engine.Submit(f.ctx, cmd)
 	if err != nil || out.Result.Code != state.Applied {
 		f.t.Fatal("original control command", out.Result.Code, err)
 	}
@@ -239,6 +248,10 @@ func (f *volumeFileWireFixture) change(action string, expected uint64, value any
 	op := control.UserOperation{Schema: 1, Session: f.session, At: time.Now().Unix(), Epoch: v.State.ModuleEpoch(), RootRevision: v.State.Object(control.CommandKey(action)).Revision, RequestID: fmt.Sprintf("file-wire-%d", f.serial), Change: change}
 	op.Signature = ed25519.Sign(f.user.Private, control.OperationBytes(op))
 	cmd, err := op.SignedCommand()
+	if action == control.ExportableAction {
+		// sfcd names the change's feature in the entry; so does the fixture.
+		cmd, err = control.EntryCommand(op)
+	}
 	if err != nil {
 		f.t.Fatal(err)
 	}

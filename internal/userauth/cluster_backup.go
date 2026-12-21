@@ -187,6 +187,13 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		return reply("denied")
 	}
 	s.Policy = policy
+	if q.Export && !policy.Exportable(view.State) {
+		logsub.Changed(logsub.Vault, "snapshot-export/exportable", "snapshot-export by %q refused: the cluster's exportable setting is off", session.User)
+		return reply(ExportDisabledCode)
+	}
+	if q.Export {
+		logsub.ClearChanged(logsub.Vault, "snapshot-export/exportable")
+	}
 	members, err := policy.Members(view.State)
 	if err != nil {
 		return reply("unavailable")

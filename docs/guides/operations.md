@@ -363,6 +363,7 @@ diagnostics:
 - 시계를 제대로 맞출 수 없는 특수한 망(느리거나 끊기는 위성·폐쇄망 등)에 설치한 클러스터만 허용값을 바꾼다. 범위는 5초에서 300초다. 시스템 관리자 명령이며 웹 화면에는 이 설정이 없다.
 
 ```sh
+sfcli cluster exportable on|off # 내보내기(seal-export·snapshot-export) 허용; 기본 off, 내보내는 동안만 on
 sfcli cluster clock-skew        # 지금 허용값, 이 컴퓨터가 몇 초 앞섰는지/늦었는지
 sfcli cluster clock-skew 90s    # 허용값 바꾸기 (5s~300s)
 ```

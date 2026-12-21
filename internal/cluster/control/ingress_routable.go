@@ -238,6 +238,11 @@ func changeFeatures(op UserOperation) (buildinfo.Features, error) {
 		}
 		return buildinfo.Features{}, nil
 	}
+	if op.Change.Action == ExportableAction {
+		// Only a cluster whose members all check the setting takes it.
+		f, _ := buildinfo.NewFeatures(buildinfo.MemberExportableV1)
+		return f, nil
+	}
 	if op.Change.Action == "delete-app" {
 		// Only a cluster whose members all have it takes the action.
 		f, _ := buildinfo.NewFeatures(buildinfo.AppDeleteV1)

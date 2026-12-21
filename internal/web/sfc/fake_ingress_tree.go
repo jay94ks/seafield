@@ -5,7 +5,6 @@ package sfc
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
@@ -73,7 +72,7 @@ func (c *fakeConn) PlanIngressTree(ctx context.Context, action string, change co
 	if !w.ingressTreeAllowed(user, action, change) {
 		return IngressTreePlan{}, fail(m, CodeDenied, "")
 	}
-	r, next, err := control.PlanIngressBook(w.ingressBook(), action, change, expected, user, time.Now().Unix())
+	r, next, err := control.PlanIngressBook(w.ingressBook(), action, change, expected, user, w.now().Unix())
 	if err != nil {
 		var e *tree.Error
 		if !errors.As(err, &e) {

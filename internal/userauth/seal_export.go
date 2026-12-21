@@ -16,6 +16,10 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
+// ExportDisabledCode is the method code of an export call refused because the
+// cluster's exportable setting is off (set-exportable).
+const ExportDisabledCode = "export-disabled"
+
 // SealExportMethod (seal-export): a system administrator (ManageCluster) takes
 // secret values and certificate keys out of the cluster, each sealed to the
 // recipient key the request names, so the new cluster can adopt them while the
@@ -38,6 +42,11 @@ var _ = define(api.SealExportMethod, false, func(ctx context.Context, s Service,
 		logsub.Warnf(logsub.Vault, "seal-export by %q refused: the session may not manage the cluster", who)
 		return api.SealExportReply{}, "denied"
 	}
+	if !s.Policy.Exportable(view.State) {
+		logsub.Changed(logsub.Vault, "seal-export/exportable", "seal-export by %q refused: the cluster's exportable setting is off", who)
+		return api.SealExportReply{}, ExportDisabledCode
+	}
+	logsub.ClearChanged(logsub.Vault, "seal-export/exportable")
 	if s.SealSource == nil {
 		logsub.Warnf(logsub.Vault, "seal-export by %q refused: this node cannot open values", who)
 		return api.SealExportReply{}, "unavailable"

@@ -297,6 +297,10 @@ func (p Policy) reduceCatalog(s state.State, command state.Command) (map[string]
 	if err != nil {
 		return nil, state.Forbidden
 	}
+	if change.Action == ExportableAction && !exportableFeature(command) {
+		// The feature is the proof that every member checks the setting.
+		return nil, state.Forbidden
+	}
 	return p.applyChange(s, c, change, selfPassword, [32]byte{}, &op)
 }
 
@@ -320,6 +324,12 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			return nil, state.Forbidden
 		}
 		c, err = c.SetClockSkew(change.Principal, change.Expected, v.Seconds)
+	case ExportableAction:
+		var v access.ExportPolicyChange
+		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
+			return nil, state.Forbidden
+		}
+		c, err = c.SetExportable(change.Principal, change.Expected, v.On)
 	case AccessPolicyAction:
 		var v access.AccessPolicyChange
 		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
@@ -572,7 +582,7 @@ var catalogBook = Book{
 	// Actions are the ones applyChange reduces; an unbooked action still
 	// defaults to this root (CommandKey) and applyChange refuses it.
 	Actions: []string{
-		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
+		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, ExportableAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
 		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant",
 		"begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "set-membership", "set-trust",
 		"revoke-session", SetCompatPasswordAction, DeleteCompatCredentialAction, AddCompatTokenAction, AddCompatFederationAction, ChangeCompatFederationKeysAction, DeleteUserAction,

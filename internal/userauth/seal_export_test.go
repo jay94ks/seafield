@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/sealexport"
 	"github.com/jay94ks/seafield/internal/userauth/api"
@@ -58,6 +59,7 @@ func TestSealExportActualWire(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	peer, session := f.peers[0], f.session
+	// The cluster is not exportable until an administrator turns it on.
 	public, private, err := exportseal.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +68,10 @@ func TestSealExportActualWire(t *testing.T) {
 		return api.SealExportItem{Kind: kind, OldID: id, AAD: sealTestAAD(kind, id, public)}
 	}
 	q := api.SealExportQuery{Recipient: public, Items: []api.SealExportItem{item("secrets", "app/db"), item("certs", "0a1b")}}
+	if _, err := f.client.SealExport(f.ctx, peer, session, q); err == nil || !strings.Contains(err.Error(), ExportDisabledCode) {
+		t.Fatalf("seal-export while the setting is off: %v", err)
+	}
+	f.change(control.ExportableAction, 0, access.ExportPolicyChange{On: true})
 	reply, err := f.client.SealExport(f.ctx, peer, session, q)
 	if err != nil || len(reply.Boxes) != 2 {
 		t.Fatal("seal-export", err)
@@ -90,6 +96,12 @@ func TestSealExportActualWire(t *testing.T) {
 	if _, err := exportseal.Open(other, q.Items[0].AAD, reply.Boxes[0].Box); err == nil {
 		t.Fatal("another key opened the box")
 	}
+	// Turning it off again stops new exports.
+	f.change(control.ExportableAction, f.exportRevision(), access.ExportPolicyChange{On: false})
+	if _, err := f.client.SealExport(f.ctx, peer, session, q); err == nil || !strings.Contains(err.Error(), ExportDisabledCode) {
+		t.Fatalf("seal-export after turning it off: %v", err)
+	}
+	f.change(control.ExportableAction, f.exportRevision(), access.ExportPolicyChange{On: true})
 	// A narrower session is refused.
 	narrow := session
 	narrow.Scopes = []access.Scope{{Tenant: "*", Actions: []access.Action{access.Read}}}
@@ -118,4 +130,14 @@ func TestSealExportLogCountsEachKind(t *testing.T) {
 	if got := kinds(q); got != "secrets=2 certs=1 user-credentials=3" {
 		t.Fatal(got)
 	}
+}
+
+// exportRevision is the committed revision of the exportable setting.
+func (f *volumeFileWireFixture) exportRevision() uint64 {
+	f.t.Helper()
+	c, err := f.policy.Catalog(f.read().State)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return c.Export().Revision
 }

@@ -186,6 +186,7 @@ var inputPayloads = map[string]reflect.Type{
 	"set-node-cli-policy":            reflect.TypeFor[NodeCLIChange](),
 	ClockSkewAction:                  reflect.TypeFor[ClockSkewChange](),
 	AccessPolicyAction:               reflect.TypeFor[access.AccessPolicyChange](),
+	ExportableAction:                 reflect.TypeFor[access.ExportPolicyChange](),
 	"create-virtual-bridge":          reflect.TypeFor[BridgeProposal](),
 	"approve-virtual-bridge":         reflect.TypeFor[BridgeSelection](),
 	"close-virtual-bridge":           reflect.TypeFor[BridgeSelection](),

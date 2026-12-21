@@ -82,7 +82,7 @@ var (
 		if !ok {
 			return api.WhoamiReply{}, "denied"
 		}
-		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view), Now: time.Now().UnixMilli(), ClockSkew: c.ClockSkew(), ClockRevision: c.Clock().Revision, Access: new(c.Access()), LedgerRelease: s.Engine.ClusterFeatures().Has(buildinfo.StateLedgerReleaseV1)}, "ok"
+		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view), Now: time.Now().UnixMilli(), ClockSkew: c.ClockSkew(), ClockRevision: c.Clock().Revision, Exportable: c.Exportable(), ExportRevision: c.Export().Revision, Access: new(c.Access()), LedgerRelease: s.Engine.ClusterFeatures().Has(buildinfo.StateLedgerReleaseV1)}, "ok"
 	})
 	_ = define(api.TenantsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (api.TenantsReply, string) {
 		c, user, ok := s.sessionUser(view, session)

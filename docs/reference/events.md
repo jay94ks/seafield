@@ -82,6 +82,7 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 | `backup-stores-changed` | [백업 저장소](../cli/backup-store.md) 추가·변경·삭제(scope `cluster`). Target.Node가 저장소의 노드, Resource가 저장소 이름, State가 `added`·`changed`·`removed`, Actor·Operation·revision 전후 |
 | `node-firewall-changed`, `node-firewall-failed` | 대상 노드가 적용한(또는 적용하지 못한) [방화벽](node-firewall.md) 변경. Actor·Operation·revision 전후(FromVersion/ToVersion)·Reason에 변경 요약 |
 | `ingress-tree-changed`, `cluster-egress-changed`, `tenant-egress-changed`, `dns-upstreams-changed`, `tenant-registry-sources-changed`, `root-grants-changed`, `diagnostics-read-changed`, `image-merge-changed` | 해당 설정 책의 확정 변경. scope는 바뀐 범위(`cluster`·`tenant`, 앱 Auto slot은 `app`, 노드 하나의 이미지 합치기는 `node`). Actor·Operation·revision 전후·Reason에 변경 요약, OperatorReason에 변경 사유 |
+| `exportable-changed` | 시스템 관리자가 클러스터의 `exportable` 설정을 켜거나 끈 확정 변경(`set-exportable`, 기능 `member-exportable-v1`). scope `cluster`. Actor·Operation, Reason에 `exportable on` 또는 `exportable off`, OperatorReason에 변경 사유. 비밀값은 남기지 않는다 |
 | `user-deleted` | 시스템 관리자가 잠긴 계정을 지운 확정 변경(`delete-user`). scope `cluster`. Actor·Operation, Reason에 지운 계정의 이름과 ID, OperatorReason에 변경 사유. 비밀값은 남기지 않는다 |
 | `ingress-blocked`, `ingress-unblocked` | 원 사용자 block/extend/unblock의 확정 전이. 실제 owner 설치 완료와 구분 |
 | `ingress-backends-empty`, `ingress-backends-restored`, `ingress-listener-down`, `ingress-listener-up`, `ingress-source-rejected-spike` | 실제 backend health/listener 수명 및 source gate의 유한 계수. [Ingress 종류·scope·기준](ingress-management.md#이벤트) |

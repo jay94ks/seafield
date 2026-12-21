@@ -54,6 +54,15 @@ func TestSealSourceOpensBuiltinCredentialVerifier(t *testing.T) {
 	if err := (builtinLedger{r0}).Put(ctx, rec); err != nil {
 		t.Fatal("put credential record:", err)
 	}
+	// A voter's own gate: while the cluster is not exportable even a call that
+	// skipped every other check (as a patched serving node would) gets nothing
+	// from a voter.
+	for i, r := range m.Nodes[:2] {
+		if _, _, err := r.sealSource(ctx).Open(sealexport.KindCredential, ref); err == nil {
+			t.Fatalf("voter %d opened a value while the cluster is not exportable", i)
+		}
+	}
+	setClusterExportable(t, ctx, m, 0, true)
 	for i, r := range m.Nodes[:2] {
 		var got []byte
 		var revision uint64

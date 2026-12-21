@@ -327,7 +327,7 @@ func (p Policy) authorizeChange(s state.State, c access.Catalog, op UserOperatio
 		return p.InitialCredentialAllowed(s, op.Session, op.At, fact.Request)
 	case SetCompatPasswordAction, DeleteCompatCredentialAction, AddCompatTokenAction, AddCompatFederationAction, ChangeCompatFederationKeysAction:
 		return p.authorizeCompat(c, op)
-	case "put-user", DeleteUserAction, "set-account-scope", ClockSkewAction, AccessPolicyAction, "create-tenant", "begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "rotate-ledger", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
+	case "put-user", DeleteUserAction, "set-account-scope", ClockSkewAction, AccessPolicyAction, ExportableAction, "create-tenant", "begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "rotate-ledger", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
 	case "set-membership":
 		var v access.Membership
 		if canonical(op.Change.Payload, &v) != nil {

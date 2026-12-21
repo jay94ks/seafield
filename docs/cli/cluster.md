@@ -14,6 +14,7 @@
 | `cluster backup verify FILE (--backup-key-file F \| --backup-password-file F)` | 노드 없이 백업 파일을 끝까지 풀어 서명·snapshot·마스터 키를 확인한다 |
 | `cluster backup keygen --out F` | 새 백업 키 파일(32바이트, hex, mode 0600)을 만든다 |
 | `cluster export --out DIR --import-key KEY --import-key-fingerprint FP [--check]` | 옛 클러스터(0.1.2.44)의 운영 데이터를 새 클러스터가 재등록(adopt)할 번들 디렉터리로 내보낸다(시스템 관리자). 클러스터에는 아무것도 쓰지 않고, 스냅샷은 메모리에서만 읽는다. 비밀 값과 인증서 키는 새 클러스터의 가져오기 키로만 열리는 봉투로 나가며 평문은 번들·디스크·로그에 없다. 가져오기 키와 지문이 맞지 않으면 읽기 전에 거절한다. 내보내는 동안 무언가 바뀌면 아무것도 쓰지 않고 실패한다(다시 실행). `--check`는 봉인·쓰기 없이 종류별 개수를 찍고, 첫 거절에서 멈추지 않고 거절되는 항목을 모두 `refused:` 줄로, 버려지거나 주의가 붙는 항목(독립 컨테이너 기록, overlay가 붙은 앱)을 `note:` 줄로 찍는다. 아직 읽지 못하는 종류가 있는 빌드는 시작 전에 거절한다. 앱은 제출 문서와 overlay·로컬 서비스 문서를 함께 싣고, 원본 문서가 없는 앱은 선언 전체를 잃으므로 이름으로 거절한다 |
+| `cluster exportable [on\|off]` | 클러스터를 내보낼 수 있는지(`seal-export`·`snapshot-export`·`cluster export`)를 보이거나 바꾼다. 기본 off이고 off이면 내보내기는 `export-disabled`로 거절된다. 내보내는 동안만 켜고 끝나면 바로 끈다. 모든 노드가 `member-exportable-v1`을 가진 뒤에만 바꿀 수 있고, 바꿀 때마다 이벤트 `exportable-changed`가 남는다.(시스템 관리자) |
 | `cluster cli-policy` | 노드 자신의 키로 관리 명령을 내는 것을 막았는지 본다 |
 | `cluster cli-policy block\|allow` | 막거나 푼다. 바꿀 때 등록된 사용자 승인 세션이 필요하다 |
 | `cluster access-policy show` | access 토큰(refresh·외부 토큰 교환으로 받는 JWT)과 refresh 토큰의 수명, 기본값인지, 정책 revision |

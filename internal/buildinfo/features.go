@@ -273,6 +273,10 @@ const (
 	// secret values and certificate keys sealed to a recipient public key, so
 	// the 0.2 export can take them without the old master key leaving.
 	SetMemberSealExport uint8 = 12
+	// SetMemberExportable is the cluster setting that lets the export calls
+	// (seal-export, snapshot-export) answer at all: off unless an
+	// administrator turned it on with set-exportable.
+	SetMemberExportable uint8 = 13
 )
 
 var groupNames = map[uint8]string{
@@ -342,6 +346,7 @@ var setNames = map[[2]uint8]string{
 	{GroupMember, SetMemberNodeShellLive}:           "node-shell-live",
 	{GroupMember, SetMemberNodeShellReadyOnChange}:  "node-shell-ready-on-change",
 	{GroupMember, SetMemberSealExport}:              "seal-export",
+	{GroupMember, SetMemberExportable}:              "exportable",
 	{GroupMember, SetMemberVPSFailDelete}:           "vps-fail-delete",
 }
 
@@ -597,6 +602,11 @@ var (
 	// back sealed to a recipient public key, nothing is written to the
 	// cluster. Only nodes that announce it are asked. Not baseline.
 	MemberSealExportV1 = Feature{GroupMember, SetMemberSealExport, 1, ""}
+	// MemberExportableV1: the cluster's exportable setting (set-exportable).
+	// The export calls answer only while it is on, and it is off until an
+	// administrator turns it on, so only a cluster whose members all have
+	// this takes the change. Not baseline.
+	MemberExportableV1 = Feature{GroupMember, SetMemberExportable, 1, ""}
 )
 
 var featureTable = []struct {
@@ -656,6 +666,7 @@ var featureTable = []struct {
 	{MemberLiveHoldsV1, "bindings, volumes and addresses are held through a live table on every voter, not in the cluster state"},
 	{MemberNodeShellActivityMemoryV1, "open node shell activity is kept in the leader's memory, not written to the cluster"},
 	{MemberNodeShellReadyOnChangeV1, "node shell readiness is written to the cluster only when it changes, not every 10 seconds"},
+	{MemberExportableV1, "the export calls answer only while an administrator has turned the cluster's exportable setting on (off by default)"},
 	{MemberSealExportV1, "an administrator can take secret values and certificate keys out of the cluster sealed to a new cluster's import key, for the move to the next minor version"},
 }
 
@@ -713,6 +724,7 @@ var Own = mustFeatures(
 	IngressTreeV1,
 	MemberAbortJoinV1,
 	MemberDNSShortNameV1,
+	MemberExportableV1,
 	MemberIngressBackendGrantV1,
 	MemberIngressDomainCertV1,
 	MemberIngressLiveBackendsV1,

@@ -179,7 +179,6 @@ func extendChange(v StandaloneView, op string, ttl int64) control.StandaloneExte
 // a running temp whose Target and coordinates still match.
 func TestStandaloneExtendREQ61(t *testing.T) {
 	f, clk := newTestFake(t)
-	clk.t = time.Now() // the fixture rows are aged from the wall clock
 	f.SetIdleTimeout(0)
 	alice := passwordLogin(t, f, "alice", "alice")
 	v, _ := alice.Standalone(ctx, "shop", "alice-debug")
@@ -237,7 +236,6 @@ func TestStandaloneExtendREQ61(t *testing.T) {
 func TestStandaloneExtendExpired(t *testing.T) {
 	f, clk := newTestFake(t)
 	f.SetIdleTimeout(0)
-	clk.t = time.Now() // the fixture rows are aged from the wall clock
 	n, _ := passwordLogin(t, f, "alice", "alice").Standalone(ctx, "shop", "alice-debug")
 	clk.add(time.Duration(n.ExpiresAt-clk.now().Unix()-10) * time.Second)
 	alice := passwordLogin(t, f, "alice", "alice")

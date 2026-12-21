@@ -75,13 +75,7 @@ func TestCertificatesReal(t *testing.T) {
 
 	// Protected input → receipt → put-certificate signed with its Request.
 	now := clk.now()
-	// Seeds run from the later of the fixture time and the wall clock, so
-	// the new certificate's NotAfter must outlast both.
-	until := now
-	if wall := time.Now(); wall.After(until) {
-		until = wall
-	}
-	chain, key, err := NewTestCertificate([]string{"shop.example.com"}, now.Add(-time.Hour), until.Add(90*24*time.Hour))
+	chain, key, err := NewTestCertificate([]string{"shop.example.com"}, now.Add(-time.Hour), now.Add(90*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +147,39 @@ func TestCertificatesReal(t *testing.T) {
 	}
 	if res := run(ActionDeleteCertificate, control.CertificateSelection{ID: spare.Metadata.ID}, ""); res.Code != ResultApplied {
 		t.Fatalf("delete unlinked %v", res.Code)
+	}
+}
+
+// A fixture seeded at any moment shows the same certificate states: every
+// seed reads the one fixture clock, never time.Now, and the certificate cache
+// never hands a world a certificate made for another moment.
+func TestCertificateSeedsDoNotDependOnTheCalendar(t *testing.T) {
+	states := func(at time.Time) map[string]int {
+		clk := &testClock{t: at}
+		f := NewFakeAt(DefaultFixture(), clk.now)
+		f.SetIdleTimeout(0)
+		admin := passwordLogin(t, f, "admin", "admin")
+		p, err := admin.QueryCertificates(ctx, control.CertificateQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, e := range p.Certificates {
+			out[e.State]++
+		}
+		return out
+	}
+	base := time.Unix(fixtureNow, 0)
+	want := states(base)
+	for _, later := range []time.Duration{24 * time.Hour, 30 * 24 * time.Hour, 400 * 24 * time.Hour} {
+		got := states(base.Add(later))
+		if len(got) != len(want) {
+			t.Fatalf("+%v: states %v, want %v", later, got, want)
+		}
+		for k, n := range want {
+			if got[k] != n {
+				t.Fatalf("+%v: states %v, want %v", later, got, want)
+			}
+		}
 	}
 }

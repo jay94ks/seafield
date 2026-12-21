@@ -187,6 +187,7 @@ type Catalog struct {
 	nodeCLI     NodeCLIPolicy
 	clock       ClockPolicy
 	access      AccessPolicy
+	export      ExportPolicy
 	nodeKeys    map[[32]byte]bool // borrowed membership context, never checkpointed
 	// credentialRevisions: per-credential revisions are on (X10
 	// account-credential-revisions-v1, credential_revisions.go).
@@ -367,6 +368,7 @@ func (c Catalog) clone() (Catalog, error) {
 	n.nodeCLI = c.nodeCLI
 	n.clock = c.clock
 	n.access = c.access
+	n.export = c.export
 	n.credentialRevisions = c.credentialRevisions
 	n.recoveryCards = c.recoveryCards
 	n.trustPrefixes = c.trustPrefixes
@@ -771,6 +773,7 @@ type catalogRecord struct {
 	NodeCLI     *NodeCLIPolicy `json:",omitempty"`
 	Clock       *ClockPolicy   `json:",omitempty"`
 	Access      *AccessPolicy  `json:",omitempty"`
+	Export      *ExportPolicy  `json:",omitempty"`
 	// CredentialRevisions: per-credential revisions are on.
 	CredentialRevisions bool `json:",omitempty"`
 	// RecoveryCards: recovery cards are on.
@@ -792,6 +795,10 @@ func (c Catalog) Encode() ([]byte, error) {
 	if c.access.Revision != 0 {
 		policy := c.access
 		r.Access = &policy
+	}
+	if c.export.Revision != 0 {
+		policy := c.export
+		r.Export = &policy
 	}
 	for _, v := range c.users {
 		v.Credentials = ownCredentials(v.Credentials)
@@ -867,6 +874,12 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 			return Catalog{}, ErrInvalid
 		}
 		c.access = *r.Access
+	}
+	if r.Export != nil {
+		if r.Export.Revision == 0 || r.Export.Revision > r.Revision {
+			return Catalog{}, ErrInvalid
+		}
+		c.export = *r.Export
 	}
 	names := map[string]bool{}
 	admins := 0

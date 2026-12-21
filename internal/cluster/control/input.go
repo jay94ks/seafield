@@ -325,6 +325,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[NodeCLIChange](d.Payload)
 	case "set-access-policy": // AccessPolicyAction
 		payload, err = normalizedPayload[access.AccessPolicyChange](d.Payload)
+	case "set-exportable": // ExportableAction
+		payload, err = normalizedPayload[access.ExportPolicyChange](d.Payload)
 	case "set-clock-skew": // ClockSkewAction
 		payload, err = normalizedPayload[ClockSkewChange](d.Payload)
 	case "create-tenant":

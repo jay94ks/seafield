@@ -23,10 +23,14 @@ type WhoamiReply struct {
 	User          UserView
 	ModuleEpoch   uint64
 	Roots         map[string]uint64
-	Now           int64                `json:",omitempty"`
-	ClockSkew     int64                `json:",omitempty"`
-	ClockRevision uint64               `json:",omitempty"`
-	Access        *access.AccessPolicy `json:",omitempty"`
+	Now           int64  `json:",omitempty"`
+	ClockSkew     int64  `json:",omitempty"`
+	ClockRevision uint64 `json:",omitempty"`
+	// Exportable and ExportRevision: the cluster's exportable setting and the
+	// revision it was read at (0 before the first change).
+	Exportable     bool                 `json:",omitempty"`
+	ExportRevision uint64               `json:",omitempty"`
+	Access         *access.AccessPolicy `json:",omitempty"`
 	// LedgerRelease: every voter has state-ledger-release, so an operation
 	// may name settled requests to release from the actor's ledger.
 	LedgerRelease bool `json:",omitempty"`
