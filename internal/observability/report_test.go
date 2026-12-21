@@ -112,3 +112,24 @@ func TestForwardBlocksAreFixedCodesAndKernelNames(t *testing.T) {
 		}
 	}
 }
+
+// ShutdownAt marks a planned stop: only on a link that is down, and not later
+// than the report.
+func TestLinkShutdownMarkNeedsADownLinkAndAPastTime(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{62}, 32))
+	sign := func(state string, shutdownAt uint64) Report {
+		r := Report{Kind: "node-observation", Schema: 1, Cluster: [32]byte{1}, Node: "node-a", Key: [32]byte(key.Public().(ed25519.PublicKey)), Index: 2, At: 2000, Link: &Link{ID: "node-a/node-b", Peer: "node-b", State: state, Measurement: "quic-connection-cumulative", LastHandshakeAt: 1000, LastChangeAt: 1900, ShutdownAt: shutdownAt}}
+		r.Signature = ed25519.Sign(key, SigningBytes(r))
+		return r
+	}
+	for _, c := range []struct {
+		state      string
+		shutdownAt uint64
+		ok         bool
+	}{{"down", 1890, true}, {"down", 0, true}, {"up", 0, true}, {"up", 1890, false}, {"degraded", 1890, false}, {"down", 2001, false}} {
+		raw, _ := json.Marshal(sign(c.state, c.shutdownAt))
+		if _, err := Decode(raw); (err == nil) != c.ok {
+			t.Fatalf("state=%s shutdownAt=%d: err=%v, want ok=%t", c.state, c.shutdownAt, err, c.ok)
+		}
+	}
+}

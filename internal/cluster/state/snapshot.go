@@ -310,7 +310,11 @@ func finishRows(s State, d snapshot) (State, error) {
 	counts := map[string]int{}
 	for _, r := range d.Receipts {
 		k := requestKey{r.Actor, r.ID}
-		_, known := s.principals[r.Actor]
+		base := strings.TrimPrefix(r.Actor, tombstoneMark)
+		_, known := s.principals[base]
+		if isTombstoneActor(r.Actor) && (base == "" || !strings.HasPrefix(base, "user/")) {
+			return State{}, ErrSnapshot
+		}
 		if !known || r.ID == "" || len(r.ID) > 256 || r.Result.Index == 0 || r.Result.Index > d.Index || !r.Result.ValidReason() || r.Result.Revision > d.Index || r.Result.Generation > d.Index {
 			return State{}, ErrSnapshot
 		}
@@ -318,7 +322,11 @@ func finishRows(s State, d snapshot) (State, error) {
 			return State{}, ErrSnapshot
 		}
 		counts[r.Actor]++
-		if counts[r.Actor] > LedgerLimit {
+		limit := LedgerLimit
+		if isTombstoneActor(r.Actor) {
+			limit = TombstoneLimit
+		}
+		if counts[r.Actor] > limit {
 			return State{}, ErrSnapshot
 		}
 		s.putRequest(k, receipt{r.Digest, r.Result})

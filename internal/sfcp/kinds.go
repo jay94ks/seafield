@@ -39,11 +39,12 @@ const (
 	// KindOwn + 4 carried alarms to the members in reach until they moved
 	// to the Topic channel (alm family); it is not reused.
 	// KindOwn + 5 is reserved for transit load reports.
-	KindBackendReport uint8 = KindOwn + 7 // a live ingress backend, to its gateway node
-	KindHoldSync      uint8 = KindOwn + 6 // the leader's live hold entry, to every other voter
+	// KindOwn+7 was KindBackendReport (a live ingress backend, to its gateway
+	// node), removed in 0.2.0: backends go over backend-sync. Never reuse it.
+	KindHoldSync uint8 = KindOwn + 6 // the leader's live hold entry, to every other voter
 )
 
 // ReportKind reports whether kind is an Observation report kind.
 func ReportKind(kind uint8) bool {
-	return kind >= KindWorkloadReport && kind <= KindAppRenewal || kind == KindHoldSync || kind == KindBackendReport
+	return kind >= KindWorkloadReport && kind <= KindAppRenewal || kind == KindHoldSync
 }

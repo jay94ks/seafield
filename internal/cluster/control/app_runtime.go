@@ -31,16 +31,16 @@ func (p Policy) ValidateManagedStage(before, after state.State, cmd state.Comman
 	return "", nil
 }
 func (a Apps) Records() []AppView {
-	keys := make([]string, 0, len(a.entries))
-	for k := range a.entries {
+	keys := make([]string, 0, a.count())
+	for k := range a.each() {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
 	var out []AppView
 	for _, k := range keys {
-		i := a.entries[k].Inventory
+		i := a.entry(k).Inventory
 		scope := i.Scope()
-		out = append(out, appView(a.entries[k], scope))
+		out = append(out, appView(a.entry(k), scope))
 	}
 	return out
 }
@@ -173,7 +173,7 @@ func (p Policy) AppResult(s state.State, caller [32]byte, cmd state.Command) (Ap
 	if err != nil {
 		return AppResult{}, err
 	}
-	for _, entry := range a.entries {
+	for _, entry := range a.each() {
 		if result, known := appRemovalResult(entry, cmd); known {
 			if actual, found := s.LookupResult(cmd); found {
 				if result != nil && actual != *result {

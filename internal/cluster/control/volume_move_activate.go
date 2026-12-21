@@ -95,7 +95,7 @@ func (p Policy) activateMoveAppReason(s state.State, v Volumes, j VolumeMove) (m
 		return nil, state.ConditionFailed, "REBASE"
 	}
 	entryKey := appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App)
-	entry := a.entries[entryKey]
+	entry := a.entry(entryKey)
 	command, err := EntryCommand(j.Origin)
 	if err != nil {
 		return nil, state.Invalid, "ORIGIN_COMMAND"
@@ -131,7 +131,7 @@ func (p Policy) activateMoveAppReason(s state.State, v Volumes, j VolumeMove) (m
 		return nil, state.ConditionFailed, "BEGIN_MOVED_GROUP"
 	}
 	entry.Down, entry.Compacted = nil, nil
-	a.entries[entryKey] = entry
+	a.setEntry(entryKey, entry)
 	writes, code := p.volumeCheckpoint(s, v)
 	if code != state.Applied {
 		return nil, code, "VOLUME_CHECKPOINT"
@@ -149,7 +149,7 @@ func (p Policy) activateMoveAppReason(s state.State, v Volumes, j VolumeMove) (m
 func (p Policy) validateMoveAppOrigins(s state.State, a Apps) error {
 	var v Volumes
 	loaded := false
-	for _, entry := range a.entries {
+	for _, entry := range a.each() {
 		origin := moveExecutionOrigin(entry)
 		if origin.Change.Action != "begin-volume-move" && origin.Change.Action != "drain-node" {
 			continue

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/jay94ks/seafield/internal/refusal"
 	"os"
 	"path/filepath"
 	"testing"
@@ -111,5 +112,24 @@ func TestUnknownExitCode(t *testing.T) {
 	}
 	if st, _ := changeState(state.Result{Code: state.Expired}, false); st != cli.Sending {
 		t.Fatal("expired result is final", st)
+	}
+}
+
+// A NotMet result shows its closed code after the reason: the one the receipt
+// carries, or the one an older receipt's text is registered under; no code
+// for a text without an entry.
+func TestChangeStateShowsTheReasonCode(t *testing.T) {
+	text := refusal.StageNotApplied.Text
+	for name, tc := range map[string]struct {
+		r    state.Result
+		want string
+	}{
+		"carried":     {state.Result{Code: state.NotMet, Reason: text, ReasonCode: "STAGE_NOT_APPLIED"}, "rejected: " + text + " [STAGE_NOT_APPLIED]"},
+		"old receipt": {state.Result{Code: state.NotMet, Reason: text}, "rejected: " + text + " [STAGE_NOT_APPLIED]"},
+		"unknown":     {state.Result{Code: state.NotMet, Reason: "something new"}, "rejected: something new"},
+	} {
+		if _, got := changeState(tc.r, false); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
 	}
 }

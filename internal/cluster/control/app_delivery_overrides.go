@@ -55,7 +55,7 @@ func (p Policy) AppDeliveryField(s state.State, c access.Catalog, actor, tenant 
 	if err != nil {
 		return out, err
 	}
-	entry, exists := a.entries[appKey(tenant, q.App)]
+	entry, exists := a.lookup(appKey(tenant, q.App))
 	if !exists || entry.Delivery == nil {
 		return out, ErrCatalog
 	}
@@ -108,7 +108,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 	if canonical(op.Change.Payload, &q) != nil {
 		return nil, state.Invalid
 	}
-	entry, exists := a.entries[appKey(q.Tenant, q.App)]
+	entry, exists := a.lookup(appKey(q.Tenant, q.App))
 	if !exists || entry.Delivery == nil {
 		return state.Refuse("no delivery for the app")
 	}
@@ -187,6 +187,6 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 		}
 	}
 	entry.Delivery = &d
-	a.entries[appKey(q.Tenant, q.App)] = entry
+	a.setEntry(appKey(q.Tenant, q.App), entry)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

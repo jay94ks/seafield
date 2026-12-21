@@ -39,7 +39,7 @@ func TestReplanCarriesTheAcceptedPlansGatewayStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := a.entries[appKey("tenant", app)]
+	entry := a.entry(appKey("tenant", app))
 	ctx := deployment.PlanningContext{Features: map[string]bool{deployment.FeatureGatewayStepNode: true}}
 	carryDomainPermit(&ctx, entry)
 	if ctx.Features[deployment.FeatureGatewayStepNode] {

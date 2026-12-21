@@ -14,7 +14,7 @@ import { OpBadge } from './ui';
 import { ACTION_TITLE } from '../pages/opActionText';
 import { ErrorBand } from './states';
 import { shortSha } from '../lib/imageFresh';
-import { LIMIT_LINK, opReason } from '../lib/reasonText';
+import { LIMIT_LINK, opReason, reasonWithCode } from '../lib/reasonText';
 import { tr } from '../i18n';
 
 /** POST /ops 한 건의 내용. payload 키는 sfcd Go 필드 이름(PascalCase). */
@@ -229,7 +229,7 @@ export function OpPanel({ op, onChange, onContinue }: { op: OpView; onChange?: (
       {rollText && <div className="small" style={op.rollout?.state === 'failed' ? { color: 'var(--er)' } : undefined}>{rollText}</div>}
       {op.state === 'failed' && op.resultReason && (
         <div className="small" style={{ color: 'var(--er)' }}>
-          {tr('조건이 맞지 않아 거절됐습니다. 같은 요청을 다시 보내도 같습니다. 이유(서버가 알려 준 그대로):')} <span className="mono">{op.resultReason}</span>
+          {tr('조건이 맞지 않아 거절됐습니다. 같은 요청을 다시 보내도 같습니다. 이유(서버가 알려 준 그대로):')} <span className="mono">{reasonWithCode(op.resultReason, op.resultReasonCode)}</span>
         </div>
       )}
       {op.errorCode && op.state !== 'applied' && !op.errorCode.startsWith('result-') && (

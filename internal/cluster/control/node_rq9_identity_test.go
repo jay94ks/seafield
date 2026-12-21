@@ -122,7 +122,7 @@ func TestNodeIdentityStandalonePolicyUsesCurrentReporterAndOriginalTaskOwner(t *
 	}
 	applyRestartCore(t, f, cmd, state.Applied)
 	apps, err := f.p.Apps(f.s)
-	entry := apps.entries[appKey("tenant", scope)]
+	entry := apps.entry(appKey("tenant", scope))
 	if err != nil || entry.Standalone.Cleanup == nil || entry.Standalone.Cleanup.resourceOwner() != owner || entry.Standalone.Cleanup.Reporter != q.Reporter {
 		t.Fatal("original standalone cleanup lost current/history distinction", err)
 	}

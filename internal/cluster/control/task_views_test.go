@@ -117,7 +117,7 @@ func TestTaskProjectionIncludesAcceptedUncollectedSourcesAndFrozenNetworkNames(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entries[appKey("tenant", "source-app")]
+	entry := apps.entry(appKey("tenant", "source-app"))
 	claims := entry.Inventory.Claims()
 	withoutTasks := []deployment.Claim{}
 	for _, claim := range claims {

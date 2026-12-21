@@ -44,7 +44,7 @@ func TestAppsRowReuseWritesTheSameBytes(t *testing.T) {
 			t.Fatal(err)
 		}
 		previous, _ := f.p.readOnlyApps(f.s)
-		for key, e := range a.entries {
+		for key, e := range a.each() {
 			if key == appKey("tenant", "source-app") {
 				continue
 			}
@@ -98,15 +98,15 @@ func TestAppsRowReuseGlobalInputs(t *testing.T) {
 	}
 	previous, _ := f.p.readOnlyApps(f.s)
 	key := appKey("tenant", "extra-0")
-	if _, ok := previous.reusableRow(key, a.entries[key]); !ok {
+	if _, ok := previous.reusableRow(key, a.entry(key)); !ok {
 		t.Fatal("unchanged app row is not reused")
 	}
-	e := a.entries[key]
+	e := a.entry(key)
 	e.LastVersion += 5
 	if _, ok := previous.reusableRow(key, e); ok {
 		t.Fatal("changed metadata was reused")
 	}
-	e = a.entries[key]
+	e = a.entry(key)
 	e.Origin.RequestID += "x"
 	if _, ok := previous.reusableRow(key, e); ok {
 		t.Fatal("changed origin was reused")

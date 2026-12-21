@@ -274,7 +274,7 @@ func (p Policy) retiringPrefetchPermit(s state.State, caller [32]byte, q Registr
 	if current, currentErr := access.PinImage(service.Image); err != nil || currentErr == nil && current == requested || !plannedTaskImage(apps, goal, q.Task.Key, caller, requested.Reference) {
 		return AppBindingPermit{}, access.ErrDenied
 	}
-	entry := apps.entries[appKey(goal.Tenant, goal.App)]
+	entry := apps.entry(appKey(goal.Tenant, goal.App))
 	e, active := entry.Inventory.Execution()
 	if _, replacing := e.Replacement(); !active || !replacing || e.Status() != "Applying" && e.Status() != "Planned" {
 		return AppBindingPermit{}, access.ErrDenied

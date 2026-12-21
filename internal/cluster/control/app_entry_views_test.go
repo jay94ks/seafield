@@ -16,7 +16,7 @@ func TestEntryViewsFollowTheInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entries[appKey("tenant", "source-app")]
+	entry := apps.entry(appKey("tenant", "source-app"))
 	if entry.views == nil || len(entry.readClaims()) == 0 {
 		t.Fatal("fixture entry has no views or claims")
 	}

@@ -218,7 +218,7 @@ func TestRuntimeAppsReadViewOwnsOutputsAndChecksCurrentState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(owned.entries, appKey("tenant", "first"))
+	delete(owned.entryMap(), appKey("tenant", "first"))
 	again, err := f.p.ReadApps(f.s)
 	if err != nil || permitAppsDecoded.Load() != cached {
 		t.Fatal("same checked runtime view", err)

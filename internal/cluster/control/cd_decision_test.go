@@ -17,7 +17,7 @@ func signedCDDecision(t *testing.T, f *backupCoreFixture, action, id string, str
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entries[appKey("tenant", "source-app")]
+	entry := apps.entry(appKey("tenant", "source-app"))
 	selection, ok := entry.Delivery.CandidateSelection()
 	if !ok {
 		t.Fatal("missing candidate")
@@ -43,7 +43,7 @@ func TestCDCandidateDecisionUsesManageCDGrantAndOriginalReasonWithoutSecretPermi
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entries[appKey("tenant", "source-app")]
+	entry := apps.entry(appKey("tenant", "source-app"))
 	if entry.CDDecision == nil || entry.CDDecision.Origin.Reason.Text != op.Reason.Text || entry.CDDecision.Origin.RequestID != op.RequestID {
 		t.Fatal("original decision/reason lost")
 	}
@@ -68,7 +68,7 @@ func TestCDRejectSurvivesRootRestoreAndWrongTenantDecisionDenied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entries[appKey("tenant", "source-app")]
+	entry := apps.entry(appKey("tenant", "source-app"))
 	if !entry.Delivery.Rejected() {
 		t.Fatal("typed reject not applied")
 	}

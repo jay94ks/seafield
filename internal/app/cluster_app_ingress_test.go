@@ -68,6 +68,33 @@ func TestClusterAppPoolFollowsTheApp(t *testing.T) {
 	}
 }
 
+// On a cluster with no network yet the networks revision is 0. The pool of a
+// cluster app must still stand (an empty one), pass after pass, with no
+// failure to log, and take its backend when the app appears.
+func TestClusterAppPoolBeforeAnyNetwork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	deps := &clusterAppIngressDeps{}
+	m, err := ingress.Open(ctx, filepath.Join(t.TempDir(), "runtime.db"), deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	r := &Runtime{ingress: m, owner: "owner"}
+	for pass := 0; pass < 20; pass++ {
+		if err := r.reconcileClusterAppPool(ctx, "web", nil, 0); err != nil {
+			t.Fatal("pass", pass, "failed with the networks revision at 0:", err)
+		}
+	}
+	o, err := m.Observe(clusterAppIngressPrefix + "web")
+	if err != nil || o.Generation != 1 || o.Draining || o.Gone || o.Error != "" {
+		t.Fatalf("the empty pool is not standing: %+v %v", o, err)
+	}
+	if err := r.reconcileClusterAppPool(ctx, "web", &deployment.ClusterAppBackend{Node: "node-a", Address: netip.MustParseAddr("10.254.0.9")}, 0); err != nil || !slices.Contains(deps.acquired, "10.254.0.9") {
+		t.Fatal("the app appearing did not reach the pool", err, deps.acquired)
+	}
+}
+
 // An observation from a cluster app route has no workspace: it is recorded as
 // the server's own event instead of being refused for its tenant.
 func TestClusterAppIngressEventsBelongToTheServer(t *testing.T) {

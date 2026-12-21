@@ -45,7 +45,7 @@ func (p Policy) TaskRestartPermit(s state.State, caller [32]byte, q TaskRestartP
 		return out, access.ErrDenied
 	}
 	out.Index = s.Index()
-	entry := a.entries[appKey(q.Tenant, q.App)]
+	entry := a.entry(appKey(q.Tenant, q.App))
 	if !members.WorkKey(caller) || entry.Down != nil || entry.PendingSync != nil || appRegistrationDigest(entry.Origin) != row.Plan.Registration || row.Control != nil && row.Control.Terminal() {
 		return out, nil
 	}
@@ -130,7 +130,7 @@ func (p Policy) reduceTaskRestart(s state.State, cmd state.Command) (map[string]
 	if err != nil {
 		return nil, state.Invalid
 	}
-	entry, ok := a.entries[appKey(r.Tenant, r.App)]
+	entry, ok := a.lookup(appKey(r.Tenant, r.App))
 	if !ok {
 		return state.Refuse("no such app")
 	}
@@ -158,7 +158,7 @@ func (p Policy) reduceTaskRestart(s state.State, cmd state.Command) (map[string]
 		row.Revision++
 		row.At = r.At
 		entry.TaskRestarts[i] = row
-		a.entries[appKey(r.Tenant, r.App)] = entry
+		a.setEntry(appKey(r.Tenant, r.App), entry)
 		return p.appsCheckpoint(s, a)
 	}
 	return state.Refuse("no task restart of that ID")

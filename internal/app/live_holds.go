@@ -178,13 +178,15 @@ func (r *Runtime) holdLeader(ctx context.Context) (*live.Leader, error) {
 }
 
 // holdHolderLost is the liveness verdict for a holder key: not this node, and
-// nothing received from its node for holdLostAfter, counted from when this
-// node became leader at the earliest.
+// no member session to its node for holdLostAfter, counted from when this
+// node became leader at the earliest. A session of a node that is no member
+// (a join or client purpose, or the node was evicted) holds nothing up: its
+// holds are released as when contact is lost.
 func (r *Runtime) holdHolderLost(holder [32]byte) bool {
 	if holder == r.commandIdentity().Public {
 		return false
 	}
-	if _, connected := r.Mesh.ConnectedSince(sfcp.Identity(holder)); connected {
+	if _, connected := r.Mesh.MemberConnectedSince(sfcp.Identity(holder)); connected {
 		return false
 	}
 	r.renewMu.Lock()
@@ -202,12 +204,20 @@ func (r *Runtime) receiveHoldSync(_ context.Context, s *sfcp.Session, raw []byte
 	if !r.liveHoldsActive() {
 		return sfcp.ErrAdmission
 	}
+	return r.acceptHoldSync(r.currentPeer(s), r.Engine().VoterIDs(), raw)
+}
+
+// acceptHoldSync stores a hold entry sent by peer when peer is a member and
+// one of voters. The peer is judged by the view now (currentPeer): a voter
+// whose connection was opened while it was joining must not have its holds
+// refused for the life of that connection.
+func (r *Runtime) acceptHoldSync(peer sfcp.Peer, voters []string, raw []byte) error {
 	// The sender is the session's peer (its key authenticated by the handshake
 	// and found in the Raft member directory, runtime.go peer lookup), never a
 	// self-declared id.
 	voter := false
-	for _, id := range r.Engine().VoterIDs() {
-		if s.Peer().Member && id == s.Peer().ID {
+	for _, id := range voters {
+		if peer.Member && id == peer.ID {
 			voter = true
 		}
 	}

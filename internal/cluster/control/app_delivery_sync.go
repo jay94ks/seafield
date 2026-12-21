@@ -353,7 +353,7 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 		return nil, state.Invalid
 	}
 	key := appKey(q.Tenant, q.App)
-	entry, exists := a.entries[key]
+	entry, exists := a.lookup(key)
 	if !exists || entry.Delivery == nil {
 		return state.Refuse("no delivery for the app")
 	}
@@ -458,6 +458,6 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 	if err != nil {
 		return appRefusal("the delivery refused the sync", err)
 	}
-	a.entries[key] = entry
+	a.setEntry(key, entry)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

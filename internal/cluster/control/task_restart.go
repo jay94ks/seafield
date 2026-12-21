@@ -257,7 +257,7 @@ func (p Policy) planTaskControl(s state.State, session access.Session, at int64,
 	if selection.Standalone != "" {
 		scope, _ = a.StandaloneScope(tenant, selection.Standalone)
 	}
-	entry, ok := a.entries[appKey(tenant, scope)]
+	entry, ok := a.lookup(appKey(tenant, scope))
 	if method == "restart-task" && entry.Standalone != nil {
 		return plan, access.ErrDenied
 	}
@@ -341,7 +341,7 @@ func (p Policy) beginTaskRestart(s state.State, a Apps, op UserOperation) (map[s
 	if err != nil || plan.Target != q.Target || plan.StandaloneRevision == 0 && op.Change.Expected > plan.InventoryRevision {
 		return nil, state.ConditionFailed
 	}
-	entry := a.entries[appKey(q.Tenant, plan.App)]
+	entry := a.entry(appKey(q.Tenant, plan.App))
 	if entry.Standalone != nil {
 		if StandaloneCASAllowed(op.Change) {
 			if !StandaloneCASAllowed(op.Change) || q.ManagementTarget == nil || plan.ManagementTarget == nil || *q.ManagementTarget != *plan.ManagementTarget || op.Change.Expected > entry.Standalone.Revision {
@@ -381,12 +381,12 @@ func (p Policy) beginTaskRestart(s state.State, a Apps, op UserOperation) (map[s
 		}
 		entry.Standalone = &m
 	}
-	a.entries[appKey(q.Tenant, plan.App)] = entry
+	a.setEntry(appKey(q.Tenant, plan.App), entry)
 	return p.appsCheckpoint(s, a)
 }
 
 func (a Apps) TaskRestart(tenant, app, operation string) (TaskRestartRecord, bool) {
-	entry, ok := a.entries[appKey(tenant, app)]
+	entry, ok := a.lookup(appKey(tenant, app))
 	if !ok {
 		return TaskRestartRecord{}, false
 	}
@@ -412,7 +412,7 @@ func (a Apps) TaskRestartStatus(tenant, app, operation string) *TaskRestartStatu
 }
 func (a Apps) TaskRestarts(owner [32]byte) []TaskRestartRecord {
 	var out []TaskRestartRecord
-	for _, entry := range a.entries {
+	for _, entry := range a.each() {
 		for _, r := range entry.TaskRestarts {
 			if r.Plan.Container.Owner == owner && (r.Control == nil || !r.Control.Terminal()) {
 				out = append(out, ownTaskRestart(r))
@@ -433,7 +433,7 @@ func (a Apps) TaskRestartPending(owner [32]byte, key string) bool {
 }
 func (a Apps) TaskRestartEvidence(owner [32]byte, key, native string, generation, revision uint64, before string) []TaskRestartRecord {
 	var out []TaskRestartRecord
-	for _, entry := range a.entries {
+	for _, entry := range a.each() {
 		for _, row := range entry.TaskRestarts {
 			t := row.Plan.Container
 			if t.Owner == owner && t.Instance == key && t.NativeID == native && t.Generation == generation && t.Revision == revision && t.StartedAt == before && row.RestartEvidence() != nil {

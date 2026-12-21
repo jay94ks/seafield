@@ -137,6 +137,8 @@ export interface OpView {
   resultFound?: boolean;
   resultCode?: number;
   resultReason?: string;
+  /** 그 이유의 닫힌 코드(state-refusal-codes). 없으면 문장만 보여 준다 */
+  resultReasonCode?: string;
   index?: number;
   revision?: number;
   submittedAt: string;

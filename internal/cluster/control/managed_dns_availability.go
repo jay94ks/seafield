@@ -50,7 +50,7 @@ func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now 
 		rows, loaded := byApp[app]
 		if !loaded {
 			rows = map[string]taskProjection{}
-			if entry, exists := apps.entries[appKey(config.Tenant, app)]; exists {
+			if entry, exists := apps.lookup(appKey(config.Tenant, app)); exists {
 				candidates, err := acceptedTaskCandidates(s, apps, entry.Inventory.Scope(), entry.Inventory.Claims())
 				if err != nil {
 					return nil, err
@@ -94,7 +94,7 @@ func taskCandidateAvailable(s state.State, row taskProjection, now uint64, eligi
 // The app health label uses the same serving evidence as DNS, including current
 // member isolation. One live instance cannot turn an unavailable peer Healthy.
 func (p Policy) ObserveAppReplicaHealth(s state.State, apps Apps, row *AppView, now uint64) error {
-	entry, exists := apps.entries[appKey(row.Tenant, row.App)]
+	entry, exists := apps.lookup(appKey(row.Tenant, row.App))
 	e, active := entry.Inventory.Execution()
 	if !exists || !active || e.Status() == "Stopping" || e.Status() == "Closed" {
 		return nil

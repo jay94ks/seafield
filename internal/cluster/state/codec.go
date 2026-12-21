@@ -5,6 +5,7 @@ package state
 import (
 	"encoding/binary"
 	"errors"
+	"unicode/utf8"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 )
@@ -52,6 +53,9 @@ func EncodeCommand(c Command) ([]byte, error) {
 		b = binary.LittleEndian.AppendUint32(b, uint32(len(s)))
 		b = append(b, s...)
 	}
+	if c.Release != "" && c.Features.Empty() {
+		return nil, ErrCommand
+	}
 	if !c.Features.Empty() {
 		list := c.Features.List()
 		if len(list) > MaxCommandFeatures {
@@ -63,6 +67,20 @@ func EncodeCommand(c Command) ([]byte, error) {
 				return nil, ErrCommand
 			}
 			b = binary.LittleEndian.AppendUint32(b, f.Code())
+		}
+		if c.Release != "" {
+			ids := c.ReleaseIDs()
+			if len(ids) > MaxRelease {
+				return nil, ErrCommand
+			}
+			b = append(b, byte(len(ids)))
+			for _, id := range ids {
+				if id == "" || len(id) > 256 || !utf8.ValidString(id) {
+					return nil, ErrCommand
+				}
+				b = binary.LittleEndian.AppendUint16(b, uint16(len(id)))
+				b = append(b, id...)
+			}
 		}
 	}
 	return b, nil
@@ -95,8 +113,35 @@ func DecodeCommand(b []byte) (Command, error) {
 	}
 	if len(b) != 0 {
 		n := int(b[0])
-		if n == 0 || n > MaxCommandFeatures || len(b) != 1+4*n {
+		if n == 0 || n > MaxCommandFeatures || len(b) < 1+4*n {
 			return Command{}, ErrCommand
+		}
+		rest := b[1+4*n:]
+		b = b[:1+4*n]
+		if len(rest) != 0 {
+			// The optional release block follows the features.
+			count := int(rest[0])
+			rest = rest[1:]
+			if count == 0 || count > MaxRelease {
+				return Command{}, ErrCommand
+			}
+			var ids []string
+			for i := 0; i < count; i++ {
+				if len(rest) < 2 {
+					return Command{}, ErrCommand
+				}
+				l := int(binary.LittleEndian.Uint16(rest))
+				rest = rest[2:]
+				if l == 0 || l > 256 || len(rest) < l || !utf8.ValidString(string(rest[:l])) {
+					return Command{}, ErrCommand
+				}
+				ids = append(ids, string(rest[:l]))
+				rest = rest[l:]
+			}
+			c.Release = JoinRelease(ids)
+			if len(rest) != 0 {
+				return Command{}, ErrCommand
+			}
 		}
 		list := make([]buildinfo.Feature, n)
 		for i := range list {

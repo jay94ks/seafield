@@ -125,7 +125,7 @@ func (p Policy) nodeDrainPlan(s state.State, session access.Session, at int64, q
 	// The plan begins each app's next operation on its own entries map so a
 	// later app plans against the earlier ones. apps is borrowed (it may be
 	// the shared decoded book), so that map must be this plan's own copy.
-	apps.entries = maps.Clone(apps.entries)
+	apps.setEntries(maps.Clone(apps.entryMap()))
 	c, err := p.Catalog(s)
 	if err != nil {
 		return out, err
@@ -146,7 +146,7 @@ func (p Policy) nodeDrainPlan(s state.State, session access.Session, at int64, q
 	slices.Sort(keys)
 	var queued []deployment.PlannedResource
 	for _, key := range keys {
-		entry := apps.entries[key]
+		entry := apps.entry(key)
 		execution, active := entry.Inventory.Execution()
 		indices := byApp[key]
 		reason := ""
@@ -394,7 +394,7 @@ func (p Policy) nodeDrainPlan(s state.State, session access.Session, at int64, q
 					}
 					entry.Inventory = inventory
 				}
-				apps.entries[key] = entry
+				apps.setEntry(key, entry)
 			}
 			out.Jobs = append(out.Jobs, job)
 			if job.Move != nil {
@@ -461,7 +461,7 @@ func (p Policy) beginNodeDrain(s state.State, op UserOperation, cmd state.Comman
 			continue
 		}
 		key := appKey(job.Tenant, job.App)
-		entry := apps.entries[key]
+		entry := apps.entry(key)
 		execution, found := entry.Inventory.Execution()
 		if !found {
 			return state.Refuse("the app has no execution")
@@ -516,7 +516,7 @@ func (p Policy) beginNodeDrain(s state.State, op UserOperation, cmd state.Comman
 
 		entry.Down = nil
 		entry.Compacted = nil
-		apps.entries[key] = entry
+		apps.setEntry(key, entry)
 	}
 	appWrites, code := p.appsCheckpoint(s, apps, uint64(op.At))
 	if code != state.Applied {
@@ -663,7 +663,7 @@ func (p Policy) nodeDrainStatus(s state.State, apps Apps, drain membership.Drain
 				row.State = string(move.Phase)
 			}
 		}
-		entry, found := apps.entries[appKey(job.Tenant, job.App)]
+		entry, found := apps.lookup(appKey(job.Tenant, job.App))
 		if found {
 			summary, exists := entry.Inventory.Operation(job.Operation)
 			if exists {

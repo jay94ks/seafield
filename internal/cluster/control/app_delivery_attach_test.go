@@ -21,7 +21,7 @@ func TestConfigureAppCDDoesNotAttachAPolicy(t *testing.T) {
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
 	managedDNSTaskCoreBegin(t, f, "plain-app", "10.80.1.2", "web", func(*deployment.Compose, *deployment.PlanningContext) {})
 	a, _ := f.p.Apps(f.s)
-	revision := a.entries[appKey("tenant", "plain-app")].Inventory.Revision()
+	revision := a.entry(appKey("tenant", "plain-app")).Inventory.Revision()
 	policy := cdTestPolicy("manual")
 	f.apply("attach", "configure-app-cd", revision, AppCDChange{Tenant: "tenant", App: "plain-app", Policy: &policy}, state.NotMet)
 }
@@ -68,7 +68,7 @@ func uploadSourceApp(t *testing.T, f *backupCoreFixture, id string, edit func(*d
 		f.apply(fmt.Sprintf("%s-part-%d", id, index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: id, Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]}, state.Applied)
 	}
 	apps, _ = f.p.Apps(f.s)
-	return AppBegin{Tenant: "tenant", App: "source-app", Deployment: "deploy", Upload: id, Operation: id}, apps.entries[appKey("tenant", "source-app")].Inventory.Revision()
+	return AppBegin{Tenant: "tenant", App: "source-app", Deployment: "deploy", Upload: id, Operation: id}, apps.entry(appKey("tenant", "source-app")).Inventory.Revision()
 }
 
 // Deploying an app that follows Git with x-sfc.cd changes only its policy:

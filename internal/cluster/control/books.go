@@ -26,6 +26,7 @@ var books = []Book{
 	compactBook,
 	clusterBackupBook,
 	certificatesBook,
+	certRecordsBook,
 	credentialsBook,
 	ingressManagementBook,
 	ingressTreeBook,

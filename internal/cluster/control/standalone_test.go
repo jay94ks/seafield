@@ -54,7 +54,7 @@ func standaloneCoreFixture(t *testing.T, lifetime string, serviceLines ...string
 		t.Fatal(err)
 	}
 	apps, _ := f.p.Apps(f.s)
-	apps.entries[appKey("tenant", scope.App)] = appEntry{Standalone: &m, Origin: origin, Inventory: inventory}
+	apps.setEntry(appKey("tenant", scope.App), appEntry{Standalone: &m, Origin: origin, Inventory: inventory})
 	writes, code := f.p.appsCheckpoint(f.s, apps)
 	if code != state.Applied {
 		t.Fatal(code)
@@ -71,7 +71,7 @@ func standaloneReportCore(t *testing.T, f *backupCoreFixture, scope, action, rea
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := a.entries[appKey("tenant", scope)]
+	e := a.entry(appKey("tenant", scope))
 	q := StandalonePolicyReport{Schema: 1, Kind: "standalone-policy", Cluster: f.p.Cluster, Reporter: [32]byte(f.node.Public().(ed25519.PublicKey)), Registration: appRegistrationDigest(e.Origin), Authorization: appRegistrationDigest(standalonePolicyOrigin(e)), Tenant: "tenant", App: scope, Action: action, Reason: reason, At: at, RootRevision: f.s.Object(AppsKey).Revision, Expected: e.Standalone.Revision, Epoch: f.s.ModuleEpoch()}
 	q.Signature = ed25519.Sign(f.node, StandalonePolicyBytes(q))
 	return q
@@ -93,7 +93,7 @@ func TestStandaloneAcceptedExpirationSurvivesUserRevisionWithoutForgedSession(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := apps.entries[appKey("tenant", scope)]
+	e := apps.entry(appKey("tenant", scope))
 	r, ok := e.Inventory.Retirement()
 	if !ok || e.Down != nil || e.Standalone.Cleanup == nil || r.ID != standalonePolicyID(q) || r.Actor != e.Origin.Session.User || f.p.authorizeAppRemoval(f.s, e) != nil {
 		t.Fatal("expiration did not retain original cleanup provenance")
@@ -185,11 +185,11 @@ func TestStandaloneAcceptedCleanupAdmitsOnlyDispatchedOriginalNodeRemoval(t *tes
 	if f.p.AdmitAppMutation(f.s, start) {
 		t.Fatal("cleanup granted node start authority")
 	}
-	entry := apps.entries[appKey("tenant", scope)]
+	entry := apps.entry(appKey("tenant", scope))
 	metadata := *entry.Standalone
 	metadata.Cleanup = nil
 	entry.Standalone = &metadata
-	apps.entries[appKey("tenant", scope)] = entry
+	apps.setEntry(appKey("tenant", scope), entry)
 	if f.p.admitAppRemoval(f.s, apps, cmd) {
 		t.Fatal("node command admitted without signed cleanup provenance")
 	}
@@ -301,7 +301,7 @@ func TestStandalonePinPreservesInventoryAndInternalScope(t *testing.T) {
 	if !bytes.Equal(original, encoded) {
 		t.Fatal("pin changed Task/writable-layer inventory")
 	}
-	m := a.entries[appKey("tenant", scope)].Standalone
+	m := a.entry(appKey("tenant", scope)).Standalone
 	if m.Lifetime != "fixed" || m.ExpiresAt != 0 || m.GraceSeconds != 0 || m.Restart != "on-failure" {
 		t.Fatal("pin retained temporary policy")
 	}
@@ -367,7 +367,7 @@ func TestStandaloneConnectionGraceRequiresAnActualDisconnect(t *testing.T) {
 // these cases do not claim admission, Docker creation, or native retirement.
 func TestStandaloneQuotaCountsUserTenantAndNodeIndependently(t *testing.T) {
 	makeApps := func(tenant, creator, node, lifetime string, count int) Apps {
-		a := Apps{entries: map[string]appEntry{}}
+		a := Apps{appEntries: map[string]appEntry{}}
 		for i := 0; i < count; i++ {
 			name := fmt.Sprintf("quota-%d", i)
 			m, err := (StandaloneDefinition{Name: name, Lifetime: lifetime}).metadata(tenant, creator, node, 2)
@@ -378,7 +378,7 @@ func TestStandaloneQuotaCountsUserTenantAndNodeIndependently(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a.entries[appKey(tenant, m.Scope)] = appEntry{Standalone: &m, Inventory: inventory}
+			a.setEntry(appKey(tenant, m.Scope), appEntry{Standalone: &m, Inventory: inventory})
 		}
 		return a
 	}
@@ -402,9 +402,9 @@ func TestStandaloneQuotaCountsUserTenantAndNodeIndependently(t *testing.T) {
 	a = makeApps("foreign", "creator", "node-a", "fixed", StandaloneLimitNode)
 	check(a, "tenant", "other", "node-a", "fixed", "STANDALONE_NODE_LIMIT")
 	check(a, "tenant", "other", "node-b", "fixed", "")
-	for key, e := range a.entries {
+	for key, e := range a.each() {
 		e.Standalone = nil // Ordinary apps do not consume standalone count quotas.
-		a.entries[key] = e
+		a.setEntry(key, e)
 	}
 	check(a, "foreign", "creator", "node-a", "temp", "")
 }

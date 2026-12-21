@@ -50,6 +50,21 @@ volumes and secrets, and keeps them running.
 | `sfcli` | Command-line client. Talks to a local or remote `sfcd` |
 | `sfc-web` | Web UI daemon. Runs as a managed app on a server and calls `sfcd` with each user's own session |
 
+## In production: a home lab behind one VPS
+
+![Home lab deployment: four P330 Tiny servers and a workstation on a private LAN behind a NAT router, with a public VPS as the ingress node](docs/architecture/images/home-lab-deployment.png)
+
+The author's own cluster runs on this setup and hosts real workloads:
+
+- **Four Lenovo P330 Tiny servers** on a private home LAN are the Raft voters and run the apps.
+- **The home network has no inbound ports.** It sits behind a consumer router (DHCP, NAT, firewall) on a 1 Gbps line.
+- **A small public VPS is the only public address.** It joins the cluster as a non-voting ingress node with
+  `dial: false`, terminates HTTP/HTTPS for outside users and serves app routes through a limited,
+  per-route gateway grant, without joining the apps' networks.
+- **The home servers dial out to the VPS.** SFCP sessions are opened from inside the LAN (the reverse tunnel in the
+  figure) and carry traffic both ways, so no port forwarding or VPN is needed.
+- **A workstation on the same LAN** runs `sfcli` and the build/signing tools.
+
 ## Quick start
 
 Requirements: Linux (amd64 or arm64; Ubuntu LTS is the tested target) and UDP port 7443 open between servers.

@@ -13,6 +13,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -65,31 +66,38 @@ func managedDNSProjectionFixtureWith(t *testing.T, onlyA bool) (*backupCoreFixtu
 
 // joinTestNodeB makes node-b a full member of the fixture's cluster.
 func joinTestNodeB(t *testing.T, f *backupCoreFixture) ed25519.PrivateKey {
+	return joinTestNode(t, f, "node-b", 125, "127.0.0.1:8002", 12)
+}
+
+// joinTestNode makes name a full member of the fixture's cluster: its key is
+// seeded by seed, its join runs at configuration index idx (each node joins
+// at a later one than the previous).
+func joinTestNode(t *testing.T, f *backupCoreFixture, name string, seed byte, endpoint string, idx uint64) ed25519.PrivateKey {
 	t.Helper()
-	b := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{125}, 32))
+	b := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32))
 	bkey := [32]byte(b.Public().(ed25519.PublicKey))
 	akey := [32]byte(f.node.Public().(ed25519.PublicKey))
 	d, err := f.p.Members(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := config.Peer{ID: "node-b", Name: "node-b", Key: hex.EncodeToString(bkey[:]), Endpoint: "127.0.0.1:8002"}
-	d, err = d.Invite(peer, "mock-join-b", nil)
+	peer := config.Peer{ID: name, Name: nodeid.Name(name), Key: hex.EncodeToString(bkey[:]), Endpoint: endpoint}
+	d, err = d.Invite(peer, "mock-join-"+name, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, _ := d.Entry("node-b")
-	d, err = d.Dispatch("node-b", entry.Revision, entry.Job.Pending.ID, 10, akey)
+	entry, _ := d.Entry(name)
+	d, err = d.Dispatch(name, entry.Revision, entry.Job.Pending.ID, idx-2, akey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, _ = d.Entry("node-b")
-	d, err = d.Observe("node-b", entry.Revision, entry.Job.Pending.ID, 12, peer)
+	entry, _ = d.Entry(name)
+	d, err = d.Observe(name, entry.Revision, entry.Job.Pending.ID, idx, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, _ = d.Entry("node-b")
-	ack := membership.Ack{Schema: 1, Cluster: f.p.Cluster, Node: "node-b", JoinID: entry.JoinID, Key: bkey, ConfigurationIndex: 12, AppliedIndex: 13}
+	entry, _ = d.Entry(name)
+	ack := membership.Ack{Schema: 1, Cluster: f.p.Cluster, Node: name, JoinID: entry.JoinID, Key: bkey, ConfigurationIndex: idx, AppliedIndex: idx + 1}
 	ack.Signature = ed25519.Sign(b, membership.AckBytes(ack))
 	d, err = d.Installed(ack, entry.Revision)
 	if err != nil {
@@ -99,7 +107,7 @@ func joinTestNodeB(t *testing.T, f *backupCoreFixture) ed25519.PrivateKey {
 	if code != state.Applied {
 		t.Fatal(code)
 	}
-	f.s, _, err = state.ApplyReduced(f.s, f.s.Index()+1, state.Command{Kind: state.Module, Actor: "anchor", Epoch: 1, RequestID: "mock-members", Key: MembersKey, Value: "fixture"}, nil, func(state.State, state.Command) (map[string][]byte, state.Code) { return writes, state.Applied })
+	f.s, _, err = state.ApplyReduced(f.s, f.s.Index()+1, state.Command{Kind: state.Module, Actor: "anchor", Epoch: 1, RequestID: "mock-members-" + name, Key: MembersKey, Expected: f.s.Object(MembersKey).Revision, Value: "fixture"}, nil, func(state.State, state.Command) (map[string][]byte, state.Code) { return writes, state.Applied })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +157,7 @@ func TestManagedDNSProjectionCoreOwnersCASAndFrozenSnapshot(t *testing.T) {
 		t.Fatal("original report receipt missing")
 	}
 	apps, err := f.p.Apps(f.s)
-	if err != nil || len(apps.entries) != 0 || apps.network == nil || len(apps.network.Groups) != 1 {
+	if err != nil || apps.count() != 0 || apps.network == nil || len(apps.network.Groups) != 1 {
 		t.Fatal("management projection became a fake app", err)
 	}
 	group := apps.network.Groups[0]

@@ -19,7 +19,7 @@ func (p Policy) ExplainAppFinish(s state.State, r AppProgress) string {
 	if err != nil {
 		return "APPS_UNREADABLE"
 	}
-	entry, ok := a.entries[appKey(r.Tenant, r.App)]
+	entry, ok := a.lookup(appKey(r.Tenant, r.App))
 	switch {
 	case !ok:
 		return "APP_MISSING"
@@ -90,7 +90,7 @@ func (p Policy) ExplainAppObserve(s state.State, r AppProgress) string {
 	if err != nil {
 		return "APPS_UNREADABLE"
 	}
-	entry, ok := a.entries[appKey(r.Tenant, r.App)]
+	entry, ok := a.lookup(appKey(r.Tenant, r.App))
 	switch {
 	case !ok:
 		return "APP_MISSING"
@@ -175,7 +175,7 @@ func (p Policy) ExplainAppStageStep(s state.State, r AppProgress) string {
 	if err != nil {
 		return "APPS_UNREADABLE"
 	}
-	entry, ok := a.entries[appKey(r.Tenant, r.App)]
+	entry, ok := a.lookup(appKey(r.Tenant, r.App))
 	switch {
 	case !ok:
 		return "APP_MISSING"

@@ -382,6 +382,11 @@ type Link struct {
 	// Dialer is the node that opened the SFCP session now carrying the
 	// pair's traffic (this node or Peer); empty while the link is down.
 	Dialer string `json:",omitempty"`
+	// ShutdownAt (Unix milliseconds) is set while the link is down because the
+	// peer closed its connections with its shutdown signal: a planned stop. A
+	// peer that crashed, was cut off or timed out leaves it zero. A new
+	// connection clears it.
+	ShutdownAt uint64 `json:",omitempty"`
 	// Via is the member whose transit session carries the pair's traffic;
 	// empty when the link is direct (devel/design/sfcp-transit.md).
 	Via string `json:",omitempty"`
@@ -510,7 +515,7 @@ func (r Report) Valid() bool {
 	}
 	if l := r.Link; l != nil {
 		count++
-		if !lifecycle.ValidID(l.Peer) || l.Peer == r.Node || l.ID != PairID(r.Node, l.Peer) || l.State != "up" && l.State != "degraded" && l.State != "down" || l.LastHandshakeAt > r.At || l.LastChangeAt > r.At || l.LastChangeAt == 0 || l.Measurement == "" || len(l.Measurement) > 64 || l.Dialer != "" && l.Dialer != r.Node && l.Dialer != l.Peer || l.Via != "" && (!lifecycle.ValidID(l.Via) || l.Via == r.Node || l.Via == l.Peer || l.Dialer == "") {
+		if !lifecycle.ValidID(l.Peer) || l.Peer == r.Node || l.ID != PairID(r.Node, l.Peer) || l.State != "up" && l.State != "degraded" && l.State != "down" || l.LastHandshakeAt > r.At || l.LastChangeAt > r.At || l.LastChangeAt == 0 || l.ShutdownAt > r.At || l.ShutdownAt != 0 && l.State != "down" || l.Measurement == "" || len(l.Measurement) > 64 || l.Dialer != "" && l.Dialer != r.Node && l.Dialer != l.Peer || l.Via != "" && (!lifecycle.ValidID(l.Via) || l.Via == r.Node || l.Via == l.Peer || l.Dialer == "") {
 			return false
 		}
 		for _, n := range []*float64{l.RTTMillis, l.LossPct} {

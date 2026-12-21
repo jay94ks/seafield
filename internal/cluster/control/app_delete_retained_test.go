@@ -74,7 +74,7 @@ func retainedNamespaceFixture(t *testing.T) (Policy, state.State, Apps, access.C
 		t.Fatal("decode", err)
 	}
 	b, _ := deployment.NewBindings(p.Cluster)
-	a := Apps{entries: map[string]appEntry{appKey(golden.Tenant, golden.App): {Inventory: i, Origin: origin, Down: &down}}, bindings: b}
+	a := Apps{appEntries: map[string]appEntry{appKey(golden.Tenant, golden.App): {Inventory: i, Origin: origin, Down: &down}}, bindings: b}
 	s, err := state.New(golden.Namespace.Actor)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestAppDeleteRemovesRetainedNamespaceRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal("the apps book does not decode after the delete:", err)
 	}
-	if _, exists := after.entries[appKey(golden.Tenant, golden.App)]; exists || len(after.entries) != 0 {
+	if _, exists := after.lookup(appKey(golden.Tenant, golden.App)); exists || after.count() != 0 {
 		t.Fatal("the app is still in the book")
 	}
 }

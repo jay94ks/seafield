@@ -120,7 +120,7 @@ func validStandaloneMetadata(m *StandaloneMetadata, scope deployment.AppScope) b
 	return (m.Mode == "shell" || m.Mode == "entrypoint") && validStandaloneExtension(m, scope)
 }
 func (a Apps) standalone(tenant, name string) (string, appEntry, bool) {
-	for key, e := range a.entries {
+	for key, e := range a.each() {
 		if e.Standalone != nil && e.Inventory.Scope().Tenant == tenant && e.Standalone.Name == name {
 			return key, e, true
 		}
@@ -138,14 +138,14 @@ func (a Apps) StandaloneScope(tenant, name string) (string, bool) {
 	return e.Inventory.Scope().App, true
 }
 func (a Apps) StandaloneName(tenant, scope string) (string, bool) {
-	e, ok := a.entries[appKey(tenant, scope)]
+	e, ok := a.lookup(appKey(tenant, scope))
 	if !ok || e.Standalone == nil {
 		return "", false
 	}
 	return e.Standalone.Name, true
 }
 func (a Apps) IsStandalone(tenant, scope string) bool {
-	e, ok := a.entries[appKey(tenant, scope)]
+	e, ok := a.lookup(appKey(tenant, scope))
 	return ok && e.Standalone != nil
 }
 
@@ -166,13 +166,13 @@ func (p Policy) StandalonePage(s state.State, session access.Session, at int64, 
 		return nil, "", err
 	}
 	var keys []string
-	for key, e := range a.entries {
+	for key, e := range a.each() {
 		if e.Standalone != nil && e.Inventory.Scope().Tenant == tenant && e.Standalone.Name > after && (name == "" || name == e.Standalone.Name) {
 			keys = append(keys, key)
 		}
 	}
 	slices.SortFunc(keys, func(x, y string) int {
-		return strings.Compare(a.entries[x].Standalone.Name, a.entries[y].Standalone.Name)
+		return strings.Compare(a.entry(x).Standalone.Name, a.entry(y).Standalone.Name)
 	})
 	var out []StandaloneView
 	next := ""
@@ -181,7 +181,7 @@ func (p Policy) StandalonePage(s state.State, session access.Session, at int64, 
 			next = out[len(out)-1].Metadata.Name
 			break
 		}
-		e := a.entries[key]
+		e := a.entry(key)
 		m := *e.Standalone
 		m.LastChange = nil
 		m.LastExtension = nil
@@ -238,7 +238,7 @@ func (p Policy) reduceStandalonePin(s state.State, a Apps, op UserOperation) (ma
 	m.Revision++
 	m.LastChange = &op
 	e.Standalone = &m
-	a.entries[key] = e
+	a.setEntry(key, e)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }
 
@@ -255,7 +255,7 @@ func (p Policy) authorizeStandalone(c access.Catalog, op UserOperation) error {
 
 func standaloneQuota(a Apps, tenant, user, node, lifetime string) error {
 	users, tenants, nodes := 0, 0, 0
-	for _, e := range a.entries {
+	for _, e := range a.each() {
 		if e.Standalone == nil {
 			continue
 		}
@@ -292,6 +292,6 @@ func standaloneDefinition(raw json.RawMessage) (StandaloneDefinition, error) {
 }
 
 func (a Apps) StandaloneStopped(tenant, scope string) bool {
-	e, ok := a.entries[appKey(tenant, scope)]
+	e, ok := a.lookup(appKey(tenant, scope))
 	return ok && e.Standalone != nil && e.Standalone.Desired == "stopped"
 }

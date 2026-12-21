@@ -24,9 +24,9 @@ func (r *Runtime) advanceAppTaskEngineRestarts(ctx context.Context, v cluster.Vi
 	if r.reports == nil {
 		return false, nil
 	}
-	for _, w := range apps.AppTaskWork(r.Identity.Public) {
+	return holdEachApp("engine-restart", apps.AppTaskWork(r.Identity.Public), func(w control.AppTaskWork) (string, string) { return w.Tenant, w.App }, func(w control.AppTaskWork) (bool, error) {
 		if !w.Exited || !r.stoppedByEngine(w.Target.NativeID) || apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
-			continue
+			return false, nil
 		}
 		q := control.AppTaskPolicyReport{Schema: 1, Kind: "app-task-policy", Action: "restart", Reason: "engine-stopped", Tenant: w.Tenant, App: w.App, Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Registration: w.Registration, Target: w.Target, RootRevision: v.State.Object(control.AppsKey).Revision, Expected: v.State.Object(control.AppsKey).Revision, Epoch: v.State.ModuleEpoch(), At: time.Now().Unix()}
 		if r.Identity.Public != q.Reporter {
@@ -35,7 +35,7 @@ func (r *Runtime) advanceAppTaskEngineRestarts(ctx context.Context, v cluster.Vi
 		}
 		q.Signature = r.sign(control.AppTaskPolicyBytes(q))
 		if code := r.controlPolicy.CheckAppTaskPolicy(v.State, q); code != state.Applied {
-			continue
+			return false, nil
 		}
 		raw, _ := json.Marshal(q)
 		reply, err := r.appCall(ctx, "app-task-policy-report", raw)
@@ -49,6 +49,6 @@ func (r *Runtime) advanceAppTaskEngineRestarts(ctx context.Context, v cluster.Vi
 			logsub.Infof(logsub.Engine, "task %s: the engine stopped it while it ran; starting it again", w.Target.Instance)
 			return true, nil
 		}
-	}
-	return false, nil
+		return false, nil
+	})
 }

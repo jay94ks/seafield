@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -152,11 +151,11 @@ func (p Policy) shadowDecodeApps(s state.State, raw []byte, revision uint64) (Ap
 var appsShadowCompared atomic.Int64
 
 func sameApps(a, b Apps) string {
-	if a.Revision != b.Revision || !slices.Equal(slices.Sorted(maps.Keys(a.entries)), slices.Sorted(maps.Keys(b.entries))) {
+	if a.Revision != b.Revision || !slices.Equal(slices.Sorted(a.keys()), slices.Sorted(b.keys())) {
 		return "rows"
 	}
-	for key, x := range a.entries {
-		y := b.entries[key]
+	for key, x := range a.each() {
+		y := b.entry(key)
 		xi, err1 := x.Inventory.Encode()
 		yi, err2 := y.Inventory.Encode()
 		xm, err3 := json.Marshal(x)

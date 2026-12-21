@@ -247,8 +247,6 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 				return r.storeReport(s.Peer().Key, b)
 			case sfcp.KindAppRenewal:
 				return r.receiveAppRenewal(ctx, s, b)
-			case sfcp.KindBackendReport:
-				return r.receiveBackendReport(s, b)
 			case sfcp.KindHoldSync:
 				return r.receiveHoldSync(ctx, s, b)
 			}
@@ -377,6 +375,7 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 			return nil
 		})},
 		{name: "certificates", books: []string{control.CertificatesKey, control.IngressTreeKey, control.CatalogKey}, drift: moduleDrift, run: plain(r.reconcileCertificates)},
+		{name: "certificate-bodies", books: []string{control.CertRecordsKey, control.MembersKey, control.CatalogKey}, on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileCertificateBodies)},
 		{name: "ingress-blocks", drift: moduleDrift, run: func(ctx context.Context) (wait.Result, error) {
 			v, err := view(ctx)
 			if err == nil {

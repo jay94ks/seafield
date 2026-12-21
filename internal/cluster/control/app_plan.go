@@ -106,6 +106,8 @@ type AppPlanOptions struct {
 	ReplaceAll bool
 	// IngressDefaults is the cluster's app-ingress-defaults feature.
 	IngressDefaults bool
+	// SurgeInputs is the cluster's app-surge-inputs feature.
+	SurgeInputs bool
 	// BindingNeeds is the cluster's app-binding-needs feature: a Task whose
 	// live binding's needs differ from the plan's is planned as Replace.
 	BindingNeeds bool
@@ -173,6 +175,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	ctx.Features[deployment.FeatureGatewayApproval] = opt.GatewayApproval
 	ctx.Features[deployment.FeatureGatewayBackendGrant] = opt.GatewayBackendGrant
 	ctx.Features[deployment.FeatureIngressDefaults] = opt.IngressDefaults
+	ctx.Features[deployment.FeatureSurgeInputs] = opt.SurgeInputs
 	if r.ReplaceAll && !opt.ReplaceAll {
 		return nil, &deployment.InputError{Code: "FEATURE_UNAVAILABLE", Path: "replace-all"}
 	}
@@ -241,7 +244,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 			if e != nil {
 				return nil, e
 			}
-			if entry, exists := apps.entries[appKey(tenant, name)]; exists && entry.Standalone == nil {
+			if entry, exists := apps.lookup(appKey(tenant, name)); exists && entry.Standalone == nil {
 				ctx.Deployment = entry.Inventory.Scope().Deployment
 			}
 		}
@@ -253,7 +256,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 			if e != nil {
 				return nil, e
 			}
-			if entry, exists := apps.entries[appKey(tenant, plan.Scope().App)]; exists && entry.Standalone == nil {
+			if entry, exists := apps.lookup(appKey(tenant, plan.Scope().App)); exists && entry.Standalone == nil {
 				used = entry.Inventory.RefOwnShareUsed(plan)
 			}
 			if !used {
@@ -267,7 +270,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 		if e != nil {
 			return nil, e
 		}
-		if entry, exists := apps.entries[appKey(tenant, plan.Scope().App)]; exists && (entry.Standalone == nil) != (r.Standalone == nil) {
+		if entry, exists := apps.lookup(appKey(tenant, plan.Scope().App)); exists && (entry.Standalone == nil) != (r.Standalone == nil) {
 			return nil, access.ErrConflict
 		}
 	}

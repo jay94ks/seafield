@@ -39,11 +39,11 @@ func TestCDApproverMayDecideOnlyThatApp(t *testing.T) {
 	reviewer.Signature = ed25519.Sign(f.node, access.SessionBytes(reviewer))
 
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entries[appKey("tenant", "source-app")]
+	entry := apps.entry(appKey("tenant", "source-app"))
 	selection, _ := entry.Delivery.CandidateSelection()
 	reject := func(id string) state.Command {
 		apps, _ := f.p.Apps(f.s)
-		entry := apps.entries[appKey("tenant", "source-app")]
+		entry := apps.entry(appKey("tenant", "source-app"))
 		return signedAs(t, f, reviewer, id, "cd-reject", entry.Delivery.Revision(), AppCDDecisionChange{Tenant: "tenant", App: "source-app", Candidate: selection.Candidate, Target: appSyncTarget(entry)})
 	}
 	// Without the grant a viewer cannot decide.
@@ -53,10 +53,10 @@ func TestCDApproverMayDecideOnlyThatApp(t *testing.T) {
 	applyRestartCore(t, f, signedAs(t, f, reviewer, "self-grant", "grant-cd-approver", entry.Delivery.Revision(), AppCDApproverChange{Tenant: "tenant", App: "source-app", User: "reviewer"}), state.Forbidden)
 	// The manager grants; the CD record shows the approver.
 	apps, _ = f.p.Apps(f.s)
-	entry = apps.entries[appKey("tenant", "source-app")]
+	entry = apps.entry(appKey("tenant", "source-app"))
 	applyRestartCore(t, f, signedAs(t, f, f.session, "grant", "grant-cd-approver", entry.Delivery.Revision(), AppCDApproverChange{Tenant: "tenant", App: "source-app", User: "reviewer"}), state.Applied)
 	apps, _ = f.p.Apps(f.s)
-	entry = apps.entries[appKey("tenant", "source-app")]
+	entry = apps.entry(appKey("tenant", "source-app"))
 	if !slices.Equal(appCDView(entry).Approvers, []string{"reviewer"}) {
 		t.Fatal("approver view", appCDView(entry).Approvers)
 	}
@@ -64,14 +64,14 @@ func TestCDApproverMayDecideOnlyThatApp(t *testing.T) {
 	fieldCASObservation(t, f)
 	applyRestartCore(t, f, reject("reject-granted"), state.Applied)
 	apps, _ = f.p.Apps(f.s)
-	if !apps.entries[appKey("tenant", "source-app")].Delivery.Rejected() {
+	if !apps.entry(appKey("tenant", "source-app")).Delivery.Rejected() {
 		t.Fatal("approver rejection not recorded")
 	}
 	// Revoked: decisions stop.
-	entry = apps.entries[appKey("tenant", "source-app")]
+	entry = apps.entry(appKey("tenant", "source-app"))
 	applyRestartCore(t, f, signedAs(t, f, f.session, "revoke", "revoke-cd-approver", entry.Delivery.Revision(), AppCDApproverChange{Tenant: "tenant", App: "source-app", User: "reviewer"}), state.Applied)
 	apps, _ = f.p.Apps(f.s)
-	if v := appCDView(apps.entries[appKey("tenant", "source-app")]); v.Approvers != nil {
+	if v := appCDView(apps.entry(appKey("tenant", "source-app"))); v.Approvers != nil {
 		t.Fatal("approver kept", v.Approvers)
 	}
 	if CommandKey("grant-cd-approver") != AppsKey {
@@ -94,7 +94,7 @@ func TestCDApproverApprovalIsAccepted(t *testing.T) {
 	reviewer.Signature = ed25519.Sign(f.node, access.SessionBytes(reviewer))
 	entry := func() appEntry {
 		apps, _ := f.p.Apps(f.s)
-		return apps.entries[appKey("tenant", "source-app")]
+		return apps.entry(appKey("tenant", "source-app"))
 	}
 	applyRestartCore(t, f, signedAs(t, f, f.session, "grant", "grant-cd-approver", entry().Delivery.Revision(), AppCDApproverChange{Tenant: "tenant", App: "source-app", User: "reviewer"}), state.Applied)
 	fieldCASObservation(t, f)

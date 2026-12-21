@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -388,21 +389,8 @@ func nodeStorageAddCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			if !allowSystemDisk {
-				// A directory on the system disk can fill it and stop the
-				// node: ask for an explicit --allow-system-disk. When the
-				// node's mounts cannot be read nothing is guessed.
-				if mounts, ok := nodeMounts(c, g, s, node); ok && onSystemDisk(path, mounts) {
-					warning := fmt.Sprintf("%s is on the system disk of node %s, not on a separately mounted disk; data written there can fill it and stop the node.", path, node)
-					p := g.Prompter(c)
-					if !p.Yes && (!p.Interactive || p.NoInput) {
-						return fmt.Errorf("%s Use --allow-system-disk to register it anyway", warning)
-					}
-					fmt.Fprintln(c.Out, warning)
-					if err := p.Confirm("Go ahead?"); err != nil {
-						return err
-					}
-				}
+			if err := systemDiskGate(c.Out, g.Prompter(c), node, path, allowSystemDisk, func() ([]string, bool) { return nodeMounts(c, g, s, node) }); err != nil {
+				return err
 			}
 			definition := nodestorage.Definition{Node: node, ID: name, Path: path}
 			switch code, other := nodestorage.AddConflict(current.Roots, definition); code {
@@ -597,6 +585,27 @@ func onSystemDisk(path string, mounts []string) bool {
 		}
 	}
 	return true
+}
+
+// systemDiskGate asks before a directory on the system disk becomes storage: a
+// directory there can fill the disk and stop the node. --allow-system-disk
+// skips it (mounts are not even read); when the node's mounts cannot be read
+// nothing is guessed; without a terminal (or with --no-input) it refuses and
+// names the flag.
+func systemDiskGate(out io.Writer, p cli.Prompter, node, path string, allow bool, mounts func() ([]string, bool)) error {
+	if allow {
+		return nil
+	}
+	list, ok := mounts()
+	if !ok || !onSystemDisk(path, list) {
+		return nil
+	}
+	warning := fmt.Sprintf("%s is on the system disk of node %s, not on a separately mounted disk; data written there can fill it and stop the node.", path, node)
+	if !p.Yes && (!p.Interactive || p.NoInput) {
+		return fmt.Errorf("%s Use --allow-system-disk to register it anyway", warning)
+	}
+	fmt.Fprintln(out, warning)
+	return p.Confirm("Go ahead?")
 }
 
 // nodeMounts reads the mount points of node's filesystems (system

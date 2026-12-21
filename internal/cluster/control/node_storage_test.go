@@ -91,6 +91,17 @@ func (f *nodeStorageFixture) checkpoint(key string, writes map[string][]byte) {
 
 func (f *nodeStorageFixture) apply(actor, action string, expected uint64, payload any, want state.Code) state.Command {
 	f.t.Helper()
+	cmd, r := f.try(actor, action, expected, payload)
+	if r.Code != want {
+		f.t.Fatal(action, r.Code, want)
+	}
+	return cmd
+}
+
+// try applies the change and keeps the state only when it was applied; it
+// returns the verdict instead of checking it (gate tables read the verdict).
+func (f *nodeStorageFixture) try(actor, action string, expected uint64, payload any) (state.Command, state.Result) {
+	f.t.Helper()
 	f.next++
 	raw, err := ChangeBytes(action, actor, expected, payload)
 	if err != nil {
@@ -112,11 +123,11 @@ func (f *nodeStorageFixture) apply(actor, action string, expected uint64, payloa
 	}
 	cmd.Features = f.features
 	n, r, err := state.ApplyTransactional(f.s, f.s.Index()+1, cmd, f.p.ValidateManaged, f.p.Reduce, f.p.AdmitModule, f.p.AdmitAppMutation, f.p.AdmitAppPatch)
-	if err != nil || r.Code != want {
-		f.t.Fatal(action, r.Code, want, err)
+	if err != nil {
+		f.t.Fatal(action, err)
 	}
 	f.s = n
-	return cmd
+	return cmd, r
 }
 
 func (f *nodeStorageFixture) root() nodestorage.Root {

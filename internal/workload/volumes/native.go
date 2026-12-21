@@ -78,7 +78,12 @@ func decodeNative(raw string) (NativeSpec, error) {
 	return s, nil
 }
 
-type nativeDriver struct{ engine *engine.Client }
+type nativeDriver struct {
+	engine *engine.Client
+	// adopted names, from a committed Adopted record, the volume an old
+	// cluster left under this key (nil: none are adopted).
+	adopted func(key string) (engine.AdoptedVolume, bool)
+}
 
 func (d nativeDriver) parameters(key string, op reconcile.Operation) (NativeSpec, engine.Identity, error) {
 	s, err := decodeNative(op.Target.Spec)
@@ -86,6 +91,12 @@ func (d nativeDriver) parameters(key string, op reconcile.Operation) (NativeSpec
 		return s, engine.Identity{}, ErrNativeVolume
 	}
 	id, err := d.engine.Identity("volume", key, op.Target)
+	if err != nil || d.adopted == nil {
+		return s, id, err
+	}
+	if a, ok := d.adopted(key); ok {
+		id, err = id.Adopt(a)
+	}
 	return s, id, err
 }
 func matchNative(v volume.Volume, id engine.Identity) bool {
@@ -198,6 +209,11 @@ func (d nativeDriver) Execute(ctx context.Context, key string, op reconcile.Oper
 		return d.inspect(ctx, key, op, false)
 	}
 	if cerrdefs.IsNotFound(err) {
+		if id.Adopted() {
+			// An adopted volume is never created over: if the engine does
+			// not hold it, the adoption is wrong and nothing is made.
+			return reconcile.EffectNotApplied, engine.ErrOwnership
+		}
 		if err = ctx.Err(); err != nil {
 			return reconcile.EffectNotApplied, err
 		}
@@ -229,6 +245,13 @@ type NativeManager struct {
 	fixed *FixedManager
 }
 
+// SetAdopted gives the manager the committed adoptions: for a native key, the
+// volume an old cluster left (its exact engine name and owner label). Set once
+// before use; nil means none are adopted.
+func (m *NativeManager) SetAdopted(f func(key string) (engine.AdoptedVolume, bool)) {
+	m.driver.adopted = f
+}
+
 func (m *NativeManager) declaration(key string) *sync.Mutex {
 	v, _ := m.declarations.LoadOrStore(key, new(sync.Mutex))
 	return v.(*sync.Mutex)
@@ -243,7 +266,7 @@ func OpenNative(path string, c *engine.Client) (*NativeManager, error) {
 		return nil, err
 	}
 	j.LogAs(logsub.Volume)
-	m := &NativeManager{journal: j, driver: nativeDriver{c}, archiveIO: systemArchiveFiles()}
+	m := &NativeManager{journal: j, driver: nativeDriver{engine: c}, archiveIO: systemArchiveFiles()}
 	for _, key := range j.Keys() {
 		r, e := j.Read(key)
 		if e != nil {

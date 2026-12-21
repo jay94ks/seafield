@@ -19,7 +19,7 @@
 | state | 뜻 | HTTP |
 |---|---|---|
 | `applied` | Result.Code 0 | 200 |
-| `failed` | 전달됐고 Result.Code ≠ 0 (`resultCode`: 1 CAS 실패(읽은 뒤 그사이 바뀜, 다시 읽고 보내면 된다), 2 Invalid, 3 요청 충돌, 4 Forbidden, 5 Expired, 6 LedgerFull, 51 NotMet(지금 상태에서 조건이 맞지 않음, 다시 보내도 같다. `resultReason`에 sfcd가 남긴 이유 문장이 온다)) | 200 |
+| `failed` | 전달됐고 Result.Code ≠ 0 (`resultCode`: 1 CAS 실패(읽은 뒤 그사이 바뀜, 다시 읽고 보내면 된다), 2 Invalid, 3 요청 충돌, 4 Forbidden, 5 Expired, 6 LedgerFull, 51 NotMet(지금 상태에서 조건이 맞지 않음, 다시 보내도 같다. `resultReason`(그 이유의 닫힌 코드를 영수증이 실으면 `resultReasonCode`, 보여 주기만 하고 판단에 쓰지 않는다)에 sfcd가 남긴 이유 문장이 온다)) | 200 |
 | `rejected` | sfcd가 실행 전에 거부(`errorCode`: denied/invalid/unsupported/expired/ledger-full/not-session-issuer) 또는 보내기 전 로컬 실패 . sfcd가 거부 이유를 주면 `refusal`에 그 코드가 온다(예: `FEATURE_UNAVAILABLE`: 이 변경이 쓰는 기능을 아직 모든 노드가 켜지 않음) | 200 |
 | `unknown` | 결과 불명(`errorCode`: unknown/not-leader/unavailable/closed/disconnected). 원 operation을 보존한다 | 202 |
 
@@ -38,7 +38,7 @@
   - `COMPAT_FEDERATION_FULL`(48): 계정이 외부 JWT 교환 규칙(`add-compat-federation`)을 16개 가지고 있다. 쓰지 않는 규칙을 지우게 이끈다.
   - `REGISTRY_VOLUME_NOT_READY`(49): 레지스트리(`put-registry`)가 가리킨 Volume이 아직 만들어지는 중(Reserved·Creating)이다. 더 이상 '그사이 바뀜'(`RECORD_CHANGED`)으로 보이지 않는다. 상태가 Ready가 된 뒤 다시 만들게 이끈다. 이 코드는 X10 항목 없이 reducer가 돌려준다.
   - `NODE_NAME_NOT_CLEANED`(50): VPS 서버 만들기(`create-vps-node`)가 제거된 노드의 이름을 썼는데, 그 노드의 기록을 노드 정리(`node cleanup`)가 아직 놓지 않았다. 정리를 먼저 하거나 다른 이름을 쓰게 이끈다. 정리가 끝난 이름은 초대와 같은 규칙으로 다시 쓸 수 있다.
-  - NotMet(51): 이유 코드 대신 `resultReason`에 영어 문장(200바이트 이하, 커밋된 상태만으로 정해짐)이 온다. 화면은 그 문장을 그대로 보여 준다. 정리되지 않은 이전 배포 위의 배포는 이 코드여도 `errorCode`가 `earlier-deployment-unsettled`, 볼륨 만들기 거절은 `VOLUME_CREATE_REFUSED`다.
+  - NotMet(51): 이유 코드 대신 `resultReason`에 영어 문장(200바이트 이하, 커밋된 상태만으로 정해짐)이 온다. 영수증이 닫힌 코드(state-refusal-codes)를 실었거나 그 문장이 등록된 문장이면 `resultReasonCode`가 함께 온다(없으면 생략, 옛 기록은 문장만). 화면은 문장 뒤에 `[코드]`로 보여 주며 코드로 판단하지 않는다. 화면은 그 문장을 그대로 보여 준다. 정리되지 않은 이전 배포 위의 배포는 이 코드여도 `errorCode`가 `earlier-deployment-unsettled`, 볼륨 만들기 거절은 `VOLUME_CREATE_REFUSED`다.
   - `VOLUME_CREATE_REFUSED`(웹이 붙임): 데이터 저장소 만들기·고정 등록이 sfcd에서 결과 1로 끝났다. '그사이 다른 사람이 바꿨습니다' 대신 한도·용량, 같은 이름, 앱이 쓰는 이름을 확인하게 이끈다. sfcd가 위 `VOLUME_SIZE_REQUIRED`·`VOLUME_LIMIT_MISSING`·`VOLUME_LIMIT_OWNER_CHANGED`(33–35)를 실어 보내면 그 코드와 문구를 쓴다(R2부터).
 - 같은 사용자가 같은 opId·같은 내용을 다시 보내면 **재전송하지 않고** 저장된 op를 돌려준다. 다른 내용이면 409 `op-conflict`.
 - `unknown`에는 새 opId 재제출 버튼을 두지 않는다. 아래 두 끝점만 쓴다.

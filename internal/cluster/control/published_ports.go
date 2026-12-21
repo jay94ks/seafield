@@ -61,13 +61,13 @@ func (p Policy) projectPublishedPorts(s state.State, result *ResourceProjection,
 			return err
 		}
 	}
-	keys := make([]string, 0, len(apps.entries))
-	for key := range apps.entries {
+	keys := make([]string, 0, apps.count())
+	for key := range apps.each() {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		entry := apps.entries[key]
+		entry := apps.entry(key)
 		for _, claim := range entry.readClaims() {
 			if !claim.Removed {
 				if err := step(claim.Step); err != nil {

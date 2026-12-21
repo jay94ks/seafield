@@ -43,7 +43,7 @@ func (a Apps) reusableRow(key string, entry appEntry) (appRow, bool) {
 	if !ok || !appRowReuse {
 		return appRow{}, false
 	}
-	prior, ok := a.entries[key]
+	prior, ok := a.lookup(key)
 	if !ok || prior.Inventory.Revision() != entry.Inventory.Revision() || prior.Inventory.ViewKey() != entry.Inventory.ViewKey() || (prior.Delivery == nil) != (entry.Delivery == nil) {
 		return appRow{}, false
 	}
@@ -80,7 +80,7 @@ func (p Policy) freshAppRow(app string, e appEntry, row appRow, previous Apps, a
 			return row, "DELIVERY_FOLLOW app=" + app
 		}
 		e.Delivery = &d
-		e, err = captureCDHistory(e, previous.entries[app], at)
+		e, err = captureCDHistory(e, previous.entry(app), at)
 		if err != nil || !validCDHistory(e) {
 			return row, "CD_HISTORY app=" + app
 		}

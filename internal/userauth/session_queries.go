@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 
@@ -19,7 +20,7 @@ var whoamiRoots = []string{
 	control.CatalogKey, control.AppsKey, control.ResourcesKey, control.VolumesKey, control.VaultKey,
 	control.LifecycleKey, control.RegistriesKey, control.ExternalRegistriesKey, control.RegistryMaintenanceKey,
 	control.ImageBuildKey, control.ImageCacheKey, control.NodeStorageKey, control.StorageKey,
-	control.CertificatesKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey, control.IngressManagementKey, control.CompactKey,
+	control.CertificatesKey, control.CertRecordsKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey, control.IngressManagementKey, control.CompactKey,
 	control.ClusterBackupKey, control.TunnelReconnectKey, control.MembersKey, control.NodeShellKey, control.DNSUpstreamsKey,
 	control.DiagnosticsReadKey, control.RootGrantsKey, control.EgressKey, control.TenantRegistrySourcesKey,
 	control.ClusterFirewallKey, control.VolumeSharesKey, control.ImageMergeKey, control.IngressTreeKey, control.BackupStoresKey, control.DNSRecordsKey, control.NodeCleanupsKey,
@@ -81,7 +82,7 @@ var (
 		if !ok {
 			return api.WhoamiReply{}, "denied"
 		}
-		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view), Now: time.Now().UnixMilli(), ClockSkew: c.ClockSkew(), ClockRevision: c.Clock().Revision, Access: new(c.Access())}, "ok"
+		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view), Now: time.Now().UnixMilli(), ClockSkew: c.ClockSkew(), ClockRevision: c.Clock().Revision, Access: new(c.Access()), LedgerRelease: s.Engine.ClusterFeatures().Has(buildinfo.StateLedgerReleaseV1)}, "ok"
 	})
 	_ = define(api.TenantsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (api.TenantsReply, string) {
 		c, user, ok := s.sessionUser(view, session)

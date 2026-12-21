@@ -183,51 +183,69 @@ func dedupe(list []buildinfo.Feature) []buildinfo.Feature {
 // EntryCommand writes them, and Policy.CommandFeatures adds the ones that
 // depend on the state and members at submission.
 func commandFeatures(op UserOperation) (buildinfo.Features, error) {
-	if op.Change.Action == "abort-node-join" {
-		// The leader sends it only when every server that holds the
-		// directory knows the give-up of a learner behind other changes.
-		f, _ := buildinfo.NewFeatures(buildinfo.MemberAbortJoinV1)
-		return f, nil
+	f, err := changeFeatures(op)
+	if err != nil || len(op.Release) == 0 {
+		return f, err
 	}
-	if op.Change.Action == "register-fixed-volume" {
-		// A path relative to the tenant's directory is new; an absolute one
-		// keeps the old verdict and needs no feature.
+	// A ledger release is its own feature, beside the change's.
+	out, ok := buildinfo.NewFeatures(append(f.List(), buildinfo.StateLedgerReleaseV1)...)
+	if !ok {
+		return f, ErrRoutableFeature
+	}
+	return out, nil
+}
+
+// featureRule says which feature an action's operation names: the one place
+// that derives a change's feature from its payload (CommandFeatures,
+// LookupOperationResult and the register-path check all read it). uses nil
+// means every operation of the action needs the feature; otherwise it reports
+// whether this payload does (an unreadable payload does not: the entry keeps
+// the old verdict). Ingress tree changes derive theirs from their ops
+// (IngressChangeFeatures) and are not in the table.
+type featureRule struct {
+	action  string
+	feature buildinfo.Feature
+	uses    func(op UserOperation) bool
+}
+
+var featureRules = []featureRule{
+	// The leader sends it only when every server that holds the directory
+	// knows the give-up of a learner behind other changes.
+	{action: "abort-node-join", feature: buildinfo.MemberAbortJoinV1},
+	// A path relative to the tenant's directory is new; an absolute one keeps
+	// the old verdict and needs no feature.
+	{action: "register-fixed-volume", feature: buildinfo.StorageVolumeRegisterPathsV1, uses: func(op UserOperation) bool {
 		var q VolumeFixedRegister
-		if canonical(op.Change.Payload, &q) == nil && nodestorage.RelativeRegisterPath(q.Path) {
-			f, _ := buildinfo.NewFeatures(buildinfo.StorageVolumeRegisterPathsV1)
-			return f, nil
-		}
-		return buildinfo.Features{}, nil
-	}
-	if op.Change.Action == "add-node-storage" {
+		return canonical(op.Change.Payload, &q) == nil && nodestorage.RelativeRegisterPath(q.Path)
+	}},
+	// A "<disk>:/path" root or store; an absolute path needs none.
+	{action: "add-node-storage", feature: buildinfo.StorageDiskNamesV1, uses: func(op UserOperation) bool {
 		var d nodestorage.Definition
-		if canonical(op.Change.Payload, &d) == nil && nodestorage.DiskPath(d.Path) {
-			f, _ := buildinfo.NewFeatures(buildinfo.StorageDiskNamesV1)
-			return f, nil
-		}
-		return buildinfo.Features{}, nil
-	}
-	if op.Change.Action == AddBackupStoreAction {
+		return canonical(op.Change.Payload, &d) == nil && nodestorage.DiskPath(d.Path)
+	}},
+	{action: AddBackupStoreAction, feature: buildinfo.StorageDiskNamesV1, uses: func(op UserOperation) bool {
 		var q BackupStoreAdd
-		if canonical(op.Change.Payload, &q) == nil && nodestorage.DiskPath(q.Path) {
-			f, _ := buildinfo.NewFeatures(buildinfo.StorageDiskNamesV1)
-			return f, nil
-		}
-		return buildinfo.Features{}, nil
-	}
-	if op.Change.Action == "issue-initial-credential" {
-		// A replacing or self password is the new rule; the plain first
-		// credential keeps the old verdict and needs no feature.
+		return canonical(op.Change.Payload, &q) == nil && nodestorage.DiskPath(q.Path)
+	}},
+	// A replacing or self password is the new rule; the plain first
+	// credential keeps the old verdict and needs no feature.
+	{action: "issue-initial-credential", feature: buildinfo.AccountSelfPasswordV1, uses: func(op UserOperation) bool {
 		var fact credentials.InitialFact
-		if canonical(op.Change.Payload, &fact) == nil && fact.Request.NewForm() {
-			f, _ := buildinfo.NewFeatures(buildinfo.AccountSelfPasswordV1)
-			return f, nil
+		return canonical(op.Change.Payload, &fact) == nil && fact.Request.NewForm()
+	}},
+	// Only a cluster whose members all have it takes the action.
+	{action: "delete-app", feature: buildinfo.AppDeleteV1},
+}
+
+func changeFeatures(op UserOperation) (buildinfo.Features, error) {
+	for _, r := range featureRules {
+		if r.action != op.Change.Action {
+			continue
 		}
-		return buildinfo.Features{}, nil
-	}
-	if op.Change.Action == "delete-app" {
-		// Only a cluster whose members all have it takes the action.
-		f, _ := buildinfo.NewFeatures(buildinfo.AppDeleteV1)
+		if r.uses != nil && !r.uses(op) {
+			return buildinfo.Features{}, nil
+		}
+		f, _ := buildinfo.NewFeatures(r.feature)
 		return f, nil
 	}
 	if op.Change.Action != IngressTreeChangeAction {

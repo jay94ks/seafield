@@ -45,7 +45,11 @@ func TestSessionEndedReportsOnlyTheLastLostMemberConnection(t *testing.T) {
 	}
 	session := func(tr *Transport, key byte, member bool) *Session {
 		s := &Session{transport: tr, peer: Peer{ID: fmt.Sprintf("node-%d", key), Policy: Policy{Key: Identity{key}, Member: member}}}
-		tr.ensurePeer(s.peer.Key).live++
+		p := tr.ensurePeer(s.peer.Key)
+		p.live++
+		if member {
+			tr.countMember(p, s, s.peer) // as sessionStarted does
+		}
 		return s
 	}
 	drain := func(tr *Transport, lost chan Peer) []string {
@@ -100,7 +104,9 @@ func TestSessionEndedReportsOnlyTheLastLostMemberConnection(t *testing.T) {
 
 	// A joining replica (Replicate only) does report.
 	joining := &Session{transport: tr, peer: Peer{ID: "joiner", Policy: Policy{Key: Identity{4}, Replicate: true}}}
-	tr.ensurePeer(joining.peer.Key).live++
+	jp := tr.ensurePeer(joining.peer.Key)
+	jp.live++
+	tr.countMember(jp, joining, joining.peer) // as sessionStarted does for a replica
 	tr.sessionEnded(joining, idle)
 	if got := drain(tr, lost); len(got) != 1 || got[0] != "joiner" {
 		t.Fatalf("replicating peer reported %v, want [joiner]", got)

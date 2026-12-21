@@ -152,7 +152,7 @@ func (p Policy) planIngressAuto(s state.State, book IngressTreeState, tenant, sc
 	}
 	by := "app/" + scope
 	var want []deploymentAutoSlot
-	if entry, ok := apps.entries[appKey(tenant, scope)]; ok {
+	if entry, ok := apps.lookup(appKey(tenant, scope)); ok {
 		out.AppRevision = entry.Inventory.Revision()
 		standalone := ""
 		if entry.Standalone != nil {
@@ -271,7 +271,7 @@ func (p Policy) IngressAutoApps(s state.State) ([][2]string, error) {
 		return nil, err
 	}
 	seen := map[[2]string]bool{}
-	for _, e := range apps.entries {
+	for _, e := range apps.each() {
 		scope := e.Inventory.Scope()
 		seen[[2]string{scope.Tenant, scope.App}] = true
 	}
@@ -353,7 +353,7 @@ func (p Policy) IngressAutoTeardown(s state.State, tenant, scope string) (remove
 	if err != nil {
 		return false, 0, err
 	}
-	entry, ok := apps.entries[appKey(tenant, scope)]
+	entry, ok := apps.lookup(appKey(tenant, scope))
 	if ok && entry.Down == nil && (entry.Standalone == nil || entry.Standalone.Cleanup == nil) {
 		return true, 0, nil
 	}

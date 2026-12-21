@@ -183,7 +183,7 @@ func (a Apps) NetworkDNS(owner [32]byte) (services.Authority, []AppDNSOwner, boo
 // signed reducer independently derives/rechecks everything at commit; this
 // read never grants authority or emits denied reports just to poll readiness.
 func (a Apps) DNSProjectionNeeded(s state.State, projection ResourceProjection, tenant, app, key string) (bool, error) {
-	entry, found := a.entries[appKey(tenant, app)]
+	entry, found := a.lookup(appKey(tenant, app))
 	e, active := entry.Inventory.Execution()
 	if !found || !active {
 		return false, ErrCatalog

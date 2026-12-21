@@ -176,7 +176,7 @@ func validateAppDelivery(entry appEntry, uploads []deployment.Upload) error {
 }
 
 func (a Apps) deliveryUploadHeld(u deployment.Upload) bool {
-	for _, entry := range a.entries {
+	for _, entry := range a.each() {
 		if input := entry.DeliveryInput; input != nil && input.Upload == u.ID && entry.Inventory.Scope().Tenant == u.Tenant && entry.Delivery != nil && entry.Delivery.Principal() == u.User {
 			return true
 		}
@@ -226,7 +226,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 		return nil, state.Invalid
 	}
 	key := appKey(r.Tenant, r.App)
-	entry, exists := a.entries[key]
+	entry, exists := a.lookup(key)
 	if !exists || entry.Delivery == nil || r.Expected > entry.Delivery.Revision() || r.At < uint64(entry.Origin.At) {
 		return state.Refuse("no delivery for the app, or the report is from a later revision or before the app's origin")
 	}
@@ -285,7 +285,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 		if err != nil {
 			return appRefusal("the delivery cannot sync", err)
 		}
-		a.entries[key] = entry
+		a.setEntry(key, entry)
 		return p.appsCheckpoint(s, a, r.At)
 	case "fetch":
 		if entry.DeliveryInput != nil {
@@ -353,7 +353,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 	if validateAppDelivery(entry, a.uploads) != nil {
 		return nil, state.Invalid
 	}
-	a.entries[key] = entry
+	a.setEntry(key, entry)
 	return p.appsCheckpoint(s, a, r.At)
 }
 
@@ -392,7 +392,7 @@ func (p Policy) AppDeliveryPermit(s state.State, caller [32]byte, q AppDeliveryR
 	if err != nil {
 		return out, err
 	}
-	entry, exists := a.entries[appKey(q.Tenant, q.App)]
+	entry, exists := a.lookup(appKey(q.Tenant, q.App))
 	if !exists {
 		return out, ErrCatalog
 	}
@@ -430,7 +430,7 @@ func (p Policy) AppDeliveryPermit(s state.State, caller [32]byte, q AppDeliveryR
 // DeliverySourceTarget is immutable source metadata, never an authority grant.
 // It deliberately ignores Inventory health and partial-upload progress.
 func (a Apps) DeliverySourceTarget(tenant, app string) ([32]byte, bool) {
-	entry, exists := a.entries[appKey(tenant, app)]
+	entry, exists := a.lookup(appKey(tenant, app))
 	if !exists || entry.Delivery == nil {
 		return [32]byte{}, false
 	}
@@ -473,7 +473,7 @@ func appDeliverySourceTarget(a Apps, entry appEntry) [32]byte {
 }
 
 func (a Apps) Delivery(tenant, app string) (deployment.Delivery, bool) {
-	entry, exists := a.entries[appKey(tenant, app)]
+	entry, exists := a.lookup(appKey(tenant, app))
 	if !exists || entry.Delivery == nil {
 		return deployment.Delivery{}, false
 	}

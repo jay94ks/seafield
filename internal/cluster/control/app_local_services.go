@@ -291,7 +291,7 @@ func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation) (map[str
 		return nil, state.Invalid
 	}
 	key := appKey(q.Tenant, q.App)
-	entry, exists := a.entries[key]
+	entry, exists := a.lookup(key)
 	if !exists || entry.Delivery == nil || q.Registration != appRegistrationDigest(entry.Origin) || q.Revision != entry.Delivery.LocalRevision() || entry.Down != nil || entry.PendingSync != nil || op.Change.Expected > entry.Delivery.Revision() || q.Target == nil && op.Change.Expected != entry.Delivery.Revision() || q.Target != nil && *q.Target != appLocalTarget(entry) {
 		return nil, state.ConditionFailed
 	}
@@ -348,6 +348,6 @@ func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation) (map[str
 	if uploadAt >= 0 {
 		a.uploads = slices.Delete(slices.Clone(a.uploads), uploadAt, uploadAt+1)
 	}
-	a.entries[key] = entry
+	a.setEntry(key, entry)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

@@ -50,6 +50,12 @@ var opsAlertEvents = []string{alertNodeDown, alertQuorum, alertDiskLow, alertMem
 // opsAlertState is the memory side: when sfcd was last asked.
 type opsAlertState struct {
 	checked, admins time.Time
+	// pendingQuorum is a quorum-degraded event read while the consensus view
+	// could not be read: kept, and decided at the next check round (a real
+	// quorum loss is exactly when that read fails). viewUnknown is for the
+	// log line, written once on entry and once on exit.
+	pendingQuorum *webEvent
+	viewUnknown   bool
 }
 
 // opsAlertEvent opens an alert for an sfcd event read this round.
@@ -75,12 +81,18 @@ func (s *Server) opsAlertEvent(ctx context.Context, ws *webSession, e webEvent) 
 		// One node's own view (a node that is starting has no leader yet):
 		// not told while the cluster, as sfcd answers, has a leader and a
 		// quorum responding.
-		if s.consensusHealthy(ctx, ws) {
-			return
-		}
-		a := &store.OpsAlert{Key: alertQuorum, Kind: alertQuorum, Scope: alertScopeCluster, Node: e.Node, Detail: e.Detail}
-		if s.opsAlertOpen(a, at) {
-			s.opsAlertTell(ctx, ws, a, false)
+		// A failed read is "unknown", not "unhealthy": the event waits for the
+		// next check round instead of being dropped or opened on a guess.
+		healthy, known := s.consensusState(ctx, ws)
+		switch {
+		case !known:
+			ev := e
+			s.alerts.pendingQuorum = &ev
+		case !healthy:
+			s.alerts.pendingQuorum = nil
+			s.opsAlertOpenQuorum(ctx, ws, e)
+		default:
+			s.alerts.pendingQuorum = nil
 		}
 	case "node-resource-low":
 		kind, key := alertMemoryLow, alertMemoryLow+"|"+e.Node
@@ -542,6 +554,35 @@ func (s *Server) opsAlertBlind(ctx context.Context, why string) {
 	}
 }
 
+func (s *Server) opsAlertOpenQuorum(ctx context.Context, ws *webSession, e webEvent) {
+	a := &store.OpsAlert{Key: alertQuorum, Kind: alertQuorum, Scope: alertScopeCluster, Node: e.Node, Detail: e.Detail}
+	if s.opsAlertOpen(a, time.Unix(e.Time, 0)) {
+		s.opsAlertTell(ctx, ws, a, false)
+	}
+}
+
+// opsAlertPendingQuorum decides a quorum-degraded event that waited for a
+// readable consensus view: unhealthy opens it, healthy drops it, unknown keeps
+// it until it is older than opsAlertQuorumQuiet.
+func (s *Server) opsAlertPendingQuorum(ctx context.Context, ws *webSession, now time.Time) {
+	e := s.alerts.pendingQuorum
+	if e == nil {
+		return
+	}
+	if now.Sub(time.Unix(e.Time, 0)) > opsAlertQuorumQuiet {
+		s.alerts.pendingQuorum = nil
+		return
+	}
+	healthy, known := s.consensusState(ctx, ws)
+	if !known {
+		return
+	}
+	s.alerts.pendingQuorum = nil
+	if !healthy {
+		s.opsAlertOpenQuorum(ctx, ws, *e)
+	}
+}
+
 // opsAlertCheck looks at the open alerts against sfcd (at most every
 // opsAlertCheckEvery): a node that answers again, a quiet quorum, disk
 // or memory that is no longer low (or still low a day later), and
@@ -553,6 +594,7 @@ func (s *Server) opsAlertCheck(ctx context.Context, ws *webSession) {
 		return
 	}
 	s.alerts.checked = now
+	s.opsAlertPendingQuorum(ctx, ws, now)
 	var certs map[string]int64 // read once, when a certificate alert is open
 	incidents, _ := s.opt.Store.ListIncidents()
 	s.opsAlertsEach(func(a *store.OpsAlert) {
@@ -662,19 +704,37 @@ func (s *Server) linkedCerts(ctx context.Context, ws *webSession) map[string]int
 	return out
 }
 
-// consensusHealthy: sfcd's fresh consensus view has a leader and a
-// quorum of voters responding.
-func (s *Server) consensusHealthy(ctx context.Context, ws *webSession) bool {
-	ok := false
+// consensusState: sfcd's fresh consensus view has a leader and a quorum of
+// voters responding. known is false when the view could not be read: that is
+// neither healthy nor unhealthy, and the caller must not act on it.
+func (s *Server) consensusState(ctx context.Context, ws *webSession) (healthy, known bool) {
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		st, err := c.RaftStatus(ctx)
 		if err != nil {
 			return err
 		}
-		ok = raftSettled(st)
+		healthy = raftSettled(st)
 		return nil
 	})
-	return err == nil && ok
+	if err != nil {
+		if !s.alerts.viewUnknown {
+			s.alerts.viewUnknown = true
+			s.log.Info("consensus view not readable; quorum alerts wait for a readable view", "err", err)
+		}
+		return false, false
+	}
+	if s.alerts.viewUnknown {
+		s.alerts.viewUnknown = false
+		s.log.Info("consensus view readable again")
+	}
+	return healthy, true
+}
+
+// consensusHealthy is the settled verdict used to resolve: an unknown view
+// does not resolve.
+func (s *Server) consensusHealthy(ctx context.Context, ws *webSession) bool {
+	healthy, known := s.consensusState(ctx, ws)
+	return known && healthy
 }
 
 // raftSettled: a leader with a working majority, by sfcd's own verdict

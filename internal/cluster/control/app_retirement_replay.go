@@ -17,7 +17,7 @@ func (p Policy) reduceAppRetirementReplay(s state.State, a Apps, op UserOperatio
 		(q.Phase != "drain" && q.Phase != "proof" && q.Phase != "delete") {
 		return nil, state.Invalid
 	}
-	entry, found := a.entries[appKey(q.Tenant, q.App)]
+	entry, found := a.lookup(appKey(q.Tenant, q.App))
 	r, retiring := entry.Inventory.Retirement()
 	if !found || !retiring || r.ID != q.Retirement || entry.Inventory.Revision() != op.Change.Expected {
 		return nil, state.ConditionFailed
@@ -34,6 +34,6 @@ func (p Policy) reduceAppRetirementReplay(s state.State, a Apps, op UserOperatio
 		return appRefusal("the removal replay is not authorized", err)
 	}
 	entry.Inventory = i
-	a.entries[appKey(q.Tenant, q.App)] = entry
+	a.setEntry(appKey(q.Tenant, q.App), entry)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

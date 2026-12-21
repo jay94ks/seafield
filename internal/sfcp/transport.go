@@ -495,6 +495,9 @@ func (t *Transport) serve(s *Session) {
 			}
 			release, ok := t.acquire(s.peer.Key, first.Purpose)
 			if !ok {
+				release, ok = t.acquireWithin(ctx, s.peer.Key, first.Purpose)
+			}
+			if !ok {
 				t.serverFailure("quic", "capacity", s.peer.Key, first, ErrBudget)
 				stream.CancelWrite(2)
 				return
@@ -660,7 +663,11 @@ func (t *Transport) memberSession(s *Session, peer Peer) {
 // countMember records a member session's features and reports whether this
 // is the peer's first member session since it had none. Caller holds t.mu.
 func (t *Transport) countMember(p *peerState, s *Session, peer Peer) bool {
-	s.memberSeen.Store(true)
+	if !s.memberSeen.Swap(true) {
+		if p.memberLive++; p.memberLive == 1 {
+			p.memberSince = time.Now()
+		}
+	}
 	t.features.saw(s.peer.Key, s.PeerFeatures())
 	if p.member {
 		return false
@@ -736,19 +743,43 @@ func (t *Transport) ConnectedSince(key Identity) (time.Time, bool) {
 	return p.since, true
 }
 
+// MemberConnectedSince is ConnectedSince for cluster members' sessions only:
+// a node that holds a join or client session but is no member (an evicted
+// node, a CLI) does not count as connected.
+func (t *Transport) MemberConnectedSince(key Identity) (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.peerOf(key)
+	if p == nil || p.live <= 0 || p.memberLive <= 0 {
+		return time.Time{}, false
+	}
+	return p.memberSince, true
+}
+
 func (t *Transport) sessionEnded(s *Session, cause error) {
 	t.mu.Lock()
-	last, member, peer := true, s.peer.Member || s.peer.Replicate, s.peer
+	// member: the last member session of the peer ended (a join or client
+	// session of the same key may still be open); only members matter to Raft.
+	member, peer := false, s.peer
+	if s.memberSeen.Load() && remoteShutdown(cause) {
+		t.noteShutdown(s.peer.Key, uint64(time.Now().UnixMilli()))
+	}
 	if p := t.peerOf(s.peer.Key); p != nil {
 		p.live--
-		last = p.live <= 0
-		if last {
-			if p.member {
-				member, peer = true, p.memberPeer
+		if s.memberSeen.Load() {
+			if p.memberLive--; p.memberLive <= 0 {
+				if p.member {
+					member, peer = true, p.memberPeer
+				}
+				p.memberLive, p.memberSince, p.member, p.memberPeer = 0, time.Time{}, false, Peer{}
 			}
+		}
+		if p.live <= 0 {
 			p.live, p.since, p.member, p.memberPeer = 0, time.Time{}, false, Peer{}
 			t.forgetPeer(s.peer.Key)
 		}
+	} else {
+		member = s.peer.Member || s.peer.Replicate
 	}
 	f := t.peerLost
 	closed := t.closed
@@ -756,7 +787,7 @@ func (t *Transport) sessionEnded(s *Session, cause error) {
 	debugSession("ended", s, cause)
 	// Only cluster members matter to Raft; CLI and other client sessions end
 	// all the time.
-	if len(f) != 0 && last && !closed && member && peerWentAway(cause) {
+	if len(f) != 0 && !closed && member && peerWentAway(cause) {
 		logsub.Warnf(logsub.SFCP, "SFCP peer lost: peer=%s cause=%v", nodeid.Label(peer.ID), cause)
 		t.wg.Add(1)
 		go func() {
@@ -766,6 +797,12 @@ func (t *Transport) sessionEnded(s *Session, cause error) {
 			}
 		}()
 	}
+}
+
+// remoteShutdown: the peer closed the connection with its shutdown signal.
+func remoteShutdown(err error) bool {
+	var app *quic.ApplicationError
+	return errors.As(err, &app) && app.Remote && app.ErrorMessage == shutdownMessage
 }
 
 // peerWentAway reports whether a connection ended for a reason other than a

@@ -251,6 +251,9 @@ func changeState(r state.Result, async bool) (cli.State, string) {
 	}
 	if r.Reason != "" {
 		detail += ": " + r.Reason
+		if code := userauth.ReasonCode(r); code != "" {
+			detail += " [" + code + "]"
+		}
 	}
 	if retryable(r) {
 		return cli.Sending, detail

@@ -149,19 +149,28 @@ func (a Inventory) target(key string) int {
 	}
 	return slices.IndexFunc(a.d.Retirement.Targets, func(t retirementTarget) bool { return t.Original.Step.Key == key })
 }
-func (a Inventory) canRetire(key string) bool {
-	if a.d.Retirement == nil || a.pendingSubmission() {
-		return false
+func (a Inventory) canRetire(key string) bool { return a.retireBlocker(key) == "" }
+
+// RetireBlocker says why key may not retire yet ("" when it may): a reason a
+// report's refusal can name, so a stalled retirement is readable in the log.
+func (a Inventory) RetireBlocker(key string) string { return a.retireBlocker(key) }
+
+func (a Inventory) retireBlocker(key string) string {
+	if a.d.Retirement == nil {
+		return "the app has no retirement selected"
+	}
+	if a.pendingSubmission() {
+		return "a step of the execution has a command pending"
 	}
 	if at := a.target(key); at >= 0 && a.d.Retirement.KeepExecution {
 		target := a.d.Retirement.Targets[at]
 		if target.Superseded && target.Original.Step.Kind == "task" && !target.Closed && !a.ingressDrainReady(target.Original) {
-			return false
+			return "a listener that follows the task has not reported it drained"
 		}
 		// Once this immutable Drain has been durably dispatched its unknown
 		// result/proof/delete must remain collectible even as views advance.
 		if target.Original.Step.Kind == "task" && target.Drain != nil && target.Drain.Journal.Pending != nil && target.Drain.Journal.Pending.Phase == reconcile.Prepared && !a.ingressDrainReady(target.Original) {
-			return false
+			return "a listener that follows the task has not reported it drained"
 		}
 	}
 	for _, c := range a.d.Claims {
@@ -171,13 +180,16 @@ func (a Inventory) canRetire(key string) bool {
 		for _, d := range lifetimeDependencies(c.Step) {
 			if d.Key == key {
 				j := a.target(c.Step.Key)
-				if j < 0 || !a.d.Retirement.Targets[j].Closed {
-					return false
+				if j < 0 {
+					return "the step " + c.Step.Key + " depends on it and is not retiring"
+				}
+				if !a.d.Retirement.Targets[j].Closed {
+					return "the step " + c.Step.Key + " depends on it and is not closed yet"
 				}
 			}
 		}
 	}
-	return true
+	return ""
 }
 
 func (a Inventory) ingressDrainReady(task Claim) bool {

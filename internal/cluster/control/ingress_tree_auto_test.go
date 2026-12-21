@@ -54,9 +54,9 @@ func acceptedIngressApp(t *testing.T, standalone bool, decl deployment.IngressDe
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := apps.entries[appKey("tenant", scope)]
+	e := apps.entry(appKey("tenant", scope))
 	e.Inventory = withIngressClaim(t, e.Inventory, [32]byte(f.node.Public().(ed25519.PublicKey)), decl)
-	apps.entries[appKey("tenant", scope)] = e
+	apps.setEntry(appKey("tenant", scope), e)
 	f.setApps(t, apps)
 	return f, scope
 }
@@ -207,7 +207,7 @@ func TestIngressTreeAutoFollowsTheSettledIngressStep(t *testing.T) {
 
 		// The app goes: its Auto slots and its status go.
 		apps, _ := f.p.Apps(f.s)
-		delete(apps.entries, appKey("tenant", scope))
+		delete(apps.entryMap(), appKey("tenant", scope))
 		f.setApps(t, apps)
 		list, _ := f.p.IngressAutoApps(f.s)
 		if len(list) != 1 || list[0] != [2]string{"tenant", scope} {

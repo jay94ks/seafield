@@ -40,6 +40,11 @@ type Command struct {
 	// The leader submits an entry only when every member has them. Empty
 	// for everything the major's baseline does.
 	Features buildinfo.Features
+	// Release names this actor's own settled requests whose receipts leave
+	// the ledger (buildinfo.StateLedgerReleaseV1; ledger_release.go): their
+	// request IDs joined by NUL (a string keeps Command comparable). Empty
+	// for everything else; it joins the entry only with that feature.
+	Release string `json:",omitempty"`
 }
 
 // Uses reports whether the entry uses a version of r (for example
@@ -108,7 +113,10 @@ const (
 )
 
 type Result struct {
-	Reason               string `json:",omitempty"`
+	Reason string `json:",omitempty"`
+	// ReasonCode is the closed code of a NotMet reason (internal/refusal),
+	// written only once an applied entry used buildinfo.StateRefusalCodesV1.
+	ReasonCode           string `json:",omitempty"`
 	Code                 Code
 	Index                uint64
 	Revision, Generation uint64
@@ -250,6 +258,11 @@ func commandDigest(c Command) [32]byte {
 	// in a request ledger stays the same.
 	if !c.Features.Empty() {
 		b = append(b, c.Features.Encode()...)
+	}
+	// Likewise the release list, so a digest without one never changes.
+	if c.Release != "" {
+		b = binary.LittleEndian.AppendUint64(b, uint64(len(c.Release)))
+		b = append(b, c.Release...)
 	}
 	return sha256.Sum256(b)
 }
@@ -402,6 +415,12 @@ func applyTransactional(s State, index uint64, c Command, validate Validator, re
 		}
 		return n, old.result, nil
 	}
+	if old, ok := s.request(tombstoneKey(key)); ok {
+		// A released request: its result body is gone, so a replay (or any
+		// other command under that ID) is refused as a duplicate.
+		noteReleasedReplay(c, old)
+		return n, Result{Code: RequestConflict, Index: index}, nil
+	}
 	if (c.Kind == ModuleUpload || c.Kind == ModuleAppDown) && (p.Rights != 0 || !admit(s, c)) {
 		return n, Result{Code: Forbidden, Index: index}, nil
 	}
@@ -415,9 +434,10 @@ func applyTransactional(s State, index uint64, c Command, validate Validator, re
 		evictRefusedReports(&n, c.Actor)
 	}
 	count := n.requestCount(c.Actor)
+	released := releasable(s, c)
 	// Rotation is the explicit escape from a full ledger. Old epochs can never
 	// execute again, including after snapshot/restart. No wall-clock eviction.
-	if count >= LedgerLimit && c.Kind != ModuleReport && !(c.Kind == RotateLedger && c.Target == c.Actor) {
+	if count-len(released) >= LedgerLimit && c.Kind != ModuleReport && !(c.Kind == RotateLedger && c.Target == c.Actor) {
 		return n, ledgerFullResult(index, c, s), nil
 	}
 	result := Result{Code: Invalid, Index: index}
@@ -454,14 +474,7 @@ func applyTransactional(s State, index uint64, c Command, validate Validator, re
 			if c.Expected == target.Revision && (c.Kind != RotateLedger || (exists && target.Epoch < ^uint64(0))) {
 				if c.Kind == RotateLedger {
 					target.Epoch++
-					var rotated []requestKey
-					n.actorRequests(c.Target, func(k requestKey, _ receipt) bool {
-						rotated = append(rotated, k)
-						return true
-					})
-					for _, k := range rotated {
-						n.dropRequest(k)
-					}
+					dropActorReceipts(&n, c.Target)
 				} else {
 					// Never revoke the last administrator.
 					admins := 0
@@ -489,6 +502,17 @@ func applyTransactional(s State, index uint64, c Command, validate Validator, re
 	// A self-rotation's old request must not reoccupy the new epoch ledger.
 	if c.Kind == ModuleReport && count >= LedgerLimit {
 		if result.Code != Applied || !collectReports(&n, c.Actor) {
+			unchanged := clone(s)
+			unchanged.index = index
+			return unchanged, ledgerFullResult(index, c, s), nil
+		}
+	}
+	if len(released) != 0 {
+		if result.Code == Applied {
+			releaseReceipts(&n, c.Actor, released, index)
+		} else if count >= LedgerLimit {
+			// The room came only from the release, which an unapplied
+			// entry does not make: keep the old ledger and say it is full.
 			unchanged := clone(s)
 			unchanged.index = index
 			return unchanged, ledgerFullResult(index, c, s), nil

@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -28,6 +30,11 @@ type UserOperation struct {
 	Change       Change
 	Signature    []byte
 	Reason       *OperationReason `json:",omitempty"`
+	// Release names up to state.MaxRelease of this session's earlier
+	// requests whose results it has recorded; their ledger receipts leave
+	// the 256-entry ledger (buildinfo.StateLedgerReleaseV1). Signed with the
+	// rest; empty (and absent from the bytes) for every other operation.
+	Release []string `json:",omitempty"`
 }
 
 // UploadCASAllowed identifies metadata-only artifact mutations with their own
@@ -161,10 +168,38 @@ func (op UserOperation) SignedCommand() (state.Command, error) {
 		}
 		c.Kind = state.ModuleAppCAS
 	}
-	if _, err := state.EncodeCommand(c); err != nil {
+	if len(op.Release) != 0 {
+		if c.Kind == state.ModuleWindow || !validRelease(op.Release, op.RequestID) {
+			return state.Command{}, access.ErrInvalid
+		}
+		c.Release = state.JoinRelease(op.Release)
+	}
+	probe := c
+	if c.Release != "" {
+		// The entry names the feature (commandFeatures); the shape check
+		// only needs a feature block to carry the list.
+		probe.Features, _ = buildinfo.NewFeatures(buildinfo.StateLedgerReleaseV1)
+	}
+	if _, err := state.EncodeCommand(probe); err != nil {
 		return state.Command{}, err
 	}
 	return c, nil
+}
+
+// validRelease: distinct, non-empty IDs of at most 256 bytes without NUL, not
+// the operation's own, at most state.MaxRelease of them.
+func validRelease(ids []string, own string) bool {
+	if len(ids) > state.MaxRelease {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" || id == own || len(id) > 256 || strings.ContainsRune(id, 0) || !utf8.ValidString(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 func (p Policy) Issuer(key [32]byte) access.Issuer {

@@ -125,7 +125,7 @@ func TestAppVersionHistoryKeepsNewestWhenFull(t *testing.T) {
 	raw := []byte("name: source-view\nservices:\n  web:\n    image: docker.io/library/php@sha256:" + string(bytes.Repeat([]byte{'a'}, 64)) + "\n    cpus: '0.1'\n    mem_limit: 16m\n    networks: {lan: {ipv4_address: 10.80.1.9}}\n    x-sfc: {node: node-a}\nnetworks:\n  lan: {external: true, name: services}\n")
 	acceptSourceVersion(t, f, "run-full", raw)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entries[appKey("tenant", "source-view")]
+	entry := apps.entry(appKey("tenant", "source-view"))
 	if len(entry.Versions) != 1 {
 		t.Fatal("versions after first accept", len(entry.Versions))
 	}

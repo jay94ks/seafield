@@ -29,6 +29,34 @@ type ServiceBinding struct {
 	index     int
 }
 
+// CurrentNamespace is the identity a Bridge receipt records for this process's
+// network namespace.
+func CurrentNamespace() ([32]byte, error) { return serviceNamespace() }
+
+// InterfacePresent reports whether the interface a Bridge receipt names (its
+// namespace identity, name and index) still exists. It can look only into the
+// namespace of this process: a receipt of another one cannot be checked and is
+// an error, never "absent". A different index under the same name is another
+// interface, so the receipt's one is gone.
+func InterfacePresent(namespace [32]byte, name string, index int) (bool, error) {
+	ns, err := serviceNamespace()
+	if err != nil {
+		return false, err
+	}
+	if ns != namespace {
+		return false, fmt.Errorf("the interface is in another network namespace than this process: %w", engine.ErrOwnership)
+	}
+	link, err := netlink.LinkByName(name)
+	var missing netlink.LinkNotFoundError
+	if errors.As(err, &missing) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return link.Attrs().Index == index, nil
+}
+
 func serviceNamespace() ([32]byte, error) {
 	s, err := os.Stat("/proc/thread-self/ns/net")
 	if err != nil {

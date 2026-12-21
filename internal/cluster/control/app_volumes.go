@@ -144,7 +144,7 @@ func (p Policy) reduceAppVolumeReady(s state.State, r AppProgress, a Apps, entry
 	if err != nil {
 		return appRefusal("the inventory cannot advance", err)
 	}
-	a.entries[appKey(r.Tenant, r.App)] = entry
+	a.setEntry(appKey(r.Tenant, r.App), entry)
 	writes, code := p.appsCheckpoint(s, a, r.At)
 	if code != state.Applied {
 		return nil, code

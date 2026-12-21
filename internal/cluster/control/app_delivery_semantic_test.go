@@ -130,7 +130,7 @@ func testDeliverySemanticController(t *testing.T, nodeCLIDisabled bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entries[appKey("tenant", "source-app")]
+	entry := apps.entry(appKey("tenant", "source-app"))
 	proof := entry.PendingSync
 	if proof == nil {
 		proof = entry.Sync

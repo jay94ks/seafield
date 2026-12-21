@@ -35,7 +35,7 @@ func (p Policy) CDProbePermit(s state.State, read CDProbeRead, at int64, node st
 	if err != nil {
 		return err
 	}
-	if _, exists := a.entries[appKey(read.Tenant, read.Query.App)]; !exists {
+	if _, exists := a.lookup(appKey(read.Tenant, read.Query.App)); !exists {
 		return access.ErrConflict
 	}
 	return nil

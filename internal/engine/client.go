@@ -10,13 +10,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/jay94ks/seafield/internal/reconcile"
-	"github.com/jay94ks/seafield/internal/sfcp"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/moby/moby/client"
 )
 
@@ -149,7 +150,34 @@ func (c *Client) StreamingAPI() (*client.Client, error) {
 type Identity struct {
 	Name   string
 	Labels map[string]string
+	// adopted is set only by Adopt: this identity names a volume the engine
+	// already holds from an old cluster.
+	adopted *AdoptedVolume
 }
+
+// AdoptedVolume is a volume taken over from an old cluster, as a committed
+// Adopted record from Raft names it: its exact engine name and the owner label
+// (old cluster id and node key) it carries. It is never configuration and
+// never a cluster-wide "old owner is fine" rule.
+type AdoptedVolume struct {
+	Native string
+	Owner  string
+}
+
+// Adopt makes i name the adopted volume instead of the one a new cluster
+// would create: the exact native name, matched on the old owner label. Docker
+// labels cannot change, so the volume keeps them; only this one volume matches
+// that way. i must be a volume identity.
+func (i Identity) Adopt(a AdoptedVolume) (Identity, error) {
+	if i.Labels["org.sfc.kind"] != "volume" || a.Native == "" || a.Owner == "" || len(a.Native) > 256 || len(a.Owner) > 256 {
+		return Identity{}, ErrOwnership
+	}
+	i.Name, i.adopted = a.Native, &a
+	return i, nil
+}
+
+// Adopted says whether this identity names an adopted volume.
+func (i Identity) Adopted() bool { return i.adopted != nil }
 
 // Owner is shared by physical identities and their deterministic admission.
 func Owner(cluster, key [32]byte) string {
@@ -192,6 +220,13 @@ func (c *Client) IdentityForOwner(owner, kind, key string, r reconcile.Resource)
 func (i Identity) Matches(name string, labels map[string]string) bool {
 	if strings.TrimPrefix(name, "/") != i.Name {
 		return false
+	}
+	if a := i.adopted; a != nil {
+		ok := labels["org.sfc.kind"] == "volume" && labels["org.sfc.owner"] == a.Owner
+		if ok {
+			logsub.Changed(logsub.Volume, "adopted-volume/"+a.Native, "volume %s is matched as adopted: it carries the old owner %s and a committed adoption names it", a.Native, a.Owner)
+		}
+		return ok
 	}
 	for k, v := range i.Labels {
 		if labels[k] != v {

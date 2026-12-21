@@ -169,7 +169,7 @@ func testRealAppDNSProjection(t *testing.T, archived bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin := oldApps.entries[appKey("tenant", "app")].Origin
+	origin := oldApps.entry(appKey("tenant", "app")).Origin
 	user, _ := c.User("admin")
 	origin.Session.AccountRevision = user.Revision
 	origin.Session.Scopes = []access.Scope{{Tenant: "*", Actions: []access.Action{access.Deploy, access.ManageNetwork, access.ManageServices}}}
@@ -210,7 +210,7 @@ func testRealAppDNSProjection(t *testing.T, archived bool) {
 			t.Fatal("archived serial floor decode", err)
 		}
 	}
-	apps.entries[appKey("tenant", "app")] = appEntry{Inventory: inventory, Origin: origin}
+	apps.setEntry(appKey("tenant", "app"), appEntry{Inventory: inventory, Origin: origin})
 	writes, _ = p.appsCheckpoint(view(), apps)
 	seeds[command.RequestID] = writes
 	commit(command, state.Applied)

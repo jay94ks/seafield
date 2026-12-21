@@ -206,7 +206,7 @@ func (p Policy) TaskPage(s state.State, session access.Session, at int64, q Task
 	}
 	var vault *Vault
 	rows := []TaskView{}
-	for _, entry := range a.entries {
+	for _, entry := range a.each() {
 		scope := entry.Inventory.Scope()
 		if q.Standalone != "" && (entry.Standalone == nil || entry.Standalone.Name != q.Standalone) || q.App != "" && entry.Standalone != nil {
 			continue

@@ -63,7 +63,7 @@ func (p Policy) PlanCDToggle(s state.State, session access.Session, at int64, te
 	if err != nil {
 		return out, err
 	}
-	entry, known := apps.entries[appKey(tenant, q.App)]
+	entry, known := apps.lookup(appKey(tenant, q.App))
 	if !known || entry.Delivery == nil {
 		return out, access.ErrConflict
 	}

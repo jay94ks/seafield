@@ -77,6 +77,47 @@ func NewDNSManager(cluster, owner [32]byte, internalRoots []string, maxViews, ma
 	m.protected = slices.Compact(m.protected)
 	return m, nil
 }
+
+// Resize changes the manager's two admission limits. It refuses a limit that
+// the live state would not fit (views plus pending views, or query origins in
+// flight); existing views keep their own per-view pin capacity, which comes
+// from the projection and is not touched.
+func (m DNSManager) Resize(maxViews, maxQueries int) (DNSManager, error) {
+	if maxViews < 1 || maxViews > 1024 || maxQueries < 1 || maxQueries > 4096 {
+		return m, protocolf("resize: views limit %d (1..1024) or queries limit %d (1..4096) out of range", maxViews, maxQueries)
+	}
+	origins := 0
+	for _, v := range m.views {
+		origins += len(v.Origins)
+	}
+	if len(m.views)+len(m.pending) > maxViews || origins > maxQueries {
+		return m, protocolf("resize: %d views + %d pending views, %d query origins in flight do not fit %d views / %d queries", len(m.views), len(m.pending), origins, maxViews, maxQueries)
+	}
+	q := m.clone()
+	q.maxViews, q.maxQueries = maxViews, maxQueries
+	return q, nil
+}
+
+// AddProtected adds zones to the protected set. The recorded zones stay: views
+// were admitted against them, so a root that is no longer configured is not
+// removed, only the new ones are added.
+func (m DNSManager) AddProtected(roots []string) (DNSManager, error) {
+	q := m.clone()
+	for _, z := range roots {
+		v, e := Domain(z)
+		if e != nil {
+			return m, e
+		}
+		q.protected = append(q.protected, v)
+	}
+	slices.Sort(q.protected)
+	q.protected = slices.Compact(q.protected)
+	if len(q.protected) > maxRecords {
+		return m, protocolf("add protected: %d protected zones exceed %d", len(q.protected), maxRecords)
+	}
+	return q, nil
+}
+
 func (m DNSManager) clone() DNSManager {
 	q := m
 	q.protected = slices.Clone(m.protected)

@@ -54,7 +54,7 @@ func (p Policy) ExplainNativePermit(s state.State, caller [32]byte, r NativeRequ
 	if goal.Goal.Lifecycle != nil {
 		note("goal lifecycle drain=%t", goal.Goal.Lifecycle.Drain)
 	}
-	entry, ok := apps.entries[appKey(goal.Goal.Tenant, goal.Goal.App)]
+	entry, ok := apps.lookup(appKey(goal.Goal.Tenant, goal.Goal.App))
 	note("app entry=%t", ok)
 	if !ok {
 		return strings.Join(out, "; ")

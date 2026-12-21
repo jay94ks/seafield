@@ -78,7 +78,7 @@ func managedDNSTaskCoreBegin(t *testing.T, f *backupCoreFixture, app, address, a
 		t.Fatal(err)
 	}
 	apps, _ := f.p.Apps(f.s)
-	apps.entries[appKey("tenant", app)] = appEntry{Inventory: inventory, Origin: origin}
+	apps.setEntry(appKey("tenant", app), appEntry{Inventory: inventory, Origin: origin})
 	writes, code := f.p.appsCheckpoint(f.s, apps)
 	if code != state.Applied {
 		t.Fatal(code)

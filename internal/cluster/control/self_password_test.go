@@ -61,6 +61,14 @@ func (f *selfPasswordFixture) session(cred string) access.Session {
 // product would write.
 func (f *selfPasswordFixture) applyUser(s access.Session, id, action string, expected uint64, payload any, want state.Code) {
 	f.t.Helper()
+	if r := f.tryUser(s, id, action, expected, payload); r.Code != want {
+		f.t.Fatal(id, r.Code, want)
+	}
+}
+
+// tryUser applies the change and returns its verdict without checking it.
+func (f *selfPasswordFixture) tryUser(s access.Session, id, action string, expected uint64, payload any) state.Result {
+	f.t.Helper()
 	raw, err := ChangeBytes(action, s.User, expected, payload)
 	if err != nil {
 		f.t.Fatal(err)
@@ -80,10 +88,11 @@ func (f *selfPasswordFixture) applyUser(s access.Session, id, action string, exp
 		cmd.Features = buildinfo.Features{}
 	}
 	next, r, err := state.ApplyTransactional(f.s, f.s.Index()+1, cmd, f.p.ValidateManaged, f.p.Reduce, f.p.AdmitModule, f.p.AdmitAppMutation, f.p.AdmitAppPatch)
-	if err != nil || r.Code != want {
-		f.t.Fatal(id, r.Code, want, err)
+	if err != nil {
+		f.t.Fatal(id, err)
 	}
 	f.s = next
+	return r
 }
 
 func (f *selfPasswordFixture) request(cred string, op byte) credentials.InitialRequest {

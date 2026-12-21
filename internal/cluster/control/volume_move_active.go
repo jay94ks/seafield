@@ -36,7 +36,7 @@ func (p Policy) moveActiveTask(s state.State, j VolumeMove) (VolumeMoveActiveTas
 	if err != nil {
 		return out, err
 	}
-	entry, found := a.entries[appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App)]
+	entry, found := a.lookup(appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App))
 	if !found || entry.Down != nil || !sameMoveExecution(entry, j.Origin) {
 		return out, ErrCatalog
 	}

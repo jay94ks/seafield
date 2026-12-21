@@ -2,7 +2,11 @@
 
 package state
 
-import "unicode/utf8"
+import (
+	"unicode/utf8"
+
+	"github.com/jay94ks/seafield/internal/buildinfo"
+)
 
 // Typed node refusals are ordinary retained operation results. Existing Code
 // values remain fixed; the reason is public deterministic metadata, not a
@@ -125,6 +129,62 @@ func Refuse(reason string) (map[string][]byte, Code) {
 	return map[string][]byte{refusalKey: []byte(reason)}, NotMet
 }
 
+// refusalCodeKey and refusalCodeVersionKey are the writes keys of the closed
+// code RefuseCode gives and of the state-refusal-codes version that introduced
+// the coded site: like refusalKey they are dropped on any refusal and are
+// never committed keys.
+const (
+	refusalCodeKey        = "\x00code"
+	refusalCodeVersionKey = "\x00codev"
+)
+
+// RefuseCode is Refuse with an explicit closed code (internal/refusal) for a
+// site coded by state-refusal-codes v1; RefuseCodeV names a later version.
+// The text is committed unchanged. The code reaches the receipt only when an
+// applied entry of the state used that version (refusalCode): a build that
+// codes one more site makes it a new version, never a silent change, so two
+// builds of one Major.Minor commit the same receipt for the same entry.
+func RefuseCode(code, reason string) (map[string][]byte, Code) {
+	return RefuseCodeV(1, code, reason)
+}
+
+// RefuseCodeV is RefuseCode for a site that state-refusal-codes version
+// introduced.
+func RefuseCodeV(version uint8, code, reason string) (map[string][]byte, Code) {
+	return map[string][]byte{refusalKey: []byte(reason), refusalCodeKey: []byte(code), refusalCodeVersionKey: {version}}, NotMet
+}
+
+// ValidReasonCode reports whether code is a closed-code word: A-Z, 0-9 and
+// _, starting with a letter, at most 32 bytes.
+func ValidReasonCode(code string) bool {
+	if code == "" || len(code) > 32 || code[0] < 'A' || code[0] > 'Z' {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		if c := code[i]; (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// refusalCode is the code an explicit RefuseCode/RefuseCodeV site gave, or ""
+// while no applied entry of before used the site's version or a later one of
+// buildinfo.StateRefusalCodesV1. It never looks a text up: a table that
+// differs between builds must not change a receipt (text-derived codes are
+// the client's, userauth.OperationRefusal).
+func refusalCode(before State, writes map[string][]byte) string {
+	code, version := string(writes[refusalCodeKey]), writes[refusalCodeVersionKey]
+	if !ValidReasonCode(code) || len(version) != 1 || version[0] == 0 {
+		return ""
+	}
+	used, ok := before.FeaturesUsed()
+	if !ok || !used.Within(buildinfo.From(buildinfo.Feature{Group: buildinfo.GroupState, Set: buildinfo.SetStateRefusalCodes, Version: uint16(version[0])})) {
+		return ""
+	}
+	return code
+}
+
 // refusalReason is the reason a reducer gave with Refuse, cut to
 // MaxRefusalReason; a NotMet without one says so plainly.
 func refusalReason(writes map[string][]byte) string {
@@ -241,7 +301,7 @@ func RejectionReason(code Code) string {
 func ValidResultCode(code Code) bool { return code <= NotMet }
 func (r Result) ValidReason() bool {
 	if r.Code == NotMet {
-		return r.Reason != "" && len(r.Reason) <= MaxRefusalReason && utf8.ValidString(r.Reason)
+		return r.Reason != "" && len(r.Reason) <= MaxRefusalReason && utf8.ValidString(r.Reason) && (r.ReasonCode == "" || ValidReasonCode(r.ReasonCode))
 	}
-	return ValidResultCode(r.Code) && r.Reason == RejectionReason(r.Code)
+	return ValidResultCode(r.Code) && r.Reason == RejectionReason(r.Code) && r.ReasonCode == ""
 }

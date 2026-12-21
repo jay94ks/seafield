@@ -20,7 +20,7 @@ type moveAddressRetirement struct {
 }
 
 func addressRetirement(s state.State, apps Apps, job VolumeMove) *moveAddressRetirement {
-	entry, ok := apps.entries[appKey(job.Binding.Scope.Tenant, job.Binding.Scope.App)]
+	entry, ok := apps.lookup(appKey(job.Binding.Scope.Tenant, job.Binding.Scope.App))
 	if !ok || entry.Down == nil || !bytes.Equal(OperationBytes(*entry.Down), OperationBytes(job.Origin)) || !bytes.Equal(entry.Down.Signature, job.Origin.Signature) {
 		return nil
 	}

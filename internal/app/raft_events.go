@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/eventlog"
@@ -19,6 +20,12 @@ type raftEventCursor struct {
 }
 
 const raftEventCursorKey = "diagnostic-source/raft-position"
+
+// reportsQuorumRisk: only a node that is a voter in the latest configuration
+// reports quorum-degraded from its own view.
+func reportsQuorumRisk(self string, voters []string) bool {
+	return self != "" && slices.Contains(voters, self)
+}
 
 func (r *Runtime) collectRaftEvents() error {
 	if r.events == nil {
@@ -44,11 +51,15 @@ func (r *Runtime) collectRaftEvents() error {
 		}
 		position.Dropped = dropped
 	}
+	// Only a voter's view of the election is a quorum fact: a non-voter that
+	// loses the leader cannot stand for election ("not part of stable
+	// configuration") and says nothing about the cluster's quorum.
+	voter := reportsQuorumRisk(r.Engine().ObservedNodeID(), r.Engine().VoterIDs())
 	for _, row := range rows {
 		if row.ObservedAt < position.At {
 			continue
 		}
-		if row.Role == "candidate" || row.Reason == "sdk-observation" && row.Role == "" && row.Leader == "" {
+		if voter && (row.Role == "candidate" || row.Reason == "sdk-observation" && row.Role == "" && row.Leader == "") {
 			at := row.ObservedAt
 			if at < now && now-at > eventlog.RetentionMillis {
 				continue

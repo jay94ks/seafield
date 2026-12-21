@@ -19,7 +19,7 @@ func stopUnsentDeliveryForHistory(t *testing.T, f *backupCoreFixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := a.entries[appKey("tenant", "source-app")]
+	entry := a.entry(appKey("tenant", "source-app"))
 	active, ok := entry.Inventory.Active()
 	if !ok || len(entry.Inventory.Claims()) != 0 {
 		t.Fatal("fixture is not an unsent original app")
@@ -29,7 +29,7 @@ func stopUnsentDeliveryForHistory(t *testing.T, f *backupCoreFixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry = a.entries[appKey("tenant", "source-app")]
+	entry = a.entry(appKey("tenant", "source-app"))
 	retirement, ok := entry.Inventory.Retirement()
 	if !ok || len(retirement.Targets) != 0 {
 		t.Fatal("planned work acquired native targets")
@@ -52,7 +52,7 @@ func TestCDSourceTicketPinsSharedLedgerWithoutNativeOrUpload(t *testing.T) {
 	f := deliveryControlFixture(t)
 	stopUnsentDeliveryForHistory(t, f)
 	a, _ := f.p.Apps(f.s)
-	entry := a.entries[appKey("tenant", "source-app")]
+	entry := a.entry(appKey("tenant", "source-app"))
 	f.apply("resume-idle-source", "resume-app-cd", entry.Delivery.Revision(), AppCDChange{Tenant: "tenant", App: "source-app"}, state.Applied)
 	a, _ = f.p.Apps(f.s)
 	if !a.Quiescent() || !f.p.storageQuiescent(f.s) {
@@ -60,7 +60,7 @@ func TestCDSourceTicketPinsSharedLedgerWithoutNativeOrUpload(t *testing.T) {
 	}
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "fetch"}, state.Applied)
 	a, _ = f.p.Apps(f.s)
-	entry = a.entries[appKey("tenant", "source-app")]
+	entry = a.entry(appKey("tenant", "source-app"))
 	ticket, pending := entry.Delivery.FetchTicket()
 	if !pending || len(a.uploads) != 0 || !entry.Inventory.Quiescent() || a.Quiescent() {
 		t.Fatal("source-only pending ticket omitted from shared expiry guard")
@@ -77,7 +77,7 @@ func TestCDSourceTicketPinsSharedLedgerWithoutNativeOrUpload(t *testing.T) {
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "source-error", Ticket: &ticket, Error: "policy"}, state.Applied)
 	f.apply("explicit-expiry-after-source-closure", "rotate-ledger", 1, LedgerWindow{NextEpoch: 2}, state.Applied)
 	a, err = f.p.Apps(f.s)
-	entry = a.entries[appKey("tenant", "source-app")]
+	entry = a.entry(appKey("tenant", "source-app"))
 	if err != nil || f.s.ModuleEpoch() != 2 || entry.Delivery.SourceError() != "policy" {
 		t.Fatal("expiry replaced original source outcome", err)
 	}
@@ -101,7 +101,7 @@ func TestCDHistoryConsumesCommittedFloorAndPreservesCurrentSelection(t *testing.
 				d, _ = a.Delivery("tenant", "source-app")
 				f.apply("replan-successor", "replan-app", d.Revision(), q, state.Applied)
 				a, _ = f.p.Apps(f.s)
-				entry := a.entries[appKey("tenant", "source-app")]
+				entry := a.entry(appKey("tenant", "source-app"))
 				selected, _ := entry.Delivery.CandidateSelection()
 				q.Choice = &AppDeliveryChoice{Operation: "second", Candidate: selected.Candidate, Registration: appRegistrationDigest(entry.Origin)}
 				f.apply("sync-successor", "sync-app", entry.Delivery.Revision(), q, state.Applied)
@@ -111,7 +111,7 @@ func TestCDHistoryConsumesCommittedFloorAndPreservesCurrentSelection(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry := a.entries[appKey("tenant", "source-app")]
+			entry := a.entry(appKey("tenant", "source-app"))
 			identity, err := appExecutionOrigin(entry.Origin, entry.Sync, entry.Inventory.Scope())
 			if err != nil {
 				t.Fatal(err)
@@ -135,7 +135,7 @@ func TestCDHistoryConsumesCommittedFloorAndPreservesCurrentSelection(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			compacted := next.entries[appKey("tenant", "source-app")]
+			compacted := next.entry(appKey("tenant", "source-app"))
 			if compacted.Compacted == nil || compacted.Compacted.ID != identity.Operation || !validCompactedAppSource(compacted.Inventory, compacted.Origin, compacted.Down, compacted.Sync, *compacted.Compacted) || !compacted.Inventory.OperationExpired(identity.Submitter, identity.Epoch) {
 				t.Fatal("compaction lost current signed selection/floor")
 			}

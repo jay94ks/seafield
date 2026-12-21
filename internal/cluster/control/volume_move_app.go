@@ -60,7 +60,7 @@ func (p Policy) validateMoveAppStart(s state.State, c access.Catalog, op UserOpe
 	if err != nil {
 		return err
 	}
-	entry, exists := a.entries[appKey(q.Scope.Tenant, q.Scope.App)]
+	entry, exists := a.lookup(appKey(q.Scope.Tenant, q.Scope.App))
 	key := deployment.ResourceKey("volume", q.Scope.Tenant, q.Scope.App, q.Scope.ID)
 	owned := false
 	if exists {
@@ -109,7 +109,7 @@ func (p Policy) frozenMoveBlueprint(a Apps, op UserOperation, q VolumeMoveBegin)
 	if op.Change.Action == "drain-node" {
 		return drainMoveBlueprint(op, q)
 	}
-	entry, exists := a.entries[appKey(q.Scope.Tenant, q.Scope.App)]
+	entry, exists := a.lookup(appKey(q.Scope.Tenant, q.Scope.App))
 	if !exists {
 		return deployment.Blueprint{}, ErrCatalog
 	}
@@ -140,7 +140,7 @@ func (p Policy) moveTargetBlueprint(s state.State, c access.Catalog, a Apps, op 
 	if err != nil {
 		return b, err
 	}
-	entry := a.entries[appKey(q.Scope.Tenant, q.Scope.App)]
+	entry := a.entry(appKey(q.Scope.Tenant, q.Scope.App))
 	if err := p.checkCDMoveAuthority(s, c, entry, op, q, b); err != nil {
 		return b, err
 	}
@@ -260,7 +260,7 @@ func (p Policy) moveAppInputReads(s state.State, j VolumeMove, at int64) ([]AppI
 	if err != nil || b.CheckRegistrySources(definitions) != nil {
 		return nil, access.ErrDenied
 	}
-	entry := a.entries[appKey(q.Scope.Tenant, q.Scope.App)]
+	entry := a.entry(appKey(q.Scope.Tenant, q.Scope.App))
 	if err := p.checkCDMoveAuthority(s, c, entry, j.Origin, q, b); err != nil {
 		return nil, err
 	}
@@ -350,7 +350,7 @@ func (p Policy) validateMoveTargetUploads(v Volumes, a Apps) error {
 			if _, err := p.frozenMoveBlueprint(a, j.Origin, q); err != nil {
 				return err
 			}
-			entry, exists := a.entries[appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App)]
+			entry, exists := a.lookup(appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App))
 			if !exists || !cdMoveSourceMatches(entry, j.App.CD, false) {
 				return invariantFailure("drain-source")
 			}
@@ -365,7 +365,7 @@ func (p Policy) validateMoveTargetUploads(v Volumes, a Apps) error {
 				return err
 			}
 			b, err := deployment.DecodeBlueprint(raw)
-			entry, exists := a.entries[appKey(u.Tenant, u.App)]
+			entry, exists := a.lookup(appKey(u.Tenant, u.App))
 			actor := j.Origin.Change.Principal
 			if j.App.CD != nil {
 				actor = j.App.CD.Principal
@@ -393,7 +393,7 @@ func (p Policy) MoveAppQuiescence(s state.State, j VolumeMove) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e, ok := a.entries[appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App)]
+	e, ok := a.lookup(appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App))
 	if !ok {
 		return "", ErrCatalog
 	}
@@ -463,7 +463,7 @@ func (p Policy) quiesceMoveApp(s state.State, j VolumeMove) (map[string][]byte, 
 	if err != nil {
 		return nil, state.Invalid
 	}
-	e := a.entries[appKey(down.Tenant, down.App)]
+	e := a.entry(appKey(down.Tenant, down.App))
 	if e.Delivery != nil {
 		ctx, planningErr := p.AppPlanning(s, j.Origin.Session.User, down.Tenant)
 		if planningErr != nil {
@@ -487,6 +487,6 @@ func (p Policy) quiesceMoveApp(s state.State, j VolumeMove) (map[string][]byte, 
 	}
 	original := j.Origin
 	e.Down = &original
-	a.entries[appKey(down.Tenant, down.App)] = e
+	a.setEntry(appKey(down.Tenant, down.App), e)
 	return p.appsCheckpoint(s, a)
 }

@@ -263,3 +263,17 @@ func TestTransitNumbersReserved(t *testing.T) {
 		}
 	}
 }
+
+// KindOwn+7 carried a live ingress backend to its gateway until 0.2.0 removed
+// it for the backend-sync stream. The number is never reused: an old node's
+// frame of that kind is refused like any unknown kind.
+func TestRemovedBackendReportKindIsRefused(t *testing.T) {
+	const removed = KindOwn + 7
+	if _, taken := kindOf(Observation, removed); taken || ReportKind(removed) {
+		t.Fatalf("Observation kind %d was removed and must stay free", removed)
+	}
+	f := Frame{Purpose: Observation, Kind: removed, Request: 1, Fields: []Field{{Tag: 1, Required: true, Value: []byte("x")}}}
+	if _, err := Encode(f); err == nil {
+		t.Fatal("a frame of the removed backend report kind encoded")
+	}
+}

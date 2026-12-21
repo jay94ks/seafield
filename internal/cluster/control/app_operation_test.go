@@ -55,7 +55,7 @@ func TestAppOperationHistoryScopeMissingAndImmutableResult(t *testing.T) {
 	if err != nil {
 		t.Fatal("history fixture", err)
 	}
-	a := Apps{entries: map[string]appEntry{appKey("tenant", "app"): {Inventory: i}}}
+	a := Apps{appEntries: map[string]appEntry{appKey("tenant", "app"): {Inventory: i}}}
 	for _, original := range record.History {
 		out, err := a.Operation(c, "reader", "tenant", AppOperationRequest{App: "app", ID: original.ID})
 		if err != nil || !out.Found || out.Current || out.Operation == nil || *out.Operation != original || out.Deployment != "deploy" || out.Revision != 5 {

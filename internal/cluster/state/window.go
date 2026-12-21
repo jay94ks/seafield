@@ -91,12 +91,9 @@ func applyModuleWindow(before, candidate State, index uint64, c Command, validat
 		}
 	}
 	for actor := range retired {
-		var requests, reports []requestKey
-		next.actorRequests(actor, func(k requestKey, _ receipt) bool { requests = append(requests, k); return true })
+		var reports []requestKey
 		next.actorReports(actor, func(k requestKey, _ reportReceipt) bool { reports = append(reports, k); return true })
-		for _, k := range requests {
-			next.dropRequest(k)
-		}
+		dropActorReceipts(&next, actor)
 		for _, k := range reports {
 			next.dropReport(k)
 		}

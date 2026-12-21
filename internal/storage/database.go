@@ -170,6 +170,22 @@ func (d *DB) Write(values map[string][]byte) error {
 		return nil
 	})
 }
+
+// ScanFirst returns the first n records under prefix in key order, with their
+// keys in that order. It reads no more than n records.
+func (d *DB) ScanFirst(prefix string, n int) ([]string, map[string][]byte, error) {
+	var keys []string
+	result := map[string][]byte{}
+	err := d.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(records).Cursor()
+		for k, v := c.Seek([]byte(prefix)); k != nil && len(keys) < n && len(k) >= len(prefix) && string(k[:len(prefix)]) == prefix; k, v = c.Next() {
+			keys = append(keys, string(k))
+			result[string(k)] = append([]byte(nil), v...)
+		}
+		return nil
+	})
+	return keys, result, err
+}
 func (d *DB) Scan(prefix string) (map[string][]byte, error) {
 	result := map[string][]byte{}
 	err := d.db.View(func(tx *bolt.Tx) error {

@@ -17,7 +17,7 @@ func TestCDHistoryCheckpointKeepsOriginalOperationAndIgnoresUnchangedPolls(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := a.entries[appKey("tenant", "source-app")]
+	entry := a.entry(appKey("tenant", "source-app"))
 	if !validCDHistory(entry) || len(entry.CDHistory) != 1 || entry.CDHistory[0].Operation == "" || entry.CDHistory[0].Status != "executing" {
 		t.Fatal("original execution missing from durable metadata", entry.CDHistory)
 	}

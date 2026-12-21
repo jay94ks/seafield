@@ -10,12 +10,27 @@ import (
 	"github.com/jay94ks/seafield/internal/observability"
 )
 
+// plannedStopWindowMillis: how far apart the peer's shutdown signal and the
+// link going down may be for the down to count as that stop.
+const plannedStopWindowMillis = 10000
+
+// noteShutdown records that a member's connection was closed by the peer's
+// shutdown signal. t.mu must be held.
+func (t *Transport) noteShutdown(key Identity, now uint64) {
+	if p := t.peerOf(key); p != nil && p.link != nil {
+		p.link.shutdownAt = now
+	}
+}
+
 type linkConnection struct {
 	outages                []observability.Outage
 	session                *Session
 	connections            map[*Session]struct{}
 	handshakeAt, changedAt uint64
 	state                  string
+	// shutdownAt is when a connection of this link was closed by the peer's
+	// shutdown signal; cleared when the link is up again.
+	shutdownAt uint64
 }
 
 // Track only authenticated members. User credentials and public/Unix clients
@@ -48,7 +63,7 @@ func (t *Transport) observeMemberSession(s *Session, current Peer) {
 		c.session = s
 	}
 	if c.state == "" || c.state == "down" {
-		c.state, c.changedAt = "up", now
+		c.state, c.changedAt, c.shutdownAt = "up", now, 0
 		if n := len(c.outages); n > 0 && c.outages[n-1].EndedAt == 0 {
 			c.outages[n-1].EndedAt = now
 		}
@@ -99,6 +114,12 @@ func (t *Transport) LinkObservation(local string, peer Peer) (observability.Link
 			l.Dialer = local
 		}
 		l.Via = carrier.via
+	}
+	// Planned only for the down that the shutdown signal caused: the signal and
+	// the down are within a few seconds of each other. An older signal (one of
+	// two connections closed, the link later lost another way) does not count.
+	if state == "down" && c.shutdownAt != 0 && c.shutdownAt+plannedStopWindowMillis >= c.changedAt && c.shutdownAt <= c.changedAt+plannedStopWindowMillis {
+		l.ShutdownAt = c.shutdownAt
 	}
 	if stats.SmoothedRTT > 0 {
 		n := float64(stats.SmoothedRTT) / float64(time.Millisecond)

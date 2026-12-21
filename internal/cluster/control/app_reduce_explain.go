@@ -23,6 +23,21 @@ func (p Policy) ExplainAppReduce(s state.State, cmd state.Command) string {
 	writes, code := q.reduceAppProgressStep(s, cmd)
 	switch {
 	case code == state.Applied:
+		// The reducer applies; the FSM's module step also validates the
+		// resulting books and the patch, and refuses there (item 3 of 0.2.0:
+		// the node's replay and the FSM must give one verdict).
+		check := ""
+		validate := func(before, after state.State, c state.Command) error {
+			var err error
+			check, err = p.ValidateManagedStage(before, after, c)
+			return err
+		}
+		if stage := state.ExplainModule(s, cmd, validate, p.Reduce, p.AdmitAppPatch); stage != "" {
+			if check != "" {
+				stage += " (" + check + ")"
+			}
+			return "the reducer applies, but the FSM's module step refuses at " + stage
+		}
 		return "the report applies on this server's view now"
 	case why != "":
 		return fmt.Sprintf("code=%d book check %s", code, why)

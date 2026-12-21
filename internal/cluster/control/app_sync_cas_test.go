@@ -37,7 +37,7 @@ func syncCASSelection(t *testing.T, f *backupCoreFixture) (AppCDChange, uint64) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := a.entries[appKey("tenant", "source-app")]
+	entry := a.entry(appKey("tenant", "source-app"))
 	v := appCDView(entry)
 	if v == nil || v.Candidate == nil || v.Target == ([32]byte{}) {
 		t.Fatal("missing public target")
@@ -124,7 +124,7 @@ func TestAppSyncCASBookkeepingStrictModeAndSnapshotOriginalResult(t *testing.T) 
 		t.Fatal("signed mode/target changed on wire", err, decodeErr)
 	}
 	a, err := f.p.Apps(f.s)
-	entry := a.entries[appKey(q.Tenant, q.App)]
+	entry := a.entry(appKey(q.Tenant, q.App))
 	if err != nil || entry.Sync == nil || entry.Sync.User == nil || !bytes.Equal(OperationBytes(*entry.Sync.User), OperationBytes(op)) {
 		t.Fatal("accepted sync lost its original signature/target", err)
 	}
@@ -186,10 +186,10 @@ func TestAppSyncCASRejectsChangedIntent(t *testing.T) {
 				_, cmd := signedFieldCAS(t, f, "override", f.s.Object(AppsKey).Revision, field.Revision, AppOverrideChange{Tenant: q.Tenant, App: q.App, Path: field.Path, Value: []byte(`"0.2"`), Refs: field.Refs, Target: &field.Target}, true)
 				applyDownCAS(t, f, cmd, state.Applied)
 			case "registration":
-				entry := a.entries[appKey(q.Tenant, q.App)]
+				entry := a.entry(appKey(q.Tenant, q.App))
 				entry.Origin.RequestID = "replaced-registration"
 				entry.Origin.Signature = ed25519.Sign(f.admin, OperationBytes(entry.Origin))
-				a.entries[appKey(q.Tenant, q.App)] = entry
+				a.setEntry(appKey(q.Tenant, q.App), entry)
 				writes, code := f.p.appsCheckpoint(f.s, a)
 				if code != state.Applied {
 					t.Fatal(code)
@@ -281,7 +281,7 @@ func TestAppSyncCASLegacyBytesAndSignedTargetStayExact(t *testing.T) {
 func TestAppConfigureTargetCASIgnoresObservationsAndPreservesStrictReceipt(t *testing.T) {
 	f, _ := fieldCASFixture(t)
 	a, _ := f.p.Apps(f.s)
-	v := appCDView(a.entries[appKey("tenant", "source-app")])
+	v := appCDView(a.entry(appKey("tenant", "source-app")))
 	policy := v.Policy
 	policy.Poll++
 	q := AppCDChange{Tenant: "tenant", App: "source-app", Policy: &policy, PolicyRevision: v.PolicyRevision, Target: &v.Target}
@@ -294,14 +294,14 @@ func TestAppConfigureTargetCASIgnoresObservationsAndPreservesStrictReceipt(t *te
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "fetch"}, state.Applied)
 	managedDNSTaskCoreBegin(t, f, "unrelated-configure", "10.80.1.11", "unrelated")
 	a, _ = f.p.Apps(f.s)
-	current := appCDView(a.entries[appKey(q.Tenant, q.App)])
+	current := appCDView(a.entry(appKey(q.Tenant, q.App)))
 	if current.Target != v.Target || current.Revision <= v.Revision || cmd.Kind != state.ModuleAppCAS || AppSyncCASAllowed(op.Change) || !AppCDTargetCASAllowed(op.Change) {
 		t.Fatal("configuration intent or signed mode changed with observation")
 	}
 	rejected := applyDownCAS(t, f, strict, state.ConditionFailed)
 	result := applyDownCAS(t, f, cmd, state.Applied)
 	a, _ = f.p.Apps(f.s)
-	after := appCDView(a.entries[appKey(q.Tenant, q.App)])
+	after := appCDView(a.entry(appKey(q.Tenant, q.App)))
 	if after.PolicyRevision != v.PolicyRevision+1 || after.Policy.Poll != policy.Poll || op.Change.Expected != v.Revision || op.RootRevision != root {
 		t.Fatal("policy was not changed once under its original coordinates")
 	}
@@ -322,7 +322,7 @@ func TestAppConfigureTargetCASRejectsChangedIntentAndInvalidAuthority(t *testing
 		t.Run(test, func(t *testing.T) {
 			f, _ := fieldCASFixture(t)
 			a, _ := f.p.Apps(f.s)
-			v := appCDView(a.entries[appKey("tenant", "source-app")])
+			v := appCDView(a.entry(appKey("tenant", "source-app")))
 			policy := v.Policy
 			policy.Poll++
 			q := AppCDChange{Tenant: "tenant", App: "source-app", Policy: &policy, PolicyRevision: v.PolicyRevision, Target: &v.Target}
@@ -363,7 +363,7 @@ func TestAppConfigureTargetCASRejectsChangedIntentAndInvalidAuthority(t *testing
 func TestAppReplanTargetCASIgnoresObservationsAndPreservesStrictReceipt(t *testing.T) {
 	f, _ := fieldCASFixture(t)
 	a, _ := f.p.Apps(f.s)
-	v := appCDView(a.entries[appKey("tenant", "source-app")])
+	v := appCDView(a.entry(appKey("tenant", "source-app")))
 	q := AppCDChange{Tenant: "tenant", App: "source-app", Target: &v.Target}
 	root := f.s.Object(AppsKey).Revision
 	op, cmd := signedSyncCAS(t, f, "replan-target", "replan-app", root, v.Revision, q)
@@ -374,14 +374,14 @@ func TestAppReplanTargetCASIgnoresObservationsAndPreservesStrictReceipt(t *testi
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "fetch"}, state.Applied)
 	managedDNSTaskCoreBegin(t, f, "unrelated-replan", "10.80.1.11", "unrelated")
 	a, _ = f.p.Apps(f.s)
-	current := appCDView(a.entries[appKey(q.Tenant, q.App)])
+	current := appCDView(a.entry(appKey(q.Tenant, q.App)))
 	if current.Target != v.Target || current.Revision <= v.Revision || cmd.Kind != state.ModuleAppCAS || AppSyncCASAllowed(op.Change) || !AppCDTargetCASAllowed(op.Change) {
 		t.Fatal("reconsideration intent or signed mode changed with observation")
 	}
 	rejected := applyDownCAS(t, f, strict, state.ConditionFailed)
 	result := applyDownCAS(t, f, cmd, state.Applied)
 	a, _ = f.p.Apps(f.s)
-	after := appCDView(a.entries[appKey(q.Tenant, q.App)])
+	after := appCDView(a.entry(appKey(q.Tenant, q.App)))
 	if after.PolicyRevision != v.PolicyRevision || after.Candidate == nil || after.Candidate.Candidate == v.Candidate.Candidate || after.Candidate.Intent != v.Candidate.Intent || op.Change.Expected != v.Revision || op.RootRevision != root {
 		t.Fatal("policy was not changed once under its original coordinates")
 	}
@@ -402,7 +402,7 @@ func TestAppReplanTargetCASRejectsChangedIntentAndAuthority(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, _ := fieldCASFixture(t)
 			apps, _ := f.p.Apps(f.s)
-			v := appCDView(apps.entries[appKey("tenant", "source-app")])
+			v := appCDView(apps.entry(appKey("tenant", "source-app")))
 			q := AppCDChange{Tenant: "tenant", App: "source-app", Target: &v.Target}
 			root, revision := f.s.Object(AppsKey).Revision, v.Revision
 			want := state.ConditionFailed

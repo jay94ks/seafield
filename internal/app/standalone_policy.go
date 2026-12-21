@@ -82,7 +82,7 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 	now := time.Now().Unix()
 	work := apps.StandaloneWork(r.Identity.Public)
 	sortStandalonePolicyWork(work, now)
-	for _, w := range work {
+	return holdEachApp("standalone-policy", work, func(w control.StandaloneWork) (string, string) { return w.Tenant, w.App }, func(w control.StandaloneWork) (bool, error) {
 		m := w.Metadata
 		action, reason := "", ""
 		count := 0
@@ -111,7 +111,7 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 			action = "connections"
 		}
 		if action == "" {
-			continue
+			return false, nil
 		}
 		q := control.StandalonePolicyReport{Schema: 1, Kind: "standalone-policy", Action: action, Reason: reason, Tenant: w.Tenant, App: w.App, Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Registration: w.Registration, Authorization: w.Authorization, RootRevision: v.State.Object(control.AppsKey).Revision, Expected: m.Revision, Epoch: v.State.ModuleEpoch(), At: now}
 		if action == "connections" {
@@ -129,7 +129,7 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 		}
 		q.Signature = r.sign(control.StandalonePolicyBytes(q))
 		if !r.controlPolicy.CheckStandalonePolicy(v.State, q) {
-			continue
+			return false, nil
 		}
 		raw, _ := json.Marshal(q)
 		reply, err := r.appCall(ctx, "standalone-policy-report", raw)
@@ -142,6 +142,6 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 		if reply.Committed.Result.Code == state.Applied {
 			return true, nil
 		}
-	}
-	return false, nil
+		return false, nil
+	})
 }

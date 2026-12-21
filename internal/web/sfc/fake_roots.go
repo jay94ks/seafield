@@ -20,7 +20,7 @@ import "github.com/jay94ks/seafield/internal/cluster/control"
 // rootKeys: the command keys Whoami.Roots reports.
 var rootKeys = []string{control.CatalogKey, control.MembersKey, control.ResourcesKey, control.VolumesKey, control.VaultKey, control.AppsKey,
 	control.RegistryMaintenanceKey, control.ImageBuildKey, control.ImageCacheKey, control.TunnelReconnectKey, control.CompactKey, control.StorageKey,
-	control.NodeStorageKey, control.NodeCleanupsKey, control.LifecycleKey, control.RegistriesKey, control.ExternalRegistriesKey, control.CertificatesKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey,
+	control.NodeStorageKey, control.NodeCleanupsKey, control.LifecycleKey, control.RegistriesKey, control.ExternalRegistriesKey, control.CertificatesKey, control.CertRecordsKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey,
 	control.IngressManagementKey, control.NodeShellKey, control.ClusterBackupKey, control.DiagnosticsReadKey, control.DNSUpstreamsKey, control.EgressKey,
 	control.ClusterFirewallKey, control.RootGrantsKey, control.VolumeSharesKey, control.TenantRegistrySourcesKey, control.ImageMergeKey, control.IngressTreeKey, control.BackupStoresKey, control.DNSRecordsKey}
 

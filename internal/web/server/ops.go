@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 	"github.com/jay94ks/seafield/internal/web/store"
 )
@@ -63,12 +64,14 @@ type opView struct {
 	ResultCode  *int   `json:"resultCode,omitempty"`
 	// ResultReason: sfcd's reason for a condition not met (result 51)
 	ResultReason string `json:"resultReason,omitempty"`
-	Index        uint64 `json:"index,omitempty"`
-	Revision     uint64 `json:"revision,omitempty"`
-	SubmittedAt  string `json:"submittedAt"`
-	UpdatedAt    string `json:"updatedAt"`
-	Parent       string `json:"parent,omitempty"`
-	Batch        string `json:"batch,omitempty"`
+	// ResultReasonCode: the closed code of that reason, when the receipt has one.
+	ResultReasonCode string `json:"resultReasonCode,omitempty"`
+	Index            uint64 `json:"index,omitempty"`
+	Revision         uint64 `json:"revision,omitempty"`
+	SubmittedAt      string `json:"submittedAt"`
+	UpdatedAt        string `json:"updatedAt"`
+	Parent           string `json:"parent,omitempty"`
+	Batch            string `json:"batch,omitempty"`
 	// deploy jobs: next step and total steps (begin + parts + begin-app)
 	Step  int `json:"step,omitempty"`
 	Steps int `json:"steps,omitempty"`
@@ -148,7 +151,7 @@ func viewOp(o *store.Op) opView {
 		if o.Result.Found {
 			c := o.Result.Code
 			v.ResultCode = &c
-			v.ResultReason = o.Result.Reason
+			v.ResultReason, v.ResultReasonCode = o.Result.Reason, o.Result.ReasonCode
 			v.Index, v.Revision = o.Result.Index, o.Result.Revision
 		}
 	}
@@ -401,7 +404,7 @@ func settleSubmit(o *store.Op, res sfc.Result, err error, now time.Time) {
 func setResult(o *store.Op, res sfc.Result) {
 	o.Result = &store.OpResult{Found: true, Code: int(res.Code), Index: res.Index, Revision: res.Revision, Generation: res.Generation}
 	if res.Code == sfc.ResultNotMet {
-		o.Result.Reason = res.Reason
+		o.Result.Reason, o.Result.ReasonCode = res.Reason, userauth.ReasonCode(res)
 	}
 	// a count limit gets its own code; others have none
 	o.ErrorCode = sfc.LimitCode(res.Code)

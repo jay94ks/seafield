@@ -123,6 +123,12 @@ const (
 	// SetStateTombstonePurge is the removal of the deleted control checkpoint
 	// blob parts (tombstones) the books leave in the state.
 	SetStateTombstonePurge uint8 = 2
+	// SetStateLedgerRelease is the release of a user's own settled request
+	// receipts (state/ledger_release.go).
+	SetStateLedgerRelease uint8 = 3
+	// SetStateRefusalCodes is the code a NotMet receipt carries next to its
+	// committed reason (state.Result.ReasonCode).
+	SetStateRefusalCodes uint8 = 4
 	// SetAccountCompatFederation is external JWT exchange (Credential
 	// Method compat-federation), the set reserved for it.
 	SetAccountCompatFederation uint8 = 4
@@ -217,6 +223,10 @@ const (
 	// SetAppIngressDefaults is the deploy plan whose ingress limits start at
 	// the raised defaults (256 concurrent requests, 1024 connections).
 	SetAppIngressDefaults uint8 = 21
+	// SetAppSurgeInputs is the deploy plan whose surge replacement also runs
+	// the inputs stage it creates (a registry source gained since the last
+	// deploy) next to the originals.
+	SetAppSurgeInputs uint8 = 22
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
@@ -266,6 +276,10 @@ const (
 	// SetMemberNodeDirs is the read only directory listing of a node
 	// (SFCP purpose 42) behind the web's folder picker.
 	SetMemberNodeDirs uint8 = 11
+	// SetMemberBackendReportSync is the live backend report channel with
+	// answers (SFCP purpose 43): the owner sends one backend or its whole
+	// set, the gateway answers each item and says what it holds.
+	SetMemberBackendReportSync uint8 = 12
 )
 
 var groupNames = map[uint8]string{
@@ -294,6 +308,8 @@ var setNames = map[[2]uint8]string{
 	{GroupAccount, SetAccountCompatCredentials}:     "compat-credentials",
 	{GroupState, SetStateLedgerRotation}:            "ledger-rotation",
 	{GroupState, SetStateTombstonePurge}:            "tombstone-purge",
+	{GroupState, SetStateLedgerRelease}:             "ledger-release",
+	{GroupState, SetStateRefusalCodes}:              "refusal-codes",
 	{GroupAccount, SetAccountRecoveryCards}:         "recovery-cards",
 	{GroupAccount, SetAccountDelete}:                "delete",
 	{GroupAccount, SetAccountSelfPassword}:          "self-password",
@@ -315,6 +331,7 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppInputsCarry}:                   "app-inputs-carry",
 	{GroupApp, SetAppBindingNeeds}:                  "app-binding-needs",
 	{GroupApp, SetAppIngressDefaults}:               "app-ingress-defaults",
+	{GroupApp, SetAppSurgeInputs}:                   "app-surge-inputs",
 	{GroupApp, SetAppNodeMemoryOverrides}:           "node-memory-overrides",
 	{GroupApp, SetAppCarriedRelease}:                "carried-release",
 	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
@@ -331,6 +348,7 @@ var setNames = map[[2]uint8]string{
 	{GroupMember, SetMemberIngressBackendGrant}:     "ingress-backend-grant",
 	{GroupMember, SetMemberIngressDomainCert}:       "ingress-domain-cert",
 	{GroupMember, SetMemberNodeDirs}:                "node-dirs",
+	{GroupMember, SetMemberBackendReportSync}:       "backend-report-sync",
 	{GroupMember, SetMemberNodeShellLive}:           "node-shell-live",
 	{GroupMember, SetMemberNodeShellReadyOnChange}:  "node-shell-ready-on-change",
 	{GroupMember, SetMemberVPSFailDelete}:           "vps-fail-delete",
@@ -399,6 +417,17 @@ var (
 	// tombstone, and the leader purges them in batches (state.PartKey names
 	// the keys, control.tombstonePurgeV1Roots the frozen set of books).
 	StateTombstonePurgeV1 = Feature{GroupState, SetStateTombstonePurge, 1, ""}
+	// StateLedgerReleaseV1: a user operation may name up to 32 of its own
+	// settled requests; their receipts leave the 256-entry ledger and stay as
+	// tombstones (a replay is still refused as a duplicate) until the epoch
+	// rotates.
+	StateLedgerReleaseV1 = Feature{GroupState, SetStateLedgerRelease, 1, ""}
+	// StateRefusalCodesV1: once an applied entry used it, a NotMet receipt
+	// also carries the refusal's closed code (internal/refusal), so a client
+	// tells refusals of one generic text apart. Receipts before it are
+	// unchanged bytes. Not baseline: no rollback below this build after a
+	// coded receipt exists.
+	StateRefusalCodesV1 = Feature{GroupState, SetStateRefusalCodes, 1, ""}
 	// AccountRecoveryCardsV1: recovery cards (Credential Method
 	// recovery-card, Credential.Recovery, User.RecoveryRequest).
 	AccountRecoveryCardsV1 = Feature{GroupAccount, SetAccountRecoveryCards, 1, ""}
@@ -487,6 +516,13 @@ var (
 	// starting limits (before the tenant's ingress limit lowers them), not 64
 	// and 256. Entries before it keep the old Spec. Not baseline.
 	AppIngressDefaultsV1 = Feature{GroupApp, SetAppIngressDefaults, 1, ""}
+	// AppSurgeInputsV1: a begin-app entry that names it plans a surge
+	// replacement whose Created inputs stage (the tenant gained a registry
+	// source since the last deploy) is allowed in the surge wave of the Task
+	// that reads it, so the new generation can bind its inputs. Entries
+	// before it keep the old verdict: the inputs stage waits for the wave
+	// (REPLACEMENT_WAVE_PENDING) and the surge never completes. Not baseline.
+	AppSurgeInputsV1 = Feature{GroupApp, SetAppSurgeInputs, 1, ""}
 	// AppReplaceAllV1: an app plan the user made with the replace-all request
 	// is accepted, and a change whose stop set spans nodes (a refused
 	// ROLLING_DEPENDENCY_CONFLICT) is replaced by stopping the whole closure
@@ -573,6 +609,14 @@ var (
 	// names of one of its directories (SFCP NodeDirs); only nodes that
 	// announce it are asked. Not baseline.
 	MemberNodeDirsV1 = Feature{GroupMember, SetMemberNodeDirs, 1, ""}
+	// MemberBackendReportSyncV1: an owner reports its live ingress backends
+	// to a gateway through SFCP BackendSync, which answers every item
+	// (accepted, stale, parked, refused with a reason) and the hash of what
+	// the gateway holds of that owner, and takes the owner's whole set as one
+	// snapshot. Only gateways that announce it are asked this way; the old
+	// per-item kind was removed in 0.2.0. The constant goes with the 0.2
+	// baseline table. Not baseline.
+	MemberBackendReportSyncV1 = Feature{GroupMember, SetMemberBackendReportSync, 1, ""}
 	// MemberIngressDomainCertV1: a gateway node holds the key of the linked
 	// certificate of a registered domain's apex although no route names it,
 	// and its TLS handshake for that exact host uses it (then answers 404).
@@ -597,6 +641,8 @@ var featureTable = []struct {
 	{AccountSessionRenewV1, "session Lifetime and session-renew: a password or token session renewed while alive"},
 	{AccountCompatCredentialsV1, "compat passwords and tokens for tools that cannot log in to the cluster (docker login), access policy"},
 	{StateLedgerRotationV1, "ledger rotation once a state has used a feature (control/features-used)"},
+	{StateRefusalCodesV1, "a refused (NotMet) receipt carries the closed code of the refusal next to its unchanged reason"},
+	{StateLedgerReleaseV1, "a user operation releases its own settled request receipts from the 256-entry ledger (tombstones keep duplicate refusal)"},
 	{StateTombstonePurgeV1, "the leader purges the deleted checkpoint parts (tombstones) that control books leave in the state"},
 	{AccountRecoveryCardsV1, "recovery cards: replace lost login methods with a 100-cell card, root-majority reissue"},
 	{ImageTrustPrefixV1, "tenant trust path prefixes: REGISTRY/PREFIX/** trusts every repository under PREFIX"},
@@ -607,6 +653,7 @@ var featureTable = []struct {
 	{AppIngressGatewayGrantV1, "an app node used only as an ingress gateway takes no network step in the plan"},
 	{AppDeleteV1, "delete an app that is down: its record, history and CD policy go, shared resources stay"},
 	{AppReplaceAllV1, "an app deploy asked to replace everything at once stops a change that cannot be rolled node by node as a whole and starts the new generations in depends_on order"},
+	{AppSurgeInputsV1, "a surge replacement of a Task whose new plan creates its inputs stage (a registry source added since the last deploy) runs that inputs stage with the new generation instead of waiting for it forever"},
 	{AppIngressDefaultsV1, "a new ingress of an app starts at 256 concurrent requests and 1024 connections (the tenant's ingress limit still lowers them), not 64 and 256"},
 	{AppBindingNeedsV1, "a deploy replaces a Task whose live binding's needs differ from the new plan's (a trust or registry-source change), so the container reads the new needs"},
 	{AppInputsCarryV1, "an inputs stage updated in place (a trust or secret change) no longer refuses every report of the stage, and a full report ledger drops its refused receipts"},
@@ -629,6 +676,7 @@ var featureTable = []struct {
 	{MemberVPSFailDeleteV1, "a VPS whose create failed is deleted by the leader without an admin"},
 	{MemberNodeShellLiveV1, "node shell session records are kept on the owner node, not in the cluster state"},
 	{MemberIngressLiveBackendsV1, "ingress backends are reported live by the nodes running the tasks; the cluster keeps only their generation order"},
+	{MemberBackendReportSyncV1, "an owner node's live ingress backends reach a gateway through an answered, snapshot-capable channel, so a report the gateway did not keep is noticed and sent again without restarting either node"},
 	{MemberNodeDirsV1, "an administrator can browse a node's directories (names only, one level at a time) when choosing a storage root or backup store path"},
 	{MemberDNSShortNameV1, "a managed DNS answers a relative name from the cluster (the asking app's names, then the zone's) before forwarding it to an upstream"},
 	{MemberIngressDomainCertV1, "a registered domain with no route answers its own host with its certificate (then a 404) on the gateway nodes"},
@@ -643,7 +691,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && f.Set == SetStateTombstonePurge || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppSurgeInputs || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -683,6 +731,7 @@ var Own = mustFeatures(
 	AppNodeMemoryOverridesV1,
 	AppObservationFactsV1,
 	AppReplaceAllV1,
+	AppSurgeInputsV1,
 	AppTaskEngineRestartV1,
 	AppTaskImageDigestV1,
 	AppWorkloadMemoryBudgetV1,
@@ -691,6 +740,7 @@ var Own = mustFeatures(
 	ImageTrustPrefixV1,
 	IngressTreeV1,
 	MemberAbortJoinV1,
+	MemberBackendReportSyncV1,
 	MemberDNSShortNameV1,
 	MemberIngressBackendGrantV1,
 	MemberIngressDomainCertV1,
@@ -705,7 +755,9 @@ var Own = mustFeatures(
 	NetworkLeaveDNSAppliedV1,
 	NetworkLeaveDNSV1,
 	NetworkRotatedClosureV1,
+	StateLedgerReleaseV1,
 	StateLedgerRotationV1,
+	StateRefusalCodesV1,
 	StateTombstonePurgeV1,
 	StorageBackupStoresV1,
 	StorageDiskNamesV1,

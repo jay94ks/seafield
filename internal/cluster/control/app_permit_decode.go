@@ -81,7 +81,7 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 	decoded := &permitAppsDecode{policy: id, revision: revision, raw: raw, apps: a}
 	if validateMode() == validateShadow {
 		decoded.revisions = map[string]uint64{}
-		for key, entry := range a.entries {
+		for key, entry := range a.each() {
 			decoded.revisions[key] = entry.Inventory.Revision()
 		}
 	}
@@ -124,7 +124,7 @@ func (p Policy) validatePermitAppsCurrent(s state.State, a Apps) error {
 			return ErrCatalog
 		}
 	}
-	for _, entry := range a.entries {
+	for _, entry := range a.each() {
 		_, tenant := c.Tenant(entry.Inventory.Scope().Tenant)
 		_, user := c.User(entry.Origin.Session.User)
 		if !tenant || !user {
@@ -139,10 +139,10 @@ func (p Policy) validatePermitAppsCurrent(s state.State, a Apps) error {
 // it in place (every Inventory change clones and raises its revision).
 // Tests only (SFC_VALIDATE=shadow).
 func shadowBorrowedApps(d *permitAppsDecode) {
-	if len(d.apps.entries) != len(d.revisions) {
+	if d.apps.count() != len(d.revisions) {
 		panic("a borrower changed the shared apps entries")
 	}
-	for key, entry := range d.apps.entries {
+	for key, entry := range d.apps.each() {
 		if revision, ok := d.revisions[key]; !ok || revision != entry.Inventory.Revision() {
 			panic("a borrower changed the shared apps entry " + key)
 		}

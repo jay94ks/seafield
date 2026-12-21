@@ -43,7 +43,7 @@ func (e Execution) ValidateRefusal() string {
 	if e2 != nil {
 		return why("PLAN_ENCODE")
 	}
-	if _, e2 = DecodeBlueprint(plan); e2 != nil {
+	if e2 = ValidateBlueprint(plan); e2 != nil {
 		return why("PLAN")
 	}
 	// DecodeBlueprint has fully validated these canonical bytes, including

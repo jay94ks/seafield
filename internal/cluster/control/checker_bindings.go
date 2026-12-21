@@ -27,7 +27,7 @@ func CheckerBindingUse(b deployment.Binding) (checker.Use, bool) {
 func sameCheckerUse(a, b checker.Use) bool { return a.Digest() == b.Digest() }
 
 func validateCheckerBindings(apps Apps, book checker.Catalog) error {
-	for _, entry := range apps.entries {
+	for _, entry := range apps.each() {
 		if blueprint, ok := entry.readPlan(); ok {
 			if blueprint.ValidateLifecycleCatalog(book) != nil {
 				return ErrCatalog

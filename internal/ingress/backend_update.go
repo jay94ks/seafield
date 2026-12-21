@@ -276,6 +276,16 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 			}
 		}
 	}
+	var returned []string
+	defer func() {
+		// The owner's return is one event: the hub's earlier healthy verdict
+		// predates it, so the target is checked again and that verdict is
+		// applied (a suspended backend got no request, so nothing else would
+		// ever mark its hub row down).
+		for _, target := range returned {
+			i.manager.health.stale(target)
+		}
+	}()
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	r = i.copyRecord()
@@ -287,6 +297,9 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 		for _, record := range journal.Backends {
 			old, _ := backendByID(r.Spec, record.Spec.ID, record.Spec.Generation)
 			wanted, exists := backendByID(r.Update.Target, old.ID, old.Generation)
+			if exists && old.Suspended && !wanted.Suspended && sameBackend(old, wanted) {
+				returned = append(returned, healthTargetKey(wanted))
+			}
 			if !exists || !sameBackend(old, wanted) {
 				if err := balancer.Remove(old.ID, old.Generation); err != nil {
 					return err
@@ -298,16 +311,13 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 				continue
 			}
 			for _, wanted := range service.Backends {
-				v := Backend{ID: wanted.ID, Generation: wanted.Generation, Weight: wanted.Weight, Capacity: wanted.Capacity, Draining: wanted.Draining}
+				v := Backend{ID: wanted.ID, Generation: wanted.Generation, Weight: wanted.Weight, Capacity: wanted.Capacity, Draining: wanted.Draining, TaskBound: taskBound(i.key) && wanted.Task != ""}
 				if prior, held := balancer.entry(wanted.ID, wanted.Generation); held {
 					v = prior.spec
 					v.Draining = wanted.Draining
 					if wanted.Suspended {
 						v.Healthy = false
 					}
-				}
-				if _, held := balancer.entry(wanted.ID, wanted.Generation); !held && taskBound(i.key) && wanted.Task != "" && !wanted.Draining && balancer.Reintroduce(wanted.ID, wanted.Generation) {
-					logsub.Infof(logsub.Ingress, "%s: backend %s generation %d is the Raft task generation again; its removal floor came from a missing report, lowered", i.key, wanted.ID, wanted.Generation)
 				}
 				if err := balancer.Update(v); err != nil {
 					return err

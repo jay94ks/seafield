@@ -146,7 +146,18 @@ func TestSharedGatewayTwoTenantsRetainSocketAndSelectedRouteBlock(t *testing.T) 
 	if code, _ := request("a.test"); code != 200 {
 		t.Fatal("unblock ineffective", code)
 	}
-	snapshot, ok := m.Snapshot("app-a", uint64(time.Now().UnixMilli()))
+	// A request is recorded when its handler returns, which can be after the
+	// client already has the response: wait for the three tenant-a requests to
+	// be recorded instead of reading the metrics at once.
+	var snapshot InstanceSnapshot
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		snapshot, ok = m.Snapshot("app-a", uint64(time.Now().UnixMilli()))
+		if ok && snapshot.Metrics.Instance.Requests >= 3 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if !ok || snapshot.BlockRevision != 3 || len(snapshot.Blocks) != 0 || snapshot.Metrics.Instance.Requests < 3 || snapshot.Metrics.Instance.Blocked != 1 {
 		t.Fatal("actual request instrumentation missing", snapshot)
 	}

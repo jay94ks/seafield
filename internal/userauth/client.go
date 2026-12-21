@@ -103,6 +103,13 @@ type Client struct {
 	// none and gets MaxSessionSeconds, as does a cluster without
 	// account-session-renew-v1.
 	SessionLifetime int64
+	// Home is the sfcli home whose operation journal this client's operations
+	// are staged in; with it, an operation names the settled ones to release
+	// from the cluster's ledger when every voter can (state-ledger-release).
+	// Empty for a client without a journal.
+	Home string
+	// JournalNotice receives the one-line notes the journal makes about itself.
+	JournalNotice func(string)
 }
 
 func (c Client) exchange(ctx context.Context, target sfcp.Peer, makeEnvelope func(*sfcp.Session) (Envelope, error), redirect bool) (Reply, sfcp.Peer, error) {
@@ -263,7 +270,15 @@ func (c Client) prepareResolved(ctx context.Context, target sfcp.Peer, session a
 	if err := checkClock(view, before, time.Now()); err != nil {
 		return control.UserOperation{}, err
 	}
-	return c.prepareOperation(session, id, change, view.ModuleEpoch, view.Root(key), signingTime(change, session, time.Now().Unix()))
+	var release []string
+	if view.LedgerRelease && c.Home != "" && change.Action != "rotate-ledger" {
+		epoch := view.ModuleEpoch
+		if epoch == 0 {
+			epoch = 1
+		}
+		release = ReleasableOperations(c.Home, c, session, epoch)
+	}
+	return c.prepareOperation(session, id, change, view.ModuleEpoch, view.Root(key), signingTime(change, session, time.Now().Unix()), release...)
 }
 
 // ClockSkewError: this computer's clock and the cluster's differ by more
@@ -361,14 +376,14 @@ func operationTime(change control.Change, now int64) int64 {
 // The query above owns current admission and the snapshot; this signing tail
 // fixes one operation before StageOperation publishes it. Loading an original
 // journal never calls this helper or changes its explicitly signed CAS mode.
-func (c Client) prepareOperation(session access.Session, id string, change control.Change, epoch, root uint64, at int64) (control.UserOperation, error) {
+func (c Client) prepareOperation(session access.Session, id string, change control.Change, epoch, root uint64, at int64, release ...string) (control.UserOperation, error) {
 	if c.OperationReason != nil && !c.OperationReason.Valid() {
 		return control.UserOperation{}, access.ErrInvalid
 	}
 	if epoch == 0 {
 		epoch = 1
 	}
-	op := control.UserOperation{Schema: 1, Session: session, At: at, Epoch: epoch, RequestID: id, RootRevision: root, Change: change}
+	op := control.UserOperation{Schema: 1, Session: session, At: at, Epoch: epoch, RequestID: id, RootRevision: root, Change: change, Release: release}
 	if c.OperationReason != nil {
 		reason := *c.OperationReason
 		op.Reason = &reason

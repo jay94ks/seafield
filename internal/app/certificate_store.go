@@ -207,6 +207,10 @@ type certificateRequest struct {
 	Read   *control.CertificateMaterialRead `json:",omitempty"`
 	Seal   *certstore.SealRequest           `json:",omitempty"`
 	Master *certificateMasterRequest        `json:",omitempty"`
+	// Pull and Push move live certificate bodies between members
+	// (certificate_sync.go).
+	Pull *certBodyRequest `json:",omitempty"`
+	Push *certBodyPush    `json:",omitempty"`
 }
 type certificateMasterRequest struct {
 	Schema         uint8
@@ -225,7 +229,7 @@ type certificateKeyReply struct {
 
 func (q certificateRequest) one() bool {
 	n := 0
-	for _, set := range []bool{q.Read != nil, q.Seal != nil, q.Master != nil} {
+	for _, set := range []bool{q.Read != nil, q.Seal != nil, q.Master != nil, q.Pull != nil, q.Push != nil} {
 		if set {
 			n++
 		}
@@ -324,6 +328,9 @@ func (r *Runtime) serveCertificateMaterial() error {
 		view, err := r.physicalOwners()[0].currentView(ctx)
 		if err != nil || view.Local {
 			return nil, sfcp.ErrAdmission
+		}
+		if q.Pull != nil || q.Push != nil {
+			return r.serveCertificateBodies(view, caller, q)
 		}
 		now := time.Now().Unix()
 		var reply certificateKeyReply

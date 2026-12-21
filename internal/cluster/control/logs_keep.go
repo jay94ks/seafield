@@ -27,7 +27,7 @@ func (p Policy) LogKeeps(s state.State) (func(tenant, scope, service string) str
 		c, seen := parsed[key]
 		if !seen {
 			parsed[key] = nil
-			if e, ok := apps.entries[key]; ok {
+			if e, ok := apps.lookup(key); ok {
 				if x, ok := e.Inventory.Execution(); ok {
 					if doc := x.Blueprint().OriginalDocument(); doc != nil {
 						parse := deployment.ParseCompose

@@ -58,7 +58,7 @@ func (p Policy) checkerShutdownContext(s state.State, caller [32]byte, q Checker
 		return deny()
 	}
 	n := b.Needs()
-	entry, ok := apps.entries[appKey(n.Use.Tenant, n.Use.App)]
+	entry, ok := apps.lookup(appKey(n.Use.Tenant, n.Use.App))
 	if !ok {
 		return deny()
 	}

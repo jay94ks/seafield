@@ -66,3 +66,6 @@ export function opReason(op: { errorCode?: string; blocker?: { operation: string
   if (c === 'earlier-deployment-unsettled' && op.blocker) return tr('앞 배포 {op}이(가) 아직 {status} 상태입니다. 끝나기를 기다리거나 앱을 내린 뒤 다시 배포하세요.', { op: op.blocker.operation, status: op.blocker.status });
   return ERROR_TEXT[c] ?? c;
 }
+
+/** 서버가 준 거절 이유 문장 뒤에 닫힌 코드를 붙인다(코드가 없으면 문장 그대로, 옛 영수증) */
+export const reasonWithCode = (reason: string, code?: string) => (code ? `${reason} [${code}]` : reason);

@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"net/http"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -36,9 +37,9 @@ func (s *Server) handleOwnPassword(w http.ResponseWriter, r *http.Request, ws *w
 	q := sfc.SelfPasswordStage{Password: []byte(req.Password), Current: []byte(req.Current), Credential: req.Credential, Key: req.Key}
 	req.Password, req.Current = "", ""
 	defer q.Destroy()
-	bad := func(msg string) { writeError(w, http.StatusBadRequest, "bad-request", msg) }
+	bad := func(msg string) { refusePassword(w, r, http.StatusBadRequest, "bad-request", msg) }
 	if !access.ValidSelfPassword(q.Password) {
-		writeError(w, http.StatusUnprocessableEntity, "password-too-short", "the password needs at least 6 characters")
+		refusePassword(w, r, http.StatusUnprocessableEntity, "password-too-short", "the password needs at least 6 characters")
 		return
 	}
 	if !sfc.ValidSelfPasswordName(q.Credential) {
@@ -92,7 +93,7 @@ func (s *Server) handleUserPassword(w http.ResponseWriter, r *http.Request, ws *
 	req.Password = ""
 	defer clear(password)
 	if !access.ValidSelfPassword(password) {
-		writeError(w, http.StatusUnprocessableEntity, "password-too-short", "the password needs at least 6 characters")
+		refusePassword(w, r, http.StatusUnprocessableEntity, "password-too-short", "the password needs at least 6 characters")
 		return
 	}
 	username := r.PathValue("u")
@@ -111,4 +112,11 @@ func (s *Server) handleUserPassword(w http.ResponseWriter, r *http.Request, ws *
 		}
 		return map[string]any{"credential": credential}
 	})
+}
+
+// refusePassword answers a password request's refusal and logs the check that
+// refused it (the message is a fixed text: never the password, key or proof).
+func refusePassword(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	logsub.Debugf(logsub.Web, "%s %s refused (%d %s): %s", r.Method, r.URL.Path, status, code, msg)
+	writeError(w, status, code, msg)
 }

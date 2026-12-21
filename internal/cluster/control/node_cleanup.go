@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -509,8 +508,8 @@ func (p Policy) cleanupClaims(s state.State, keys map[[32]byte]bool, run *nodeCl
 		return err
 	}
 	seen := map[string]bool{}
-	for _, name := range slices.Sorted(maps.Keys(apps.entries)) {
-		entry := apps.entries[name]
+	for _, name := range slices.Sorted(apps.keys()) {
+		entry := apps.entry(name)
 		scope := entry.Inventory.Scope()
 		for _, c := range entry.Inventory.Claims() {
 			if c.Removed || c.Retained || !keys[c.Step.Owner] || c.Result.Generation == 0 || seen[c.Step.Key] {
@@ -787,7 +786,7 @@ func (p Policy) nodeCleanupSettled(s state.State, r NodeCleanup) bool {
 				}
 				apps = &book
 			}
-			for _, entry := range apps.entries {
+			for _, entry := range apps.each() {
 				for _, c := range entry.Inventory.Claims() {
 					if c.Step.Key == a.Key && c.Result.Generation == a.Generation && !c.Removed {
 						return false

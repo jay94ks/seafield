@@ -15,7 +15,7 @@ import (
 // CDRegistration returns owned public signed metadata, never requester secrets.
 // The authenticated user edge also requires this exact stable user/current CD.
 func (a Apps) CDRegistration(tenant, app string) (UserOperation, bool) {
-	entry, exists := a.entries[appKey(tenant, app)]
+	entry, exists := a.lookup(appKey(tenant, app))
 	if !exists || entry.Delivery == nil || entry.Origin.Change.Action != "begin-app" {
 		return UserOperation{}, false
 	}
@@ -101,7 +101,7 @@ func (p Policy) ObserveAppCD(s state.State, a Apps, c access.Catalog, row *AppVi
 	if row.CD == nil {
 		return
 	}
-	entry, exists := a.entries[appKey(row.Tenant, row.App)]
+	entry, exists := a.lookup(appKey(row.Tenant, row.App))
 	if !exists || entry.Delivery == nil {
 		row.CD.Blocked = "unavailable"
 		return

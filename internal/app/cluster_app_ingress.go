@@ -52,7 +52,11 @@ func (r *Runtime) reconcileClusterAppIngress(ctx context.Context, v cluster.View
 
 func (r *Runtime) reconcileClusterAppPool(ctx context.Context, app string, backend *deployment.ClusterAppBackend, binding uint64) error {
 	key := clusterAppIngressPrefix + app
-	generation, revision := uint64(1), max(binding, 1)
+	// A pool of dynamic backends carries a binding revision of at least 1; the
+	// networks revision is 0 on a cluster that has no network yet, and the
+	// spec was refused every pass until one existed.
+	binding = max(binding, 1)
+	generation, revision := uint64(1), binding
 	if old, err := r.ingress.Observe(key); err == nil {
 		if old.Draining {
 			return nil // Gone once its requests end
@@ -84,10 +88,13 @@ func (r *Runtime) reconcileClusterAppPool(ctx context.Context, app string, backe
 		spec, err = deployment.ClusterAppIngressSpec(owner, app, deployment.IngressDeclaration{Runtime: deployment.DefaultIngressRuntime}, backend, binding)
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("build the pool spec: %w", err)
 	}
 	revision = max(revision, binding)
-	return r.ingress.Reconcile(ctx, key, revision, generation, &spec)
+	if err = r.ingress.Reconcile(ctx, key, revision, generation, &spec); err != nil {
+		return fmt.Errorf("reconcile the pool (revision %d, generation %d, backend %v): %w", revision, generation, backend != nil, err)
+	}
+	return nil
 }
 
 // clusterAppDependency is the network a cluster app backend needs on this server:

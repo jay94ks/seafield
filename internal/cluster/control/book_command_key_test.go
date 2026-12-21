@@ -8,7 +8,7 @@ import (
 )
 
 // s3Books are the books whose Actions S3 moved out of the switch.
-var s3Books = []string{CertificatesKey, IngressManagementKey, ImageBuildKey, RegistryMaintenanceKey, ExternalRegistriesKey, AppsKey, RegistriesKey, LifecycleKey, NodeStorageKey, VaultKey, VolumesKey, MembersKey, ResourcesKey, CatalogKey}
+var s3Books = []string{CertificatesKey, CertRecordsKey, IngressManagementKey, ImageBuildKey, RegistryMaintenanceKey, ExternalRegistriesKey, AppsKey, RegistriesKey, LifecycleKey, NodeStorageKey, VaultKey, VolumesKey, MembersKey, ResourcesKey, CatalogKey}
 
 // legacyCommandKey is CommandKey as it was before S3 moved its action lists
 // into each Book's Actions, kept verbatim so the move is checked against it.
@@ -20,6 +20,8 @@ func legacyCommandKey(action string) string {
 	switch action {
 	case "put-certificate", "delete-certificate", "disable-certificate", "add-domain", "assign-domain", "remove-domain", "approve-ingress-host", "deny-ingress-host", "revoke-ingress-host", "set-acme-responder":
 		return CertificatesKey
+	case "create-cert-record", "disable-cert-record", "destroy-cert-record":
+		return CertRecordsKey
 	case "set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress", "ingress-block", "ingress-unblock", "ingress-block-extend", "put-cluster-app-route", "remove-cluster-app-route":
 		return IngressManagementKey
 	case ImageBuildCachePruneAction:

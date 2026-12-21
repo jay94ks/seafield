@@ -53,7 +53,7 @@ func (p Policy) ContainerSessionTarget(s state.State, q ContainerSessionPlan, at
 		if ae != nil {
 			return containerops.Target{}, ae
 		}
-		entry := apps.entries[appKey(q.Tenant, t.App)]
+		entry := apps.entry(appKey(q.Tenant, t.App))
 		catalog, err := p.Catalog(s)
 		if !standaloneActivationAllowed(entry, at) || !standaloneActor(catalog, entry, q.Session.User) {
 			return containerops.Target{}, fmt.Errorf("%w: standalone activation or actor", access.ErrDenied)

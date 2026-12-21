@@ -49,7 +49,7 @@ func standaloneLogsFixture(t *testing.T, lifetime, raw string) (*backupCoreFixtu
 		t.Fatal(err)
 	}
 	apps, _ := f.p.Apps(f.s)
-	apps.entries[appKey("tenant", scope.App)] = appEntry{Standalone: &m, Origin: origin, Inventory: inventory}
+	apps.setEntry(appKey("tenant", scope.App), appEntry{Standalone: &m, Origin: origin, Inventory: inventory})
 	writes, code := f.p.appsCheckpoint(f.s, apps)
 	if code != state.Applied {
 		t.Fatal(code)

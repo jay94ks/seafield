@@ -18,6 +18,16 @@ type derivedObservationEvent struct {
 	Event eventlog.Event
 }
 
+// peerLostAfterMillis is how long a link stays down before the node is called
+// unreachable: the liveness verdict (holdLostAfter), the one source. A shorter
+// gap, such as a planned restart, is not a node-down alert, whatever moment the
+// report happens to be sampled.
+const peerLostAfterMillis = uint64(holdLostAfter / time.Millisecond)
+
+// plannedStopBoundMillis is how long a peer that announced its shutdown may stay
+// away before it counts as an outage.
+const plannedStopBoundMillis = uint64(5 * time.Minute / time.Millisecond)
+
 func observationEvents(previous *observability.Report, current observability.Report) []derivedObservationEvent {
 	var rows []derivedObservationEvent
 	previousAt := uint64(0)
@@ -47,8 +57,17 @@ func observationEvents(previous *observability.Report, current observability.Rep
 			}
 			emit(fmt.Sprintf("tunnel-down/%s/%d", link.ID, outage.StartedAt), "tunnel-down", "node", outage.StartedAt, eventlog.Target{Node: current.Node, PairID: link.ID}, eventlog.Detail{Code: "AUTHENTICATED_LINK_DOWN", State: "down"})
 		}
-		if link.State == "down" && link.LastHandshakeAt > 0 && current.At >= link.LastChangeAt && current.At-link.LastChangeAt >= 10000 {
-			emit(fmt.Sprintf("node-unreachable/%s/%d", link.Peer, link.LastChangeAt), "node-unreachable", "node", current.At, eventlog.Target{Node: link.Peer, PairID: link.ID}, eventlog.Detail{Code: "PEER_LINK_UNREACHABLE", State: "down"})
+		if link.State == "down" && link.LastHandshakeAt > 0 && current.At >= link.LastChangeAt {
+			down := current.At - link.LastChangeAt
+			switch {
+			case link.ShutdownAt == 0 && down >= peerLostAfterMillis:
+				emit(fmt.Sprintf("node-unreachable/%s/%d", link.Peer, link.LastChangeAt), "node-unreachable", "node", current.At, eventlog.Target{Node: link.Peer, PairID: link.ID}, eventlog.Detail{Code: "PEER_LINK_UNREACHABLE", State: "down"})
+			case link.ShutdownAt != 0 && down >= plannedStopBoundMillis:
+				// A planned stop is not an outage until it outlasts the bound:
+				// the alert is stamped at the moment the bound was reached and
+				// carries when the peer announced its shutdown.
+				emit(fmt.Sprintf("node-unreachable/%s/%d", link.Peer, link.LastChangeAt), "node-unreachable", "node", link.LastChangeAt+plannedStopBoundMillis, eventlog.Target{Node: link.Peer, PairID: link.ID}, eventlog.Detail{Code: "PEER_LINK_UNREACHABLE", State: "down", Reason: "planned stop exceeded 5m", Value: link.ShutdownAt})
+			}
 		}
 	}
 	return rows
