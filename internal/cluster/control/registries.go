@@ -59,6 +59,9 @@ type RegistryEntry struct {
 	Deleted                     bool
 	Active                      *RegistryRun     `json:",omitempty"`
 	Closed                      *RegistryClosure `json:",omitempty"`
+	// Adopted: the registry was registered from an export of an older
+	// cluster (adopt-registry); its Initial is the signed adopt operation.
+	Adopted *RegistryAdopted `json:",omitempty"`
 }
 type Registries struct {
 	Revision uint64
@@ -130,11 +133,11 @@ func (p Policy) Registries(s state.State) (Registries, error) {
 		if key <= last || entry.Spec.Validate(p.Cluster) != nil || entry.Revision == 0 || entry.DataOwner == ([32]byte{}) || entry.Initial.VerifyOriginal(p.Cluster) != nil || !p.registryDefinition(entry.Spec, entry.Revision, entry.Definition, entry.Origin) {
 			return result, ErrCatalog
 		}
-		var initial RegistryPut
-		if entry.Initial.Change.Action != "put-registry" || entry.Initial.Change.Expected != 0 || canonical(entry.Initial.Change.Payload, &initial) != nil || initial.Spec.Key() != key || initial.Spec.Volume != entry.Spec.Volume {
+		initialSpec, initialOK := p.registrySpecOf(entry.Initial.Change)
+		if !initialOK || entry.Initial.Change.Action != "put-registry" && entry.Initial.Change.Action != AdoptRegistryAction || (entry.Initial.Change.Action == AdoptRegistryAction) != (entry.Adopted != nil) || entry.Initial.Change.Expected != 0 || initialSpec.Key() != key || initialSpec.Volume != entry.Spec.Volume {
 			return result, ErrCatalog
 		}
-		historical, exists := members.Entry(initial.Spec.Node)
+		historical, exists := members.Entry(initialSpec.Node)
 		if !exists || !members.ResourceKeyForNode(historical.Peer.ID, entry.DataOwner) {
 			return result, ErrCatalog
 		}
@@ -199,18 +202,18 @@ func (p Policy) validRegistryRun(run RegistryRun, entry RegistryEntry) bool {
 // bit can change through start/stop; no other field can be rewritten without
 // retaining the original signed put. Old runs keep their own accepted pair.
 func (p Policy) registryDefinition(spec registry.Specification, revision uint64, definition, origin UserOperation) bool {
-	if revision == 0 || definition.VerifyOriginal(p.Cluster) != nil || origin.VerifyOriginal(p.Cluster) != nil || definition.Change.Action != "put-registry" || definition.Change.Expected >= revision || origin.Change.Expected >= revision {
+	if revision == 0 || definition.VerifyOriginal(p.Cluster) != nil || origin.VerifyOriginal(p.Cluster) != nil || definition.Change.Action != "put-registry" && definition.Change.Action != AdoptRegistryAction || definition.Change.Expected >= revision || origin.Change.Expected >= revision {
 		return false
 	}
-	var put RegistryPut
-	if canonical(definition.Change.Payload, &put) != nil {
+	defined, ok := p.registrySpecOf(definition.Change)
+	if !ok {
 		return false
 	}
-	put.Spec.Enabled = spec.Enabled
-	if put.Spec != spec {
+	defined.Enabled = spec.Enabled
+	if defined != spec {
 		return false
 	}
-	if origin.Change.Action == "put-registry" {
+	if origin.Change.Action == "put-registry" || origin.Change.Action == AdoptRegistryAction {
 		a, aerr := EntryCommand(definition)
 		b, berr := EntryCommand(origin)
 		return aerr == nil && berr == nil && a == b
@@ -362,13 +365,13 @@ func (p Policy) authorizeRegistryChange(c access.Catalog, session access.Session
 	var selection RegistrySelection
 	node := ""
 	cleanup := change.Action == "stop-registry" || change.Action == "delete-registry"
-	if change.Action == "put-registry" {
-		var q RegistryPut
-		if canonical(change.Payload, &q) != nil || q.Spec.Validate(p.Cluster) != nil {
+	if change.Action == "put-registry" || change.Action == AdoptRegistryAction {
+		spec, ok := p.registrySpecOf(change)
+		if !ok || spec.Validate(p.Cluster) != nil {
 			return access.ErrInvalid
 		}
-		selection = RegistrySelection{q.Spec.Tenant, q.Spec.ID}
-		node = q.Spec.Node
+		selection = RegistrySelection{spec.Tenant, spec.ID}
+		node = spec.Node
 	} else {
 		if canonical(change.Payload, &selection) != nil || !validRegistryOwner(selection.Tenant) || selection.ID == "" {
 			return access.ErrInvalid
@@ -422,6 +425,9 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 	book, err := p.Registries(s)
 	if err != nil {
 		return nil, state.Invalid
+	}
+	if op.Change.Action == AdoptRegistryAction {
+		return p.reduceRegistryAdopt(s, users, book, op)
 	}
 	var spec registry.Specification
 	var selection RegistrySelection
@@ -585,7 +591,7 @@ func (p Policy) RegistryPage(s state.State, session access.Session, now int64, t
 var registriesBook = Book{
 	Key: RegistriesKey,
 	Actions: []string{
-		"put-registry", "start-registry", "stop-registry", "delete-registry",
+		"put-registry", AdoptRegistryAction, "start-registry", "stop-registry", "delete-registry",
 	},
 	Authorize:   catalogScope(Policy.authorizeRegistry),
 	AdmitReport: Policy.admitRegistriesReport,

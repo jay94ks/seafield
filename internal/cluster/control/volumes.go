@@ -33,6 +33,9 @@ type registeredVolume struct {
 	DeleteIntent    *UserOperation           `json:",omitempty"`
 	RetainedDeletes map[string]UserOperation `json:",omitempty"`
 	CapacityBytes   uint64                   `json:",omitempty"`
+	// Adopted: the volume was registered from an export of an older cluster
+	// (adopt-volume); the node maps its native key to the adopted engine volume.
+	Adopted *VolumeAdopted `json:",omitempty"`
 }
 type volumeRow struct {
 	Native          volumes.NativeReady
@@ -41,6 +44,7 @@ type volumeRow struct {
 	DeleteIntent    *UserOperation           `json:",omitempty"`
 	RetainedDeletes map[string]UserOperation `json:",omitempty"`
 	CapacityBytes   uint64                   `json:",omitempty"`
+	Adopted         *VolumeAdopted           `json:",omitempty"`
 }
 type volumeCheckpoint struct {
 	Files        []VolumeFileJob `json:",omitempty"`
@@ -131,7 +135,7 @@ func (p Policy) Volumes(s state.State) (Volumes, error) {
 				return v, ErrCatalog
 			}
 		}
-		v.entries[key] = registeredVolume{Native: row.Native, State: core, Grants: slices.Clone(row.Grants), DeleteIntent: row.DeleteIntent, RetainedDeletes: row.RetainedDeletes, CapacityBytes: row.CapacityBytes}
+		v.entries[key] = registeredVolume{Native: row.Native, State: core, Grants: slices.Clone(row.Grants), DeleteIntent: row.DeleteIntent, RetainedDeletes: row.RetainedDeletes, CapacityBytes: row.CapacityBytes, Adopted: row.Adopted}
 	}
 
 	last = ""
@@ -253,7 +257,7 @@ func (p Policy) volumeCheckpoint(s state.State, v Volumes) (map[string][]byte, s
 		if err != nil {
 			return nil, state.Invalid
 		}
-		disk.Entries = append(disk.Entries, volumeRow{Native: e.Native, State: raw, Grants: e.Grants, DeleteIntent: e.DeleteIntent, RetainedDeletes: e.RetainedDeletes, CapacityBytes: e.CapacityBytes})
+		disk.Entries = append(disk.Entries, volumeRow{Native: e.Native, State: raw, Grants: e.Grants, DeleteIntent: e.DeleteIntent, RetainedDeletes: e.RetainedDeletes, CapacityBytes: e.CapacityBytes, Adopted: e.Adopted})
 	}
 	disk.BackupLimits = v.BackupLimits()
 	disk.Backups = v.Backups()
@@ -307,6 +311,12 @@ func (p Policy) authorizeVolume(c access.Catalog, op UserOperation) error {
 	case "begin-volume-create":
 		var q VolumeCreate
 		if canonical(op.Change.Payload, &q) != nil {
+			return access.ErrInvalid
+		}
+		scope, node = q.Scope, q.Node
+	case AdoptVolumeAction:
+		_, _, q, ok := volumeAdoptOf(p.Cluster, op.Change)
+		if !ok {
 			return access.ErrInvalid
 		}
 		scope, node = q.Scope, q.Node
@@ -432,6 +442,9 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 	v, err := p.Volumes(s)
 	if err != nil {
 		return nil, state.Invalid
+	}
+	if op.Change.Action == AdoptVolumeAction {
+		return p.reduceVolumeAdopt(s, c, v, op)
 	}
 	if op.Change.Action == "begin-volume-create" || op.Change.Action == "register-fixed-volume" || op.Change.Action == "cancel-volume-create" {
 		return p.reduceVolumeCreate(s, c, v, op, cmd.Uses(buildinfo.From(buildinfo.StorageVolumeRegisterPathsV1)))
@@ -730,7 +743,7 @@ var volumesBook = Book{
 	Key: VolumesKey,
 	Actions: []string{
 		"volume-file-put", "volume-file-list", "volume-file-get", "volume-file-delete",
-		"begin-volume-move", "cancel-volume-move", "commit-volume-move", "begin-volume-create",
+		"begin-volume-move", "cancel-volume-move", "commit-volume-move", "begin-volume-create", AdoptVolumeAction,
 		"register-fixed-volume", "cancel-volume-create", "unregister-fixed-volume", "delete-volume",
 		"delete-retained-volume", "create-volume", "acquire-volume", "release-volume",
 		"set-volume-capacity", "set-volume-backup-limit", "begin-volume-backup", "cancel-volume-backup",

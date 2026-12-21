@@ -74,7 +74,7 @@ func (s *Server) acmeResponderSync(ctx context.Context, ws *webSession) {
 			return nil
 		}
 		raw, _ := json.Marshal(control.ACMEResponderChange{Address: address})
-		ch := sfc.Change{Schema: 1, Action: sfc.ActionSetACMEResponder, Principal: ws.user.ID, Expected: page.Revision, Payload: raw}
+		ch := sfc.Change{Schema: 1, Action: sfc.ActionSetACMEResponder, Principal: ws.user.ID, Expected: page.ResponderRevision, Payload: raw}
 		who, err := c.Whoami(ctx)
 		if err != nil {
 			return err

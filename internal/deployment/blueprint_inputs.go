@@ -4,9 +4,12 @@ package deployment
 
 import (
 	"bytes"
+	"container/list"
+	"crypto/sha256"
 	"encoding/json"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -236,7 +239,81 @@ func (b Blueprint) ApprovalUses(requester [32]byte) (map[string][]secrets.Use, e
 
 func (e Execution) Blueprint() Blueprint {
 	raw, _ := json.Marshal(e.d.Plan)
-	b, _ := DecodeBlueprint(raw)
+	return decodeBlueprintOnce(raw)
+}
+
+// blueprintMemo keeps the blueprints decoded from stored plans, by the digest
+// of the stored bytes. Decoding re-parses and re-validates the whole compose
+// document, which every report of an app's step used to pay again; the same
+// bytes always decode to the same value, and a refused form is never kept.
+//
+// It is a least-recently-used cache of blueprintMemoLimit entries: a
+// hsim-compute plan is about 55 KB encoded and roughly 250 KB decoded, so the
+// bound is about 8 MB however many revisions pass. Blueprint is immutable: every
+// accessor returns copies of what it holds, so a cached value cannot be changed
+// by a caller and every node applies the same plan to the same result.
+var blueprintMemo = newBlueprintLRU(blueprintMemoLimit)
+
+const blueprintMemoLimit = 32
+
+type blueprintLRU struct {
+	sync.Mutex
+	limit int
+	order *list.List // front = most recently used; values are *blueprintMemoEntry
+	byKey map[[32]byte]*list.Element
+}
+
+type blueprintMemoEntry struct {
+	key [32]byte
+	b   Blueprint
+}
+
+func newBlueprintLRU(limit int) *blueprintLRU {
+	return &blueprintLRU{limit: limit, order: list.New(), byKey: map[[32]byte]*list.Element{}}
+}
+
+func (c *blueprintLRU) get(key [32]byte) (Blueprint, bool) {
+	c.Lock()
+	defer c.Unlock()
+	el, ok := c.byKey[key]
+	if !ok {
+		return Blueprint{}, false
+	}
+	c.order.MoveToFront(el)
+	return el.Value.(*blueprintMemoEntry).b, true
+}
+
+func (c *blueprintLRU) put(key [32]byte, b Blueprint) {
+	c.Lock()
+	defer c.Unlock()
+	if el, ok := c.byKey[key]; ok {
+		c.order.MoveToFront(el)
+		return
+	}
+	c.byKey[key] = c.order.PushFront(&blueprintMemoEntry{key, b})
+	for c.order.Len() > c.limit {
+		last := c.order.Back()
+		c.order.Remove(last)
+		delete(c.byKey, last.Value.(*blueprintMemoEntry).key)
+	}
+}
+
+func (c *blueprintLRU) len() int {
+	c.Lock()
+	defer c.Unlock()
+	return c.order.Len()
+}
+
+func decodeBlueprintOnce(raw []byte) Blueprint {
+	key := sha256.Sum256(raw)
+	if b, ok := blueprintMemo.get(key); ok {
+		return b
+	}
+	b, err := DecodeBlueprint(raw)
+	if err != nil {
+		return b
+	}
+	blueprintMemo.put(key, b)
 	return b
 }
 

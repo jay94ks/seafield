@@ -126,13 +126,15 @@ type Apps struct {
 	// diskRaw are the stored bytes of those rows (nil when the book was
 	// decoded without row memo).
 	diskRaw map[string]json.RawMessage
+	// pending is the derived index of unsettled commands (apps_pending_index.go).
+	pending *appPending
 }
 
 func appKey(tenant, app string) string     { return tenant + "/" + app }
 func uploadKey(u deployment.Upload) string { return u.Tenant + "/" + u.User + "/" + u.ID }
 
 func (p Policy) emptyApps() Apps {
-	a := Apps{appEntries: map[string]appEntry{}}
+	a := Apps{appEntries: map[string]appEntry{}, pending: &appPending{}}
 	a.bindings, _ = deployment.NewBindings(p.Cluster)
 	return a
 }
@@ -177,7 +179,7 @@ func (a Apps) owned() (Apps, error) {
 			uploads[i].Parts[j] = bytes.Clone(part)
 		}
 	}
-	out := Apps{Revision: a.Revision, uploads: uploads, appEntries: copied.Entries, sources: copied.Sources, bindings: a.bindings, diskRows: a.diskRows, diskRaw: a.diskRaw}
+	out := Apps{Revision: a.Revision, uploads: uploads, appEntries: copied.Entries, sources: copied.Sources, bindings: a.bindings, diskRows: a.diskRows, diskRaw: a.diskRaw, pending: a.pending.copy()}
 	if a.network != nil {
 		out.network, err = a.network.owned()
 		if err != nil {

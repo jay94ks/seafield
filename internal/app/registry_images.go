@@ -102,13 +102,13 @@ func (r *Runtime) managedRegistryCertificates(ctx context.Context, spec registry
 	if err != nil {
 		return nil
 	}
-	catalog, err := r.controlPolicy.Certificates(view.State)
+	plan, err := r.certificatePlan(view, control.RegistryHost(spec.Authority), time.Now().Unix())
 	if err != nil {
 		return nil
 	}
 	var out []byte
-	for _, v := range catalog.LookupHost(control.RegistryHost(spec.Authority), time.Now().Unix()) {
-		block, _ := pem.Decode(v.Chain)
+	for _, pick := range plan.Picks {
+		block, _ := pem.Decode(pick.Body.Certificate.Chain)
 		if block == nil || block.Type != "CERTIFICATE" {
 			continue
 		}

@@ -286,6 +286,13 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  envelope(backendSyncBudget, byMember),
 		KindResponse: envelope(backendSyncBudget, byMember),
 	}, limit: 64, perPeer: 8, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberBackendReportSyncV1)}},
+	// AdoptCheck: the leader asks the node that holds an old cluster's resource
+	// what it finds (read only) and gets the node-signed answer (kind 1 asks,
+	// kind 2 answers).
+	AdoptCheck: {name: "adopt-check", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(adoptCheckBudget, byMember),
+		KindResponse: envelope(adoptCheckBudget, byMember),
+	}, limit: 16, perPeer: 4},
 	// IngressConnect: a placed gateway's ingress asks the node running a task
 	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
 	// follow an accepted answer on the same stream). Needs the feature so no

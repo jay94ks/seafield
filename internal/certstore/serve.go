@@ -80,11 +80,6 @@ func RefusalReason(err error) string {
 // the reason it cannot serve ("" when it can); it is called once per
 // candidate, so a caller that caches verdicts does no signature work here.
 func Serving(records []CertRecord, host string, load func(CertRecord) (CertBody, string), at int64) Plan {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	ip := false
-	if a, err := netip.ParseAddr(host); err == nil {
-		host, ip = a.Unmap().String(), true
-	}
 	type candidate struct {
 		r     CertRecord
 		score int
@@ -94,15 +89,7 @@ func Serving(records []CertRecord, host string, load func(CertRecord) (CertBody,
 		if r.Disabled() || r.Validate() != nil {
 			continue
 		}
-		best := 0
-		for _, name := range r.Names {
-			s := MatchHost(name, host)
-			if s == 1 && (ip || strings.HasPrefix(host, "*.")) {
-				s = 0
-			}
-			best = max(best, s)
-		}
-		if best > 0 {
+		if best := r.score(host); best > 0 {
 			cands = append(cands, candidate{r, best})
 		}
 	}
@@ -178,3 +165,25 @@ func soonest(a, b int64) int64 {
 	}
 	return a
 }
+
+// score is how well the record's names fit host: 0 none, higher is closer
+// (an exact name beats a wildcard).
+func (r CertRecord) score(host string) int {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	ip := false
+	if a, err := netip.ParseAddr(host); err == nil {
+		host, ip = a.Unmap().String(), true
+	}
+	best := 0
+	for _, name := range r.Names {
+		s := MatchHost(name, host)
+		if s == 1 && (ip || strings.HasPrefix(host, "*.")) {
+			s = 0
+		}
+		best = max(best, s)
+	}
+	return best
+}
+
+// Covers says whether one of the record's names answers host.
+func (r CertRecord) Covers(host string) bool { return r.score(host) > 0 }

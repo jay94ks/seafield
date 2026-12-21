@@ -40,6 +40,9 @@ type VolumeCreation struct {
 	Gone        *volumes.NativeRemoved      `json:",omitempty"`
 	Fixed       *nodestorage.FixedSelection `json:",omitempty"`
 	Unregister  *UserOperation              `json:",omitempty"`
+	// Adopted: the creation is an adopt-volume (Origin is the signed adopt
+	// operation); the node finds the engine volume under the adopted name.
+	Adopted *VolumeAdopted `json:",omitempty"`
 }
 
 type VolumeCreateWork struct {
@@ -169,7 +172,7 @@ func (p Policy) validateCreations(s state.State, c access.Catalog, v Volumes) er
 			return ErrCatalog
 		}
 		var q VolumeCreate
-		if key != creationKey(j.Spec.Scope) || j.Spec.Validate() != nil || j.Spec.Scope.Cluster != p.Cluster || j.Origin.VerifyOriginal(p.Cluster) != nil || j.Origin.Change.Action != "begin-volume-create" || j.Origin.Change.Expected != 0 || canonical(j.Origin.Change.Payload, &q) != nil || q.QuotaMode != "observe" || createSpec(q, j.Origin, j.Spec.NodeKey) != j.Spec || j.Capacity < 1 || j.Capacity > 256 {
+		if key != creationKey(j.Spec.Scope) || j.Spec.Validate() != nil || j.Spec.Scope.Cluster != p.Cluster || j.Origin.VerifyOriginal(p.Cluster) != nil || !p.creationOrigin(j, &q) || q.QuotaMode != "observe" || createSpec(q, j.Origin, j.Spec.NodeKey) != j.Spec || j.Capacity < 1 || j.Capacity > 256 {
 			return ErrCatalog
 		}
 		if _, exists := c.Tenant(j.Spec.Scope.Tenant); !exists && !j.Spec.Scope.ClusterOwned() {
@@ -430,7 +433,7 @@ func (p Policy) reduceVolumeCreateReport(s state.State, cmd state.Command) (map[
 		if err != nil {
 			return nil, state.Invalid
 		}
-		v.entries[volumeKey(r.Scope)] = registeredVolume{Native: *r.Ready, State: core, CapacityBytes: bytes}
+		v.entries[volumeKey(r.Scope)] = registeredVolume{Native: *r.Ready, State: core, CapacityBytes: bytes, Adopted: j.Adopted}
 		j.Ready, j.Phase, j.Revision = r.Ready, "Ready", 3
 	} else {
 		if j.Phase != "Cancelling" {

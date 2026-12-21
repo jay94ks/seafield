@@ -96,3 +96,42 @@ func TestSealRefusesABadRecipientAndATooLargeValue(t *testing.T) {
 		t.Fatal("an oversized value was sealed")
 	}
 }
+
+// Every voter derives the same key from the same master, cluster and epoch;
+// any other master, cluster or epoch gives another key, and a key made this
+// way opens what was sealed to its public half.
+func TestDeriveKeyIsStableAndSeparated(t *testing.T) {
+	master := bytes.Repeat([]byte{7}, 32)
+	cluster := [32]byte{1}
+	a, err := DeriveKey(master, cluster, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := DeriveKey(master, cluster, 1)
+	if a.Public() != b.Public() {
+		t.Fatal("the same inputs gave two keys")
+	}
+	for name, other := range map[string]func() (*PrivateKey, error){
+		"epoch":   func() (*PrivateKey, error) { return DeriveKey(master, cluster, 2) },
+		"cluster": func() (*PrivateKey, error) { return DeriveKey(master, [32]byte{2}, 1) },
+		"master":  func() (*PrivateKey, error) { return DeriveKey(bytes.Repeat([]byte{8}, 32), cluster, 1) },
+	} {
+		k, err := other()
+		if err != nil || k.Public() == a.Public() {
+			t.Fatal("another", name, "gave the same key", err)
+		}
+	}
+	if _, err := DeriveKey(master, cluster, 0); err == nil {
+		t.Fatal("epoch 0 accepted")
+	}
+	if _, err := DeriveKey([]byte("short"), cluster, 1); err == nil {
+		t.Fatal("a short secret accepted")
+	}
+	box, err := Seal(a.Public(), []byte("aad"), []byte("value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Open(b, []byte("aad"), box); err != nil || string(got) != "value" {
+		t.Fatal("a second derivation did not open the box", err)
+	}
+}

@@ -40,6 +40,7 @@
 | 29 | registry-push | bulk | 1 (128KiB), 2 (128KiB), 4 (24640B), 5 (8KiB) | 2 | ○ | ○ |
 | 42 | node-dirs | unary | 1 (64KiB), 2 (64KiB) | 8 (4) |  |  |
 | 43 | backend-sync | unary | 1 (256KiB), 2 (256KiB) | 64 (8) |  |  |
+| 44 | adopt-check | unary | 1 (16KiB), 2 (16KiB) | 16 (4) |  |  |
 <!-- purposes:end -->
 
 ## purpose마다
@@ -73,6 +74,7 @@
 | 26 topic | `internal/sfcp/topics.go` | Member(handler가 가족 ACL 확인) | [Topic 채널](05-reports.md#topic-채널) |
 | 29 registry-push | `userauth/registry_push.go` | UserAuth, Respond | 스트림 하나가 저장소 하나. kind 1은 서명된 Begin(자격·권한은 여기서 한 번), kind 5는 Begin에 묶인 단계(have·blob·manifest·done), kind 4는 blob·manifest 본문 조각(조각마다 답 없음, 본문 끝에 한 번 답). 노드가 registry owner에 직접 쓴다 |
 | 43 backend-sync | `app/live_sync.go` | Member. 받는 쪽은 클러스터의 live backends 기능만 확인하고, 보내는 쪽이 상대 세션의 `backend-report-sync` 알림(canSync)을 확인한다 | 소유자 노드가 자기 live ingress 백엔드 하나 또는 전체 집합(스냅샷, 쪽 나눔)을 게이트웨이로 보내고, 게이트웨이는 항목마다 accepted/stale/parked/refused(사유)와 그 소유자 항목의 해시로 답한다. 풀은 메모리 전용이고 Raft 쓰기는 없다 |
+| 44 adopt-check | `app/adopt_check.go` | Member. 받는 쪽이 요청자의 키가 현재 투표자인지 다시 확인하고, 질문의 클러스터가 자기 것인지 확인한다 | 리더가 사용자 method `adopt-check`를 받아 옛 클러스터가 남긴 엔진 볼륨 하나(`Native`, 소유자 라벨 `Owner`, 내보내기 `ExportDigest`)를 그 볼륨을 가진 노드에 묻는다. 노드는 읽기 전용으로 보고 노드 키로 서명한 `adopt.Check`를 답한다(없음·다름도 서명된 거절). 노드는 만들거나 바꾸거나 지우지 않고 Raft 쓰기가 없다. 리더는 서명·노드·클러스터·내보내기를 확인한 뒤 그대로 돌려준다. 거절 사유는 바뀔 때만 로그에 남는다 |
 | 42 node-dirs | `app/node_dirs.go` | Member, 기능 `node-dirs`를 둘 다 알린 때만 | 노드 폴더 하나의 하위 폴더 이름만 한 단계, 64개 페이지(웹 폴더 선택기). 쓰기·캐시 없음. 관리자 확인은 사용자 method `node-dirs`가 하고, 대상 노드는 요청자가 member 키인지 transport에서 다시 확인한다 |
 
 23은 비어 있다. 25는 경유 세션(Transit, 0.1.1)용으로 예약돼 있어 이 빌드에서는 모르는 purpose로 거절된다.

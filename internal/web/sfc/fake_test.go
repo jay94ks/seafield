@@ -34,9 +34,8 @@ func (c *testClock) add(d time.Duration) {
 
 func newTestFake(t *testing.T) (*Fake, *testClock) {
 	t.Helper()
-	f := NewFake(DefaultFixture())
 	clk := &testClock{t: time.Unix(fixtureNow, 0)}
-	f.SetClock(clk.now)
+	f := NewFakeAt(DefaultFixture(), clk.now)
 	return f, clk
 }
 

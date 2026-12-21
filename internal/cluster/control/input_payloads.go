@@ -7,6 +7,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/credentials"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/firewall"
 	"github.com/jay94ks/seafield/internal/images"
 	"github.com/jay94ks/seafield/internal/network/services"
@@ -134,6 +135,8 @@ var inputPayloads = map[string]reflect.Type{
 	NodeCleanupAction:                reflect.TypeFor[NodeCleanupChange](),
 	"raft-compact":                   reflect.TypeFor[CompactChange](),
 	"cluster-backup":                 reflect.TypeFor[ClusterBackupChange](),
+	OpenImportKeyAction:              reflect.TypeFor[ImportKeyChange](),
+	RevokeImportKeyAction:            reflect.TypeFor[ImportKeyChange](),
 	"set-volume-remote":              reflect.TypeFor[VolumeRemoteChange](),
 	"cd-approve":                     reflect.TypeFor[AppCDDecisionChange](),
 	"cd-reject":                      reflect.TypeFor[AppCDDecisionChange](),
@@ -181,6 +184,8 @@ var inputPayloads = map[string]reflect.Type{
 	SetCompatPasswordAction:          reflect.TypeFor[credentials.CompatFact](),
 	DeleteCompatCredentialAction:     reflect.TypeFor[access.CompatCredentialDelete](),
 	AddCompatTokenAction:             reflect.TypeFor[access.CompatTokenChange](),
+	AddVPNKeyAction:                  reflect.TypeFor[access.VPNKeyChange](),
+	DeleteVPNKeyAction:               reflect.TypeFor[access.VPNKeyDelete](),
 	AddCompatFederationAction:        reflect.TypeFor[access.CompatFederationChange](),
 	ChangeCompatFederationKeysAction: reflect.TypeFor[access.CompatFederationKeys](),
 	"set-node-cli-policy":            reflect.TypeFor[NodeCLIChange](),
@@ -190,6 +195,15 @@ var inputPayloads = map[string]reflect.Type{
 	"approve-virtual-bridge":         reflect.TypeFor[BridgeSelection](),
 	"close-virtual-bridge":           reflect.TypeFor[BridgeSelection](),
 	"create-tenant":                  reflect.TypeFor[TenantID](),
+	AdoptTenantAction:                reflect.TypeFor[exportbundle.Adoption](),
+	AdoptUserAction:                  reflect.TypeFor[exportbundle.Adoption](),
+	AdoptStorageAction:               reflect.TypeFor[exportbundle.Adoption](),
+	AdoptVolumeAction:                reflect.TypeFor[VolumeAdopt](),
+	AdoptRegistryAction:              reflect.TypeFor[exportbundle.Adoption](),
+	AdoptExternalRegistryAction:      reflect.TypeFor[exportbundle.Adoption](),
+	AdoptNodeAction:                  reflect.TypeFor[exportbundle.Adoption](),
+	AdoptGroupAction:                 reflect.TypeFor[exportbundle.Adoption](),
+	AdoptSecretAction:                reflect.TypeFor[exportbundle.Adoption](),
 	"begin-tenant-retirement":        reflect.TypeFor[TenantRetirementSelection](),
 	"finish-tenant-retirement":       reflect.TypeFor[TenantRetirementSelection](),
 	"set-nodes":                      reflect.TypeFor[NodeChange](),

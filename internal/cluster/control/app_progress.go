@@ -579,7 +579,8 @@ func (p Policy) AdmitAppMutation(s state.State, cmd state.Command) bool {
 	if err != nil {
 		return false
 	}
-	for _, entry := range a.each() {
+	for _, key := range a.pendingStageApps(cmd.Key) {
+		entry := a.entry(key)
 		e, ok := entry.Inventory.Execution()
 		if !ok || e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" || e.Status() == "Succeeded" {
 			continue

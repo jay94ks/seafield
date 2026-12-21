@@ -85,7 +85,10 @@ type Directory struct {
 	Rotations []IdentityRotation `json:",omitempty"`
 	Drains    []Drain            `json:",omitempty"`
 	Cordons   []Cordon           `json:",omitempty"`
-	Runtime   *RuntimeState      `json:",omitempty"`
+	// Adoptions: joined nodes bound to a node of an older cluster by an
+	// export (adoption.go).
+	Adoptions []NodeAdoption `json:",omitempty"`
+	Runtime   *RuntimeState  `json:",omitempty"`
 	Schema    uint8
 	Cluster   [32]byte
 	Genesis   config.Peer
@@ -190,6 +193,10 @@ func clone(d Directory) Directory {
 	n.Cordons = slices.Clone(d.Cordons)
 	for i := range n.Cordons {
 		n.Cordons[i].Origin = bytes.Clone(n.Cordons[i].Origin)
+	}
+	n.Adoptions = slices.Clone(d.Adoptions)
+	for i := range n.Adoptions {
+		n.Adoptions[i].Origin = bytes.Clone(n.Adoptions[i].Origin)
 	}
 	n.Entries = slices.Clone(d.Entries)
 	for i := range n.Entries {
@@ -589,7 +596,7 @@ func (d Directory) Validate() error {
 	if d.validateIdentityRotations() != nil || d.validateDrains() != nil {
 		return ErrMember
 	}
-	if d.validateCordons() != nil {
+	if d.validateCordons() != nil || d.validateAdoptions() != nil {
 		return ErrMember
 	}
 	if d.Schema != 1 || d.Cluster == ([32]byte{}) || d.Revision == 0 || len(d.Entries) == 0 || len(d.Entries) > 1024 || !validPeer(d.Genesis) || !d.Genesis.Voter {
@@ -798,6 +805,7 @@ func (d Directory) CancelInvite(id string, expected uint64) (Directory, error) {
 	n.Revision++
 	n.Entries = slices.DeleteFunc(n.Entries, func(x Entry) bool { return x.Peer.ID == id })
 	n.Cordons = slices.DeleteFunc(n.Cordons, func(c Cordon) bool { return c.Node == id })
+	n.Adoptions = slices.DeleteFunc(n.Adoptions, func(a NodeAdoption) bool { return a.Node == id })
 	if err := n.Validate(); err != nil {
 		return d, err
 	}
@@ -849,6 +857,7 @@ func (d Directory) FinishAbortJoin(id string, expected, index uint64) (Directory
 	}
 	n.Entries = slices.DeleteFunc(n.Entries, func(x Entry) bool { return x.Peer.ID == id })
 	n.Cordons = slices.DeleteFunc(n.Cordons, func(c Cordon) bool { return c.Node == id })
+	n.Adoptions = slices.DeleteFunc(n.Adoptions, func(a NodeAdoption) bool { return a.Node == id })
 	if err := n.Validate(); err != nil {
 		return d, err
 	}

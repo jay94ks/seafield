@@ -29,8 +29,12 @@ func (m *NativeManager) AttachFixed(f *FixedManager) error {
 // A new Start separately calls Owner and the shared PermitAuthority.
 func (m *NativeManager) recordedOwner(key string, target reconcile.Resource) (Owner, Scope, error) {
 	if !fixedNativeKey(key) {
-		spec, id, err := m.driver.parameters(key, reconcile.Operation{Kind: reconcile.Apply, Target: target})
-		return Owner{Node: spec.Node, Key: spec.NodeKey, Native: id.Name}, spec.Scope, err
+		spec, _, err := m.driver.parameters(key, reconcile.Operation{Kind: reconcile.Apply, Target: target})
+		if err != nil {
+			return Owner{}, Scope{}, err
+		}
+		name, err := m.driver.derivedName(key, target)
+		return Owner{Node: spec.Node, Key: spec.NodeKey, Native: name}, spec.Scope, err
 	}
 	if m.fixed == nil {
 		return Owner{}, Scope{}, ErrNativeVolume
@@ -73,7 +77,14 @@ func (m *NativeManager) MountSource(key string, scope Scope, owner Owner, genera
 	if binding != "" {
 		return "", false, ErrNativeVolume
 	}
-	return owner.Native, false, nil
+	// The name the engine knows the volume by: an adopted volume keeps the
+	// name the old cluster gave it (owner.Native is the name a new cluster
+	// would give, which readiness and leases are bound to).
+	_, id, err := m.driver.parameters(key, reconcile.Operation{Kind: reconcile.Apply, Target: row.State.Applied})
+	if err != nil {
+		return "", false, errors.Join(ErrNativeVolume, err)
+	}
+	return id.Name, false, nil
 }
 
 func (m *FixedManager) CheckIdle(ctx context.Context, ready NativeReady) error {

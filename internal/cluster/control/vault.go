@@ -191,6 +191,12 @@ func vaultRealm(change Change) (string, error) {
 	// let unknown/private fields enter the signed replicated command.
 	var realm string
 	switch change.Action {
+	case AdoptGroupAction, AdoptSecretAction:
+		_, d, err := vaultAdoptionOf(change)
+		if err != nil {
+			return "", ErrCatalog
+		}
+		realm = d.Realm
 	case "vault-init":
 		var x VaultRealm
 		if canonical(change.Payload, &x) != nil {
@@ -351,6 +357,13 @@ func (p Policy) reduceVault(s state.State, cmd state.Command) (map[string][]byte
 	realm, err := vaultRealm(change)
 	if err != nil {
 		return nil, state.Invalid
+	}
+	if change.Action == AdoptGroupAction || change.Action == AdoptSecretAction {
+		next, writes, code := p.adoptVault(c, v, change)
+		if code != state.Applied || writes != nil {
+			return writes, code
+		}
+		return p.vaultCheckpoint(s, next)
 	}
 	tree, exists := v.Trees[realm]
 	if change.Action == "vault-init" {
@@ -622,7 +635,7 @@ var vaultBook = Book{
 		"vault-registry-shared", "vault-set-profile", "vault-prepare-write", "vault-dispatch-write",
 		"vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-rotate-writes",
 		"vault-revoke", "vault-retire", "vault-set-issuer", "vault-commit-approval",
-		"vault-revoke-approval",
+		"vault-revoke-approval", AdoptGroupAction, AdoptSecretAction,
 	},
 	Authorize:   Policy.authorizeVault,
 	AdmitReport: Policy.admitVaultReport,

@@ -33,7 +33,7 @@ var _ = define(api.ApprovalsMethod, true, func(_ context.Context, s Service, vie
 		return api.ApprovalsPage{}, "unavailable"
 	}
 	out := api.ApprovalsPage{}
-	for _, key := range []string{control.CertificatesKey, control.CertRecordsKey, control.ResourcesKey, control.AppsKey, control.VaultKey, control.CatalogKey, control.NodeShellKey} {
+	for _, key := range []string{control.CertificatesKey, control.CertRecordsKey, control.ACMEResponderKey, control.ResourcesKey, control.AppsKey, control.VaultKey, control.CatalogKey, control.NodeShellKey} {
 		out.Revision = max(out.Revision, view.State.Object(key).Revision)
 	}
 	for _, a := range items {

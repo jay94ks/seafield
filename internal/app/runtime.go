@@ -67,6 +67,7 @@ type Runtime struct {
 	parentRuntime    *Runtime
 	nativeRoot       string
 	livePool         ingress.LivePool // live ingress backends (live_pool.go)
+	adoptions        adoptedBodies    // first bodies of adopted certificates until their records commit (certificate_adopt.go)
 	certs            certHolder       // live certificate bodies and their verdicts (certificate_holder.go)
 	appBreaker       appCallBreaker   // appCalls to a leader that timed out (app_call_breaker.go)
 	grants           backendGrants    // what placed gateways may connect to (ingress_grant.go)
@@ -207,6 +208,7 @@ type Runtime struct {
 	secretSockets          secretSockets // sfev.sock endpoints (app_secret_socket.go)
 	projections            *deployment.ProjectionStore
 	nativeVolumes          *volumes.NativeManager
+	adopted                adoptedVolumes
 	fixedVolumes           *volumes.FixedManager
 	nodeRoots              *nodestorage.RootManager
 	storageProblems        sync.Map // RootNativeKey → nodestorage.Problem, the last failed check
@@ -630,6 +632,8 @@ func Open(c config.Node) (*Runtime, error) {
 		service.NodeInspect = r.nodeInspect
 		service.NodeKeyStatus = r.nodeKeyStatus
 		service.NodeDirs = r.nodeDirs
+		service.AdoptChecker = r.requestAdoptCheck
+		service.CertificateBodies = r.certificateBodyOf
 		service.NodeDiskChanger = r.nodeDiskChange
 		service.LogsClearer = r.clearLogs
 		service.StoredLogsReader = r.storedLogs
@@ -644,6 +648,9 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ProviderKeyLender = r.lendProviderKey
 		service.VPSOfferReader = r.readVPSOffer
 		service.VPSStatusReader = r.readVPSStatus
+		service.ImportKeyDeriver = r.deriveImportKey
+		service.CredentialAdopter = r.adoptCredential
+		service.CertificateAdopter = r.adoptCertificate
 		service.NodeShellLiveReader = r.readNodeShellLive
 		service.VPSLogsReader = r.readVPSLogs
 		service.VPSLoginReader = r.readVPSLogin
@@ -706,6 +713,9 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.serveNodeKey(); err != nil {
+		return nil, err
+	}
+	if err = r.serveAdoptCheck(); err != nil {
 		return nil, err
 	}
 	if err = r.serveNodeDirs(); err != nil {

@@ -222,6 +222,11 @@ func TestCertificateCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.run(0, "certificate", "import", "--chain", chain, "--key", keyFile, "--id", "cert-1")
+	// The first body is made by the module step after the record is committed;
+	// until then the list shows the record alone.
+	for i := 0; i < 100 && !strings.Contains(n.run(0, "certificate", "list"), "linked"); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
 	// A second upload of the same chain is reported, not sent.
 	if out := n.run(0, "certificate", "import", "--chain", chain, "--key", keyFile); !strings.Contains(out, "linked") {
 		t.Fatal("existing certificate not reported:\n" + out)

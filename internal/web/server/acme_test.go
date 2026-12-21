@@ -127,7 +127,7 @@ func TestACMEIssueThroughDNS01(t *testing.T) {
 	if o["state"] != "done" || o["storeOp"] != "acme-"+opA || c["fingerprint"] == nil || c["keyType"] != "ec256" {
 		t.Fatalf("issued cert: %v", out)
 	}
-	if ca.Issued() != 1 || journalCount(fake, sfc.ActionPutCertificate) != 1 {
+	if ca.Issued() != 1 || journalCount(fake, sfc.ActionCreateCertRecord) != 1 {
 		t.Fatalf("issued %d, journal %v", ca.Issued(), fake.Journal())
 	}
 	// challenge TXT records are gone
@@ -135,7 +135,7 @@ func TestACMEIssueThroughDNS01(t *testing.T) {
 		t.Fatalf("TXT left: %v", vals)
 	}
 	// the signed original is the clicking user's op; it holds no key
-	if code, out := f.do("GET", "/api/v1/ops/acme-"+opA, nil); code != 200 || out["op"].(map[string]any)["state"] != "applied" || out["op"].(map[string]any)["action"] != "put-certificate" {
+	if code, out := f.do("GET", "/api/v1/ops/acme-"+opA, nil); code != 200 || out["op"].(map[string]any)["state"] != "applied" || out["op"].(map[string]any)["action"] != "create-cert-record" {
 		t.Fatalf("store op: %d %v", code, out)
 	}
 	ops, _ := f.store.ListOps("u-admin", "", 0)
@@ -220,7 +220,7 @@ func TestACMEStoreLostReply(t *testing.T) {
 		t.Fatalf("after one lost reply: %v", out)
 	}
 	first := out["certificate"].(map[string]any)["fingerprint"]
-	if n := journalCount(fake, sfc.ActionPutCertificate); n != 1 {
+	if n := journalCount(fake, sfc.ActionCreateCertRecord); n != 1 {
 		t.Fatalf("committed %d times", n)
 	}
 	_, n := f.do("GET", "/api/v1/notifications", nil)
@@ -248,7 +248,7 @@ func TestACMEStoreLostReply(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/ops/acme-"+opB+"/result", nil); code != 202 || out["op"].(map[string]any)["resultFound"] != false {
 		t.Fatalf("result: %d %v", code, out)
 	}
-	if n := journalCount(fake, sfc.ActionPutCertificate); n != 1 {
+	if n := journalCount(fake, sfc.ActionCreateCertRecord); n != 1 {
 		t.Fatalf("committed %d times", n)
 	}
 	_, n = f.do("GET", "/api/v1/notifications", nil)
@@ -260,7 +260,7 @@ func TestACMEStoreLostReply(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/ops/acme-"+opB+"/resume", nil); code != 200 || out["op"].(map[string]any)["state"] != "applied" {
 		t.Fatalf("resume: %d %v", code, out)
 	}
-	if n := journalCount(fake, sfc.ActionPutCertificate); n != 2 {
+	if n := journalCount(fake, sfc.ActionCreateCertRecord); n != 2 {
 		t.Fatalf("committed %d times", n)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"strconv"
 	"strings"
@@ -41,6 +42,25 @@ const fakeCertificateSealer = "node-a"
 type certRealState struct {
 	cat      certstore.Catalog
 	receipts map[string]certReceipt // user/request
+	// byRecord and byPrint map a record id to the leaf fingerprint of the
+	// body the fake holds for it, and back.
+	byRecord map[certstore.CertID]certstore.ID
+	byPrint  map[certstore.ID]certstore.CertID
+}
+
+// records fills each row's record id. A certificate the fixture seeded has no
+// record yet; it gets one from its fingerprint.
+func (r certRealState) records(rows []certstore.PublicEntry) []certstore.PublicEntry {
+	for i := range rows {
+		fp := rows[i].Metadata.ID
+		id, ok := r.byPrint[fp]
+		if !ok {
+			id = certstore.CertID(binary.BigEndian.Uint64(fp[:8]) | 1)
+			r.byPrint[fp], r.byRecord[id] = id, fp
+		}
+		rows[i].Record = id
+	}
+	return rows
 }
 
 type certReceipt struct {
@@ -92,12 +112,18 @@ func (c *fakeConn) QueryCertificates(ctx context.Context, q control.CertificateQ
 	cat := w.certCatalog()
 	out := control.CertificatePage{Revision: cat.Revision}
 	if q.ID != "" {
-		id, _ := certstore.ParseID(q.ID)
+		id, ok := certstore.ParseID(q.ID)
+		if rec, isRecord := certstore.ParseCertID(q.ID); isRecord {
+			id, ok = w.creal.byRecord[rec]
+			if !ok {
+				return out, nil
+			}
+		}
 		e, ok := cat.Entry(id)
 		if !ok {
 			return out, nil
 		}
-		for _, row := range cat.Public(now) {
+		for _, row := range w.creal.records(cat.Public(now)) {
 			if row.Metadata.ID == id {
 				out.Certificates = []certstore.PublicEntry{row}
 			}
@@ -117,9 +143,9 @@ func (c *fakeConn) QueryCertificates(ctx context.Context, q control.CertificateQ
 		}
 		after = tail
 	} else {
-		out.ACMEResponder = cat.ACMEResponder
+		out.ACMEResponder, out.ResponderRevision = cat.ACMEResponder, cat.Revision
 	}
-	for _, row := range cat.Public(now) {
+	for _, row := range w.creal.records(cat.Public(now)) {
 		if row.Metadata.ID.String() <= after {
 			continue
 		}
@@ -205,24 +231,42 @@ func (c *fakeConn) applyRealCertificate(op UserOperation, actor string) error {
 			return errors.New("payload")
 		}
 		cat, err = cat.SetACMEResponder(q.Address, op.Session.User, ch.Expected, op.At)
-	case ActionPutCertificate:
-		var q control.CertificatePut
-		if decodePayload(ch.Payload, &q) != nil || q.Certificate.Cluster != w.cluster || q.Certificate.Metadata.UploadedBy != op.Session.User || q.Certificate.Request != op.RequestID {
+	case ActionCreateCertRecord:
+		var q control.CertRecordPut
+		if decodePayload(ch.Payload, &q) != nil || q.Record.Validate() != nil || q.Record.Creator != op.Session.User || q.Record.Request != op.RequestID {
 			return errors.New("payload")
 		}
-		if q.Certificate.Sealer != pub32(FixtureKey(fakeCertificateSealer)) {
+		// The fake keeps the receipt the protected input returned for this
+		// request, as the node does until the record commits.
+		receipt, ok := w.creal.receipts[op.Session.User+"/"+op.RequestID]
+		if !ok || receipt.v.Cluster != w.cluster {
+			return errors.New("payload")
+		}
+		if receipt.v.Sealer != pub32(FixtureKey(fakeCertificateSealer)) {
 			return errForbidden
 		}
-		cat, err = cat.Put(q.Certificate, op.At)
-	case ActionDeleteCertificate, ActionDisableCertificate:
-		var q control.CertificateSelection
-		if decodePayload(ch.Payload, &q) != nil || q.ID == (certstore.ID{}) {
+		if cat, err = cat.Put(receipt.v, op.At); err == nil {
+			w.creal.byRecord[q.Record.ID] = receipt.v.Metadata.ID
+			w.creal.byPrint[receipt.v.Metadata.ID] = q.Record.ID
+		}
+	case ActionDestroyCertRecord, ActionDisableCertRecord:
+		var q control.CertRecordSelection
+		if decodePayload(ch.Payload, &q) != nil || q.ID == 0 {
 			return errors.New("payload")
 		}
-		if ch.Action == ActionDeleteCertificate {
-			cat, err = cat.Delete(q.ID, op.At)
+		fp, known := w.creal.byRecord[q.ID]
+		if !known {
+			return errCAS
+		}
+		if ch.Action == ActionDestroyCertRecord {
+			// A record is destroyed whether or not it serves.
+			cat, err = cat.DeleteLinked(fp)
+			if err == nil {
+				delete(w.creal.byRecord, q.ID)
+				delete(w.creal.byPrint, fp)
+			}
 		} else {
-			cat, err = cat.Disable(q.ID, op.Session.User, op.At)
+			cat, err = cat.Disable(fp, op.Session.User, op.At)
 		}
 	default:
 		return errors.New("action")

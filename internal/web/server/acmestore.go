@@ -36,12 +36,12 @@ func acmeStoreOpID(order string) string { return "acme-" + order }
 // the error. A newly issued chain has a fresh leaf, so its ID is never
 // already stored.
 func (s *Server) acmeStore(ctx context.Context, ws *webSession, order string, chainPEM, keyPEM []byte) (string, string, error) {
-	o := &store.Op{ID: acmeStoreOpID(order), User: ws.user.ID, Username: ws.user.Username, Action: sfc.ActionPutCertificate}
+	o := &store.Op{ID: acmeStoreOpID(order), User: ws.user.ID, Username: ws.user.Username, Action: sfc.ActionCreateCertRecord}
 	var op sfc.SignedOp
 	var receipt certstore.Certificate
 	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		var err error
-		if receipt, op, err = certPrepare(ctx, c, ws.user.ID, chainPEM, keyPEM, certRequestID(o.ID), nil); err != nil {
+		if receipt, op, err = certPrepare(ctx, c, ws.user.ID, chainPEM, keyPEM, certRequestID(o.ID), certstore.SourceACME, nil); err != nil {
 			return err
 		}
 		o.Target = receipt.Metadata.ID.String()

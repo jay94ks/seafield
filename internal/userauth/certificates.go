@@ -58,7 +58,7 @@ var _ = define(api.CertificatesMethod, true, func(_ context.Context, s Service, 
 	if len(q.After) > 512 {
 		return api.CertificatesReply{}, "denied"
 	}
-	page, err := s.Policy.CertificatePage(view.State, session, time.Now().Unix(), q)
+	page, err := s.Policy.CertificatePage(view.State, session, time.Now().Unix(), q, s.CertificateBodies)
 	if err != nil {
 		return api.CertificatesReply{}, "denied"
 	}

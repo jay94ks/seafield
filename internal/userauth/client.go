@@ -336,11 +336,6 @@ func signingTime(change control.Change, session access.Session, now int64) int64
 func operationTime(change control.Change, now int64) int64 {
 	var stamped uint64
 	switch change.Action {
-	case "put-certificate":
-		var q control.CertificatePut
-		if json.Unmarshal(change.Payload, &q) == nil && q.Certificate.Metadata.UploadedAt > 0 {
-			stamped = uint64(q.Certificate.Metadata.UploadedAt)
-		}
 	case "begin-image-build":
 		var q control.ImageBuildJobStart
 		if json.Unmarshal(change.Payload, &q) == nil {

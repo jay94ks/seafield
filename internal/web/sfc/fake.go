@@ -50,10 +50,16 @@ type Fake struct {
 }
 
 // NewFake builds a Fake from a fixture (use DefaultFixture()).
-func NewFake(f Fixture) *Fake {
+func NewFake(f Fixture) *Fake { return NewFakeAt(f, time.Now) }
+
+// NewFakeAt is NewFake with the one clock the fixture is seeded from and the
+// server reads: certificates, standalone containers and ingress edits all take
+// their times from it, never from time.Now, so a fixture seeded at any moment
+// shows the same states.
+func NewFakeAt(f Fixture, now func() time.Time) *Fake {
 	return &Fake{
-		w:           newWorld(f),
-		clock:       time.Now,
+		w:           newWorld(f, now),
+		clock:       now,
 		idleTimeout: 30 * time.Second,
 		pageSize:    50,
 		quorum:      true,
@@ -66,7 +72,11 @@ func NewFake(f Fixture) *Fake {
 }
 
 // SetClock replaces the time source (tests).
-func (f *Fake) SetClock(now func() time.Time) { f.mu.Lock(); f.clock = now; f.mu.Unlock() }
+func (f *Fake) SetClock(now func() time.Time) {
+	f.mu.Lock()
+	f.clock, f.w.now = now, now
+	f.mu.Unlock()
+}
 
 // SetIdleTimeout changes the Unix idle limit (default 30 s, 0 disables).
 // Reconnects reports how many times c dialed again after sfcd closed its
@@ -497,6 +507,8 @@ type ledgerEntry struct {
 }
 
 type world struct {
+	// now is the fixture clock: seeds and server-side times read it.
+	now     func() time.Time
 	cluster [32]byte
 	issuer  ed25519.PrivateKey
 	root    uint64
@@ -627,9 +639,9 @@ type world struct {
 	journal      []JournalEntry
 }
 
-func newWorld(f Fixture) *world {
+func newWorld(f Fixture, now func() time.Time) *world {
 	w := &world{
-		cluster: f.Cluster, issuer: FixtureKey("issuer"), root: 100,
+		now: now, cluster: f.Cluster, issuer: FixtureKey("issuer"), root: 100,
 		archives: &fakeArchives{rows: map[string]*control.VolumeArchiveView{}, keys: control.VolumeArchiveKeys{Cluster: [32]byte{0xc1}, Admin: [32]byte{0xad}, Revision: 1}}, ledgerEpoch: 1, retiring: map[string]string{}, retired: map[string]bool{},
 		users: map[string]*fakeUser{}, tenants: map[string]map[string]Role{},
 		tenantRev: map[string]uint64{}, tenantNodes: map[string][]string{}, revoked: map[string]bool{},
@@ -652,7 +664,7 @@ func newWorld(f Fixture) *world {
 		w.routeOpen[k] = true
 	}
 	w.fillVolumeSources()
-	w.loadRegistries(time.Now().Unix())
+	w.loadRegistries(now().Unix())
 	w.loadMembers()
 	w.nodeCLI.Revision = 1
 	for i, u := range f.Users {

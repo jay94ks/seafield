@@ -75,8 +75,7 @@ func NewTestCertificate(sans []string, notBefore, notAfter time.Time) (chainPEM,
 // real receipt is sealed with the wallet KDF, too slow to redo per world.
 var seedCertCache = struct {
 	sync.Mutex
-	base time.Time
-	m    map[string]seededCert
+	m map[string]seededCert
 }{m: map[string]seededCert{}}
 
 type seededCert struct {
@@ -84,16 +83,13 @@ type seededCert struct {
 }
 
 func (w *world) seedCertificates(f Fixture) {
-	w.creal = certRealState{cat: certstore.New(w.cluster), receipts: map[string]certReceipt{}}
+	w.creal = certRealState{cat: certstore.New(w.cluster), receipts: map[string]certReceipt{}, byRecord: map[certstore.CertID]certstore.ID{}, byPrint: map[certstore.ID]certstore.CertID{}}
 	seedCertCache.Lock()
 	defer seedCertCache.Unlock()
-	if seedCertCache.base.IsZero() {
-		seedCertCache.base = time.Unix(fixtureNow, 0)
-		if now := time.Now(); now.After(seedCertCache.base) {
-			seedCertCache.base = now
-		}
-	}
-	base := seedCertCache.base
+	// The fixture clock at seeding is the base of every time here; the cache key
+	// carries it, so worlds seeded at different moments never share a
+	// certificate generated for another one.
+	base := w.now().Truncate(time.Second)
 	// The fixture's domains are cluster-level domain points of the fake's
 	// ingress tree; the store's registered domains follow the tree.
 	for _, d := range f.Domains {
@@ -111,7 +107,7 @@ func (w *world) seedCertificates(f Fixture) {
 			uploader = u.rec.ID
 		}
 		for i, days := range fc.ValidDays {
-			k := fmt.Sprintf("%x/%q/%v/%d/%s", w.cluster, fc.SANs, fc.ValidDays, i, uploader)
+			k := fmt.Sprintf("%x/%q/%v/%d/%s/%d", w.cluster, fc.SANs, fc.ValidDays, i, uploader, base.Unix())
 			sc, ok := seedCertCache.m[k]
 			if !ok {
 				chain, key, err := NewTestCertificate(fc.SANs, base.Add(-30*24*time.Hour), base.Add(time.Duration(days)*24*time.Hour))

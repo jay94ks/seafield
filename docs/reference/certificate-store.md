@@ -51,3 +51,28 @@ ingress 노드는 voter면 `K`를 직접 유도한다. 아니면 현재 voter에
 설치 노드 키를 교체해도 기존 인증서의 sealer·digest·봉인 ciphertext·signed receipt와 미정산 입력 request, 그리고 마스터 키 envelope는 원 owner DB에 보존한다. 현재 노드는 설치 이력의 정확한 원 namespace에서 원 sealing identity로만 그 envelope를 연다. 현재 키를 옛 암호문의 sealing key로 사용하거나 원 receipt를 새 ID로 재작성하지 않는다. 원 request의 복구는 현재 사용자 권한과 현재 노드 신원으로 실행하며, 원 request가 없거나 여러 namespace에서 충돌하면 새 입력을 생성하지 않고 실패한다.
 
 Material 전송과 ingress 소비는 현재 TLS 멤버 키만 인증한다. 기존 ingress의 Source/Consumer가 원 owner를 가리키는 경우 기존 resource-owner 연결과 정확한 source generation/revision을 함께 검사한다. 원 sealer의 경로도 현재 peer로 해석한다. 읽기 전후 현재 권한·원 receipt digest·연결을 재검사하며, 과거 sealer 개인키는 원 native envelope를 여는 데만 쓰고 현재 TLS/issuer/관리 명령의 fallback이 되지 않는다.
+
+## Records, ids and the list (0.2)
+
+A certificate is a record in `control/cert-records` (created by `create-cert-record`, changed by
+`disable-cert-record`, removed by `destroy-cert-record`; the payload of the last two is
+`control.CertRecordSelection{ID}`). Its 64-bit id (16 hex digits) is fixed when the record is
+created and stays through every renewal; the leaf fingerprint (64 hex digits) changes with each
+renewal and is shown as a column. `certificate show` and the certificate query take either, and
+the fingerprint an adopted certificate had in the old cluster resolves to its record.
+
+The list is made on the node that is asked, from the records and the bodies that node holds
+(the leader and every voter hold all of them). A record whose body the node does not hold is listed
+with its names and creator and the state `no-body`. Links are computed from the held bodies and
+the registered domains and are never stored. A destroy removes a record whether or not it serves;
+the clients (`sfcli certificate delete`, the web) say which hosts it would unlink before they send.
+A new upload whose leaf fingerprint is already a held body, or an adopted record's old
+fingerprint, is refused as a conflict.
+
+## The ACME responder (0.2)
+
+The HTTP-01 responder address is the book `control/acme-responder` (`set-acme-responder`,
+payload `control.ACMEResponderChange`, `Expected` = the book revision). The certificate query
+carries it on its first page with `ResponderRevision`, the revision the next `set-acme-responder`
+expects (the page's `Revision` is that of the certificate records, not of this book). It was part
+of the old certificate catalog until 0.2.

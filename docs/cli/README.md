@@ -16,6 +16,7 @@
 | `diagnostics` | [진단 기록 읽기 권한](diagnostics.md) |
 | `tenant` | [테넌트](tenant.md) |
 | `user` | [사용자 계정](user.md) |
+| `vpn` | [VPN 접속 키](vpn.md) |
 | `network` | [망과 network.yaml](network.md) |
 | `dns` | [바깥 이름 확인 서버 상태와 실패 기록](dns.md) |
 | `route` | [테넌트 사이 연결](route.md) |

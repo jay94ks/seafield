@@ -200,7 +200,7 @@ func (s *Server) sharedCreateWith(w http.ResponseWriter, r *http.Request, ws *we
 // control.CertificateSelection).
 func mockAction(action string) bool {
 	switch action {
-	case sfc.ActionDeleteCertificate, sfc.ActionDisableCertificate:
+	case sfc.ActionDestroyCertRecord, sfc.ActionDisableCertRecord:
 		return true
 	case sfc.ActionSetAccountScope, sfc.ActionCordonNode, sfc.ActionUncordonNode, sfc.ActionPruneNodeImages,
 		sfc.ActionDrainNode, sfc.ActionDemoteNode, sfc.ActionRotateNodeIdentity, sfc.ActionForceRemoveNode,

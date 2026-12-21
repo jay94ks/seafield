@@ -66,3 +66,53 @@ func (c Catalog) SetACMEResponder(address, user string, expected uint64, at int6
 	next.Revision++
 	return next, nil
 }
+
+// ACMEResponderBook is what Raft keeps of the HTTP-01 responder: one optional
+// address under a revision, nothing else. (Certificates are records; this was
+// once part of their catalog.)
+type ACMEResponderBook struct {
+	Schema    uint8
+	Cluster   [32]byte
+	Revision  uint64
+	Responder *ACMEResponder `json:",omitempty"`
+}
+
+// NewACMEResponderBook is the empty book of a cluster.
+func NewACMEResponderBook(cluster [32]byte) ACMEResponderBook {
+	return ACMEResponderBook{Schema: 1, Cluster: cluster}
+}
+
+// Validate checks the book.
+func (b ACMEResponderBook) Validate() error {
+	if b.Schema != 1 || b.Cluster == ([32]byte{}) || !b.Responder.valid() {
+		return ErrCertificate
+	}
+	return nil
+}
+
+// Set sets (or, with an empty address, clears) the responder under the
+// revision CAS. Setting the same address again is a conflict so a repeated
+// start of sfc-web does not bump the revision.
+func (b ACMEResponderBook) Set(address, user string, expected uint64, at int64) (ACMEResponderBook, error) {
+	if b.Validate() != nil || expected != b.Revision || b.Revision == math.MaxUint64 || at <= 0 || user == "" || len(user) > 128 {
+		return b, ErrConflict
+	}
+	next := b
+	if address == "" {
+		if b.Responder == nil {
+			return b, ErrConflict
+		}
+		next.Responder = nil
+	} else {
+		n, ok := NormalizeResponder(address)
+		if !ok || n != address {
+			return b, ErrCertificate
+		}
+		if b.Responder != nil && b.Responder.Address == address {
+			return b, ErrConflict
+		}
+		next.Responder = &ACMEResponder{Address: address, SetBy: user, SetAt: at}
+	}
+	next.Revision++
+	return next, nil
+}

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/jay94ks/seafield/internal/adopt"
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/schema"
+	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+)
+
+// adoptCheckRequest is what a voter asks the node that holds the old cluster's
+// volume: the engine name, the owner label it should carry and the export it
+// is for. The new cluster is the asker's, so the node signs it into the check.
+type adoptCheckRequest struct {
+	Schema       uint8
+	Cluster      [32]byte
+	Native       string
+	Owner        string
+	ExportDigest [32]byte
+}
+
+type adoptCheckReply struct {
+	Schema uint8
+	Check  adopt.Check
+}
+
+// adoptCheckRefused logs why a question was refused, once per reason: the key
+// is one of a few fixed names, the text carries the reason without any value.
+func adoptCheckRefused(key, format string, args ...any) error {
+	logsub.Changed(logsub.Volume, "adopt-check/"+key, "adopt-check refused: "+format, args...)
+	return sfcp.ErrAdmission
+}
+
+// localAdoptCheck is this node looking, read only, at the engine volume and
+// signing what it found with its node key. It creates and changes nothing.
+func (r *Runtime) localAdoptCheck(ctx context.Context, q adoptCheckRequest) adopt.Check {
+	self := r.commandIdentity()
+	return r.nativeVolumes.AdoptCheckManaged(ctx, q.Native, q.Owner, adopt.Binding{Cluster: q.Cluster, ExportDigest: q.ExportDigest}, time.Now(), self.Private, self.Public)
+}
+
+// serveAdoptCheck answers purpose 44 for the voters of the cluster (the leader
+// asks on behalf of an administrator it has already authorized).
+func (r *Runtime) serveAdoptCheck() error {
+	return r.Mesh.OnAdoptCheck(func(ctx context.Context, s *sfcp.Session, body []byte) ([]byte, error) {
+		q, err := schema.Decode[adoptCheckRequest](body)
+		switch {
+		case err != nil || q.Schema != 1:
+			return nil, adoptCheckRefused("request", "the request is not understood")
+		case q.Cluster != r.controlPolicy.Cluster:
+			return nil, adoptCheckRefused("cluster", "the question is for another cluster")
+		case q.Native == "" || len(q.Native) > 256 || q.Owner == "" || len(q.Owner) > 256:
+			return nil, adoptCheckRefused("request", "the volume name or owner is empty or too long")
+		}
+		view, err := r.physicalOwners()[0].currentView(ctx)
+		if err != nil || view.Local {
+			return nil, adoptCheckRefused("view", "this node has no current committed view to judge the asker by")
+		}
+		members, err := r.controlPolicy.Members(view.State)
+		if err != nil {
+			return nil, adoptCheckRefused("view", "the member list is unreadable")
+		}
+		if !members.VoterKey([32]byte(s.Peer().Key)) {
+			return nil, adoptCheckRefused("asker", "the asking node is not a voter")
+		}
+		logsub.ClearChanged(logsub.Volume, "adopt-check/request")
+		return json.Marshal(adoptCheckReply{Schema: 1, Check: r.localAdoptCheck(ctx, q)})
+	})
+}
+
+// requestAdoptCheck is the answer of the adopt-check user method: the signed
+// check of node, whose current key is owner. This node answers for itself; any
+// other node is asked over SFCP. The check comes back exactly as the node
+// signed it.
+func (r *Runtime) requestAdoptCheck(ctx context.Context, q api.AdoptCheckQuery, owner [32]byte) (api.AdoptCheckReply, error) {
+	req := adoptCheckRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Native: q.Native, Owner: q.Owner, ExportDigest: q.ExportDigest}
+	if owner == r.commandIdentity().Public || owner == r.Identity.Public {
+		return api.AdoptCheckReply{Check: r.localAdoptCheck(ctx, req)}, nil
+	}
+	peer, ok := r.Mesh.Peer(sfcp.Identity(owner))
+	if !ok || !peer.Member || peer.ID != q.Node {
+		return api.AdoptCheckReply{}, adoptCheckRefused("node", "node %s is not a reachable member under the key the cluster knows it by", q.Node)
+	}
+	session, err := r.Mesh.Dial(ctx, peer)
+	if err != nil {
+		logsub.Changed(logsub.Volume, "adopt-check/dial", "adopt-check: cannot reach node %s: %v", q.Node, err)
+		return api.AdoptCheckReply{}, err
+	}
+	logsub.ClearChanged(logsub.Volume, "adopt-check/dial")
+	raw, _ := json.Marshal(req)
+	body, err := session.CallAdoptCheck(ctx, raw)
+	if err != nil {
+		logsub.Changed(logsub.Volume, "adopt-check/call", "adopt-check: node %s did not answer: %v", q.Node, err)
+		return api.AdoptCheckReply{}, err
+	}
+	logsub.ClearChanged(logsub.Volume, "adopt-check/call")
+	reply, err := schema.Decode[adoptCheckReply](body)
+	switch {
+	case err != nil || reply.Schema != 1:
+		return api.AdoptCheckReply{}, adoptCheckRefused("reply", "node %s sent an answer that is not understood", q.Node)
+	case adopt.Verify(reply.Check) != nil:
+		return api.AdoptCheckReply{}, adoptCheckRefused("reply", "node %s sent a check whose signature or shape does not verify", q.Node)
+	case reply.Check.Node != owner || reply.Check.Cluster != req.Cluster || reply.Check.ExportDigest != req.ExportDigest:
+		return api.AdoptCheckReply{}, adoptCheckRefused("reply", "node %s answered for another node, cluster or export", q.Node)
+	}
+	logsub.ClearChanged(logsub.Volume, "adopt-check/reply")
+	return api.AdoptCheckReply{Check: reply.Check}, nil
+}

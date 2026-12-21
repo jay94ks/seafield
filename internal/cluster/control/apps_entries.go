@@ -21,7 +21,15 @@ func (a Apps) lookup(key string) (appEntry, bool) {
 }
 
 // setEntry stores the app's row.
-func (a Apps) setEntry(key string, entry appEntry) { a.appEntries[key] = entry }
+func (a Apps) setEntry(key string, entry appEntry) {
+	if a.pending != nil && a.pending.built() {
+		s, r := pendingKeys(a.appEntries[key])
+		a.pending.drop(key, s, r)
+		s, r = pendingKeys(entry)
+		a.pending.add(key, s, r)
+	}
+	a.appEntries[key] = entry
+}
 
 // count is the number of apps in the book.
 func (a Apps) count() int { return len(a.appEntries) }
@@ -36,4 +44,7 @@ func (a Apps) keys() iter.Seq[string] { return maps.Keys(a.appEntries) }
 func (a Apps) entryMap() map[string]appEntry { return a.appEntries }
 
 // setEntries replaces the whole row map.
-func (a *Apps) setEntries(entries map[string]appEntry) { a.appEntries = entries }
+func (a *Apps) setEntries(entries map[string]appEntry) {
+	a.appEntries = entries
+	a.pending = &appPending{}
+}

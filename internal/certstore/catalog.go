@@ -47,6 +47,10 @@ type Link struct {
 
 // PublicEntry is the list row: certificate facts without chain or ciphertext.
 type PublicEntry struct {
+	// Record is the 64-bit id of the record the row belongs to (zero for a
+	// row of the old catalog). Metadata.ID is the leaf fingerprint, which
+	// changes with each renewal.
+	Record     CertID `json:",omitempty"`
 	Metadata   Metadata
 	State      string
 	Links      []Link `json:",omitempty"`

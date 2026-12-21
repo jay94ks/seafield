@@ -24,7 +24,7 @@ func TestHealthCheckNowRestartRetriesLikeStarting(t *testing.T) {
 		// Later the server went away and a request failed.
 		now = now.Add(10 * time.Minute)
 		h.round("k", user, wait, interval, time.Time{}, now)
-		h.down("k", now)
+		h.down("k", "", now)
 		if _, recheck, _ := h.state("k"); !recheck.Equal(now.Add(wait)) {
 			t.Fatal("seen healthy: recheck one wait later", recheck)
 		}

@@ -99,6 +99,18 @@ func (d nativeDriver) parameters(key string, op reconcile.Operation) (NativeSpec
 	}
 	return s, id, err
 }
+
+// derivedName is the engine name a new cluster gives the volume of key: what
+// readiness, leases and removal proofs name. An adopted volume lives in the
+// engine under another name (parameters), which only the engine calls use.
+func (d nativeDriver) derivedName(key string, target reconcile.Resource) (string, error) {
+	s, err := decodeNative(target.Spec)
+	if err != nil || key != NativeKey(s) || d.engine == nil {
+		return "", ErrNativeVolume
+	}
+	id, err := d.engine.Identity("volume", key, target)
+	return id.Name, err
+}
 func matchNative(v volume.Volume, id engine.Identity) bool {
 	return id.Matches(v.Name, v.Labels) && v.Driver == "local" && v.Scope == "local" && len(v.Options) == 0 && v.ClusterVolume == nil && filepath.IsAbs(v.Mountpoint) && filepath.Clean(v.Mountpoint) == v.Mountpoint
 }
@@ -401,7 +413,7 @@ func (m *NativeManager) inspect(ctx context.Context, key string, r reconcile.Res
 		ready, err := m.fixed.Ready(ctx, key)
 		return ready.Owner, ready.Spec.Scope, err
 	}
-	s, id, err := m.driver.parameters(key, reconcile.Operation{Kind: reconcile.Apply, Target: r})
+	s, _, err := m.driver.parameters(key, reconcile.Operation{Kind: reconcile.Apply, Target: r})
 	if err != nil {
 		return Owner{}, Scope{}, err
 	}
@@ -409,7 +421,11 @@ func (m *NativeManager) inspect(ctx context.Context, key string, r reconcile.Res
 	if err != nil || outcome != reconcile.EffectApplied {
 		return Owner{}, Scope{}, errors.Join(ErrNativeVolume, err)
 	}
-	return Owner{Node: s.Node, Key: s.NodeKey, Native: id.Name}, s.Scope, nil
+	name, err := m.driver.derivedName(key, r)
+	if err != nil {
+		return Owner{}, Scope{}, err
+	}
+	return Owner{Node: s.Node, Key: s.NodeKey, Native: name}, s.Scope, nil
 }
 func (m *NativeManager) Owner(ctx context.Context, key string) (Owner, Scope, error) {
 	r, err := m.View(key)
@@ -459,8 +475,9 @@ func (m *NativeManager) Return(l NativeLease) error {
 	if pin != l.Pin {
 		return reconcile.ErrLease
 	}
-	s, id, err := m.driver.parameters(l.Key, reconcile.Operation{Kind: reconcile.Apply, Target: r.State.Applied})
-	if err != nil || l.Scope != s.Scope || l.Owner != (Owner{Node: s.Node, Key: s.NodeKey, Native: id.Name}) {
+	s, _, err := m.driver.parameters(l.Key, reconcile.Operation{Kind: reconcile.Apply, Target: r.State.Applied})
+	name, nameErr := m.driver.derivedName(l.Key, r.State.Applied)
+	if err != nil || nameErr != nil || l.Scope != s.Scope || l.Owner != (Owner{Node: s.Node, Key: s.NodeKey, Native: name}) {
 		return ErrNativeVolume
 	}
 	return m.journal.Return(l.Key, l.Consumer, l.Pin)

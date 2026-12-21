@@ -22,6 +22,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -133,7 +134,7 @@ func (r *Runtime) writeCertificate(ctx context.Context, session access.Session, 
 	}
 	view, err := r.physicalOwners()[0].currentView(ctx)
 	at := time.Now().Unix()
-	if err != nil || view.Local || r.controlPolicy.CertificateAllowed(view.State, session, at, "put-certificate") != nil {
+	if err != nil || view.Local || r.controlPolicy.CertificateAllowed(view.State, session, at, "create-cert-record") != nil {
 		return certstore.Certificate{}, sfcp.ErrAdmission
 	}
 	members, err := r.controlPolicy.Members(view.State)
@@ -146,7 +147,7 @@ func (r *Runtime) writeCertificate(ctx context.Context, session access.Session, 
 			return certstore.Certificate{}, err
 		}
 		latest, err := r.physicalOwners()[0].currentView(ctx)
-		if err != nil || latest.Local || r.controlPolicy.CertificateAllowed(latest.State, session, time.Now().Unix(), "put-certificate") != nil {
+		if err != nil || latest.Local || r.controlPolicy.CertificateAllowed(latest.State, session, time.Now().Unix(), "create-cert-record") != nil {
 			return certstore.Certificate{}, sfcp.ErrAdmission
 		}
 		members, cause := r.controlPolicy.Members(latest.State)
@@ -163,17 +164,21 @@ func (r *Runtime) writeCertificate(ctx context.Context, session access.Session, 
 	} else if !errors.Is(cause, storage.ErrMissing) {
 		return certstore.Certificate{}, cause
 	}
-	catalog, err := r.controlPolicy.Certificates(view.State)
+	book, err := r.controlPolicy.CertRecords(view.State)
 	if err != nil {
 		return certstore.Certificate{}, err
 	}
-	// Callers look the chain's ID up first; a stored ID is a conflict here.
 	in, err := certstore.Inspect(q.Chain, at)
 	if err != nil || in.Invalid != "" {
 		return certstore.Certificate{}, certstore.ErrCertificate
 	}
-	if _, stored := catalog.Entry(in.Metadata.ID); stored || len(catalog.Certificates) >= certstore.MaxEntries {
+	if len(book.Records) >= certstore.MaxEntries {
 		return certstore.Certificate{}, access.ErrConflict
+	}
+	// The certificate is one of the cluster's already: a leaf this node holds
+	// the body of (a voter holds all), or an adopted one's old fingerprint.
+	if certstore.Duplicate(book, r.certificateBodyOf, in.Metadata.ID) {
+		return certstore.Certificate{}, certstore.ErrConflict
 	}
 	material := certificateMaterialInput(q)
 	key, err := r.uploadKey(ctx, view.State, in.Metadata.ID, material, at)
@@ -186,7 +191,7 @@ func (r *Runtime) writeCertificate(ctx context.Context, session access.Session, 
 		return certstore.Certificate{}, err
 	}
 	latest, err := r.physicalOwners()[0].currentView(ctx)
-	if err != nil || latest.Local || r.controlPolicy.CertificateAllowed(latest.State, session, time.Now().Unix(), "put-certificate") != nil {
+	if err != nil || latest.Local || r.controlPolicy.CertificateAllowed(latest.State, session, time.Now().Unix(), "create-cert-record") != nil {
 		return certstore.Certificate{}, sfcp.ErrAdmission
 	}
 	members, cause := r.controlPolicy.Members(latest.State)
@@ -339,7 +344,7 @@ func (r *Runtime) serveCertificateMaterial() error {
 			if !r.resourceCaller(ctx, caller, q.Read.Consumer) {
 				return nil, sfcp.ErrAdmission
 			}
-			v, err := r.certificateMaterial(view.State, caller, *q.Read, now)
+			v, err := r.certificateBodyRead(view.State, caller, *q.Read, now)
 			if err != nil {
 				return nil, err
 			}
@@ -382,7 +387,7 @@ func (r *Runtime) serveCertificateMaterial() error {
 			return nil, sfcp.ErrAdmission
 		}
 		if q.Read != nil {
-			current, err := r.certificateMaterial(latest.State, caller, *q.Read, time.Now().Unix())
+			current, err := r.certificateBodyRead(latest.State, caller, *q.Read, time.Now().Unix())
 			if err != nil || current.Digest() != reply.Certificate {
 				return nil, sfcp.ErrAdmission
 			}
@@ -478,93 +483,77 @@ func (r *Runtime) ingressLocalCertificates(ctx context.Context, host string, pre
 	return r.ingressCertificates(context.WithValue(ctx, localCertificateView{}, true), host, previous)
 }
 
-func (r *Runtime) certificateRead(ctx context.Context, v certstore.Certificate, host string) (control.CertificateMaterialRead, error) {
-	view, err := r.certificateView(ctx)
+// certificatePlan is what this node serves host with, from the committed
+// records and the bodies held here. Nothing is asked of Raft or of another
+// node: a handshake is answered from this node's own state.
+func (r *Runtime) certificatePlan(view cluster.View, host string, at int64) (certstore.Plan, error) {
+	book, err := r.controlPolicy.CertRecords(view.State)
 	if err != nil {
-		return control.CertificateMaterialRead{}, err
+		return certstore.Plan{}, err
 	}
-	if view.Local {
-		return control.CertificateMaterialRead{}, sfcp.ErrAdmission
-	}
-	// This node serves host as an ingress node of the committed tree.
-	q := control.CertificateMaterialRead{Schema: 2, Cluster: r.controlPolicy.Cluster, Consumer: r.Identity.Public, Certificate: v.Digest(), ID: v.Metadata.ID, Host: host, At: time.Now().Unix()}
-	if _, err := r.certificateMaterial(view.State, r.commandIdentity().Public, q, q.At); err == nil {
-		return q, nil
-	} else if !errors.Is(err, access.ErrDenied) {
-		return control.CertificateMaterialRead{}, err
-	}
-	return control.CertificateMaterialRead{}, ingress.ErrCertificateWithdrawn
-}
-func (r *Runtime) ingressStoreCertificate(ctx context.Context, v certstore.Certificate, host string, previous []ingress.CertificateVersion) (ingress.CertificateVersion, error) {
-	q, err := r.certificateRead(ctx, v, host)
+	members, err := r.controlPolicy.Members(view.State)
 	if err != nil {
-		return ingress.CertificateVersion{}, err
+		return certstore.Plan{}, err
 	}
-	return r.openStoreCertificate(ctx, v, q, previous)
+	return r.certs.Plan(r.certLive(), book, certTrust(members), view.State.Object(control.MembersKey).Revision, host, at), nil
 }
 
-// openStoreCertificate gets K for one authorized read (derived here on a
-// voter, else from a voter) and opens the pair while the read stays allowed.
-func (r *Runtime) openStoreCertificate(ctx context.Context, v certstore.Certificate, q control.CertificateMaterialRead, previous []ingress.CertificateVersion) (ingress.CertificateVersion, error) {
-	if cached, ok := reusableIngressCertificate(v, previous); ok {
-		return cached, nil
+// certificateAccess is the read this node would make to open pick's key for
+// host, and whether the committed state lets it.
+func (r *Runtime) certificateAccess(view cluster.View, pick certstore.Pick, host string, registry *control.RegistryCertificateSource) (control.CertificateMaterialRead, error) {
+	q := control.CertificateMaterialRead{Schema: 2, Cluster: r.controlPolicy.Cluster, Consumer: r.Identity.Public, Certificate: pick.Body.Certificate.Digest(), ID: pick.Body.Certificate.Metadata.ID, Record: pick.Record.ID, Host: host, Registry: registry, At: time.Now().Unix()}
+	if _, err := r.controlPolicy.CertificateRecordAccess(view.State, r.commandIdentity().Public, q, q.At, r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1)); err != nil {
+		if errors.Is(err, access.ErrDenied) {
+			return q, ingress.ErrCertificateWithdrawn
+		}
+		return q, err
 	}
-	native := r.certificateNative()
+	return q, nil
+}
+
+// openLiveCertificate opens one picked certificate: the key comes from this
+// node when it is a voter, else from a voter, while the read stays allowed.
+func (r *Runtime) openLiveCertificate(ctx context.Context, pick certstore.Pick, host string, registry *control.RegistryCertificateSource, previous []ingress.CertificateVersion) (ingress.CertificateVersion, error) {
+	c := pick.Body.Certificate
 	view, err := r.certificateView(ctx)
 	if err != nil || view.Local {
 		return ingress.CertificateVersion{}, sfcp.ErrAdmission
 	}
-	key, err := r.voterKey(view.State, v.Metadata.ID)
+	q, err := r.certificateAccess(view, pick, host, registry)
+	if err != nil {
+		return ingress.CertificateVersion{}, err
+	}
+	if cached, ok := reusableIngressCertificate(c, previous); ok {
+		return cached, nil
+	}
+	key, err := r.voterKey(view.State, c.Metadata.ID)
 	if errors.Is(err, storage.ErrMissing) {
 		if ctx.Value(localCertificateView{}) != nil {
 			// A handshake's own read never asks another node for the key
 			// (ingress loads it in the background instead).
 			return ingress.CertificateVersion{}, ingress.ErrCertificateKeyPending
 		}
-		key, err = r.askVoters(ctx, view.State, certificateRequest{Read: &q}, v.Digest())
+		key, err = r.askVoters(ctx, view.State, certificateRequest{Read: &q}, c.Digest())
 	}
 	defer clear(key)
 	if err != nil || len(key) != 32 {
 		return ingress.CertificateVersion{}, certstore.ErrCertificate
 	}
+	pair, err := certstore.Open(c, key)
+	if err != nil {
+		return ingress.CertificateVersion{}, err
+	}
+	// The read must still be allowed once the key is open.
 	latest, err := r.certificateView(ctx)
-	if err != nil {
-		return ingress.CertificateVersion{}, err
-	}
-	if latest.Local {
+	if err != nil || latest.Local {
 		return ingress.CertificateVersion{}, sfcp.ErrAdmission
 	}
-	current, err := r.certificateMaterial(latest.State, r.commandIdentity().Public, q, time.Now().Unix())
-	if errors.Is(err, access.ErrDenied) || err == nil && current.Digest() != v.Digest() {
-		return ingress.CertificateVersion{}, ingress.ErrCertificateWithdrawn
-	}
-	if err != nil {
+	if _, err := r.certificateAccess(latest, pick, host, registry); err != nil {
 		return ingress.CertificateVersion{}, err
 	}
-	pair, err := certstore.Open(v, key)
-	if err != nil {
-		return ingress.CertificateVersion{}, err
-	}
-	final, err := r.certificateView(ctx)
-	if err != nil {
-		return ingress.CertificateVersion{}, err
-	}
-	if final.Local {
-		return ingress.CertificateVersion{}, sfcp.ErrAdmission
-	}
-	if current, err := r.certificateMaterial(final.State, r.commandIdentity().Public, q, time.Now().Unix()); err != nil || current.Digest() != v.Digest() {
-		if err != nil && !errors.Is(err, access.ErrDenied) {
-			return ingress.CertificateVersion{}, err
-		}
-		if catalog, e := r.controlPolicy.Certificates(final.State); e == nil {
-			if e = native.Sweep(catalog, time.Now().Unix()); e != nil {
-				return ingress.CertificateVersion{}, errors.Join(ingress.ErrCertificateWithdrawn, e)
-			}
-		}
-		return ingress.CertificateVersion{}, ingress.ErrCertificateWithdrawn
-	}
-	return ingress.CertificateVersion{Digest: v.Digest(), Fingerprint: v.Metadata.ID, NotAfter: v.Metadata.NotAfter, Certificate: pair}, nil
+	return ingress.CertificateVersion{Digest: c.Digest(), Fingerprint: c.Metadata.ID, NotAfter: c.Metadata.NotAfter, Certificate: pair}, nil
 }
+
 func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous []ingress.CertificateVersion) ([]ingress.CertificateVersion, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -581,19 +570,17 @@ func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous
 	if err != nil || view.Local {
 		return nil, sfcp.ErrAdmission
 	}
-	catalog, err := r.controlPolicy.Certificates(view.State)
+	plan, err := r.certificatePlan(view, host, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}
-	at := time.Now().Unix()
-	selected := catalog.LookupHost(host, at)
-	if len(selected) == 0 {
+	if len(plan.Picks) == 0 {
 		return nil, ingress.ErrCertificateWithdrawn
 	}
 	var result []ingress.CertificateVersion
 	var failure error
-	for _, v := range selected {
-		certificate, err := r.ingressStoreCertificate(ctx, v, host, previous)
+	for _, pick := range plan.Picks {
+		certificate, err := r.openLiveCertificate(ctx, pick, host, nil, previous)
 		if err != nil {
 			failure = errors.Join(failure, err)
 			continue
@@ -606,9 +593,9 @@ func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous
 	return result, nil
 }
 
-// ingressBackendCertificates returns the IDs of the store certificates
-// linked to host, for ingress to check a TLS backend's leaf (a registry
-// owner). It opens no key material; an unlinked host answers none.
+// ingressBackendCertificates returns the IDs of the certificates this node
+// would serve host with, for ingress to check a TLS backend's leaf (a registry
+// owner). It opens no key material; a host nothing serves answers none.
 func (r *Runtime) ingressLocalBackendCertificates(ctx context.Context, host string) ([][32]byte, error) {
 	return r.ingressBackendCertificates(context.WithValue(ctx, localCertificateView{}, true), host)
 }
@@ -625,40 +612,38 @@ func (r *Runtime) ingressBackendCertificates(ctx context.Context, host string) (
 	if err != nil || view.Local {
 		return nil, sfcp.ErrAdmission
 	}
-	catalog, err := r.controlPolicy.Certificates(view.State)
+	plan, err := r.certificatePlan(view, host, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}
 	var ids [][32]byte
-	for _, v := range catalog.LookupHost(host, time.Now().Unix()) {
-		ids = append(ids, [32]byte(v.Metadata.ID))
+	for _, pick := range plan.Picks {
+		ids = append(ids, [32]byte(pick.Body.Certificate.Metadata.ID))
 	}
 	return ids, nil
 }
 
-// registryCertificate returns the store pair for a registry run's authority
-// host, preferring ECDSA, or ErrCertificateWithdrawn when the host has none.
+// registryCertificate returns the pair for a registry run's authority host,
+// preferring ECDSA, or ErrCertificateWithdrawn when the host has none.
 // current skips opening when the run already serves the chosen ID.
 func (r *Runtime) registryCertificate(ctx context.Context, row registryOwnerRecord, current [32]byte) (ingress.CertificateVersion, bool, error) {
 	view, err := r.physicalOwners()[0].currentView(ctx)
 	if err != nil || view.Local {
 		return ingress.CertificateVersion{}, false, sfcp.ErrAdmission
 	}
-	catalog, err := r.controlPolicy.Certificates(view.State)
+	host := control.RegistryHost(row.Spec.Authority)
+	plan, err := r.certificatePlan(view, host, time.Now().Unix())
 	if err != nil {
 		return ingress.CertificateVersion{}, false, err
 	}
-	host := control.RegistryHost(row.Spec.Authority)
-	selected := catalog.LookupHost(host, time.Now().Unix())
-	if len(selected) == 0 {
+	if len(plan.Picks) == 0 {
 		return ingress.CertificateVersion{}, false, ingress.ErrCertificateWithdrawn
 	}
-	v := selected[0]
-	if [32]byte(v.Metadata.ID) == current {
+	pick := plan.Picks[0]
+	if [32]byte(pick.Body.Certificate.Metadata.ID) == current {
 		return ingress.CertificateVersion{}, false, nil
 	}
-	q := control.CertificateMaterialRead{Schema: 2, Cluster: r.controlPolicy.Cluster, Consumer: r.Identity.Public, Certificate: v.Digest(), ID: v.Metadata.ID, Host: host, Registry: &control.RegistryCertificateSource{Tenant: row.Spec.Tenant, ID: row.Spec.ID, Generation: row.Generation}, At: time.Now().Unix()}
-	pair, err := r.openStoreCertificate(ctx, v, q, nil)
+	pair, err := r.openLiveCertificate(ctx, pick, host, &control.RegistryCertificateSource{Tenant: row.Spec.Tenant, ID: row.Spec.ID, Generation: row.Generation}, nil)
 	return pair, err == nil, err
 }
 
@@ -709,6 +694,36 @@ func reusableIngressCertificate(v certstore.Certificate, previous []ingress.Cert
 // certificateMaterial is the committed read verdict of a key delivery: a
 // registered domain's apex with no route is held only when the cluster has
 // ingress-domain-cert-v1.
+// certificateBodyRead is the certificate a key read is for: the body held here of
+// the live record the read names, once the committed state lets the consumer
+// have its key.
+func (r *Runtime) certificateBodyRead(s state.State, caller [32]byte, q control.CertificateMaterialRead, at int64) (certstore.Certificate, error) {
+	rec, err := r.controlPolicy.CertificateRecordAccess(s, caller, q, at, r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1))
+	if err != nil {
+		return certstore.Certificate{}, err
+	}
+	body, err := r.certLive().Get(rec.ID)
+	if err != nil || body.Certificate.Digest() != q.Certificate || body.Certificate.Metadata.ID != q.ID {
+		return certstore.Certificate{}, access.ErrDenied
+	}
+	members, err := r.controlPolicy.Members(s)
+	if err != nil || body.Verify(rec, certTrust(members)) != nil {
+		return certstore.Certificate{}, access.ErrDenied
+	}
+	return body.Certificate, nil
+}
+
 func (r *Runtime) certificateMaterial(s state.State, caller [32]byte, q control.CertificateMaterialRead, at int64) (certstore.Certificate, error) {
 	return r.controlPolicy.CertificateMaterialWith(s, caller, q, at, r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1))
+}
+
+// deriveImportKey makes the receiving key of an import epoch from this
+// voter's master key; every voter derives the same one and none stores it.
+func (r *Runtime) deriveImportKey(_ context.Context, epoch uint64) (*exportseal.PrivateKey, error) {
+	master, err := r.certificateMaster()
+	if err != nil {
+		return nil, err
+	}
+	defer clear(master)
+	return exportseal.DeriveKey(master, r.controlPolicy.Cluster, epoch)
 }

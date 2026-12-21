@@ -274,7 +274,7 @@ func verifyManagedIngressManagement(t *testing.T, ctx context.Context, a, b *Run
 		}
 		put("rq7-cert-first", shop, true)
 		internalVersion := rq7PrepareFollowerCertificate(t, ctx, a, b, follower, provider, session, "rq7-cert-internal", internal)
-		change("rq7-cert-internal", "put-certificate", 0, control.CertificatePut{Certificate: internalVersion})
+		putCertificate(t, change, internalVersion)
 		put("rq7-cert-mismatch", certstore.Material{Chain: unpaired.Chain, Key: internal.Key}, false)
 		// The same operation ID continues without reading the key again.
 		call(true, nil, "certificate", "import", "--chain", filepath.Join(root, "rq7-cert-first-chain.pem"), "--key", filepath.Join(root, "missing-key.pem"), "--id", "rq7-cert-first")
@@ -506,7 +506,7 @@ func rq7ExerciseIngressApps(t *testing.T, ctx context.Context, a, b *Runtime, ro
 		v2 := rq7PrepareFollowerCertificate(t, ctx, a, b, follower, provider, session, "rq7-cert-rotate", next)
 		restore := rq7DamageWrappedCertificate(t, b, v2)
 		defer restore()
-		change("rq7-cert-rotate", "put-certificate", 0, control.CertificatePut{Certificate: v2})
+		putCertificate(t, change, v2)
 		wait("both owners expose failed reload and retain last good key", func() bool {
 			for _, item := range []app{apps[0], apps[2]} {
 				row := page(item, "mappings")
@@ -1215,7 +1215,7 @@ func rq7ExerciseUserAuthority(t *testing.T, ctx context.Context, root string, ad
 		defer clear(key.Private)
 		credential := access.Credential{ID: "key", Method: access.PrivateKey, PublicKey: key.Public, Enabled: true}
 		if name == "rq7-uploader" {
-			credential.Operations = []string{"put-certificate"}
+			credential.Operations = []string{"create-cert-record"}
 		}
 		change(name, "put-user", 0, access.User{ID: name, Username: name, Enabled: true, SystemAdmin: name == "rq7-uploader", Credentials: []access.Credential{credential}})
 		managerTenant := "tenant"
@@ -1321,7 +1321,11 @@ func rq7ExerciseUserAuthority(t *testing.T, ctx context.Context, root string, ad
 		if err != nil {
 			t.Fatal("put-only delegated protected input", err)
 		}
-		raw, err := control.ChangeBytes("put-certificate", name, 0, control.CertificatePut{Certificate: v})
+		put, err := control.NewCertRecordPut(v, certstore.SourceUpload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := control.ChangeBytes("create-cert-record", name, 0, put)
 		if err != nil {
 			t.Fatal(err)
 		}

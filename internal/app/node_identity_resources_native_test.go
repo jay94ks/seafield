@@ -286,13 +286,9 @@ func verifyManagedIdentityResources(t *testing.T, ctx context.Context, runtime *
 	if !found || binding.Needs().Use.NodeKey != newKey || len(binding.Pins()) != 1 || binding.Pins()[0].Consumer.Owner.Key != originalKey || len(binding.Grants()) != 1 {
 		t.Fatal("new current binding lost original Volume owner or fresh Secret grant")
 	}
-	certificates, certErr := policy.Certificates(read().State)
-	if certErr != nil {
-		t.Fatal("certificate store", certErr)
-	}
-	certificate := storedByRequest(t, certificates, "identity-server-request")
+	certificate := storedByRequest(t, []*Runtime{oldOwner, restored}, policy, read().State, "identity-server-request")
 	if certificate.Request == "" {
-		t.Fatal("original trusted public Ingress certificate missing", certErr)
+		t.Fatal("original trusted public Ingress certificate missing")
 	}
 	if !closureOnly {
 		verifyManagedIngressServing(t, ctx, oldOwner, cfg, policy, read, wait, certificate.Chain)

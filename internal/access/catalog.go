@@ -45,6 +45,10 @@ const (
 	// RecoveryCard is an account's recovery card. It never logs in: only
 	// the recovery entrance accepts it, and it opens a recovery session.
 	RecoveryCard Method = "recovery-card"
+	// VPNKey is a WireGuard access key of a cluster account (vpn_keys.go):
+	// the public key of a key pair the user made on their own device. It
+	// never logs in to the cluster.
+	VPNKey Method = "wireguard-key"
 )
 
 // Credential contains only public metadata and protected-backend references.
@@ -132,6 +136,9 @@ type User struct {
 	// recovery card (account-recovery-cards-v1). The FSM sets it and never
 	// clears it; a first card comes only while it is off.
 	PrimarySeen bool `json:",omitempty"`
+	// Adopted says the account was registered from an export of an older
+	// cluster (adopt-user) rather than created here.
+	Adopted *Adopted `json:",omitempty"`
 }
 type Role string
 
@@ -154,6 +161,18 @@ type Tenant struct {
 	Retirement   *TenantRetirement
 	AllowedNodes []string
 	ImageSources []TrustRule
+	// Adopted says the tenant was registered from an export of an older
+	// cluster (adopt-tenant) rather than created.
+	Adopted *Adopted `json:",omitempty"`
+}
+
+// Adopted is where an adopted record came from: the export item's digest, its
+// old ID and its revision there. It is the record's provenance; the same
+// ExportDigest again is the same adoption.
+type Adopted struct {
+	ExportDigest string
+	OldID        string
+	OldRevision  uint64
 }
 type Action string
 
@@ -300,7 +319,7 @@ func validUser(u User) bool {
 	if len(u.Credentials) == 0 {
 		return !u.SystemAdmin && u.RecoveryRequest == nil
 	}
-	seen, keys, enabled, cards := map[string]bool{}, map[[32]byte]bool{}, 0, 0
+	seen, keys, vpnKeys, enabled, cards := map[string]bool{}, map[[32]byte]bool{}, map[[32]byte]bool{}, 0, 0
 	if !validCompatCredentials(u.Credentials) {
 		return false
 	}
@@ -315,6 +334,11 @@ func validUser(u User) bool {
 				return false
 			}
 			keys[v.PublicKey] = true
+		case VPNKey:
+			if v.PublicKey == ([32]byte{}) || vpnKeys[v.PublicKey] || v.VerifierRef != "" || u.AutomationOnly {
+				return false
+			}
+			vpnKeys[v.PublicKey] = true
 		case CompatToken:
 			if v.PublicKey != ([32]byte{}) || v.VerifierRef != "" || !validTokenFields(v) {
 				return false
@@ -341,7 +365,7 @@ func validUser(u User) bool {
 			return false
 		}
 		// A compat password or token is no cluster login method.
-		if v.Enabled && !compatMethod(v.Method) {
+		if v.Enabled && !compatMethod(v.Method) && v.Method != VPNKey {
 			enabled++
 		}
 	}
@@ -572,6 +596,64 @@ func (c Catalog) CreateTenant(actor, id string, expected uint64) (Catalog, error
 		return c, err
 	}
 	n.tenants[id] = Tenant{ID: id, Revision: n.revision, Enabled: true, Phase: TenantActive, ImageSources: []TrustRule{{Registry: "docker.io", Repository: "**"}}}
+	return n, nil
+}
+
+// TenantAdoption is what an export carries of a tenant (never its revision,
+// phase or retirement: the new cluster makes it Active).
+type TenantAdoption struct {
+	ID           string
+	AllowedNodes []string
+	ImageSources []TrustRule
+}
+
+// AdoptStatusOfTenant says what the catalog holds for tenant id: "none", "same"
+// (adopted from this export digest) or "other" (it exists, created here or
+// adopted from another export).
+func (c Catalog) AdoptStatusOfTenant(id, digest string) string {
+	t, ok := c.tenants[id]
+	switch {
+	case !ok:
+		return "none"
+	case t.Adopted != nil && t.Adopted.ExportDigest == digest:
+		return "same"
+	}
+	return "other"
+}
+
+// AdoptTenant registers an exported tenant as Active with its allowed nodes and
+// image sources. It never replaces an existing tenant (ErrConflict): adopt does
+// not create over what is there, and an existing tenant is never taken over.
+// The caller checks that the nodes exist and that the status is "none".
+func (c Catalog) AdoptTenant(actor string, d TenantAdoption, from Adopted) (Catalog, error) {
+	if !c.SystemAllowed(actor) {
+		return c, ErrDenied
+	}
+	if !identifier(d.ID) || from.ExportDigest == "" || len(c.tenants) >= maxRecords || len(d.AllowedNodes) > maxRecords || len(d.ImageSources) > maxRecords {
+		return c, ErrInvalid
+	}
+	if _, ok := c.tenants[d.ID]; ok {
+		return c, ErrConflict
+	}
+	nodes := slices.Sorted(slices.Values(d.AllowedNodes))
+	for i, node := range nodes {
+		if !identifier(node) || i > 0 && node == nodes[i-1] {
+			return c, ErrInvalid
+		}
+	}
+	canonicalRules := CanonicalTrustRules
+	if !c.trustPrefixes {
+		canonicalRules = CanonicalTrust
+	}
+	rules, err := canonicalRules(d.ImageSources)
+	if err != nil {
+		return c, err
+	}
+	n, err := c.clone()
+	if err != nil {
+		return c, err
+	}
+	n.tenants[d.ID] = Tenant{ID: d.ID, Revision: n.revision, Enabled: true, Phase: TenantActive, AllowedNodes: nodes, ImageSources: rules, Adopted: &from}
 	return n, nil
 }
 

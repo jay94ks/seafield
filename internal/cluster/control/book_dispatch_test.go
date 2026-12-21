@@ -133,6 +133,12 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if command.Key == CertRecordsKey {
 		return p.reduceCertRecords(s, command)
 	}
+	if command.Key == ACMEResponderKey {
+		return p.reduceACMEResponder(s, command)
+	}
+	if command.Key == ImportKeyKey {
+		return p.reduceImportKey(s, command)
+	}
 	if command.Kind != state.Module || command.Key != CatalogKey {
 		return nil, state.Invalid
 	}

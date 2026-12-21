@@ -83,6 +83,14 @@ func (m *Manager) CheckDownOn(node string) int {
 	if node == "" {
 		return 0
 	}
+	// The path to node is settling for one wait, whether or not a backend
+	// is down there yet: the first request that fails in this window (the
+	// path opened a moment before it, as after this server restarted) is a
+	// starting target's failure, not a whole wait of 503.
+	if healthRecheck > 0 {
+		now := time.Now()
+		m.health.unsettle(node, now, now.Add(healthRecheck))
+	}
 	return m.checkDown(true, func(_ string, b BackendSpec) bool { return b.Node == node })
 }
 

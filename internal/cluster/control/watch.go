@@ -68,7 +68,7 @@ type WatchRecords map[WatchKey][32]byte
 
 // WatchBooks is every book a change watch follows, by its root key. Managed
 // DNS is one row per network under services.ManagedDNSPrefix.
-var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, IngressTreeKey, DNSRecordsKey, CertificatesKey, ProviderAccountsKey, VPSKey, NodeShellKey, CompactKey, BookRevisionsKey, ImageBuildCachePrunePrefix, ImageBuildCacheAutomaticPrefix, ImageBuildJobPrefix, ImageBuildContextPrefix, ImageBuildPolicyPrefix, ImageBuildUploadPrefix, services.ManagedDNSPrefix}
+var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, IngressTreeKey, DNSRecordsKey, CertRecordsKey, ACMEResponderKey, ProviderAccountsKey, VPSKey, NodeShellKey, CompactKey, BookRevisionsKey, ImageBuildCachePrunePrefix, ImageBuildCacheAutomaticPrefix, ImageBuildJobPrefix, ImageBuildContextPrefix, ImageBuildPolicyPrefix, ImageBuildUploadPrefix, services.ManagedDNSPrefix}
 
 // BookRevisionsKey is a pseudo-book: one row per policy book in
 // WatchedBookRevisions, whose value is only that book's root revision. A
@@ -341,18 +341,23 @@ func (p Policy) WatchRecords(s state.State, book string) (WatchRecords, error) {
 				return nil, ErrCatalog
 			}
 		}
-	case CertificatesKey:
-		c, err := p.Certificates(s)
+	case ACMEResponderKey:
+		b, err := p.ACMEResponder(s)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range c.Certificates {
-			if !out.add(WatchKey{Kind: "certificate", Tenant: "", Name: e.Certificate.Metadata.ID.String()}, e) {
+		if b.Responder != nil && !out.add(WatchKey{Kind: "acme-responder", Tenant: "", Name: "acme-responder"}, b.Responder) {
+			return nil, ErrCatalog
+		}
+	case CertRecordsKey:
+		b, err := p.CertRecords(s)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range b.Records {
+			if !out.add(WatchKey{Kind: "certificate", Tenant: "", Name: r.ID.String()}, r) {
 				return nil, ErrCatalog
 			}
-		}
-		if c.ACMEResponder != nil && !out.add(WatchKey{Kind: "acme-responder", Tenant: "", Name: "acme-responder"}, c.ACMEResponder) {
-			return nil, ErrCatalog
 		}
 	case ProviderAccountsKey:
 		c, err := p.ProviderAccounts(s)

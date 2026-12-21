@@ -14,7 +14,7 @@ import (
 // control.Policy.Members hands out clones of one decoded directory.
 //
 // When a field is added to Directory or to a type it holds (Entry,
-// IdentityRotation, Drain, Cordon, RuntimeState, NodeOperation,
+// IdentityRotation, Drain, Cordon, NodeAdoption, RuntimeState, NodeOperation,
 // VotingChange, Ack and the lifecycle/reconcile types below), copy it here
 // too; TestDirectoryCloneCopiesEveryField fails until it is.
 func (d Directory) Clone() Directory {
@@ -33,6 +33,13 @@ func (d Directory) Clone() Directory {
 		for i, c := range d.Cordons {
 			c.Origin = bytes.Clone(c.Origin)
 			n.Cordons[i] = c
+		}
+	}
+	if d.Adoptions != nil {
+		n.Adoptions = make([]NodeAdoption, len(d.Adoptions))
+		for i, a := range d.Adoptions {
+			a.Origin = bytes.Clone(a.Origin)
+			n.Adoptions[i] = a
 		}
 	}
 	if d.Runtime != nil {

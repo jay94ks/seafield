@@ -47,6 +47,10 @@ func (p *fakeCertPeer) Push(_ context.Context, b certstore.CertBody) (bool, erro
 	return p.h.Put(p.store, rec, b, p.trust)
 }
 
+func (p *fakeCertPeer) Prepared(context.Context, certstore.Certificate) (bool, error) {
+	return false, errors.New("not a voter")
+}
+
 func (f *holderFixture) peer(id string) *fakeCertPeer {
 	f.t.Helper()
 	db, err := storage.Open(filepath.Join(f.t.TempDir(), id+".db"))

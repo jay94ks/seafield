@@ -82,6 +82,20 @@ func (r *Runtime) builtinWrite(ctx context.Context, permit control.VaultWritePer
 		return sign(secrets.ErrProvider)
 	default:
 		values := q.Values
+		if q.Adopt != nil {
+			opened, ok := r.openAdoptedSecret(ctx, q)
+			if !ok {
+				// Refused before anything was stored: the write did not happen.
+				fact.Outcome = reconcile.EffectNotApplied
+				return sign(secrets.ErrProvider)
+			}
+			defer func() {
+				for _, v := range opened {
+					clear(v)
+				}
+			}()
+			values = opened
+		}
 		if w.Request.Kind == secrets.VerifierWrite && w.Request.Protected {
 			if _, err := identity.RestorePasswordVerifier(values["verifier"]); err != nil {
 				logsub.Infof(logsub.Vault, "vault write %s/%s: bad password verifier input", q.Realm, q.ID)

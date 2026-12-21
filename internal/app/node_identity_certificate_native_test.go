@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -34,7 +35,7 @@ func prepareIdentityCertificate(t *testing.T, ctx context.Context, r *Runtime, u
 	if err != nil {
 		t.Fatal("original certificate input", err)
 	}
-	change("identity-server-request", "put-certificate", 0, control.CertificatePut{Certificate: v})
+	putCertificate(t, change, v)
 	other, _ := rq7Certificate(t, "app.test")
 	defer other.Clear()
 	pending, err := user.WriteCertificate(ctx, peer, session, userauth.CertificateInput{Request: "identity-pending-request", Chain: other.Chain, Key: other.Key})
@@ -54,7 +55,7 @@ func prepareIngressCertificate(t *testing.T, ctx context.Context, user userauth.
 	if err != nil {
 		t.Fatal("ingress certificate input", err)
 	}
-	change("app-test-request", "put-certificate", 0, control.CertificatePut{Certificate: v})
+	putCertificate(t, change, v)
 }
 
 // registerTestDomain adds a cluster domain once, so stored certificates
@@ -114,16 +115,54 @@ func giveTestDomain(t *testing.T, ctx context.Context, user userauth.Client, pee
 	changeTreeDomain(t, reply.View, change, "domain-"+name+"-"+tenant, name, tenant)
 }
 
-// storedByRequest finds the stored certificate an original request put.
-func storedByRequest(t *testing.T, catalog certstore.Catalog, request string) certstore.Certificate {
+// storedByRequest finds the certificate an original request created: the
+// committed record names its creator and request, and the node that sealed the
+// upload still holds the sealed receipt.
+func storedByRequest(t *testing.T, owners []*Runtime, policy control.Policy, st state.State, request string) certstore.Certificate {
 	t.Helper()
-	for _, e := range catalog.Certificates {
-		if e.Certificate.Request == request {
-			return e.Certificate
+	book, err := policy.CertRecords(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range book.Records {
+		if rec.Request != request {
+			continue
+		}
+		for _, owner := range owners {
+			if v, err := owner.certificateNative().Recover(rec.Creator, request); err == nil {
+				return v
+			}
 		}
 	}
 	t.Fatal("stored certificate missing", request)
 	return certstore.Certificate{}
+}
+
+// putCertificate publishes an upload's receipt as a certificate record.
+func putCertificate(t *testing.T, change func(string, string, uint64, any), v certstore.Certificate) {
+	t.Helper()
+	put, err := control.NewCertRecordPut(v, certstore.SourceUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(v.Request, "create-cert-record", 0, put)
+}
+
+// certificateReadFor is the read a consumer makes for the live record created
+// by version's request.
+func certificateReadFor(t *testing.T, r *Runtime, policy control.Policy, st state.State, version certstore.Certificate, host string) control.CertificateMaterialRead {
+	t.Helper()
+	book, err := policy.CertRecords(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range book.Records {
+		if rec.Request == version.Request {
+			return control.CertificateMaterialRead{Schema: 2, Cluster: policy.Cluster, Consumer: r.Identity.Public, Certificate: version.Digest(), ID: version.Metadata.ID, Record: rec.ID, Host: host, At: time.Now().Unix()}
+		}
+	}
+	t.Fatal("certificate record missing", version.Request)
+	return control.CertificateMaterialRead{}
 }
 
 // storeFileCertificate puts a fixture's PEM files into the store.
@@ -151,7 +190,7 @@ func storeFileCertificate(t *testing.T, ctx context.Context, user userauth.Clien
 	if err != nil {
 		t.Fatal("fixture certificate input", err)
 	}
-	change("fixture-certificate", "put-certificate", 0, control.CertificatePut{Certificate: v})
+	putCertificate(t, change, v)
 }
 
 func certificateNativeRecords(t *testing.T, r *Runtime) map[string][]byte {
@@ -176,11 +215,7 @@ func captureIdentityCertificate(t *testing.T, ctx context.Context, runtime **Run
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := policy.Certificates(view.State)
-	if err != nil {
-		t.Fatal(err)
-	}
-	version := storedByRequest(t, catalog, "identity-server-request")
+	version := storedByRequest(t, []*Runtime{original}, policy, view.State, "identity-server-request")
 	pending, err := original.certificateNative().Recover(session.User, "identity-pending-request")
 	if err != nil {
 		t.Fatal(err)
@@ -222,9 +257,9 @@ func captureIdentityCertificate(t *testing.T, ctx context.Context, runtime **Run
 		}
 		// The retained Source/Consumer identifies the original ingress. The wire
 		// authenticates the current key and the common quorum view rechecks it.
-		q, err := retained.certificateRead(ctx, version, "app.test")
-		if err != nil || q.Consumer != old {
-			t.Fatal("original ingress source not retained", err)
+		q := certificateReadFor(t, retained, policy, currentView.State, version, "app.test")
+		if q.Consumer != old {
+			t.Fatal("original ingress source not retained")
 		}
 		target, ok := current.resourcePeerForKey(ctx, version.Sealer)
 		if !ok || [32]byte(target.Key) != current.Identity.Public {

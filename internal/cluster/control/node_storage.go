@@ -320,7 +320,7 @@ func (p Policy) validateFixedVolumes(roots nodestorage.Catalog, v Volumes) error
 
 func (p Policy) authorizeNodeStorage(c access.Catalog, op UserOperation) error {
 	switch op.Change.Action {
-	case "add-node-storage", "set-node-storage-policy", "set-node-archive-default", "drain-node-storage", "remove-node-storage":
+	case "add-node-storage", AdoptStorageAction, "set-node-storage-policy", "set-node-archive-default", "drain-node-storage", "remove-node-storage":
 		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
 	default:
 		return access.ErrInvalid
@@ -361,6 +361,12 @@ func (p Policy) reduceNodeStorage(s state.State, cmd state.Command) (map[string]
 		return nil, state.Invalid
 	}
 	switch op.Change.Action {
+	case AdoptStorageAction:
+		next, writes, code := p.adoptStorage(s, c, roots, op)
+		if code != state.Applied {
+			return writes, code
+		}
+		return p.nodeStorageCheckpoint(s, next)
 	case "add-node-storage":
 		var definition nodestorage.Definition
 		if canonical(op.Change.Payload, &definition) != nil {
@@ -455,7 +461,7 @@ const refuseNoStorage = "that node has no storage of that name"
 var nodeStorageBook = Book{
 	Key: NodeStorageKey,
 	Actions: []string{
-		"add-node-storage", "set-node-storage-policy", "set-node-archive-default", "drain-node-storage",
+		"add-node-storage", AdoptStorageAction, "set-node-storage-policy", "set-node-archive-default", "drain-node-storage",
 		"remove-node-storage",
 	},
 	Authorize:   catalogScope(Policy.authorizeNodeStorage),

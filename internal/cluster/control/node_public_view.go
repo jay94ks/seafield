@@ -48,7 +48,7 @@ func (p Policy) publicNodeView(d membership.Directory, c access.Catalog, node st
 		}
 		var op UserOperation
 		// A drain cordons the server too; its original is drain-node.
-		if canonical(row.Origin, &op) != nil || op.VerifyOriginal(p.Cluster) != nil || op.Change.Action != "cordon-node" && op.Change.Action != "drain-node" || op.At <= 0 {
+		if canonical(row.Origin, &op) != nil || op.VerifyOriginal(p.Cluster) != nil || op.Change.Action != "cordon-node" && op.Change.Action != "drain-node" && op.Change.Action != AdoptNodeAction || op.At <= 0 {
 			return membership.NodeView{}, false
 		}
 		if op.Change.Action == "cordon-node" {
@@ -57,6 +57,10 @@ func (p Policy) publicNodeView(d membership.Directory, c access.Catalog, node st
 				return membership.NodeView{}, false
 			}
 			view.Scheduling.Reason = target.Reason
+		} else if op.Change.Action == AdoptNodeAction {
+			if _, data, ok := nodeAdoptOf(op.Change); ok {
+				view.Scheduling.Reason = data.CordonReason
+			}
 		}
 		user, found := c.User(op.Session.User)
 		view.Scheduling.CordonedBy = op.Session.User

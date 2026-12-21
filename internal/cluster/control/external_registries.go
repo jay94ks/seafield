@@ -23,6 +23,10 @@ type ExternalRegistryEntry struct {
 	Definition, Origin UserOperation
 	Reader             *ExternalRegistryReader        `json:",omitempty"`
 	Closed             *ExternalRegistryReaderClosure `json:",omitempty"`
+	// Adopted says the entry was registered from an export of an older
+	// cluster (adopt_external.go): its Definition and Origin are the signed
+	// adopt operation until a later put replaces them; the record stays.
+	Adopted *ExternalRegistryAdopted `json:",omitempty"`
 }
 type externalRegistryCheckpoint struct {
 	Schema   uint8
@@ -59,15 +63,15 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 	}
 	last := ""
 	for _, e := range disk.Entries {
-		if e.Spec.Validate() != nil || e.Spec.Key() <= last || e.Revision == 0 || e.Definition.VerifyOriginal(p.Cluster) != nil || e.Origin.VerifyOriginal(p.Cluster) != nil || e.Origin.Change.Expected != e.Revision-1 || e.Definition.Change.Action != "put-external-registry" || e.Definition.Change.Expected >= e.Revision {
+		if e.Spec.Validate() != nil || e.Spec.Key() <= last || e.Revision == 0 || e.Definition.VerifyOriginal(p.Cluster) != nil || e.Origin.VerifyOriginal(p.Cluster) != nil || e.Origin.Change.Expected != e.Revision-1 || e.Definition.Change.Action != "put-external-registry" && e.Definition.Change.Action != AdoptExternalRegistryAction || e.Definition.Change.Action == AdoptExternalRegistryAction && e.Adopted == nil || e.Definition.Change.Expected >= e.Revision {
 			return nil, ErrCatalog
 		}
 		last = e.Spec.Key()
 		if _, ok := c.Tenant(e.Spec.Tenant); !ok && !e.Spec.Cluster() {
 			return nil, ErrCatalog
 		}
-		var put ExternalRegistryPut
-		if canonical(e.Definition.Change.Payload, &put) != nil || !images.EqualSource(put.Spec, e.Spec) {
+		defined, definedOK := externalSpecOf(e.Definition.Change)
+		if !definedOK || !images.EqualSource(defined, e.Spec) {
 			return nil, ErrCatalog
 		}
 		if e.Origin.Change.Action == "delete-external-registry" {
@@ -75,7 +79,7 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 			if !e.Deleted || canonical(e.Origin.Change.Payload, &q) != nil || q.Tenant != e.Spec.Tenant || q.ID != e.Spec.ID {
 				return nil, ErrCatalog
 			}
-		} else if e.Origin.Change.Action == "put-external-registry" {
+		} else if e.Origin.Change.Action == "put-external-registry" || e.Origin.Change.Action == AdoptExternalRegistryAction {
 			a, ae := EntryCommand(e.Definition)
 			b, be := EntryCommand(e.Origin)
 			if e.Deleted || ae != nil || be != nil || a != b {
@@ -176,12 +180,12 @@ func (p Policy) authorizeExternalRegistry(c access.Catalog, op UserOperation) er
 	}
 	var q RegistrySelection
 	switch op.Change.Action {
-	case "put-external-registry":
-		var put ExternalRegistryPut
-		if canonical(op.Change.Payload, &put) != nil || put.Spec.Validate() != nil {
+	case "put-external-registry", AdoptExternalRegistryAction:
+		spec, ok := externalSpecOf(op.Change)
+		if !ok || spec.Validate() != nil {
 			return access.ErrInvalid
 		}
-		q = RegistrySelection{put.Spec.Tenant, put.Spec.ID}
+		q = RegistrySelection{spec.Tenant, spec.ID}
 	case "bind-external-registry":
 		var bind ExternalRegistryBind
 		if canonical(op.Change.Payload, &bind) != nil || !validSourceOwner(bind.Tenant) || !validID(bind.ID) || !validID(bind.Node) || bind.Definition == ([32]byte{}) {
@@ -295,6 +299,9 @@ func (p Policy) reduceExternalRegistries(s state.State, cmd state.Command) (map[
 	entries, err := p.ExternalRegistries(s)
 	if err != nil {
 		return nil, state.Invalid
+	}
+	if op.Change.Action == AdoptExternalRegistryAction {
+		return p.reduceExternalAdopt(s, entries, op)
 	}
 	var put ExternalRegistryPut
 	var q RegistrySelection
@@ -442,7 +449,7 @@ func (p Policy) externalRegistryDefinitions(s state.State, tenant string) ([]ima
 var externalRegistriesBook = Book{
 	Key: ExternalRegistriesKey,
 	Actions: []string{
-		"put-external-registry", "delete-external-registry", "bind-external-registry",
+		"put-external-registry", AdoptExternalRegistryAction, "delete-external-registry", "bind-external-registry",
 		"unbind-external-registry",
 	},
 	Authorize:   catalogScope(Policy.authorizeExternalRegistry),

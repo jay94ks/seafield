@@ -128,8 +128,8 @@ func tenantServes(hosts []string, host string) bool {
 // TenantCertificates lists the certificates linked to tenant's hosts (its
 // ingress tree host points), each with only those links and names, in ID
 // order.
-func (p Policy) TenantCertificates(s state.State, tenant string, at int64) ([]TenantCertificate, uint64, error) {
-	c, err := p.Certificates(s)
+func (p Policy) TenantCertificates(s state.State, tenant string, at int64, body CertificateBodies) ([]TenantCertificate, uint64, error) {
+	book, public, err := p.CertificateRows(s, at, body)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -138,7 +138,10 @@ func (p Policy) TenantCertificates(s state.State, tenant string, at int64) ([]Te
 		return nil, 0, err
 	}
 	var out []TenantCertificate
-	for _, row := range c.Public(at) {
+	for _, row := range public {
+		if row.State == certstore.StateNoBody {
+			continue
+		}
 		v := TenantCertificate{ID: row.Metadata.ID, Algorithm: row.Metadata.Algorithm, Issuer: row.Metadata.Issuer, NotBefore: row.Metadata.NotBefore, NotAfter: row.Metadata.NotAfter, State: row.State}
 		for _, l := range row.Links {
 			if tenantServes(hosts, l.Host) {
@@ -155,7 +158,7 @@ func (p Policy) TenantCertificates(s state.State, tenant string, at int64) ([]Te
 		}
 		out = append(out, v)
 	}
-	return out, c.Revision, nil
+	return out, book.Revision, nil
 }
 
 // waitingIngressHosts lists the route hosts of decls that wait for a

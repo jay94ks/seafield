@@ -72,6 +72,9 @@ func (p Policy) validateNodeOrigins(d membership.Directory) error {
 		}
 	}
 
+	if p.validateNodeAdoptions(d) != nil {
+		return ErrCatalog
+	}
 	for _, row := range d.Cordons {
 		var origin UserOperation
 		if validateDrainOrigin(row.Origin, row.Node, drainOperationForCordon(row.Origin)) {
@@ -84,6 +87,15 @@ func (p Policy) validateNodeOrigins(d membership.Directory) error {
 		}
 		if canonical(row.Origin, &origin) != nil || origin.VerifyOriginal(p.Cluster) != nil {
 			return ErrCatalog
+		}
+		if origin.Change.Action == AdoptNodeAction {
+			// An adopted node's cordon: its row is the first one (revision 1),
+			// the adoption row of the same node carries the checks.
+			_, data, ok := nodeAdoptOf(origin.Change)
+			if _, adopted := d.Adoption(row.Node); !adopted || !ok || !data.Cordoned || !row.Enabled || row.Revision != 1 || string(d.Name(row.Node)) != data.Name {
+				return ErrCatalog
+			}
+			continue
 		}
 		target, err := cordonTarget(origin.Change.Action, origin.Change.Payload)
 		if err != nil || target.ID != row.Node || origin.Change.Expected+1 != row.Revision || origin.Change.Action != "cordon-node" && origin.Change.Action != "uncordon-node" || (origin.Change.Action == "cordon-node") != row.Enabled {

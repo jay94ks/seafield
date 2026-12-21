@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -54,7 +55,12 @@ type certBodyReply struct {
 type certBodyPush struct {
 	Schema  uint8
 	Cluster [32]byte
-	Body    certstore.CertBody
+	// Body is a signed body to keep. Prepared is instead the receipt of an
+	// upload that a node which is not a voter sealed: a voter checks it
+	// against the committed record, seals it again under its own key and
+	// makes the first body.
+	Body     certstore.CertBody
+	Prepared *certstore.Certificate `json:",omitempty"`
 }
 
 // certPushReply says whether the body was kept.
@@ -69,6 +75,8 @@ type certPeer interface {
 	ID() string
 	Pull(ctx context.Context, have []certHave) (certBodyReply, error)
 	Push(ctx context.Context, b certstore.CertBody) (bool, error)
+	// Prepared hands a voter the receipt of an upload this node sealed.
+	Prepared(ctx context.Context, c certstore.Certificate) (bool, error)
 }
 
 // haveOf lists the version held for each live record, in id order.
@@ -217,6 +225,13 @@ func (r *Runtime) serveCertificateBodies(view cluster.View, caller [32]byte, q c
 	if q.Push.Schema != 1 || q.Push.Cluster != r.controlPolicy.Cluster {
 		return nil, sfcp.ErrAdmission
 	}
+	if q.Push.Prepared != nil {
+		applied, err := r.adoptPrepared(view, caller, members, book, *q.Push.Prepared)
+		if err != nil {
+			return nil, sfcp.ErrAdmission
+		}
+		return json.Marshal(certPushReply{Schema: 1, Applied: applied})
+	}
 	rec, ok := book.Record(q.Push.Body.ID)
 	if !ok || rec.Disabled() {
 		return nil, sfcp.ErrAdmission
@@ -269,7 +284,15 @@ func (p sessionCertPeer) Pull(ctx context.Context, have []certHave) (certBodyRep
 }
 
 func (p sessionCertPeer) Push(ctx context.Context, b certstore.CertBody) (bool, error) {
-	raw, err := p.ask(ctx, certificateRequest{Push: &certBodyPush{Schema: 1, Cluster: p.r.controlPolicy.Cluster, Body: b}})
+	return p.push(ctx, certBodyPush{Schema: 1, Cluster: p.r.controlPolicy.Cluster, Body: b})
+}
+
+func (p sessionCertPeer) Prepared(ctx context.Context, c certstore.Certificate) (bool, error) {
+	return p.push(ctx, certBodyPush{Schema: 1, Cluster: p.r.controlPolicy.Cluster, Prepared: &c})
+}
+
+func (p sessionCertPeer) push(ctx context.Context, q certBodyPush) (bool, error) {
+	raw, err := p.ask(ctx, certificateRequest{Push: &q})
 	if err != nil {
 		return false, err
 	}
@@ -312,7 +335,7 @@ func (r *Runtime) certPeers(members membership.Directory, votersOnly bool) []cer
 // reconcileCertificateBodies drops the bodies of records that are gone (only
 // from a complete committed read) and pulls what this node lacks.
 func (r *Runtime) reconcileCertificateBodies(ctx context.Context, view cluster.View) error {
-	if r.reports == nil || r.historicalOwner || view.Local {
+	if r.reports == nil || r.historicalOwner {
 		return nil
 	}
 	book, err := r.controlPolicy.CertRecords(view.State)
@@ -321,12 +344,21 @@ func (r *Runtime) reconcileCertificateBodies(ctx context.Context, view cluster.V
 		return err
 	}
 	store := r.certLive()
-	r.certs.Sweep(store, book, nil)
+	// A local view can lag: a record it does not show yet is not gone, so only
+	// a current view may drop bodies.
+	if !view.Local {
+		r.certs.Sweep(store, book, nil)
+	}
 	members, err := r.controlPolicy.Members(view.State)
 	if err != nil {
 		return err
 	}
+	// A node that holds no body yet may still be the one that sealed an upload.
+	r.publishPrepared(ctx, view, store, book, members)
 	if len(haveOf(store, book)) == 0 {
+		return nil
+	}
+	if view.Local {
 		return nil
 	}
 	if r.Engine().IsLeader() {
@@ -339,9 +371,86 @@ func (r *Runtime) reconcileCertificateBodies(ctx context.Context, view cluster.V
 	}
 	_, err = r.certs.Pull(ctx, store, book, certTrust(members), r.certPeers(members, false))
 	if err == errCertNoPeer && len(r.certPeers(members, false)) == 0 {
-		return nil // alone in the cluster: nothing to ask
+		err = nil // alone in the cluster: nothing to ask
 	}
 	return err
+}
+
+// publishPrepared makes the first body of each record this node sealed the
+// upload of, once Raft has committed the record and no body exists yet. A
+// voter signs it itself; any other node hands the receipt to a voter.
+func (r *Runtime) publishPrepared(ctx context.Context, view cluster.View, store certstore.LiveStore, book certstore.RecordBook, members membership.Directory) {
+	self := r.commandIdentity()
+	r.adoptions.expire(time.Now(), 10*time.Minute)
+	for _, rec := range book.Records {
+		if rec.Source == certstore.SourceAdopted && store.Version(rec.ID) == 0 {
+			// An adopted record's first body was prepared by the voter that
+			// opened the export (certificate_adopt.go). A disabled one is
+			// stored too: it does not serve, but it is kept.
+			if body, ok := r.adoptions.take(rec.ID); ok {
+				if applied, _ := r.certs.Put(store, rec, body, certTrust(members)); applied {
+					r.certs.Offer(ctx, body, r.certPeers(members, true))
+				}
+			}
+			continue
+		}
+		if rec.Disabled() || rec.Source == certstore.SourceAdopted || store.Version(rec.ID) != 0 {
+			continue
+		}
+		c, err := r.certificateNative().Recover(rec.Creator, rec.Request)
+		if err != nil || c.Sealer != self.Public {
+			continue
+		}
+		if members.VoterKey(self.Public) {
+			body, err := certstore.SignBody(rec.ID, 1, c, ed25519.PrivateKey(self.Private))
+			if err == nil {
+				if applied, _ := r.certs.Put(store, rec, body, certTrust(members)); applied {
+					r.certs.Offer(ctx, body, r.certPeers(members, true))
+				}
+			}
+			continue
+		}
+		for _, peer := range r.certPeers(members, true) {
+			sp, ok := peer.(sessionCertPeer)
+			if !ok {
+				continue
+			}
+			if applied, err := sp.Prepared(ctx, c); err == nil && applied {
+				break
+			}
+		}
+	}
+}
+
+// adoptPrepared is the voter's side: the receipt must be the one the committed
+// record was created for (same creator and request, sealed by the caller, a
+// node that may work), and no body may exist yet. The key is opened with the
+// voters' key and sealed again under this node's key so the first body is
+// signed by a voter.
+func (r *Runtime) adoptPrepared(view cluster.View, caller [32]byte, members membership.Directory, book certstore.RecordBook, c certstore.Certificate) (bool, error) {
+	if !members.WorkKey(caller) || c.Sealer != caller || c.Cluster != r.controlPolicy.Cluster || c.Validate() != nil {
+		return false, certstore.ErrCertificate
+	}
+	var rec certstore.CertRecord
+	found := false
+	for _, x := range book.Records {
+		if !x.Disabled() && x.Source != certstore.SourceAdopted && x.Creator == c.Metadata.UploadedBy && x.Request == c.Request {
+			rec, found = x, true
+			break
+		}
+	}
+	if !found {
+		return false, certstore.ErrCertificate
+	}
+	store := r.certLive()
+	if store.Version(rec.ID) != 0 {
+		return false, nil
+	}
+	body, err := r.resignBody(view, certstore.CertBody{ID: rec.ID, Version: 0, Certificate: c})
+	if err != nil {
+		return false, err
+	}
+	return r.certs.Put(store, rec, body, certTrust(members))
 }
 
 // resignBody is b under the leader's signature, one version newer. The key is

@@ -82,17 +82,14 @@ func rq7FollowerCertificateMaterialBoundary(t *testing.T, ctx context.Context, a
 	if b.Engine().IsLeader() {
 		t.Fatal("certificate provider moved to consensus leader")
 	}
-	catalog, err := p.Certificates(read().State)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v := storedByRequest(t, catalog, "rq7-cert-internal")
+	st := read().State
+	v := storedByRequest(t, []*Runtime{b, a}, p, st, "rq7-cert-internal")
 	if v.Sealer != b.Identity.Public {
 		t.Fatal("original non-voter certificate missing")
 	}
-	q, err := a.certificateRead(ctx, v, "metrics.example")
-	if err != nil || q.Consumer != a.Identity.Public || q.Source.Key == "" {
-		t.Fatal("original installed consumer selection missing", err)
+	q := certificateReadFor(t, a, p, st, v, "metrics.example")
+	if q.Consumer != a.Identity.Public || q.Record == 0 {
+		t.Fatal("original installed consumer selection missing")
 	}
 	// Only voters answer: node-b sealed the upload but holds no master key.
 	follower, ok := a.Mesh.Peer(sfcp.Identity(b.Identity.Public))

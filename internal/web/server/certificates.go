@@ -46,7 +46,10 @@ type storeCertLink struct {
 
 // storeCertView is the StoreCert of the web API (src/api/certs.ts).
 type storeCertView struct {
-	ID         string          `json:"id"`
+	ID string `json:"id"`
+	// Record is the certificate's id in the cluster: it stays through every
+	// renewal, while ID (the leaf fingerprint) changes with each.
+	Record     string          `json:"record,omitempty"`
 	Names      []string        `json:"names"`
 	KeyType    string          `json:"keyType"`
 	Issuer     string          `json:"issuer"`
@@ -107,6 +110,14 @@ func certAll(ctx context.Context, c sfc.Conn) ([]certstore.PublicEntry, error) {
 // or more hex characters).
 func certByPrefix(all []certstore.PublicEntry, prefix string) (*certstore.PublicEntry, error) {
 	prefix = strings.ToLower(prefix)
+	if rec, ok := certstore.ParseCertID(prefix); ok {
+		for i := range all {
+			if all[i].Record == rec {
+				return &all[i], nil
+			}
+		}
+		return nil, &httpErr{http.StatusNotFound, "not-found", "no certificate with that ID"}
+	}
 	if len(prefix) < 12 || len(prefix) > 64 {
 		return nil, &httpErr{http.StatusNotFound, "not-found", "no certificate with that ID (give at least 12 characters)"}
 	}
@@ -200,7 +211,7 @@ func (s *Server) certDefinitions() map[string]string {
 
 func (s *Server) storeCertView(e certstore.PublicEntry, names, defs map[string]string) storeCertView {
 	m := e.Metadata
-	v := storeCertView{ID: m.ID.String(), Names: nonNil(m.Hosts), KeyType: m.Algorithm, Issuer: m.Issuer, Serial: serialText(m.Serial),
+	v := storeCertView{ID: m.ID.String(), Record: recordText(e.Record), Names: nonNil(m.Hosts), KeyType: m.Algorithm, Issuer: m.Issuer, Serial: serialText(m.Serial),
 		NotBefore: rfc(m.NotBefore), NotAfter: rfc(m.NotAfter), UploadedBy: m.UploadedBy, UploadedAt: rfc(m.UploadedAt),
 		State: e.State, Disabled: e.DisabledAt != 0, Links: []storeCertLink{}, Definition: defs[m.ID.String()]}
 	if n := names[m.UploadedBy]; n != "" {
@@ -257,7 +268,7 @@ func certOne(ctx context.Context, c sfc.Conn, prefix string) (*certstore.PublicE
 	if err != nil {
 		return nil, nil, err
 	}
-	p, err := c.QueryCertificates(ctx, control.CertificateQuery{ID: e.Metadata.ID.String()})
+	p, err := c.QueryCertificates(ctx, control.CertificateQuery{ID: certQueryID(*e)})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -344,8 +355,8 @@ func (s *Server) handleCertificateChain(w http.ResponseWriter, r *http.Request, 
 
 // certChange signs and sends a delete or disable of one certificate as the
 // logged-in user, stored as an op the daemon starts itself.
-func (s *Server) certChange(ctx context.Context, c sfc.Conn, ws *webSession, action string, id certstore.ID) (*store.Op, error) {
-	p, _ := json.Marshal(control.CertificateSelection{ID: id})
+func (s *Server) certChange(ctx context.Context, c sfc.Conn, ws *webSession, action string, id certstore.CertID) (*store.Op, error) {
+	p, _ := json.Marshal(control.CertRecordSelection{ID: id})
 	ch := sfc.Change{Schema: 1, Action: action, Principal: ws.user.ID, Payload: p}
 	who, err := c.Whoami(ctx)
 	if err != nil {
@@ -399,7 +410,7 @@ func (s *Server) handleCertificateDelete(w http.ResponseWriter, r *http.Request,
 			linked = e.Links
 			return nil
 		}
-		o, err := s.certChange(ctx, c, ws, sfc.ActionDeleteCertificate, e.Metadata.ID)
+		o, err := s.certChange(ctx, c, ws, sfc.ActionDestroyCertRecord, e.Record)
 		if err != nil {
 			return err
 		}
@@ -438,7 +449,7 @@ func (s *Server) handleCertificateDisable(w http.ResponseWriter, r *http.Request
 			hosts[l.Host] = true
 		}
 		n = len(hosts)
-		o, err := s.certChange(ctx, c, ws, sfc.ActionDisableCertificate, e.Metadata.ID)
+		o, err := s.certChange(ctx, c, ws, sfc.ActionDisableCertRecord, e.Record)
 		if err != nil {
 			return err
 		}
@@ -613,7 +624,7 @@ func (s *Server) handleCertificatePut(w http.ResponseWriter, r *http.Request, ws
 		s.writeBackendError(w, ws, err)
 		return
 	}
-	s.log.Info("create", "user", ws.user.Username, "action", sfc.ActionPutCertificate, "target", in.Metadata.ID.String(), "created", created)
+	s.log.Info("create", "user", ws.user.Username, "action", sfc.ActionCreateCertRecord, "target", in.Metadata.ID.String(), "created", created)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -648,12 +659,12 @@ func (s *Server) storeCertificate(ctx context.Context, c sfc.Conn, user, usernam
 		}
 		return false, nil, err
 	}
-	_, op, err := certPrepare(ctx, c, user, chain, keyPEM, certRequestID(opID), reason)
+	_, op, err := certPrepare(ctx, c, user, chain, keyPEM, certRequestID(opID), certstore.SourceUpload, reason)
 	if err != nil {
 		return false, nil, err
 	}
 	sum := sha256.Sum256(op)
-	o := &store.Op{ID: opID, User: user, Username: username, Action: sfc.ActionPutCertificate, Target: in.Metadata.ID.String(), Digest: hex.EncodeToString(sum[:]), Reason: reason}
+	o := &store.Op{ID: opID, User: user, Username: username, Action: sfc.ActionCreateCertRecord, Target: in.Metadata.ID.String(), Digest: hex.EncodeToString(sum[:]), Reason: reason}
 	if _, err := s.sendPrepared(ctx, c, o, op); err != nil {
 		return false, nil, err
 	}
@@ -684,7 +695,7 @@ func certRequestID(opID string) string { return "web-cert-" + opID }
 // receipt goes into the signed put-certificate original. Nothing durable is
 // sent: store the original before Submit. A lost reply is settled by
 // resending that same original, which carries no key.
-func certPrepare(ctx context.Context, c sfc.Conn, user string, chainPEM, keyPEM []byte, request string, reason *store.OpReason) (certstore.Certificate, sfc.SignedOp, error) {
+func certPrepare(ctx context.Context, c sfc.Conn, user string, chainPEM, keyPEM []byte, request, source string, reason *store.OpReason) (certstore.Certificate, sfc.SignedOp, error) {
 	in := userauth.CertificateInput{Request: request, Chain: chainPEM, Key: keyPEM}
 	receipt, err := c.WriteCertificate(ctx, in)
 	if err != nil && !isSfcCode(err, sfc.CodeInvalid, sfc.CodeConflict, sfc.CodeDenied) {
@@ -699,12 +710,16 @@ func certPrepare(ctx context.Context, c sfc.Conn, user string, chainPEM, keyPEM 
 	if err != nil {
 		return receipt, nil, err
 	}
-	raw, err := json.Marshal(control.CertificatePut{Certificate: receipt})
+	put, err := control.NewCertRecordPut(receipt, source)
+	if err != nil {
+		return receipt, nil, certInputErr(err)
+	}
+	raw, err := json.Marshal(put)
 	if err != nil {
 		return receipt, nil, err
 	}
-	ch := sfc.Change{Schema: 1, Action: sfc.ActionPutCertificate, Principal: user, Payload: raw}
-	root := who.RootFor(sfc.ActionPutCertificate)
+	ch := sfc.Change{Schema: 1, Action: sfc.ActionCreateCertRecord, Principal: user, Payload: raw}
+	root := who.RootFor(sfc.ActionCreateCertRecord)
 	var op sfc.SignedOp
 	if reason != nil {
 		op, err = c.PrepareRequestReason(ctx, receipt.Request, ch, root, sfc.OperationReason{Reason: reason.Reason, Incident: reason.Incident})
@@ -732,4 +747,20 @@ func certInputErr(err error) error {
 		return &httpErr{http.StatusConflict, "stale", "the certificate is already in the store; reload it"}
 	}
 	return err
+}
+
+// certQueryID is what the node is asked for one row: its record id, or the
+// fingerprint of a row that has none.
+func certQueryID(e certstore.PublicEntry) string {
+	if e.Record != 0 {
+		return e.Record.String()
+	}
+	return e.Metadata.ID.String()
+}
+
+func recordText(id certstore.CertID) string {
+	if id == 0 {
+		return ""
+	}
+	return id.String()
 }

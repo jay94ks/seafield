@@ -321,7 +321,11 @@ func (i *instance) markDown(service string, pin BackendLease) {
 	if !exists {
 		return
 	}
-	i.manager.health.down(healthTargetKey(current), time.Now())
+	_, settling := i.manager.health.down(healthTargetKey(current), current.Node, time.Now())
+	why := "request could not reach it"
+	if settling {
+		why += ", right after the path to its node changed: retried at the check interval"
+	}
 	bal, e := RestoreBalancer(r.Balances[service])
 	was := false
 	if e == nil {
@@ -333,7 +337,7 @@ func (i *instance) markDown(service string, pin BackendLease) {
 	if e == nil {
 		r.Balances[service] = bal.Checkpoint()
 		if i.save(r) == nil {
-			i.healthEvent(r.Spec, current, "request could not reach it", was, false)
+			i.healthEvent(r.Spec, current, why, was, false)
 		}
 	}
 }

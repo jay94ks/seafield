@@ -98,7 +98,7 @@ func TestHealthStartingTargetRetries(t *testing.T) {
 	// retries at the interval.
 	up.Store(false)
 	key := healthTargetKey(s.Services[0].Backends[0])
-	m.health.down(key, time.Now())
+	m.health.down(key, "", time.Now())
 	before := probes.Load()
 	time.Sleep(2500 * time.Millisecond)
 	if n := probes.Load(); n != before {

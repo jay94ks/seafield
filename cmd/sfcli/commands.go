@@ -49,6 +49,7 @@ func newRoot(g *globals) *cli.Command {
 			cli.OpCommand(openOps, &g.output, handlers(g)),
 			tenantCommand(g),
 			userCommand(g),
+			vpnCommand(g),
 			recoveryCommand(g),
 			recoverCommand(g),
 			networkCommand(g),

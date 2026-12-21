@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/tenancy"
@@ -20,24 +21,23 @@ func TestWatchRecordsCertificateBook(t *testing.T) {
 	f := newNodeStorageFixture(t)
 	read := func() (WatchRecords, uint64) {
 		t.Helper()
-		r, err := f.p.WatchRecords(f.s, CertificatesKey)
+		r, err := f.p.WatchRecords(f.s, CertRecordsKey)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return r, WatchBookRevision(f.s, CertificatesKey)
+		return r, WatchBookRevision(f.s, CertRecordsKey)
 	}
 	empty, rev0 := read()
 	if len(empty) != 0 {
 		t.Fatal("empty book has records", empty)
 	}
-	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 5, "admin", "shop.example")}, state.Applied)
 	one, rev1 := read()
 	if rev1 == rev0 {
 		t.Fatal("root revision did not move")
 	}
 	got := WatchDiff(empty, one)
-	if len(got) != 1 || got[0].WatchKey != (WatchKey{Kind: "certificate", Tenant: "", Name: v.Metadata.ID.String()}) {
+	if len(got) != 1 || got[0].WatchKey != (WatchKey{Kind: "certificate", Tenant: "", Name: certstore.CertID(5).String()}) {
 		t.Fatal("certificate refs", got)
 	}
 }

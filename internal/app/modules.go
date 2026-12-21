@@ -133,6 +133,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err != nil {
 			return err
 		}
+		r.nativeVolumes.SetAdopted(r.adoptedNative)
 		r.fixedVolumes, err = volumes.OpenFixed(filepath.Join(c.Node.StateDir, "workload", "fixed", "journal.db"), r.docker, r.nodeRoots, r.controlPolicy.Cluster, c.Node.ID, r.Identity.Private, r.fixedRootAuthority)
 		if err != nil {
 			return err

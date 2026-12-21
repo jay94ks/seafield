@@ -66,7 +66,7 @@ func (c Catalog) WithCompatTokens() Catalog {
 // only from an entry naming v3, so older entries replay as they did.
 func (c Catalog) bringsCompat(u User) bool {
 	return slices.ContainsFunc(u.Credentials, func(v Credential) bool {
-		return v.Method == CompatToken || v.Method == CompatFederation || c.compatTokens && v.Method == CompatPassword
+		return v.Method == CompatToken || v.Method == CompatFederation || v.Method == VPNKey || c.compatTokens && v.Method == CompatPassword
 	})
 }
 

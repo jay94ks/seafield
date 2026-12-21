@@ -76,6 +76,9 @@ type Object struct {
 	MaxApprovalAge                       int64
 	Reference                            Reference
 	VerifierBinding                      *VerifierBinding `json:",omitempty"`
+	// Adopted is where an object registered from an old cluster's export came
+	// from (adopt.go); nil for every other object.
+	Adopted *Adoption `json:",omitempty"`
 }
 type Tree struct {
 	cluster      [32]byte
@@ -160,6 +163,11 @@ func ownObject(o Object) Object {
 		v := *o.VerifierBinding
 		v.Reference.Keys = slices.Clone(v.Reference.Keys)
 		o.VerifierBinding = &v
+	}
+	if o.Adopted != nil {
+		a := *o.Adopted
+		a.Order = slices.Clone(a.Order)
+		o.Adopted = &a
 	}
 	return o
 }
@@ -741,6 +749,9 @@ func DecodeTree(b []byte) (Tree, error) {
 			if o.Reference.Profile != "" || o.Reference.Object != "" || o.Reference.Revision != 0 || len(o.Reference.Keys) > 0 || o.Protected && (!identifier(o.VerifierRef) || o.AuthPolicy == 0) || !o.Protected && o.VerifierRef != "" || o.Status == PasswordPending && (!identifier(o.PasswordChange) || o.AuthPolicy == 0) || o.Status != PasswordPending && o.Status != Revoking && o.PasswordChange != "" || o.PasswordChange != "" && !identifier(o.PasswordChange) || o.Status == ReferencePending {
 				return Tree{}, ErrPolicy
 			}
+		}
+		if o.Adopted != nil && !o.Adopted.valid(o) {
+			return Tree{}, ErrPolicy
 		}
 		t.objects[o.ID] = ownObject(o)
 	}

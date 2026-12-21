@@ -764,10 +764,7 @@ func (w *world) standaloneOf(t StreamTarget) *standaloneEntry {
 // seedStandalones: fixture standalone containers.
 func (w *world) seedStandalones(f Fixture) {
 	w.standalones = map[string]*standaloneEntry{}
-	base := time.Unix(fixtureNow, 0)
-	if now := time.Now(); now.After(base) {
-		base = now
-	}
+	base := w.now()
 	for _, fs := range f.Standalones {
 		s, err := w.parseStandalone(fs.Tenant, []byte(fs.Document))
 		if err != nil {

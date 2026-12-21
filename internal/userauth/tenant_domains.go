@@ -59,7 +59,7 @@ var _ = define(api.TenantCertificatesMethod, true, func(_ context.Context, s Ser
 	if !s.mayAny(view, session, q.Tenant, access.Read, access.Deploy, access.ManageRoutes) {
 		return api.TenantCertificatesReply{}, "denied"
 	}
-	rows, revision, err := s.Policy.TenantCertificates(view.State, q.Tenant, time.Now().Unix())
+	rows, revision, err := s.Policy.TenantCertificates(view.State, q.Tenant, time.Now().Unix(), s.CertificateBodies)
 	if err != nil {
 		return api.TenantCertificatesReply{}, "unavailable"
 	}

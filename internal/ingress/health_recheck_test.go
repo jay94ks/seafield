@@ -354,6 +354,20 @@ func TestHealthDownListAndCheckNow(t *testing.T) {
 	if n := m.CheckDownOn("node-b"); n != 0 {
 		t.Fatal("another server's path checked", n)
 	}
+	// Even with nothing down there it marks that server's path as
+	// settling, and only that server's.
+	m.health.mu.Lock()
+	_, bSettles := m.health.settle["node-b"]
+	m.health.mu.Unlock()
+	if !bSettles {
+		t.Fatal("a path opening did not mark its server as settling")
+	}
+	m.health.mu.Lock()
+	_, aSettles := m.health.settle["node-a"]
+	m.health.mu.Unlock()
+	if aSettles {
+		t.Fatal("a server whose path did not open is settling")
+	}
 	up.Store(true)
 	if n := m.CheckDownOn("node-a"); n != 1 {
 		t.Fatal("check on the backend's server", n)

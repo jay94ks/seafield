@@ -51,6 +51,17 @@ type Root struct {
 	ArchiveDefault bool        `json:",omitempty"`
 	Attestation    *RootFact   `json:",omitempty"`
 	Closed         *RootClosed `json:",omitempty"`
+	// Adopted says the root was registered from an export of an older
+	// cluster (adopt-storage) rather than added here.
+	Adopted *Adopted `json:",omitempty"`
+}
+
+// Adopted is where an adopted root came from: the export item's digest, its
+// old ID (node/rootID) and its old revision.
+type Adopted struct {
+	ExportDigest string
+	OldID        string
+	OldRevision  uint64
 }
 
 func (r Root) Reference(cluster [32]byte) Reference {
@@ -150,6 +161,55 @@ func (c Catalog) Add(users access.Catalog, actor string, expected uint64, d Defi
 		return c, ErrStorage
 	}
 	return c.add(d)
+}
+
+// AdoptStatus says what the catalog holds for root id of node: "none", "same"
+// (adopted from this export digest) or "other".
+func (c Catalog) AdoptStatus(node, id, digest string) string {
+	r, ok := c.roots[rootKey(node, id)]
+	switch {
+	case !ok:
+		return "none"
+	case r.Adopted != nil && r.Adopted.ExportDigest == digest:
+		return "same"
+	}
+	return "other"
+}
+
+// AdoptedRoots lists the roots registered from an export, by node and ID.
+func (c Catalog) AdoptedRoots() []Root {
+	var out []Root
+	for _, r := range c.roots {
+		if r.Adopted != nil {
+			out = append(out, ownRoot(r))
+		}
+	}
+	slices.SortFunc(out, func(a, b Root) int {
+		return strings.Compare(rootKey(a.Definition.Node, a.Definition.ID), rootKey(b.Definition.Node, b.Definition.ID))
+	})
+	return out
+}
+
+// Adopt registers an exported root as an ordinary one with its provenance
+// and, when the export says so, as the node's archive default. It never
+// replaces a root (ErrStorage). The node attests the path itself afterwards,
+// as for any added root; until then nothing uses it.
+func (c Catalog) Adopt(users access.Catalog, actor string, d Definition, archiveDefault bool, from Adopted) (Catalog, error) {
+	if !users.SystemAllowed(actor) {
+		return c, access.ErrDenied
+	}
+	if from.ExportDigest == "" || !policyTenants(users, d.Tenants) {
+		return c, ErrStorage
+	}
+	n, err := c.add(d)
+	if err != nil {
+		return c, err
+	}
+	r := n.roots[rootKey(d.Node, d.ID)]
+	r.Adopted = &from
+	r.ArchiveDefault = archiveDefault
+	n.roots[rootKey(d.Node, d.ID)] = r
+	return n, nil
 }
 
 // Registered reports whether node ever registered a root named id in this

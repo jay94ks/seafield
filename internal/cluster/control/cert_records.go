@@ -3,6 +3,8 @@
 package control
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 
@@ -19,6 +21,31 @@ const CertRecordsKey = "control/cert-records"
 // CertRecordPut is the payload of create-cert-record. The record's
 // CreatedRevision is set by the book, not by the caller.
 type CertRecordPut struct{ Record certstore.CertRecord }
+
+// NewCertRecordPut is the create-cert-record payload for an upload whose
+// receipt the sealing node returned: a 64-bit id derived from the creator and the request, the names the
+// chain answers, the user and request the receipt was made for. source is
+// certstore.SourceUpload or SourceACME. A chain with more names than a record
+// holds is refused (certstore.ErrCertificate).
+func NewCertRecordPut(receipt certstore.Certificate, source string) (CertRecordPut, error) {
+	names := receipt.Metadata.Hosts
+	if len(names) == 0 || len(names) > certstore.MaxNames || receipt.Metadata.UploadedBy == "" || receipt.Request == "" {
+		return CertRecordPut{}, certstore.ErrCertificate
+	}
+	// The id follows from the creator and the request, so the same receipt
+	// always makes the same operation: a resend after a lost reply is the same
+	// record (refused as used), never a second one.
+	sum := sha256.Sum256([]byte("sfc-cert-record-id\x00" + receipt.Metadata.UploadedBy + "\x00" + receipt.Request))
+	id := certstore.CertID(binary.BigEndian.Uint64(sum[:8]))
+	if id == 0 {
+		id = 1
+	}
+	r := certstore.CertRecord{ID: id, Names: append([]string(nil), names...), Source: source, Creator: receipt.Metadata.UploadedBy, Request: receipt.Request}
+	if err := r.Validate(); err != nil {
+		return CertRecordPut{}, err
+	}
+	return CertRecordPut{Record: r}, nil
+}
 
 // CertRecordSelection is the payload of disable-cert-record and
 // destroy-cert-record.

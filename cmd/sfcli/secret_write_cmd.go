@@ -71,7 +71,7 @@ func init() {
 				}
 				return g.secretValues(c, nil, q)
 			}
-			plan, err := g.runSecretWrite(c, s, intent, true, values)
+			plan, err := g.runSecretWrite(c, s, intent, true, values, nil)
 			if err != nil {
 				return cli.Sending, err.Error(), nil
 			}
@@ -292,7 +292,7 @@ func (g *globals) startSecretWrite(c *cli.Context, s *session, f *changeFlags, r
 			return cli.ExitError{Code: 1, Err: fmt.Errorf("operation %s is already used by another write", q.ID)}
 		}
 		fmt.Fprintf(c.Err, "Continuing write %s. It keeps the values it was started with; values given now are not used. For new values, run again with a new --id (or none).\n", q.ID)
-		return g.finishSecretWrite(c, s, intent, true, values)
+		return g.finishSecretWrite(c, s, intent, true, values, nil)
 	case !errors.Is(err, userauth.ErrOperationMissing):
 		return err
 	}
@@ -324,7 +324,7 @@ func (g *globals) startSecretWrite(c *cli.Context, s *session, f *changeFlags, r
 		}
 		return g.finishSecretWrite(c, s, intent, true, func(secrets.WriteRequest) (map[string][]byte, error) {
 			return nil, errors.New("this write was started elsewhere; its values are not sent again")
-		})
+		}, nil)
 	}
 	ok, err := g.confirm(c, f, impact)
 	if !ok || err != nil {
@@ -363,7 +363,7 @@ func (g *globals) startSecretWrite(c *cli.Context, s *session, f *changeFlags, r
 		return err
 	}
 	fmt.Fprintf(c.Err, "Operation %s.\n", q.ID)
-	return g.finishSecretWrite(c, s, intent, false, once)
+	return g.finishSecretWrite(c, s, intent, false, once, nil)
 }
 
 func (g *globals) recordRealm(s *session, kind, summary, id, realm string) error {
@@ -375,8 +375,8 @@ func (g *globals) recordRealm(s *session, kind, summary, id, realm string) error
 	return x.Add(cli.Op{ID: id, Kind: kind, Context: s.Context, Tenant: realm, Summary: summary})
 }
 
-func (g *globals) finishSecretWrite(c *cli.Context, s *session, intent userauth.SecretWriteIntent, resume bool, values func(secrets.WriteRequest) (map[string][]byte, error)) error {
-	plan, err := g.runSecretWrite(c, s, intent, resume, values)
+func (g *globals) finishSecretWrite(c *cli.Context, s *session, intent userauth.SecretWriteIntent, resume bool, values func(secrets.WriteRequest) (map[string][]byte, error), adopt *userauth.SecretAdopt) error {
+	plan, err := g.runSecretWrite(c, s, intent, resume, values, adopt)
 	if err != nil {
 		return err
 	}
@@ -395,7 +395,7 @@ func (g *globals) finishSecretWrite(c *cli.Context, s *session, intent userauth.
 // runSecretWrite takes a saved write through its steps. resume resends a
 // step whose reply was lost; values are asked only when the write still has
 // to send them.
-func (g *globals) runSecretWrite(c *cli.Context, s *session, intent userauth.SecretWriteIntent, resume bool, values func(secrets.WriteRequest) (map[string][]byte, error)) (control.VaultWritePlan, error) {
+func (g *globals) runSecretWrite(c *cli.Context, s *session, intent userauth.SecretWriteIntent, resume bool, values func(secrets.WriteRequest) (map[string][]byte, error), adopt *userauth.SecretAdopt) (control.VaultWritePlan, error) {
 	ctx, cancel := context.WithTimeout(c.Ctx, 4*g.timeout)
 	defer cancel()
 	var plan control.VaultWritePlan
@@ -519,14 +519,19 @@ func (g *globals) runSecretWrite(c *cli.Context, s *session, intent userauth.Sec
 		}
 		q := userauth.SecretRequest{Realm: intent.Realm, ID: intent.Request.ID, Mode: "recover"}
 		if !intent.Attempted && plan.Write.Status == "Dispatched" {
-			if q.Values, err = values(intent.Request); err != nil {
-				return plan, err
-			}
-			defer func() {
-				for _, v := range q.Values {
-					clear(v)
+			if adopt != nil {
+				// The voter opens the sealed box itself; no value is here.
+				q.Adopt = adopt
+			} else {
+				if q.Values, err = values(intent.Request); err != nil {
+					return plan, err
 				}
-			}()
+				defer func() {
+					for _, v := range q.Values {
+						clear(v)
+					}
+				}()
+			}
 			if ctx.Err() != nil {
 				return plan, unknownErr(ctx.Err())
 			}

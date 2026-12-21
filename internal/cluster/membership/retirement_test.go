@@ -101,3 +101,39 @@ func TestForceRetirementRequiresExactSignedProbeAndRespondingNodeRefuses(t *test
 		assertRejected(t, d, n, err)
 	}
 }
+
+// A retired node keeps its adoption row (the record is history), but
+// ActiveAdoptions leaves it out so the old node it was bound to can be adopted
+// again by its replacement.
+func TestActiveAdoptionsSkipGoneNodes(t *testing.T) {
+	d, ak, bk := runtimeMembers(t)
+	row := NodeAdoption{ExportDigest: "ab", OldID: "node-old", OldRevision: 3, Origin: []byte(`{"request":"adopt"}`)}
+	n, err := d.SetAdoption("b", row, false)
+	d = checked(t, n, err)
+	if got := d.ActiveAdoptions(); len(got) != 1 || got[0].Node != "b" {
+		t.Fatal("a joined node's adoption is not active", got)
+	}
+	topology, _ := d.Topology()
+	b, _ := topology.Node("b")
+	probe := lifecycle.RemovalProbe{Schema: 1, Cluster: d.Cluster, Node: "b", Operation: "force-b", Target: memberKey(bk), Observer: memberKey(ak), Epoch: topology.Epoch(), Expected: b.Revision, ConfigurationIndex: 14, RootRevision: 7, StartedAt: 10, FinishedAt: 13, Challenge: [32]byte{1}}
+	probe.Signature = ed25519.Sign(ak, lifecycle.RemovalProbeBytes(probe))
+	n, err = d.BeginForceRemoval("b", "force-b", b.Revision, topology.Epoch(), json.RawMessage(`{"original":"force-b"}`), probe)
+	d = checked(t, n, err)
+	n, err = d.DispatchRemoval("force-b", d.Revision, 14, memberKey(ak))
+	d = checked(t, n, err)
+	topology, _ = d.Topology()
+	c := topology.Configuration()
+	c.Index = 15
+	c.Members = c.Members[:1]
+	n, err = d.InstallConfiguration(c)
+	d = checked(t, n, err)
+	if _, gone := d.GonePhase("b"); !gone {
+		t.Fatal("b is not gone")
+	}
+	if _, kept := d.Adoption("b"); !kept {
+		t.Fatal("the adoption record of a retired node was dropped")
+	}
+	if got := d.ActiveAdoptions(); len(got) != 0 {
+		t.Fatal("a retired node's adoption is still active", got)
+	}
+}

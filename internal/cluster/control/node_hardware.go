@@ -164,12 +164,6 @@ func (p Policy) ResolveNodeHardwareReport(s state.State, caller [32]byte, raw []
 	if err != nil {
 		return cmd, err
 	}
-	if _, ok := s.LookupResult(cmd); ok {
-		if !r.validProof(p.Cluster) {
-			return cmd, access.ErrDenied
-		}
-		return cmd, nil
-	}
 	_, err = p.nodeHardwareReport(s, cmd)
 	return cmd, err
 }

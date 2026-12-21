@@ -97,6 +97,29 @@ type healthHub struct {
 	mu      sync.Mutex
 	seq     uint64
 	targets map[string]*healthTarget
+	// settle is, per server node, until when its path is settling: the path
+	// to it just opened or changed (this node or that one restarted), so a
+	// request that cannot reach a target there says little about the target.
+	settle map[string]time.Time
+}
+
+// unsettle marks node's path as settling until `until`. A node is a small,
+// bounded set; the entries that ran out are dropped here.
+func (h *healthHub) unsettle(node string, now, until time.Time) {
+	if node == "" || !until.After(now) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for n, u := range h.settle {
+		if !now.Before(u) {
+			delete(h.settle, n)
+		}
+	}
+	if h.settle == nil {
+		h.settle = map[string]time.Time{}
+	}
+	h.settle[node] = until
 }
 
 func healthTargetKey(b BackendSpec) string {
@@ -224,13 +247,25 @@ func (h *healthHub) done(key string, healthy bool, now time.Time) healthResult {
 }
 
 // down records a request that could not reach the target: down now, and
-// its recheck one wait later.
-func (h *healthHub) down(key string, now time.Time) healthResult {
+// its recheck one wait later. A request that failed while the path to the
+// target's node was still settling (it opened or changed within the last
+// wait) does not take the target down for a whole wait: the target is
+// starting once more, so it is retried at the check interval until the
+// path has settled. The second result says so.
+func (h *healthHub) down(key string, node string, now time.Time) (healthResult, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t := h.targets[key]
 	if t == nil {
-		return healthResult{}
+		return healthResult{}, false
+	}
+	settling := false
+	if until, ok := h.settle[node]; ok && now.Before(until) {
+		settling = true
+		t.seenHealthy = false
+		if until.After(t.startUntil) {
+			t.startUntil = until
+		}
 	}
 	wait, interval := t.shortest(now)
 	h.seq++
@@ -242,7 +277,7 @@ func (h *healthHub) down(key string, now time.Time) healthResult {
 	} else if wait > 0 {
 		t.recheckAt = now.Add(wait)
 	}
-	return t.result
+	return t.result, settling && t.recheckAt.Before(now.Add(wait))
 }
 
 // stale drops a healthy verdict that predates the target's owner coming back:

@@ -33,6 +33,7 @@ func clusterCommand(g *globals) *cli.Command {
 			clusterCompactCommand(g),
 			clusterBackupCommand(g),
 			clusterImportCommand(g),
+			clusterImportKeyCommand(g),
 			clusterCLIPolicyCommand(g),
 			clusterClockSkewCommand(g),
 			clusterAccessPolicyCommand(g),

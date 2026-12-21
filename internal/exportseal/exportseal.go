@@ -24,6 +24,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 )
 
@@ -152,4 +153,36 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 // aadOf binds the box's ephemeral key to the caller's context.
 func aadOf(aad, ephemeral []byte) []byte {
 	return append(append([]byte{version}, ephemeral...), aad...)
+}
+
+// Fingerprint is the short identity of a receiving key the importing cluster
+// shows and the exporting side confirms: the first 16 bytes of the key's
+// SHA-256, in hex.
+func Fingerprint(public [keySize]byte) string {
+	sum := sha256.Sum256(public[:])
+	return hex.EncodeToString(sum[:16])
+}
+
+// DeriveKey makes the importer's receiving key from material the importing
+// cluster's voters all hold (its master key) and the key's epoch, so every
+// voter derives the same key and none stores it. A different epoch or cluster
+// gives an unrelated key. The caller destroys the result when done.
+func DeriveKey(secret []byte, cluster [32]byte, epoch uint64) (*PrivateKey, error) {
+	if len(secret) < 16 || epoch == 0 {
+		return nil, ErrSeal
+	}
+	info := make([]byte, 0, len("exportseal-import-key-1\x00")+32+8)
+	info = append(info, "exportseal-import-key-1\x00"...)
+	info = append(info, cluster[:]...)
+	info = append(info, byte(epoch>>56), byte(epoch>>48), byte(epoch>>40), byte(epoch>>32), byte(epoch>>24), byte(epoch>>16), byte(epoch>>8), byte(epoch))
+	raw, err := hkdf.Key(sha256.New, secret, nil, string(info), keySize)
+	if err != nil {
+		return nil, ErrSeal
+	}
+	defer clear(raw)
+	k, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return nil, ErrSeal
+	}
+	return &PrivateKey{k}, nil
 }

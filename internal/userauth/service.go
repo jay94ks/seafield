@@ -32,6 +32,7 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/images"
@@ -139,6 +140,27 @@ func strict(raw []byte, target any) error {
 }
 
 type Service struct {
+	// CertificateBodies gives the body this node holds of a certificate
+	// record, for the certificate list; nil lists the records alone.
+	CertificateBodies control.CertificateBodies
+	// AdoptChecker asks the node whose current key is the given one for its
+	// signed check of an old cluster's volume (SFCP adopt-check; the node asks
+	// itself when it is this one).
+	AdoptChecker func(context.Context, api.AdoptCheckQuery, [32]byte) (api.AdoptCheckReply, error)
+	// CredentialAdopter stores one exported credential verifier as a builtin
+	// record (voters only): it opens the sealed box with the import key and
+	// seals the verifier under this cluster's master key.
+	CredentialAdopter func(ctx context.Context, view cluster.View, q api.AdoptCredentialQuery) (api.AdoptCredentialReply, string)
+	// CertificateAdopter opens one exported certificate with the import key,
+	// checks its chain and key, gives it a new id and prepares its first body
+	// (leader only); it answers the record the importer commits with
+	// create-cert-record. The session is the caller's: its user is the
+	// record's creator. An error answer is the method code.
+	CertificateAdopter func(ctx context.Context, view cluster.View, session access.Session, q api.AdoptCertificateQuery) (api.AdoptCertificateReply, string)
+	// ImportKeyDeriver makes the importer's receiving key of an epoch from
+	// the cluster master (voters only; exportseal.DeriveKey). The caller
+	// destroys the key.
+	ImportKeyDeriver func(ctx context.Context, epoch uint64) (*exportseal.PrivateKey, error)
 	// Changes, when set, serves change watches (purpose ChangeWatch).
 	Changes *ChangeFeed
 	// Events, when set, carries the event topics a change watch may add.

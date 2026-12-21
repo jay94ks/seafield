@@ -63,4 +63,61 @@ func TestImportWithoutCheckIsRefused(t *testing.T) {
 	}
 }
 
+type fakeAdopted map[string]map[string]exportbundle.Adopted
+
+func (f fakeAdopted) Adopted(_ context.Context, kind string) (map[string]exportbundle.Adopted, error) {
+	return f[kind], nil
+}
+func (f fakeAdopted) Adopt(context.Context, exportbundle.Adoption) (string, error) {
+	panic("a dry run must not adopt")
+}
+
+func dryBundle(t *testing.T) (exportbundle.Bundle, exportbundle.Manifest) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "b")
+	b := exportbundle.Bundle{ID: "b1", Items: []exportbundle.Item{
+		{Kind: "tenants", OldID: "shop", OldRevision: 1, Data: []byte(`{"ID":"shop"}`)},
+		{Kind: "domains", OldID: "example.org", OldRevision: 1, Data: []byte(`{"a":1}`)},
+	}}
+	if err := exportbundle.Write(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	rb, m, err := exportbundle.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rb, m
+}
+
+func TestDryRunListsWhatWouldBeAdoptedAndSkipped(t *testing.T) {
+	b, m := dryBundle(t)
+	var digest string
+	for _, e := range m.Entries {
+		if e.Kind == "tenants" {
+			digest = e.Digest
+		}
+	}
+	var out bytes.Buffer
+	err := dryRunImport(context.Background(), &out, fakeAdopted{"tenants": {"shop": {Digest: digest, NewID: "shop"}}}, b)
+	got := out.String()
+	if err != nil || !strings.Contains(got, "skip   tenants/shop") || !strings.Contains(got, "adopt  domains/example.org") ||
+		!strings.Contains(got, "1 item(s) would be adopted") || !strings.Contains(got, "nothing was changed") {
+		t.Fatalf("out=%q err=%v", got, err)
+	}
+}
+
+func TestDryRunStopsOnAnItemAdoptedFromAnotherExport(t *testing.T) {
+	b, _ := dryBundle(t)
+	err := dryRunImport(context.Background(), &bytes.Buffer{}, fakeAdopted{"tenants": {"shop": {Digest: "other", NewID: "shop"}}}, b)
+	if err == nil || !strings.Contains(err.Error(), "tenants/shop") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDryRunAndCheckExcludeEachOther(t *testing.T) {
+	if _, err := runImport(t, "--check", "--dry-run", t.TempDir()); err == nil {
+		t.Fatal("both modes ran")
+	}
+}
+
 func writeFileForTest(p, s string) error { return os.WriteFile(p, []byte(s), 0o600) }

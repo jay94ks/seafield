@@ -269,7 +269,7 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		return true, err
 	}
 	switch ch.Action {
-	case ActionPutCertificate, ActionDisableCertificate, ActionDeleteCertificate, ActionSetACMEResponder:
+	case ActionCreateCertRecord, ActionDisableCertRecord, ActionDestroyCertRecord, ActionSetACMEResponder:
 		return true, c.applyRealCertificate(op, actor)
 	case ActionVaultRevokeApproval:
 		return true, c.applyRevokeApproval(op, actor)

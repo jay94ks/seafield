@@ -64,9 +64,29 @@ func TestAdoptedNativeVolumeMatchesOnlyWhatTheRecordNames(t *testing.T) {
 		if err := m.Step(ctx, key); err != nil {
 			t.Fatalf("an adopted volume was refused: %v", err)
 		}
-		owner, _, err := m.Owner(ctx, key)
-		if err != nil || owner.Native != "sfc-volume-old" || f.createCount() != 0 {
+		owner, scope, err := m.Owner(ctx, key)
+		if err != nil || f.createCount() != 0 {
 			t.Fatalf("owner %+v err %v creates %d", owner, err, f.createCount())
+		}
+		// Readiness and leases name the volume a new cluster would give, so
+		// NativeReady.Verify is the same for an adopted volume; only the
+		// engine is told the old name.
+		if owner.Native == "sfc-volume-old" {
+			t.Fatal("the owner carries the old engine name")
+		}
+		source, bind, err := m.MountSource(key, scope, owner, 7, "")
+		if err != nil || bind || source != "sfc-volume-old" {
+			t.Fatalf("mount source %q bind %v err %v", source, bind, err)
+		}
+	})
+
+	t.Run("a named adopted volume that is absent is refused and not created", func(t *testing.T) {
+		f, m, key := setup(t)
+		m.SetAdopted(func(k string) (engine.AdoptedVolume, bool) {
+			return engine.AdoptedVolume{Native: "sfc-volume-old", Owner: oldOwner}, k == key
+		})
+		if err := m.Step(ctx, key); err == nil || f.createCount() != 0 {
+			t.Fatalf("a missing adopted volume was created over: err %v creates %d", err, f.createCount())
 		}
 	})
 

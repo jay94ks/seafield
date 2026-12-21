@@ -54,6 +54,7 @@ func (d Directory) RestoreCluster(r lifecycle.ClusterRestore, peer config.Peer, 
 	}
 	n.Entries = slices.DeleteFunc(n.Entries, func(e Entry) bool { return unjoined[e.Peer.ID] })
 	n.Cordons = slices.DeleteFunc(n.Cordons, func(c Cordon) bool { return unjoined[c.Node] })
+	n.Adoptions = slices.DeleteFunc(n.Adoptions, func(a NodeAdoption) bool { return unjoined[a.Node] })
 	if err = n.settleLostRemovals(c, r.Key, d.mustConfigurationIndex()); err != nil {
 		return d, err
 	}

@@ -57,6 +57,13 @@ func creationBytes(j VolumeCreation) (uint64, error) {
 		return q.CapacityBytes, nil
 	}
 	var q VolumeCreate
+	if j.Origin.Change.Action == AdoptVolumeAction {
+		_, _, create, ok := volumeAdoptOf(j.Spec.Scope.Cluster, j.Origin.Change)
+		if !ok {
+			return 0, ErrCatalog
+		}
+		return create.CapacityBytes, nil
+	}
 	if canonical(j.Origin.Change.Payload, &q) != nil {
 		return 0, ErrCatalog
 	}

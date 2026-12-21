@@ -34,33 +34,52 @@ type SecretRequest struct {
 	Schema             uint8
 	Realm, ID, Mode    string
 	Nonce              [32]byte
-	Values             map[string][]byte      `json:",omitempty"`
-	Target             *secrets.Target        `json:",omitempty"`
-	Password           []byte                 `json:",omitempty"`
-	Origin             *control.UserOperation `json:",omitempty"`
+	Values             map[string][]byte `json:",omitempty"`
+	// Adopt replaces Values for a secret adopted from an export: the voter
+	// opens the sealed box itself with the cluster's import key, so no
+	// plaintext passes through the client.
+	Adopt    *SecretAdopt           `json:",omitempty"`
+	Target   *secrets.Target        `json:",omitempty"`
+	Password []byte                 `json:",omitempty"`
+	Origin   *control.UserOperation `json:",omitempty"`
+}
+
+// SecretAdopt is the sealed value of one exported secret. The voter opens Sealed
+// against the AAD of (Kind, OldID, Data, BundleID) and the import key's public
+// half, so the box opens only for its own item in its own bundle.
+type SecretAdopt struct {
+	Kind, OldID, BundleID string
+	Data, Sealed          []byte
+}
+
+func validSecretAdopt(a SecretAdopt) bool {
+	return a.Kind == "secrets" && a.OldID != "" && len(a.OldID) <= 256 && a.BundleID != "" && len(a.BundleID) <= 128 && len(a.Data) > 0 && len(a.Data) <= 16<<10 && len(a.Sealed) > 0 && len(a.Sealed) <= 32<<10
 }
 
 func validSecretRequest(q SecretRequest) bool {
 	if q.ProviderCredential != nil || q.Mode == "provider-credential" {
-		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Mode == "provider-credential" && q.ProviderCredential != nil && validProviderCredentialInput(*q.ProviderCredential) && q.ID == q.ProviderCredential.Request && q.ProviderKey == nil && q.Certificate == nil && q.Realm == "" && q.Values == nil && q.Target == nil && q.Password == nil && q.Origin == nil && q.Selection == nil
+		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Mode == "provider-credential" && q.ProviderCredential != nil && q.Adopt == nil && validProviderCredentialInput(*q.ProviderCredential) && q.ID == q.ProviderCredential.Request && q.ProviderKey == nil && q.Certificate == nil && q.Realm == "" && q.Values == nil && q.Target == nil && q.Password == nil && q.Origin == nil && q.Selection == nil
 	}
 	if q.ProviderKey != nil || q.Mode == "provider-key" {
-		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Mode == "provider-key" && q.ProviderKey != nil && q.ProviderKey.Valid() && q.ID != "" && len(q.ID) <= 128 && q.Certificate == nil && q.Realm == "" && q.Values == nil && q.Target == nil && q.Password == nil && q.Origin == nil && q.Selection == nil
+		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Mode == "provider-key" && q.ProviderKey != nil && q.Adopt == nil && q.ProviderKey.Valid() && q.ID != "" && len(q.ID) <= 128 && q.Certificate == nil && q.Realm == "" && q.Values == nil && q.Target == nil && q.Password == nil && q.Origin == nil && q.Selection == nil
 	}
 	if q.Certificate != nil || q.Mode == "certificate" {
-		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Mode == "certificate" && q.Certificate != nil && validCertificateInput(*q.Certificate) && q.ID == q.Certificate.Request && q.Realm == "" && q.Values == nil && q.Target == nil && q.Password == nil && q.Origin == nil && q.Selection == nil
+		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Mode == "certificate" && q.Certificate != nil && q.Adopt == nil && validCertificateInput(*q.Certificate) && q.ID == q.Certificate.Request && q.Realm == "" && q.Values == nil && q.Target == nil && q.Password == nil && q.Origin == nil && q.Selection == nil
 	}
 	if q.Selection != nil && (q.Origin == nil || !q.Selection.Valid()) {
 		return false
 	}
 	if q.Mode == "approve" {
-		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Target != nil && q.ID == q.Target.ApprovalID && q.Realm == q.Target.Realm && q.Values == nil && len(q.Password) <= 1024
+		return q.Schema == 1 && q.Nonce != ([32]byte{}) && q.Target != nil && q.ID == q.Target.ApprovalID && q.Realm == q.Target.Realm && q.Values == nil && q.Adopt == nil && len(q.Password) <= 1024
 	}
 	if q.Target != nil || q.Password != nil || q.Origin != nil || q.Selection != nil {
 		return false
 	}
 	if q.Schema != 1 || q.Nonce == ([32]byte{}) || q.ID == "" || q.Mode != "execute" && q.Mode != "recover" || q.Mode == "recover" && q.Values != nil || len(q.Values) > 128 {
 		return false
+	}
+	if q.Adopt != nil {
+		return q.Mode == "execute" && q.Values == nil && validSecretAdopt(*q.Adopt)
 	}
 	total := 0
 	for key, value := range q.Values {
@@ -90,6 +109,9 @@ func (s Service) secretInput(ctx context.Context, conn *sfcp.Session, stream sfc
 			clear(value)
 		}
 		clear(q.Password)
+		if q.Adopt != nil {
+			clear(q.Adopt.Sealed)
+		}
 		if q.Certificate != nil {
 			clear(q.Certificate.Chain)
 			clear(q.Certificate.Key)

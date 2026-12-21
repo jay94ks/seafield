@@ -511,7 +511,8 @@ func preserveRetirementBinding(s state.State, a Apps, entry appEntry, retirement
 	return true
 }
 func (p Policy) admitAppRemoval(s state.State, a Apps, cmd state.Command) bool {
-	for _, entry := range a.each() {
+	for _, key := range a.pendingRemovalApps(cmd.Key) {
+		entry := a.entry(key)
 		r, ok := entry.Inventory.Retirement()
 		if !ok || !strings.HasPrefix(cmd.Actor, "user/") && !validStandaloneCleanup(entry) || p.authorizeAppRemoval(s, entry) != nil {
 			continue

@@ -64,7 +64,7 @@ func actionCategory(action, key string) string {
 			return "tenants"
 		}
 		return "users"
-	case "members", "storage", "raft-maintenance", "node-cleanups", "cluster-backups", "tunnel-reconnects", "node-storage", "firewall", "diagnostics-read", "root-grants":
+	case "members", "storage", "raft-maintenance", "node-cleanups", "cluster-backups", "import-key", "tunnel-reconnects", "node-storage", "firewall", "diagnostics-read", "root-grants":
 		return "nodes"
 	case "resources":
 		if action == "set-node-quota" || strings.HasSuffix(action, "reservation") || action == "reserve-task" {
@@ -85,7 +85,7 @@ func actionCategory(action, key string) string {
 		return "checks"
 	case "node-shell":
 		return "shell"
-	case "certificates":
+	case "certificates", "cert-records", "acme-responder":
 		return "certificates"
 	case "ingress-management", "ingress-tree", "dns-records":
 		return "ingress"

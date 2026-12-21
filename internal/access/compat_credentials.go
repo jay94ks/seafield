@@ -80,6 +80,11 @@ func purposesOverlap(a, b []string) bool {
 // validCompatScope: compat fields only on a compat password or token, and
 // on one a purpose list and exactly one scope.
 func validCompatScope(v Credential) bool {
+	if v.Method == VPNKey {
+		// A VPN key has no purpose or tenant scope; it may expire.
+		return v.Purposes == nil && v.Tenants == nil && !v.Cluster && !v.ReadOnly && v.ExpiresAt >= 0 &&
+			!v.OneTime && v.Operations == nil && v.VolumeFiles == nil
+	}
 	if !compatMethod(v.Method) {
 		return v.Purposes == nil && v.Tenants == nil && !v.Cluster && !v.ReadOnly && v.ExpiresAt == 0
 	}
@@ -118,7 +123,7 @@ func validCompatCredentials(credentials []Credential) bool {
 		}
 		compat = append(compat, v)
 	}
-	return len(compat) <= MaxCompatPasswords && tokens <= MaxCompatTokens
+	return len(compat) <= MaxCompatPasswords && tokens <= MaxCompatTokens && countMethod(credentials, VPNKey) <= MaxVPNKeys
 }
 
 // CompatPassword finds the account's compat password that opens purpose.

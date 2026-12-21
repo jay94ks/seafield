@@ -7,6 +7,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/credentials"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/firewall"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/images"
@@ -241,6 +242,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[NodeCleanupChange](d.Payload)
 	case "raft-compact":
 		payload, err = normalizedPayload[CompactChange](d.Payload)
+	case OpenImportKeyAction, RevokeImportKeyAction:
+		payload, err = normalizedPayload[ImportKeyChange](d.Payload)
 	case "cluster-backup":
 		payload, err = normalizedPayload[ClusterBackupChange](d.Payload)
 	case "set-volume-remote":
@@ -315,6 +318,10 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[credentials.CompatFact](d.Payload)
 	case "delete-compat-credential": // DeleteCompatCredentialAction
 		payload, err = normalizedPayload[access.CompatCredentialDelete](d.Payload)
+	case "add-vpn-key": // AddVPNKeyAction
+		payload, err = normalizedPayload[access.VPNKeyChange](d.Payload)
+	case "delete-vpn-key": // DeleteVPNKeyAction
+		payload, err = normalizedPayload[access.VPNKeyDelete](d.Payload)
 	case "add-compat-token": // AddCompatTokenAction
 		payload, err = normalizedPayload[access.CompatTokenChange](d.Payload)
 	case "add-compat-federation": // AddCompatFederationAction
@@ -329,6 +336,10 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[ClockSkewChange](d.Payload)
 	case "create-tenant":
 		payload, err = normalizedPayload[TenantID](d.Payload)
+	case AdoptVolumeAction:
+		payload, err = normalizedPayload[VolumeAdopt](d.Payload)
+	case AdoptTenantAction, AdoptUserAction, AdoptStorageAction, AdoptRegistryAction, AdoptExternalRegistryAction, AdoptNodeAction, AdoptGroupAction, AdoptSecretAction:
+		payload, err = normalizedPayload[exportbundle.Adoption](d.Payload)
 	case "begin-tenant-retirement", "finish-tenant-retirement":
 		payload, err = normalizedPayload[TenantRetirementSelection](d.Payload)
 	case "set-nodes":

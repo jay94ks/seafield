@@ -4,6 +4,7 @@ package control
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
@@ -182,5 +183,37 @@ func TestNodeHardwareOverridesNeedTheCurrentOwner(t *testing.T) {
 	}
 	if o := b.OverridesFor("node-b", owner); o != (membudget.Overrides{}) {
 		t.Fatal("a node without a row got overrides", o)
+	}
+}
+
+// The resolver judges a hardware report on the state, not on a stored result:
+// a fresh report is admitted, and the same report read after it committed is
+// admitted again (its commit is then refused as unchanged), never "already
+// applied, so skip the checks". A forged one is refused either way.
+func TestResolveNodeHardwareReportJudgesTheState(t *testing.T) {
+	f := nodeShellCore(t)
+	const gib = 1 << 30
+	r := NodeHardwareReport{Schema: 1, Cluster: f.p.Cluster, Node: "node-a", At: 5, RAM: 8 * gib, Swap: 4 * gib, Epoch: f.s.ModuleEpoch()}
+	r.Reporter = [32]byte(f.node.Public().(ed25519.PublicKey))
+	r.RootRevision = f.s.Object(NodeHardwareKey).Revision
+	r.Signature = ed25519.Sign(f.node, NodeHardwareReportBytes(r))
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.p.ResolveNodeHardwareReport(f.s, r.Reporter, raw); err != nil {
+		t.Fatal("a fresh report was refused", err)
+	}
+	if _, code := nodeHardwareReport(t, f, f.node, NodeHardwareReport{Node: "node-a", At: 5, RAM: 8 * gib, Swap: 4 * gib}, false); code != state.Applied {
+		t.Fatal("report refused", code)
+	}
+	if _, err = f.p.ResolveNodeHardwareReport(f.s, r.Reporter, raw); err != nil {
+		t.Fatal("the committed report was refused at resolve", err)
+	}
+	forged := r
+	forged.RAM++
+	raw, _ = json.Marshal(forged)
+	if _, err = f.p.ResolveNodeHardwareReport(f.s, r.Reporter, raw); err == nil {
+		t.Fatal("a report with a bad signature was admitted")
 	}
 }

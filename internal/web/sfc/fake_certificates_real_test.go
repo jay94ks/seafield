@@ -75,13 +75,7 @@ func TestCertificatesReal(t *testing.T) {
 
 	// Protected input → receipt → put-certificate signed with its Request.
 	now := clk.now()
-	// Seeds run from the later of the fixture time and the wall clock, so
-	// the new certificate's NotAfter must outlast both.
-	until := now
-	if wall := time.Now(); wall.After(until) {
-		until = wall
-	}
-	chain, key, err := NewTestCertificate([]string{"shop.example.com"}, now.Add(-time.Hour), until.Add(90*24*time.Hour))
+	chain, key, err := NewTestCertificate([]string{"shop.example.com"}, now.Add(-time.Hour), now.Add(90*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,10 +95,14 @@ func TestCertificatesReal(t *testing.T) {
 	if _, err := alice.WriteCertificate(ctx, userauth.CertificateInput{Request: "r", Chain: chain, Key: key}); err == nil {
 		t.Fatal("tenant user wrote a certificate")
 	}
-	if res := run(ActionPutCertificate, control.CertificatePut{Certificate: receipt}, "other-id"); res.Code != ResultInvalid {
+	put, err := control.NewCertRecordPut(receipt, certstore.SourceUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := run(ActionCreateCertRecord, put, "other-id"); res.Code != ResultInvalid {
 		t.Fatalf("put with another request ID %v", res.Code)
 	}
-	if res := run(ActionPutCertificate, control.CertificatePut{Certificate: receipt}, receipt.Request); res.Code != ResultApplied {
+	if res := run(ActionCreateCertRecord, put, receipt.Request); res.Code != ResultApplied {
 		t.Fatalf("put %v", res.Code)
 	}
 	// A stored chain is refused at the input.
@@ -119,18 +117,20 @@ func TestCertificatesReal(t *testing.T) {
 		t.Fatalf("ingress observation after put %+v %v", obs.Mappings, err)
 	}
 
-	// Delete is refused while linked; disable moves the link back.
-	sel := control.CertificateSelection{ID: receipt.Metadata.ID}
-	if res := run(ActionDeleteCertificate, sel, ""); res.Code != ResultConditionFailed {
-		t.Fatalf("delete linked %v", res.Code)
+	// A record that is not there is refused; disable moves the link back.
+	// (Whether a destroy would unlink a host is the client's to say before it
+	// sends: a record is destroyed whether or not it serves.)
+	sel := control.CertRecordSelection{ID: put.Record.ID}
+	if res := run(ActionDestroyCertRecord, control.CertRecordSelection{ID: 0x7777}, ""); res.Code != ResultConditionFailed {
+		t.Fatalf("destroy of an unknown record %v", res.Code)
 	}
-	if res := run(ActionDisableCertificate, sel, ""); res.Code != ResultApplied {
+	if res := run(ActionDisableCertRecord, sel, ""); res.Code != ResultApplied {
 		t.Fatalf("disable %v", res.Code)
 	}
 	if got := byHost(list(), "shop.example.com"); len(got) != 1 || got[0].Metadata.ID != shop[0].Metadata.ID {
 		t.Fatal("disabled link did not move back")
 	}
-	if res := run(ActionDeleteCertificate, sel, ""); res.Code != ResultApplied {
+	if res := run(ActionDestroyCertRecord, sel, ""); res.Code != ResultApplied {
 		t.Fatalf("delete disabled %v", res.Code)
 	}
 
@@ -140,8 +140,12 @@ func TestCertificatesReal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, err := admin.PrepareRequestReason(ctx, spare.Request, Change{Action: ActionPutCertificate, Payload: mustPayload(t, control.CertificatePut{Certificate: spare})},
-		rootFor(t, admin, ActionPutCertificate), OperationReason{Reason: "renew", Incident: "inc-9"})
+	sparePut, err := control.NewCertRecordPut(spare, certstore.SourceUpload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := admin.PrepareRequestReason(ctx, spare.Request, Change{Action: ActionCreateCertRecord, Payload: mustPayload(t, sparePut)},
+		rootFor(t, admin, ActionCreateCertRecord), OperationReason{Reason: "renew", Incident: "inc-9"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +155,41 @@ func TestCertificatesReal(t *testing.T) {
 	if r, ok, err := SignedReason(op); err != nil || !ok || r.Incident != "inc-9" {
 		t.Fatalf("reason %+v %v %v", r, ok, err)
 	}
-	if res := run(ActionDeleteCertificate, control.CertificateSelection{ID: spare.Metadata.ID}, ""); res.Code != ResultApplied {
+	if res := run(ActionDestroyCertRecord, control.CertRecordSelection{ID: sparePut.Record.ID}, ""); res.Code != ResultApplied {
 		t.Fatalf("delete unlinked %v", res.Code)
+	}
+}
+
+// A fixture seeded at any moment shows the same certificate states: every
+// seed reads the one fixture clock, never time.Now, and the certificate cache
+// never hands a world a certificate made for another moment.
+func TestCertificateSeedsDoNotDependOnTheCalendar(t *testing.T) {
+	states := func(at time.Time) map[string]int {
+		clk := &testClock{t: at}
+		f := NewFakeAt(DefaultFixture(), clk.now)
+		f.SetIdleTimeout(0)
+		admin := passwordLogin(t, f, "admin", "admin")
+		p, err := admin.QueryCertificates(ctx, control.CertificateQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, e := range p.Certificates {
+			out[e.State]++
+		}
+		return out
+	}
+	base := time.Unix(fixtureNow, 0)
+	want := states(base)
+	for _, later := range []time.Duration{24 * time.Hour, 30 * 24 * time.Hour, 400 * 24 * time.Hour} {
+		got := states(base.Add(later))
+		if len(got) != len(want) {
+			t.Fatalf("+%v: states %v, want %v", later, got, want)
+		}
+		for k, n := range want {
+			if got[k] != n {
+				t.Fatalf("+%v: states %v, want %v", later, got, want)
+			}
+		}
 	}
 }

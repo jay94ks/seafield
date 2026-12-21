@@ -411,6 +411,24 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			return nil, state.Invalid
 		}
 		c, err = c.AddCompatToken(change.Principal, change.Expected, origin[0].At, v)
+	case AddVPNKeyAction:
+		var v access.VPNKeyChange
+		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.AddVPNKey(change.Principal, change.Expected, origin[0].At, v)
+	case DeleteVPNKeyAction:
+		var v access.VPNKeyDelete
+		if key != ([32]byte{}) {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.DeleteVPNKey(change.Principal, change.Expected, v)
 	case AddCompatFederationAction:
 		var v access.CompatFederationChange
 		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
@@ -470,6 +488,16 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 		} else if err == nil {
 			c, err = c.FinishTenantRetirement(change.Principal, selection.Tenant, selection.Operation, change.Expected, targets)
 		}
+	case AdoptTenantAction:
+		if key != ([32]byte{}) {
+			return nil, state.Forbidden
+		}
+		return p.adoptTenant(s, c, change)
+	case AdoptUserAction:
+		if key != ([32]byte{}) {
+			return nil, state.Forbidden
+		}
+		return p.adoptUser(s, c, change)
 	case "set-nodes":
 		var v NodeChange
 		if canonical(change.Payload, &v) != nil {
@@ -573,9 +601,10 @@ var catalogBook = Book{
 	// defaults to this root (CommandKey) and applyChange refuses it.
 	Actions: []string{
 		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
-		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant",
+		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant", AdoptTenantAction, AdoptUserAction,
 		"begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "set-membership", "set-trust",
 		"revoke-session", SetCompatPasswordAction, DeleteCompatCredentialAction, AddCompatTokenAction, AddCompatFederationAction, ChangeCompatFederationKeysAction, DeleteUserAction,
+		AddVPNKeyAction, DeleteVPNKeyAction,
 	},
 	AdmitReport: Policy.admitCatalogReport,
 	ReportOnly:  true,

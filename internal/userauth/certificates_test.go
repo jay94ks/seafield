@@ -103,21 +103,10 @@ func TestCertificateInputJournalKeepsOneDispatchAndOriginalOwner(t *testing.T) {
 	}
 }
 
-// A certificate put or a build run is never signed before the time a server
+// A build run is never signed before the time a server
 // stamped in its payload, so a CLI clock a few seconds behind the servers
 // does not make sfcd refuse it; other changes keep this computer's time.
 func TestCertificatePutSignedNotBeforeUpload(t *testing.T) {
-	payload, err := json.Marshal(control.CertificatePut{Certificate: certstore.Certificate{Metadata: certstore.Metadata{UploadedAt: 1_000_005}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	put := control.Change{Action: "put-certificate", Payload: payload}
-	if at := operationTime(put, 1_000_000); at != 1_000_005 {
-		t.Fatal("behind the sealer", at)
-	}
-	if at := operationTime(put, 1_000_009); at != 1_000_009 {
-		t.Fatal("after the sealer", at)
-	}
 	start, err := json.Marshal(control.ImageBuildJobStart{At: 1_000_007})
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +130,7 @@ func TestCertificatePutSignedNotBeforeUpload(t *testing.T) {
 	if at := operationTime(control.Change{Action: "set-node-gateways", Payload: gateways}, 1_000_000); at != 1_000_003 {
 		t.Fatal("behind the gateway evidence", at)
 	}
-	if at := operationTime(control.Change{Action: "add-domain", Payload: payload}, 1_000_000); at != 1_000_000 {
+	if at := operationTime(control.Change{Action: "add-domain", Payload: drain}, 1_000_000); at != 1_000_000 {
 		t.Fatal("other action", at)
 	}
 }

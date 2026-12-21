@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package userauth
+
+import (
+	"context"
+	"time"
+
+	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth/api"
+)
+
+func validAdoptCheck(q api.AdoptCheckQuery) bool {
+	return lifecycle.ValidID(q.Node) && q.Native != "" && len(q.Native) <= 256 && q.Owner != "" && len(q.Owner) <= 256 && q.ExportDigest != [32]byte{}
+}
+
+// AdoptCheckMethod: a system administrator asks the node that holds an old
+// cluster's volume for its signed check. The call is read only.
+var _ = define(api.AdoptCheckMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.AdoptCheckQuery) (api.AdoptCheckReply, string) {
+	if !validAdoptCheck(q) {
+		logsub.Changed(logsub.Vault, "adopt-check/user-invalid", "adopt-check: the question is malformed (node, volume name, owner or export digest)")
+		return api.AdoptCheckReply{}, "invalid"
+	}
+	owner, err := s.Policy.NodeDirsRead(view.State, session, time.Now().Unix(), q.Node)
+	if err != nil {
+		logsub.Changed(logsub.Vault, "adopt-check/user-denied", "adopt-check: denied: the session is not a system administrator or node %s is not a member", q.Node)
+		return api.AdoptCheckReply{}, "denied"
+	}
+	if s.AdoptChecker == nil {
+		logsub.Changed(logsub.Vault, "adopt-check/user-unavailable", "adopt-check: this server cannot ask nodes")
+		return api.AdoptCheckReply{}, "unavailable"
+	}
+	out, err := s.AdoptChecker(ctx, q, owner)
+	if err != nil {
+		logsub.Changed(logsub.Vault, "adopt-check/user-unavailable", "adopt-check: node %s could not be asked: %v", q.Node, err)
+		return api.AdoptCheckReply{}, "unavailable"
+	}
+	logsub.ClearChanged(logsub.Vault, "adopt-check/user-unavailable")
+	return out, "ok"
+})
+
+// AdoptCheck asks a node for the signed check of an old cluster's volume.
+func (c Client) AdoptCheck(ctx context.Context, peer sfcp.Peer, session access.Session, q api.AdoptCheckQuery) (api.AdoptCheckReply, error) {
+	return call(ctx, c, peer, session, api.AdoptCheckMethod, q)
+}

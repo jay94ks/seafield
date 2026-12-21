@@ -55,19 +55,16 @@ func TestCertificateManagementIsSystemAdminOnlyAndLinksFollowDomains(t *testing.
 	f.apply("admin", "put-certificate", 1, CertificatePut{v}, state.Invalid)
 	v = controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
 	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
-	page, err := f.p.CertificatePage(f.s, f.sessions["admin"], 3, CertificateQuery{})
-	if err != nil || len(page.Certificates) != 1 || page.Certificates[0].Metadata.ID != v.Metadata.ID || page.Certificates[0].State != certstore.StateUnlinked {
+	old, err := f.p.Certificates(f.s)
+	rows := old.Public(3)
+	if err != nil || len(rows) != 1 || rows[0].Metadata.ID != v.Metadata.ID || rows[0].State != certstore.StateUnlinked {
 		t.Fatal("public certificate missing", err)
 	}
-	public, _ := json.Marshal(page)
+	public, _ := json.Marshal(rows)
 	if bytes.Contains(public, []byte("SealedKey")) || bytes.Contains(public, []byte("Signature")) || bytes.Contains(public, []byte("Chain")) {
 		t.Fatal("read page exposed replication-only material")
 	}
-	one, err := f.p.CertificatePage(f.s, f.sessions["admin"], 3, CertificateQuery{ID: v.Metadata.ID.String()})
-	if err != nil || len(one.Certificates) != 1 || !bytes.Equal(one.Chain, v.Chain) {
-		t.Fatal("single read lost the public chain", err)
-	}
-	if _, err = f.p.CertificatePage(f.s, f.sessions["manager"], 3, CertificateQuery{}); err == nil {
+	if _, err = f.p.CertificatePage(f.s, f.sessions["manager"], 3, CertificateQuery{}, nil); err == nil {
 		t.Fatal("tenant manager read cluster certificates")
 	}
 	again := v
@@ -119,7 +116,7 @@ func TestCertificateManagementIsSystemAdminOnlyAndLinksFollowDomains(t *testing.
 	if f.p.CertificateAllowed(f.s, session, 3, "put-certificate") != nil || f.p.CertificateAllowed(f.s, session, 3, "disable-certificate") == nil {
 		t.Fatal("put-only system credential ceiling widened")
 	}
-	if _, err = f.p.CertificatePage(f.s, session, 3, CertificateQuery{}); err == nil {
+	if _, err = f.p.CertificatePage(f.s, session, 3, CertificateQuery{}, nil); err == nil {
 		t.Fatal("put-only credential acquired read privilege")
 	}
 	encoded, err := state.Encode(f.s)
@@ -216,13 +213,16 @@ func TestACMEResponderIsSystemAdminOnlyAndOnTheFirstPage(t *testing.T) {
 	f.apply("admin", "set-acme-responder", 0, ACMEResponderChange{""}, state.ConditionFailed)
 	f.apply("admin", "set-acme-responder", 0, ACMEResponderChange{"10.0.0.5:8402"}, state.Applied)
 	f.apply("admin", "set-acme-responder", 1, ACMEResponderChange{"10.0.0.5:8402"}, state.ConditionFailed)
-	page, err := f.p.CertificatePage(f.s, f.sessions["admin"], 3, CertificateQuery{})
+	page, err := f.p.CertificatePage(f.s, f.sessions["admin"], 3, CertificateQuery{}, nil)
 	if err != nil || page.ACMEResponder == nil || page.ACMEResponder.Address != "10.0.0.5:8402" || page.ACMEResponder.SetBy != "admin" {
 		t.Fatal("responder missing", page, err)
 	}
 	f.apply("admin", "set-acme-responder", 1, ACMEResponderChange{""}, state.Applied)
-	if c, err := f.p.Certificates(f.s); err != nil || c.ACMEResponder != nil || c.Revision != 2 {
+	if b, err := f.p.ACMEResponder(f.s); err != nil || b.Responder != nil || b.Revision != 2 {
 		t.Fatal("responder not cleared", err)
+	}
+	if page, err = f.p.CertificatePage(f.s, f.sessions["admin"], 3, CertificateQuery{}, nil); err != nil || page.ACMEResponder != nil || page.ResponderRevision != 2 {
+		t.Fatal("the page does not carry the responder revision", page, err)
 	}
 }
 
@@ -231,16 +231,19 @@ func TestACMEResponderIsSystemAdminOnlyAndOnTheFirstPage(t *testing.T) {
 func TestTenantCertificatesShowOnlyItsLinks(t *testing.T) {
 	f := newNodeStorageFixture(t)
 	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 5, "admin", v.Metadata.Hosts...)}, state.Applied)
+	held := func(r certstore.CertRecord) (certstore.CertBody, bool) {
+		return certstore.CertBody{ID: r.ID, Version: 1, Certificate: v}, r.ID == 5
+	}
 	treeDomain(t, f, "shop.example", "")
-	rows, revision, err := f.p.TenantCertificates(f.s, "tenant", 3)
+	rows, revision, err := f.p.TenantCertificates(f.s, "tenant", 3, held)
 	if err != nil || revision != 1 || len(rows) != 0 {
 		t.Fatal("cluster-level domain certificate shown to a tenant", rows, err)
 	}
 	book, _ := f.p.IngressTree(f.s)
 	f.apply("admin", IngressTreeChangeAction, book.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpDomainRemove, "shop.example", nil)}}, state.Applied)
 	treeDomain(t, f, "shop.example", "tenant")
-	rows, _, err = f.p.TenantCertificates(f.s, "tenant", 3)
+	rows, _, err = f.p.TenantCertificates(f.s, "tenant", 3, held)
 	if err != nil || len(rows) != 1 || rows[0].ID != v.Metadata.ID || len(rows[0].Links) == 0 || rows[0].Links[0].Host != "shop.example" || rows[0].NotAfter != 101 {
 		t.Fatal("own domain certificate", rows, err)
 	}
@@ -248,7 +251,7 @@ func TestTenantCertificatesShowOnlyItsLinks(t *testing.T) {
 	if bytes.Contains(raw, []byte("Sealed")) || bytes.Contains(raw, []byte("Chain")) || bytes.Contains(raw, []byte("UploadedBy")) {
 		t.Fatal("tenant row exposed more than public facts", string(raw))
 	}
-	if rows, _, _ := f.p.TenantCertificates(f.s, "other", 3); len(rows) != 0 {
+	if rows, _, _ := f.p.TenantCertificates(f.s, "other", 3, held); len(rows) != 0 {
 		t.Fatal("another tenant saw the certificate")
 	}
 }

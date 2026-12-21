@@ -297,6 +297,8 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 		}
 		origin, _ := json.Marshal(op)
 		d, err = d.BeginAbortJoin(target.ID, op.Change.Expected, origin)
+	case AdoptNodeAction:
+		return p.reduceNodeAdopt(s, d, op)
 	case "cordon-node", "uncordon-node":
 		target, targetErr := cordonTarget(op.Change.Action, op.Change.Payload)
 		if targetErr != nil {
@@ -390,7 +392,7 @@ var membersBook = Book{
 		"rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node",
 		"invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node",
 		"isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation",
-		"rotate-node-operations",
+		"rotate-node-operations", AdoptNodeAction,
 	},
 	AdmitReport: Policy.admitMembersReport,
 	Events:      membersEvents,

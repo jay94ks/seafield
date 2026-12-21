@@ -28,15 +28,18 @@ func (r *Runtime) applyIngressBlocks(ctx context.Context, v cluster.View) error 
 		return err
 	}
 	// Tenant hosts are the ingress tree's host points (tree_router.go).
-	certificates, err := r.controlPolicy.Certificates(v.State)
+	responderBook, err := r.controlPolicy.ACMEResponder(v.State)
 	if err != nil {
 		return err
 	}
 	responder := ""
-	if certificates.ACMEResponder != nil {
-		responder = certificates.ACMEResponder.Address
+	if responderBook.Responder != nil {
+		responder = responderBook.Responder.Address
 	}
-	domains := certificates.Domains()
+	domains, err := r.controlPolicy.TreeDomains(v.State)
+	if err != nil {
+		return err
+	}
 	covers := func(host string) bool {
 		return slices.ContainsFunc(domains, func(d string) bool { return certstore.DomainCovers(d, host) })
 	}

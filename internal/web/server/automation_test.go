@@ -241,7 +241,7 @@ func TestACMERenewAsAutomation(t *testing.T) {
 	due()
 	out = waitCert(t, f, "shop")
 	o := lastOrder(out)
-	if o["state"] != "done" || ca.Issued() != 2 || journalCount(fake, sfc.ActionPutCertificate) != 2 {
+	if o["state"] != "done" || ca.Issued() != 2 || journalCount(fake, sfc.ActionCreateCertRecord) != 2 {
 		t.Fatalf("renewal: %v issued=%d", o, ca.Issued())
 	}
 	if op, _ := f.store.GetOp("u-sfc-web", o["storeOp"].(string)); op == nil || op.User != "u-sfc-web" || op.Username != "sfc-web" {

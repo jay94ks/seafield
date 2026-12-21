@@ -186,7 +186,7 @@ func domainResponderChange(g *globals, verb, short string) *cli.Command {
 			if err != nil {
 				return err
 			}
-			expected, _ := revision.Resolve(func() (uint64, error) { return page.Revision, nil })
+			expected, _ := revision.Resolve(func() (uint64, error) { return page.ResponderRevision, nil })
 			impact := fmt.Sprintf("Ingress will forward ACME HTTP-01 challenges of registered domains to %s.", address)
 			if address == "" {
 				impact = "Ingress will stop forwarding ACME HTTP-01 challenges; that path answers 404."

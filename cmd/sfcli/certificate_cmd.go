@@ -45,6 +45,23 @@ private key is sealed by the node; sfcli never stores it.`,
 
 func shortID(id certstore.ID) string { return id.String()[:12] }
 
+// fingerprintLabel is the leaf fingerprint of a row, or "-" when the node has
+// neither the body nor an old fingerprint to show.
+func fingerprintLabel(e certstore.PublicEntry) string {
+	if e.Metadata.ID == (certstore.ID{}) {
+		return "-"
+	}
+	return shortID(e.Metadata.ID)
+}
+
+// queryID is what the server is asked for one row: its record id.
+func queryID(e certstore.PublicEntry) string {
+	if e.Record != 0 {
+		return e.Record.String()
+	}
+	return e.Metadata.ID.String()
+}
+
 func algorithmLabel(algorithm string) string {
 	if certstore.Discouraged(algorithm) {
 		return algorithm + " (not recommended)"
@@ -86,10 +103,10 @@ func certificateListCommand(g *globals) *cli.Command {
 				entries = append(entries, e)
 			}
 			return cli.Print(c.Out, g.output.Format(), entries, func() cli.Rows {
-				t := cli.Rows{Header: []string{"id", "hosts", "algorithm", "issuer", "expires", "state", "links"}}
+				t := cli.Rows{Header: []string{"id", "fingerprint", "hosts", "algorithm", "issuer", "expires", "state", "links"}}
 				for _, e := range entries {
 					m := e.Metadata
-					t.Add(shortID(m.ID), hostsLabel(m.Hosts), algorithmLabel(m.Algorithm), m.Issuer, expiresLabel(m.NotAfter), stateLabel(e), len(e.Links))
+					t.Add(e.Record.String(), fingerprintLabel(e), hostsLabel(m.Hosts), algorithmLabel(m.Algorithm), m.Issuer, expiresLabel(m.NotAfter), stateLabel(e), len(e.Links))
 				}
 				return t
 			})
@@ -143,6 +160,15 @@ func certificateEntries(c *cli.Context, g *globals, s *session) ([]certstore.Pub
 // findCertificateID resolves a full ID or a prefix of 12 or more characters.
 func findCertificateID(entries []certstore.PublicEntry, prefix string) (certstore.PublicEntry, error) {
 	prefix = strings.ToLower(prefix)
+	// A 16-digit argument is a certificate's id, which stays through renewals.
+	if id, ok := certstore.ParseCertID(prefix); ok {
+		for _, e := range entries {
+			if e.Record == id {
+				return e, nil
+			}
+		}
+		return certstore.PublicEntry{}, fmt.Errorf("no certificate has ID %s", prefix)
+	}
 	if len(prefix) < 12 {
 		return certstore.PublicEntry{}, cli.Usagef("give at least 12 characters of the certificate ID")
 	}
@@ -225,7 +251,7 @@ matches) and serial number.`,
 			views := []certificateView{}
 			for _, e := range picked {
 				ctx, cancel := g.Deadline(c)
-				page, err := s.Client.QueryCertificates(ctx, s.Target, s.Stored.Session, control.CertificateQuery{ID: e.Metadata.ID.String()})
+				page, err := s.Client.QueryCertificates(ctx, s.Target, s.Stored.Session, control.CertificateQuery{ID: queryID(e)})
 				cancel()
 				if err != nil {
 					return err
@@ -255,7 +281,8 @@ matches) and serial number.`,
 
 func printCertificate(w io.Writer, v certificateView) {
 	m := v.Metadata
-	fmt.Fprintf(w, "ID:         %s\n", m.ID)
+	fmt.Fprintf(w, "ID:         %s\n", v.Record)
+	fmt.Fprintf(w, "Fingerprint:%s\n", " "+m.ID.String())
 	fmt.Fprintf(w, "Hosts:      %s\n", strings.Join(m.Hosts, ", "))
 	fmt.Fprintf(w, "Algorithm:  %s\n", algorithmLabel(m.Algorithm))
 	fmt.Fprintf(w, "Issuer:     %s\n", m.Issuer)
@@ -453,7 +480,11 @@ func certificatePut(c *cli.Context, g *globals, s *session, id string, chain, ke
 		}
 		intent.Fact = &v
 	}
-	return g.send(c, s, change{Kind: "certificate-put", Summary: "certificate import " + shortID(intent.Fact.Metadata.ID), ID: id, Action: "put-certificate", Payload: control.CertificatePut{Certificate: *intent.Fact}})
+	put, err := control.NewCertRecordPut(*intent.Fact, certstore.SourceUpload)
+	if err != nil {
+		return nil, err
+	}
+	return g.send(c, s, change{Kind: "certificate-put", Summary: "certificate import " + shortID(intent.Fact.Metadata.ID), ID: id, Action: "create-cert-record", Payload: put})
 }
 
 func certificateSelectCommand(g *globals, verb, short string) *cli.Command {
@@ -502,8 +533,11 @@ func certificateSelectCommand(g *globals, verb, short string) *cli.Command {
 			default:
 				impact = fmt.Sprintf("Disable certificate %s. Its %d links move to the next best certificate, or the hosts have none.", short, len(e.Links))
 			}
-			sel := control.CertificateSelection{ID: e.Metadata.ID, Unlink: verb == "delete" && unlink && e.State == certstore.StateLinked}
-			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "certificate " + verb + " " + short, Action: verb + "-certificate", Payload: sel})
+			if e.Record == 0 {
+				return errors.New("this certificate is not a record of this cluster")
+			}
+			action := map[string]string{"delete": "destroy-cert-record", "disable": "disable-cert-record"}[verb]
+			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "certificate " + verb + " " + short, Action: action, Payload: control.CertRecordSelection{ID: e.Record}})
 		}),
 	}
 }
